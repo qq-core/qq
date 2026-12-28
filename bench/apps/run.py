@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE.parent))
 from agent_cost.compare_langs import split_qq_tests, tokenize_batch
 from direct_host import unique_fields
 from measure import ROOT, RUN_A64, require_tools, round_orders, run
-from verify_receipts import check_receipt_schema
+from apps.release import check_release_receipt
 
 TASKS = {"reports": fixtures.reports, "stacks": fixtures.stacks,
          "terrain": fixtures.terrain, "links": fixtures.links}
@@ -82,16 +82,21 @@ def digest(exe):
     return {"exe_sha256": sha(body), "exe_bytes": len(body)}
 
 
-def source_digest(target, commands, binaries, version):
+def release_receipt(commands, binaries, version, *, target=None):
     executable = commands["qq"][0]
     receipt = json.loads(executable.with_suffix(".json").read_bytes(), object_pairs_hook=unique_fields)
-    check_receipt_schema(receipt, executable, target, False)
+    check_release_receipt(receipt, executable)
+    if target is not None and receipt["target"] != target:
+        raise ValueError(f"receipt target {receipt['target']!r} does not match {target!r}")
     binary = binaries["qq"]
-    if ("qq " + receipt["compiler"] != version or receipt["release"] is not True
-            or receipt["artifact_sha256"] != binary["exe_sha256"]
+    if ("qq " + receipt["compiler"] != version or receipt["artifact_sha256"] != binary["exe_sha256"]
             or receipt["artifact_bytes"] != binary["exe_bytes"]):
         raise RuntimeError("Inconsistent qq build receipt")
-    return receipt["source_sha256"]
+    return receipt
+
+
+def source_digest(target, commands, binaries, version):
+    return release_receipt(commands, binaries, version, target=target)["source_sha256"]
 
 
 def check_app(qq, path, env):
@@ -153,7 +158,6 @@ def peak_kib(command, path, expected):
 
 
 def benchmark(names, runs=12, rss=False):
-    target = "aarch64" if RUN_A64 else "native"
     qq = os.environ.get("QQ_BIN", str(Path(ROOT) / "bin/qq"))
     require_tools(qq, "rustc", "go")
     qq = Path(shutil.which(qq)).absolute()
@@ -166,8 +170,6 @@ def benchmark(names, runs=12, rss=False):
                 "Rust": run(["rustc", "-V"]).stdout.split(" (")[0],
                 "Go": run(["go", "version"], env=go_env).stdout.split()[2],
                 "Python": platform.python_version()}
-    if target == "native":
-        versions["Clang"] = run(["clang", "--version"]).stdout.splitlines()[0]
     system = "macOS" if sys.platform == "darwin" else platform.system()
     cpu = platform.processor() or platform.machine()
     if RUN_A64:
@@ -179,7 +181,7 @@ def benchmark(names, runs=12, rss=False):
                 cpu = value.strip()
                 break
     orders = list(round_orders(LANGS, runs, warmup=1))
-    report = {"platform": system + " " + platform.machine(), "target": target, "versions": versions,
+    report = {"platform": system + " " + platform.machine(), "versions": versions,
               "compiler_sha256": compiler_hash, "cpu": cpu,
               "os_version": platform.mac_ver()[0] if RUN_A64 else platform.release(),
               "date": datetime.now(timezone.utc).date().isoformat(), "runs": runs, "warmup": 1,
@@ -200,7 +202,11 @@ def benchmark(names, runs=12, rss=False):
             build_argv = report["build_argv"][name] = {}
             commands = build(paths, tmp, qq, env, go_env=go_env, build_argv=build_argv)
             binaries = {lang: digest(cmd[0]) for lang, cmd in commands.items()}
-            source_hash = source_digest(target, commands, binaries, versions["qq"])
+            receipt = release_receipt(commands, binaries, versions["qq"], target=report.get("target"))
+            if "target" not in report:
+                report.update(target=receipt["target"], backend_verified=receipt["backend_verified"])
+                if receipt["target"] == "native":
+                    versions["Clang"] = run(["clang", "--version"]).stdout.splitlines()[0]
             path = tmp / name
             expected = TASKS[name](path)
             input_hash = sha(path.read_bytes())
@@ -219,7 +225,8 @@ def benchmark(names, runs=12, rss=False):
                 raise RuntimeError(f"Input changed during measurement: {name}")
             report["tasks"][name] = {"input_bytes": path.stat().st_size, "input_sha256": input_hash,
                                      "output_bytes": len(expected), "output_sha256": sha(expected),
-                                     "qq_safety": safety, "qq_source_sha256": source_hash, "programs": rows}
+                                     "qq_safety": safety, "qq_source_sha256": receipt["source_sha256"],
+                                     "programs": rows}
     if sha(qq.read_bytes()) != compiler_hash:
         raise RuntimeError("Compiler changed during measurement")
     return report

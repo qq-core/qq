@@ -2,7 +2,6 @@
 import json
 import os
 import platform
-import re
 import shlex
 import shutil
 import subprocess
@@ -17,6 +16,7 @@ from hash_report import digest, parse_record
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 from apps.flagship import cargo_release, cargo_release_env, go_release_env, linked_libraries
+from apps.release import check_release_receipt
 from apps.runtime import settings_fingerprint
 
 ROOT_CHECKS = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks", "disproved")
@@ -50,17 +50,17 @@ def verify_qq_build(work, info):
     if not raw or sha256(raw).hexdigest() != program.get("receipt_sha256"):
         raise ValueError("missing or changed qq build receipt")
     proof = parse_record(raw)
-    size = (work / "bin/qq").stat().st_size
-    if (not is_count(proof["schema"], 1) or proof["target"] != "native"
-            or proof["release"] is not True or "qq " + proof["compiler"] != info["qq_compiler"]["version"]
-            or not re.fullmatch("[0-9a-f]{64}", proof["source_sha256"])
-            or proof["artifact_sha256"] != program["sha256"] or not is_count(proof["artifact_bytes"], size)
-            or not is_count(program["bytes"], size)):
+    host = info.get("host")
+    if not isinstance(host, dict) or any(not isinstance(host.get(k), str) or not host[k] for k in ("os", "machine")):
+        raise ValueError("invalid qq build host")
+    check_release_receipt(proof, work / "bin/qq", host=(host["os"], host["machine"]))
+    if ("qq " + proof["compiler"] != info["qq_compiler"]["version"]
+            or proof["artifact_sha256"] != program["sha256"]
+            or not is_count(program["bytes"], proof["artifact_bytes"])):
         raise ValueError("qq build does not match its receipt")
     safety = info.get("qq_safety", {})
     if (any(not is_count(safety.get(k), 0) for k in ROOT_CHECKS)
-            or any(type(proof[k]) is not int or proof[k] < 0 or not is_count(safety.get(k), proof[k])
-                   for k in GRAPH_COUNTS)):
+            or any(not is_count(safety.get(k), proof[k]) for k in GRAPH_COUNTS)):
         raise ValueError("invalid qq safety counts")
 
 
@@ -69,7 +69,8 @@ def source_snapshot():
              "hash.zig", "hash.blood", "package.blood", "fixtures.py", "run.py", "hash_report.py",
              "hash_build.py", "hash_references.py", "timer.c", "README.md")
     paths = [HERE / name for name in names] + sorted((REPO / "std").rglob("*.qq"))
-    inputs = ("apps/flagship.py", "apps/runtime.py", "direct_host.py", "measure.py", "agent_cost/compare_langs.py")
+    inputs = ("apps/flagship.py", "apps/release.py", "apps/runtime.py", "direct_host.py", "verify_receipts.py",
+              "measure.py", "agent_cost/compare_langs.py")
     paths.extend(REPO / "bench" / name for name in inputs)
     return {str(path.relative_to(REPO)): digest(path) for path in paths}
 
@@ -177,7 +178,7 @@ def host_info(programs, *, built=None, go=None):
                          if line.startswith("model name"))
     except (OSError, StopIteration):
         cpu_model = "unavailable"
-    return {"system": platform.platform(), "machine": platform.machine(),
+    return {"system": platform.platform(), "os": platform.system(), "machine": platform.machine(),
             "processor": platform.processor(), "cpu_model": cpu_model,
             "versions": versions, "tools": tools, "runtime_settings_sha256": settings}
 

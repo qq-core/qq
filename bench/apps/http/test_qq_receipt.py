@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
+from audit_spread import verify_qq_receipt
 from build import digest, fingerprints
 from run import verify
 from verify_receipts import COUNTERS
@@ -39,11 +41,44 @@ class QqReceiptTest(unittest.TestCase):
 
     def test_exact_release_with_a_different_compiler_basename(self):
         verify(self.build, self.manifest)
+        verify_qq_receipt(self.build, self.manifest)
+
+    def save_direct(self, machine):
+        unstripped = self.build / "qq.unstripped"
+        image = bytearray(64)
+        image[:7] = b"\x7fELF\x02\x01\x01"
+        image[18:20] = machine.to_bytes(2, "little")
+        unstripped.write_bytes(image)
+        self.proof.update(target="x86_64-linux", artifact_bytes=len(image), artifact_sha256=digest(unstripped))
+        self.save_receipt()
+
+    def test_direct_receipt_replays_on_another_architecture(self):
+        self.row["build_host"] = {"os": "Linux", "machine": "x86_64"}
+        self.save_direct(62)
+        with patch("platform.system", return_value="Linux"), patch("platform.machine", return_value="aarch64"):
+            verify(self.build, self.manifest)
+            verify_qq_receipt(self.build, self.manifest)
+            with self.assertRaisesRegex(ValueError, "differs from the measurement host"):
+                verify(self.build, self.manifest, live=True)
+
+    def test_direct_receipt_agrees_with_the_saved_host_and_executable(self):
+        cases = ((None, 62, "missing or invalid qq build host"),
+                 ("aarch64", 62, "recorded Linux aarch64 host"),
+                 ("x86_64", 183, "wrong artifact format or CPU"))
+        for host, machine, error in cases:
+            if host is not None:
+                self.row["build_host"] = {"os": "Linux", "machine": host}
+            self.save_direct(machine)
+            for check in (verify, verify_qq_receipt):
+                with self.subTest(host=host, machine=machine, reader=check.__name__):
+                    with self.assertRaisesRegex(ValueError, error):
+                        check(self.build, self.manifest)
 
     def test_an_explicit_backend_override_cannot_label_a_canonical_release(self):
         self.row["build"][3:3] = ["--target", "native"]
-        with self.assertRaisesRegex(ValueError, "expected qq build --release"):
-            verify(self.build, self.manifest)
+        for check in (verify, verify_qq_receipt):
+            with self.subTest(reader=check.__name__), self.assertRaisesRegex(ValueError, "expected qq build --release"):
+                check(self.build, self.manifest)
 
     def test_the_receipt_digest_does_not_replace_schema_and_artifact_verification(self):
         for changes, error in (({"schema": True}, "invalid receipt schema"),
@@ -54,8 +89,9 @@ class QqReceiptTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     verify(self.build, self.manifest)
         self.save_receipt(json.dumps(self.proof)[:-1] + ', "schema": 1}')
-        with self.assertRaisesRegex(ValueError, "duplicate"):
-            verify(self.build, self.manifest)
+        for check in (verify, verify_qq_receipt):
+            with self.subTest(reader=check.__name__), self.assertRaisesRegex(ValueError, "duplicate"):
+                check(self.build, self.manifest)
 
     def test_safety_counts_are_typed_and_agree_with_the_receipt(self):
         for field, value in (("root_unsafe_blocks", 1), ("root_uses_mem", False), ("root_extern", 1),

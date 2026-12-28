@@ -26,8 +26,8 @@ from apps.flagship import check_qq, digest, mount_identity, parse_build_json, so
 from apps.gzip.commands import LEVELS, REFERENCE_ENCODERS, gnu_args, inline_stage, native_args, python_codec
 from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, ROUND_TRANSITIONS, balance_block, compare,
                                     comparison_ready, schedule_kind, summarize, verify, write_report)
+from apps.release import check_release_receipt
 from apps.runtime import capture_runtime
-from verify_receipts import check_receipt_schema
 
 
 def make_ndjson(path: pathlib.Path, minimum: int) -> None:
@@ -146,9 +146,9 @@ def build_qq(qq, binary, child_env):
     if build.returncode:
         raise RuntimeError(f"qq build failed: {build.stderr or build.stdout}")
     proof = parse_build_json(receipt.read_bytes())
-    check_receipt_schema(proof, binary, "native", False)
-    if proof["release"] is not True or proof["reachable_extern_count"] != 0:
-        raise ValueError("Expected a native qq release receipt without reachable externs")
+    check_release_receipt(proof, binary)
+    if proof["reachable_extern_count"] != 0:
+        raise ValueError("Expected a qq release receipt without reachable externs")
     if compiler_sha != digest(qq):
         raise RuntimeError("qq compiler changed during the release build")
     print(f"qq={qq} compiler={proof['compiler']} target={proof['target']} release=yes compiler_sha256={compiler_sha} "
@@ -317,6 +317,7 @@ def main() -> int:
         if os.environ.get("CARGO_TARGET_DIR"):
             child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
         harness = {"app": APP, "runner": pathlib.Path(__file__), "flagship": ROOT / "bench/apps/flagship.py",
+                   "release-check": ROOT / "bench/apps/release.py",
                    "receipt-validator": ROOT / "bench/verify_receipts.py", "direct-host": ROOT / "bench/direct_host.py",
                    "commands": APP.with_name("commands.py"), "measurements": APP.with_name("measurements.py"),
                    "measure": ROOT / "bench/measure.py"}

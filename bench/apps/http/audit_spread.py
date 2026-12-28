@@ -11,8 +11,11 @@ import math
 from pathlib import Path
 import random
 import shutil
+import sys
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1]))
+from apps.http.qq_release import verify_build_receipt
 
 ARMS = ["qq", "hyper", "nethttp", "fasthttp", "c", "blood"]
 CONNECTIONS = [64, 512, 4096]
@@ -192,18 +195,9 @@ def replay_csv(path, row, tasks, *, window_ms=None):
 
 
 def verify_qq_receipt(build, manifest):
-    receipt_path = build / "qq.json"
-    tool = manifest["tools"]["qq"]
     arm = manifest["arms"]["qq"]
-    require(arm["label"] == "qq" and arm["build"][1:3] == ["build", "--release"], "qq command")
-    require(digest(receipt_path) == arm["receipt_sha256"], "qq receipt hash")
-    receipt = read(receipt_path)
-    require(receipt["schema"] == 1 and "qq " + receipt["compiler"] == tool["version"], "qq version")
-    require(receipt["source_sha256"] == tool["source_sha256"], "qq source hash")
-    exe = build / "qq.unstripped"
-    require(receipt["artifact_sha256"] == digest(exe) and receipt["artifact_bytes"] == exe.stat().st_size,
-            "qq artifact")
-    require(receipt["release"] is True and receipt["target"] == "native", "qq release")
+    require(arm["label"] == "qq", "qq label")
+    verify_build_receipt(build, arm, manifest["tools"]["qq"])
 
 
 def verify_reference_receipts(build, arms):

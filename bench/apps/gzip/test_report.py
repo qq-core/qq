@@ -187,6 +187,18 @@ class GzipReportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid recorded gzip command identity"):
             replay(report)
 
+    def test_replay_keeps_the_target_of_the_canonical_release(self):
+        data = recorded(schema=2)
+        proof = data["qq"]["receipt"]
+        for target in ("x86_64-linux", "aarch64-linux", "aarch64"):
+            with self.subTest(target=target):
+                proof["target"] = target
+                self.assertEqual(replay(data)["summary"], data["summary"])
+                self.assertEqual(proof["target"], target)
+        proof["target"] = "wasm32-wasi"
+        with self.assertRaisesRegex(ValueError, "release receipt mismatch"):
+            replay(data)
+
     def test_replay_requires_zero_reachable_externs(self):
         report = recorded(schema=2)
         self.assertEqual(replay(report)["summary"], report["summary"])

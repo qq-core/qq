@@ -16,6 +16,7 @@ from tempfile import mkdtemp
 
 from build import LABEL, ROOT, digest, fingerprints, tool, verify_reference_receipts
 from apps.flagship import check_compiler, order, parse_build_json
+from apps.http.qq_release import verify_build_receipt
 from apps.runtime import capture_runtime
 from check import PROFILES, bodies, require, response_bytes, workload
 from load import RSS, WINDOW_CLIENT, metrics, sample, validate, verify_client_usage, window_bounds
@@ -51,21 +52,9 @@ def hardware(server, client):
                 somaxconn=int(Path("/proc/sys/net/core/somaxconn").read_text()))
 
 
-def verify_qq_release(build, row, compiler):
-    from verify_receipts import check_receipt_schema
-
-    args = row["build"]
-    require(isinstance(args, list) and len(args) == 8 and isinstance(args[0], str)
-            and args[0] not in ("", ".", "..") and Path(args[0]).name == args[0]
-            and args[1:] == ["build", "--release", "--receipt", "OUT/qq.json", "-o", "OUT/qq", "http.qq"],
-            "expected qq build --release")
-    raw = (build / "qq.json").read_bytes()
-    require(sha256(raw).hexdigest() == row["receipt_sha256"], "receipt changed")
-    receipt = parse_build_json(raw)
-    verified = receipt.get("backend_verified") if isinstance(receipt, dict) else None
-    check_receipt_schema(receipt, build / "qq.unstripped", "native", verified)
-    require(receipt["release"] is True and "qq " + receipt["compiler"] == compiler["version"]
-            and receipt["source_sha256"] == compiler["source_sha256"] and set(row["files"]) == {"http.qq"}
+def verify_qq_release(build, row, compiler, *, live=False):
+    receipt = verify_build_receipt(build, row, compiler, live=live)
+    require(set(row["files"]) == {"http.qq"}
             and type(row["stripped_bytes"]) is int and row["stripped_bytes"] == (build / "qq").stat().st_size,
             "qq build did not match its receipt")
     counts = dict.fromkeys(("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors",
@@ -77,14 +66,14 @@ def verify_qq_release(build, row, compiler):
             "invalid qq safety counts")
 
 
-def verify(build, manifest):
+def verify(build, manifest, *, live=False):
     require(manifest["harness"] == fingerprints(manifest["harness"]), "harness changed after build")
     require(digest(build / "measure") == manifest["launcher_sha256"], "launcher changed after build")
     verify_reference_receipts(build, manifest)
     for name, row in manifest["arms"].items():
         require(name in LABEL and row["label"] == LABEL[name], (name, "server label"))
         if name == "qq":
-            verify_qq_release(build, row, manifest["tools"]["qq"])
+            verify_qq_release(build, row, manifest["tools"]["qq"], live=live)
         require(row["files"] == fingerprints(row["files"]), f"{name} source changed after build")
         require(digest(build / name) == row["binary_sha256"], f"{name} executable changed after build")
 
@@ -292,7 +281,7 @@ def main():
     require(resource.getrlimit(resource.RLIMIT_NOFILE)[0] >= max(connections) + 128, "raise the open file limit")
     oha = Path(shutil.which(args.oha) or args.oha).absolute()
     manifest = read(build / "build.json")
-    verify(build, manifest)
+    verify(build, manifest, live=True)
     if os.environ.get("QQ_BIN"):
         require("qq" in manifest["arms"], "the selected qq compiler requires a qq server in the build")
         qq = manifest["tools"]["qq"]
@@ -391,7 +380,7 @@ def main():
     print("Replaying every CSV before finalization", flush=True)
     final = seal(out, len(jobs))
     verify_rows(out, settings, manifest, jobs, full=True, pause=args.pause_file)
-    verify(build, manifest)
+    verify(build, manifest, live=True)
     require(digest(oha) == settings["oha"]["sha256"], "load generator changed during run")
     require(settings["build"] == digest(build / "build.json"), "build manifest changed during run")
     require(read_settings(out) == settings and read(out / "controls.json") == controls, "run inputs changed")

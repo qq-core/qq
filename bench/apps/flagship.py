@@ -21,7 +21,7 @@ if __name__ == "__main__":
 from agent_cost.compare_langs import tokenize_batch
 from direct_host import unique_fields
 from measure import run
-from verify_receipts import check_receipt_schema
+from apps.release import check_release_receipt
 
 ROOT = HERE.parents[1]
 APPS = {
@@ -78,7 +78,7 @@ def source_revision():
 
 
 def source_snapshot(here, driver, manifests, sources):
-    validators = ["../../direct_host.py", "../../verify_receipts.py"]
+    validators = ["../release.py", "../../direct_host.py", "../../verify_receipts.py"]
     files = driver + validators + manifests + [f for paths in sources.values() for f in paths]
     hashes = {f: digest(here / f) for f in files}
     std = hashlib.sha256()
@@ -184,9 +184,9 @@ def parse_build_json(data):
 def receipt(work, program, version):
     proof = parse_build_json((work / "receipt.json").read_bytes())
     exe, stripped = work / "release", work / "stripped"
-    check_receipt_schema(proof, exe, "native", False)
-    if ("qq " + proof["compiler"] != version or proof["release"] is not True
-            or proof["reachable_extern_count"] != 0 or program["built_sha256"] != proof["artifact_sha256"]
+    check_release_receipt(proof, exe)
+    if ("qq " + proof["compiler"] != version or proof["reachable_extern_count"] != 0
+            or program["built_sha256"] != proof["artifact_sha256"]
             or type(program["bytes"]) is not int or program["bytes"] != stripped.stat().st_size
             or program["sha256"] != digest(stripped)):
         raise ValueError("qq build did not match its receipt")

@@ -33,12 +33,23 @@ class WholeProgramReceiptTest(unittest.TestCase):
         self.receipt.write_text(raw, encoding="utf-8")
         return run.source_digest(target, {"qq": [self.exe]}, {"qq": self.artifact}, "qq 0.8.21")
 
-    def test_canonical_native_and_macos_receipts(self):
+    def test_source_digest_keeps_the_exact_target_contract(self):
         self.build["reachable_extern_count"] = 1
-        for target in ("native", "aarch64"):
-            with self.subTest(target=target):
-                self.build["target"] = target
-                self.assertEqual(self.source_digest(json.dumps(self.build), target), self.build["source_sha256"])
+        self.assertEqual(self.source_digest(json.dumps(self.build)), self.build["source_sha256"])
+        for system, machine, target, alternative, header in (
+            ("Linux", "x86_64", "x86_64-linux", "native", b"\x7fELF\x02\x01\x01" + bytes(11) + b"\x3e\0"),
+            ("Darwin", "arm64", "aarch64", "native", b"\xcf\xfa\xed\xfe\x0c\0\0\x01" + bytes(4) + b"\x02"),
+        ):
+            with self.subTest(target=target), patch("platform.system", return_value=system), \
+                    patch("platform.machine", return_value=machine):
+                self.exe.write_bytes(header.ljust(64, b"\0"))
+                self.artifact = run.digest(self.exe)
+                self.build.update(target=target, artifact_sha256=self.artifact["exe_sha256"],
+                                  artifact_bytes=self.artifact["exe_bytes"])
+                raw = json.dumps(self.build)
+                self.assertEqual(self.source_digest(raw, target), self.build["source_sha256"])
+                with self.assertRaisesRegex(ValueError, "receipt target"):
+                    self.source_digest(raw, alternative)
 
     def test_rejects_ambiguous_incomplete_and_inconsistent_receipts(self):
         raw = json.dumps(self.build)

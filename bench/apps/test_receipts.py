@@ -58,6 +58,33 @@ class ReceiptTest(unittest.TestCase):
                 compiler.write_bytes(b"prepared compiler")
                 verify_prepared_qq(work, info, source)
 
+    def test_direct_default_checks_the_artifact_and_host(self):
+        with (self.prepared() as (work, info, source, _, compiler), patch.dict(os.environ, QQ_BIN=str(compiler)),
+              patch("platform.system", return_value="Linux")):
+            image = bytearray(64)
+            image[:7] = b"\x7fELF\x02\x01\x01"
+            cases = (("x86_64", "x86_64-linux", 62, 183, "aarch64"),
+                     ("aarch64", "aarch64-linux", 183, 62, "x86_64"),
+                     ("arm64", "aarch64-linux", 183, 62, "x86_64"))
+            binary = work / "release"
+            for host, target, expected, other, foreign in cases:
+                for machine in (expected, other):
+                    with self.subTest(host=host, elf_machine=machine), patch("platform.machine", return_value=host):
+                        image[18:20] = machine.to_bytes(2, "little")
+                        binary.write_bytes(image)
+                        info["receipt"].update(target=target, artifact_bytes=len(image),
+                                               artifact_sha256=digest(binary))
+                        info["programs"]["qq"]["built_sha256"] = digest(binary)
+                        (work / "receipt.json").write_text(json.dumps(info["receipt"]))
+                        if machine == expected:
+                            verify_prepared_qq(work, info, source)
+                            with (patch("platform.machine", return_value=foreign),
+                                  self.assertRaisesRegex(ValueError, "does not match this host")):
+                                verify_prepared_qq(work, info, source)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "wrong artifact format or CPU"):
+                                verify_prepared_qq(work, info, source)
+
     def test_replay_requires_exact_saved_safety_counts(self):
         with self.prepared() as (work, info, source, _, compiler), patch.dict(os.environ, QQ_BIN=str(compiler)):
             verify_prepared_qq(work, info, source)

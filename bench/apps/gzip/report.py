@@ -14,6 +14,7 @@ from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_P
                                 native_args, python_codec)
 from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, OUTPUT_UMASK, WILLIAMS, balance_block,
                                     comparison_ready, schedule, schedule_kind, summary_rows)
+from apps.release import RELEASE_TARGETS
 from apps.runtime import validate_runtime
 
 
@@ -57,7 +58,7 @@ def check_release(report):
         require(is_sha256(hashes["commands"]), "invalid recorded gzip command identity")
         require(report["programs"]["qq"]["argv"][0] == argv[6], "timed qq executable differs from release output")
     require(type(receipt["schema"]) is int and receipt["schema"] == 1
-            and receipt["target"] == "native" and receipt["release"] is True
+            and receipt["target"] in RELEASE_TARGETS and receipt["release"] is True
             and receipt["backend_verified"] is False and positive(receipt["artifact_bytes"])
             and type(receipt.get("reachable_extern_count")) is int and receipt["reachable_extern_count"] == 0
             and is_sha256(qq["compiler_sha256"]) and is_sha256(receipt["source_sha256"])

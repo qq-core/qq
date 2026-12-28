@@ -18,7 +18,9 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
 from agent_cost.compare_langs import tokenize_batch
 from apps.flagship import cargo_release, cargo_release_env, check_qq as check_app
-from apps.flagship import source_revision
+from apps.flagship import parse_build_json, source_revision
+from apps.http.qq_release import build_host, release_args
+from apps.release import check_release_receipt
 
 LABEL = {
     "qq": "qq",
@@ -138,7 +140,7 @@ def prepare(out, name, qq, cpus, prefix, libs, *, go=None):
     cwd = HERE
     child, settings = None, {}
     if name == "qq":
-        cmd = [qq, "build", "--release", "--receipt", dest.with_suffix(".json"), "-o", dest, "http.qq"]
+        cmd = [qq, *release_args(dest)]
     elif name == "c":
         cmd = ["clang", "-std=c11", "-O3", "-pthread", "-Wall", "-Wextra", "-Werror"]
         if prefix:
@@ -186,10 +188,10 @@ def build(out, name, args, tokens, libs, go):
     elapsed = (time.monotonic_ns() - start) / 1e6
     exe = out / name
     if name == "qq":
-        receipt = json.loads(exe.with_suffix(".json").read_bytes())
-        require(receipt["release"] is True and receipt["target"] == "native", name)
-        require(receipt["artifact_sha256"] == digest(exe) and receipt["artifact_bytes"] == exe.stat().st_size,
-                f"{name} receipt does not match the unstripped binary")
+        receipt = parse_build_json(exe.with_suffix(".json").read_bytes())
+        host = build_host()
+        check_release_receipt(receipt, exe, host=(host["os"], host["machine"]))
+        settings["build_host"] = host
         shutil.copyfile(exe, out / (name + ".unstripped"))
     if name == "hyper":
         shutil.copyfile(out / "cargo/release/usage-hyper", exe)
@@ -336,15 +338,17 @@ def main():
     if libs:
         require(libs == archives(args.c_prefix), "C archives changed during build")
     if "qq" in tools:
-        receipt_path = out / "qq.json"
-        rows["qq"]["receipt_sha256"] = digest(receipt_path)
-        receipt = json.loads(receipt_path.read_bytes())
+        receipt_bytes = (out / "qq.json").read_bytes()
+        rows["qq"]["receipt_sha256"] = sha256(receipt_bytes).hexdigest()
+        receipt = parse_build_json(receipt_bytes)
         require(receipt["schema"] == 1 and "qq " + receipt["compiler"] == tools["qq"]["version"], "qq version")
         tools["qq"]["source_sha256"] = receipt["source_sha256"]
         require(tools["qq"]["sha256"] == digest(args.qq), "qq compiler changed during build")
         require(tools["qq"]["std"] == fingerprints(tools["qq"]["std"], ROOT / "std"), "SDK source changed")
     commit = source_revision()
-    files = fingerprints(["../flagship.py", "../runtime.py", "check.py", "build.py", "measure.c", "load.py", "run.py"])
+    files = fingerprints(["../flagship.py", "../release.py", "../runtime.py", "../../direct_host.py",
+                          "../../verify_receipts.py", "check.py", "build.py", "measure.c", "load.py",
+                          "qq_release.py", "run.py"])
     manifest = dict(base_commit=commit, tools=tools, arms=rows, build_cpus=args.cpus, harness=files,
                     launcher_sha256=digest(launcher))
     if references:

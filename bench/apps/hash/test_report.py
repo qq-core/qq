@@ -46,7 +46,9 @@ class ReportTest(unittest.TestCase):
         self.build_receipt = work / "qq.json"
         proof = dict(schema=1, compiler="test", target="native", release=True, source_sha256="0" * 64,
                      artifact_sha256=binaries["qq"]["sha256"], artifact_bytes=2,
-                     reachable_trust_count=8, reachable_extern_count=0)
+                     bounds_proved=1, bounds_retained=2, reachable_trust_count=8, reachable_extern_count=0,
+                     backend_verified=False, verified_functions=0, verified_instructions=0,
+                     verified_branches=0, verified_syscalls=0, verified_indirect_calls=0)
         self.build_receipt.write_text(json.dumps(proof))
         command = ["$QQ_BIN", "build", "--release", "$REPO/bench/apps/hash/hash.qq",
                    "--receipt", "$WORK/qq.json", "-o", "$WORK/bin/qq"]
@@ -56,7 +58,7 @@ class ReportTest(unittest.TestCase):
             GOENV="off", GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local", GOROOT="$GOROOT"))
         safety = dict.fromkeys(run.ROOT_CHECKS + run.GRAPH_COUNTS, 0)
         safety["reachable_trust_count"] = 8
-        host = dict(cpu_model="test", system="test", runtime_settings_sha256="0" * 64,
+        host = dict(cpu_model="test", system="test", os="Linux", machine="x86_64", runtime_settings_sha256="0" * 64,
                     tools={"go": {"name": "go", "sha256": "d" * 64}},
                     versions={"go": "go version go1.27.5 linux/amd64"})
         fixture = dict(files=1, input_bytes=1, manifest_sha256=run.digest(ref),
@@ -202,7 +204,7 @@ class ReportTest(unittest.TestCase):
             run.report(self.args)
         qq["receipt_sha256"] = run.digest(self.build_receipt)
         self.meta.write_text(json.dumps(self.info))
-        with self.assertRaisesRegex(ValueError, "does not match its receipt"):
+        with self.assertRaisesRegex(ValueError, "artifact digest"):
             run.measure(self.args)
 
     def test_openssl_replay_requires_both_modes_and_isolated_memory(self):

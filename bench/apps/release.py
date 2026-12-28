@@ -1,0 +1,33 @@
+"""Validate receipts from the platform default of qq build --release."""
+
+import platform
+
+from direct_host import matches_target
+from verify_receipts import check_receipt_schema
+
+DIRECT_DEFAULTS = {
+    ("Linux", "x86_64"): "x86_64-linux",
+    ("Linux", "amd64"): "x86_64-linux",
+    ("Linux", "aarch64"): "aarch64-linux",
+    ("Linux", "arm64"): "aarch64-linux",
+    ("Darwin", "arm64"): "aarch64",
+}
+RELEASE_TARGETS = ("native", *dict.fromkeys(DIRECT_DEFAULTS.values()))
+
+
+def check_release_receipt(proof, artifact, *, host=None, verified=False):
+    if not isinstance(proof, dict):
+        raise ValueError("receipt must be a JSON object")
+    target = proof.get("target")
+    system, machine = (platform.system(), platform.machine()) if host is None else host
+    direct = DIRECT_DEFAULTS.get((system, machine.lower()))
+    if target != "native" and (direct is None or target != direct):
+        label = "this host" if host is None else f"the recorded {system} {machine} host"
+        raise ValueError(f"receipt target {target!r} does not match {label}'s default release targets")
+    check_receipt_schema(proof, artifact, target, verified)
+    if proof["release"] is not True:
+        raise ValueError("expected a qq release receipt")
+    if target != "native":
+        with artifact.open("rb") as image:
+            if not matches_target(image.read(64), target):
+                raise ValueError(f"wrong artifact format or CPU for {target}")

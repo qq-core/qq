@@ -19,6 +19,12 @@ from verify_receipts import COUNTERS
 
 class GoEnvironmentTest(unittest.TestCase):
     def test_build_and_version_share_reported_overrides(self):
+        profiles = (("x86_64", "native", None), ("x86_64", "x86_64-linux", 62), ("aarch64", "aarch64-linux", 183))
+        for machine, target, elf_machine in profiles:
+            with self.subTest(target=target):
+                self._check_build_report(machine, target, elf_machine)
+
+    def _check_build_report(self, machine, target, elf_machine):
         pins = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
         go_calls, build_calls = {}, {}
 
@@ -28,8 +34,11 @@ class GoEnvironmentTest(unittest.TestCase):
                 go_calls[action] = kwargs.get("env")
             if name == "go" and action == "version":
                 stdout = "go version go1.27.5 linux/amd64\n"
-            elif action == "--version":
-                stdout = "qq 0.test\n" if name == qq else "clang version test\n"
+            elif name == qq and action == "--version":
+                stdout = "qq 0.test\n"
+            elif name == "clang" and action == "--version":
+                self.assertEqual(target, "native")
+                stdout = "clang version test\n"
             elif name == "rustc" and action == "-V":
                 stdout = "rustc test (fake build)\n"
             elif action == "fmt":
@@ -39,8 +48,11 @@ class GoEnvironmentTest(unittest.TestCase):
                 artifact = cmd[cmd.index("-o") + 1]
                 artifact.write_bytes(b"program")
                 if name == qq:
+                    if elf_machine is not None:
+                        header = b"\x7fELF\x02\x01\x01" + bytes(11) + elf_machine.to_bytes(2, "little")
+                        artifact.write_bytes(header.ljust(64, b"\0"))
                     binary = runner.digest(artifact)
-                    receipt = dict(schema=1, compiler="0.test", target="native", release=True,
+                    receipt = dict(schema=1, compiler="0.test", target=target, release=True,
                                    source_sha256="0" * 64, artifact_sha256=binary["exe_sha256"],
                                    artifact_bytes=binary["exe_bytes"], backend_verified=False,
                                    bounds_proved=0, bounds_retained=0, reachable_trust_count=0,
@@ -68,6 +80,8 @@ class GoEnvironmentTest(unittest.TestCase):
             output = io.StringIO()
             with patch.object(os, "environ", parent), patch.object(sys, "argv", ["run.py", "--json", "--runs", "1"]), \
                     patch.object(runner, "RUN_A64", False), patch.object(runner, "require_tools"), \
+                    patch("platform.system", return_value="Linux"), \
+                    patch("platform.machine", return_value=machine), \
                     patch.object(runner, "TASKS", {"reports": fixture}), patch.object(runner, "run", tool), \
                     patch.object(runner, "tokenize_batch", return_value=None), \
                     patch.object(runner, "check_app", return_value={}), \
@@ -85,10 +99,16 @@ class GoEnvironmentTest(unittest.TestCase):
         report = json.loads(output.getvalue())
         self.assertEqual(report["runs"], 1)
         self.assertEqual(report["versions"]["Go"], "go1.27.5")
+        self.assertEqual(report["target"], target)
+        self.assertIs(report["backend_verified"], False)
+        self.assertEqual("Clang" in report["versions"], target == "native")
         self.assertEqual(report.get("go_environment"), pins)
         commands = report["build_argv"]["reports"]
         self.assertEqual(commands, {lang: build_calls[tool] for lang, tool in
                                     (("qq", str(qq)), ("Rust", "rustc"), ("Go", "go"))})
+        self.assertEqual(commands["qq"][1:4], ["build", "--release", "--receipt"])
+        self.assertEqual(commands["qq"][-2], "-o")
+        self.assertEqual(len(commands["qq"]), 8)
         rust = commands["Rust"]
         self.assertEqual(rust[1:5], ["--edition=2024", "-C", "opt-level=3", f"--remap-path-prefix={runner.ROOT}=."])
         self.assertEqual(rust[5:7], [str(runner.source_paths(["reports"])["reports"]["Rust"]), "-o"])
