@@ -232,11 +232,12 @@ def main() -> int:
 
     compiler = args.qq.resolve()
     os.environ["QQ_STD"] = str(ROOT / "std")
-    with tempfile.TemporaryDirectory(prefix="qq_bounded_alloc_rv32_") as temp:
+    with tempfile.TemporaryDirectory(prefix="qq_bounded_alloc_rv32_") as name:
+        tmp = Path(name).resolve()
         direct = direct_runner("x86_64-linux", ROOT) == ()
-        probe = build_probe(compiler, ROOT, Path(temp), os.environ, direct=direct)
+        probe = build_probe(compiler, ROOT, tmp, os.environ, direct=direct)
         for profile in ("debug", "release"):
-            work = Path(temp) / profile
+            work = tmp / profile
             check_case(compiler, probe, qemu, work / "direct", profile, "direct", DIRECT, b"E+O\n", indirect=False)
             check_case(compiler, probe, qemu, work / "dispatch", profile, "dispatch", DISPATCH, b"S+\n", indirect=True)
     return 0

@@ -39,12 +39,31 @@ main() uint!overflow uses mem state:
  _checked_add(next,1)?
 """
 
+MIXED_CALL = f"""\
+mut ledger uint=0
+
+_mix(a,b,c,d,e,f,g word,h uint,i word,j uint) uint uses state:
+ ledger+=(a+2*b+3*c+4*d+5*e+6*f+7*g+8*i) as uint
+ (h^j)+ledger
+
+main() uint uses mem state:
+ value=load({INPUT:#x} as const *uint)
+ _mix(1,2,3,4,5,6,7,value,9,0x123456789abcdef0)
+"""
+
 # Preserve a present zero and carry into the high word of an optional result.
 WIDE_CASES = ((0, 0x897654321), (MAX, 0),
               (0x1234567800000001, 0x1234567800000002), (0x12345678FFFFFFFF, 0x1234567900000000))
 
 # The first addition catches overflow. The second can return the error tag as data in a1 or propagate it in a2.
 FALLIBLE_CASES = ((MAX, 0x897654321), ((OVERFLOW << 32) - 2, OVERFLOW << 32), (MAX - 1, None))
+
+
+# Seven words leave a7 for the low half of value. The high half and the last two arguments use the stack.
+# Distinct results cover high bits, carry from the low half and full-width wraparound.
+MIXED_CASES = ((0, 0x123456789ABCDFC4), (0xFFFFFFFF, 0x12345678654321E3),
+               (0x100000000, 0x123456799ABCDFC4), (0x123456786543210F, 0x1000000D3),
+               (0xEDCBA987654321DC, 0))
 
 
 def initializer_data(raw: bytes) -> bytes:
@@ -123,11 +142,14 @@ def main():
                 checked_image(qq, probe, tmp / f"{profile}-{value}", profile, program)
             wide = checked_image(qq, probe, tmp / f"{profile}-wide", profile, WIDE)
             fallible = checked_image(qq, probe, tmp / f"{profile}-fallible", profile, FALLIBLE)
-            print(f"PASS {profile} replayed five RV32 initializer receipts and matched ordinary builds")
+            mixed = checked_image(qq, probe, tmp / f"{profile}-mixed", profile, MIXED_CALL)
+            print(f"PASS {profile} replayed six RV32 receipts and matched ordinary builds")
             if emulator:
                 check_wide(emulator, wide, WIDE_CASES, fallible=False)
                 check_wide(emulator, fallible, FALLIBLE_CASES, fallible=True)
                 print(f"PASS {profile} QEMU wide optional and fallible results at reset and on return")
+                check_wide(emulator, mixed, MIXED_CASES, fallible=False)
+                print(f"PASS {profile} QEMU mixed register and stack arguments at reset and on return")
 
 
 if __name__ == "__main__":
