@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import audit_spread
 from check import response_bytes, workload
 import load
 from report import summarize
@@ -15,6 +16,19 @@ import run
 
 
 class ClientUsageTest(unittest.TestCase):
+    def test_independent_replay_topology(self):
+        servers, clients = [12, 16], [14, 15]
+        masks = ["12-13", "16-17", "14-15", "14-15"]
+        hardware = dict(server_cpus=servers, load_cpus=clients, siblings=masks)
+        audit_spread.verify_topology(hardware, servers, clients)
+        for bad in (["12-13", "12-13", "14-15", "14-15"],
+                    ["12-13", "14-15", "14-15", "14-15"]):
+            with self.subTest(masks=bad), self.assertRaisesRegex(ValueError, "shared server physical core"):
+                audit_spread.verify_topology(dict(hardware, siblings=bad), servers, clients)
+        for bad in (masks[:-1], [*masks[:-1], None]):
+            with self.subTest(masks=bad), self.assertRaisesRegex(ValueError, "invalid saved physical cores"):
+                audit_spread.verify_topology(dict(hardware, siblings=bad), servers, clients)
+
     def test_two_load_workers_with_or_without_a_sibling_cpu(self):
         siblings = {12: "12,28", 13: "13,29", 28: "12,28", 29: "13,29"}
         masks = ([13], [13, 29])

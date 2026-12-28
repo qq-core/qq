@@ -47,6 +47,17 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def verify_topology(hardware, server_cpus, load_cpus):
+    require(hardware["server_cpus"] == server_cpus, "server CPUs")
+    require(hardware["load_cpus"] == load_cpus, "load CPUs")
+    siblings = hardware["siblings"]
+    count = len(server_cpus)
+    require(isinstance(siblings, list) and len(siblings) == count + len(load_cpus)
+            and all(isinstance(group, str) and group for group in siblings), "invalid saved physical cores")
+    servers = set(siblings[:count])
+    require(len(servers) == count and servers.isdisjoint(siblings[count:]), "shared server physical core")
+
+
 def workload(round_index, profile):
     if profile == "hot":
         return [(1 + 13 * round_index % 64, 1 + (37 * round_index + 7) % 64, 19 + 47 * round_index % 997)]
@@ -263,10 +274,7 @@ def main():
     require(digest(build / "measure") == manifest["launcher_sha256"], "launcher hash")
     verify_qq_receipt(build, manifest)
     verify_reference_receipts(build, manifest["arms"])
-    require(settings["hardware"]["server_cpus"] == args.server_cpus, "server CPUs")
-    require(settings["hardware"]["load_cpus"] == args.load_cpus, "load CPUs")
-    siblings = settings["hardware"]["siblings"]
-    require(len(siblings) == len(set(siblings)) == len(cpus), "physical cores")
+    verify_topology(settings["hardware"], args.server_cpus, args.load_cpus)
     oha = Path(shutil.which(args.oha) or args.oha).absolute()
     require(oha.is_file() and settings["oha"]["sha256"] == digest(oha), "oha")
     for field in ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks",
