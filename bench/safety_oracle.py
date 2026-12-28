@@ -104,7 +104,7 @@ else:
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STD_DIR = os.path.join(ROOT, "std")
-DEFAULT_STAGE0 = os.path.join(ROOT, "target", "release", "qq")
+DEFAULT_STAGE0 = os.path.join(ROOT, "target", "release", "qqc")
 DEFAULT_SELFHOST = os.path.join(ROOT, "bin", "qq")
 
 DIAG_RE = re.compile(r"\b(E\d{3})\b")
@@ -7943,6 +7943,10 @@ def _run_leak_check(case: GeneratedCase, backend: str, bin_path: str, env: dict[
                 f"[{backend}] heap leak detected: {leak_lines[0][:120]}",
                 "\n".join(leak_lines[:6]), full_code,
             )
+        return Finding(
+            case.seed, case.category, case.template, f"LEAK_CHECK_FAIL_{backend.upper()}", "P0_CRASH",
+            f"[{backend}] `leaks --atExit` failed with exit {l_rc}", combined.strip()[:400], full_code,
+        )
     return None
 
 
@@ -8386,7 +8390,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument("-j", "--jobs", type=int, default=min(len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 2), 4), help="Parallel worker count (default min(cpus, 4))")
     ap.add_argument("--skip-interp", action="store_true", help="Skip interpreter differential execution")
     ap.add_argument("--skip-c11", action="store_true", help="Skip C11 (-t native) differential execution on Wave 3/4 accepted cases")
-    ap.add_argument("--skip-leaks", action="store_true", help="Skip macOS `leaks --atExit` heap-leak verification")
+    leaks = ap.add_mutually_exclusive_group()
+    leaks.add_argument("--skip-leaks", action="store_true", help="Skip macOS `leaks --atExit` heap-leak verification")
+    leaks.add_argument("--require-leaks", action="store_true", help="Fail without macOS heap-leak coverage")
     ap.add_argument("-v", "--verbose", action="store_true", help="Print full reproducers for unique findings")
     ap.add_argument("--json-out", default=None, help="Optional JSON report path")
     return ap.parse_args(argv)
@@ -8394,6 +8400,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
+    if args.require_leaks and not HAS_MACOS_LEAKS:
+        print("error: --require-leaks needs macOS and the leaks tool", file=sys.stderr)
+        return 2
     stage0_bin = os.path.abspath(args.qq)
     selfhost_bin = os.path.abspath(args.selfhost)
     for label, path in (("stage0", stage0_bin), ("selfhost", selfhost_bin)):
@@ -8495,6 +8504,9 @@ def main(argv: list[str]) -> int:
         with open(args.json_out, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2)
 
+    if args.require_leaks and not ran_leaks:
+        print("error: no macOS heap-leak checks ran", file=sys.stderr)
+        return 1
     return 0 if not unique else 1
 
 

@@ -107,8 +107,8 @@ jobs:
               ("test_pkg_link_default", [sys.executable, "-B", "bench/test_pkg_link_default.py", "--qq", "./bin/qq"]),
               ("safety_oracle", [
                   sys.executable, "bench/safety_oracle.py",
-                  "--seeds", "120", "--skip-leaks", "-j", str(j_sm),
-                  "--qq", "./target/release/qq", "--selfhost", "./bin/qq",
+                  "--seeds", "300", "--require-leaks", "-j", str(j_sm),
+                  "--qq", "./target/release/qqc", "--selfhost", "./bin/qq",
               ]),
               ("lsp_session", [sys.executable, "bench/lsp_session.py"]),
               ("test_cli_bench", [sys.executable, "-B", "bench/test_cli_bench.py", "--qq", "./bin/qq"]),
@@ -352,8 +352,13 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-      - name: Repro, native shared/static libraries, TSan, and ASan+UBSan+LSan (parallel)
+      - name: Repro, native shared/static libraries, and TSan (parallel)
         run: python3 -B bench/ci_linux_repro.py
+
+      - name: Full strict safety matrix and ASan, UBSan, and LSan suites
+        run: |
+          QQ_STD=std python3 -B bench/safety_matrix.py --both --strict
+          QQ_STD=std python3 -B bench/torture_sanitizers.py --suite all --compiler both --strict-warnings
 
       - name: Verify core storage operations with CBMC and Z3
         timeout-minutes: 6

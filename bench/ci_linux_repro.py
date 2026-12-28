@@ -1,21 +1,13 @@
-"""Run the Linux reproduction and sanitizer suites concurrently in CI."""
+"""Run Linux reproducibility, library, and thread sanitizer checks in parallel."""
 
 from concurrent.futures import ThreadPoolExecutor
 import os, subprocess, sys, time
 
 env = {**os.environ, "QQ_STD": "std"}
 cpus = os.cpu_count() or 4
-j_san = max(2, min(6, cpus - 2))
 j_sub = max(2, min(4, cpus // 2))
-# LPT order: launch ASan+UBSan and repro_check first alongside dylib/TSan/.so on 8-vCPU runners.
+# Start reproducibility first so the shorter checks can finish alongside it.
 suites = [
-    ("torture_sanitizers", [
-        sys.executable, "bench/torture_sanitizers.py",
-        "--qq", "./bin/qq", "--qqc", "./target/release/qqc",
-        "--suite", "stdlib,examples",
-        "--examples-filter", "hello,ui_demo,kv_demo,serde_demo,dylib_math,ledger,frames,multi/main,interfaces",
-        "-j", str(j_san),
-    ]),
     ("repro_check", [sys.executable, "bench/repro_check.py", "--strict", "-j", str(j_sub)]),
     ("test_dylib", [sys.executable, "bench/test_dylib.py", "--qq", "./bin/qq", "-j", str(j_sub)]),
     ("torture_tsan", [
