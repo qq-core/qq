@@ -54,6 +54,7 @@ def build_cases() -> list[Case]:
     from . import modules, declarations, initialization, parallel, moves, defer, escapes
     from . import aliasing, slices, splits, invalidation, views, fields, guards, mutability, indirect
     from . import cleanup_alias, iteration, transfer, projection, store_alias, cursor, wide_call, borrow_gaps
+    from . import indexed_text
     from . import closures, destruction, replacement, replace, implicit, pending, discard, wire, view_coerce
     from . import temp_owner_drops
 
@@ -87,6 +88,7 @@ def build_cases() -> list[Case]:
         *iteration.CASES,
         *transfer.CASES,
         *projection.CASES,
+        *indexed_text.CASES,
         *store_alias.CASES,
         *borrow_gaps.CASES,
         *cursor.CASES,

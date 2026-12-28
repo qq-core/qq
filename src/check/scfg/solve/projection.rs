@@ -63,7 +63,9 @@ fn indexed_pointer_prefix(c: &Checked, mut id: ExprId) -> Option<(ExprId, Vec<Op
             }
             Expr::Index { base, .. } => {
                 suffix.push(None);
-                if !matches!(c.types.get(c.ty_of(*base)), Ty::Array { .. } | Ty::Ptr { .. } | Ty::Slice { .. }) { return None; }
+                let ty = c.ty_of(*base);
+                if c.types.is_slice_like(ty) { return Some((*base, suffix)); }
+                if !matches!(c.types.get(ty), Ty::Array { .. } | Ty::Ptr { .. }) { return None; }
                 *base
             }
             Expr::Deref(base) => *base,

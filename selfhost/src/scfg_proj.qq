@@ -59,30 +59,33 @@ _pointer_field(sm *Sema, eid uint) bool:
  false
 
 // The address operation reads the evaluated pointer, including across an index branch.
-pkg indexed_source(sm *Sema, cfg const *Scfg, at, inner uint, suffix *Vec<uint>) uint uses alloc:
- if inner==NO || inner>=sm.ctx.exprs.len || sm.ctx.exprs[inner].kind!=EK_INDEX: return NO
- cur=inner; pref=NO
+pkg indexed_source(sm *Sema,cfg const *Scfg,at,inner uint,suffix *Vec<uint>) uint uses alloc:
+ if inner==NO||inner>=sm.ctx.exprs.len||sm.ctx.exprs[inner].kind!=EK_INDEX: return NO
+ cur=inner;pref=NO
  for _..64:
-  if cur==NO || cur>=sm.ctx.exprs.len: return NO
-  ex=sm.ctx.exprs[cur]; base=NO
+  if cur==NO||cur>=sm.ctx.exprs.len: return NO
+  ex=sm.ctx.exprs[cur];base=NO
   if ex.kind==EK_FIELD:
-   if cur>=sm.einfo.len || sm.einfo[cur].rk!=RK_FIELD: return NO
-   suffix.push(sm.einfo[cur].r2); base=ex.a
+   if cur>=sm.einfo.len||sm.einfo[cur].rk!=RK_FIELD: return NO
+   suffix.push(sm.einfo[cur].r2);base=ex.a
   elif ex.kind==EK_INDEX:
-   suffix.push(NO); base=ex.a
-   if base>=sm.einfo.len || sm.einfo[base].ty>=sm.tys.len || !(sm.tys[sm.einfo[base].ty].kind in K_ARRAY,K_PTR,K_SLICE): return NO
+   suffix.push(NO);base=ex.a
+   if base>=sm.einfo.len||sm.einfo[base].ty>=sm.tys.len: return NO
+   kind=sm.tys[sm.einfo[base].ty].kind
+   if kind in K_STR,K_BYTES,K_SLICE:
+    pref=base;break
+   if !(kind in K_ARRAY,K_PTR): return NO
   elif ex.kind==EK_DEREF: base=ex.a
   else: return NO
-  if base<sm.einfo.len && sm.einfo[base].ty<sm.tys.len && (sm.tys[sm.einfo[base].ty].kind in K_PTR,K_SLICE):
-   pref=base; break
+  if base<sm.einfo.len&&sm.einfo[base].ty<sm.tys.len&&(sm.tys[sm.einfo[base].ty].kind in K_PTR,K_SLICE):
+   pref=base;break
   cur=base
  if pref==NO: return NO
  j=at
  while j>0:
-  j--; o=cfg.ops[j]
-  if o.origin_expr==pref && o.dst!=NO && (o.kind in SC_ASSIGN,SC_COPY,SC_MOVE,SC_BORROW,SC_CALL): return o.dst
+  j--;o=cfg.ops[j]
+  if o.origin_expr==pref&&o.dst!=NO&&(o.kind in SC_ASSIGN,SC_COPY,SC_MOVE,SC_BORROW,SC_CALL): return o.dst
  NO
-
 _indexed_address(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, inner, dst uint) bool uses alloc:
  if st.current_op==0: return false
  use suffix=vec.new<uint>()
