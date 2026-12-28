@@ -13,6 +13,11 @@ import tempfile
 from threading import Barrier
 from time import monotonic, sleep
 
+if __package__:
+    from .driver import run_fault
+else:
+    from driver import run_fault
+
 MAGIC = bytes.fromhex("d9 d5 05 f9 20 a1 63 d7")
 
 
@@ -68,16 +73,18 @@ def prepare(path, data, log):
     journal(path).write_bytes(log)
 
 
-def invoke(exe, path, bump=False, codes=(0,), injection=None):
+def invoke(exe, path, bump=False, codes=(0,), injection=None, target=None):
     args = [exe, path] + (["bump"] if bump else [])
-    settings = None
     if injection:
         lib, spec = injection
-        settings = dict(os.environ, LD_PRELOAD=str(lib), QQLITE_FAULT=spec)
-    proc = subprocess.run(args, env=settings, timeout=15)
+        proc = run_fault(args, lib, spec, target, stdout=subprocess.PIPE, timeout=15)
+        if target is not None and proc.returncode == 88:
+            raise ValueError(f"{spec} did not target {target.name}")
+    else:
+        proc = subprocess.run(args, timeout=15)
     if proc.returncode not in codes:
         raise ValueError(f"unexpected exit {proc.returncode}, {args}, wanted {codes}, injection={injection}")
-    return proc.returncode
+    return proc
 
 
 def compare(exe, path, damaged, log, original, version=0):
@@ -92,9 +99,10 @@ def compare(exe, path, damaged, log, original, version=0):
     journal(path).unlink(missing_ok=True)
 
 
-def image(data, size, sector, seed=0xFFFFFFFE):
-    count = len(data) // size
-    header = struct.pack(">8s5I", MAGIC, count, seed, count, sector, size)
+def image(data, size, sector, seed=0xFFFFFFFE, records=None):
+    pages = len(data) // size
+    count = pages if records is None else records
+    header = struct.pack(">8s5I", MAGIC, count, seed, pages, sector, size)
     out = bytearray(header.ljust(sector, b"\x00"))
     for i in range(count):
         page = data[i * size:(i + 1) * size]
@@ -136,29 +144,84 @@ def malformed(exe, path, database, log, size, sector):
 
 
 def interrupts(exe, path, original, damaged, log, bumped, fault):
-    cases = (
-        "fsync:1:fail", "fsync:1:kill", "pwrite:1:fail", "pwrite:1:short", "pwrite:2:tear",
-        "pwrite:3:kill", "ftruncate:1:fail", "fsync:2:fail", "fsync:2:kill", "ftruncate:2:kill", "fsync:3:fail",
-    )
-    for spec in cases:
-        prepare(path, damaged + b"extra", log)
-        code = 0 if spec.endswith("short") else 5 if spec.endswith("fail") else 86
-        invoke(exe, path, codes=(code,), injection=(fault, spec))
-        if spec not in ("pwrite:1:short", "fsync:3:fail") and journal(path).read_bytes() != log:
-            raise ValueError(f"rollback records lost during {spec}")
-        compare(exe, path, path.read_bytes(), journal(path).read_bytes(), original)
+    sidecar = journal(path)
+    before = damaged + b"extra"
 
-    cases = (
-        "fsync:1:fail", "fsync:2:fail", "pwrite:1:fail", "pwrite:1:kill", "pwrite:1:tear", "pwrite:1:short",
-        "fsync:3:kill", "fsync:3:fail", "ftruncate:1:kill", "ftruncate:1:fail", "fsync:4:kill", "fsync:4:fail",
-    )
-    for spec in cases:
-        prepare(path, original, b"")
+    def preimage(data, spec):
+        # The header update journals every page in the first 4096-byte sector.
+        seed = int.from_bytes(data[12:16], "big")
+        if data != image(original, 512, 4096, seed, records=8):
+            raise ValueError(f"incomplete journal preimage at {spec}")
+
+    def stop(spec, target, bump=False):
+        identify = spec.endswith("identify")
+        if identify:
+            names = set(path.parent.iterdir())
         code = 0 if spec.endswith("short") else 5 if spec.endswith("fail") else 86
-        invoke(exe, path, bump=True, codes=(code,), injection=(fault, spec))
-        committed = spec == "pwrite:1:short" or spec.startswith("fsync:4:")
-        snapshot = bumped if committed else original
-        compare(exe, path, path.read_bytes(), journal(path).read_bytes(), snapshot, int(committed))
+        proc = invoke(exe, path, bump=bump, codes=(code,), injection=(fault, spec), target=target)
+        if identify:
+            # The stage has a random name. Match the descriptor to the only
+            # new file before opening SQLite or allowing a retry.
+            staged = set(path.parent.iterdir()) - names
+            if len(staged) != 1:
+                raise ValueError("expected a single unpublished journal")
+            stage = staged.pop()
+            stat = stage.stat()
+            if tuple(map(int, proc.stdout.split())) != (stat.st_dev, stat.st_ino):
+                raise ValueError("first sync did not target the staged journal")
+            preimage(stage.read_bytes(), spec)
+        return path.read_bytes(), sidecar.read_bytes()
+
+    # Inspect both files before retrying. Replaying the journal can hide a
+    # premature sync or a missing write in the interrupted operation.
+    for point, target, expected, remaining in (
+        ("fsync:1", sidecar, before, log),
+        ("ftruncate:1", path, original + b"extra", log),
+        ("fsync:2", path, original, log),
+        ("ftruncate:2", sidecar, original, log),
+        ("fsync:3", sidecar, original, b""),
+    ):
+        for action in ("kill", "fail"):
+            prepare(path, before, log)
+            spec = f"{point}:{action}"
+            db, raw = stop(spec, target)
+            if (db, raw) != (expected, remaining):
+                raise ValueError(f"wrong rollback images at {spec}")
+            compare(exe, path, db, raw, original)
+
+    # The staged preimage must reach disk before rename. The directory sync
+    # publishes that name before the database changes.
+    for point, target, expected, hot in (
+        ("fsync:1", None, original, False),
+        ("fsync:2", path.parent, original, True),
+        ("fsync:3", path, bumped, True),
+        ("ftruncate:1", sidecar, bumped, True),
+        ("fsync:4", sidecar, bumped, False),
+    ):
+        for action in ("identify" if point == "fsync:1" else "kill", "fail"):
+            prepare(path, original, b"")
+            spec = f"{point}:{action}"
+            db, raw = stop(spec, target, True)
+            if db != expected or bool(raw) != hot:
+                raise ValueError(f"wrong publication images at {spec}")
+            if hot:
+                preimage(raw, spec)
+            committed = point == "fsync:4"
+            compare(exe, path, db, raw, bumped if committed else original, int(committed))
+
+    for bump, writes in ((False, ("1:fail", "1:short", "2:tear", "3:kill")),
+                         (True, ("1:fail", "1:kill", "1:tear", "1:short"))):
+        for write in writes:
+            prepare(path, original if bump else before, b"" if bump else log)
+            spec = f"pwrite:{write}"
+            db, raw = stop(spec, path, bump)
+            complete = write.endswith("short")
+            if bump and not complete:
+                preimage(raw, spec)
+            elif raw != (b"" if complete else log):
+                raise ValueError(f"wrong journal after {spec}")
+            committed = bump and complete
+            compare(exe, path, db, raw, bumped if committed else original, int(committed))
 
 
 def contend(exe, path, original):
@@ -181,7 +244,7 @@ def contend(exe, path, original):
             # A fixed number of nonblocking opens can expire during a single SQLite commit.
             deadline = monotonic() + busy_seconds
             attempts = 0
-            while invoke(exe, path, bump=True, codes=(0, 4)) == 4:
+            while invoke(exe, path, bump=True, codes=(0, 4)).returncode == 4:
                 attempts += 1
                 left = deadline - monotonic()
                 if left <= 0:
@@ -380,7 +443,7 @@ def exercise(exe, folder, fault):
             contend(exe, path, original)
     recover_initial(exe, folder / "journal-initial.db", fault)
     print(f"PASS {exe.name} rollback, 8 SQLite spills, 27 comparisons, 43 rejected layouts, 24 updates"
-          + (", 26 injected faults" if fault else ""))
+          + (", 31 injected faults" if fault else ""))
 
 
 if __name__ == "__main__":
@@ -391,4 +454,4 @@ if __name__ == "__main__":
     parser.add_argument("--fault", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        run(args.exe.resolve(), Path(tmp), args.fault.resolve() if args.fault else None)
+        run(args.exe.resolve(), Path(tmp).resolve(), args.fault.resolve() if args.fault else None)

@@ -3,6 +3,7 @@
 // QQLITE_FAULT_FILE optionally checks which file received that call.
 #define _GNU_SOURCE
 #include <errno.h>
+#include <stdint.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +30,13 @@ static int inject(int fd, const char *name) {
         struct stat target, actual;
         if (stat(path, &target) || fstat(fd, &actual) ||
             target.st_dev != actual.st_dev || target.st_ino != actual.st_ino) _exit(88);
+    }
+    // The stage name is not known to the test until the process stops.
+    if (!strcmp(action, "identify")) {
+        struct stat st;
+        if (fstat(fd, &st) || dprintf(STDOUT_FILENO, "%ju %ju\n", (uintmax_t)st.st_dev, (uintmax_t)st.st_ino) < 0)
+            _exit(87);
+        _exit(86);
     }
     if (!strcmp(action, "kill")) _exit(86);
     if (!strcmp(action, "fail")) {

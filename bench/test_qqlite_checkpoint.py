@@ -14,17 +14,16 @@ import tempfile
 
 import test_qqlite_durability as wal
 from qqlite.durability import checkpoint_counters, checkpoint_faults
-from qqlite.durability.driver import HERE, ROOT
+from qqlite.durability.driver import HERE, ROOT, run_fault
 
 VALUE = "SELECT value FROM t WHERE id=1"
 UPDATE = "UPDATE t SET value=value+1 WHERE id=1"
 
 
 def invoke(exe, path, mode, fault=None, spec=None, code=0, target=None):
-    settings = dict(os.environ, LD_PRELOAD=str(fault), QQLITE_FAULT=spec) if fault else None
-    if target is not None:
-        settings["QQLITE_FAULT_FILE"] = str(target)
-    run = subprocess.run([exe, path, mode], env=settings, stdout=subprocess.PIPE, timeout=20)
+    command = [exe, path, mode]
+    options = dict(stdout=subprocess.PIPE, timeout=20)
+    run = run_fault(command, fault, spec, target, **options) if fault else subprocess.run(command, **options)
     if target is not None and run.returncode == 88:
         raise ValueError(f"{spec} did not target {target.name}")
     if run.returncode not in ((code,) if isinstance(code, int) else code) or (run.returncode and run.stdout):
