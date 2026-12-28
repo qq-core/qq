@@ -80,21 +80,32 @@ Index._prepare(data Sources,pi uint) bool uses alloc mem io:
  _dirs[pi]=copy
  true
 
-Index._find(pi uint,dir,path str) uint uses alloc:
- rel=if str.ends_with(path,".qq"): path else: join2(&_sp,path,".qq")
- clean=if str.contains(rel,"./"): norm_path(&_sp,rel) else: rel
- _files[pi].get(join_raw(&_sp,dir,clean)) ?? NO
+// The map reads the lookup key without keeping its bytes.
+_find(files const *map.StrMap,key *Buf,dir,fragment str) uint uses alloc:
+ key.clear()
+ if dir.len>0&&dir!=".":
+  key.push(dir)
+  if dir[dir.len-1]!='/': key.push_byte('/')
+ start=key.len
+ key.push(fragment)
+ if !str.ends_with(fragment,".qq"): key.push(".qq")
+ if str.contains(fragment,"./"):
+  use clean=path.norm(key.as_str()[start..])
+  key.truncate(start)
+  key.push(clean.as_str())
+ files.get(key.as_str()) ??NO
 
-Index._peer(data Sources,pi uint,fp,path str) uint uses alloc mem io:
+Index._peer(data Sources,key *Buf,pi uint,fp,path str) uint uses alloc mem io:
  if !_prepare(data,pi): return NO
- here=_find(pi,str.path_dir(fp),path)
- if here!=NO: here else: _find(pi,_dirs[pi],path)
+ files=&_files[pi]
+ here=_find(files,key,str.path_dir(fp),path)
+ if here!=NO: here else: _find(files,key,_dirs[pi],path)
 
-Index._resolve(data Sources,pi uint,fp,path str,implicit bool=false) uint uses alloc mem io:
+Index._resolve(data Sources,key *Buf,pi uint,fp,path str,implicit bool=false) uint uses alloc mem io:
  pins=data.pins
  if pi>=pins.len || !is_safe_rel_path(path) || !has_rel_seg(path): return NO
  if implicit:
-  local=_peer(data,pi,fp,path)
+  local=_peer(data,key,pi,fp,path)
   if local!=NO: return local
  dep=path
  rest=""
@@ -107,14 +118,15 @@ Index._resolve(data Sources,pi uint,fp,path str,implicit bool=false) uint uses a
   child=pkg_lock.find_pkg(pins,dep)
   if child==NO || !_prepare(data,child): return NO
   dir=_dirs[child]
+  files=&_files[child]
   if rest.len==0:
    for base in ["lib",dep,"main"]:
-    hit=_find(child,dir,base)
+    hit=_find(files,key,dir,base)
     if hit!=NO: return hit
   else:
-   hit=_find(child,dir,rest)
+   hit=_find(files,key,dir,rest)
    if hit!=NO: return hit
- if implicit: NO else: _peer(data,pi,fp,path)
+ if implicit: NO else: _peer(data,key,pi,fp,path)
 
 Index._parse(id uint) uses alloc mem io:
  if _sources[id].parsed: return
@@ -150,6 +162,7 @@ _forwards(ctx const *Ctx,im Import,name str) bool:
 // The package scan uses a private index and keeps the same cycle guard.
 pkg Index.origin(ctx const *Ctx,im Import,name str,inputs ?Sources,implicit bool) ?Import uses alloc mem io:
  if is_priv(name): return none
+ use key=str.buf_new()
  first=im.target
  if implicit && inputs==none:
   j=ctx.mods.len
@@ -165,7 +178,7 @@ pkg Index.origin(ctx const *Ctx,im Import,name str,inputs ?Sources,implicit bool
   if !found: return none
  else:
   data=inputs else return none
-  first=_resolve(data,current,ctx.files[0].path,im.path,implicit)
+  first=_resolve(data,&key,current,ctx.files[0].path,im.path,implicit)
   if first==NO: return none
   _parse(first)
   if _sources[first].count==0: return none
@@ -190,6 +203,6 @@ pkg Index.origin(ctx const *Ctx,im Import,name str,inputs ?Sources,implicit bool
     e=_edges[i]
     if e.name!=name: continue
     if str.starts_with(e.path,"std/"): return Import{path=e.path target=NO}
-    child=_resolve(data,file.pi,file.fp,e.path)
+    child=_resolve(data,&key,file.pi,file.fp,e.path)
     if child!=NO: todo.push(child)
  none
