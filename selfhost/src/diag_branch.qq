@@ -1,0 +1,23 @@
+import ast.*
+
+_is_body(ctx const *Ctx,start,count,eid uint) bool:
+ if count!=1: return false
+ st=ctx.stmts[ctx.ids[start]]
+ st.kind==SK_EXPR&&st.a==eid
+
+_has_branch_body(ctx const *Ctx,eid uint) bool:
+ for i..ctx.stmts.len:
+  st=ctx.stmts[i]
+  if st.kind!=SK_IF: continue
+  d=ctx.ifs[st.a]
+  if _is_body(ctx,d.th_s,d.th_n,eid)||_is_body(ctx,d.eb_s,d.eb_n,eid): return true
+  for j..d.el_n:
+   el=ctx.elifs[d.el_s+j]
+   if _is_body(ctx,el.b_s,el.b_n,eid): return true
+ false
+
+pkg empty_if_body(ctx *Ctx,id uint,ex Expr) bool uses alloc mem io:
+ if ex.c!=0||!_has_branch_body(ctx,id): return false
+ msg="empty '{}' is a record literal here. Put a single '{}' directly after the condition or 'else'"
+ err_code(ctx,"E116",ex.file,ex.line,ex.col,msg)
+ true

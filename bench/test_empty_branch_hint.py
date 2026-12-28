@@ -75,6 +75,41 @@ def check_braced_handler(compiler: Path, source: Path):
             raise AssertionError((compiler, row))
 
 
+def check_untyped_empty_branch(compiler: Path, source: Path):
+    hint = "empty '{}' is a record literal here. Put a single '{}' directly after the condition or 'else'"
+    else_branch = (" if _=opt: return 2\n else@\n", 4)
+    generic = "struct literal requires a struct type"
+    controls = (
+        (HEAD + " if _=opt { {} }\n" + TAIL, 2, 13, hint),
+        (HEAD + " if _=opt:\n  ({})\n" + TAIL, 3, 4, hint),
+        (HEAD + " {}\n" + TAIL, 2, 2, generic),
+        (HEAD + " if _=opt:\n  {}\n  return 0\n" + TAIL, 3, 3, generic),
+        ("choose(ok bool) uint:\n out=if ok:\n  {}\n else: 1\n out\n", 3, 3, generic),
+    )
+    for flags in ((), ("--safety-cfg-cutover",)):
+        for branch, line in (*BRANCHES, else_branch):
+            body = HEAD + branch + TAIL
+            source.write_text(body.replace("@", ":\n  {}"), encoding="utf-8")
+            rc, row = run(compiler, source, *flags)
+            if rc != 1 or diagnostic_signature(row) != [("E116", line, 3, hint)]:
+                raise AssertionError((compiler, branch, flags, row))
+            source.write_text(body.replace("@", " {}"), encoding="utf-8")
+            rc, row = run(compiler, source, *flags)
+            if rc != 0 or not row["ok"]:
+                raise AssertionError((compiler, branch, flags, row))
+
+        for body, line, col, msg in controls:
+            source.write_text(body, encoding="utf-8")
+            rc, row = run(compiler, source, *flags)
+            if rc != 1 or diagnostic_signature(row) != [("E116", line, col, msg)]:
+                raise AssertionError((compiler, body, flags, row))
+
+        source.write_text("struct R: n uint\nselect(b bool) R:\n if b:\n  {}\n else: R{1}\n", encoding="utf-8")
+        rc, row = run(compiler, source, *flags)
+        if rc != 0 or not row["ok"]:
+            raise AssertionError((compiler, flags, row))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -99,6 +134,7 @@ def main():
                 raise AssertionError((compiler, row))
             check_braced_callback(compiler, source)
             check_braced_handler(compiler, source)
+            check_untyped_empty_branch(compiler, source)
     print("Missing and indented statement branch diagnostics and repairs agree")
 
 

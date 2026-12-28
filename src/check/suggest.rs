@@ -179,9 +179,22 @@ impl Checker<'_> {
         }
     }
 
-    // Void calls separated by statement boundaries cannot be record fields.
-    pub(super) fn if_block_error(&mut self, arena: &Arena, id: ExprId, fields: &[LitField]) -> bool {
+    pub(super) fn if_block_error(&mut self, arena: &Arena, id: ExprId, fields: &[LitField], stmt: bool) -> bool {
         let span = arena.get_expr(id).1;
+        let is_body = |body: &[StmtId]| matches!(body,
+            [s] if matches!(arena.get_stmt(*s).0, Stmt::Expr(e) if *e == id));
+        if fields.is_empty() {
+            if stmt && arena.stmts.iter().any(|(s, _)| matches!(s,
+                Stmt::If { then_body, elifs, else_body, .. }
+                    if is_body(then_body) || is_body(else_body) || elifs.iter().any(|(_, _, b)| is_body(b))
+            )) {
+                self.diags.error("E116", span,
+                    "empty '{}' is a record literal here. Put a single '{}' directly after the condition or 'else'");
+                return true;
+            }
+            return false;
+        }
+        // Void calls separated by statement boundaries cannot be record fields.
         let Some(f) = self.sm.files.get(span.file.0 as usize) else { return false };
         let open = span.start as usize;
         let Some(head) = f.src.get(..open) else { return false };
@@ -208,7 +221,7 @@ impl Checker<'_> {
         if !matches!(tail.trim(), "" | ";") { return false; }
         if !arena.stmts.iter().any(|(s, _)| matches!(s,
             Stmt::If { then_body, elifs, else_body, .. } if elifs.is_empty() && else_body.is_empty()
-            && then_body.len() == 1 && matches!(arena.get_stmt(then_body[0]).0, Stmt::Expr(x) if *x == id)
+            && is_body(then_body)
         )) { return false; }
         let at = prefix.len();
         let sep = if at + 1 < open || prefix.ends_with([' ', '\t']) { "" } else { " " };

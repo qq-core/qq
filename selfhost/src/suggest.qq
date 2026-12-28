@@ -27,7 +27,7 @@ _scope_hint(ctx *Ctx,ex Expr) uses alloc mem io:
 
 literal_error(sm *Sema,id uint,ex Expr,st uint,check_block,stmt bool) uses alloc mem io:
  if check_block:
-  if _if_block_error(sm,id,ex): return
+  if (stmt&&diag_branch.empty_if_body(sm.ctx,id,ex))||_if_block_error(sm,id,ex): return
   if stmt && _call_only_scope(sm,ex):
    _scope_hint(sm.ctx,ex)
    return

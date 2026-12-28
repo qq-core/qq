@@ -107,7 +107,7 @@ impl Checker<'_> {
             for lf in fields { self.check_expr(arena, ctx, lf.value, Some(self.types.error)); }
             if ctx.report && !scope && (st != self.types.error || untyped) {
                 if untyped && before == self.diags.items.len() {
-                    if self.if_block_error(arena, id, fields) { return self.types.error; }
+                    if self.if_block_error(arena, id, fields, stmt) { return self.types.error; }
                     if stmt && self.call_only_scope(arena, span, fields) {
                         self.scope_error(span);
                         return self.types.error;
