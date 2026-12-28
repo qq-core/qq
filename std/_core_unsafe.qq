@@ -28,7 +28,7 @@ pkg replace<T>(dst *T,val T) T:
  else: trust:
   slot=dst as *mem.Uninit<T>
   old=slot.take()
-  slot.write(val)
+  store(dst,val)
   old
 
 // The two live slots are identical or disjoint. Never take the same owner twice.
