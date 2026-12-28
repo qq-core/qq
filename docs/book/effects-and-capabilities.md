@@ -2,7 +2,7 @@
 
 You can count readings in a program with no screen, no clock and no network. You can also print the count to a terminal or send it to another machine. Keeping the counting function separate lets you use it in all three places.
 
-An effect describes an operation a function can perform. A `uses` list tells callers which effects the function allows. Let's start with a call where it's easy to miss one.
+An effect describes an operation a function can perform. A public function's `uses` list tells callers which effects they need to allow. Let's start with a call where it's easy to miss one.
 
 ## Follow an effect through a call
 

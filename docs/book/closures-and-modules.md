@@ -41,9 +41,29 @@ Notice what happens if you rerun the test after that last change. It still passe
 
 We passed `critical` by name in the first assertion. Can we store it in a variable and pass that instead?
 
-In `meter.qq`, add `rule fn(uint) bool=critical` just above the first assertion. Change `count_if(samples,critical)` to `count_if(samples,rule)` and run `qq check meter.qq`.
+Let's try just that first call. Save this shorter version as `meter.qq` and run `qq check meter.qq`.
 
-The compiler reports `error[E116]: argument 2 of 'count_if' expects 'Fn(uint) bool', got 'fn(uint) bool'`. Look closely at the two types. The only difference in spelling is the capital `F`.
+```qq expect-error: E116
+count_if(readings const []uint, keep Fn(uint) bool) uint:
+ count uint=0
+ for n in readings if keep(n): count++
+ count
+
+critical(n uint) bool: n>=90
+
+test "use a stored rule":
+ samples uint[3]=[72,80,91]
+ rule fn(uint) bool=critical
+ assert(count_if(samples,rule)==1)
+```
+
+*Listing 1.6a (with a stored rule). Passing a function pointer where the loop needs a closure*
+
+```text
+meter.qq:11:26: error[E116]: argument 2 of 'count_if' expects 'Fn(uint) bool', got 'fn(uint) bool'
+```
+
+Look closely at the two types. The only difference in spelling is the capital `F`.
 
 When you pass `critical` by name, qq can turn it into a scoped `Fn` for you. You've already given `rule` the type `fn(uint) bool`. The lowercase `fn` tells you that the function pointer carries no captures.
 

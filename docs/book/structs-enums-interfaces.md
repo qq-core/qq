@@ -77,7 +77,7 @@ A top-level declaration is public by default. `pkg` restricts it to your package
 
 Remove the last assertion and run `qq test main.qq`. The test passes again. If you want to check the count too, keep a test for it in `sensor.qq`.
 
-A leading underscore also makes a top-level helper private to its file. The [visibility rules](../../SPEC.md#core-design-principles) explain how qq finds a package boundary.
+A leading underscore also makes a top-level helper private to its file. The [visibility rules](../../SPEC.md#modules-and-visibility) explain how qq finds a package boundary.
 
 ## Choose one state with an enum
 
@@ -241,9 +241,42 @@ An implementation must fit the interface's declared effects too. If `Display.acc
 
 ### Does the counter have to print?
 
-Let's watch the readings arrive. Save the example as `main.qq` and run `qq test main.qq`. Once the test passes, replace `Display.accept(n int): last=n` with `Display.accept(n int) uses io:`. Put `last=n` and `print_i(n)` on the next two lines, each indented one space.
+Let's watch each reading arrive. We changed only `Display.accept` from Listing 1.3h. Save this version as `main.qq` and run `qq check main.qq`.
 
-Run `qq check main.qq`. The compiler reports `error[E116]: method 'Display.accept' performs effect(s) 'io' not declared on 'Sink'`. Why does it point to `&screen`? That's where we ask qq to use the display as a `Sink`. The interface still promises that callers can use `accept` without allowing output.
+```qq expect-error: E116
+iface Sink:
+ accept(n int)
+
+struct Display: last int
+Display.accept(n int) uses io:
+ last=n
+ print_i(n)
+
+struct Counter: limit int, total uint
+Counter.accept(n int):
+ if n>=limit: total++
+
+replay(xs const []int,out Sink):
+ for n in xs: out.accept(n)
+
+test "one loop, two destinations":
+ readings int[4]=[18,21,20,17]
+ screen=Display{}
+ hits=Counter{limit=20}
+ replay(readings,&screen)
+ replay(readings,&hits)
+ assert(screen.last==17)
+ assert(hits.total==2)
+```
+
+*Listing 1.3h (with output). Passing a display that needs `io`*
+
+```text
+main.qq:20:18: error[E116]: method 'Display.accept' performs effect(s) 'io' not declared on 'Sink'
+main.qq:7:2: note: calling builtin 'print_i' requires io
+```
+
+Follow the two locations. The error points to the call where we pass `&screen` as a `Sink`. The note points to the new call to `print_i`. The interface still promises that callers can use `accept` without allowing output.
 
 Under `iface Sink`, change the declaration to `accept(n int) uses io` and check again. This time you get `error[E105]: function 'replay' performs undeclared effect(s): io`. The call to `out.accept(n)` can now print.
 

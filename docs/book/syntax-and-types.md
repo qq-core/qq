@@ -240,7 +240,26 @@ Save the `peak_from` example as `peak.qq` and run `qq doc --no-deps peak.qq`. Lo
 
 In the declaration, change `start uint=0` to `start=0` and run `qq test peak.qq`. The test passes. The parameter still has its default type, `uint`. What happens if you also remove `=0`?
 
-Leave just `start` in the declaration and run `qq check peak.qq`. The compiler reports `error[E111]: 'peak_from' expects 2 argument(s), got 1`.
+Leave just `start` in the declaration, as in Listing 1.2i without a default. Save it as `peak.qq` and run `qq check peak.qq`.
+
+```qq expect-error: E111
+peak_from(xs const []uint,start) uint req start<xs.len ens start<=ret<xs.len:
+ best=start
+ for i in start+1..xs.len inv start<=best<i:
+  if xs[i]>xs[best]: best=i
+ best
+
+test "keep the first maximum in the search":
+ xs=[9,5,7,7]
+ assert(peak_from(xs)==0)
+ assert(peak_from(start=1 xs=xs)==2)
+```
+
+*Listing 1.2i (without a default). Omitting a required argument*
+
+```text
+peak.qq:9:9: error[E111]: 'peak_from' expects 2 argument(s), got 1
+```
 
 The first call relied on the default value. The second already supplies `start=1`. Change `peak_from(xs)` to `peak_from(xs,0)` and run `qq test peak.qq` again. Both assertions pass.
 

@@ -225,6 +225,24 @@ test "invalid text counts as absence":
 
 `catch return none` exits `number` if parsing fails. On success the parser supplies a plain `uint`. The return type of `number` wraps that integer in an optional. We've kept zero, but the caller can no longer tell an empty field from a typo.
 
+What if you leave out `return`? Save this shorter version as `main.qq` and run `qq check main.qq`.
+
+```qq expect-error: E116
+import std/str
+
+number(s str) ?uint:
+ str.parse_u64_strict(s) catch none
+```
+
+*Listing 1.4i (without `return`). Trying to use `none` as the parser's fallback*
+
+```text
+main.qq:4:32: error[E116]: catch arm must yield 'uint' or exit (use 'return none' in a function returning an optional)
+main.qq:4:2: note: success type comes from this call
+```
+
+The note points to the call to `str.parse_u64_strict`. On success, it gives us a `uint`. A fallback for that call must also be a `uint`. The `return` lets us leave `number` with `none` because its result type is `?uint`. Put Listing 1.4i back in the file and run `qq test main.qq` again.
+
 ## Read a stream one field at a time
 
 A CSV field can contain zero. A file can end between reads. An empty field where we expect a number is an error. The standard library's `Reader.next_u64` keeps those cases separate.
