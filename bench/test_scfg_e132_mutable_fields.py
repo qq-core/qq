@@ -43,3 +43,29 @@ probe(s *State) uses alloc:
  s.left.view=s.right.as_str()
  handle(&s.left,&s.right)
 """, True
+    yield from increment_fields()
+
+
+def increment_fields():
+    decl = """import std/vec
+struct Assembler: pos uint, imports vec.Vec<str>
+struct State: code Assembler, ro Buf
+"""
+    body = """handle(a *Assembler, ro *Buf) uses alloc:
+ a.pos++
+ ro.push("x")
+"""
+    caller = """probe(g *State) uses alloc:
+ handle(&g.code,&g.ro)
+"""
+    yield "mutable_sibling_increment", decl + body + caller, False
+    yield "mutable_sibling_decrement", decl + body.replace("++", "--") + caller, False
+    indexed = body.replace(' a.pos++\n ro.push("x")', ' ro.push("x")\n a.pos[a.imports[0][0] as uint]++')
+    linked = caller.replace(" handle(", " g.code.imports.push(g.ro.as_str())\n handle(")
+    yield "mutable_sibling_increment_shared_index", decl.replace("pos uint", "pos uint[256]") + indexed + linked, True
+    yield "mutable_sibling_increment_parent", decl + """handle(a *Assembler,out *uint):
+ a.pos++
+ *out+=1
+probe(g *State):
+ handle(&g.code,&g.code.pos)
+""", True

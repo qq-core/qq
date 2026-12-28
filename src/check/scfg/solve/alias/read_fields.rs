@@ -116,6 +116,7 @@ impl Scan<'_> {
             .all(|&s| match self.c.program.arena.get_stmt(s).0 {
                 Stmt::Expr(e) | Stmt::Return(Some(e)) => self.expr(*e),
                 Stmt::Return(None) => true,
+                Stmt::IncDec { target, .. } => self.expr(*target),
                 Stmt::Assign { target, value, .. } => self.expr(*target) && self.expr(*value),
                 Stmt::DeclVar { name, value, .. } => {
                     // Stage 0 resolves locals by name. Keep shadowing conservative in both stages.
