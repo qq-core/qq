@@ -211,6 +211,7 @@ Writer.zeros(n uint) uses alloc: _core_unsafe.append_zeroes(&buf,n)
 Writer.align(a uint) uses alloc { if a<=1: return; rem=buf.len%a; if rem>0: zeros(a-rem) }
 /// Overwrites four bytes at `off` in little-endian order if they fit, without extending the buffer.
 Writer.patch_u32_le(off,v uint): write_u32_le(buf[..],off,v)
+Writer.clear(): buf.clear()
 /// Returns the current byte count including padding.
 Writer.len() uint: buf.len
 /// Borrows the written bytes until the next mutation or close.
@@ -382,6 +383,8 @@ test "bytes endian, Writer, and slices":
  w.patch_u32_le(off,0xcafebabe); s=w.as_str()
  assert(s[..4]=="\x7fELF"&&r_u32_le(s.ptr,4)==0xcafebabe&&r_u16_le(s.ptr,8)==0x0201&&r_u16_be(s.ptr,10)==0x0304&&r_u32_be(s.ptr,12)==0x05060708)
  assert(r_u64_le(s.ptr,16)==0x1122334455667788&&r_u64_be(s.ptr,24)==0x8877665544332211&&s[32]==0xaa&&s[33]==0xbb&&s[34]==0&&s[39]==0)
+ cap=w.buf.cap;w.clear();assert(w.len()==0&&w.buf.cap==cap)
+ w.u32_le(0x05040302);assert(w.as_str()=="\x02\x03\x04\x05"&&w.buf.cap==cap)
  w0=writer(); w0.align(0); w0.align(1); w0.align(4); w0.align(8); assert(w0.len()==0)
  for a_al in [0,1,4,8]:
   for pre..9:
