@@ -72,7 +72,8 @@ _report_race(vm *Vm,hit RaceHit) uses alloc mem:
  trap(vm,TRAP_RACE)
  _record_abort(_mt(vm),FL_TRAP,TRAP_RACE)
 
-_report_deadlock(vm *Vm,mt *MtState,reason str) uses alloc:
+_report_deadlock(vm *Vm,reason str) uses alloc mem:
+ mt=_mt(vm)
  if vm.stderr.len+512 <=MAX_OUT:
   vm.stderr.push("[interp] DEADLOCK (");vm.stderr.push(reason)
   first=true
@@ -86,7 +87,7 @@ _report_deadlock(vm *Vm,mt *MtState,reason str) uses alloc:
   vm.stderr.push(") (schedule seed=");vm.stderr.push_u64(mt.sched.seed)
   vm.stderr.push(", sync_ops=");vm.stderr.push_u64(mt.sched.sync_ops);vm.stderr.push(")\n")
  trap(vm,TRAP_DEADLOCK)
- _record_abort(mt,FL_TRAP,TRAP_DEADLOCK)
+ _record_abort(_mt(vm),FL_TRAP,TRAP_DEADLOCK)
 
 on_read(vm *Vm,addr,n uint) uses alloc mem:
  if vm.mt==0||n==0||vm.flow!=FL_NONE: return
@@ -124,28 +125,31 @@ _find_live_worker(mt *MtState) uint:
   if st!=TH_UNUSED&&st!=TH_EXITED&&st!=TH_JOINED: return i
  NO
 
-_switch_out(vm *Vm,mt *MtState,prefer_other bool) uses alloc mem io sync:
+_switch_out(vm *Vm) uses alloc mem io sync:
+ mt=_mt(vm)
  cid=vm.tid
  if mt.aborted {vm.flow=mt.abort_flow;vm.code=mt.abort_code;return}
  runnable byte[32]
  rcnt=interp_mt_wait.collect_ready(mt,runnable[..])
- if rcnt==0 {_report_deadlock(vm,mt,"0 runnable threads");return}
- next=sched_pick(&mt.sched,cid,&runnable[0],mt.nthreads,prefer_other)
- if next==NO {_report_deadlock(vm,mt,"0 runnable threads");return}
+ if rcnt==0 {_report_deadlock(vm,"0 runnable threads");return}
+ next=sched_pick(&mt.sched,cid,&runnable[0],mt.nthreads,true)
+ if next==NO {_report_deadlock(vm,"0 runnable threads");return}
  if next==cid: return
  mt.sched.step_rem=mt.sched.quantum
- ctx.save(vm,&mt.threads[cid])
+ ctx.save(&mt.threads[cid])
  mutex_lock(mt.host_mu)
  mt.cur_tid=next
  cond_signal(mt.threads[next].cv_turn)
  while mt.cur_tid!=cid: cond_wait(mt.threads[cid].cv_turn,mt.host_mu)
  mutex_unlock(mt.host_mu)
- ctx.load(vm,&mt.threads[cid])
+ ctx.load(&mt.threads[cid])
  if mt.aborted {vm.flow=mt.abort_flow;vm.code=mt.abort_code}
 
-_maybe_preempt_sync(vm *Vm,mt *MtState,strong bool) uses alloc mem io sync:
- if vm.flow!=FL_NONE||mt.live_workers==0: return
- if sched_on_sync(&mt.sched,strong): _switch_out(vm,mt,true)
+_maybe_preempt_sync(vm *Vm,strong bool) uses alloc mem io sync:
+ if vm.flow!=FL_NONE: return
+ mt=_mt(vm)
+ if mt.live_workers==0: return
+ if sched_on_sync(&mt.sched,strong): _switch_out(vm)
 
 maybe_yield_step(vm *Vm) uses alloc mem io sync:
  if vm.mt==0||vm.flow!=FL_NONE: return
@@ -153,7 +157,7 @@ maybe_yield_step(vm *Vm) uses alloc mem io sync:
  if mt.live_workers==0: return
  if mt.sched.step_rem > 1 {mt.sched.step_rem--;return}
  mt.sched.step_rem=mt.sched.quantum
- _switch_out(vm,mt,true)
+ _switch_out(vm)
 
 has_wait_deadline(vm *Vm) bool uses mem:
  vm.mt!=0&&_mt(vm).timed_waiters!=0
@@ -168,7 +172,7 @@ should_yield_io(vm *Vm) bool uses mem:
 
 yield_io(vm *Vm) uses alloc mem io sync:
  if vm.mt==0||vm.flow!=FL_NONE: return
- _switch_out(vm,_mt(vm),true)
+ _switch_out(vm)
 
 _block(mt *MtState,cid uint,state byte,h uint):
  mt.threads[cid].state=state;mt.threads[cid].wait_obj=h
@@ -191,7 +195,7 @@ _pick_next_on_exit(vm *Vm,mt *MtState) uint uses alloc mem io sync:
  if mt.threads[0].state==TH_MAIN_WAIT:
   w=_find_live_worker(mt)
   return if w!=NO: w else: 0
- _report_deadlock(vm,mt,"all remaining threads blocked after worker exit")
+ _report_deadlock(vm,"all remaining threads blocked after worker exit")
  w=_find_live_worker(mt)
  if w!=NO: w else: 0
 
@@ -201,14 +205,14 @@ _worker_entry(raw uint) uses alloc mem io sync net:
  mutex_lock(mt.host_mu)
  while mt.cur_tid!=cid: cond_wait(th.cv_turn,mt.host_mu)
  mutex_unlock(mt.host_mu)
- ctx.load(vm,th)
+ ctx.load(th)
  if !mt.aborted:
   ab=vm.astack.len
   vm.astack.push(th.arg)
   interp.call_fn(vm,th.fn_id,0,ab,1,0)
   vm.astack.len=ab
   if vm.flow==FL_TRAP||vm.flow==FL_EXIT: _record_abort(mt,vm.flow,vm.code)
- ctx.save(vm,th)
+ ctx.save(th)
  interp_mem.poison_stack(vm,th.stack_lim,th.stack_top)
  race_clear(&mt.race,MEM_BASE,th.stack_lim,th.stack_top - th.stack_lim)
  mutex_lock(mt.host_mu)
@@ -274,7 +278,7 @@ _bi_spawn(vm *Vm,fn_val,arg uint) uint uses alloc mem io sync net:
  if hh==0:
   mt.live_workers--;mt.threads[cid].state=TH_UNUSED;mt.threads[cid].handle=0;return 0
  mt.threads[cid].host_h=hh
- _maybe_preempt_sync(vm,mt,true)
+ _maybe_preempt_sync(vm,true)
  handle
 
 _bi_join(vm *Vm,h uint) uint uses alloc mem sync:
@@ -285,11 +289,12 @@ _bi_join(vm *Vm,h uint) uint uses alloc mem sync:
   if mt.threads[i].handle==h&&mt.threads[i].state!=TH_UNUSED&&mt.threads[i].state!=TH_JOINED:
    tgt=i;break
  if tgt==NO: return -1 as uint
- if tgt==vm.tid {_report_deadlock(vm,mt,"self-join");return -1 as uint}
+ if tgt==vm.tid {_report_deadlock(vm,"self-join");return -1 as uint}
  cid=vm.tid
  while mt.threads[tgt].state!=TH_EXITED:
   _block(mt,cid,TH_BLOCKED_JOIN,h)
-  _switch_out(vm,mt,true)
+  _switch_out(vm)
+  mt=_mt(vm)
   if mt.aborted||vm.flow!=FL_NONE: return 0
  if mt.threads[tgt].host_h!=0:
   _=thread_join(mt.threads[tgt].host_h)
@@ -312,19 +317,20 @@ _lock_mu(vm *Vm,h uint) uses alloc mem io sync:
  if !_live_sync(vm,h,SYNC_MU) {trap(vm,TRAP_MEM);return}
  if vm.syncs[h - 1].owner==vm.tid:
   if vm.mt==0: trap(vm,TRAP_MEM)
-  else: _report_deadlock(vm,_mt(vm),"self-deadlock on mutex")
+  else: _report_deadlock(vm,"self-deadlock on mutex")
   return
  if vm.mt==0 {vm.syncs[h - 1].owner=0;return}
  mt=_mt(vm);cid=vm.tid
  while vm.syncs[h - 1].owner!=NO:
   _block(mt,cid,TH_BLOCKED_MU,h)
-  _switch_out(vm,mt,true)
+  _switch_out(vm)
+  mt=_mt(vm)
   if mt.aborted||vm.flow!=FL_NONE: return
   if !vm.syncs[h - 1].live||vm.syncs[h - 1].kind!=SYNC_MU {trap(vm,TRAP_MEM);return}
  vm.syncs[h - 1].owner=cid
  vc_join(&mt.threads[cid].vc,&vm.syncs[h - 1].rel_vc)
  mt.threads[cid].vc.c[cid]++
- _maybe_preempt_sync(vm,mt,true)
+ _maybe_preempt_sync(vm,true)
 
 _unlock_mu(vm *Vm,h uint,preempt bool) uses alloc mem io sync:
  if !_live_sync(vm,h,SYNC_MU)||vm.syncs[h - 1].owner!=vm.tid {trap(vm,TRAP_MEM);return}
@@ -334,7 +340,7 @@ _unlock_mu(vm *Vm,h uint,preempt bool) uses alloc mem io sync:
  mt.threads[cid].vc.c[cid]++
  vm.syncs[h - 1].owner=NO
  _wake_waiters(mt,TH_BLOCKED_MU,h)
- if preempt: _maybe_preempt_sync(vm,mt,true)
+ if preempt: _maybe_preempt_sync(vm,true)
 
 bi_sync(vm *Vm,bid,a0,a1,a2 uint) uint uses alloc mem io sync net:
  if bid==BI_TH_SPAWN: return _bi_spawn(vm,a0,a1)
@@ -364,18 +370,20 @@ bi_sync(vm *Vm,bid,a0,a1,a2 uint) uint uses alloc mem io sync net:
    if vm.mt==0 {sleep_ns(a2*1_000_000);return 0}
   elif vm.mt==0 {vm.stderr.push("[interp] DEADLOCK (cond_wait on single thread)\n");trap(vm,TRAP_DEADLOCK);return 0}
   deadline=if timed: interp_mt_wait.deadline_after(a2*1_000_000) else: 0
-  mt=_mt(vm);cid=vm.tid
+  cid=vm.tid
   _unlock_mu(vm,a1,false)
   if vm.flow!=FL_NONE: return 0
+  mt=_mt(vm)
   _block(mt,cid,TH_BLOCKED_CV,a0)
   if timed: interp_mt_wait.arm(mt,cid,deadline)
-  _switch_out(vm,mt,true)
+  _switch_out(vm)
+  mt=_mt(vm)
   if mt.aborted||vm.flow!=FL_NONE: return 0
   if !vm.syncs[a0 - 1].live||vm.syncs[a0 - 1].kind!=SYNC_CV {trap(vm,TRAP_MEM);return 0}
   if !timed: vc_join(&mt.threads[cid].vc,&vm.syncs[a0 - 1].sig_vc)
   mt.threads[cid].vc.c[cid]++
   _lock_mu(vm,a1)
-  return (timed&&!mt.threads[cid].wait_expired) as uint
+  return (timed&&!_mt(vm).threads[cid].wait_expired) as uint
  if bid==BI_CV_SIG||bid==BI_CV_BCAST:
   if !_live_sync(vm,a0,SYNC_CV) {trap(vm,TRAP_MEM);return 0}
   if vm.mt==0: return 0
@@ -383,7 +391,7 @@ bi_sync(vm *Vm,bid,a0,a1,a2 uint) uint uses alloc mem io sync net:
   vc_join(&vm.syncs[a0 - 1].sig_vc,&mt.threads[cid].vc)
   interp_mt_wait.wake_cv(mt,a0,cid,bid==BI_CV_BCAST)
   mt.threads[cid].vc.c[cid]++
-  _maybe_preempt_sync(vm,mt,false)
+  _maybe_preempt_sync(vm,false)
   return 0
  trap(vm,TRAP_UNSUP);0
 
@@ -414,13 +422,13 @@ bi_atomic(vm *Vm,bid,a0,a1,a2,prov uint) uint uses alloc mem io sync:
   trust {memcpy(p,&x as *byte,8)}
   interp_mem.mark_init(vm,a0,8,true)
   if vm.borrows!=0: interp_borrows.shadow_clear(vm,a0,8)
- if vm.mt!=0: _maybe_preempt_sync(vm,_mt(vm),false)
+ if vm.mt!=0: _maybe_preempt_sync(vm,false)
  if bid==BI_AT_STORE: 0 else: old
 
 bi_sleep(vm *Vm,ns uint) uint uses alloc mem io sync:
  if !req_os(vm): return 0
  if ns > MAX_SLEEP_NS {trap(vm,TRAP_LIMIT);return 0}
- if vm.mt!=0&&_mt(vm).live_workers > 0 {_switch_out(vm,_mt(vm),true);return 0}
+ if vm.mt!=0&&_mt(vm).live_workers > 0 {_switch_out(vm);return 0}
  sleep_ns(ns);0
 
 mt_finish(vm *Vm) uses alloc mem sync:
@@ -431,7 +439,7 @@ mt_finish(vm *Vm) uses alloc mem sync:
  if mt.live_workers > 0:
   if !mt.aborted: _record_abort(mt,FL_EXIT,0)
   mt.threads[0].state=TH_MAIN_WAIT
-  ctx.save(vm,&mt.threads[0])
+  ctx.save(&mt.threads[0])
   mutex_lock(mt.host_mu)
   while mt.live_workers > 0:
    next=_find_live_worker(mt)
@@ -440,7 +448,7 @@ mt_finish(vm *Vm) uses alloc mem sync:
    cond_signal(mt.threads[next].cv_turn)
    while mt.cur_tid!=0: cond_wait(mt.threads[0].cv_turn,mt.host_mu)
   mutex_unlock(mt.host_mu)
-  ctx.load(vm,&mt.threads[0])
+  ctx.load(&mt.threads[0])
  for i in 1..mt.nthreads:
   if mt.threads[i].host_h!=0 {_=thread_join(mt.threads[i].host_h);mt.threads[i].host_h=0}
  if had_abort {vm.flow=mt.abort_flow;vm.code=mt.abort_code}

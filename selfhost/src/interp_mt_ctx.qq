@@ -1,7 +1,8 @@
 import interp_rt.*
 import interp_mt: ThCtx,MtState,TH_JOINED,WSTACK_SIZE
 
-pkg save(vm *Vm,th *ThCtx) uses mem:
+pkg save(th *ThCtx) uses mem:
+ vm=th.vm
  th.sp=vm.sp;th.fp=vm.fp;th.cur_lim=vm.stack_lim;th.cur_top=vm.stack_top
  th.call_depth=vm.call_depth;th.flow=vm.flow;th.code=vm.code;th.err_tag=vm.err_tag;th.ret_val=vm.ret_val
  th.cur_fn=vm.cur_fn;th.cur_line=vm.cur_line;th.lay_s=vm.lay_s
@@ -15,7 +16,8 @@ pkg save(vm *Vm,th *ThCtx) uses mem:
   memcpy((&th.frames) as *byte,(&vm.frames) as const *byte,Vec<Frame>.size)
   memzero((&vm.frames) as *byte,Vec<Frame>.size)
 
-pkg load(vm *Vm,th *ThCtx) uses mem:
+pkg load(th *ThCtx) uses mem:
+ vm=th.vm
  vm.tid=th.tid
  vm.sp=th.sp;vm.fp=th.fp;vm.stack_lim=th.cur_lim;vm.stack_top=th.cur_top
  vm.call_depth=th.call_depth;vm.flow=th.flow;vm.code=th.code;vm.err_tag=th.err_tag;vm.ret_val=th.ret_val
