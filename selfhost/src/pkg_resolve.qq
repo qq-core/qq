@@ -412,7 +412,7 @@ resolve_all(sp *Pool,root str,policy const *pkg_policy.Policy,deps *Vec<Dep>,pin
  active=map.str_new()
  memo=vec.new<Prepared>()
  plan=new_plan()
- rounds=MvsRounds{}
+ rounds=new_rounds()
  for _..MAX_RESOLVE_PACKAGES:
   if !_pass(sp,root,registry,deps,pins,use_pins,use_cache,strict,locked,&plan,&memo,&active,&ro.err,edit):
    if rounds.recover(sp,&plan,deps,&memo,&active,&ro.err): continue

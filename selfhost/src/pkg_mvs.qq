@@ -321,6 +321,9 @@ struct MvsRounds:
  peers PeerSearch
  recovering bool
 
+pkg new_rounds() MvsRounds:
+ MvsRounds{seen=vec.new<VersionRound>() branches=vec.new<uint>() peers={group=vec.new<uint>()}}
+
 MvsRounds.close() uses alloc:
  seen.close()
  branches.close()
@@ -468,7 +471,8 @@ pkg same_edges(a,b const *Vec<str>) bool:
  true
 
 test "a different range branch can revisit an ordinary round":
- plan=new_plan();rounds=MvsRounds{}
+ plan=new_plan()
+ rounds=new_rounds()
  roots=vec.new<Dep>();err=""
  memo=vec.new<pkg_resolve.Prepared>();active=map.str_new()
  for name in ["alpha","beta"]:
