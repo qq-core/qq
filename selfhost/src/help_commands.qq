@@ -121,8 +121,9 @@ Look up a diagnostic and next action without loading a project.
  elif cmd=="std": Entry{find.cmd_std,body=help_pages.std}
  elif cmd=="guide": Entry{_guide,
   r"
-Show everyday signatures from this SDK. Use qq std <mod> for the full API with docs.
-  ex: qq guide std vec json
+Show short SDK cards. Run qq guide for topics or qq guide std for all cards.
+Use qq std <mod> for the full API.
+  ex: qq guide vec json
 ",prefix=guide.USAGE}
  elif cmd=="doc": Entry{main.doc,body=help_pages.doc}
  elif cmd=="fmt": Entry{cmd_fmt,

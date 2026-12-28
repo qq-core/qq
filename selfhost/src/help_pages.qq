@@ -7,7 +7,7 @@ pkg overview(write fn(str)) uses io:
   " <cmd> [flags] [files...]   qq help <cmd>\n",
   "c=check --compact | t=test --fail-only | d=test --diff --fail-only | bench | doctor\n",
   "s=sigs --no-deps --lines | m=map --summary | x=context --dense | v=verify --brief\n",
-  "lint [--fix] | build | run | sym Name | refs Name | impact Name | ownership Name [--full] | guide std ",
+  "lint [--fix] | build | run | sym Name | refs Name | impact Name | ownership Name [--full] | guide [std] ",
   "[mod...] | std [mod...] | find query...\n",
   "explain E### | fmt | view | doc | audit | safety | cost | init | serve | lsp | dap | refactor | update | ",
   "version\n",

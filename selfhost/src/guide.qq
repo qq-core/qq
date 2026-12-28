@@ -26,7 +26,7 @@ _miss(rows []_Group,arg,name str) int uses io alloc mem:
  io.eprintln(msg.as_str())
  2
 
-const USAGE="usage: qq guide std [mod...]"
+const USAGE="usage: qq guide [std] [mod...]"
 const _LANGUAGE_REFERENCE="For language syntax, see https://github.com/qq-core/qq/blob/main/SPEC.md"
 
 _topics(rows const []_Group) int uses io alloc:
@@ -95,7 +95,7 @@ _module(sm *tys.Sema,mi uint,group _Group,with_note bool,out *Buf) bool uses all
  true
 
 run(n uint) int uses io alloc mem:
- if n>=3&&os.argv(2)!="std":
+ if n==3&&os.argv(2)=="lang":
   io.eprintln(USAGE)
   io.eprintln(_LANGUAGE_REFERENCE)
   return 2
@@ -232,14 +232,15 @@ run(n uint) int uses io alloc mem:
   }
  ]
  if n<3: return _topics(rows[..])
+ first=if os.argv(2)=="std": 3 else: 2
  use picks=vec.new<uint>()
  status int=0
- if n==3:
+ if n==first:
   for i..rows.len: picks.push(i)
  else:
   use by_name=map.str_new()
   for i..rows.len: by_name.set(rows[i].name,i)
-  for i in 3..n:
+  for i in first..n:
    arg=os.argv(i)
    name=str.strip_suffix(str.strip_prefix(arg,"std/"),".qq")
    if idx=by_name.get(name):
@@ -259,6 +260,6 @@ run(n uint) int uses io alloc mem:
  out=str.buf_new()
  // The complete catalog is also used to generate the signature table.
  for i..picks.len:
-  if !_module(&sm,i,rows[picks[i]],n>3,&out): return failure
+  if !_module(&sm,i,rows[picks[i]],n>first,&out): return failure
  io.print(out.as_str())
  status

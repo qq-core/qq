@@ -194,7 +194,7 @@ fn print_usage(stdout: Option<&mut Output>) {
            qq ownership <Name> [--full] [--json] [files...]\n  \
            qq context <Name> [--json] [files...]\n  \
            qq find [--json] <terms...> (via bin/qq)\n  \
-           qq guide std [mod...] (via bin/qq)\n  \
+           qq guide [std] [mod...] (via bin/qq)\n  \
            qq std [module]\n  \
            qq audit [--json] [files...]\n  \
            qq cost [--fn Name] [--json] [files...]\n  \

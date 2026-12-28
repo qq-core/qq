@@ -97,7 +97,8 @@ def check(qq: Path, sdk: Path, work: Path) -> None:
     (custom / "collections.qq").mkdir()
     result(run("std", "collectons", std=custom), 1)
 
-    usage = "usage: qq guide std [mod...]"
+    syntax_form = "qq guide [std] [mod...]"
+    usage = "usage: " + syntax_form
     reference = "For language syntax, see https://github.com/qq-core/qq/blob/main/SPEC.md"
     syntax = run("guide", "lang")
     result(syntax, 2)
@@ -106,12 +107,19 @@ def check(qq: Path, sdk: Path, work: Path) -> None:
     result(topics, 0)
     topic_lines = topics.stdout.splitlines()
     assert not topics.stderr and (topic_lines[0], topic_lines[-1]) == (usage, reference), topics
-    help_page = run("help", "guide")
-    result(help_page, 0)
-    assert not help_page.stderr and help_page.stdout.splitlines()[0] == usage, help_page
+    for args in (("help", "guide"), ("guide", "--help")):
+        help_page = run(*args)
+        result(help_page, 0)
+        assert not help_page.stderr and help_page.stdout.splitlines()[0] == usage, help_page
+        assert "qq guide vec json" in help_page.stdout, help_page
+    overview = run("--help")
+    result(overview, 0)
+    assert not overview.stderr and syntax_form.removeprefix("qq ") in overview.stdout, overview
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("SDK module hint checks require Python assertions")
     p = argparse.ArgumentParser()
     p.add_argument("--qq", type=Path, default=Path("bin/qq"))
     p.add_argument("--std", type=Path, default=Path("std"))

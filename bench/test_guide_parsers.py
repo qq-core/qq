@@ -112,12 +112,15 @@ NOTES = {
 
 
 def check(qq: Path, std: Path) -> None:
-    def guide(*modules: str) -> subprocess.CompletedProcess[str]:
+    def invoke(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [str(qq), "guide", "std", *modules],
+            [str(qq), "guide", *args],
             env=dict(os.environ, QQ_STD=str(std)),
             capture_output=True, text=True, timeout=20,
         )
+
+    def guide(*modules: str) -> subprocess.CompletedProcess[str]:
+        return invoke("std", *modules)
 
     singles = {}
     for name, signatures in SIGNATURES.items():
@@ -138,6 +141,14 @@ def check(qq: Path, std: Path) -> None:
     assert batch.returncode == 0 and not batch.stderr, batch
     assert batch.stdout == "".join(singles[name] for name in order), batch
 
+    sync = guide("sync")
+    assert sync.returncode == 0 and not sync.stderr and sync.stdout.startswith("std/sync  "), sync
+    par = invoke("par")
+    assert par.returncode == 0 and not par.stderr and par.stdout == singles["par"], par
+    direct = invoke("std/par.qq", "sync", "par", "std/sync")
+    assert direct.returncode == 0 and not direct.stderr, direct
+    assert direct.stdout == singles["par"] + sync.stdout, direct
+
     all_rows = guide()
     assert all_rows.returncode == 0 and not all_rows.stderr, all_rows
     topics = subprocess.run(
@@ -146,7 +157,7 @@ def check(qq: Path, std: Path) -> None:
     )
     assert topics.returncode == 0 and not topics.stderr and len(topics.stdout) < 350, topics
     usage, heading, names, spec = topics.stdout.splitlines()
-    assert usage == 'usage: qq guide std [mod...]' and heading == 'SDK topics for qq guide std', topics
+    assert usage == 'usage: qq guide [std] [mod...]' and heading == 'SDK topics for qq guide std', topics
     assert 'SPEC.md' in spec, topics
     assert names.split() == [row.split()[0].removeprefix('std/') for row in all_rows.stdout.splitlines()], topics
     for name, note in NOTES.items():
@@ -157,9 +168,13 @@ def check(qq: Path, std: Path) -> None:
         p = guide("yaml", typo)
         assert p.returncode == 2 and p.stdout == singles["yaml"], p
         assert f"Did you mean std/{module}" in p.stderr, p
+        direct = invoke("yaml", typo)
+        assert (direct.returncode, direct.stdout, direct.stderr) == (p.returncode, p.stdout, p.stderr), direct
 
 
 def main() -> None:
+    if not __debug__:
+        raise SystemExit("Guide checks require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--std", type=Path, default=ROOT / "std")
