@@ -1,0 +1,146 @@
+/// Keep a named optional value in scope only in its successful arm.
+import ast.*
+import view_expr.*
+
+struct _Rows: ctx const *Ctx,first,last,lo,hi,left uint,shadow str,math,len,div,qq bool
+
+// Reordered operands must stay inside the source span we can project.
+_Rows.expr(id uint) bool:
+ if left==0||id==NO: return false
+ left--
+ e=ctx.exprs[id];k=e.kind
+ if e.line<first||e.line>last: return false
+ if k in EK_INT,EK_FLOAT,EK_BOOL,EK_NONE,EK_IDENT: return true
+ if k==EK_CHAR: return !qq
+ if k==EK_STR: return !str.contains(e.s,"\n")
+ if k==EK_CALL:
+  if e.c!=0||e.end==0||e.end as uint>hi: return false
+ elif k==EK_FIELD:
+  if e.s=="len"&&(len||qq): return false
+  at=suggest.name_start(ctx,e) else return false
+  if at<lo||at>=hi: return false
+ elif k==EK_BINARY:
+  if e.a==BO_DIV&&(math||div)||e.a==BO_REM&&div: return false
+ elif k==EK_UNARY:
+  if e.a==UO_BNOT: return false
+ elif k==EK_INDEX:
+  if qq&&(e.flag||ctx.exprs[e.a].kind==EK_STR): return false
+ elif k==EK_STRUCT:
+  if e.a==NO||e.c==0: return false
+  ty=ctx.tys[e.a]
+  if ty.kind!=TE_NAMED||ty.s==shadow: return false
+  for j..e.c:
+   field=ctx.lfields[e.b+j]
+   if field.line<first||field.line>last: return false
+ else: return false
+ view_lit.operands(self,e)
+
+_rows(use v *View,id,first,last uint,shadow str="") bool:
+ math=lang==JS&&!v.available("Math")
+ len=lang==PY&&!v.available("len")
+ qq=!v.available("qq",true)
+ div=lang!=GO&&(qq||lang==PY&&(!v.available("trunc_div")||!v.available("trunc_rem")))
+ hi=if last<idx.offs.len: idx.offs[last] else: src.len
+ check=_Rows{ctx=tree =first =last lo=idx.offs[first-1] =hi left=96 =shadow =math =len =div =qq}
+ check.expr(id)
+
+// Keep the existing grouped call and record projections when their rows have no comments.
+_arm_end(use v *View,id uint) uint:
+ e=tree.exprs[id]
+ if e.line!=seen: return NO
+ if e.kind==EK_STRUCT&&e.a!=NO&&e.c>0: return if record_ends[e.b]>seen: record_ends[e.b] else: seen
+ if e.kind!=EK_CALL||e.end==0: return seen
+ row=seen
+ while row<idx.offs.len&&idx.offs[row]<e.end as uint:
+  if row-seen==96: return NO
+  row++
+ row
+
+// These names can capture operators or helpers emitted around the selected expression.
+_target_name(name str,lang uint) bool:
+ if name in "_","qq","get_optional": return false
+ if lang==PY:
+  return !(name in "__debug__","len","trunc_div","trunc_rem","byte","byte_len","byte_at")
+ if lang==JS:
+  return !(name in "Math","byte","byteLength","byteAt","zero","TextEncoder","globalThis")
+ name!="nil"
+
+_go_arm(use v *View,id uint,name,binder str="") bool:
+ with tree
+ e=exprs[id]
+ if e.kind==EK_BOOL: return name=="bool"
+ if e.kind==EK_INT: return name=="uint"
+ if e.kind!=EK_IDENT: return false
+ if e.s==binder: return true
+ b=v.binding(e.s) else return false
+ if b.has_initial||b.ty>=tys.len: return false
+ t=tys[b.ty]
+ t.kind==TE_NAMED&&t.s==name&&!view_type_scope.parameter_at(v,t.s)
+
+_go_record(use v *View,y,n Expr,expected uint,binder str) uint:
+ with tree
+ if y.kind!=EK_STRUCT||n.kind!=EK_STRUCT||y.a>=tys.len||n.a>=tys.len: return NO
+ a=tys[y.a];b=tys[n.a]
+ if a.kind!=TE_NAMED||b.kind!=TE_NAMED||a.s!=b.s||a.s==binder: return NO
+ if expected!=NO&&(expected>=tys.len||tys[expected].kind!=TE_NAMED||tys[expected].s!=a.s): return NO
+ if v.known(a.s)||view_names.type_parameter(v,a.s): return NO
+ for d in decls:
+  if d.kind==DK_STRUCT&&d.name==a.s&&d.b==0: return y.a
+ NO
+
+_go_result(use v *View,b IfData,yes,no,expected,payload uint) uint:
+ with tree
+ if !v.available("nil")||view_names.type_parameter(v,"nil")||b.bind==method_self&&receiver.len>0: return NO
+ rec=_go_record(v,exprs[yes],exprs[no],expected,b.bind)
+ if rec!=NO: return rec
+ if expected>=tys.len||tys[expected].kind!=TE_NAMED||view_names.type_parameter(v,tys[expected].s): return NO
+ name=tys[expected].s
+ if !(name in "uint","bool")||name!=tys[payload].s||!v.available(name): return NO
+ if _go_arm(v,yes,name,b.bind)&&_go_arm(v,no,name): expected else: NO
+
+_yes(use v *View,b IfData,st Stmt,expected,payload uint,alias str="") uses alloc:
+ mark=names.len;inside=py_lambda
+ names.push(Binding{name=b.bind ty=payload})
+ if alias.len>0: method_self=alias
+ if lang==PY: py_lambda=true
+ view_lit.value_expr(v,st,expected)
+ if alias.len>0: method_self=b.bind
+ py_lambda=inside;names.truncate(mark)
+
+pkg render(use v *View,b IfData,yes,no Stmt,expected uint) bool uses alloc:
+ if yes.kind!=SK_EXPR||no.kind!=SK_EXPR||view_scope.implicit(v)||b.bind==fields_of||!_target_name(b.bind,lang): return false
+ payload=view_optional.loop_payload(v,b.cond)
+ if payload==NO||!_rows(v,b.cond,seen,seen): return false
+ last=_arm_end(v,yes.a)
+ if last==NO||last>idx.offs.len||last-seen>96: return false
+ if last>seen:
+  for row in seen..last+1: if comments[row-1]!=NO: return false
+ if !_rows(v,yes.a,seen,last,b.bind)||!_rows(v,no.a,last,last): return false
+ result=expected
+ if lang==GO:
+  result=_go_result(v,b,yes.a,no.a,expected,payload)
+  if result==NO: return false
+ mark=sites.len;first=lines.len;offset=row_start;multi=last>seen
+ defer {if multi: view_sites.retain_rows(v,mark,first,offset)}
+ tmp=view_names.generated(v,"qq_opt",b.cond)
+ if lang==PY:
+  alias=if b.bind==method_self&&receiver.len>0: view_names.generated(v,"qq_self",b.cond) else: ""
+  v.put("(lambda ");out.push(tmp);v.put(": (lambda ");v.put(b.bind)
+  if alias.len>0 {v.put(", ");out.push(alias)}
+  v.put(": ");_yes(v,b,yes,expected,payload,alias);v.put(")(");out.push(tmp)
+  if alias.len>0 {v.put(", ");out.push(method_self)}
+  v.put(") if ");out.push(tmp);v.put(" is not None else ");view_lit.value_expr(v,no,expected)
+  v.put(")(");v.expr(b.cond);v.put(")")
+  return true
+ if lang==JS: v.put("(() => { const ")
+ else:
+  v.put("func() ");type_site=sites.len;v.ty(result);sites.truncate(type_site);v.put(" { ")
+ out.push(tmp);v.put(if lang==JS: " = " else: " := ");v.expr(b.cond)
+ v.put(if lang==JS: "; if (" else: "; if ");out.push(tmp)
+ v.put(if lang==JS: " !== null) { const " else: " != nil { ")
+ v.put(b.bind);v.put(if lang==JS: " = " else: " := *");out.push(tmp)
+ if lang==GO {v.put("; _ = ");view_scope.synthetic(v,b.bind)}
+ v.put("; return ");_yes(v,b,yes,result,payload)
+ v.put(if lang==JS: " } return " else: " }; return ");view_lit.value_expr(v,no,result)
+ v.put(if lang==JS: " })()" else: " }()")
+ true

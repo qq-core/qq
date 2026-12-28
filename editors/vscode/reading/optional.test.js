@@ -238,11 +238,79 @@ multiline(items Vec<uint>,fallback uint) uint:
   }
 }
 
+function checkNamedValueScope(read, style) {
+  const input = `// A value expression keeps the outer binding 🪴
+select_value(value uint,input ?uint) uint:
+ return if value=input: value else: value
+select_flag(flag bool,input ?bool) bool:
+ return if flag=input: flag else: flag
+fresh(input ?uint) uint:
+ return if selected=input: selected else: 7
+struct Box: amount uint
+Box.choose(input ?uint) uint:
+ return if self=input: self+amount+3 else: self.amount
+multiline(input ?uint,old uint) uint:
+ return (if old=input: // Keep the condition comment
+  old+3 // Keep the selected comment
+ else:
+  old+7 // Keep the fallback comment
+ )
+`
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = input.replaceAll('\n', eol)
+    const { text, lines, sites, paused, mixed } = read(source, style)
+    assert.ok(!paused && mixed, text)
+    assert.equal(lines.length, text.split('\n').length)
+    const body = text.slice(0, text.indexOf('struct Box') < 0 ? text.indexOf('Box') : text.indexOf('struct Box'))
+    assert.doesNotMatch(body, /qq \| /)
+    const valuePattern = [
+      /lambda (qq_opt\d+): \(lambda value: value\)\(\1\) if \1 is not None else value/,
+      /const (qq_opt\d+) = input; if \(\1 !== null\) \{ const value = \1; return value \} return value/,
+      /func\(\) uint \{ (qq_opt\d+) := input; if \1 != nil \{ value := \*\1; _ = value; return value \}; return value/,
+    ]
+    assert.match(text, valuePattern[style - 1])
+    if (style === 1) assert.match(text, /lambda self, (qq_self\d+): self \+ \1.amount \+ 3[\s\S]*else self.amount/)
+    if (style === 2) assert.match(text, /return self \+ this.amount \+ 3 \} return this.amount/)
+    if (style === 3) assert.match(text, /qq \| Box.choose\(input \?uint\)/)
+    for (const mark of ['Keep the condition comment', 'Keep the selected comment', 'Keep the fallback comment']) {
+      assert.match(text, new RegExp(`qq \\| .*${mark}`))
+      assert.equal(lines[row(text, text.indexOf(mark)) - 1], row(source, source.indexOf(mark)))
+    }
+    for (const site of sites) assert.equal(lines[row(text, site.at) - 1], row(source, site.start), site.value)
+    const expression = source.indexOf('if value=input')
+    for (const offset of [3, 9, 16, 28]) {
+      const hits = sites.filter(site => site.start === expression + offset)
+      assert.equal(hits.length, 1, text)
+    }
+    assert.ok(sites.every(site => !/^qq_(?:opt|self)\d/.test(site.value)), text)
+  }
+  const cases = [
+    ['guard(input ?uint) uint: return if __debug__=input: __debug__ else: 7'],
+    ['guard(input ?uint) uint: return if Math=input: (Math+4)/2 else: 7'],
+    [
+      'guard(nil uint,input ?uint) uint: return if chosen=input: chosen else: nil',
+      'guard(input ?uint) uint: return (if chosen=input: chosen else: 7)+1',
+    ],
+  ][style - 1]
+  cases.push(`struct Pair: left,right uint
+build(input ?uint) uint:
+ return (if Pair=input: Pair{Pair,10} else: Pair{20,30}).left
+`)
+  for (const source of cases) {
+    const result = read(source, style)
+    assert.ok(!result.paused && result.mixed, result.text)
+    const start = source.indexOf('=input')
+    assert.ok(result.sites.some(site => site.start === start + 1 && site.value === 'input'), result.text)
+  }
+}
+
 module.exports = function checkOptionals(read, style) {
   checkVectorPopFallback(read, style)
   require('./optional-tuple.test')(read, style)
   checkGuardPayload(read, style)
   checkWhilePayload(read, style)
+  checkNamedValueScope(read, style)
   const source = `pick(x ?uint) ?uint: x
 fallback() uint: 7
 choose(previous uint, value ?uint) uint:

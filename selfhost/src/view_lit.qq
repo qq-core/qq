@@ -200,13 +200,7 @@ _bound_inline(use v *View,b IfData,expected uint) bool uses alloc:
    v.put("func() auto { ");v.put(tmp);v.put(" := ");v.expr(b.cond);v.put("; if ");v.put(tmp);v.put(" != nil { return ");v.put(tmp);v.put(" }; return ")
    value_expr(v,no,expected);v.put(" }()")
   return true
- if lang==PY:
-  v.put("(");value_expr(v,yes,expected);v.put(" if (");v.put(b.bind);v.put(" := ");v.expr(b.cond);v.put(") is not None else ");value_expr(v,no,expected);v.put(")")
- elif lang==JS:
-  v.put("(() => { const ");v.put(b.bind);v.put(" = ");v.expr(b.cond);v.put("; if (");v.put(b.bind);v.put(" !== null) { return ");value_expr(v,yes,expected);v.put(" } return ");value_expr(v,no,expected);v.put(" })()")
- else:
-  v.put("func() auto { ");v.put(b.bind);v.put(" := ");v.expr(b.cond);v.put("; if ");v.put(b.bind);v.put(" != nil { return ");value_expr(v,yes,expected);v.put(" }; return ");value_expr(v,no,expected);v.put(" }()")
- true
+ view_optional_inline.render(v,b,yes,no,expected)
 
 pkg inline_if(use v *View,b IfData,expected uint=NO) uses alloc:
  with tree
