@@ -324,7 +324,31 @@ ObjIter._next_span<R>() R:
    v=e+2
    if v<n:
     number=if R.kind=="bool": false else: (none as ?uint)
-    end=if R.kind=="bool"||s[v]-'0'>9: jx.pair_plain_end(s,v) else: jx.pair_uint_end(s,v,&number)
+    end=0
+    if R.kind=="bool"||s[v]-'0'>9: end=jx.pair_plain_end(s,v)
+    else:
+     c=s[v]
+     if c=='0' {number=0;end=v+1}
+     else:
+      i=v+1;value=(c-'0') as uint
+      if n-v>=8:
+       word=scan.u64_at(s[v..v+8],0)^dec.EIGHT_ZEROS
+       stop=dec.nondigits(word)
+       if stop!=0:
+        count=ctz(stop)>>3
+        number=dec.swar8(word<<((8-count)<<3))
+        end=v+count
+       else:
+        i=v+8;value=dec.swar8(word)
+      if number==none:
+       while i<n:
+        digit=(s[i]-'0') as uint
+        if digit>9: break
+        value=value*10+digit;i++
+       // A 20-digit uint starts with 1 and wraps below 10^19 on overflow.
+       if i-v<=19: number=value
+       elif i-v==20&&c=='1'&&value>=dec.SCALE19: number=value
+       end=i
     if end!=0&&end<n:
      if s[end]==','&&n-end>1&&s[end+1]=='"':
       _ks=start;_ke=e;_vs=v;_ve=end;_special=false;_pos=end+1
