@@ -3,11 +3,14 @@ import cli_aux.*; import pool.*
 
 pkg run(st,n uint,brief bool) int uses io alloc mem:
  opts=verify.VerOpts{=brief}; timings=false; root_only=false
+ positional=false
  use fsp=pool_new();use files=vec.new<str>();use given=vec.new<str>()
  i = st
  while i < n:
   a = os.argv(i)
-  if a == "--brief" || a == "-b": opts.brief = true
+  if positional: files.push(a)
+  elif a=="--": positional=true
+  elif a=="--brief"||a=="-b": opts.brief=true
   elif a == "--root-only": root_only = true
   elif a == "--no-tests": opts.no_tests = true
   elif a == "--json": opts.json = true

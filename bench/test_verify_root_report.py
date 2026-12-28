@@ -16,8 +16,43 @@ else:
     import test_safety_policy
 
 
+def require(condition, *detail):
+    if not condition:
+        raise AssertionError(*detail)
+
+
+def check_option_delimiter(qq, cwd, settings):
+    cwd.mkdir()
+
+    def call(*args):
+        result = subprocess.run([qq, 'verify', *args], cwd=cwd, env=settings,
+                                capture_output=True, timeout=25)
+        return result.returncode, result.stdout, result.stderr
+
+    names = ('-entry.qq', '--', '--json', '--help', '--smt-dir')
+    for i, name in enumerate(names):
+        (cwd / name).write_text(f'probe{i}() uint ens ret == {i}: {i}\n', encoding='utf-8')
+
+    for flags, paths, marker in (
+        (('--json', '--root-only'), names[:1], b'"proved":1'),
+        ((), names[1:], b'[proved] --:1 probe1 ens'),
+    ):
+        plain = call(*flags, *('./' + p for p in paths))
+        literal = call(*flags, '--', *paths)
+        if plain[0] != 0 or plain[2] or marker not in plain[1] or literal != plain:
+            raise AssertionError((plain, literal))
+
+    invalid = call('--unknown', '--', '--json')
+    if invalid != (2, b'', b'qq verify: unknown flag --unknown\n'):
+        raise AssertionError(invalid)
+    missing = call('--json', '--smt-dir', '--', names[0])
+    if missing[0] != 2 or missing[2] or b'missing value for --smt-dir' not in missing[1]:
+        raise AssertionError(missing)
+
+
 def check(qq, sdk, scratch):
     settings = dict(os.environ, QQ_STD=str(sdk), QQ_NO_CACHE='1')
+    check_option_delimiter(qq, scratch / 'verify-option-delimiter', settings)
 
     def make(name, source, **siblings):
         project = scratch / name
@@ -32,7 +67,7 @@ def check(qq, sdk, scratch):
             [qq, command, '--no-tests', *opts], cwd=project, env=settings,
             capture_output=True, text=True, timeout=25,
         )
-        assert result.returncode == code and not result.stderr, result
+        require(result.returncode == code and not result.stderr, result)
         return result.stdout
 
     def subset(project, visible, *opts, code, command='verify'):
@@ -43,21 +78,21 @@ def check(qq, sdk, scratch):
         rows = everything.pop('obligations', [])
         selected = [r for r in rows if r['file'] is None or r['file'] in visible]
         omitted = Counter(r['status'] for r in rows if r not in selected)
-        assert scoped.pop('obligations', []) == selected, scoped
-        assert scoped.pop('omitted') == {
+        require(scoped.pop('obligations', []) == selected, scoped)
+        require(scoped.pop('omitted') == {
             s: omitted[s] for s in ('proved', 'disproved', 'unknown', 'assumed')
-        }, scoped
-        assert scoped == everything, (scoped, everything)
+        }, scoped)
+        require(scoped == everything, (scoped, everything))
         return selected, omitted
 
     clean = make('verify-clean', 'import std/http\nmain() uint ens ret == 1: 1\n')
     rows, omitted = subset(clean, {'src/main.qq'}, '--brief', code=0)
-    assert not rows and omitted['unknown'] > 10, (rows, omitted)
+    require(not rows and omitted['unknown'] > 10, (rows, omitted))
     rows, _ = subset(clean, {'src/main.qq'}, code=0)
-    assert any(r['fn'] == 'main' and r['status'] == 'proved' for r in rows), rows
+    require(any(r['fn'] == 'main' and r['status'] == 'proved' for r in rows), rows)
     rows, omitted = subset(clean, {'src/main.qq', 'std/http.qq'}, './src/main.qq', 'std/http',
                            code=0, command='v')
-    assert rows and {r['file'] for r in rows} == {'std/http.qq'} and omitted['unknown'] > 0, rows
+    require(rows and {r['file'] for r in rows} == {'std/http.qq'} and omitted['unknown'] > 0, rows)
 
     dependency = make(
         'verify-dependency',
@@ -65,17 +100,17 @@ def check(qq, sdk, scratch):
         sibling='score() uint ens ret > 0: 0\n',
     )
     rows, omitted = subset(dependency, {'src/main.qq'}, '--brief', code=1)
-    assert not rows and omitted == {'disproved': 1}, (rows, omitted)
+    require(not rows and omitted == {'disproved': 1}, (rows, omitted))
     rows, omitted = subset(dependency, {'src/main.qq'}, code=1)
-    assert [(r['fn'], r['status']) for r in rows] == [('score', 'proved')], rows
-    assert omitted == {'disproved': 1}, omitted
+    require([(r['fn'], r['status']) for r in rows] == [('score', 'proved')], rows)
+    require(omitted == {'disproved': 1}, omitted)
     rows, omitted = subset(dependency, {'src/main.qq', 'src/sibling.qq'}, '--brief',
                            './src/main.qq', 'src/./sibling.qq', code=1)
-    assert len(rows) == 1 and rows[0]['file'] == 'src/sibling.qq' and not omitted, rows
+    require(len(rows) == 1 and rows[0]['file'] == 'src/sibling.qq' and not omitted, rows)
     brief = run(dependency, '--brief', code=1).splitlines()
     scoped = run(dependency, '--brief', '--root-only', code=1).splitlines()
-    assert scoped == ['root report omitted 0 proved, 1 disproved, 0 unknown, 0 assumed obligations',
-                      brief[-1]], scoped
+    require(scoped == ['root report omitted 0 proved, 1 disproved, 0 unknown, 0 assumed obligations',
+                      brief[-1]], scoped)
 
     unscoped_smt = dependency / 'unscoped'
     scoped_smt = dependency / 'scoped'
@@ -84,7 +119,7 @@ def check(qq, sdk, scratch):
         run(dependency, '--smt-dir', str(folder), *flags, code=1)
     left = {p.name: p.read_bytes() for p in unscoped_smt.glob('*.smt2')}
     right = {p.name: p.read_bytes() for p in scoped_smt.glob('*.smt2')}
-    assert len(left) >= 2 and left == right, (left.keys(), right.keys())
+    require(len(left) >= 2 and left == right, (left.keys(), right.keys()))
 
     caller = make(
         'verify-caller', 'import rules\nmain() uint: rules.positive(0)\n',
@@ -92,10 +127,10 @@ def check(qq, sdk, scratch):
     )
     for opts in [(), ('--brief', './src/main.qq', 'src/./main.qq')]:
         rows, omitted = subset(caller, {'src/main.qq'}, *opts, code=1)
-        assert [(r['file'], r['line'], r['kind'], r['status']) for r in rows] == [
+        require([(r['file'], r['line'], r['kind'], r['status']) for r in rows] == [
             ('src/main.qq', 2, 'req', 'disproved')
-        ], rows
-        assert omitted == ({} if opts else {'assumed': 3}), omitted
+        ], rows)
+        require(omitted == ({} if opts else {'assumed': 3}), omitted)
 
 
     # SDK names describe shorthand and imports. Explicit files keep their input paths.
@@ -124,10 +159,10 @@ def check(qq, sdk, scratch):
                 [qq, command, '--json', *files], cwd=broken, env=diagnostic_settings,
                 capture_output=True, text=True, timeout=25,
             )
-            assert result.returncode == 1 and not result.stderr, result
+            require(result.returncode == 1 and not result.stderr, result)
             data = json.loads(result.stdout)
-            assert data['ok'] is False, data
-            assert {(row['file'], row['code']) for row in data['errors']} == {(name, code)}, result
+            require(data['ok'] is False, data)
+            require({(row['file'], row['code']) for row in data['errors']} == {(name, code)}, result)
 
     reads = make(
         'verify-reads',
@@ -137,15 +172,15 @@ def check(qq, sdk, scratch):
         'main() uint: 0\n',
     )
     before = run(reads, '--json', code=0)
-    assert run(reads, '--json', '--smt-dir', 'goals', code=0) == before
+    require(run(reads, '--json', '--smt-dir', 'goals', code=0) == before)
     # Only the repeat in the first arm can reuse the checked signed read.
     term = '(and (bvsge v_2 #x0000000000000000) (bvult v_2 l_0))'
     goals = sorted((reads / 'goals').glob('read_bounds_s*.smt2'))
-    assert len(goals) == 7, goals
+    require(len(goals) == 7, goals)
     for i, goal in enumerate(goals):
         text = goal.read_text(encoding='utf-8')
-        assert f'(assert (not {term}))' in text, text
-        assert text.count(f'(assert {term})') == (i == 1), text
+        require(f'(assert (not {term}))' in text, text)
+        require(text.count(f'(assert {term})') == (i == 1), text)
 
     export = make('verify-export', 'main() uint ens ret == 1: 1\n')
 
@@ -154,41 +189,41 @@ def check(qq, sdk, scratch):
             [qq, 'verify', *args], cwd=export, env=settings,
             capture_output=True, text=True, timeout=25,
         )
-        assert result.returncode == code, result
+        require(result.returncode == code, result)
         if as_json:
             data = json.loads(result.stdout)
-            assert not result.stderr and data['ok'] is False, result
+            require(not result.stderr and data['ok'] is False, result)
             errors = data['errors']
-            assert len(errors) == 1 and errors[0]['code'] == 'E001', data
+            require(len(errors) == 1 and errors[0]['code'] == 'E001', data)
             message = errors[0]['msg']
         else:
-            assert not result.stdout and result.stderr, result
+            require(not result.stdout and result.stderr, result)
             message = result.stderr
         expected = 'missing value for --smt-dir' if code == 2 else 'could not write SMT goal'
-        assert expected in message and path in message, result
+        require(expected in message and path in message, result)
 
     for opts in [('--smt-dir', '--json'), ('--json', '--smt-dir', ''), ('--json', '--smt-dir')]:
         output_error(*opts, code=2)
-    assert not (export / '--json').exists()
+    require(not (export / '--json').exists())
     value = run(export, '--json', code=0)
     valid = export / 'valid goals'
     valid.mkdir()
-    assert run(export, '--json', '--smt-dir', valid.name, code=0) == value
+    require(run(export, '--json', '--smt-dir', valid.name, code=0) == value)
     goals = list(valid.glob('*.smt2'))
-    assert len(goals) == 1 and goals[0].stat().st_size > 0, goals
+    require(len(goals) == 1 and goals[0].stat().st_size > 0, goals)
 
     blocked = export / 'blocked'
     blocked.write_text('keep this file', encoding='utf-8')
     output_error('--json', '--smt-dir', blocked.name, code=1, path=blocked.name)
-    assert blocked.read_text(encoding='utf-8') == 'keep this file'
+    require(blocked.read_text(encoding='utf-8') == 'keep this file')
     missing = 'absent/child'
     output_error('--smt-dir', missing, code=1, path=missing, as_json=False)
-    assert not (export / 'absent').exists()
+    require(not (export / 'absent').exists())
     occupied = export / 'occupied'
     occupied.mkdir()
     (occupied / goals[0].name).mkdir()
     output_error('--json', '--smt-dir', occupied.name, code=1, path=goals[0].name)
-    assert (occupied / goals[0].name).is_dir()
+    require((occupied / goals[0].name).is_dir())
 
 
 if __name__ == '__main__':
@@ -197,7 +232,7 @@ if __name__ == '__main__':
         parser.add_argument(f'--{flag}', type=lambda p: Path(p).resolve(), required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='qq-verify-roots-') as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         check(args.qq, args.std, root)
         policy = root / 'safety-policy'
         policy.mkdir()
