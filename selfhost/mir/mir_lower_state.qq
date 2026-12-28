@@ -7,6 +7,7 @@ pkg struct Cycle: saved const []uint,stop,skip uint
 pkg struct InlineReturn: target,missing uint,active,optional bool
 
 pkg struct Walk:
+ caller,abi uint
  m *Mir
  locals Vec<uint>
  owner mir_owner.Shape

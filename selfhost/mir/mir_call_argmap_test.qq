@@ -1,0 +1,35 @@
+import ast;import lex;import prs;import chk;import mir_call_flow
+
+test "continuing call operands agree with both directions of a named permutation":
+ src=r"struct Cell: x uint
+Cell.mix(a,b,c uint=5) uint: a*17+b*7+c
+wrap(p *Cell,x,y uint) uint: p.mix(c=x,a=y,b=x)
+defaulted(p *Cell,x uint) uint: p.mix(b=x,a=3)
+plain(p *Cell,x uint) uint: p.mix(4,5,x)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="args.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==4)
+ for i in [1,2,3]:
+  use m=mir_call_flow.checked(&sm,i,[0],6) else {assert(false);return}
+  assert(mir_call_flow.matches(&sm,&m,[0],6))
+ f=sm.fns[1]
+ id=ctx.stmts[ctx.ids[f.body_s]].a
+ s=sm.einfo[id].ord_s
+ assert(s!=0&&sm.einfo[id].ord_n==3)
+ sm.tids[s+3]=0;sm.tids[s+4]=2
+ assert(mir_call_flow.checked(&sm,1,[0],6)==none)
+ sm.tids[s]=0;sm.tids[s+2]=1
+ assert(mir_call_flow.checked(&sm,1,[0],6)==none)
+ sm.tids[s]=1;sm.tids[s+2]=0;sm.tids[s+3]=2;sm.tids[s+4]=0
+ sm.einfo[id].ord_s=sm.tids.len-5
+ assert(mir_call_flow.checked(&sm,1,[0],6)==none)
+ sm.einfo[id].ord_s=~0
+ assert(mir_call_flow.checked(&sm,1,[0],6)==none)
+ sm.einfo[id].ord_s=s;sm.einfo[id].ord_n=2
+ assert(mir_call_flow.checked(&sm,1,[0],6)==none)
+ sm.einfo[id].ord_n=3
+ assert(mir_call_flow.checked(&sm,1,[0],6)!=none)

@@ -1,0 +1,104 @@
+/// Evaluate a checked call once. Arguments travel through later operands
+/// in source order, then enter the call block in parameter order.
+import ast.*;import tys.*;import mir_ir.*;import mir_lower;import mir_lower_state.*
+import mir_call_signature;import mir_bridge_calls;import mir_opt
+
+// A pointer operand must still denote an original input. Its current SSA
+// binding can differ after a branch or after another argument's call.
+_input(sm const *Sema,w const *Walk,f const *FnInfo,id uint) uint:
+ if id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.ctx.exprs[id].kind!=EK_IDENT: return ABSENT
+ a=sm.einfo[id]
+ if a.fallible||mir_call_signature.input(sm,a.ty)!=PORT: return ABSENT
+ if a.rk==RK_SELF&&f.recv!=NO&&sm.source_record(a.ty)==f.recv: return w.locals[f.nlocals]
+ if a.rk!=RK_LOCAL||a.r1>=f.par_n||a.ty!=sm.fparams[f.par_s+a.r1].ty: return ABSENT
+ w.locals[a.r1]
+
+_receiver(sm const *Sema,w const *Walk,f const *FnInfo,id,recv uint) uint:
+ ex=sm.ctx.exprs[id]
+ if sm.einfo[id].r2!=0:
+  if f.recv==recv&&ex.kind==EK_IDENT: return w.locals[f.nlocals]
+  return ABSENT
+ if ex.kind!=EK_FIELD||ex.a>=sm.einfo.len: return ABSENT
+ ty=sm.einfo[ex.a].ty
+ if mir_call_signature.input(sm,ty)!=PORT||sm.source_record(ty)!=recv: return ABSENT
+ _input(sm,w,f,ex.a)
+
+_argument(sm const *Sema,w *Walk,f const *FnInfo,id,ty uint) uint uses alloc:
+ a=sm.einfo[id]
+ if a.fallible||a.ty!=ty: return ABSENT
+ if sm.is_ptr(ty): return _input(sm,w,f,id)
+ mir_lower.expr(sm,w,id)
+
+pkg invoke(sm const *Sema,w *Walk,id uint) uint uses alloc:
+ ex=sm.ctx.exprs[id];info=sm.einfo[id]
+ if ex.a>=sm.einfo.len||ex.a>=sm.ctx.exprs.len: return ABSENT
+ ref=sm.einfo[ex.a]
+ if !(ref.rk in RK_FN,RK_METHOD)||ref.r1>=sm.fns.len||ref.r1==w.caller: return ABSENT
+ if !(sm.ctx.exprs[ex.a].kind in EK_IDENT,EK_FIELD,EK_GENERIC_REF): return ABSENT
+ g=&sm.fns[ref.r1]
+ if g.ret!=info.ty||!mir_call_signature.accepts(sm,g,w.abi)||!mir_bridge_calls.argument_order(sm,ex,info,g): return ABSENT
+ method=g.recv!=NO
+ if method!=(ref.rk==RK_METHOD): return ABSENT
+ f=&sm.fns[w.caller]
+ start=w.locals.len
+ if method:
+  receiver=_receiver(sm,w,f,ex.a,g.recv)
+  if receiver==ABSENT: return ABSENT
+  w.locals.push(receiver)
+ base=w.locals.len
+ for _..g.par_n: w.locals.push(ABSENT)
+ for i..ex.ival:
+  p=sm.arg_slot(info.ord_s,info.ord_n,i)
+  if p>=g.par_n||w.locals[base+p]!=ABSENT: return ABSENT
+  arg=_argument(sm,w,f,sm.ctx.cargs[ex.d+i].val,sm.fparams[g.par_s+p].ty)
+  if arg==ABSENT: return ABSENT
+  w.locals[base+p]=arg
+ // Call operands get their ABI homes. Distinct suspended values require
+ // one preserved home each, even if several bindings name the same ID.
+ count=w.locals.len-start
+ first=w.m.args.len
+ at=w.here()
+ b=w.m.blocks[at]
+ use saved=vec.zeros<uint>(b.end-b.first)
+ target=w.m.start()
+ for i in start..w.locals.len:
+  src=w.locals[i]
+  if src<b.first||src>=b.end: return ABSENT
+  w.m.args.push(src)
+  ty=w.m.code[src].ty
+  _=w.m.param(ty)
+ w.locals.truncate(start)
+ for i..start:
+  src=w.locals[i]
+  if src==ABSENT: continue
+  if src<b.first||src>=b.end: return ABSENT
+  k=src-b.first
+  if saved[k]==0:
+   w.m.args.push(src)
+   ty=w.m.code[src].ty
+   saved[k]=w.m.param(ty)+1
+  w.locals[i]=saved[k]-1
+ w.m.blocks[at].term=Exit{kind=JUMP yes=Edge{=target =first count=w.m.args.len-first}}
+ w.m.add(Inst{op=CALL ty=mir_call_signature.result(g.ret) x=ref.r1 y=count})
+
+_build(sm const *Sema,fid,abi uint,m *Mir) bool uses alloc:
+ f=sm.fns[fid]
+ _=m.start()
+ use w=Walk{=m caller=fid =abi locations=true locals=vec.filled<uint>(f.nlocals,ABSENT)}
+ if f.recv!=NO:
+  recv=w.m.param(PORT)
+  w.locals.push(recv)
+ for i..f.par_n:
+  t=mir_call_signature.input(sm,sm.fparams[f.par_s+i].ty)
+  value=w.m.param(t)
+  w.locals[i]=value
+ mir_lower.call_body(sm,&w,f)
+
+pkg lower(sm const *Sema,fid,abi uint) ?Mir uses alloc:
+ if abi==0||abi>64||sm.ctx.errs!=0||fid>=sm.fns.len: return none
+ f=sm.fns[fid]
+ if f.nlocals>128||f.par_n>f.nlocals||f.has_trust: return none
+ if !mir_call_signature.accepts(sm,&f,abi)||fid>=sm.drops.fn_has_drop.len||sm.drops.fn_has_drop[fid]!=0: return none
+ m=Mir{result=mir_call_signature.result(f.ret)}
+ if !_build(sm,fid,abi,&m): return none
+ mir_opt.compact_calls(m,abi)

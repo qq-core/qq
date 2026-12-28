@@ -1,0 +1,46 @@
+/// Match the verified parameter prefixes with their source signatures.
+import mir_ir.*;import tys;import ast;import mir_call_lower;import mir_call_signature;import mir_replay
+
+pkg checked(sm const *tys.Sema,fid uint,targets const []uint,abi uint) ?Mir uses alloc:
+ if targets.len==0: return none
+ m=mir_call_lower.lower(sm,fid,abi) else return none
+ if !matches(sm,&m,targets,abi): return none
+ m
+
+// After compaction the ordered target list and each typed prefix must
+// still agree with the checked declarations and the original relocations.
+pkg matches(sm const *tys.Sema,m const *Mir,targets const []uint,abi uint) bool:
+ if mir_replay.calls(m,abi)==none: return false
+ i=0
+ for b in m.blocks:
+  site=b.first+b.params
+  if site>=b.end: continue
+  v=m.code[site]
+  if v.op!=CALL: continue
+  if i>=targets.len||v.x!=targets[i]||v.x>=sm.fns.len: return false
+  f=&sm.fns[v.x]
+  if !mir_call_signature.accepts(sm,f,abi)||v.ty!=mir_call_signature.result(f.ret): return false
+  recv=(f.recv!=ast.NO) as uint
+  if v.y!=f.par_n+recv||v.y>b.params: return false
+  if recv!=0&&m.code[b.first].ty!=PORT: return false
+  for j..f.par_n:
+   if m.code[b.first+recv+j].ty!=mir_call_signature.input(sm,sm.fparams[f.par_s+j].ty): return false
+  i++
+ i==targets.len&&_checks(sm,m)
+
+// Check the original operator as well as the instruction position.
+// A compound assignment carries a statement ID instead of an expression.
+_checks(sm const *tys.Sema,m const *Mir) bool:
+ for origin in m.traps:
+  if origin.inst>=m.code.len: return false
+  op=m.code[origin.inst].op
+  id=origin.node>>1
+  if origin.node&1!=0:
+   if id>=sm.ctx.stmts.len: return false
+   st=sm.ctx.stmts[id]
+   if st.kind!=ast.SK_ASSIGN||ast.ao_to_bo(st.b)!=op: return false
+  else:
+   if id>=sm.ctx.exprs.len: return false
+   ex=sm.ctx.exprs[id]
+   if ex.kind!=ast.EK_BINARY||ex.a!=op: return false
+ true

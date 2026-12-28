@@ -30,3 +30,20 @@ direct(sm const *Sema,ex Expr,ret,budget uint) ?uint:
   if f.decl==0||!(sm.ctx.exprs[ex.a].kind in EK_IDENT,EK_FIELD,EK_GENERIC_REF): return none
  elif !_literal(sm,ex.a,callee): return none
  callee.r1
+
+// Source order drives evaluation. Recover the same parameter slots as
+// the direct caller before consuming either half of a named argument map.
+argument_order(sm const *Sema,ex Expr,info ExprInfo,f const *FnInfo) bool:
+ n=ex.ival;off=info.ord_s
+ if n!=f.par_n||info.ord_n!=n||ex.d>sm.ctx.cargs.len||n>sm.ctx.cargs.len-ex.d: return false
+ if f.par_s>sm.fparams.len||n>sm.fparams.len-f.par_s: return false
+ if off!=0&&(off>sm.tids.len||n>(sm.tids.len-off)/2): return false
+ for i..n:
+  a=sm.ctx.cargs[ex.d+i]
+  if a.val>=sm.einfo.len||a.val>=sm.ctx.exprs.len: return false
+  p=sm.arg_slot(off,n,i)
+  if p>=n||off!=0&&sm.tids[off+p]!=i: return false
+  if a.has_name:
+   if a.name!=sm.fparams[f.par_s+p].name: return false
+  elif p!=i: return false
+ true

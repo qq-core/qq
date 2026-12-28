@@ -1,0 +1,23 @@
+/// Describe the register inputs and result of a continuing call.
+import ast.*;import tys.*;import mir_ir.*;import test_hooks
+
+pkg result(ty uint) byte:
+ if ty==T_VOID: return UNIT
+ if ty==T_BOOL: return BIT
+ if ty==T_U64: return NUM
+ 0
+
+pkg input(sm const *Sema,ty uint) byte:
+ if ty==T_BOOL: return BIT
+ if ty==T_U64: return NUM
+ if ty<sm.tys.len&&sm.is_ptr(ty): return PORT
+ 0
+
+pkg accepts(sm const *Sema,f const *FnInfo,limit uint) bool:
+ if limit==0||limit>64||f.fallible||result(f.ret)==0||f.ret_lid!=NO: return false
+ if f.decl==0||f.is_test||f.cap_n!=0||f.req_n!=0||f.ens_n!=0||f.body_n==0||test_hooks.is_thread(f): return false
+ recv=(f.recv!=NO) as uint
+ if f.par_n>limit-recv||f.par_s>sm.fparams.len||f.par_n>sm.fparams.len-f.par_s: return false
+ for i..f.par_n:
+  if input(sm,sm.fparams[f.par_s+i].ty)==0: return false
+ true

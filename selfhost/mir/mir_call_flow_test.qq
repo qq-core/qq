@@ -1,0 +1,137 @@
+import ast;import lex;import prs;import chk;import mir_ir.*;import mir_call_lower;import mir_call_flow
+import mir_sequence;import mir_locations
+
+test "a continuing call keeps live values outside the clobbered bank":
+ src=r"first(a,b uint) uint: a*7+b
+other(a bool) bool: !a
+wrap(a,b,c uint) uint: first(a,b)+c
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="prefix.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==3)
+ use m=mir_call_lower.lower(&sm,2,6) else {assert(false);return}
+ assert(mir_sequence.plan(&m,6,0)==none)
+ use p=mir_sequence.plan(&m,6,1) else {assert(false);return}
+ assert(!mir_locations.valid(&m,&p))
+ assert(mir_call_flow.matches(&sm,&m,[0],6))
+ b=m.blocks[1]
+ site=b.first+b.params
+ assert(b.params==3&&m.code[site].op==CALL)
+ m.code[site].x=1
+ assert(!mir_call_flow.matches(&sm,&m,[0],6))
+ assert(!mir_call_flow.matches(&sm,&m,[1],6))
+ m.code[site].x=0
+ m.code[site].y=3
+ assert(!mir_call_flow.matches(&sm,&m,[0],6))
+ assert(mir_sequence.plan(&m,6,1)==none)
+ m.code[site].y=2
+ m.blocks[1].params=~0
+ assert(!mir_call_flow.matches(&sm,&m,[0],6))
+ m.blocks[1].params=b.params
+ start=sm.fns[0].par_s
+ sm.fns[0].par_s=~0
+ assert(!mir_call_flow.matches(&sm,&m,[0],6))
+ assert(mir_call_lower.lower(&sm,2,6)==none)
+ sm.fns[0].par_s=start
+ assert(mir_locations.valid(&m,&p,abi=6))
+ p.steps[site-1].dst=5
+ assert(!mir_locations.valid(&m,&p,abi=6))
+
+test "two concrete receiver types keep their own target across a continuation":
+ src=r"struct Meter<T>: head T,n uint
+Meter<T>.step(x uint) uint:
+ n+=x+T.size
+ n
+run(a *Meter<uint>,b *Meter<bool>,x uint) uint:
+ y=a.step(x)
+ b.step(x^y)+y
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="generic.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ fid=ast.NO
+ for i,f in sm.fns: if f.name=="run": fid=i
+ use m=mir_call_lower.lower(&sm,fid,6) else {assert(false);return}
+ use ids=vec.new<uint>()
+ for v in m.code: if v.op==CALL: ids.push(v.x)
+ assert(ids.len==2&&ids[0]!=ids[1])
+ assert(sm.fns[ids[0]].is_mono&&sm.fns[ids[1]].is_mono)
+ assert(mir_call_flow.matches(&sm,&m,ids[..],6))
+ assert(!mir_call_flow.matches(&sm,&m,[ids[1],ids[0]],6))
+
+test "the same source argument should only need one saved register":
+ src=r"inc(x uint) uint: x+1
+sink(a,b,c,d,e,f uint) uint: a+b+c+d+e+f
+outer(x uint) uint: sink(x,x,x,x,x,inc(x))+x
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="repeated.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==3)
+ use m=mir_call_lower.lower(&sm,2,6) else {assert(false);return}
+ assert(mir_call_flow.matches(&sm,&m,[0,1],6))
+ b=m.blocks[1]
+ assert(b.params==2)
+ e=m.blocks[0].term.yes
+ for i..e.count: assert(m.args[e.first+i]==0)
+ assert(mir_sequence.plan(&m,6,0)==none)
+ use p=mir_sequence.plan(&m,6,1) else {assert(false);return}
+ assert(mir_locations.valid(&m,&p,abi=6))
+
+test "the evaluation order and parameter order differ for a named call":
+ src=r"first(x uint) uint: x+3
+second(x uint) uint: x+2
+pair(a,b uint) uint: 10*a+b
+outer(x uint) uint: pair(b=first(x),a=second(x))
+bad(x,y uint) uint: pair(b=first(x),a=x/y)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="named.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==5)
+ use m=mir_call_lower.lower(&sm,3,6) else {assert(false);return}
+ assert(mir_call_flow.matches(&sm,&m,[0,1,2],6))
+ b=m.blocks[2]
+ e=b.term.yes
+ assert(b.params==2&&e.count==2)
+ assert(m.args[e.first]==b.first+b.params&&m.args[e.first+1]==b.first+1)
+ use div=mir_call_flow.checked(&sm,4,[0,2],6) else {assert(false);return}
+ assert(div.traps.len==1&&div.code[div.traps[0].inst].op==ast.BO_DIV)
+ div.traps[0].node=sm.fns[4].body_s<<1|1
+ assert(!mir_call_flow.matches(&sm,&div,[0,2],6))
+ use p=mir_sequence.plan(&m,6,1) else {assert(false);return}
+ assert(mir_locations.valid(&m,&p,abi=6))
+
+test "a unit continuation keeps its effects, both exits and the compound division site":
+ src=r"struct Count: value uint
+Count.add(n uint): value+=n
+run(c *Count,x,d uint):
+ c.add(x)
+ if d==1: return
+ x%=d
+ c.add(x)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="unit.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==2)
+ use m=mir_call_flow.checked(&sm,1,[0,0],6) else {assert(false);return}
+ assert(m.result==UNIT&&m.traps.len==1&&m.traps[0].node&1==1)
+ assert(m.code[m.traps[0].inst].op==ast.BO_REM)
+ exits=0
+ for b in m.blocks: if b.term.kind==RET: exits++
+ assert(exits==2)
+ use plan=mir_sequence.plan(&m,6,3) else {assert(false);return}
+ assert(mir_locations.valid(&m,&plan,abi=6))
