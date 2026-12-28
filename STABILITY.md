@@ -91,15 +91,9 @@ Run `qq help dap` to check for the editor debug adapter. If you see `unknown com
 
 With `-g`, the direct Linux targets (`x86_64-linux`, `aarch64-linux` and `riscv64-linux`) write ELF function symbols and DWARF line tables. Debug traps on these targets show up to 64 frames with function names, files and lines. The interpreter also prints a stack trace on a trap.
 
-Use `--profile` for a release build with symbols and frame pointers on supported binary targets. On Linux you can [look up the source line for an instruction address](docs/book/tooling-and-debugging.md#find-a-source-line-from-an-address). On C11 and Linux ELF targets, `--strip-traps` omits trap locations and backtraces. Runtime checks still run.
+Use `--profile` for a release build with symbols and frame pointers on supported binary targets. On Linux, look up a symbol address from `nm app` with `addr2line -f -e app ADDRESS`. On C11 and Linux ELF targets, `--strip-traps` omits trap locations and backtraces. Runtime checks still run.
 
 ## Exit-Code Contract (`Stable v0.7+`)
-
-Save [Listing 3.5a](docs/book/tooling-and-debugging.md#find-the-operation) as `row.qq`. Run `qq verify --root-only --json row.qq` and `qq test -t interp --json row.qq`. Both exit with status `0`. In the verification report, look for `"file":"row.qq"` and `"line":11`. The verifier reports `"status":"unknown"` for the assertion. The interpreter runs the test and reports `"passed":1`.
-
-Change `==2` to `==3` and run both commands again. The verifier still reports `unknown` and exits with `0`. The test fails and `qq test` exits with `1`. Put `==2` back and rerun the test.
-
-Add `spare() uint: 1` at the end of `row.qq`, with one trailing space and a final newline. Run [`qq lint --fix --json row.qq`](#qq-lint---fix---json-evolving). It removes the space (`"fixed":1`) and exits with `1`. Look for `L001` in `warnings`. Nothing calls `spare`. Remove the function and run the command again. It exits with `0`.
 
 These codes cover the stable command surface. [Package commands](#package-manager-json-commands-evolving) can also exit `1` for usage errors.
 
@@ -130,8 +124,6 @@ Consumers MUST tolerate additive fields on every JSON object, treat human-readab
 - Read-only checks resolve a missing `std/NAME` or `std/NAME.qq` root through the SDK, as in `qq serve`. An existing literal path takes precedence. All `--fix` modes, including previews, use only the requested paths or manifest roots.
 - Legacy `qqc check --jsonl` (`Evolving`, Stage 0 only) emits nothing on clean success. If there are diagnostics, it streams one `Diag` JSON object per line in discovery order followed by an optional `{"fixed": uint, "edits": [Edit]}` summary line.
 
-Save [Listing 1.5a](docs/book/effects-and-capabilities.md#follow-an-effect-through-a-call) as `main.qq` and run `qq check --fix --dry-run --json main.qq`. The error points to `report` on line 2. Its `origin` points to `print_u` on line 1 and `chain` is `["report","announce"]`. The preview reports one edit and exits with status 1. The file is unchanged. Insert `uses io` before the colon in `report` and run `qq check main.qq`. The check passes.
-
 ### `qq explain E130 [--json]` (`Evolving`)
 
 Look up one registered `E` code with three decimal digits. The compiler reads its built-in guidance without loading a project. `qqc explain` delegates to `bin/qq`. JSON success returns `{"ok":true,"code":str,"level":"error"|"warning","msg":str,"action":str}`. Treat `action` as guidance and recheck any change. Unallocated codes return `{"ok":false,"err":str,"query":str}` with exit `1`. Invalid syntax returns the `E001` invocation envelope with exit `2`.
@@ -144,7 +136,7 @@ Look up one registered `E` code with three decimal digits. The compiler reads it
 - `unsafe_blocks` counts `trust` and `trust arena` blocks. `uses_mem`, `uses_mmio` and `uses_state` count functions and methods that explicitly declare each effect. `extern` counts external function declarations. The corresponding `root_` fields count declarations and blocks in the requested files, including unused ones. They exclude imports.
 - `root_unresolved_obligations`, `std_unresolved_obligations` and `dependency_unresolved_obligations` split `unresolved_obligations` by source. The compiler counts SDK code under `std`, other requested files under `root` and remaining imports under `dependency`. Each count is an unsigned integer when checking succeeds. Their sum equals `unresolved_obligations`.
 - The optional `root_unresolved_locations` field gives source locations for the checks counted in `root_unresolved_obligations`. Each row has `file`, `line`, `column`, `kind` and `span`. Line and column start at 1, and columns count UTF-8 bytes. A span is a pair of zero-based UTF-8 byte offsets with an exclusive end. A missing column or byte range is `null`.
-- `root_unresolved_locations` is `[]` when no root checks remain unresolved and `null` when a parsed program fails checking. Load and parse errors omit it, as does v0.8.21. See the [Book’s auditing example](docs/book/trust-and-auditing.md#keep-the-length-with-the-bytes) to follow unresolved checks back to your source.
+- `root_unresolved_locations` is `[]` when no root checks remain unresolved and `null` when a parsed program fails checking. Load and parse errors omit it, as does v0.8.21.
 - When checking succeeds (`unchecked_operations` is non-null), the object also includes `"mem_calls": uint`, `"raw_pointer_ops": uint`, `"mem_casts": uint`, `"global_accesses": uint`, `"proved": uint`, `"disproved": uint`, `"assumed": uint`, `"reachable_trust_count": uint`, `"reachable_extern_count": uint`, `"reachable_trust_sites": [ReachTrustSite]`, and `"reachable_externs": [ReachExtern]`, satisfying `unchecked_operations == mem_calls + raw_pointer_ops + mem_casts` (`mem_calls` includes calls with `mmio` and `global_accesses` is separate), `reachable_trust_count == len(reachable_trust_sites)`, and `reachable_extern_count == len(reachable_externs)`.
 - Reachability starts at `main` when present. For a library it starts at public and `pkg` functions and methods in the requested root files, including generic declarations with no concrete instance. Private names and methods on private receivers are not entry points. If the library has no entry points, root `test` blocks take their place. Both modes include startup global initializers with side effects. The library scan follows named references in generic source and includes branches that a specialization can remove. Calls that depend on a type argument need a concrete instance to resolve. Each `ReachTrustSite` is `{"fn": str, "file": str, "line": uint, "trust_blocks": uint, "trust_arena": uint, "uses_mem": bool, "is_std": bool}` (deduplicated per source declaration across generic specializations, sorted deterministically by `(file, line, fn)`), and each `ReachExtern` is `{"symbol": str, "c_name": str, "file": str, "line": uint}` (sorted deterministically by `(file, line, symbol, c_name)`). File paths are normalized to relative or `std/...` paths without host `/Users/` or `/tmp/` prefixes.
 - A `ReachTrustSite` with a declared or inferred `mmio` effect also includes `"uses_mmio": true`. Other sites omit this field.
@@ -188,8 +180,6 @@ The audit counts source declarations and calls, including unused code. Its JSON 
 - For generics, copy the exact `name` from a `qq cost --fn NAME` row, for example `qq ownership 'main.id<uint>' --full --json main.qq`. The signature retains the declared type parameters. Ownership and cost reflect the checked type arguments. Quote the label as one shell argument. In `qq serve`, use the label directly, including any spaces within type arguments.
 - Qualify ambiguous names with the receiver or module. Missing or ambiguous names, bare generic declarations, unavailable summaries and functions with more than 63 explicit parameters return `{"ok":false,"err":str,"query":str}` with status 1. Invalid arguments exit with status 2.
 - When the only errors concern ownership or undeclared effects, you can still request a computed summary. The query returns `"ok":true` and exits with status 0. The optional fields `ownership_errors` and `effect_errors` count ownership diagnostics and `E105` diagnostics across the loaded program. A zero count is omitted. Other check failures return the usual diagnostic envelope with status 1.
-
-Try both queries on [Listing 3.1b](docs/book/compiler-pipeline.md#try-changing-the-bytes) saved as `invalid.qq`. Run `qq cost --fn main --json invalid.qq`. You get a cost estimate and `E130`. Now run `qq ownership main --full --json invalid.qq`. The summary has `"ok":true` and `"ownership_errors":1`. Run `qq check invalid.qq` to see where the append invalidated the view.
 
 ### `qq find [--all] TERMS... --json` (`Evolving`)
 
@@ -266,7 +256,7 @@ Try `qq map --lines --json -m report examples/latency/main.qq` from the reposito
 
 ### Build receipts
 
-`qq verify --json` reports what the compiler can prove about contracts, bounds and division in your source. To [check the bytes the compiler emits](docs/book/verification-and-runtime.md), add `--verify-output` to a build. Try this from the repository root.
+`qq verify --json` reports what the compiler can prove about contracts, bounds and division in your source. To check the bytes the compiler emits, add `--verify-output` to a build. Try this from the repository root.
 
 ```sh
 qq build --release -t x86_64-linux --verify-output --receipt - -o hello examples/hello.qq
@@ -331,10 +321,6 @@ Treat a nonzero exit as failure. Reported errors use `{"ok":false,"err":str}`. D
 
 To see which errors a callback can return, try the [callback version of the typed error example](#typed-error-payloads-evolving) with a compiler built from this checkout. Move the first line of `offset.qq` into `faults.qq` and put `import faults: Read` in its place. Run `qq serve offset.qq` and send `s`. If the reply shows `Read` where `qq s offset.qq` expands it, run `qq s --layout --json offset.qq` in your shell to check the program and see the tags. The parameter `f` of `recover` has type `Fn() uint!bad(uint)|eof`.
 
-Save [Listing 3.5a](docs/book/tooling-and-debugging.md#find-the-operation) as `row.qq` and run `qq serve row.qq`. Type `c` and `refs separators --count` on separate lines. You'll get `{"ok":true}` and `{"ok":true,"out":2}`. One call is in `main` and the other is in the test.
-
-Leave the server running. In `main`, change `separators` to `separatrs` and save. Send the same two requests. Now `c` reports `E108` with the message `undefined function 'separatrs' (try 'separators')`. The reply to `refs separators --count` is `{"ok":true,"out":1}`. It still finds the call in the test. Restore the missing `o` and save. Both requests give their original replies again.
-
 ## Editor Refactoring (`Evolving`)
 
 `qq lsp` advertises `prepareRename` and `rename` when the client supports `workspace.workspaceEdit.documentChanges`. A rename returns a `WorkspaceEdit` with `documentChanges`. Each open document carries its current signed 32-bit version. Closed files carry `null`. Positions and ranges use UTF-16 code units. The server returns edits without writing files. Application and version conflict checks depend on the client.
@@ -393,7 +379,7 @@ Use `qq test --json` to see every case. Check `skipped` before `ok`. A skipped c
 
 The [bootstrap script](selfhost/bootstrap.sh) uses the qq compiler written in Rust (`target/release/qqc`, Stage 0) and Clang to build Stage 1. Stage 1 emits Stage 2 directly. Stage 2 compiles the same source with the same target and flags to produce Stage 3. Matching SHA-256 digests for Stage 2 and Stage 3 establish a fixed point for that build.
 
-For [Diverse Double-Compiling](docs/book/self-hosting-and-ddc.md#compare-two-ways-of-building-the-compiler), Stage 2 also builds a compiler through C11 and Clang. That compiler must emit the same direct executable. The script compares generated C11 and WebAssembly separately.
+For Diverse Double-Compiling, Stage 2 also builds a compiler through C11 and Clang. That compiler must emit the same direct executable. The script compares generated C11 and WebAssembly separately.
 
 When installed, the compiler built with Clang is `bin/qq`. The direct Stage 3 compiler is `bin/qq-x64` on x86-64 Linux or `bin/qq-a64` on ARM64 Linux and Apple silicon macOS.
 

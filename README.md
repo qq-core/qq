@@ -4,7 +4,7 @@
 
 qq is a general-purpose programming language for coding agents. The goal is to get to tested code in less time, with fewer tokens.
 
-Start with [The qq Book](docs/book/README.md). You'll count how many temperature readings reach 20 degrees and write a test that catches the difference between `>` and `>=`. The [qq Manifesto](MANIFESTO.md) explains the design goals behind the language.
+Start with the [qq guide](https://qq-lang.com/guide/) or browse the [documentation](https://qq-lang.com/docs/). The [qq Manifesto](MANIFESTO.md) explains the design goals behind the language.
 
 A one-liner gets expensive if your agent has to write it three times. When agents keep making the [same mistake](bench/agent_cost/friction.md), we look at what we can change in the language or the compiler.
 
@@ -26,7 +26,7 @@ main() uses io alloc:
 
 Save this as `links.qq` and run `qq run -t interp links.qq`. It prints `read the docs -> /docs`. The URL borrows the original HTML. One buffer collects the text across nested tags.
 
-`qq check links.qq` [checks ownership, borrows and effects](docs/book/compiler-pipeline.md) without running the program. You don’t need a garbage collector or lifetime annotations.
+`qq check links.qq` [checks ownership, borrows and effects](https://qq-lang.com/guide/#ownership-and-effects) without running the program. You don’t need a garbage collector or lifetime annotations.
 
 To shorten a label, set `i=0` and read one grapheme cluster at a time with `unicode.next_grapheme(label,&i)?`. All 15 bytes of `👩🏾‍🚀` stay together.
 
@@ -76,7 +76,7 @@ For something bigger, [find slow requests in a log](examples/latency/main.qq), [
 
 The [compiler](selfhost/src/) is written in qq and [builds itself](selfhost/bootstrap.sh). It [targets](SPEC.md#compilers--targets) macOS (Apple Silicon), Linux (x86-64, ARM64, RISC-V) and Windows (x86-64). You can also build for the browser, WASI or bare metal.
 
-Try [cross-compiling](docs/book/backends-and-targets.md) from the repository root. Even on x86-64 Linux, `qq build --release -t aarch64-linux -o hello-arm64 examples/hello.qq` writes an ARM64 Linux executable directly. Use `-t native` to build for your own machine with Clang.
+Try cross-compiling from the repository root. Even on x86-64 Linux, `qq build --release -t aarch64-linux -o hello-arm64 examples/hello.qq` writes an ARM64 Linux executable directly. Use `-t native` to build for your own machine with Clang.
 
 qq is experimental. [See what’s stable](STABILITY.md#surface-classification-matrix) and pin the compiler and standard library to the same revision.
 
