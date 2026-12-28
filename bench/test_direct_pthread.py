@@ -13,7 +13,7 @@ from direct_host import direct_runner, verified_artifact
 from test_direct_elf_image import LOADERS
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGETS = ("aarch64-linux",)
+TARGETS = ("x86_64-linux", "aarch64-linux")
 PLAIN = '''\
 extern "__errno_location" errno_slot() *i32 uses mem
 extern "close" close_bad(fd i32) i32 uses io mem
@@ -102,7 +102,17 @@ mark(raw uint) uses mem:
  done=raw as *bool
  *done=true
 
+mark_retry(raw uint) uses sync mem: atomic_store(raw as *uint,1)
+
 main() uses io alloc sync mem panic:
+ if args_len()==2:
+  assert(signal_install()!=0)
+  ran=0 as uint
+  assert(thread_spawn(mark_retry,(&ran) as uint)==0&&atomic_load(&ran)==0)
+  h=thread_spawn(mark_retry,(&ran) as uint)
+  assert(h!=0&&thread_join(h)==0&&atomic_load(&ran)==1)
+  puts("retry")
+  return
  // Check the main thread and worker agree without delivering a signal.
  if args_len()>1:
   ok=signal_install()
@@ -132,6 +142,7 @@ PRIOR = r'''
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <sys/auxv.h>
 #include <unistd.h>
@@ -140,6 +151,9 @@ static _Thread_local _Alignas(16) char storage[128 * 1024];
 static size_t size = sizeof storage;
 static unsigned long minimum;
 static int probe;
+static int retry, joined;
+static _Atomic unsigned created;
+static _Thread_local size_t installed_size;
 static _Thread_local int lookups;
 static void *(*worker)(void *);
 
@@ -156,47 +170,68 @@ unsigned long getauxval(unsigned long key) {
     return next(key);
 }
 
-static void install(void) {
-    stack_t s = {.ss_sp = storage, .ss_size = size};
+static void install(size_t width) {
+    stack_t s = {.ss_sp = storage, .ss_size = width};
     if (sigaltstack(&s, NULL)) abort();
+    installed_size = width;
 }
 
 __attribute__((constructor)) static void prepare(int argc, char **argv) {
-    if (argc == 3) {
+    if (argc > 1) {
         sigset_t all;
         if (sigfillset(&all) || pthread_sigmask(SIG_BLOCK, &all, NULL)) abort();
+        probe = 1;
+    }
+    if (argc == 2) {
+        retry = 1;
+        minimum = 6144;
+    } else if (argc == 3) {
         minimum = strtoul(argv[1], NULL, 10);
         size = strtoul(argv[2], NULL, 10);
         if (size > sizeof storage) abort();
-        probe = 1;
     }
-    install();
+    install(size);
 }
 
-// Checking the main thread at shutdown also verifies that the loader ran its finalizer.
-__attribute__((destructor)) static void check(void) {
+static void check_stack(void) {
     stack_t s;
     if (probe) {
         sigset_t mask;
         if (lookups != 1 || pthread_sigmask(SIG_BLOCK, NULL, &mask)) abort();
         if (!sigismember(&mask, SIGINT) || !sigismember(&mask, SIGTERM) || !sigismember(&mask, SIGHUP)) abort();
     }
-    if (sigaltstack(NULL, &s) || s.ss_sp != storage || s.ss_size != size || s.ss_flags) abort();
+    if (sigaltstack(NULL, &s) || s.ss_sp != storage || s.ss_size != installed_size || s.ss_flags) abort();
     if (write(2, "kept\n", 5) != 5) abort();
 }
 
+// Main runs the finalizer after both the failed worker and its replacement have been joined.
+__attribute__((destructor)) static void check(void) {
+    if (retry && (atomic_load_explicit(&created, memory_order_relaxed) != 2 || joined != 2)) abort();
+    check_stack();
+}
+
 static void *enter(void *arg) {
-    install();
+    unsigned attempt = atomic_fetch_add_explicit(&created, 1, memory_order_relaxed);
+    install(retry && attempt == 0 ? minimum + 31 : size);
     void *result = worker(arg);
-    check();
+    check_stack();
     return result;
 }
 
 int pthread_create(pthread_t *tid, const pthread_attr_t *attr, void *(*start)(void *), void *arg) {
     __typeof__(pthread_create) *create = dlsym(RTLD_NEXT, "pthread_create");
     if (!create) abort();
-    worker = start;  // The signals fixture creates exactly one worker.
+    if (!worker) worker = start;
+    if (worker != start) abort();
     return create(tid, attr, enter, arg);
+}
+
+int pthread_join(pthread_t tid, void **result) {
+    __typeof__(pthread_join) *join = dlsym(RTLD_NEXT, "pthread_join");
+    if (!join) abort();
+    int status = join(tid, result);
+    if (retry && !status) joined++;
+    return status;
 }
 '''
 
@@ -252,18 +287,23 @@ def exercise(qq, target, runner, work, required):
             symbols = (b"libpthread.so.0", b"pthread_create", b"pthread_join",
                        b"pthread_attr_init", b"pthread_attr_destroy")
             for symbol in symbols:
-                assert symbol + b"\0" in data, (target, case, flags, symbol)
-            assert (b"getauxval\0" in data) == (case == "signals"), (target, case, flags)
+                if symbol + b"\0" not in data:
+                    raise AssertionError((target, case, flags, symbol))
+            if (b"getauxval\0" in data) != (case == "signals"):
+                raise AssertionError((target, case, flags, "getauxval"))
             if runner is not None:
                 run = subprocess.run([*runner, exe], cwd=work, env=settings, capture_output=True, timeout=15)
-                assert (run.returncode, run.stdout, run.stderr) == (0, b"joined\n", b""), (target, case, flags, run)
+                if (run.returncode, run.stdout, run.stderr) != (0, b"joined\n", b""):
+                    raise AssertionError((target, case, flags, run))
                 if prior and case == "signals":
                     cmd, child = ([*runner, "-E", f"LD_PRELOAD={prior}"], settings) if runner else (
                         [], dict(settings, LD_PRELOAD=prior))
-                    for args, output in PRIOR_CASES:
+                    for args, output in (*PRIOR_CASES, (("worker-retry",), b"retry\n")):
                         argv = [*cmd, exe, *map(str, args)]
                         kept = subprocess.run(argv, cwd=work, env=child, capture_output=True, timeout=15)
-                        assert (kept.returncode, kept.stdout, kept.stderr) == (0, output, b"kept\nkept\n"), kept
+                        count = 3 if output == b"retry\n" else 2
+                        if (kept.returncode, kept.stdout, kept.stderr) != (0, output, b"kept\n" * count):
+                            raise AssertionError((target, flags, args, kept))
     if runner is None:
         print(f"PASS {target} pthread imports and receipts, SKIP execution without a glibc runner")
     else:
@@ -289,7 +329,7 @@ def main():
             runner = runner_for(target, sysroot.resolve())
             if runner is None and args.require_emu:
                 parser.error(f"{target} needs a native glibc loader or QEMU with a glibc sysroot")
-            exercise(args.qq.resolve(), target, runner, Path(directory) / target, args.require_emu)
+            exercise(args.qq.resolve(), target, runner, Path(directory).resolve() / target, args.require_emu)
 
 
 if __name__ == "__main__":

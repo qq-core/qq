@@ -3,7 +3,7 @@ import ast: NO
 import x64_asm.*
 import x64_ext_call: FX_ELF_EXT
 
-pkg x64_imports(g *x64_gen.XGen,libs const []str) uint uses alloc:
+pkg x64_imports(g *x64_gen.XGen,libs const []str,threads *linux_pthread.Plan) uint uses alloc:
  if g.sm.externs.len==0&&libs.len==0: return NO
  use seen=map.str_new()
  for i..g.a.fixes.len:
@@ -11,7 +11,8 @@ pkg x64_imports(g *x64_gen.XGen,libs const []str) uint uses alloc:
   if fx.kind==FX_ELF_EXT:
    id=g.dyn.intern(&seen,g.sm.externs[fx.a].link)
    g.a.fixes[i].a=id
- start=g.dyn.finish(&seen,libs,elf64.EM_X86_64)
+ start=threads.finish(&g.dyn,&seen,libs,elf64.EM_X86_64,
+  x64_rt_linux.rt_bit(g.rt_used,RT_TH_SPAWN),x64_rt_linux.rt_bit(g.rt_used,RT_TH_JOIN),g.a.need_signal)
  if start!=NO&&x64_rt_linux.rt_bit(g.rt_used,RT_EXIT):
   exit_id=g.dyn.intern(&seen,"exit")
   for i..g.a.fixes.len:
@@ -21,6 +22,15 @@ pkg x64_imports(g *x64_gen.XGen,libs const []str) uint uses alloc:
     g.a.fixes[i].a=exit_id
   g.rt_used&=~(1<<RT_EXIT)
  start
+
+pkg emit_start(a *Asm,main_pos,argc_off,used uint,need_cap,has_trap bool,start,aux uint) uint uses alloc:
+ if start==NO||!a.need_signal: return x64_rt_linux.emit_start(a,main_pos,argc_off,used,need_cap,has_trap,start)
+ // Hosted signal setup runs after libc initialization.
+ entry=x64_linux_pthread.main_entry(a,main_pos,argc_off+16,aux)
+ a.need_signal=false
+ pos=x64_rt_linux.emit_start(a,entry,argc_off,used,need_cap,has_trap,start)
+ a.need_signal=true
+ pos
 
 pkg x64(a *Asm,main_pos,sym uint) uses alloc:
  a.load(RSI,RSP,0,8)

@@ -1,0 +1,106 @@
+/// Hosted x86-64 Linux workers use libc TLS and retain their signal stack until join.
+import x64_asm.*
+import x64_rt_linux: epilog,lea_glob,prolog,sys
+import x64_ext_call: FX_ELF_EXT
+import linux_pthread: Plan,READY,RECORD,TID
+
+_SYS_SIGALTSTACK=131
+_SYS_FUTEX=202
+_FUTEX_WAIT_PRIVATE=128
+_FUTEX_WAKE_PRIVATE=129
+
+_call(a *Asm,id uint) uses alloc:
+ at=a.call_rel32()
+ a.add_fix(FX_ELF_EXT,at,id)
+
+// Keep a stack installed by a constructor or a pthread wrapper if it can hold the signal frame.
+_hosted_stack(a *Asm,aux uint) uses alloc:
+ a.sub_i(RSP,32);a.store(RSP,24,RDI,8)
+ a.xor32(RDI,RDI);a.mov_rr(RSI,RSP);sys(a,_SYS_SIGALTSTACK)
+ a.test_(RAX,RAX);failed=a.jcc_rel32(CC_NE)
+ a.load(RAX,RSP,8,4);a.test32_i(RAX,linux_abi.SS_DISABLE);enabled=a.jcc_rel32(CC_E)
+ a.load(RDI,RSP,24,8);x64_linux_signal.set_stack(a);set=a.jmp_rel32()
+ a.patch_here(enabled)
+ a.mov_ri64(RDI,linux_abi.AT_MINSIGSTKSZ);_call(a,aux)
+ a.test_(RAX,RAX);got_min=a.jcc_rel32(CC_NE);a.mov_ri64(RAX,linux_abi.SIG_FRAME_FALLBACK)
+ a.patch_here(got_min)
+ a.load(RDX,RSP,16,8);a.sub_i(RDX,linux_abi.SIG_HANDLER_ROOM as int);small=a.jcc_rel32(CC_B)
+ a.cmp(RDX,RAX);fits=a.jcc_rel32(CC_AE)
+ a.patch_here(small);a.mov_ri64(RAX,0-linux_abi.ENOMEM);too_small=a.jmp_rel32()
+ a.patch_here(fits);a.xor32(RAX,RAX)
+ a.patch_here(too_small);a.patch_here(set);a.patch_here(failed);a.add_i(RSP,32)
+
+pkg main_entry(a *Asm,main_pos,state,aux uint) uint uses alloc:
+ pos=a.pos()
+ // Libc calls this with an aligned call frame and argc, argv and envp.
+ a.sub_i(RSP,24);a.store(RSP,0,RDI,8);a.store(RSP,8,RSI,8);a.store(RSP,16,RDX,8)
+ lea_glob(a,RDI,state+linux_abi.SIG_STACK_OFF);_hosted_stack(a,aux)
+ lea_glob(a,R10,state+linux_abi.SIG_STACK_ERROR);a.store(R10,0,RAX,8)
+ a.load(RDI,RSP,0,8);a.load(RSI,RSP,8,8);a.load(RDX,RSP,16,8);a.add_i(RSP,24)
+ a.jmp_pos(main_pos)
+ pos
+
+_ready_futex(a *Asm,wake bool) uses alloc:
+ a.mov_ri64(RSI,if wake: _FUTEX_WAKE_PRIVATE else: _FUTEX_WAIT_PRIVATE)
+ a.mov_ri64(RDX,if wake: 1 else: 0);a.xor32(R10,R10)
+ sys(a,_SYS_FUTEX)
+
+_worker(a *Asm,plan Plan) uint uses alloc:
+ pos=a.pos();a.push(RBP)
+ failed=0
+ if plan.signals:
+  a.push(RBX);a.sub_i(RSP,8);a.mov_rr(RBX,RDI)
+  a.lea(RDI,RBX,RECORD);_hosted_stack(a,plan.aux)
+  a.test_(RAX,RAX);error=a.jcc_rel32(CC_NE);a.mov_ri64(RAX,1);a.patch_here(error)
+  // Publish setup status before calling user code. The join keeps this record live through TLS cleanup.
+  a.store(RBX,READY,RAX,8);a.lea(RDI,RBX,READY);_ready_futex(a,true)
+  a.load(RAX,RBX,READY,8);a.test_(RAX,RAX);failed=a.jcc_rel32(CC_S)
+  a.mov_rr(RDI,RBX)
+ a.mov_ri64(RBP,0);a.load(RAX,RDI,0,8);a.load(RDI,RDI,8,8);a.call_r(RAX)
+ if plan.signals:
+  a.patch_here(failed);a.add_i(RSP,8);a.pop(RBX)
+ a.xor32(RAX,RAX);a.pop(RBP);a.ret_()
+ pos
+
+_join(a *Asm,plan Plan) uint uses alloc:
+ pos=prolog(a,1,RBX,0,0,0)
+ a.test_(RDI,RDI);nil=a.jcc_rel32(CC_E)
+ a.mov_rr(RBX,RDI);a.load(RDI,RBX,TID,8);a.xor32(RSI,RSI);_call(a,plan.wait)
+ a.test32_i(RAX,0xffffffff);err=a.jcc_rel32(CC_NE)
+ a.mov_rr(RDI,RBX);_call(a,plan.free_id);a.xor32(RAX,RAX);done=a.jmp_rel32()
+ a.patch_here(nil);a.patch_here(err);a.mov_ri64(RAX,0xffff_ffff_ffff_ffff)
+ a.patch_here(done);epilog(a,1,RBX,0,0)
+ pos
+
+_spawn(a *Asm,plan Plan,join_pos uint) uint uses alloc:
+ worker=_worker(a,plan)
+ pos=prolog(a,3,RBX,R12,R13,linux_pthread.ATTR_SIZE)
+ a.test_(RDI,RDI);nil=a.jcc_rel32(CC_E)
+ a.mov_rr(R12,RDI);a.mov_rr(R13,RSI);a.mov_ri64(RDI,plan.size());_call(a,plan.alloc_id)
+ a.test_(RAX,RAX);oom=a.jcc_rel32(CC_E)
+ a.mov_rr(RBX,RAX);a.store(RBX,0,R12,8);a.store(RBX,8,R13,8)
+ a.mov_rr(RDI,RSP);_call(a,plan.attr_init);a.test32_i(RAX,0xffffffff);init_err=a.jcc_rel32(CC_NE)
+ if plan.signals:
+  a.xor32(RAX,RAX);a.store(RBX,READY,RAX,8)
+ a.lea(RDI,RBX,TID);a.mov_rr(RSI,RSP)
+ addr=a.lea_rip(RDX);_=a.patch_rel32(addr,worker)
+ a.mov_rr(RCX,RBX);_call(a,plan.create);a.mov_rr32(R12,RAX)
+ a.mov_rr(RDI,RSP);_call(a,plan.attr_destroy);a.test_(R12,R12);err=a.jcc_rel32(CC_NE)
+ abort=0
+ if plan.signals:
+  a.lea(RDI,RBX,READY)
+  retry=a.pos();a.load(RAX,RDI,0,8);a.test_(RAX,RAX);ready=a.jcc_rel32(CC_NE)
+  _ready_futex(a,false);a.jmp_pos(retry)
+  a.patch_here(ready);ok=a.jcc_rel32(CC_G)
+  a.mov_rr(RDI,RBX);a.call_pos(join_pos);abort=a.jmp_rel32()
+  a.patch_here(ok)
+ a.mov_rr(RAX,RBX);done=a.jmp_rel32()
+ a.patch_here(init_err);a.patch_here(err);a.mov_rr(RDI,RBX);_call(a,plan.free_id)
+ if plan.signals: a.patch_here(abort)
+ a.patch_here(nil);a.patch_here(oom);a.xor32(RAX,RAX)
+ a.patch_here(done);epilog(a,3,RBX,R12,R13)
+ pos
+
+pkg emit(a *Asm,plan Plan,pos *Vec<uint>) uses alloc:
+ if plan.join: pos[RT_TH_JOIN]=_join(a,plan)
+ if plan.spawn: pos[RT_TH_SPAWN]=_spawn(a,plan,pos[RT_TH_JOIN])
