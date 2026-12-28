@@ -11,7 +11,12 @@ pkg check(fc *FnCtx,id uint,ex Expr,ein,mode uint,stmt bool) uint:
    suggest.literal_error(fc.sm,id,ex,st,ein==NO&&ex.a==NO&&before==fc.sm.ctx.errs,stmt)
   return T_ERR
  sid=fc.sm.tys[st].a;safety_chk.check_foreign_struct_lit(fc,sid,ex)
- si=fc.sm.structs[sid];n=ex.c;os=0;seen=0;skipped=0;skip_next=false
+ si=fc.sm.structs[sid]
+ n=ex.c
+ os=0
+ seen=0
+ skipped=0
+ skip_next=false
  occupied=vec.new<uint>();have_order=false
  for i..n:
   lf=fc.sm.ctx.lfields[ex.b+i];pos=i-skipped
