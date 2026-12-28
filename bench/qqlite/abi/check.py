@@ -16,6 +16,7 @@ CLIENTS["vtab"] = HERE.parent / "vtab" / "contract.c"
 
 # Extension clients are selected explicitly because SQLite build options vary.
 DEFAULT_CLIENTS = tuple(CLIENTS)
+CLIENTS["fts5-query-token"] = HERE.parent / "ext" / "fts5" / "query_token.c"
 CLIENTS["rtree-rowid"] = HERE.parent / "ext" / "rtree" / "rowid.c"
 CLIENTS["busy-timeout"] = HERE / "timeout" / "contract.c"
 
