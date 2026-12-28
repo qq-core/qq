@@ -194,11 +194,12 @@ Vec<T>.extend_from_within(start,end uint) uses alloc:
  if T.has_close: comptime_error("Vec.extend_from_within requires a non-owning element type")
  l=len;assert(start<=end&&end<=l&&l<=cap)
  if start==end: return
- // Retain the index across growth. The source ends at or before the destination.
+ // Reserve may move storage. Initialized source elements end before the fresh tail.
  n=end-start;reserve(n)
- if n==1&&T.size<=16&&T.size>0:
-  dst=trust {ptr+l*T.size};*dst=self[start]
- elif T.size>0: trust {memcpy(ptr+l*T.size,ptr+start*T.size,n*T.size)}
+ trust:
+  if n==1&&T.size<=16&&T.size>0:
+   dst=ptr+l*T.size;*dst=self[start]
+  elif T.size>0: memcpy(ptr+l*T.size,ptr+start*T.size,n*T.size)
  len=l+n
 /// Drop remaining elements, free storage and reset length and capacity to zero.
 Vec<T>.close() uses alloc:

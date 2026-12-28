@@ -52,6 +52,8 @@ raw(p *uint,n uint) uint uses mem:
 
 
 def check(qq, seed, cwd, *, seed_checks_only=False):
+    if not __debug__:
+        raise SystemExit("safety report checks require Python assertions")
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     main, dep = cwd / "main.qq", cwd / "helper.qq"
 
@@ -226,9 +228,10 @@ exchange(a,b Stage) Stage:
     assert d["reachable_trust_count"] == 0, d
     # An internal append can keep indices across growth without borrowing a slice through reserve.
     d = report("import std/vec\ngrow(v *vec.Vec<uint>,lo,hi uint) uses alloc: v.extend_from_within(lo,hi)\n")
-    sites = {r["fn"] for r in d["reachable_trust_sites"]}
+    sites = {r["fn"]: r["trust_blocks"] for r in d["reachable_trust_sites"]}
     assert d["root_uses_mem"] == d["root_unsafe_blocks"] == 0, d
-    assert "vec.Vec._grow" in sites and not ({"vec.Vec.extend_slice", "vec.Vec.push"} & sites), sites
+    assert "vec.Vec._grow" in sites and not ({"vec.Vec.extend_slice", "vec.Vec.push"} & sites.keys()), sites
+    assert sites.get("vec.Vec.extend_from_within") == 1, sites
     # Transitive reachability: std/vec lists ONLY reachable trust/mem functions, excluding dead std/vec functions.
     d = report('import std/vec\nmain() uses alloc:\n use v=vec.new<uint>()\n v.push(1)\n x=v.pop()??0\n assert(v.len==0&&x==1)\n')
     assert d["ok"] and d["root_unsafe_blocks"] == 0 and d["reachable_extern_count"] == 0, d
