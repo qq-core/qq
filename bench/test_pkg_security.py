@@ -329,7 +329,7 @@ def main() -> None:
     qq = args.qq.resolve()
     std_dir = args.std.resolve()
     with tempfile.TemporaryDirectory(prefix="qq_pkg_sec_") as td:
-        tmp = Path(td)
+        tmp = Path(td).resolve()
         check_lock_file_registry(qq, std_dir, tmp)
         check_https_registry(qq, std_dir, tmp)
         check_manifest_rel_paths(qq, std_dir, tmp)
