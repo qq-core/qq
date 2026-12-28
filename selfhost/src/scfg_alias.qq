@@ -188,52 +188,6 @@ _scalar_backing(sm *Sema,cfg const *Scfg,key uint) bool:
  t=sm.tys[ty]
  (t.kind in K_STR,K_BYTES)||((t.kind in K_PTR,K_SLICE)&&is_scalar_ty(sm,t.a))
 
-// A scalar effect can be a write through another pointer inside the record.
-_record_store(sm *Sema,call,pi uint) bool uses alloc:
- e=sm.ctx.exprs[call]
- kind=if pi==NO: RK_METHOD else: RK_FN
- if e.a>=sm.einfo.len||sm.einfo[e.a].rk!=kind: return false
- fid=resolved_callee_fid(sm,call)
- if fid>=sm.fns.len: return false
- f=sm.fns[fid]
- if (f.recv<sm.structs.len)!=(pi==NO)||f.has_trust||f.has_arena_trust: return false
- if f.par_n!=e.ival||f.req_n!=0||f.ens_n!=0||f.fallible||(f.decl_eff|f.inf_eff)!=0: return false
- if f.body_n==0||f.body_n>2: return false
- for i..f.par_n:
-  p=sm.fparams[f.par_s+i]
-  if p.has_def||p.use_fields||is_owns_ty(sm,p.ty)||is_move_ty(sm,p.ty): return false
- st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
- if st.kind!=SK_ASSIGN||st.b!=AO_SET||st.a>=sm.einfo.len||st.c>=sm.einfo.len: return false
- lhs=sm.ctx.exprs[st.a];base=lhs.a;rhs=sm.ctx.exprs[st.c]
- load=rhs.kind==EK_DEREF&&rhs.a<sm.einfo.len&&sm.einfo[rhs.a].rk==RK_LOCAL
- budget=384;field=sm.einfo[st.a].rk
- scalar=is_scalar_ty(sm,sm.einfo[st.a].ty)&&(load||scfg_table.read_expr(sm,st.c,0,&budget,true))
- if f.body_n==2:
-  if !scalar||!is_scalar_ty(sm,f.ret): return false
-  tail=sm.ctx.stmts[sm.ctx.ids[f.body_s+1]]
-  if !(tail.kind in SK_EXPR,SK_RETURN)||tail.a>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[tail.a].ty): return false
-  if !scfg_table.read_expr(sm,tail.a,0,&budget,true): return false
- elif f.ret!=T_VOID: return false
- // A shared scalar slice replaces a descriptor without writing through it.
- ty=sm.einfo[st.a].ty;v=sm.einfo[st.c];slice=false
- if rhs.kind==EK_IDENT&&v.rk==RK_LOCAL&&v.r1<f.par_n&&v.ty==ty&&ty<sm.tys.len:
-  t=sm.tys[ty]
-  slice=t.kind==K_SLICE&&t.flag&&is_scalar_ty(sm,t.a)&&sm.fparams[f.par_s+v.r1].ty==ty
- if pi==NO:
-  own=field==RK_FIELD&&lhs.kind==EK_FIELD&&base<sm.einfo.len&&sm.einfo[base].rk==RK_SELF
-  return (scalar||slice)&&(field==RK_SELF_FIELD||own)
- if f.recv!=NO||pi>=f.par_n: return false
- p=sm.fparams[f.par_s+pi]
- if !sm.is_ptr(p.ty)||sm.tys[p.ty].flag: return false
- inner=sm.tys[p.ty].a
- if inner>=sm.tys.len||sm.tys[inner].kind!=K_STRUCT: return false
- if lhs.kind==EK_FIELD:
-  if field!=RK_FIELD||!(scalar||slice): return false
- elif lhs.kind==EK_DEREF:
-  if !load||sm.einfo[st.c].ty!=inner||is_owns_ty(sm,inner)||is_move_ty(sm,inner): return false
- else: return false
- base<sm.einfo.len&&sm.einfo[base].rk==RK_LOCAL&&sm.einfo[base].r1==pi&&sm.einfo[base].ty==p.ty
-
 _receiver_fields(sm *Sema,cfg const *Scfg,st const *ScfgState,sid,call uint,p _Place,
  bytes_arg bool,vals *Vec<_Place>) uses alloc:
  if sid>=sm.structs.len: return
@@ -242,7 +196,7 @@ _receiver_fields(sm *Sema,cfg const *Scfg,st const *ScfgState,sid,call uint,p _P
   if !dep_physical(d): continue
   access=scfg_table.field_storage(sm,cfg,st,sid,p.key,d,bytes_arg,_scalar_backing(sm,cfg,d.target))
   if access==0: continue
-  if prove {write=!_record_store(sm,call,NO);prove=false}
+  if prove {write=!record_store(sm,call,NO);prove=false}
   vals.push(_Place{d.target,p.group,p.expr,write&&(access & scfg_table.EXTERNAL)!=0,false,p.expr==NO})
 
 // Only a live descriptor edge may reach an immutable input through this address.
@@ -369,7 +323,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
      // Keep possible destinations when a returned pointer loses its address flag.
      selected=am&&scalar_slot_write&&kind==K_PTR&&d.place==ak&&key_root_kind(ak)==SC_ROOT_TEMP
      through=am&&(field & scfg_table.EXTERNAL)!=0
-     if through&&prove {slot_only=_record_store(sm,eid,pi);prove=false}
+     if through&&prove {slot_only=record_store(sm,eid,pi);prove=false}
      write=dm!=0||selected||(through&&!slot_only)
      vals.push(_Place{d.target,g,ae,write,slot,slot_dep||indexed})
      use more=scfg_reach.targets(&st.deps,d.target,scfg_reach.FIELDS)
