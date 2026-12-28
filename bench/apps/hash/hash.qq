@@ -47,7 +47,9 @@ Names.relative(walked const *fs.DirList,i,file uint) str:
  data.as_str()[k.lo..k.hi]
 
 struct Input: walked fs.DirList,files vec.Vec<uint>,names Names,next sync.Atomic
-struct Span: index,lo uint
+// walk_dir caps the count at one million and joined paths at 16 MiB.
+// Each record adds 48 bytes, so both the index and its byte offset fit in a word.
+struct Span: index,lo word
 struct Part: records str.Buf,spans vec.Vec<Span>
 
 scan(shared par.Shared<Input>) ?Part uses alloc io sync:
@@ -60,22 +62,24 @@ scan(shared par.Shared<Input>) ?Part uses alloc io sync:
  while true:
   i=input.next.add(1)
   if i>=files.len: break
-  spans.push(Span{i records.len})
+  spans.push(Span{i as word records.len as word})
   file=files[i]
   name=input.names.relative(&input.walked,i,file)
   record(&input.walked,file,name,chunk[..],&records) !io: return none
  Part{records spans}
 
 merge(parts const []Part,n uint,out *str.Buf) uses alloc:
- owners=vec.zeros<uint>(n)
+ // manifest caps requested workers at 64.
+ owners=vec.zeros<byte>(n)
  for i..parts.len:
-  for span in parts[i].spans: owners[span.index]=i
+  for span in parts[i].spans: owners[span.index as uint]=i as byte
  cursors=vec.zeros<uint>(parts.len)
- for owner in owners:
+ for owner_byte in owners:
+  owner=owner_byte as uint
   part=&parts[owner]
   i=cursors[owner]
-  start=part.spans[i].lo
-  end=if i+1<part.spans.len: part.spans[i+1].lo else: part.records.len
+  start=part.spans[i].lo as uint
+  end=if i+1<part.spans.len: part.spans[i+1].lo as uint else: part.records.len
   out.push(part.records[start..end])
   cursors[owner]=i+1
 
