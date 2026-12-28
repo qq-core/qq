@@ -282,10 +282,11 @@ Keep Listing 4.1f in `main.qq`. Does `payload` allocate memory to read a name? W
 
 ```sh
 qq cost --fn payload --json main.qq
+qq cost --fn testing.fuzz_bytes --json main.qq
 qq safety --tests --json main.qq
 ```
 
-For `payload`, `inferred_effects` is empty and both `alloc_sites` and `realloc_sites` are zero. These counts cover calls in `payload` itself. They leave out allocations inside other functions.
+For `payload`, `inferred_effects` is empty and both `alloc_sites` and `realloc_sites` are zero. Those counts cover direct calls to the `alloc` and `realloc` built-ins. Now look at `testing.fuzz_bytes`. Its counts are also zero. Its `inferred_effects` includes `alloc` because it calls `str.buf_with_cap` for the buffer.
 
 In the safety report, `root_unsafe_blocks` and `root_uses_mem` are both zero. You wrote the whole test without a `trust` block or a `mem` declaration. Now look for `str.buf_with_cap` and `str.Buf.close` in `reachable_trust_sites`. Those calls create and release the buffer that `testing.fuzz_bytes` uses to generate inputs.
 
@@ -303,7 +304,7 @@ Check `unresolved_obligations` and `assumed` too. A successful check can leave b
 ## Where to look next
 
 - For the rules behind a borrowed result or automatic cleanup, see the [language specification](../../SPEC.md).
-- To find a checked reader for another integer width, look up `std/bytes` in the [library reference](https://qq-lang.com/library/).
+- To find a checked reader for another integer width, see [`std/bytes` in the library reference](https://qq-lang.com/library/#bytes).
 - Before relying on a report field or library module between releases, check the [stability guide](../../STABILITY.md). It currently lists `bytes` and `mem` as stable and `testing` as evolving.
 - For a compact example to keep next to your editor, open [ai.txt](../../ai.txt).
 

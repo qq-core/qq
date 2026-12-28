@@ -338,7 +338,49 @@ Why shut down before calling `wait()`? Reverse those two lines on paper. The pri
 
 ## What happens to a rejected message?
 
-`try_send` lets you avoid waiting for space. It returns `false` if the channel is full or shut down. Both `send` and `try_send` consume an owning argument even when they return `false`. Let's make that visible by sending handles and counting them.
+`try_send` lets you avoid waiting for space. It returns `false` if the channel is full or shut down. Suppose you want to print a name at the desk if the send fails. Let's shut down the channel first so the send must fail.
+
+```qq expect-error: E123
+import std/par
+import std/str
+import std/sync
+
+main() uses alloc sync io:
+ inbox=sync.chan<par.Shared<str.Buf>>(1)
+ inbox.shutdown()
+ name=par.shared(str.buf_from("Cocoa"))
+ if !inbox.try_send(name):
+  puts(name.as_ref().as_str())
+```
+
+*Listing 2.5k. Try to read the name after a failed send*
+
+```text
+main.qq:10:8: error[E123]: use of moved owning value 'name'
+```
+
+Read line 9 first. `try_send` takes the handle by value and closes it before returning `false`. The error on line 10 catches the attempt to read through the handle after it has moved.
+
+Send a clone so the desk keeps its own handle.
+
+```qq run
+import std/par
+import std/str
+import std/sync
+
+main() uses alloc sync io:
+ inbox=sync.chan<par.Shared<str.Buf>>(1)
+ inbox.shutdown()
+ name=par.shared(str.buf_from("Cocoa"))
+ if !inbox.try_send(name.clone()):
+  puts(name.as_ref().as_str())
+```
+
+*Listing 2.5l. Keep a handle for the fallback*
+
+This prints `Cocoa`. The failed send closes the clone. Your original handle keeps the buffer alive.
+
+Both `send` and `try_send` consume an owning argument even when they return `false`. You can see the handles come and go by counting them.
 
 ```qq test
 import std/par
@@ -360,7 +402,7 @@ test "a full channel drops the rejected handle":
  assert(name.strong_count()==1)
 ```
 
-*Listing 2.5k. Counting handles on a full channel*
+*Listing 2.5m. Counting handles on a full channel*
 
 The first clone fills the only slot. At that point there are two handles, yours and the queued one. The second clone is dropped before `try_send` returns. The same happens to the clone sent after shutdown. Receiving the queued handle and closing it leaves you with just the original.
 
@@ -387,7 +429,7 @@ main()!thread uses alloc sync io:
  print_u(scanner.boarded)
 ```
 
-*Listing 2.5l. Reading the count inside the closure*
+*Listing 2.5n. Reading the count inside the closure*
 
 ```text
 main.qq:11:2: error[E134]: 'par.spawn' requires a Send closure, capture 'scanner' has type 'Scanner'
@@ -415,7 +457,7 @@ main()!thread uses alloc sync io:
  print_u(scanner.boarded)
 ```
 
-*Listing 2.5m. Copying the count before creating the closure*
+*Listing 2.5o. Copying the count before creating the closure*
 
 You'll see `3` and then `4`. Two lines explain why.
 

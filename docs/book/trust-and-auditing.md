@@ -247,9 +247,11 @@ qq safety: policy --require-proved failed
 When you read a safety report, keep the four outcomes separate.
 
 - `proved` counts conditions the verifier established, such as the index bound in Listing 2.6a.
-- `disproved` counts conditions it found to be false. These make the check fail.
+- `disproved` counts conditions it found to be false. A disproved condition makes `qq verify` and `qq safety` exit with status 1.
 - `unresolved_obligations` counts conditions it couldn't decide. The corresponding count in `qq verify --json` is called `unknown`.
 - `assumed` counts promises the verifier accepts, including preconditions and postconditions on external functions. Check those against the library you actually link.
+
+Try a condition you can check by hand. Save `seat_limit() uint ens ret<=40: 41` as `limit.qq` and run `qq verify --json limit.qq`. You get one disproved obligation. Change `41` to `40` and run the command again. The postcondition is now `proved`.
 
 ## Rules
 
