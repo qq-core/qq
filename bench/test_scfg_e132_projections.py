@@ -315,6 +315,11 @@ f(r *Row) uint:
     yield "view_field_mutable", view.replace("const []byte", "bytes") + " see(r,r.data)\n", True
     third = view.replace("v const []byte", "v const []byte,other *Row").replace("r.n+", "r.n+other.n+")
     yield "view_field_third", third + " see(r,r.data,r)\n", True
+    if __package__:
+        from .test_scfg_e132_mutable_fields import mutable_sibling_fields
+    else:
+        from test_scfg_e132_mutable_fields import mutable_sibling_fields
+    yield from mutable_sibling_fields()
 
 
 def scalar_aggregates():

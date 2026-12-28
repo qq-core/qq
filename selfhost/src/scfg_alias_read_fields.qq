@@ -1,4 +1,4 @@
-// Fields a direct call can reach through a const record parameter.
+// Fields a direct call can reach through a record parameter.
 import ast.*
 import tys.*
 import scfg_ir.*
@@ -125,7 +125,7 @@ _actual(sm *Sema,ex const *Expr,n,i,eid uint) uint:
  if a.kind!=EK_ADDROF||a.a>=sm.einfo.len: return NO
  sm.einfo[a.a].ty
 
-pkg mask(sm *Sema,sum const *ScfgSum,call,read,ri,write,wi uint) uint:
+pkg mask(sm *Sema,sum const *ScfgSum,call,read,ri,write,wi uint,mutates bool) uint:
  ex=sm.ctx.exprs[call]
  ce=sm.einfo[ex.a]
  if ce.rk!=RK_FN||ce.r1>=sm.fns.len: return NO
@@ -148,7 +148,7 @@ pkg mask(sm *Sema,sum const *ScfgSum,call,read,ri,write,wi uint) uint:
    if !_plain(sm,ty): return NO
  a=sm.tys[p.ty]
  b=sm.tys[q.ty]
- if a.kind!=K_PTR||!a.flag||a.a!=rt||b.kind!=K_PTR||b.flag||b.a!=wt: return NO
+ if a.kind!=K_PTR||a.flag==mutates||a.a!=rt||b.kind!=K_PTR||b.flag||b.a!=wt: return NO
  t=sm.tys[rt]
  if t.kind!=K_STRUCT||t.a>=sm.structs.len||sm.structs[t.a].is_opaque: return NO
  scan=Scan{=sm =sum formal=r param=f.par_s+r ty=p.ty sid=t.a remaining=128}

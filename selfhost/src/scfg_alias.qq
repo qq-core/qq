@@ -135,6 +135,10 @@ _push_expr_borrows(sm *Sema,fn_id uint,st const *ScfgState,grp,eid uint,is_mut b
     use more=scfg_reach.targets(&st.deps,d.target,scfg_reach.EXACT)
     for key in more: vals.push(_Place{key,grp,eid,is_mut,false,false})
 
+_field_address(sm *Sema,id uint) bool:
+ ex=sm.ctx.exprs[id]
+ ex.kind==EK_ADDROF&&ex.a<sm.ctx.exprs.len&&sm.ctx.exprs[ex.a].kind!=EK_INDEX
+
 _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_copy bool,guarded uint,
  writes uint,returns bool,read,fields_call uint,sum const *ScfgSum,vals const *Vec<_Place>) bool uses alloc:
  fn_id=cfg.fn_id;verified=NO
@@ -156,11 +160,18 @@ _has_conflict(sm *Sema,cfg const *Scfg,st const *ScfgState,proof ?bool,overlap_c
      if hit&&scfg_alias_proof.local_slice(sm,st,a.expr,a.key)&&scfg_alias_proof.local_slice(sm,st,b.expr,b.key):
       continue
      // Keep same-slot, backing and nested operand effects on their ordinary path.
-     if hit&&fields_call!=NO&&a.write!=b.write&&(key_root_kind(a.key) in SC_ROOT_LOCAL,SC_ROOT_PARAM):
-      r=if a.write: b else: a
-      w=if a.write: a else: b
-      mask=scfg_alias_read_fields.mask(sm,sum,fields_call,r.expr,r.group,w.expr,w.group)
-      if mask!=NO&&!scfg_table.shared_target(sm,a.expr,b.expr,false,writes,returns,mask,!a.write): continue
+     if hit&&fields_call!=NO&&(key_root_kind(a.key) in SC_ROOT_LOCAL,SC_ROOT_PARAM):
+      if a.write!=b.write:
+       r=if a.write: b else: a
+       w=if a.write: a else: b
+       mask=scfg_alias_read_fields.mask(sm,sum,fields_call,r.expr,r.group,w.expr,w.group,false)
+       if mask!=NO&&!scfg_table.shared_target(sm,a.expr,b.expr,false,writes,returns,mask,!a.write): continue
+      // Indexed string rows can carry a field path without being field slots.
+      elif _field_address(sm,a.expr)&&_field_address(sm,b.expr)&&scfg_table.disjoint_fields(sm,a.expr,b.expr):
+       left=scfg_alias_read_fields.mask(sm,sum,fields_call,a.expr,a.group,b.expr,b.group,true)
+       if left!=NO&&!scfg_table.shared_target(sm,a.expr,b.expr,false,writes,returns,left,true): continue
+       right=scfg_alias_read_fields.mask(sm,sum,fields_call,b.expr,b.group,a.expr,a.group,true)
+       if right!=NO&&!scfg_table.shared_target(sm,a.expr,b.expr,false,writes,returns,right,false): continue
    if !hit: continue
    if a.expr==NO&&b.expr==NO&&!a.direct&&!b.direct: continue
    if a.expr!=NO&&b.expr!=NO:

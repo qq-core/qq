@@ -244,15 +244,23 @@ pub(super) fn may_overlap(
         || !hit && proof::local_slice(c, st, left, a.key) && proof::local_slice(c, st, right, b.key)
     { return false; }
     // Keep same-slot, backing and nested operand effects on their ordinary path.
-    if hit || a.mutable == b.mutable || !matches!(root_kind(a.key), SC_ROOT_PARAM | SC_ROOT_LOCAL) {
-        return true;
-    }
+    if hit || !matches!(root_kind(a.key), SC_ROOT_PARAM | SC_ROOT_LOCAL) { return true; }
     let Some((call, sum)) = checks.read_fields else { return true };
-    let (read, write) = if a.mutable { (b, a) } else { (a, b) };
-    let Some(mask) = read_fields::mask(c, facts, sum, call, read, write) else { return true };
-    let mut fields = [None; 2];
-    fields[usize::from(a.mutable)] = Some(mask);
-    shared_target(c, left, right, writes, fields)
+    let conflict = |operand, peer, index: usize| {
+        let Some(mask) = read_fields::mask(c, facts, sum, call, operand, peer) else { return true };
+        let mut fields = [None; 2];
+        fields[index] = Some(mask);
+        shared_target(c, left, right, writes, fields)
+    };
+    if a.mutable == b.mutable {
+        let field_address = |id| matches!(c.program.arena.get_expr(id).0, Expr::AddrOf(leaf)
+            if !matches!(c.program.arena.get_expr(*leaf).0, Expr::Index { .. }));
+        // Exact addresses can appear as both arguments and borrows. An indexed
+        // string row also has a field path, but its address is not a field slot.
+        return !field_address(left) || !field_address(right) || disjoint_fields(c, left, right) != Some(true)
+            || conflict(a, b, 0) && conflict(b, a, 1);
+    }
+    if a.mutable { conflict(b, a, 1) } else { conflict(a, b, 0) }
 }
 
 // Indexing reads the row during argument evaluation. Its copy carries

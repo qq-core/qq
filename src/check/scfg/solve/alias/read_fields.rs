@@ -1,4 +1,4 @@
-//! Fields a direct call can reach through a const record parameter.
+//! Fields a direct call can reach through a record parameter.
 use super::super::super::summary::call_summary;
 use super::*;
 use crate::ast::{Stmt, StmtId};
@@ -65,13 +65,12 @@ pub(super) fn mask(
         return None;
     }
     let (name, ty, _) = sig.params.get(r)?;
-    let Ty::Ptr {
-        inner,
-        is_const: true,
-    } = *c.types.get(*ty)
-    else {
+    let Ty::Ptr { inner, is_const } = *c.types.get(*ty) else {
         return None;
     };
+    if is_const == read.mutable {
+        return None;
+    }
     let Ty::Struct(sid) = *c.types.get(inner) else {
         return None;
     };
