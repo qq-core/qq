@@ -20,7 +20,6 @@ pkg worth_probing(groups const []pkg_link_stage.SourceGroup) bool uses io:
 
 // Restrict header names to ordinary relative paths entirely inside the stage.
 _header_name(name str) bool:
- if !str.ends_with(name,".h"): return false
  for part in str.split_by(name,'/'):
   if part.len==0||part[0]=='.': return false
   for b in part: if !str.is_alnum(b)&&!(b in '_','-','.'): return false

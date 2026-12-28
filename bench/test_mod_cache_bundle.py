@@ -189,6 +189,15 @@ def exercise(qq, base):
     write("answer.h", "#pragma once\nenum { ANSWER = 61 };\n")
     assert test(72) == test(72, "--no-cache") and rows() == prior
 
+    # Literal include fragments use the same cache rules as .h files.
+    left.write_text(LEFT.replace('"answer.h"', '"values.inc"'))
+    write("values.inc", '#include "value.def"\n')
+    definition = write("value.def", "enum { ANSWER = 41 };\n")
+    check_edit(52)
+    same_stamp_edit(definition, b"41", b"53")
+    check_edit(64)
+    prior = rows()
+
     # A quiet-only cache must preserve diagnostics from an admitted source on each build.
     left.write_text("int left(void) { char x = 300; return x; }\n")
     for _ in range(2):
