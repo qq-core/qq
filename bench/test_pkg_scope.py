@@ -7,9 +7,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from pkg_mvs_fixture import Project, V, manifest, package
 from pkg_test_cases import require_cases
-from test_pkg_mvs import Project, V, manifest, package
-from test_pkg_vendor import command, execute
+from pkg_vendor_cases import command
+from pkg_workspace_cases import expect as equal, no_locks, output
+from test_pkg_vendor import execute
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -34,7 +36,7 @@ def vendored_path_alias(p):
     (leaf / "lib.qq").write_text("value() int: 7\n")
 
     p.sync(bridge=V, leaf=V)
-    assert command(p, "vendor", cwd=ws) == {"ok": True, "n": 2}
+    equal(command(p, "vendor", cwd=ws), {"ok": True, "n": 2})
     p.cache.rename(p.base / "previous-cache")
     p.doc.write_text(bare)
     before = p.snapshot()
@@ -53,7 +55,8 @@ def vendored_path_alias(p):
     alias.unlink()
     alias.symlink_to(replacement.parent, target_is_directory=True)
     p.check(fail="drift:leaf")
-    assert p.snapshot() == before and not p.cache.exists()
+    if p.snapshot() != before or p.cache.exists():
+        raise AssertionError("offline alias changed the manifest, lock or cache")
 
 
 def check(qq: Path, qqc: Path, root: Path):
@@ -63,6 +66,20 @@ def check(qq: Path, qqc: Path, root: Path):
 
     def run(tool, cwd, *args):
         return subprocess.run([tool, *args], cwd=cwd, env=config, capture_output=True, text=True, timeout=30)
+
+    def report(cwd, *args, error=None):
+        code = int(error is not None)
+        row = json.loads(output(qq, cwd, config, *args, "--json", code=code))
+        if error is not None:
+            equal(row, {"ok": False, "err": error})
+        elif row.get("ok") is not True:
+            raise AssertionError((cwd, args, row))
+        return row
+
+    def reject(tool, cwd, *args, reason="", code=1):
+        result = run(tool, cwd, *args)
+        if result.returncode != code or not result.stderr or reason not in result.stderr:
+            raise AssertionError((code, reason, result))
 
     def manifest(path, regular=(), dev=()):
         (path / "src").mkdir(parents=True, exist_ok=True)
@@ -118,8 +135,7 @@ def check(qq: Path, qqc: Path, root: Path):
     manifest(other, dev=["fixture"])
     (ws / "qq.toml").write_text('[workspace]\nmembers = ["app", "other"]\n')
     for project in (plain, ws):
-        p = run(qq, project, "sync", "--json")
-        assert p.returncode == 0 and json.loads(p.stdout)["n"] == 2, p
+        equal(report(project, "sync")["n"], 2)
     leaf.write_text("value() int: 9\n")
 
     for name in ("fixture", "helper"):
@@ -158,9 +174,10 @@ def check(qq: Path, qqc: Path, root: Path):
     manifest(app)
     (app / "src/main.qq").write_text("import helper\nmain() int: helper.value()\n")
     for tool in qq, qqc:
-        p = run(tool, app, "run", "-t", "interp")
-        assert p.returncode == 1 and p.stderr, p
-    assert run(qq, ws, "sync", "--locked").returncode == 1
+        reject(tool, app, "run", "-t", "interp")
+    p = run(qq, ws, "sync", "--locked")
+    if p.returncode != 1:
+        raise AssertionError(p)
 
     # The workspace root determines membership, so its metadata is mandatory.
     manifest(other)
@@ -169,8 +186,7 @@ def check(qq: Path, qqc: Path, root: Path):
     clean = root_doc.read_text()
     root_doc.write_text(clean + "[deps]\ntypo = 123\n")
     for tool in qq, qqc:
-        p = run(tool, app, "run", "-t", "interp")
-        assert p.returncode == 1 and "bad_workspace_manifest" in p.stderr, p
+        reject(tool, app, "run", "-t", "interp", reason="bad_workspace_manifest")
     root_doc.write_text(clean)
 
     outer = root / "overlap"
@@ -184,24 +200,18 @@ def check(qq: Path, qqc: Path, root: Path):
     outer_doc = outer / "qq.toml"
     outer_doc.write_text('[workspace]\nmembers = ["normal"]\n')
     for project in outer, nested:
-        p = run(qq, project, "sync", "--json")
-        assert p.returncode == 0 and json.loads(p.stdout)["ok"], p
-    p = run(qq, nested, "why", "fixture", "--json")
-    assert p.returncode == 0 and json.loads(p.stdout)["path"] == ["fixture"], p
-    outer_lock = outer / "qq.lock"
-    assert not outer_lock.exists()
+        report(project, "sync")
+    equal(report(nested, "why", "fixture")["path"], ["fixture"])
+    no_locks(outer)
     for member in "nested", "nested/inner":
         outer_doc.write_text(f'[workspace]\nmembers = ["normal", "{member}"]\n')
         reason = f"workspace_nested_member:{member}"
         for args in (("sync",), ("why", "fixture")):
-            p = run(qq, outer, *args, "--json")
-            assert p.returncode == 1 and json.loads(p.stdout) == {"ok": False, "err": reason}, p
-        p = run(qq, outer, "test", "--workspace", "-t", "interp", "--json")
-        assert p.returncode == 2 and reason in p.stderr, p
+            report(outer, *args, error=reason)
+        reject(qq, outer, "test", "--workspace", "-t", "interp", "--json", code=2, reason=reason)
         for tool in qq, qqc:
-            p = run(tool, normal, "run", "-t", "interp")
-            assert p.returncode == 1 and reason in p.stderr, p
-        assert not outer_lock.exists()
+            reject(tool, normal, "run", "-t", "interp", reason=reason)
+        no_locks(outer)
 
     deep_root = root / "deep"
     relative = "/".join(["d"] * 64)
@@ -215,29 +225,23 @@ def check(qq: Path, qqc: Path, root: Path):
     )
     (deep_fixture / "src/lib.qq").write_text("value() int: 7\n")
     (deep_root / "qq.toml").write_text(f'[workspace]\nmembers = ["{relative}"]\n')
-    p = run(qq, deep_root, "sync", "--json")
-    assert p.returncode == 0 and json.loads(p.stdout)["n"] == 1, p
+    equal(report(deep_root, "sync")["n"], 1)
     caller = deep / "src"
     marker = caller / "qq.toml"
     marker.touch()
     lock_bytes = (deep_root / "qq.lock").read_bytes()
     for args in (("sync", "--locked"), ("vendor",)):
-        p = run(qq, caller, *args, "--json")
-        assert p.returncode == 0 and json.loads(p.stdout)["n"] == 1, p
-    p = run(qq, caller, "why", "fixture", "--json")
-    assert p.returncode == 0 and json.loads(p.stdout)["path"] == ["fixture"], p
+        equal(report(caller, *args)["n"], 1)
+    equal(report(caller, "why", "fixture")["path"], ["fixture"])
     for tool in qq, qqc:
-        p = run(tool, deep, "run", "-t", "interp")
-        assert p.returncode == 7 and not p.stderr, p
+        output(tool, deep, config, "run", "-t", "interp", code=7)
     p = run(qq, caller, "test", "--workspace", "-t", "interp", "--json")
     require_cases(p, [caller / "main.qq"], "deep member")
     marker.write_text('name = "unlisted"\n')
-    p = run(qq, caller, "vendor", "--json")
-    assert p.returncode == 1 and json.loads(p.stdout)["err"] == "workspace_package_missing", p
-    p = run(qq, caller, "test", "--workspace", "-t", "interp", "--json")
-    assert p.returncode == 2 and "workspace_package_missing" in p.stderr, p
-    assert (deep_root / "qq.lock").read_bytes() == lock_bytes
-    assert not (deep / "qq.lock").exists()
+    report(caller, "vendor", error="workspace_package_missing")
+    reject(qq, caller, "test", "--workspace", "-t", "interp", "--json", code=2, reason="workspace_package_missing")
+    equal((deep_root / "qq.lock").read_bytes(), lock_bytes)
+    no_locks(deep)
 
     # Removing the final declaration leaves the verified snapshot available offline.
     for path in (plain, app, other):
@@ -260,18 +264,16 @@ def check(qq: Path, qqc: Path, root: Path):
     (bridge / "src/offset.qq").write_text("value() int: 2\n")
     (bridge / "src/worker.qq").write_text("value() int: offset.value()\n")
     for cmd in ("sync", "vendor"):
-        p = run(qq, client, cmd, "--json")
-        assert p.returncode == 0 and json.loads(p.stdout)["n"] == 2, p
+        equal(report(client, cmd)["n"], 2)
     manifest(client, dev=["scope_leaf"])
     source = client / "src/main.qq"
     source.write_text("import scope_bridge as b\nmain() int: b.value() + scope_bridge.value()\n")
     for tool in qq, qqc:
-        p = run(tool, client, "run", "-t", "interp")
-        assert p.returncode == 100 and not p.stderr, p
+        output(tool, client, config, "run", "-t", "interp", code=100)
     for prefix, name in (("", "scope_leaf"), ("import scope_leaf as leaf\n", "leaf")):
         source.write_text(f"import scope_bridge\n{prefix}main() int: scope_bridge.value() + {name}.value()\n")
-        results = [run(tool, client, "run", "-t", "interp") for tool in (qq, qqc)]
-        for tool, p in zip((qq, qqc), results):
+        for tool in qq, qqc:
+            p = run(tool, client, "run", "-t", "interp")
             if p.returncode != 1 or "E108" not in p.stderr or name not in p.stderr:
                 failures.append(f"{tool.name} {name} expected E108, got {p.returncode}: {p.stderr}")
     (client / "src/scope_leaf.qq").write_text("value() int: 9\n")
@@ -304,10 +306,12 @@ def check(qq: Path, qqc: Path, root: Path):
             editor.send("initialized", {})
             uri = source.as_uri()
             diags = editor.edit("Open", source.read_text(), 1, uri)
-            assert any(d["code"] == "E001" and "invalid UTF-8" in d["message"] for d in diags), diags
+            if not any(d["code"] == "E001" and "invalid UTF-8" in d["message"] for d in diags):
+                raise AssertionError(diags)
             local_hit = editor.definition(2, body.index("value"), uri)
             hidden_hit = editor.definition(2, body.rindex("value"), uri)
-            assert local_hit and local_hit["uri"] == late.as_uri() and hidden_hit is None, (local_hit, hidden_hit)
+            if not local_hit or local_hit["uri"] != late.as_uri() or hidden_hit is not None:
+                raise AssertionError((local_hit, hidden_hit))
             editor.call("shutdown", None)
             editor.send("exit", None)
 
@@ -344,8 +348,7 @@ def check(qq: Path, qqc: Path, root: Path):
     config.update(QQ_CACHE=str(cache), QQ_REGISTRY=registry.as_uri())
     declare_driver(original, alternate=True)
     for cmd in ("sync", "vendor"):
-        p = run(qq, scope, cmd, "--json")
-        assert p.returncode == 0 and json.loads(p.stdout)["n"] == 3, p
+        equal(report(scope, cmd)["n"], 3)
     pin_bytes = (scope / "qq.lock").read_bytes()
     registry.rename(root / "registry-offline")
     cache.rename(root / "cache-offline")
@@ -373,14 +376,16 @@ def check(qq: Path, qqc: Path, root: Path):
     expect("stale dev root blocks the test route", scope_app, "leaf", test=True)
 
     declare_driver(changed)
-    p = run(qq, scope_app, "sync", "--locked", "--json")
-    assert p.returncode == 1 and json.loads(p.stdout) == {"ok": False, "err": "drift:driver"}, p
+    report(scope_app, "sync", "--locked", error="drift:driver")
     expect("stale local route", scope_app, "leaf")
     declare_driver(changed, alternate=True)
     expect("alternate current local route", scope_app, "leaf", 37)
-    assert (scope / "qq.lock").read_bytes() == pin_bytes
-    assert not (scope_app / "qq.lock").exists() and not cache.exists()
-    assert not failures, "\n" + "\n".join(failures)
+    equal((scope / "qq.lock").read_bytes(), pin_bytes)
+    no_locks(scope_app)
+    if cache.exists():
+        raise AssertionError(("offline route recreated the cache", cache))
+    if failures:
+        raise AssertionError("\n" + "\n".join(failures))
     vendored_path_alias(Project(root / "vendor-alias", qq, qqc))
 
 

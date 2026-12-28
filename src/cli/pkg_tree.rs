@@ -44,7 +44,7 @@ pub(super) fn describe_cache_error(error: String) -> String {
     format!("{error}. Searched package cache \"{path}\".{hint}")
 }
 
-fn directory(p: &Path) -> Result<bool, String> {
+pub(super) fn directory(p: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(p) {
         Ok(m) if m.is_dir() => Ok(true),
         Ok(_) => Err(format!("not_dir:{}", p.display())),

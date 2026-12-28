@@ -2,25 +2,25 @@
 import pool.*
 
 _windows(base str) bool uses io alloc mem:
- source_path.has_drive(base) || (str.starts_with(base,"//") && source_path.on_windows())
+ source_path.has_drive(base)||(str.starts_with(base,"//")&&source_path.on_windows())
 
 // A drive-relative path depends on the process's working directory for that drive.
 pkg drive_relative(p str) bool uses io alloc mem:
- source_path.has_drive(p) && (p.len==2 || !(p[2] in '/', '\\')) && source_path.on_windows()
+ source_path.has_drive(p)&&(p.len==2||!(p[2] in '/','\\'))&&source_path.on_windows()
 
-pkg anchored(base, p str) bool uses io alloc mem:
- path.is_abs(p) || (_windows(base) && (source_path.has_drive(p) || (p.len>0 && p[0]=='\\')))
+pkg anchored(base,p str) bool uses io alloc mem:
+ path.is_abs(p)||(_windows(base)&&(source_path.has_drive(p)||(p.len>0&&p[0]=='\\')))
 
-pkg looks_local(base, p str) bool uses io alloc mem:
- p in ".",".." || str.contains(p,"/") || (_windows(base) && (source_path.has_drive(p) || str.contains(p,"\\")))
+pkg looks_local(base,p str) bool uses io alloc mem:
+ p in ".",".."||str.contains(p,"/")||(_windows(base)&&(source_path.has_drive(p)||str.contains(p,"\\")))
 
 // Keep dot segments until the filesystem checks the path. Only the separators
 // change on Windows. A rooted path without a prefix keeps the base drive/share.
-pkg join(sp *Pool, base, child str) str uses io alloc mem:
+pkg join(sp *Pool,base,child str) str uses io alloc mem:
  p=child
  if _windows(base):
-  if str.contains(p,"\\") { sep=str.replace_all(p,"\\","/"); p=sp.take(&sep) }
-  if str.starts_with(p,"//") || (source_path.has_drive(p) && p.len>=3 && p[2]=='/'): return p
+  if str.contains(p,"\\") {sep=str.replace_all(p,"\\","/");p=sp.take(&sep)}
+  if str.starts_with(p,"//")||(source_path.has_drive(p)&&p.len>=3&&p[2]=='/'): return p
   if path.is_abs(p):
    prefix=source_path.volume(base)
    if prefix==0: prefix=2
@@ -29,15 +29,15 @@ pkg join(sp *Pool, base, child str) str uses io alloc mem:
  pkg_cache.join_raw(sp,base,p)
 
 // These paths come from the filesystem. A different volume has no relative path.
-pkg relative(sp *Pool, base, target str) str uses alloc:
+pkg relative(sp *Pool,base,target str) str uses alloc:
  prefix=source_path.volume(base)
  end=source_path.volume(target)
- if prefix!=end || (prefix>0 && !str.eq_ignore_ascii(base[..prefix],target[..end])): return sp.dup(target)
- bn=norm_path(sp,base[prefix..]); tn=norm_path(sp,target[end..])
- bs=vec.new<str>(); ts=vec.new<str>()
- _split_slash(bn,&bs); _split_slash(tn,&ts)
+ if prefix!=end||(prefix>0&&!str.eq_ignore_ascii(base[..prefix],target[..end])): return sp.dup(target)
+ bn=norm_path(sp,base[prefix..]);tn=norm_path(sp,target[end..])
+ bs=vec.new<str>();ts=vec.new<str>()
+ _split_slash(bn,&bs);_split_slash(tn,&ts)
  c=0
- while c<bs.len && c<ts.len && bs[c]==ts[c]: c++
+ while c<bs.len&&c<ts.len&&bs[c]==ts[c]: c++
  sb=str.buf_new()
  for _ in c..bs.len:
   if sb.len>0: sb.push_byte('/')
@@ -48,51 +48,53 @@ pkg relative(sp *Pool, base, target str) str uses alloc:
  if sb.len==0: sb.push_byte('.')
  sp.take(&sb)
 
-_split_slash(s str, out *Vec<str>) uses alloc:
+_split_slash(s str,out *Vec<str>) uses alloc:
  if s==".": return
  i=0
  while i<s.len:
   st=i
-  while i<s.len && s[i]!='/': i++
+  while i<s.len&&s[i]!='/': i++
   if i>st: out.push(s[st..i])
   if i<s.len: i++
 
 // Resolve existing parents before appending a missing path suffix.
 pkg resolve_with_missing_tail(sp *Pool,p str,win bool) str uses io alloc mem:
  cur=p
- if win&&str.contains(cur,"\\") { sep=str.replace_all(cur,"\\","/"); cur=sp.take(&sep) }
+ if win&&str.contains(cur,"\\") {sep=str.replace_all(cur,"\\","/");cur=sp.take(&sep)}
  // Retain the drive when a relative path has no existing parent yet.
  if win&&source_path.has_drive(cur)&&source_path.volume(cur)==0: cur=join3(sp,cur[..2],"./",cur[2..])
- tail=""
+ full=cur.len;tail=""
  while true:
   real=pkg_cache.canon(sp,cur)
-  if real.len>0: return source_path.logical(sp,pkg_cache.join_raw(sp,real,tail),win)
+  if real.len>0:
+   if cur.len<full&&fs.path_kind(real)!=fs.PK_DIR: return ""
+   return source_path.logical(sp,pkg_cache.join_raw(sp,real,tail),win)
+  // A broken parent link still exists. Its target cannot be inferred from the spelling.
+  if fs.path_kind(cur)!=fs.PK_MISSING: return ""
   parent=source_path.parent(cur,win)
   if parent==cur: return ""
-  tail=pkg_cache.join_raw(sp,path.base(cur),tail)
+  // A trailing slash has no component. Taking its basename would count the leaf twice.
+  if !str.ends_with(cur,"/"): tail=pkg_cache.join_raw(sp,path.base(cur),tail)
   cur=parent
  ""
 
-/// Compare the recorded checkout with the location reached by existing parents.
-pkg snapshot_path_matches(sp *Pool, expected, locked str, win bool) bool uses io alloc mem:
- a=resolve_with_missing_tail(sp,expected,win)
- b=resolve_with_missing_tail(sp,locked,win)
- if a.len>0 && b.len>0: return a==b
- source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win)
-
-pkg enum PinFallback: lexical,snapshot,offline
+pkg enum PinFallback: lexical,offline
 
 // Child paths are relative to their parent. Pins are relative to the lock root.
 pkg pin_matches(sp *Pool,root,base,relative,source str,live bool,fallback PinFallback=.lexical) bool uses io alloc mem:
  if !str.starts_with(source,"path:"): return false
  expected=join(sp,base,relative)
  locked=join(sp,root,source[5..])
- if live&&fs.path_kind(expected)==fs.PK_DIR&&fs.path_kind(locked)==fs.PK_DIR:
-  actual=pkg_cache.canon(sp,expected)
-  return actual.len>0&&actual==pkg_cache.canon(sp,locked)
  win=source_path.volume(root)>0
- if fallback==.snapshot: return snapshot_path_matches(sp,expected,locked,win)
- if source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win): return true
- // Recorded edges can retain aliases. Live explanations resolve missing child paths only.
- offline=fallback==.offline&&fs.path_kind(expected)==fs.PK_MISSING&&fs.path_kind(locked)==fs.PK_MISSING
- (!live||offline)&&snapshot_path_matches(sp,expected,locked,win)
+ if live:
+  kind=fs.path_kind(expected)
+  if kind==fs.PK_DIR&&fs.path_kind(locked)==fs.PK_DIR:
+   actual=pkg_cache.canon(sp,expected)
+   return actual.len>0&&actual==pkg_cache.canon(sp,locked)
+  // Resolve aliases in existing parents only while both checkouts are absent.
+  if fallback==.offline&&(kind!=fs.PK_MISSING||fs.path_kind(locked)!=fs.PK_MISSING): return false
+ if !live||fallback==.lexical:
+  same=source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win)
+  if live||same: return same
+ a=resolve_with_missing_tail(sp,expected,win)
+ a.len>0&&a==resolve_with_missing_tail(sp,locked,win)

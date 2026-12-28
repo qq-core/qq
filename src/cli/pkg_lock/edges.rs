@@ -1,4 +1,5 @@
 //! Compare a mounted manifest with its own lock row, without fetching any children.
+use super::pkg_tree::directory;
 use super::{Dependencies, LookupError, Manifest, Origin, Pin, child_deps, metadata, requirement, source_matches};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
@@ -40,25 +41,28 @@ fn normalized(path: &Path) -> PathBuf {
     out
 }
 
-fn same_live_dir(a: &Path, b: &Path) -> Option<bool> {
-    (a.is_dir() && b.is_dir())
-        .then(|| a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b)))
+pub(super) fn same_live_dir(a: &Path, b: &Path) -> bool {
+    a.canonicalize().is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
 }
 
 fn resolve_with_missing_tail(path: &Path) -> Option<PathBuf> {
-    path.ancestors().find_map(|base| {
-        let real = base.canonicalize().ok()?;
-        Some(normalized(&real.join(path.strip_prefix(base).ok()?)))
-    })
+    for base in path.ancestors() {
+        let Ok(real) = base.canonicalize() else {
+            // Only skip absent components. An unresolved link can point outside this path.
+            if directory(base) != Ok(false) { return None; }
+            continue;
+        };
+        let tail = path.strip_prefix(base).ok()?;
+        // An existing file cannot supply a missing directory, even before "..".
+        if !tail.as_os_str().is_empty() && !real.is_dir() { return None; }
+        return Some(normalized(&real.join(tail)));
+    }
+    None
 }
 
-// A declared checkout can be offline while its recorded children are vendored.
-pub(super) fn snapshot_path_matches(expected: &Path, locked: &Path) -> bool {
-    if let Some(matches) = same_live_dir(expected, locked) { return matches; }
-    match (resolve_with_missing_tail(expected), resolve_with_missing_tail(locked)) {
-        (Some(expected), Some(locked)) => expected == locked,
-        _ => normalized(expected) == normalized(locked),
-    }
+pub(super) fn same_recorded_path(expected: &Path, locked: &Path) -> bool {
+    let Some(a) = resolve_with_missing_tail(expected) else { return false; };
+    resolve_with_missing_tail(locked).is_some_and(|b| a == b)
 }
 
 fn child_path(root: &Path, parent: &str, relative: &str, source: &str, live: bool) -> Result<bool, String> {
@@ -66,10 +70,12 @@ fn child_path(root: &Path, parent: &str, relative: &str, source: &str, live: boo
     let Some(pin) = source.strip_prefix("path:") else { return Ok(false) };
     let expected = root.join(parent).join(relative);
     let locked = root.join(pin);
-    if live && let Some(matches) = same_live_dir(&expected, &locked) { return Ok(matches); }
+    if live && directory(&expected) == Ok(true) && directory(&locked) == Ok(true) {
+        return Ok(same_live_dir(&expected, &locked));
+    }
     // A vendored manifest can retain an alias that the lock recorded canonically.
     Ok(normalized(&expected) == normalized(&locked)
-        || (!live && snapshot_path_matches(&expected, &locked)))
+        || (!live && same_recorded_path(&expected, &locked)))
 }
 
 fn check_manifest(root: &Path, pins: &BTreeMap<String, Pin>, parent: &Pin, deps: &Dependencies, live: bool) -> Result<(), String> {

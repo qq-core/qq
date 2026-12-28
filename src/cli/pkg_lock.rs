@@ -251,7 +251,7 @@ fn source_matches(project: &Path, lock: &Path, name: &str, wanted: &str, source:
     if let (Some(a), Some(b)) = (wanted.strip_prefix("path:"), source.strip_prefix("path:")) {
         let (a, b) = (project.join(a), lock.join(b));
         if a == b { return true; }
-        return a.is_dir() && b.is_dir() && a.canonicalize().is_ok_and(|x| b.canonicalize().is_ok_and(|y| x == y));
+        return a.is_dir() && b.is_dir() && edges::same_live_dir(&a, &b);
     }
     wanted == source
 }

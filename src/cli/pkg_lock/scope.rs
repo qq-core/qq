@@ -1,4 +1,5 @@
 //! Keep snapshots with no current declarations available to older projects.
+use super::pkg_tree::directory;
 use super::{Manifest, Pin, edges, metadata, parse_tables, source_matches};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +15,13 @@ fn reachable(pins: &BTreeMap<String, Pin>, mut roots: BTreeSet<String>) -> BTree
 
 fn snapshot_matches(mf: &Manifest, pin: &Pin, spec: &str) -> bool {
     if let (Some(expected), Some(locked)) = (spec.strip_prefix("path:"), pin.source.strip_prefix("path:")) {
-        return edges::snapshot_path_matches(&mf.root.join(expected), &mf.lock_root.join(locked));
+        let (a, b) = (mf.root.join(expected), mf.lock_root.join(locked));
+        // Only two absent checkouts may use the recorded path to expose vendored children.
+        return match (directory(&a), directory(&b)) {
+            (Ok(true), Ok(true)) => edges::same_live_dir(&a, &b),
+            (Ok(false), Ok(false)) => edges::same_recorded_path(&a, &b),
+            _ => false,
+        };
     }
     source_matches(&mf.root, &mf.lock_root, &pin.name, spec, &pin.source)
 }

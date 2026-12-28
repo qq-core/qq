@@ -1,8 +1,9 @@
 """Exercise live and recorded routes to the same pinned dependencies."""
 
+import json
 import os
 
-from pkg_mvs_fixture import V, manifest, package
+from pkg_mvs_fixture import V, manifest, package, run
 from seed_fixture import seed_copy
 
 
@@ -88,30 +89,68 @@ def check_offline_path_alias(p, command):
     bridge = p.base / "bridge"
     leaf = p.base / "real/leaf"
     alias = p.base / "alias"
-    for folder in other, bridge, leaf:
+    detour = leaf.parent / "step"
+    anchor = p.base / "anchor"
+    for folder in other, bridge, leaf, detour, anchor:
         folder.mkdir(parents=True)
-    alias.symlink_to(leaf.parent, target_is_directory=True)
+    alias.symlink_to(anchor / "../real", target_is_directory=True)
     (ws / "qq.toml").write_text('[workspace]\nmembers = ["app", "other"]\n')
     p.doc.write_text(p.doc.read_text() + '[dev-deps]\nbridge = { path = "../../bridge" }\n')
-    (other / "qq.toml").write_text('[deps]\nleaf = { path = "../../real/leaf" }\n')
+    direct = other / "qq.toml"
+    via_alias = '[deps]\nleaf = { path = "../../alias/step/../leaf" }\n'
+    direct.write_text(via_alias)
     edge = '[deps]\nleaf = { path = "../alias/leaf" }\n'
     (bridge / "qq.toml").write_text(manifest("bridge", V, {}, edge))
-    (leaf / "qq.toml").write_text(manifest("leaf", V, {}))
+    (leaf / "qq.toml").write_text(manifest("leaf", V, {"common": V}))
+    (other / "main.qq").write_text("import common\nmain() int: common.value()\n")
     for checkout in bridge, leaf:
         (checkout / "lib.qq").write_text("value() int: 1\n")
-    p.sync(bridge=V, leaf=V)
+    p.sync(bridge=V, leaf=V, common=V)
+    command(p, "vendor")
+    p.registry.rename(p.base / "offline-registry")
+    p.cache.rename(p.base / "offline-cache")
     lock = p.lock.read_text()
     if 'source = "path:../real/leaf"' not in lock:
         raise AssertionError(("missing canonical leaf pin", lock))
     paired = seed_copy(p.base / "offline-pair", p.qqc, forward_to=p.qq)
     tools = p.qq, paired
     expected = {"ok": True, "path": ["bridge", "leaf"]}
+
+    # Only check goes through each compiler's own loader. Import the vendored child directly.
+    def check_child(visible):
+        for tool in p.qq, p.qqc:
+            result = run(tool, ("check", "--no-cache", "main.qq"), other, p.config)
+            if result.returncode != int(not visible) or result.stderr:
+                raise AssertionError((direct.read_text(), result))
+            row = json.loads(result.stdout)
+            if row["ok"] != visible:
+                raise AssertionError((direct.read_text(), tool, row))
+            if not visible and (row["errors"][0]["code"] != "E108" or "common" not in row["errors"][0]["msg"]):
+                raise AssertionError((direct.read_text(), tool, row))
+
+    check_child(True)
     for tool in tools:
         row = command(p, "why", "leaf", tool=tool)
         if row != expected:
             raise AssertionError(("online member route", tool, row))
-    p.cache.rename(p.base / "offline-cache")
+    # An invalid direct route must not hide a working path through another member.
+    terminal = p.base / "terminal"
+    terminal.symlink_to(leaf, target_is_directory=True)
+    for path, error in (("terminal", "symlink"), ("missing/../real/leaf", "missing")):
+        direct.write_text(via_alias.replace("alias/step/../leaf", path))
+        check_child(False)
+        for tool in tools:
+            command(p, "sync", "--locked", fail=f"{error}:{other}/../../{path}", tool=tool)
+            command(p, "why", "leaf", cwd=other, fail="drift:leaf", tool=tool)
+            row = command(p, "why", "leaf", cwd=ws, tool=tool)
+            if row != expected:
+                raise AssertionError(("alternate member route", tool, row))
+    # The original spelling was valid at sync. The lock records only the canonical leaf.
+    direct.write_text(via_alias)
     leaf.rename(p.base / "offline-leaf")
+    check_child(True)
+    detour.rename(p.base / "offline-step")
+    check_child(True)
     for tool in tools:
         row = command(p, "why", "leaf", tool=tool)
         if row != expected:
@@ -119,6 +158,30 @@ def check_offline_path_alias(p, command):
         row = command(p, "why", "leaf", cwd=ws, tool=tool)
         if row["path"] != ["leaf"]:
             raise AssertionError(("offline workspace route", tool, row))
+    direct.write_text(via_alias.replace("alias/step/../leaf", "alias//leaf/"))
+    check_child(True)
+    for tool in tools:
+        row = command(p, "why", "leaf", cwd=other, tool=tool)
+        if row["path"] != ["leaf"]:
+            raise AssertionError(("offline folder spelling", tool, row))
+    # An absent parent may come back. An existing file cannot supply a directory.
+    detour.write_text("file\n")
+    direct.write_text(via_alias)
+    check_child(False)
+    for tool in tools:
+        command(p, "why", "leaf", cwd=other, fail="drift:leaf", tool=tool)
+
+    # A broken alias cannot stand in for a missing directory, even before "..".
+    detour.unlink()
+    direct.write_text(via_alias.replace("alias/step/../leaf", "alias/../real/leaf"))
+    check_child(True)
+    anchor.rmdir()
+    for blocked in False, True:
+        if blocked:
+            anchor.write_text("file\n")
+        check_child(False)
+        for tool in tools:
+            command(p, "why", "leaf", cwd=other, fail="drift:leaf", tool=tool)
 
     changed = p.base / "other-location"
     changed.mkdir()
@@ -128,8 +191,6 @@ def check_offline_path_alias(p, command):
         command(p, "why", "leaf", fail="drift:bridge", tool=tool)
 
     (p.base / "offline-leaf").rename(leaf)
-    terminal = p.base / "terminal"
-    terminal.symlink_to(leaf, target_is_directory=True)
     (bridge / "qq.toml").write_text(manifest("bridge", V, {}, edge.replace("alias/leaf", "terminal")))
     for tool in tools:
         command(p, "why", "leaf", fail="drift:bridge", tool=tool)
