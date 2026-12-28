@@ -177,18 +177,24 @@ Vec<T>.extend_slice(s const []T) uses alloc:
  if T.has_close: comptime_error("Vec.extend_slice requires a non-owning element type")
  n=s.len
  if n==0: return
- if len>cap {if T.kind=="ptr"||T.kind=="slice" {push(trust {s[0]})} else {push(s[0])};return}
- assert(len<=cap)
+ l=len;c=cap
+ // The typed fallback keeps the source element borrow visible to the checker.
+ if T.kind!="ptr"&&T.kind!="slice":
+  if l>c {push(s[0]);return}
  trust:
+  if T.kind=="ptr"||T.kind=="slice":
+   if l>c {push(s[0] as T);return}
+  assert(l<=c)
   src=s.ptr as const *byte
-  if n>cap-len:
+  if n>c-l:
    pu=ptr as uint;su=src as uint
-   aliased=pu!=0&&su>=pu&&su-pu<cap*T.size
+   aliased=pu!=0&&su>=pu&&su-pu<c*T.size
    off=if aliased: su-pu else: 0
+   // Reserve may move storage but leaves the live length unchanged.
    reserve(n)
    if aliased: src=((ptr as uint)+off) as const *byte
-  if T.size>0: memcpy((ptr+len*T.size) as *byte,src,n*T.size)
-  len+=n
+  if T.size>0: memcpy((ptr+l*T.size) as *byte,src,n*T.size)
+  len=l+n
 /// Appends a copy of [start, end) from this vector. Non-owning T only.
 Vec<T>.extend_from_within(start,end uint) uses alloc:
  if T.has_close: comptime_error("Vec.extend_from_within requires a non-owning element type")
