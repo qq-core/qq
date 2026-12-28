@@ -27,7 +27,7 @@ class ScheduleTest(unittest.TestCase):
 
     def test_resume_and_sample_publication_require_matching_runtime(self):
         with tempfile.TemporaryDirectory() as temp:
-            work = Path(temp)
+            work = Path(temp).resolve()
             build, out, pause = work / "build", work / "out", work / "pause"
             build.mkdir()
             (build / "qq").write_bytes(b"server")

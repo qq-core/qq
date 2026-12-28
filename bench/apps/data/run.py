@@ -12,7 +12,7 @@ from pathlib import Path
 
 import fixtures
 from build import HERE, PROGRAMS, ROOT, SOURCES, build, digest, qq_build, snapshot
-from apps.flagship import order, verify_receipts, vmhwm
+from apps.flagship import order, parse_build_json, verify_receipts, vmhwm
 from apps.runtime import capture_runtime
 
 MIN_BYTES = 500 * 1024**2
@@ -150,7 +150,7 @@ def measure(args):
     path = args.json or work / "results.json"
     if path.exists():
         raise ValueError(f"Refusing to overwrite {path}")
-    info = json.loads((work / "prepared.json").read_text())
+    info = parse_build_json((work / "prepared.json").read_bytes())
     verify(work, info)
     expected = (work / "expected.out").read_bytes()
     info["host"] = host(args.cpu)

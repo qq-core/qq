@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,7 +20,8 @@ class FlagshipReceiptTest(unittest.TestCase):
             artifact.write_bytes(b"rust executable")
             overrides = {
                 "RUSTFLAGS": "-Copt-level=0", "CARGO_ENCODED_RUSTFLAGS": "-Copt-level=0",
-                "CARGO_BUILD_RUSTFLAGS": "-Copt-level=0", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "-Copt-level=0",
+                "CARGO_BUILD_RUSTFLAGS": "-Copt-level=0",
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS": "-Copt-level=0",
                 "CARGO_PROFILE_RELEASE_OPT_LEVEL": "0", "CARGO_PROFILE_RELEASE_LTO": "false",
                 "CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_OPT_LEVEL": "0",
             }
@@ -60,9 +62,10 @@ class FlagshipReceiptTest(unittest.TestCase):
                 run.return_value.returncode = 128
                 self.assertIsNone(flagship.source_revision())
 
-    def test_requires_the_default_release_command_for_the_same_source(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+    @contextmanager
+    def prepared(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, QQ_BIN=""):
+            root = Path(tmp).resolve()
             work = root / "original"
             work.mkdir()
             compiler = root / "compiler"
@@ -73,13 +76,23 @@ class FlagshipReceiptTest(unittest.TestCase):
                 path.write_bytes(data)
             original = flagship.digest(executable)
             receipt = dict(schema=1, compiler="0.8.19", release=True, target="native", backend_verified=False,
-                           source_sha256="a" * 64, artifact_bytes=executable.stat().st_size, artifact_sha256=original)
+                           source_sha256="a" * 64, artifact_bytes=executable.stat().st_size, artifact_sha256=original,
+                           bounds_proved=3, bounds_retained=2, reachable_trust_count=1, reachable_extern_count=0,
+                           verified_functions=0, verified_instructions=0, verified_branches=0,
+                           verified_syscalls=0, verified_indirect_calls=0)
             (work / "receipt.json").write_text(json.dumps(receipt))
             argv = [str(compiler), "build", "--release", str(source), "-o", str(output)]
             program = dict(argv=argv, cwd=str(flagship.ROOT), built_sha256=original,
                            bytes=stripped.stat().st_size, sha256=flagship.digest(stripped))
             info = dict(programs={"qq": program}, tools={"qq": "qq 0.8.19"}, receipt=receipt,
                         qq_sha256=flagship.digest(compiler))
+            yield work, info, source
+
+    def test_requires_the_default_release_command_for_the_same_source(self):
+        with self.prepared() as (work, info, source):
+            root = work.parent
+            program = info["programs"]["qq"]
+            argv = program["argv"]
             flagship.verify_receipts(work, info, source)
             for args, cwd in (
                 ([*argv[:3], "--unchecked", *argv[3:]], program["cwd"]),
@@ -99,6 +112,34 @@ class FlagshipReceiptTest(unittest.TestCase):
             del info["qq_sha256"]
             with self.assertRaisesRegex(ValueError, "Run prepare again"):
                 flagship.verify_receipts(moved, info, source)
+
+    def test_matching_copies_still_require_a_native_release_receipt(self):
+        with self.prepared() as (work, info, source):
+            path = work / "receipt.json"
+            proof = info["receipt"]
+            missing = proof.copy()
+            del missing["bounds_retained"]
+            for changed in (missing, dict(proof, verified_functions=1), dict(proof, reachable_extern_count=False),
+                            dict(proof, reachable_extern_count=1), dict(proof, release=False),
+                            dict(proof, artifact_bytes=float(proof["artifact_bytes"]))):
+                path.write_text(json.dumps(changed))
+                with self.subTest(receipt=changed), self.assertRaises(ValueError):
+                    flagship.verify_receipts(work, dict(info, receipt=changed), source)
+            path.write_text('{"verified_branches":1,' + json.dumps(proof)[1:])
+            with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+                flagship.verify_receipts(work, info, source)
+
+    def test_prepared_numbers_and_flags_keep_their_json_types(self):
+        with self.prepared() as (work, info, source):
+            proof = info["receipt"]
+            for key, value in (("release", 1), ("backend_verified", 0), ("bounds_proved", 3.0)):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "receipt changed"):
+                    changed = dict(info, receipt=dict(proof, **{key: value}))
+                    flagship.verify_receipts(work, changed, source)
+            program = info["programs"]["qq"]
+            program["bytes"] = float(program["bytes"])
+            with self.assertRaisesRegex(ValueError, "did not match"):
+                flagship.verify_receipts(work, info, source)
 
 
 if __name__ == "__main__":

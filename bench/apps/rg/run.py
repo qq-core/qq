@@ -12,7 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot
-from apps.flagship import order, verify_receipts
+from apps.flagship import order, parse_build_json, verify_receipts
 from apps.runtime import capture_runtime, validate_runtime
 import checks
 import fixtures
@@ -51,7 +51,7 @@ def prepare(args):
 
 def read_prepared(path):
     data = path.read_bytes()
-    return json.loads(data), sha256(data).hexdigest()
+    return parse_build_json(data), sha256(data).hexdigest()
 
 
 def verify(work, info, *, check_link_inputs=True):

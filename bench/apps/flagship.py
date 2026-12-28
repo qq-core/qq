@@ -19,7 +19,9 @@ if __name__ == "__main__":
     sys.path.insert(0, str(HERE.parent))
 
 from agent_cost.compare_langs import tokenize_batch
+from direct_host import unique_fields
 from measure import run
+from verify_receipts import check_receipt_schema
 
 ROOT = HERE.parents[1]
 APPS = {
@@ -74,7 +76,8 @@ def source_revision():
 
 
 def source_snapshot(here, driver, manifests, sources):
-    files = driver + manifests + [f for paths in sources.values() for f in paths]
+    validators = ["../../direct_host.py", "../../verify_receipts.py"]
+    files = driver + validators + manifests + [f for paths in sources.values() for f in paths]
     hashes = {f: digest(here / f) for f in files}
     std = hashlib.sha256()
     for f in sorted((ROOT / "std").glob("*.qq")):
@@ -162,16 +165,17 @@ def compile_one(work, name, args, cwd, artifact=None, *, env=None):
                 built_sha256=original, sha256=digest(exe), bytes=exe.stat().st_size, source=name, **profile)
 
 
+def parse_build_json(data):
+    return json.loads(data, object_pairs_hook=unique_fields)
+
+
 def receipt(work, program, version):
-    proof = json.loads((work / "receipt.json").read_bytes())
+    proof = parse_build_json((work / "receipt.json").read_bytes())
     exe, stripped = work / "release", work / "stripped"
-    original = digest(exe)
-    if (type(proof["schema"]) is not int or proof["schema"] != 1
-            or "qq " + proof["compiler"] != version or proof["target"] != "native"
-            or proof["release"] is not True or proof["backend_verified"] is not False
-            or not re.fullmatch("[0-9a-f]{64}", proof["source_sha256"])
-            or proof["artifact_bytes"] != exe.stat().st_size or proof["artifact_sha256"] != original
-            or program["built_sha256"] != original or program["bytes"] != stripped.stat().st_size
+    check_receipt_schema(proof, exe, "native", False)
+    if ("qq " + proof["compiler"] != version or proof["release"] is not True
+            or proof["reachable_extern_count"] != 0 or program["built_sha256"] != proof["artifact_sha256"]
+            or type(program["bytes"]) is not int or program["bytes"] != stripped.stat().st_size
             or program["sha256"] != digest(stripped)):
         raise ValueError("qq build did not match its receipt")
     return proof
@@ -198,7 +202,10 @@ def verify_receipts(work, info, source):
     if compiler_hash is None:
         raise ValueError("Prepared build has no qq compiler digest. Run prepare again.")
     check_compiler(compiler_hash, recorded=compiler)
-    if receipt(work, program, info["tools"]["qq"]) != info["receipt"]:
+    proof = receipt(work, program, info["tools"]["qq"])
+    saved = info.get("receipt")
+    # A prepared 1 or 1.0 compares equal to true in Python.
+    if proof != saved or any(type(saved[key]) is not type(value) for key, value in proof.items()):
         raise ValueError("Build receipt changed since prepare")
 
 
@@ -311,7 +318,8 @@ def main():
     parser.add_argument("--safety-cfg-cutover", action="store_true", help="also check with the new safety analysis")
     parser.add_argument("app", choices=APPS, nargs="?")
     parser.add_argument("--compare", nargs=argparse.REMAINDER, metavar="ARGS",
-                        help="pass remaining arguments to run.py (measure for data, hash and rg) after checking the app")
+                        help="pass remaining arguments to run.py (measure for data, hash and rg) "
+                             "after checking the app")
     args = parser.parse_args()
     if args.compare is not None and args.app is None:
         parser.error("choose an app before --compare")
