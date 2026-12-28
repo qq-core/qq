@@ -145,6 +145,27 @@ _expr_code(v const *tys.ExprInfo) uint:
  if extra!=0: return _WIDE
  v.ty|((v.rk as uint)<<16)|(v.r1<<21)
 
+// Give the reader one initialized range to fill. Rewind on a short or
+// invalid row so an error cannot publish a partially decoded block.
+_read_exprs(s *Stream,sp *pool.Pool,v *Vec<tys.ExprInfo>,n uint) !short uses alloc:
+ n<=s.input.remaining()/4 else short
+ start=v.len
+ v.grow_fill(start+n,tys.ExprInfo{})
+ complete=false
+ defer:
+  if !complete: v.truncate(start)
+ for i in start..start+n:
+  item=&(*v)[i]
+  code=s.input.u32_le()?
+  if code==_WIDE: _sparse(s,sp,item)?
+  else:
+   code<_WIDE else short
+   item.ty=code&65535
+   item.rk=((code>>16)&31) as word
+   item.r1=code>>21
+   item.iface_impl=ast.NO as word
+ complete=true
+
 // Top-level vectors append one module at a time, then the synthetic suffix.
 // The supplied bounds apply only on write. Reads use the framed count.
 pkg block<T>(s *Stream,sp *pool.Pool,v *Vec<T>,start,end uint) !short uses alloc:
@@ -158,8 +179,8 @@ pkg block<T>(s *Stream,sp *pool.Pool,v *Vec<T>,start,end uint) !short uses alloc
   return
  if s.reading:
   if T.type_id==tys.ExprInfo.type_id:
-   // Even a sparse row starts with a four-byte code.
-   n<=s.input.remaining()/4 else short
+   _read_exprs(s,sp,v,n)?
+   return
   v.reserve(n)
   for _..n:
    if T.type_id==map.StrMap.type_id:
@@ -168,16 +189,7 @@ pkg block<T>(s *Stream,sp *pool.Pool,v *Vec<T>,start,end uint) !short uses alloc
     v.push(item)
    else:
     item T
-    if T.type_id==tys.ExprInfo.type_id:
-     code=s.input.u32_le()?
-     if code==_WIDE: _sparse(s,sp,&item)?
-     else:
-      code<_WIDE else short
-      item.ty=code&65535
-      item.rk=((code>>16)&31) as word
-      item.r1=code>>21
-      item.iface_impl=ast.NO as word
-    else: value(s,sp,&item)?
+    value(s,sp,&item)?
     v.push(item)
  else:
   for i in start..end:
@@ -241,3 +253,14 @@ test "checked expression rows reject a short frame before growing":
  rejected=false
  vector(&input,&sp,&rows) !short {rejected=true}
  assert(rejected&&rows.cap==1&&rows.len==1&&rows[0]==first)
+
+test "checked expression rows retract a partially decoded frame":
+ use sp=pool.pool_new()
+ first=tys.ExprInfo{ty=3 r1=7}
+ use rows=vec.with_cap<tys.ExprInfo>(2)
+ rows.push(first)
+ for data in ["\x02\x07\x00\x00\x00\x01\x00\x00\x80","\x02\x07\x00\x00\x00\x00\x00\x00\x80\x01\x00"]:
+  use input=reader(data)
+  rejected=false
+  vector(&input,&sp,&rows) !short {rejected=true}
+  assert(rejected&&rows.len==1&&rows[0]==first)
