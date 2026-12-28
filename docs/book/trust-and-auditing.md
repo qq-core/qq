@@ -40,6 +40,14 @@ Read the entry from left to right. In `letter`, on line 3 of `checked.qq`, the v
 
 What have we proved about the letter itself? Add `assert(letter("19")=='9')` at the end of the test and run it again. It passes. If the printer only accepts letters from A to F, you'll need another check. Take the extra assertion out before we compare reports later.
 
+Run `qq safety --json checked.qq` to find the assertions in the safety report. The report says `ok` is `true` and `root_unresolved_obligations` is 3. The check succeeded, and three conditions still need review. If the report includes `root_unresolved_locations`, here's the first entry in that array.
+
+```json
+{"file":"checked.qq","line":6,"column":9,"kind":"assert","span":null}
+```
+
+Go to line 6, column 9. That's the start of `letter("1A")=='A'`, the condition in the first assertion. Use the line and column when `span` is `null`. The v0.8.21 SDK omits this array. To find the three lines on that edition, look for the `unknown` entries in `qq verify --json checked.qq`.
+
 ## What changes when you take a pointer?
 
 Suppose you're reviewing a low-level helper that takes a pointer to the first byte. A `const *byte` lets you read `*p`. How many more bytes can you read? The pointer type doesn't say. Save Listing 2.6b as `main.qq` and run `qq check main.qq`.
