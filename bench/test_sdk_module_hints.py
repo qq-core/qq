@@ -112,6 +112,9 @@ def check(qq: Path, sdk: Path, work: Path) -> None:
         result(help_page, 0)
         assert not help_page.stderr and help_page.stdout.splitlines()[0] == usage, help_page
         assert "qq guide vec json" in help_page.stdout, help_page
+        for form in ("qq doc --compact std/<mod>", "qq doc std/<mod>.<symbol>"):
+            if form not in help_page.stdout:
+                raise AssertionError((form, help_page))
     overview = run("--help")
     result(overview, 0)
     assert not overview.stderr and syntax_form.removeprefix("qq ") in overview.stdout, overview

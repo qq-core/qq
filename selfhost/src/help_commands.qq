@@ -122,7 +122,8 @@ Look up a diagnostic and next action without loading a project.
  elif cmd=="guide": Entry{_guide,
   r"
 Show short SDK cards. Run qq guide for topics or qq guide std for all cards.
-Use qq std <mod> for the full API.
+Use qq doc --compact std/<mod> for a module summary or qq doc std/<mod> for full docs.
+Use qq doc std/<mod>.<symbol> for one public symbol.
   ex: qq guide vec json
 ",prefix=guide.USAGE}
  elif cmd=="doc": Entry{main.doc,body=help_pages.doc}
