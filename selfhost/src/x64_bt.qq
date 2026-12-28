@@ -161,7 +161,7 @@ _oom_stub(a *Asm, ro *Buf) uint uses alloc:
  ro.push(msg)
  a.jmp_rel32()
 
-_handler(a *Asm, ro *Buf, table, count, fmt, writer uint, bounds bool, oom_jmp uint) uint uses alloc:
+_handler(a *Asm,ro *Buf,table,count,fmt,writer uint,bounds,bridges bool,oom_jmp uint) uint uses alloc:
  oom_lookup = 0
  if oom_jmp != 0:
   a.patch_here(oom_jmp)
@@ -233,6 +233,10 @@ _handler(a *Asm, ro *Buf, table, count, fmt, writer uint, bounds bool, oom_jmp u
  a.jmp_pos(search)
  a.patch_here(found)
  a.load_idx(R14, R9, RAX, 3, 4, 4)
+ if bridges:
+  a.mov_ri64(R10,x64_linux_callback.TRACE_SKIP)
+  a.cmp(R14,R10)
+  a.jcc_pos(CC_E,advance)
  skip_runtime = 0
  if oom_jmp != 0:
   a.test_(R14, R14)
@@ -288,13 +292,17 @@ _emit(g *XGen, fmt, oom_jmp uint) uses alloc mem:
  use names = vec.zeros<uint>(g.sm.fns.len)
  use headers = vec.zeros<uint>(256 * 4)
  bounds = false
+ bridges=false
  n = g.a.fixes.len
  last = 0
  for i..n:
   fx = g.a.fixes[i]
-  if fx.kind != FX_SITE: continue
-  off = 0
-  if fx.a != ast.NO:
+  if !(fx.kind in FX_SITE,x64_linux_callback.FX_CALLBACK_FRAME): continue
+  off=0
+  if fx.kind==x64_linux_callback.FX_CALLBACK_FRAME:
+   bridges=true
+   off=x64_linux_callback.TRACE_SKIP
+  elif fx.a!=ast.NO:
    s = g.sites[fx.a]
    if s.detail != 0: bounds = true
    if s.code != 0: continue
@@ -307,7 +315,7 @@ _emit(g *XGen, fmt, oom_jmp uint) uses alloc mem:
  table = g.ro.len
  g.ro.push(callers.as_str())
  writer = _writer(&g.a)
- handler = _handler(&g.a, &g.ro, table, callers.len / 8, fmt, writer, bounds, oom_jmp)
+ handler=_handler(&g.a,&g.ro,table,callers.len/8,fmt,writer,bounds,bridges,oom_jmp)
  for i..n:
   fx = g.a.fixes[i]
   if fx.kind != FX_SITE || fx.a == ast.NO: continue
@@ -338,6 +346,7 @@ pkg elf(g *XGen,main_pos,main_end,start uint,rt *RtOut,debug_cwd str="") Buf use
   elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,1,g.init_pos,g.init_end,main_pos,main_end,start,g.a.pos())
  else: vec.new<elf64.Sym>()
  use d=debug_elf.Build{=debug_cwd}
+ if g.a.symbols: x64_linux_callback.add_symbols(g,&sp,&syms)
  if g.a.symbols&&!g.dyn.active(): x64_cfi.collect(g,&syms,start,&d)
  if !x64_gen.patch_linux(g,&rt.rt_pos): return str.buf_new()
  if g.dyn.active():

@@ -33,8 +33,8 @@ _integer(sm *Sema,id,off uint) uint:
 _shape(g *XGen,types *ffi_ty.Types,id uint,result bool=false) Shape:
  size=g.sm.ty_size(id)
  if id==T_VOID: return Shape{}
- if !types.direct(g.sm,id,result):
-  set_err(g,"x86_64-linux direct externs require plain C values or integer and pointer callbacks")
+ if !types.direct(g.sm,id,result)&&!x64_linux_callback.extern_ok(g,types,id):
+  set_err(g,"x86_64-linux direct externs require plain C values or scalar integer, pointer and float callbacks")
  if size==0||size>0x7fff0000: set_err(g,"x86_64 extern value size out of range")
  if size>16: return Shape{=size}
  bits=_integer(g.sm,id,0)
@@ -54,7 +54,7 @@ Layout.place(arg *Arg):
  arg.stack=stack
  stack+=pool.align_u(shape.size,8)
 
-_stack(g *XGen,arg Arg):
+pkg copy_stack(g *XGen,arg Arg):
  if arg.shape.size<=8: ld64_fp(g,R11,arg.slot)
  else:
   g.a.lea(R10,RSP,arg.stack as int)
@@ -63,7 +63,7 @@ _stack(g *XGen,arg Arg):
   return
  g.a.store(RSP,arg.stack as int,R11,8)
 
-_regs(g *XGen,arg Arg):
+pkg load_regs(g *XGen,arg Arg):
  gp=arg.gp;fp=arg.fp
  if arg.slot==0:
   if arg.shape.sse!=0: g.a.mov_xr(arg.shape.size==8,fp,RAX)
@@ -142,9 +142,9 @@ pkg emit(g *XGen,ex ast.Expr,ei ExprInfo,xid,dst uint) uses alloc mem:
  extra=pool.align_u(layout.stack,16)
  if extra>0:
   x64_rt_linux.reserve_stack(&g.a,extra)
-  for arg in args {if arg.spilled: _stack(g,arg)}
+  for arg in args {if arg.spilled: copy_stack(g,arg)}
  if hidden: fp_addr(g,RDI,tmp)
- for arg in args {if !arg.spilled: _regs(g,arg)}
+ for arg in args {if !arg.spilled: load_regs(g,arg)}
  site=g.a.call_rel32()
  g.a.mark_call(layout.gp,false)
  g.a.add_fix(FX_ELF_EXT,site,xid)

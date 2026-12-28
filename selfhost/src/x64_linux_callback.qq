@@ -1,0 +1,125 @@
+/// Scalar floating-point function pointers in Linux FFI use the SysV ABI.
+import ast: NO,Expr
+import tys.*
+import x64_asm.*
+import x64_gen.*
+import x64_ext_call: Arg,Layout,Shape
+
+const FX_CALLBACK_ADDR=16
+const FX_CALLBACK_RANGE=17
+pkg const FX_CALLBACK_FRAME=18
+pkg const TRACE_SKIP=0xffffffff
+
+_value(sm const *Sema,ty uint) bool: sm.tys[ty].kind in K_INT,K_PTR,K_FLOAT
+
+pkg uses_sysv(g const *XGen,t Ty) bool:
+ // Keep the internal convention in programs with no C declarations.
+ if g.is_win||g.is_raw||g.sm.externs.len==0||t.kind!=K_FNPTR||t.flag: return false
+ if t.c!=T_VOID&&!_value(g.sm,t.c): return false
+ fp=g.sm.is_float(t.c)
+ for i..t.b:
+  ty=g.sm.tids[t.a+i]
+  if !_value(g.sm,ty): return false
+  fp|=g.sm.is_float(ty)
+ fp
+
+pkg extern_ok(g *XGen,types *ffi_ty.Types,id uint) bool uses alloc mem:
+ t=g.sm.tys[id]
+ if !uses_sysv(g,t)||!types.direct(g.sm,t.c,true): return false
+ for i..t.b:
+  if !types.direct(g.sm,g.sm.tids[t.a+i],false): return false
+ true
+
+pkg address(g *XGen,ty,fid uint) uses alloc:
+ p=g.a.lea_rip(RAX)
+ g.a.add_fix(if uses_sysv(g,g.sm.tys[ty]): FX_CALLBACK_ADDR else: FX_FNADDR,p,fid)
+
+_arg(sm const *Sema,ty uint) Arg:
+ Arg{shape=Shape{size=sm.ty_size(ty) parts=1 sse=sm.is_float(ty) as uint}}
+
+// Marshal a typed pointer call using the same placement as an extern call.
+pkg call(g *XGen,ex Expr,t Ty) uses alloc mem:
+ x64_expr.emit_val(g,ex.a,0)
+ callee=alloc_tmp(g,8,8)
+ st64_fp(g,RAX,callee)
+ layout=Layout{}
+ use args=vec.with_cap<Arg>(t.b)
+ for i..t.b:
+  ty=g.sm.tids[t.a+i]
+  arg=_arg(g.sm,ty)
+  layout.place(&arg)
+  arg.slot=alloc_tmp(g,8,8)
+  x64_expr.emit_coerce(g,g.sm.ctx.cargs[ex.d+i].val,ty,0)
+  st64_fp(g,RAX,arg.slot)
+  args.push(arg)
+ frame=pool.align_u(layout.stack,16)
+ if frame>0:
+  x64_rt_linux.reserve_stack(&g.a,frame)
+  for arg in args:
+   if arg.spilled: x64_ext_call.copy_stack(g,arg)
+ for arg in args:
+  if !arg.spilled: x64_ext_call.load_regs(g,arg)
+ ld64_fp(g,R11,callee)
+ call_indirect(g,R11)
+ if frame>0: g.a.add_i(RSP,frame as int)
+ if g.sm.is_float(t.c): g.a.mov_rx(t.c==T_F64,RAX,0)
+ else: norm_reg(g,RAX,t.c)
+
+_receive(g *XGen,rd,ty uint,arg Arg) uses alloc:
+ if arg.spilled: g.a.load(rd,RBP,(16+arg.stack) as int,arg.shape.size)
+ elif arg.shape.sse!=0: g.a.mov_rx(ty==T_F64,rd,arg.fp)
+ else: g.a.mov_rr(rd,x64_rt_linux.arg_reg(false,arg.gp))
+ norm_reg(g,rd,ty)
+
+_entry(g *XGen,fid uint) uint uses alloc:
+ f=g.sm.fns[fid]
+ p=g.a.pos()
+ range=g.a.fixes.len
+ if g.a.symbols: g.a.add_fix(FX_CALLBACK_RANGE,p,0)
+ g.a.push(RBP);g.a.mov_rr(RBP,RSP)
+ regs=if f.par_n<6: f.par_n else: 6
+ space=pool.align_u((f.par_n-regs)*8,16)
+ if space>0: x64_rt_linux.reserve_stack(&g.a,space)
+ layout=Layout{}
+ use args=vec.with_cap<Arg>(f.par_n)
+ for i..f.par_n:
+  arg=_arg(g.sm,g.sm.fparams[f.par_s+i].ty)
+  layout.place(&arg)
+  args.push(arg)
+ // Store outgoing stack slots before assigning any argument register.
+ for i in regs..f.par_n:
+  _receive(g,R11,g.sm.fparams[f.par_s+i].ty,args[i])
+  g.a.store(RSP,((i-regs)*8) as int,R11,8)
+ // The incoming integer index cannot exceed the positional qq index.
+ i=regs
+ while i>0:
+  i--
+  _receive(g,x64_rt_linux.arg_reg(false,i),g.sm.fparams[f.par_s+i].ty,args[i])
+ site=g.a.call_rel32()
+ g.a.add_fix(FX_FN,site,fid)
+ if g.debug: g.a.add_fix(FX_CALLBACK_FRAME,site+3,0)
+ if g.sm.is_float(f.ret): g.a.mov_xr(f.ret==T_F64,0,RAX)
+ g.a.leave_();g.a.ret_()
+ if g.a.symbols: g.a.fixes[range].a=g.a.pos()-p
+ p
+
+// Resolve after code folding. A function has one callback address even
+// when its ordinary body shares bytes with another function.
+pkg resolve(g *XGen) bool uses alloc:
+ if g.sm.externs.len==0: return true
+ use entries=vec.new<uint>()
+ for i..g.a.fixes.len:
+  fx=g.a.fixes[i]
+  if fx.kind!=FX_CALLBACK_ADDR: continue
+  if entries.len==0: entries.grow_fill(g.sm.fns.len,NO)
+  if entries[fx.a]==NO: entries[fx.a]=_entry(g,fx.a)
+  if !g.a.patch_rel32(fx.off,entries[fx.a]): return false
+ !g.a.overflow
+
+pkg add_symbols(g const *XGen,sp *pool.Pool,syms *Vec<elf64.Sym>) uses alloc mem:
+ if g.sm.externs.len==0: return
+ prior=syms.len
+ for fx in g.a.fixes:
+  if fx.kind==FX_CALLBACK_RANGE:
+   syms.push(elf64.Sym{name=pool.join_u(sp,"__qq_callback$",fx.off) off=fx.off size=fx.a})
+ if syms.len!=prior: syms.sort_by_key(|s|s.off)

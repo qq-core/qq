@@ -254,7 +254,7 @@ pkg emit_truth_test(g *XGen, ty uint) uses alloc:
 _emit_val(g *XGen, eid, dst uint) uses alloc mem:
  ex = g.sm.ctx.exprs[eid]; ei = g.sm.einfo[eid]; k = ex.kind
  if ei.rk == tys.RK_CONST { g.a.mov_ri64(RAX, ei.r1); norm_reg(g, RAX, ei.ty); return }
- if ei.rk == tys.RK_FNVAL { p = g.a.lea_rip(RAX); g.a.add_fix(FX_FNADDR, p, ei.r1); return }
+ if ei.rk==tys.RK_FNVAL {x64_linux_callback.address(g,ei.ty,ei.r1);return}
  if ei.rk in tys.RK_CLOSURE,tys.RK_ENUM_VAL {emit_closure.emit(g,&ei,dst);return}
  if k == EK_INT { g.a.mov_ri64(RAX, ex.ival); norm_reg(g, RAX, ei.ty); return }
  if k == EK_FLOAT { _emit_float_lit(g, ex.s, ei.ty); return }
