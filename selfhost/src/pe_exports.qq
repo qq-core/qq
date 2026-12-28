@@ -1,5 +1,6 @@
 /// Callable imports from Win64 system DLLs.
 // Source: callable entries in the MinGW-w64 11.0.1 x64 import libraries, excluding the x86-only Winsock export.
+// Kernel32 also includes GetTempPath2A and GetTempPath2W from the Windows API.
 // The catalog identifies providers when using several -l names without a target SDK.
 
 // The search range always starts at an export name and ends at a separator.
@@ -187,8 +188,9 @@ GetSystemDirectoryW GetSystemFileCacheSize GetSystemFirmwareTable GetSystemInfo 
 GetSystemPreferredUILanguages GetSystemRegistryQuota GetSystemTime GetSystemTimeAdjustment
 GetSystemTimeAsFileTime GetSystemTimePreciseAsFileTime GetSystemTimes GetSystemWindowsDirectoryA
 GetSystemWindowsDirectoryW GetSystemWow64DirectoryA GetSystemWow64DirectoryW GetTapeParameters GetTapePosition
-GetTapeStatus GetTempFileNameA GetTempFileNameW GetTempPathA GetTempPathW GetThreadContext GetThreadDescription
-GetThreadErrorMode GetThreadGroupAffinity GetThreadIOPendingFlag GetThreadId GetThreadIdealProcessorEx
+GetTapeStatus GetTempFileNameA GetTempFileNameW GetTempPath2A GetTempPath2W GetTempPathA GetTempPathW
+GetThreadContext GetThreadDescription GetThreadErrorMode GetThreadGroupAffinity GetThreadIOPendingFlag
+GetThreadId GetThreadIdealProcessorEx
 GetThreadInformation GetThreadLocale GetThreadPreferredUILanguages GetThreadPriority GetThreadPriorityBoost
 GetThreadSelectedCpuSets GetThreadSelectorEntry GetThreadTimes GetThreadUILanguage GetTickCount GetTickCount64
 GetTimeFormatA GetTimeFormatAWorker GetTimeFormatEx GetTimeFormatW GetTimeFormatWWorker GetTimeZoneInformation

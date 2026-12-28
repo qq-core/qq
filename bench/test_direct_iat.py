@@ -365,6 +365,27 @@ main() int uses io state mem:
     assert imports["spellfix.dll"] == ["sqlite3_sibling_version"], imports
     out.unlink()
 
+    # This inspection also runs on hosts whose Kernel32 does not export GetTempPath2.
+    source.write_text('''extern GetTempPath2A(cap word,out *byte) word uses io mem
+extern GetTempPath2W(cap word,out *half) word uses io mem
+extern abs(n i32) i32
+
+main() int uses io mem:
+ narrow byte[512]
+ wide half[512]
+ a=GetTempPath2A(512,narrow.ptr)
+ w=GetTempPath2W(512,wide.ptr)
+ (a==0||a>=512||w==0||w>=512||abs(-9)!=9) as int
+''', encoding="ascii")
+    expected = {"kernel32.dll": {"ExitProcess", "GetTempPath2A", "GetTempPath2W"}, "ucrtbase.dll": {"abs"}}
+    for flags in ([], ["--release"]):
+        subprocess.run([*build, *flags, "-lkernel32", "-lucrtbase", "-o", out, source], cwd=directory,
+                       env=settings, check=True, timeout=30)
+        imports = {dll: set(names) for dll, names in _pe_imports(out).items()}
+        if imports != expected:
+            raise RuntimeError((flags, imports, expected))
+    out.unlink()
+
     # Metadata used by C builds does not affect a direct executable with no reachable extern calls.
     manifest.write_text('[package]\nname="imports"\nversion="1.0.0"\n[link]\npkg_config=["sqlite3"]\n')
     source.write_text("extern abs(n i32) i32\nmain() int: 0\n")
