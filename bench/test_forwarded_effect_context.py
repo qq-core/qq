@@ -145,6 +145,35 @@ def check_callable_type_recovery(exe: Path, source: Path) -> None:
         assert rc == 1 and errors and all(msg != MESSAGE for _, _, _, msg, _ in errors), (exe, program, errors)
 
 
+def check_forward_contracts(exe: Path, source: Path) -> None:
+    declarations = (
+        ("apply(cb Fn() uint) uint uses .. req true: cb()", "req"),
+        ("apply(cb Fn() uint) uint uses sync, .. ens (true) { return cb() }", "ens"),
+        ("apply(cb Fn() uint) uint uses .. req ready() ens true: cb()", "req"),
+        ("Gate.apply(cb Fn() uint, n uint) uint uses .. req n>0: cb()", "req"),
+        ("apply(cb Fn() uint, n byte) uint uses sync .. req uint(n)>0: cb()", "req"),
+    )
+    supporting = "\nstruct Gate: x uint\nready() bool: true\n"
+    for declaration, keyword in declarations:
+        source.write_text(declaration + supporting, encoding="utf-8")
+        col = declaration.index(".. ") + len(".. ") + 1
+        expected = (1, [("E011", 1, col, f"expected callback parameter name, found '{keyword}'", None)])
+        assert check(exe, source) == expected, (exe, declaration)
+        clean = declaration.replace("uses .. ", "").replace(", .. ", " ").replace(".. ", "")
+        source.write_text(clean + supporting, encoding="utf-8")
+        assert check(exe, source) == (0, []), (exe, declaration)
+
+    for name, suffix in (("req", "req(true)"), ("ens", "io ens true"), ("req", "")):
+        program = f"apply({name} Fn() uint) uint uses ..%s{name} {suffix}: {name}()\n"
+        results = []
+        for spacing in ("", " "):
+            source.write_text(program % spacing, encoding="utf-8")
+            rc, errors = check(exe, source)
+            assert all(int(code[1:]) >= 100 for code, *_ in errors), (exe, program, errors)
+            results.append((rc, [(code, msg) for code, _, _, msg, _ in errors]))
+        assert results[0] == results[1], (exe, program, results)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     if not __debug__:
@@ -174,6 +203,7 @@ def main() -> None:
         for exe in (args.qqc.resolve(), args.qq.resolve()):
             check_callable_returns(exe, source)
             check_callable_type_recovery(exe, source)
+            check_forward_contracts(exe, source)
     print("PASS forwarded-effect declaration and callable boundaries in Stage 0 and Selfhost")
 
 

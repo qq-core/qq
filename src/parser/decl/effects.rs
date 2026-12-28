@@ -65,6 +65,17 @@ impl Parser<'_> {
         same_line
     }
 
+    fn at_contract_after_forwarding_marker(&self) -> bool {
+        let TokKind::Ident(contract) = &self.cur().kind else { return false };
+        if !self.cur().ws_before || !self.at_ident() || !matches!(contract.as_str(), "req" | "ens") { return false; }
+        let TokKind::Ident(name) = &self.peek(1).kind else { return self.at_clause_kw(contract, true) };
+        // The next word can still be an effect or the start of a contract.
+        !matches!(name.as_str(), "req" | "ens")
+            && !matches!(self.peek(2).kind, TokKind::Ident(_) | TokKind::DotDot | TokKind::Comma
+                | TokKind::Pipe | TokKind::Colon | TokKind::LBrace | TokKind::Match
+                | TokKind::Newline | TokKind::Semi | TokKind::Dedent | TokKind::RBrace | TokKind::Eof)
+    }
+
     fn parse_effect_list(&mut self, kind: EffectList) -> Vec<String> {
         let mut effects = Vec::new();
         if !self.eat(&TokKind::Uses) { return effects; }
@@ -76,6 +87,10 @@ impl Parser<'_> {
             if self.at(&TokKind::DotDot) {
                 if forward {
                     self.bump();
+                    if self.at_contract_after_forwarding_marker() {
+                        self.expected("E011", "callback parameter name");
+                        break;
+                    }
                     let (name, _) = self.expect_ident("callback parameter name");
                     if !name.is_empty() { effects.push(format!("..{name}")); }
                 } else if !self.recover_unsupported_forward(closure, named) && closure {

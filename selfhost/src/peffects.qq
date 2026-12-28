@@ -42,6 +42,15 @@ pkg starts_forwarded_list(p *Parser) bool:
   offset++
   if p.peek_kind(offset) in TK_COMMA,TK_PIPE: offset++
 
+_at_contract_after_forwarding_marker(p *Parser) bool:
+ t=p.cur()
+ if !t.ws||!p.at_id()||!(t.text in "req","ens"): return false
+ next=p.peek(1)
+ if next.kind!=TK_IDENT: return p.at_clause_kw(t.text,true)
+ // The next word can still be an effect or the start of a contract.
+ !(next.text in "req","ens")&&!(p.peek_kind(2) in TK_IDENT,TK_DOTDOT,TK_COMMA,TK_PIPE,TK_COLON,TK_LBRACE,TK_MATCH,
+  TK_NL,TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF)
+
 pkg parse(p *Parser,allow_forward bool) Span uses alloc mem io:
  if !p.eat(TK_USES): return Span{}
  m=p.sc.strs.len
@@ -49,6 +58,9 @@ pkg parse(p *Parser,allow_forward bool) Span uses alloc mem io:
   if p.at(TK_DOTDOT):
    if allow_forward:
     _=p.bump()
+    if _at_contract_after_forwarding_marker(p):
+     diag_hints.expected(p,"callback parameter name","E011")
+     break
     efn=p.expect_id("callback parameter name")
     if efn.len!=0: p.sc.strs.push(pool.join2(&p.ctx.sp,"..",efn))
    else: _=recover_unsupported_forward(p)
