@@ -331,8 +331,7 @@ if(ready)ready.catch((e)=>console.error(e));
 web_node_runner(wasm_path str,is_test bool,features *wasm_web_features.Features) Buf uses alloc mem:
  sb=str.buf_with_cap(15360)
  sb.push("const fs=require('fs');let ");sb.push(wasm_node.NODE_CRYPTO_BINDING)
- sb.push("const wasmPath=\"");sb.push_esc_c(wasm_path);sb.push("\";\n")
- sb.push("const mod=new WebAssembly.Module(fs.readFileSync(wasmPath));\n")
+ wasm_node.push_runner_module(&sb,wasm_path)
  if is_test:
   sb.push(r"const testIdx=process.argv.length>2?parseInt(process.argv[2],10):-1;
 const progArgs=[wasmPath,...process.argv.slice(3)];

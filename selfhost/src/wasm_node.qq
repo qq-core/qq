@@ -283,14 +283,18 @@ pkg push_file_imports(sb *Buf) uses alloc:
  sb.push(" remove_dir(p,n){try{fs.rmdirSync(pathArg(p,n));return 0;}catch(_){return -1;}},\n")
  sb.push(" real_path(p,n,ol){try{const pth=pathArg(p,n);return retBytes(posixPaths?fs.realpathSync.native(pth,{encoding:'buffer'}):enc.encode(fs.realpathSync(pth)),ol);}catch(_){return retBytes(null,ol);}},\n")
 
+// Node source files are UTF-8. A C11 byte escape changes the path's characters.
+pkg push_runner_module(sb *Buf,wasm_path str) uses alloc:
+ sb.push("const wasmPath=")
+ json.push_str(sb,wasm_path)
+ sb.push(";\nconst mod=new WebAssembly.Module(fs.readFileSync(wasmPath));\n")
+
 /// Returns a heap-allocated JS script executing `wasm_path` (caller may `free(s.ptr as *byte)`).
 node_runner(wasm_path str, is_test bool) Buf uses alloc mem:
  sb = str.buf_with_cap(3600)
  // Load host modules on first use. The randomness provider stays the same.
  sb.push("const fs=require('fs');let cp,"); sb.push(NODE_CRYPTO_BINDING)
- sb.push("const wasmPath=\"")
- sb.push_esc_c(wasm_path)
- sb.push("\";\nconst mod=new WebAssembly.Module(fs.readFileSync(wasmPath));\n")
+ push_runner_module(&sb,wasm_path)
  if is_test:
   sb.push("const testIdx=process.argv.length>2?parseInt(process.argv[2],10):-1;\n")
   sb.push("const progArgs=[wasmPath,...process.argv.slice(3)];\n")
