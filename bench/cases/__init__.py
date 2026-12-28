@@ -56,12 +56,13 @@ def build_cases() -> list[Case]:
     from . import cleanup_alias, iteration, transfer, projection, store_alias, cursor, wide_call, borrow_gaps
     from . import indexed_text
     from . import closures, destruction, replacement, replace, implicit, pending, discard, wire, view_coerce
-    from . import temp_owner_drops
+    from . import temp_owner_drops, float_patterns
 
     return [
         *spatial.CASES,
         *arithmetic.CASES,
         *comparison.CASES,
+        *float_patterns.CASES,
         *operands.CASES,
         *evaluation.CASES,
         *constants.CASES,

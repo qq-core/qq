@@ -2,6 +2,8 @@
 
 import ast.*; import tys.*
 
+const _FLOAT_PATTERN_ERROR="match patterns do not support float values. Use 'if value == other:' to compare floats"
+
 variant(sm *Sema, eid uint, name str) uint:
  if dot = str.index_of_byte(name, '.'):
   en = sm.enums[eid]
@@ -243,7 +245,9 @@ _check(fc *chk.FnCtx,st uint,pid,fi,ln,col uint,bind bool) uses alloc mem io:
   return
  sty=fc.sm.tys[st];tk,ta=(sty.kind,sty.a)
  if kind!=PK_VAR:
-  if fc.report&&tk==K_ENUM&&kind!=PK_WILD&&(kind==PK_STR||fc.sm.enums[ta].is_tagged):
+  if !fc.report||kind==PK_WILD: return
+  if tk==K_FLOAT: err_code(fc.sm.ctx,"E116",fi,ln,col,_FLOAT_PATTERN_ERROR)
+  elif tk==K_ENUM&&(kind==PK_STR||fc.sm.enums[ta].is_tagged):
    err_code(fc.sm.ctx,"E116",fi,ln,col,"literal pattern cannot match this enum")
   return
  if tk==K_ENUM:
@@ -294,6 +298,9 @@ _check(fc *chk.FnCtx,st uint,pid,fi,ln,col uint,bind bool) uses alloc mem io:
      name=fc.sm.ctx.pats[pid].s
      text=pool.join3(&fc.sm.ctx.sp,"constant '",name,"' cannot match this enum")
      err_code(fc.sm.ctx,"E116",fi,ln,col,text)
+   elif tk==K_FLOAT||fc.sm.is_float(c.ty):
+    if fc.report: err_code(fc.sm.ctx,"E116",fi,ln,col,_FLOAT_PATTERN_ERROR)
+    return
    elif c.ty==T_STR:
     ok=tk==K_STR||tk==K_BYTES||((tk==K_SLICE||tk==K_ARRAY)&&ta==T_U8)
     if fc.report&&!ok:

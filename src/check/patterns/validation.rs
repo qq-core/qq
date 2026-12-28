@@ -1,5 +1,8 @@
 use super::*;
 
+const FLOAT_PATTERN_ERROR: &str =
+    "match patterns do not support float values. Use 'if value == other:' to compare floats";
+
 impl Checker<'_> {
     // Only a plain constant can stand in for a missing variant. A leading dot
     // or payload binding is always an explicit variant pattern.
@@ -22,6 +25,8 @@ impl Checker<'_> {
             if self.types.enums[eid.0 as usize].is_tagged || (ty != st && !self.types.is_int(ty)) {
                 self.diags.error("E116", span, format!("constant '{name}' cannot match this enum"));
             }
+        } else if self.types.is_float(st) || self.types.is_float(ty) {
+            self.diags.error("E116", span, FLOAT_PATTERN_ERROR);
         } else if ty == self.types.str_ {
             let ok = matches!(*self.types.get(st), Ty::Str | Ty::Bytes)
                 || matches!(
@@ -147,8 +152,12 @@ impl Checker<'_> {
                 }
             }
             Pattern::Int(_) | Pattern::Char(_) | Pattern::Str(_) => {
-                if ctx.report
-                    && let Ty::Enum(eid) = *self.types.get(scrut_ty)
+                if !ctx.report {
+                    return;
+                }
+                if self.types.is_float(scrut_ty) {
+                    self.diags.error("E116", span, FLOAT_PATTERN_ERROR);
+                } else if let Ty::Enum(eid) = *self.types.get(scrut_ty)
                     && (matches!(pat, Pattern::Str(_)) || self.types.enums[eid.0 as usize].is_tagged)
                 {
                     self.diags.error("E116", span, "literal pattern cannot match this enum");
