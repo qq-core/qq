@@ -1,4 +1,5 @@
-/// Search files recursively. Each match prints as `path:line:column:text`.
+/// Search files recursively. By default, flexgrep prints each matching line once as `path:line:column:text`.
+/// The column gives the byte position of the first match, starting at 1.
 /// Use `--regex` for patterns. flexgrep skips files containing a NUL byte and files over `--max-bytes`.
 ///
 ///   qq run examples/flexgrep/main.qq -- needle examples
@@ -17,7 +18,9 @@ struct RunStats: files,matches,skipped_binary,skipped_large,errors uint
 
 usage() uses io:
  puts("usage: flexgrep [--regex] [-i] [-c] [-l] [--max-bytes N] PATTERN [PATH ...]")
- puts("  default output is path:line:column:text, with lexicographic recursive walking")
+ puts("  By default, print each matching line once as path:line:column:text.")
+ puts("  The column marks the first match. The first byte is column 1.")
+ puts("  Search each directory in lexicographic order.")
 
 _literal_column(line,needle str,fold bool) ?uint uses alloc:
  if !fold: return str.find(line,needle)

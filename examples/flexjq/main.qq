@@ -14,7 +14,10 @@ import val
 const _HELP=r"flexjq 0.1.0
 Filter JSON or NDJSON with a subset of jq
 
-Usage: flexjq [options] <QUERY> [FILE ...]
+Usage: flexjq [options] [QUERY [FILE ...]]
+
+With no arguments, flexjq prints each JSON value from standard input.
+Use flexjq . FILE to apply the default query (.) to a file.
 
 Options:
   -c, --compact-output       Compact single-line JSON output
@@ -23,7 +26,7 @@ Options:
   -n, --null-input           Run query once with null input
   -e, --exit-status          Exit 1 if last output is false/null, 4 if empty
       --ndjson               Process newline-delimited JSON line by line
-      --par <N>              Process NDJSON with up to N workers
+      --par <N>              Process NDJSON with up to N workers (1 to 64)
       --template <FILE>      Render outputs with a std/template text template
       --html-template <FILE> Render outputs with an HTML template
       --demo                 Run built-in pipeline, SHA-256, and HTML demo
