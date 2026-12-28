@@ -144,12 +144,12 @@ peep_input_mask(slots uint, linux_or_raw, no_fp, release, raw_mem bool) uint {
 /// and returns safe outlineable epilogue length (`>= 3`, or `0` if none).
 pkg peep(g *a64_gen.AGen,sw,ps,sf,st_tr uint,rx1 bool,mask uint) uint uses alloc mem:
  ep=_compact(&g.a.words,&g.a.fixups,&g.peep_ts,&g.peep_b,&g.peep_mp,&g.trap_brs,
-  &g.a.bt.pending,g.a.bt.compact,sw,ps,sf,st_tr,rx1,mask)
+  &g.a.bt.pending,g.a.bt.compact,g.a.bt.active,sw,ps,sf,st_tr,rx1,mask)
  g.a.no_retarget=g.a.words.len
  ep
 
 _compact(words *Vec<word>,fixups *Vec<Fixup>,ts *Vec<uint>,pb *Vec<byte>,pmp *Vec<uint>,trap_brs *Vec<uint>,
- pending *Vec<a64_trap.Check>,compact bool,sw,ps,sf,st_tr uint,ret_x1 bool,in_arg_m uint) uint uses alloc mem:
+ pending *Vec<a64_trap.Check>,compact,active bool,sw,ps,sf,st_tr uint,ret_x1 bool,in_arg_m uint) uint uses alloc mem:
  if words.len <= sw + 2: return 0
  tot = words.len - sw; body = ps - sw; nw = _grow_ts(ts, tot)
  wp = trust { (words.ptr as uint + sw * 4) as *word }; tp = ts.ptr
@@ -293,7 +293,7 @@ _compact(words *Vec<word>,fixups *Vec<Fixup>,ts *Vec<uint>,pb *Vec<byte>,pmp *Ve
        p--
       if hit_t || wp[p] == 0 || !a64_macho.is_ep_insn(wp[p] as uint): break
       ep_el++; j = p
- elif (flags&2)==0&&(in_arg_m&PEEP_RAW_MEM)==0&&!bt.active:
+ elif (flags&2)==0&&(in_arg_m&PEEP_RAW_MEM)==0&&!active:
   if sf<fixups.len||st_tr<trap_brs.len: _mark_fx(tp,fixups.ptr,trap_brs.ptr,sw,tot,nw,sf,fixups.len,st_tr,trap_brs.len)
   d2=pair_adjacent(wp,tp,tot,body)
  if ep_el < 6 || ep_el > 255: ep_el = 0
