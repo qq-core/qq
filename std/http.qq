@@ -61,6 +61,9 @@ Req.authority() ?str: http_host.request_authority(method(),path(),raw_header("Ho
 Req.body() str: msg.span(&raw,body_off,body_len)
 /// Borrows the first wire header value matching `name`, ignoring case.
 Req.raw_header(name str) ?str: msg.header(&raw,&headers,hdr_buckets[..],hdr_seed,name)
+/// Borrows the name and value of the wire header at zero-based index `i`, or returns `none`.
+/// Preserves order, repeated fields and name spelling. Values omit surrounding spaces and tabs.
+Req.raw_header_at(i uint) ?(str,str): msg.header_at(&raw,&headers,i)
 /// Borrows effective `Host` for routing, otherwise the first wire value matching `name`.
 Req.header(name str) ?str: if str.eq_ignore_ascii(name,"Host"): authority() else: raw_header(name)
 /// Reports whether this request allows keeping the connection alive under RFC 9112 §9.3.

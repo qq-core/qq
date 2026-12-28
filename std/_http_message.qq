@@ -53,6 +53,12 @@ pkg header(raw const *str.Buf,hs const *vec.Vec<Header>,buckets const []uint,see
    return s[h.val_off..h.val_off+h.val_len]
  none
 
+pkg header_at(raw const *str.Buf,hs const *vec.Vec<Header>,i uint) ?(str,str):
+ if i>=hs.len: return none
+ h=&(*hs)[i]
+ s=raw.as_str()
+ (s[h.name_off..h.name_off+h.name_len],s[h.val_off..h.val_off+h.val_len])
+
 pkg span(raw const *str.Buf,off,len uint) str:
  if len==0: return ""
  assert(off <=raw.len&&len <=raw.len - off)

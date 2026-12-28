@@ -1,0 +1,35 @@
+import std/http
+import std/str
+
+test "request field enumeration preserves repeated names and wire Host":
+ for pads in [0,64]:
+  raw=str.buf_from("GET http://route.test/path HTTP/1.1\r\nhOsT: wire.test\r\nX-Note: \tfirst\t \r\n")
+  for _..pads: raw.push("X-Pad: middle\r\n")
+  raw.push("x-note: second\r\nX-Empty: \t\r\n\r\n")
+  req=http.parse_req_buf(raw,0)?
+  assert(req.header("Host")=="route.test"&&req.raw_header("X-NOTE")=="first")
+  i=0
+  while req.raw_header_at(i) as field:
+   if i==0: assert(field.0=="hOsT"&&field.1=="wire.test")
+   elif i==1: assert(field.0=="X-Note"&&field.1=="first")
+   elif i<pads+2: assert(field.0=="X-Pad"&&field.1=="middle")
+   elif i==pads+2: assert(field.0=="x-note"&&field.1=="second")
+   else: assert(field.0=="X-Empty"&&field.1=="")
+   i++
+  assert(i==pads+4&&req.raw_header_at(i+1)==none)
+
+test "a request framing error can carry an application JSON response before closing":
+ listener=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",listener.port()?)?
+ srv=listener.accept_conn()?
+ wire="POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n"
+ _=cli.write_raw(wire,2000)?
+ invalid=false
+ _=srv.read_req(0,2000,2000) !badhttp {invalid=true;http.Req{}}
+ assert(invalid&&!srv.is_open())
+ body="{\"error\":\"invalid request framing\"}"
+ srv.write_resp(400,"application/json",body,false,2000)?
+ srv.close()
+ resp=cli.read_resp(body.len,timeout_ms=2000)?
+ assert(resp.status==400&&resp.header("Content-Type")=="application/json")
+ assert(resp.body()==body&&!resp.should_keep_alive())
