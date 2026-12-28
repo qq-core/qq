@@ -397,10 +397,8 @@ def smoke(qq, work):
                       '")\n puts("timeout")\n assert(false)\n', encoding="utf-8")
     noisy = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
     tracker.run_tests(noisy, target, "tests", [source], os.environ)
-    if noisy.result()["clusters"] != {"trap/0x01": 1}:
+    if noisy.result()["clusters"] != {"trap/0x01": 1} or "qq trap 0x01" not in noisy.gaps[0]["detail"]:
         raise AssertionError(noisy.result())
-    if not ("qq trap 0x01" in noisy.gaps[0]["detail"]):
-        raise AssertionError(noisy.gaps)
 
     # The matrix combines stdout and stderr in its human-readable detail.
     # The status still identifies both an unexpected trap and a wrong trap.
@@ -432,9 +430,24 @@ def smoke(qq, work):
     if mixed.result()["clusters"] != {"ambiguous test output": 1, "trap/0x01": 1}:
         raise AssertionError(mixed.result())
 
+    fixtures = work / "tests" / "qq"
+    fixtures.mkdir(parents=True)
+    for name, body, detail in (("fs_range_lock", 'puts("extra")', "extra"),
+                               ("fs_file_lock_interp", 'puts("guest deadline ok")\n eputs("extra")', "extra"),
+                               ("fs_file_lock_interp", 'puts("guest deadline ok\\r")', r"\r")):
+        fixture = fixtures / f"{name}.qq"
+        fixture.write_text(f"main() uses io:\n {body}\n", encoding="utf-8")
+        locks = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
+        with patch.object(tracker, "ROOT", work):
+            tracker.run_programs(locks, target, [fixture], os.environ)
+        gap, = locks.gaps
+        if (gap["suite"] != "test program runs" or gap["name"] != fixture.relative_to(work).as_posix()
+                or "exit 0" not in gap["detail"] or detail not in gap["detail"]):
+            raise AssertionError(gap)
+
     # Only the root fixture requires the wasm thread stub. A namesake elsewhere
     # must run and expose its nonzero exit instead of becoming a build-only pass.
-    nested = work / "tests" / "qq" / "nested" / "wasm_par_start.qq"
+    nested = fixtures / "nested" / "wasm_par_start.qq"
     nested.parent.mkdir(parents=True)
     nested.write_text("main() int: 19\n", encoding="utf-8")
     programs = tracker.Report(qq, tracker.ROOT / "std", {target: ()})

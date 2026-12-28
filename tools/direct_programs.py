@@ -9,6 +9,7 @@ import test_fs_range_lock as ranges
 import test_fs_file_lock as locks
 import test_signal_linux as signals
 import test_numeric_runtime_edges as numeric
+from direct_host import require_output
 
 LOWER_READY = {"signal_accept", "signal_only", "signal_poll_ready", "signal_wait", "signal_waiters"}
 UPPER_READY = {*signals.READY_CASES, "signal_cgen_accept", "signal_cgen_wait"}
@@ -82,5 +83,4 @@ def exercise(source, target, command, folder):
         "linux_slab": b"ok\n",
         "reactor_clock_retry_linux": b"timeout\n",
     }.get(name, b"")
-    if (p.returncode, p.stdout, p.stderr) != (0, expected, b""):
-        raise ValueError(f"exit {p.returncode}, stdout {p.stdout[:160]!r}, stderr {p.stderr[:160]!r}")
+    require_output("program", p.returncode, p.stdout, p.stderr, expected)

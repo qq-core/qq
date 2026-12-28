@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import os
 from pathlib import Path
 import platform
@@ -14,19 +14,19 @@ import subprocess
 import tempfile
 import time
 
-from direct_host import direct_runner
+from direct_host import direct_runner, require_output
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tests/qq/fs_file_lock.qq"
 INTERP_SOURCE = ROOT / "tests/qq/fs_file_lock_interp.qq"
 EXPECTED = {
-    "local": "lifecycle ok\n",
-    "holder": "holder ok\n",
-    "contend": "contention ok\n",
-    "waiter": "handoff ok\n",
-    "verify": "exclusive ownership ok\n",
-    "guest": "guest deadline ok\n",
-    "raw": "raw action and descriptor reuse ok\n",
+    "local": b"lifecycle ok\n",
+    "holder": b"holder ok\n",
+    "contend": b"contention ok\n",
+    "waiter": b"handoff ok\n",
+    "verify": b"exclusive ownership ok\n",
+    "guest": b"guest deadline ok\n",
+    "raw": b"raw action and descriptor reuse ok\n",
 }
 DATA = b"lock\n"
 RUN_TIMEOUT = 20
@@ -34,9 +34,9 @@ TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux", "aarch64", "x86_64-
 
 
 @contextmanager
-def child(prefix, mode, work, env):
+def child(prefix, mode, work, env, *, control=False):
     with (work / f"{mode}.out").open("wb") as stdout, (work / f"{mode}.err").open("wb") as stderr:
-        stdin = subprocess.PIPE if mode in ("holder", "waiter") else subprocess.DEVNULL
+        stdin = subprocess.PIPE if control else subprocess.DEVNULL
         proc = subprocess.Popen(
             [*prefix, mode], cwd=work, env=env, stdin=stdin, stdout=stdout, stderr=stderr,
         )
@@ -44,28 +44,27 @@ def child(prefix, mode, work, env):
             yield proc
         finally:
             if proc.stdin is not None:
-                proc.stdin.close()
+                # A failed control flush can fail again on close. Still reap the child.
+                with suppress(OSError):
+                    proc.stdin.close()
             if proc.poll() is None:
                 proc.kill()
             proc.wait(timeout=5)
 
 
 def observation(proc, mode, work):
-    return (
-        proc.returncode,
-        (work / f"{mode}.out").read_text(encoding="utf-8", errors="replace"),
-        (work / f"{mode}.err").read_text(encoding="utf-8", errors="replace"),
-    )
+    return proc.returncode, (work / f"{mode}.out").read_bytes(), (work / f"{mode}.err").read_bytes()
 
 
-def complete(proc, mode, work):
-    try:
-        proc.wait(timeout=RUN_TIMEOUT)
-    except subprocess.TimeoutExpired as exc:
-        raise AssertionError(f"{mode} did not finish within {RUN_TIMEOUT}s") from exc
-    rc, stdout, stderr = observation(proc, mode, work)
-    if rc != 0 or stdout != EXPECTED[mode]:
-        raise AssertionError(f"{mode} returned {rc}, stdout={stdout!r}, stderr={stderr!r}")
+def complete(proc, mode, work, *, expected=None, text_stdio=False):
+    proc.wait(timeout=RUN_TIMEOUT)
+    status, out, err = observation(proc, mode, work)
+    if expected is None:
+        expected = EXPECTED[mode]
+        # The Windows CRT can translate LF in a C11 program or a C11-hosted interpreter.
+        if text_stdio and os.name == "nt" and out.endswith(b"\r\n"):
+            expected = expected[:-1] + b"\r\n"
+    require_output(mode, status, out, err, expected)
 
 
 def live_until_marker(proc, mode, marker, work):
@@ -74,26 +73,33 @@ def live_until_marker(proc, mode, marker, work):
         if proc.poll() is not None:
             raise AssertionError(f"{mode} exited before {marker} appeared: {observation(proc, mode, work)!r}")
         if time.monotonic() >= deadline:
-            raise AssertionError(f"{mode} did not publish {marker} within {RUN_TIMEOUT}s")
+            raise TimeoutError(f"{mode} did not publish {marker} within {RUN_TIMEOUT}s")
         time.sleep(0.01)
 
 
-def send_control(proc, command):
-    assert proc.stdin is not None
+def send_control(proc, command, *, close=True):
+    if proc.stdin is None:
+        raise RuntimeError("missing lock control pipe")
     proc.stdin.write(command)
-    proc.stdin.close()
+    if close:
+        proc.stdin.close()
+    else:
+        proc.stdin.flush()
 
 
-def exercise(prefix, label, work, env):
+def exercise(prefix, label, work, env, *, text_stdio=False):
+    def finish(proc, mode):
+        complete(proc, mode, work, text_stdio=text_stdio)
+
     work.mkdir()
     (work / "data").write_bytes(DATA)
     with child(prefix, "local", work, env) as local:
-        complete(local, "local", work)
-    with child(prefix, "holder", work, env) as holder:
+        finish(local, "local")
+    with child(prefix, "holder", work, env, control=True) as holder:
         live_until_marker(holder, "holder", "held", work)
         with child(prefix, "contend", work, env) as contender:
-            complete(contender, "contend", work)
-        with child(prefix, "waiter", work, env) as waiter:
+            finish(contender, "contend")
+        with child(prefix, "waiter", work, env, control=True) as waiter:
             live_until_marker(waiter, "waiter", "waiting", work)
             try:
                 waiter.wait(timeout=0.1)
@@ -105,25 +111,25 @@ def exercise(prefix, label, work, env):
                 raise AssertionError(f"holder exited before release: {observation(holder, 'holder', work)!r}")
             (work / "release").touch()
             send_control(holder, b"r")
-            complete(holder, "holder", work)
+            finish(holder, "holder")
             live_until_marker(waiter, "waiter", "acquired", work)
             with child(prefix, "verify", work, env) as verifier:
-                complete(verifier, "verify", work)
+                finish(verifier, "verify")
             send_control(waiter, b"d")
-            complete(waiter, "waiter", work)
+            finish(waiter, "waiter")
     if (work / "data").read_bytes() != DATA:
         raise AssertionError("file locking changed the data")
     if label:
         print(f"PASS {label}", flush=True)
 
 
-def exercise_guest(prefix, mode, case, env=None):
+def exercise_guest(prefix, mode, case, env=None, *, text_stdio=False):
     case.mkdir()
     (case / "data").write_bytes(DATA)
     if mode == "raw":
         (case / "replacement").write_bytes(DATA)
     with child(prefix, mode, case, env) as proc:
-        complete(proc, mode, case)
+        complete(proc, mode, case, text_stdio=text_stdio)
 
 
 def exercise_interp(compiler, work, env):
@@ -132,7 +138,7 @@ def exercise_interp(compiler, work, env):
         prefix = [str(compiler), "run", "-t", "interp", "--strict-borrows"]
         if mode == "raw":
             prefix.append("--interleave=1")
-        exercise_guest([*prefix, str(INTERP_SOURCE), "--"], mode, work / mode, env)
+        exercise_guest([*prefix, str(INTERP_SOURCE), "--"], mode, work / mode, env, text_stdio=True)
         print(f"PASS selfhost interp {label} (native host)", flush=True)
 
 
@@ -157,11 +163,12 @@ def native_targets():
 def runner(target, wine):
     if target != "x86_64-windows":
         return direct_runner(target, ROOT)
-    if platform.system() == "Windows" and platform.machine().lower() in ("x86_64", "amd64"):
+    if platform.system() == "Windows":
         return ()
-    candidate = wine or shutil.which("wine64") or shutil.which("wine") or "/usr/lib/wine/wine64"
+    candidate = (shutil.which(str(wine)) or wine) if wine else (
+        shutil.which("wine64") or shutil.which("wine") or "/usr/lib/wine/wine64")
     if Path(candidate).is_file() and os.access(candidate, os.X_OK):
-        return (str(candidate),)
+        return (str(Path(candidate).resolve()),)
     if wine:
         raise FileNotFoundError(f"Wine loader is unavailable: {wine}")
     return None
@@ -207,7 +214,7 @@ def main():
     parser.add_argument("--qqc", type=Path)
     parser.add_argument("--cc", default="clang")
     parser.add_argument("--std", type=Path, default=ROOT / "std")
-    parser.add_argument("--wine", type=Path, help="Wine loader path for the explicit Windows target")
+    parser.add_argument("--wine", help="Wine loader path for the explicit Windows target")
     parser.add_argument("--targets", nargs="*", choices=TARGETS, default=native_targets())
     args = parser.parse_args()
     if args.qq is None and args.qqc is None:
@@ -224,7 +231,8 @@ def main():
             if role == "selfhost":
                 interp.append("--strict-borrows")
             interp.extend([str(SOURCE), "--"])
-            exercise(interp, f"{role} interp (native host)", temp / f"{role}_interp", env)
+            exercise(interp, f"{role} interp (native host)", temp / f"{role}_interp", env,
+                     text_stdio=role == "selfhost")
             if role == "selfhost":
                 exercise_interp(compiler, temp / "selfhost_interp_guests", env)
             source = temp / f"{role}.c"
@@ -235,12 +243,12 @@ def main():
             if os.name != "nt":
                 cc.append("-pthread")
             check_command([*cc, str(source), "-o", str(binary)], temp, env)
-            exercise([str(binary)], f"{role} C11 (native)", temp / f"{role}_c11_run", env)
+            exercise([str(binary)], f"{role} C11 (native)", temp / f"{role}_c11_run", env, text_stdio=True)
 
         if args.qq is None:
             return
         for target in dict.fromkeys(args.targets):
-            prefix = runner(target, args.wine.resolve() if args.wine else None)
+            prefix = runner(target, args.wine)
             if prefix is None:
                 print(f"SKIP {target}: no runner", flush=True)
                 continue

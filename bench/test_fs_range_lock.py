@@ -9,57 +9,34 @@ import platform
 import shutil
 import subprocess
 import tempfile
-import time
 
-from direct_host import direct_runner
+import test_fs_file_lock as locks
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tests/qq/fs_range_lock.qq"
 TARGETS = ("native", "x86_64-linux", "aarch64-linux", "riscv64-linux", "aarch64",
            "x86_64-windows", "interp", "wasm32-wasi")
-TIMEOUT = 20
 
 
 def run(prefix, mode, work, settings):
-    proc = subprocess.run([*prefix, mode], cwd=work, env=settings, capture_output=True,
-                          timeout=TIMEOUT)
-    if proc.returncode:
-        raise AssertionError(f"{mode} exited {proc.returncode}: {proc.stdout!r} {proc.stderr!r}")
-
-
-def marker(proc, work, path):
-    deadline = time.monotonic() + TIMEOUT
-    while not (work / path).exists():
-        if proc.poll() is not None:
-            raise AssertionError(f"holder exited {proc.returncode} before {path}")
-        if time.monotonic() >= deadline:
-            raise AssertionError(f"holder did not acknowledge {path}")
-        time.sleep(0.01)
+    with locks.child(prefix, mode, work, settings) as proc:
+        locks.complete(proc, mode, work, expected=b"")
 
 
 def contention(prefix, work, settings, mode):
     work.mkdir()
     (work / "data").write_bytes(b"x")
-    with subprocess.Popen([*prefix, f"hold-{mode}"], cwd=work, env=settings,
-                          stdin=subprocess.PIPE, stderr=subprocess.PIPE) as holder:
-        try:
-            marker(holder, work, "held")
-            probe = "against-shared" if mode == "shared" else "against-exclusive"
-            run(prefix, probe, work, settings)
-            holder.stdin.write(b"r")
-            holder.stdin.flush()
-            if mode != "exclusive":
-                marker(holder, work, "released")
-                run(prefix, "reacquire", work, settings)
-                holder.stdin.write(b"r")
-                holder.stdin.flush()
-            _, stderr = holder.communicate(timeout=TIMEOUT)
-            if holder.returncode:
-                raise AssertionError(f"holder exited {holder.returncode}: {stderr!r}")
-        finally:
-            if holder.poll() is None:
-                holder.kill()
-                holder.wait(timeout=5)
+    action = f"hold-{mode}"
+    with locks.child(prefix, action, work, settings, control=True) as holder:
+        locks.live_until_marker(holder, action, "held", work)
+        probe = "against-shared" if mode == "shared" else "against-exclusive"
+        run(prefix, probe, work, settings)
+        locks.send_control(holder, b"r", close=mode == "exclusive")
+        if mode != "exclusive":
+            locks.live_until_marker(holder, action, "released", work)
+            run(prefix, "reacquire", work, settings)
+            locks.send_control(holder, b"r")
+        locks.complete(holder, action, work, expected=b"")
     run(prefix, "reacquire", work, settings)
     if (work / "data").read_bytes() != b"x":
         raise AssertionError("locking changed the file")
@@ -68,14 +45,10 @@ def contention(prefix, work, settings, mode):
 def runner(target, wine):
     if target == "native":
         return ()
-    if target == "x86_64-windows":
-        if platform.system() == "Windows":
-            return ()
-        return (wine,) if wine else None
     if target == "wasm32-wasi":
         wasmtime = shutil.which("wasmtime")
         return (wasmtime, "run", "--dir=.") if wasmtime else None
-    return direct_runner(target, ROOT)
+    return locks.runner(target, wine)
 
 
 def exercise_locks(command, target, work, settings=None):
@@ -93,7 +66,6 @@ def exercise_locks(command, target, work, settings=None):
 
 
 def exercise(compiler, target, prefix, work, settings, stage0):
-    work.mkdir()
     if target == "interp":
         flags = [] if stage0 else ["--strict-borrows"]
         command = [compiler, "run", "-t", target, *flags, str(SOURCE), "--"]
@@ -112,7 +84,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path)
-    parser.add_argument("--wine", default=shutil.which("wine64") or shutil.which("wine"))
+    parser.add_argument("--wine")
     parser.add_argument("--targets", default=",".join(TARGETS))
     args = parser.parse_args()
     targets = args.targets.split(",")
@@ -132,7 +104,9 @@ def main():
                     print(f"SKIP {target} needs a host runner", flush=True)
                     continue
                 work = Path(temp) / f"{'stage0' if stage0 else 'selfhost'}-{target}"
-                exercise(compiler, target, prefix, work, settings, stage0)
+                work.mkdir()
+                with locks.runner_environment(target, prefix, work, settings) as child:
+                    exercise(compiler, target, prefix, work, child, stage0)
 
 
 if __name__ == "__main__":

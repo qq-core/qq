@@ -1,4 +1,4 @@
-"""Select native runners and verify direct build artifacts."""
+"""Select native runners and verify direct artifacts and program output."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -94,6 +94,11 @@ def verified_artifact(raw: str | bytes, binary: Path, target: str, release: bool
             or any(type(receipt.get(key)) is not int or receipt[key] <= 0
                    for key in ("verified_functions", "verified_instructions"))):
         raise ValueError("receipt does not match the requested build or artifact")
+
+
+def require_output(name, status, stdout, stderr, expected=b""):
+    if status != 0 or stdout != expected or stderr:
+        raise RuntimeError(f"{name}: exit {status}, stdout {stdout[:160]!r}, stderr {stderr[:160]!r}")
 
 
 @contextmanager
