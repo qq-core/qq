@@ -2,6 +2,7 @@
 
 import csv
 import argparse
+from bisect import bisect_left
 from collections import deque
 import gzip
 from hashlib import sha256
@@ -98,7 +99,40 @@ def expected_bytes(tasks, hits, requests):
     return total
 
 
-def replay_csv(path, row, tasks):
+def window_bounds(ms):
+    require(isinstance(ms, list) and len(ms) == 2 and all(type(x) is int for x in ms)
+            and 0 < ms[0] < ms[1], "invalid established window bounds")
+    return tuple(x * 1_000_000 for x in ms)
+
+
+def verify_window(path, row, times, bounds):
+    first, stop = bounds
+    connections = row["connections"]
+    require(len(times) > connections, (path, "established window needs requests beyond the connecting replies"))
+    require(all(end < first for _, end, connected in times if connected),
+            (path, "connecting reply overlaps established window"))
+    replies = sorted(end for _, end, _ in times)
+    selected = [(start, end) for start, end, _ in times if first <= start < stop]
+    last = max((end for _, end in selected), default=stop)
+    require(max(last, stop) < replies[-connections - 1], (path, "established window could overlap drain"))
+    starts = len(selected)
+    completions = bisect_left(replies, stop) - bisect_left(replies, first)
+    require(starts > 0 and completions > 0, (path, "empty established window"))
+    tail = None
+    if starts >= 10_000:
+        latencies = sorted(end - start for start, end in selected)
+        tail = latencies[starts * PERCENTILES["p99.9"] // 10_000] / 1000
+    expected = dict(starts=starts, completions=completions,
+                    rps=completions * 1_000_000_000 / (stop - first), p999_us=tail)
+    saved = row["established_window"]
+    require(type(saved) is dict and saved == expected and all(type(saved[k]) is type(v) for k, v in expected.items()),
+            (path, "established window metrics changed"))
+
+
+def replay_csv(path, row, tasks, *, window_ms=None):
+    require(("established_window" in row) == (window_ms is not None), (path, "window setting changed"))
+    bounds = window_bounds(window_ms) if window_ms is not None else None
+    times = []
     compressed = path.read_bytes()
     require(sha256(compressed).hexdigest() == row["raw_sha256"], (path, "gzip hash"))
     raw = gzip.decompress(compressed)
@@ -121,6 +155,11 @@ def replay_csv(path, row, tasks):
                 (path, values))
         require(values[6] == "200" and size > 0, (path, "response"))
         require(math.isfinite(t + elapsed), (path, "finite timing"))
+        if bounds is not None:
+            require(t + elapsed <= 120, (path, "request time exceeds the load timeout"))
+            start_ns = round(t * 1_000_000_000)
+            end_ns = start_ns + round(elapsed * 1_000_000_000)
+            times.append((start_ns, end_ns, bool(dial)))
         starts.append(t)
         durations.append(elapsed)
         total += size
@@ -148,6 +187,8 @@ def replay_csv(path, row, tasks):
     expected_quantiles = {key: durations[rank * row["requests"] // 10000] * 1e6
                           for key, rank in PERCENTILES.items()}
     require(row["latency_us"] == expected_quantiles, (path, "quantiles"))
+    if bounds is not None:
+        verify_window(path, row, times, bounds)
 
 
 def verify_qq_receipt(build, manifest):
@@ -201,6 +242,10 @@ def main():
     cpus = args.server_cpus + args.load_cpus
     require(len(cpus) == len(set(cpus)), "CPU overlap")
     settings = read(out / "settings.json")
+    window = settings.get("window_ms")
+    if "window_ms" in settings:
+        window_bounds(window)
+        require(settings["oha"]["version"] == "oha 1.17.0", "unverified established window client")
     manifest = read(build / "build.json")
     complete = read(out / "complete.json")
     names = list(manifest["arms"])
@@ -266,7 +311,7 @@ def main():
         for field in ("vmhwm_kib", "peak_kib", "end_kib"):
             reading = row[field]
             require(reading is None or (type(reading) is int and reading > 0), (index, field))
-        replay_csv(out / f"{index:04d}.csv.gz", row, rounds[iteration])
+        replay_csv(out / f"{index:04d}.csv.gz", row, rounds[iteration], window_ms=window)
         if (index + 1) % per_round == 0:
             print(index + 1, "of", len(records), "independently replayed", flush=True)
     require({path.name for path in out.glob("*.csv.gz")} == {f"{i:04d}.csv.gz" for i in range(len(records))},

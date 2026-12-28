@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import run
 
+from audit_spread import replay_csv
 from load import HEADER, RSS, WINDOW_CLIENT, metrics
 from report import summarize
 from run import bodies, inputs, raw_file, read_settings, response_bytes, verify_rows, workload
@@ -31,6 +32,13 @@ def csv(rows, size=None):
 
 def batch(rows=ROWS, window=None):
     return metrics(csv(rows), 2, len(rows), len(rows), window_ms=window)
+
+
+def tail_rows():
+    short = [(Decimal(100_000 + 3 * i) / 1_000_000, 0, "0.000001") for i in range(9_989)]
+    long = [(Decimal(140 + i) / 1000, 0, "0.001") for i in range(10)]
+    return [*ROWS[:2], *short, *long, ("0.1595", 0, "0.0015"),
+            ("0.17", 0, "0.001"), ("0.18", 0, "0.001"), ("0.19", 0, "0.001")]
 
 
 class EstablishedWindowTest(unittest.TestCase):
@@ -59,14 +67,43 @@ class EstablishedWindowTest(unittest.TestCase):
             batch(rows, [1750, 1800])
 
     def test_p999_retains_a_reply_after_the_window(self):
-        short = [(Decimal(100_000 + 3 * i) / 1_000_000, 0, "0.000001") for i in range(9_989)]
-        long = [(Decimal(140 + i) / 1000, 0, "0.001") for i in range(10)]
-        rows = [*ROWS[:2], *short, *long, ("0.1595", 0, "0.0015"),
-                ("0.17", 0, "0.001"), ("0.18", 0, "0.001"), ("0.19", 0, "0.001")]
+        rows = tail_rows()
         self.assertEqual(batch(rows, [100, 160])["established_window"],
                          dict(starts=10_000, completions=9_999, rps=166_650.0, p999_us=1000.0))
         with self.assertRaisesRegex(ValueError, "oha CSV"):
             metrics(csv(rows[:-1]), 2, len(rows), len(rows), window_ms=[100, 160])
+
+    def test_independent_replay_qualifies_and_verifies_the_window(self):
+        rows = tail_rows()
+        tasks = workload("hot", 0)
+        n = len(rows)
+        total = response_bytes(tasks, [n], n)
+        raw = csv(rows, total)
+        limits = [100, 160]
+        sample = metrics(raw, 2, n, total, window_ms=limits)
+        compressed = gzip.compress(raw, mtime=0)
+        sample.update(hits=[n], raw_sha256=sha256(compressed).hexdigest())
+        fixed = sample["established_window"]
+        self.assertEqual(fixed["p999_us"], 1000.0)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "raw.csv.gz"
+            path.write_bytes(compressed)
+            replay_csv(path, sample, tasks, window_ms=limits)
+            for bound, error in (([True, 160], "bounds"), ([10, 160], "connecting reply"),
+                                 ([100, 190], "overlap drain")):
+                with self.subTest(bound=bound), self.assertRaisesRegex(ValueError, error):
+                    replay_csv(path, sample, tasks, window_ms=bound)
+            with self.assertRaisesRegex(ValueError, "window setting"):
+                replay_csv(path, sample, tasks)
+            replay_csv(path, {k: v for k, v in sample.items() if k != "established_window"}, tasks)
+            for key, changed in (("starts", fixed["starts"] - 1), ("completions", fixed["completions"] + 1),
+                                 ("p999_us", 999.0), ("rps", fixed["rps"] + 1)):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "established window"):
+                    replay_csv(path, dict(sample, established_window=dict(fixed, **{key: changed})), tasks,
+                               window_ms=limits)
+            missing = {k: v for k, v in sample.items() if k != "established_window"}
+            with self.assertRaisesRegex(ValueError, "window setting"):
+                replay_csv(path, missing, tasks, window_ms=limits)
 
     def test_prepared_window_is_validated_and_recomputed(self):
         tasks = workload("hot", 0)

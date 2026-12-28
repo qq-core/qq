@@ -19,33 +19,31 @@ AFTER_FIRST_REPLIES = "p999_after_first_replies_us"
 MIN_AFTER_FIRST_REPLIES = 10_000
 
 
-def p999_after_first_replies(data, count):
+def p999_after_first_replies(data):
+    requests = []
+    last_first = 0
+    for line in data.splitlines()[1:]:
+        start, _, dial, _, duration, _, _ = line.split(b",")
+        # Recover nanoseconds before testing the start against a reply time.
+        start_ns, duration = round(float(start) * 1_000_000_000), float(duration)
+        if float(dial):
+            last_first = max(last_first, start_ns + round(duration * 1_000_000_000))
+        requests.append((start_ns, duration))
+    remaining = [duration for start_ns, duration in requests if start_ns >= last_first]
+    count = len(remaining)
     # Require at least ten observations in the upper 0.1% of the retained requests.
     if count < MIN_AFTER_FIRST_REPLIES:
         return None
-    requests = []
-    last_first = 0.0
-    for line in data.splitlines()[1:]:
-        start, _, dial, _, duration, _, _ = line.split(b",")
-        start, duration = float(start), float(duration)
-        if float(dial):
-            last_first = max(last_first, start + duration)
-        requests.append((start, duration))
-    remaining = sorted(duration for start, duration in requests if start >= last_first)
-    require(len(remaining) == count, "request count after first replies changed")
+    remaining.sort()
     return remaining[count * PERCENTILES["p99.9"] // 10_000] * 1e6
 
 
 def add_after_first_replies(out, rows, pause):
     for index, row in enumerate(rows):
         checkpoint(pause)
-        count = row["after_first_wave"]
-        tail = None
-        if count >= MIN_AFTER_FIRST_REPLIES:
-            compressed = raw_file(out, index).read_bytes()
-            require(sha256(compressed).hexdigest() == row["raw_sha256"], (index, "raw CSV changed"))
-            tail = p999_after_first_replies(gzip.decompress(compressed), count)
-        row[AFTER_FIRST_REPLIES] = tail
+        compressed = raw_file(out, index).read_bytes()
+        require(sha256(compressed).hexdigest() == row["raw_sha256"], (index, "raw CSV changed"))
+        row[AFTER_FIRST_REPLIES] = p999_after_first_replies(gzip.decompress(compressed))
 
 
 def spread(values):
@@ -139,9 +137,12 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
              f"In this run {count - count % block} of {count} rounds belong to complete blocks.")
     line()
     if cfg["profile"] == "hot":
-        line("Every batch updates one account and one region. The pair and increment change each round. Both independent atomic counters are hot.")
+        line("Every batch updates one account and one region. The pair and increment change each round. "
+             "Both independent atomic counters are hot.")
     else:
-        line("oha randomly chooses from the same 54 account and region pairs for every implementation in a round. Each pair has its own increment. Counter probes recover each observed frequency. The random draw sequence can differ across batches.")
+        line("oha randomly chooses from the same 54 account and region pairs for every implementation in a round. "
+             "Each pair has its own increment. Counter probes recover each observed frequency. "
+             "The random draw sequence can differ across batches.")
     if cfg["profile"] == "varied":
         line("The JSON varies field order, spacing and body size. "
              "Some requests carry extra UTF-8 text or a nested object.")
@@ -151,7 +152,8 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
     line(f'{hw["model"]}, Linux {hw["kernel"]}. Each server uses the first CPU in {hw["server_cpus"]} '
          'for one worker and one additional CPU per extra worker. Server workers and the load client '
          f'use separate physical cores. {cfg["oha"]["version"]} uses {load_workers} '
-         f'{"worker" if load_workers == 1 else "workers"} on logical CPUs {hw["load_cpus"]} across {load_cores} physical '
+         f'{"worker" if load_workers == 1 else "workers"} on logical CPUs {hw["load_cpus"]} '
+         f'across {load_cores} physical '
          f'{"core" if load_cores == 1 else "cores"}. A runtime can also create helper threads.')
     cpus = hw["server_cpus"] + hw["load_cpus"]
     settings = [f'{cpu} {value or "unknown"}' for cpu, value in zip(cpus, hw["governors"], strict=True)]
@@ -163,7 +165,10 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
         line()
     line("## Throughput and latency")
     line()
-    line("Closed-loop batches include connection establishment. Throughput uses the span from the first request start to the last response completion. Each latency is the complete batch’s zero-based order statistic at floor(p × N), in microseconds. Cells show the median across batches and the inclusive 25th–75th percentiles in brackets.")
+    line("Closed-loop batches include connection establishment. Throughput uses the span from the first request "
+         "start to the last response completion. Each latency is the complete batch’s zero-based order statistic "
+         "at floor(p × N), in microseconds. Cells show the median across batches and the inclusive 25th–75th "
+         "percentiles in brackets.")
     line()
     if after_first_replies:
         line("The last column includes requests that start at or after the latest completion "
@@ -202,7 +207,9 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
         line()
     line("## Connections and memory")
     line()
-    line("The generator starts clients without a synchronized barrier. In flight is summed request duration divided by batch span. Startup counts requests that began before every connection had returned its first response. The last dial column gives the longest individual DNS plus connect duration.")
+    line("The generator starts clients without a synchronized barrier. In flight is summed request duration "
+         "divided by batch span. Startup counts requests that began before every connection had returned its "
+         "first response. The last dial column gives the longest individual DNS plus connect duration.")
     line()
     line("The launcher reads VmHWM and a final smaps_rollup RSS snapshot from the server after the counter checks. "
          "It also records the wait4 peak on exit. Both peak estimates can undercount resident pages. "
@@ -240,7 +247,9 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
         line()
     line("## Build and source")
     line()
-    line("Build time is one observation with dependencies already available. The source token counts use o200k_base. The common test file is counted separately for every implementation. Executable sizes and hashes are measured after stripping.")
+    line("Build time is one observation with dependencies already available. The source token counts use "
+         "o200k_base. The common test file is counted separately for every implementation. Executable sizes "
+         "and hashes are measured after stripping.")
     line()
     table(["Server", "Build ms", "Bytes", "prod_o200k", "test_o200k", "qq_pretty_prod_o200k", "Binary SHA-256"])
     for row in arms.values():
@@ -263,7 +272,10 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
     if "qq" in tools:
         qq, safety = tools["qq"], tools["qq"]["safety"]
         root = "root_extern" if "root_extern" in safety else "extern"
-        line(f'qq receipt source SHA-256 is `{qq["source_sha256"]}`. The root reports {safety["root_unsafe_blocks"]} trust blocks and {safety["root_uses_mem"]} memory effects. The compiler reports `{root} = {safety[root]}` and {safety["reachable_trust_count"]} reachable trust sites including the standard library.')
+        line(f'qq receipt source SHA-256 is `{qq["source_sha256"]}`. The root reports '
+             f'{safety["root_unsafe_blocks"]} trust blocks and {safety["root_uses_mem"]} memory effects. '
+             f'The compiler reports `{root} = {safety[root]}` and {safety["reachable_trust_count"]} '
+             "reachable trust sites including the standard library.")
         line()
         if qq.get("revision"):
             line(f'The recorded compiler revision is `{qq["revision"]}`.')

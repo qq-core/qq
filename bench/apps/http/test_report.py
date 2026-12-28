@@ -1,4 +1,6 @@
 """Check latency replay and memory reporting."""
+import gzip
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -26,6 +28,15 @@ def batch(remaining):
     return "\n".join(rows).encode("ascii"), 2, len(rows) - 1, len(rows) - 1
 
 
+def decimal_cutoff_batch(count):
+    rows = [HEADER, b"0.1,0,0.01,0.01,0.2,1,200"]
+    for i in range(count):
+        start = 300_000_000 + 25_000 * i
+        duration = "0.00001" if i <= 10 else "0.000001"
+        rows.append(f"0.{start:09d},0,0,0,{duration},1,200".encode("ascii"))
+    return b"\n".join(rows) + b"\n"
+
+
 class FirstRepliesTest(unittest.TestCase):
     def test_replay_keeps_cutoff_start_and_drain_completions(self):
         count = MIN_AFTER_FIRST_REPLIES + 3
@@ -33,11 +44,27 @@ class FirstRepliesTest(unittest.TestCase):
         sample = metrics(*data)
         self.assertEqual(sample["after_first_wave"], count)
         self.assertEqual(sample["latency_us"]["p99.9"], 250_000)
-        self.assertEqual(p999_after_first_replies(data[0], count), 125_000)
+        self.assertEqual(p999_after_first_replies(data[0]), 125_000)
 
     def test_too_few_requests_for_tail_percentile(self):
         data = batch(MIN_AFTER_FIRST_REPLIES - 1)
-        self.assertIsNone(p999_after_first_replies(data[0], metrics(*data)["after_first_wave"]))
+        self.assertIsNone(p999_after_first_replies(data[0]))
+
+    def test_decimal_cutoff_preserves_the_exact_start_and_saved_count(self):
+        for count in (9_999, 10_000, 11_000):
+            with self.subTest(count=count), TemporaryDirectory() as temp:
+                data = decimal_cutoff_batch(count)
+                sample = metrics(data, 1, count + 1, count + 1)
+                legacy_count = sample["after_first_wave"]
+                self.assertEqual(legacy_count, count - 1)
+                out = Path(temp)
+                compressed = gzip.compress(data, mtime=0)
+                (out / "0000.csv.gz").write_bytes(compressed)
+                sample["raw_sha256"] = sha256(compressed).hexdigest()
+                add_after_first_replies(out, [sample], None)
+                expected = 10.0 if count >= MIN_AFTER_FIRST_REPLIES else None
+                self.assertEqual(sample["p999_after_first_replies_us"], expected)
+                self.assertEqual(sample["after_first_wave"], legacy_count)
 
     def test_replay_requires_the_original_csv(self):
         with TemporaryDirectory() as temp:
