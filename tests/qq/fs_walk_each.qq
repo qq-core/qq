@@ -26,3 +26,16 @@ test "walk_each can stop early and keep entries after traversal":
  walked.sort_names()
  assert(walked.len()==3&&walked.relative(0)=="a"&&walked.relative(2)=="b")
  assert(walked.relative(1)=="a/data"&&walked.name(1)==a.as_str())
+
+test "walk_dir keeps names and kinds paired when changing order":
+ root=fs.temp_dir_new("qq_walk_order_")?
+ defer {fs.remove_all(root) !io: assert(false)}
+ fs.make_dir(f"{root}/a")?
+ fs.make_dir(f"{root}/a/child")?
+ fs.write_all(f"{root}/a-file","sibling")?
+ d=fs.walk_dir(root)?
+ assert(d.len()==3&&d.relative(0)=="a"&&d.kind(0)==fs.PK_DIR)
+ assert(d.relative(1)=="a/child"&&d.kind(1)==fs.PK_DIR&&d.relative(2)=="a-file"&&d.kind(2)==fs.PK_FILE)
+ d.sort_names()
+ assert(d.relative(1)=="a-file"&&d.relative(2)=="a/child")
+ assert(d.name(1)==f"{root}/a-file"&&d.kind(1)==fs.PK_FILE&&d.kind(2)==fs.PK_DIR)

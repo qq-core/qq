@@ -317,7 +317,7 @@ read_limit(path str,max_bytes uint) str.Buf!open|read|limit uses io alloc:
 mmap_ro(path str,max_bytes uint) MmapRo!open|read|limit uses io alloc:
  MmapRo{_bytes=read_limit(path,max_bytes)?}
 
-_listing(_raw str.Buf,fd int= -1,_root_prefix uint=0) DirList uses alloc io:
+_listing(_raw str.Buf,fd int=-1) DirList uses alloc io:
  if _raw.len==0: return DirList{}
  s=_raw.as_str(); _entries=vec.new<_DirEnt>(); i=0
  while i<s.len:
@@ -328,7 +328,7 @@ _listing(_raw str.Buf,fd int= -1,_root_prefix uint=0) DirList uses alloc io:
    k=fs_at.kind_at(fd,s[start..i])
    if k>0: kind=k as byte
   _entries.push(_DirEnt{off=start as word len=(i-start) as word =kind}); if i<s.len: i++
- DirList{=_raw _entries _root_prefix}
+ DirList{=_raw _entries}
 
 /// Reads up to `max_bytes` bytes and `max_lines` lines, failing `limit` before exceeding either cap. Strips `\r\n` or `\n` and omits a trailing empty line.
 read_lines(path str,max_bytes uint=16_777_216,max_lines uint=1_000_000) Lines!open|read|limit uses io alloc:
@@ -481,9 +481,14 @@ walk_each(root str,max_depth uint,visit Fn(WalkEntry) bool uses alloc io)!io use
 /// For root `src`, `DirList.name` gives `src/lib.qq` and `DirList.relative` gives `lib.qq`. The root is omitted.
 /// Returns `io` past 128 levels, 1,000,000 entries or 16 MiB of joined paths including two bytes per entry.
 walk_dir(root str) DirList!io uses io alloc:
- pool=str.buf_new()
- prefix=fs_walk.walk_each_impl(root,128,fs_walk.COMPLETE,|path,_,kind| { pool.push_byte(kind); pool.push(path); pool.push_byte(0); true })?
- _listing(pool,-1,prefix)
+ d=DirList{}
+ prefix=fs_walk.collect_dir(root,&d)?
+ d._root_prefix=prefix
+ d
+
+pkg DirList.append_walk(name str,kind byte) uses alloc:
+ _entries.push(_DirEnt{off=_raw.len as word len=name.len as word kind})
+ _raw.push(name)
 
 test "fs directory sorting preserves duplicate-name kinds":
  dup_raw=str.buf_new()
