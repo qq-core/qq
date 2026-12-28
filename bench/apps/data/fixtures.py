@@ -16,6 +16,7 @@ slow_ms = 750
 include_slow = true
 """
 INPUTS = ("policy.toml", "requests.csv", "events.ndjson")
+CONTROL_CSV = b"42,eu,501,4,19,ok"
 
 
 def compact(value):
@@ -165,6 +166,28 @@ def small(folder, policy, csv_rows, events, header=HEADER):
         (folder / name).write_bytes(value.encode())
 
 
+def _control_event():
+    return dict(service=42, region="eu", status=500, latency_ms=750, bytes=12, note='a,"b"')
+
+
+def record_cap(folder):
+    # Put the CR of an exact-limit record at the end of a read buffer.
+    # A zero-padded CSV number permits a valid record this long.
+    small(folder, POLICY, [], [])
+    csv_ok = CONTROL_CSV
+    json_ok = compact(_control_event()).encode()
+    csv_exact = b"3,eu,503,0,17,edge".rjust(8192, b"0")
+    json_exact = json_ok.ljust(8192)
+    for name, exact, over, tail in (
+        (INPUTS[1], csv_exact, b"0" + csv_exact, csv_ok),
+        (INPUTS[2], json_exact, json_exact + b" ", json_ok),
+    ):
+        with (folder / name).open("ab") as stream:
+            padding = b"x" * (65536 - stream.tell() - len(exact) - 2)
+            stream.write(padding + b"\n" + exact + b"\r\n" + over + b"\r\n" + tail)
+    return reference(folder)
+
+
 def rejected_control(folder):
     try:
         reference(folder)
@@ -175,7 +198,7 @@ def rejected_control(folder):
 
 def controls(root):
     # The first group spans both sources. The last line has no newline.
-    first = dict(service=42, region="eu", status=500, latency_ms=750, bytes=12, note='a,"b"')
+    first = _control_event()
     line = compact(first)
     other = dict(first, service=7, note='繁體 <x> & "y" \\')
     cases = {}
@@ -211,7 +234,7 @@ def controls(root):
     # 8192-byte JSON record and an otherwise identical one over the limit.
     folder = root / "recovery"
     small(folder, POLICY, [], [])
-    csv_ok = b'42,eu,501,4,19,ok'
+    csv_ok = CONTROL_CSV
     json_ok = line.encode()
     for name, good in zip(INPUTS[1:], (csv_ok, json_ok)):
         sentinel = b"ok" if name == INPUTS[1] else b'a,'
@@ -227,20 +250,8 @@ def controls(root):
         with (folder / name).open("ab") as stream:
             stream.write(b"\r\n".join(rows))
     yield folder, reference(folder)
-    # Put the CR of an exact-limit record at the end of a read buffer.
-    # A zero-padded CSV number permits a valid record this long.
     folder = root / "record-cap"
-    small(folder, POLICY, [], [])
-    csv_exact = b"3,eu,503,0,17,edge".rjust(8192, b"0")
-    json_exact = json_ok.ljust(8192)
-    for name, exact, over, tail in (
-        (INPUTS[1], csv_exact, b"0" + csv_exact, csv_ok),
-        (INPUTS[2], json_exact, json_exact + b" ", json_ok),
-    ):
-        with (folder / name).open("ab") as stream:
-            padding = b"x" * (65536 - stream.tell() - len(exact) - 2)
-            stream.write(padding + b"\n" + exact + b"\r\n" + over + b"\r\n" + tail)
-    yield folder, reference(folder)
+    yield folder, record_cap(folder)
     # Reject duplicate names after unescaping. Leave literal backslashes intact.
     folder = root / "escapes"
     small(folder, POLICY, [], [

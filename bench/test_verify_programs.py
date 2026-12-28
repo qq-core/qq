@@ -36,9 +36,10 @@ NATIVE = (*TARGETS, "x86_64-windows", "aarch64")
 PORTABLE = (*NATIVE, "wasm32")
 WASI = "wasm32-wasi"
 ATOMIC_SOURCE = "bench/sync_atomic.qq"
+DATA_SOURCE = "bench/apps/data/data.qq"
 # Exercise success, failure, wide offsets and the atomic fallback in the dev profile too.
 DEV_MIR = {"bench/apps/gzip/main.qq", "bench/apps/terrain/terrain.qq", "bench/fs_wide_seek.qq", ATOMIC_SOURCE,
-           MIXED_SOURCE}
+           MIXED_SOURCE, DATA_SOURCE}
 # These cases use mutexes or directory operations missing from the WASI runtime.
 NO_WASI = {"fs_path_os_io_adversarial_w2", "context_chain_w3", "bufio_adversarial_w3", "glob_adversarial_w3"}
 HOSTED = (*PORTABLE, WASI)
@@ -48,7 +49,7 @@ APPS = (
     ("bench/apps/reports/reports.qq", HOSTED),
     ("examples/kernel_rv32.qq", ("riscv32-raw",)),
     ("examples/web_ui.qq", ("web",)),
-    ("bench/apps/data/data.qq", (*NATIVE, WASI)),
+    (DATA_SOURCE, (*NATIVE, WASI)),
     ("bench/apps/gzip/main.qq", NATIVE),
     ("bench/apps/hash/hash.qq", NATIVE),
     ("bench/apps/http/http.qq", NATIVE),
@@ -78,10 +79,13 @@ class Sample(NamedTuple):
 def app_samples(tmp, source):
     # Keep the file inputs independent of the implementation under test.
     path = tmp / "input"
-    if source == "bench/apps/data/data.qq":
+    if source == DATA_SOURCE:
         event = '{"service":1,"region":"eu","status":200,"latency_ms":750,"bytes":6,"note":"z"}'
         data_cases.small(tmp, data_cases.POLICY, ["1,eu,500,3,4,a&b", "bad"], [event])
-        return (Sample(("keyed", *data_cases.INPUTS), data_cases.reference(tmp), cwd=tmp),)
+        boundary = tmp / "record-cap"
+        args = ("keyed", *data_cases.INPUTS)
+        return (Sample(args, data_cases.reference(tmp), cwd=tmp),
+                Sample(args, data_cases.record_cap(boundary), cwd=boundary))
     if source == "bench/apps/hash/hash.qq":
         tree = tmp / "tree"
         tree.mkdir()
