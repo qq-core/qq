@@ -1,5 +1,7 @@
 const {strict: assert} = require('node:assert')
-const {readFileSync} = require('node:fs')
+const {readFileSync, writeFileSync} = require('node:fs')
+const {dirname, join} = require('node:path')
+const {WASI} = require('node:wasi')
 const mod = new WebAssembly.Module(readFileSync(process.argv[2]))
 const max = (1n << 63n) - 1n
 const limit = (1n << 64n) - 1n
@@ -10,7 +12,7 @@ const bounds = [0n, 1n, 2n, max - 1n, max, max + 1n, max + 2n, limit - 1n, limit
 const deltas = [min, min + 1n, -3n, -2n, -1n, 0n, 1n, 2n, 3n, max - 1n, max]
 const imports = WebAssembly.Module.imports(mod).map(entry => entry.name)
 assert(imports.includes('fd_seek') && imports.includes('proc_exit'))
-assert(imports.every(name => ['fd_filestat_get', 'fd_seek', 'proc_exit'].includes(name)))
+assert(imports.every(name => ['fd_filestat_get', 'fd_seek', 'fd_tell', 'proc_exit'].includes(name)))
 
 let state, instance
 const host = {
@@ -25,6 +27,7 @@ const host = {
     assert.equal(fd, 7)
     assert(ways.includes(how))
     state.calls.push([how, delta])
+    if (state.tellOnly) return 76
     if (state.stop === 'query' && how === 1 && delta === 0n) return 29
     if (state.stop === 'commit' && how === 0) return 29
     const base = how === 1 ? state.cursor : how === 2 ? state.size : 0n
@@ -32,6 +35,13 @@ const host = {
     if (proposed < 0n || proposed > limit) return 28
     state.cursor = proposed
     new DataView(instance.exports.memory.buffer).setBigUint64(out, proposed, true)
+    return 0
+  },
+  fd_tell(fd, out) {
+    assert.equal(fd, 7)
+    state.calls.push(['tell'])
+    if (!state.tellOnly) return 76
+    new DataView(instance.exports.memory.buffer).setBigUint64(out, state.cursor, true)
     return 0
   },
   proc_exit(code) { assert.fail('unexpected exit ' + code) },
@@ -49,6 +59,7 @@ function check(cursor, size, delta, how, stop) {
   assert.equal(seen, successful ? desired : -1n, context)
   assert.equal(state.cursor, successful ? desired : cursor, context)
   if (!origins.includes(how)) assert.deepEqual(state.calls, [])
+  if (stop === 'query') assert.deepEqual(state.calls, [[1, 0n]])
 }
 
 let cases = 0
@@ -78,4 +89,38 @@ for (const cursor of [2n, max + 2n]) {
   assert.equal(state.cursor, cursor, 'restore cursor after out-of-range END without FD_FILESTAT_GET')
   cases++
 }
+// Reject the overflow before the host can move the cursor.
+state = {cursor: 3n, size: 6n, calls: [], stop: 'commit'}
+assert.equal(instance.exports.seek_probe(7n, max, 1n), -1n)
+assert.equal(state.cursor, 3n, 'out-of-range CUR must not require restoration')
+assert.deepEqual(state.calls, [[1, 0n]])
+cases++
+
+state = {cursor: 5n, size: 6n, calls: [], tellOnly: true}
+assert.equal(instance.exports.seek_probe(7n, 0n, 1n), 5n)
+assert.deepEqual(state.calls, [[1, 0n], ['tell']])
+assert.equal(instance.exports.seek_probe(7n, 1n, 1n), -1n)
+assert.equal(state.cursor, 5n)
+cases += 2
 console.log(`PASS ${cases} emitted seek boundary and cursor-preservation cases`)
+
+const directory = dirname(process.argv[2])
+const filename = 'seek-rights.bin'
+writeFileSync(join(directory, filename), 'abcde')
+const wasi = new WASI({version: 'preview1', preopens: {'/': directory}, returnOnExit: true})
+const native = wasi.wasiImport
+const guest = new WebAssembly.Instance(mod, {wasi_snapshot_preview1: native})
+assert.equal(wasi.start(guest), 0)
+const memory = guest.exports.memory.buffer
+new Uint8Array(memory).set(Buffer.from(filename), 128)
+for (const [rights, canMove] of [[4n, true], [32n, false]]) {
+  assert.equal(native.path_open(3, 0, 128, filename.length, 0, rights, 0n, 0, 160), 0)
+  const fd = new DataView(memory).getUint32(160, true)
+  const probe = (delta, origin) => guest.exports.seek_probe(BigInt(fd), delta, origin)
+  if (canMove) assert.equal(probe(3n, 0n), 3n)
+  assert.equal(probe(0n, 1n), canMove ? 3n : 0n, `CUR query with rights ${rights}`)
+  assert.equal(probe(1n, 1n), canMove ? 4n : -1n, `CUR move with rights ${rights}`)
+  assert.equal(probe(0n, 1n), canMove ? 4n : 0n)
+  assert.equal(native.fd_close(fd), 0)
+}
+console.log('PASS actual Node Preview 1 seek and tell rights')
