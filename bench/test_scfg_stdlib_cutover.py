@@ -91,12 +91,14 @@ def check_imports(binaries, sdk):
     source = ROOT / "selfhost/src"
     groups = {
         "scfg": (
-            "alias_proof", "alias_slot", "alias_write", "assign", "byte_sink", "call_loans", "call_util",
-            "capture", "captured_close", "close_effects", "close_table", "drop_effects", "drop_mut", "format", "frame",
+            "alias_proof", "alias_slot", "alias_write", "assign", "byte_sink",
+            "call_effect", "call_loans", "call_store", "call_util",
+            "capture", "captured_close", "close_effects", "close_table", "drop_effects",
+            "drop_fields", "drop_mut", "format", "frame",
             "global", "inputs", "ir", "liveness", "lower", "lower_binding", "lower_call", "lower_loop",
             "lower_place", "lower_util", "optional_address", "partial",
             "projection_cleanup", "ptr_copy", "ptr_index", "reach", "read", "rel", "replacement",
-            "reservation", "reserved", "row", "send_diagnostic", "slot_load", "slots", "solve", "state",
+            "reservation", "reserved", "row", "send_diagnostic", "slot_load", "slots", "smoke", "solve", "state",
             "storage", "store_order", "string_fields", "sum_replace", "sum_stability", "sum_storage", "table",
             "table_value", "temp_receiver", "temps",
         ),
@@ -153,7 +155,7 @@ def check_imports(binaries, sdk):
             "web_events", "web_features", "web_gl", "web_gpu", "web_media", "web_surface", "web_worker",
             "webaudio", "webgl",
         ),
-        "drop": ("compare", "fresh", "global_projection", "must", "snapshot"),
+        "drop": ("compare", "fresh", "global_projection", "must", "scalar", "snapshot"),
         "err": ("runtime", "syntax"),
         "record": ("loop", "storage"),
         "safety": (
@@ -203,7 +205,8 @@ def check_imports(binaries, sdk):
         "cgen_line_paths", "cgen_open_fd", "cgen_stdin", "clock_rt", "debug_elf", "direct_float", "dwarf_line",
         "eh_frame", "elf64",
         "f32_loop", "infer_lambda_recovery", "linux_abi", "linux_ipv6", "linux_ipv6_asm", "linux_sync", "macho_dyn",
-        "macho_symbols", "magic", "mir_bridge_traps", "pe", "pe_crt_exports", "pe_exports", "reg_alloc",
+        "macho_symbols", "magic", "mir_bridge_traps", "numeric_mask", "pe", "pe_crt_exports", "pe_exports",
+        "reg_alloc",
         "rv_packed_opt", "rv_rhs", "safety_backing", "stack_limit", "trap_table", "verify_x64_cmp", "word_icf",
         "word_ranges",
     )
