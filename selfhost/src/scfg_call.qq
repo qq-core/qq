@@ -160,8 +160,12 @@ _argument_effects(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op S
     rec=NO
     if sum.read_records.len!=0&&!sf.glob_p&&!sf.close_p&&op.target==1:
      rec=scfg_reach.input_record(sm,sum,ex.a,ae0)
+    direct=pi==0&&efid<sum.close_paths.len&&!cs.has_defer&&!cs.has_cleanup_or_dispatch
+    direct=direct&&sum.close_paths[efid].len==0&&ex.a<sm.einfo.len&&sm.einfo[ex.a].rk==RK_FN
+    direct=direct&&(cs.close_p|cs.close_borrow|cs.invoke_p|cs.reset_p|cs.glob_mut|cs.glob_p)==0
+    use saved=if direct: scfg_call_effect.incoming_copies(sm,cfg,st,sum,efid,ae0) else: vec.new<uint>()
     scfg_call_effect.apply_slot_effect(sm,cfg,st,src,ae0,op.span,sf.mut_p,sf.close_p,
-     false,direct_write,emit,out,rec)
+     false,direct_write,emit,out,rec,&saved)
   if sf.mut_p||sf.scalar_mut||sf.close_p: st.kill_splits_touching(place_key(cfg,cfg.values[arg_s+i]))
 
 pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,

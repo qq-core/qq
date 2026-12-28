@@ -6,6 +6,7 @@ use crate::span::SourceMap;
 use crate::types::{Effects, FnId, Ty, TyId};
 
 mod erased;
+mod stable_records;
 pub(super) use erased::{DIAG_ERASED_CLEANUP, DIAG_ERASED_INVOKE, erased_findings, selected_erased_findings};
 
 #[path = "summary_slots.rs"] mod slots;
@@ -44,6 +45,7 @@ pub(crate) struct FnSummary {
     pub is_arena: bool,
     pub ret_all: bool, pub glob_all: bool,
     pub has_defer: bool,
+    pub has_cleanup_or_dispatch: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,6 +92,7 @@ pub(crate) struct Summary {
     // Calls propagate the sorted store prefix completed in the previous round.
     pub(super) indexed_stores: usize,
     pub read_records: Vec<TyId>,
+    stable_records: Vec<u8>,
     fnptr: Vec<FnSummary>,
     pub fnptr_stores: Vec<Vec<StoreEdge>>,
 }
@@ -116,6 +119,7 @@ fn merge(dst: &mut FnSummary, src: FnSummary) -> bool {
     dst.ret_all |= src.ret_all;
     dst.glob_all |= src.glob_all;
     dst.has_defer |= src.has_defer;
+    dst.has_cleanup_or_dispatch |= src.has_cleanup_or_dispatch;
     *dst != old
 }
 
@@ -414,6 +418,7 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
         capture_writes: vec![Vec::new(); c.fns.len()], return_closures: Vec::new(),
         stores: Vec::new(), intra_edges: Vec::new(), indexed_stores: 0, close_paths: vec![Vec::new(); c.fns.len()],
         read_records: Vec::new(),
+        stable_records: Vec::new(),
         fnptr: vec![FnSummary::default(); c.types.tys.len()],
         fnptr_stores: vec![Vec::new(); c.types.tys.len()],
     };
@@ -475,6 +480,9 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
     }
     sum.intra_edges.sort_by_key(|e| e.fid);
     if !sum.converged { widen_summaries(&mut sum); sum.close_paths.clear(); sum.capture_writes.clear(); }
-    else if !facts.const_validation { collect_read_records(c, &mut sum, &targets[1]); }
+    else if !facts.const_validation {
+        collect_read_records(c, &mut sum, &targets[1]);
+        if !sum.open_world { sum.stable_records = stable_records::collect(c); }
+    }
     sum
 }

@@ -243,7 +243,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                 st.inval_except(k, k, op.span, inc_ar);
             } else {
                 effect(c, cfg, st, facts, op.place, recv.map_or(SC_NO, |id| id.0), op.span, cs.mut_p & 1 != 0,
-                    cs.close_p & 1 != 0, inc_ar, false, None, emit_it, out);
+                    cs.close_p & 1 != 0, inc_ar, false, None, &[], emit_it, out);
             }
         }
     }
@@ -277,8 +277,15 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                         && op.target == 1 {
                         effect::input_record(c, sum, op, arg.expr)
                     } else { None };
+                    let saved = if let Some(fid) = callee && pi == 0 && !cs.has_defer
+                        && !cs.has_cleanup_or_dispatch
+                        && matches!(super::super::summary::resolved_call(c, op.origin_expr), Some(ExprRes::Fn(_)))
+                        && (cs.close_p | cs.close_borrow | cs.invoke_p | cs.reset_p | cs.glob_mut | cs.glob_p) == 0
+                        && sum.close_paths.get(fid as usize).is_some_and(Vec::is_empty) {
+                        effect::incoming_copies(c, cfg, st, sum, fid, arg.expr)
+                    } else { Vec::new() };
                     effect(c, cfg, st, facts, arg_place(i), arg.expr.0, op.span, slot.mut_p, slot.close_p,
-                        false, before_result, record, emit_it, out);
+                        false, before_result, record, &saved, emit_it, out);
                 }
             }
             if slot.mut_p || slot.scalar_mut || slot.close_p { st.kill_splits(place_key(cfg, arg_place(i))); }

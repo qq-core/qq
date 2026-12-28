@@ -3,7 +3,7 @@ import tys.*
 import ast.*
 import safety_util;import safety_arena
 import safety_flags
-import scfg_sum_util.*
+import scfg_sum_util.*;import scfg_stable_records
 
 pkg ext_mut(sm *Sema,ty uint) bool:
  ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.EXTERNAL)!=0
@@ -315,3 +315,8 @@ pkg collect_read_records(sm *Sema,sum *ScfgSum,targets const *safety_arena.FnPtr
     break
    found=true
   if found: sum.read_records.push(ty)
+
+// Both record proofs depend on converged summaries. Address origins require a closed program.
+pkg collect_records(sm *Sema,sum *ScfgSum,targets const *safety_arena.FnPtrCache) uses alloc:
+ collect_read_records(sm,sum,targets)
+ if !sum.open_world: scfg_stable_records.collect(sm,&sum.stable_records)

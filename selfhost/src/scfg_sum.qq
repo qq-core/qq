@@ -151,6 +151,8 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  if impl_recv: recv=sum_self()
  recv_param=field&&is_direct_param(w,ce.a)||impl_recv
  closing=closes_value(sm,eid)
+ if closing||indirect||cs.has_cleanup_or_dispatch||(cei0.rk in RK_IFACE_CALL,RK_EXTERN):
+  w.cur.has_cleanup_or_dispatch=true
  // A dereference has no name resolution of its own. Keep the pointer parameter.
  if (closing||(cs.close_p&1)!=0)&&field&&ce.a<sm.ctx.exprs.len:
   recv.interior=false
@@ -423,6 +425,6 @@ build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
   sum.invoke_args.clear(); sum.close_paths.clear(); sum.capture_writes.clear(); sum.return_closures.clear()
   rebuild_store_index(&sum, nf)
  elif !const_validation:
-  scfg_indirect.collect_read_records(sm,&sum,&targets)
+  scfg_indirect.collect_records(sm,&sum,&targets)
   sum.scalar_projections=scfg_scalar_projection.collect(sm)
  sum

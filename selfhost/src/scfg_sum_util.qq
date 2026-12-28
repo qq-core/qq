@@ -24,7 +24,7 @@ struct ScfgFnSum:
  is_arena bool
  ret_all bool
  glob_all bool
- has_defer bool
+ has_defer,has_cleanup_or_dispatch bool
 
 struct ScfgStoreEdge:
  fid, dst_slot, src_slot uint
@@ -61,6 +61,7 @@ struct ScfgSum:
  store_s Vec<uint>
  store_n Vec<uint>
  intra_edges Vec<ScfgIntraEdge>
+ stable_records Vec<byte>
  fnptr_tys,read_records Vec<uint>
  fnptr_sums Vec<ScfgFnSum>
  fnptr_stores Vec<ScfgStoreEdge>
@@ -71,7 +72,7 @@ ScfgSum.close() uses alloc:
  slots.close(); fns.close(); extern_sums.close(); iface_sums.close(); iface_has.close(); iface_stores.close(); stores.close(); return_globals.close()
  invoke_args.close(); close_paths.close(); capture_writes.close(); return_closures.close()
  store_s.close(); store_n.close(); intra_edges.close(); fnptr_tys.close(); fnptr_sums.close(); fnptr_stores.close()
- scalar_projections.close();read_records.close()
+ scalar_projections.close();read_records.close();stable_records.close()
 
 pkg slot_must_close(sum const *ScfgSum, fid,slot uint) bool:
  if slot<63: (sum.fns[fid].must_close & (1<<slot))!=0 else: sum.slots.must_close(sum.fns[fid].wide, slot)
@@ -167,6 +168,7 @@ pkg merge_fn_sum(dst *ScfgFnSum, src ScfgFnSum) bool:
  if src.ret_all && !dst.ret_all { dst.ret_all=true; chg=true }
  if src.glob_all && !dst.glob_all { dst.glob_all=true; chg=true }
  if src.has_defer&&!dst.has_defer {dst.has_defer=true;chg=true}
+ if src.has_cleanup_or_dispatch&&!dst.has_cleanup_or_dispatch {dst.has_cleanup_or_dispatch=true;chg=true}
  chg
 
 fnptr_summary(sm *Sema, sum const *ScfgSum, ty uint) ScfgFnSum:

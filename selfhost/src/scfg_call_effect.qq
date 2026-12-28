@@ -2,6 +2,7 @@
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias.*
 import scfg_reach;import scfg_close_effects;import scfg_call_util.*;import scfg_sum_util.*;import scfg_string_fields
 import safety_flags;import safety_util;import std/vec
+import scfg_assign;import scfg_ops;import scfg_stable_records
 
 // A reflected field pointer lowers to a direct typed address expression.
 _addressed_record_type(sm *Sema,cfg const *Scfg,eid,key uint) uint:
@@ -34,7 +35,8 @@ _inline_field_type(sm *Sema,ty,tag uint) uint:
 pkg owns_type(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.OWN)!=0
 
 pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp ScfgSpan,
- do_mut,do_close,inc_ar bool,direct_write bool,emit bool,out *Vec<ScfgDiag>,record uint=NO) uses alloc:
+ do_mut,do_close,inc_ar bool,direct_write bool,emit bool,out *Vec<ScfgDiag>,record uint=NO,
+ saved ?*Vec<uint>=none) uses alloc:
  if pid==NO||pid>=cfg.places.len: return
  if !do_close&&arg_eid!=NO&&arg_eid<sm.einfo.len:
   ty=sm.einfo[arg_eid].ty
@@ -75,4 +77,29 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
    if tgt==NO||safety_util.has_u(&frontier,tgt): continue
    frontier.push(tgt)
    if do_close {scfg_close_effects.close_slot(cfg,st,tgt,sp,emit,out)}
-   elif do_mut: st.invalidate_deps_on_except(tgt,exc,sp,inc_ar,if direct_write: pk else: NO)
+   elif do_mut:
+    st.invalidate_deps_on_except(tgt,exc,sp,inc_ar,if direct_write: pk else: NO,if tgt==epk: saved else: none)
+
+/// Preserve only direct copies of an incoming field, never views obtained through that pointer.
+pkg incoming_copies(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,fid,expr uint) Vec<uint> uses alloc:
+ if st.saturated||st.trust_depth!=0||st.addressed.len!=0||expr>=sm.einfo.len: return vec.new<uint>()
+ sid=scfg_stable_records.stable(sm,&sum.stable_records,sm.einfo[expr].ty)
+ if sid==NO: return vec.new<uint>()
+ f=sm.fns[fid]
+ if f.recv!=NO||f.par_n==0||f.par_n>63||f.has_trust||f.has_arena_trust: return vec.new<uint>()
+ if sm.fparams[f.par_s].ty!=sm.einfo[expr].ty: return vec.new<uint>()
+ for i in 1..f.par_n: if !is_scalar_ty(sm,sm.fparams[f.par_s+i].ty): return vec.new<uint>()
+ key=expr_place_key(sm,cfg.fn_id,expr)
+ if key_root_kind(key)!=SC_ROOT_PARAM||key_root_only(key)!=key: return vec.new<uint>()
+ record=sm.structs[sid]
+ for d in st.deps:
+  if key_root_kind(d.place)!=SC_ROOT_LOCAL||key_root_only(d.place)!=d.place||d.gen!=0: continue
+  if key_root_only(d.target)!=key||d.kind>1||(d.flags & 3)!=0||!dep_physical(d): continue
+  tag=key_field_tag(d.target)
+  if tag==0||tag>31||tag>record.f_n||(d.target & (1<<52))!=0: continue
+  ty=sm.sfields[record.f_s+tag-1].ty
+  item=scfg_stable_records.stable(sm,&sum.stable_records,ty)
+  if item==NO||item==sid: continue
+  if !scfg_ops.incoming_parameter(sm,cfg,st,expr,key): break
+  return scfg_assign.copied_field_pointers(sm,cfg,st,d.target,ty)
+ vec.new<uint>()

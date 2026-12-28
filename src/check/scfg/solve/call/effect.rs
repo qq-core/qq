@@ -39,7 +39,7 @@ fn scalar_ptr(c: &Checked, eid: u32) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid: u32, eid: u32, span: ScfgSpan,
           mutates: bool, closes: bool, arena: bool, direct_write: bool,
-          record: Option<StructId>, emit_it: bool, out: &mut Vec<Diag>) {
+          record: Option<StructId>, saved: &[u64], emit_it: bool, out: &mut Vec<Diag>) {
     if pid == SC_NO || pid as usize >= cfg.places.len() || (!closes && scalar_ptr(c, eid)) { return; }
     let pk = place_key(cfg, pid); let rk = root_key(cfg, pid);
     let ek = if eid == SC_NO { u64::MAX } else { expr_key(c, cfg, ExprId(eid), 0) };
@@ -89,7 +89,8 @@ pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid
             frontier.push(tgt);
             if closes { close_effects::close_slot(cfg, st, tgt, span, emit_it, out); }
             else if mutates {
-                st.inval_active(tgt, except, if direct_write { pk } else { u64::MAX }, span, arena);
+                let operand = if direct_write { pk } else { u64::MAX };
+                st.inval_preserving(tgt, except, operand, span, arena, if tgt == ek { saved } else { &[] });
             }
         }
     }
@@ -136,4 +137,32 @@ fn addressed_scalar_vector(c: &Checked, cfg: &Scfg, st: &State, eid: u32, key: u
     let Some((sid, true, elem)) = expr_ty(c, eid).and_then(|ty| c.vec_buf_elem(ty)) else { return false; };
     is_scalar_ty(c, elem) && c.types.structs[sid.0 as usize].name != "Buf"
         && parameter::sibling_backing(cfg, st, key, Some(c))
+}
+
+// Preserve only direct copies of an incoming field, never views obtained through that pointer.
+pub(super) fn incoming_copies(
+    c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, fid: u32, expr: ExprId,
+) -> Vec<u64> {
+    if st.saturated || st.trust != 0 || !st.addressed.is_empty() { return Vec::new(); }
+    let Some(sid) = sum.stable(c, c.ty_of(expr)) else { return Vec::new() };
+    let f = &c.fns[fid as usize];
+    if f.recv.is_some() || f.recv_enum.is_some() || !(1..=63).contains(&f.params.len())
+        || f.has_trust || f.has_arena_trust || f.params[0].1 != c.ty_of(expr)
+        || f.params[1..].iter().any(|p| !is_scalar_ty(c, p.1)) { return Vec::new(); }
+    let key = expr_key(c, cfg, expr, 0);
+    if root_kind(key) != SC_ROOT_PARAM || root_only(key) != key { return Vec::new(); }
+    let record = &c.types.structs[sid.0 as usize];
+    for d in &st.deps {
+        if root_kind(d.place) != SC_ROOT_LOCAL || root_only(d.place) != d.place || d.generation != 0
+            || root_only(d.target) != key || d.kind > 1 || d.address || d.conditional || !d.physical() {
+            continue;
+        }
+        let tag = field_tag(d.target);
+        if !(1..=31).contains(&tag) || d.target & (1 << 52) != 0 { continue; }
+        let Some(f) = record.fields.get(tag as usize - 1) else { continue };
+        if sum.stable(c, f.ty).is_none_or(|item| item == sid) { continue; }
+        if !copy::incoming_parameter(c, cfg, st, expr, key) { break; }
+        return assign::field_pointer::copied_field_pointers(c, cfg, st, d.target, f.ty);
+    }
+    Vec::new()
 }

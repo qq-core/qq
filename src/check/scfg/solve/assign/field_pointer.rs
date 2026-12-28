@@ -34,7 +34,9 @@ pub(super) fn indexed_pointers(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, 
 }
 
 // A load of a pointer has different effects from borrowing its slot or backing.
-fn copied_field_pointers(c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId) -> Vec<u64> {
+pub(in crate::check::scfg::solve) fn copied_field_pointers(
+    c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId,
+) -> Vec<u64> {
     let mut saved = Vec::new();
     find(c, cfg, st, target, ty, &mut saved, Load::Exact);
     saved

@@ -215,6 +215,8 @@ impl Walk<'_> {
             self.cur.glob_mut |= cs.glob_mut;
         }
         let closing = closes_value(self.c, id.0);
+        self.cur.has_cleanup_or_dispatch |= closing || indirect || cs.has_cleanup_or_dispatch
+            || matches!(resolved_call(c, id.0), Some(ExprRes::IfaceCall { .. } | ExprRes::ExternFn(_)));
         if closing || cs.close_p & 1 != 0 { recv.8 = false; }
         if (closing || cs.close_p & 1 != 0) && let Some(base) = recv_expr
             && let Expr::Deref(p) = *c.program.arena.get_expr(base).0 && self.direct_param(p) {

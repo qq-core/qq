@@ -1,0 +1,114 @@
+/// Track nominal records whose addresses come from fixed storage in a closed program.
+import ast.*
+import tys.*
+import std/vec
+import scfg_sum_util
+
+const _LOCAL=1
+const _BLOCKED=2
+const _REACHABLE=4
+
+_record(sm const *Sema,ty uint) uint:
+ if ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT: sm.tys[ty].a else: NO
+
+_mark(flags *Vec<byte>,sid uint,mask byte=_BLOCKED):
+ if sid<flags.len: flags[sid]|=mask
+
+_stored(sm *Sema,flags *Vec<byte>,ty uint):
+ if ty>=sm.tys.len: return
+ if sm.tys[ty].kind==K_PTR: _mark(flags,sm.struct_of(ty),_REACHABLE)
+ else: _mark(flags,_record(sm,ty))
+
+// A pointer into a table can expire even when its field is never reassigned.
+_types(sm *Sema,flags *Vec<byte>):
+ for i..sm.tys.len:
+  t=sm.tys[i]
+  if t.kind in K_ARRAY,K_SLICE,K_OPT: _stored(sm,flags,t.a)
+  elif t.kind==K_PTR&&t.a<sm.tys.len&&sm.tys[t.a].kind==K_PTR: _mark(flags,_record(sm,sm.tys[t.a].a))
+  elif t.kind==K_STRUCT: _stored(sm,flags,sm.vec_buf_elem(i))
+ for i..sm.vfields.len: _stored(sm,flags,sm.vfields[i].ty)
+ for sid..sm.structs.len:
+  r=sm.structs[sid]
+  for i..r.f_n:
+   ty=sm.sfields[r.f_s+i].ty
+   if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: continue
+   _mark(flags,sid,_REACHABLE)
+   _stored(sm,flags,ty)
+ for i..sm.globals.len:
+  ty=sm.globals[i].ty
+  if ty<sm.tys.len: _mark(flags,sm.struct_of(ty))
+ for m in sm.iimpls: _mark(flags,m.sid)
+ for j..sm.externs.len:
+  f=sm.externs[j]
+  if f.ret<sm.tys.len: _mark(flags,sm.struct_of(f.ret))
+  for i..f.par_n:
+   ty=sm.fparams[f.par_s+i].ty
+   if ty<sm.tys.len: _mark(flags,sm.struct_of(ty))
+
+// Reject casts, calls returning pointers and storage selected by an index.
+_origin(sm *Sema,flags *Vec<byte>,e Expr,sid uint):
+ if e.kind==EK_IDENT||e.kind==EK_FIELD: return
+ if e.kind==EK_ADDROF&&e.a<sm.einfo.len:
+  src=sm.ctx.exprs[e.a];info=sm.einfo[e.a]
+  if src.kind==EK_IDENT&&info.rk==RK_LOCAL:
+   flags[sid]|=_LOCAL
+   return
+  if src.kind==EK_FIELD&&info.rk==RK_FIELD: return
+  if src.kind==EK_IDENT&&(info.rk in RK_SELF_FIELD,RK_WITH_FIELD): return
+ if e.kind==EK_CAST&&e.b<sm.ctx.exprs.len:
+  v=sm.ctx.exprs[e.b]
+  if v.kind==EK_INT&&v.ival==0: return
+ _mark(flags,sid)
+
+_origins(sm *Sema,flags *Vec<byte>) uses alloc:
+ use tests=vec.zeros<uint>((sm.ctx.exprs.len+63)/64)
+ for e in sm.ctx.exprs:
+  // A typed store can replace the record without a source-level assignment.
+  if e.kind==EK_CALL&&e.a<sm.einfo.len&&sm.einfo[e.a].rk==RK_BUILTIN&&sm.einfo[e.a].r1!=BI_DROP_VAL:
+   for i..e.ival:
+    id=sm.ctx.cargs[e.d+i].val
+    if id>=sm.einfo.len: continue
+    ty=sm.einfo[id].ty
+    if ty<sm.tys.len&&sm.tys[ty].kind==K_PTR: _mark(flags,sm.struct_of(ty))
+  if e.kind!=EK_BINARY||!(e.a in BO_EQ,BO_NE)||e.c>=sm.ctx.exprs.len: continue
+  rhs=sm.ctx.exprs[e.c]
+  if rhs.kind==EK_INT&&rhs.ival==0&&e.b<sm.ctx.exprs.len: tests[e.b/64]|=1<<(e.b%64)
+ for i..sm.einfo.len:
+  info=sm.einfo[i]
+  if info.ty>=sm.tys.len||i>=sm.ctx.exprs.len: continue
+  t=sm.tys[info.ty]
+  e=sm.ctx.exprs[i]
+  if e.kind==EK_CAST&&e.b<sm.einfo.len&&(tests[i/64] & (1<<(i%64)))==0:
+   src=sm.einfo[e.b].ty
+   if src<sm.tys.len&&sm.tys[src].kind==K_PTR: _mark(flags,sm.struct_of(src))
+  if info.rk==RK_CAPTURE: _mark(flags,sm.struct_of(info.ty))
+  if t.kind!=K_PTR: continue
+  sid=_record(sm,t.a)
+  if sid<flags.len&&(flags[sid] & _BLOCKED)==0: _origin(sm,flags,e,sid)
+
+pkg collect(sm *Sema,flags *Vec<byte>) uses alloc:
+ flags.reset_zeros(sm.structs.len)
+ _types(sm,flags)
+ _origins(sm,flags)
+ // A helper can replace the inline fields of a record reached through a stored pointer.
+ use work=vec.new<uint>()
+ for sid..flags.len: if (flags[sid] & (_BLOCKED|_REACHABLE))!=0: work.push(sid)
+ while sid=work.pop():
+  r=sm.structs[sid]
+  for i..r.f_n:
+   child=_record(sm,sm.sfields[r.f_s+i].ty)
+   if child>=flags.len||(flags[child] & _BLOCKED)!=0: continue
+   _mark(flags,child)
+   if (flags[child] & _REACHABLE)==0: work.push(child)
+ for i..sm.ctx.stmts.len:
+  st=sm.ctx.stmts[i]
+  if st.kind!=SK_ASSIGN||st.a>=sm.einfo.len: continue
+  info=sm.einfo[st.a]
+  if info.rk!=RK_LOCAL&&info.ty<sm.tys.len: _mark(flags,sm.struct_of(info.ty))
+ for f in sm.fns:
+  if scfg_sum_util.is_close_fn(f): _mark(flags,f.recv)
+
+pkg stable(sm *Sema,flags const *Vec<byte>,ty uint) uint:
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return NO
+ sid=_record(sm,sm.tys[ty].a)
+ if sid<flags.len&&(flags[sid] & (_BLOCKED|_LOCAL))==_LOCAL: sid else: NO
