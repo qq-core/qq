@@ -94,7 +94,7 @@ In your own handler, `c.read_req(max_body)` accepts a body of exactly `max_body`
 
 ## Use SQLite from qq
 
-The [SQLite example](sqlite/README.md) shows a transactional binding for the system library. It needs Clang, `pkg-config` and SQLite development files. Its manifest uses `pkg-config` in `[link]` and demonstrates a local path dependency with an explicit capability policy.
+The [SQLite binding](sqlite/README.md) uses `[link]` to find the system library through `pkg-config`. The [visits app](sqlite_app/README.md) uses the binding as a local path dependency and counts visits in a transaction. Both need Clang, `pkg-config` and SQLite development files.
 
 ## Search a source tree
 
