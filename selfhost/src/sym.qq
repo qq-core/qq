@@ -228,17 +228,18 @@ visible_import(ctx const *Ctx,mi uint,imp Import,name str) bool:
 
 // Keep a tuple hint only for an unambiguous, non-generic free function.
 // Bare generic calls can precede implicit methods, including across imports.
-RefScope.prepare(mi uint,query str,keys *pool.Pool) uses alloc mem:
- m=ctx.mods[mi]
+// The scope's AST and the key pool stay live while the indexes are in use.
+RefScope.prepare(ast_ctx const *Ctx,mi uint,query str,keys *pool.Pool) uses alloc mem:
+ m=ast_ctx.mods[mi]
  structs.clear(); funcs.clear(); members.clear(); value=""; file=m.file; pool_visible=false
  for i..m.decl_n:
-  d=ctx.decls[m.decl_s+i]
+  d=ast_ctx.decls[m.decl_s+i]
   if (d.kind in DK_CONST,DK_GLOBAL) && d.name==query: value=query
   elif d.kind==DK_STRUCT: structs.set(d.name,m.decl_s+i)
   elif d.kind==DK_ENUM:
-   for j..d.d: if ctx.variants[d.c+j].name==query: members.set(d.name,DK_ENUM)
+   for j..d.d: if ast_ctx.variants[d.c+j].name==query: members.set(d.name,DK_ENUM)
   elif d.kind==DK_FN:
-   f=ctx.fndecls[d.a]
+   f=ast_ctx.fndecls[d.a]
    if f.recv.len>0 && f.name==query: members.set(f.recv,DK_FN)
    if f.recv.len>0 && f.tp_n>0 && (query.len==0 || f.name==query):
     key=pool.join3(keys,f.recv,".",f.name); members.set(key,DK_FN)
@@ -247,17 +248,17 @@ RefScope.prepare(mi uint,query str,keys *pool.Pool) uses alloc mem:
     fid=if f.recv.len>0 || funcs.has(f.name): NO else: d.a
     funcs.set(f.name,fid)
  for ii..m.imp_n:
-  imp=ctx.imports[m.imp_s+ii]
-  if imp.kind==IK_NONE || imp.target>=ctx.mods.len: continue
-  dep=ctx.mods[imp.target]
-  if dep.name=="pool" && visible_import(ctx,mi,imp,"pool_new"): pool_visible=true
-  if query.len>0 && !visible_import(ctx,mi,imp,query): continue
+  imp=ast_ctx.imports[m.imp_s+ii]
+  if imp.kind==IK_NONE||imp.target>=ast_ctx.mods.len: continue
+  dep=ast_ctx.mods[imp.target]
+  if dep.name=="pool"&&visible_import(ast_ctx,mi,imp,"pool_new"): pool_visible=true
+  if query.len>0&&!visible_import(ast_ctx,mi,imp,query): continue
   for j..dep.decl_n:
-   d=ctx.decls[dep.decl_s+j]
+   d=ast_ctx.decls[dep.decl_s+j]
    if (d.kind in DK_CONST,DK_GLOBAL) && d.name==query: value=query
    if d.kind!=DK_FN || (query.len>0 && d.name!=query): continue
-   f=ctx.fndecls[d.a]
-   if f.recv.len==0 && f.tp_n>0 && visible_import(ctx,mi,imp,f.name) && !generic_fn(f.name): funcs.set(f.name,d.a)
+   f=ast_ctx.fndecls[d.a]
+   if f.recv.len==0&&f.tp_n>0&&visible_import(ast_ctx,mi,imp,f.name)&&!generic_fn(f.name): funcs.set(f.name,d.a)
 
 RefScope.bind(nm str,head str="",guessed bool=false,tid word=NO) uses alloc mem:
  if nm.len==0 || nm=="_": return
