@@ -48,9 +48,108 @@ pkg check(fc *FnCtx,id uint,ex Expr,ein,mode uint,stmt bool) uint:
    suggest.literal_error(fc.sm,lf.val,brace,ft,false,false)
    for e in [lf.val,value.a,value.b,next]: fc.sm.einfo[e].ty=T_ERR
    skip_next=true
+  elif fc.report&&value.kind==EK_IF&&ft!=T_VOID&&ft!=T_ERR:
+   _check_if_initializer(fc,ex,sid,i,lf.val,ft,value)
   else: ccall.check_initializer(fc,lf.val,ft,value.file,value.line,value.col)
  fc.sm.einfo[id].ord_s=os;fc.sm.einfo[id].ord_n=n
  st
+
+_check_if_initializer(fc *FnCtx,ex Expr,sid,i,id,ft uint,value Expr):
+ ctx=fc.sm.ctx
+ quiet=ctx.quiet
+ // Buffer only plain output that might need a hint.
+ before=if quiet: none else: _shorthand(fc,ex,value,sid,i)
+ if before!=none: ctx.quiet=true
+ mark=ctx.diags.len
+ ccall.check_initializer(fc,id,ft,value.file,value.line,value.col)
+ if mark<ctx.diags.len:
+  hint=if quiet: _shorthand(fc,ex,value,sid,i) else: before
+  if h=hint: _append_shorthand_hint(fc,h,mark)
+ if before!=none:
+  ctx.quiet=false
+  for j in mark..ctx.diags.len: diag_columns.print_error(ctx,j)
+
+struct _Shorthand: at SourceLoc,name str,end,bol,stmt uint
+
+_append_shorthand_hint(fc *FnCtx,h _Shorthand,mark uint):
+ // A branch-local binding has no value before this assignment.
+ if fc.sm.sinfo[h.stmt].is_new: return
+ ctx=fc.sm.ctx
+ for j in mark..ctx.diags.len:
+  d=ctx.diags[j]
+  if (d.code=="E116"&&d.file==h.at.file&&d.line==h.at.line&&d.col==h.at.col&&
+   str.starts_with(d.msg,"incompatible branch types: expected '")&&str.ends_with(d.msg,"', got 'void'")):
+   msg=f"{d.msg}. If '={h.name}' is a record field, add a comma before it"
+   text=ctx.sp.take(&msg)
+   ctx.diags[j].msg=text
+   return
+
+_shorthand(fc *FnCtx,ex,value Expr,sid,i uint) ?_Shorthand:
+ ctx=fc.sm.ctx
+ if value.file>=ctx.files.len: return none
+ raw=ctx.files[value.file].src
+ h=_else_assignment(ctx,raw,value.a,value.file,value.line) else return none
+ after=_record_tail(raw[h.end..])
+ if i+1<ex.c:
+  for j in i+1..ex.c: if !ctx.lfields[ex.b+j].has_name: return none
+  if !str.starts_with(after,","):
+   next=ctx.lfields[ex.b+i+1]
+   key=if str.starts_with(after,"="): _record_tail(after[1..]) else: after
+   gap=raw[h.bol..raw.len-key.len]
+   col=if nl=str.last_index_of_byte(gap,'\n'): gap.len-nl else: gap.len+1
+   if next.line!=value.line+str.count(gap,"\n")||next.col!=col: return none
+ elif after.len==0||!(after[0] in ',','}'): return none
+ sm=fc.sm;slot=sm.field_idx(sid,h.name)
+ if slot==NO||safety_chk.field_hidden(sm,fc.module,sid,slot): return none
+ si=sm.structs[sid]
+ if si.module!=NO&&si.module!=fc.module&&ctx.fields[ctx.decls[si.decl_idx].c+slot].readonly: return none
+ use occupied=_field_order(fc,ex,sid)
+ for j in occupied: if j==slot: return none
+ h
+
+_else_assignment(ctx const *Ctx,raw str,id,file,line uint) ?_Shorthand:
+ d=ctx.ifs[id]
+ if d.eb_n!=1: return none
+ stmt=ctx.ids[d.eb_s];st=ctx.stmts[stmt]
+ if st.file!=file||st.line!=line||st.col==0: return none
+ h=if st.kind==SK_IF: _else_assignment(ctx,raw,st.a,file,line)
+ elif st.kind==SK_EXPR&&ctx.exprs[st.a].kind==EK_IF: _else_assignment(ctx,raw,ctx.exprs[st.a].a,file,line)
+ elif st.kind==SK_ASSIGN&&st.b==AO_SET: _shorthand_rhs(ctx,raw,stmt)
+ else: none
+ if hit=h:
+  if _inline_else_at(raw,hit.bol+st.col-1): return hit
+ none
+
+_shorthand_rhs(ctx const *Ctx,raw str,stmt uint) ?_Shorthand:
+ st=ctx.stmts[stmt];target=ctx.exprs[st.a]
+ if target.kind==EK_IDENT&&target.s=="_": return none
+ rhs=ctx.exprs[st.c]
+ if rhs.kind!=EK_IDENT||rhs.file!=st.file||rhs.line!=st.line||rhs.col<=st.col: return none
+ start=suggest.name_start(ctx,rhs) else return none
+ if start<2||start<rhs.col-1||raw[start-1]!='='||!(raw[start-2] in ' ','\t'): return none
+ bol=start-(rhs.col-1)
+ if bol>0&&raw[bol-1]!='\n': return none
+ _Shorthand{at=SourceLoc{st.file st.line st.col},name=rhs.s,end=start+rhs.s.len,bol,stmt}
+
+// Only trivia can intervene between the shorthand and the next field or delimiter.
+_record_tail(s str) str:
+ tail=s
+ while true:
+  tail=str.trim_left(tail)
+  if !str.starts_with(tail,"//")&&(tail.len==0||tail[0]!='#'): return tail
+  nl=str.index_of_byte(tail,'\n') else return ""
+  tail=tail[nl+1..]
+ ""
+
+// A grouped expression or braced body has its own assignment boundary.
+_inline_else_at(raw str,p uint) bool:
+ if p>raw.len: return false
+ while p>0&&raw[p-1] in ' ','\t': p--
+ if p==0||raw[p-1]!=':': return false
+ p--
+ while p>0&&raw[p-1] in ' ','\t': p--
+ if p<4||raw[p-4..p]!="else": return false
+ p==4||!(str.is_alnum(raw[p-5])||raw[p-5]=='_')
 
 _field_slot(fc *FnCtx,ex Expr,sid,source,pos uint) (uint,bool):
  sm=fc.sm;si=sm.structs[sid];lf=sm.ctx.lfields[ex.b+source]

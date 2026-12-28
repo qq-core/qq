@@ -178,10 +178,71 @@ impl Checker<'_> {
                 for id in ids { self.expr_ty[id.0 as usize] = self.types.error; }
                 skip_next = true;
             } else {
+                let mark = self.diags.items.len();
                 self.check_initializer(arena, ctx, lf.value, Some(ft), fspan);
+                if ctx.report && ft != self.types.void && ft != self.types.error && mark < self.diags.items.len()
+                    && let Some((at, name)) = self.record_shorthand(arena, ctx, sid, fields, source_i)
+                    && let Some(diag) = self.diags.items[mark..].iter_mut().find(|d| {
+                        d.code == "E116" && d.span.file == at.file && d.span.start == at.start
+                            && d.msg.starts_with("incompatible branch types: expected '") && d.msg.ends_with("', got 'void'")
+                    })
+                {
+                    use std::fmt::Write as _;
+                    let _ = write!(diag.msg, ". If '={name}' is a record field, add a comma before it");
+                }
             }
         }
         st
+    }
+
+    fn record_shorthand<'a>(&self, arena: &'a Arena, ctx: &FnCtx, sid: StructId, fields: &[LitField], i: usize)
+        -> Option<(Span, &'a str)> {
+        use crate::ast::Stmt;
+        let (Expr::IfExpr { else_body, .. }, root) = arena.get_expr(fields[i].value) else { return None };
+        let file = self.sm.files.get(root.file.0 as usize)?;
+        let line = file.line_number(root.start);
+        let raw = &file.src;
+        let mut tail = else_body.as_slice();
+        let (at, rhs) = loop {
+            let [stmt] = tail else { return None };
+            let (s, at) = arena.get_stmt(*stmt);
+            if at.file != root.file || file.line_number(at.start) != line || !inline_else_at(raw, at.start as usize) {
+                return None;
+            }
+            match s {
+                Stmt::If { else_body, .. } => tail = else_body,
+                Stmt::Expr(e) if let Expr::IfExpr { else_body, .. } = arena.get_expr(*e).0 => tail = else_body,
+                Stmt::Assign { target, op: AssignOp::Set, value } => {
+                    if matches!(arena.get_expr(*target).0, Expr::Ident(n) if n == "_")
+                        || matches!(self.expr_res.get(target), Some(ExprRes::Local(n)) if ctx.local(n).is_none())
+                    { return None; }
+                    break (at, *value);
+                }
+                _ => return None,
+            }
+        };
+        let (Expr::Ident(name), rhs) = arena.get_expr(rhs) else { return None };
+        let (start, end) = (rhs.start as usize, rhs.end as usize);
+        if rhs.file != root.file || file.line_number(rhs.start) != line || start < 2
+            || !raw.as_bytes().get(start - 2..start).is_some_and(|p| matches!(p, [b' ' | b'\t', b'=']))
+        { return None; }
+        if raw.get(start..end)? != name { return None; }
+        let after = record_tail(raw.get(end..)?);
+        let rest = &fields[i + 1..];
+        if let Some(next) = rest.first() {
+            if rest.iter().any(|f| f.name.is_none()) { return None; }
+            if !after.starts_with(',') {
+                let key = after.strip_prefix('=').map_or(after, record_tail);
+                if raw.len() - key.len() != next.name_start as usize { return None; }
+            }
+        } else if !after.starts_with([',', '}']) { return None; }
+        let info = &self.types.structs[sid.0 as usize];
+        let slot = info.field_index(name)?;
+        if self.field_hidden(ctx.module, sid, slot)
+            || (ctx.module != info.module && self.readonly_fields.contains(&(sid, slot)))
+            || self.record_field_order(arena, ctx, sid, fields)[slot]
+        { return None; }
+        Some((at, name))
     }
 
     fn record_field_slot(&self, arena: &Arena, ctx: &FnCtx, sid: StructId, fields: &[LitField],
@@ -378,4 +439,21 @@ impl Checker<'_> {
     pub(in crate::check) fn check_implicit_field(&mut self, ctx: &mut FnCtx, im: ImplicitField, fty: TyId, id: ExprId, span: Span) {
         if let ImplicitField::WithField(_, sid, i) = im { self.check_field_access(ctx, sid, i, fty, id, span); }
     }
+}
+
+// Only trivia can intervene between the shorthand and the next field or delimiter.
+fn record_tail(mut tail: &str) -> &str {
+    loop {
+        tail = tail.trim_start_matches([' ', '\t', '\r', '\n']);
+        if !tail.starts_with("//") && !tail.starts_with('#') { return tail; }
+        tail = tail.split_once('\n').map_or("", |(_, rest)| rest);
+    }
+}
+
+// A grouped expression or braced body has its own assignment boundary.
+fn inline_else_at(raw: &str, at: usize) -> bool {
+    let Some(head) = raw.get(..at) else { return false };
+    let Some(head) = head.trim_end_matches([' ', '\t']).strip_suffix(':') else { return false };
+    let Some(head) = head.trim_end_matches([' ', '\t']).strip_suffix("else") else { return false };
+    !head.as_bytes().last().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
