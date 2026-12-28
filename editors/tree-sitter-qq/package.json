@@ -1,6 +1,6 @@
 {
   "name": "tree-sitter-qq",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "Tree-sitter grammar for the qq programming language",
   "license": "Apache-2.0",
   "repository": {
