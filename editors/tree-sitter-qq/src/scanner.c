@@ -128,7 +128,9 @@ invalid:
 static void push_col(Layout *s, unsigned col) {
     unsigned index = s->depth / 8;
     unsigned mask = 1u << (s->depth % 8);
-    if (s->catch_indent_pending) {
+    // An inline handler may first indent inside a match or if. Its else
+    // branch can reopen the same indentation level after a dedent.
+    if (s->catch_indent_pending || s->after_catch_dedent) {
         while (s->catch_layout_size <= index) s->catch_layout[s->catch_layout_size++] = 0;
         s->catch_layout[index] |= mask;
     }
@@ -147,7 +149,7 @@ static void pop_col(Layout *s) {
     while (s->catch_layout_size && !s->catch_layout[s->catch_layout_size - 1]) s->catch_layout_size--;
 }
 
-static bool catch_head(TSLexer *l, bool *starts_layout);
+static bool catch_head(TSLexer *l);
 
 static void step(TSLexer *l) {
     l->advance(l, false);
@@ -347,9 +349,8 @@ bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid
     }
     if (valid[CATCH_HEAD] && l->lookahead == '!') {
         l->mark_end(l);
-        bool starts_layout = false;
-        if (!catch_head(l, &starts_layout)) return false;
-        s->catch_indent_pending = starts_layout;
+        if (!catch_head(l)) return false;
+        s->catch_indent_pending = true;
         s->after_catch_dedent = false;
         l->result_symbol = CATCH_HEAD;
         return true;
@@ -389,9 +390,8 @@ bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid
     unsigned next_col = next_line(l);
     if (head != '/') next_col = col;
     bool candidate = s->after_catch_dedent && valid[CATCH_HEAD] && next_col == top && l->lookahead == '!';
-    bool starts_layout = false;
-    if (candidate && catch_head(l, &starts_layout)) {
-        s->catch_indent_pending = starts_layout;
+    if (candidate && catch_head(l)) {
+        s->catch_indent_pending = true;
         s->after_catch_dedent = false;
         l->result_symbol = CATCH_HEAD;
         return true;
@@ -418,7 +418,7 @@ static bool catch_tag(TSLexer *l) {
 }
 
 // Distinguish a continued arm from a new unary expression.
-static bool catch_head(TSLexer *l, bool *starts_layout) {
+static bool catch_head(TSLexer *l) {
     if (!take(l, '!')) return false;
     bool payload = false;
     for (;;) {
@@ -436,12 +436,7 @@ static bool catch_head(TSLexer *l, bool *starts_layout) {
             if (!take(l, 's') || ident_continue(l->lookahead) || !catch_tag(l)) return false;
             gap = spaces(l);
         }
-        if (take(l, ':')) {
-            spaces(l);
-            skip_line_comment(l);
-            *starts_layout = l->lookahead == '\n' || l->lookahead == '\r';
-            return true;
-        }
+        if (l->lookahead == ':') return true;
         return l->lookahead == '{' && !payload && gap > 0;
     }
 }

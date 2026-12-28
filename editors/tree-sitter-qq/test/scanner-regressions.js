@@ -69,14 +69,90 @@ function checkSources(parser) {
 }
 
 module.exports = function checkScanner(parser, file) {
-  function parse(text) {
+  function parse(text, ...args) {
     fs.writeFileSync(file, text)
-    const tree = output(parseWithParser(parser, [file]))
+    const tree = output(parseWithParser(parser, [file, ...args]))
     assert.doesNotMatch(tree, /\b(ERROR|MISSING)\b/)
     return tree
   }
 
   parse(source)
+
+  // Inline branches own the same assignments and updates as indented ones.
+  const inline = [
+    'probe(ok bool)!bad: if !ok: fail bad',
+    'update(ok bool) uint:',
+    ' n=0',
+    ' if !ok: n=4',
+    ' if ok: n=1',
+    ' elif !ok: n+=2',
+    ' else: n++',
+    ' probe(ok) !bad: n=3',
+    ' probe(ok) catch bad: n--',
+    ' n',
+  ].join('\n')
+  const indented = parse(inline.replaceAll(': n', ':\n  n'), '--no-ranges')
+  assert.equal(parse(inline, '--no-ranges'), indented)
+  const edited = inline.replace('n=4', 'n')
+  assert.equal(parse(edited, '--no-ranges', '--edits', '3,10 0 =4'), indented)
+  const braced = inline.replace('!bad: n=3', '!bad: {n=3}')
+  assert.equal(parse(braced, '--no-ranges'), indented)
+
+  // Dedents make the handler boundaries explicit. Inlining must preserve them, including nested calls.
+  const handlers = [
+    'pair(ok bool) uint!a|b: if ok: fail a else: fail b',
+    'first() uint!a: fail a',
+    'second() uint!b: fail b',
+    'check(ok bool) uint:',
+    ' a=pair(ok) !a:',
+    '  if ok: 1 else: 2',
+    ' !b:',
+    '  3',
+    ' b=pair(ok) !a:',
+    '  (second() !b: 4)',
+    ' !b:',
+    '  5',
+    ' c=first() catch a:',
+    '  second() !b: 6',
+    ' d=if ok: 0 else:',
+    '  second() !b: 7',
+    ' pair(ok) !a:',
+    '  return a+b',
+    ' !b:',
+    '  return c+d',
+  ].join('\n')
+  const compact = handlers.replace(/\n  |\n (?=!)/g, ' ')
+  const expected = parse(handlers, '--no-ranges')
+  assert.equal(parse(compact, '--no-ranges'), expected)
+  const last = compact.lastIndexOf(' !b:')
+  assert.equal(parse(compact.slice(0, last), '--no-ranges', '--edits', last + ' 0' + compact.slice(last)), expected)
+
+  // Long chains must keep their common target when the parser merges competing branches.
+  for (const body of ['2', 'if ok: 1 else: 2', 'return 3']) {
+    const arms = Array.from({ length: 16 }, (_, i) => ' !t' + i + ': ' + body)
+    const tree = parse('pick(ok bool) uint: pair()' + arms.join(''), '--no-ranges')
+    assert.deepEqual(tree.match(/\b(?:catch_expression|call_expression)\b/g),
+      [...arms.map(() => 'catch_expression'), 'call_expression'])
+  }
+
+  // Both handlers belong to the call in the last match arm, even at the end of the buffer.
+  for (const separator of [':', ' =>']) {
+    const arm = '_' + separator + ' pair(ok) !a: 1 !b: 2'
+    for (const suffix of [': ' + arm, ': ' + arm + '\n', ' {' + arm + '}']) {
+      const tree = parse('pick(ok bool) uint: match ok' + suffix, '--no-ranges')
+      assert.deepEqual(tree.match(/\b(?:match_arm|catch_expression|call_expression)\b/g),
+        ['match_arm', 'catch_expression', 'catch_expression', 'call_expression'])
+    }
+  }
+
+  // A branch in an inline handler can open the only indented block before the next handler.
+  for (const branch of ['match ok:\n  _: 1', 'if ok:\n  3\n else:\n  4']) {
+    const start = 'pick(ok bool) uint:\n pair(ok) !a:'
+    const end = '\n !b: 2'
+    const nested = start + ' ' + branch + end
+    const expanded = start + '\n  ' + branch.replaceAll('\n', '\n ') + end
+    assert.equal(parse(nested, '--no-ranges'), parse(expanded, '--no-ranges'))
+  }
 
   // Exercise the scanner with every type and effect in the editor vocabulary.
   const highlightsQuery = fs.readFileSync(path.join(root, 'queries/highlights.scm'), 'utf8')

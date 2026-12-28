@@ -54,13 +54,17 @@ const binary = [
 ]
 
 const operators = $ => [$.binary_expression, $.unary_expression, $.in_expression, $.cast_expression]
-const operands = $ => [
+const closedOperands = $ => [
   $._identifier, $.integer, $.float, $.string, $.raw_string, $.character, $.format_string,
-  $.boolean, $.none, $.match_expression, $.trust_expression, $.lambda_expression,
+  $.boolean, $.none,
   $.tuple, $.array, $.record, $.variant_expression, $.parenthesized_expression,
   $.try_expression, $.member_expression, $.generic_expression, $.index_expression,
-  $.call_expression, $.catch_expression,
+  $.call_expression,
 ]
+const inlineSuites = $ => [
+  $.match_expression, $.trust_expression, $.lambda_expression, alias($._keyword_catch, $.catch_expression),
+]
+const operands = $ => [...closedOperands($), ...inlineSuites($), $.catch_expression]
 
 module.exports = grammar({
   name: 'qq',
@@ -74,6 +78,10 @@ module.exports = grammar({
     $._enter_group, $._enter_match, $._enter_brace, $._leave],
   extras: $ => [/[ \t\n\r]/, $.comment],
   conflicts: $ => [
+    [$.guard_expression, $._catch_target],
+    [$.catch_expression, $._operand],
+    [$._in_item, $._catch_target],
+    [$._operand, $._catch_target],
     [$.guard_expression, $._operand],
     [$._colon_guard_expression, $._operand],
     [$._operand, $.error_binding],
@@ -93,8 +101,7 @@ module.exports = grammar({
     [$.local_declaration],
     [$._member, $._field],
     [$.variant, $._unit_variant],
-    [$.update_statement, $._value],
-    [$.block, $._record_fields, $.catch_expression],
+    [$.loop_block, $._record_fields, $._keyword_catch],
     [$.block, $._record_fields],
     [$._fallback_return],
     [$._record_fields, $._fallback_block],
@@ -106,7 +113,6 @@ module.exports = grammar({
     [$._operand, $.catch_arm],
     [$._operand, $._in_item],
     [$._member, $.named_type],
-    [$.assignment, $._value],
     [$.unpack, $._operand],
     [$._identifier, $._lambda_head],
     [$.local_declaration, $._operand],
@@ -273,16 +279,17 @@ module.exports = grammar({
     defer_statement: $ => seq('defer', choice($.block, $._statement)),
     use_statement: $ => seq('use', named($._identifier), '=', $._assigned),
     with_statement: $ => prec.right(seq('with', $._expr)),
-    assignment: $ => seq(field('left', choice($._expr, $.unpack)),
+    // Finish the innermost statement before reducing an inline branch to a value.
+    assignment: $ => prec(1, seq(field('left', choice($._expr, $.unpack)),
       field('operator', choice('=', ':=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=', '??=', 'min=', 'max=')),
-      $._assigned),
+      $._assigned)),
     unpack: $ => seq($._identifier, repeat1(seq(',', $._identifier))),
     local_declaration: $ => choice(
       seq(named($._identifier), typed($._type), optional(seq('=', $._assigned))),
       prec.dynamic(1, seq(field('keyword', 'let'), named($._identifier), '=',
         bound($._expr), 'else', field('alternative', $.block))),
     ),
-    update_statement: $ => seq($._expr, choice('++', '--')),
+    update_statement: $ => prec(1, seq($._expr, choice('++', '--'))),
     _assigned: $ => {
       const expr = bound(withRecord($, $._bound_value))
       return choice(expr, seq($._indent, expr, $._dedent))
@@ -390,12 +397,17 @@ module.exports = grammar({
     call_expression: $ => prec(14, seq(field('function', $._operand), $.arguments)),
     arguments: $ => parens($, list($.argument), token.immediate('(')),
     argument: $ => seq(optional(seq(named($._identifier), choice('=', ':'))), bound($._delimited_value)),
-    catch_expression: $ => prec.right(15, seq($._operand, choice(seq($._catch_head, '!', $.catch_arm),
-      seq('catch', choice($.catch_arm, $._statement, alias($._indented_catch_arms, $.block),
-        bracedBody($, $.catch_arm, optional(choice(',', $._sep)))))))),
+    catch_expression: $ => choice(
+      seq($._catch_target, $._catch_head, '!', $.catch_arm),
+      prec.dynamic(1, seq($.catch_expression, $._catch_head, '!', $.catch_arm))),
+    // An inline suite binds a handler to its last operand.
+    _catch_target: $ => choice(...closedOperands($), prec.dynamic(-1, choice($.if_expression, ...inlineSuites($)))),
+    _keyword_catch: $ => prec.right(15, seq($._operand, 'catch', choice($.catch_arm, $._statement,
+      alias($._indented_catch_arms, $.block), bracedBody($, $.catch_arm, optional(choice(',', $._sep)))))),
     _indented_catch_arms: $ => seq(':', $._indent, body($, $.catch_arm, optional(choice(',', $._sep))), $._dedent),
     catch_arm: $ => seq(optional(separated(choice($._identifier, $.error_binding), '|')),
-      optional(seq('as', named($._identifier))), $.block),
+      // Braces after a handler colon always open a statement block, as in a loop.
+      optional(seq('as', named($._identifier))), alias($.loop_block, $.block)),
     // The immediate opening token is also used by ordinary calls after catch.
     error_binding: $ => seq(named($._identifier), choice('(', token.immediate('(')),
       field('binding', $._identifier), ')'),
