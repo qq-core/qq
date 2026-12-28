@@ -1,4 +1,4 @@
-/// Shape checks for inlining small AArch64 callees. Caller-specific rules stay at the use site.
+/// Eligibility and argument planning for inlining small AArch64 callees.
 import a64_gen.*; import a64_opt15; import ast.*; import tys.*
 
 pkg unwrap_body(sm *Sema, bs, bn uint) (uint, uint):
@@ -80,6 +80,29 @@ pkg params_ok(sm *Sema, start, n uint) bool:
  for i..n:
   pt=sm.fparams[start+i].ty
   if !is_scalar(sm,pt) && !(sm.tys[pt].kind in K_STR,K_BYTES,K_SLICE): return false
+ true
+
+pkg struct ViewArgs: n uint,ptr,len uint[4]
+
+// The callee overlays the first nlocals slots. Both halves must survive that overlay.
+_available(g *AGen,lid,nlocals uint) bool:
+ if lid<nlocals: return false
+ r=g.loc_reg[lid]
+ if r==0: return g.loc_off[lid]!=0&&(g.loc_nopin[lid]&2)==0
+ r>=19||2<=r<=8
+
+pkg ViewArgs.plan(g *AGen,av,pi,nlocals uint) bool:
+ if drop_plan.has_temp(g.sm,av)||drop_plan.expr_acts(g.sm,av).1!=0: return false
+ lid=g.sm.einfo[av].r1
+ p=g.sp_ptr[lid]
+ l=g.sp_len[lid]
+ if !_available(g,p,nlocals)||!_available(g,l,nlocals): return false
+ while n<=pi:
+  ptr[n]=NO
+  len[n]=NO
+  n++
+ ptr[pi]=p
+ len[pi]=l
  true
 
 // Byte packing can collapse into a single load. Give an OR tail the same budget after a guard.

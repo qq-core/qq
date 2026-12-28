@@ -191,15 +191,34 @@ bind_inl_self(g *AGen, ex Expr, ci ExprInfo, body_cf bool, new_self *uint, new_s
   if body_cf && all_cf && g.esp < g.esp_lim { p0 = g.a.pos(); a64_expr.emit_addr(g, base); xr = 9 + g.esp; g.esp++; a64_opt3.mov_from_x0(&g.a, xr, p0); *new_sreg = xr }
   else { a64_expr.emit_addr(g, base); *new_self = alloc_tmp(g, 8); st64_fp(g, 0, *new_self) }
 
-bind_inl_args(g *AGen, f FnInfo, ex Expr, ei ExprInfo, body_cf, allow_loc bool, b_reg, b_off *uint[4]) uses alloc mem:
+// Install all bindings together after argument evaluation, then swap the caller's map back.
+_swap_views(g *AGen,v *a64_leaf.ViewArgs):
+ g.sp_ptr.len=v.n
+ g.sp_len.len=v.n
+ for i..v.n:
+  mem.swap(&g.sp_ptr[i],&v.ptr[i])
+  mem.swap(&g.sp_len[i],&v.len[i])
+
+bind_inl_args(g *AGen,f FnInfo,ex Expr,ei ExprInfo,body_cf,allow_loc bool,
+ b_reg,b_off *uint[4],views ?*a64_leaf.ViewArgs=none) uses alloc mem:
  sm = g.sm
  for ai..ex.ival:
   pi = sm.arg_slot(ei.ord_s, ei.ord_n, ai); pt = sm.fparams[f.par_s + pi].ty; rest_cf = true
   for aj in (ai + 1)..ex.ival { if !a64_opt.is_call_free(sm, g.cur_fn, sm.ctx.cargs[ex.d + aj].val) { rest_cf = false; break } }
   p0 = g.a.pos(); av = sm.ctx.cargs[ex.d + ai].val; ave = sm.ctx.exprs[av]; avei = sm.einfo[av]
   if !is_scalar(sm, pt):
-   if allow_loc && ave.kind == EK_IDENT && avei.rk == RK_LOCAL && !is_sp_param(g, avei.r1) && !is_ptr_param(g, avei.r1) && avei.ty == pt && rest_cf && (body_cf || (g.loc_nopin[avei.r1] & 2) == 0) { (*b_reg)[pi] = 0; (*b_off)[pi] = g.loc_off[avei.r1]; continue }
-   sl = alloc_tmp_ty(g, pt); a64_expr.emit_coerce(g, av, pt, sl); (*b_reg)[pi] = 0; (*b_off)[pi] = sl; continue
+   (*b_reg)[pi]=0
+   if allow_loc&&rest_cf&&ave.kind==EK_IDENT&&avei.rk==RK_LOCAL&&avei.ty==pt:
+    lid=avei.r1
+    if is_sp_param(g,lid):
+     if v=views:
+      if v.plan(g,av,pi,f.nlocals):
+       (*b_off)[pi]=0
+       continue
+    elif !is_ptr_param(g,lid)&&(body_cf||(g.loc_nopin[lid]&2)==0):
+     (*b_off)[pi]=g.loc_off[lid]
+     continue
+   sl=alloc_tmp_ty(g,pt);a64_expr.emit_coerce(g,av,pt,sl);(*b_off)[pi]=sl;continue
   pr = a64_reg.pinned_read(g, av); is_loc = allow_loc && pr == 0 && ave.kind == EK_IDENT && avei.rk == RK_LOCAL && !is_sp_param(g, avei.r1) && !is_ptr_param(g, avei.r1) && (body_cf || (g.loc_nopin[avei.r1] & 2) == 0)
   if (pr >= 19 || (pr != 0 && body_cf) || is_loc) && (avei.ty == pt || (sm.is_ptr(avei.ty) && sm.is_ptr(pt)) || (pr != 0 && a64_reg.is_noop_cast(sm, avei.ty, pt))) && rest_cf { (*b_reg)[pi] = pr; (*b_off)[pi] = if pr != 0: 0 else: g.loc_off[avei.r1]; continue }
   a64_expr.emit_coerce(g, av, pt, 0)
@@ -272,8 +291,12 @@ try_inline_call(g *AGen, ex Expr, ei, ci ExprInfo, dst uint) bool uses alloc mem
   if st.kind == SK_INCDEC { if !a64_opt.is_call_free(sm, fid, st.a): body_cf = false }
   elif st.kind != SK_IF { r0 = if st.kind == SK_ASSIGN: st.c else: st.b; if sm.ctx.exprs[r0].kind != EK_IF && !a64_opt.is_call_free(sm, fid, r0): body_cf = false }
  new_self = 0; new_sreg = 0; if is_m: bind_inl_self(g, ex, ci, body_cf, &new_self, &new_sreg)
- b_reg uint[4]; b_off uint[4]; bind_inl_args(g, f, ex, ei, body_cf, a64_chk.inl_ro_ok(sm, fid), &b_reg, &b_off)
+ b_reg uint[4];b_off uint[4]
+ views=a64_leaf.ViewArgs{}
+ share=bn==1&&be!=NO&&sm.ctx.exprs[be].kind!=EK_IF&&body_cf&&is_scalar(sm,f.ret)&&f.par_n<=g.sp_ptr.len
+ bind_inl_args(g,f,ex,ei,body_cf,a64_chk.inl_ro_ok(sm,fid),&b_reg,&b_off,views=if share: &views else: none)
  sv = inl_push(g, fid, f.nlocals, new_self, new_sreg, sv_esp, sv_tcur, &b_off, &b_reg); eb = g.scr.len
+ if views.n!=0: _swap_views(g,&views)
  short = NO
  for k..(bn - 1):
   sid = sm.ctx.ids[bs + k]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]
@@ -297,6 +320,7 @@ try_inline_call(g *AGen, ex Expr, ei, ci ExprInfo, dst uint) bool uses alloc mem
  if be != NO { a64_expr.emit_coerce(g, be, f.ret, r_dst); if !is_scalar(sm, f.ret) && dst == 0: fp_addr(g, 0, r_dst) }
  elif !a64_opt12.try_sign_select(g, be_if, f.ret, 0): a64_stmt.emit_if_val(g, be_if, NO, f.ret)
  if short != NO: g.a.patch_cc_here(short, a64_asm.CC_LO)
+ if views.n!=0: _swap_views(g,&views)
  for q in eb..g.scr.len { g.a.patch_b_here(g.scr[q]) }; g.scr.len = eb; inl_pop(g, &sv); true
 
 _is_cold_e(sm *Sema, cur_fn, fid, id, depth uint, nodes *uint, calls *uint) bool:

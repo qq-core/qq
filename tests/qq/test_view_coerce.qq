@@ -42,6 +42,23 @@ _make_vec(n uint) vec.Vec<uint> uses alloc:
  for i..n: v.push(i + 1)
  v
 
+_bytes_at(i uint,lo,hi str) uint: ((hi[i] as uint)<<8)|lo[i]
+_view_words(a,b str,i uint) uint:
+ if i>=a.len||i>=b.len: return 0
+ x=_bytes_at(hi=b i=i lo=a)
+ (x<<16)|_bytes_at(i,b,b)
+
+_be_pair(i uint,s str) uint: ((s[i] as uint)<<8)|s[i+1]
+_next_pair(s str,i uint) uint:
+ if s.len<2: return 0
+ _be_pair(s=s i=i+1)
+
+test "inlined views preserve named slots, repeated arguments and wrapping indexes":
+ assert(_view_words("abcd","XY",1)==0x59625959)
+ assert(_view_words("abcd","XY",2)==0)
+ assert(_next_pair("abcd",1)==0x6364)
+ assert(_next_pair("abcd",0xffff_ffff_ffff_ffff)==0x6162)
+
 test "view coercion: Buf and Vec at typed sites":
  b = str.buf_from("hello")
  v = _make_vec(4)
