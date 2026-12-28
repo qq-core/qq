@@ -17,7 +17,7 @@ _check_cast_operand(fc *chk.FnCtx,value,from,to uint) uses alloc mem io:
     else:
      ex=sm.ctx.exprs[value]
      msg=f"cannot cast a void expression to '{owned.diagnostic_type(sm,to)}'"
-     err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,sm.ctx.sp.take(&msg))
+     _type_error_buf(sm.ctx,ex.file,ex.line,ex.col,&msg)
    return
  if safety_chk.cast_needs_mem(fc,value,from,to): fc.eff|=EFF_MEM
 
@@ -114,7 +114,7 @@ _heap(fc *chk.FnCtx,ex *Expr,resize bool) uint:
    err_code(ctx,"E114",a.file,a.line,a.col,pool.join3(&ctx.sp,"'",name,"' cannot accept 'const' pointer"))
   elif !sm.is_ptr(t):
    msg=f"'{name}' expects a non-const pointer, got '{sm.fmt_ty(t)}'"
-   err_code(ctx,"E116",a.file,a.line,a.col,ctx.sp.take(&msg))
+   _type_error_buf(ctx,a.file,a.line,a.col,&msg)
  if resize: sm.mk_ptr(false,T_U8) else: T_VOID
 
 _fd(fc *chk.FnCtx,ex *Expr,bid uint) uint:
