@@ -78,6 +78,44 @@ config() Config uses io:
  tail[1]
 """
 
+    yield "projected_record_input", [], r'''import std/serde
+import std/str
+
+struct Child: note str,owned str.Buf
+struct Entry: tag str,child Child
+
+test "a nested record retains the same input bytes":
+ v=serde.from_json<Entry>("{\"tag\":\"left\",\"child\":{\"note\":\"right\",\"owned\":\"buf\"}}")?
+ assert(v.tag=="left"&&v.child.note=="right"&&v.child.owned=="buf")
+'''
+    yield "projected_record_owner", [('E130', 12, 2)], r'''import std/str
+
+struct Child: src str,owned str.Buf
+struct Row: inner Child
+
+touch(dst *Child) uses alloc: dst.owned.reserve(1024)
+probe(src str,dst *Row) uint uses alloc:
+ dst.inner.src=src
+ old=dst.inner.owned.as_str()
+ for f in Row.fields:
+  touch(f.ptr(dst))
+ old.len+src.len
+'''
+    yield "projected_record_deferred", [('E130', 6, 8)], r'''struct Reader: src str,pos uint
+struct Row: src str
+Reader.next(out *Row) bool { if pos>=src.len: return false; out.src=src; pos++; true }
+read(src str,f Fn(const *Row) void):
+ r=Reader{src}; row=Row{}
+ while r.next(&row): f(&row as const *Row)
+Row.replace() { defer { src="" } }
+Row.width() uint { replace(); src.len }
+Row.value() str: src
+check() uint:
+ seen=0
+ read("abc",|row| { if row.width()!=0: seen+=row.value().len })
+ seen
+'''
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

@@ -3,6 +3,34 @@ import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias
 import scfg_reach;import scfg_close_effects;import scfg_call_util.*;import scfg_sum_util.*;import scfg_string_fields
 import safety_flags;import safety_util;import std/vec
 
+// A reflected field pointer lowers to a direct typed address expression.
+_addressed_record_type(sm *Sema,cfg const *Scfg,eid,key uint) uint:
+ tag=key_field_tag(key)
+ if key_root_kind(key)!=SC_ROOT_PARAM||tag==0||tag>31||(key & (1<<52))!=0: return NO
+ if eid>=sm.ctx.exprs.len||sm.ctx.exprs[eid].kind!=EK_ADDROF: return NO
+ id=sm.ctx.exprs[eid].a;ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_FIELD||sm.einfo[id].rk!=RK_FIELD||sm.ctx.exprs[ex.a].kind!=EK_IDENT: return NO
+ if expr_place_key(sm,cfg.fn_id,ex.a)!=key_root_only(key): return NO
+ ty=sm.einfo[ex.a].ty
+ if ty>=sm.tys.len||!sm.is_ptr(ty)||sm.tys[ty].flag: return NO
+ ty=sm.tys[ty].a
+ if ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT: ty else: NO
+
+// Copied descriptors in siblings or subfields retain immutable input bytes.
+// Keep the exact selected field and actual address edges in the effect walk.
+_projected_input_string(sm *Sema,cfg const *Scfg,st const *ScfgState,ty,key uint,d ScfgDep) bool:
+ if d.place==key||d.kind!=0||(d.flags & 12)!=0||(d.place & (1<<52))!=0: return false
+ if key_root_only(d.place)!=key_root_only(key)||!input_string(sm,cfg,d)||st.is_addressed(d.target): return false
+ _inline_field_type(sm,ty,key_field_tag(d.place))==T_STR
+
+// Follow inline fields only. A pointer field may name separate mutable storage.
+_inline_field_type(sm *Sema,ty,tag uint) uint:
+ if tag==0: return ty
+ base=_inline_field_type(sm,ty,parent_tag(tag))
+ if base>=sm.tys.len||sm.tys[base].kind!=K_STRUCT: return NO
+ si=sm.structs[sm.tys[base].a];i=last_field(tag)
+ if i<si.f_n: sm.sfields[si.f_s+i].ty else: NO
+
 pkg owns_type(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.OWN)!=0
 
 pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp ScfgSpan,
@@ -29,6 +57,7 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
  inline_field=!do_close&&epk==pk&&arg_eid<sm.einfo.len&&inline_vector_field(sm,cfg,st,pid,pk,sm.einfo[arg_eid].ty)
  use frontier=vec.new<uint>();frontier.push(pk);if rk!=pk&&!inline_field: frontier.push(rk)
  initial=frontier.len;fi=0
+ record_ty=if do_mut&&!do_close&&!st.saturated: _addressed_record_type(sm,cfg,arg_eid,epk) else: NO
  while fi<frontier.len:
   if do_close&&direct_ptr&&!iface_ptr&&fi>=initial: break
   current=frontier[fi];fi++
@@ -39,6 +68,7 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
   for j..st.deps.len:
    d=st.deps[j]
    if record!=NO&&current==epk&&scfg_reach.input_string_field(sm,cfg,st,record,current,d): continue
+   if record_ty!=NO&&current==epk&&_projected_input_string(sm,cfg,st,record_ty,current,d): continue
    if d.target==current||d.target==pk||d.target==rk||(!is_ptr&&!owner_slice&&d.kind==0): continue
    if vector&&fi<=initial&&key_root_only(d.place)==rk&&string_field(sm,cfg,d): continue
    tgt=slot_target(current,d,base)

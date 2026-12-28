@@ -2,6 +2,36 @@
 use super::*;
 use crate::types::{StructId, TyId};
 
+// A reflected field pointer lowers to a direct typed address expression.
+fn addressed_record_type(c: &Checked, cfg: &Scfg, eid: u32, key: u64) -> Option<TyId> {
+    if root_kind(key) != SC_ROOT_PARAM || !(1..=31).contains(&field_tag(key)) || key & (1 << 52) != 0 {
+        return None;
+    }
+    let (Expr::AddrOf(field), _) = c.program.arena.exprs.get(eid as usize)? else { return None };
+    let Expr::Field { base, .. } = c.program.arena.get_expr(*field).0 else { return None };
+    if !matches!(c.expr_res.get(field), Some(ExprRes::FieldAccess(..)))
+        || !matches!(c.program.arena.get_expr(*base).0, Expr::Ident(_))
+        || expr_key(c, cfg, *base, 0) != root_only(key) { return None; }
+    let Ty::Ptr { is_const: false, inner } = *c.types.get(c.ty_of(*base)) else { return None };
+    matches!(c.types.get(inner), Ty::Struct(_)).then_some(inner)
+}
+
+// Copied descriptors in siblings or subfields retain immutable input bytes.
+// Keep the exact selected field and actual address edges in the effect walk.
+fn projected_input_string(c: &Checked, cfg: &Scfg, st: &State, ty: TyId, key: u64, d: Dep) -> bool {
+    d.place != key && d.kind == 0 && !d.epoch && !d.carried
+        && d.place & (1 << 52) == 0 && root_only(d.place) == root_only(key)
+        && input_string(c, cfg, d) && !st.is_addressed(d.target)
+        && inline_field_type(c, ty, field_tag(d.place)) == Some(c.types.str_)
+}
+
+// Follow inline fields only. A pointer field may name separate mutable storage.
+fn inline_field_type(c: &Checked, ty: TyId, tag: u64) -> Option<TyId> {
+    if tag == 0 { return Some(ty); }
+    let Ty::Struct(sid) = *c.types.get(inline_field_type(c, ty, parent_tag(tag))?) else { return None };
+    c.types.structs[sid.0 as usize].fields.get(last_field(tag) as usize).map(|field| field.ty)
+}
+
 fn scalar_ptr(c: &Checked, eid: u32) -> bool {
     let Some(&ty) = c.expr_ty.get(&ExprId(eid)) else { return false };
     is_scalar_ty(c, ty) || matches!(c.types.get(ty), Ty::Ptr { inner, .. } if is_scalar_ty(c, *inner))
@@ -32,10 +62,12 @@ pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid
         && (1..=31).contains(&field_tag(pk)) && pk & (1 << 52) == 0
         && expr_ty(c, eid).and_then(|ty| c.vec_buf_elem(ty)).is_some_and(|(_, ptr, elem)| !ptr && is_scalar_ty(c, elem))
         && receiver::slot_base(&st.deps, pk).is_none()
-        && assign::selection(c, cfg, &st.deps, pid, false, false).is_some_and(|(keys, first, _)| first == 1 && keys[0] == rk);
+        && assign::selection(c, cfg, &st.deps, pid, false, false)
+            .is_some_and(|(keys, first, _)| first == 1 && keys[0] == rk);
     let mut frontier = if pk == rk || inline_field { vec![pk] } else { vec![pk, rk] };
     let initial = frontier.len();
     let mut index = 0;
+    let record_ty = if mutates && !closes && !st.saturated { addressed_record_type(c, cfg, eid, ek) } else { None };
     while index < frontier.len() {
         if closes && direct_ptr && !iface_ptr && index >= initial { break; }
         let current = frontier[index]; index += 1;
@@ -44,6 +76,9 @@ pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid
         for j in 0..st.deps.len() {
             let d = st.deps[j];
             if current == ek && record.is_some_and(|sid| input_string_field(c, cfg, st, sid, current, d)) {
+                continue;
+            }
+            if current == ek && record_ty.is_some_and(|ty| projected_input_string(c, cfg, st, ty, current, d)) {
                 continue;
             }
             if d.target == current || d.target == pk || d.target == rk
