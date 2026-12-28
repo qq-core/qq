@@ -153,6 +153,31 @@ class Sampling(unittest.TestCase):
             with self.subTest(stack=stack, n=n), self.assertRaises(ValueError):
                 report.rank(dict(self.data, stacks=[[stack, n]]), 2)
 
+    def test_sample_counts_and_locations_at_u64_limit(self):
+        target = "x86_64-linux"
+        limit = (1 << 64) - 1
+        key = f"walk@0x{limit-2:x}"
+        frame = dict(name="walk", image="app", symbol="walk", file="app.qq", line=limit, column=1,
+                     image_start=limit-2, image_end=limit)
+        capture = dict(self.data, method="linux.sigprof", unit="cpu_samples", machine="x86_64", threads=1,
+                       build=dict(receipt(target, "a"), flags=["-t", target, "--profile"]), map_builds=[],
+                       samples=limit, frames={key: frame}, stacks=[[[key], limit]], leaf_sites=[[0, limit-1, limit]],
+                       pc_lines=[[limit-1, "app.qq", limit]])
+        result = report.rank(capture, 1)
+        self.assertEqual(result["sites"][0]["image_offset"], limit-1)
+        self.assertEqual(result["sites"][0]["self_samples"], limit)
+        too_large = limit + 1
+        edits = [
+            dict(samples=too_large, stacks=[[[key], too_large]], leaf_sites=[[0, limit-1, too_large]]),
+            dict(interval_ms=too_large),
+            dict(frames={key: dict(frame, image_end=too_large)}),
+            dict(frames={key: dict(frame, line=too_large)}),
+            dict(pc_lines=[[limit-1, "app.qq", too_large]]),
+        ]
+        for fields in edits:
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                report.rank(dict(capture, **fields), 1)
+
     def native(self, extra=""):
         nm = ("0000000100000000 T __mh_execute_header\n"
               "0000000100000030 t _qqf_1\n" + extra +

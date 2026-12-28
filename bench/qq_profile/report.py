@@ -4,6 +4,10 @@ from collections import Counter
 SCHEMA = "qq.profile.v1"
 
 
+def _u64(value):
+    return type(value) is int and 0 <= value < 2**64
+
+
 def label(frame):
     name = frame["name"]
     if frame.get("file"):
@@ -22,14 +26,14 @@ def _labels(frames, direct):
             raise ValueError("invalid frame identity")
         path, line = frame.get("file"), frame.get("line", 0)
         column = frame.get("column", 0)
-        if type(column) is not int or column < 0 or column and not line:
+        if not _u64(column) or column and not line:
             raise ValueError("invalid source column")
-        if type(line) is not int or line < 0 or line and not path:
+        if not _u64(line) or line and not path:
             raise ValueError("invalid source line")
         if path is not None:
             sym = frame["symbol"]
             if direct:
-                valid = ("image_start" in frame and type(frame["image_start"]) is int
+                valid = ("image_start" in frame and _u64(frame["image_start"])
                          and key == f'{sym}@0x{frame["image_start"]:x}' and line > 0)
             else:
                 valid = sym.startswith("qqf_") and sym[4:].isdigit() and key.split("@", 1)[0] == sym
@@ -37,7 +41,7 @@ def _labels(frames, direct):
                 raise ValueError("source assigned to an unrecognized frame")
         if "image_start" in frame or "image_end" in frame:
             lo, hi = frame["image_start"], frame["image_end"]
-            if type(lo) is not int or type(hi) is not int or not 0 < lo < hi:
+            if not _u64(lo) or not _u64(hi) or not 0 < lo < hi:
                 raise ValueError("invalid native address range")
             ranges.append((lo, hi))
         if path is not None or "image_start" in frame:
@@ -57,14 +61,14 @@ def _sites(profile, keys, top):
     grouped = 0
     located = set()
     for i, pc, n in profile.get("leaf_sites", []):
-        if (type(i) is not int or not 0 <= i < len(stacks) or type(n) is not int or n <= 0):
+        if (not _u64(i) or i >= len(stacks) or not _u64(n) or not n):
             raise ValueError("invalid native leaf site")
         path, weight = stacks[i]
         key = path[-1]
         frame = frames[key]
         start, end = frame.get("image_start"), frame.get("image_end")
         if (start is None
-                or pc is not None and (type(pc) is not int or not start <= pc < end)):
+                or pc is not None and (not _u64(pc) or not start <= pc < end)):
             raise ValueError("invalid native address range")
         accounted[i] += n
         if pc is not None:
@@ -80,8 +84,8 @@ def _sites(profile, keys, top):
             raise ValueError("native leaf counts disagree with stack")
     lines = {}
     for pc, file, line in profile.get("pc_lines", []):
-        if (type(pc) is not int or pc not in located or pc in lines or
-                not isinstance(file, str) or not file or type(line) is not int or line <= 0):
+        if (not _u64(pc) or pc not in located or pc in lines or
+                not isinstance(file, str) or not file or not _u64(line) or not line):
             raise ValueError("invalid instruction location")
         lines[pc] = dict(file=file, line=line)
     hottest = sorted(counts, key=lambda x: (-counts[x], x))[:top]
@@ -100,7 +104,7 @@ def rank(profile, top, focus="", folded=None):
     direct = profile["method"] in ("linux.perf", "linux.sigprof")
     if profile["schema"] != SCHEMA or profile["unit"] != ("cpu_samples" if direct else "thread_samples"):
         raise ValueError("unrecognized profile schema or unit")
-    if (any(type(profile.get(k)) is not int or profile[k] < 1 for k in ("samples", "threads", "interval_ms"))
+    if (any(not _u64(profile.get(k)) or not profile[k] for k in ("samples", "threads", "interval_ms"))
             or profile["threads"] > profile["samples"]):
         raise ValueError("invalid sample count, thread count or interval")
     frames = profile["frames"]
@@ -123,7 +127,7 @@ def rank(profile, top, focus="", folded=None):
         for a in aliases:
             if (any(not isinstance(a[field], str) or not a[field] for field in ("symbol", "name") if field in a)
                     or a.get("file") is not None and (not isinstance(a["file"], str) or not a["file"])
-                    or type(a.get("line", 0)) is not int or a.get("line", 0) < 0):
+                    or not _u64(a.get("line", 0))):
                 raise ValueError("invalid shared symbol metadata")
         if focus and any(focus in a["symbol"] or focus in a.get("name", "")
                          or focus in (a.get("file") or "") for a in aliases):
@@ -132,7 +136,7 @@ def rank(profile, top, focus="", folded=None):
     total = matched = folded_samples = possible = 0
     sources = leaves = unknown = empty = 0
     for stack, n in profile["stacks"]:
-        if (type(n) is not int or n <= 0 or not isinstance(stack, list) or not stack
+        if (not _u64(n) or not n or not isinstance(stack, list) or not stack
                 or any(k not in frames for k in stack) or len(stack) > 1 and "[no stack]" in stack):
             raise ValueError("invalid stack or weight")
         total += n
