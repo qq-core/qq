@@ -4,7 +4,7 @@ use crate::check::CheckOpts;
 use super::init_fs::Dir;
 use crate::sha256::Hasher;
 use std::env;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -75,7 +75,7 @@ fn image(h: &mut Hasher) -> Option<()> {
     use std::os::unix::fs::MetadataExt;
     // A rebuild or replacement changes the inode or status-change time even if mtime is restored.
     let path = if cfg!(target_os = "linux") { PathBuf::from("/proc/self/exe") } else { env::current_exe().ok()? };
-    let m = fs::metadata(path).ok()?;
+    let m = std::fs::metadata(path).ok()?;
     for v in [m.dev(), m.ino(), m.ctime() as u64, m.ctime_nsec() as u64, m.len()] { h.update_u64(v); }
     Some(())
 }
