@@ -17,8 +17,12 @@ _binding(sm const *Sema,sid uint) (uint,uint,str):
   if lhs.kind==EK_IDENT: return (si.var_id,si.var_ty,lhs.s)
  (NO,NO,"")
 
-_keep(sm const *Sema,nopin []byte,lid,ty uint,name str):
- if lid<nopin.len&&_visible(sm,ty)&&name.len!=0&&name!="_": nopin[lid]|=1
+// The x64 local has a debugger stack slot without an address escape.
+pkg const DEBUG_HOME=4
+
+_keep(sm const *Sema,nopin []byte,lid,ty uint,name str,flag byte=1):
+ if lid<nopin.len&&_visible(sm,ty)&&name.len!=0&&name!="_":
+  if flag==1||nopin[lid]==0: nopin[lid]|=flag
 
 pkg reserve(sm const *Sema,fid uint,nopin []byte):
  f=sm.fns[fid]
@@ -28,10 +32,10 @@ pkg reserve(sm const *Sema,fid uint,nopin []byte):
 
 // Follow the planner into nested blocks. A loop counter or compiler
 // temporary without a variable entry can still use a register.
-pkg reserve_block(sm const *Sema,s,n uint,nopin []byte):
+pkg reserve_block(sm const *Sema,s,n uint,nopin []byte,flag byte=1):
  for i..n:
   lid,ty,name=_binding(sm,sm.ctx.ids[s+i])
-  _keep(sm,nopin,lid,ty,name)
+  _keep(sm,nopin,lid,ty,name,flag)
 
 // The high word identifies the checked declaration. Frame displacements are
 // signed 32-bit values. The low word flags parameters and the high word

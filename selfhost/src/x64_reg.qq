@@ -147,7 +147,7 @@ _scan_loop(g *XGen, sc *Scan, st Stmt, s, n, depth uint):
 
 _scan_stmts(g *XGen, sc *Scan, s, n, depth uint):
  sm=g.sm;w=_w_of(depth);wi=_w_of(depth+1)
- if g.debug&&!g.release: dap_slots.reserve_block(sm,s,n,g.loc_nopin[..])
+ if g.debug&&!g.release: dap_slots.reserve_block(sm,s,n,g.loc_nopin[..],dap_slots.DEBUG_HOME)
  for i..n:
   sc.pt++;sid=sm.ctx.ids[s+i];k=sm.ctx.stmts[sid].kind
   sa = sm.ctx.stmts[sid].a; sb = sm.ctx.stmts[sid].b; sc_ = sm.ctx.stmts[sid].c; sd = sm.ctx.stmts[sid].d

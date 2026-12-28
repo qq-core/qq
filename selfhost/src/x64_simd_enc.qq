@@ -254,7 +254,8 @@ pkg struct SeqRef:
  delta int
  need_chk bool
 
-pkg loc_unaliased(g *XGen,lid uint) bool: lid==NO||(lid < g.loc_nopin.len&&g.loc_nopin[lid]==0)
+pkg loc_unaliased(g *XGen,lid uint) bool:
+ lid==NO||(lid < g.loc_nopin.len&&(g.loc_nopin[lid] in 0,dap_slots.DEBUG_HOME))
 
 pkg seq_same(a,b SeqRef) bool: a.arr_lid==b.arr_lid&&a.blid==b.blid&&a.ckind==b.ckind&&a.delta==b.delta
 
