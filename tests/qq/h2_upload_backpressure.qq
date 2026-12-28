@@ -1,0 +1,87 @@
+import std/bytes: read_u32_be
+import std/h2
+import std/hpack
+import std/net
+import std/par
+import std/str
+import h2_peer
+
+const _BODY=0x5f_ffff
+const _SETTINGS="\x00\x04\x00\x5f\xff\xff\x00\x05\x00\x5f\xff\xff"
+const _CREDIT="\x00\x5f\x00\x00"
+const _PATTERN="upload-body-01234"
+
+_tile() str.Buf uses alloc: str.repeat(_PATTERN,512)
+
+_body() str.Buf uses alloc:
+ tile=_tile()
+ data=str.buf_with_cap(_BODY)
+ for _.._BODY/tile.len: data.push(tile.as_str())
+ data.push(tile[.._BODY%tile.len])
+ data
+
+!_receive_upload(srv *net.TcpStream,dl uint) uses alloc io net:
+ expected=_tile();off=1;buf byte[16384]
+ while off<_BODY:
+  start=off%expected.len
+  n=_BODY-off;n min=expected.len-start
+  srv.read_exact_deadline(buf[..n],dl)?
+  assert((buf[..n] as str)==expected.as_str()[start..start+n])
+  off+=n
+ ping=h2.read_frame_deadline(srv,16384,dl)?
+ assert(ping.ftype==h2.FT_PING&&ping.flags==h2.FL_ACK&&ping.sid==0&&ping.payload.as_str()=="uploadok")
+ ack=h2.read_frame_deadline(srv,16384,dl)?
+ assert(h2_peer.settings_ack(&ack))
+
+!_reply(a (net.TcpStream,uint,bool)) uses alloc io net:
+ srv,dl,drain=a
+ head=h2.read_frame_deadline(&srv,16384,dl)?
+ assert(head.ftype==h2.FT_HEADERS&&head.sid==3&&head.flags==h2.FL_END_HEADERS)
+ prefix byte[10];srv.read_exact_deadline(prefix[..],dl)?
+ assert(read_u32_be(prefix[..],0)==(_BODY<<8)&&prefix[4]==h2.FL_END_STREAM)
+ assert(read_u32_be(prefix[..],5)==3&&prefix[9]==_PATTERN[0])
+ wire=str.buf_new()
+ h2.encode_frame(&wire,h2.FT_PING,0,0,"uploadok")?
+ if drain:
+  h2.encode_frame(&wire,h2.FT_SETTINGS,0,0,"\x00\x03\x00\x00\x00\x10")?
+  _=srv.write_str_deadline(wire.as_str(),dl)?
+  wire.clear()
+  _receive_upload(&srv,dl)?
+ fields=str.buf_new()
+ hpack.enc_header(&fields,":status","413",false)
+ hpack.enc_header(&fields,"content-length","16",false)
+ h2.encode_frame(&wire,h2.FT_HEADERS,h2.FL_END_HEADERS,3,fields.as_str())?
+ h2.encode_frame(&wire,h2.FT_DATA,0,3,"upload too ")?
+ h2.encode_frame(&wire,h2.FT_DATA,h2.FL_END_STREAM,3,"large")?
+ _=srv.write_str_deadline(wire.as_str(),dl)?
+ if drain:
+  grant=h2.read_frame_deadline(&srv,16384,dl)?
+  assert(grant.ftype==h2.FT_WINUPD&&grant.sid==0&&grant.payload.as_str()=="\x00\x00\x00\x10")
+  next=h2.read_frame_deadline(&srv,16384,dl)?
+  assert(next.ftype==h2.FT_HEADERS&&next.sid==5&&next.flags==(h2.FL_END_HEADERS|h2.FL_END_STREAM))
+  h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,5,"\x88",dl)?
+ srv
+
+_peer(a (net.TcpStream,uint,bool)) ?net.TcpStream uses alloc io net: _reply(a) !_: return none
+
+!_upload(drain bool) uses alloc io net sync panic:
+ cfg=h2.default_config();dl=net.deadline_after(4000)?
+ cli,srv=h2_peer.after_first(&cfg,_SETTINGS,dl)?
+ h2.write_frame_deadline(&srv,h2.FT_WINUPD,0,0,_CREDIT,dl)?
+ peer=par.go(_peer,(srv,dl,drain))?
+ req=h2.request("POST","one.test","http","/upload")
+ data=_body()
+ req.set_body(data.as_str());req.header("content-length","6291455")
+ reply=cli.send_timeout(&cfg,&req,16,net.deadline_remaining(dl))?
+ assert(reply.status==413&&reply.body.as_str()=="upload too large")
+ if drain:
+  assert(!cli.dead)
+  get=h2.request("GET","one.test","http","/after")
+  next=cli.send_timeout(&cfg,&get,0,net.deadline_remaining(dl))?
+  assert(next.status==200&&!cli.dead)
+ returned=peer.join() else {trap()}
+ returned.close()
+
+test "An early final response survives a backpressured upload frame": _upload(false)?
+
+test "Upload control replies follow the complete DATA frame before reuse": _upload(true)?

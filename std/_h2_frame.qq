@@ -4,7 +4,12 @@ import std/str
 
 pkg const MAX_PAYLOAD=0x00ff_ffff
 pkg const STREAM_ID_MASK=0x7fff_ffff
+pkg const DATA=0
+pkg const END_STREAM=1
+pkg const WINDOW_UPDATE=8
 const _SMALL_PAYLOAD=8
+const _DATA_PREFIX=16384
+const _WINDOW_FRAME=13
 
 pkg header(dst []byte,n uint,ty,flags byte,sid word):
  write_u32_be(dst,0,(n <<8)|(ty as uint))
@@ -23,16 +28,147 @@ pkg encode(out *str.Buf,ty,flags byte,sid word,payload str)!badh2 uses alloc:
  out.reserve(9+n)
  _append(out,ty,flags,sid,payload)
 
+_small(dst bytes,ty,flags byte,sid word,payload str):
+ header(dst,payload.len,ty,flags,sid)
+ for i..payload.len: dst[9+i]=payload[i]
+
 pkg write(c *net.TcpStream,ty,flags byte,sid word,payload str,deadline_ns uint)!net|badh2 uses alloc io net:
  n=payload.len
  if n <=_SMALL_PAYLOAD:
   // SETTINGS acknowledgments, WINDOW_UPDATE and PING fit in this buffer.
   wire byte[9+_SMALL_PAYLOAD]
-  header(wire[..],n,ty,flags,sid)
-  for i..n: wire[9+i]=payload[i]
+  _small(wire[..],ty,flags,sid,payload)
   _=c.write_str_deadline(wire[..9+n] as str,deadline_ns)?
   return
  if n > MAX_PAYLOAD: fail badh2
  wire=str.buf_with_cap(9+n)
  _append(&wire,ty,flags,sid,payload)
  _=c.write_str_deadline(wire.as_str(),deadline_ns)?
+
+// DATA owns the wire until its last byte. Keep control frames behind it in order.
+pkg struct Upload: wire,controls str.Buf,size,sent,control_sent uint
+
+pkg Upload.pending() bool: sent!=0||controls.len>0
+
+_upload_write(c *net.TcpStream,s str,dl uint) uint!net uses io:
+ clock_ns()<dl else net
+ n=c.try_write_some(s) !wouldblock: return 0
+ n>0 else net
+ n
+
+Upload._reply(c *net.TcpStream,s str,dl uint)!net uses alloc io:
+ if pending() {controls.push(s);return}
+ n=_upload_write(c,s,dl)?
+ if n<s.len {controls.push(s);control_sent=n}
+
+pkg Upload.control(c *net.TcpStream,ty,flags byte,sid word,payload str,dl uint,wait bool)!net|badh2 uses alloc io net:
+ if wait: return write(c,ty,flags,sid,payload,dl)?
+ payload.len<=_SMALL_PAYLOAD else badh2
+ b byte[9+_SMALL_PAYLOAD];_small(b[..],ty,flags,sid,payload)
+ _reply(c,b[..9+payload.len] as str,dl)?
+
+pkg struct ReceiveWindow: conn,stream,credit,grant uint,grant_conn,grant_stream bool
+
+pkg ReceiveWindow.charge(n uint)!badh2:
+ n<=conn&&n<=stream else badh2
+ conn-=n;stream-=n;credit+=n
+
+// Each window grows once its own frame has reached the socket.
+pkg Upload.grant_credit(w *ReceiveWindow):
+ if w.grant==0: return
+ done=if controls.len==0: 2*_WINDOW_FRAME else: control_sent
+ if w.grant_conn&&done>=_WINDOW_FRAME {w.conn+=w.grant;w.grant_conn=false}
+ if w.grant_stream&&done>=2*_WINDOW_FRAME {w.stream+=w.grant;w.grant_stream=false}
+ if !w.grant_conn&&!w.grant_stream: w.grant=0
+
+// A closed stream only needs connection credit.
+pkg Upload.window(c *net.TcpStream,w *ReceiveWindow,sid word,final bool,dl uint)!net uses alloc io:
+ !pending() else net
+ b byte[2*_WINDOW_FRAME];inc=w.credit
+ header(b[..],4,WINDOW_UPDATE,0,0);write_u32_be(b[..],9,inc)
+ if !final {header(b[_WINDOW_FRAME..],4,WINDOW_UPDATE,0,sid);write_u32_be(b[..],_WINDOW_FRAME+9,inc)}
+ _reply(c,b[..(if final: _WINDOW_FRAME else: 2*_WINDOW_FRAME)] as str,dl)?
+ w.credit=0
+ w.grant=inc
+ w.grant_conn=true
+ w.grant_stream=!final
+ grant_credit(w)
+
+Upload._step_control(c *net.TcpStream,dl uint) bool!net uses io:
+ w=_upload_write(c,controls[control_sent..] as str,dl)?
+ control_sent+=w
+ if control_sent==controls.len {controls.clear();control_sent=0}
+ w>0
+
+// Drop unsent stream credit and keep connection frames in their original order.
+// An already started stream frame keeps the socket from being reused.
+pkg Upload.finish_reset(c *net.TcpStream,w *ReceiveWindow,dl uint)!net uses alloc io:
+ if sent!=0: return
+ if w.grant_stream:
+  if control_sent>_WINDOW_FRAME: return
+  end=controls.len-_WINDOW_FRAME
+  for i in _WINDOW_FRAME..end:
+   next=controls[i+_WINDOW_FRAME]
+   controls[i]=next
+  controls.truncate(end)
+  if control_sent==end {controls.clear();control_sent=0}
+  w.grant_stream=false
+ while true:
+  while controls.len>0: _step_control(c,dl)? else net
+  grant_credit(w)
+  if w.credit==0: return
+  window(c,w,0,true,dl)?
+
+// The caller keeps the body offset fixed until the first successful write.
+pkg Upload.step(c *net.TcpStream,sid word,body str,off *uint,mfu uint,
+ conn_win,stream_win *int,dl uint) bool!net uses alloc io net:
+ if sent==0&&controls.len>0: return _step_control(c,dl)?
+ n=0
+ if sent==0:
+  avail=if *conn_win<*stream_win: *conn_win else: *stream_win
+  avail>0&&*off<body.len else net
+  n=body.len-*off;n min=mfu;n min=avail as uint
+  n>0 else net
+  if size!=n:
+   // A large negotiated frame only copies its prefix. Later writes borrow the body.
+   prefix=n;prefix min=_DATA_PREFIX
+   size=n
+   wire.clear();wire.reserve(9+prefix)
+   fl byte=if *off+n==body.len: END_STREAM else: 0
+   head byte[9];header(head[..],n,DATA,fl,sid)
+   wire.push(head[..]);wire.push(body[*off..*off+prefix])
+ s=if sent<wire.len: wire[sent..] as str else: body[*off-(9+size-sent)..*off]
+ w=_upload_write(c,s,dl)?
+ if w==0: return false
+ if n!=0 {*off+=n;*conn_win-=n as int;*stream_win-=n as int}
+ sent+=w
+ if sent==9+size {sent=0;size=0}
+ true
+
+// A blocked upload still needs to read the peer under the original deadline.
+pkg wait_upload(c *net.TcpStream,dl uint,read bool)!net uses io net:
+ events=net.POLL_OUT|(if read: net.POLL_IN else: 0)
+ while true:
+  start=clock_ns()
+  ms=net.deadline_remaining(dl);ms>0 else net
+  ready=c.poll_events(events,ms)?
+  if (ready&(net.POLL_ERR|net.POLL_HUP))!=0:
+   read else net
+   return
+  if (ready&events)!=0: return
+  // Interpreters cap a poll at ten seconds. An earlier empty return can be a signal wake.
+  now=clock_ns()
+  now<dl&&now>=start&&now-start>=10_000_000_000 else net
+
+test "Receive credit follows each completed WINDOW_UPDATE ahead of queued replies":
+ win=ReceiveWindow{conn=10 stream=20 grant=7 grant_conn=true grant_stream=true}
+ tx=Upload{controls=str.repeat("x",2*_WINDOW_FRAME+17) control_sent=_WINDOW_FRAME-1}
+ tx.grant_credit(&win)
+ assert(win.conn==10&&win.stream==20)
+ tx.control_sent++
+ tx.grant_credit(&win)
+ win.charge(16)?
+ assert(win.conn==1&&win.stream==4&&win.credit==16)
+ tx.control_sent=2*_WINDOW_FRAME
+ tx.grant_credit(&win)
+ assert(win.conn==1&&win.stream==11&&win.grant==0&&tx.pending())
