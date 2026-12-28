@@ -2,6 +2,7 @@
 /// The transport stays with `std/tls_net` or the adapter in `std/tls_io`.
 
 import std/bytes: read_u16_be,read_u24_be,copy_slice
+import std/crypto
 import std/net;import std/str;import std/tls13;import std/tls_hs;import std/_tls_suite
 
 const ALERT_WARNING byte=1;const ALERT_FATAL byte=2
@@ -108,11 +109,17 @@ _Post.read(ctype byte,data str) ?byte!badtls:
   if left==0: used=0
  none
 
+// Clear live plaintext before making its storage available for reuse.
+pkg clear_plaintext(plain *str.Buf,offset *uint):
+ if plain.len>0: crypto.ct_zero_slice(plain[..])
+ plain.clear()
+ *offset=0
+
 pkg drain(plain *str.Buf,offset *uint,dest bytes) uint:
  if *offset>=plain.len: return 0
  n=copy_slice(dest,plain.as_str()[*offset..])
  *offset+=n
- if *offset==plain.len {plain.clear();*offset=0}
+ if *offset==plain.len: clear_plaintext(plain,offset)
  n
 
 pkg seal_close(tx *tls13.TrafficState,wire []byte) uint!badlen|seqovf uses alloc:

@@ -1,0 +1,31 @@
+import std/net
+import std/str
+import std/tls_net
+
+check_retired(stream *tls_net.TlsStream,length uint) uses mem:
+ assert(stream.rbuf.len==0&&stream.roff==0)
+ assert(stream.rbuf.cap>=length)
+ // Inspect only the initialized bytes in the retained allocation.
+ stream.rbuf.len=length
+ for b in stream.rbuf.as_str(): assert(b==0)
+ stream.rbuf.clear()
+
+test "TLS buffered reads retire plaintext after the final byte":
+ message="left-right"
+ use stream=tls_net.TlsStream{conn=net.TcpStream{fd=-1} rbuf=str.buf_from(message)}
+ prefix byte[5]
+ tail byte[5]
+ assert(stream.read_deadline(prefix[..],0)? ==prefix.len)
+ assert(prefix[..] as str=="left-")
+ assert(stream.rbuf.as_str()==message&&stream.roff==prefix.len)
+ assert(stream.read_deadline(tail[..],0)? ==tail.len)
+ assert(tail[..] as str=="right")
+ check_retired(&stream,message.len)
+
+test "TLS record reads retire the same buffer after a partial buffered read":
+ message="left-right"
+ use stream=tls_net.TlsStream{conn=net.TcpStream{fd=-1} rbuf=str.buf_from(message) roff=5}
+ use output=str.buf_from("prior:")
+ assert(stream.read_record_deadline(&output,0)? ==5)
+ assert(output.as_str()=="prior:right")
+ check_retired(&stream,message.len)
