@@ -1,4 +1,5 @@
-"""Verify event capture with no live compiler or OS sampler."""
+"""Verify C11 event capture without an OS sampler."""
+import argparse
 import copy
 import hashlib
 import json
@@ -74,10 +75,14 @@ class Events(unittest.TestCase):
 
 @unittest.skipUnless(hasattr(os, "wait4") and shutil.which("clang"), "requires POSIX clang")
 class Compiled(unittest.TestCase):
-    @unittest.skipUnless(shutil.which(build.QQ), "requires the self-hosted compiler")
+    qq = build.QQ
+
     def test_compare_relocated_source_paths(self):
-        driver = Path(__file__).parent / "qq_profile/run.py"
-        command = [sys.executable, "-B", driver, "--qq", build.QQ, "--allocations"]
+        compiler = shutil.which(self.qq)
+        if compiler is None:
+            self.fail(f"required qq compiler {self.qq!r} is missing or not executable")
+        driver = Path(__file__).resolve().parent / "qq_profile/run.py"
+        command = [sys.executable, "-B", driver, "--qq", Path(compiler).resolve(), "--allocations"]
         program = ("import first/calc as first\nimport second/calc as second\n"
                    "main() uses io: print_u(first.count(2)+second.count(3))\n")
         with tempfile.TemporaryDirectory() as directory:
@@ -183,4 +188,8 @@ int main(void) {
 
 
 if __name__ == "__main__":
-    unittest.main()
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--qq", default=build.QQ)
+    args, rest = parser.parse_known_args()
+    Compiled.qq = args.qq
+    unittest.main(argv=[sys.argv[0], *rest])

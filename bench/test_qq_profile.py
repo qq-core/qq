@@ -66,6 +66,13 @@ class Mapping(unittest.TestCase):
     def test_inline_escaped_and_synthetic(self):
         self.assertEqual(build.symbols(iter(DEBUG.splitlines(True)), iter(C11.splitlines(True))), FRAMES)
 
+    def test_frame_annotation_preserves_source_checks(self):
+        debug = DEBUG.replace("qq_here=", "qq_here QQ_TEMP=")
+        self.assertEqual(build.symbols(debug.splitlines(), C11.splitlines()), FRAMES)
+        for bad in (debug.replace(',"caf', ',"other'), debug.replace(',7};', ',9};')):
+            with self.subTest(debug=bad), self.assertRaisesRegex(ValueError, "frame locations disagree"):
+                build.symbols(bad.splitlines(), C11.splitlines())
+
     def test_capture_relative_paths_keep_boundaries(self):
         original = r"dir/caf\303\251.qq"
         cases = (

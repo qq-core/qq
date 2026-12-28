@@ -18,7 +18,7 @@ _DEBUG_DECL = re.compile(_HEADER)
 _ENUM = re.compile(r'typedef (uint(?:8|16|32)_t) (qqet_\d+_\w+);')
 _ENUM_NAME = re.compile(r'\bqqet_\d+_\w+\b')
 STRING = r'"(?:[^"\\]|\\.)*"'
-FRAME = re.compile(r'qq_frame qq_here=\{qq_top,(' + STRING + '),(' + STRING + r'),(\d+)\};')
+FRAME = re.compile(r'qq_frame qq_here(?: QQ_TEMP)?=\{qq_top,(' + STRING + '),(' + STRING + r'),(\d+)\};')
 LINE = re.compile(r'^#line (\d+) (' + STRING + ')$')
 
 
