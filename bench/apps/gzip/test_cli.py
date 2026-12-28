@@ -8,6 +8,7 @@ import gzip
 import json
 import os
 import pathlib
+import random
 import stat
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 APP = pathlib.Path(__file__).with_name("main.qq")
+STREAM_ADDRESS_SPACE = 32 << 20
 
 
 def run(binary, source, output, env, level=None):
@@ -68,23 +70,45 @@ def check_short_reads(binary, root, env):
         raise AssertionError(f"fragmented stdin compression failed: {status} {error!r} {named.stderr!r}")
 
 
-def check_streaming(binary, source, block, env):
+def set_stream_address_space_limit():
     import resource
 
+    resource.setrlimit(resource.RLIMIT_AS, (STREAM_ADDRESS_SPACE, STREAM_ADDRESS_SPACE))
+
+
+def check_bounded_compression(binary, root, env):
+    # Both the input and its archive must exceed the child's entire address space.
+    source, archive = (root / name for name in ("bounded-input", "bounded-output.gz"))
+    chunk = 1 << 20
+    rng = random.Random(0)
+    with source.open("xb") as plain:
+        for _ in range(STREAM_ADDRESS_SPACE // chunk + 1):
+            plain.write(rng.randbytes(chunk))
+    done = subprocess.run([binary, source, archive, "6"], capture_output=True, env=env, timeout=60,
+                          preexec_fn=set_stream_address_space_limit)
+    if done.returncode or done.stdout or done.stderr:
+        raise AssertionError(f"bounded compression failed: {done}")
+    if archive.stat().st_size <= STREAM_ADDRESS_SPACE:
+        raise AssertionError("compression fixture no longer bounds output buffering")
+    with source.open("rb") as plain, gzip.open(archive, "rb") as decoded:
+        while block := plain.read(chunk):
+            if decoded.read(len(block)) != block:
+                raise AssertionError("bounded compression changed the decoded bytes")
+        if decoded.read(1):
+            raise AssertionError("bounded compression added decoded bytes")
+
+
+def check_streaming(binary, source, block, env):
     # Both files exceed the child's entire address space. Stored members also cross read boundaries.
-    cap = 32 << 20
-    count = cap // len(block) + 1
+    count = STREAM_ADDRESS_SPACE // len(block) + 1
     member = gzip.compress(block, compresslevel=0, mtime=0)
     with source.open("wb") as out:
         for _ in range(count):
             out.write(member)
 
-    def constrain():
-        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
-
     target = source.with_name("plain")
     done = subprocess.run([binary, "-d", source, target, str(count * len(block))],
-                          capture_output=True, env=env, preexec_fn=constrain)
+                          capture_output=True, env=env, preexec_fn=set_stream_address_space_limit)
     if done.returncode or done.stdout or done.stderr:
         raise AssertionError(f"bounded extraction failed: {done}")
     with target.open("rb") as plain:
@@ -318,6 +342,7 @@ def main() -> int:
         extract(0, "0")
         if sys.platform == "linux":
             check_short_reads(binary, root, child_env)
+            check_bounded_compression(binary, root, child_env)
             check_streaming(binary, joined, original, child_env)
         bad = run(binary, source, root / "bad-level.gz", child_env, "2")
         if bad.returncode == 0:
