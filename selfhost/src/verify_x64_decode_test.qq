@@ -1,6 +1,7 @@
 import verify_x64_decode: decode,XK_OTHER,XK_SHR,XMeta,XV_SHR_CL
 import verify_x64_state: mem_invalidate_span,mem_store,range_set
 import verify_x64_state: XSt,eq_copy,range_add,range_exact,range_floor_one,transfer
+import x64_asm: asm_new,R10,R13
 
 test "Win64 thread identity consumes exactly one GS load into RAX":
  code="\x90\x65\x48\x8b\x04\x25\x30\x00\x00\x00\xc3"
@@ -160,3 +161,14 @@ test "x64 memory writes use the same destination with immediate and register shi
  _writes("\x0f\xba\xe9\x03",2,0)
  _writes("\x66\x0f\x3a\x14\xcf\x00",1<<7,0)
  _writes("\x66\x0f\x3a\x17\xcf\x00",1<<7,0)
+
+test "indexed immediate stores have their exact operand width":
+ want=["\x43\xc6\x44\x55\xf0\x78","\x66\x43\xc7\x44\x55\xf0\x78\x56",
+  "\x43\xc7\x44\x55\xf0\x78\x56\x00\x00","\x4b\xc7\x44\x55\xf0\x78\x56\x00\x00"]
+ for i..want.len:
+  width uint=1<<i
+  use a=asm_new()
+  a.store_idx_i(R13,R10,1,-16,0x5678,width)
+  assert(a.code.as_str()==want[i])
+  d=decode(a.code.ptr,0,a.code.len)
+  assert(d.ok&&d.mem_write&&d.mem_width==width&&d.len==a.code.len)

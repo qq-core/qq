@@ -187,9 +187,9 @@ Asm.store_idx(base,idx,sc uint,disp int,src,nb uint) uses alloc:
  sib_rm(src,base,idx,sc,disp)
 
 Asm.store_idx_i(base,idx,sc uint,disp,imm int,nb uint) uses alloc:
- _rex(nb!=1&&nb!=4,0,idx,base,false)
- u8(if nb==1: 0xc6 else: 0xc7);sib_rm(0,base,idx,sc,disp)
- if nb==1: u8(imm as uint) else: u32(imm as uint)
+ if nb==2: u8(0x66)
+ _rex(nb==8,0,idx,base,false);u8(if nb==1: 0xc6 else: 0xc7);sib_rm(0,base,idx,sc,disp)
+ if nb==1: u8(imm as uint) elif nb==2 {u8(imm as uint);u8((imm as uint)>>8)} else: u32(imm as uint)
 
 // --- Integer ALU ---
 Asm.alu_rr(g, dst, src uint) uses alloc:
