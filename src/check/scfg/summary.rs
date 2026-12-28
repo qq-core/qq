@@ -217,7 +217,8 @@ fn update_indirect(
     for (ti, t) in c.types.tys.iter().enumerate() {
         let (params, ret, shift, mut aliases) = match t {
             Ty::FnPtr { params, ret, .. } => (params, ret, 0, false),
-            Ty::Closure { params, ret, effects, .. } => (params, ret, 1, effects.0 & (Effects::MEM.0 | Effects::STATE.0) != 0),
+            Ty::Closure { params, ret, effects, .. } =>
+                (params, ret, 1, effects.0 & (Effects::MEM.0 | Effects::STATE.0) != 0),
             _ => continue,
         };
         // Reuse the destination's wide row so repeated passes add facts in place.
@@ -231,7 +232,8 @@ fn update_indirect(
             let f = &c.fns[fid.0 as usize];
             if !f.fits_callback_errors(t) || f.recv.is_some() || f.recv_enum.is_some()
                 || f.params.len() != params.len() + shift || f.ret != *ret
-                || !f.params[shift..].iter().zip(params).all(|(p, ty)| p.1 == *ty || (shift == 0 && c.types.fn_param_accepts(p.1, *ty))) { continue; }
+                || !f.params[shift..].iter().zip(params).all(|(p, ty)|
+                    p.1 == *ty || (shift == 0 && c.types.fn_param_accepts(p.1, *ty))) { continue; }
             found = true;
             aliases |= captures;
             if shift == 0 {
@@ -252,7 +254,8 @@ fn update_indirect(
             let shift = shift as u32;
             for edge in &sum.stores[start..end] {
                 if shift != 0 && edge.src_slot <= shift { continue; }
-                let dst_slot = if shift != 0 && (edge.dst_slot <= shift || edge.dst_slot as usize > params.len() + shift as usize) {
+                let dst_slot = if shift != 0 && (edge.dst_slot <= shift
+                    || edge.dst_slot as usize > params.len() + shift as usize) {
                     0
                 } else {
                     edge.dst_slot.saturating_sub(shift)
@@ -309,7 +312,8 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
     let mut sum = Summary {
         scalar_projections: scalar_projection::ScalarProjections::default(),
         slots: SlotTable::default(), externs: Vec::new(), return_globals: Vec::new(), converged: false,
-        open_world: c.library_mode || !c.fns.iter().any(|f| f.module == 0 && !f.is_test && f.recv.is_none() && f.recv_enum.is_none() && f.name == "main"),
+        open_world: c.library_mode || !c.fns.iter().any(|f|
+            f.module == 0 && !f.is_test && f.recv.is_none() && f.recv_enum.is_none() && f.name == "main"),
         fns: c.fns.iter().map(|f| {
             let is_arena = is_arena_receiver(c, f);
             FnSummary {
@@ -321,7 +325,8 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
         }).collect(),
         iface: c.types.ifaces.iter().map(|i| vec![FnSummary::default(); i.methods.len()]).collect(),
         iface_has: c.types.ifaces.iter().map(|i| vec![false; i.methods.len()]).collect(),
-        iface_stores: c.types.ifaces.iter().map(|i| vec![Vec::new(); i.methods.len()]).collect(), invoke_args: vec![Vec::new(); c.fns.len()],
+        iface_stores: c.types.ifaces.iter().map(|i| vec![Vec::new(); i.methods.len()]).collect(),
+        invoke_args: vec![Vec::new(); c.fns.len()],
         capture_writes: vec![Vec::new(); c.fns.len()], return_closures: Vec::new(),
         stores: Vec::new(), intra_edges: Vec::new(), indexed_stores: 0, close_paths: vec![Vec::new(); c.fns.len()],
         read_records: Vec::new(),
@@ -362,7 +367,8 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
             if CACHE_LEAVES && round != 0 && helper.is_none() && !has_calls[fid.0 as usize] { continue; }
             let sig = &c.fns[fid.0 as usize];
             let old_len = (sum.stores.len(), sum.intra_edges.len());
-            let rows = |s: &Summary| s.capture_writes[fid.0 as usize].len() + s.invoke_args[fid.0 as usize].len() + s.close_paths[fid.0 as usize].len()
+            let rows = |s: &Summary| s.capture_writes[fid.0 as usize].len()
+                + s.invoke_args[fid.0 as usize].len() + s.close_paths[fid.0 as usize].len()
                 + s.returned_global_count(fid.0) + s.return_closures.get(fid.0 as usize).map_or(0, Vec::len);
             let old_rows = rows(&sum);
             let mut ast = if let Some(&ty) = helper { super::cleanup::summary(c, &sum, ty) }
@@ -373,7 +379,8 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
                     slot_load::owned_slot_result(c, sig, ast)
                 };
             // Dispatch passes a separately allocated environment. Only its pack site owns this check.
-            if ast.glob_p & 1 != 0 && sig.recv.is_some_and(|s| c.types.structs[s.0 as usize].erased_signature.is_some()) {
+            if ast.glob_p & 1 != 0
+                && sig.recv.is_some_and(|s| c.types.structs[s.0 as usize].erased_signature.is_some()) {
                 ast.glob_p &= !1;
             }
             sum.fns[fid.0 as usize].wide = ast.wide;
