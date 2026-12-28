@@ -75,12 +75,28 @@ info args
 
 Find the slice with `len = 4096`. If GDB calls it `recent`, type `print recent.len`. With the Linux x86-64 SDK for qq 0.8.21 you’ll see `qqv_1`, so type `print qqv_1.len`. Both print `$1 = 4096`. Type `continue` to see the report, then `quit` to leave GDB.
 
-To use the value printers, start LLDB or GDB with the script from a trusted copy of qq.
+## Read a string in GDB or LLDB
+
+Look at the last argument in `info args`. Notice the pointer and `len = 9`. Let’s read those nine bytes as a string.
+
+From `examples/latency` in a trusted checkout, start GDB with its value printer.
 
 ```sh
-lldb -o 'command script import /path/to/qq/editors/vscode/qq_lldb.py' ./app
-gdb -iex 'source /path/to/qq/editors/vscode/qq_gdb.py' ./app
+gdb -q -iex 'source ../../editors/vscode/qq_gdb.py' ./app
 ```
+
+If you prefer LLDB, load its printer instead.
+
+```sh
+lldb -o 'command script import ../../editors/vscode/qq_lldb.py' ./app
+```
+
+The last parameter of `summarize` is `endpoint`. If you built `app` with the Linux x86-64 SDK for qq 0.8.21, the debugger calls it `qqv_2`. Use that name in step 3.
+
+1. In either debugger, type `b report.qq:30` to set the same breakpoint as before.
+2. Type `run --demo /checkout`.
+3. In GDB, type `print endpoint`. In LLDB, type `frame variable endpoint`. Both show `"/checkout"`.
+4. Type `continue` to see the report, then `quit`.
 
 ## Inspect a direct Linux build
 
