@@ -97,8 +97,8 @@ def check_imports(binaries, sdk):
             "lower_place", "lower_util", "optional_address", "partial",
             "projection_cleanup", "ptr_copy", "ptr_index", "reach", "read", "rel", "replacement",
             "reservation", "reserved", "row", "send_diagnostic", "slot_load", "slots", "solve", "state",
-            "storage", "store_order", "string_fields", "sum_replace", "sum_storage", "table", "table_value",
-            "temp_receiver", "temps",
+            "storage", "store_order", "string_fields", "sum_replace", "sum_stability", "sum_storage", "table",
+            "table_value", "temp_receiver", "temps",
         ),
         "doc": (
             "builtin", "comments", "exports", "expr", "fence", "fields", "html", "members", "receiver", "test_source",
@@ -113,10 +113,10 @@ def check_imports(binaries, sdk):
             "fmt", "sdk_hint", "test_output", "test_paths", "update", "view",
         ),
         "lsp": ("actions", "analysis", "builtins", "lookup", "symbols", "sync", "uri", "watch", "wire"),
-        "interp": ("dpor", "float", "mt_wait", "shadow", "word"),
+        "interp": ("dpor", "float", "mt_ctx", "mt_wait", "shadow", "word"),
         "pkg": (
             "cache_paths", "fetch", "lock", "lock_audit", "paths", "publish", "semver", "source", "spec",
-            "tree_output", "vendor",
+            "tree_output", "unpack", "vendor",
         ),
         "cgen": (
             "accept_flags", "capture", "child_signal", "clock_ns", "cond", "crc32", "fd_result", "fs_at",
@@ -166,7 +166,7 @@ def check_imports(binaries, sdk):
         ),
         "x64": (
             "arith_pair", "asm", "bounds", "bt", "cfi", "compact", "copy_loop", "count", "crc", "ext_norm",
-            "fp_vec", "frame_alu", "fs_at", "icf", "linux_alloc", "linux_cap", "linux_fs", "linux_net",
+            "fp_vec", "frame_alu", "fs_at", "icf", "lea", "linux_alloc", "linux_cap", "linux_fs", "linux_net",
             "linux_proc", "linux_reactor", "linux_signal", "lit_iter", "lock_range", "mul_add", "narrow_div",
             "narrow_logic", "opt2", "ret_copy", "rev_scan", "rmw", "rt_linux", "rt_sys", "rt_win", "scalar",
             "scalar_rhs", "sha2", "simd", "simd_enc", "stack_idx", "trap", "vec", "win_args", "win_cap", "win_fs",
@@ -186,20 +186,22 @@ def check_imports(binaries, sdk):
     )
     clean += tuple(source / f"{name}.qq" for name in frontend)
     mir = (
-        "alloc", "bce", "c11", "coalesce", "combine", "constants", "diagnostics", "entry", "flow", "forward",
-        "gvn", "inline", "ir", "licm", "loans", "locations", "lower", "lower_state", "lower_unsigned", "native",
-        "opt", "option", "owner", "replay", "rotate", "sequence", "source", "wasm", "wasm_cost", "x64",
+        "alloc", "bce", "c11", "c11_scan", "coalesce", "combine", "constants", "diagnostics", "entry", "flow",
+        "forward", "gvn", "inline", "ir", "licm", "loans", "locations", "lower", "lower_state", "lower_unsigned",
+        "membership", "native", "opt", "option", "owner", "replay", "rotate", "scan", "sequence", "source",
+        "wasm", "wasm_cost", "x64",
     )
     clean += tuple(source.parent / "mir" / f"mir_{name}.qq" for name in mir)
     tooling = (
-        "autofix", "cli_refactor", "dap_build", "dap_io", "dap_launch", "explain", "find_rows", "help",
-        "help_commands", "init", "load_dirs", "lsp_rename_graph", "mod_cache", "mod_cache_c_tool", "mod_cache_codec",
-        "mod_cache_io", "mod_cache_schema", "mod_cache_verify_body", "reexport", "refs_args", "refs_callees",
-        "sqlite_imports", "test_hooks",
+        "autofix", "cli_refactor", "dap_build", "dap_dwarf", "dap_io", "dap_launch", "dap_slots", "explain",
+        "find_rows", "help", "help_commands", "init", "load_dirs", "lsp_rename_graph", "mod_cache",
+        "mod_cache_c_tool", "mod_cache_codec", "mod_cache_edit", "mod_cache_io", "mod_cache_schema",
+        "mod_cache_verify_body", "reexport", "refs_args", "refs_callees", "sqlite_imports", "test_hooks",
     )
     support = (
-        "bk_fp_loop", "bk_tco", "byte_count", "byte_lane", "c_hdr_guard", "c_hdr_slice", "c_link", "cgen_line_paths",
-        "cgen_open_fd", "cgen_stdin", "clock_rt", "debug_elf", "direct_float", "dwarf_line", "eh_frame", "elf64",
+        "bk_fp_loop", "bk_tco", "byte_count", "byte_lane", "c_chunk_order", "c_hdr_guard", "c_hdr_slice", "c_link",
+        "cgen_line_paths", "cgen_open_fd", "cgen_stdin", "clock_rt", "debug_elf", "direct_float", "dwarf_line",
+        "eh_frame", "elf64",
         "f32_loop", "infer_lambda_recovery", "linux_abi", "linux_ipv6", "linux_ipv6_asm", "linux_sync", "macho_dyn",
         "macho_symbols", "magic", "mir_bridge_traps", "pe", "pe_crt_exports", "pe_exports", "reg_alloc",
         "rv_packed_opt", "rv_rhs", "safety_backing", "stack_limit", "trap_table", "verify_x64_cmp", "word_icf",
