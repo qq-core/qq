@@ -2,6 +2,7 @@
 """Check receipt validation with and without Python assertions."""
 
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from ci_registry import Registry, Variant
+from ci_registry.backends import suites as backend_suites
+from verify_hosted_compiler import check_linux_compiler, run_child
 from verify_output import run_probe
 from verify_receipts import check_receipt_schema, replay_counts
 
@@ -95,6 +99,56 @@ class ReceiptSchema(unittest.TestCase):
                 self.artifact.write_bytes(data)
                 with self.assertRaisesRegex(ValueError, message):
                     replay_counts(probe, "riscv32-raw", self.artifact, self.verified, raw_data=suffix)
+
+
+    def test_hosted_child_receipt_and_bytes_must_agree(self):
+        root = self.artifact.parent
+        compiler = root / "compiler"
+        elf = bytearray(64)
+        elf[:7] = b"\x7fELF\x02\x01\x01"
+        elf[18:20] = b"\x3e\0"
+        compiler.write_bytes(elf)
+        data = bytes(elf)
+        compiler.with_suffix(".child").write_bytes(data)
+        reference = compiler.with_suffix(".reference")
+        args = (root / "qq", root / "probe", root, self.target, compiler, {}, True)
+        expected = dict(self.verified, artifact_bytes=len(data),
+                        artifact_sha256=hashlib.sha256(data).hexdigest())
+        wrong_counts = dict(expected, verified_instructions=10)
+        for receipt, reference_data, stderr, diagnostic in (
+            (wrong_counts, data, b"", "fixture receipt differs"),
+            (expected, data + b"!", b"", "fixture bytes differ"),
+            (expected, data, b"warning\n", "fixture build exit 0, stderr"),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                reference.write_bytes(reference_data)
+                result = subprocess.CompletedProcess([], 0, json.dumps(receipt).encode(), stderr)
+                with (patch("verify_hosted_compiler.direct_runner", return_value=()),
+                      patch("verify_hosted_compiler.build_receipt", return_value=expected),
+                      patch("verify_hosted_compiler.subprocess.run", return_value=result),
+                      self.assertRaisesRegex(ValueError, diagnostic)):
+                    check_linux_compiler(*args)
+
+    def test_hosted_ci_runs_each_linux_compiler_group(self):
+        jobs = backend_suites(Registry("qq", "qqc", self.artifact.parent))
+        groups = [job.args[job.args.index("--group") + 1] for _, job in jobs
+                  if isinstance(job, Variant) and job.script == "verify_output" and "--run-hosted-linux" in job.args]
+        self.assertCountEqual(groups, ("x64", "x64-dev", "a64-rv64", "a64-rv64-dev"))
+
+    def test_hosted_child_must_run_the_division_case(self):
+        root = self.artifact.parent
+        source = root / "fixture.qq"
+        for release in (False, True):
+            with self.subTest(release=release):
+                bounds_site = b" (bounds) at fixture.qq:4" if release else b""
+                runs = (
+                    subprocess.CompletedProcess([], 0, b"164\n", b""),
+                    subprocess.CompletedProcess([], 1, b"", b"qq trap 0x05" + bounds_site + b"\n"),
+                    subprocess.CompletedProcess([], 0, b"164\n", b""),
+                )
+                with (patch("verify_hosted_compiler.subprocess.run", side_effect=runs),
+                      self.assertRaisesRegex(ValueError, "division.*expected")):
+                    run_child((), self.artifact, source, release, root, {})
 
 
 class VerifierProbeResult(unittest.TestCase):

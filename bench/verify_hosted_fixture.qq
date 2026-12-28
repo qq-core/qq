@@ -1,0 +1,14 @@
+struct Record: left uint,right uint
+pick(i uint) uint:
+ values=[17 as uint,23 as uint,41 as uint]
+ values[i]
+divide(v uint) uint:
+ (861 as uint)/v
+call(r Record) uint:
+ pick(r.left)+divide(r.right)
+main() int uses io alloc:
+ i=(if os.argv(1)=="bounds": 3 else: 2) as uint
+ d=(if os.argv(1)=="division": 0 else: 7) as uint
+ n=call(Record{left: i,right: d})
+ io.println(f"{n}")
+ 0

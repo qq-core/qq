@@ -1647,50 +1647,23 @@ def mutate_x64(probe_exe: Path, tgt: str, raw: bytes, foff: int, fsz: int, td: P
               td, "reserved_bsf_prefix", "illegal")
 
 
-COMPILER_TARGETS = {
-    "x64": ("x86_64-windows", "x86_64-linux"),
-    "a64-rv64": ("aarch64-linux", "aarch64", "riscv64-linux"),
-}
-COMPILER_GROUPS = {
-    name if release else f"{name}-dev": (targets, release)
-    for name, targets in COMPILER_TARGETS.items()
-    for release in (True, False)
-}
-
-
-def replay_compiler(qq, probe, target, output, env, release):
-    source = ROOT / "selfhost/src/main.qq"
-    proof = replay_receipt(qq, probe, target, source, output, env, release=release)
-
-    # A build without either flag takes the ordinary CLI path.
-    ordinary = output.with_name(output.name + "_ordinary")
-    args = ["--release"] if release else []
-    subprocess.run([qq, "build", *args, "-t", target, "-o", ordinary, source], env=env, check=True, timeout=60)
-    if ordinary.read_bytes() != output.read_bytes():
-        raise ValueError(f"{target} {output} ordinary compiler build differs from verified output")
-    return proof
-
-
 def main():
+    from verify_hosted_compiler import COMPILER_GROUPS, run_compilers
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     ap.add_argument("--group", choices=("fixtures", *COMPILER_GROUPS), help="run a verification suite group")
+    ap.add_argument("--run-hosted-linux", action="store_true", help="run Linux compilers and their output")
     args = ap.parse_args()
+    if args.run_hosted_linux and args.group == "fixtures":
+        ap.error("--run-hosted-linux requires a hosted compiler group")
     qq = str(args.qq.resolve())
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
 
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s).resolve()
         probe_exe = build_probe(qq, ROOT, td, env)
-        for group, (targets, release) in COMPILER_GROUPS.items():
-            if args.group is not None and args.group != group:
-                continue
-            profile = "release" if release else "dev"
-            for target in targets:
-                output = td / f"{target}-{profile}"
-                proof = replay_compiler(qq, probe_exe, target, output, env, release)
-                print(f"  PASS {target:15s} {profile:7s} compiler bytes match and receipt replay agrees "
-                      f"({proof['verified_functions']} functions)")
+        run_compilers(args.group, qq, probe_exe, ROOT, td, env, run_linux=args.run_hosted_linux)
         if args.group in COMPILER_GROUPS:
             return
 

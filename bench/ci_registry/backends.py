@@ -2,6 +2,7 @@ from . import Variant
 
 
 def suites(c):
+    hosted = (*c.sh, "--run-hosted-linux", "--group")
     return [
         ("diff_fuzz", [*c.sh, "--stage0", c.qqc, "--batches", "4", "--jobs", "1", "--all-qemu"]),
         ("test_a64_traps", c.sh),
@@ -32,10 +33,10 @@ def suites(c):
         ("test_x64_wrapper_inline", c.sh),
         ("test_x64_in_fast", ["--compiler", c.qq]),
         ("test_fd_width_direct", [*c.sh, "--require-wasi"]),
-        # Run compiler receipt comparisons in separate jobs by target family and profile.
+        # Run compiler receipt comparisons and Linux children by target family and profile.
         ("verify_output", (*c.sh, "--group", "fixtures")),
-        ("verify_output_x64", Variant("verify_output", (*c.sh, "--group", "x64"), lambda: None)),
-        ("verify_output_a64_rv64", Variant("verify_output", (*c.sh, "--group", "a64-rv64"), lambda: None)),
-        ("verify_output_x64_dev", Variant("verify_output", (*c.sh, "--group", "x64-dev"), lambda: None)),
-        ("verify_output_a64_rv64_dev", Variant("verify_output", (*c.sh, "--group", "a64-rv64-dev"), lambda: None)),
+        ("verify_output_x64", Variant("verify_output", (*hosted, "x64"), lambda: None)),
+        ("verify_output_a64_rv64", Variant("verify_output", (*hosted, "a64-rv64"), lambda: None)),
+        ("verify_output_x64_dev", Variant("verify_output", (*hosted, "x64-dev"), lambda: None)),
+        ("verify_output_a64_rv64_dev", Variant("verify_output", (*hosted, "a64-rv64-dev"), lambda: None)),
     ]
