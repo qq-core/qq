@@ -1,0 +1,41 @@
+import std/http
+import std/str
+
+test "HTTP per-request head caps include the final CRLF and do not count body or pipeline bytes":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?)?
+ srv=sv.accept_conn()?
+ first="POST /first HTTP/1.1\r\nHost: localhost\r\nContent-Length: 112\r\n\r\n"
+ second="GET /second HTTP/1.1\r\nHost: localhost\r\n\r\n"
+ third="GET /third HTTP/1.1\r\nHost: localhost\r\n\r\n"
+ payload=str.repeat("payload",16)
+ wire=f"{first}{payload}{second}{third}"
+ _=cli.write_raw(wire,2000)?
+ for cap in [0,65_537]:
+  invalid=false
+  _=srv.read_req(7,2000,2000,max_head=cap) !limit {invalid=true;http.Req{}}
+  assert(invalid&&srv.is_open())
+ a=srv.read_req(1024,2000,2000,max_head=first.len)?
+ assert(a.method()=="POST"&&a.body()==payload.as_str())
+ b=http.read_req_keepalive(&srv,0,2000,2000,max_head=second.len)?
+ assert(b.path()=="/second"&&srv.is_open())
+ outside=false
+ _=srv.read_req(0,2000,2000,max_head=third.len-1) !badhttp {outside=true;http.Req{}}
+ assert(outside&&!srv.is_open())
+
+test "HTTP read_req retains the default 64 KiB head limit":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?)?
+ srv=sv.accept_conn()?
+ prefix="GET / HTTP/1.1\r\nHost: localhost\r\nX-Padded: "
+ tail="\r\n\r\n"
+ data=str.repeat("a",65_536-prefix.len-tail.len)
+ wire=f"{prefix}{data}{tail}"
+ _=cli.write_raw(wire,5000)?
+ q=srv.read_req(0,5000,5000)?
+ assert(q.header("X-Padded")==data.as_str()&&srv.is_open())
+ over=f"{prefix}{data}a{tail}"
+ _=cli.write_raw(over,5000)?
+ outside=false
+ _=srv.read_req(0,5000,5000) !badhttp {outside=true;http.Req{}}
+ assert(outside&&!srv.is_open())

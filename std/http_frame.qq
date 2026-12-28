@@ -17,11 +17,11 @@ pkg struct Head:
 
 struct RState:
  got_hdr,close_delim,is_ch,in_tr,keep_alive,forbid_content,raw_query bool
- boff,need,lim_body,cap_lim,scan_pos,scan_tot,scan_meta,pending,trailers,interim,msg_end uint
+ boff,need,lim_body,cap_lim,scan_pos,scan_tot,scan_meta,pending,trailers,interim,msg_end,head_limit uint
 _no_framing(st uint) bool: st < 200||st==204
 pkg no_body_st(st uint) bool: _no_framing(st)||st==304
-_find_hdr_end_from(s str,start uint) ?uint:
- lim=if s.len > _http_head.MAX_BYTES: _http_head.MAX_BYTES else: s.len
+_find_hdr_end_from(s str,start uint,max_head uint=_http_head.MAX_BYTES) ?uint:
+ lim=if s.len > max_head: max_head else: s.len
  if start>=lim: return none
  off=str.find(s[start..lim],"\r\n\r\n")?
  start+off+2
@@ -196,17 +196,18 @@ pkg decode(raw *str.Buf,hs *vec.Vec<http.Header>,max_body,kind uint) Head!badhtt
  _finish(raw,h,max_body,kind)?
 _read_limit(prefix,body uint) uint: if body>_U64_MAX-prefix: _U64_MAX else: prefix+body
 
-_rstate_new(max_body uint,no_body bool,keep_alive bool=false,raw_query bool=false) RState:
+_rstate_new(max_body uint,no_body bool,keep_alive bool=false,raw_query bool=false,
+ max_head uint=_http_head.MAX_BYTES) RState:
  lb=if !no_body&&max_body < _U64_MAX: max_body+1 else: max_body
- cl=_read_limit(_http_head.MAX_BYTES,lb)
- RState{=keep_alive, =raw_query,need=cl,lim_body=lb,cap_lim=cl}
+ cl=_read_limit(max_head,lb)
+ RState{=keep_alive, =raw_query,need=cl,lim_body=lb,cap_lim=cl,head_limit=max_head}
 _rstate_step(st *RState,raw *str.Buf,prev,max_body,kind uint,
  hs *vec.Vec<http.Header>,head *Head) uint uses alloc:
  is_req=kind==REQUEST
  s=raw.as_str()
  scan=if prev>=3: prev - 3 else: 0
  while !st.got_hdr:
-  he=_find_hdr_end_from(s,scan) else return if raw.len>=_http_head.MAX_BYTES: EBAD else: MORE
+  he=_find_hdr_end_from(s,scan,st.head_limit) else return if raw.len>=st.head_limit: EBAD else: MORE
   hs.clear()
   h=_parse_head(s,he,kind,hs,st.raw_query) else {
    if is_req||_http_head.unfold_response(raw,he)==he: return EBAD
@@ -273,10 +274,11 @@ _take_continue(st const *RState,h Head,hs const *vec.Vec<http.Header>,raw const 
 
 /// Reads one message. Persistent connections keep any extra bytes in `rbuf`.
 pkg read_tcp(c *net.TcpStream,rbuf ?*str.Buf,max_body,kind,dl uint,ready uint=0,
- raw_query bool=false) (str.Buf,vec.Vec<http.Header>,Head,bool)!net|badhttp|limit|eof uses alloc io net:
+ raw_query bool=false,
+ max_head uint=_http_head.MAX_BYTES) (str.Buf,vec.Vec<http.Header>,Head,bool)!net|badhttp|limit|eof uses alloc io net:
  raw=if b=rbuf: b.take() else: str.buf_new()
  hs=vec.new<http.Header>();h=Head{}
- st=_rstate_new(max_body,kind==_HEAD||kind==REQUEST,kind==REQUEST||rbuf!=none,raw_query)
+ st=_rstate_new(max_body,kind==_HEAD||kind==REQUEST,kind==REQUEST||rbuf!=none,raw_query,max_head)
  check_expect=kind==REQUEST
  rc=if raw.len==0: MORE else: _rstate_step(&st,&raw,0,max_body,kind,&hs,&h)
  if rc==MORE:
