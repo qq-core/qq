@@ -8,12 +8,19 @@ import subprocess
 import tempfile
 
 from pkg_test_cases import require_cases
+from seed_fixture import seed_copy
 from test_pkg_mvs import Project, V, run as run_json
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _require_assertions():
+    if not __debug__:
+        raise SystemExit('package link checks require Python assertions')
+
+
 def check(root, qq, qqc):
+    _require_assertions()
     ws = root / 'workspace'
     app, other = ws / 'app', ws / 'other'
     adapter, bridge = root / 'adapter', root / 'cbridge'
@@ -97,6 +104,8 @@ def check(root, qq, qqc):
 
 
 def check_shared_snapshot(root, qq, qqc):
+    _require_assertions()
+    qqc = seed_copy(root, qqc, forward_to=qq)
     project = Project(root, qq, qqc)
     project.select('workspace/first', common=V)
     workspace = project.app.parent
@@ -140,6 +149,7 @@ def main():
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
     parser.add_argument('--qqc', type=Path, default=ROOT / 'target/release/qqc')
     args = parser.parse_args()
+    _require_assertions()
     with tempfile.TemporaryDirectory(prefix='qq-lock-only-link-') as directory:
         check(Path(directory).resolve(), args.qq.resolve(), args.qqc.resolve())
     with tempfile.TemporaryDirectory(prefix='qq-shared-link-') as directory:
