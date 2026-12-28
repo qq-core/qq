@@ -70,7 +70,7 @@ pkg read_u64(p const *byte,o uint) uint {read_u32(p,o)|(read_u32(p,o+4) <<32)}
 pkg read_i8(p const *byte,o uint) int {trust { (p[o] as i8) as int}}
 pkg read_i32(p const *byte,o uint) int { (((read_u32(p,o)) <<32) as int)>>32}
 
-struct _MRM: next,md,reg,rm,base,index,scale uint,disp int,ok,has_sib,has_index,is_rip bool
+struct _MRM: next,reg,rm uint,disp int,md,base,index,scale byte,ok,has_sib,has_index,is_rip bool
 
 // Without REX, byte registers 4..7 write AH, CH, DH and BH.
 _gpr_mask(wm,rx uint,byte_op bool) uint: if byte_op&&rx==0: (wm&15)|(wm>>4) else: wm
@@ -79,8 +79,8 @@ _gpr_mask(wm,rx uint,byte_op bool) uint: if byte_op&&rx==0: (wm&15)|(wm>>4) else
 _store(m const *_MRM,off,width uint,extra uint=0,wm uint=0,xmm bool=false,wide bool=false) XDec:
  XDec{
   ok=true len=m.next+extra - off kind=if xmm: XK_XMM_STORE else: XK_OTHER reg=if xmm: m.reg else: 0
-  wmask=wm mem_base=m.base mem_width=width mem_write=width!=0 mem_wide=wide
-  mem_indexed=m.has_index mem_index=m.index mem_scale=m.scale imm=m.disp
+  wmask=wm mem_base=m.base as uint mem_width=width mem_write=width!=0 mem_wide=wide
+  mem_indexed=m.has_index mem_index=m.index as uint mem_scale=m.scale as uint imm=m.disp
  }
 
 _write_rm(m const *_MRM,off,width,rx uint,extra uint=0,wm uint=0) XDec:
@@ -108,7 +108,8 @@ _dec_mrm(p const *byte,pos,end,rx uint) _MRM:
   elif md==2: dl=4
  if cur+dl > end: return _MRM{ok=false}
  dv=if dl==1: read_i8(p,cur) elif dl==4: read_i32(p,cur) else: 0
- _MRM{ok=true next=cur+dl md=md reg=rg rm=rm base=bs index=ix scale=sc has_sib=hs has_index=hi is_rip=rip disp=dv}
+ _MRM{ok=true next=cur+dl md=md as byte reg=rg rm=rm base=bs as byte index=ix as byte scale=sc as byte
+  has_sib=hs has_index=hi is_rip=rip disp=dv}
 
 _lock_prefix_ok(p const *byte,op_off,end,rx,pfx uint) bool:
  if pfx!=0&&pfx!=0x66: return false
@@ -285,7 +286,7 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
    if m.md!=3:
     return XDec{
      ok=true len=m.next - off kind=XK_XMM_LOAD reg=m.reg xmask=1 <<m.reg
-     mem_base=m.base mem_width=full mem_indexed=m.has_index imm=m.disp
+     mem_base=m.base as uint mem_width=full mem_indexed=m.has_index imm=m.disp
     }
   if op2==0x11||op2==0x29||(op2==0x7f&&(p66||pfx==0xf3)):
    if m.md!=3:
@@ -374,9 +375,9 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
     if m.reg==5: return XDec{ok=true len=m.next - off kind=XK_LEA_BP wmask=1 <<5 imm=m.disp}
     if m.reg==4: return XDec{ok=true len=m.next - off kind=XK_LEA_SP imm=m.disp}
    return XDec{
-    ok=true len=m.next - off wmask=1 <<m.reg mem_base=m.base mem_index=m.index mem_scale=m.scale
-    alias_kind=if m.has_index: 0 else: 2 alias_dst=m.reg alias_src=m.base
-    val_kind=if rex_w: XV_LEA64 elif p66: 0 else: 6 val_dst=m.reg val_src=m.base imm=m.disp
+    ok=true len=m.next - off wmask=1 <<m.reg mem_base=m.base as uint mem_index=m.index as uint mem_scale=m.scale as uint
+    alias_kind=if m.has_index: 0 else: 2 alias_dst=m.reg alias_src=m.base as uint
+    val_kind=if rex_w: XV_LEA64 elif p66: 0 else: 6 val_dst=m.reg val_src=m.base as uint imm=m.disp
    }
   wm=0
   if op==0x84||op==0x85||op==0x38||op==0x39||op==0x3a||op==0x3b: wm=0
@@ -394,7 +395,7 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   elif m.md==3&&(rex_w||!p66)&&op==0x31&&m.reg==m.rm {vk=3;vd=m.rm}
   elif m.md==3&&rex_w&&op==0x21 {vk=XV_AND;vd=m.rm;vs=m.reg}
   elif op in 0x01,0x03,0x09,0x0b,0x29,0x2b,0x31,0x33:
-   vk,vd,vs=verify_x64_scalar.binary(op,m.md,m.reg,m.rm,rex_w,p66)
+   vk,vd,vs=verify_x64_scalar.binary(op,m.md as uint,m.reg,m.rm,rex_w,p66)
   if m.md==3&&(rex_w||!p66)&&(op==0x39||op==0x3b):
    ck=if rex_w: 2 else: 6
    cl=if op==0x39: m.rm else: m.reg
@@ -405,9 +406,9 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   if m.md!=3&&rex_w&&op==0x89 {mem_vk=1;mem_vr=m.reg}
   elif m.md!=3&&rex_w&&op==0x8b {mem_vk=3;mem_vr=m.reg}
   return XDec{
-   ok=true len=m.next - off kind=XK_OTHER wmask=_gpr_mask(wm,rx,width==1) mem_base=m.base
+   ok=true len=m.next - off kind=XK_OTHER wmask=_gpr_mask(wm,rx,width==1) mem_base=m.base as uint
    mem_width=if store: width elif (vk&XV_FRAME)!=0||ck==3||(rex_w&&op==0x8b): 8 else: 0
-   mem_write=store mem_indexed=m.has_index mem_index=m.index mem_scale=m.scale
+   mem_write=store mem_indexed=m.has_index mem_index=m.index as uint mem_scale=m.scale as uint
    alias_kind=ak alias_dst=ad alias_src=src_alias
    val_kind=vk val_dst=vd val_src=vs val_equal=vk==2&&rex_w
    keep_flags=op==0x88||op==0x89||op==0x8a||op==0x8b
@@ -490,8 +491,8 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
    return XDec{
     ok=true len=m.next - off kind=XK_OTHER
     wmask=if m.md==3: (1 <<m.rm) else: 0
-    mem_base=m.base mem_width=if rex_w: 8 elif p66: 2 else: 4 mem_write=m.md!=3
-    mem_indexed=m.has_index mem_index=m.index mem_scale=m.scale
+    mem_base=m.base as uint mem_width=if rex_w: 8 elif p66: 2 else: 4 mem_write=m.md!=3
+    mem_indexed=m.has_index mem_index=m.index as uint mem_scale=m.scale as uint
     val_kind=if m.md==3&&rex_w: 4 else: 0 val_dst=m.rm
     imm=if m.md==3&&rex_w: (if ext==0: 1 else: -1) else: m.disp
    }
