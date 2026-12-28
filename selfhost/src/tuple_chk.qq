@@ -79,7 +79,7 @@ _recover_unpack(fc *FnCtx, st Stmt, vt, rec uint) uses alloc mem io:
   _=fc.define(nm, ft)
 
 pkg check_unpack(fc *FnCtx, sid uint, st Stmt) uses alloc mem io:
- sm = fc.sm; vt = cexpr.check_expr(fc, st.c, NO)
+ vt=cexpr.check_expr(fc,st.c,NO);sm=fc.sm
  sm.sinfo[sid].var_ty = vt; sm.sinfo[sid].var_id = NO; sm.sinfo[sid].extra = 0; sm.sinfo[sid].var2_id = 0; sm.sinfo[sid].is_new = false
  rec = tuple_sid(sm, vt)
  if rec == NO || sm.structs[rec].f_n != st.b:
