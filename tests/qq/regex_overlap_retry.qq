@@ -1,0 +1,24 @@
+import std/regex
+import std/str
+
+test "retry keeps the earliest uncovered start after a partial match":
+ r=regex.compile("[A-Z][a-zA-Z][A-Z]#")?
+ m=r.find_from("AbCzD#EFG#",0) else trap()
+ assert(m.start==2&&m.end==6)
+ n=r.find_from("AbCzD#EFG#",3) else trap()
+ assert(n.start==6&&n.end==10)
+ assert(r.find_from("AbCzD!",0)==none)
+ eof=r.find_from("AbCzD#",0) else trap()
+ assert(eof.start==2&&eof.end==6&&r.find_from("AbCzD#",6)==none)
+
+test "bounded retries at overlapping starts preserve cached spans and captures":
+ r=regex.compile("[a-z_]#([a-z_]{2})z(?:[^Q]*Q)?")?
+ assert(r.has_bm)
+ pad=str.repeat("!",40)
+ input=str.buf_from("#a#b#cdz")
+ input.push(pad.as_str());input.push("#a#b#cdz");input.push(pad.as_str())
+ s=input.as_str()
+ first=r.captures(s) else trap()
+ assert(first.starts[0]==3&&first.ends[0]==8&&(first.get(1,s) ??"")=="cd")
+ spans=r.find_all(s)
+ assert(spans.len==2&&spans[0].start==3&&spans[0].end==8&&spans[1].start==51&&spans[1].end==56)

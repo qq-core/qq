@@ -352,7 +352,10 @@ _bm_find(r *Regex,s str,start_pos uint,dc ?*re.DeadCache) ?Match uses alloc:
     if (nxt&mbit)!=0 {be=pos};cur=nxt
    if d=dc: d.commit_bm(be)
    return Match{start=st0 end=be}
-  if has_alt {if alt==pos-1 {pos=alt;continue};return _bm_find_full(r,s,alt,dc)}
+  if has_alt:
+   // Retry only when the bytes to rescan fit within the advance to the next start.
+   if pos-alt<=alt-st0 {pos=alt;continue}
+   return _bm_find_full(r,s,alt,dc)
  none
 
 Regex._find_caps(s str,pos,n uint,sl []uint,dc ?*re.DeadCache=none,sc ?*re.PikeScratch=none) bool uses alloc:
