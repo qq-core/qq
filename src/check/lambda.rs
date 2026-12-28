@@ -199,7 +199,7 @@ impl Checker<'_> {
             let msg = if values == 0 {
                 let hint = match *self.types.get(vt) {
                     Ty::Void => "Remove the bindings or return a tuple",
-                    Ty::Opt(inner) if self.tuple_sid(inner).is_some() => "Unwrap the tuple first with 'if' or '??'",
+                    Ty::Opt(inner) if self.tuple_sid(inner).is_some() => "Handle 'none' in the binding, as in 'a, b = value else: return'",
                     _ => "Use a single binding",
                 };
                 format!("cannot unpack non-tuple type '{}'. {hint}", self.diagnostic_type(vt))

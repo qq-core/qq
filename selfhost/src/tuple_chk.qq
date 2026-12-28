@@ -65,7 +65,7 @@ _recover_unpack(fc *FnCtx, st Stmt, vt, rec uint) uses alloc mem io:
  values = if rec == NO: 0 else: sm.structs[rec].f_n
  if fc.report && vt != NO && vt != T_ERR:
   hint = if vt == T_VOID: "Remove the bindings or return a tuple"
-  elif sm.is_opt(vt) && tuple_sid(sm, sm.unwrap_opt(vt)) != NO: "Unwrap the tuple first with 'if' or '??'"
+  elif sm.is_opt(vt) && tuple_sid(sm, sm.unwrap_opt(vt)) != NO: "Handle 'none' in the binding, as in 'a, b = value else: return'"
   elif rec == NO: "Use a single binding"
   elif values > st.b: "Use '_' for each unused value"
   else: "Remove extra bindings"

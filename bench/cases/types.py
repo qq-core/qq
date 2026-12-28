@@ -73,7 +73,8 @@ no_result() { x,y=scalar(); _=x; _=y }
                                    "cannot unpack non-tuple type 'uint'. Use a single binding",
                                    "type mismatch unpacking 'x': expected 'str', got 'uint'",
                                    "type mismatch unpacking 'y': expected 'uint', got 'bool'",
-                                   "cannot unpack non-tuple type '?(uint, bool)'. Unwrap the tuple first with 'if' or '??'",
+                                   "cannot unpack non-tuple type '?(uint, bool)'. "
+                                   "Handle 'none' in the binding, as in 'a, b = value else: return'",
                                    "cannot unpack non-tuple type 'void'. Remove the bindings or return a tuple"),
         selfhost_strict=True,
     ),
