@@ -1,22 +1,23 @@
 /// Demand-driven WASI Preview1 imports and guest runtime adapters.
-import ast.*; import tys.*; import wasm_enc.*; import wasm_gen.*
+import ast.*;import tys.*;import wasm_enc.*;import wasm_gen.*
 import pool.*
 
-W_WRITE=0; W_READ=1; W_CLOSE=2; W_STAT=3; W_EXIT=4
-W_ARGS_SIZE=5; W_ARGS_GET=6; W_ENV_SIZE=7; W_ENV_GET=8; W_CLOCK=9; W_RANDOM=10
-W_SYNC=11; W_DATASYNC=12; W_SEEK=13; W_PREAD=14; W_PWRITE=15; W_PATH_STAT=16; W_PATH_OPEN=17
-W_SET_SIZE=18;W_TELL=19;W_PATH_RENAME=20;W_COUNT=21
-ARGS_CACHE=256; ENV_CACHE=288; HS_CACHE=320
+W_WRITE=0;W_READ=1;W_CLOSE=2;W_STAT=3;W_EXIT=4
+W_ARGS_SIZE=5;W_ARGS_GET=6;W_ENV_SIZE=7;W_ENV_GET=8;W_CLOCK=9;W_RANDOM=10
+W_SYNC=11;W_DATASYNC=12;W_SEEK=13;W_PREAD=14;W_PWRITE=15;W_PATH_STAT=16;W_PATH_OPEN=17
+W_SET_SIZE=18;W_TELL=19;W_PATH_RENAME=20;W_PATH_UNLINK=21;W_PATH_RMDIR=22;W_COUNT=23
+ARGS_CACHE=256;ENV_CACHE=288;HS_CACHE=320
 
 pkg struct State:
- used, write_all, write_line, print_hex, args_init, env_init, trap_msg, error_msg uint
+ used,write_all,write_line,print_hex,args_init,env_init,trap_msg,error_msg uint
  ids uint[W_COUNT]
 
-_uses(g const *WGen, rt uint) bool: (g.rt_used&(1<<rt))!=0
-_need(g *WGen, id uint): g.wasi.used|=1<<id
+_uses(g const *WGen,rt uint) bool: (g.rt_used&(1<<rt))!=0
+_need(g *WGen,id uint): g.wasi.used|=1<<id
+_remove_import(rt uint) uint: if rt==RT_REMOVE_FILE: W_PATH_UNLINK else: W_PATH_RMDIR
 
 pkg supported_builtin(bid uint) bool:
- !(bid in BI_TH_SPAWN,BI_TH_JOIN,BI_SLEEP_NS,BI_ASM_U32,BI_CV_WAIT_TIMEOUT) && !(bid>=BI_MU_NEW&&bid<=BI_POLL)
+ !(bid in BI_TH_SPAWN,BI_TH_JOIN,BI_SLEEP_NS,BI_ASM_U32,BI_CV_WAIT_TIMEOUT)&&!(bid>=BI_MU_NEW&&bid<=BI_POLL)
 
 pkg prepare(g *WGen):
  if g.ext_list.len>0:
@@ -29,28 +30,29 @@ pkg prepare(g *WGen):
   if rt in RT_PUTS,RT_EPUTS,RT_PRINT_U,RT_PRINT_I,RT_WRITE_FD: _need(g,W_WRITE)
   elif rt==RT_READ_FD: _need(g,W_READ)
   elif rt==RT_RENAME: _need(g,W_PATH_RENAME)
+  elif rt in RT_REMOVE_FILE,RT_REMOVE_DIR: _need(g,_remove_import(rt))
   elif rt==RT_OPEN_FD: _need(g,W_PATH_OPEN)
   elif rt==RT_CLOSE_FD: _need(g,W_CLOSE)
   elif rt in RT_FILE_SIZE,RT_FILE_STAT: _need(g,W_STAT)
   elif rt==RT_PATH_STAT: _need(g,W_PATH_STAT)
-  elif rt==RT_FILE_SYNC { _need(g,W_SYNC); _need(g,W_DATASYNC) }
+  elif rt==RT_FILE_SYNC {_need(g,W_SYNC);_need(g,W_DATASYNC)}
   elif rt==RT_TRUNCATE_FD: _need(g,W_SET_SIZE)
   elif rt==RT_SEEK_FD: _need(g,W_SEEK)
   elif rt==RT_PREAD_FD: _need(g,W_PREAD)
   elif rt==RT_PWRITE_FD: _need(g,W_PWRITE)
   elif rt==RT_ARGS_LEN: _need(g,W_ARGS_SIZE)
   elif rt in RT_ARG_PTR,RT_ARG_LEN:
-   _need(g,W_ARGS_SIZE); _need(g,W_ARGS_GET); g.need_alloc=true
+   _need(g,W_ARGS_SIZE);_need(g,W_ARGS_GET);g.need_alloc=true
   elif rt==RT_GETENV:
-   _need(g,W_ENV_SIZE); _need(g,W_ENV_GET); g.need_alloc=true
+   _need(g,W_ENV_SIZE);_need(g,W_ENV_GET);g.need_alloc=true
   elif rt in RT_CLOCK_NS,RT_UNIX_MS,RT_CLOCK_MS: _need(g,W_CLOCK)
   elif rt==RT_SYS_RANDOM: _need(g,W_RANDOM)
-  elif rt==RT_HASH_SEED { _need(g,W_RANDOM); g.has_trap=true }
+  elif rt==RT_HASH_SEED {_need(g,W_RANDOM);g.has_trap=true}
   elif rt!=RT_EXIT:
    msg=f"wasm32-wasi: unsupported runtime operation {rt_name(rt)}"
    fail_err(g,g.sm.ctx.sp.take(&msg))
- if g.need_alloc || g.need_realloc || g.need_u32: g.has_trap=true
- if g.has_trap || g.sm.fns[g.sm.main_fn].fallible:
+ if g.need_alloc||g.need_realloc||g.need_u32: g.has_trap=true
+ if g.has_trap||g.sm.fns[g.sm.main_fn].fallible:
   _need(g,W_WRITE)
   g.wasi.trap_msg=RODATA_BASE+intern_ro(g,"qq trap 0x")
   g.wasi.error_msg=RODATA_BASE+intern_ro(g,"qq error 0x")
@@ -80,16 +82,18 @@ _import_name(id uint) str:
   W_SET_SIZE: "fd_filestat_set_size"
   W_PATH_OPEN: "path_open"
   W_PATH_RENAME: "path_rename"
+  W_PATH_UNLINK: "path_unlink_file"
+  W_PATH_RMDIR: "path_remove_directory"
   _: "random_get"
 
-_signature(st *SigTab, params str, result bool) uint:
- b=str.buf_with_cap(10); op(&b,0x60); uleb(&b,params.len)
+_signature(st *SigTab,params str,result bool) uint:
+ b=str.buf_with_cap(10);op(&b,0x60);uleb(&b,params.len)
  for c in params: op(&b,if c=='l': I64 else: I32)
  op(&b,if result: 1 else: 0)
  if result: op(&b,I32)
  sig_intern(st,&b)
 
-pkg imports(g *WGen, st *SigTab, names *Vec<str>, tids *Vec<uint>):
+pkg imports(g *WGen,st *SigTab,names *Vec<str>,tids *Vec<uint>):
  for id..W_COUNT:
   if (g.wasi.used&(1<<id))==0: continue
   params=match id:
@@ -102,95 +106,106 @@ pkg imports(g *WGen, st *SigTab, names *Vec<str>, tids *Vec<uint>):
    W_SET_SIZE: "il"
    W_PATH_OPEN: "iiiiillii"
    W_PATH_RENAME: "iiiiii"
+   W_PATH_UNLINK,W_PATH_RMDIR: "iii"
    _: "ii"
   g.wasi.ids[id]=tids.len
-  names.push(_import_name(id)); tids.push(_signature(st,params,id!=W_EXIT))
+  names.push(_import_name(id));tids.push(_signature(st,params,id!=W_EXIT))
 
-_function(st *SigTab, tids *Vec<uint>, imports, sc uint) uint:
- id=imports+tids.len; tids.push(sig_code(st,sc)); id
+_function(st *SigTab,tids *Vec<uint>,imports,sc uint) uint:
+ id=imports+tids.len;tids.push(sig_code(st,sc));id
 
-pkg functions(g *WGen, st *SigTab, tids *Vec<uint>, imports uint):
+pkg functions(g *WGen,st *SigTab,tids *Vec<uint>,imports uint):
  if g.has_trap: g.imp_trap=_function(st,tids,imports,10)
  for rt..RT_COUNT:
   if _uses(g,rt): g.rt_imp[rt]=_function(st,tids,imports,rt_sc(rt))
  if (g.wasi.used&(1<<W_WRITE))!=0:
   g.wasi.write_all=_function(st,tids,imports,13)
   if _uses(g,RT_PUTS)||_uses(g,RT_EPUTS): g.wasi.write_line=_function(st,tids,imports,13)
- if g.has_trap || g.sm.fns[g.sm.main_fn].fallible:
+ if g.has_trap||g.sm.fns[g.sm.main_fn].fallible:
   g.wasi.print_hex=_function(st,tids,imports,10)
  if (g.wasi.used&(1<<W_ARGS_SIZE))!=0:
-  g.wasi.args_init=imports+tids.len; tids.push(sig_i64(st,0,false))
+  g.wasi.args_init=imports+tids.len;tids.push(sig_i64(st,0,false))
  if (g.wasi.used&(1<<W_ENV_GET))!=0:
-  g.wasi.env_init=imports+tids.len; tids.push(sig_i64(st,0,false))
+  g.wasi.env_init=imports+tids.len;tids.push(sig_i64(st,0,false))
 
-pkg exit_code(g *WGen, b *Buf, code uint):
- i32c_u(b,code); call(b,g.wasi.ids[W_EXIT]); op(b,UNREACHABLE)
+pkg exit_code(g *WGen,b *Buf,code uint):
+ i32c_u(b,code);call(b,g.wasi.ids[W_EXIT]);op(b,UNREACHABLE)
 
-pkg message(g *WGen, b *Buf, off, len uint):
- i32c(b,2); i32c_u(b,off); i32c_u(b,len); call(b,g.wasi.write_all)
+pkg message(g *WGen,b *Buf,off,len uint):
+ i32c(b,2);i32c_u(b,off);i32c_u(b,len);call(b,g.wasi.write_all)
 
-_emit_trap(g *WGen, sec *Buf):
- b=str.buf_with_cap(48); op(&b,0)
+_emit_trap(g *WGen,sec *Buf):
+ b=str.buf_with_cap(48);op(&b,0)
  message(g,&b,g.wasi.trap_msg,10)
- lget(&b,0); call(&b,g.wasi.print_hex)
- exit_code(g,&b,1); op(&b,END); put_body(sec,&b); b.close()
+ lget(&b,0);call(&b,g.wasi.print_hex)
+ exit_code(g,&b,1);op(&b,END);put_body(sec,&b);b.close()
 
-_emit_clock(g *WGen, sec *Buf, rt uint):
- b=str.buf_with_cap(64); op(&b,0)
+_emit_clock(g *WGen,sec *Buf,rt uint):
+ b=str.buf_with_cap(64);op(&b,0)
  // WASI Preview 1 has no clock that guarantees inclusion of suspended time.
- if rt==RT_CLOCK_MS { lget(&b,0); op(&b,IF); op(&b,VOID); i64c(&b,clock_rt.FAILURE); op(&b,RET); op(&b,END) }
- i32c(&b,if rt==RT_CLOCK_NS: 1 else: 0); i64c(&b,1); i32c(&b,16)
- call(&b,g.wasi.ids[W_CLOCK]); op(&b,IF); op(&b,I64)
+ if rt==RT_CLOCK_MS {lget(&b,0);op(&b,IF);op(&b,VOID);i64c(&b,clock_rt.FAILURE);op(&b,RET);op(&b,END)}
+ i32c(&b,if rt==RT_CLOCK_NS: 1 else: 0);i64c(&b,1);i32c(&b,16)
+ call(&b,g.wasi.ids[W_CLOCK]);op(&b,IF);op(&b,I64)
  i64c(&b,if rt==RT_CLOCK_MS: clock_rt.FAILURE elif rt==RT_UNIX_MS: 0xffff_ffff_ffff_ffff else: 0)
- op(&b,ELSE); i32c(&b,16); mem_op(&b,I64_LD,0,0)
- if rt!=RT_CLOCK_NS { i64c(&b,1000000); op(&b,I64_DIV_U) }
- op(&b,END); op(&b,END); put_body(sec,&b); b.close()
+ op(&b,ELSE);i32c(&b,16);mem_op(&b,I64_LD,0,0)
+ if rt!=RT_CLOCK_NS {i64c(&b,1000000);op(&b,I64_DIV_U)}
+ op(&b,END);op(&b,END);put_body(sec,&b);b.close()
 
-_emit_random(g *WGen, sec *Buf):
- b=str.buf_with_cap(32); op(&b,0)
- lget(&b,0); lget(&b,1); call(&b,g.wasi.ids[W_RANDOM]); op(&b,IF); op(&b,I32)
- i32c(&b,-1); op(&b,ELSE); i32c(&b,0); op(&b,END)
- op(&b,END); put_body(sec,&b); b.close()
+_emit_random(g *WGen,sec *Buf):
+ b=str.buf_with_cap(32);op(&b,0)
+ lget(&b,0);lget(&b,1);call(&b,g.wasi.ids[W_RANDOM]);op(&b,IF);op(&b,I32)
+ i32c(&b,-1);op(&b,ELSE);i32c(&b,0);op(&b,END)
+ op(&b,END);put_body(sec,&b);b.close()
 
-_sip_rotl(b *Buf, loc, k uint):
- lget(b,loc); i64c(b,k); op(b,I64_SHL); lget(b,loc); i64c(b,64-k); op(b,I64_SHR_U); op(b,I64_OR); lset(b,loc)
+_sip_rotl(b *Buf,loc,k uint):
+ lget(b,loc);i64c(b,k);op(b,I64_SHL);lget(b,loc);i64c(b,64-k);op(b,I64_SHR_U);op(b,I64_OR);lset(b,loc)
 
 _sip_round(b *Buf):
- lget(b,0); lget(b,1); op(b,I64_ADD); lset(b,0); _sip_rotl(b,1,13); lget(b,1); lget(b,0); op(b,I64_XOR); lset(b,1); _sip_rotl(b,0,32)
- lget(b,2); lget(b,3); op(b,I64_ADD); lset(b,2); _sip_rotl(b,3,16); lget(b,3); lget(b,2); op(b,I64_XOR); lset(b,3)
- lget(b,0); lget(b,3); op(b,I64_ADD); lset(b,0); _sip_rotl(b,3,21); lget(b,3); lget(b,0); op(b,I64_XOR); lset(b,3)
- lget(b,2); lget(b,1); op(b,I64_ADD); lset(b,2); _sip_rotl(b,1,17); lget(b,1); lget(b,2); op(b,I64_XOR); lset(b,1); _sip_rotl(b,2,32)
+ lget(b,0);lget(b,1);op(b,I64_ADD);lset(b,0);_sip_rotl(b,1,13)
+ lget(b,1);lget(b,0);op(b,I64_XOR);lset(b,1);_sip_rotl(b,0,32)
+ lget(b,2);lget(b,3);op(b,I64_ADD);lset(b,2);_sip_rotl(b,3,16);lget(b,3);lget(b,2);op(b,I64_XOR);lset(b,3)
+ lget(b,0);lget(b,3);op(b,I64_ADD);lset(b,0);_sip_rotl(b,3,21);lget(b,3);lget(b,0);op(b,I64_XOR);lset(b,3)
+ lget(b,2);lget(b,1);op(b,I64_ADD);lset(b,2);_sip_rotl(b,1,17)
+ lget(b,1);lget(b,2);op(b,I64_XOR);lset(b,1);_sip_rotl(b,2,32)
 
-_emit_hash_seed(g *WGen, sec *Buf):
+_emit_hash_seed(g *WGen,sec *Buf):
  // Locals: 0..3 = v0..v3, 4 = c, 5 = k0, 6 = k1. HS_CACHE: [0]=init_u32, [8]=k0, [16]=k1, [24]=ctr.
- b=str.buf_with_cap(512); op(&b,1); op(&b,7); op(&b,I64)
- i32c(&b,HS_CACHE); mem_op(&b,I32_LD,0,0); op(&b,I32_EQZ); op(&b,IF); op(&b,VOID)
- i32c(&b,HS_CACHE+8); i32c(&b,16); call(&b,g.wasi.ids[W_RANDOM]); op(&b,IF); op(&b,VOID)
- i32c(&b,0x22); call(&b,g.imp_trap); op(&b,UNREACHABLE); op(&b,END)
- i32c(&b,HS_CACHE); i32c(&b,1); mem_op(&b,I32_ST,0,0); op(&b,END)
- i32c(&b,HS_CACHE+24); i32c(&b,HS_CACHE+24); mem_op(&b,I64_LD,0,0); i64c(&b,1); op(&b,I64_ADD); ltee(&b,4); mem_op(&b,I64_ST,0,0)
- i32c(&b,HS_CACHE+8); mem_op(&b,I64_LD,0,0); lset(&b,5)
- i32c(&b,HS_CACHE+16); mem_op(&b,I64_LD,0,0); lset(&b,6)
- lget(&b,5); i64c(&b,0x736f_6d65_7073_6575); op(&b,I64_XOR); lset(&b,0)
- lget(&b,6); i64c(&b,0x646f_7261_6e64_6f6d); op(&b,I64_XOR); lset(&b,1)
- lget(&b,5); i64c(&b,0x6c79_6765_6e65_7261); op(&b,I64_XOR); lset(&b,2)
- lget(&b,6); i64c(&b,0x7465_6462_7974_6573); op(&b,I64_XOR); lget(&b,4); op(&b,I64_XOR); lset(&b,3)
- _sip_round(&b); lget(&b,0); lget(&b,4); op(&b,I64_XOR); lset(&b,0)
- lget(&b,3); i64c(&b,0x0800_0000_0000_0000); op(&b,I64_XOR); lset(&b,3)
- _sip_round(&b); lget(&b,0); i64c(&b,0x0800_0000_0000_0000); op(&b,I64_XOR); lset(&b,0)
- lget(&b,2); i64c(&b,0xff); op(&b,I64_XOR); lset(&b,2)
+ b=str.buf_with_cap(512);op(&b,1);op(&b,7);op(&b,I64)
+ i32c(&b,HS_CACHE);mem_op(&b,I32_LD,0,0);op(&b,I32_EQZ);op(&b,IF);op(&b,VOID)
+ i32c(&b,HS_CACHE+8);i32c(&b,16);call(&b,g.wasi.ids[W_RANDOM]);op(&b,IF);op(&b,VOID)
+ i32c(&b,0x22);call(&b,g.imp_trap);op(&b,UNREACHABLE);op(&b,END)
+ i32c(&b,HS_CACHE);i32c(&b,1);mem_op(&b,I32_ST,0,0);op(&b,END)
+ i32c(&b,HS_CACHE+24);i32c(&b,HS_CACHE+24);mem_op(&b,I64_LD,0,0)
+ i64c(&b,1);op(&b,I64_ADD);ltee(&b,4);mem_op(&b,I64_ST,0,0)
+ i32c(&b,HS_CACHE+8);mem_op(&b,I64_LD,0,0);lset(&b,5)
+ i32c(&b,HS_CACHE+16);mem_op(&b,I64_LD,0,0);lset(&b,6)
+ lget(&b,5);i64c(&b,0x736f_6d65_7073_6575);op(&b,I64_XOR);lset(&b,0)
+ lget(&b,6);i64c(&b,0x646f_7261_6e64_6f6d);op(&b,I64_XOR);lset(&b,1)
+ lget(&b,5);i64c(&b,0x6c79_6765_6e65_7261);op(&b,I64_XOR);lset(&b,2)
+ lget(&b,6);i64c(&b,0x7465_6462_7974_6573);op(&b,I64_XOR);lget(&b,4);op(&b,I64_XOR);lset(&b,3)
+ _sip_round(&b);lget(&b,0);lget(&b,4);op(&b,I64_XOR);lset(&b,0)
+ lget(&b,3);i64c(&b,0x0800_0000_0000_0000);op(&b,I64_XOR);lset(&b,3)
+ _sip_round(&b);lget(&b,0);i64c(&b,0x0800_0000_0000_0000);op(&b,I64_XOR);lset(&b,0)
+ lget(&b,2);i64c(&b,0xff);op(&b,I64_XOR);lset(&b,2)
  for _..3: _sip_round(&b)
- lget(&b,0); lget(&b,1); op(&b,I64_XOR); lget(&b,2); op(&b,I64_XOR); lget(&b,3); op(&b,I64_XOR); ltee(&b,4)
- op(&b,I64_EQZ); op(&b,IF); op(&b,I64); i64c(&b,1); op(&b,ELSE); lget(&b,4); op(&b,END)
- op(&b,END); put_body(sec,&b); b.close()
+ lget(&b,0);lget(&b,1);op(&b,I64_XOR);lget(&b,2);op(&b,I64_XOR);lget(&b,3);op(&b,I64_XOR);ltee(&b,4)
+ op(&b,I64_EQZ);op(&b,IF);op(&b,I64);i64c(&b,1);op(&b,ELSE);lget(&b,4);op(&b,END)
+ op(&b,END);put_body(sec,&b);b.close()
 
-_emit_exit(g *WGen, sec *Buf):
- b=str.buf_with_cap(24); op(&b,0)
- lget(&b,0); op(&b,I32_WRAP); i32c(&b,255); op(&b,I32_AND)
- call(&b,g.wasi.ids[W_EXIT]); op(&b,UNREACHABLE)
- op(&b,END); put_body(sec,&b); b.close()
+_emit_exit(g *WGen,sec *Buf):
+ b=str.buf_with_cap(24);op(&b,0)
+ lget(&b,0);op(&b,I32_WRAP);i32c(&b,255);op(&b,I32_AND)
+ call(&b,g.wasi.ids[W_EXIT]);op(&b,UNREACHABLE)
+ op(&b,END);put_body(sec,&b);b.close()
 
-pkg bodies(g *WGen, sec *Buf):
+_emit_remove(g *WGen,sec *Buf,rt uint):
+ b=str.buf_with_cap(24);op(&b,0)
+ // Both operations resolve one path relative to the first preopened directory.
+ i32c(&b,-1);i32c(&b,0);i32c(&b,3);lget(&b,0);lget(&b,1)
+ call(&b,g.wasi.ids[_remove_import(rt)]);op(&b,SELECT)
+ op(&b,END);put_body(sec,&b);b.close()
+
+pkg bodies(g *WGen,sec *Buf):
  if g.has_trap: _emit_trap(g,sec)
  for rt..RT_COUNT:
   if !_uses(g,rt): continue
@@ -198,31 +213,32 @@ pkg bodies(g *WGen, sec *Buf):
   elif rt==RT_EXIT: _emit_exit(g,sec)
   elif rt in RT_CLOCK_NS,RT_UNIX_MS,RT_CLOCK_MS: _emit_clock(g,sec,rt)
   elif rt==RT_SYS_RANDOM: _emit_random(g,sec)
+  elif rt in RT_REMOVE_FILE,RT_REMOVE_DIR: _emit_remove(g,sec,rt)
   elif rt==RT_HASH_SEED: _emit_hash_seed(g,sec)
   else: wasm_wasi_io.emit(g,sec,rt)
  if (g.wasi.used&(1<<W_WRITE))!=0: wasm_wasi_io.emit_write_all(g,sec)
  if g.wasi.write_line!=0: wasm_wasi_io.emit_write_line(g,sec)
- if g.has_trap || g.sm.fns[g.sm.main_fn].fallible: wasm_wasi_io.emit_hex(g,sec)
+ if g.has_trap||g.sm.fns[g.sm.main_fn].fallible: wasm_wasi_io.emit_hex(g,sec)
  if (g.wasi.used&(1<<W_ARGS_SIZE))!=0: wasm_wasi_args.emit_init(g,sec,false)
  if (g.wasi.used&(1<<W_ENV_GET))!=0: wasm_wasi_args.emit_init(g,sec,true)
 
-pkg entry(g *WGen, main uint, sec *Buf):
- b=str.buf_with_cap(96); op(&b,1); op(&b,1); op(&b,I64)
+pkg entry(g *WGen,main uint,sec *Buf):
+ b=str.buf_with_cap(96);op(&b,1);op(&b,1);op(&b,I64)
  if g.has_init: call(&b,g.init_fn)
  call(&b,main)
  if g.sm.fns[g.sm.main_fn].ret!=T_VOID: lset(&b,0)
  if g.sm.fns[g.sm.main_fn].fallible:
-  gget(&b,GLOB_ERR); op(&b,IF); op(&b,VOID)
+  gget(&b,GLOB_ERR);op(&b,IF);op(&b,VOID)
   f=g.sm.fns[g.sm.main_fn]
   for i..f.err_n:
    name=g.sm.strs[f.err_s+i]
    msg=join3(&g.sm.ctx.sp,"qq error: ",name,"\n")
-   gget(&b,GLOB_ERR); i32c_u(&b,fnv1a_32(name)); op(&b,I32_EQ); op(&b,IF); op(&b,VOID)
-   ro=RODATA_BASE+intern_ro(g,msg); message(g,&b,ro,11+name.len)
-   exit_code(g,&b,1); op(&b,END)
+   gget(&b,GLOB_ERR);i32c_u(&b,fnv1a_32(name));op(&b,I32_EQ);op(&b,IF);op(&b,VOID)
+   ro=RODATA_BASE+intern_ro(g,msg);message(g,&b,ro,11+name.len)
+   exit_code(g,&b,1);op(&b,END)
   message(g,&b,g.wasi.error_msg,11)
-  gget(&b,GLOB_ERR); call(&b,g.wasi.print_hex)
-  exit_code(g,&b,1); op(&b,END)
- lget(&b,0); op(&b,I32_WRAP); i32c(&b,255); op(&b,I32_AND)
- call(&b,g.wasi.ids[W_EXIT]); op(&b,UNREACHABLE)
- op(&b,END); put_body(sec,&b); b.close()
+  gget(&b,GLOB_ERR);call(&b,g.wasi.print_hex)
+  exit_code(g,&b,1);op(&b,END)
+ lget(&b,0);op(&b,I32_WRAP);i32c(&b,255);op(&b,I32_AND)
+ call(&b,g.wasi.ids[W_EXIT]);op(&b,UNREACHABLE)
+ op(&b,END);put_body(sec,&b);b.close()
