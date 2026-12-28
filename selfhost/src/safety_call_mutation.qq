@@ -1,0 +1,55 @@
+/// Invalidate ownership state for mutated call arguments.
+import ast.*;import safety_state.*;import tys.*
+
+// Packing a pointer into a fresh record behaves like the literal. Share
+// one budget across the tree so recursive and repeated calls stay bounded.
+_packs_record(sc *SCtx,fid uint,budget *uint) bool:
+ sm=sc.sm;f=&sm.fns[fid];ps=f.par_s;pn=f.par_n
+ if f.recv!=NO||f.fallible||!sc.sum.is_owning_ty(sm,f.ret): return false
+ for i..pn: if sc.sum.is_owning_ty(sm,sm.fparams[ps+i].ty): return false
+ v=safety_util.getter_result(sm,fid)
+ v!=NO&&sm.ctx.exprs[v].kind==EK_STRUCT&&_packed_value(sc,v,budget)
+
+_packed_value(sc *SCtx,id uint,budget *uint) bool:
+ if *budget==0: return false
+ *budget-=1
+ sm=sc.sm;ctx=sm.ctx;e=&ctx.exprs[id];k=e.kind
+ if k<=EK_NONE: return true
+ if k==EK_IDENT: return sm.einfo[id].rk==RK_LOCAL
+ if k==EK_STRUCT:
+  first=e.b;n=e.c
+  for i..n: if !_packed_value(sc,ctx.lfields[first+i].val,budget): return false
+  return true
+ if k!=EK_CALL: return false
+ first=e.d;n=e.ival;ci=&sm.einfo[e.a]
+ if ci.rk!=RK_FN||!_packs_record(sc,ci.r1,budget): return false
+ for i..n: if !_packed_value(sc,ctx.cargs[first+i].val,budget): return false
+ true
+
+pkg invalidate_args(sc *SCtx,id,fid uint,st *State) uses alloc mem io:
+ if (!sc.splits.string_input&&sc.idx_own.len==0&&sc.iter_own.len==0&&sc.match_own.len==0&&
+  st.borrows.len==0&&st.arena.len==0&&st.intra_e.len==0): return
+ sm=sc.sm;ctx=sm.ctx;ex=&ctx.exprs[id];ed=ex.d;eival=ex.ival
+ fi=ex.file;ln=ex.line;col=ex.col;key=id|(1 <<30)
+ f_pn=sm.fns[fid].par_n;f_ps=sm.fns[fid].par_s;has_ar=st.arena.len > 0
+ for ai..eival:
+  pi=safety_util.arg_to_param(sm,id,ai)
+  if pi < f_pn:
+   pty=sm.fparams[f_ps+pi].ty;pt=sm.tys[pty]
+   is_p=pt.kind==K_PTR&&!pt.flag
+   ms=sc.sum.mutates_slot(fid,pi+1)
+   if (is_p&&!ms&&(sc.sum.ret_b[fid] & (1 <<(pi+1)))!=0&&
+    !sc.sum.closes_slot(fid,pi+1)&&!sc.sum.arena_mutates_slot(fid,pi+1)):
+    budget=64
+    if sc.idx_own.len==0&&sc.iter_own.len==0&&sc.match_own.len==0&&_packs_record(sc,fid,&budget): continue
+   if is_p||(ms&&safety_util.contains_mut_ptr0(sm,pty)):
+    pl=safety_util.unwrap_addr(ctx,ctx.cargs[ed+ai].val)
+    if !is_p: safety_pointer.mutate_wrapper(sc,st,pl,fid,pi,key,fi,ln,col)
+    slot=(is_p&&safety_pointer.view_slot(sc,ctx.cargs[ed+ai].val))||safety_pointer.shared_view_slice(sc,pty)
+    invalidate_target(sc,st,pl,key,fi,ln,col,pty,slot)
+    if ms&&(pi>=63||(sc.sum.backing_mut[fid]&(1<<(pi+1)))!=0): safety_field.invalidate_incoming(sc,st,pl,key,fi,ln,col)
+    if ((has_ar||st.intra_e.len > 0)&&
+     (sc.sum.arena_mutates_slot(fid,pi+1)||(ms&&safety_sum.in_ar_place(sm,&sc.sum.is_ar,pl)))):
+     invalidate_target_arena(sc,st,pl,fi,ln,col)
+    elif has_ar&&ms&&(pi>=63||(sc.sum.backing_mut[fid]&(1<<(pi+1)))!=0):
+     safety_field.invalidate_storage(sc,st,pl,fi,ln,col)
