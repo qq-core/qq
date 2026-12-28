@@ -203,7 +203,7 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
   use r = wasm_gen.emit_wasm_ex(sm, entry, release, is_test, unchecked, _is_web(tgt), exports, _is_wasi(tgt), trace, simd)
   if !write_buf_out(out,r.ok,r.err,&r.data,false) || !wasm_bind.write_files(sp,out,&r.bindings): return 1
   if path = runner:
-   *path = _write_wasm_runner(sp,out,is_test,_is_web(tgt),trace,&r.web)
+   *path=_write_wasm_runner(sp,out,*path,is_test,_is_web(tgt),trace,&r.web)
    if (*path).len == 0: return 1
   return 0
  if tgt in "c11","native":
@@ -213,9 +213,9 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
    trace||coverage!=none,opts.symbols(),release,reuse)
  io.eprint("qq: unsupported target "); io.eprintln(tgt)
  2
-_write_wasm_runner(sp *Pool, wasm_p str, is_test, is_web, trace bool, features *wasm_web_features.Features) str:
+_write_wasm_runner(sp *Pool,wasm_p,planned str,is_test,is_web,trace bool,features *wasm_web_features.Features) str:
  use js = if trace: wasm_trace.node_runner_traced(wasm_p, is_test) elif is_web: wasm_web.web_node_runner(wasm_p, is_test, features) else: wasm_node.node_runner(wasm_p, is_test)
- js_p = tmp_path(sp, "wr", ".cjs")
+ js_p=if planned.len>0: planned else: tmp_path(sp,"wr",".cjs")
  ok = write_file_out(js_p, js.as_str(), false)
  if !ok { _ = remove_file(js_p); return "" }
  js_p
@@ -274,6 +274,8 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
     resolve_flags=_is_clink(fl.target)&&!source_only,resolve_headers=!source_only): return 1
   elif linux&&!elf_direct.link_libs(paths,&plan,fl.link_libs[..],fl.link_dirs[..],&direct,fl.files[0],fl.target):
    return 1
+ if path=runner:
+  if _is_wasm(fl.target)||_is_web(fl.target): *path=c_hdr.replace_ext(paths,out,".cjs")
  nmir=0
  rc=if cmd=="build"&&(fl.mir||fl.verify_out||fl.receipt.len>0)&&receipt.can_verify(fl.target):
   receipt.build_direct(paths,&sm,fl.files[..],fl.target,fl.release,fl.unchecked,fl.verify_out,fl.receipt,out,
@@ -330,9 +332,7 @@ _cmd_compile(cmd str,st,n uint) int:
  elif runner.len>0 { av.push(runner); av.push(art) }
  else: av.push(art)
  for i..fl.pargs.len: av.push(fl.pargs[i])
- rc=os.exec(av.as_slice())
- if js_p.len>0: _=remove_file(js_p)
- rc
+ os.exec(av.as_slice())
 
 _test_path(sm const *tys.Sema,fid uint,root str) str: if sm.fns[fid].module==0: root else: sm.ctx.files[sm.fns[fid].file].path
 
