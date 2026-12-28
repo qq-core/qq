@@ -357,6 +357,13 @@ pub(super) fn check_alias(
             _ => false,
         };
         let direct = if ptr_field { u64::MAX } else { direct };
+        if mutable && direct != u64::MAX && matches!(expr, Expr::Slice { .. })
+            && let Some(cell) = proof::indexed_receiver(c, op)
+        {
+            let owner = expr_key(c, cfg, cell, 0);
+            if owner != u64::MAX && root_only(owner) == root_only(direct)
+                && (overlap(owner, direct) || !contract || facts.escape(c.ty_of(cell))) { return true; }
+        }
         let temp = place_key(cfg, pid);
         let key = if direct != u64::MAX { direct } else { temp };
         let address = matches!(expr, Expr::AddrOf(_));

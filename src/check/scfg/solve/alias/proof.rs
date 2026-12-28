@@ -1,6 +1,15 @@
 //! Prove which parts of a value a callee can observe during an alias check.
 use super::*;
 
+// Lowering can put the evaluated receiver in a temporary. Recover the
+// indexed source before comparing it with a mutable slice.
+pub(super) fn indexed_receiver(c: &Checked, op: ScfgOp) -> Option<ExprId> {
+    if op.place == SC_NO { return None; }
+    let mut id = call::receiver(c, op)?;
+    if let Expr::AddrOf(cell) = *c.program.arena.get_expr(id).0 { id = cell; }
+    matches!(c.program.arena.get_expr(id).0, Expr::Index { .. }).then_some(id)
+}
+
 // A local slice field can already have an exact backing loan. Those
 // targets participate in the same pairwise checks as the descriptors.
 pub(super) fn local_slice(c: &Checked, st: &State, id: ExprId, key: u64) -> bool {

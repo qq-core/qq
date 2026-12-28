@@ -384,6 +384,11 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
       vals.push(_Place{key,g,ae,write_key,false,false})
   if (arg.kind in EK_ARRAY,EK_STRUCT,EK_CALL)&&(has_glob_mut||!scfg_alias_proof.literal_choice(sm,sum,op,ae)):
    _push_expr_borrows(sm,cfg.fn_id,st,g,ae,am,&vals,0)
+  if am&&apk!=NO&&arg.kind==EK_SLICE:
+   cell=scfg_alias_proof.indexed_receiver(sm,op)
+   if cell<sm.einfo.len:
+    owner=expr_place_key(sm,cfg.fn_id,cell)
+    if owner!=NO&&key_root_only(owner)==key_root_only(apk)&&(keys_overlap(owner,apk)||!contract||is_view_ty(sm,sm.einfo[cell].ty)): return true
   g++
  if has_glob_mut: for gi..63:
   if (cs.glob_mut & (1<<gi))!=0: vals.push(_Place{((SC_ROOT_GLOBAL as uint)<<56)|gi,g,NO,true,false,false})

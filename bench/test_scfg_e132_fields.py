@@ -262,6 +262,19 @@ f(o *Data) uses alloc:
 
 
 def receiver_views():
+    for name, field, result, body, diagnostic in (
+        ("copied", "n byte", "", "dst[0]=n", False),
+        ("loaded", "n *byte", "", "dst[0]=*n", True),
+        ("returned", "n byte", " bytes", "dst", True),
+    ):
+        yield "indexed_receiver_" + name, f"""import std/vec
+struct Cell: {field}
+Cell.take(dst bytes){result}: {body}
+struct Page: cells Vec<Cell>,data Vec<byte>
+Page.run(){result}:
+ (&cells[0]).take(dst=data[..])
+""", diagnostic
+
     inline = """struct Pair: left,right uint[2], n uint
 Pair.take(data const []uint): left[0]=data[0]
 """

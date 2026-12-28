@@ -10,6 +10,17 @@ import safety_util
 import reserve
 import std/vec
 
+// Lowering can put the evaluated receiver in a temporary. Recover the
+// indexed source before comparing it with a mutable slice.
+pkg indexed_receiver(sm *Sema,op ScfgOp) uint:
+ if op.place==NO: return NO
+ ce=call_callee_expr(sm,op.origin_expr)
+ if ce>=sm.ctx.exprs.len||sm.ctx.exprs[ce].kind!=EK_FIELD: return NO
+ id=sm.ctx.exprs[ce].a
+ if id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_ADDROF: id=sm.ctx.exprs[id].a
+ if id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_INDEX: return id
+ NO
+
 // An exact local slice loan already participates in the pairwise checks.
 pkg local_slice(sm *Sema,st const *ScfgState,id,key uint) bool:
  if key_root_kind(key)!=SC_ROOT_LOCAL||key==key_root_only(key)||(key & (1<<52))!=0: return false
