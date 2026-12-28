@@ -129,15 +129,16 @@ pkg struct Checked:
  live serve_inc.Live
  base chk.Baseline
 
-pkg checked(ctx *ast.Ctx) Checked uses alloc mem:
- Checked{live=serve_inc.new_live(ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+pkg checked(ctx *ast.Ctx,cache bool=true) Checked uses alloc mem:
+ if cache: return Checked{live=serve_inc.new_live(ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ Checked{live=serve_inc.Live{sm=tys.sema_new(ctx)}}
 
 pkg Checked.close() uses alloc mem:
  drop_val(&base)
  parser.close()
  live.close()
 
-Checked._replay(plan const *query_cache.Plan,sp *Pool,key str) bool uses io alloc mem:
+Checked._replay(plan const *query_cache.Plan,sp *Pool,key str,native bool) bool uses io alloc mem:
  ctx=live.sm.ctx
  use dir=check_cache.directory(sp)
  if dir.name.len==0: return false
@@ -158,7 +159,7 @@ Checked._replay(plan const *query_cache.Plan,sp *Pool,key str) bool uses io allo
   src=bytes.reader(changed.as_str())
   n=codec.get(&src) !_: return false
   text=src.take_str(n) !_: return false
-  if !mod_cache_restore.same_declarations(ctx,fi,text): return false
+  if !mod_cache_restore.same_declarations(ctx,fi,text,native): return false
  if !_load_rows(sp,&rows,&live.sm,&parser,plan,fi,changed.as_str(),key,&dir): return false
  _shared(&s,sp,&live.sm,&base,query_cache.Counts{}) !_: return false
  if s.input.remaining()!=0||!base.valid||live.sm.ctx.mods.len!=rows.len: return false
@@ -170,15 +171,14 @@ Checked._replay(plan const *query_cache.Plan,sp *Pool,key str) bool uses io allo
  ok=live.apply_loaded(&base,fi,parser.source)
  if !ok||!serve_inc_loc.stable_copies(&live,rows[rows.len-1].end): return false
  live.sm.ctx.swap_rewrites(false)
- // With function adapters in other modules, also require the same typed
- // call and effect graph. A new indirect dependency needs a fresh check.
- if live.sm.erased.fn_sites.len!=0&&!mod_cache_verify_body.same(&live): return false
+ // Emission and indirect calls require the same typed code shape.
+ if (native||live.sm.erased.fn_sites.len!=0)&&!mod_cache_verify_body.same(&live): return false
  live.sm.ctx.quiet=parser.quiet
  live.sm.ctx.errs==0&&live.sm.ctx.warnings.len==0
 
 pkg Checked.check(sp *Pool,plan const *query_cache.Plan,
  tgt,opt str,release,unchecked,debug,warn,free,sl bool,
- limit uint,lib bool,image str="") uses io alloc mem:
+ limit uint,lib bool,image str="",native bool=false) uses io alloc mem:
  ctx=live.sm.ctx
  ready=plan.snapshot&&!warn&&!free&&!sl&&!lib&&ctx.diags.len==0&&ctx.warnings.len==0
  ready=ready&&plan.boundaries.len==ctx.files.len&&ctx.files.len==ctx.mods.len
@@ -187,7 +187,7 @@ pkg Checked.check(sp *Pool,plan const *query_cache.Plan,
  if key.len>0:
   live.sm.tys.clear()
   live.sm.tids.clear()
-  if _replay(plan,sp,key): return
+  if _replay(plan,sp,key,native): return
   parser.recover(live.sm.ctx)
   fresh=serve_inc.new_live(live.sm.ctx)
   live.close()

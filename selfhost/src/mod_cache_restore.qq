@@ -70,9 +70,33 @@ _parse_module(ctx *ast.Ctx,fi uint,name str) uint uses alloc mem io:
  lex.Lexer{=ctx file=fi out=&toks indents=&ind}.scan()
  prs.parse_module_with(ctx,name,fi,&toks,&scratch)
 
+// Emission requires identical parser indices and source sites. Only string
+// literals of the same length can differ before the typed body comparison.
+_same_native_parse(old const *ast.Ctx,name,source str) bool uses alloc mem io:
+ use fresh=ast.ctx_new()
+ fresh.quiet=true
+ fresh.files.push(ast.File{src=source})
+ mid=_parse_module(&fresh,0,name)
+ if fresh.errs!=0||mid!=0: return false
+ for f in Counts.fields:
+  a=f.ptr(old)
+  b=f.ptr(&fresh)
+  if a.len!=b.len: return false
+  if f.name!="exprs":
+   for i..a.len:
+    if !_same(&(*a)[i],&(*b)[i]): return false
+ for i..old.exprs.len:
+  x=&old.exprs[i]
+  y=fresh.exprs[i]
+  if x.kind==ast.EK_STR&&y.kind==ast.EK_STR&&x.s.len==y.s.len: y.s=x.s
+  if !_same(x,&y): return false
+ a=query_cache.error_syntax(old)
+ b=query_cache.error_syntax(&fresh)
+ _same(&a,&b)
+
 // Reject declaration changes before rebuilding the previous checked state.
 // Matching declarations still require the full checked overlay validation.
-pkg same_declarations(ctx const *ast.Ctx,fi uint,text str) bool uses alloc mem io:
+pkg same_declarations(ctx const *ast.Ctx,fi uint,text str,native bool=false) bool uses alloc mem io:
  use old=ast.ctx_new()
  old.quiet=true
  old.files.push(ast.File{src=text})
@@ -83,7 +107,7 @@ pkg same_declarations(ctx const *ast.Ctx,fi uint,text str) bool uses alloc mem i
  if a.has_pkg!=b.has_pkg||a.decl_n!=b.decl_n: return false
  for i..a.decl_n:
   if !serve_inc_ast.same_decl_non_body(&old,ctx,old.decls[a.decl_s+i],ctx.decls[b.decl_s+i]): return false
- true
+ !native||_same_native_parse(&old,b.name,ctx.files[fi].src)
 
 _parse(ctx *ast.Ctx,mid uint,m ast.Mod,targets const *Vec<uint>) bool uses alloc mem io:
  ix=_parse_module(ctx,mid,m.name)

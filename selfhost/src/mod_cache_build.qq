@@ -1,0 +1,18 @@
+/// Reuse checked state before direct generation of an opted-in release build.
+import pool.*
+
+pkg admit(fl const *main.Flags,cmd str) bool uses io:
+ (cmd=="build"&&fl.release&&(fl.target in "x86_64-linux","x64-linux")&&
+  !fl.warn_leaks&&!fl.freestanding&&!fl.has_sl&&!fl.debug.symbols()&&!fl.debug.strip&&
+  !fl.mir&&!fl.verify_out&&fl.receipt.len==0&&
+  os.env_or("QQ_CACHE_DIR","").len!=0&&!check_cache.disabled(fl.no_cache))
+
+pkg prepare(sp *Pool,fl const *main.Flags,checked *mod_cache_check.Checked,cache,lib bool) ?uint uses io alloc mem:
+ ctx=checked.live.sm.ctx
+ use plan=query_cache.new(false)
+ plan.snapshot=cache
+ if !load.load_plan(ctx,&fl.files,[],&plan): return none
+ stamp=os.now_ns()
+ checked.check(sp,&plan,fl.target,fl.opt,fl.release,fl.unchecked,fl.debug.symbols(),fl.warn_leaks,
+  fl.freestanding,fl.has_sl,fl.stack_limit,lib,native=true)
+ stamp
