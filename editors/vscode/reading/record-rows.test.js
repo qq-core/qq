@@ -71,8 +71,60 @@ unknown(id uint) Outer: Outer{id=id}
   }
 }
 
+function goPartialPositional(read, preview) {
+  const fixture = `// Keep the values on their source rows. 🌿
+struct Pack<T>: go T, qgo T, count uint, flag bool
+struct Cell: first, second uint, active bool
+generic(a,b uint) Pack<uint>:
+ Pack<uint>{
+  a, // first authored value
+  b, // second authored value
+ }
+local(first uint) Cell: Cell{first}
+mixed(a,b uint) Pack<uint>: Pack<uint>{flag=true, b, go=a}
+keyed(a uint) Pack<uint>: Pack<uint>{flag=true, go=a}
+complete(a,b uint) Cell: Cell{a,b,true}
+empty() Cell: Cell{}
+struct Blank: _ uint, flag bool
+blank(a uint) Blank: Blank{a}
+`
+  for (const source of [fixture, fixture.replaceAll('\n', '\r\n')]) {
+    const { sites, ...view } = read(source, 3)
+    const { text, lines } = view
+    assert.ok(!view.paused && !view.mixed, text)
+    assert.deepEqual(preview(source, 3), view)
+    assert.match(text, /return Pack\[uint\]\{\s+qqgo: a, \/\/ first authored value\s+qgo: b, \/\/ second authored value\s+\}/)
+    assert.match(text, /return Cell\{first: first\}/)
+    assert.match(text, /return Pack\[uint\]\{\s+flag: true,\s+qgo:\s+b,\s+qqgo:\s+a,\s+\}/)
+    assert.match(text, /return Pack\[uint\]\{flag: true, qqgo: a\}/)
+    assert.match(text, /return Cell\{\s+a,\s+b,\s+true,\s+\}/)
+    assert.match(text, /return Cell\{\}/)
+    assert.match(text, /return Blank\{a\}/)
+    const row = (str, at) => str.slice(0, at).split('\n').length
+    for (const [needle, key, value] of [
+      ['a, // first authored', 'qqgo: ', 'a'],
+      ['b, // second authored', 'qgo: ', 'b'],
+      ['first}', 'first: ', 'first']
+    ]) {
+      const start = source.indexOf(needle)
+      assert.ok(start >= 0, needle)
+      const found = sites.filter(site => site.start === start)
+      assert.equal(found.length, 1, needle)
+      const [link] = found
+      assert.equal(link.value, value)
+      assert.equal(text.slice(link.at - key.length, link.at), key)
+      assert.ok(sites.every(site => site.at < link.at - key.length || site.at >= link.at), key)
+      assert.equal(lines[row(text, link.at) - 1], row(source, start), needle)
+    }
+    for (const comment of ['first authored value', 'second authored value']) {
+      assert.equal(lines[row(text, text.indexOf(comment)) - 1], row(source, source.indexOf(comment)), comment)
+    }
+  }
+}
+
 module.exports = function (read, preview, style) {
   omittedScalars(read, preview, style)
+  if (style === 3) goPartialPositional(read, preview)
   const source = `struct Pair: low,high uint
 struct One: n uint
 pair(x uint) Pair:

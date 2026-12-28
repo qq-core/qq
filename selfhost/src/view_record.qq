@@ -4,10 +4,12 @@ import view_expr.*
 
 // Only the final field can extend beyond the last key. Count braces in
 // its tokens so a string, a comment or a nested literal cannot end the record.
-pkg index(tree const *Ctx,idx const *sigs.LineIdx,tokens const *Vec<tok.Tok>) Vec<uint> uses alloc:
+pkg index(tree const *Ctx,idx const *sigs.LineIdx,tokens const *Vec<tok.Tok>,go_layout bool) Vec<uint> uses alloc:
  with tree
  record_ends=vec.zeros<uint>(lfields.len)
+ go_min=NO
  for e in exprs if e.kind==EK_STRUCT&&e.a!=NO&&e.c>0:
+  if go_layout&&e.c<go_min&&!lfields[e.b].has_name: go_min=e.c
   f=lfields[e.b+e.c-1]
   if f.line==0||f.line>idx.offs.len||f.col==0: continue
   i=view_layout.locate(tokens,idx.offs[f.line-1]+f.col-1,0)
@@ -19,6 +21,9 @@ pkg index(tree const *Ctx,idx const *sigs.LineIdx,tokens const *Vec<tok.Tok>) Ve
     if level>0 {level--;continue}
     record_ends[e.b]=t.line
     break
+ if go_min!=NO:
+  for d in decls if d.kind==DK_STRUCT&&d.d>go_min:
+   _go_records(tree,&record_ends);break
  record_ends
 
 _can_break(use v *View) bool:
@@ -84,6 +89,40 @@ _partial(use v *View,e Expr) uint:
   return NO
  NO
 
+struct _LocalRecord: name str,decl uint
+
+_compare_records(a,b _LocalRecord) int:
+ order=sort.cmp_str(a.name,b.name)
+ if order!=0: return order
+ if a.decl<b.decl: -1 elif a.decl>b.decl: 1 else: 0
+
+_go_records(ctx const *Ctx,rows *Vec<uint>) uses alloc:
+ records=vec.new<_LocalRecord>()
+ for i..ctx.decls.len:
+  d=&ctx.decls[i]
+  if d.kind==DK_STRUCT: records.push(_LocalRecord{d.name i})
+ if records.len>1: sort.sort_by(records[..],_compare_records)
+ // Go stores declaration indices after the record closing rows.
+ for record in records: rows.push(record.decl)
+
+_go_partial(use v *View,e Expr) uint:
+ with tree
+ t=tys[e.a]
+ name=t.s;arity=0
+ if t.kind==TE_GENERIC&&t.s.len==0 {name=t.s2;arity=t.b}
+ elif t.kind!=TE_NAMED||pool.is_scalar_name(name): return NO
+ low=lfields.len;high=record_ends.len
+ while low<high:
+  mid=low+(high-low)/2
+  if sort.cmp_str(decls[record_ends[mid]].name,name)<0: low=mid+1
+  else: high=mid
+ if low==record_ends.len: return NO
+ di=record_ends[low];d=&decls[di]
+ if d.name!=name||d.b!=arity||d.d<=e.c: return NO
+ // Go cannot name the blank field in a keyed literal.
+ for j..e.c: if lfields[e.b+j].has_name||fields[d.c+j].name=="_": return NO
+ if view_names.type_parameter(v,name): NO else: di
+
 // Small records can scan their written keys without allocating a set.
 _keys(ctx const *Ctx,e Expr) map.StrMap uses alloc:
  keys=map.str_with_cap(e.c)
@@ -145,8 +184,10 @@ _body(use v *View,e Expr,outer,annotation uint) uses alloc:
  close=if typed: annotation else: _close(v,e)
  split=close!=NO
  positional=e.c>0&&!lfields[e.b].has_name
- mixed=false
- if e.c>1:
+ // Go needs keys when a positional literal omits fields.
+ go_decl=if lang==GO&&positional&&record_ends.len>lfields.len: _go_partial(v,e) else: NO
+ mixed=go_decl!=NO
+ if !mixed&&e.c>1:
   first=lfields[e.b].has_name
   for i..e.c: if lfields[e.b+i].has_name!=first {mixed=true;break}
  if mixed: positional=false
@@ -187,9 +228,11 @@ _body(use v *View,e Expr,outer,annotation uint) uses alloc:
   field_name=if slots: fields[decls[local].c+i].name else: f.name
   expected=if slots: fields[decls[local].c+i].ty else: NO
   if !slots&&(mixed&&!f.has_name||view_names.contextual(tree,value)):
-   if field=view_names.local_field(tree,e.a,f.name,if f.has_name: NO else: i):
-    if !f.has_name: field_name=field.name
-    if concrete: expected=field.ty
+   field ?Field=if go_decl!=NO: fields[decls[go_decl].c+i]
+   else: view_names.local_field(tree,e.a,f.name,if f.has_name: NO else: i)
+   if item=field:
+    if !f.has_name: field_name=item.name
+    if concrete: expected=item.ty
    elif mixed&&!f.has_name: field_name=view_names.generated(v,"qq_slot",i)
   same=value.kind==EK_IDENT&&value.line==f.line&&value.col==f.col
   shorthand=lang==JS&&same&&value.s!="self"&&(!mixed||value.s==field_name)
