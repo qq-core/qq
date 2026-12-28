@@ -8,7 +8,9 @@ On Linux, install `lldb-dap` or GDB 14 or newer with Python and DAP support. Run
 
 The default build uses Clang. On Linux x86-64, AArch64 or RISC-V 64, you can [build without Clang](#inspect-a-direct-linux-build).
 
-The [VS Code extension](../editors/vscode/README.md#debug-a-file-or-test) includes the value printers. Open a file in a trusted workspace and press F5.
+For F5, [build the VS Code extension](../editors/vscode/README.md#build-from-source) from the same checkout as a compiler with `qq dap`.
+
+The extension includes the value printers. Open a file in a trusted workspace and press F5.
 
 In another editor, register `qq` as a debug adapter with `dap` as its first argument. The editor sends Debug Adapter Protocol messages over standard input and output.
 
