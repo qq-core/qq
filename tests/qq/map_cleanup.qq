@@ -1,5 +1,55 @@
 import std/map
 
+_tombstones<M,K>(m *M,keys const []K) bool uses alloc:
+ empty_spare=m.spare()
+ if empty_spare>=keys.len: return false
+ for start..keys.len-empty_spare:
+  for i..empty_spare: m.set(keys[start+i],i+1)
+  for i..empty_spare: assert(m.remove(keys[start+i]))
+  assert(m.len==0)
+  if m.spare()<empty_spare:
+   m.clear()
+   assert(m.spare()==empty_spare&&!m.has(keys[start]))
+   m.set(keys[start],37)
+   assert((m.get(keys[start])??0)==37)
+   return true
+  m.clear()
+ false
+
+test "clear retires the remaining tombstones after the last removal":
+ keys str[32]=["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u","v","w","x","y","z","aa","bb","cc","dd","ee","ff"]
+ numbers uint[64]
+ for i..numbers.len: numbers[i]=i
+ use s=map.str_with_cap_fast(8)
+ use u=map.u64_with_cap_fast(8)
+ use g=map.with_cap_fast<uint,uint>(8)
+ assert(_tombstones(&s,keys[..]))
+ assert(_tombstones(&u,numbers[..]))
+ assert(_tombstones(&g,numbers[..]))
+
+mut CLOSES uint[4]=[0,0,0,0]
+struct _Owned: id uint
+_Owned.close() uses state: CLOSES[id]++
+
+test "clear, refill and close each retire a live value once":
+ for i..CLOSES.len: CLOSES[i]=0
+ m=map.with_cap_fast<uint,_Owned>(8)
+ m.set(1,_Owned{1});m.set(2,_Owned{2})
+ m.clear();m.clear()
+ assert(CLOSES[1]==1&&CLOSES[2]==1&&CLOSES[3]==0)
+ m.set(3,_Owned{3});m.close()
+ assert(CLOSES[1]==1&&CLOSES[2]==1&&CLOSES[3]==1)
+
+owned_entry_id(m *map.Map<uint,_Owned>,key uint) uint uses alloc: m.entry(key).id
+test "entry keeps stateful cleanup out of allocation-only callers":
+ CLOSES[0]=0;CLOSES[1]=0
+ use m=map.new_fast<uint,_Owned>()
+ assert(owned_entry_id(&m,7)==0&&m.len==1)
+ p=m.entry(7)
+ p.id=1
+ assert(owned_entry_id(&m,7)==1&&m.len==1&&CLOSES[0]==0&&CLOSES[1]==0)
+ assert(m.remove(7)&&CLOSES[1]==1)
+
 mut _drops uint
 struct _Zst:
 _Zst.close() uses state: _drops++

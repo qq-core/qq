@@ -87,6 +87,12 @@ pkg dispose<T>(s **T) uses alloc:
  // The aligned slot holds the allocation address or null.
  trust {addr=(*s) as uint;*s=0 as *T;if addr!=0: free(addr as *byte)}
 
+// Clear the writable byte prefix supplied by the owner of the word storage.
+pkg zero_words_prefix(p *uint,n uint):
+ trust:
+  if n==2*uint.size {p[0]=0;p[1]=0}
+  else: memzero(p as *byte,n)
+
 // The underlying cell never escapes. Only atomic operations observe its word.
 pkg word_new(v uint) cell.SyncCell<uint>: trust {cell.sync_cell(v)}
 pkg word_load(p const *cell.SyncCell<uint>) uint uses sync: trust {atomic_load(p.as_ptr())}
