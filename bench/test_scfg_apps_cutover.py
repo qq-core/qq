@@ -97,7 +97,8 @@ def check_pair(
         raise AssertionError((path, "unexpected caller diagnostics", local, expected))
     if counts - limits:
         raise AssertionError((path, "new cutover diagnostics", counts - limits))
-    for source in uncounted:
+    # A checked helper body does not cover a generic caller.
+    for source in sorted(clean_bodies & generic_checks.keys()):
         generic_checks[source](binaries, sdk, source)
     return sum(counts.values()), instances
 

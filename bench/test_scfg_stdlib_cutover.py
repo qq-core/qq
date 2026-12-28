@@ -119,7 +119,14 @@ def check_linux_sync(binaries, sdk, module):
     try:
         caller.write_text(LINUX_SYNC_CALLER, encoding="utf-8")
         _, instances = check_pair(binaries, caller, sdk, {})
-        call = " linux_sync.emit(&emitter,(1<<6)|linux_sync.TIMED,&positions,0,0,43)\n"
+        # The sync emitter can be checked before and after its slot mask change.
+        if any(line.startswith("pkg struct Slots:") for line in module.read_text(encoding="utf-8").splitlines()):
+            call = (
+                " slots=linux_sync.Slots{4,5,6,7,8,9,10,11,12,16}\n"
+                " linux_sync.emit(&emitter,1<<10,&positions,0,0,43,true,&slots)\n"
+            )
+        else:
+            call = " linux_sync.emit(&emitter,(1<<6)|linux_sync.TIMED,&positions,0,0,43)\n"
         caller.write_text(LINUX_SYNC_CALLER + call, encoding="utf-8")
         check_pair(binaries, caller, sdk, {}, caller_of=(module, instances))
     finally:
