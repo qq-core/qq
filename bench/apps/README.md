@@ -47,12 +47,12 @@ The terminal shows whole-file counts, including comments, blank lines and both t
 Run these from the repository root on Linux x86-64 with `QQ_BIN` set as above.
 
 - [qq-data](data/README.md#run) streams seven million requests from CSV and NDJSON by default. It applies a TOML policy and writes JSON and HTML.
-- [qq-rg](rg/README.md#run) counts matching lines per file in parallel. The full run times four ASCII queries over a subset of Linux 6.12 and checks coverage separately.
+- [qq-rg](rg/README.md#run) counts matching lines per file in parallel. The full run times qq and installed ripgrep on four ASCII queries over a subset of Linux 6.12 and checks coverage separately. Prepare with `--local-references` to add five local programs for diagnostic byte-tier timings.
 - [qq-http](http/README.md#run) takes JSON at `POST /usage` over loopback. The smoke run checks account and region totals and replays the timing records from CSV. Pass `--qq "$QQ_BIN"` to the builder if your compiler is outside `bin/`.
 - [qq-gzip](gzip/README.md) streams a 200 MiB file into one gzip member with 32 KiB history across dynamic blocks. It checks every decoded output against the input. The [runner](gzip/README.md) and [pilot](gzip/PILOT.md) compare it with GNU gzip and Python zlib.
 - [qq-hash](hash/) streams SHA-256 and CRC-32 over 20,000 small files and 1 GiB of file data, then adds an HMAC-SHA-256 tag using the public benchmark key. Each executable measures `--no-fsync` and `--durable` modes.
 
-For qq-data and qq-rg, `prepare` unsets Rust flag and Cargo release profile environment overrides for the Rust build. Cargo still reads its configuration files. `prepared.json` lists the unset variables. Its `base_revision` is `null` for a source archive without a Git checkout.
+When `prepare` builds a Rust reference for qq-data or for qq-rg with `--local-references`, it unsets Rust flag and Cargo release profile environment overrides for the Rust build. Cargo still reads its configuration files. `prepared.json` lists the unset variables. Its `base_revision` is `null` for a source archive without a Git checkout.
 
 Check qq-data and qq-rg on small fixtures with Python 3.11+, Clang and GNU strip. Neither check downloads a dataset.
 

@@ -10,9 +10,13 @@ Start in the repository root on Linux x86-64 with the self-hosted compiler, Pyth
 python3 -B bench/apps/rg/run.py check
 ```
 
-For the full comparison, install LLD, static glibc, PCRE2 with its 8-bit development header and JIT, util-linux, Node with `js-tiktoken`, Rust 2024 with Cargo, Go, Zig, Blood and ripgrep. This pilot used Clang 18, Rust 1.100.1, Go 1.22.2, Zig 0.17.1, Blood 0.0.22 and ripgrep 16.0.0. Set `QQ_TIKTOKEN_PATH` to the installed package directory if needed. Use `--qq /path/to/qq` on `check` or `prepare` to select the compiler. Both use this checkout's `std/`.
+Add `--vs-rg` to `check` to include installed ripgrep in the controls. Use `--qq /path/to/qq` on `check` or `prepare` to select the compiler. Both use this checkout's `std/`.
 
-Choose an empty work directory with a few GiB free. Preparation downloads the [Linux 6.12 source archive](https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.tar.xz) and checks its SHA-256 before extracting regular files. Use `--archive /path/to/linux-6.12.tar.xz` for a local copy and `--pcre2-header /path/to/pcre2.h` for a nonstandard include path. Cargo and Blood resolve locked dependencies before timing builds.
+### Compare qq and ripgrep
+
+For timings, also install ripgrep, static glibc, util-linux and Node.js with `js-tiktoken`. Set `QQ_TIKTOKEN_PATH` to the installed package directory if needed. By default, the runner times qq and installed ripgrep in both tiers.
+
+Choose an empty work directory with a few GiB free. Preparation downloads the [Linux 6.12 source archive](https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.tar.xz) and checks its SHA-256 before extracting regular files. Use `--archive /path/to/linux-6.12.tar.xz` for a local copy.
 
 ```sh
 work=$(mktemp -d)
@@ -23,13 +27,24 @@ python3 -B bench/apps/rg/run.py report "$work"
 
 Choose one logical CPU per physical core with `lscpu -e=CPU,CORE`. Each invocation gets the listed CPUs and the same worker count. The driver pins the Python output reader to the same cores, so buffering and pipe traffic can affect the result. Use a separate work directory for a different thread count. Measurement can take tens of minutes. To split it up, select `--tier byte` or `--tier repo`, `--query literal`, `--query regex`, `--query rare` or `--query decl`, and `--cache cold` or `--cache warm`. For example, `--tier byte --query literal --cache cold --batch 8` adds up to eight rounds. Repeat the command to resume. A final unfiltered run fills any gaps. Run one driver at a time in the work directory.
 
+### Include local reference programs
+
+To add C, Rust, Go, Zig and Blood to the byte tier, install LLD, PCRE2 with its 8-bit development header and JIT, Rust 2024 with Cargo, Go, Zig and Blood. Use `--pcre2-header /path/to/pcre2.h` for a nonstandard include path. Cargo and Blood resolve locked dependencies before timing builds. The seven-program pilot used Clang 18, Rust 1.100.1, Go 1.22.2, Zig 0.17.1, Blood 0.0.22 and ripgrep 16.0.0.
+
+```sh
+work_local=$(mktemp -d)
+python3 -B bench/apps/rg/run.py prepare "$work_local" --local-references
+```
+
+Use the same `measure` and `report` commands with `$work_local`. The report labels the byte tier diagnostic because the local implementations use different regex prefilters. The repository tier still compares qq and installed ripgrep.
+
 ## Workload
 
 The tree contains C, C++, Rust, assembly, Python, Go, device tree and reStructuredText files. The projection excludes hidden paths, links, NUL bytes, UTF-8 BOMs and line breaks in paths. The two ignore files and an empty `.git` directory come from the fixture. The table gives source bytes before filesystem rounding.
 
 | Tier | Files | Bytes | Programs |
 | --- | ---: | ---: | --- |
-| Byte | 70,551 | 1,404,213,583 | qq, C, Rust, Go, Zig, Blood and ripgrep with `--no-ignore --no-unicode` |
+| Byte | 70,551 | 1,404,213,583 | qq and ripgrep with `--no-ignore --no-unicode`. With `--local-references`, also C, Rust, Go, Zig and Blood. |
 | Repository | 62,251 | 1,310,700,888 | qq with `repo` and standard ripgrep with Unicode and local ignore files enabled |
 
 The repository tier excludes `tools/`, `drivers/net/wireless/` and `*.dts` outside `arch/arm64/`. The Python oracle applies these path conditions directly. The qq program reads nested `.gitignore` files and applies ordered glob, directory, root-relative and negation rules. This covers the fixture's rules. It doesn't implement all of Git's ignore semantics. Ripgrep ignores parent and global rules so local machine settings can't change the input.
@@ -57,12 +72,12 @@ qq uses `fs.list_dir`, worker-local stacks with stealing and a bounded wakeup ch
 
 ## Measurements
 
-The default block has 14 rounds per query and cache state in each tier. The byte tier uses seven rotations of a Williams design and their reversals. In the repository tier, qq and ripgrep take turns going first. Each program occupies every position equally often and follows each other program equally often within rounds. Use `--blocks 2` for 28 rounds.
+Each block has 14 rounds per query and cache state in each tier. In the two-program comparisons, qq and ripgrep take turns going first. With local references, the byte tier uses seven rotations of a Williams design and their reversals. Each program occupies every position equally often and follows each other program equally often within rounds. Use `--blocks 2` for 28 rounds.
 
 The static launcher visits the private corpus before every sample. For cold runs it requests `POSIX_FADV_DONTNEED` for each file. For warm runs it reads any file with missing pages. It calls `mincore` as it prepares each file. The aggregate across those observations must have at most 1% resident for cold runs and at least 99% for warm runs. Directory metadata stays warm. Storage-controller caches and the machine-wide page cache aren't flushed.
 
 A monotonic clock measures fork through process exit. `wait4` supplies per-process peak RSS, involuntary context switches and input blocks. Zero RSS readings are unavailable. The report shows the maximum observed RSS and the number of usable readings. Times use the median and the difference between the inclusive 75th and 25th percentiles.
 
-`prepared.json` records compiler versions, flags, source and executable digests, build times, sizes, token counts, safety counts and the qq build receipt. The runner rebuilds the qq program with a receipt outside the timer and compares the executable hashes before and after stripping. Build times exclude dependency downloads and stripping. Executable sizes exclude shared libraries such as PCRE2. Zig includes header translation, Blood runs a package check first, and upstream ripgrep is the installed executable. Tests live in the shared fixture and control files. `runs/` holds individual samples and `summary.json` holds the comparisons. The runner verifies sources, binaries, file paths, contents and expected outputs before and after measurement. The digest includes empty directories.
+`prepared.json` records compiler versions, flags, source and executable digests, build times, sizes, token counts, safety counts and the qq build receipt. The runner rebuilds the qq program with a receipt outside the timer and compares the executable hashes before and after stripping. Build times exclude dependency downloads and stripping. Executable sizes exclude shared libraries such as PCRE2. Zig includes header translation, Blood runs a package check first, and upstream ripgrep is the installed executable. Tests live in the shared fixture and control files. `runs/` holds individual samples. In `summary.json`, `comparisons` identifies the program set for each tier and `results` holds the timings. The runner verifies sources, binaries, file paths, contents and expected outputs before and after measurement. The digest includes empty directories.
 
 The runner counts each application source in `prod_o200k`, including comments. It counts the formatted qq source again in `qq_pretty_prod_o200k`. Each program has zero language-specific `test_o200k` tokens because all use the same external controls. The `shared_fixture_o200k` count covers the shared fixtures, reference and checks. Manifests, libraries and the timing driver are excluded.
