@@ -198,15 +198,29 @@ pub(super) fn literal_reader(c: &Checked, eid: u32, fid: FnId) -> bool {
 }
 
 pub(super) fn readonly_callback(c: &Checked, t: &Ty, params: &[TyId], scalar_globals: bool) -> bool {
-    let Ty::Closure { effects, .. } = t else { return false };
+    let Ty::Closure { effects, errors, .. } = t else { return false };
     if effects.0 & (Effects::MEM.0 | Effects::STATE.0) != 0 || !c.externs.is_empty() { return false; }
     if !scalar_globals && !c.globals.iter().all(|g| independent_value(c, g.ty)) { return false; }
     params.iter().all(|&ty| match *c.types.get(ty) {
         Ty::Str => true,
         Ty::Ptr { is_const: true, inner } | Ty::Slice { is_const: true, inner } =>
-            independent_value(c, inner) && is_const_read_only_param(c, ty),
+            (independent_value(c, inner) || errors.is_none() && readonly_text_record(c, inner))
+                && is_const_read_only_param(c, ty),
         _ => scalar(c, ty),
     })
+}
+
+// A const record can expose borrowed text without exposing writable storage.
+fn readonly_text_record(c: &Checked, ty: TyId) -> bool {
+    let Ty::Struct(sid) = *c.types.get(ty) else { return false };
+    let fields = &c.types.structs[sid.0 as usize].fields;
+    fields.iter().any(|f| f.ty == c.types.str_)
+        && fields.iter().all(|f| f.ty == c.types.str_ || scalar(c, f.ty))
+}
+
+pub(super) fn readonly_text_record_param(c: &Checked, ty: TyId) -> bool {
+    matches!(*c.types.get(ty), Ty::Ptr { is_const: true, inner } | Ty::Slice { is_const: true, inner }
+        if readonly_text_record(c, inner))
 }
 
 // Solve each record callback once after stores and method effects have converged.

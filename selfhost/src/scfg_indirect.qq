@@ -53,8 +53,33 @@ pkg readonly_inputs(sm *Sema,t Ty) bool uses alloc:
   ty=sm.tids[t.a+i]
   if ty==T_STR||is_scalar_ty(sm,ty): continue
   p=sm.tys[ty]
-  if !readonly_param(sm,ty)||!_independent(sm,p.a): return false
+  if !readonly_param(sm,ty)||(!_independent(sm,p.a)&&(t.flag||!_readonly_text_record(sm,p.a))): return false
  true
+
+// A const record can expose borrowed text without exposing writable storage.
+_readonly_text_record(sm *Sema,ty uint) bool:
+ if ty>=sm.tys.len: return false
+ t=sm.tys[ty]
+ if t.kind!=K_STRUCT: return false
+ fields=sm.structs[t.a];text=false
+ for i..fields.f_n:
+  ft=sm.sfields[fields.f_s+i].ty
+  if ft==T_STR: text=true
+  elif !is_scalar_ty(sm,ft): return false
+ text
+
+pkg text_record_inputs(sm *Sema,t Ty) bool:
+ if t.flag: return false
+ for i..t.b:
+  pt=sm.tys[sm.tids[t.a+i]]
+  if pt.kind in K_PTR,K_SLICE&&pt.flag&&_readonly_text_record(sm,pt.a): return true
+ false
+
+pkg target_retains(sm *Sema,sum const *ScfgSum,fid uint,check_body bool) bool uses alloc:
+ f=sm.fns[fid]
+ if sum.store_n[fid]!=0||sum.fns[fid].glob_p!=0||sum.invoke_args[fid].len!=0: return true
+ if (safety_util.fn_eff(f)&(EFF_MEM|EFF_STATE))!=0: return true
+ check_body&&capture_retains(sm,f)
 
 // A method on the callback input must have no writes or outgoing stores.
 // Recheck its summary as effects propagate, including calls through helpers.

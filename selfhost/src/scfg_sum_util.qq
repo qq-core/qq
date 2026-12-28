@@ -455,6 +455,8 @@ pkg update_fnptr_sums(sm *Sema, sum *ScfgSum, targets const *safety_arena.FnPtrC
  for i..sum.fnptr_tys.len:
   ty=sum.fnptr_tys[i]; t=sm.tys[ty]; out=ScfgFnSum{wide=sum.fnptr_sums[i].wide}; found=false; captured=false
   cl=t.kind==K_CLOSURE; shift=if cl: 1 else: 0
+  check_body=cl&&sm.globals.len!=0&&sum.fnptr_sums[i].ret_b!=~0
+  text_records=check_body&&scfg_indirect.text_record_inputs(sm,t)
   rt=if cl: clos_ret(t) else: t.c
   fids=if cl: &targets.clos else: &targets.taken
   for j..fids.len:
@@ -467,10 +469,8 @@ pkg update_fnptr_sums(sm *Sema, sum *ScfgSum, targets const *safety_arena.FnPtrC
    if !ok_p: continue
    found=true
    if f.cap_n>0: captured=true
-   if cl&&sm.globals.len>0:
-    if sum.store_n[fid]!=0||sum.fns[fid].glob_p!=0||sum.invoke_args[fid].len!=0: out.glob_p=~0
-    if (safety_util.fn_eff(f) & (EFF_MEM|EFF_STATE))!=0: out.glob_p=~0
-    if f.cap_n>0&&out.glob_p==0&&sum.fnptr_sums[i].ret_b!=~0&&scfg_indirect.capture_retains(sm,f): out.glob_p=~0
+   if cl&&sm.globals.len!=0&&out.glob_p==0:
+    if scfg_indirect.target_retains(sm,sum,fid,check_body&&(f.cap_n>0||text_records)): out.glob_p=~0
    if !cl:
     sum.slots.merge(&sum.fnptr_sums[i].wide, sum.fns[fid].wide)
     _=merge_fn_sum(&out, sum.fns[fid])

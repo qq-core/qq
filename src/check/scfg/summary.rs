@@ -313,6 +313,9 @@ fn update_indirect(
         let mut out = FnSummary { wide: sum.fnptr[ti].wide, ..FnSummary::default() };
         let mut found = false;
         let mut retains = false;
+        let check_body = shift != 0 && !c.globals.is_empty() && sum.fnptr[ti].ret_b != u64::MAX;
+        let text_records = check_body && matches!(t, Ty::Closure { errors: None, .. })
+            && params.iter().any(|&ty| readonly_text_record_param(c, ty));
         for &(fid, captures) in &targets[shift] {
             let f = &c.fns[fid.0 as usize];
             if !f.fits_callback_errors(t) || f.recv.is_some() || f.recv_enum.is_some()
@@ -331,7 +334,7 @@ fn update_indirect(
                     || !sum.invoke_args[fid.0 as usize].is_empty()
                     || f.effective_effects().0 & (Effects::MEM.0 | Effects::STATE.0) != 0;
                 // The capture types and bodies are fixed. Store edges can grow on later rounds.
-                if captures && !retains && !c.globals.is_empty() && sum.fnptr[ti].ret_b != u64::MAX {
+                if !retains && check_body && (captures || text_records) {
                     retains |= capture_retains(c, fid, None);
                 }
             }

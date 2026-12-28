@@ -65,6 +65,55 @@ f(r Runner) uint uses alloc:
 """
 
 
+def readonly_text_record():
+    row = "mut count=0\nstruct Row: name str\n"
+    compare = row + """compare(cb Fn(const *Row) uint) uint:
+ r=Row{"x"}
+ cb(&r)
+"""
+    inline = "inline() uint: compare(|r| r.name.len)\n"
+    yield "text_record_inline", True, (), compare + inline
+    yield "text_record_opaque_target", True, ("E122",), compare + inline + """width(r const *Row) uint: r.name.len
+read() uint: compare(|r| width(r))
+"""
+    yield "text_record_unknown_target", False, ("E122",), compare
+    yield "text_record_mixed", False, ("E122",), row + """compare(cb Fn(const *Row,*uint) uint,p *uint) uint:
+ r=Row{"x"}
+ cb(&r,p)
+read(p *uint) uint: compare(|r,n| r.name.len+*n,p)
+"""
+    yield "text_record_slice", True, (), row + """visit(cb Fn(const []Row) uint) uint:
+ rows Row[1]=[Row{"x"}]
+ cb(rows[..])
+read() uint: visit(|rows| rows[0].name.len)
+"""
+    yield "text_record_sort", True, (), "import std/str\nimport std/vec\n" + row + """sort_rows() uses alloc:
+ use rows=vec.new<Row>()
+ rows.push(Row{"z"})
+ rows.push(Row{"a"})
+ rows.sort_by(|a,b| str.cmp(a.name,b.name))
+"""
+    visit = row + """visit(cb Fn(const *Row)):
+ bytes byte[1]=[65]
+ r=Row{bytes as str}
+ cb(&r)
+"""
+    yield "text_record_void", True, (), visit + """read() uint:
+ n uint=0
+ visit(|r| { n+=r.name.len })
+ n
+"""
+    yield "text_record_retain", False, ("E122",), visit + "keep(out *str): visit(|r| { *out=r.name })\n"
+    extract = visit.replace("visit(cb Fn(const *Row)):", "extract(cb Fn(const *Row) str) str:")
+    yield "text_record_return", False, ("E122",), extract + "read() str: extract(|r| r.name)\n"
+    publish = compare.replace("mut count=0", 'mut saved=""').replace(
+        "Fn(const *Row) uint) uint:", "Fn(const *Row) uint uses state) uint uses state:"
+    ).replace('r=Row{"x"}', 'bytes byte[1]=[65]\n r=Row{bytes as str}')
+    yield "text_record_publish", False, ("E122",), publish + """read() uint uses state:
+ compare(|r| { saved=r.name; r.name.len })
+"""
+
+
 def scalar_globals():
     walk = """mut count=0
 walk(visit Fn(str) bool) bool:
@@ -433,7 +482,7 @@ def main():
         path = Path(tmp) / "main.qq"
         interfaces = ((name, not expected and name != "boxed_receiver", expected, source)
                       for name, expected, source in cases())
-        for name, ordinary_ok, expected, source in (*interfaces, *scalar_globals()):
+        for name, ordinary_ok, expected, source in (*interfaces, *scalar_globals(), *readonly_text_record()):
             path.write_text(source)
             pair = [run(binary, "main.qq", ordinary_ok, cwd=tmp)[0] for binary in binaries]
             compare(*pair)
