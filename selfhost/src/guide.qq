@@ -27,7 +27,7 @@ _miss(rows []_Group,arg,name str) int uses io alloc mem:
  2
 
 const USAGE="usage: qq guide [std] [mod...]"
-const _LANGUAGE_REFERENCE="For language syntax, see https://github.com/qq-core/qq/blob/main/SPEC.md"
+const _LANGUAGE_REFERENCE="For language syntax, see https://qq-lang.com/reference/"
 
 _topics(rows const []_Group) int uses io alloc:
  use out=Buf{}
@@ -36,7 +36,7 @@ _topics(rows const []_Group) int uses io alloc:
  for i,row in rows:
   if i>0: out.push_byte(' ')
   out.push(row.name)
- out.push_byte('\n')
+ out.push(" concurrency\n")
  out.push(_LANGUAGE_REFERENCE)
  out.push_byte('\n')
  io.print(out.as_str())
@@ -93,6 +93,12 @@ _module(sm *tys.Sema,mi uint,group _Group,with_note bool,out *Buf) bool uses all
    gap=" "
  out.push_byte('\n')
  true
+
+_pick(by_name *map.StrMap,picks *vec.Vec<uint>,name str) bool:
+ if idx=by_name.get(name):
+  if idx!=NO {picks.push(idx);by_name.set(name,NO)}
+  return true
+ false
 
 run(n uint) int uses io alloc mem:
  if n==3&&os.argv(2)=="lang":
@@ -243,9 +249,10 @@ run(n uint) int uses io alloc mem:
   for i in first..n:
    arg=os.argv(i)
    name=str.strip_suffix(str.strip_prefix(arg,"std/"),".qq")
-   if idx=by_name.get(name):
-    if idx!=NO {picks.push(idx);by_name.set(name,NO)}
-   elif status==0: status=_miss(rows[..],arg,name)
+   if name=="concurrency":
+    _=_pick(&by_name,&picks,"par")
+    _=_pick(&by_name,&picks,"sync")
+   elif !_pick(&by_name,&picks,name)&&status==0: status=_miss(rows[..],arg,name)
  if picks.len==0: return status
  failure int=if status==0: 1 else: status
  use sp=pool_new()

@@ -99,7 +99,7 @@ def check(qq: Path, sdk: Path, work: Path) -> None:
 
     syntax_form = "qq guide [std] [mod...]"
     usage = "usage: " + syntax_form
-    reference = "For language syntax, see https://github.com/qq-core/qq/blob/main/SPEC.md"
+    reference = "For language syntax, see https://qq-lang.com/reference/"
     syntax = run("guide", "lang")
     result(syntax, 2)
     assert not syntax.stdout and syntax.stderr.splitlines() == [usage, reference], syntax

@@ -149,6 +149,14 @@ def check(qq: Path, std: Path) -> None:
     assert direct.returncode == 0 and not direct.stderr, direct
     assert direct.stdout == singles["par"] + sync.stdout, direct
 
+    for args in (("concurrency",), ("std", "concurrency"), ("par", "concurrency", "sync", "concurrency")):
+        topic = invoke(*args)
+        assert (topic.returncode, topic.stdout, topic.stderr) == (0, direct.stdout, ""), topic
+    ordered = invoke("sync", "concurrency")
+    assert (ordered.returncode, ordered.stdout, ordered.stderr) == (0, sync.stdout + par.stdout, ""), ordered
+    mixed = invoke("concurrency", "tomll")
+    assert mixed.returncode == 2 and mixed.stdout == direct.stdout and "Did you mean std/toml" in mixed.stderr, mixed
+
     all_rows = guide()
     assert all_rows.returncode == 0 and not all_rows.stderr, all_rows
     topics = subprocess.run(
@@ -158,8 +166,9 @@ def check(qq: Path, std: Path) -> None:
     assert topics.returncode == 0 and not topics.stderr and len(topics.stdout) < 350, topics
     usage, heading, names, spec = topics.stdout.splitlines()
     assert usage == 'usage: qq guide [std] [mod...]' and heading == 'SDK topics for qq guide std', topics
-    assert 'SPEC.md' in spec, topics
-    assert names.split() == [row.split()[0].removeprefix('std/') for row in all_rows.stdout.splitlines()], topics
+    assert spec == 'For language syntax, see https://qq-lang.com/reference/', topics
+    modules = [row.split()[0].removeprefix('std/') for row in all_rows.stdout.splitlines()]
+    assert names.split() == modules + ['concurrency'], topics
     for name, note in NOTES.items():
         row, = (line for line in all_rows.stdout.splitlines() if line.startswith(f"std/{name}  "))
         assert singles[name] == f"{row}  {note}\n", all_rows
