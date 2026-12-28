@@ -67,6 +67,47 @@ def grammar(work, sdk, dest):
         "-Wl,--max-memory=4294967296", "-I", src, src / "parser.c", src / "scanner.c", "-o", dest)
 
 
+def publish_bundle(bundle, output):
+    """Replace a generated bundle after staging the complete new tree."""
+    if output.is_symlink():
+        raise ValueError(f"Bundle output {output} is a symbolic link")
+    output = output.resolve()
+    if output.exists():
+        if not output.is_dir():
+            raise ValueError(f"Bundle output {output} is not a directory")
+        if any(output.iterdir()):
+            manifest = output / "extension.toml"
+            if not (manifest.is_file() and b'id = "qq"' in manifest.read_bytes().splitlines()
+                    and (output / "extension.wasm").is_file() and (output / "grammars/qq.wasm").is_file()):
+                raise ValueError(f"Bundle output {output} is not a generated qq directory")
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=f".{output.name}-", dir=output.parent))
+    new, old = stage / "new", stage / "old"
+    try:
+        shutil.copytree(bundle, new)
+        if output.exists():
+            output.rename(old)
+        try:
+            new.rename(output)
+        except BaseException:
+            if old.exists():
+                old.rename(output)
+            raise
+        # Keep any files the current build does not own outside the installed bundle.
+        if old.exists():
+            for item in old.rglob("*"):
+                replacement = output / item.relative_to(old)
+                if item.is_symlink() or not replacement.exists() or item.is_dir() != replacement.is_dir():
+                    return old
+            shutil.rmtree(old)
+    finally:
+        # If rollback fails, leave the previous bundle available for recovery.
+        if not old.exists():
+            shutil.rmtree(stage)
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wit", type=Path, help="Zed since_v0.6.0 WIT directory for an offline build")
@@ -91,8 +132,13 @@ def main():
         (bundle / "icons").mkdir()
         for name in ("qq-light.svg", "qq-dark.svg"):
             shutil.copy(HERE.parent / "vscode/media" / name, bundle / "icons" / name)
-        shutil.copytree(bundle, args.out, dirs_exist_ok=True)
+        try:
+            previous = publish_bundle(bundle, args.out)
+        except ValueError as error:
+            parser.error(str(error))
     print(f"Built {args.out}")
+    if previous is not None:
+        print(f"Kept the previous bundle with extra files at {previous}")
 
 
 if __name__ == "__main__":
