@@ -217,10 +217,12 @@ run(input (Worker,par.Shared<Query>)) bool uses io alloc sync:
  job.flush()
 
 main() int uses io alloc sync panic:
- if args_len()!=4&&(args_len()!=5||arg(4)!="repo"): return 2
- n=str.parse_u64_strict(arg(1)) !_: return 2
- fixed=arg(2)=="fixed"
- if n==0||n>64||(!fixed&&arg(2)!="regex"): return 2
+ repo=args_len()==5
+ if args_len()!=4&&(!repo||arg(4)!="repo"): return 2
+ n=str.parse_u64_strict(arg(1)) !badint: return 2
+ mode=arg(2)
+ fixed=mode=="fixed"
+ if n==0||n>64||(!fixed&&mode!="regex"): return 2
  pattern=arg(3)
  if pattern.len==0||str.index_of_byte(pattern,'\n')!=none: return 2
  rx=if fixed: lines.Pattern{} else: lines.compile(pattern) !badregex:
@@ -235,11 +237,17 @@ main() int uses io alloc sync panic:
  ready=par.shared(sync.chan<byte>(n))
  writable=par.shared_lock(true)
  tasks=vec.with_cap<par.Future<bool>>(n)
+ // Keep the root private until every worker has started.
+ start=work.lock()
  for i..n:
-  worker=Worker{id=i parallel=n>1 repo=args_len()==5 work=work.clone()
+  worker=Worker{id=i parallel=n>1 =repo work=work.clone()
    ready=ready.clone() writable=writable.clone()}
-  task=par.go(run,(worker,query.clone())) !_: return 1
+  task=par.go(run,(worker,query.clone())) !thread:
+   start.as_mut().failed=true
+   start.close()
+   return 1
   tasks.push(task)
+ start.close()
  for i..n:
   if !tasks[i].join(): return 1
  0
