@@ -482,10 +482,10 @@ def main():
     (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="scfg_e132_", dir=ROOT / "target") as folder:
         passed = total = byte_sinks(binaries, Path(folder) / "sdk_cases")
-        for name, source, conflict in cases():
-            total += 1
+        for total, (name, source, conflict) in enumerate(cases(), total + 1):
             path = Path(folder) / f"{name}.qq"
-            path.write_text(source)
+            with path.open("x") as fixture:
+                fixture.write(source)
             reports = [check(binary, path) for binary in binaries]
             expected = Counter(expected_sites(source, conflict))
             if reports[0][:2] != (expected, 0) or any(report != reports[0] for report in reports[1:]):

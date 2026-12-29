@@ -15,7 +15,7 @@ f(t *Table) bool:
  e=t.rows[0]
  visit(t,e)
 """
-    yield "reader_loop", walker, False
+    yield "record_reader_loop", walker, False
     for name, body in (
         ("pointer_field", "p.link.n"),
         ("branch", "if p.part.n==0: 0 else: p.name[0] as uint"),
