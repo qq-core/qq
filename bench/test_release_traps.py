@@ -12,7 +12,7 @@ import struct
 import subprocess
 import tempfile
 
-from c11_trap_sites import check_invalid_table, check_reason_counts, reason_counts
+from c11_trap_sites import check_invalid_table, check_reason_counts, reason_counts, user_checks
 from direct_host import direct_runner
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -220,6 +220,26 @@ main() uses io:
         data = out.read_bytes()
         run(*cmd, "--strip-traps")
         assert out.read_bytes() == data and b"qq_fail(" not in data, target
+
+
+def check_c11_calls(qq, src):
+    # Comment markers in separate strings must leave the checks between them visible.
+    src.write_text(r"""pub pick(s str,i uint) uint uses io req s.len!=13 ens ret<127:
+ puts("qq_trap(2) qq_trap(3) \" qq_idx( qq_sl_len( qq_udiv( qq_sdiv( qq_urem( qq_srem( /* \\")
+ result=(s[i..][0] as uint)/i
+ puts("*/")
+ result
+main() uses io:
+ f=pick
+ print_u(f("hello",args_len()))
+""")
+    out = src.with_suffix(".c")
+    for flags in ([], ["--strip-traps"]):
+        run(qq, "build", "--release", "-t", "c11", *flags, "-o", out, src)
+        data = out.read_text()
+        counts = user_checks(data)
+        if "qq_trap(2) qq_trap(3)" not in data or counts != dict(req=1, ens=1, idx=1, slice=1, div=1):
+            raise AssertionError((flags, counts))
 
 
 def check_qualified_locations(qq, src, compilers):
@@ -509,6 +529,7 @@ def main():
         check_optimized_sites(args.qq.resolve(), src)
         check_foreign_name(args.qq.resolve(), src, compilers)
         check_no_traps(args.qq.resolve(), src)
+        check_c11_calls(args.qq.resolve(), src)
         check_qualified_locations(args.qq.resolve(), src, compilers)
         check_multi_root_locations(args.qq.resolve(), src, compilers)
         check_c11_row_widths(args.qq.resolve(), src, compilers)

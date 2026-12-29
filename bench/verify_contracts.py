@@ -25,7 +25,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from c11_trap_sites import reason_counts
+from c11_trap_sites import user_checks
 from direct_host import matches_target, verified_artifact
 from verify_loop_reports import LOOP_SOURCES, check_loop_reports
 from verify_output import parse_macho_text
@@ -49,29 +49,6 @@ def _extract_trap_code(stderr: str) -> int | None:
     if m:
         return int(m.group(1), 10)
     return None
-
-
-def _count_c11_user_traps(c_src: str) -> dict[str, int]:
-    """Count runtime check calls inside emitted user/std functions (excluding helper defs)."""
-    lines = [
-        ln for ln in c_src.splitlines()
-        if not ln.startswith("static inline ")
-        and not ln.startswith("QQ_COLD static _Noreturn void qq_trap")
-    ]
-    body = "\n".join(lines)
-    sites = reason_counts(c_src)
-
-    def checks(code):
-        direct = re.findall(rf"\bqq_trap\({code}\)", body)
-        return len(direct) + sites[code]
-
-    return {
-        "req": checks(2),
-        "ens": checks(3),
-        "idx": len(re.findall(r"\bqq_idx\(", body)),
-        "slice": len(re.findall(r"\bqq_sl_len\(", body)),
-        "div": len(re.findall(r"\bqq_[us](?:div|rem)\(", body)),
-    }
 
 
 def _count_a64_traps(bin_path: Path) -> tuple[int, bool, int]:
@@ -179,7 +156,7 @@ main() uint:
         raise AssertionError((rc_host, rc_nat, rc_int))
 
     new_insns, new_brk, new_traps = _verified_a64_traps(qq, main_qq)
-    new_c = _count_c11_user_traps(c11_new.read_text())
+    new_c = user_checks(c11_new.read_text())
     if new_brk or new_traps:
         raise AssertionError((new_insns, new_brk, new_traps))
     assert all(v == 0 for v in new_c.values()), new_c
@@ -200,7 +177,7 @@ main() uint:
         if r1.returncode or r2.returncode:
             raise AssertionError(("baseline build failed", r1.stderr, r2.stderr))
         old_insns, old_brk, old_traps = _count_a64_traps(a64_old)
-        old_c = _count_c11_user_traps(c11_old.read_text())
+        old_c = user_checks(c11_old.read_text())
         if not old_brk or not old_traps or not any(old_c.values()):
             raise AssertionError(("expected retained checks in baseline", old_insns, old_brk, old_traps, old_c))
         stats.update({
@@ -228,7 +205,7 @@ main() uint:
     )
     c11_ep = td / "ens_prop.c"
     assert _run([qq, "build", "--release", "-t", "c11", str(ens_prop_qq), "-o", str(c11_ep)], td).returncode == 0
-    ep_c = _count_c11_user_traps(c11_ep.read_text())
+    ep_c = user_checks(c11_ep.read_text())
     # `opaque_pick` keeps TRAP_ENS (ens=1 because address-taken & complex expr) OR proves it;
     # either way, caller `s[idx2]` MUST have ZERO qq_idx bounds checks!
     assert ep_c["idx"] == 0, ep_c
@@ -784,7 +761,7 @@ main() uint:
     unp_rcp = td / "adv_unproved_req_static.json"
     unp_bin = td / "adv_unproved_req_static_bin"
     assert _run([qq, "build", "--release", "-t", "c11", str(unp_req_qq), "-o", str(unp_c)], td).returncode == 0
-    unp_counts = _count_c11_user_traps(unp_c.read_text())
+    unp_counts = user_checks(unp_c.read_text())
     if not unp_counts["idx"] or not unp_counts["req"]:
         raise AssertionError(unp_counts)
     retained = _verified_a64_traps(qq, unp_req_qq)

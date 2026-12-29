@@ -7,6 +7,33 @@ import re
 NUMBER = r"(0|[1-9][0-9]*)"
 STRUCT = r"struct\{uint(8|16|32)_t reason,file;uint(16|32)_t line;\}"
 
+# Generated literals use backslash escapes and stay on one physical line.
+# Match comments in the same pass so a marker in a string cannot hide a call.
+_DATA = re.compile(
+    r'"[^"\\\n]*(?:\\.[^"\\\n]*)*"'
+    r"|'[^'\\\n]*(?:\\.[^'\\\n]*)*'"
+    r"|//[^\n]*|/\*[\s\S]*?\*/"
+)
+_CALL = re.compile(r"\bqq_(?:trap\(([23])\)|(idx|sl_len|[us](?:div|rem))\()")
+
+
+def user_checks(source: str) -> dict[str, int]:
+    """Count retained checks in generated C11, including direct calls in stripped builds."""
+    sites = reason_counts(source)
+    calls = Counter()
+    for line in _DATA.sub(" ", source).splitlines():
+        if line.startswith(("static inline ", "QQ_COLD static _Noreturn void qq_trap")):
+            continue
+        for reason, helper in _CALL.findall(line):
+            calls[reason or helper] += 1
+    return {
+        "req": sites[2] + calls["2"],
+        "ens": sites[3] + calls["3"],
+        "idx": calls["idx"],
+        "slice": calls["sl_len"],
+        "div": sum(calls[name] for name in ("udiv", "urem", "sdiv", "srem")),
+    }
+
 
 def _rows(table: str, name: str) -> tuple[list[int], bool]:
     declaration, _, data = table.partition("\n")
