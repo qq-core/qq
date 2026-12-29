@@ -147,17 +147,20 @@ _dictionary<T>(s *Stream,sp *pool.Pool,m *T) !short uses alloc:
   if T.type_id==map.StrMap.type_id: _pairs<T,str>(s,sp,m)?
   else: _pairs<T,uint>(s,sp,m)?
 
-// Most expressions have only a type, a resolution kind and a small local ID.
-// The remaining fields must be at their exact defaults. Check the reflected
-// fields so extending ExprInfo cannot silently discard a new value.
+// Keep the 31-bit type, resolution kind and local index encoding.
+// A high bit adds 16 bits for the rest of r1, r2, r3 and ord_n (5, 6, 1, 4).
+// With no low bits set the high bit still selects a complete sparse row.
 _WIDE=1<<31
 _expr_code(v const *tys.ExprInfo) uint:
- if v.ty>=65536||v.rk>=32||v.r1>=1024||v.iface_impl!=ast.NO: return _WIDE
+ if v.ty>=65536||v.rk>=32||v.r1>=32768||v.iface_impl!=ast.NO: return _WIDE
  extra=0
  for f in tys.ExprInfo.fields:
-  if !(f.name in "ty","rk","r1","iface_impl"): extra|=f.get(*v) as uint
+  if !(f.name in "ty","rk","r1","r2","r3","ord_n","iface_impl"): extra|=f.get(*v) as uint
  if extra!=0: return _WIDE
- v.ty|((v.rk as uint)<<16)|(v.r1<<21)
+ code=v.ty|((v.rk as uint)<<16)|((v.r1&1023)<<21)
+ if v.r1<1024&&(v.r2|v.r3|v.ord_n)==0: return code
+ if v.r2>=64||v.r3>=2||v.ord_n>=16: return _WIDE
+ code|_WIDE
 
 // Initialize rows in batches so decoding writes to the same cache lines.
 // Rewind the entire frame on a short or invalid row.
@@ -181,10 +184,16 @@ _read_rows<T>(s *Stream,sp *pool.Pool,v *Vec<T>,n uint) !short uses alloc:
     code=s.input.u32_le()?
     if code==_WIDE: _sparse(s,sp,item)?
     else:
-     code<_WIDE else short
      item.ty=code&65535
      item.rk=((code>>16)&31) as word
-     item.r1=code>>21
+     item.r1=(code>>21)&1023
+     if code>_WIDE:
+      more=s.input.u16_le()?
+      more!=0 else short
+      item.r1|=(more&31)<<10
+      item.r2=(more>>5)&63
+      item.r3=(more>>11)&1
+      item.ord_n=more>>12
    else: _sparse(s,sp,item)?
  complete=true
 
@@ -221,6 +230,9 @@ pkg block<T>(s *Stream,sp *pool.Pool,v *Vec<T>,start,end uint) !short uses alloc
     code=_expr_code(&v[i])
     bytes.push_u32_le(&s.out,code)
     if code==_WIDE: _sparse(s,sp,&v[i])?
+    elif code>_WIDE:
+     item=&v[i]
+     bytes.push_u16_le(&s.out,(item.r1>>10)|(item.r2<<5)|(item.r3<<11)|(item.ord_n<<12))
    else: value(s,sp,&v[i])?
 
 pkg vector<T>(s *Stream,sp *pool.Pool,v *Vec<T>) !short uses alloc: block(s,sp,v,0,v.len)?
@@ -251,21 +263,28 @@ test "checked expression rows preserve compact and sparse defaults":
  first=tys.ExprInfo{ty=3 r1=7}
  compact=tys.ExprInfo{ty=65535 rk=31 r1=1023 iface_impl=ast.NO}
  wide=tys.ExprInfo{ty=70000 rk=32 r2=9 fallible=true}
+ marker=tys.ExprInfo{r1=1024 iface_impl=ast.NO}
+ spill=tys.ExprInfo{ty=1 r1=1024 iface_impl=ast.NO}
+ extended=tys.ExprInfo{ty=65535 rk=31 r1=32767 r2=63 r3=1 ord_n=15 iface_impl=ast.NO}
  use src=vec.new<tys.ExprInfo>()
  src.push(compact)
  src.push(wide)
+ src.push(marker)
+ src.push(spill)
+ src.push(extended)
  src.push(compact)
  use wire=Stream{out=str.buf_new()}
- block(&wire,&sp,&src,0,2)?
- block(&wire,&sp,&src,2,3)?
+ block(&wire,&sp,&src,0,3)?
+ block(&wire,&sp,&src,3,6)?
  use input=reader(wire.out.as_str())
  use rows=vec.with_cap<tys.ExprInfo>(1)
  rows.push(first)
  vector(&input,&sp,&rows)?
- assert(input.input.remaining()==5)
+ assert(input.input.remaining()==17)
  vector(&input,&sp,&rows)?
  assert(input.input.remaining()==0)
- assert(rows.len==4&&rows[0]==first&&rows[1]==compact&&rows[2]==wide&&rows[3]==compact)
+ assert(rows.len==7&&rows[0]==first)
+ for i..src.len: assert(rows[i+1]==src[i])
 
 test "checked expression rows reject a short frame before growing":
  use sp=pool.pool_new()
@@ -282,7 +301,8 @@ test "checked expression rows retract a partially decoded frame":
  first=tys.ExprInfo{ty=3 r1=7}
  use rows=vec.with_cap<tys.ExprInfo>(2)
  rows.push(first)
- for data in ["\x02\x07\x00\x00\x00\x01\x00\x00\x80","\x02\x07\x00\x00\x00\x00\x00\x00\x80\x01\x00"]:
+ for data in ["\x02\x07\x00\x00\x00\x01\x00\x00\x80","\x02\x07\x00\x00\x00\x00\x00\x00\x80\x01\x00",
+  "\x02\x07\x00\x00\x00\x01\x00\x00\x80\x00\x00"]:
   use input=reader(data)
   rejected=false
   vector(&input,&sp,&rows) !short {rejected=true}
