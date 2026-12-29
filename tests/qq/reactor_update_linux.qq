@@ -1,6 +1,22 @@
 import std/async
 import std/net
 
+struct _Rearm: w async.Waker,n uint
+
+_Rearm.poll(_ async.Turn<_Rearm>) async.Step uses io sync:
+ n++
+ if n==1: return async.wait_read_until(w.fd(),0)
+ if n==2:
+  woke=w.wake()
+  assert(woke)
+  return async.wait_read(w.fd())
+ if n==3: return async.wait_write(w.fd())
+ async.done()
+
+_Rearm.close() uses io:
+ assert(n==4)
+ w.close()
+
 main() int uses alloc io net sync:
  old=async.waker()?
  use p=net.poller()
@@ -19,4 +35,8 @@ main() int uses alloc io net sync:
  if !p.set(0,fd,net.POLL_OUT)||p.wait(0)?!=2: return 7
  if p.revents(0)!=net.POLL_OUT||p.revents(1)!=net.POLL_IN: return 8
  if !p.set(0,-1,0)||!p.set(1,-1,0)||p.wait(0)?!=0: return 9
+ // Rearm after both a deadline and an I/O notification.
+ use rt=async.runtime<_Rearm>()
+ _=rt.spawn(_Rearm{w=async.waker()?})
+ rt.run()?
  0

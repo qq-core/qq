@@ -201,7 +201,7 @@ Runtime<T>._wake()!net uses alloc io net sync:
  // Poll again on the next turn if the target capped this wait before the deadline.
  n=_poller.wait(timeout,true)?
  for i..n:
-  id=_poller.ready(i);_poller.remove(id)
+  id=_poller.ready(i);_poller.disarm(id)
   if _timers.len!=0&&_slots[id].step.state==PENDING_IO_TIMER: _remove(&_timers,&_slots,id)
   _enqueue(id)
  if _timers.len!=0:
@@ -209,7 +209,7 @@ Runtime<T>._wake()!net uses alloc io net sync:
   while _timers.len!=0:
    id=_timers[0]
    if _slots[id].step.wake_ns>now: break
-   if _slots[id].step.state==PENDING_IO_TIMER: _poller.remove(id)
+   if _slots[id].step.state==PENDING_IO_TIMER: _poller.disarm(id)
    _remove(&_timers,&_slots,id)
    _enqueue(id)
 
