@@ -1,9 +1,10 @@
-/// Keep the original timeout across interrupted POSIX waits.
+/// Keep the original timeout across interrupted waits and early timed connect polls.
 import cgen.*
 
 pkg emit(g *CGen) uses alloc mem:
  w(g,r"#ifndef _WIN32
 static int qq_wait_ms(struct pollfd *p, nfds_t n, int ms, uint64_t end) {
+ int timed_connect=end!=0;
  for(;;){
   if(ms>0){
    uint64_t now;
@@ -13,6 +14,7 @@ static int qq_wait_ms(struct pollfd *p, nfds_t n, int ms, uint64_t end) {
    else ms=(int)((end-now+999999)/1000000);
   }
   int rc=poll(p,n,ms);
+  if(!rc && timed_connect) continue;
   if(rc>=0 || errno!=EINTR) return rc;
   if(!ms) return 0;
  }

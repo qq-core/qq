@@ -40,10 +40,10 @@ _deadline(a *Asm, clock, reg uint) uint:
  a.li(T0, 1_000_000); a.mul(reg, reg, T0); a.add(reg, reg, A0); failed
 
 // A3 is the deadline for a socket-only connect wait, or zero for poll and accept.
-// Linux ppoll may modify the timespec. Recompute it from the deadline after EINTR.
-pkg wait(a *Asm, clock, signal_off uint) uses alloc:
+// Rebuild the timespec after EINTR or an early empty connect poll.
+pkg wait(a *Asm,clock,signal_off uint,timed bool) uses alloc:
  a.addi(SP,SP,-32)
- if signal_off!=NO: a.sd(A3,SP,16)
+ if signal_off!=NO||timed: a.sd(A3,SP,16)
  a.mv(S1,A0);a.mv(S2,A1);a.mv(S3,A3);pending=a.b_fwd(BR_NE,S3,ZERO)
  a.mv(S3, A2); a.li(A2, 0); infinite = a.b_fwd(BR_LT, S3, ZERO)
  a.li(A0, 0); immediate = a.b_fwd(BR_EQ, S3, ZERO)
@@ -62,6 +62,11 @@ pkg wait(a *Asm, clock, signal_off uint) uses alloc:
   a.patch_j_here(inactive);a.li(T1,-1 as uint);a.slli(T2,S2,3);a.add(T2,S1,T2);a.sw(T1,T2,0);a.sw(ZERO,T2,4)
   a.patch_j_here(added);a.patch_j_here(socket_only)
  a.li(A3, 0); a.li(A4, 8); syscall(a, SYS_PPOLL)
+ connect_empty=NO
+ if timed:
+  returned=a.b_fwd(BR_NE,A0,ZERO)
+  a.ld(T0,SP,16);connect_empty=a.b_fwd(BR_NE,T0,ZERO)
+  a.patch_j_here(returned)
  if signal_off != NO:
   no_signal=a.b_fwd(BR_EQ,A1,S2)
   a.slli(T2, S2, 3); a.add(T2, S1, T2); a.lhu(T1, T2, 6)
@@ -71,7 +76,10 @@ pkg wait(a *Asm, clock, signal_off uint) uses alloc:
  // A null timespec is unbounded. A finite deadline can use the sign bit.
  a.b_pos(BR_EQ,A2,ZERO,retry)
  zero=a.b_fwd(BR_EQ,S3,ZERO)
- a.patch_j_here(pending); a.call_pos(clock); error = a.b_fwd(BR_LT, A0, ZERO)
+ a.patch_j_here(pending)
+ if timed: a.patch_j_here(connect_empty)
+ a.call_pos(clock)
+ error=a.b_fwd(BR_LT,A0,ZERO)
  a.b_pos(BR_LTU, A0, S3, remaining)
  a.patch_j_here(zero); a.li(A0, 0)
  a.patch_j_here(failed); a.patch_j_here(error); a.patch_j_here(done); a.addi(SP, SP, 32)

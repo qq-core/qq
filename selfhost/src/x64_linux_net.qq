@@ -22,7 +22,7 @@ emit(a *Asm,used uint,pos *Vec<uint>,alloc_pos,free_pos,signal_off uint) uses al
  gate_acquire=NO; gate_release=NO
  if signal_off!=NO&&rt_bit(used,RT_TCP_ACCEPT):
   gate_acquire=_gate_acquire(a,signal_off); gate_release=_gate_release(a,signal_off)
- wait=if timed||rt_bit(used,RT_POLL)||(signal_off!=NO&&rt_bit(used,RT_TCP_ACCEPT)): _wait(a,clock,signal_off) else: 0
+ wait=if timed||rt_bit(used,RT_POLL)||(signal_off!=NO&&rt_bit(used,RT_TCP_ACCEPT)): _wait(a,clock,signal_off,timed) else: 0
  if rt_bit(used,RT_TCP_LISTEN)||rt_bit(used,RT_TCP_CONN):
   parse=_ipv4(a)
   if rt_bit(used,RT_TCP_LISTEN): pos[RT_TCP_LISTEN]=_socket(a,parse,true)
@@ -69,10 +69,11 @@ _ipv4(a *Asm) uint:
  p
 
 // A pending connect supplies its deadline in R9 and waits only for the socket.
-// Linux syscalls preserve R8, R9 and R10. The caller needs p back in RDI.
-_wait(a *Asm,clock,signal_off uint) uint:
- p=a.pos()
- a.sub_i(RSP,8)
+// Only connect waits retry an empty result. The caller needs p back in RDI.
+_wait(a *Asm,clock,signal_off uint,timed bool) uint:
+ p=a.pos();space int=if timed: 24 else: 8
+ a.sub_i(RSP,space)
+ if timed: a.store(RSP,8,R9,8)
  a.mov_rr(R8,RDI); a.mov_rr(R10,RSI)
  if signal_off != NO:
   a.store(RSP,0,R10,8);a.test_(R9,R9);socket_only=a.jcc_rel32(CC_NE)
@@ -86,9 +87,15 @@ _wait(a *Asm,clock,signal_off uint) uint:
  a.imul_i(R9,RDX,1000000); a.add(R9,RAX)
  a.patch_here(plain); retry=a.pos()
  a.mov_rr(RDI,R8); a.mov_rr(RSI,R10); sys(a,_POLL)
+ connect_empty=0
+ if timed:
+  a.test_(RAX,RAX);returned=a.jcc_rel32(CC_NE)
+  a.load(R11,RSP,8,8);a.test_(R11,R11);connect_empty=a.jcc_rel32(CC_NE)
+  a.patch_here(returned)
  a.cmp_i(RAX,-4); done=a.jcc_rel32(CC_NE)
  a.test_(RDX,RDX); a.jcc_pos(CC_S,retry); zero=a.jcc_rel32(CC_E)
  a.patch_here(pending)
+ if timed: a.patch_here(connect_empty)
  a.call_pos(clock); a.test_(RAX,RAX); error=a.jcc_rel32(CC_S)
  a.mov_rr(RCX,R9); a.sub(RCX,RAX); expired=a.jcc_rel32(CC_BE)
  a.lea(RAX,RCX,999999); a.xor32(RDX,RDX); a.mov_ri64(RCX,1000000)
@@ -101,7 +108,7 @@ _wait(a *Asm,clock,signal_off uint) uint:
   a.load_idx(R11,R8,R11,3,6,2);a.test_(R11,R11);no_revents=a.jcc_rel32(CC_E)
   a.test_(RAX,RAX);empty=a.jcc_rel32(CC_LE);a.sub_i(RAX,1)
   a.patch_here(empty);a.patch_here(no_revents);a.patch_here(no_signal)
- a.add_i(RSP,8); a.ret_()
+ a.add_i(RSP,space);a.ret_()
  p
 
 _gate_acquire(a *Asm,state uint) uint:

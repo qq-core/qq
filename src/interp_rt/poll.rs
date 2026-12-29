@@ -120,19 +120,21 @@ mod host {
 
     fn poll(fds: &mut [PollFd], timeout: i32) -> io::Result<i32> {
         let budget = if timeout == 0 { None } else { Some(Budget::start(timeout).ok_or(ErrorKind::Other)?) };
-        poll_budget(fds, timeout, budget.as_ref())
+        poll_budget(fds, timeout, budget.as_ref(), false)
     }
 
-    fn poll_budget(fds: &mut [PollFd], mut ms: i32, budget: Option<&Budget>) -> io::Result<i32> {
+    fn poll_budget(
+        fds: &mut [PollFd], mut ms: i32, budget: Option<&Budget>, retry_empty: bool,
+    ) -> io::Result<i32> {
         loop {
             match raw_poll(fds, ms) {
-                Err(e) if crate::interp_rt::socket_interrupted(&e) => {
-                    let Some(budget) = budget else { return Ok(0); };
-                    ms = budget.remaining().ok_or(ErrorKind::Other)?;
-                    if ms == 0 { return Ok(0); }
-                }
+                Ok(0) if retry_empty => {}
+                Err(e) if crate::interp_rt::socket_interrupted(&e) => {}
                 result => return result,
             }
+            let Some(budget) = budget else { return Ok(0); };
+            ms = budget.remaining().ok_or(ErrorKind::Other)?;
+            if ms == 0 { return Ok(0); }
         }
     }
 
@@ -144,7 +146,7 @@ mod host {
         pub(in crate::interp_rt) fn writable(&self, stream: &std::net::TcpStream) -> Option<bool> {
             let ms = self.remaining()?;
             let mut fds = [PollFd { fd: stream.as_raw_fd(), events: EVENTS.write, revents: 0 }];
-            if ms == 0 || poll_budget(&mut fds, ms, Some(self)).ok()? == 0 { return None; }
+            if ms == 0 || poll_budget(&mut fds, ms, Some(self), true).ok()? == 0 { return None; }
             Some(fds[0].revents & EVENTS.write != 0)
         }
     }

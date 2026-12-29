@@ -138,15 +138,17 @@ int __wrap_poll(struct pollfd *p,nfds_t n,int ms){
  assert(fake==DEADLINE);
  switch(polls++){
  case 0: assert(ms==50);now_ms+=20;errno=EINTR;return -1;
- case 1: assert(ms==30);now_ms+=10;p->revents=POLLERR;return 1;
- case 2: assert(ms==20);now_ms+=20;return 0;
+ case 1: assert(ms==30);now_ms+=5;p->revents=0;return 0;
+ case 2: assert(ms==25);now_ms+=5;p->revents=POLLERR;return 1;
+ case 3: assert(ms==20);now_ms+=8;p->revents=0;return 0;
+ case 4: assert(ms==12);now_ms+=12;p->revents=0;return 0;
  default: abort();
  }
 }
 int __wrap_getsockopt(int fd,int level,int name,void *out,socklen_t *len){
  if(!fake)return __real_getsockopt(fd,level,name,out,len);
  assert(fd==connect_fd&&level==SOL_SOCKET&&name==SO_ERROR&&*len==sizeof(int));
- assert(((fake==DEADLINE||fake==BLOCKING)&&polls==2)||(fake==READY&&polls==1));
+ assert((fake==DEADLINE&&polls==3)||(fake==BLOCKING&&polls==2)||(fake==READY&&polls==1));
  socket_errors++;
  *(int*)out=fake==BLOCKING?connect_error:ECONNREFUSED;
  return 0;
@@ -189,7 +191,7 @@ int main(int argc,char **argv){
  if(argc==2&&!strcmp(argv[1],"deadline")){
   fake=DEADLINE;
   int64_t fd=(int64_t)qq_tcp_conn((uint64_t)(uintptr_t)"localhost",9,54321,0,50);
-  assert(fd<0&&connections==2&&closed==2&&polls==3&&freed==1&&socket_errors==1);
+  assert(fd<0&&connections==2&&closed==2&&polls==5&&freed==1&&socket_errors==1);
   return 0;
  }
  if(argc==2&&!strcmp(argv[1],"readiness")){
@@ -431,7 +433,7 @@ def test_c11_hooks(compiler, cc, directory, have_ipv6):
         for mode in ("empty", "readiness", "deadline", "blocking-eintr", "clock"):
             run([probe, mode])
     print(f"PASS {compiler} C11 descriptor flags and port lookup"
-          + (" plus empty host, readiness, blocking and timed EINTR, and clock bounds" if flags else ""), flush=True)
+          + (" plus empty host, readiness, EINTR, early empty waits, and clock bounds" if flags else ""), flush=True)
 
 
 def main():

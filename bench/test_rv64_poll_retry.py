@@ -29,14 +29,14 @@ CONNECT = """main() int uses io net:
 """
 
 
-def trace(image, start, connect):
+def trace(image, start, case, samples):
     from unicorn import riscv_const as reg
 
     cpu = emu.Uc(emu.UC_ARCH_RISCV, emu.UC_MODE_RISCV64)
     entry, sp, _ = emu._map_linux64(cpu, image, "EM_RISCV", [b"retry"], ())
     cpu.reg_write(reg.UC_RISCV_REG_SP, sp)
     reads, waits, sockets, status = [], [], [], []
-    samples = [0, 50, 200] if connect else [0, 200]
+    connect = case != "poll"
 
     def syscall(uc, interrupt, _data):
         if interrupt != 8:  # ECALL from U-mode
@@ -67,7 +67,11 @@ def trace(image, start, connect):
             # Model the kernel writing back a shorter relative timespec on EINTR.
             if len(waits) == 1 and remaining is not None:
                 uc.mem_write(a2, struct.pack("<qq", *divmod(remaining - 20 * MS, SECOND)))
-            result = -4 if len(waits) in (1, 3, 5) else 0
+            if case == "connect-ready" and len(waits) == 3:
+                uc.mem_write(a0 + 6, struct.pack("<h", 4))
+                result = 1
+            else:
+                result = -4 if len(waits) == 1 or (not connect and len(waits) in (3, 5)) else 0
         elif nr == 198 and connect:  # socket
             if a0 != 2 or a1 & 0x80F != 0x801 or a2 != 0:
                 raise RuntimeError("expected a nonblocking IPv4 stream socket")
@@ -79,6 +83,16 @@ def trace(image, start, connect):
                 raise RuntimeError("unexpected loopback address or socket")
             sockets.append("connect")
             result = -115  # EINPROGRESS
+        elif nr == 209 and case == "connect-ready":  # getsockopt
+            if (a0, a1, a2) != (16, 1, 4):
+                raise RuntimeError("expected SOL_SOCKET, SO_ERROR on the original socket")
+            slot = uc.reg_read(reg.UC_RISCV_REG_A3)
+            length = uc.reg_read(reg.UC_RISCV_REG_A4)
+            if uc.mem_read(length, 4) != struct.pack("<I", 4):
+                raise RuntimeError("unexpected SO_ERROR result size")
+            uc.mem_write(slot, struct.pack("<i", 111))
+            sockets.append("so_error")
+            result = 0
         elif nr == 57 and connect:  # close
             if a0 != 16:
                 raise RuntimeError(f"unexpected close({a0})")
@@ -99,8 +113,10 @@ def trace(image, start, connect):
 
 def check(qq, std, work):
     settings = dict(os.environ, QQ_STD=str(std), QQ_NO_CACHE="1")
-    cases = (("poll", POLL, [0, 200], [SECOND, 800 * MS, None, None, 0], []),
-             ("connect", CONNECT, [0, 50, 200], [950 * MS, 800 * MS], ["socket", "connect", "close"]))
+    socket = ["socket", "connect"]
+    cases = (("poll", POLL, [0, 200], [1000, 800, None, None, 0], []),
+             ("connect-expiry", CONNECT, [0, 50, 200, 350, 1000], [950, 800, 650], [*socket, "close"]),
+             ("connect-ready", CONNECT, [0, 50, 200, 350], [950, 800, 650], [*socket, "so_error", "close"]))
     failures = []
     for case, source, samples, waits, sockets in cases:
         path = work / f"{case}.qq"
@@ -110,8 +126,9 @@ def check(qq, std, work):
             subprocess.run([qq, "build", "--verify-output", "-t", "riscv64-linux", *flags, "-o", image, path],
                            env=settings, check=True, timeout=60)
             for label, start in (("ordinary", SECOND), ("signed boundary", SIGN_BIT - 500 * MS)):
-                expected = ([start + sample * MS for sample in samples], waits, sockets, [0])
-                seen = trace(image, start, case == "connect")
+                durations = [value * MS if value is not None else None for value in waits]
+                expected = ([start + sample * MS for sample in samples], durations, sockets, [0])
+                seen = trace(image, start, case, samples)
                 if seen != expected:
                     failures.append(f"FAIL {case} {profile} {label}: {seen!r}, expected {expected!r}")
                 else:

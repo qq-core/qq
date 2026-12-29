@@ -7,7 +7,7 @@ import linux_abi.*; import linux_ipv6
 pkg emit(a *Asm, used uint, pos *Vec<uint>, alloc_pos, free_pos, signal_off uint) uses alloc:
  timed = has_rt(used, RT_TCP_TIMED); plain = has_rt(used, RT_TCP_CONN)
  clock = pos[RT_CLOCK_NS]
- wait = if timed || has_rt(used, RT_POLL) || (signal_off != NO && has_rt(used, RT_TCP_ACCEPT)): _wait(a, clock, signal_off) else: NO
+ wait=if timed||has_rt(used,RT_POLL)||(signal_off!=NO&&has_rt(used,RT_TCP_ACCEPT)): _wait(a,clock,signal_off,timed) else: NO
  if timed || plain || has_rt(used, RT_TCP_LISTEN):
   parse = _ipv4(a)
   if has_rt(used, RT_TCP_LISTEN): pos[RT_TCP_LISTEN] = _socket(a, parse, true)
@@ -76,11 +76,11 @@ _ipv4(a *Asm) uint:
 
 // (pollfd*, n, ms, deadline_ns). A pending connect waits only for the socket.
 // Linux ppoll can overwrite the timespec. Rebuild it from the same deadline
-// after EINTR, leaving negative timeouts unbounded and zero waits immediate.
-_wait(a *Asm, clock, signal_off uint) uint:
- space=if signal_off==NO: 16 else: 32
+// after EINTR or an early empty connect poll. Ordinary poll can return early.
+_wait(a *Asm,clock,signal_off uint,timed bool) uint:
+ space=if signal_off!=NO||timed: 32 else: 16
  p=_save(a,space,2)
- if signal_off!=NO: a.str_uoff(3,SP,8,16)
+ if space==32: a.str_uoff(3,SP,8,16)
  a.mov_reg(19, 0); a.mov_reg(20, 1); a.mov_reg(21, 2); a.mov_reg(22, 3)
  pending = a.reserve()
  a.mov_reg(2, 31); infinite = a.reserve()
@@ -101,6 +101,10 @@ _wait(a *Asm, clock, signal_off uint) uint:
   a.patch_cc_here(inactive,CC_LO);a.mov_imm64(10,0xffffffff);a.add_lsl(11,19,20,3);a.str_uoff(10,11,4,0);a.str_uoff(31,11,4,4)
   a.patch_b_here(added);a.patch_cbnz_here(socket_only,9)
  a.mov_reg(0, 19); a.mov_reg(3, 31); a.movz(4, 8, 0); svc(a, SYS_PPOLL)
+ connect_empty=0
+ if timed:
+  returned=a.reserve();a.ldr_uoff(9,SP,8,16);connect_empty=a.reserve()
+  a.patch_cbnz_here(returned,0)
  if signal_off != NO:
   a.cmp(1,20);no_signal=a.reserve()
   a.add_lsl(11,19,20,3);a.ldr_uoff(9,11,2,6);skip_sub=a.reserve()
@@ -110,6 +114,7 @@ _wait(a *Asm, clock, signal_off uint) uint:
  a.cmp_imm(21, 0); a.b_cc(CC_LT, (retry as int) - (a.pos() as int))
  zero = a.reserve()
  a.patch_cbnz_here(pending, 22)
+ if timed: a.patch_cbnz_here(connect_empty,9)
  a.bl_pos(clock); retry_fail = a.reserve()
  a.subs(9, 22, 0); a.b_cc(CC_HI, (convert as int) - (a.pos() as int))
  a.patch_cbz_here(zero, 22); a.mov_reg(0, 31)

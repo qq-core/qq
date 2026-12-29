@@ -102,7 +102,8 @@ emit_linux_runtime(a *Asm, glob_sz, argc_off, hs_off, used uint, need_fs_at, nee
 _emit_net(a *Asm, ro *Buf, used uint, pos *Vec<uint>, alloc_pos, free_pos, sig_off uint):
  timed = has_rt(used, RT_TCP_TIMED); clock = pos[RT_CLOCK_NS]; wait = NO
  if timed || has_rt(used, RT_POLL) || (sig_off != NO && has_rt(used, RT_TCP_ACCEPT)):
-  wait = a.pos(); _save_s(a, 48, 3); rv64_net.wait(a, clock, sig_off); _norm_err(a); _rest_s(a, 48, 3)
+  wait=a.pos();_save_s(a,48,3)
+  rv64_net.wait(a,clock,sig_off,timed);_norm_err(a);_rest_s(a,48,3)
  if has_rt(used, RT_TCP_LISTEN) || has_rt(used, RT_TCP_CONN) || timed:
   parse = rv64_net.ipv4(a, ro)
   if has_rt(used, RT_TCP_LISTEN):
@@ -126,7 +127,6 @@ _emit_net(a *Asm, ro *Buf, used uint, pos *Vec<uint>, alloc_pos, free_pos, sig_o
  if has_rt(used, RT_POLL):
   pos[RT_POLL] = a.pos(); _save_s(a, 176, 3)
   rv64_net.poll(a, alloc_pos, free_pos, wait, sig_off); _rest_s(a, 176, 3)
-
 /// Offset-0 stub for flat `riscv64-raw`: saves `ra`/`fp`, calls `init` (returned pair idx), calls `entry`, returns.
 emit_raw_entry(a *Asm, entry, sret_sz uint) uint uses alloc:
  a.addi(SP, SP, -16); a.sd(RA, SP, 8); a.sd(FP, SP, 0); a.mv(FP, SP)
