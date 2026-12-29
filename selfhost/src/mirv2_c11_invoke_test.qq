@@ -1,0 +1,123 @@
+import cgen
+import mir2/ir
+import mir2/signatures
+import mir2/types
+import mir2/verify
+import std/str
+import tys
+
+// A self-edge swaps live arguments while the result advances the loop.
+_cycle() ir.Mir uses alloc:
+ m=ir.Mir{result=types.U64}
+ entry=m.start([types.U64,types.U64,types.U64])
+ again=m.edge(1,[0,1,2])
+ m.finish(entry,ir.Term{kind=ir.JUMP yes=again})
+ loop=m.start([types.U64,types.U64,types.U64])
+ a=m.blocks[loop].first
+ ok=m.edge(loop,[a+2,a+1])
+ bad=m.edge(2,[a+1,a+2])
+ loc=ir.SourceLoc{line=4 col=2}
+ call=m.invoke(1,[a],ok,bad,loc)
+ m.finish(loop,call)
+ failure=m.start([types.ERROR_TAG,types.U64,types.U64])
+ first=m.blocks[failure].first
+ factor=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=100})
+ left=m.add(ir.Inst{op=ir.MUL ty=types.U64 x=first+1 y=factor})
+ pair=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=left y=first+2})
+ known=m.edge(3,[pair])
+ unknown=m.edge(4,[])
+ pick=m.switch_term(first,[ir.SwitchCase{bits=0xfedcba98 edge=known}],unknown)
+ m.finish(failure,pick)
+ good_tag=m.start([types.U64])
+ m.finish(good_tag,ir.Term{kind=ir.RET value=m.blocks[good_tag].first})
+ other_tag=m.start([])
+ other=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=~0})
+ m.finish(other_tag,ir.Term{kind=ir.RET value=other})
+ m
+
+_void() ir.Mir uses alloc:
+ m=ir.Mir{result=types.U64 fallible=true}
+ entry=m.start([types.BOOL,types.U64])
+ ok=m.edge(1,[1])
+ bad=m.edge(2,[1])
+ loc=ir.SourceLoc{line=4 col=2}
+ call=m.invoke(1,[0],ok,bad,loc)
+ m.finish(entry,call)
+ success=m.start([types.U64])
+ m.finish(success,ir.Term{kind=ir.RET value=m.blocks[success].first})
+ failure=m.start([types.ERROR_TAG,types.U64])
+ m.finish(failure,ir.Term{kind=ir.RET_ERROR value=m.blocks[failure].first})
+ m
+
+test "MirV2 C11 evaluates a scalar invoke once and snapshots its cyclic edge":
+ use table=signatures.new(2)
+ table.define(0,[types.U64 as uint,types.U64,types.U64],types.U64)
+ table.define(1,[types.U64 as uint],types.U64,fallible=true)
+ use body=_cycle()
+ use sm=tys.Sema{}
+ sm.fns.push(tys.FnInfo{})
+ sm.fns.push(tys.FnInfo{ret=tys.T_U64 fallible=true})
+ use g=cgen.CGen{sm=&sm out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit(&g,&body,&table,0,1))
+ out=g.out.as_str()
+ assert(str.count(out,"qqf_1(")==1)
+ assert(str.contains(out,f"qqr_{tys.T_U64} qqmr=qqf_1(qqmv_3);"))
+ assert(str.contains(out,r"qqmr=qqf_1(qqmv_3);
+if(qqmr.e==0U){
+uint64_t qqme_0=qqmr.v;
+uint64_t qqme_1=qqmv_5;
+uint64_t qqme_2=qqmv_4;
+qqmv_3=qqme_0;
+qqmv_4=qqme_1;
+qqmv_5=qqme_2;
+goto qqmb_1;
+}
+else{
+uint32_t qqme_0=qqmr.e;
+uint64_t qqme_1=qqmv_4;
+uint64_t qqme_2=qqmv_5;
+qqmv_6=qqme_0;
+qqmv_7=qqme_1;
+qqmv_8=qqme_2;
+goto qqmb_2;
+"))
+
+test "MirV2 C11 binds no success result for a void invoke and rejects a mismatched wrapper":
+ use table=signatures.new(2)
+ table.define(0,[types.BOOL as uint,types.U64],types.U64,fallible=true)
+ table.define(1,[types.BOOL as uint],types.VOID,fallible=true)
+ use body=_void()
+ assert(verify.check_body(&body,&table,0)==none)
+ use sm=tys.Sema{}
+ sm.fns.push(tys.FnInfo{})
+ sm.fns.push(tys.FnInfo{ret=tys.T_U64 fallible=true})
+ _declines(&sm,&body,&table)
+ sm.fns[1].ret=tys.T_VOID
+ body.blocks[0].term.yes.count=0
+ _declines(&sm,&body,&table)
+ body.blocks[0].term.yes.count=1
+ use g=cgen.CGen{sm=&sm out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit(&g,&body,&table,0,1,fallible_type=tys.T_U64))
+ out=g.out.as_str()
+ assert(!str.contains(out,"qqmr.v"))
+ assert(str.count(out,"qqf_1(")==1)
+ assert(str.contains(out,f"qqr_{tys.T_VOID} qqmr=qqf_1(qqmv_0);"))
+ assert(str.contains(out,r"if(qqmr.e==0U){
+uint64_t qqme_0=qqmv_1;
+qqmv_2=qqme_0;
+goto qqmb_1;
+}
+else{
+uint32_t qqme_0=qqmr.e;
+uint64_t qqme_1=qqmv_1;
+qqmv_3=qqme_0;
+qqmv_4=qqme_1;
+goto qqmb_2;
+"))
+
+_declines(sm *tys.Sema,body const *ir.Mir,table const *signatures.Signatures) uses alloc mem:
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ g.out.push("header")
+ g.eb.push("buffer")
+ assert(!mirv2_c11.emit(&g,body,table,0,1,fallible_type=tys.T_U64))
+ assert(g.out.as_str()=="header"&&g.eb.as_str()=="buffer")
