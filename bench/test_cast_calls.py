@@ -62,13 +62,19 @@ def run(exe, source, *argv):
     )
 
 
-def check_errors(exe, source, mode, expected_codes):
+def expect_equal(actual, expected, context):
+    if actual != expected:
+        raise SystemExit(f"{context!r} expected {expected!r}, got {actual!r}")
+
+
+def check_diagnostics(exe, source, mode, expected_codes):
     result = run(exe, source, "check", "--json", *mode)
-    assert result.returncode == 1, (exe, source, mode, result.stdout, result.stderr)
+    context = (exe, source, mode)
+    expect_equal(result.returncode, int(bool(expected_codes)), (*context, result.stdout, result.stderr))
     row = json.loads(result.stdout)
-    assert not row["ok"], (exe, source, mode, row)
-    errors = row["errors"]
-    assert [error["code"] for error in errors] == expected_codes, (exe, source, mode, errors)
+    expect_equal(row["ok"], not expected_codes, (*context, row))
+    errors = row.get("errors", [])
+    expect_equal([error["code"] for error in errors], expected_codes, (*context, errors))
     return errors
 
 
@@ -77,23 +83,23 @@ def check_void_casts(exe, root, mode):
         source = root / f"void_{name}.qq"
         text = "noop() {}\n" + body
         source.write_text(text, encoding="utf-8")
-        (error,) = check_errors(exe, source, mode, ["E116"])
+        (error,) = check_diagnostics(exe, source, mode, ["E116"])
         pos = text.index(operand, len("noop() {}\n"))
         loc = text.count("\n", 0, pos) + 1, pos - text.rfind("\n", 0, pos)
-        assert (error["line"], error["col"], error["msg"]) == (
-            *loc, f"cannot cast a void expression to '{target}'",
-        ), (exe, source, mode, error)
+        actual = (error["line"], error["col"], error["msg"])
+        expected = (*loc, f"cannot cast a void expression to '{target}'")
+        expect_equal(actual, expected, (exe, source, mode))
 
     source = root / "void_effect.qq"
     source.write_text(EFFECT_CASE, encoding="utf-8")
-    cast_error, effect_error = check_errors(exe, source, mode, ["E116", "E105"])
-    assert cast_error["msg"] == "cannot cast a void expression to 'uint'", (exe, mode, cast_error)
-    assert effect_error["msg"] == "function 'main' performs undeclared effect(s): io", (exe, mode, effect_error)
+    cast_error, effect_error = check_diagnostics(exe, source, mode, ["E116", "E105"])
+    expect_equal(cast_error["msg"], "cannot cast a void expression to 'uint'", (exe, source, mode))
+    expect_equal(effect_error["msg"], "function 'main' performs undeclared effect(s): io", (exe, source, mode))
 
     source = root / "void_unknown_optional.qq"
     source.write_text("noop() {}\nmain(): _=noop() as ?Unknown\n", encoding="utf-8")
-    (target_error,) = check_errors(exe, source, mode, ["E102"])
-    assert target_error["msg"] == "unknown type 'Unknown'", (exe, mode, target_error)
+    (target_error,) = check_diagnostics(exe, source, mode, ["E102"])
+    expect_equal(target_error["msg"], "unknown type 'Unknown'", (exe, source, mode))
 
 
 def main():
@@ -101,8 +107,6 @@ def main():
     parser.add_argument("--qq", type=lambda name: Path(name).resolve(), required=True)
     parser.add_argument("--qqc", type=lambda name: Path(name).resolve(), required=True)
     args = parser.parse_args()
-    if not __debug__:
-        parser.error("cast checks require Python assertions")
     with tempfile.TemporaryDirectory(prefix="qq-cast-calls-") as temp:
         root = Path(temp)
         source = root / "cast.qq"
@@ -114,12 +118,11 @@ def main():
         for exe in (args.qqc, args.qq):
             for target in ("native", "interp"):
                 result = run(exe, source, "run", "--release", "-t", target)
-                assert result.returncode == 0, (exe, target, result.stdout, result.stderr)
+                expect_equal(result.returncode, 0, (exe, source, target, result.stdout, result.stderr))
             for mode in ((), ("--safety-cfg-cutover",)):
-                result = run(exe, source, "check", "--json", *mode)
-                assert result.returncode == 0, (exe, mode, result.stdout, result.stderr)
-                check_errors(exe, bad, mode, ["E111"])
-                check_errors(exe, bad_void, mode, ["E111"])
+                check_diagnostics(exe, source, mode, [])
+                check_diagnostics(exe, bad, mode, ["E111"])
+                check_diagnostics(exe, bad_void, mode, ["E111"])
                 check_void_casts(exe, root, mode)
     print("Cast operands and function-style byte views agree in both compilers")
 
