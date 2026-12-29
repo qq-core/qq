@@ -32,7 +32,13 @@ _emit_vf(g *RGen, eid, rd uint) uses alloc mem:
 try_or_load(g *RGen, lhs, rhs, cty, rd uint) bool uses alloc mem:
  bl = bk_util.or_load(g.sm, lhs, rhs, cty, &g.elid, g.unchecked)
  if !bl.first.ok: return false
- f = bl.first; br = T0
+ f=bl.first
+ // Raw wide loads can trap on unaligned addresses. The ABI aligns FP to 16 bytes.
+ if g.is_raw:
+  if f.bkind!=K_ARRAY||f.ilid!=NO: return false
+  mask=bl.width - 1
+  if (g.loc_off[f.br1] & mask)!=(f.delta & mask): return false
+ br=T0
  if f.brk == RK_SELF_FIELD:
   sb = if g.self_reg != 0: g.self_reg else { ld_self(g, T0); T0 }
   off = g.sm.sfields[g.sm.structs[f.br1].f_s + f.br2].off

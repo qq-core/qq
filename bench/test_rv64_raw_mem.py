@@ -52,6 +52,59 @@ main() uses mem:
 """
 
 
+BYTE_LANES = """
+byte_at(i uint) byte: (i * 71 + 13) as byte
+
+little_word(p *byte, i uint) word uses mem:
+ trust:
+  ((p[i] as word) | ((p[i + 1] as word) << 8) |
+   ((p[i + 2] as word) << 16) | ((p[i + 3] as word) << 24))
+
+big_uint(p *byte) uint uses mem:
+ trust:
+  (((p[0] as uint) << 56) | ((p[1] as uint) << 48) |
+   ((p[2] as uint) << 40) | ((p[3] as uint) << 32) |
+   ((p[4] as uint) << 24) | ((p[5] as uint) << 16) |
+   ((p[6] as uint) << 8) | (p[7] as uint))
+
+expected_word(start uint) word:
+ n word
+ for i..4: n |= (byte_at(start + i) as word) << (i * 8)
+ n
+
+main() uses mem:
+ b byte[24]
+ for i..b.len: b[i] = byte_at(i)
+ for residue..8:
+  start = 8 + residue
+  wide = 0
+  for i..8: wide = (wide << 8) | (byte_at(start + i) as uint)
+  assert(little_word(b.ptr, start) == expected_word(start))
+  assert(big_uint(b.ptr + start) == wide)
+ from_eight = ((b[8] as word) | ((b[9] as word) << 8) |
+   ((b[10] as word) << 16) | ((b[11] as word) << 24))
+ from_nine = ((b[9] as word) | ((b[10] as word) << 8) |
+   ((b[11] as word) << 16) | ((b[12] as word) << 24))
+ assert(from_eight == expected_word(8) && from_nine == expected_word(9))
+"""
+
+
+def check_raw_image(image):
+    output = run_raw_rv64_kernel(image, require_return=True, aligned_reads=True, aligned_writes=True)
+    if output != b"":
+        raise AssertionError(f"{image.name}: unexpected UART output {output!r}")
+
+
+def check_raw_byte_lanes(qq, directory, profile, flags):
+    source = directory / "byte_lanes.qq"
+    image = directory / f"byte-lanes-{profile}"
+    source.write_text(BYTE_LANES, encoding="utf-8")
+    subprocess.run([qq, "build", *flags, "-t", "riscv64-raw", "-o", image, source],
+                   check=True, timeout=40, env=dict(os.environ, QQ_STD=str(ROOT / "std")))
+    check_raw_image(image)
+    print(f"PASS riscv64-raw {profile} byte-lane reads on all eight address residues")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -74,14 +127,16 @@ def main():
                 subprocess.run([args.qq.resolve(), "build", *flags, "-t", target, "-o", image, source],
                                check=True, timeout=40, env=dict(os.environ, QQ_STD=str(ROOT / "std")))
                 if hosted:
-                    assert json.loads(receipt.read_text())["backend_verified"]
+                    if json.loads(receipt.read_text(encoding="utf-8"))["backend_verified"] is not True:
+                        raise AssertionError(f"{image.name}: backend verification is missing")
                     result = run_elf_rv64(image, aligned_reads=True, aligned_writes=True)
-                    assert result == (0, b"", b""), (image.name, result)
+                    if result != (0, b"", b""):
+                        raise AssertionError(f"{image.name}: unexpected exit and output {result!r}")
                 else:
-                    assert run_raw_rv64_kernel(
-                        image, require_return=True, aligned_reads=True, aligned_writes=True
-                    ) == b""
+                    check_raw_image(image)
                 print(f"PASS {target} {profile} copies and clears use aligned accesses across 2752 cases")
+                if not hosted:
+                    check_raw_byte_lanes(args.qq.resolve(), directory, profile, flags)
 
 
 if __name__ == "__main__":

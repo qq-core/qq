@@ -376,15 +376,18 @@ def check_builtin_diagnostics(qq: str, tmp: Path) -> None:
         result = subprocess.run([qq, "build", "-t", target, "-o", str(out), str(src)],
                                 cwd=ROOT, capture_output=True, text=True, timeout=20)
         expected = f"{src.name}:2:4: {target}: unsupported builtin mutex_new"
-        assert result.returncode == 1 and expected in result.stderr, (target, result)
-        assert not out.exists()
+        if not (result.returncode == 1 and expected in result.stderr):
+            raise AssertionError((target, result))
+        if out.exists():
+            raise AssertionError(f"{target} produced an output file after rejecting the builtin")
 
 
 def check_linux_env(binary: Path, run: Callable) -> None:
     rc, out, err = run(
         binary, argv=[b"/mnt/" + binary.name.encode(), b"QQ_PROBE=argv"], env=(b"QQ_PROBE_EMPTY=", b"QQ_PROBE=a=b"),
     )
-    assert rc == 0 and b"ARM_ENV_OK" in out, f"{binary.name} failed: {rc} {out!r} {err!r}"
+    if not (rc == 0 and b"ARM_ENV_OK" in out):
+        raise AssertionError(f"{binary.name} failed: {rc} {out!r} {err!r}")
 
 
 def check_cpu_count(qq: str, target: str, run: Callable, tmp: Path) -> None:
@@ -393,8 +396,10 @@ def check_cpu_count(qq: str, target: str, run: Callable, tmp: Path) -> None:
         src.write_text("main() uses io: print_u(cpu_count())\n")
     build_target(qq, target, src, binary)
     mask = struct.pack("<QQ", 3, 1 << 63)
-    assert run(binary, affinity=mask) == (0, b"3\n", b"")
-    assert run(binary) == (0, b"1\n", b"")
+    if not (run(binary, affinity=mask) == (0, b"3\n", b"")):
+        raise AssertionError(f"{target} reported the wrong CPU count for the supplied mask")
+    if not (run(binary) == (0, b"1\n", b"")):
+        raise AssertionError(f"{target} reported the wrong CPU count for the default mask")
 
 
 def check_fd_retry(qq: str, target: str, run: Callable, tmp: Path) -> None:
@@ -426,17 +431,22 @@ main() int uses io mem net:
     pointers = {}
 
     def step(nr: int, fd: int, ptr: int, count: int) -> int:
-        assert plan, (target, "unexpected retry", nr)
+        if not plan:
+            raise AssertionError((target, "unexpected retry", nr))
         want, descriptor, size, result = plan.pop(0)
-        assert (nr, fd) == (want, descriptor), (target, nr, fd, want, descriptor)
+        if not ((nr, fd) == (want, descriptor)):
+            raise AssertionError((target, nr, fd, want, descriptor))
         if nr == 208:
-            assert (ptr, count) == (6, 1)  # IPPROTO_TCP, TCP_NODELAY
+            if not ((ptr, count) == (6, 1)):  # IPPROTO_TCP, TCP_NODELAY
+                raise AssertionError(f"{target} set TCP_NODELAY with unexpected arguments {(ptr, count)}")
         if size:
-            assert ptr and count == size and pointers.setdefault((nr, size), ptr) == ptr, (target, nr, count, ptr)
+            if not (ptr and count == size and pointers.setdefault((nr, size), ptr) == ptr):
+                raise AssertionError((target, nr, count, ptr))
         return result & 0xffff_ffff_ffff_ffff
 
     status, _, _ = run(binary, fd_step=step)
-    assert status == 0 and not plan, (target, status, plan)
+    if not (status == 0 and not plan):
+        raise AssertionError((target, status, plan))
 
 
 def _protect_guard(uc: Uc, allocs: dict[int, int], base: int, size: int, prot: int) -> int:
@@ -573,7 +583,8 @@ def run_elf_arm64(
         x2 = uc.reg_read(a64c.UC_ARM64_REG_X2)
         if fd_step and nr in (57, 63, 64, 208, 242):
             if nr == 242:
-                assert uc.reg_read(a64c.UC_ARM64_REG_X3) == 1 << 19  # O_CLOEXEC
+                if not (uc.reg_read(a64c.UC_ARM64_REG_X3) == 1 << 19):  # O_CLOEXEC
+                    raise AssertionError(f"{binary.name} passed unexpected accept4 flags")
             uc.reg_write(a64c.UC_ARM64_REG_X0, fd_step(nr, x0, x1, x2))
             return
         if nr == 64:  # write(fd, buf, count)
@@ -584,11 +595,14 @@ def run_elf_arm64(
                 stderr.extend(chunk)
             uc.reg_write(a64c.UC_ARM64_REG_X0, x2)
         elif nr == 134:  # rt_sigaction(SIGPIPE, SIG_IGN)
-            assert (x0, uc.reg_read(a64c.UC_ARM64_REG_X3)) == (13, 8)
+            if not ((x0, uc.reg_read(a64c.UC_ARM64_REG_X3)) == (13, 8)):
+                raise AssertionError(f"{binary.name} passed unexpected rt_sigaction arguments")
             if x2:
-                assert x2 % 16 == 0
+                if not (x2 % 16 == 0):
+                    raise AssertionError(f"{binary.name} passed an unaligned previous signal action buffer at {x2:#x}")
                 uc.mem_write(x2, bytes(32))  # inherited SIG_DFL for child processes
-            assert uc.mem_read(x1, 32) == struct.pack("<4Q", 1, 0, 0, 0)
+            if not (uc.mem_read(x1, 32) == struct.pack("<4Q", 1, 0, 0, 0)):
+                raise AssertionError(f"{binary.name} passed an unexpected SIGPIPE action")
             uc.reg_write(a64c.UC_ARM64_REG_X0, 0)
         elif nr in (93, 94):  # exit / exit_group
             state["exit"] = x0 & 0xFF
@@ -626,11 +640,13 @@ def run_elf_arm64(
         elif nr == 113:  # clock_gettime(clk_id, tp)
             uc.reg_write(a64c.UC_ARM64_REG_X0, _clock_gettime(uc, x0, x1))
         elif nr == 123:  # sched_getaffinity(pid, cpusetsize, mask)
-            assert x0 == 0 and x2 % 8 == 0
+            if not (x0 == 0 and x2 % 8 == 0):
+                raise AssertionError(f"{binary.name} passed unexpected sched_getaffinity arguments {(x0, x2)}")
             if affinity is None or len(affinity) > x1:
                 uc.reg_write(a64c.UC_ARM64_REG_X0, (-22) & 0xFFFF_FFFF_FFFF_FFFF)
             else:
-                assert len(affinity) % 8 == 0
+                if not (len(affinity) % 8 == 0):
+                    raise AssertionError(f"{binary.name} received an affinity mask with an incomplete word")
                 uc.mem_write(x2, affinity)
                 uc.reg_write(a64c.UC_ARM64_REG_X0, len(affinity))
         elif nr == 278:  # getrandom(buf, len, flags)
@@ -901,7 +917,8 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
                         return
             threads[ch]["state"] = "exited"
             joiners = threads[ch]["joiners"]
-            assert isinstance(joiners, list)
+            if not isinstance(joiners, list):
+                raise AssertionError(f"Invalid joiner list for the exiting thread {ch:#x}")
             for jh in joiners:
                 threads[jh]["state"] = "ready"
                 ready_q.append(jh)
@@ -1007,7 +1024,8 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
                 set_ret(uc, 0)
                 return
             joiners = th["joiners"]
-            assert isinstance(joiners, list)
+            if not isinstance(joiners, list):
+                raise AssertionError(f"Invalid joiner list for the awaited thread {a0:#x}")
             joiners.append(ch)
             threads[ch]["state"] = "blocked_join"
             emulate_ret(uc, 0)
@@ -1101,7 +1119,8 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
             if th["ctx"] is None:
                 mu.context_restore(base_ctx)
                 init_t = th["init"]
-                assert isinstance(init_t, tuple)
+                if not isinstance(init_t, tuple):
+                    raise AssertionError(f"Invalid startup arguments for thread {ch:#x}")
                 start_ip, start_sp, param = init_t
                 mu.reg_write(x86c.UC_X86_REG_RIP, start_ip)
                 mu.reg_write(x86c.UC_X86_REG_RSP, start_sp)
@@ -1198,7 +1217,8 @@ def probe_riscv() -> tuple[int, int]:
 def check_linux_traps(binary: Path, run: Callable) -> None:
     for argc, code in enumerate((0x01, 0x05, 0x10), 1):
         result = run(binary, argv=[b"qq_emu"] * argc)
-        assert result == (1, b"", f"qq trap 0x{code:02x}\n".encode()), (binary, argc, result)
+        if not (result == (1, b"", f"qq trap 0x{code:02x}\n".encode())):
+            raise AssertionError((binary, argc, result))
 
 
 def check_rv64_trap_retry(binary: Path) -> None:
@@ -1206,14 +1226,17 @@ def check_rv64_trap_retry(binary: Path) -> None:
     writes = []
 
     def step(nr: int, fd: int, ptr: int, count: int) -> int:
-        assert (nr, fd) == (64, 2)
+        if not ((nr, fd) == (64, 2)):
+            raise AssertionError(f"{binary.name} used {(nr, fd)} to report a trap instead of write to stderr")
         writes.append((ptr, count))
         return (-4, 3, size - 3)[len(writes) - 1] & 0xffff_ffff_ffff_ffff
 
     # Retry EINTR at the same address, then resume after the three bytes written.
-    assert run_elf_rv64(binary, fd_step=step) == (1, b"", b"")
+    if not (run_elf_rv64(binary, fd_step=step) == (1, b"", b"")):
+        raise AssertionError(f"{binary.name} did not exit cleanly with the expected trap status")
     start = writes[0][0]
-    assert writes == [(start, size), (start, size), (start + 3, size - 3)]
+    if not (writes == [(start, size), (start, size), (start + 3, size - 3)]):
+        raise AssertionError(f"{binary.name} retried trap writes at unexpected addresses or lengths {writes!r}")
 
 
 def check_rv64_paths(qq: str, tmp: Path) -> None:
@@ -1242,7 +1265,8 @@ main() int uses io alloc:
                 closes.append(a0)
                 return 0
             if nr == 61:
-                assert a0 == 13 and a1 % 8 == 0 and a2 >= 512
+                if not (a0 == 13 and a1 % 8 == 0 and a2 >= 512):
+                    raise AssertionError(f"{binary.name} passed unexpected getdents64 arguments {(a0, a1, a2)}")
                 batch = batches.pop(0)
                 if isinstance(batch, int):
                     return batch
@@ -1251,12 +1275,15 @@ main() int uses io alloc:
             if nr == 17:
                 uc.mem_write(a0, b"/\0")
                 return 2
-            assert a0 == (1 << 64) - 100  # AT_FDCWD
+            if not (a0 == (1 << 64) - 100):  # AT_FDCWD
+                raise AssertionError(f"{binary.name} used the unexpected directory descriptor {a0:#x}")
             path = bytes(uc.mem_read(a1, 20)).split(b"\0")[0]
             if nr == 56:
-                assert (path, a2) in ((b"link/../f", 0x280000), (b"/d/f", 0x80000), (b"/d", 0x90000))
+                if not ((path, a2) in ((b"link/../f", 0x280000), (b"/d/f", 0x80000), (b"/d", 0x90000))):
+                    raise AssertionError(f"{binary.name} passed unexpected openat arguments {(path, a2)!r}")
                 return 13
-            assert nr == 78 and uc.reg_read(rvc.UC_RISCV_REG_A3) == 4096
+            if not (nr == 78 and uc.reg_read(rvc.UC_RISCV_REG_A3) == 4096):
+                raise AssertionError(f"{binary.name} issued an unexpected readlinkat request for {path!r}")
             if path == b"/proc/self/fd/13" and not proc:
                 return -2
             target = {b"/proc/self/fd/13": b"/d/f", b"/link": b"d/sub"}.get(path)
@@ -1265,8 +1292,10 @@ main() int uses io alloc:
             uc.mem_write(a2, target)
             return len(target)
 
-        assert run_elf_rv64(binary, fs_step=step) == (0, b"", b"")
-        assert closes == [13, 13, 13] and not batches
+        if not (run_elf_rv64(binary, fs_step=step) == (0, b"", b"")):
+            raise AssertionError(f"{binary.name} failed the path test with proc={proc}")
+        if not (closes == [13, 13, 13] and not batches):
+            raise AssertionError(f"{binary.name} closed {closes!r} and left {len(batches)} directory batches")
 
 
 def run_elf_rv64(
@@ -1276,12 +1305,7 @@ def run_elf_rv64(
     aligned_reads: bool = False, aligned_writes: bool = False,
 ) -> tuple[int, bytes, bytes]:
     mu = Uc(UC_ARCH_RISCV, UC_MODE_RISCV64)
-    if aligned_reads or aligned_writes:
-        def check_alignment(_uc: Uc, access: int, address: int, size: int, _value: int, _user: object) -> None:
-            direction = "read" if access == unicorn.UC_MEM_READ else "write"
-            assert address % size == 0, f"{binary.name}: misaligned {size}-byte {direction} at {address:#x}"
-        hooks = (UC_HOOK_MEM_READ if aligned_reads else 0) | (UC_HOOK_MEM_WRITE if aligned_writes else 0)
-        mu.hook_add(hooks, check_alignment)
+    _guard_riscv_alignment(mu, binary, aligned_reads, aligned_writes)
     # Enable RV64F/D hardware FPU (MSTATUS.FS = Dirty = 0x6000), matching Linux kernel startup.
     mu.reg_write(rvc.UC_RISCV_REG_MSTATUS, mu.reg_read(rvc.UC_RISCV_REG_MSTATUS) | 0x6000)
     e_entry, sp, map_range = _map_linux64(mu, binary, "EM_RISCV", argv or [b"qq_rv64"], env)
@@ -1339,7 +1363,8 @@ def run_elf_rv64(
             return
         if fd_step and nr in (57, 63, 64, 208, 242):
             if nr == 242:
-                assert uc.reg_read(rvc.UC_RISCV_REG_A3) == 1 << 19  # O_CLOEXEC
+                if not (uc.reg_read(rvc.UC_RISCV_REG_A3) == 1 << 19):  # O_CLOEXEC
+                    raise AssertionError(f"{binary.name} passed unexpected accept4 flags")
             uc.reg_write(rvc.UC_RISCV_REG_A0, fd_step(nr, a0, a1, a2))
             return
         if nr == 64:  # write
@@ -1350,11 +1375,14 @@ def run_elf_rv64(
                 stderr.extend(chunk)
             uc.reg_write(rvc.UC_RISCV_REG_A0, a2)
         elif nr == 134:  # rt_sigaction(SIGPIPE, SIG_IGN)
-            assert (a0, uc.reg_read(rvc.UC_RISCV_REG_A3)) == (13, 8)
+            if not ((a0, uc.reg_read(rvc.UC_RISCV_REG_A3)) == (13, 8)):
+                raise AssertionError(f"{binary.name} passed unexpected rt_sigaction arguments")
             if a2:
-                assert a2 % 16 == 0
+                if not (a2 % 16 == 0):
+                    raise AssertionError(f"{binary.name} passed an unaligned previous signal action buffer at {a2:#x}")
                 uc.mem_write(a2, bytes(24))  # inherited SIG_DFL for child processes
-            assert uc.mem_read(a1, 24) == struct.pack("<3Q", 1, 0, 0)
+            if not (uc.mem_read(a1, 24) == struct.pack("<3Q", 1, 0, 0)):
+                raise AssertionError(f"{binary.name} passed an unexpected SIGPIPE action")
             uc.reg_write(rvc.UC_RISCV_REG_A0, 0)
         elif nr == 94:  # exit_group
             state["exit"] = a0 & 0xFF
@@ -1426,11 +1454,13 @@ def run_elf_rv64(
         elif nr == 113:  # clock_gettime
             uc.reg_write(rvc.UC_RISCV_REG_A0, _clock_gettime(uc, a0, a1))
         elif nr == 123:  # sched_getaffinity
-            assert a0 == 0 and a2 % 8 == 0
+            if not (a0 == 0 and a2 % 8 == 0):
+                raise AssertionError(f"{binary.name} passed unexpected sched_getaffinity arguments {(a0, a2)}")
             if affinity is None or len(affinity) > a1:
                 uc.reg_write(rvc.UC_RISCV_REG_A0, (-22) & 0xFFFF_FFFF_FFFF_FFFF)
             else:
-                assert len(affinity) % 8 == 0
+                if not (len(affinity) % 8 == 0):
+                    raise AssertionError(f"{binary.name} received an affinity mask with an incomplete word")
                 uc.mem_write(a2, affinity)
                 uc.reg_write(rvc.UC_RISCV_REG_A0, len(affinity))
         elif nr == 278:  # getrandom
@@ -1505,7 +1535,7 @@ def run_raw_rv64_kernel(
         if insn in (0x10500073, 0x00100073):  # wfi / ebreak
             uc.emu_stop()
 
-    _guard_raw_alignment(mu, binary, aligned_reads, aligned_writes)
+    _guard_riscv_alignment(mu, binary, aligned_reads, aligned_writes)
     mu.hook_add(UC_HOOK_MEM_WRITE, on_mmio_write, begin=uart_base, end=uart_base + 0xFFF)
     # A caller that requires a return already checks the sentinel PC.
     if not require_return:
@@ -1537,16 +1567,19 @@ main():
     linux = tmp / "rv64_str_eq.elf"
     build_target(qq, "riscv64-linux", src, linux, ["--release"])
     rc, out, err = run_elf_rv64(linux, aligned_reads=True)
-    assert (rc, out, err) == (0, b"", b""), (rc, out, err)
+    if not ((rc, out, err) == (0, b"", b"")):
+        raise AssertionError((rc, out, err))
 
 
-def _guard_raw_alignment(mu: Uc, binary: Path, reads: bool, writes: bool) -> None:
+def _guard_riscv_alignment(mu: Uc, binary: Path, reads: bool, writes: bool) -> None:
     if not (reads or writes):
         return
 
-    # Unicorn permits unaligned accesses that can trap in freestanding code.
-    def check_alignment(_uc: Uc, _access: int, address: int, size: int, _value: int, _user: object) -> None:
-        assert address % size == 0, f"{binary.name}: misaligned {size}-byte access at {address:#x}"
+    # Unicorn permits unaligned accesses that can trap on RISC-V hardware.
+    def check_alignment(_uc: Uc, access: int, address: int, size: int, _value: int, _user: object) -> None:
+        if address % size != 0:
+            direction = "read" if access == unicorn.UC_MEM_READ else "write"
+            raise AssertionError(f"{binary.name}: misaligned {size}-byte {direction} at {address:#x}")
 
     hooks = (UC_HOOK_MEM_READ if reads else 0) | (UC_HOOK_MEM_WRITE if writes else 0)
     mu.hook_add(hooks, check_alignment)
@@ -1601,7 +1634,7 @@ def run_raw_rv32_kernel(
         elif base <= address <= image_end - 4:
             checked.add(address)
 
-    _guard_raw_alignment(mu, binary, aligned_reads, aligned_writes)
+    _guard_riscv_alignment(mu, binary, aligned_reads, aligned_writes)
     mu.hook_add(UC_HOOK_MEM_WRITE, on_mmio_write, begin=uart_base, end=uart_base + 0xFFF)
     if len(img) >= 4:
         mu.hook_add(UC_HOOK_MEM_WRITE, on_image_write, begin=base, end=image_end - 1)
@@ -1629,7 +1662,8 @@ def check_wide_unpack(qq: str, target: str, tmp: Path) -> None:
         run_raw_rv64_kernel(binary, require_return=True)  # Unlike the UART sample, this must return.
     else:
         result = run_elf_rv64(binary)
-        assert result == (0, b"", b""), (target, "wide unpack", result)
+        if not (result == (0, b"", b"")):
+            raise AssertionError((target, "wide unpack", result))
 
 
 def run_linux_vm(share_dir: Path, timeout_sec: int = 25) -> tuple[int, str]:
@@ -1707,10 +1741,12 @@ def main() -> int:
             build_target(qq, "x86_64-linux", trap_src, b_trap)
             build_target(qq, "x86_64-linux", ui_demo, b_ui_x64)
             rc, out, err = run_blink(b_smoke)
-            assert rc == 0 and b"EMU_FULL_OK" in out, f"x86_64-linux smoke failed: rc={rc} out={out!r} err={err!r}"
+            if not (rc == 0 and b"EMU_FULL_OK" in out):
+                raise AssertionError(f"x86_64-linux smoke failed: rc={rc} out={out!r} err={err!r}")
             check_linux_traps(b_trap, lambda path, argv: run_blink(path, argv[1:]))
             rc_u, out_u, err_u = run_blink(b_ui_x64)
-            assert rc_u == 0 and args.ui_crc.encode() in out_u, f"x86_64-linux ui_demo failed: rc={rc_u} out={out_u!r} err={err_u!r}"
+            if not (rc_u == 0 and args.ui_crc.encode() in out_u):
+                raise AssertionError(f"x86_64-linux ui_demo failed: rc={rc_u} out={out_u!r} err={err_u!r}")
             results.append(("x86_64-linux (Blink)", f"PASS (full+trap+ui {args.ui_crc})", (time.perf_counter() - t0) * 1e3))
         else:
             results.append(("x86_64-linux (Blink)", "SKIP (.local/emu/bin/blink missing)", 0.0))
@@ -1730,10 +1766,12 @@ def main() -> int:
             check_cpu_count(qq, "aarch64-linux", run_elf_arm64, tmp)
             for hwcap_name, hwcap in (("scalar", 0), ("crc+sha2", (1 << 7) | (1 << 6))):
                 rc, out, err = run_elf_arm64(b_a64_smoke, hwcap=hwcap)
-                assert rc == 0 and b"EMU_FULL_OK" in out, f"aarch64-linux ({hwcap_name}) failed: rc={rc} out={out!r} err={err!r}"
+                if not (rc == 0 and b"EMU_FULL_OK" in out):
+                    raise AssertionError(f"aarch64-linux ({hwcap_name}) failed: rc={rc} out={out!r} err={err!r}")
             check_linux_traps(b_a64_trap, run_elf_arm64)
             rc_u, out_u, err_u = run_elf_arm64(b_ui_a64, hwcap=(1 << 7) | (1 << 6))
-            assert rc_u == 0 and args.ui_crc.encode() in out_u, f"aarch64-linux ui_demo failed: rc={rc_u} out={out_u!r} err={err_u!r}"
+            if not (rc_u == 0 and args.ui_crc.encode() in out_u):
+                raise AssertionError(f"aarch64-linux ui_demo failed: rc={rc_u} out={out_u!r} err={err_u!r}")
             results.append(("aarch64-linux (Unicorn)", f"PASS (scalar+hwcap+trap+ui {args.ui_crc})", (time.perf_counter() - t0) * 1e3))
 
             # 3. x86_64-windows PE32+ via Unicorn Win64 loader (also ready for 0xAA64 aarch64-windows!)
@@ -1751,9 +1789,10 @@ def main() -> int:
             build_target(qq, "x86_64-windows", ui_demo, b_win_ui)
             build_target(qq, "x86_64-windows", win_sync_src, b_win_sync)
             smoke_k32 = set(_pe_imports(b_win_smoke).get("kernel32.dll", []))
-            assert not (smoke_k32 & {"CreateThread", "AcquireSRWLockExclusive", "SleepConditionVariableSRW"}), (
-                f"x86_64-windows smoke unexpectedly imported sync APIs: {sorted(smoke_k32)}"
-            )
+            if smoke_k32 & {"CreateThread", "AcquireSRWLockExclusive", "SleepConditionVariableSRW"}:
+                raise AssertionError(
+                    f"x86_64-windows smoke unexpectedly imported sync APIs: {sorted(smoke_k32)}"
+                )
             sync_k32 = set(_pe_imports(b_win_sync).get("kernel32.dll", []))
             want_sync = {
                 "CreateThread", "WaitForSingleObject", "CloseHandle",
@@ -1761,15 +1800,20 @@ def main() -> int:
                 "SleepConditionVariableSRW", "WakeConditionVariable", "WakeAllConditionVariable",
                 "GetActiveProcessorCount", "GetProcessHeap", "HeapAlloc", "HeapFree",
             }
-            assert want_sync <= sync_k32, f"x86_64-windows sync missing kernel32 imports: {sorted(want_sync - sync_k32)}"
+            if not (want_sync <= sync_k32):
+                raise AssertionError(f"x86_64-windows sync missing kernel32 imports: {sorted(want_sync - sync_k32)}")
             rc, out, err = run_pe64(b_win_smoke)
-            assert rc == 0 and b"EMU_FULL_OK" in out, f"x86_64-windows smoke failed: rc={rc} out={out!r} err={err!r}"
+            if not (rc == 0 and b"EMU_FULL_OK" in out):
+                raise AssertionError(f"x86_64-windows smoke failed: rc={rc} out={out!r} err={err!r}")
             rc_t, _, err_t = run_pe64(b_win_trap)
-            assert rc_t == 1 and b"qq trap 0x01" in err_t, f"x86_64-windows trap failed: rc={rc_t} err={err_t!r}"
+            if not (rc_t == 1 and b"qq trap 0x01" in err_t):
+                raise AssertionError(f"x86_64-windows trap failed: rc={rc_t} err={err_t!r}")
             rc_u, out_u, err_u = run_pe64(b_win_ui)
-            assert rc_u == 0 and args.ui_crc.encode() in out_u, f"x86_64-windows ui_demo failed: rc={rc_u} out={out_u!r} err={err_u!r}"
+            if not (rc_u == 0 and args.ui_crc.encode() in out_u):
+                raise AssertionError(f"x86_64-windows ui_demo failed: rc={rc_u} out={out_u!r} err={err_u!r}")
             rc_s, out_s, err_s = run_pe64(b_win_sync)
-            assert rc_s == 0 and b"WIN64_SYNC_OK" in out_s, f"x86_64-windows sync failed: rc={rc_s} out={out_s!r} err={err_s!r}"
+            if not (rc_s == 0 and b"WIN64_SYNC_OK" in out_s):
+                raise AssertionError(f"x86_64-windows sync failed: rc={rc_s} out={out_s!r} err={err_s!r}")
             results.append(("x86_64-windows (Unicorn)", f"PASS (full+trap+sync+ui {args.ui_crc})", (time.perf_counter() - t0) * 1e3))
 
             # 4. aarch64-raw bare-metal PL011 UART kernel
@@ -1777,7 +1821,8 @@ def main() -> int:
             b_kern = tmp / "kernel_a64.bin"
             build_target(qq, "aarch64-raw", kernel_a64, b_kern, ["--freestanding", "--stack-limit", "4096"])
             uart = run_raw_arm64_kernel(b_kern)
-            assert uart == b"qq-os: hello PL011\r\n", f"aarch64-raw UART mismatch: {uart!r}"
+            if not (uart == b"qq-os: hello PL011\r\n"):
+                raise AssertionError(f"aarch64-raw UART mismatch: {uart!r}")
             results.append(("aarch64-raw (Unicorn)", f"PASS (PL011 UART: {uart.decode().strip()!r})", (time.perf_counter() - t0) * 1e3))
 
             # 5. x86_64-raw bare-metal freestanding image
@@ -1793,13 +1838,15 @@ def main() -> int:
                 s = ((s * 31 + i + 1) & m) ^ (s >> 3)
             want = a_exp ^ s
             got = run_raw_x64(b_raw_x64)
-            assert got == want, f"x86_64-raw mismatch: got={got:#x} want={want:#x}"
+            if not (got == want):
+                raise AssertionError(f"x86_64-raw mismatch: got={got:#x} want={want:#x}")
             results.append(("x86_64-raw (Unicorn)", f"PASS (rax={got:#x})", (time.perf_counter() - t0) * 1e3))
 
             # 6. RISC-V Linux ELF64 and RV64/RV32 raw UART kernels
             t0 = time.perf_counter()
             r64, r32 = probe_riscv()
-            assert r64 == 42 and r32 == 42, f"riscv probe failed: {r64}, {r32}"
+            if not (r64 == 42 and r32 == 42):
+                raise AssertionError(f"riscv probe failed: {r64}, {r32}")
             kernel_rv64 = ROOT / "examples" / "kernel_rv64.qq"
             b_rv_trap = tmp / "trap_rv64"
             build_target(qq, "riscv64-linux", trap_src, b_rv_trap)
@@ -1819,21 +1866,25 @@ def main() -> int:
             build_target(qq, "riscv64-linux", par_src, b_rv_par)
             build_target(qq, "riscv64-linux", par_src, b_rv_par_rel, ["--release"])
             rc, out, err = run_elf_rv64(b_rv_smoke)
-            assert rc == 0 and b"EMU_FULL_OK" in out, f"riscv64-linux smoke failed: rc={rc} out={out!r} err={err!r}"
+            if not (rc == 0 and b"EMU_FULL_OK" in out):
+                raise AssertionError(f"riscv64-linux smoke failed: rc={rc} out={out!r} err={err!r}")
             check_linux_traps(b_rv_trap, run_elf_rv64)
             check_rv64_trap_retry(b_rv_trap)
             rc_u, out_u, err_u = run_elf_rv64(b_rv_ui)
-            assert rc_u == 0 and args.ui_crc.encode() in out_u, f"riscv64-linux ui_demo failed: rc={rc_u} out={out_u!r} err={err_u!r}"
+            if not (rc_u == 0 and args.ui_crc.encode() in out_u):
+                raise AssertionError(f"riscv64-linux ui_demo failed: rc={rc_u} out={out_u!r} err={err_u!r}")
             for pb in (b_rv_par, b_rv_par_rel):
                 rc_p, out_p, err_p = run_elf_rv64(pb)
-                assert rc_p == 0 and b"VM_PAR_THREADS_OK" in out_p, f"riscv64-linux {pb.name} failed: rc={rc_p} out={out_p!r} err={err_p!r}"
+                if not (rc_p == 0 and b"VM_PAR_THREADS_OK" in out_p):
+                    raise AssertionError(f"riscv64-linux {pb.name} failed: rc={rc_p} out={out_p!r} err={err_p!r}")
             results.append(("riscv64-linux (Unicorn)", f"PASS (full+trap+mt+ui {args.ui_crc})", (time.perf_counter() - t0) * 1e3))
             t1 = time.perf_counter()
             b_rv_kern = tmp / "kernel_rv64.bin"
             kernel_flags = ["--freestanding", "--stack-limit", "4096"]
             build_target(qq, "riscv64-raw", kernel_rv64, b_rv_kern, kernel_flags)
             uart_rv = run_raw_rv64_kernel(b_rv_kern)
-            assert uart_rv == b"qq-os: hello NS16550A rv64\r\n", f"riscv64-raw UART mismatch: {uart_rv!r}"
+            if not (uart_rv == b"qq-os: hello NS16550A rv64\r\n"):
+                raise AssertionError(f"riscv64-raw UART mismatch: {uart_rv!r}")
             check_wide_unpack(qq, "riscv64-raw", tmp)
             check_rv64_str_eq(qq, tmp)
             results.append(("riscv64-raw (Unicorn)", f"PASS (NS16550A UART: {uart_rv.decode().strip()!r})", (time.perf_counter() - t1) * 1e3))
@@ -1842,9 +1893,10 @@ def main() -> int:
             build_target(qq, "riscv32-raw", kernel_rv32, b_rv32_kern, kernel_flags)
             t2 = time.perf_counter()
             uart32, rv32_a0 = run_raw_rv32_kernel(b_rv32_kern)
-            assert uart32 == b"qq-os: hello NS16550A rv32\r\ncrc=0xcbf43926\r\n" and rv32_a0 == 0x51513200, (
-                f"riscv32-raw mismatch: uart={uart32!r} a0={rv32_a0:#x}"
-            )
+            if not (uart32 == b"qq-os: hello NS16550A rv32\r\ncrc=0xcbf43926\r\n" and rv32_a0 == 0x51513200):
+                raise AssertionError(
+                    f"riscv32-raw mismatch: uart={uart32!r} a0={rv32_a0:#x}"
+                )
             check_wide_unpack(qq, "riscv32-raw", tmp)
             results.append(("riscv32-raw (Unicorn)", f"PASS ({b_rv32_kern.stat().st_size} B, a0={rv32_a0:#x})", (time.perf_counter() - t2) * 1e3))
 
@@ -1879,11 +1931,19 @@ def main() -> int:
             )
             ec, out = run_linux_vm(tmp)
             out = out.replace("\r\n", "\n")
-            assert "ARM_ENV_OK" in out, f"Linux micro-VM env failed: {out!r}"
-            assert RUNTIME_STDERR in out and f"VM_PROC[{RUNTIME_STDOUT}]" in out, f"Linux micro-VM exec failed: {out!r}"
-            assert ec == 0 and out.count(args.ui_crc) >= 2 and out.count("VM_PAR_THREADS_OK") == 3 and "VM_SMP_ALL_OK" in out, (
-                f"Linux micro-VM failed: ec={ec} out={out!r}"
-            )
+            if not ("ARM_ENV_OK" in out):
+                raise AssertionError(f"Linux micro-VM env failed: {out!r}")
+            if not (RUNTIME_STDERR in out and f"VM_PROC[{RUNTIME_STDOUT}]" in out):
+                raise AssertionError(f"Linux micro-VM exec failed: {out!r}")
+            if not (
+                ec == 0
+                and out.count(args.ui_crc) >= 2
+                and out.count("VM_PAR_THREADS_OK") == 3
+                and "VM_SMP_ALL_OK" in out
+            ):
+                raise AssertionError(
+                    f"Linux micro-VM failed: ec={ec} out={out!r}"
+                )
             results.append(("Linux 7.3 SMP VM (VZ+Ros)", f"PASS (a64+x64+a64-mt+x64-mt {args.ui_crc})", (time.perf_counter() - t0) * 1e3))
         else:
             results.append(("Linux 7.3 SMP VM (VZ+Ros)", "SKIP (.local/emu/bin/qq-linux-vm missing)", 0.0))
