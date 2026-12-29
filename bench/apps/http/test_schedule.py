@@ -42,9 +42,10 @@ class ScheduleTest(unittest.TestCase):
             pause.touch()
             argv = ["run.py", str(build), str(out), "--server-cpus", "0", "--load-cpus", "1",
                     "--connections", "64", "--smoke", "--pause-file", str(pause), "--oha", str(oha)]
-            hardware = {"server_cpus": [0], "load_cpus": [1]}
+            hardware = dict(server_cpus=[0], load_cpus=[1], governors=["performance", "performance"])
             with (patch.dict(os.environ, {"QQ_BIN": "", "LD_BIND_NOW": ""}), patch.object(run, "verify"),
-                  patch.object(run, "hardware", return_value=hardware), patch.object(run, "tool", return_value=tool),
+                  patch.object(run, "hardware", return_value=hardware) as host,
+                  patch.object(run, "tool", return_value=tool),
                   patch("apps.runtime.linked_libraries", return_value=[]) as linked,
                   patch.object(sys, "argv", argv)):
                 with self.assertRaises(SystemExit) as stopped:
@@ -71,7 +72,11 @@ class ScheduleTest(unittest.TestCase):
                 def change_client():
                     oha.write_bytes(b"replacement")
 
+                def change_governor():
+                    host.return_value = dict(hardware, governors=["performance", "powersave"])
+
                 for change, error in ((change_library, "runtime libraries or launch settings changed"),
+                                      (change_governor, "hardware changed for governors"),
                                       (change_client, "benchmark executable changed")):
                     with self.subTest(change=change.__name__):
                         def interrupted_sample(*args):
@@ -87,6 +92,15 @@ class ScheduleTest(unittest.TestCase):
                         self.assertEqual((out / "samples.ndjson").read_bytes(), b"")
                         self.assertEqual(list(out.glob("0000.*")), [])
                         linked.return_value = []
+                        host.return_value = hardware
+
+    def test_only_pinned_driver_rejects_extra_cpus_even_without_siblings(self):
+        hw = dict(server_cpus=[0], load_cpus=[1], siblings=["0", "1"])
+        with (patch.object(os, "sched_getaffinity", return_value={0, 1, 2}, create=True),
+              patch.object(run, "hardware", return_value=hw)):
+            run.check_batch_hardware(hw)
+            with self.assertRaisesRegex(ValueError, "driver affinity"):
+                run.check_batch_hardware(hw, pinned=True)
 
     def test_resume_checks_retained_csv(self):
         tasks = run.workload("hot", 0)

@@ -1,6 +1,8 @@
 """Check the saved observations used to report sampled server memory."""
 
 from argparse import Namespace
+from contextlib import nullcontext
+from functools import partial
 import gzip
 from hashlib import sha256
 import json
@@ -13,12 +15,28 @@ from unittest.mock import patch
 from check import bodies, totals, workload
 from load import HEADER
 import load
-from rss import SAMPLER_SOURCE, capture, summarize, summarize_trace
+from rss import SAMPLER_SOURCE, capture, check_observer, observe, summarize, summarize_trace
 import rss_report
 import run
 
 
 class RSSObservationTest(unittest.TestCase):
+    def test_sampler_rechecks_its_own_mask_after_the_last_read(self):
+        trace = {}
+        check = partial(check_observer, 3, "1,3", "performance")
+        with (patch.object(os, "sched_setaffinity", create=True),
+              patch.object(os, "sched_getaffinity", return_value={3}, create=True) as mask,
+              patch.object(run, "physical", return_value="1,3"),
+              patch.object(run, "governor", return_value="performance"),
+              patch("rss.server_proc", return_value=nullcontext(42)),
+              patch("rss.read_rss", return_value=[1, 2, 1024]) as read,
+              self.assertRaisesRegex(RuntimeError, "could not sample") as failed):
+            with observe(123, exe="qq", cpu=3, interval_ms=1000, trace=trace, check=check):
+                mask.return_value = {3, 4}
+        self.assertIn("observer affinity", str(failed.exception.__cause__))
+        self.assertGreaterEqual(read.call_count, 2)
+        self.assertNotIn("points", trace)
+
     def test_vmhwm_uses_only_observed_pairs_and_compares_equal_values_correctly(self):
         rows = [dict(vmhwm_kib=4, end_kib=4, sampled_max_kib=4),
                 dict(vmhwm_kib=6, end_kib=None, sampled_max_kib=7),

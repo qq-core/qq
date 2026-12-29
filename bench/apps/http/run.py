@@ -54,6 +54,14 @@ def hardware(server, client):
                 somaxconn=int(Path("/proc/sys/net/core/somaxconn").read_text()))
 
 
+def check_batch_hardware(hw, *, pinned=False):
+    server, load = hw["server_cpus"], hw["load_cpus"]
+    if pinned:
+        require(os.sched_getaffinity(0) == set(server + load), "driver affinity changed")
+    for key, value in hardware(server, load).items():
+        require(value == hw[key], f"hardware changed for {key}")
+
+
 def verify_qq_release(build, row, compiler, *, live=False):
     receipt = verify_build_receipt(build, row, compiler, live=live)
     require(set(row["files"]) == {"http.qq"}
@@ -366,6 +374,7 @@ def main():
             require(digest(body) == settings["inputs"][r], "load inputs changed")
             programs = runtime_programs(build, (name,), oha)
             check_batch_runtime(programs, runtime, hashes)
+            check_batch_hardware(hw, pinned=record_siblings)
             raw = raw_file(out, index)
             pending = raw.with_suffix(".pending")
             if args.resume and not guarded:
@@ -383,6 +392,7 @@ def main():
                 row = sample(measure, build / name, args.server_cpus[:n], oha, args.load_cpus, load_workers,
                              tasks[r], body, c, args.requests, pending, **capture_args)
                 check_batch_runtime(programs, runtime, hashes)
+                check_batch_hardware(hw, pinned=record_siblings)
                 require(digest(body) == settings["inputs"][r], "load inputs changed")
                 pending.replace(raw)
             except BaseException as exc:

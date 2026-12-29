@@ -45,8 +45,15 @@ def read_rss(proc):
     raise ValueError("server smaps_rollup has no RSS reading")
 
 
+def check_observer(cpu, siblings, governor, *, worker):
+    mask = os.sched_getaffinity(0)
+    require(mask == {cpu} if worker else cpu in mask, "observer affinity changed")
+    require(run.physical(cpu) == siblings, "observer topology changed")
+    require(run.governor(cpu) == governor, "observer governor changed")
+
+
 @contextmanager
-def observe(launcher, *, exe, cpu, interval_ms, trace):
+def observe(launcher, *, exe, cpu, interval_ms, trace, check):
     ready, stop = Event(), Event()
     points, errors = [], []
 
@@ -54,11 +61,13 @@ def observe(launcher, *, exe, cpu, interval_ms, trace):
         try:
             os.sched_setaffinity(0, {cpu})
             with server_proc(launcher, exe) as proc:
+                check(worker=True)
                 points.append(read_rss(proc))
                 ready.set()
                 while not stop.wait(interval_ms / 1000):
                     points.append(read_rss(proc))
                 points.append(read_rss(proc))
+                check(worker=True)
         except Exception as error:
             errors.append(error)
             ready.set()
@@ -111,6 +120,7 @@ def capture(args):
     require(args.observer_cpu in os.sched_getaffinity(0)
             and args.observer_cpu not in args.server_cpus + args.load_cpus, "choose a separate observer CPU")
     siblings = run.physical(args.observer_cpu)
+    observer = partial(check_observer, args.observer_cpu, siblings, run.governor(args.observer_cpu))
     hw.update(observer_cpu=args.observer_cpu, observer_siblings=siblings,
               observer_shares_core=siblings in hw["siblings"])
     workers = len(args.server_cpus)
@@ -154,6 +164,13 @@ def capture(args):
     require(len(set(controls.values())) == 1, "server control responses differ")
     run.save(out / "rss-controls.json", controls)
     results = {name: [] for name in names}
+
+    def check_batch(live, body, round_index):
+        run.check_batch_runtime(live, runtime, hashes)
+        run.check_batch_hardware(hw)
+        observer(worker=False)
+        require(run.digest(body) == settings["inputs"][round_index], "load inputs changed")
+
     jobs = run.schedule(names, [args.connections], [workers], rounds)
     with (out / "rss-observations.ndjson").open("x") as stream:
         for index, (i, connections, _, name) in enumerate(jobs):
@@ -162,15 +179,14 @@ def capture(args):
             body = run.inputs(out, i)
             trace = {}
             exe = build / name
-            monitor = partial(observe, exe=exe, cpu=args.observer_cpu, interval_ms=args.interval_ms, trace=trace)
+            monitor = partial(observe, exe=exe, cpu=args.observer_cpu, interval_ms=args.interval_ms,
+                              trace=trace, check=observer)
             live = run.runtime_programs(build, (name,), oha)
-            run.check_batch_runtime(live, runtime, hashes)
-            require(run.digest(body) == settings["inputs"][i], "load inputs changed")
+            check_batch(live, body, i)
             raw = run.raw_file(out, index)
             sample = load.sample(measure, exe, args.server_cpus, oha, args.load_cpus, load_workers,
                                  tasks, body, connections, requests, raw, observe=monitor)
-            run.check_batch_runtime(live, runtime, hashes)
-            require(run.digest(body) == settings["inputs"][i], "load inputs changed")
+            check_batch(live, body, i)
             summary = summarize_trace(trace)
             results[name].append(summary)
             checks = {k: sample[k] for k in ("hits", "requests", "response_bytes", "raw_sha256", *load.RSS)}
