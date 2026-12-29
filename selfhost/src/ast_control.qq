@@ -1,14 +1,16 @@
-/// Control flow inside a function body or across one loop boundary.
+/// Control flow and local writes inside syntax trees.
 import ast.*
+import tys
 
 const EXIT=1
 const CLEANUP=2
 pkg const BREAK=4
 pkg const CONTINUE=8
+pkg const WRITE=16
 
 pkg const FUNCTION=EXIT|CLEANUP
-pkg enum Scope: body,expansion,loop,checked_loop
-pkg struct Walk: ctx const *Ctx,scope Scope
+pkg enum Scope: body,expansion,loop,checked_loop,writes
+pkg struct Walk: ctx const *Ctx,scope Scope,sm ?const *tys.Sema,lid uint
 
 Walk.branch(id uint) uint:
  d=&ctx.ifs[id]
@@ -50,10 +52,23 @@ pkg Walk.expr(id uint) uint:
   for i..e.c {ca=&ctx.carms[e.b+i];m|=block(ca.b_s,ca.b_n)}
  m
 
+Walk.writes_local(sid uint,st const *Stmt) bool:
+ sema=sm else: return false
+ if st.kind==SK_UNPACK:
+  si=&sema.sinfo[sid]
+  if si.var_id!=NO:
+   for i..si.extra:
+    if sema.tids[si.var_id+i]==lid: return true
+  return false
+ e=&sema.einfo[st.a]
+ e.rk==tys.RK_LOCAL&&e.r1==lid
+
 pkg Walk.block(s,n uint) uint:
+ writes=scope==.writes
  m=0
  for i..n:
-  st=&ctx.stmts[ctx.ids[s+i]];k=st.kind
+  sid=ctx.ids[s+i];st=&ctx.stmts[sid];k=st.kind
+  if writes&&(k in SK_ASSIGN,SK_INCDEC,SK_UNPACK)&&writes_local(sid,st): return WRITE
   if k in SK_EXPR,SK_INCDEC: m|=expr(st.a)
   elif k==SK_ASSIGN: m|=expr(st.a)|expr(st.c)
   elif k==SK_DECL: m|=expr(st.b)
@@ -63,7 +78,7 @@ pkg Walk.block(s,n uint) uint:
   elif k==SK_TRUST: m|=block(st.a,st.b)
   elif k==SK_DEFER&&scope!=.expansion: m|=CLEANUP|block(st.a,st.b)
   elif k in SK_USE,SK_WITH: m|=CLEANUP|expr(st.a)
-  elif k==SK_RETURN||(k==SK_FAIL&&(scope==.body||scope==.expansion)): m|=EXIT|expr(st.a)
+  elif k==SK_RETURN||(k==SK_FAIL&&(scope in .body,.expansion,.writes)): m|=EXIT|expr(st.a)
   elif k==SK_BREAK: m|=BREAK
   elif k==SK_CONT: m|=CONTINUE
   elif k==SK_GUARD:
@@ -71,13 +86,14 @@ pkg Walk.block(s,n uint) uint:
    if st.b==GK_BREAK: m|=BREAK
    elif st.b==GK_CONT: m|=CONTINUE
    elif st.b in GK_RETURN,GK_FAIL: m|=EXIT
-   if scope==.body||st.b==GK_RETURN||(scope==.expansion&&st.b==GK_FAIL): m|=expr(st.c)
+   if scope in .body,.writes||st.b==GK_RETURN||(scope==.expansion&&st.b==GK_FAIL): m|=expr(st.c)
   elif k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
    // Headers belong to the outer loop. Bodies have their own labels.
    m|=expr(st.a)
    if k!=SK_WHILE: m|=expr(st.b)
    if k==SK_FOR_RANGE: m|=expr(st.filter)
-   if scope==.checked_loop: for j..st.f: m|=expr(ctx.ids[st.e+j])
-   if scope==.body: m|=if k==SK_WHILE: block(st.b,st.c) else: block(st.c,st.d)
+   if scope in .checked_loop,.writes: for j..st.f: m|=expr(ctx.ids[st.e+j])
+   if scope in .body,.writes: m|=if k==SK_WHILE: block(st.b,st.c) else: block(st.c,st.d)
+  if writes&&(m&WRITE)!=0: return WRITE
   if (m&CONTINUE)!=0&&(scope==.loop||scope==.checked_loop): return m
  m

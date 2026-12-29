@@ -212,9 +212,15 @@ _emit_assign(g *WGen, sid uint, st Stmt, si tys.StmtInfo):
    wasm_cond.emit_cmp_i32(g, if st.b == AO_MAX: BO_GT else: BO_LT, tt)
    wasm_enc.op(&g.b, SELECT); w_lset(g, wl); return
   bop = ao_to_bo(st.b); if bop == 0: bop = BO_ADD
-  if g.sm.is_float(tt) { wasm_tco.emit_float_compound_loc(g, wl, bop, st.c, tt); return }
-  if (bop == BO_DIV || bop == BO_REM) && !g.sm.is_float(tt) { wasm_cond.emit_div_rem(g, NO, st.c, bop, tt, NO, true, wl); w_lset(g, wl); return }
-  w_lget(g, wl); wasm_expr.emit_coerce(g, st.c, tt, NO); wasm_expr.emit_bin_op(g, bop, tt); w_lset(g, wl); return
+  w=ast_control.Walk{ctx=g.sm.ctx scope=.writes sm=g.sm lid=tei.r1}
+  if (w.expr(st.c)&ast_control.WRITE)!=0:
+   // A promoted local can be written by statements in the RHS.
+   wasm_expr.emit_coerce(g,st.c,tt,NO);lset(&g.b,g.t1)
+   w_lget(g,wl);lget(&g.b,g.t1)
+  elif g.sm.is_float(tt) {wasm_tco.emit_float_compound_loc(g,wl,bop,st.c,tt);return}
+  elif bop in BO_DIV,BO_REM {wasm_cond.emit_div_rem(g,NO,st.c,bop,tt,NO,true,wl);w_lset(g,wl);return}
+  else {w_lget(g,wl);wasm_expr.emit_coerce(g,st.c,tt,NO)}
+  wasm_expr.emit_bin_op(g,bop,tt);w_lset(g,wl);return
  if st.b == AO_SET && is_scalar(g.sm, tt):
   off = wasm_expr.emit_addr_i32_off(g, st.a)
   wasm_expr.emit_store_val(g, st.c, tt); st_scalar_at(g, tt, off); return

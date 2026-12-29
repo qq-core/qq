@@ -194,6 +194,25 @@ check_scalar_condition_order(take bool,seed uint):
  want=if take: 15 else: 50
  assert((sv as uint)==want&&(dv as uint)==want)
 
+compound_divisor(value uint) uint: value+1
+
+check_compound_assignment_order(take bool,seed uint):
+ n=seed
+ n-=if take {n++;3} else: 1
+ assert(n==(if take: 8 else: 9))
+ q=-(seed as int)
+ q/=if take {q=-20;5} else: 2
+ assert(q==(if take: -4 else: -5))
+ r=seed+6
+ r%=compound_divisor(match take {true {r,_=(22 as uint,0);4},_: 2})
+ assert(r==(if take: 2 else: 1))
+ s=seed as f32
+ s*=if take {s=20.0 as f32;2.0 as f32} else: 3.0 as f32
+ assert(s==(if take: 40.0 as f32 else: 30.0 as f32))
+ d=seed as f64
+ d/=if take {d=20.0;2.0} else: 2.0
+ assert(d==(if take: 10.0 else: 5.0))
+
 main() int!missing uses io state panic:
  n=args_len()
  xs=[2,3,5,7]
@@ -262,4 +281,5 @@ main() int!missing uses io state panic:
  print_u(trace)
  print_u(picked)
  check_scalar_condition_order(n==1,10)
+ check_compound_assignment_order(n==1,10)
  47
