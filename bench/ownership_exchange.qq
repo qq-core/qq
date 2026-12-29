@@ -19,7 +19,35 @@ _Owner.close() uses state alloc:
 _check(p const *_Owner,i byte,s str) uses panic:
  assert(p.id==i&&p.tag==0xfeed_0000+(i as uint)&&p.text.as_str()==s)
 
+mut _trace=0
+struct _Item: id uint
+_Item.close() uses state: _trace=_trace*10+id
+struct _Holder: field _Item
+
+// Each discarded result closes before the next statement. Its replacement stays live.
+_discard() uses alloc state panic:
+ holder=_Holder{field=_Item{1}}
+ _=mem.replace(&holder.field,_Item{2})
+ assert(_trace==1&&holder.field.id==2)
+ v=vec.with_cap<_Item>(1)
+ v.push(_Item{3})
+ _=v.replace(0,_Item{4})
+ assert(_trace==13&&v[0].id==4)
+ slot ?_Item=none
+ _=opt.replace(&slot,_Item{5})
+ assert(_trace==13)
+ _=opt.replace(&slot,_Item{6})
+ assert(_trace==135)
+ _=opt.take(&slot)
+ assert(_trace==1356&&slot==none)
+ _=opt.take(&slot)
+ assert(_trace==1356)
+ v.close()
+ assert(_trace==13564)
+
 _owners() uses alloc state panic:
+ _discard()
+ assert(_trace==135642)
  a=_owner(0,"zero")
  b=_owner(1,"one")
  mem.swap(&a,&b)
