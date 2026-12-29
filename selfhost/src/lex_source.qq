@@ -1,18 +1,18 @@
 /// Byte boundaries shared by the lexer and formatter.
 
 // Detect invalid line breaks before a comment can consume the following code.
-pkg issue(s str) (uint, str):
+pkg issue(s str) (uint,str):
  if str.starts_with(s,"\xef\xbb\xbf"): return (0,"remove the UTF-8 byte order mark (BOM)")
  i=0
  while off=str.index_of_byte(s[i..],'\r'):
   i+=off
-  if i+1==s.len || s[i+1]!='\n': return (i,"bare carriage return (CR), use LF or CRLF")
+  if i+1==s.len||s[i+1]!='\n': return (i,"bare carriage return (CR), use LF or CRLF")
   i+=2
  (0,"")
 
-pkg scalar_end(s str, at uint) uint:
+pkg scalar_end(s str,at uint) uint:
  i=at+1
- while i<s.len && (s[i]&192)==128: i++
+ while i<s.len&&(s[i]&192)==128: i++
  i
 
 pkg raw_body(s str,at uint) ?uint:
@@ -49,29 +49,85 @@ pkg selector_number_start(s str,end uint) ?uint:
  while at>0&&(str.is_alnum(s[at-1])||s[at-1]=='_'): at--
  if at<end&&str.is_digit(s[at]): at else: none
 
-// Return the exclusive end, closing quote status and line position after the literal.
-// In an interpolation, q=1 denotes a string delimited by escaped double quotes.
-pkg scan_fstr(s str, st uint, ln uint=1, ls uint=0) (uint, bool, uint, uint):
- n = s.len; j = st + 2; d = 0; q byte = 0
- while j < n:
-  b = s[j]
-  if b == '\\' && (d == 0 || q != 0) && j + 1 < n { if q == 1 && s[j + 1] == '"' { q = 0 }; j++; b = s[j] }
-  elif q != 0 { if q != 1 && b == q: q = 0 }
-  elif d == 0:
-   if b == '"': return (j + 1, true, ln, ls)
-   if b == '\n' || b == '\r': break
-   if b == '{' { if j + 1 < n && s[j + 1] == '{' { j += 2; continue }; d = 1; j++; continue }
-   if b == '}' && j + 1 < n && s[j + 1] == '}' { j += 2; continue }
-  else:
-   if b == '\\' && j + 1 < n && s[j + 1] == '"' { q = 1; j += 2; continue }
-   if b == '"' || b == '\'': q = b
-   elif b == '{': d++
-   elif b == '}': d--
-  if b == '\n' { ln++; ls=j+1 }
-  j++
- (j, false, ln, ls)
+// Return the exclusive end of a comment or quoted token. Punctuation in either is data.
+pkg interpolation_token_end(s str,start uint,nesting uint=0) ?uint:
+ i=start+1
+ quote=s[start]
+ if quote=='/'&&i<s.len&&s[i]=='/':
+  if off=str.index_of_byte(s[i..],'\n'): return i+off
+  return s.len
+ if i<s.len&&s[i]=='"':
+  prefix=if quote=='\\'&&start>0: start-1 else: start
+  if prefix==0||!str.is_alnum(s[prefix-1]):
+   // Beyond the parser depth limit, scan ordinary quotes and let the parser report E020.
+   if s[prefix]=='f'&&nesting<prs.MAX_NEST:
+    end,_=_fstr_end(s,start,nesting+1)
+    return end
+   if s[prefix]=='r':
+    // A raw body can end with a backslash even when its delimiters are escaped.
+    body=start+2
+    delim=s[prefix+1..body]
+    if at=str.find(s[body..],delim): return body+at+delim.len
+    return s.len
+ _quoted_end(s,start)
 
-pkg unknown_escape_hint(sp *pool.Pool, text str, c byte) str uses alloc:
+_quoted_end(s str,start uint) ?uint:
+ i=start+1
+ quote=s[start]
+ if quote=='\\'&&i<s.len&&s[i]=='"': i++
+ elif quote!='"'&&quote!='\'': return none
+ while i<s.len:
+  if s[i]=='\\'&&i+1<s.len:
+   i+=2
+   if quote=='\\'&&s[i-1]=='"': break
+  else:
+   i++
+   if s[i-1]==quote: break
+ i
+
+// The closing brace stays with the caller. Only escaped delimiters require decoding.
+pkg scan_interpolation(s str,i uint,nesting uint=0) (uint,bool):
+ depth=0
+ escaped=false
+ while i<s.len:
+  if end=interpolation_token_end(s,i,nesting):
+   if s[i]=='\\': escaped=true
+   i=end
+   continue
+  if s[i]=='{': depth++
+  elif s[i]=='}':
+   if depth==0: break
+   depth--
+  i++
+ (i,escaped)
+
+_fstr_end(s str,st,nesting uint) (uint,bool):
+ i=st+2
+ while i<s.len:
+  b=s[i]
+  if s[st]=='\\':
+   if b=='\\'&&i+1<s.len&&s[i+1]=='"': return (i+2,true)
+  elif b=='"': return (i+1,true)
+  if b in '\n','\r': break
+  if b=='\\'&&i+1<s.len: i++
+  elif (b in '{','}')&&i+1<s.len&&s[i+1]==b: i++
+  elif b=='{':
+   end,_=scan_interpolation(s,i+1,nesting)
+   if end==s.len: return (end,false)
+   i=end
+  i++
+ (i,false)
+
+// Count each line break once, including those in nested literals.
+pkg scan_fstr(s str,st uint,ln uint=1,ls uint=0) (uint,bool,uint,uint):
+ end,closed=_fstr_end(s,st,0)
+ while off=str.index_of_byte(s[st..end],'\n'):
+  st+=off+1
+  ln++
+  ls=st
+ (end,closed,ln,ls)
+
+pkg unknown_escape_hint(sp *pool.Pool,text str,c byte) str uses alloc:
  if c in 'u','U':
   return "Unsupported Unicode escape. Use UTF-8 in strings or \\xHH for bytes. Double the backslash to keep the escape."
  pool.join3(sp,"unknown escape '\\",text,"'")

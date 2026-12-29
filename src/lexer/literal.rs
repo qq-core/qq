@@ -1,57 +1,110 @@
-use super::{Lexer, TokKind, token::hex_digit};
+use super::{Lexer, TokKind, is_ident_byte, token::hex_digit};
+
+// Return the exclusive end of a comment or quoted token. Punctuation in either is data.
+pub(crate) fn interpolation_token_end(s: &[u8], start: usize, nesting: u32) -> Option<usize> {
+    let quote = s[start];
+    if quote == b'/' && s.get(start + 1) == Some(&b'/') {
+        let mut i = start + 2;
+        while i < s.len() && s[i] != b'\n' { i += 1; }
+        return Some(i);
+    }
+    if s.get(start + 1) == Some(&b'"') {
+        let prefix = start.saturating_sub(usize::from(quote == b'\\'));
+        if prefix == 0 || !is_ident_byte(s[prefix - 1]) {
+            match s[prefix] {
+                b'f' if nesting < crate::parser::MAX_NEST => return Some(fstr_end(s, start, nesting + 1).0),
+                b'r' => {
+                    // A raw body can end with a backslash even when its delimiters are escaped.
+                    let body = start + 2;
+                    let delim = &s[prefix + 1..body];
+                    let close = s[body..].windows(delim.len()).position(|w| w == delim);
+                    return Some(close.map_or(s.len(), |at| body + at + delim.len()));
+                }
+                _ => {}
+            }
+        }
+    }
+    quoted_end(s, start)
+}
+
+fn quoted_end(s: &[u8], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    let quote = s[start];
+    match quote {
+        b'\\' if s.get(i) == Some(&b'"') => i += 1,
+        b'"' | b'\'' => {}
+        _ => return None,
+    }
+    while i < s.len() {
+        if s[i] == b'\\' && i + 1 < s.len() {
+            i += 2;
+            if quote == b'\\' && s[i - 1] == b'"' { break; }
+        } else {
+            i += 1;
+            if s[i - 1] == quote { break; }
+        }
+    }
+    Some(i)
+}
+
+// The closing brace stays with the caller. Only escaped delimiters require decoding.
+pub(crate) fn scan_interpolation(s: &[u8], mut i: usize, nesting: u32) -> (usize, bool) {
+    let mut depth = 0usize;
+    let mut escaped = false;
+    while i < s.len() {
+        if let Some(end) = interpolation_token_end(s, i, nesting) {
+            escaped |= s[i] == b'\\';
+            i = end;
+            continue;
+        }
+        match s[i] {
+            b'{' => depth += 1,
+            b'}' if depth == 0 => break,
+            b'}' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    (i, escaped)
+}
+
+fn fstr_end(s: &[u8], start: usize, nesting: u32) -> (usize, bool) {
+    let mut i = start + 2;
+    while i < s.len() {
+        let b = s[i];
+        if s[start] == b'\\' {
+            if b == b'\\' && s.get(i + 1) == Some(&b'"') { return (i + 2, true); }
+        } else if b == b'"' { return (i + 1, true); }
+        if matches!(b, b'\n' | b'\r') { break; }
+        if (b == b'\\' && i + 1 < s.len()) || (matches!(b, b'{' | b'}') && s.get(i + 1) == Some(&b)) {
+            i += 2;
+        } else if b == b'{' {
+            let (end, _) = scan_interpolation(s, i + 1, nesting);
+            i = (end + 1).min(s.len());
+        } else {
+            i += 1;
+        }
+    }
+    (i, false)
+}
 
 impl Lexer<'_> {
     pub(super) fn lex_fstr(&mut self) {
-        const ESCAPED_QUOTE: u8 = 1;
         let start = self.i;
-        self.i += 2; // skip `f"`
-        let body_start = self.i;
-        let (mut depth, mut quote) = (0usize, 0u8);
-        let raw = loop {
-            let Some(&b) = self.bytes.get(self.i) else {
-                self.err("E003", start, "unterminated f-string literal");
-                break Vec::new();
-            };
-            if quote != 0 {
-                if b == b'\\' && self.i + 1 < self.bytes.len() {
-                    if quote == ESCAPED_QUOTE && self.bytes[self.i + 1] == b'"' { quote = 0; }
-                    self.i += 2;
-                    continue;
-                }
-                if quote != ESCAPED_QUOTE && b == quote { quote = 0; }
-            } else if depth == 0 {
-                if b == b'"' {
-                    let raw = self.bytes[body_start..self.i].to_vec();
-                    self.i += 1;
-                    break raw;
-                }
-                if matches!(b, b'\n' | b'\r') {
-                    self.err("E003", start, "unescaped newline in f-string literal, use '\\n' for a line break");
-                    break Vec::new();
-                }
-                if (b == b'\\' && self.i + 1 < self.bytes.len())
-                    || (matches!(b, b'{' | b'}') && self.byte(self.i + 1) == b)
-                {
-                    self.i += 2;
-                    continue;
-                }
-                if b == b'{' { depth = 1; }
+        let (end, closed) = fstr_end(self.bytes, start, 0);
+        self.i = end;
+        let raw = if closed {
+            self.bytes[start + 2..end - 1].to_vec()
+        } else {
+            let message = if end == self.bytes.len() {
+                "unterminated f-string literal"
             } else {
-                match b {
-                    b'\\' if self.byte(self.i + 1) == b'"' => {
-                        quote = ESCAPED_QUOTE;
-                        self.i += 2;
-                        continue;
-                    }
-                    b'"' | b'\'' => quote = b,
-                    b'{' => depth += 1,
-                    b'}' => depth -= 1,
-                    _ => {}
-                }
-            }
-            self.i += 1;
+                "unescaped newline in f-string literal, use '\\n' for a line break"
+            };
+            self.err("E003", start, message);
+            Vec::new()
         };
-        self.push_tok(TokKind::FStr(raw), start, self.i);
+        self.push_tok(TokKind::FStr(raw), start, end);
     }
 
     pub(super) fn lex_hash_raw_string(&mut self) {

@@ -309,13 +309,16 @@ impl<'a> Checker<'a> {
         Some(self.types.void)
     }
 
-    // FPart keeps only a numeric code. Recover the spelling on errors, including
-    // redundant width zeros. Closing parentheses may follow the expression span.
+    // Preserve the width spelling on errors. A comment between the expression
+    // and the spec can contain both a colon and a closing brace.
     #[cold]
     fn bad_fstr_spec(&mut self, span: Span, expr: Span, code: u32, ty: TyId) {
         let spec = self.sm.files.get(expr.file.0 as usize)
             .and_then(|f| f.src.get(expr.end as usize..span.end as usize))
-            .and_then(|s| s.split_once('}')?.0.trim_end().rsplit_once(':'))
+            .and_then(|s| {
+                let (end, _) = crate::lexer::scan_interpolation(s.as_bytes(), 0, 0);
+                s.get(..end)?.trim_end().rsplit_once(':')
+            })
             .map(|(_, sp)| sp);
         let msg = match (code, spec) {
             (0x20000, Some(sp)) => format!("invalid f-string format spec ':{sp}'"),

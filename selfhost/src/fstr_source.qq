@@ -1,18 +1,18 @@
-/// Split format suffixes and map interpolation tokens back to the source.
+/// Split interpolation source and restore byte offsets after decoding quote delimiters.
 import tok.*
 
 pkg decode(sp *pool.Pool,s str) str uses alloc mem:
- out=str.buf_with_cap(s.len);i=0;q=0 as byte
+ out=str.buf_with_cap(s.len)
+ start=0
+ i=0
  while i<s.len:
-  c=s[i]
-  if c=='\\'&&i+1<s.len:
-   if (q in 0,1)&&s[i+1]=='"':
-    out.push_byte('"');q=1-q
-    i+=2;continue
-   if q!=0 {out.push(s[i..i+2]);i+=2;continue}
-  if q==0&&(c in '"','\''): q=c
-  elif c==q&&q!=1: q=0
-  out.push_byte(c);i++
+  end=lex_source.interpolation_token_end(s,i) else {i++;continue}
+  if s[i]=='\\'&&end>=i+4&&str.ends_with(s[..end],"\\\""):
+   out.push(s[start..i])
+   out.push(s[i+1..end-2])
+   start=end-1
+  i=end
+ out.push(s[start..])
  sp.take(&out)
 
 // A nested formatted token keeps its decoded text. Its source can include
@@ -85,19 +85,15 @@ pkg split_spec(s str) (str,str):
  colon=s.len
  count=0
  has_match=false
- quote byte=0
  i=0
  while i<s.len:
-  c=s[i]
-  if quote!=0:
-   if c=='\\'&&i+1<s.len {i+=2;continue}
-   if c==quote: quote=0
-   i++
+  if end=lex_source.interpolation_token_end(s,i):
+   i=end
    continue
   if (depth==0&&i+5<=s.len&&s[i..i+5]=="match"&&(i==0||!str.is_alnum(s[i-1]))&&
    (i+5==s.len||!str.is_alnum(s[i+5]))): has_match=true
-  if c in '"','\'': quote=c
-  elif c in '(','[','{': depth++
+  c=s[i]
+  if c in '(','[','{': depth++
   elif (c in ')',']','}')&&depth>0: depth--
   elif c==':'&&depth==0:
    colon=i

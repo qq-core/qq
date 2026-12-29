@@ -1,10 +1,13 @@
 mod literal;
 pub mod token;
 
+pub(crate) use literal::{interpolation_token_end, scan_interpolation};
 pub use token::{TokKind, Token};
 
 use crate::span::{DiagBag, FileId, Span};
 use token::{keyword_or_ident_at, match_punct, prev_allows_qlbrack};
+
+pub(crate) fn is_ident_byte(b: u8) -> bool { b.is_ascii_alphanumeric() || b == b'_' }
 
 struct Lexer<'a> {
     file: FileId,
@@ -211,8 +214,7 @@ impl Lexer<'_> {
     }
 
     fn raw_hash_boundary(&self, at: usize) -> bool {
-        at == 0 || !(self.bytes[at - 1].is_ascii_alphanumeric()
-            || matches!(self.bytes[at - 1], b'_' | b'.'))
+        at == 0 || !(is_ident_byte(self.bytes[at - 1]) || self.bytes[at - 1] == b'.')
     }
 
     fn skip_comment(&mut self, hash: bool) {
@@ -232,7 +234,7 @@ impl Lexer<'_> {
 
     fn lex_ident(&mut self) {
         let start = self.i;
-        while self.i < self.bytes.len() && (self.bytes[self.i].is_ascii_alphanumeric() || self.bytes[self.i] == b'_') {
+        while self.i < self.bytes.len() && is_ident_byte(self.bytes[self.i]) {
             self.i += 1;
         }
         let word = &self.src[start..self.i];

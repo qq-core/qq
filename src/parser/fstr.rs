@@ -1,5 +1,5 @@
 use crate::ast::{BinOp, CallArg, Expr, ExprId, FPart, UnOp};
-use crate::lexer::{lex_at, TokKind, Token};
+use crate::lexer::{TokKind, Token, interpolation_token_end, is_ident_byte, lex_at, scan_interpolation};
 use crate::span::{Diag, Span};
 
 use super::Parser;
@@ -31,7 +31,7 @@ fn read_text_escape(s: &[u8]) -> Option<(u8, usize)> {
 }
 
 fn ends_with_kw(s: &str, kw: &str) -> bool {
-    s.strip_suffix(kw).is_some_and(|pre| pre.bytes().last().is_none_or(|b| !b.is_ascii_alphanumeric() && b != b'_'))
+    s.strip_suffix(kw).is_some_and(|pre| pre.bytes().last().is_none_or(|b| !is_ident_byte(b)))
 }
 
 fn ends_with_catch_arm(pre: &str) -> bool {
@@ -52,24 +52,19 @@ fn ends_with_catch_arm(pre: &str) -> bool {
 
 fn unescape_interp_quotes(s: &str) -> String {
     let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let (mut i, mut q) = (0usize, 0u8);
+    let mut out = String::with_capacity(s.len());
+    let (mut start, mut i) = (0, 0);
     while i < b.len() {
-        let c = b[i];
-        if q != 0 {
-            if c == b'\\' && i + 1 < b.len() {
-                if q == 1 && b[i + 1] == b'"' { out.push(b'"'); q = 0; }
-                else { out.push(c); out.push(b[i + 1]); }
-                i += 2; continue;
-            }
-            if q != 1 && c == q { q = 0; }
-            out.push(c); i += 1; continue;
+        let Some(end) = interpolation_token_end(b, i, 0) else { i += 1; continue };
+        if b[i] == b'\\' && end >= i + 4 && b[..end].ends_with(b"\\\"") {
+            out.push_str(&s[start..i]);
+            out.push_str(&s[i + 1..end - 2]);
+            start = end - 1;
         }
-        if c == b'\\' && i + 1 < b.len() && b[i + 1] == b'"' { out.push(b'"'); q = 1; i += 2; continue; }
-        if matches!(c, b'"' | b'\'') { q = c; }
-        out.push(c); i += 1;
+        i = end;
     }
-    String::from_utf8(out).unwrap_or_default()
+    out.push_str(&s[start..]);
+    out
 }
 
 // A nested f-string must still parse the bytes the enclosing lexer produced.
@@ -114,8 +109,6 @@ fn restore_interp_spans<'a>(tokens: &mut [Token], errors: &mut [Diag], source: &
     nested
 }
 
-fn is_ident_byte(b: u8) -> bool { b.is_ascii_alphanumeric() || b == b'_' }
-
 fn parse_fmt_spec(sp: &str) -> u32 {
     // Fixed precision uses the same extra-argument flag as integer widths.
     if let [b'.', d] | [b'.', d, b'f'] = sp.as_bytes() && d.is_ascii_digit() {
@@ -150,23 +143,17 @@ pub(super) fn valid_suffix(tail: &str) -> bool { parse_fmt_spec(&tail[1..]) != 0
 
 fn split_fmt_spec(s: &str) -> (&str, u32) {
     let b = s.as_bytes();
-    let (mut depth, mut q, mut last_colon, mut colon_cnt, mut has_match) = (0usize, 0u8, None, 0usize, false);
+    let (mut depth, mut last_colon, mut colon_cnt, mut has_match) = (0usize, None, 0usize, false);
     let mut i = 0usize;
     while i < b.len() {
-        let c = b[i];
-        if q != 0 {
-            if c == b'\\' && i + 1 < b.len() { i += 2; continue; }
-            if c == q { q = 0; }
-            i += 1; continue;
-        }
+        if let Some(end) = interpolation_token_end(b, i, 0) { i = end; continue; }
         if depth == 0 && b[i..].starts_with(b"match")
             && (i == 0 || !is_ident_byte(b[i - 1]))
             && b.get(i + 5).is_none_or(|&n| !is_ident_byte(n))
         {
             has_match = true;
         }
-        match c {
-            b'"' | b'\'' => q = c,
+        match b[i] {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth = depth.saturating_sub(1),
             b':' if depth == 0 => { last_colon = Some(i); colon_cnt += 1; }
@@ -253,27 +240,12 @@ impl<'a> Parser<'a> {
                     if !lit.is_empty() { parts.push(FPart::Lit(std::mem::take(&mut lit))); }
                     i += 1;
                     let es = i;
-                    let (mut depth, mut q, mut has_esc_q) = (1usize, 0u8, false);
-                    while i < raw.len() && depth > 0 {
-                        let c = raw[i];
-                        if q != 0 {
-                            if c == b'\\' && i + 1 < raw.len() {
-                                if q == 1 && raw[i + 1] == b'"' { q = 0; }
-                                i += 2; continue;
-                            }
-                            if q != 1 && c == q { q = 0; }
-                            i += 1; continue;
-                        }
-                        if c == b'\\' && i + 1 < raw.len() && raw[i + 1] == b'"' { has_esc_q = true; q = 1; i += 2; continue; }
-                        match c {
-                            b'"' | b'\'' => q = c,
-                            b'{' => depth += 1,
-                            b'}' => depth -= 1,
-                            _ => {}
-                        }
-                        if depth > 0 { i += 1; }
+                    let (end, has_esc_q) = scan_interpolation(raw, es, 0);
+                    if end == raw.len() {
+                        self.diags.error("E010", start, "unterminated '{' in f-string");
+                        break;
                     }
-                    if depth != 0 { self.diags.error("E010", start, "unterminated '{' in f-string"); break; }
+                    i = end;
                     let body = std::str::from_utf8(&raw[es..i]).unwrap_or("");
                     let inner = body.trim_start_matches(INTERP_WS);
                     let at = es + (body.len() - inner.len());

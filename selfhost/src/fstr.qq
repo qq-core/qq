@@ -57,19 +57,12 @@ parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
   b = raw[i]
   if b=='{' && (i+1==n || raw[i+1]!='{'):
    _push_lit(p, &lit, raw[start..i]); start=n
-   i++; es = i; d = 1; q = 0 as byte; has_eq = false
-   while i < n && d > 0:
-    c = raw[i]
-    if q != 0:
-     if c == '\\' && i + 1 < n { if q == 1 && raw[i + 1] == '"' { q = 0 }; i += 2; continue }
-     if q != 1 && c == q: q = 0
-     i++; continue
-    if c == '\\' && i + 1 < n && raw[i + 1] == '"' { has_eq = true; q = 1; i += 2; continue }
-    if c == '"' || c == '\'': q = c
-    elif c == '{': d++
-    elif c == '}': d--
-    if d > 0: i++
-   if d != 0 { err_code(ctx, "E010", p.file, ln, col, "unterminated '{' in f-string"); break }
+   es=i+1
+   end,has_eq=lex_source.scan_interpolation(raw,es)
+   if end==n:
+    err_code(ctx,"E010",p.file,ln,col,"unterminated '{' in f-string")
+    break
+   i=end
    while es<i && str.is_space(raw[es]): es++
    inner=str.trim_right(raw[es..i]); i++; start=i
    if inner.len == 0 { err_code(ctx, "E018", p.file, ln, col, "empty interpolation '{}' in f-string"); continue }

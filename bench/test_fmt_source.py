@@ -65,31 +65,47 @@ def interpolation(qq, qqc, cwd, source, run, settings):
             "parse(s str) uint!bad|other: s.len\nmain() uint uses alloc:\n")
     nested = r'a=f"{f\"é{measure(\"🙂\", later()):04x}\"}"'
 
-    def diagnostic(expression, needle, code):
-        text = base + " " + expression + "\n 0\n"
-        source.write_text(text)
-        prefix = text[:text.index(needle)]
-        where = (prefix.count("\n") + 1, len(prefix.rsplit("\n", 1)[-1].encode()) + 1)
+    def check(expression, *expected):
+        source.write_text(base + " " + expression + "\n 0\n")
+        positions = []
+        for code, needle in expected:
+            prefix = base + " " + expression[:expression.index(needle)]
+            positions.append((code, prefix.count("\n") + 1, len(prefix.rsplit("\n", 1)[-1].encode()) + 1))
         for exe in (qq, qqc):
-            errors = json.loads(run(exe, "check", "--json", source.name, status=1))["errors"]
-            assert [(e["code"], e["line"], e["col"]) for e in errors] == [(code, *where)], errors
+            row = json.loads(run(exe, "check", "--json", source.name, status=int(bool(expected))))
+            actual = [(e["code"], e["line"], e["col"]) for e in row.get("errors", [])]
+            if row["ok"] != (not expected) or actual != positions:
+                raise AssertionError((exe, expression, positions, row))
 
     for expression in (
         nested,
-        # Two enclosing interpolations remove escapes at the same byte boundary.
-        r'a=f"{f\"{take("α\", \\"🙂", \"é\\", later()):04x}\"}"',
-        r'a=f"{f\"{take("a\", f\\"b{parse("x") !bad|other:later}", f\"c\\", 7)}\"}"',
+        r'a=f"{f\"{take("α", \"🙂\", \"é\", later()):04x}\"}"',
+        r'a=f"{f\"{take("a", f\"b{parse("x") !bad|other:later()}\", f\"c\", 7)}\"}"',
         r'a=f"π{measure(r\"🙂\", later()):04x}"',
         r'a=f"{measure(\"🙂\",' + "\n  later())}\"",
     ):
-        diagnostic(expression.replace("later", "missing"), "missing", "E108")
-    diagnostic(nested.replace("later()", "`"), "`", "E006")
+        check(expression)
+        check(expression.replace("later", "missing"), ("E108", "missing"))
+    check(nested.replace("later()", "`"), ("E006", "`"))
 
-    # Restoring a position must not decode the inner token a second time.
-    source.write_text('pair(x str,y str="default") uint: 20*x.len+y.len\nmain() uint uses alloc:\n'
-                      + r' s=f"{f\"{pair("x\", \"y")}\"}"' + "\n s.len\n")
+    # Inside an ordinary string, an escaped quote belongs to that string.
+    check(r'a=f"{f\"{take("α\", \\"🙂", \"é\\", missing()):04x}\"}"', ("E006", "🙂"))
+    check(r'a=f"{f\"{take("a\", f\\"b{parse("x") !bad|other:missing}", f\"c\\", 7)}\"}"',
+          ("E111", "take"), ("E108", "b{"), ("E108", "missing"), ("E116", "{parse"), ("E116", r'", f\"c'))
+
+    source.write_text(r'''pair(x str,y str="default") uint: 20*x.len+y.len
+main() uses alloc io:
+ use single=f"{f\"{pair("x\", \"y")}\"}"
+ use two=f"{f\"{pair(\"x\", \"y\")}\"}"
+ use separate=f"{f\"{pair("a\"b", "c\"d")}\"}"
+ puts(single.as_str())
+ puts(two.as_str())
+ puts(separate.as_str())
+''')
     for exe in (qq, qqc):
-        run(exe, "run", "-t", "interp", source.name, status=2)
+        output = run(exe, "run", "-t", "interp", source.name)
+        if output != b"127\n21\n63\n":
+            raise AssertionError((exe, output))
 
     # Reference lookup needs the original token slice even before the first escape.
     text = base + " " + nested + "\n" + r' b=f"{later()+measure(\"ok\", 0)}"' + "\n 0\n"

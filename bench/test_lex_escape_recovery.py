@@ -55,8 +55,8 @@ RAW_BLOCK = r'''r##"line "quote" // raw
  end"##'''
 RAW_BYTES = r'''first(one,two str) str { _=two; one }
 main() uses alloc io {
- puts(f"{f\"{"a\"==first("x" "==r#") || \"b"=="x"}\"}".as_str())
- puts(f"{f\"{"a\"==first("==r#" two="x") || \"b"=="x"}\"}".as_str())
+ puts(f"{f\"{\"a\"==first("x" "==r#") || \"b\"=="x"}\"}".as_str())
+ puts(f"{f\"{\"a\"==first("==r#" two="x") || \"b\"=="x"}\"}".as_str())
  text=__TEXT__
  puts(f"{text}".as_str())
  puts(__BLOCK__) // trailing comment
@@ -98,6 +98,14 @@ raw_value() str: r"\é"''', []),
     "raw_hash_extra": diagnostic('value() str: r#"a"#@#', "E006", HASH_COMMENT),
     "raw_hash_in_fstr": diagnostic('value(): _=f"{r@#"x"#}"', "E006", RAW_INTERP),
     "raw_hash_in_escaped_fstr": diagnostic(r'value(): _=f"{r@#\"x\"#}"', "E006", RAW_INTERP),
+    # The quote after a is part of the string, so the hash is outside it.
+    "raw_hash_mixed_args": (
+        r'value(): _=f"{f\"{"a\"==first("x" "==r#") || \"b"=="x"}\"}"',
+        [("E006", 1, 39, RAW_INTERP), ("E010", 1, 32, "unexpected trailing tokens in f-string interpolation")],
+    ),
+    "raw_hash_mixed_named": diagnostic(
+        r'value(): _=f"{f\"{"a\"==first("==r@#" two="x") || \"b"=="x"}\"}"', "E006", RAW_INTERP,
+    ),
     "hash_after_ident": diagnostic('value() str: word_r@#"text"', "E006", HASH_COMMENT),
     "hash_after_selector": diagnostic('value() str: obj.r@#"text"', "E006", HASH_COMMENT),
     "hash_with_space": diagnostic('value() str: r@## "text"', "E006", HASH_COMMENT),
