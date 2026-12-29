@@ -377,15 +377,19 @@ def sweep(args, report):
     if report.driver_dir:
         child["PATH"] = os.pathsep.join((report.driver_dir, child.get("PATH", os.defpath)))
 
-    def selected(name):
-        return not args.filter or any(term in name for term in args.filter)
+    # Match exact paths copied from reports without adding suite names to every substring search.
+    files = {Path(os.path.abspath(ROOT / term)) for term in args.filter or ()}
+
+    def selected(name, path=None):
+        return not args.filter or path in files or any(term in name for term in args.filter)
 
     for target in report.targets:
-        selfhost = "selfhost" in suites and selected(MAIN)
+        selfhost = "selfhost" in suites and selected(MAIN, ROOT / MAIN)
         groups = {}
         for group, root in (("tests", ROOT / "tests"), ("std", args.std), ("compiler-tests", ROOT / "selfhost")):
             if group in suites:
-                groups[group] = [p for p in sorted(root.rglob("*.qq")) if selected(p.relative_to(root).as_posix())]
+                groups[group] = [p for p in sorted(root.rglob("*.qq"))
+                                 if selected(p.relative_to(root).as_posix(), p)]
                 if group == "compiler-tests":
                     groups[group] = [p for p in groups[group] if declared_tests(p)]
                 if not groups[group] and not args.filter:
@@ -409,9 +413,10 @@ def sweep(args, report):
                     run_programs(report, target, paths, child, entries)
         if "apps" in suites:
             for name in APPS:
-                if selected(name):
-                    file, oracle = for_target(name, target)
-                    run_binary(report, target, "app", f"bench/apps/{name}/{file}", oracle, child)
+                file, oracle = for_target(name, target)
+                source = f"bench/apps/{name}/{file}"
+                if selected(name, ROOT / source):
+                    run_binary(report, target, "app", source, oracle, child)
         if selfhost:
             with artifact_directory() as work:
                 build(report, target, "selfhost", MAIN, Path(work), child)
@@ -442,7 +447,8 @@ def main():
                         type=lambda t: "aarch64" if t == "aarch64-darwin" else t,
                         help="repeat to select targets. aarch64-darwin is aarch64. Defaults to runnable targets")
     parser.add_argument("--suite", action="append", choices=SUITES)
-    parser.add_argument("-k", "--filter", action="append", help="select source paths, app names or safety case names")
+    parser.add_argument("-k", "--filter", action="append",
+                        help="match reported files or search suite-relative paths, app names and safety cases")
     parser.add_argument("--dev", action="store_true",
                         help="build and test in development mode. Safety cases keep their declared profiles.")
     parser.add_argument("--json", action="store_true", help="include every gap and its diagnostic")

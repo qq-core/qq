@@ -457,27 +457,21 @@ def smoke(qq, work):
     if programs.build_only or len(programs.gaps) != 1 or "exit 19" not in programs.gaps[0]["detail"]:
         raise AssertionError(programs.gaps)
 
-    # The Linux CI job must exercise both an inline driver and a verified executable.
-    args = argparse.Namespace(bin=qq.resolve(), target=["x86_64-linux"], std=tracker.ROOT / "std", wine=None,
-                              suite=["tests"], dev=False,
-                              filter=["drop_live_cleanup_order.qq", "numeric_runtime_edges.qq", "fs_range_lock.qq",
-                                      "net_udp_cancel_linux.qq"])
+    # Mix reported paths and short filters. A successful run must account for both.
+    driver = "selfhost/src/verify_mc_x64_cmov_test.qq"
+    args = argparse.Namespace(bin=qq.resolve(), target=[target], std=tracker.ROOT / "std", wine=None,
+                              suite=["tests", "compiler-tests"], dev=False,
+                              filter=["tests/qq/drop_live_cleanup_order.qq", "numeric_runtime_edges.qq",
+                                      "fs_range_lock.qq", "net_udp_cancel_linux.qq", driver])
     result = tracker.analyze(args)
-    if not (not result["gaps"] and not result["blocked"]):
+    count = sum(tracker.declared_tests(tracker.ROOT / driver).values())
+    if not count or result["gaps"] or result["blocked"]:
         raise AssertionError(result)
     if result["inventory_sha256"] != tracker.inventory(tracker.ROOT, args.std):
         raise AssertionError
-    args.suite, args.filter = ["compiler-tests"], ["verify_mc_x64_cmov_test.qq"]
-    unit = tracker.analyze(args)
-    if not (not unit["gaps"] and not unit["blocked"]):
-        raise AssertionError(unit)
-    driver = tracker.ROOT / "selfhost" / "src" / args.filter[0]
-    count = sum(tracker.declared_tests(driver).values())
-    if not (count and unit["counts"] == {target + "/compiler-tests": {"total": count, "passed": count}}):
-        raise AssertionError(unit)
     if result["counts"] != {
-        "x86_64-linux/" + key: {"passed": count, "total": count}
-        for key, count in (("tests", 1), ("test program builds", 3), ("test program runs", 3))
+        target + "/" + key: {"passed": n, "total": n}
+        for key, n in (("tests", 1), ("test program builds", 3), ("test program runs", 3), ("compiler-tests", count))
     }:
         raise AssertionError(result)
 
