@@ -20,7 +20,9 @@ SOURCES = (
     "std/_gzip_parse.qq",
 )
 EXPECTED = Counter({
-    ("std/_gzip_match.qq", "gzip saved lookahead verifies overlapping match sources"): 1,
+    ("std/_gzip_match.qq", "gzip saved lookahead verifies overlapping sources across a ring wrap"): 1,
+    ("std/_gzip_match.qq", "gzip four-byte search shifts to the end of a run across the scan frontier"): 1,
+    ("std/_gzip_match.qq", "gzip fast matches reject short collisions and stop at the first unequal byte"): 1,
     ("std/_gzip_parse.qq", "gzip shallow lookahead uses only a scanned suffix"): 1,
     ("std/_gzip_parse.qq", "gzip deep lookahead carries its token across a scan refill"): 1,
     ("std/_gzip_parse.qq", "gzip saved suffix enforces the warm window at an exact match limit"): 1,
@@ -39,7 +41,9 @@ EXPECTED = Counter({
     ("std/_gzip_dynamic.qq", "gzip table growth rebuilds a live upper-bucket chain across ring wrap"): 1,
     ("std/_gzip_dynamic.qq", "gzip table growth follows collisions only before the final block"): 1,
     ("std/_gzip_dynamic.qq", "gzip level-one refill retains exact window-distance matches"): 1,
-    ("std/_gzip_parse.qq", "gzip sparse probe keeps the exact window predecessor"): 1,
+    ("std/_gzip_parse.qq", "gzip sparse probes keep the exact window predecessor across a ring wrap"): 1,
+    ("std/_gzip_parse.qq", "gzip key changes preserve the oldest window match and short flush history"): 1,
+    ("std/_gzip_parse.qq", "gzip saved lookahead commits both literals only when the delayed match wins"): 1,
     ("std/_gzip_parse.qq", "gzip writes incomplete triple tails while preserving complete history keys"): 1,
     ("std/_gzip_parse.qq", "gzip checks the last complete triple and emits remaining literals only once"): 1,
     ("tests/qq/gzip_dynamic.qq", "dynamic Huffman level profiles pass the independent decoder"): 1,

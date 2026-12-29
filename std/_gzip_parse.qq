@@ -35,17 +35,30 @@ pkg prefer_literals(s str,pos,ml,dist,used uint,lf const []uint) bool:
 // Record each predecessor before advancing the bucket head. A lazy lookup
 // can then read the same head the online parser would see at the next byte.
 pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
- hs=H.size/4;pos=start;n=s.len;scan_from=if start>=2: start-2 else: 0
- scan_end=if n<3: 0 else: n-2
+ hs=H.size/4
+ pos=start
+ n=s.len
+ wide=P.size>0&&gm.wide_keys(s[start..])
+ tail=2+(wide as uint)
+ scan_from=if start>=tail: start-tail else: 0
+ scan_end=if n>tail: n-tail else: 0
+ // A three-byte scan ends with the last complete triple at its bucket head.
+ // A four-byte scan stops one position earlier, even if the hashes collide.
+ // On a width change, rehash the live window before inserting new keys.
+ if P.size>0&&start>=3:
+  was_wide=table[gm.hash<H>(s,start-3)] as uint!=base+start-2
+  if was_wide!=wide:
+   for i..hs: table[i]=0
+   scan_from=if start>gm.WINDOW_SIZE: start-gm.WINDOW_SIZE else: 0
  used=0;extra_bits=0;pending=0;pending_d=0;collisions=0
  sparse_at=start+64
  // Complete the scan even when the last match skips over the refill point.
  while pos<scan_end||scan_from<scan_end:
   // The 64 KiB ring spans the 32 KiB history and the next 32 KiB.
   stop=if pos+gm.WINDOW_SIZE<scan_end: pos+gm.WINDOW_SIZE else: scan_end
-  if scan_from<stop: gm.prescan<H,u32[gm.SCAN_SIZE]>(s,scan_from,stop,base,table)
+  if scan_from<stop: gm.prescan<H,u32[gm.SCAN_SIZE]>(s,scan_from,stop,base,table,wide)
   scan_from=stop
-  // Leave the next complete triple available for the final lazy lookup.
+  // Leave the next complete key available for the final lazy lookup.
   parse_end=if stop<scan_end: stop-1 else: n
   head=table[..hs];prev=table[hs..hs+gm.SCAN_SIZE];tokens=table[hs+gm.SCAN_SIZE..]
   match_end=parse_end;match_end min=scan_end
@@ -65,7 +78,7 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
       else:
        lim=if n-pos>258: 258 else: n-pos
        key=gm.hash_key(s,pos)
-       ml,dist=gm.best<H,u32[gm.SCAN_SIZE],byte[2]>(s,base,pos,lim,v,0,key,head,prev,budget,stop)
+       ml,dist=gm.best<H,u32[gm.SCAN_SIZE],byte[2]>(s,base,pos,lim,v,0,key,head,prev,budget,stop,wide)
       break
      v=prev[v&(gm.SCAN_SIZE-1)] as uint
      budget--
@@ -79,23 +92,41 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
      deep=ml < 8||n - pos > 9&&prefix==(prefix <<8|prefix>>56)
      extra=if deep: 0 else: 1
      if n - pos > ml+1+extra:
-      boundary=pos+ml
+      boundary=pos+ml-(wide as uint)
       saved=!deep&&boundary < stop
       k=0
       d=0
       if saved:
-       // The saved predecessor sits at the end of the current match.
+       // The saved key ends at the first byte that improves the lookahead.
        v=prev[(base+boundary+1) & (gm.SCAN_SIZE - 1)] as uint
-       k,d=gm.saved_best<u32[gm.SCAN_SIZE]>(s,base,next,v,ml+1,prefix,prev)
+       // The same saved key tests one more alignment with a one-byte shorter threshold.
+       // Extend back to the first lookahead or commit both literals before the later match.
+       step=wide as uint
+       if wide: prefix=bytes.read_u64_le(s,next+1)
+       k,d=gm.saved_best<u32[gm.SCAN_SIZE]>(s,base,next+step,v,ml+1-step,prefix,prev,wide)
+       if wide&&d!=0:
+        if d<=next&&s[next-d]==s[next]:
+         if k<258: k++
+        elif k>=ml+2:
+         b=s[pos] as uint
+         tokens[used]=b as u32
+         lf[b]++
+         used++
+         pos++
+         ml=0
+         pending=k
+         pending_d=d
+         d=0
+        else: d=0
       else:
        v=prev[(ref+1) & (gm.SCAN_SIZE - 1)] as uint
        if v > 0&&ref+1 - v <=gm.WINDOW_SIZE:
         lim=if n - pos > 259: 258 else: n - next
         chain=if deep: gm.MID_LOOK else: gm.FAST_CHAIN
         key=gm.hash_key(s,next)
-        k,d=gm.best<H,u32[gm.SCAN_SIZE],byte[2]>(s,base,next,lim,v,ml+extra,key,head,prev,chain,stop)
+        k,d=gm.best<H,u32[gm.SCAN_SIZE],byte[2]>(s,base,next,lim,v,ml+extra,key,head,prev,chain,stop,wide)
       if d!=0:
-       // The next triple can find a longer match beyond this chain.
+       // The next key can find a longer match beyond this chain.
        // Keep its end and distance. A previous match token is always larger than a byte.
        if k<258&&d<=pos&&s[pos-d]==s[pos]:
         dist=d;ml=k+1
@@ -123,19 +154,17 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
      // In a long literal run, probe every other byte. Keep every saved link
      // for later matches and leave pending lookahead at its original byte.
      count=1
-     // The byte after the skipped literal is the next probe. If its
-     // saved head is too old, both it and the following byte are literals.
-     next=pos+1
-     if next+1<parse_end:
-      at=base+next+1
+     // Each stale probe and its skipped neighbor are also literals.
+     while pos+count+1<parse_end:
+      at=base+pos+count+1
       oldest=if at>gm.WINDOW_SIZE: at-gm.WINDOW_SIZE else: 1
-      if (prev[at&(gm.SCAN_SIZE-1)] as uint)<oldest: count=3
+      if (prev[at&(gm.SCAN_SIZE-1)] as uint)>=oldest: break
+      count+=2
      for j..count:
       b=s[pos+j] as uint;tokens[used+1+j]=b as u32;lf[b]++
      pos+=count;used+=count
    used++
- // The last two bytes cannot start a match. A preceding match or sparse
- // literal run may have consumed them already.
+ // Emit the partial key unless a match or a sparse literal run consumed it.
  while pos<n:
   b=s[pos] as uint;tokens=table[hs+gm.SCAN_SIZE..]
   tokens[used]=b as u32
@@ -160,30 +189,36 @@ test "a deferred match stays at its query position during a literal run":
  assert(tokens[start+1]==expect as u32)
  assert(n==start+3&&tokens[start+2]=='Z' as u32)
 
-test "gzip sparse probe keeps the exact window predecessor":
- start=gm.WINDOW_SIZE;base=gm.WINDOW_SIZE-65
- heads=131072;marker="\xc8\xc9\xca\xcb\xcc\xcd"
+_test_sparse_window(probe uint):
+ start=gm.WINDOW_SIZE
+ // Wrap the saved links at the marker after one or more stale probes.
+ base=gm.WINDOW_SIZE-probe-1
+ heads=131072
+ marker="\xc8\xc9\xca\xcb\xcc\xcd"
  for stale in [0,1]:
-  mark=66-stale
-  use raw=str.buf_with_cap(start+73)
-  for _..mark: raw.push_byte(0)
-  raw.push(marker)
-  for _..(start-mark-marker.len): raw.push_byte(0)
-  for i..66: raw.push_byte((i+1) as byte)
-  raw.push(marker)
-  raw.push_byte(250)
-  s=raw.as_str()
+  use raw=vec.zeros<byte>(start+probe+marker.len+1)
+  for i..probe: raw[start+i]=(i+1) as byte
+  for i..marker.len:
+   raw[probe-stale+i]=marker[i]
+   raw[start+probe+i]=marker[i]
+  raw[raw.len-1]=250
+  s=raw[..] as str
   use table=vec.zeros<u32>(heads+gm.SCAN_SIZE+s.len-start)
   gm.prescan<u32[131072],u32[gm.SCAN_SIZE]>(s,0,start-2,base,table[..])
-  lf uint[286];df uint[30]
+  lf uint[286]
+  df uint[30]
   n,_,_=parse<u32[131072],byte[0]>(s,start,base,table[..],lf[..],df[..])
   tokens=table[heads+gm.SCAN_SIZE..]
-  for i..66: assert(tokens[i]==(i+1) as u32)
+  for i..probe: assert(tokens[i]==(i+1) as u32&&lf[i+1]==1)
+  assert(tokens[n-1]==250&&lf[250]==1)
   if stale==0:
-   expect=length_code(marker.len)|((distance_code(gm.WINDOW_SIZE)&0x3ffff)<<14)
-   assert(n==68&&tokens[66]==expect as u32&&tokens[67]==250)
+   assert(n==probe+2&&tokens[probe]==_saved_match(marker.len,gm.WINDOW_SIZE))
+   assert(lf[200]==0&&df[29]==1)
   else:
-   assert(n==73&&tokens[66]==200&&tokens[72]==250)
+   assert(n==s.len-start&&tokens[probe]==200&&lf[200]==1&&df[29]==0)
+
+test "gzip sparse probes keep the exact window predecessor across a ring wrap":
+ for probe in [66,68,80]: _test_sparse_window(probe)
 
 _saved_series(raw []byte,at,count uint):
  for i..count:
@@ -367,3 +402,81 @@ _test_last_triple<P>():
 test "gzip checks the last complete triple and emits remaining literals only once":
  _test_last_triple<byte[0]>()
  _test_last_triple<byte[1]>()
+
+_test_wide_sample(data []byte):
+ for part in 1..8:
+  for i..21:
+   off=part*(data.len/8)+6*i
+   for j..5: data[off+j]="abcde"[j]
+   data[off+5]=(i+1) as byte
+
+_test_key_switch(start uint,wide bool):
+ n=if wide: gm.WINDOW_SIZE else: 258
+ use raw=vec.zeros<byte>(start+n)
+ if start==3:
+  // The old triple and the new key ending in zero share a bucket.
+  // Retaining the old head here would insert a link to itself.
+  for i..(start+258): raw[i]="\x00ab"[i%3]
+ else:
+  _saved_series(raw[..],0,258)
+  _saved_series(raw[..],start,258)
+  raw[start-4]=249
+  raw[start-3]=250
+  raw[start-2]=251
+  // Hide the oldest triple and its lookahead behind nearer short matches.
+  if wide:
+   for i..gm.MID_CHAIN:
+    off=264+12*i
+    _saved_series(raw[..],off,3)
+    _saved_series(raw[..],off+5,4)
+    raw[off+5]=249
+ if wide: _test_wide_sample(raw[start..])
+ s=raw[..] as str
+ assert(gm.wide_keys(s[start..])==wide)
+ off=SMALL_HEADS+gm.SCAN_SIZE
+ use table=vec.zeros<u32>(off+n)
+ base=if start==3: 0 else: gm.SCAN_SIZE-5
+ if wide: gm.prescan<u32[SMALL_HEADS],u32[gm.SCAN_SIZE]>(s,0,start-2,base,table[..])
+ else: gm.prescan<u32[SMALL_HEADS],u32[gm.SCAN_SIZE]>(s,0,start-3,base,table[..],true)
+ lf uint[286]
+ df uint[30]
+ used,_,_=parse<u32[SMALL_HEADS],byte[1]>(s,start,base,table[..],lf[..],df[..])
+ assert(used>0&&table[off]==_saved_match(258,start))
+ assert(table[SMALL_HEADS+((base+1)&(gm.SCAN_SIZE-1))]==0)
+
+test "gzip key changes preserve the oldest window match and short flush history":
+ _test_key_switch(3,true)
+ _test_key_switch(gm.WINDOW_SIZE,true)
+ _test_key_switch(gm.WINDOW_SIZE,false)
+
+_test_delayed_match(n uint,extend bool):
+ start=gm.WINDOW_SIZE
+ use raw=vec.zeros<byte>(2*start)
+ _test_wide_sample(raw[start..])
+ raw[start]=249
+ raw[start+1]=250
+ _saved_series(raw[..],start+2,258)
+ for i..12: raw[start-32+i]=raw[start+i]
+ for i..n: raw[2+i]=raw[start+2+i]
+ if extend: raw[1]=250
+ s=raw[..] as str
+ assert(gm.wide_keys(s[start..]))
+ off=SMALL_HEADS+gm.SCAN_SIZE
+ use table=vec.zeros<u32>(off+start)
+ base=start-12
+ gm.prescan<u32[SMALL_HEADS],u32[gm.SCAN_SIZE]>(s,0,start-3,base,table[..],true)
+ lf uint[286]
+ df uint[30]
+ _,_,_=parse<u32[SMALL_HEADS],byte[1]>(s,start,base,table[..],lf[..],df[..])
+ tokens=table[off..]
+ if n==13:
+  assert(tokens[0]==_saved_match(12,32)&&lf[249]==0&&lf[250]==0)
+ elif extend:
+  assert(tokens[0]==249&&tokens[1]==_saved_match(258,start)&&lf[250]==0)
+ else:
+  assert(tokens[0]==249&&tokens[1]==250&&tokens[2]==_saved_match(n,start))
+  assert(lf[249]==1&&lf[250]==1)
+
+test "gzip saved lookahead commits both literals only when the delayed match wins":
+ for n in [13,14,258]: _test_delayed_match(n,false)
+ _test_delayed_match(258,true)
