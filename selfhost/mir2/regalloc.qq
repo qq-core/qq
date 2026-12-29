@@ -132,4 +132,78 @@ pkg scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none) ?P
   scan.before(&p,b.end)
   p.words max=scan.words
   p.blocks.push(Span{=first count=p.saves.len-first})
+ if !p._replay(m,file,layouts,life[..]): return none
  p
+
+// The last read at a site precedes any definition there. A call save
+// precedes both, so it needs a word whose last read was strictly earlier.
+struct Occupancy:
+ last uint[64]
+ saved uint
+
+Occupancy._register(a Assignment,bank Bank,id uint,life Lifetime) bool:
+ reg=a.initial.index
+ if reg>=64||last[reg]>id: return false
+ bit=(1 as uint)<<reg
+ if (bank.regs&bit)==0: return false
+ if (bank.preserved&bit)!=0:
+  saved|=bit
+  if a.split!=none: return false
+ elif a.split!=life.first_call: return false
+ last[reg]=a.split??life.last
+ true
+
+Plan._replay(m const *Mir,file RegisterFile,layouts ?const *Storage,life const []Lifetime) bool uses alloc:
+ if assignments.len!=m.code.len||blocks.len!=m.blocks.len||words>m.code.len: return false
+ if (file.gp.preserved&~file.gp.regs)!=0||(file.fp.preserved&~file.fp.regs)!=0: return false
+ use stack=vec.zeros<uint>(words)
+ gp=Occupancy{}
+ fp=Occupancy{}
+ cursor=0
+ splits=0
+ high=0
+ for i,b in m.blocks:
+  span=blocks[i]
+  if span.first!=cursor||span.count>saves.len-cursor: return false
+  stop=cursor+span.count
+  for id in b.first..=b.end:
+   while cursor<stop&&saves[cursor].at==id:
+    s=saves[cursor]
+    if s.value<b.first||s.value>=id||s.slot>=words||stack[s.slot]>=id: return false
+    a=assignments[s.value]
+    if a.split!=id||a.initial!=s.from||a.slot!=s.slot: return false
+    stack[s.slot]=life[s.value].last
+    high max=s.slot+1
+    cursor++
+   if id==b.end: break
+   v=m.code[id]
+   a=assignments[id]
+   h=a.initial
+   needs_home=life[id].last!=id
+   if needs_home&&v.ty==VOID:
+    // A missing layout must not turn a function address into an absent home.
+    ty=prior_abi_type(m,b,id,id+1)
+    needs_home=false
+    if ty!=VOID:
+     table=layouts else: return false
+     shape=table.lookup(ty) else: return false
+     needs_home=shape.kind==FUNCTION
+   if !needs_home:
+    if h.kind!=.absent||a.split!=none: return false
+    continue
+   if h.kind==.stack:
+    if a.split!=none||h.index>=words||stack[h.index]>id: return false
+    stack[h.index]=life[id].last
+    high max=h.index+1
+   elif floating(v.ty):
+    if h.kind!=.fp||!fp._register(a,file.fp,id,life[id]): return false
+   elif h.kind!=.gp||!gp._register(a,file.gp,id,life[id]): return false
+   if a.split!=none: splits++
+  if cursor!=stop: return false
+ // A second copy of one save would collide with its own live word.
+ cursor==saves.len&&splits==cursor&&high==words&&gp.saved==saved_gp&&fp.saved==saved_fp
+
+/// Replay an allocation against the same verified body and storage.
+pkg Plan.valid(m const *Mir,file RegisterFile,layouts ?const *Storage=none) bool uses alloc:
+ use life=measure(m,layouts) else: return false
+ _replay(m,file,layouts,life[..])
