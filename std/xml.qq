@@ -351,7 +351,8 @@ _escape_into(s str,out *Buf,attr bool) uses alloc:
   c=s[i]
   if c < 0x80:
    // Only C0 controls and XML markup bytes enter the replacement cases.
-   low_escapes=0xffff_ffff|((1 as uint)<<'"')|((1 as uint)<<'&')|((1 as uint)<<'\'')|((1 as uint)<<'<')|((1 as uint)<<'>')
+   low_escapes=(0xffff_ffff|((1 as uint)<<'"')|((1 as uint)<<'&')|((1 as uint)<<'\'')|
+    ((1 as uint)<<'<')|((1 as uint)<<'>'))
    if c>=0x40||(low_escapes>>c)&1==0 {i++;continue}
    rep=match c:
     '&': "&amp;"
