@@ -174,15 +174,32 @@ main() uses mem panic alloc state:
  old.close()
  assert(closes==4&&trace==expected*8+4)
 """
-# Model every three-operation replace/take sequence and the final drain.
-# Mutate each live payload through its borrow before checking the displaced owner and close order.
-OPTION_EXCHANGE = """import std/opt
-extern nondet_uint() uint uses mem
+EXCHANGE_OWNER = """extern nondet_uint() uint uses mem
 mut trace=0
 struct Owner: tag byte,payload u32
-struct Expected: tag uint,payload u32,trace uint
 Owner.close() uses state: trace=trace*8+(tag as uint)
+"""
+# The nested replace consumes one displaced owner as the replacement for the other.
+DIRECT_EXCHANGE = "import std/mem\n" + EXCHANGE_OWNER + """
+exchange(x,y,z u32) uses state panic:
+ a=Owner{1,x}
+ b=Owner{2,y}
+ mem.swap(&a,&b)
+ assert(trace==0&&a.tag==2&&a.payload==y&&b.tag==1&&b.payload==x)
+ old=mem.replace(&a,mem.replace(&b,Owner{3,z}))
+ assert(trace==0&&old.tag==2&&old.payload==y)
+ assert(a.tag==1&&a.payload==x&&b.tag==3&&b.payload==z)
+ old.close()
+ assert(trace==2)
 
+main() uses mem panic state:
+ exchange(nondet_uint() as u32,nondet_uint() as u32,nondet_uint() as u32)
+ assert(trace==(2*8+3)*8+1)
+"""
+# Model every three-operation replace/take sequence and the final drain.
+# Mutate each live payload through its borrow before checking the displaced owner and close order.
+OPTION_EXCHANGE = "import std/opt\n" + EXCHANGE_OWNER + """
+struct Expected: tag uint,payload u32,trace uint
 step(slot *?Owner,expected *Expected,id uint,put bool,value u32) uses panic state:
  if live=opt.as_mut(slot):
   assert(expected.tag!=0&&(live.tag as uint)==expected.tag&&live.payload==expected.payload)
@@ -412,12 +429,12 @@ def check(folder, qq, flags, name, source):
     zero_window = name in ZERO_CASES
     unwind = ("--unwind", "9" if zero_window else "26" if name == "arena" else "18")
     append = name.startswith("append_")
-    option = name == "option_exchange"
-    if append or gate or option:
-        steps = "3" if gate else "5" if option else "10"
+    exchange = name in ("direct_exchange", "option_exchange")
+    if append or gate or exchange:
+        steps = "3" if gate else "5" if exchange else "10"
         unwind = ("--unwind", steps, "--unwindset", "slot_move.0:26,slot_move.1:26")
     # SAT avoids long array reasoning for symbolic permutations and heap copies.
-    sat = append or option or name in (
+    sat = append or exchange or name in (
         "reverse", "rotate", "owner_rotate", "padded_copy", "keys_f32", "keys_f64", "arena",
     )
     # Slicing keeps the volatile pointer checks small.
@@ -456,6 +473,7 @@ def main():
             check(folder, compiler, flags, "retire", RETIRE)
             check(folder, compiler, flags, "zero_owner", ZERO_OWNER)
             check(folder, compiler, flags, "owner_rotate", OWNER_ROTATE)
+            check(folder, compiler, flags, "direct_exchange", DIRECT_EXCHANGE)
             check(folder, compiler, flags, "option_exchange", OPTION_EXCHANGE)
             check(folder, compiler, flags, "arena", ARENA)
             check(folder, compiler, flags, "gate_word", GATE_WORD)
