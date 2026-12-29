@@ -102,7 +102,7 @@ pkg Vec<T>.ring_slot(i uint) *mem.Uninit<T>:
 pkg Vec<T>.grow_ring(n,head uint) uses alloc:
  c=cap
  assert(len==0&&n>c&&head<=c&&head<=n-c)
- reserve(n)
+ _grow(n)
  // The prefix becomes vacant. Only the new positions own those values.
  if T.size>0&&head>0: trust {memcpy(ptr+c*T.size,ptr,head*T.size)}
 

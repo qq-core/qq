@@ -1,4 +1,5 @@
 import std/cell
+import std/collections
 import std/mem
 import std/opt
 import std/str
@@ -150,7 +151,31 @@ _protected_retirement<T>(make fn() T) uses alloc sync:
  it.close()
  assert(_protected_drops.load()==6)
 
+// Grow with the head at the last slot. The wrapped prefix contains both empty and owning optionals.
+_wrapped() uses alloc state panic:
+ q=collections.deque_with_cap<?_Owner>(8)
+ q.push_front(_owner(0,"head"))
+ q.push_back(none)
+ for i in 1..7: q.push_back(_owner(i as byte,"tail"))
+ q.push_back(none)
+ old=mem.replace(&q,collections.deque_new<?_Owner>())
+ assert(q.len()==0&&old.len()==9)
+ head=old.pop_front() else trap()
+ first=opt.take(&head) else trap()
+ _check(&first,0,"head")
+ gap=old.pop_front() else trap()
+ assert(gap==none)
+ last=old.pop_back() else trap()
+ assert(last==none)
+ end=old.pop_back() else trap()
+ held=opt.take(&end) else trap()
+ _check(&held,6,"tail")
+ old.close()
+ for i..7: assert(_closed[i]==(if i==0||i==6: 0 else: 1))
+
 check() uses alloc state panic sync:
+ _wrapped()
+ for i..7 {assert(_closed[i]==1);_closed[i]=0}
  assert(_ProtectedZero.align==uint.align)
  _protected_retirement<cell.SyncCell<_ProtectedZero>>(_protected_zero)
  _protected_retirement<_ProtectedRecord>(_protected_record)
