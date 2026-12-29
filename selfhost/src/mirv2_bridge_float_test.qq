@@ -18,7 +18,7 @@ scale(value f64,amount i16) f64!missing:
  value+(amount as f64)
 main() int!missing:
  a=blend(8 as f32,2 as f32)+bias
- b=1.25+scale(a as f64,1)?
+ b=(1.25 as f32)+scale(a as f64,1)?
  half f32=1.0000000596046447753906251
  tiny f64=2.4703282292062328e-324
  assert((half as f64)==1.0)
@@ -75,7 +75,10 @@ main() int!missing:
    for j in yes.first+yes.params..yes.end:
     v=body.code[j]
     if v.op==ir.ADD&&v.ty==types.F64&&v.y==yes.first:
-     assert(body.code[v.x].op==ir.LOAD)
+     cast=body.code[v.x]
+     assert(cast.op==ir.FLOAT_CAST&&cast.ty==types.F64)
+     saved=body.code[cast.x]
+     assert(saved.op==ir.LOAD&&saved.ty==types.F32)
      float_continuation=true
   checked+=1
  assert(checked==3&&neg&&division&&narrowed&&comparison)

@@ -45,11 +45,34 @@ _opcode(op uint) byte:
   BO_GE: ir.GE
   _: 0
 
+_cast(b *Builder,x uint,ty byte,loc ir.SourceLoc) ?uint uses alloc:
+ from=b.m.code[x].ty
+ if !types.numeric_or_bool_type(from): return none
+ op=if types.floating(from)||types.floating(ty): ir.FLOAT_CAST else: ir.INT_CAST
+ b.m.add(ir.Inst{=op =ty =x =loc})
+
+// Convert after evaluating both operands. A fallible right operand can
+// move the operation to a new block. A shift keeps its count's own type.
+_pair(b *Builder,op uint,ty byte,x,y,left,right uint,loc ir.SourceLoc) ?uint uses alloc:
+ if left==right||op in BO_SHL,BO_SHR: return binary(b,op,ty,x,y,loc)
+ common=b.sm.unify(left,right)
+ target=scalar(common)
+ if !types.number(target)||!b.sm.can_widen(left,common)||!b.sm.can_widen(right,common): return none
+ if left!=common:
+  a=_cast(b,x,target,loc) else: return none
+  return binary(b,op,ty,a,y,loc)
+ c=_cast(b,y,target,loc) else: return none
+ binary(b,op,ty,x,c,loc)
+
 pkg binary(b *Builder,op uint,ty byte,x,y uint,loc ir.SourceLoc) ?uint uses alloc:
  kind=_opcode(op)
  if kind==0: return none
  operand=b.m.code[x].ty
  right=b.m.code[y].ty
+ if operand==types.BOOL&&right==types.BOOL&&ty==types.BOOL&&kind in ir.LT,ir.LE,ir.GT,ir.GE:
+  a=b.m.add(ir.Inst{op=ir.INT_CAST ty=types.U8 =x =loc})
+  c=b.m.add(ir.Inst{op=ir.INT_CAST ty=types.U8 x=y =loc})
+  return b.m.add(ir.Inst{op=kind =ty x=a y=c =loc})
  if kind in ir.SHL,ir.SHR:
   if !types.integer(operand)||!types.integer(right)||operand!=ty: return none
  elif right!=operand: return none
@@ -124,23 +147,21 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
   EK_BINARY:
    op,left,right=(ex.a,ex.b,ex.c)
    if op in BO_LAND,BO_LOR: return mirv2_bridge_logic.short_circuit(b,op,left,right,loc)
+   lt,rt=(sm.einfo[left].ty,sm.einfo[right].ty)
    first=lower(b,left) else return none
    top=b.held.len
    mirv2_bridge_logic.hold(b,first)
    y=lower(b,right) else return none
    x=mirv2_bridge_logic.read(b,top,loc)
    mirv2_bridge_logic.release(b,top)
-   binary(b,op,ty,x,y,loc)
+   _pair(b,op,ty,x,y,lt,rt,loc)
   EK_INDEX:
    at=mirv2_bridge_array.read_place(b,eid) else return none
    b.m.add(ir.Inst{op=ir.LOAD =ty x=at =loc})
   EK_MATCH: mirv2_bridge_match.value(b,eid,ty,loc)
   EK_CAST:
    x=lower(b,ex.b) else return none
-   from=b.m.code[x].ty
-   if !types.numeric_or_bool_type(from): return none
-   op=if types.floating(from)||types.floating(ty): ir.FLOAT_CAST else: ir.INT_CAST
-   b.m.add(ir.Inst{=op =ty =x =loc})
+   _cast(b,x,ty,loc)
   EK_UNARY:
    x=lower(b,ex.b) else return none
    if b.m.code[x].ty!=ty: return none

@@ -105,6 +105,24 @@ read(n uint) int:
 
 main() int: adjust(17,true)+read(2)
 """, 39, 3),
+    "common_binary": ("""_small(x i16) i16!missing:
+ if x==0: fail missing
+ x
+
+_mix(lo i16,hi u16,signed i32,f f32,g f64) int!missing:
+ if hi<=signed||signed>=lo: return 1
+ if hi/signed != -8191||hi%signed != 7: return 2
+ if (signed-_small(lo)?) != -3: return 3
+ if lo+signed != -13: return 4
+ if (hi|70000 as u32)!=131071: return 5
+ if f+g<=f||g+f!=16777217.0: return 6
+ if !((lo<signed)<(hi>signed)): return 7
+ count=64 as uint
+ if (lo>>count)!=lo: return 8
+ (signed+hi-65486) as int
+
+main() int!missing: _mix(-5,65535,-8,16777216.0,1.0)?
+""", 41, 3),
     "record_defaults": ("""struct Pair: left,right int
 struct Box: pair Pair,ready bool
 
