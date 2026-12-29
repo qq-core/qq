@@ -20,23 +20,29 @@ AFTER_FIRST_REPLIES = "p999_after_first_replies_us"
 MIN_AFTER_FIRST_REPLIES = 10_000
 
 
-def p999_after_first_replies(data):
+def first_reply_stats(data, cutoff_us):
     requests = []
-    last_first = 0
+    last_first = tail = connecting = 0
     for line in data.splitlines()[1:]:
         start, _, dial, _, duration, _, _ = line.split(b",")
         duration = float(duration)
         start_ns, duration_ns = request_times(float(start), duration)
-        if float(dial):
+        setup = float(dial) > 0
+        if setup:
             last_first = max(last_first, start_ns + duration_ns)
+        # Compare in the same units as metrics() and include all ties at the batch cutoff.
+        if duration * 1e6 >= cutoff_us:
+            tail += 1
+            connecting += setup
         requests.append((start_ns, duration))
     remaining = [duration for start_ns, duration in requests if start_ns >= last_first]
     count = len(remaining)
     # Require at least ten observations in the upper 0.1% of the retained requests.
-    if count < MIN_AFTER_FIRST_REPLIES:
-        return None
-    remaining.sort()
-    return remaining[count * PERCENTILES["p99.9"] // 10_000] * 1e6
+    p999 = None
+    if count >= MIN_AFTER_FIRST_REPLIES:
+        remaining.sort()
+        p999 = remaining[count * PERCENTILES["p99.9"] // 10_000] * 1e6
+    return {AFTER_FIRST_REPLIES: p999, "p999_requests": tail, "p999_with_setup": connecting}
 
 
 def add_after_first_replies(out, rows, pause):
@@ -44,7 +50,7 @@ def add_after_first_replies(out, rows, pause):
         checkpoint(pause)
         compressed = raw_file(out, index).read_bytes()
         require(sha256(compressed).hexdigest() == row["raw_sha256"], (index, "raw CSV changed"))
-        row[AFTER_FIRST_REPLIES] = p999_after_first_replies(gzip.decompress(compressed))
+        row.update(first_reply_stats(gzip.decompress(compressed), row["latency_us"]["p99.9"]))
 
 
 def spread(values):
@@ -53,6 +59,11 @@ def spread(values):
         return {"n": 0}
     q1, _, q3 = quantiles(available, n=4, method="inclusive") if len(available) > 1 else available * 3
     return dict(n=len(available), median=median(available), q1=q1, q3=q3, low=min(available), high=max(available))
+
+
+def complete_spread(values):
+    stats = spread(values)
+    return stats["n"], stats if stats["n"] == len(values) else {"n": 0}
 
 
 def rss_checks(rows):
@@ -89,12 +100,13 @@ def summarize(manifest, cfg, rows, *, after_first_replies=False):
                     windows = [row["established_window"] for row in selected]
                     summary = {key: spread([window[key] for window in windows])
                                for key in ("rps", "starts", "completions")}
-                    tail = spread([window["p999_us"] for window in windows])
-                    summary["p999_batches"] = tail["n"]
-                    summary["p999_us"] = tail if tail["n"] == len(windows) else {"n": 0}
+                    summary["p999_batches"], summary["p999_us"] = complete_spread([w["p999_us"] for w in windows])
                     result["established_window"] = summary
                 if after_first_replies:
-                    result[AFTER_FIRST_REPLIES] = spread([row[AFTER_FIRST_REPLIES] for row in selected])
+                    values = [row[AFTER_FIRST_REPLIES] for row in selected]
+                    result["after_first_replies_batches"], result[AFTER_FIRST_REPLIES] = complete_spread(values)
+                    for key in ("p999_requests", "p999_with_setup"):
+                        result[key] = sum(row[key] for row in selected)
                 yield result
 
 
@@ -172,16 +184,19 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
          "percentiles in brackets.")
     line()
     if after_first_replies:
-        line("The last column includes requests that start at or after the latest completion "
+        line("The setup count covers requests with a positive DNS+dialup time among all requests at or above "
+             "their batch’s p99.9, including ties. The counts sum across batches. "
+             "The last column includes requests that start at or after the latest completion "
              "of a request with recorded connection setup. It uses their full latencies, "
              "including replies that finish after the final request starts. "
-             f"It requires at least {MIN_AFTER_FIRST_REPLIES:,} such requests per batch. "
+             f"It appears only when every batch has at least {MIN_AFTER_FIRST_REPLIES:,} such requests. "
              "Parentheses give the number of qualifying batches.")
         line()
     table(["Server", "Workers", "C", "Requests/s"] + [p + " µs" for p in PERCENTILES] +
-          (["p99.9 µs after first replies (n)"] if after_first_replies else []))
+          (["With setup / total ≥ p99.9", "p99.9 µs after first replies (n)"] if after_first_replies else []))
     for row in results:
-        tail = ([f'{fmt(row, AFTER_FIRST_REPLIES, 1)} ({row[AFTER_FIRST_REPLIES]["n"]})']
+        tail = ([f'{row["p999_with_setup"]:,} / {row["p999_requests"]:,}',
+                 f'{fmt(row, AFTER_FIRST_REPLIES, 1)} ({row["after_first_replies_batches"]})']
                 if after_first_replies else [])
         item([labels[row["name"]], row["workers"], row["connections"], fmt(row, "rps")] +
              [fmt(row, p, 1) for p in PERCENTILES] + tail)
@@ -307,7 +322,8 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--json", action="store_true", help="show per-condition statistics as JSON")
     parser.add_argument("--after-first-replies", action="store_true",
-                        help="show p99.9 of full latencies for requests starting at or after the latest completion "
+                        help="count connections opened in the p99.9 tail and show p99.9 for requests starting "
+                             "at or after the latest completion "
                              "of a request with recorded connection setup, including replies during batch drain")
     parser.add_argument("--require-isolation", action="store_true",
                         help="require a balanced full comparison with verified sibling observations")

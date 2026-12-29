@@ -6,21 +6,22 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from check import ReplySizes
-from load import HEADER, metrics
-from report import MIN_AFTER_FIRST_REPLIES, add_after_first_replies, markdown, p999_after_first_replies
+from load import HEADER, RSS, metrics
+from report import AFTER_FIRST_REPLIES, MIN_AFTER_FIRST_REPLIES, add_after_first_replies, first_reply_stats
+from report import markdown, summarize
 
 
-def batch(remaining):
+def batch(remaining, late=False):
     rows = [HEADER.decode("ascii")]
 
     def row(start, connect, duration):
         rows.append(f"{start / 32},0,{connect / 32},{duration / 32},{duration / 32},1,200")
 
     row(0, 0.125, 0.25)
-    row(0.125, 0.125, 3.875)
+    row(0.125, 0.125, 4 if late else 3.875)
     for i in range(12):
         row(0.25 + i * 0.25, 0, 0.25)
-    row(3.5, 0, 0.75)
+    row(3.5, 0, 0.5 if late else 0.75)
     # The start at the cutoff and the penultimate start both contribute to the upper tail.
     # The penultimate reply finishes after the final request starts.
     for i in range(remaining):
@@ -46,11 +47,26 @@ class FirstRepliesTest(unittest.TestCase):
         sample = metrics(*data)
         self.assertEqual(sample["after_first_wave"], count)
         self.assertEqual(sample["latency_us"]["p99.9"], 7_812.5)
-        self.assertEqual(p999_after_first_replies(data[0]), 3_906.25)
+        tail = first_reply_stats(data[0], sample["latency_us"]["p99.9"])
+        self.assertEqual(tail[AFTER_FIRST_REPLIES], 3_906.25)
+        # Thirteen requests tie at the cutoff, including the first connection.
+        self.assertEqual((tail["p999_with_setup"], tail["p999_requests"]), (2, 16))
 
-    def test_too_few_requests_for_tail_percentile(self):
-        data = batch(MIN_AFTER_FIRST_REPLIES - 1)
-        self.assertIsNone(p999_after_first_replies(data[0]))
+    def test_late_connection_keeps_both_full_tails_but_withholds_partial_estimate(self):
+        manifest = {"arms": {"qq": {"binary_sha256": "pinned"}}}
+        cfg = dict(workers=[1], connections=[2], rounds=2)
+        rows = []
+        for i in range(2):
+            data = batch(MIN_AFTER_FIRST_REPLIES, late=i == 1)
+            row = metrics(*data)
+            row.update(dict.fromkeys(RSS, 1024))
+            row.update(first_reply_stats(data[0], row["latency_us"]["p99.9"]))
+            rows.append(dict(row, id=[i, 2, 1, "qq"]))
+        result, = summarize(manifest, cfg, rows, after_first_replies=True)
+        self.assertEqual(result["p99.9"]["n"], 2)
+        self.assertEqual((result["p999_with_setup"], result["p999_requests"]), (4, 32))
+        self.assertEqual(result["after_first_replies_batches"], 1)
+        self.assertEqual(result[AFTER_FIRST_REPLIES], {"n": 0})
 
     def test_decimal_cutoff_preserves_the_exact_start_and_saved_count(self):
         for count in (9_999, 10_000, 11_000):
