@@ -1,4 +1,4 @@
-/// ABI declarations indexed by the same function IDs used by the C11 shell.
+/// Checked ABI and scalar global declarations indexed by source ID.
 import ir: Span,span_within
 import types: VOID,numeric_or_bool_type
 import std/vec
@@ -19,15 +19,28 @@ struct Signatures:
  extern_entries Vec<Signature>
  param_types Vec<uint>
  param_modes Vec<byte>
+ global_types Vec<byte>
 
-new(count uint,extern_count uint=0) Signatures uses alloc:
- Signatures{entries=vec.filled(count,Signature{}) extern_entries=vec.filled(extern_count,Signature{})}
+new(count uint,extern_count uint=0,global_count uint=0) Signatures uses alloc:
+ Signatures{entries=vec.filled(count,Signature{}) extern_entries=vec.filled(extern_count,Signature{})
+  global_types=vec.zeros<byte>(global_count)}
 
 Signatures.close() uses alloc:
  entries.close()
  extern_entries.close()
  param_types.close()
  param_modes.close()
+ global_types.close()
+
+Signatures.define_global(id uint,ty byte) bool:
+ if id>=global_types.len||global_types[id]!=VOID||!numeric_or_bool_type(ty): return false
+ global_types[id]=ty
+ true
+
+Signatures.global_type(id uint) byte:
+ if id>=global_types.len: return VOID
+ ty=global_types[id]
+ if numeric_or_bool_type(ty): ty else: VOID
 
 /// Register the types of a checked declaration. Other IDs remain absent.
 /// A nonzero reference type is the checked function type of an addressable declaration.

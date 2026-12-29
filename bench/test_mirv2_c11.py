@@ -244,7 +244,7 @@ def check_program(qq, compiler, work, name, source, exit_code, bodies, flags, er
 
 def check_reject(qq, work, flags):
     sources = (
-        "mut state_value uint = 4\nmain() int uses state: state_value as int\n",
+        "mut state_values uint[2] = [2, 4]\nmain() int uses state: state_values[1] as int\n",
         "step(n int) int: n * 2 + 1\npacked struct Box: value int\n"
         "pick(n int) int:\n box=Box{n}\n box.value\nmain() int: step(20)+pick(1)\n",
         "detail(n int) int!missing(int): fail missing(n)\nmain() int!missing(int): detail(3)?\n",

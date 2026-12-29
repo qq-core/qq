@@ -16,6 +16,9 @@ const GE byte=11
 /// Load or store a scalar through a checked local place.
 const LOAD byte=12
 const STORE byte=13
+/// Access scalar program storage by checked declaration ID, without taking its address.
+const GLOBAL_LOAD byte=45
+const GLOBAL_STORE byte=46
 /// Integer division and remainder trap at a zero divisor. Float division follows IEEE-754.
 const DIV byte=14
 const REM byte=15

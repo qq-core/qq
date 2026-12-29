@@ -1,0 +1,50 @@
+import ir.*
+import types: BOOL,PTR,U64,VOID
+import verify
+import verify_graph: Failure
+
+test "global loads and stores replay against sparse declarations in both body routes":
+ use table=signatures.new(1,global_count=98)
+ table.define(0,[],VOID)
+ assert(table.define_global(97,U64))
+ assert(!table.define_global(97,BOOL))
+ assert(!table.define_global(1,PTR))
+ assert(!table.define_global(~0,U64))
+ use m=Mir{}
+ start=m.start([])
+ old=m.add(Inst{op=GLOBAL_LOAD ty=U64 x=97})
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ sum=m.add(Inst{op=ADD ty=U64 x=old y=one})
+ store=m.add(Inst{op=GLOBAL_STORE x=97 y=sum})
+ m.finish(start,Term{kind=RET})
+ assert(verify.check_startup(&m,&table)==none)
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(verify.check(&m)==Failure{issue=.instruction block=start at=old})
+ use life=liveness.measure(&m) else:
+  assert(false)
+  return
+ assert(life[old].last==sum&&life[sum].last==store)
+ table.global_types[97]=PTR
+ m.code[old].ty=PTR
+ assert(verify.check_body(&m,&table,0)==Failure{issue=.instruction block=start at=old})
+ table.global_types[97]=U64
+ m.code[old].ty=U64
+ m.code[old].x=96
+ assert(verify.check_startup(&m,&table)==Failure{issue=.instruction block=start at=old})
+ m.code[old].x=97
+ m.code[old].ty=BOOL
+ assert(verify.check_body(&m,&table,0)==Failure{issue=.instruction block=start at=old})
+ m.code[old].ty=U64
+ m.code[old].y=one
+ assert(verify.check_startup(&m,&table)==Failure{issue=.instruction block=start at=old})
+ m.code[old].y=0
+ m.code[store].x=98
+ assert(verify.check_body(&m,&table,0)==Failure{issue=.instruction block=start at=store})
+ m.code[store].x=97
+ m.code[store].ty=U64
+ assert(verify.check_startup(&m,&table)==Failure{issue=.instruction block=start at=store})
+ m.code[store].ty=VOID
+ m.code[store].y=store
+ assert(verify.check_body(&m,&table,0)==Failure{issue=.instruction block=start at=store})
+ m.code[store].y=sum
+ assert(verify.check_startup(&m,&table)==none)

@@ -48,6 +48,12 @@ _instruction(m const *Mir,b Block,v Inst,id uint,table ?const *Signatures,layout
  if id-b.first < b.params:
   return v.op==PARAM&&(value_type(v.ty)||(block!=0&&v.ty==ERROR_TAG))&&v.x==0&&v.y==0
  match v.op:
+  GLOBAL_LOAD,GLOBAL_STORE:
+   declarations=table else: return false
+   ty=declarations.global_type(v.x)
+   if ty==VOID: return false
+   if v.op==GLOBAL_LOAD: v.ty==ty&&v.y==0
+   else: v.ty==VOID&&prior_type(m,b,v.y,id)==ty
   LIT: literal_bits(v.ty,v.x)&&v.y==0
   INT_CAST: v.y==0&&integer_or_bool(v.ty)&&integer_or_bool(prior_type(m,b,v.x,id))
   FNEG: v.y==0&&floating(v.ty)&&prior_type(m,b,v.x,id)==v.ty
