@@ -120,6 +120,204 @@ def check_linked_roots(qq, temp):
                 }, reply)
                 overflow.unlink()
 
+    check_mixed_roots(qq, temp / "cache", project, direct, declaration)
+    check_open_aliases(qq, temp / "cache", project, direct, declaration, caller)
+    require(all((source / name).read_bytes() == text.encode() for name, text in files.items()),
+            "workspace requests changed source files")
+
+
+def check_mixed_roots(qq, cache, project, linked, declaration):
+    overlay = (
+        "import helper\nimport nested/closed\n"
+        'linked_open() uint: "😀".len+helper.lookup()+helper.lookup()+closed.linked_closed()\n'
+    )
+    params = {
+        "capabilities": RENAME_CAPABILITIES,
+        "workspaceFolders": [{"uri": root.as_uri(), "name": root.name} for root in (linked, project)],
+    }
+
+    def change_uri(change):
+        return change["textDocument"]["uri"]
+
+    for declaration_root, caller_root in ((project, linked), (linked, project)):
+        h = (declaration_root / "src/helper.qq").as_uri()
+        opened = (caller_root / "src/opened.qq").as_uri()
+        closed = (declaration_root / "src/nested/closed.qq").as_uri()
+        # Both calls follow a character that occupies two UTF-16 units.
+        ranges = {h: [span(0, 0, 6)], opened: [span(2, 36, 42), span(2, 52, 58)], closed: [span(1, 29, 35)]}
+        want_refs = [(uri, hit) for uri in (opened, closed) for hit in ranges[uri]]
+        want_changes = [
+            {"textDocument": {"uri": uri, "version": version},
+             "edits": [{"range": hit, "newText": "replacement"} for hit in reversed(ranges[uri])]}
+            for uri, version in ((h, 7), (opened, 9), (closed, None))
+        ]
+        docs = ((declaration, 7, h), (overlay, 9, opened))
+        for order in (docs, docs[::-1]):
+            case = (declaration_root.name, caller_root.name, order[0][1])
+            with _rename_session(qq, cache, params, b"", cwd=project) as client:
+                for text, version, uri in order:
+                    require(not client.edit("Open", text, version, uri), (case, uri))
+
+                refs = _references(client, h)
+                require("result" in refs, (case, refs))
+                hits = [(hit["uri"], hit["range"]) for hit in refs["result"]]
+                require(len(hits) == len(want_refs) and all(hit in hits for hit in want_refs), (case, refs))
+
+                rename = _rename(client, declaration, "lookup", "replacement", h)
+                require("result" in rename, (case, rename))
+                changes = rename["result"]["documentChanges"]
+                require(sorted(changes, key=change_uri) == sorted(want_changes, key=change_uri), (case, rename))
+
+                symbols = client.call("workspace/symbol", {"query": "linked_"})
+                names = sorted((hit["name"], hit["location"]["uri"]) for hit in symbols)
+                require(names == [("linked_closed", closed), ("linked_open", opened)], (case, names))
+                definition = client.definition(2, 36, uri=opened)
+                require(definition == {"uri": h, "range": ranges[h][0]}, (case, definition))
+
+
+def check_open_aliases(qq, cache, project, linked, declaration, caller):
+    params = {"capabilities": RENAME_CAPABILITIES}
+    real, alias = ((root / "src/helper.qq").as_uri() for root in (project, linked))
+    closed = {uri: (root / "src/nested/closed.qq").as_uri() for uri, root in ((real, project), (alias, linked))}
+    for uris in ((real, alias), (alias, real)):
+        with _rename_session(qq, cache, params, b"", cwd=project) as client:
+            versions = dict(zip(uris, (7, 9)))
+            for uri, version in versions.items():
+                require(not client.edit("Open", declaration, version, uri), uri)
+            for uri, version in versions.items():
+                reply = _rename(client, declaration, "lookup", "replacement", uri)
+                sources = {uri: declaration, closed[uri]: caller}
+                expected = {path: text.replace("lookup", "replacement") for path, text in sources.items()}
+                require(_apply_rename_plan(reply, sources, {uri: version, closed[uri]: None}) == expected, reply)
+            changed = "\n" + declaration.replace(": 2", ": 3")
+            require(not client.edit("Change", changed, 10, alias), alias)
+            for uri, text in ((real, declaration), (alias, changed)):
+                reply = _rename(client, text, "lookup", "replacement", uri)
+                require(reply.get("error") == {
+                    "code": -32803, "message": "conflicting open snapshots refer to the same file",
+                }, reply)
+
+
+def check_alias_callers(qq, cache, project, linked, declaration):
+    target = (linked / "src/helper.qq").as_uri()
+    caller_path = project / "src/caller.qq"
+    alias = linked / "src/caller.qq"
+    calling = "import helper\nread() uint: helper.lookup()\n"
+    idle = "import helper\nread() uint: 1\n"
+    caller_path.write_text(idle, encoding="utf-8")
+    params = {"capabilities": RENAME_CAPABILITIES, "rootUri": (linked / "src").as_uri()}
+    for physical_text, linked_text in ((calling, calling), (idle, calling), (calling, idle)):
+        docs = ((caller_path.as_uri(), 19, physical_text), (alias.as_uri(), 27, linked_text))
+        versions = {uri: version for uri, version, _ in docs}
+        for order in (docs, docs[::-1]):
+            case = (physical_text, linked_text, order[0][0])
+            with _rename_session(qq, cache, params, b"", cwd=project) as client:
+                require(not client.edit("Open", declaration, 7, target), target)
+                for uri, version, text in order:
+                    require(not client.edit("Open", text, version, uri), (case, uri))
+                reply = _rename(client, declaration, "lookup", "replacement", target)
+                if physical_text != linked_text:
+                    require("result" not in reply and reply.get("error") == {
+                        "code": -32803, "message": "conflicting open snapshots refer to the same file",
+                    }, (case, reply))
+                    continue
+                require("result" in reply, (case, reply))
+                changes = reply["result"]["documentChanges"]
+                targets = {change["textDocument"]["uri"] for change in changes}
+                require(len(changes) == 2 and len(targets) == 2 and target in targets, (case, reply))
+                selected, = targets - {target}
+                require(selected in versions, (case, reply))
+                sources = {target: declaration, selected: calling}
+                expected = {uri: text.replace("lookup", "replacement") for uri, text in sources.items()}
+                require(_apply_rename_plan(reply, sources, {target: 7, selected: versions[selected]}) == expected,
+                        (case, reply))
+    require(caller_path.read_bytes() == idle.encode(), "rename modified the caller on disk")
+
+
+def check_alias_relevance(qq, cache, project, linked, declaration):
+    source = project / "src"
+    target, caller = ((source / name).as_uri() for name in ("helper.qq", "uses_helper.qq"))
+    call = "import helper\nuse_it() uint: helper.lookup()\n"
+    (source / "uses_helper.qq").write_text(call, encoding="utf-8")
+    files = {target: declaration, caller: call}
+    expected = {uri: text.replace("lookup", "replacement") for uri, text in files.items()}
+    params = {"capabilities": RENAME_CAPABILITIES, "rootUri": source.as_uri()}
+    idle = "unrelated() uint: 7\n"
+    conflict = {"code": -32803, "message": "conflicting open snapshots refer to the same file"}
+
+    for folder, module in ((source, "helper"), (project, "src/helper")):
+        path = folder / "spare.qq"
+        path.write_text(idle, encoding="utf-8")
+        physical, alias = path.as_uri(), (linked / path.relative_to(project)).as_uri()
+        for order in ((physical, alias), (alias, physical)):
+            with _rename_session(qq, cache, params, b"", cwd=project) as client:
+                require(not client.edit("Open", declaration, 7, target), target)
+                for uri in order:
+                    require(not client.edit("Open", idle, 9, uri), (folder, order, uri))
+
+                def safe_rename():
+                    reply = _rename(client, declaration, "lookup", "replacement", target)
+                    require(_apply_rename_plan(reply, files, {target: 7, caller: None}) == expected, (order, reply))
+
+                safe_rename()
+                for version, text in ((10, idle.replace("7", "9")), (11, "lookup() uint: 9\n")):
+                    require(not client.edit("Change", text, version, alias), (folder, order, text))
+                    safe_rename()
+                # A real import matters even when this version has no token to edit.
+                text = f"import {module}\n" + idle
+                require(not client.edit("Change", text, 12, alias), (folder, order, text))
+                reply = _rename(client, declaration, "lookup", "replacement", target)
+                require(reply.get("error") == conflict, (folder, order, reply))
+                client.send("textDocument/didClose", {"textDocument": {"uri": alias}})
+                safe_rename()
+        require(path.read_bytes() == idle.encode(), "rename modified the unrelated file on disk")
+
+
+def check_outside_dependent(qq, cache, project, linked, declaration):
+    sibling = "replacement() uint: 3\n"
+    dependent = "import src/helper.*\nimport other.*\nread() uint: replacement()\n"
+    (project / "other.qq").write_text(sibling, encoding="utf-8")
+    path = project / "outside.qq"
+    path.write_text(dependent, encoding="utf-8")
+    uri = path.as_uri()
+    for root in (project, linked):
+        target = (root / "src/helper.qq").as_uri()
+        params = {"capabilities": RENAME_CAPABILITIES, "rootUri": (root / "src").as_uri()}
+        with _rename_session(qq, cache, params, b"", cwd=project) as client:
+            require(not client.edit("Open", declaration, 7, target), target)
+            require(not client.edit("Open", dependent, 19, uri), uri)
+            safe = _rename(client, declaration, "lookup", "available", target)
+            require(_apply_rename_plan(safe, {target: declaration}, {target: 7}) == {
+                target: declaration.replace("lookup", "available"),
+            }, safe)
+            reply = _rename(client, declaration, "lookup", "replacement", target)
+            require("result" not in reply and reply.get("error") == {
+                "code": -32803, "message": "an affected document does not typecheck after rename",
+            }, (target, reply))
+            # Applying the declaration edit alone makes the wildcard imports ambiguous.
+            changed = declaration.replace("lookup", "replacement")
+            require(not client.edit("Change", changed, 8, target), target)
+            diagnostics = client.edit("Change", dependent, 20, uri)
+            require([item["code"] for item in diagnostics] == ["E118"], diagnostics)
+    require(path.read_bytes() == dependent.encode(), "rename modified the dependent on disk")
+
+
+def check_alias_rename(qq, temp):
+    if os.name == "nt":
+        return
+    project = temp / "physical"
+    source = project / "src"
+    source.mkdir(parents=True)
+    linked = temp / "linked"
+    linked.symlink_to(project, target_is_directory=True)
+    declaration = "lookup() uint: 2\n"
+    helper = source / "helper.qq"
+    helper.write_text(declaration, encoding="utf-8")
+    check_alias_callers(qq, temp / "cache", project, linked, declaration)
+    check_outside_dependent(qq, temp / "cache", project, linked, declaration)
+    check_alias_relevance(qq, temp / "cache", project, linked, declaration)
+    require(helper.read_bytes() == declaration.encode(), "rename modified the declaration on disk")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -130,6 +328,7 @@ def main():
         root = Path(temp).resolve()
         check(qq, root / "cache")
         check_linked_roots(qq, root)
+        check_alias_rename(qq, root / "aliases")
     print("LSP discovery keeps callers and client paths within the selected workspace")
 
 

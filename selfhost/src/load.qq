@@ -168,7 +168,7 @@ _pkg_get(ps *PkgState, name str, check_unlocked,root_lookup bool, dc ?*DirCache=
 _accept_file(sp *Pool, cand str, single_root str, cfg ScopeCfg, sc *Scope, label str, dv uint, stem str, pi uint=NO) AccRes uses io alloc mem:
  k = fs.path_kind(cand)
  if k == fs.PK_MISSING:
-  if (single_root.len>0 && !sc.opened.live(sc.ps,pi)) || !sc.opened.accept(cand): return AccRes{st=_ST_NONE}
+  if (single_root.len>0&&!sc.opened.live(sc.ps,pi))||!sc.opened.accept(cand,cfg.win): return AccRes{st=_ST_NONE}
  elif k != fs.PK_FILE:
   if k == fs.PK_LINK: sc.reject("qqc: symlinked module rejected: ", cand)
   else: sc.reject("qqc: module is not a regular file: ", cand)
@@ -195,7 +195,7 @@ _probe(sp *Pool, cfg ScopeCfg, sc *Scope, base str, rel str, single_root str, la
   dv=load_dirs.has_qq(sc.dc,base,pstem)
   if dv==0&&(!sc.opened.active||in_std||(pi!=NO&&!sc.opened.live(sc.ps,pi))): return _res_none()
   cand=load_dirs.join_qq(sp,base,pstem)
-  if dv==0&&!sc.opened.accept(cand): return _res_none()
+  if dv==0&&!sc.opened.accept(cand,cfg.win): return _res_none()
  if sc.seen.has(cand): return ImpRes{st=ST_OK item=QMod{canon=cand pkg_idx=NO}}
  ar = _accept_file(sp, cand, single_root, cfg, sc, label, dv, pstem,pi)
  if ar.st == ST_ERR: return _res_err()
@@ -398,7 +398,9 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
    while seen_n.has(mnm) {mnm=join_u(&lsp,join2(&lsp,base,"_"),suffix);suffix++}
   locked=cur.pkg_idx!=NO
   seen_n.set(mnm,1);rq.mark_locked(count,locked)
-  slot=if docs.len>0&&(count==0||(!cur.in_std&&(cur.pkg_idx==NO||opened.live(&ps,cur.pkg_idx)))): opened.names.get(logical) ??NO else: NO
+  slot=if docs.len>0&&(count==0||(!cur.in_std&&(cur.pkg_idx==NO||opened.live(&ps,cur.pkg_idx)))):
+   opened.find(logical,canon)
+  else: NO
   src=if generated: load_test_source.copy(test_source ??"") else: load_overlay.read(np,edits,docs,slot,budget) !limit:
    ok=_load_failure(ctx,join2(&lsp,"qqc: editor analysis limit exceeded: ",np),probe)
    break

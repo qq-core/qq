@@ -22,18 +22,6 @@ _matches(source,first,second str) bool uses alloc:
  use folded=str.to_lower(source)
  str.contains(folded.as_str(),first)&&(second.len==0||str.contains(folded.as_str(),second))
 
-_open(entries const *Vec<Document>,path str) uint:
- i=entries.len
- while i>0:
-  i--
-  if entries[i].path==path: return i
- NO
-
-_inside(path str,scope const *Vec<Buf>) bool:
- for i..scope.len:
-  if pkg_cache.path_within(path,scope[i].as_str()): return true
- false
-
 _append(out *Buf,source,path,doc_uri,query str,win,extended bool) uses alloc mem io:
  local=ctx_new();defer local.close()
  local.quiet=true
@@ -63,27 +51,11 @@ _limit(problem *str) Buf:
 pkg search(ctx const *Ctx,entries const *Vec<Document>,roots const *Vec<Buf>,
  win bool,query str,extended bool,problem *str) Buf uses alloc mem io:
  scan=lsp_rename_graph.Scan{references=true paths_only=true}
- use paths=vec.new<Buf>()
- if !scan.files(ctx,entries,roots,win,&paths,problem): return Buf{}
- use scope=vec.new<Buf>()
- if roots.len>0:
-  for ri..roots.len: scope.push(str.buf_from(roots[ri].as_str()))
- elif ctx.files.len>0:
-  sp=pool.pool_new()
-  dir=source_path.parent(ctx.files[0].path,win)
-  mf=load.discover_manifest(&sp,dir,win)
-  if mf.err.len==0: scope.push(str.buf_from(if mf.found: mf.src_dir else: dir))
- for ei..entries.len:
-  d=&entries[ei]
-  if d.path.len==0||!str.ends_with(d.path,".qq")||!_inside(d.path,&scope): continue
-  found=false
-  for pi..paths.len:
-   if paths[pi].as_str()==d.path {found=true;break}
-  if found: continue
-  if paths.len>=lsp_rename_graph.MAX_DISCOVERY_PATHS:
-   *problem="workspace discovery exceeds the editor analysis limit"
-   return Buf{}
-  paths.push(str.buf_from(d.path))
+ use paths=vec.new<lsp_rename_graph.Candidate>()
+ use folders=vec.new<lsp_rename_graph.Root>()
+ active=if ctx.files.len==0: "" else: ctx.files[0].path
+ if !lsp_rename_graph.discovery_roots(active,roots,win,&folders,problem): return Buf{}
+ if !scan.files(entries,folders[..],win,&paths,problem): return Buf{}
  use folded_query=str.to_lower(query)
  first,second=_terms(folded_query.as_str())
  cap=load_overlay.EDITOR_MAX_TOTAL_BYTES
@@ -91,9 +63,9 @@ pkg search(ctx const *Ctx,entries const *Vec<Document>,roots const *Vec<Buf>,
  parse_left=cap
  use out=str.buf_new();out.push_byte('[')
  for pi..paths.len:
-  path=paths[pi].as_str()
+  path=paths[pi].path.as_str()
   limit=if read_left<load_overlay.EDITOR_MAX_FILE_BYTES: read_left else: load_overlay.EDITOR_MAX_FILE_BYTES
-  di=_open(entries,path)
+  di=paths[pi].slot
   if first.len==0&&out.len>=_OUTPUT_BYTES:
    // Once the response is full, broad queries only need the source sizes.
    size=if di==NO:

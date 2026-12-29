@@ -10,16 +10,70 @@ struct Bindings:
  index map.U64Map
 
 struct Query:
- path,name,physical str
- start uint
+ path Buf
+ name str
+ start,target_id uint
  win,structural,incomplete bool
  scope Scope
- visited map.StrMap
+ visited,aliases,conflicts map.U64Map
+ ids map.StrMap
+ identities Vec<str>
+ folders Vec<lsp_rename_graph.Root>
  emitted map.U64Map
  sources Vec<Saved>
  bindings Bindings
  names pool.Pool
- out *Buf
+ out Buf
+
+// Cache the physical identity across roots that load the same source.
+Query._identity(path str) uint uses alloc mem io:
+ if i=ids.get(path): return i
+ disk=load_overlay.phys_path(&names,path,win)
+ if disk.len>0&&disk!=path:
+  if i=ids.get(disk):
+   ids.set(names.dup(path),i)
+   return i
+ key=if disk==path: disk else: names.dup(path)
+ id=identities.len
+ if disk.len==0: disk=key
+ ids.set(key,id)
+ if key!=disk: ids.set(disk,id)
+ identities.push(names.dup(disk))
+ id
+
+// A rename analyzes one buffer per physical file. Prefer the active URI for
+// that file and the last open overlay for other files.
+Query._open_aliases(entries const *Vec<lsp_workspace.Document>,current uint) uses alloc mem io:
+ for i..entries.len:
+  p=entries[i].path
+  if p.len==0: continue
+  id=_identity(p)
+  if prev=aliases.get(id):
+   if entries[prev].text!=entries[i].text: conflicts.set(id,1)
+  aliases.set(id,i)
+ if current<entries.len&&entries[current].path.len>0:
+  id=_identity(entries[current].path)
+  aliases.set(id,current)
+
+Query._alias_conflict(id uint,edits ?*refactor.Plan) bool:
+ if p=edits:
+  if conflicts.has(id):
+   p.problem=lsp_workspace.ALIAS_CONFLICT
+   return true
+ false
+
+_source_path(ctx const *Ctx,fi uint,entries const *Vec<lsp_workspace.Document>,current uint) Buf uses alloc mem io:
+ if fi==0&&current<entries.len: return str.buf_from(entries[current].path)
+ sp=pool.pool_new()
+ str.buf_from(lsp_workspace.source_name(&sp,ctx,fi,entries))
+
+Query._path(ctx const *Ctx,fi uint,entries const *Vec<lsp_workspace.Document>,current uint) Buf uses alloc mem io:
+ use selected=_source_path(ctx,fi,entries,current)
+ src=selected.as_str()
+ if aliases.len==0&&lsp_workspace.open_path(entries,src)!=NO: return str.buf_from(src)
+ id=_identity(src)
+ if slot=aliases.get(id): return str.buf_from(entries[slot].path)
+ lsp_rename_graph.present(src,identities[id],folders[..])
 
 Query._source(uri,path,text str) uint uses alloc mem:
  for i..sources.len: if sources[i].uri==uri: return i
@@ -81,12 +135,14 @@ _emit(out *Buf,use search *lsp_def.Search,fi uint,text,uri str,index const *sigs
   if out.len>1: out.push_byte(',')
   lsp_workspace.push_location(out,uri,text,index,pos,pos+word.len)
 
-Query._graph(sm *tys.Sema,target uint,entries const *Vec<lsp_workspace.Document>,source_paths *pool.Pool,current uint=NO,edits ?*refactor.Plan=none) uses alloc mem io:
+Query._graph(sm *tys.Sema,target uint,entries const *Vec<lsp_workspace.Document>,
+ current uint=NO,edits ?*refactor.Plan=none) uses alloc mem io:
  ctx=sm.ctx
  target_loc=lsp_def.Location{file=target start=start end=start+name.len}
  if p=edits:
   issue=lsp_rename.role(ctx,target_loc,p.replacement.as_str())
   if issue.len>0 {p.problem=issue;return}
+ word=name
  queries=vec.with_cap<lsp_def.Search>(ctx.mods.len)
  generic=vec.with_cap<byte>(ctx.mods.len)
  instantiated=vec.with_cap<byte>(ctx.mods.len)
@@ -105,43 +161,38 @@ Query._graph(sm *tys.Sema,target uint,entries const *Vec<lsp_workspace.Document>
   m=ctx.mods[mi]
   if mi!=0&&(m.is_std||m.sdk_fallback): continue
   f=ctx.files[m.file]
-  key=if mi==target: path else: f.path
+  key=if mi==target: target_id else: _identity(f.path)
+  if _alias_conflict(key,edits): return
   has_instantiation=instantiated[mi]!=0
   state=visited.get(key) ??0
   if generic[mi]!=0:
    if state==1||(state in 2,3)&&!has_instantiation: continue
-   if has_instantiation: visited.set(names.dup(key),3)
-   elif !str.contains(f.src,name) {visited.set(names.dup(key),1);continue}
-   else: visited.set(names.dup(key),2)
+   if has_instantiation: visited.set(key,3)
+   elif !str.contains(f.src,word) {visited.set(key,1);continue}
+   else: visited.set(key,2)
   else:
    if state!=0: continue
-   visited.set(names.dup(key),1)
-   if !str.contains(f.src,name): continue
-  queries[mi]=lsp_def.Search{word=name target=target_loc seen=map.u64_new() editing=edits!=none =structural}
+   visited.set(key,1)
+   if !str.contains(f.src,word): continue
+  queries[mi]=lsp_def.Search{word target=target_loc seen=map.u64_new() editing=edits!=none =structural}
  lsp_def.scan_all(sm,&queries)
  ctx=sm.ctx
  for mi..queries.len:
   if queries[mi].word.len==0: continue
-  if generic[mi]!=0:
-   f=ctx.files[ctx.mods[mi].file]
-   uri=lsp_workspace.file_uri(ctx,mi,entries,win,if mi==0: current else: NO)
-   if uri.len==0: continue
-   if p=edits: if queries[mi].conflict: p.problem="one source token refers to multiple symbols"
-   if p=edits: if queries[mi].dependent: p.problem="generic members and argument labels require a coordinated rename"
-   if queries[mi].seen.len>0:
-    file_path=lsp_workspace.source_name(source_paths,ctx,mi,entries)
-    source=_source(uri.as_str(),file_path,f.src)
-    bindings._collect(&queries[mi],source,instantiated[mi]!=0)
-   continue
   if p=edits: if queries[mi].conflict: p.problem="one source token refers to multiple symbols"
   if p=edits: if queries[mi].dependent: p.problem="generic members and argument labels require a coordinated rename"
-  if queries[mi].positions.len==0: continue
-  f=ctx.files[mi]
-  uri=lsp_workspace.file_uri(ctx,mi,entries,win,if mi==0: current else: NO)
+  if queries[mi].positions.len==0&&(generic[mi]==0||queries[mi].seen.len==0): continue
+  f=ctx.files[ctx.mods[mi].file]
+  use selected=if mi==target: str.buf_from(path.as_str()) else: _path(ctx,mi,entries,current)
+  source=selected.as_str()
+  uri=lsp_workspace.path_uri(source,entries,win,if mi==0: current else: NO)
   if uri.len==0: continue
-  index=sigs.build_lines(f.src)
-  source=if edits!=none: lsp_workspace.source_name(source_paths,ctx,mi,entries) else: ""
-  _emit(out,&queries[mi],mi,f.src,uri.as_str(),&index,source,&emitted,edits)
+  if generic[mi]!=0:
+   si=_source(uri.as_str(),source,f.src)
+   bindings._collect(&queries[mi],si,instantiated[mi]!=0)
+  else:
+   index=sigs.build_lines(f.src)
+   _emit(&out,&queries[mi],mi,f.src,uri.as_str(),&index,source,&emitted,edits)
 
 // A named argument can use either delimiter. A comment can separate the
 // name and delimiter, so keep uncertain matches for semantic validation.
@@ -167,24 +218,35 @@ Query._affected(ctx const *Ctx) bool:
  false
 
 // A fresh root borrows open buffers. Leave the active editor snapshot intact.
-Query._root(p str,entries const *Vec<lsp_workspace.Document>,source_paths *pool.Pool,edits ?*refactor.Plan=none) uses io alloc mem:
- if p.len==0||visited.has(p): return
+Query._root(p str,entries const *Vec<lsp_workspace.Document>,
+ edits ?*refactor.Plan=none,variant uint=NO) uses io alloc mem:
+ if p.len==0: return
+ if e=edits: if e.problem.len>0: return
+ root_id=_identity(p)
+ if visited.has(root_id)||(variant==NO&&conflicts.has(root_id)): return
  ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
  ctx.quiet=true
- lsp_workspace.load_root(&ctx,entries,p)
+ slot=if variant==NO: aliases.get(root_id) ??NO else: variant
+ root=if slot==NO: p else: entries[slot].path
+ lsp_workspace.load_root(&ctx,entries,root,slot)
  if ctx.mods.len==0||ctx.errs!=0:
   if p=edits: if _affected(&ctx): p.problem="a candidate workspace document cannot be parsed"
   return
  for i..ctx.files.len:
   f=ctx.files[i]
-  if f.path!=path&&pool.path_base(f.path)!=pool.path_base(path): continue
-  if lsp_workspace.source_name(&names,&ctx,i,entries)!=path: continue
+  if pool.path_base(f.path)!=pool.path_base(path.as_str()): continue
+  id=_identity(f.path)
+  if id!=target_id:
+   use selected=_source_path(&ctx,i,entries,NO)
+   id=_identity(selected.as_str())
+   if id!=target_id: continue
+  if _alias_conflict(root_id,edits): return
   if start>f.src.len||!str.starts_with(f.src[start..],name): return
   sm=chk.check(&ctx)
   if ctx.errs!=0&&edits!=none:
    if p=edits: p.problem="an affected workspace document does not typecheck"
    return
-  _graph(&sm,i,entries,source_paths,NO,edits)
+  _graph(&sm,i,entries,NO,edits)
   break
 
 // A top-level declaration can be named directly. Members and labels
@@ -209,45 +271,51 @@ _scope(ctx const *Ctx,loc lsp_def.Location) Scope:
  for f in ctx.imethods: if f.name.ptr==ptr: return Scope{shared=true}
  Scope{}
 
-Query.more(sm *tys.Sema,loc lsp_def.Location,entries const *Vec<lsp_workspace.Document>,current uint,edits ?*refactor.Plan,roots const *Vec<Buf>) uses alloc mem io:
- // Temporary canonical paths are shared by the graph walks of this request.
- source_paths=pool.pool_new()
- _graph(sm,loc.file,entries,&source_paths,current,edits)
+Query.more(sm *tys.Sema,loc lsp_def.Location,entries const *Vec<lsp_workspace.Document>,current uint,
+ edits ?*refactor.Plan,discover bool,folder_problem str) uses alloc mem io:
+ _graph(sm,loc.file,entries,current,edits)
  if p=edits: if p.problem.len>0: return
+ use target=str.buf_from(identities[target_id])
+ physical=target.as_str()
  for i..entries.len:
   d=&entries[i]
-  if visited.has(d.path): continue
-  if d.depends(path) {_root(d.path,entries,&source_paths,edits);continue}
-  if physical.len==0: physical=load_overlay.phys_path(&names,path,win)
-  if physical.len>0&&d.depends(physical) {_root(d.path,entries,&source_paths,edits);continue}
+  // Try each conflicting snapshot as the root before discovery deduplicates files.
+  // Its imports can make it relevant even when the selected alias has no imports.
+  if conflicts.len>0&&d.path.len>0:
+   id=_identity(d.path)
+   if conflicts.has(id):
+    _root(d.path,entries,edits,i)
+    if p=edits: if p.problem.len>0: return
+    continue
+  if d.depends(path.as_str())||d.depends(physical) {_root(d.path,entries,edits);continue}
   // Local edits never change the locked graph. Match physical roots only on a references request.
   if d.packages.len==0: continue
   for dir in d.packages:
-   if pkg_cache.path_within(physical,pkg_cache.canon(&names,dir)) {_root(d.path,entries,&source_paths,edits);break}
+   if pkg_cache.path_within(physical,pkg_cache.canon(&names,dir)) {_root(d.path,entries,edits);break}
  if sm.ctx.mods[0].is_std: return
- if edits!=none||roots.len>0:
+ if discover:
   scan=lsp_rename_graph.Scan{references=edits==none}
   // A closed generic caller can instantiate a template without spelling the
   // referenced declaration. Keep references within the bounded full scan.
   if edits==none&&scope.direct: scan.word=name
-  paths=vec.new<Buf>()
-  problem=""
+  paths=vec.new<lsp_rename_graph.Candidate>()
+  problem=folder_problem
   use blocked=Buf{}
-  if !scan.files(sm.ctx,entries,roots,win,&paths,&problem,if p=edits: &blocked else: none):
+  if problem.len>0||!scan.files(entries,folders[..],win,&paths,&problem,if p=edits: &blocked else: none):
    incomplete=true
    if p=edits:
     p.problem=problem
     p.problem_path.push(blocked.as_str())
    return
   for fi..paths.len:
-   _root(paths[fi].as_str(),entries,&source_paths,edits)
+   _root(paths[fi].path.as_str(),entries,edits)
    if p=edits: if p.problem.len>0: return
  dir=source_path.parent(sm.ctx.files[0].path,win)
  mf=load.discover_manifest(&names,dir,win)
  if mf.err.len!=0: return
  if mf.found&&!pkg_cache.path_within(sm.ctx.files[0].path,mf.src_dir): return
  p=if mf.found: mf.entry else: pkg_cache.join_raw(&names,dir,"main.qq")
- if !visited.has(p)&&fs.path_kind(p)==fs.PK_FILE: _root(p,entries,&source_paths,edits)
+ if fs.path_kind(p)==fs.PK_FILE: _root(p,entries,edits)
 
 _structural_member(ctx const *Ctx,loc lsp_def.Location) bool uses mem:
  token=ctx.files[loc.file].src[loc.start..].ptr
@@ -257,22 +325,26 @@ _structural_member(ctx const *Ctx,loc lsp_def.Location) bool uses mem:
  for f in ctx.fndecls: if f.name.ptr==token&&f.recv.len>0: return true
  false
 
+_declare(use docs const *lsp.Docs,loc lsp_def.Location,path str,out *Buf,edits ?*refactor.Plan) uses alloc mem:
+ uri=lsp_workspace.path_uri(path,&entries,win,if loc.file==0: current else: NO)
+ if uri.len==0: return
+ text=sm.ctx.files[loc.file].src
+ scratch=sigs.LineIdx{}
+ lines=lsp_workspace.lines_for(text,loc.file==0,&li,&scratch)
+ lsp_workspace.push_location(out,uri.as_str(),text,lines,loc.start,loc.end)
+ if p=edits: p.add(path,uri.as_str(),text,loc.start,loc.end)
+
 render(use docs *lsp.Docs,loc lsp_def.Location,params str,local bool,out *Buf,edits ?*refactor.Plan=none,issue ?*bool=none) uses io alloc mem:
  f=sm.ctx.files[loc.file]
- out.push_byte('[')
- if !local:
-  context=json.obj_get(params,"context") ??""
-  if (json.obj_get(context,"includeDeclaration") ??"")=="true":
-   decl=lsp_workspace.definition(sm.ctx,loc,&entries,win,current,&li)
-   out.push(decl.as_str())
-   if p=edits:
-    sp=pool.pool_new()
-    source=lsp_workspace.source_name(&sp,sm.ctx,loc.file,&entries)
-    uri=lsp_workspace.file_uri(sm.ctx,loc.file,&entries,win,if loc.file==0: current else: NO)
-    p.add(source,uri.as_str(),f.src,loc.start,loc.end)
+ context=json.obj_get(params,"context") ??""
+ declare=!local&&(json.obj_get(context,"includeDeclaration") ??"")=="true"
  scope=if local||sm.ctx.editor_single_file: Scope{} else: _scope(sm.ctx,loc)
  structural=edits!=none&&_structural_member(sm.ctx,loc)
  if !scope.shared:
+  out.push_byte('[')
+  if declare:
+   use target=_source_path(sm.ctx,loc.file,&entries,current)
+   _declare(docs,loc,target.as_str(),out,edits)
   name=Buf{}
   name.push(f.src[loc.start..loc.end])
   q=lsp_def.Search{word=name.as_str() target=loc seen=map.u64_new() editing=edits!=none =structural}
@@ -281,11 +353,21 @@ render(use docs *lsp.Docs,loc lsp_def.Location,params str,local bool,out *Buf,ed
   _emit(out,&q,0,sm.ctx.files[0].src,if local: "" else: entries[current].uri,&li,entries[current].path,&emitted,edits)
  else:
   bindings=Bindings{rows=vec.new<Bound>() index=map.u64_new()}
-  q=Query{start=loc.start =win =scope =structural visited=map.str_new() emitted=map.u64_new() sources=vec.new<Saved>() =bindings names=pool.pool_new() =out}
-  target=lsp_workspace.source_name(&q.names,sm.ctx,loc.file,&entries)
-  q.path=q.names.dup(target)
-  q.name=q.names.dup(f.src[loc.start..loc.end])
-  q.more(&sm,loc,&entries,current,edits,&roots)
-  _flush(out,&q.sources,&q.bindings.rows,q.path,q.name,q.start,edits)
+  use word=str.buf_from(f.src[loc.start..loc.end])
+  q=Query{name=word.as_str() start=loc.start =win =scope =structural visited=map.u64_new() ids=map.str_new()
+   emitted=map.u64_new() sources=vec.new<Saved>() =bindings names=pool.pool_new()}
+  problem=""
+  discover=!sm.ctx.mods[0].is_std&&(edits!=none||roots.len>0)
+  if !sm.ctx.mods[0].is_std:
+   _=lsp_rename_graph.discovery_roots(sm.ctx.files[0].path,&roots,win,&q.folders,&problem)
+  if edits!=none: q._open_aliases(&entries,current)
+  target=q._path(sm.ctx,loc.file,&entries,current)
+  q.target_id=q._identity(target.as_str())
+  q.path=target
+  q.out.push_byte('[')
+  if declare: _declare(docs,loc,q.path.as_str(),&q.out,edits)
+  q.more(&sm,loc,&entries,current,edits,discover,problem)
+  _flush(&q.out,&q.sources,&q.bindings.rows,q.path.as_str(),q.name,q.start,edits)
+  mem.swap(out,&q.out)
   if flag=issue: *flag=q.incomplete
  out.push_byte(']')

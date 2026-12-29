@@ -1,6 +1,8 @@
 /// Source snapshots and dependency lists for open editor documents.
 import ast.*
 
+pkg const ALIAS_CONFLICT="conflicting open snapshots refer to the same file"
+
 struct Document:
  uri,path,text str
  original Buf
@@ -34,6 +36,7 @@ Document.close() uses alloc mem:
 Document.depends(p str) bool:
  if p.len==0: return false
  for d in deps: if d==p: return true
+ for d in physical: if d==p: return true
  false
 
 Document._record(ctx const *Ctx,peers const *Vec<str>,snap const *load_overlay.Snapshot) uses alloc:
@@ -144,17 +147,25 @@ pkg source_name(sp *pool.Pool,ctx const *Ctx,fi uint,entries const *Vec<Document
   if fp.len>0&&cp==fp: return d.path
  f.path
 
-file_uri(ctx const *Ctx,fi uint,entries const *Vec<Document>,win bool,current uint) Buf uses io alloc mem:
+pkg open_path(entries const *Vec<Document>,path str) uint:
+ if path.len>0:
+  for k..entries.len:
+   i=entries.len-1-k
+   if entries[i].path==path: return i
+ NO
+
+pkg path_uri(path str,entries const *Vec<Document>,win bool,current uint) Buf uses alloc mem:
  uri=Buf{}
- // Preserve the selected URI for the root. For imports the last open overlay wins.
- if current<entries.len {uri.push(entries[current].uri);return uri}
- sp=pool.pool_new()
- path=source_name(&sp,ctx,fi,entries)
- for k..entries.len:
-  d=&entries[entries.len-1-k]
-  if d.path==path {uri.push(d.uri);return uri}
- _=lsp_uri.encode(path,&uri,win)
+ i=if current<entries.len: current else: open_path(entries,path)
+ if i!=NO: uri.push(entries[i].uri)
+ else: _=lsp_uri.encode(path,&uri,win)
  uri
+
+file_uri(ctx const *Ctx,fi uint,entries const *Vec<Document>,win bool,current uint) Buf uses io alloc mem:
+ // Preserve the selected URI for the root. For imports the last open overlay wins.
+ if current<entries.len: return str.buf_from(entries[current].uri)
+ sp=pool.pool_new()
+ path_uri(source_name(&sp,ctx,fi,entries),entries,win,NO)
 
 // The active document is already indexed by load_open. Only imports need scratch storage.
 pkg lines_for(text str,local bool,active const *sigs.LineIdx,scratch *sigs.LineIdx) const *sigs.LineIdx uses alloc:

@@ -24,19 +24,31 @@ struct Source: path,text str
 pkg struct Snapshot: paths Vec<str>,pool Pool
 Snapshot.clear() uses alloc {paths.clear();pool.rewind(PoolMark{})}
 Snapshot.close() uses alloc {paths.close();pool.close()}
-struct Index: names map.StrMap,missed Vec<str>,paths Pool,active,watch bool
-Index.close() uses alloc {names.close();missed.close();paths.close()}
+struct Index: names,physical map.StrMap,missed Vec<str>,paths Pool,active,watch bool
+Index.close() uses alloc:
+ names.close()
+ physical.close()
+ missed.close()
+ paths.close()
 
-new_index() Index: Index{names=map.str_new() paths=pool_new()}
+new_index() Index: Index{names=map.str_new() physical=map.str_new() paths=pool_new()}
+
+Index.register(p str,i uint,win bool) str uses alloc mem io:
+ if p.len==0: return ""
+ names.set(paths.dup(p),i)
+ resolved=phys_path(&paths,p,win)
+ if resolved.len>0: physical.set(resolved,i)
+ resolved
+
+Index.find(path,resolved str) uint:
+ if i=names.get(path): return i
+ if resolved.len>0: return physical.get(resolved) ??ast.NO
+ ast.NO
 
 Index.load(docs const []Source,watch bool,win bool=false) uses alloc mem io:
  if docs.len==0&&!watch: return
  active=true;self.watch=watch
- for i..docs.len:
-  p=docs[i].path
-  names.set(paths.dup(p),i)
-  cp=phys_path(&paths,p,win)
-  if cp.len>0&&cp!=p: names.set(cp,i)
+ for i..docs.len: _=register(docs[i].path,i,win)
 
 // Only a resolved local path can opt a package into open document reads.
 Index.live(ps const *load.PkgState,pi uint) bool:
@@ -44,9 +56,12 @@ Index.live(ps const *load.PkgState,pi uint) bool:
 
 // Record each failed local probe, even if the next directory or SDK wins.
 // Keep the path copies independent of the loader's mutable scratch pool.
-Index.accept(path str) bool uses alloc mem:
+Index.accept(path str,win bool) bool uses alloc mem io:
  if !active: return false
  if names.has(path): return true
+ if physical.len>0:
+  scratch=pool_new()
+  if physical.has(phys_path(&scratch,path,win)): return true
  if watch: missed.push(paths.dup(path))
  false
 

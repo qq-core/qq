@@ -61,6 +61,53 @@ change_roots(params str,out *Vec<Buf>,win bool) bool uses alloc mem:
 pkg const MAX_DISCOVERY_PATHS=4096
 
 struct Dir: path,physical Buf,depth uint
+pkg struct Root: path,physical Buf
+
+_add_root(out *Vec<Root>,path str,problem *str) bool uses alloc mem io:
+ physical=fs.real_path(path) !_:
+  *problem="cannot list the workspace source directory"
+  return false
+ if fs.path_kind(physical.as_str())!=fs.PK_DIR:
+  *problem="workspace root is not a local directory"
+  return false
+ out.push(Root{path=str.buf_from(path) =physical})
+ true
+
+pkg discovery_roots(active str,workspace const *Vec<Buf>,win bool,
+ out *Vec<Root>,problem *str) bool uses alloc mem io:
+ if workspace.len>0:
+  if workspace.len>MAX_DISCOVERY_PATHS:
+   *problem="workspace discovery exceeds the editor analysis limit";return false
+  // Use the active document's folder spelling when two roots alias each other.
+  first=NO
+  for i..workspace.len:
+   if pkg_cache.path_within(active,workspace[i].as_str()): first=i
+  if first!=NO&&!_add_root(out,workspace[first].as_str(),problem): return false
+  for k..workspace.len:
+   i=workspace.len-1-k
+   if i!=first&&!_add_root(out,workspace[i].as_str(),problem): return false
+  return true
+ if active.len==0: return true
+ dir=source_path.parent(active,win)
+ names=pool.pool_new()
+ mf=load.discover_manifest(&names,dir,win)
+ if mf.err.len>0 { *problem="cannot discover the project source directory";return false}
+ path=if mf.found: mf.src_dir else: dir
+ if fs.path_kind(path)!=fs.PK_DIR:
+  *problem="workspace root is not a local directory";return false
+ _add_root(out,path,problem)
+
+pkg present(path,disk str,folders const []Root) Buf uses alloc:
+ for i..folders.len:
+  f=&folders[i]
+  if !pkg_cache.path_within(disk,f.physical.as_str()): continue
+  if f.path.as_str()==f.physical.as_str(): return str.buf_from(disk)
+  at=f.physical.len
+  if at<disk.len&&disk[at]=='/': at++
+  return _child_path(f.path.as_str(),disk[at..])
+ str.buf_from(path)
+
+struct Candidate: path Buf,slot uint
 
 _child_path(dir,leaf str) Buf uses alloc:
  file=str.buf_with_cap(dir.len+leaf.len+1)
@@ -90,11 +137,8 @@ Scan._accept(size uint,text str,problem *str) ?bool:
  selected+=size
  true
 
-Scan._candidate(path,disk str,entries const *Vec<lsp_workspace.Document>,problem *str) ?bool uses alloc mem io:
- i=entries.len
- while i>0:
-  i--
-  if entries[i].path==path: return _accept(entries[i].text.len,entries[i].text,problem)
+Scan._candidate(disk str,entries const *Vec<lsp_workspace.Document>,slot uint,problem *str) ?bool uses alloc mem io:
+ if slot!=NO: return _accept(entries[slot].text.len,entries[slot].text,problem)
  if word.len==0:
   size=fs.size(disk) !_:
    *problem="cannot read workspace source"
@@ -105,37 +149,35 @@ Scan._candidate(path,disk str,entries const *Vec<lsp_workspace.Document>,problem
   _: { *problem="cannot read workspace source";return none}
  _accept(text.len,text.as_str(),problem)
 
-Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,
- workspace const *Vec<Buf>,win bool,out *Vec<Buf>,problem *str,blocked ?*Buf=none) bool uses alloc mem io:
- dirs=vec.new<Dir>()
- if workspace.len>0:
-  if workspace.len>MAX_DISCOVERY_PATHS:
-   *problem="workspace discovery exceeds the editor analysis limit";return false
-  // Give the active document's folder first choice of spelling for aliased roots.
-  active=if ctx.files.len==0: "" else: ctx.files[0].path
-  first=NO
-  for i..workspace.len:
-   if pkg_cache.path_within(active,workspace[i].as_str()): first=i
-  for i..workspace.len:
-   if i!=first: dirs.push(Dir{path=str.buf_from(workspace[i].as_str())})
-  if first!=NO: dirs.push(Dir{path=str.buf_from(workspace[first].as_str())})
- else:
-  sp=pool.pool_new()
-  dir=source_path.parent(ctx.files[0].path,win)
-  mf=load.discover_manifest(&sp,dir,win)
-  if mf.err.len>0 { *problem="cannot discover the project source directory";return false}
-  dirs.push(Dir{path=str.buf_from(if mf.found: mf.src_dir else: dir)})
+Scan._push(path,disk str,entries const *Vec<lsp_workspace.Document>,slot uint,
+ out *Vec<Candidate>,problem *str,blocked ?*Buf) bool uses alloc mem io:
+ source=if slot==NO: path else: entries[slot].path
+ if !paths_only:
+  keep=_candidate(disk,entries,slot,problem) else {
+   if b=blocked: b.push(source)
+   return false
+  }
+  if !keep: return true
+ out.push(Candidate{path=str.buf_from(source) =slot})
+ true
+
+Scan.files(entries const *Vec<lsp_workspace.Document>,folders const []Root,win bool,
+ out *Vec<Candidate>,problem *str,blocked ?*Buf=none) bool uses alloc mem io:
+ if folders.len==0: return true
+ dirs=vec.with_cap<Dir>(folders.len)
+ for i..folders.len:
+  f=&folders[folders.len-1-i]
+  p=f.path.as_str()
+  disk=f.physical.as_str()
+  physical=if p==disk: Buf{} else: str.buf_from(disk)
+  dirs.push(Dir{path=str.buf_from(p) =physical})
+ use opened=load_overlay.new_index()
+ use resolved=vec.with_cap<str>(entries.len)
+ for i..entries.len: resolved.push(opened.register(entries[i].path,i,win))
  names=pool.pool_new();seen=map.str_new()
  visited=0;count=0
  while item=dirs.pop():
   path=item.path.as_str()
-  // Resolve the root for disk traversal and keep the client path for locations
-  // and overlays. Only a client-selected root may end in a link.
-  if item.depth==0:
-   if workspace.len==0&&fs.path_kind(path)!=fs.PK_DIR:
-    *problem="workspace root is not a local directory";return false
-   physical=fs.real_path(path) !_ { *problem="cannot list the workspace source directory";return false}
-   if physical.as_str()!=path: item.physical=physical
   disk=if item.physical.len==0: path else: item.physical.as_str()
   if seen.has(disk): continue
   seen.set(names.dup(disk),1)
@@ -161,11 +203,16 @@ Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,
     count++
     if count>MAX_DISCOVERY_PATHS:
      *problem="workspace discovery exceeds the editor analysis limit";return false
-    if !paths_only:
-     keep=_candidate(file.as_str(),target,entries,problem) else {
-      if b=blocked: b.push(file.as_str())
-      return false
-     }
-     if !keep: continue
-    out.push(file)
+    seen.set(names.dup(target),1)
+    slot=opened.find(file.as_str(),target)
+    if !_push(file.as_str(),target,entries,slot,out,problem,blocked): return false
+ // A new open file can participate if its parent was part of the scan.
+ for i,path in resolved:
+  if path.len==0||!str.ends_with(path,".qq")||seen.has(path): continue
+  if !seen.has(source_path.parent(path,win)): continue
+  count++
+  if count>MAX_DISCOVERY_PATHS:
+   *problem="workspace discovery exceeds the editor analysis limit";return false
+  seen.set(path,1)
+  if !_push(entries[i].path,path,entries,i,out,problem,blocked): return false
  true

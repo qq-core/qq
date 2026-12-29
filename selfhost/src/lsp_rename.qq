@@ -42,12 +42,29 @@ role(ctx const *Ctx,loc lsp_def.Location,name str) str uses mem:
     if im.name==f.name||im.name==name: return "rename would change a structural interface method"
  ""
 
-pkg snapshot(use docs *lsp.Docs,plan const *refactor.Plan,out *lsp.Docs) uses alloc mem:
+// Resolve aliased open buffers before constructing the speculative snapshot.
+_match_open(plan const *refactor.Plan,entries const *Vec<lsp_workspace.Document>,paths const []str,
+ win bool,out *Vec<uint>) bool uses alloc mem io:
+ use names=pool.pool_new()
+ use files=map.str_new()
+ for i,disk in paths:
+  if disk.len>0: files.set(disk,i)
+ for di..entries.len:
+  d=&entries[di]
+  i=plan.index(d.path,d.uri)
+  if i==NO&&files.len>0:
+   disk=load_overlay.phys_path(&names,d.path,win)
+   i=files.get(disk) ??NO
+  if i!=NO&&d.text!=plan.files[i].before.as_str(): return false
+  out.push(i)
+ true
+
+pkg snapshot(use docs *lsp.Docs,plan const *refactor.Plan,out *lsp.Docs,linked const []uint=[]) uses alloc mem:
  for i..roots.len: out.roots.push(str.buf_from(roots[i].as_str()))
  di=0
  while di<entries.len:
   d=&entries[di]
-  i=plan.index(d.path,d.uri)
+  i=if di<linked.len: linked[di] else: plan.index(d.path,d.uri)
   text=if i==NO: d.text else: plan.files[i].after.as_str()
   out.entries.push(lsp_workspace.document(d.uri,text,d.version,win))
   di++
@@ -103,19 +120,15 @@ workspace(plan const *refactor.Plan,entries const *Vec<lsp_workspace.Document>,o
   out.push("]}")
  out.push("]}")
 
-_affected(d const *lsp_workspace.Document,plan const *refactor.Plan) bool:
- if plan.index(d.path,d.uri)!=NO: return true
- i=0
- while i<plan.files.len:
-  f=&plan.files[i]
-  if d.depends(f.path.as_str()): return true
-  i++
+_affected(d const *lsp_workspace.Document,plan const *refactor.Plan,paths const []str) bool:
+ for i..plan.files.len:
+  if d.depends(plan.files[i].path.as_str())||d.depends(paths[i]): return true
  false
 
-validate(use docs *lsp.Docs,at uint,plan *refactor.Plan) bool uses io alloc mem:
+validate(use docs *lsp.Docs,at uint,plan *refactor.Plan,linked const []uint,paths const []str) bool uses io alloc mem:
  ctx=ctx_new()
  next=lsp.Docs{idx=map.str_new() current=NO =win sm=tys.sema_new(&ctx) plan=query_cache.new(false)}
- snapshot(docs,plan,&next)
+ snapshot(docs,plan,&next,linked)
  if !next.checked(current) {plan.problem="renamed source does not typecheck";return false}
  off=plan.mapped(entries[current].path,entries[current].uri,at)
  target=lsp_def.resolve(&next.sm,0,off,rename_lookup=true) else:
@@ -132,7 +145,7 @@ validate(use docs *lsp.Docs,at uint,plan *refactor.Plan) bool uses io alloc mem:
  if !plan.matches(&found) {plan.problem="rename changes symbol binding or captures existing references";return false}
  for i..next.entries.len:
   if i==current: continue
-  affected=if i<entries.len: _affected(&entries[i],plan) else: true
+  affected=i>=entries.len||linked[i]!=NO||_affected(&entries[i],plan,paths)
   if affected&&!next.checked(i) {plan.problem="an affected document does not typecheck after rename";return false}
  true
 
@@ -147,12 +160,16 @@ build_plan(use docs *lsp.Docs,at uint,name str,out *refactor.Plan) bool uses io 
  scratch=Buf{}
  lsp_refs.render(docs,loc,"{\"context\":{\"includeDeclaration\":true}}",false,&scratch,out)
  if !out.build(old): return false
- for i..entries.len:
-  d=&entries[i]
-  fi=out.index(d.path,d.uri)
-  if fi!=NO&&out.files[fi].before.as_str()!=d.text:
-   out.problem="conflicting open snapshots refer to the same file";return false
- validate(docs,at,out)
+ use names=pool.pool_new()
+ use paths=vec.with_cap<str>(out.files.len)
+ for i..out.files.len:
+  path=out.files[i].path.as_str()
+  paths.push(load_overlay.phys_path(&names,path,win))
+ use linked=vec.with_cap<uint>(entries.len)
+ if !_match_open(out,&entries,paths[..],win,&linked):
+  out.problem=lsp_workspace.ALIAS_CONFLICT
+  return false
+ validate(docs,at,out,linked[..],paths[..])
 
 reply(use docs *lsp.Docs,id_raw,params str,prepare bool) uses io alloc mem:
  at=offset(docs,params)
