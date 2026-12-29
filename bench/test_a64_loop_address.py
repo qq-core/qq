@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Check the AArch64 preheader address and the preserved pop loop results."""
 import argparse
-import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, require_output, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,13 +75,13 @@ def check(qq, temp, objdump):
     runner = direct_runner(TARGET, ROOT)
     if runner is None:
         raise RuntimeError("requires AArch64 Linux or qemu-aarch64")
-    source, executable, receipt = temp / "loop.qq", temp / "loop", temp / "receipt.json"
+    source, executable = temp / "loop.qq", temp / "loop"
     source.write_text(SOURCE)
-    subprocess.run([qq, "build", "--release", "--verify-output", "--receipt", receipt,
-                    "-t", TARGET, "-o", executable, source], check=True)
-    assert json.loads(receipt.read_text())["backend_verified"]
-    output = subprocess.check_output([*runner, executable], timeout=10)
-    assert output == b"1443\n905474581\n", output
+    receipt = subprocess.check_output([qq, "build", "--release", "--verify-output", "--receipt", "-",
+                                       "-t", TARGET, "-o", executable, source], timeout=90)
+    verified_artifact(receipt, executable, TARGET, True)
+    guest = subprocess.run([*runner, executable], capture_output=True, timeout=10)
+    require_output("loop", guest.returncode, guest.stdout, guest.stderr, b"1443\n905474581\n")
     _check_preheader(objdump, executable)
     subprocess.run([qq, "test", "-t", "native", ROOT / "selfhost/tests/a64_loop_address.qq"], check=True)
     print("PASS verified AArch64 loop address, output, branch and liveness controls")

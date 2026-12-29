@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check AArch64 loop parity and the encodings of counter and scalar updates."""
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -9,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
-from direct_host import direct_runner
+from direct_host import direct_runner, require_output, verified_artifact
 from validate_bins import _objdump_cmd
 
 SOURCE = r'''import std/io
@@ -108,8 +109,9 @@ def expected_output() -> str:
     return "\n".join(rows) + "\n"
 
 
-def run(argv: list[str], root: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=90)
+def check_output(name, command, expected):
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=90)
+    require_output(name, result.returncode, result.stdout, result.stderr, expected)
 
 
 def counter_steps(assembly: str) -> list[int]:
@@ -159,32 +161,24 @@ def main() -> int:
     runner = direct_runner("aarch64-linux", ROOT)
     if runner is None:
         parser.error("requires AArch64 Linux or qemu-aarch64")
-    env = {"QQ_STD": str(ROOT / "std")}
-    import os
-    env.update(os.environ)
+    os.environ.setdefault("QQ_STD", str(ROOT / "std"))
     with tempfile.TemporaryDirectory(prefix="qq_a64_unroll_") as temp:
         directory = Path(temp)
         source = directory / "matrix.qq"
         source.write_text(SOURCE, encoding="utf-8")
-        interp = run([qq, "run", "-t", "interp", str(source)], ROOT)
         expected = expected_output()
-        assert interp.returncode == 0 and interp.stdout == expected, (interp.stdout, interp.stderr, expected)
-        stage0 = run([str(args.stage0.resolve()), "run", "-t", "interp", str(source)], ROOT)
-        assert stage0.returncode == 0 and stage0.stdout == expected, (
-            stage0.stdout, stage0.stderr, expected)
+        for compiler in (qq, str(args.stage0.resolve())):
+            check_output(compiler, [compiler, "run", "-t", "interp", source], expected)
         shapes = {}
         for mode, debug in (("release", False), ("release_debug", True)):
             binary = directory / mode
             command = [qq, "build", "--release"]
             if debug:
                 command.append("-g")
-            command += ["-t", "aarch64-linux", "--verify-output", "-o", str(binary), str(source)]
-            build = run(command, ROOT)
-            assert build.returncode == 0, (mode, build.stdout, build.stderr)
-            direct = subprocess.run([*runner, str(binary)], cwd=ROOT, env=env,
-                                    capture_output=True, text=True, timeout=30)
-            assert direct.returncode == 0 and direct.stdout == expected, (
-                mode, direct.stdout, direct.stderr, expected)
+            command += ["-t", "aarch64-linux", "--verify-output", "--receipt", "-", "-o", binary, source]
+            receipt = subprocess.check_output(command, cwd=ROOT, timeout=90)
+            verified_artifact(receipt, binary, "aarch64-linux", True)
+            check_output(mode, [*runner, binary], expected)
             if not debug:
                 continue
             for name in ("probe_dead", "probe_live", "probe_nested", "probe_iv_later_index"):
@@ -200,10 +194,13 @@ def main() -> int:
                 assembly = subprocess.check_output(
                     [_objdump_cmd(), "-d", f"--disassemble-symbols={name}", str(binary)],
                     cwd=ROOT, text=True)
-                assert encodings <= alu_immediates(assembly), (name, assembly)
-        assert shapes["probe_dead"] == [4], shapes
-        for name in ("probe_live", "probe_nested", "probe_iv_later_index"):
-            assert shapes[name] == [1, 1, 1, 1], (name, shapes[name])
+                missing = encodings - alu_immediates(assembly)
+                if missing:
+                    raise ValueError(f"{name} missing {sorted(map(hex, missing))} in {assembly}")
+        for name, steps in shapes.items():
+            expected_steps = [4] if name == "probe_dead" else [1, 1, 1, 1]
+            if steps != expected_steps:
+                raise ValueError(f"{name} counter steps {steps}, expected {expected_steps}")
     print(f"PASS verified AArch64 loop parity, shifted-immediate updates, and counter steps {shapes}")
     return 0
 
