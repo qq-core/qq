@@ -11,16 +11,33 @@ ROOT = Path(__file__).resolve().parents[1]
 HINT = " (use '??' for a fallback or bind the value with 'if value = opt:')"
 OPTIONAL = "maybe() ?uint: none\n"
 TAKE = "take(x uint) uint: x\n"
+REF_HINT = " (import 'std/opt' and bind the pointer with 'if value = opt.as_ref(p):', then use 'value')"
+MUT_HINT = " (import 'std/opt' and bind the pointer with 'if value = opt.as_mut(p):', then use 'value')"
+CONST_HINT = " (start with a mutable optional pointer 'q'. Import 'std/opt' and bind the payload pointer with 'if value = opt.as_mut(q):')"
+ITEM = "struct Item: n uint\n"
+READ = ITEM + "read(p const *Item) uint: p.n\n"
+EDIT = ITEM + "edit(p *Item): p.n+=1\n"
 CASES = (
-    (OPTIONAL + TAKE + "main() uint: take(@maybe())\n", "uint", "?uint", True, (1, "take")),
+    (OPTIONAL + TAKE + "main() uint: take(@maybe())\n", "uint", "?uint", HINT, (1, "take")),
     ("maybe() ?byte: none\npick<T>(x T,n uint) T: x\nmain() byte: pick<byte>(n=2,x=@maybe())\n",
-     "byte", "?byte", True, (2, "pick")),
-    (OPTIONAL + "main() uint:\n return @maybe()\n", "uint", "?uint", True),
-    (OPTIONAL + "main() uint:\n @x uint=maybe()\n x\n", "uint", "?uint", True),
-    ("read(x ?word) uint: @x\n", "uint", "?word", True),
-    ("read(x ?uint) byte: @x\n", "byte", "?uint", False),
-    ("read(x ?str) uint: @x\n", "uint", "?str", False),
-    ("read(x ?str) ?uint: @x\n", "?uint", "?str", False),
+     "byte", "?byte", HINT, (2, "pick")),
+    (OPTIONAL + "main() uint:\n return @maybe()\n", "uint", "?uint", HINT),
+    (OPTIONAL + "main() uint:\n @x uint=maybe()\n x\n", "uint", "?uint", HINT),
+    ("read(x ?word) uint: @x\n", "uint", "?word", HINT),
+    ("read(x ?uint) byte: @x\n", "byte", "?uint", ""),
+    ("read(x ?str) uint: @x\n", "uint", "?str", ""),
+    ("read(x ?str) ?uint: @x\n", "?uint", "?str", ""),
+    (READ + "probe(p *?Item) uint: read(@p)\n", "const *Item", "*?Item", REF_HINT, (1, "read")),
+    (READ + "probe(p const *?Item) uint: read(@p)\n", "const *Item", "const *?Item", REF_HINT, (1, "read")),
+    (EDIT + "probe(p *?Item): edit(@p)\n", "*Item", "*?Item", MUT_HINT, (1, "edit")),
+    (EDIT + "probe(p const *?Item): edit(@p)\n", "*Item", "const *?Item", CONST_HINT, (1, "edit")),
+    (READ + "struct Other: n uint\nprobe(p *?Other) uint: read(@p)\n", "const *Item", "*?Other", "", (1, "read")),
+    ("read(p const *uint) uint: *p\nprobe(p ?*uint) uint: read(@p)\n", "const *uint", "?*uint", HINT, (1, "read")),
+    ("read(p const *?byte) ?byte: *p\nprobe(p *? ?byte) ?byte: read(@p)\n",
+     "const *?byte", "*? ?byte", REF_HINT, (1, "read")),
+    ("read(p const *byte) byte: *p\nprobe(p *? ?byte) byte: read(@p)\n",
+     "const *byte", "*? ?byte", "", (1, "read")),
+    (ITEM + "provide(p *?Item) const *Item: @p\n", "const *Item", "*?Item", REF_HINT),
 )
 REPAIRS = """maybe(present bool) ?word:
  if present: return 4
@@ -37,6 +54,33 @@ main() int uses panic:
  0
 """
 
+POINTER_REPAIRS = """import std/opt
+import std/str
+mut drops=0
+struct Item: text str.Buf
+Item.close() uses alloc state:
+ drops++
+ text.close()
+read(p const *Item) uint: p.text.len
+edit(p *Item) uses alloc: p.text.push("!")
+read_optional(p const *?Item) uint:
+ if value=opt.as_ref(p): return read(value)
+ 0
+edit_optional(p *?Item) uses alloc:
+ if value=opt.as_mut(p): edit(value)
+main() uses alloc state panic:
+ if true:
+  slot ?Item=Item{str.buf_from("abc")}
+  edit_optional(&slot)
+  assert(read_optional(&slot)==4)
+  assert(drops==0)
+ assert(drops==1)
+ absent ?Item=none
+ edit_optional(&absent)
+ assert(read_optional(&absent)==0)
+ assert(drops==1)
+"""
+
 
 def check(tool, work):
     source = work / "main.qq"
@@ -46,21 +90,28 @@ def check(tool, work):
         return subprocess.run([tool, *flags, source.name], cwd=work, env=settings,
                               capture_output=True, text=True, timeout=20)
 
-    for marked, want, got, hinted, *callee in CASES:
+    for marked, want, got, hint, *callee in CASES:
         offset = marked.index("@")
         line = marked.count("\n", 0, offset) + 1
         column = offset - marked.rfind("\n", 0, offset)
         source.write_text(marked.replace("@", ""))
-        result = run("check", "--json")
-        report = json.loads(result.stdout)
         prefix = f"argument {callee[0][0]} of '{callee[0][1]}' expects" if callee else "type mismatch: expected"
-        message = f"{prefix} '{want}', got '{got}'" + (HINT if hinted else "")
-        rows = [(e["code"], e["file"], e["line"], e["col"], e["msg"]) for e in report["errors"]]
-        assert result.returncode == 1 and report["ok"] is False, (tool, result)
-        assert rows == [("E116", source.name, line, column, message)], (tool, source.read_text(), rows)
-    source.write_text(REPAIRS)
-    result = run("run", "-t", "native")
-    assert result.returncode == 0 and not result.stdout and not result.stderr, (tool, result)
+        for flags in ((), ("--freestanding",)):
+            result = run("check", "--json", *flags)
+            report = json.loads(result.stdout)
+            advice = "" if flags and hint in (REF_HINT, MUT_HINT, CONST_HINT) else hint
+            message = f"{prefix} '{want}', got '{got}'" + advice
+            rows = [(e["code"], e["file"], e["line"], e["col"], e["msg"]) for e in report["errors"]]
+            if result.returncode != 1 or report["ok"] is not False:
+                raise AssertionError((tool, result))
+            expected = [("E116", source.name, line, column, message)]
+            if rows != expected:
+                raise AssertionError((tool, flags, marked, expected, rows))
+    for program in (REPAIRS, POINTER_REPAIRS):
+        source.write_text(program)
+        result = run("run", "-t", "native")
+        if result.returncode or result.stdout or result.stderr:
+            raise AssertionError((tool, result))
 
 
 if __name__ == "__main__":
@@ -71,4 +122,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="qq-optional-hint-") as tmp:
         for tool in (args.qqc, args.qq):
             check(tool.resolve(), Path(tmp))
-    print("PASS five optional payload hints, three mismatch controls and both repairs in each compiler")
+    print("PASS optional value and optional pointer hints and repairs in both compilers")

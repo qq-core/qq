@@ -185,10 +185,8 @@ impl Checker<'_> {
             Some((name, i)) => format!("argument {} of '{name}' expects '{want}', got '{got}'", i + 1),
             None => format!("type mismatch: expected '{want}', got '{got}'"),
         };
-        if let Ty::Opt(inner) = *self.types.get(from)
-            && !matches!(self.types.get(to), Ty::Opt(_)) && self.types.can_widen(inner, to)
-        {
-            msg.push_str(" (use '??' for a fallback or bind the value with 'if value = opt:')");
+        if let Some(hint) = self.optional_mismatch_hint(from, to) {
+            msg.push_str(hint);
             return msg;
         }
         // Cast to the payload. A plain value can widen to its optional type.
@@ -216,6 +214,24 @@ impl Checker<'_> {
             }
         }
         msg
+    }
+
+    fn optional_mismatch_hint(&self, from: TyId, to: TyId) -> Option<&'static str> {
+        match (self.types.get(from), self.types.get(to)) {
+            (Ty::Opt(inner), want) if !matches!(want, Ty::Opt(_)) && self.types.can_widen(*inner, to) => {
+                Some(" (use '??' for a fallback or bind the value with 'if value = opt:')")
+            }
+            (Ty::Ptr { is_const: source_const, inner: slot }, Ty::Ptr { is_const: target_const, inner: want })
+                if !self.freestanding && matches!(self.types.get(*slot), Ty::Opt(payload) if payload == want) =>
+            {
+                Some(match (*source_const, *target_const) {
+                    (_, true) => " (import 'std/opt' and bind the pointer with 'if value = opt.as_ref(p):', then use 'value')",
+                    (false, false) => " (import 'std/opt' and bind the pointer with 'if value = opt.as_mut(p):', then use 'value')",
+                    (true, false) => " (start with a mutable optional pointer 'q'. Import 'std/opt' and bind the payload pointer with 'if value = opt.as_mut(q):')",
+                })
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn missing_result(&mut self, arena: &Arena, fi: usize, sig: Span, body: &[StmtId], value: bool) {

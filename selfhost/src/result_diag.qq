@@ -138,3 +138,15 @@ pkg condition_type_message(sm *Sema, got uint) str uses alloc mem:
  else: ""
  msg = f"condition must have type 'bool', got '{sm.fmt_ty(got)}'{hint}"
  sm.ctx.sp.take(&msg)
+
+pkg optional_mismatch_hint(sm const *Sema,fr,to uint) ?str:
+ src=sm.tys[fr]
+ dst=sm.tys[to]
+ if src.kind==K_OPT&&dst.kind!=K_OPT&&sm.can_widen(src.a,to):
+  return " (use '??' for a fallback or bind the value with 'if value = opt:')"
+ if sm.freestanding||src.kind!=K_PTR||dst.kind!=K_PTR: return none
+ slot=sm.tys[src.a]
+ if slot.kind!=K_OPT||slot.a!=dst.a: return none
+ if dst.flag: return " (import 'std/opt' and bind the pointer with 'if value = opt.as_ref(p):', then use 'value')"
+ if src.flag: return " (start with a mutable optional pointer 'q'. Import 'std/opt' and bind the payload pointer with 'if value = opt.as_mut(q):')"
+ " (import 'std/opt' and bind the pointer with 'if value = opt.as_mut(p):', then use 'value')"
