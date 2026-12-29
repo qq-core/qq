@@ -5,7 +5,7 @@ description: Write, review, debug and test qq programs.
 
 # Working in qq
 
-Check `qq --version` and use the project SDK. Start at the task file or `qq.toml`. Test changes with `test "..."`. Split apps over 600 lines by task. Import siblings with `import parse`.
+Use the project SDK (`qq --version`). Start at the task file or `qq.toml`. Add `test "..."`. Split apps over 600 lines by task. `import parse` loads a sibling.
 
 ## Syntax
 
@@ -27,13 +27,14 @@ Check `qq --version` and use the project SDK. Start at the task file or `qq.toml
 - Public callers declare effects such as `uses io alloc`. Raw pointer arithmetic and loads need `mem` or `trust`. `trust` masks only `mem`.
 - Use `Send` across threads. `par.shared` also needs `Sync` (E134). Share `Chan<T>` via `par.shared(sync.chan<T>(cap))`. Clone per worker and use `.as_ref()`. `SharedLock.mutate` updates. `.with_mut()` needs a `Send` result. End `.as_mut()` borrows before `.close()` on a named `.lock()` guard.
 - `group.go(run_job, .{title=title body=body})?` moves a job to a worker. In the worker, `job.title.take()` transfers a `Buf`. `use group=par.scope()` joins on scope exit.
-- `url.decode(s)?` from `std/url` decodes percent escapes and keeps `+`. `str.is_utf8(s)` checks UTF-8. `json.obj_iter` yields raw keys. `fs.DirList` names borrow the list.
+- `url.decode(s)?` (`std/url`) decodes percent escapes and keeps `+`. `str.is_utf8(s)` checks UTF-8. `json.obj_iter` yields raw keys. `fs.DirList` names borrow the list.
 
-## Find standard library APIs
+## Standard library
 
-- `qq doc --compact std/owned_set std/html std/csv std/deflate std/zstd`. `qq guide std json`.
-- `Vec` and `str` use `.len`. `OwnedStrMap`, `OwnedStrSet`, `StrSet`, `DirList` and `csv.Row` use `.len()`. `v.get(i)` copies or traps. `v?[i]` optionally copies. `v.at(i)` optionally borrows. `v.as_const_slice()` borrows a slice.
-- `qq find "read line"`, `qq explain E123`, [ai.txt](../../ai.txt).
+- `qq doc --compact std/fs`, `qq guide std json`, `qq find "read line"`, `qq explain E123`.
+- For JSON Lines (`std/json_pull`), start `p=json_pull.pull(line)` for each line from `str.lines(s)`. Read one complete value and check `p.finish()`.
+- In POSIX executables (`std/signal`, `net.Poller`), check `signal.install()` before `n=p.wait(-1)?`. Stop on `p.interrupted()` even with ready sockets. Windows console events have no wake descriptor.
+- `Vec` and `str` use `.len`. `OwnedStrMap`, `OwnedStrSet`, `StrSet`, `DirList` and `csv.Row` use `.len()`. `v.get(i)` copies or traps. `v?[i]` optionally copies, `v.at(i)` optionally borrows. `v.as_const_slice()` borrows.
 - Start at `i=0`. `unicode.next_grapheme(s,&i)?` borrows one cluster.
 
 <!-- qq guide std -->
@@ -113,13 +114,11 @@ test "each worker increments once":
  assert(total()? ==4)
 ```
 
-## Verify a change
+## Verify
 
-- Run `qq check --warn-leaks --dead FILE`, `qq test -t interp --strict-borrows FILE`, `qq d FILE`. `qq test specs -k NAME` filters recursively.
-- Expect `invalid` with `_=parse("bad") catch { invalid: return }?` then `assert(false)`. Other tags fail via `?`.
-- `qq fmt --check FILE` checks, `-w` writes. Rebuild with `--no-cache`. `qq safety --json FILE` lists obligations.
-- `qq profile --json FILE` samples Linux x64 and ARM64 programs.
-- On Linux, VS Code supports F5 and **qq: Debug Test**. `qq dap` launch takes `program` and optional `test`.
-- Run `qq add SOURCE --dry-run --json` and `qq pkg-verify --json`. Minimize `[allow-unsafe]` grants.
+- `qq check --warn-leaks --dead FILE`, `qq test -t interp --strict-borrows FILE`, `qq d FILE`.
+- Expect `invalid` with `_=parse("bad") catch { invalid: return }?` then `assert(false)`.
+- `qq fmt --check FILE` checks. `-w` writes. `--no-cache` rebuilds. `qq safety --json FILE` lists obligations.
+- `qq add SOURCE --dry-run --json`, `qq pkg-verify --json`. Minimize `[allow-unsafe]` grants.
 
-See [language rules](../../SPEC.md) and [module contracts](../../STABILITY.md).
+[`qq profile` and `qq dap`](../../ai.txt) | [Language rules](../../SPEC.md) | [Module contracts](../../STABILITY.md)
