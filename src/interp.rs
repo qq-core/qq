@@ -1,4 +1,4 @@
-use crate::interp_rt::{GuestSock, Monotonic, fmt_f64_g15};
+use crate::interp_rt::{GuestSock, Monotonic, fmt_f64_g15, retry_on_interrupt};
 use crate::mir::{Local, MirProgram, RuntimeFn, TRAP_OOM, Term};
 use crate::types::FnId;
 use std::collections::HashMap;
@@ -299,7 +299,8 @@ impl<'a> Vm<'a> {
                     self.require_os()?;
                     let r = self.slice_range(arg(1), arg(2))?;
                     if fd >= SOCK_FD_BASE { return Some(self.rt_sock_write(fd, r)); }
-                    Some(self.files.get_mut(&fd).and_then(|f| f.write(&self.mem[r]).ok())
+                    let buf = &self.mem[r];
+                    Some(self.files.get_mut(&fd).and_then(|f| retry_on_interrupt(|| f.write(buf)).ok())
                         .map_or(u64::MAX, |k| k as u64))
                 }
             },
@@ -310,7 +311,9 @@ impl<'a> Vm<'a> {
                 self.check_write(r.start, r.len())?;
                 if fd == 0 { return Some(crate::interp_rt::read_stdin(&mut self.stdin, &mut self.mem[r])); }
                 if fd >= SOCK_FD_BASE { return Some(self.rt_sock_read(fd, r)); }
-                Some(self.files.get_mut(&fd).and_then(|f| f.read(&mut self.mem[r]).ok()).map_or(u64::MAX, |k| k as u64))
+                let buf = &mut self.mem[r];
+                Some(self.files.get_mut(&fd).and_then(|f| retry_on_interrupt(|| f.read(buf)).ok())
+                    .map_or(u64::MAX, |k| k as u64))
             }
             OpenFd => { self.require_os()?; self.rt_open_fd(arg(0), arg(1), arg(2), arg(3)) }
             CloseFd => {

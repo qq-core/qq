@@ -40,13 +40,17 @@ fn socket_interrupted(e: &std::io::Error) -> bool {
     e.kind() == ErrorKind::Interrupted || (cfg!(windows) && e.raw_os_error() == Some(WSAEINTR))
 }
 
-fn socket_io_result(mut op: impl FnMut() -> std::io::Result<usize>) -> u64 {
+pub(crate) fn retry_on_interrupt<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     loop {
         match op() {
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            result => return socket_result(result),
+            result => return result,
         }
     }
+}
+
+fn socket_io_result(op: impl FnMut() -> std::io::Result<usize>) -> u64 {
+    socket_result(retry_on_interrupt(op))
 }
 
 const WOULD_BLOCK: u64 = (-11_i64) as u64;
