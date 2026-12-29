@@ -343,6 +343,16 @@ impl Checker<'_> {
         self.pending_mono.push(PendingMono { fid, mi, reqs: tmpl.reqs.clone(), ens: tmpl.ens.clone(), body: tmpl.body.clone(), subst });
     }
 
+    // Compare source annotations, since unrelated types can equal a concrete type argument.
+    pub(super) fn generic_parameter_type(&self, fid: FnId, index: usize) -> bool {
+        let Some(subst) = self.fn_type_subst.get(&fid) else { return false; };
+        let sig = &self.fns[fid.0 as usize];
+        self.modules[sig.module].decls.iter().any(|decl| {
+            matches!(decl, Decl::Fn(f) if f.span == sig.span && f.params.get(index).is_some_and(|p|
+                subst.keys().any(|name| mentions(&p.ty, name))))
+        })
+    }
+
     pub(super) fn emit_mono_limit(&mut self, span: Span, report: bool) {
         self.mono_error(span, report, "monomorphization depth limit exceeded");
     }

@@ -62,6 +62,25 @@ _emit(sm *Sema, at, base SourceLoc, msg, reason str) uses alloc mem io:
  if at.file!=base.file || at.line!=base.line || at.col!=base.col: origin=base
  err_fix_at(sm.ctx,"E116",at.file,at.line,at.col,msg,FX_NONE,0,"",origin=origin,origin_reason=reason)
 
+// Use the resolved local slot so a shadowing declaration keeps its own type.
+_generic_parameter_type(sm const *Sema,fid,id uint) bool:
+ if fid>=sm.fns.len||id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
+ f=&sm.fns[fid];e=&sm.einfo[id]
+ if f.decl==0||f.sub_n==0||e.rk!=RK_LOCAL||e.r1>=f.par_n: return false
+ if sm.fparams[f.par_s+e.r1].origin!=0: return false
+ fd=&sm.ctx.fndecls[(f.decl as uint)-1]
+ if e.r1>=fd.par_n: return false
+ ty=sm.ctx.params[fd.par_s+e.r1].ty
+ for j..f.sub_n:
+  if mono_closure.mentions(sm.ctx,ty,sm.substs[f.sub_s+j].name): return true
+ false
+
+pkg generic_parameter_origin(sm const *Sema,fid,id uint,at SourceLoc) ?SourceLoc:
+ inst=SourceLoc{sm.cur_inst_file sm.cur_inst_line sm.cur_inst_col}
+ if inst.line==0||(inst.file==at.file&&inst.line==at.line&&inst.col==at.col): return none
+ if _generic_parameter_type(sm,fid,id): return inst
+ none
+
 pkg missing_catch_value(sm *Sema, at SourceLoc, ty uint) uses alloc mem io:
  end=if tuple_chk.tuple_sid(sm,ty)!=NO: "exit. Use '_ =' to discard the whole result" else: "diverge"
  msg=f"catch arm must yield a value of type '{sm.fmt_ty(ty)}' or {end}"

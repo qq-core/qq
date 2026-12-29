@@ -76,7 +76,7 @@ pub(super) enum ImplicitField { SelfField(StructId, usize), WithField(usize, Str
 
 // Keep loop bindings read-only across captures without qualifying copied values.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum BindingKind { Local, Zero(ExprId), Loop { fits_int: bool }, Receiver, WithVal, Closure(u32, Option<ExprId>), FnValue(ExprId) }
+pub(super) enum BindingKind { Local, MonoParam(usize), Zero(ExprId), Loop { fits_int: bool }, Receiver, WithVal, Closure(u32, Option<ExprId>), FnValue(ExprId) }
 impl BindingKind {
     pub(super) fn immutable(self) -> bool { matches!(self, Self::Loop { .. } | Self::Receiver | Self::WithVal) }
 }
@@ -107,6 +107,7 @@ pub(super) struct FnCtx {
     pub captures: Vec<ScopeBinding>,
     pub withs: Vec<WithBinding>,
     pub type_subst: FxMap<String, TyId>,
+    pub generic_parameter_reads: FxMap<ExprId, usize>,
     pub used_effects: Effects,
     pub type_effects: Effects,
     pub raised_errs: ErrSet,
@@ -151,6 +152,7 @@ impl FnCtx {
         self.tail_mode = MODE_VAL;
         self.scopes.clear(); self.read_only.clear(); self.captures.clear(); self.withs.clear();
         if !self.type_subst.is_empty() { self.type_subst.clear(); }
+        if !self.generic_parameter_reads.is_empty() { self.generic_parameter_reads.clear(); }
         (self.used_effects, self.type_effects) = (Effects::EMPTY, Effects::EMPTY);
         if !self.raised_errs.is_empty() { self.raised_errs.clear(); }
         (self.trust_blocks, self.has_arena_trust, self.sole_write) = (0, false, false);

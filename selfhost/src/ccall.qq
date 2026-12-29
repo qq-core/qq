@@ -324,6 +324,9 @@ check_resolved_expr(fc *chk.FnCtx, eid,fr,to,fi,ln,col uint, name str="", index 
     msg = suggest.type_mismatch(sm,eid,fr,to,name,index,callee)
     if decl = zero.declaration(fc,assignment):
      err_fix_at(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg),FX_NONE,0,"",origin=decl,origin_reason="local inferred as 'uint' from this zero initializer")
+    elif at=result_diag.generic_parameter_origin(sm,fc.fn_id,eid,SourceLoc{fi ln col}):
+     text=sm.ctx.sp.take(&msg)
+     err_fix_at(sm.ctx,"E116",fi,ln,col,text,FX_NONE,0,"",origin=at,origin_reason="generic function instantiated here")
     else: diag_buffer.emit(sm.ctx,"E116",fi,ln,col,&msg)
   return fr
  ft = sm.tys[fr]

@@ -157,6 +157,11 @@ impl Checker<'_> {
             };
             if let Some(at) = origin {
                 self.emit_result_error(span, at, msg, "local inferred as 'uint' from this zero initializer");
+            } else if let Some(at) = self.cur_inst_span
+                && let Some((&index, fid)) = ctx.generic_parameter_reads.get(&eid).zip(ctx.fn_id)
+                && self.generic_parameter_type(fid, index)
+            {
+                self.emit_result_error(span, at, msg, "generic function instantiated here");
             } else {
                 self.diags.error("E116", span, msg);
             }

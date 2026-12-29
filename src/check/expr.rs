@@ -449,7 +449,13 @@ impl Checker<'_> {
 
     fn check_ident(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, name: &str, (exp_in, mode): (Option<TyId>, u8), span: Span) -> TyId {
         let as_callee = mode & MODE_CALLEE != 0;
-        if let Some(t) = ctx.lookup(name) { if ctx.report { self.expr_res.insert(id, ExprRes::Local(name.to_string())); } return t; }
+        if let Some(&(_, ty, kind)) = ctx.local(name) {
+            if ctx.report {
+                self.expr_res.insert(id, ExprRes::Local(name.to_string()));
+                if let BindingKind::MonoParam(i) = kind { ctx.generic_parameter_reads.insert(id, i); }
+            }
+            return ty;
+        }
         if let Some((ci, t, is_s)) = ctx.lookup_capture(name) { if ctx.report { self.expr_res.insert(id, ExprRes::Capture(ci, is_s)); } return t; }
         if let Some(im) = self.lookup_implicit_field(ctx, name) {
             let t = self.implicit_field_ty(im);
