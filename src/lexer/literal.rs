@@ -212,9 +212,6 @@ impl Lexer<'_> {
         let c = self.bytes[self.i];
         self.i += 1;
         match c {
-            b'n' => b'\n',
-            b'r' => b'\r',
-            b't' => b'\t',
             b'0' => 0,
             b'\\' => b'\\',
             b'"' => b'"',
@@ -238,6 +235,9 @@ impl Lexer<'_> {
                 c
             }
             _ => {
+                if let Some(byte) = super::escaped_whitespace(c) {
+                    return byte;
+                }
                 let ch_start = self.i - 1;
                 let ch = self.src[ch_start..].chars().next().unwrap_or(c as char);
                 self.i = ch_start + ch.len_utf8();

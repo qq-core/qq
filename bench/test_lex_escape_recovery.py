@@ -41,6 +41,11 @@ FSTR_UNICODE = (r"Unsupported Unicode escape in f-string text. Use UTF-8 or \xHH
 FSTR_BYTES = r'''main() uses alloc:
  got=f"\n\r\t\0\\\"\'\x00\xFf\x7b\x7D{{}}:{1:02x}"
  assert(got.as_str()=="\n\r\t\0\\\"\'\x00\xFF{}{}:01")
+ vt,ff=('\v','\f')
+ assert(vt==11 && ff==12 && "\v\f"=="\x0b\x0c")
+ assert(r"\v\f"=="\\v\\f")
+ controls=f"\v{ff:c}\f{f\"{vt:c}\v\"}{\"\f\"}"
+ assert(controls.as_str()=="\x0b\x0c\x0c\x0b\x0b\x0c")
  nested=f"{f\"café{4}\\q\"}"
  assert(nested.as_str()=="café4\\q")
  assert("\\u0073"==r"\u0073" && "\\u0073"!="s")

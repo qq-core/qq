@@ -49,6 +49,32 @@ main() bool:
             (integer)))))))
 
 ==================
+ASCII control escapes
+==================
+vertical_tab() byte: '\v'
+control_text() str: "\v\f"
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (named_type
+      (identifier))
+    (block
+      (character
+        (escape))))
+  (function_declaration
+    (identifier)
+    (parameters)
+    (named_type
+      (identifier))
+    (block
+      (string
+        (escape)
+        (escape)))))
+
+==================
 Record braces inside format fields
 ==================
 render(n uint) str:

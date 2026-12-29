@@ -42,6 +42,17 @@ pub(crate) fn lex_at(file: FileId, src: &str, base: usize, diags: &mut DiagBag) 
     lex_input(file, src, base, true, diags)
 }
 
+pub(crate) fn escaped_whitespace(c: u8) -> Option<u8> {
+    match c {
+        b'n' => Some(b'\n'),
+        b'r' => Some(b'\r'),
+        b't' => Some(b'\t'),
+        b'v' => Some(b'\x0b'),
+        b'f' => Some(b'\x0c'),
+        _ => None,
+    }
+}
+
 fn lex_input(file: FileId, src: &str, base: usize, interpolation: bool, diags: &mut DiagBag) -> Vec<Token> {
     let mut lx = Lexer {
         file,

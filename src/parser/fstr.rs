@@ -17,10 +17,10 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 fn read_text_escape(s: &[u8]) -> Option<(u8, usize)> {
+    if let Some(byte) = s.first().and_then(|&c| crate::lexer::escaped_whitespace(c)) {
+        return Some((byte, 1));
+    }
     Some((match s {
-        [b'n', ..] => b'\n',
-        [b'r', ..] => b'\r',
-        [b't', ..] => b'\t',
         [b'0', ..] => 0,
         [b'\\', ..] => b'\\',
         [b'"', ..] => b'"',
