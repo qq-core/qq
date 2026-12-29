@@ -52,7 +52,8 @@ PARSER_CONTROLS = (
 
 def check(exe, source):
     row = json.loads(run(exe, source, "check", "--json").stdout)
-    assert row["ok"] is True, (exe, row)
+    if row["ok"] is not True:
+        raise AssertionError((exe, row))
 
 
 def signatures(exe, source):
@@ -69,13 +70,18 @@ def signatures(exe, source):
         "factory": callback,
         "callback": f"fn() ({callback})",
     }.items():
-        assert fns[name]["params"][0]["ty"] == label, (exe, name, fns[name])
-    assert fns["factory"]["ret"] == callback and fns["factory"]["err_payloads"] == {"outer": "byte"}, fns
-    assert fns["legacy"]["ret"] == "OwnedFn() uint" and fns["legacy"]["err_payloads"] == {"outer": "byte"}, fns
-    assert fns["braced"]["ret"] == "OwnedFn() uint" and fns["braced"]["errs"] == ["outer"], fns
+        if fns[name]["params"][0]["ty"] != label:
+            raise AssertionError((exe, name, fns[name]))
+    if fns["factory"]["ret"] != callback or fns["factory"]["err_payloads"] != {"outer": "byte"}:
+        raise AssertionError(fns)
+    if fns["legacy"]["ret"] != "OwnedFn() uint" or fns["legacy"]["err_payloads"] != {"outer": "byte"}:
+        raise AssertionError(fns)
+    if fns["braced"]["ret"] != "OwnedFn() uint" or fns["braced"]["errs"] != ["outer"]:
+        raise AssertionError(fns)
     plain = run(exe, source, "sigs", "--no-deps").stdout
     factory = next(line for line in plain.splitlines() if line.startswith("factory("))
-    assert f") ({callback})!outer(byte)" in factory, (exe, factory)
+    if f") ({callback})!outer(byte)" not in factory:
+        raise AssertionError((exe, factory))
 
 
 def alias_layout(compilers, source):
@@ -91,9 +97,12 @@ struct Sized: raw [Width]byte
         aliases = {alias["name"]: alias["err_payloads"] for alias in module["err_aliases"]}
         records = {record["name"]: record for record in module["structs"]}
         nested = "OwnedFn() uint!overflow(byte[24])"
-        assert aliases == {"Outer": {"nested": nested}, "Inner": {"overflow": "byte[24]"}}, (exe, aliases)
-        assert records["Holder"]["size"] == records["Sized"]["size"] == 24, (exe, records)
-        assert records["Holder"]["fields"][0]["ty"] == f"OwnedFn() uint!nested({nested})", (exe, records)
+        if aliases != {"Outer": {"nested": nested}, "Inner": {"overflow": "byte[24]"}}:
+            raise AssertionError((exe, aliases))
+        if (records["Holder"]["size"], records["Sized"]["size"]) != (24, 24):
+            raise AssertionError((exe, records))
+        if records["Holder"]["fields"][0]["ty"] != f"OwnedFn() uint!nested({nested})":
+            raise AssertionError((exe, records))
     # Declaration order must not change the expansion of a nested contract.
     kinds = ("OwnedFn", "Fn", "fn")
     for kind in kinds:
@@ -103,14 +112,16 @@ struct Sized: raw [Width]byte
             check(exe, source)
             module, = json.loads(run(exe, source, "sigs", "--json", "--layout", "--no-deps").stdout)["modules"]
             outer = next(a for a in module["err_aliases"] if a["name"] == "Outer")
-            assert outer["err_payloads"] == {"nested": f"{kind}() uint!end|wait"}, (exe, outer)
+            if outer["err_payloads"] != {"nested": f"{kind}() uint!end|wait"}:
+                raise AssertionError((exe, outer))
 
         # Include cycles that cross callable kinds in either direction.
         for other in kinds:
             source.write_text(f"type Outer=nested({inner})\ntype Inner=other({other}() uint!Outer)\n", encoding="utf-8")
             for exe in compilers:
                 errors = [(code, line) for code, line, _, _ in diagnostics(exe, source)]
-                assert sorted(errors) == [("E117", 1), ("E117", 2)], (exe, kind, other, errors)
+                if sorted(errors) != [("E117", 1), ("E117", 2)]:
+                    raise AssertionError((exe, kind, other, errors))
 
 
 def complexity_cases():
@@ -143,7 +154,8 @@ def type_limits(compilers, source):
                 continue
             row = json.loads(run(exe, source, "check", "--json", status=1).stdout)
             errors = [(error["code"], error["msg"]) for error in row["errors"]]
-            assert errors == [("E020", message)], (exe, row)
+            if errors != [("E020", message)]:
+                raise AssertionError((exe, row))
 
 
 def rejections(compilers, source):
@@ -152,10 +164,11 @@ def rejections(compilers, source):
         results = []
         for exe in compilers:
             errors = diagnostics(exe, source)
-            assert len(errors) == 1 and errors[0][0] == "E116", (exe, name, errors)
-            assert reason in errors[0][3], (exe, name, errors)
+            if len(errors) != 1 or errors[0][0] != "E116" or reason not in errors[0][3]:
+                raise AssertionError((exe, name, errors))
             results.append(errors)
-        assert results[0] == results[1], (name, results)
+        if results[0] != results[1]:
+            raise AssertionError((name, results))
 
 
 def nominal_mismatches(compilers, source):
@@ -181,7 +194,8 @@ def nominal_mismatches(compilers, source):
     source.write_text(imports + "".join(declarations + calls), encoding="utf-8")
     for exe in compilers:
         errors = diagnostics(exe, source)
-        assert errors == expected, (exe, expected, errors)
+        if errors != expected:
+            raise AssertionError((exe, expected, errors))
 
 
 def rejected_operand_diagnostics(compilers, source):
@@ -199,7 +213,8 @@ reject(cb OwnedFn(uint) uint!) uint uses alloc:
         source.write_text(program, encoding="utf-8")
         for exe in compilers:
             errors = diagnostics(exe, source)
-            assert errors == [invalid, operand_error], (exe, errors)
+            if errors != [invalid, operand_error]:
+                raise AssertionError((exe, errors))
 
 
 def run_closed(compilers, source):
@@ -247,7 +262,8 @@ main() uses alloc state panic:
     ):
         source.write_text(program + "\n", encoding="utf-8")
         rows = [diagnostics(exe, source) for exe in compilers]
-        assert rows[0] == rows[1] and [e[0] for e in rows[0]] == [code], (program, rows)
+        if rows[0] != rows[1] or [e[0] for e in rows[0]] != [code]:
+            raise AssertionError((program, rows))
 
 
 def committed_sites(compilers):
@@ -272,11 +288,13 @@ anchor(): return
         result = run(qq, source, "test", "--doc", "--json", status=int(issue is not None))
         row = json.loads(result.stdout)
         case, = row["cases"]
-        assert case["ok"] == (issue is None) and row["total"] == 1, (suffix, row)
+        if case["ok"] != (issue is None) or row["total"] != 1:
+            raise AssertionError((suffix, row))
         if issue:
-            assert case["name"] == "<doc>" and issue in result.stderr, (suffix, result)
-        else:
-            assert case["name"] == "callable declaration" and not result.stderr, (suffix, result)
+            if case["name"] != "<doc>" or issue not in result.stderr:
+                raise AssertionError((suffix, result))
+        elif case["name"] != "callable declaration" or result.stderr:
+            raise AssertionError((suffix, result))
 
 
 def gates(compilers, source):
@@ -293,7 +311,8 @@ test "infallible body": assert(true)
             check(exe, source)
             for args in (("run", "-t", "interp"), ("build", "-t", "native", "-o", "out"), ("test", "-t", "interp")):
                 out = run(exe, source, *args, status=1)
-                assert CALLABLE_GATE in out.stdout + out.stderr, (exe, suffix, args, out.stdout, out.stderr)
+                if CALLABLE_GATE not in out.stdout + out.stderr:
+                    raise AssertionError((exe, suffix, args, out.stdout, out.stderr))
     source.with_name("errors.qq").write_text("type Read=retry|timeout\ntype Slow=timeout\n", encoding="utf-8")
     source.write_text("""import errors as p
 type Status=timeout(uint)
@@ -336,7 +355,8 @@ def main():
             source.write_text(SIGNATURES, encoding="utf-8")
             formatted = run(compilers[1], source, "fmt", style).stdout
             source.write_text(formatted, encoding="utf-8")
-            assert run(compilers[1], source, "fmt", style).stdout == formatted, style
+            if run(compilers[1], source, "fmt", style).stdout != formatted:
+                raise AssertionError(style)
             for exe in compilers:
                 signatures(exe, source)
         for program in PARSER_CONTROLS:
