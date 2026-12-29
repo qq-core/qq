@@ -38,7 +38,45 @@ def _caller_ranges(reader):
         yield f"range_{name}", source, [("E132", 12, 4)]
 
 
+def _array_outputs():
+    packet = """import std/bytes
+struct Packet: data byte[2]
+Packet.fill(s *Packet):
+ s.data[0]=97
+ _=bytes.copy_slice(data[..],s.data[..])
+main():
+ r Packet
+ s Packet
+ for i..2: r.fill(&s)
+ assert(r.data[0]==97)
+"""
+    yield "array_output", packet, False
+    yield "array_twice", packet.replace("for i..2: ", "r.fill(&s)\n "), False
+    args = "data[..],s.data[..]"
+    dynamic = packet.replace("s.data[0]=97", "n=1 as uint\n s.data[n-1]=s.data[1]+97")
+    yield "array_named", dynamic.replace(args, "src=s.data[..n],dst=data[..n]"), False
+    yield "array_store", packet.replace(" s.data[0]", " data[1]=s.data[1]\n s.data[0]"), False
+    same = packet.replace(" s Packet\n", "").replace("r.fill(&s)", "r.fill(&r)")
+    yield "array_same", same, [("E132", 8, 12)]
+    yield "array_reversed", packet.replace(args, "s.data[..],data[..]"), [("E132", 9, 12)]
+    saved = packet.replace(" for i", " t=&s\n for i").replace("r.fill(&s)", "r.fill(t)")
+    yield "array_indirect", saved, [("E130", 10, 12), ("E130", 11, 9)]
+    old = packet.replace(" for i", " v=s.data[..]\n for i").replace("assert(r.data[0]==97)", "_=v[0]")
+    yield "array_prior", old, [("E130", 11, 4)]
+    unpack = packet.replace("byte[2]", "byte[16]").replace(
+        "assert(r.data[0]==97)", "_=extract(r.data[..])\nextract(dst bytes) byte: trust { (*(dst.ptr as *str))[0] }")
+    yield "array_unpack", unpack, [("E130", 9, 12), ("E130", 10, 12)]
+    copier = """copy_slice(dst bytes,src const []byte) uint:
+ n=src.len
+ n min=dst.len
+ trust { if n>0: memcpy(dst.ptr,src.ptr,n) }
+ dst[0] as uint"""
+    observe = packet.replace("import std/bytes", copier).replace("bytes.copy_slice", "copy_slice")
+    yield "array_observe", observe, [("E130", 13, 12), ("E130", 14, 9)]
+
+
 def _cases():
+    yield from _array_outputs()
     reader = """import std/bytes
 import std/io
 struct Reader: src str, flag bool

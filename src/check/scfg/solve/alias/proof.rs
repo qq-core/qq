@@ -45,7 +45,7 @@ fn copy_value(c: &Checked, id: ExprId, depth: u8, descriptors: bool) -> bool {
     }
 }
 
-fn copies_bytes(c: &Checked, fid: u32) -> bool {
+pub(in crate::check::scfg::solve) fn copies_bytes(c: &Checked, fid: u32) -> bool {
     use crate::ast::{AssignOp, Stmt};
     let Some(f) = c.fns.get(fid as usize) else { return false };
     let [(dst, dt, false), (src, st, false)] = f.params.as_slice() else { return false };

@@ -94,7 +94,7 @@ pkg reserved_sibling(sm *Sema,key,base uint,writes const *Vec<uint>) bool:
   if !direct||sm.is_ptr(b.ty)||sm.is_ptr(t)||!is_scalar_ty(sm,elem)||!is_scalar_ty(sm,item): return true
  false
 
-_copies_bytes(sm *Sema,fid uint) bool:
+pkg copies_bytes(sm *Sema,fid uint) bool:
  if fid>=sm.fns.len: return false
  f=sm.fns[fid];ctx=sm.ctx
  if f.recv!=NO||f.par_n!=2||f.fallible||f.ret!=T_U64||f.req_n!=0||f.ens_n!=0||f.body_n!=4: return false
@@ -169,7 +169,7 @@ pkg byte_windows(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp) bool:
  eid=op.origin_expr;e=sm.ctx.exprs[eid];ce=sm.einfo[e.a];f=sm.fns[cfg.fn_id]
  if ce.rk!=RK_FN||f.has_trust||f.has_arena_trust||((f.decl_eff|f.inf_eff) & EFF_MEM)!=0: return false
  dst,src=_copy_args(sm,eid)
- if dst==NO||!_copies_bytes(sm,ce.r1)||!_input_bytes(sm,cfg,st,src): return false
+ if dst==NO||!copies_bytes(sm,ce.r1)||!_input_bytes(sm,cfg,st,src): return false
  key=local_root_key(sm,cfg.fn_id,sm.einfo[dst].r1);ty=sm.einfo[dst].ty
  // An incoming view cannot reach storage allocated in this frame.
  key_root_kind(key)==SC_ROOT_LOCAL&&ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY&&sm.tys[ty].a==T_U8

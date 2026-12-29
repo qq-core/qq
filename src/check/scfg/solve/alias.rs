@@ -4,7 +4,7 @@ pub(super) mod table;
 mod expr_borrows;
 use expr_borrows::push_expr_borrows;
 mod key;
-mod proof;
+pub(super) mod proof;
 mod read;
 mod read_fields;
 mod reservation;

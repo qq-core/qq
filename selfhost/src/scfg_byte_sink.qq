@@ -1,6 +1,6 @@
 /// Distinguish a local byte output from storage that may carry a descriptor.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
-import scfg_call_util;import safety_util
+import scfg_call_util;import safety_util;import scfg_alias_proof
 
 // Keep every loan unless a plain local array is the sole backing of this slice.
 pkg isolated(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,fid,dst,temp uint) bool:
@@ -49,7 +49,8 @@ pkg local_receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,fid,ke
  if at>=sm.tys.len||sm.tys[at].kind!=K_ARRAY||sm.tys[at].a!=T_U8: return false
  if !_checked(sm,cfg.fn_id)||!_checked(sm,fid): return false
  f=sm.fns[fid];caller=sm.fns[cfg.fn_id]
- if f.recv!=sid||f.ret!=T_U64||f.par_n!=1||f.body_n!=1: return false
+ if f.recv!=sid||f.par_n!=1||f.body_n==0||!(is_scalar_ty(sm,f.ret)||f.ret==T_VOID): return false
+ if sm.fparams[f.par_s].use_fields||sm.fparams[f.par_s].has_def: return false
  budget=1024
  for d in st.deps:
   if key_root_only(d.place)==key: return false
@@ -66,7 +67,7 @@ pkg local_receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,fid,ke
    if method.rk==RK_METHOD&&method.r1==fid&&e.kind==EK_FIELD&&_local(sm,e.a)&&sm.einfo[e.a].r1==sm.einfo[r].r1:
     found=true;break
   if !found: return false
- use_site=Output{sm,sm.einfo[r].r1,fid,&budget,true}
+ use_site=Output{sm,sm.einfo[r].r1,fid,&budget,true,caller.par_n}
  if !_block(&use_site,caller.body_s,caller.body_n,0): return false
  fill=Output{sm,NO,NO,&budget,true}
  _block(&fill,f.body_s,f.body_n,0)
@@ -77,7 +78,7 @@ _checked(sm *Sema,fid uint) bool:
 
 // The callee may measure, write or forward its output. The caller may only
 // give slices to that writer or compare their bytes as strings.
-struct Output: sm *Sema,dst,writer uint,budget *uint,record bool
+struct Output: sm *Sema,dst,writer uint,budget *uint,record bool,first_local uint
 
 _byte_writer(sm *Sema,fid,param,d uint,budget *uint) bool:
  if d>24||fid>=sm.fns.len: return false
@@ -110,6 +111,7 @@ _forward(p *Output,id,param,d uint) bool:
  dest=sm.fparams[f.par_s+param]
  if dest.use_fields: return false
  if dest.ty!=T_BYTES: return _byte_writer(sm,fid,param,d,p.budget)
+ if param==0&&scfg_alias_proof.copies_bytes(sm,fid): return true
  m=safety_util.std_short_name(sm.ctx,f.module)
  // Match the resolved formal even when named arguments are reordered.
  if param==1&&m=="io"&&f.name=="read_bytes_fd":
@@ -118,7 +120,7 @@ _forward(p *Output,id,param,d uint) bool:
   fd=sm.fparams[f.par_s]
   return fd.ty==T_U64&&!fd.use_fields
  if param==0:
-  if m=="bytes"&&f.name=="copy_slice"||m=="io"&&f.name=="read_stdin_bytes": return true
+  if m=="io"&&f.name=="read_stdin_bytes": return true
   if m=="fs"&&(f.name in "read","read_into"): return true
  _byte_writer(sm,fid,param,d,p.budget)
 
@@ -135,18 +137,38 @@ _operand(p *Output,id,d uint) bool:
  if p.writer!=NO&&e.kind==EK_CAST&&sm.einfo[id].ty==T_STR&&_slice(p,e.b): return _bounds(p,e.b,d)
  _expr(p,id,d)
 
+// Only the resolved output may use the array. Check all bounds and other operands.
+_record_output(p *Output,id,count,d uint) bool:
+ sm=p.sm
+ ctx=sm.ctx
+ e=ctx.exprs[id]
+ callee=sm.einfo[e.a]
+ fid=callee.r1
+ if !(callee.rk in RK_FN,RK_METHOD)||fid>=sm.fns.len: return false
+ if sm.fns[fid].par_n!=count||count!=e.ival: return false
+ seen=false
+ for i..count:
+  a=ctx.cargs[e.d+i].val;arg=ctx.exprs[a]
+  if arg.kind==EK_SLICE&&_array(p,arg.a):
+   if seen||safety_util.arg_to_param(sm,id,i)!=0||!_bounds(p,a,d): return false
+   seen=true
+  elif !_expr(p,a,d): return false
+ if !seen: return false
+ if scfg_alias_proof.copies_bytes(sm,fid): return true
+ count==1&&ctx.exprs[e.a].kind==EK_FIELD&&_byte_writer(sm,fid,0,0,p.budget)
+
 _call(p *Output,id,d uint) bool:
  e=p.sm.ctx.exprs[id]
  count=p.sm.ctx.explicit_args(&e);args=e.d
  if p.record&&p.writer!=NO&&p.sm.ctx.exprs[e.a].kind==EK_FIELD&&_dest(p,p.sm.ctx.exprs[e.a].a):
-  return resolved_callee_fid(p.sm,id)==p.writer&&count==1&&_expr(p,p.sm.ctx.cargs[args].val,d)
+  if resolved_callee_fid(p.sm,id)!=p.writer||count!=1: return false
+  arg=p.sm.ctx.cargs[args].val;src=p.sm.ctx.exprs[arg]
+  if src.kind==EK_ADDROF:
+   if !_local(p.sm,src.a)||_dest(p,src.a): return false
+   return p.sm.einfo[src.a].r1>=p.first_local
+  return _expr(p,arg,d)
  if !_expr(p,e.a,d): return false
- if p.record&&p.writer==NO:
-  if count!=1||p.sm.ctx.exprs[e.a].kind!=EK_FIELD: return false
-  arg=p.sm.ctx.exprs[p.sm.ctx.cargs[args].val]
-  if arg.kind!=EK_SLICE||arg.b!=NO||arg.c!=NO||!_array(p,arg.a): return false
-  fid=resolved_callee_fid(p.sm,id)
-  return fid<p.sm.fns.len&&p.sm.fns[fid].par_n==1&&_byte_writer(p.sm,fid,0,0,p.budget)
+ if p.record&&p.writer==NO: return _record_output(p,id,count,d)
  if p.writer==NO&&(count!=e.ival||!(p.sm.einfo[e.a].rk in RK_FN,RK_METHOD)): return false
  seen=false
  for i..count:
@@ -212,11 +234,11 @@ _block(p *Output,s,n,d uint) bool:
    if p.sm.is_ptr(p.sm.einfo[st.a].ty)||!_expr(p,st.a,d+1): return false
   elif st.kind==SK_ASSIGN:
    e=p.sm.ctx.exprs[st.a]
-   if p.writer==NO&&st.b==AO_SET&&e.kind==EK_INDEX&&_dest(p,e.a):
+   if p.writer==NO&&st.b==AO_SET&&e.kind==EK_INDEX&&(_dest(p,e.a)||_array(p,e.a)):
     if !_expr(p,e.b,d+1): return false
    elif !_expr(p,st.a,d+1): return false
    if !_expr(p,st.c,d+1): return false
-  elif st.kind==SK_FOR_RANGE&&p.writer!=NO&&!p.record:
+  elif st.kind==SK_FOR_RANGE&&p.writer!=NO:
    if !_expr(p,st.a,d+1)||!_expr(p,st.b,d+1): return false
    if st.filter!=NO&&!_expr(p,st.filter,d+1): return false
    for j..st.f: if !_expr(p,p.sm.ctx.ids[st.e+j],d+1): return false

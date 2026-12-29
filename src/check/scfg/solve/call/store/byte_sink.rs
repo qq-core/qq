@@ -1,5 +1,6 @@
 //! Distinguish plain byte output from a stored descriptor. Keep the loan on any unknown use.
 use super::*;
+use crate::check::scfg::solve::alias::proof::copies_bytes;
 use crate::ast::{AssignOp, BinOp, Stmt};
 
 pub(in crate::check::scfg::solve::call) fn isolated(
@@ -60,7 +61,8 @@ pub(in crate::check::scfg::solve::call) fn local_receiver(
     let Some((id, _, reqs, ens, body)) = c.fn_bodies.get(cfg.fn_id as usize) else { return false };
     let f = &c.fns[fid as usize];
     if caller.id != *id || !reqs.is_empty() || !ens.is_empty() || !checked(caller) || !checked(f)
-        || f.recv != Some(sid) || f.ret != c.types.u64_ || f.params.len() != 1 { return false; }
+        || f.recv != Some(sid) || f.params.len() != 1 || f.params[0].2 || f.default_of(0).is_some()
+        || !(is_scalar_ty(c, f.ret) || f.ret == c.types.void) { return false; }
     let budget = &mut 1024;
     for d in &st.deps {
         if root_only(d.place) == key { return false; }
@@ -77,7 +79,7 @@ pub(in crate::check::scfg::solve::call) fn local_receiver(
     }
     if !(Output { c, dst: Some(name), writer: Some((fid, cfg, key)), budget, record: true }).block(body, 0, None) { return false; }
     let Some((id, _, reqs, ens, body)) = c.fn_bodies.get(fid as usize) else { return false };
-    if f.id != *id || !reqs.is_empty() || !ens.is_empty() || body.len() != 1 { return false; }
+    if f.id != *id || !reqs.is_empty() || !ens.is_empty() || body.is_empty() { return false; }
     Output { c, dst: Some("self"), writer: None, budget, record: true }.block(body, 0, None)
 }
 
@@ -129,8 +131,33 @@ impl Output<'_> {
                 && sig.fallible && sig.ret == self.c.types.u64_
                 && sig.params[0].1 == self.c.types.u64_ && !sig.params[0].2;
         }
-        param == 0 && matches!((module, sig.name.as_str()), (Some("bytes"), "copy_slice") | (Some("io"), "read_stdin_bytes")
-            | (Some("fs"), "read" | "read_into")) || byte_writer(self.c, fid, param, depth, self.budget)
+        param == 0 && (copies_bytes(self.c, fid) || matches!((module, sig.name.as_str()),
+            (Some("io"), "read_stdin_bytes") | (Some("fs"), "read" | "read_into")))
+            || byte_writer(self.c, fid, param, depth, self.budget)
+    }
+
+    // Only the resolved output slot can receive a window of the record.
+    // Check every bound and every other argument for a second use of the record.
+    fn record_output(&mut self, id: ExprId, callee: ExprId, count: usize, n: u8) -> bool {
+        let c = self.c;
+        let Some(ExprRes::Fn(fid) | ExprRes::MethodCall { func: fid, .. }) = c.expr_res.get(&callee)
+            else { return false };
+        let fid = fid.0;
+        let f = &c.fns[fid as usize];
+        let args = actual_args(c, id.0);
+        if args.len() != count || count != f.params.len() { return false; }
+        let mut seen = false;
+        for a in args {
+            if let Expr::Slice { base, .. } = *c.program.arena.get_expr(a.expr).0 && self.array(base) {
+                if seen || a.param != Some(0) || !self.bounds(a.expr, n) { return false; }
+                seen = true;
+            } else if !self.expr(a.expr, n) {
+                return false;
+            }
+        }
+        seen && (copies_bytes(c, fid) || count == 1
+            && matches!(c.program.arena.get_expr(callee).0, Expr::Field { .. })
+            && byte_writer(c, fid, 0, 0, self.budget))
     }
 
     fn array(&self, id: ExprId) -> bool {
@@ -186,9 +213,17 @@ impl Output<'_> {
                 && (cond_bind.is_none() || self.writer.is_some())
                 && self.expr(*cond, n) && self.block(then_body, n, None) && self.block(else_body, n, None),
             Expr::Call { callee, args, .. } => {
-                if self.record && let Some((fid, ..)) = self.writer
+                if self.record && let Some((fid, cfg, key)) = self.writer
                     && let Expr::Field { base, .. } = c.program.arena.get_expr(*callee).0 && self.dest(*base) {
-                    return direct_call_id(c, id.0) == Some(fid) && args.len() == 1 && self.expr(args[0].value, n);
+                    if direct_call_id(c, id.0) != Some(fid) || args.len() != 1 { return false; }
+                    let arg = args[0].value;
+                    if let Expr::AddrOf(src) = *c.program.arena.get_expr(arg).0 {
+                        let other = expr_key(c, cfg, src, 0);
+                        return matches!(c.program.arena.get_expr(src).0, Expr::Ident(_))
+                            && matches!(c.expr_res.get(&src), Some(ExprRes::Local(_)))
+                            && root_kind(other) == SC_ROOT_LOCAL && other != key;
+                    }
+                    return self.expr(arg, n);
                 }
                 if !self.expr(*callee, n) { return false; }
                 if let Some((fid, _, _)) = self.writer {
@@ -205,16 +240,7 @@ impl Output<'_> {
                         self.bounds(a.value, n)
                     });
                 }
-                if self.record {
-                    let [arg] = args.as_slice() else { return false };
-                    let Expr::Slice { base, start: None, end: None, .. } = c.program.arena.get_expr(arg.value).0
-                        else { return false };
-                    return matches!(c.program.arena.get_expr(*callee).0, Expr::Field { .. }) && self.array(*base)
-                        && direct_call_id(c, id.0).is_some_and(|fid| {
-                            c.fns.get(fid as usize).is_some_and(|sig| sig.params.len() == 1)
-                                && byte_writer(c, fid, 0, 0, self.budget)
-                        });
-                }
+                if self.record { return self.record_output(id, *callee, args.len(), n); }
                 let mut values = actual_args(c, id.0);
                 matches!(c.expr_res.get(callee), Some(ExprRes::Fn(_) | ExprRes::MethodCall { .. }))
                     && values.len() == args.len()
@@ -247,12 +273,12 @@ impl Output<'_> {
             Stmt::Assign { target, value, op } => {
                 let ok = match *self.c.program.arena.get_expr(*target).0 {
                     Expr::Index { base, idx, .. } if self.writer.is_none()
-                        && *op == AssignOp::Set && self.dest(base) => self.expr(idx, n),
+                        && *op == AssignOp::Set && (self.dest(base) || self.array(base)) => self.expr(idx, n),
                     _ => self.expr(*target, n),
                 };
                 ok && self.expr(*value, n)
             }
-            Stmt::ForRange { start, end, filter, invs, body, .. } if self.writer.is_some() && !self.record => {
+            Stmt::ForRange { start, end, filter, invs, body, .. } if self.writer.is_some() => {
                 self.expr(*start, n) && self.expr(*end, n) && filter.is_none_or(|e| self.expr(e, n))
                     && invs.iter().all(|&e| self.expr(e, n)) && self.block(body, n, None)
             }
