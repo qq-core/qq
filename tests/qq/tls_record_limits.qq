@@ -47,3 +47,33 @@ test "TLS record receive accepts the inner limit and rejects one extra padding b
   bad=false
   _,_=tls.decrypt_record(&key,&iv,&seq,suite,key_len,wire[..],out[..1]) !badrec {bad=true;(0,0)}
   assert(bad&&seq==0&&out[0]==0xa5&&out[1]==0x5a)
+
+test "TLS inner content type is checked before output capacity across cipher suites":
+ key byte[32];iv byte[12]
+ inner byte[194];wire byte[215]
+ // Earlier nonzero bytes are payload even when the last block holds only padding.
+ inner[63]=tls.CT_HANDSHAKE;inner[64]=0x41
+ for suite in _SUITES:
+  key_len=_key_len(suite)
+  for marker in [0x19,tls.CT_APP_DATA]:
+   inner[128]=marker as byte
+   _peer_seal(suite,key[..key_len] as str,iv[..] as str,inner[..] as str,wire[..])?
+   out byte[195]
+   for cap in [63,64,127,128,129,193,194]:
+    seq=0;err=0
+    for i..cap: out[i]=0xa5
+    out[cap]=0x5a
+    kind,n=tls.decrypt_record(&key,&iv,&seq,suite,key_len,wire[..],out[..cap]) catch {
+     badlen: {err=1;(0,0)}
+     badrec: {err=2;(0,0)}
+     _: {err=3;(0,0)}
+    }
+    assert(out[cap]==0x5a)
+    if marker!=tls.CT_APP_DATA||cap<128:
+     assert(err==(if marker==tls.CT_APP_DATA: 1 else: 2))
+     assert(seq==0)
+     for i..cap: assert(out[i]==0)
+    else:
+     assert(err==0&&kind==marker&&n==128&&seq==1&&out[..n]==inner[..n])
+     if suite==tls.CS_CHACHA20_POLY1305_SHA256:
+      for i in n..cap: assert(out[i]==0)
