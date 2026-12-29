@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that a C11 helper edit only changes its calling translation unit."""
+"""Check translation unit reuse after editing a small helper or widening a function body."""
 
 import argparse
 import os
@@ -81,6 +81,17 @@ def run_build(qq, std, root, entry, variant, expected):
     return dest
 
 
+def widen(source):
+    # Widen a live constant without changing the function count or any declarations.
+    part = source / "group_03.qq"
+    saved = part.stat()
+    body = part.read_text()
+    old = " v=x+60\n"
+    expect(body.count(old) == 1, "missing literal in group_03.qq")
+    part.write_text(body.replace(old, " v=x+1152921504606847037\n"))
+    os.utime(part, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+
+
 def check(qq, clang, std, root):
     source = root / "project"
     source.mkdir()
@@ -95,8 +106,16 @@ def check(qq, clang, std, root):
     expect((updated.st_size, updated.st_mtime_ns) == (saved.st_size, saved.st_mtime_ns),
            "fixture edit changed the file size or modification time")
     after = run_build(qq, std, root, entry, "after", 182)
+    check_link(clang, root, before, after, 182)
+
+    widen(source)
+    wider = run_build(qq, std, root, entry, "wider", 7)
+    check_link(clang, root, after, wider, 7)
+
+
+def check_link(clang, root, before, after, expected):
     shared = (before / "qq_common.h").read_bytes()
-    expect(shared == (after / "qq_common.h").read_bytes(), "helper edit changed the shared C11 header")
+    expect(shared == (after / "qq_common.h").read_bytes(), "body edit changed the shared C11 header")
     expect(b"static inline" in shared, "optimized splitter emitted no inline declarations")
 
     sources = sorted(before.glob("u*.c"), key=lambda p: int(p.stem[1:]))
@@ -116,8 +135,8 @@ def check(qq, clang, std, root):
     linked = root / "relinked"
     subprocess.run([clang, *objects, "-o", linked, "-lm"], check=True, timeout=30)
     expect(linked.read_bytes() == (after / "exe").read_bytes(), "reused objects changed the edited executable")
-    expect(subprocess.run([linked], timeout=5).returncode == 182, "relinked program returned a different value")
-    print(f"PASS helper edit changed {changed[0]}.c and relinking {len(sources) - 1} objects was byte-identical")
+    expect(subprocess.run([linked], timeout=5).returncode == expected, "relinked program returned a different value")
+    print(f"PASS {after.name} changed {changed[0]}.c and relinking {len(sources) - 1} objects was byte-identical")
 
 
 def main():

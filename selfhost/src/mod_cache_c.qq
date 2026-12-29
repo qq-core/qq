@@ -170,7 +170,7 @@ _flag(s str) bool:
   "-Wno-pointer-sign","-Wno-parentheses-equality","-DQQ_STATIC","-fPIC","-fvisibility=hidden")
 
 // Normalize the private staging paths only after checking the exact driver shape.
-_args(h *crypto.Sha256,root str,argv const []str,dirs *Vec<str>) bool uses io alloc:
+pkg object_args(h *crypto.Sha256,root str,argv const []str,dirs *Vec<str>) bool uses io alloc:
  if argv.len<=9||argv[0]!="/usr/bin/env"||argv[4]!="clang": return false
  n=argv.len
  if argv[n-4]!="-c"||argv[n-2]!="-o": return false
@@ -251,7 +251,7 @@ pkg Bundles.compile(owner *Pool,argv const []str,root str) bool uses io alloc me
  use sp=pool_new()
  h=crypto.sha256_init()
  use dirs=vec.new<str>()
- if !_args(&h,root,argv,&dirs): return false
+ if !object_args(&h,root,argv,&dirs): return false
  source=argv[argv.len-3];obj=argv[argv.len-1];budget=_MAX_INPUT
  if fs.path_kind(source)!=fs.PK_FILE: return false
  scan.select(root,dirs[..])

@@ -1,0 +1,114 @@
+/// Cache generated C objects whose only active include is the private shared header.
+import pool.*
+import mod_cache_c_emitted as emitted
+import std/bytes
+
+_MAX_SOURCE=4<<20
+_MAX_OBJECT=16<<20
+
+struct Unit:
+ source byte[32]
+ key byte[64]
+ save,done bool
+
+pkg struct Session:
+ tool mod_cache_c_tool.Toolchain
+ records check_cache.Entry
+ stage,header str
+ paths const []str
+ digest byte[32]
+ units Vec<Unit>
+ retry bool
+
+pkg Session.close() uses io alloc:
+ units.close()
+ records.close()
+
+pkg Session.active() bool: records.name.len!=0
+
+pkg open(sp *Pool,stage str,paths const []str,reuse bool) Session uses io alloc mem:
+ if !reuse||paths.len==0||stage.len<=1||stage[0]!='/': return Session{}
+ for b in stage: if !str.is_alnum(b)&&!(b in '/','_','-','.',' '): return Session{}
+ header=join2(sp,stage,"/qq_common.h")
+ if fs.path_kind(header)!=fs.PK_FILE: return Session{}
+ use raw=fs.read_limit(header,_MAX_SOURCE) !_: return Session{}
+ if !emitted.raw(raw.as_str()): return Session{}
+ // A late unsupported source must not cause earlier units to compile twice.
+ use plan=vec.with_cap<Unit>(paths.len)
+ for path in paths:
+  if str.path_dir(path)!=stage||!str.ends_with(path,".c")||fs.path_kind(path)!=fs.PK_FILE: return Session{}
+  use src=fs.read_limit(path,_MAX_SOURCE) !_: return Session{}
+  if !emitted.raw(src.as_str()): return Session{}
+  plan.push(Unit{source=crypto.sha256_bytes(src.as_str())})
+ tool=mod_cache_c_tool.open(sp)
+ if tool.key.len==0: return Session{}
+ records=check_cache.directory(sp)
+ Session{=tool =records =stage =header =paths digest=crypto.sha256_bytes(raw.as_str()) units=plan.take()}
+
+Session._build(sp *Pool,argv const []str) bool uses io alloc:
+ n=argv.len
+ use av=vec.with_cap<str>(n+4)
+ av.extend_slice(argv[..4])
+ av.push(tool.path)
+ av.push("--no-default-config")
+ av.extend_slice(argv[5..n-4])
+ // Compile the original input and require exactly one private include and no diagnostics.
+ av.extend_slice(["-H","-fshow-skipped-includes","-Werror=date-time"])
+ av.extend_slice(argv[n-4..])
+ use built=os.capture(av[..],1<<20) !_: return false
+ built.ok()&&built.stdout.len==0&&built.stderr.as_str()==join3(sp,". ",header,"\n")
+
+// A worker owns one unit index. The shared directory and toolchain stay read-only until join.
+pkg Session.compile(argv const []str,index uint) bool uses io alloc mem:
+ if retry: return units[index].done||os.exec(argv)==0
+ use sp=pool_new()
+ h=crypto.sha256_init()
+ mod_cache_io.field(&h,"generated-c11-private-v3")
+ mod_cache_io.field(&h,tool.key)
+ use dirs=vec.new<str>()
+ if !mod_cache_c.object_args(&h,stage,argv,&dirs)||dirs.len!=0: return false
+ n=argv.len
+ src=argv[n-3]
+ obj=argv[n-1]
+ if src!=paths[index]||!str.ends_with(obj,".o")||src[..src.len-2]!=obj[..obj.len-2]: return false
+ mod_cache_io.field(&h,src[stage.len+1..])
+ h.update_bytes(digest[..])
+ h.update_bytes(units[index].source[..])
+ key=mod_cache_io.digest(&sp,&h)
+ use cached=mod_cache_io.read(&sp,key,"gco",_MAX_OBJECT,&records)
+ if cached.len>0:
+  fs.write_atomic_ex(obj,cached.as_str(),0o600,true) !_: return false
+  units[index].done=true
+  return true
+ if !_build(&sp,argv): return false
+ _=bytes.copy_slice(units[index].key[..],key)
+ units[index].save=true
+ units[index].done=true
+ true
+
+_same(path str,expected byte[32]) bool uses io alloc:
+ if fs.path_kind(path)!=fs.PK_FILE: return false
+ use raw=fs.read_limit(path,_MAX_SOURCE) !_: return false
+ crypto.sha256_bytes(raw.as_str())==expected
+
+// A changed input invalidates the entire attempt, including the restored objects.
+Session._current(sp *Pool) bool uses io alloc mem:
+ if !_same(header,digest): return false
+ for i,u in units:
+  if !_same(paths[i],u.source): return false
+ tool.current(sp)
+
+// Recheck even when a worker stopped early. Only skip completed work
+// on the ordinary pass if the entire input set is still current.
+pkg Session.finish(sp *Pool,objects const []str,complete bool) bool uses io alloc mem:
+ current=_current(sp)
+ if !complete||!current:
+  if !current: for i..units.len: units[i].done=false
+  retry=true
+  return false
+ for i,u in units:
+  if !u.save: continue
+  use obj=fs.read_limit(objects[i],_MAX_OBJECT) !_: continue
+  if !str.starts_with(obj.as_str(),"\x7fELF")||str.contains(obj.as_str(),stage): continue
+  mod_cache_io.write(sp,u.key[..] as str,"gco",obj.as_str(),&records)
+ true

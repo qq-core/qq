@@ -1,12 +1,11 @@
 /// Prepare the C11 translation units and common header for a native build.
 import pool.*
+import mod_cache_c_owners: Definition
 
 _MIN_SPLIT=524288
 _NUM_UNITS=16
 _CHUNK_BYTES=16384
 _INLINE_MAX=320
-
-struct Definition: fid,start uint
 
 _line_end(s str,pos uint) uint:
  i=pos;n=s.len
@@ -36,8 +35,42 @@ _write_unit(path str,data str) bool uses io alloc:
  fs.write_atomic(path,data) !_: return false
  true
 
+// Try whole modules only when the ordinary split already fills all workers.
+_place(c_src str,defs const []Definition,defs_end,initial uint,is_inl const []byte,units *Vec<uint>,
+ owners ?const *tys.Sema) uint uses alloc:
+ use ch_s=vec.with_cap<uint>(512)
+ use ch_w=vec.with_cap<uint>(512)
+ cs=0
+ cw=0
+ for fi..defs.len:
+  if is_inl[fi]!=0: continue
+  fsz=_fn_external(_body(c_src,defs,fi,defs_end)).len+7
+  if fi>cs&&cw+fsz>_CHUNK_BYTES:
+   ch_s.push(cs)
+   ch_w.push(cw)
+   cs=fi
+   cw=0
+  cw+=fsz
+ if cs<defs.len:
+  ch_s.push(cs)
+  ch_w.push(cw)
+
+ n_ch=ch_s.len
+ n_units=if n_ch < _NUM_UNITS: n_ch else: _NUM_UNITS
+ if n_units < 2: return 0
+
+ if n_units==_NUM_UNITS:
+  if sm=owners:
+   if mod_cache_c_owners.place(sm,defs,is_inl,n_units,initial,defs_end,units): return n_units
+ use slots=mod_cache_c_owners.assign(ch_w[..],n_units,initial)
+ ch_s.push(defs.len)
+ for i..n_ch:
+  for k in ch_s[i]..ch_s[i+1]: (*units)[k]=slots[i]
+ n_units
+
 // Return zero when the source should stay in a single unit and minus one on a write error.
-pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int uses io alloc mem:
+pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>,
+ owner_source ?const *tys.Sema) int uses io alloc mem:
  if c_src.len < _MIN_SPLIT: return 0
  argc_pat="\nstatic int qq_argc; static char **qq_argv;\n"
  argc_pos=str.find(c_src,argc_pat) else return 0
@@ -88,7 +121,8 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int us
     is_inl[fi]=1;inl_id[defs[fi].fid]=1;inl_n++
     local_inline=local_inline&&mod_cache_c_inline.movable(body)
 
- local_inline=local_inline&&inl_n>0&&mod_cache_c_inline.supported(c_src)
+ can_move=mod_cache_c_inline.supported(c_src)
+ local_inline=local_inline&&inl_n>0&&can_move
  use plan=if local_inline: mod_cache_c_inline.init(inl_id.len) else: mod_cache_c_inline.Plan{}
  if local_inline: plan.root(hdr.as_str(),~(0 as uint),inl_id[..])
  pos=argc_pos+argc_pat.len
@@ -129,42 +163,18 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int us
    if is_inl[fi]!=0:
     hdr.push("static inline ");hdr.push(_fn_external(_body(c_src,defs[..],fi,defs_end)))
 
- // Group adjacent small functions into ~16 KiB chunks (preserving intra-module inlining)
- // while keeping large functions isolated, then LPT-pack chunks across deterministic TUs
- // so no single TU accumulates multiple huge functions and stalls clang -O2.
- use ch_s=vec.with_cap<uint>(512)
- use ch_e=vec.with_cap<uint>(512)
- use ch_w=vec.with_cap<uint>(512)
- cs=0;cw=0
- for fi..defs.len:
-  if is_inl[fi]!=0: continue
-  fsz=_fn_external(_body(c_src,defs[..],fi,defs_end)).len+7
-  if fi > cs&&cw+fsz > _CHUNK_BYTES {ch_s.push(cs);ch_e.push(fi);ch_w.push(cw);cs=fi;cw=0}
-  cw+=fsz
- if cs < defs.len {ch_s.push(cs);ch_e.push(defs.len);ch_w.push(cw)}
-
- n_ch=ch_s.len
- n_units=if n_ch < _NUM_UNITS: n_ch else: _NUM_UNITS
- if n_units < 2: return 0
- use ord=c_chunk_order.build(ch_w[..])
-
- use loads=vec.zeros<uint>(n_units)
- loads[0]=u0_pre.len+(c_src.len - defs_end)
- use ch_tu=vec.zeros<uint>(n_ch)
- for oi..n_ch:
-  ci=ord[oi];best=0;bl=loads[0]
-  for ui in 1..n_units:
-   if loads[ui] < bl {bl=loads[ui];best=ui}
-  ch_tu[ci]=best;loads[best]+=ch_w[ci]
+ use units=vec.zeros<uint>(defs.len)
+ owners=if can_move: owner_source else: none
+ n_units=_place(c_src,defs[..],defs_end,u0_pre.len+(c_src.len-defs_end),is_inl[..],&units,owners)
+ if n_units==0: return 0
 
  if local_inline:
   plan.root(u0_pre.as_str(),1,inl_id[..])
   plan.root(c_src[defs_end..],1,inl_id[..])
-  for ci..n_ch:
-   for fi in ch_s[ci]..ch_e[ci]:
-    body=_body(c_src,defs[..],fi,defs_end)
-    if is_inl[fi]!=0: plan.body(defs[fi].fid,body,inl_id[..])
-    else: plan.root(body,1<<ch_tu[ci],inl_id[..])
+  for fi..defs.len:
+   body=_body(c_src,defs[..],fi,defs_end)
+   if is_inl[fi]!=0: plan.body(defs[fi].fid,body,inl_id[..])
+   else: plan.root(body,1<<units[fi],inl_id[..])
   plan.finish()
 
  hdr_path=join2(sp,stage_dir,"/qq_common.h")
@@ -185,12 +195,10 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int us
      ubuf.push("static inline ")
      ubuf.push(_fn_external(_body(c_src,defs[..],fi,defs_end)))
   if ui==0: ubuf.push(u0_pre.as_str())
-  for ci..n_ch:
-   if ch_tu[ci]!=ui: continue
-   for k in ch_s[ci]..ch_e[ci]:
-    if is_inl[k]!=0: continue
-    // Remove internal linkage and inline hints for functions shared across split units.
-    ubuf.push(_fn_external(_body(c_src,defs[..],k,defs_end)))
+  for k..defs.len:
+   if is_inl[k]!=0||units[k]!=ui: continue
+   // Remove internal linkage and inline hints for functions shared across split units.
+   ubuf.push(_fn_external(_body(c_src,defs[..],k,defs_end)))
   if ui==0: ubuf.push(c_src[defs_end..])
   cp=join_su(sp,join2(sp,stage_dir,"/u"),ui,".c")
   op=join_su(sp,join2(sp,stage_dir,"/u"),ui,".o")

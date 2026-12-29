@@ -106,7 +106,8 @@ struct _CompileJob:
  pfx_map str
  is_win, need_pthread bool
  n_units uint
- c_paths, o_paths *Vec<str>
+ cache ?*mod_cache_c_generated.Session
+ c_paths,o_paths const []str
  mu, next_idx, failed uint
 
 _worker(arg uint) uses io alloc mem sync:
@@ -123,17 +124,30 @@ _worker(arg uint) uses io alloc mem sync:
   av.push("-Wno-unused-label"); av.push("-Wno-unused-variable"); av.push("-Wno-unused-function")
   av.push("-Wno-incompatible-pointer-types"); av.push("-Wno-incompatible-pointer-types-discards-qualifiers")
   av.push("-Wno-pointer-sign"); av.push("-Wno-parentheses-equality")
-  av.push("-c"); av.push((*job.c_paths)[idx]); av.push("-o"); av.push((*job.o_paths)[idx])
-  rc = os.exec(av.as_slice())
-  if rc != 0:
+  av.extend_slice(["-c",job.c_paths[idx],"-o",job.o_paths[idx]])
+  ok=if cache=job.cache: cache.compile(av[..],idx) else: os.exec(av[..])==0
+  if !ok:
    mutex_lock(job.mu); job.failed = 1; mutex_unlock(job.mu); return
 
-/// Splits large self-contained C11 source into deterministic TUs and compiles them in parallel.
-/// Returns `1` on success, `-1` on compile/link error, or `0` to fall back to single-TU compilation.
-compile_split(sp *Pool, c_src, stage_dir, link_out, oflag str, is_mac, is_win, need_pthread bool, compiler, link_dirs, link_libs, bundle_objects const []str) int uses io alloc mem sync:
+_compile_units(plan const *_CompileJob,nw uint,cache ?*mod_cache_c_generated.Session=none) bool uses io alloc mem sync:
+ job=*plan
+ job.cache=cache
+ use tids=vec.with_cap<uint>(nw)
+ for _t..nw-1:
+  h=thread_spawn(_worker,(&job) as uint)
+  if h!=0: tids.push(h)
+ _worker((&job) as uint)
+ for h in tids: _=thread_join(h)
+ job.failed==0
+
+/// Split large C11 sources into deterministic translation units and compile them in parallel.
+/// Return 1 on success, -1 on failure or 0 for single-unit compilation.
+compile_split(sp *Pool,c_src,stage_dir,link_out,oflag str,is_mac,is_win,need_pthread bool,
+ compiler,link_dirs,link_libs,bundle_objects const []str,reuse bool,
+ owners ?const *tys.Sema=none) int uses io alloc mem sync:
  use c_paths=vec.new<str>()
  use o_paths=vec.new<str>()
- prepared=mod_cache_c_partition.prepare(sp,c_src,stage_dir,oflag,&c_paths,&o_paths)
+ prepared=mod_cache_c_partition.prepare(sp,c_src,stage_dir,oflag,&c_paths,&o_paths,owners)
  if prepared<=0: return prepared
  n_units=prepared as uint
 
@@ -144,15 +158,15 @@ compile_split(sp *Pool, c_src, stage_dir, link_out, oflag str, is_mac, is_win, n
   cap=str.parse_u64_strict(value) !_: 0
   if cap > 0&&cap < nw: nw=cap
  pfx_map = join3(sp, "-ffile-prefix-map=", stage_dir, "=.")
- job=_CompileJob{=compiler =pfx_map =is_win =need_pthread =n_units c_paths=&c_paths o_paths=&o_paths mu=mutex_new()}
+ job=_CompileJob{=compiler =pfx_map =is_win =need_pthread =n_units
+  c_paths=c_paths[..] o_paths=o_paths[..] mu=mutex_new()}
  defer mutex_free(job.mu)
- use tids = vec.with_cap<uint>(nw)
- for _t..nw - 1:
-  h = thread_spawn(_worker, (&job) as uint)
-  if h != 0: tids.push(h)
- _worker((&job) as uint)
- for h in tids: _ = thread_join(h)
- if job.failed != 0: return -1
+ use cache=mod_cache_c_generated.open(sp,stage_dir,c_paths[..],reuse)
+ if cache.active():
+  // Replay diagnostics through the ordinary driver for any unfinished units.
+  success=_compile_units(&job,nw,&cache)
+  if !cache.finish(sp,o_paths[..],success)&&!_compile_units(&job,nw,&cache): return -1
+ elif !_compile_units(&job,nw): return -1
 
  use lav=vec.with_cap<str>(compiler.len+4+n_units+bundle_objects.len+link_dirs.len+link_libs.len)
  lav.extend_slice(compiler)
@@ -181,8 +195,9 @@ pkg move_link(src,dst str) bool uses io alloc:
 /// Compiles and links C11 source into a native executable or C-ABI library.
 compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs const []str,
  groups const []SourceGroup,stage_root str,trace bool=false,debug bool=false,
- release bool=false,reuse_objects bool=false) bool uses io alloc mem sync state:
+ release bool=false,reuse_policy ?mod_cache_c_build.Reuse=none) bool uses io alloc mem sync state:
  if !cli_aux.valid_output(out, fs.path_kind(out)): return false
+ policy=reuse_policy??mod_cache_c_build.Reuse{}
  is_sh = tgt in "dylib","so"
  is_st = tgt == "staticlib"
  is_dll = tgt == "dll"
@@ -219,7 +234,7 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
  use bundle_objects=vec.with_cap<str>(groups.len)
  reuse=!trace&&!debug&&!(is_mac||is_win||is_dll)
  if reuse:
-  reuse=if is_st||is_sh: release&&groups.len>0&&mod_cache_c.release_objects_enabled() else: reuse_objects
+  reuse=if is_st||is_sh: release&&groups.len>0&&mod_cache_c.release_objects_enabled() else: policy.bundles
  bundled=_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,
   need_pth,debug,reuse,&bundle_objects)
  if bundled==.Retry:
@@ -235,7 +250,10 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
   fs.remove_all(stage_dir) !_: _ = 0
   return false
  rc int = 0
- split_res = if tgt == "native" && !trace && !debug: compile_split(sp, c_src, stage_dir, link_out, oflag, is_mac, is_win, need_pth, compiler[..], link_dirs, link_libs, bundle_objects[..]) else: 0
+ split_res=if tgt=="native"&&!trace&&!debug:
+  compile_split(sp,c_src,stage_dir,link_out,oflag,is_mac,is_win,need_pth,compiler[..],
+   link_dirs,link_libs,bundle_objects[..],reuse&&policy.generated,if is_mac||is_win: none else: policy.owners)
+ else: 0
  if split_res != 0: rc = if split_res > 0: 0 else: 1
  else:
   fs.write_atomic(tmp_c, c_src) !_:
@@ -294,6 +312,6 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
 
 // Cache eligible objects and link using the current toolchain inputs.
 pkg native(sp *Pool,src,out,opt str,mac,win bool,dirs,libs const []str,groups const []SourceGroup,stage_root str,
- trace,symbols,release,reuse bool) int uses io alloc mem sync state:
+ trace,symbols,release bool,objects mod_cache_c_build.Reuse) int uses io alloc mem sync state:
  if compile_c(sp,src,out,opt,"native",mac,win,dirs,libs,groups,stage_root,
-  trace,symbols,release,reuse_objects=reuse): 0 else: 1
+  trace,symbols,release,objects): 0 else: 1

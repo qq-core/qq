@@ -202,7 +202,7 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
  if _is_rv32_raw(tgt):
   use r = rv32_gen.emit_raw_ex(sm, entry, release, unchecked)
   return if write_buf_out(out, r.ok, r.err, &r.data, false): 0 else: 1
- reuse=reuse||mod_cache_c_build.reuse(tgt,release,is_test,runner!=none,groups.len)
+ objects=mod_cache_c_build.policy(tgt,release,is_test,runner!=none,reuse,sm)
  if _is_wasm(tgt) || _is_web(tgt) || _is_wasi(tgt):
   use r = wasm_gen.emit_wasm_ex(sm, entry, release, is_test, unchecked, _is_web(tgt), exports, _is_wasi(tgt), trace, simd)
   if verify_out&&r.ok:
@@ -217,7 +217,7 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
   c_src=cgen.emit_c_ex(sm,entry,release,is_test,unchecked,trace,opts.detailed(),opts.strip,opts.symbols(),coverage=coverage)
   if tgt == "c11": return if write_file_out(out, c_src, false): 0 else: 1
   return c_link.native(sp,c_src,out,opt,_mac_host(),_win_host(),link_dirs,libs,groups,stage_root,
-   trace||coverage!=none,opts.symbols(),release,reuse)
+   trace||coverage!=none,opts.symbols(),release,objects)
  io.eprint("qq: unsupported target "); io.eprintln(tgt)
  2
 _write_wasm_runner(sp *Pool,wasm_p,planned str,is_test,is_web,trace bool,features *wasm_web_features.Features) str:

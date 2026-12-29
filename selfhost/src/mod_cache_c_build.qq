@@ -1,5 +1,10 @@
-/// Let standalone release builds reuse staged C objects when explicitly configured.
+/// Use the same module placement with and without a cache.
+pkg struct Reuse:
+ bundles,generated bool
+ owners ?const *tys.Sema
+
 // Run and primary tests request runner output. Differential tests use the test entry.
-pkg reuse(target str,release,is_test,has_runner bool,groups uint) bool uses io:
- if target!="native"||!release||is_test||has_runner||groups==0: return false
- !check_cache.disabled(false)&&mod_cache_io.configured()
+pkg policy(target str,release,is_test,has_runner,reuse bool,sm const *tys.Sema) Reuse uses io:
+ standalone=target=="native"&&release&&!is_test&&!has_runner
+ enabled=standalone&&mod_cache_io.configured()&&!check_cache.disabled(false)
+ Reuse{bundles=reuse||enabled generated=enabled owners=if standalone: sm else: none}

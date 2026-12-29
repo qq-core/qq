@@ -1,0 +1,50 @@
+/// Admit generated C with no file queries, token construction or assembler inputs.
+_directive(line str) bool:
+ s=str.trim(line)
+ if !str.starts_with(s,"#"): return true
+ s=str.trim(s[1..])
+ n=0
+ while n<s.len&&(str.is_alnum(s[n])||s[n]=='_'): n++
+ tag=s[..n]
+ rest=str.trim(s[n..])
+ if tag in "if","ifdef","ifndef","elif","else","endif","define","undef": return !str.contains(rest,"#")
+ tag=="include"&&rest=="\"qq_common.h\""
+
+_builtin(name str) bool:
+ (name in "__builtin_expect","__builtin_constant_p","__builtin_memcpy","__builtin_memmove",
+  "__builtin_memset","__builtin_memcmp","__builtin_strlen")
+
+_line(line str) bool:
+ // The portable symbol macro is present even without externs. Reject its uses below.
+ if line in "#define QQ_SYM(s) __asm__(\"_\" s)","#define QQ_SYM(s) __asm__(s)": return true
+ if str.contains(line,"asm")||str.contains(line,"QQ_SYM")||!_directive(line): return false
+ i=0
+ while i<line.len:
+  at=str.find(line[i..],"__builtin_") else break
+  i+=at
+  start=i
+  while i<line.len&&(str.is_alnum(line[i])||line[i]=='_'||line[i]=='$'): i++
+  if !_builtin(line[start..i]): return false
+ true
+
+_lines(s str) bool:
+ for line in str.lines(s):
+  if !_line(line): return false
+ true
+
+// Only the portable fallback in the generated preamble can contain other
+// headers. The include trace must still show that Clang skipped this arm.
+_FIRST="#else\n#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n"
+_LAST="#include <string.h>\n#include <stdio.h>\n#include <stdlib.h>\n#endif\n"
+
+pkg raw(s str) bool:
+ if s.len==0||!mod_cache_c_inline.supported(s): return false
+ for needle in ["??","%:","/*","\\u","\\U","__has_","__TIME__","__DATE__","_Pragma","__pragma"]:
+  if str.contains(s,needle): return false
+ for b in s:
+  if !(b in '\n','\t')&&(b<32||b>126): return false
+ if at=str.find(s,_FIRST):
+  end=at+_FIRST.len
+  if (at==0||s[at-1]=='\n')&&str.starts_with(s[end..],_LAST):
+   return _lines(s[..at])&&_lines(s[end+_LAST.len..])
+ _lines(s)
