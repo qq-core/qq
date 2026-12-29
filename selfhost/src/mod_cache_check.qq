@@ -49,8 +49,7 @@ pkg same_tokens(x,y str) bool uses io alloc mem:
   if end>x.len||x[t.start..end]!=y[t.start..end]: return false
  true
 
-_key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses io alloc mem:
- if image.len==0: image=disk.compiler(sp)
+_key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses alloc mem:
  if image.len==0: return ""
  h=crypto.sha256_init()
  disk.field(&h,"qq-check-graph-v3")
@@ -237,6 +236,11 @@ pkg Checked.check(sp *Pool,plan const *query_cache.Plan,
  ready=plan.snapshot&&!warn&&!free&&!sl&&!lib&&ctx.diags.len==0&&ctx.warnings.len==0
  ready=ready&&plan.boundaries.len==ctx.files.len&&ctx.files.len==ctx.mods.len
  ready=ready&&!mod_cache.has_audit_grant(ctx)&&mod_cache_schema.supported()
+ // Only share a running image read here. Checking may be called with a supplied identity.
+ read_image=ready&&image.len==0
+ if read_image: image=disk.compiler(sp)
+ defer:
+  if native&&read_image: live.sm.reach_state.origin.compiler=image
  key=if ready: _key(sp,ctx,tgt,opt,image,release,unchecked,debug) else: ""
  if key.len>0:
   live.sm.tys.clear()

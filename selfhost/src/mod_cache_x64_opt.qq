@@ -152,7 +152,8 @@ pkg Memo.save(a const *Asm,request str) uses alloc:
 
 _key(sp *Pool,sm const *tys.Sema,entry uint,unchecked bool) str uses io alloc mem:
  if entry>=sm.fns.len||sm.fns[entry].file>=sm.ctx.files.len: return ""
- image=mod_cache_io.compiler(sp)
+ image=sm.reach_state.origin.compiler
+ if image.len==0: image=mod_cache_io.compiler(sp)
  if image.len==0: return ""
  h=crypto.sha256_init()
  mod_cache_io.field(&h,"qq-x64-linux-release-local-opt-v1")
