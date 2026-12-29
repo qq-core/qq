@@ -62,8 +62,8 @@ _def_out(sp *Pool, t, src str) str:
  elif _is_x64_win(t) || (t == "native" && _win_host()): "a.exe"
  else: "a.out"
 
-_check_link_flags(sub,tgt str,fl const *Flags) bool uses io:
- _is_clink(tgt)||elf_direct.check_flags(sub,tgt,fl.link_dirs.len,fl.link_libs.len,receipt.has_direct_link(tgt))
+_check_link_flags(sub,t str,f const *Flags) bool uses io:
+ _is_clink(t)||_is_x64_win(t)||elf_direct.check_flags(sub,t,f.link_dirs.len,f.link_libs.len,receipt.has_direct_link(t))
 
 _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
  fl = Flags{target=default_build_target(), link_groups=vec.new<SourceGroup>()}
@@ -269,7 +269,7 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  if _has_c_inputs(fl.target)||direct_target||linux:
   plan=pkg_link.Plan{}
   if !plan.read(paths,fl.files[0],false,ctx.grants[..],allow_direct=direct_target||linux): return 1
-  if direct_target: plan.direct(paths,fl.link_libs[..],&direct,false,false)
+  if direct_target: plan.direct(paths,fl.link_libs[..],&direct,false,false,_is_x64_win(fl.target),fl.link_dirs[..])
   if auto_link&&macho_dyn.needs_c_driver(&direct):
    if fl.verify_out:
     io.eprintln("qq build: --verify-output cannot use package C link inputs")
@@ -432,7 +432,7 @@ _cmd_test(st,n uint,cmd str) int:
    dirs.extend_slice(fl.link_dirs[..]);libs.extend_slice(fl.link_libs[..])
    plan=pkg_link.Plan{};c_linked=_is_clink(link_target)
    ready=plan.read(&sp,fpath,true,ctx.grants[..],allow_direct=(direct_target||linux)&&!c_linked)
-   if ready&&direct_target: plan.direct(&sp,fl.link_libs[..],&direct,compare.len!=0,fl.link_dirs.len!=0)
+   if ready&&direct_target: plan.direct(&sp,libs[..],&direct,compare.len!=0,dirs.len!=0,_is_x64_win(target),dirs[..])
    if ready&&(auto_link||compare=="aarch64")&&macho_dyn.needs_c_driver(&direct) {target="native";compare=""}
    if ready&&linux: ready=elf_direct.link_libs(&sp,&plan,fl.link_libs[..],dirs[..],&direct,fpath,target)
    if ready&&(c_linked||_is_clink(target)):

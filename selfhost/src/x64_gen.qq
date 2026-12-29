@@ -144,7 +144,7 @@ pkg patch_windows(g *XGen,rpos *Vec<uint>,chk uint,lay const *pe.PeLayout) bool:
  _patch_all(g,rpos,chk,base+lay.text_rva,base+lay.ro_rva,base+lay.data_rva,base+lay.iat_rva,0,0)
 
 emit_windows_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
- link ?const *pkg_link.Direct) X64Out uses alloc mem:
+ link ?const *pkg_link.Direct) X64Out uses io alloc mem:
  use g=_init_gen(sm,release,true,false,unchecked)
  if sm.externs.len>0: g.extern_types=ffi_ty.types(sm,false)
  _emit_reach_fns(&g,entry,is_test)

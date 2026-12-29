@@ -1,0 +1,129 @@
+/// Inspect named exports in a Win64 DLL using positional reads.
+import std/bytes: read_u16_le,read_u32_le
+import std/fs
+
+pkg enum Kind: missing,executable,data,forwarded
+
+struct Section: rva,size,off,raw,flags uint
+struct FileRange: off,len uint
+
+pkg struct Reader:
+ sections Vec<Section>
+ image,headers,dir,dir_size,functions,names,ordinals,nfunc,nname uint
+
+Reader.close() uses alloc: sections.close()
+
+_fits(limit,off,size uint) bool: off<=limit&&size<=limit-off
+
+Reader._file(rva,size uint) ?FileRange:
+ if _fits(headers,rva,size): return FileRange{off=rva len=headers-rva}
+ for s in sections:
+  if rva<s.rva: continue
+  local=rva-s.rva
+  if _fits(s.raw,local,size): return FileRange{off=s.off+local len=s.raw-local}
+ none
+
+Reader._section(rva uint) ?uint:
+ for i..sections.len:
+  s=sections[i]
+  if rva>=s.rva&&rva-s.rva<s.size: return i
+ none
+
+Reader._read(f const *fs.File,rva uint,dst bytes) !bad_pe uses io mem:
+ range=_file(rva,dst.len) else: fail bad_pe
+ f.pread_exact(dst,range.off) !_: fail bad_pe
+
+pkg Reader.load(f const *fs.File) !bad_pe|other_machine uses io alloc mem:
+ meta=f.stat() !_: fail bad_pe
+ (meta.mode&0o170000)==0o100000 else bad_pe
+ dos byte[64]
+ f.pread_exact(dos[..],0) !_: fail bad_pe
+ dos[0]=='M'&&dos[1]=='Z' else bad_pe
+ at=read_u32_le(dos[..],60)
+ at>=dos.len else bad_pe
+ coff byte[24]
+ f.pread_exact(coff[..],at) !_: fail bad_pe
+ read_u32_le(coff[..],0)==0x00004550 else bad_pe
+ machine=read_u16_le(coff[..],4)
+ (read_u16_le(coff[..],22)&0x2000)!=0 else bad_pe
+ n=read_u16_le(coff[..],6);opt_size=read_u16_le(coff[..],20)
+ opt_at=at+coff.len;section_at=opt_at+opt_size
+ n>0&&n<=96&&opt_size>=96&&_fits(meta.size,section_at,n*40) else bad_pe
+ opt byte[120]
+ opt_read=if opt_size<opt.len: opt_size else: opt.len
+ f.pread_exact(opt[..opt_read],opt_at) !_: fail bad_pe
+ dir_at=match read_u16_le(opt[..],0):
+  0x010b: 96
+  0x020b: 112
+  _: 0
+ dir_at!=0&&opt_size>=dir_at&&(machine!=0x8664||dir_at==112) else bad_pe
+ image=read_u32_le(opt[..],56);headers=read_u32_le(opt[..],60)
+ headers>=section_at+n*40&&headers<=meta.size&&headers<=image else bad_pe
+ dirs=read_u32_le(opt[..],dir_at-4)
+ dirs<=(opt_size-dir_at)/8 else bad_pe
+ if dirs!=0:
+  dir=read_u32_le(opt[..],dir_at);dir_size=read_u32_le(opt[..],dir_at+4)
+  if dir!=0||dir_size!=0: dir>=headers&&dir_size>=40&&_fits(image,dir,dir_size) else bad_pe
+ row byte[40]
+ for i..n:
+  f.pread_exact(row[..],section_at+i*row.len) !_: fail bad_pe
+  vsize=read_u32_le(row[..],8);rva=read_u32_le(row[..],12)
+  disk=read_u32_le(row[..],16);off=read_u32_le(row[..],20)
+  size=if vsize!=0: vsize else: disk
+  if size==0: continue
+  rva>=headers&&_fits(image,rva,size)&&_fits(meta.size,off,disk) else bad_pe
+  (disk==0||off>=headers) else bad_pe
+  raw=if disk<size: disk else: size
+  sections.push(Section{=rva =size =off =raw flags=read_u32_le(row[..],36)})
+ _exports(f)?
+ // Search may continue past a structurally valid DLL for another machine.
+ if machine!=0x8664: fail other_machine
+
+Reader._exports(f const *fs.File) !bad_pe uses io mem:
+ if dir==0: return
+ row byte[40]
+ _read(f,dir,row[..])?
+ nfunc=read_u32_le(row[..],20);nname=read_u32_le(row[..],24)
+ if nname==0: return
+ functions=read_u32_le(row[..],28);names=read_u32_le(row[..],32);ordinals=read_u32_le(row[..],36)
+ nfunc>0&&functions!=0&&names!=0&&ordinals!=0 else bad_pe
+ _file(functions,nfunc*4)!=none&&_file(names,nname*4)!=none&&_file(ordinals,nname*2)!=none else bad_pe
+
+// The name pointer table is sorted by export name. Read at most one byte
+// beyond the queried name to distinguish a full match from a prefix.
+_cmp(f const *fs.File,range FileRange,name str) int!bad_pe uses io mem:
+ buf byte[128]
+ i=0
+ limit=if name.len<range.len: name.len+1 else: range.len
+ while i<limit:
+  left=limit-i;n=if left<buf.len: left else: buf.len
+  f.pread_exact(buf[..n],range.off+i) !_: fail bad_pe
+  for j..n:
+   b=buf[j]
+   if i+j==name.len: return if b==0: 0 else: 1
+   if b!=name[i+j]: return if b<name[i+j]: -1 else: 1
+  i+=n
+ fail bad_pe
+
+pkg Reader.kind(f const *fs.File,name str) Kind!bad_pe uses io mem:
+ lo=0;hi=nname
+ word byte[4]
+ while lo<hi:
+  i=lo+(hi-lo)/2
+  _read(f,names+4*i,word[..])?
+  range=_file(read_u32_le(word[..],0),1) else: fail bad_pe
+  cmp=_cmp(f,range,name)?
+  if cmp<0: lo=i+1
+  elif cmp>0: hi=i
+  else:
+   _read(f,ordinals+2*i,word[..2])?
+   ord=read_u16_le(word[..],0)
+   ord<nfunc else bad_pe
+   _read(f,functions+4*ord,word[..])?
+   rva=read_u32_le(word[..],0)
+   if rva==0: return .missing
+   if rva>=dir&&rva-dir<dir_size: return .forwarded
+   s=_section(rva) else: fail bad_pe
+   // PE export entries carry addresses and have no declaration type.
+   return if (sections[s].flags&0x20000000)!=0: .executable else: .data
+ .missing

@@ -370,15 +370,23 @@ pkg Plan.collect(sp *Pool,file str,dirs,libs *Vec<str>,groups *Vec<SourceGroup>,
 // Only calls in the emitted program require C-specific inputs.
 pkg struct Direct:
  requested,libs Vec<str>
+ dll_dirs Vec<pe_direct.Directory>
  mixed,search,blocked bool
 
-Direct.close() uses alloc {requested.close();libs.close()}
+Direct.close() uses alloc {requested.close();libs.close();dll_dirs.close()}
 
-pkg Plan.direct(sp *Pool,ls const []str,out *Direct,mixed,search bool) uses alloc:
+pkg Plan.direct(sp *Pool,ls const []str,out *Direct,mixed,search bool,
+ windows bool=false,dirs const []str=[]) uses alloc:
  for lib in ls: out.requested.push(sp.dup(lib))
- out.mixed=mixed;out.search=search
+ out.mixed=mixed;out.search=search&&!windows
+ if windows:
+  for dir in dirs: out.dll_dirs.push(pe_direct.Directory{path=sp.dup(dir)})
  for spec in specs.iter_ref():
-  if spec.search.len>0||spec.pkg_config.len>0||spec.c_sources.len>0: out.blocked=true
+  if (!windows&&spec.search.len>0)||spec.pkg_config.len>0||spec.c_sources.len>0: out.blocked=true
+  if windows:
+   for dir in spec.search:
+    path=pkg_paths.join(sp,spec.dir,dir)
+    out.dll_dirs.push(pe_direct.Directory{path=sp.dup(path) pinned=spec.name!="."})
   for lib in spec.libs: out.libs.push(sp.dup(lib))
 
 pkg Direct.issue(imports bool) str:
