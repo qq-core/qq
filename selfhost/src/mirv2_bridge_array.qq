@@ -3,14 +3,14 @@ import ast.*
 import tys.*
 import mir2/ir
 import mir2/types
+import mir2/storage: AGGREGATE_BASE
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: location,scalar
 import mirv2_bridge_logic
 import mir2/signatures: VIEW_SHARED
 
-pkg layout(b *Builder,t Ty) ?uint uses alloc:
- element=scalar(t.a)
- if element==types.VOID: return none
+pkg layout(b *Builder,t Ty) ?uint uses alloc mem:
+ element=mirv2_bridge_record.storage_type(b,t.a) else: return none
  layouts=b.layouts else: return none
  layouts.array(element,t.b)
 
@@ -27,25 +27,19 @@ pkg fill(b *Builder,slot,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  first,count=(ex.a,ex.b)
  t=b.sm.tys[b.sm.einfo[eid].ty]
  if t.kind!=K_ARRAY||count!=t.b: return false
- element=scalar(t.a)
- if element==types.VOID: return false
+ element=mirv2_bridge_record.storage_type(b,t.a) else: return false
+ aggregate=element>=AGGREGATE_BASE
  for i in 0..count:
-  value=mirv2_bridge_expr.lower(b,b.sm.ctx.ids[first+i]) else: return false
-  if b.m.code[value].ty!=element: return false
+  expr=b.sm.ctx.ids[first+i]
+  value=if aggregate: mirv2_bridge_record.source(b,expr,t.a) else: mirv2_bridge_expr.lower(b,expr) else: return false
+  if !aggregate&&b.m.code[value].ty!=element: return false
   index=b.m.add(ir.Inst{op=ir.LIT ty=types.U64 x=i =loc})
   base=b.m.root(slot)
   dst=index_place(b,base,element,index,loc)
-  _=b.m.add(ir.Inst{op=ir.STORE x=dst y=value =loc})
+  _=b.m.add(ir.Inst{op=if aggregate: ir.COPY else: ir.STORE x=dst y=value =loc})
  true
 
-// A fixed chain of local fields may be rebuilt without evaluation. The
-// index is already available in this block and retains its unsigned width.
-pkg project(b *Builder,eid,index uint) ?uint uses alloc mem:
- ex=b.sm.ctx.exprs[eid]
- base=mirv2_bridge_record.place(b,ex.a) else: return none
- index_place(b,base,scalar(b.sm.einfo[eid].ty),index,location(ex.file,ex.line,ex.col))
-
-pkg place(b *Builder,eid uint) ?uint uses alloc mem:
+pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
  sm=b.sm
  ex=sm.ctx.exprs[eid]
  ei=sm.einfo[eid]
@@ -54,10 +48,15 @@ pkg place(b *Builder,eid uint) ?uint uses alloc mem:
  source=sm.einfo[ex.a].ty
  if source>=sm.tys.len: return none
  array=sm.tys[source]
- if array.kind!=K_ARRAY||array.a!=ei.ty||scalar(ei.ty)==types.VOID: return none
+ if array.kind!=K_ARRAY||array.a!=ei.ty: return none
+ element=mirv2_bridge_record.storage_type(b,ei.ty) else: return none
  loc=location(ex.file,ex.line,ex.col)
+ base=mirv2_bridge_record.place(b,ex.a,read) else: return none
+ top=mirv2_bridge_record.retain(b,base)
  item=_bound(b,ex.b,0,loc) else: return none
- project(b,eid,item)
+ current=mirv2_bridge_record.replay(b,base,top) else: return none
+ mirv2_bridge_logic.release(b,top)
+ index_place(b,current,element,item,loc)
 
 _bound(b *Builder,eid,fallback uint,loc ir.SourceLoc) ?uint uses alloc mem:
  if eid==NO: return b.m.add(ir.Inst{op=ir.LIT ty=types.U64 x=fallback =loc})
@@ -78,22 +77,23 @@ pkg formal(b *Builder,eid uint) ?uint uses alloc:
 _length(b *Builder,view uint,loc ir.SourceLoc) uint uses alloc:
  b.m.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=view =loc})
 
-// Both permitted origins can be recovered without evaluating a source expression.
-_base(b *Builder,eid uint,input bool) ?uint uses alloc mem:
- if input: formal(b,eid) else: mirv2_bridge_record.place(b,eid)
+// A formal retains its parameter expression. An array retains the first
+// materialized place, even when a later index transfers control.
+pkg base(b *Builder,origin,home uint,input bool) ?uint uses alloc:
+ if input: formal(b,origin) else: mirv2_bridge_record.replay(b,origin,home,persistent=true)
 
 // A range carries its absolute endpoints in addition to the block-local view.
 // These are absent for an entire formal, which can be rebuilt in any block.
-pkg struct ViewAt: id,origin,lo,hi uint
+pkg struct ViewAt: id,origin,lo,hi,home uint
 
 struct LocalView: block,lo,hi uint,view ViewAt
 
 // Store source locals and their checked bounds using the scalar vector.
-_LOCAL_VIEW_WORDS=8
+_LOCAL_VIEW_WORDS=9
 
 _store_local(b *Builder,lid uint,binding LocalView) uses alloc:
  view=binding.view
- b.view_locals.extend_slice([lid,binding.block,binding.lo,binding.hi,view.id,view.origin,view.lo,view.hi])
+ b.view_locals.extend_slice([lid,binding.block,binding.lo,binding.hi,view.id,view.origin,view.lo,view.hi,view.home])
 
 _find_local(b *Builder,eid uint) ?LocalView:
  ei=b.sm.einfo[eid]
@@ -102,17 +102,18 @@ _find_local(b *Builder,eid uint) ?LocalView:
   row=i*_LOCAL_VIEW_WORDS
   if b.view_locals[row]!=ei.r1: continue
   view=ViewAt{id=b.view_locals[row+4] origin=b.view_locals[row+5] lo=b.view_locals[row+6] hi=b.view_locals[row+7]}
+  view.home=b.view_locals[row+8]
   return LocalView{block=b.view_locals[row+1] lo=b.view_locals[row+2] hi=b.view_locals[row+3] =view}
  none
 
 _replay(b *Builder,view ViewAt,lo,hi uint) ?ViewAt uses alloc mem:
  inst=b.m.code[view.id]
  d=b.m.views[inst.x]
- d.base=_base(b,view.origin,d.formal) else: return none
+ d.base=base(b,view.origin,view.home,d.formal) else: return none
  d.lo=lo
  d.hi=hi
  id=b.m.view(ir.VIEW_RANGE,d,inst.loc)
- ViewAt{=id origin=view.origin =lo =hi}
+ ViewAt{=id origin=view.origin =lo =hi home=view.home}
 
 // Rebuild only the view of the fixed root. The bounds were evaluated at
 // the declaration and are live in each block where the local is visible.
@@ -164,6 +165,10 @@ pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false) ?ViewAt us
  // Capture it before evaluating either bound of the new range.
  parent=if input: slice_view(b,origin,loc) else: none
  if input&&parent==none: return none
+ home=NO
+ if !input:
+  origin=mirv2_bridge_record.place(b,origin,read=true) else: return none
+  home=mirv2_bridge_record.retain(b,origin,persistent=true)
  saved=if view=parent: hold(b,view) else: Pending{}
  first=_bound(b,if array: NO else: ex.b,0,loc) else: return none
  top=b.held.len
@@ -183,11 +188,11 @@ pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false) ?ViewAt us
   if current.lo!=NO:
    lo=b.m.add(ir.Inst{op=ir.ADD ty=types.U64 x=current.lo y=lo =loc})
    hi=b.m.add(ir.Inst{op=ir.ADD ty=types.U64 x=current.lo y=hi =loc})
-  return ViewAt{=id origin=current.origin =lo =hi}
- base=mirv2_bridge_record.place(b,origin) else: return none
+  return ViewAt{=id origin=current.origin =lo =hi home=current.home}
+ base=mirv2_bridge_record.replay(b,origin,home,persistent=true) else: return none
  root=b.m.places[b.m.code[base].x].root
  id=b.m.view(ir.VIEW_RANGE,ir.View{=root =element =base =lo =hi read_only=true},site)
- ViewAt{=id =origin =lo =hi}
+ ViewAt{=id =origin =lo =hi =home}
 
 pkg slice_length(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
  if binding=_find_local(b,eid):
@@ -224,7 +229,7 @@ pkg resume(b *Builder,saved Pending) ?ViewAt uses alloc mem:
 pkg read_place(b *Builder,eid uint) ?uint uses alloc mem:
  sm=b.sm
  ex=sm.ctx.exprs[eid]
- if !sm.is_slice_like(sm.einfo[ex.a].ty): return place(b,eid)
+ if !sm.is_slice_like(sm.einfo[ex.a].ty): return place(b,eid,read=true)
  if ex.flag: return none
  loc=location(ex.file,ex.line,ex.col)
  element=scalar(sm.einfo[eid].ty)

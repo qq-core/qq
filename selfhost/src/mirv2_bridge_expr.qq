@@ -70,6 +70,18 @@ _literal(b *Builder,ty byte,x uint,loc ir.SourceLoc) uint uses alloc:
 
 /// Return NO on successful void propagation when explicitly allowed.
 pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
+ live,first=(b.initialized.len,b.m.slots.len)
+ result=_lower(b,eid,allow_void) else: return none
+ // Temporary receivers end with the scalar expression. Only spills of
+ // pending outer operands can remain live after a control-flow split.
+ if b.initialized.len>live:
+  b.initialized.len=live
+  for i in 0..b.held.len:
+   saved=b.held[i]
+   if saved.slot!=NO&&saved.slot>=first: b.initialized.push(saved.slot)
+ result
+
+_lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
  if eid==NO: return none
  sm=b.sm
  ex=sm.ctx.exprs[eid]
@@ -91,9 +103,12 @@ pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
   if slot==NO||b.m.slots[slot]!=ty: return none
   return b.load_slot(slot,loc)
  if ei.rk==RK_FIELD&&ex.kind==EK_FIELD:
-  field=mirv2_bridge_record.place(b,eid) else: return none
+  field=mirv2_bridge_record.place(b,eid,read=true) else: return none
   return b.m.add(ir.Inst{op=ir.LOAD =ty x=field =loc})
- // Only fold a resolved length when evaluating its receiver is unnecessary.
+ // A resolved length can still require evaluation of its receiver.
+ if ei.rk==RK_ARRAY_LEN&&ty==types.U64&&ei.r1!=NO:
+  if mirv2_bridge_record.place(b,ei.r2,read=true)==none: return none
+  return _literal(b,ty,ei.r1,loc)
  if ei.rk==RK_SLICE_LEN&&ty==types.U64:
   if ei.r1!=NO: return _literal(b,ty,ei.r1,loc)
   return mirv2_bridge_array.slice_length(b,ex.a,loc)

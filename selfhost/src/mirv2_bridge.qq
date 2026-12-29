@@ -163,7 +163,7 @@ Builder.local(si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
 
 Builder.assignment_place(eid uint) ?uint uses alloc mem:
  kind=sm.ctx.exprs[eid].kind
- if kind==EK_FIELD: return mirv2_bridge_record.place(self,eid)
+ if kind in EK_FIELD,EK_INDEX: return mirv2_bridge_record.place(self,eid)
  dst=sm.einfo[eid]
  if kind!=EK_IDENT||dst.rk!=RK_LOCAL||dst.r1>=slots.len: return none
  slot=slots[dst.r1]
@@ -176,26 +176,13 @@ Builder.assign(sid uint,loc ir.SourceLoc) bool uses alloc mem:
  dst_id,op,rhs_id=(st.a,st.b,st.c)
  ty=scalar(sm.einfo[dst_id].ty)
  if ty==types.VOID: return op==AO_SET&&mirv2_bridge_record.copy_assign(self,dst_id,rhs_id,loc)
- top=held.len
- indexed=sm.ctx.exprs[dst_id].kind==EK_INDEX
- original=NO
- origin=block
- // Check the destination before evaluating the right-hand side.
- if indexed:
-  original=mirv2_bridge_array.place(self,dst_id) else: return false
-  origin=block
-  mirv2_bridge_logic.hold(self,m.places[m.code[original].x].item)
+ // Check all destination projections before evaluating the right-hand side.
+ original=assignment_place(dst_id) else: return false
+ top=mirv2_bridge_record.retain(self,original)
  rhs=mirv2_bridge_expr.lower(self,rhs_id) else: return false
  if m.code[rhs].ty!=ty: return false
- dst=original
- if !indexed:
-  dst=assignment_place(dst_id) else: return false
- elif origin!=block:
-  // Rebuild the place using the checked index and the same fixed extent.
-  index=mirv2_bridge_logic.read(self,top,loc)
-  dst=mirv2_bridge_array.project(self,dst_id,index) else: return false
+ dst=mirv2_bridge_record.replay(self,original,top) else: return false
  mirv2_bridge_logic.release(self,top)
- // The right-hand side may assign the destination before the compound read.
  lhs=if op==AO_SET: NO else: m.add(ir.Inst{op=ir.LOAD =ty x=dst =loc})
  value=if op==AO_SET: rhs else: mirv2_bridge_expr.binary(self,ao_to_bo(op),ty,lhs,rhs,loc) else: return false
  _=m.add(ir.Inst{op=ir.STORE x=dst y=value =loc})

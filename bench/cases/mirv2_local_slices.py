@@ -207,3 +207,69 @@ main() int:
  a i16[4]=[3,5,7,11]
  19+(last(a[..],3) as int)
 """, 19, 3, None, None
+
+
+def receivers():
+    eager = """struct Box: items int[4]
+
+stop(n int) int uses panic:
+ if n==0: trap()
+ n
+
+main() int uses panic: Box{items=[3,4,6,stop(0)]}.items%s
+"""
+    for name, suffix in (("length", ".len as int"), ("slice_length", "[1..3].len as int"), ("index", "[0]")):
+        yield f"effectful_{name}", eager % suffix, 1, 2, None, 4
+
+    yield "temporary_slice_index", """struct Box: values int[4]
+struct Row: box Box
+
+main() int: Row{box=Box{values=[11,17,23,29]}}.box.values[1..4][1]
+""", 23, 1, None, None
+
+    bound = """struct Box: values int[4]
+
+first(ok bool) int!receiver:
+ if !ok: fail receiver
+ 3
+
+at(i i8,ok bool) i8!index:
+ if !ok: fail index
+ i
+
+read(lo i8,ok,idx bool) int!receiver|index:
+ 5+Box{values=[first(ok)?,7,11,13]}.values[lo..][1..][at(0,idx)?]
+
+main() int!receiver|index: read(%d,%s,%s)?
+"""
+    for name, lo, ok, idx, status, tag, trap in (
+        ("resumed", 1, "true", "true", 16, None, None),
+        ("receiver_first", -1, "false", "false", 1, "receiver", None),
+        ("bounds_first", -1, "true", "false", 1, None, 5),
+        ("index_next", 1, "true", "false", 1, "index", None),
+    ):
+        yield f"temporary_{name}", bound % (lo, ok, idx), status, 4, tag, trap
+
+    yield "temporary_iteration", """struct Box: values int[4]
+
+run(k int) int:
+ sum int=0
+ for v in Box{values=[3,5,7,11]}.values[1..][1..]: sum+=v
+ sum+Box{values=[13,17,19,23]}.values[match k { 1 => 0, _ => 1 }]
+
+main() int: run(2)
+""", 35, 2, None, None
+
+    yield "temporary_call", """struct Pair: left,right int
+struct Box: data int[3]
+
+take(a,b const []int,i uint) int: a[i]+b[i]
+
+run(k int) int:
+ first=Pair{left=3 right=13}.right
+ second=take(Box{data=[3,5,7]}.data[1..],Box{data=[11,13,17]}.data[..],match k { 1 => 0, _ => 1 })
+ if k>0 && [3,5,7][match k { 1 => 0, _ => 1 }]==5: return first+second
+ 0
+
+main() int: run(2)
+""", 33, 3, None, None

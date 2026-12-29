@@ -7,7 +7,7 @@ import mir2/storage: AGGREGATE_BASE
 import mirv2_bridge: Builder,NominalStorage
 import mirv2_bridge_expr: scalar,location
 
-_tag(b *Builder,ty uint) ?uint uses alloc mem:
+pkg storage_type(b *Builder,ty uint) ?uint uses alloc mem:
  code=scalar(ty)
  if code!=types.VOID: return code as uint
  if b.layouts==none||ty>=b.sm.tys.len: return none
@@ -25,7 +25,7 @@ _record(b *Builder,ty,sid uint) ?uint uses alloc mem:
  if drop_plan.explicit_close(b.sm,ty): return none
  use fields=vec.with_cap<uint>(info.f_n)
  for i in 0..info.f_n:
-  field=_tag(b,b.sm.sfields[info.f_s+i].ty) else: return none
+  field=storage_type(b,b.sm.sfields[info.f_s+i].ty) else: return none
   fields.push(field)
  layouts=b.layouts else: return none
  layouts.record(fields[..])
@@ -37,27 +37,57 @@ _field(b *Builder,base,ordinal,ty uint,loc ir.SourceLoc) uint uses alloc:
  p=b.m.places[b.m.code[base].x]
  b.m.place(ir.PLACE_FIELD,ir.Place{root=p.root =ty =base item=ordinal},loc)
 
-// Only fixed member chains rooted in one local can reach this helper.
-// Replaying a chain after a scalar branch has no observable evaluation.
-pkg place(b *Builder,eid uint) ?uint uses alloc mem:
+// Writes require a local root. A read may also materialize a plain literal.
+pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
  if eid==NO||b.layouts==none||!_plain(b,eid): return none
  ex=b.sm.ctx.exprs[eid]
  ei=b.sm.einfo[eid]
- ty=_tag(b,ei.ty) else: return none
+ ty=storage_type(b,ei.ty) else: return none
+ if read&&ex.kind in EK_STRUCT,EK_ARRAY:
+  slot=_literal(b,eid,ei.ty,ty,location(ex.file,ex.line,ex.col)) else: return none
+  return b.m.root(slot)
  if ex.kind==EK_IDENT&&ei.rk==RK_LOCAL:
   if ei.r1>=b.slots.len: return none
   slot=b.slots[ei.r1]
   if slot==NO||b.m.slots[slot]!=ty: return none
   return b.m.root(slot)
+ if ex.kind==EK_INDEX: return mirv2_bridge_array.place(b,eid,read)
  if ex.kind!=EK_FIELD||ei.rk!=RK_FIELD||ei.r3!=0: return none
- base=place(b,ex.a) else: return none
+ base=place(b,ex.a,read) else: return none
  _field(b,base,ei.r2,ty,location(ex.file,ex.line,ex.col))
 
-_source(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
+// Save indices from the leaf back to the root. An expression only needs
+// spills at a split. A named view may outlive the expression that made it.
+pkg retain(b *Builder,id uint,persistent bool=false) uint uses alloc:
+ first=if persistent: b.m.slots.len else: b.held.len
+ cur=id
+ while b.m.code[cur].op in ir.PLACE_FIELD,ir.PLACE_INDEX:
+  inst=b.m.code[cur]
+  p=b.m.places[inst.x]
+  if inst.op==ir.PLACE_INDEX:
+   if persistent: _=b.save_slot(p.item,inst.loc)
+   else: mirv2_bridge_logic.hold(b,p.item)
+  cur=p.base
+ first
+
+// Rebuild checked projections from their original index values. No source
+// expression is evaluated again, even if a later operand changes a local.
+pkg replay(b *Builder,id,first uint,persistent bool=false) ?uint uses alloc:
+ if id>=b.m.blocks[b.block].first: return id
+ inst=b.m.code[id]
+ if inst.op==ir.PLACE_ROOT: return b.m.root(b.m.places[inst.x].root)
+ if !(inst.op in ir.PLACE_FIELD,ir.PLACE_INDEX): return none
+ p=b.m.places[inst.x]
+ next=first
+ if inst.op==ir.PLACE_INDEX:
+  p.item=if persistent: b.load_slot(first,inst.loc) else: mirv2_bridge_logic.read(b,first,inst.loc)
+  next++
+ p.base=replay(b,p.base,next,persistent) else: return none
+ b.m.place(inst.op,p,inst.loc)
+
+pkg source(b *Builder,eid,source_ty uint) ?uint uses alloc mem:
  if eid==NO||b.sm.einfo[eid].ty!=source_ty: return none
- if !(b.sm.ctx.exprs[eid].kind in EK_STRUCT,EK_ARRAY): return place(b,eid)
- slot=_literal(b,eid,source_ty,ty,loc) else: return none
- b.m.root(slot)
+ place(b,eid,read=true)
 
 _literal(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
  slot=b.m.slot(ty)
@@ -77,10 +107,10 @@ _literal(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem
   field=b.sm.tids[ei.ord_s+i]
   if field>=info.f_n: return none
   field_ty=b.sm.sfields[info.f_s+field].ty
-  tag=_tag(b,field_ty) else: return none
+  tag=storage_type(b,field_ty) else: return none
   expr=b.sm.ctx.lfields[ex.b+i].val
   aggregate=tag>=AGGREGATE_BASE
-  value=if aggregate: _source(b,expr,field_ty,tag,loc) else: mirv2_bridge_expr.lower(b,expr) else: return none
+  value=if aggregate: source(b,expr,field_ty) else: mirv2_bridge_expr.lower(b,expr) else: return none
   if !aggregate&&b.m.code[value].ty!=tag: return none
   base=b.m.root(slot)
   dst=_field(b,base,field,tag,loc)
@@ -88,10 +118,13 @@ _literal(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem
  slot
 
 pkg snapshot(b *Builder,eid,source_ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
- ty=_tag(b,source_ty) else: return none
+ ty=storage_type(b,source_ty) else: return none
  if ty<AGGREGATE_BASE: return none
  if eid==NO||b.sm.ctx.exprs[eid].kind in EK_STRUCT,EK_ARRAY: return _literal(b,eid,source_ty,ty,loc)
- src=_source(b,eid,source_ty,ty,loc) else: return none
+ src=source(b,eid,source_ty) else: return none
+ copy_slot(b,src,ty,loc)
+
+pkg copy_slot(b *Builder,src,ty uint,loc ir.SourceLoc) uint uses alloc:
  slot=b.m.slot(ty)
  dst=b.m.root(slot)
  _=b.m.add(ir.Inst{op=ir.COPY x=dst y=src =loc})
@@ -107,11 +140,14 @@ pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
 
 pkg copy_assign(b *Builder,left,right uint,loc ir.SourceLoc) bool uses alloc mem:
  source_ty=b.sm.einfo[left].ty
- tag=_tag(b,source_ty) else: return false
+ tag=storage_type(b,source_ty) else: return false
  if tag < AGGREGATE_BASE: return false
- // Build the right-hand value before replacing its destination. Its
- // initializer may read more than one member of the old value.
- src=_source(b,right,source_ty,tag,loc) else: return false
- dst=place(b,left) else: return false
+ live=b.initialized.len
+ original=place(b,left) else: return false
+ top=retain(b,original)
+ src=source(b,right,source_ty) else: return false
+ dst=replay(b,original,top) else: return false
+ mirv2_bridge_logic.release(b,top)
  _=b.m.add(ir.Inst{op=ir.COPY x=dst y=src =loc})
+ b.initialized.len=live
  true

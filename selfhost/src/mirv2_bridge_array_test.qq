@@ -7,15 +7,15 @@ import mir2/storage
 import mir2/types
 import mir2/verify
 
-test "MirV2 replays a checked array destination across a fallible call":
+test "MirV2 replays nested array indices across a fallible call":
  src=r"index(i i8) i8: i
 value(ok bool) int!missing:
  if !ok: fail missing
  9
 visit(i i8,ok bool) int!missing:
- data int[3]
- data[index(i)]+=value(ok)?
- data[0]
+ data int[3][2]
+ data[index(0)][index(i)]+=value(ok)?
+ data[0][0]
 main() int!missing: visit(0,true)?
 "
  use ctx=ast.ctx_new()
@@ -34,21 +34,32 @@ main() int!missing: visit(0,true)?
   use layouts=storage.Storage{}
   assert(mirv2_bridge.lower_body(&sm,fid,&table,&body,&layouts))
   assert(verify.check_body(&body,&table,fid,&layouts)==none)
-  assert(body.calls.len==2&&sm.fns[body.calls[0].callee].name=="index")
+  assert(body.calls.len==3)
+  for i in 0..2: assert(sm.fns[body.calls[i].callee].name=="index")
   entry=body.blocks[0]
-  assert(entry.term.kind==ir.INVOKE&&entry.term.value==1)
-  first=ast.NO
+  assert(entry.term.kind==ir.INVOKE&&entry.term.value==2)
+  checked_at=[ast.NO,ast.NO]
+  count=0
   for id in entry.first..entry.end:
    inst=body.code[id]
    if inst.op!=ir.PLACE_INDEX: continue
-   assert(first==ast.NO)
+   assert(count<2)
    saved=body.code[body.places[inst.x].item]
    assert(saved.op==ir.INT_CAST&&saved.ty==types.U64&&body.code[saved.x].ty==types.I8)
-   first=id
-  assert(first!=ast.NO)
-  for id in first+1..entry.end:
+   checked_at[count]=id
+   count++
+  assert(count==2)
+  // Both checks precede the call. Each resumed index must load the
+  // specific slot written from its checked value, in the same dimension.
+  homes=[ast.NO,ast.NO]
+  for id in checked_at[1]+1..entry.end:
    inst=body.code[id]
-   assert(inst.op!=ir.STORE||inst.x!=first)
+   if inst.op!=ir.STORE: continue
+   assert(body.code[inst.x].op==ir.PLACE_ROOT)
+   for dim in 0..2:
+    at=body.places[body.code[checked_at[dim]].x]
+    if inst.y==at.item: homes[dim]=body.places[body.code[inst.x].x].root
+  assert(homes[0]!=ast.NO&&homes[1]!=ast.NO&&homes[0]!=homes[1])
   failed=body.blocks[entry.term.no.target]
   assert(failed.term.kind==ir.RET_ERROR&&failed.end==failed.first+failed.params)
   success=body.blocks[entry.term.yes.target]
@@ -56,8 +67,16 @@ main() int!missing: visit(0,true)?
   for id in success.first..success.end:
    inst=body.code[id]
    if inst.op!=ir.STORE||body.code[inst.x].op!=ir.PLACE_INDEX: continue
-   at=body.places[body.code[inst.x].x]
-   assert(body.code[at.item].op==ir.LOAD&&at.root==body.places[body.code[first].x].root)
+   cur=inst.x
+   for j in 0..2:
+    dim=1-j
+    assert(body.code[cur].op==ir.PLACE_INDEX)
+    at=body.places[body.code[cur].x]
+    load=body.code[at.item]
+    assert(at.root==body.places[body.code[checked_at[dim]].x].root)
+    assert(load.op==ir.LOAD&&body.places[body.code[load.x].x].root==homes[dim])
+    cur=at.base
+   assert(body.code[cur].op==ir.PLACE_ROOT)
    stored=true
   assert(stored)
   checked=true

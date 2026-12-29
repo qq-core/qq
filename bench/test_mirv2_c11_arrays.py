@@ -5,7 +5,8 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 
-from cases.mirv2_local_slices import LOCAL_DECLINES, local_slices, nested_slices
+from cases.mirv2_local_slices import LOCAL_DECLINES, local_slices, nested_slices, receivers
+from cases.mirv2_nested_arrays import nested_arrays
 from test_mirv2_c11 import REJECT, call, require_ok
 from test_shared_mir import ROOT
 
@@ -14,6 +15,8 @@ def array_cases():
     yield from slice_calls()
     yield from local_slices()
     yield from nested_slices()
+    yield from receivers()
+    yield from nested_arrays()
     yield "array_record_copy", """struct Box: cells i16[3], ready bool
 
 pick(index i8) int:
@@ -329,22 +332,6 @@ def check_arrays(qq, cc, work, flags):
 def check_declines(qq, work, flags):
     samples = {
         **LOCAL_DECLINES,
-        "effectful_length": """struct Box: items int[2]
-
-stop(n int) int uses panic:
- if n==0: trap()
- n
-
-main() int uses panic: Box{items=[stop(0),4]}.items.len as int
-""",
-        "effectful_slice_length": """struct Box: items int[4]
-
-stop(n int) int uses panic:
- if n==0: trap()
- n
-
-main() int uses panic: Box{items=[stop(0),4,6,8]}.items[1..3].len as int
-""",
         "mutable_slice": """write(xs []int) int:
  xs[0]=9
  xs[0]
@@ -353,11 +340,6 @@ main() int:
  a int[2]=[5,11]
  write(a[..])
 """,
-        "temporary_slice_index": """struct Box: values int[4]
-
-main() int: Box{values=[11,17,23,29]}.values[1..4][1]
-""",
-        "nested": "main() int:\n a int[2][3]\n a[1][0]\n",
     }
     output, receipt = work / "existing.c", work / "existing.json"
     for name, text in samples.items():
