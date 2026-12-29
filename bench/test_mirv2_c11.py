@@ -26,6 +26,32 @@ main() int:
  expect(result==39)
  result
 """, 39, 4),
+    "compound_update": ("""struct Cell: value int
+
+change(which int) int:
+ n int=3
+ c=Cell{5}
+ row int[2]=[7,9]
+ i uint=0
+ n+=match which {
+  1 {
+   n=11
+   13 }
+  _: 17 }
+ c.value-=match which {
+  1 {
+   c.value=29
+   n }
+  _: 4 }
+ row[i]*=match which {
+  1 {
+   i=1
+   c.value }
+  _: 2 }
+ n+2*c.value+row[0]+row[1]+(i as int)
+
+main() int: change(1)+change(0)
+""", 124, 2),
     "trap_order": ("""stop(n int) int uses panic:
  if n == 0: trap()
  n
