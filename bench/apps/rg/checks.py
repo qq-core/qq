@@ -218,6 +218,12 @@ def check_ignore_rules(folder, programs):
         "branch-x.log": 0, "branch-y.log": 1, "branch-all.log": 0,
         "blend-x[.c": 0, "blend-y[.c": 1, "invalid-b.dat": 1,
         "named-.dat": 1, "chained-.dat": 1,
+        "src/foo": 1, "src/x/foo": 0, "src/x/y/foo": 1, "src/y/foo": 0,
+        "p/a/0/z": 1, "p/file/a/0/z": 0, "p/f/g/a/0/z": 1, "p/fast/m/a/0/z": 0,
+        "r/a/hit": 0, "r/ab/c/hit": 0,
+        "branch/post/leaf": 1, "branch/post/a/leaf": 0, "branch/token/leaf": 0,
+        "merge/last": 1, "merge/x/last": 0, "merge/x/y/last": 1,
+        "b/f/x/end": 0, "b/f,c/end": 1,
     }
     with TemporaryDirectory(dir=folder) as scratch:
         root = Path(scratch)
@@ -232,6 +238,8 @@ def check_ignore_rules(folder, programs):
             b"range-[a\\-c].c\n/src/path-[a\\-c].c\nbranch-{[x\\],all}.log\n"
             b"blend-[x\\][{.c,.h}\ninvalid-[^z-a].dat\n"
             b"named-[[:digit:]-\\].dat\nchained-[A-\\-z].dat\n"
+            b"src/{x,**}/foo\np/{{**/m,**},e}/{a,b,c,d}/{0,1,2,3}/z\n"
+            b"r/a{**/,}**/hit\nbranch/{**/token,post/**}/leaf\nmerge/{*}*/last\nb/{f\\,**,c}/end\n"
         )
         long_tail = b"{a,b}.txt"
         with (root / ".gitignore").open("ab") as ignore:
