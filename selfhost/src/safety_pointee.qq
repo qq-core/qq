@@ -3,7 +3,7 @@ import ast.*; import tys.*; import safety_state.*; import safety_pointer.*
 
 _name(sc *SCtx,p Projection) str: if p.pid==0: "" else: sc.cp_strs[p.pid-1]
 
-// Only a fresh p=g.as_mut() can preserve g when writing through *p.
+// A view of the protected value can be written while its guard stays live.
 struct GuardPtr: ptr, owner uint
 
 forget_guard(sc *SCtx, v uint):
@@ -11,13 +11,6 @@ forget_guard(sc *SCtx, v uint):
  while i > 0:
   i--
   if pairs[i].ptr == v || pairs[i].owner == v: _=pairs.swap_remove(i)
-
-bind_guard(sc *SCtx, v, id uint) uses alloc:
- if sc.in_trust || sc.defer_base != 0: return
- owner = safety_defer.guard_receiver(sc.sm, id)
- if owner == NO: return
- forget_guard(sc, v)
- sc.dl.guard_ptrs.push(GuardPtr{v owner})
 
 // Mutating the protected pointee preserves its guard, not sibling views.
 _guard_update(sc *SCtx,target,key uint) bool:
@@ -36,7 +29,8 @@ _guard_update(sc *SCtx,target,key uint) bool:
 
 inline_writer(sc *SCtx,st *State,id,orig,key,via uint,store bool) (uint,uint) uses alloc:
  if store || _guard_update(sc,orig,key):
-  g=safety_defer.guard_receiver(sc.sm,id); if g!=NO: return (g,NO)
+  g=guard_binding.source(sc,st,id)
+  if g!=NO: return (g,NO)
  if sc.sm.ctx.exprs[id].kind==EK_SLICE: return (NO,safety_split.inline_slice(sc,st,id,key,via))
  (safety_index.offset_local(sc.sm,id,via),NO)
 
@@ -46,14 +40,7 @@ write_guard(sc *SCtx, st *State, target, v, key uint, derefed bool) uint:
  if sc.in_trust || sc.defer_base != 0: return NO
  direct=key==(target|(1<<30)) && derefed
  if !direct && !_guard_update(sc,target,key): return NO
- for i..sc.dl.guard_ptrs.len:
-  pair = sc.dl.guard_ptrs[i]
-  if pair.ptr != v: continue
-  for b in st.borrows:
-   if b.src == v && b.own == pair.owner:
-    sc.dl.proof_uses++
-    return pair.owner
- NO
+ guard_binding.tracked(sc,st,v)
 
 // A borrowed field can have an independent lexical cleanup in this scope.
 _live_borrow(sc *SCtx,st *State,v,cid,fi,ln,col uint) bool uses alloc mem io:

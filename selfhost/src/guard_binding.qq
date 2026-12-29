@@ -1,0 +1,84 @@
+/// Track the guard protecting a view into its payload.
+import ast.*
+import tys.*
+import safety_state.*
+
+pkg tracked(sc *SCtx,st *State,v uint) uint:
+ for i..sc.dl.guard_ptrs.len:
+  pair=sc.dl.guard_ptrs[i]
+  if pair.ptr!=v: continue
+  for b in st.borrows:
+   if b.src==v&&b.own==pair.owner:
+    sc.dl.proof_uses++
+    return pair.owner
+ NO
+
+_view(sm *Sema,ty uint) bool: ty!=NO&&sm.tys[ty].kind in K_PTR,K_SLICE,K_BYTES
+
+_indexable(sm *Sema,id uint) bool:
+ ty=sm.einfo[id].ty
+ ty!=NO&&(sm.tys[ty].kind in K_ARRAY,K_SLICE,K_BYTES||sm.vec_buf_elem(ty)!=NO)
+
+// Follow a single return-borrow input through an accessor. External
+// mutable handles in the payload could lead outside the protected value.
+_call_source(sc *SCtx,id uint) uint uses alloc:
+ sm=sc.sm;ex=sm.ctx.exprs[id];ci=sm.einfo[ex.a]
+ if !(ci.rk in RK_FN,RK_METHOD): return NO
+ f=ci.r1;sig=sm.fns[f];mask=sc.sum.ret_b[f]
+ if mask==0||(mask&(mask-1))!=0||sc.sum.ret_a[f]!=0||sc.sum.globals.fn_ret_mask(f)!=0: return NO
+ if sig.par_n>=64||sig.has_arena_trust||((sig.decl_eff|sig.inf_eff)&EFF_MEM)!=0: return NO
+ if sig.has_trust&&!safety_util.is_std_mod(sm.ctx,sig.module): return NO
+ slot=ctz(mask)
+ if sc.sum.closes_slot(f,slot)||sc.sum.stores_to_global(f,slot): return NO
+ if sc.sum.mutates_slot(f,slot)||sc.sum.arena_mutates_slot(f,slot): return NO
+ input=NO
+ if slot==0:
+  if ci.rk!=RK_METHOD||ci.r2!=0: return NO
+  input=sm.ctx.exprs[ex.a].a
+ else:
+  if slot>sig.par_n||!_view(sm,sm.fparams[sig.par_s+slot-1].ty): return NO
+  for ai..ex.ival:
+   if safety_util.arg_to_param(sm,id,ai)==slot-1:
+    input=sm.ctx.cargs[ex.d+ai].val
+    break
+ if input==NO: return NO
+ ty=sm.einfo[input].ty
+ if ty==NO: return NO
+ payload=if sm.tys[ty].kind in K_PTR,K_SLICE: sm.tys[ty].a else: ty
+ if safety_arena.has_ext_mut_ptr0(sm,payload): NO else: input
+
+// Follow addresses and borrowed results without following a loaded pointer
+// field. A named alias still needs its original guard loan.
+pkg source(sc *SCtx,st *State,eid uint) uint uses alloc:
+ if sc.in_trust||sc.defer_base!=0: return NO
+ sm=sc.sm;id=eid;place=false
+ while id!=NO:
+  e=sm.ctx.exprs[id];ei=sm.einfo[id]
+  if place:
+   if e.kind==EK_DEREF {id=e.a;place=false;continue}
+   if !(e.kind==EK_FIELD&&ei.rk==RK_FIELD)&&!(e.kind==EK_INDEX&&!e.flag&&_indexable(sm,e.a)): return NO
+   id=e.a;place=!_view(sm,sm.einfo[id].ty)
+   continue
+  if e.kind==EK_CALL:
+   guard=safety_defer.guard_receiver(sm,id)
+   if guard!=NO: return guard
+   if ei.ty==NO||!_view(sm,sm.unwrap_opt(ei.ty)): return NO
+   id=_call_source(sc,id)
+   if id==NO: return NO
+   place=!_view(sm,sm.einfo[id].ty)
+  elif e.kind==EK_IDENT&&ei.rk==RK_LOCAL: return tracked(sc,st,ei.r1)
+  elif e.kind==EK_CAST&&sm.einfo[e.b].ty==ei.ty: id=e.b
+  elif e.kind==EK_ADDROF {id=e.a;place=true}
+  elif e.kind==EK_SLICE&&_indexable(sm,e.a) {id=e.a;place=!_view(sm,sm.einfo[id].ty)}
+  elif e.kind==EK_TRY: id=e.a
+  else: return NO
+ NO
+
+pkg bind(sc *SCtx,st *State,v,id uint,optional bool=false) uses alloc:
+ sm=sc.sm;ty=sm.einfo[id].ty
+ owner=NO
+ if ty!=NO&&(!optional||sm.is_opt(ty))&&_view(sm,if optional: sm.unwrap_opt(ty) else: ty):
+  guarded=if optional: NO else: patterns.guarded_input(sm,id)
+  owner=source(sc,st,if guarded==NO: id else: guarded)
+ if sc.dl.guard_ptrs.len>0: safety_pointee.forget_guard(sc,v)
+ if owner!=NO: sc.dl.guard_ptrs.push(safety_pointee.GuardPtr{v owner})

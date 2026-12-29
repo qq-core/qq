@@ -404,6 +404,7 @@ bind_cond(sc *safety_state.SCtx,st *safety_state.State,cond,vid uint,owned,esc,p
   if hint=optional_owner_hint(sm,cond): safety_state.emit_e123(sc,cond,e.file,e.line,e.col,hint)
   else: safety.consume_place(sc,cond,st)
   sc.dl.br_kind=prev; sc.dl.br_key=prev_key
+ guard_binding.bind(sc,st,vid,cond,optional=true)
  safety_state.state_bind_ref(st,vid,esc,pa,owners)
  if !owned && owners.b.len>0:
   inner = sm.unwrap_opt(sm.einfo[cond].ty)

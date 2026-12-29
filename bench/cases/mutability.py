@@ -1,6 +1,6 @@
 """Const receivers and views through projections, control flow and descriptors."""
 
-from . import Case
+from . import ALL_RT_INTERP_PROFILES, Case
 
 
 def _check(name, src, expected="pass"):
@@ -42,6 +42,55 @@ check(sh *par.Shared<Box>) uses panic: """
 _BYTES = """check(b bytes) uint uses alloc:
  if b.len==0: return 0
  """
+
+
+_GUARD_VEC = """import std/par
+import std/str
+import std/vec
+"""
+_GUARD_VEC_BEGIN = """ bag=vec.new<str.Buf>()
+ bag.push(str.buf_from("a"))
+ lock=par.shared_lock(bag)
+ guard=lock.lock()
+"""
+_GUARD_PROJECTION = _GUARD_VEC + """slot(p *uint[2], idx uint) *uint: &(*p)[idx]
+struct Writer: tag uint
+Writer.pick(p *uint[2], idx uint) *uint: slot(p,idx)
+Writer.write_array() uses alloc sync panic:
+ values uint[2]=[1,2]
+ lock=par.locked(values)
+ guard=lock.lock()
+ *slot(idx=0,p=guard.as_mut())=3
+ assert((*guard.as_mut())[0]==3)
+ *self.pick(idx=0,p=guard.as_mut())=4
+ assert((*guard.as_mut())[0]==4)
+ *pick(idx=0,p=guard.as_mut())=5
+ view=(*guard.as_mut())[0:2]
+ item=&view[1]
+ *item=4
+ assert((*guard.as_mut())[0]==5 && (*guard.as_mut())[1]==4)
+main() uses alloc sync panic:
+ writer=Writer{tag=0}
+ writer.write_array()
+""" + _GUARD_VEC_BEGIN + """ first=guard.as_mut().ref_mut(0)
+ first.push("b")
+ guard.as_mut().ref_mut(0).push("c")
+ if item=guard.as_mut().at_mut(0): item.push("d")
+ item=guard.as_mut().at_mut(0) else:
+  assert(false)
+  return
+ item.push("e")
+ guard.close()
+ next=lock.lock()
+ assert(next.as_mut()[0].as_str()=="abcde")
+"""
+
+
+def _guard_projection_invalid(name, body):
+    return Case("mutability_guard_projection_" + name, "temporal", "check", "err:E130",
+                _GUARD_VEC + "check() uses alloc sync:\n" + _GUARD_VEC_BEGIN + body,
+                selfhost_strict=True, must_contain=("use of 'item' invalidated",),
+                must_not_contain_re=r"cleanup of 'guard' invalidated")
 
 
 CASES = [
@@ -101,6 +150,17 @@ check(sl const *par.SharedLock<uint>) uses sync:
  p=g.as_mut()
  g.close()
  *p=1""", "err:E130"),
+    Case("mutability_guard_projection_write", "temporal", "run", "pass", _GUARD_PROJECTION,
+         profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    _guard_projection_invalid("close", """ if item=guard.as_mut().at_mut(0):
+  item.push("b")
+  guard.close()
+  _=item.as_str()
+"""),
+    _guard_projection_invalid("growth", """ item=guard.as_mut().ref_mut(0)
+ guard.as_mut().push(str.buf_from("b"))
+ _=item.as_str()
+"""),
     _check("shared_lock_owner", """import std/par
 check(sl *par.SharedLock<uint>) uses alloc sync:
  p const *par.SharedLock<uint> = sl

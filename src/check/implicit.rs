@@ -269,7 +269,9 @@ impl Checker<'_> {
         let ty = self.expr_ty[id.0 as usize];
         // Resolve the source before shadowing it in "if x=x".
         let mut owners = self.expr_owners(arena, id, sum, sc, st);
+        let guard = self.guard_binding(arena, sum, sc, st, id, true);
         let var = sc.intern_vid((4, id.0), name);
+        sc.bind_guard(var, guard);
         sc.splits.set_depth(var, sc.splits.depth + 1);
         self.bind_string_child(sum, sc, var, id);
         let inner_ty = if ty == NO_TY { None } else { self.types.unwrap_opt(ty) };

@@ -207,10 +207,11 @@ impl Checker<'_> {
 
     // Preserve the actual inline writer's interval. A disjoint argument cannot
     // stand in for it, since another live view may overlap only the writer.
-    pub(in super::super) fn computed_writer(&self, arena: &Arena, sum: &SafetySummaries, sc: &SCtx,
+    pub(in super::super) fn computed_writer(&self, arena: &Arena, sum: &SafetySummaries, sc: &mut SCtx,
         st: &State, key: u32,
         (id, orig, via, store): (ExprId, ExprId, Option<TyId>, bool)) -> Option<Writer> {
-        if (store || self.guard_update(arena, sc, sum, orig, key)) && let Some(v) = self.guard_receiver(sc, id) {
+        if (store || self.guard_update(arena, sc, sum, orig, key))
+            && let Some(v) = self.guard_source(arena, sum, sc, st, id) {
             return Some(Writer::Local(v, None));
         }
         if !matches!(arena.get_expr(id).0, Expr::Slice { .. }) {
