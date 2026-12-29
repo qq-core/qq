@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from safety_cfg_cutover import ROOT, check_report, function_coverage, signature
+from scfg_test_args import matching_results, parse_compilers
 
 
 TOML_FRESH = r'''import std/str
@@ -305,9 +306,10 @@ def report(binary, source):
 
 
 def check_pair(pair, source, directory, expected):
-    left, right = (report(binary, source) for binary in pair)
-    if signature(left, directory) != signature(right, directory):
-        raise AssertionError((source.name, left[:4], right[:4]))
+    rows = [report(binary, source) for binary in pair]
+    if not matching_results([signature(report, directory) for report in rows]):
+        raise AssertionError((source.name, [report[:4] for report in rows]))
+    left = rows[0]
     got = sorted((row["code"], row["line"], row["col"]) for row in left)
     if any(Path(row["file"]).resolve() != source.resolve() for row in left):
         raise AssertionError((source.name, left[:4]))
@@ -384,12 +386,7 @@ buf(v *str.Buf) uses alloc: v.push("x")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    pair = args.stage0.resolve(), args.selfhost.resolve()
-    if pair[0].samefile(pair[1]):
-        parser.error("Stage 0 and Selfhost must be distinct binaries")
+    pair, mode = parse_compilers(parser)
     probes = (
         ("toml_fresh", TOML_FRESH, []),
         ("toml_scoped_fresh", TOML_SCOPED_FRESH, []),
@@ -418,7 +415,7 @@ def main():
         check_pair(pair, ROOT / "std/toml.qq", directory, [])
         check_pair(pair, ROOT / "tests/qq/toml_scalar.qq", directory, [])
         scalar_vector_parameter(pair, directory)
-    print("PASS paired SCFG call output freshness and invalidation checks")
+    print(f"PASS {mode} SCFG call output freshness and invalidation checks")
 
 
 if __name__ == "__main__":

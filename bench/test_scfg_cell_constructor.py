@@ -6,6 +6,7 @@ import tempfile
 
 from cases import Case
 from safety_cfg_cutover import GateError, ROOT, invoke, signature
+from scfg_test_args import matching_results, parse_compilers
 
 
 def cases():
@@ -53,12 +54,7 @@ main() int uses mem:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, required=True)
-    parser.add_argument("--selfhost", type=Path, required=True)
-    args = parser.parse_args()
-    pair = args.stage0.resolve(), args.selfhost.resolve()
-    if pair[0].samefile(pair[1]):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    pair, mode = parse_compilers(parser)
 
     total = failures = 0
     with tempfile.TemporaryDirectory(prefix="scfg_cell_constructor_") as folder:
@@ -72,7 +68,7 @@ def main():
             try:
                 reports = [invoke(binary, case, case.src_rel, folder, ROOT, (), 60, require_solver_work=True)
                            for binary in pair]
-                if signature(reports[0][0], folder) != signature(reports[1][0], folder):
+                if not matching_results([signature(rows, folder) for rows, _, _ in reports]):
                     raise GateError("compiler diagnostics differ")
                 rows, marker, _ = reports[0]
                 if not marker["frontend_ok"] or any(r["level"] != "error" or r["code"] != "E134" for r in rows):
@@ -90,7 +86,7 @@ def main():
             except GateError as error:
                 print("FAIL", name, error)
                 failures += 1
-    print(f"Cell constructor findings passed {total - failures}/{total} paired cases")
+    print(f"Cell constructor findings passed {total - failures}/{total} {mode} cases")
     return int(failures != 0)
 
 

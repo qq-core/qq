@@ -7,6 +7,7 @@ import tempfile
 from cases import Case, build_cases
 from safety_cfg_cutover import GateError
 from test_scfg_invocation_loans import inspect, variant
+from scfg_test_args import matching_results, parse_compilers
 
 
 def issue(line, message, mutation=None, binding=None):
@@ -212,12 +213,7 @@ read() uint:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, required=True)
-    parser.add_argument("--selfhost", type=Path, required=True)
-    args = parser.parse_args()
-    pair = args.stage0.resolve(), args.selfhost.resolve()
-    if pair[0].samefile(pair[1]):
-        parser.error("Stage 0 and selfhost must be distinct executables")
+    pair, mode = parse_compilers(parser)
     failures = total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_callback_closes_") as folder:
         for case, expected in samples():
@@ -229,12 +225,12 @@ def main():
                     actual = [(*site, row["msg"]) for site, row in zip(sites, local)]
                     if actual != expected:
                         raise GateError(f"{binary.name} {actual} expected {expected}")
-                if reports[0][1] != reports[1][1]:
+                if not matching_results([local for _, local, _ in reports]):
                     raise GateError("paired diagnostic mismatch")
             except GateError as error:
                 print("FAIL", case.name, error)
                 failures += 1
-    print(f"Callback closes passed {total - failures}/{total} paired cases")
+    print(f"Callback closes passed {total - failures}/{total} {mode} cases")
     return int(failures != 0)
 
 
