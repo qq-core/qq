@@ -221,7 +221,7 @@ analyze(sc *SCtx, cond, v0, v1 uint, v0e_in, v0pa_in bool, v0o_in *OwnPair, cc b
   if flt!=NO: safety_defer.loop_edge(sc,false,&ls)
   for k..in_: _=safety_expr.safety_expr(sc, sc.sm.ctx.ids[is_ + k], &ls, drop_live.DEST_READ)
   _=safety.safety_block(sc, bs, bn, &ls, drop_live.DEST_STMT, lcm)
-  ed = pop_loop(&sc.loops)
+  ed=sc.loops.swap_remove(sc.loops.len - 1)
   if ed.has_cont:
    if ls.diverged: state_reset_copy(&ls,&ed.cont)
    else: _=state_union_chg(&ls,&ed.cont)

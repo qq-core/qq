@@ -102,8 +102,6 @@ state_reset_copy(dst, src *State) uses alloc:
    elif a.len > 0: a.clear()
   else: *f.ptr(dst) = *f.ptr(src)
 
-pop_loop(v *Vec<LoopEdges>) LoopEdges: v.swap_remove(v.len-1)
-
 path_covers(sh, lg str) bool { if sh.len == 0 { return true }; lg.len >= sh.len && str.starts_with(lg, sh) && (lg.len == sh.len || lg[sh.len] == '.' || lg[sh.len] == '[') }
 paths_overlap(a, b str) bool: if a.len <= b.len: path_covers(a, b) else: path_covers(b, a)
 
