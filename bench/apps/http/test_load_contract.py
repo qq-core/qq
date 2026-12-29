@@ -130,6 +130,49 @@ class LoadContractTest(unittest.TestCase):
                 path.write_text(json.dumps(dict.fromkeys(("qq-1", "hyper-1"), "a" * 64)))
                 verify(*args)
 
+    def test_server_affinity_around_client_and_capture_retention(self):
+        import os
+        import load
+
+        if os.listdir not in os.supports_fd or os.open not in os.supports_dir_fd:
+            self.skipTest("requires directory file descriptors")
+        root = Path(self.enterContext(TemporaryDirectory()))
+        proc = os.open(root, os.O_RDONLY)
+        self.addCleanup(os.close, proc)
+        for tid in ("10", "11", "12"):
+            (root / "task" / tid).mkdir(parents=True)
+        leader = root / "task/10/status"
+        helper = root / "task/11/status"
+        # The server uses CPUs 14 and 35. One helper uses only CPU 14 and the other has already exited.
+        leader.write_bytes(b"Cpus_allowed:\t00000008,00004000\n")
+        helper.write_bytes(b"Cpus_allowed:\t00004000\n")
+        cpus = [14, 35]
+        load.check_affinity(proc, "10", cpus)
+        with self.assertRaisesRegex(ValueError, "leader"):
+            load.check_affinity(proc, "12", cpus)
+        for bad in (b"", b"0", b"1,4000", b"4000\nCpus_allowed:\t4000"):
+            helper.write_bytes(b"Cpus_allowed:\t" + bad + b"\n")
+            with self.subTest(mask=bad), self.assertRaisesRegex(ValueError, "affinity"):
+                load.check_affinity(proc, "10", cpus)
+
+        def client(cmd):
+            helper.write_bytes(b"Cpus_allowed:\t0000c000\n")
+            return b"client output", {}
+
+        for phase in ("before", "after"):
+            raw = root / phase
+            helper.write_bytes(b"Cpus_allowed:\t00008000\n" if phase == "before" else b"Cpus_allowed:\t00004000\n")
+            with (self.subTest(phase=phase), patch("load.subprocess.Popen"), patch("load.port_line", return_value=8888),
+                  patch("load.server_process", return_value=nullcontext((proc, "10"))), patch("load.probe"),
+                  patch("load.run_client", side_effect=client) as command,
+                  self.assertRaisesRegex(ValueError, "affinity")):
+                sample("measure", "qq", cpus, "oha", [15], 1, workload("hot", 0), None, 1, 1, raw)
+            self.assertEqual(command.call_count, int(phase == "after"))
+            if phase == "after":
+                self.assertEqual(gzip.decompress(raw.read_bytes()), b"client output")
+            else:
+                self.assertFalse(raw.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

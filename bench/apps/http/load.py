@@ -8,6 +8,7 @@ import math
 import os
 from operator import itemgetter
 from pathlib import Path
+import re
 try:
     import resource
 except ImportError:
@@ -51,16 +52,57 @@ def port_line(pipe, timeout=10):
 
 
 @contextmanager
-def server(measure, exe, cpus, result, *, observe=None):
+def server_process(launcher, exe):
+    children = Path(f"/proc/{launcher}/task/{launcher}/children").read_text().split()
+    require(len(children) == 1 and children[0].isdecimal(), "expected a single server child")
+    # Keep the proc directory open so exit and PID reuse cannot switch the sampled process.
+    proc = os.open(Path("/proc") / children[0], os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        require(Path(os.readlink("exe", dir_fd=proc)) == exe.resolve(strict=True), "unexpected server executable")
+        yield proc, children[0]
+    finally:
+        os.close(proc)
+
+
+def check_affinity(proc, leader, cpus):
+    # Server threads may pin themselves to a subset of the requested CPUs.
+    allowed = sum(1 << cpu for cpu in set(cpus))
+    tasks = os.open("task", os.O_RDONLY | os.O_DIRECTORY, dir_fd=proc)
+    try:
+        seen = False
+        for tid in os.listdir(tasks):
+            try:
+                fd = os.open(f"{tid}/status", os.O_RDONLY, dir_fd=tasks)
+                with os.fdopen(fd, "rb") as status:
+                    masks = [line.split(b":", 1)[1].strip() for line in status if line.startswith(b"Cpus_allowed:")]
+            except (FileNotFoundError, ProcessLookupError):
+                continue  # A helper can exit between enumeration and the status read.
+            require(len(masks) == 1 and re.fullmatch(rb"[0-9a-fA-F]{1,8}(,[0-9a-fA-F]{8})*", masks[0]),
+                    ("invalid server thread affinity", tid))
+            bits = int(masks[0].replace(b",", b""), 16)
+            require(bits and not bits & ~allowed, ("server thread affinity changed", tid, masks[0]))
+            seen |= tid == leader
+        require(seen, "server leader unavailable for affinity check")
+    finally:
+        os.close(tasks)
+
+
+@contextmanager
+def placement(launcher, exe, cpus):
+    with server_process(launcher, exe) as (proc, leader):
+        check_affinity(proc, leader, cpus)
+        yield
+        check_affinity(proc, leader, cpus)
+
+
+@contextmanager
+def server(measure, exe, cpus, result, observe=None):
     cmd = ["taskset", "-c", cpu_list(cpus), measure, str(os.getpid()), exe, str(len(cpus))]
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     try:
         port = port_line(proc.stdout)
-        if observe is None:
+        with (nullcontext() if observe is None else observe(proc.pid)):
             yield port
-        else:
-            with observe(proc.pid):
-                yield port
         proc.terminate()
         out = proc.communicate(timeout=5)[0].split()
         require(proc.returncode == 0 and len(out) == len(RSS) + 1 and out[0] == b"RSS_KIB", (proc.returncode, out))
@@ -232,17 +274,25 @@ def verify_client_usage(row):
 def sample(measure, exe, cpus, oha, load_cpus, load_workers, tasks, inputs, connections, requests, raw,
            *, window_ms=None, observe=None, observe_client=None):
     result = dict(server_cpus=cpus, load_cpus=load_cpus)
-    server_args = {} if observe is None else {"observe": observe}
+    window = nullcontext()
+
+    @contextmanager
+    def watch(launcher):
+        nonlocal window
+        window = placement(launcher, exe, cpus)
+        with (nullcontext() if observe is None else observe(launcher)):
+            yield
+
     body = ["-Z", inputs] if len(tasks) > 1 else ["-d", usage(*tasks[0]).decode("ascii")]
     output = failure = None
     try:
-        with server(measure, exe, cpus, result, **server_args) as port:
+        with server(measure, exe, cpus, result, watch) as port:
             probe(port, tasks)
             cmd = ["taskset", "-c", cpu_list(load_cpus), oha, "--worker-threads", str(load_workers),
                    "--no-tui", "--no-color", "--http-version", "1.1", "--redirect", "0", "--output-format", "csv",
                    "-c", str(connections), "-n", str(requests), "-m", "POST", "-T", "application/json",
                    *body, f"http://127.0.0.1:{port}/usage"]
-            with (nullcontext() if observe_client is None else observe_client(result)):
+            with window, (nullcontext() if observe_client is None else observe_client(result)):
                 output, result["client_usage"] = run_client(cmd)
             hits = probe(port, tasks, requests)
     except BaseException as exc:

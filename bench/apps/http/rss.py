@@ -22,15 +22,8 @@ SAMPLER_SOURCE = "rss-sampler.py"
 
 @contextmanager
 def server_proc(launcher, exe):
-    children = Path(f"/proc/{launcher}/task/{launcher}/children").read_text().split()
-    require(len(children) == 1 and children[0].isdecimal(), "expected a single server child")
-    # Keep the proc directory open so exit and PID reuse cannot switch the sampled process.
-    proc = os.open(Path("/proc") / children[0], os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        require(Path(os.readlink("exe", dir_fd=proc)) == exe.resolve(strict=True), "unexpected server executable")
+    with load.server_process(launcher, exe) as (proc, _):
         yield proc
-    finally:
-        os.close(proc)
 
 
 def read_rss(proc):
