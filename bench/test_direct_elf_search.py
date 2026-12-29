@@ -159,6 +159,12 @@ def exercise(qq, clang, readelf, target, work, sysroot):
         run([*prefix, out], work, launch, status=status)
         return out
 
+    # Supply the runtime DSO even on glibc systems without the libutil compatibility package.
+    util = "libutil.so.1"
+    dso(clang, target, work, runtime / util, util, 73)
+    for binary, flags in (("glibc", []), ("glibc-search", ["-L", empty])):
+        checked(binary, util, 73, *flags, "-lutil", "-llibm.so", "-llibc.so")
+
     out = checked("cli", CLI_NAME, 73, "-L", short, "-L", wrong, "-L" + str(first), "-l" + LIB)
     no_loader_path = dict(settings, QEMU_LD_PREFIX=str(sysroot)) if prefix else settings
     missed = run([*prefix, out], work, no_loader_path, status=127)
@@ -214,6 +220,9 @@ def exercise(qq, clang, readelf, target, work, sysroot):
     rejects(b"ELF64 shared library", "-L", glibc, "-lm")
     shutil.copyfile(package / LEAF, wrapper)
     checked("direct-elf-before-alias", PKG_NAME, 92, "-L", glibc, "-lm")
+    dso(clang, target, work, wrapper, "libm.so", 73)
+    shutil.copyfile(wrapper, runtime / "libm.so")
+    checked("explicit-soname", "libm.so", 73, "-L", glibc, "-llibm.so")
 
     raw = work / "no-soname"
     raw_leaf = "libqq-elf-search-plain.so.7"

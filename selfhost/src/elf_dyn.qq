@@ -46,11 +46,12 @@ pkg Image.intern(seen *map.StrMap,name str) uint uses alloc:
 
 _soname(sp *pool.Pool,lib str) str uses alloc:
  match lib:
-  "c": "libc.so.6"
-  "m": "libm.so.6"
+  "c"|"libc.so": "libc.so.6"
+  "m"|"libm.so": "libm.so.6"
   "pthread": "libpthread.so.0"
   "dl": "libdl.so.2"
   "rt": "librt.so.1"
+  "util": "libutil.so.1"
   "sqlite3": "libsqlite3.so.0"
   "z": "libz.so.1"
   "stdc++": "libstdc++.so.6"

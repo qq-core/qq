@@ -56,9 +56,8 @@ _resolve(sp *pool.Pool,dirs const []SearchDir,lib,tgt str,err *str) str uses io 
   elif item.err.len>0:
    *err=pool.join3(sp,path,": ",item.err)
    return ""
- if elf_dyn.literal_dso_name(lib): return leaf
  known=elf_dyn.library_name(sp,lib)
- if known!=leaf: return known
+ if known!=leaf||elf_dyn.literal_dso_name(lib): return known
  if wrong.len>0 {*err=wrong;return ""}
  *err=pool.join2(sp,"shared library not found in link search directories: ",leaf)
  ""
