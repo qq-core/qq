@@ -4,6 +4,7 @@
 def byte_reads():
     yield from text_reads()
     yield from optional_reads()
+    yield from scalar_loops()
     plain = """import std/bytes
 struct Table: data byte[16]
 Table.mark(s const []byte): data[0]=s[1]
@@ -57,6 +58,38 @@ probe(r *Row) bool:
     returned = reader.replace("bool: suffix(r)==n", "str: if n.len>1: suffix(r) else: n")
     yield "text_returned", row + returned.replace("probe(r *Row) bool", "probe(r *Row) str"), True
     yield "text_caller", row + reader.replace("same(r,r.name)", "same(r,suffix(r))"), True
+
+
+def scalar_loops():
+    source = """struct Row: name str,limit uint,ids uint[2]
+same(r *Row,name str) bool:
+ for b in name:
+  if b==r.limit: return true
+ false
+probe(r *Row) bool:
+ same(r,r.name)
+"""
+    yield "loop_text", source, False
+    array = source.replace("b in name", "i,b in r.ids if i<name.len")
+    yield "loop_filtered", array, False
+    yield "loop_bytes", source.replace("name str", "name const []byte"), False
+    yield "loop_write", source.replace("return true", "r.limit++"), True
+    effect = "keep(r *Row) bool { defer { r.limit++ }; true }\n"
+    yield "loop_filter_write", effect + array.replace("i<name.len", "keep(r)"), True
+    step = "step(r *Row) str { r.limit++; r.name }\n"
+    yield "loop_source_write", step + source.replace("in name", "in step(r)"), True
+    linked = source.replace("ids uint[2]", "ids []*uint").replace("in name", "in r.ids")
+    yield "loop_pointers", linked.replace("b==r.limit", "*b==r.limit"), True
+    vec = "import std/vec\n" + source.replace("uint[2]", "vec.Vec<uint>")
+    indexed = vec.replace("in name", "in r.ids")
+    yield "loop_vector", indexed, False
+    body = "if b!=name.len: continue\n  if b==r.limit: break\n  return true"
+    walk = indexed.replace("if b==r.limit: return true", body)
+    yield "loop_jumps", walk, False
+    yield "loop_jump_write", walk.replace("return true", "r.limit++"), True
+    counter = "struct Counter: n uint\nCounter.next() ?uint { n++; none }\n"
+    iterated = source.replace("ids uint[2]", "ids Counter").replace("in name", "in r.ids")
+    yield "loop_method", counter + iterated, True
 
 
 def optional_reads():

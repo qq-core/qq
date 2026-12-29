@@ -107,6 +107,18 @@ fn read_binding(c: &Checked, facts: &Facts, id: ExprId, d: u8, budget: &mut usiz
     read_expr(c, facts, value, d, budget, scope)
 }
 
+// Indexed loops copy each scalar. A user iterator may write through next().
+fn scalar_iteration(c: &Checked, sid: crate::ast::StmtId, iter: ExprId) -> bool {
+    let Some(&item) = c.stmt_var_ty.get(&sid) else { return false };
+    if !is_scalar_ty(c, item) { return false; }
+    let ty = c.ty_of(iter);
+    match c.types.get(ty) {
+        Ty::Struct(_) => matches!(c.vec_buf_elem(ty), Some((_, false, elem)) if elem == item),
+        Ty::Ptr { .. } => false,
+        _ => c.types.elem_ty(ty) == Some(item),
+    }
+}
+
 fn read_block(
     c: &Checked, facts: &Facts, body: &[crate::ast::StmtId], d: u8, budget: &mut usize, scope: Scope,
 ) -> bool {
@@ -135,6 +147,12 @@ fn read_block(
             && matches!(c.program.arena.get_expr(*target).0, Expr::Ident(_)),
         Stmt::While { bind: None, cond, invs, body } => invs.is_empty()
             && read_expr(c, facts, *cond, n, budget, scope) && read_block(c, facts, body, n, budget, scope),
+        Stmt::Break | Stmt::Continue => matches!(scope, Scope::Callee),
+        Stmt::ForIter { iter, filter, invs, body, .. } => matches!(scope, Scope::Callee)
+            && invs.is_empty() && scalar_iteration(c, s, *iter)
+            && read_expr(c, facts, *iter, n, budget, scope)
+            && filter.is_none_or(|e| read_expr(c, facts, e, n, budget, scope))
+            && read_block(c, facts, body, n, budget, scope),
         Stmt::ForRange { start, end, filter: None, invs, body, .. } => invs.is_empty()
             && read_expr(c, facts, *start, n, budget, scope) && read_expr(c, facts, *end, n, budget, scope)
             && read_block(c, facts, body, n, budget, scope),

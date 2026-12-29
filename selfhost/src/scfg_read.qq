@@ -101,6 +101,13 @@ _read_binding(sm *Sema,id,d uint,budget *uint,scope byte) bool:
  value=sm.ctx.exprs[id]
  _read_expr(sm,if value.kind==EK_ADDROF: value.a else: id,d,budget,scope)
 
+// Indexed loops copy each scalar. A user iterator may write through next().
+_scalar_iteration(sm *Sema,sid,id uint) bool:
+ if sid>=sm.sinfo.len||id>=sm.einfo.len: return false
+ item=sm.sinfo[sid].var_ty;ty=sm.einfo[id].ty
+ if !is_scalar_ty(sm,item)||ty>=sm.tys.len||sm.is_ptr(ty): return false
+ if sm.tys[ty].kind==K_STRUCT: sm.vec_buf_elem(ty)==item else: sm.elem_ty(ty)==item
+
 _read_block(sm *Sema,s,n,d uint,budget *uint,scope byte) bool:
  if d>24||n>*budget: return false
  *budget-=n
@@ -124,6 +131,12 @@ _read_block(sm *Sema,s,n,d uint,budget *uint,scope byte) bool:
    if st.flag||st.f!=0||!_read_expr(sm,st.a,d+1,budget,scope)||!_read_block(sm,st.b,st.c,d+1,budget,scope): return false
   elif st.kind==SK_IF:
    if !_read_if(sm,st.a,d+1,budget,scope): return false
+  elif st.kind in SK_BREAK,SK_CONT:
+   if scope!=_CALLEE: return false
+  elif st.kind==SK_FOR_ITER:
+   if scope!=_CALLEE||st.f!=0||!_scalar_iteration(sm,sid,st.a): return false
+   if !_read_expr(sm,st.a,d+1,budget,scope)||st.b!=NO&&!_read_expr(sm,st.b,d+1,budget,scope): return false
+   if !_read_block(sm,st.c,st.d,d+1,budget,scope): return false
   elif st.kind==SK_FOR_RANGE:
    if st.filter!=NO||st.f!=0||!_read_expr(sm,st.a,d+1,budget,scope)||!_read_expr(sm,st.b,d+1,budget,scope): return false
    if !_read_block(sm,st.c,st.d,d+1,budget,scope): return false
