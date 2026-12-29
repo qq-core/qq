@@ -1,6 +1,6 @@
 import ir.*
 import types: BOOL,U64,VOID,ERROR_TAG
-import signatures: Signatures,SHARED,MUTABLE
+import signatures: Signatures,SHARED,MUTABLE,BY_VALUE,VIEW_MUTABLE,VIEW_SHARED
 import storage: Storage
 import verify
 import verify_graph: Issue
@@ -109,3 +109,52 @@ _pair(fallible bool) uses alloc:
 
 test "same-array mutable borrow calls must cite the exact guarded indices": _pair(false)
 test "fallible same-array borrow calls check disjointness before either continuation": _pair(true)
+
+test "two checked subranges can leave a gap only with an ordered boundary witness":
+ use layout=Storage{}
+ use sigs=signatures.new(2)
+ assert(sigs.define_borrows(0,[U64,U64,U64],[VIEW_MUTABLE,BY_VALUE,BY_VALUE],VOID))
+ assert(sigs.define_borrows(1,[U64,U64],[VIEW_SHARED,VIEW_MUTABLE],VOID))
+ use m=Mir{}
+ entry=m.start([U64,U64])
+ guard=m.add(Inst{op=LE ty=BOOL x=0 y=1})
+ yes=m.edge(1,[0,1])
+ no=m.edge(2,[])
+ m.finish(entry,Term{kind=BRANCH value=guard =yes =no})
+ body=m.start([U64,U64])
+ i=m.blocks[body].first
+ j=i+1
+ base=m.view(VIEW_ARG,View{formal=true element=U64})
+ other=m.view(VIEW_ARG,View{formal=true element=U64})
+ zero=m.add(Inst{op=LIT ty=U64})
+ limit=m.add(Inst{op=VIEW_LEN ty=U64 x=base})
+ left=m.view(VIEW_RANGE,View{formal=true element=U64 =base lo=zero hi=i},_at())
+ right=m.view(VIEW_RANGE,View{formal=true element=U64 =base lo=j hi=limit},_at())
+ at=m.call(1,VOID,[right,left],_at(),borrow_order=[0,1],borrow_fact=0)
+ m.finish(body,Term{kind=RET})
+ exit=m.start([])
+ m.finish(exit,Term{kind=RET})
+ use c=Orders{}
+ c.add_block([],2)
+ c.add_block([Order{left=0 right=1 relation=Relation.le}],0)
+ c.add_block([],0)
+ c.add_edge(entry,0,[Step{evidence=Evidence.guard}])
+ c.add_edge(entry,1,[])
+ assert(verify.check_body(&m,&sigs,0,&layout,&c)==none)
+ start=m.calls[0].args.first
+ m.args[start]=left
+ m.args[start+1]=right
+ assert(verify.check_body(&m,&sigs,0,&layout,&c)==none)
+ m.calls[0].borrow_fact=none
+ _failure(&m,&sigs,&layout,&c,Issue.instruction,body,at)
+ m.calls[0].borrow_fact=0
+ r=m.code[right].x
+ m.views[r].base=other
+ _failure(&m,&sigs,&layout,&c,Issue.instruction,body,at)
+ m.views[r].base=base
+ m.views[r].lo=i
+ m.views[m.code[left].x].hi=j
+ _failure(&m,&sigs,&layout,&c,Issue.instruction,body,at)
+ m.code[guard].op=NE
+ c.facts[0].relation=Relation.ne
+ _failure(&m,&sigs,&layout,&c,Issue.instruction,body,at)

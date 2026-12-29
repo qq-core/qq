@@ -5,9 +5,16 @@ import signatures: Signatures,Signature,BY_VALUE,SHARED,MUTABLE,view_mode,can_wr
 import storage: Storage,known_type,FUNCTION
 import verify_order: Orders,Order,Relation
 
-_distinct_indices(m const *Mir,block,a,b uint,orders ?const *Orders,fact ?uint) bool:
+_ordered_borrows(m const *Mir,block,a,b uint,orders ?const *Orders,fact ?uint) bool:
  proof=orders else: return false
  i=fact else: return false
+ if m.code[a].op==VIEW_RANGE&&m.code[b].op==VIEW_RANGE:
+  left=m.views[m.code[a].x]
+  right=m.views[m.code[b].x]
+  if left.base!=right.base: return false
+  // The guard orders the inner endpoints in either argument order.
+  if proof.matches_fact(m,block,i,Order{left=left.hi right=right.lo relation=Relation.le}): return true
+  return proof.matches_fact(m,block,i,Order{left=right.hi right=left.lo relation=Relation.le})
  if m.code[a].op!=PLACE_INDEX||m.code[b].op!=PLACE_INDEX: return false
  left=m.places[m.code[a].x]
  right=m.places[m.code[b].x]
@@ -66,7 +73,7 @@ _borrows(m const *Mir,b Block,c Call,limit uint,table const *Signatures,s Signat
     if continued: return false
     // Checked ranges sharing one endpoint need no comparison witness.
     if !_adjacent_ranges(m,prev_place,id):
-     if used_fact||!_distinct_indices(m,block,prev_place,id,orders,c.borrow_fact): return false
+     if used_fact||!_ordered_borrows(m,block,prev_place,id,orders,c.borrow_fact): return false
      used_fact=true
     paired=true
   else: paired=false
