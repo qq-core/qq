@@ -30,10 +30,29 @@ _slot(g *AGen, ty, w, start, end uint, fixed byte=0):
  g.loc_ty.push(ty); g.loc_wt.push(w); g.loc_nopin.push(fixed)
  g.sc_s.push(start); g.sc_e.push(end)
 
+_iter(g *AGen,lid uint) uses alloc:
+ while g.iter_locals.len<=lid: g.iter_locals.push(IterLocals{index=NO pair=NO})
+
+// Keep the tag after the payload in the binding's own frame slot.
+pkg plan_while(g *AGen,cond,lid,ty uint) uses alloc:
+ if !g.release||g.is_raw||g.a.bt.symbols||g.a.bt.active||g.counters||g.cur_fn==NO: return
+ if lid>=g.sp_ptr.len||lid>=g.loc_ty.len||g.loc_ty[lid]!=ty||is_sc(g,ty)||(g.loc_nopin[lid]&2)!=0: return
+ sm=g.sm;ct=sm.einfo[cond].ty
+ if sm.ctx.exprs[cond].kind!=EK_CALL||!sm.is_opt(ct)||sm.unwrap_opt(ct)!=ty: return
+ if !(sm.einfo[sm.ctx.exprs[cond].a].rk in tys.RK_FN,tys.RK_METHOD): return
+ f=sm.fns[g.cur_fn]
+ if f.has_trust||f.has_arena_trust||((f.inf_eff|f.decl_eff)&tys.EFF_MEM)!=0: return
+ if drop_plan.fn_has_drops(sm,g.cur_fn): return
+ _iter(g,lid);g.iter_locals[lid].opt_ty=ct
+
+pkg while_slot(g *AGen,ct,lid uint) uint uses alloc:
+ if lid<g.iter_locals.len&&g.iter_locals[lid].opt_ty==ct&&g.loc_off[lid]!=0: return g.loc_off[lid]
+ alloc_tmp_ty(g,ct)
+
 // The cursor and cached header both span the filter, nested loops and cleanups.
 pkg plan_iter(g *AGen, lid, start, end, w uint, indexed, pair bool) uses alloc:
  if indexed && !pair: return
- while g.iter_locals.len <= lid: g.iter_locals.push(IterLocals{index=NO pair=NO})
+ _iter(g,lid)
  if pair:
   g.iter_locals[lid].pair = g.loc_ty.len
   for _..2: _slot(g, tys.T_U64, w, start, end)

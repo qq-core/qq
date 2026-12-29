@@ -4,7 +4,7 @@ import a64_asm.*;import a64_linux.*;import ast.*;import test_hooks
 struct Cleanup: is_use, is_ptr, is_guard, is_stack bool, s, n, lid, cfid, flag_lid uint
 struct LoopCtx: brk_s, cnt_s, cbase, cont_base uint
 struct Callback: caller, arg, target uint
-struct IterLocals: index, pair uint
+struct IterLocals: index,pair,opt_ty uint
 struct SroaLoc: lid, pt, w, n, first_field, first_start uint, fidx_off, ty_flid uint[12]
 
 struct AGen:
@@ -399,7 +399,8 @@ _emit_planned(g *AGen, fid, tk uint, has_dr bool) uint:
    if (pl==0)==is_scalar(g.sm,g.loc_ty[i]):
     src=if i<g.guard_src.len: g.guard_src[i] else: NO
     share=src<i&&g.sc_e[src]<g.sc_s[i]&&((g.loc_nopin[src]|g.loc_nopin[i])&2)==0
-    lo=if share&&g.loc_off[src]!=0: g.loc_off[src] else: alloc_tmp_ty(g,g.loc_ty[i])
+    opt=if i<g.iter_locals.len: g.iter_locals[i].opt_ty else: 0
+    lo=if opt!=0: alloc_tmp_ty(g,opt) elif share&&g.loc_off[src]!=0: g.loc_off[src] else: alloc_tmp_ty(g,g.loc_ty[i])
     g.loc_off[i]=lo
  g.tmp_base = g.tmax; pin_tmp(g); need_raw = false; any_agg = false; min_pin = 9
  if g.sret_reg >= 2 && g.sret_reg < min_pin: min_pin = g.sret_reg

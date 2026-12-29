@@ -18,3 +18,45 @@ test "a live sum survives copying a wide optional loop condition":
  w.last=31
  assert(read_many(w,1)==673)
  assert(read_many(none,9)==9)
+
+_maybe(hit bool) ?uint[2]:
+ if !hit: return none
+ a uint[2]=[7,13]
+ a
+
+_retained_mem() uint uses mem:
+ scratch uint[2]
+ saved const []uint=scratch
+ live=true
+ while _maybe(live) as row:
+  live=false
+  saved=row
+ saved[0]
+
+_retained_trust() uint:
+ scratch uint[2]
+ saved const []uint=scratch
+ live=true
+ trust:
+  while _maybe(live) as row:
+   live=false
+   saved=row
+ saved[0]
+
+test "a terminal absent result leaves escaped loop values intact":
+ assert(_retained_mem()==7)
+ assert(_retained_trust()==7)
+
+struct Pair: first uint,last uint
+_pair(hit bool) ?Pair: if hit: Pair{7,13} else: none
+
+_count_pair() uint:
+ live=true
+ total=0
+ while _pair(live) as row:
+  total+=row.first+row.last
+  live=false
+ total
+
+test "a pure direct optional producer keeps its result in the binding slot":
+ assert(_count_pair()==20)

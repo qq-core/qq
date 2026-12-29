@@ -1,7 +1,6 @@
 /// AArch64 local liveness, call boundaries and register planning.
 
 import a64_gen.*; import a64_opt15; import ast.*; import tys.*
-
 // g.fn_inl holds one eligibility result per function. Zero means unexamined.
 _NO_INLINE byte = 1
 _UNARY byte = 2
@@ -380,6 +379,7 @@ _scan_stmts(g *AGen, sc *_Scan, s, n, depth uint, tail bool=false):
    sc.loop_cl = sc.cl_depth; _scan_stmts(g, sc, st.b, st.c, depth + 1); sc.loop_cl = olc
    if sc.cl_depth > owc { _call_pt(g, sc); sc.cl_depth = owc }
    sc.pt++; _ext_loop(g, sc, lp_s, sc.pt)
+   if st.flag&&sc.track: a64_sroa.plan_while(g,st.a,si.var_id,si.var_ty)
   elif k == SK_FOR_RANGE:
    if st.filter == NO && !st.flag && st.d >= 1 && st.d <= 8:
     bs0 = g.sm.ctx.stmts[g.sm.ctx.ids[st.c]]

@@ -397,7 +397,7 @@ _emit_while(g *AGen,sid uint,st Stmt,si tys.StmtInfo):
  else:
   ct=g.sm.einfo[st.a].ty
   if g.sm.is_opt(ct)&&!is_scalar(g.sm,si.var_ty)&&(si.var_id==NO||(!is_sp_param(g,si.var_id)&&!is_ptr_param(g,si.var_id)&&!is_sroa_loc(g,si.var_id))):
-   opt_s=alloc_tmp_ty(g,ct);emit_val(g,st.a,opt_s);isz=g.sm.ty_size(si.var_ty)
+   opt_s=a64_sroa.while_slot(g,ct,si.var_id);emit_val(g,st.a,opt_s);isz=g.sm.ty_size(si.var_ty)
    ld_fp_scalar(g,0,opt_s+isz,tys.T_U8);g.brs.push((g.a.reserve() <<10)|(16 <<5));push_loop(g);emit_stmt_acts(g,sid)
    if si.var_id!=NO {a64_opt4.emit_copy_fp_fp(g,g.loc_off[si.var_id],opt_s,isz);push_imp(g,si.var_id,true)}
   else:
