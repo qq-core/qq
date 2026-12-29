@@ -115,6 +115,7 @@ impl Checker<'_> {
             call_arg_order: std::mem::take(&mut self.call_arg_order),
             drops: std::mem::take(&mut self.drops),
             fn_values: std::mem::take(&mut self.fn_values),
+            forwarded_params: Default::default(),
             thread_substs: super::fx::FxMap::default(),
             stmt_var_ty: std::mem::take(&mut self.stmt_var_ty),
             stmt_close: std::mem::take(&mut self.stmt_close),

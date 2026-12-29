@@ -197,7 +197,10 @@ impl Checker<'_> {
         self.link_fn_source(arena, ctx, callee);
     }
 
-    pub(super) fn retire_local_fn(&mut self, arena: &Arena, ctx: &FnCtx, mut id: ExprId) {
+    pub(super) fn retire_local_fn(&mut self, arena: &Arena, ctx: &mut FnCtx, mut id: ExprId) {
+        if let Expr::Ident(n) = arena.get_expr(id).0 && let Some(&(_, ty, kind)) = ctx.binding(n) {
+            self.callback_write(ctx, kind, ty);
+        }
         if !ctx.report { return; }
         while let Expr::Field { base, .. } | Expr::Index { base, .. } | Expr::Deref(base)
             | Expr::AddrOf(base) | Expr::Cast { inner: base, .. } = arena.get_expr(id).0

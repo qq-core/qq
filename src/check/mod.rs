@@ -345,6 +345,7 @@ pub struct Checked {
     pub expr_err: HashMap<ExprId, ErrSet>,
     pub expr_res: HashMap<ExprId, ExprRes>,
     fn_values: locals::FnValues,
+    forwarded_params: fx::FxMap<FnId, Vec<usize>>,
     erased_bounds: Vec<erased::Bound>,
     pub call_arg_order: HashMap<ExprId, Vec<usize>>,
     /// Per-statement resolved variable type (for `DeclVar`, `ForRange`, `ForIter`, `If`, `While`, `UseBind`).

@@ -61,7 +61,7 @@ check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
   closure.store(fc,ex.b,ty)
  elif k == EK_ADDROF:
   it = check_expr_m(fc, ex.a, NO, MODE_WRITE)
-  closure.store(fc,ex.a,it)
+  forward.address_taken(fc,ex.a,it)
   if fc.report && ccall.is_private_atomic_global_place(fc, ex.a):
    err_code(ctx, "E114", ex.file, ex.line, ex.col, "cannot take address of a private sync.Atomic global, call atomic methods directly")
   flags=safety_util.place_flags(fc,ex.a); ic=(flags&safety_util.PLACE_CONST)!=0

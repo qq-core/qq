@@ -180,7 +180,14 @@ impl Checker<'_> {
         self.propagate_effects();
         // A closure may acquire effects through calls or implicit cleanup.
         let calls = self.closure_bounds.calls(&self.fns, |id| self.fn_captures.contains_key(&id));
-        if !calls.is_empty() {
+        let mut changed = false;
+        for (fid, eff) in self.closure_bounds.charges() {
+            let i = fid.0 as usize;
+            self.fns[i].inferred_effects = self.fns[i].inferred_effects.union(eff);
+            if let Some(mask) = self.type_only.get_mut(&i) { *mask = mask.diff(eff); }
+            changed = true;
+        }
+        if changed || !calls.is_empty() {
             for (caller, callee, trusted) in calls {
                 self.link_caller(caller, callee);
                 self.eff_callees[caller.0 as usize].push((callee.0 as usize, trusted, EdgeKind::Call));
@@ -258,12 +265,14 @@ impl Checker<'_> {
                 self.diags.items.last_mut().unwrap().origin = origin;
             }
         }
+        self.report_forwarded();
         // A generic implementation can acquire effects through implicit cleanup.
         for (idx, (iid, sid, fns)) in self.vtables.iter().enumerate() {
             let iface = &self.types.ifaces[iid.0 as usize];
             for (m, &fid) in iface.methods.iter().zip(fns) {
                 let sig = &self.fns[fid.0 as usize];
-                let extra = Effects(sig.effective_effects().0 & Effects::ENFORCED.0).diff(m.effects);
+                let actual = sig.effective_effects().union(self.closure_bounds.ceiling(fid));
+                let extra = Effects(actual.0 & Effects::ENFORCED.0).diff(m.effects);
                 if extra.is_empty() { continue; }
                 let receiver = self.types.intern(Ty::Struct(*sid));
                 let iface = &self.types.ifaces[iid.0 as usize];

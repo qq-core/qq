@@ -145,6 +145,15 @@ impl Checked {
         }
     }
 
+    fn effect_names<'a>(
+        &'a self, f: &'a FnSig, eff: Effects,
+    ) -> impl Iterator<Item = std::borrow::Cow<'static, str>> + 'a {
+        use std::borrow::Cow;
+        let forwarded = self.forwarded_params.get(&f.id).into_iter().flatten()
+            .map(move |&i| Cow::Owned(format!("..{}", FnSig::param_name(&f.params[i].0))));
+        eff.names().into_iter().map(Cow::Borrowed).chain(forwarded)
+    }
+
     pub(super) fn fmt_fn_sig(&self, f: &FnSig, sm: Option<&SourceMap>, eff: Effects) -> String {
         let ps = fmt_names(f.params.iter().enumerate().map(|(i, (n, t, uf))| Named {
             use_fields: *uf, default: f.default_of(i).map(|d| super::defaults::fmt_default_expr(&self.program.arena, d, sm)),
@@ -155,7 +164,10 @@ impl Checked {
         if !f.errs.is_empty() {
             line.push('!'); line.push_str(&self.error_label(&f.errs));
         } else if f.fallible { line.push('!'); }
-        if !eff.is_empty() { line.push_str(&format!(" uses {}", eff.format())); }
+        for (index, name) in self.effect_names(f, eff).enumerate() {
+            line.push_str(if index == 0 { " uses " } else { " " });
+            line.push_str(&name);
+        }
         if f.has_trust { line.push_str(if f.has_arena_trust { " [trust arena]" } else { " [trust]" }); }
         if sm.is_some() && let Some((_, _, reqs, ens, _)) = self.fn_bodies.iter().find(|b| b.0 == f.id) {
             append_contracts(&mut line, &self.program.arena, reqs, ens, sm);

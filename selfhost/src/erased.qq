@@ -226,7 +226,7 @@ _matches(sm const *Sema, f FnInfo, sig Ty) bool:
 
 _effects(fc *chk.FnCtx, id, fid, allowed uint, label str) uses alloc mem io:
  sm=fc.sm
- extra=safety_util.fn_eff(sm.fns[fid]) & EFF_ENF & ~allowed
+ extra=forward.erased_effects(sm,fid) & EFF_ENF & ~allowed
  if extra==0: return
  ex=sm.ctx.exprs[id]
  missing=safety_util.fmt_eff(&sm.ctx.sp,extra)
@@ -266,7 +266,7 @@ pkg fn_value(fc *chk.FnCtx, id, fid, ein uint) uint uses alloc mem io:
  ct=_fn_as_closure(fc,id,fid,ein)
  if ct!=NO: return ct
  sm=fc.sm
- fc.record_call(fid); safety_util.apply_effects(fc,fid,false)
+ fc.record_call(fid);safety_util.apply_effects(fc,fid,false);fc.eff|=forward.ceiling(sm,fid)
  ptr=borrowed_call.pointer(fc,id,fid,ein)
  if ptr!=NO: return ptr
  if fc.report && (sm.fns[fid].fallible || sm.fns[fid].err_n>0):
@@ -303,7 +303,7 @@ _fn_as_closure(fc *chk.FnCtx, id, fid, ein uint) uint uses alloc mem:
   env_ty=sm.mk_ptr(false,T_U8)
   ps=sm.tids.len; sm.tids.push(env_ty)
   for i..et.b: sm.tids.push(sm.tids[et.a+i])
-  tid=helper(sm,"__fnclos_",NO,ps,et.b+1,er,safety_util.fn_eff(f),f.file,f.line,f.col,f.module)
+  tid=helper(sm,"__fnclos_",NO,ps,et.b+1,er,forward.erased_effects(sm,fid),f.file,f.line,f.col,f.module)
   call_graph.record_edge(fc,tid,fid,false,false)
   sm.erased.fn_thunks.push(FnThunk{fid sig_key tid})
  if i=sm.erased.fn_by_site.get(id): sm.erased.fn_sites[i]=FnSite{id fid tid ee}

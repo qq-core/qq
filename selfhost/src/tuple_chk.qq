@@ -99,6 +99,7 @@ pkg check_unpack(fc *FnCtx, sid uint, st Stmt) uses alloc mem io:
    idx = if st.flag: NO else: fc.lookup(nm)
    if idx != NO:
     sv = closure.written_or_aliased(fc,idx)
+    if forward.symbolic(sm,sv.origin): fc.eff|=clos_eff(sm.tys[sv.ty])
     if sv.is_const && ft != T_ERR && fc.report: err_code(sm.ctx, "E116", st.file, st.line, st.col, pool.join3(&sm.ctx.sp, "cannot assign to immutable binding '", nm, "'"))
     if fc.report && ft != T_ERR && sv.ty != T_ERR && !sm.can_widen(ft, sv.ty):
      if !sv.is_const && view_coerce.is_owner_view(sm, ft, sv.ty):

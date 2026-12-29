@@ -388,7 +388,7 @@ pkg push_result(sm *Sema,f FnInfo,eff uint,sb *Buf) uses alloc mem:
  if f.ret!=T_VOID {sb.push_byte(' ');owned.result_to(sb,owned.fmt_result(sm,f.ret))}
  if f.err_n > 0 {sb.push_byte('!');err_payload.write_set(sm,f.err_s,f.err_n,sb)}
  elif f.fallible: sb.push_byte('!')
- if (eff & EFF_ENF)!=0 {sb.push(" uses ");push_eff(sb,eff,' ')}
+ sigs_effects.push_fn(sm,f,eff,sb,false)
 
 fmt_ast_params_ex(ctx const *Ctx,ps,pn uint,keep_uint,show_use,skip_no bool,sep,no_str str,sb *Buf) uses alloc:
  sb.push_byte('(')

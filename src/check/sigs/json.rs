@@ -140,8 +140,11 @@ impl Checked {
                     json_param(super::FnSig::param_name(n), &self.types.display(*t), *uf, f.default_of(i).map(default))
                 }).collect();
                 let mut fp = Vec::new();
-                let eff = f.effective_effects();
-                push_fn_tail(&mut fp, &ps, &self.result_label(f.ret), f.errs.iter().map(String::as_str), eff.names(), (f.has_trust, f.has_arena_trust));
+                let effects = self.effect_names(f, f.effective_effects());
+                push_fn_tail(
+                    &mut fp, &ps, &self.result_label(f.ret), f.errs.iter().map(String::as_str),
+                    effects, (f.has_trust, f.has_arena_trust),
+                );
                 self.error_types(&mut fp, &f.errs);
                 fns.push((f.span.start, self.json_item(mi, &f.display_name(&self.types), &fp.join(","))));
             }
@@ -173,8 +176,8 @@ impl Checked {
     }
 }
 
-fn json_str_arr<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
-    format!("[{}]", items.into_iter().map(|s| format!("\"{}\"", json_esc(s))).collect::<Vec<_>>().join(","))
+fn json_str_arr(items: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    format!("[{}]", items.into_iter().map(|s| format!("\"{}\"", json_esc(s.as_ref()))).collect::<Vec<_>>().join(","))
 }
 
 fn json_kv(k: &str, v: &str) -> String { format!("\"{k}\":\"{}\"", json_esc(v)) }
@@ -212,11 +215,18 @@ fn json_param(name: &str, ty: &str, uf: bool, default: Option<String>) -> String
     s
 }
 
-fn push_fn_tail<'a>(p: &mut Vec<String>, ps: &[String], ret: &str, errs: impl IntoIterator<Item = &'a str>, effs: impl IntoIterator<Item = &'a str>, trust: (bool, bool)) {
+fn push_tail_list(p: &mut Vec<String>, key: &str, items: impl IntoIterator<Item = impl AsRef<str>>) {
+    let mut items = items.into_iter().peekable();
+    if items.peek().is_some() { p.push(format!("\"{key}\":{}", json_str_arr(items))); }
+}
+
+fn push_fn_tail<'a>(
+    p: &mut Vec<String>, ps: &[String], ret: &str, errs: impl IntoIterator<Item = &'a str>,
+    effs: impl IntoIterator<Item = impl AsRef<str>>, trust: (bool, bool),
+) {
     if !ps.is_empty() { p.push(format!("\"params\":[{}]", ps.join(","))); }
     p.push(json_kv("ret", ret));
-    for (k, v) in [("errs", errs.into_iter().collect::<Vec<_>>()), ("effects", effs.into_iter().collect())] {
-        if !v.is_empty() { p.push(format!("\"{k}\":{}", json_str_arr(v))); }
-    }
+    push_tail_list(p, "errs", errs);
+    push_tail_list(p, "effects", effs);
     if trust.0 { p.push(if trust.1 { "\"trust\":true,\"arena\":true" } else { "\"trust\":true" }.into()); }
 }

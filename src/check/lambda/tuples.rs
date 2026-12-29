@@ -93,6 +93,7 @@ impl Checker<'_> {
                 if values != bindings {
                     continue;
                 }
+                self.callback_write(ctx, kind, prev);
                 if ctx.report {
                     self.fn_values.retire(kind);
                 }

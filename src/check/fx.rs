@@ -311,7 +311,7 @@ impl Checker<'_> {
         else { a }
     }
 
-    pub(super) fn check_mutation(&mut self, arena: &Arena, ctx: &FnCtx, id: ExprId, span: Span) {
+    pub(super) fn check_mutation(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, span: Span) {
         self.retire_local_fn(arena, ctx, id);
         // Type checking and provenance analysis can reject the same write.
         if !ctx.report || !self.is_const_lvalue(arena, ctx, id) || !self.seen_e114.insert(id.0) { return; }

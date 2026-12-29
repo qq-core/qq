@@ -402,6 +402,7 @@ pkg check_assign(fc *chk.FnCtx, sid uint, st Stmt, s,n uint):
     fc.sm.sinfo[sid].var_id = lid; fc.sm.sinfo[sid].var_ty = vt; fc.sm.sinfo[sid].is_new = true
     return
   fc.sm.einfo[st.a].ty = tt
+  if fc.sm.tys[tt].kind==K_CLOSURE: forward.write(fc,st.a,tt)
  else:
   closure.retire_place(fc,st.a)
   tt = cexpr.check_expr(fc, st.a, NO)

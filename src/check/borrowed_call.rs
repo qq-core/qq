@@ -88,7 +88,7 @@ impl Checker<'_> {
     pub(super) fn callback_thunk(&mut self, target: FnId, to: TyId, span: Span) -> FnId {
         if let Some(&tid) = self.erased.fn_thunks.get(&(target, to)) { return tid; }
         let f = &self.fns[target.0 as usize];
-        let (module, eff) = (f.module, f.effective_effects());
+        let (module, eff) = (f.module, f.effective_effects().union(self.closure_bounds.ceiling(target)));
         let (params, ret, closure) = match self.types.get(to).clone() {
             Ty::Closure { params, ret, .. } => (params, ret, true),
             Ty::FnPtr { params, ret, .. } => (params, ret, false),
@@ -101,6 +101,7 @@ impl Checker<'_> {
         let name = format!("__callback_{}", self.fns.len());
         let tid = self.register_lambda(&ctx, &[], span, name, args, Some(ret));
         self.fns[tid.0 as usize].inferred_effects = eff;
+        self.link_caller(tid, target);
         self.eff_callees[tid.0 as usize].push((target.0 as usize, false, super::effects::EdgeKind::Call));
         self.erased.generated.insert(tid);
         self.erased.bodies.push((tid, Helper::FnThunk(target, Some(to))));

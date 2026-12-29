@@ -230,6 +230,7 @@ impl Checker<'_> {
 
     pub(super) fn fn_value(&mut self, ctx: &mut FnCtx, id: ExprId, fid: FnId, exp_in: Option<TyId>, span: Span) -> TyId {
         if let Some(cty) = self.fn_as_closure(ctx, id, fid, exp_in, span) { return cty; }
+        ctx.used_effects = ctx.used_effects.union(self.closure_bounds.ceiling(fid));
         if let Some(to) = self.pointer_callback(ctx, id, fid, exp_in, span) { return to; }
         if ctx.report {
             let sig = &self.fns[fid.0 as usize];
@@ -263,7 +264,7 @@ impl Checker<'_> {
             {
                 return None;
             }
-            (s.effective_effects(), s.module, s.span)
+            (s.effective_effects().union(self.closure_bounds.ceiling(fid)), s.module, s.span)
         };
         if ctx.in_probe || !ctx.report { return Some(to); }
         if errors.is_some() {
@@ -283,6 +284,7 @@ impl Checker<'_> {
             let tname = format!("__fnclos_{}", self.fns.len());
             let tid = self.register_lambda(&tctx, &[], sspan, tname, params, Some(er));
             self.fns[tid.0 as usize].inferred_effects = eff;
+            self.link_caller(tid, fid);
             self.eff_callees[tid.0 as usize].push((fid.0 as usize, false, super::effects::EdgeKind::Call));
             self.erased.generated.insert(tid);
             self.erased.bodies.push((tid, Helper::FnThunk(fid, None)));
@@ -297,7 +299,7 @@ impl Checker<'_> {
 
     fn erased_bound(&mut self, arena: &Arena, span: Span, fid: FnId, allowed: Effects, label: &str) {
         let f = &self.fns[fid.0 as usize];
-        let extra = f.effective_effects().diff(allowed);
+        let extra = f.effective_effects().union(self.closure_bounds.ceiling(fid)).diff(allowed);
         let missing = Effects(extra.0 & Effects::ENFORCED.0);
         if missing.is_empty() { return; }
         let origin = self.blame_fn_effect(arena, fid.0 as usize, missing).or_else(|| {

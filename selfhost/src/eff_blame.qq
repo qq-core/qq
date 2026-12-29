@@ -400,7 +400,7 @@ report_iface_effects(fc *chk.FnCtx) uses alloc mem io:
   imp=sm.iimpls[ii]; inf=sm.ifaces[imp.iid]
   for j..inf.im_n:
    im=sm.imethods[inf.im_s+j]; fid=sm.tids[imp.fids_s+j]; f=sm.fns[fid]
-   extra=fn_eff(f) & EFF_ENF & ~im.eff
+   extra=forward.erased_effects(sm,fid) & EFF_ENF & ~im.eff
    if extra==0: continue
    eff=fmt_eff(&sm.ctx.sp,extra); receiver=sm.mk_struct(imp.sid)
    msg=f"method '{sm.fmt_ty(receiver)}.{im.name}' performs effect(s) '{eff}' not declared on '{inf.name}'"

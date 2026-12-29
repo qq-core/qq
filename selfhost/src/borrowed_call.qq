@@ -108,7 +108,8 @@ pkg thunk(fc *chk.FnCtx,target,ty uint,ex Expr) uint uses alloc mem:
   env=sm.mk_ptr(false,T_U8)
   sm.tids.push(env);n++
  for i..t.b: sm.tids.push(sm.tids[t.a+i])
- fid=erased.helper(sm,"__callback_",NO,ps,n,clos_ret(t),safety_util.fn_eff(f),ex.file,ex.line,ex.col,f.module)
+ eff=forward.erased_effects(sm,target)
+ fid=erased.helper(sm,"__callback_",NO,ps,n,clos_ret(t),eff,ex.file,ex.line,ex.col,f.module)
  call_graph.record_edge(fc,fid,target,false,false)
  sm.erased.fn_thunks.push(erased.FnThunk{target ty fid})
  fid

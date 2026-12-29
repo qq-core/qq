@@ -93,6 +93,9 @@ impl Checker<'_> {
         }
         // A forward call can give a captured local a provisional void type.
         if !ctx.report && caps.iter().any(|c| self.contains_void(c.1)) { return self.types.void; }
+        let latent = if exp_eff.is_none() {
+            caps.iter().fold(Effects::EMPTY, |a, c| a.union(self.captured_effects(c.1, c.3)))
+        } else { Effects::EMPTY };
         let fn_caps: Vec<_> = caps.iter().map(|(n, t, _, k)| (n.clone(), *t, *k)).collect();
         if ctx.in_probe {
             let mut lctx = FnCtx::default();
@@ -106,7 +109,7 @@ impl Checker<'_> {
             let rty = exp_ret.unwrap_or_else(|| lctx.inferred_ret.unwrap_or(bt));
             if exp_ret.is_some() || !self.contains_void(rty) {
                 if let Some(slot) = slot { return slot; }
-                let sig = self.types.closure(ptys, rty, exp_eff.unwrap_or(lctx.used_effects));
+                let sig = self.types.closure(ptys, rty, exp_eff.unwrap_or(lctx.used_effects.union(latent)));
                 return if exp_eff.is_some() { self.probe_callback_type(sig, lctx.raised_errs, span) } else { sig };
             }
         }
@@ -157,7 +160,8 @@ impl Checker<'_> {
         }
         if self.pending_callback(fid) { return self.types.void; }
         let rty = self.fns[fid.0 as usize].ret;
-        let out_eff = exp_eff.unwrap_or(feff);
+        self.closure_bounds.note_adapter(fid, latent);
+        let out_eff = exp_eff.unwrap_or(feff.union(latent));
         slot.unwrap_or_else(|| self.types.closure(ptys, rty, out_eff))
     }
 }

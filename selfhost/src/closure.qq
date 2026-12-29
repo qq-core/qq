@@ -28,9 +28,9 @@ lookup_capture(fc *FnCtx, nm str) uint:
  NO
 
 // Both sets use one-based links. A name carries only the first.
-struct Origin: fid,next,slot word, deny,called half, shared,result bool
-struct Flow: src,via,caller word, trusted bool, mask half
-struct Sources: all, literals word
+struct Origin: fid,next,slot word,deny,called half,shared,result,forwarded bool
+struct Flow: src,via,caller word,trusted bool,mask,fixed half
+struct Sources: all,literals,thunks word,fixed half
 struct Arm: src Sources, ty word, infer_peers bool
 // A branch uses the saved arm as src so a recheck supersedes its earlier comparison.
 struct Rebind: src,dst,site word, allowed,actual half
@@ -80,16 +80,18 @@ _arm(fc *FnCtx, prev Arm, s,n uint) Arm uses alloc:
  wider=sm.can_widen(a,b)
  if !wider && !sm.can_widen(b,a): return Arm{}
  // An outer hint also applies to literals inside nested branches.
+ prev.src.thunks=_merge(sm,prev.src.thunks,arm.src.thunks)
+ prev.src.fixed|=arm.src.fixed
  literals=arm.src.literals
  if prev.infer_peers && !arm.infer_peers && literals!=0:
-  if fc.report {_bind(fc,Sources{literals,literals},prev.src.all,clos_eff(sm.tys[a]));sm=fc.sm}
+  if fc.report {_bind(fc,Sources{all=literals,literals=literals},prev.src.all,clos_eff(sm.tys[a]));sm=fc.sm}
   if literals==arm.src.all: return prev
  // A later arm with no hint belongs to a discarded statement.
  if fc.report && !arm.infer_peers:
   fc.closure_pairs.push(Rebind{idx,prev.src.all,(sid+1) as word,clos_eff(sm.tys[a]) as half,clos_eff(sm.tys[b]) as half})
  all=_merge(sm,prev.src.all,arm.src.all)
  fresh=_merge(sm,prev.src.literals,arm.src.literals)
- Arm{Sources{all,fresh},if wider: arm.ty else: prev.ty,prev.infer_peers}
+ Arm{Sources{all,fresh,prev.src.thunks,prev.src.fixed},if wider: arm.ty else: prev.ty,prev.infer_peers}
 
 _if(fc *FnCtx, i uint) Sources uses alloc:
  d=fc.sm.ctx.ifs[i]
@@ -129,23 +131,26 @@ own_hint(sm *Sema, id,pt uint, via word) bool:
 _origin(fc *FnCtx, id uint) Sources uses alloc:
  sm=fc.sm; e=sm.einfo[id]
  if e.rk==RK_CLOSURE:
-  if e.r1<sm.fns.len && sm.fns[e.r1].erased_helper: return Sources{}
+  if e.r1<sm.fns.len&&sm.fns[e.r1].erased_helper: return Sources{thunks=_link(sm,e.r1 as word,0)}
   link=_link(sm,e.r1 as word,0)
-  return Sources{link,link}
- if e.rk==RK_CAPTURE: return Sources{sm.caps[fc.cap_s+e.r1].origin,0}
+  return Sources{all=link,literals=link}
+ if e.rk==RK_CAPTURE: return Sources{all=sm.caps[fc.cap_s+e.r1].origin}
  if e.rk==RK_LOCAL:
   i=fc.lookup(sm.ctx.exprs[id].s)
-  if i!=NO: return Sources{fc.scopes[i].origin,0}
+  if i!=NO: return Sources{all=fc.scopes[i].origin}
  if e.closure_arm!=0: return sm.closure_tails[(e.closure_arm as uint)-1].src
  ex=&sm.ctx.exprs[id]
  if ex.kind==EK_TRUST: return _arm(fc,Arm{},ex.a,ex.b).src
  Sources{}
 
+_actual(fc *FnCtx,id,ty uint) Sources uses alloc:
+ forward.actual(fc.sm,id,ty,_origin(fc,id))
+
 // Save the arm result before its lexical scope closes.
 save_tail(fc *FnCtx, sid,ty uint, infer_peers bool) uses alloc:
  sm=fc.sm; st=&sm.ctx.stmts[sid]
  src=Sources{}
- if st.kind==SK_EXPR: src=_origin(fc,st.a)
+ if st.kind==SK_EXPR: src=_actual(fc,st.a,ty)
  elif st.kind==SK_IF: src=_if(fc,st.a)
  elif st.kind==SK_MATCH: src=_match(fc,st.b,st.c)
  elif st.kind==SK_TRUST: src=_arm(fc,Arm{},st.a,st.b).src
@@ -211,8 +216,8 @@ define_local(fc *FnCtx, name str, ty,value uint, declared bool=false) uint uses 
  track=fc.report && !fc.in_probe && value!=NO && (sm.tys[ty].kind in K_FNPTR,K_STRUCT,K_CLOSURE) && _index_targets(fc,value,ty)
  lid=fc.define(name,ty)
  if !declared && sm.tys[ty].kind==K_CLOSURE:
-  src=_origin(fc,value)
-  fc.scopes[fc.scopes.len-1].origin=src.all
+  src=_origin(fc,value);kind=sm.ctx.exprs[value].kind
+  if kind in EK_IDENT,EK_LAMBDA||!forward.symbolic(sm,src.all): fc.scopes[fc.scopes.len-1].origin=src.all
  if track: fc.scopes[fc.scopes.len-1].fn_init=(value+1) as word
  lid
 
@@ -322,7 +327,18 @@ check_use(fc *FnCtx, id,fr,to uint, target uint=NO,via word=0,bound uint=NO,retu
  sm=fc.sm
  if to==NO || via!=0:
   if via!=0 && !fc.report && returned==NO: return
-  src=_origin(fc,id)
+  routed=via!=0&&fc.report&&sm.origins[(via as uint)-1].forwarded
+  // Named adapters are registered only in the reporting pass.
+  track=fc.report&&(!routed||!fc.in_fp)
+  if routed&&!track: fc.need_rep=true
+  global_forward=routed&&track&&fc.fn_id==NO
+  src=if routed: _actual(fc,id,fr) else: _origin(fc,id)
+  if routed&&track:
+   if global_forward: fc.eff|=src.fixed as uint
+   elif src.fixed!=0: fc.forwards.push(Flow{0,via,fc.fn_id as word,fc.in_trust,0,src.fixed})
+   if src.all!=src.literals&&sm.can_widen(fr,to): _bind(fc,src,0,clos_eff(sm.tys[to]))
+  if routed: src.all=_merge(sm,src.all,src.thunks)
+  if to==NO&&forward.uses_stored_effects(sm,id,src.all): fc.eff|=clos_eff(sm.tys[fr])
   if bound!=NO: _bind(fc,src,0,clos_eff(sm.tys[bound]))
   if returned!=NO && sm.can_widen(fr,to):
    idx=sm.einfo[returned].closure_arm
@@ -336,11 +352,11 @@ check_use(fc *FnCtx, id,fr,to uint, target uint=NO,via word=0,bound uint=NO,retu
   p=src.all
   while p!=0:
    node=sm.origins[(p as uint)-1]
-   if node.slot==0 && via==0:
+   if node.slot==0&&(via==0||global_forward):
     fc.record_call(node.fid as uint)
     safety_util.apply_effects(fc,node.fid as uint,false)
-   if fc.report && fc.fn_id!=NO:
-    fc.forwards.push(Flow{p,via,fc.fn_id as word,fc.in_trust,0})
+   if track&&fc.fn_id!=NO:
+    fc.forwards.push(Flow{p,via,fc.fn_id as word,fc.in_trust,0,0})
    p=node.next
   return
  if !fc.report || !sm.can_widen(fr,to): return
@@ -359,19 +375,21 @@ _effects(sm *Sema, head word, known half) uint:
   p=node.next
  out & EFF_ENF
 
-// Creating an adapter does not call it. Follow actual invocations through
-// aliases and private generic helpers, then add the corresponding call edges.
+// An explicit forwarding term charges the argument's static bound.
+// Inferred callback parameters still follow invocations in the body.
 _calls(fc *FnCtx) uses alloc:
  changed=true
  while changed:
   changed=false
   for i..fc.forwards.len:
    sm=fc.sm
-   e=&fc.forwards[i]; node=sm.origins[(e.src as uint)-1]
+   e=&fc.forwards[i]
+   if e.src==0: continue
+   node=sm.origins[(e.src as uint)-1]
    mask=EFF_ENF
    if e.via!=0:
     via=sm.origins[(e.via as uint)-1]
-    mask=if sm.fns[via.fid as uint].is_priv: via.called as uint else: 0
+    mask=if via.forwarded: EFF_ENF elif sm.fns[via.fid as uint].is_priv: via.called as uint else: 0
    if e.trusted: mask&=~EFF_MEM
    e.mask=mask as half
    sm=fc.sm
@@ -389,6 +407,9 @@ _calls(fc *FnCtx) uses alloc:
      changed=true
  for i..fc.forwards.len:
   e=fc.forwards[i]
+  if e.src==0:
+   if forward.apply_fixed(fc.sm,e): changed=true
+   continue
   if e.via==0 || e.mask==0: continue
   node=fc.sm.origins[(e.src as uint)-1]
   if node.slot==0:
@@ -402,11 +423,15 @@ _resolve_flows(fc *FnCtx):
  while changed:
   changed=false
   for i..fc.forwards.len:
-   e=fc.forwards[i]; node=sm.origins[(e.src as uint)-1]
+   e=fc.forwards[i]
+   if e.src==0: continue
+   node=sm.origins[(e.src as uint)-1]
    // Known effects are reported at their bound. Forward only symbolic effects.
    outer=&sm.fns[e.caller as uint]
    mask=e.mask & outer.closure_forbid & (~(outer.inf_eff as half))
-   if e.via!=0: mask|=sm.origins[(e.via as uint)-1].deny
+   if e.via!=0:
+    via=sm.origins[(e.via as uint)-1]
+    if !via.forwarded: mask|=via.deny
    if node.slot==0:
     f=&sm.fns[node.fid as uint]
     if (mask & (~f.closure_forbid))!=0:
@@ -416,7 +441,7 @@ _resolve_flows(fc *FnCtx):
     slot=&sm.origins[(node.slot as uint)-1]
     // Check after propagation. Explicit effects already have a repair on the owner.
     owner=&sm.fns[node.fid as uint]
-    if !owner.is_priv: mask|=slot.called & (~((owner.decl_eff|safety_util.decl_required(owner)) as half))
+    if !slot.forwarded&&!owner.is_priv: mask|=forward.undeclared_calls(owner,slot.called)
     if (mask & (~slot.deny))!=0:
      slot.deny|=mask
      changed=true
@@ -443,6 +468,7 @@ resolve_bounds(fc *FnCtx) uses alloc mem io:
    else: sm.origins[(node.slot as uint)-1].deny|=mask
    src=node.next
  if fc.forwards.len!=0: _resolve_flows(fc)
+ forward.report_bounds(sm)
 
 // One diagnostic per source closure and effect set, even across instantiations.
 report_effects(fc *chk.FnCtx, fid uint) uses alloc mem io:

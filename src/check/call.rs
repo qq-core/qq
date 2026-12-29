@@ -388,8 +388,8 @@ impl Checker<'_> {
         if matches!(self.types.get(callee_ty), Ty::FnPtr { .. } | Ty::Closure { .. }) { self.note_fn_call(call.arena, ctx, call.callee); }
         let (n, ret, ceff) = match self.types.get(callee_ty) {
             Ty::FnPtr { params, ret, .. } => (params.len(), *ret, Effects::EMPTY),
-            Ty::Closure { params, ret, effects, .. } => {
-                let sig = (params.len(), *ret, *effects);
+            Ty::Closure { params, ret, .. } => {
+                let sig = (params.len(), *ret, self.callback_effects(call.arena, ctx, call.callee, callee_ty));
                 self.closure_use(call.arena, ctx, call.callee, callee_ty, None, None);
                 sig
             }

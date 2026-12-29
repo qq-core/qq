@@ -106,7 +106,6 @@ check_call(fc *chk.FnCtx, id uint, ex Expr, exp uint, literal_hint bool) uint us
    if pt != NO: _check_arg(fc,av,at,pt,callee=ex.a,index=i)
   if fc.report && ex.ival != cty.b:
    coll.arg_count(fc.sm.ctx, ex, if cty.kind == K_CLOSURE: "closure" else: "function pointer", cty.b)
-  if cty.kind==K_CLOSURE: fc.eff |= clos_eff(cty)
   if cty.kind==K_CLOSURE || cty.flag: return borrowed_call.check_call(fc,id,ex,ct)
   return cty.c
  if fc.report && ct!=T_ERR:
@@ -230,7 +229,7 @@ _check_args(fc *chk.FnCtx, id uint, ex Expr, ps, n uint, name str, exp uint=NO):
   if allow_def && ca.is_def:
    coll.check_def_expr_in_callee(sm, ci.r1, ca.val, pt, fc.report && (pi==NO || !sm.fparams[ps + pi].default_error))
   else:
-   via = if pt!=NO && allow_def && ex.c==0: sm.fparams[ps+pi].origin else: 0 as word
+   via=if pt!=NO&&allow_def: forward.argument(sm,ps+pi,ex.c!=0) else: 0 as word
    vt = check_expr(fc, ca.val, if via!=0 && closure.own_hint(sm,ca.val,pt,via): NO else: pt)
    if pt != NO && fstr.is_format_view_ty(sm, pt) && vt != pt && allow_def && sm.ctx.exprs[ca.val].kind == EK_FSTR:
     views ??= fstr.accepts_views(fc, ci.r1)
@@ -243,6 +242,7 @@ _check_args(fc *chk.FnCtx, id uint, ex Expr, ps, n uint, name str, exp uint=NO):
     if ret==pt && result: returned=id
     elif result && exp!=NO && exp!=T_ERR && sm.can_widen(ret,exp):
      bound=if sm.unwrap_opts(ret)==pt: sm.unwrap_opts(exp) else: pt
+    elif result&&sm.unwrap_opts(ret)==pt: bound=pt
    if pt != NO:
     if fc.report && vt!=pt && allow_def && suggest.mutable_arg_error(sm,ca.val,ci.r1,pi,vt,ex.a): continue
     _check_arg(fc,ca.val,vt,pt,via,bound,returned,callee=ex.a,index=i)

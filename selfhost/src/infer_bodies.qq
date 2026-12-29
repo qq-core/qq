@@ -7,7 +7,8 @@ _INPUTS_CHANGED=2
 pkg infer_fn(fc *FnCtx,fi uint) bool:
  sm=fc.sm;pe=sm.ctx.errs;d0=sm.ctx.diags.len;types=sm.tys.len
  sm.mono_limit_hit=false;sm.fns[fi].pending_global=false
- if owned.retired(sm,fi): return false
+ // Generated adapters keep the effect edges registered at conversion.
+ if sm.fns[fi].erased_helper||owned.retired(sm,fi): return false
  if fi<fc.eff_head.len: fc.eff_head[fi]=ast.NO
  first=fc.closure_pairs.len
  sm.in_named_probe=infer.named_probe(sm,fi)

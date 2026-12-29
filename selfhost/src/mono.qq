@@ -344,7 +344,7 @@ build_fn(sm *Sema,mi,recv uint,nm str,fdid,ss,sn uint,is_mono bool,validate_alia
  if fd.has_err:
   at=SourceLoc{fd.file fd.line fd.col}
   ees,een=err_payload.resolve(sm,mi,fd.ea_s,fd.ea_n,fd.es_s,fd.es_n,at,fdid,ss,sn,validate_alias,report=!probe)
- deff=parse_effs(sm,fd.eff_s,fd.eff_n,fd.file,fd.line,fd.col,true)
+ deff=forward.function_effects(sm,fd,ps)
  rqs=fd.req_s;rqn=fd.req_n
  ens_=fd.ens_s;enn=fd.ens_n
  bds=fd.body_s;bdn=fd.body_n

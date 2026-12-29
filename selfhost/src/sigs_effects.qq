@@ -12,3 +12,20 @@ pkg push(sb *Buf,eff uint,sep byte,q bool):
    sb.push(nms[i])
    if q: sb.push_byte('"')
    first=false
+
+pkg push_fn(sm const *Sema,f FnInfo,eff uint,sb *Buf,json bool) uses alloc:
+ any=(eff & EFF_ENF)!=0
+ intro=if json: ",\"uses\":[" else: " uses "
+ sep=if json: ',' else: ' '
+ if any {sb.push(intro);push(sb,eff,sep,json)}
+ for i..f.par_n:
+  p=sm.fparams[f.par_s+i]
+  if !forward.symbolic(sm,p.origin): continue
+  if any: sb.push_byte(sep) else: sb.push(intro)
+  if json:
+   name=f"..{p.name}"
+   sigs.push_jstr(sb,name.as_str())
+  else:
+   sb.push("..");sb.push(p.name)
+  any=true
+ if json&&any: sb.push_byte(']')

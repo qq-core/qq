@@ -8,13 +8,15 @@ use super::collect::Checker;
 use super::fx::{BindingKind, FnCtx, FxMap, FxSet};
 use super::FnSig;
 
+mod forward;
+
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum LambdaKind { Pointer, Scoped }
 pub(super) type LambdaKey = (ExprId, LambdaKind);
 
-// The two lists share one-based links. A name carries only the first.
+// Origin lists share one-based links. A name retains only its general origin.
 #[derive(Default, Clone, Copy)]
-struct Sources { all: u32, literals: u32 }
+struct Sources { all: u32, literals: u32, thunks: u32, fixed: Effects }
 
 #[derive(Clone, Copy)]
 struct Arm { sources: Sources, ty: TyId, infer_peers: bool }
@@ -34,6 +36,7 @@ struct Flow {
 
 struct Param {
     owner: FnId,
+    forward: bool,
     called: Effects,
     deny: Effects,
     shared: bool,
@@ -51,6 +54,10 @@ pub(super) struct ClosureBounds {
     bounds: Vec<(u32, u32, Effects)>,
     peers: Vec<(Arm, Arm, StmtId)>,
     pub redirected: FxSet<FnId>,
+    ceilings: FxMap<FnId, Effects>,
+    adapters: FxSet<FnId>,
+    pub forwarded_params: FxMap<FnId, Vec<usize>>,
+    fixed: Vec<(FnId, Effects)>,
 }
 
 fn declared(types: &crate::types::TypeArena, ty: TyId) -> Effects {
@@ -68,8 +75,23 @@ impl ClosureBounds {
     pub fn parameter(&mut self, id: FnId, index: usize, shared: bool, result: bool) {
         if self.inferred.contains_key(&(id, index)) { return; }
         let link = self.link(Origin::Param(self.params.len()), 0);
-        self.params.push(Param { owner: id, called: Effects::EMPTY, deny: Effects::EMPTY, shared, result });
+        self.params.push(Param {
+            owner: id, forward: false, called: Effects::EMPTY, deny: Effects::EMPTY, shared, result,
+        });
         self.inferred.insert((id, index), link);
+    }
+
+    pub fn forwards(&self, i: usize) -> bool { self.params[i].forward }
+
+    pub fn ceiling(&self, id: FnId) -> Effects {
+        self.ceilings.get(&id).copied().unwrap_or_default()
+    }
+
+    pub fn charges(&self) -> impl Iterator<Item = (FnId, Effects)> + '_ {
+        self.fixed.iter().copied()
+    }
+    fn forwarded(&self, link: u32) -> bool {
+        link != 0 && matches!(self.links[link as usize - 1], (Origin::Param(i), 0) if self.params[i].forward)
     }
 
     fn link(&mut self, id: Origin, next: u32) -> u32 {
@@ -102,8 +124,8 @@ impl ClosureBounds {
         if src.all != 0 && src.all != dst { self.bounds.push((src.all, dst, allowed)); }
     }
 
-    // Creation does not run a callback. Follow invocations through private
-    // helpers and captured adapters, including recursive forwarding.
+    // An explicit forwarding term charges the argument's static bound.
+    // Inferred callback parameters still follow invocations in the body.
     pub fn calls(&mut self, fns: &[FnSig], lifted: impl Fn(FnId) -> bool) -> Vec<(FnId, FnId, bool)> {
         if self.params.is_empty() { return Vec::new(); }
         let mut called = FxMap::default();
@@ -112,7 +134,9 @@ impl ClosureBounds {
             for e in &mut self.flows {
                 let mut mask = e.via.map_or(Effects::ENFORCED, |i| {
                     let p = &self.params[i];
-                    if fns[p.owner.0 as usize].is_private { p.called } else { Effects::EMPTY }
+                    if p.forward { Effects::ENFORCED }
+                    else if fns[p.owner.0 as usize].is_private { p.called }
+                    else { Effects::EMPTY }
                 });
                 if e.trusted { mask = mask.diff(Effects::MEM); }
                 e.mask = mask;
@@ -167,12 +191,17 @@ impl ClosureBounds {
             for p in &mut self.params {
                 let f = &functions[p.owner.0 as usize];
                 // Explicit effects already have one repair at the enclosing declaration.
-                if !f.is_private { p.deny.0 |= p.called.diff(f.declared_effects.union(used(p.owner.0 as usize))).0; }
+                if !p.forward && !f.is_private {
+                    p.deny.0 |= p.called.diff(f.declared_effects.union(used(p.owner.0 as usize))).0;
+                }
             }
             loop {
                 let mut changed = false;
                 for e in &self.flows {
-                    let mut mask = e.via.map_or(Effects::EMPTY, |i| self.params[i].deny);
+                    // An explicit signature must hold for every caller, including through
+                    // an interface or an erased function. Check it at the declaration.
+                    let mut mask = e.via.filter(|&i| !self.params[i].forward)
+                        .map_or(Effects::EMPTY, |i| self.params[i].deny);
                     // Report a known effect at its bound once. Only symbolic effects need forwarding.
                     if let Some(outer) = forbidden.get(&e.caller) {
                         mask.0 |= outer.diff(functions[e.caller.0 as usize].inferred_effects).0 & e.mask.0;
@@ -211,9 +240,14 @@ impl Checker<'_> {
             let wider = self.types.can_widen(out.ty, arm.ty);
             if !wider && !self.types.can_widen(arm.ty, out.ty) { return Sources::default(); }
             // An outer hint also applies to literals inside nested branches.
+            out.sources.thunks = bounds.merge(out.sources.thunks, arm.sources.thunks);
+            out.sources.fixed = out.sources.fixed.union(arm.sources.fixed);
             let literals = arm.sources.literals;
             if out.infer_peers && !arm.infer_peers && literals != 0 {
-                if ctx.report { bounds.bind(Sources { all: literals, literals }, out.sources.all, declared(&self.types, out.ty)); }
+                if ctx.report {
+                    let src = Sources { all: literals, literals, ..Sources::default() };
+                    bounds.bind(src, out.sources.all, declared(&self.types, out.ty));
+                }
                 if literals == arm.sources.all { continue; }
             }
             // A later arm with no hint belongs to a discarded statement.
@@ -266,11 +300,21 @@ impl Checker<'_> {
             Expr::Lambda { .. } => {
                 let link = self.lambda_fns.get(&(value, LambdaKind::Scoped))
                     .map_or(0, |&(fid, _)| self.closure_bounds.link(Origin::Lambda(fid), 0));
-                Sources { all: link, literals: link }
+                Sources { all: link, literals: link, ..Sources::default() }
             }
-            Expr::Call { .. } | Expr::IfExpr { .. } | Expr::MatchExpr { .. } => self.closure_bounds.values.get(&value).copied().unwrap_or_default(),
+            Expr::IfExpr { .. } | Expr::MatchExpr { .. } => self.closure_bounds.values.get(&value).copied()
+                .unwrap_or_else(|| Sources { fixed: declared(&self.types, ty), ..Sources::default() }),
             Expr::Trust { body, .. } => self.closure_join(ctx, [body.as_slice()]),
-            _ => Sources { all: ctx.closure_origin(arena, value), literals: 0 },
+            // Named adapters already have a bound at the conversion site. Keep
+            // them separate from fresh literals, including through branch joins.
+            _ if let Some(&fid) = self.erased.fn_sites.get(&value) => Sources {
+                thunks: self.closure_bounds.link(Origin::Lambda(fid), 0), ..Sources::default()
+            },
+            _ => {
+                let all = self.closure_bounds.values.get(&value)
+                    .map_or_else(|| ctx.closure_origin(arena, value), |v| v.all);
+                Sources { all, fixed: self.callback_effects(arena, ctx, value, ty), ..Sources::default() }
+            },
         }
     }
 
@@ -287,7 +331,13 @@ impl Checker<'_> {
     }
 
     pub(super) fn binding_kind(&mut self, arena: &Arena, ctx: &FnCtx, value: ExprId, ty: TyId) -> BindingKind {
-        match self.origins(arena, ctx, value, ty).all {
+        let origin = self.origins(arena, ctx, value, ty).all;
+        if self.closure_bounds.symbolic(origin)
+            && !matches!(arena.get_expr(value).0, Expr::Ident(_) | Expr::Lambda { .. })
+        {
+            return BindingKind::Local;
+        }
+        match origin {
             0 => self.fn_value_kind(arena, ctx, Some(value), ty),
             src => {
                 let init = self.closure_init(arena, ctx, value, ty);
@@ -303,20 +353,35 @@ impl Checker<'_> {
             if via.is_none() { self.closure_assignment(arena, ctx, None, value, from, to); return; }
             if !ctx.report && param.is_none_or(|p| p.returned.is_none()) { return; }
         }
-        let src = self.origins(arena, ctx, value, from);
+        let mut src = self.origins(arena, ctx, value, from);
+        let routed = ctx.report && via.is_some_and(|slot| self.closure_bounds.forwards(slot));
+        let global_forward = routed && ctx.fn_id.is_none();
         if let Some(arg) = param {
+            if routed {
+                let b = &mut self.closure_bounds;
+                if let Some(caller) = ctx.fn_id {
+                    let fixed = if ctx.in_trust { src.fixed.diff(Effects::MEM) } else { src.fixed };
+                    if !fixed.is_empty() { b.fixed.push((caller, fixed)); }
+                } else {
+                    ctx.used_effects = ctx.used_effects.union(src.fixed);
+                }
+                if src.all != src.literals && let Some(t) = to && self.types.can_widen(from, t) {
+                    b.bind(src, 0, declared(&self.types, t));
+                }
+                src.all = b.merge(src.all, src.thunks);
+            }
             let b = &mut self.closure_bounds;
             if let Some(t) = arg.bound { b.bind(src, 0, declared(&self.types, t)); }
             if let Some(id) = arg.returned && to.is_some_and(|t| self.types.can_widen(from, t)) {
                 let prior = b.values.remove(&id).unwrap_or_default();
                 let all = b.merge(prior.all, src.all);
-                b.values.insert(id, Sources { all, literals: 0 });
+                b.values.insert(id, Sources { all, ..Sources::default() });
             }
         }
         let mut p = src.all;
         while p != 0 {
             let (src, next) = self.closure_bounds.links[p as usize - 1];
-            if let Origin::Lambda(id) = src && via.is_none() {
+            if let Origin::Lambda(id) = src && (via.is_none() || global_forward) {
                 self.apply_call(ctx, id, super::effects::EdgeKind::Call);
             }
             if ctx.report && let Some(caller) = ctx.fn_id {

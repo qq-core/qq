@@ -1,0 +1,109 @@
+/// An explicit `..name` function effect refers to one scoped callback parameter.
+
+import ast.*;import tys.*
+
+pkg function_effects(sm *Sema,fd FnDecl,ps uint) uint uses alloc mem io:
+ out=0
+ for i..fd.eff_n:
+  name=sm.ctx.strs[fd.eff_s+i]
+  bit=eff_bit(name)
+  if bit!=0 {out|=bit;continue}
+  if !str.starts_with(name,".."):
+   _=mono.resolve_effect(sm.ctx,name,fd.file,fd.line,fd.col,true)
+   continue
+  callback=name[2..];found=false
+  for j..fd.par_n:
+   p=sm.ctx.params[fd.par_s+j]
+   if callback=="_"||p.name!=callback: continue
+   te=sm.ctx.tys[p.ty]
+   if te.kind!=TE_CLOSURE||te.flag||p.def_e!=NO: break
+   if sm.fparams[ps+j].origin==0:
+    origin=closure.parameter(sm,true,false)
+    sm.origins[(origin as uint)-1].forwarded=true
+    sm.fparams[ps+j].origin=origin
+   found=true
+   break
+  if !found:
+   msg=f"effect '{name}' must name a scoped Fn parameter without a default"
+   err_code(sm.ctx,"E101",fd.file,fd.line,fd.col,sm.ctx.sp.take(&msg))
+ out
+
+// Named adapters already have a bound at conversion. Ordinary typed values
+// retain their own ceiling even beside a fresh literal.
+pkg actual(sm *Sema,id,ty uint,src closure.Sources) closure.Sources:
+ k=sm.ctx.exprs[id].kind
+ if k in EK_IF,EK_MATCH,EK_TRUST||src.thunks!=0||src.literals!=0: return src
+ if k!=EK_IDENT||!symbolic(sm,src.all): src.fixed=clos_eff(sm.tys[ty]) as half
+ src
+
+pkg symbolic(sm const *Sema,link word) bool:
+ if link==0: return false
+ node=sm.origins[(link as uint)-1]
+ if node.next!=0: return false
+ if node.slot!=0: return sm.origins[(node.slot as uint)-1].forwarded
+ sm.fns[node.fid as uint].closure_adapter
+
+pkg uses_stored_effects(sm const *Sema,id uint,link word) bool:
+ k=sm.ctx.exprs[id].kind
+ k!=EK_LAMBDA&&(k!=EK_IDENT||!symbolic(sm,link))
+
+pkg undeclared_calls(owner const *FnInfo,called half) half:
+ called&(~((owner.decl_eff|safety_util.decl_required(owner)) as half))
+
+pkg argument(sm const *Sema,i uint,explicit bool) word:
+ via=sm.fparams[i].origin
+ if explicit&&!symbolic(sm,via): return 0
+ via
+
+// Once a symbolic callback is writable its next invocation may run a
+// different implementation, including on a loop backedge.
+pkg write(fc *chk.FnCtx,id,ty uint):
+ sm=fc.sm
+ ei=sm.einfo[id]
+ origin=0 as word
+ if ei.rk==RK_CAPTURE: origin=sm.caps[fc.cap_s+ei.r1].origin
+ elif ei.rk==RK_LOCAL:
+  i=fc.lookup(sm.ctx.exprs[id].s)
+  if i!=NO: origin=fc.scopes[i].origin
+ if symbolic(sm,origin): fc.eff|=clos_eff(sm.tys[ty])
+
+pkg address_taken(fc *chk.FnCtx,id,ty uint) uses alloc:
+ closure.store(fc,id,ty)
+ if ty!=NO&&fc.sm.tys[ty].kind==K_CLOSURE: write(fc,id,ty)
+
+// Apply the known part of a forwarded callback's bound.
+pkg apply_fixed(sm *Sema,e closure.Flow) bool:
+ bits=e.fixed as uint
+ if e.trusted: bits&=~EFF_MEM
+ if bits==0: return false
+ f=&sm.fns[e.caller as uint]
+ f.inf_eff|=bits;f.type_eff&=~bits
+ true
+
+// An interface or function value must retain the entire callback ceiling.
+pkg ceiling(sm const *Sema,fid uint) uint:
+ f=&sm.fns[fid];out=0
+ for j..f.par_n:
+  p=&sm.fparams[f.par_s+j]
+  if symbolic(sm,p.origin)&&sm.tys[p.ty].kind==K_CLOSURE: out|=clos_eff(sm.tys[p.ty])
+ out
+
+pkg erased_effects(sm const *Sema,fid uint) uint:
+ safety_util.fn_eff(sm.fns[fid])|ceiling(sm,fid)
+
+// A forwarded parameter promises its whole declared effect set, even if
+// no direct calls are visible or a function value erases the declaration.
+pkg report_bounds(sm *Sema) uses alloc mem io:
+ for i..sm.origins.len:
+  slot=sm.origins[i]
+  if !slot.forwarded||slot.deny==0: continue
+  f=sm.fns[slot.fid as uint]
+  for j..f.par_n:
+   p=sm.fparams[f.par_s+j]
+   if (p.origin as uint)!=i+1: continue
+   miss=clos_eff(sm.tys[p.ty]) & (slot.deny as uint)
+   if miss==0: break
+   eff=safety_util.fmt_eff(&sm.ctx.sp,miss)
+   msg=f"forwarded callback '{p.name}' allows {eff} where the body requires a narrower callback"
+   err_code(sm.ctx,"E105",f.file,f.line,f.col,sm.ctx.sp.take(&msg))
+   break

@@ -68,7 +68,8 @@ impl Checker<'_> {
         let (slot, shared, result) = self.closure_bounds.slot(fid, index)?;
         let ret = self.fns[fid.0 as usize].ret;
         let bound = call.expected.filter(|&t| result && ret != pt && t != self.types.error && self.types.can_widen(ret, t))
-            .map(|t| if self.types.unwrap_opts(ret) == pt { self.types.unwrap_opts(t) } else { pt });
+            .map(|t| if self.types.unwrap_opts(ret) == pt { self.types.unwrap_opts(t) } else { pt })
+            .or_else(|| (result && ret != pt && self.types.unwrap_opts(ret) == pt).then_some(pt));
         let returned = (ret == pt && result).then_some(call.id);
         Some(ClosureArg { slot, shared, bound, returned })
     }
@@ -101,8 +102,9 @@ impl Checker<'_> {
             }
             let exp = index.filter(|&i| i < want).map(|i| this.param_ty(pl, i));
             let param = match (pl, index, exp) {
-                (ParamList::Fn(fid), Some(i), Some(pt)) if call.type_args.is_empty() && matches!(this.types.get(pt), Ty::Closure { .. }) =>
-                    this.closure_slot(fid, i, pt, call),
+                (ParamList::Fn(fid), Some(i), Some(pt)) if matches!(this.types.get(pt), Ty::Closure { .. }) =>
+                    this.closure_slot(fid, i, pt, call)
+                        .filter(|a| call.type_args.is_empty() || this.closure_bounds.forwards(a.slot)),
                 _ => None,
             };
             let hint = exp.filter(|&pt| !param.is_some_and(|p| !p.shared && this.own_hint(call.arena, id, pt)));

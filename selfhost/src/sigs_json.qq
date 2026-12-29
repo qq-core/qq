@@ -118,5 +118,5 @@ _j_fns(sm *Sema, mi uint, opts SigsOpts, sb, tmp *Buf):
   if f.err_n>0: _members(sm,f.err_s,f.err_n,"errs",sb)
   elif f.fallible: sb.push(",\"errs\":[\"*\"]")
   if f.has_trust: sb.push(if f.has_arena_trust: ",\"trust\":true,\"arena\":true" else: ",\"trust\":true")
-  j_uses(sb, f.decl_eff); jline(sb, f.line, opts.lines); sb.push_byte('}')
+  sigs_effects.push_fn(sm,f,f.decl_eff,sb,true);jline(sb,f.line,opts.lines);sb.push_byte('}')
  if sf: sb.push_byte(']')

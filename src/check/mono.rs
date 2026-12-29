@@ -105,7 +105,8 @@ impl Checker<'_> {
         let (ret, ret_inferred) = f.ret.as_ref().map_or((self.types.void, true), |t| (self.resolve_type_mode(arena, mi, t, f.span, subst, (report, subst.is_none())), false));
         self.record_header(id, mi, f);
         let errs_explicit = f.err_set.as_ref().map(|e| self.resolve_err_set(arena, mi, e, f.span, subst, report_errs));
-        let (errs, declared_effects) = (errs_explicit.clone().unwrap_or_default(), self.parse_effects(&f.effects, f.span, report));
+        let errs = errs_explicit.clone().unwrap_or_default();
+        let declared_effects = self.function_effects(id, f, report);
         let defaults = super::defaults::extract_param_defaults(f);
         let is_private = f.is_pkg || f.name.starts_with('_') || f.recv.as_ref().is_some_and(|n| self.modules[mi].pkg_item(n));
         FnSig { id, module: mi, intrinsic: None, recv, recv_enum: None, name, params, defaults, ret, ret_inferred,
