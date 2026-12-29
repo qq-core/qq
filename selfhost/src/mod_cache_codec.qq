@@ -34,19 +34,30 @@ pkg get(r *bytes.Reader) uint!short:
  if x==254: return r.u32_le()?
  r.u64_le()?
 
-// Checked expression and statement rows dominate the graph. Most fields
-// are zero, so skip absent scalars without discarding any high bits.
+// Use common values as the encoding defaults. An explicit zero
+// still gets a bit when it replaces a missing index.
+_row_default<T>() T:
+ if T.type_id==tys.StmtInfo.type_id:
+  return tys.StmtInfo{var_id=ast.NO var2_id=ast.NO var_ty=tys.T_VOID extra=ast.NO}
+ elif T.type_id==ast.Stmt.type_id: ast.Stmt{filter=ast.NO s="" s2=""}
+ elif T.type_id==ast.Expr.type_id: ast.Expr{s=""}
+ else: tys.ExprInfo{iface_impl=ast.NO as word}
+
 _sparse<T>(s *Stream,sp *pool.Pool,v *T) !short uses alloc:
+ if T.field_count>16: comptime_error("checked row exceeds field mask")
  if s.reading:
-  mask=s.input.u16_le()?
+  mask=if T.field_count<=8: s.input.u8()? as uint else: s.input.u16_le()?
+  mask>>T.field_count==0 else short
+  if mask==0: return
   for i,f in T.fields:
-   if i>=16: comptime_error("checked row exceeds field mask")
    if mask&(1<<i)!=0: value(s,sp,f.ptr(v))?
  else:
+  initial=_row_default<T>()
   mask=0
   for i,f in T.fields:
-   if f.get(*v) as uint!=0: mask|=1<<i
-  bytes.push_u16_le(&s.out,mask)
+   if f.get(*v)!=f.get(initial): mask|=1<<i
+  if T.field_count<=8: s.out.push_byte(mask as byte)
+  else: bytes.push_u16_le(&s.out,mask)
   for i,f in T.fields:
    if mask&(1<<i)!=0: value(s,sp,f.ptr(v))?
 
@@ -80,7 +91,10 @@ pkg value<T>(s *Stream,sp *pool.Pool,v *T) !short uses alloc:
    *v=x as T
    (*v as uint)==x else short
   else: put(&s.out,*v as uint)
- elif T.type_id==tys.ExprInfo.type_id||T.type_id==tys.StmtInfo.type_id:
+ elif (T.type_id==tys.ExprInfo.type_id||T.type_id==tys.StmtInfo.type_id||
+  T.type_id==ast.Expr.type_id||T.type_id==ast.Stmt.type_id):
+  // A patch overwrites a parsed row. Omitted fields must replace its old values.
+  if s.reading: *v=_row_default<T>()
   _sparse(s,sp,v)?
  elif T.kind=="array":
   for i..(*v).len: value(s,sp,&(*v)[i])?
@@ -145,25 +159,33 @@ _expr_code(v const *tys.ExprInfo) uint:
  if extra!=0: return _WIDE
  v.ty|((v.rk as uint)<<16)|(v.r1<<21)
 
-// Give the reader one initialized range to fill. Rewind on a short or
-// invalid row so an error cannot publish a partially decoded block.
-_read_exprs(s *Stream,sp *pool.Pool,v *Vec<tys.ExprInfo>,n uint) !short uses alloc:
- n<=s.input.remaining()/4 else short
+// Initialize rows in batches so decoding writes to the same cache lines.
+// Rewind the entire frame on a short or invalid row.
+_read_rows<T>(s *Stream,sp *pool.Pool,v *Vec<T>,n uint) !short uses alloc:
+ if T.type_id==tys.ExprInfo.type_id: n<=s.input.remaining()/4 else short
+ elif T.field_count>8: n<=s.input.remaining()/2 else short
  start=v.len
- v.grow_fill(start+n,tys.ExprInfo{})
+ v.reserve(n)
+ initial=_row_default<T>()
  complete=false
  defer:
   if !complete: v.truncate(start)
- for i in start..start+n:
-  item=&(*v)[i]
-  code=s.input.u32_le()?
-  if code==_WIDE: _sparse(s,sp,item)?
-  else:
-   code<_WIDE else short
-   item.ty=code&65535
-   item.rk=((code>>16)&31) as word
-   item.r1=code>>21
-   item.iface_impl=ast.NO as word
+ end=start+n
+ while v.len<end:
+  lo=v.len
+  hi=if end-lo>256: lo+256 else: end
+  v.grow_fill(hi,initial)
+  for i in lo..hi:
+   item=&(*v)[i]
+   if T.type_id==tys.ExprInfo.type_id:
+    code=s.input.u32_le()?
+    if code==_WIDE: _sparse(s,sp,item)?
+    else:
+     code<_WIDE else short
+     item.ty=code&65535
+     item.rk=((code>>16)&31) as word
+     item.r1=code>>21
+   else: _sparse(s,sp,item)?
  complete=true
 
 // Top-level vectors append one module at a time, then the synthetic suffix.
@@ -178,8 +200,9 @@ pkg block<T>(s *Stream,sp *pool.Pool,v *Vec<T>,start,end uint) !short uses alloc
   else: s.out.push((*v)[start..end])
   return
  if s.reading:
-  if T.type_id==tys.ExprInfo.type_id:
-   _read_exprs(s,sp,v,n)?
+  if (T.type_id==tys.ExprInfo.type_id||T.type_id==tys.StmtInfo.type_id||
+   T.type_id==ast.Expr.type_id||T.type_id==ast.Stmt.type_id):
+   _read_rows(s,sp,v,n)?
    return
   v.reserve(n)
   for _..n:
@@ -264,3 +287,72 @@ test "checked expression rows retract a partially decoded frame":
   rejected=false
   vector(&input,&sp,&rows) !short {rejected=true}
   assert(rejected&&rows.len==1&&rows[0]==first)
+
+test "checked rows preserve zero values distinct from missing indices":
+ use sp=pool.pool_new()
+ missing=tys.StmtInfo{var_id=ast.NO var2_id=ast.NO var_ty=tys.T_VOID extra=ast.NO}
+ high=tys.StmtInfo{var_id=1<<40 var2_id=65536 var_ty=252 extra=1<<63 is_new=true flag=true closure_arm=0xffffffff}
+ use src=vec.new<tys.StmtInfo>()
+ src.push(missing)
+ src.push(tys.StmtInfo{})
+ src.push(high)
+ use wire=Stream{out=str.buf_new()}
+ block(&wire,&sp,&src,0,1)?
+ assert(wire.out.len==2)
+ block(&wire,&sp,&src,1,3)?
+ use input=reader(wire.out.as_str())
+ use rows=vec.new<tys.StmtInfo>()
+ vector(&input,&sp,&rows)?
+ vector(&input,&sp,&rows)?
+ assert(input.input.remaining()==0&&rows.len==3)
+ for i,row in rows: assert(row==src[i])
+
+test "checked statement rows retract a frame with an invalid mask or value":
+ use sp=pool.pool_new()
+ first=tys.StmtInfo{var_id=4 flag=true}
+ use rows=vec.with_cap<tys.StmtInfo>(3)
+ rows.push(first)
+ for data in ["\x02\x00\x80","\x02\x00\x01","\x02\x00\x10\x02"]:
+  use input=reader(data)
+  rejected=false
+  vector(&input,&sp,&rows) !short {rejected=true}
+  assert(rejected&&rows.len==1&&rows[0]==first)
+
+test "syntax patches clear parsed fields omitted by the checker":
+ use sp=pool.pool_new()
+ use wire=Stream{out=str.buf_new()}
+ expr=ast.Expr{kind=3 s="a\x00b" ival=1<<63}
+ stmt=ast.Stmt{kind=1 filter=ast.NO s2="v"}
+ value(&wire,&sp,&expr)?
+ value(&wire,&sp,&stmt)?
+ use input=reader(wire.out.as_str())
+ a=ast.Expr{flag=true end=42 a=3 b=1 file=9 line=7 col=8 s="parsed"}
+ b=ast.Stmt{flag=true implicit=true e=1 f=3 filter=0 s="old"}
+ value(&input,&sp,&a)?
+ value(&input,&sp,&b)?
+ assert(input.input.remaining()==0)
+ n=wire.out.len
+ wire.out.clear()
+ for _..n: wire.out.push_byte(0)
+ assert(a==expr&&b==stmt)
+
+test "syntax rows retract earlier batches on a late decode error":
+ use sp=pool.pool_new()
+ first=ast.Expr{kind=1 s="kept"}
+ use rows=vec.with_cap<ast.Expr>(1)
+ rows.push(first)
+ use wire=str.buf_new()
+ put(&wire,257)
+ for _..256: bytes.push_u16_le(&wire,0)
+ n=wire.len
+ for tail in ["\x00\x10","\x00\x04\x02a"]:
+  wire.truncate(n)
+  wire.push(tail)
+  use input=reader(wire.as_str())
+  rejected=false
+  vector(&input,&sp,&rows) !short {rejected=true}
+  assert(rejected&&rows.len==1&&rows[0]==first)
+ wire.push("b")
+ use valid=reader(wire.as_str())
+ vector(&valid,&sp,&rows)?
+ assert(rows.len==258&&rows[0]==first&&rows[256]==ast.Expr{}&&rows[257].s=="ab")
