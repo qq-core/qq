@@ -243,7 +243,7 @@ try_inline_call(g *AGen,ex Expr,ei,ci ExprInfo,dst uint) bool uses alloc mem:
  new_self=0;new_sreg=0;if is_m: bind_inl_self(g,ex,ci,body_cf,&new_self,&new_sreg)
  b_reg uint[4];b_off uint[4]
  views=a64_leaf.ViewArgs{}
- share=bn==1&&be!=NO&&sm.ctx.exprs[be].kind!=EK_IF&&body_cf&&is_scalar(sm,f.ret)&&f.par_n<=g.sp_ptr.len
+ share=be!=NO&&sm.ctx.exprs[be].kind!=EK_IF&&body_cf&&is_scalar(sm,f.ret)&&f.par_n<=g.sp_ptr.len
  bind_inl_args(g,f,ex,ei,body_cf,a64_chk.inl_ro_ok(sm,fid),&b_reg,&b_off,views=if share: &views else: none)
  sv=inl_push(g,fid,f.nlocals,new_self,new_sreg,sv_esp,sv_tcur,&b_off,&b_reg);eb=g.scr.len
  if views.n!=0: _swap_views(g,&views)

@@ -59,6 +59,21 @@ test "inlined views preserve named slots, repeated arguments and wrapping indexe
  assert(_next_pair("abcd",1)==0x6364)
  assert(_next_pair("abcd",0xffff_ffff_ffff_ffff)==0x6162)
 
+_pair_or_zero(s str,i uint) uint:
+ j=i+1
+ if j>=s.len: return 0
+ s[i] as uint|(s[j] as uint)<<8
+
+_use_pair(s str,i uint) uint:
+ if i>=s.len: return 0
+ v=_pair_or_zero(i=i,s=s)
+ v+s.len*256+s[i]
+
+test "inlined view survives an early return and a later read":
+ assert(_use_pair("xyz",1)==0x7a79+0x300+0x79)
+ assert(_use_pair("xyz",2)==0x300+0x7a)
+ assert(_use_pair("xyz",3)==0)
+
 test "view coercion: Buf and Vec at typed sites":
  b = str.buf_from("hello")
  v = _make_vec(4)
