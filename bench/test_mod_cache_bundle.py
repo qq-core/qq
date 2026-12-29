@@ -150,7 +150,18 @@ def exercise(qq, base):
     check_edit(52)
     same_stamp_edit(right, b"23", b"11")
     check_edit(40)
+    check_edit(40, "-O2", count=len(BUNDLE))
+    check_edit(40, "-O0", count=0)
+    # The interpreter needs no C objects. Only the comparison driver can publish this set.
+    pure = write("src/compare.qq", 'test "compare": assert(6*7==42)\n')
+    prior = rows()
+    args = [qq, "test", "-t", "interp", "--diff", "-Os", pure]
+    proc = subprocess.run(args, cwd=root, env=settings, capture_output=True, timeout=35)
+    require(proc.returncode == 0 and not proc.stderr and b"PASS" in proc.stdout, proc)
+    require(len(rows().keys() - prior.keys()) == len(BUNDLE), "comparison ignored -Os")
+    check_edit(40, "-Os", count=0)
     check_edit(40, "--release", count=len(BUNDLE))
+    check_edit(40, "--release", "-O0", count=0)
     manifest.write_text(manifest.read_text().replace('"other"', '"other","extra"'))
     check_edit(40, count=len(BUNDLE))
 

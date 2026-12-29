@@ -152,7 +152,7 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
  if fl.simd && (!fl.release || !(_is_wasm(fl.target) || _is_web(fl.target) || _is_wasi(fl.target))):
   io.eprintln("qq: --wasm-simd requires --release and -t wasm32, wasm32-wasi or web")
   fl.target = "ERR"
- if fl.opt.len==0: fl.opt=if fl.release: "3" else: "2"
+ if fl.opt.len==0: fl.opt=if is_test: "0" elif fl.release: "3" else: "2"
  fl
 _win_host() bool: if w = os.env("OS"): w == "Windows_NT" else: false
 _mac_host() bool: fs.is_dir("/System/Library/CoreServices")
@@ -451,13 +451,13 @@ _cmd_test(st,n uint,cmd str) int:
   entry_id = if run_main: sm.main_fn else: ast.NO
   redirected=fl.verify_out&&target!=fl.target
   if redirected: io.eprintln("qq test: --verify-output requires the requested direct target")
-  bok=if redirected: false elif use_interp: true else: _emit_target(&sp,&sm,entry_id,target,"0",fl.release,
+  bok=if redirected: false elif use_interp: true else: _emit_target(&sp,&sm,entry_id,target,fl.opt,fl.release,
    !run_main,fl.unchecked,bin,[],dirs[..],libs[..],groups[..],stage_root,fl.trace,&js_p,fl.simd,fl.debug,reuse=reuse,
    verify_out=fl.verify_out,link=&direct,coverage=if fl.coverage.enabled: &coverage else: none)==0
   if bok&&fl.verify_out: verified.drivers++
   if bok&&fl.diff&&compare.len>0:
    dbin = tmp_path(&sp, "tdf", if _win_host(): ".exe" else: "")
-   if _emit_target(&sp,&sm,ast.NO,compare,"0",fl.release,true,fl.unchecked,dbin,[],dirs[..],libs[..],groups[..],
+   if _emit_target(&sp,&sm,ast.NO,compare,fl.opt,fl.release,true,fl.unchecked,dbin,[],dirs[..],libs[..],groups[..],
     stage_root,reuse=reuse,link=&direct)!=0: bok=false
   defer: cli_test_cases.cleanup(bin,js_p,dbin,tr_p,stage_root)
   if !bok:
