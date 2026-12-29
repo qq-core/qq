@@ -94,8 +94,8 @@ _collect(g *RGen,syms const *Vec<elf64.Sym>,start uint,d *debug_elf.Build) uses 
   end=s.off+s.size
   d.begin(g.sm,g.fn_end[..],4,rv64_rt.EM_RISCV,s)
   if s.off==start: d.w.root(RA)
-  elif j<frames.len&&frames.syms[j].off==s.off:
-   rv64_rt_frame.unwind(&d.w,frames.stacks[j],s.off,end)
+  elif j<frames.len&&frames.entries[j].start==s.off:
+   rv64_rt_frame.unwind(&d.w,frames.entries[j])
    j++
   else:
    while i<g.a.fixups.len:

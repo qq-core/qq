@@ -57,13 +57,13 @@ emit_linux_runtime(a *Asm, glob_sz, argc_off, hs_off, used uint, need_fs_at, nee
  if has_rt(used, RT_STAT): rpos[RT_STAT] = _emit_stat(a, cstr_pos, free_pos)
  if has_rt(used, RT_FILE_SIZE): rpos[RT_FILE_SIZE] = _emit_file_size(a)
  if has_rt(used,RT_FILE_EXISTS): rpos[RT_FILE_EXISTS]=
-  _emit_at_call(a,cstr_pos,free_pos,SYS_FACCESSAT,0,true,"__qq_rt$file_exists")
+  _emit_at_call(a,cstr_pos,free_pos,SYS_FACCESSAT,0,true,.file_exists)
  if has_rt(used,RT_REMOVE_FILE): rpos[RT_REMOVE_FILE]=
-  _emit_at_call(a,cstr_pos,free_pos,SYS_UNLINKAT,0,false,"__qq_rt$remove_file")
+  _emit_at_call(a,cstr_pos,free_pos,SYS_UNLINKAT,0,false,.remove_file)
  if has_rt(used,RT_RMDIR): rpos[RT_RMDIR]=
-  _emit_at_call(a,cstr_pos,free_pos,SYS_UNLINKAT,0x200,false,"__qq_rt$rmdir")
+  _emit_at_call(a,cstr_pos,free_pos,SYS_UNLINKAT,0x200,false,.rmdir)
  if has_rt(used,RT_MKDIR): rpos[RT_MKDIR]=
-  _emit_at_call(a,cstr_pos,free_pos,SYS_MKDIRAT,0o700,false,"__qq_rt$mkdir")
+  _emit_at_call(a,cstr_pos,free_pos,SYS_MKDIRAT,0o700,false,.mkdir)
  if has_rt(used, RT_CHMOD_EXEC): rpos[RT_CHMOD_EXEC] = rv64_cap.emit_chmod_exec(a, ro, cstr_pos, free_pos, mm_pos, fmt_pos)
  if has_rt(used, RT_RENAME): rpos[RT_RENAME] = _emit_rename(a, cstr_pos, free_pos)
  if has_rt(used, RT_PATH_KIND): rpos[RT_PATH_KIND] = _emit_path_kind(a, cstr_pos, free_pos)
@@ -201,7 +201,7 @@ _emit_cstr(a *Asm, alloc_pos, mm_pos, oom_pos uint) uint:
  a.addi(A0, S2, 1); a.call_pos(alloc_pos); a.mv(S3, A0)
  j_z = a.b_fwd(BR_EQ, S2, ZERO); a.mv(A0, S3); a.mv(A1, S1); a.mv(A2, S2); a.call_pos(mm_pos); a.patch_j_here(j_z)
  a.add(T0,S3,S2);a.sb(ZERO,T0,0);a.mv(A0,S3);rest=a.pos();_rest_s(a,sz,ns)
- a.patch_j_here(j_ovf);a.j_pos(oom_pos);rv64_rt_frame.record(a,"__qq_rt$path_cstr",p,rest,sz,ns)
+ a.patch_j_here(j_ovf);a.j_pos(oom_pos);rv64_rt_frame.record(a,.path_cstr,p,rest,sz,ns)
 
 _emit_open_fd(a *Asm, cstr_pos, free_pos uint) uint:
  p = a.pos(); a.li(T0, 5); j_okm = a.b_fwd(BR_GEU, T0, A2); a.li(A0, -1 as uint); a.ret()
@@ -217,12 +217,12 @@ _emit_open_fd(a *Asm, cstr_pos, free_pos uint) uint:
  a.li(A0, _AT_FDCWD as uint); a.mv(A1, S3); a.mv(A3, S2); syscall(a, SYS_OPENAT); _norm_err(a)
  a.mv(S1, A0); a.mv(A0, S3); a.call_pos(free_pos); a.mv(A0, S1); _rest_s(a, 32, 3); p
 
-_emit_at_call(a *Asm,cstr_pos,free_pos,nr,arg2 uint,eq0 bool,name str) uint:
+_emit_at_call(a *Asm,cstr_pos,free_pos,nr,arg2 uint,eq0 bool,kind rv64_rt_frame.Kind) uint:
  p=a.pos();sz=32;ns=2;_save_s(a,sz,ns);a.call_pos(cstr_pos);a.mv(S1,A0)
  a.li(A0, _AT_FDCWD as uint); a.mv(A1, S1); a.li(A2, arg2); a.li(A3, 0); syscall(a, nr)
  if eq0 { a.seqz(S2, A0) } else { _norm_err(a); a.mv(S2, A0) }
  a.mv(A0,S1);a.call_pos(free_pos);a.mv(A0,S2);rest=a.pos();_rest_s(a,sz,ns)
- rv64_rt_frame.record(a,name,p,rest,sz,ns)
+ rv64_rt_frame.record(a,kind,p,rest,sz,ns)
 
 _emit_rename(a *Asm, cstr_pos, free_pos uint) uint:
  p = a.pos(); _save_s(a, 32, 3); a.mv(S1, A2); a.mv(S2, A3); a.call_pos(cstr_pos); a.mv(S3, A0)
