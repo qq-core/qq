@@ -1,6 +1,7 @@
 /// Internal HTTP/1.1 framing, keep-alive connection helpers, and TLS HTTP helpers for `std/http`.
 /// Pure safe `.qq`: zero `trust`, zero `uses mem`.
 
+import std/mem
 import std/bytes;import std/http;import std/http_host;import std/http_wire
 import std/net;import std/str;import std/tls_net;import std/vec;import std/_http_head
 const _U64_MAX uint=0xffff_ffff_ffff_ffff
@@ -207,6 +208,65 @@ _take_continue(st const *RState,h Head,hs const *vec.Vec<http.Header>,raw const 
  if !*check||!st.got_hdr: return false
  *check=false
  (raw.len==h.boff||(st.is_ch&&!st.in_tr))&&_http_head.expects_continue(raw.as_str(),h.sp2,hs)
+
+// Keep offsets, including any compacted chunks, with their storage across socket readiness changes.
+pkg struct RequestFrame:
+ raw str.Buf
+ hs vec.Vec<http.Header>
+ h Head
+ st RState
+ check_expect bool
+ pending,dl uint
+ max_body,max_head uint
+ timeout_ms int
+ raw_query bool
+
+pkg request_frame(max_body,max_head uint,timeout_ms int,raw_query bool) RequestFrame:
+ RequestFrame{=max_body =max_head =timeout_ms =raw_query}
+
+RequestFrame._advance(prev uint,tail *str.Buf,head_on_limit ?*bool) bool!badhttp|limit uses alloc:
+ rc=_rstate_step(&st,&raw,prev,max_body,REQUEST,&hs,&h)
+ if rc==ELIMIT:
+  if head=head_on_limit: *head=raw.as_str()[..h.sp1]=="HEAD"
+  fail limit
+ if rc==OK:
+  _stream_finish(&raw,&st,tail)
+  return true
+ rc==MORE&&raw.len<st.need&&st.need<=st.cap_lim else badhttp
+ if _take_continue(&st,h,&hs,&raw,&check_expect): pending=_http_head.CONTINUE_RESPONSE.len
+ false
+
+pkg RequestFrame.next(stream *net.TcpStream,carry *str.Buf,head_on_limit ?*bool) (str.Buf,
+ vec.Vec<http.Header>,Head)!net|badhttp|limit|eof|wouldblock|timeout uses alloc io:
+ start=dl==0
+ if start:
+  st=_rstate_new(max_body,true,true,raw_query,max_head)
+  check_expect=true
+ buf byte[2048]
+ while true:
+  prev=raw.len
+  if start&&carry.len>0: mem.swap(&raw,carry)
+  else:
+   while pending>0:
+    clock_ns()<dl else timeout
+    reply=_http_head.CONTINUE_RESPONSE
+    n=stream.try_write_some(reply[reply.len-pending..])?
+    n>0 else net
+    pending-=n
+   if !start {clock_ns()<dl else timeout}
+   want=st.need-prev
+   want min=buf.len
+   n=stream.try_read_into(buf[..want])?
+   if n==0:
+    if prev==0: fail eof
+    fail badhttp
+   raw.push(buf[..n] as str)
+  if start:
+   dl=net.deadline_after(timeout_ms)?
+   start=false
+  if _advance(prev,carry,head_on_limit)?:
+   dl=0
+   return (raw.take(),hs.take(),h)
 
 /// Reads one message. Persistent connections keep any extra bytes in `rbuf`.
 pkg read_tcp(c *net.TcpStream,rbuf ?*str.Buf,max_body,kind,dl uint,ready uint=0,

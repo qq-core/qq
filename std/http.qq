@@ -5,6 +5,8 @@
 /// Convenience I/O has a 30-second budget. Timeout variants bound each complete operation.
 import std/http_frame;import std/http_host;import std/http_wire;import std/url;import std/_url_host
 import std/_http_conn as conn
+/// For event loops, wrap a connection with `req_reader(c,max_body)` and call `try_read()` on readiness.
+pub import std/_http_conn: ReqReader,req_reader
 import std/_http_head;import std/_http_message as msg;import std/_http_write as write
 import std/net;import std/str;import std/vec;import std/tls_net
 
@@ -166,6 +168,16 @@ Conn.read_req(max_body uint,idle_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
  // Once framing starts, only a complete message can permit reuse.
  keep_alive=false
  raw,hs,h,_=http_frame.read_tcp(&stream,&rbuf,max_body,http_frame.REQUEST,dl,ready,raw_query,max_head,head_on_limit)?
+ req=_request(raw,hs,h)
+ keep_alive=req.should_keep_alive()
+ req
+
+pkg Conn.read_step(state *http_frame.RequestFrame,
+ head_on_limit ?*bool) Req!net|badhttp|limit|eof|wouldblock|timeout uses alloc io:
+ if head=head_on_limit: *head=false
+ is_open() else net
+ keep_alive=false
+ raw,hs,h=state.next(&stream,&rbuf,head_on_limit) !wouldblock {keep_alive=true;fail wouldblock} ?
  req=_request(raw,hs,h)
  keep_alive=req.should_keep_alive()
  req

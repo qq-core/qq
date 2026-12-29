@@ -1,3 +1,5 @@
+import std/http
+import std/_http_head
 import std/http_frame
 import std/net
 
@@ -17,3 +19,35 @@ pkg send(stream *net.TcpStream,keep_alive *bool,method,host str,port uint,path,e
  dl=net.deadline_after(timeout_ms)?
  n=stream.write_str_deadline(req,dl) !net {*keep_alive=false;fail net}
  (n,dl)
+
+/// A nonblocking HTTP/1.1 request reader. Use `conn()` to poll the socket and send responses.
+/// Read requests only through `try_read`. Drain buffered requests before waiting for more input.
+struct ReqReader:
+ _conn http.Conn
+ _state http_frame.RequestFrame
+
+/// Takes ownership of `c` and enables nonblocking I/O. Limits and query handling match `Conn.read_req`.
+/// The timeout starts when the reader takes the first bytes of a request. The caller controls idle time.
+req_reader(c http.Conn,max_body uint,read_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
+ raw_query bool=false,max_head uint=_http_head.MAX_BYTES) ReqReader!net|limit uses alloc io net:
+ 1<=max_head<=_http_head.MAX_BYTES else limit
+ c.is_open()&&1<=read_timeout_ms<=net.MAX_IO_TIMEOUT_MS else net
+ if !c.stream.nonblock: c.set_nonblock(true)?
+ state=http_frame.request_frame(max_body,max_head,read_timeout_ms,raw_query)
+ ReqReader{_conn=c _state=state}
+
+/// Borrows the connection for polling or sending responses. Keep its socket and nonblocking mode intact.
+/// After a successful read, `buffered()` counts only bytes for subsequent requests.
+ReqReader.conn() *http.Conn: &_conn
+
+/// Returns `net.POLL_OUT` while sending 100 Continue, otherwise `net.POLL_IN`.
+ReqReader.events() uint: if _state.pending!=0: net.POLL_OUT else: net.POLL_IN
+
+/// The current request's monotonic deadline in nanoseconds, or `none` while idle.
+ReqReader.deadline() ?uint: if _state.dl!=0&&_conn.is_open(): _state.dl else: none
+
+/// Returns one complete request. On `wouldblock`, wait for `events()` or the deadline and call again.
+/// Partial requests and unsent bytes of a 100 Continue response stay with this reader.
+/// Any other error ends reuse. On a body limit you can still reply. Use `write_head` if `head_on_limit` is true.
+ReqReader.try_read(head_on_limit ?*bool=none) http.Req!net|badhttp|limit|eof|wouldblock|timeout uses alloc io net:
+ _conn.read_step(&_state,head_on_limit)?

@@ -1,4 +1,5 @@
 import std/http
+import std/net
 import std/str
 
 test "HTTP per-request head caps include the final CRLF and do not count body or pipeline bytes":
@@ -39,3 +40,80 @@ test "HTTP read_req retains the default 64 KiB head limit":
  outside=false
  _=srv.read_req(0,5000,5000) !badhttp {outside=true;http.Req{}}
  assert(outside&&!srv.is_open())
+
+_blocked(r *http.ReqReader) bool uses alloc io net:
+ _=r.try_read() !wouldblock: return true !_: return false
+ false
+
+test "A partial body yields to another client and resumes with the same deadline":
+ sv=http.serve_listen("127.0.0.1",0)?
+ port=sv.port()?
+ for chunked in [false,true]:
+  a=net.connect_timeout("127.0.0.1",port,2000)?
+  r=http.req_reader(sv.accept_conn()?,4,5000)?
+  assert(_blocked(&r)&&r.deadline()==none&&r.events()==net.POLL_IN)
+  framing=if chunked: "Transfer-Encoding: chunked" else: "Content-Length: 4"
+  head=f"POST /slow HTTP/1.1\r\nHost: e\r\n{framing}\r\nExpect: 100-continue\r\n\r\n"
+  _=a.write_str_timeout(head.as_str(),2000)?
+  assert(r.conn().poll_read(2000)&&_blocked(&r))
+  let end=r.deadline() else: trap()
+  interim byte[25]
+  a.read_exact_timeout(interim[..],2000)?
+  assert(interim[..] as str=="HTTP/1.1 100 Continue\r\n\r\n")
+  _=a.write_str_timeout(if chunked: "2\r\nab\r\n2\r" else: "ab",2000)?
+  assert(r.conn().poll_read(2000)&&_blocked(&r)&&r.deadline()==end)
+  assert(r.conn().buffered()==0&&r.events()==net.POLL_IN&&!a.poll_read(0))
+
+  b=http.connect_keepalive("127.0.0.1",port,2000)?
+  other=http.req_reader(sv.accept_conn()?,0)?
+  tail="GET /next HTTP/1.1\r\nHost: e\r\nConnection: close\r\n\r\n"
+  _=b.write_raw(tail,2000)?
+  assert(other.conn().poll_read(2000))
+  fast=other.try_read()?
+  assert(fast.path()=="/next"&&!other.conn().is_open())
+  other.conn().write_resp(200,"text/plain","ok",true,2000)?
+  resp=b.read_resp(2,false,2000)?
+  assert(resp.body()=="ok"&&!resp.should_keep_alive())
+
+  rest=if chunked: "\ncd\r\n0\r\nX-End: yes\r\n\r\n" else: "cd"
+  wire=f"{rest}{tail}"
+  _=a.write_str_timeout(wire.as_str(),2000)?
+  assert(r.conn().poll_read(2000))
+  slow=r.try_read()?
+  assert(slow.path()=="/slow"&&slow.body()=="abcd"&&r.deadline()==none)
+  assert(r.conn().poll_read(2000))
+  next=r.try_read()?
+  assert(next.path()=="/next"&&!r.conn().is_open()&&slow.body()=="abcd"&&!a.poll_read(0))
+
+test "A request reader preserves HEAD on a limit and ends reuse on framing errors, EOF or expiry":
+ sv=http.serve_listen("127.0.0.1",0)?
+ port=sv.port()?
+ cli=http.connect_keepalive("127.0.0.1",port,2000)?
+ r=http.req_reader(sv.accept_conn()?,2)?
+ _=cli.write_raw("HEAD / HTTP/1.1\r\nHost: e\r\nContent-Length: 3\r\n\r\n",2000)?
+ assert(r.conn().poll_read(2000))
+ head=false;limited=false
+ _=r.try_read(&head) !limit {limited=true;http.Req{}}
+ assert(limited&&head&&!r.conn().is_open()&&r.deadline()==none)
+ r.conn().write_head(413,"",true,content_length=4,timeout_ms=2000)?
+ res=cli.read_resp(0,true,2000)?
+ assert(res.status==413&&res.body()==""&&!res.should_keep_alive())
+ for prefix in ["","GET /","GET / HTTP/1.1\r\nHost: \r\n\r\n"]:
+  c=http.connect_keepalive("127.0.0.1",port,2000)?
+  reader=http.req_reader(sv.accept_conn()?,0)?
+  _=c.write_raw(prefix,2000)?
+  c.close()
+  assert(reader.conn().poll_read(2000))
+  clean=false;short=false
+  _=reader.try_read() !eof {clean=true;http.Req{}} !badhttp {short=true;http.Req{}}
+  assert(clean==(prefix=="")&&short!=clean&&!reader.conn().is_open())
+
+ slow=http.connect_keepalive("127.0.0.1",port,2000)?
+ timed=http.req_reader(sv.accept_conn()?,0,100)?
+ _=slow.write_raw("GET /",2000)?
+ assert(timed.conn().poll_read(2000)&&_blocked(&timed))
+ let end=timed.deadline() else: trap()
+ while clock_ns()<end: assert(!timed.conn().poll_read(net.deadline_remaining(end)))
+ expired=false
+ _=timed.try_read() !timeout {expired=true;http.Req{}}
+ assert(expired&&!timed.conn().is_open()&&timed.deadline()==none)
