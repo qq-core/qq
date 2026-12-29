@@ -121,18 +121,18 @@ test "a byte fill can change its own loop limit":
 test "a matrix store can change the next row's loop limit":
  a f64[4]
  b f64[4]
- last=1
- a[0]=-1.0
- a[1]=1.0
+ first=0
+ a[0]=1.0
+ a[1]=-1.0
+ b[0]=1.0
  b[1]=1.0
  trust:
-  // The first row cancels the bit pattern in last. Later rows are empty.
-  b[0]=load(&last as const *f64)
+  // Storing 1.0 raises first past the end. Hoisting first would let the next row cancel it.
   pa=a.ptr
   pb=b.ptr
-  c=&last as *f64
+  c=&first as *f64
   for k..4:
    x=pa[k]
    row=k*1
-   for j..last: c[j]+=x*pb[row+j]
- assert(last==0)
+   for j in first..1: c[j]+=x*pb[row+j]
+  assert(*c==1.0)
