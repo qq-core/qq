@@ -67,6 +67,15 @@ Scale.pick(a, b, c, d, e, f, g uint, data const []u16) Result:
 stack_args(s *Scale, data const []u16) Result:
  s.pick(1, 2, 3, 4, 5, 6, 7, data)
 
+// Reuse the pointer slot for the final four bytes of a twelve-byte literal.
+array_tail() uses io:
+ a uint = 3
+ print_u(*[&a][0])
+ counts byte[5]
+ print_u([100 as word,200,300][2] as uint)
+ counts[args_len()] = 7
+ print_u(counts[args_len()] as uint)
+
 main() uses io state:
  a u16[3] = [11,29,7]
  data const []u16 = a[..]
@@ -80,12 +89,13 @@ main() uses io state:
  scale = Scale{3}
  got = stack_args(&scale, data)
  print_u(got.x * 100 + got.y)
+ array_tail()
  if args_len() > 1:
   print_u(forward("echo", data[..2], 5))
  print_u(forward("echo", data[..0], 5))
 """
 
-EXPECTED = b"10663\n106562\n925434\n320\n3259\n9507\n13\n"
+EXPECTED = b"10663\n106562\n925434\n320\n3259\n9507\n3\n300\n7\n13\n"
 
 
 def check_forwarding(disassembly: str) -> None:
