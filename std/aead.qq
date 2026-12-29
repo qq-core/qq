@@ -151,6 +151,7 @@ _poly_finish(st *_Poly,tag []byte):
 // 8-way interleaved 512B ChaCha20 XOR (dual 128-bit NEON on C11 -O3, fused 64-bit XOR epilogue,
 // optionally feeds each L1-hot 512B ciphertext chunk directly to 4-way Poly1305 in `seal`).
 _chacha20_xor_8x(key,nonce str,counter word,src str,dst []byte,do_poly bool,st *_Poly) uint:
+ if src.len<512: return 0
  k0=_u32_le(key,0); k1=_u32_le(key,4); k2=_u32_le(key,8); k3=_u32_le(key,12)
  k4=_u32_le(key,16); k5=_u32_le(key,20); k6=_u32_le(key,24); k7=_u32_le(key,28)
  n0=_u32_le(nonce,0); n1=_u32_le(nonce,4); n2=_u32_le(nonce,8)
