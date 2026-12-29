@@ -471,7 +471,7 @@ def main():
     fixture = ROOT / "selfhost/src/pkg_mvs_fixed_test.qq"
     result = subprocess.run([str(args.qq.resolve()), "test", "-t", "interp", "--json", str(fixture)],
                             cwd=ROOT / "selfhost", text=True, capture_output=True, timeout=60, check=False)
-    if result.returncode or result.stderr or json.loads(result.stdout)["passed"] != 2:
+    if result.returncode or result.stderr or json.loads(result.stdout)["passed"] != 3:
         raise AssertionError((result.stdout, result.stderr))
     print("settled_prefix PASS")
     suites = (intersections, retired, provisional, retired_source, sparse, workspace_order, ceiling, mixed, latest,

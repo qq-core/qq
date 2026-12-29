@@ -287,26 +287,13 @@ ParentOrder.seed(plan const *pkg_mvs.Plan,memo const *Vec<pkg_resolve.Prepared>,
    add_release(row,&projected[pos],pos,slots[i],active)
  direct
 
-// A fixed root supplies permanent bounds. A fixed source under competing
-// releases can couple groups by name, so keep those in the combined search.
-// Only a settled prepared release makes earlier preparation failures irrelevant.
-_separable_releases(plan const *pkg_mvs.Plan,memo const *Vec<pkg_resolve.Prepared>,prefix const *SettledPrefix) bool:
- for i..plan.items.len:
-  s=&plan.items[i]
-  if s.failed.len!=0&&(!prefix.has(i)||s.failure()!=ast.NO): return false
- for row in memo.iter_ref():
-  if row.it.kind!=SPEC_VER:
-   if plan.ids.has(row.it.name): return false
-   continue
-  for d in row.children: if d.kind!=SPEC_VER: return false
- true
-
 // Search one component at a time within the same work limit. Replay solved
 // components together and prepare at most one provisional choice at a time.
 PeerSearch.split(plan *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
  active const *map.StrMap,roots_bounds const *ReleaseBounds,projected const *Vec<ReleaseBounds>,
  prefix const *SettledPrefix,groups const *PeerComponents,stamp uint,err *str) bool uses io alloc:
- if groups.groups.len<2||roots_bounds.partial||!_separable_releases(plan,memo,prefix): return false
+ if groups.groups.len<2||roots_bounds.partial: return false
+ if !separable_releases(plan,roots,memo,projected,active,prefix): return false
  left=MAX_RESOLVE_PACKAGES;work_left=MAX_RESOLVE_EDGES*8
  moves=vec.new<VersionMove>();probe=vec.new<VersionMove>()
  rank=0

@@ -75,6 +75,67 @@ pkg project_bounds(memo const *Vec<pkg_resolve.Prepared>,roots const *Vec<Dep>,i
   releases.push(bounds)
  true
 
+// An exact root keeps the same owner release active throughout the search.
+_exact_root_owner(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,row const *pkg_resolve.Prepared) bool:
+ item=plan.ids.get(row.it.name) else return false
+ sel=&plan.items[item]
+ if sel.version()!=row.ver: return false
+ i=pkg_lock.find_pkg(roots,row.it.name)
+ if i==ast.NO: return false
+ while i>0&&roots[i-1].name==row.it.name: i--
+ exact=false
+ while i<roots.len&&roots[i].name==row.it.name:
+  root=&roots[i];i++
+  if root.kind!=SPEC_VER: return false
+  req=str.trim(root.val)
+  if !pkg_semver.matches_valid(row.ver,req): return false
+  if pkg_lock.valid_semver(req):
+   if sel.pin!=row.ver&&pkg_semver.same_release(sel.pin,req): return false
+   exact=true
+ exact
+
+// A private archive leaf has one owner and no competing name or source.
+_private_leaves(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
+ projected const *Vec<ReleaseBounds>,active const *map.StrMap) bool uses alloc:
+ use leaves=map.str_new()
+ for i..memo.len:
+  row=&memo[i]
+  if row.it.kind!=SPEC_VER:
+   if plan.ids.has(row.it.name): return false
+   continue
+  certified=false
+  for d in row.children:
+   if d.kind==SPEC_VER: continue
+   if d.kind!=SPEC_URL||leaves.has(d.name): return false
+   if !certified:
+    if projected[i].partial||(active.get(row.it.name) ??ast.NO)!=i||!_exact_root_owner(plan,roots,row):
+     return false
+    certified=true
+   at=active.get(d.name) else return false
+   if at==ast.NO||memo[at].children.len!=0: return false
+   leaves.set(d.name,at)
+ if leaves.len==0: return true
+ for d in *roots: if leaves.has(d.name): return false
+ // Complete projection matched the source. A unique prepared row
+ // guarantees that this is the same leaf as the active one.
+ for i..memo.len:
+  row=&memo[i]
+  if at=leaves.get(row.it.name): if i!=at: return false
+  for d in row.children:
+   // Only the registry archive edges certified above can name these leaves.
+   if row.it.kind==SPEC_VER&&d.kind==SPEC_URL: continue
+   if leaves.has(d.name): return false
+ true
+
+// Fixed roots supply permanent bounds. Other fixed sources can couple groups
+// by name. Only a settled release makes earlier preparation failures irrelevant.
+pkg separable_releases(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
+ projected const *Vec<ReleaseBounds>,active const *map.StrMap,prefix const *SettledPrefix) bool uses alloc:
+ for i..plan.items.len:
+  s=&plan.items[i]
+  if s.failed.len!=0&&(!prefix.has(i)||s.failure()!=ast.NO): return false
+ _private_leaves(plan,roots,memo,projected,active)
+
 // An unread manifest can add bounds. Remove a parent only when its
 // known permanent requirements leave no other release to select.
 _single_choice(s const *pkg_mvs.Selection,reqs const *Vec<str>,work *uint) bool uses alloc:

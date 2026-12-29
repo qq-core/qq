@@ -77,3 +77,62 @@ test "a prepared fixed release can retire with compatible incoming bounds and no
   assert(prefix.reduce(&plan,&roots,&memo,&direct,&projected,&active,true)==(mode==0))
   assert(!prefix.has(0)&&prefix.has(1)==(mode==0)&&prefix.has(2)==(mode==0))
   if mode==0: assert(prefix.rows.len==2&&prefix.rows[0]==2&&prefix.rows[1]==3)
+
+_separable(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
+ active const *map.StrMap) bool uses alloc:
+ use direct=ReleaseBounds{}
+ use projected=vec.new<ReleaseBounds>()
+ use prefix=SettledPrefix{}
+ if !project_bounds(memo,roots,&plan.ids,&direct,&projected): return false
+ separable_releases(plan,roots,memo,&projected,active,&prefix)
+
+test "archive leaves require an exact prepared owner and no competing name":
+ use plan=pkg_mvs.new_plan()
+ plan.ids.set("addon",0)
+ ver="1.0.0+leaf"
+ plan.items.push(pkg_mvs.Selection{name="addon" selected=2})
+ plan.items[0].vers.push(pkg_lock.IdxVer{num=ver})
+ use active=map.str_new()
+ active.set("addon",0)
+ active.set("archive",1)
+ active.set("backup",2)
+ active.set("mirror",3)
+ use memo=vec.new<pkg_resolve.Prepared>()
+ url="https://fixture.invalid/archive.tar.gz"
+ memo.push(pkg_resolve.Prepared{it={name="addon" kind=SPEC_VER} =ver})
+ memo[0].children.push(Dep{name="archive" kind=SPEC_URL val=url})
+ memo[0].children.push(Dep{name="backup" kind=SPEC_URL val=url})
+ memo.push(pkg_resolve.Prepared{it={name="archive" kind=SPEC_URL val=url}})
+ memo.push(pkg_resolve.Prepared{it={name="backup" kind=SPEC_URL val=url}})
+ memo.push(pkg_resolve.Prepared{it={name="mirror" kind=SPEC_URL val=url direct=true}})
+ use roots=vec.from<Dep>([Dep{name="addon" kind=SPEC_VER val=ver},Dep{name="mirror" kind=SPEC_URL val=url}])
+ assert(_separable(&plan,&roots,&memo,&active))
+ plan.items[0].pin="v1.0.0+leaf"
+ assert(!_separable(&plan,&roots,&memo,&active))
+ plan.items[0].pin="1.0.0+other"
+ assert(_separable(&plan,&roots,&memo,&active))
+ roots[0].val="=1.0.0"
+ assert(!_separable(&plan,&roots,&memo,&active))
+ roots[0].val=ver
+ roots[1].name="archive"
+ assert(!_separable(&plan,&roots,&memo,&active))
+ roots[1].name="mirror"
+ memo[0].children[1].name="archive"
+ assert(!_separable(&plan,&roots,&memo,&active))
+ memo[0].children[1].name="backup"
+ memo[2].it.val="https://fixture.invalid/other.tar.gz"
+ assert(!_separable(&plan,&roots,&memo,&active))
+ memo[2].it.val=url
+ active.set("backup",ast.NO)
+ assert(!_separable(&plan,&roots,&memo,&active))
+ active.set("backup",2)
+ memo[2].children.push(Dep{name="addon" kind=SPEC_VER val=ver})
+ assert(!_separable(&plan,&roots,&memo,&active))
+ _=memo[2].children.pop()
+ memo.push(pkg_resolve.Prepared{it={name="backup" kind=SPEC_URL val=url}})
+ assert(!_separable(&plan,&roots,&memo,&active))
+ _=memo.pop()
+ memo.push(pkg_resolve.Prepared{it={name="relay" kind=SPEC_VER} ver="1.0.0"})
+ memo[4].children.push(Dep{name="archive" kind=SPEC_VER val=ver})
+ assert(!plan.ids.has("archive"))
+ assert(!_separable(&plan,&roots,&memo,&active))

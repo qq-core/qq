@@ -2,7 +2,9 @@
 import os
 import tomllib
 
-from pkg_mvs_components import HIGH, MID, independent_prepared_choices, populate, settled_component_order
+from pkg_mvs_components import (
+    HIGH, MID, independent_prepared_choices, populate, private_archive_leaves, settled_component_order,
+)
 from pkg_mvs_fixture import ArchiveSources, V, manifest, package
 
 def prepared_choices(p):
@@ -25,6 +27,8 @@ def prepared_choices(p):
     populate(p, graph)
     verify("initial")
     independent_prepared_choices(p, graph, want)
+    if os.name == "posix":
+        private_archive_leaves(p, graph, want)
     settled_component_order(p, graph, want)
 
     # A retired proxy must not force an index read for the compatible cached pin.

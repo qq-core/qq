@@ -1,7 +1,7 @@
 """Registry component fixtures for package resolution."""
 import tomllib
 
-from pkg_mvs_fixture import Project, V, manifest, package
+from pkg_mvs_fixture import ArchiveSources, Project, V, manifest, package
 from seed_fixture import seed_copy
 
 MID, HIGH = "1.1.0", "1.2.0"
@@ -81,6 +81,49 @@ def independent_prepared_choices(p, graph, want):
     row = p.query("sync", ok=False)
     if not row["err"].startswith("no_range:") or p.snapshot() != before:
         raise AssertionError((row, "expected unchanged manifest and absent lock"))
+
+
+def private_archive_leaves(parent, graph, want):
+    p = Project(parent.base / "archive-component", parent.qq, parent.qqc)
+    rows, expected, roots = _independent_groups(graph, want, 3)
+    populate(p, rows | {"sibling": ({}, {})})
+    sources = ArchiveSources(p.base)
+    sources.write("archive", "snapshot")
+    sources.write("second", "backup")
+    url, second = sources.url("archive"), sources.url("second")
+    expected_edges = {name: sorted(rows[name][(V, MID, HIGH).index(version)])
+                      for name, version in expected.items()}
+    expected_edges.update(snapshot=[], backup=[], sibling=[])
+    roots.update(sibling="^1.0.0")
+    expected.update(snapshot=V, backup=V, sibling=MID)
+    forward = seed_copy(p.base / "archive-forward", p.qqc, forward_to=p.qq)
+    cases = (("shared", p.qq, {"aa_shared": {"snapshot": url, "backup": second}}),
+             ("split", forward, {"zz_first": {"snapshot": url}, "zz_second": {"backup": second}}))
+    for client, tool, owners in cases:
+        edges = expected_edges.copy()
+        for i, (addon, urls) in enumerate(owners.items()):
+            sibling = {"sibling": MID} if i == 0 else {}
+            package(p.registry, addon)
+            doc = p.registry / f"pkgs/{addon}-{V}/qq.toml"
+            doc.write_text(manifest(addon, V, sibling, urls=urls))
+            edges[addon] = sorted(sibling.keys() | urls.keys())
+        owner_versions = dict.fromkeys(owners, V)
+        requirements = roots | owner_versions
+        if client == "split":
+            requirements = dict(reversed(requirements.items()))
+        p.select(client, **requirements)
+        sources.attach(p)
+        p.cmd("sync", tool=tool)
+        p.expect_lock(**(expected | owner_versions))
+        p.cmd("pkg-verify", tool=tool)
+        sources.expect("archive", "second")
+        locked = {row["name"]: row for row in tomllib.loads(p.lock.read_text())["pkg"]}
+        for name, deps in edges.items():
+            if locked[name].get("deps", []) != deps:
+                raise AssertionError((name, deps, locked[name]))
+        for name, source in (("snapshot", url), ("backup", second)):
+            if locked[name]["source"] != "url:" + source:
+                raise AssertionError(locked[name])
 
 
 def settled_component_order(parent, graph, want):
