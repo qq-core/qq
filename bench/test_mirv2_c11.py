@@ -164,10 +164,12 @@ validate(n int) void!missing:
 
 forward(n int) void!missing: return validate(n)?
 
-pick(p,q int) int: p-q
+pick(p int,q f64) int:
+ if p!=54: return 0
+ p-(q as int)
 
 work(n,later int) int!missing|negative:
- value=pick(q=11+step(5,n)?,p=3+step(9,later)?)
+ value=pick(q=(11+step(5 as u8,n)?) as f32,p=(21+step(b=later,a=(-9) as i8)?) as u32)
  value+=step(4,3)?
  value
 

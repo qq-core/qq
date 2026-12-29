@@ -46,6 +46,18 @@ pkg entry(table const *signatures.Signatures,fid uint) ?signatures.Signature:
  sig=table.entries[fid]
  if sig.present: sig else: none
 
+// Convert each argument before saving it across later control flow.
+// Named arguments use their parameter's type in source evaluation order.
+_value(b *Builder,eid,to uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ from=b.sm.einfo[eid].ty
+ value=mirv2_bridge_expr.lower(b,eid) else: return none
+ if from==to: return value
+ target=scalar(to)
+ if !types.number(target)||!b.sm.can_widen(from,to): return none
+ if value==NO||b.m.code[value].ty!=scalar(from): return none
+ op=if types.floating(target): ir.FLOAT_CAST else: ir.INT_CAST
+ b.m.add(ir.Inst{=op ty=target x=value =loc})
+
 pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible bool,
  witness *Vec<uint>) ?uint uses alloc mem:
  ex=b.sm.ctx.exprs[call_id]
@@ -70,7 +82,8 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
   ty=b.declarations.param_types[param]
   match b.declarations.param_modes[param]:
    signatures.BY_VALUE:
-    arg=mirv2_bridge_expr.lower(b,eid) else return none
+    to=b.sm.fparams[b.sm.fns[fid].par_s+pi].ty
+    arg=_value(b,eid,to,loc) else: return none
     if arg==NO||b.m.code[arg].ty!=ty: return none
     order[pi]=b.held.len
     mirv2_bridge_logic.hold(b,arg)
