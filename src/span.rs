@@ -268,7 +268,7 @@ impl DiagBag {
                         .map(|o| format!(" (via {})", o.chain.join(" -> "))).unwrap_or_default();
                     out.push_str(&format!("{}:{line}:{col}: note: protected length access requires mem here{}\n", terminal_esc(&file.name), terminal_esc(&via)));
                 } else {
-                    let note = if kind == "mutation" { "borrow invalidated here" } else { "view declared here" };
+                    let Some(note) = timeline::related_note(d, site, kind == "mutation") else { continue; };
                     out.push_str(&format!("{}:{line}:{col}: note: {note}\n", terminal_esc(&file.name)));
                 }
             }

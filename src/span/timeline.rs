@@ -18,6 +18,27 @@ fn same_site(a: Span, b: Span) -> bool {
     a.file == b.file && a.start == b.start
 }
 
+pub(super) fn related_note(d: &Diag, site: Span, mutation: bool) -> Option<&'static str> {
+    let at = |s: Option<Span>| s.is_some_and(|s| same_site(s, site));
+    if let Some(t) = &d.timeline {
+        // A move at the conflicting expression can describe an attempted transfer.
+        if mutation && at(t.moved) && !same_site(site, t.conflict.unwrap_or(d.span)) { return Some("owner moved here"); }
+        if !mutation && d.code == "E123" {
+            if at(t.owner) { return Some("owner created here"); }
+            if at(t.cleanup) { return Some("cleanup scheduled here"); }
+            if at(t.borrow) { return Some("view declared here"); }
+        }
+    }
+    // A note that adds neither a location nor a role can repeat the primary error.
+    if d.code == "E123" && (same_site(site, d.span) || !mutation && at(d.mutation)) { return None; }
+    Some(match (d.code, mutation) {
+        ("E123", true) => "related ownership operation here",
+        ("E123", false) => "related ownership location",
+        (_, true) => "borrow invalidated here",
+        (_, false) => "view declared here",
+    })
+}
+
 impl Timeline {
     fn events(&self, d: &Diag) -> impl Iterator<Item = (&'static str, &'static str, Span)> {
         // One move can also end the borrow. Prefer the transferring expression

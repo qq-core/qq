@@ -137,6 +137,20 @@ print_error_at(ctx const *Ctx,i uint,sites const *DisplayLoc[4]) uses alloc mem 
  _append_error_at(ctx,i,sites,&sb)
  _print_buffer(sb.as_str())
 
+_related_note(d const *Diag,site SourceLoc,mutation bool) str:
+ primary=SourceLoc{d.file d.line d.col}
+ if mutation:
+  conflict=if d.trace.conflict.line!=0: d.trace.conflict else: primary
+  if d.trace.moved==site&&site!=conflict: return "owner moved here"
+ elif d.code=="E123":
+  if d.trace.owner==site: return "owner created here"
+  if d.trace.cleanup==site: return "cleanup scheduled here"
+  if d.trace.borrow==site: return "view declared here"
+ if d.code=="E123":
+  if site==primary||!mutation&&site==d.mutation: return ""
+  return if mutation: "related ownership operation here" else: "related ownership location"
+ if mutation: "borrow invalidated here" else: "view declared here"
+
 _append_error_at(ctx const *Ctx,i uint,sites const *DisplayLoc[4],sb *Buf) uses alloc mem:
  d=ctx.diags[i]
  _push_location(sb,(*sites)[0])
@@ -149,11 +163,17 @@ _append_error_at(ctx const *Ctx,i uint,sites const *DisplayLoc[4],sb *Buf) uses 
  sb.push_byte('\n')
  for i,m in [d.mutation,d.binding]:
   if m.line==0||m.file>=ctx.files.len: continue
+  note=if d.code=="E105": "protected length access requires mem here" else: _related_note(&d,m,i==0)
+  if note.len==0: continue
   _push_location(sb,(*sites)[i+1])
-  if d.code=="E105":
-   sb.push(": note: protected length access requires mem here")
-   if d.origin_cn>1 {sb.push(" (via ");for j..d.origin_cn {if j>0: sb.push(" -> ");pool.push_term_esc(sb,ctx.strs[d.origin_cs+j])};sb.push_byte(')')}
-  else: sb.push(if i==0: ": note: borrow invalidated here" else: ": note: view declared here")
+  sb.push(": note: ")
+  sb.push(note)
+  if d.code=="E105"&&d.origin_cn>1:
+   sb.push(" (via ")
+   for j..d.origin_cn:
+    if j>0: sb.push(" -> ")
+    pool.push_term_esc(sb,ctx.strs[d.origin_cs+j])
+   sb.push_byte(')')
   sb.push_byte('\n')
  if d.mutation.line==0&&d.origin.line!=0&&d.origin.file<ctx.files.len:
   _push_location(sb,(*sites)[3])

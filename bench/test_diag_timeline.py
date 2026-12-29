@@ -298,6 +298,10 @@ def causal_sites(binary, wd):
         b"owner created at 43:8 -> conflicting move at 44:10",
     ):
         require(b"  timeline: " + chain in plain, (binary, chain, plain))
+    require(b"owner.qq:8:19: note: owner moved here" in plain, plain)
+    require(not any(line.startswith(b"owner.qq:44:10: note:") for line in plain), plain)
+    require(b"owner.qq:31:9: note: borrow invalidated here" in plain, plain)
+    require(b"owner.qq:30:14: note: view declared here" in plain, plain)
     # The ordinary mode carries its own binding and mutation sites.
     legacy = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
     view = next(r for r in legacy if r["code"] == "E130" and r["line"] == 32)
@@ -333,6 +337,22 @@ def projected(binary, wd):
     plain = run(binary, wd, NAME, CUTOVER).stderr.splitlines()
     require(b"  timeline: owner created at 5:2 -> borrow starts at 7:4 -> conflict at 8:2" in plain, plain)
     require(b"  timeline: owner created at 24:6 -> conflicting move at 25:4" in plain, plain)
+    require(b"owner.qq:16:2: note: related ownership operation here" in plain, plain)
+    require(b"owner.qq:5:2: note: owner created here" in plain, plain)
+    require(not any(line.startswith(b"owner.qq:25:4: note:") for line in plain), plain)
+    require(not any(b"note: view declared here" in line for line in plain), plain)
+    (wd / NAME).write_text("""struct Item: n uint
+Item.close(): n=0
+f(a,b *Item):
+ p=a
+ defer p.close()
+ p=b
+""")
+    rows = errors(binary, wd)
+    require(len(rows) == 1 and rows[0]["timeline"] == events((OWNER, 4, 2), (CONFLICT, 6, 2), (CLEANUP, 5, 2)), rows)
+    plain = run(binary, wd, NAME, CUTOVER).stderr.splitlines()
+    require(b"owner.qq:5:2: note: cleanup scheduled here" in plain, plain)
+    require(not any(line.startswith(b"owner.qq:6:2: note:") for line in plain), plain)
 
 
 def arguments(binary, wd):
