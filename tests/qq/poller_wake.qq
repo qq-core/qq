@@ -44,3 +44,22 @@ test "one wait drains a wake burst larger than a single read":
  for _..300: assert(w.wake())
  assert(p.wait(1500)?==0&&p.woken()&&!p.interrupted())
  assert(p.wait(0)?==0&&!p.woken()&&!p.interrupted()&&p.ready_at(0)==none)
+
+test "updating an existing poll registration clears only its old result":
+ ln=net.listen("127.0.0.1",0)?
+ tx=net.connect("127.0.0.1",ln.port()?)?
+ rx=ln.accept()?
+ p=net.poller()
+ p.add(rx.fd,net.POLL_IN)
+ p.add(rx.fd,net.POLL_IN)
+ _=tx.write_str("x")?
+ assert(p.wait(1000)?==2)
+ first,second=(p.ready_at(0),p.ready_at(1))
+ assert(p.set(1,rx.fd,net.POLL_IN))
+ assert(p.revents(0)==net.POLL_IN&&p.revents(1)==0)
+ assert(p.wait(1000)?==2&&p.ready_at(0)==first&&p.ready_at(1)==second)
+ assert(p.revents(0)==net.POLL_IN&&p.revents(1)==net.POLL_IN)
+ assert(p.set(0,-1,0)&&p.set(1,-1,0))
+ assert(p.wait(0)?==0)
+ assert(p.set(1,rx.fd,net.POLL_IN))
+ assert(p.wait(0)?==1&&p.ready_at(0)==1&&p.revents(1)==net.POLL_IN)

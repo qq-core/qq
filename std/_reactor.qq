@@ -84,6 +84,10 @@ pkg Queue.remove(i uint):
 pkg Queue.set(i uint,fd int,events uint) uses alloc:
  while _fds.len<=i:
   _fds.push(-1);_masks.push(0);_results.push(0);_ready.push(0);_links.push(_Link{})
+ // A repeated update of the head slot leaves its descriptor and group order unchanged.
+ if fd>=0&&_fds[i]==fd&&_masks[i]==events&&_links[i].prev==0:
+  _results[i]=0
+  return
  remove(i)
  if fd<0: return
  g=_lookup(fd);h=_groups[g].first
