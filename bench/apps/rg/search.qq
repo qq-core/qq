@@ -28,14 +28,14 @@ Search._long_record(file *fs.File,block bytes,n uint,wide *lines.Matcher,
  if !fixed {record.feed(tail.as_str());tail.clear()}
  matched=false;first=n
  while true:
-  if fixed:
-   if !matched:
-    key=q.needle.as_str()
-    tail.push(block[..first] as str)
-    matched=str.find(tail.as_str(),key)!=none
-    if matched: tail.clear()
-    elif tail.len>=key.len: tail.drain_prefix(tail.len-key.len+1)
-  else: record.feed(block[..first] as str)
+  if !fixed: record.feed(block[..first] as str)
+  elif !matched:
+   key=q.needle.as_str()
+   tail.push(block[..first] as str)
+   // Wait for enough new bytes to cover the cost of moving the suffix on short reads.
+   if tail.len/2>=key.len:
+    matched=str.contains(tail.as_str(),key)
+    if !matched: tail.drain_prefix(tail.len-key.len+1)
   if first<n: break
   n=file.read_into(block) !_: fail io
   if n==0: break
@@ -43,7 +43,9 @@ Search._long_record(file *fs.File,block bytes,n uint,wide *lines.Matcher,
   if str.index_of_byte(data,0)!=none: return none
   first=str.index_of_byte(data,'\n')??n
  next=if n!=0: first+1 else: 0
- (n,next,if fixed: matched else: record.finish())
+ if !fixed: matched=record.finish()
+ elif !matched: matched=str.contains(tail.as_str(),q.needle.as_str())
+ (n,next,matched)
 
 Search.scan(path str,block bytes,wide *lines.Matcher,q const *Query)!io uses io alloc:
  file=fs.open(path) !_: fail io
@@ -73,7 +75,7 @@ Search.scan(path str,block bytes,wide *lines.Matcher,q const *Query)!io uses io 
    hits+=q.count(wide,data[start..start+last+1])
    start+=last+1
   tail.push(data[start..])
- hits+=q.count(wide,tail.as_str())
+ if tail.len!=0: hits+=q.count(wide,tail.as_str())
  if hits!=0:
   output.push(path)
   output.push_byte(0)

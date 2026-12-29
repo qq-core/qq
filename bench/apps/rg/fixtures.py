@@ -218,6 +218,8 @@ def controls(folder):
         "edge/tab\tline\nraw": b"spin_lock\n",
         "binary": b"spin_lock\n\0start_kernel(void)",
         "deep/words": b"prefixed\nspin_lock\n".ljust(3 * 65536 - 4, b"a") + b"spin_lock spin_lock",
+        "deep/literal-eof": b"x" * (3 * 65536 - 4) + b"spin_lock",
+        "deep/literal-lf": b"x" * (3 * 65536 - 4) + b"spin_lock\nspin_lock\n",
         "deep/early": b"spin_lock" + b"a" * (3 * 65536) + b"\nstart_kernel(void)",
         "deep/nested/name with spaces": b"EXPORT_SYMBOL(x)\n\n",
         "tools/format": b"spin_lock\nstruct formatter {\n",
