@@ -10,6 +10,7 @@ mod read_fields;
 mod reservation;
 mod write;
 mod operand;
+mod text;
 pub(super) use key::{expr_key, storage_pointer};
 use operand::Effects;
 use write::nested_mutations;
@@ -420,6 +421,9 @@ pub(super) fn check_alias(
         return false;
     }
     if contract && !st.saturated && total == 2 && table::inline_projection(c, facts, eid, cs, &vals) {
+        return false;
+    }
+    if op.place != SC_NO && nested.writes.is_empty() && text::disjoint(c, cfg, st, facts, sum, eid, &vals) {
         return false;
     }
     !(total == 2 && args.len() == 2 && cs.mut_p == 2 && !returns && !cs.glob_all

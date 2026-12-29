@@ -173,11 +173,10 @@ fn address(c: &Checked, expr: ExprId, fields: Option<u64>) -> (u8, Option<ExprId
     (write::storage(c, ty), None)
 }
 
-// A store into a string table need not change the buffer beside it.
-// Only a precise first-formal write with matching record types qualifies.
-fn table_write(c: &Checked, left: ExprId, right: ExprId, mut fields: u64) -> bool {
-    if fields == 0 || fields & (1 << 63) != 0 || c.ty_of(left) != c.ty_of(right) { return false; }
-    let Ty::Ptr { inner, .. } = c.types.get(c.ty_of(left)) else { return false };
+// A precise write to a string table leaves the bytes it references unchanged.
+pub(super) fn text_fields(c: &Checked, ty: crate::types::TyId, mut fields: u64) -> bool {
+    if fields == 0 || fields & (1 << 63) != 0 { return false; }
+    let Ty::Ptr { inner, .. } = c.types.get(ty) else { return false };
     let Ty::Struct(sid) = c.types.get(*inner) else { return false };
     let record = &c.types.structs[sid.0 as usize];
     while fields != 0 {
@@ -194,7 +193,7 @@ fn shared_target(c: &Checked, left: ExprId, right: ExprId, writes: u64, fields: 
     if (a | b) & write::EXTERNAL != 0 { return true; }
     let mixed = write::STRING | write::BYTE;
     if a & b & mixed == mixed {
-        if !table_write(c, left, right, writes) { return true; }
+        if c.ty_of(left) != c.ty_of(right) || !text_fields(c, c.ty_of(left), writes) { return true; }
     } else if (a & write::STRING != 0 && b & write::BYTE != 0)
         || (b & write::STRING != 0 && a & write::BYTE != 0) { return true; }
     if x.is_none() && y.is_none() { return false; }

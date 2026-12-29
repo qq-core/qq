@@ -221,11 +221,9 @@ _projected(sm *Sema,id uint) bool:
  ty=sm.einfo[id].ty
  ty<sm.tys.len&&((sm.tys[ty].kind in K_BYTES,K_SLICE)||(ex.kind==EK_FIELD&&ty==T_STR))
 
-// An exact write to a table can leave its sibling buffer unchanged.
-_table_write(sm *Sema,left,right,fields uint) bool:
- if fields==0||(fields & (1<<63))!=0||left>=sm.einfo.len||right>=sm.einfo.len: return false
- ty=sm.einfo[left].ty
- if ty!=sm.einfo[right].ty||ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return false
+// A precise write to a string table leaves the bytes it references unchanged.
+pkg text_fields(sm *Sema,ty,fields uint) bool:
+ if fields==0||(fields & (1<<63))!=0||ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return false
  ty=sm.tys[ty].a
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
  si=sm.structs[sm.tys[ty].a]
@@ -242,7 +240,8 @@ pkg shared_target(sm *Sema,left,right uint,hit bool,writes uint,returns bool,fie
  if ((a.bits|b.bits) & EXTERNAL)!=0: return true
  mixed=STRINGS|BYTE_DATA
  if (a.bits & b.bits & mixed)==mixed:
-  if !_table_write(sm,left,right,writes): return true
+  if left>=sm.einfo.len||right>=sm.einfo.len: return true
+  if sm.einfo[left].ty!=sm.einfo[right].ty||!text_fields(sm,sm.einfo[left].ty,writes): return true
  elif ((a.bits & STRINGS)!=0&&(b.bits & BYTE_DATA)!=0)||((b.bits & STRINGS)!=0&&(a.bits & BYTE_DATA)!=0): return true
  if a.member==NO||b.member==NO: return a.member!=b.member
  // Different terminal types could contain one another.

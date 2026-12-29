@@ -2,6 +2,7 @@
 
 
 def record_stores():
+    yield from receiver_text()
     shared = """struct Dst: s const []byte
 put(d *Dst,v const []byte): d.s=v
 struct Box: data byte[3]
@@ -56,3 +57,72 @@ probe(v *Vec<uint>) uint:
     effect = tag.replace("set(w", helper + "set(w")
     yield "record_return_write", effect.replace("; v.len", "; read(w)"), True
     yield "record_index_write", effect.replace("; v.len", "; v[read(w)]"), True
+
+
+def receiver_text():
+    # A whole loan and the source field both describe the copied label.
+    decl = """import std/vec
+struct Name: label str, id uint
+struct Source: list Vec<Name>
+struct Scope: src *Source, names Vec<Name>, n uint{fields}
+Scope.define(label str,id uint,mark bool=false) uses alloc:
+ {effect}n++
+ names.push(Name{{label id}})
+f(s *Scope,b bool) uses alloc:
+"""
+    source, target = "s.src.list[0]", "s.names[0]"
+    method = " s.define(a.label,1)"
+    for name, field, setup, call, bad in (
+        ("direct", "", "", f" s.define({source}.label,1)", False),
+        ("saved", "", f" a={source}", method, False),
+        ("named", "", f" a={source}", " s.define(id=1,label=a.label)", False),
+        ("forward", "", " o=s.src\n a=o.list[0]", " s.define(a.label,1,true)", False),
+        ("same", "", "", f" s.define({target}.label,1)", True),
+        ("same_saved", "", f" a={target}", method, True),
+        ("rebind", "", f" a={source}\n if b: a={target}", method, True),
+        ("join", "", f" a=if b: {source} else: {target}", method, True),
+        ("replace", "", f" a={source}\n a.label={target}.label", method, True),
+        ("parent", ", parent *Scope", " a=s.parent.names[0]", method, True),
+    ):
+        code = decl.format(fields=field, effect="")
+        yield "receiver_text_" + name, code + (setup + "\n" if setup else "") + call + "\n", bad
+    for name, extra, field, effect in (
+        ("defer", "", "", "defer { src.list.clear() }"),
+        ("clear", "", "", "src.list.clear()"),
+        ("bytes", "import std/str\n", ", buf str.Buf", "buf.clear()"),
+        ("nested", "struct Owner: buf Vec<uint>\n", ", rows Vec<Owner>", "rows.clear()"),
+    ):
+        code = decl.format(fields=field, effect=effect + "\n ")
+        yield "receiver_text_" + name, code.replace("struct Name:", extra + "struct Name:") + (
+            f" s.define({source}.label,1)\n"
+        ), True
+    base = decl.format(fields="", effect="")
+    embed = base.replace("list Vec<Name>", "scope Scope")
+    mid = "struct Mid: scope Scope\n"
+    for name, code, path in (
+        ("inline", embed, "s.src.scope"),
+        ("const", embed.replace("src *Source", "src const *Source"), "s.src.scope"),
+        ("nested", embed.replace("scope Scope", "mid Mid"), "s.src.mid.scope"),
+        ("indirect", embed.replace("scope Scope", "mid *Mid"), "s.src.mid.scope"),
+    ):
+        if ".mid." in path:
+            code = code.replace("struct Source", mid + "struct Source")
+        yield "receiver_embed_" + name, code + f" s.define({path}.names[0].label,1)\n", True
+    yield "receiver_embed_saved", embed + " a=s.src.scope.names[0]\n" + method + "\n", True
+    call = f" s.define({source}.label,1)\n"
+    wide = ",".join("f" + str(i) for i in range(63)) + " uint, "
+    yield "receiver_text_wide", base.replace("src *Source", wide + "src *Source") + call, True
+    change = "Scope.change() uint uses alloc { src.list.clear();0 }\n"
+    nested = base.replace("f(s *", change + "f(s *")
+    yield "receiver_text_nested_write", nested + call.replace(",1)", ",s.change())"), True
+    more = base.replace("mark bool=false", "other str").replace(" n++", " names.push(Name{label=other id})")
+    yield "receiver_text_two_inputs", more + call.replace(",1)", ',1,"x")'), True
+
+    yield "receiver_text_whole", """import std/vec
+struct Name: label str
+struct Source: list Vec<Name>
+struct Scope: src *Source, name str
+Scope.assign(label str): *self=Scope{src,label}
+f(s *Scope):
+ s.assign(s.src.list[0].label)
+""", True

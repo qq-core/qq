@@ -1,5 +1,6 @@
 /// E132 call/literal/index/assign aliasing checks and self-borrow helpers for Safety CFG.
 import scfg_alias_slot
+import scfg_alias_text
 import scfg_reach;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_split.*
 import safety_util
@@ -376,6 +377,20 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   l=vals[0];r=vals[vals.len-1];exact=l.group==0&&r.group==1;dst=if l.write: 0 else: 1
   for v in vals {x=if v.group==0: l else: r;if v.key!=x.key||v.expr!=x.expr||v.write&&v.group!=dst: exact=false}
   if exact&&scfg_table.inline_projection(sm,eid,cs,l.key,r.key,l.write): return false
+ if op.place!=NO&&nested.writes.len==0&&vals.len>1:
+  recv=vals[0]
+  if recv.group==0&&recv.direct&&recv.write:
+   arg,field=scfg_alias_text.source(sm,cfg,st,sum,eid,recv.expr,recv.key)
+   if field!=0:
+    found=false;exact=true
+    for v in vals:
+     if v.group==0:
+      if v.expr!=recv.expr||v.key!=recv.key {exact=false;break}
+     elif v.write||v.expr!=arg||key_root_only(v.key)!=recv.key||(v.key & (1<<52))!=0 {exact=false;break}
+     elif v.key!=recv.key:
+      if first_field_bit(v.key)!=field {exact=false;break}
+      found=true
+    if found&&exact: return false
  if total!=2||ex.ival!=2||cs.mut_p!=2||returns||cs.glob_all: return true
  for v in vals: if v.expr==NO: return true
  !scfg_alias_proof.byte_windows(sm,cfg,st,op)

@@ -1,0 +1,85 @@
+/// Distinguish a copied string from the receiver fields that store it.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+import scfg_sum_util.*
+import scfg_alias_slot
+import scfg_table
+import safety_util
+import reserve
+
+// Recover the selected table through single bindings. A whole receiver
+// dependency alone cannot show where the argument came from.
+_input(sm *Sema,cfg const *Scfg,st const *ScfgState,id,root,receiver uint) uint:
+ indexed=false;field=0
+ for _..16:
+  if id>=sm.einfo.len: return 0
+  e=sm.ctx.exprs[id];info=sm.einfo[id]
+  if e.kind==EK_IDENT&&info.rk==RK_LOCAL:
+   key=local_root_key(sm,cfg.fn_id,info.r1)
+   if key==root: return if indexed: field else: 0
+   id=scfg_alias_slot.binding(sm,cfg,st,id,key)
+   continue
+  if e.a>=sm.einfo.len: return 0
+  ty=sm.einfo[e.a].ty
+  if ty>=sm.tys.len: return 0
+  if e.kind==EK_INDEX:
+   if indexed||sm.tys[ty].kind!=K_STRUCT||sm.vec_buf_elem(ty)==NO||!reserve.scalar_leaf(sm,e.b): return 0
+   indexed=true
+  elif e.kind==EK_FIELD&&info.rk==RK_FIELD:
+   if sm.tys[ty].kind==K_PTR:
+    inner=sm.tys[ty].a
+    if !indexed||inner>=sm.tys.len||sm.tys[inner].kind!=K_STRUCT||sm.vec_buf_elem(inner)!=NO: return 0
+    if inner==receiver:
+     base=sm.einfo[e.a]
+     if base.rk!=RK_LOCAL||local_root_key(sm,cfg.fn_id,base.r1)!=root: return 0
+   // An inline receiver can be the target of the outer pointer.
+   elif sm.tys[ty].kind!=K_STRUCT||ty==receiver: return 0
+   field=if info.r2<63: 1<<info.r2 else: 0
+  else: return 0
+  id=e.a
+ 0
+
+// A table element may retain a string, but a write through a pointer,
+// a byte buffer or a nested owner can change its backing storage.
+_stores_text(sm *Sema,ty,writes uint) bool:
+ if !scfg_table.text_fields(sm,ty,writes): return false
+ si=sm.structs[sm.tys[sm.tys[ty].a].a]
+ while writes!=0:
+  t=sm.sfields[si.f_s+ctz(writes)].ty
+  if is_owns_ty(sm,t):
+   elem=sm.vec_buf_elem(t)
+   if elem==NO||is_owns_ty(sm,elem): return false
+  writes&=writes-1
+ true
+
+pkg source(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,eid,recv,root uint) (uint,uint):
+ if st.saturated||!sum.converged||key_root_kind(root)!=SC_ROOT_PARAM||root!=key_root_only(root): return (NO,0)
+ if recv>=sm.einfo.len||sm.ctx.exprs[recv].kind!=EK_IDENT||sm.einfo[recv].rk!=RK_LOCAL: return (NO,0)
+ ex=sm.ctx.exprs[eid];ce=sm.einfo[ex.a];fid=ce.r1
+ if ce.rk!=RK_METHOD||fid>=sm.fns.len||fid>=sum.fns.len||fid>=sum.store_n.len||sum.store_n[fid]!=1: return (NO,0)
+ f=sm.fns[fid];cs=sum.fns[fid]
+ if f.has_trust||f.has_arena_trust||f.fallible||f.par_n==0||f.par_n>=63: return (NO,0)
+ if ((f.decl_eff|f.inf_eff) & (EFF_STATE|EFF_MEM))!=0||sm.fparams[f.par_s].ty!=T_STR: return (NO,0)
+ if cs.has_defer||cs.ret_all||cs.glob_all||cs.is_arena||cs.wide!=0||cs.mut_p!=1||(cs.scalar_mut & ~3)!=0: return (NO,0)
+ if (cs.close_p|cs.reset_p|cs.close_borrow|cs.must_close|cs.cleanup_reads|cs.invoke_p)!=0: return (NO,0)
+ if (cs.glob_p|cs.glob_mut|cs.ret_a|cs.ret_b)!=0||cs.mut_self_fmask==0: return (NO,0)
+ if (cs.scalar_mut & 1)!=0&&cs.scalar_self_fmask==0: return (NO,0)
+ edge=sum.stores[sum.store_s[fid]]
+ if edge.dst_slot!=0||edge.src_slot!=1||edge.dst_path!=NO||edge.src_path!=NO: return (NO,0)
+ if edge.borrow_src||edge.arena_src||edge.order!=0: return (NO,0)
+ for e in sum.intra_edges: if e.fid==fid: return (NO,0)
+ for i in 1..f.par_n: if !is_scalar_ty(sm,sm.fparams[f.par_s+i].ty): return (NO,0)
+ text=NO
+ for i..ex.ival:
+  a=sm.ctx.cargs[ex.d+i].val
+  if safety_util.arg_to_param(sm,eid,i)==0:
+   if text!=NO||sm.einfo[a].ty!=T_STR: return (NO,0)
+   text=a
+  elif !reserve.scalar_leaf(sm,a): return (NO,0)
+ ty=sm.einfo[recv].ty;writes=cs.mut_self_fmask|cs.scalar_self_fmask
+ if text==NO||!_stores_text(sm,ty,writes)||!scfg_table.stable_input(sm,cfg,root): return (NO,0)
+ field=_input(sm,cfg,st,text,root,sm.tys[ty].a)
+ if (field & writes)!=0: return (NO,0)
+ (text,field)
