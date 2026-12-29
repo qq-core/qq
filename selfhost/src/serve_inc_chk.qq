@@ -186,7 +186,7 @@ _check_fn_sum(sm *Sema, sum *safety_sum.SafetySum, any_m *Vec<uint>, indirect_cl
  // Verify must_closes_arg and scalar_receiver (mut_self).
  mc_res = 0
  if sum.closes_arg[fid] != 0:
-  mc = drop_must.MustCtx{=sm =sum direct=vec.with_cap<uint>(32) d_stk=vec.new<uint>()}
+  mc=drop_must.new_must_ctx(sm,sum,32)
   mc_res = drop_must.must_closes_one(&mc, fid)
   drop_val(&mc)
  if mc_res != sum.must_closes_arg[fid]: return false

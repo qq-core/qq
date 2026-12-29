@@ -256,7 +256,7 @@ cleanup_update(fc *chk.FnCtx, out *SafetySum, recheck *Vec<byte>) int uses alloc
   for fi in chg_fns:
    if !drop_plan.is_helper(sm, fi) && out.closes_arg[fi] != 0 && mtodo[fi] == 0 { mtodo[fi] = 1; mwl.push(fi) }
   if mwl.len > 0:
-   mc = drop_must.MustCtx{=sm sum=out direct=vec.with_cap<uint>(64) d_stk=vec.new<uint>()}
+   mc=drop_must.new_must_ctx(sm,out,64)
    mh = 0
    while mh < mwl.len:
     fi = mwl[mh]; mh++; mtodo[fi] = 0

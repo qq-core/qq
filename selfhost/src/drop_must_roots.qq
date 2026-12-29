@@ -1,0 +1,64 @@
+/// Whole-owner origins used by the definite cleanup analysis.
+import ast.*;import tys.*
+import drop_must: MustCtx
+import safety_util: peel_casts
+
+pkg roots(mc *MustCtx,eid uint) uint:
+ sm=mc.sm;ctx=sm.ctx;cur=eid
+ while cur!=NO&&cur < ctx.exprs.len:
+  ex=&ctx.exprs[cur]
+  if ex.kind==EK_ADDROF&&ctx.exprs[ex.a].kind==EK_DEREF {cur=ctx.exprs[ex.a].a;continue}
+  if ex.kind==EK_IDENT:
+   ei=&sm.einfo[cur]
+   if ei.rk==RK_SELF: return 1
+   if ei.rk==RK_LOCAL&&ei.r1 < mc.direct.len: return mc.direct[ei.r1]
+  return 0
+ 0
+
+pkg single_root(mc *MustCtx,eid uint) uint:
+ owners=roots(mc,eid)
+ if owners!=0&&(owners & (owners - 1))==0: owners else: 0
+
+pkg receiver_root(mc *MustCtx,eid uint) uint:
+ sm=mc.sm;ex=sm.ctx.exprs[eid];ty=sm.einfo[eid].ty
+ root=if ex.kind==EK_DEREF&&(ty==NO||!sm.is_ptr(ty)): ex.a else: eid
+ single_root(mc,root)
+
+pkg captured_roots(mc *MustCtx,eid uint) uint:
+ sm=mc.sm;ei=sm.einfo[eid]
+ if ei.rk!=RK_CLOSURE: return 0
+ lost=0
+ for i..ei.r4:
+  cp=&sm.caps[ei.r3+i]
+  if cp.is_self: lost|=1
+  elif cp.outer_cap==NO&&cp.outer_lid < mc.direct.len: lost|=mc.direct[cp.outer_lid]
+ lost
+
+_write_origin(mc *MustCtx,eid uint,indirect bool) uint:
+ sm=mc.sm
+ ctx=sm.ctx
+ id=peel_casts(ctx,eid)
+ ex=ctx.exprs[id]
+ ei=sm.einfo[id]
+ if indirect:
+  if ex.kind==EK_ADDROF: return _write_origin(mc,ex.a,false)
+  owners=roots(mc,id)
+  return if owners==0: ~0 else: owners
+ if ex.kind==EK_DEREF: return _write_origin(mc,ex.a,true)
+ if ex.kind in EK_FIELD,EK_INDEX:
+  bt=sm.einfo[ex.a].ty
+  through_pointer=bt!=NO&&(sm.tys[bt].kind in K_PTR,K_SLICE)
+  return _write_origin(mc,ex.a,through_pointer)
+ if ex.kind==EK_IDENT:
+  if ei.rk==RK_SELF_FIELD: return 1
+  if ei.rk==RK_WITH_FIELD: return if ei.r1 < mc.direct.len: mc.direct[ei.r1] else: ~0
+  return 0
+ if ex.kind==EK_TRY: return _write_origin(mc,ex.a,false)
+ ~0
+
+pkg write_roots(mc *MustCtx,target,op uint) uint:
+ if !(op in AO_SET,AO_QQ): return 0
+ sm=mc.sm;ty=sm.einfo[target].ty
+ if ty!=NO&&(mc.sum.is_owning_ty(sm,ty)||sm.is_ptr(sm.unwrap_opts(ty))):
+  return _write_origin(mc,target,false)
+ 0
