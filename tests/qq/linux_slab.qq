@@ -2,25 +2,63 @@
 
 import std/sync
 
+_fill_slots(slots *uint,size,count,tag uint) uses alloc mem panic:
+ for i..count:
+  p=alloc(size) as *uint
+  assert((p as uint) & 15==0)
+  p[0]=tag+i
+  p[size/8 - 1]=(tag+i)^0xffff_ffff_ffff_ffff
+  slots[i]=p as uint
+
+_free_slot(slots *uint,size,i,tag uint) uses alloc mem panic:
+ p=slots[i] as *uint
+ assert(p[0]==tag+i&&p[size/8 - 1]==((tag+i)^0xffff_ffff_ffff_ffff))
+ free(p)
+
 // Consume a few entire slabs at each class boundary. Keep every third slot
 // live while freeing in reverse order, then check those slots before reuse.
 _batch(size,count uint) uses alloc mem panic:
  slots=alloc(count*8) as *uint
- for i..count:
-  p=alloc(size)
-  assert((p as uint)&15==0)
-  p[0]=i as byte
-  p[size-1]=(i+7) as byte
-  slots[i]=p as uint
+ _fill_slots(slots,size,count,0)
  for j..count:
   i=count-1-j
-  if i%3!=0 { p=slots[i] as *byte; free(p) }
+  if i%3!=0: _free_slot(slots,size,i,0)
  for i..count:
-  if i%3==0:
-   p=slots[i] as *byte
-   assert(p[0]==i as byte&&p[size-1]==(i+7) as byte)
-   free(p)
+  if i%3==0: _free_slot(slots,size,i,0)
  free(slots)
+
+struct _CacheJob:
+ step sync.Atomic
+ size,first uint
+
+_cache_worker(raw uint) uses alloc mem sync panic:
+ job=raw as *_CacheJob
+ size=job.size
+ first=job.first
+ count=first+4
+ slots uint[822]
+ _fill_slots(&slots[0],size,count,1000)
+ // Put the four slots from the second slab below the retained ones.
+ for i..count: _free_slot(&slots[0],size,(i+first)%count,1000)
+ job.step.store(1)
+ while job.step.load() < 2: sleep_ns(1000)
+ _fill_slots(&slots[0],size,count,2000)
+ for i..count: _free_slot(&slots[0],size,i,2000)
+
+_cache_groups() uses alloc mem sync panic:
+ slots uint[33]
+ for i..3:
+  // Use a fresh slab class for each side of the 32-slot boundary.
+  size=64<<i
+  first=(65536 - 48)/(size+16)
+  count=31+i
+  job=_CacheJob{step=sync.atomic(0) =size =first}
+  t=sync.spawn(_cache_worker,(&job) as uint) !thread: trap()
+  while job.step.load() < 1: sleep_ns(1000)
+  _fill_slots(&slots[0],size,count,3000)
+  job.step.store(2)
+  assert(t.join()==0)
+  for j..count: _free_slot(&slots[0],size,j,3000)
 
 struct _Job: slots uint[104]
 
@@ -56,6 +94,7 @@ _nested(raw uint) uses alloc mem sync panic:
  _batch(65536,8)
 
 main() uses alloc mem sync panic io:
+ _cache_groups()
  for i..13: _batch(_size(i),4096>>i)
  // Each batch fits the address limit independently. Retaining the peak for
  // all three classes at once exceeds it.

@@ -14,6 +14,8 @@ _CACHE_CHUNK=CACHE_BYTES <<CACHE_SHIFT
 _CACHE_RETIRED=1
 _CACHE_TABLE=64
 _INITIAL_TOP_OFF=8
+// Keep this between 2 and PRIMARY_DEPTH - CACHE_DEPTH, inclusive.
+_CACHE_BATCH=32
 
 _pause(a *Asm) uses alloc { a.u8(0xf3); a.u8(0x90) }
 _rep_movsq(a *Asm) uses alloc { a.u8(0xf3); a.u8(0x48); a.u8(0xa5) }
@@ -83,6 +85,44 @@ pkg cache_leave(a *Asm, mt_off, free_pos uint) uses alloc:
  a.patch_here(empty); a.sub_i(R12, 1); a.jcc_pos(CC_NE, scan)
  a.store(RBX, 0, R12, 8); a.patch_here(miss)
 
+// At capacity, reclaimable slots can only be in the bottom CACHE_DEPTH links.
+// Keep the new slot locally and return the prefix head in RDI and tail in R10.
+_spill_hot(a *Asm) uses alloc:
+ a.mov_rr(R11,RAX)
+ a.mov_ri64(RDX,_CACHE_BATCH - 1)
+ scan=a.pos()
+ a.load(R11,R11,0,8)
+ a.store(R11,8,RDX,8)
+ a.sub_i(RDX,1)
+ a.jcc_pos(CC_NE,scan)
+ a.load(RDX,R11,0,8)
+ a.store(RDI,0,RDX,8)
+ a.mov_ri64(RDX,PRIMARY_DEPTH - _CACHE_BATCH+1)
+ a.store(RDI,8,RDX,8)
+ a.store_idx(R10,RCX,3,8,RDI,8)
+ a.mov_rr(RDI,RAX)
+ a.mov_rr(R10,R11)
+
+// Each shared group is a singleton or a prefix cut from a worker cache.
+// The group head holds its tail pointer. Interior nodes retain their depths.
+_take_hot(a *Asm) uses alloc:
+ a.load(R11,RAX,8,8)
+ a.cmp(R11,RAX)
+ single=a.jcc_rel32(CC_E)
+ a.test_(R10,R10)
+ miss=a.jcc_rel32(CC_E)
+ a.load(RDI,R11,0,8)
+ a.xor32(RSI,RSI)
+ a.store(R11,0,RSI,8)
+ a.store_idx(R10,RCX,3,8,RDX,8)
+ a.mov_rr(RDX,RDI)
+ received=a.jmp_rel32()
+ // Without an owned worker cache, advance the group head by one slot.
+ a.patch_here(miss)
+ a.store(RDX,8,R11,8)
+ a.patch_here(single)
+ a.patch_here(received)
+
 _cache_push(a *Asm,empty uint) uses alloc:
  a.add_i(RDX,1);push=a.jmp_rel32()
  a.patch_here(empty);a.mov_ri64(RDX,1);a.patch_here(push)
@@ -92,25 +132,49 @@ _cache_push(a *Asm,empty uint) uses alloc:
 // Matching stack hashes within two chunks must be in the same chunk. Worker
 // tops are 64-byte aligned, so the chunk below the bound fits in that stack.
 // The initial bound adds one chunk and uses the retained-only free path.
-_cache(a *Asm,heap_off uint,take,initial_cache bool) uint uses alloc:
- _cache_addr(a, heap_off + MT_OFF_REL, RSP)
- a.load(R11, R10, 0, 8); a.sub(R11, RSP)
+_cache(a *Asm,heap_off uint,take,initial_cache bool) (uint,uint) uses alloc:
+ _cache_addr(a,heap_off+MT_OFF_REL,RSP)
+ a.load(R11,R10,0,8)
+ a.sub(R11,RSP)
  max_gap=if take&&initial_cache: 2 * _CACHE_CHUNK - 1 else: WORKER_STACK
- a.cmp_i(R11,max_gap as int);miss=a.jcc_rel32(CC_A)
- a.load_idx(RAX, R10, RCX, 3, 8, 8); a.test_(RAX, RAX); empty = a.jcc_rel32(CC_E)
+ a.cmp_i(R11,max_gap as int)
+ miss=a.jcc_rel32(CC_A)
+ a.load_idx(RAX,R10,RCX,3,8,8)
+ a.test_(RAX,RAX)
+ empty=a.jcc_rel32(CC_E)
  if take:
-  a.load(RDX, RAX, 0, 8); a.store_idx(R10, RCX, 3, 8, RDX, 8); a.ret_()
-  a.patch_here(empty)
- else:
-  a.load(RDX, RAX, 8, 8); a.cmp_i(RDX, CACHE_DEPTH as int); room = a.jcc_rel32(CC_B)
-  a.load(R11, RDI, -8, 8); a.test_(R11, R11); overflow = a.jcc_rel32(CC_NE)
-  a.cmp_i(RDX, PRIMARY_DEPTH as int); full = a.jcc_rel32(CC_AE)
-  a.patch_here(room)
-  _cache_push(a,empty)
-  a.patch_here(overflow);a.patch_here(full)
-  if initial_cache: return miss
- a.patch_here(miss)
- ast.NO
+  a.load(RDX,RAX,0,8)
+  a.store_idx(R10,RCX,3,8,RDX,8)
+  a.ret_()
+  worker=if initial_cache:
+   // Only workers can refill from a shared group.
+   a.patch_here(empty)
+   a.cmp_i(R11,WORKER_STACK as int)
+   a.jcc_rel32(CC_BE)
+  else: empty
+  a.patch_here(miss)
+  a.xor32(R10,R10)
+  a.patch_here(worker)
+  return (ast.NO,a.pos())
+ a.load(RDX,RAX,8,8)
+ a.cmp_i(RDX,CACHE_DEPTH as int)
+ room=a.jcc_rel32(CC_B)
+ a.load(R11,RDI,-8,8)
+ a.test_(R11,R11)
+ overflow=a.jcc_rel32(CC_NE)
+ a.cmp_i(RDX,PRIMARY_DEPTH as int)
+ full=a.jcc_rel32(CC_AE)
+ a.patch_here(room)
+ _cache_push(a,empty)
+ a.patch_here(full)
+ _spill_hot(a)
+ spilled=a.jmp_rel32()
+ a.patch_here(overflow)
+ if !initial_cache: a.patch_here(miss)
+ shared=a.pos()
+ a.mov_rr(R10,RDI)
+ a.patch_here(spilled)
+ (if initial_cache: miss else: ast.NO,shared)
 
 // Only retain slots that already belong to slabs kept for the process lifetime.
 _initial_free(a *Asm,shared uint) uses alloc:
@@ -124,11 +188,10 @@ _initial_free(a *Asm,shared uint) uses alloc:
  a.cmp_i(R11,_MAX_SMALL/16);a.jcc_pos(CC_AE,shared)
  _cache_push(a,empty)
 
-// R8 is the bin, R9 is the multithread flag. Preserve the class or pointer
-// in the slow path. Stack-address caches are limited to standalone processes.
+// R8 is the class bin. Only standalone worker mode uses R9 as the thread flag
+// and R10 as the owned cache on allocation or the list tail on free.
 _bin(a *Asm,heap_off,lock_slow uint,take bool,threading Threading,initial_cache bool) (uint,uint) uses alloc:
- miss=if threading==.workers: _cache(a,heap_off,take,initial_cache) else: ast.NO
- shared=a.pos()
+ miss,shared=if threading==.workers: _cache(a,heap_off,take,initial_cache) else: (ast.NO,a.pos())
  lea_glob(a, R8, heap_off)
  if take: a.mov_rr(RAX, RCX)
  r = if take: RAX else: RCX
@@ -141,9 +204,11 @@ _bin(a *Asm,heap_off,lock_slow uint,take bool,threading Threading,initial_cache 
  a.xor32(RAX, RAX); a.mov_ri64(RDX, 1); a.lock_cmpxchg32(R8, RDX)
  fast = a.jcc_rel32(CC_E)
  keep = if take: RCX else: RDI
- a.push(keep); a.push(R8); a.push(R9)
+ saved=if threading==.workers: R10 else: R9
+ a.push(keep);a.push(R8);a.push(saved)
  a.mov_rr(RDI, R8); a.call_pos(lock_slow)
- a.pop(R9); a.pop(R8); a.pop(keep)
+ a.pop(saved);a.pop(R8);a.pop(keep)
+ if threading==.workers: a.mov_ri64(R9,1)
  a.patch_here(fast)
  if single!=ast.NO: a.patch_here(single)
  (miss,shared)
@@ -177,6 +242,39 @@ _unlink(a *Asm, unlock uint=ast.NO) uses alloc:
  a.store(next, PREV_LINK, RDX, 8)
  a.patch_here(last)
 
+// Detach four already-free slots from one reclaimable slab. The worker
+// returns the first and counts the others as live until they rejoin the bin.
+_take_slab_free(a *Asm,unlock uint) uses alloc:
+ a.test_(R10,R10)
+ miss=a.jcc_rel32(CC_E)
+ a.test_(RDX,RDX)
+ short2=a.jcc_rel32(CC_E)
+ a.load(RSI,RDX,0,8)
+ a.test_(RSI,RSI)
+ short3=a.jcc_rel32(CC_E)
+ a.load(R11,RSI,0,8)
+ a.test_(R11,R11)
+ short4=a.jcc_rel32(CC_E)
+ a.store_idx(R10,RCX,3,8,RDX,8)
+ a.load(R10,R11,0,8)
+ a.store(RDI,FREE,R10,8)
+ a.xor32(R10,R10)
+ a.store(R11,0,R10,8)
+ a.mov_ri64(R10,1)
+ a.store(R11,8,R10,8)
+ a.add_i(R10,1)
+ a.store(RSI,8,R10,8)
+ a.add_i(R10,1)
+ a.store(RDX,8,R10,8)
+ a.load(RDX,RDI,LIVE,8)
+ a.add_i(RDX,4)
+ a.store(RDI,LIVE,RDX,8)
+ a.jmp_pos(unlock)
+ a.patch_here(miss)
+ a.patch_here(short2)
+ a.patch_here(short3)
+ a.patch_here(short4)
+
 /// Allocate a 16-byte aligned block, rounding zero up to one byte.
 emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,initial_cache,trace_oom bool) uint uses alloc:
  p = a.pos()
@@ -185,15 +283,26 @@ emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,initial_c
  a.sub_i(RAX, 1); a.bsr(RCX, RAX); a.sub_i(RCX, 3)
  _,_=_bin(a,heap_off,lock_slow,true,threading,initial_cache)
  a.load(RAX, R8, HOT, 8); a.test_(RAX, RAX); j_slab = a.jcc_rel32(CC_E)
- a.load(RDX, RAX, 0, 8); a.store(R8, HOT, RDX, 8)
+ a.load(RDX,RAX,0,8)
+ if threading==.workers: _take_hot(a)
+ a.store(R8,HOT,RDX,8)
  unlock = a.pos()
  _unlock(a,threading)
  a.patch_here(j_slab)
- a.mov_ri64(R10, 16); a.shl(R10); a.lea(R11, R10, 16)
+ if threading==.workers:
+  a.mov_ri64(R11,16)
+  a.shl(R11)
+  a.add_i(R11,16)
+ else:
+  a.mov_ri64(R10,16)
+  a.shl(R10)
+  a.lea(R11,R10,16)
  scan = a.pos()
  a.load(RDI, R8, HEAD, 8); a.test_(RDI, RDI); j_chunk = a.jcc_rel32(CC_E)
  a.load(RAX, RDI, FREE, 8); a.test_(RAX, RAX); j_bump = a.jcc_rel32(CC_E)
- a.load(RDX, RAX, 0, 8); a.store(RDI, FREE, RDX, 8)
+ a.load(RDX,RAX,0,8)
+ if threading==.workers&&CACHE_DEPTH>=4: _take_slab_free(a,unlock)
+ a.store(RDI,FREE,RDX,8)
  found = a.pos()
  a.load(RDX, RDI, LIVE, 8); a.add_i(RDX, 1); a.store(RDI, LIVE, RDX, 8)
  a.jmp_pos(unlock)
@@ -209,7 +318,9 @@ emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,initial_c
  _unlink(a); a.xor32(RDX, RDX); a.store(RDI, PREV_LINK, RDX, 8); a.jmp_pos(scan)
  // New zero-filled slab, sized for at least seven blocks.
  a.patch_here(j_chunk)
- a.mov_rr(RSI, R10); a.shl_i(RSI, 3)
+ if threading==.workers: a.lea(RSI,R11,-16)
+ else: a.mov_rr(RSI,R10)
+ a.shl_i(RSI,3)
  a.mov_ri64(RAX, 65536); a.cmp(RSI, RAX); a.cmovcc(CC_B, RSI, RAX)
  a.push(RCX); a.push(R8)
  if threading==.workers: a.push(R9)
@@ -257,7 +368,11 @@ emit_free(a *Asm,heap_off,lock_slow uint,threading Threading,initial_cache bool)
  a.load(RCX, RDI, -16, 8); a.cmp_i(RCX, CLASSES); j_large = a.jcc_rel32(CC_AE)
  miss,shared=_bin(a,heap_off,lock_slow,false,threading,initial_cache)
  a.load(RSI, RDI, -8, 8); a.test_(RSI, RSI); j_slab = a.jcc_rel32(CC_NE)
- a.load(RDX, R8, HOT, 8); a.store(RDI, 0, RDX, 8); a.store(R8, HOT, RDI, 8)
+ tail=if threading==.workers: R10 else: RDI
+ if threading==.workers: a.store(RDI,8,tail,8)
+ a.load(RDX,R8,HOT,8)
+ a.store(tail,0,RDX,8)
+ a.store(R8,HOT,RDI,8)
  unlock = a.pos()
  _unlock(a,threading)
  a.patch_here(j_null); a.ret_()
