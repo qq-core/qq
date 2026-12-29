@@ -44,7 +44,7 @@ impl Parser<'_> {
                 self.eat(&TokKind::Comma);
                 return;
             }
-            if !self.at_ident() {
+            if !self.at_ident() && !self.at(&TokKind::Fail) {
                 if pending.is_empty() {
                     if self.misplaced_field_pub(stop_at_rparen) {
                         self.diags.error("E011", self.cur().span, "field declarations do not take a 'pub' modifier");
@@ -58,7 +58,9 @@ impl Parser<'_> {
                 if self.field_modifier("pkg") { self.bump(); is_pkg = true; }
                 if self.field_modifier("readonly") { self.bump(); readonly = true; }
             }
-            let (n, sp) = self.expect_ident("field name");
+            let (n, sp) = if self.at(&TokKind::Fail) {
+                self.recover_fail_name()
+            } else { self.expect_ident("field name") };
             pending.push((n, (is_pkg, readonly), sp));
             self.eat(&TokKind::Comma);
         }

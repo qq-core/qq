@@ -309,8 +309,10 @@ _try_gen_post(p *Parser, e, ln, col uint) uint:
  p.restore(mk)
  NO
 
-_arg_name(p *Parser) str:
- if p.at_id() && (p.peek_kind(1) in TK_EQ, TK_COLON) { nm = p.bump_str(); p.bump(); return nm }
+_field_name(p *Parser) str:
+ if (p.at_id()||p.at(TK_FAIL))&&(p.peek_kind(1) in TK_EQ,TK_COLON):
+  nm=if p.at(TK_FAIL): p.recover_fail_name() else: p.bump_str()
+  p.bump();return nm
  if p.peek_kind(0) in TK_MAXEQ, TK_MINEQ: return p.bump_str()
  ""
 
@@ -476,7 +478,7 @@ _parse_struct_lit(p *Parser, ln, col, te uint) uint:
   if ish: shorthand = true
   fb = p.pos; f2 = p.cur(); t1 = p.peek(1); t2 = p.peek(2)
   tsh = t1.kind == TK_EQ && t1.ws && !t2.ws && t2.kind == TK_IDENT
-  nm = if ish || tsh: "" else: _arg_name(p); fv = pstmt.parse_bound_value(p)
+  nm=if ish||(tsh&&f2.kind!=TK_FAIL): "" else: _field_name(p);fv=pstmt.parse_bound_value(p)
   if shorthand && nm.len == 0:
    if f2.kind == TK_IDENT && p.pos == fb + 1: nm = p.ctx.exprs[fv].s
    else: err_code(p.ctx, "E018", p.file, f2.line, f2.col, "expected a field name or name=value")

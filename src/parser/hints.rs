@@ -5,6 +5,12 @@ use super::Parser;
 mod catch_group;
 
 impl Parser<'_> {
+    pub(super) fn recover_fail_name(&mut self) -> (String, Span) {
+        let token = self.bump();
+        self.diags.error("E011", token.span, "'fail' is reserved. Use 'failed' or another name.");
+        ("fail".into(), token.span)
+    }
+
     pub(super) fn recover_quoted_import_selector(&mut self, dot: Span) {
         while matches!(self.cur().kind, TokKind::Ident(_)) {
             self.bump();

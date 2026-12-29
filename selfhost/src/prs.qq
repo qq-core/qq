@@ -273,8 +273,15 @@ Parser.expect_id(what str) str uses alloc mem io:
  ""
 
 Parser.expect_member_id(what str) str uses alloc mem io:
- if !pending_eq && pos < toks.len && toks.ptr[pos].kind == TK_TYPE { pos++; return "type" }
+ if !pending_eq&&pos < toks.len:
+  k=toks.ptr[pos].kind
+  if k==TK_TYPE {pos++;return "type"}
+  if k==TK_FAIL: return recover_fail_name()
  expect_id(what)
+
+Parser.recover_fail_name() str uses alloc mem io:
+ perr("'fail' is reserved. Use 'failed' or another name.","E011")
+ pos++;"fail"
 
 Parser.skip_nl():
  if pending_eq: return

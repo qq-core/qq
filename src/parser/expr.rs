@@ -310,9 +310,12 @@ impl Parser<'_> {
                 let name_start = p.cur().span.start;
                 let tight_sh = is_struct && p.peek(1).kind == TokKind::Eq && p.peek(1).ws_before
                     && !p.peek(2).ws_before && matches!(p.peek(2).kind, TokKind::Ident(_));
-                let mut name = if item_sh || tight_sh { None } else {
+                let mut name = if item_sh || (tight_sh && p.cur().kind != TokKind::Fail) { None } else {
                     match &p.cur().kind {
                         TokKind::Ident(n) if matches!(p.peek(1).kind, TokKind::Eq | TokKind::Colon) => { let n = n.clone(); p.bump(); p.bump(); Some(n) }
+                        TokKind::Fail if is_struct && matches!(p.peek(1).kind, TokKind::Eq | TokKind::Colon) => {
+                            let (n, _) = p.recover_fail_name(); p.bump(); Some(n)
+                        }
                         TokKind::MaxEq => { p.bump(); Some("max".into()) }
                         TokKind::MinEq => { p.bump(); Some("min".into()) }
                         _ => None,

@@ -64,12 +64,17 @@ BAD = (
 )
 
 
+def expect(actual, expected, context=None):
+    if actual != expected:
+        raise AssertionError((context, expected, actual))
+
+
 def invoke(exe, cwd, *args, status=0):
     p = subprocess.run(
         [exe, *args], cwd=cwd, capture_output=True, text=True, timeout=25,
         env=dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1", TMPDIR=str(cwd)),
     )
-    assert p.returncode == status, (exe, args, p.returncode, p.stdout, p.stderr)
+    expect(p.returncode, status, (exe, args, p.stdout, p.stderr))
     return p.stdout
 
 
@@ -79,25 +84,30 @@ def signatures(compilers, cwd):
             outputs = [invoke(exe, cwd, "sigs", "--no-deps", *flags, *options, "api.qq") for exe in compilers]
             if "--json" in options:
                 records = [json.loads(out)["modules"][0]["structs"] for out in outputs]
-                assert records[0] == records[1], records
+                expect(records[0], records[1])
                 fields = {s["name"]: s["fields"] for s in records[0]}
-                assert [f["name"] for f in fields["Row"] if f.get("readonly")] == ["part", "x", "y"]
-                assert [f["name"] for f in fields["Slot"] if f.get("readonly")] == ["item"]
+                expect([f["name"] for f in fields["Row"] if f.get("readonly")], ["part", "x", "y"])
+                expect([f["name"] for f in fields["Slot"] if f.get("readonly")], ["item"])
                 for name in ("Old", "Suffix"):
-                    assert fields[name][0]["name"] == "readonly" and not fields[name][0].get("readonly")
-                assert [f["name"] for f in fields["Grid"] if f.get("readonly")] == (["a", "b"] if flags else ["a", "b", "d"])
-                assert (len(fields["Upper"]) == 1) == bool(flags)
+                    field = fields[name][0]
+                    expect((field["name"], bool(field.get("readonly"))), ("readonly", False), name)
+                expect([f["name"] for f in fields["Grid"] if f.get("readonly")], ["a", "b"] if flags else ["a", "b", "d"])
+                expect(len(fields["Upper"]) == 1, bool(flags), fields["Upper"])
                 continue
-            assert outputs[0] == outputs[1], outputs
+            expect(outputs[0], outputs[1])
             if not options:
                 structs = [s for s in outputs[0].splitlines() if s.startswith("struct ")]
-                assert "struct Row {readonly part Leaf, peer Leaf, readonly x, y uint, z}" in structs
-                assert "struct Slot<T> {readonly item T, sibling T}" in structs
-                assert "struct Old {readonly Leaf}" in structs
+                for signature in (
+                    "struct Row {readonly part Leaf, peer Leaf, readonly x, y uint, z}",
+                    "struct Slot<T> {readonly item T, sibling T}",
+                    "struct Old {readonly Leaf}",
+                ):
+                    if signature not in structs:
+                        raise AssertionError((signature, structs))
                 (cwd / "copy.qq").write_text("\n".join(structs) + "\n", encoding="utf-8")
                 for exe in compilers:
                     replay = invoke(exe, cwd, "sigs", "--no-deps", "copy.qq")
-                    assert replay.splitlines()[1:] == structs, replay
+                    expect(replay.splitlines()[1:], structs, exe)
 
 
 def revisions(qq, cwd):
@@ -107,9 +117,10 @@ def revisions(qq, cwd):
         for frozen in (True, False, True):
             api.write_text(API if frozen else API.replace("readonly x,y", "x,y"), encoding="utf-8")
             live = query("c")
-            assert live == query("c", fresh=True) and live["ok"] != frozen, live
+            expect(live, query("c", fresh=True))
+            expect(live["ok"], not frozen, live)
             if frozen:
-                assert [e["code"] for e in live["errors"]] == ["E114"], live
+                expect([e["code"] for e in live["errors"]], ["E114"], live)
 
 
 def field_modifier_diagnostic(compilers, cwd):
@@ -128,8 +139,9 @@ def field_modifier_diagnostic(compilers, cwd):
             for flags in ((), ("--fix",)):
                 row = json.loads(invoke(exe, cwd, "check", "--json", *flags, "main.qq", status=1))
                 error, = row["errors"]
-                assert (error["code"], error["line"], error["col"], error["msg"]) == ("E011", line, col, message), row
-                assert "fix" not in error and not row.get("edits") and source.read_text(encoding="utf-8") == text, row
+                expect((error["code"], error["line"], error["col"], error["msg"]), ("E011", line, col, message), row)
+                expect(("fix" in error, bool(row.get("edits"))), (False, False), row)
+                expect(source.read_text(encoding="utf-8"), text, row)
 
     generic = "expected field name, found 'pub'"
     for text, line, col, message in (
@@ -143,12 +155,30 @@ def field_modifier_diagnostic(compilers, cwd):
         for exe in compilers:
             row = json.loads(invoke(exe, cwd, "check", "--json", "--fix", "main.qq", status=1))
             first = row["errors"][0]
-            assert (first["code"], first["line"], first["col"], first["msg"]) == ("E011", line, col, message), row
-            assert not row.get("edits") and source.read_text(encoding="utf-8") == text, row
+            expect((first["code"], first["line"], first["col"], first["msg"]), ("E011", line, col, message), row)
+            expect(bool(row.get("edits")), False, row)
+            expect(source.read_text(encoding="utf-8"), text, row)
+
+
+def reserved_field_diagnostic(compilers, cwd):
+    source = cwd / "main.qq"
+    hint = "'fail' is reserved. Use 'failed' or another name."
+    invalid = "struct Row:\n fail byte\nmain():\n r=Row{fail=1}\n _=r.fail\n"
+    valid = invalid.replace("fail", "failed")
+    valid += "read() uint!bad: fail bad\n"
+    for exe in compilers:
+        for mode in ((), ("--safety-cfg-cutover",)):
+            source.write_text(invalid, encoding="utf-8")
+            row = json.loads(invoke(exe, cwd, "check", "--json", *mode, "main.qq", status=1))
+            actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in row["errors"]]
+            expect(actual, [("E011", line, col, hint) for line, col in ((2, 2), (4, 8), (5, 6))], (exe, mode))
+            source.write_text(valid, encoding="utf-8")
+            invoke(exe, cwd, "check", *mode, "main.qq")
 
 
 def check(compilers, cwd):
     field_modifier_diagnostic(compilers, cwd)
+    reserved_field_diagnostic(compilers, cwd)
     (cwd / "api.qq").write_text(API, encoding="utf-8")
     source = cwd / "main.qq"
     source.write_text(VALID, encoding="utf-8")
@@ -164,11 +194,12 @@ def check(compilers, cwd):
             for exe in compilers:
                 out = invoke(exe, cwd, "check", "--json", *mode, "main.qq", status=1)
                 rows.append([(e["code"], e["line"], e["col"], e["msg"]) for e in json.loads(out)["errors"]])
-            assert rows[0] == rows[1] and [e[0] for e in rows[0]] == ["E114"], (program, mode, rows)
+            expect(rows[0], rows[1], (program, mode))
+            expect([e[0] for e in rows[0]], ["E114"], (program, mode, rows))
             if name := DIRECT_WRITES.get(program):
-                assert rows[0][0][3] == f"cannot assign to readonly field '{name}' outside its defining module", rows
+                expect(rows[0][0][3], f"cannot assign to readonly field '{name}' outside its defining module", program)
             elif program == CONST_WRITE:
-                assert rows[0][0][3] == "cannot mutate through 'const' pointer or immutable target", rows
+                expect(rows[0][0][3], "cannot mutate through 'const' pointer or immutable target", program)
     signatures(compilers, cwd)
     revisions(compilers[1], cwd)
 

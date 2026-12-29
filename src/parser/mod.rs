@@ -102,7 +102,13 @@ impl Parser<'_> {
     pub(super) fn at_ident(&self) -> bool { !self.pending_eq() && matches!(self.cur().kind, TokKind::Ident(_)) }
     pub(super) fn at_member_ident(&self) -> bool { !self.pending_eq() && matches!(self.cur().kind, TokKind::Ident(_) | TokKind::Type) }
     pub(super) fn expect_member_ident(&mut self, what: &str) -> (String, Span) {
-        if self.at(&TokKind::Type) { let sp = self.bump().span; return ("type".into(), sp); }
+        if !self.pending_eq() {
+            match self.cur().kind {
+                TokKind::Type => return ("type".into(), self.bump().span),
+                TokKind::Fail => return self.recover_fail_name(),
+                _ => {}
+            }
+        }
         self.expect_ident(what)
     }
 

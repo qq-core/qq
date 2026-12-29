@@ -409,7 +409,7 @@ _parse_field_grp(p *Parser, stop_rp bool):
  fm = p.ctx.fields.len; typed = false; is_pkg = false; readonly = false
  while !p.at_stmt_end() && !p.at(TK_RBRACE) && !(stop_rp && p.at(TK_RPAREN)):
   if p.ctx.fields.len > fm && (p.eat(TK_COLON) || _starts_group_type(p)) { typed = true; break }
-  if !p.at_id():
+  if !p.at_id()&&!p.at(TK_FAIL):
    if p.ctx.fields.len==fm:
     if _misplaced_field_pub(p,stop_rp): p.perr("field declarations do not take a 'pub' modifier","E011")
     else: diag_hints.expected(p,"field name","E011")
@@ -417,7 +417,8 @@ _parse_field_grp(p *Parser, stop_rp bool):
   if !stop_rp:
    if _field_modifier(p,"pkg") { p.bump(); is_pkg=true }
    if _field_modifier(p,"readonly") { p.bump(); readonly=true }
-  line = p.cur_line(); col = p.cur_col(); name = p.bump_str()
+  line=p.cur_line();col=p.cur_col()
+  name=if p.at(TK_FAIL): p.recover_fail_name() else: p.bump_str()
   p.ctx.fields.push(Field{=name line col is_pkg readonly})
   _=p.eat(TK_COMMA)
  if p.ctx.fields.len == fm: return
