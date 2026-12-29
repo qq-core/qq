@@ -116,31 +116,34 @@ fn independent_value(c: &Checked, ty: TyId) -> bool {
         && (scalar(c, ty) || safety_util::is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new()))
 }
 
-// The first thunk parameter holds the environment. A record read must start
-// at a visible formal and end at its checked field, with no intermediate owner.
-fn input_field(c: &Checked, fid: FnId, id: ExprId, base: ExprId, name: &str) -> bool {
+// A record read starts at a visible formal. Skip the environment in a thunk.
+fn input_field(c: &Checked, (fid, first): (FnId, usize), id: ExprId, base: ExprId, name: &str) -> bool {
     let Some(ExprRes::FieldAccess(sid, i)) = c.expr_res.get(&id) else { return false };
     let Some(ExprRes::Local(local)) = c.expr_res.get(&base) else { return false };
     let f = &c.fns[fid.0 as usize];
     let ty = c.ty_of(base);
-    let Ty::Ptr { is_const: true, inner } = *c.types.get(ty) else { return false };
+    let inner = match *c.types.get(ty) {
+        Ty::Ptr { is_const: true, inner } => inner,
+        Ty::Struct(_) if first == 0 => ty,
+        _ => return false,
+    };
     matches!(c.program.arena.get_expr(base).0, Expr::Ident(_))
-        && f.params.iter().skip(1).any(|p| &p.0 == local && p.1 == ty)
+        && f.params.iter().skip(first).any(|p| &p.0 == local && p.1 == ty)
         && matches!(c.types.get(inner), Ty::Struct(s) if s == sid)
         && c.types.structs[sid.0 as usize].fields.get(*i).is_some_and(|x| x.name == name && x.ty == c.ty_of(id))
 }
 
 // A scalar result alone does not rule out an encoded address. Inspect only
 // value expressions in the checked body, before call summaries have converged.
-fn text_operand(c: &Checked, id: ExprId, depth: u8, thunk: Option<FnId>) -> bool {
+fn text_operand(c: &Checked, id: ExprId, depth: u8, inputs: Option<(FnId, usize)>) -> bool {
     let ty = c.ty_of(id);
     if depth == 0 || ty != c.types.str_ && !scalar(c, ty) { return false; }
-    let read = |e| text_operand(c, e, depth - 1, thunk);
+    let read = |e| text_operand(c, e, depth - 1, inputs);
     match c.program.arena.get_expr(id).0 {
         Expr::Ident(_) => matches!(c.expr_res.get(&id), Some(ExprRes::Local(_))),
         Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_) => true,
         Expr::Field { base, name } => name == "len" && c.ty_of(*base) == c.types.str_ && read(*base)
-            || thunk.is_some_and(|fid| input_field(c, fid, id, *base, name)),
+            || inputs.is_some_and(|params| input_field(c, params, id, *base, name)),
         Expr::Index { base, idx, .. } => c.ty_of(*base) == c.types.str_ && read(*base) && read(*idx),
         Expr::Binary { lhs, rhs, .. } => read(*lhs) && read(*rhs),
         Expr::Unary { inner, .. } | Expr::Cast { inner, .. } => scalar(c, c.ty_of(*inner)) && read(*inner),
@@ -254,7 +257,7 @@ fn reader_call(c: &Checked, callee: ExprId) -> Option<&crate::check::FnSig> {
 pub(super) fn projection_reader(c: &Checked, fid: FnId) -> bool {
     let Some(e) = reader_body(c, fid) else { return false };
     if c.fns[fid.0 as usize].effective_effects().0 != 0 { return false; }
-    let read = |id| text_operand(c, id, 24, Some(fid));
+    let read = |id| text_operand(c, id, 24, Some((fid, 1)));
     let Expr::Call { callee, args, .. } = c.program.arena.get_expr(e).0 else { return read(e) };
     reader_call(c, *callee).is_some_and(|f| f.params.len() == args.len()) && args.iter().all(|a| read(a.value))
 }
@@ -451,6 +454,9 @@ fn scalar_lookup(c: &Checked, body: &[StmtId]) -> bool {
     let Expr::Call { callee, args, .. } = c.program.arena.get_expr(e).0 else { return false };
     args.len() == 2 && reader_call(c, *callee).is_some() && args.iter().all(|a| lookup_text(c, a.value))
 }
+
+#[path = "summary/record_reader.rs"]
+pub(super) mod record_reader;
 
 pub(super) fn capture_retains(c: &Checked, fid: FnId, record: Option<&Summary>) -> bool {
     let Some((id, _, reqs, ensures, body)) = c.fn_bodies.get(fid.0 as usize) else { return true };

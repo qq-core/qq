@@ -74,7 +74,7 @@ def readonly_text_record():
     inline = "inline() uint: compare(|r| r.name.len)\n"
     yield "text_record_inline", True, (), compare + inline
     opaque = compare + inline + "width(r const *Row) uint: r.name.len\n"
-    yield "text_record_opaque_target", True, ("E122",), opaque + "read() uint: compare(|r| width(r))\n"
+    yield "text_record_forwarded", True, (), opaque + "read() uint: compare(|r| width(r))\n"
     yield "text_record_opaque_elif", True, ("E122",), opaque + """read() uint:
  compare(|r| { if r.name.len>1: 1 elif r.name.len==1: width(r) else: 0 })
 """

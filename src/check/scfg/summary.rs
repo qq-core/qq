@@ -195,7 +195,7 @@ fn interface_impls(c: &Checked) -> Vec<(usize, Vec<FnId>)> {
 }
 
 fn update_indirect(
-    c: &Checked, sum: &mut Summary, impls: &[(usize, Vec<FnId>)], targets: &[Vec<(FnId, bool)>; 2],
+    c: &Checked, facts: &super::Facts, sum: &mut Summary, impls: &[(usize, Vec<FnId>)], targets: &[Vec<(FnId, bool)>; 2],
 ) -> bool {
     let mut changed = false;
     for (iid, fids) in impls {
@@ -249,9 +249,13 @@ fn update_indirect(
                     || !sum.invoke_args[fid.0 as usize].is_empty()
                     || f.effective_effects().0 & (Effects::MEM.0 | Effects::STATE.0) != 0;
                 // The capture types and bodies are fixed. Store edges can grow on later rounds.
-                if !retains && check_body && (captures || matches!(inputs, CallbackInputs::Text | CallbackInputs::Fields)) {
-                    retains = capture_retains(c, fid, None)
-                        || inputs == CallbackInputs::Fields && (captures || !projection_reader(c, fid));
+                if !retains && check_body {
+                    retains = match inputs {
+                        CallbackInputs::Fields => captures || !projection_reader(c, fid),
+                        CallbackInputs::Text if !captures => capture_retains(c, fid, None)
+                            && !projection_reader(c, fid) && !record_reader::forwarded(c, facts, fid),
+                        _ => captures && capture_retains(c, fid, None),
+                    };
                 }
             }
             let shift = shift as u32;
@@ -393,7 +397,7 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
         }
         sum.stores.sort_by_key(|e| e.fid);
         sum.indexed_stores = sum.stores.len();
-        changed |= update_indirect(c, &mut sum, &impls, &targets);
+        changed |= update_indirect(c, facts, &mut sum, &impls, &targets);
         if !changed && (sum.slots.changes, sum.field_writes.changes) == changes { sum.converged = true; break; }
     }
     sum.intra_edges.sort_by_key(|e| e.fid);

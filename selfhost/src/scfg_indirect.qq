@@ -2,7 +2,7 @@
 import tys.*
 import ast.*
 import safety_util;import safety_arena
-import safety_flags
+import safety_flags;import scfg_ir: is_move_ty,is_owns_ty
 import scfg_sum_util.*;import scfg_stable_records
 
 pkg ext_mut(sm *Sema,ty uint) bool:
@@ -14,13 +14,17 @@ pkg readonly_param(sm *Sema,pt uint) bool:
  if !(pt_t.kind in K_PTR,K_SLICE)||!pt_t.flag: return false
  !ext_mut(sm,pt)&&!ext_mut(sm,pt_t.a)
 
-// The first thunk parameter holds the environment. A record read must start
-// at a visible formal and end at its checked field, with no intermediate owner.
-_input_field(sm *Sema,fid uint,e Expr,info ExprInfo) bool:
- if fid==NO||info.rk!=RK_FIELD||info.r3==0||e.a>=sm.einfo.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return false
+// A record read starts at a visible formal. Skip the environment in a thunk.
+_input_field(sm *Sema,fid,first,id uint) bool:
+ e=sm.ctx.exprs[id];info=sm.einfo[id]
+ if fid==NO||info.rk!=RK_FIELD||e.a>=sm.einfo.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return false
  f=sm.fns[fid];base=sm.einfo[e.a];slot=base.r1
- if base.rk!=RK_LOCAL||slot==0||slot>=f.par_n||sm.fparams[f.par_s+slot].ty!=base.ty||!sm.is_const_ptr(base.ty): return false
- t=sm.tys[sm.tys[base.ty].a]
+ if base.rk!=RK_LOCAL||slot<first||slot>=f.par_n||sm.fparams[f.par_s+slot].ty!=base.ty: return false
+ t=sm.tys[base.ty]
+ if info.r3!=0:
+  if !sm.is_const_ptr(base.ty): return false
+  t=sm.tys[t.a]
+ elif first!=0: return false
  if t.kind!=K_STRUCT||t.a!=info.r1: return false
  row=sm.structs[t.a]
  if info.r2>=row.f_n: return false
@@ -28,7 +32,7 @@ _input_field(sm *Sema,fid uint,e Expr,info ExprInfo) bool:
  field.name==e.s&&field.ty==info.ty
 
 // Check the body before summaries converge. Even a scalar can encode an address.
-_text_operand(sm *Sema,id,depth uint,thunk uint=NO) bool:
+_text_operand(sm *Sema,id,depth uint,fid uint=NO,first uint=1) bool:
  if depth==0||id>=sm.ctx.exprs.len||id>=sm.einfo.len: return false
  info=sm.einfo[id]
  if info.ty!=T_STR&&!is_scalar_ty(sm,info.ty): return false
@@ -36,14 +40,15 @@ _text_operand(sm *Sema,id,depth uint,thunk uint=NO) bool:
  if e.kind==EK_IDENT: return info.rk==RK_LOCAL
  if e.kind in EK_INT,EK_BOOL,EK_CHAR,EK_STR: return true
  if e.kind==EK_FIELD:
-  if e.s=="len"&&sm.einfo[e.a].ty==T_STR: return _text_operand(sm,e.a,d,thunk)
-  return _input_field(sm,thunk,e,info)
- if e.kind==EK_INDEX: return sm.einfo[e.a].ty==T_STR&&_text_operand(sm,e.a,d,thunk)&&_text_operand(sm,e.b,d,thunk)
- if e.kind==EK_BINARY: return _text_operand(sm,e.b,d,thunk)&&_text_operand(sm,e.c,d,thunk)
- if e.kind in EK_UNARY,EK_CAST: return is_scalar_ty(sm,sm.einfo[e.b].ty)&&_text_operand(sm,e.b,d,thunk)
+  if e.s=="len"&&sm.einfo[e.a].ty==T_STR: return _text_operand(sm,e.a,d,fid,first)
+  return _input_field(sm,fid,first,id)
+ if e.kind==EK_INDEX: return sm.einfo[e.a].ty==T_STR&&_text_operand(sm,e.a,d,fid,first)&&_text_operand(sm,e.b,d,fid,first)
+ if e.kind==EK_BINARY: return _text_operand(sm,e.b,d,fid,first)&&_text_operand(sm,e.c,d,fid,first)
+ if e.kind in EK_UNARY,EK_CAST: return is_scalar_ty(sm,sm.einfo[e.b].ty)&&_text_operand(sm,e.b,d,fid,first)
  false
 
-_text_reader(sm *Sema,f FnInfo) bool:
+_text_reader(sm *Sema,fid uint) bool:
+ f=sm.fns[fid]
  if f.recv!=NO||f.fallible||!is_scalar_ty(sm,f.ret)||safety_util.fn_eff(f)!=0||f.req_n!=0||f.ens_n!=0: return false
  text=0
  for i..f.par_n:
@@ -108,11 +113,10 @@ pkg target_retains(sm *Sema,sum const *ScfgSum,fid uint,check_body bool) bool us
  if sum.store_n[fid]!=0||sum.fns[fid].glob_p!=0||sum.invoke_args[fid].len!=0: return true
  if (safety_util.fn_eff(f)&(EFF_MEM|EFF_STATE))!=0: return true
  if !check_body: return false
- if capture_retains(sm,f): return true
  // Matching thunks have exactly the signature's visible input types.
  for i in 1..f.par_n:
   if _input_kind(sm,sm.fparams[f.par_s+i].ty)==.fields: return !_projection_reader(sm,fid)
- false
+ _capture_retains(sm,fid)&&!_projection_reader(sm,fid)&&!_forward_reader(sm,fid)
 
 // A method on the callback input must have no writes or outgoing stores.
 // Recheck its summary as effects propagate, including calls through helpers.
@@ -175,7 +179,7 @@ _capture_use(sm *Sema,sum ?const *ScfgSum,id,depth uint,forward bool=false) bool
   f=sm.fns[ce.r1]
   if f.par_n!=n: return false
   known=if f.recv==NO: f.name in "cmp","buf_from" else: f.name in "push","push_byte","as_str"
-  text=known&&safety_util.std_short_name(sm.ctx,f.module)=="str"||_text_reader(sm,f)
+  text=known&&safety_util.std_short_name(sm.ctx,f.module)=="str"||_text_reader(sm,ce.r1)
   // An inline array can supply borrowed storage to a text or slice parameter.
   if !text:
    if f.has_trust||f.has_arena_trust||safety_util.fn_eff(f)!=0: return false
@@ -272,12 +276,12 @@ _reader_call(sm *Sema,callee uint) bool:
  if ce.rk!=RK_FN: return false
  cal=sm.fns[ce.r1]
  cmp=cal.name=="cmp"&&safety_util.std_short_name(sm.ctx,cal.module)=="str"
- cal.recv==NO&&(cmp||_text_reader(sm,cal))
+ cal.recv==NO&&(cmp||_text_reader(sm,ce.r1))
 
 _projection_reader(sm *Sema,fid uint) bool:
  f=sm.fns[fid]
  if f.cap_n!=0||safety_util.fn_eff(f)!=0: return false
- id=_reader_body(sm,f)
+ id=_reader_body(sm,fid)
  if id==NO: return false
  e=sm.ctx.exprs[id]
  if e.kind!=EK_CALL: return _text_operand(sm,id,24,fid)
@@ -289,7 +293,8 @@ _projection_reader(sm *Sema,fid uint) bool:
   if arg.is_def||!_text_operand(sm,arg.val,24,fid): return false
  true
 
-_scalar_lookup(sm *Sema,f FnInfo) bool:
+_scalar_lookup(sm *Sema,fid uint) bool:
+ f=sm.fns[fid]
  if f.body_n!=1: return false
  st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
  if st.kind!=SK_EXPR: return false
@@ -298,14 +303,87 @@ _scalar_lookup(sm *Sema,f FnInfo) bool:
  if !_reader_call(sm,e.a): return false
  _lookup_text(sm,sm.ctx.cargs[e.d].val)&&_lookup_text(sm,sm.ctx.cargs[e.d+1].val)
 
-pkg capture_retains(sm *Sema,f FnInfo,sum ?const *ScfgSum=none) bool uses alloc:
+// A helper can return early, but cannot defer a call or write outside a scalar local.
+_reader_if(sm *Sema,fid,idx,d uint) bool:
+ h=sm.ctx.ifs[idx]
+ if h.has_bind||!_reader_expr(sm,fid,h.cond,d): return false
+ if !_reader_block(sm,fid,h.th_s,h.th_n,d)||!_reader_block(sm,fid,h.eb_s,h.eb_n,d): return false
+ for i..h.el_n:
+  el=sm.ctx.elifs[h.el_s+i]
+  if el.has_bind||!_reader_expr(sm,fid,el.cond,d)||!_reader_block(sm,fid,el.b_s,el.b_n,d): return false
+ true
+
+_reader_expr(sm *Sema,fid,id,depth uint) bool:
+ if depth==0||id>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[id].ty): return false
+ d=depth-1;e=sm.ctx.exprs[id]
+ if e.kind==EK_IF: return _reader_if(sm,fid,e.a,d)
+ if e.kind!=EK_CALL: return _text_operand(sm,id,d,fid,0)
+ ce=sm.einfo[e.a]
+ if ce.rk!=RK_FN: return false
+ f=sm.fns[ce.r1]
+ if f.par_n!=sm.ctx.explicit_args(&e): return false
+ for i..f.par_n:
+  arg=sm.ctx.cargs[e.d+i]
+  if arg.is_def||!_text_operand(sm,arg.val,d,fid,0): return false
+ // Only a checked text reader may receive a borrowed field.
+ if _reader_call(sm,e.a): return true
+ if f.recv!=NO||f.fallible||f.has_trust||f.has_arena_trust||safety_util.fn_eff(f)!=0: return false
+ for i..f.par_n: if !is_scalar_ty(sm,sm.fparams[f.par_s+i].ty): return false
+ true
+
+_reader_block(sm *Sema,fid,start,n,depth uint) bool:
+ if depth==0: return false
+ d=depth-1
+ for i..n:
+  st=sm.ctx.stmts[sm.ctx.ids[start+i]]
+  val=st.a
+  if st.kind==SK_ASSIGN:
+   lhs=sm.einfo[st.a]
+   if lhs.rk!=RK_LOCAL||sm.ctx.exprs[st.a].kind!=EK_IDENT||!is_scalar_ty(sm,lhs.ty): return false
+   val=st.c
+  elif st.kind==SK_IF:
+   if !_reader_if(sm,fid,st.a,d): return false
+   continue
+  elif !(st.kind in SK_EXPR,SK_RETURN): return false
+  if !_reader_expr(sm,fid,val,d): return false
+ true
+
+// Forward the visible formals without defaults, conversions or implicit cleanup.
+_forward_reader(sm *Sema,thunk uint) bool:
+ wrapper=sm.fns[thunk]
+ if wrapper.cap_n!=0||safety_util.fn_eff(wrapper)!=0: return false
+ id=_reader_body(sm,thunk)
+ if id==NO: return false
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_CALL||sm.einfo[e.a].rk!=RK_FN: return false
+ fid=sm.einfo[e.a].r1;f=sm.fns[fid]
+ if f.recv!=NO||f.fallible||f.err_n!=0||f.has_trust||f.has_arena_trust||safety_util.fn_eff(f)!=0||f.ret!=wrapper.ret: return false
+ if f.req_n!=0||f.ens_n!=0||f.body_n==0||f.par_n==0||f.par_n!=sm.ctx.explicit_args(&e)||f.par_n+1!=wrapper.par_n: return false
+ for i..f.par_n:
+  arg=sm.ctx.cargs[e.d+i]
+  ty=sm.fparams[wrapper.par_s+1+i].ty
+  if arg.has_name||arg.is_def||!sm.is_const_ptr(ty): return false
+  inner=sm.tys[ty].a
+  base=arg.val;actual=ty
+  if sm.ctx.exprs[base].kind==EK_DEREF:
+   base=sm.ctx.exprs[base].a
+   actual=inner
+  r=sm.einfo[base]
+  if r.rk!=RK_LOCAL||r.r1!=1+i||r.ty!=ty||sm.ctx.exprs[base].kind!=EK_IDENT: return false
+  if sm.fparams[f.par_s+i].ty!=actual||sm.einfo[arg.val].ty!=actual: return false
+  if !_readonly_text_record(sm,inner)||is_move_ty(sm,inner)||is_owns_ty(sm,inner): return false
+ _reader_block(sm,fid,f.body_s,f.body_n,24)
+
+_capture_retains(sm *Sema,fid uint,sum ?const *ScfgSum=none) bool uses alloc:
+ f=sm.fns[fid]
  if f.req_n!=0||f.ens_n!=0||f.body_n==0: return true
  // Only a direct forwarding expression has no intervening capture writes.
- !_capture_block(sm,sum,f.body_s,f.body_n,24,sum==none)&&(sum!=none||!_scalar_lookup(sm,f))
+ !_capture_block(sm,sum,f.body_s,f.body_n,24,sum==none)&&(sum!=none||!_scalar_lookup(sm,fid))
 
 // A callback type can permit effects that this literal never uses. Specialize
 // only a direct wrapper with no other statements, captures or implicit calls.
-_reader_body(sm *Sema,f FnInfo) uint:
+_reader_body(sm *Sema,fid uint) uint:
+ f=sm.fns[fid]
  if f.recv!=NO||f.has_trust||f.has_arena_trust||f.fallible||f.err_n!=0||!is_scalar_ty(sm,f.ret): return NO
  if f.req_n!=0||f.ens_n!=0||f.body_n!=1: return NO
  st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
@@ -316,7 +394,7 @@ _str_ptr(sm *Sema,t uint) bool: sm.is_ptr(t)&&sm.tys[t].a==T_STR
 _literal_reader(sm *Sema,eid,fid uint) bool:
  f=sm.fns[fid];ex=sm.ctx.exprs[eid];ce=sm.einfo[ex.a]
  if ce.rk!=RK_FN||ce.r1!=fid||sm.ctx.explicit_args(&ex)!=f.par_n||f.par_n>=63: return false
- call=_reader_body(sm,f)
+ call=_reader_body(sm,fid)
  if call==NO: return false
  inner=sm.ctx.exprs[call]
  if inner.kind!=EK_CALL||sm.ctx.exprs[inner.a].kind!=EK_IDENT: return false
@@ -338,7 +416,7 @@ _literal_reader(sm *Sema,eid,fid uint) bool:
   if safety_util.arg_to_param(sm,eid,i)!=slot: continue
   arg=sm.ctx.cargs[ex.d+i].val;info=sm.einfo[arg]
   if sm.ctx.exprs[arg].kind!=EK_LAMBDA||info.rk!=RK_CLOSURE||info.r4!=0: return false
-  body=_reader_body(sm,sm.fns[info.r1])
+  body=_reader_body(sm,info.r1)
   return body!=NO&&_text_operand(sm,body,24)
  false
 
@@ -361,7 +439,7 @@ pkg collect_read_records(sm *Sema,sum *ScfgSum,targets const *safety_arena.FnPtr
    if f.fallible||f.err_n>0||f.recv!=NO||f.par_n!=2||f.ret!=T_VOID||sm.fparams[f.par_s+1].ty!=arg: continue
    x=sum.fns[fid]
    effect=(safety_util.fn_eff(f) & (EFF_MEM|EFF_STATE))!=0
-   if x.has_defer||x.glob_p!=0||sum.store_n[fid]!=0||sum.invoke_args[fid].len!=0||effect||capture_retains(sm,f,sum):
+   if x.has_defer||x.glob_p!=0||sum.store_n[fid]!=0||sum.invoke_args[fid].len!=0||effect||_capture_retains(sm,fid,sum):
     found=false
     break
    found=true

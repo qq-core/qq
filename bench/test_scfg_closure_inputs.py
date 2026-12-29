@@ -124,7 +124,8 @@ run() uint:
     for case in build_cases():
         if case.name in selected:
             yield case, [selected.pop(case.name)]
-    assert not selected, selected
+    if selected:
+        raise AssertionError(selected)
 
 
 def record_reads():
@@ -143,6 +144,8 @@ width(s str,n uint=1) uint: s.len+n
     # Every matching body must qualify, in either declaration order.
     for name, head, expr, accepted, ordinary in (
         ("explicit", "", "width(r.name,r.rank)", True, True),
+        ("return", "", "{ return r.name.len }", True, True),
+        ("return_default", "", "{ return width(r.name) }", False, True),
         ("default", "", "width(r.name)", False, True),
         ("child", "", "r.other[0].len", False, True),
         ("capture", "n uint", "r.rank+n", False, True),
@@ -154,6 +157,42 @@ width(s str,n uint=1) uint: s.len+n
             yield case, [] if accepted else [(8, 2)], ordinary
 
 
+def forwarded_records():
+    header = """import std/str
+mut count=0
+struct Row: name str,rank uint
+visit(cb Fn(const *Row,const *Row) int) int:
+ bytes byte[1]=[65]
+ a=Row{bytes as str,1}
+ b=Row{"x",2}
+ cb(&a,&b)
+"""
+    body = """order(a,b Row) int:
+ c=str.cmp(a.name,b.name)
+ if c!=0: return c
+ if a.rank!=b.rank: return if a.rank>b.rank: 1 else: -1
+ 0
+read() int: visit(|a,b| order(*a,*b))
+"""
+    ptr = body.replace("a,b Row", "a,b const *Row").replace("order(*a,*b)", "order(a,b)")
+    peer = "opaque(a,b const *Row,n int=0) int: n\npeer() int: visit(|a,b| opaque(a,b))\n"
+    # Instantiating a vector of the same type populates the cleanup cache.
+    # It must not change the result for the unrelated call in visit.
+    vector = "extra() uses alloc:\n use rows=vec.new<Row>()\n _=rows.len\n"
+    for name, text, accepted in (
+        ("value", header + body, True),
+        ("pointer", header + ptr, True),
+        ("vector", "import std/vec\n" + header + body + vector, True),
+        ("close", header + "Row.close(): rank=0\n" + ptr, False),
+        ("default", header + peer, False),
+        ("peer", header + ptr + peer, False),
+        ("nested_defer", header + ptr.replace(": 1 else:", " { defer { _=a.rank }; 1 } else:"), False),
+        ("temporary", header + 'struct View: name str\nView.close(): name=""\n' + ptr.replace("a.name", "View{a.name}.name"), False),
+    ):
+        site = [] if accepted else [(text.splitlines().index(" cb(&a,&b)") + 1, 2)]
+        yield Case(f"forwarded_{name}", "temporal", "check", "pass" if accepted else "err:E122", text), site, True
+
+
 def check(binaries, folder, case, expected, ordinary_pass):
     (folder / "main.qq").write_text(case.code)
     reports, direct = [], []
@@ -162,20 +201,23 @@ def check(binaries, folder, case, expected, ordinary_pass):
         report, _ = run(compiler, "main.qq", ordinary_pass, cwd=folder)
         reports.append(report)
         rows, marker, _ = invoke(compiler, case, "main.qq", folder, ROOT, (), 120, require_solver_work=True)
-        assert marker["frontend_ok"] and marker["complete"], (case.name, marker)
+        if not marker["frontend_ok"] or not marker["complete"]:
+            raise AssertionError((case.name, marker))
         local = [r for r in rows if r["file"] == "main.qq"]
-        assert [(r["code"], r["line"], r["col"]) for r in local] == [
-            (code, line, col) for line, col in expected
-        ], (case.name, compiler, local)
-        assert [(r["code"], r["primary"]["line"], r["primary"]["col"]) for r in report["findings"]] == [
-            (code, line, col) for line, col in expected
-        ], (case.name, compiler, report["findings"])
+        sites = [(code, line, col) for line, col in expected]
+        if [(r["code"], r["line"], r["col"]) for r in local] != sites:
+            raise AssertionError((case.name, compiler, local, sites))
+        shadow = [(r["code"], r["primary"]["line"], r["primary"]["col"]) for r in report["findings"]]
+        if shadow != sites:
+            raise AssertionError((case.name, compiler, shadow, sites))
         if code == "E130":
             for row in local:
-                assert row["binding"]["line"] < row["line"] and row["mutation"]["line"] == row["line"], row
+                if row["binding"]["line"] >= row["line"] or row["mutation"]["line"] != row["line"]:
+                    raise AssertionError(row)
         direct.append((local, marker))
     compare(*reports)
-    assert direct[0] == direct[1], (case.name, direct)
+    if direct[0] != direct[1]:
+        raise AssertionError((case.name, direct))
 
 
 def main():
@@ -185,11 +227,13 @@ def main():
     parser.add_argument("-k", "--filter", default="")
     args = parser.parse_args()
     binaries = args.stage0.resolve(), args.selfhost.resolve()
-    assert not binaries[0].samefile(binaries[1])
+    if binaries[0].samefile(binaries[1]):
+        parser.error("use different compilers")
     # Ordinary safety does not see through a separately captured writer.
     inputs = ((case, site, not site or case.name.endswith("writer")) for case, site in cases())
-    selected = [row for row in (*inputs, *record_reads()) if args.filter in row[0].name]
-    assert selected
+    selected = [row for row in (*inputs, *record_reads(), *forwarded_records()) if args.filter in row[0].name]
+    if not selected:
+        parser.error("no matching cases")
     with tempfile.TemporaryDirectory(prefix="closure_inputs_") as folder:
         for case, site, ordinary_pass in selected:
             check(binaries, Path(folder), case, site, ordinary_pass)
