@@ -298,7 +298,7 @@ impl Checker<'_> {
         if super::reflect::is_any_type_prop(name) && self.is_const_type_node(arena, mi, base, &ctx.type_subst) {
             return true;
         }
-        if matches!(name, "len" | "size" | "align") && self.const_shape_value(arena, ctx, base, variants) {
+        if matches!(name, "len" | "size" | "align" | "has_close") && self.const_shape_value(arena, ctx, base, variants) {
             return true;
         }
         match arena.get_expr(base).0 {

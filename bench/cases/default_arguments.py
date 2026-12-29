@@ -205,6 +205,7 @@ unused_positional<T>(tag T, value WrappedOpt=WrappedOpt{.{2,7}}): return
         "fieldless_enum_record_default", "cap", "run", "pass",
         """import modes
 enum Local: closed, active(uint)
+Local.close(): return
 CHOSEN modes.Mode=modes.Mode.closed
 enum Flag<T>: off, on
 struct Leaf: mode ?modes.Mode, fallback modes.Mode, flag Flag<byte>
@@ -214,7 +215,10 @@ choose(p Plan=.{enabled=modes.Mode.active==.active,leaf=.{mode=.active},primary=
  p.primary
 empty(p Plan=Plan{}) modes.Mode: p.leaf.fallback
 read_flag(leaf Leaf=.{flag=.on}) Flag<byte>: leaf.flag
+check_close(p Plan=.{enabled=modes.Mode.closed.has_close}, local bool=Local.closed.has_close):
+ assert(!p.enabled && local)
 main():
+ check_close()
  assert(choose()==modes.Mode.active && empty()==modes.Mode.closed)
  assert(read_flag()==Flag<byte>.on)
  assert(choose(Plan{primary=modes.Mode.closed})==modes.Mode.closed)
@@ -238,10 +242,11 @@ enum Closing: idle, active
 Closing.close(): return
 struct Owns: mode Closing
 owner(p Owns=Owns{mode=.active}): return
+runtime(b bool=next().has_close): return
 """,
-        min_count=5,
+        min_count=6,
         must_contain=(":4:17: error[E108]", ":5:18: error[E108]", ":8:23: error[E108]",
-                      ":9:21: error[E108]", ":13:14: error[E108]"),
+                      ":9:21: error[E108]", ":13:14: error[E108]", ":14:16: error[E108]"),
         selfhost_strict=True,
     ),
     Case(
