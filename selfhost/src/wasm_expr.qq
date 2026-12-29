@@ -13,10 +13,10 @@ emit_into_fp(g *WGen, eid, ty, off uint) uses alloc mem:
 emit_store_val(g *WGen, eid, ty uint) uses alloc mem:
  t = g.sm.tys[ty]
  if t.kind == tys.K_INT && t.a < 64 && drop_plan.expr_acts(g.sm, eid).1 == 0 && !drop_plan.has_temp(g.sm, eid):
-  ex = g.sm.ctx.exprs[eid]; ei = g.sm.einfo[eid]
-  if ex.kind == EK_CAST && g.sm.tys[g.sm.einfo[ex.b].ty].kind == tys.K_INT { emit_store_val(g, ex.b, ty); return }
+  ex = g.sm.ctx.exprs[eid]; ei = g.sm.einfo[eid]; et = g.sm.tys[ei.ty]
+  if ex.kind == EK_CAST && et.kind == tys.K_INT && et.a >= t.a && g.sm.tys[g.sm.einfo[ex.b].ty].kind == tys.K_INT { emit_store_val(g, ex.b, ty); return }
   if ex.kind == EK_BINARY && ex.a == BO_AND { rc = wasm_reg.const_u64(g.sm, ex.c); m = (1 << t.a) - 1; if rc.ok && (rc.v & m) == m { emit_val(g, ex.b, NO); return } }
-  if ei.ty != ty && g.sm.tys[ei.ty].kind == tys.K_INT { emit_val(g, eid, NO); return }
+  if ei.ty != ty && et.kind == tys.K_INT { emit_val(g, eid, NO); return }
  emit_coerce(g, eid, ty, NO)
 
 is_addr(g *WGen, eid uint) bool { ex = g.sm.ctx.exprs[eid]; k = ex.kind; ei = g.sm.einfo[eid]; if k == EK_CAST && ei.ty == g.sm.einfo[ex.b].ty { return is_addr(g, ex.b) }; ei.rk != tys.RK_CONST_STR && !(ei.rk == tys.RK_CAPTURE && ei.r2 != 0) && (k == EK_IDENT || k == EK_FIELD || (k == EK_INDEX && !ex.flag) || k == EK_DEREF) }
