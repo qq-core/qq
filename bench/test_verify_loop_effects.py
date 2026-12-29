@@ -131,6 +131,31 @@ EXPECTED = {
     True: b"6\n6\n6\n6\n6\n2\n2\n2\n4\n1\n8\n",
 }
 
+SLICE_GUARDED = """\
+slice_tail(a []uint, i uint, take bool) uint req i <= a.len:
+ if take:
+  a[..i]
+  return 0
+ return 1
+
+main() uint:
+ a = [1, 2, 3]
+ slice_tail(a, 3, true)
+"""
+
+SLICE_CONTROL = """\
+slice_tail(a []uint, i uint, take bool) uint:
+ if take:
+  a[..i]
+  return 0
+ return 1
+
+main() uint:
+ a = [1, 2, 3]
+ i = a.len + 1
+ slice_tail(a, i, true)
+"""
+
 
 def invoke(*command, work, settings):
     completed = subprocess.run(command, cwd=work, env=settings, capture_output=True, timeout=30)
@@ -164,6 +189,18 @@ def check_report(qq, source, work, settings):
 
 def check_runtime(qq, source, work, settings):
     probe = build_probe(qq, ROOT, work, settings, direct=True)
+    guarded = work / "slice_guarded.qq"
+    control = work / "slice_control.qq"
+    guarded.write_text(SLICE_GUARDED, encoding="utf-8")
+    control.write_text(SLICE_CONTROL, encoding="utf-8")
+    guarded_proof = build_receipt(qq, probe, "x86_64-linux", guarded,
+                                  work / "slice_guarded", settings)
+    control_proof = build_receipt(qq, probe, "x86_64-linux", control,
+                                  work / "slice_control", settings)
+    if (guarded_proof["bounds_proved"], guarded_proof["bounds_retained"]) != (1, 0):
+        raise ValueError(f"checked slice was not elided {guarded_proof}")
+    if (control_proof["bounds_proved"], control_proof["bounds_retained"]) != (0, 1):
+        raise ValueError(f"unchecked slice lost its retained check {control_proof}")
     output = work / "loop-effects"
     for release, expected in EXPECTED.items():
         proof = build_receipt(qq, probe, "x86_64-linux", source, output, settings, release=release, cwd=work)

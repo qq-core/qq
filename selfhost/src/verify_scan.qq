@@ -7,6 +7,11 @@ import verify_ip.*
 import verify_fields: is_sl_ty
 import verify: Ver
 
+pkg checked_slice(v *Ver,base,lo,hi uint) bool:
+ if v.div_only||(lo==NO&&hi==NO): return false
+ bt=v.sm.einfo[base].ty
+ v.sm.tys[bt].kind==K_ARRAY||is_sl_ty(v.sm,bt)
+
 pkg chk_ex(v *Ver,id uint) bool:
  cur=id
  while cur!=NO:
@@ -40,9 +45,7 @@ pkg chk_ex(v *Ver,id uint) bool:
    if chk_ex(v,ea): return true
    cur=eb;continue
   if k==EK_SLICE:
-   if !v.div_only&&(eb!=NO||ec!=NO):
-    bt=v.sm.einfo[ea].ty
-    if v.sm.tys[bt].kind==K_ARRAY||is_sl_ty(v.sm,bt): return true
+   if checked_slice(v,ea,eb,ec): return true
    if chk_ex(v,ea)||chk_ex(v,eb): return true
    cur=ec;continue
   if k==EK_COALESCE {if chk_ex(v,ea): return true;cur=eb;continue}
@@ -332,7 +335,9 @@ pkg no_obs_ex(v *Ver,nloc,id uint) bool:
   if k==EK_UNARY||k==EK_CAST {cur=eb;continue}
   if k==EK_FIELD||k==EK_DEREF||k==EK_ADDROF||k==EK_TRY {cur=ea;continue}
   if k==EK_BINARY {if (ea in BO_DIV,BO_REM)||!no_obs_ex(v,nloc,eb): return false;cur=ec;continue}
-  if k==EK_SLICE {if !no_obs_ex(v,nloc,ea)||!no_obs_ex(v,nloc,eb): return false;cur=ec;continue}
+  if k==EK_SLICE:
+   if checked_slice(v,ea,eb,ec)||!no_obs_ex(v,nloc,ea)||!no_obs_ex(v,nloc,eb): return false
+   cur=ec;continue
   if k==EK_IN:
    if !no_obs_ex(v,nloc,ea): return false
    for i..ec:
