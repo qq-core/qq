@@ -8,13 +8,13 @@ import std/vec
 const BANK_SIZE uint=64
 const STACK_BASE uint=2*BANK_SIZE
 
-pkg struct Transfers:
+struct Transfers:
  words uint
  work Vec<uint>
  pairs,moves Vec<Move>
  needs_temp bool
 
-pkg prepare(p const *Plan) Transfers uses alloc:
+prepare(p const *Plan) Transfers uses alloc:
  n=STACK_BASE+p.words
  Transfers{words=p.words work=vec.zeros<uint>(2*n)}
 
@@ -30,7 +30,7 @@ _id(h Home,words uint,fp bool) ?uint:
  none
 
 /// Decode a scheduled location. The cycle word has stack index words.
-pkg location(id uint) Home:
+location(id uint) Home:
  if id<BANK_SIZE: return Home{kind=.gp index=id}
  if id<STACK_BASE: return Home{kind=.fp index=id-BANK_SIZE}
  Home{kind=.stack index=id-STACK_BASE}
@@ -47,7 +47,7 @@ Transfers._pair(src,dst Home,fp bool) bool uses alloc:
 /// all other inputs needed by that edge. An edge without an implicit parameter
 /// has no incoming home. A dead parameter can omit its incoming home. A word
 /// location and the optional cycle word each hold a full initialized word.
-pkg Transfers.edge(m const *Mir,p const *Plan,block,arm uint,incoming ?Home=none) ?Span uses alloc:
+Transfers.edge(m const *Mir,p const *Plan,block,arm uint,incoming ?Home=none) ?Span uses alloc:
  if p.words!=words||block>=m.blocks.len: return none
  b=m.blocks[block]
  if arm>=successor_count(b.term): return none

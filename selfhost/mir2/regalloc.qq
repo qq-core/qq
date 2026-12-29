@@ -5,15 +5,15 @@ import storage: Storage,FUNCTION
 import liveness: Lifetime,measure
 import std/vec
 
-pkg struct Bank:
+struct Bank:
  regs,preserved uint
 
-pkg struct RegisterFile:
+struct RegisterFile:
  gp,fp Bank
 
-pkg enum HomeKind: absent,gp,fp,stack
+enum HomeKind: absent,gp,fp,stack
 
-pkg struct Home:
+struct Home:
  kind HomeKind
  index uint
 
@@ -27,14 +27,14 @@ pkg struct Save:
  value,at,slot uint
  from Home
 
-pkg struct Plan:
+struct Plan:
  assignments Vec<Assignment>
  saves Vec<Save>
  blocks Vec<Span>
  words,saved_gp,saved_fp uint
 
 /// Read a home after the saves at this site. A definition starts after its input reads.
-pkg Plan.home_at(value,site uint) Home:
+Plan.home_at(value,site uint) Home:
  a=assignments[value]
  if at=a.split:
   if site>=at: return Home{kind=.stack index=a.slot}
@@ -114,7 +114,7 @@ _function_value(m const *Mir,b Block,id uint,layouts ?const *Storage) bool:
 /// Place, view and aggregate representations and ABI transfers are separate.
 /// Values in caller-saved registers spill at the first clobber they cross.
 /// A spilled value stays in its frame word for the rest of its lifetime.
-pkg scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none) ?Plan uses alloc:
+scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none) ?Plan uses alloc:
  if (file.gp.preserved&~file.gp.regs)!=0||(file.fp.preserved&~file.fp.regs)!=0: return none
  use life=measure(m,layouts) else: return none
  p=Plan{assignments=vec.filled(m.code.len,Assignment{}) blocks=vec.with_cap<Span>(m.blocks.len)}
