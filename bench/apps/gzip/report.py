@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from apps.flagship import parse_build_json
+from apps.flagship import parse_build_json, valid_mount_record
 from apps.gzip import isolation
 from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, gnu_args, inline_stage,
                                 native_args, python_codec)
@@ -137,6 +137,11 @@ def replay(report, *, require_isolation=False):
         require(positive(item["bytes"]) and is_sha256(item["sha256"]), "invalid input identity")
     if operation == "compress":
         require(timed == source, "compression input mismatch")
+    if "storage" in report:
+        mounts = report["storage"]
+        require(isinstance(mounts, dict) and set(mounts) == {"input", "timed_input", "output"}
+                and all(value is None or valid_mount_record(value) for value in mounts.values()),
+                "invalid gzip mount metadata")
 
     programs, hashes = report["programs"], report["sha256"]
     require(isinstance(programs, dict) and isinstance(hashes, dict) and len(programs) >= 2 and "qq" in programs,

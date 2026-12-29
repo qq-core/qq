@@ -283,12 +283,27 @@ def mount_identity(path):
             for line in mounts:
                 if line.startswith(mount_id + b" "):
                     mount, filesystem = line.split(b" - ", 1)
+                    fs_type, _, super_options = filesystem.rstrip(b"\n").split(None, 2)
                     parts = mount.split(b" ", 6)
-                    return dict(mount_id=int(mount_id), device=parts[2].decode(),
-                                filesystem=filesystem.split()[0].decode(), vfs_options=parts[5].decode().split(","))
+                    # Filesystem options can change while the mount ID and per-mount flags stay fixed.
+                    return dict(mount_id=int(mount_id), device=parts[2].decode(), filesystem=fs_type.decode(),
+                                vfs_options=parts[5].decode().split(","),
+                                super_options_sha256=hashlib.sha256(super_options).hexdigest())
     finally:
         os.close(fd)
     raise ValueError(f"cannot identify measurement mount for {path}")
+
+
+def valid_mount_record(mount):
+    if not isinstance(mount, dict):
+        return False
+    mount_id, device, fs_type, options = (mount.get(key) for key in ("mount_id", "device", "filesystem", "vfs_options"))
+    fingerprint = mount.get("super_options_sha256")
+    return (type(mount_id) is int and mount_id > 0 and isinstance(device, str)
+            and isinstance(fs_type, str) and bool(fs_type)
+            and isinstance(options, list) and bool(options) and all(isinstance(option, str) for option in options)
+            and ("super_options_sha256" not in mount or
+                 isinstance(fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", fingerprint) is not None))
 
 
 def _observe(pid, done):

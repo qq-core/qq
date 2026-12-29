@@ -79,6 +79,20 @@ def recorded(operation="decompress", rounds=12, *, schema=1, arms=("zlib-ng-nati
 
 
 class GzipReportTest(unittest.TestCase):
+    def test_saved_mount_identity(self):
+        report = recorded(schema=2)
+        expected = replay(report)
+        mount = dict(mount_id=41, device="8:1", filesystem="ext4", vfs_options=["rw", "relatime"])
+        report["storage"] = dict(input=mount, timed_input=None, output=dict(mount))
+        self.assertEqual(replay(report), expected)
+        mount["super_options_sha256"] = "a" * 64
+        self.assertEqual(replay(report), expected)
+        for invalid in (None, True, "a" * 63, "data=ordered"):
+            with self.subTest(invalid=invalid):
+                mount["super_options_sha256"] = invalid
+                with self.assertRaisesRegex(ValueError, "invalid gzip mount metadata"):
+                    replay(report)
+
     def test_replay_uses_recorded_order_and_saved_samples(self):
         report = json.loads(json.dumps(recorded(), sort_keys=True))
         self.assertEqual(replay(report), dict(operation="decompress", rounds=12, balanced=True,

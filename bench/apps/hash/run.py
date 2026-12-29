@@ -20,7 +20,7 @@ from hash_references import (GROUPS, REFERENCE_MANIFEST, copy_references, read_r
                              valid_library_records, verify_references)
 from hash_report import digest, tree_fingerprint
 
-from apps.flagship import check_compiler, check_qq, mount_identity, source_revision, vmhwm
+from apps.flagship import check_compiler, check_qq, mount_identity, source_revision, valid_mount_record, vmhwm
 
 BIN_NAMES = GROUPS["full"]
 MODES = ("--no-fsync", "--durable")
@@ -348,12 +348,8 @@ def validate_sample_coverage(data):
     mounts = data.get("storage")
     if not isinstance(mounts, dict) or set(mounts) != {"input_root", "output"}:
         raise ValueError("missing measurement mounts")
-    for mount in mounts.values():
-        if (not isinstance(mount, dict) or type(mount.get("mount_id")) is not int or mount["mount_id"] <= 0
-                or not isinstance(mount.get("device"), str) or not isinstance(mount.get("filesystem"), str)
-                or not mount["filesystem"] or not isinstance(mount.get("vfs_options"), list)
-                or not mount["vfs_options"] or not all(isinstance(option, str) for option in mount["vfs_options"])):
-            raise ValueError("invalid measurement mount metadata")
+    if not all(map(valid_mount_record, mounts.values())):
+        raise ValueError("invalid measurement mount metadata")
     memory = data.get("vmhwm_kib")
     if not isinstance(memory, dict) or set(memory) != set(GROUPS[data["group"]]):
         raise ValueError("missing VmHWM measurements")

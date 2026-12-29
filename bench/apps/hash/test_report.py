@@ -111,8 +111,8 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(set(storage), set(devices))
         for role, mount in storage.items():
             self.assertEqual(mount["device"], devices[role])
-            self.assertTrue(mount["filesystem"])
-        changed = dict(storage["output"], mount_id=storage["output"]["mount_id"] + 1)
+            self.assertRegex(mount.get("super_options_sha256", ""), r"^[a-f0-9]{64}$")
+        changed = dict(storage["output"], super_options_sha256="0" * 64)
         reads = [storage["input_root"], storage["output"], storage["input_root"], changed]
         with patch.object(run, "mount_identity", side_effect=reads):
             with self.assertRaisesRegex(ValueError, "mounts changed"):
