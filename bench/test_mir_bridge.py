@@ -60,6 +60,46 @@ def check(qq, runner, folder, slot):
             raise ValueError("\n".join(diff_lines(src.name, reference, label, actual)))
 
 
+def check_ctz(qq, runner, folder):
+    src = folder / "ctz.qq"
+    src.write_text('''probe(x,a,b,k uint) uint: ctz(x)+(ctz(x^k)<<7)+(x>>k)+a+b
+checked(x,d uint) uint: ctz(x/d)
+main() uses io:
+ f fn(uint,uint,uint,uint) uint=probe
+ g fn(uint,uint) uint=checked
+ if arg(1)=="trap":
+  print_u(g(1,arg(2).len))
+  return
+ for i..65:
+  x=if i==64: 0 else: 1<<i
+  print_u(f(x,i,17,0))
+  print_u(f(0,i,19,x))
+  print_u(f(x,i,23,x))
+  print_u(g(x,1))
+''', encoding="utf-8")
+    reference = []
+    for i in range(65):
+        x = 0 if i == 64 else 1 << i
+        reference.extend((i * 130 + x + 17, 83 + i * 129, 8215 + 2 * i + (x >> (x & 63)), i))
+    expected = "".join(f"{n}\n" for n in reference)
+    flags = ("build", "--release", "-t", TARGET, "--verify-output")
+    for mode, opts in (("direct", ()), ("mir", ("--mir",)), ("stripped", ("--mir", "--strip-traps"))):
+        exe = folder / f"ctz-{mode}"
+        args = [str(qq), *flags, *opts, "--timings", "-o", str(exe), str(src)]
+        rc, out, err, expired = run_cmd(args, 90, ROOT)
+        count = 2 if opts else 0
+        selected = [str(count)] if opts else []
+        if rc or expired or out or re.findall(r"^mir: (\d+) functions?$", err, re.M) != selected:
+            raise ValueError(f"{exe.name} expected {count} MIR bodies, exit={rc} timeout={expired}\n{out}{err}")
+        actual = run(*runner, exe)
+        if actual != expected:
+            raise ValueError("\n".join(diff_lines(src.name, expected, mode, actual)))
+        trap = "qq trap 0x10\n" if mode == "stripped" else "qq trap 0x10 (div0) at ctz.qq:2\n"
+        result = run_cmd([*runner, str(exe), "trap"], 10, ROOT)
+        if result != (1, "", trap, False):
+            raise ValueError(f"{exe.name} expected exact division trap, got {result!r}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -74,7 +114,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq_mir_bridge_") as folder:
         for slot in (5, 6):
             check(args.qq.resolve(), runner, Path(folder), slot)
+        check_ctz(args.qq.resolve(), runner, Path(folder))
     print("MIR, direct and C11 agree for register and stack record arguments")
+    print("MIR and direct agree for 260 trailing-zero results and exact division traps")
 
 
 if __name__ == "__main__":
