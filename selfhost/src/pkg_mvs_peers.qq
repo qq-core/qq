@@ -5,76 +5,6 @@ import std/bytes;import std/owned_map
 
 pkg struct VersionMove: item,release uint
 
-// Mark each memo row unseen (0), queued (1), or awaiting bounds (slot + 2).
-struct RangeWalk: reached,pending Vec<uint>,bounds Vec<Vec<str>>
-RangeWalk.close() uses alloc {reached.close();pending.close();bounds.close()}
-
-RangeWalk.edges(edges const *Vec<Dep>,active const *map.StrMap) uses alloc:
- for d in *edges:
-  row=active.get(d.name) else continue
-  if row==ast.NO: continue
-  slot=reached[row]
-  if slot==0 {reached[row]=1;pending.push(row)}
-  elif slot>=2&&d.kind==SPEC_VER: bounds[slot-2].push(str.trim(d.val))
-
-pkg range_trials(plan const *pkg_mvs.Plan,group const []uint,roots const *Vec<Dep>,
- memo const *Vec<pkg_resolve.Prepared>,active const *map.StrMap,
- trials *Vec<VersionMove>,err *str,held uint=0) bool uses io alloc:
- if !plan.budget.check(err): return false
- walk=RangeWalk{reached=vec.zeros<uint>(memo.len)}
- for j..group.len:
-  if row=active.get(plan.items[group[j]].name): if row!=ast.NO: walk.reached[row]=j+2
-  walk.bounds.push(vec.new<str>())
- walk.edges(roots,active)
- held_rows=vec.zeros<bool>(group.len);head=0;start=trials.len
- while true:
-  while head<walk.pending.len:
-   if !plan.budget.check(err): return false
-   walk.edges(&memo[walk.pending[head]].children,active);head++
-  trials.truncate(start)
-  for j..group.len:
-   bounds=&walk.bounds[j]
-   if bounds.len==0: continue
-   if !plan.budget.check(err): return false
-   i=group[j];s=&plan.items[i]
-   if held_rows[j]:
-    if !s.accepts(bounds) {trials.truncate(start);return plan.budget.check(err)}
-    bounds.clear();continue
-   pool.sort_strs(bounds);pool.dedup_strs(bounds)
-   next=1
-   if !s.pin_matches(bounds):
-    best=if bounds.len==s.reqs.len: ast.NO else: s.best(bounds)
-    if best==ast.NO {trials.truncate(start);return plan.budget.check(err)}
-    next=best+2
-   if next!=s.selected: trials.push(VersionMove{item=i release=next})
-   elif group.len>1&&(held==j+1||!s.has_index_alternative(bounds)):
-    // Keep collecting later incoming bounds even after expanding this parent.
-    if row=active.get(s.name): if row!=ast.NO {bounds.clear();held_rows[j]=true;walk.pending.push(row)}
-  if head==walk.pending.len: return plan.budget.check(err)
-
-// Zero is unused, ast.NO reserves a parent and other entries store a release.
-struct PeerMoves: rows Vec<uint>
-
-PeerMoves.close() uses alloc: rows.close()
-
-PeerMoves.add(parent uint,moves const []VersionMove):
- if moves.len==0: return
- if rows[parent]!=0: return
- for m in moves:
-  if m.item==parent||(rows[m.item]!=0&&rows[m.item]!=m.release): return
- rows[parent]=ast.NO
- for m in moves: rows[m.item]=m.release
-
-PeerMoves.batch(group const []uint) Vec<uint> uses alloc:
- batch=vec.new<uint>()
- for i in group: if rows[i]!=0&&rows[i]!=ast.NO: batch.push(i)
- batch
-
-PeerMoves.matches(moves const []VersionMove,count uint) bool:
- if moves.len!=count: return false
- for m in moves: if rows[m.item]!=m.release: return false
- true
-
 OFFER_CHOICE_BYTES=16
 
 // Plan positions and registry release numbers are stable across projections.
@@ -120,23 +50,6 @@ pkg PeerSearch.take_conflict(plan const *pkg_mvs.Plan,issue str) bool uses alloc
   return true
  abandon_offer()
  false
-
-// Recheck the whole batch with every surviving parent's constraints.
-pkg peer_moves(plan const *pkg_mvs.Plan,group const []uint,roots const *Vec<Dep>,
- memo const *Vec<pkg_resolve.Prepared>,active const *map.StrMap,err *str) Vec<VersionMove> uses io alloc:
- peers=PeerMoves{rows=vec.zeros<uint>(plan.items.len)}
- trials=vec.new<VersionMove>()
- for j..group.len:
-  moves=vec.new<VersionMove>()
-  if !range_trials(plan,group,roots,memo,active,&moves,err,j+1): return vec.new<VersionMove>()
-  peers.add(group[j],moves[..])
-  if moves.len>trials.len: trials=moves
- batch=peers.batch(group)
- if batch.len>trials.len:
-  moves=vec.new<VersionMove>()
-  if !range_trials(plan,batch[..],roots,memo,active,&moves,err): return vec.new<VersionMove>()
-  if peers.matches(moves[..],batch.len): trials=moves
- trials
 
 // Each prepared parent contributes bounds only when its release is chosen.
 // Root bounds have no parent bit. Cache each intersection across orderings.

@@ -1,6 +1,7 @@
 /// Registry choices persist across graph passes. Requirements come only from reachable parents.
 
 import pkg_lock.*;import pkg_manifest.*;import pkg_mvs_fixed;import pkg_mvs_peers.*
+import pkg_mvs_ranges.*
 import pkg_mvs_round.*;import pkg_resolve;import pkg_source;import pool.*
 
 MAX_RESOLVE_REQUESTS=MAX_RESOLVE_PACKAGES * 2
