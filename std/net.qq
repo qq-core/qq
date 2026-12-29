@@ -2,7 +2,7 @@
 
 import std/_reactor as reactor
 import std/cell
-import std/io
+import std/_tcp_fd as tcp
 import std/par
 import std/rand
 pub import std/net_udp: UdpAddr,Datagram,UdpSocket,udp_addr,udp_bind
@@ -14,12 +14,6 @@ const DEFAULT_IO_TIMEOUT_MS=30_000
 /// Largest caller-selected network phase budget (24 hours).
 const MAX_IO_TIMEOUT_MS=86_400_000
 const _UMAX=0xffff_ffff_ffff_ffff
-// read_fd and write_fd use the same would-block result on socket backends.
-const _FD_WOULD_BLOCK=-11
-
-_has_nul(s str) bool:
- for c in s: if c==0: return true
- false
 
 /// Owned TCP stream handle.
 struct TcpStream: fd int;nonblock bool;open bool
@@ -39,18 +33,8 @@ connect_timeout(host str,port uint,timeout_ms int,write_first bool=false) TcpStr
 pkg TcpStream.take() TcpStream {out=TcpStream{=fd =nonblock =open};fd=-1;open=false;nonblock=false;out}
 
 _connect(host str,port uint,write_first bool,timeout_ms int) TcpStream!net uses net:
- host.len>0&&!_has_nul(host)&&port>0&&port<=65535 else net
- fd=tcp_connect(host,port,write_first,timeout_ms)
- fd>=0 else net
+ fd=tcp.connect(host,port,write_first,timeout_ms)?
  TcpStream{=fd open=true}
-
-TcpStream._read_once(buf bytes) uint!net|wouldblock uses io:
- open&&fd>=0 else net
- if buf.len==0: return 0
- r=io.read_span(fd as uint,buf)
- if r==_FD_WOULD_BLOCK: fail wouldblock
- r>=0&&(r as uint)<=buf.len else net
- r as uint
 
 /// Reads up to `n` bytes and returns the count, including zero at EOF.
 TcpStream.read(buf *byte,n uint) uint!net uses io mem:
@@ -60,24 +44,16 @@ TcpStream.read(buf *byte,n uint) uint!net uses io mem:
 
 /// Reads up to buf.len bytes. Zero means EOF or an empty buffer.
 TcpStream.read_into(buf bytes) uint!net uses io:
- _read_once(buf) !_: fail net
+ tcp.read_once(fd,open,buf) !_: fail net
 
 /// Reads from a stream configured with `set_nonblock(true)`.
 /// Returns `wouldblock` when a read would wait. Zero means EOF or an empty buffer.
 TcpStream.try_read_into(buf bytes) uint!net|wouldblock uses io:
  nonblock else net
- _read_once(buf)?
+ tcp.read_once(fd,open,buf)?
 
 /// Fills the buffer under the default 30-second deadline, or fails with `eof` on an early close.
 TcpStream.read_exact(buf bytes)!net|eof uses io net: read_exact_timeout(buf,DEFAULT_IO_TIMEOUT_MS)?
-
-TcpStream._write_once(s str) uint!net|wouldblock uses io:
- open&&fd>=0 else net
- if s.len==0: return 0
- r=io.write_span(fd as uint,s)
- if r==_FD_WOULD_BLOCK: fail wouldblock
- r>=0&&(r as uint)<=s.len else net
- r as uint
 
 /// Writes up to `n` bytes and returns the count, which can be short.
 TcpStream.write(buf const *byte,n uint) uint!net uses io mem:
@@ -90,13 +66,13 @@ _clamp_ms(ms int) int: if ms<0: -1 elif ms>0x7fff_ffff: 0x7fff_ffff else: ms
 
 /// Writes up to `s.len` bytes and returns the count. Empty input returns zero on an open stream.
 TcpStream.write_some(s str) uint!net uses io:
- _write_once(s) !_: fail net
+ tcp.write_once(fd,open,s) !_: fail net
 
 /// Writes up to `s.len` bytes to a stream configured with `set_nonblock(true)`.
 /// Returns `wouldblock` when a write would wait. Empty input returns zero on an open stream.
 TcpStream.try_write_some(s str) uint!net|wouldblock uses io:
  nonblock else net
- _write_once(s)?
+ tcp.write_once(fd,open,s)?
 
 /// Sends the full string under the default 30-second deadline and returns its byte length.
 TcpStream.write_str(s str) uint!net uses io net: write_str_timeout(s,DEFAULT_IO_TIMEOUT_MS)?
@@ -106,8 +82,7 @@ TcpStream.write_bytes(buf bytes) uint!net uses io net: write_str(buf as str)?
 
 /// Enables or disables nonblocking I/O on the stream.
 TcpStream.set_nonblock(nb bool)!net uses net:
- open&&fd>=0 else net
- fd_set_nonblock(fd,nb)>=0 else net
+ tcp.set_nonblock(fd,open,nb)?
  nonblock=nb
 
 // The three single-element arrays stay live for the entire poll.
@@ -249,9 +224,7 @@ struct TcpListener: fd int,open bool
 
 /// Starts a TCP listener, letting the OS choose a port when `port` is zero.
 listen(host str,port uint) TcpListener!net uses net:
- !_has_nul(host)&&port<=65535 else net
- fd=tcp_listen(host,port)
- fd>=0 else net
+ fd=tcp.listen(host,port)?
  TcpListener{=fd open=true}
 
 /// Returns the bound port, including one chosen by the OS.
@@ -264,7 +237,8 @@ TcpListener.port() uint!net uses net:
 /// Alias for `port()` on the listening socket.
 TcpListener.local_port() uint!net uses net: port()?
 
-/// Accepts one connection and returns a separately owned blocking stream with TCP_NODELAY enabled. A nonblocking accept returns `net` when no connection is ready.
+/// Accepts one connection and returns a separately owned blocking stream with TCP_NODELAY enabled.
+/// A nonblocking accept returns `net` when no connection is ready.
 TcpListener.accept() TcpStream!net uses net:
  open&&fd>=0 else net
  c=tcp_accept(fd)
@@ -273,8 +247,7 @@ TcpListener.accept() TcpStream!net uses net:
 
 /// Controls whether `accept` waits for a connection.
 TcpListener.set_nonblock(nb bool)!net uses net:
- open&&fd>=0 else net
- fd_set_nonblock(fd,nb)>=0 else net
+ tcp.set_nonblock(fd,open,nb)?
 
 /// Reports a pending connection, hangup or socket error. Returns false on timeout or poll failure.
 /// Negative timeouts wait indefinitely. Large positive values clamp to the host poll range.
@@ -346,7 +319,8 @@ PollWaker.close() uses alloc io sync: _state.close()
 
 /// Reuses kernel readiness registrations on Linux and kqueue hosts.
 /// Keep descriptors open until they are removed. Other targets use poll.
-/// Keep a `Poller` on the thread that creates it. To wake it from a worker, pass the `PollWaker` from `poller_with_waker()`.
+/// Keep a `Poller` on the thread that creates it.
+/// To wake it from a worker, pass the `PollWaker` from `poller_with_waker()`.
 struct Poller: _q reactor.Queue,_waker cell.Cell<?PollWaker>
 
 /// Creates an empty set of descriptors to poll together.

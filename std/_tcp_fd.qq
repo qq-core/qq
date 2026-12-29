@@ -1,0 +1,39 @@
+import std/io
+
+// read_fd and write_fd use the same would-block result on socket backends.
+const _FD_WOULD_BLOCK=-11
+
+_has_nul(s str) bool:
+ for c in s: if c==0: return true
+ false
+
+pkg connect(host str,port uint,write_first bool,timeout_ms int) int!net uses net:
+ host.len>0&&!_has_nul(host)&&port>0&&port<=65535 else net
+ fd=tcp_connect(host,port,write_first,timeout_ms)
+ fd>=0 else net
+ fd
+
+pkg listen(host str,port uint) int!net uses net:
+ !_has_nul(host)&&port<=65535 else net
+ fd=tcp_listen(host,port)
+ fd>=0 else net
+ fd
+
+pkg set_nonblock(fd int,open,nb bool)!net uses net:
+ open&&fd>=0 else net
+ fd_set_nonblock(fd,nb)>=0 else net
+
+_count(r int,limit uint) uint!net|wouldblock:
+ if r==_FD_WOULD_BLOCK: fail wouldblock
+ r>=0&&(r as uint)<=limit else net
+ r as uint
+
+pkg read_once(fd int,open bool,buf bytes) uint!net|wouldblock uses io:
+ open&&fd>=0 else net
+ if buf.len==0: return 0
+ _count(io.read_span(fd as uint,buf),buf.len)?
+
+pkg write_once(fd int,open bool,s str) uint!net|wouldblock uses io:
+ open&&fd>=0 else net
+ if s.len==0: return 0
+ _count(io.write_span(fd as uint,s),s.len)?
