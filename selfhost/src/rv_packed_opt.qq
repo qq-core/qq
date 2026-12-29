@@ -151,7 +151,7 @@ pkg try_opt_frame_set(g *RGen,st Stmt,ty uint) bool uses alloc mem:
  al=g.sm.ty_align(ty)
  if al>1&&(off & (al-1))==0: return false
  tmp=alloc_tmp_ty(g,ty)
- if g.a.rv64: rv64_expr.emit_coerce(g,st.c,ty,tmp) else: rv32_expr.emit_coerce(g,st.c,ty,tmp)
+ emit_coerce(g,st.c,ty,tmp)
  emit_copy_fp(g,off,tmp,g.sm.ty_size(ty))
  true
 
@@ -159,12 +159,53 @@ _st_tag_bytes(g *RGen,base,tag,off uint) uses alloc:
  g.a.sb(tag,base,off as int)
  for i in 1..8: g.a.sb(ZERO,base,(off+i) as int)
 
+_coerce_input(g *RGen,eid,dst uint) uses alloc mem:
+ if g.a.rv64: rv64_expr.emit_val(g,eid,dst) else: rv32_expr.emit_val(g,eid,dst)
+
+emit_coerce(g *RGen,eid,to,dst uint) uses alloc mem:
+ if !g.a.rv64||!g.a.bt.locations() {_emit_coerce(g,eid,to,dst);return}
+ saved=rv64_bt.enter(g,eid)
+ _emit_coerce(g,eid,to,dst)
+ g.a.bt.here=saved
+
+_emit_coerce(g *RGen,eid,to,dst uint) uses alloc mem:
+ fr=g.sm.einfo[eid].ty
+ if to==NO||to==T_ERR||to==T_VOID||fr==to {_coerce_input(g,eid,dst);return}
+ a=g.sm.tys[fr];b=g.sm.tys[to]
+ if b.kind==K_OPT:
+  d=if dst!=0: dst else: alloc_tmp_ty(g,to);inn=b.a;isz=g.sm.ty_size(inn)
+  sc=is_scalar(g.sm,inn)
+  emit_coerce(g,eid,inn,if sc: 0 else: d)
+  if sc: st_opt_val_fp(g,d,inn)
+  g.a.li(T0,1);fp_addr(g,A0,d)
+  st_opt_tag(g,A0,T0,isz,d);return
+ from_array=a.kind==K_ARRAY
+ pack_iface=b.kind==K_IFACE&&a.kind!=K_IFACE
+ if pack_iface||((b.kind in K_SLICE,K_STR,K_BYTES)&&(from_array||g.sm.vec_buf_elem(fr)!=NO)):
+  d=if dst!=0: dst else: alloc_tmp(g,16,8)
+  _coerce_input(g,eid,0)
+  if pack_iface:
+   ii=g.sm.einfo[eid].iface_impl
+   fp_addr(g,T0,d)
+   if ii!=NO&&ii<g.vtbl_off.len&&g.vtbl_off[ii]!=NO: emit_glob_addr(&g.a,T1,g.vtbl_off[ii]) else: g.a.li(T1,0)
+   st_fat_pair(&g.a,T0,A0,T1)
+  elif from_array:
+   if bk_util.rval_root(g.sm,eid)!=NO: pin_tmp(g)
+   fp_addr(g,T0,d);g.a.li(T1,a.b);st_fat_pair(&g.a,T0,A0,T1)
+  else:
+   ld_fat_pair(&g.a,T1,T2,A0)
+   fp_addr(g,T0,d);st_fat_pair(&g.a,T0,T1,T2)
+  g.a.mv(A0,T0);return
+ if g.sm.same_view(fr,to)||(a.kind==K_CLOSURE&&b.kind==K_CLOSURE) {_coerce_input(g,eid,dst);return}
+ _coerce_input(g,eid,0)
+ if g.a.rv64: rv64_expr.emit_cast_scalar(g,fr,to) else: rv32_expr.emit_cast_scalar(g,fr,to)
+
 pkg emit_opt_assign(g *RGen,st Stmt,ty,slot uint) uses alloc mem:
  inn=g.sm.unwrap_opt(ty);isz=g.sm.ty_size(inn)
  ld_w_fp(g,T0,slot);g.a.load_sz(A0,T0,isz as int,1,false)
  done=g.a.b_fwd(BR_NE,A0,ZERO)
  sc=is_scalar(g.sm,inn);tmp=if sc: 0 else: alloc_tmp_ty(g,inn)
- if g.a.rv64: rv64_expr.emit_coerce(g,st.c,inn,tmp) else: rv32_expr.emit_coerce(g,st.c,inn,tmp)
+ emit_coerce(g,st.c,inn,tmp)
  ld_w_fp(g,T0,slot);off=opt_frame_off(g,st.a)
  if g.a.rv64&&sc&&isz==8: _st_opt_pair(g,T0,off)
  else:
