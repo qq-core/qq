@@ -215,7 +215,11 @@ impl Checker<'_> {
 
     fn const_overflow(&mut self, span: Span, report: bool, comparison: bool) -> Option<EvalRes> {
         if report {
-            let msg = if comparison { "integer constant overflow in comparison" } else { "integer constant overflow in operand" };
+            let msg = if comparison {
+                "integer constant overflow in comparison"
+            } else {
+                "integer constant overflow in operand"
+            };
             self.diags.error("E116", span, msg);
         }
         None
@@ -319,7 +323,7 @@ impl Checker<'_> {
         {
             return Some((ConstVal::Int(self.const_strs[idx as usize].len() as i128), self.types.u64_, None, false));
         }
-        match arena.get_expr(base).0 {
+        let (eid, idx) = match arena.get_expr(base).0 {
             Expr::Ident(bn) => {
                 if name == "len" {
                     if let Some(v) = self.const_array_len(mi, bn) {
@@ -340,30 +344,21 @@ impl Checker<'_> {
                 if let Some(eid) = eid_opt
                     && let Some(idx) = self.types.enums[eid.0 as usize].variant_index(name)
                 {
-                    if !self.types.enums[eid.0 as usize].variants[idx].fields.is_empty() {
-                        if report {
-                            self.diags.error(
-                                "E116",
-                                span,
-                                format!("payload enum variant '{name}' cannot be used in a constant expression"),
-                            );
-                        }
+                    (eid, idx)
+                } else {
+                    let tmi = self.lookup_member_mod(mi, bn, name)?;
+                    let &(ct, raw, _) = self.consts[tmi].get(name)?;
+                    if !self.check_privacy(mi, tmi, name, span, report) {
                         return None;
                     }
-                    return Some((ConstVal::Int(idx as i128), self.types.intern(Ty::Enum(eid)), None, false));
+                    let ex = self.const_untyped[tmi].get(name).copied();
+                    return Some((
+                        ex.map_or_else(|| self.const_val_of(ct, raw), |e| ConstVal::Int(e.to_i128())),
+                        ct,
+                        ex,
+                        self.const_untyped_float[tmi].contains(name),
+                    ));
                 }
-                let tmi = self.lookup_member_mod(mi, bn, name)?;
-                let &(ct, raw, _) = self.consts[tmi].get(name)?;
-                if !self.check_privacy(mi, tmi, name, span, report) {
-                    return None;
-                }
-                let ex = self.const_untyped[tmi].get(name).copied();
-                Some((
-                    ex.map_or_else(|| self.const_val_of(ct, raw), |e| ConstVal::Int(e.to_i128())),
-                    ct,
-                    ex,
-                    self.const_untyped_float[tmi].contains(name),
-                ))
             }
             Expr::Field { base: mb, name: en } => {
                 let (Expr::Ident(m), _) = arena.get_expr(*mb) else { return None };
@@ -378,20 +373,21 @@ impl Checker<'_> {
                 }
                 let &eid = self.enum_map[tmi].get(en)?;
                 let idx = self.types.enums[eid.0 as usize].variant_index(name)?;
-                if !self.types.enums[eid.0 as usize].variants[idx].fields.is_empty() {
-                    if report {
-                        self.diags.error(
-                            "E116",
-                            span,
-                            format!("payload enum variant '{name}' cannot be used in a constant expression"),
-                        );
-                    }
-                    return None;
-                }
-                Some((ConstVal::Int(idx as i128), self.types.intern(Ty::Enum(eid)), None, false))
+                (eid, idx)
             }
-            _ => None,
+            _ => return None,
+        };
+        if !self.types.enums[eid.0 as usize].variants[idx].fields.is_empty() {
+            if report {
+                self.diags.error(
+                    "E116",
+                    span,
+                    format!("payload enum variant '{name}' cannot be used in a constant expression"),
+                );
+            }
+            return None;
         }
+        Some((ConstVal::Int(idx as i128), self.types.intern(Ty::Enum(eid)), None, false))
     }
 
     fn eval_exact_bin(&self, op: BinOp, a: ExactInt, b: ExactInt, lt: TyId, rt: TyId) -> Option<EvalRes> {
