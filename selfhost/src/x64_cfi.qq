@@ -87,6 +87,9 @@ _heap(w *eh_frame.Writer,code str,h const *x64_heap_frames.Heap,s elf64.Sym) use
   f=_prologue(w,code,h.prologue,end)
   // After this return, the null pointer path tail-calls alloc without a frame.
   _return(w,code,&f,h.restored,h.restored+1)
+ elif s.name in elf64.OPEN,elf64.REALPATH,elf64.PATH_KIND,elf64.WALK,elf64.CSTR:
+  f=_prologue(w,code,if s.name==elf64.OPEN: h.open_frame else: s.off,end)
+  _return(w,code,&f,if s.name==elf64.CSTR: h.cstr_ret else: end-1,end)
  else:
   for r in h.rows:
    if r.pc>s.off&&r.pc<end&&r.skip!=ast.NO:

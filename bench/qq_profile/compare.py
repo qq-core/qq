@@ -12,6 +12,8 @@ else:
 # The ELF writer reserves these names for exact runtime ranges without source rows.
 _RUNTIME = {"__qq_rt_memmove", "__qq_rt_memzero", "__qq_rt_memset", "__qq_rt_str_eq",
             "__qq_rt_clock_ns", "__qq_rt_clock_ms", "__qq_rt_deadline",
+            "__qq_rt_realpath_walk", "__qq_rt_cstr", "__qq_rt_fmt_u64",
+            "__qq_rt_close", "__qq_rt_open", "__qq_rt_path_kind", "__qq_rt_realpath",
             "__qq_rt_read", "__qq_rt_write", "__qq_rt_alloc", "__qq_rt_free", "__qq_rt_realloc", "__qq_rt_heap_lock"}
 
 

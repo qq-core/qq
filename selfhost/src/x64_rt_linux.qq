@@ -204,30 +204,37 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
  else: 0
  free_pos=if need_free: x64_linux_alloc.emit_free(a,heap_off,lock_slow,threading,main_cache) else: 0
  heap_end=a.pos()
- cstr_pos = if need_cstr: emit_cstr(a, RDI, RSI, alloc_pos, trap_pos, 0) else: 0
- fmt_pos = if shared_fmt != 0: shared_fmt elif need_fmt: emit_fmt_u64(a, RDI, RSI) else: 0
+ cstr_pos=if need_cstr: emit_cstr(a,RDI,RSI,alloc_pos,trap_pos,0) else: 0
+ cstr_end=a.pos()
+ leaves=elf64.Leaves{}
+ fmt_pos=if shared_fmt!=0: shared_fmt elif need_fmt:
+  p=emit_fmt_u64(a,RDI,RSI)
+  leaves.add(elf64.FMT_U64,p,a.pos(),1)
+ else: 0
  if rt_bit(used, RT_ALLOC): rpos[RT_ALLOC] = alloc_pos
  if rt_bit(used, RT_FREE): rpos[RT_FREE] = free_pos
  if need_realloc: rpos[RT_REALLOC] = x64_linux_alloc.emit_realloc(a, alloc_pos, free_pos, alloc_trap, oom_stub != 0)
  heap=if a.symbols&&need_heap:
-  x64_heap_frames.finish(a,lock_slow,alloc_pos,free_pos,heap_end,if need_realloc: rpos[RT_REALLOC] else: 0)
+  x64_heap_frames.finish(a,lock_slow,alloc_pos,free_pos,heap_end,cstr_end,if need_realloc: rpos[RT_REALLOC] else: 0)
  else: x64_heap_frames.Heap{}
  if rt_bit(used, RT_GETENV) || rt_bit(used, RT_RUN_PROC) || need_cap: rpos[RT_GETENV] = x64_linux_fs.emit_getenv(a, argc_off)
  if rt_bit(used, RT_RUN_PROC): rpos[RT_RUN_PROC] = x64_linux_proc.emit_run(a, ro, argc_off, rpos[RT_GETENV], alloc_pos, free_pos)
  if need_cap: rpos[RT_COUNT] = x64_linux_cap.emit_capture(a, ro, argc_off, rpos[RT_GETENV], alloc_pos, rpos[RT_REALLOC], free_pos)
- if rt_bit(used, RT_REALPATH): rpos[RT_REALPATH] = x64_linux_fs.emit_realpath(a, ro, cstr_pos, alloc_pos, free_pos, fmt_pos)
+ if rt_bit(used,RT_REALPATH):
+  rpos[RT_REALPATH]=x64_linux_fs.emit_realpath(a,ro,cstr_pos,alloc_pos,free_pos,fmt_pos,&heap)
  if rt_bit(used, RT_READ_DIR): rpos[RT_READ_DIR] = x64_linux_fs.emit_read_dir(a, cstr_pos, rpos[RT_REALLOC], free_pos)
  if rt_bit(used, RT_CPU_COUNT): rpos[RT_CPU_COUNT] = x64_linux_fs.emit_cpu_count(a)
  if rt_bit(used, RT_EXIT) { p = a.pos(); sys(a, SYS_EXIT_GROUP); a.ud2(); rpos[RT_EXIT] = p }
- leaves=elf64.Leaves{}
  if rt_bit(used,RT_READ_FD):
   p=_leaf_sys(a,_SYS_READ)
   rpos[RT_READ_FD]=leaves.fd(true,p,a.pos(),1)
  if rt_bit(used,RT_WRITE_FD):
   p=_leaf_sys(a,SYS_WRITE)
   rpos[RT_WRITE_FD]=leaves.fd(false,p,a.pos(),1)
- if rt_bit(used, RT_CLOSE_FD): rpos[RT_CLOSE_FD] = _leaf_sys(a, _SYS_CLOSE)
- if rt_bit(used, RT_OPEN_FD): rpos[RT_OPEN_FD] = _emit_open_fd(a, cstr_pos, free_pos)
+ if rt_bit(used,RT_CLOSE_FD):
+  p=_leaf_sys(a,_SYS_CLOSE)
+  rpos[RT_CLOSE_FD]=leaves.add(elf64.CLOSE,p,a.pos(),1)
+ if rt_bit(used,RT_OPEN_FD): rpos[RT_OPEN_FD]=_emit_open_fd(a,cstr_pos,free_pos,&heap)
  if rt_bit(used, RT_TRUNCATE): rpos[RT_TRUNCATE] = _leaf_sys(a, _SYS_FTRUNCATE)
  if rt_bit(used, RT_FILE_SYNC):
   rpos[RT_FILE_SYNC] = a.pos(); a.test_(RSI, RSI); full = a.jcc_rel32(CC_E)
@@ -242,7 +249,10 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
  if rt_bit(used, RT_MKDIR): rpos[RT_MKDIR] = _emit_at(a, cstr_pos, free_pos, _SYS_MKDIRAT, 0o700, false)
  if rt_bit(used, RT_CHMOD_EXEC): rpos[RT_CHMOD_EXEC] = x64_linux_cap.emit_chmod_exec(a, ro, cstr_pos, free_pos, fmt_pos)
  if rt_bit(used, RT_REMOVE_DIR): rpos[RT_REMOVE_DIR] = _emit_at(a, cstr_pos, free_pos, _SYS_UNLINKAT, 0x200, false)
- if rt_bit(used, RT_PATH_KIND): rpos[RT_PATH_KIND] = _emit_path_kind(a, cstr_pos, free_pos)
+ if rt_bit(used,RT_PATH_KIND):
+  p=_emit_path_kind(a,cstr_pos,free_pos)
+  if a.symbols: heap.path(elf64.PATH_KIND,p,a.pos(),p)
+  rpos[RT_PATH_KIND]=p
  if rt_bit(used, RT_RENAME): rpos[RT_RENAME] = _emit_rename(a, cstr_pos, free_pos)
  if rt_bit(used, RT_TCP_TIMED) || rt_bit(used, RT_POLL) || (a.need_signal && rt_bit(used, RT_TCP_ACCEPT)):
   rpos[RT_CLOCK_NS]=_emit_clock_ns(a,false,&heap)
@@ -277,9 +287,9 @@ _emit_trap(a *Asm,ro *Buf,allocates bool) uint uses alloc:
  a.mov_ri64(RDI,1); sys(a,SYS_EXIT_GROUP); a.ud2()
  x64_trap.link(a,ro,p,RSI,allocates)
 
-_emit_open_fd(a *Asm, cstr_pos, free_pos uint) uint:
+_emit_open_fd(a *Asm,cstr_pos,free_pos uint,h *x64_heap_frames.Heap) uint uses alloc:
  p = a.pos(); a.cmp_i(RDX, 5); valid = a.jcc_rel32(CC_BE); a.mov_ri64(RAX, U64_MAX); a.ret_(); a.patch_here(valid)
- _ = prolog(a, 2, R12, R13, 0, 0)
+ frame=prolog(a,2,R12,R13,0,0)
  a.mov_rr(R12, RDX); a.mov_rr(R13, RCX); a.call_pos(cstr_pos)
  a.mov_rr(RSI, RAX); a.mov_ri64(RDX, 0)
  a.cmp_i(R12, 1); j1 = a.jcc_rel32(CC_NE); a.mov_ri64(RDX, 0x241); a.patch_here(j1)
@@ -293,6 +303,7 @@ _emit_open_fd(a *Asm, cstr_pos, free_pos uint) uint:
  sys(a, _SYS_OPENAT); norm_sys(a, false); a.mov_rr(R13, RAX)
  a.mov_rr(RDI, R12); a.call_pos(free_pos); a.mov_rr(RAX, R13)
  epilog(a, 2, R12, R13, 0)
+ if a.symbols: h.path(elf64.OPEN,p,a.pos(),frame)
  p
 
 _emit_access(a *Asm, cstr_pos, free_pos uint) uint:

@@ -104,17 +104,25 @@ pkg const FREE="__qq_rt_free"
 pkg const REALLOC="__qq_rt_realloc"
 pkg const READ="__qq_rt_read"
 pkg const WRITE="__qq_rt_write"
+pkg const CSTR="__qq_rt_cstr"
+pkg const FMT_U64="__qq_rt_fmt_u64"
+pkg const CLOSE="__qq_rt_close"
+pkg const OPEN="__qq_rt_open"
+pkg const PATH_KIND="__qq_rt_path_kind"
+pkg const REALPATH="__qq_rt_realpath"
+pkg const WALK="__qq_rt_realpath_walk"
 pkg const CLOCK_NS="__qq_rt_clock_ns"
 pkg const CLOCK_MS="__qq_rt_clock_ms"
 pkg const DEADLINE="__qq_rt_deadline"
 pkg const HEAP_LOCK="__qq_rt_heap_lock"
 
 pkg runtime(name str) bool:
- name in MOVE,ZERO,FILL,EQUAL,ALLOC,FREE,REALLOC,HEAP_LOCK,READ,WRITE,CLOCK_NS,CLOCK_MS,DEADLINE
+ if name in READ,WRITE,CLOSE,OPEN,PATH_KIND,REALPATH,WALK,CSTR,FMT_U64: return true
+ name in MOVE,ZERO,FILL,EQUAL,ALLOC,FREE,REALLOC,HEAP_LOCK,CLOCK_NS,CLOCK_MS,DEADLINE
 
-// At most three stackless memory helpers plus read and write.
+// Three stackless memory helpers, read, write, close and decimal formatting.
 // Record the end at emission. A helper can have more code after its first return.
-pkg struct Leaves: items Sym[5],n uint
+pkg struct Leaves: items Sym[7],n uint
 
 pkg Leaves.fd(read bool,start,end,scale uint) uint:
  add(if read: READ else: WRITE,start,end,scale)

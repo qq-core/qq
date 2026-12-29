@@ -98,7 +98,8 @@ _leaf_caller(a *Asm,handler uint) uses alloc:
   if f.linked==0: _lr_range(a,here,s.off,s.off+s.size)
   else:
    _lr_range(a,here,s.off,f.linked)
-   _lr_range(a,here,f.restored,s.off+s.size)
+   if f.early!=0: _lr_range(a,here,f.early,f.early+4)
+   if f.restored!=0: _lr_range(a,here,f.restored,s.off+s.size)
  a.patch_cbz_here(absent,6)
 
 _handler(a *Asm,argc_off,fd_off uint) uses alloc:

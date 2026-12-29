@@ -293,33 +293,79 @@ main() int uses sync alloc mem io:
                 raise AssertionError((name, hex(pc), expected, cfa, ra))
 
 
-def check_clock_frames(exe, rows, target):
+def check_runtime_frames(exe, rows, target):
     frames = run("readelf", "--debug-dump=frames-interp", exe).stdout
-    for name in ("__qq_rt_clock_ms", "__qq_rt_clock_ns"):
+
+    def unwind_rows(name):
         row, = (r for r in rows if r[-1] == name)
         lo, size = int(row[1], 16), int(row[2])
         part, = (p for p in frames.split("\n\n") if f"pc={lo:016x}..{lo+size:016x}" in p)
-        states = [s.split() for s in part.splitlines() if re.match(r"^[0-9a-f]{16}\s", s)]
+        if size <= 0:
+            raise AssertionError(name)
+        return [s.split() for s in part.splitlines() if re.match(r"^[0-9a-f]{16}\s", s)]
+
+    for name in ("__qq_rt_read", "__qq_rt_write", "__qq_rt_close", "__qq_rt_fmt_u64"):
+        if unwind_rows(name):
+            raise AssertionError(name)
+    paths = ["__qq_rt_open", "__qq_rt_path_kind", "__qq_rt_realpath", "__qq_rt_cstr"]
+    if target == "x86_64-linux":
+        paths.append("__qq_rt_realpath_walk")
+    for name in paths:
+        states = unwind_rows(name)
+        # Open can return before saving the frame. No path retains the link on ret.
+        save = int(states[1][0], 16) - int(states[0][0], 16)
+        step = 1 if target == "x86_64-linux" else 4
+        if not (save > step if name == "__qq_rt_open" else save == step):
+            raise AssertionError((name, states))
+        if name == "__qq_rt_cstr":
+            # The overflow branch jumps past ret with the saved frame intact.
+            restored = states.pop()
+            if int(restored[0], 16) != int(states[-1][0], 16) + step or restored[1:] != states[4][1:]:
+                raise AssertionError((name, states, restored))
+        if states[-1][1:] != states[0][1:]:
+            raise AssertionError((name, states))
+        if target == "x86_64-linux":
+            if states[0][1] != "rsp+8" or states[1][1:3] != ["rsp+16", "c-16"]:
+                raise AssertionError((name, states))
+            if any(r[1] != "rbp+16" or r[-1] != "c-8" for r in states[2:-1]):
+                raise AssertionError((name, states))
+        else:
+            if states[0][1] != "sp+0" or states[4][1] != "x29+48" or states[4][-2:] != ["c-48", "c-40"]:
+                raise AssertionError((name, states))
+            if name == "__qq_rt_realpath":
+                # Failed open returns early. The other edge can save x23 and x24 under a page of scratch.
+                early, = (i for i, r in enumerate(states[1:-1], 1) if r[1] == "sp+0")
+                if states[early + 1][1:] != states[4][1:] or states[early + 3][1:] != states[4][1:]:
+                    raise AssertionError((name, states))
+                if states[early + 2][-4:-2] != ["c-4160", "c-4152"]:
+                    raise AssertionError((name, states))
+
+    for name in ("__qq_rt_clock_ms", "__qq_rt_clock_ns"):
+        states = unwind_rows(name)
         # The x86-64 nanosecond clock restores SP on both sides of its error branch.
         if target == "x86_64-linux":
             expected = ["rsp+8", "rsp+24", "rsp+8"]
             if name == "__qq_rt_clock_ns":
                 expected.extend(["rsp+24", "rsp+8"])
             if any(s[-1] != "c-8" for s in states):
-                raise AssertionError(part)
+                raise AssertionError(states)
         else:
             expected = ["sp+0", "sp+16", "sp+0"]
             if any(s[-1] != "s" for s in states):
-                raise AssertionError(part)
+                raise AssertionError(states)
         if [s[1] for s in states] != expected:
-            raise AssertionError(part)
+            raise AssertionError(states)
 
 
 def check_fd_leaves(qq, root, target, runner):
     src, exe = root / "relay.qq", root / "relay"
-    src.write_text("""import std/io
+    src.write_text("""import std/fs
+import std/io
 import std/time
-main() int uses io:
+main() int uses io alloc:
+ if fs.path_kind("relay.qq")!=fs.PK_FILE: return 5
+ use path=fs.real_path("relay.qq") !_: return 6
+ use f=fs.open(path.as_str()) !_: return 7
  if clock_ns()==0: return 3
  _=time.unix_ms() !_: return 4
  b byte[8]
@@ -329,15 +375,9 @@ main() int uses io:
 """)
     run(qq, "build", "--profile", "-t", target, "--verify-output", "-o", exe, src)
     rows = [s.split() for s in run("readelf", "-Ws", exe).stdout.splitlines() if " FUNC " in s]
-    frames = run("readelf", "--debug-dump=frames", exe).stdout
-    check_clock_frames(exe, rows, target)
-    for name in ("__qq_rt_read", "__qq_rt_write"):
-        row, = (r for r in rows if r[-1] == name)
-        lo, size = int(row[1], 16), int(row[2])
-        if size <= 0 or f"pc={lo:016x}..{lo+size:016x}" not in frames:
-            raise AssertionError((name, frames))
+    check_runtime_frames(exe, rows, target)
     if runner is not None:
-        result = subprocess.run([*runner, exe], input=b"relay", capture_output=True, timeout=10)
+        result = subprocess.run([*runner, exe], cwd=root, input=b"relay", capture_output=True, timeout=10)
         if (result.returncode, result.stdout, result.stderr) != (0, b"relay", b""):
             raise AssertionError(result)
 

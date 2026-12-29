@@ -4,8 +4,9 @@ import x64_asm.*
 // Bytes above interrupted RSP to the return slot. NO means to walk RBP.
 pkg struct Row: pc,skip uint
 pkg struct Heap:
- items elf64.Sym[7]
- n,prologue,restored uint
+ // Lock, three heap operations, five path helpers and up to three clocks.
+ items elf64.Sym[12]
+ n,prologue,restored,open_frame,cstr_ret uint
  rows Vec<Row>
 
 Heap._step(pc,skip uint) uses alloc:
@@ -20,7 +21,16 @@ Heap._begin(name str,start,end uint) uses alloc:
  n++
  _step(start,0)
 
-// Clock functions follow the heap routines in the same ordered row table.
+// Open checks its mode before the frame. These helpers end in pop rbp and ret.
+pkg Heap.path(name str,start,end,frame uint) uses alloc:
+ _begin(name,start,end)
+ if name==elf64.OPEN: open_frame=frame
+ _step(frame+1,8)
+ _step(frame+4,ast.NO)
+ _step(end-1,0)
+ _step(end,ast.NO)
+
+// Clock functions follow the path helpers in the same ordered row table.
 // The public nanosecond clock has a second epilogue for syscall failures.
 pkg Heap.clock(name str,start,end,saved,restored,early,cold uint) uses alloc:
  _begin(name,start,end)
@@ -40,11 +50,18 @@ Heap._helper(a const *Asm,name str,start,end uint) uses alloc:
   if pc<start: continue
   if pc>=end: break
   next=pc+x.len
-  if name==elf64.REALLOC:
-   // Only growth and large blocks take the normal RBP prologue.
-   if x.kind==XI_PUSH&&x.r1==RBP {prologue=pc;_step(next,8)}
+  if name in elf64.REALLOC,elf64.CSTR:
+   // Realloc has a fast path before the frame. C string overflow
+   // branches past the return with the original frame still active.
+   if x.kind==XI_PUSH&&x.r1==RBP:
+    if name==elf64.REALLOC: prologue=pc
+    _step(next,8)
    elif x.kind==XI_MOV_RR&&x.r1==RBP&&x.r2==RSP: _step(next,ast.NO)
-   elif x.kind==XI_POP&&x.r1==RBP {restored=next;_step(next,0)}
+   elif x.kind==XI_POP&&x.r1==RBP:
+    if name==elf64.REALLOC: restored=next
+    else: cstr_ret=next
+    _step(next,0)
+   elif name==elf64.CSTR&&x.kind==XI_RET: _step(next,ast.NO)
   elif x.kind==XI_PUSH {depth+=8;_step(next,depth)}
   elif x.kind==XI_POP {depth-=8;_step(next,depth)}
   elif x.kind==XI_ALU_RI&&x.r1==RSP&&x.sz==ALU_ADD:
@@ -53,13 +70,14 @@ Heap._helper(a const *Asm,name str,start,end uint) uses alloc:
    _step(next,0)
  _step(end,ast.NO)
 
-// Reuse the assembler's instruction records solely for the heap section.
+// Reuse the assembler records for the heap operations and C string copy.
 // No optimizer runs over these thunks. There may be other code before realloc.
-pkg finish(a *Asm,lock,alloc_pos,free_pos,end,realloc_pos uint) Heap uses alloc:
+pkg finish(a *Asm,lock,alloc_pos,free_pos,end,cstr_end,realloc_pos uint) Heap uses alloc:
  a.in_fn=false
  h=Heap{}
  h._helper(a,elf64.HEAP_LOCK,lock,if alloc_pos!=0: alloc_pos else: free_pos)
  h._helper(a,elf64.ALLOC,alloc_pos,if free_pos!=0: free_pos else: end)
  h._helper(a,elf64.FREE,free_pos,end)
+ if cstr_end>end: h._helper(a,elf64.CSTR,end,cstr_end)
  h._helper(a,elf64.REALLOC,realloc_pos,a.pos())
  h

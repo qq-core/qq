@@ -44,7 +44,10 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  mt_off = if need_heap && has_threads: heap_off + a64_linux_alloc.MT_OFF_REL else: NO
  need_trap = has_trap || need_alloc || need_hs || need_cv_wait_timeout
  need_fmt = need_fmt_extra || has_rt(used, RT_REALPATH) || has_rt(used, RT_CHMOD_EXEC) || has_rt(used, RT_PRINT_U) || has_rt(used, RT_PRINT_I)
- fmt_pos = if need_fmt: emit_fmt_u64(a) else: NO
+ fmt_pos=if need_fmt:
+  p=emit_fmt_u64(a)
+  a.bt.leaves.add(elf64.FMT_U64,p,a.pos(),4)
+ else: NO
  trap_pos = if need_trap: _emit_trap(a) else: NO
  mm_pos = if need_mm: _emit_memmove(a) else: NO
  lock_slow=if need_heap&&threading!=.single: a64_linux_alloc.emit_lock_slow(a) else: NO
@@ -62,7 +65,7 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  if has_rt(used, RT_EXIT):
   p = a.pos(); svc(a, SYS_EXIT_GROUP); a.brk(0)
   rpos[RT_EXIT] = p
- if has_rt(used, RT_OPEN_FD): rpos[RT_OPEN_FD] = _emit_open_fd(a, cstr_pos, free_pos)
+ if has_rt(used,RT_OPEN_FD): rpos[RT_OPEN_FD]=a64_linux_fs.emit_open_fd(a,cstr_pos,free_pos)
  if has_rt(used, RT_FILE_SYNC):
   rpos[RT_FILE_SYNC] = a.pos(); full = a.reserve()
   _ = _emit_sys_leaf(a, SYS_FDATASYNC); a.patch_cbz_here(full, 1); _ = _emit_sys_leaf(a, SYS_FSYNC)
@@ -142,9 +145,15 @@ _emit_sys_leaf(a *Asm, nr uint) uint:
   a.mov_reg(9, 0); lp = a.pos(); a.mov_reg(0, 9); svc(a, nr)
   a.adds_imm(31, 0, 4095); failed = a.reserve(); a.ret(); a.patch_cc_here(failed, CC_HS)
   a.adds_imm(31, 0, 4); a.b_cc(CC_EQ, (lp as int) - (a.pos() as int))
-  a.adds_imm(31,0,11);a.movn(9,0,0);a.csel(0,0,9,CC_EQ);a.ret();return a.bt.leaves.fd(nr==SYS_READ,p,a.pos(),4)
+  a.adds_imm(31,0,11)
+  a.movn(9,0,0)
+  a.csel(0,0,9,CC_EQ)
+  a.ret()
+  return a.bt.leaves.fd(nr==SYS_READ,p,a.pos(),4)
  if nr in SYS_PREAD64,SYS_PWRITE64,SYS_FSYNC,SYS_FDATASYNC,SYS_FTRUNCATE { retry(a, nr) } else: svc(a, nr) // Never retry close.
- norm_err(a); a.ret(); p
+ norm_err(a)
+ a.ret()
+ if nr==SYS_CLOSE: a.bt.leaves.add(elf64.CLOSE,p,a.pos(),4) else: p
 
 _emit_sys_random(a *Asm) uint:
  p = a.pos()
@@ -163,26 +172,6 @@ _emit_sys_random(a *Asm) uint:
 _emit_trap(a *Asm) uint:
  p = emit_trap_prep(a); svc(a, SYS_WRITE)
  a.movz(0, 1, 0); svc(a, SYS_EXIT_GROUP); a.brk(0)
- p
-
-_emit_open_fd(a *Asm, cstr_pos, free_pos uint) uint:
- p = a.pos()
- a.cmp_imm(2, 5); a.b_cc(CC_LS, 3); a.movn(0, 0, 0); a.ret()
- a.stp_pre(29, 30, 31, -48); a.stp_off(19, 20, 31, 16); a.stp_off(21, 22, 31, 32)
- a.mov_reg(19, 2); a.mov_reg(20, 3)
- a.bl_pos(cstr_pos); a.mov_reg(21, 0)
- a.movz(2, 0, 0) // O_RDONLY
- a.cmp_imm(19, 1); a.b_cc(CC_NE, 2); a.movz(2, 0x241, 0) // O_WRONLY|O_CREAT|O_TRUNC
- a.cmp_imm(19, 2); a.b_cc(CC_NE, 2); a.movz(2, 0x42, 0)  // O_RDWR|O_CREAT
- a.cmp_imm(19, 3); a.b_cc(CC_NE, 2); a.movz(2, 0x441, 0) // O_WRONLY|O_CREAT|O_APPEND
- a.cmp_imm(19, 4); a.b_cc(CC_NE, 2); a.movz(2, 0x00c1, 0) // O_WRONLY|O_CREAT|O_EXCL
- a.cmp_imm(19, 5); a.b_cc(CC_NE, 2); a.movz(2, 2, 0) // O_RDWR
- a.movk(2, O_CLOEXEC >> 16, 1) // O_CLOEXEC
- a.cbnz(20, 2); a.movz(20, 0o644, 0)
- a.movn(0, AT_FDCWD_INV, 0); a.mov_reg(1, 21); a.mov_reg(3, 20)
- svc(a, SYS_OPENAT); norm_err(a)
- a.mov_reg(19, 0); a.mov_reg(0, 21); a.bl_pos(free_pos); a.mov_reg(0, 19)
- a.ldp_off(21, 22, 31, 32); a.ldp_off(19, 20, 31, 16); a.ldp_post(29, 30, 31, 48); a.ret()
  p
 
 _emit_at_call(a *Asm, cstr_pos, free_pos, nr, arg2 uint, eq0 bool) uint:

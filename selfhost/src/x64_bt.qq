@@ -330,12 +330,14 @@ _emit(g *XGen, fmt, oom_jmp uint) uses alloc mem:
 pkg emit_linux_runtime(g *XGen) RtOut uses alloc mem:
  trace_oom = g.debug && (rt_bit(g.rt_used, RT_ALLOC) || rt_bit(g.rt_used, RT_REALLOC))
  has_bt = g.debug && (g.has_trap || trace_oom)
- fmt = if has_bt: emit_fmt_u64(&g.a, RDI, RSI) else: 0
+ fmt=if has_bt: emit_fmt_u64(&g.a,RDI,RSI) else: 0
+ fmt_end=g.a.pos()
  oom_pos = if trace_oom: g.a.pos() else: 0
  oom_jmp = if trace_oom: _oom_stub(&g.a, &g.ro) else: 0
  bare=if g.compact: g.bare_trap else: g.has_trap&&!g.debug
  rt=emit_runtime(&g.a,g.glob_sz,g.rt_used & (~x64_vec.FAST_RT_MASK),bare,g.need_hs,g.need_cap,g.need_crc_str,
   &g.ro,fmt,g.a.need_cv_wait_timeout,oom_pos,g.dyn.active())
+ if has_bt&&g.a.symbols: _=rt.leaves.add(elf64.FMT_U64,fmt,fmt_end,1)
  if g.compact&&g.has_trap: _compact(&g.a,g.sm,&g.ro)
  if has_bt: _emit(g, fmt, oom_jmp)
  rt

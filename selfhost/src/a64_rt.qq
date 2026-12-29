@@ -205,7 +205,7 @@ _emit_alloc_thunk(a *Asm,imps *Vec<str>,trap_pos uint,sym str,sz_r uint) uint:
 
 emit_cstr(a *Asm,trap_pos uint,use_imp bool,imps *Vec<str>,alloc_pos,mm_pos uint) uint uses alloc:
  p=a.pos()
- a.stp_pre(29,30,31,-48);a.stp_off(19,20,31,16);a.stp_off(21,22,31,32)
+ a64_cfi.enter(a,true,track=!use_imp)
  a.mov_reg(19,0);a.mov_reg(20,1)
  a.adds_imm(0,1,1);j_ovf=a.reserve()
  if use_imp: call_imp(a,imps,"_malloc") else: a.bl_pos(alloc_pos)
@@ -216,11 +216,12 @@ emit_cstr(a *Asm,trap_pos uint,use_imp bool,imps *Vec<str>,alloc_pos,mm_pos uint
  if use_imp: call_imp(a,imps,"_memcpy") else: a.bl_pos(mm_pos)
  a.patch_cbz_here(j_nul,20)
  a.add(2,21,20);a.str_uoff(31,2,1,0);a.mov_reg(0,21)
- a.ldp_off(21,22,31,32);a.ldp_off(19,20,31,16);a.ldp_post(29,30,31,48);a.ret()
+ a64_cfi.leave(a,true,track=!use_imp,early=true)
+ a.ret()
  a.patch_cc_here(j_ovf,CC_HS)
  if j_oom!=ast.NO: a.patch_cbz_here(j_oom,21)
  a.movz(0,0x12,0);a.bl_pos(trap_pos)
- p
+ if use_imp: p else: a.bt.heap.add(elf64.CSTR,p,a.pos())
 
 _emit_open_fd(a *Asm,imps *Vec<str>,cstr_pos uint) uint:
  p=a.pos()

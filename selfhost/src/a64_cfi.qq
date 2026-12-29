@@ -122,11 +122,34 @@ _entry(w *eh_frame.Writer,start,end uint) uses alloc:
  w.restore(FP)
  w.restore(LR)
 
-// A heap helper may install one frame only on its slow path. All three
-// PCs are byte offsets just after the corresponding emitted instruction.
-pkg struct Window: saved,linked,restored,size uint
-// The heap lock, three heap operations and up to three clock functions.
-pkg struct Heap: items elf64.Sym[7],frames Window[7],n uint
+// A helper can link its frame only on the slow path. Each PC is the
+// byte offset just after the corresponding save, link or restore.
+pkg struct Window:
+ saved,linked,restored,size uint
+ early,walk,done,depth uint
+// Lock, three heap operations, four path helpers and up to three clocks.
+pkg struct Heap: items elf64.Sym[11],frames Window[11],n uint
+
+// Link x29 through nested calls only when emitting symbols.
+pkg enter(a *Asm,wide bool,track bool=true) uses alloc:
+ size=if wide: 48 else: 16
+ a.stp_pre(FP,LR,SP,-(size as int))
+ saved=a.pos()*4
+ if wide:
+  a.stp_off(19,20,SP,16)
+  a.stp_off(21,22,SP,32)
+ if track&&a.bt.symbols:
+  a.mov_sp(FP,SP)
+  a.bt.heap.frames[a.bt.heap.n]=Window{=saved linked=a.pos()*4 =size}
+
+pkg leave(a *Asm,wide bool,track bool=true,early bool=false) uses alloc:
+ if wide:
+  a.ldp_off(21,22,SP,32)
+  a.ldp_off(19,20,SP,16)
+ a.ldp_post(FP,LR,SP,if wide: 48 else: 16)
+ if track&&a.bt.symbols:
+  f=&a.bt.heap.frames[a.bt.heap.n]
+  if early: f.early=a.pos()*4 else: f.restored=a.pos()*4
 
 // Clock helpers reserve one timespec in their first instruction and release
 // it immediately before ret. The return address stays in x30 throughout.
@@ -141,7 +164,6 @@ pkg Heap.add(name str,start,end uint) uint:
 
 _heap(w *eh_frame.Writer,f Window) uses alloc:
  if f.saved==0: return
- // SP stays fixed until the common restore, even after x29 takes over.
  w.at(f.saved)
  w.cfa(SP,f.size)
  if f.linked==0:
@@ -155,11 +177,31 @@ _heap(w *eh_frame.Writer,f Window) uses alloc:
   w.save(19,32);w.save(20,24)
   w.at(f.saved+8)
   w.save(21,16);w.save(22,8)
-  w.at(f.restored-8)
+  w.at(f.linked)
+  w.cfa(FP,f.size)
+  // A return can precede the overflow trap in the string copy or
+  // the success path in realpath. Both branches keep the full frame.
+  if f.early!=0:
+   w.remember()
+   _leave(w,f.early,true)
+   w.at(f.early+4)
+   w.resume()
+  if f.walk!=0:
+   w.at(f.walk)
+   w.save(23,f.depth)
+   w.save(24,f.depth-8)
+   w.at(f.done)
+   w.restore(23)
+   w.restore(24)
+ if f.restored!=0: _leave(w,f.restored,f.size==48)
+
+_leave(w *eh_frame.Writer,end uint,wide bool) uses alloc:
+ if wide:
+  w.at(end-8)
   w.restore(21);w.restore(22)
-  w.at(f.restored-4)
+  w.at(end-4)
   w.restore(19);w.restore(20)
- w.at(f.restored)
+ w.at(end)
  w.cfa(SP,0)
  w.restore(FP)
  w.restore(LR)

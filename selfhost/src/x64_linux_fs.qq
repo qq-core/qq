@@ -65,7 +65,7 @@ _finish(a *Asm,open_err,read_err,free_pos uint) uses alloc:
  a.patch_here(done); epilog(a,3,R12,R13,R14)
 
 // Resolve links via an O_PATH descriptor, including execute-only files.
-emit_realpath(a *Asm,ro *Buf,cstr_pos,alloc_pos,free_pos,fmt_pos uint) uint uses alloc mem:
+emit_realpath(a *Asm,ro *Buf,cstr_pos,alloc_pos,free_pos,fmt_pos uint,h *x64_heap_frames.Heap) uint uses alloc mem:
  walk=_walk(a)
  p=prolog(a,3,R12,R13,R14,48)
  a.store(RSP,32,RDI,8); a.store(RSP,40,RSI,8)
@@ -82,6 +82,9 @@ emit_realpath(a *Asm,ro *Buf,cstr_pos,alloc_pos,free_pos,fmt_pos uint) uint uses
  a.patch_here(found); a.cmp_i(RAX,4096); err_j=a.jcc_rel32(CC_AE)
  a.mov_rr(R14,RAX); a.store_idx_i(R13,R14,0,0,0,1)
  _finish(a,bad,err_j,free_pos)
+ if a.symbols:
+  h.path(elf64.WALK,walk,p,walk)
+  h.path(elf64.REALPATH,p,a.pos(),p)
  p
 
 // Compact each getdents64 batch in place. Output never overtakes d_name.
