@@ -82,6 +82,9 @@ pkg lower(b *Builder,eid uint) ?uint uses alloc mem:
   slot=b.slots[ei.r1]
   if slot==NO||b.m.slots[slot]!=ty: return none
   return b.load_slot(slot,loc)
+ if ei.rk==RK_FIELD&&ex.kind==EK_FIELD:
+  field=mirv2_bridge_record.place(b,eid) else: return none
+  return b.m.add(ir.Inst{op=ir.LOAD =ty x=field =loc})
  if ei.rk!=RK_NONE: return none
  match ex.kind:
   EK_INT: if types.integer(ty): _literal(b,ty,ex.ival,loc) else: none

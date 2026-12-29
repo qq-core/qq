@@ -1,0 +1,110 @@
+/// Lower by-value records whose storage remains within a single body.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/types
+import mir2/storage: AGGREGATE_BASE
+import mirv2_bridge: Builder,Nominal
+import mirv2_bridge_expr: scalar,location
+
+_tag(b *Builder,ty uint) ?uint uses alloc mem:
+ code=scalar(ty)
+ if code!=types.VOID: return code as uint
+ if b.layouts==none||ty>=b.sm.tys.len: return none
+ t=b.sm.tys[ty]
+ if t.kind!=K_STRUCT: return none
+ for seen in b.records:
+  if seen.source==ty: return seen.layout
+ info=b.sm.structs[t.a]
+ if info.is_opaque||info.is_packed||info.f_n==0||scfg_ir.is_move_ty(b.sm,ty): return none
+ if drop_plan.explicit_close(b.sm,ty): return none
+ use fields=vec.with_cap<uint>(info.f_n)
+ for i in 0..info.f_n:
+  field=_tag(b,b.sm.sfields[info.f_s+i].ty) else: return none
+  fields.push(field)
+ layouts=b.layouts else: return none
+ tag=layouts.record(fields[..]) else: return none
+ b.records.push(Nominal{source=ty layout=tag})
+ tag
+
+_plain(b *Builder,eid uint) bool:
+ !b.sm.einfo[eid].fallible&&!drop_plan.has_temp(b.sm,eid)&&drop_plan.expr_acts(b.sm,eid).1==0
+
+_field(b *Builder,base,ordinal,ty uint,loc ir.SourceLoc) uint uses alloc:
+ p=b.m.places[b.m.code[base].x]
+ b.m.place(ir.PLACE_FIELD,ir.Place{root=p.root =ty =base item=ordinal},loc)
+
+// Only fixed member chains rooted in one local can reach this helper.
+// Replaying a chain after a scalar branch has no observable evaluation.
+pkg place(b *Builder,eid uint) ?uint uses alloc mem:
+ if eid==NO||b.layouts==none||!_plain(b,eid): return none
+ ex=b.sm.ctx.exprs[eid]
+ ei=b.sm.einfo[eid]
+ ty=_tag(b,ei.ty) else: return none
+ if ex.kind==EK_IDENT&&ei.rk==RK_LOCAL:
+  if ei.r1>=b.slots.len: return none
+  slot=b.slots[ei.r1]
+  if slot==NO||b.m.slots[slot]!=ty: return none
+  return b.m.root(slot)
+ if ex.kind!=EK_FIELD||ei.rk!=RK_FIELD||ei.r3!=0: return none
+ base=place(b,ex.a) else: return none
+ _field(b,base,ei.r2,ty,location(ex.file,ex.line,ex.col))
+
+_source(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ if eid==NO||b.sm.einfo[eid].ty!=source_ty: return none
+ if b.sm.ctx.exprs[eid].kind!=EK_STRUCT: return place(b,eid)
+ slot=_literal(b,eid,source_ty,ty,loc) else: return none
+ b.m.root(slot)
+
+_literal(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ slot=b.m.slot(ty)
+ root=b.m.root(slot)
+ _=b.m.add(ir.Inst{op=ir.ZERO x=root =loc})
+ b.initialized.push(slot)
+ if eid==NO: return slot
+ if !_plain(b,eid)||b.sm.einfo[eid].ty!=source_ty: return none
+ ex=b.sm.ctx.exprs[eid]
+ ei=b.sm.einfo[eid]
+ if ex.kind!=EK_STRUCT||ei.ord_n!=ex.c: return none
+ info=b.sm.structs[b.sm.tys[source_ty].a]
+ for i in 0..ex.c:
+  field=b.sm.tids[ei.ord_s+i]
+  if field>=info.f_n: return none
+  field_ty=b.sm.sfields[info.f_s+field].ty
+  tag=_tag(b,field_ty) else: return none
+  expr=b.sm.ctx.lfields[ex.b+i].val
+  aggregate=tag>=AGGREGATE_BASE
+  value=if aggregate: _source(b,expr,field_ty,tag,loc) else: mirv2_bridge_expr.lower(b,expr) else: return none
+  if !aggregate&&b.m.code[value].ty!=tag: return none
+  base=b.m.root(slot)
+  dst=_field(b,base,field,tag,loc)
+  _=b.m.add(ir.Inst{op=if aggregate: ir.COPY else: ir.STORE x=dst y=value =loc})
+ slot
+
+pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
+ lid=si.var_id
+ if lid>=b.slots.len||b.slots[lid]!=NO: return false
+ ty=_tag(b,si.var_ty) else: return false
+ if ty < AGGREGATE_BASE: return false
+ if eid==NO||b.sm.ctx.exprs[eid].kind==EK_STRUCT:
+  slot=_literal(b,eid,si.var_ty,ty,loc) else: return false
+  b.slots[lid]=slot
+ else:
+  src=_source(b,eid,si.var_ty,ty,loc) else: return false
+  slot=b.m.slot(ty)
+  dst=b.m.root(slot)
+  _=b.m.add(ir.Inst{op=ir.COPY x=dst y=src =loc})
+  b.initialized.push(slot)
+  b.slots[lid]=slot
+ true
+
+pkg copy_assign(b *Builder,left,right uint,loc ir.SourceLoc) bool uses alloc mem:
+ source_ty=b.sm.einfo[left].ty
+ tag=_tag(b,source_ty) else: return false
+ if tag < AGGREGATE_BASE: return false
+ // Build the right-hand value before replacing its destination. Its
+ // initializer may read more than one member of the old record.
+ src=_source(b,right,source_ty,tag,loc) else: return false
+ dst=place(b,left) else: return false
+ _=b.m.add(ir.Inst{op=ir.COPY x=dst y=src =loc})
+ true

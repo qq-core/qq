@@ -1,32 +1,39 @@
-/// Lower checked scalar bodies to closed SSA. Local slots preserve source bindings.
+/// Lower checked bodies to closed SSA. Local slots preserve source bindings.
 import ast.*
 import tys.*
 import mir2/ir
 import mir2/types
 import mir2/signatures
+import mir2/storage: Storage
 import mirv2_bridge_expr: scalar,scalar_tag,location
 
 pkg struct Held: value,block,slot uint
+pkg struct Nominal: source,layout uint
 
 pkg struct Builder:
  sm *Sema
  declarations const *signatures.Signatures
  m *ir.Mir
+ layouts ?*Storage
+ records Vec<Nominal>
  slots,initialized Vec<uint>
  held Vec<Held>
  block uint
 
 Builder.close() uses alloc:
+ records.close()
  slots.close()
  initialized.close()
  held.close()
 
 /// Lower a checked function into an empty body for independent replay.
-pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body *ir.Mir) bool uses alloc mem:
+/// Pass a layout table to admit non-owning records within the body.
+pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body *ir.Mir,
+ layouts ?*Storage=none) bool uses alloc mem:
  sig=mirv2_bridge_calls.entry(declarations,fid) else return false
  f=sm.fns[fid]
  body.result=sig.result
- use b=Builder{=sm =declarations m=body slots=vec.filled<uint>(f.nlocals,NO)}
+ use b=Builder{=sm =declarations m=body =layouts slots=vec.filled<uint>(f.nlocals,NO)}
  b.lower(f.body_s,f.body_n,sig.params,location(f.file,f.line,f.col))
 
 Builder.lower(first,count uint,inputs ir.Span,loc ir.SourceLoc) bool uses alloc mem:
@@ -124,29 +131,37 @@ Builder.statement(sid uint,tail bool) bool uses alloc mem:
 
 Builder.local(si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  ty=scalar(si.var_ty)
- if ty==types.VOID: return false
+ if ty==types.VOID: return mirv2_bridge_record.local(self,si,eid,loc)
  value=if eid==NO: m.add(ir.Inst{op=ir.LIT =ty =loc}) else: mirv2_bridge_expr.lower(self,eid) else return false
  bind(si.var_id,ty,value,loc)
 
+Builder.assignment_place(eid uint) ?uint uses alloc mem:
+ kind=sm.ctx.exprs[eid].kind
+ if kind==EK_FIELD: return mirv2_bridge_record.place(self,eid)
+ dst=sm.einfo[eid]
+ if kind!=EK_IDENT||dst.rk!=RK_LOCAL||dst.r1>=slots.len: return none
+ slot=slots[dst.r1]
+ if slot==NO||m.slots[slot]!=scalar(dst.ty): return none
+ m.root(slot)
+
 Builder.assign(sid uint,loc ir.SourceLoc) bool uses alloc mem:
- if drop_plan.rep_act(sm,sid,0).lid!=NO: return false
+ if drop_plan.rep_act(sm,sid,0).kind!=drop_plan.REP_NONE: return false
  st=sm.ctx.stmts[sid]
  dst_id,op,rhs_id=(st.a,st.b,st.c)
- dst=sm.einfo[dst_id]
- if sm.ctx.exprs[dst_id].kind!=EK_IDENT||dst.rk!=RK_LOCAL||dst.r1>=slots.len: return false
- slot=slots[dst.r1]
- if slot==NO: return false
- ty=scalar_tag(m.slots[slot])
+ ty=scalar(sm.einfo[dst_id].ty)
+ if ty==types.VOID: return op==AO_SET&&mirv2_bridge_record.copy_assign(self,dst_id,rhs_id,loc)
  top=held.len
  if op!=AO_SET:
-  prior=load_slot(slot,loc)
+  dst=assignment_place(dst_id) else: return false
+  prior=m.add(ir.Inst{op=ir.LOAD =ty x=dst =loc})
   mirv2_bridge_logic.hold(self,prior)
- rhs=mirv2_bridge_expr.lower(self,rhs_id) else return false
+ rhs=mirv2_bridge_expr.lower(self,rhs_id) else: return false
  if m.code[rhs].ty!=ty: return false
  lhs=if op==AO_SET: NO else: mirv2_bridge_logic.read(self,top,loc)
  mirv2_bridge_logic.release(self,top)
- value=if op==AO_SET: rhs else: mirv2_bridge_expr.binary(self,ao_to_bo(op),ty,lhs,rhs,loc) else return false
- store_slot(slot,value,loc)
+ value=if op==AO_SET: rhs else: mirv2_bridge_expr.binary(self,ao_to_bo(op),ty,lhs,rhs,loc) else: return false
+ dst=assignment_place(dst_id) else: return false
+ _=m.add(ir.Inst{op=ir.STORE x=dst y=value =loc})
  true
 
 Builder.condition(eid uint) ?uint uses alloc mem:
