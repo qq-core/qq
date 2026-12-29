@@ -78,15 +78,16 @@ _lr_range(a *Asm,here,start,end uint) uses alloc:
 
 // Outside a helper's linked frame, x29 still belongs to its caller.
 // Only then is the interrupted x30 the missing return PC.
-_leaf_caller(a *Asm) uses alloc:
+_leaf_caller(a *Asm,handler uint) uses alloc:
  if a.bt.leaves.n==0&&a.bt.heap.n==0: return
  a.ldr_uoff(6,2,8,424)
  absent=a.reserve()
  a.str_uoff(6,17,8,8)
  a.movz(8,2,0)
- // Derive PC - start without an ADR displacement limit on large images.
- here=a.pos()*4
- a.adr(3,0)
+ // An aligned ADR target in text marks a function entry. Use the handler
+ // start so even distant helpers need only a local ADR.
+ here=handler*4
+ a.adr(3,((handler as int)-(a.pos() as int))*4)
  a.sub(3,15,3)
  for i..a.bt.leaves.n:
   s=a.bt.leaves.items[i]
@@ -102,6 +103,7 @@ _leaf_caller(a *Asm) uses alloc:
 
 _handler(a *Asm,argc_off,fd_off uint) uses alloc:
  // Two iovecs, a frame pair, then {depth, tid, pc[128]}.
+ handler=a.pos()
  a.sub_imm(SP,SP,1088)
  // Linux ucontext_t in x2. sigcontext starts at 176, followed by the
  // fault address, x0..x30, saved SP and PC.
@@ -111,7 +113,7 @@ _handler(a *Asm,argc_off,fd_off uint) uses alloc:
  a.add_imm(17,SP,64)
  a.str_uoff(15,17,8,0)
  a.movz(9,1,0)
- _leaf_caller(a)
+ _leaf_caller(a,handler)
  svc(a,_GETTID)
  a.mov_reg(10,0)
  // On an alternate signal stack, SP cannot bound a main stack frame.

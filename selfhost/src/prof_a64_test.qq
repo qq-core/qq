@@ -1,0 +1,39 @@
+import ast
+import lex
+import prs
+import chk
+import a64_gen
+import receipt
+
+// A regular --profile build has symbols but no recording wrapper.
+_syscalls(sm *tys.Sema,record uint) uint uses alloc mem io:
+ opt=trap_table.Options{profile=true =record}
+ use image=a64_gen.emit_linux_elf_ex(sm,sm.main_fn,true,false,false,opt)
+ assert(image.ok)
+ checked=receipt.verify_bytes("aarch64-linux",image.buf.as_str())
+ if !checked.ok: receipt.print_verify_err(checked)
+ assert(checked.ok)
+ checked.syscalls
+
+test "AArch64 signal sampling verifies with a runtime copy leaf":
+ src=r"main() int uses io:
+ src byte[32768]
+ dst byte[32768]
+ src[0]=args_len() as byte
+ dst=src
+ dst[0] as int
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="leaf.qq" =src})
+ tokens=vec.new<tok.Tok>()
+ use indents=vec.new<uint>()
+ lex.Lexer{ctx=&ctx out=&tokens indents=&indents}.scan()
+ _=prs.parse_module(&ctx,"leaf",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ plain=_syscalls(&sm,0)
+ counters=_syscalls(&sm,2)
+ sampled=_syscalls(&sm,1)
+ // Only the sampling wrapper installs a handler and arms the timer.
+ assert(sampled>counters&&counters>plain)

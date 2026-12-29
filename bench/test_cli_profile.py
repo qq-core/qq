@@ -240,6 +240,11 @@ __qq_rt_memmove(n uint) uint:
 
 main() uses io: print_u(__qq_rt_memmove(8192))
 """
+    # Exercise the AArch64 recording wrappers even on an x86 host.
+    host = "x86_64-linux" if platform.machine() == "x86_64" else "aarch64-linux"
+    test = ROOT / "selfhost/src/prof_a64_test.qq"
+    subprocess.run([compiler, "test", "-t", host, "--release", "--verify-output", "--no-cache", test],
+                   cwd=root, env=settings, check=True, timeout=90)
     result("--save", "buffers.json", write("buffers.qq", buffers))
     data = json.loads((root / "buffers.json").read_bytes())
     picked = 0
