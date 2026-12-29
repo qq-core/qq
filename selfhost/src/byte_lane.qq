@@ -134,7 +134,7 @@ _load(sm *Sema,id uint,target Target) ByteLane:
  ok,ilid,delta=_index(sm,ix.b,target)
  ByteLane{=ok brk=bi.rk br1=bi.r1 br2=bi.r2 bkind=kind =ilid =delta lane=sh>>3 ieid=id}
 
-pkg loads(sm *Sema,lhs,rhs,ty uint,elid const *Vec<bool>,unchecked,allow_checked bool,target Target) ByteLoad:
+pkg loads(sm *Sema,lhs,rhs,ty uint,elid ?const *Vec<bool>,unchecked,allow_checked bool,target Target) ByteLoad:
  ct=sm.tys[ty];half_ok=target==.a64
  if ct.kind!=K_INT||ct.flag||(!(ct.a in 32,64)&&!(half_ok&&ct.a==16)): return ByteLoad{}
  leaves uint[8];n=0
@@ -144,7 +144,9 @@ pkg loads(sm *Sema,lhs,rhs,ty uint,elid const *Vec<bool>,unchecked,allow_checked
  for i..n:
   x=if i==0: first else: _load(sm,leaves[i],target)
   if !x.ok||x.lane>=n||x.brk!=first.brk||x.br1!=first.br1||x.br2!=first.br2||x.ilid!=first.ilid: return ByteLoad{}
-  checked=checked||_needs_check(sm,x.ieid,elid,unchecked)
+  // Inlining estimates have no elision map. Budget for a checked load.
+  if bits=elid: checked=checked||_needs_check(sm,x.ieid,bits,unchecked)
+  else: checked=true
   if checked&&!allow_checked: return ByteLoad{}
   offsets[i]=x.delta;lanes[i]=x.lane;if x.delta<first.delta: first=x
  if target!=.a64&&first.delta>0x7fff_ffff: return ByteLoad{}

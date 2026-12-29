@@ -68,13 +68,22 @@ pkg expr_ok(sm *Sema, id, depth, lim uint, nodes *uint, allow_if bool) bool uses
   if ci.rk == RK_FN && ex.ival <= 4 && (depth < 2 || sm.einfo[id].ty == T_BOOL):
    cf = sm.fns[ci.r1]
    if _runtime_body(sm,&cf): return false
-   if cf.recv == NO && cf.par_n == ex.ival && !cf.fallible && cf.req_n == 0 && cf.ens_n == 0 && cf.ret_lid == NO && cf.ret != T_VOID && is_scalar(sm, cf.ret) && !drop_plan.fn_has_drops(sm, ci.r1) && a64_chk.inl_ro_ok(sm, ci.r1):
+   if (cf.recv==NO&&cf.par_n==ex.ival&&!cf.fallible&&cf.req_n==0&&cf.ens_n==0&&cf.ret_lid==NO&&
+    cf.ret!=T_VOID&&is_scalar(sm,cf.ret)&&!drop_plan.fn_has_drops(sm,ci.r1)):
     cbs, cbn = unwrap_body(sm, cf.body_s, cf.body_n)
     if (cbn == 1 && cf.nlocals == cf.par_n) || (cbn == 2 && cf.nlocals == cf.par_n + 1):
-     for pi..cf.par_n { if !is_scalar(sm, sm.fparams[cf.par_s + pi].ty) || !expr_ok(sm, sm.ctx.cargs[ex.d + pi].val, depth + 1, lim, nodes, false): return false }
+     if !a64_chk.inl_ro_ok(sm,ci.r1): return false
+     view=false
+     for pi..cf.par_n:
+      pt=sm.fparams[cf.par_s+pi].ty
+      if !is_scalar(sm,pt):
+       if cbn!=1||!sm.is_slice_like(pt): return false
+       view=true
+      if !expr_ok(sm,sm.ctx.cargs[ex.d+pi].val,depth+1,lim,nodes,false): return false
      // Charge arguments to the caller. The body must fit both budgets or emission can leave a call.
      tail=body_expr(sm,sm.ctx.ids[cbs+cbn - 1])
      if tail==NO: return false
+     if view: return _packed_view(sm,&cf,id,tail,lim,nodes)
      if cbn==1: return _single_ok(sm,tail,depth+1,lim,nodes,false)
      end=*nodes+_SMALL_LIMIT
      end min=lim
@@ -113,7 +122,8 @@ pkg ViewArgs.plan(g *AGen,av,pi,nlocals uint) bool:
  p=g.sp_ptr[lid]
  l=g.sp_len[lid]
  if !_available(g,p,nlocals)||!_available(g,l,nlocals): return false
- while n<=pi:
+ // Keep room for a nested call whose last arguments are scalars.
+ while n<nlocals&&n<ptr.len&&n<g.sp_ptr.len:
   ptr[n]=NO
   len[n]=NO
   n++
@@ -124,6 +134,22 @@ pkg ViewArgs.plan(g *AGen,av,pi,nlocals uint) bool:
 const _SMALL_LIMIT=28
 const _BODY_LIMIT=48
 const _PACK_LIMIT=72
+
+// Charge for one checked load. The callee must still fit its full expression budget.
+_packed_view(sm *Sema,f const *FnInfo,id,tail,lim uint,nodes *uint) bool uses mem:
+ e=sm.ctx.exprs[tail]
+ charge=8
+ if e.kind!=EK_BINARY||e.a!=BO_OR||lim-*nodes<charge: return false
+ for i..f.par_n:
+  arg=sm.call_arg(id,i)
+  info=sm.einfo[arg]
+  if sm.ctx.exprs[arg].kind!=EK_IDENT||info.rk!=RK_LOCAL||info.ty!=sm.fparams[f.par_s+i].ty: return false
+ m=byte_lane.loads(sm,e.b,e.c,sm.einfo[tail].ty,none,false,true,.a64)
+ if m.width==0||!(m.first.bkind in K_STR,K_BYTES,K_SLICE): return false
+ cost=0
+ if !_single_ok(sm,tail,0,NO,&cost,false): return false
+ *nodes+=charge
+ true
 
 // Keep the caller's charge. Only ask the emitter about a byte mask when the usual budget runs out.
 _single_ok(sm *Sema,id,depth,lim uint,nodes *uint,allow_if bool) bool uses mem:

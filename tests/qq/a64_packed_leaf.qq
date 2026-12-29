@@ -1,0 +1,30 @@
+_load(s str,i uint) uint:
+ ((s[i] as uint)|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)|
+  ((s[i+4] as uint)<<32)|((s[i+5] as uint)<<40)|((s[i+6] as uint)<<48)|((s[i+7] as uint)<<56))
+
+_tail(s str,i uint) uint:
+ end=s.len-8
+ if i<=end: return _load(s,i)
+ _load(i=end,s=s)>>((i-end)<<3)
+
+mut _pos uint=1
+
+_mix(keep uint,s str,i uint) uint:
+ v=_tail(s,i)
+ keep^v^s.len
+
+_straight(s str,i uint) uint: _load(i=i,s=s)^1
+
+_add(keep uint,s str,i uint) uint:
+ v=_straight(s,i)
+ keep+v+s.len
+
+_check() uses state:
+ s="0123456789"
+ assert(_add(9,s,_pos)==0x3837_3635_3433_3243)
+ assert(_mix(0xff,s,_pos)==0x3837_3635_3433_32c4)
+ assert(_mix(0xff,s,2)==0x3938_3736_3534_33c7)
+ assert(_mix(0xff,s,3)==0x0039_3837_3635_34c6)
+ assert(_mix(0xff,s,9)==0xcc)
+
+test "packed view calls keep live values and named offsets": _check()
