@@ -228,8 +228,8 @@ fn update_indirect(
         let mut found = false;
         let mut retains = false;
         let check_body = shift != 0 && !c.globals.is_empty() && sum.fnptr[ti].ret_b != u64::MAX;
-        let text_records = check_body && matches!(t, Ty::Closure { errors: None, .. })
-            && params.iter().any(|&ty| readonly_text_record_param(c, ty));
+        let inputs = if check_body && params.len() < 63 { callback_inputs(c, t, scalar_globals) }
+            else { CallbackInputs::Blocked };
         for &(fid, captures) in &targets[shift] {
             let f = &c.fns[fid.0 as usize];
             if !f.fits_callback_errors(t) || f.recv.is_some() || f.recv_enum.is_some()
@@ -249,8 +249,9 @@ fn update_indirect(
                     || !sum.invoke_args[fid.0 as usize].is_empty()
                     || f.effective_effects().0 & (Effects::MEM.0 | Effects::STATE.0) != 0;
                 // The capture types and bodies are fixed. Store edges can grow on later rounds.
-                if !retains && check_body && (captures || text_records) {
-                    retains |= capture_retains(c, fid, None);
+                if !retains && check_body && (captures || matches!(inputs, CallbackInputs::Text | CallbackInputs::Fields)) {
+                    retains = capture_retains(c, fid, None)
+                        || inputs == CallbackInputs::Fields && (captures || !projection_reader(c, fid));
                 }
             }
             let shift = shift as u32;
@@ -279,7 +280,7 @@ fn update_indirect(
             let gp = if !found { u64::MAX }
                 else if retains || overflow || gm == 0 { gm }
                 else if sum.fnptr[ti].ret_b == u64::MAX { sum.fnptr[ti].glob_p }
-                else if readonly_callback(c, t, params, scalar_globals) { 0 }
+                else if inputs != CallbackInputs::Blocked { 0 }
                 else { gm };
             out = FnSummary {
                 glob_p: gp, glob_mut: gm, ret_all: overflow, glob_all: overflow && gp != 0, wide: out.wide, ..top()

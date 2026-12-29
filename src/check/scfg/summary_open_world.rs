@@ -116,16 +116,31 @@ fn independent_value(c: &Checked, ty: TyId) -> bool {
         && (scalar(c, ty) || safety_util::is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new()))
 }
 
+// The first thunk parameter holds the environment. A record read must start
+// at a visible formal and end at its checked field, with no intermediate owner.
+fn input_field(c: &Checked, fid: FnId, id: ExprId, base: ExprId, name: &str) -> bool {
+    let Some(ExprRes::FieldAccess(sid, i)) = c.expr_res.get(&id) else { return false };
+    let Some(ExprRes::Local(local)) = c.expr_res.get(&base) else { return false };
+    let f = &c.fns[fid.0 as usize];
+    let ty = c.ty_of(base);
+    let Ty::Ptr { is_const: true, inner } = *c.types.get(ty) else { return false };
+    matches!(c.program.arena.get_expr(base).0, Expr::Ident(_))
+        && f.params.iter().skip(1).any(|p| &p.0 == local && p.1 == ty)
+        && matches!(c.types.get(inner), Ty::Struct(s) if s == sid)
+        && c.types.structs[sid.0 as usize].fields.get(*i).is_some_and(|x| x.name == name && x.ty == c.ty_of(id))
+}
+
 // A scalar result alone does not rule out an encoded address. Inspect only
 // value expressions in the checked body, before call summaries have converged.
-fn text_operand(c: &Checked, id: ExprId, depth: u8) -> bool {
+fn text_operand(c: &Checked, id: ExprId, depth: u8, thunk: Option<FnId>) -> bool {
     let ty = c.ty_of(id);
     if depth == 0 || ty != c.types.str_ && !scalar(c, ty) { return false; }
-    let read = |e| text_operand(c, e, depth - 1);
+    let read = |e| text_operand(c, e, depth - 1, thunk);
     match c.program.arena.get_expr(id).0 {
         Expr::Ident(_) => matches!(c.expr_res.get(&id), Some(ExprRes::Local(_))),
         Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_) => true,
-        Expr::Field { base, name } => name == "len" && c.ty_of(*base) == c.types.str_ && read(*base),
+        Expr::Field { base, name } => name == "len" && c.ty_of(*base) == c.types.str_ && read(*base)
+            || thunk.is_some_and(|fid| input_field(c, fid, id, *base, name)),
         Expr::Index { base, idx, .. } => c.ty_of(*base) == c.types.str_ && read(*base) && read(*idx),
         Expr::Binary { lhs, rhs, .. } => read(*lhs) && read(*rhs),
         Expr::Unary { inner, .. } | Expr::Cast { inner, .. } => scalar(c, c.ty_of(*inner)) && read(*inner),
@@ -146,7 +161,7 @@ fn text_reader(c: &Checked, fid: FnId) -> bool {
     }
     if f.has_trust || f.has_arena_trust || body.len() != 1 { return false; }
     let crate::ast::Stmt::Expr(e) = *c.program.arena.get_stmt(body[0]).0 else { return false };
-    text_operand(c, e, 24)
+    text_operand(c, e, 24, None)
 }
 
 fn scalar(c: &Checked, ty: TyId) -> bool {
@@ -186,7 +201,7 @@ pub(super) fn literal_reader(c: &Checked, eid: u32, fid: FnId) -> bool {
         if i != slot && t != c.types.str_ && !scalar(c, t) && !ptr(t) { return false; }
     }
     for arg in args {
-        if text_operand(c, arg.value, 24) { continue; }
+        if text_operand(c, arg.value, 24, None) { continue; }
         let Expr::Deref(p) = *c.program.arena.get_expr(arg.value).0 else { return false };
         if !ptr(c.ty_of(p)) || !matches!(c.expr_res.get(&p), Some(ExprRes::Local(_))) { return false; }
     }
@@ -194,20 +209,31 @@ pub(super) fn literal_reader(c: &Checked, eid: u32, fid: FnId) -> bool {
     if !matches!(c.program.arena.get_expr(a.expr).0, Expr::Lambda { .. }) { return false; }
     let Some(ExprRes::Closure { thunk, captures }) = c.expr_res.get(&a.expr) else { return false };
     captures.is_empty() && params.iter().all(|&t| t == c.types.str_ || scalar(c, t))
-        && reader_body(c, *thunk).is_some_and(|body| text_operand(c, body, 24))
+        && reader_body(c, *thunk).is_some_and(|body| text_operand(c, body, 24, None))
 }
 
-pub(super) fn readonly_callback(c: &Checked, t: &Ty, params: &[TyId], scalar_globals: bool) -> bool {
-    let Ty::Closure { effects, errors, .. } = t else { return false };
-    if effects.0 & (Effects::MEM.0 | Effects::STATE.0) != 0 || !c.externs.is_empty() { return false; }
-    if !scalar_globals && !c.globals.iter().all(|g| independent_value(c, g.ty)) { return false; }
-    params.iter().all(|&ty| match *c.types.get(ty) {
-        Ty::Str => true,
-        Ty::Ptr { is_const: true, inner } | Ty::Slice { is_const: true, inner } =>
-            (independent_value(c, inner) || errors.is_none() && readonly_text_record(c, inner))
-                && is_const_read_only_param(c, ty),
-        _ => scalar(c, ty),
-    })
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallbackInputs { Blocked, Plain, Text, Fields }
+
+pub(super) fn callback_inputs(c: &Checked, t: &Ty, scalar_globals: bool) -> CallbackInputs {
+    use CallbackInputs::*;
+    let Ty::Closure { params, ret, effects, errors } = t else { return Blocked };
+    if effects.0 & (Effects::MEM.0 | Effects::STATE.0) != 0 || !c.externs.is_empty() { return Blocked; }
+    if !scalar_globals && !c.globals.iter().all(|g| independent_value(c, g.ty)) { return Blocked; }
+    let mut inputs = Plain;
+    let mut records = true;
+    for &ty in params {
+        if ty == c.types.str_ || scalar(c, ty) { continue; }
+        if !is_const_read_only_param(c, ty) { return Blocked; }
+        let (Ty::Ptr { inner, .. } | Ty::Slice { inner, .. }) = *c.types.get(ty) else { return Blocked };
+        records &= matches!(c.types.get(ty), Ty::Ptr { .. }) && matches!(c.types.get(inner), Ty::Struct(_));
+        if independent_value(c, inner) { continue; }
+        if errors.is_some() { return Blocked; }
+        if !readonly_text_record(c, inner) { inputs = Fields; }
+        else if inputs == Plain { inputs = Text; }
+    }
+    if inputs == Fields && (!records || effects.0 != 0 || !scalar(c, *ret)) { return Blocked; }
+    inputs
 }
 
 // A const record can expose borrowed text without exposing writable storage.
@@ -218,9 +244,19 @@ fn readonly_text_record(c: &Checked, ty: TyId) -> bool {
         && fields.iter().all(|f| f.ty == c.types.str_ || scalar(c, f.ty))
 }
 
-pub(super) fn readonly_text_record_param(c: &Checked, ty: TyId) -> bool {
-    matches!(*c.types.get(ty), Ty::Ptr { is_const: true, inner } | Ty::Slice { is_const: true, inner }
-        if readonly_text_record(c, inner))
+fn reader_call(c: &Checked, callee: ExprId) -> Option<&crate::check::FnSig> {
+    let Some(ExprRes::Fn(fid)) = c.expr_res.get(&callee) else { return None };
+    let f = &c.fns[fid.0 as usize];
+    let cmp = f.name == "cmp" && safety_util::std_short_name(&c.program.modules, f.module) == Some("str");
+    (f.recv.is_none() && (cmp || text_reader(c, *fid))).then_some(f)
+}
+
+pub(super) fn projection_reader(c: &Checked, fid: FnId) -> bool {
+    let Some(e) = reader_body(c, fid) else { return false };
+    if c.fns[fid.0 as usize].effective_effects().0 != 0 { return false; }
+    let read = |id| text_operand(c, id, 24, Some(fid));
+    let Expr::Call { callee, args, .. } = c.program.arena.get_expr(e).0 else { return read(e) };
+    reader_call(c, *callee).is_some_and(|f| f.params.len() == args.len()) && args.iter().all(|a| read(a.value))
 }
 
 // Solve each record callback once after stores and method effects have converged.
@@ -413,11 +449,7 @@ fn scalar_lookup(c: &Checked, body: &[StmtId]) -> bool {
     let [sid] = body else { return false };
     let crate::ast::Stmt::Expr(e) = *c.program.arena.get_stmt(*sid).0 else { return false };
     let Expr::Call { callee, args, .. } = c.program.arena.get_expr(e).0 else { return false };
-    let Some(ExprRes::Fn(fid)) = c.expr_res.get(callee) else { return false };
-    let f = &c.fns[fid.0 as usize];
-    let cmp = f.name == "cmp" && safety_util::std_short_name(&c.program.modules, f.module) == Some("str");
-    f.recv.is_none() && args.len() == 2 && (cmp || text_reader(c, *fid))
-        && args.iter().all(|a| lookup_text(c, a.value))
+    args.len() == 2 && reader_call(c, *callee).is_some() && args.iter().all(|a| lookup_text(c, a.value))
 }
 
 pub(super) fn capture_retains(c: &Checked, fid: FnId, record: Option<&Summary>) -> bool {

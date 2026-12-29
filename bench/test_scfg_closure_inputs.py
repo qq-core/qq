@@ -127,13 +127,38 @@ run() uint:
     assert not selected, selected
 
 
-def check(binaries, folder, case, expected):
+def record_reads():
+    prefix = """import std/vec
+mut count=0
+struct Row: name str,rank uint,other vec.Vec<str>
+Row.close() uses alloc: other.close()
+visit(cb Fn(const *Row) uint) uint uses alloc:
+ bytes byte[1]=[65]
+ use row=Row{bytes as str,7,vec.new<str>()}
+ cb(&row)
+width(s str,n uint=1) uint: s.len+n
+"""
+    # The callback parameter can have the same spelling as the hidden environment.
+    reader = "read() uint uses alloc: visit(|__env| __env.name.len)\n"
+    # Every matching body must qualify, in either declaration order.
+    for name, head, expr, accepted, ordinary in (
+        ("explicit", "", "width(r.name,r.rank)", True, True),
+        ("default", "", "width(r.name)", False, True),
+        ("child", "", "r.other[0].len", False, True),
+        ("capture", "n uint", "r.rank+n", False, True),
+        ("store", "out *str", "{ *out=r.name; r.rank }", False, False),
+    ):
+        other = f"peer({head}) uint uses alloc: visit(|r| {expr})\n"
+        for order, tail in (("first", reader + other), ("last", other + reader)):
+            case = Case(f"record_{name}_{order}", "temporal", "check", "pass" if accepted else "err:E122", prefix + tail)
+            yield case, [] if accepted else [(8, 2)], ordinary
+
+
+def check(binaries, folder, case, expected, ordinary_pass):
     (folder / "main.qq").write_text(case.code)
     reports, direct = [], []
     code = case.expected.removeprefix("err:")
     for compiler in binaries:
-        # Ordinary safety does not see through a separately captured writer.
-        ordinary_pass = not expected or case.name.endswith("writer")
         report, _ = run(compiler, "main.qq", ordinary_pass, cwd=folder)
         reports.append(report)
         rows, marker, _ = invoke(compiler, case, "main.qq", folder, ROOT, (), 120, require_solver_work=True)
@@ -161,11 +186,13 @@ def main():
     args = parser.parse_args()
     binaries = args.stage0.resolve(), args.selfhost.resolve()
     assert not binaries[0].samefile(binaries[1])
-    selected = [(case, site) for case, site in cases() if args.filter in case.name]
+    # Ordinary safety does not see through a separately captured writer.
+    inputs = ((case, site, not site or case.name.endswith("writer")) for case, site in cases())
+    selected = [row for row in (*inputs, *record_reads()) if args.filter in row[0].name]
     assert selected
     with tempfile.TemporaryDirectory(prefix="closure_inputs_") as folder:
-        for case, site in selected:
-            check(binaries, Path(folder), case, site)
+        for case, site, ordinary_pass in selected:
+            check(binaries, Path(folder), case, site, ordinary_pass)
     print(f"Closure input loans passed for {len(selected)} paired cases")
 
 
