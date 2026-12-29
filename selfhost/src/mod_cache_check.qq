@@ -61,6 +61,12 @@ _shared(s *codec.Stream,sp *Pool,sm *tys.Sema,base *chk.Baseline,lo query_cache.
  if s.reading: errors.restore(sm.ctx)
  codec.checked(s,sp,sm,base)?
 
+// Copy the rows into a local snapshot that borrows text from the loaded parser.
+_parsed_snapshot(src const *ast.Ctx) ast.Ctx uses alloc mem:
+ snapshot=ast.Ctx{}
+ mod_cache_restore.save(&snapshot,src)
+ snapshot
+
 _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
  plan const *query_cache.Plan,native bool) uses io alloc mem:
  ctx=sm.ctx
@@ -205,10 +211,10 @@ pkg Checked.check(sp *Pool,plan const *query_cache.Plan,
   chk.check_into(&live.sm,warn,free,sl,limit)
   return
  base.clear()
- mod_cache_restore.save(&live.tmp,live.sm.ctx)
+ use parsed=_parsed_snapshot(live.sm.ctx)
  live.sm.ctx.begin_rewrites()
  chk.check_into(&live.sm,false,false,false,0,base=&base)
  live.sm.ctx.end_rewrites()
  if base.valid&&live.sm.ctx.errs==0&&live.sm.ctx.warnings.len==0:
   serve_inc.prepare(&live.sm,&base)
-  _publish(sp,key,&live.sm,&base,&live.tmp,plan,native)
+  _publish(sp,key,&live.sm,&base,&parsed,plan,native)
