@@ -119,9 +119,6 @@ test "MirV2 declines points whose source comparison cannot use a unique switch k
 ",r"main() int:
  n i8=-1
  match n { _|2: 1, -1: 2, _: 3 }
-",r"main() int:
- n i8=-1
- match n { -1: 1, 2: 2 }
 "]:
   use body=ir.Mir{}
   assert(!_lower(src,&body))
@@ -230,3 +227,55 @@ main() int:
   assert(check.op==ir.LE&&sub.op==ir.SUB&&sub.ty==types.U64)
   assert(body.code[sub.y].x==(if i==0: ~2 else: ~0))
   assert(body.code[check.y].x==(if i==0: 4 else: 5))
+
+test "MirV2 returns a typed zero when no integer arm matches":
+ src=r"main() int:
+ n i8=-1
+ match n { 1: 12 }
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ term=body.blocks[_dispatch(&body)].term
+ assert(term.cases.count==1)
+ miss=body.blocks[term.yes.target].term
+ assert(miss.kind==ir.RET)
+ zero=body.code[miss.value]
+ assert(zero.op==ir.LIT&&zero.ty==types.I64&&zero.x==0)
+
+test "MirV2 joins a partial range with the surrounding operand still live":
+ src=r"main() int:
+ n int=13
+ n+(match n { 0..8 => 7 as int })
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ branch=body.blocks[0].term
+ assert(branch.kind==ir.BRANCH)
+ miss=body.blocks[branch.no.target].term
+ hit=body.blocks[branch.yes.target].term
+ assert(miss.kind==ir.JUMP&&miss.yes.count==1&&hit.yes.target==miss.yes.target)
+ zero=body.code[body.args[miss.yes.first]]
+ assert(zero.op==ir.LIT&&zero.ty==types.I64&&zero.x==0)
+ join=body.blocks[miss.yes.target]
+ assert(join.params==1&&body.code[join.first].ty==types.I64&&join.init.count==2)
+
+test "MirV2 continues after missing every exit and supplies a boolean on the next miss":
+ src=r"main() int!missing:
+ n int=7
+ match n { 4: fail missing, 5: return 23 }
+ if (match n { 2 => true }): return 31
+ n+34
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ first=body.blocks[0].term
+ assert(first.kind==ir.SWITCH&&first.cases.count==2)
+ resume=body.blocks[first.yes.target].term
+ assert(resume.kind==ir.JUMP&&resume.yes.count==0)
+ next=body.blocks[resume.yes.target]
+ assert(next.params==0&&next.term.kind==ir.SWITCH&&next.term.cases.count==1)
+ miss=body.blocks[next.term.yes.target].term
+ assert(miss.kind==ir.JUMP&&miss.yes.count==1)
+ zero=body.code[body.args[miss.yes.first]]
+ assert(zero.op==ir.LIT&&zero.ty==types.BOOL&&zero.x==0)
+ assert(body.blocks[miss.yes.target].term.kind==ir.BRANCH)
