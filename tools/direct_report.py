@@ -51,6 +51,8 @@ def parse_tests(p, path, target, release):
     data = json.loads(p.stdout, object_pairs_hook=unique_fields)
     if not isinstance(data, dict):
         raise ValueError("expected a test report")
+    if "has_main" in data and type(data["has_main"]) is not bool:
+        raise ValueError("invalid program entry flag")
     drivers = data.get("verified_drivers")
     if (data.get("target") != target or data.get("release") is not release
             or type(drivers) is not int or drivers not in (0, 1)
@@ -75,4 +77,4 @@ def parse_tests(p, path, target, release):
     # A single file can produce a failed build, an empty selection or one verified driver.
     if (drivers and not cases) or (not drivers and (passed or skipped)):
         raise ValueError("verified driver count contradicts test results")
-    return cases, bool(drivers)
+    return cases, bool(drivers), data.get("has_main")

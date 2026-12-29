@@ -2,52 +2,112 @@
 from collections import Counter
 import hashlib
 import json
-from os import walk
+from os import fsencode, walk
 from pathlib import Path
 import re
 import subprocess
+
+from direct_host import unique_fields
 
 
 def inventory(root, sdk):
     """Fingerprint suites and runner inputs independently of checkout and SDK locations."""
     digest = hashlib.sha256()
 
-    def add(key, path):
+    def add(key, data):
         digest.update(key.encode("utf-8") + b"\0")
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+        digest.update(hashlib.sha256(data).digest())
 
-    for name, folder, suffixes in (
+    suites = (
         ("std", sdk, (".qq",)), ("tests", root / "tests", (".qq",)),
         ("selfhost", root / "selfhost", (".qq",)),
         # Runner modules import shared helpers and test data from across bench.
         ("bench", root / "bench", (".qq", ".py")),
-    ):
+    )
+    project = False
+    for name, folder, suffixes in (*suites, ("project", root, (".qq",))):
         for directory, dirs, files in walk(folder):
-            dirs.sort()
             parent = Path(directory)
+            # Test projects can import a main from a sibling package or custom source directory.
+            if name == "tests" and "qq.toml" in files:
+                project = True
+            if name == "project" and parent == root:
+                covered = {p for _, p, _ in suites}
+                if project or "qq.toml" in files:
+                    dirs[:] = [d for d in dirs if d != ".git" and root / d not in covered]
+                else:
+                    dirs.clear()
+            dirs.sort()
             relative = parent.relative_to(folder).as_posix()
             prefix = f"{name}/" if relative == "." else f"{name}/{relative}/"
+            # A directory link can select different sources even if both files stay unchanged.
+            for entry in dirs:
+                link = parent / entry
+                if link.is_symlink():
+                    add(prefix + entry + "/", fsencode(link.readlink()))
             for entry in sorted(files):
-                if entry.endswith(suffixes) or entry == "qq.toml":
-                    add(prefix + entry, parent / entry)
+                if entry.endswith(suffixes) or entry in ("qq.toml", "qq.lock"):
+                    add(prefix + entry, (parent / entry).read_bytes())
     for path in sorted((root / "tools").glob("direct_*.py")):
-        add(path.relative_to(root).as_posix(), path)
+        add(path.relative_to(root).as_posix(), path.read_bytes())
     return digest.hexdigest()
 
 
-def has_main(compiler, source, child):
-    if b"main" not in source.read_bytes():
-        return False
-    # Ask the parser. A top-level entry may follow a braced declaration on the
-    # same line and a method called main must not be treated as a program.
-    p = subprocess.run([compiler, "sigs", "--no-deps", "--json", source], env=child,
-                       capture_output=True, timeout=30)
+def _query(compiler, child, command, *args):
+    p = subprocess.run([compiler, command, *args], env=child, capture_output=True, timeout=30)
+    if p.returncode and not (command == "sym" and p.returncode == 1 and not p.stderr):
+        detail = (p.stderr or p.stdout).decode(errors="replace")
+        raise ValueError(f"{command} exited {p.returncode}: {detail}")
+    data = json.loads(p.stdout, object_pairs_hook=unique_fields)
     if p.returncode:
-        raise ValueError(f"sigs exited {p.returncode}: {p.stderr.decode(errors='replace')}")
-    modules = json.loads(p.stdout)["modules"]
-    if len(modules) != 1 or not isinstance(modules[0], dict):
-        raise ValueError("expected one source module")
-    return any(fn["name"] == "main" for fn in modules[0].get("fns", []))
+        if data == {"ok": False, "err": "not found", "query": "main"} and data["ok"] is False:
+            return []
+        raise ValueError(f"main lookup failed: {data}")
+    if not data:
+        raise ValueError(f"empty {command} response")
+    return data
+
+
+def has_main(compiler, source, child):
+    # A package-private main can arrive through an implicit or transitive import.
+    # sym uses the ordinary loader and distinguishes methods, but includes generic functions.
+    matches = _query(compiler, child, "sym", "main", "--json", source.absolute())
+    locations = Counter()
+    for match in matches if isinstance(matches, list) else [matches]:
+        name, kind, line = match["sym"], match["kind"], match["line"]
+        if (type(line) is not int or line < 1 or not isinstance(match["file"], str) or not match["file"]
+                or not isinstance(name, str) or not (name.endswith(".main") if kind == "method" else name == "main")
+                or kind not in ("fn", "method", "extern", "const", "global", "struct", "enum", "type", "iface")):
+            raise ValueError("invalid main symbol")
+        if kind != "fn":
+            continue
+        path = Path(match["file"])
+        if path.is_relative_to("std"):
+            path = Path(child["QQ_STD"]) / path.relative_to("std")
+        # Local package paths can contain .. while sigs reports the resolved path.
+        locations[path.resolve(strict=True), line] += 1
+    if not locations:
+        return False
+    # Parse the defining files directly. The checked API listing omits private functions.
+    files = sorted({path for path, _ in locations})
+    modules = _query(compiler, child, "sigs", "--no-deps", "--json", "--lines", *files)["modules"]
+    if not isinstance(modules, list) or len(modules) != len(files):
+        raise ValueError("incomplete entry signatures")
+    entry = False
+    for module in modules:
+        for fn in module["fns"]:
+            if fn["name"] != "main":
+                continue
+            params = fn.get("type_params", [])
+            if (type(fn["line"]) is not int or not isinstance(params, list)
+                    or not all(isinstance(p, str) and p for p in params)):
+                raise ValueError("invalid entry signature")
+            locations[Path(module["file"]), fn["line"]] -= 1
+            if not params:
+                entry = True
+    if any(locations.values()):
+        raise ValueError("entry signatures disagree with symbols")
+    return entry
 
 
 # sigs omits tests. Count their titles independently so a lost result cannot hide

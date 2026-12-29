@@ -6,7 +6,7 @@ import argparse
 from collections import Counter
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
-from functools import partial
+from functools import cache, partial
 import hashlib
 from http.client import HTTPException
 import json
@@ -82,7 +82,7 @@ def isolate(cmd, child, cwd, path, name, cluster, detail, target, release, verif
         if p.returncode and not p.stdout.strip():
             error = p.stderr.decode(errors="replace").strip()
             return together(classify(error, "isolation failed"), f"exit {p.returncode}: {error}")
-        rows, built = parse_tests(p, path, target, release)
+        rows, built, _ = parse_tests(p, path, target, release)
     except (subprocess.TimeoutExpired, TimeoutError) as e:
         return together("isolation timeout", str(e))
     except (OSError, KeyError, TypeError, ValueError) as e:
@@ -101,6 +101,7 @@ def isolate(cmd, child, cwd, path, name, cluster, detail, target, release, verif
 
 
 def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT):
+    entries = {}
     driver = [*report.targets[target], wine_driver] if wine_driver else [report.compiler]
     for source in paths:
         try:
@@ -122,7 +123,7 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
             continue
         stderr = p.stderr.decode(errors="replace").strip()
         try:
-            cases, verified = parse_tests(p, path, target, report.release)
+            cases, verified, entry = parse_tests(p, path, target, report.release)
             # The compiler can fail before selecting cases. Such a row names the
             # failing phase, so charge the original diagnostic to each affected test.
             if not verified and len(cases) == 1 and cases[0]["name"] in ("<parse>", "<check>", "<compile>", "<link>"):
@@ -139,6 +140,11 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
             cluster = classify(error, "invalid test report")
             driver_error(report, target, suite, label, expected, detail, cluster)
             continue
+        # Only reuse a complete result from the compiler that will build the program.
+        # A checked source with no inline cases can still have an entry point.
+        if (suite == "tests" and not wine_driver and entry is not None
+                and actual == expected and all(c["ok"] for c in cases)):
+            entries[source] = entry
         for missing in (expected - actual).elements():
             report.record(target, suite, label + " / " + missing, "incomplete test report", stderr)
         for case in cases:
@@ -155,6 +161,7 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
                 report.record(target, suite, name, cluster, detail)
             else:
                 report.record(target, suite, name)
+    return entries
 
 
 def driver_error(report, target, suite, label, expected, detail, cluster):
@@ -221,15 +228,23 @@ def run_binary(report, target, family, source, oracle, child):
             report.record(target, family + " runs", source)
 
 
-def run_programs(report, target, paths, child):
+def run_programs(report, target, paths, child, entries=None):
+    @cache
+    def in_project(directory):
+        return any((folder / "qq.toml").is_file() for folder in (directory, *directory.parents))
+
     for path in paths:
         fixture = path.relative_to(ROOT)
         source = fixture.as_posix()
         try:
-            if not has_main(report.compiler, path, child):
+            entry = entries.get(path) if entries else None
+            # Tests load development dependencies. Programs use the ordinary build graph.
+            if entry is None or in_project(path.parent):
+                entry = has_main(report.compiler, path, child)
+            if not entry:
                 continue
-        except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError) as e:
-            report.record(target, "entry discovery", source, classify(e, "sigs"), str(e))
+        except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError, RuntimeError) as e:
+            report.record(target, "entry discovery", source, classify(e, "entry discovery"), str(e))
             continue
         if direct_programs.runnable(fixture, target):
             oracle = partial(direct_programs.exercise, fixture, target)
@@ -380,9 +395,9 @@ def sweep(args, report):
                     tmp = "C:/" + cwd.name
                     settings = dict(child, QQ_STD="Z:" + str(args.std), TMP=tmp, TEMP=tmp, TMPDIR=tmp)
             for group, paths in groups.items():
-                run_tests(report, target, group, paths, settings, wine_driver=driver, cwd=cwd)
+                entries = run_tests(report, target, group, paths, settings, wine_driver=driver, cwd=cwd)
                 if group == "tests":
-                    run_programs(report, target, paths, child)
+                    run_programs(report, target, paths, child, entries)
         if "apps" in suites:
             for name in APPS:
                 if selected(name):

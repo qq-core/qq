@@ -2,13 +2,20 @@
 """Check direct test discovery and reject inputs that change during a sweep."""
 
 from argparse import ArgumentParser, Namespace
+import json
+import os
 from pathlib import Path
+from subprocess import CompletedProcess
 import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import direct_burndown as tracker
+
+
+def native_target():
+    return next((t for t in tracker.TARGETS if tracker.direct_runner(t, tracker.ROOT) == ()), "x86_64-linux")
 
 
 def signal_inputs(root, qq):
@@ -23,9 +30,7 @@ def signal_inputs(root, qq):
                 raise AssertionError(("namesake", path, target))
     if sys.platform == "linux":
         if qq:
-            # Prefer native execution on Arm and RISC-V hosts too.
-            target = next((t for t in tracker.TARGETS if tracker.direct_runner(t, tracker.ROOT) == ()),
-                          "x86_64-linux")
+            target = native_target()
             args = Namespace(bin=qq.resolve(), target=[target], std=tracker.ROOT / "std", wine=None,
                              suite=["tests"], dev=False, filter=[terminal.name, connect.name])
             result = tracker.analyze(args)
@@ -50,15 +55,63 @@ def signal_inputs(root, qq):
         raise AssertionError(out)
 
 
-def reject_edit(root, name):
+def entry_inputs(root, qq):
+    target = native_target()
+    fixtures = root / "tests" / "qq"
+    fixtures.mkdir(parents=True)
+    driver = fixtures / "driver.qq"
+    driver.write_text('test "addition": assert(bridge.plus(1)==2)\n', encoding="utf-8")
+    (fixtures / "bridge.qq").write_text("plus(x int) int: support.plus(x)\n", encoding="utf-8")
+    (fixtures / "support.qq").write_text("plus(x int) int: x+1\npkg main() int: 29\n", encoding="utf-8")
+    (fixtures / "generic.qq").write_text("main<T>(x T) T: x\n", encoding="utf-8")
+    (fixtures / "method.qq").write_text("struct Item: x int\nItem.main() int: x\n", encoding="utf-8")
+    (fixtures / "foreign.qq").write_text("extern main() int\n", encoding="utf-8")
+    # A malformed flag must never suppress a standalone program, even on an empty selection.
+    report = dict(total=0, passed=0, failed=0, target=target, release=True, verified_drivers=0)
+    for bad in (None, 0, "false"):
+        p = CompletedProcess([], 0, json.dumps(dict(report, has_main=bad)).encode(), b"")
+        try:
+            tracker.parse_tests(p, "bridge.qq", target, True)
+        except ValueError:
+            continue
+        raise AssertionError(p)
+    if not qq:
+        return
+    args = Namespace(bin=qq.resolve(), target=[target], std=tracker.ROOT / "std", wine=None, suite=["tests"],
+                     dev=False, filter=["driver.qq", "bridge.qq", "generic.qq", "method.qq", "foreign.qq"])
+    with patch.object(tracker, "ROOT", root):
+        result = tracker.analyze(args)
+        # A project uses the build graph even when the test driver reports an entry flag.
+        (root / "qq.toml").write_text('name="example"\nentry="tests/qq/driver.qq"\n', encoding="utf-8")
+        project = tracker.analyze(args)
+    counts = {target + "/tests": {"passed": 1, "total": 1},
+              target + "/test program builds": {"passed": 2, "total": 2},
+              target + "/test program runs": {"passed": 0, "total": 2}}
+    names = {f"tests/qq/{file}.qq" for file in ("driver", "bridge")}
+    for run in (result, project):
+        if (run["counts"] != counts or run["blocked"] or run["build_only"]
+                or {g["name"] for g in run["gaps"] if "exit 29," in g["detail"]} != names):
+            raise AssertionError(run)
+
+
+def reject_edit(root, name, switch=None):
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"")
+    if switch:
+        for target in switch:
+            (path.parent / target).mkdir()
+        path.symlink_to(switch[0], target_is_directory=True)
+    else:
+        path.write_bytes(b"")
     args = Namespace(bin=Path(sys.executable), wine=None, std=root / "std", dev=False,
                      target=["x86_64-linux"], suite=["tests"], filter=[])
 
     def change(_args, _report):
-        path.write_bytes(b"\n")
+        if switch:
+            path.unlink()
+            path.symlink_to(switch[1], target_is_directory=True)
+        else:
+            path.write_bytes(b"\n")
 
     with patch.object(tracker, "ROOT", root), patch.object(tracker, "sweep", change), \
             patch.object(tracker, "direct_runner", return_value=()):
@@ -92,11 +145,17 @@ def main():
     parser.add_argument("--qq", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
+        entry_inputs(Path(tmp), args.qq)
         signal_inputs(Path(tmp), args.qq)
         compiler_inputs(Path(tmp))
         for name in ("bench/test_reactor.py", "bench/stdlib_cases/fs_path_time.py",
-                     "tools/direct_programs.py"):
+                     "tools/direct_programs.py", "qq.toml", "src/helper.qq", "tests/qq.lock"):
             reject_edit(Path(tmp), name)
+        nested = Path(tmp) / "nested"
+        reject_edit(nested, "tests/app/qq.toml")
+        reject_edit(nested, "sibling/src/lib.qq")
+        if os.name == "posix":
+            reject_edit(nested, "tests/app/active", ("first", "second"))
     print("PASS direct compiler test selection and runner input checks")
 
 
