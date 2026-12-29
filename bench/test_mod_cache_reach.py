@@ -10,9 +10,8 @@ import select
 import shutil
 import tempfile
 
-from test_mod_cache_build import Build
-from test_mod_cache_bundle import require
-from test_mod_cache_check import ROOT, change
+from test_mod_cache_build import Build, change
+from test_mod_cache_bundle import ROOT, require
 
 
 ENTRY = """import helpers
@@ -51,6 +50,16 @@ def reference(trial, answer, *flags):
     fresh = trial.build(False, "--verify-output", *flags)
     require(fresh[0][0] == 0 and fresh[2] == (answer, b"", b""), fresh[0::2])
     return fresh
+
+
+class ReachBuild(Build):
+    def build(self, enabled, *flags):
+        if enabled:
+            # An executable image hit skips the reachability layer this test observes.
+            for kind in ("x64image", "x64edit"):
+                for image in self.cache.rglob(f"*.{kind}"):
+                    image.unlink()
+        return super().build(enabled, *flags)
 
 
 def watched(trial, path, expected, *flags):
@@ -175,7 +184,7 @@ def main():
         for case in (replay, walk_without_sidecar, long_entry):
             folder = root / case.__name__
             folder.mkdir()
-            case(Build(folder, args.qq.resolve()))
+            case(ReachBuild(folder, args.qq.resolve()))
             print(f"PASS reachability {case.__name__}", flush=True)
 
 

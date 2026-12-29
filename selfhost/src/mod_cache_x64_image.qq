@@ -1,0 +1,64 @@
+/// Reuse a static release image when the exact checked inputs match.
+import mod_cache_io as disk
+import x64_gen: X64Out
+
+_LIMIT=32<<20
+_TAG_LEN=32
+_MIN_CALL_EDGES=768
+_MIN_ENTRY_STMTS=512
+
+// Native argv must identify the running command. A compiler being interpreted
+// can see the same executable through /proc/self/exe as its host.
+_running_build() bool uses io:
+ if os.argc()<2||os.argv(1)!="build": return false
+ a=os.argv(0)
+ if a.len>4096-7: return false
+ use file=fs.open("/proc/self/cmdline") !_: return false
+ head byte[4096]
+ n=a.len+7
+ file.read_exact(head[..n]) !_: return false
+ head[..a.len] as str==a&&head[a.len..n] as str=="\x00build\x00"
+
+// The checked origin binds the compiler image, flags, resolved graph and
+// every module's original bytes. Overlay builds also bind the current text.
+_tag(sm const *tys.Sema,entry uint,unchecked bool) byte[32]:
+ origin=&sm.reach_state.origin
+ h=crypto.sha256_init()
+ disk.field(&h,"qq-x64-static-image-v1")
+ h.update_bytes(origin.stamp.digest[..])
+ disk.num(&h,entry)
+ disk.num(&h,unchecked as uint)
+ disk.num(&h,origin.edited as uint)
+ if origin.edited:
+  for f in sm.ctx.files: disk.field(&h,f.src)
+ h.finish_bytes()
+
+_graph(sm const *tys.Sema,entry uint,names const []str) str uses io:
+ origin=&sm.reach_state.origin
+ if !origin.stamp.valid||names.len!=0||sm.externs.len!=0||entry>=sm.fns.len: return ""
+ if origin.call_edges<_MIN_CALL_EDGES&&sm.fns[entry].body_n<_MIN_ENTRY_STMTS: return ""
+ if _running_build(): origin.stamp.key else: ""
+
+pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
+ opts trap_table.Options,names ?const []str) X64Out uses io alloc mem:
+ use graph=str.buf_from(_graph(sm,entry,names ?? []))
+ use dir=if graph.len==0: check_cache.Entry{} else: check_cache.directory(sp)
+ kind=if sm.reach_state.origin.edited: "x64edit" else: "x64image"
+ tag byte[32]
+ if dir.name.len!=0:
+  tag=_tag(sm,entry,unchecked)
+  data=disk.read(sp,graph.as_str(),kind,_LIMIT+_TAG_LEN,&dir)
+  if data.len>_TAG_LEN:
+   n=data.len-_TAG_LEN
+   if data.as_str()[n..]==tag[..] as str:
+    data.truncate(n)
+    return X64Out{ok=true =data}
+  data.close()
+ mod_cache_reach.prepare(sp,sm,entry)
+ use out=mir_bridge_layout.emit_linux(sm,entry,true,false,unchecked,opts,libs=names)
+ if dir.name.len!=0&&out.ok&&out.data.len<=_LIMIT:
+  n=out.data.len
+  out.data.push(tag[..] as str)
+  disk.write(sp,graph.as_str(),kind,out.data.as_str(),&dir)
+  out.data.truncate(n)
+ X64Out{ok=out.ok err=out.err data=out.data.take()}
