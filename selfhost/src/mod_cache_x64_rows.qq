@@ -74,13 +74,11 @@ pkg Row.restore_sites(g *XGen,begin uint) uses alloc:
 // earlier function. Validate its old offset in original request order.
 struct Pool:
  end uint
- sp pool.Pool
  texts map.StrMap
  singles,doubles map.U64Map
 
 Pool.close() uses alloc:
  texts.close()
- sp.close()
  singles.close()
  doubles.close()
 
@@ -91,26 +89,31 @@ _number(bits,n uint,offsets *map.U64Map,cursor *uint) uint uses alloc:
  *cursor=off+n
  off
 
+// Only the validation map borrows keys from the immutable input.
+Pool._text(value str,off uint) bool uses alloc:
+ if value.len==0: return off==0
+ if old=texts.get(value): return old==off
+ if off!=end: return false
+ texts.set(value,off)
+ end+=value.len+1
+ true
+
 Pool._events(data str,seen *map.U64Map) bool!short uses alloc:
- use cur=bytes.reader(data)
  seen.clear()
- while cur.remaining()!=0:
+ pos=0
+ while pos<data.len:
+  use cur=bytes.reader_at(data,pos)
   n=cur.u8()?
   off=cur.u32_le()?
   if n==0:
    size=cur.u32_le()?
-   value=cur.take_str(size)?
-   if size==0:
-    if off!=0: return false
-   elif old=texts.get(value):
-    if old!=off: return false
-   else:
-    if off!=end: return false
-    key=sp.dup(value)
-    texts.set(key,off)
-    end+=size+1
+   start=cur.pos
+   _=cur.take(size)?
+   pos=cur.pos
+   if !_text(data[start..pos],off): return false
   elif n in 4,8:
    bits=cur.u64_le()?
+   pos=cur.pos
    next=if n==4: _number(bits,4,&singles,&end) else: _number(bits,8,&doubles,&end)
    if next!=off: return false
   else: return false
@@ -139,7 +142,7 @@ Row._targets(g const *XGen,r const *reach.Reach,seen *map.U64Map) bool!short:
 
 pkg valid(g const *XGen,r const *reach.Reach,raw str) bool uses alloc:
  pos=g.sm.reach_state.parts.rows
- use ro=Pool{end=g.ro.len sp=pool.pool_new() texts=map.str_new()
+ use ro=Pool{end=g.ro.len texts=map.str_new()
   singles=map.u64_new_fast() doubles=map.u64_new_fast()}
  use seen=map.u64_new_fast()
  rt=g.rt_used
