@@ -72,6 +72,11 @@ def cases():
         probe = f"peek(o *Owner) uint uses mem {{ v=&o.log{part}; *v }}\n"
         yield field, source(helper=probe), [(13, 2, 10, 12)]
     yield "argument_cast", source(helper="address(s *Scan) uint: s as uint\n"), [(13, 2, 10, 12)]
+    # An extern pointer rules out fixed storage for its record. A scalar leaves the proof intact.
+    yield "extern_pointer", source(helper="extern observe(s *Scan) uses mem\n"), [(13, 2, 10, 12)]
+    yield "extern_scalar", source(helper="extern observe(arg uint) uses mem\n"), []
+    # Extern parameters can outnumber all regular function parameters.
+    yield "extern_only", "struct Entry: n uint\nextern feed(a uint, b *Entry) uses mem\nmain(): _=0\n", []
     # A different field can hold a live view of the very vector that grows.
     yield "stored", source(entry=", saved const []uint", before="_=p.values.len", result="p.saved[0]",
                            setup="o.log.push(3)\n e.saved=o.log.as_const_slice()\n "), [(12, 2, 9, 11), (18, 2, 16, 18)]

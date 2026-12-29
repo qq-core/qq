@@ -42,7 +42,7 @@ _types(sm *Sema,flags *Vec<byte>):
   f=sm.externs[j]
   if f.ret<sm.tys.len: _mark(flags,sm.struct_of(f.ret))
   for i..f.par_n:
-   ty=sm.fparams[f.par_s+i].ty
+   ty=sm.tids[f.par_s+i]
    if ty<sm.tys.len: _mark(flags,sm.struct_of(ty))
 
 // Reject casts, calls returning pointers and storage selected by an index.
