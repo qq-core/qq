@@ -56,7 +56,10 @@ _pin_writes(sm *Sema,cfg *Scfg,start,body,place,operand uint):
 // Cleanup resolves the original lexical bindings, including locals declared inside the defer.
 pkg check_writes(w *LowerWalk,start,body uint) uses alloc:
  sm=w.sm;cfg=w.cfg
- if cfg.failed||body<=start+1: return
+ if cfg.failed: return
+ // The marker's aux is the exclusive end of this cleanup on this exit edge.
+ cfg.ops[body-1].aux=cfg.ops.len
+ if body<=start+1: return
  for i in body..cfg.ops.len:
   op=cfg.ops[i]
   if !(op.kind in SC_CLOSE,SC_CALL)||op.origin_expr>=sm.ctx.exprs.len: continue

@@ -60,7 +60,10 @@ impl Walker<'_> {
     }
 
     pub(super) fn defer_writes(&mut self, start: usize, marker: usize) {
-        if start == marker || self.cfg.failed { return; }
+        if self.cfg.failed { return; }
+        // The marker's aux is the exclusive end of this cleanup on this exit edge.
+        self.cfg.ops[marker].aux = self.cfg.ops.len() as u32;
+        if start == marker { return; }
         for i in marker + 1..self.cfg.ops.len() {
             let op = self.cfg.ops[i];
             if !matches!(op.kind, SC_CLOSE | SC_CALL) || op.origin_expr == SC_NO { continue; }

@@ -55,6 +55,10 @@ fn creator(cfg: &Scfg, owner: u64, at: ScfgSpan) -> u32 {
     witness
 }
 
+fn point(sp: ScfgSpan) -> Option<Span> {
+    (sp.line != 0).then_some(Span { file: FileId(sp.file), start: sp.start, end: sp.start })
+}
+
 fn declaration(c: &Checked, cfg: &Scfg, owner: u64, at: ScfgSpan) -> Option<Span> {
     match creator(cfg, owner, at) {
         0 | SC_NO => None,
@@ -67,10 +71,7 @@ fn declaration(c: &Checked, cfg: &Scfg, owner: u64, at: ScfgSpan) -> Option<Span
                 _ => None,
             })
         }
-        id => {
-            let sp = cfg.ops[(id - 2) as usize].span;
-            (sp.line != 0).then_some(Span { file: FileId(sp.file), start: sp.start, end: sp.start })
-        }
+        id => point(cfg.ops[(id - 2) as usize].span),
     }
 }
 
@@ -149,34 +150,48 @@ fn alias(c: &Checked, cfg: &Scfg, at: ScfgSpan) -> Option<(u64, Span, Span)> {
     (overlap(key, other) && first.file == second.file && first.start < second.start).then_some((root_only(key), first, second))
 }
 
-// The cleanup site is evidence even when a different statement uses the
-// owner again. An edit additionally requires a fresh local, its sole deferred
-// close and a single direct consuming call, with no further reads.
-fn cleanup(c: &Checked, cfg: &Scfg, d: &Diag, row: &mut crate::span::Diag) -> Option<()> {
+// Walk backwards to encounter the innermost defer first. All operations at
+// this site must agree, including copies lowered on different exit edges.
+fn scheduled(cfg: &Scfg, at: ScfgSpan) -> Option<Span> {
+    let mut found = None;
+    let (mut first, mut last) = (usize::MAX, 0);
+    for (i, op) in cfg.ops.iter().enumerate().rev() {
+        if op.kind == SC_DROP && op.subkind == 1 {
+            let end = op.aux as usize;
+            if first >= end { continue; }
+            if last >= end || found.is_some_and(|s| s != op.span) { return None; }
+            found = Some(op.span);
+            first = usize::MAX;
+        } else if !matches!(op.kind, SC_DROP | SC_EXIT) && op.span == at {
+            if first == usize::MAX { last = i; }
+            first = i;
+        }
+    }
+    if first != usize::MAX { return None; }
+    point(found?)
+}
+
+// An edit requires a fresh local, its sole deferred close and a single
+// direct consuming call, with no further reads.
+fn suggest_take(c: &Checked, cfg: &Scfg, d: &Diag, row: &mut crate::span::Diag) -> Option<()> {
     use crate::ast::{AssignOp, Stmt};
     let sig = cfg.function(c)?;
     let (_, _, requires, ensures, body) = c.fn_bodies.iter().find(|b| b.0 == sig.id)?;
-    let arena = &c.program.arena;
-    let (defer, scheduled, receiver) = body.iter().find_map(|&sid| {
-        let (Stmt::Defer(block), scheduled) = arena.get_stmt(sid) else { return None };
-        let &[close] = block.as_slice() else { return None };
-        let Stmt::Expr(close) = *arena.get_stmt(close).0 else { return None };
-        let Expr::Call { args, .. } = arena.get_expr(close).0 else { return None };
-        let ExprRes::MethodCall { recv, func } = c.expr_res.get(&close)? else { return None };
-        let (_, site) = arena.get_expr(*recv);
-        if !args.is_empty() || c.fns[func.0 as usize].name != "close" || site.file != row.span.file || site.start != row.span.start {
-            return None;
-        }
-        Some((sid, scheduled, *recv))
-    })?;
-    let t = row.timeline.as_mut()?;
-    t.cleanup = Some(scheduled);
-    if d.kind != DIAG_MOVED || sig.recv.is_some() || sig.recv_enum.is_some() || !requires.is_empty() || !ensures.is_empty() {
-        return None;
-    }
-    let (Expr::Ident(name), _) = arena.get_expr(receiver) else { return None };
     let &[init, middle, last] = body.as_slice() else { return None };
-    if middle != defer || root_kind(d.owner) != SC_ROOT_LOCAL { return None; }
+    if root_kind(d.owner) != SC_ROOT_LOCAL || sig.recv.is_some() || sig.recv_enum.is_some()
+        || !requires.is_empty() || !ensures.is_empty() { return None; }
+    let arena = &c.program.arena;
+    let (Stmt::Defer(block), scheduled) = arena.get_stmt(middle) else { return None };
+    let t = row.timeline.as_mut()?;
+    let site = t.cleanup?;
+    if scheduled.file != site.file || scheduled.start != site.start { return None; }
+    let &[close] = block.as_slice() else { return None };
+    let Stmt::Expr(close) = *arena.get_stmt(close).0 else { return None };
+    let Expr::Call { args, .. } = arena.get_expr(close).0 else { return None };
+    let ExprRes::MethodCall { recv, func } = c.expr_res.get(&close)? else { return None };
+    let (Expr::Ident(name), site) = arena.get_expr(*recv) else { return None };
+    if !args.is_empty() || c.fns[func.0 as usize].name != "close" { return None; }
+    if site.file != row.span.file || site.start != row.span.start { return None; }
     let Stmt::Assign { target, value, op: AssignOp::Set } = *arena.get_stmt(init).0 else { return None };
     let Stmt::Expr(call) = *arena.get_stmt(last).0 else { return None };
     let Expr::Call { args, .. } = arena.get_expr(call).0 else { return None };
@@ -223,6 +238,7 @@ pub(in crate::check::scfg) fn record(c: &Checked, cfg: &Scfg, d: &Diag, row: &mu
         events.borrow = element_borrow(c, cfg, owner, d.invalidation);
         events.conflict = Some(site);
         events.cleanup = managed(c, cfg, owner);
+        return;
     }
     if view || matches!(d.kind, DIAG_RESERVED_CALL | DIAG_ALIAS_MUT) {
         events.borrow = row.binding.filter(distinct);
@@ -240,8 +256,11 @@ pub(in crate::check::scfg) fn record(c: &Checked, cfg: &Scfg, d: &Diag, row: &mu
             events.conflict = Some(second);
         }
     }
-    if matches!(d.kind, DIAG_MOVED | DIAG_CLOSE_MOVED | DIAG_DBL_CLOSE | DIAG_CLOSED) {
-        cleanup(c, cfg, d, row);
+    if (view && d.kind != DIAG_CLEANUP_MUT) || matches!(d.kind, DIAG_MOVED | DIAG_CLOSE_MOVED
+        | DIAG_DBL_CLOSE | DIAG_CLOSED | DIAG_ALIAS_MUT | DIAG_RESERVED_CALL)
+    {
+        events.cleanup = scheduled(cfg, d.primary);
+        if d.kind == DIAG_MOVED && events.cleanup.is_some() { suggest_take(c, cfg, d, row); }
     } else if d.kind == DIAG_MANAGED_CLOSE {
         events.cleanup = managed(c, cfg, owner);
     } else if row.code == "E123" && row.binding.is_some() && d.invalidation == d.primary

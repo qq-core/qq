@@ -173,8 +173,27 @@ _alias(sm *Sema,cfg const *Scfg,at ScfgSpan,t *diag_timeline.Trace) uses alloc:
 
 _at(e Expr,at ScfgSpan) bool: e.file==at.file&&e.line==at.line&&e.col==at.col
 
-// Keep the scheduling site even when other statements preclude an edit.
-_scheduled(sm const *Sema,sid uint,at ScfgSpan) uint:
+// Walk backwards to encounter the innermost defer first. All operations at
+// this site must agree, including copies lowered on different exit edges.
+_scheduled(cfg const *Scfg,at ScfgSpan) SourceLoc:
+ found=ScfgSpan{}
+ first=NO;last=0
+ i=cfg.ops.len
+ while i!=0:
+  i--
+  op=&cfg.ops[i]
+  if op.kind==SC_DROP&&op.subkind==1:
+   if first>=op.aux: continue
+   if last>=op.aux||(found.line!=0&&found!=op.span): return SourceLoc{}
+   found=op.span
+   first=NO
+  elif !(op.kind in SC_DROP,SC_EXIT)&&op.span==at:
+   if first==NO: last=i
+   first=i
+ if first!=NO: return SourceLoc{}
+ _location(found)
+
+_close_receiver(sm const *Sema,sid uint,at ScfgSpan) uint:
  ctx const *Ctx=sm.ctx
  deferred=ctx.stmts[sid]
  if deferred.kind!=SK_DEFER||deferred.b!=1: return NO
@@ -189,20 +208,16 @@ _scheduled(sm const *Sema,sid uint,at ScfgSpan) uint:
 
 // Only a fresh standard buffer, a single deferred close and one consuming
 // call. No other code can inspect an alias or depend on the moved contents.
-_cleanup(sm *Sema,cfg const *Scfg,d ScfgDiag,t *diag_timeline.Trace):
+_suggest_take(sm *Sema,cfg const *Scfg,d ScfgDiag,t *diag_timeline.Trace):
  if cfg.is_global||cfg.fn_id>=sm.fns.len: return
  f=&sm.fns[cfg.fn_id]
  ctx=sm.ctx
- recv=NO
- for i..f.body_n:
-  deferred=ctx.ids[f.body_s+i]
-  recv=_scheduled(sm,deferred,d.primary)
-  if recv==NO: continue
-  st=ctx.stmts[deferred]
-  t.cleanup=SourceLoc{st.file st.line st.col}
-  if d.kind!=SC_DIAG_MOVED||i!=1: return
-  break
- if recv==NO||f.body_n!=3||f.req_n!=0||f.ens_n!=0||f.recv!=NO: return
+ if f.body_n!=3||f.req_n!=0||f.ens_n!=0||f.recv!=NO: return
+ deferred=ctx.ids[f.body_s+1]
+ st=ctx.stmts[deferred]
+ if t.cleanup!=SourceLoc{st.file st.line st.col}: return
+ recv=_close_receiver(sm,deferred,d.primary)
+ if recv==NO: return
  sid=ctx.ids[f.body_s]
  bind=ctx.stmts[sid]
  last=ctx.stmts[ctx.ids[f.body_s+2]]
@@ -244,6 +259,7 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
     t.borrow=_element_borrow(sm,cfg,key,d.invalidation)
     t.conflict=site
     t.cleanup=_managed(sm,cfg,key)
+    return t
  if view||(kind in SC_DIAG_RESERVED_CALL,SC_DIAG_ALIAS_MUT):
   if b=binding: if b!=at: t.borrow=b
  if view:
@@ -254,7 +270,10 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
   if t.borrow.line!=0:
    if site=mutation: if site!=t.borrow: t.conflict=site
   elif binding==none: _alias(sm,cfg,d.primary,&t)
- if kind in SC_DIAG_MOVED,SC_DIAG_CLOSE_MOVED,SC_DIAG_DBL_CLOSE,SC_DIAG_CLOSED: _cleanup(sm,cfg,d,&t)
+ owner_use=kind in SC_DIAG_MOVED,SC_DIAG_CLOSE_MOVED,SC_DIAG_DBL_CLOSE,SC_DIAG_CLOSED
+ if owner_use||(view&&kind!=SC_DIAG_CLEANUP_MUT)||(kind in SC_DIAG_ALIAS_MUT,SC_DIAG_RESERVED_CALL):
+  t.cleanup=_scheduled(cfg,d.primary)
+  if kind==SC_DIAG_MOVED&&t.cleanup.line!=0: _suggest_take(sm,cfg,d,&t)
  elif kind==SC_DIAG_MANAGED_CLOSE: t.cleanup=_managed(sm,cfg,key)
  elif kind==scfg_state.SC_DIAG_DEFER_WRITE: t.cleanup=binding ??SourceLoc{}
  t

@@ -99,6 +99,38 @@ defaults() uses alloc:
  defer b.close()
  optional(b)
 """
+DEFERRED = """import std/str
+consume(b str.Buf) uses alloc: b.close()
+swap(a,b *uint): *a=*b
+multi() uses alloc:
+ b=str.buf_new()
+ defer { _=b.len; b.close() }
+ consume(b)
+nested(flag bool) uses alloc:
+ b=str.buf_new()
+ defer:
+  defer b.close()
+  _=b.len
+ consume(b)
+ if flag: return
+early(b str.Buf) uses alloc:
+ defer { _=b.len }
+ consume(b)
+stale() uses alloc:
+ use b=str.buf_from("hi")
+ s=b.as_str()
+ defer { _=s.len }
+ b.push("x")
+scoped() uses alloc:
+ b=str.buf_new()
+ if true:
+  defer b.close()
+  consume(b)
+ _=b.len
+alias():
+ x=2
+ defer { _="é"; swap(&x,&x) }
+"""
 REBOUND = """import std/str
 replaced() uses alloc:
  use left=str.buf_from("one")
@@ -333,6 +365,30 @@ def field_aliases(binary, wd):
     } and len(rows) == len(actual), rows)
 
 
+def deferred_bodies(binary, wd):
+    (wd / NAME).write_text(DEFERRED, encoding="utf-8")
+    rows = errors(binary, wd)
+    # The nested action runs on both the early return and fallthrough. The
+    # read after the if is outside the deferred body, even on the same path.
+    expected = {
+        (6, 12): events((OWNER, 5, 2), (MOVE, 7, 10), (CONFLICT, 6, 12), (CLEANUP, 6, 2)),
+        (6, 19): events((OWNER, 5, 2), (MOVE, 7, 10), (CONFLICT, 6, 19), (CLEANUP, 6, 2)),
+        (11, 9): events((OWNER, 9, 2), (MOVE, 13, 10), (CONFLICT, 11, 9), (CLEANUP, 11, 3)),
+        (12, 5): events((OWNER, 9, 2), (MOVE, 13, 10), (CONFLICT, 12, 5), (CLEANUP, 10, 2)),
+        (16, 12): events((OWNER, 15, 7), (MOVE, 17, 10), (CONFLICT, 16, 12), (CLEANUP, 16, 2)),
+        (21, 12): events((BORROW, 20, 4), (END, 22, 2), (CONFLICT, 21, 12), (CLEANUP, 21, 2)),
+        (26, 9): events((OWNER, 24, 2), (MOVE, 27, 11), (CONFLICT, 26, 9), (CLEANUP, 26, 3)),
+        (28, 4): events((OWNER, 24, 2), (CONFLICT, 28, 4)),
+        (31, 18): events((OWNER, 30, 2), (BORROW, 31, 23), (CONFLICT, 31, 26), (CLEANUP, 31, 2)),
+    }
+    require({(r["line"], r["col"]) for r in rows} == expected.keys(), rows)
+    for r in rows:
+        require(r["timeline"] == expected[r["line"], r["col"]] and "suggest" not in r, r)
+    plain = run(binary, wd, NAME, CUTOVER).stderr
+    require(b"conflict at 12:5 -> deferred cleanup at 10:2" in plain, plain)
+    require(b"conflict at 31:25 -> deferred cleanup at 31:2" in plain, plain)
+
+
 def repairs(binary, wd):
     path = wd / NAME
     src = POSITIVE.replace("\n", "\r\n").encode()
@@ -362,7 +418,7 @@ def repairs(binary, wd):
     require({6, 10, 18, 24, 28} <= {r["line"] for r in rows}, rows)
     require(all("suggest" not in r for r in rows), rows)
     for r in rows:
-        if r["line"] in (5, 10, 18, 22, 28):
+        if r["line"] in (5, 6, 10, 18, 22, 28):
             require(r["timeline"][-1] == events((CLEANUP, r["line"], 2))[0], r)
         if r["line"] == 24:
             require(r["timeline"][-1]["kind"] == CONFLICT, r)
@@ -380,6 +436,7 @@ def main():
             projected(binary, Path(folder))
             arguments(binary, Path(folder))
             field_aliases(binary, Path(folder))
+            deferred_bodies(binary, Path(folder))
             repairs(binary, Path(folder))
     print("PASS ownership timelines and checked cleanup suggestions in both compilers")
 
