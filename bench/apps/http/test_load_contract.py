@@ -1,5 +1,6 @@
 """Reject impossible HTTP/1.1 traces even when their aggregate metrics match."""
 
+from collections import Counter
 from contextlib import nullcontext
 import gzip
 from hashlib import sha256
@@ -10,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import audit_spread
-from check import totals, workload
+from check import bodies, totals, workload
 from load import HEADER, sample
 import run
 
@@ -22,6 +23,63 @@ def csv(rows, sizes):
 
 
 class LoadContractTest(unittest.TestCase):
+    def test_reply_size_counts_allow_interleaving_and_reject_impossible_frequencies(self):
+        tasks = workload("hot", 0)
+        account, region, units = tasks[0]
+        requests, connections = 53, 2
+        ranks = range(1, requests + 1)
+
+        def sizes(region_ranks):
+            return [len(totals(account, region, 23 + a * units, 89 + r * units))
+                    for a, r in zip(ranks, region_ranks, strict=True)]
+
+        sequential = sizes(ranks)
+        # Request 1 waits before updating its region while the second connection reuses the socket.
+        interleaved = sizes([48, *range(1, 48), *range(49, requests + 1)])
+        self.assertNotEqual(Counter(sequential), Counter(interleaved))
+        impossible = sequential[:]
+        impossible[4] -= 1
+        impossible[5] += 1
+        self.assertEqual(sum(impossible), sum(sequential))
+        self.assertEqual((min(impossible), max(impossible)), (min(sequential), max(sequential)))
+        rows = [(0, 1, 97), (1, 1, 1), *((2 * i, 0, 1) for i in range(2, requests))]
+        with (TemporaryDirectory() as temp, patch("load.server", return_value=nullcontext(8888)),
+              patch("load.probe", return_value=[requests]), patch("load.run_client") as client):
+            out = Path(temp)
+            raw = run.raw_file(out, 0)
+            server_cpus, load_cpus = [12], [13]
+            data = bodies(tasks, "hot")
+            input_hash = sha256(data).hexdigest()
+            run.inputs(out, 0).write_bytes(data)
+            cfg = dict(profile="hot", hardware=dict(server_cpus=server_cpus, load_cpus=load_cpus),
+                       inputs=[input_hash], requests=requests)
+            manifest = dict(arms=dict(qq=dict(binary_sha256="a" * 64)))
+            job = (0, connections, 1, "qq")
+
+            def capture(data):
+                client.return_value = data, {}
+                return sample("measure", "qq", server_cpus, "oha", load_cpus, 1,
+                              tasks, None, connections, requests, raw)
+
+            def replay(result):
+                row = dict(result, id=job, started="2026-01-01T00:00:00+00:00", binary_sha256="a" * 64,
+                           input_sha256=input_hash, vmhwm_kib=None, peak_kib=None, end_kib=None)
+                (out / "samples.ndjson").write_text(json.dumps(row) + "\n")
+                return run.verify_rows(out, cfg, manifest, [job], full=True)
+
+            for valid in (sequential, interleaved):
+                result = capture(csv(rows, valid))
+                self.assertEqual(result["response_bytes"], sum(sequential))
+                self.assertEqual(len(replay(result)), 1)
+            changed = csv(rows, impossible)
+            compressed = gzip.compress(changed, mtime=0)
+            raw.write_bytes(compressed)
+            result.update(csv_sha256=sha256(changed).hexdigest(), raw_sha256=sha256(compressed).hexdigest())
+            with self.subTest(phase="replay"), self.assertRaisesRegex(ValueError, "reply size frequencies"):
+                replay(result)
+            with self.subTest(phase="capture"), self.assertRaisesRegex(ValueError, "reply size frequencies"):
+                capture(changed)
+
     def test_invalid_traces_with_matching_aggregate_metrics(self):
         tasks = workload("hot", 0)
         account, region, units = tasks[0]

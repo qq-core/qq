@@ -265,31 +265,61 @@ def probe(port, tasks, count=0):
     return hits
 
 
-def digit_bytes(n, offset, step):
-    # Each decimal column contributes one byte from its first appearance onward.
-    column, size = 1, 0
-    while column <= offset + n * step:
-        first = max(1, (column - offset + step - 1) // step)
-        size += n + 1 - first
-        column *= 10
-    return size
+def digit_prefixes(n, offset, step):
+    """Count the ranks with at most each possible number of digits."""
+    prefixes = [0]
+    power = 10
+    while power <= offset + n * step:
+        prefixes.append(max(0, (power - 1 - offset) // step))
+        power *= 10
+    prefixes.append(n)
+    return prefixes
+
+
+def _at_most(prefixes, width):
+    return prefixes[min(width, len(prefixes) - 1)] if width >= 0 else 0
+
+
+def reply_count_bounds(account, region, digits):
+    n = account[-1]
+    low, high = 0, n
+    for split, left in enumerate(account):
+        remaining = digits - split
+        # Both short counters guarantee a hit. At least one must be short for a hit.
+        low = max(low, left + _at_most(region, remaining) - n)
+        high = min(high, left + _at_most(region, remaining - 1))
+    return low, high
 
 
 class ReplySizes(NamedTuple):
     total: int
     minimum: int
     maximum: int
+    cumulative: tuple[tuple[int, int], ...] = ()
 
 
 def response_sizes(tasks, hits, count):
-    # Independent atomics can interleave. The total and per-reply bounds still hold.
+    # The two counters can report different ranks for the same request.
     require(len(tasks) == len(hits) > 0 and sum(hits) == count, "invalid per-pair request counts")
     total = 0
     lows, highs = [], []
-    for (a, r, units), n in zip(tasks, hits):
+    pairs = []
+    for (a, r, units), n in zip(tasks, hits, strict=True):
         require(type(n) is int and n > 0, (a, r, n))
-        total += n * (len(totals(a, r, 0, 0)) - 2)
-        total += digit_bytes(n, 23, units) + digit_bytes(n, 89, units)
+        fixed = len(totals(a, r, 0, 0)) - 2
+        account, region = digit_prefixes(n, 23, units), digit_prefixes(n, 89, units)
+        pairs.append((fixed, account, region))
+        total += n * fixed + sum(n - below for prefix in (account, region) for below in prefix[:-1])
         lows.append(len(totals(a, r, 23 + units, 89 + units)))
         highs.append(len(totals(a, r, 23 + n * units, 89 + n * units)))
-    return ReplySizes(total, min(lows), max(highs))
+    minimum, maximum = min(lows), max(highs)
+    # Check each size threshold separately. These bounds cannot validate the full histogram or the bodies.
+    cumulative = []
+    for size in range(minimum, maximum):
+        low = high = 0
+        for fixed, account, region in pairs:
+            pair_low, pair_high = reply_count_bounds(account, region, size - fixed)
+            low += pair_low
+            high += pair_high
+        cumulative.append((low, high))
+    return ReplySizes(total, minimum, maximum, tuple(cumulative))

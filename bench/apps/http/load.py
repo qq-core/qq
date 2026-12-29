@@ -159,6 +159,7 @@ def metrics(data, connections, requests, expected, *, window_ms=None):
     last_dial = last_first = end = max_dial = 0
     start = math.inf
     latencies, starts, intervals = [], [], []
+    sizes = [0] * (expected.maximum - expected.minimum + 1)
     window = EstablishedWindow(window_ms, connections, requests) if window_ms is not None else None
     for line in lines[1:]:
         t, dns, dial, delay, elapsed, size, status = line.split(b",")
@@ -167,6 +168,7 @@ def metrics(data, connections, requests, expected, *, window_ms=None):
         size = int(size)
         require(status == b"200" and size > 0, line)
         require(expected.minimum <= size <= expected.maximum, ("impossible reply length", size, expected))
+        sizes[size - expected.minimum] += 1
         start_ns, duration_ns = request_times(t, elapsed)
         intervals.append((start_ns, start_ns + duration_ns, bool(dial)))
         total += size
@@ -183,6 +185,11 @@ def metrics(data, connections, requests, expected, *, window_ms=None):
             window.add(start_ns, duration_ns, dial)
     require(dials == connections, ("TCP dials", dials, connections))
     require(total == expected.total, ("response bytes", total, expected.total))
+    cumulative = 0
+    counts = zip(sizes[:-1], expected.cumulative, strict=True)
+    for size, (frequency, (low, high)) in enumerate(counts, expected.minimum):
+        cumulative += frequency
+        require(low <= cumulative <= high, ("impossible reply size frequencies", size, cumulative, low, high))
     verify_connections(intervals, connections)
     span = end - start
     avg = math.fsum(latencies) / span
