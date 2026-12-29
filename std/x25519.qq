@@ -8,6 +8,7 @@ import std/crypto
 import std/ed25519 as ed
 import std/pq
 import std/rand
+import std/str_hex: eq_hex,read_hex_vector
 
 const KEY_BYTES = 32
 const HYBRID_EK_BYTES = 1216
@@ -176,57 +177,40 @@ hybrid_encaps(ek,ct,ss []byte)!badlen|badkey|loworder|rand uses io:
  rand.fill_random(m[..])?; rand.fill_random(xsk[..])?
  hybrid_encaps_derand(ek,m[..],xsk[..],ct,ss)?
 
-_from_hex(hx str,out []byte):
- if hx.len<out.len*2: return
- for i..out.len:
-  k=i*2; if k+1>=hx.len: break
-  h=hx[k]; l=hx[k+1]
-  hi=(if h>='a': h-'a'+10 else: h-'0') as uint
-  lo=(if l>='a': l-'a'+10 else: l-'0') as uint
-  out[i]=((hi<<4)|lo) as byte
-
-_hex_eq(b []byte,hx str) bool:
- if hx.len!=b.len*2: return false
- dig="0123456789abcdef"
- for i..b.len:
-  v=b[i] as uint; k=i*2
-  if k+1>=hx.len||hx[k]!=dig[v>>4]||hx[k+1]!=dig[v&15]: return false
- true
-
 test "x25519 RFC 7748 §5.2 vectors, iterated vector, and §6.1 DH":
  sk byte[32]; pk byte[32]; out byte[32]
- _from_hex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4",sk[..])
- _from_hex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c",pk[..])
+ read_hex_vector("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4",sk[..])
+ read_hex_vector("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c",pk[..])
  x25519(sk[..],pk[..],out[..])?
- assert(_hex_eq(out[..],"c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"))
- _from_hex("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d",sk[..])
- _from_hex("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493",pk[..])
+ assert(eq_hex(out[..],"c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"))
+ read_hex_vector("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d",sk[..])
+ read_hex_vector("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493",pk[..])
  x25519(sk[..],pk[..],out[..])?
- assert(_hex_eq(out[..],"95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957"))
+ assert(eq_hex(out[..],"95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957"))
  // §5.2 iterated test vector (1-iter RFC vector + 10-iter OpenSSL 4.1.0 check)
  k byte[32]; u byte[32]; nxt byte[32]
  k[0]=9; u[0]=9
  for it in 1..11:
   x25519_raw(k[..],u[..],nxt[..])?
   for j..32 { u[j]=k[j]; k[j]=nxt[j] }
-  if it==1: assert(_hex_eq(k[..],"422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079"))
- assert(_hex_eq(k[..],"7b96f292a115e83e78560105869c00b0f4fb2cd10e385b8c64bf047b0c0e1113"))
+  if it==1: assert(eq_hex(k[..],"422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079"))
+ assert(eq_hex(k[..],"7b96f292a115e83e78560105869c00b0f4fb2cd10e385b8c64bf047b0c0e1113"))
  // §6.1 Alice/Bob DH
  ask byte[32]; apk byte[32]; bsk byte[32]; bpk byte[32]; ss1 byte[32]; ss2 byte[32]
- _from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",ask[..])
- _from_hex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",bsk[..])
+ read_hex_vector("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",ask[..])
+ read_hex_vector("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",bsk[..])
  x25519_base(ask[..],apk[..])?
  x25519_base(bsk[..],bpk[..])?
- assert(_hex_eq(apk[..],"8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"))
- assert(_hex_eq(bpk[..],"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"))
+ assert(eq_hex(apk[..],"8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"))
+ assert(eq_hex(bpk[..],"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"))
  x25519(ask[..],bpk[..],ss1[..])?
  x25519(bsk[..],apk[..],ss2[..])?
- assert(_hex_eq(ss1[..],"4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"))
+ assert(eq_hex(ss1[..],"4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742"))
  for i..32: assert(ss1[i]==ss2[i])
 
 test "x25519 low-order rejection, non-canonical reduction, and X25519MLKEM768 hybrid":
  sk byte[32]; pk byte[32]; out byte[32]
- _from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",sk[..])
+ read_hex_vector("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",sk[..])
  lows str[8]=[
   "0000000000000000000000000000000000000000000000000000000000000000",
   "0100000000000000000000000000000000000000000000000000000000000000",
@@ -238,19 +222,19 @@ test "x25519 low-order rejection, non-canonical reduction, and X25519MLKEM768 hy
   "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
  ]
  for idx..8:
-  _from_hex(lows[idx],pk[..])
+  read_hex_vector(lows[idx],pk[..])
   x25519_raw(sk[..],pk[..],out[..])?
   z byte=0; for i..32 { z|=out[i] }; assert(z==0)
   got_lo=false
   x25519(sk[..],pk[..],out[..]) catch { loworder: got_lo=true badlen: {} }
   assert(got_lo)
  fe uint[5]; enc byte[32]
- _from_hex("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",pk[..])
+ read_hex_vector("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",pk[..])
  ed.fe_from_bytes(pk[..] as str,&fe); ed.fe_to_bytes(&fe,enc[..])
- assert(_hex_eq(enc[..],"0000000000000000000000000000000000000000000000000000000000000000"))
- _from_hex("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",pk[..])
+ assert(eq_hex(enc[..],"0000000000000000000000000000000000000000000000000000000000000000"))
+ read_hex_vector("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",pk[..])
  ed.fe_from_bytes(pk[..] as str,&fe); ed.fe_to_bytes(&fe,enc[..])
- assert(_hex_eq(enc[..],"1200000000000000000000000000000000000000000000000000000000000000"))
+ assert(eq_hex(enc[..],"1200000000000000000000000000000000000000000000000000000000000000"))
  got_bl=false; x25519(sk[..31],pk[..],out[..]) catch { badlen: got_bl=true loworder: {} }; assert(got_bl)
  rsk byte[32]; rpk byte[32]; x25519_keygen(rsk[..],rpk[..])?
  ek byte[1216]; dk byte[2432]; ct byte[1120]; ss1 byte[64]; ss2 byte[64]

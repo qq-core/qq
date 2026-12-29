@@ -4,6 +4,7 @@
 /// exact Plantard 2-mul fused radix-4/8 NTT, constant-time `Compress_d`, and implicit rejection.
 
 import std/crypto; import std/rand; import std/sha3
+import std/str_hex: eq_hex
 
 const EK_BYTES = 1184
 const DK_BYTES = 2400
@@ -421,27 +422,19 @@ mlkem768_encaps(ek []byte,ct []byte,ss []byte)!badlen|badkey|rand uses io:
  m byte[32]; defer crypto.ct_zero_slice(m[..])
  rand.fill_random(m[..])?; mlkem768_encaps_derand(ek,m[..],ct,ss)?
 
-_hex_eq(b []byte,hx str) bool:
- if hx.len!=b.len*2: return false
- dig="0123456789abcdef"
- for i..b.len:
-  v=b[i] as uint; o=i*2
-  if o+1>=hx.len||hx[o]!=dig[v>>4]||hx[o+1]!=dig[v&15]: return false
- true
-
 _check_kat(d []byte,z []byte,m []byte,h_ek,h_dk,h_ct,w_ss,w_rej str):
  ek byte[1184]; dk byte[2400]; ct byte[1088]; ss byte[32]; ss2 byte[32]
  mlkem768_keygen_derand(d,z,ek[..],dk[..])?
  ek_d=sha3.sha3_256(ek[..]); dk_d=sha3.sha3_256(dk[..])
- assert(_hex_eq(ek_d[..],h_ek)&&_hex_eq(dk_d[..],h_dk))
+ assert(eq_hex(ek_d[..],h_ek)&&eq_hex(dk_d[..],h_dk))
  mlkem768_encaps_derand(ek[..],m,ct[..],ss[..])?
  ct_d=sha3.sha3_256(ct[..])
- assert(_hex_eq(ct_d[..],h_ct)&&_hex_eq(ss[..],w_ss))
+ assert(eq_hex(ct_d[..],h_ct)&&eq_hex(ss[..],w_ss))
  mlkem768_decaps(dk[..],ct[..],ss2[..])?
  for i..32: assert(ss[i]==ss2[i])
  ct[543]^=0x80
  mlkem768_decaps(dk[..],ct[..],ss2[..])?
- assert(_hex_eq(ss2[..],w_rej))
+ assert(eq_hex(ss2[..],w_rej))
 
 test "mlkem768 compress exactness across all 0..3329":
  for x..3329:

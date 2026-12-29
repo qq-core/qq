@@ -15,7 +15,7 @@ pkg digit(c byte) byte:
 _decode(s const *byte,n uint,out *byte) bool uses mem:
  valid byte=255
  for i..n:
-  hi=digit(s[i*2]); lo=digit(s[i*2+1])
+  hi=digit(s[i*2]);lo=digit(s[i*2+1])
   valid min=hi&lo
   out[i]=(hi<<4)|(lo&15)
  valid>=16
@@ -25,8 +25,27 @@ const _BLOCK=1024
 pkg decode(s const *byte,n uint,out *byte) bool uses mem:
  while n>_BLOCK:
   if !_decode(s,_BLOCK,out): return false
-  s+=_BLOCK*2; out+=_BLOCK; n-=_BLOCK
+  s+=_BLOCK*2;out+=_BLOCK;n-=_BLOCK
  _decode(s,n,out)
+
+// Compare a test vector with its exact lowercase spelling.
+pkg eq_hex(b const []byte,hx str) bool:
+ if hx.len!=b.len*2: return false
+ for i..b.len:
+  v=b[i] as uint;k=i*2
+  if k+1>=hx.len||hx[k]!=LOWER[v>>4]||hx[k+1]!=LOWER[v&15]: return false
+ true
+
+// Read a fixed number of bytes from a lowercase hexadecimal test vector.
+pkg read_hex_vector(hx str,out []byte):
+ if hx.len<out.len*2: return
+ for i..out.len:
+  k=i*2
+  if k+1>=hx.len: break
+  h=hx[k];l=hx[k+1]
+  hi=(if h>='a': h-'a'+10 else: h-'0') as uint
+  lo=(if l>='a': l-'a'+10 else: l-'0') as uint
+  out[i]=((hi<<4)|lo) as byte
 
 // A word holds the leading ASCII digit in bits 0 to 7 and the trailing digit in bits 8 to 15.
 pkg struct Pair: hi,lo byte
