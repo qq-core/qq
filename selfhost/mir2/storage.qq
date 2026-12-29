@@ -8,9 +8,11 @@ const RECORD byte=1
 const ARRAY byte=2
 const OPTIONAL byte=3
 const FUNCTION byte=4
+const POINTER byte=5
+const RECEIVER byte=6
 
 /// The field span holds record members or function inputs. A function's element is its result.
-struct Layout: kind byte,fields Span,element,length uint,zeroable bool
+struct Layout: kind byte,fields Span,element,length uint,zeroable,read_only bool
 struct Storage:
  _layouts Vec<Layout>
  _fields Vec<uint>
@@ -27,7 +29,7 @@ Storage.lookup(ty uint) ?Layout:
 
 Storage.field(ty,ordinal uint) ?uint:
  l=lookup(ty) else: return none
- if l.kind!=RECORD||ordinal>=l.fields.count: return none
+ if !(l.kind in RECORD,RECEIVER)||ordinal>=l.fields.count: return none
  _fields[l.fields.first+ordinal]
 
 Storage.function_param(ty,ordinal uint) ?uint:
@@ -43,21 +45,34 @@ Storage._add_fields(fields const []uint) Span uses alloc:
  _fields.extend_slice(fields)
  Span{=first count=fields.len}
 
+_value_layout(kind byte) bool: kind in RECORD,ARRAY,OPTIONAL,FUNCTION
+
 Storage._member_type(ty uint) bool:
- scalar=scalar_type(ty)
- if scalar!=VOID: return scalar!=PTR
- lookup(ty)!=none
+ if numeric_or_bool_type(ty): return true
+ l=lookup(ty) else: return false
+ _value_layout(l.kind)
+
+/// A typed pointer can describe a receiver field. Its address stays inside the borrow.
+Storage.pointer_member(element uint,read_only bool=false) ?uint uses alloc:
+ if !_member_type(element): return none
+ id=AGGREGATE_BASE+_layouts.len
+ _layouts.push(Layout{kind=POINTER =element =read_only})
+ id
 
 /// Allocate a distinct identity even when two declarations have identical fields.
 Storage.record(fields const []uint) ?uint uses alloc:
  if fields.len==0: return none
  all_zeroable=true
+ kind=RECORD
  for ty in fields:
-  if !_member_type(ty): return none
-  if !zeroable(ty): all_zeroable=false
+  if numeric_or_bool_type(ty): continue
+  l=lookup(ty) else: return none
+  if l.kind==POINTER: kind=RECEIVER
+  elif !_value_layout(l.kind): return none
+  if !l.zeroable: all_zeroable=false
  id=AGGREGATE_BASE+_layouts.len
  members=_add_fields(fields)
- _layouts.push(Layout{kind=RECORD fields=members zeroable=all_zeroable})
+ _layouts.push(Layout{=kind fields=members zeroable=all_zeroable})
  id
 
 Storage.array(element,length uint) ?uint uses alloc:
@@ -84,7 +99,9 @@ Storage.function_type(params const []uint,result uint) ?uint uses alloc:
  _layouts.push(Layout{kind=FUNCTION fields=inputs element=result})
  id
 
-/// Check the type against the local scalar and program aggregate declarations.
-pkg known_type(ty uint,layouts ?const *Storage) bool:
+/// Records with pointer fields can enter a body only through a borrowed formal.
+pkg known_type(ty uint,layouts ?const *Storage,allow_receiver bool=false) bool:
  if scalar_type(ty)!=VOID: return true
- if table=layouts: table.lookup(ty)!=none else: false
+ table=layouts else: return false
+ l=table.lookup(ty) else: return false
+ _value_layout(l.kind)||(allow_receiver&&l.kind==RECEIVER)

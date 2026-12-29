@@ -1,0 +1,101 @@
+import ir.*
+import types.*
+import storage: Storage,POINTER,RECEIVER
+import signatures: Signatures,BY_VALUE,SHARED,MUTABLE,VIEW_SHARED
+import verify
+import verify_graph: Issue
+
+_reject(m const *Mir,s const *Signatures,l const *Storage,at uint) uses alloc:
+ failure=verify.check_body(m,s,0,l) else:
+  assert(false)
+  return
+ assert(failure.issue==Issue.instruction&&failure.at==at)
+
+test "pointer members stay in the receiver and cannot enter owned storage":
+ use l=Storage{}
+ p=l.pointer_member(U8,read_only=true)??0
+ owner=l.record([p,U64,U64])??0
+ assert(owner!=0&&l.field(owner,0)==p)
+ info=l.lookup(p) else:
+  assert(false)
+  return
+ assert(info.kind==POINTER&&info.read_only&&info.element==U8)
+ shape=l.lookup(owner) else:
+  assert(false)
+  return
+ assert(shape.kind==RECEIVER&&!shape.zeroable)
+ assert(l.record([PTR,U64])==none&&l.record([owner])==none)
+ for ty in [VOID,PTR,p,owner,~0]:
+  assert(l.pointer_member(ty)==none&&l.array(ty,4)==none)
+  if ty!=VOID: assert(l.optional(ty)==none)
+ use m=Mir{}
+ b=m.start([])
+ m.finish(b,Term{kind=TRAP value=TRAP_EXPLICIT loc=SourceLoc{line=1 col=1}})
+ for ty in [p,owner]:
+  assert(verify.check_for(&m,[ty],VOID,&l)!=none)
+  m.result=ty
+  assert(verify.check(&m,&l)!=none)
+  m.result=VOID
+  _=m.slot(ty)
+  assert(verify.check(&m,&l)!=none)
+  m.slots.len=0
+
+test "pointer fields are opaque and other fields retain the root and access mode":
+ use l=Storage{}
+ p=l.pointer_member(U32)??0
+ owner=l.record([p,U64,U64])??0
+ use s=signatures.new(1)
+ assert(s.define_borrows(0,[owner],[MUTABLE],U64))
+ use m=Mir{result=U64}
+ entry=m.start([])
+ stale=m.arg_place(0,owner)
+ b=m.start([])
+ edge=m.edge(b,[])
+ m.finish(entry,Term{kind=JUMP yes=edge})
+ arg=m.arg_place(0,owner)
+ length=m.place(PLACE_FIELD,Place{formal=true ty=U64 base=arg item=1},SourceLoc{})
+ value=m.add(Inst{op=LOAD ty=U64 x=length})
+ store=m.add(Inst{op=STORE x=length y=value})
+ m.finish(b,Term{kind=RET value=value})
+ assert(verify.check_body(&m,&s,0,&l)==none)
+ s.param_modes[0]=SHARED
+ _reject(&m,&s,&l,store)
+ m.code[store]=m.code[value]
+ assert(verify.check_body(&m,&s,0,&l)==none)
+ field=m.code[length].x
+ m.places[field].base=stale
+ _reject(&m,&s,&l,length)
+ m.places[field].base=arg
+ m.places[field].root=1
+ _reject(&m,&s,&l,length)
+ m.places[field].root=0
+ m.places[field].item=0
+ for ty in [p,U64,PTR]:
+  m.places[field].ty=ty
+  _reject(&m,&s,&l,length)
+
+test "only an exact reborrow may carry a receiver across a call":
+ use l=Storage{}
+ p=l.pointer_member(U8)??0
+ owner=l.record([p,U64,U64])??0
+ other=l.record([p,U64,U64])??0
+ use s=signatures.new(2)
+ assert(s.define_borrows(0,[owner],[SHARED],VOID))
+ assert(s.define_borrows(1,[owner],[SHARED],VOID))
+ use m=Mir{}
+ b=m.start([])
+ arg=m.arg_place(0,owner)
+ call=m.call(1,VOID,[arg],SourceLoc{line=1 col=1},borrow_order=[0])
+ m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&s,0,&l)==none)
+ s.param_types[1]=other
+ _reject(&m,&s,&l,call)
+ s.param_types[1]=owner
+ for mode in [MUTABLE,VIEW_SHARED,BY_VALUE]:
+  s.param_modes[1]=mode
+  _reject(&m,&s,&l,call)
+ s.param_modes[0]=MUTABLE
+ m.code[call]=Inst{op=CAPTURE x=arg}
+ _reject(&m,&s,&l,call)
+ m.code[call]=Inst{op=COPY x=arg y=arg}
+ _reject(&m,&s,&l,call)

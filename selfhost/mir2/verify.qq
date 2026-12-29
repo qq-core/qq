@@ -2,7 +2,7 @@
 import ir.*
 import types.*
 import verify_graph.*
-import signatures: Signatures,BY_VALUE,VIEW_MUTABLE
+import signatures: Signatures,BY_VALUE,SHARED,MUTABLE,VIEW_MUTABLE
 import storage: Storage,known_type,OPTIONAL
 import verify_place
 import verify_view
@@ -94,7 +94,8 @@ _declaration(m const *Mir,params const []uint,result uint,layouts ?const *Storag
  scalar_count=0
  for i,ty in params:
   if i < modes.len&&modes[i]!=BY_VALUE:
-   if modes[i]>VIEW_MUTABLE||ty==PTR||!known_type(ty,layouts):
+   mode=modes[i]
+   if mode>VIEW_MUTABLE||ty==PTR||!known_type(ty,layouts,(mode in SHARED,MUTABLE)):
     return Failure{issue=Issue.signature block=0 at=i}
    continue
   scalar=scalar_type(ty)

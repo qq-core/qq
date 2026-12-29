@@ -1,7 +1,7 @@
 /// Replay local place witnesses. Each checked place retains an exact slot and type.
 import ir.*
 import types.*
-import storage: Storage,ARRAY,AGGREGATE_BASE
+import storage: Storage,ARRAY,AGGREGATE_BASE,known_type
 import verify_graph: Issue
 import signatures: BY_VALUE,view_mode,can_write
 
@@ -25,7 +25,7 @@ _definition(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const 
  table=layouts else: return false
  if v.op==PLACE_FIELD:
   ty=table.field(base.ty,p.item) else: return false
-  return p.ty==ty
+  return p.ty==ty&&known_type(ty,layouts)
  l=table.lookup(base.ty) else: return false
  l.kind==ARRAY&&p.ty==l.element&&prior_type(m,b,p.item,id)==U64
 
@@ -37,6 +37,8 @@ pkg replay(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const [
   if _definition(m,b,v,id,params,modes,layouts): return none
   return Issue.instruction
  dst=prior_place(m,b,v.x,id) else: return Issue.instruction
+ // A receiver can be reborrowed or projected, never copied or captured.
+ if dst.formal&&!known_type(dst.ty,layouts): return Issue.instruction
  whole=m.code[v.x].op==PLACE_ROOT
  scalar=scalar_type(dst.ty)
  if v.op in LOAD,CAPTURE:
