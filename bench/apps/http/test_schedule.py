@@ -131,6 +131,19 @@ class ScheduleTest(unittest.TestCase):
             log = out / "samples.ndjson"
             log.write_text(json.dumps(row) + "\n")
             self.assertEqual(run.verify_rows(out, cfg, manifest, jobs, full=False), [row])
+            # A distinct gzip stream and a valid second program record cannot turn one trace into two.
+            packed = gzip.compress(raw, mtime=1)
+            self.assertNotEqual(data, packed)
+            run.raw_file(out, 1).write_bytes(packed)
+            other = (0, 1, 1, "hyper")
+            manifest["arms"]["hyper"] = dict(binary_sha256="b" * 64)
+            copy = dict(row, id=list(other), binary_sha256="b" * 64, raw_sha256=sha256(packed).hexdigest(),
+                        started="2026-01-01T00:00:01+00:00")
+            log.write_text(json.dumps(row) + "\n" + json.dumps(copy) + "\n")
+            for full in (False, True):
+                schedule = [job, other] if full else [job, other, jobs[1]]
+                with self.subTest(full=full), self.assertRaisesRegex(ValueError, "repeated HTTP CSV"):
+                    run.verify_rows(out, cfg, manifest, schedule, full=full)
             row["rps"] *= 2
             log.write_text(json.dumps(row) + "\n")
             with self.assertRaisesRegex(ValueError, "rps"):

@@ -15,6 +15,8 @@ from time import monotonic_ns
 
 import load
 import run
+from apps.http.sibling_activity import topology
+from apps.rg.isolation import MAX_TOPOLOGY_CPUS, cpu_group
 from check import PROFILES, bodies, require, workload
 
 SAMPLER_SOURCE = "rss-sampler.py"
@@ -37,6 +39,16 @@ def read_rss(proc):
                 require(unit == "kB" and value.isdecimal() and int(value) > 0, "invalid server RSS")
                 return [start, monotonic_ns(), int(value)]
     raise ValueError("server smaps_rollup has no RSS reading")
+
+
+def observer_shares_core(hw):
+    measured = topology(hw)
+    cpu = hw["observer_cpu"]
+    siblings = cpu_group(hw["observer_siblings"], MAX_TOPOLOGY_CPUS)
+    require(type(cpu) is int and cpu not in measured and siblings and cpu in siblings, "invalid RSS observer CPU")
+    require(all(siblings == group or siblings.isdisjoint(group) for group in measured.values()),
+            "inconsistent RSS observer topology")
+    return siblings in measured.values()
 
 
 def check_observer(cpu, siblings, governor, *, worker):
@@ -115,12 +127,11 @@ def capture(args):
     require(not out.exists(), "use a new RSS output directory")
     require(type(args.interval_ms) is int and args.interval_ms > 0, "RSS interval must be positive")
     hw = run.hardware(args.server_cpus, args.load_cpus)
-    require(args.observer_cpu in os.sched_getaffinity(0)
-            and args.observer_cpu not in args.server_cpus + args.load_cpus, "choose a separate observer CPU")
+    require(args.observer_cpu in os.sched_getaffinity(0), "observer CPU outside the allowed set")
     siblings = run.physical(args.observer_cpu)
     observer = partial(check_observer, args.observer_cpu, siblings, run.governor(args.observer_cpu))
-    hw.update(observer_cpu=args.observer_cpu, observer_siblings=siblings,
-              observer_shares_core=siblings in hw["siblings"])
+    hw.update(observer_cpu=args.observer_cpu, observer_siblings=siblings)
+    hw["observer_shares_core"] = observer_shares_core(hw)
     workers = len(args.server_cpus)
     load_workers = args.load_workers if args.load_workers is not None else len(args.load_cpus)
     require(load_workers > 0, "load worker count must be positive")
@@ -173,6 +184,7 @@ def capture(args):
 
     jobs = run.schedule(names, [args.connections], [workers], rounds)
     observations = sha256()
+    seen = {}
     with (out / "rss-observations.ndjson").open("xb") as stream:
         for index, (i, connections, _, name) in enumerate(jobs):
             run.checkpoint(args.pause_file)
@@ -188,6 +200,7 @@ def capture(args):
             sample = load.sample(measure, exe, args.server_cpus, oha, args.load_cpus, load_workers,
                                  tasks, body, connections, requests, raw, observe=monitor)
             check_batch(live, body, i)
+            run.record_csv(seen, index, sample)
             summary = summarize_trace(trace)
             results[name].append(summary)
             checks = {k: sample[k] for k in ("hits", "requests", "response_bytes", "raw_sha256", *load.RSS)}

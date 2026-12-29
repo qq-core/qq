@@ -92,10 +92,12 @@ def assess(cfg, rows):
     samples = []
     ticks = cfg.get(CLOCK_TICKS)
     for index, row, span, activity in verify_windows(cfg, rows):
-        _, connections, _, arm = row["id"]
+        _, connections, workers, arm = row["id"]
         if bad := over_limit(activity, span, ticks, SAMPLE_PERCENT):
             samples.append(dict(index=index, cpus=bad))
-        for scope in ("all", f"server {arm}", f"{connections} connections"):
+        # Pooling across worker counts or loads can hide interference in one reported result.
+        result = f"{arm} workers={workers} connections={connections}"
+        for scope in ("all", f"server {arm}", f"{connections} connections", result):
             aggregate = totals[scope]
             for cpu, (busy, runtime) in activity.items():
                 total_ns, total_busy, total_runtime = aggregate.get(cpu, (0, 0, 0))
@@ -113,5 +115,6 @@ def description(result):
     if not result["observed"]:
         return "The saved topology lists no unused hardware threads on the measured physical cores."
     return (f"Sibling CPU limits are {SAMPLE_PERCENT}% per batch and {PROGRAM_PERCENT}% per aggregate. "
+            "Aggregates cover the run, each server, each connection count and each reported configuration. "
             "The denominator is the verified request span. These counters do not verify exclusive CPU placement. "
             + COUNTER_NOTE)

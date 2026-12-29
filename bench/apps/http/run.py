@@ -192,6 +192,12 @@ def recorded(out):
     return [parse_build_json(line) for line in lines.splitlines()]
 
 
+def record_csv(seen, index, sample):
+    # Compression settings can change without changing the client trace.
+    first = seen.setdefault(sample["csv_sha256"], index)
+    require(first == index, (index, "repeated HTTP CSV from batch", first))
+
+
 def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
     records = recorded(out)
     require([tuple(row["id"]) for row in records] == jobs[:len(records)], "sample sequence changed")
@@ -205,6 +211,7 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
         require(sha256(data).hexdigest() == expected and bodies(workload(profile, r), profile) == data,
                 "input changed")
     previous = None
+    seen = {}
     for index, row in enumerate(records):
         checkpoint(pause)
         r, c, n, name = jobs[index]
@@ -227,6 +234,7 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
         require(("established_window" in row) == ("window_ms" in cfg), "measurement window setting changed")
         for k, v in calculated.items():
             require(row[k] == v, (index, k, row[k], v))
+        record_csv(seen, index, calculated)
     for _ in sibling_activity.verify_windows(cfg, records):
         pass
     return records
@@ -346,6 +354,7 @@ def main():
         os.sched_setaffinity(0, set(args.server_cpus + args.load_cpus))
     jobs = list(schedule(names, connections, workers, args.rounds))
     done = verify_rows(out, settings, manifest, jobs, full=False, pause=args.pause_file)
+    seen = {row["csv_sha256"]: i for i, row in enumerate(done)}
     measure = build / "measure"
     controls = {}
     for n in workers:
@@ -388,6 +397,7 @@ def main():
                 check_batch_runtime(programs, runtime, hashes)
                 check_batch_hardware(hw, pinned=record_siblings)
                 require(digest(body) == settings["inputs"][r], "load inputs changed")
+                record_csv(seen, index, row)
                 pending.replace(raw)
             except BaseException as exc:
                 if not guarded:

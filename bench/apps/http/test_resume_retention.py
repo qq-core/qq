@@ -14,14 +14,14 @@ from load import HEADER
 import run
 
 
-def accepted_sample(cpus, load_cpus, tasks, connections, requests, pending):
+def accepted_sample(cpus, load_cpus, tasks, connections, requests, pending, duration):
     hits = [requests]
     account, region, step = tasks[0]
     rows = [HEADER]
     for i in range(requests):
         size = len(totals(account, region, 23 + (i + 1) * step, 89 + (i + 1) * step))
         dial = "0.00005" if i < connections else "0"
-        rows.append(f"{i / 1000},0,{dial},0.0001,0.0005,{size},200".encode("ascii"))
+        rows.append(f"{i / 1000},0,{dial},0.0001,{duration},{size},200".encode("ascii"))
     csv = b"\n".join(rows) + b"\n"
     data = gzip.compress(csv, mtime=0)
     pending.write_bytes(data)
@@ -63,6 +63,7 @@ class ResumeRetentionTest(unittest.TestCase):
             orphan = gzip.compress(HEADER + b"\ninterrupted before journal append", mtime=0)
             leftovers = gzip.compress(HEADER + b"\ninterrupted before publication", mtime=0)
             failures = iter(rejected)
+            durations = iter((0.0005, 0.0005, 0.0006, 0.0006))
             calls = []
 
             def capture(_, exe, cpus, _client, load_cpus, _load_workers, tasks, _inputs, c, n, pending):
@@ -70,7 +71,7 @@ class ResumeRetentionTest(unittest.TestCase):
                 if len(calls) in (2, 3):
                     pending.write_bytes(next(failures))
                     raise ValueError("sample validation failed")
-                return accepted_sample(cpus, load_cpus, tasks, c, n, pending)
+                return accepted_sample(cpus, load_cpus, tasks, c, n, pending, next(durations))
 
             with (patch.dict(run.os.environ, {"QQ_BIN": ""}), patch.object(run, "verify"),
                   patch.object(run, "hardware", return_value=hardware), patch.object(run, "tool", return_value=tool),
@@ -94,6 +95,11 @@ class ResumeRetentionTest(unittest.TestCase):
                 self.assertEqual(journal.read_bytes(), prefix)
                 self.assertFalse((out / "complete.json").exists())
 
+                with self.assertRaisesRegex(ValueError, "repeated HTTP CSV"):
+                    run.main()
+                self.assertEqual(journal.read_bytes(), prefix)
+                self.assertFalse(raw.exists())
+
                 original_open = Path.open
 
                 def short_append(path, mode="r", *args, **kwargs):
@@ -111,14 +117,14 @@ class ResumeRetentionTest(unittest.TestCase):
                 run.main()
 
             first_arm, second_arm = [job[3] for job in run.schedule(list(manifest["arms"]), [64], [1], 1)]
-            self.assertEqual(calls, [first_arm] + [second_arm] * 4)
+            self.assertEqual(calls, [first_arm] + [second_arm] * 5)
             self.assertEqual(run.raw_file(out, 0).read_bytes(), first)
             self.assertTrue(journal.read_bytes().startswith(prefix))
             self.assertEqual(len(journal.read_bytes().splitlines()), 2)
             self.assertEqual(set(out.glob("*.csv.gz")), {run.raw_file(out, 0), raw})
             self.assertEqual(run.read(out / "complete.json"), run.seal(out, 2))
             captures = sorted(path.read_bytes() for path in (out / "unrecorded").rglob("*") if path.is_file())
-            self.assertEqual(captures, sorted([*rejected, orphan, leftovers, interrupted]))
+            self.assertEqual(captures, sorted([*rejected, orphan, leftovers, first, interrupted]))
 
 
 if __name__ == "__main__":

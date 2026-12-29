@@ -102,9 +102,10 @@ class RSSRunTest(unittest.TestCase):
             csv.append(f"{i / 1000:.3f},0,{dial},0.0002,0.0003,{size},200")
             count += size
         self.csv = ("\n".join(csv) + "\n").encode()
-        raw = gzip.compress(self.csv, mtime=0)
         self.rows, summaries = [], {}
         for i, (r, _, _, name) in enumerate(run.schedule(names, [64], [1], 1)):
+            duration = b"0.0003" if i == 0 else b"0.0004"
+            raw = gzip.compress(self.csv.replace(b"0.0003", duration), mtime=0)
             offset = i * 14_000_000_000
             points = [[1, 2, 1024], [5_000_003, 5_000_100, 4096], [13_000_000_000, 13_000_000_022, 2048]]
             trace = dict(batch_start_ns=offset + 100, batch_end_ns=offset + 13_000_000_000,
@@ -140,7 +141,8 @@ class RSSRunTest(unittest.TestCase):
             observe.keywords["trace"].update({key: row[key] for key in ("batch_start_ns", "batch_end_ns", "points")})
             if pause_after_first:
                 pause.touch()
-            return row
+            data = gzip.decompress(args[-1].read_bytes())
+            return dict(row, csv_sha256=sha256(data).hexdigest())
 
         self.enterContext(patch.object(os, "sched_getaffinity", return_value={1, 2, 3}, create=True))
         self.enterContext(patch.object(run, "hardware", return_value=dict(self.cfg["hardware"])))
@@ -200,6 +202,21 @@ class RSSRunTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "RSS inputs changed"):
             rss_report.replay(self.build, out)
 
+    def test_observer_masks_must_agree_with_every_measured_core(self):
+        manifest = run.read(self.build / "build.json")
+        hw = self.cfg["hardware"]
+        for cpu, mask, shared in ((3, "3,1", True), (5, "5-6", False)):
+            saved = dict(hw, observer_cpu=cpu, observer_siblings=mask, observer_shares_core=shared)
+            self.assertEqual(rss_report.verify_settings(dict(self.cfg, hardware=saved), manifest), self.cfg["programs"])
+        for mask in ("1,3", "3", "3,4", "5"):
+            saved = dict(hw, observer_siblings=mask, observer_shares_core=False)
+            with self.subTest(mask=mask), self.assertRaisesRegex(ValueError, "RSS observer"):
+                rss_report.verify_settings(dict(self.cfg, hardware=saved), manifest)
+        args, validate, _ = self.mock_capture()
+        with patch.object(run, "physical", return_value="3"), self.assertRaisesRegex(ValueError, "RSS observer"):
+            capture(args)
+        validate.assert_not_called()
+
     def test_replay_yields_between_csv_checks_without_changing_the_saved_run(self):
         pause = self.root / "quiet"
         summary = self.out / "rss-summary.json"
@@ -226,7 +243,7 @@ class RSSRunTest(unittest.TestCase):
         shortened = dict(self.rows[0], batch_end_ns=5_000_000_000,
                          points=[[1, 2, 1024], [1_000, 1_100, 4096], [5_000_000_000, 5_000_000_022, 2048]])
         shortened.update(summarize_trace(shortened))
-        overlap = dict(self.rows[0], index=1, program=self.rows[1]["program"])
+        overlap = dict(self.rows[0], index=1, program=self.rows[1]["program"], raw_sha256=self.rows[1]["raw_sha256"])
         for rows, message in ((self.rows[:1], "incomplete RSS observation log"),
                               ([self.rows[0], overlap], "RSS jobs overlap"),
                               (self.rows[::-1], "RSS observation sequence changed"),
@@ -262,6 +279,19 @@ class RSSRunTest(unittest.TestCase):
         self.assertEqual(programs[self.rows[1]["program"]]["vmhwm"],
                          dict(median_kib=1199, readings=1, final_comparisons=1, below_final_rss=1, below_sampled_rss=1))
         self.assertEqual(run.read(self.out / "rss-summary.json"), self.summary)
+
+    def test_recompressed_http_trace_cannot_stand_in_for_another_rss_batch(self):
+        raw = gzip.compress(self.csv, mtime=1)
+        self.assertNotEqual(sha256(raw).hexdigest(), self.rows[0]["raw_sha256"])
+        run.raw_file(self.out, 1).write_bytes(raw)
+        self.rows[1]["raw_sha256"] = sha256(raw).hexdigest()
+        self.write_log(self.rows)
+        with self.assertRaisesRegex(ValueError, "repeated HTTP CSV"):
+            rss_report.replay(self.build, self.out)
+        args, _, _ = self.mock_capture()
+        with self.assertRaisesRegex(ValueError, "repeated HTTP CSV"):
+            capture(args)
+        self.assertFalse((args.out / "rss-summary.json").exists())
 
     def test_replayed_http_counts_are_checked_even_with_an_updated_csv_digest(self):
         raw = gzip.compress(self.csv.replace(b",200\n", b",503\n", 1), mtime=0)

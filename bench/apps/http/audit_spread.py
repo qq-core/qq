@@ -331,6 +331,7 @@ def main():
     per_round = len(connections) * len(workers) * len(names)
     require(len(records) == len(jobs) == complete["count"] == per_round * settings["rounds"], "sample count")
     require([row["id"] for row in records] == jobs, "schedule")
+    require(len({row["csv_sha256"] for row in records}) == len(records), "repeated HTTP CSV")
     for index, row in enumerate(records):
         iteration, c, n, name = jobs[index]
         require(row["binary_sha256"] == manifest["arms"][name]["binary_sha256"], (index, "binary"))

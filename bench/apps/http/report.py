@@ -76,6 +76,12 @@ def rss_checks(rows):
     return checks
 
 
+def peak_rss_consistent(checks):
+    return not checks["end_kib"]["missing"] and all(
+        not checks[field]["missing"] and not checks[field]["below_final_rss"] for field in PEAK_RSS
+    )
+
+
 def summarize(manifest, cfg, rows, *, after_first_replies=False):
     for n in cfg["workers"]:
         for c in cfg["connections"]:
@@ -231,15 +237,13 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
          "It also records the wait4 peak on exit. Both peak estimates can undercount resident pages. "
          "Each memory column shows KiB and the number of positive readings.")
     memory = rss_checks(rows)
-    consistent_rss = not memory["end_kib"]["missing"]
     for field in PEAK_RSS:
         missing = memory[field]["missing"]
         lower = memory[field]["below_final_rss"]
-        consistent_rss = consistent_rss and not (missing or lower)
         line()
         line(f'Of {len(rows)} batches, {missing} lacked a {RSS[field]} reading '
              f'and {lower} reported a value below the final RSS snapshot.')
-    if not consistent_rss:
+    if not peak_rss_consistent(memory):
         line()
         line("These readings cannot support a peak RSS ranking. End RSS measures only the final snapshot.")
     line()
@@ -375,7 +379,8 @@ def main():
         if full and isolation is not None:
             status = "qualified"
         comparison = dict(status=status, profile=cfg["profile"], rounds=cfg["rounds"], requests=cfg["requests"],
-                          servers=len(names), block_size=block, balanced=balanced, cpu_isolation=cpu)
+                          servers=len(names), block_size=block, balanced=balanced, cpu_isolation=cpu,
+                          peak_rss_consistent=peak_rss_consistent(rss_checks(rows)))
         print(json.dumps([dict(row, comparison=comparison) for row in results], sort_keys=True))
     else:
         print(markdown(manifest, cfg, rows, results, next(iter(controls.values())), final["samples"], note,

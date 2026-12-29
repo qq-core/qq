@@ -58,7 +58,8 @@ class SiblingActivityTest(unittest.TestCase):
     def test_batch_limits_use_reply_span_and_ties_are_admitted(self):
         exact = activity.assess(CFG, [sample(busy=5, runtime=50_000_000)])
         self.assertEqual(exact["samples_over_limit"], [])
-        self.assertEqual(set(exact["groups_over_limit"]), {"all", "server qq", "64 connections"})
+        self.assertEqual(set(exact["groups_over_limit"]),
+                         {"all", "server qq", "64 connections", "qq workers=1 connections=64"})
         for busy, runtime in ((6, 0), (0, 50_000_001)):
             with self.subTest(busy=busy, runtime=runtime):
                 result = activity.assess(CFG, [sample(busy=busy, runtime=runtime)])
@@ -68,11 +69,21 @@ class SiblingActivityTest(unittest.TestCase):
         rows = [sample(busy=1, runtime=11_000_000), sample(1, runtime=9_000_000, arm="hyper", connections=512)]
         result = activity.assess(CFG, rows)
         self.assertEqual(result["samples_over_limit"], [])
-        self.assertEqual(result["groups_over_limit"], {"server qq": [28], "64 connections": [28]})
+        self.assertEqual(result["groups_over_limit"],
+                         {"server qq": [28], "64 connections": [28], "qq workers=1 connections=64": [28]})
         for row in rows:
             row[activity.EVIDENCE]["counters"]["28"][-1] -= 1
         rows[0][activity.EVIDENCE]["counters"]["28"][-1] -= 999_999
         self.assertEqual(activity.assess(CFG, rows)["groups_over_limit"], {})
+
+    def test_quiet_workers_cannot_mask_one_report_row(self):
+        rows = [sample(runtime=18_000_000), sample(1)]
+        rows[1]["id"][2] = 2
+        rows[1]["server_cpus"].append(14)
+        rows[1][activity.EVIDENCE]["counters"]["30"] = [0, 0, 0, 0]
+        result = activity.assess(CFG, rows)
+        self.assertEqual(result["samples_over_limit"], [])
+        self.assertEqual(result["groups_over_limit"], {"qq workers=1 connections=64": [28]})
 
     def test_missing_wrong_cpu_overlapping_and_decreasing_observations_are_refused(self):
         missing = sample()
@@ -91,9 +102,14 @@ class SiblingActivityTest(unittest.TestCase):
             activity.assess({}, [sample()])
 
     def test_json_marks_pilots_and_smoke_without_relaxing_strict_replay(self):
-        for rounds, servers, cpu, status in (
-            (1, 4, "exceeded", "smoke"), (9, 4, "passed", "pilot"), (12, 1, "passed", "pilot"),
-            (12, 4, "missing", "pilot"), (12, 4, "no_unused_siblings", "qualified"), (12, 4, "passed", "qualified"),
+        for rounds, servers, cpu, status, vmhwm, wait4, end, consistent in (
+            (1, 4, "exceeded", "smoke", 512, 512, 512, True),
+            (9, 4, "passed", "pilot", None, 512, 512, False),
+            (12, 1, "passed", "pilot", 512, None, 512, False),
+            (12, 4, "missing", "pilot", 512, 512, None, False),
+            (12, 4, "no_unused_siblings", "qualified", 512, 508, 512, False),
+            (12, 4, "passed", "qualified", 508, 512, 512, False),
+            (12, 4, "passed", "qualified", 516, 512, 512, True),
         ):
             with self.subTest(rounds=rounds, servers=servers, cpu=cpu), TemporaryDirectory() as tmp:
                 out = Path(tmp)
@@ -104,6 +120,7 @@ class SiblingActivityTest(unittest.TestCase):
                 cfg = dict(CFG, build=report.digest(out / "build.json"), workers=[1], connections=[64],
                            profile="hot", requests=requests, rounds=rounds, smoke=rounds == 1)
                 row = sample(busy=6 if cpu == "exceeded" else 0)
+                row.update(vmhwm_kib=vmhwm, peak_kib=wait4, end_kib=end)
                 if cpu == "missing":
                     del cfg[activity.CLOCK_TICKS]
                     del row[activity.EVIDENCE]
@@ -121,7 +138,8 @@ class SiblingActivityTest(unittest.TestCase):
                     report.main()
                     block = 4 if servers == 4 else 1
                     expected = dict(status=status, cpu_isolation=cpu, rounds=rounds, requests=requests, profile="hot",
-                                    servers=servers, block_size=block, balanced=rounds % block == 0)
+                                    servers=servers, block_size=block, balanced=rounds % block == 0,
+                                    peak_rss_consistent=consistent)
                     self.assertEqual(json.loads(stdout.getvalue()),
                                      [dict(name=name, comparison=expected) for name in names])
                     argv.append("--require-isolation")

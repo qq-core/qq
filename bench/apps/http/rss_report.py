@@ -10,7 +10,8 @@ import load
 import run
 from apps.runtime import validate_runtime
 from check import bodies, is_sha256, require, response_sizes, workload
-from rss import RSS_SCHEMA, SAMPLER_SOURCE, check_inputs, print_summary, summarize, summarize_trace
+from rss import (RSS_SCHEMA, SAMPLER_SOURCE, check_inputs, observer_shares_core, print_summary, summarize,
+                 summarize_trace)
 
 
 def verify_settings(cfg, manifest):
@@ -26,9 +27,7 @@ def verify_settings(cfg, manifest):
             "invalid RSS sampler settings")
     run.load_worker_count(cfg)
     hw = cfg["hardware"]
-    require(hw["server_cpus"] and hw["load_cpus"] and hw["observer_cpu"] not in hw["server_cpus"] + hw["load_cpus"]
-            and type(hw["observer_shares_core"]) is bool
-            and hw["observer_shares_core"] == (hw["observer_siblings"] in hw["siblings"]), "invalid RSS observer CPU")
+    require(hw["observer_shares_core"] is observer_shares_core(hw), "invalid RSS observer sharing record")
     hashes = {name: manifest["arms"][name]["binary_sha256"] for name in names}
     hashes.update(measure=manifest["launcher_sha256"], oha=cfg["oha"]["sha256"])
     require(all(map(is_sha256, hashes.values())) and cfg["binary_sha256"] == hashes, "RSS binary digests changed")
@@ -36,13 +35,14 @@ def verify_settings(cfg, manifest):
     return names
 
 
-def replay_row(out, index, row, cfg, tasks):
+def replay_row(out, index, row, cfg, tasks, seen):
     requests = cfg["requests"]
     require(type(row["requests"]) is int and row["requests"] == requests, (index, "RSS request count changed"))
     expected = response_sizes(tasks, row["hits"], requests)
     data = run.raw_file(out, index).read_bytes()
     require(sha256(data).hexdigest() == row["raw_sha256"], (index, "RSS raw CSV changed"))
     metrics = load.metrics(gzip.decompress(data), cfg["connections"], requests, expected)
+    run.record_csv(seen, index, metrics)
     require(type(row["response_bytes"]) is int and metrics["response_bytes"] == row["response_bytes"],
             (index, "RSS response bytes changed"))
     for field in load.RSS:
@@ -103,12 +103,13 @@ def replay(build, out, *, sampler=None, pause=None):
     require(set(out.glob("*.csv.gz")) == {run.raw_file(out, i) for i in range(len(jobs))}, "RSS raw CSV set changed")
     results = {name: [] for name in names}
     previous_read_end = 0
+    seen = {}
     for i, ((r, _, _, name), line) in enumerate(zip(jobs, lines, strict=True)):
         run.checkpoint(pause)
         row = run.parse_build_json(line)
         require(type(row["index"]) is int and row["index"] == i and type(row["round"]) is int
                 and row["round"] == r and row["program"] == name, "RSS observation sequence changed")
-        results[name].append(replay_row(out, i, row, cfg, tasks[r]))
+        results[name].append(replay_row(out, i, row, cfg, tasks[r], seen))
         require(row["points"][0][0] >= previous_read_end, "RSS jobs overlap")
         previous_read_end = row["points"][-1][1]
     run.checkpoint(pause)
