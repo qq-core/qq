@@ -336,8 +336,10 @@ pkg scalar_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  // a temporary. Require stable inputs beside an output or computation.
  computed=false
  for i..e.ival:
-  if sm.fparams[f.par_s+i].has_def: return false
-  if sm.ctx.exprs[sm.ctx.cargs[e.d+i].val].kind in EK_ADDROF,EK_BINARY,EK_INDEX: computed=true
+  arg=sm.ctx.cargs[e.d+i]
+  // Omitted defaults are already present in the argument list.
+  if arg.is_def: return false
+  if sm.ctx.exprs[arg.val].kind in EK_ADDROF,EK_BINARY,EK_INDEX: computed=true
  if computed:
   if op.place!=NO: return false
   for o in cfg.ops:

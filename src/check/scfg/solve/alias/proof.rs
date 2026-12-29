@@ -397,8 +397,9 @@ pub(super) fn scalar_copy(
         || !super::super::super::summary::call_store_edges(c, sum, op.origin_expr).is_empty()
         || sig.recv.is_some() != (op.place != SC_NO) || sig.recv_enum.is_some()
         || sig.params.get(i).is_none_or(|p| p.1 != ty)
+        // A checked call with every argument supplied evaluates no defaults.
         || sig.params.len() != args.len() || args.len() != op.target as usize
-        || sig.defaults.iter().any(Option::is_some) || sum.slot_facts(cs, i + 1) != Default::default() {
+        || sum.slot_facts(cs, i + 1) != Default::default() {
         return false;
     }
     // Saved pointers and returned receivers can hold an address through

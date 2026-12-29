@@ -212,10 +212,15 @@ f(s str) uint:
  r=View{s,7}
  stamp(&r.n,r)
 """, True
-    yield "projection_default", prelude + """stamp(dst bytes,v View,i uint=7) uint:
+    default = prelude + """stamp(dst bytes,v View,i uint=7) uint:
  dst[0]=65
  v.n+i
-""" + values + " stamp(dst,r)\n", True
+""" + values
+    yield "projection_default", default + " stamp(dst,r)\n", True
+    yield "projection_explicit", default + " stamp(dst,r,r.n)\n", False
+    yield "projection_explicit_named", default + " stamp(i=7,v=r,dst=dst)\n", False
+    read = default.replace("v.n+i", "v.data.len+i")
+    yield "projection_explicit_read", read + " stamp(dst,r,7)\n", True
     yield "projection_addr", prelude + """stamp(dst bytes,v View) byte:
  dst[0]=65
  trust { *(v.n as *byte) }
