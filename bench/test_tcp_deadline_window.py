@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Check TCP and HTTP/2 upload deadlines across capped and early empty polls."""
+"""Check TCP and HTTP deadlines across capped and early empty polls."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+from select import select
+import signal
 import socket
 import subprocess
 import sys
@@ -14,7 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAM = """\
 import std/h2
+import std/http
+import std/io
 import std/net
+import std/signal
 import std/str: parse_u64
 
 read_case(rx *net.TcpStream,tx *net.TcpStream,mode str) int uses io net:
@@ -75,8 +80,33 @@ upload_case(mode str) int uses alloc io mem net:
  if expires||clock_ns()-start!=2_000_000||client.dead||reply.status!=200: return 64
  0
 
-main() int uses alloc io mem net:
+idle_case(mode str) int uses alloc io mem net sync:
+ use sv=http.serve_listen("127.0.0.1",0)?
+ use tx=net.connect("127.0.0.1",sv.port()?)?
+ use conn=sv.accept_conn()?
+ early=mode in "idle-early","idle-early-expiry"
+ expires=mode in "idle-expiry","idle-early-expiry","idle-late"
+ shutdown=mode=="idle-signal"
+ if shutdown:
+  if !signal.install(): return 71
+  io.println("ready")
+ elif !expires||mode=="idle-late":
+  _=tx.write_str("GET /ready HTTP/1.1\\r\\nHost: one.test\\r\\n\\r\\n")?
+ budget int=if early||mode=="idle-late":7 else:15_000
+ start=clock_ns()
+ req=conn.read_req(0,budget) !timeout {
+  if !expires||!conn.is_open()||clock_ns()-start!=budget as uint*1_000_000: return 72
+  return 0
+ } !net {
+  if shutdown&&signal.take()==signal.SIGTERM&&conn.is_open(): return 0
+  return 73
+ }
+ if expires||shutdown||req.path()!="/ready"||!conn.is_open(): return 74
+ 0
+
+main() int uses alloc io mem net sync:
  mode=arg(1)
+ if mode in "idle-ready","idle-expiry","idle-early","idle-early-expiry","idle-late","idle-signal": return idle_case(mode)?
  if mode in "upload-early","upload-early-expiry": return upload_case(mode)?
  use ln=net.listen("127.0.0.1",0)?
  tx=net.connect("127.0.0.1",ln.port()?)?
@@ -130,7 +160,7 @@ def run_case(command, mode, settings):
 
 
 def check(command, preload, first_window):
-    modes = [f"{direction}-{finish}" for direction in ("read", "write")
+    modes = [f"{direction}-{finish}" for direction in ("read", "write", "idle")
              for finish in ("ready", "expiry", "early", "early-expiry", "late")]
     for mode in [*modes, "write-fast", "upload-early", "upload-early-expiry"]:
         settings = {
@@ -141,6 +171,8 @@ def check(command, preload, first_window):
         result = run_case(command, mode, settings)
         if "-early" in mode:
             windows = (7, 7, 5)
+        elif mode == "idle-late":
+            windows = (7,)
         elif mode == "write-fast":
             windows = ()
         else:
@@ -148,6 +180,23 @@ def check(command, preload, first_window):
         expected = "".join(f"tcp deadline poll {ms}\n" for ms in windows).encode()
         if (result.returncode, result.stdout, result.stderr) != (0, b"", expected):
             raise AssertionError((mode, result))
+
+
+def check_signal(command):
+    # The child has installed its handler before announcing that it is ready.
+    with subprocess.Popen(
+        [*command, "idle-signal"], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    ) as child:
+        try:
+            if not select([child.stdout], [], [], 5)[0] or child.stdout.readline() != b"ready\n":
+                raise AssertionError("HTTP idle signal fixture did not start")
+            child.send_signal(signal.SIGTERM)
+            stdout, stderr = child.communicate(timeout=5)
+            if (child.returncode, stdout, stderr) != (0, b"", b""):
+                raise AssertionError((child.returncode, stdout, stderr))
+        finally:
+            if child.poll() is None:
+                child.kill()
 
 
 def main():
@@ -176,7 +225,8 @@ def main():
                 check=True, timeout=30,
             )
             check([executable], preload, 15000)
-            print(f"PASS {compiler.name} TCP and HTTP/2 deadline windows in interp and native")
+            check_signal([executable])
+            print(f"PASS {compiler.name} TCP and HTTP deadlines plus native signal wake")
 
 
 if __name__ == "__main__":

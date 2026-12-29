@@ -41,7 +41,7 @@ int poll(struct pollfd *fds, nfds_t count, int timeout) {
     if (!mode || count != 1 || timeout <= 0 || fds[0].fd < 0) {
         return real_poll(fds, count, timeout);
     }
-    int events = !strncmp(mode, "read-", 5) ? POLLIN : POLLOUT;
+    int events = !strncmp(mode, "read-", 5) || !strncmp(mode, "idle-", 5) ? POLLIN : POLLOUT;
     if (!strncmp(mode, "upload-", 7)) {
         if (fds[0].fd != upload_fd) return real_poll(fds, count, timeout);
         events = POLLIN | POLLOUT;
@@ -50,6 +50,10 @@ int poll(struct pollfd *fds, nfds_t count, int timeout) {
     fprintf(stderr, "tcp deadline poll %d\n", timeout);
     fds[0].revents = 0;
     waits++;
+    if (!strcmp(mode, "idle-late")) {
+        elapsed_ms += (unsigned)timeout;
+        return real_poll(fds, count, 100);
+    }
     if (strstr(mode, "-early")) {
         /* One empty poll leaves the clock on its previous tick. */
         if (waits == 1) return 0;
