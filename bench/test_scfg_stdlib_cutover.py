@@ -141,7 +141,7 @@ def check_imports(binaries, sdk):
             "call_effect", "call_loans", "call_store", "call_util",
             "capture", "captured_close", "checked_copy", "close_effects", "close_table", "drop_effects",
             "drop_fields", "drop_mut", "element_address", "format", "frame",
-            "global", "inputs", "ir", "liveness", "lower", "lower_binding", "lower_call", "lower_loop",
+            "diag_timeline", "global", "inputs", "ir", "liveness", "lower", "lower_binding", "lower_call", "lower_loop",
             "lower_place", "lower_util", "ops", "optional_address", "partial",
             "proj", "projection_cleanup", "ptr_copy", "ptr_index", "reach", "read", "rel", "replacement",
             "reservation", "reserved", "row", "send_diagnostic", "slot_load", "slots", "smoke", "solve",
@@ -234,7 +234,7 @@ def check_imports(binaries, sdk):
     }
     clean = tuple(source / f"{prefix}_{name}.qq" for prefix, names in groups.items() for name in names)
     frontend = (
-        "diag_branch",
+        "diag_branch", "diag_ownership", "diag_take_sdk", "diag_timeline",
         "ast", "ast_control", "builtin_names", "call_graph", "check_cache", "closure_init", "diag_buffer",
         "diag_catch_group", "diag_edit", "diag_hints", "diag_token", "doc_send_sync", "eff_blame_label",
         "fn_pointer_hint", "fstr_effects", "intrinsic", "iter_view", "lex_source",

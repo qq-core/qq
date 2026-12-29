@@ -40,11 +40,11 @@ _attach_take(ctx *Ctx,sp *Pool,sites const *map.StrMap,i uint) uses alloc:
  j=sites.get(_take_key(sp,_primary(d),d.origin)) ??NO
  if j==NO: return
  src=ctx.diags[j]
- d.trace.take=src.trace.take
- d.fix_at=src.fix_at
- d.suggest_end=src.suggest_end
- d.fix_arg=src.fix_arg
- ctx.diags[i]=d
+ dst=&ctx.diags[i]
+ dst.fix_arg=src.fix_arg
+ dst.trace.take=src.trace.take
+ dst.fix_at=src.fix_at
+ dst.suggest_end=src.suggest_end
 
 // Several specializations can share a span. Keep only agreed sites.
 _index(ctx const *Ctx,sp *Pool,sites *map.StrMap,i uint,at SourceLoc) uses alloc:
@@ -98,12 +98,12 @@ _enrich(sm *Sema,first uint) uses alloc mem io:
  hint=ctx.sdk_hint
  ctx.errs=0
  use rep=scfg_cutover.run(sm)
- ctx.errs=errors
- ctx.sdk_hint=hint
+ sm.ctx.errs=errors
+ sm.ctx.sdk_hint=hint
  solved=rep.summaries_converged&&!rep.findings_truncated&&rep.fns_failed==0&&rep.globals_failed==0
  if solved&&rep.fns_unconverged==0&&rep.globals_unconverged==0:
-  _attach(ctx,first,end)
- ctx.diags.truncate(end)
+  _attach(sm.ctx,first,end)
+ sm.ctx.diags.truncate(end)
 
 pkg finish(sm *Sema,batch Batch) uses alloc mem io:
  if !batch.active: return
