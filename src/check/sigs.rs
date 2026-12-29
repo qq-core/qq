@@ -32,10 +32,14 @@ impl Checked {
                     push_line_prefix(&mut out, opts, sm, decl_span(d)); out.push_str(&line); out.push('\n');
                 }
             }
+            let clauses = contracts::FnContracts::new(m, sm);
             for f in &self.fns {
                 if self.show_fn(mi, f, opts) {
                     push_line_prefix(&mut out, opts, sm, f.span);
                     out.push_str(&self.fmt_fn_sig(f, sm, f.effective_effects()));
+                    if let Some(decl) = clauses.get(f.span) {
+                        append_contracts(&mut out, &self.program.arena, &decl.reqs, &decl.ens, sm);
+                    }
                     out.push('\n');
                 }
             }
@@ -169,9 +173,6 @@ impl Checked {
             line.push_str(&name);
         }
         if f.has_trust { line.push_str(if f.has_arena_trust { " [trust arena]" } else { " [trust]" }); }
-        if sm.is_some() && let Some((_, _, reqs, ens, _)) = self.fn_bodies.iter().find(|b| b.0 == f.id) {
-            append_contracts(&mut line, &self.program.arena, reqs, ens, sm);
-        }
         line
     }
 }
@@ -245,19 +246,8 @@ fn source_line(opts: &SigsOpts, sm: Option<&SourceMap>, span: Span) -> Option<us
     Some(file.line_col(span.start).0)
 }
 
-fn append_contracts(out: &mut String, arena: &Arena, reqs: &[ExprId], ens: &[ExprId], sm: Option<&SourceMap>) {
-    let Some(sm) = sm else { return };
-    for (kw, ids) in [("req", reqs), ("ens", ens)] {
-        for &id in ids {
-            let sp = arena.get_expr(id).1;
-            let Some(f) = sm.files.get(sp.file.0 as usize) else { continue };
-            let (mut s, mut e, b) = (sp.start as usize, (sp.end as usize).min(f.src.len()), f.src.as_bytes());
-            while s > 0 && b[s - 1] == b'(' && f.src.get(s..e).is_some_and(|t| t.matches(')').count() > t.matches('(').count()) { s -= 1; }
-            while e < b.len() && b[e] == b')' && f.src.get(s..e).is_some_and(|t| t.matches('(').count() > t.matches(')').count()) { e += 1; }
-            if let Some(txt) = f.src.get(s..e) { out.push_str(&format!(" {kw} {}", txt.trim())); }
-        }
-    }
-}
+mod contracts;
+use contracts::append_contracts;
 
 fn decl_span(d: &Decl) -> Span {
     match d {

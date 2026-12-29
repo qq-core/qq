@@ -1,7 +1,7 @@
-use super::{SigsOpts, declared_reexports, fmt_type_expr, show_mod};
-use crate::ast::{Arena, Decl, FieldDecl, FnDecl, TypeExpr};
+use super::{SigsOpts, contracts, declared_reexports, fmt_type_expr, show_mod};
+use crate::ast::{Arena, Decl, ExprId, FieldDecl, FnDecl, TypeExpr};
 use crate::check::Checked;
-use crate::span::json_esc;
+use crate::span::{SourceMap, json_esc};
 use crate::types::ErrSet;
 use std::collections::BTreeMap;
 
@@ -33,6 +33,10 @@ impl Checked {
     pub fn format_sigs_json(&self) -> String { self.format_sigs_json_opts(&SigsOpts::default()) }
 
     pub fn format_sigs_json_opts(&self, opts: &SigsOpts) -> String {
+    self.format_sigs_json_source(opts, None)
+    }
+
+    pub(crate) fn format_sigs_json_source(&self, opts: &SigsOpts, sm: Option<&SourceMap>) -> String {
         let mut out = String::from("{\"modules\":[");
         let default = |id| crate::check::defaults::fmt_default_expr(&self.program.arena, id, None);
         let mut first_mod = true;
@@ -115,6 +119,7 @@ impl Checked {
                             let ps: Vec<_> = ex.params.iter().map(|(n, t)| json_param(n, &self.types.display(*t), false, None)).collect();
                             let mut ep = vec![json_kv("link_name", &ex.link_name)];
                             push_fn_tail(&mut ep, &ps, &self.types.display(ex.ret), [], ex.effects.names(), (false, false));
+                            push_contracts(&mut ep, &self.program.arena, &ex.reqs, &ex.ens, sm);
                             externs.push(self.json_item(mi, name, &ep.join(",")));
                         }
                     }
@@ -128,12 +133,14 @@ impl Checked {
                         let errs = generic_errors(fd);
                         push_fn_tail(&mut fp, &ps, &ret, errs.keys().copied(), fd.effects.iter().map(String::as_str), crate::check::safety_util::stmts_trust_kind(&self.program.arena, &fd.body));
                         payloads(&mut fp, errs.into_iter().filter_map(|(tag, ty)| Some((tag, fmt_type_expr(&self.program.arena, ty?)))));
+                        push_contracts(&mut fp, &self.program.arena, &fd.reqs, &fd.ens, sm);
                         let name = fd.recv.as_ref().map_or_else(|| fd.name.clone(), |r| format!("{r}.{}", fd.name));
                         fns.push((fd.span.start, self.json_item(mi, &name, &fp.join(","))));
                     }
                     _ => {}
                 }
             }
+            let clauses = contracts::FnContracts::new(m, sm);
             for f in &self.fns {
                 if !self.show_fn(mi, f, opts) { continue; }
                 let ps: Vec<_> = f.params.iter().enumerate().map(|(i, (n, t, uf))| {
@@ -146,6 +153,9 @@ impl Checked {
                     effects, (f.has_trust, f.has_arena_trust),
                 );
                 self.error_types(&mut fp, &f.errs);
+                if let Some(decl) = clauses.get(f.span) {
+                    push_contracts(&mut fp, &self.program.arena, &decl.reqs, &decl.ens, sm);
+                }
                 fns.push((f.span.start, self.json_item(mi, &f.display_name(&self.types), &fp.join(","))));
             }
             fns.sort_by_key(|(offset, _)| *offset);
@@ -173,6 +183,16 @@ impl Checked {
         let doc = self.docs.get(&(mi, name.to_string())).map(|d| format!(",{}", json_kv("doc", d.trim()))).unwrap_or_default();
         let nm = json_kv("name", name);
         if extra.is_empty() { format!("{{{nm}{doc}}}") } else { format!("{{{nm},{extra}{doc}}}") }
+    }
+}
+
+fn push_contracts(parts: &mut Vec<String>, arena: &Arena, reqs: &[ExprId], ens: &[ExprId], sm: Option<&SourceMap>) {
+    let Some(sm) = sm else { return };
+    for (key, mut texts) in contracts::clauses(arena, reqs, ens, sm) {
+        if let Some(first) = texts.next() {
+            let values = json_str_arr(std::iter::once(first).chain(texts));
+            parts.push(format!("\"{key}\":{values}"));
+        }
     }
 }
 

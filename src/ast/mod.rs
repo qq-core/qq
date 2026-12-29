@@ -18,6 +18,7 @@ pub struct StmtId(pub u32);
 pub struct Arena {
     pub exprs: Vec<(Expr, Span)>,
     pub stmts: Vec<(Stmt, Span)>,
+    contract_spans: std::collections::HashMap<ExprId, Span>,
     pub has_payload_type: bool,
     pub callable_sites: Vec<(Span, Option<Arc<ErrSetExpr>>)>,
     pub fail_payloads: std::collections::HashMap<StmtId, ExprId>,
@@ -40,6 +41,14 @@ impl Arena {
     pub fn get_expr(&self, id: ExprId) -> (&Expr, Span) {
         let (e, s) = &self.exprs[id.0 as usize];
         (e, *s)
+    }
+
+    pub(crate) fn record_contract_span(&mut self, id: ExprId, full: Span) {
+        if full != self.get_expr(id).1 { self.contract_spans.insert(id, full); }
+    }
+
+    pub(crate) fn contract_span(&self, id: ExprId) -> Span {
+        self.contract_spans.get(&id).copied().unwrap_or_else(|| self.get_expr(id).1)
     }
 
     pub(crate) fn presence_operand(&self, lhs: ExprId, rhs: ExprId) -> Option<ExprId> {

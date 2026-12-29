@@ -267,7 +267,7 @@ pub(super) fn cmd_sigs(args: &[String], stdout: &mut Output) -> i32 {
                     Some(i)
                 }).collect());
             }
-            stdout.print(format_args!("{}", if json { checked.format_sigs_json_opts(&opts) } else { checked.format_sigs_opts(&opts, Some(&sm)) }));
+            stdout.print(format_args!("{}", if json { checked.format_sigs_json_source(&opts, Some(&sm)) } else { checked.format_sigs_opts(&opts, Some(&sm)) }));
             0
         }
         Err((mut sm, diags)) => {

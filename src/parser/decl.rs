@@ -344,13 +344,20 @@ impl Parser<'_> {
         while self.at_clause_kw("req", false) || self.at_clause_kw("ens", false) {
             let is_req = self.at_clause_kw("req", false);
             self.bump();
-            let e = self.parse_expr();
+            let e = self.parse_contract_expr();
             (if is_req { &mut reqs } else { &mut ens }).push(e);
             if skip_nl {
                 self.skip_nl();
             }
         }
         (reqs, ens)
+    }
+
+    fn parse_contract_expr(&mut self) -> ExprId {
+        let start = self.cur().span;
+        let (id, full) = (self.parse_expr(), self.span_from(start));
+        self.arena.record_contract_span(id, full);
+        id
     }
 
     fn parse_fn(&mut self, start: Span, mut fallible: bool, doc: String) -> FnDecl {
@@ -396,8 +403,8 @@ impl Parser<'_> {
         let (pos, errors) = (self.pos, self.diags.items.len());
         let (mut started, opts) = (false, if has_ret { VAL_BLOCK_OPTS } else { BLOCK_OPTS });
         self.parse_body(FrameOpts { fn_body: true, ..opts }, |p| {
-            if !started && p.at_clause_kw("req", true) { p.bump(); reqs.push(p.parse_expr()); return None; }
-            if !started && p.at_clause_kw("ens", true) { p.bump(); ens.push(p.parse_expr()); return None; }
+            if !started && p.at_clause_kw("req", true) { p.bump(); reqs.push(p.parse_contract_expr()); return None; }
+            if !started && p.at_clause_kw("ens", true) { p.bump(); ens.push(p.parse_contract_expr()); return None; }
             started = true;
             let stmt = p.parse_stmt();
             if typed && has_ret && p.diags.items.len() == errors && p.single_result(pos, stmt) {
