@@ -205,6 +205,14 @@ emit_scale_add(a *Asm, idx_r, base_r, esz uint) uses alloc:
  if esz == 0: a.mv(idx_r, base_r)
  else { a.mul_imm(idx_r, idx_r, esz, T3); a.add(idx_r, idx_r, base_r) }
 
+Asm.count_trailing_zeros(dst,src,flag uint,rotated bool=false) uses alloc:
+ short=short_br;short_br=short||rotated
+ li(dst,64);zero=b_fwd(BR_EQ,src,ZERO);li(dst,0);loop=pos()
+ andi(flag,src,1);odd=b_fwd(BR_NE,flag,ZERO);body=pos()
+ srli(src,src,1);addi(dst,dst,1)
+ if rotated {andi(flag,src,1);b_pos(BR_EQ,flag,ZERO,body)} else: j_pos(loop)
+ patch_j_here(odd);patch_j_here(zero);short_br=short
+
 emit_bswap32(a *Asm, rd, rs uint) uses alloc:
  a.andi(T0, rs, 0xff); a.slli(T0, T0, 24)
  a.srli(T1, rs, 8); a.andi(T1, T1, 0xff); a.slli(T1, T1, 16); a.or_(T0, T0, T1)

@@ -438,7 +438,7 @@ try_emit_isa_to(g *AGen, ex ast.Expr, bid, cty, rd uint) bool uses alloc mem:
   return true
  if bid == BI_POPCNT { s = _isa_arg0(g, ex, T_U64); g.a.fmov_to(true, 0, s); g.a.cnt_8b(0, 0); g.a.addv_8b(0, 0); g.a.umov_b0(rd, 0); return true }
  if bid == BI_CLZ { s = _isa_arg0(g, ex, T_U64); g.a.clz(rd, s); return true }
- if bid == BI_CTZ { s = _isa_arg0(g, ex, T_U64); g.a.rbit(16, s); g.a.clz(rd, 16); return true }
+ if bid == BI_CTZ { s = _isa_arg0(g, ex, T_U64); g.a.count_trailing_zeros(rd,s,16); return true }
  if bid == BI_BSWAP32 { s = _isa_arg0(g, ex, T_U32); g.a.rev32(rd, s); return true }
  if bid == BI_BSWAP64 { s = _isa_arg0(g, ex, T_U64); g.a.rev64(rd, s); return true }
  if bid == BI_SYS_RANDOM { ps = _ev_slot(g, ex, 0, ast.NO); _ev(g, ex, 1, T_U64); g.a.mov_reg(1, 0); ld64_fp(g, 0, ps); call_rt(g, RT_SYS_RANDOM); return true }

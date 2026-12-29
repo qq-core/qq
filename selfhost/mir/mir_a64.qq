@@ -23,6 +23,7 @@ Emit.copy(dst,src uint) uses alloc:
  note_zero(dst,is_zero(src))
  a.mov_reg(dst,src)
  zero_end=a.pos()
+Emit.trailing_zeros(dst,x uint) uses alloc: a.count_trailing_zeros(dst,x,dst)
 Emit.pos() uint {zeroed=0;a.pos()}
 Emit.literal(dst,n uint) uses alloc:
  note_zero(dst,n==0)

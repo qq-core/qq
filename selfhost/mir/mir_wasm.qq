@@ -339,9 +339,10 @@ Emit.step(inst uint,v Inst,s Step,literal ?uint,dead bool) bool uses alloc:
    else:
     w.lget(&b,first+s.y);w.op(&b,w.I32_WRAP);w.op(&b,w.I32_ADD)
     w.mem_op(&b,w.I64_LD8_U,0,0)
- elif immediate(v.op):
+ elif unary_numeric(v.op):
   take(s.x,s.dst,dead)
-  if v.op==SHR_IMM {w.i64c(&b,v.y);w.op(&b,w.I64_SHR_U)}
+  if v.op==CTZ: w.op(&b,w.I64_CTZ)
+  elif v.op==SHR_IMM {w.i64c(&b,v.y);w.op(&b,w.I64_SHR_U)}
   else {w.i64c(&b,(1<<v.y)-1);w.op(&b,w.I64_AND)}
  elif binary(v.op):
   operation(v.op,s,literal,dead,can_trap(v.op)&&v.proof==CHECKED)

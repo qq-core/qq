@@ -147,6 +147,7 @@ Function<T>.step(inst uint,v Inst,s Step,literal ?uint,dead bool) bool uses allo
     off=cpu.if_zero(y);exit(off,DIV_ZERO,inst)
    dst=cpu.binary_op(v.op,dst,x,y)
    if dst==ABSENT: return false
+  elif v.op==CTZ: cpu.trailing_zeros(dst,x)
   elif v.op in LENGTH,INDEX:
    cpu.view(x)
    if v.op==LENGTH: cpu.length(dst)

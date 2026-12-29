@@ -214,10 +214,13 @@ _emit_isa_bi(g *RGen, ex Expr, bid, cty uint) bool:
  if bid == BI_POPCNT:
   _ev(g, ex, 0, T_U64); g.a.li(T1, 0); add_popcnt(&g.a); g.a.mv(A0, T1); return true
  if bid == BI_CLZ || bid == BI_CTZ:
-  _ev(g, ex, 0, T_U64); g.a.li(T1, 64); j_z = g.a.b_fwd(BR_EQ, A0, ZERO); g.a.li(T1, 0); lp = g.a.pos()
-  if bid == BI_CLZ { j_dn = g.a.b_fwd(BR_LT, A0, ZERO); g.a.slli(A0, A0, 1); g.a.addi(T1, T1, 1); g.a.j_pos(lp); g.a.patch_j_here(j_dn) }
-  else { g.a.andi(T0, A0, 1); j_dn = g.a.b_fwd(BR_NE, T0, ZERO); g.a.srli(A0, A0, 1); g.a.addi(T1, T1, 1); g.a.j_pos(lp); g.a.patch_j_here(j_dn) }
-  g.a.patch_j_here(j_z); g.a.mv(A0, T1); return true
+  _ev(g,ex,0,T_U64)
+  if bid == BI_CTZ: g.a.count_trailing_zeros(T1,A0,T0)
+  else:
+   g.a.li(T1,64);j_z=g.a.b_fwd(BR_EQ,A0,ZERO);g.a.li(T1,0);lp=g.a.pos()
+   j_dn=g.a.b_fwd(BR_LT,A0,ZERO);g.a.slli(A0,A0,1);g.a.addi(T1,T1,1);g.a.j_pos(lp)
+   g.a.patch_j_here(j_dn);g.a.patch_j_here(j_z)
+  g.a.mv(A0,T1);return true
  if bid == BI_BSWAP32 { _ev(g, ex, 0, T_U32); emit_bswap32(&g.a, A0, A0); return true }
  if bid == BI_BSWAP64:
   _ev(g, ex, 0, T_U64); g.a.li(T0, 0); g.a.li(T1, 8)

@@ -1,0 +1,12 @@
+import rv_common: A0,A1,Asm,T2
+import rv64_asm: imm_b
+
+test "RV64 trailing-zero loop keeps local branches short on retry":
+ for short in [true,false]:
+  a=Asm{rv64=true short_br=short}
+  a.count_trailing_zeros(A0,A1,T2,rotated=true)
+  assert(a.short_br==short&&!a.overflow&&a.fixups.len==0)
+  assert(a.words.len==9)
+  assert(imm_b(a.words[1] as uint)==32)
+  assert(imm_b(a.words[4] as uint)==20)
+  assert(imm_b(a.words[8] as uint)==-12)

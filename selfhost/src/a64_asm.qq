@@ -147,6 +147,7 @@ Asm.crc32w(rd, rn, rm uint) uses alloc: rrr(0x1ac04800, rd, rn, rm)
 Asm.crc32x(rd, rn, rm uint) uses alloc: rrr(0x9ac04c00, rd, rn, rm)
 Asm.clz(rd, rn uint) uses alloc: emit(0xdac01000 | (rn << 5) | rd)
 Asm.rbit(rd, rn uint) uses alloc: emit(0xdac00000 | (rn << 5) | rd)
+Asm.count_trailing_zeros(rd,rn,tmp uint) uses alloc {rbit(tmp,rn);clz(rd,tmp)}
 Asm.cnt_8b(vd, vn uint) uses alloc: emit(0x0e205800 | (vn << 5) | vd)
 Asm.addv_8b(vd, vn uint) uses alloc: emit(0x0e31b800 | (vn << 5) | vd)
 Asm.umov_b0(rd, vn uint) uses alloc: emit(0x0e013c00 | (vn << 5) | rd)

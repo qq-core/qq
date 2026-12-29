@@ -69,6 +69,13 @@ Emit.imm(op,dst,x,n uint) uint uses alloc:
    if op in ast.BO_GT,ast.BO_GE: a.xori(dst,dst,1)
  dst
 
+Emit.trailing_zeros(dst,x uint) uses alloc:
+ // Reuse a spilled input or the dying value in a tied destination.
+ result=if dst==x: T1 else: dst
+ bits=if dst==x||x==T0: x else: T1
+ // Match ordinary release loop rotation and keep local exits short on retry.
+ a.mv(bits,x);a.count_trailing_zeros(result,bits,T2,rotated=true);a.mv(dst,result)
+
 Emit.bits(dst,x,n uint,low bool) uses alloc:
  if !low: a.srli(dst,x,n)
  elif n<12: a.andi(dst,x,((1<<n)-1) as int)
