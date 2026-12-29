@@ -47,6 +47,15 @@ _label(g *CGen,label str,prefix str=""):
  trap_table.append_clean(&clean,label)
  w_cstr(g,clean.as_str())
 
+pkg require(g *CGen):
+ g.need_trap=true
+ g.need_stdio=true
+ g.usage.builtins[tys.BI_TRAP]=true
+
+pkg site(g *CGen,file,line uint) uses alloc mem:
+ require(g)
+ if g.debug||g.has_lines(): mark(g,file,line)
+
 pkg raise_trap(g *CGen,code,file,line uint) uses alloc mem:
  if g.traps.on:
   id=cgen_release_traps.add(&g.traps,code,file,line)

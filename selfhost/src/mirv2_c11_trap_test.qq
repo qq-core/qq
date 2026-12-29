@@ -1,0 +1,69 @@
+import ast
+import cgen
+import mir2/ir
+import mir2/signatures
+import mir2/types
+import std/str
+import tys
+
+// A body emitted without an AST reach scan still supplies its runtime helpers.
+test "MirV2 C11 registers the runtime for integer division and remainder":
+ use table=signatures.new(1)
+ table.define(0,[types.I64 as uint,types.I64 as uint],types.I64)
+ use body=ir.Mir{result=types.I64}
+ entry=body.start([types.I64,types.I64])
+ quotient=body.add(ir.Inst{op=ir.DIV ty=types.I64 x=0 y=1 loc=ir.SourceLoc{line=2 col=3}})
+ rem=body.add(ir.Inst{op=ir.REM ty=types.I64 x=quotient y=1 loc=ir.SourceLoc{line=3 col=3}})
+ body.finish(entry,ir.Term{kind=ir.RET value=rem})
+ g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit(&g,&body,&table,0,1))
+ assert(g.need_div&&g.need_trap&&g.need_stdio&&g.usage.builtins[tys.BI_TRAP])
+ assert(str.contains(g.out.as_str(),"qq_sdiv(")&&str.contains(g.out.as_str(),"qq_srem("))
+ g.out.clear()
+ cgen_trap.emit(&g)
+ assert(str.contains(g.out.as_str(),"int64_t qq_sdiv(")&&str.contains(g.out.as_str(),"int64_t qq_srem("))
+
+// The caller is emitted first and has no local checks of its own.
+test "MirV2 C11 owns one debug frame across success error and trap edges":
+ use sm=tys.Sema{}
+ sm.fns.push(tys.FnInfo{name="dispatch" recv=ast.NO line=7 ret=tys.T_I64 fallible=true})
+ sm.fns.push(tys.FnInfo{name="choose" recv=ast.NO line=1 ret=tys.T_I64 fallible=true})
+ use table=signatures.new(3)
+ args=[types.BOOL as uint,types.BOOL as uint]
+ table.define(0,args,types.I64,fallible=true)
+ table.define(1,args,types.I64,fallible=true)
+ table.define(2,[types.BOOL as uint],types.BOOL)
+ use dispatch=ir.Mir{result=types.I64 fallible=true}
+ start=dispatch.start([types.BOOL,types.BOOL])
+ flag=dispatch.call(2,types.BOOL,[0],ir.SourceLoc{line=8 col=2})
+ ok,bad=(dispatch.edge(1,[]),dispatch.edge(2,[]))
+ invoke=dispatch.invoke(1,[flag,1],ok,bad,ir.SourceLoc{line=9 col=2})
+ dispatch.finish(start,invoke)
+ success=dispatch.start([types.I64])
+ dispatch.finish(success,ir.Term{kind=ir.RET value=dispatch.blocks[success].first})
+ failure=dispatch.start([types.ERROR_TAG])
+ dispatch.finish(failure,ir.Term{kind=ir.RET_ERROR value=dispatch.blocks[failure].first})
+ use body=ir.Mir{result=types.I64 fallible=true}
+ entry=body.start([types.BOOL,types.BOOL])
+ done=body.start([])
+ value=body.add(ir.Inst{op=ir.LIT ty=types.I64 x=7})
+ more=body.start([types.BOOL])
+ error=body.start([])
+ tag=body.add(ir.Inst{op=ir.LIT ty=types.ERROR_TAG x=23})
+ stopped=body.start([])
+ yes,no=(body.edge(done,[]),body.edge(more,[1]))
+ body.finish(entry,ir.Term{kind=ir.BRANCH value=0 =yes =no})
+ body.finish(done,ir.Term{kind=ir.RET =value})
+ failed,trap=(body.edge(error,[]),body.edge(stopped,[]))
+ body.finish(more,ir.Term{kind=ir.BRANCH value=body.blocks[more].first yes=failed no=trap})
+ body.finish(error,ir.Term{kind=ir.RET_ERROR value=tag})
+ body.finish(stopped,ir.Term{kind=ir.TRAP value=1 loc=ir.SourceLoc{line=4 col=2}})
+ use g=cgen.CGen{sm=&sm out=str.buf_new() eb=str.buf_new() debug=true}
+ assert(mirv2_c11.emit(&g,&dispatch,&table,0,1,fallible_type=tys.T_I64))
+ assert(mirv2_c11.emit(&g,&body,&table,1,1,fallible_type=tys.T_I64))
+ out=g.out.as_str()
+ assert(str.count(out,"qq_top=&qq_here;")==2)
+ assert(str.count(out,"qq_top=qq_here.prev;\nreturn ")==4)
+ assert(str.contains(out,"qq_here.line=8;bool qqmv_2=qqf_2("))
+ assert(str.contains(out,"qq_here.line=9;qqr_"))
+ assert(str.contains(out,"qq_here.line=4;qq_trap(1);"))

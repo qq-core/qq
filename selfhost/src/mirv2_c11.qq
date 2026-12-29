@@ -19,6 +19,10 @@ pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files ui
  local_types=if available=layouts: available else: &empty
  use required=Vec<bool>{}
  if !mirv2_c11_place.select(&required,m,local_types): return false
+ if g.debug:
+  // A later callee can trap even when this body has no local checks.
+  cgen_trap.require(g)
+  cgen_trap.enter(g,fid)
  _body(g,m,local_types,required[..],fallible_type)
  true
 
@@ -138,6 +142,7 @@ _inst(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses all
   ir.STORE,ir.ZERO,ir.COPY: mirv2_c11_place.assign(g,m,v)
 
 _call(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
+ if g.debug: cgen_trap.mark(g,v.loc.file,v.loc.line)
  if v.ty!=types.VOID:
   decl(g,v.ty,id)
   wb(g,'=')
@@ -179,6 +184,7 @@ _edge(g *CGen,m const *ir.Mir,e ir.Edge,field byte=0) uses alloc mem:
  w(g,";\n}\n")
 
 _ret(g *CGen,m const *ir.Mir,t ir.Term,fallible_type ?uint) uses alloc mem:
+ if g.debug: cgen_trap.leave(g)
  w(g,"return")
  if ty=fallible_type:
   w(g," (")
@@ -215,6 +221,7 @@ _switch(g *CGen,m const *ir.Mir,t ir.Term) uses alloc mem:
  w(g,"}\n")
 
 _invoke(g *CGen,m const *ir.Mir,t ir.Term) uses alloc mem:
+ if g.debug: cgen_trap.mark(g,t.loc.file,t.loc.line)
  call=m.calls[t.value]
  ret=g.sm.fns[call.callee].ret
  w_retty(g,true,ret)
@@ -232,8 +239,7 @@ _term(g *CGen,m const *ir.Mir,t ir.Term,fallible_type ?uint) uses alloc mem:
   ir.SWITCH: _switch(g,m,t)
   ir.INVOKE: _invoke(g,m,t)
   ir.TRAP:
-   g.need_trap=true
-   g.usage.builtins[tys.BI_TRAP]=true
+   cgen_trap.site(g,t.loc.file,t.loc.line)
    cgen_trap.raise_trap(g,t.value,t.loc.file,t.loc.line)
   ir.BRANCH:
    w(g,"if(")

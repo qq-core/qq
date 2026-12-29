@@ -100,9 +100,7 @@ pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) us
   info=layouts.lookup(base.ty) else: return
   length=info.length
   g.need_idx=true
-  g.need_trap=true
-  g.usage.builtins[tys.BI_TRAP]=true
-  if g.has_lines(): cgen_trap.mark(g,v.loc.file,v.loc.line)
+  cgen_trap.site(g,v.loc.file,v.loc.line)
  _type(g,p.ty)
  w(g," *")
  _pointer(g,id)

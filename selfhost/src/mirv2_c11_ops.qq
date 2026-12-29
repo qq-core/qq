@@ -125,7 +125,7 @@ pkg float_unary(g *CGen,v ir.Inst,id uint) uses alloc mem:
 pkg divide(g *CGen,v ir.Inst,id uint) uses alloc mem:
  signed=types.signed(v.ty)
  wide=if signed: "int64_t" else: "uint64_t"
- if g.has_lines(): emit_line_dir(g,v.loc.file,v.loc.line)
+ cgen_trap.site(g,v.loc.file,v.loc.line)
  _start(g,v.ty,id)
  first=g.eb.len
  cgen_trap.division(g,signed,if v.op==ir.DIV: BO_DIV else: BO_REM,wide,wide,v.loc.file,v.loc.line,true)
