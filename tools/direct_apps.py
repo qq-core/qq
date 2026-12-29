@@ -95,7 +95,8 @@ def _rg(command, folder, *, windows=False):
     # A match in the first chunk must be withheld if a later chunk contains a NUL.
     (folder / "wide/late").write_bytes(b"spin_lock\n" + b"z" * 65536 + b"\0")
     _run(command, folder, "0", "fixed", "spin_lock", status=2)
-    _run(command, folder, "1", "regex", "[", status=2)
+    for args, diagnostic in search.regex_rejections("qq"):
+        _run(command, folder, *args, status=2, stderr=diagnostic)
     queries = dict(search.QUERIES, coverage=search.COVERAGE_QUERY)
     for mode in ("byte", "repo"):
         flags = ["repo"] if mode == "repo" else []

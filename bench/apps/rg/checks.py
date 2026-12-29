@@ -40,10 +40,7 @@ INVALID = [
 
 def check_rejections(folder, exe, program):
     cases = [(args, None) for args in INVALID]
-    diagnostic = b"invalid or too complex regular expression\n" if program == "qq" else None
-    cases.append((["1", "regex", "["], diagnostic))
-    if diagnostic is not None:
-        cases.append((["1", "regex", "^a{65535}c$"], diagnostic))
+    cases.extend(fixtures.regex_rejections(program))
     for args, message in cases:
         p = subprocess.run([exe, *args], cwd=folder, capture_output=True, timeout=15)
         if p.returncode <= 0 or p.stdout:

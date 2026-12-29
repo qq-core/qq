@@ -28,6 +28,13 @@ RULES = {
 }
 
 
+def regex_rejections(program):
+    diagnostic = b"invalid or too complex regular expression\n" if program == "qq" else None
+    yield ["1", "regex", "["], diagnostic
+    if diagnostic is not None:
+        yield ["1", "regex", "^a{65535}c$"], diagnostic
+
+
 def included(path):
     # Independent of the glob implementations in the programs.
     return not (path in ("edge/even\\", "edge/odd\\ ") or
