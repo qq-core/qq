@@ -48,7 +48,7 @@ test "borrow witnesses cover each borrowed ABI operand and permit shared aliases
  m.args[w.first+2]=~0
  _reject(&m,&table,none,Issue.instruction,call)
 
-test "a mutable local borrow excludes every other borrow of the same root":
+test "a mutable local field excludes another borrow of that field":
  use layout=Storage{}
  pair=layout.record([U64,U64]) else: return
  use table=signatures.new(2)
@@ -63,6 +63,8 @@ test "a mutable local borrow excludes every other borrow of the same root":
  br=m.place(PLACE_FIELD,Place{root=slot ty=U64 base=root item=1},_at())
  call=m.call(1,VOID,[a,br],_at(),borrow_order=[0,1])
  m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ m.places[m.code[br].x].item=0
  _reject(&m,&table,&layout,Issue.instruction,call)
  assert(table.define_borrows(1,[U64,U64],[MUTABLE,SHARED],VOID))
  _reject(&m,&table,&layout,Issue.instruction,call)

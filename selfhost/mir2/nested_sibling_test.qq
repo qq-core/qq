@@ -1,0 +1,56 @@
+import ir.*
+import types: VOID,U64
+import storage: Storage
+import signatures: SHARED,MUTABLE
+import verify
+
+test "a write needs all earlier sibling fields to be distinct":
+ use layouts=Storage{}
+ rec=layouts.record([U64,U64,U64,U64])??0
+ use s=signatures.new(2)
+ assert(s.define_borrows(0,[rec],[MUTABLE],VOID))
+ assert(s.define_borrows(1,[U64,U64,U64,U64],[SHARED,SHARED,SHARED,MUTABLE],VOID))
+ use m=Mir{}
+ b=m.start([])
+ root=m.arg_place(0,rec)
+ loc=SourceLoc{line=1 col=1}
+ args=[0 as uint,0,0,0]
+ for i in 0..args.len:
+  args[i]=m.place(PLACE_FIELD,Place{formal=true ty=U64 base=root item=3-i},loc)
+ _=m.call(1,VOID,args[..],loc,borrow_order=[0,1,2,3])
+ m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&s,0,&layouts)==none)
+ // An unordered permutation works, but a late change cannot erase a repeat.
+ for i,n in [2 as uint,1,3,0]: m.places[m.code[args[i]].x].item=n
+ assert(verify.check_body(&m,&s,0,&layouts)==none)
+ for order in [[0 as uint,1,1,0],[2,1,3,2],[3,1,2,1],[3,3,1,0]]:
+  for i,n in order: m.places[m.code[args[i]].x].item=n
+  assert(verify.check_body(&m,&s,0,&layouts)!=none)
+
+test "nested fields diverge below or above a shared parent":
+ use layouts=Storage{}
+ inner=layouts.record([U64,U64])??0
+ outer=layouts.record([inner,U64,inner])??0
+ use s=signatures.new(2)
+ assert(s.define_borrows(0,[outer],[MUTABLE],VOID))
+ assert(s.define_borrows(1,[U64,U64,U64,U64],[MUTABLE,SHARED,SHARED,MUTABLE],VOID))
+ use m=Mir{}
+ b=m.start([])
+ loc=SourceLoc{line=1 col=1}
+ root=m.arg_place(0,outer)
+ other=m.arg_place(0,outer)
+ a=m.place(PLACE_FIELD,Place{formal=true ty=inner base=root},loc)
+ c=m.place(PLACE_FIELD,Place{formal=true ty=inner base=other item=2},loc)
+ x=m.place(PLACE_FIELD,Place{formal=true ty=U64 base=a},loc)
+ y=m.place(PLACE_FIELD,Place{formal=true ty=U64 base=c},loc)
+ z=m.place(PLACE_FIELD,Place{formal=true ty=U64 base=root item=1},loc)
+ last=m.place(PLACE_FIELD,Place{formal=true ty=U64 base=a item=1},loc)
+ _=m.call(1,VOID,[x,y,z,last],loc,borrow_order=[0,1,2,3])
+ m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&s,0,&layouts)==none)
+ m.places[m.code[c].x].item=0
+ assert(verify.check_body(&m,&s,0,&layouts)!=none)
+ // A distinct leaf under the same parent cannot separate that parent from itself.
+ m.args[0]=a
+ assert(s.define_borrows(1,[inner,U64,U64,U64],[MUTABLE,SHARED,SHARED,MUTABLE],VOID))
+ assert(verify.check_body(&m,&s,0,&layouts)!=none)

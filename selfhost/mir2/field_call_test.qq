@@ -1,0 +1,64 @@
+import ir.*
+import types: BOOL,U8,U64,VOID
+import storage: Storage
+import signatures: new,SHARED,MUTABLE,VIEW_MUTABLE,VIEW_SHARED,BY_VALUE
+import verify
+import verify_graph: Failure
+
+_at() SourceLoc: SourceLoc{line=7 col=1}
+
+test "a write before or after shared arguments excludes a repeated field":
+ use layout=Storage{}
+ rec=layout.record([U64,U64,BOOL,U64]) else:
+  assert(false)
+  return
+ use s=new(2)
+ assert(s.define_borrows(0,[rec],[MUTABLE],VOID))
+ use m=Mir{}
+ b=m.start([])
+ a=m.arg_place(0,rec)
+ x=m.place(PLACE_FIELD,Place{formal=true ty=U64 base=a},_at())
+ y=m.place(PLACE_FIELD,Place{formal=true ty=U64 base=a item=1},_at())
+ again=m.arg_place(0,rec)
+ z=m.place(PLACE_FIELD,Place{formal=true ty=U64 base=again item=3},_at())
+ call=m.call(1,VOID,[x,y,z],_at(),borrow_order=[0,1,2])
+ m.finish(b,Term{kind=RET})
+ for modes in [[MUTABLE,MUTABLE,MUTABLE],[MUTABLE,SHARED,SHARED],[SHARED,SHARED,MUTABLE]]:
+  assert(s.define_borrows(1,[U64,U64,U64],modes[..],VOID))
+  m.places[m.code[z].x].item=3
+  assert(verify.check_body(&m,&s,0,&layout)==none)
+  m.places[m.code[z].x].item=0
+  assert(verify.check_body(&m,&s,0,&layout)==Failure{issue=.instruction block=b at=call})
+ assert(s.define_borrows(1,[U64,U64,U64],[SHARED,SHARED,SHARED],VOID))
+ assert(verify.check_body(&m,&s,0,&layout)==none)
+
+test "checked field slices can share a parent with another field across a scalar input":
+ use layout=Storage{}
+ array=layout.array(U8,8) else:
+  assert(false)
+  return
+ rec=layout.record([array,array]) else:
+  assert(false)
+  return
+ use table=new(2)
+ table.define(0,[],VOID)
+ use m=Mir{}
+ slot=m.slot(rec)
+ b=m.start([])
+ root=m.root(slot)
+ _=m.add(Inst{op=ZERO x=root})
+ lo=m.add(Inst{op=LIT ty=U64})
+ hi=m.add(Inst{op=LIT ty=U64 x=8})
+ left=m.place(PLACE_FIELD,Place{root=slot ty=array base=root},_at())
+ right=m.place(PLACE_FIELD,Place{root=slot ty=array base=root item=1},_at())
+ first=m.view(VIEW_RANGE,View{root=slot element=U8 base=left =lo =hi},_at())
+ last=m.view(VIEW_RANGE,View{root=slot element=U8 base=right =lo =hi},_at())
+ call=m.call(1,VOID,[first,hi,last],_at(),borrow_order=[0,2])
+ m.finish(b,Term{kind=RET})
+ assert(table.define_borrows(1,[U8,U64,U8],[VIEW_SHARED,BY_VALUE,VIEW_MUTABLE],VOID))
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ m.args[0]=left
+ assert(table.define_borrows(1,[array,U64,U8],[MUTABLE,BY_VALUE,VIEW_SHARED],VOID))
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ m.views[m.code[last].x].base=left
+ assert(verify.check_body(&m,&table,0,&layout)==Failure{issue=.instruction block=b at=call})
