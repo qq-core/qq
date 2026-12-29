@@ -93,7 +93,7 @@ pkg read_file_lines(f *fs.File,max_bytes,max_lines uint,sz int) (str.Buf,vec.Vec
   // Scan only new bytes. The start of a line may be in an earlier window.
   while i<s.len:
    if spans.len==max_lines: fail limit
-   off=str.index_of_byte(s[i..],'\n') else: break
+   let off=str.index_of_byte(s[i..],'\n') else: break
    end=i+off
    length=end-line_start
    if length>0&&s[end-1]=='\r': length--

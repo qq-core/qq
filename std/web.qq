@@ -78,7 +78,7 @@ save<T>(v const *T) bool uses state:
 load<T>() ?T uses state:
  if T.has_close: none
  else:
-  id = _state.saved else { return none }
+  let id=_state.saved else: return none
   if id != T.type_id: return none
   i = 0; out T
   if !_get<T>(&_state, &i, &out) || i != _state.n: return none
@@ -467,10 +467,10 @@ test "typed page state across callbacks":
  v.offset = 7
  assert(!save(&_OverflowState{}) && !save(&_ViewState{title="transient"}))
  assert(load<_OtherState>() == none)
- a = load<_WebState>() else { assert(false); return }
+ let a=load<_WebState>() else {assert(false);return}
  assert(a.ctx.id == 7 && a.theme == 2 && a.offset == -3 && a.active && a.gain == 0.375)
  assert(math.f64_bits(a.fps) == 0x8000_0000_0000_0000 && a.flags[0] == 0 && a.flags[1] == 255)
  a.offset++
- b = load<_WebState>() else { assert(false); return }
+ let b=load<_WebState>() else {assert(false);return}
  assert(b.offset == -3 && slot_get(0) == 42)
  slot_set(0, 0)

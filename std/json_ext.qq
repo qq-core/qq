@@ -121,7 +121,7 @@ pkg read_float<T>(s str,pos *uint,out *T,leading_zeros bool=false) bool:
    dot=i+1
    if dot>=s.len||(s[dot]-'0')>9: return false
    while s.len-i>8&&m<100_000_000_000:
-    tail=str.read_digits8(s,i+1) else break
+    let tail=str.read_digits8(s,i+1) else: break
     m=m*100_000_000+tail;i+=8
   else: break
   i++
@@ -410,7 +410,7 @@ pkg push_kv_str(b *str.Buf,first bool,k,v str) uses alloc:
  if !first {b.push_byte(',')};push_str(b,k);b.push_byte(':');push_str(b,v)
 
 _f64_eq(s str,want uint) bool:
- v=parse_f64_str(s) else {return false}
+ let v=parse_f64_str(s) else: return false
  bitcast<f64,uint>(v)==want
 
 _bad_rf64(s str) bool:
