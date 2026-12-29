@@ -1,14 +1,67 @@
 /// Byte masks for the 64-instruction NFA in std/regex.
 import std/regex_ext as re
 import std/regex_glob as rg
+import std/str_hex
 import std/vec
 
-pkg add_range(cs *vec.Vec<uint>,id,lo,hi uint,ci bool):
+_add_range(cs *vec.Vec<uint>,id,lo,hi uint,ci bool):
  i=(id<<2)+(lo>>6)
  if !ci&&(lo>>6)==(hi>>6)&&i<cs.len:
   cs[i]|=(~0<<(lo&63))&(~0>>(63-(hi&63)))
  else:
   for v in lo..=hi: re.cls_set_ci(cs,id,v,ci)
+
+pkg escaped_byte(pat str,pos *uint) ?byte:
+ p=*pos
+ if p>=pat.len: return none
+ c=pat[p];p++;*pos=p
+ if c=='x':
+  if pat.len-p<2: return none
+  hi=str_hex.digit(pat[p]);lo=str_hex.digit(pat[p+1])
+  if (hi&lo)<16: return none
+  *pos=p+2
+  return (hi<<4)|(lo&15)
+ if c=='n': '\n' elif c=='r': '\r' elif c=='t': '\t' else: c
+
+_has_range(pat str,pos uint) bool:
+ pos<pat.len&&pat.len-pos>1&&pat[pos]=='-'&&pat[pos+1]!=']'
+
+pkg parse_class(pat str,pos *uint,classes *vec.Vec<uint>,ci bool) ?uint:
+ if *pos>=pat.len: return none
+ id=re.cls_new(classes)
+ neg=pat[*pos]=='^'
+ if neg: *pos+=1
+ first=true
+ while *pos<pat.len:
+  c=pat[*pos]
+  if c==']'&&!first:
+   *pos+=1
+   if neg: re.cls_inv(classes,id)
+   return id
+  first=false;lo byte=0
+  if c=='[':
+   end=re.cls_named_end(pat,*pos)
+   if end!=0:
+    if !re.cls_add_named(classes,id,pat[*pos+2..end-2],ci): return none
+    *pos=end;continue
+  if c=='\\':
+   *pos+=1
+   if *pos>=pat.len: return none
+   if re.cls_add_shorthand(classes,id,pat[*pos]):
+    *pos+=1
+    if _has_range(pat,*pos): return none
+    continue
+   lo=escaped_byte(pat,pos)?
+  else {lo=c;*pos+=1}
+  if _has_range(pat,*pos):
+   hi=pat[*pos+1];*pos+=2
+   if hi=='\\':
+    if *pos>=pat.len||pat[*pos] in 'd','w','s','D','W','S': return none
+    hi=escaped_byte(pat,pos)?
+   if hi<lo: return none
+   _add_range(classes,id,lo as uint,hi as uint,ci)
+  else: re.cls_set_ci(classes,id,lo as uint,ci)
+ none
 
 _class(tm []uint,cs const []uint,id,bits uint):
  if tm.len<256||id>=(cs.len>>2): return
