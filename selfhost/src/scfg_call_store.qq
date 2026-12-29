@@ -134,3 +134,62 @@ pkg store_install(sm *Sema,cfg const *Scfg,st *ScfgState,old const *Vec<ScfgDep>
     if pl==NO: pl=tgt
     _=st.add_dep(pl,d.target,d.gen,d.origin,d.kind,d.flags & (~1),d.storage_place,d.storage_tail)
  true
+
+import fstr
+
+// A local table can borrow the caller's text without sharing its buckets.
+// Check later uses too, since they can expose the table after the store.
+pkg StoreContent.local_key_storage(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,edge ScfgStoreEdge,
+ expr uint) bool:
+ table=root_key(cfg,op.place)
+ if edge.dst_slot!=0||edge.src_slot!=1||edge.src_path!=0||edge.borrow_src||edge.arena_src||st.saturated: return false
+ if key_root_kind(table)!=SC_ROOT_LOCAL||st.is_addressed(table)||cfg.places[op.place].projection_n!=0: return false
+ if expr>=sm.einfo.len||sm.einfo[expr].rk!=RK_LOCAL||local_root_key(sm,cfg.fn_id,sm.einfo[expr].r1)!=table: return false
+ if edge.fid>=sm.fns.len||resolved_callee_fid(sm,op.origin_expr)!=edge.fid: return false
+ method=sm.fns[edge.fid]
+ if method.par_n==0||sm.fparams[method.par_s].ty!=T_STR: return false
+ ty=sm.einfo[expr].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ sid=sm.tys[ty].a;record=sm.structs[sid]
+ if record.name!="StrMap"||!safety_util.is_map_mod(sm.ctx,record.module)||deps.len==0: return false
+ for d in deps:
+  if d.gen!=0||d.storage_place!=0||d.kind>1||(d.flags & (4|SC_FLAG_CARRIED))!=0: return false
+  if d.target==table||d.target!=key_root_only(d.target)||!(key_root_kind(d.target) in SC_ROOT_LOCAL,SC_ROOT_PARAM): return false
+ bound=false
+ for i,r in cfg.ops:
+  if root_key(cfg,r.dst)==table:
+   if bound||i==0||r.kind!=SC_MOVE||r.flags!=0||r.subkind!=0||r.target!=0||r.dst!=r.place: return false
+   if cfg.places[r.dst].projection_n!=0||key_root_kind(root_key(cfg,r.src))!=SC_ROOT_TEMP: return false
+   init=cfg.ops[i-1]
+   if init.kind!=SC_CALL||init.block!=r.block||init.dst!=r.src||init.origin_expr!=r.origin_expr: return false
+   fid=resolved_callee_fid(sm,init.origin_expr)
+   if fid>=sm.fns.len: return false
+   f=sm.fns[fid]
+   if f.module!=record.module||f.recv!=NO||f.ret!=ty||f.fallible: return false
+   for j..f.par_n {if !is_scalar_ty(sm,sm.fparams[f.par_s+j].ty): return false}
+   bound=true
+   continue
+  if root_key(cfg,r.src)!=table&&root_key(cfg,r.place)!=table: continue
+  if !bound: return false
+  if r.kind==SC_DROP: continue
+  if r.kind in SC_CALL,SC_CLOSE:
+   fid=resolved_callee_fid(sm,r.origin_expr)
+   if fid>=sm.fns.len: return false
+   f=sm.fns[fid]
+   if f.recv!=sid||f.module!=record.module||!fstr.independent_result(sm,f.ret,f.fallible): return false
+   for j..f.par_n:
+    param=sm.fparams[f.par_s+j].ty
+    if param!=T_STR&&!is_scalar_ty(sm,param): return false
+   continue
+  // Receiver evaluation copies the local and then selects a method or scalar field.
+  if r.kind!=SC_COPY||r.flags!=0||key_root_kind(root_key(cfg,r.dst))!=SC_ROOT_TEMP: return false
+  if r.origin_expr>=sm.einfo.len: return false
+  info=sm.einfo[r.origin_expr]
+  if r.subkind==1&&info.rk==RK_FIELD&&is_scalar_ty(sm,info.ty): continue
+  if r.subkind!=0: return false
+  if r.src==r.place:
+   if i+1>=cfg.ops.len: return false
+   next=cfg.ops[i+1]
+   if next.kind!=SC_COPY||next.src!=r.dst||root_key(cfg,next.place)!=table||next.block!=r.block: return false
+  elif info.rk!=RK_METHOD: return false
+ bound

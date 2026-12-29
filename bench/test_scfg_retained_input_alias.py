@@ -74,6 +74,32 @@ probe(src []byte) uses alloc:
  p.m.set(key,2)
  change(&p,key)
 """, (("E132", 15, 2),)
+    local = """import std/map
+import std/str
+
+probe(input str) uint uses alloc:
+ use b=str.buf_from("word")
+ use seen=map.str_new()
+"""
+    put = """ seen.set(input,1)
+ seen.set(b.as_str(),2)
+"""
+    read = ' seen.get("word") ?? 0\n'
+    yield "local_map_mixed_keys", local + put + ' seen.len\n', ()
+    yield "local_map_loop_keys", local + """ keys=[input,b.as_str()]
+ for key in keys:
+  if !seen.has(key): seen.set(key,2)
+""" + read, ()
+    yield "local_map_changed_key", local + put + ' b.push("more")\n' + read, (("E130", 10, 2),)
+    yield "local_map_temporary_key", local + """ seen.set(input,1)
+ seen.set(f"value{input}",2)
+""" + read, (("E122", 8, 11),)
+    yield "caller_map_local_key", """import std/map
+import std/str
+
+probe(seen *map.StrMap,input str) uses alloc:
+ use b=str.buf_from("word")
+""" + put, (("E122", 7, 2),)
     yield "retained_string_escape", """import std/map
 import std/str
 

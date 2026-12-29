@@ -107,7 +107,8 @@ fn store_edge(
             let direct = installed && edge.dst_path == 0 && dst_expr.is_some_and(|id| matches!(c.types.get(c.ty_of(id)), Ty::Ptr { .. }));
             let escaped = root_kind(dk) == SC_ROOT_GLOBAL || param_ptr
                 || (!local_storage && reach::external(&old, dk, None, direct)
-                    && !reach::direct_text_vector(c, cfg, st, facts, &old, (dk, dst_expr), &content.deps))
+                    && !reach::direct_text_vector(c, cfg, st, facts, &old, (dk, dst_expr), &content.deps)
+                    && !vec_storage::local_key_storage(c, cfg, st, op, edge, dst_expr, &content.deps))
                 || (edge.dst_slot == 0 && reach::projected_receiver(c, cfg, &old, dst, dst_expr, &content.deps));
             if escaped { loans::escape(c, cfg, st, op, src_expr, (target, origin), out); }
         }

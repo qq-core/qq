@@ -138,6 +138,7 @@ _apply_store_edge(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,edge
     sm.tys[sm.einfo[dst_e].ty].kind==K_PTR)
    if !esc&&!loc_st&&scfg_reach.external(&old,dk,NO,direct):
     esc=!scfg_reach.direct_text_vector(sm,cfg,st,&old,dk,dst_e,&cont.deps)
+    if esc: esc=!cont.local_key_storage(sm,cfg,st,op,edge,dst_e)
    if !esc&&edge.dst_slot==0: esc=scfg_reach.projected_receiver(sm,cfg,&old,dst_pid,dst_e,&cont.deps)
    if esc: scfg_call_loans.escape(sm,cfg,st,op,src_e,loc_tgt,loc_orig,out)
  if loc_st||inst: return
