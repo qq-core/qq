@@ -15,6 +15,7 @@ const _STREAM_HSIZE=131072
 const _SCAN_SIZE=gm.SCAN_SIZE
 const _CHUNK=65535
 const _SMALL=1024
+const _MAX_HITS=352
 const _REBASE_AT=0x70000000
 const _CHAIN_FAST=gm.FAST_CHAIN
 const _CHAIN_MID=gm.MID_CHAIN
@@ -163,10 +164,62 @@ pkg history_block_into(s str,start uint,out *str.Buf,bfinal,bb,bn,level uint,
  use single=block.Group{}
  _history(s,start,out,bfinal,bb,bn,level,table,base_p,&single)
 
+// Count all possible repeated triples in the block, including overlap and the live history.
+// Split the low seven bits into two overlapping four-bit indices, one per halfword.
+// Different triples can set the same bits separately, which only raises the upper bound.
+_repeat_bound(s str,start uint,heads []u32) bool:
+ masks u32[128]
+ for i..128: masks[i]=((1<<(i&15))|(65536<<(i>>3))) as u32
+ count uint[256]
+ removed uint[256]
+ hits=0
+ key=(s[0] as uint)|((s[1] as uint)<<8)
+ for i..s.len-2:
+  key|=(s[i+2] as uint)<<16
+  idx=key>>7
+  mask=masks[key&127]
+  old=heads[idx]
+  heads[idx]=old|mask
+  if i>=start:
+   b=key&255
+   count[b]++
+   if old&mask==mask:
+    hits++
+    if hits>_MAX_HITS: return false
+    removed[b]++
+    removed[(key>>8)&255]++
+    removed[key>>16]++
+  key>>=8
+ count[s[s.len-2] as uint]++
+ count[s[s.len-1] as uint]++
+ // Each match of length n accounts for n-2 hits, even when it overlaps its source.
+ // With literal frequencies in 176..352, the Kraft bound with multiplier 352*256
+ // gives eight bits per literal and at least nine per length code. Counting a bit
+ // per distance, at most 14 bits per hit are saved. Even with 42 stored header
+ // bits this costs less than 1% on a full block.
+ for i..256:
+  if count[i]>_MAX_HITS||count[i]<_MAX_HITS/2+removed[i]: return false
+ true
+
 _history(s str,start uint,out *str.Buf,bfinal,bb,bn,level uint,table vec.Vec<u32>,base_p *uint,
  group *block.Group,input str="") (uint,uint,vec.Vec<u32>) uses alloc:
- hs=_head_count(table.len)
- rs=if table.len==hs+_SCAN_SIZE+_CHUNK: _SCAN_SIZE else: _WSIZE
+ // A dense block leaves just the head array as scratch. The small window
+ // uses at most 131071 words, or 163839 with a full scan ring and token array.
+ deferred=table.len==_STREAM_HSIZE
+ hs=if deferred: _STREAM_HSIZE else: _head_count(table.len)
+ rs=if deferred||table.len==hs+_SCAN_SIZE+_CHUNK: _SCAN_SIZE else: _WSIZE
+ full=rs==_SCAN_SIZE&&s.len-start==_CHUNK
+ split=input.len==0&&1<level<9&&full&&block.split_candidate(s[start..])
+ if deferred:
+  if full&&!split:
+   table.reset_zeros(hs)
+   if _repeat_bound(s,start,table[..]):
+    group.stored(s[start..],out,bfinal,bb,bn)
+    return (0,0,table)
+  // Recover every live triple from the retained input before searching again.
+  table.reset_zeros(hs+rs+_CHUNK)
+  *base_p=0
+  gm.prescan<u32[_STREAM_HSIZE],u32[_SCAN_SIZE]>(s,0,start-2,0,table[..])
  // A short first flush reserves only its own tokens. Later writes can require a full block.
  required=hs+rs+s.len-start
  if table.len<required: table.grow_zeros(required)
@@ -190,9 +243,11 @@ _history(s str,start uint,out *str.Buf,bfinal,bb,bn,level uint,table vec.Vec<u32
  else:
   used,extra,collisions=_parse<u32[_HSIZE],byte[0],u32[_WSIZE]>(s,start,level,base,table[..],lf[..],df[..])
  tokens=table[hs+rs..hs+rs+used]
- split=input.len==0&&1<level<9&&s.len-start==_CHUNK&&rs==_SCAN_SIZE
  bb,bn=group.append(input,s[start..],tokens,lf[..],df[..],extra,out,bfinal,bb,bn,split)
  if bfinal==0&&s.len>=_WSIZE:
+  // A match covering n-2 repeated triples replaces n-1 tokens. After a block
+  // this dense, try the bound before building chains for the next block.
+  if full&&hs==_STREAM_HSIZE&&used>=_CHUNK-2*_MAX_HITS: table.truncate(hs)
   // Grow once when recent queries traverse at least one false link per eight input bytes.
   if hs==_HSIZE&&collisions>=_CHUNK/8: table=_grow_window(s,*base_p,table,level<9)
   *base_p+=s.len-_WSIZE
@@ -368,6 +423,31 @@ test "gzip table growth follows collisions only before the final block":
   assert(table.len==heads+ring+_CHUNK)
   assert(base==(if last==0: _CHUNK-_WSIZE else: 0))
   table.close();out.clear()
+ // A dense block can defer rebuilding the links until a later match search.
+ use raw=str.buf_from(noisy.as_str()[_CHUNK-_WSIZE..])
+ base=_CHUNK-_WSIZE
+ grown=_grow_window(noisy.as_str(),0,window(_CHUNK),true)
+ for _..2:
+  start=raw.len-_WSIZE
+  for _.._CHUNK:
+   x^=x<<13
+   x^=x>>7
+   x^=x<<17
+   raw.push_byte((x>>56) as byte)
+  s=raw.as_str()[start..]
+  bb,bn,grown=history_block_into(s,_WSIZE,&out,0,63,6,1,grown,&base)
+  assert(bb==0&&bn==0&&grown.len==_STREAM_HSIZE)
+  // The second block uses the scratch array without rebuilding or advancing the dictionary.
+  assert(base==2*_CHUNK-_WSIZE)
+  assert(out.len==_CHUNK+6&&out.as_str()[..2]=="\x3f\x00"&&out.as_str()[6..]==s[_WSIZE..])
+  out.clear()
+ s=raw.as_str()[raw.len-_WSIZE..]
+ use tail=str.buf_from(s)
+ tail.push(s[..258])
+ _,_,rebuilt=history_block_into(tail.as_str(),_WSIZE,&out,1,0,0,1,grown,&base)
+ match_code=gp.length_code(258)|((gp.distance_code(_WSIZE)&0x3ffff)<<14)
+ assert(rebuilt[_STREAM_HSIZE+_SCAN_SIZE]==match_code as u32&&out.len<32)
+ rebuilt.close()
 
 test "gzip level-one refill retains exact window-distance matches":
  use first=str.buf_with_cap(_CHUNK)

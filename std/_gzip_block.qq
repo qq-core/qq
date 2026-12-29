@@ -99,17 +99,27 @@ _Tree.emit(tokens const []u32,out *str.Buf,bfinal,bb,bn uint) (uint,uint,bool) u
   sym=r&255;eb=(r>>16)&255;extra=(r>>8)&255
   _put(out,&bb,&bn,cc[sym],cl[sym] as uint)
   if eb>0: _put(out,&bb,&bn,extra,eb)
+ // Include extra bits in the width of each match code. Literals keep their original representation.
+ for i in 257..286:
+  width=ll[i] as uint
+  if 265<=i<285: width+=(i-261)>>2
+  lc[i]|=width<<16
+ for i..30:
+  width=dl[i] as uint
+  if i>=4: width+=(i>>1)-1
+  dc[i]|=width<<16
  // Keep fewer than 64 pending bits and flush complete words.
  wbuf byte[4096];wp=0
  for raw_t in tokens:
   t=raw_t as uint;ls=t&511
   value=lc[ls];width=ll[ls] as uint
   if t>256:
-   value|=((t>>9)&31)<<width
-   if 265<=ls<285: width+=(ls-261)>>2
-   ds=(t>>14)&31;value|=dc[ds]<<width;width+=dl[ds] as uint
-   value|=(t>>19)<<width
-   if ds>=4: width+=(ds>>1)-1
+   prefix=(value&65535)|(((t>>9)&31)<<width)
+   width=value>>16
+   ds=(t>>14)&31
+   suffix=dc[ds]
+   value=prefix|(((suffix&65535)|((t>>19)<<(dl[ds] as uint)))<<width)
+   width+=suffix>>16
   bb|=value<<bn
   total=bn+width
   if total>=64:
@@ -130,7 +140,7 @@ _Tree.emit(tokens const []u32,out *str.Buf,bfinal,bb,bn uint) (uint,uint,bool) u
  (bb,bn,true)
 
 // Count 32 samples per half in eight independent byte lanes.
-_split_candidate(s str) bool:
+pkg split_candidate(s str) bool:
  left u64;right u64
  half=s.len/2
  if half<=128+31*1025: return false
@@ -160,7 +170,7 @@ pkg write(s str,tokens const []u32,lf,df []uint,extra uint,out *str.Buf,final,bb
  else:
   tree _Tree
   bits=tree.price(lf,df,extra)
-  if split&&bits>0&&_split_candidate(s):
+  if split&&bits>0:
    limit=bits
    limit min=stored
    next,pending,ok=_emit_midpoint(s.len,tokens,lf,df,extra,out,final,bb,bn,limit)
@@ -358,6 +368,12 @@ Group._flush(input str,out *str.Buf,final,bb,bn uint) (uint,uint) uses alloc:
   first=p.end
   offset=p.stop
  (bb,bn)
+
+// Only a dense predecessor or another stored block takes this path.
+// Either has already flushed all pending sparse chunks.
+pkg Group.stored(s str,out *str.Buf,final,bb,bn uint) uses alloc:
+ _pos+=s.len
+ _stored(s,out,final,bb,bn)
 
 pkg Group.append(input,s str,tokens const []u32,lf,df []uint,extra uint,out *str.Buf,
  final,bb,bn uint,split bool=false) (uint,uint) uses alloc:
