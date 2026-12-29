@@ -188,24 +188,75 @@ _cell_constructor(sm *Sema, fid, ty uint) bool:
  if p=str.index_of_byte(name,'$'): name=name[..p]
  name=="new" && safety_flags.cell_generic_elem(sm,sm.tys[ty].a,"Cell")==elem
 
-struct CellSite: template bool, callee uint
+struct ConstructorSite: template bool,callee uint
 
-_cell_site(sm *Sema, cfg const *Scfg, d ScfgDiag) CellSite:
- none_site=CellSite{callee=NO}
+_cell_site(sm *Sema,cfg const *Scfg,d ScfgDiag) ConstructorSite:
+ none_site=ConstructorSite{callee=NO}
  if d.kind!=SC_DIAG_CELL_VIEW: return none_site
  for i..cfg.ops.len:
   check=cfg.ops[i]
   if check.kind!=SC_CHECK_SEND || check.subkind!=2 || check.span!=d.primary || place_key(cfg,check.src)!=d.place: continue
   eid=check.origin_expr
   if !cfg.is_global && _cell_constructor(sm,cfg.fn_id,check.aux) && (eid==NO || sm.ctx.exprs[eid].kind==EK_STRUCT):
-   return CellSite{template=true callee=NO}
+   return ConstructorSite{template=true callee=NO}
   // The call result check immediately follows its call in the lowered operations.
   if i==0: return none_site
   call=cfg.ops[i-1]
   if call.kind!=SC_CALL || call.origin_expr!=eid || call.span!=check.span || call.dst!=check.src: return none_site
   fid=scfg_sum_util.resolved_callee_fid(sm,eid)
-  if _cell_constructor(sm,fid,check.aux): return CellSite{callee=fid}
+  if _cell_constructor(sm,fid,check.aux): return ConstructorSite{callee=fid}
   return none_site
+ none_site
+
+_chan_constructor(sm *Sema,fid,ty uint) bool:
+ if fid>=sm.fns.len||ty>=sm.tys.len: return false
+ if !safety_util.is_sync_mod(sm.ctx,sm.fns[fid].module): return false
+ elem=safety_util.send_container_elem(sm,ty)
+ if elem==NO||sm.structs[sm.tys[ty].a].orig_name!="Chan": return false
+ f const *FnInfo=&sm.fns[fid]
+ if f.ret!=ty||!f.is_mono||f.recv!=NO||f.sub_n!=1: return false
+ name=f.name
+ if p=str.index_of_byte(name,'$'): name=name[..p]
+ // Both checks use Send and then local-channel mode on this same element.
+ name=="chan"&&sm.substs[f.sub_s].ty==elem
+
+_chan_site(sm *Sema,cfg const *Scfg,d ScfgDiag) ConstructorSite:
+ none_site=ConstructorSite{callee=NO}
+ if d.kind!=SC_DIAG_NON_SEND: return none_site
+ caller=d.place==0
+ at=NO
+ for i..cfg.ops.len:
+  op=cfg.ops[i]
+  if op.kind!=SC_CHECK_SEND||op.span!=d.primary: continue
+  if caller&&op.subkind!=1: continue
+  if !caller&&(op.subkind!=2||place_key(cfg,op.src)!=d.place): continue
+  if at!=NO: return none_site
+  at=i
+ if at==NO: return none_site
+ check=cfg.ops[at];eid=check.origin_expr
+ if caller:
+  if eid!=check.aux||eid>=sm.ctx.exprs.len||eid>=sm.einfo.len: return none_site
+  if !check.span.has_end||check.span.end<=check.span.start: return none_site
+  ex=sm.ctx.exprs[eid]
+  if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return none_site
+  callee=sm.einfo[ex.a]
+  if callee.rk==RK_FN&&_chan_constructor(sm,callee.r1,sm.einfo[eid].ty): return ConstructorSite{callee=callee.r1}
+  return none_site
+ if cfg.is_global||!_chan_constructor(sm,cfg.fn_id,check.aux): return none_site
+ // A declaration check has no expression. Keep it if it could cover a parameter.
+ if eid==NO:
+  if check.src!=NO: return none_site
+  f const *FnInfo=&sm.fns[cfg.fn_id]
+  for i..f.par_n:
+   if sm.fparams[f.par_s+i].ty==check.aux: return none_site
+  return ConstructorSite{template=true callee=NO}
+ // A value check is redundant only if it checks the successful return operand.
+ if check.src==NO||check.block>=cfg.blocks.len: return none_site
+ end=cfg.blocks[check.block].terminator_op
+ if end<=at||end>=cfg.ops.len: return none_site
+ ret=cfg.ops[end]
+ if ret.kind==SC_EXIT&&ret.subkind==SC_RETURN&&ret.flags==0&&ret.src==check.src:
+  return ConstructorSite{template=true callee=NO}
  none_site
 
 _optional_owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) ?str:
@@ -222,13 +273,16 @@ _optional_owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) ?str:
   return none
  none
 
-struct PendingCellFinding: diag ScfgDiag, fallback SourceLoc
+struct PendingConstructorFinding: diag ScfgDiag,fallback SourceLoc
 
-_promote_solved(sm *Sema, cfg const *Scfg, sr const *ScfgSolveRes, fallback SourceLoc, pending *Vec<PendingCellFinding>, reported *Vec<uint>) uses alloc mem io:
+_promote_solved(
+ sm *Sema,cfg const *Scfg,sr const *ScfgSolveRes,fallback SourceLoc,
+ pending *Vec<PendingConstructorFinding>,reported *Vec<uint>
+) uses alloc mem io:
  for d in sr.diags:
-  site=_cell_site(sm,cfg,d)
+  site=if d.kind==SC_DIAG_CELL_VIEW: _cell_site(sm,cfg,d) else: _chan_site(sm,cfg,d)
   if site.template:
-   pending.push(PendingCellFinding{diag=d fallback=fallback})
+   pending.push(PendingConstructorFinding{diag=d fallback=fallback})
    continue
   message=_optional_owner_message(sm,cfg,d) ?? scfg_smoke.owner_message(sm,cfg,d)
   _promote_diag(sm,d,fallback,message,cfg)
@@ -240,7 +294,7 @@ run(sm *Sema) CutoverReport uses alloc mem io:
  _init_ty_flags(sm)
  use sum=build_summaries(sm)
  use inputs=scfg_inputs.inputs()
- use pending=vec.new<PendingCellFinding>()
+ use pending=vec.new<PendingConstructorFinding>()
  use reported=vec.new<uint>()
  rep=CutoverReport{
   legacy_safety_runs=sm.legacy_safety_runs

@@ -132,18 +132,20 @@ def run(stage0: Path, selfhost: Path) -> None:
                 report = json.loads(cp.stdout)
                 rows = [(e["code"], e["file"], e["line"], e["col"], e["msg"]) for e in report["errors"]]
                 expected = [("E134", file.name, line, col, message) for line, col, message in sites]
-                assert cp.returncode == 1 and report["ok"] is False and rows == expected, (cli, report, expected)
+                if cp.returncode != 1 or report["ok"] is not False or rows != expected:
+                    raise AssertionError((cli, report, expected))
                 plain = check(cli, file)
                 headlines = [line for line in plain.stderr.splitlines() if ": error[" in line]
                 expected_plain = [f"{file.name}:{line}:{col}: error[E134]: {message}" for line, col, message in sites]
-                assert plain.returncode == 1 and headlines == expected_plain, (cli, plain.stderr, expected_plain)
+                if plain.returncode != 1 or headlines != expected_plain:
+                    raise AssertionError((cli, plain.stderr, expected_plain))
                 compact = check(cli, file, "--compact")
                 if len(sites) > 1:
                     expected_compact = [file.name] + [f" {line}:{col} E134 {message}" for line, col, message in sites]
                 else:
                     expected_compact = [f"{file.name}:{line}:{col} E134 {message}" for line, col, message in sites]
-                assert compact.returncode == 1 and compact.stdout.splitlines() == expected_compact, (
-                    cli, compact.stdout, expected_compact)
+                if compact.returncode != 1 or compact.stdout.splitlines() != expected_compact:
+                    raise AssertionError((cli, compact.stdout, expected_compact))
         # A plain local's implicit cleanup can lack a common instantiation site.
         file = Path(tmp) / "implicit_cleanup.qq"
         file.write_text(ZONE + BOX + "read(s par.Shared<cell.Cell<uint>>) uses alloc sync mem:\n"
@@ -152,7 +154,8 @@ def run(stage0: Path, selfhost: Path) -> None:
             cp = check(cli, file, "--json")
             report = json.loads(cp.stdout)
             rows = [(e["code"], e["file"], e["msg"]) for e in report["errors"]]
-            assert cp.returncode == 1 and rows == [("E134", "std/mem.qq", INNER_ERROR)] * 3, (cli, report)
+            if cp.returncode != 1 or rows != [("E134", "std/mem.qq", INNER_ERROR)] * 3:
+                raise AssertionError((cli, report))
 
         for name, src in LOCKED.items():
             file = Path(tmp) / (name + ".qq")
@@ -160,8 +163,10 @@ def run(stage0: Path, selfhost: Path) -> None:
             for cli, flags in ((stage0, []), (selfhost, ["--strict-borrows"])):
                 cp = subprocess.run([cli, "run", "-t", "interp", *flags, file.name], cwd=tmp, env=env,
                                     capture_output=True, text=True, timeout=15)
-                assert cp.returncode == 0, (cli, cp.stdout, cp.stderr)
+                if cp.returncode != 0:
+                    raise AssertionError((cli, cp.stdout, cp.stderr))
         order_cases = check_map_order(check, tmp, stage0, selfhost)
+        order_cases += check_channel_constructor_origins(check, tmp, stage0, selfhost)
     print(f"PASS {len(CASES) + order_cases + 1} E134 diagnostic cases and {len(LOCKED)} locked controls in both compilers")
 
 
@@ -198,8 +203,50 @@ submit(p const *sync.Pool, src const []Input, dst []Output) uses sync state:
             cp = check(cli, file, "--json")
             report = json.loads(cp.stdout)
             rows = [(e["file"], e["line"], e["col"], e["msg"]) for e in report["errors"] if e["code"] == "E134"]
-            assert cp.returncode == 1 and report["ok"] is False and rows == expected, (cli, report, expected)
+            if cp.returncode != 1 or report["ok"] is not False or rows != expected:
+                raise AssertionError((cli, report, expected))
     return len(order_cases)
+
+
+def check_channel_constructor_origins(check, tmp, stage0, selfhost):
+    header = "import std/sync\nstruct Request: topic str\nstruct Job: id uint, request Request\n"
+    start = "start() uses alloc sync panic:\n use ch=sync.chan<Job>(1)\n _=&ch\n"
+    quiet = "quiet() uses alloc sync panic:\n trust { use ch=sync.chan<Job>(1); _=&ch }\n"
+    field = "'Chan<Job>' requires a Send element type. Field 'request.topic' has type 'str'."
+    generic = "non-Send value transferred across thread boundary"
+    sdk = [(n, col, generic) for n, line in enumerate((ROOT / "std" / "sync.qq").read_text().splitlines(), 1)
+           for prefix, col in (("chan<T>(", 1), (" Chan<T>{", 2)) if line.startswith(prefix)]
+    if len(sdk) != 2:
+        raise AssertionError(f"Could not find the channel signature and return literal: {sdk}")
+    other_instance = "struct Alt: name str\n" + start + quiet.replace("<Job>", "<Alt>")
+    cases = (
+        ("direct", start, [(5, 9, field)], []),
+        ("two_callers", start + start.replace("start()", "again()"), [(5, 9, field), (8, 9, field)], []),
+        ("no_reported_call", quiet, [], sdk),
+        ("reference", "ref() uses alloc sync:\n g=sync.chan<Job>\n _=g\n", [(5, 4, generic)], sdk),
+        ("independent_signature", start + "other(q *sync.Chan<Job>): _=q\n", [(5, 9, field), (7, 1, generic)], []),
+        ("different_instance", other_instance, [(6, 9, field)], sdk),
+        ("namesake", "chan<T>(val T) T: val\nkeep(job Job) Job: chan(job)\n", [], []),
+        ("sendable", start.replace("<Job>", "<uint>"), [], []),
+    )
+    for name, body, written, internal in cases:
+        file = Path(tmp) / f"channel_{name}.qq"
+        file.write_text(header + body, encoding="utf-8")
+        expected = [("E134", file.name, *row) for row in written] + [("E134", "std/sync.qq", *row) for row in internal]
+        reports = []
+        for cli in (stage0, selfhost):
+            cp = check(cli, file, "--json", "--safety-cfg-cutover")
+            report = json.loads(cp.stdout)
+            rows = [(e["code"], e["file"], e["line"], e["col"], e["msg"]) for e in report.get("errors", [])]
+            coverage = report["safety_cfg_cutover"]
+            if cp.returncode != int(bool(expected)) or cp.stderr or report["ok"] != (not expected) or rows != expected:
+                raise AssertionError((cli, name, rows, expected, cp.stderr))
+            if not coverage["complete"] or coverage["legacy_safety_runs"] != 0:
+                raise AssertionError((cli, name, coverage))
+            reports.append(report)
+        if reports[0] != reports[1]:
+            raise AssertionError((name, reports))
+    return len(cases)
 
 
 if __name__ == "__main__":

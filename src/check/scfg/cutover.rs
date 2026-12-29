@@ -1,12 +1,20 @@
 //! Sole-checker `--safety-cfg-cutover` driver and v1 JSON evidence report.
-use super::ir::{SC_BRANCH, SC_CALL, SC_CHECK_SEND, SC_COPY, SC_EXIT, SC_GUARD, SC_NO, SC_TAKE_FIELD, SC_TAKE_PLACE, Scfg, ScfgSpan};
-use super::solve::{DIAG_CELL_VIEW, DIAG_FIELD_MOVE, DIAG_PLACE_MOVE, Diag, SolveRes, diag_code, diag_msg, place_key};
-use super::summary::{build_summaries, direct_call_id};
+use super::ir::{
+    SC_BRANCH, SC_CALL, SC_CHECK_SEND, SC_COPY, SC_EXIT, SC_GUARD, SC_NO, SC_RETURN, SC_TAKE_FIELD, SC_TAKE_PLACE,
+    Scfg, ScfgSpan,
+};
+use super::solve::{
+    DIAG_CELL_VIEW, DIAG_FIELD_MOVE, DIAG_NON_SEND, DIAG_PLACE_MOVE, Diag, SolveRes, diag_code, diag_msg, place_key,
+};
+use super::summary::{build_summaries, direct_call_id, resolved_call};
 use super::{Facts, Walker, lower_global};
 use crate::ast::{Decl, Expr, ExprId};
-use crate::check::{Checked, FnSig, fx::FxSet, safety::thread::{cell_generic_elem, is_cell_mod}};
+use crate::check::{
+    Checked, ExprRes, FnSig, fx::FxSet, lambda::send_container_args,
+    safety::thread::{cell_generic_elem, is_cell_mod}, safety_util::is_sync_mod,
+};
 use crate::span::{DiagBag, FileId, SourceMap, Span, json_esc};
-use crate::types::Ty;
+use crate::types::{Ty, TyId};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct FileCoverage {
@@ -146,25 +154,63 @@ fn cell_constructor(c: &Checked, f: &FnSig, ty: u32) -> bool {
     cell_generic_elem(&c.types, modules, *sid, "Cell") == Some(*elem)
 }
 
-enum CellSite {
+enum ConstructorSite {
     Template,
     Call(u32),
 }
 
-fn cell_site(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<CellSite> {
+fn cell_site(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<ConstructorSite> {
     if d.kind != DIAG_CELL_VIEW { return None; }
     let (i, check) = cfg.ops.iter().enumerate().find(|(_, op)| op.kind == SC_CHECK_SEND
         && op.subkind == 2 && op.span == d.primary && place_key(cfg, op.src) == d.place)?;
     if cfg.function(c).is_some_and(|f| cell_constructor(c, f, check.aux))
         && (check.origin_expr == SC_NO || matches!(c.program.arena.get_expr(ExprId(check.origin_expr)).0, Expr::StructLit { .. })) {
-        return Some(CellSite::Template);
+        return Some(ConstructorSite::Template);
     }
     // The call result check immediately follows its call in the lowered operations.
     let call = &cfg.ops[i.checked_sub(1)?];
     if call.kind != SC_CALL || call.origin_expr != check.origin_expr
         || call.span != check.span || call.dst != check.src { return None; }
     let fid = direct_call_id(c, call.origin_expr)?;
-    cell_constructor(c, c.fns.get(fid as usize)?, check.aux).then_some(CellSite::Call(fid))
+    cell_constructor(c, c.fns.get(fid as usize)?, check.aux).then_some(ConstructorSite::Call(fid))
+}
+
+fn chan_constructor(c: &Checked, f: &FnSig, ty: TyId) -> bool {
+    let modules = &c.program.modules;
+    if f.ret != ty || !f.is_mono || f.recv.is_some() || f.recv_enum.is_some()
+        || !is_sync_mod(modules, f.module) || f.name.split('$').next() != Some("chan") { return false; }
+    let Some(("Chan", [elem])) = send_container_args(&c.types, modules, ty) else { return false; };
+    // Both checks use Send and then local-channel mode on this same element.
+    c.thread_substs.get(&f.id).is_some_and(|s| s.len() == 1 && s.values().next() == Some(elem))
+}
+
+fn chan_site(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<ConstructorSite> {
+    if d.kind != DIAG_NON_SEND { return None; }
+    let caller = d.place == 0;
+    let mut checks = cfg.ops.iter().enumerate().filter(|(_, op)| op.kind == SC_CHECK_SEND && op.span == d.primary
+        && (if caller { op.subkind == 1 } else { op.subkind == 2 && place_key(cfg, op.src) == d.place }));
+    let (i, check) = checks.next()?;
+    if checks.next().is_some() { return None; }
+    let eid = check.origin_expr;
+    if caller {
+        if eid != check.aux || !check.span.has_end || check.span.end <= check.span.start { return None; }
+        let Some(ExprRes::Fn(fid)) = resolved_call(c, eid) else { return None; };
+        return chan_constructor(c, c.fns.get(fid.0 as usize)?, c.ty_of(ExprId(eid)))
+            .then_some(ConstructorSite::Call(fid.0));
+    }
+    let f = cfg.function(c)?;
+    let ty = TyId(check.aux);
+    if !chan_constructor(c, f, ty) { return None; }
+    // A declaration check has no expression. Keep it if it could cover a parameter.
+    if eid == SC_NO {
+        return (check.src == SC_NO && f.params.iter().all(|(_, param, _)| *param != ty))
+            .then_some(ConstructorSite::Template);
+    }
+    // A value check is redundant only if it checks the successful return operand.
+    let end = cfg.blocks.get(check.block as usize)?.terminator_op as usize;
+    let ret = cfg.ops.get(end)?;
+    (end > i && check.src != SC_NO && ret.kind == SC_EXIT && ret.subkind == SC_RETURN
+        && ret.flags == 0 && ret.src == check.src).then_some(ConstructorSite::Template)
 }
 
 fn optional_owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
@@ -181,23 +227,23 @@ fn optional_owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
 }
 
 #[derive(Default)]
-struct CellFindings {
+struct ConstructorFindings {
     reported: FxSet<u32>,
     pending: Vec<(Diag, Span)>,
 }
 
-impl CellFindings {
+impl ConstructorFindings {
     fn promote(&mut self, c: &Checked, sm: &SourceMap, diags: &mut DiagBag, cfg: &Scfg, solved: &SolveRes, fallback: Span) {
         for d in &solved.diags {
-            let site = cell_site(c, cfg, d);
-            if matches!(site, Some(CellSite::Template)) {
+            let site = cell_site(c, cfg, d).or_else(|| chan_site(c, cfg, d));
+            if matches!(site, Some(ConstructorSite::Template)) {
                 self.pending.push((d.clone(), fallback));
                 continue;
             }
             let message = optional_owner_message(c, cfg, d).or_else(|| super::solve::owner_message(c, cfg, d));
             promote_diag(sm, diags, d, fallback, message);
             super::solve::diag_timeline::record(c, sm, cfg, d, diags.items.last_mut().unwrap());
-            if let Some(CellSite::Call(fid)) = site && solved.converged && to_span(sm, d.primary).is_some() {
+            if let Some(ConstructorSite::Call(fid)) = site && solved.converged && to_span(sm, d.primary).is_some() {
                 self.reported.insert(fid);
             }
         }
@@ -218,7 +264,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
     let facts = Facts::new(c);
     let sums = build_summaries(c, sm, &facts);
     let mut inputs = super::solve::Inputs::default();
-    let mut cells = CellFindings::default();
+    let mut constructors = ConstructorFindings::default();
     let mut rep = CutoverReport {
         legacy_safety_runs: c.legacy_safety_runs,
         frontend_ok: true,
@@ -250,7 +296,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
             rep.globals_unconverged += 1;
             diags.error("E122", global.span, format!("Safety CFG solver did not converge for global '{}'", global.name));
         }
-        cells.promote(c, sm, diags, &cfg, &solved, global.span);
+        constructors.promote(c, sm, diags, &cfg, &solved, global.span);
     }
     for (fid, _, _, _, body) in &c.fn_bodies {
         if c.erased_generated.contains(fid) || c.drops.helpers.contains_key(fid) {
@@ -277,9 +323,9 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
             rep.fns_unconverged += 1;
             diags.error("E122", sig.span, format!("Safety CFG solver did not converge for '{}'", sig.display_name(&c.types)));
         }
-        cells.promote(c, sm, diags, &cfg, &solved, sig.span);
+        constructors.promote(c, sm, diags, &cfg, &solved, sig.span);
     }
-    cells.finish(sm, diags);
+    constructors.finish(sm, diags);
     let coverage_matches = rep.file_coverage.iter().all(|row| row.globals_declared == row.globals_checked);
     if !coverage_matches && rep.globals_failed == 0 {
         diags.error("E122", Span::default(), "Safety CFG global coverage does not match parsed declarations");
