@@ -89,10 +89,17 @@ _receipt(sp *pool.Pool,raw,target str,debug,events bool) _Identity!format uses a
  value(raw,f.get("schema"))=="1"&&value(raw,f.get("release"))=="true" else format
  text(sp,value(raw,f.get("target"))??"")?==target else format
  _=pos(value(raw,f.get("artifact_bytes"))??"")?
- for k in ["bounds_proved","bounds_retained","reachable_trust_count","reachable_extern_count",
-  "verified_functions","verified_instructions","verified_branches","verified_syscalls","verified_indirect_calls"]:
+ for k in ["bounds_proved","bounds_retained","reachable_trust_count","reachable_extern_count"]:
   if n=value(raw,f.get(k)): _=uint_field(n)?
- if verified=value(raw,f.get("backend_verified")): verified in "true","false" else format
+ // Older captures can omit the flag or individual counts.
+ verified=value(raw,f.get("backend_verified"))
+ if flag=verified: flag in "true","false" else format
+ for k in ["verified_functions","verified_instructions","verified_branches",
+  "verified_syscalls","verified_indirect_calls"]:
+  if s=value(raw,f.get(k)):
+   count=uint_field(s)?
+   if verified=="false": count==0 else format
+   elif verified=="true"&&(k in "verified_functions","verified_instructions"): count>0 else format
  _=digest(sp,value(raw,f.get("artifact_sha256"))??"")?
  compiler=text(sp,value(raw,f.get("compiler"))??"")?
  source=digest(sp,value(raw,f.get("source_sha256"))??"")?

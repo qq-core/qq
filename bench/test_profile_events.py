@@ -35,6 +35,43 @@ def profile(timed):
 
 
 class Events(unittest.TestCase):
+    qq = build.QQ
+
+    def test_verifier_counts_on_replay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.json"
+
+            def replay(fields, valid):
+                data = profile(False)
+                # A mapped receipt has its own verification status.
+                data["build"].update(backend_verified=False, bounds_proved=7)
+                data["map_builds"][1].update(fields)
+                path.write_text(json.dumps(data))
+                result = subprocess.run([self.qq, "profile", "--report", path, "--json"],
+                                        capture_output=True, timeout=10)
+                with self.subTest(fields=fields, reader="qq"):
+                    self.assertEqual(result.returncode, 0 if valid else 1, result.stderr)
+                    report = json.loads(result.stdout)
+                    if valid:
+                        self.assertEqual(report["build"], data["build"])
+                    else:
+                        self.assertIs(report["ok"], False)
+                with self.subTest(fields=fields, reader="python"):
+                    if valid:
+                        events.validate(data)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "verified_"):
+                            events.validate(data)
+
+            replay(dict(verified_functions=0), True)
+            replay(dict(backend_verified=False, verified_instructions=0, reachable_extern_count=3), True)
+            replay(dict(backend_verified=True, verified_functions=1, verified_syscalls=0), True)
+            for key in ("verified_functions", "verified_instructions"):
+                replay({"backend_verified": True, key: 0}, False)
+            for key in ("verified_functions", "verified_instructions", "verified_branches",
+                        "verified_syscalls", "verified_indirect_calls"):
+                replay({"backend_verified": False, key: 1}, False)
+
     def test_receipt_and_focused_totals(self):
         for timed in (False, True):
             data = profile(timed)
@@ -191,5 +228,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--qq", default=build.QQ)
     args, rest = parser.parse_known_args()
-    Compiled.qq = args.qq
+    Events.qq = Compiled.qq = args.qq
     unittest.main(argv=[sys.argv[0], *rest])

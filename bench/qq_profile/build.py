@@ -69,9 +69,10 @@ COUNTERS = ("calls", "alloc_calls", "realloc_calls", "requested_bytes")
 DIRECT_ALLOCATIONS = "direct.allocations"
 UNITS = {"macos.sample": "thread_samples", "linux.perf": "cpu_samples",
          "linux.sigprof": "cpu_samples", DIRECT_ALLOCATIONS: "requested_bytes"}
+_VERIFIER_TOTALS = ("verified_functions", "verified_instructions")
+_VERIFIER_COUNTS = (*_VERIFIER_TOTALS, "verified_branches", "verified_syscalls", "verified_indirect_calls")
 _RECEIPT_COUNTS = ("bounds_proved", "bounds_retained", "reachable_trust_count", "reachable_extern_count",
-                   "verified_functions", "verified_instructions", "verified_branches", "verified_syscalls",
-                   "verified_indirect_calls")
+                   *_VERIFIER_COUNTS)
 
 
 def validate_receipt(row, target, options, *, legacy=False):
@@ -87,13 +88,18 @@ def validate_receipt(row, target, options, *, legacy=False):
         size = row["artifact_bytes"]
         if type(size) is not int or not 0 < size < 2**64:
             raise ValueError("invalid artifact_bytes in capture")
+    verified = row.get("backend_verified")
+    if "backend_verified" in row and type(verified) is not bool:
+        raise ValueError("invalid backend_verified in capture")
     for field in _RECEIPT_COUNTS:
         if field in row:
             count = row[field]
             if type(count) is not int or not 0 <= count < 2**64:
                 raise ValueError(f"invalid {field} in capture")
-    if "backend_verified" in row and type(row["backend_verified"]) is not bool:
-        raise ValueError("invalid backend_verified in capture")
+            if verified is False and field in _VERIFIER_COUNTS and count:
+                raise ValueError(f"nonzero {field} in unverified capture")
+            if verified is True and field in _VERIFIER_TOTALS and not count:
+                raise ValueError(f"zero {field} in verified capture")
 
 
 def validate_run(profile):
