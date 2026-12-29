@@ -59,10 +59,25 @@ probe_page_left(x uint) uint: 0xfff000 + x
 probe_page_sub32(x word) word: x - 0x100000
 probe_page_gap(x uint) uint: x + 0x1000000
 
+// Both loops compute a limit. The outer one must survive the call in the subscript.
+bucket(x uint) uint:
+ i = 0
+ while i <= x && x - i >= 2: i += 2
+ x - i
+
+probe_index_step(n uint, index fn(uint) uint) uint:
+ counts uint[2]
+ i = 0
+ while i <= n && n - i >= 1:
+  counts[index(i)]++
+  i++
+ counts[0] * 100 + counts[1]
+
 main() uses io alloc:
  for n..12:
   io.println(f"{n}:{probe_dead(n)}:{probe_live(n)}:{probe_nested(n)}:{probe_iv_derived(n)}:{probe_iv_later_index(n)}")
  io.println(f"shadow:{probe_shadow()}")
+ for n..9: io.println(f"step:{probe_index_step(n, bucket)}")
  seeds uint[4] = [0, 4095, 0xffffffff, 0xfffffffffffff000]
  for n..12:
   x = seeds[n & 3]
@@ -79,6 +94,7 @@ def expected_output() -> str:
             f"{n * (4 * n + 17)}"
         )
     rows.append("shadow:7708")
+    rows.extend(f"step:{((n + 1) // 2) * 100 + n // 2}" for n in range(9))
     mask = (1 << 64) - 1
     for n in range(12):
         x = (0, 4095, 0xFFFFFFFF, 0xFFFFFFFFFFFFF000)[n & 3]
