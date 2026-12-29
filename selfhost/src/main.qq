@@ -417,7 +417,6 @@ _cmd_test(st,n uint,cmd str) int:
   run_main=cli_test_cases.select(&sm,&fl,pending,&cases)
   if cases.len==0: continue
   use interp_bitmap = cell.new(vec.new<byte>())
-  use probes=cell.new(if use_interp&&fl.coverage.enabled: interp_cov.prepare(&coverage) else: interp_cov.empty_session())
   report.selected+=cases.len
   use sp=pool_new()
   use dirs=vec.new<str>()
@@ -443,7 +442,8 @@ _cmd_test(st,n uint,cmd str) int:
     else { io.print("  FAIL  "); io.print(fpath); io.println("  [link error]") }
     continue
   if !run_main: test_hooks.install(&sm,!wasm)
-  drop_emit.materialize_views(&sm)
+  coverage.materialize(&sm)
+  use probes=cell.new(if use_interp&&fl.coverage.enabled: interp_cov.prepare(&coverage) else: interp_cov.empty_session())
   bin=if use_interp: "" else: tmp_path(&sp,"tst",if wasm: ".wasm" elif _win_host(): ".exe" else: "")
   js_p = ""; dbin = ""; tr_p = if fl.trace: tmp_path(&sp, "trc", ".bin") else: ""
   entry_id = if run_main: sm.main_fn else: ast.NO

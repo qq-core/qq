@@ -1,6 +1,13 @@
 /// Materialize per-item byte or address comparisons and their lazy cleanups.
 import ast.*;import tys.*
 
+// Bind a source operand's decision to its executable comparison or view.
+pkg struct DecisionRewrite: original,lowered uint
+
+_record(out ?*Vec<DecisionRewrite>,original,lowered uint) uses alloc:
+ if original==lowered: return
+ if rewrites=out: rewrites.push(DecisionRewrite{=original =lowered})
+
 // EK_IN.r1 keeps the one-based local ID only when the subject needs both forms.
 pkg reserve_subject(fc *chk.FnCtx,id uint,e Expr):
  sm=fc.sm
@@ -27,7 +34,7 @@ _pending_fn(sm *Sema,owner uint) uint:
   if pd.eid==owner: return pd.fid
  NO
 
-pkg lower(sm *Sema,id uint,e Expr) uses alloc mem:
+pkg lower(sm *Sema,id uint,e Expr,decisions ?*Vec<DecisionRewrite>) uses alloc mem:
  if e.a>=sm.einfo.len: return
  vt=sm.einfo[e.a].ty
  if !view_coerce.is_byte_cmp_ty(sm,vt): return
@@ -44,7 +51,10 @@ pkg lower(sm *Sema,id uint,e Expr) uses alloc mem:
   subject=view_coerce.cast_byte_view(sm,e.a)
   sm.ctx.exprs[id].a=subject
   for j..e.c:
-   i=e.b+j;v=view_coerce.cast_byte_view(sm,sm.ctx.ids[i]);sm.ctx.ids[i]=v
+   i=e.b+j;item=sm.ctx.ids[i]
+   lowered=view_coerce.cast_byte_view(sm,item)
+   sm.ctx.ids[i]=lowered
+   if j+1<e.c: _record(decisions,item,lowered)
   return
  if slot==0&&fid==NO: return
  start=sm.ctx.ids.len
@@ -59,7 +69,7 @@ pkg lower(sm *Sema,id uint,e Expr) uses alloc mem:
  // Keep the block tail contiguous while right-hand owner blocks add statements.
  tail=sm.ctx.ids.len;sm.ctx.ids.push(NO)
  byte_view=view_coerce.cast_byte_view(sm,subject)
- chain=NO
+ chain=NO;parent=NO
  for j..e.c:
   item=sm.ctx.ids[e.b+j]
   by_addr=slot!=0&&sm.is_ptr(sm.einfo[item].ty)
@@ -73,7 +83,12 @@ pkg lower(sm *Sema,id uint,e Expr) uses alloc mem:
   if scoped:
    es=typed.expr_stmt(sm,cmp);sm.ctx.ids.push(es)
    cmp=_block(sm,ist,sm.ctx.ids.len-ist,e)
-  chain=if chain==NO: cmp else: typed.binary(sm,BO_LOR,chain,cmp,T_BOOL)
+  // Right nesting keeps a match from testing any later comparison.
+  more=j+1<e.c
+  next=if more: typed.binary(sm,BO_LOR,cmp,NO,T_BOOL) else: cmp
+  if parent==NO: chain=next else: sm.ctx.exprs[parent].c=next
+  if more: _record(decisions,item,cmp)
+  parent=next
  if chain==NO: chain=typed.boolean(sm,false)
  cs=typed.expr_stmt(sm,chain);sm.ctx.ids[tail]=cs
  blk=_block(sm,start,tail+1-start,e)

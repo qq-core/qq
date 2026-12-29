@@ -66,7 +66,7 @@ _bind_views(sm *Sema, start, id uint) uses alloc mem:
   if left==NO: sm.ctx.exprs[id].b=bound else: sm.ctx.exprs[id].c=bound
 
 // A hidden block keeps owners inside lazy operands and cleans up on early exits.
-pkg materialize_views(sm *Sema) uses alloc mem:
+pkg materialize_views(sm *Sema,decisions ?*Vec<view_membership.DecisionRewrite>=none) uses alloc mem:
  drop_post.materialize(sm)
  for i..sm.drops.pend_drops.len:
   p=sm.drops.pend_drops[i]
@@ -103,7 +103,7 @@ pkg materialize_views(sm *Sema) uses alloc mem:
  use sites=vec.new<uint>()
  start=sm.ctx.exprs.len
  _cmp_sites(sm,&sites,0)
- view_coerce.lower_cmp_views(sm,&sites)
+ view_coerce.lower_cmp_views(sm,&sites,decisions)
  _wrapper_stores(sm)
  _cmp_sites(sm,&sites,start)
  agg_eq.materialize(sm,&sites)

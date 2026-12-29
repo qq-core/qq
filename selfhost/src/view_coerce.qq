@@ -350,7 +350,7 @@ pkg membership_temp_owner(sm *Sema,id uint) (uint,uint):
  (owner,drop_plan.pending_cf(sm,owner))
 
 /// Lower Buf comparisons only after type, borrow and drop checking.
-pkg lower_cmp_views(sm *Sema,sites const *Vec<uint>) uses alloc mem:
+pkg lower_cmp_views(sm *Sema,sites const *Vec<uint>,decisions ?*Vec<view_membership.DecisionRewrite>) uses alloc mem:
  for eid in *sites:
   e=sm.ctx.exprs[eid]
   if e.kind==EK_BINARY:
@@ -359,4 +359,4 @@ pkg lower_cmp_views(sm *Sema,sites const *Vec<uint>) uses alloc mem:
     lb=cast_byte_view(sm,e.b);rb=cast_byte_view(sm,e.c)
     sm.ctx.exprs[eid].b=lb
     sm.ctx.exprs[eid].c=rb
-  elif e.kind==EK_IN: view_membership.lower(sm,eid,e)
+  elif e.kind==EK_IN: view_membership.lower(sm,eid,e,decisions)

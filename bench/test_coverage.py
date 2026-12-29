@@ -278,6 +278,31 @@ def check_lowering(check):
     if not (kind_counts(full, 'branch') == (12, 12)):
         raise AssertionError(full)
 
+    membership = """\
+import std/str
+tick(n *uint) str.Buf uses alloc:
+ *n+=1
+ str.buf_from("b")
+temporary(s str,n *uint) bool uses alloc: str.buf_from(s) in "a",tick(n),"c"
+casted(s str) bool uses alloc:
+ use b=str.buf_from("a")
+ s in b,"b","c"
+test "first":
+ n=0
+ assert(temporary("a",&n)&&n==0&&casted("a"))
+test "later":
+ n=0
+ assert(temporary("b",&n)&&casted("b"))
+ assert(!temporary("z",&n)&&!casted("z")&&n==2)
+"""
+    early = check(membership, '-k', 'first')
+    if not (kind_counts(early, 'branch') == (2, 8)
+            and [m[3] for m in misses(early, 'branch')] == ['rhs', 'rhs', 'skip'] * 2):
+        raise AssertionError(early)
+    full = check(membership, '--release', '--min-coverage=100', selected=2)
+    if kind_counts(full, 'branch') != (8, 8):
+        raise AssertionError(full)
+
     # All three optional projections start at h. Each operator needs its own site.
     chain = check(FIELDS, '-k', 'first')
     if not (kind_counts(chain, 'branch') == (1, 6)):

@@ -131,6 +131,16 @@ Plan.prepare(sm *tys.Sema,measured const []bool,release,unchecked bool) uses all
    function=template_name(fd)
    _=add("function",fd.line,fd.col)
 
+// Preserve the source inventory while binding probes to executable decisions.
+pkg Plan.materialize(sm *tys.Sema) uses alloc mem:
+ use rewrites=vec.new<view_membership.DecisionRewrite>()
+ drop_emit.materialize_views(sm,if branches.len>0: &rewrites else: none)
+ if rewrites.len==0: return
+ branches.grow_fill(sm.ctx.exprs.len,NO)
+ for item in rewrites:
+  site=branches[item.original]
+  if site!=NO: branches[item.lowered]=site
+
 Plan.source(ctx const *Ctx,index uint,prev *uint,lines *sigs.LineIdx) uses alloc:
  if index==*prev: return
  *prev=index
