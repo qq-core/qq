@@ -370,9 +370,9 @@ Map<K,V>.set(key K,val V) uses alloc:
  if K.kind=="str" {if fill>=cp-(cp>>3)||keyed||key.len<8||key.len>16 {_set_slow(key,val);return}}
  elif K.is_int||K.kind=="bool"||K.is_plain_enum {if fill>=cp-(cp>>3)||keyed {_set_slow(key,val);return}}
  else {_set_slow(key,val);return}
- h=trust {if K.kind=="str" {ha=r_u64_le(key.ptr,0)^seed^key.len
+ h=if K.kind=="str": trust {ha=r_u64_le(key.ptr,0)^seed^key.len
   hb=r_u64_le(key.ptr,key.len-8)^WY_K1;hl=ha*hb;umulh(ha,hb)^hl}
- else: wymix1((key as uint)^seed)}
+ else: wymix1((key as uint)^seed)
  gmask=(cp>>3)-1;c=ctrl;sl=slots
  tpat=(0x80|(h>>57))*SWAR_ONES;g=h&gmask
  while true:
