@@ -83,13 +83,15 @@ Comp._parse_class() bool:
     pos++
     if pos<pat.len&&pat.len-pos>1&&pat[pos]=='-'&&pat[pos+1]!=']': return false
     continue
-   lo=_esc_byte() else return false
+   if escaped=_esc_byte(): lo=escaped
+   else: return false
   else {lo=c;pos++}
   if pos<pat.len&&pat.len-pos>1&&pat[pos]=='-'&&pat[pos+1]!=']':
    hi=pat[pos+1];pos+=2
    if hi=='\\':
     if pos>=pat.len||pat[pos] in 'd','w','s','D','W','S': return false
-    hi=_esc_byte() else return false
+    if escaped=_esc_byte(): hi=escaped
+    else: return false
    if hi<lo: return false
    masks.add_range(classes,id,lo as uint,hi as uint,ci)
   else: re.cls_set_ci(classes,id,lo as uint,ci)
@@ -138,7 +140,7 @@ Comp._atom(c byte) bool:
   if ch in 'd','w','s','D','W','S':
    id=re.cls_new(classes);_=re.cls_add_shorthand(classes,id,ch)
    pos++;ops.push(re.Op{kind=re.OP_CLASS a=id});return true
-  eb=_esc_byte() else return false
+  let eb=_esc_byte() else: return false
   _push_char(eb);return true
  if c in '*','+','?','{': return false
  pos++;_push_char(c);true
@@ -152,7 +154,10 @@ Comp._at_repeat() bool: pos<pat.len&&pat[pos] in '*','+','?','{'
 Comp._apply_repeat(s,e uint) bool:
  q=pat[pos];mn=if q=='+': 1 else: 0;mx=1;has_mx=q=='?'
  if q=='{':
-  pos++;mn=_parse_num_rep() else return false;mx=mn;has_mx=true
+  pos++
+  if lower=_parse_num_rep(): mn=lower
+  else: return false
+  mx=mn;has_mx=true
   if pos<pat.len&&pat[pos]==',':
    pos++
    if pos<pat.len&&pat[pos]=='}': has_mx=false
@@ -233,7 +238,7 @@ _bm_is_match(r *Regex,s str) bool:
  if s.len<pl: return false
  if r.pfx_exact: return str.contains(s,r.pfx[..pl] as str)
  if pl>=2&&!r.has_anchor:
-  prefix=r.pfx[..pl] as str;off=str.find(s,prefix) else return false
+  prefix=r.pfx[..pl] as str;let off=str.find(s,prefix) else: return false
   return rg.with_prefix(s[off..],prefix,r.tmask.as_const_slice(),r.eps.as_const_slice(),r.match_bit)
  tm=r.tmask.as_const_slice();ep=r.eps.as_const_slice();if tm.len<256||ep.len<64: return false
  slen=s.len;mbit=r.match_bit;s0=ep[0]
@@ -360,7 +365,7 @@ _bm_find(r *Regex,s str,start_pos uint,dc ?*re.DeadCache) ?Match uses alloc:
 
 Regex._find_caps(s str,pos,n uint,sl []uint,dc ?*re.DeadCache=none,sc ?*re.PikeScratch=none) bool uses alloc:
  if has_bm:
-  m=_bm_find(self,s,pos,dc) else return false
+  let m=_bm_find(self,s,pos,dc) else: return false
   if n<=2 {if sl.len>=2 {sl[0]=m.start;sl[1]=m.end};return true}
   return re.pike_run(&ops,&classes,s,m.start,n,sl,true,none,sc)
  pl=if pfx_len<=32: pfx_len else: 0;fl=if fc_cnt==4: 2 elif fc_cnt<=3: fc_cnt else: 0
@@ -418,7 +423,7 @@ Regex.find_all(s str) vec.Vec<Match> uses alloc:
   return out
  use dc=re.dead_cache_new(if has_bm: 1 else: ops.len,s.len);use sc=re.pike_scratch_new()
  while pos<=s.len:
-  m=_find_dc(s,pos,&dc,&sc) else break
+  let m=_find_dc(s,pos,&dc,&sc) else: break
   out.push(m)
   pos=m.end
   if m.start==pos {if pos==s.len: break;pos++}
@@ -433,7 +438,7 @@ Regex._replace(s,rep str,all bool,expand bool=true) str.Buf uses alloc:
  use dc=re.dead_cache_new(if has_bm: 1 else: ops.len,s.len);use sc=re.pike_scratch_new()
  if !expand&&has_bm:
   while pos<=s.len:
-   m=_bm_find(self,s,pos,if all: &dc else: none) else break
+   let m=_bm_find(self,s,pos,if all: &dc else: none) else: break
    if m.start>last: b.push(s[last..m.start])
    b.push(rep);last=m.end;pos=last;if !all: break
    if m.start==last {if last==s.len: break;pos++}
@@ -459,7 +464,7 @@ Regex.split(s str) vec.Vec<str> uses alloc:
  out=vec.new<str>();last=0;pos=0
  use dc=re.dead_cache_new(if has_bm: 1 else: ops.len,s.len);use sc=re.pike_scratch_new()
  while pos<=s.len:
-  m=_find_dc(s,pos,&dc,&sc) else break
+  let m=_find_dc(s,pos,&dc,&sc) else: break
   out.push(s[last..m.start]);last=m.end
   pos=m.end
   if m.start==pos {if pos==s.len: break;pos++}
