@@ -17,7 +17,7 @@ Check `qq --version` and use the project SDK. Start at the task file or `qq.toml
 - `opt ?? v` uses `v` on `none`. Exit with `return v`, `fail tag`, `break` or `continue` after `??`. Run setup before the exit in `opt ?? { ... }`.
 - `enum E: a b(uint)`. Match payloads. Same-type fieldless enums support `==`/`!=`. `a|b` needs identical bindings. `_: {}` is an empty statement arm. `opt==none` avoids moving. Unwrap `?T` with `if x=opt:` or `opt?`.
 - `type E=a|b`, `R!E`, `fail tag`. Propagate with `f()?` even when sets match. `!_: ...` catches any tag. E112 means unhandled. For `bad(uint)`, raise `fail bad(3)` and bind with `!bad(n): n`. Raising moves owner payloads. Handlers own bound payloads. Convert errors to `none` in `maybe() ?uint: read() catch return none`. Fallible callbacks need tags (`Fn() uint!E`). Catch expected tags with `continue` in loops.
-- Compare `str` with `==`. Use multiline raw `r"..."` and string or byte range patterns in `match`. `f"{x:08x}"` makes a `Buf` and needs `uses alloc`. See `return_from` in `qq ownership NAME --json FILE`.
+- Compare `str` with `==`. Use string or byte range patterns in `match`. Raw strings can span lines. Use `r#"{"x":1}"#` for JSON. `f"{x:08x}"` makes a `Buf` and needs `uses alloc`. See `return_from` in `qq ownership NAME --json FILE`.
 
 ## Ownership and effects
 
@@ -79,22 +79,21 @@ count(doc str,mode Keys,key *str.Buf) owned_map.OwnedStrMap<uint>!badjson uses a
   match mode:
    .raw: key.push(name)
    .decoded: json.unescape_str(name,key)?
-  slot=counts.get_or_put_with(key.as_str(),||0)
-  *slot+=1
+  *counts.get_or_put_with(key.as_str(),||0)+=1
  it.ok() else badjson
  counts
 
-test "escaped and literal keys":
- doc="{\"x\":1,\"\\u0078\":2,\"y\":3}"
+test "escaped keys":
+ doc=r#"{"x":1,"\u0078":2,"y":3}"#
  key=str.buf_new()
- a=count(doc,Keys.decoded,&key)?
- b=count(doc,Keys.raw,&key)?
+ a=count(doc,.decoded,&key)?
+ b=count(doc,.raw,&key)?
  assert(a.get("x")==2&&a.get("y")==1)
- assert(b.get("x")==1&&b.get("\\u0078")==1)
+ assert(b.get("x")==1&&b.get(r"\u0078")==1)
 
-test "an invalid suffix fails the whole object":
+test "invalid suffix":
  key=str.buf_new()
- _=count("{\"x\":1,bad}",Keys.decoded,&key) !badjson: return
+ _=count(r#"{"x":1,bad}"#,.decoded,&key) !badjson: return
  assert(false)
 ```
 
