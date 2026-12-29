@@ -7,6 +7,13 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+if __package__:
+    from .scfg_cutover_report import GateError, check_report
+    from .scfg_test_args import parse_compilers
+else:
+    from scfg_cutover_report import GateError, check_report
+    from scfg_test_args import parse_compilers
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ERASED = """make() (OwnedFn(Fn(str))) uses alloc:
@@ -30,7 +37,8 @@ def check(binary, folder, roots, mode="shadow"):
     )
     data = json.loads(result.stdout)
     report = data[f"safety_cfg_{mode}"]
-    assert report["summaries_converged"] and not report["findings_truncated"], (binary, roots, data)
+    if not report["summaries_converged"] or report["findings_truncated"]:
+        raise GateError(f"{binary} has incomplete {mode} analysis for {roots}")
     return result.returncode, data, report
 
 
@@ -40,35 +48,40 @@ def sites(folder, findings):
 
 def shadow(binary, folder, roots, files, *, functions=None, globals_count=0, ok=True):
     status, data, report = check(binary, folder, roots)
-    assert status == int(not data["ok"]), (binary, roots, data)
-    assert report["ok"] == report["replay_ok"] == ok, (binary, roots, report)
-    assert report["fns_total"] == report["fns_solved"] == report["fns_converged"], (binary, roots, report)
+    if (status not in (0, 1) or data["ok"] is not (status == 0)
+            or report["ok"] is not ok or report["replay_ok"] is not ok or (report["ops"] > 0) != ok):
+        raise GateError(f"{binary} has unexpected shadow status for {roots}")
+    total = report["fns_total"]
+    if (report["fns_solved"], report["fns_converged"]) != (total, total):
+        raise GateError(f"{binary} has incomplete function coverage for {roots}")
     if functions is None:
-        assert report["fns_total"] > 0, (binary, roots, report)
-    else:
-        assert report["fns_total"] == functions, (binary, roots, report)
-    assert report["globals_total"] == report["globals_solved"] == report["globals_converged"] == globals_count, (
-        binary, roots, report)
-    assert (report["ops"] > 0) == ok, (binary, roots, report)
+        if total <= 0:
+            raise GateError(f"{binary} replayed no functions for {roots}")
+    elif total != functions:
+        raise GateError(f"{binary} replayed {total} functions for {roots}, expected {functions}")
+    globals_checked = (report["globals_total"], report["globals_solved"], report["globals_converged"])
+    if globals_checked != (globals_count,) * 3:
+        raise GateError(f"{binary} has unexpected global coverage {globals_checked} for {roots}")
     found = sites(folder, [{"code": row["code"], **row["primary"]} for row in report["findings"]])
-    assert sorted(found) == sorted(("E122", folder / f) for f in files), (binary, roots, report)
+    if sorted(found) != sorted(("E122", folder / f) for f in files):
+        raise GateError(f"{binary} has unexpected shadow findings {found} for {roots}")
     return report
 
 
 def cutover(binary, folder, roots, files):
     status, data, report = check(binary, folder, roots, mode="cutover")
-    assert status == 1 and not data["ok"] and report["complete"], (binary, roots, data)
-    assert report["legacy_safety_runs"] == 0, (binary, roots, data)
-    assert sorted(sites(folder, data["errors"])) == sorted(("E122", folder / f) for f in files), (
-        binary, roots, data)
+    rows = check_report(data, status, require_solver_work=True)
+    if status != 1 or not report["frontend_ok"]:
+        raise GateError(f"{binary} has unexpected cutover status for {roots}")
+    found = sites(folder, [row for row in rows if row["level"] == "error"])
+    if sorted(found) != sorted(("E122", folder / f) for f in files):
+        raise GateError(f"{binary} has unexpected cutover findings {found} for {roots}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
-    parser.add_argument("--selfhost", type=Path, default=ROOT / "bin/qq")
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
+    defaults = ROOT / "target/release/qqc", ROOT / "bin/qq"
+    binaries, mode = parse_compilers(parser, defaults=defaults)
     with tempfile.TemporaryDirectory(prefix="scfg_shadow_erased_") as tmp:
         folder = Path(tmp).resolve()
         sdk = folder / "std"
@@ -99,11 +112,12 @@ def main():
             shadow(binary, folder, ["std/empty.qq"], [], functions=0, ok=False)
             full = shadow(binary, folder, ["compiler.qq"], [], functions=4, globals_count=1)
             explicit = shadow(binary, folder, ["compiler.qq", sdk_root], [sdk_root], globals_count=1)
-            assert full["groups"] == explicit["groups"], (binary, full, explicit)
+            if full["groups"] != explicit["groups"]:
+                raise GateError(f"{binary} changed replay groups when the SDK root was explicit")
             shadow(binary, folder, ["compiler_global.qq"], ["std/global_handler.qq"], functions=4, globals_count=2)
             cutover(binary, folder, ["user.qq"], [sdk_root])
             cutover(binary, folder, ["compiler.qq"], [sdk_root, "ordinary.qq"])
-    print("PASS 11 paired erased-conversion shadow and cutover checks")
+    print(f"PASS 11 {mode} erased-conversion shadow and cutover checks")
 
 
 if __name__ == "__main__":

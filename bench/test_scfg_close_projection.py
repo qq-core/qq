@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pair-check direct and dereferenced pointer close invalidation in both compilers."""
+"""Check direct and dereferenced pointer close invalidation."""
 import argparse
 import json
 import os
@@ -10,6 +10,8 @@ import tempfile
 from cases import build_cases
 from scfg_replacement_cases import restore_cases
 from safety_cfg_parity import CASES as SHADOW_CASES
+from scfg_cutover_report import GateError, check_report
+from scfg_test_args import parse_compilers
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = '''import std/str
@@ -409,7 +411,7 @@ close(flag bool):
 """, ()
 
 
-def check(binary: Path, source_path: Path, columns: bool = False) -> tuple[tuple, ...]:
+def check(binary: Path, source_path: Path, columns: bool, *, frontend_ok: bool) -> tuple[tuple, ...]:
     result = subprocess.run(
         [str(binary), "check", "--json", "--safety-cfg-cutover", str(source_path.relative_to(ROOT))],
         cwd=ROOT,
@@ -418,12 +420,10 @@ def check(binary: Path, source_path: Path, columns: bool = False) -> tuple[tuple
         text=True,
         capture_output=True,
     )
-    assert result.returncode in (0, 1), (binary, result.stderr)
     data = json.loads(result.stdout)
-    assert data["ok"] == (result.returncode == 0), data
-    report = data["safety_cfg_cutover"]
-    assert report["complete"] and report["summaries_converged"], report
-    assert report["fns_checked"] == report["fns_eligible"] and not report["fns_failed"], report
+    check_report(data, result.returncode, require_solver_work=True)
+    if data["safety_cfg_cutover"]["frontend_ok"] != frontend_ok:
+        raise GateError(f"{binary} had unexpected frontend status for {source_path.name}")
     local = []
     for error in data.get("errors", []):
         path = Path(error["file"])
@@ -581,12 +581,7 @@ read() uint uses alloc:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, required=True)
-    parser.add_argument("--selfhost", type=Path, required=True)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if os.path.samefile(*binaries):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
     (ROOT / "target").mkdir(exist_ok=True)
     total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_close_", dir=ROOT / "target") as directory:
@@ -594,10 +589,13 @@ def main() -> int:
             for name, source, expected in group:
                 source_path = Path(directory) / f"{name}.qq"
                 source_path.write_text(source)
-                reports = tuple(check(binary, source_path, columns) for binary in binaries)
-                assert reports == (expected, expected), (name, reports, expected)
+                for binary in binaries:
+                    # The const-receiver control must be rejected by the frontend.
+                    rows = check(binary, source_path, columns, frontend_ok=name != "receiver_address")
+                    if rows != expected:
+                        raise GateError(f"{name} on {binary} produced {rows}, expected {expected}")
                 total += len(EXPECTED_LINES) if name == "levels" else 1
-    print(f"Pointer close projections {total}/{total} paired cases passed")
+    print(f"Pointer close projections {total}/{total} {mode} cases passed")
     return 0
 
 

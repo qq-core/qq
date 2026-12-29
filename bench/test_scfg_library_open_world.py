@@ -7,6 +7,13 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+if __package__:
+    from .scfg_cutover_report import GateError, check_report
+    from .scfg_test_args import parse_compilers
+else:
+    from scfg_cutover_report import GateError, check_report
+    from scfg_test_args import parse_compilers
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """import std/str
 iface Worker:
@@ -45,28 +52,19 @@ def run(binary, fixture, library, expect_e130):
         data = json.loads(process.stdout)
     except json.JSONDecodeError as error:
         raise RuntimeError(f"{binary} returned invalid JSON: {process.stderr}") from error
-    report = data.get("safety_cfg_cutover")
-    if (not isinstance(report, dict) or report.get("summaries_converged") is not True
-            or report.get("complete") is not True or report.get("fns_failed") != 0
-            or report.get("fns_unconverged") != 0):
-        raise RuntimeError(f"{binary} did not complete converged SCFG analysis")
+    check_report(data, process.returncode, require_solver_work=True)
+    if not data["safety_cfg_cutover"]["frontend_ok"]:
+        raise GateError(f"{binary} rejected the fixture before SCFG analysis")
     codes = [row["code"] for row in data.get("errors", [])
              if Path(row["file"]).resolve() == fixture.resolve()]
     expected = ["E130"] if expect_e130 else []
     if codes != expected:
-        raise RuntimeError(f"{binary} library={library} produced {codes}, expected E130={expect_e130}")
-    return codes
+        raise GateError(f"{binary} {fixture.name} produced {codes}, expected {expected}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    for binary in binaries:
-        if not binary.is_file():
-            parser.error(f"compiler binary not found: {binary}")
+    binaries, mode = parse_compilers(parser)
     with tempfile.TemporaryDirectory(prefix="scfg_library_") as folder:
         cases = (("dynamic_closed", SOURCE, False, False),
                  ("dynamic_library", SOURCE, True, True),
@@ -74,10 +72,9 @@ def main():
         for name, source, library, expect_e130 in cases:
             fixture = Path(folder) / f"{name}.qq"
             fixture.write_text(source, encoding="utf-8")
-            results = [run(binary, fixture, library, expect_e130) for binary in binaries]
-            if results[0] != results[1]:
-                raise RuntimeError(f"Stage 0 and Selfhost diagnostics differ: {results}")
-            print(f"{name}: Stage 0 and Selfhost agree, diagnostics={results[0]}")
+            for binary in binaries:
+                run(binary, fixture, library, expect_e130)
+    print(f"Library open world passed {len(cases)}/{len(cases)} {mode} cases")
 
 
 if __name__ == "__main__":

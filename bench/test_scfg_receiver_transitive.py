@@ -7,6 +7,13 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+if __package__:
+    from .scfg_cutover_report import GateError, check_report
+    from .scfg_test_args import parse_compilers
+else:
+    from scfg_cutover_report import GateError, check_report
+    from scfg_test_args import parse_compilers
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = '''import std/str
 struct H: p *str.Buf
@@ -91,10 +98,10 @@ def run(binary: Path, source: Path) -> tuple[tuple[str, int], ...]:
         text=True,
         capture_output=True,
     )
-    assert result.returncode == 1, (binary, result.stdout, result.stderr)
     data = json.loads(result.stdout)
-    report = data["safety_cfg_cutover"]
-    assert report["complete"] and report["summaries_converged"], report
+    check_report(data, result.returncode, require_solver_work=True)
+    if result.returncode != 1 or not data["safety_cfg_cutover"]["frontend_ok"]:
+        raise GateError(f"{binary} did not report the expected rejection after SCFG analysis")
     local = []
     for error in data.get("errors", []):
         path = Path(error["file"])
@@ -107,16 +114,17 @@ def run(binary: Path, source: Path) -> tuple[tuple[str, int], ...]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, required=True)
-    parser.add_argument("--selfhost", type=Path, required=True)
-    args = parser.parse_args()
+    binaries, mode = parse_compilers(parser)
+    (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="scfg_receiver_transitive_", dir=ROOT / "target") as directory:
         source = Path(directory) / "receiver_transitive.qq"
         source.write_text(SOURCE)
         expected = (("E122", 50), ("E130", 8), ("E130", 15), ("E130", 23), ("E130", 31), ("E130", 44), ("E130", 65))
-        reports = tuple(run(binary.resolve(), source) for binary in (args.stage0, args.selfhost))
-        assert reports == (expected, expected), reports
-    print("Transitive receiver aliases 9/9 paired cases passed")
+        for binary in binaries:
+            rows = run(binary, source)
+            if rows != expected:
+                raise GateError(f"{binary} produced {rows}, expected {expected}")
+    print(f"Transitive receiver aliases 9/9 {mode} cases passed")
     return 0
 
 
