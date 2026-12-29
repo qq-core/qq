@@ -1,7 +1,6 @@
 /// Type resolution, struct/enum layout, and generic monomorphization.
 
 import ast.*;import mono_name;import pool.*;import tys.*
-MAX_MONO_DEPTH=64
 MAX_MONO_TOTAL=16384;MAX_MONO_TYPE_NODES=512
 
 emit_mono_limit(sm *Sema,fi,ln,col uint,rep bool,msg str="monomorphization depth limit exceeded") uses alloc mem io:
@@ -10,45 +9,18 @@ emit_mono_limit(sm *Sema,fi,ln,col uint,rep bool,msg str="monomorphization depth
   k=(fi <<36)^(ln <<12)^col
   if !sm.mono_rep.has(k) {sm.mono_rep.set(k,1);err_code(sm.ctx,"E020",fi,ln,col,msg)}
 
-_ty_mono_ok(sm const *Sema,ty,d uint,budget *uint) bool:
- if d>=MAX_MONO_DEPTH||*budget==0: return false
- *budget-=1
- if ty==NO||ty==T_ERR: return true
- t=sm.tys[ty];k=t.kind
- if k==K_PTR||k==K_SLICE||k==K_ARRAY||k==K_OPT: return _ty_mono_ok(sm,t.a,d+1,budget)
- if k==K_FNPTR||k==K_CLOSURE:
-  if t.flag:
-   if c=borrowed_call.contract(sm,ty):
-    for i..c.n: if !_ty_mono_ok(sm,err_payload.ty(sm,c.start+i),d+1,budget): return false
-  rt=if k==K_CLOSURE: clos_ret(t) else: t.c
-  if !_ty_mono_ok(sm,rt,d+1,budget): return false
-  for i..t.b {if !_ty_mono_ok(sm,sm.tids[t.a+i],d+1,budget) {return false}}
-  return true
- if k==K_STRUCT:
-  si=sm.structs[t.a]
-  if si.is_mono {for i..si.orig_n {if !_ty_mono_ok(sm,sm.tids[si.orig_s+i],d+1,budget) {return false}}}
-  elif str.starts_with(si.name,"__tup$") {for i..si.f_n {if !_ty_mono_ok(
-   sm,sm.sfields[si.f_s+i].ty,d+1,budget) {return false}}}
-  elif ec=erased.contract(sm,ty):
-   if !_ty_mono_ok(sm,erased.signature(sm,ty),d+1,budget): return false
-   for i..ec.n: if !_ty_mono_ok(sm,err_payload.ty(sm,ec.start+i),d+1,budget): return false
- elif k==K_ENUM:
-  ei=sm.enums[t.a]
-  if ei.is_mono {for i..ei.orig_n {if !_ty_mono_ok(sm,sm.tids[ei.orig_s+i],d+1,budget) {return false}}}
- true
-
 pkg callable_contract_fits(sm const *Sema,sig uint,members ?const *err_payload.Set=none) bool:
  budget=MAX_MONO_TYPE_NODES-1
- if !_ty_mono_ok(sm,sig,1,&budget): return false
+ if !mono_limits.fits(sm,sig,1,&budget): return false
  if set=members:
   if set.tags.len>budget: return false
-  for tag in set.tags: if !_ty_mono_ok(sm,err_payload.member_ty(set,tag),1,&budget): return false
+  for tag in set.tags: if !mono_limits.fits(sm,err_payload.member_ty(set,tag),1,&budget): return false
  true
 _mono_ok(sm const *Sema,args const []uint) bool:
  tot=sm.mono_s.len+sm.mono_e.len+sm.mono_f.len+sm.mono_m.len
- if sm.mono_depth>=MAX_MONO_DEPTH||tot>=MAX_MONO_TOTAL: return false
+ if sm.mono_depth>=mono_limits.MAX_DEPTH||tot>=MAX_MONO_TOTAL: return false
  budget=MAX_MONO_TYPE_NODES
- for arg in args {if !_ty_mono_ok(sm,arg,0,&budget): return false}
+ for arg in args {if !mono_limits.fits(sm,arg,0,&budget): return false}
  true
 
 try_mangle(sm *Sema,base str,args const []uint,fi,ln,col uint,rep bool) str uses alloc mem:
