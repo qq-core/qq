@@ -35,6 +35,10 @@ h() uint: read() catch {bad: 0, other(p): p.1}
 SCHEMA = "type Read=wide(byte)|bad(uint)|missing\nread() uint!Read: fail bad(41)\n"
 OPEN = "opaque() uint!: 7\n"
 PAYLOAD_TYPES = (
+    (SCHEMA + "f() uint: read() !bad(@_): 1 !missing: 0 !wide: 2\n",
+     "omit '(_)' after the error tag to ignore its payload"),
+    (SCHEMA + "f() uint: read() catch {_(@p): 0}\n",
+     "write '_' without parentheses in a catch-all arm"),
     (SCHEMA + "f() uint: @read() catch {bda(n): n, _: 0}\n",
      "error tag 'bda' is not raised by this expression. Available tags are 'bad|missing|wide'"),
     (SCHEMA + "f() uint: @read() catch {bad: 0, bda(n): n, _: 0}\n",
@@ -58,7 +62,12 @@ PAYLOAD_TYPES = (
      "'bad(left.Code)' and 'wide(right.Code)' have different payload types. Give them separate catch arms"),
 )
 
-FALLBACKS = """flag(ok bool) bool!bad:
+FALLBACKS = """import std/str
+
+type DiscardError = discarded(str.Buf)
+discardable() uint!DiscardError uses alloc: fail discarded(str.buf_from("ignored"))
+
+flag(ok bool) bool!bad:
  if !ok: fail bad
  true
 value(ok bool) uint!bad:
@@ -75,6 +84,7 @@ first_if(flag bool) uint: return if flag: 7 else: 8 !next_if(a,b): a>b else fail
 first_trust() uint: return trust: 7 !next_trust(a,b): a>b else fail bad
 bare() uint!missing: fail missing
 main() uses alloc:
+ assert((discardable() !discarded: 9)==9)
  assert(select(true,1,2)==7)
  assert(select(false,3,2)==7)
  assert(select(false,1,2)==3)

@@ -155,7 +155,9 @@ impl Parser<'_> {
             let (name, span) = self.expect_ident("payload binding name");
             self.bump();
             if name == "_" || tag == "_" {
-                self.diags.error("E116", span, "bind a named tag to a variable or omit the payload binding");
+                let msg = if tag == "_" { "write '_' without parentheses in a catch-all arm" }
+                    else { "omit '(_)' after the error tag to ignore its payload" };
+                self.diags.error("E116", span, msg);
             }
             return Some(Some(name));
         }

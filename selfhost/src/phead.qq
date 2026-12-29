@@ -409,7 +409,9 @@ _catch_payload_binding(p *Parser,tag str,malformed *bool) ?str uses alloc mem io
  if named&&p.peek_kind(at)==TK_RPAREN:
   name=p.expect_id("payload binding name");p.bump()
   if name=="_"||tag=="_":
-   err_code(p.ctx,"E116",p.file,ln,col,"bind a named tag to a variable or omit the payload binding")
+   msg=if tag=="_": "write '_' without parentheses in a catch-all arm"
+   else: "omit '(_)' after the error tag to ignore its payload"
+   err_code(p.ctx,"E116",p.file,ln,col,msg)
   return name
  if close=_catch_binding_close(p,at,true):
   if close==0 {ln=ol;col=oc}
