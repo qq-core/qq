@@ -43,6 +43,22 @@ pkg ld_opt_addr(g *RGen,addr,ty,off uint) uses alloc:
  _ld_val_bytes(g,A0,addr,0,ty,width)
  if done!=NO: g.a.patch_j_here(done)
 
+pkg emit_try(g *RGen,eid,ty,dst uint) uses alloc mem:
+ size=g.sm.ty_size(ty)
+ if g.a.rv64: rv64_expr.emit_val(g,eid,0) else: rv32_expr.emit_val(g,eid,0)
+ g.a.load_sz(T0,A0,size as int,1,false);ok=g.a.b_fwd(BR_NE,T0,ZERO)
+ if g.cur_fn!=NO&&g.sm.fns[g.cur_fn].is_test:
+  g.a.li(if g.a.rv64: A1 else: A2,pool.fnv1a_32("none"))
+  if g.a.rv64: rv64_stmt.emit_fail_a1(g) else: rv32_stmt.emit_fail_a2(g)
+ elif g.a.rv64: rv64_stmt.emit_default_ret(g)
+ else: rv32_stmt.emit_default_ret(g)
+ g.a.patch_j_here(ok)
+ if ty==T_VOID: return
+ if is_scalar(g.sm,ty): ld_opt_addr(g,A0,ty,opt_value_off(g,eid))
+ elif dst!=0:
+  fp_addr(g,T0,dst);emit_copy(g,T0,A0,size,if g.a.rv64: rv_inline_copy.place_offsets(g,eid,dst) else: NO)
+  fp_addr(g,A0,dst)
+
 // RV32 keeps T6 as part of the frame state at control-flow joins.
 // RV64 can have a live store value in T4 during a simple expression.
 _scratch(g *RGen) uint: if g.a.rv64: T6 else: T3

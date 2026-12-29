@@ -35,11 +35,7 @@ pkg emit(g *RGen,sid uint) uses alloc mem:
   emit_stmt_acts(g,sid)
  elif k==SK_DEFER {emit_stmt_acts(g,sid);g.clean.push(Cleanup{s=st.a n=st.b cfid=NO})}
  elif k==SK_UNPACK: rv_unpack.emit(g,sid,st,si)
- elif k==SK_IF {if wide: rv64_stmt.emit_if_val(g,st.a,0,T_VOID) else: rv32_stmt.emit_if_val(g,st.a,0,T_VOID)}
- elif k==SK_TRUST {if wide: rv64_stmt.emit_block(g,st.a,st.b) else: rv32_stmt.emit_block(g,st.a,st.b)}
- elif k==SK_MATCH:
-  if wide: rv64_stmt.emit_match_val(g,st.a,st.b,st.c,0,T_VOID)
-  else: rv32_stmt.emit_match_val(g,st.a,st.b,st.c,0,T_VOID)
+ elif k in SK_IF,SK_TRUST,SK_MATCH: tail(g,sid,0,T_VOID)
  elif k==SK_GUARD:
   use skip=vec.with_cap<uint>(4)
   if wide {rv64_opt.emit_br_list(g,st.a,true,&skip);rv64_stmt.control(g,sid,st,si)}
@@ -48,6 +44,76 @@ pkg emit(g *RGen,sid uint) uses alloc mem:
  elif wide: rv64_stmt.control(g,sid,st,si)
  else: rv32_stmt.control(g,sid,st,si)
  reset_tmp(g,m)
+
+_arms(g *RGen,k byte,a,b,c,slot,ty uint) uses alloc mem:
+ if k==SK_IF:
+  if g.a.rv64: rv64_stmt.emit_if_val(g,a,slot,ty) else: rv32_stmt.emit_if_val(g,a,slot,ty)
+ elif k==SK_MATCH: rv_match.emit(g,a,b,c,slot,ty)
+ elif ty==T_VOID: emit_block(g,a,b)
+ else: emit_block_val(g,a,b,slot,ty)
+
+// Scalar tails stay in the result registers unless a cleanup needs a slot.
+pkg tail(g *RGen,sid,slot,ty uint) uses alloc mem:
+ st=g.sm.ctx.stmts[sid]
+ if st.kind==SK_EXPR:
+  sc=is_scalar(g.sm,ty)
+  _coerce(g,st.a,ty,if sc: 0 else: slot)
+  if sc&&slot!=VAL_A0:
+   if g.a.rv64: st_w_fp(g,A0,slot) else: st_val_fp(g,slot,ty)
+ else: _arms(g,st.kind,st.a,st.b,st.c,slot,ty)
+
+pkg emit_value(g *RGen,k byte,a,b,c,ty,dst uint) uses alloc mem:
+ agg=ty!=T_VOID&&!is_scalar(g.sm,ty)
+ slot=if ty==T_VOID: 0 elif !agg: VAL_A0 elif dst!=0: dst else: alloc_tmp_ty(g,ty)
+ if agg: emit_zero_fp(g,slot,g.sm.ty_size(ty))
+ kind=if k==EK_IF: SK_IF elif k==EK_MATCH: SK_MATCH else: SK_TRUST
+ _arms(g,kind as byte,a,b,c,slot,ty)
+ if agg: fp_addr(g,A0,slot)
+
+pkg sequence(g *RGen,s,n uint) uses alloc mem:
+ for i..n:
+  sid=g.sm.ctx.ids[s+i]
+  if g.a.rv64:
+   rv64_stmt.emit_stmt(g,sid)
+   if g.a.bt.active&&!g.release: rv64_cfi.binding(g,sid)
+  else: emit(g,sid)
+
+emit_block(g *RGen,s,n uint,bbase uint=NO) uses alloc mem:
+ if g.a.rv64: rv64_cfi.scope(g,true,s)
+ base=if bbase!=NO: bbase else: g.clean.len
+ sequence(g,s,n)
+ emit_cleanups(g,base);g.clean.len=base
+ if g.a.rv64: rv64_cfi.scope(g,false)
+
+// Save a register result across cleanups, including the high word on RV32.
+emit_block_val(g *RGen,s,n,slot,ty uint,bbase uint=NO) uses alloc mem:
+ base=if bbase!=NO: bbase else: g.clean.len
+ wide=g.a.rv64;skip=NO;pair=is_pair(g,ty)
+ saved=g.a.bt.here
+ if wide: rv64_cfi.scope(g,true)
+ zero=n==0
+ if n!=0:
+  sequence(g,s,n-1)
+  sid=g.sm.ctx.ids[s+n-1];st=g.sm.ctx.stmts[sid];k=st.kind
+  if wide&&g.a.bt.locations(): rv64_cfi.statement(g,st)
+  if ty!=T_VOID&&slot!=0&&(k in SK_EXPR,SK_IF,SK_MATCH,SK_TRUST):
+   if k==SK_EXPR: skip=drop_plan.ret_skip_lid(g.sm,g.cur_fn,st.a)
+   m=g.tcur;tail(g,sid,slot,ty)
+   if k==SK_EXPR: reset_tmp(g,m)
+  else:
+   if wide: rv64_stmt.emit_stmt(g,sid) else: emit(g,sid)
+   zero=ty!=T_VOID&&!(k in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT)
+ if zero&&slot==VAL_A0 {g.a.li(A0,0);if pair: g.a.li(A1,0)}
+ save=slot==VAL_A0&&g.clean.len>base;tmp=0
+ if save:
+  if pair {tmp=alloc_tmp(g,8,8);st64_fp(g,A0,A1,tmp)}
+  else {tmp=alloc_w(g);st_w_fp(g,A0,tmp)}
+ emit_cleanups(g,base,skip)
+ if save {if pair: ld64_fp(g,A0,A1,tmp) else: ld_w_fp(g,A0,tmp)}
+ g.clean.len=base
+ if wide:
+  rv64_cfi.scope(g,false)
+  if g.a.bt.locations(): g.a.bt.here=saved
 
 _coerce(g *RGen,eid,ty,dst uint) uses alloc mem:
  if g.a.rv64: rv64_expr.emit_coerce(g,eid,ty,dst) else: rv32_expr.emit_coerce(g,eid,ty,dst)

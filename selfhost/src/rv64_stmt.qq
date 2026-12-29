@@ -3,6 +3,7 @@
 import ast.*;import tys.*;import rv_common.*;import rv64_asm.*;import rv_packed_opt.*
 import rv64_gen: emit_epilog
 pub import rv_common: emit_cleanups
+pub import rv_stmt: emit_block,emit_block_val
 
 _contract(g *RGen, eid, code uint):
  m = g.tcur; use brs = vec.with_cap<uint>(4)
@@ -26,7 +27,7 @@ _emit_fn_body(g *RGen, fid uint) uses alloc mem:
  if g.con.has_req(fid, f.req_n, g.release, g.unchecked):
   for i..f.req_n { if !g.con.need_req(fid, i, g.release, g.unchecked): continue; _contract(g, g.sm.ctx.ids[f.req_s + i], 2) }
  if f.body_n==0 {_emit_default_ret(g);return}
- _emit_stmts(g,f.body_s,f.body_n-1)
+ rv_stmt.sequence(g,f.body_s,f.body_n-1)
  lsid=g.sm.ctx.ids[f.body_s+f.body_n-1]
  lst=g.sm.ctx.stmts[lsid]
  if g.a.bt.locations(): rv64_cfi.statement(g,lst)
@@ -34,10 +35,7 @@ _emit_fn_body(g *RGen, fid uint) uses alloc mem:
   if lst.kind in SK_EXPR,SK_IF,SK_MATCH,SK_TRUST:
    if is_scalar(g.sm, f.ret) && g.clean.len == 0 && !g.con.has_ens(fid, f.ens_n, g.release, g.unchecked):
     if lst.kind == SK_EXPR && rv64_tco.try_emit_tco(g, lst.a): return
-    if lst.kind == SK_EXPR: rv64_expr.emit_coerce(g, lst.a, f.ret, 0)
-    elif lst.kind == SK_IF: emit_if_val(g, lst.a, VAL_A0, f.ret)
-    elif lst.kind == SK_TRUST: emit_block_val(g, lst.a, lst.b, VAL_A0, f.ret)
-    else: emit_match_val(g, lst.a, lst.b, lst.c, VAL_A0, f.ret)
+    rv_stmt.tail(g,lsid,VAL_A0,f.ret)
     if f.fallible: g.a.li(A1, 0)
     _emit_ret_epilog(g); return
    tail = if g.sret_reg != 0 && lst.kind == SK_TRUST && lst.b == 1: g.sm.ctx.stmts[g.sm.ctx.ids[lst.a]] else: lst
@@ -45,10 +43,7 @@ _emit_fn_body(g *RGen, fid uint) uses alloc mem:
    rs = if f.ret_lid != NO && g.con.has_ens(fid, f.ens_n, g.release, g.unchecked): g.loc_off[f.ret_lid] else: alloc_tmp_ty(g, f.ret)
    sk = if lst.kind == SK_EXPR: drop_plan.ret_skip_lid(g.sm, fid, lst.a) else: NO
    emit_zero_fp(g, rs, if is_scalar(g.sm, f.ret): 8 else: g.sm.ty_size(f.ret))
-   if lst.kind == SK_EXPR { rv64_expr.emit_coerce(g, lst.a, f.ret, if is_scalar(g.sm, f.ret): 0 else: rs); if is_scalar(g.sm, f.ret): st_w_fp(g, A0, rs) }
-   elif lst.kind == SK_IF: emit_if_val(g, lst.a, rs, f.ret)
-   elif lst.kind == SK_TRUST: emit_block_val(g, lst.a, lst.b, rs, f.ret)
-   else: emit_match_val(g, lst.a, lst.b, lst.c, rs, f.ret)
+   rv_stmt.tail(g,lsid,rs,f.ret)
    _finish_ret_slot(g, rs, sk); return
  elif lst.kind==SK_EXPR&&g.clean.len==0&&!g.con.has_ens(fid,f.ens_n,g.release,g.unchecked):
   if rv64_tco.try_emit_tco(g,lst.a): return
@@ -88,47 +83,6 @@ emit_fail_a1(g *RGen) uses alloc mem:
  if g.clean.len == 0 { g.a.slli(A1, A1, 32); g.a.srli(A1, A1, 32); emit_epilog(g); return }
  es = alloc_tmp(g, 8, 8); st_w_fp(g, A1, es); emit_cleanups(g, 0)
  ld_w_fp(g, A1, es); g.a.slli(A1, A1, 32); g.a.srli(A1, A1, 32); emit_epilog(g)
-
-_emit_stmts(g *RGen,s,n uint) uses alloc mem:
- for i..n:
-  sid=g.sm.ctx.ids[s+i]
-  emit_stmt(g,sid)
-  if g.a.bt.active&&!g.release: rv64_cfi.binding(g,sid)
-
-emit_block(g *RGen,s,n uint,bbase uint=NO) uses alloc mem:
- rv64_cfi.scope(g,true,s);defer rv64_cfi.scope(g,false)
- base = if bbase != NO: bbase else: g.clean.len
- _emit_stmts(g,s,n)
- emit_cleanups(g, base); g.clean.len = base
-
-emit_block_val(g *RGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
- if !g.a.bt.locations() {_emit_block_val(g,s,n,rslot,rty,bbase);return}
- saved = g.a.bt.here
- _emit_block_val(g, s, n, rslot, rty, bbase)
- g.a.bt.here = saved
-
-_emit_block_val(g *RGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
- rv64_cfi.scope(g,true);defer rv64_cfi.scope(g,false)
- base = if bbase != NO: bbase else: g.clean.len; sk = NO
- if n > 0:
-  _emit_stmts(g,s,n-1)
-  lsid = g.sm.ctx.ids[s + n - 1]; lst = g.sm.ctx.stmts[lsid]
-  if g.a.bt.locations(): rv64_cfi.statement(g,lst)
-  if rty != T_VOID && rslot != 0:
-   if lst.kind == SK_EXPR:
-    sk = drop_plan.ret_skip_lid(g.sm, g.cur_fn, lst.a); m = g.tcur
-    rv64_expr.emit_coerce(g, lst.a, rty, if is_scalar(g.sm, rty): 0 else: rslot)
-    if is_scalar(g.sm, rty) && rslot != VAL_A0: st_w_fp(g, A0, rslot)
-    reset_tmp(g, m)
-   elif lst.kind == SK_IF: emit_if_val(g, lst.a, rslot, rty)
-   elif lst.kind == SK_MATCH: emit_match_val(g, lst.a, lst.b, lst.c, rslot, rty)
-   elif lst.kind == SK_TRUST: emit_block_val(g, lst.a, lst.b, rslot, rty)
-   else { emit_stmt(g, lsid); if rslot == VAL_A0 && !(lst.kind in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT): g.a.li(A0, 0) }
-  else: emit_stmt(g, lsid)
- elif rslot == VAL_A0: g.a.li(A0, 0)
- if rslot == VAL_A0 && g.clean.len > base { ts = alloc_tmp(g, 8, 8); st_w_fp(g, A0, ts); emit_cleanups(g, base, sk); ld_w_fp(g, A0, ts) }
- else: emit_cleanups(g, base, sk)
- g.clean.len = base
 
 // Return an optional 64-bit scalar directly in a leaf with a reserved result register.
 _try_opt_ret(g *RGen, eid uint) bool:
