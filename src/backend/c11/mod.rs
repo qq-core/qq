@@ -78,6 +78,7 @@ fn scan_used(prog: &MirProgram, live: &[bool]) -> Used {
             continue;
         }
         u.fallible |= f.fallible;
+        u.floats |= f.is_sqrt();
         u.has_crc32_str |= f.intrinsic == Some(Intrinsic::Crc32Ieee);
         match f.std_proc {
             Some(StdProc::Capture) => u.has_capture = true,

@@ -164,13 +164,6 @@ _is_xmm_pure(g *XGen, eid, xd uint) bool:
   return xd < 3 && _is_xmm_pure(g, ex.b, xd) && _is_xmm_pure(g, ex.c, xd + 1)
  false
 
-_is_std_sqrt(sm *Sema, ex Expr, dbl bool) bool:
- ci = sm.einfo[ex.a]; if ci.rk != RK_FN || ex.ival != 1: return false
- f = sm.fns[ci.r1]
- if f.recv != NO || f.par_n != 1 || f.fallible || f.req_n != 0 || f.ens_n != 0 || f.module >= sm.ctx.mods.len || !sm.ctx.mods[f.module].is_std: return false
- mn = sm.ctx.mods[f.module].name; pt = sm.fparams[f.par_s].ty
- (mn == "math" || mn == "std_math" || mn == "std/math") && pt == f.ret && ((dbl && pt == T_F64 && f.name == "sqrt") || (!dbl && pt == T_F32 && f.name == "sqrt_f32"))
-
 _emit_fp_idx_ld(g *XGen, eid, xd uint, dbl bool) bool uses alloc mem:
  sp = x64_opt.parse_idx(g, eid); if !sp.ok: return false
  if sp.seq != 0:
@@ -228,7 +221,8 @@ emit_fp_xmm(g *XGen, eid, xd uint, dbl bool) uses alloc mem:
     emit_fp_xmm(g, ex.c, 0, dbl); mov_xx(&g.a, 1, 0); ld_s_mem(&g.a, dbl, 0, RBP, 0 - (ts as int))
     g.a.fp_bin(dbl, op, 0, 1); mov_xx(&g.a, xd, 0); return
   if ex.kind == EK_CALL:
-   if _is_std_sqrt(sm, ex, dbl):
+   ci=sm.einfo[ex.a]
+   if ci.rk==RK_FN&&ex.ival==1&&sm.fns[ci.r1].intrinsic==(if dbl: ast.Intrinsic.f64_sqrt else: ast.Intrinsic.f32_sqrt):
     _emit_fp_operand(g,sm.ctx.cargs[ex.d].val,xd,dbl)
     g.a.sqrts(dbl, xd, xd); g.a.ucomis(dbl, xd, xd)
     j = g.a.jcc_rel32(CC_NP); ro = intern_ro_fp(g, if dbl: 0x7ff8000000000000 else: 0x7fc00000, nb); ld_fp_ro(&g.a, dbl, xd, ro); g.a.patch_here(j); return

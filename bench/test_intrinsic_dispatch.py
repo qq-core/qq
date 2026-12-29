@@ -30,24 +30,33 @@ def check(qq, qqc, root):
     crc = sdk / "bytes.qq"
     text.write_text(text.read_text().replace("is_utf8(", "valid(") + '\nis_utf8(s str) bool: s=="\\xff"\n')
     crc.write_text(crc.read_text().replace("_crc32_str(", "_fold(") + ORDINARY)
+    math = sdk / "math.qq"
+    math.write_text(math.read_text().replace("sqrt(", "root(").replace("sqrt_f32(", "root32(")
+                    + "\nsqrt(x f64) f64: umulh(x as uint,0x1ff7_5800_0000_0000) as f64\nsqrt_f32(x f32) f32: sqrt(x as f64) as f32\n")
     settings = dict(os.environ, QQ_STD=str(sdk), QQ_NO_CACHE="1")
     source = root / "main.qq"
     for live in (False, True):
         valid, fold = ("valid", "crc32") if live else ("is_utf8", "measure")
+        fn, single, answer = ("root", "root32", 3) if live else ("sqrt", "sqrt_f32", 1)
         expected = zlib.crc32(DATA.encode()) if live else len(DATA)
         source.write_text(f"""import std/bytes
 import std/str
+import std/math
 main() int uses io:
  s=arg(1)
  if str.{valid}(s)==str.{valid}("\\xff")||str.{valid}(s)!={str(live).lower()}: return 1
  if bytes.{fold}(s)!={expected}: return 2
+ x=(s[8]-'0') as f64
+ if math.{fn}(x)!={answer}||math.{single}(x as f32)!={answer}: return 3
  0
 """)
         for exe in (qqc, qq):
             out = root / "program.c"
             subprocess.run([exe, "build", "--release", "-t", "c11", "-o", out, source], env=settings, check=True)
-            if ("_qq_crc32_pclmul(" in out.read_text()) != live:
-                raise AssertionError((exe.name, "CRC-32 helper", live))
+            code = out.read_text()
+            for op in ("_qq_crc32_pclmul(", "__builtin_sqrt(", "__builtin_sqrtf("):
+                if (op in code) != live:
+                    raise AssertionError((exe.name, op, live))
         for target in ("x86_64-linux", "aarch64-linux"):
             out = root / target
             subprocess.run([qq, "build", "--release", "--verify-output", "-t", target, "-o", out, source], env=settings, check=True)

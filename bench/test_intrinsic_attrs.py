@@ -12,6 +12,9 @@ UTF = "@intrinsic(utf8_valid)\n"
 CRC = "@intrinsic(crc32_ieee)\n"
 VALID = UTF + "valid(s str) bool: s.len==0\n"
 INVALID = (
+    "@intrinsic(f32_sqrt) root(x f64) f64: x",
+    "@intrinsic(f64_abs) mag(x f32) f64: x as f64",
+    "@intrinsic(bits64) bits(x uint) uint: x",
     "@intrinsic(utf8)\nvalid(s str) bool: true",
     "@intrinsic(utf8_valid,crc32_ieee)\nvalid(s str) bool: true",
     UTF + "struct Record: id uint",

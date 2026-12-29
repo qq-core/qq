@@ -98,15 +98,17 @@ _can_fp_leaf_addr(g *AGen, eid uint) bool uses mem:
   return _no_fp_int_e(sm, g.cur_fn, ex.a, 0) && _no_fp_int_e(sm, g.cur_fn, ex.b, 0)
  false
 
-/// Returns ARM64 scalar FP 1-source opcode for `std/math` hardware intrinsics (`f64`/`f32`), or `0`.
-fp_unary_op(sm *tys.Sema, fid uint) uint:
- f = &sm.fns[fid]
- if f.recv != NO || f.par_n != 1 || f.fallible || f.req_n != 0 || f.ens_n != 0 || f.module >= sm.ctx.mods.len || !sm.ctx.mods[f.module].is_std: return 0
- mn = sm.ctx.mods[f.module].name; pt = sm.fparams[f.par_s].ty; nm = f.name
- if (mn != "math" && mn != "std_math" && mn != "std/math") || pt != f.ret: return 0
- if pt == tys.T_F32: return if nm == "sqrt_f32": 0x1e21c000 else: 0
- if pt != tys.T_F64: return 0
- if nm == "sqrt": 0x1e61c000 elif nm == "abs_f" || nm == "abs": 0x1e60c000 elif nm == "trunc": 0x1e65c000 elif nm == "floor": 0x1e654000 elif nm == "ceil": 0x1e64c000 elif nm == "round": 0x1e664000 else: 0
+// A zero opcode leaves the call on the portable path.
+fp_unary_op(sm *tys.Sema,fid uint) uint:
+ match sm.fns[fid].intrinsic:
+  .f32_sqrt: 0x1e21c000
+  .f64_sqrt: 0x1e61c000
+  .f64_abs: 0x1e60c000
+  .f64_trunc: 0x1e65c000
+  .f64_floor: 0x1e654000
+  .f64_ceil: 0x1e64c000
+  .f64_round: 0x1e664000
+  _: 0
 
 _emit_fp1(g *AGen, op, fd, fs uint) uses alloc:
  if op in 0x1e65c000,0x1e654000,0x1e64c000,0x1e664000:

@@ -87,9 +87,7 @@ is_inlined_leaf_call(g *XGen, eid, depth uint) (bool, bool) uses mem:
  sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; ci = sm.einfo[ex.a]
  if ei.rk == RK_PUSH_FSTR || (ci.rk != RK_FN && ci.rk != RK_METHOD): return (false, false)
  fid = ci.r1; f = sm.fns[fid]
- if ci.rk == RK_FN && ex.ival == 1 && f.recv == NO && f.par_n == 1 && !f.fallible && f.req_n == 0 && f.ens_n == 0 && f.module < sm.ctx.mods.len && sm.ctx.mods[f.module].is_std:
-  mn = sm.ctx.mods[f.module].name; pt = sm.fparams[f.par_s].ty
-  if (mn == "math" || mn == "std_math" || mn == "std/math") && pt == f.ret && ((pt == T_F64 && f.name == "sqrt") || (pt == T_F32 && f.name == "sqrt_f32")): return (true, false)
+ if ci.rk==RK_FN&&ex.ival==1&&intrinsic.is_sqrt(f.intrinsic): return (true,false)
  if ex.ival != f.par_n || f.fallible || !is_scalar(sm, f.ret) || drop_plan.has_temp(sm, eid) || drop_plan.expr_acts(sm, eid).1 != 0 || fstr.has_view(sm, ex): return (false, false)
  is_m = ci.rk == RK_METHOD
  if !x64_inl.can_inline_fn_at(g, fid, is_m, true, depth > 0): return (false, false)

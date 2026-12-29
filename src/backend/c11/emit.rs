@@ -5,7 +5,7 @@ use crate::mir::{ExternTy, Inst, Local, MBinOp, MUnOp, MirFn, MirProgram, Runtim
 
 pub(crate) fn emit_sig(s: &mut String, prog: &MirProgram, f: &MirFn, f_ptr_params: &[bool]) {
     let small = (f.blocks.len() <= 3 && f.blocks.iter().map(|b| b.insts.len()).sum::<usize>() <= 32)
-        || super::rt::std_sqrt_kind(prog, f) != 0;
+        || f.is_sqrt();
     // The splitter copies static inline functions into every translation unit.
     let shared = prog.addr_taken_fns.binary_search_by_key(&f.id.0, |id| id.0).is_ok();
     let qual = if small && f.name != MirFn::TEST_THREAD && !shared && !is_self_recursive(f) { "static inline " } else { "static " };
@@ -33,15 +33,15 @@ pub(crate) fn emit_fn(s: &mut String, prog: &MirProgram, f: &MirFn, ptr_params: 
         return;
     }
     let info = analyze_fn(f, fpp);
-    let sk = if fpp.first() == Some(&false) { super::rt::std_sqrt_kind(prog, f) } else { 0 };
+    let sqrt = f.is_sqrt() && !fpp[0];
     emit_sig(s, prog, f, fpp);
     s.push_str("{\n");
     super::rt_proc::emit_std_proc_guard(s, f, fpp);
     if f.name == MirFn::TEST_THREAD { s.push_str(" static _Thread_local char key; return (uint64_t)(uintptr_t)&key;\n}\n"); return; }
     if f.intrinsic == Some(Intrinsic::Crc32Ieee) && !fpp[0] { super::crc32::emit_pclmul_guard(s, f.params[0], f.params[1], fpp[1]); }
-    if sk != 0 {
+    if sqrt {
         s.push_str("#if defined(__GNUC__) || defined(__clang__)\n ");
-        if sk == 2 {
+        if f.intrinsic == Some(Intrinsic::F64Sqrt) {
             s.push_str("double r=__builtin_sqrt(qq_as_f64("); push_reg(s, f.params[0]);
             s.push_str(")); if(QQ_UNLIKELY(r!=r)){ uint64_t q=0x7ff8000000000000ULL; __asm__(\"\":\"+r\"(q)); return q; } return qq_u64f(r);\n#else\n");
         } else {
@@ -86,7 +86,7 @@ pub(crate) fn emit_fn(s: &mut String, prog: &MirProgram, f: &MirFn, ptr_params: 
         if f.fallible { s.push_str(" return (qq_res){0,0};\n"); }
         else if f.returns_val { s.push_str(" return 0;\n"); }
     }
-    if sk != 0 { s.push_str("#endif\n"); }
+    if sqrt { s.push_str("#endif\n"); }
     s.push_str("}\n");
 }
 

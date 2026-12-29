@@ -147,12 +147,7 @@ struct RvInlSave:
  ty, off, reg uint[8]
  np byte[8]
 
-is_sqrt_fn(sm *Sema, fid uint) bool:
- f = sm.fns[fid]
- if f.recv != NO || f.par_n != 1 || f.fallible || f.req_n != 0 || f.ens_n != 0: return false
- if f.module >= sm.ctx.mods.len || !sm.ctx.mods[f.module].is_std: return false
- mn = sm.ctx.mods[f.module].name; pt = sm.fparams[f.par_s].ty
- (mn == "math" || mn == "std_math" || mn == "std/math") && pt == f.ret && ((pt == T_F64 && f.name == "sqrt") || (pt == T_F32 && f.name == "sqrt_f32"))
+is_sqrt_fn(sm *Sema,fid uint) bool: intrinsic.is_sqrt(sm.fns[fid].intrinsic)
 
 _inl_expr_ok(sm *Sema, id uint, budget *uint) bool:
  if id == NO: return true
@@ -235,7 +230,7 @@ can_inline_site(g *RGen, cur_fn, eid uint, ex Expr, ei, ci ExprInfo) bool uses m
  if g.a.bt.symbols: return false
  if ci.rk != RK_FN && ci.rk != RK_METHOD: return false
  fid = ci.r1; is_m = ci.rk == RK_METHOD; f = g.sm.fns[fid]
- if ex.ival != f.par_n || ei.ord_s != 0 || fstr.has_view(g.sm, ex): return false
+ if ex.ival!=f.par_n||ei.ord_s!=0||intrinsic.is_sqrt(f.intrinsic)||fstr.has_view(g.sm,ex): return false
  if drop_plan.expr_acts(g.sm, eid).1 > 0 || drop_plan.has_temp(g.sm, eid): return false
  if is_m && ci.r2 == 0 { base = g.sm.ctx.exprs[ex.a].a; if !g.sm.is_ptr(g.sm.einfo[base].ty) && bk_util.rval_root(g.sm, base) != NO: return false }
  can_inline_fn(g, cur_fn, fid, is_m)

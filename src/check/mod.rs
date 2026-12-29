@@ -234,15 +234,17 @@ pub struct FnSig {
 impl collect::Checker<'_> {
     fn check_intrinsic(&mut self, sig: &mut FnSig, decl: &FnDecl, tag: Intrinsic) {
         let t = &self.types;
+        let unary = |arg, ret| sig.ret == ret && matches!(sig.params.as_slice(), [(_, p, false)] if *p == arg);
         let (valid, expected) = match tag {
             Intrinsic::Crc32Ieee => (
                 sig.ret == t.u64_ && matches!(sig.params.as_slice(), [(_, c, false), (_, s, false)] if *c == t.u64_ && *s == t.str_),
                 "'@intrinsic(crc32_ieee)' requires '(uint, str) uint'",
             ),
-            Intrinsic::Utf8Valid => (
-                sig.ret == t.bool_ && matches!(sig.params.as_slice(), [(_, s, false)] if *s == t.str_),
-                "'@intrinsic(utf8_valid)' requires '(str) bool'",
-            ),
+            Intrinsic::Utf8Valid => (unary(t.str_, t.bool_), "'@intrinsic(utf8_valid)' requires '(str) bool'"),
+            Intrinsic::Bits64 => (unary(t.f64_, t.u64_) || unary(t.u64_, t.f64_), "'@intrinsic(bits64)' requires '(f64) uint' or '(uint) f64'"),
+            Intrinsic::F32Abs | Intrinsic::F32Sqrt => (unary(t.f32_, t.f32_), "expected '(f32) f32' for this intrinsic"),
+            Intrinsic::F64Abs | Intrinsic::F64Sqrt | Intrinsic::F64Trunc | Intrinsic::F64Floor | Intrinsic::F64Ceil | Intrinsic::F64Round =>
+                (unary(t.f64_, t.f64_), "expected '(f64) f64' for this intrinsic"),
         };
         if !self.modules[sig.module].is_std {
             self.diags.error("E012", decl.span, "'@intrinsic' is reserved for standard library functions");

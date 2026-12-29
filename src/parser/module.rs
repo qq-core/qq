@@ -115,11 +115,24 @@ impl Parser<'_> {
     fn parse_intrinsic(&mut self) -> Option<(Span, Intrinsic)> {
         let at = self.bump().span;
         self.bump();
-        let tag = match (&self.cur().kind, &self.peek(1).kind, &self.peek(2).kind) {
-            (TokKind::LParen, TokKind::Ident(s), TokKind::RParen) if s == "crc32_ieee" => Intrinsic::Crc32Ieee,
-            (TokKind::LParen, TokKind::Ident(s), TokKind::RParen) if s == "utf8_valid" => Intrinsic::Utf8Valid,
+        let (TokKind::LParen, TokKind::Ident(name), TokKind::RParen) = (&self.cur().kind, &self.peek(1).kind, &self.peek(2).kind) else {
+            self.diags.error("E012", at, "expected '@intrinsic(name)'");
+            return None;
+        };
+        let tag = match name.as_str() {
+            "crc32_ieee" => Intrinsic::Crc32Ieee,
+            "utf8_valid" => Intrinsic::Utf8Valid,
+            "f64_sqrt" => Intrinsic::F64Sqrt,
+            "f32_sqrt" => Intrinsic::F32Sqrt,
+            "f64_abs" => Intrinsic::F64Abs,
+            "f32_abs" => Intrinsic::F32Abs,
+            "f64_trunc" => Intrinsic::F64Trunc,
+            "f64_floor" => Intrinsic::F64Floor,
+            "f64_ceil" => Intrinsic::F64Ceil,
+            "f64_round" => Intrinsic::F64Round,
+            "bits64" => Intrinsic::Bits64,
             _ => {
-                self.diags.error("E012", at, "expected '@intrinsic(crc32_ieee)' or '@intrinsic(utf8_valid)'");
+                self.diags.error("E012", at, "unknown intrinsic");
                 return None;
             }
         };

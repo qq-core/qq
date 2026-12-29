@@ -41,9 +41,9 @@ abs_i(x int) uint: if x<0: 0-(x as uint) else: x as uint
 /// Returns the unsigned magnitude, even for the minimum signed integer.
 abs_i64(x int) uint: abs_i(x)
 /// IEEE-754 bit reinterpretation helpers.
-f64_bits(x f64) uint: bitcast<f64,uint>(x)
+@intrinsic(bits64) f64_bits(x f64) uint: bitcast<f64,uint>(x)
 /// Reinterprets all 64 bits as an IEEE 754 double, preserving the bit pattern.
-f64_from_bits(u uint) f64: bitcast<uint,f64>(u)
+@intrinsic(bits64) f64_from_bits(u uint) f64: bitcast<uint,f64>(u)
 /// Returns a quiet NaN.
 nan() f64: f64_from_bits(_QNAN)
 /// Returns positive infinity.
@@ -55,9 +55,9 @@ is_inf(x f64) bool: (f64_bits(x)&0x7fff_ffff_ffff_ffff)==_EXP
 /// Returns true for finite values, including subnormals and signed zero.
 is_finite(x f64) bool: (f64_bits(x)&_EXP)!=_EXP
 /// Clears the IEEE-754 sign bit (`abs_f(-0.0) == +0.0`).
-abs_f(x f64) f64: f64_from_bits(f64_bits(x)&0x7fff_ffff_ffff_ffff)
+@intrinsic(f64_abs) abs_f(x f64) f64: f64_from_bits(f64_bits(x)&0x7fff_ffff_ffff_ffff)
 /// Clears the sign bit, mapping negative zero to positive zero.
-abs(x f64) f64: abs_f(x)
+@intrinsic(f64_abs) abs(x f64) f64: abs_f(x)
 /// Combines the magnitude of `x` with the sign bit of `y`.
 copysign(x,y f64) f64: f64_from_bits((f64_bits(x)&0x7fff_ffff_ffff_ffff)|(f64_bits(y)&_SIGN))
 /// IEEE-754 `fmin` returns the smaller value, preferring negative zero and ignoring a single NaN.
@@ -67,17 +67,17 @@ max_f(a,b f64) f64: if a<b||a!=a: b elif a==0&&b==0: f64_from_bits(f64_bits(a)&f
 /// Clamps `x` to the inclusive bounds and preserves a NaN input.
 clamp_f(x,lo,hi f64) f64: if is_nan(x): x else: min_f(max_f(x,lo),hi)
 /// Rounds toward zero, preserving signed zero.
-trunc(x f64) f64:
+@intrinsic(f64_trunc) trunc(x f64) f64:
  b=f64_bits(x);e=(b>>52)&0x7ff
  if e>=1075: return x
  if e<1023: return f64_from_bits(b&_SIGN)
  f64_from_bits(b&(~((1<<(1075-e))-1)))
 /// Rounds down to an integer, preserving signed zero.
-floor(x f64) f64 {t=trunc(x);if t>x: t-1 else: t}
+@intrinsic(f64_floor) floor(x f64) f64 {t=trunc(x);if t>x: t-1 else: t}
 /// Rounds up to an integer, preserving signed zero.
-ceil(x f64) f64 {t=trunc(x);if t<x: t+1 else: t}
+@intrinsic(f64_ceil) ceil(x f64) f64 {t=trunc(x);if t<x: t+1 else: t}
 /// Rounds to the nearest integer, with ties away from zero.
-round(x f64) f64:
+@intrinsic(f64_round) round(x f64) f64:
  b=f64_bits(x);e=(b>>52)&0x7ff
  if e>=1075: return x
  if e<1022: return f64_from_bits(b&_SIGN)
@@ -86,7 +86,7 @@ round(x f64) f64:
  f64_from_bits((b+half)&(~((half<<1)-1)))
 /// Correctly rounded IEEE-754 square root (0.5-ULP RNE).
 /// Preserves `-0.0`, handles subnormals and returns a canonical qNaN on negatives or NaN.
-sqrt(x f64) f64:
+@intrinsic(f64_sqrt) sqrt(x f64) f64:
  b=f64_bits(x)
  if (b&~_SIGN)==0||b==_EXP: return x
  if b>_EXP: return nan()
@@ -100,7 +100,7 @@ sqrt(x f64) f64:
  while true {p=q+1;hi=umulh(p,p);if hi<nhi||(hi==nhi&&p*p<=nlo): q=p else: break}
  f64_from_bits((((eb+971)>>1)<<52)|(((q+1)>>1)&_MANT))
 /// Correctly-rounded IEEE-754 single-precision square root (zero double-rounding: 2*24+2 <= 53).
-sqrt_f32(x f32) f32: sqrt(x as f64) as f32
+@intrinsic(f32_sqrt) sqrt_f32(x f32) f32: sqrt(x as f64) as f32
 /// Natural exponential `e^(hi + lo)` with a small correction in `lo`.
 _exp2(hi,lo f64) f64:
  if hi!=hi: return hi
@@ -365,7 +365,7 @@ atan2(y,x f64) f64:
  r=atan(ay/ax)
  copysign(if x>0: r else: PI-r,y)
 /// Clears the IEEE-754 sign bit of a single-precision float and provides `f32` min, max, and clamp.
-abs_f32(x f32) f32: bitcast<word,f32>(bitcast<f32,word>(x)&0x7fff_ffff)
+@intrinsic(f32_abs) abs_f32(x f32) f32: bitcast<word,f32>(bitcast<f32,word>(x)&0x7fff_ffff)
 min_f32(a,b f32) f32: min_f(a as f64,b as f64) as f32
 max_f32(a,b f32) f32: max_f(a as f64,b as f64) as f32
 clamp_f32(x,lo,hi f32) f32:
