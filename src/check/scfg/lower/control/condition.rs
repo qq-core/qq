@@ -12,7 +12,7 @@ impl Lowered {
     pub(in crate::check::scfg::lower) fn unknown(place: u32) -> Self { Self { place, truth: None } }
 
     // Preserve both arms in the IR. Only a possible successor reaches the solver.
-    fn probe(self, first: u32, other: u32, on: bool) -> ScfgOp {
+    pub(super) fn probe(self, first: u32, other: u32, on: bool) -> ScfgOp {
         let branch = if let Some(value) = self.truth {
             let target = if value == on { first } else { other };
             jump(target, target)

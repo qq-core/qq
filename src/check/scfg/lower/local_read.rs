@@ -128,3 +128,28 @@ impl Walker<'_> {
         }
     }
 }
+
+pub(super) fn match_arm_truth(binding: &ArmBinding<'_>, value: Option<bool>) -> Option<bool> {
+    let (ArmBinding::Match(pat, _), Some(value)) = (binding, value) else { return None };
+    bool_pattern(pat, value)
+}
+
+fn bool_pattern(pat: &Pattern, value: bool) -> Option<bool> {
+    match pat {
+        Pattern::Bool(want) => Some(*want == value),
+        Pattern::Wild => Some(true),
+        Pattern::Or(parts) => {
+            let mut found = Some(false);
+            for part in parts {
+                match bool_pattern(part, value) {
+                    Some(true) => return Some(true),
+                    Some(false) => {},
+                    None => found = None,
+                }
+            }
+            found
+        }
+        // A named or numeric pattern needs its own value resolution.
+        _ => None,
+    }
+}

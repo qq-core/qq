@@ -329,6 +329,47 @@ main() int:
  0
 """
 
+    loan = """ n=1
+ p=&n
+"""
+    for name, signature, value, expected in (
+        ("constant_match", "()", "false", []),
+        ("runtime_match", "(c bool)", "c", [("E130", 7, 3)]),
+    ):
+        yield name, expected, f"""f{signature} uint:
+{loan} match {value}:
+  true: n+=1
+  false: _=n
+ *p
+"""
+    yield "match_named_pattern", [("E130", 8, 3)], f"""const NOPE bool=false
+f() uint:
+{loan} match false:
+  true | NOPE: n+=1
+  _: _=n
+ *p
+"""
+    cleanup = """mut tick=0
+struct Temp: n uint
+Temp.close() uses state: tick+=1
+check() uint uses state:
+ p=&tick
+"""
+    for name, patterns, expected in (
+        ("match_expression_order", "false | true", []),
+        ("match_live_cleanup", "true", [("E130", 7, 5)]),
+    ):
+        yield name, expected, cleanup + " v=match !true { " + patterns + ": 1, _: Temp{1}.n }\n v+*p\n"
+    yield "match_scrutinee_effect", [("E130", 8, 3)], """mut tick=0
+touch() bool uses state { tick+=1; true }
+check() uint uses state:
+ p=&tick
+ match touch() && false:
+  true: _=0
+  false: _=1
+ *p
+"""
+
 
 def check(binary, path, *, std=ROOT / "std"):
     process = subprocess.run([binary, "check", "--json", "--safety-cfg-cutover", path],

@@ -292,22 +292,22 @@ impl<'a> Walker<'a> {
             mut arms: impl ExactSizeIterator<Item = (&'a [StmtId], ArmBinding<'a>)>,
             dispatch: Dispatch, output: Option<Tail>) {
         let catch = matches!(dispatch, Dispatch::Catch(_));
-        let input = if let Dispatch::Catch(value) = dispatch {
-            MatchInput { source: value, value, temporary: false, projection: None }
+        let (input @ MatchInput { source, value: val, .. }, scrut_truth) = if let Dispatch::Catch(value) = dispatch {
+            (MatchInput { source: value, value, temporary: false, projection: None }, None)
         } else { self.match_input(scrut, arms.len() != 0) };
-        let MatchInput { source, value: val, .. } = input;
         let join = self.cfg.new_block();
+        let mut can_probe = true;
         while let Some((body, binding)) = arms.next() {
             let mark = self.mark();
             let yes = self.cfg.new_block();
             // Exhaustive matches cannot skip all arms. A catch still needs its success edge.
             let no = if arms.len() != 0 || catch { self.cfg.new_block() }
                 else if matches!(dispatch, Dispatch::Exhaustive) { yes } else { join };
-            let branch = jump(yes, no).data(SC_NO, source, SC_NO).flag(catch);
-            match site {
-                Ok(e) => self.expr_op(e, branch),
-                Err(s) => self.stmt_op(s, branch),
-            }
+            let truth = super::local_read::match_arm_truth(&binding, scrut_truth);
+            let skipped = (!can_probe || truth == Some(false)).then_some(self.temp_drops.len());
+            can_probe &= truth != Some(true);
+            let branch = Lowered { place: source, truth }.probe(yes, no, true).flag(catch);
+            match site { Ok(e) => self.expr_op(e, branch), Err(s) => self.stmt_op(s, branch) }
             self.block = yes;
             let span = match binding {
                 ArmBinding::Match(pat, span) => { self.bind_match_arm(pat, span, scrut, input); span }
@@ -315,6 +315,7 @@ impl<'a> Walker<'a> {
             };
             self.tail(body, output);
             self.leave_scope(mark, span);
+            if let Some(mark) = skipped { self.temp_drops.truncate(mark); }
             match site {
                 Ok(e) => self.expr_goto(join, e),
                 Err(s) if !self.closed() => self.goto(join, None, self.stmt_ref(s).1),
@@ -332,7 +333,7 @@ impl<'a> Walker<'a> {
     }
 
     // A discriminant read is not a payload move. Resolve any named place before an arm can shadow it.
-    fn match_input(&mut self, id: ExprId, has_arms: bool) -> MatchInput {
+    fn match_input(&mut self, id: ExprId, has_arms: bool) -> (MatchInput, Option<bool>) {
         let ty = self.c.ty_of(id);
         let owned = self.facts.moves(ty) && matches!(self.c.types.get(ty), Ty::Enum(_));
         let base = if owned { self.binding_base(id, ty) } else { id };
@@ -344,12 +345,12 @@ impl<'a> Walker<'a> {
                 else if self.cfg.ops.last().is_some_and(|op| op.kind == SC_COPY && op.origin_expr == base.0 && op.dst == value) {
                     Some((self.cfg.ops.len() - 1, usage))
                 } else { self.cfg.failed = true; None };
-            return MatchInput { source, value, temporary: false, projection };
+            return (MatchInput { source, value, temporary: false, projection }, None);
         }
-        let value = self.binding_value(id, true).place;
+        let Lowered { place: value, truth } = self.binding_value(id, true);
         let temporary = owned && has_arms && !self.cfg.failed && self.temp_drops.last().is_some_and(|&(_, p)| p == value);
         if temporary { self.temp_drops.pop(); }
-        MatchInput { source: value, value, temporary, projection: None }
+        (MatchInput { source: value, value, temporary, projection: None }, truth.filter(|_| ty == self.c.types.bool_))
     }
 
     fn bind_match_arm(&mut self, pat: &'a Pattern, span: Span, scrut: ExprId, input: MatchInput) {

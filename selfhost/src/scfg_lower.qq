@@ -255,18 +255,24 @@ _match(w *LowerWalk, scrut,s,n,dst,eid,sid uint, take bool, returning bool=false
  ty=if scrut<w.sm.einfo.len: w.sm.einfo[scrut].ty else: NO
  owned=ty<w.sm.tys.len && w.sm.tys[ty].kind==K_ENUM && is_move_ty(w.sm,ty)
  base=match_base(w,scrut,ty,owned)
- scr=if base==NO: _expr(w,scrut,take_binding(w,scrut)) else: _expr(w,base)
- input=match_input(w,base,scr,owned && n>0); source=input.source
- join=new_block(w); probe_blk=w.block
+ scr=if base==NO: _value(w,scrut,take_binding(w,scrut)) else: _value(w,base)
+ input=match_input(w,base,scr.place,owned&&n>0);source=input.source
+ truth=if ty==T_BOOL: scr.truth else: none
+ join=new_block(w);probe_blk=w.block;can_probe=true
  for i..n:
   ar=w.sm.ctx.arms[s+i]; body=new_block(w)
   nxt=if i+1<n: new_block(w) elif safety_util.match_is_exhaustive(w.sm,ty,s,n): body else: join
   w.block=probe_blk
-  if sid==NO: expr_op(w,SC_EXIT,SC_BRANCH,eid,NO,source,NO,ar.p_s,body,nxt,0)
-  else: stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,source,NO,ar.p_s,body,nxt,0)
+  yes=body;no=nxt;skipped=if can_probe: NO else: w.temp_drops.len
+  if hit=match_arm_truth(w.sm,ar,truth):
+   if hit {no=body;can_probe=false}
+   else {yes=nxt;skipped=w.temp_drops.len}
+  if sid==NO: expr_op(w,SC_EXIT,SC_BRANCH,eid,NO,source,NO,ar.p_s,yes,no,0)
+  else: stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,source,NO,ar.p_s,yes,no,0)
   w.block=body; dm=w.defers.len; lm=w.locals.len
   bind_match_arm(w,ar,scrut,input)
   _tail_copy(w,ar.b_s,ar.b_n,dst,eid,take,returning); _leave_scope(w,dm,lm,ar.line,ar.col)
+  if skipped!=NO: w.temp_drops.truncate(skipped)
   if !w.cfg.blocks[w.block].closed:
    if sid==NO: expr_goto(w,join,eid)
    else { st=w.sm.ctx.stmts[sid]; goto_blk(w,join,NO,st.file,st.line,st.col) }
