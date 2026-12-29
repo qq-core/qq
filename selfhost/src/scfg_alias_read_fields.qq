@@ -13,14 +13,15 @@ struct Scan:
 _plain(sm *Sema,ty uint) bool:
  ty<sm.tys.len&&ty!=T_ERR&&!is_view_ty(sm,ty)&&!is_owns_ty(sm,ty)&&!is_move_ty(sm,ty)
 
-_body_ready(sm *Sema,f const *FnInfo,n uint) bool:
+_body_ready(sm *Sema,fid,n uint) bool:
+ f const *FnInfo=&sm.fns[fid]
  if (n!=f.par_n||f.has_trust||f.has_arena_trust||f.fallible||
-  (safety_util.fn_eff(*f)& ~(EFF_ALLOC|EFF_DIV))!=0||!_plain(sm,f.ret)||f.body_n==0||f.req_n!=0||f.ens_n!=0):
+  (safety_util.fn_eff(*f)& ~(EFF_ALLOC|EFF_DIV))!=0||f.body_n==0||f.req_n!=0||f.ens_n!=0):
   return false
  for i .. n:
   p=sm.fparams[f.par_s+i]
   if p.use_fields||p.has_def: return false
- true
+ _plain(sm,f.ret)
 
 _block(w *Scan,s,n uint) bool:
  if n>w.remaining: return false
@@ -109,7 +110,7 @@ _call(w *Scan,id,n uint) bool:
  if ci.r2==1||callee.kind!=EK_FIELD: return false
  if !_formal(w,callee.a): return _expr(w,callee.a)
  // A read-only concrete method on the whole formal contributes its own field mask.
- if f.recv!=w.sid||(cs.mut_p|cs.scalar_mut|cs.close_p|cs.reset_p)!=0||!_body_ready(sm,&f,n): return false
+ if f.recv!=w.sid||(cs.mut_p|cs.scalar_mut|cs.close_p|cs.reset_p)!=0||!_body_ready(sm,ci.r1,n): return false
  for i .. n:
   ty=sm.fparams[f.par_s+i].ty
   if !_plain(sm,ty): return false
@@ -119,8 +120,8 @@ _call(w *Scan,id,n uint) bool:
  w.formal=saved
  ok
 
-_actual(sm *Sema,ex const *Expr,n,i,eid uint) uint:
- if i>=n||sm.ctx.cargs[ex.d+i].val!=eid||eid>=sm.ctx.exprs.len: return NO
+_actual(sm const *Sema,start,n,i,eid uint) uint:
+ if i>=n||sm.ctx.cargs[start+i].val!=eid||eid>=sm.ctx.exprs.len: return NO
  a=sm.ctx.exprs[eid]
  if a.kind!=EK_ADDROF||a.a>=sm.einfo.len: return NO
  sm.einfo[a.a].ty
@@ -131,9 +132,9 @@ pkg mask(sm *Sema,sum const *ScfgSum,call,read,ri,write,wi uint,mutates bool) ui
  if ce.rk!=RK_FN||ce.r1>=sm.fns.len: return NO
  f=sm.fns[ce.r1]
  n=sm.ctx.explicit_args(&ex)
- if f.recv!=NO||!_body_ready(sm,&f,n): return NO
- rt=_actual(sm,&ex,n,ri,read)
- wt=_actual(sm,&ex,n,wi,write)
+ if f.recv!=NO||!_body_ready(sm,ce.r1,n): return NO
+ rt=_actual(sm,ex.d,n,ri,read)
+ wt=_actual(sm,ex.d,n,wi,write)
  if rt>=sm.tys.len||wt>=sm.tys.len: return NO
  r=safety_util.arg_to_param(sm,call,ri)
  w=safety_util.arg_to_param(sm,call,wi)
