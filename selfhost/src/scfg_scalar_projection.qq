@@ -61,8 +61,9 @@ _formal_index(sm const *Sema,start,n uint,name str) uint:
   if sm.fparams[start+i].name==name: return i
  NO
 
-_block_name(w *Scan,name str):
- i=_formal_index(w.sm,w.par_s,w.states.len,name)
+_block_name(w *Scan,sid uint,second bool=false):
+ st const *Stmt=&w.sm.ctx.stmts[sid]
+ i=_formal_index(w.sm,w.par_s,w.states.len,if second: st.s2 else: st.s)
  if i!=NO: w.states[i]=_BLOCKED
 
 _projection(w *Scan,eid uint) uint:
@@ -213,8 +214,7 @@ _block(w *Scan,s,n uint,observe_tail bool,depth uint) uses alloc:
   elif k in SK_DECL,SK_USE:
    copied=k==SK_DECL&&sid<sm.sinfo.len&&_scalar(sm,sm.sinfo[sid].var_ty)
    _expr(w,if k==SK_DECL: st.b else: st.a,copied,next)
-   idx=_formal_index(sm,w.par_s,w.states.len,st.s)
-   if idx!=NO: w.states[idx]=_BLOCKED
+   _block_name(w,sid)
   elif k==SK_RETURN: _expr(w,st.a,_scalar(sm,w.ret),next)
   elif k==SK_FAIL: _expr(w,st.a,false,next)
   elif k==SK_GUARD:
@@ -228,13 +228,13 @@ _block(w *Scan,s,n uint,observe_tail bool,depth uint) uses alloc:
    _block(w,st.b,st.c,true,next)
   elif k==SK_FOR_RANGE:
    if st.f!=0 {w.unsupported=true;return}
-   _block_name(w,st.s)
+   _block_name(w,sid)
    _expr(w,st.a,true,next);_expr(w,st.b,true,next);_expr(w,st.filter as uint,true,next)
    _block(w,st.c,st.d,true,next)
   elif k==SK_FOR_ITER:
    if st.f!=0 {w.unsupported=true;return}
-   _block_name(w,st.s)
-   if st.flag: _block_name(w,st.s2)
+   _block_name(w,sid)
+   if st.flag: _block_name(w,sid,true)
    _expr(w,st.a,false,next);_expr(w,st.b,true,next)
    _block(w,st.c,st.d,true,next)
   elif !(k in SK_BREAK,SK_CONT): w.unsupported=true

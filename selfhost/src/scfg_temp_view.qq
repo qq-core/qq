@@ -61,11 +61,15 @@ _typed(f const *FnInfo) bool:
 
 _plain(f const *FnInfo) bool: _typed(f)&&((f.decl_eff|f.inf_eff)&EFF_STATE)==0
 
-_sdk_buffer(sm *Sema,f const *FnInfo) bool:
- f.recv==NO&&!f.fallible&&f.err_n==0&&view_coerce.is_str_buf_ty(sm,f.ret)&&sm.tys[f.ret].kind==K_STRUCT&&sm.structs[sm.tys[f.ret].a].module==f.module
+_sdk_buffer(sm *Sema,fid uint) bool:
+ f const *FnInfo=&sm.fns[fid]
+ if f.recv!=NO||f.fallible||f.err_n!=0: return false
+ ty=f.ret;owner=f.module
+ view_coerce.is_str_buf_ty(sm,ty)&&sm.tys[ty].kind==K_STRUCT&&sm.structs[sm.tys[ty].a].module==owner
 
-_constructor(sm *Sema,f const *FnInfo) bool:
- if !_sdk_buffer(sm,f): return false
+_constructor(sm *Sema,fid uint) bool:
+ if !_sdk_buffer(sm,fid): return false
+ f const *FnInfo=&sm.fns[fid]
  (f.name=="buf_new"&&f.par_n==0)||(f.name=="buf_with_cap"&&f.par_n==1&&sm.fparams[f.par_s].ty==T_U64)
 
 _buffer_push(sm *Sema,f const *FnInfo,base uint) bool:
@@ -119,8 +123,7 @@ _value(p *Coverage,id uint) bool:
  if k==EK_CALL&&ex.ival==0:
   ci=sm.einfo[ex.a];fid=ci.r1
   if ci.rk!=RK_FN||!_direct(sm,id,id,fid,0)||!_scanned(sm,fid): return false
-  f=sm.fns[fid]
-  return _constructor(sm,&f)
+  return _constructor(sm,fid)
  if k==EK_CALL&&ex.ival==1:
   arg=sm.ctx.cargs[ex.d].val
   return _value(p,arg)&&_call(p,id,ex.a,arg)
@@ -145,9 +148,9 @@ _call(p *Coverage,id,callee,arg uint) bool:
  if f.fallible||f.err_n!=0||!_argument(sm,arg,param): return false
  // The only raw operation on a forwarded string is a resolved SDK copy.
  if ci.rk==RK_METHOD: return _buffer_push(sm,&f,sm.ctx.exprs[callee].a)
- if _constructor(sm,&f): return true
+ if _constructor(sm,fid): return true
  if !_plain(&f)||!_readable(sm,param): return false
- result=f.ret==T_VOID||(sm.tys[f.ret].kind in K_BOOL,K_INT,K_FLOAT)||(_sdk_buffer(sm,&f)&&f.name=="buf_from")
+ result=f.ret==T_VOID||(sm.tys[f.ret].kind in K_BOOL,K_INT,K_FLOAT)||(_sdk_buffer(sm,fid)&&f.name=="buf_from")
  result&&_block(p,f.body_s,f.body_n)
 
 pkg accepts(sm *Sema,sum const *ScfgSum,call,argument,fid,slot uint) bool:
@@ -187,7 +190,7 @@ pkg producer(sm *Sema,sum const *ScfgSum,item uint) bool:
     for j..a.b: if sm.ctx.exprs[sm.ctx.ids[a.a+j]].kind!=EK_STR: return false
    continue
   if !_argument(sm,arg,pt)||!_value(&p,arg): return false
- if _constructor(sm,&f): return true
+ if _constructor(sm,fid): return true
  if !_plain(&f): return false
  for i..f.par_n:
   if !_readable(sm,sm.fparams[f.par_s+i].ty): return false
