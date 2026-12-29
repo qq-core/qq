@@ -19,7 +19,9 @@ _add(sp *Pool,out *Vec<str>,raw,field str,err *str,is_dir bool=false) bool uses 
  seen=map.str_new()
  for s in vals:
   valid=if is_dir: c_link.valid_link_dir(s) else: c_link.valid_link_lib(s)
-  if valid&&(field in "pkg_config","pkg_config_headers"): valid=s[0]!='_'&&str.is_alnum(s[0])
+  if valid&&(field in "pkg_config","pkg_config_headers"):
+   // pkg-config treats a .pc suffix as a request to open a file directly.
+   valid=s[0]!='_'&&str.is_alnum(s[0])&&(s.len<3||!str.eq_ignore_ascii(s[s.len-3..],".pc"))
   if !valid { *err=join3(sp,"link_bad_",field,join2(sp,":",s));return false}
   if seen.has(s)&&(field!="libs"||out.len==0||out[out.len-1]==s):
    *err=join3(sp,"link_duplicate_",field,join2(sp,":",s))

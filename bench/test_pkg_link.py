@@ -356,7 +356,7 @@ def check_dev_link(qq):
             raise AssertionError("a static test audit executed pkg-config")
 
 
-def check_config_flags(qq):
+def check_config_flags(qq, qqc):
     with link_directory("qq-link-flags-") as root:
         env = link_env(root)
         (root / "qq.toml").write_text('[link]\npkg_config = ["untrusted"]\n')
@@ -387,6 +387,20 @@ def check_config_flags(qq):
         if not marker.exists():
             raise AssertionError("build did not query pkg-config")
 
+        marker.unlink()
+        (root / "bridge.c").write_text("int bridge(void) { return 0; }\n")
+        for field, name in (("pkg_config", "db.pc"), ("pkg_config_headers", "db.Pc")):
+            (root / "qq.toml").write_text(f'[link]\nc_sources = ["bridge.c"]\n{field} = ["{name}"]\n')
+            error = f"link_bad_{field}:{name}"
+            for cmd in (["pkg-verify", "--json"], ["safety", "--json", "src/main.qq"]):
+                result = run(qq, cmd, root, bad_env, 1)
+                if error not in result.stdout:
+                    raise AssertionError((cmd, result.stdout))
+            for driver in (qq, qqc):
+                result = run(driver, ["build", "-t", "native", "-o", str(root / "bad")], root, bad_env, 1)
+                if marker.exists() or error not in result.stderr:
+                    raise AssertionError((driver, field, result.stderr))
+
 
 def check(qq: Path, qqc: Path) -> None:
     pkg_config = shutil.which("pkg-config")
@@ -406,7 +420,7 @@ def check(qq: Path, qqc: Path) -> None:
     check_dependency_grants(qq)
     check_unlocked(qq, qqc)
     check_dev_link(qq)
-    check_config_flags(qq)
+    check_config_flags(qq, qqc)
 
     from test_pkg_config_fallback import check as check_fallback
     from test_pkg_bundle_edges import check as check_bundle_edges

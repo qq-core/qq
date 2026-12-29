@@ -26,7 +26,11 @@ struct Spec {
 }
 
 fn valid_config(name: &str) -> bool {
-    name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) && valid_lib(name)
+    // pkg-config treats a .pc suffix as a request to open a file directly.
+    let bytes = name.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        && valid_lib(name)
+        && !bytes.last_chunk::<3>().is_some_and(|ext| ext.eq_ignore_ascii_case(b".pc"))
 }
 
 fn parse(text: &str) -> Result<Option<Spec>, String> {
