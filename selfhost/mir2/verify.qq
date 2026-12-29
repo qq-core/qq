@@ -3,7 +3,8 @@ import ir.*
 import types.*
 import verify_graph.*
 import signatures: Signatures,BY_VALUE,SHARED,MUTABLE,VIEW_MUTABLE
-import storage: Storage,known_type,OPTIONAL
+import storage: Storage,known_type,OPTIONAL,is_owner
+import verify_owner
 import verify_place
 import verify_view
 import verify_call
@@ -65,7 +66,9 @@ _instruction(m const *Mir,b Block,v Inst,id uint,table ?const *Signatures,layout
   CALL_INDIRECT: verify_call.indirect(m,b,v,id,layouts)
   _: _binary(m,b,v,id)
 
-_needs_location(v Inst) bool: v.op in REM,CALL,VIEW_CALL,CALL_INDIRECT,PLACE_INDEX,VIEW_RANGE||(v.op==DIV&&!floating(v.ty))
+_needs_location(v Inst) bool:
+ if v.op==DIV: return !floating(v.ty)
+ v.op in REM,CALL,VIEW_CALL,CALL_INDIRECT,PLACE_INDEX,VIEW_RANGE,OWNER_DROP
 
 // Entry starts with no initialized slots. Stores extend the facts and every
 // edge justifies the target's witnesses. Replay needs no fixed point.
@@ -74,7 +77,11 @@ _blocks(m const *Mir,params const []uint=[],modes const []byte=[],
  use initialized=vec.zeros<uint>(m.slots.len)
  for id,b in m.blocks:
   stamp=id+1
-  for j in 0..b.init.count: initialized[m.init_slots[b.init.first+j]]=stamp
+  live=0 as uint
+  for j in 0..b.init.count:
+   slot=m.init_slots[b.init.first+j]
+   initialized[slot]=stamp
+   if is_owner(m.slots[slot],layouts): live++
   for k in b.first..b.end:
    v=m.code[k]
    if !location_valid(v.loc)||(_needs_location(v)&&v.loc.line==0):
@@ -86,9 +93,13 @@ _blocks(m const *Mir,params const []uint=[],modes const []byte=[],
    elif (if param: id!=0&&v.op==VIEW_PARAM else: verify_view.handles(v.op)):
     if issue=verify_view.replay(m,b,v,k,params,modes,layouts,initialized[..],stamp):
      return Failure{=issue block=id at=k}
+   elif !param&&(v.op in OWNER_INIT,OWNER_MOVE,OWNER_DROP):
+    after=verify_owner.replay(m,b,v,k,layouts,initialized[..],stamp,live) else:
+     return Failure{issue=Issue.ownership block=id at=k}
+    live=after
    elif !_instruction(m,b,v,k,table,layouts,id,initialized[..],modes,orders):
     return Failure{issue=Issue.instruction block=id at=k}
-  if error=term(m,b,id,initialized[..],modes,table,layouts,orders,view_from): return error
+  if error=term(m,b,id,initialized[..],modes,table,layouts,orders,view_from,live): return error
  reachable(m)
 
 /// Check an immutable body immediately before code generation.
@@ -97,11 +108,14 @@ check(m const *Mir,layouts ?const *Storage=none) ?Failure uses alloc:
  _blocks(m,layouts=layouts)
 
 _declaration(m const *Mir,params const []uint,result uint,layouts ?const *Storage,
- fallible bool=false,modes const []byte=[]) ?Failure:
+ fallible bool=false,modes const []byte=[],fid uint=~0,table ?const *Signatures=none) ?Failure:
  if m.result!=result||m.fallible!=fallible: return Failure{issue=Issue.signature block=~0}
  entry=m.blocks[0]
  scalar_count=0
  for i,ty in params:
+  if is_owner(ty,layouts):
+   if !verify_owner.declared(ty,layouts,table,receiver=fid): return Failure{issue=Issue.signature block=0 at=i}
+   continue
   if i < modes.len&&modes[i]!=BY_VALUE:
    mode=modes[i]
    if mode>VIEW_MUTABLE||ty==PTR||!known_type(ty,layouts,(mode in SHARED,MUTABLE)):
@@ -126,18 +140,18 @@ check_for(m const *Mir,params const []uint,result uint,layouts ?const *Storage=n
 /// Check the body and its calls against the same checked declaration table.
 check_body(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage=none,
  orders ?const *Orders=none) ?Failure uses alloc:
- if error=shape(m,layouts): return error
+ if error=shape(m,layouts,table): return error
  decl=table.lookup(fid) else: return Failure{issue=Issue.signature block=~0}
  a=decl.params.first
  params=table.param_types[a..a+decl.params.count]
  modes=table.param_modes[a..a+decl.params.count]
- if error=_declaration(m,params,decl.result,layouts,decl.fallible,modes): return error
+ if error=_declaration(m,params,decl.result,layouts,decl.fallible,modes,fid,table): return error
  _replay(m,params,modes,table,layouts,orders,decl.view_from)
 
 /// Check initialization code with a void, nonfallible ABI and no formals.
 check_startup(m const *Mir,table const *Signatures,layouts ?const *Storage=none,
  orders ?const *Orders=none) ?Failure uses alloc:
- if error=shape(m,layouts): return error
+ if error=shape(m,layouts,table): return error
  if error=_declaration(m,[],VOID,layouts): return error
  _replay(m,[],[],table,layouts,orders,none)
 

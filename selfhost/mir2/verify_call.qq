@@ -161,6 +161,7 @@ pkg result(m const *Mir,b Block,record,limit uint,table const *Signatures,layout
  borrowed=0
  for i in 0..a.count:
   formal=s.params.first+i
+  if storage.is_owner(table.param_types[formal],layouts): return none
   if table.param_modes[formal]==BY_VALUE:
    ty=prior_abi_type(m,b,m.args[a.first+i],limit)
    if ty==VOID||ty!=table.param_types[formal]: return none

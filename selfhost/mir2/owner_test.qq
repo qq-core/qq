@@ -1,0 +1,282 @@
+import ir.*
+import types: U64,U8,BOOL,VOID,PTR,ERROR_TAG
+import signatures: Signatures,BY_VALUE,SHARED,MUTABLE,VIEW_SHARED,VIEW_MUTABLE
+import storage: Storage
+import verify
+import verify_graph: Issue
+import liveness
+
+_at() SourceLoc: SourceLoc{line=5 col=3}
+
+_reject(m const *Mir,table const *Signatures,layout const *Storage,issue Issue,block,at uint) uses alloc:
+ f=verify.check_body(m,table,0,layout) else:
+  assert(false)
+  return
+ assert(f.issue==issue&&f.block==block&&f.at==at)
+
+_change(m *Mir,s const *Signatures,l const *Storage,k uint,v Inst,issue Issue=Issue.ownership) uses alloc:
+ original=m.code[k]
+ m.code[k]=v
+ _reject(m,s,l,issue,0,k)
+ m.code[k]=original
+
+test "a field remains readable only through the live owner and its scalar survives cleanup":
+ use layout=Storage{}
+ ty=layout.owner([U64,U8],1) else:
+  assert(false)
+  return
+ use table=signatures.new(4)
+ table.define(0,[U8,U64],U64)
+ assert(table.define_borrows(1,[ty],[MUTABLE],VOID))
+ assert(table.define_borrows(2,[U64],[SHARED],VOID))
+ assert(table.define_borrows(3,[ty],[SHARED],VOID))
+ use m=Mir{result=U64}
+ block=m.start([U8,U64])
+ a=m.slot(ty)
+ b=m.slot(ty)
+ x=m.root(a)
+ y=m.root(b)
+ old=m.place(PLACE_FIELD,Place{root=a ty=U64 base=x},_at())
+ field=m.place(PLACE_FIELD,Place{root=b ty=U64 base=y},_at())
+ init=m.owner_init(x,[1,0],_at())
+ move=m.add(Inst{op=OWNER_MOVE x=y y=x loc=_at()})
+ write=m.add(Inst{op=STORE x=field y=1})
+ call=m.call(2,VOID,[field],_at(),borrow_order=[0])
+ read=m.add(Inst{op=LOAD ty=U64 x=field})
+ drop=m.add(Inst{op=OWNER_DROP x=y y=1 loc=_at()})
+ m.finish(block,Term{kind=RET value=read})
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ life=liveness.measure(&m,&layout) else:
+  assert(false)
+  return
+ assert(life[0].last==init&&life[1].last==write)
+ assert(life[x].last==move&&life[y].last==drop)
+ assert(life[read].first_call==drop&&life[read].last==m.blocks[0].end)
+ _change(&m,&table,&layout,init,Inst{op=OWNER_INIT x=x y=~0})
+ _change(&m,&table,&layout,init,Inst{op=OWNER_INIT x=old})
+ _change(&m,&table,&layout,init,Inst{op=ZERO x=x})
+ _change(&m,&table,&layout,move,Inst{op=COPY x=y y=x})
+ _change(&m,&table,&layout,move,Inst{op=CAPTURE x=x})
+ _change(&m,&table,&layout,move,Inst{op=ARG_COPY x=y})
+ _change(&m,&table,&layout,move,Inst{op=OWNER_INIT x=x})
+ _change(&m,&table,&layout,move,Inst{op=OWNER_MOVE x=x y=x})
+ _change(&m,&table,&layout,move,Inst{op=OWNER_MOVE x=x y=y})
+ _change(&m,&table,&layout,write,Inst{op=STORE x=old y=1},Issue.uninitialized_store)
+ _change(&m,&table,&layout,read,Inst{op=LOAD ty=U64 x=old},Issue.uninitialized_load)
+ _change(&m,&table,&layout,drop,Inst{op=OWNER_DROP x=y y=1},Issue.location)
+ _change(&m,&table,&layout,drop,Inst{op=OWNER_DROP x=x y=1 loc=_at()})
+ _change(&m,&table,&layout,drop,Inst{op=OWNER_DROP x=y y=3 loc=_at()})
+ m.args[0]=0
+ _reject(&m,&table,&layout,Issue.ownership,0,init)
+ m.args[0]=init
+ _reject(&m,&table,&layout,Issue.ownership,0,init)
+ m.args[0]=1
+ m.args[2]=old
+ _reject(&m,&table,&layout,Issue.instruction,0,call)
+ m.args[2]=y
+ m.calls[0].callee=1
+ _reject(&m,&table,&layout,Issue.instruction,0,call)
+ m.calls[0].callee=2
+ m.args[2]=field
+ stale=m.add(Inst{op=LOAD ty=U64 x=field})
+ _reject(&m,&table,&layout,Issue.uninitialized_load,0,stale)
+ _change(&m,&table,&layout,stale,Inst{op=OWNER_DROP x=y y=1 loc=_at()})
+
+test "an owner uses one nonfallible borrowed cleanup with the exact nominal type":
+ use layout=Storage{}
+ ty=layout.owner([U64],1) else:
+  assert(false)
+  return
+ twin=layout.owner([U64],2) else:
+  assert(false)
+  return
+ assert(layout.owner([ty],1)==none&&layout.owner([PTR],1)==none)
+ assert(layout.record([ty])==none&&layout.array(ty,3)==none&&layout.optional(ty)==none)
+ use table=signatures.new(3)
+ table.define(0,[U64],VOID)
+ use m=Mir{}
+ entry=m.start([U64])
+ slot=m.slot(ty)
+ root=m.root(slot)
+ _=m.owner_init(root,[0],_at())
+ _=m.add(Inst{op=OWNER_DROP x=root y=1 loc=_at()})
+ m.finish(entry,Term{kind=RET})
+ _reject(&m,&table,&layout,Issue.ownership,~0,0)
+ for mode in [BY_VALUE,VIEW_SHARED,VIEW_MUTABLE]:
+  assert(table.define_borrows(1,[ty],[mode],VOID))
+  _reject(&m,&table,&layout,Issue.ownership,~0,0)
+ assert(table.define_borrows(1,[twin],[SHARED],VOID))
+ _reject(&m,&table,&layout,Issue.ownership,~0,0)
+ assert(table.define_borrows(1,[ty],[SHARED],U64))
+ _reject(&m,&table,&layout,Issue.ownership,~0,0)
+ assert(table.define_borrows(1,[ty],[SHARED],VOID,fallible=true))
+ _reject(&m,&table,&layout,Issue.ownership,~0,0)
+ assert(table.define_borrows(1,[ty],[SHARED],VOID))
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ assert(table.define_borrows(2,[twin],[MUTABLE],VOID))
+ other=m.slot(twin)
+ dst=m.root(other)
+ _=m.add(Inst{op=OWNER_INIT x=root})
+ wrong=m.add(Inst{op=OWNER_MOVE x=dst y=root})
+ _reject(&m,&table,&layout,Issue.ownership,0,wrong)
+ use receiver=Mir{}
+ id=receiver.start([])
+ base=receiver.arg_place(0,ty)
+ field=receiver.place(PLACE_FIELD,Place{root=0 ty=U64 base=base formal=true},_at())
+ _=receiver.add(Inst{op=LOAD ty=U64 x=field})
+ receiver.finish(id,Term{kind=RET})
+ assert(verify.check_body(&receiver,&table,1,&layout)==none)
+ table.define(1,[ty],VOID)
+ assert(verify.check_body(&receiver,&table,1,&layout)!=none)
+ assert(verify.check_for(&receiver,[ty],VOID,&layout)!=none)
+
+test "each invoke arm carries the independent owner and failure invalidates the output":
+ use layout=Storage{}
+ ty=layout.owner([U64],1) else:
+  assert(false)
+  return
+ record=layout.record([U64]) else:
+  assert(false)
+  return
+ use table=signatures.new(3)
+ table.define(0,[U64],VOID,fallible=true)
+ assert(table.define_borrows(1,[ty],[SHARED],VOID))
+ table.define(2,[],record,fallible=true)
+ use m=Mir{fallible=true}
+ entry=m.start([U64])
+ output=m.slot(record)
+ owned=m.slot(ty)
+ ordinary=m.root(output)
+ root=m.root(owned)
+ _=m.add(Inst{op=ZERO x=ordinary})
+ _=m.owner_init(root,[0],_at())
+ ok=m.edge(1,[])
+ fail_edge=m.edge(2,[])
+ invoke=m.invoke(2,[],ok,fail_edge,_at(),result_slot=output)
+ m.finish(entry,invoke)
+ success=m.start([])
+ m.set_init(success,[output,owned])
+ a=m.root(owned)
+ _=m.add(Inst{op=OWNER_DROP x=a y=1 loc=_at()})
+ m.finish(success,Term{kind=RET})
+ error=m.start([ERROR_TAG])
+ m.set_init(error,[owned])
+ tag=m.blocks[error].first
+ b=m.root(owned)
+ last=m.add(Inst{op=OWNER_DROP x=b y=1 loc=_at()})
+ m.finish(error,Term{kind=RET_ERROR value=tag})
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ life=liveness.measure(&m,&layout) else:
+  assert(false)
+  return
+ assert(life[tag].first_call==last&&life[tag].last==m.blocks[error].end)
+ m.set_init(error,[])
+ _reject(&m,&table,&layout,Issue.ownership,entry,1)
+ m.set_init(error,[output,owned])
+ _reject(&m,&table,&layout,Issue.edge_init,entry,1)
+ m.set_init(error,[owned,owned])
+ _reject(&m,&table,&layout,Issue.init_witness,error,1)
+ m.set_init(error,[owned])
+ m.set_init(success,[output])
+ _reject(&m,&table,&layout,Issue.ownership,entry,0)
+ m.set_init(success,[owned])
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ m.code[last]=Inst{op=LIT ty=U64}
+ _reject(&m,&table,&layout,Issue.ownership,error,m.blocks[error].end)
+ m.blocks[error].term=Term{kind=TRAP value=TRAP_UNHANDLED_ERR loc=_at()}
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ m.blocks[error].term=Term{kind=RET}
+ _reject(&m,&table,&layout,Issue.ownership,error,m.blocks[error].end)
+
+test "a cyclic owner witness preserves exact roots even when the live count stays fixed":
+ use layout=Storage{}
+ ty=layout.owner([U64],1) else:
+  assert(false)
+  return
+ use table=signatures.new(2)
+ table.define(0,[U64,BOOL],VOID)
+ assert(table.define_borrows(1,[ty],[MUTABLE],VOID))
+ use m=Mir{}
+ entry=m.start([U64,BOOL])
+ a=m.slot(ty)
+ b=m.slot(ty)
+ first=m.root(a)
+ _=m.owner_init(first,[0],_at())
+ start=m.edge(1,[1])
+ m.finish(entry,Term{kind=JUMP yes=start})
+ body=m.start([BOOL])
+ m.set_init(body,[a])
+ cond=m.blocks[body].first
+ left=m.root(a)
+ right=m.root(b)
+ _=m.add(Inst{op=OWNER_MOVE x=right y=left})
+ back=m.add(Inst{op=OWNER_MOVE x=left y=right})
+ again=m.edge(1,[cond])
+ exit=m.edge(2,[])
+ m.finish(body,Term{kind=BRANCH value=cond yes=again no=exit})
+ done=m.start([])
+ m.set_init(done,[a])
+ final=m.root(a)
+ _=m.add(Inst{op=OWNER_DROP x=final y=1 loc=_at()})
+ m.finish(done,Term{kind=RET})
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ m.set_init(done,[])
+ _reject(&m,&table,&layout,Issue.ownership,body,1)
+ m.set_init(done,[a])
+ m.code[back]=Inst{op=LIT ty=U64}
+ _reject(&m,&table,&layout,Issue.edge_init,body,0)
+ m.code[back]=Inst{op=OWNER_DROP x=right y=1 loc=_at()}
+ _reject(&m,&table,&layout,Issue.edge_init,body,0)
+
+test "owner fields retain their own arity across a following call":
+ use layout=Storage{}
+ ty=layout.owner([U64,U64],1) else:
+  assert(false)
+  return
+ use table=signatures.new(3)
+ table.define(0,[U64,U64],VOID)
+ assert(table.define_borrows(1,[ty],[SHARED],VOID))
+ table.define(2,[U64],VOID)
+ for width in 1..4:
+  use m=Mir{}
+  entry=m.start([U64,U64])
+  slot=m.slot(ty)
+  root=m.root(slot)
+  items=[0 as uint,1,~0]
+  init=m.owner_init(root,items[..width],_at())
+  _=m.add(Inst{op=OWNER_DROP x=root y=1 loc=_at()})
+  _=m.call(2,VOID,[1],_at())
+  m.finish(entry,Term{kind=RET})
+  if width!=2:
+   _reject(&m,&table,&layout,Issue.ownership,0,init)
+   continue
+  assert(verify.check_body(&m,&table,0,&layout)==none)
+  m.initializers[0].first=~0
+  _reject(&m,&table,&layout,Issue.ownership,0,init)
+
+test "a returned shared view lives across cleanup of an unrelated owner":
+ use layout=Storage{}
+ ty=layout.owner([U64],1) else:
+  assert(false)
+  return
+ use table=signatures.new(3)
+ assert(table.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],VOID,view_from=0))
+ assert(table.define_borrows(1,[ty],[MUTABLE],VOID))
+ assert(table.define_borrows(2,[U8],[VIEW_SHARED],VOID,view_from=0))
+ use m=Mir{}
+ slot=m.slot(ty)
+ entry=m.start([U64])
+ root=m.root(slot)
+ _=m.owner_init(root,[0],_at())
+ d=View{element=U8 formal=true read_only=true}
+ src=m.view(VIEW_ARG,d)
+ d.base=src
+ next=m.view_call(2,[src],d,_at(),[0])
+ m.finish(entry,Term{kind=RET_VIEW value=next})
+ _reject(&m,&table,&layout,Issue.ownership,entry,m.code.len)
+ cleanup=m.add(Inst{op=OWNER_DROP x=root y=1 loc=_at()})
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ use life=liveness.measure(&m,&layout) else:
+  assert(false)
+  return
+ assert(life[root].first_call==next&&life[next].first_call==cleanup&&life[next].last==m.code.len)

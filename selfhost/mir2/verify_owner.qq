@@ -1,0 +1,49 @@
+/// Each live owner is a local slot with a checked nominal cleanup declaration.
+import ir.*
+import types: VOID
+import storage: Storage,OWNER
+import signatures: Signatures,SHARED,MUTABLE
+
+pkg declared(ty uint,layouts ?const *Storage,table ?const *Signatures,receiver ?uint=none) bool:
+ storage=layouts else: return false
+ signatures=table else: return false
+ layout=storage.lookup(ty) else: return false
+ if layout.kind!=OWNER: return false
+ if fid=receiver:
+  if layout.element!=fid: return false
+ sig=signatures.lookup(layout.element) else: return false
+ if sig.fallible||sig.result!=VOID||sig.params.count!=1||sig.reference_type!=0: return false
+ i=sig.params.first
+ signatures.param_types[i]==ty&&(signatures.param_modes[i] in SHARED,MUTABLE)
+
+_root(m const *Mir,b Block,value,limit uint) ?Place:
+ p=prior_place(m,b,value,limit) else: return none
+ if m.code[value].op!=PLACE_ROOT: return none
+ p
+
+pkg replay(m const *Mir,b Block,v Inst,id uint,layouts ?const *Storage,
+ initialized []uint,stamp,live uint) ?uint:
+ if v.ty!=VOID: return none
+ dst=_root(m,b,v.x,id) else: return none
+ storage=layouts else: return none
+ layout=storage.lookup(dst.ty) else: return none
+ if layout.kind!=OWNER: return none
+ if v.op==OWNER_DROP:
+  if initialized[dst.root]!=stamp||v.y!=layout.element||live==0: return none
+  initialized[dst.root]=0
+  return live-1
+ if initialized[dst.root]==stamp: return none
+ if v.op==OWNER_MOVE:
+  src=_root(m,b,v.y,id) else: return none
+  if src.ty!=dst.ty||initialized[src.root]!=stamp: return none
+  initialized[src.root]=0
+  initialized[dst.root]=stamp
+  return live
+ if v.op!=OWNER_INIT||v.y>=m.initializers.len: return none
+ fields=m.initializers[v.y]
+ if fields.count!=layout.fields.count||!span_within(fields.first,fields.count,m.args.len): return none
+ for i in 0..layout.fields.count:
+  field=storage.field(dst.ty,i) else: return none
+  if prior_type(m,b,m.args[fields.first+i],id)!=field: return none
+ initialized[dst.root]=stamp
+ live+1

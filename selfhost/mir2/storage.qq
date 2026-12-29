@@ -10,8 +10,9 @@ const OPTIONAL byte=3
 const FUNCTION byte=4
 const POINTER byte=5
 const RECEIVER byte=6
+const OWNER byte=7
 
-/// The field span holds record members or function inputs. A function's element is its result.
+/// Fields describe members or function inputs. Element holds an array type, result or cleanup ID.
 struct Layout: kind byte,fields Span,element,length uint,zeroable,read_only bool
 struct Storage:
  _layouts Vec<Layout>
@@ -29,7 +30,7 @@ Storage.lookup(ty uint) ?Layout:
 
 Storage.field(ty,ordinal uint) ?uint:
  l=lookup(ty) else: return none
- if !(l.kind in RECORD,RECEIVER)||ordinal>=l.fields.count: return none
+ if !(l.kind in RECORD,RECEIVER,OWNER)||ordinal>=l.fields.count: return none
  _fields[l.fields.first+ordinal]
 
 Storage.function_param(ty,ordinal uint) ?uint:
@@ -44,6 +45,22 @@ Storage._add_fields(fields const []uint) Span uses alloc:
  first=_fields.len
  _fields.extend_slice(fields)
  Span{=first count=fields.len}
+
+pkg is_owner(ty uint,layouts ?const *Storage) bool:
+ if ty < AGGREGATE_BASE: return false
+ table=layouts else: return false
+ layout=table.lookup(ty) else: return false
+ layout.kind==OWNER
+
+/// An owned record has no implicit zero value and cannot be nested.
+Storage.owner(fields const []uint,cleanup uint) ?uint uses alloc:
+ if fields.len==0: return none
+ for ty in fields:
+  if !numeric_or_bool_type(ty): return none
+ id=AGGREGATE_BASE+_layouts.len
+ members=_add_fields(fields)
+ _layouts.push(Layout{kind=OWNER fields=members element=cleanup})
+ id
 
 _value_layout(kind byte) bool: kind in RECORD,ARRAY,OPTIONAL,FUNCTION
 

@@ -65,6 +65,12 @@ const VIEW_CALL byte=40
 /// A nonentry block input carrying a pointer and length together.
 const VIEW_PARAM byte=41
 
+/// Whole-local owner operations use a prior root in x. The second operand
+/// selects an initializer span, a source root or a cleanup ID.
+const OWNER_INIT byte=42
+const OWNER_MOVE byte=43
+const OWNER_DROP byte=44
+
 const RET byte=1
 const JUMP byte=2
 const BRANCH byte=3
@@ -110,6 +116,7 @@ struct Mir:
  views Vec<View>
  calls Vec<Call>
  init_slots Vec<uint>
+ initializers Vec<Span>
 
 Mir.close() uses alloc:
  code.close()
@@ -123,6 +130,7 @@ Mir.close() uses alloc:
  views.close()
  calls.close()
  init_slots.close()
+ initializers.close()
 
 /// Append a block and its ordered scalar parameters.
 /// In block 0 these are the scalar ABI inputs, with aggregate inputs skipped.
@@ -209,6 +217,12 @@ Mir._arguments(values const []uint) Span uses alloc:
  first=args.len
  args.extend_slice(values)
  Span{=first count=values.len}
+
+Mir.owner_init(root uint,fields const []uint,loc SourceLoc) uint uses alloc:
+ values=_arguments(fields)
+ row=initializers.len
+ initializers.push(values)
+ return add(Inst{op=OWNER_INIT x=root y=row =loc})
 
 Mir.edge(target uint,values const []uint) Edge uses alloc:
  span=_arguments(values)

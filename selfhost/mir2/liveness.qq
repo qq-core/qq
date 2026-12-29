@@ -40,6 +40,13 @@ _reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint) bool:
    life[view.base].last=id
    life[view.lo].last=id
    life[view.hi].last=id
+  OWNER_MOVE:
+   life[v.x].last=id
+   life[v.y].last=id
+  OWNER_DROP: life[v.x].last=id
+  OWNER_INIT:
+   life[v.x].last=id
+   _read_args(m,m.initializers[v.y],life,id)
   VIEW_PARAM: return true
   VIEW_CALL: _reads_call(m,v.y,life,id)
   CALL,CALL_INDIRECT: _reads_call(m,v.x,life,id,indirect=v.op==CALL_INDIRECT)
@@ -62,7 +69,7 @@ _reads_term(m const *Mir,b Block,life []Lifetime) bool:
   _read_args(m,Span{first=edge.first count=edge.count},life,b.end,after_call=t.kind==INVOKE)
  true
 
-_clobber(op byte) bool: op in CALL,VIEW_CALL,CALL_INDIRECT
+_clobber(op byte) bool: op in CALL,VIEW_CALL,CALL_INDIRECT,OWNER_DROP
 
 /// Read a body and layouts that have passed verification together. Edge reads
 /// belong to the source block, and destination parameters start new lifetimes.

@@ -1,7 +1,7 @@
 /// Replay local place witnesses. Each checked place retains an exact slot and type.
 import ir.*
 import types.*
-import storage: Storage,ARRAY,AGGREGATE_BASE,known_type
+import storage: Storage,ARRAY,AGGREGATE_BASE,known_type,is_owner
 import verify_graph: Issue
 import signatures: BY_VALUE,view_mode,can_write
 
@@ -37,6 +37,7 @@ pkg replay(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const [
   if _definition(m,b,v,id,params,modes,layouts): return none
   return Issue.instruction
  dst=prior_place(m,b,v.x,id) else: return Issue.instruction
+ if is_owner(dst.ty,layouts): return Issue.ownership
  // A receiver can be reborrowed or projected, never copied or captured.
  if dst.formal&&!known_type(dst.ty,layouts): return Issue.instruction
  whole=m.code[v.x].op==PLACE_ROOT

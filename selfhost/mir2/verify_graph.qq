@@ -1,7 +1,8 @@
 /// Graph checks shared by the block verifier and its diagnostics.
 import ir.*
 import types.*
-import storage: Storage,known_type,AGGREGATE_BASE,OPTIONAL
+import storage: Storage,known_type,AGGREGATE_BASE,OPTIONAL,is_owner
+import verify_owner
 import signatures: Signatures
 import verify_call
 import verify_order: Orders
@@ -9,7 +10,7 @@ import std/vec
 
 enum Issue:
  signature,slot_type,block_layout,init_witness,location,instruction,
- uninitialized_load,uninitialized_store,terminator,edge,edge_init,unreachable,switch_case,order
+ uninitialized_load,uninitialized_store,terminator,edge,edge_init,unreachable,switch_case,order,ownership
 /// The failing block and either an instruction ID or the position in a local list.
 /// For failures without a block, block is `~0`.
 struct Failure: issue Issue,block,at uint
@@ -18,11 +19,13 @@ pkg location_valid(loc SourceLoc) bool:
  if loc.line==0: loc.col==0&&loc.file==0
  else: loc.col!=0
 
-pkg shape(m const *Mir,layouts ?const *Storage) ?Failure:
+pkg shape(m const *Mir,layouts ?const *Storage,table ?const *Signatures=none) ?Failure:
  if m.blocks.len==0||(m.result!=VOID&&!known_type(m.result,layouts)):
   return Failure{issue=Issue.signature block=~0}
  for i,ty in m.slots:
-  if !known_type(ty,layouts): return Failure{issue=Issue.slot_type block=~0 at=i}
+  if known_type(ty,layouts): continue
+  if !is_owner(ty,layouts): return Failure{issue=Issue.slot_type block=~0 at=i}
+  if !verify_owner.declared(ty,layouts,table): return Failure{issue=Issue.ownership block=~0 at=i}
  next=0
  for i,b in m.blocks:
   if b.first!=next||b.end < b.first||b.end > m.code.len||b.params > b.end-b.first:
@@ -113,7 +116,7 @@ _success_type(m const *Mir,b Block,table ?const *Signatures,layouts ?const *Stor
  VOID
 
 pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byte,
- table ?const *Signatures,layouts ?const *Storage,orders ?const *Orders,view_from ?uint) ?Failure:
+ table ?const *Signatures,layouts ?const *Storage,orders ?const *Orders,view_from ?uint,live uint) ?Failure:
  t=b.term
  if !location_valid(t.loc)||((t.kind in TRAP,INVOKE)&&t.loc.line==0):
   return Failure{issue=Issue.location block=id at=b.end}
@@ -129,10 +132,12 @@ pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byt
    return Failure{issue=Issue.terminator block=id}
   result_slot=slot
  elif result>=AGGREGATE_BASE: return Failure{issue=Issue.terminator block=id}
+ if (t.kind in RET,RET_ERROR,RET_VIEW)&&live!=0: return Failure{issue=Issue.ownership block=id at=b.end}
  for arm in 0..successor_count(t):
   e=m.successor(t,arm)
   binding=if arm==0: bound elif t.kind==INVOKE: ERROR_TAG else: VOID
   if !_edge_fields(m,b,e,binding): return Failure{issue=Issue.edge block=id at=arm}
+  remaining=live
   w=m.blocks[e.target].init
   for j in 0..w.count:
    slot=m.init_slots[w.first+j]
@@ -140,6 +145,11 @@ pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byt
    // The call may write its output before returning an error.
    if initialized[slot]!=id+1||(slot==result_slot&&t.kind==INVOKE):
     return Failure{issue=Issue.edge_init block=id at=arm}
+   // Shape checked sorted, unique slots. Each live owner must cross this edge once.
+   if is_owner(m.slots[slot],layouts):
+    if remaining==0: return Failure{issue=Issue.ownership block=id at=arm}
+    remaining--
+  if remaining!=0: return Failure{issue=Issue.ownership block=id at=arm}
  none
 
 // Traversal only follows edges already checked above.
