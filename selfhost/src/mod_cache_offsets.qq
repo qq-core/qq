@@ -37,6 +37,15 @@ Splice._rows<T>(before const *Vec<T>,after *Vec<T>) bool:
   elif T.type_id==CallArg.type_id:
    if !_matches(a.next,b.next): return false
    b.next=a.next
+  elif T.type_id==CatchArm.type_id:
+   if !_matches(a.wild_end,b.wild_end): return false
+   b.wild_end=a.wild_end
+  elif T.type_id==Pat.type_id:
+   if serve_inc_ast.has_name_offsets(a):
+    if !serve_inc_ast.has_name_offsets(*b): return false
+    if !_matches(a.ival,b.ival)||!_matches(a.ival2,b.ival2): return false
+    b.ival=a.ival
+    b.ival2=a.ival2
  true
 
 // The temporary parse is used only for equality. The later typed body
@@ -47,7 +56,8 @@ pkg normalize(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits) bool
  if before.len==after.len: return true
  shift=_between(before,after) else return false
  if !shift._rows(&old.decls,&fresh.decls)||!shift._rows(&old.fndecls,&fresh.fndecls): return false
- if !shift._rows(&old.cargs,&fresh.cargs)||old.exprs.len!=fresh.exprs.len: return false
+ if !shift._rows(&old.cargs,&fresh.cargs)||!shift._rows(&old.carms,&fresh.carms): return false
+ if !shift._rows(&old.pats,&fresh.pats)||old.exprs.len!=fresh.exprs.len: return false
  for i..old.exprs.len:
   a=&old.exprs[i]
   b=fresh.exprs[i]

@@ -125,6 +125,46 @@ main() uint:
         require(self.build(False, "--verify-output") == result,
                 "verified program differs after moving a source position")
 
+    def resized_locations(self):
+        change(self.main, "import core\nmain() uint: core.locations()+core.label().len\n")
+        source = """label() str: "ab"
+enum Choice: first second
+const MARK=8
+choose(c Choice) uint:
+ match c:
+  Choice.first: 7
+  Choice.second: 9
+classify(n uint) uint: match n { MARK: 1, 10..=12: 2, _: 3 }
+lookup(n uint) uint!missing:
+ if n==0: fail missing
+ n
+recover(n uint) uint:
+ value=lookup(n) catch { _: 6 }
+ value
+locations() uint: choose(.first)+classify(10)+recover(0)
+"""
+        change(self.core, source)
+        self.compare(exit_code=17)
+        seed = self.records(pin=True)
+        require(len(seed) == 3, "expected a graph and two module records")
+        for value in ("abcdef", "", "ab"):
+            change(self.core, source.replace('"ab"', f'"{value}"'))
+            result = self.compare(exit_code=15 + len(value))
+            require(self.records() == seed, "moved token offsets refreshed the checked generation")
+            require(self.build(False, "--verify-output") == result,
+                    "verified output differs after moving token offsets")
+
+        change(self.core, source.replace("10..=12", "11..=12"))
+        result = self.compare(exit_code=18)
+        require(self.records() != seed, "changed range bounds reused the checked generation")
+        require(self.build(False, "--verify-output") == result, "verified output differs after a range edit")
+
+    def location_undo(self):
+        source = ROOT / "selfhost/src/mod_cache_offsets_test.qq"
+        result = self.call([self.compiler, "test", "--release", "--no-cache", "-t", "x86_64-linux", source],
+                           self.settings)
+        require(result.returncode == 0, (result.stdout, result.stderr))
+
     def source_sites(self):
         change(self.main, "import core\nmain() uint: core.offset()\n")
         source = "offset() uint:\n assert(false)\n 1\n"
@@ -248,7 +288,9 @@ def main():
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         print("SKIP direct build cache test requires x86-64 Linux")
         return
-    for case in ("replay", "fallback", "literal_width", "source_sites", "aggregate_helper_order", "implicit_callers",
+    for case in ("replay", "fallback", "literal_width", "resized_locations", "location_undo", "source_sites",
+                 "aggregate_helper_order",
+                 "implicit_callers",
                  "interfaces", "damaged", "image_and_flags"):
         with tempfile.TemporaryDirectory(prefix="qq_build_modules_") as directory:
             trial = Build(Path(directory).resolve(), args.qq.resolve())

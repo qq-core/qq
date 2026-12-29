@@ -49,10 +49,14 @@ _same_if(a, b const *Ctx, ia, ib uint) bool:
   if ea.has_bind != eb.has_bind || ea.bind != eb.bind || !same_expr(a, b, ea.cond, eb.cond) || !same_stmts(a, b, ea.b_s, ea.b_n, eb.b_s, eb.b_n): return false
  same_stmts(a, b, da.eb_s, da.eb_n, db.eb_s, db.eb_n)
 
-_same_pat(a, b const *Ctx, pa, pb Pat) bool:
- if pa.kind != pb.kind || pa.s != pb.s || pa.ival != pb.ival || pa.neg != pb.neg: return false
- if pa.ival2 != pb.ival2 || pa.neg2 != pb.neg2 || pa.incl != pb.incl || pa.dot != pb.dot || pa.is_bool != pb.is_bool: return false
- _same_strs(a, b, pa.b_s, pa.b_n, pb.b_s, pb.b_n)
+// Named patterns store token offsets in the fields used by numeric patterns for bounds.
+pkg has_name_offsets(p Pat) bool: p.kind==PK_VAR&&!p.dot
+
+_same_pat(a,b const *Ctx,pa,pb Pat) bool:
+ if pa.kind!=pb.kind||pa.s!=pb.s||pa.neg!=pb.neg||pa.neg2!=pb.neg2: return false
+ if pa.incl!=pb.incl||pa.dot!=pb.dot||pa.is_bool!=pb.is_bool: return false
+ if !has_name_offsets(pa)&&(pa.ival!=pb.ival||pa.ival2!=pb.ival2): return false
+ _same_strs(a,b,pa.b_s,pa.b_n,pb.b_s,pb.b_n)
 
 _same_arms(a, b const *Ctx, sa, na, sb, nb uint) bool:
  if na != nb: return false

@@ -1,0 +1,58 @@
+import ast.*
+import pool.*
+
+const _SOURCE=r"
+enum Choice: first second
+
+select(c Choice) uint: match c { Choice.first: 1, _: 2 }
+
+lookup(n uint) uint!missing:
+ if n==0: fail missing
+ n
+
+recover(n uint) uint:
+ value=lookup(n) catch { _: 6 }
+ value
+"
+
+_parse(ctx *Ctx,source str) uses io alloc mem:
+ ctx.files.push(File{src=source})
+ use toks=lex.lex_vec(ctx,0,source)
+ use scratch=prs.scratch_new()
+ assert(prs.parse_module_with(ctx,"offsets",0,&toks,&scratch)==0&&ctx.errs==0)
+
+struct Trial:
+ live serve_inc.Live
+ base chk.Baseline
+
+Trial.close() uses alloc mem:
+ drop_val(&base)
+ live.close()
+
+Trial.run(edited str,next Pat,after word) uses io alloc mem:
+ chk.check_into(&live.sm,false,false,false,0,base=&base)
+ assert(live.sm.ctx.errs==0)
+ live.capture(&base,1)
+ old=live.sm.ctx.pats[0]
+ before=live.sm.ctx.carms[0].wild_end
+ assert(old.ival!=next.ival&&old.ival2!=next.ival2&&before!=after&&before!=0&&after!=0)
+ assert(live.apply_loaded(&base,0,edited))
+ p=live.sm.ctx.pats[0]
+ assert(p.ival==next.ival&&p.ival2==next.ival2&&live.sm.ctx.carms[0].wild_end==after)
+ live.revert()
+ p=live.sm.ctx.pats[0]
+ assert(p.ival==old.ival&&p.ival2==old.ival2&&live.sm.ctx.carms[0].wild_end==before)
+
+_check(prefix str) uses io alloc mem:
+ use pool=pool_new()
+ edited=join3(&pool,prefix,_SOURCE,"")
+ use fresh=ctx_new()
+ _parse(&fresh,edited)
+ use ctx=ctx_new()
+ _parse(&ctx,join3(&pool,"// ab\n",_SOURCE,""))
+ use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ trial.run(edited,fresh.pats[0],fresh.carms[0].wild_end)
+
+test "moved pattern and catch tokens keep exact source offsets and revert":
+ _check("// abcdef\n")
+ _check("// \n")

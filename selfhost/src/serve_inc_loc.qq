@@ -15,13 +15,29 @@ struct ArgNextUndo: idx uint,next word
 struct FnPosUndo: fid,line,col uint
 struct GlobPosUndo: kind byte,idx,line,col uint
 
+struct NameOffsetUndo: idx,start,member uint
+struct CatchOffsetUndo: idx uint,end word
+
+struct PositionUndo:
+ sites Vec<PosUndo>
+ patterns Vec<NameOffsetUndo>
+ catches Vec<CatchOffsetUndo>
+
+PositionUndo.clear():
+ sites.clear();patterns.clear();catches.clear()
+
+PositionUndo.close() uses alloc:
+ sites.close();patterns.close();catches.close()
+
+PositionUndo.changed() bool: sites.len|patterns.len|catches.len!=0
+
 struct LocUndo:
  decls Vec<DeclUndo>
  fndecls Vec<FnDeclUndo>
  tests Vec<TestBodyUndo>
  exprs Vec<ExprLocUndo>
  stmts Vec<StmtLocUndo>
- pos Vec<PosUndo>
+ pos PositionUndo
  arg_next Vec<ArgNextUndo>
  fn_pos Vec<FnPosUndo>
  glob_pos Vec<GlobPosUndo>
@@ -57,9 +73,9 @@ LocUndo.restore(ctx *Ctx,sm *Sema):
  while i > 0 {i--;u=exprs[i];e=&ctx.exprs[u.idx];e.line=u.line;e.col=u.col;e.s=u.s;e.end=u.end}
  i=stmts.len
  while i > 0 {i--;u=stmts[i];s=&ctx.stmts[u.idx];s.line=u.line;s.col=u.col}
- i=pos.len
+ i=pos.sites.len
  while i > 0:
-  i--;u=pos[i]
+  i--;u=pos.sites[i]
   match u.kind:
    POS_IMPORT {ctx.imports[u.idx].line=u.line;ctx.imports[u.idx].col=u.col}
    POS_IMP_ITEM {ctx.imp_items[u.idx].line=u.line;ctx.imp_items[u.idx].col=u.col}
@@ -75,6 +91,13 @@ LocUndo.restore(ctx *Ctx,sm *Sema):
    POS_LFIELD {ctx.lfields[u.idx].line=u.line;ctx.lfields[u.idx].col=u.col}
    POS_LAM_PARAM {ctx.lam_params[u.idx].line=u.line;ctx.lam_params[u.idx].col=u.col}
    _: _=0
+ i=pos.patterns.len
+ while i > 0:
+  i--;u=pos.patterns[i]
+  p=&ctx.pats[u.idx]
+  p.ival=u.start;p.ival2=u.member
+ i=pos.catches.len
+ while i > 0 {i--;u=pos.catches[i];ctx.carms[u.idx].wild_end=u.end}
  i=arg_next.len
  while i > 0 {i--;u=arg_next[i];ctx.cargs[u.idx].next=u.next}
  i=fn_pos.len
@@ -89,7 +112,7 @@ LocUndo.restore(ctx *Ctx,sm *Sema):
 
 _set_pos(u *LocUndo,kind byte,idx uint,ol,oc,nl,nc uint) bool uses alloc:
  if ol==nl&&oc==nc: return false
- u.pos.push(PosUndo{=kind idx line=ol col=oc})
+ u.pos.sites.push(PosUndo{=kind idx line=ol col=oc})
  true
 
 _patch_e_ids(live *serve_inc.Live,sa,sb,n uint) uses alloc mem:
@@ -111,6 +134,16 @@ _patch_arms(live *serve_inc.Live,sa,sb,n uint) uses alloc mem:
   if _set_pos(&live.loc_undo,POS_ARM,sa+i,aa.line,aa.col,ab.line,ab.col):
    live.sm.ctx.arms[sa+i].line=ab.line
    live.sm.ctx.arms[sa+i].col=ab.col
+  for j..aa.p_n:
+   pi=aa.p_s+j
+   a=&live.sm.ctx.pats[pi]
+   if !serve_inc_ast.has_name_offsets(*a): continue
+   b=&live.tmp.pats[ab.p_s+j]
+   start,member=(b.ival,b.ival2)
+   if a.ival==start&&a.ival2==member: continue
+   live.loc_undo.pos.patterns.push(NameOffsetUndo{idx=pi start=a.ival member=a.ival2})
+   live.sm.ctx.pats[pi].ival=start
+   live.sm.ctx.pats[pi].ival2=member
   patch_stmts(live,aa.b_s,ab.b_s,aa.b_n)
 
 _patch_expr_text(live *serve_inc.Live,ea,eb uint):
@@ -155,7 +188,13 @@ patch_expr(live *serve_inc.Live,ea,eb uint) uses alloc mem:
   EK_TRUST: patch_stmts(live,x.a,y.a,x.b)
   EK_CATCH:
    patch_expr(live,x.a,y.a)
-   for i..x.c {ca=live.sm.ctx.carms[x.b+i];cb=live.tmp.carms[y.b+i];patch_stmts(live,ca.b_s,cb.b_s,ca.b_n)}
+   for i..x.c:
+    ci=x.b+i
+    ca=live.sm.ctx.carms[ci];cb=live.tmp.carms[y.b+i]
+    if ca.wild_end!=cb.wild_end:
+     live.loc_undo.pos.catches.push(CatchOffsetUndo{idx=ci end=ca.wild_end})
+     live.sm.ctx.carms[ci].wild_end=cb.wild_end
+    patch_stmts(live,ca.b_s,cb.b_s,ca.b_n)
   EK_LAMBDA:
    for i..x.b:
     la=live.sm.ctx.lam_params[x.a+i];lb=live.tmp.lam_params[y.a+i]
@@ -214,7 +253,7 @@ _patch_params(live *serve_inc.Live,sa,sb,n uint) uses alloc mem:
   pa=live.sm.ctx.params[sa+i];pb=live.tmp.params[sb+i]
   site=_default_site(live,pa.default_site,pb.default_site)
   if pa.line!=pb.line||pa.col!=pb.col||pa.default_site!=site:
-   live.loc_undo.pos.push(PosUndo{kind=POS_PARAM idx=sa+i line=pa.line col=pa.col default_site=pa.default_site})
+   live.loc_undo.pos.sites.push(PosUndo{kind=POS_PARAM idx=sa+i line=pa.line col=pa.col default_site=pa.default_site})
    param=&live.sm.ctx.params[sa+i]
    param.line=pb.line
    param.col=pb.col
@@ -358,7 +397,7 @@ patch_mod_locs(live *serve_inc.Live,fi uint,changed_decl const *Vec<byte>) bool 
 // and keep the old source spans, even in another module's caller.
 _moved(live const *serve_inc.Live) bool:
  u=&live.loc_undo
- if u.stmts.len|u.pos.len|u.arg_next.len|u.fn_pos.len|u.glob_pos.len!=0: return true
+ if u.pos.changed()||u.stmts.len|u.arg_next.len|u.fn_pos.len|u.glob_pos.len!=0: return true
  ctx const *Ctx=live.sm.ctx
  for old in u.decls:
   d=&ctx.decls[old.idx]
