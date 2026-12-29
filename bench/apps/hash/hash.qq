@@ -46,6 +46,8 @@ Names.relative(walked const *fs.DirList,i,file uint) str:
 struct Pending: index uint,entry Entry
 struct Input: walked fs.DirList,files vec.Vec<uint>,next sync.Atomic
 
+Input.stop() uses sync: next.store(files.len)
+
 publish(entries const *par.SharedLock<vec.Vec<Entry>>,batch const []Pending) uses sync:
  guard=entries.lock()
  out=guard.as_mut()
@@ -53,6 +55,9 @@ publish(entries const *par.SharedLock<vec.Vec<Entry>>,batch const []Pending) use
 
 scan(job (par.Shared<Input>,par.SharedLock<vec.Vec<Entry>>)) bool uses alloc io sync:
  shared,entries=job
+ // Wait for the full worker group before opening an input file.
+ start=entries.lock()
+ start.close()
  input=shared.as_ref()
  files=input.files[..]
  // Keep the read buffer off the interpreter's worker stack.
@@ -62,7 +67,9 @@ scan(job (par.Shared<Input>,par.SharedLock<vec.Vec<Entry>>)) bool uses alloc io 
  while true:
   i=input.next.add(1)
   if i>=files.len: break
-  entry=read(&input.walked,files[i],chunk[..]) !io: return false
+  entry=read(&input.walked,files[i],chunk[..]) !io:
+   input.stop()
+   return false
   batch[count]=Pending{i entry}
   count++
   if count==batch.len {publish(&entries,batch[..]);count=0}
@@ -72,7 +79,14 @@ scan(job (par.Shared<Input>,par.SharedLock<vec.Vec<Entry>>)) bool uses alloc io 
 parallel(input par.Shared<Input>,workers uint) vec.Vec<Entry>!io|thread uses alloc io sync:
  entries=par.shared_lock(vec.filled(input.as_ref().files.len,Entry{}))
  tasks=vec.with_cap<par.Future<bool>>(workers-1)
- for _ in 1..workers: tasks.push(par.go(scan,(input.clone(),entries.clone()))?)
+ start=entries.lock()
+ for _ in 1..workers:
+  task=par.go(scan,(input.clone(),entries.clone())) !thread:
+   input.as_ref().stop()
+   start.close()
+   fail thread
+  tasks.push(task)
+ start.close()
  scan((input,entries.clone())) else io
  for i..tasks.len: tasks[i].join() else io
  entries.take_last() else io
@@ -148,7 +162,7 @@ manifest(root,out str,requested uint,durable bool)!io|open|write|thread uses all
 
 main() int uses alloc io sync:
  if args_len()!=5: return 2
- workers=str.parse_u64_strict(arg(3)) !_: return 2
+ workers=str.parse_u64_strict(arg(3)) !badint: return 2
  if workers<1||workers>64: return 2
  mode=arg(4)
  durable=mode=="--durable"
