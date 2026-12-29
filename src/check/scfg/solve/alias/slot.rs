@@ -41,15 +41,34 @@ pub(super) fn distinct_slots(c: &Checked, cfg: &Scfg, st: &State, a: &AliasPlace
 }
 
 pub(super) fn binding(c: &Checked, cfg: &Scfg, st: &State, id: ExprId) -> Option<ExprId> {
+    value_binding(c, cfg, st, id, false)
+}
+
+// A method on a copied pointer can change the record without replacing
+// the pointer. Only a lookup of the pointer value can ignore those writes.
+pub(super) fn value_binding(c: &Checked, cfg: &Scfg, st: &State, id: ExprId, pointer: bool) -> Option<ExprId> {
     let local = expr_key(c, cfg, id, 0);
-    if root_kind(local) != SC_ROOT_LOCAL || st.is_addressed(local) || !write::local_copy(cfg, local) { return None; }
+    let indirect = pointer && matches!(c.types.get(c.ty_of(id)), Ty::Ptr { .. });
+    if root_kind(local) != SC_ROOT_LOCAL || st.is_addressed(local) || !indirect && !write::local_copy(cfg, local) {
+        return None;
+    }
     let mut binding = None;
     for o in &cfg.ops {
         if o.kind == SC_SWAP && (root_key(cfg, o.src) == local || root_key(cfg, o.place) == local) { return None; }
+        if indirect && o.kind == SC_BORROW && root_key(cfg, o.place) == local
+            && cfg.places[o.place as usize].projection_len == 0 { return None; }
         if root_key(cfg, o.dst) != local { continue; }
+        let dst = &cfg.places[o.dst as usize];
+        if dst.projection_len != 0 {
+            if indirect && o.kind == SC_ASSIGN
+                && cfg.projections.get(dst.projection_start as usize)?.kind == SC_PROJ_FIELD {
+                continue;
+            }
+            return None;
+        }
         let typed = o.kind == SC_COPY && o.subkind == 0 && o.place == SC_NO && o.flags == 0;
         if !typed && (o.kind != SC_ASSIGN || o.subkind != op_code(crate::ast::AssignOp::Set))
-            || o.origin_expr == SC_NO || binding.is_some() || cfg.places[o.dst as usize].projection_len != 0 {
+            || o.origin_expr == SC_NO || binding.is_some() {
             return None;
         }
         let source = ExprId(o.origin_expr);

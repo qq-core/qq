@@ -39,14 +39,25 @@ pkg projected_key(sm *Sema,fn_id,eid uint) uint:
   return NO
  NO
 
-pkg binding(sm *Sema,cfg const *Scfg,st const *ScfgState,id,local uint) uint:
- if key_root_kind(local)!=SC_ROOT_LOCAL||st.is_addressed(local)||!scfg_table.local_copy(cfg,local): return NO
- ty=sm.einfo[id].ty;id=NO
+// A method on a copied pointer can change the record without replacing
+// the pointer. Only a lookup of the pointer value can ignore those writes.
+pkg binding(sm *Sema,cfg const *Scfg,st const *ScfgState,id,local uint,pointer bool=false) uint:
+ ty=sm.einfo[id].ty
+ indirect=pointer&&ty<sm.tys.len&&sm.tys[ty].kind==K_PTR
+ if key_root_kind(local)!=SC_ROOT_LOCAL||st.is_addressed(local): return NO
+ if !indirect&&!scfg_table.local_copy(cfg,local): return NO
+ id=NO
  for o in cfg.ops:
   if o.kind==SC_SWAP&&(root_key(cfg,o.src)==local||root_key(cfg,o.place)==local): return NO
+  if indirect&&o.kind==SC_BORROW&&root_key(cfg,o.place)==local&&cfg.places[o.place].projection_n==0: return NO
   if root_key(cfg,o.dst)!=local: continue
+  dst=cfg.places[o.dst]
+  if dst.projection_n!=0:
+   if indirect&&o.kind==SC_ASSIGN&&dst.projection_s<cfg.projections.len:
+    if cfg.projections[dst.projection_s].kind==SC_PROJ_FIELD: continue
+   return NO
   typed=o.kind==SC_COPY&&o.subkind==0&&o.place==NO&&o.flags==0
-  if !typed&&(o.kind!=SC_ASSIGN||o.subkind!=AO_SET)||id!=NO||cfg.places[o.dst].projection_n!=0: return NO
+  if !typed&&(o.kind!=SC_ASSIGN||o.subkind!=AO_SET)||id!=NO: return NO
   id=o.origin_expr
   if id>=sm.einfo.len||sm.einfo[id].ty!=ty: return NO
  id

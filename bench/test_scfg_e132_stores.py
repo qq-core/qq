@@ -72,11 +72,15 @@ f(s *Scope,b bool) uses alloc:
 """
     source, target = "s.src.list[0]", "s.names[0]"
     method = " s.define(a.label,1)"
+    row = "s.src.list[s.n+1]"
     for name, field, setup, call, bad in (
         ("direct", "", "", f" s.define({source}.label,1)", False),
         ("saved", "", f" a={source}", method, False),
         ("named", "", f" a={source}", " s.define(id=1,label=a.label)", False),
         ("forward", "", " o=s.src\n a=o.list[0]", " s.define(a.label,1,true)", False),
+        ("offset", "", f" a={row}", " s.define(a.label,a.id)", False),
+        ("indexed_id", "", "", f" s.define({row}.label,s.src.list[s.n].id)", False),
+        ("same_offset", "", "", " s.define(s.names[s.n+1].label,1)", True),
         ("same", "", "", f" s.define({target}.label,1)", True),
         ("same_saved", "", f" a={target}", method, True),
         ("rebind", "", f" a={source}\n if b: a={target}", method, True),
@@ -97,6 +101,14 @@ f(s *Scope,b bool) uses alloc:
             f" s.define({source}.label,1)\n"
         ), True
     base = decl.format(fields="", effect="")
+    pointer = decl.format(fields=", other *Source", effect="").replace(
+        "list Vec<Name>", "list Vec<Name>, cursor uint\nSource.at() uint: cursor"
+    )
+    through = pointer + " o=s.src\n o.cursor=o.at()+1\n"
+    label = " s.define(o.list[o.cursor+1].label,o.cursor)\n"
+    yield "receiver_text_pointer", through + label, False
+    yield "receiver_text_pointer_rebound", through + " if b: o=s.other\n" + label, True
+    yield "receiver_text_pointer_address", through + " p=&o\n _=p\n" + label, True
     embed = base.replace("list Vec<Name>", "scope Scope")
     mid = "struct Mid: scope Scope\n"
     for name, code, path in (
@@ -115,6 +127,10 @@ f(s *Scope,b bool) uses alloc:
     change = "Scope.change() uint uses alloc { src.list.clear();0 }\n"
     nested = base.replace("f(s *", change + "f(s *")
     yield "receiver_text_nested_write", nested + call.replace(",1)", ",s.change())"), True
+    indexed = nested + " a=s.src.list[s.change()+1]\n" + method + "\n"
+    yield "receiver_text_index_write", indexed, [
+        ("E130", 10, 4), ("E132", 10, 4), ("E130", 11, 11), ("E132", 11, 2),
+    ]
     more = base.replace("mark bool=false", "other str").replace(" n++", " names.push(Name{label=other id})")
     yield "receiver_text_two_inputs", more + call.replace(",1)", ',1,"x")'), True
 

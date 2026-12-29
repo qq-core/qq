@@ -4,19 +4,21 @@ use crate::types::TyId;
 
 // Recover the selected table through single bindings. A whole receiver
 // dependency alone cannot show where the argument came from.
-fn input(c: &Checked, cfg: &Scfg, st: &State, mut id: ExprId, root: u64, receiver: TyId) -> Option<u64> {
+fn input(
+    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, mut id: ExprId, root: u64, receiver: TyId,
+) -> Option<u64> {
     let mut indexed = false;
     let mut field = None;
     for _ in 0..16 {
         match *c.program.arena.get_expr(id).0 {
             Expr::Ident(_) if matches!(c.expr_res.get(&id), Some(ExprRes::Local(_))) => {
                 if expr_key(c, cfg, id, 0) == root { return if indexed { field } else { None }; }
-                id = slot::binding(c, cfg, st, id)?;
+                id = slot::value_binding(c, cfg, st, id, indexed)?;
             }
             Expr::Index { base, idx, .. } => {
                 let ty = c.ty_of(base);
                 if indexed || !matches!(c.types.get(ty), Ty::Struct(_))
-                    || c.vec_buf_elem(ty).is_none() || !scalar_leaf(c, idx) { return None; }
+                    || c.vec_buf_elem(ty).is_none() || !scalar_read(c, facts, idx) { return None; }
                 indexed = true;
                 id = base;
             }
@@ -41,6 +43,11 @@ fn input(c: &Checked, cfg: &Scfg, st: &State, mut id: ExprId, root: u64, receive
         }
     }
     None
+}
+
+// An index or copied scalar may read another table. Its evaluation must preserve the source.
+fn scalar_read(c: &Checked, facts: &Facts, id: ExprId) -> bool {
+    scalar_leaf(c, id) || is_scalar_ty(c, c.ty_of(id)) && read::expr(c, facts, id, 0, &mut 64, true)
 }
 
 // A table element may retain a string, but a write through a pointer,
@@ -88,12 +95,12 @@ fn source(
         if arg.param == Some(0) {
             if text.is_some() || c.ty_of(arg.expr) != c.types.str_ { return None; }
             text = Some(arg.expr);
-        } else if !scalar_leaf(c, arg.expr) { return None; }
+        } else if !scalar_read(c, facts, arg.expr) { return None; }
     }
     let writes = cs.mut_self_fmask | cs.scalar_self_fmask;
     let receiver = stores_text(c, facts, c.ty_of(recv), writes)?;
     if !table::stable_input(c, cfg, root) { return None; }
-    let field = input(c, cfg, st, text?, root, receiver)?;
+    let field = input(c, cfg, st, facts, text?, root, receiver)?;
     (field & writes == 0).then_some((text?, field))
 }
 

@@ -19,13 +19,13 @@ _input(sm *Sema,cfg const *Scfg,st const *ScfgState,id,root,receiver uint) uint:
   if e.kind==EK_IDENT&&info.rk==RK_LOCAL:
    key=local_root_key(sm,cfg.fn_id,info.r1)
    if key==root: return if indexed: field else: 0
-   id=scfg_alias_slot.binding(sm,cfg,st,id,key)
+   id=scfg_alias_slot.binding(sm,cfg,st,id,key,indexed)
    continue
   if e.a>=sm.einfo.len: return 0
   ty=sm.einfo[e.a].ty
   if ty>=sm.tys.len: return 0
   if e.kind==EK_INDEX:
-   if indexed||sm.tys[ty].kind!=K_STRUCT||sm.vec_buf_elem(ty)==NO||!reserve.scalar_leaf(sm,e.b): return 0
+   if indexed||sm.tys[ty].kind!=K_STRUCT||sm.vec_buf_elem(ty)==NO||!_scalar_read(sm,e.b): return 0
    indexed=true
   elif e.kind==EK_FIELD&&info.rk==RK_FIELD:
    if sm.tys[ty].kind==K_PTR:
@@ -40,6 +40,13 @@ _input(sm *Sema,cfg const *Scfg,st const *ScfgState,id,root,receiver uint) uint:
   else: return 0
   id=e.a
  0
+
+// An index or copied scalar may read another table. Its evaluation must preserve the source.
+_scalar_read(sm *Sema,id uint) bool:
+ if id>=sm.einfo.len: return false
+ if reserve.scalar_leaf(sm,id): return true
+ budget=64
+ is_scalar_ty(sm,sm.einfo[id].ty)&&scfg_table.read_expr(sm,id,0,&budget,true)
 
 // A table element may retain a string, but a write through a pointer,
 // a byte buffer or a nested owner can change its backing storage.
@@ -77,7 +84,7 @@ pkg source(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,eid,r
   if safety_util.arg_to_param(sm,eid,i)==0:
    if text!=NO||sm.einfo[a].ty!=T_STR: return (NO,0)
    text=a
-  elif !reserve.scalar_leaf(sm,a): return (NO,0)
+  elif !_scalar_read(sm,a): return (NO,0)
  ty=sm.einfo[recv].ty;writes=cs.mut_self_fmask|cs.scalar_self_fmask
  if text==NO||!_stores_text(sm,ty,writes)||!scfg_table.stable_input(sm,cfg,root): return (NO,0)
  field=_input(sm,cfg,st,text,root,sm.tys[ty].a)
