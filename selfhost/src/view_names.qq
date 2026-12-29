@@ -85,10 +85,12 @@ local(use v *View,tokens const *Vec<tok.Tok>,name str) str uses alloc mem:
  name
 
 // A type parameter can shadow a record or an explicitly imported type.
-pkg type_parameter(use v *View,name str) bool:
- with tree
- if current_fn>=fndecls.len: return false
- f=fndecls[current_fn]
+pkg type_parameter(use v *View,name str) bool: signature_parameter(tree,current_fn,name)
+
+pkg signature_parameter(ctx const *Ctx,fn_id uint,name str) bool:
+ with ctx
+ if fn_id>=fndecls.len: return false
+ f=fndecls[fn_id]
  for i..f.tp_n: if strs[f.tp_s+i]==name: return true
  for i..f.rtp_n: if strs[f.rtp_s+i]==name: return true
  false
@@ -401,6 +403,7 @@ pkg contextual(ctx const *Ctx,e Expr) bool:
 
 pkg expr_type(use v *View,id uint) uint:
  with tree
+ if d=destination: if d.id==id&&names[d.slot].ty!=NO: return names[d.slot].ty
  if id==NO||id>=exprs.len: return NO
  e=exprs[id]
  if e.kind in EK_CAST,EK_STRUCT: return e.a

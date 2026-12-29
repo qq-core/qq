@@ -3,9 +3,11 @@ import ast.*
 import view_expr.*
 
 // An inferred type can belong to a different declaration with its own parameters.
-pkg parameter_at(use v *View,name str) bool:
- with tree
- pos=suggest.name_start(tree,Expr{s=name}) else return true
+pkg parameter_at(use v *View,name str) bool: parameter_in(tree,&idx,name)
+
+pkg parameter_in(ctx const *Ctx,idx const *sigs.LineIdx,name str) bool:
+ with ctx
+ pos=suggest.name_start(ctx,Expr{s=name}) else return true
  for d in decls:
   if pos>=d.end_at||d.line==0||d.line>idx.offs.len||pos<idx.offs[d.line-1]+d.col-1: continue
   if d.kind in DK_STRUCT,DK_ENUM: return has_name(strs[d.a..d.a+d.b],name)

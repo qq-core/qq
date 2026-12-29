@@ -4,7 +4,9 @@ import ast.*
 const PY=1
 const JS=2
 const GO=3
-struct Binding: name str,ty,iteration,initial,origin,vec_elem uint,has_initial,has_vec_elem,tuple_pair,written_type bool
+struct Binding:
+ name str,ty,iteration,initial,origin,vec_elem,guard_ty uint
+ has_initial,has_vec_elem,tuple_pair,written_type bool,guard_kind byte
 // Catch temporaries live in names and optional loop temporaries in source_names.
 struct Replacement: id,slot uint,optional bool
 struct Destination: id,slot uint
@@ -39,7 +41,7 @@ struct View:
  receiver,method_self,fields_of,go_err,go_result,js_err,go_error_pkg,place_slot,place_rhs,variant_ns str
  replacement ?Replacement
  destination ?Destination
- go_enums Vec<str>,track_sites bool
+ go_enums Vec<str>,track_sites,guard_facts bool
  modules Vec<Namespace>
 
 View.qualify(name str,value bool=false):

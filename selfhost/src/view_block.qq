@@ -1,21 +1,5 @@
 import ast.*;import view_catch;import view_expr.*;import view_place.*
-import view_match;import view_loop;import view_unpack;import view_go;import view_chain
-_condition(use v *View,prefix str,condition uint,name str=""):
- if lang==JS&&name.len>0:
-  v.put("const ");v.put(name);v.put(" = ");v.expr(condition);v.line(seen)
-  v.put("if (");v.put(name);v.put(" !== null)")
- else:
-  v.put(prefix)
-  if lang==JS: v.put("(")
-  if name.len>0:
-   if lang==PY: v.put("(")
-   v.put(name);v.put(" := ")
-  v.hint(view_layout.CONDITION);v.expr(condition);v.hint(view_layout.END)
-  if name.len>0:
-   if lang==PY: v.put(") is not None")
-   else {v.put("; ");v.put(name);v.put(" != nil")}
-  if lang==JS: v.put(")")
- v.begin()
+import view_match;import view_loop;import view_unpack;import view_go;import view_chain;import view_guard
 _unless(use v *View,id uint):
  v.put(if lang==JS: "if (" else: "if ")
  v.hint(view_layout.CONDITION);e=tree.exprs[id]
@@ -60,26 +44,28 @@ _branch(use v *View,b IfData,tail bool,dest uint=NO,allow_inline bool=true):
   _unless(v,b.cond);_block(v,b.eb_s,b.eb_n,tail,"",dest);v.end_block();return
  c=exprs[b.cond]
  tmp=if !b.has_bind&&c.kind==EK_UNARY&&c.a==UO_NOT: _operand(v,c.b,allow_inline=true) else: NO
+ if lang==GO&&view_guard.has_binding(tree,b,""): return view_guard.go_branch(v,b,tail,dest,tmp)
  if tmp!=NO:
   v.put(v.style("if not ","if (!","if !"));v.put(names[tmp].name)
   if lang==JS: v.put(")")
   v.begin()
- else: _condition(v,"if ",b.cond,b.bind)
+ else: view_guard.condition(v,"if ",b.cond,b.bind)
  _block(v,b.th_s,b.th_n,tail,b.bind,dest);v.end_block()
  nested=0
  for i..b.el_n:
   t=elifs[b.el_s+i]
   next_arm(v,exprs[t.cond].line)
   if lang==JS&&t.has_bind {v.put("else");v.begin();v.line(seen);nested++}
-  _condition(v,if lang==PY: "elif " else: "else if ",t.cond,t.bind)
+  view_guard.condition(v,if lang==PY: "elif " else: "else if ",t.cond,t.bind)
   _block(v,t.b_s,t.b_n,tail,t.bind,dest);v.end_block()
- if b.eb_n>0: _else(v,b,tail,dest)
+ if b.eb_n>0: emit_else(v,b.eb_s,b.eb_n,tail,dest)
  for _..nested: v.end_block()
-_else(use v *View,b IfData,tail bool=false,dest uint=NO):
- first=tree.stmts[tree.ids[b.eb_s]].line
+emit_else(use v *View,start,count uint,tail bool,dest uint) uses alloc:
+ first=tree.stmts[tree.ids[start]].line
  next_arm(v,else_at[first-1]);v.put("else")
- v.begin();_block(v,b.eb_s,b.eb_n,tail,"",dest);v.end_block()
-emit_condition(use v *View,prefix str,condition uint,name str="") uses alloc: _condition(v,prefix,condition,name)
+ v.begin();_block(v,start,count,tail,"",dest);v.end_block()
+emit_condition(use v *View,prefix str,condition uint,name str="") uses alloc:
+ view_guard.condition(v,prefix,condition,name)
 emit_unless(use v *View,id uint) uses alloc: _unless(v,id)
 emit_invariants(use v *View,s Stmt) uses alloc:
  for i..s.f:
@@ -136,7 +122,11 @@ _local_type(use v *View,e Expr) uint:
  v.bound_type(e)
 _binding(v *View,name str,id,elem uint) Binding:
  kind=view_loop.iteration(v,id);ty=_local_type(v,v.tree.exprs[id])
- Binding{=name =ty iteration=kind initial=id origin=id+1 has_initial=true vec_elem=elem has_vec_elem=elem!=NO}
+ guard=if v.guard_facts: view_guard.local_guard(v,id) else: view_guard.Guard{}
+ Binding{
+  =name =ty iteration=kind initial=id origin=id+1 has_initial=true vec_elem=elem has_vec_elem=elem!=NO
+  guard_ty=guard.ty guard_kind=guard.kind
+ }
 _assign(use v *View,st Stmt,written bool,extract bool=true):
  with tree
  target=exprs[st.a]
@@ -182,19 +172,25 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
    if op.len>0:
     c=exprs[branch.cond]
     bind_to(v,st.a,fresh);v.put(op);v.expr(c.b);v.put(", ");v.expr(c.c);v.put(")");return
+   if fresh&&!view_guard.fresh_place(v,st.a,e.a) {raw=true;return}
    if fresh&&branch.eb_n==1:
     alt=stmts[ids[branch.eb_s]]
     if alt.kind==SK_EXPR&&view_lit.constant(tree,alt.a):
-     bind_to(v,st.a,true);view_go.literal_default(v,branch,alt.a);branch_row(v,e.line,true)
+     bind_to(v,st.a,true);view_go.literal_default(v,branch,alt.a)
+     if raw: return
+     guard=view_guard.select_place(v,st.a,st.c,true,fallback=false)
      branch.eb_n=0
-     _branch(v,branch,true,st.a);return
+     _branch(v,branch,true,st.a)
+     view_guard.restore_place(v,guard);return
   declare=fresh&&lang!=PY
   if declare:
    v.put(if lang==JS: "let " else: "var ");v.expr(st.a)
    if lang==GO {v.put(" ");view_go.branch_type(v,e)}
-  branch_row(v,e.line,declare)
-  if e.kind==EK_MATCH: view_match.render(v,e.a,e.b,e.c,true,st.a)
-  else: _branch(v,ifs[e.a],true,st.a,allow_inline=false)
+  if e.kind==EK_MATCH:
+   branch_row(v,e.line,declare);view_match.render(v,e.a,e.b,e.c,true,st.a);return
+  guard=view_guard.select_place(v,st.a,st.c,declare)
+  _branch(v,ifs[e.a],true,st.a,allow_inline=false)
+  view_guard.restore_place(v,guard)
   return
  if st.b in AO_ADD,AO_SUB&&target.kind==EK_IDENT&&(e.kind==EK_CATCH||
   e.kind==EK_IF&&ifs[e.a].bind=="$v"&&v.known(target.s)):
@@ -306,11 +302,11 @@ _tuple_if(use v *View,b IfData,targets,n,fresh uint) bool:
  if lang==GO {view_unpack.declare_tuple_error(v,b,n);if raw: return true}
  _=view_unpack.bind_targets(v,targets,n)
  tuple=_Tuple{targets n}
- _condition(v,"if ",b.cond)
+ view_guard.condition(v,"if ",b.cond)
  _block(v,b.th_s,b.th_n,tuple=tuple);v.end_block()
  for i..b.el_n:
   t=elifs[b.el_s+i];next_arm(v,exprs[t.cond].line)
-  _condition(v,if lang==PY: "elif " else: "else if ",t.cond)
+  view_guard.condition(v,if lang==PY: "elif " else: "else if ",t.cond)
   _block(v,t.b_s,t.b_n,tuple=tuple);v.end_block()
  if b.eb_n>0:
   first=tree.stmts[tree.ids[b.eb_s]].line

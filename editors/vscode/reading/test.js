@@ -309,6 +309,7 @@ _total() uint!late:
   assert.ok(partialPair.mixed && !partialPair.paused, partialPair.text)
 
   require('./optional.test.js')(read, style)
+  require('./optional-guard.test.js')(read, style)
 
   const trusted = project(`_value() ?uint: 1
 _inc(n uint) uint: n+1

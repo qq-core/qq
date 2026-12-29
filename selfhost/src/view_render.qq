@@ -300,7 +300,7 @@ pkg project(lang uint,name,src str,plain bool=true,lines_only bool=false) ?Buf u
 // Only gaps outside lexer tokens can contain comments, including after raw strings.
 _index_comments(use v *View,tokens const *Vec<tok.Tok>) uses alloc:
  i=0;pos=0
- alt=0;embedded_option=false
+ alt=0;embedded_names=false
  for row..idx.nlines:
   lo=idx.offs[row];hi=if row+1<idx.offs.len: idx.offs[row+1] else: src.len
   while i<tokens.len&&tokens[i].start<hi:
@@ -318,17 +318,17 @@ _index_comments(use v *View,tokens const *Vec<tok.Tok>) uses alloc:
     cleanup=name in "closing","ExitStack","DisposableStack"
     result=t.len>6&&name[..6]=="result"&&str.is_digit(name[6])
     if cleanup||result||str.starts_with(name,"qq_"): source_names.push(name)
-   elif t.kind==tok.TK_FSTR&&lang==GO&&!embedded_option: embedded_option=str.contains(t.text,"qq_option")
+   elif t.kind==tok.TK_FSTR&&lang==GO&&!embedded_names: embedded_names=str.contains(t.text,"qq_")
    if t.kind>tok.TK_DOC: pos=t.start+t.len
   pos max=lo
   while pos<hi&&str.is_space(src[pos]): pos++
   else_at.push(alt)
   comments.push(if pos+1<hi&&src[pos]=='/'&&src[pos+1]=='/': pos-lo else: NO)
  // The lexer keeps names inside interpolations in one token.
- if embedded_option:
+ if embedded_names:
   for j..tree.exprs.len:
    e=tree.exprs[j]
-   if e.kind==EK_IDENT&&str.starts_with(e.s,"qq_option"): source_names.push(e.s)
+   if e.kind==EK_IDENT&&str.starts_with(e.s,"qq_"): source_names.push(e.s)
 
 // A statement follows its children in the parser arena. A later write counts
 // only if it occurs before the end of the block that declared this name.
@@ -368,6 +368,7 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
    error_name=view_names.local(&v,tokens,"err")
    v.js_err=error_name
  if lang==GO:
+  v.guard_facts=view_guard.needs_local_facts(ctx)
   view_format.prepare(&v,tokens);view_str.prepare(&v,tokens)
   v.go_prefix=view_names.go_prefix(src,tokens)
   go_err_name=view_names.local(&v,tokens,"err")

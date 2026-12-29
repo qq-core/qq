@@ -260,9 +260,19 @@ shadow(x uint,data ?Handle,fallback Handle):
 `
   const { sites: copies, ...updated } = read(rebinding, style)
   assert.deepEqual(preview(rebinding, style), updated)
-  assert.ok(!updated.mixed && !updated.paused, updated.text)
-  const preserve = ['closing(held)', 'using item = held', 'defer item.close()'][style - 1]
-  assert.ok(updated.text.includes(preserve), updated.text)
+  assert.ok(!updated.paused, updated.text)
+  if (style === 3) {
+    // The file does not establish whether the imported value needs an implicit close.
+    assert.ok(updated.mixed, updated.text)
+    assert.ok(updated.text.includes('if x=data:') && updated.text.includes('use item=held'), updated.text)
+    const pointer = read(rebinding.replace('data ?Handle,fallback Handle', 'data ?*Handle,fallback *Handle'), style)
+    assert.ok(!pointer.mixed && !pointer.paused, pointer.text)
+    assert.match(pointer.text, /x := \*qq_option\d+[\s\S]*?held = x[\s\S]*?defer item\.close\(\)/)
+  } else {
+    assert.ok(!updated.mixed, updated.text)
+    const preserve = ['closing(held)', 'using item = held'][style - 1]
+    assert.ok(updated.text.includes(preserve), updated.text)
+  }
   const held = copies.find(s => s.start === rebinding.lastIndexOf('held'))
   assert.ok(held && updated.lines[updated.text.slice(0, held.at).split('\n').length - 1] === 6, updated.text)
 
