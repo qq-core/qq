@@ -25,7 +25,8 @@ def sibling_cpus(cpus, topology):
 def run_timer(argv, *, siblings, timeout, env, umask):
     timer, *child = argv
     options = ["--siblings", *map(str, siblings), "--"] if siblings else []
-    done = subprocess.run([timer, *options, *child], capture_output=True, timeout=timeout, env=env, umask=umask)
+    done = subprocess.run([timer, *options, *child], cwd=timer.parent, capture_output=True,
+                          timeout=timeout, env=env, umask=umask)
     lines = done.stdout.splitlines()
     if done.returncode or done.stderr or not lines or (not siblings and len(lines) != 1):
         raise RuntimeError(f"{child[0].name} {child[-1]} failed rc={done.returncode}: {done.stderr} {done.stdout}")

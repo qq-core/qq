@@ -303,7 +303,9 @@ def check_worker_fallback(work, bins, run_binary, modes):
         def fail_create_at(at):
             env = os.environ.copy()
             old_preload = env.get("LD_PRELOAD")
-            env["LD_PRELOAD"] = str(library) + (":" + old_preload if old_preload else "")
+            # The loader splits on spaces and colons, either of which can occur in work.
+            local = str(library.relative_to(work))
+            env["LD_PRELOAD"] = local + (":" + old_preload if old_preload else "")
             env["QQ_HASH_FAIL_CREATE_AT"] = str(at)
             return env
 

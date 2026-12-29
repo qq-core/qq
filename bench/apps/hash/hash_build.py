@@ -183,9 +183,9 @@ def host_info(programs, *, built=None, go=None):
             "versions": versions, "tools": tools, "runtime_settings_sha256": settings}
 
 
-def runtime_libraries(binary):
+def runtime_libraries(binary, *, cwd):
     return {lib["name"]: {key: lib[key] for key in ("sha256", "bytes")}
-            for lib in linked_libraries(binary)}
+            for lib in linked_libraries(binary, cwd=cwd)}
 
 
 def reference_command(name, work, *, go=None):
@@ -255,7 +255,7 @@ def build_all(work, qq, programs, *, go=None):
         metadata[name] = {"command": portable_command(recorded, work, str(qq)), "build_ns": build_ns,
                           "sha256": digest(out / name), "bytes": (out / name).stat().st_size,
                           "stripped_sha256": digest(stripped), "stripped_bytes": stripped.stat().st_size,
-                          "runtime_libraries": runtime_libraries(out / name), **profile}
+                          "runtime_libraries": runtime_libraries(out / name, cwd=work), **profile}
         if name == "qq":
             metadata[name]["receipt_sha256"] = digest(work / "qq.json")
         print(f"built {name} {(metadata[name]['build_ns'] / 1e6):.1f} ms", flush=True)

@@ -21,7 +21,7 @@ class ReportTest(unittest.TestCase):
     def setUp(self):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        work = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         self.args = SimpleNamespace(work=work, variant="small", workers=1, cpus=[0],
                                     rounds=run.BLOCK, require_isolation=False)
         self.meta = work / "prepared.json"
@@ -78,6 +78,7 @@ class ReportTest(unittest.TestCase):
         stack.enter_context(patch.object(run, "runtime_libraries", return_value={}))
         stack.enter_context(patch.object(run, "host_info", return_value=host))
         stack.enter_context(patch.object(run, "source_snapshot", return_value={}))
+        self.run_binary = run.run_binary
         stack.enter_context(patch.object(run, "run_binary", self.sample))
         stack.enter_context(patch.object(run, "vmhwm", self.observe))
         stack.enter_context(patch.dict(os.environ, QQ_BIN=""))
@@ -90,7 +91,10 @@ class ReportTest(unittest.TestCase):
 
     def observe(self, command, cwd, timeout, env=None, umask=-1):
         self.assertEqual(umask, run.MANIFEST_UMASK)
-        self.publish(command[2])
+        self.assertEqual(cwd, self.args.work)
+        self.assertEqual(command[1], Path("tree") / self.args.variant)
+        self.assertFalse(command[2].is_absolute())
+        self.publish(cwd / command[2])
         return subprocess.CompletedProcess(command, 0, b"", b""), 4096
 
     def sample(self, work, binary, root, dst, workers, mode, timeout, env=None, *, siblings=()):
@@ -102,7 +106,7 @@ class ReportTest(unittest.TestCase):
         devices = {"input_root": f"{os.major(dev)}:{os.minor(dev)}"}
 
         def observe(command, cwd, timeout, env=None, umask=-1):
-            dev = command[2].parent.stat().st_dev
+            dev = (cwd / command[2]).parent.stat().st_dev
             devices["output"] = f"{os.major(dev)}:{os.minor(dev)}"
             return self.observe(command, cwd, timeout, env, umask)
 
@@ -147,26 +151,19 @@ class ReportTest(unittest.TestCase):
         data = json.loads(self.result.read_bytes())
         self.assertEqual(data["thread_environment"], {**dict.fromkeys(settings.values(), "1"), "RUST_MIN_STACK": None})
 
-    def test_memory_warmup_uses_the_timed_launch_directory(self):
-        with tempfile.TemporaryDirectory() as caller, contextlib.chdir(caller):
-            Path("runtime.conf").write_bytes(b"provider settings")
+    def test_memory_and_timing_use_the_same_work_relative_paths(self):
+        def timer(argv, *, cwd, **kwargs):
+            self.assertEqual(cwd, self.args.work)
+            self.assertIn(argv[-5:], [call.args[0] for call in warmups.call_args_list])
+            self.publish(cwd / argv[-3])
+            counters = b"unavailable\n" if "--siblings" in argv else b""
+            return subprocess.CompletedProcess(argv, 0, b"1 4096 0\n" + counters, b"")
 
-            def check_config(cwd=None):
-                path = Path(cwd or ".") / "runtime.conf"
-                self.assertTrue(path.is_file(), f"relative configuration missing from {path.parent}")
-                self.assertEqual(path.read_bytes(), b"provider settings")
-
-            def observe(command, cwd, timeout, env=None, umask=-1):
-                check_config(cwd)
-                return self.observe(command, cwd, timeout, env, umask)
-
-            def sample(*args, **kwargs):
-                check_config()
-                return self.sample(*args, **kwargs)
-
-            with (patch.object(run, "vmhwm", side_effect=observe),
-                  patch.object(run, "run_binary", side_effect=sample)):
-                run.measure(self.args)
+        with (patch.object(run, "vmhwm", side_effect=self.observe) as warmups,
+              patch.object(run, "run_binary", self.run_binary),
+              patch.object(subprocess, "run", side_effect=timer) as launches):
+            run.measure(self.args)
+        self.assertEqual(launches.call_count, run.BLOCK * self.args.rounds)
 
     def test_invalid_vmhwm_rejects_before_timing(self):
         for peak in (None, 65_536):
@@ -220,7 +217,11 @@ class ReportTest(unittest.TestCase):
         libs = self.info["binaries"]["c"]["runtime_libraries"]
         libs["libcrypto.so.3"] = {"sha256": "a" * 64, "bytes": 1234}
         self.meta.write_text(json.dumps(self.info))
-        with patch.object(run, "runtime_libraries", side_effect=lambda path: libs if path.name == "c" else {}):
+        def libraries(path, *, cwd):
+            self.assertEqual(cwd, self.args.work)
+            return libs if path.name == "c" else {}
+
+        with patch.object(run, "runtime_libraries", side_effect=libraries):
             self.args.rounds = 8
             with self.assertRaisesRegex(ValueError, "at least nine"):
                 run.measure(self.args)

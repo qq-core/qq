@@ -36,7 +36,7 @@ class QuietWindowTest(unittest.TestCase):
                 def warmup(command, *args, **kwargs):
                     completed = self.fixture.observe(command, *args, **kwargs)
                     if not correct:
-                        command[2].write_bytes(b"incorrect manifest")
+                        (self.args.work / command[2]).write_bytes(b"incorrect manifest")
                     self.pause.touch()
                     return completed
 
@@ -49,7 +49,7 @@ class QuietWindowTest(unittest.TestCase):
                             run.measure(self.args)
                 warmups.assert_called_once()
                 self.assertFalse(self.fixture.result.parent.exists())
-                self.assertFalse(warmups.call_args.args[0][2].parent.exists())
+                self.assertFalse((self.args.work / warmups.call_args.args[0][2]).parent.exists())
 
     def test_timed_pause_preserves_existing_result_and_receipt(self):
         run.measure(self.args)

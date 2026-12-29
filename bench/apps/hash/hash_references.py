@@ -268,6 +268,7 @@ def read_references(donor, names, sources, host):
         if not valid_library_records(row.get("runtime_libraries")):
             raise ValueError(f"invalid recorded reference runtime libraries: {name}")
     for name, paths in files.items():
-        if name != "qq" and any(runtime_libraries(path) != binaries[name]["runtime_libraries"] for path in paths):
+        if name != "qq" and any(runtime_libraries(path, cwd=donor) != binaries[name]["runtime_libraries"]
+                                for path in paths):
             raise ValueError(f"reference runtime libraries changed: {name}")
     return raw, rows

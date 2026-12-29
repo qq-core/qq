@@ -39,9 +39,15 @@ def check_rounds(rounds, block):
         raise ValueError(f"rounds must be at least nine and a multiple of {block}")
 
 
+def hash_command(work, binary, root, dst, workers, mode):
+    # The directory walker stores every joined path. Keep the caller's prefix out of the workload.
+    return [binary.relative_to(work), root.relative_to(work), dst.relative_to(work), str(workers), mode]
+
+
 def run_binary(work, binary, root, dst, workers, mode, timeout=60, env=None, *, siblings=()):
-    return hash_isolation.run_timer([work / "timer", binary, root, dst, str(workers), mode],
-                                   siblings=siblings, timeout=timeout, env=env, umask=MANIFEST_UMASK)
+    command = hash_command(work, binary, root, dst, workers, mode)
+    return hash_isolation.run_timer([work / "timer", *command], siblings=siblings, timeout=timeout,
+                                    env=env, umask=MANIFEST_UMASK)
 
 
 def check_all(work, programs):
@@ -62,8 +68,8 @@ def check_all(work, programs):
                         raise AssertionError((name, variant, workers, mode, ns, rss))
             for bad_mode in ("durable", "--sync", ""):
                 dst.write_bytes(b"invalid-mode-preserves-output")
-                failed = subprocess.run([binary, work / "tree" / "edge", dst, "1", bad_mode],
-                                        capture_output=True, timeout=20, umask=MANIFEST_UMASK)
+                cmd = hash_command(work, binary, work / "tree" / "edge", dst, 1, bad_mode)
+                failed = subprocess.run(cmd, cwd=work, capture_output=True, timeout=20, umask=MANIFEST_UMASK)
                 if (failed.returncode == 0 or dst.read_bytes() != b"invalid-mode-preserves-output" or
                         sorted(p.name for p in directory.iterdir()) != ["manifest"]):
                     raise AssertionError((name, bad_mode, failed.returncode, "invalid mode was not rejected"))
@@ -181,7 +187,7 @@ def verified_binaries(work, info, *, live_runtime):
         saved_libraries = details.get("runtime_libraries")
         if not valid_library_records(saved_libraries):
             raise ValueError(f"invalid recorded runtime libraries: {name}")
-        if live_runtime and runtime_libraries(path) != saved_libraries:
+        if live_runtime and runtime_libraries(path, cwd=work) != saved_libraries:
             raise ValueError(f"runtime libraries changed after prepare: {name}")
         stripped = path.parent / "stripped" / name
         size = details.get("stripped_bytes")
@@ -297,10 +303,9 @@ def measure(args):
         for name, mode in cases:
             checkpoint(pause)
             previous = seed_manifest(dst, b"warmup")
-            cmd = [work / "bin" / name, root, dst, str(args.workers), mode]
-            # Match the timer’s inherited directory for relative runtime configuration.
+            cmd = hash_command(work, work / "bin" / name, root, dst, args.workers, mode)
             check_placement()
-            done, peak = vmhwm(cmd, cwd=None, timeout=180, env=child_env, umask=MANIFEST_UMASK)
+            done, peak = vmhwm(cmd, cwd=work, timeout=180, env=child_env, umask=MANIFEST_UMASK)
             check_placement()
             if (done.returncode or done.stdout or done.stderr or not manifest_matches(dst, expected, previous) or
                     list(Path(td).iterdir()) != [dst]):
