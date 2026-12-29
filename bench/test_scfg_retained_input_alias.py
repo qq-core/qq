@@ -6,8 +6,10 @@ from pathlib import Path
 import tempfile
 
 if __package__:
+    from .scfg_test_args import parse_compilers
     from .test_scfg_cutover_gate import ROOT, check
 else:
+    from scfg_test_args import parse_compilers
     from test_scfg_cutover_gate import ROOT, check
 
 
@@ -85,12 +87,7 @@ probe(m *map.StrMap) uses alloc:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if binaries[0].samefile(binaries[1]):
-        parser.error("Stage 0 and Selfhost must be distinct binaries")
+    binaries, mode = parse_compilers(parser)
     passed = total = 0
     (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="scfg_retained_input_", dir=ROOT / "target") as folder:
@@ -98,12 +95,14 @@ def main():
             total += 1
             path = Path(folder) / f"{name}.qq"
             path.write_text(source, encoding="utf-8")
-            first, second = (check(binary, path) for binary in binaries)
-            if first != second or first[1] or first[0] != Counter(expected):
-                print("FAIL", name, first[:2], second[:2], "expected", expected)
+            reports = [check(binary, path) for binary in binaries]
+            want = Counter(expected)
+            drift = len(reports) == 2 and reports[0] != reports[1]
+            if drift or any(local != want or outside for local, outside, _ in reports):
+                print("FAIL", name, *(result[:2] for result in reports), "expected", expected)
                 continue
             passed += 1
-    print(f"Retained string inputs passed {passed}/{total} paired cases")
+    print(f"Retained string inputs passed {passed}/{total} {mode} cases")
     return int(passed != total)
 
 
