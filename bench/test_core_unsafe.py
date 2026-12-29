@@ -118,6 +118,18 @@ _check_wipe() uses panic:
  z Zero[2]
  crypto.ct_zero_slice(z[..]);crypto.ct_zero_val(&z[0])
 """
+CALLBACKS = """import std/mem
+import std/opt
+inc(x uint) uint: x+1
+twice(x uint) uint: x*2
+main() uses panic:
+ a fn(uint) uint=inc;b fn(uint) uint=twice
+ mem.swap(&a,&b)
+ slot ?fn(uint) uint=mem.replace(&a,b)
+ prev=opt.replace(&slot,a) else trap()
+ last=opt.take(&slot) else trap()
+ assert(prev(5)==10&&last(5)==6&&slot==none)
+"""
 CONFLICTS = """import std/mem
 import std/opt
 import std/str
@@ -459,6 +471,11 @@ def main():
         (tmp / "main.qq").write_text(SOURCE, encoding="utf-8")
         (tmp / "stale.qq").write_text(STALE, encoding="utf-8")
         seed, qq = seed_copy(tmp, args.qqc.resolve()), args.qq.resolve()
+        (tmp / "callbacks.qq").write_text(CALLBACKS, encoding="utf-8")
+        for flags in (("safety", "--json"), ("run", "-t", "interp", "--strict-borrows")):
+            rc, out, err, expired = run_cmd([str(qq), *flags, "callbacks.qq"], 60, tmp)
+            if rc or err or expired or (flags[0] == "safety" and json.loads(out)["reachable_trust_count"] != 0):
+                raise ValueError(f"callback exchange {flags} exit={rc} timeout={expired}\n{out}{err}")
         for compiler in (seed, qq):
             check_exchange(tmp, compiler)
             replay(tmp, compiler, "interp", expected, strict=compiler == qq)
