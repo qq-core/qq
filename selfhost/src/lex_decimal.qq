@@ -1,0 +1,46 @@
+/// Scan decimal integers and floating-point literals outside the fast lexer loop.
+import tok.*
+
+_digits_end(s str,i uint) uint:
+ while i<s.len&&(str.is_digit(s[i])||s[i]=='_'): i++
+ i
+
+_float_end(s str,i,prev uint) uint:
+ if i==s.len: return i
+ if s[i]=='.'&&prev!=TK_DOT&&prev!=TK_QDOT&&i+1<s.len&&str.is_digit(s[i+1]):
+  i=_digits_end(s,i+2)
+ if i<s.len&&(s[i] in 'e','E'):
+  j=i+1
+  if j<s.len&&(s[j] in '+','-'): j++
+  if j<s.len&&str.is_digit(s[j]): return _digits_end(s,j+1)
+ i
+
+_float_text(ctx *ast.Ctx,s str) str uses alloc:
+ if !str.contains(s,"_"): return s
+ buf=str.buf_with_cap(s.len)
+ for c in s {if c!='_': buf.push_byte(c)}
+ ctx.sp.take(&buf)
+
+pkg scan(lx *lex.Lexer) uses alloc mem io:
+ s=lx.src
+ start=lx.i
+ value=(s[start]-'0') as uint
+ i=start+1
+ while i<s.len:
+  c=s[i]
+  if str.is_digit(c): value=value*10+(c-'0') as uint
+  elif c!='_': break
+  i++
+ end=_float_end(s,i,lx.last_k)
+ if end>i:
+  text=_float_text(lx.ctx,s[start..end])
+  if text.len>308||str.contains(text,"e")||str.contains(text,"E"):
+   f=consts.parse_f64(text)
+   if f-f!=0.0: lx.err_at(start,"E002","invalid float literal")
+  lx.i=end
+  lx.push(TK_FLOAT,start,end,value,text)
+ else:
+  if i-start>=20:
+   _=str.parse_u64(s[start..i]) !_ {lx.err_at(start,"E002","integer literal overflows u64");0}
+  lx.i=i
+  lx.push(TK_INT,start,i,value,"")

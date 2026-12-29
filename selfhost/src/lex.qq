@@ -301,20 +301,10 @@ Lexer._slow_tok(decoded *Buf) uses alloc mem io:
   j = st + 1; while j < n && (_CC.ptr[sp[j] as uint] & _CC_SQ) == 0: j++
   lex_str(j, decoded); return
  if ch == '\'' { lex_char(); return }
- if '0' <= ch <= '9':
-  if ch == '0' && st + 1 < n && (sp[st + 1] in 'x', 'X', 'b', 'B', 'o', 'O') { lex_radix(sp[st + 1]); return }
-  j = st + 1; v = (ch - '0') as uint
-  while j < n { c = sp[j]; if '0' <= c <= '9' { v = v * 10 + (c - '0') as uint; j++ } elif c == '_': j++ else: break }
-  tk = TK_INT; en = j; tx = ""
-  if j < n && ((sp[j] == '.' && last_k != TK_DOT && last_k != TK_QDOT) || (sp[j] in 'e', 'E')):
-   en = _float_end(s, j)
-   if en > j:
-    tk = TK_FLOAT; tx = _float_text(ctx, s[st..en])
-    if tx.len > 308 || str.contains(tx, "e") || str.contains(tx, "E"):
-     f = consts.parse_f64(tx); if f - f != 0.0: err_at(st, "E002", "invalid float literal")
-  if tk == TK_INT && j - st >= 20:
-   _ = str.parse_u64(s[st..j]) !_ { err_at(st, "E002", "integer literal overflows u64"); 0 }
-  i = en; push(tk as byte, st, en, v, tx); return
+ if '0'<=ch<='9':
+  if ch=='0'&&st+1<n&&(sp[st+1] in 'x','X','b','B','o','O'): lex_radix(sp[st+1])
+  else: lex_decimal.scan(self)
+  return
  if ch == '#' { _skip_comment(true, false); return }
  i = if ch >= 128: lex_source.scalar_end(s, st) else: st + 1
  err_at(st, "E006", pool.join3(&ctx.sp, "unexpected character '", s[st..i], "'")); saw_ws = false
@@ -472,21 +462,3 @@ Lexer.lex_radix(prefix byte) uses alloc mem io:
  elif !digits: err_at(st,"E002","invalid integer literal")
  elif overflow: err_at(st,"E002","integer literal overflows u64")
  push(TK_INT,st,i,val,"")
-
-_float_end(s str, j uint) uint:
- if s[j]=='.' && j+1<s.len && str.is_digit(s[j+1]):
-  j+=2
-  while j<s.len && (str.is_digit(s[j]) || s[j]=='_'): j++
- if j<s.len && (s[j]=='e' || s[j]=='E'):
-  k=j+1
-  if k<s.len && (s[k]=='+' || s[k]=='-'): k++
-  if k<s.len && str.is_digit(s[k]):
-   j=k+1
-   while j<s.len && (str.is_digit(s[j]) || s[j]=='_'): j++
- j
-
-_float_text(ctx *ast.Ctx,s str) str uses alloc:
- if !str.contains(s,"_"): return s
- sb=str.buf_with_cap(s.len)
- for c in s { if c!='_': sb.push_byte(c) }
- ctx.sp.take(&sb)
