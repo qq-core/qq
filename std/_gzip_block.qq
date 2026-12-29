@@ -99,22 +99,31 @@ _Tree.emit(tokens const []u32,out *str.Buf,bfinal,bb,bn uint) (uint,uint,bool) u
   sym=r&255;eb=(r>>16)&255;extra=(r>>8)&255
   _put(out,&bb,&bn,cc[sym],cl[sym] as uint)
   if eb>0: _put(out,&bb,&bn,extra,eb)
- // Reserve one word beyond the logical byte threshold for the flush.
- wbuf byte[4104];wp=0
- // A token adds at most 48 bits to the 15 bits carried between flushes.
+ // Keep fewer than 64 pending bits and flush complete words.
+ wbuf byte[4096];wp=0
  for raw_t in tokens:
   t=raw_t as uint;ls=t&511
-  bb|=lc[ls]<<bn;bn+=ll[ls] as uint
-  if ls>256:
-   bb|=((t>>9)&31)<<bn
-   if 265<=ls<285: bn+=(ls-261)>>2
-   ds=(t>>14)&31;bb|=dc[ds]<<bn;bn+=dl[ds] as uint
-   bb|=(t>>19)<<bn
-   if ds>=4: bn+=(ds>>1)-1
-  if bn>=16:
+  value=lc[ls];width=ll[ls] as uint
+  if t>256:
+   value|=((t>>9)&31)<<width
+   if 265<=ls<285: width+=(ls-261)>>2
+   ds=(t>>14)&31;value|=dc[ds]<<width;width+=dl[ds] as uint
+   value|=(t>>19)<<width
+   if ds>=4: width+=(ds>>1)-1
+  bb|=value<<bn
+  total=bn+width
+  if total>=64:
    bytes.write_u64_le(wbuf[..],wp,bb)
-   complete=bn>>3;wp+=complete;bb>>=complete*8;bn&=7
-   if wp>=4096 {out.push(wbuf[..wp] as str);wp=0}
+   wp+=8
+   if wp==4096 {out.push(wbuf);wp=0}
+   // At most 48 bits arrive per token, so a spill always has bn in 16..63.
+   bb=value>>(64-bn)
+   total-=64
+  bn=total
+ if bn>=8:
+  // The word-aligned cursor leaves room for one last partial word.
+  bytes.write_u64_le(wbuf[..],wp,bb)
+  wp+=bn>>3;bb>>=bn&~7;bn&=7
  if wp>0: out.push(wbuf[..wp] as str)
  _put(out,&bb,&bn,lc[256],ll[256] as uint)
  if bfinal!=0: _finish(out,bb,bn)
