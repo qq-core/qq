@@ -1,5 +1,6 @@
 /// Adversarial RFC 8259 JSON tests, shortest-float round-trips, and pull-iterator (`ArrIter`/`ObjIter`) tests.
 import std/json.*
+import std/json_pull: pull
 import std/math
 import std/str
 
@@ -181,3 +182,69 @@ test "JSON unsigned member spans preserve numeric grammar and overflow":
  compare_unsigned("{\"a\":17,\"b\":23e+2,\"c\":4,\"\\u0064\":77,\"e\":\"42\",\"f\":null}",6,true)
  compare_unsigned("{\"a\":0,\"b\":01,\"c\":1}",1,false)
  compare_unsigned("{\"a\":9,\"b\":23e+,\"c\":1}",1,false)
+
+test "pull reads nested values once and can retry a mismatched type":
+ p=pull(" { \"k\\u0065y\": [17,-1,1.25e1,false,null,{},[]],\"é\":\"a\\né\",\"\":\"🚀\" }\n")
+ assert(p.enter_object()&&!p.next_element())
+ assert(p.next_key()=="k\\u0065y"&&p.next_key()==none)
+ assert(!p.enter_object()&&p.enter_array())
+ assert(p.next_element()&&p.parse_u64()==17)
+ assert(p.parse_u64()==none&&p.next_element()&&p.parse_u64()==none&&p.parse_i64()==-1)
+ assert(p.next_element()&&p.parse_i64()==none&&p.parse_f64()==12.5)
+ assert(p.next_element()&&p.parse_bool()==false)
+ assert(p.next_element()&&p.parse_null())
+ assert(p.next_element()&&p.enter_object()&&p.next_key()==none)
+ assert(p.next_element()&&p.skip_val()&&!p.next_element())
+ assert(!p.finish()&&p.next_key()=="é"&&p.parse_raw_str()==none)
+ use b=str.buf_from("prefix")
+ assert(p.parse_str(&b)&&b.as_str()=="prefixa\né")
+ assert(p.next_key()==""&&p.parse_raw_str()=="🚀")
+ assert(p.next_key()==none&&p.finish()&&!p.skip_val())
+
+test "pull restores unread numbers and string output on failure":
+ p=pull("[18446744073709551615,-9223372036854775808,18446744073709551616,1e999]")
+ assert(p.enter_array()&&p.next_element())
+ assert(p.parse_i64()==none&&p.parse_u64()==0xffff_ffff_ffff_ffff)
+ assert(p.next_element()&&p.parse_i64()==(-9223372036854775807-1))
+ assert(p.next_element()&&p.parse_u64()==none&&p.skip_val())
+ assert(p.next_element()&&p.parse_f64()==none&&p.skip_val())
+ assert(!p.next_element()&&p.finish())
+ use b=str.buf_from("prefix")
+ broken=pull("\"a\\u0062\\uD800\"")
+ assert(!broken.parse_str(&b)&&b.as_str()=="prefix")
+ assert(!broken.skip_val()&&!broken.finish())
+
+test "pull cannot complete a malformed member, delimiter or document":
+ for bad in ["{\"a\":}","{\"a\"}","{\"a\":0 \"b\":1}","{\"a\":0,}","{\"a\":0,,\"b\":1}",
+  "{\"\\uD800\":0}","{\"\x80\":0}","{\"a\":\"\xc0\xaf\"}","{\"a\":01}","{\"a\":0.}","{} {}"]:
+  p=pull(bad)
+  assert(p.enter_object())
+  while p.next_key()!=none: if !p.skip_val(): break
+  assert(!p.finish())
+  _=p.skip_val()
+  _=p.next_key()
+  assert(!p.finish())
+ for bad in ["[1,]","[,1]","[1 2]","[0}","[truex]","[0,\n","[null]false"]:
+  p=pull(bad)
+  assert(p.enter_array())
+  while p.next_element(): if !p.skip_val(): break
+  assert(!p.finish())
+
+test "pull shares the depth budget across typed and skipped values":
+ for n in [63,64,65,127,128]:
+  use b=str.buf_new()
+  for i..n: b.push(if (i&1)==0: "[" else: "{\"k\":")
+  b.push("[]")
+  for i..n: b.push(if ((n-i)&1)==0: "}" else: "]")
+  p=pull(b.as_str())
+  for i..n:
+   if (i&1)==0: assert(p.enter_array()&&p.next_element())
+   else: assert(p.enter_object()&&p.next_key()=="k")
+  if n==128:
+   assert(!p.enter_array()&&!p.skip_val()&&!p.finish())
+   continue
+  assert(p.skip_val())
+  for i..n:
+   if ((n-i)&1)==0: assert(p.next_key()==none)
+   else: assert(!p.next_element())
+  assert(p.finish()&&validate(b.as_str()))

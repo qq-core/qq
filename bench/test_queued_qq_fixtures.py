@@ -24,6 +24,10 @@ FIXTURES = {
             "json ObjIter keeps raw keys and validates the next separator at word boundaries",
             "json ObjIter scans compact key delimiters across word boundaries",
             "JSON unsigned member spans preserve numeric grammar and overflow",
+            "pull reads nested values once and can retry a mismatched type",
+            "pull restores unread numbers and string output on failure",
+            "pull cannot complete a malformed member, delimiter or document",
+            "pull shares the depth budget across typed and skipped values",
         ),
         (
             ("Stage 0 interp", "qqc", "interp", False),

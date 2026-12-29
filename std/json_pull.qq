@@ -1,0 +1,117 @@
+/// Read typed JSON values in document order, borrowing keys and unescaped strings.
+import std/json: integer_at,float_at,bool_at,null_at,raw_str_at,str_at
+import std/_json_scan: MAX_DEPTH,is_ws,skip_at
+import std/json_ext as jx
+import std/str
+
+/// A single-pass reader over borrowed JSON. Each key or array element needs one value.
+/// Failed scalar reads leave the value unread, so you can try another type or call `skip_val`.
+/// Exhaust each container and call `finish` to reject missing delimiters or trailing input.
+struct Pull:
+ _src str
+ _pos,_depth uint
+ _objects uint[2] // One bit per open container, set for objects.
+ _value,_first bool
+
+/// Starts at the root of one JSON value. The reader borrows `s` and allocates nothing.
+/// It accepts up to 128 nested arrays and objects.
+pull(s str) Pull: Pull{_src=s _value=true}
+
+Pull._ws(p uint) uint:
+ while p<_src.len&&is_ws(_src[p]): p++
+ p
+
+Pull._enter(open byte) bool:
+ if !_value||_depth>=MAX_DEPTH: return false
+ p=_ws(_pos)
+ if p>=_src.len||_src[p]!=open: return false
+ i=_depth>>6
+ mask=1<<(_depth&63)
+ if open=='{': _objects[i]|=mask
+ else: _objects[i]&=~mask
+ _depth++;_pos=p+1
+ _value=false;_first=true
+ true
+
+/// Enters an object. Read each member with `next_key` followed by a value.
+Pull.enter_object() bool: _enter('{')
+/// Enters an array. Read a value each time `next_element` returns true.
+Pull.enter_array() bool: _enter('[')
+
+Pull._next(close byte) ?uint:
+ if _value||_depth==0: return none
+ d=_depth-1
+ if ((_objects[d>>6]>>(d&63))&1)!=((close=='}') as uint): return none
+ p=_ws(_pos)
+ if p>=_src.len: return none
+ c=_src[p]
+ if c==close:
+  _depth=d;_pos=p+1;_first=false
+  return none
+ if !_first:
+  if c!=',': return none
+  p=_ws(p+1)
+  if p>=_src.len||_src[p]==close: return none
+ p
+
+Pull._start_value(p uint):
+ _value=true;_first=false;_pos=p
+
+/// Returns the next key without its quotes, preserving escapes as in `json.ObjIter.next`.
+/// Use or decode the key with `json.unescape_str` before reading its value.
+/// Returns `none` on a closing brace or error. Check `finish` after the root.
+Pull.next_key() ?str:
+ p=_next('}')?
+ if _src[p]!='"': return none
+ end=jx.pair_plain_end(_src,p)
+ if end==0: end=skip_at(_src,p,MAX_DEPTH-_depth) !_: return none
+ colon=_ws(end)
+ if colon>=_src.len||_src[colon]!=':': return none
+ _start_value(colon+1)
+ _src[p+1..end-1]
+
+/// Advances to the next array element. A closing bracket or error returns false.
+Pull.next_element() bool:
+ let p=_next(']') else: return false
+ _start_value(p);true
+
+/// Reads an unsigned integer. Signs, leading zeros, fractions, exponents and overflow return `none`.
+Pull.parse_u64() ?uint:
+ if !_value: return none
+ v=integer_at(_src,&_pos,false)?
+ _value=false;v
+/// Reads a signed integer, including the minimum `int`.
+Pull.parse_i64() ?int:
+ if !_value: return none
+ v=integer_at(_src,&_pos,true)?
+ _value=false;v as int
+/// Reads a finite floating-point number.
+Pull.parse_f64() ?f64:
+ v f64
+ if !_value||!float_at(_src,&_pos,&v): return none
+ _value=false;v
+/// Reads a JSON boolean.
+Pull.parse_bool() ?bool:
+ if !_value: return none
+ v=bool_at(_src,&_pos)?
+ _value=false;v
+/// Consumes a JSON null.
+Pull.parse_null() bool:
+ if !_value||!null_at(_src,&_pos): return false
+ _value=false;true
+/// Borrows unescaped text until the next read. For an escaped string, use `parse_str`.
+Pull.parse_raw_str() ?str:
+ if !_value: return none
+ s=raw_str_at(_src,&_pos)?
+ _value=false;s
+/// Appends decoded UTF-8 text. A failed read leaves the buffer unchanged.
+Pull.parse_str(out *str.Buf) bool uses alloc:
+ if !_value||!str_at(_src,&_pos,out): return false
+ _value=false;true
+/// Validates and skips one value, counting enclosing containers toward the depth limit.
+Pull.skip_val() bool:
+ if !_value: return false
+ _pos=skip_at(_src,_pos,MAX_DEPTH-_depth) !_: return false
+ _value=false;true
+/// Reports whether exactly one complete JSON value was consumed.
+Pull.finish() bool: _pos!=0&&!_value&&_depth==0&&_ws(_pos)==_src.len
