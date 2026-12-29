@@ -105,7 +105,7 @@ struct Output<'a> {
     c: &'a Checked,
     dst: Option<&'a str>,
     budget: &'a mut usize,
-    // In the caller, only pass slices to this method or compare their bytes as strings.
+    // In the caller, pass slices only to this method and allow comparisons of bytes and strings.
     writer: Option<(u32, &'a Scfg, u64)>,
     record: bool,
 }
@@ -178,9 +178,14 @@ impl Output<'_> {
         start.is_none_or(|e| self.expr(e, n)) && end.is_none_or(|e| self.expr(e, n))
     }
 
-    fn operand(&mut self, id: ExprId, n: u8) -> bool {
+    fn operand(&mut self, id: ExprId, n: u8, equality: bool) -> bool {
         let c = self.c;
-        if self.writer.is_some() && let Expr::Cast { inner, .. } = *c.program.arena.get_expr(id).0
+        // A comparison copies one byte. The index can still expose the array.
+        if self.writer.is_some() && !self.record && c.ty_of(id) == c.types.u8_
+            && let Expr::Index { base, idx, .. } = *c.program.arena.get_expr(id).0 && self.dest(base) {
+            return self.expr(idx, n);
+        }
+        if equality && self.writer.is_some() && let Expr::Cast { inner, .. } = *c.program.arena.get_expr(id).0
             && c.ty_of(id) == c.types.str_ && self.slice(inner) {
             return self.bounds(inner, n);
         }
@@ -201,7 +206,10 @@ impl Output<'_> {
                 matches!(c.expr_res.get(&id), Some(ExprRes::SliceLen)),
             Expr::Field { base, .. } | Expr::Unary { inner: base, .. } | Expr::Try(base) | Expr::Deref(base)
                 | Expr::AddrOf(base) | Expr::Cast { inner: base, .. } => self.expr(*base, n),
-            Expr::Binary { op: BinOp::Eq | BinOp::Ne, lhs, rhs } => self.operand(*lhs, n) && self.operand(*rhs, n),
+            Expr::Binary { op, lhs, rhs } if op.is_cmp() => {
+                let equality = matches!(op, BinOp::Eq | BinOp::Ne);
+                self.operand(*lhs, n, equality) && self.operand(*rhs, n, equality)
+            }
             Expr::Binary { lhs, rhs, .. } | Expr::Index { base: lhs, idx: rhs, .. }
                 | Expr::Coalesce { lhs, rhs } => self.expr(*lhs, n) && self.expr(*rhs, n),
             Expr::Slice { base, .. } => self.expr(*base, n) && self.bounds(id, n),

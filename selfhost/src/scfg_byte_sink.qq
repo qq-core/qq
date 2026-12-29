@@ -132,9 +132,11 @@ _bounds(p *Output,id,d uint) bool:
  e=p.sm.ctx.exprs[id]
  (e.b==NO||_expr(p,e.b,d))&&(e.c==NO||_expr(p,e.c,d))
 
-_operand(p *Output,id,d uint) bool:
+_operand(p *Output,id,d uint,equality bool) bool:
  sm=p.sm;e=sm.ctx.exprs[id]
- if p.writer!=NO&&e.kind==EK_CAST&&sm.einfo[id].ty==T_STR&&_slice(p,e.b): return _bounds(p,e.b,d)
+ // A comparison copies one byte. The index can still expose the array.
+ if p.writer!=NO&&!p.record&&sm.einfo[id].ty==T_U8&&e.kind==EK_INDEX&&_dest(p,e.a): return _expr(p,e.b,d)
+ if equality&&p.writer!=NO&&e.kind==EK_CAST&&sm.einfo[id].ty==T_STR&&_slice(p,e.b): return _bounds(p,e.b,d)
  _expr(p,id,d)
 
 // Only the resolved output may use the array. Check all bounds and other operands.
@@ -199,7 +201,9 @@ _expr(p *Output,id,d uint) bool:
  if k in EK_FIELD,EK_TRY,EK_ADDROF,EK_DEREF: return _expr(p,e.a,n)
  if k in EK_UNARY,EK_CAST: return _expr(p,e.b,n)
  if k==EK_BINARY:
-  if e.a in BO_EQ,BO_NE: return _operand(p,e.b,n)&&_operand(p,e.c,n)
+  if is_cmp(e.a):
+   equality=e.a in BO_EQ,BO_NE
+   return _operand(p,e.b,n,equality)&&_operand(p,e.c,n,equality)
   return _expr(p,e.b,n)&&_expr(p,e.c,n)
  if k in EK_INDEX,EK_COALESCE: return _expr(p,e.a,n)&&_expr(p,e.b,n)
  if k==EK_SLICE: return _expr(p,e.a,n)&&_bounds(p,id,n)

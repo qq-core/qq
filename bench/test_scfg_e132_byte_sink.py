@@ -75,6 +75,19 @@ main():
     yield "array_observe", observe, [("E130", 13, 12), ("E130", 14, 9)]
 
 
+def _observations(reader, keep):
+    def after(text, source=reader):
+        return source.replace("\n 0\n", f"\n assert({text})\n 0\n")
+
+    yield "observe_byte", after("b[0]<=255"), False
+    yield "observe_both", after("b[0]!=b[1]"), False
+    offset = after("b[index(b[..])]==1") + "index(v bytes) uint: v.len-1\n"
+    yield "observe_index", offset, [("E132", 11, 4)]
+    saved = after("*saved==1").replace(" _=r.read(b[1", " saved=&b[1]\n _=r.read(b[1")
+    yield "observe_ptr", saved, [("E132", 12, 4)]
+    yield "observe_retain", after("b[0]<=255", keep), [("E132", 12, 4)]
+
+
 def _cases():
     yield from _array_outputs()
     reader = """import std/bytes
@@ -95,6 +108,7 @@ f() uint uses io:
     yield "named", reader.replace("0,dst", "buf=dst,fd=0"), False
     yield "stdin", reader.replace("read_bytes_fd(0,dst)", "read_stdin_bytes(dst)"), False
     keep = reader.replace(" bytes.copy_slice(dst,src)", " src=dst[..] as str\n dst.len")
+    yield from _observations(reader, keep)
     yield "retain", keep, [("E132", 12, 4)]
     yield "body", reader.replace(" bytes.copy_slice", " _=dst[0]\n bytes.copy_slice"), [("E132", 12, 4)]
     other = "read_bytes_fd(fd uint,buf bytes) uint!read uses io: buf[0] as uint\n"
