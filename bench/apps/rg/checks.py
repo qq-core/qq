@@ -1,8 +1,10 @@
 """CLI and differential checks shared by six local builds and upstream ripgrep."""
 import os
+import resource
+import signal
 import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 
 import fixtures
 from apps.flagship import vmhwm
@@ -284,6 +286,38 @@ def check_hidden_rules(folder, programs):
         return check_ignore_case(root, programs, "hidden_rules", sample)
 
 
+def check_output_batches(folder, exe):
+    # More than 64 KiB per worker on average. A newline in a path is not a record boundary.
+    with TemporaryDirectory(dir=folder) as scratch:
+        root = Path(scratch)
+        counts = {}
+        for group in range(8):
+            (root / str(group)).mkdir()
+            for i in range(160):
+                name = f"{group}/{i:03}\n" + "x" * 210
+                count = i % 11 + 1
+                (root / name).write_bytes(b"spin_lock spin_lock\n" * count)
+                counts[os.fsencode(name)] = count
+        expected = fixtures.canonical(counts)
+        # The wire format also includes a leading ./ for every path.
+        size = len(expected) + 2 * len(counts)
+        query = ("fixed", "spin_lock")
+        for workers in (1, 4):
+            check_search(root, exe, "qq", "byte", "output_batches", query, expected, workers)
+            cmd = command(exe, "qq", workers, "byte", query)
+            for limit in (1, size - 1):
+                def short_write():
+                    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+                    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+                with TemporaryFile() as out:
+                    p = subprocess.run(cmd, cwd=root, stdout=out, stderr=subprocess.PIPE,
+                                       preexec_fn=short_write, timeout=25)
+                    if p.returncode != 1 or p.stderr or out.tell() != limit:
+                        raise ValueError(f"qq workers={workers} short write at {limit} bytes, "
+                                         f"exit {p.returncode}, wrote {out.tell()}, {p.stderr[:240]!r}")
+
+
 def check(folder, programs):
     sample = fixtures.controls(folder)
     ignore_controls = check_git_exclude(folder, programs) + check_git_boundaries(folder, programs)
@@ -300,6 +334,10 @@ def check(folder, programs):
         else:
             late.unlink(missing_ok=True)
         count = ignore_controls if program in REPO else 0
+        if program == "qq":
+            check_output_batches(folder, exe)
+            count += 2
+            rejected += 4
         for mode in ("byte", "repo") if program in REPO else ("byte",):
             for k, query in PATTERNS.items():
                 expected = fixtures.canonical({

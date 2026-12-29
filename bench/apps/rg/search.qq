@@ -87,8 +87,27 @@ struct Folder: name str.Buf,rules ignore.Rules
 enum Job: Directory(Folder),Files(str.Buf)
 struct Work: stacks vec.Vec<vec.Vec<Job>>,pending uint,failed bool
 
-struct Worker: id uint,repo,parallel bool,work par.SharedLock<Work>,ready par.Shared<sync.Chan<byte>>,search Search
-struct Report: ok bool,data str.Buf
+struct Worker:
+ id uint
+ repo,parallel bool
+ work par.SharedLock<Work>
+ ready par.Shared<sync.Chan<byte>>
+ writable par.SharedLock<bool>
+ search Search
+
+// Keep each batch together even when a short write needs another syscall.
+Worker.flush() bool uses io sync:
+ if search.output.len==0: return true
+ guard=writable.lock()
+ if !guard.get(): return false
+ if !io.write_all_fd(1,search.output) {guard.set(false);return false}
+ guard.close()
+ search.output.clear()
+ true
+
+Worker.scan(path str,block bytes,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
+ search.scan(path,block,wide,q)?
+ if search.output.len>=65536&&!flush(): fail io
 
 // Owners take their latest job. Idle workers steal an older one.
 // Pending counts queued and active jobs, including the root.
@@ -126,7 +145,7 @@ Worker.visit(task Job,block bytes,wide *lines.Matcher,q const *Query)!io uses io
   .Directory(folder): directory(folder,block,wide,q)?
   .Files(paths):
    for path in str.split_by(paths.as_str(),0):
-    if path.len!=0: search.scan(path,block,wide,q)?
+    if path.len!=0: scan(path,block,wide,q)?
 
 // Aim for two batches per worker when a directory is the main source of work.
 Worker.batch_size(entries uint) uint uses sync:
@@ -175,12 +194,12 @@ Worker.directory(folder Folder,block bytes,wide *lines.Matcher,q const *Query)!i
       children.push(Job.Files(files.take()))
       publish(&children)
      continue
-   search.scan(path,block,wide,q)?
+   scan(path,block,wide,q)?
   elif k==fs.PK_MISSING: fail io
  if files.len!=0: children.push(Job.Files(files.take()))
  publish(&children)
 
-run(input (Worker,par.Shared<Query>)) Report uses io alloc sync:
+run(input (Worker,par.Shared<Query>)) bool uses io alloc sync:
  job,query=input
  q=query.as_ref();block=vec.zeros<byte>(65536)
  wide=lines.matcher(&q.pattern)
@@ -190,12 +209,12 @@ run(input (Worker,par.Shared<Query>)) Report uses io alloc sync:
    w=guard.as_mut()
    w.failed=true
    job.ready.as_ref().shutdown()
-   return Report{}
+   return false
   guard=job.work.lock()
   w=guard.as_mut()
   w.pending--
   if w.pending==0: job.ready.as_ref().shutdown()
- Report{ok=true data=job.search.output.take()}
+ job.flush()
 
 main() int uses io alloc sync panic:
  if args_len()!=4&&(args_len()!=5||arg(4)!="repo"): return 2
@@ -214,12 +233,13 @@ main() int uses io alloc sync panic:
  stacks[0].push(Job.Directory(Folder{name=str.buf_from(".")}))
  work=par.shared_lock(Work{=stacks pending=1})
  ready=par.shared(sync.chan<byte>(n))
- tasks=vec.with_cap<par.Future<Report>>(n)
+ writable=par.shared_lock(true)
+ tasks=vec.with_cap<par.Future<bool>>(n)
  for i..n:
-  worker=Worker{id=i parallel=n>1 repo=args_len()==5 work=work.clone() ready=ready.clone()}
+  worker=Worker{id=i parallel=n>1 repo=args_len()==5 work=work.clone()
+   ready=ready.clone() writable=writable.clone()}
   task=par.go(run,(worker,query.clone())) !_: return 1
   tasks.push(task)
  for i..n:
-  report=tasks[i].join()
-  if !report.ok||!io.write_all_fd(1,report.data): return 1
+  if !tasks[i].join(): return 1
  0
