@@ -47,16 +47,20 @@ We gave new coding sessions the same specification and acceptance tests for each
 
 The records name 15 qq compiler revisions marked 0.8.20. Blood used 0.0.22. Four tasks used standard libraries in every language. Rust could use crates on the other eleven. The checks recorded matching results on the cases they covered. Some compressed files differed in size. The transcript check flagged no out-of-scope reads in these 75 sessions. It flagged four runs in a separate 100-run group that is outside this comparison.
 
-| Language | Median build turns | Median model output tokens | Median production source tokens |
-| --- | ---: | ---: | ---: |
-| qq (`qq build --release`) | 25 | 45,289 | 16,520 |
-| Rust | 14 | 45,195 | 18,367 |
-| Go | 9 | 45,572 | 21,326 |
-| Blood | 29 | 60,826 | 28,555 |
+| Language | Median build turns | Median output tokens | Mean output tokens | Median source tokens |
+| --- | ---: | ---: | ---: | ---: |
+| qq (`qq build --release`) | 25 | 45,289 | 47,637 | 16,520 |
+| Rust | 14 | 45,195 | 39,769 | 18,367 |
+| Go | 9 | 45,572 | 51,974 | 21,326 |
+| Blood | 29 | 60,826 | 57,216 | 28,555 |
 
 The table uses the qq sessions that started from the project documentation. The [per-task counts](paired-application-records.csv) also include the build turns for the standalone guide. Model output counts come from the session records. Production source counts use `o200k_base` and exclude tests.
 
-qq used fewer production source tokens than Rust on 11 tasks, Go on 11 and Blood on all 15. Rust and Go each took fewer build turns than qq on all 15 tasks. The second qq group, which started with the standalone guide, took fewer turns than the project documentation group on 10 of 15 tasks. Its median was 21 turns. A repeated run of each task would help show how much difference the guide makes.
+On 9 of 15 tasks, qq sessions produced more model output tokens than Rust sessions. The mean per task was 19.8% higher for qq. The records omit the model, effort setting, input tokens and elapsed time, so we can’t compare total cost or time to a working program.
+
+qq used fewer production source tokens than Rust on 11 tasks, Go on 11 and Blood on all 15. Rust and Go each took fewer build turns than qq on all 15 tasks.
+
+The second qq group, which started with the standalone guide, took fewer turns than the project documentation group on 10 of 15 tasks. Its median was 21 turns. A repeated run of each task would help show how much difference the guide makes.
 
 ## Priorities for new reports
 
