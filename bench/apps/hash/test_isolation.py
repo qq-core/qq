@@ -1,8 +1,11 @@
 """Exercise hash counter collection and the saved timing admission rules."""
 import contextlib
+import ctypes
 import io
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -146,12 +149,16 @@ class ReplayTest(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == "linux" and CLANG, "Requires Linux and Clang")
 class TimerTest(unittest.TestCase):
+    def build_timer(self, work):
+        timer = Path(work) / "timer"
+        source = Path(run.HERE) / "timer.c"
+        subprocess.run([CLANG, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", source, "-o", timer],
+                       check=True, timeout=30)
+        return timer
+
     def test_legacy_timer_and_missing_counter_output(self):
         with tempfile.TemporaryDirectory() as temp:
-            source = Path(run.HERE) / "timer.c"
-            timer = Path(temp) / "timer"
-            subprocess.run([CLANG, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", source, "-o", timer],
-                           check=True, timeout=30)
+            timer = self.build_timer(temp)
             child = Path(sys.executable)
             args = [timer, child, "-I", "-c", "pass"]
             for siblings in ([], [2_147_483_647]):
@@ -165,6 +172,39 @@ class TimerTest(unittest.TestCase):
             bad = [timer, "--siblings", "0", "0", "--", child, "-I", "-c", "print('unexpected')"]
             result = subprocess.run(bad, capture_output=True, timeout=10)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b"", b""))
+
+    def test_timeout_stops_the_workload(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        timer = self.build_timer(temp.name)
+        # Adopt the orphan so the test observes its exit and always reaps it.
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+        prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
+        set_subreaper, get_subreaper = 36, 37
+        saved = ctypes.c_int()
+        self.assertEqual(prctl(get_subreaper, ctypes.addressof(saved), 0, 0, 0), 0, ctypes.get_errno())
+        self.assertEqual(prctl(set_subreaper, 1, 0, 0, 0), 0, ctypes.get_errno())
+        self.addCleanup(prctl, set_subreaper, saved.value, 0, 0, 0)
+        gate = Path(temp.name) / "publish"
+        late = Path(temp.name) / "late-manifest"
+        os.mkfifo(gate)
+        # The gate lets a surviving workload publish only after the caller times out.
+        writer = os.open(gate, os.O_RDWR)
+        self.addCleanup(os.close, writer)
+        workload = ("import os, sys\n"
+                    "from pathlib import Path\n"
+                    "with open(sys.argv[1], 'rb') as gate:\n"
+                    "    print(os.getpid(), flush=True)\n"
+                    "    if gate.read(1): Path(sys.argv[2]).write_text('late')\n")
+        args = [timer, Path(sys.executable), "-I", "-c", workload, gate, late]
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired) as timed_out:
+                ISOLATION.run_timer(args, siblings=(), timeout=2, env=None, umask=0o077)
+        finally:
+            os.write(writer, b"x")
+        self.assertTrue(timed_out.exception.stdout, "workload never started")
+        _, status = os.waitpid(int(timed_out.exception.stdout), 0)
+        self.assertEqual((os.waitstatus_to_exitcode(status), late.exists()), (-signal.SIGKILL, False))
 
 
 if __name__ == "__main__":

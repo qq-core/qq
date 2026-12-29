@@ -1,4 +1,6 @@
 #define _GNU_SOURCE
+#include <signal.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -21,11 +23,16 @@ static uint64_t snapshot_ns(void) {
 static int measure(char **args, struct sibling *siblings, size_t count) {
     uint64_t before[2], after[2];
     int observed = count && capture(siblings, count, 0, before, snapshot_ns);
+    pid_t owner = getpid();
     long long start = monotonic_ns();
     if (start < 0) return 3;
     pid_t child = fork();
     if (child < 0) return 4;
     if (child == 0) {
+        // Linux hash workloads use threads. Stop the worker process if the timer is killed.
+        // Recheck the parent in case the timer died before prctl.
+        if (prctl(PR_SET_PDEATHSIG, (unsigned long)SIGKILL, 0UL, 0UL, 0UL) || getppid() != owner)
+            _exit(125);
         execv(args[0], args);
         _exit(127);
     }
