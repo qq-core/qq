@@ -152,11 +152,12 @@ NOTES = {
             "Both decode predefined entities and character references. "
             "The scanner validates DOCTYPE without expanding its entities."),
     "toml": "Use an empty section for root keys. Doc.get and Doc.val borrow decoded strings or raw value text.",
-    "net": ("On POSIX, if signal.install() succeeds, p.wait(-1)? waits without a timer. "
+    "net": ("In a POSIX executable, if signal.install() succeeds, p.wait(-1)? waits without a timer. "
             "Stop if p.interrupted() is true, even when sockets are ready."),
-    "signal": ("On POSIX, check that signal.install() succeeds before p.wait(-1)? on a net.Poller. "
+    "signal": ("In a POSIX executable, check that signal.install() succeeds before p.wait(-1)? on a net.Poller. "
                "Stop on p.interrupted() even when sockets are ready. "
                "signal.take() clears the pending signal number. The poller stays interrupted. "
+               "The interpreter accepts installation but reports no OS signals. "
                "Windows console events cannot wake a poller."),
     "json": ("ObjIter.next returns unquoted keys with escapes intact. Decode with unescape_str. "
              "For JSON Lines, use std/json_pull to read each line from str.lines in one pass."),
