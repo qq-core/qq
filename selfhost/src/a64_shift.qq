@@ -1,0 +1,94 @@
+/// AArch64 rotates, shifted register operands and masked variable shifts.
+import a64_gen.*
+import a64_reg.*
+import ast.*
+
+_match_ror(sm *tys.Sema,lhs,rhs,bits uint) (uint,uint):
+ p=bk_rotate.shifts(sm,lhs,rhs,bits) else return (NO,0)
+ r=a64_opt.const_u64(sm,p.right)
+ if !bk_util.rotation_counts(r,a64_opt.const_u64(sm,p.left),bits): return (NO,0)
+ (p.value,r.v)
+
+pkg try_ror(g *AGen,lhs,rhs,bits uint) bool:
+ value,n=_match_ror(g.sm,lhs,rhs,bits)
+ if value==NO: return false
+ lr=a64_opt.lhs_reg(g,value)
+ if bits==32: g.a.ror32(0,lr,n) else: g.a.ror64(0,lr,n)
+ true
+
+// A shifted register is the second source. Only logical instructions allow a rotate.
+struct _Shift: reg,kind,count uint
+
+_plain(sm *tys.Sema,id,reg,bits uint,signed bool) ?_Shift:
+ c=a64_opt.const_u64(sm,sm.ctx.exprs[id].c)
+ if !c.ok||c.v==0||c.v>=bits: return none
+ kind=if sm.ctx.exprs[id].a==BO_SHL: 0 elif signed: 2 else: 1
+ _Shift{reg,kind,c.v}
+
+_pinned(g *AGen,op,rhs,cty uint) ?_Shift:
+ sm=g.sm
+ t=sm.tys[cty]
+ if t.kind!=tys.K_INT||sm.ctx.exprs[rhs].kind!=EK_BINARY||sm.einfo[rhs].ty!=cty: return none
+ e=sm.ctx.exprs[rhs]
+ logical=op in BO_AND,BO_OR,BO_XOR
+ if logical&&e.a==BO_OR&&!t.flag&&(t.a==32||t.a==64):
+  value,n=_match_ror(sm,e.b,e.c,t.a)
+  if value==NO: return none
+  r=pinned_of(g,value)
+  if r==0: return none
+  return _Shift{r,3,n}
+ if e.a!=BO_SHL&&e.a!=BO_SHR: return none
+ r=pinned_read(g,e.b)
+ if r==0: return none
+ if t.a!=64&&!(t.a==32&&!t.flag)&&!(logical&&t.a==8&&!t.flag): return none
+ _plain(sm,rhs,r,t.a,t.flag)
+
+_emit(g *AGen,enc,rd,lr,bits uint,s _Shift):
+ code=if bits==64: enc else: enc & 0x7fffffff
+ g.a.rrr_shift(code,rd,lr,s.reg,s.kind,s.count)
+ if bits==8: g.a.uxtb(rd,rd)
+
+pkg try_rhs(g *AGen,op,enc,rd,lr,rhs,cty uint) bool:
+ if enc==0: return false
+ shift=_pinned(g,op,rhs,cty) else return false
+ _emit(g,enc,rd,lr,g.sm.tys[cty].a,shift)
+ true
+
+// AArch64 variable shifts on X registers already use the low six count bits.
+_masked(g *AGen,op,lhs,rhs,cty uint) bool uses alloc mem:
+ sm=g.sm
+ e=sm.ctx.exprs[rhs]
+ if e.kind!=EK_BINARY||e.a!=BO_AND||sm.tys[sm.einfo[e.b].ty].a!=64: return false
+ mask=a64_opt.const_u64(sm,e.c)
+ if !mask.ok||mask.v!=63: return false
+ lr=pinned_read(g,lhs)
+ rr=pinned_read(g,e.b)
+ if rr!=0:
+  if lr==0: a64_expr.emit_val(g,lhs,0)
+  return a64_opt.emit_int_rr(g,op,cty,lr,rr)
+ if lr==0||!a64_opt.is_call_free(sm,g.cur_fn,e.b): return false
+ a64_expr.emit_val(g,e.b,0)
+ a64_opt.emit_int_rr(g,op,cty,lr,0)
+
+pkg try_bin(g *AGen,op,lhs,rhs,cty uint) bool uses alloc mem:
+ t=g.sm.tys[cty]
+ if op==BO_SHL||op==BO_SHR: return t.a==64&&_masked(g,op,lhs,rhs,cty)
+ enc=a64_scalar.shifted_enc(op)
+ if enc==0: return false
+ // Check eligibility before emitting the other operand, then read the register in its restored scope.
+ if _pinned(g,op,rhs,cty)!=none:
+  lr=a64_opt.lhs_reg(g,lhs)
+  if try_rhs(g,op,enc,0,lr,rhs,cty): return true
+ if op==BO_SUB: return false
+ if _pinned(g,op,lhs,cty)!=none&&a64_opt.is_call_free(g.sm,g.cur_fn,rhs):
+  rr=a64_opt.lhs_reg(g,rhs)
+  return try_rhs(g,op,enc,0,rr,lhs,cty)
+ sm=g.sm
+ rr=pinned_read(g,rhs)
+ if rr==0||sm.einfo[lhs].ty!=cty||sm.ctx.exprs[lhs].kind!=EK_BINARY: return false
+ e=sm.ctx.exprs[lhs]
+ if t.kind!=tys.K_INT||(t.a!=64&&!(t.a==32&&!t.flag))||(e.a!=BO_SHL&&e.a!=BO_SHR): return false
+ shift=_plain(sm,lhs,0,t.a,t.flag) else return false
+ a64_expr.emit_val(g,e.b,0)
+ _emit(g,enc,0,rr,t.a,shift)
+ true
