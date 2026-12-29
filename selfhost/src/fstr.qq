@@ -7,42 +7,6 @@ const FORMAT_MISMATCH = "type mismatch: expected 'str', got 'Buf' (bind the buff
 const _FMT_CTOR_ERROR = "f-string requires a non-generic, infallible 'str.buf_with_cap(uint) Buf'"
 const FSTR_NONE = 0; const FSTR_GUARD = 1; const FSTR_VIEW = 2; const FSTR_STACK = 3
 
-_is_ascii_alnum(b byte) bool: ('0' <= b <= '9') || ('a' <= b <= 'z') || ('A' <= b <= 'Z')
-_is_id_ch(b byte) bool: _is_ascii_alnum(b) || b == '_'
-
-_ends_kw(s, kw str) bool:
- s.len >= kw.len && s[s.len - kw.len..] == kw && (s.len == kw.len || !_is_id_ch(s[s.len - kw.len - 1]))
-
-_split_spec(s str) (str, str):
- n = s.len; d = 0; q = 0 as byte; i = 0; last_c = NO; c_cnt = 0; has_m = false
- while i < n:
-  c = s[i]
-  if q != 0:
-   if c == '\\' && i + 1 < n { i += 2; continue }
-   if c == q: q = 0
-   i++; continue
-  if d == 0 && i + 5 <= n && s[i..i + 5] == "match" && (i == 0 || !_is_id_ch(s[i - 1])) && (i + 5 == n || !_is_id_ch(s[i + 5])): has_m = true
-  if c == '"' || c == '\'': q = c
-  elif c == '(' || c == '[' || c == '{': d++
-  elif (c == ')' || c == ']' || c == '}') && d > 0: d--
-  elif c == ':' && d == 0 { last_c = i; c_cnt++ }
-  i++
- if !(has_m && c_cnt >= 2) && last_c != NO && last_c + 1 < n:
-  sp = s[last_c + 1..n]; ok = true
-  for k..sp.len { if !_is_ascii_alnum(sp[k]) && !(k == 0 && sp[k] == '.') { ok = false; break } }
-  if ok:
-   pre = str.trim(s[..last_c])
-   j = pre.len
-   while j > 0 && _is_id_ch(pre[j - 1]): j--
-   bef = str.trim_right(pre[..j])
-   if _ends_kw(bef, "as"):
-    r = str.trim_right(bef[..bef.len - 2]); k2 = r.len
-    while k2 > 0 && _is_id_ch(r[k2 - 1]): k2--
-    if k2 < r.len: bef = str.trim_right(r[..k2])
-   is_catch = j < pre.len && ((bef.len > 0 && bef[bef.len - 1] == '!' && str.trim_right(bef[..bef.len - 1]).len > 0) || _ends_kw(bef, "catch"))
-   if pre.len > 0 && !_ends_kw(pre, "else") && !is_catch: return (s[..last_c], sp)
- (s, "")
-
 parse_fspec(sp str) uint:
  if sp.len == 0: return 0
  if sp[0] == '.' && (sp.len == 2 || sp.len == 3 && sp[2] == 'f') && '0' <= sp[1] <= '9': return 0x50000 | ((sp[1] - '0') as uint)
@@ -117,7 +81,7 @@ parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
    if has_eq: inner=fstr_source.decode(&p.ctx.sp,inner)
    cuts=fstr_source.removed(source,inner)
    if cuts.len==0: inner=source
-   esrc, spec = _split_spec(inner)
+   esrc,spec=fstr_source.split_spec(inner)
    el,ec=_literal_pos(original,at,es,el,ec)
    at=es
    end=esrc.len+cuts.len
