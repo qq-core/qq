@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -69,10 +70,13 @@ static int measure(char **args, struct sibling *siblings, size_t count) {
     if (nftw(".", prepare, 32, FTW_PHYS) || !pages) return 125;
     uint64_t before[2], after[2];
     int observed = count && capture(siblings, count, 0, before, now);
+    pid_t owner = getpid();
     uint64_t start = now();
     pid_t pid = fork();
     if (pid < 0) return 125;
     if (!pid) {
+        // Stop the search when the launcher dies, including before this registration.
+        if (prctl(PR_SET_PDEATHSIG, (unsigned long)SIGKILL, 0UL, 0UL, 0UL) || getppid() != owner) _exit(125);
         alarm(180);
         execv(args[0], args);
         _exit(126);

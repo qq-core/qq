@@ -1,7 +1,10 @@
 """Check the launcher's process and counter buffer lifetime on Linux."""
+import ctypes
 import os
 from pathlib import Path
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -23,6 +26,45 @@ def run_sample(launcher, directory, *args):
 
 @unittest.skipUnless(sys.platform == "linux" and CLANG, "Requires Linux and Clang")
 class LauncherTest(unittest.TestCase):
+    def test_workload_stops_when_launcher_dies(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        launcher, corpus = root / "sample", root / "input"
+        corpus.mkdir()
+        (corpus / "fixture").write_bytes(b"sample\n")
+        build(launcher)
+
+        # Adopt the child so both the old and fixed launchers can be tested without an orphan.
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+        set_subreaper, get_subreaper = 36, 37
+        saved = ctypes.c_int()
+        self.assertEqual(prctl(get_subreaper, ctypes.byref(saved), 0, 0, 0), 0, ctypes.get_errno())
+        self.assertEqual(prctl(set_subreaper, 1, 0, 0, 0), 0, ctypes.get_errno())
+        self.addCleanup(prctl, set_subreaper, saved.value, 0, 0, 0)
+
+        workload = ("import os, sys\n"
+                    "print(os.getpid(), flush=True)\n"
+                    "sys.stdin.buffer.read(1)\n"
+                    "raise SystemExit(42)\n")
+        args = [launcher, "warm", sys.executable, "-I", "-c", workload]
+        pid_line = b""
+        with subprocess.Popen(args, cwd=corpus, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                ready, _, _ = select.select([process.stdout], [], [], 10)
+                if ready:
+                    pid_line = process.stdout.readline()
+            finally:
+                process.kill()
+                process.wait(timeout=10)
+                # Close the input only after the launcher dies. A surviving workload exits 42.
+                tail, errors = process.communicate(timeout=10)
+        self.assertTrue(pid_line or tail, errors)
+        _, status = os.waitpid(int(pid_line or tail), 0)
+        self.assertTrue(pid_line, "workload did not start before the launcher was stopped")
+        self.assertEqual(os.waitstatus_to_exitcode(status), -signal.SIGKILL)
+
     def test_counter_buffer_is_released_on_failed_samples(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
