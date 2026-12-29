@@ -55,6 +55,8 @@ class ScheduleTest(unittest.TestCase):
                                  [build / "qq", build / "measure", oha])
                 saved = (out / "settings.json").read_bytes()
                 argv.append("--resume")
+                pause.unlink()
+                pause.symlink_to(work / "missing")
                 with self.assertRaises(SystemExit) as stopped:
                     run.main()
                 self.assertEqual(stopped.exception.code, 75)

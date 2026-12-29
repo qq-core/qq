@@ -88,6 +88,25 @@ def source_snapshot(here, driver, manifests, sources):
     return hashes
 
 
+def pause_reason(marker):
+    """Only an absent directory entry permits the next sample."""
+    if marker is None:
+        return None
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return f"could not check pause marker {marker}: {error}"
+    return f"paused by {marker}"
+
+
+def checkpoint(marker):
+    if reason := pause_reason(marker):
+        print(f"Measurement {reason}", file=sys.stderr)
+        raise SystemExit(75)
+
+
 def order(programs, index):
     # A Williams square balances positions and immediate predecessors. For
     # odd sizes, append the reversed square.

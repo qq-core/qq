@@ -23,14 +23,15 @@ class Comparison(unittest.TestCase):
             root = Path(directory)
             pause, report = root / "hold", root / "report.json"
             pause.touch()
-            args = ["run.py", "--qq-bin", sys.executable, "--json", str(report), "--pause-file", str(pause)]
-            with (patch.object(sys, "argv", args), patch.object(run.tempfile, "mkdtemp") as prepare,
-                  redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors):
-                self.assertEqual(run.main(), 75)
-            prepare.assert_not_called()
-            self.assertFalse(report.exists())
-            self.assertEqual(output.getvalue(), "")
-            self.assertIn("paused", errors.getvalue())
+            for path in (pause, pause / "hold"):
+                args = ["run.py", "--qq-bin", sys.executable, "--json", str(report), "--pause-file", str(path)]
+                with (patch.object(sys, "argv", args), patch.object(run.tempfile, "mkdtemp") as prepare,
+                      redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors):
+                    self.assertEqual(run.main(), 75)
+                prepare.assert_not_called()
+                self.assertFalse(report.exists())
+                self.assertEqual(output.getvalue(), "")
+                self.assertIn(str(path), errors.getvalue())
 
     def test_quiet_marker_before_publication_retains_artifacts_without_a_report(self):
         with TemporaryDirectory() as directory:

@@ -12,11 +12,10 @@ import platform
 import random
 import resource
 import shutil
-import sys
 from tempfile import mkdtemp
 
 from build import LABEL, ROOT, digest, fingerprints, tool, verify_reference_receipts
-from apps.flagship import check_compiler, order, parse_build_json
+from apps.flagship import check_compiler, checkpoint, order, parse_build_json
 from apps.http import sibling_activity
 from apps.http.qq_release import verify_build_receipt
 from apps.runtime import capture_runtime
@@ -159,11 +158,6 @@ def save(path, data):
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(data, sort_keys=True) + "\n")
     temp.replace(path)
-
-
-def checkpoint(pause):
-    if pause and pause.exists():
-        sys.exit(75)
 
 
 def seal(out, count):

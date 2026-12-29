@@ -98,14 +98,15 @@ class QuietWindowCliTest(unittest.TestCase):
             marker = root / "hold"
             marker.touch()
             work = root / "not-prepared"
-            command = [sys.executable, "-B", run.HERE / "run.py", "measure",
-                       work, "small", "--pause-file", marker]
-            done = subprocess.run(command, capture_output=True, text=True, timeout=20,
-                                  env=dict(os.environ, PYTHONOPTIMIZE=str(sys.flags.optimize)))
-            self.assertEqual(done.returncode, 75, done.stderr)
-            self.assertIn(str(marker), done.stderr)
-            self.assertEqual(done.stdout, "")
-            self.assertFalse(work.exists())
+            for path in (marker, marker / "hold"):
+                command = [sys.executable, "-B", run.HERE / "run.py", "measure",
+                           work, "small", "--pause-file", path]
+                done = subprocess.run(command, capture_output=True, text=True, timeout=20,
+                                      env=dict(os.environ, PYTHONOPTIMIZE=str(sys.flags.optimize)))
+                self.assertEqual(done.returncode, 75, done.stderr)
+                self.assertIn(str(path), done.stderr)
+                self.assertEqual(done.stdout, "")
+                self.assertFalse(work.exists())
 
 
 if __name__ == "__main__":

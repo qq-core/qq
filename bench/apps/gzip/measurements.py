@@ -11,7 +11,7 @@ import tempfile
 import zlib
 from contextlib import contextmanager, nullcontext
 
-from apps.flagship import digest, order, vmhwm
+from apps.flagship import digest, order, pause_reason, vmhwm
 from apps.gzip import isolation
 from apps.gzip.commands import inline_stage
 from measure import round_orders
@@ -31,8 +31,8 @@ class MeasurementPaused(Exception):
 
 
 def checkpoint(pause_file):
-    if pause_file is not None and pause_file.exists():
-        raise MeasurementPaused(f"gzip benchmark paused by {pause_file}")
+    if reason := pause_reason(pause_file):
+        raise MeasurementPaused(f"gzip benchmark {reason}")
 
 
 def schedule_kind(count):

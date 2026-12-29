@@ -6,14 +6,13 @@ import os
 import platform
 import statistics
 import subprocess
-import sys
 import tempfile
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 
 from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot, verify_executables
-from apps.flagship import mount_identity, order, parse_build_json, verify_prepared_qq
+from apps.flagship import checkpoint, mount_identity, order, parse_build_json, verify_prepared_qq
 from apps.runtime import capture_runtime, validate_runtime
 from search_rounds import log_digests, ordered_rounds, read_rounds, validate_sample
 import checks
@@ -149,20 +148,6 @@ def sample(work, name, mode, query, cache, cpus, expected, file_count, cache_pag
         raise ValueError("Unexpected timing launcher output")
     validate_sample(data, mode, cache, cache_pages)
     return data
-
-
-def checkpoint(pause):
-    if pause is None:
-        return
-    try:
-        pause.lstat()
-    except FileNotFoundError:
-        return
-    except OSError as error:
-        print(f"qq-rg could not check pause marker {pause}: {error}", file=sys.stderr)
-    else:
-        print(f"qq-rg measurement paused by {pause}", file=sys.stderr)
-    raise SystemExit(os.EX_TEMPFAIL)
 
 
 def record(work, info, cohort, mode, query, cache, saved, batch, *, check_batch):

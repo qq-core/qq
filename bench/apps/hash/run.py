@@ -7,7 +7,6 @@ import os
 import re
 import random
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -20,7 +19,8 @@ from hash_references import (GROUPS, REFERENCE_MANIFEST, copy_references, read_r
                              valid_library_records, verify_references)
 from hash_report import digest, tree_fingerprint
 
-from apps.flagship import check_compiler, check_qq, mount_identity, source_revision, valid_mount_record, vmhwm
+from apps.flagship import (check_compiler, check_qq, checkpoint, mount_identity, source_revision,
+                           valid_mount_record, vmhwm)
 
 BIN_NAMES = GROUPS["full"]
 MODES = ("--no-fsync", "--durable")
@@ -240,12 +240,6 @@ def thread_environment(group, workers):
 
 def storage(root, output):
     return {"input_root": mount_identity(root), "output": mount_identity(output)}
-
-
-def checkpoint(pause):
-    if pause is not None and pause.exists():
-        print(f"qq-hash measurement paused by {pause}", file=sys.stderr)
-        raise SystemExit(os.EX_TEMPFAIL)
 
 
 def measure(args):
