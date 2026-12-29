@@ -67,6 +67,11 @@ parse_f64(s str) f64:
  if v=json_ext.parse_f64_str(s): return v
  if s.len>0&&s[0]=='-': -1e308*10.0 else: 1e308*10.0
 
+/// Source decimals round to f64 before narrowing to f32.
+pkg float_literal_bits(s str,narrow bool) uint:
+ f=parse_f64(s)
+ if narrow: interp_expr.f32_to_u(f as f32) else: interp_expr.f64_to_u(f)
+
 pkg resolve_type_node(sm *Sema, mi uint, eid uint, rep bool, ss uint=0, sn uint=0) uint uses alloc mem io:
  ex = sm.ctx.exprs[eid]
  if ex.kind==EK_DEREF || (ex.kind==EK_STRUCT && ex.flag): return reflect.composite_type(reflect.TypeOperand{=sm mi report=rep},eid)

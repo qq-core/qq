@@ -1,0 +1,82 @@
+import ast
+import chk
+import lex
+import prs
+import mir2/ir
+import mir2/types
+import mir2/verify
+
+// Float values retain their checked width across calls and error continuations.
+test "MirV2 lowers typed float operands through scalar locals and calls":
+ src=r"const bias f32=3.25
+blend(a,b f32) f32:
+ value=a/b
+ value+=b
+ -value
+scale(value f64,amount i16) f64!missing:
+ if amount==0: fail missing
+ value+(amount as f64)
+main() int!missing:
+ a=blend(8 as f32,2 as f32)+bias
+ b=1.25+scale(a as f64,1)?
+ half f32=1.0000000596046447753906251
+ tiny f64=2.4703282292062328e-324
+ assert((half as f64)==1.0)
+ assert(tiny>0.0)
+ assert(b == -0.5)
+ if b>=0 as f64: return 25
+ b as i8 as int
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="float.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ checked=0 as uint
+ neg=false
+ division=false
+ narrowed=false
+ comparison=false
+ constant=false
+ widened=false
+ converted=false
+ midpoint=false
+ subnormal=false
+ float_continuation=false
+ for i,needed in live.fn_live:
+  if !needed: continue
+  use body=ir.Mir{}
+  assert(mirv2_bridge.lower_body(&sm,i,&table,&body))
+  assert(verify.check_body(&body,&table,i)==none)
+  for v in body.code:
+   if v.op==ir.FNEG&&v.ty==types.F32: neg=true
+   if v.op==ir.DIV&&v.ty==types.F32: division=true
+   if v.op==ir.GE&&v.ty==types.BOOL&&body.code[v.x].ty==types.F64:
+    comparison=true
+   if v.op==ir.FLOAT_CAST:
+    from=body.code[v.x].ty
+    if v.ty==types.I8&&from==types.F64: narrowed=true
+    if v.ty==types.F64&&from==types.F32: widened=true
+    if v.ty==types.F64&&from==types.I16: converted=true
+   if v.op==ir.LIT:
+    if v.ty==types.F32&&v.x==0x40500000: constant=true
+    if v.ty==types.F32&&v.x==0x3f800000: midpoint=true
+    if v.ty==types.F64&&v.x==1: subnormal=true
+  for block in body.blocks:
+   if block.term.kind!=ir.INVOKE: continue
+   yes=body.blocks[block.term.yes.target]
+   no=body.blocks[block.term.no.target]
+   assert(body.code[yes.first].ty==types.F64)
+   assert(body.code[no.first].ty==types.ERROR_TAG&&no.term.kind==ir.RET_ERROR)
+   for j in yes.first+yes.params..yes.end:
+    v=body.code[j]
+    if v.op==ir.ADD&&v.ty==types.F64&&v.y==yes.first:
+     assert(body.code[v.x].op==ir.LOAD)
+     float_continuation=true
+  checked+=1
+ assert(checked==3&&neg&&division&&narrowed&&comparison)
+ assert(constant&&widened&&converted&&midpoint&&subnormal&&float_continuation)

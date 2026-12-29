@@ -5,7 +5,7 @@ import mir2/ir
 import mir2/types
 import mirv2_bridge: Builder
 
-pkg scalar_tag(tag uint) byte: if tag>=types.I8&&tag<=types.BOOL: tag as byte else: types.VOID
+pkg scalar_tag(tag uint) byte: if types.numeric_or_bool_type(tag): tag as byte else: types.VOID
 
 pkg scalar(ty uint) byte:
  match ty:
@@ -18,9 +18,9 @@ pkg scalar(ty uint) byte:
   T_I64: types.I64
   T_U64: types.U64
   T_BOOL: types.BOOL
+  T_F32: types.F32
+  T_F64: types.F64
   _: types.VOID
-
-_integer_or_bool(ty byte) bool: types.integer(ty)||ty==types.BOOL
 
 pkg location(file,line,col uint) ir.SourceLoc:
  if line==0: ir.SourceLoc{} else: ir.SourceLoc{=file =line col=if col==0: 1 else: col}
@@ -54,10 +54,12 @@ pkg binary(b *Builder,op uint,ty byte,x,y uint,loc ir.SourceLoc) ?uint uses allo
   if !types.integer(operand)||!types.integer(right)||operand!=ty: return none
  elif right!=operand: return none
  elif kind in ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR:
-  if operand!=ty||!_integer_or_bool(ty): return none
- elif kind in ir.ADD,ir.SUB,ir.MUL,ir.DIV,ir.REM:
+  if operand!=ty||!types.integer_or_bool(ty): return none
+ elif kind in ir.ADD,ir.SUB,ir.MUL,ir.DIV:
+  if !types.number(ty)||operand!=ty: return none
+ elif kind==ir.REM:
   if !types.integer(ty)||operand!=ty: return none
- elif ty!=types.BOOL||!(types.integer(operand)||(operand==types.BOOL&&kind in ir.EQ,ir.NE)):
+ elif ty!=types.BOOL||!(types.number(operand)||(operand==types.BOOL&&kind in ir.EQ,ir.NE)):
   return none
  b.m.add(ir.Inst{op=kind =ty =x =y =loc})
 
@@ -79,7 +81,10 @@ pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
  if ex.kind==EK_CALL&&ei.rk==RK_NONE: return mirv2_bridge_calls.lower(b,eid,loc)
  if ex.kind==EK_TRY&&ei.rk==RK_NONE: return mirv2_bridge_error.propagate(b,ex.a,ei.ty,loc)
  if ty==types.VOID: return none
- if ei.rk==RK_CONST&&ei.r2==0: return _literal(b,ty,ei.r1,loc)
+ if ei.rk==RK_CONST:
+  format=if types.floating(ty): 1 else: 0
+  if ei.r2!=format: return none
+  return _literal(b,ty,ei.r1,loc)
  if ei.rk==RK_LOCAL&&ex.kind==EK_IDENT:
   if ei.r1>=b.slots.len: return none
   slot=b.slots[ei.r1]
@@ -92,6 +97,9 @@ pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
  match ex.kind:
   EK_INT: if types.integer(ty): _literal(b,ty,ex.ival,loc) else: none
   EK_BOOL: if ty==types.BOOL: _literal(b,ty,ex.flag as uint,loc) else: none
+  EK_FLOAT:
+   if !types.floating(ty): return none
+   _literal(b,ty,consts.float_literal_bits(ex.s,ty==types.F32),loc)
   EK_BINARY:
    op,left,right=(ex.a,ex.b,ex.c)
    if op in BO_LAND,BO_LOR: return mirv2_bridge_logic.short_circuit(b,op,left,right,loc)
@@ -105,8 +113,10 @@ pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
   EK_MATCH: mirv2_bridge_match.value(b,eid,ty,loc)
   EK_CAST:
    x=lower(b,ex.b) else return none
-   if !_integer_or_bool(ty)||!_integer_or_bool(b.m.code[x].ty): return none
-   b.m.add(ir.Inst{op=ir.INT_CAST =ty =x =loc})
+   from=b.m.code[x].ty
+   if !types.numeric_or_bool_type(from): return none
+   op=if types.floating(from)||types.floating(ty): ir.FLOAT_CAST else: ir.INT_CAST
+   b.m.add(ir.Inst{=op =ty =x =loc})
   EK_UNARY:
    x=lower(b,ex.b) else return none
    if b.m.code[x].ty!=ty: return none
@@ -116,6 +126,7 @@ pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
    if ex.a==UO_BNOT&&types.integer(ty):
     ones=_literal(b,ty,0xffffffffffffffff,loc)
     return binary(b,BO_XOR,ty,x,ones,loc)
+   if ex.a==UO_NEG&&types.floating(ty): return b.m.add(ir.Inst{op=ir.FNEG =ty =x =loc})
    if ex.a==UO_NEG&&types.integer(ty):
     zero=_literal(b,ty,0,loc)
     return binary(b,BO_SUB,ty,zero,x,loc)

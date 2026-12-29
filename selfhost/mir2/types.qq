@@ -17,10 +17,10 @@ const ERROR_TAG byte=13
 
 value_type(ty byte) bool: ty>=I8&&ty <=PTR
 integer(ty byte) bool: ty>=I8&&ty <=U64
-pkg numeric_or_bool_type(ty uint) bool: ty>=I8&&ty <=F64
+numeric_or_bool_type(ty uint) bool: ty>=I8&&ty <=F64
 floating(ty byte) bool: ty in F32,F64
-pkg number(ty byte) bool: integer(ty)||floating(ty)
-pkg integer_or_bool(ty byte) bool: integer(ty)||ty==BOOL
+number(ty byte) bool: integer(ty)||floating(ty)
+integer_or_bool(ty byte) bool: integer(ty)||ty==BOOL
 pkg scalar_type(ty uint) byte: if ty>=I8&&ty <=PTR: ty as byte else: VOID
 signed(ty byte) bool: ty>=I8&&ty <=I64
 

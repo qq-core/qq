@@ -98,8 +98,6 @@ eval_cast_scalar(sm *Sema, v, fr, to uint) uint uses mem:
   return f32_to_u(if a.flag: (v as int) as f32 else: v as f32)
  norm_val(sm, v, to)
 
-_lit_float(vm *Vm, s str, ty uint) uint { f = consts.parse_f64(s); if vm.sm.tys[ty].a == 32: f32_to_u(f as f32) else: f64_to_u(f) }
-
 pkg load_lval(vm *Vm, eid, ty, dst uint) uint uses alloc mem io sync net:
  sm = vm.sm; ei = &sm.einfo[eid]
  if ei.rk == RK_LOCAL: return load_at(vm, loc_addr(vm, ei.r1), ty, dst, 0)
@@ -133,7 +131,7 @@ eval_val(vm *Vm, eid, dst uint, pending bool = true) uint uses alloc mem io sync
  if ei.rk == RK_CLOSURE: return interp_ops.eval_closure(vm, ei, dst)
  if ei.rk == RK_ENUM_VAL: return interp_ops.eval_enum_lit(vm, ei, dst)
  if k == EK_INT: return norm_val(vm.sm, ex.ival, ei.ty)
- if k == EK_FLOAT: return _lit_float(vm, ex.s, ei.ty)
+ if k==EK_FLOAT: return consts.float_literal_bits(ex.s,vm.sm.tys[ei.ty].a==32)
  if k == EK_BOOL: return if ex.flag: 1 else: 0
  if k == EK_CHAR: return ex.ival & 0xff
  if k == EK_STR || ei.rk == RK_CONST_STR: return interp_ops.eval_str_lit(vm, ex, ei, dst)
