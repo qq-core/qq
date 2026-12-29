@@ -247,30 +247,6 @@ _emit_for_iter(g *RGen, st Stmt, si StmtInfo):
  _emit_for_body(g, st, st.b)
  ld_w_fp(g, A0, ioff); g.a.addi(A0, A0, 1); st_w_fp(g, A0, ioff); g.a.j_pos(top); g.a.patch_j_here(j_end); pop_loop(g)
 
-_emit_if_arm(g *RGen, cond, bs, bn, rslot, rty, m uint, has_bind, more bool, br_k, br_id, bid, bty uint, ends *Vec<uint>):
- if !has_bind:
-  use jns = vec.with_cap<uint>(4); rv32_opt.emit_br_list32(g, cond, false, &jns); reset_tmp(g, m); emit_block_val(g, bs, bn, rslot, rty)
-  if more: ends.push(g.a.j_fwd())
-  for j in jns: g.a.patch_j_here(j)
-  return
- ct = g.sm.einfo[cond].ty; rv32_expr.emit_val(g, cond, 0)
- cs = if is_i64(g.sm, ct): alloc_tmp(g, 8, 8) else: alloc_tmp(g, 4, 4)
- if is_i64(g.sm, ct): st64_fp(g, A0, A1, cs) else: st_w_fp(g, A0, cs)
- _emit_truthy(g, ct); jn = g.a.b_fwd(BR_EQ, A0, ZERO)
- b0 = g.clean.len; ba = drop_plan.branch_act(g.sm, br_k, br_id); if ba != NO { set_drop_flag(g, ba, 0) }
- bind_opt_cond(g,ct,bid,bty,cs,cond);push_imp(g,bid,true)
- reset_tmp(g, m); emit_block_val(g, bs, bn, rslot, rty, b0)
- if more: ends.push(g.a.j_fwd())
- g.a.patch_j_here(jn)
-
-emit_if_val(g *RGen, id, rslot, rty uint) uses alloc mem:
- d = g.sm.ctx.ifs[id]; ends = vec.new<uint>(); m = g.tcur
- _emit_if_arm(g, d.cond, d.th_s, d.th_n, rslot, rty, m, d.has_bind, d.el_n > 0 || d.eb_n > 0 || rslot == VAL_A0, drop_plan.BR_IF, id, g.sm.if_var[id], g.sm.if_ty[id], &ends)
- for i..d.el_n:
-  eid = d.el_s + i; el = g.sm.ctx.elifs[eid]; reset_tmp(g, m)
-  _emit_if_arm(g, el.cond, el.b_s, el.b_n, rslot, rty, m, el.has_bind, i + 1 < d.el_n || d.eb_n > 0 || rslot == VAL_A0, drop_plan.BR_ELIF, eid, g.sm.elif_var[eid], g.sm.elif_ty[eid], &ends)
- reset_tmp(g, m)
- if d.eb_n > 0: emit_block_val(g, d.eb_s, d.eb_n, rslot, rty) elif rslot == VAL_A0: _emit_zero_val(g, rty)
- for e in ends: g.a.patch_j_here(e)
+emit_if_val(g *RGen,id,rslot,rty uint) uses alloc mem: rv_branch.emit_if_val(g,id,rslot,rty)
 
 emit_match_val(g *RGen,scrut,a_s,a_n,rslot,rty uint) uses alloc mem {rv_match.emit(g,scrut,a_s,a_n,rslot,rty)}

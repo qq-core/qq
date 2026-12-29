@@ -94,3 +94,48 @@ pkg emit(g *RGen,cond,ct uint,on_true bool,brs *Vec<uint>) uses alloc mem:
    r=_value(g,cond)
    if is_pair(g,ct): g.a.or_(A0,A0,A1)
  brs.push(g.a.b_fwd(if on_true: BR_NE else: BR_EQ,r,ZERO))
+
+_if_block(g *RGen,s,n,rslot,rty,base uint) uses alloc mem:
+ if g.a.rv64: rv64_stmt.emit_block_val(g,s,n,rslot,rty,base)
+ else: rv32_stmt.emit_block_val(g,s,n,rslot,rty,base)
+
+_if_arm(g *RGen,cond,s,n,rslot,rty,mark uint,bind,more bool,kind,id,lid,ty uint,ends *Vec<uint>) uses alloc mem:
+ ct=g.sm.einfo[cond].ty
+ if !bind:
+  use miss=vec.with_cap<uint>(4);emit(g,cond,ct,false,&miss)
+  reset_tmp(g,mark);_if_block(g,s,n,rslot,rty,NO)
+  if more: ends.push(g.a.j_fwd())
+  for j in miss: g.a.patch_j_here(j)
+  return
+ _=_value(g,cond)
+ pair=is_pair(g,ct)
+ // The tag and branch drop flag use scratch registers, leaving the address in A0.
+ keep=g.a.rv64&&g.release&&!g.a.bt.active&&g.sm.is_opt(ct)&&is_scalar(g.sm,ty)
+ cs=0;tag=if keep: T0 else: A0
+ if !keep:
+  width=if g.a.rv64||pair: 8 else: 4
+  cs=alloc_tmp(g,width,width)
+  if pair: st64_fp(g,A0,A1,cs) else: st_w_fp(g,A0,cs)
+ if g.sm.is_opt(ct): g.a.load_sz(tag,A0,g.sm.ty_size(g.sm.unwrap_opt(ct)) as int,1,false)
+ elif pair: g.a.or_(A0,A0,A1)
+ miss=g.a.b_fwd(BR_EQ,tag,ZERO)
+ base=g.clean.len;flag=drop_plan.branch_act(g.sm,kind,id);if flag!=NO: set_drop_flag(g,flag,0)
+ if keep:
+  rv_packed_opt.ld_opt_addr(g,A0,ty,rv_packed_opt.opt_value_off(g,cond));st_loc(g,lid,ty)
+ else: rv_packed_opt.bind_opt_cond(g,ct,lid,ty,cs,cond)
+ push_imp(g,lid,true);reset_tmp(g,mark);_if_block(g,s,n,rslot,rty,base)
+ if more: ends.push(g.a.j_fwd())
+ g.a.patch_j_here(miss)
+
+pkg emit_if_val(g *RGen,id,rslot,rty uint) uses alloc mem:
+ d=g.sm.ctx.ifs[id];ends=vec.new<uint>();mark=g.tcur
+ tail=d.eb_n>0||rslot==VAL_A0
+ _if_arm(g,d.cond,d.th_s,d.th_n,rslot,rty,mark,d.has_bind,d.el_n>0||tail,drop_plan.BR_IF,id,g.sm.if_var[id],g.sm.if_ty[id],&ends)
+ for i..d.el_n:
+  eid=d.el_s+i;el=g.sm.ctx.elifs[eid];reset_tmp(g,mark)
+  _if_arm(g,el.cond,el.b_s,el.b_n,rslot,rty,mark,el.has_bind,i+1<d.el_n||tail,drop_plan.BR_ELIF,eid,g.sm.elif_var[eid],g.sm.elif_ty[eid],&ends)
+ reset_tmp(g,mark)
+ if d.eb_n>0: _if_block(g,d.eb_s,d.eb_n,rslot,rty,NO)
+ elif rslot==VAL_A0:
+  if is_pair(g,rty): rv32_asm.li64(&g.a,A0,A1,0) else: g.a.li(A0,0)
+ for e in ends: g.a.patch_j_here(e)
