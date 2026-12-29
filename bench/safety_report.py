@@ -362,30 +362,35 @@ main() uses alloc:
     assert abs_d["reachable_externs"] == d["reachable_externs"] and abs_d["reachable_trust_sites"] == d["reachable_trust_sites"], abs_d
     assert report("bad(): assert(false)\n", 1)["disproved"] == 1
     assert report("div(n uint) uint: 1/n\n")["unresolved_obligations"] == 1
-    # Only a completed slice with the same offset on both sides has a known width.
+    # The slice must fit before its known width can prove a later index.
+    def check_width(source, proved, unresolved=1):
+        data = report(source)
+        if (data["proved"], data["unresolved_obligations"]) != (proved, unresolved):
+            raise ValueError(f"Unexpected slice or index obligation for {source!r} {data}")
+
     window = "at(s const []byte,i,j uint) byte:\n w=s[i..i+8]\n w[7]\n"
-    assert report(window)["proved"] == 1
-    assert report(window.replace("i+8", "j+8"))["unresolved_obligations"] == 1
-    assert report(window.replace(" w[7]", " w=s[i..j]\n w[7]"))["unresolved_obligations"] == 1
+    check_width(window, 1)
+    check_width(window.replace("i+8", "j+8"), 0, 2)
+    check_width(window.replace(" w[7]", " w=s[i..j]\n w[7]"), 0, 3)
     row = "sum(s const []byte,i,n uint) uint:\n w=s[i..i+n]\n a=0\n for x..n: a+=w[x] as uint\n a\n"
-    assert report(row)["proved"] == 1
-    assert report(row.replace("i+n", "n+i"))["proved"] == 1
-    assert report(row.replace(" a=0", " n++\n a=0"))["unresolved_obligations"] == 1
+    check_width(row, 1)
+    check_width(row.replace("i+n", "n+i"), 1)
+    check_width(row.replace(" a=0", " n++\n a=0"), 0, 2)
     pairs = row.replace("x..n", "x..(1+n)/2")
-    assert report(pairs)["proved"] == 2
-    assert report(pairs.replace("x..", "x..="))["unresolved_obligations"] == 1
+    check_width(pairs, 2)
+    check_width(pairs.replace("x..", "x..="), 1, 2)
     stride = row.replace(" a=0", " m=(n+1)/2\n a=0").replace("x..n: a+=w[x]", "x..m:\n  j=2*x\n  a+=w[j]")
-    assert report(stride)["proved"] == 2
-    assert report(stride.replace("2*x", "3*x"))["unresolved_obligations"] == 1
-    assert report(stride.replace("x..", "x..="))["unresolved_obligations"] == 1
+    check_width(stride, 2)
+    check_width(stride.replace("2*x", "3*x"), 1, 2)
+    check_width(stride.replace("x..", "x..="), 1, 2)
     triples = stride.replace("(n+1)/2", "n/3").replace("2*x", "x*3").replace("w[j]", "w[j+2]")
-    assert report(triples)["proved"] == 2
-    assert report(triples.replace("n/3", "(n+1)/3"))["unresolved_obligations"] == 1
+    check_width(triples, 2)
+    check_width(triples.replace("n/3", "(n+1)/3"), 1, 2)
     # A nonempty rounded-up pair count implies a nonempty view, even with uint wrap.
     tail = "struct Size: n uint\ntail(s str,i uint,p Size) byte:\n w=s[i..i+p.n]\n m=(p.n+1)/2\n if m==0: return 0\n k=2*m-1\n k min=p.n-1\n w[k]\n"
-    assert report(tail)["proved"] == 2
-    assert report(tail.replace("p.n+1", "p.n+2"))["unresolved_obligations"] == 1
-    assert report(tail.replace(" m=", " p.n++\n m=", 1))["unresolved_obligations"] == 1
+    check_width(tail, 2)
+    check_width(tail.replace("p.n+1", "p.n+2"), 1, 2)
+    check_width(tail.replace(" m=", " p.n++\n m=", 1), 1, 2)
     assert report("head(s str) byte:\n if (s.len+1)/2==0: return 0\n s[0]\n")["proved"] == 2
     assert report(OWNER)["possible_leaks"] == 0
     assert not run("c", "--warn-leaks", "--json").get("warnings")

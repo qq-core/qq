@@ -1,7 +1,7 @@
 /// Closed-world single-pass RPO interprocedural Pentagons + `Tnum` verifier and slice-elision engine.
 import ast.*;import tys.*;import verify_smt.*;import verify_rel.*;import verify_contract.*
 import verify_fields: is_sl_ty
-import verify: Ver,ver_eval,ver_len_of,ver_trunc,ver_pure,ver_havoc_mem,ver_mut_ex,ver_mut_blk,ver_run_fn
+import verify: Ver,ver_rec,ver_eval,ver_len_of,ver_trunc,ver_pure,ver_havoc_mem,ver_mut_ex,ver_mut_blk,ver_run_fn
 import verify_ip_graph
 
 IP_ACTIVE=1;IP_TOP=2;IP_CYCLE=4;IP_ELIG=8;IP_HAS_CHK=16;IP_DO_RET=32;IP_NEED_ARG=64;IP_HAS_RET=128
@@ -354,8 +354,12 @@ _chk_le_len(v *Ver,e *Env,xid uint,xe Ev,le Ev) bool uses alloc:
  elif k==1: env_check_rel(e,sl,R_LTU,le.slot)==CM_TRUE
  else: env_check_off(e,sl,k - 1,le.slot)
 
+_outside(v *Ver,e *Env,id uint,x,limit Ev) bool:
+ if id==NO: return false
+ if v.sm.is_signed(v.sm.einfo[id].ty)&&x.v.shi<I0: return true
+ x.v.lo>limit.v.hi||(x.slot!=NO&&limit.slot!=NO&&env_check_rel(e,x.slot,R_LEU,limit.slot)==CM_FALSE)
+
 pkg ip_check_slice(v *Ver,e *Env,eid,ea,eb,ec uint,le,be,ce Ev) uses alloc:
- if !v.track_elid||v.div_only||v.peek||e.dead||eid>=v.elid.len: return
  bt=v.sm.einfo[ea].ty;bk=v.sm.tys[bt].kind;if bk!=K_ARRAY&&!is_sl_ty(v.sm,bt): return
  if (eb!=NO&&!ver_pure(v.ctx,eb))||(ec!=NO&&!ver_pure(v.ctx,ec)): le.slot=NO
  if eb!=NO&&ec!=NO&&!ver_pure(v.ctx,ec): be.slot=NO
@@ -379,8 +383,14 @@ pkg ip_check_slice(v *Ver,e *Env,eid,ea,eb,ec uint,le,be,ce Ev) uses alloc:
        (k>=2&&env_check_off_nw(e,be.slot,k - 1,le.slot))))): ok=true
      elif ((x1.slot==be.slot&&x2.slot!=NO&&env_check_sum_nw(e,x1.slot,x2.slot))||
       (x2.slot==be.slot&&x1.slot!=NO&&env_check_sum_nw(e,x2.slot,x1.slot))): ok=true
- if ok&&v.elid[eid]==0 {v.elid[eid]=1;v.elid_trail.push(eid)}
- elif !ok {if v.elid[eid]==0 {v.elid_trail.push(eid)};v.elid[eid]=2}
+ st=if ok: ST_PROVED else: ST_UNKNOWN
+ if !ok&&v.want_obs:
+  if _outside(v,e,eb,be,le)||_outside(v,e,ec,ce,le)||(ec!=NO&&_outside(v,e,eb,be,ce)):
+   st=ST_DISPROVED
+ // A slice allows equality with the length. The index SMT goal requires a strict inequality.
+ anchor=if ec!=NO: ec else: eb
+ ver_rec(v,e,OK_BOUNDS,v.ctx.exprs[eid].line,st,"slice out of bounds",eid,SmtGoal{},anchor)
+ if st==ST_DISPROVED: e.dead=true
 
 _prep_self_rec(v *Ver,fid uint) uses alloc:
  ei=v.ip.ent_idx[fid];ent=v.ip.ents[ei]

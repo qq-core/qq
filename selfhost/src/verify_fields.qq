@@ -106,6 +106,7 @@ pkg scan_ex(v *Ver,id uint,w *Walk,nloc uint) uses alloc:
    scan_ex(v,ea,w,nloc)
    cur=eb;continue
   if k==EK_SLICE:
+   if !w.has_obs&&verify_scan.checked_slice(v,ea,eb,ec): w.has_obs=true
    bt=v.sm.einfo[ea].ty
    if w.collect_fs&&v.fslots.len < MAX_FSLOTS&&is_sl_ty(v.sm,bt): _scan_add_fs(v,nloc,ea,true)
    scan_ex(v,ea,w,nloc)

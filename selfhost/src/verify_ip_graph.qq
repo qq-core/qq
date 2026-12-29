@@ -110,7 +110,7 @@ _scan_e(sc *IpScan,id uint) uses alloc:
    return
   if k==EK_SLICE:
    ea=ex.a;eb=ex.b;ec=ex.c
-   if caller!=NO&&!sc.ip.div_only&&!sc.ip.want_obs&&(eb!=NO||ec!=NO):
+   if caller!=NO&&!sc.ip.div_only&&(eb!=NO||ec!=NO):
     bt=sc.sm.einfo[ea].ty;bk=sc.sm.tys[bt].kind
     if bk==K_ARRAY:
      sc.ip.flags[caller]|=IP_HAS_CHK|IP_NEED_ARG

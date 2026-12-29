@@ -88,7 +88,8 @@ EXPECTED = {
     "range_break_unproved_inv": ((8, "bounds", "unknown"), (6, "inv", "unknown")),
     "range_call_mutates_inv_divisor": ((11, "div", "unknown"), (8, "inv", "unknown")),
     "iteration_element_bounds": ((6, "bounds", "proved"), (7, "bounds", "unknown"), (8, "bounds", "proved")),
-    "checked_slice_width": ((9, "bounds", "proved"), (10, "bounds", "unknown")),
+    "checked_slice_width": ((5, "bounds", "unknown"), (6, "bounds", "unknown"),
+                            (9, "bounds", "proved"), (10, "bounds", "unknown")),
 }
 
 

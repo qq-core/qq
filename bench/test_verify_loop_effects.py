@@ -157,9 +157,9 @@ main() uint:
 """
 
 
-def invoke(*command, work, settings):
+def invoke(*command, work, settings, status=0):
     completed = subprocess.run(command, cwd=work, env=settings, capture_output=True, timeout=30)
-    if completed.returncode or completed.stderr:
+    if completed.returncode != status or completed.stderr:
         raise ValueError(f"{command} returned {completed.returncode}\n{completed.stdout!r}\n{completed.stderr!r}")
     return completed.stdout
 
@@ -187,12 +187,55 @@ def check_report(qq, source, work, settings):
     return sum(actual.values())
 
 
+def check_slices(qq, work, settings, guarded, control):
+    def report(source, command, *flags, status=0):
+        raw = invoke(qq, command, "--json", *flags, source, work=work, settings=settings, status=status)
+        return json.loads(raw, object_pairs_hook=unique_fields)
+
+    for source, expected in ((guarded, "proved"), (control, "disproved")):
+        status = int(expected == "disproved")
+        result = report(source, "verify", status=status)
+        rows = [(r["fn"], r["line"], r["status"]) for r in result.get("obligations", [])
+                if r["kind"] == "bounds"]
+        safety = report(source, "safety", status=status)
+        if (rows != [("slice_tail", 3, expected)] or safety["ok"] is not (status == 0)
+                or safety["disproved"] != status or safety["proved"] != result["proved"]):
+            raise ValueError(f"Unexpected slice reports {result} {safety}")
+
+    dynamic = work / "suffix.qq"
+    dynamic.write_text("suffix(a const []uint, start uint) uint:\n a[..][start..].len\n", encoding="utf-8")
+    result = report(dynamic, "verify")
+    rows = [(r["kind"], r["line"], r["status"]) for r in result.get("obligations", [])]
+    if rows != [("bounds", 2, "unknown")] or result["unknown"] != 1 or result["elidable"]:
+        raise ValueError(f"Only the explicit endpoint needs a bounds check {result}")
+    policy = "--require-proved"
+    safety = report(dynamic, "safety", policy, status=1)
+    at = dynamic.read_bytes().index(b"start..")
+    site = dict(file=str(dynamic), line=2, column=8, span=[at, at + len("start")], kind="bounds")
+    if (safety["ok"] is not False or safety["policy_failures"] != [policy]
+            or safety["root_unresolved_obligations"] != 1 or safety["root_unresolved_locations"] != [site]):
+        raise ValueError(f"Expected an unresolved slice at the lower endpoint {safety}")
+
+    limits = work / "limits.qq"
+    limits.write_text("""end(a str) uint: a[a.len..a.len].len
+reversed(a str) uint: a[3..2].len
+negative(a str) uint:
+ i int=-1
+ a[i..].len
+""", encoding="utf-8")
+    result = report(limits, "verify", status=1)
+    rows = sorted((r["fn"], r["status"]) for r in result["obligations"] if r["kind"] == "bounds")
+    if rows != [("end", "proved"), ("negative", "disproved"), ("reversed", "disproved")]:
+        raise ValueError(f"Unexpected endpoint ordering or sign checks {result}")
+
+
 def check_runtime(qq, source, work, settings):
     probe = build_probe(qq, ROOT, work, settings, direct=True)
     guarded = work / "slice_guarded.qq"
     control = work / "slice_control.qq"
     guarded.write_text(SLICE_GUARDED, encoding="utf-8")
     control.write_text(SLICE_CONTROL, encoding="utf-8")
+    check_slices(qq, work, settings, guarded, control)
     guarded_proof = build_receipt(qq, probe, "x86_64-linux", guarded,
                                   work / "slice_guarded", settings)
     control_proof = build_receipt(qq, probe, "x86_64-linux", control,
@@ -222,7 +265,7 @@ def main():
         source.write_text(SOURCE, encoding="utf-8")
         count = check_report(qq, source, work, settings)
         check_runtime(qq, source, work, settings)
-    print(f"PASS {count} loop obligations and two verified execution profiles")
+    print(f"PASS {count} loop obligations, slice reports and two verified execution profiles")
 
 
 if __name__ == "__main__":

@@ -150,10 +150,11 @@ pkg eval_ex(v *Ver,e *Env,id uint) Ev uses alloc:
   if !efl: check_bounds(v,e,id,ea,v.sm.einfo[ea].ty,eb,ie,eln)
  elif k==EK_SLICE:
   _=eval_ex(v,e,ea)
-  le=if v.track_elid&&!v.div_only&&!v.peek&&!e.dead: len_of(v,e,ea,v.sm.einfo[ea].ty) else: ev_top()
+  check=!v.peek&&!e.dead&&((v.track_elid&&!v.div_only)||(v.want_obs&&checked_slice(v,ea,eb,ec)))
+  le=if check: len_of(v,e,ea,v.sm.einfo[ea].ty) else: ev_top()
   be=if eb!=NO: eval_ex(v,e,eb) else: ev_top()
   ce=if ec!=NO: eval_ex(v,e,ec) else: ev_top()
-  if v.track_elid&&!v.div_only&&!v.peek&&!e.dead: ip_check_slice(v,e,id,ea,eb,ec,le,be,ce)
+  if check&&!e.dead: ip_check_slice(v,e,id,ea,eb,ec,le,be,ce)
  elif k==EK_TRY:
   r=eval_ex(v,e,ea)
   // Propagating none is a successful return. Check it before the continuation changes locals.
