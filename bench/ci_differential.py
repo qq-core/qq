@@ -31,7 +31,7 @@ def jobs(qq, target):
         backend = "native" if target == "x86_64-linux" and source == "selfhost/tests/wasm_math_imports.qq" else target
         yield source, [qq, "d", "-t", backend, source]
 
-    yield f"{target}-focus", [qq, "d", "-t", target, "--release", *FOCUS]
+    yield f"{target}-focus", [qq, "d", "-t", target, "--release", "--strict-borrows", *FOCUS]
     yield "wasm32-focus", [qq, "t", "-t", "wasm32", "--release", *FOCUS]
     for mode, flags in (("dev", []), ("rel", ["--release"])):
         yield f"wasm-par-{mode}", [qq, "run", "-t", "wasm32", *flags, "tests/wasm_par_start.qq"]

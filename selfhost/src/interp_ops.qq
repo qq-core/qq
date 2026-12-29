@@ -321,7 +321,11 @@ pkg eval_indirect_call(vm *Vm, eid uint, ex const *Expr, ei, ci const *ExprInfo,
  sm = vm.sm; is_cl = ci.ty != NO && sm.tys[ci.ty].kind == K_CLOSURE
  fv = if is_cl: eval_addr(vm, ex.a) else: eval_val(vm, ex.a, NO); if vm.flow != FL_NONE: return 0
  env = 0
- if is_cl { ca = fv; fv = rd_u64(vm, ca); env = rd_u64(vm, ca + 8); if vm.flow != FL_NONE: return 0 }
+ if is_cl:
+  // Both words belong to the closure. The first load replaces last_prov.
+  ca=fv;ap=vm.last_prov
+  fv=rd_u64(vm,ca,ap);env=rd_u64(vm,ca+8,ap)
+  if vm.flow!=FL_NONE: return 0
  if fv == 0 || fv - 1 >= sm.fns.len { interp_rt.trap(vm, TRAP_CALL); return 0 }
  cf = &sm.fns[fv - 1]; xp = ex.ival + (if is_cl: 1 else: 0)
  if vm.addr_taken.len == 0: vm.index_fn_values()

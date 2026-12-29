@@ -153,3 +153,15 @@ test "a saved loop callback preserves signed samples and unsigned gain":
  samples i16[3] = [-32768, -1, 32767]
  saved fn(i16, byte) int = _scale
  assert(_mix(samples, 255, saved) == -510)
+
+struct _Callback: calls uint,apply Fn(uint) uint
+
+_Callback.next() uint:
+ calls++
+ apply(calls)
+
+test "a method calls a closure field after updating its receiver":
+ total=4
+ cb=_Callback{apply=|n| {total+=n;total}}
+ assert(cb.next()==5)
+ assert(cb.next()==7&&cb.calls==2&&total==7)
