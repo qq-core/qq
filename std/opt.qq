@@ -14,7 +14,8 @@ as_mut<T>(slot *?T) ?*T:
 
 /// Move the payload out of an optional slot and leave it empty.
 take<T>(slot *?T) ?T:
- return if T.is_int||T.is_float||T.kind=="bool"||T.kind=="fn"||(T.is_plain_enum&&!T.has_close):
+ return if (T.is_int||T.is_float||T.kind=="bool"||T.kind=="fn"||
+  (!T.has_close&&(T.is_plain_enum||(T.kind=="struct"&&T.field_count==0)))):
   old=*slot
   *slot=none
   old
@@ -22,7 +23,8 @@ take<T>(slot *?T) ?T:
 
 /// Store `val` and return the previous value, or `none` if the slot was empty.
 replace<T>(slot *?T,val T) ?T:
- return if T.is_int||T.is_float||T.kind=="bool"||T.kind=="fn"||(T.is_plain_enum&&!T.has_close):
+ return if (T.is_int||T.is_float||T.kind=="bool"||T.kind=="fn"||
+  (!T.has_close&&(T.is_plain_enum||(T.kind=="struct"&&T.field_count==0)))):
   old=*slot
   *slot=val
   old

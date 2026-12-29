@@ -118,8 +118,9 @@ _check_wipe() uses panic:
  z Zero[2]
  crypto.ct_zero_slice(z[..]);crypto.ct_zero_val(&z[0])
 """
-CALLBACKS = """import std/mem
+PLAIN_SLOTS = """import std/mem
 import std/opt
+struct Done:
 inc(x uint) uint: x+1
 twice(x uint) uint: x*2
 main() uses panic:
@@ -129,6 +130,8 @@ main() uses panic:
  prev=opt.replace(&slot,a) else trap()
  last=opt.take(&slot) else trap()
  assert(prev(5)==10&&last(5)==6&&slot==none)
+ done ?Done=none
+ assert(opt.replace(&done,Done{})==none&&opt.take(&done)!=none&&done==none)
 """
 CONFLICTS = """import std/mem
 import std/opt
@@ -468,14 +471,13 @@ def main():
         # Give the fixture package visibility without changing the source or its exports.
         shutil.copyfile(Path(std_path()) / "_core_unsafe.qq", tmp / "_core_unsafe.qq")
         shutil.copyfile(ROOT / "bench/ownership_exchange.qq", tmp / "ownership_exchange.qq")
-        (tmp / "main.qq").write_text(SOURCE, encoding="utf-8")
-        (tmp / "stale.qq").write_text(STALE, encoding="utf-8")
+        for name, source in (("main", SOURCE), ("stale", STALE), ("plain", PLAIN_SLOTS)):
+            (tmp / f"{name}.qq").write_text(source, encoding="utf-8")
         seed, qq = seed_copy(tmp, args.qqc.resolve()), args.qq.resolve()
-        (tmp / "callbacks.qq").write_text(CALLBACKS, encoding="utf-8")
         for flags in (("safety", "--json"), ("run", "-t", "interp", "--strict-borrows")):
-            rc, out, err, expired = run_cmd([str(qq), *flags, "callbacks.qq"], 60, tmp)
+            rc, out, err, expired = run_cmd([str(qq), *flags, "plain.qq"], 60, tmp)
             if rc or err or expired or (flags[0] == "safety" and json.loads(out)["reachable_trust_count"] != 0):
-                raise ValueError(f"callback exchange {flags} exit={rc} timeout={expired}\n{out}{err}")
+                raise ValueError(f"plain slot exchange {flags} exit={rc} timeout={expired}\n{out}{err}")
         for compiler in (seed, qq):
             check_exchange(tmp, compiler)
             replay(tmp, compiler, "interp", expected, strict=compiler == qq)
