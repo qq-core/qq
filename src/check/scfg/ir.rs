@@ -373,6 +373,8 @@ impl ScfgOp {
     pub fn flag(mut self, bit: bool) -> Self { self.flags = bit as u8; self }
 }
 
+pub const SC_EXPR_TRY: u32 = 24;
+
 // Exhaustive matches keep the coverage masks in the same order as ast.qq.
 pub fn expr_kind(e: &Expr) -> u32 {
     match e {
@@ -382,7 +384,7 @@ pub fn expr_kind(e: &Expr) -> u32 {
         Expr::InList { .. } => 12, Expr::Cast { .. } => 13, Expr::AddrOf(_) => 14,
         Expr::Deref(_) => 15, Expr::Field { .. } => 16, Expr::Call { .. } => 17, Expr::Index { .. } => 18,
         Expr::Slice { .. } => 19, Expr::StructLit { .. } => 20, Expr::ArrayLit(_) => 21,
-        Expr::IfExpr { .. } => 22, Expr::MatchExpr { .. } => 23, Expr::Try(_) => 24, Expr::Catch { .. } => 25,
+        Expr::IfExpr { .. } => 22, Expr::MatchExpr { .. } => 23, Expr::Try(_) => SC_EXPR_TRY, Expr::Catch { .. } => 25,
         Expr::Coalesce { .. } => 26, Expr::Trust { .. } => 27, Expr::GenericRef { .. } => 28,
         Expr::Lambda { .. } => 29, Expr::FStr(_) => 30,
     }

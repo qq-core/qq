@@ -270,20 +270,28 @@ impl Checker<'_> {
         self.fresh_result(arena, id, storage, false, sum, &|_| false)
     }
 
-    // Resolve a binding in this arm, excluding assignments to an outer local.
-    pub(super) fn branch_owner(&self, arena: &Arena, body: &[StmtId]) -> Option<(ExprId, usize)> {
+    // Type checking resolves local declarations before the cleanup walk visits the arm.
+    fn branch_binding(&self, arena: &Arena, body: &[StmtId]) -> Option<(ExprId, StmtId)> {
         let (&last, prefix) = body.split_last()?;
         let Stmt::Expr(id) = *arena.get_stmt(last).0 else { return None };
         let ExprRes::Local(name) = self.expr_res.get(&id)? else { return None };
-        prefix.iter().rev().find_map(|&sid| {
-            let idx = *self.drops.implicit.by_site.get(&implicit::Binding::Local(sid, 0))?;
-            let local = match arena.get_stmt(sid).0 {
-                Stmt::DeclVar { name: n, .. } => n == name,
-                Stmt::Assign { target, .. } => matches!(self.expr_res.get(target), Some(ExprRes::Local(n)) if n == name),
-                _ => false,
-            };
-            local.then_some((id, idx))
-        })
+        for &sid in prefix.iter().rev() {
+            match arena.get_stmt(sid).0 {
+                Stmt::DeclVar { name: n, .. } if n == name => return Some((id, sid)),
+                Stmt::UseBind { name: n, .. } if n == name => return None,
+                Stmt::Unpack { names, shadow: true, .. } if names.contains(name) => return None,
+                Stmt::Assign { target, op: AssignOp::Set, .. }
+                    if self.stmt_var_ty.contains_key(&sid)
+                        && matches!(self.expr_res.get(target), Some(ExprRes::Local(n)) if n == name) => return Some((id, sid)),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    pub(super) fn branch_owner(&self, arena: &Arena, body: &[StmtId]) -> Option<(ExprId, usize)> {
+        let (id, sid) = self.branch_binding(arena, body)?;
+        Some((id, *self.drops.implicit.by_site.get(&implicit::Binding::Local(sid, 0))?))
     }
 
     // Only the incoming payload is ours to move. A new binding with the same
@@ -292,7 +300,9 @@ impl Checker<'_> {
                   length: bool, sum: &impl FreshOwnerFacts, bound: &dyn Fn(&str) -> bool) -> bool {
         let Some((&last, prefix)) = body.split_last() else { return false };
         if self.stmts_diverge(arena, prefix) { return true; }
-        if self.branch_owner(arena, body).is_some() { return true; }
+        if let Some((id, _)) = self.branch_binding(arena, body) {
+            return sum.is_owning_expr(&self.types, &self.expr_ty, id);
+        }
         let visible = |p: &str| bound(p) && !prefix.iter().any(|&sid| match arena.get_stmt(sid).0 {
             Stmt::DeclVar { name, .. } | Stmt::UseBind { name, .. } => name == p,
             Stmt::Unpack { names, shadow: true, .. } => names.iter().any(|n| n == p),

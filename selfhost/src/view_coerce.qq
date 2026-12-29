@@ -121,24 +121,37 @@ pkg view_parts(sm *Sema,id uint) (uint,uint):
  source=slice_source(sm,id)
  (source,if source==id: source else: field_root(sm,source))
 
-// A scalar field of an indexed record still reads the slice backing.
-pkg slice_read_root(sm *Sema,root uint) uint:
- view=root
- if sm.ctx.exprs[root].kind==EK_INDEX && sm.einfo[root].ty!=NO && sm.tys[sm.einfo[root].ty].kind==K_STRUCT: view=sm.ctx.exprs[root].a
- source=slice_source(sm,view)
- if source==view: NO else: field_root(sm,source)
+// Slices and inline array elements can alternate along a field path.
+// Stop at a borrowed descriptor. Only an explicit slice names its backing.
+pkg scoped_read_root(sm *Sema,id,root uint) uint:
+ owner=root
+ while true:
+  ex=sm.ctx.exprs[owner]
+  if ex.kind!=EK_SLICE&&(ex.kind!=EK_INDEX||ex.flag): break
+  base=if ex.kind==EK_SLICE: owner else: ex.a
+  source=slice_source(sm,base)
+  ty=sm.einfo[base].ty
+  if source==base&&(ty==NO||sm.tys[ty].kind!=K_ARRAY): break
+  owner=field_root(sm,source)
+ if owner!=root: return owner
+ info=sm.einfo[id]
+ if info.rk==RK_SLICE_LEN&&info.r1==NO: return root
+ e=sm.ctx.exprs[id]
+ if e.kind==EK_INDEX&&drop_snapshot.independent_scalar(sm,info.ty):
+  ty=sm.einfo[e.a].ty
+  if ty!=NO&&sm.tys[ty].kind==K_ARRAY: return root
+ NO
 
 // A discarded slice or a scalar read finishes the borrow after all its bounds.
-pkg plan_slice_read(sc *SCtx, id, root uint, dest byte) uint uses alloc mem:
+pkg plan_scoped_read(sc *SCtx,id,root uint,dest byte) uint uses alloc mem:
  sm=sc.sm
- if dest==drop_live.DEST_PLACE || sc.dl.fid==NO || !sc.sum.is_owning_expr(sm,root): return NO
+ if dest==drop_live.DEST_PLACE||sc.dl.fid==NO||!sc.sum.is_owning_expr(sm,root): return NO
  kind=sm.ctx.exprs[id].kind
  if kind==EK_SLICE:
   if !drop_live.dest_discards(dest): return NO
- elif kind==EK_INDEX || sm.einfo[id].rk==RK_FIELD:
-  ty=sm.unwrap_opts(sm.einfo[id].ty)
-  if ty==NO || !(ty==T_BOOL || sm.is_int(ty) || sm.is_float(ty)): return NO
- elif sm.einfo[id].rk!=RK_SLICE_LEN: return NO
+ elif kind==EK_INDEX||sm.einfo[id].rk==RK_FIELD:
+  if !drop_snapshot.independent_scalar(sm,sm.einfo[id].ty): return NO
+ elif !(sm.einfo[id].rk in RK_SLICE_LEN,RK_ARRAY_LEN): return NO
  if !drop_projection.fresh_base(sc,root,sm.vec_buf_elem(sm.einfo[root].ty)!=NO): return NO
  drop_live.note_temp(sc,root,sc.in_trust,false,scope=id+1)
  root

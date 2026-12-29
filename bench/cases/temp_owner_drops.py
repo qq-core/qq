@@ -277,6 +277,58 @@ _ARRAY_VIEW_ESCAPE = _ARRAY_TEXT + """stored() uses alloc:
 returned() str uses alloc: make()[0].view()
 """
 
+_ROWS = """mut trace=0
+struct Row: tag uint, text str, cells byte[2]
+Row.close() uses state:
+ trace=trace*10+tag
+ text=""
+make(n uint) Row: Row{n,"abc",[1,2]}
+rows() Row[2]: [make(1),make(2)]
+"""
+
+_LENGTHS = _ROWS + """direct() uint uses state: make(3).text.len
+choose(b bool) uint uses state:
+ return (if b: make(4) else: make(5)).text.len
+next(ok bool) uint!stop uses state:
+ trace=trace*10+7
+ ok else stop
+ 1
+width(ok bool) uint!stop uses state: rows()[0:2][next(ok)?].text[0:3].len
+read() uses state:
+ keep=make(6)
+ assert(direct()==3 && trace==3)
+ assert(choose(false)==3 && trace==35)
+ assert(keep.text.len==3 && trace==35)
+ assert(rows()[0:1][0].cells.len==2 && trace==3521)
+ assert(rows()[0:1][0].text[0:2].len==2 && trace==352121)
+ n=width(true) !stop: 0
+ assert(n==3 && trace==352121721)
+ _=width(false) !stop: assert(trace==352121721721)
+ assert(keep.text.len==3)
+main() uses state:
+ read()
+ assert(trace==3521217217216)
+"""
+
+_FRAME_READS = (
+    ("uint", "make().text.len"),
+    ("byte", "make().cells[0]"),
+    ("byte", "rows()[0].cells[0]"),
+    ("byte", "rows()[0:1][0].text[0]"),
+    ("uint", "rows()[0:1][0].text[0:0].len"),
+)
+
+
+def _field_frame(extra):
+    # One scoped Row and the explicit pad must fit in 1 GiB together.
+    pad = (1 << 30) - 600000016 + extra
+    return """struct Row: cells byte[600000000], text str
+Row.close(): text=""
+make() Row: Row{}
+rows() Row[1]: [Row{}]
+""" + "".join(f"read{i}() {ty}:\n pad byte[{pad}]\n _=pad[0]\n {expr}\n" for i, (ty, expr) in enumerate(_FRAME_READS))
+
+
 CASES = [
     Case(
         "for_method_temp_owner_f134",
@@ -299,6 +351,13 @@ main() int uses alloc state:
         profiles=INTERP_ONLY_PROFILE,
         selfhost_strict=True,
     ),
+    Case("projection_field_length", "temporal", "run", "pass", _LENGTHS,
+         profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("projection_field_length_effect", "temporal", "check", "err:E105",
+         _ROWS + "width() uint: rows()[0:1][0].text[0:2].len\n", selfhost_strict=True),
+    Case("projection_field_length_frame", "temporal", "check", "err:E117", _field_frame(1),
+         min_count=len(_FRAME_READS), selfhost_strict=True),
+    Case("projection_field_length_frame_limit", "temporal", "check", "pass", _field_frame(0), selfhost_strict=True),
     Case("array_projection_cleanup", "temporal", "run", "pass", _ARRAY_READS,
          profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
     Case("array_projection_cleanup_no_warning", "temporal", "check", "pass", _ARRAY_READS,

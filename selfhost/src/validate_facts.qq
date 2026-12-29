@@ -1,10 +1,10 @@
 /// Adapter from interprocedural summaries to standalone validation facts.
-import ast.*; import tys.*; import validate_const.*
-import scfg_store_order; import safety_sum; import scfg_ir; import scfg_sum_util; import std/vec
+import ast.*;import tys.*;import validate_const.*
+import scfg_store_order;import safety_sum;import scfg_ir;import scfg_sum_util;import std/vec
 
-struct ValidationFacts: constants ConstFacts, move_types Vec<byte>
-ValidationFacts.close() uses alloc { constants.close(); move_types.close() }
-ValidationFacts.is_move(ty uint) bool: ty<move_types.len && move_types[ty]!=0
+struct ValidationFacts: constants ConstFacts,move_types,raw_args Vec<byte>,warn_leaks bool,projection drop_fresh.Facts
+ValidationFacts.close() uses alloc {constants.close();move_types.close();raw_args.close()}
+ValidationFacts.is_move(ty uint) bool: ty<move_types.len&&move_types[ty]!=0
 
 from_legacy(sm *Sema,sum const *safety_sum.SafetySum) ValidationFacts uses alloc:
  out=ValidationFacts{constants=facts_new(sm.fns.len) move_types=vec.with_cap<byte>(sm.tys.len)}
@@ -13,8 +13,8 @@ from_legacy(sm *Sema,sum const *safety_sum.SafetySum) ValidationFacts uses alloc
   if sum.mut_self[i]!=0: f.writes|=1
   sp=sum.stores.spans[i]
   for d..sp.n:
-   row=sum.stores.rows[sp.start+d]; f.exports|=row
-   if d>0 && (row&1)!=0: f.receiver_export=true
+   row=sum.stores.rows[sp.start+d];f.exports|=row
+   if d>0&&(row&1)!=0: f.receiver_export=true
   out.constants.fns.push(f)
  for ty..sm.tys.len: out.move_types.push(if sum.is_move_ty(sm,ty): 1 else: 0)
  out
@@ -44,6 +44,6 @@ from_scfg(sm *Sema,sum const *scfg_sum_util.ScfgSum) ValidationFacts uses alloc:
  for e in sum.stores:
   if e.fid<out.constants.fns.len:
    if e.src_slot<64: out.constants.fns[e.fid].exports|=1<<e.src_slot
-   if e.dst_slot>0 && e.src_slot==0 && !_local_field(sm,sum,e): out.constants.fns[e.fid].receiver_export=true
+   if e.dst_slot>0&&e.src_slot==0&&!_local_field(sm,sum,e): out.constants.fns[e.fid].receiver_export=true
  for ty..sm.tys.len: out.move_types.push(if scfg_ir.is_move_ty(sm,ty): 1 else: 0)
  out

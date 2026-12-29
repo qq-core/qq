@@ -24,18 +24,19 @@ pkg finish_total(sm *Sema,fi,total uint) uses alloc mem io:
   msg=f"function '{safety_util.fn_disp(sm,f)}' local stack size exceeds 1 GiB"
   diag_buffer.emit(sm.ctx,"E117",f.file,f.line,f.col,&msg)
 
-pkg struct Collector: facts const *drop_fresh.Facts,remaining map.U64Map,bytes_used uint
+// Keep only the pending producer data. The caller supplies read-only facts per comparison.
+pkg struct Collector: remaining map.U64Map,bytes_used uint
 Collector.close() uses alloc: remaining.close()
 
-pkg for_producers(facts const *drop_fresh.Facts,producers const []drop_plan.PendDrop) Collector uses alloc:
- c=Collector{=facts remaining=map.u64_new()}
+pkg for_producers(producers const []drop_plan.PendDrop) Collector uses alloc:
+ c=Collector{remaining=map.u64_new()}
  for p in producers: c.remaining.set(p.eid,p.scope as uint)
  c
 
-pkg add_comparison(sm *Sema,c *Collector,id uint) uses alloc mem:
+pkg add_comparison(sm *Sema,facts const *drop_fresh.Facts,c *Collector,id uint) uses alloc mem:
  if c.remaining.len==0: return
  for side..2:
-  if p=drop_compare.placement(sm,c.facts,id,side):
+  if p=drop_compare.placement(sm,facts,id,side):
    if p.scoped&&c.remaining.remove(p.owner):
     c.bytes_used=_add_hidden(sm,c.bytes_used,sm.einfo[p.owner].ty,drop_emit.saved_compare_left(sm,id,p.owner))
 

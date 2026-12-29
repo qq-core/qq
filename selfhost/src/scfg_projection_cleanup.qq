@@ -2,7 +2,7 @@
 import ast.*;import tys.*;import drop_fresh
 
 _scope(sm *Sema,facts const *drop_fresh.Facts,sites *map.U64Map,id,base uint) uses alloc mem:
- root=view_coerce.slice_read_root(sm,base)
+ root=view_coerce.scoped_read_root(sm,id,view_coerce.field_root(sm,base))
  if root==NO: return
  if i=sites.get(root):
   storage=sm.vec_buf_elem(sm.einfo[root].ty)!=NO
@@ -28,11 +28,10 @@ pkg collect(sm *Sema,facts const *drop_fresh.Facts) uses alloc mem:
   info=sm.einfo[id]
   if info.ty==NO||info.ty==T_ERR||id>=sm.ctx.exprs.len: continue
   e=sm.ctx.exprs[id]
-  if e.kind==EK_FIELD&&info.rk==RK_SLICE_LEN:
+  if e.kind==EK_FIELD&&(info.rk in RK_SLICE_LEN,RK_ARRAY_LEN):
    _scope(sm,facts,&sites,id,e.a)
   elif (e.kind==EK_INDEX||(e.kind==EK_FIELD&&info.rk==RK_FIELD))&&drop_snapshot.independent_scalar(sm,info.ty):
-   base=if e.kind==EK_INDEX: e.a else: view_coerce.field_root(sm,id)
-   _scope(sm,facts,&sites,id,base)
+   _scope(sm,facts,&sites,id,if e.kind==EK_INDEX: e.a else: id)
   elif e.kind==EK_BINARY&&(e.a in BO_EQ,BO_NE)&&info.ty==T_BOOL:
    if e.b>=sm.einfo.len||e.c>=sm.einfo.len: continue
    if !view_coerce.is_byte_cmp_ty(sm,sm.einfo[e.b].ty)&&!view_coerce.is_byte_cmp_ty(sm,sm.einfo[e.c].ty): continue

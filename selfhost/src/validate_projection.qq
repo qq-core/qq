@@ -1,0 +1,84 @@
+/// Match warnings to typed consumers of temporary owners.
+import ast.*;import tys.*;import std/vec
+
+_has_readonly_view_parameter(sm *Sema,constants const *validate_const.ConstFacts,fid uint) bool:
+ f=sm.fns[fid]
+ for p..f.par_n:
+  if p>=63: break
+  if !validate_const.slot_readonly(constants,fid,p+1): continue
+  ty=sm.fparams[f.par_s+p].ty
+  if ty==NO: continue
+  t=sm.tys[sm.unwrap_opts(ty)]
+  if t.kind==K_STR||(t.kind==K_SLICE&&t.flag): return true
+ false
+
+// Collect raw effects only for direct calls with a read-only view parameter.
+pkg raw_arguments(fc *chk.FnCtx,constants const *validate_const.ConstFacts) Vec<byte> uses alloc mem:
+ n=fc.sm.fns.len
+ raw=vec.zeros<byte>(n)
+ for fid..n:
+  if !_has_readonly_view_parameter(fc.sm,constants,fid): continue
+  if fstr_effects.may_retain(fc,fid): raw[fid]=1
+ raw
+
+_proven(sm *Sema,vc *validate.Ctx,id uint) uses alloc:
+ owner=safety_view.projected_owner(sm,&vc.facts.projection,id)
+ if owner!=NO: _=safety_util.set_has_add(&vc.seen_projections,(1<<56)|owner)
+
+pkg read(sm *Sema,vc *validate.Ctx,id uint) uses alloc mem io:
+ info=sm.einfo[id]
+ base=sm.ctx.exprs[id].a
+ root=view_coerce.field_root(sm,base)
+ scoped=view_coerce.scoped_read_root(sm,id,root)
+ fixed=info.rk==RK_ARRAY_LEN&&scoped==NO
+ if !fixed&&drop_snapshot.independent_scalar(sm,info.ty):
+  owner=if scoped!=NO: scoped else: root
+  storage=sm.vec_buf_elem(sm.einfo[owner].ty)!=NO
+  if drop_fresh.fresh_base(sm,&vc.facts.projection,owner,storage): _proven(sm,vc,owner)
+ drop_projection_tail.warn(sm,vc,root,fixed)
+
+pkg receiver(sm *Sema,vc *validate.Ctx,recv,fid uint) uses alloc mem io:
+ root=view_coerce.field_root(sm,recv)
+ facts=&vc.facts.projection
+ if fid!=NO&&drop_fresh.getter_allows_cleanup(facts,fid):
+  f=sm.fns[fid]
+  if fstr.independent_result(sm,f.ret,f.fallible):
+   owner=drop_array.indexed_root(sm,root)
+   if owner!=NO:
+    if drop_fresh.fresh_base(sm,facts,owner,false): _proven(sm,vc,owner)
+   elif drop_projection.computed_owner(sm,root): _proven(sm,vc,root)
+ drop_projection_tail.warn(sm,vc,root)
+
+pkg deref(sm *Sema,vc *validate.Ctx,id uint,compound bool) uses alloc mem io:
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_DEREF||sm.ctx.exprs[e.a].kind!=EK_CALL: return
+ call=sm.ctx.exprs[e.a];ce=sm.einfo[call.a]
+ if ce.rk!=RK_METHOD||ce.r2!=0: return
+ recv=sm.ctx.exprs[call.a].a
+ if compound {drop_projection_tail.warn(sm,vc,recv);return}
+ f=sm.fns[ce.r1]
+ if f.recv>=sm.structs.len||f.fallible||f.par_n!=0||!drop_snapshot.independent_scalar(sm,sm.einfo[id].ty): return
+ facts=&vc.facts.projection
+ if !drop_fresh.getter_allows_cleanup(facts,ce.r1)||!validate_const.returns_receiver(&vc.facts.constants,ce.r1): return
+ if drop_projection.par_owner(sm,recv,ce.r1)||drop_fresh.fresh_base(sm,facts,recv,false): _proven(sm,vc,recv)
+
+pkg argument(sm *Sema,vc *validate.Ctx,id uint,call uint=NO,ai uint=0) uses alloc mem:
+ if id==NO: return
+ facts=&vc.facts.projection
+ source,owner=view_coerce.view_parts(sm,id)
+ target=T_STR
+ if call!=NO&&sm.einfo[call].rk!=RK_PUSH_FSTR:
+  callee=sm.ctx.exprs[call].a
+  ci=sm.einfo[callee]
+  pi=safety_util.arg_to_param(sm,call,ai)
+  if ci.rk in RK_FN,RK_METHOD:
+   if !validate_const.slot_readonly(&vc.facts.constants,ci.r1,pi+1): return
+   if ci.r1<vc.facts.raw_args.len&&vc.facts.raw_args[ci.r1]!=0: return
+  elif ci.rk!=RK_BUILTIN||!view_coerce.is_str_builtin_arg(ci.r1,pi): return
+  target=view_coerce.view_param_type(sm,source,callee,pi)
+ if sm.einfo[id].ty==T_STR:
+  recv=drop_compare.getter_receiver(sm,facts,id)
+  if recv!=NO&&drop_compare.fresh_receiver(sm,facts,recv) {_proven(sm,vc,recv);return}
+ if view_coerce.owner_view(sm,source,target)&&drop_fresh.owns_expr(sm,facts,owner):
+  storage=sm.vec_buf_elem(sm.einfo[owner].ty)!=NO
+  if drop_fresh.fresh_base(sm,facts,owner,storage)||drop_fresh.fresh_buf_method(sm,facts,owner): _proven(sm,vc,owner)

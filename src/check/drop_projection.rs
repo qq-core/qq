@@ -4,8 +4,9 @@ mod array;
 mod call_args;
 pub(super) mod compare;
 mod forward;
+mod tail;
 
-use super::{collect::Checker, fx::NO_TY, implicit::Temp, safety_state::{Dest, SCtx, State}, safety_sum::SafetySummaries, *};
+use super::{collect::Checker, drop_fresh::FreshOwnerFacts, fx::NO_TY, implicit::Temp, safety_state::{Dest, SCtx, State}, safety_sum::SafetySummaries, *};
 
 fn projection_source(arena: &Arena, mut id: ExprId) -> ExprId {
     while let Expr::Try(inner) | Expr::Cast { inner, .. } = arena.get_expr(id).0 {
@@ -24,7 +25,7 @@ impl Checker<'_> {
             | Expr::Catch { .. } | Expr::Coalesce { .. })
     }
 
-    pub(super) fn temporary_owner(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries) -> Option<ExprId> {
+    pub(super) fn temporary_owner(&self, arena: &Arena, id: ExprId, sum: &impl FreshOwnerFacts) -> Option<ExprId> {
         let mut owner = projection_source(arena, id);
         loop {
             if sum.is_owning_expr(&self.types, &self.expr_ty, owner) && self.computed_owner(arena, owner) {
@@ -43,7 +44,7 @@ impl Checker<'_> {
         loop {
             if let Expr::Try(inner) = *arena.get_expr(id).0 && matches!(self.expr_res.get(&id), Some(ExprRes::OptTry))
                 && sum.is_move_expr(&self.types, &self.expr_ty, id) && !self.computed_owner(arena, inner) {
-                self.emit_e123(sc, id, arena.get_expr(id).1, "cannot unwrap owning optional place without moving it (bind with 'if x = o' or 'x = o?')".into());
+                self.emit_e123(sc, id, arena.get_expr(id).1, OPTIONAL_PLACE.into());
                 return true;
             }
             if !walk { return false; }
@@ -125,7 +126,7 @@ impl Checker<'_> {
     }
 
     // A temporary lock guard needs a named parent until the guard is released.
-    fn par_deref_owner(&self, recv: ExprId, getter: &FnSig, sid: StructId) -> bool {
+    pub(super) fn par_deref_owner(&self, recv: ExprId, getter: &FnSig, sid: StructId) -> bool {
         let Some((module, name, args)) = &self.types.structs[sid.0 as usize].generic_origin else { return false };
         if args.len() != 1 || *module != getter.module || !super::lambda::is_par_mod(self.mod_meta(), *module) { return false; }
         let ty = self.expr_ty[recv.0 as usize];
@@ -360,41 +361,6 @@ impl Checker<'_> {
         mask == 0
     }
 
-    pub(super) fn warn_projection(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries, id: ExprId) {
-        if !self.warn_leaks || self.drops.implicit.temps.contains_key(&id) { return; }
-        let source = projection_source(arena, id);
-        if matches!(arena.get_expr(source).0, Expr::IfExpr { .. } | Expr::MatchExpr { .. }) {
-            self.projection_values(arena, &Stmt::Expr(source), &mut |this, tail| this.warn_projection(arena, sc, sum, tail));
-            return;
-        }
-        if let Some(id) = self.temporary_owner(arena, id, sum)
-            && !self.drops.implicit.temps.contains_key(&id) && sc.seen_e131.insert(id) {
-            self.diags.warn("E131", arena.get_expr(id).1, "projecting from a temporary owner may leak, bind it for automatic cleanup");
-        }
-    }
-
-    // Follow only reachable result tails, never the condition or earlier statements.
-    fn projection_values(&mut self, arena: &Arena, stmt: &Stmt, visit: &mut impl FnMut(&mut Self, ExprId)) {
-        let expr = if let Stmt::Expr(v) = stmt { Some(arena.get_expr(*v).0) } else { None };
-        let mut tail = |body: &[StmtId]| {
-            if let Some((&last, prefix)) = body.split_last() && !self.stmts_diverge(arena, prefix) {
-                self.projection_values(arena, arena.get_stmt(last).0, visit);
-            }
-        };
-        match (stmt, expr) {
-            (Stmt::If { then_body, elifs, else_body, .. }, _)
-            | (_, Some(Expr::IfExpr { then_body, elifs, else_body, .. })) => {
-                tail(then_body);
-                for (_, _, b) in elifs { tail(b); }
-                tail(else_body);
-            }
-            (Stmt::Match { arms, .. }, _) | (_, Some(Expr::MatchExpr { arms, .. })) =>
-                for a in arms { tail(&a.body); },
-            (Stmt::Expr(id), _) => visit(self, *id),
-            _ => {}
-        }
-    }
-
     // A fixed length observes the selected producer, never taking a named owner.
     // Discarding the join could destroy a borrowed branch.
     fn length_source(&mut self, arena: &Arena, sc: &mut SCtx,
@@ -414,9 +380,7 @@ impl Checker<'_> {
 
     pub(super) fn plan_projection(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries, read: ExprId, base: ExprId, dest: Dest) -> Option<ExprId> {
         let root = self.field_root(arena, base);
-        if let Some(owner) = self.slice_read_root(arena, root) { return self.plan_slice_read(arena, sc, sum, read, owner, dest); }
-        if dest != Dest::Place && self.independent_scalar(self.expr_ty[read.0 as usize])
-            && let Some(owner) = self.plan_array_projection(arena, sc, sum, read, true, None) { return Some(owner); }
+        if let Some(owner) = self.scoped_read_root(arena, read, root) { return self.plan_scoped_read(arena, sc, sum, read, owner, dest); }
         let chained = root != base;
         // A fixed length needs no storage after evaluating its by-value receiver.
         if dest != Dest::Place && sc.auto.caller.is_some() && matches!(self.expr_res.get(&read), Some(ExprRes::SliceLen))
@@ -436,7 +400,7 @@ impl Checker<'_> {
             let field = !index && matches!(self.expr_res.get(&read), Some(ExprRes::FieldAccess(..)));
             let record = field && self.copy_record(sum, read)
                 && !matches!(self.drops.implicit.field_uses.get(&read), Some(super::implicit::FieldUse::Receiver));
-            let independent = if index { storage } else { field && (record || self.independent_scalar(ty)) };
+            let independent = if index { storage || self.expr_ty[base.0 as usize] == self.types.str_ } else { field && (record || self.independent_scalar(ty)) };
             if independent && self.fresh_base(arena, if index { root } else { self.lifted_source(arena, root) }, storage, sum) {
                 if record { self.drops.implicit.field_uses.insert(read, super::implicit::FieldUse::Copy); }
                 self.drop_temp(arena, sc, root, sc.in_trust, Temp::Pending);
@@ -448,3 +412,5 @@ impl Checker<'_> {
         None
     }
 }
+
+pub(super) const OPTIONAL_PLACE: &str = "cannot unwrap owning optional place without moving it (bind with 'if x = o' or 'x = o?')";

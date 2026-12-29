@@ -222,7 +222,7 @@ impl Checker<'_> {
                 return t;
             }
             Stmt::DeclVar { name, ty, value } => self.check_local_decl(arena, ctx, (sid, prior), name, ty.as_ref(), *value),
-            Stmt::Assign { target, op, value } => self.check_assign(arena, ctx, *target, *op, *value, (span, prior)),
+            Stmt::Assign { target, op, value } => self.check_assign(arena, ctx, *target, *op, *value, (sid, span, prior)),
             Stmt::IncDec { target, inc } => {
                 let before = self.diags.items.len();
                 let tt = self.check_expr(arena, ctx, *target, None);
@@ -329,7 +329,7 @@ impl Checker<'_> {
         self.types.void
     }
 
-    fn check_assign(&mut self, arena: &Arena, ctx: &mut FnCtx, target: ExprId, op: AssignOp, value: ExprId, (span, prior): (Span, &[StmtId])) {
+    fn check_assign(&mut self, arena: &Arena, ctx: &mut FnCtx, target: ExprId, op: AssignOp, value: ExprId, (sid, span, prior): (StmtId, Span, &[StmtId])) {
         if matches!(op, AssignOp::Div | AssignOp::Rem) { ctx.used_effects = ctx.used_effects.union(Effects::DIV); }
         let before = self.diags.items.len();
         let mut zero_local = false;
@@ -380,7 +380,10 @@ impl Checker<'_> {
                     else { self.binding_kind(arena, ctx, value, vt) };
                 ctx.bind(name, vt, kind);
                 self.expr_ty[target.0 as usize] = vt;
-                if ctx.report { self.expr_res.insert(target, ExprRes::Local(name.clone())); }
+                if ctx.report {
+                    self.expr_res.insert(target, ExprRes::Local(name.clone()));
+                    self.stmt_var_ty.insert(sid, vt);
+                }
                 return;
             }
         } else { Some(self.check_expr(arena, ctx, target, None)) };

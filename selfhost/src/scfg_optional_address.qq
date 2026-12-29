@@ -7,6 +7,11 @@ import scfg_sum_util.*
 import scfg_alias
 import scfg_temp_receiver
 import std/vec
+import std/map
+import scfg_call_util
+import drop_projection
+import fstr
+import agg_eq
 
 _owning_conversion(sm *Sema,id uint) bool:
  while id<sm.ctx.exprs.len&&id<sm.einfo.len:
@@ -35,3 +40,78 @@ pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,inner uint,out 
  if restricted_result||(_owning_conversion(sm,inner)&&!_directly_closed(sm,cfg,st.current_op,op)):
   scfg_alias.emit_diag(out,SC_DIAG_TEMP_OWNER_ADDRESS,cfg.fn_id,place_key(cfg,op.place),op.span,
    ScfgSpan{},ScfgSpan{},true)
+
+// An independent method result lets the selected receiver move to the call.
+// An address or a projected receiver still reads the original storage.
+_takes_receiver(sm *Sema,sum const *ScfgSum,op ScfgOp) bool:
+ ce=sm.ctx.exprs[op.origin_expr].a
+ if ce>=sm.einfo.len||sm.einfo[ce].rk!=RK_METHOD: return false
+ fid=resolved_callee_fid(sm,op.origin_expr);recv=scfg_call_util.call_receiver_expr(sm,op)
+ if fid>=sm.fns.len||recv>=sm.einfo.len||!is_owns_ty(sm,sm.einfo[recv].ty)||!drop_projection.computed_owner(sm,drop_projection.lifted_source(sm,recv)): return false
+ f=sm.fns[fid]
+ if !fstr.independent_result(sm,f.ret,f.fallible): return false
+ effects=call_summary(sm,sum,op.origin_expr)
+ ((effects.close_p|effects.glob_p)&1)==0&&(fid>=sum.store_n.len||sum.store_n[fid]==0)
+
+_READ=1;_OWN=2
+_RETURN=3;_TEST=4
+// Each expression temporary is defined before its consumers, including every
+// arm of a join. A named binding stops the walk and starts a new lifetime.
+pkg optional_reads(sm *Sema,cfg const *Scfg,sum const *ScfgSum,out *Vec<ScfgDiag>) uses alloc:
+ if cfg.expr_seen.len<=EK_TRY||cfg.expr_seen[EK_TRY]==0: return
+ use needs=vec.zeros<byte>(cfg.places.len);use sites=vec.new<uint>()
+ use direct=map.u64_new();use seen=map.u64_new()
+ i=cfg.ops.len
+ while i>0:
+  i--
+  op=cfg.ops[i];id=op.origin_expr
+  ex=if id<sm.ctx.exprs.len: sm.ctx.exprs[id] else: Expr{}
+  k=ex.kind
+  // The IR does not reserve operand slots for interpolation or membership tests.
+  if op.kind==SC_CALL&&k==EK_FSTR:
+   for j..ex.c:
+    v=sm.ctx.ids[ex.a+j]
+    if v!=NO: direct.set(v,1)
+   continue
+  if op.kind==SC_ASSIGN&&k==EK_IN:
+   direct.set(ex.a,1)
+   for j..ex.c: direct.set(sm.ctx.ids[ex.b+j],1)
+   continue
+  if op.kind==SC_ASSIGN&&k==EK_BINARY&&is_cmp(ex.a)&&!agg_eq.presence(sm.ctx,ex.b,ex.c):
+   if op.src<needs.len: needs[op.src]=_READ
+   if op.place<needs.len: needs[op.place]=_READ
+   continue
+  if op.src>=cfg.places.len||cfg.places[op.src].root_kind!=SC_ROOT_TEMP: continue
+  dest=if op.dst<needs.len: needs[op.dst] else: 0
+  needed=dest==_READ||direct.has(id)
+  edge byte=_READ
+  if op.kind==SC_CALL:
+   if k==EK_CALL&&_takes_receiver(sm,sum,op): edge=_OWN
+   elif op.subkind!=3: continue
+  elif op.kind==SC_EXIT:
+   if op.subkind==SC_RETURN: edge=_RETURN
+   elif op.subkind!=SC_BRANCH: continue
+   elif op.flags==SC_GUARD:
+    if op.aux>=sm.ctx.exprs.len||sm.ctx.exprs[op.aux].kind!=EK_CAST: continue
+   // A statement records its scrutinee. An expression records the entire match.
+   elif op.flags==0&&k in EK_CAST,EK_MATCH: edge=_TEST
+   else: continue
+  elif op.kind==SC_BORROW:
+   // Implicit return views transfer the operand. Explicit borrows still read it.
+   if id<sm.einfo.len&&sm.einfo[id].ty<sm.tys.len:
+    ty=sm.einfo[id].ty
+    if sm.tys[ty].kind==K_ARRAY||dest==_RETURN&&is_owns_ty(sm,ty): continue
+  elif op.kind==SC_COPY&&k in EK_FIELD,EK_DEREF,EK_INDEX:
+   if dest==_OWN: continue
+  elif op.kind==SC_ASSIGN&&k==EK_CAST:
+   if !needed&&dest!=_TEST: continue
+  elif op.kind==SC_COPY&&needed&&k in EK_IF,EK_MATCH,EK_TRUST,EK_CATCH,EK_COALESCE,EK_TRY:
+   if k==EK_TRY&&sm.einfo[id].rk==RK_OPT_TRY&&is_move_ty(sm,sm.einfo[id].ty)&&!drop_projection.computed_owner(sm,drop_projection.lifted_source(sm,id)):
+    if !seen.has(id) {seen.set(id,1);sites.push(i)}
+  else: continue
+  needs[op.src]=edge
+ // Deferred expressions may be lowered on multiple exits. Nested unwraps can share a span.
+ if sites.len>1: sites.sort_by(|a,b|(cfg.ops[*a].span.start as int)-(cfg.ops[*b].span.start as int))
+ for j in sites:
+  op=cfg.ops[j]
+  out.push(ScfgDiag{kind=SC_DIAG_OPTIONAL_PLACE fn_id=cfg.fn_id place=place_key(cfg,op.src) primary=op.span})

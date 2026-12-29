@@ -131,12 +131,13 @@ validate_cutover(fc *chk.FnCtx) uses alloc mem io:
  sm=fc.sm
  use sum=build_summaries(sm,const_validation=true)
  use vf=validate_facts.from_scfg(sm, &sum)
- validate.check_globals(sm, &vf)
- facts=drop_fresh.cutover(fc,&sum)
- _validate_cutover_frames(fc.sm,&vf,&facts,pend)
+ vf.warn_leaks=fc.warn_leaks
+ if vf.warn_leaks: vf.raw_args=validate_projection.raw_arguments(fc,&vf.constants)
+ vf.projection=drop_fresh.cutover(fc,&sum)
+ validate.check_globals(fc.sm,&vf)
+ _validate_cutover_frames(fc.sm,&vf,pend)
 
-_validate_cutover_frames(sm *Sema,vf const *validate_facts.ValidationFacts,
- facts const *drop_fresh.Facts,pend uint) uses alloc mem io:
+_validate_cutover_frames(sm *Sema,vf const *validate_facts.ValidationFacts,pend uint) uses alloc mem io:
  for fi..sm.fns.len:
   first=pend
   while pend<sm.drops.pend_drops.len&&sm.drops.pend_drops[pend].fid==fi: pend++
@@ -145,7 +146,7 @@ _validate_cutover_frames(sm *Sema,vf const *validate_facts.ValidationFacts,
    locals=validate.check_fn(sm,vf,fi)
    validate_frame.finish_total(sm,fi,locals)
   else:
-   use temps=validate_frame.for_producers(facts,sm.drops.pend_drops[first..pend])
+   use temps=validate_frame.for_producers(sm.drops.pend_drops[first..pend])
    locals=validate.check_fn(sm,vf,fi,&temps)
    validate_frame.finish_collected(sm,fi,locals,&temps)
 

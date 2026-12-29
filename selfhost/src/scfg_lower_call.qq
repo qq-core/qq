@@ -116,6 +116,11 @@ _take_close_temp(w *LowerWalk,eid uint) uint:
 
 pkg lower(w *LowerWalk,eid uint) uint uses alloc mem io:
  ex=w.sm.ctx.exprs[eid];ce_id=call_callee_expr(w.sm,eid);ce=w.sm.ctx.exprs[ce_id]
+ // Type queries never evaluate their operands.
+ if w.sm.einfo[ex.a].rk==RK_BUILTIN&&w.sm.einfo[ex.a].r1 in BI_SIZEOF,BI_ALIGNOF:
+  dst=mk_temp(w)
+  expr_op(w,SC_ASSIGN,0,eid,dst,NO,NO,0,0,0,0)
+  return dst
  recv_p=NO;plain=fn_field(w.sm,ex.a)
  recv=if ce.kind==EK_FIELD&&!plain: ce.a else: NO
  if recv<w.sm.einfo.len: recv=binding_base(w,recv,w.sm.einfo[recv].ty)

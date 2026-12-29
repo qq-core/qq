@@ -1,0 +1,76 @@
+/// Follow only the reachable results of a projection, never its conditions.
+import ast.*;import tys.*;import safety_state.*
+
+struct _Walk:
+ sm *Sema,facts drop_fresh.Facts,legacy ?*SCtx,check ?*validate.Ctx,warning,length bool,first uint
+
+pkg ordinary(sc *SCtx,id uint,warning bool) uint uses alloc mem io:
+ facts=drop_fresh.ordinary(sc)
+ w=_Walk{sm=sc.sm =facts =warning first=NO}
+ w.legacy=sc
+ w.source(id)
+ w.first
+
+pkg warn(sm *Sema,vc *validate.Ctx,id uint,length bool=false) uses alloc mem io:
+ w=_Walk{=sm facts=vc.facts.projection check=vc warning=true =length}
+ w.source(id)
+
+_Walk.tail(s,n uint) uses alloc mem io:
+ if n==0||safety_util.block_exits(sm,s,n-1): return
+ st=sm.ctx.stmts[sm.ctx.ids[s+n-1]]
+ if st.kind==SK_EXPR: source(st.a)
+ elif st.kind==SK_IF: branches(st.a)
+ elif st.kind==SK_MATCH: arms(st.b,st.c)
+
+_Walk.branches(id uint) uses alloc mem io:
+ d=sm.ctx.ifs[id]
+ tail(d.th_s,d.th_n)
+ for i..d.el_n:
+  e=sm.ctx.elifs[d.el_s+i]
+  tail(e.b_s,e.b_n)
+ tail(d.eb_s,d.eb_n)
+
+_Walk.arms(s,n uint) uses alloc mem io:
+ for i..n:
+  a=sm.ctx.arms[s+i]
+  tail(a.b_s,a.b_n)
+
+_Walk.pending(id uint) bool:
+ if sc=legacy:
+  if sc.dl.pend_seen.has(id): return true
+  if sc.cur_glob==NO: return false
+ elif vc=check:
+  if temps=vc.temps:
+   if scope=temps.remaining.get(id): return scope!=0
+ drop_plan.has_temp(sm,id)
+
+_Walk.source(id uint) uses alloc mem io:
+ if id==NO: return
+ if warning:
+  if pending(id): return
+  root=view_coerce.field_root(sm,id)
+  if root!=id&&pending(root): return
+  array=drop_array.indexed_root(sm,root)
+  if array!=NO&&pending(array): return
+  id=safety_view.projected_owner(sm,&facts,id)
+  if id==NO||pending(id): return
+  if vc=check {if vc.seen_projections.has((1<<56)|id): return}
+ elif !drop_fresh.owns_expr(sm,&facts,id): return
+ ex=sm.ctx.exprs[id]
+ if ex.kind==EK_IF {branches(ex.a);return}
+ if ex.kind==EK_MATCH {arms(ex.b,ex.c);return}
+ if !warning:
+  if sc=legacy:
+   if ex.kind==EK_IDENT&&sm.einfo[id].rk==RK_LOCAL: drop_live.note_no_skip(sc,id)
+   elif drop_projection.fresh_base(sc,id,false,true):
+    drop_live.note_temp(sc,id,sc.in_trust,true)
+    if first==NO: first=id
+   else: safety_view.warn_projection(sc,id)
+  return
+ key=(1<<56)|id
+ if sc=legacy:
+  if !safety_util.set_has_add(&sc.seen_e131,key): return
+ elif vc=check:
+  if !safety_util.set_has_add(&vc.seen_projections,key): return
+  if length&&drop_fresh.fresh_base(sm,&facts,id,false,true): return
+ safety_util.emit_warn_e131(sm.ctx,ex.file,ex.line,ex.col,"projecting from a temporary owner may leak, bind it for automatic cleanup")

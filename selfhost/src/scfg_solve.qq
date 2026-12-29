@@ -435,6 +435,7 @@ pkg solve_with_inputs(sm *Sema,cfg const *Scfg,sum const *ScfgSum,
  res.converged=!res.widened
  if res.widened {entries.close();in_q.close();wl.close();idx.close();return res}
  if !skip_emit:
+  scfg_optional_address.optional_reads(sm,cfg,sum,&res.diags)
   for b..nb:
    if !entries[b].reached: continue
    st=entries[b].clone()

@@ -151,6 +151,12 @@ impl Walker<'_> {
     }
 
     pub(super) fn call(&mut self, id: ExprId, callee: ExprId, args: &[CallArg]) -> u32 {
+        // Type queries never evaluate their operands.
+        if matches!(self.c.expr_res.get(&id), Some(ExprRes::TypeSize(_) | ExprRes::TypeAlign(_))) {
+            let dst = self.temp();
+            self.expr_op(id, op(SC_ASSIGN).data(dst, SC_NO, SC_NO));
+            return dst;
+        }
         let (name, recv) = match self.expr(callee) {
             Expr::Ident(n) => (n.as_str(), None),
             Expr::Field { base, name } if !summary::fn_field(self.c, callee) => (name.as_str(), Some(*base)),

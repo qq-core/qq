@@ -24,6 +24,60 @@ make() Temp: Temp{1}
     branch = owner + "f(ok bool) Temp uses state:\n" + defer
     yield "nested_return", branch + " if ok: return (make() as Temp) as Temp\n Temp{2}\n", [], []
 
+    row = "struct Row: n uint\nRow.close(): n=0\n"
+    named = row + "read(o ?Row) ?uint: "
+    for name, expr, cols in (
+        ("optional_place", "o?.n+o?.n", (21, 26)),
+        ("optional_cast", "(o as ?Row)?.n", (21,)),
+        ("optional_address", "(&o?).n", (23,)),
+    ):
+        sites = [("E123", 3, col) for col in cols]
+        yield name, named + expr + "\n", sites, sites
+    yield "optional_transfer", named.rstrip() + "\n o?\n r=o?\n r.n\n", [], []
+    yield "optional_value", row + "read() ?uint: (Row{7} as ?Row)?.n\n", [], []
+    yield "fallible_value", row + "make() Row!bad: Row{7}\nread() uint!bad: make()?.n\n", [], []
+
+    for name, expr, sites in (
+        ("optional_guard", "\n if r=(o? as ?Row): return r.n\n 1", [(4, 8)]),
+        ("optional_dead", "\n if false: return o?.n\n 1", [(4, 19)]),
+        ("optional_presence", " ((o? as ?Row) != none) as uint", []),
+        ("optional_query", " sizeof(o?.n)+alignof(o?)", []),
+    ):
+        errors = [("E123", line, col) for line, col in sites]
+        yield name, named.rstrip() + expr + "\n", errors, errors
+    array = row + "f(o ?Row[2]) ?uint: "
+    site = [("E123", 3, 22)]
+    yield "optional_slice", array + "(o?)[..1].len\n", site, site
+    yield "optional_index", array + "(o?)[0].n\n", site, site
+    yield "optional_argument", row + "v(a const []Row) uint: a.len\nf(o ?Row[2]) ?uint: v(o?)\n", [], []
+    yield "optional_payload", row + "enum Wrap: some(Row), empty\nf(o ?Row) ?Wrap: Wrap.some(o?)\n", [], []
+    method = row + "Row.val() uint: n\nf(o ?Row,b bool) ?uint: (if b: o? else: Row{0})"
+    site = [("E123", 4, 32)]
+    yield "optional_branch_field", method + ".n\n", site, site
+    yield "optional_branch_receiver", method + ".val()\n", [], []
+    site = [("E123", 4, 18)] * 2
+    yield "optional_chain", row + "struct Box: slot ?Row\nf(b ?Box) ?uint: b?.slot?.n\n", site, site
+    buf = "import std/str\nf(o ?str.Buf) ?bool uses alloc: "
+    for name, expr, col in (
+        ("optional_compare", 'o?=="x"', 33),
+        ("optional_membership", '"x" in "y",o?,"z"', 44),
+        ("optional_format", 'f"{o?}".len>0', 36),
+    ):
+        site = [("E123", 2, col)]
+        yield name, buf + expr + "\n", site, site
+
+    nested = [("E123", 3, 18), ("E123", 3, 19)]
+    yield "optional_nested", row + "f(o ?Row) ?uint: (o? as ?Row)?.n\n", nested, nested
+    enum = row + "enum V: one(Row), zero\nf(o ?V) ?uint: "
+    arms = " {one(r): r.n zero: 0}\n"
+    yield "optional_match_move", enum + "match o?" + arms, [], []
+    for name, prefix, col in (("optional_match_cast", "match ", 23), ("optional_inner_match", "1+match ", 25)):
+        site = [("E123", 4, col)]
+        yield name, enum + prefix + "(o? as V)" + arms, site, site
+    yield "optional_return_view", "import std/str\nf(o ?str.Buf) ?str uses alloc: o?\n", [("E122", 2, 32)], [("E122", 2, 1)]
+    site = [("E123", 3, 11)]
+    yield "optional_iter", "import std/vec\nf(o ?vec.Vec<uint>) ?uint uses alloc:\n for x in o?: return x\n 0\n", site, site
+
     stale = [("E130", 7, 12)]
     yield "discarded_optional", returning.replace("f() Temp", "f()") + " _=(make() as ?Temp) ?? Temp{2}\n", stale, stale
     yield "discarded_in_arm", branch + " if ok:\n  _=(make() as Temp).n\n  Temp{2}\n else: Temp{3}\n", stale, stale

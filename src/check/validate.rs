@@ -12,6 +12,7 @@ pub(super) struct ValidationCtx<'a> {
     pub ret: TyId,
     pub frame: u64,
     pub scoped: Option<&'a mut ScopedFrame>,
+    pub seen_projections: fx::FxSet<ExprId>,
     pub dead: bool,
     frame_only: bool,
     loop_tail: bool,
@@ -35,7 +36,7 @@ impl Checker<'_> {
                 let mut vc = ValidationCtx {
                     policy: ConstCtx { global: Some(gi), ..ConstCtx::default() },
                     facts, ret: self.types.void, frame: 0, scoped: None, dead: false,
-                    exits: 0, frame_only: false, loop_tail: false,
+                    seen_projections: fx::FxSet::default(), exits: 0, frame_only: false, loop_tail: false,
                 };
                 self.validation_expr(arena, id, &mut vc, None);
             }
@@ -54,7 +55,8 @@ impl Checker<'_> {
             policy: ConstCtx { caller: Some(fid),
                 fn_has_mem: (if f.is_test { f.inferred_effects } else { f.declared_effects }).0 & Effects::MEM.0 != 0,
                 ..ConstCtx::default() },
-            facts, ret: f.ret, frame: 0, scoped, dead: false, exits: 0, frame_only: false, loop_tail: false,
+            facts, ret: f.ret, frame: 0, scoped, dead: false,
+            seen_projections: fx::FxSet::default(), exits: 0, frame_only: false, loop_tail: false,
         };
         if f.recv.is_some() || f.recv_enum.is_some() { vc.policy.bind("self", false); }
         for (name, _, _) in &f.params { vc.policy.bind(name, false); }
@@ -186,6 +188,11 @@ impl Checker<'_> {
                             vc.policy.bind(name, false);
                         }
                     } else {
+                        if self.warn_leaks && !vc.dead {
+                            if let Expr::Field { base, .. } | Expr::Index { base, .. } = *place {
+                                self.warn_projection_once(arena, &mut vc.seen_projections, vc.facts, self.field_root(arena, base));
+                            } else if *op != AssignOp::Set { self.warn_deref(arena, vc, *target, true); }
+                        }
                         // Reserve computed addresses first. A present optional skips its right side.
                         if *op == AssignOp::QQ || target_first(arena, indirect_target(arena, *target)) {
                             live = self.validation_expr(arena, *target, vc, None);

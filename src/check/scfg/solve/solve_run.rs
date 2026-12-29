@@ -336,6 +336,7 @@ pub(crate) fn solve_with_inputs(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &
     res.widened = pending != 0 || res.saturated || states.iter().any(|s| s.saturated);
     res.converged = !res.widened;
     if res.widened { return res; }
+    projection::address::optional_reads(c, cfg, facts, sum, &mut res.diags);
     for (b, mut st) in states.into_iter().enumerate().filter(|(_, s)| s.reached) {
         for &i in &by_block[b] {
             let op = cfg.ops[i];
@@ -359,6 +360,7 @@ pub(crate) fn diag_code(kind: u8) -> &'static str {
         | DIAG_BIND_INTERIOR | DIAG_GLOBAL_MOVE | DIAG_CAPTURE_CLOSE | DIAG_OWNED_CLOSE
         | DIAG_CAPTURE_ELEMENT | DIAG_CAPTURE_MOVE | DIAG_BORROW_CLEANUP | DIAG_MANAGED_CLOSE => "E123",
         DIAG_DEFER_WRITE | captured_close::DIAG_AMBIGUOUS_CLOSE | DIAG_FORMAT_BORROW | DIAG_MANAGED_MOVE => "E123",
+        projection::address::DIAG_OPTIONAL_PLACE => "E123",
         DIAG_FORMAT_RESULT => "E116",
         DIAG_CLEANUP_MUT | 3..=7 => "E130",
         8 | DIAG_OWNED_CAPTURE | DIAG_UNLOCKED_BORROW | DIAG_ERASED_INVOKE
@@ -384,6 +386,7 @@ pub(crate) fn diag_msg(kind: u8) -> &'static str {
         drop_mut::DIAG_REPLACE => "cannot drop the old value automatically (mutate in place or assign directly to the owner)",
         DIAG_CONDITIONAL_CLOSE => "helper may leave an owner only conditionally closed",
         DIAG_MANAGED_CLOSE => "cannot manually close a 'use' variable",
+        projection::address::DIAG_OPTIONAL_PLACE => crate::check::drop_projection::OPTIONAL_PLACE,
         DIAG_MANAGED_MOVE => "cannot move a value from a 'use' binding (bind without 'use' to transfer ownership)",
         DIAG_CLEANUP_MUT => "cleanup invalidated by owner mutation",
         DIAG_BORROW_CLEANUP => "cleanup may also close borrowed owner",

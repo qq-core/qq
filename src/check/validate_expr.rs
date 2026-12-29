@@ -32,6 +32,10 @@ impl Checker<'_> {
             self.const_check_value(arena, id, (ty != NO_TY).then_some(ty), &vc.facts.constants, &vc.policy, owning_bind);
         }
         if matches!(expr, Expr::Field { .. } | Expr::Index { .. }) { self.projection_read(arena, id, vc); }
+        if self.warn_leaks && !vc.dead {
+            if matches!(expr, Expr::Deref(_)) { self.warn_deref(arena, vc, id, false); }
+            else { self.warn_read(arena, id, vc); }
+        }
         match expr {
             Expr::Call { callee, args, .. } => self.validation_call(arena, id, *callee, args, vc),
             Expr::StructLit { fields, .. } => {
@@ -94,19 +98,29 @@ impl Checker<'_> {
                 live || skipped
             }
             Expr::InList { val, items } => {
-                if vc.scoped.is_some() && self.is_byte_cmp_ty(self.expr_ty[val.0 as usize]) {
-                    for arg in std::iter::once(val).chain(items) { self.projection_argument(arena, *arg, vc, None); }
+                let bytes = (vc.scoped.is_some() || self.warn_leaks) && self.is_byte_cmp_ty(self.expr_ty[val.0 as usize]);
+                if bytes && !vc.dead {
+                    self.projection_argument(arena, *val, vc, None);
+                    if self.warn_leaks { self.warn_argument(arena, vc, *val, None); }
                 }
                 let mut live = self.validation_expr(arena, *val, vc, None); let mut skipped = false;
                 for (i, &e) in items.iter().enumerate() {
                     if i >= 1 { skipped |= live; }
+                    if bytes && live {
+                        self.projection_argument(arena, e, vc, None);
+                        if self.warn_leaks { self.warn_argument(arena, vc, e, None); }
+                    }
                     live = self.validation_operand(arena, e, vc, None, live);
                 }
                 live || skipped
             }
             Expr::FStr(parts) => {
                 let mut live = true;
-                for p in parts { if let FPart::Expr(e, _) = p { live = self.validation_operand(arena, *e, vc, None, live); } } live
+                for p in parts { if let FPart::Expr(e, _) = p {
+                    if live && self.warn_leaks && !vc.dead { self.warn_argument(arena, vc, *e, None); }
+                    live = self.validation_operand(arena, *e, vc, None, live);
+                } }
+                live
             }
             Expr::IfExpr { cond_bind, cond, then_body, elifs, else_body } => {
                 self.validation_choices(arena, &super::stmt::IfParts { cond_bind, cond: *cond, then_body, elifs, else_body }, vc, target)
@@ -153,6 +167,13 @@ impl Checker<'_> {
         let res = self.expr_res.get(&id).cloned();
         if matches!(res, Some(ExprRes::TypeSize(_) | ExprRes::TypeAlign(_))) { return true; }
         let is_close = self.is_receiver_cleanup(arena.get_expr(callee).0, args, res.as_ref());
+        if self.warn_leaks && !vc.dead && !is_close {
+            match res {
+                Some(ExprRes::MethodCall { recv, func }) => self.warn_receiver(arena, vc, Some(func), recv),
+                Some(ExprRes::IfaceCall { recv, .. }) => self.warn_receiver(arena, vc, None, recv),
+                _ => {}
+            }
+        }
         let early = is_close || matches!(res, Some(ExprRes::PushFStr { .. }));
         if early { self.validation_receiver_policy(arena, id, res.as_ref(), vc, is_close); }
         let builtin = matches!(res, Some(ExprRes::Builtin(_) | ExprRes::PushFStr { .. }));
@@ -162,6 +183,7 @@ impl Checker<'_> {
         for (ai, arg) in args.iter().enumerate() {
             let pi = ord.as_ref().and_then(|order| order.get(ai).copied()).unwrap_or(ai);
             if live && vc.scoped.is_some() { self.projection_argument(arena, arg.value, vc, Some((id, callee, pi))); }
+            if live && self.warn_leaks && !vc.dead { self.warn_argument(arena, vc, arg.value, Some((id, callee, pi))); }
             let target = if builtin || vc.policy.skip_checks || vc.policy.fn_has_mem { None }
                 else { self.const_arg_target(callee, ai, pi, res.as_ref(), &vc.facts.constants) };
             live = self.validation_operand(arena, arg.value, vc, target, live);

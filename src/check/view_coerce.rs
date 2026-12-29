@@ -190,19 +190,35 @@ impl Checker<'_> {
         self.check_projection_view(arena, id, sum, sc, msg);
     }
 
-    // A scalar field of an indexed record still reads the slice backing.
-    pub(super) fn slice_read_root(&self, arena: &Arena, root: ExprId) -> Option<ExprId> {
-        let view = match *arena.get_expr(root).0 {
-            Expr::Index { base, .. } if self.is_ty(root, |t| matches!(t, Ty::Struct(_))) => base,
-            _ => root,
+    // Slices and inline array elements can alternate along a field path.
+    // Stop at a borrowed descriptor. Only an explicit slice names its backing.
+    pub(super) fn scoped_read_root(&self, arena: &Arena, read: ExprId, root: ExprId) -> Option<ExprId> {
+        let mut owner = root;
+        loop {
+            let base = match *arena.get_expr(owner).0 {
+                Expr::Index { base, checked: false, .. } => base,
+                Expr::Slice { .. } => owner,
+                _ => break,
+            };
+            let source = self.slice_source(arena, base);
+            if source == base && !self.is_ty(base, |t| matches!(t, Ty::Array { .. })) { break; }
+            owner = self.field_root(arena, source);
+        }
+        if owner != root { return Some(owner); }
+        // A direct array read and a dynamic length also need the owner slot.
+        let scoped = match *arena.get_expr(read).0 {
+            Expr::Field { base, .. } if matches!(self.expr_res.get(&read), Some(ExprRes::SliceLen)) =>
+                self.types.is_slice_like(self.expr_ty[base.0 as usize]),
+            Expr::Index { base, .. } => self.is_ty(base, |t| matches!(t, Ty::Array { .. }))
+                && self.independent_scalar(self.expr_ty[read.0 as usize]),
+            _ => false,
         };
-        let (source, owner) = self.view_parts(arena, view);
-        (source != view).then_some(owner)
+        scoped.then_some(root)
     }
 
     // Keep the owner through all slice bounds and the final independent read.
     // A discarded slice is itself the consumer. A stored view has no such scope.
-    pub(super) fn plan_slice_read(&mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries,
+    pub(super) fn plan_scoped_read(&mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries,
                                   read: ExprId, root: ExprId, dest: Dest) -> Option<ExprId> {
         if dest == Dest::Place || sc.auto.caller.is_none() || !sum.is_owning_expr(&self.types, &self.expr_ty, root) { return None; }
         let independent = match arena.get_expr(read).0 {

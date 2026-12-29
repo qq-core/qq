@@ -1,428 +1,436 @@
 /// View-stability, temporary-owner, param-alias, escape-taint, and leak-warning helpers.
-import ast.*; import safety_state.*; import tys.*
+import ast.*;import safety_state.*;import tys.*
 
 _view(sm *Sema,id uint) bool:
  ty=sm.einfo[id].ty
- ty!=NO && (sm.tys[sm.unwrap_opts(ty)].kind in K_PTR,K_STR,K_BYTES,K_SLICE)
+ ty!=NO&&(sm.tys[sm.unwrap_opts(ty)].kind in K_PTR,K_STR,K_BYTES,K_SLICE)
 
 wide_forward(sc *SCtx,id,av,slot uint) bool uses alloc mem io:
- sm=sc.sm; ctx=sm.ctx
- if sc.c_obn[slot]==0 && sc.c_oan[slot]==0 || !_view(sm,av): return false
+ sm=sc.sm;ctx=sm.ctx
+ if sc.c_obn[slot]==0&&sc.c_oan[slot]==0||!_view(sm,av): return false
  ci=sm.einfo[ctx.exprs[id].a]
- if ci.rk!=RK_FN || sm.fns[ci.r1].body_n!=1 || safety_util.forwarded_arg(sm,id)!=av: return false
- if !sc.in_trust && !sc.fn_has_mem && !_stable(sc,av,0):
+ if ci.rk!=RK_FN||sm.fns[ci.r1].body_n!=1||safety_util.forwarded_arg(sm,id)!=av: return false
+ if !sc.in_trust&&!sc.fn_has_mem&&!_stable(sc,av,0):
   e=ctx.exprs[id]
   emit_e122(sc,e.file,e.line,e.col,"cannot forward a view without a stable owner (bind the owner first)")
  true
 
 // A union of tracked owners can hide a temporary on one branch.
 _stable(sc *SCtx,id,depth uint) bool uses alloc:
- if depth>64 || id==NO: return false
- sm=sc.sm; ctx=sm.ctx; ex=ctx.exprs[id]; k=ex.kind
+ if depth>64||id==NO: return false
+ sm=sc.sm
+ ctx=sm.ctx
+ ex=ctx.exprs[id]
+ k=ex.kind
  if k in EK_IDENT,EK_STR,EK_NONE: return true
  if k==EK_CAST: return _stable(sc,ex.b,depth+1)
  if k==EK_TRY: return _stable(sc,ex.a,depth+1)
- if sc.sum.is_owning_expr(sm,id) && drop_live.produces_owner(sm,id): return false
+ if sc.sum.is_owning_expr(sm,id)&&drop_live.produces_owner(sm,id): return false
  if k in EK_FIELD,EK_INDEX,EK_SLICE,EK_ADDROF: return _stable(sc,ex.a,depth+1)
- if k==EK_BINARY && (ex.a in BO_ADD,BO_SUB): return _stable(sc,ex.b,depth+1)
+ if k==EK_BINARY&&(ex.a in BO_ADD,BO_SUB): return _stable(sc,ex.b,depth+1)
  if k==EK_IF: return _branches(sc,ex.a,depth+1)
  if k==EK_MATCH: return _arms(sc,ex.b,ex.c,depth+1)
- if k==EK_COALESCE: return _stable(sc,ex.a,depth+1) && _stable(sc,ex.b,depth+1)
+ if k==EK_COALESCE: return _stable(sc,ex.a,depth+1)&&_stable(sc,ex.b,depth+1)
  if k==EK_CATCH:
   if !_stable(sc,ex.a,depth+1): return false
-  for i..ex.c { a=ctx.carms[ex.b+i]; if !_tail(sc,a.b_s,a.b_n,depth+1): return false }
+  for i..ex.c {a=ctx.carms[ex.b+i];if !_tail(sc,a.b_s,a.b_n,depth+1): return false}
   return true
- if k!=EK_CALL || !_view(sm,id): return false
+ if k!=EK_CALL||!_view(sm,id): return false
  ci=sm.einfo[ex.a]
  if !(ci.rk in RK_FN,RK_METHOD): return false
  mask=sc.sum.ret_b[ci.r1]|sc.sum.ret_a[ci.r1]
- if (mask&1)!=0 && (ci.rk!=RK_METHOD || ci.r2!=0 || !_stable(sc,ctx.exprs[ex.a].a,depth+1)): return false
+ if (mask&1)!=0&&(ci.rk!=RK_METHOD||ci.r2!=0||!_stable(sc,ctx.exprs[ex.a].a,depth+1)): return false
  for ai..ex.ival:
   pi=safety_util.arg_to_param(sm,id,ai)
-  if pi>=63 || (mask&(1<<(pi+1)))!=0 && !_stable(sc,ctx.cargs[ex.d+ai].val,depth+1): return false
+  if pi>=63||(mask&(1<<(pi+1)))!=0&&!_stable(sc,ctx.cargs[ex.d+ai].val,depth+1): return false
  true
 
 _tail(sc *SCtx,s,n,depth uint) bool uses alloc:
- if n==0 || safety_util.block_exits(sc.sm,s,n-1): return true
- ctx=sc.sm.ctx; st=ctx.stmts[ctx.ids[s+n-1]]
+ if n==0||safety_util.block_exits(sc.sm,s,n-1): return true
+ ctx=sc.sm.ctx;st=ctx.stmts[ctx.ids[s+n-1]]
  if st.kind==SK_EXPR: return _stable(sc,st.a,depth)
  if st.kind==SK_IF: return _branches(sc,st.a,depth)
  if st.kind==SK_MATCH: return _arms(sc,st.b,st.c,depth)
  safety_util.block_exits(sc.sm,s,n)
 
 _branches(sc *SCtx,id,depth uint) bool uses alloc:
- ctx=sc.sm.ctx; d=ctx.ifs[id]
+ ctx=sc.sm.ctx;d=ctx.ifs[id]
  if !_tail(sc,d.th_s,d.th_n,depth): return false
- for i..d.el_n { el=ctx.elifs[d.el_s+i]; if !_tail(sc,el.b_s,el.b_n,depth): return false }
+ for i..d.el_n {el=ctx.elifs[d.el_s+i];if !_tail(sc,el.b_s,el.b_n,depth): return false}
  _tail(sc,d.eb_s,d.eb_n,depth)
 
 _arms(sc *SCtx,s,n,depth uint) bool uses alloc:
- for i..n { a=sc.sm.ctx.arms[s+i]; if !_tail(sc,a.b_s,a.b_n,depth): return false }
+ for i..n {a=sc.sm.ctx.arms[s+i];if !_tail(sc,a.b_s,a.b_n,depth): return false}
  true
 
-pkg taint_escape_target(sc *SCtx, st *State, target, fi, ln, col uint) uses alloc mem io:
- kd = safety_borrow.escape_store_target(sc, st, target, true)
- if kd.len == 0: kd = safety_index.taint_local_targets(sc, st, target)
+pkg taint_escape_target(sc *SCtx,st *State,target,fi,ln,col uint) uses alloc mem io:
+ kd=safety_borrow.escape_store_target(sc,st,target,true)
+ if kd.len==0: kd=safety_index.taint_local_targets(sc,st,target)
  if kd.len > 0:
-  msg = trust { pool.join3(&sc.sm.ctx.sp, "cannot store reference to local stack variable into ", kd, " (dangling pointer)") }
-  emit_e122(sc, fi, ln, col, msg)
+  msg=trust {pool.join3(&sc.sm.ctx.sp,"cannot store reference to local stack variable into ",kd," (dangling pointer)")}
+  emit_e122(sc,fi,ln,col,msg)
 
-_tail_param_alias(sc *SCtx, st *State, s, n uint) bool uses alloc:
- if n == 0: return false
- ls = sc.sm.ctx.stmts[sc.sm.ctx.ids[s + n - 1]]
- ls.kind == SK_EXPR && is_param_alias_expr(sc, st, ls.a)
+_tail_param_alias(sc *SCtx,st *State,s,n uint) bool uses alloc:
+ if n==0: return false
+ ls=sc.sm.ctx.stmts[sc.sm.ctx.ids[s+n - 1]]
+ ls.kind==SK_EXPR&&is_param_alias_expr(sc,st,ls.a)
 
-pkg is_param_alias_expr(sc *SCtx, st *State, id uint) bool uses alloc:
- if id == NO || !safety_util.is_escape_expr_ty(sc.sm, id): return false
- sm = sc.sm; ctx = sm.ctx; cur = id
- while cur != NO && cur < ctx.exprs.len:
-  ei = sm.einfo[cur]; rk = ei.rk
-  if rk == RK_LOCAL: return safety_borrow.is_ref_or_pal(sc, st, ei.r1) || safety_field.retained_param(st,ei.r1)
-  if rk == RK_SELF_FIELD || rk == RK_SELF || rk == RK_GLOBAL || rk == RK_CAPTURE: return true
-  if rk == RK_WITH_FIELD: return ei.r1 < sc.with_has.len && sc.with_has[ei.r1] != 0 && sc.with_roots[ei.r1].is_param_esc
-  ex = ctx.exprs[cur]; k = ex.kind
-  if k == EK_FIELD || k == EK_INDEX || k == EK_SLICE || k == EK_DEREF || k == EK_TRY: cur = ex.a
-  elif k == EK_CAST: cur = ex.b
-  elif k == EK_ADDROF:
-   return (sm.tys[sm.einfo[ex.a].ty].kind == K_STRUCT || sm.einfo[ex.a].rk == RK_CAPTURE) && safety_borrow.escape_store_target(sc, st, ex.a, true).len > 0
-  elif k == EK_STRUCT:
-   for i..ex.c { if is_param_alias_expr(sc, st, ctx.lfields[ex.b + i].val) { return true } }
+pkg is_param_alias_expr(sc *SCtx,st *State,id uint) bool uses alloc:
+ if id==NO||!safety_util.is_escape_expr_ty(sc.sm,id): return false
+ sm=sc.sm;ctx=sm.ctx;cur=id
+ while cur!=NO&&cur < ctx.exprs.len:
+  ei=sm.einfo[cur];rk=ei.rk
+  if rk==RK_LOCAL: return safety_borrow.is_ref_or_pal(sc,st,ei.r1)||safety_field.retained_param(st,ei.r1)
+  if rk==RK_SELF_FIELD||rk==RK_SELF||rk==RK_GLOBAL||rk==RK_CAPTURE: return true
+  if rk==RK_WITH_FIELD: return ei.r1 < sc.with_has.len&&sc.with_has[ei.r1]!=0&&sc.with_roots[ei.r1].is_param_esc
+  ex=ctx.exprs[cur];k=ex.kind
+  if k==EK_FIELD||k==EK_INDEX||k==EK_SLICE||k==EK_DEREF||k==EK_TRY: cur=ex.a
+  elif k==EK_CAST: cur=ex.b
+  elif k==EK_ADDROF:
+   return (sm.tys[sm.einfo[ex.a].ty].kind==K_STRUCT||sm.einfo[ex.a].rk==RK_CAPTURE)&&safety_borrow.escape_store_target(sc,st,ex.a,true).len > 0
+  elif k==EK_STRUCT:
+   for i..ex.c {if is_param_alias_expr(sc,st,ctx.lfields[ex.b+i].val) {return true}}
    return false
-  elif k == EK_ARRAY:
-   for i..ex.b { if is_param_alias_expr(sc, st, ctx.ids[ex.a + i]) { return true } }
+  elif k==EK_ARRAY:
+   for i..ex.b {if is_param_alias_expr(sc,st,ctx.ids[ex.a+i]) {return true}}
    return false
-  elif k == EK_COALESCE: return is_param_alias_expr(sc, st, ex.a) || is_param_alias_expr(sc, st, ex.b)
-  elif k == EK_BINARY: return (ex.a == BO_ADD || ex.a == BO_SUB) && (is_param_alias_expr(sc, st, ex.b) || is_param_alias_expr(sc, st, ex.c))
-  elif k == EK_IF:
-   di = ctx.ifs[ex.a]
-   if _tail_param_alias(sc, st, di.th_s, di.th_n) || _tail_param_alias(sc, st, di.eb_s, di.eb_n): return true
-   for i..di.el_n { el = ctx.elifs[di.el_s + i]; if _tail_param_alias(sc, st, el.b_s, el.b_n) { return true } }
+  elif k==EK_COALESCE: return is_param_alias_expr(sc,st,ex.a)||is_param_alias_expr(sc,st,ex.b)
+  elif k==EK_BINARY: return (ex.a==BO_ADD||ex.a==BO_SUB)&&(is_param_alias_expr(sc,st,ex.b)||is_param_alias_expr(sc,st,ex.c))
+  elif k==EK_IF:
+   di=ctx.ifs[ex.a]
+   if _tail_param_alias(sc,st,di.th_s,di.th_n)||_tail_param_alias(sc,st,di.eb_s,di.eb_n): return true
+   for i..di.el_n {el=ctx.elifs[di.el_s+i];if _tail_param_alias(sc,st,el.b_s,el.b_n) {return true}}
    return false
-  elif k == EK_MATCH:
-   for i..ex.c { ar = ctx.arms[ex.b + i]; if _tail_param_alias(sc, st, ar.b_s, ar.b_n) { return true } }
+  elif k==EK_MATCH:
+   for i..ex.c {ar=ctx.arms[ex.b+i];if _tail_param_alias(sc,st,ar.b_s,ar.b_n) {return true}}
    return false
-  elif k == EK_TRUST: return _tail_param_alias(sc, st, ex.a, ex.b)
-  elif k == EK_CATCH:
-   if is_param_alias_expr(sc, st, ex.a): return true
-   for i..ex.c { ca = ctx.carms[ex.b + i]; if _tail_param_alias(sc, st, ca.b_s, ca.b_n) { return true } }
+  elif k==EK_TRUST: return _tail_param_alias(sc,st,ex.a,ex.b)
+  elif k==EK_CATCH:
+   if is_param_alias_expr(sc,st,ex.a): return true
+   for i..ex.c {ca=ctx.carms[ex.b+i];if _tail_param_alias(sc,st,ca.b_s,ca.b_n) {return true}}
    return false
-  elif k == EK_CALL:
-   cei = sm.einfo[ex.a]; crk = cei.rk
-   if crk == RK_BUILTIN:
-    b = cei.r1
-    if b == BI_ALLOC || b == BI_REALLOC || b == BI_ARG || b == BI_GETENV || b == BI_READ_DIR || b == BI_REALPATH: return false
-   if crk == RK_FN || crk == RK_METHOD:
-    fid = cei.r1; m = sc.sum.ret_b[fid] | sc.sum.ret_a[fid]
-    if crk == RK_METHOD && cei.r2 == 0 && (m & 1) != 0 && is_param_alias_expr(sc, st, ctx.exprs[ex.a].a): return true
+  elif k==EK_CALL:
+   cei=sm.einfo[ex.a];crk=cei.rk
+   if crk==RK_BUILTIN:
+    b=cei.r1
+    if b==BI_ALLOC||b==BI_REALLOC||b==BI_ARG||b==BI_GETENV||b==BI_READ_DIR||b==BI_REALPATH: return false
+   if crk==RK_FN||crk==RK_METHOD:
+    fid=cei.r1;m=sc.sum.ret_b[fid]|sc.sum.ret_a[fid]
+    if crk==RK_METHOD&&cei.r2==0&&(m & 1)!=0&&is_param_alias_expr(sc,st,ctx.exprs[ex.a].a): return true
     for ai..ex.ival:
-     pi = safety_util.arg_to_param(sm, cur, ai)
-     if (pi >= 63 || (m & (1 << (pi + 1))) != 0) && is_param_alias_expr(sc, st, ctx.cargs[ex.d + ai].val): return true
+     pi=safety_util.arg_to_param(sm,cur,ai)
+     if (pi>=63||(m & (1 <<(pi+1)))!=0)&&is_param_alias_expr(sc,st,ctx.cargs[ex.d+ai].val): return true
     return false
-   if crk == RK_IFACE_CALL && is_param_alias_expr(sc, st, ctx.exprs[ex.a].a): return true
-   for ai..ex.ival { if is_param_alias_expr(sc, st, ctx.cargs[ex.d + ai].val) { return true } }
+   if crk==RK_IFACE_CALL&&is_param_alias_expr(sc,st,ctx.exprs[ex.a].a): return true
+   for ai..ex.ival {if is_param_alias_expr(sc,st,ctx.cargs[ex.d+ai].val) {return true}}
    return false
   else: return false
  false
 
-pkg track_owned_local(sc *SCtx, lid uint, nm str, ty, fi, ln, col uint) uses alloc:
- if !sc.warn_leaks || nm == "_" || lid >= sc.nloc || sc.is_param[lid] != 0 || sc.seen_owned[lid] != 0: return
- if sc.sum.is_owning_ty(sc.sm, ty):
-  sc.seen_owned[lid] = 1
+pkg track_owned_local(sc *SCtx,lid uint,nm str,ty,fi,ln,col uint) uses alloc:
+ if !sc.warn_leaks||nm=="_"||lid>=sc.nloc||sc.is_param[lid]!=0||sc.seen_owned[lid]!=0: return
+ if sc.sum.is_owning_ty(sc.sm,ty):
+  sc.seen_owned[lid]=1
   sc.owned.push(OwnedItem{lid=lid fi=fi ln=ln col=col})
 
-_projection_root(ctx const *Ctx, id uint, view bool=false) uint:
- while id != NO:
-  ex = &ctx.exprs[id]
-  if ex.kind == EK_TRY || (view && ex.kind == EK_SLICE): id = ex.a
-  elif ex.kind == EK_CAST: id = ex.b
+_projection_root(ctx const *Ctx,id uint,view bool=false) uint:
+ while id!=NO:
+  ex=&ctx.exprs[id]
+  if ex.kind==EK_TRY||(view&&ex.kind==EK_SLICE): id=ex.a
+  elif ex.kind==EK_CAST: id=ex.b
   else: break
  id
 
-pkg temporary_owner(sc *SCtx, eid uint) uint:
- id = _projection_root(sc.sm.ctx, eid)
- while true:
-  if sc.sum.is_owning_expr(sc.sm, id) && drop_projection.computed_owner(sc.sm, id): return id
-  if !sc.sum.is_owning_expr(sc.sm, id): return NO
-  ex = sc.sm.ctx.exprs[id]
-  if ex.kind == EK_FIELD && sc.sm.einfo[ex.a].ty != NO && sc.sm.tys[sc.sm.einfo[ex.a].ty].kind == K_STRUCT:
-   id = _projection_root(sc.sm.ctx, ex.a)
-  elif ex.kind == EK_INDEX && sc.sm.einfo[ex.a].ty != NO && sc.sm.tys[sc.sm.einfo[ex.a].ty].kind == K_ARRAY:
-   id = _projection_root(sc.sm.ctx, ex.a)
-  else: return NO
+pkg temporary_owner(sc *SCtx,eid uint) uint:
+ facts=drop_fresh.ordinary(sc)
+ projected_owner(sc.sm,&facts,eid)
 
-pkg const TEMP_VIEW = "cannot keep a view of a temporary owner (bind the owner first)"
+pkg projected_owner(sm *Sema,facts const *drop_fresh.Facts,eid uint) uint:
+ id=_projection_root(sm.ctx,eid)
+ while drop_fresh.owns_expr(sm,facts,id):
+  if drop_projection.computed_owner(sm,id): return id
+  ex=sm.ctx.exprs[id]
+  if !(ex.kind in EK_FIELD,EK_INDEX): break
+  ty=sm.einfo[ex.a].ty
+  if ty==NO||sm.tys[ty].kind!=(if ex.kind==EK_FIELD: K_STRUCT else: K_ARRAY): break
+  id=_projection_root(sm.ctx,ex.a)
+ NO
 
-_view_tail(sc *SCtx, s, n, depth uint) bool uses alloc mem io:
- if n == 0 || safety_util.block_exits(sc.sm, s, n - 1): return false
- ctx = sc.sm.ctx; st = ctx.stmts[ctx.ids[s + n - 1]]
- if st.kind == SK_EXPR: return has_temp_view(sc, st.a, depth)
- if st.kind == SK_IF: return _view_if(sc, st.a, depth)
- if st.kind == SK_MATCH: return _view_match(sc, st.b, st.c, depth)
+pkg const TEMP_VIEW="cannot keep a view of a temporary owner (bind the owner first)"
+
+_view_tail(sc *SCtx,s,n,depth uint) bool uses alloc mem io:
+ if n==0||safety_util.block_exits(sc.sm,s,n - 1): return false
+ ctx=sc.sm.ctx;st=ctx.stmts[ctx.ids[s+n - 1]]
+ if st.kind==SK_EXPR: return has_temp_view(sc,st.a,depth)
+ if st.kind==SK_IF: return _view_if(sc,st.a,depth)
+ if st.kind==SK_MATCH: return _view_match(sc,st.b,st.c,depth)
  false
 
-_view_if(sc *SCtx, id, depth uint) bool uses alloc mem io:
- ctx = sc.sm.ctx; d = ctx.ifs[id]
- if _view_tail(sc, d.th_s, d.th_n, depth) || _view_tail(sc, d.eb_s, d.eb_n, depth): return true
- for i..d.el_n { el = ctx.elifs[d.el_s + i]; if _view_tail(sc, el.b_s, el.b_n, depth): return true }
+_view_if(sc *SCtx,id,depth uint) bool uses alloc mem io:
+ ctx=sc.sm.ctx;d=ctx.ifs[id]
+ if _view_tail(sc,d.th_s,d.th_n,depth)||_view_tail(sc,d.eb_s,d.eb_n,depth): return true
+ for i..d.el_n {el=ctx.elifs[d.el_s+i];if _view_tail(sc,el.b_s,el.b_n,depth): return true}
  false
 
-_view_match(sc *SCtx, s, n, depth uint) bool uses alloc mem io:
- for i..n { ar = sc.sm.ctx.arms[s + i]; if _view_tail(sc, ar.b_s, ar.b_n, depth): return true }
+_view_match(sc *SCtx,s,n,depth uint) bool uses alloc mem io:
+ for i..n {ar=sc.sm.ctx.arms[s+i];if _view_tail(sc,ar.b_s,ar.b_n,depth): return true}
  false
 
-_temp_arg_view(sc *SCtx, av, pt, depth uint) bool uses alloc mem io:
- (view_coerce.owner_view(sc.sm, av, pt) && temporary_owner(sc, av) != NO) || has_temp_view(sc, av, depth)
+_temp_arg_view(sc *SCtx,av,pt,depth uint) bool uses alloc mem io:
+ (view_coerce.owner_view(sc.sm,av,pt)&&temporary_owner(sc,av)!=NO)||has_temp_view(sc,av,depth)
 
-pkg has_temp_view(sc *SCtx, id, depth uint) bool uses alloc mem io:
- if depth > 64 || id == NO || !safety_util.is_escape_expr_ty(sc.sm, id): return false
- sm = sc.sm; ctx = sm.ctx; nx = depth + 1
- start = _projection_root(ctx, id, false); view = _projection_root(ctx, id, true)
- if view != start: return temporary_owner(sc, view) != NO || has_temp_view(sc, view, nx)
- gi = patterns.guarded_input(sm, view)
- if gi != NO: return has_temp_view(sc, gi, nx)
- ex = ctx.exprs[view]; k = ex.kind
- if k == EK_IF: return _view_if(sc, ex.a, nx)
- if k == EK_MATCH: return _view_match(sc, ex.b, ex.c, nx)
- if k == EK_COALESCE: return has_temp_view(sc, ex.a, nx) || has_temp_view(sc, ex.b, nx)
- if k == EK_CATCH:
-  if has_temp_view(sc, ex.a, nx): return true
-  for i..ex.c { ca = ctx.carms[ex.b + i]; if _view_tail(sc, ca.b_s, ca.b_n, nx): return true }
+pkg has_temp_view(sc *SCtx,id,depth uint) bool uses alloc mem io:
+ if depth > 64||id==NO||!safety_util.is_escape_expr_ty(sc.sm,id): return false
+ sm=sc.sm;ctx=sm.ctx;nx=depth+1
+ start=_projection_root(ctx,id,false);view=_projection_root(ctx,id,true)
+ if view!=start: return temporary_owner(sc,view)!=NO||has_temp_view(sc,view,nx)
+ gi=patterns.guarded_input(sm,view)
+ if gi!=NO: return has_temp_view(sc,gi,nx)
+ ex=ctx.exprs[view];k=ex.kind
+ if k==EK_IF: return _view_if(sc,ex.a,nx)
+ if k==EK_MATCH: return _view_match(sc,ex.b,ex.c,nx)
+ if k==EK_COALESCE: return has_temp_view(sc,ex.a,nx)||has_temp_view(sc,ex.b,nx)
+ if k==EK_CATCH:
+  if has_temp_view(sc,ex.a,nx): return true
+  for i..ex.c {ca=ctx.carms[ex.b+i];if _view_tail(sc,ca.b_s,ca.b_n,nx): return true}
   return false
- if k == EK_FIELD || k == EK_INDEX: return has_temp_view(sc, ex.a, nx)
- if k == EK_STRUCT:
-  for i..ex.c { lv = ctx.lfields[ex.b + i].val; if _temp_arg_view(sc, lv, view_coerce.view_field_type(sm, view, i, lv), nx): return true }
+ if k==EK_FIELD||k==EK_INDEX: return has_temp_view(sc,ex.a,nx)
+ if k==EK_STRUCT:
+  for i..ex.c {lv=ctx.lfields[ex.b+i].val;if _temp_arg_view(sc,lv,view_coerce.view_field_type(sm,view,i,lv),nx): return true}
   return false
- if k == EK_ARRAY:
-  et = safety_projection.literal_type(sm, view, 0)
-  for i..ex.b { if _temp_arg_view(sc, ctx.ids[ex.a + i], et, nx): return true }
+ if k==EK_ARRAY:
+  et=safety_projection.literal_type(sm,view,0)
+  for i..ex.b {if _temp_arg_view(sc,ctx.ids[ex.a+i],et,nx): return true}
   return false
- if k == EK_ADDROF:
-  place = ctx.exprs[view_coerce.field_root(sm, ex.a)]
-  if place.kind != EK_INDEX: return false
-  base = view_coerce.slice_source(sm, place.a)
-  return sm.vec_buf_elem(sm.einfo[base].ty) != NO && (temporary_owner(sc, base) != NO || has_temp_view(sc, base, nx))
- if k != EK_CALL: return false
- ce = sm.einfo[ex.a]; rk = ce.rk
- if rk == RK_METHOD:
-  mask = sc.sum.ret_b[ce.r1] | sc.sum.ret_a[ce.r1]
-  if ce.r2 == 0 && (mask & 1) != 0:
-   rv = ctx.exprs[ex.a].a; rty = sm.einfo[rv].ty
-   if temporary_owner(sc, rv) != NO || (sc.cloop > 0 && drop_projection.computed_owner(sm, rv) && (rty == NO || !sm.is_ptr(rty))) || has_temp_view(sc, rv, nx): return true
+ if k==EK_ADDROF:
+  place=ctx.exprs[view_coerce.field_root(sm,ex.a)]
+  if place.kind!=EK_INDEX: return false
+  base=view_coerce.slice_source(sm,place.a)
+  return sm.vec_buf_elem(sm.einfo[base].ty)!=NO&&(temporary_owner(sc,base)!=NO||has_temp_view(sc,base,nx))
+ if k!=EK_CALL: return false
+ ce=sm.einfo[ex.a];rk=ce.rk
+ if rk==RK_METHOD:
+  mask=sc.sum.ret_b[ce.r1]|sc.sum.ret_a[ce.r1]
+  if ce.r2==0&&(mask & 1)!=0:
+   rv=ctx.exprs[ex.a].a;rty=sm.einfo[rv].ty
+   if temporary_owner(sc,rv)!=NO||(sc.cloop > 0&&drop_projection.computed_owner(sm,rv)&&(rty==NO||!sm.is_ptr(rty)))||has_temp_view(sc,rv,nx): return true
   for ai..ex.ival:
-   pi = safety_util.arg_to_param(sm, view, ai); av = ctx.cargs[ex.d + ai].val
-   if (pi >= 63 || (mask & (1 << (pi + 1))) != 0) && _temp_arg_view(sc, av, safety_alias.param_type(sm, ex.a, pi), nx): return true
+   pi=safety_util.arg_to_param(sm,view,ai);av=ctx.cargs[ex.d+ai].val
+   if (pi>=63||(mask & (1 <<(pi+1)))!=0)&&_temp_arg_view(sc,av,safety_alias.param_type(sm,ex.a,pi),nx): return true
   return false
- if rk == RK_FN:
-  mask = sc.sum.ret_b[ce.r1] | sc.sum.ret_a[ce.r1]
+ if rk==RK_FN:
+  mask=sc.sum.ret_b[ce.r1]|sc.sum.ret_a[ce.r1]
   for ai..ex.ival:
-   pi = safety_util.arg_to_param(sm, view, ai); av = ctx.cargs[ex.d + ai].val
-   if (pi >= 63 || (mask & (1 << (pi + 1))) != 0) && _temp_arg_view(sc, av, safety_alias.param_type(sm, ex.a, pi), nx): return true
+   pi=safety_util.arg_to_param(sm,view,ai);av=ctx.cargs[ex.d+ai].val
+   if (pi>=63||(mask & (1 <<(pi+1)))!=0)&&_temp_arg_view(sc,av,safety_alias.param_type(sm,ex.a,pi),nx): return true
   return false
- if rk == RK_IFACE_CALL:
-  rv = ctx.exprs[ex.a].a; rty = sm.einfo[rv].ty
-  if temporary_owner(sc, rv) != NO || (sc.cloop > 0 && drop_projection.computed_owner(sm, rv) && (rty == NO || !sm.is_ptr(rty))) || has_temp_view(sc, rv, nx): return true
-  for ai..ex.ival { pi = safety_util.arg_to_param(sm, view, ai); if _temp_arg_view(sc, ctx.cargs[ex.d + ai].val, safety_alias.param_type(sm, ex.a, pi), nx): return true }
+ if rk==RK_IFACE_CALL:
+  rv=ctx.exprs[ex.a].a;rty=sm.einfo[rv].ty
+  if temporary_owner(sc,rv)!=NO||(sc.cloop > 0&&drop_projection.computed_owner(sm,rv)&&(rty==NO||!sm.is_ptr(rty)))||has_temp_view(sc,rv,nx): return true
+  for ai..ex.ival {pi=safety_util.arg_to_param(sm,view,ai);if _temp_arg_view(sc,ctx.cargs[ex.d+ai].val,safety_alias.param_type(sm,ex.a,pi),nx): return true}
   return false
- if rk == RK_ENUM_VAL:
-  for ai..ex.ival { pi = safety_util.arg_to_param(sm, view, ai); if _temp_arg_view(sc, ctx.cargs[ex.d + ai].val, safety_alias.param_type(sm, ex.a, pi), nx): return true }
+ if rk==RK_ENUM_VAL:
+  for ai..ex.ival {pi=safety_util.arg_to_param(sm,view,ai);if _temp_arg_view(sc,ctx.cargs[ex.d+ai].val,safety_alias.param_type(sm,ex.a,pi),nx): return true}
   return false
- if !(rk in RK_BUILTIN, RK_EXTERN, RK_CONST) && ce.ty != NO && (sm.tys[ce.ty].kind in K_FNPTR, K_CLOSURE):
-  for ai..ex.ival { if _temp_arg_view(sc, ctx.cargs[ex.d + ai].val, safety_alias.param_type(sm, ex.a, ai), nx): return true }
+ if !(rk in RK_BUILTIN,RK_EXTERN,RK_CONST)&&ce.ty!=NO&&(sm.tys[ce.ty].kind in K_FNPTR,K_CLOSURE):
+  for ai..ex.ival {if _temp_arg_view(sc,ctx.cargs[ex.d+ai].val,safety_alias.param_type(sm,ex.a,ai),nx): return true}
  false
 
-_check_view_tail(sc *SCtx, s, n uint, msg str) uses alloc mem io:
- if n == 0 || safety_util.block_exits(sc.sm, s, n - 1): return
- ctx = sc.sm.ctx; st = ctx.stmts[ctx.ids[s + n - 1]]
- if st.kind == SK_EXPR: check_temp_view(sc, st.a, msg)
- elif st.kind == SK_IF: _check_view_if(sc, st.a, msg)
- elif st.kind == SK_MATCH: _check_view_match(sc, st.b, st.c, msg)
+_check_view_tail(sc *SCtx,s,n uint,msg str) uses alloc mem io:
+ if n==0||safety_util.block_exits(sc.sm,s,n - 1): return
+ ctx=sc.sm.ctx;st=ctx.stmts[ctx.ids[s+n - 1]]
+ if st.kind==SK_EXPR: check_temp_view(sc,st.a,msg)
+ elif st.kind==SK_IF: _check_view_if(sc,st.a,msg)
+ elif st.kind==SK_MATCH: _check_view_match(sc,st.b,st.c,msg)
 
-_check_view_if(sc *SCtx, id uint, msg str) uses alloc mem io:
- ctx = sc.sm.ctx; d = ctx.ifs[id]
- _check_view_tail(sc, d.th_s, d.th_n, msg)
- for i..d.el_n { el = ctx.elifs[d.el_s + i]; _check_view_tail(sc, el.b_s, el.b_n, msg) }
- _check_view_tail(sc, d.eb_s, d.eb_n, msg)
+_check_view_if(sc *SCtx,id uint,msg str) uses alloc mem io:
+ ctx=sc.sm.ctx;d=ctx.ifs[id]
+ _check_view_tail(sc,d.th_s,d.th_n,msg)
+ for i..d.el_n {el=ctx.elifs[d.el_s+i];_check_view_tail(sc,el.b_s,el.b_n,msg)}
+ _check_view_tail(sc,d.eb_s,d.eb_n,msg)
 
-_check_view_match(sc *SCtx, s, n uint, msg str) uses alloc mem io:
- for i..n { ar = sc.sm.ctx.arms[s + i]; _check_view_tail(sc, ar.b_s, ar.b_n, msg) }
+_check_view_match(sc *SCtx,s,n uint,msg str) uses alloc mem io:
+ for i..n {ar=sc.sm.ctx.arms[s+i];_check_view_tail(sc,ar.b_s,ar.b_n,msg)}
 
 // Only a stored view outlives the statement. Reading through it immediately is fine.
-pkg check_temp_view(sc *SCtx, id uint, msg str=TEMP_VIEW) uses alloc mem io:
- if sc.in_trust || sc.fn_has_mem || id == NO || !safety_util.is_escape_expr_ty(sc.sm, id): return
- sm = sc.sm; ctx = sm.ctx
- start = _projection_root(ctx, id, false); view = _projection_root(ctx, id, true)
- if view != start && temporary_owner(sc, view) != NO:
-  e = ctx.exprs[id]; emit_e122(sc, e.file, e.line, e.col, msg)
+pkg check_temp_view(sc *SCtx,id uint,msg str=TEMP_VIEW) uses alloc mem io:
+ if sc.in_trust||sc.fn_has_mem||id==NO||!safety_util.is_escape_expr_ty(sc.sm,id): return
+ sm=sc.sm;ctx=sm.ctx
+ start=_projection_root(ctx,id,false);view=_projection_root(ctx,id,true)
+ if view!=start&&temporary_owner(sc,view)!=NO:
+  e=ctx.exprs[id];emit_e122(sc,e.file,e.line,e.col,msg)
   return
- gi = patterns.guarded_input(sm, view)
- if gi != NO { check_temp_view(sc, gi, msg); return }
- ex = ctx.exprs[view]; k = ex.kind
- if k == EK_IF { _check_view_if(sc, ex.a, msg); return }
- if k == EK_MATCH { _check_view_match(sc, ex.b, ex.c, msg); return }
- if k == EK_COALESCE { check_temp_view(sc, ex.a, msg); check_temp_view(sc, ex.b, msg); return }
- if k == EK_CATCH:
-  check_temp_view(sc, ex.a, msg)
-  for i..ex.c { ca = ctx.carms[ex.b + i]; _check_view_tail(sc, ca.b_s, ca.b_n, msg) }
+ gi=patterns.guarded_input(sm,view)
+ if gi!=NO {check_temp_view(sc,gi,msg);return}
+ ex=ctx.exprs[view];k=ex.kind
+ if k==EK_IF {_check_view_if(sc,ex.a,msg);return}
+ if k==EK_MATCH {_check_view_match(sc,ex.b,ex.c,msg);return}
+ if k==EK_COALESCE {check_temp_view(sc,ex.a,msg);check_temp_view(sc,ex.b,msg);return}
+ if k==EK_CATCH:
+  check_temp_view(sc,ex.a,msg)
+  for i..ex.c {ca=ctx.carms[ex.b+i];_check_view_tail(sc,ca.b_s,ca.b_n,msg)}
   return
- if has_temp_view(sc, view, 0):
-  e = ctx.exprs[id]; emit_e122(sc, e.file, e.line, e.col, msg)
+ if has_temp_view(sc,view,0):
+  e=ctx.exprs[id];emit_e122(sc,e.file,e.line,e.col,msg)
 
-pkg warn_projection(sc *SCtx, eid uint) uses alloc mem io:
- if !sc.warn_leaks || eid == NO || sc.dl.pend_seen.has(eid): return
- ctx = sc.sm.ctx; id = temporary_owner(sc, eid)
- if id != NO && !sc.dl.pend_seen.has(id) && !drop_projection.warn_branches(sc,id) && safety_util.set_has_add(&sc.seen_e131, (1 << 56) | id):
-  ex = ctx.exprs[id]; safety_util.emit_warn_e131(ctx, ex.file, ex.line, ex.col, "projecting from a temporary owner may leak, bind it for automatic cleanup")
+pkg warn_projection(sc *SCtx,eid uint) uses alloc mem io:
+ // Deferred blocks disable local exit warnings. Projection warnings are deduplicated by expression.
+ if sc.fc.warn_leaks: _=drop_projection_tail.ordinary(sc,eid,true)
 
-pkg warn_unclosed_range(sc *SCtx, st *State, s, e uint) uses alloc mem io:
- mask = FL_CLOSED | FL_MOVED | FL_RAII | FL_DEFER
+pkg warn_unclosed_range(sc *SCtx,st *State,s,e uint) uses alloc mem io:
+ mask=FL_CLOSED|FL_MOVED|FL_RAII|FL_DEFER
  for i in s..e:
-  it = sc.owned[i]
-  if it.lid < sc.dl.elig.len && sc.dl.elig[it.lid] != 0: continue
-  if it.lid < st.flags.len && (st.flags[it.lid] & mask) == 0:
-   k = (it.lid << 32) ^ (it.fi << 20) ^ (it.ln << 8) ^ it.col
-   if safety_util.set_has_add(&sc.seen_e131, k):
-    msg = trust { pool.join3(&sc.sm.ctx.sp, "owning variable '", lname(sc, it.lid), "' may leak without calling '.close()'") }
-    safety_util.emit_warn_e131(sc.sm.ctx, it.fi, it.ln, it.col, msg)
+  it=sc.owned[i]
+  if it.lid < sc.dl.elig.len&&sc.dl.elig[it.lid]!=0: continue
+  if it.lid < st.flags.len&&(st.flags[it.lid] & mask)==0:
+   k=(it.lid <<32)^(it.fi <<20)^(it.ln <<8)^it.col
+   if safety_util.set_has_add(&sc.seen_e131,k):
+    msg=trust {pool.join3(&sc.sm.ctx.sp,"owning variable '",lname(sc,it.lid),"' may leak without calling '.close()'")}
+    safety_util.emit_warn_e131(sc.sm.ctx,it.fi,it.ln,it.col,msg)
 
-_self_place(sm *Sema, id uint) bool:
- cur = id
- while cur != NO && cur < sm.ctx.exprs.len:
-  rk = sm.einfo[cur].rk
-  if rk == RK_SELF_FIELD || rk == RK_SELF: return true
-  ex = &sm.ctx.exprs[cur]; k = ex.kind
-  if k in EK_FIELD, EK_INDEX, EK_SLICE, EK_TRY: cur = ex.a
-  elif k == EK_CAST: cur = ex.b
+_self_place(sm *Sema,id uint) bool:
+ cur=id
+ while cur!=NO&&cur < sm.ctx.exprs.len:
+  rk=sm.einfo[cur].rk
+  if rk==RK_SELF_FIELD||rk==RK_SELF: return true
+  ex=&sm.ctx.exprs[cur];k=ex.kind
+  if k in EK_FIELD,EK_INDEX,EK_SLICE,EK_TRY: cur=ex.a
+  elif k==EK_CAST: cur=ex.b
   else: return false
  false
 
-_expr_exports_self(sm *Sema, sum *safety_sum.SafetySum, id uint, in_trust bool) bool:
- if id == NO || id >= sm.ctx.exprs.len: return false
- ei = sm.einfo[id]
- if in_trust && ei.rk == RK_SELF_FIELD && sm.is_ptr(ei.ty): return true
- ctx = sm.ctx; ex = &ctx.exprs[id]; k = ex.kind
- if k == EK_ADDROF:
-  it = sm.einfo[ex.a].ty
-  sv = it != NO && !safety_util.is_escape_ty0(sm, it) && !sum.is_owning_ty(sm, it)
-  return (!sv && _self_place(sm, ex.a)) || _expr_exports_self(sm, sum, ex.a, in_trust)
- if k == EK_FIELD:
-  bt = sm.einfo[ex.a].ty
-  return (ex.s == "ptr" && bt != NO && sm.tys[bt].kind == K_ARRAY && _self_place(sm, ex.a)) || _expr_exports_self(sm, sum, ex.a, in_trust)
- if k == EK_SLICE:
-  bt = sm.einfo[ex.a].ty
-  ao = (bt != NO && sm.tys[bt].kind == K_ARRAY) || sum.is_owning_expr(sm, ex.a)
-  return (ao && _self_place(sm, ex.a)) || _expr_exports_self(sm, sum, ex.a, in_trust) || _expr_exports_self(sm, sum, ex.b, in_trust) || _expr_exports_self(sm, sum, ex.c, in_trust)
- if k in EK_DEREF, EK_TRY: return _expr_exports_self(sm, sum, ex.a, in_trust)
- if k == EK_UNARY: return _expr_exports_self(sm, sum, ex.b, in_trust)
- if k == EK_CAST: return (view_coerce.borrow_view(sm, ex.b, ei.ty) && _self_place(sm, ex.b)) || _expr_exports_self(sm, sum, ex.b, in_trust)
- if k == EK_BINARY: return _expr_exports_self(sm, sum, ex.b, in_trust) || _expr_exports_self(sm, sum, ex.c, in_trust)
- if k in EK_INDEX, EK_COALESCE: return _expr_exports_self(sm, sum, ex.a, in_trust) || _expr_exports_self(sm, sum, ex.b, in_trust)
- if k in EK_ARRAY, EK_CHAINED:
-  for i..ex.b { if _expr_exports_self(sm, sum, ctx.ids[ex.a + i], in_trust): return true }
+_expr_exports_self(sm *Sema,sum *safety_sum.SafetySum,id uint,in_trust bool) bool:
+ if id==NO||id>=sm.ctx.exprs.len: return false
+ ei=sm.einfo[id]
+ if in_trust&&ei.rk==RK_SELF_FIELD&&sm.is_ptr(ei.ty): return true
+ ctx=sm.ctx;ex=&ctx.exprs[id];k=ex.kind
+ if k==EK_ADDROF:
+  it=sm.einfo[ex.a].ty
+  sv=it!=NO&&!safety_util.is_escape_ty0(sm,it)&&!sum.is_owning_ty(sm,it)
+  return (!sv&&_self_place(sm,ex.a))||_expr_exports_self(sm,sum,ex.a,in_trust)
+ if k==EK_FIELD:
+  bt=sm.einfo[ex.a].ty
+  return (ex.s=="ptr"&&bt!=NO&&sm.tys[bt].kind==K_ARRAY&&_self_place(sm,ex.a))||_expr_exports_self(sm,sum,ex.a,in_trust)
+ if k==EK_SLICE:
+  bt=sm.einfo[ex.a].ty
+  ao=(bt!=NO&&sm.tys[bt].kind==K_ARRAY)||sum.is_owning_expr(sm,ex.a)
+  return (ao&&_self_place(sm,ex.a))||_expr_exports_self(sm,sum,ex.a,in_trust)||_expr_exports_self(sm,sum,ex.b,in_trust)||_expr_exports_self(sm,sum,ex.c,in_trust)
+ if k in EK_DEREF,EK_TRY: return _expr_exports_self(sm,sum,ex.a,in_trust)
+ if k==EK_UNARY: return _expr_exports_self(sm,sum,ex.b,in_trust)
+ if k==EK_CAST: return (view_coerce.borrow_view(sm,ex.b,ei.ty)&&_self_place(sm,ex.b))||_expr_exports_self(sm,sum,ex.b,in_trust)
+ if k==EK_BINARY: return _expr_exports_self(sm,sum,ex.b,in_trust)||_expr_exports_self(sm,sum,ex.c,in_trust)
+ if k in EK_INDEX,EK_COALESCE: return _expr_exports_self(sm,sum,ex.a,in_trust)||_expr_exports_self(sm,sum,ex.b,in_trust)
+ if k in EK_ARRAY,EK_CHAINED:
+  for i..ex.b {if _expr_exports_self(sm,sum,ctx.ids[ex.a+i],in_trust): return true}
   return false
- if k == EK_STRUCT:
+ if k==EK_STRUCT:
   for i..ex.c:
-   lv = ctx.lfields[ex.b + i].val
-   if (view_coerce.borrow_view(sm, lv, view_coerce.view_field_type(sm, id, i, lv)) && _self_place(sm, lv)) || _expr_exports_self(sm, sum, lv, in_trust): return true
+   lv=ctx.lfields[ex.b+i].val
+   if (view_coerce.borrow_view(sm,lv,view_coerce.view_field_type(sm,id,i,lv))&&_self_place(sm,lv))||_expr_exports_self(sm,sum,lv,in_trust): return true
   return false
- if k == EK_IN:
-  if _expr_exports_self(sm, sum, ex.a, in_trust): return true
-  for i..ex.c { if _expr_exports_self(sm, sum, ctx.ids[ex.b + i], in_trust): return true }
+ if k==EK_IN:
+  if _expr_exports_self(sm,sum,ex.a,in_trust): return true
+  for i..ex.c {if _expr_exports_self(sm,sum,ctx.ids[ex.b+i],in_trust): return true}
   return false
- if k == EK_FSTR:
-  for i..ex.c { if _expr_exports_self(sm, sum, ctx.ids[ex.a + i], in_trust): return true }
+ if k==EK_FSTR:
+  for i..ex.c {if _expr_exports_self(sm,sum,ctx.ids[ex.a+i],in_trust): return true}
   return false
- if k == EK_IF:
-  d = &ctx.ifs[ex.a]
-  if _expr_exports_self(sm, sum, d.cond, in_trust) || _stmts_export_self(sm, sum, d.th_s, d.th_n, in_trust) || _stmts_export_self(sm, sum, d.eb_s, d.eb_n, in_trust): return true
-  for i..d.el_n { el = &ctx.elifs[d.el_s + i]; if _expr_exports_self(sm, sum, el.cond, in_trust) || _stmts_export_self(sm, sum, el.b_s, el.b_n, in_trust): return true }
+ if k==EK_IF:
+  d=&ctx.ifs[ex.a]
+  if _expr_exports_self(sm,sum,d.cond,in_trust)||_stmts_export_self(sm,sum,d.th_s,d.th_n,in_trust)||_stmts_export_self(sm,sum,d.eb_s,d.eb_n,in_trust): return true
+  for i..d.el_n {el=&ctx.elifs[d.el_s+i];if _expr_exports_self(sm,sum,el.cond,in_trust)||_stmts_export_self(sm,sum,el.b_s,el.b_n,in_trust): return true}
   return false
- if k == EK_MATCH:
-  if _expr_exports_self(sm, sum, ex.a, in_trust): return true
-  for i..ex.c { ar = &ctx.arms[ex.b + i]; if _stmts_export_self(sm, sum, ar.b_s, ar.b_n, in_trust): return true }
+ if k==EK_MATCH:
+  if _expr_exports_self(sm,sum,ex.a,in_trust): return true
+  for i..ex.c {ar=&ctx.arms[ex.b+i];if _stmts_export_self(sm,sum,ar.b_s,ar.b_n,in_trust): return true}
   return false
- if k == EK_CATCH:
-  if _expr_exports_self(sm, sum, ex.a, in_trust): return true
-  for i..ex.c { ca = &ctx.carms[ex.b + i]; if _stmts_export_self(sm, sum, ca.b_s, ca.b_n, in_trust): return true }
+ if k==EK_CATCH:
+  if _expr_exports_self(sm,sum,ex.a,in_trust): return true
+  for i..ex.c {ca=&ctx.carms[ex.b+i];if _stmts_export_self(sm,sum,ca.b_s,ca.b_n,in_trust): return true}
   return false
- if k == EK_TRUST: return _stmts_export_self(sm, sum, ex.a, ex.b, true)
- if k == EK_LAMBDA: return _stmts_export_self(sm, sum, ex.c, ex.d, in_trust)
- if k == EK_CALL:
-  cei = sm.einfo[ex.a]; rk = cei.rk
-  if rk == RK_METHOD:
-   fi = cei.r1; ret_s = ((sum.ret_b[fi] | sum.ret_a[fi]) & 1) != 0; exp_s = fi < sum.self_export.len && sum.self_export[fi] != 0
-   if cei.r2 != 0 { if ret_s || exp_s: return true }
+ if k==EK_TRUST: return _stmts_export_self(sm,sum,ex.a,ex.b,true)
+ if k==EK_LAMBDA: return _stmts_export_self(sm,sum,ex.c,ex.d,in_trust)
+ if k==EK_CALL:
+  cei=sm.einfo[ex.a];rk=cei.rk
+  if rk==RK_METHOD:
+   fi=cei.r1;ret_s=((sum.ret_b[fi]|sum.ret_a[fi]) & 1)!=0;exp_s=fi < sum.self_export.len&&sum.self_export[fi]!=0
+   if cei.r2!=0 {if ret_s||exp_s: return true}
    else:
-    rv = ctx.exprs[ex.a].a
-    bv = safety_flags.is_uninit_method(sm, fi, "take") || safety_flags.is_uninit_method(sm, fi, "take_live") || safety_flags.is_cell_method(sm, fi, "get") || safety_flags.is_cell_method(sm, fi, "replace") || safety_cursor.pure_cursor_method(sm, sm.einfo[rv].ty, fi)
-    if _self_place(sm, rv) && ((!bv && ret_s && (sum.is_owning_expr(sm, rv) || sm.is_ptr(sm.einfo[rv].ty))) || exp_s): return true
-  elif rk == RK_FN:
-   fi = cei.r1
-   if sm.fns[fi].recv != NO && (((sum.ret_b[fi] | sum.ret_a[fi]) & 1) != 0 || (fi < sum.self_export.len && sum.self_export[fi] != 0)): return true
-  elif rk == RK_IFACE_CALL && _self_place(sm, ctx.exprs[ex.a].a): return true
-  if _expr_exports_self(sm, sum, ex.a, in_trust): return true
+    rv=ctx.exprs[ex.a].a
+    bv=(safety_flags.is_uninit_method(sm,fi,"take")||safety_flags.is_uninit_method(sm,fi,"take_live")
+     ||safety_flags.is_cell_method(sm,fi,"get")||safety_flags.is_cell_method(sm,fi,"replace")
+     ||safety_cursor.pure_cursor_method(sm,sm.einfo[rv].ty,fi))
+    if _self_place(sm,rv)&&((!bv&&ret_s&&(sum.is_owning_expr(sm,rv)||sm.is_ptr(sm.einfo[rv].ty)))||exp_s): return true
+  elif rk==RK_FN:
+   fi=cei.r1
+   if sm.fns[fi].recv!=NO&&(((sum.ret_b[fi]|sum.ret_a[fi]) & 1)!=0||(fi < sum.self_export.len&&sum.self_export[fi]!=0)): return true
+  elif rk==RK_IFACE_CALL&&_self_place(sm,ctx.exprs[ex.a].a): return true
+  if _expr_exports_self(sm,sum,ex.a,in_trust): return true
   for ai..ex.ival:
-   av = ctx.cargs[ex.d + ai].val; pi = safety_util.arg_to_param(sm, id, ai)
-   if sm.einfo[id].rk != RK_PUSH_FSTR && view_coerce.borrow_view(sm, av, view_coerce.view_param_type(sm, av, ex.a, pi)) && _self_place(sm, av): return true
-   if sm.einfo[av].rk == RK_SELF: return true
-   if _expr_exports_self(sm, sum, av, in_trust): return true
+   av=ctx.cargs[ex.d+ai].val;pi=safety_util.arg_to_param(sm,id,ai)
+   if sm.einfo[id].rk!=RK_PUSH_FSTR&&view_coerce.borrow_view(sm,av,view_coerce.view_param_type(sm,av,ex.a,pi))&&_self_place(sm,av): return true
+   if sm.einfo[av].rk==RK_SELF: return true
+   if _expr_exports_self(sm,sum,av,in_trust): return true
   return false
  false
 
-_stmts_export_self(sm *Sema, sum *safety_sum.SafetySum, s, n uint, in_trust bool) bool:
- ctx = sm.ctx
+_stmts_export_self(sm *Sema,sum *safety_sum.SafetySum,s,n uint,in_trust bool) bool:
+ ctx=sm.ctx
  for i..n:
-  sid = ctx.ids[s + i]; st = &ctx.stmts[sid]; k = st.kind
-  if k in SK_EXPR, SK_WITH, SK_USE, SK_RETURN:
-   if _expr_exports_self(sm, sum, st.a, in_trust): return true
-  elif k == SK_UNPACK:
-   if _expr_exports_self(sm, sum, st.c, in_trust): return true
-  elif k == SK_DECL:
-   if st.b != NO && (_expr_exports_self(sm, sum, st.b, in_trust) || (view_coerce.borrow_view(sm, st.b, sm.sinfo[sid].var_ty) && _self_place(sm, st.b))): return true
-  elif k == SK_ASSIGN:
-   if _expr_exports_self(sm, sum, st.a, in_trust) || _expr_exports_self(sm, sum, st.c, in_trust) || (view_coerce.borrow_view(sm, st.c, sm.einfo[st.a].ty) && _self_place(sm, st.c)): return true
-  elif k == SK_GUARD:
-   if _expr_exports_self(sm, sum, st.a, in_trust) || (st.b == GK_RETURN && _expr_exports_self(sm, sum, st.c, in_trust)): return true
-  elif k == SK_IF:
-   d = &ctx.ifs[st.a]
-   if _expr_exports_self(sm, sum, d.cond, in_trust) || _stmts_export_self(sm, sum, d.th_s, d.th_n, in_trust) || _stmts_export_self(sm, sum, d.eb_s, d.eb_n, in_trust): return true
-   for j..d.el_n { el = &ctx.elifs[d.el_s + j]; if _expr_exports_self(sm, sum, el.cond, in_trust) || _stmts_export_self(sm, sum, el.b_s, el.b_n, in_trust): return true }
-  elif k == SK_WHILE:
-   if _expr_exports_self(sm, sum, st.a, in_trust) || _stmts_export_self(sm, sum, st.b, st.c, in_trust): return true
-  elif k == SK_FOR_RANGE:
-   if _expr_exports_self(sm, sum, st.a, in_trust) || _expr_exports_self(sm, sum, st.b, in_trust) || (st.filter != NO && _expr_exports_self(sm, sum, st.filter, in_trust)) || _stmts_export_self(sm, sum, st.c, st.d, in_trust): return true
-  elif k == SK_FOR_ITER:
-   if _expr_exports_self(sm, sum, st.a, in_trust) || (st.b != NO && _expr_exports_self(sm, sum, st.b, in_trust)) || _stmts_export_self(sm, sum, st.c, st.d, in_trust): return true
-  elif k == SK_MATCH:
-   if _expr_exports_self(sm, sum, st.a, in_trust): return true
-   for j..st.c { ar = &ctx.arms[st.b + j]; if _stmts_export_self(sm, sum, ar.b_s, ar.b_n, in_trust): return true }
-  elif k == SK_DEFER:
-   if _stmts_export_self(sm, sum, st.a, st.b, in_trust): return true
-  elif k == SK_TRUST:
-   if _stmts_export_self(sm, sum, st.a, st.b, true): return true
+  sid=ctx.ids[s+i];st=&ctx.stmts[sid];k=st.kind
+  if k in SK_EXPR,SK_WITH,SK_USE,SK_RETURN:
+   if _expr_exports_self(sm,sum,st.a,in_trust): return true
+  elif k==SK_UNPACK:
+   if _expr_exports_self(sm,sum,st.c,in_trust): return true
+  elif k==SK_DECL:
+   if st.b!=NO&&(_expr_exports_self(sm,sum,st.b,in_trust)||(view_coerce.borrow_view(sm,st.b,sm.sinfo[sid].var_ty)&&_self_place(sm,st.b))): return true
+  elif k==SK_ASSIGN:
+   if _expr_exports_self(sm,sum,st.a,in_trust)||_expr_exports_self(sm,sum,st.c,in_trust)||(view_coerce.borrow_view(sm,st.c,sm.einfo[st.a].ty)&&_self_place(sm,st.c)): return true
+  elif k==SK_GUARD:
+   if _expr_exports_self(sm,sum,st.a,in_trust)||(st.b==GK_RETURN&&_expr_exports_self(sm,sum,st.c,in_trust)): return true
+  elif k==SK_IF:
+   d=&ctx.ifs[st.a]
+   if _expr_exports_self(sm,sum,d.cond,in_trust)||_stmts_export_self(sm,sum,d.th_s,d.th_n,in_trust)||_stmts_export_self(sm,sum,d.eb_s,d.eb_n,in_trust): return true
+   for j..d.el_n {el=&ctx.elifs[d.el_s+j];if _expr_exports_self(sm,sum,el.cond,in_trust)||_stmts_export_self(sm,sum,el.b_s,el.b_n,in_trust): return true}
+  elif k==SK_WHILE:
+   if _expr_exports_self(sm,sum,st.a,in_trust)||_stmts_export_self(sm,sum,st.b,st.c,in_trust): return true
+  elif k==SK_FOR_RANGE:
+   if _expr_exports_self(sm,sum,st.a,in_trust)||_expr_exports_self(sm,sum,st.b,in_trust): return true
+   if st.filter!=NO&&_expr_exports_self(sm,sum,st.filter,in_trust): return true
+   if _stmts_export_self(sm,sum,st.c,st.d,in_trust): return true
+  elif k==SK_FOR_ITER:
+   if _expr_exports_self(sm,sum,st.a,in_trust)||(st.b!=NO&&_expr_exports_self(sm,sum,st.b,in_trust))||_stmts_export_self(sm,sum,st.c,st.d,in_trust): return true
+  elif k==SK_MATCH:
+   if _expr_exports_self(sm,sum,st.a,in_trust): return true
+   for j..st.c {ar=&ctx.arms[st.b+j];if _stmts_export_self(sm,sum,ar.b_s,ar.b_n,in_trust): return true}
+  elif k==SK_DEFER:
+   if _stmts_export_self(sm,sum,st.a,st.b,in_trust): return true
+  elif k==SK_TRUST:
+   if _stmts_export_self(sm,sum,st.a,st.b,true): return true
  false
 
-pkg fn_exports_self(sm *Sema, sum *safety_sum.SafetySum, fi uint) bool:
- f = &sm.fns[fi]
- if f.recv == NO || f.body_n == 0: return false
- sp = sum.stores.spans[fi]
- has_out = false
- for d in 1..sp.n: if (sum.stores.rows[sp.start + d] & 1) != 0 { has_out = true; break }
- has_out && _stmts_export_self(sm, sum, f.body_s, f.body_n, false)
+pkg fn_exports_self(sm *Sema,sum *safety_sum.SafetySum,fi uint) bool:
+ f=&sm.fns[fi]
+ if f.recv==NO||f.body_n==0: return false
+ sp=sum.stores.spans[fi]
+ has_out=false
+ for d in 1..sp.n: if (sum.stores.rows[sp.start+d] & 1)!=0 {has_out=true;break}
+ has_out&&_stmts_export_self(sm,sum,f.body_s,f.body_n,false)
 
 // Distinguish methods that derive a fresh borrow of self's own storage or address from
 // methods that only forward pre-existing view fields already tracked in receiver borrows.
-pkg compute_self_exports(sm *Sema, sum *safety_sum.SafetySum) uses alloc:
- use cands = vec.new<uint>()
+pkg compute_self_exports(sm *Sema,sum *safety_sum.SafetySum) uses alloc:
+ use cands=vec.new<uint>()
  for fi..sm.fns.len:
-  f = &sm.fns[fi]
-  if f.recv == NO || f.body_n == 0: continue
-  sp = sum.stores.spans[fi]
-  for d in 1..sp.n: if (sum.stores.rows[sp.start + d] & 1) != 0 { cands.push(fi); break }
- if cands.len == 0: return
+  f=&sm.fns[fi]
+  if f.recv==NO||f.body_n==0: continue
+  sp=sum.stores.spans[fi]
+  for d in 1..sp.n: if (sum.stores.rows[sp.start+d] & 1)!=0 {cands.push(fi);break}
+ if cands.len==0: return
  for _p..16:
-  chg = false
+  chg=false
   for fi in cands:
-   if sum.self_export[fi] != 0: continue
-   f = &sm.fns[fi]
-   if _stmts_export_self(sm, sum, f.body_s, f.body_n, false) { sum.self_export[fi] = 1; chg = true }
+   if sum.self_export[fi]!=0: continue
+   f=&sm.fns[fi]
+   if _stmts_export_self(sm,sum,f.body_s,f.body_n,false) {sum.self_export[fi]=1;chg=true}
   if !chg: break
