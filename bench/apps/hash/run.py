@@ -13,7 +13,7 @@ from pathlib import Path
 
 import hash_report
 import hash_isolation
-from fixtures import MANIFEST_UMASK, check_release, check_worker_count, manifest_matches
+from fixtures import MANIFEST_UMASK, check_release, check_worker_count, manifest_matches, seed_manifest
 from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execute, go_toolchain, host_info, online_cpus,
                         qq_command, runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
 from hash_references import (GROUPS, REFERENCE_MANIFEST, copy_references, read_references,
@@ -55,10 +55,10 @@ def check_all(work, programs):
                 root = work / "tree" / variant
                 expected = (work / "reference" / f"{variant}.manifest").read_bytes()
                 for mode in MODES:
-                    dst.write_bytes(b"old-manifest")
+                    previous = seed_manifest(dst, b"old-manifest")
                     timeout = 600 if variant == "large" else 60
                     ns, rss, _, _ = run_binary(work, binary, root, dst, workers, mode, timeout)
-                    if not manifest_matches(dst, expected) or list(directory.iterdir()) != [dst]:
+                    if not manifest_matches(dst, expected, previous) or list(directory.iterdir()) != [dst]:
                         raise AssertionError((name, variant, workers, mode, ns, rss))
             for bad_mode in ("durable", "--sync", ""):
                 dst.write_bytes(b"invalid-mode-preserves-output")
@@ -276,6 +276,13 @@ def measure(args):
               "input_bytes": info["fixtures"][variant]["input_bytes"], "samples": [], "vmhwm_kib": {}}
     topology = hash_isolation.read_topology(effective_cpus)
     siblings = hash_isolation.sibling_cpus(effective_cpus, topology)
+
+    def check_placement():
+        if sorted(os.sched_getaffinity(0)) != effective_cpus:
+            raise ValueError("CPU affinity changed during measurement")
+        if hash_isolation.read_topology(effective_cpus) != topology:
+            raise ValueError("CPU topology changed during measurement")
+
     report["cpu_topology"] = topology
     overrides = thread_environment(state["group"], args.workers)
     report["thread_environment"] = overrides
@@ -287,11 +294,13 @@ def measure(args):
         report["storage"] = storage(root, dst.parent)
         for name, mode in cases:
             checkpoint(pause)
-            dst.write_bytes(b"warmup")
+            previous = seed_manifest(dst, b"warmup")
             cmd = [work / "bin" / name, root, dst, str(args.workers), mode]
             # Match the timer’s inherited directory for relative runtime configuration.
+            check_placement()
             done, peak = vmhwm(cmd, cwd=None, timeout=180, env=child_env, umask=MANIFEST_UMASK)
-            if (done.returncode or done.stdout or done.stderr or not manifest_matches(dst, expected) or
+            check_placement()
+            if (done.returncode or done.stdout or done.stderr or not manifest_matches(dst, expected, previous) or
                     list(Path(td).iterdir()) != [dst]):
                 raise AssertionError((name, mode, "warmup failed", done.stderr))
             hash_report.validate_vmhwm(peak, variant)
@@ -300,10 +309,12 @@ def measure(args):
             for position, index in enumerate(row):
                 checkpoint(pause)
                 name, mode = cases[index]
-                dst.write_bytes(b"previous")
+                previous = seed_manifest(dst, b"previous")
+                check_placement()
                 ns, rss, faults, evidence = run_binary(work, work / "bin" / name, root, dst, args.workers, mode,
                                                        timeout=180, env=child_env, siblings=siblings)
-                if not manifest_matches(dst, expected) or list(Path(td).iterdir()) != [dst]:
+                check_placement()
+                if not manifest_matches(dst, expected, previous) or list(Path(td).iterdir()) != [dst]:
                     raise AssertionError((round_no, name, mode, "incorrect manifest or temporary leak"))
                 sample = {"round": round_no, "position": position,
                           "binary": name, "mode": mode, "ns": ns,
@@ -312,8 +323,7 @@ def measure(args):
                     sample["sibling_counters"] = evidence
                 report["samples"].append(sample)
         checkpoint(pause)
-        if hash_isolation.read_topology(effective_cpus) != topology:
-            raise ValueError("CPU topology changed during measurement")
+        check_placement()
         if storage(root, dst.parent) != report["storage"]:
             raise ValueError("measurement mounts changed while sampling")
     validate_sample_coverage(report)

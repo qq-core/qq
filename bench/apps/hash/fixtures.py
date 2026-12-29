@@ -20,9 +20,16 @@ MANIFEST_UMASK = 0o077
 MANIFEST_MODE = 0o600
 
 
-def manifest_matches(path, expected):
-    mode = path.lstat().st_mode
-    return stat.S_ISREG(mode) and stat.S_IMODE(mode) == MANIFEST_MODE and path.read_bytes() == expected
+def seed_manifest(path, data):
+    path.write_bytes(data)
+    return path.lstat()
+
+
+def manifest_matches(path, expected, previous=None):
+    current = path.lstat()
+    return (stat.S_ISREG(current.st_mode) and stat.S_IMODE(current.st_mode) == MANIFEST_MODE
+            and current.st_nlink == 1 and (previous is None or not os.path.samestat(previous, current))
+            and path.read_bytes() == expected)
 
 
 def reference(root):
@@ -110,10 +117,10 @@ def check_release(work, binary, modes):
     target = output / "manifest"
     for workers in (1, 2, 64):
         for mode in modes:
-            target.write_bytes(b"previous-manifest")
+            previous = seed_manifest(target, b"previous-manifest")
             done = subprocess.run([binary, root, target, str(workers), mode], capture_output=True,
                                   timeout=20, umask=MANIFEST_UMASK)
-            if (done.returncode or done.stdout or done.stderr or not manifest_matches(target, expected)
+            if (done.returncode or done.stdout or done.stderr or not manifest_matches(target, expected, previous)
                     or list(output.iterdir()) != [target]):
                 raise AssertionError((workers, mode, "manifest check failed", done.returncode, done.stderr))
     check_path_controls(work, {"qq": binary}, modes, root, expected)

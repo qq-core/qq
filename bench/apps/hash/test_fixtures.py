@@ -7,11 +7,39 @@ from unittest.mock import patch
 from pathlib import Path
 
 import run
+import test_report
 from fixtures import reference
 
 
-
 class HashCheckTest(unittest.TestCase):
+    def test_rejects_reused_manifest_before_seeding_the_next_launch(self):
+        case = test_report.ReportTest()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        reference = case.args.work / "reference/small.manifest"
+        reference.chmod(0o600)
+        for launch, error in ((1, "warmup failed"), (run.BLOCK + 1, "incorrect manifest")):
+            for linked in (False, True):
+                with self.subTest(launch=launch, linked=linked):
+                    def publish(dst):
+                        if writes.call_count < launch:
+                            normal(dst)
+                        elif linked:
+                            dst.unlink()
+                            dst.hardlink_to(reference)
+                        else:
+                            dst.write_bytes(b"manifest")
+                            dst.chmod(0o600)
+
+                    normal = case.publish
+                    with patch.object(case, "publish", side_effect=publish) as writes:
+                        with self.assertRaisesRegex(AssertionError, error):
+                            run.measure(case.args)
+                        self.assertEqual(writes.call_count, launch)
+                    self.assertEqual(reference.read_bytes(), b"manifest")
+                    self.assertFalse(case.result.exists())
+                    self.assertFalse(case.receipt.exists())
+
     def test_release_build_paths_use_physical_directory(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()

@@ -82,15 +82,19 @@ class ReportTest(unittest.TestCase):
         stack.enter_context(patch.object(run, "vmhwm", self.observe))
         stack.enter_context(patch.dict(os.environ, QQ_BIN=""))
 
+    def publish(self, dst):
+        staged = dst.with_suffix(".tmp")
+        staged.write_bytes(b"manifest")
+        staged.chmod(0o600)
+        staged.replace(dst)
+
     def observe(self, command, cwd, timeout, env=None, umask=-1):
         self.assertEqual(umask, run.MANIFEST_UMASK)
-        command[2].write_bytes(b"manifest")
-        command[2].chmod(0o600)
+        self.publish(command[2])
         return subprocess.CompletedProcess(command, 0, b"", b""), 4096
 
     def sample(self, work, binary, root, dst, workers, mode, timeout, env=None, *, siblings=()):
-        dst.write_bytes(b"manifest")
-        dst.chmod(0o600)
+        self.publish(dst)
         return 1, 65_535, 0, None
 
     def test_measure_records_mounts_and_preserves_results_on_remount(self):
@@ -402,50 +406,45 @@ class ReportTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing or changed stripped binary: rust"):
                 run.measure(self.args)
 
-    def test_timer_change_during_measurement_preserves_previous_result(self):
+    def check_preserved(self, sample, reason):
         self.result.parent.mkdir()
         self.result.write_bytes(b"previous")
         self.receipt.write_bytes(b"previous receipt")
+        with patch.object(run, "run_binary", sample), self.assertRaisesRegex(ValueError, reason):
+            run.measure(self.args)
+        self.assertEqual(self.result.read_bytes(), b"previous")
+        self.assertEqual(self.receipt.read_bytes(), b"previous receipt")
 
+    def test_timer_change_during_measurement_preserves_previous_result(self):
         def change_timer(*args, **kwargs):
             if self.timer.read_bytes() == b"timer":
                 self.timer.write_bytes(b"changed")
             return self.sample(*args, **kwargs)
 
-        with patch.object(run, "run_binary", change_timer), self.assertRaises(ValueError):
-            run.measure(self.args)
-        self.assertEqual(self.result.read_bytes(), b"previous")
-        self.assertEqual(self.receipt.read_bytes(), b"previous receipt")
+        self.check_preserved(change_timer, "source or timer changed")
+
+    def test_mask_change_after_timing_preserves_results(self):
+        def move(*args, **kwargs):
+            mask.return_value = {0, 1}
+            return self.sample(*args, **kwargs)
+
+        with patch.object(os, "sched_getaffinity", return_value={0}) as mask:
+            self.check_preserved(move, "CPU affinity changed")
 
     def test_tree_change_during_measurement_preserves_results(self):
-        self.result.parent.mkdir()
-        self.result.write_bytes(b"previous")
-        self.receipt.write_bytes(b"previous receipt")
-
         def change_tree(*args, **kwargs):
             self.entry.write_bytes(b"y")
             return self.sample(*args, **kwargs)
 
-        with patch.object(run, "run_binary", change_tree), self.assertRaises(ValueError):
-            run.measure(self.args)
-        self.assertEqual(self.result.read_bytes(), b"previous")
-        self.assertEqual(self.receipt.read_bytes(), b"previous receipt")
+        self.check_preserved(change_tree, "input tree changed")
 
     def test_mtime_change_during_measurement_preserves_results(self):
-        self.result.parent.mkdir()
-        self.result.write_bytes(b"previous")
-        self.receipt.write_bytes(b"previous receipt")
-
         def change_mtime(*args, **kwargs):
             info = self.entry.stat()
             os.utime(self.entry, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
             return self.sample(*args, **kwargs)
 
-        with patch.object(run, "run_binary", change_mtime), self.assertRaisesRegex(
-                ValueError, "input tree changed"):
-            run.measure(self.args)
-        self.assertEqual(self.result.read_bytes(), b"previous")
-        self.assertEqual(self.receipt.read_bytes(), b"previous receipt")
+        self.check_preserved(change_mtime, "input tree changed")
 
     def test_receipt_publish_failure_restores_previous_pair(self):
         run.measure(self.args)
