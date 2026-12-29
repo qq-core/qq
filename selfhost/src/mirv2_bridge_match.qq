@@ -1,0 +1,61 @@
+/// Lower a checked integer match with point patterns and a trailing default.
+import ast: NO,PK_INT,PK_CHAR,PK_WILD
+import mir2/ir
+import mir2/types
+import mirv2_bridge: Builder
+
+struct Point: bits,arm uint
+struct Target: entry,end uint
+
+_points(b *Builder,ty byte,first,count uint,points *Vec<Point>) bool uses alloc:
+ if count<2: return false
+ sm=b.sm
+ for i in 0..count:
+  aid=first+i
+  arm=sm.ctx.arms[aid]
+  if drop_plan.branch_act(sm,drop_plan.BR_MATCH,aid)!=NO||drop_plan.match_drops_of(sm,aid).1!=0: return false
+  if i+1==count:
+   if arm.p_n!=1||sm.ctx.pats[arm.p_s].kind!=PK_WILD: return false
+  else:
+   if arm.p_n==0: return false
+   for pid in arm.p_s..arm.p_s+arm.p_n:
+    p=sm.ctx.pats[pid]
+    if p.is_bool||!(p.kind in PK_INT,PK_CHAR): return false
+    extended=if p.neg: 0-p.ival else: p.ival
+    bits=types.integer_key(ty,extended) else: return false
+    points.push(Point{=bits arm=i})
+ points.sort_by_key(|p|p.bits)
+ for i in 1..points.len:
+  if points[i-1].bits==points[i].bits: return false
+ true
+
+pkg lower(b *Builder,sid uint,tail bool,loc ir.SourceLoc) bool uses alloc mem:
+ st=b.sm.ctx.stmts[sid]
+ ty=mirv2_bridge_expr.scalar(b.sm.einfo[st.a].ty)
+ if !types.integer(ty): return false
+ use points=vec.with_cap<Point>(st.c)
+ if !_points(b,ty,st.b,st.c,&points): return false
+ value=mirv2_bridge_expr.lower(b,st.a) else: return false
+ if b.m.code[value].ty!=ty: return false
+ dispatch=b.block
+ before=b.initialized.len
+ use targets=vec.with_cap<Target>(st.c)
+ for i in 0..st.c:
+  arm=b.sm.ctx.arms[st.b+i]
+  entry=b.begin()
+  if !b.sequence(arm.b_s,arm.b_n,tail): return false
+  if tail&&b.block!=NO: return false
+  targets.push(Target{=entry end=b.block})
+  b.initialized.len=before
+ use cases=vec.with_cap<ir.SwitchCase>(points.len)
+ for p in points:
+  cases.push(ir.SwitchCase{bits=p.bits edge=b.m.edge(targets[p.arm].entry,[])})
+ fallback=b.m.edge(targets[st.c-1].entry,[])
+ term=b.m.switch_term(value,cases[..],fallback,loc)
+ b.m.finish(dispatch,term)
+ join=NO
+ for target in targets:
+  if target.end!=NO:
+   if join==NO: join=b.begin()
+   b.jump(target.end,join,loc)
+ true

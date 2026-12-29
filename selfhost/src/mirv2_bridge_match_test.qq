@@ -1,0 +1,105 @@
+import ast
+import lex
+import prs
+import tok
+import chk
+import mir2/ir
+import mir2/types
+import mir2/verify
+
+_pick=r"key(n i8,keep bool) i8:
+ if keep: return n
+ 0
+main() int:
+ n i8=-128
+ match key(n,n<0||n>10):
+  -1|-128: 11
+  0,127: 22
+  _: 33
+"
+
+_join=r"main() int:
+ n int=1
+ acc=n+1
+ match n:
+  1|'A':
+   next=acc*2
+   acc=next+3
+  3: return 31
+  _: {}
+ acc+5
+"
+
+_lower(src str,body *ir.Mir) bool uses alloc mem:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="integer-match.qq" =src})
+ tokens=vec.new<tok.Tok>()
+ use indents=vec.new<uint>()
+ lex.Lexer{ctx=&ctx out=&tokens indents=&indents}.scan()
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ if !mirv2_bridge.lower_body(&sm,sm.main_fn,&table,body): return false
+ assert(verify.check_body(body,&table,sm.main_fn)==none)
+ true
+
+_dispatch(body const *ir.Mir) uint:
+ dispatch=ast.NO
+ for bid,block in body.blocks:
+  if block.term.kind==ir.SWITCH:
+   assert(dispatch==ast.NO)
+   dispatch=bid
+ assert(dispatch!=ast.NO)
+ dispatch
+
+test "MirV2 groups integer points after evaluating a splitting scrutinee once":
+ use body=ir.Mir{}
+ assert(_lower(_pick,&body))
+ bid=_dispatch(&body)
+ term=body.blocks[bid].term
+ assert(bid!=0&&body.calls.len==1)
+ assert(body.code[term.value].op==ir.CALL&&body.code[term.value].ty==types.I8)
+ assert(term.cases.count==4)
+ for i,bits in [0 as uint,127,128,255]:
+  assert(body.switch_cases[term.cases.first+i].bits==bits)
+ a=body.successor(term,0).target
+ b=body.successor(term,2).target
+ assert(a!=b&&a!=term.yes.target&&b!=term.yes.target)
+ assert(body.successor(term,1).target==a&&body.successor(term,3).target==b)
+ assert(body.blocks[a].term.kind==ir.RET&&body.blocks[b].term.kind==ir.RET)
+
+test "MirV2 joins open match arms with only enclosing slots initialized":
+ use body=ir.Mir{}
+ assert(_lower(_join,&body))
+ term=body.blocks[_dispatch(&body)].term
+ assert(term.cases.count==3&&body.switch_cases[2].bits==65)
+ first=body.successor(term,0).target
+ early=body.successor(term,1).target
+ assert(body.successor(term,2).target==first)
+ assert(body.blocks[early].term.kind==ir.RET)
+ fallback=body.blocks[term.yes.target].term
+ assert(fallback.kind==ir.JUMP&&body.blocks[first].term.yes.target==fallback.yes.target)
+ witness=body.blocks[fallback.yes.target].init
+ assert(body.slots.len==3&&witness.count==2)
+ assert(body.init_slots[witness.first]==0&&body.init_slots[witness.first+1]==1)
+
+test "MirV2 declines points whose source comparison cannot use a unique switch key":
+ for src in [r"main() int:
+ n i8=-1
+ match n { 255: 1, -1: 2, _: 3 }
+",r"main() int:
+ n i8=-1
+ match n { -1: 1, -1: 2, _: 3 }
+",r"main() int:
+ n i8=-1
+ match n { _|2: 1, -1: 2, _: 3 }
+",r"main() int:
+ n i8=-1
+ match n { -1: 1, 2: 2 }
+"]:
+  use body=ir.Mir{}
+  assert(!_lower(src,&body))
+  assert(body.switch_cases.len==0)
