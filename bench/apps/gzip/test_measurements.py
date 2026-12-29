@@ -206,6 +206,21 @@ class Measurements(unittest.TestCase):
                     if not rc:
                         self.assertEqual(output.read_bytes(), b"payload")
 
+    def test_rejects_links_to_an_already_decoded_file(self):
+        with TemporaryDirectory() as folder, redirect_stdout(StringIO()):
+            root = Path(folder)
+            source = root / "previous"
+            source.write_bytes(b"payload")
+            source.chmod(0o600)
+            output = root / "decoded"
+            for link in ("link", "symlink"):
+                with self.subTest(link=link):
+                    code = f"import os, sys\nos.{link}(*sys.argv[1:])"
+                    job = ([sys.executable, "-c", code, source, output], output, False)
+                    with self.assertRaisesRegex(RuntimeError, "regular file"):
+                        compare({"decoder": job}, 1, None, sha256(b"payload").hexdigest(), 7, True)
+                    self.assertEqual(source.read_bytes(), b"payload")
+
     def test_report_publication_preserves_existing_report_and_cleans_sibling(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

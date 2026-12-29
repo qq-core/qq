@@ -100,7 +100,10 @@ def run_job(name, job, child_env, *, observe=False, atomic_stdout=False, sibling
         if stage is not None:
             stage.unlink(missing_ok=True)
         raise
-    return output.stat().st_size, timing, peak
+    info = output.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise RuntimeError(f"{name} did not publish a separate regular file")
+    return info.st_size, timing, peak
 
 
 def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *, concatenated: bool = False) -> str:
