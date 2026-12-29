@@ -212,10 +212,8 @@ _emit_br_single(g *RGen, op uint, sg, on_true bool, lr, rr uint) uint uses alloc
  f3, sw = cmp_br_f3(op, sg, on_true)
  g.a.b_fwd(f3, if sw: rr else: lr, if sw: lr else: rr)
 
-_emit_br_cmp(g *RGen, op, lb, rc_id uint, on_true bool, brs *Vec<uint>) bool uses alloc mem:
- sm = g.sm; lt = sm.einfo[lb].ty; rt = sm.einfo[rc_id].ty
- if sm.is_opt(lt) { emit_br_list(g, numeric.opt_arg(sm, lb, rc_id), on_true == (op == BO_NE), brs); return true }
- if sm.is_str_like(lt) && sm.is_str_like(rt): return false
+pkg emit_br_cmp(g *RGen,op,lb,rc_id,lt,rt uint,on_true bool,brs *Vec<uint>) bool uses alloc mem:
+ sm=g.sm
  ut = sm.unify(lt, rt); t = sm.tys[ut]
  if t.kind == K_FLOAT:
   dbl = t.a == 64
@@ -251,7 +249,7 @@ _try_br_range(g *RGen, xr, ty, lo, span uint, open_lo, open_hi, on_true bool, br
  else { g.a.li(T1, span); brs.push(g.a.b_fwd(if on_true: BR_GEU else: BR_LTU, T1, tr)) }
  true
 
-_try_and_range(g *RGen, ea, eb uint, on_true bool, brs *Vec<uint>) bool uses alloc:
+pkg try_and_range(g *RGen,ea,eb uint,on_true bool,brs *Vec<uint>) bool uses alloc:
  sm = g.sm; xa = sm.ctx.exprs[ea]; xb = sm.ctx.exprs[eb]
  if xa.kind != EK_BINARY || xb.kind != EK_BINARY || !is_cmp(xa.a) || !is_cmp(xb.a): return false
  if sm.is_opt(sm.einfo[xa.b].ty) || sm.is_opt(sm.einfo[xb.b].ty): return false
@@ -269,46 +267,27 @@ _try_and_range(g *RGen, ea, eb uint, on_true bool, brs *Vec<uint>) bool uses all
   return _try_br_range(g, ra, ta, cb.v, ca.v, opb == BO_GT, opa == BO_LT, on_true, brs)
  false
 
-emit_br_list(g *RGen, cond uint, on_true bool, brs *Vec<uint>) uses alloc mem:
- sm = g.sm; ct = sm.einfo[cond].ty
- if sm.is_opt(ct):
-  rv64_expr.emit_val(g, cond, 0); g.a.load_sz(A0, A0, sm.ty_size(sm.unwrap_opt(ct)) as int, 1, false)
-  brs.push(g.a.b_fwd(if on_true: BR_NE else: BR_EQ, A0, ZERO)); return
- if sm.is_float(ct):
-  rv64_expr.emit_val(g, cond, 0); rv64_expr.emit_truth(g, ct)
-  brs.push(g.a.b_fwd(if on_true: BR_NE else: BR_EQ, A0, ZERO)); return
- ex = sm.ctx.exprs[cond]; k = ex.kind
- if k == EK_BOOL { if ex.flag == on_true: brs.push(g.a.j_fwd()); return }
- if k == EK_UNARY && ex.a == UO_NOT { emit_br_list(g, ex.b, !on_true, brs); return }
- if k == EK_BINARY && (ex.a == BO_LAND || ex.a == BO_LOR):
-  if ex.a == BO_LAND && _try_and_range(g, ex.b, ex.c, on_true, brs): return
-  if (ex.a == BO_LAND) != on_true { emit_br_list(g, ex.b, on_true, brs); emit_br_list(g, ex.c, on_true, brs); return }
-  use sk = vec.with_cap<uint>(4); emit_br_list(g, ex.b, !on_true, &sk); emit_br_list(g, ex.c, on_true, brs)
-  for j in sk: g.a.patch_j_here(j)
-  return
- if k == EK_BINARY && is_cmp(ex.a) && _emit_br_cmp(g, ex.a, ex.b, ex.c, on_true, brs): return
- if k == EK_CHAINED && ex.d == 2:
-  v0 = sm.ctx.ids[ex.a]; v1 = sm.ctx.ids[ex.a + 1]; v2 = sm.ctx.ids[ex.a + 2]
-  t0 = sm.einfo[v0].ty; t1 = sm.einfo[v1].ty; t2 = sm.einfo[v2].ty
-  xr = pinned_read(g, v1)
-  if !sm.is_float(t0) && !sm.is_float(t1) && !sm.is_float(t2) && xr != 0:
-   op1 = sm.ctx.ids[ex.c]; op2 = sm.ctx.ids[ex.c + 1]; u1 = sm.unify(t0, t1); u2 = sm.unify(t1, t2)
-   c0 = const_u64(sm, v0); c2 = const_u64(sm, v2)
-   if c0.ok && c2.ok && u1 == u2:
-    if (op1 in BO_LE,BO_LT) && (op2 in BO_LE,BO_LT):
-     if _try_br_range(g, xr, u1, c0.v, c2.v, op1 == BO_LT, op2 == BO_LT, on_true, brs): return
-    if (op1 in BO_GE,BO_GT) && (op2 in BO_GE,BO_GT):
-     if _try_br_range(g, xr, u1, c2.v, c0.v, op2 == BO_GT, op1 == BO_GT, on_true, brs): return
-   if !on_true&&_emit_br_cmp(g,op1,v0,v1,false,brs):
-    if !_emit_br_cmp(g,op2,v1,v2,false,brs):
-     // The last operand can change the pinned middle value.
-     saved=alloc_tmp(g,8,8);st_w_fp(g,xr,saved)
-     rv64_expr.emit_val(g,v2,0);ld_w_fp(g,T0,saved)
-     brs.push(_emit_br_single(g,op2,g.sm.is_signed(u2),false,T0,A0))
-    return
- pr = pinned_read(g, cond)
- if pr != 0: brs.push(g.a.b_fwd(if on_true: BR_NE else: BR_EQ, pr, ZERO))
- else { rv64_expr.emit_val(g, cond, 0); brs.push(g.a.b_fwd(if on_true: BR_NE else: BR_EQ, A0, ZERO)) }
+emit_br_list(g *RGen,cond uint,on_true bool,brs *Vec<uint>) uses alloc mem: rv_branch.emit(g,cond,g.sm.einfo[cond].ty,on_true,brs)
+
+pkg try_chained(g *RGen,values,ops uint,on_true bool,brs *Vec<uint>) bool uses alloc mem:
+ sm=g.sm
+ v0=sm.ctx.ids[values];v1=sm.ctx.ids[values+1];v2=sm.ctx.ids[values+2]
+ t0=sm.einfo[v0].ty;t1=sm.einfo[v1].ty;t2=sm.einfo[v2].ty
+ xr=pinned_read(g,v1)
+ if sm.is_float(t0)||sm.is_float(t1)||sm.is_float(t2)||xr==0: return false
+ op1=sm.ctx.ids[ops];op2=sm.ctx.ids[ops+1]
+ u1=sm.unify(t0,t1);u2=sm.unify(t1,t2)
+ c0=const_u64(sm,v0);c2=const_u64(sm,v2)
+ if c0.ok&&c2.ok&&u1==u2:
+  if (op1 in BO_LE,BO_LT)&&(op2 in BO_LE,BO_LT)&&_try_br_range(g,xr,u1,c0.v,c2.v,op1==BO_LT,op2==BO_LT,on_true,brs): return true
+  if (op1 in BO_GE,BO_GT)&&(op2 in BO_GE,BO_GT)&&_try_br_range(g,xr,u1,c2.v,c0.v,op2==BO_GT,op1==BO_GT,on_true,brs): return true
+ if on_true||!rv_branch.try_cmp(g,op1,v0,v1,false,brs): return false
+ if !rv_branch.try_cmp(g,op2,v1,v2,false,brs):
+  // The last operand can change the pinned middle value.
+  saved=alloc_tmp(g,8,8);st_w_fp(g,xr,saved)
+  rv64_expr.emit_val(g,v2,0);ld_w_fp(g,T0,saved)
+  brs.push(_emit_br_single(g,op2,g.sm.is_signed(u2),false,T0,A0))
+ true
 
 // --- 4. Direct-to-Reg & Zero-Spill Assignments ---
 _store_reg(g *RGen, eid, tt uint) uint:

@@ -1,4 +1,4 @@
-/// Direct comparisons of single-register integer values on RV32 and RV64.
+/// Conditional branches and direct comparisons on RV32 and RV64.
 import ast.*;import rv_common.*;import rv_reg.*
 
 _value(g *RGen,eid uint) uint uses alloc mem:
@@ -40,3 +40,57 @@ pkg try_emit(g *RGen,op,lhs,rhs uint,rc bk_util.OptU,sg,on_true bool,brs *Vec<ui
    else: return false
  f3,sw=rv_int.cmp_br_f3(op,sg,on_true)
  brs.push(g.a.b_fwd(f3,if sw: rr else: lr,if sw: lr else: rr));true
+
+pkg try_cmp(g *RGen,op,lhs,rhs uint,on_true bool,brs *Vec<uint>) bool uses alloc mem:
+ sm=g.sm;lt=sm.einfo[lhs].ty;rt=sm.einfo[rhs].ty
+ if sm.is_opt(lt):
+  arg=numeric.opt_arg(sm,lhs,rhs);emit(g,arg,sm.einfo[arg].ty,on_true==(op==BO_NE),brs);return true
+ if sm.is_str_like(lt)&&sm.is_str_like(rt): return false
+ if g.a.rv64: return rv64_opt.emit_br_cmp(g,op,lhs,rhs,lt,rt,on_true,brs)
+ ut=sm.unify(lt,rt)
+ if sm.is_float(ut): return false
+ rc=bk_util.const_u64(sm,rhs)
+ if is_i64(sm,ut):
+  if !rc.ok||!(op in BO_EQ,BO_NE): return false
+  rv32_expr.emit_coerce(g,lhs,ut,0)
+  if rc.v==0 {g.a.or_(A0,A0,A1)}
+  else:
+   rv32_asm.li64(&g.a,T0,T1,rc.v)
+   g.a.xor_(T2,A0,T0)
+   g.a.xor_(T3,A1,T1)
+   g.a.or_(A0,T2,T3)
+  brs.push(g.a.b_fwd(if (op==BO_NE)==on_true: BR_NE else: BR_EQ,A0,ZERO));return true
+ if rc.ok&&(rc.v&0xffffffff)==0&&(op in BO_EQ,BO_NE):
+  le=sm.ctx.exprs[lhs]
+  if le.kind==EK_BINARY&&le.a==BO_AND&&try_andi(g,le.b,le.c):
+   brs.push(g.a.b_fwd(if (op==BO_NE)==on_true: BR_NE else: BR_EQ,T0,ZERO));return true
+ sg=g.sm.is_signed(ut)
+ try_emit(g,op,lhs,rhs,rc,sg,on_true,brs)
+
+// A short-circuit edge either joins the caller's list or skips just the RHS.
+pkg emit(g *RGen,cond,ct uint,on_true bool,brs *Vec<uint>) uses alloc mem:
+ sm=g.sm;r=A0
+ if sm.is_opt(ct):
+  _=_value(g,cond)
+  sz=g.sm.ty_size(g.sm.unwrap_opt(ct)) as int
+  g.a.load_sz(A0,A0,sz,1,false)
+ elif g.a.rv64&&sm.is_float(ct):
+  rv64_expr.emit_val(g,cond,0);rv64_expr.emit_truth(g,ct)
+ else:
+  ex=sm.ctx.exprs[cond];k=ex.kind
+  if k==EK_BOOL {if ex.flag==on_true: brs.push(g.a.j_fwd());return}
+  if k==EK_UNARY&&ex.a==UO_NOT {emit(g,ex.b,sm.einfo[ex.b].ty,!on_true,brs);return}
+  if k==EK_BINARY&&(ex.a in BO_LAND,BO_LOR):
+   if g.a.rv64&&ex.a==BO_LAND&&rv64_opt.try_and_range(g,ex.b,ex.c,on_true,brs): return
+   lt=sm.einfo[ex.b].ty;rt=sm.einfo[ex.c].ty
+   if (ex.a==BO_LOR)==on_true {emit(g,ex.b,lt,on_true,brs);emit(g,ex.c,rt,on_true,brs);return}
+   use skip=vec.with_cap<uint>(4);emit(g,ex.b,lt,!on_true,&skip);emit(g,ex.c,rt,on_true,brs)
+   for j in skip: g.a.patch_j_here(j)
+   return
+  if k==EK_BINARY&&is_cmp(ex.a)&&try_cmp(g,ex.a,ex.b,ex.c,on_true,brs): return
+  if g.a.rv64&&k==EK_CHAINED&&ex.d==2&&rv64_opt.try_chained(g,ex.a,ex.c,on_true,brs): return
+  r=pinned_read(g,cond)
+  if r==0:
+   r=_value(g,cond)
+   if is_pair(g,ct): g.a.or_(A0,A0,A1)
+ brs.push(g.a.b_fwd(if on_true: BR_NE else: BR_EQ,r,ZERO))

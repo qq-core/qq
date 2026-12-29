@@ -116,39 +116,7 @@ try_bin_opt32(g *RGen, op, lhs, rhs, cty, rd uint) bool uses alloc mem:
 
 emit_br_list32(g *RGen, cond uint, on_true bool, brs *Vec<uint>) uses alloc mem:
  sm = g.sm; ct = sm.einfo[cond].ty
- if sm.is_opt(ct):
-  rv32_expr.emit_val(g, cond, 0); g.a.load_sz(A0, A0, sm.ty_size(sm.unwrap_opt(ct)) as int, 1, false)
-  brs.push(g.a.b_fwd(if on_true: BR_NE else: BR_EQ, A0, ZERO)); return
- ex = sm.ctx.exprs[cond]; k = ex.kind
- if k == EK_BOOL { if ex.flag == on_true: brs.push(g.a.j_fwd()); return }
- if k == EK_UNARY && ex.a == UO_NOT { emit_br_list32(g, ex.b, !on_true, brs); return }
- if k == EK_BINARY && (ex.a == BO_LAND || ex.a == BO_LOR):
-  if (ex.a == BO_LAND) != on_true { emit_br_list32(g, ex.b, on_true, brs); emit_br_list32(g, ex.c, on_true, brs); return }
-  use sk = vec.with_cap<uint>(4); emit_br_list32(g, ex.b, !on_true, &sk); emit_br_list32(g, ex.c, on_true, brs)
-  for j in sk: g.a.patch_j_here(j)
-  return
- if k == EK_BINARY && is_cmp(ex.a):
-  lt = sm.einfo[ex.b].ty; rt = sm.einfo[ex.c].ty
-  if sm.is_opt(lt) { emit_br_list32(g, numeric.opt_arg(sm, ex.b, ex.c), on_true == (ex.a == BO_NE), brs); return }
-  if !(sm.is_str_like(lt) && sm.is_str_like(rt)):
-   ut = sm.unify(lt, rt)
-   if is_i64(sm, ut):
-    rc = bk_util.const_u64(sm, ex.c)
-    if rc.ok && (ex.a == BO_EQ || ex.a == BO_NE):
-     rv32_expr.emit_coerce(g, ex.b, ut, 0)
-     if rc.v == 0 { g.a.or_(A0, A0, A1) }
-     else { li64(&g.a, T0, T1, rc.v); g.a.xor_(T2, A0, T0); g.a.xor_(T3, A1, T1); g.a.or_(A0, T2, T3) }
-     brs.push(g.a.b_fwd(if (ex.a == BO_NE) == on_true: BR_NE else: BR_EQ, A0, ZERO)); return
-   elif !sm.is_float(ut):
-    rc=bk_util.const_u64(sm,ex.c)
-    if rc.ok&&(rc.v&0xffffffff)==0&&(ex.a in BO_EQ,BO_NE):
-     le=sm.ctx.exprs[ex.b]
-     if le.kind==EK_BINARY&&le.a==BO_AND&&rv_branch.try_andi(g,le.b,le.c):
-      brs.push(g.a.b_fwd(if (ex.a==BO_NE)==on_true: BR_NE else: BR_EQ,T0,ZERO));return
-    if rv_branch.try_emit(g,ex.a,ex.b,ex.c,rc,sm.is_signed(ut),on_true,brs): return
- pr = pinned_read(g, cond)
- if pr != 0: brs.push(g.a.b_fwd(if on_true: BR_NE else: BR_EQ, pr, ZERO))
- else { rv32_expr.emit_val(g, cond, 0); if is_i64(sm, ct) { g.a.or_(A0, A0, A1) }; brs.push(g.a.b_fwd(if on_true: BR_NE else: BR_EQ, A0, ZERO)) }
+ rv_branch.emit(g,cond,ct,on_true,brs)
 
 try_emit_to32(g *RGen, eid, rd, tt uint) bool uses alloc mem:
  sm = g.sm
