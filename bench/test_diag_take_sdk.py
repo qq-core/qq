@@ -14,34 +14,68 @@ from test_diag_display_columns import ROOT
 
 SOURCE = """import std/str as text
 import std/vec as arr
+empty_done(b text.Buf) uses alloc:
+ assert(b.len==0&&b.cap==0)
+ b.close()
+space_done(b text.Buf) uses alloc:
+ assert(b.len==0&&b.cap>=5)
+ b.close()
+fresh_done(v arr.Vec<uint>) uses alloc:
+ assert(v.len==0&&v.cap==0)
+ v.close()
+zeros_done(v arr.Vec<uint>) uses alloc:
+ assert(v.len==2&&v[0]==0&&v[1]==0)
+ v.close()
 finish(b text.Buf) uses alloc:
  assert(b.as_str()=="héllo")
  b.close()
 reserve_done(v arr.Vec<uint>) uses alloc:
- assert(v.len==0&&v.cap==3)
+ assert(v.len==0&&v.cap>=3)
  v.close()
 finish_vec(v arr.Vec<uint>) uses alloc:
  assert(v.len==3&&v[0]==17&&v[1]==29&&v[2]==43)
  v.close()
+blank() uses alloc:
+ empty=text.buf_new()
+ defer empty.close()
+ empty_done(empty)
+room() uses alloc:
+ space=text.buf_with_cap(5)
+ defer space.close()
+ space_done(space)
 buffered() uses alloc:
  greeting=text.buf_from("héllo")
  defer greeting.close()
  finish(greeting)
+fresh() uses alloc:
+ spare=arr.new<uint>()
+ defer spare.close()
+ fresh_done(spare)
 reserved() uses alloc:
  ids=arr.with_cap<uint>(3)
  defer ids.close()
  reserve_done(ids)
+zeroed() uses alloc:
+ zeros=arr.zeros<uint>(2)
+ defer zeros.close()
+ zeros_done(zeros)
 values() uses alloc:
  items=arr.from<uint>([17,29,43])
  defer items.close()
  finish_vec(items)
 main() uses alloc:
+ blank()
+ room()
  buffered()
+ fresh()
  reserved()
+ zeroed()
  values()
 """.replace("\n", "\r\n").encode()
 
-REPAIRS = ("greeting.take()", "ids.take()", "items.take()")
+BUFFER_REPAIRS = ("empty.take()", "space.take()", "greeting.take()")
+REPAIRS = BUFFER_REPAIRS + ("spare.take()", "ids.take()", "zeros.take()", "items.take()")
+CLEANUPS = tuple(i for i, line in enumerate(SOURCE.splitlines(), 1) if line.startswith(b" defer "))
 CUTOVER = "--safety-cfg-cutover"
 
 
@@ -59,7 +93,7 @@ def invoke(binary, source, sdk, *command, status=0):
 def check_sites(binary, source, sdk):
     result = invoke(binary, source, sdk, "check", "--no-cache", CUTOVER, "--json", status=1)
     rows = sorted(json.loads(result.stdout)["errors"], key=lambda row: row["line"])
-    if not ({(row["code"], row["line"]) for row in rows} == {("E123", line) for line in (14, 18, 22)}):
+    if [(r["code"], r["line"]) for r in rows] != [("E123", line) for line in CLEANUPS]:
         raise AssertionError(rows)
     traces = [row["timeline"] for row in rows]
     if not (all(trace[-1]["kind"] == "deferred_cleanup" for trace in traces)):
@@ -73,6 +107,7 @@ def check_sites(binary, source, sdk):
 
 
 def check_imports(binary, source, sdk, edits, traces):
+    vec_edits = edits[len(BUFFER_REPAIRS):]
     path = sdk / "str.qq"
     original = path.read_bytes()
     helper = sdk / "_scope_word.qq"
@@ -83,9 +118,9 @@ def check_imports(binary, source, sdk, edits, traces):
         for statement, expected in (
             ("import std/_scope_word: word", edits),
             ("pub import std/_scope_word: word", edits),
-            ("import std/_scope_names: push", edits[1:]),
-            ("import std/_scope_names: free", edits[1:]),
-            ("import std/_scope_word.*", edits[1:]),
+            ("import std/_scope_names: push", vec_edits),
+            ("import std/_scope_names: free", vec_edits),
+            ("import std/_scope_word.*", vec_edits),
         ):
             path.write_bytes(statement.encode() + b"\n" + original)
             actual = check_sites(binary, source, sdk)
@@ -97,6 +132,24 @@ def check_imports(binary, source, sdk, edits, traces):
         names.unlink()
 
 
+def check_vec_helpers(binary, source, sdk, edits, traces):
+    path = sdk / "vec.qq"
+    original = path.read_bytes()
+    # Each helper belongs to a single proof. Losing one must leave the other constructors alone.
+    try:
+        for helper, repair in ((b"_zero_from", "zeros.take()"), (b"push", "items.take()")):
+            prefix = b"Vec<T>." + helper + b"("
+            if original.count(prefix) != 1:
+                raise AssertionError(prefix)
+            path.write_bytes(original.replace(prefix, prefix + b" "))
+            expected = [edit for edit in edits if edit["s"] != repair]
+            actual = check_sites(binary, source, sdk)
+            if actual != (expected, traces):
+                raise AssertionError((binary, helper, actual))
+    finally:
+        path.write_bytes(original)
+
+
 def check_repairs(binary, source, sdk, changed, unrelated):
     source.write_bytes(SOURCE)
     edits, traces = check_sites(binary, source, sdk)
@@ -105,6 +158,7 @@ def check_repairs(binary, source, sdk, changed, unrelated):
     if not (check_sites(binary, source, unrelated) == (edits, traces)):
         raise AssertionError
     check_imports(binary, source, unrelated, edits, traces)
+    check_vec_helpers(binary, source, unrelated, edits, traces)
     if not (check_sites(binary, source, changed) == ([], traces)):
         raise AssertionError((binary, "changed helper still suggests a transfer"))
     invoke(binary, source, sdk, "check", "--no-cache", CUTOVER, "--fix", status=1)
@@ -131,7 +185,7 @@ def check_ordinary(binary, source, sdk, changed):
         rows = json.loads(run.stdout)["errors"]
         moves = [row for row in rows if row.get("origin", {}).get("reason") == "cleanup scheduled here"]
         if not ([(row["code"], row["line"], row["origin"]["line"]) for row in moves] == [
-            ("E123", 15, 14), ("E123", 19, 18), ("E123", 23, 22)
+            ("E123", line + 1, line) for line in CLEANUPS
         ]):
             raise AssertionError(rows)
         if not ([row["suggest"] for row in moves if "suggest" in row] == expected):
@@ -169,7 +223,8 @@ def main():
         before = "pkg clear<T>(slot **T): *slot=empty<T>()"
         if not (contents.count(before) == 1):
             raise AssertionError
-        path.write_text(contents.replace(before, "pkg clear<T>(slot **T) { *slot=empty<T>(); assert(true) }"), encoding="utf-8")
+        after = "pkg clear<T>(slot **T) { *slot=empty<T>(); assert(true) }"
+        path.write_text(contents.replace(before, after), encoding="utf-8")
         path = unrelated / "_core_unsafe.qq"
         with path.open("a", encoding="utf-8") as output:
             output.write("\npkg _diagnostic_control() uint: 19\n")
