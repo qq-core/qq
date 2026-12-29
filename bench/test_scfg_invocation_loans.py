@@ -7,6 +7,8 @@ import tempfile
 
 from cases import build_cases
 from safety_cfg_cutover import GateError, ROOT, invoke
+from scfg_cutover_report import check_fixture_paths
+from scfg_test_args import matching_results, parse_compilers
 
 
 def variant(case, name, edits, expected="pass"):
@@ -248,33 +250,29 @@ f() uses alloc:
 
 
 def inspect(binary, folder, case):
-    rows, marker, _ = invoke(binary, case, case.src_rel, folder, ROOT, case.check_flags, 120,
-                             require_solver_work=True)
+    rows, marker, exit_code = invoke(binary, case, case.src_rel, folder, ROOT, case.check_flags, 120,
+                                     require_solver_work=True)
     if not marker["frontend_ok"] or not marker["complete"]:
         raise GateError(f"incomplete frontend or analysis {marker}")
-    # Imported diagnostics must neither satisfy an error case nor mask a local error.
-    local = [r for r in rows if not r["file"].startswith("std/")]
+    check_fixture_paths(rows, case.src_rel, Path(folder))
+    if exit_code != int(case.expected.startswith("err:")):
+        raise GateError(f"expected {case.expected}, got exit {exit_code}")
 
     def pos(span):
-        if isinstance(span, dict) and span.get("file") == case.src_rel:
-            return span.get("line"), span.get("col")
-        return None
+        return (span["line"], span["col"]) if span else None
 
-    sites = [(r["code"], pos(r), pos(r.get("binding")), pos(r.get("mutation"))) for r in local]
-    status = f"complete={marker['complete']} checked={marker['fns_checked']} imported={len(rows) - len(local)}"
-    return sites, local, status
+    sites = [(r["code"], pos(r), pos(r.get("binding")), pos(r.get("mutation"))) for r in rows]
+    status = f"complete={marker['complete']} checked={marker['fns_checked']} imported=0"
+    return sites, rows, status
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
-    parser.add_argument("--selfhost", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("-k", "--filter", default="")
     parser.add_argument("-v", "--verbose", action="store_true")
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if binaries[0].samefile(binaries[1]):
-        parser.error("Stage 0 and selfhost must be distinct executables")
+    args = argparse.Namespace()
+    defaults = ROOT / "target/release/qqc", ROOT / "bin/qq"
+    binaries, mode = parse_compilers(parser, defaults=defaults, namespace=args)
     selected = [(case, spans) for case, spans in cases() if args.filter in case.name]
     if not selected:
         parser.error("no matching cases")
@@ -296,12 +294,12 @@ def main():
                         print(f"PASS {case.name} {binary.name} {sites} {status}")
                 else:
                     print(f"FAIL {case.name} {binary.name} {sites} expected={expected} {status}")
-            if len(reports) != 2:
+            if len(reports) != len(binaries):
                 failed += 1
-            elif reports[0] != reports[1]:
+            elif not matching_results(reports):
                 print(f"FAIL {case.name} diagnostic mismatch {reports}")
                 failed += 1
-    print(f"Invocation loans passed for {len(selected) - failed}/{len(selected)} paired cases")
+    print(f"Invocation loans passed for {len(selected) - failed}/{len(selected)} {mode} cases")
     return int(failed != 0)
 
 

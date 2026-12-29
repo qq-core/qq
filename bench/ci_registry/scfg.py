@@ -17,7 +17,7 @@ def suites(c):
         ("test_scfg_cutover_functions", c.pair),
         ("test_scfg_cutover_globals", c.pair),
         ("test_scfg_drop_effects", c.pair),
-        ("test_scfg_invocation_loans", c.pair),
+        ("test_scfg_invocation_loans", c.sh),
         ("test_scfg_library_open_world", c.sh),
         ("test_scfg_move", c.pair),
         ("test_scfg_nll_last_use", c.pair),

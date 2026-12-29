@@ -79,14 +79,31 @@ def check_report(data, returncode, require_solver_work=False):
     return diagnostics
 
 
-def fixture_errors(data, source, directory):
-    """Require each error to name the fixture relative to the compiler's working directory."""
+def check_fixture_paths(rows, source, directory, *, related=True):
+    """Resolve fixture diagnostics relative to the compiler's working directory."""
+    if not rows:
+        return
     source = (directory / source).resolve()
+    for row in rows:
+        spans = [row]
+        if related:
+            spans.extend(row[key] for key in ("origin", "binding", "mutation") if key in row)
+        for span in spans:
+            file = span.get("file") if isinstance(span, dict) else None
+            if not isinstance(file, str) or not file:
+                raise GateError(f"{source.name} has an invalid diagnostic file")
+            try:
+                local = (directory / file).resolve() == source
+            except (OSError, RuntimeError, ValueError) as error:
+                raise GateError(f"invalid diagnostic file {file!r}") from error
+            if not local:
+                pos = f"{file}:{span.get('line')}:{span.get('col')}"
+                raise GateError(f"{source.name} has unexpected diagnostic outside fixture at {pos} ({row['code']})")
+
+
+def fixture_errors(data, source, directory):
     errors = data.get("errors", [])
-    for row in errors:
-        if (directory / row["file"]).resolve() != source:
-            code, file, line, col = (row[key] for key in ("code", "file", "line", "col"))
-            raise GateError(f"{source.name} has unexpected diagnostic outside fixture at {file}:{line}:{col} ({code})")
+    check_fixture_paths(errors, source, directory, related=False)
     return errors
 
 

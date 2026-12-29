@@ -10,14 +10,18 @@ if __package__:
     from .cases import Case, destruction, pending
     from .cases.projection import _SLICE_PACK, _SLICE_READ
     from .safety_cfg_cutover import ROOT, check_expectation, invoke, signature
+    from .scfg_cutover_report import check_fixture_paths
+    from .scfg_test_args import matching_results, parse_compilers
 else:
     from cases import Case, destruction, pending
     from cases.projection import _SLICE_PACK, _SLICE_READ
     from safety_cfg_cutover import ROOT, check_expectation, invoke, signature
+    from scfg_cutover_report import check_fixture_paths
+    from scfg_test_args import matching_results, parse_compilers
 
 
 def fixtures():
-    # Reuse the call, alias, loop and early-exit cases with both cutover compilers.
+    # Reuse the call, alias, loop and early-exit cases.
     for cases, name in ((destruction.CASES, "m3b_replace_field"), (pending.CASES, "m3b_replace_field_join")):
         yield next(case for case in cases if case.name == name)
     # The parent's lifetime crosses a 64-bit group boundary with its field.
@@ -303,13 +307,9 @@ def execute(binary, direct, source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
     parser.add_argument("--runtime", action="store_true", help="run sanitized C11 and native Linux x64 with the supplied compilers' default builds")
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if os.path.samefile(*binaries):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    args = argparse.Namespace()
+    binaries, _ = parse_compilers(parser, namespace=args)
     with tempfile.TemporaryDirectory() as folder:
         cases = [(case, None) for case in fixtures()]
         cases.extend(effect_origins())
@@ -319,6 +319,7 @@ def main():
             results = []
             for binary in binaries:
                 rows, _, status = invoke(binary, case, source, source.parent, ROOT, case.check_flags, 30, True)
+                check_fixture_paths(rows, source, source.parent)
                 check_expectation(case, rows, status)
                 if expected_origin is not None:
                     row, = rows
@@ -328,8 +329,8 @@ def main():
                         raise AssertionError((case.name, binary, expected_origin, actual))
                 results.append(signature(rows, source.parent))
                 if args.runtime and case.kind == "run":
-                    execute(binary, binary == binaries[1], source)
-            if results[0] != results[1]:
+                    execute(binary, binary == binaries[-1], source)
+            if not matching_results(results):
                 raise AssertionError((case.name, results))
             print(case.name, "passed")
 

@@ -1,18 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compiler selection for SCFG fixtures with standalone expectations."""
-from argparse import ArgumentParser
+from argparse import ArgumentParser, Namespace
 from collections.abc import Sequence
 from pathlib import Path
 
 
 def parse_compilers(
     parser: ArgumentParser, *, defaults: tuple[Path, Path] | None = None,
+    namespace: Namespace | None = None,
 ) -> tuple[tuple[Path, ...], str]:
     parser.add_argument("--stage0", type=Path, help="Stage 0 compiler for paired checks")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--selfhost", type=Path, help="Selfhost compiler for paired checks")
     mode.add_argument("--qq", type=Path, help="run checks only on this Selfhost compiler")
-    args = parser.parse_args()
+    args = parser.parse_args(namespace=namespace)
 
     def resolve(path: Path) -> Path:
         path = path.resolve()
