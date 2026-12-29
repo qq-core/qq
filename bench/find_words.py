@@ -63,7 +63,9 @@ borrow() str: ""
 """)
     (sdk / "data_view.qq").write_text('/// Read one string.\nraw_value() str: ""\n')
     (sdk / "packet_io.qq").write_text("/// Stream 雪 with packet_io.write.\nwrite(out *uint) uint: *out\n")
-    (sdk / "packet_io_other.qq").write_text("/// Similar to packet_io.write and absent_module.write.\nstore() uint: 0\n")
+    (sdk / "packet_io_other.qq").write_text(
+        "/// Similar to packet_io.write and absent_module.write.\nstore() uint: 0\n"
+    )
     (sdk / "archive.qq").write_text("open() uint: 0\n")
     (sdk / "a_local.qq").write_text("""/// An archive stored locally.
 struct LocalArchive: fd uint
