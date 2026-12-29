@@ -45,6 +45,15 @@ pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>):
   if str.starts_with(si.name,"__tup$")&&te.b==si.f_n:
    for i..te.b: unify_type(sm,sm.ctx.ids[te.a+i],sm.sfields[si.f_s+i].ty,tp_s,tp_n,out)
 
+// A bare T can bind an optional. A structured result can widen into one.
+pkg result_shape(sm *Sema,ret,exp uint) (uint,uint):
+ if ret==NO||exp==NO: return (NO,NO)
+ while sm.ctx.tys[ret].kind==TE_OPT&&sm.is_opt(exp):
+  ret=sm.ctx.tys[ret].a
+  exp=sm.unwrap_opt(exp)
+ if sm.ctx.tys[ret].kind!=TE_NAMED: exp=sm.unwrap_opts(exp)
+ (ret,exp)
+
 pkg named_payload_pattern(ctx const *Ctx,te_id uint) word:
  te=ctx.tys[te_id]
  if te.error_contract==0||(te.kind!=TE_FNPTR&&(te.kind!=TE_CLOSURE||te.flag)): return 0

@@ -6,6 +6,33 @@ CASES = [
         "empty(): _=0\nunused(): _=[empty()]\n", selfhost_strict=True,
     ),
     Case(
+        "inference_optional_result", "cap", "run", "pass",
+        """struct Box<T>: n T
+enum Pick<T>: Left(T), Right
+apply<T>(f Fn(T) T) Box<T>: Box<T>{f(7 as T)}
+empty<T>() ?Box<T>: none
+pick<T>() Pick<T>: .Right
+id<T>(x T) T: x
+choose(ok bool) ?Pick<byte>: if ok: pick() else: none
+main():
+ v ?Box<byte> = apply(|n|n)
+ assert((v ?? Box<byte>{}).n==7)
+ assert(choose(true)!=none&&choose(false)==none)
+ lifted ? ?Box<byte> = empty()
+ if inner=lifted: assert(inner==none)
+ else: assert(false)
+ absent ?Box<byte> = id(none)
+ assert(absent==none)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
+        "inference_optional_result_conflict", "cap", "check", "err:E116",
+        """struct Box<T>: n T
+pack<T>(x T) Box<T>: Box<T>{x}
+bad(x uint) ?Box<byte>: pack(x)
+""", must_contain=("expected '?Box<byte>', got 'Box<uint>'",), selfhost_strict=True,
+    ),
+    Case(
         "inference_typed_init", "cap", "run", "pass",
         """mut g uint=id(wrap(make().n))
 struct Item: n uint

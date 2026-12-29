@@ -170,20 +170,19 @@ _pending(fc *FnCtx,ex *Expr,result uint=T_VOID) uint:
  value_error(fc,ex.a)
 
 // Keep compatible defaults. Defer a changed hint until typed arguments bind.
-_infer_hint(sm *Sema,fd *FnDecl,pt,at,exp uint,args *Vec<uint>,apply bool) bool uses alloc mem:
- ctx=sm.ctx;ret=fd.ret;raw=at
+_infer_hint(sm *Sema,fd *FnDecl,pt,at,ret,exp uint,args *Vec<uint>,apply bool) bool uses alloc mem:
+ ctx=sm.ctx;raw=at
  if ctx.tys[pt].kind==TE_OPT&&sm.is_opt(at) {pt=ctx.tys[pt].a;raw=sm.unwrap_opt(at)}
  if ctx.tys[pt].kind!=TE_NAMED: return false
  for i..fd.tp_n:
   if args[i]!=NO||ctx.strs[fd.tp_s+i]!=ctx.tys[pt].s: continue
-  while ctx.tys[ret].kind==TE_OPT&&sm.is_opt(exp) {ret=ctx.tys[ret].a;exp=sm.unwrap_opt(exp)}
   hint=NO
   if ctx.tys[ret].kind==TE_NAMED:
    if ctx.tys[ret].s!=ctx.tys[pt].s||sm.can_widen(raw,exp): return false
    hint=if sm.is_opt(at): exp else: sm.unwrap_opts(exp)
   else:
    hints=vec.filled<uint>(fd.tp_n,NO)
-   unify_type(sm,ret,sm.unwrap_opts(exp),fd.tp_s,fd.tp_n,&hints)
+   unify_type(sm,ret,exp,fd.tp_s,fd.tp_n,&hints)
    hint=hints[i]
    if hint==NO: return false
   t=sm.unwrap_opts(hint)
@@ -275,7 +274,8 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
  // Argument probes must leave the enclosing lambda's error schema intact.
  probe_errors=fc.lambda_probe_errors;fc.lambda_probe_errors=false
  seh=if fc.fn_id!=NO&&fc.fn_id < fc.eff_head.len: fc.eff_head[fc.fn_id] else: NO
- context=literal_hint&&exp!=NO&&fd.ret!=NO
+ ret,want=infer_unify.result_shape(fc.sm,fd.ret,exp)
+ context=literal_hint&&ret!=NO
  fc.report=false;fc.in_probe=true;has_lam=false;delayed=false;pending=false
  for pass..2:
   lit_pass=pass==1
@@ -309,11 +309,11 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
     continue
    if pt==NO: continue
    if !lit_pass&&_pending_owned(fc,pt,at) {pending=true;continue}
-   if context&&(lit||hintable)&&_infer_hint(fc.sm,fd,pt,at,exp,&targs,lit_pass): delayed=true
+   if context&&(lit||hintable)&&_infer_hint(fc.sm,fd,pt,at,ret,want,&targs,lit_pass): delayed=true
    elif lit==lit_pass:
     unify_type(fc.sm,pt,at,ts,tn,&targs)
     if named!=NO: unify_named_errors(fc.sm,pattern,named,ts,tn,&targs)
- if fd.ret!=NO&&exp!=NO: unify_type(fc.sm,fd.ret,exp,ts,tn,&targs)
+ if ret!=NO: unify_type(fc.sm,ret,want,ts,tn,&targs)
  if has_lam&&!pending:
   for i..narg:
    ctx=fc.sm.ctx;ca=ctx.cargs[ex.d+i]

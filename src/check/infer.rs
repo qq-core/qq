@@ -250,10 +250,10 @@ impl Checker<'_> {
                 pending |= self.contains_void(arg_tys[i]);
             }
         }
+        let ret_exp = self.result_shape(ret, call.expected);
         if has_lam && !pending {
             let inp = InferInput {
-                arena: call.arena, tparams, params, args: call.args, arg_tys: &arg_tys,
-                ret_exp: ret.zip(call.expected),
+                arena: call.arena, tparams, params, args: call.args, arg_tys: &arg_tys, ret_exp,
             };
             self.infer_type_args(ctx, &inp, preset, call.literal_hint, &named_fns);
             for (i, a) in call.args.iter().enumerate() {
@@ -278,8 +278,7 @@ impl Checker<'_> {
         (ctx.report, ctx.in_probe, ctx.used_effects, ctx.raised_errs) = (sr, sp, se, ser);
         if let (Some(f), Some(len)) = (ctx.fn_id, sec) { self.eff_callees[f.0 as usize].truncate(len); }
         let inp = InferInput {
-            arena: call.arena, tparams, params, args: call.args, arg_tys: &arg_tys,
-            ret_exp: ret.zip(call.expected),
+            arena: call.arena, tparams, params, args: call.args, arg_tys: &arg_tys, ret_exp,
         };
         if !pending || !named_wait.is_empty() {
             self.infer_type_args(ctx, &inp, preset, call.literal_hint, &named_fns);
@@ -396,6 +395,18 @@ impl Checker<'_> {
         }
     }
 
+    // A bare T can bind an optional. A structured result can widen into one.
+    fn result_shape<'a>(&self, ret: Option<&'a TypeExpr>, exp: Option<TyId>) -> Option<(&'a TypeExpr, TyId)> {
+        let (mut ret, mut exp) = ret.zip(exp)?;
+        if exp == NO_TY { return None; }
+        while let (TypeExpr::Opt(r), Ty::Opt(t)) = (ret, self.types.get(exp)) {
+            ret = r;
+            exp = *t;
+        }
+        if !matches!(ret, TypeExpr::Named(_)) { exp = self.types.unwrap_opts(exp); }
+        Some((ret, exp))
+    }
+
     fn infer_type_args(
         &self, ctx: &FnCtx, inp: &InferInput<'_>, out: &mut FxMap<String, TyId>,
         literal_hint: bool, named_fns: &[Option<FnId>],
@@ -435,20 +446,19 @@ impl Checker<'_> {
     // Keep an already compatible default. Otherwise let typed arguments bind
     // the slot before using the destination for a literal or closure.
     fn infer_hint(&self, inp: &InferInput<'_>, pt: &TypeExpr, at: TyId, out: &mut FxMap<String, TyId>, apply: bool) -> bool {
-        let Some((mut ret, mut exp)) = inp.ret_exp else { return false };
+        let Some((ret, exp)) = inp.ret_exp else { return false };
         let (pt, raw) = match (pt, self.types.get(at)) {
             (TypeExpr::Opt(p), Ty::Opt(t)) => (p.as_ref(), *t),
             _ => (pt, at),
         };
         let TypeExpr::Named(name) = pt else { return false };
         if out.contains_key(name) || !inp.tparams.contains(name) { return false; }
-        while let (TypeExpr::Opt(r), Ty::Opt(t)) = (ret, self.types.get(exp)) { ret = r; exp = *t; }
         let hint = if let TypeExpr::Named(n) = ret {
             if n != name || self.types.can_widen(raw, exp) { return false; }
             if self.types.is_opt(at) { exp } else { self.types.unwrap_opts(exp) }
         } else {
             let mut hints = FxMap::default();
-            self.match_type_expr(inp.tparams, ret, self.types.unwrap_opts(exp), &mut hints);
+            self.match_type_expr(inp.tparams, ret, exp, &mut hints);
             let Some(&t) = hints.get(name) else { return false };
             t
         };
