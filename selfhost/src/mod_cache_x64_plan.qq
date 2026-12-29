@@ -14,9 +14,6 @@ pkg struct Plan:
  raw Buf
  file,expr_limit,stmt_limit,rows,eq_start,eq_end uint
 
-pkg Plan.close() uses alloc:
- raw.close()
- drop_val(&calls)
 pkg Plan.decisions() str: raw.as_str()[proof..rows]
 
 // Capture the checked IDs before lowering adds functions and expressions.
@@ -78,23 +75,33 @@ _vector(w *bytes.Writer,values const []uint) uses alloc:
  w.u64_le(values.len)
  for v in values: w.u64_le(v)
 
+// Send the preceding metadata and the field length before its bytes.
+// Keep fields up to one hash block with the surrounding metadata.
+_field(h *crypto.Sha256,w *bytes.Writer,data str) uses alloc:
+ w.u64_le(data.len)
+ if data.len<=64:
+  w.str(data)
+  return
+ h.update_str(w.as_str())
+ h.update_str(data)
+ w.clear()
+
 // Bind the serialized masks to the current layout and ordered lowered functions.
 pkg prefix(g const *x64_gen.XGen,r const *reach.Reach,decisions str) byte[32] uses alloc:
+ h=crypto.sha256_init()
  use w=bytes.writer_with_cap(65536)
  w.u8(g.mir_checks as byte)
  w.u8(g.compact as byte)
  w.u8(g.unchecked as byte)
  w.u8(g.sm.preserve_calls as byte)
  w.u64_le(g.glob_sz)
- w.u64_le(g.ro.len)
- w.str(g.ro.as_str())
+ _field(&h,&w,g.ro.as_str())
  _vector(&w,g.glob_off[..])
  _vector(&w,g.ca_off[..])
  _vector(&w,g.vtbl_off[..])
  w.u64_le(g.rt_used)
  w.u64_le(mod_cache_x64_state.flags(g))
- w.u64_le(decisions.len)
- w.str(decisions)
+ _field(&h,&w,decisions)
  w.u64_le(g.sm.fns.len)
  w.u64_le(g.sm.reach_state.parts.eq_start)
  w.u64_le(g.sm.reach_state.parts.eq_end)
@@ -112,4 +119,5 @@ pkg prefix(g const *x64_gen.XGen,r const *reach.Reach,decisions str) byte[32] us
    for i..f.par_n: w.u64_le(g.sm.fparams[f.par_s+i].ty)
  for on in r.glob_live: w.u8(on as byte)
  for on in r.ca_live: w.u8(on as byte)
- crypto.sha256_bytes(w.as_str())
+ h.update_str(w.as_str())
+ h.finish_bytes()
