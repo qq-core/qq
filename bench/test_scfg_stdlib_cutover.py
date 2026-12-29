@@ -17,6 +17,18 @@ DECLARATIONS_ONLY = {"_sdk", "webaudio_abi", "webgl_abi", "webgl_const"}
 
 # Generic-only sources have no entry bodies until a caller instantiates them.
 GENERIC_CALLERS = {
+    "_map_storage": (
+        """import std/map
+populate() uses alloc:
+ use names=map.str_with_cap_fast(4)
+ names.set("key",5)
+ use ids=map.u64_with_cap_fast(4)
+ ids.set(3,7)
+ use counts=map.with_cap_fast<word,uint>(4)
+ p=counts.get_or_put(3,11)
+ *p+=1
+""",
+    ),
     "opt": (
         """import std/opt
 write() uses panic:
