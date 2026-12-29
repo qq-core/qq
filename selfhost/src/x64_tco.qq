@@ -153,38 +153,33 @@ _emit_tail_jmp(g *XGen,cf_id uint) uses alloc:
  g.a.add_fix(FX_FN,p,cf_id)
 
 try_emit_sib_tail(g *XGen,eid uint) bool uses alloc mem:
- if g.clean.len!=0||g.cur_fn==NO||g.tco_acc_reg!=0||!_can_sib_tail(g,eid): return false
+ // The frameless pass rejects the function fixup emitted by a sibling jump.
+ if g.frameless||g.clean.len!=0||g.cur_fn==NO||g.tco_acc_reg!=0||!_can_sib_tail(g,eid): return false
  sm=g.sm;ex=sm.ctx.exprs[eid];cid=if ex.kind==EK_TRY: ex.a else: eid
  ce=sm.ctx.exprs[cid];cei=sm.einfo[cid];ci=sm.einfo[ce.a];cf_id=ci.r1;cf=sm.fns[cf_id]
  is_m=ci.rk==RK_METHOD;w=g.is_win
  result=(g.sret_off!=0) as uint
  nslots=result+(is_m as uint)+cf.par_n
- // Check whether any pinned arg/self reg conflicts with target arg regs.
- dst_mask=0
- for s..nslots: dst_mask|=1 <<x64_rt_linux.arg_reg(w,s)
+ // The receiver is written first. The hidden result pointer is loaded last.
+ ab=result+(is_m as uint)
+ written=if is_m: 1<<x64_rt_linux.arg_reg(w,result) else: 0
  need_tmp=false
- if is_m:
-  if ci.r2!=0:
-   if g.self_reg!=0&&(dst_mask & (1 <<g.self_reg))!=0: need_tmp=true
-  else:
-   if (_simple_reg_mask(g,sm.ctx.exprs[ce.a].a) & dst_mask)!=0: need_tmp=true
  for pi..cf.par_n:
   ai=if pi < cei.ord_n: sm.tids[cei.ord_s+pi] else: NO
   if ai < ce.ival:
    av=sm.ctx.cargs[ce.d+ai].val
-   if (_simple_reg_mask(g,av) & dst_mask)!=0: need_tmp=true
+   if (_simple_reg_mask(g,av)&written)!=0 {need_tmp=true;break}
+  written|=1<<x64_rt_linux.arg_reg(w,ab+pi)
  if !need_tmp:
   if is_m:
    a0=x64_rt_linux.arg_reg(w,result)
    if ci.r2!=0: ld_self(g,a0) else: _=x64_reg.try_emit_simple(g,sm.ctx.exprs[ce.a].a,a0)
-  ab=result+(is_m as uint)
   for pi..cf.par_n:
    ar=x64_rt_linux.arg_reg(w,ab+pi)
    ai=if pi < cei.ord_n: sm.tids[cei.ord_s+pi] else: NO
    if ai < ce.ival: _=x64_reg.try_emit_simple(g,sm.ctx.cargs[ce.d+ai].val,ar)
    else: g.a.mov_ri64(ar,0)
  else:
-  if g.frameless: return false
   sl uint[6]
   s=result
   if is_m:
