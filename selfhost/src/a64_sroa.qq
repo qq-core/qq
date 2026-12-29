@@ -16,6 +16,16 @@ _stable_addr(sm *tys.Sema, eid uint) uint uses mem:
   if (bk in tys.K_SLICE,tys.K_STR,tys.K_BYTES) || sm.vec_buf_elem(bt) != NO: return if _stable_addr(sm, ex.a) != 0: 1 else: 0
  0
 
+pkg reset_locals(g *AGen):
+ g.loc_ty.clear()
+ g.loc_off.clear()
+ g.loc_reg.clear()
+ g.loc_wt.clear()
+ g.loc_nopin.clear()
+ g.sp_ptr.clear()
+ g.sp_len.clear()
+ g.guard_src.clear()
+
 _slot(g *AGen, ty, w, start, end uint, fixed byte=0):
  g.loc_ty.push(ty); g.loc_wt.push(w); g.loc_nopin.push(fixed)
  g.sc_s.push(start); g.sc_e.push(end)
@@ -54,6 +64,9 @@ pkg try_loc_ref(g *AGen, lid, ty, rhs, pt, w, first, start uint) uses alloc mem:
  if (g.sc_spb[lid] & 2) != 0 { g.sc_spb[lid] |= 1; return }
  g.sc_spb[lid] |= 2
  if (g.sc_spb[lid] & 1) != 0 || (g.loc_nopin[lid] & 1) != 0: return
+ if g.sm.ctx.exprs[rhs].kind==EK_IF:
+  _guard_slot(g,lid,ty,rhs)
+  return
  tk = g.sm.tys[ty].kind
  if tk in tys.K_STR,tys.K_BYTES,tys.K_SLICE:
   rt = g.sm.einfo[rhs].ty
@@ -67,6 +80,21 @@ pkg try_loc_ref(g *AGen, lid, ty, rhs, pt, w, first, start uint) uses alloc mem:
  if sk == 0: return
  if sk == 2: g.sc_spb[lid] |= 4
  _track_fields(g, lid, pt, w)
+
+// The synthetic success binding dies when it initializes this fresh local.
+_guard_slot(g *AGen,lid,ty,rhs uint) uses alloc:
+ if !g.release||g.is_raw||g.a.bt.symbols||g.a.bt.locations()||g.counters: return
+ sm=g.sm
+ if sm.einfo[rhs].ty!=ty||drop_plan.fn_has_drops(sm,g.cur_fn): return
+ cond=patterns.guarded_input(sm,rhs)
+ if cond==NO: return
+ ct=sm.einfo[cond].ty
+ if !sm.is_opt(ct)||sm.unwrap_opt(ct)!=ty: return
+ id=sm.ctx.exprs[rhs].a
+ src=sm.if_var[id]
+ if src>=lid||src<sm.fns[g.cur_fn].par_n||sm.if_ty[id]!=ty||g.loc_ty[src]!=ty: return
+ while g.guard_src.len<=lid: g.guard_src.push(NO)
+ g.guard_src[lid]=src
 
 _view(g *AGen, lid, pt uint) uses alloc:
  pl = g.loc_ty.len; ll = pl + 1

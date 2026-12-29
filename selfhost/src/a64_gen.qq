@@ -28,6 +28,7 @@ struct AGen:
  brks, cnts, scr, brs, crc_stubs, ep_patches, ep_brs, trap_brs Vec<uint>
  elid Vec<bool>; con verify_contract.ConElid
  threads linux_pthread.Plan
+ guard_src Vec<uint>
 
 is_elid(g *AGen, eid uint) bool: eid < g.elid.len && g.elid[eid]
 is_scalar(sm *tys.Sema, ty uint) bool: bk_util.is_scalar(sm, ty)
@@ -301,6 +302,29 @@ begin_frame(g *AGen) uint uses alloc:
 
 patch_frame(g *AGen,p uint) uses alloc mem: a64_cfi.patch(g,p)
 
+test "only the guarded payload and fresh result share a release slot":
+ src="struct Row: a,b,c uint\nmain():\n x ?Row=Row{1 2 3}\n y=x else return\n assert(y.c==3)\n"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="guard.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ fid=sm.main_fn
+ assert(ctx.errs==0&&fid!=NO&&ctx.ifs.len==1)
+ drop_emit.materialize_views(&sm)
+ start=sm.fns[fid].body_s
+ x=sm.sinfo[ctx.ids[start]].var_id
+ y=sm.sinfo[ctx.ids[start+1]].var_id
+ bind=sm.if_var[0]
+ _check_guard_slots(&sm,fid,x,y,bind)
+
+_check_guard_slots(sm *tys.Sema,fid,x,y,bind uint):
+ for release in [false,true]:
+  use g=_emit_body(sm,fid,release,false,false,false,false)
+  _=_emit_fn(&g,fid)
+  assert(!g.has_err&&!g.a.overflow&&g.loc_off[bind]!=0&&g.loc_off[y]!=0)
+  assert(g.loc_off[x]!=g.loc_off[y]&&(g.loc_off[bind]==g.loc_off[y])==release)
+
 _emit_fn(g *AGen, fid uint, fallback bool = false) uint:
  if g.counters&&!fallback: prof_a64.count(&g.a,prof_native.counter_offset(fid,g.sm.fns.len))
  f = g.sm.fns[fid]
@@ -372,7 +396,11 @@ _emit_planned(g *AGen, fid, tk uint, has_dr bool) uint:
  for pl..2:
   for i..g.loc_ty.len:
    if g.loc_reg[i] != 0 || is_sp_param(g, i) || is_ptr_param(g, i) || is_sroa_loc(g, i) || (i >= f.nlocals && g.loc_wt[i] == 0) || (g.tco_pos == NO && i < f.par_n && is_scalar(g.sm, g.loc_ty[i]) && g.loc_wt[i] <= 1 && (g.loc_nopin[i] & 3) == 0): continue
-   if (pl == 0) == is_scalar(g.sm, g.loc_ty[i]) { lo = alloc_tmp_ty(g, g.loc_ty[i]); g.loc_off[i] = lo }
+   if (pl==0)==is_scalar(g.sm,g.loc_ty[i]):
+    src=if i<g.guard_src.len: g.guard_src[i] else: NO
+    share=src<i&&g.sc_e[src]<g.sc_s[i]&&((g.loc_nopin[src]|g.loc_nopin[i])&2)==0
+    lo=if share&&g.loc_off[src]!=0: g.loc_off[src] else: alloc_tmp_ty(g,g.loc_ty[i])
+    g.loc_off[i]=lo
  g.tmp_base = g.tmax; pin_tmp(g); need_raw = false; any_agg = false; min_pin = 9
  if g.sret_reg >= 2 && g.sret_reg < min_pin: min_pin = g.sret_reg
  if g.self_reg >= 2 && g.self_reg < min_pin: min_pin = g.self_reg
@@ -437,7 +465,8 @@ _emit_planned(g *AGen, fid, tk uint, has_dr bool) uint:
 _emit_init(g *AGen, glive *Vec<bool>):
  if g.a.bt.symbols&&g.is_linux&&!g.a.bt.locations(): g.a.bt.here.line=0
  g.iter_locals.clear()
- g.cur_fn = NO; g.loc_ty.clear(); g.loc_off.clear(); g.loc_reg.clear(); g.loc_wt.clear(); g.loc_nopin.clear(); g.sp_ptr.clear(); g.sp_len.clear()
+ g.cur_fn=NO
+ a64_sroa.reset_locals(g)
  g.n_saved = 0; g.tco_pos = NO; g.tco_acc_reg = 0; g.esp = 0; g.esp_lim = 5; g.hc_n = 0; g.leaf_mask = 0; g.frameless = false; g.compact_sp = false; g.used_fp = false; g.bail_fp = false; g.shared_ep = false; g.hwc_reg = 0; g.need_hwc = false; g.sret_reg = 0; g.self_reg = 0
  g.clean.clear(); g.loops.clear(); g.sroa.clear(); g.brks.clear(); g.cnts.clear(); g.brs.clear(); g.crc_stubs.clear(); g.ep_patches.clear(); g.ep_brs.clear(); g.trap_brs.clear()
  for gi..g.sm.globals.len:

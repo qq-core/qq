@@ -248,3 +248,84 @@ test "packed row tails keep the table phase and count each term once":
     expected.peak max=v
     if v>30: expected.above++
    assert(got==expected&&dst[n]==0)
+
+_guard_snapshots<T>(a,b T,present bool) bool:
+ source ?T=none
+ if present: source=a
+ first=source else return false
+ source=b
+ second=source else return false
+ source=none
+ first==a&&second==b&&source==none
+
+test "optional guards copy the payload before the source is replaced or cleared":
+ assert(_guard_snapshots(Odd24{1 2 3},Odd24{4 5 6},true))
+ assert(_guard_snapshots(Odd24{},Odd24{4 5 6},true))
+ assert(!_guard_snapshots(Odd24{1 2 3},Odd24{},false))
+ assert(_guard_snapshots("first","second",true))
+ a uint[16]
+ b uint[16]
+ a[15]=17
+ b[0]=23
+ assert(_guard_snapshots(a,b,true))
+ c uint[17]
+ d uint[17]
+ c[16]=29
+ d[0]=31
+ assert(_guard_snapshots(c,d,true))
+
+struct GuardedRow: left uint,row Odd24,right uint
+
+_guard_nested(outer,inner bool) uint:
+ cell ?GuardedRow=none
+ if inner: cell=GuardedRow{101 Odd24{17 19 23} 103}
+ source ? ?GuardedRow=none
+ if outer: source=cell
+ choice=source else return 7
+ source=none
+ frame=choice else return 11
+ choice=none
+ if frame.left!=101||frame.right!=103||frame.row!=Odd24{17 19 23}: return 0
+ frame.row.c
+
+test "nested optional guards preserve both tags and the words around a record":
+ assert(_guard_nested(false,true)==7)
+ assert(_guard_nested(true,false)==11)
+ assert(_guard_nested(true,true)==23)
+
+_guard_reversed(present bool) bool:
+ source ?Odd24=none
+ if present: source=Odd24{1 2 3}
+ row=if v=source: Odd24{v.c v.b v.a} else: return false
+ row==Odd24{3 2 1}
+
+_guard_cleanup(source ?Odd24,done *uint) uint:
+ defer: *done+=1
+ local=source
+ row=local else return 7
+ row.c
+
+test "optional expressions evaluate the success arm and run pending cleanup on either exit":
+ assert(_guard_reversed(true)&&!_guard_reversed(false))
+ done=0
+ assert(_guard_cleanup(Odd24{1 2 3},&done)==3&&done==1)
+ assert(_guard_cleanup(none,&done)==7&&done==2)
+
+_guard_produce(calls *uint,hit bool) ?uint[17]:
+ *calls+=1
+ if !hit: return none
+ a uint[17]
+ a[0]=13
+ a[16]=29
+ a
+
+_guard_consume(calls,done *uint,hit bool) uint:
+ defer: *done+=1
+ a=_guard_produce(calls,hit) else return *calls
+ a[0]+a[16]
+
+test "a large optional guard calls its producer exactly once on either exit":
+ calls=0
+ done=0
+ assert(_guard_consume(&calls,&done,true)==42&&calls==1&&done==1)
+ assert(_guard_consume(&calls,&done,false)==2&&calls==2&&done==2)
