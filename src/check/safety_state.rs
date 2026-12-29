@@ -278,6 +278,7 @@ impl Checker<'_> {
         st.independent.remove(&owner);
         for (&s, owners) in &st.borrows {
             if s == owner || s == raw || !owners.contains(&owner) || (sp && !st.reads_const_view(s, owner)) { continue; }
+            if via.is_some_and(|t| self.scalar_slice_write(sc, t, s)) { continue; }
             if let Some(w) = writer {
                 if let Writer::Local(a, guard) = w && (s == a || guard == Some(s) || st.separate_storage(a, s, true)) { continue; }
                 let ctx = arg.map(|(_, arena, sum)| (arena, sum, &*st));
@@ -404,8 +405,11 @@ impl Checker<'_> {
                 _ => {
                     st.invalidate_param_views(None, Some(span));
                     let writer = self.computed_writer(arena, sum, sc, st, key, (target, orig, via, assignment));
-                    if let Some(root) = self.returned_storage(arena, sum, target, sc) { self.invalidate_field(sc, st, (root, None), writer, key, span, None, false, None); }
-                    else { for o in self.expr_owners(arena, target, sum, sc, st).0 { self.invalidate_field(sc, st, (o, None), writer, key, span, None, false, None); } }
+                    let slice = via.filter(|&t| t != NO_TY && matches!(self.types.get(t), Ty::Slice { .. })).map(|t| (t, arena, sum));
+                    if let Some(root) = self.returned_storage(arena, sum, target, sc) {
+                        return self.invalidate_field(sc, st, (root, None), writer, key, span, None, false, slice);
+                    }
+                    for o in self.expr_owners(arena, target, sum, sc, st).0 { self.invalidate_field(sc, st, (o, None), writer, key, span, None, false, slice); }
                     return;
                 }
             }

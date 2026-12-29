@@ -318,9 +318,10 @@ emit_e130(sc *SCtx, key, fi, ln, col uint, msg str, mutation SourceLoc, view uin
  err_fix_at(sc.sm.ctx,"E130",fi,ln,col,msg,FX_NONE,0,"",mutation=mutation,binding=site,origin=origin,origin_reason=reason)
 emit_e132(sc *SCtx, key, fi, ln, col uint, msg str) uses alloc mem io { if set_has_add(&sc.seen_e132, key) { err_code(sc.sm.ctx, "E132", fi, ln, col, msg) } }
 
-invalidate_owner(sc *SCtx, st *State, own, skip, key, fi, ln, col uint, implicit bool=false,index ?safety_index.WriteIndex=none,slice_id uint=NO,field uint=0) uses alloc mem io:
+invalidate_owner(sc *SCtx,st *State,own,skip,key,fi,ln,col uint,implicit bool=false,
+ index ?safety_index.WriteIndex=none,slice_id uint=NO,field uint=0,via uint=NO) uses alloc mem io:
  if st.intra_e.len > 0 && skip != NO && skip != own: safety_intra.invalidate_off(st, own, NO, 0, NO, false, SourceLoc{fi ln col})
- _invalidate_field(sc,st,own,skip,key,fi,ln,col,field,implicit,index,slice_id=slice_id)
+ _invalidate_field(sc,st,own,skip,key,fi,ln,col,field,implicit,index,via=via,slice_id=slice_id)
 
 _invalidate_field(sc *SCtx,st *State,own,skip,key,fi,ln,col,field uint,implicit bool=false,index ?safety_index.WriteIndex=none,via uint=NO,guard_vid uint=NO,slice_id uint=NO) uses alloc mem io:
  safety_field.forget_storage(st,own)
@@ -341,6 +342,7 @@ _invalidate_field(sc *SCtx,st *State,own,skip,key,fi,ln,col,field uint,implicit 
  for i..st.borrows.len:
   e = st.borrows[i]
   if e.src == own || e.src == raw || e.src == skip || e.src == guard_vid || e.own != own || (sp && !safety_index.reads_const_view(sc,e.src,own)): continue
+  if via!=NO&&safety_field.scalar_slice_write(sc,via,e.src): continue
   if field!=0 && e.field!=0 && safety_rows.survives(sc,st,field,e): continue
   if safety_field.separate_storage(st,skip,e.src,true) || safety_split.separate_writer(sc,st,skip,slice_id,e.src,key,via,&chain): continue
   inv=if implicit: invalidated(own) else: invalidated(own,fi,ln,col)

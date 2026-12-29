@@ -14,6 +14,20 @@ def _check(name, program, expected="err:E132"):
 
 
 CASES = [
+    Case("slice_vector_descriptor", "temporal", "run", "pass", """import std/vec
+import std/sort
+bump(s []uint): s[0]+=1
+first(rows *vec.Vec<vec.Vec<uint>>,i uint) uint:
+ row=rows.ref_mut(i)
+ sort.slice_u64(row.as_slice())
+ values=row.as_slice()
+ bump(values)
+ row.get(0)
+main() uses alloc:
+ use rows=vec.new<vec.Vec<uint>>()
+ rows.push(vec.from<uint>([9,2]))
+ assert(first(&rows,0)==3)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
     _check("stored_string", """write(x bytes,v str): x[0]=v[0]
 run(rows []str,x bytes):
  v=rows[..]

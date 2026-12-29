@@ -304,12 +304,13 @@ pkg invalidate_computed(sc *SCtx,st *State,id,orig,key,via uint,store bool,fi,ln
  if sc.sm.ctx.exprs[id].kind == EK_LAMBDA && sc.sm.einfo[id].rk == RK_CLOSURE { lambda.invalidate_lambda_target(sc, id, key, fi, ln, col, st); return }
  guard,slice_id=inline_writer(sc,st,id,orig,key,via,store)
  safety_rows.invalidate(sc,st,NO,fi,ln,col)
+ slice=if via!=NO&&sc.sm.tys[via].kind==K_SLICE: via else: NO
  root=safety_split.returned_storage(sc,id)
  if root!=NO:
-  invalidate_owner(sc,st,root,guard,key,fi,ln,col)
+  invalidate_owner(sc,st,root,guard,key,fi,ln,col,via=slice)
   return
  ow=safety_borrow.expr_owners(sc,id,st)
- for i..ow.b.len: invalidate_owner(sc,st,ow.b[i],guard,key,fi,ln,col,slice_id=slice_id)
+ for i..ow.b.len: invalidate_owner(sc,st,ow.b[i],guard,key,fi,ln,col,slice_id=slice_id,via=slice)
 
 // An index through *Vec can write the vector. Keep only previously inherited edges.
 _inherited_place(sm *Sema,st *State,id,root uint) bool:

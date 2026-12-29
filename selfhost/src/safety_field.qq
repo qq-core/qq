@@ -45,6 +45,17 @@ scalar_storage(sm *Sema,ty uint,rows bool=false) bool:
  if ty==NO||sm.tys[ty].kind!=K_STRUCT: return false
  numeric_element(sm,sm.vec_buf_elem(ty),rows)
 
+// A scalar slice can change elements without relocating the descriptor.
+// Leave pointers to the elements themselves subject to ordinary invalidation.
+pkg scalar_slice_write(sc *SCtx,via,view uint) bool:
+ sm=sc.sm
+ if via==NO||sc.in_trust||sc.fn_has_mem||sm.tys[via].kind!=K_SLICE||sm.tys[via].flag: return false
+ if view>=sc.var_ty.len||sc.var_ty[view]==0: return false
+ ty=sc.var_ty[view]-1
+ if !sm.is_ptr(ty)||sm.tys[ty].flag: return false
+ elem=sm.vec_buf_elem(ty)
+ elem==sm.tys[via].a&&numeric_element(sm,elem,false)&&sm.structs[sm.struct_of(ty)].is_mono
+
 pkg numeric_element(sm *Sema,elem uint,rows bool) bool:
  if elem==NO||elem==T_ERR: return false
  (sm.tys[elem].kind in K_INT,K_BOOL,K_FLOAT)||(rows&&flat_record(sm,elem,false))

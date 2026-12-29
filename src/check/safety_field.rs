@@ -266,6 +266,17 @@ impl Checker<'_> {
         distinct.then_some((root, field))
     }
 
+    // A scalar slice can change elements without relocating the descriptor.
+    // Leave pointers to the elements themselves subject to ordinary invalidation.
+    pub(super) fn scalar_slice_write(&self, sc: &SCtx, via: TyId, view: VarId) -> bool {
+        if via == NO_TY || sc.in_trust || sc.fn_has_mem { return false; }
+        let Ty::Slice { inner, is_const: false } = *self.types.get(via) else { return false };
+        let ty = sc.var_ty(view);
+        ty != NO_TY && matches!(self.types.get(ty), Ty::Ptr { is_const: false, .. })
+            && self.vec_buf_elem(ty).is_some_and(|(sid, _, elem)| elem == inner
+                && self.types.structs[sid.0 as usize].generic_origin.is_some() && self.numeric_element(elem, false))
+    }
+
     pub(super) fn numeric_element(&self, elem: TyId, rows: bool) -> bool {
         elem != NO_TY && (matches!(self.types.get(elem), Ty::Int { .. } | Ty::Bool | Ty::Float { .. })
             || (rows && self.flat_record(elem, false)))
