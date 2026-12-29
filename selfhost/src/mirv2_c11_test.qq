@@ -58,7 +58,7 @@ _declines_without_output(body const *ir.Mir,table const *signatures.Signatures) 
  assert(!g.need_div&&!g.need_trap&&!g.usage.builtins[tys.BI_TRAP]&&g.traps.sites.len==0)
  assert(!accepted)
 
-test "MirV2 C11 declines the fallible ABI before emitting a return":
+test "MirV2 C11 requires a checked source type for a fallible return":
  use table=signatures.new(1)
  table.define(0,[],types.U64,fallible=true)
  use body=ir.Mir{result=types.U64 fallible=true}
@@ -66,6 +66,35 @@ test "MirV2 C11 declines the fallible ABI before emitting a return":
  value=body.add(ir.Inst{op=ir.LIT ty=types.U64 x=31})
  body.finish(entry,ir.Term{kind=ir.RET =value})
  _declines_without_output(&body,&table)
+ g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ assert(!mirv2_c11.emit(&g,&body,&table,0,1,fallible_type=tys.T_I64))
+ assert(g.out.len==0)
+ assert(mirv2_c11.emit(&g,&body,&table,0,1,fallible_type=tys.T_U64))
+ assert(str.contains(g.out.as_str(),"){.v=qqmv_0};"))
+
+test "MirV2 C11 emits a bare error tag and void success separately":
+ use table=signatures.new(1)
+ table.define(0,[types.BOOL as uint],types.VOID,fallible=true)
+ use body=ir.Mir{fallible=true}
+ entry=body.start([types.BOOL])
+ good=body.start([])
+ bad=body.start([])
+ error=body.add(ir.Inst{op=ir.LIT ty=types.ERROR_TAG x=0xfedcba98})
+ yes,no=(body.edge(good,[]),body.edge(bad,[]))
+ body.finish(entry,ir.Term{kind=ir.BRANCH =yes =no})
+ body.finish(good,ir.Term{kind=ir.RET})
+ body.finish(bad,ir.Term{kind=ir.RET_ERROR value=error})
+ g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ assert(!mirv2_c11.emit(&g,&body,&table,0,1,fallible_type=tys.T_STR))
+ assert(g.out.len==0)
+ assert(mirv2_c11.emit(&g,&body,&table,0,1,fallible_type=tys.T_VOID))
+ assert(str.contains(g.out.as_str(),"){0};"))
+ assert(str.contains(g.out.as_str(),"uint32_t qqmv_1=4275878552ULL;"))
+ assert(str.contains(g.out.as_str(),"){.e=qqmv_1};"))
+ before=g.out.len
+ body.code[error].x=0
+ assert(!mirv2_c11.emit(&g,&body,&table,0,1,fallible_type=tys.T_VOID))
+ assert(g.out.len==before)
 
 test "MirV2 C11 declines a borrowed formal before binding scalar ordinals":
  use table=signatures.new(1)
