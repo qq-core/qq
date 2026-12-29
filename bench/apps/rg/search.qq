@@ -128,6 +128,16 @@ Worker.visit(task Job,block bytes,wide *lines.Matcher,q const *Query)!io uses io
    for path in str.split_by(paths.as_str(),0):
     if path.len!=0: search.scan(path,block,wide,q)?
 
+// Aim for two batches per worker when a directory is the main source of work.
+Worker.batch_size(entries uint) uint uses sync:
+ if !parallel||entries<2: return 0
+ guard=work.lock()
+ w=guard.as_mut()
+ workers=w.stacks.len
+ if entries<128&&w.pending>=workers: return 0
+ if entries>=32*workers: return 16
+ 1+(entries-1)/(2*workers)
+
 Worker.directory(folder Folder,block bytes,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
  entries=fs.list_dir(folder.name) !_: fail io
  path=str.buf_from(folder.name)
@@ -135,10 +145,10 @@ Worker.directory(folder Folder,block bytes,wide *lines.Matcher,q const *Query)!i
  base=path.len
  if repo: folder.rules.load_dir(folder.name,&entries)?
  children=vec.new<Job>()
- share_files=parallel&&entries.len()>=128
+ batch=batch_size(entries.len())
  share=false
  files=str.buf_new()
- count=0
+ left=0
  for name,kind in entries:
   if name.len==0: continue
   hidden=name[0]=='.'
@@ -151,15 +161,17 @@ Worker.directory(folder Folder,block bytes,wide *lines.Matcher,q const *Query)!i
    children.push(Job.Directory(Folder{name=str.buf_from(path) rules=folder.rules.clone()}))
    if children.len>=8: publish(&children)
   elif k==fs.PK_FILE:
-   if share_files:
-    if count%16==0: share=needs_work()
-    count++
+   if batch!=0:
+    if left==0:
+     left=batch
+     share=needs_work()
+    left--
     if share:
      // Pack a batch in one buffer. A path cannot contain NUL.
-     if files.len==0: files.reserve(16*(path.len+1))
+     if files.len==0: files.reserve(batch*(path.len+1))
      files.push(path)
      files.push_byte(0)
-     if count%16==0:
+     if left==0:
       children.push(Job.Files(files.take()))
       publish(&children)
      continue
