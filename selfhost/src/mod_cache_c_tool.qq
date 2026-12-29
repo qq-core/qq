@@ -62,7 +62,7 @@ ToolDeps._add(sp *Pool,path str) bool uses io alloc mem:
  true
 
 // Keep each executable's resolved dependencies in loader order, without ASLR addresses.
-ToolDeps._libs(sp *Pool,exe str,h *crypto.Sha256,record bool) bool uses io alloc mem:
+_libs(sp *Pool,exe str,h *crypto.Sha256,record ?*ToolDeps) bool uses io alloc mem:
  use r=os.capture([_LOADER,"--list",exe],32768) !_: return false
  if !r.ok()||r.stderr.len!=0: return false
  mod_cache_io.field(h,exe)
@@ -75,21 +75,21 @@ ToolDeps._libs(sp *Pool,exe str,h *crypto.Sha256,record bool) bool uses io alloc
   resolved=entry
   if i=str.find(entry," => "): resolved=entry[i+4..]
   if resolved.len==0||resolved[0]!='/': return false
-  if record&&!_add(sp,resolved): return false
+  if deps=record: if !deps._add(sp,resolved): return false
   mod_cache_io.field(h,entry)
   if resolved==_LOADER: seen=true
  mod_cache_io.field(h,"")
  seen
 
-Toolchain._selection(sp *Pool,record bool) str uses io alloc mem:
+_selection(sp *Pool,real str,record ?*ToolDeps=none) str uses io alloc mem:
  h=crypto.sha256_init()
  for exe in [real,pkg_cache.canon(sp,_WRAPPER),pkg_cache.canon(sp,_STAT)]:
-  if exe.len==0||!deps._libs(sp,exe,&h,record): return ""
+  if exe.len==0||!_libs(sp,exe,&h,record): return ""
  mod_cache_io.digest(sp,&h)
 
 // Recheck the selected paths as well as the stamps of the files already known.
 Toolchain._same(sp *Pool) bool uses io alloc mem:
- _stamp(sp)==stamp&&_selection(sp,false)==selection
+ _stamp(sp)==stamp&&_selection(sp,real)==selection
 
 // Stable installations are content-hashed once per build.
 Toolchain._stamp(sp *Pool) str uses io alloc mem:
@@ -176,7 +176,7 @@ pkg open(sp *Pool) Toolchain uses io alloc mem:
  t=Toolchain{path=cc.path real=cc.real}
  if (!t.deps._add(sp,_LOADER)||!t.deps._add(sp,_LD_CACHE)||
   !t.deps._add(sp,cc.path)||!t.deps._add(sp,_WRAPPER)||!t.deps._add(sp,_STAT)): return Toolchain{}
- selected=t._selection(sp,true)
+ selected=_selection(sp,t.real,&t.deps)
  t.selection=selected
  if t.selection.len==0: return Toolchain{}
  t.stamp=t._stamp(sp)
