@@ -44,36 +44,40 @@ _reserved(s str, lo, hi uint) bool:
 pkg struct State: count, commas uint, chunked bool
 
 /// Appends one field value, joining it with a comma when a prior field exists.
-pkg feed(st *State, s str, separator bool) bool:
-    if separator: st.commas++
-    i = 0
-    while true:
-        i = _ws(s, i)
-        if i == s.len: break
-        if s[i] == ',':
-            st.commas++; i++
-            continue
-        if st.chunked: return false
-        lo = i
-        end = _token(s, i) else return false
-        is_chunked = _eq_ci(s, lo, end, "chunked")
-        i = _ws(s, end)
-        if i < s.len && s[i] == ';' && (is_chunked || _reserved(s, lo, end)): return false
-        while i < s.len && s[i] == ';':
-            i = _token(s, _ws(s, i + 1)) else return false
-            i = _ws(s, i)
-            if i == s.len || s[i] != '=': return false
-            i = _ws(s, i + 1)
-            if i == s.len: return false
-            if s[i] == '"': i = _quoted(s, i) else return false
-            else: i = _token(s, i) else return false
-            i = _ws(s, i)
-        st.count++
-        if is_chunked: st.chunked = true
-        if i == s.len: break
-        if s[i] != ',': return false
-        st.commas++; i++
-    true
+pkg feed(st *State,s str,separator bool) bool:
+ if separator: st.commas++
+ i=0
+ while true:
+  i=_ws(s,i)
+  if i==s.len: break
+  if s[i]==',':
+   st.commas++;i++
+   continue
+  if st.chunked: return false
+  lo=i
+  let end=_token(s,i) else: return false
+  is_chunked=_eq_ci(s,lo,end,"chunked")
+  i=_ws(s,end)
+  if i < s.len&&s[i]==';'&&(is_chunked||_reserved(s,lo,end)): return false
+  while i < s.len&&s[i]==';':
+   let name_end=_token(s,_ws(s,i+1)) else: return false
+   i=_ws(s,name_end)
+   if i==s.len||s[i]!='=': return false
+   i=_ws(s,i+1)
+   if i==s.len: return false
+   if s[i]=='"':
+    let next=_quoted(s,i) else: return false
+    i=next
+   else:
+    let next=_token(s,i) else: return false
+    i=next
+   i=_ws(s,i)
+  st.count++
+  if is_chunked: st.chunked=true
+  if i==s.len: break
+  if s[i]!=',': return false
+  st.commas++;i++
+ true
 
 pkg valid_state(st State) bool:
     st.count > 0 && st.commas + 1 >= st.count && st.commas + 1 - st.count <= _MAX_EMPTY_LIST

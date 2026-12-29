@@ -32,7 +32,7 @@ _valid_port(s str, allow_empty bool = false) bool:
 pkg valid(s str, require_port bool = false) bool:
  if s.len == 0: return false
  if s[0] == '[':
-  end = str.index_of_byte(s, ']') else return false
+  let end=str.index_of_byte(s,']') else: return false
   if !_valid_host(s[..end + 1], false): return false
   if end + 1 == s.len: return !require_port
   return s[end + 1] == ':' && _valid_port(s[end + 2..], !require_port)
@@ -144,7 +144,7 @@ pkg valid_upgrade(value str) bool:
  items = str.split_by(value, ',')
  while items.next() as item:
   protocol = str.trim(item)
-  i = http_wire.token(protocol, 0, protocol.len) else return false
+  let i=http_wire.token(protocol,0,protocol.len) else: return false
   if i == protocol.len: continue
   if protocol[i] != '/': return false
   if (http_wire.token(protocol, i + 1, protocol.len) ?? 0) != protocol.len: return false
@@ -161,7 +161,8 @@ pkg valid_connection(value str) bool:
  i = 0
  while true:
   while i < value.len && (value[i] == ' ' || value[i] == '\t'): i++
-  i = http_wire.token(value, i, value.len) else return false
+  let end=http_wire.token(value,i,value.len) else: return false
+  i=end
   while i < value.len && (value[i] == ' ' || value[i] == '\t'): i++
   if i == value.len: return true
   if value[i] != ',': return false
@@ -186,7 +187,7 @@ pkg eval_keep_alive(raw const *str.Buf, hs const *vec.Vec<http.Header>, is_req b
    while i < end && (s[i] in ',', ' ', '\t'): i++
    if i == end: break
    lo = i
-   hi = http_wire.token(s, i, end) else return false
+   let hi=http_wire.token(s,i,end) else: return false
    i = hi; count++
    if hi - lo == 5 && str.eq_ignore_ascii(s[lo..hi], "close"): return false
    if hi - lo == 10 && str.eq_ignore_ascii(s[lo..hi], "keep-alive"): keep = true
