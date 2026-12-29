@@ -118,12 +118,22 @@ int main(void) { return (int)exercise(); }
 #endif
 '''
 
-POLL_ONLY = '''main() int uses net mem:
- fds int[1]=[-1]
- masks uint[1]=[1]
- ready uint[1]
- rc=poll_fds(fds.ptr,masks.ptr,ready.ptr,1,0)
- if rc==0||rc==-1: 0 else: 1
+POLL_ONLY = '''main() int uses io net mem:
+ fd=open_fd("poll.data",2,0o600)
+ if fd<0: return 1
+ fds int[4]=[-2,fd,-1,fd]
+ masks uint[4]=[1,1,1,0]
+ ready uint[4]=[99,99,99,99]
+ if poll_fds(fds.ptr,masks.ptr,ready.ptr,1,0)!=0||ready[0]!=0||ready[1]!=99: return 2
+ start=clock_ns()
+ if poll_fds(fds.ptr,masks.ptr,ready.ptr,0,25)!=0||clock_ns()-start<5_000_000: return 3
+ if poll_fds(fds.ptr,masks.ptr,ready.ptr,fds.len,0)!=2: return 4
+ if ready[0]!=0||ready[1]!=4||ready[2]!=0||ready[3]!=4: return 5
+ fds[1]=(1<<62) as int
+ ready[0]=99
+ if poll_fds(fds.ptr,masks.ptr,ready.ptr,fds.len,0)!=-1||ready[0]!=99: return 6
+ if close_fd(fd as uint)!=0: return 7
+ 0
 '''
 
 

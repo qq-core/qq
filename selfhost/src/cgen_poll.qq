@@ -216,9 +216,33 @@ static int64_t qq_poll(uint64_t fp, uint64_t ep, uint64_t rp, uint64_t n, uint64
 }
 #undef QQ_POLL_GROUPED
 #else
-static int64_t qq_poll(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
-    (void)a; (void)b; (void)c; (void)d; (void)e;
-    return -1;
+static int64_t qq_poll(uint64_t fp, uint64_t ep, uint64_t rp, uint64_t n, uint64_t to) {
+    if (n > 268435456ULL || (n && (!fp || !ep || !rp))) return -1;
+    const uint8_t *fds = (const uint8_t *)(uintptr_t)fp;
+    uint8_t *out = (uint8_t *)(uintptr_t)rp;
+    int64_t ready = 0;
+    /* Only the Winsock runtime can wait on tagged sockets. */
+    for (size_t i = 0; i < n; i++) {
+        uint64_t fd;
+        memcpy(&fd, fds + i * 8, 8);
+        if ((fd >> 62) == 1) return -1;
+        ready += !(fd >> 63);
+    }
+    if (!ready) {
+        int64_t ms = (int64_t)to;
+        if (ms) Sleep(ms < 0 ? INFINITE : ms > INT32_MAX ? INT32_MAX : (DWORD)ms);
+        if (n) memset(out, 0, (size_t)n * 8);
+    } else {
+        /* Snapshot the descriptors even when the input and output views overlap. */
+        memmove(out, fds, (size_t)n * 8);
+        for (size_t i = 0; i < n; i++) {
+            uint64_t fd;
+            memcpy(&fd, out + i * 8, 8);
+            uint64_t result = fd >> 63 ? 0 : 4;
+            memcpy(out + i * 8, &result, 8);
+        }
+    }
+    return ready;
 }
 #endif
 ")
