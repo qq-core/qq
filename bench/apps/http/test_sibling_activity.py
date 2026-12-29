@@ -2,12 +2,15 @@
 
 from functools import partial
 import gzip
+from io import StringIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 import load
+import report
 import run
 from apps.http import sibling_activity as activity
 from apps import sibling_snapshot
@@ -86,6 +89,47 @@ class SiblingActivityTest(unittest.TestCase):
         self.assertIsNone(activity.assess({}, [missing]))
         with self.assertRaisesRegex(ValueError, "unexpected HTTP sibling observations"):
             activity.assess({}, [sample()])
+
+    def test_json_marks_pilots_and_smoke_without_relaxing_strict_replay(self):
+        for rounds, servers, cpu, status in (
+            (1, 4, "exceeded", "smoke"), (9, 4, "passed", "pilot"), (12, 1, "passed", "pilot"),
+            (12, 4, "missing", "pilot"), (12, 4, "no_unused_siblings", "qualified"), (12, 4, "passed", "qualified"),
+        ):
+            with self.subTest(rounds=rounds, servers=servers, cpu=cpu), TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                names = ["qq", "hyper", "nethttp", "fasthttp"][:servers]
+                run.save(out / "build.json", dict(arms=dict.fromkeys(names)))
+                run.save(out / "controls.json", {name + "-1": "a" * 64 for name in names})
+                requests = 12_000 if rounds == 1 else 100_000
+                cfg = dict(CFG, build=report.digest(out / "build.json"), workers=[1], connections=[64],
+                           profile="hot", requests=requests, rounds=rounds, smoke=rounds == 1)
+                row = sample(busy=6 if cpu == "exceeded" else 0)
+                if cpu == "missing":
+                    del cfg[activity.CLOCK_TICKS]
+                    del row[activity.EVIDENCE]
+                if cpu == "no_unused_siblings":
+                    cfg["hardware"] = dict(HW, siblings=["12", "14", "13,29", "13,29"])
+                    del row[activity.EVIDENCE]
+                run.save(out / "settings.json", cfg)
+                (out / "samples.ndjson").touch()
+                run.save(out / "complete.json", run.seal(out, rounds * servers))
+                argv = ["report.py", tmp, tmp, "--json"]
+                metrics = [dict(name=name) for name in names]
+                with (patch("sys.argv", argv), patch("sys.stdout", new_callable=StringIO) as stdout,
+                      patch.object(report, "verify"), patch.object(report, "verify_rows", return_value=[row]),
+                      patch.object(report, "summarize", return_value=metrics)):
+                    report.main()
+                    block = 4 if servers == 4 else 1
+                    expected = dict(status=status, cpu_isolation=cpu, rounds=rounds, requests=requests, profile="hot",
+                                    servers=servers, block_size=block, balanced=rounds % block == 0)
+                    self.assertEqual(json.loads(stdout.getvalue()),
+                                     [dict(name=name, comparison=expected) for name in names])
+                    argv.append("--require-isolation")
+                    if status == "qualified":
+                        report.main()
+                    else:
+                        with self.assertRaisesRegex(ValueError, "balanced full|no HTTP sibling"):
+                            report.main()
 
     def test_post_load_counter_failure_preserves_returned_csv(self):
         from contextlib import nullcontext

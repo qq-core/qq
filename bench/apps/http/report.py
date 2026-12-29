@@ -320,7 +320,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--json", action="store_true", help="show per-condition statistics as JSON")
+    parser.add_argument("--json", action="store_true", help="show JSON statistics and comparison status")
     parser.add_argument("--after-first-replies", action="store_true",
                         help="count connections opened in the p99.9 tail and show p99.9 for requests starting "
                              "at or after the latest completion "
@@ -341,9 +341,11 @@ def main():
                 "HTTP comparisons require at least nine rounds of 100,000 requests")
     verify(build, manifest)
     names = list(manifest["arms"])
+    block = block_size(names)
+    balanced = cfg["rounds"] % block == 0
+    full = not cfg["smoke"] and len(names) > 1 and balanced
     if args.require_isolation:
-        require(not cfg["smoke"] and len(names) > 1 and cfg["rounds"] % block_size(names) == 0,
-                "sibling admission requires a balanced full HTTP comparison")
+        require(full, "sibling admission requires a balanced full HTTP comparison")
         require(sibling_activity.configuration(cfg) is not None, "run has no HTTP sibling observations")
     if "runtime" in cfg:
         validate_runtime(cfg["runtime"], (*names, "measure", "oha"))
@@ -354,19 +356,27 @@ def main():
     rows = verify_rows(out, cfg, manifest, jobs, full=True, pause=args.pause_file)
     isolation = sibling_activity.assess(cfg, rows)
     note = ""
+    cpu = "missing"
     if isolation is not None:
+        cpu = "passed" if isolation["observed"] else "no_unused_siblings"
         note = sibling_activity.description(isolation)
         bad = {key: isolation[key] for key in ("samples_over_limit", "groups_over_limit")}
         if any(bad.values()):
             if not cfg["smoke"]:
                 parser.exit(2, f"HTTP sibling activity exceeded a limit. {json.dumps(bad, sort_keys=True)}\n")
+            cpu = "exceeded"
             note += " This smoke exceeded a limit and is for verification only."
     if args.after_first_replies:
         add_after_first_replies(out, rows, args.pause_file)
     require(final == seal(out, len(jobs)), "sample log changed during replay")
     results = list(summarize(manifest, cfg, rows, after_first_replies=args.after_first_replies))
     if args.json:
-        print(json.dumps(results, sort_keys=True))
+        status = "smoke" if cfg["smoke"] else "pilot"
+        if full and isolation is not None:
+            status = "qualified"
+        comparison = dict(status=status, profile=cfg["profile"], rounds=cfg["rounds"], requests=cfg["requests"],
+                          servers=len(names), block_size=block, balanced=balanced, cpu_isolation=cpu)
+        print(json.dumps([dict(row, comparison=comparison) for row in results], sort_keys=True))
     else:
         print(markdown(manifest, cfg, rows, results, next(iter(controls.values())), final["samples"], note,
                        after_first_replies=args.after_first_replies), end="")
