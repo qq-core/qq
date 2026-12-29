@@ -54,27 +54,27 @@ _note(sb *Buf,uri,text str,li const *sigs.LineIdx,m SourceLoc,msg str,cols *lsp.
  sb.push_byte('}')
  true
 
-push_borrow(sb *Buf,uri,text str,li const *sigs.LineIdx,d const *Diag) bool uses alloc:
- wrote=false;cols=lsp.Columns{}
- for i,m in [d.mutation,d.binding]:
-  if m.file!=0: continue
-  msg=if i==0: "Borrow invalidated here" else: "View declared here"
-  if _note(sb,uri,text,li,m,msg,&cols,wrote): wrote=true
- if wrote: sb.push_byte(']')
- wrote
+struct _Site: at SourceLoc,msg str
 
-_ownership(sb *Buf,uri,text str,li const *sigs.LineIdx,d const *Diag) uses alloc:
+_ownership(sb *Buf,uri,text str,li const *sigs.LineIdx,d const *Diag) bool uses alloc:
  t=d.trace
  primary=SourceLoc{d.file d.line d.col}
+ // Keep the two borrow notes first. The expression can differ from the binding.
+ sites=[_Site{d.mutation "Borrow invalidated here"},_Site{d.binding "View declared here"},
+  _Site{t.borrow "borrow starts here"},_Site{t.moved "owner moved here"},
+  _Site{t.cleanup "cleanup scheduled here"},_Site{t.owner "owner created here"}]
+ first=if d.code=="E130": 0 else: 3
  cols=lsp.Columns{}
  wrote=false
- // A loop can move at the diagnostic itself. A use binding also schedules cleanup.
- for i,m in [t.moved,t.cleanup,t.owner]:
-  if m.file!=0||m.line==0||m==primary: continue
-  if (i>0&&m==t.moved)||(i==2&&m==t.cleanup): continue
-  msg=if i==0: "owner moved here" elif i==1: "cleanup scheduled here" else: "owner created here"
-  if _note(sb,uri,text,li,m,msg,&cols,wrote): wrote=true
+ for i in first..sites.len:
+  at=sites[i].at
+  if at.file!=0||at.line==0||at==primary: continue
+  // A move may be the invalidation. A use binding can also schedule cleanup.
+  seen=false
+  for j in first..i: if sites[j].at==at: seen=true
+  if !seen&&_note(sb,uri,text,li,at,sites[i].msg,&cols,wrote): wrote=true
  if wrote: sb.push_byte(']')
+ wrote
 
 // A publish can include several diagnostics that point into the same import.
 struct Related:
@@ -90,11 +90,9 @@ Related.links(sb *Buf,ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,
  if d.file!=0: return
  uri=entries[current].uri;text=entries[current].text;li=active
  if uri.len==0: return
- if d.code=="E130"&&push_borrow(sb,uri,text,li,d): return
  m=d.origin
- if d.code=="E123"&&m.line==0:
-  _ownership(sb,uri,text,li,d)
-  return
+ if d.code=="E130"||(d.code=="E123"&&m.line==0):
+  if _ownership(sb,uri,text,li,d): return
  if m.line==0||m.file>=ctx.files.len||d.origin_reason.len==0: return
  if m.file!=0:
   text=ctx.files[m.file].src

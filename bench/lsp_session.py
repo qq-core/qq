@@ -37,6 +37,12 @@ def check_borrow(c, related):
         location = {"uri": URI, "range": where(line, prefix, token)}
         return {"location": location, "message": message}
 
+    def links(diag, expected):
+        if related:
+            require(diag.get("relatedInformation") == expected, diag)
+        else:
+            require("relatedInformation" not in diag, diag)
+
     head = "f(flag bool):\r\n x=1\r\n y=2\r\n"
     read = ' _="é🔥"; _=*'
     # Equal byte lengths, different UTF-16 columns in opposite directions.
@@ -45,22 +51,17 @@ def check_borrow(c, related):
         src = (head + decl + "held=if flag: &x else: &y\r\n if flag:\r\n"
                + write + "x=3\r\n else:\r\n  y=4\r\n x=5\r\n" + read + "held\r\n")
         diag, = c.edit("Open" if v == 1 else "Change", src, v)
-        assert diag["code"] == "E130" and diag["range"] == where(9, read, "held"), diag
-        if related:
-            assert diag["relatedInformation"] == [
-                note(5, write, "x", "Borrow invalidated here"),
-                note(3, decl, "held", "View declared here"),
-            ], diag
-        else:
-            assert "relatedInformation" not in diag, diag
+        require(diag["code"] == "E130" and diag["range"] == where(9, read, "held"), diag)
+        expected = [note(5, write, "x", "Borrow invalidated here"), note(3, decl, "held", "View declared here")]
+        links(diag, expected)
     other = "file:///tmp/other/qq%20editor.qq"
-    assert not c.edit("Open", "import std/str\nother() uint: 1\n", 1, other)
-    assert c.edit("Save", v=2) == [diag]
-    assert not c.edit("Close", uri=other)
+    require(not c.edit("Open", "import std/str\nother() uint: 1\n", 1, other), other)
+    require(c.edit("Save", v=2) == [diag], diag)
+    require(not c.edit("Close", uri=other), other)
     # Two matching loops leave the compiler without a unique origin.
     ambiguous = "run(s []*uint):\n for p in s:\n  for q in s:\n   _=q\n   s[0]=p\n"
     diag, = c.edit("Change", ambiguous, 3)
-    assert diag["code"] == "E130" and "relatedInformation" not in diag, diag
+    require(diag["code"] == "E130" and "relatedInformation" not in diag, diag)
 
     owner = "struct Owner: n uint\r\nOwner.close(): _=n\r\nconsume(o Owner): o.close()\r\n"
     decl, move, read = ' _="🦉"; ', ' _="é⭐"; consume(', ' _="😅"; _='
@@ -69,13 +70,33 @@ def check_borrow(c, related):
     diag, = c.edit("Change", rebound, 4)
     require(diag["code"] == "E123" and diag["range"] == where(8, read, "a"), diag)
     expected = [note(7, move, "a", "owner moved here"), note(6, decl, "a", "owner created here")]
-    require(diag.get("relatedInformation") == (expected if related else None), diag)
+    links(diag, expected)
     managed = owner + "work():\r\n use a=Owner{1}\r\n a.close()\r\n"
     diag, = c.edit("Change", managed, 5)
     expected = [note(4, " ", "use", "cleanup scheduled here")]
-    require(diag["code"] == "E123" and diag.get("relatedInformation") == (expected if related else None), diag)
+    require(diag["code"] == "E123", diag)
+    links(diag, expected)
     require(not c.edit("Change", managed.replace(" a.close()", " _=a.n"), 6), managed)
-    assert not c.edit("Close")
+    # Keep both the view name and its initializer. Show the invalidating move only once.
+    bind, transfer = ' _="é🙂"; ', ' _="😅"; b='
+    held = (owner + "Owner.view() *uint: &n\r\nwork() {\r\n" + decl + "a=Owner{1}\r\n"
+            + bind + "held=a.view()\r\n")
+    diag, = c.edit("Change", held + transfer + "a\r\n _=*held\r\n b.close()\r\n}\r\n", 7)
+    expected = [note(7, transfer, "a", "Borrow invalidated here"), note(6, bind, "held", "View declared here"),
+                note(6, bind + "held=", "a", "borrow starts here"), note(5, decl, "a", "owner created here")]
+    require(diag["code"] == "E130" and diag["range"] == where(8, " _=*", "held"), diag)
+    links(diag, expected)
+    deferred = held + " defer: _=*held\r\n" + transfer + "a\r\n b.close()\r\n}\r\n"
+    diag, = c.edit("Change", deferred, 8)
+    require(diag["code"] == "E130" and diag["range"] == where(7, " defer: _=*", "held"), diag)
+    expected[0] = note(8, transfer, "a", "Borrow invalidated here")
+    expected.insert(3, note(7, " ", "defer", "cleanup scheduled here"))
+    links(diag, expected)
+    loop = "run(s []*uint):\n for p in s:\n  s[0]=p\n"
+    diag, = c.edit("Change", loop, 9)
+    require(diag["code"] == "E130", diag)
+    links(diag, [note(1, " ", "for", "iteration starts here")])
+    require(not c.edit("Close"), URI)
 
 
 def check_fixes(c):
