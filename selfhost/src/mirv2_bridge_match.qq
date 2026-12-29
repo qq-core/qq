@@ -1,5 +1,5 @@
 /// Lower checked integer matches with point patterns and a trailing default.
-import ast: NO,PK_INT,PK_CHAR,PK_WILD,SK_EXPR,MatchArm
+import ast: NO,PK_INT,PK_CHAR,PK_VAR,PK_WILD,SK_EXPR,MatchArm
 import mir2/ir
 import mir2/types
 import mirv2_bridge: Builder
@@ -20,8 +20,12 @@ _points(b *Builder,ty byte,first,count uint,points *Vec<Point>) bool uses alloc:
    if arm.p_n==0: return false
    for pid in arm.p_s..arm.p_s+arm.p_n:
     p=sm.ctx.pats[pid]
-    if p.is_bool||!(p.kind in PK_INT,PK_CHAR): return false
     extended=if p.neg: 0-p.ival else: p.ival
+    if p.kind==PK_VAR:
+     info=sm.pinfo[pid]
+     if !info.is_const||info.is_str||p.b_n!=0||info.b_n!=0: return false
+     extended=info.vid
+    elif p.is_bool||!(p.kind in PK_INT,PK_CHAR): return false
     bits=types.integer_key(ty,extended) else: return false
     points.push(Point{=bits arm=i})
  points.sort_by_key(|p|p.bits)

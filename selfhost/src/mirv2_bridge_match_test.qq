@@ -173,3 +173,31 @@ test "MirV2 preserves a boolean match result across short circuit branches":
  assert(edge.count==1&&join.params==1&&body.code[join.first].ty==types.BOOL)
  assert(join.term.kind==ir.BRANCH&&join.term.value==join.first)
  assert(join.term.yes.count==1&&body.args[join.term.yes.first]==join.first)
+
+test "MirV2 compares named integer patterns before narrowing switch keys":
+ src=r"const LOW int=-128
+const MASK uint=0xffffffff
+const LAST uint=0xffffffffffffffff
+main() int:
+ n i8=-128
+ mark int=match n { LOW|0: 17, _: 3 }
+ x uint=LAST
+ match x { MASK: 9, LAST: mark, _: 2 }
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ assert(body.switch_cases.len==4)
+ assert(body.switch_cases[0].bits==0&&body.switch_cases[1].bits==128)
+ assert(body.switch_cases[2].bits==0xffffffff&&body.switch_cases[3].bits==0xffffffffffffffff)
+ for rejected in [r"const HIGH uint=255
+main() int:
+ n i8=-1
+ match n { HIGH: 1, _: 2 }
+",r"const LOW int=-1
+main() int:
+ n i8=-1
+ match n { LOW: 1, -1: 2, _: 3 }
+"]:
+  use other=ir.Mir{}
+  assert(!_lower(rejected,&other))
+  assert(other.switch_cases.len==0)
