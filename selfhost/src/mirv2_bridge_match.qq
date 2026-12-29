@@ -1,37 +1,69 @@
-/// Lower checked integer matches with point patterns and a trailing default.
-import ast: NO,PK_INT,PK_CHAR,PK_VAR,PK_WILD,SK_EXPR,MatchArm
+/// Lower checked integer matches with a trailing default.
+import ast: NO,PK_INT,PK_CHAR,PK_RANGE,PK_VAR,PK_WILD,SK_EXPR,MatchArm
 import mir2/ir
 import mir2/types
 import mirv2_bridge: Builder
 
-struct Point: bits,arm uint
+struct Pattern: bits,arm,span,mode uint
+struct Test: block,subject,condition uint
 struct Target: entry,end,result uint
 
-_points(b *Builder,ty byte,first,count uint,points *Vec<Point>) bool uses alloc:
- if count==0: return false
+_patterns(b *Builder,ty byte,first,count uint,patterns *Vec<Pattern>) ?bool uses alloc:
+ if count==0: return none
+ ranged=false
  sm=b.sm
  for i in 0..count:
   aid=first+i
   arm=sm.ctx.arms[aid]
-  if drop_plan.branch_act(sm,drop_plan.BR_MATCH,aid)!=NO||drop_plan.match_drops_of(sm,aid).1!=0: return false
+  if drop_plan.branch_act(sm,drop_plan.BR_MATCH,aid)!=NO||drop_plan.match_drops_of(sm,aid).1!=0: return none
   if i+1==count:
-   if arm.p_n!=1||sm.ctx.pats[arm.p_s].kind!=PK_WILD: return false
+   if arm.p_n!=1||sm.ctx.pats[arm.p_s].kind!=PK_WILD: return none
   else:
-   if arm.p_n==0: return false
+   if arm.p_n==0: return none
    for pid in arm.p_s..arm.p_s+arm.p_n:
     p=sm.ctx.pats[pid]
+    if p.kind==PK_RANGE:
+     low,span,mode=p.range_bounds(types.signed(ty))
+     patterns.push(Pattern{bits=low arm=i =span =mode})
+     ranged=true
+     continue
     extended=if p.neg: 0-p.ival else: p.ival
     if p.kind==PK_VAR:
      info=sm.pinfo[pid]
-     if !info.is_const||info.is_str||p.b_n!=0||info.b_n!=0: return false
+     if !info.is_const||info.is_str||p.b_n!=0||info.b_n!=0: return none
      extended=info.vid
-    elif p.is_bool||!(p.kind in PK_INT,PK_CHAR): return false
-    bits=types.integer_key(ty,extended) else: return false
-    points.push(Point{=bits arm=i})
- points.sort_by_key(|p|p.bits)
- for i in 1..points.len:
-  if points[i-1].bits==points[i].bits: return false
- true
+    elif p.is_bool||!(p.kind in PK_INT,PK_CHAR): return none
+    patterns.push(Pattern{bits=extended arm=i mode=1})
+ if ranged: return true
+ for i in 0..patterns.len:
+  bits=types.integer_key(ty,patterns[i].bits) else: return none
+  patterns[i].bits=bits
+ patterns.sort_by_key(|p|p.bits)
+ for i in 1..patterns.len:
+  if patterns[i-1].bits==patterns[i].bits: return none
+ false
+
+// A signed subject is sign-extended before unsigned subtraction. The
+// inclusive span then works across zero without forming an upper bound.
+_contains(b *Builder,p Pattern,key uint,loc ir.SourceLoc) uint uses alloc:
+ if p.mode!=1: return b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=(p.mode==2) as uint =loc})
+ low=b.m.add(ir.Inst{op=ir.LIT ty=types.U64 x=p.bits =loc})
+ if p.span==0: return b.m.add(ir.Inst{op=ir.EQ ty=types.BOOL x=key y=low =loc})
+ offset=b.m.add(ir.Inst{op=ir.SUB ty=types.U64 x=key y=low =loc})
+ span=b.m.add(ir.Inst{op=ir.LIT ty=types.U64 x=p.span =loc})
+ b.m.add(ir.Inst{op=ir.LE ty=types.BOOL x=offset y=span =loc})
+
+// Overlaps choose the first arm in source order. A miss passes the
+// evaluated subject to the next test through a block parameter.
+_tests(b *Builder,value uint,patterns const []Pattern,tests *Vec<Test>,loc ir.SourceLoc) uses alloc:
+ key=value
+ if b.m.code[value].ty!=types.U64: key=b.m.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=value =loc})
+ for i,p in patterns:
+  if i!=0:
+   next=b.begin([types.U64])
+   key=b.m.blocks[next].first
+  condition=_contains(b,p,key,loc)
+  tests.push(Test{block=b.block subject=key =condition})
 
 _arm_value(b *Builder,arm MatchArm,ty byte) ?uint uses alloc mem:
  if arm.b_n==0: return none
@@ -53,14 +85,16 @@ _arm_value(b *Builder,arm MatchArm,ty byte) ?uint uses alloc mem:
 _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc) ?uint uses alloc mem:
  ty=mirv2_bridge_expr.scalar(b.sm.einfo[scrut].ty)
  if !types.integer(ty): return none
- use points=vec.with_cap<Point>(count)
- if !_points(b,ty,first,count,&points): return none
+ use patterns=vec.with_cap<Pattern>(count)
+ ranged=_patterns(b,ty,first,count,&patterns) else: return none
  value=mirv2_bridge_expr.lower(b,scrut) else: return none
  if b.m.code[value].ty!=ty: return none
  valued=wanted!=types.VOID
  // Every arm starts with a home for operands evaluated before the switch.
  if valued: mirv2_bridge_logic.spill(b,loc)
  dispatch=b.block
+ use tests=Vec<Test>{}
+ if ranged: _tests(b,value,patterns[..],&tests,loc)
  before=b.initialized.len
  use targets=vec.with_cap<Target>(count)
  for i in 0..count:
@@ -75,9 +109,14 @@ _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc)
   targets.push(Target{=entry end=b.block =result})
   b.initialized.len=before
  // A lone wildcard still evaluates the subject and opens a scope, but needs no switch.
- if count>1:
-  use cases=vec.with_cap<ir.SwitchCase>(points.len)
-  for p in points:
+ if ranged:
+  for i,t in tests:
+   hit=targets[patterns[i].arm].entry
+   if i+1==tests.len: b.branch(t.block,t.condition,hit,targets[count-1].entry,loc)
+   else: b.branch(t.block,t.condition,hit,tests[i+1].block,loc,no_args=[t.subject])
+ elif count>1:
+  use cases=vec.with_cap<ir.SwitchCase>(patterns.len)
+  for p in patterns:
    cases.push(ir.SwitchCase{bits=p.bits edge=b.m.edge(targets[p.arm].entry,[])})
   fallback=b.m.edge(targets[count-1].entry,[])
   term=b.m.switch_term(value,cases[..],fallback,loc)

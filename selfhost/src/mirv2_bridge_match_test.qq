@@ -201,3 +201,32 @@ main() int:
   use other=ir.Mir{}
   assert(!_lower(rejected,&other))
   assert(other.switch_cases.len==0)
+
+test "MirV2 carries a single signed subject through overlapping ranges and points":
+ src=r"key(n i8) i8: n
+main() int:
+ n i8=-1
+ match key(n) {
+  -3..2|7: 11
+  -1..=4: 12
+  _: 13
+ }
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ assert(body.calls.len==1&&body.switch_cases.len==0)
+ first=body.blocks[0].term
+ assert(first.kind==ir.BRANCH&&body.code[first.value].op==ir.LE)
+ assert(first.no.count==1&&body.code[body.args[first.no.first]].op==ir.INT_CAST)
+ second=body.blocks[first.no.target]
+ assert(second.params==1&&body.code[second.first].ty==types.U64)
+ assert(second.term.kind==ir.BRANCH&&second.term.yes.target==first.yes.target)
+ assert(second.term.no.count==1&&body.args[second.term.no.first]==second.first)
+ third=body.blocks[second.term.no.target].term
+ assert(third.kind==ir.BRANCH&&third.yes.target!=first.yes.target&&third.no.count==0)
+ for i,term in [first,third]:
+  check=body.code[term.value]
+  sub=body.code[check.x]
+  assert(check.op==ir.LE&&sub.op==ir.SUB&&sub.ty==types.U64)
+  assert(body.code[sub.y].x==(if i==0: ~2 else: ~0))
+  assert(body.code[check.y].x==(if i==0: 4 else: 5))
