@@ -147,10 +147,11 @@ Conn.close() uses io alloc {keep_alive=false;rbuf.close();stream.close()}
 /// POLL_IN, POLL_HUP and POLL_ERR skip the idle wait.
 /// Malformed query escapes return `badhttp` and end reuse by default. Use `raw_query=true` to check escapes in the
 /// handler and send a 400. Paths, Host and `%00` stay strict.
-/// Use `max_head` to reduce the request head budget through the terminating empty line.
-/// An oversized head returns `badhttp` and ends HTTP reuse. `max_body` stays separate.
-/// A budget outside 1..=65_536 returns `limit` before any socket I/O.
-/// `head_on_limit` is set to true only when a parsed HEAD request exceeds `max_body`.
+/// `max_head` includes the final empty line. Values outside 1..=65_536 return `limit` before any socket I/O.
+/// An oversized head returns `badhttp` and ends HTTP reuse.
+/// A body over `max_body` returns `limit` and ends keep-alive. The reader doesn't drain the body.
+/// You can send a 413 before closing. Use `write_head` if `head_on_limit` is true.
+/// Only a parsed HEAD request over the body limit sets `head_on_limit` to true.
 Conn.read_req(max_body uint,idle_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
  read_timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS,
  raw_query bool=false,ready uint=0,

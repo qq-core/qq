@@ -97,7 +97,8 @@ pkg integer_at(s str,pos *uint,signed bool) ?uint:
   v=v*10+d;p++
  if signed&&v>(if neg: _I64_MIN_MAG else: _I64_MAX_U): return none
  *pos=p;if neg: 0-v else: v
-/// Reads a JSON integer into `uint`. Returns `none` and keeps `pos` on failure.
+/// Reads a JSON integer into `uint` after whitespace. Accepts `0` but rejects leading zeros and both `+` and `-` signs.
+/// Returns `none` and leaves `pos` unchanged on failure, including overflow.
 /// Use `parse_i64` for a minus sign and `parse_f64` for fractions or exponents.
 Parser.parse_u64() ?uint: integer_at(src,&pos,false)
 /// Parses a strict RFC 8259 signed integer into `int` (restores `pos` on error).
