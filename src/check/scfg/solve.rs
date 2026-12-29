@@ -192,8 +192,14 @@ fn check_loans(cfg: &Scfg, st: &State, key: u64, span: ScfgSpan, out: &mut Vec<D
         if d.lifetime() && let Some((closed, inv)) = invalidation(&st.closed).map(|s| (true, s)).or_else(|| invalidation(&st.moved).map(|s| (false, s))) {
             if adjacent_anchor(cfg, st, key, *d) { continue; }
             let kind = if !closed { DIAG_VIEW_MOVED } else if root_kind(tk) == SC_ROOT_TEMP { DIAG_ESCAPE } else { DIAG_VIEW_CLOSED };
-            if kind == DIAG_ESCAPE && !d.conditional
-                && diagnostic_sites::temporary_view(cfg, d.reset_op, (tk, d.origin), inv, None, out) { return; }
+            if kind == DIAG_ESCAPE {
+                if diagnostic_sites::retained_reported(out, tk, inv) { continue; }
+                if !d.conditional
+                    && diagnostic_sites::temporary_view(cfg, d.reset_op, (tk, d.origin), inv, None, out)
+                {
+                    return;
+                }
+            }
             let fault = Diag { owner: tk, ..diag(kind, cfg, d.place, span, d.origin, inv) };
             emit_view_read(cfg, st, key, *d, fault, out); return;
         }

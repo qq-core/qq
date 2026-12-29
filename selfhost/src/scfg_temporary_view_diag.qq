@@ -1,14 +1,24 @@
-// Match the direct local binding to the evaluated temporary and its statement cleanup.
+/// Diagnostic sites for loans of temporaries that expire after a statement.
 import ast: NO
+import safety_util: has_u
+import std/vec
 import scfg_alias: emit_diag
-import scfg_ir.*;import scfg_state: SC_DIAG_TEMP_VIEW
+import scfg_assign: same_site
+import scfg_ir.*
+import scfg_state: SC_DIAG_TEMP_VIEW,ScfgDep,ScfgState,dep_lifetime
 
-pkg report(cfg const *Scfg,drop_no,key uint,origin,closed ScfgSpan,out *Vec<ScfgDiag>,binding uint=NO) bool uses alloc:
- if key_root_kind(key)!=SC_ROOT_TEMP||key_root_only(key)!=key||drop_no==0||drop_no>cfg.ops.len: return false
+_temporary_drop(cfg const *Scfg,drop_no,key uint,closed ScfgSpan) ?ScfgOp:
+ if key_root_kind(key)!=SC_ROOT_TEMP||key_root_only(key)!=key||drop_no==0||drop_no>cfg.ops.len: return none
  drop=cfg.ops[drop_no-1]
- if drop.kind!=SC_DROP||drop.subkind!=2||drop.src!=NO||drop.aux==NO: return false
- if drop.place>=cfg.places.len||cfg.places[drop.place].projection_n!=0: return false
- if drop.span!=origin||drop.span!=closed||place_key(cfg,drop.place)!=key: return false
+ if drop.kind!=SC_DROP||drop.subkind!=2||drop.src!=NO||drop.aux==NO: return none
+ if drop.place>=cfg.places.len||cfg.places[drop.place].projection_n!=0: return none
+ if drop.span!=closed||place_key(cfg,drop.place)!=key: return none
+ drop
+
+// Match the direct local binding to the evaluated temporary and its statement cleanup.
+pkg report(cfg const *Scfg,drop_no,key uint,origin,closed ScfgSpan,out *Vec<ScfgDiag>,binding uint=NO) bool uses alloc:
+ drop=_temporary_drop(cfg,drop_no,key,closed) else return false
+ if drop.span!=origin: return false
  before=drop_no-1;bound=false
  while before>0:
   before--
@@ -26,3 +36,89 @@ pkg report(cfg const *Scfg,drop_no,key uint,origin,closed ScfgSpan,out *Vec<Scfg
    emit_diag(out,SC_DIAG_TEMP_VIEW as byte,cfg.fn_id,key,op.span,origin,ScfgSpan{})
    return true
  false
+
+// Attribute the expired view only when one evaluated call argument carries this exact loan.
+pkg retained(cfg const *Scfg,st const *ScfgState,drop_no uint,loan ScfgDep,closed ScfgSpan,
+ out *Vec<ScfgDiag>) bool uses alloc:
+ if key_root_kind(loan.place)!=SC_ROOT_LOCAL: return false
+ drop=_temporary_drop(cfg,drop_no,loan.target,closed) else return false
+ for i..out.len:
+  d=out[i]
+  if _call_expiry(d,loan.target,closed)&&d.origin==loan.origin:
+   _remove_expired_reads(out,loan.target,closed)
+   return true
+ producer=drop_no-1
+ while producer>0:
+  producer--
+  op=cfg.ops[producer]
+  if op.dst==drop.place&&op.origin_expr==drop.aux: break
+ first=cfg.ops[producer]
+ if first.dst!=drop.place||first.origin_expr!=drop.aux: return false
+ call ?ScfgSpan=none
+ for i in producer+1..drop_no-1:
+  op=cfg.ops[i]
+  matched=false
+  for j.._arg_count(cfg,op):
+   key=place_key(cfg,cfg.values[op.aux+j])
+   if key==loan.place: continue
+   for d in st.deps:
+    if d.place==key&&d.target==loan.target&&d.origin==loan.origin&&dep_lifetime(d):
+     matched=true
+     break
+   if matched: break
+  if matched:
+   if call!=none: return false
+   call=op.span
+ if call==none: call=_lowered_argument(cfg,producer+1,drop_no-1,drop.place,first.span,loan.origin)
+ site=call else return false
+ _remove_expired_reads(out,loan.target,closed)
+ emit_diag(out,SC_DIAG_TEMP_VIEW as byte,cfg.fn_id,loan.target,site,loan.origin,closed)
+ true
+
+_arg_count(cfg const *Scfg,op ScfgOp) uint:
+ if op.kind==SC_CALL&&op.aux<=cfg.values.len&&op.target<=cfg.values.len-op.aux: op.target else: 0
+
+// A later operand can branch and release earlier argument slots. Follow the
+// evaluated operand from this owner. A point and a range can name the same source.
+_lowered_argument(cfg const *Scfg,start,stop,owner uint,born,origin ScfgSpan) ?ScfgSpan uses alloc:
+ use values=vec.new<uint>()
+ values.push(owner)
+ call ?ScfgSpan=none
+ for i in start..stop:
+  op=cfg.ops[i]
+  for j.._arg_count(cfg,op):
+   slot=cfg.values[op.aux+j]
+   if has_u(&values,slot)&&(slot!=owner||same_site(born,origin)):
+    if call!=none: return none
+    call=op.span
+    break
+  if same_site(op.span,origin)&&(op.kind in SC_COPY,SC_BORROW,SC_CALL)&&op.dst<cfg.places.len:
+   d=cfg.places[op.dst]
+   if d.root_kind==SC_ROOT_TEMP&&d.projection_n==0&&(has_u(&values,op.src)||has_u(&values,op.place))&&!has_u(&values,op.dst):
+    values.push(op.dst)
+ call
+
+_call_expiry(d ScfgDiag,owner uint,closed ScfgSpan) bool:
+ d.kind==SC_DIAG_TEMP_VIEW&&d.place==owner&&closed!=ScfgSpan{}&&d.invalidation==closed
+
+// A read can rebind the source span of a copied loan. The temporary key still identifies its owner.
+pkg retained_reported(out const *Vec<ScfgDiag>,owner uint,closed ScfgSpan) bool:
+ for d in *out:
+  if _call_expiry(d,owner,closed): return true
+ false
+
+_expiry_read(d ScfgDiag) bool: d.kind==SC_DIAG_ESCAPE&&d.place!=d.owner
+
+// Non-final operands stage their diagnostics before adding them to the shared list.
+pkg redundant_expiry_read(out const *Vec<ScfgDiag>,d ScfgDiag) bool:
+ _expiry_read(d)&&retained_reported(out,d.owner,d.invalidation)
+
+// A join can be replayed before the branch that drops the temporary.
+_remove_expired_reads(out *Vec<ScfgDiag>,owner uint,closed ScfgSpan):
+ n=0
+ for i..out.len:
+  d=out[i]
+  if _expiry_read(d)&&d.owner==owner&&d.invalidation==closed: continue
+  if i!=n: out[n]=d
+  n++
+ out.truncate(n)

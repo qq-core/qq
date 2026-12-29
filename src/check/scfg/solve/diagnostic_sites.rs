@@ -3,14 +3,19 @@ use super::*;
 
 pub(super) const DIAG_TEMP_VIEW: u8 = 62;
 
+fn temporary_drop(cfg: &Scfg, drop_no: u32, key: u64, closed: ScfgSpan) -> Option<(&ScfgOp, &[ScfgOp])> {
+    if root_kind(key) != SC_ROOT_TEMP || root_only(key) != key { return None; }
+    let (drop, before) = cfg.ops.get(..drop_no as usize)?.split_last()?;
+    (drop.kind == SC_DROP && drop.subkind == 2 && drop.src == SC_NO && drop.aux != SC_NO
+        && cfg.places.get(drop.place as usize).is_some_and(|p| p.projection_len == 0)
+        && drop.span == closed && place_key(cfg, drop.place) == key).then_some((drop, before))
+}
+
 // Match the direct local binding to the evaluated temporary and its statement cleanup.
 pub(super) fn temporary_view(cfg: &Scfg, drop_no: u32, (key, origin): (u64, ScfgSpan),
                             closed: ScfgSpan, binding: Option<u64>, out: &mut Vec<Diag>) -> bool {
-    if root_kind(key) != SC_ROOT_TEMP || root_only(key) != key { return false; }
-    let Some((drop, before)) = cfg.ops.get(..drop_no as usize).and_then(|ops| ops.split_last()) else { return false };
-    if drop.kind != SC_DROP || drop.subkind != 2 || drop.src != SC_NO || drop.aux == SC_NO
-        || !cfg.places.get(drop.place as usize).is_some_and(|p| p.projection_len == 0)
-        || drop.span != origin || drop.span != closed || place_key(cfg, drop.place) != key { return false; }
+    let Some((drop, before)) = temporary_drop(cfg, drop_no, key, closed) else { return false; };
+    if drop.span != origin { return false; }
     let mut prior = before.iter().rev().take_while(|op| op.block == drop.block);
     if !prior.any(|op| {
         op.kind == SC_BORROW && op.subkind == 0 && op.flags == 1 && op.span == origin
@@ -22,6 +27,77 @@ pub(super) fn temporary_view(cfg: &Scfg, drop_no: u32, (key, origin): (u64, Scfg
         else { return false };
     emit(out, diag(DIAG_TEMP_VIEW, cfg, key, producer.span, origin, ScfgSpan::default()));
     true
+}
+
+// Attribute the expired view only when one evaluated call argument carries this exact loan.
+pub(super) fn retained_temporary(cfg: &Scfg, st: &State, drop_no: u32, loan: Dep,
+                                 closed: ScfgSpan, out: &mut Vec<Diag>) -> bool {
+    if root_kind(loan.place) != SC_ROOT_LOCAL { return false; }
+    let Some((drop, before)) = temporary_drop(cfg, drop_no, loan.target, closed) else { return false; };
+    if out.iter().any(|d| call_expiry(d, loan.target, closed) && d.origin == loan.origin) {
+        remove_expired_reads(out, loan.target, closed);
+        return true;
+    }
+    let Some(producer) = before.iter().rposition(|op| op.dst == drop.place && op.origin_expr == drop.aux)
+        else { return false; };
+    let ops = &before[producer + 1..];
+    let mut call = None;
+    for op in ops {
+        if argument_places(cfg, op).iter().any(|&slot| {
+            let key = place_key(cfg, slot);
+            key != loan.place && st.deps.iter().any(|d| d.place == key && d.target == loan.target
+                && d.origin == loan.origin && d.lifetime())
+        }) && call.replace(op.span).is_some() { return false; }
+    }
+    let Some(call) = call.or_else(|| lowered_argument(cfg, ops, drop.place, before[producer].span, loan.origin))
+        else { return false; };
+    remove_expired_reads(out, loan.target, closed);
+    emit(out, diag(DIAG_TEMP_VIEW, cfg, loan.target, call, loan.origin, closed));
+    true
+}
+
+fn argument_places<'a>(cfg: &'a Scfg, op: &ScfgOp) -> &'a [u32] {
+    if op.kind != SC_CALL { return &[]; }
+    let start = op.aux as usize;
+    cfg.values.get(start..start.saturating_add(op.target as usize)).unwrap_or_default()
+}
+
+// A later operand can branch and release earlier argument slots. Follow the
+// evaluated operand from this owner. A point and a range can name the same source.
+fn lowered_argument(cfg: &Scfg, ops: &[ScfgOp], owner: u32, born: ScfgSpan, origin: ScfgSpan) -> Option<ScfgSpan> {
+    let mut values = vec![owner];
+    let mut call = None;
+    for op in ops {
+        if argument_places(cfg, op).iter().any(|slot| values.contains(slot) && (*slot != owner || same_site(born, origin)))
+            && call.replace(op.span).is_some() { return None; }
+        if same_site(op.span, origin) && matches!(op.kind, SC_COPY | SC_BORROW | SC_CALL)
+            && cfg.places.get(op.dst as usize).is_some_and(|p| p.root_kind == SC_ROOT_TEMP && p.projection_len == 0)
+            && (values.contains(&op.src) || values.contains(&op.place)) && !values.contains(&op.dst) {
+            values.push(op.dst);
+        }
+    }
+    call
+}
+
+fn call_expiry(d: &Diag, owner: u64, closed: ScfgSpan) -> bool {
+    d.kind == DIAG_TEMP_VIEW && d.place == owner && closed != ScfgSpan::default() && d.invalidation == closed
+}
+
+// A read can rebind the source span of a copied loan. The temporary key still identifies its owner.
+pub(super) fn retained_reported(out: &[Diag], owner: u64, closed: ScfgSpan) -> bool {
+    out.iter().any(|d| call_expiry(d, owner, closed))
+}
+
+fn expiry_read(d: &Diag) -> bool { d.kind == DIAG_ESCAPE && d.place != d.owner }
+
+// Non-final operands stage their diagnostics before adding them to the shared list.
+pub(super) fn redundant_expiry_read(out: &[Diag], d: &Diag) -> bool {
+    expiry_read(d) && retained_reported(out, d.owner, d.invalidation)
+}
+
+// A join can be replayed before the branch that drops the temporary.
+fn remove_expired_reads(out: &mut Vec<Diag>, owner: u64, closed: ScfgSpan) {
+    out.retain(|d| !(expiry_read(d) && d.owner == owner && d.invalidation == closed));
 }
 
 fn same_send_call(d: &Diag, call: ScfgSpan) -> bool {
@@ -39,7 +115,18 @@ fn emit_grouped(out: &mut Vec<Diag>, d: Diag, exact: bool) {
         return;
     }
     if d.kind == DIAG_TEMP_VIEW {
-        if !out.contains(&d) { out.push(d); }
+        let mut at = out.len();
+        for (i, row) in out.iter().enumerate() {
+            if *row == d { return; }
+            // Call evaluation and statement cleanup visit operands in opposite orders.
+            if at == out.len() && d.invalidation.line != 0 && row.kind == d.kind
+                && row.invalidation == d.invalidation
+                && (d.primary.start, d.origin.start) < (row.primary.start, row.origin.start)
+            {
+                at = i;
+            }
+        }
+        out.insert(at, d);
         return;
     }
     // Separate cells and ownership errors can share a source line.

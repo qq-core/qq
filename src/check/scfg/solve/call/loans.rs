@@ -87,6 +87,7 @@ pub(super) fn arguments(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, sum:
         }
         check_read(cfg, st, pid, op.span, true, &mut rows);
         for mut row in rows.drain(..) {
+            if diagnostic_sites::redundant_expiry_read(out, &row) { continue; }
             if row.kind == DIAG_VIEW_MUT && sibling(c, cfg, st, op, pid, &row) {
                 row.kind = DIAG_ALIAS_MUT;
             }
@@ -212,7 +213,8 @@ pub(in super::super) fn escape(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, 
     } else if !(op.kind == SC_DROP && st.deps.iter().find(|d|
         d.lifetime() && root_only(d.target) == key && root_kind(d.place) != SC_ROOT_TEMP)
         .is_some_and(|d| d.target == key && d.origin == origin && !d.conditional
-            && diagnostic_sites::temporary_view(cfg, st.current_op, (key, origin), op.span, Some(d.place), out))) {
+            && (diagnostic_sites::temporary_view(cfg, st.current_op, (key, origin), op.span, Some(d.place), out)
+                || diagnostic_sites::retained_temporary(cfg, st, st.current_op, *d, op.span, out)))) {
         emit(out, diag(DIAG_ESCAPE, cfg, key, op.span, origin, op.span));
     }
 }

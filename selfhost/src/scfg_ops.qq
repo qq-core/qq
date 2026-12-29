@@ -94,8 +94,9 @@ pkg check_loans(cfg const *Scfg, st const *ScfgState, k uint, sp ScfgSpan, out *
     if tci!=NO:
      dkind=if key_root_kind(tk)==SC_ROOT_TEMP: SC_DIAG_ESCAPE as byte else: SC_DIAG_VIEW_CLOSED as byte
      inv=st.closed[tci].span
-     if dkind==SC_DIAG_ESCAPE && d.gen>=2 && (d.flags&2)==0:
-      if scfg_temporary_view_diag.report(cfg,d.gen-1,tk,d.origin,inv,out): return
+     if dkind==SC_DIAG_ESCAPE:
+      if scfg_temporary_view_diag.retained_reported(out,tk,inv): continue
+      if d.gen>=2&&(d.flags&2)==0&&scfg_temporary_view_diag.report(cfg,d.gen-1,tk,d.origin,inv,out): return
      scfg_drop_mut.emit_view(cfg,st.current_op,k,d,dkind,sp,inv,out)
     else:
      inv=st.moved[tmi].span
