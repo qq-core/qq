@@ -180,3 +180,26 @@ test "canceling an async I/O deadline allows its slot to be reused":
  rt.run()?
  assert(canceled.as_ref().load()==1&&canceled.strong_count()==1)
  assert(reused.as_ref().load()==1&&reused.strong_count()==1&&rt.active_count()==0)
+
+struct _Across: hits par.Shared<sync.Atomic>,id uint
+
+_Across.poll(t Turn<_Across>) Step uses alloc sync:
+ n=hits.as_ref().inc()
+ assert(n==id)
+ if id==0:
+  // Grow with both turns live. Cancel the next head, then reuse its slot.
+  stale=t.spawn(_Across{hits=hits.clone() id=99})
+  _=t.spawn(_Across{hits=hits.clone() id=66})
+  t.cancel(stale)
+  _=t.spawn(_Across{hits=hits.clone() id=65})
+  t.cancel(stale)
+  id=64
+  return ready()
+ done()
+
+test "growing the ready queue keeps the current turn ahead of new and replaced slots":
+ hits=par.shared(sync.atomic(0))
+ rt=runtime<_Across>()
+ for id..64: _=rt.spawn(_Across{hits=hits.clone() =id})
+ rt.run()?
+ assert(hits.as_ref().load()==67&&rt.active_count()==0&&hits.strong_count()==1)
