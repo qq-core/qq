@@ -62,10 +62,11 @@ _input(use v *View,e Expr) ?Binding:
   if at<=pos: return b
  none
 
-_byte_element(use v *View,ty uint) bool:
+_byte_element(use v *View,ty uint,indexed bool=false) bool:
  if ty>=tree.tys.len: return false
  elem=tree.tys[ty]
- elem.kind==TE_NAMED&&elem.s in "byte","u8"&&!view_names.type_parameter(v,elem.s)
+ if elem.kind!=TE_NAMED||!(elem.s in "byte","u8")||view_names.type_parameter(v,elem.s): return false
+ !indexed||!view_type_scope.parameter_in(tree,&idx,elem.s)
 
 // A generic parameter may denote a different scalar or record. Bind the
 // result while the callee still resolves in its original scope.
@@ -97,17 +98,47 @@ _field_type(use v *View,e Expr) uint:
 const _TEXT byte=0
 const _BYTES byte=1
 const _BOOLEAN byte=2
+const _RAW_INDEX byte=3
 
 _is_bool(ctx const *Ctx,ty uint) bool:
  ty<ctx.tys.len&&ctx.tys[ty].kind==TE_NAMED&&ctx.tys[ty].s=="bool"
 
-// A call or field may settle whether a slot needs bytes or a Boolean spelling.
+_byte_type(use v *View,ty uint,sliced,indexed bool) bool:
+ if ty>=tree.tys.len: return false
+ t=tree.tys[ty]
+ if t.kind==TE_NAMED:
+  if t.s!="bytes"||view_names.type_parameter(v,t.s): return false
+  return !indexed||!view_type_scope.parameter_in(tree,&idx,t.s)
+ (t.kind==TE_SLICE||sliced&&t.kind==TE_ARRAY)&&_byte_element(v,t.a,indexed)
+
+// Python indexes from the end when given a negative index.
+_nonnegative_index(use v *View,id uint,alias bool) bool:
+ e=tree.exprs[id]
+ if e.kind in EK_INT,EK_CHAR: return true
+ if alias||e.kind!=EK_IDENT: return false
+ b=v.binding(e.s) else return false
+ if _integer_type(v,b.ty,true)!=_UNSIGNED_INT: return false
+ !view_type_scope.parameter_in(tree,&idx,tree.tys[b.ty].s)
+
+// Walk projections back to their declared type before deciding how to format a slot.
 _slot_kind(use v *View,id uint,check_bool bool=false) byte:
  with tree
- sliced=false;alias=false
+ sliced=false
+ alias=false
+ indexes=0
+ bounds=true
  for _..16:
   e=exprs[id]
-  if e.kind==EK_SLICE {sliced=true;id=e.a;continue}
+  if e.kind==EK_SLICE:
+   sliced=true
+   id=e.a
+   continue
+  if e.kind==EK_INDEX:
+   if e.flag: return _TEXT
+   if lang==PY&&bounds&&!_nonnegative_index(v,e.b,alias): bounds=false
+   indexes++
+   id=e.a
+   continue
   ty=NO
   if e.kind==EK_IDENT:
    binding=if alias: _input(v,e) else: v.binding(e.s)
@@ -116,7 +147,7 @@ _slot_kind(use v *View,id uint,check_bool bool=false) byte:
    if ty==NO&&b.has_initial&&b.initial<id:
     id=b.initial;alias=true;continue
   elif e.kind==EK_CAST: ty=e.a
-  elif sliced&&e.kind==EK_ARRAY&&e.b>0:
+  elif sliced&&indexes==0&&e.kind==EK_ARRAY&&e.b>0:
    first=exprs[ids[e.a]]
    return if first.kind==EK_CHAR||first.kind==EK_CAST&&_byte_element(v,first.a): _BYTES else: _TEXT
   elif alias: return _TEXT
@@ -124,16 +155,17 @@ _slot_kind(use v *View,id uint,check_bool bool=false) byte:
    di=view_names.declaration(v,e)
    if di==NO: return _TEXT
    f=&fndecls[di];ret=f.ret
-   if f.tp_n==0&&f.rtp_n==0: ty=ret
-   if check_bool&&!sliced&&_is_bool(tree,ret)&&local_result(v,e,di)!=NO: return _BOOLEAN
+   if f.tp_n==0&&f.rtp_n==0: ty=if indexes==0: ret else: local_result(v,e,di)
+   if check_bool&&!sliced&&indexes==0&&_is_bool(tree,ret)&&local_result(v,e,di)!=NO: return _BOOLEAN
   elif e.kind==EK_FIELD:
    ty=_field_type(v,e)
-   if check_bool&&!sliced&&_is_bool(tree,ty): return _BOOLEAN
-  if ty>=tys.len: return _TEXT
-  t=tys[ty]
-  if t.kind==TE_NAMED:
-   return if t.s=="bytes"&&!view_names.type_parameter(v,t.s): _BYTES else: _TEXT
-  return if (t.kind==TE_SLICE||sliced&&t.kind==TE_ARRAY)&&_byte_element(v,t.a): _BYTES else: _TEXT
+   if check_bool&&!sliced&&indexes==0&&_is_bool(tree,ty): return _BOOLEAN
+  if sliced&&indexes>0: return _TEXT
+  for _..indexes:
+   if ty>=tys.len||!(tys[ty].kind in TE_ARRAY,TE_SLICE): return _TEXT
+   ty=tys[ty].a
+  if !_byte_type(v,ty,sliced,indexes>0): return _TEXT
+  return if bounds: _BYTES else: _RAW_INDEX
  _TEXT
 
 _bytes(use v *View,id uint) bool: _slot_kind(v,id)==_BYTES
@@ -172,7 +204,7 @@ _python_slot(use v *View,id uint,s str,kind byte) uses alloc:
 
 const _UNTYPED_INT=1;const _SIGNED_INT=2;const _UNSIGNED_INT=3
 
-_go_int_type(use v *View,ty uint,local bool) uint:
+_integer_type(use v *View,ty uint,local bool) uint:
  if ty>=tree.tys.len: return 0
  t=tree.tys[ty]
  if t.kind!=TE_NAMED||local&&view_names.type_parameter(v,t.s): return 0
@@ -192,10 +224,10 @@ _constant_int(use v *View,id uint,budget *uint,local bool=true) uint:
   for i..decls.len:
    d=decls[i]
    if d.kind!=DK_CONST||d.name!=e.s: continue
-   if d.ty!=NO: return _go_int_type(v,d.ty,false)
+   if d.ty!=NO: return _integer_type(v,d.ty,false)
    return _constant_int(v,d.val,budget,false)
  elif e.kind==EK_CAST:
-  if _constant_int(v,e.b,budget,local)!=0: return _go_int_type(v,e.a,local)
+  if _constant_int(v,e.b,budget,local)!=0: return _integer_type(v,e.a,local)
  elif e.kind==EK_UNARY&&e.a in UO_NEG,UO_BNOT: return _constant_int(v,e.b,budget,local)
  elif e.kind==EK_BINARY&&e.a>=BO_OR:
   a=_constant_int(v,e.b,budget,local);if a==0: return 0
@@ -315,6 +347,7 @@ _python_format(use v *View,e Expr,kinds []byte) uses alloc:
    if !binary&&!_ascii(tree,id): binary=true
   else:
    kind=_slot_kind(v,id,s.len==0)
+   if kind==_RAW_INDEX {raw=true;return}
    kinds[i]=kind
    if kind==_BYTES: binary=true
  if binary {_buffer(v,e,kinds);return}

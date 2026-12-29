@@ -47,6 +47,7 @@ _plain(value uint) str.Buf uses alloc:
   for (const eol of ['\n', '\r\n']) {
     checkProjection(source.replaceAll('\n', eol), read, preview, style)
     checkBooleanResults(read, preview, style, eol)
+    checkIndexedSlots(read, preview, style, eol)
     if (style !== 2) checkSignedConstants(read, preview, style, eol)
     checkWideLiterals(read, preview, style, eol)
   }
@@ -259,4 +260,74 @@ mask() uses alloc: f"{65:c}{9007199254741057:c}"
   assert.equal(link.length, 1)
   assert.equal(link[0].value, 'active')
   assert.equal(view.lines[view.text.slice(0, link[0].at).split('\n').length - 1], 3)
+}
+
+function checkIndexedSlots(read, preview, style, eol) {
+  const source = `import std/str
+struct Packet: payload bytes[1]
+_reuse(chunks bytes[1]) bytes[1]: chunks
+_indexed(chunks bytes[1], rows [][]u8, words []str, codes []byte, grid bytes[1][1], packet Packet) str.Buf uses alloc:
+ same=chunks[0]
+ f"π{chunks[0]}|{rows[0]}|{words[0]}|{codes[0]}|{grid[0][0]}|{packet.payload[0]}|{_reuse(chunks)[0]}|{same}"
+_shadow<bytes>(words bytes[1]) str.Buf uses alloc: f"{words[0]}"
+_carry<bytes>(words bytes[1]) bytes[1]: words
+_generic_result(words str[1]) str.Buf uses alloc: f"{_carry<str>(words)[0]}"
+_inferred_result(words str[1]) str.Buf uses alloc:
+ copy=_carry<str>(words)
+ f"{copy[0]}"
+`.replaceAll('\n', eol)
+  const { sites, ...view } = read(source, style)
+  const { text, lines } = view
+  assert.ok(!view.paused && !view.mixed, text)
+  assert.deepEqual(preview(source, style), view)
+  assert.deepEqual(read(source, style), { ...view, sites })
+  for (const [marker, name] of [
+    ['chunks[0]}', 'chunks'], ['rows[0]}', 'rows'], ['words[0]}', 'words'], ['codes[0]}', 'codes'],
+    ['grid[0][0]}', 'grid'], ['packet.payload[0]}', 'packet'], ['payload[0]}', 'payload'],
+    ['_reuse(chunks)[0]', '_reuse'], ['chunks)[0]}', 'chunks'], ['same}', 'same'],
+  ]) {
+    const start = source.indexOf(marker)
+    const links = sites.filter(site => site.symbol && site.start === start)
+    assert.equal(links.length, 1, marker)
+    const { at, value } = links[0]
+    assert.equal(value, name, marker)
+    assert.equal(text.slice(at, at + value.length), value)
+    assert.equal(lines[text.slice(0, at).split('\n').length - 1], source.slice(0, start).split('\n').length)
+  }
+  if (style === 1) {
+    assert.ok(text.includes('bytes(chunks[0]) + b"|" + bytes(rows[0])'), text)
+    assert.ok(text.includes('f"{words[0]}".encode() + b"|" + f"{codes[0]}".encode()'), text)
+    const bytes = ['grid[0][0]', 'packet.payload[0]', '_reuse(chunks)[0]', 'same']
+    assert.ok(text.includes(bytes.map(value => `bytes(${value})`).join(' + b"|" + ')), text)
+    assert.ok(text.includes('return f"{words[0]}"'), text)
+  } else if (style === 2) {
+    assert.ok(text.includes('0xcf, 0x80, ...chunks[0], 0x7c, ...rows[0]'), text)
+    const encoded = ['words[0]', 'codes[0]'].map(value => '...new TextEncoder().encode(`${' + value + '}`)')
+    assert.ok(text.includes(encoded.join(', 0x7c, ')), text)
+    const bytes = ['...grid[0][0]', '...packet.payload[0]', '..._reuse(chunks)[0]', '...same']
+    assert.ok(text.includes(bytes.join(', 0x7c, ')), text)
+    assert.ok(text.includes('return `${words[0]}`'), text)
+  } else {
+    const format = 'fmt.Sprintf("π%s|%s|%v|%v|%s|%s|%s|%s", '
+    const args = [
+      'chunks[0]', 'rows[0]', 'words[0]', 'codes[0]', 'grid[0][0]', 'packet.payload[0]', '_reuse(chunks)[0]', 'same',
+    ]
+    assert.ok(text.includes(format + args.join(', ') + ')'), text)
+    assert.ok(text.includes('fmt.Sprintf("%v", words[0])'), text)
+  }
+  const genericRow = source.slice(0, source.indexOf('_generic_result(')).split('\n').length
+  const generic = text.split('\n').filter((line, i) => lines[i] === genericRow && line.includes('_carry')).join(' ')
+  assert.match(generic, /_carry[^(]*\(words\)\[0\]/)
+  assert.doesNotMatch(generic, /Uint8Array|bytes\(|%s/)
+  const inferred = text.split('\n').find(line => line.includes('copy[0]'))
+  assert.ok(inferred, text)
+  assert.doesNotMatch(inferred, /Uint8Array|bytes\(|%s/)
+
+  const signed = 'signed(parts []bytes, i int) str.Buf uses alloc: f"π{parts[i]}!"' + eol
+  const { sites: signedSites, ...signedView } = read(signed, style)
+  assert.deepEqual(preview(signed, style), signedView)
+  assert.equal(!!signedView.mixed, style === 1, signedView.text)
+  const part = signedSites.find(site => site.start === signed.indexOf('parts[i]'))
+  assert.equal(part?.value, 'parts')
+  assert.equal(signedView.lines[signedView.text.slice(0, part.at).split('\n').length - 1], 1)
 }
