@@ -165,6 +165,7 @@ emit_start(a *Asm,main_pos,argc_off,used uint,need_cap,has_trap bool,start uint=
  if a.need_signal: x64_linux_signal.main_stack(a,argc_off+16)
  if start!=ast.NO: x64_elf_start.x64(a,main_pos,start)
  else:
+  if a.linux_cache_off!=0: x64_linux_alloc.initial_cache_enter(a,a.linux_cache_off)
   a.call_pos(main_pos)
   a.mov_rr(RDI,RAX);sys(a,SYS_EXIT_GROUP);a.ud2()
  p
@@ -188,15 +189,17 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
  threading=linux_slab.threading(hosted,rt_bit(used,RT_TH_SPAWN));has_threads=threading==.workers
  heap_off = if need_heap: pool.align_u(heap_base, 64) else: 0
  mt_off = if need_heap && has_threads: heap_off + x64_linux_alloc.MT_OFF_REL else: ast.NO
+ main_cache=mt_off!=ast.NO&&need_free
+ a.linux_cache_off=if main_cache: mt_off else: 0
  need_fmt = rt_bit(used, RT_REALPATH) || rt_bit(used, RT_CHMOD_EXEC) || rt_bit(used, RT_PRINT_U) || rt_bit(used, RT_PRINT_I)
  if need_hs: rpos[RT_HASH_SEED] = x64_rt_sys.emit_hash_seed_linux(a, hs_off)
  trap_pos = if has_trap || need_alloc || need_hs || need_cv_wait_timeout: _emit_trap(a,ro,need_alloc || need_cv_wait_timeout) else: 0
  alloc_trap = if oom_stub != 0: oom_stub else: trap_pos
  lock_slow=if need_heap&&threading!=.single: x64_linux_alloc.emit_lock_slow(a) else: 0
  alloc_pos=if need_alloc:
-  x64_linux_alloc.emit_alloc(a,heap_off,alloc_trap,lock_slow,threading,oom_stub!=0)
+  x64_linux_alloc.emit_alloc(a,heap_off,alloc_trap,lock_slow,threading,main_cache,oom_stub!=0)
  else: 0
- free_pos=if need_free: x64_linux_alloc.emit_free(a,heap_off,lock_slow,threading) else: 0
+ free_pos=if need_free: x64_linux_alloc.emit_free(a,heap_off,lock_slow,threading,main_cache) else: 0
  cstr_pos = if need_cstr: emit_cstr(a, RDI, RSI, alloc_pos, trap_pos, 0) else: 0
  fmt_pos = if shared_fmt != 0: shared_fmt elif need_fmt: emit_fmt_u64(a, RDI, RSI) else: 0
  if rt_bit(used, RT_ALLOC): rpos[RT_ALLOC] = alloc_pos

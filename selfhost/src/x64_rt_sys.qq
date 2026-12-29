@@ -289,6 +289,7 @@ _Sync.wake(cnt uint) uint uses alloc:
 _emit_th_spawn(a *Asm, mt_off, free_pos uint) uint uses alloc:
  p = prolog(a, 3, RBX, R12, R13, 0)
  map_len=linux_abi.thread_map(a.need_signal)
+ has_cache=mt_off!=ast.NO&&free_pos!=0
  a.mov_rr(R12, RDI); a.mov_rr(R13, RSI)
  a.test_(R12, R12); j_null = a.jcc_rel32(CC_E)
  a.mov_ri64(RDI,0);a.mov_ri64(RSI,map_len);a.mov_ri64(RDX,3)
@@ -303,7 +304,9 @@ _emit_th_spawn(a *Asm, mt_off, free_pos uint) uint uses alloc:
  sys(a, _SYS_MPROTECT); a.test_(RAX, RAX); j_guard = a.jcc_rel32(CC_NE)
  if mt_off != ast.NO:
   lea_glob(a, RCX, mt_off)
-  a.load(RAX, RCX, 0, 4); a.test_(RAX, RAX); j_mt = a.jcc_rel32(CC_NE)
+  a.load(RAX,RCX,0,4)
+  if has_cache: x64_linux_alloc.initial_cache_spawn(a,mt_off,map_len)
+  a.test_(RAX,RAX);j_mt=a.jcc_rel32(CC_NE)
   a.mov_ri64(RAX, 1); a.store(RCX, 0, RAX, 4)
   a.patch_here(j_mt)
  a.mov_ri64(RDI, _CLONE_FLAGS); a.lea(RSI, RBX, -16) // child_sp (16B aligned)
@@ -332,9 +335,9 @@ _emit_th_spawn(a *Asm, mt_off, free_pos uint) uint uses alloc:
   a.patch_here(ok)
   a.mov_ri64(RAX,linux_abi.THREAD_STARTED);a.store(RBX,0,RAX,8)
   a.mov_rr(RDI,RBX);a.mov_ri64(RSI,linux_abi.FUTEX_WAKE);a.mov_ri64(RDX,1);sys(a,_SYS_FUTEX)
- if free_pos != 0: x64_linux_alloc.cache_enter(a, mt_off)
+ if has_cache: x64_linux_alloc.cache_enter(a,mt_off)
  a.mov_ri64(RBP, 0); a.pop(RAX); a.pop(RDI); a.call_r(RAX)
- if free_pos != 0: x64_linux_alloc.cache_leave(a, mt_off, free_pos)
+ if has_cache: x64_linux_alloc.cache_leave(a,mt_off,free_pos)
  _exit_child(a)
  p
 
