@@ -250,6 +250,36 @@ def check_effect_fix_payload(stage0, selfhost, folder):
         raise AssertionError(selfhost_fixes)
 
 
+def check_forwarded_signature(compilers, folder):
+    path = folder / "main.qq"
+    path.write_text("""apply(cb Fn() uint uses io net) uint uses ..cb: cb()
+ignore(a,b Fn() uint uses io net) uint uses alloc ..a ..b: 0
+plain() uint uses io: 9
+pure() uint: 0
+""", encoding="utf-8")
+    expected = {"apply": ["..cb"], "ignore": ["alloc", "..a", "..b"], "plain": ["io"], "pure": []}
+
+    def sigs(driver, *flags):
+        result = subprocess.run([driver, "sigs", *flags, path.name], cwd=folder, text=True,
+                                env={"QQ_STD": str(ROOT / "std"), "QQ_NO_CACHE": "1"},
+                                capture_output=True, timeout=30)
+        if result.returncode or result.stderr:
+            raise AssertionError((driver, flags, result))
+        return result.stdout
+
+    for driver in compilers:
+        text = {line.split("(", 1)[0]: line for line in sigs(driver).splitlines() if "(" in line}
+        doc = json.loads(sigs(driver, "--json"))
+        fns = {fn["name"]: fn for module in doc["modules"] for fn in module.get("fns", [])}
+        for name, effects in expected.items():
+            actual = fns[name].get("effects", fns[name].get("uses", []))
+            if actual != effects:
+                raise AssertionError((driver, name, effects, actual))
+            line = text[name]
+            if effects and not line.endswith(" uses " + " ".join(effects)) or not effects and line != "pure() uint":
+                raise AssertionError((driver, name, effects, line))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -260,6 +290,7 @@ def main():
         if stage0 != selfhost:
             raise AssertionError((stage0, selfhost))
         check_effect_fix_payload(args.qqc.resolve(), args.qq.resolve(), Path(td))
+        check_forwarded_signature((args.qqc.resolve(), args.qq.resolve()), Path(td))
     print("PASS callback effect limits, origins and fix payloads in both compilers")
 
 

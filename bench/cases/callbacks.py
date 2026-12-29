@@ -1,5 +1,5 @@
 """Callback ownership and callee resolution checks."""
-from . import Case, ALL_RT_INTERP_PROFILES
+from . import Case, ALL_RT_INTERP_PROFILES, forwarded_callbacks
 
 
 # Two local callbacks of identical type can have different close effects.
@@ -368,3 +368,5 @@ CASES += [
 CASES.append(Case("implicit_callee_constant", "cap", "run", "pass",
                   "import other.*\npick=2\nmain(): assert(pick(3)+pick<uint>(4)==7 && pick==2)\n",
                   extra_files=(_GENERIC,), profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True))
+
+CASES.extend(forwarded_callbacks.CASES)
