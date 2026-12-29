@@ -1,0 +1,44 @@
+/// Addressability and purity checks for C expressions.
+import ast.*
+import cgen: CGen
+import tys.*
+
+is_addr(g *CGen,eid uint) bool:
+ ex=&g.sm.ctx.exprs[eid]
+ ei=&g.sm.einfo[eid]
+ k=ex.kind
+ rk=ei.rk
+ if k==EK_CAST&&ei.ty==g.sm.einfo[ex.b].ty: return is_addr(g,ex.b)
+ if (rk==RK_ENUM_VAL||rk==RK_CONST||rk==RK_CONST_STR||rk==RK_FNVAL||
+  rk==RK_SLICE_LEN||rk==RK_ARRAY_LEN||rk==RK_SLICE_PTR||(rk==RK_CAPTURE&&ei.r2!=0)): return false
+ if (rk==RK_FIELD||rk==RK_SELF_FIELD||rk==RK_WITH_FIELD)&&g.sm.ty_size(ei.ty)==0: return false
+ k==EK_IDENT||k==EK_FIELD||(k==EK_INDEX&&!ex.flag)||k==EK_DEREF
+
+is_pure_expr(g *CGen,eid uint) bool:
+ sm=g.sm
+ if drop_plan.expr_acts(sm,eid).1 > 0||drop_plan.has_temp(sm,eid): return false
+ if trust {sm.einfo.ptr[eid].fallible}: return false
+ rk=trust {sm.einfo.ptr[eid].rk}
+ if (rk==RK_LOCAL||rk==RK_SELF||rk==RK_GLOBAL||rk==RK_SELF_FIELD||
+  rk==RK_WITH_FIELD||rk==RK_CONST||rk==RK_FNVAL||rk==RK_CONST_ARR): return true
+ k=trust {sm.ctx.exprs.ptr[eid].kind}
+ if k==EK_INT||k==EK_FLOAT||k==EK_BOOL||k==EK_CHAR: return true
+ if rk==RK_ENUM_VAL: return !sm.enums[trust {sm.einfo.ptr[eid].r1}].is_tagged
+ if k==EK_IDENT: return false
+ if k==EK_UNARY||k==EK_CAST: return is_pure_expr(g,trust {sm.ctx.exprs.ptr[eid].b})
+ if k==EK_BINARY:
+  op=trust {sm.ctx.exprs.ptr[eid].a}
+  if op==BO_LAND||op==BO_LOR||op==BO_DIV||op==BO_REM: return false
+  eb=trust {sm.ctx.exprs.ptr[eid].b}
+  if (op==BO_EQ||op==BO_NE)&&sm.is_str_like(trust {sm.einfo.ptr[eb].ty}): return false
+  return is_pure_expr(g,eb)&&is_pure_expr(g,trust {sm.ctx.exprs.ptr[eid].c})
+ if k==EK_FIELD:
+  if rk==RK_SLICE_LEN&&trust {sm.einfo.ptr[eid].r1}!=NO: return true
+  return (rk==RK_FIELD||rk==RK_SLICE_LEN)&&is_pure_expr(g,trust {sm.ctx.exprs.ptr[eid].a})
+ if k==EK_INDEX&&!(trust {sm.ctx.exprs.ptr[eid].flag}):
+  ex=sm.ctx.exprs[eid]
+  bt=trust {sm.einfo.ptr[ex.a].ty}
+  tk=sm.tys[bt].kind
+  return ((tk==K_ARRAY||(tk==K_PTR&&sm.vec_buf_elem(bt)==NO)||g.unchecked)&&
+   !cgen_rt.idx_needs_chk(g,eid,ex)&&is_pure_expr(g,ex.a)&&is_pure_expr(g,ex.b))
+ false
