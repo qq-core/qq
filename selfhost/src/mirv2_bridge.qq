@@ -125,6 +125,7 @@ Builder.statement(sid uint,tail bool) bool uses alloc mem:
  match st.kind:
   SK_MATCH: mirv2_bridge_match.lower(self,sid,tail,loc)
   SK_FOR_RANGE: mirv2_bridge_range.lower(self,sid,loc)
+  SK_FOR_ITER: mirv2_bridge_range.iterate(self,sid,loc)
   SK_EXPR:
    if handled=mirv2_bridge_logic.trap_stmt(self,st.a): return handled
    if tail: return return_expr(st.a,loc)

@@ -93,6 +93,10 @@ pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
  if ei.rk==RK_FIELD&&ex.kind==EK_FIELD:
   field=mirv2_bridge_record.place(b,eid) else: return none
   return b.m.add(ir.Inst{op=ir.LOAD =ty x=field =loc})
+ // Only fold a resolved length when evaluating its receiver is unnecessary.
+ if ei.rk==RK_SLICE_LEN&&ty==types.U64:
+  if ei.r1!=NO: return _literal(b,ty,ei.r1,loc)
+  return mirv2_bridge_array.slice_length(b,ex.a,loc)
  if ei.rk!=RK_NONE: return none
  match ex.kind:
   EK_INT: if types.integer(ty): _literal(b,ty,ex.ival,loc) else: none
@@ -112,7 +116,7 @@ pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
    mirv2_bridge_logic.release(b,top)
    binary(b,op,ty,x,y,loc)
   EK_INDEX:
-   at=mirv2_bridge_array.place(b,eid) else return none
+   at=mirv2_bridge_array.read_place(b,eid) else return none
    b.m.add(ir.Inst{op=ir.LOAD =ty x=at =loc})
   EK_MATCH: mirv2_bridge_match.value(b,eid,ty,loc)
   EK_CAST:

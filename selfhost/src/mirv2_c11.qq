@@ -74,6 +74,8 @@ _supported_inst(m const *ir.Mir,table const *signatures.Signatures,v ir.Inst) bo
   ir.CALL:
    callee=m.calls[v.x].callee
    _scalar_abi(table,callee)&&!table.entries[callee].fallible
+  ir.VIEW_RANGE: m.code[m.views[v.x].base].op in ir.PLACE_ROOT,ir.PLACE_FIELD
+  ir.VIEW_LEN: m.code[v.x].op==ir.VIEW_RANGE
   _: false
 
 _location(loc ir.SourceLoc,files uint) bool:
@@ -116,6 +118,8 @@ _body(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool,
 
 _inst(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses alloc mem:
  match v.op:
+  ir.VIEW_RANGE: mirv2_c11_place.range_length(g,m,v,id,layouts)
+  ir.VIEW_LEN: mirv2_c11_place.view_length(g,v,id)
   ir.PLACE_ROOT,ir.PLACE_ARG: {}
   ir.PLACE_FIELD,ir.PLACE_INDEX: mirv2_c11_place.project(g,m,v,id,layouts)
   ir.LIT: literal(g,v.ty,id,v.x)

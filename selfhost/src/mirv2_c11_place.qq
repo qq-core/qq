@@ -102,28 +102,42 @@ pkg address(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
 // A projection evaluates its bounds check even when the place has no later use.
 pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses alloc mem:
  p=m.places[v.x]
+ source=p.base
+ offset ?uint=none
  length=0
  if v.op==ir.PLACE_INDEX:
-  base=m.places[m.code[p.base].x]
-  info=layouts.lookup(base.ty) else: return
-  length=info.length
+  base=m.code[p.base]
+  if base.op==ir.VIEW_RANGE:
+   view=m.views[base.x]
+   source=view.base
+   offset=view.lo
+  else:
+   info=layouts.lookup(m.places[base.x].ty) else: return
+   length=info.length
   g.need_idx=true
   cgen_trap.site(g,v.loc.file,v.loc.line)
  _type(g,p.ty)
  w(g," *")
  _pointer(g,id)
  w(g,"=&")
- write(g,m,p.base)
+ write(g,m,source)
  if v.op==ir.PLACE_FIELD:
   wb(g,'.')
   _field(g,p.item)
  else:
-  w(g,".d[qq_idx(")
+  w(g,".d[")
+  if lo=offset:
+   name(g,lo)
+   wb(g,'+')
+  w(g,"qq_idx(")
   cgen_trap.bounds(g,v.loc.file,v.loc.line)
   name(g,p.item)
   wb(g,',')
-  wu(g,length)
-  w(g,"ULL)]")
+  if offset!=none: _view_length_name(g,p.base)
+  else:
+   wu(g,length)
+   w(g,"ULL")
+  w(g,")]")
  w(g,";\n(void)")
  _pointer(g,id)
  w(g,";\n")
@@ -138,4 +152,35 @@ pkg assign(g *CGen,m const *ir.Mir,v ir.Inst) uses alloc mem:
    w(g,"){0}")
   ir.COPY: write(g,m,v.y)
   _: name(g,v.y)
+ w(g,";\n")
+
+_view_length_name(g *CGen,id uint) uses alloc mem:
+ w(g,"qqmv_len_")
+ wu(g,id)
+
+// A range used only for its length still checks both bounds at its source.
+pkg range_length(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses alloc mem:
+ d=m.views[v.x]
+ src=m.places[m.code[d.base].x]
+ layout=layouts.lookup(src.ty) else: return
+ cgen_trap.site(g,v.loc.file,v.loc.line)
+ g.need_slice=true
+ w(g,"uint64_t ")
+ _view_length_name(g,id)
+ w(g,"=qq_sl_len(")
+ cgen_trap.bounds(g,v.loc.file,v.loc.line)
+ name(g,d.lo)
+ wb(g,',')
+ name(g,d.hi)
+ wb(g,',')
+ wu(g,layout.length)
+ w(g,"ULL);\n")
+ w(g,"(void)")
+ _view_length_name(g,id)
+ w(g,";\n")
+
+pkg view_length(g *CGen,v ir.Inst,id uint) uses alloc mem:
+ mirv2_c11_ops.decl(g,v.ty,id)
+ wb(g,'=')
+ _view_length_name(g,v.x)
  w(g,";\n")

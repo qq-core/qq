@@ -5,6 +5,7 @@ import mir2/ir
 import mir2/types
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: location,scalar
+import mirv2_bridge_logic
 
 pkg layout(b *Builder,t Ty) ?uint uses alloc:
  element=scalar(t.a)
@@ -12,7 +13,7 @@ pkg layout(b *Builder,t Ty) ?uint uses alloc:
  layouts=b.layouts else: return none
  layouts.array(element,t.b)
 
-_project(b *Builder,base,element,index uint,loc ir.SourceLoc) uint uses alloc:
+pkg index_place(b *Builder,base,element,index uint,loc ir.SourceLoc) uint uses alloc:
  p=b.m.places[b.m.code[base].x]
  b.m.place(ir.PLACE_INDEX,ir.Place{root=p.root ty=element =base item=index},loc)
 
@@ -28,7 +29,7 @@ pkg fill(b *Builder,slot,eid uint,loc ir.SourceLoc) bool uses alloc mem:
   if b.m.code[value].ty!=element: return false
   index=b.m.add(ir.Inst{op=ir.LIT ty=types.U64 x=i =loc})
   base=b.m.root(slot)
-  dst=_project(b,base,element,index,loc)
+  dst=index_place(b,base,element,index,loc)
   _=b.m.add(ir.Inst{op=ir.STORE x=dst y=value =loc})
  true
 
@@ -37,7 +38,7 @@ pkg fill(b *Builder,slot,eid uint,loc ir.SourceLoc) bool uses alloc mem:
 pkg project(b *Builder,eid,index uint) ?uint uses alloc mem:
  ex=b.sm.ctx.exprs[eid]
  base=mirv2_bridge_record.place(b,ex.a) else: return none
- _project(b,base,scalar(b.sm.einfo[eid].ty),index,location(ex.file,ex.line,ex.col))
+ index_place(b,base,scalar(b.sm.einfo[eid].ty),index,location(ex.file,ex.line,ex.col))
 
 pkg place(b *Builder,eid uint) ?uint uses alloc mem:
  sm=b.sm
@@ -49,9 +50,66 @@ pkg place(b *Builder,eid uint) ?uint uses alloc mem:
  if source>=sm.tys.len: return none
  array=sm.tys[source]
  if array.kind!=K_ARRAY||array.a!=ei.ty||scalar(ei.ty)==types.VOID: return none
- item=mirv2_bridge_expr.lower(b,ex.b) else: return none
- ty=b.m.code[item].ty
- if !types.integer(ty): return none
  loc=location(ex.file,ex.line,ex.col)
- widened=if ty==types.U64: item else: b.m.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=item =loc})
- project(b,eid,widened)
+ item=_bound(b,ex.b,0,loc) else: return none
+ project(b,eid,item)
+
+_bound(b *Builder,eid,fallback uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ if eid==NO: return b.m.add(ir.Inst{op=ir.LIT ty=types.U64 x=fallback =loc})
+ value=mirv2_bridge_expr.lower(b,eid) else: return none
+ ty=b.m.code[value].ty
+ if !types.integer(ty): return none
+ if ty==types.U64: value else: b.m.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=value =loc})
+
+// A fixed place can be reconstructed after evaluating both bounds without
+// repeating any source effect. The range checks execute at the slice site.
+pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ sm=b.sm
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_SLICE||ex.flag||b.layouts==none: return none
+ if sm.einfo[eid].fallible||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
+ src=sm.tys[sm.einfo[ex.a].ty]
+ if src.kind!=K_ARRAY: return none
+ element=scalar(src.a)
+ if element==types.VOID: return none
+ first=_bound(b,ex.b,0,loc) else: return none
+ top=b.held.len
+ mirv2_bridge_logic.hold(b,first)
+ hi=_bound(b,ex.c,src.b,loc) else: return none
+ lo=mirv2_bridge_logic.read(b,top,loc)
+ mirv2_bridge_logic.release(b,top)
+ base=mirv2_bridge_record.place(b,ex.a) else: return none
+ root=b.m.places[b.m.code[base].x].root
+ site=location(ex.file,ex.line,ex.col)
+ b.m.view(ir.VIEW_RANGE,ir.View{=root =element =base =lo =hi read_only=true},site)
+
+pkg slice_length(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ view=slice_view(b,eid,loc) else: return none
+ b.m.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=view =loc})
+
+pkg read_place(b *Builder,eid uint) ?uint uses alloc mem:
+ sm=b.sm
+ ex=sm.ctx.exprs[eid]
+ range=sm.ctx.exprs[ex.a]
+ if range.kind!=EK_SLICE: return place(b,eid)
+ if ex.flag: return none
+ loc=location(ex.file,ex.line,ex.col)
+ site=location(range.file,range.line,range.col)
+ element=scalar(sm.einfo[eid].ty)
+ view=slice_view(b,ex.a,site) else: return none
+ data=b.m.views[b.m.code[view].x]
+ if data.element!=element: return none
+ block=b.block
+ top=b.held.len
+ mirv2_bridge_logic.hold(b,data.lo)
+ mirv2_bridge_logic.hold(b,data.hi)
+ index=_bound(b,ex.b,0,loc) else: return none
+ if b.block!=block:
+  // Replay a block-local view from the same fixed storage and saved bounds.
+  // Its first check has already succeeded before the index was evaluated.
+  data.lo=mirv2_bridge_logic.read(b,top,site)
+  data.hi=mirv2_bridge_logic.read(b,top+1,site)
+  data.base=mirv2_bridge_record.place(b,range.a) else: return none
+  view=b.m.view(ir.VIEW_RANGE,data,site)
+ mirv2_bridge_logic.release(b,top)
+ b.m.place(ir.PLACE_INDEX,ir.Place{root=data.root ty=data.element base=view item=index read_only=true},loc)

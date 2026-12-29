@@ -87,21 +87,22 @@ _literal(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem
   _=b.m.add(ir.Inst{op=if aggregate: ir.COPY else: ir.STORE x=dst y=value =loc})
  slot
 
+pkg snapshot(b *Builder,eid,source_ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ ty=_tag(b,source_ty) else: return none
+ if ty<AGGREGATE_BASE: return none
+ if eid==NO||b.sm.ctx.exprs[eid].kind in EK_STRUCT,EK_ARRAY: return _literal(b,eid,source_ty,ty,loc)
+ src=_source(b,eid,source_ty,ty,loc) else: return none
+ slot=b.m.slot(ty)
+ dst=b.m.root(slot)
+ _=b.m.add(ir.Inst{op=ir.COPY x=dst y=src =loc})
+ b.initialized.push(slot)
+ slot
+
 pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  lid=si.var_id
  if lid>=b.slots.len||b.slots[lid]!=NO: return false
- ty=_tag(b,si.var_ty) else: return false
- if ty < AGGREGATE_BASE: return false
- if eid==NO||b.sm.ctx.exprs[eid].kind in EK_STRUCT,EK_ARRAY:
-  slot=_literal(b,eid,si.var_ty,ty,loc) else: return false
-  b.slots[lid]=slot
- else:
-  src=_source(b,eid,si.var_ty,ty,loc) else: return false
-  slot=b.m.slot(ty)
-  dst=b.m.root(slot)
-  _=b.m.add(ir.Inst{op=ir.COPY x=dst y=src =loc})
-  b.initialized.push(slot)
-  b.slots[lid]=slot
+ slot=snapshot(b,eid,si.var_ty,loc) else: return false
+ b.slots[lid]=slot
  true
 
 pkg copy_assign(b *Builder,left,right uint,loc ir.SourceLoc) bool uses alloc mem:

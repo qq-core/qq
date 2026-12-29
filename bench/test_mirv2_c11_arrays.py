@@ -23,6 +23,79 @@ pick(index i8) int:
 
 main() int: pick(1)
 """, 21, 2, None, None
+    yield "array_lengths", """struct Box: items u16[4]
+
+sum(first u16) int:
+ source u16[2]=[first,3]
+ box=Box{items=[1,2,3,4]}
+ result int=0
+ for i in 0..box.items.len:
+  result+=box.items[i] as int
+  if i<source.len: result+=source[i] as int
+ result
+
+main() int: sum(9)+("qq".len as int)
+""", 24, 2, None, None
+    yield "array_iteration", """struct Box: items u16[4]
+
+yes(i uint,n u16) bool: i<4 && n>2
+
+run(first u16) int:
+ box=Box{items=[first,5,7,9]}
+ total int=0
+ for i,value in box.items if i!=1 && yes(i,value):
+  if i==0: continue
+  if i==3: break
+  total+=value as int
+ box.items[2]=50
+ for value in box.items: total+=value as int
+ for _,value in [first,2]: total+=value as int
+ total
+
+main() int: run(3)
+""", 79, 3, None, None
+    yield "array_eager_iteration", """stop(n int) int uses panic:
+ if n==0: trap()
+ n
+
+main() int uses panic:
+ for value in [41,stop(0)]: return value
+ 0
+""", 1, 2, None, 4
+    yield "slice_iteration", """struct Window: values i16[6]
+
+iterate(lo i8,hi i16) int:
+ a=Window{values=[3,5,7,11,13,17]}
+ sum int=0
+ for i,value in a.values[lo..hi] if value!=7:
+  if value==11: continue
+  sum+=(i as int)*10+(value as int)
+  if value==13: break
+ for value in a.values[hi..]: sum+=value as int
+ sum
+
+main() int: iterate(1,6)
+""", 48, 2, None, None
+    window = """bound(value i8,ok bool) i8!no_bound:
+ if !ok: fail no_bound
+ value
+
+iterate(lo i8,hi i8,ok bool) int!no_bound:
+ a int[6]=[3,5,7,11,13,17]
+ sum int=0
+ for i,value in a[bound(lo,true)?..bound(hi,ok)?] if value!=7:
+  sum+=(i as int)*10+value
+ sum
+
+main() int!no_bound: iterate({lo},{hi},{ok})?
+"""
+    for name, lo, hi, ok, status, tag, trap in (
+        ("window_bounds", 1, 4, "true", 36, None, None),
+        ("window_failure", -1, 6, "false", 1, "no_bound", None),
+        ("window_reversed", 4, 1, "true", 1, None, 5),
+        ("window_beyond", 7, 7, "true", 1, None, 5),
+    ):
+        yield name, window.format(lo=lo, hi=hi, ok=ok), status, 3, tag, trap
     indexed = """read(i i8) int:
  a int[257]
  a[1]=31
@@ -72,6 +145,95 @@ run(i byte,k uint) int!missing:
 main() int!missing: run(255,1)?
 """, 78, 4, None, None
 
+    yield "slice_lengths", """struct Box: items u16[4]
+
+start(n i8) i8: n
+
+measure(n i8,more bool) int:
+ box=Box{items=[17,19,23,29]}
+ middle=box.items[start(n)..(2+((more&&n<3) as uint))].len
+ prefix=box.items[..n].len
+ suffix=box.items[n..].len
+ (middle+prefix*2+suffix*3+box.items[..].len) as int
+
+main() int: measure(1,true)+measure(2,false)
+""", 31, 3, None, None
+    sliced = """start(n i8) i8 uses panic:
+ if n==-2: trap()
+ n
+
+finish(n i16) i16 uses panic:
+ assert(n!=-2)
+ n
+
+read(lo i8,hi i16) int uses panic:
+ a int[257]
+ window_len=(a[start(lo)..finish(hi)]
+  .len)
+ window_len as int
+
+main() int uses panic: read({lo},{hi})
+"""
+    for name, lo, hi, status, trap in (
+        ("empty", 4, 4, 0, None),
+        ("signed_lower", -1, 257, 1, 5),
+        ("reversed", 4, 3, 1, 5),
+        ("upper_past_end", 0, 258, 1, 5),
+        ("lower_runs_first", -2, -2, 1, 4),
+        ("upper_runs_before_check", -1, -2, 1, 1),
+    ):
+        yield f"slice_{name}", sliced.format(lo=lo, hi=hi), status, 4, None, trap
+    fallible_bound = """finish(n uint,ok bool) uint!no_bound:
+ if !ok: fail no_bound
+ n
+
+read(lo i8,hi uint,ok bool) int!no_bound:
+ a int[257]
+ a[lo..finish(hi,ok)?].len as int
+
+main() int!no_bound: read({lo},{hi},{ok})?
+"""
+    for name, lo, hi, ok, status, tag, trap in (
+        ("bound_success", 2, 4, "true", 2, None, None),
+        ("bound_failure", -1, 257, "false", 1, "no_bound", None),
+        ("check_after_success", 1, 258, "true", 1, None, 5),
+    ):
+        body = fallible_bound.format(lo=lo, hi=hi, ok=ok)
+        yield f"slice_{name}", body, status, 3, tag, trap
+
+    yield "slice_index_open_bounds", """struct Box: values i16[4]
+
+pick(lo i8,hi i16,i i8) int:
+ box=Box{values=[11,17,23,29]}
+ a=box.values[lo..][i]
+ b=box.values[..hi][i]
+ (a as int)+(b as int)
+
+main() int: pick(1,4,1)
+""", 40, 2, None, None
+    sliced_index = """choose(i i8,ok bool) i8!no_index:
+ if !ok: fail no_index
+ i
+
+read(lo i8,hi i16,i i8,ok bool) int!no_index:
+ a int[4]=[11,17,23,29]
+ 1+(a[lo..hi]
+  )[choose(i,ok)?]
+
+main() int!no_index: read({lo},{hi},{i},{ok})?
+"""
+    for name, lo, hi, i, ok, status, tag, trap in (
+        ("index_success", 1, 4, 1, "true", 24, None, None),
+        ("index_failure", 1, 3, 2, "false", 1, "no_index", None),
+        ("range_first", -1, 3, 2, "false", 1, None, 5),
+        ("range_end", 1, 5, 0, "true", 1, None, 5),
+        ("index_at_end", 1, 3, 2, "true", 1, None, 5),
+        ("index_signed", 1, 3, -1, "true", 1, None, 5),
+        ("index_empty", 2, 2, 0, "true", 1, None, 5),
+    ):
+        body = sliced_index.format(lo=lo, hi=hi, i=i, ok=ok)
+        yield f"slice_{name}", body, status, 3, tag, trap
+
 
 def execute(qq, cc, work, source, flags, bodies):
     mode = "ordinary" if bodies is None else "mir"
@@ -111,6 +273,26 @@ def check_arrays(qq, cc, work, flags):
 def check_declines(qq, work, flags):
     samples = {
         "slice": "main() int:\n a int[2]=[5,11]\n window=a[..]\n window[1]\n",
+        "effectful_length": """struct Box: items int[2]
+
+stop(n int) int uses panic:
+ if n==0: trap()
+ n
+
+main() int uses panic: Box{items=[stop(0),4]}.items.len as int
+""",
+        "effectful_slice_length": """struct Box: items int[4]
+
+stop(n int) int uses panic:
+ if n==0: trap()
+ n
+
+main() int uses panic: Box{items=[stop(0),4,6,8]}.items[1..3].len as int
+""",
+        "temporary_slice_index": """struct Box: values int[4]
+
+main() int: Box{values=[11,17,23,29]}.values[1..4][1]
+""",
         "nested": "main() int:\n a int[2][3]\n a[1][0]\n",
     }
     output, receipt = work / "existing.c", work / "existing.json"

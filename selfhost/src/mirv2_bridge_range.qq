@@ -1,9 +1,16 @@
-/// Lower scalar counted ranges with bounds evaluated once in source order.
+/// Lower counted ranges, scalar arrays and checked windows into local arrays.
 import ast: NO
-import tys: T_U64
+import tys: K_ARRAY,K_SLICE,T_U64
 import mir2/ir
-import mir2/types: BOOL,U64,integer
+import mir2/types: BOOL,U64,VOID,integer
 import mirv2_bridge: Builder
+
+struct Counted:
+ index,upper,first,count,filter uint
+ inclusive bool
+ source,item uint
+ element byte
+ offset ?uint
 
 _bound(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
  value=mirv2_bridge_expr.lower(b,eid) else: return none
@@ -23,28 +30,85 @@ pkg lower(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  if !b.bind(lid,U64,lower,loc): return false
  index=b.slots[lid]
  upper=_bound(b,hi,loc) else: return false
- limit=b.m.slot(U64)
- b.store_slot(limit,upper,loc)
- b.initialized.push(limit)
+ plan=Counted{=index =upper =first =count =filter =inclusive source=NO}
+ _counted(b,plan,outer,loc)
+
+pkg iterate(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
+ st=b.sm.ctx.stmts[sid]
+ si=b.sm.sinfo[sid]
+ if st.f!=0: return false
+ eid,filter,first,count=(st.a,st.b,st.c,st.d)
+ item=si.var_id
+ lid=if st.flag: si.var2_id else: NO
+ ty=b.sm.einfo[eid].ty
+ array=b.sm.tys[ty]
+ element=mirv2_bridge_expr.scalar(si.var_ty)
+ if !(array.kind in K_ARRAY,K_SLICE)||array.a!=si.var_ty||element==VOID: return false
+ outer=b.initialized.len
+ source=NO
+ upper=NO
+ offset ?uint=none
+ if array.kind==K_ARRAY:
+  // A fixed array is read by value before the first iteration.
+  source=mirv2_bridge_record.snapshot(b,eid,ty,loc) else: return false
+  upper=b.m.add(ir.Inst{op=ir.LIT ty=U64 x=array.b =loc})
+ else:
+  // Check both bounds once, even when the loop never enters its body.
+  source=b.sm.ctx.exprs[eid].a
+  view=mirv2_bridge_array.slice_view(b,eid,loc) else: return false
+  data=b.m.views[b.m.code[view].x]
+  if data.element!=element: return false
+  upper=b.m.add(ir.Inst{op=ir.VIEW_LEN ty=U64 x=view =loc})
+  offset=_slot(b,data.lo,loc)
+ zero=b.m.add(ir.Inst{op=ir.LIT ty=U64 =loc})
+ index=NO
+ if lid==NO: index=_slot(b,zero,loc)
+ else:
+  if !b.bind(lid,U64,zero,loc): return false
+  index=b.slots[lid]
+ plan=Counted{=index =upper =first =count =filter =source =item =element =offset}
+ _counted(b,plan,outer,loc)
+
+_slot(b *Builder,value uint,loc ir.SourceLoc) uint uses alloc:
+ slot=b.m.slot(U64)
+ b.store_slot(slot,value,loc)
+ b.initialized.push(slot)
+ slot
+
+_counted(b *Builder,plan Counted,outer uint,loc ir.SourceLoc) bool uses alloc mem:
+ limit=_slot(b,plan.upper,loc)
  live=b.initialized.len
 
  entry=b.block
  header=b.begin()
  b.jump(entry,header,loc)
- i=b.load_slot(index,loc)
+ i=b.load_slot(plan.index,loc)
  end=b.load_slot(limit,loc)
- active=b.m.add(ir.Inst{op=if inclusive: ir.LE else: ir.LT ty=BOOL x=i y=end =loc})
+ active=b.m.add(ir.Inst{op=if plan.inclusive: ir.LE else: ir.LT ty=BOOL x=i y=end =loc})
 
  gate=b.begin()
+ if plan.source!=NO:
+  index=b.load_slot(plan.index,loc)
+  base=NO
+  if offset=plan.offset:
+   // The loop index stays relative to the slice. Rebuild its fixed place
+   // in this block and add the saved lower bound only for the load.
+   base=mirv2_bridge_record.place(b,plan.source) else: return false
+   lo=b.load_slot(offset,loc)
+   index=b.m.add(ir.Inst{op=ir.ADD ty=U64 x=lo y=index =loc})
+  else: base=b.m.root(plan.source)
+  place=mirv2_bridge_array.index_place(b,base,plan.element,index,loc)
+  value=b.m.add(ir.Inst{op=ir.LOAD ty=plan.element x=place =loc})
+  if !b.bind(plan.item,plan.element,value,loc): return false
  filter_end=NO
  keep=NO
- if filter!=NO:
-  keep=b.condition(filter) else: return false
+ if plan.filter!=NO:
+  keep=b.condition(plan.filter) else: return false
   filter_end=b.block
   _=b.begin()
  body=b.block
  previous=mirv2_bridge_loop.enter(b)
- if !b.sequence(first,count,false): return false
+ if !b.sequence(plan.first,plan.count,false): return false
  b.initialized.len=live
  body_end=b.block
  latch=if filter_end!=NO||b.loop_scope.has_continue: b.begin() else: body_end
@@ -52,16 +116,16 @@ pkg lower(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  more=NO
  if latch!=NO:
   if body_end!=NO&&body_end!=latch: b.jump(body_end,latch,loc)
-  if inclusive:
+  if plan.inclusive:
    // Exit after the final inclusive iteration before the index can wrap.
-   current=b.load_slot(index,loc)
+   current=b.load_slot(plan.index,loc)
    stop=b.load_slot(limit,loc)
    more=b.m.add(ir.Inst{op=ir.LT ty=BOOL x=current y=stop =loc})
    step=b.begin()
-  current=b.load_slot(index,loc)
+  current=b.load_slot(plan.index,loc)
   one=b.m.add(ir.Inst{op=ir.LIT ty=U64 x=1 =loc})
   next=b.m.add(ir.Inst{op=ir.ADD ty=U64 x=current y=one =loc})
-  b.store_slot(index,next,loc)
+  b.store_slot(plan.index,next,loc)
   b.jump(b.block,header,loc)
 
  b.initialized.len=outer
