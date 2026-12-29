@@ -65,36 +65,37 @@ _result(sm *tys.Sema,ret uint) str:
  closure=false
  ty_text.format(sm,ret,&labels,&closure)
 
-_field_type(ctx const *Ctx,m Mod,key str) ?uint:
+_field_type(sm const *tys.Sema,mi uint,key str) ?uint:
  owner,name=str.split_once(key,".") else return none
- found=doc_fields.find(ctx,m,owner,name) else return none
- ctx.fields[found.1].ty
+ origin=sm.exports.owner(mi,owner)
+ found=doc_fields.find(sm.ctx,sm.ctx.mods[origin],owner,name) else return none
+ sm.ctx.fields[found.1].ty
 
 _module(sm *tys.Sema,mi uint,group _Group,with_note bool,out *Buf) bool uses alloc io mem:
  ctx=sm.ctx;m=ctx.mods[mi]
+ use entries=doc_exports.entries(sm,mi)
  use fns=map.str_new()
- for i in m.decl_s..m.decl_s+m.decl_n:
-  d=ctx.decls[i]
+ for i,e in entries:
+  d=ctx.decls[e.decl]
   if d.kind!=DK_FN: continue
-  f=ctx.fndecls[d.a]
-  if !doc.pub_fn(ctx,m,f): continue
-  key=if f.recv.len==0: f.name else: join3(&ctx.sp,f.recv,".",f.name)
-  fns.set(key,if fns.has(key): NO else: d.a)
+  key=if e.recv.len==0: d.name else: join3(&ctx.sp,e.recv,".",d.name)
+  fns.set(key,if fns.has(key): NO else: i)
  out.push("std/");out.push(m.name)
  for row in str.lines(group.keys):
   for key in str.split_by(str.trim(row),' '):
    id=fns.get(key) ??NO
    if id==NO:
-    if ty=_field_type(ctx,m,key):
+    if ty=_field_type(sm,mi,key):
      out.push("  ");out.push(key);sigs.ast_field_type(ctx,ty,out)
      continue
     io.eprintln(f"qq guide std: expected one public {m.name}.{key} in this SDK")
     return false
    out.push("  ")
    // Keep module qualifiers and generic names from the declaration. Fill in inferred results.
-   f=ctx.fndecls[id];inferred="";use errors=Buf{}
+   e=entries[id]
+   f=ctx.fndecls[ctx.decls[e.decl].a];inferred="";use errors=Buf{}
    if f.ret==NO||f.fallible:
-    fid=sigs.lookup_fn_id(sm,mi,f)
+    fid=sigs.lookup_fn_id(sm,e.owner,f)
     if fid!=NO:
      info=sm.fns[fid]
      if f.ret==NO: inferred=_result(sm,info.ret)
@@ -268,7 +269,9 @@ run(n uint) int uses io alloc mem:
   _Group{
    "http"
    r"serve_listen Server.accept_conn Conn.read_req Conn.write_resp Conn.write_raw
-   Req.method Req.path Req.body Req.header Req.should_keep_alive"
+   Req.method Req.path Req.body Req.header Req.should_keep_alive
+   req_reader ReqReader.try_read ReqReader.events ReqReader.deadline ReqReader.conn"
+   "Call try_read until wouldblock. Wait for events() or deadline(). A body limit allows a 413 reply."
   }
  ]
  if n<3: return _topics(rows[..])

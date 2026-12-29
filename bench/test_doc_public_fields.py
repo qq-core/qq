@@ -87,7 +87,20 @@ Poller.clear() uint: 0
     hidden = run('guide', 'std', 'net', sdk=sdk, status=1)
     assert hidden.stderr == 'qq guide std: expected one public net.TcpStream.fd in this SDK\n', hidden
     net.write_text(net.read_text(encoding='utf-8').replace('pkg fd', 'fd'), encoding='utf-8')
-    assert 'TcpStream.fd int' in run('guide', 'std', 'net', sdk=sdk).stdout
+    direct = run('guide', 'std', 'net', sdk=sdk).stdout
+    if 'TcpStream.fd int' not in direct:
+        raise AssertionError(direct)
+
+    origin = sdk / '_transport.qq'
+    net.rename(origin)
+    net.write_text('pub import std/_transport: listen,connect,TcpStream,TcpListener,poller,Poller\n', encoding='utf-8')
+    public = run('guide', 'std', 'net', sdk=sdk)
+    if (public.returncode, public.stdout, public.stderr) != (0, direct, ''):
+        raise AssertionError(public)
+    origin.write_text(origin.read_text(encoding='utf-8').replace('fd int', 'pkg fd int'), encoding='utf-8')
+    private = run('guide', 'std', 'net', sdk=sdk, status=1)
+    if (private.returncode, private.stdout, private.stderr) != (1, '', hidden.stderr):
+        raise AssertionError(private)
 
 
 if __name__ == '__main__':

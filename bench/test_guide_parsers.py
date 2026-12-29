@@ -16,6 +16,15 @@ SIGNATURES = {
         "Vec<T>.ref(i uint) const *T",
         "Vec<T>.at(i uint) ?const *T",
     ),
+    "http": (
+        "req_reader(c http.Conn, max_body uint, read_timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS, "
+        "raw_query bool = false, max_head uint = _http_head.MAX_BYTES) ReqReader!limit|net uses alloc io net",
+        "ReqReader.try_read(head_on_limit ?*bool = none) http.Req!badhttp|eof|limit|net|timeout|wouldblock "
+        "uses alloc io net",
+        "ReqReader.events() uint",
+        "ReqReader.deadline() ?uint",
+        "ReqReader.conn() *http.Conn",
+    ),
     "owned_set": (
         "new() OwnedStrSet",
         "with_cap(cap uint) OwnedStrSet uses alloc",
@@ -144,6 +153,7 @@ NOTES = {
              "For compression levels or incremental writes, use std/gzip_enc."),
     "gzip_enc": ("Use for compression levels or incremental writes. "
                  "For bounded decompression or verification, use std/gzip."),
+    "http": "Call try_read until wouldblock. Wait for events() or deadline(). A body limit allows a 413 reply.",
     "mem": ("Use mem.swap(&s.cur, &s.next) to exchange two distinct live fields. "
             "Use old = mem.replace(&s.cur, fresh) to store the new value and keep the old one."),
 }
