@@ -4,6 +4,7 @@ import argparse
 import gzip
 from hashlib import sha256
 from pathlib import Path
+from statistics import median
 
 import load
 import run
@@ -51,7 +52,16 @@ def replay_row(out, index, row, cfg, tasks):
             (index, "RSS observation summary changed"))
     require(row["batch_end_ns"] - row["batch_start_ns"] >= round(metrics["span_s"] * 1e9),
             (index, "RSS batch is shorter than the checked HTTP load"))
-    return summary
+    return dict(summary, vmhwm_kib=row["vmhwm_kib"], end_kib=row["end_kib"])
+
+
+def summarize_vmhwm(rows):
+    readings = [row for row in rows if row["vmhwm_kib"] is not None]
+    paired = [row for row in readings if row["end_kib"] is not None]
+    return dict(median_kib=median(row["vmhwm_kib"] for row in readings) if readings else None,
+                readings=len(readings), final_comparisons=len(paired),
+                below_final_rss=sum(row["vmhwm_kib"] < row["end_kib"] for row in paired),
+                below_sampled_rss=sum(row["vmhwm_kib"] < row["sampled_max_kib"] for row in readings))
 
 
 def replay(build, out, *, sampler=None, pause=None):
@@ -91,7 +101,26 @@ def replay(build, out, *, sampler=None, pause=None):
     run.checkpoint(pause)
     summary = summarize(cfg, results)
     require(summary == run.read(out / "rss-summary.json"), "RSS run summary changed")
+    for name, rows in results.items():
+        summary["programs"][name]["vmhwm"] = summarize_vmhwm(rows)
     return summary
+
+
+def print_replay(summary):
+    print_summary(summary)
+    print("Linux VmHWM is read after the final probe. Each comparison uses readings from the same batch.")
+    consistent = True
+    for name, values in summary["programs"].items():
+        peak = values["vmhwm"]
+        kib = peak["median_kib"]
+        reading = "unavailable" if kib is None else f"{kib:g} KiB"
+        print(f'{name}  median VmHWM {reading}  {peak["readings"]} of {values["runs"]} readings  '
+              f'{peak["below_final_rss"]} of {peak["final_comparisons"]} below final RSS  '
+              f'{peak["below_sampled_rss"]} of {peak["readings"]} below sampled RSS')
+        if peak["final_comparisons"] != values["runs"] or peak["below_final_rss"] or peak["below_sampled_rss"]:
+            consistent = False
+    if not consistent:
+        print("Incomplete or inconsistent VmHWM readings cannot support a peak RSS ranking.")
 
 
 def main():
@@ -101,7 +130,7 @@ def main():
     parser.add_argument("--sampler", type=Path, help="exact sampler source for an older capture without a copy")
     parser.add_argument("--pause-file", type=Path, help="exit 75 between batches while this file is present")
     args = parser.parse_args()
-    print_summary(replay(args.build, args.out, sampler=args.sampler, pause=args.pause_file))
+    print_replay(replay(args.build, args.out, sampler=args.sampler, pause=args.pause_file))
 
 
 if __name__ == "__main__":

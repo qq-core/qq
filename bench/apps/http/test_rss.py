@@ -19,6 +19,13 @@ import run
 
 
 class RSSObservationTest(unittest.TestCase):
+    def test_vmhwm_uses_only_observed_pairs_and_compares_equal_values_correctly(self):
+        rows = [dict(vmhwm_kib=4, end_kib=4, sampled_max_kib=4),
+                dict(vmhwm_kib=6, end_kib=None, sampled_max_kib=7),
+                dict(vmhwm_kib=None, end_kib=8, sampled_max_kib=9)]
+        self.assertEqual(rss_report.summarize_vmhwm(rows),
+                         dict(median_kib=5, readings=2, final_comparisons=1, below_final_rss=0, below_sampled_rss=1))
+
     def test_report_uses_the_transient_value_and_actual_sampling_interval(self):
         data = dict(batch_start_ns=20, batch_end_ns=75,
                     points=[[10, 15, 1024], [33, 36, 4096], [80, 88, 2048]])
@@ -92,6 +99,9 @@ class RSSRunTest(unittest.TestCase):
             run.raw_file(self.out, i).write_bytes(raw)
         self.summary = summarize(self.cfg, summaries)
         run.save(self.out / "rss-summary.json", self.summary)
+        vmhwm = dict(median_kib=1234, readings=1, final_comparisons=1, below_final_rss=0, below_sampled_rss=1)
+        self.expected = dict(self.summary, programs={name: dict(values, vmhwm=vmhwm)
+                                                     for name, values in self.summary["programs"].items()})
         self.write_log(self.rows)
         self.verify = self.enterContext(patch.object(run, "verify"))
 
@@ -156,10 +166,10 @@ class RSSRunTest(unittest.TestCase):
             check.assert_called_once()
         self.assertEqual(original, summary.read_bytes())
         pause.unlink()
-        self.assertEqual(rss_report.replay(self.build, self.out, pause=pause), self.summary)
+        self.assertEqual(rss_report.replay(self.build, self.out, pause=pause), self.expected)
 
     def test_replay_checks_the_saved_round_and_recalculates_results(self):
-        self.assertEqual(rss_report.replay(self.build, self.out), self.summary)
+        self.assertEqual(rss_report.replay(self.build, self.out), self.expected)
         self.verify.assert_called_once_with(self.build, run.read(self.build / "build.json"))
         shortened = dict(self.rows[0], batch_end_ns=5_000_000_000,
                          points=[[1, 2, 1024], [1_000, 1_100, 4096], [5_000_000_000, 5_000_000_022, 2048]])
@@ -187,10 +197,19 @@ class RSSRunTest(unittest.TestCase):
         source.rename(archived)
         with self.assertRaisesRegex(ValueError, "sampler source does not match"):
             rss_report.replay(self.build, self.out)
-        self.assertEqual(rss_report.replay(self.build, self.out, sampler=archived), self.summary)
+        self.assertEqual(rss_report.replay(self.build, self.out, sampler=archived), self.expected)
         source.write_bytes(b"wrong sampler\n")
         with self.assertRaisesRegex(ValueError, "sampler source does not match"):
             rss_report.replay(self.build, self.out)
+
+    def test_replay_distinguishes_missing_vmhwm_from_a_reading_below_both_snapshots(self):
+        self.write_log([dict(self.rows[0], vmhwm_kib=None), dict(self.rows[1], vmhwm_kib=1199)])
+        programs = rss_report.replay(self.build, self.out)["programs"]
+        self.assertEqual(programs[self.rows[0]["program"]]["vmhwm"],
+                         dict(median_kib=None, readings=0, final_comparisons=0, below_final_rss=0, below_sampled_rss=0))
+        self.assertEqual(programs[self.rows[1]["program"]]["vmhwm"],
+                         dict(median_kib=1199, readings=1, final_comparisons=1, below_final_rss=1, below_sampled_rss=1))
+        self.assertEqual(run.read(self.out / "rss-summary.json"), self.summary)
 
     def test_replayed_http_counts_are_checked_even_with_an_updated_csv_digest(self):
         raw = gzip.compress(self.csv.replace(b",200\n", b",503\n", 1), mtime=0)
