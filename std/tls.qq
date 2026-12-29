@@ -285,7 +285,7 @@ _parse_ch_ext_common(eid half,ed str,cfg *TlsConfig) bool uses alloc:
  else: cfg.add_raw_ext(eid,ed)
  true
 
-_parse_ch_body(b str,cfg *TlsConfig,source tls_hs.HelloSource) bool uses alloc:
+_parse_ch_body(b str,cfg *TlsConfig,source str,fragmented bool) bool uses alloc:
  o=_parse_ch_head(b,cfg) else return false
  if !tls_hs.exts_ok(b,o,b.len): return false
  while o<b.len:
@@ -294,11 +294,19 @@ _parse_ch_body(b str,cfg *TlsConfig,source tls_hs.HelloSource) bool uses alloc:
   if eid==EXT_SNI:
    if ed.len<5||read_u16_be(ed,0)!=ed.len-2||ed[2]!=0: return false
    if read_u16_be(ed,3)!=ed.len-5||!_sni_ok(ed[5..]): return false
-   if source.fragmented: cfg.add_raw_ext(eid,ed)
-   if name=tls_hs.hello_name(source,ed[5..],o-xn+5): cfg.sni=name
+   if fragmented: cfg.add_raw_ext(eid,ed)
+   if name=tls_hs.hello_name(source,ed[5..],o-xn+5,fragmented): cfg.sni=name
   elif eid==EXT_ALPN:
-   if !tls_hs.ch_alpn(source,ed,o-xn,&cfg.alpn): return false
-   if source.fragmented: cfg.add_raw_ext(eid,ed)
+   if ed.len<3||read_u16_be(ed,0)!=ed.len-2: return false
+   off=2;borrowing=true
+   while off<ed.len:
+    n=ed[off] as uint;off++
+    if n==0||n>ed.len-off: return false
+    if borrowing:
+     if name=tls_hs.hello_name(source,ed[off..off+n],o-xn+off,fragmented): cfg.alpn.push(name)
+     else {cfg.alpn.clear();borrowing=false}
+    off+=n
+   if fragmented: cfg.add_raw_ext(eid,ed)
   elif !_parse_ch_ext_common(eid,ed,cfg): return false
  true
 /// Parses a raw TLS record (single or multi-record, or bare `0x01` Handshake message) into `TlsConfig` (borrows `rec`).
@@ -308,11 +316,11 @@ parse_client_hello(rec str) TlsConfig!badtls uses alloc:
  if rec.len>=5&&records.framed(rec): cfg.record_ver=read_u16_be(rec,1) as half
  if msg=records.single(rec):
   b=records.body(msg,0x01) else badtls
-  _parse_ch_body(b,&cfg,tls_hs.HelloSource{data=b}) else badtls
+  _parse_ch_body(b,&cfg,b,false) else badtls
  else:
   bb=str.buf_new()
   tls_hs.unwrap_hs_into(rec,0x01,&bb) else badtls
-  _parse_ch_body(bb.as_str(),&cfg,tls_hs.HelloSource{data=rec fragmented=true}) else badtls
+  _parse_ch_body(bb.as_str(),&cfg,rec,true) else badtls
  cfg
 
 _push_dec_list(b *str.Buf,v *vec.Vec<half>) uses alloc:

@@ -149,28 +149,9 @@ pkg ee_ok_alpn(msg str, offered_alpn const []str) bool:
  true
 
 /// Returned names must borrow the input, even when parsing a temporary reassembly.
-pkg struct HelloSource: data str,fragmented bool
-
-pkg hello_name(source HelloSource,part str,offset uint) ?str:
- pos=if source.fragmented: str.find(source.data,part)? else: offset
- source.data[pos..pos+part.len]
-
-/// If a protocol has no contiguous view in the input, validate the rest without keeping partial results.
-pkg ch_alpn(source HelloSource,ed str,start uint,out *vec.Vec<str>) bool uses alloc:
- if ed.len<3||read_u16_be(ed,0)!=ed.len-2: return false
- off=2
- borrowing=true
- while off<ed.len:
-  n=ed[off] as uint
-  off++
-  if n==0||n>ed.len-off: return false
-  if borrowing:
-   if name=hello_name(source,ed[off..off+n],start+off): out.push(name)
-   else:
-    out.clear()
-    borrowing=false
-  off+=n
- true
+pkg hello_name(source,part str,offset uint,fragmented bool) ?str:
+ pos=if fragmented: str.find(source,part)? else: offset
+ source[pos..pos+part.len]
 
 /// Extracts `(session_id, key_exchange)` for `want_group` from a `ClientHello` handshake message.
 pkg ch_extract(ch_hs str,want_group half) ?(str,str):
