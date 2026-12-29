@@ -44,6 +44,9 @@ def check_builtin(exe, wd):
                 assert same(query, "find " + term)["out"] == [], term
             rows = same(query, "find assert")["out"]
             assert [row["name"] for row in rows] == ["assert", "Item.assert"], rows
+            rows = same(query, "find STD/ASSERT")["out"]
+            if [(row["mod"], row["name"]) for row in rows] != [("sample", "Item.assert")]:
+                raise AssertionError(rows)
         batch = json.loads(run("find", "--json", "assert(),sizeof"))
         assert [(part["query"], part["hits"][0]) for part in batch] == [
             ("assert()", hits["assert"]), ("sizeof", hits["sizeof"]),
@@ -56,6 +59,10 @@ def check_builtin(exe, wd):
         batch = json.loads(run("find", "--all", "--json", "drop_val(),cleanup"))
         assert [part["query"] for part in batch] == ["drop_val()", "cleanup"]
         assert batch[0]["hits"][0] == hits["drop_val"] and batch[1]["hits"][0]["name"] == "clean"
+        (sdk / "assert.qq").write_text("probe() uint: 0\n", encoding="utf-8")
+        rows = json.loads(run("find", "--json", "std/assert.qq"))
+        if [(row["mod"], row["name"]) for row in rows] != [("assert", "probe")]:
+            raise AssertionError(rows)
 
         details = {"drop_val": "effects of dropping T", "assert": "Trap if the condition is false.",
                    "sizeof": "Use sizeof(uint) or sizeof(x)."}

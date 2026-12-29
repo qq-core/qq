@@ -1,7 +1,7 @@
 /// Parse search terms and rank lexical matches.
 import ast: NO
 
-pkg struct Term: text str,call,member,qualified,camel bool
+pkg struct Term: text,module str,call,member,qualified,camel bool
 
 _call_name(s str,member bool) bool:
  start=true
@@ -15,13 +15,19 @@ _call_name(s str,member bool) bool:
 pkg search_term(s str) Term:
  qualified=s.len>4&&s[3]=='/'&&str.is_alpha(s[4])&&str.eq_ignore_ascii(s[..3],"std")
  q=if qualified: str.strip_suffix(s[4..],".qq") else: s
+ dot=str.index_of_byte(q,'.')
+ module=""
+ if qualified:
+  // A bare builtin name under std/ searches SDK declarations with that spelling.
+  if q.len!=s.len-4||dot!=none||!_call_name(q,true)||doc_builtin.id(q,ignore_case=true)==0:
+   module=q[..(dot ??q.len)]
  if str.ends_with(q,"()"):
   name=q[..q.len-2]
   member=name.len>0&&name[0]=='.'
   if member: name=name[1..]
-  if _call_name(name,member): return Term{text=name call=true =member =qualified}
+  if _call_name(name,member): return Term{text=name =module call=true =member =qualified}
  // Dotted paths and std-qualified queries keep literal component boundaries.
- Term{text=q =qualified camel=!qualified&&str.index_of_byte(q,'.')==none}
+ Term{text=q =module =qualified camel=!qualified&&dot==none}
 
 _phrase_len(s str,terms const *Vec<Term>) ?uint:
  rest=s
@@ -95,6 +101,7 @@ pkg score(terms const *Vec<Term>,mod,leaf,name,full,sig,docs str,callable bool,a
  score=0;weak=false
  for t in *terms:
   q=t.text
+  if t.module.len>0&&!str.eq_ignore_ascii(mod,t.module): return 0
   if t.call:
    if !callable||(t.member&&name.len==leaf.len): return 0
    short_match=!t.qualified&&(str.eq_ignore_ascii(leaf,q)||str.eq_ignore_ascii(name,q))

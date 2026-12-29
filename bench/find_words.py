@@ -17,12 +17,16 @@ def check_hits(query, terms, name, want):
     return rows
 
 
+def find_cli(exe, wd, sdk, query):
+    result = subprocess.run([exe, "find", "--all", "--json", query], cwd=wd,
+                            env=dict(os.environ, QQ_STD=str(sdk)), capture_output=True, timeout=8)
+    if result.returncode != 0 or result.stderr:
+        raise AssertionError(result)
+    return json.loads(result.stdout)
+
+
 def check_batch(exe, wd, sdk, expected):
-    batch = subprocess.run([exe, "find", "--all", "--json", ",".join(expected)], cwd=wd,
-                           env=dict(os.environ, QQ_STD=str(sdk)), capture_output=True, timeout=8)
-    if batch.returncode != 0 or batch.stderr:
-        raise AssertionError(batch)
-    got = json.loads(batch.stdout)
+    got = find_cli(exe, wd, sdk, ",".join(expected))
     if got != [{"query": terms, "hits": hits} for terms, hits in expected.items()]:
         raise AssertionError((got, expected))
 
@@ -59,6 +63,7 @@ borrow() str: ""
 """)
     (sdk / "data_view.qq").write_text('/// Read one string.\nraw_value() str: ""\n')
     (sdk / "packet_io.qq").write_text("/// Stream 雪 with packet_io.write.\nwrite(out *uint) uint: *out\n")
+    (sdk / "packet_io_other.qq").write_text("/// Similar to packet_io.write and absent_module.write.\nstore() uint: 0\n")
     (sdk / "archive.qq").write_text("open() uint: 0\n")
     (sdk / "a_local.qq").write_text("""/// An archive stored locally.
 struct LocalArchive: fd uint
@@ -79,8 +84,13 @@ meter() uint: 0
         "packet stream": ["read", "write", "raw"],
         "STRING view": ["borrow", "raw_value", "inspect"],
         "view string": ["raw_value", "inspect", "borrow"],
+        "packet_io.write": ["write", "store"],
+        "std/packet_io": ["write"],
+        "std/packet_i": [],
         "std/packet_io.qq write": ["write"],
         "STD/packet_io.write": ["write"],
+        "std/packet_io.write()": ["write"],
+        "std/absent_module.write": [],
         "iO 雪": ["write"],
         "destination": ["destination", "send", "write"],
         "SOURCE destination buffer": ["send"],
@@ -102,6 +112,10 @@ meter() uint: 0
         expected = {terms: check_hits(query, terms, lambda row: row["name"], want)
                     for terms, want in cases.items()}
     check_batch(exe, wd, sdk, expected)
+    for terms in ("std/packet_io.qq write", "std/absent_module.write"):
+        rows = find_cli(exe, wd, sdk, terms)
+        if rows != expected[terms]:
+            raise AssertionError((terms, rows, expected[terms]))
 
 
 def check_calls(exe, wd):
