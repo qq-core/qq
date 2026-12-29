@@ -267,12 +267,15 @@ main() uses mem panic alloc:
  assert((base==0)==(cap==0))
  assert(a.push(used,1) as uint==base)
  size=nondet_uint()
- alignment=1<<(nondet_uint()%5)
- gap=(0-(base+used))&(alignment-1)
+ alignment=nondet_uint()
+ cur=base+used
+ valid=alignment!=0&&(alignment&(alignment-1))==0
+ aligned=(cur+alignment-1)&(0-alignment)
  got=a.push(size,alignment) as uint
- if cap>0&&gap<=cap-used&&size<=cap-used-gap:
-  assert(got==base+used+gap&&a.used==used+gap+size)
+ if valid&&cap>0&&aligned>=cur&&aligned-base<=cap&&size<=cap-(aligned-base):
+  assert(got==aligned&&a.used==aligned-base+size)
  else: assert(got==0&&a.used==used)
+ assert(a.base as uint==base&&a.cap==cap)
  a.close()
 """
 # One live prefix byte makes the write unaligned. Check the actual writer
