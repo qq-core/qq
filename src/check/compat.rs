@@ -299,9 +299,20 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn emit_missing_catch_value(&mut self, site: Span, ty: TyId) {
+    pub(super) fn catch_propagates_void(&self, arena: &Arena, body: &[StmtId]) -> bool {
+        let Some(&last) = body.last() else { return false };
+        let Stmt::Expr(tail) = arena.get_stmt(last).0 else { return false };
+        let Expr::Try(inner) = arena.get_expr(*tail).0 else { return false };
+        let index = inner.0 as usize;
+        self.expr_has_err[index] && self.expr_ty[index] == self.types.void
+    }
+
+    pub(super) fn emit_missing_catch_value(&mut self, site: Span, ty: TyId, void_try: bool) {
         let end = if self.tuple_sid(ty).is_some() { "exit. Use '_ =' to discard the whole result" } else { "diverge" };
-        let msg = format!("catch arm must yield a value of type '{}' or {end}", self.types.display(ty));
+        let hint = if void_try {
+            ". On success, this expression yields no value. Add a final value or exit with 'return' or 'fail'"
+        } else { "" };
+        let msg = format!("catch arm must yield a value of type '{}' or {end}{hint}", self.types.display(ty));
         self.diags.error("E116", site, msg);
     }
 

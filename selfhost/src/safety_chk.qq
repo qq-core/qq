@@ -143,7 +143,9 @@ check_catch_arm(fc *chk.FnCtx, it, at, bs, bn uint, need_val bool, inner uint, f
  if fc.report && need_val && it != T_VOID && it != T_ERR && !block_exits(sm, bs, bn):
   loc = fallback
   if bn > 0 { ls = sm.ctx.stmts[sm.ctx.ids[bs + bn - 1]]; loc = SourceLoc{ls.file ls.line ls.col} }
-  if at == T_VOID: result_diag.missing_catch_value(sm,loc,it)
+  if at==T_VOID:
+   void_try=!fc.in_defer && result_diag.catch_propagates_void(sm,bs,bn)
+   result_diag.missing_catch_value(sm,loc,it,void_try)
   elif result_diag.catch_none_tail(sm, bs, bn, it): result_diag.catch_none_result(sm, loc, inner, it)
   else:
    check_tail_compat(fc,bs,bn,at,it,loc.file,loc.line,loc.col)

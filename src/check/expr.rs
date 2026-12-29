@@ -231,7 +231,8 @@ impl Checker<'_> {
                     if ctx.report && disc == 0 && it != self.types.void && it != self.types.error && !self.stmts_diverge(arena, &arm.body) {
                         let aspan = arm.body.last().map_or(span, |s| arena.get_stmt(*s).1);
                         if at == self.types.void {
-                            self.emit_missing_catch_value(aspan, it);
+                            let void_try = !ctx.in_defer && self.catch_propagates_void(arena, &arm.body);
+                            self.emit_missing_catch_value(aspan, it, void_try);
                         } else {
                             self.check_catch_tail(arena, ctx, &arm.body, *inner, (at, it), aspan);
                         }
