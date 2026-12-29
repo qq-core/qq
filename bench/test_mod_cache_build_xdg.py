@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that opting in through XDG enables checked cache replay in direct builds."""
+"""Check XDG cache root selection for checks and direct builds."""
 
 import argparse
 import os
@@ -9,6 +9,40 @@ import subprocess
 import tempfile
 
 from test_mod_cache_bundle import ROOT, require, same_stamp_edit
+
+
+def exercise_check(qq, root):
+    root.mkdir(mode=0o700)
+    entry = root / "large.qq"
+    # Selfhost binaries without a build ID skip caching very small checks.
+    source = "".join(f"f{i}(x uint) uint:\n n=x\n" + " n+=1\n" * 20 + " n\n" for i in range(240))
+    entry.write_text(source + "main() uint: f0(0)\n", encoding="utf-8")
+    settings = {"PATH": "", "HOME": str(root), "TMPDIR": str(root), "QQ_STD": str(ROOT / "std")}
+    relative = root / "relative-xdg"
+    fallback = root / ".cache/qq/check_cache"
+
+    def check(xdg="", disabled=False):
+        command = [qq, "check", entry.name]
+        if disabled:
+            command.insert(2, "--no-cache")
+        result = subprocess.run(command, cwd=root, env=settings | {"XDG_CACHE_HOME": xdg},
+                                capture_output=True, timeout=30)
+        require(result.returncode == 0, result)
+        return result.stdout, result.stderr
+
+    cold = check(disabled=True)
+    require(check(relative.name) == cold and not relative.exists(), "a relative XDG setting changed check output")
+    slots = list(fallback.rglob("*.ok"))
+    require(len(slots) == 1, f"expected a check marker at the default cache root: {slots}")
+    marker, = slots
+    os.utime(marker, ns=(0, 0))
+    for xdg in ("", "./" + relative.name):
+        require(check(xdg) == cold and marker.stat().st_mtime_ns == 0,
+                "relative and unset XDG settings did not reuse the same check marker")
+    require(not relative.exists(), "the relative XDG directory was created")
+    absolute = root / "absolute-xdg"
+    require(check(str(absolute)) == cold and len(list((absolute / "qq/check_cache").rglob("*.ok"))) == 1,
+            "an absolute XDG setting did not select the configured check cache")
 
 
 def exercise(qq, root):
@@ -49,6 +83,9 @@ def exercise(qq, root):
     require(build(1, XDG_CACHE_HOME=str(xdg)) == cold, "XDG build changed the executable")
     seed = records(xdg_cache, pin=True)
     require(seed.keys() == expected.keys(), "expected a checked graph and two module records in the XDG cache")
+    require(build(1, XDG_CACHE_HOME="relative-xdg") == cold, "ignored XDG setting changed the executable")
+    require(not (root / "relative-xdg").exists() and not (root / ".cache").exists(),
+            "a relative XDG setting opted into checked build records")
     same_stamp_edit(core, b'"on"=="on"', b'"no"=="on"')
     edited = build(0, XDG_CACHE_HOME=str(xdg))
     require(records(xdg_cache) == seed and records(explicit) == expected,
@@ -63,13 +100,18 @@ def exercise(qq, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--qqc", type=Path, help="also check cache selection in the bootstrap compiler")
     args = parser.parse_args()
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         print("SKIP direct build cache test requires x86-64 Linux")
         return
     with tempfile.TemporaryDirectory(prefix="qq_build_xdg_") as directory:
-        exercise(args.qq.resolve(), Path(directory).resolve())
-    print("PASS checked build XDG cache selection and replay")
+        root = Path(directory).resolve()
+        exercise_check(args.qq.resolve(), root / "check")
+        if args.qqc:
+            exercise_check(args.qqc.resolve(), root / "bootstrap-check")
+        exercise(args.qq.resolve(), root)
+    print("PASS XDG cache selection for checks and direct builds")
 
 
 if __name__ == "__main__":

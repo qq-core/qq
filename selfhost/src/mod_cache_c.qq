@@ -161,7 +161,7 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
 
 // Standalone release builds need an explicitly configured cache directory.
 pkg release_objects_enabled() bool uses io:
- !check_cache.disabled(false)&&(os.env_or("QQ_CACHE_DIR","")!=""||os.env_or("XDG_CACHE_HOME","")!="")
+ !check_cache.disabled(false)&&mod_cache_io.configured()
 
 // Cache known code generation flags only. Other flags may let Clang consume external inputs.
 _flag(s str) bool:

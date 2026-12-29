@@ -10,7 +10,7 @@ disabled(flag bool) bool uses io:
 _base(sp *Pool) str uses io alloc:
  dir=os.env_or("QQ_CACHE_DIR","")
  if dir.len>0: return dir
- xdg=os.env_or("XDG_CACHE_HOME","")
+ xdg=mod_cache_io.xdg_cache_home()
  if xdg.len>0: return pkg_cache.join_raw(sp,xdg,"qq/check_cache")
  home=os.env_or("HOME","")
  if home.len==0: home=os.env_or("USERPROFILE","")

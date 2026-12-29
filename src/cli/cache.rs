@@ -18,7 +18,7 @@ pub(super) fn disabled(flag: bool) -> bool {
 fn root() -> Option<Dir> {
     let var = |name: &str| env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let path = var("QQ_CACHE_DIR")
-        .or_else(|| var("XDG_CACHE_HOME").map(|x| x.join("qq/check_cache")))
+        .or_else(|| var("XDG_CACHE_HOME").filter(|x| x.is_absolute()).map(|x| x.join("qq/check_cache")))
         .or_else(|| var("HOME").or_else(|| var("USERPROFILE")).map(|x| x.join(".cache/qq/check_cache")))?;
     Dir::cache(&path)
 }
