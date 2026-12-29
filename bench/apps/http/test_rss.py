@@ -120,24 +120,27 @@ class RSSRunTest(unittest.TestCase):
         vmhwm = dict(median_kib=1234, readings=1, final_comparisons=1, below_final_rss=0, below_sampled_rss=1)
         self.expected = dict(self.summary, programs={name: dict(values, vmhwm=vmhwm)
                                                      for name, values in self.summary["programs"].items()})
+        self.expected["note"] += " This run lacks input digests. Its VmHWM readings cannot support a peak RSS ranking."
         self.write_log(self.rows)
         self.verify = self.enterContext(patch.object(run, "verify"))
 
     def write_log(self, rows):
         (self.out / "rss-observations.ndjson").write_text("".join(json.dumps(row) + "\n" for row in rows))
 
-    def test_capture_yields_after_recording_the_current_batch(self):
+    def mock_capture(self, *, pause_after_first=False):
         pause, out, oha = (self.root / name for name in ("quiet", "capture", "oha"))
         oha.write_bytes(b"load generator")
         args = Namespace(build=self.build, out=out, pause_file=pause, interval_ms=5, server_cpus=[1], load_cpus=[2],
                          observer_cpu=3, load_workers=1, connections=64, oha=str(oha), smoke=True, profile="hot")
-        row = self.rows[0]
+        batches = iter(self.rows)
 
         def finish_batch(*args, observe):
-            args[-1].write_bytes(b"recorded CSV")
+            row = next(batches)
+            args[-1].write_bytes(run.raw_file(self.out, row["index"]).read_bytes())
             observe.keywords["trace"].update({key: row[key] for key in ("batch_start_ns", "batch_end_ns", "points")})
-            pause.touch()
-            return dict(row, raw_sha256=run.digest(args[-1]))
+            if pause_after_first:
+                pause.touch()
+            return row
 
         self.enterContext(patch.object(os, "sched_getaffinity", return_value={1, 2, 3}, create=True))
         self.enterContext(patch.object(run, "hardware", return_value=dict(self.cfg["hardware"])))
@@ -147,6 +150,11 @@ class RSSRunTest(unittest.TestCase):
         self.enterContext(patch.object(run, "tool", return_value=dict(sha256=run.digest(oha))))
         validate = self.enterContext(patch.object(load, "validate", return_value="7" * 64))
         sample = self.enterContext(patch.object(load, "sample", side_effect=finish_batch))
+        return args, validate, sample
+
+    def test_capture_yields_after_recording_the_current_batch(self):
+        args, validate, sample = self.mock_capture(pause_after_first=True)
+        pause, out = args.pause_file, args.out
         pause.touch()
         with self.assertRaises(SystemExit) as blocked:
             capture(args)
@@ -165,6 +173,32 @@ class RSSRunTest(unittest.TestCase):
         self.assertEqual(json.loads(records[0])["raw_sha256"], run.digest(run.raw_file(out, 0)))
         self.assertFalse(run.raw_file(out, 1).exists())
         self.assertFalse((out / "rss-summary.json").exists())
+
+    def test_capture_binds_peak_readings_and_run_inputs_even_when_sampled_maxima_match(self):
+        args, _, _ = self.mock_capture()
+        with patch("rss.print_summary"):
+            capture(args)
+        out = args.out
+        replay = rss_report.replay(self.build, out)
+        self.assertEqual(replay["programs"], self.expected["programs"])
+        self.assertNotIn("lacks input digests", replay["note"])
+        log = out / "rss-observations.ndjson"
+        rows = [json.loads(line) for line in log.read_bytes().splitlines()]
+        rows[0]["vmhwm_kib"] = 8192
+        altered = "".join(json.dumps(row) + "\n" for row in rows).encode()
+        settings = dict(run.read(out / "rss-settings.json"), interval_ms=6)
+        controls = dict.fromkeys(self.cfg["programs"], "8" * 64)
+        for path, changed in ((log, altered), (out / "rss-settings.json", json.dumps(settings).encode()),
+                              (out / "rss-controls.json", json.dumps(controls).encode())):
+            with self.subTest(path=path):
+                original = path.read_bytes()
+                path.write_bytes(changed)
+                with self.assertRaisesRegex(ValueError, "RSS inputs changed"):
+                    rss_report.replay(self.build, out)
+                path.write_bytes(original)
+        run.save(out / "rss-summary.json", self.summary)
+        with self.assertRaisesRegex(ValueError, "RSS inputs changed"):
+            rss_report.replay(self.build, out)
 
     def test_replay_yields_between_csv_checks_without_changing_the_saved_run(self):
         pause = self.root / "quiet"

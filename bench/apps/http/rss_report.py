@@ -10,7 +10,7 @@ import load
 import run
 from apps.runtime import validate_runtime
 from check import bodies, is_sha256, require, response_sizes, workload
-from rss import SAMPLER_SOURCE, print_summary, summarize, summarize_trace
+from rss import RSS_SCHEMA, SAMPLER_SOURCE, check_inputs, print_summary, summarize, summarize_trace
 
 
 def verify_settings(cfg, manifest):
@@ -66,7 +66,17 @@ def summarize_vmhwm(rows):
 
 def replay(build, out, *, sampler=None, pause=None):
     run.checkpoint(pause)
-    cfg = run.read(out / "rss-settings.json")
+    recorded = {}
+
+    def read_input(name):
+        data = (out / name).read_bytes()
+        recorded[name] = sha256(data).hexdigest()
+        return data
+
+    cfg = run.parse_build_json(read_input("rss-settings.json"))
+    has_digests = "rss_schema" in cfg
+    if has_digests:
+        require(type(cfg["rss_schema"]) is int and cfg["rss_schema"] == RSS_SCHEMA, "unknown RSS schema")
     sampler = out / SAMPLER_SOURCE if sampler is None else sampler
     require(sampler.is_file() and run.digest(sampler) == cfg["sampler_sha256"],
             "RSS sampler source does not match capture. Use --sampler for an earlier capture.")
@@ -75,7 +85,7 @@ def replay(build, out, *, sampler=None, pause=None):
     manifest = run.parse_build_json(raw_manifest)
     run.verify(build, manifest)
     names = verify_settings(cfg, manifest)
-    controls = run.read(out / "rss-controls.json")
+    controls = run.parse_build_json(read_input("rss-controls.json"))
     require(set(controls) == set(names) and all(map(is_sha256, controls.values()))
             and len(set(controls.values())) == 1, "RSS control responses differ")
     tasks = [workload(cfg["profile"], i) for i in range(cfg["rounds"])]
@@ -84,7 +94,10 @@ def replay(build, out, *, sampler=None, pause=None):
         data = run.inputs(out, i).read_bytes()
         require(sha256(data).hexdigest() == expected and bodies(tasks[i], cfg["profile"]) == data, "RSS input changed")
     jobs = list(run.schedule(names, [cfg["connections"]], [len(cfg["hardware"]["server_cpus"])], cfg["rounds"]))
-    log = (out / "rss-observations.ndjson").read_bytes()
+    log = read_input("rss-observations.ndjson")
+    saved = run.read(out / "rss-summary.json")
+    if has_digests:
+        require(isinstance(saved, dict) and saved.get("input_sha256") == recorded, "RSS inputs changed")
     lines = log.splitlines()
     require(log.endswith(b"\n") and len(lines) == len(jobs), "incomplete RSS observation log")
     require(set(out.glob("*.csv.gz")) == {run.raw_file(out, i) for i in range(len(jobs))}, "RSS raw CSV set changed")
@@ -100,7 +113,12 @@ def replay(build, out, *, sampler=None, pause=None):
         previous_read_end = row["points"][-1][1]
     run.checkpoint(pause)
     summary = summarize(cfg, results)
-    require(summary == run.read(out / "rss-summary.json"), "RSS run summary changed")
+    check_inputs(out, recorded)
+    if has_digests:
+        summary["input_sha256"] = recorded
+    require(summary == saved, "RSS run summary changed")
+    if not has_digests:
+        summary["note"] += " This run lacks input digests. Its VmHWM readings cannot support a peak RSS ranking."
     for name, rows in results.items():
         summary["programs"][name]["vmhwm"] = summarize_vmhwm(rows)
     return summary

@@ -18,6 +18,7 @@ import run
 from check import PROFILES, bodies, require, workload
 
 SAMPLER_SOURCE = "rss-sampler.py"
+RSS_SCHEMA = 2
 
 
 @contextmanager
@@ -104,6 +105,10 @@ def summarize_trace(trace):
                 max_interval_ns=max(right[0] - left[0] for left, right in zip(points, points[1:])))
 
 
+def check_inputs(out, expected):
+    require(all(run.digest(out / name) == value for name, value in expected.items()), "RSS inputs changed")
+
+
 def capture(args):
     run.checkpoint(args.pause_file)
     build, out = args.build.resolve(), args.out.resolve()
@@ -138,7 +143,7 @@ def capture(args):
     tasks_by_round = [workload(args.profile, i) for i in range(rounds)]
     cases = [(tasks, bodies(tasks, args.profile)) for tasks in tasks_by_round]
     sampler = Path(__file__).read_bytes()
-    settings = dict(hardware=hw, build_sha256=sha256(raw_manifest).hexdigest(),
+    settings = dict(rss_schema=RSS_SCHEMA, hardware=hw, build_sha256=sha256(raw_manifest).hexdigest(),
                     sampler_sha256=sha256(sampler).hexdigest(), oha=tool, runtime=runtime,
                     programs=names, binary_sha256=hashes, connections=args.connections,
                     load_workers=load_workers, interval_ms=args.interval_ms, profile=args.profile,
@@ -149,6 +154,7 @@ def capture(args):
         run.inputs(out, i).write_bytes(data)
     settings["inputs"] = [run.digest(run.inputs(out, i)) for i in range(rounds)]
     run.save(out / "rss-settings.json", settings)
+    recorded = {"rss-settings.json": run.digest(out / "rss-settings.json")}
     measure = build / "measure"
     controls = {}
     for name in names:
@@ -156,6 +162,7 @@ def capture(args):
         controls[name] = load.validate(measure, build / name, args.server_cpus, cases)
     require(len(set(controls.values())) == 1, "server control responses differ")
     run.save(out / "rss-controls.json", controls)
+    recorded["rss-controls.json"] = run.digest(out / "rss-controls.json")
     results = {name: [] for name in names}
 
     def check_batch(live, body, round_index):
@@ -165,7 +172,8 @@ def capture(args):
         require(run.digest(body) == settings["inputs"][round_index], "load inputs changed")
 
     jobs = run.schedule(names, [args.connections], [workers], rounds)
-    with (out / "rss-observations.ndjson").open("x") as stream:
+    observations = sha256()
+    with (out / "rss-observations.ndjson").open("xb") as stream:
         for index, (i, connections, _, name) in enumerate(jobs):
             run.checkpoint(args.pause_file)
             tasks, _ = cases[i]
@@ -183,15 +191,20 @@ def capture(args):
             summary = summarize_trace(trace)
             results[name].append(summary)
             checks = {k: sample[k] for k in ("hits", "requests", "response_bytes", "raw_sha256", *load.RSS)}
-            print(json.dumps(dict(index=index, round=i, program=name, **checks, **trace, **summary)),
-                  file=stream, flush=True)
+            row = dict(index=index, round=i, program=name, **checks, **trace, **summary)
+            entry = (json.dumps(row) + "\n").encode()
+            require(stream.write(entry) == len(entry), "short RSS observation write")
+            stream.flush()
+            observations.update(entry)
+    recorded["rss-observations.ndjson"] = observations.hexdigest()
     run.checkpoint(args.pause_file)
     run.verify(build, manifest)
     require(run.digest(manifest_path) == settings["build_sha256"]
             and all(run.digest(path) == settings["sampler_sha256"] for path in (Path(__file__), out / SAMPLER_SOURCE)),
             "memory run sources changed")
     require(run.digest(oha) == hashes["oha"], "load generator changed during run")
-    summary = summarize(settings, results)
+    check_inputs(out, recorded)
+    summary = dict(summarize(settings, results), input_sha256=recorded)
     run.save(out / "rss-summary.json", summary)
     print_summary(summary)
 
