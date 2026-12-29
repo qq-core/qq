@@ -87,9 +87,12 @@ fn expand_test_paths(files: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
 }
 
 // Propagate runtime requirements once, including recursive calls and function values.
-fn native_mask(mir: &MirProgram, live: &[bool], force: bool) -> Vec<bool> {
+fn native_mask(mir: &MirProgram, live: &[bool], target: Option<backend::Target>) -> Vec<bool> {
+    let force = target.is_some_and(|t| t != backend::Target::Interp);
     let mut native = vec![force; mir.fns.len()];
     if force { return native; }
+    // Keep automatic and differential runs on C11 for network tests.
+    let interp_net = target == Some(backend::Target::Interp) && cfg!(any(unix, windows));
     let mut callers = vec![Vec::new(); mir.fns.len()];
     let mut pending = Vec::new();
     for (i, f) in mir.fns.iter().enumerate() {
@@ -98,7 +101,8 @@ fn native_mask(mir: &MirProgram, live: &[bool], force: bool) -> Vec<bool> {
             if let Some(c) = inst.referenced_fn().and_then(|j| callers.get_mut(j)) {
                 c.push(i);
             } else if matches!(inst, Inst::ExternCall { .. })
-                || matches!(inst, Inst::Runtime { func, .. } if func.uses_threads_or_net())
+                || matches!(inst, Inst::Runtime { func, .. }
+                    if func.uses_threads_or_net() && !(interp_net && func.is_net()))
             {
                 native[i] = true;
                 pending.push(i);
@@ -270,8 +274,8 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
         Err(e) => { eprintln!("qq test: {e}"); return 2; }
     };
 
-    let interp_only = !diff && target == Some(backend::Target::Interp);
-    let force_native = !diff && target.is_some() && !interp_only;
+    let target = target.filter(|_| !diff);
+    let interp_only = target == Some(backend::Target::Interp);
     let (mut total, mut failed, mut skipped) = (0usize, 0usize, 0usize);
 
     let mut roots = HashSet::new();
@@ -303,7 +307,7 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
         let live = mir::reachable_fns(&mir, &entries);
         mir::optimize_live(&mut mir, Some(&live));
         if !unchecked { crate::verify::eliminate_live(&mut mir, Some(&live)); }
-        let native = native_mask(&mir, &live, force_native);
+        let native = native_mask(&mir, &live, target);
         let mut c_bin = None;
 
         if diff || (!interp_only && entries.iter().any(|id| native[id.0 as usize])) {

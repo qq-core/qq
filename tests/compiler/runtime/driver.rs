@@ -124,3 +124,32 @@ fn seed_forwards_coverage_flags() {
     let result = run_output_retry_etxtbsy(&mut cmd);
     assert_eq!((result.status.code(), result.stdout), (Some(19), (args.join("\n") + "\n").into_bytes()));
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn seed_interprets_poll_but_skips_threaded_callers() {
+    let dir = TempDir::new("interp_poll");
+    dir.write("main.qq", r#"
+_poll() uses net mem:
+ fds int[1]=[-1]
+ events uint[1]=[1]
+ ready uint[1]=[99]
+ assert(poll_fds(fds.ptr,events.ptr,ready.ptr,1,0)==0&&ready[0]==0)
+
+_work(x uint): _=x
+_worker() uses net mem sync:
+ _poll()
+ _=thread_join(thread_spawn(_work,0))
+
+test "poll": _poll()
+test "worker": _worker()
+"#);
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_qqc"))
+        .current_dir(&dir.0)
+        .args(["test", "-t", "interp", "--json", "main.qq"])
+        .output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let out = String::from_utf8(result.stdout).unwrap();
+    assert!(out.contains(r#""name":"poll","ok":true"#), "{out}");
+    assert!(out.contains(r#""name":"worker","ok":false,"detail":"requires native","skipped":true"#), "{out}");
+}
