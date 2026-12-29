@@ -1,4 +1,6 @@
 /// RV64 verifier state and transfer helpers.
+import verify_mc_rv64_index: Index
+
 pkg rv_sext(v,bits uint) int {sh=64 - bits;((v <<sh) as int)>>sh}
 
 RV_MEM_CAP=64
@@ -10,17 +12,18 @@ pkg struct RvState:
  sp,fp,t6 int
  t6_imm int
  andi uint
+ index Index
  ra_ok,fp_ok,t6_ok,t6_imm_ok bool
  sv,dirty uint
  slots int[13]
  addr_valid,addr_bound,addr_maybe,store_ranges uint
  addr_lo int[32]
  addr_hi int[32]
- addr_uncertain bool
+ scalar_end int
  incoming uint
  incoming_slot int
  store_spill_slot,store_spill_lo,store_spill_hi int
- fp_ptr_maybe bool
+ addr_uncertain,fp_ptr_maybe bool
  fp_scalar word
  mem_n uint
  mem_addr int[64]
@@ -112,7 +115,8 @@ pkg rv_store_base(st *RvState,r uint) (byte,int,int):
  rv_reg_info(st,r)
 
 // Only the most recent store can be reloaded with these exact facts.
-pkg rv_forget_recent_store(st *RvState):
+pkg rv_forget_recent_store(st *RvState,exact bool=false):
+ if !exact: st.scalar_end=0
  st.incoming_slot=0;st.store_spill_slot=0
 
 pkg rv_note_exact_spill(st *RvState,r uint,addr int):
@@ -134,6 +138,23 @@ pkg rv_next_andi(prev,w uint) uint:
  if (w&0x8000_707f)==0x7013: w
  elif (w&0x707f) in 0x13,0x3003&&((w^prev)&0xf80)!=0: prev
  else: 0
+
+// An exact frame base plus a checked unsigned index gives an inclusive address range.
+// Keep the same range on the first visit and after a loop widens the index source.
+pkg rv_indexed_add(st *RvState,w uint,x Index) bool:
+ if x.limit==0||x.source!=0||(w&0xfe00_707f)!=0x33: return false
+ base=(w>>15)&31
+ other=(w>>20)&31
+ if (x.regs&((1<<base) as word))!=0: base=other
+ elif (x.regs&((1<<other) as word))==0: return false
+ ok,lo=rv_addr(st,base)
+ if !ok: return false
+ valid,hi=rv_add_off(lo,(x.limit as int)-1)
+ if !valid: return false
+ rd=(w>>7)&31
+ rv_write(st,rd)
+ rv_set_reg(st,rd,3,lo,hi)
+ true
 
 // OR with a nonnegative mask can only increase the address, by at most the mask.
 // A register operand must come from ANDI on every path to this instruction.
@@ -211,15 +232,19 @@ pkg rv_ovf_add(st *RvState,alo,ahi int,kind byte,lo,hi int):
  if hi > st.ovf_hi: st.ovf_hi=hi
 
 pkg rv_mem_store(st *RvState,addr,width int,kind byte,lo,hi int):
+ // Only adjacent scalar stores from an aligned word boundary can replace a whole spill.
+ start=if width<8&&kind==0&&addr==st.scalar_end: addr - (addr&7) else: addr
+ st.scalar_end=if kind==0&&(start&7)==0&&addr+width<start+8: addr+width else: 0
  i=0
  while i < st.mem_n:
   old=st.mem_addr[i]
   if addr < old+8&&old < addr+width:
-   if addr==old&&width==8:
+   if start==old&&addr+width==old+8:
     if kind==0:
      st.mem_n--
      st.mem_addr[i]=st.mem_addr[st.mem_n];st.mem_kind[i]=st.mem_kind[st.mem_n]
      st.mem_lo[i]=st.mem_lo[st.mem_n];st.mem_hi[i]=st.mem_hi[st.mem_n]
+     continue
     else {st.mem_kind[i]=kind;st.mem_lo[i]=lo;st.mem_hi[i]=hi}
     return
    st.mem_kind[i]=2
@@ -347,6 +372,7 @@ pkg rv_t6_step(st *RvState,w uint):
    st.t6_imm=next;st.t6_imm_ok=valid
 
 pkg rv_call(st *RvState):
+ st.index=Index{}
  st.incoming&=0x0ffc_0300 // s0..s11
  rv_forget_recent_store(st)
  keep=~0xf003_fce2
@@ -387,6 +413,9 @@ pkg rv_join_state(prev,st *RvState) (int,str):
   if (st.sv & (1 <<i))!=0&&prev.slots[i]!=st.slots[i]: return (-1,"inconsistent RV64 frame state at control-flow merge")
  if prev.t6_imm_ok!=st.t6_imm_ok||(prev.t6_imm_ok&&prev.t6_imm!=st.t6_imm): st.t6_imm_ok=false
  alias_changed=prev.t6_imm_ok&&!st.t6_imm_ok
+ if prev.index!=st.index:
+  st.index=Index{}
+  if prev.index!=st.index: alias_changed=true
  if prev.andi!=st.andi: st.andi=0
  if prev.andi!=st.andi: alias_changed=true
  floor=rv_save_floor(st)
@@ -426,6 +455,8 @@ pkg rv_join_state(prev,st *RvState) (int,str):
  for i..old_n:
   st.mem_addr[i]=prev.mem_addr[i];st.mem_kind[i]=prev.mem_kind[i]
   st.mem_lo[i]=prev.mem_lo[i];st.mem_hi[i]=prev.mem_hi[i]
+ if st.scalar_end!=prev.scalar_end: st.scalar_end=0
+ if prev.scalar_end!=st.scalar_end: alias_changed=true
  joined_uncertain=prev.addr_uncertain||st.addr_uncertain
  if joined_uncertain!=prev.addr_uncertain: alias_changed=true
  st.addr_uncertain=joined_uncertain
@@ -442,8 +473,14 @@ pkg rv_join_state(prev,st *RvState) (int,str):
  if prev.store_spill_slot!=st.store_spill_slot: alias_changed=true
  args=prev.incoming&st.incoming
  ranges=prev.store_ranges&st.store_ranges
- for r in 1..32:
-  if r==2: continue
+ // Registers without address or argument facts on either path need no merge.
+ // The frame pointer and t6 also have dedicated address fields.
+ regs=prev.addr_valid|prev.addr_bound|prev.addr_maybe|prev.incoming
+ regs|=st.addr_valid|st.addr_bound|st.addr_maybe|st.incoming
+ regs=(regs|(1<<8)|(1<<31))&0xffff_fffa
+ while regs!=0:
+  r=ctz(regs)
+  regs&=regs-1
   if (ranges&(1<<r))!=0&&(prev.addr_lo[r]!=st.addr_lo[r]||prev.addr_hi[r]!=st.addr_hi[r]): ranges&=~(1<<r)
   pk,pl,ph=rv_reg_info(prev,r)
   ck,cl,ch=rv_reg_info(st,r)

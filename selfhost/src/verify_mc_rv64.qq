@@ -3,8 +3,7 @@
 import verify_mc_a64: McVerifyRes
 import verify_mc_rv64_state.*
 import verify_mc_rv64_call
-
-struct _RvBr: site,target uint,call bool
+import verify_mc_rv64_index as bounds
 
 _fail(msg str,off uint) McVerifyRes: McVerifyRes{ok=false err=msg err_off=off}
 _u16(p const *byte,o uint) uint {trust { (p[o] as uint)|((p[o+1] as uint) <<8)}}
@@ -134,10 +133,10 @@ _is_noreturn_fn(
 /// Checks reachable RV64 paths for aligned calls and balanced saved-register frames.
 _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVerifyRes uses alloc mem:
  n=size/4
- vgen=vec.zeros<uint>(n);vidx=vec.zeros<uint>(n)
+ vidx=vec.zeros<uint>(n)
  states=vec.with_cap<RvState>(256);wl=vec.with_cap<RvState>(64)
  for fi..fns.len:
-  entry=fns[fi];gen=fi+1
+  entry=fns[fi]
   // Only ordinary functions receive ABI arguments in a0..a7.
   args=if fi==0||rv_bget(is_nr,entry): 0 else: 0x3_fc00
   states.clear();wl.clear();wl.push(RvState{pc=entry sp=0 incoming=args})
@@ -149,12 +148,15 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
      ok,msg=rv_check_ret(&st)
      if !ok: return _fail("unrestored RV64 frame before next function",off+pc * 4)
      break
-    if vgen[pc]==gen:
-     jr,jerr=rv_join_state(&states[vidx[pc]],&st)
+    // A slot from a previous function is valid only after this PC was recorded again.
+    slot=vidx[pc]
+    if slot<states.len&&states[slot].pc==pc:
+     jr,jerr=rv_join_state(&states[slot],&st)
      if jr < 0: return _fail(jerr,off+pc * 4)
      if jr==0: break
     else:
-     vgen[pc]=gen;vidx[pc]=states.len;states.push(st)
+     vidx[pc]=states.len
+     states.push(st)
     w=_u32(p,off+pc * 4);op=w & 0x7f
     old_t6_imm_ok=st.t6_imm_ok;old_t6_imm=st.t6_imm
     andi=st.andi
@@ -162,8 +164,15 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
     rv_t6_step(&st,w)
     if op==0x63:
      t=((pc * 4) as int)+_bimm(w)
-     nx=st;nx.pc=(t as uint)/4;wl.push(nx)
+     nx=st
+     taken,fall=bounds.branch(st.index,w)
+     nx.index=taken
+     st.index=fall
+     nx.pc=(t as uint)/4
+     wl.push(nx)
      pc++;st.pc=pc;continue
+    index=st.index
+    st.index=bounds.step(index,w)
     if op==0x6f:
      rd=(w>>7) & 31
      if rd!=0:
@@ -255,6 +264,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
      err=rv_move_sp(&st,base,-frame,true)
      if err.len!=0: return _fail(err,off+pc * 4)
      rv_set_reg(&st,31,1,base,base);st.t6_imm_ok=false
+     st.index=bounds.Index{} // The second instruction overwrites t6.
      pc+=2;st.pc=pc;continue
     if op==0x2f:
      f3=(w>>12) & 7;rs1=(w>>15) & 31;amo=(w>>27) & 31
@@ -271,11 +281,11 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
      elif amo!=2&&st.sv!=0&&(st.addr_uncertain||k==2):
       return _fail("untracked AMO may overwrite RV64 saved register",off+pc * 4)
     if op==0x23||op==0x27:
-     rv_forget_recent_store(&st)
      f3=(w>>12) & 7;rs1=(w>>15) & 31;rs2=(w>>20) & 31
      imm=rv_sext(((w>>25) <<5)|((w>>7) & 31),12)
      width=(1 <<f3) as int
      k,lo,hi=rv_store_base(&st,rs1)
+     rv_forget_recent_store(&st,k==1)
      if k==1:
       addr=lo+imm;idx=if op==0x23: rv_cs_idx(rs2) else: 32
       if addr < st.sp||addr+width > 0: return _fail("RV64 store outside allocated stack frame",off+pc * 4)
@@ -328,7 +338,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
     if rd < 32:
      if rd==2: return _fail("untracked RV64 stack pointer write",off+pc * 4)
      op1=(w>>15) & 31;op2=(w>>20) & 31;f3=(w>>12) & 7
-     if f3==6&&rv_bounded_or(&st,w,andi):
+     if (f3==6&&rv_bounded_or(&st,w,andi))||(f3==0&&rv_indexed_add(&st,w,index)):
       pc++;st.pc=pc;continue
      k1,l1,h1=rv_reg_info(&st,op1);k2,l2,h2=rv_reg_info(&st,op2)
      m1=k1==2||(k1!=0&&rv_overlaps_saved(&st,l1,h1,1))
@@ -364,7 +374,9 @@ _is_term_word(w uint) bool:
 _verify_text(p const *byte,off,size,va,entry uint,plt verify_elf_dyn.Plt) McVerifyRes uses alloc mem:
  n=size/4
  if n==0||entry>=n: return _fail("invalid RV64 .text entry",off)
- branches=vec.with_cap<_RvBr>(256);syscalls=0;indirect_calls=0
+ branches=0
+ syscalls=0
+ indirect_calls=0
  is_fn=vec.zeros<uint>((n+63)/64);is_nr=vec.zeros<uint>((n+63)/64)
  is_br=vec.zeros<uint>((n+63)/64);fns=vec.with_cap<uint>(128);nr_cands=vec.with_cap<uint>(32)
  fns.push(entry);is_fn[entry>>6]|=1 <<(entry & 63)
@@ -376,12 +388,13 @@ _verify_text(p const *byte,off,size,va,entry uint,plt verify_elf_dyn.Plt) McVeri
    d=if op==0x63: _bimm(w) else: _jimm(w)
    t=((i * 4) as int)+d
    if t < 0||(t as uint)>=size||((t as uint) & 3)!=0: return _fail("RV64 direct branch target out of bounds",off+i * 4)
-   br=_RvBr{site=i target=(t as uint)/4 call=op==0x6f&&rd==1}
-   branches.push(br)
-   if br.call&&!rv_bget(&is_fn,br.target):
-    is_fn[br.target>>6]|=1 <<(br.target & 63);fns.push(br.target)
-   elif op==0x6f&&rd==0: nr_cands.push(br.target)
-   elif op==0x63: is_br[br.target>>6]|=1 <<(br.target & 63)
+   target=(t as uint)/4
+   branches++
+   if op==0x6f&&rd==1&&!rv_bget(&is_fn,target):
+    is_fn[target>>6]|=1<<(target&63)
+    fns.push(target)
+   elif op==0x6f&&rd==0: nr_cands.push(target)
+   elif op==0x63: is_br[target>>6]|=1<<(target&63)
   elif op==0x73&&w==0x00000073: syscalls++
   if op==0x17&&i+1 < n:
    has_ptr,ptr=_rv_auipc_addi_target(p,off,i,va)
@@ -412,7 +425,7 @@ _verify_text(p const *byte,off,size,va,entry uint,plt verify_elf_dyn.Plt) McVeri
   ng++
  fr=_verify_frames(p,off,size,va,&fns,&is_fn,&is_nr)
  if !fr.ok: return fr
- McVerifyRes{ok=true fns=fns.len insns=n branches=branches.len indirect_calls=indirect_calls syscalls=syscalls}
+ McVerifyRes{ok=true fns=fns.len insns=n branches=branches indirect_calls=indirect_calls syscalls=syscalls}
 
 /// Independently checks an RV64 little-endian ELF64 artifact.
 verify_elf64(data str) McVerifyRes uses alloc mem:

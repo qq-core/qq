@@ -1,0 +1,58 @@
+/// The registers in this set are equal. A positive immediate in source is a
+/// candidate limit. Only after an unsigned comparison is the limit proved
+/// for the set, at which point source is zero. A zero limit means no bound.
+pkg struct Index:
+ regs word
+ limit word
+ source byte
+
+// Keep copies through ADDI and a direct jump without a link. SLLI scales
+// the largest possible index, which can be one less than the array length.
+pkg step(x Index,w uint) Index:
+ if (w & 0xfff)==0x6f: return x
+ op=w&0x7f
+ if !(op in 0x13,0x1b,0x37,0x33): return Index{}
+ rd=(w>>7) & 31
+ if rd==0: return x
+ dst=(1 <<rd) as word
+ from=(w>>15) & 31
+ src=(1 <<from) as word
+ imm=w>>20
+ // Large positive limits use LUI and a signed low part. ADDIW sign-extends
+ // its 32-bit result, so keep only values in the positive signed range.
+ if op==0x37:
+  upper=w&0xffff_f000
+  if upper!=0&&upper<=0x7fff_ffff: return Index{x.regs & ~dst,upper as word,rd as byte}
+ if (op in 0x13,0x1b)&&(w&0x7000)==0&&x.source!=0&&from==x.source as uint:
+  bound=(x.limit as int)+(((w as i32)>>20) as int)
+  if bound>0&&bound<=0x7fff_ffff: return Index{x.regs & ~dst,bound as word,rd as byte}
+ if op!=0x13:
+  if rd==x.source as uint: return Index{}
+  x.regs&=~dst
+  return x
+ if (w & 0x7000)==0x1000:
+  if x.source!=0||x.limit==0||(x.regs & src)==0||imm>=32: return Index{}
+  limit=(((x.limit as uint) - 1) <<imm)+1
+  if limit > 0xffff_ffff: return Index{}
+  return Index{dst,limit as word,0}
+ if (w & 0x7000)!=0: return Index{}
+ if imm==0&&rd==from: return x
+ if from==0&&imm > 0&&imm < 2048:
+  return Index{x.regs & ~dst,imm as word,rd as byte}
+ if rd==x.source as uint: return Index{}
+ x.regs&=~dst
+ if imm==0&&from!=0:
+  if (x.regs & src)!=0: x.regs|=dst
+  else:
+   if x.source==0: x.limit=0
+   x.regs=src|dst
+ x
+
+// Return the facts on the taken edge and the fallthrough edge, respectively.
+pkg branch(x Index,w uint) (Index,Index):
+ if x.source==0||((w>>20) & 31)!=x.source as uint: return (Index{},Index{})
+ bit=(1 <<((w>>15) & 31)) as word
+ below=Index{if (x.regs & bit)!=0: x.regs else: bit,x.limit,0}
+ if (w & 0x707f)==0x6063: return (below,Index{}) // BLTU
+ if (w & 0x707f)==0x7063: return (Index{},below) // BGEU
+ (Index{},Index{})

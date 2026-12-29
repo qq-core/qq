@@ -85,6 +85,16 @@ main() uses io mem:
 """
 
 
+# A loop backedge joins two cursor states before the checked frame access.
+HISTOGRAM = """\
+main() uses io:
+ counts {ty}[{n}]
+ for x in [0 as {key},1,{last},2,1,{last},3,{last},{last}][..]:
+  counts[x] += 1
+ print_u(counts[{last}] as uint)
+"""
+
+
 def computed_float_slots(image, size_code):
     start, size = parse_elf64_text(image)
     load, store = 0x07, 0x27
@@ -110,6 +120,8 @@ def computed_float_slots(image, size_code):
 
 def cases():
     yield SOURCE, "--release", b"931\n", None
+    for ty, key, n in (("byte", "byte", 5), ("uint", "u16", 65535)):
+        yield HISTOGRAM.format(ty=ty, key=key, n=n, last=n - 1), "--release", b"4\n", None
     base = "((p as uint)+8)"
     for expr in (f"{base}|(tag&8)", f"(tag&8)|{base}", f"{base}|8"):
         for mode in ("--debug", "--release"):

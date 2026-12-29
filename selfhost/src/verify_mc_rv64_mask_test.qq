@@ -1,4 +1,5 @@
 import verify_mc_rv64_state.*
+import verify_mc_rv64_index as bounds
 
 test "a masked address has a store interval but cannot become an unchecked index":
  s=RvState{sp=-96 sv=1}
@@ -68,3 +69,65 @@ test "a masked address keeps its store interval through the latest exact spill":
  rv_note_exact_spill(&s,10,-112)
  rv_call(&s)
  assert(!rv_reload_exact_spill(&s,11,-112))
+
+test "only the unsigned below edge bounds the index and its copies":
+ x=bounds.step(bounds.Index{},0x00088293) // mv t0,a7
+ x=bounds.step(x,0x00500313) // li t1,5
+ good,miss=bounds.branch(x,0x0068e663) // bltu a7,t1
+ assert(good.limit==5&&good.source==0&&good.regs==0x20020&&miss.limit==0)
+ taken,fall=bounds.branch(x,0x0062f463) // bgeu t0,t1
+ assert(taken.limit==0&&fall==good)
+ signed,other=bounds.branch(x,0x0068c663)
+ assert(signed.limit==0&&other.limit==0)
+ scaled=bounds.step(good,0x00329293) // slli t0,t0,3
+ assert(scaled.regs==32&&scaled.limit==33)
+ assert(bounds.step(scaled,0x01b29293).limit==0)
+ s=RvState{sp=-96 sv=1}
+ s.slots[0]=-16
+ rv_set_reg(&s,6,1,-56,-56)
+ assert(rv_indexed_add(&s,0x006282b3,scaled)) // add t0,t0,t1
+ k,lo,hi=rv_reg_info(&s,5)
+ assert(k==3&&lo==-56&&hi==-24&&!rv_overlaps_saved(&s,lo,hi,8))
+ assert(rv_overlaps_saved(&s,lo+1,hi+1,8))
+
+test "an overwritten limit or a path without the comparison drops the bound":
+ x=bounds.step(bounds.Index{},0x00500313) // li t1,5
+ moved=bounds.step(x,0x00088293) // mv t0,a7
+ good,_=bounds.branch(moved,0x0068e663)
+ assert(good.regs==0x20020)
+ lost,_=bounds.branch(bounds.step(moved,0x00050313),0x0068e663) // mv t1,a0
+ assert(lost.limit==0)
+ assert(bounds.step(good,0x00128293).regs==0x20000) // addi t0,t0,1
+ a=RvState{index=good}
+ b=RvState{}
+ changed,_=rv_join_state(&a,&b)
+ assert(changed==1&&a.index.limit==0)
+ b.index=good
+ changed,_=rv_join_state(&a,&b)
+ assert(changed==0&&b.index.limit==0)
+
+test "a wide limit uses a signed low part and does not wrap on scaling":
+ hi=bounds.step(bounds.Index{},0x00010337) // lui t1,16
+ x=bounds.step(hi,0xfff3031b) // addiw t1,t1,-1
+ good,_=bounds.branch(x,0x0062e663)
+ assert(good.limit==65535)
+ scaled=bounds.step(good,0x00329293) // slli t0,t0,3
+ assert(scaled.limit==524273)
+ assert(bounds.step(scaled,0x00e29293).limit==0)
+ assert(bounds.step(hi,0x00a30333).source==0) // add t1,t1,a0
+ assert(bounds.step(x,0x80000337).source==0) // lui t1,0x80000
+ a=RvState{index=scaled}
+ rv_call(&a)
+ assert(a.index.limit==0)
+
+test "merging visits addresses and incoming arguments from either path including fp and t6":
+ a=RvState{sp=-128 incoming=1<<11}
+ b=RvState{sp=-128 incoming=1<<12}
+ rv_set_reg(&a,8,1,-24,-24)
+ rv_set_reg(&b,31,1,-32,-32)
+ rv_set_reg(&a,6,1,-64,-64)
+ rv_set_reg(&b,10,1,-80,-80)
+ changed,_=rv_join_state(&a,&b)
+ assert(changed==1&&a.incoming==0&&b.incoming==0)
+ assert(a.addr_bound==((1<<6)|(1<<8)|(1<<10)|(1<<31)))
+ assert(a.addr_bound==b.addr_bound&&!a.fp_ok&&!b.t6_ok)
