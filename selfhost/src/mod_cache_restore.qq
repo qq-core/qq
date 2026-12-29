@@ -19,7 +19,7 @@ _same<T>(a,b const *T) bool:
 
 // Indices are relative to this module's contribution to each table.
 // A terminator distinguishes an empty difference from a missing table.
-_patch<T>(s *codec.Stream,sp *Pool,vec *Vec<T>,parsed const *Vec<T>,lo,hi uint) !short uses alloc:
+_patch<T>(s *codec.Stream,sp *Pool,vec *Vec<T>,parsed ?const *Vec<T>,lo,hi uint) !short uses alloc:
  lo<=hi&&hi<=vec.len else short
  if s.reading:
   while true:
@@ -29,17 +29,20 @@ _patch<T>(s *codec.Stream,sp *Pool,vec *Vec<T>,parsed const *Vec<T>,lo,hi uint) 
    lo+=n
    codec.value(s,sp,&vec[lo-1])?
  else:
-  hi<=parsed.len else short
+  before=parsed else fail short
+  hi<=before.len else short
   for i in lo..hi:
-   if _same(&vec[i],&parsed[i]): continue
+   if _same(&vec[i],&before[i]): continue
    codec.put(&s.out,i+1-lo)
    codec.value(s,sp,&vec[i])?
    lo=i+1
   codec.put(&s.out,0)
 
-pkg changes(s *codec.Stream,sp *Pool,ctx *ast.Ctx,parsed const *ast.Ctx,lo,hi Counts) !short uses alloc mem:
+// Only publication compares against the parsed rows. Replay just decodes the differences.
+pkg changes(s *codec.Stream,sp *Pool,ctx *ast.Ctx,lo,hi Counts,parsed ?const *ast.Ctx=none) !short uses alloc mem:
  for f in Counts.fields:
-  _patch(s,sp,f.ptr(ctx),f.ptr(parsed),f.get(lo),f.get(hi))?
+  if before=parsed: _patch(s,sp,f.ptr(ctx),f.ptr(before),f.get(lo),f.get(hi))?
+  else: _patch(s,sp,f.ptr(ctx),none,f.get(lo),f.get(hi))?
 
 // Reuse the fresh parser's tables in place. Save import targets and labels
 // so a failed record or unsupported edit can restart from the same bytes.
