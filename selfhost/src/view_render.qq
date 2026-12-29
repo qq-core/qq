@@ -226,7 +226,7 @@ _extern(use v *View,d Decl):
 
 _needs_gap(kind uint) bool: kind in DK_STRUCT,DK_ENUM,DK_IFACE,DK_EXTERN,DK_FN,DK_TEST
 
-_render(use v *View,tokens const *Vec<tok.Tok>):
+_render(use v *View,tokens const *Vec<tok.Tok>,inner const []tok.LinkSpan):
  with tree
  repeated=view_import.collect(v);view_length.collect(v)
  imp=0;mark=0;n=0;skip=0;old=0;owner=""
@@ -277,7 +277,8 @@ _render(use v *View,tokens const *Vec<tok.Tok>):
    for j in d.line..end:
     v.line(j);v.put(if lang==PY: "# qq | " else: "// qq | ")
     text=sigs.get_line(src,&idx,j)
-    if track_sites&&text.len>0: view_layout.source_sites(Site{out.len idx.offs[j-1] text.len},tokens,&sites)
+    if track_sites&&text.len>0:
+     view_layout.source_sites(Site{out.len idx.offs[j-1] text.len},tokens,&sites,inner,src,out.len-row_start)
     out.push(text);seen=j;comments[j-1]=NO
  if lang==PY: depth=0
  while imp<imports.len: imp=view_import.render(v,imp,NO,tokens,repeated)
@@ -290,10 +291,11 @@ pkg project(lang uint,name,src str,plain bool=true,lines_only bool=false) ?Buf u
  ctx.files.push(File{path=name src=src})
  tokens=lex.lex_vec(&ctx,0,src)
  if ctx.errs>0: return none
- scratch=prs.Scratch{reading=true}
+ scratch=prs.Scratch{reading=true track_interpolations=!plain&&!lines_only}
  _=prs.parse_module_with(&ctx,str.path_stem(name),0,&tokens,&scratch)
  if ctx.errs>0: return none
- return _print(&ctx,lang,src,&tokens,plain,lines_only)
+ view_layout.order_links(scratch.interpolation_links[..])
+ return _print(&ctx,lang,src,&tokens,plain,lines_only,scratch.interpolation_links[..])
 
 // Only gaps outside lexer tokens can contain comments, including after raw strings.
 _index_comments(use v *View,tokens const *Vec<tok.Tok>) uses alloc:
@@ -347,7 +349,7 @@ _next_writes(ctx const *Ctx) Vec<uint>:
    last.set(name,k)
  writes
 
-_print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bool) Buf:
+_print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bool,inner const []tok.LinkSpan) Buf:
  v=View{tree=ctx src=src idx=sigs.build_lines(src) lang=lang go_expected=NO}
  _index_comments(&v,tokens)
  if ctx.lfields.len>0: v.record_ends=view_record.index(ctx,&v.idx,tokens,lang==GO)
@@ -382,7 +384,7 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
     v.py_task=view_names.local(&v,tokens,"task")
     break
   v.py_suffix=view_names.py_suffix(src,tokens)
- _render(&v,tokens)
+ _render(&v,tokens,inner)
  data=Buf{};rows=vec.new<uint>()
  view_import.insert(&v,&data,&rows)
  output=if data.len==0: v.out.take() else: data
@@ -396,6 +398,6 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
  for i,ln in view_rows {if i>0: result.push_byte(',');result.push_u64(ln)}
  if lines_only {result.push("]}");return result}
  result.push("],\"sites\":[")
- if v.inline_qq: v.sites=view_layout.expand(v.sites.as_const_slice(),src,tokens)
- view_sites.append(&v,tokens,output.as_str(),&result)
+ if v.inline_qq: v.sites=view_layout.expand(v.sites.as_const_slice(),src,tokens,inner)
+ view_sites.append(&v,tokens,output.as_str(),&result,inner)
  result

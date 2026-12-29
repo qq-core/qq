@@ -2,8 +2,6 @@
 import ast.*
 import view_expr.*
 
-pkg linkable(kind uint) bool: kind in tok.TK_IDENT,tok.TK_INT,tok.TK_TRUE,tok.TK_FALSE,tok.TK_STR
-
 // Record a spelling change only where the renderer knows the original word.
 pkg word(use v *View,name,spelling str) uses alloc:
  if track_sites:
@@ -53,7 +51,7 @@ _interpolated_number(src str,t tok.Tok,s Site) bool:
 
 // Existing readers consume triples of equal-width tokens. A separate list
 // carries both widths for translated words, including equal-width renames.
-pkg append(use v *View,tokens const *Vec<tok.Tok>,output str,result *Buf) uses alloc:
+pkg append(use v *View,tokens const *Vec<tok.Tok>,output str,result *Buf,inner const []tok.LinkSpan) uses alloc:
  first=true;lo=0;links=Buf{}
  for i..sites.len:
   site=&sites[i]
@@ -62,7 +60,7 @@ pkg append(use v *View,tokens const *Vec<tok.Tok>,output str,result *Buf) uses a
   if lo>=tokens.len: continue
   t=&tokens[lo];kind=t.kind
   if t.start==site.source:
-   if !linkable(kind): continue
+   if !tok.linkable(kind): continue
    // The literal writer can change radix, underscores and escape sequences.
    // Its site gives the displayed width. The lexer gives the original width.
    if kind in tok.TK_INT,tok.TK_STR&&site.shown==0:
@@ -77,12 +75,16 @@ pkg append(use v *View,tokens const *Vec<tok.Tok>,output str,result *Buf) uses a
    parent=tokens[lo-1]
    if view_format.identifier(src,parent,*site): kind=tok.TK_IDENT
    elif site.shown>0&&_interpolated_number(src,parent,*site): kind=tok.TK_INT
-   else: continue
+   else:
+    kind=view_layout.inner_kind(inner,site.source,site.size)
+    if kind==tok.TK_EOF||site.shown>0&&kind!=tok.TK_STR: continue
   else: continue
   if site.shown!=0:
    end=site.view+site.shown
-   if !(kind in tok.TK_IDENT,tok.TK_INT)||end>output.len: continue
-   if site.view>0&&str.is_alnum(output[site.view-1])||end<output.len&&str.is_alnum(output[end]): continue
+   if end>output.len: continue
+   if kind!=tok.TK_STR:
+    if !(kind in tok.TK_IDENT,tok.TK_INT): continue
+    if site.view>0&&str.is_alnum(output[site.view-1])||end<output.len&&str.is_alnum(output[end]): continue
    if links.len>0: links.push_byte(',')
    _write(&links,site)
    continue

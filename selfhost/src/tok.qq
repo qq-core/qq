@@ -125,6 +125,11 @@ TK_LT = 102
 TK_GT = 103
 TK_AT = 104
 
+// Source bytes for an identifier or literal used by reader navigation.
+pkg struct LinkSpan: start,len uint,kind byte
+
+pkg linkable(kind uint) bool: kind in TK_IDENT,TK_INT,TK_TRUE,TK_FALSE,TK_STR
+
 struct Tok:
  kind byte
  ws bool

@@ -162,7 +162,60 @@ Report.add(n uint): groups.push(n)
   }
 }
 
+function rawInterpolation(read, preview, style) {
+  const fixture = String.raw`import std/str
+report(name str,n uint) uint uses alloc io:
+ value=trust:
+  if n>0: return n
+  0
+ print_line(f"🌲 {{literal}} {str.count(name,
+  \"x\")+0x20:04x}/{if true: value else: n}/{f"{value}"}")
+ print_line(r"🌧 start
+  still text 🌲
+end")
+ print_line(f"{r\"🌊 start
+  still text 🐈
+end\"}")
+ value
+`
+
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const { sites, ...view } = read(source, style)
+    assert.ok(view.mixed && !view.paused, view.text)
+    assert.deepEqual(preview(source, style), view)
+    const start = source.indexOf('🌲')
+    const end = source.indexOf(eol + ' print_line(r"', start)
+    const tokens = [
+      ['str.count', 'str'], ['count(name', 'count'], ['name,', 'name'],
+      [String.raw`\"x\"`, String.raw`\"x\"`], ['0x20', '0x20'],
+      ['true:', 'true'], ['value else', 'value'], ['n}/{', 'n'], ['value}"', 'value']
+    ].map(([marker, token]) => [source.indexOf(marker, start), token])
+    const links = sites.filter(site => site.start >= start && site.start < end)
+    assert.deepEqual(links.map(({ start, value }) => [start, value]), tokens, view.text)
+    for (const site of links) {
+      assert.equal(view.lines[row(view.text, site.at) - 1], row(source, site.start))
+      assert.equal(view.text.slice(site.at, site.at + site.value.length), site.value)
+    }
+    for (const [start, close] of [['r"🌧', 'end"'], [String.raw`r\"🌊`, String.raw`end\"`]]) {
+      const rawStart = source.indexOf(start)
+      const rawEnd = source.indexOf(close, rawStart) + close.length
+      const literal = sites.find(site => site.start === rawStart)
+      const authored = source.slice(rawStart, rawEnd)
+      const prefix = style === 1 ? '# qq | ' : '// qq | '
+      const rendered = authored.replaceAll(eol, '\n' + prefix)
+      assert.equal(literal?.sourceValue, authored, view.text)
+      assert.equal(literal.value, rendered)
+      assert.equal(view.text.slice(literal.at, literal.at + rendered.length), rendered)
+      assert.equal(view.lines[row(view.text, literal.at) - 1], row(source, rawStart))
+      assert.equal(view.lines[row(view.text, literal.at + rendered.length - 1) - 1], row(source, rawEnd - 1))
+    }
+  }
+}
+
 module.exports = function (read, preview, style) {
+  rawInterpolation(read, preview, style)
   vectorFields(read, preview, style)
   vectorPushRows(read, preview, style)
   receiverVectorFields(read, preview, style)

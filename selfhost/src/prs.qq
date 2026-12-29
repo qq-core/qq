@@ -23,6 +23,8 @@ struct Scratch:
  carms Vec<CatchArm>
  formatting, reading bool, reflect_sites, prelude byte
  block_colons Vec<uint>
+ interpolation_links Vec<tok.LinkSpan>
+ track_interpolations bool
 
 scratch_new() Scratch: Scratch{}
 

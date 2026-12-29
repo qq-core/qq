@@ -1,6 +1,7 @@
 /// Break long rows only at boundaries supplied by the qq syntax tree.
 import ast.*
 import view_expr.*
+import std/sort
 
 const ARGS=1
 const VALUES=2
@@ -198,19 +199,66 @@ pkg source_callback(use v *View,e,call Expr) bool uses alloc:
  _source_span(v,start,end)
  true
 
-// An intact source span can survive inside a call or on a fallback row.
-// Only link whole tokens. A multiline literal can extend beyond this row.
-pkg source_sites(s Site,tokens const *Vec<tok.Tok>,result *Vec<Site>) uses alloc:
- i=locate(tokens,s.source,0)
- while i<tokens.len&&tokens[i].start<s.source+s.size:
-  t=&tokens[i];i++
-  if t.len>0&&t.start+t.len<=s.source+s.size&&view_sites.linkable(t.kind):
-   result.push(Site{s.view+t.start-s.source t.start t.len})
+_link_order(a,b tok.LinkSpan) int:
+ if a.start!=b.start: return if a.start<b.start: -1 else: 1
+ if a.len==b.len: 0 elif a.len>b.len: -1 else: 1
+
+// A nested interpolation may register its tokens after the enclosing expression.
+pkg order_links(links []tok.LinkSpan):
+ for i in 1..links.len:
+  if _link_order(links[i-1],links[i])>0 {sort.sort_by(links,_link_order);return}
+
+_link_at(links const []tok.LinkSpan,start uint) uint:
+ lo=0;hi=links.len
+ while lo<hi:
+  mid=lo+(hi-lo)/2
+  if links[mid].start<start: lo=mid+1
+  else: hi=mid
+ lo
+
+pkg inner_kind(links const []tok.LinkSpan,start,size uint) byte:
+ i=_link_at(links,start)
+ while i<links.len&&links[i].start==start:
+  if links[i].len==size: return links[i].kind
+  i++
+ tok.TK_EOF
+
+_raw_width(literal str,prefix uint) uint:
+ width=literal.len
+ for i..literal.len:
+  if literal[i]!='\n': continue
+  width+=prefix
+  if i>0&&literal[i-1]=='\r': width--
+ width
+
+// Keep the whole literal when copied rows insert a comment prefix and normalize CRLF.
+_copy_link(s Site,t tok.LinkSpan,result *Vec<Site>,src str,prefix uint) uses alloc:
+ site=Site{s.view+t.start-s.source t.start t.len}
+ stop=t.start+t.len
+ if stop>s.source+s.size:
+  if t.kind!=tok.TK_STR||stop>src.len: return
+  site.shown=_raw_width(src[t.start..stop],prefix)
+ result.push(site)
+
+pkg source_sites(s Site,tokens const *Vec<tok.Tok>,result *Vec<Site>,
+ inner const []tok.LinkSpan=[],src str="",prefix uint=0) uses alloc:
+ i=locate(tokens,s.source,0);j=_link_at(inner,s.source)
+ end=s.source+s.size
+ while true:
+  outer=if i<tokens.len: tokens[i].start else: NO
+  if j<inner.len&&inner[j].start<outer&&inner[j].start<end:
+   t=inner[j];j++
+   _copy_link(s,t,result,src,prefix)
+   while j<inner.len&&inner[j].start==t.start: j++
+  elif outer<end:
+   t=&tokens[i];i++
+   if t.len>0&&tok.linkable(t.kind): _copy_link(s,tok.LinkSpan{t.start t.len t.kind},result,src,prefix)
+  else: break
 
 // Layout moves the whole callback once. Split it only for the editor.
-pkg expand(input const []Site,src str,tokens const *Vec<tok.Tok>) Vec<Site> uses alloc:
+pkg expand(input const []Site,src str,tokens const *Vec<tok.Tok>,inner const []tok.LinkSpan) Vec<Site> uses alloc:
  result=Vec<Site>{}
  for s in input:
-  if s.shown==NO&&s.source<src.len: source_sites(s,tokens,&result)
+  if s.shown==NO&&s.source<src.len: source_sites(s,tokens,&result,inner,src)
   else: result.push(s)
  result
