@@ -8,7 +8,7 @@ import mir2/verify
 import mir2/storage: Storage
 import std/vec
 import mir2/signatures
-import mir2/signatures: BY_VALUE,SHARED
+import mir2/signatures: BY_VALUE,SHARED,VIEW_SHARED
 import mirv2_c11_ops: scalar,decl,name,literal,arithmetic,compare,divide,shift,cast
 
 pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files uint,
@@ -36,25 +36,33 @@ _return_type_matches(result,ty uint) bool:
  if result==types.VOID: return ty==tys.T_VOID
  mirv2_bridge_expr.scalar(ty)==result
 
-_scalar_abi(table const *signatures.Signatures,fid uint) bool:
+_abi(sm const *tys.Sema,table const *signatures.Signatures,fid uint) bool:
  if fid>=table.entries.len: return false
  sig=table.entries[fid]
  if sig.result!=types.VOID&&scalar(sig.result).len==0: return false
  for i in sig.params.first..sig.params.first+sig.params.count:
-  if !(table.param_modes[i] in BY_VALUE,SHARED)||scalar(table.param_types[i]).len==0: return false
+  if scalar(table.param_types[i]).len==0: return false
+  mode=table.param_modes[i]
+  if mode in BY_VALUE,SHARED: continue
+  if mode!=VIEW_SHARED||fid>=sm.fns.len: return false
+  f=sm.fns[fid]
+  if f.par_n!=sig.params.count: return false
+  ty=sm.fparams[f.par_s+(i-sig.params.first)].ty
+  if ty!=tys.T_STR&&!sm.is_const_slice(ty): return false
+  if mirv2_bridge_expr.scalar(sm.elem_ty(ty))!=table.param_types[i]: return false
  true
 
 _invoke_abi(sm const *tys.Sema,table const *signatures.Signatures,callee uint) bool:
- if callee>=sm.fns.len||!_scalar_abi(table,callee): return false
+ if callee>=sm.fns.len||!_abi(sm,table,callee): return false
  f=sm.fns[callee]
  f.fallible&&_return_type_matches(table.entries[callee].result,f.ret)
 
 // Replay proves the MIR is valid. This pass checks the emitter's smaller vocabulary.
 _supported_body(sm const *tys.Sema,m const *ir.Mir,table const *signatures.Signatures,fid,files uint) bool:
- if !_scalar_abi(table,fid): return false
+ if !_abi(sm,table,fid): return false
  for v in m.code:
   if v.ty!=types.VOID&&scalar(v.ty).len==0: return false
-  if !_location(v.loc,files)||!_supported_inst(m,table,v): return false
+  if !_location(v.loc,files)||!_supported_inst(sm,m,table,v): return false
  for b in m.blocks:
   t=b.term
   if !_location(t.loc,files): return false
@@ -63,7 +71,7 @@ _supported_body(sm const *tys.Sema,m const *ir.Mir,table const *signatures.Signa
   elif !(t.kind in ir.RET,ir.RET_ERROR,ir.JUMP,ir.TRAP,ir.BRANCH,ir.SWITCH): return false
  true
 
-_supported_inst(m const *ir.Mir,table const *signatures.Signatures,v ir.Inst) bool:
+_supported_inst(sm const *tys.Sema,m const *ir.Mir,table const *signatures.Signatures,v ir.Inst) bool:
  match v.op:
   ir.PARAM,ir.PLACE_ROOT,ir.PLACE_ARG,ir.LIT,ir.ADD,ir.SUB,ir.MUL,ir.DIV,ir.REM: true
   ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.SHL,ir.SHR,ir.INT_CAST: true
@@ -73,9 +81,9 @@ _supported_inst(m const *ir.Mir,table const *signatures.Signatures,v ir.Inst) bo
   ir.COPY: m.code[v.y].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX
   ir.CALL:
    callee=m.calls[v.x].callee
-   _scalar_abi(table,callee)&&!table.entries[callee].fallible
-  ir.VIEW_RANGE: m.code[m.views[v.x].base].op in ir.PLACE_ROOT,ir.PLACE_FIELD
-  ir.VIEW_LEN: m.code[v.x].op==ir.VIEW_RANGE
+   _abi(sm,table,callee)&&!table.entries[callee].fallible
+  ir.VIEW_RANGE: m.code[m.views[v.x].base].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.VIEW_ARG
+  ir.VIEW_ARG,ir.VIEW_LEN: true
   _: false
 
 _location(loc ir.SourceLoc,files uint) bool:
@@ -119,8 +127,8 @@ _body(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool,
 _inst(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses alloc mem:
  match v.op:
   ir.VIEW_RANGE: mirv2_c11_place.range_length(g,m,v,id,layouts)
-  ir.VIEW_LEN: mirv2_c11_place.view_length(g,v,id)
-  ir.PLACE_ROOT,ir.PLACE_ARG: {}
+  ir.VIEW_LEN: mirv2_c11_place.view_length(g,m,v,id)
+  ir.PLACE_ROOT,ir.PLACE_ARG,ir.VIEW_ARG: {}
   ir.PLACE_FIELD,ir.PLACE_INDEX: mirv2_c11_place.project(g,m,v,id,layouts)
   ir.LIT: literal(g,v.ty,id,v.x)
   ir.ADD: arithmetic(g,v.ty,id,v.x,v.y,'+')
@@ -166,6 +174,9 @@ _call_expr(g *CGen,m const *ir.Mir,call ir.Call) uses alloc mem:
   operand=m.args[call.args.first+i]
   if m.code[operand].op in ir.PLACE_ROOT,ir.PLACE_ARG,ir.PLACE_FIELD,ir.PLACE_INDEX:
    mirv2_c11_place.address(g,m,operand)
+  elif m.code[operand].op in ir.VIEW_ARG,ir.VIEW_RANGE:
+   ty=g.sm.fparams[g.sm.fns[call.callee].par_s+i].ty
+   mirv2_c11_place.argument(g,m,operand,ty)
   else: name(g,operand)
  wb(g,')')
 

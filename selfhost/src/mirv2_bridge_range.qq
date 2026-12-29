@@ -1,6 +1,6 @@
-/// Lower counted ranges, scalar arrays and checked windows into local arrays.
+/// Lower counted ranges, scalar arrays and shared slices.
 import ast: NO
-import tys: K_ARRAY,K_SLICE,T_U64
+import tys: K_ARRAY,T_U64
 import mir2/ir
 import mir2/types: BOOL,U64,VOID,integer
 import mirv2_bridge: Builder
@@ -11,6 +11,7 @@ struct Counted:
  source,item uint
  element byte
  offset ?uint
+ formal bool
 
 _bound(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
  value=mirv2_bridge_expr.lower(b,eid) else: return none
@@ -43,30 +44,34 @@ pkg iterate(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  ty=b.sm.einfo[eid].ty
  array=b.sm.tys[ty]
  element=mirv2_bridge_expr.scalar(si.var_ty)
- if !(array.kind in K_ARRAY,K_SLICE)||array.a!=si.var_ty||element==VOID: return false
+ if b.sm.elem_ty(ty)!=si.var_ty||element==VOID: return false
  outer=b.initialized.len
  source=NO
  upper=NO
  offset ?uint=none
+ formal=false
  if array.kind==K_ARRAY:
   // A fixed array is read by value before the first iteration.
   source=mirv2_bridge_record.snapshot(b,eid,ty,loc) else: return false
   upper=b.m.add(ir.Inst{op=ir.LIT ty=U64 x=array.b =loc})
  else:
   // Check both bounds once, even when the loop never enters its body.
-  source=b.sm.ctx.exprs[eid].a
   view=mirv2_bridge_array.slice_view(b,eid,loc) else: return false
   data=b.m.views[b.m.code[view].x]
   if data.element!=element: return false
   upper=b.m.add(ir.Inst{op=ir.VIEW_LEN ty=U64 x=view =loc})
-  offset=_slot(b,data.lo,loc)
+  formal=data.formal
+  if b.m.code[view].op==ir.VIEW_ARG: source=eid
+  else:
+   source=b.sm.ctx.exprs[eid].a
+   offset=_slot(b,data.lo,loc)
  zero=b.m.add(ir.Inst{op=ir.LIT ty=U64 =loc})
  index=NO
  if lid==NO: index=_slot(b,zero,loc)
  else:
   if !b.bind(lid,U64,zero,loc): return false
   index=b.slots[lid]
- plan=Counted{=index =upper =first =count =filter =source =item =element =offset}
+ plan=Counted{=index =upper =first =count =filter =source =item =element =offset =formal}
  _counted(b,plan,outer,loc)
 
 _slot(b *Builder,value uint,loc ir.SourceLoc) uint uses alloc:
@@ -90,13 +95,16 @@ _counted(b *Builder,plan Counted,outer uint,loc ir.SourceLoc) bool uses alloc me
  if plan.source!=NO:
   index=b.load_slot(plan.index,loc)
   base=NO
+  if plan.formal:
+   base=mirv2_bridge_array.formal(b,plan.source) else: return false
+  elif plan.offset!=none:
+   base=mirv2_bridge_record.place(b,plan.source) else: return false
+  else: base=b.m.root(plan.source)
   if offset=plan.offset:
    // The loop index stays relative to the slice. Rebuild its fixed place
    // in this block and add the saved lower bound only for the load.
-   base=mirv2_bridge_record.place(b,plan.source) else: return false
    lo=b.load_slot(offset,loc)
    index=b.m.add(ir.Inst{op=ir.ADD ty=U64 x=lo y=index =loc})
-  else: base=b.m.root(plan.source)
   place=mirv2_bridge_array.index_place(b,base,plan.element,index,loc)
   value=b.m.add(ir.Inst{op=ir.LOAD ty=plan.element x=place =loc})
   if !b.bind(plan.item,plan.element,value,loc): return false

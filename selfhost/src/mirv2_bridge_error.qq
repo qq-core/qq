@@ -32,7 +32,8 @@ pkg propagate(b *Builder,eid,expected uint,loc ir.SourceLoc) ?uint uses alloc me
  if call.kind!=EK_CALL||sm.einfo[eid].ty!=expected: return none
  if drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
  use args=Vec<uint>{}
- callee=mirv2_bridge_calls.arguments(b,eid,loc,&args,true) else return none
+ use witness=Vec<uint>{}
+ callee=mirv2_bridge_calls.arguments(b,eid,loc,&args,true,&witness) else return none
  result=b.declarations.entries[callee].result as byte
  mirv2_bridge_logic.spill(b,loc)
  source=b.block
@@ -41,6 +42,6 @@ pkg propagate(b *Builder,eid,expected uint,loc ir.SourceLoc) ?uint uses alloc me
  success=if result==types.VOID: b.begin() else: b.begin([result])
  yes=b.m.edge(success,[])
  no=b.m.edge(error,[])
- term=b.m.invoke(callee,args[..],yes,no,loc)
+ term=b.m.invoke(callee,args[..],yes,no,loc,borrow_order=witness[..])
  b.m.finish(source,term)
  if result==types.VOID: NO else: b.m.blocks[success].first

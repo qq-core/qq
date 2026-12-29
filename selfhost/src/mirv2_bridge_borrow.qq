@@ -6,7 +6,10 @@ import mir2/signatures: SHARED
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: scalar
 
-pkg struct Root: id,ordinal uint,formal bool
+pkg struct Root:
+ id,ordinal uint
+ formal bool
+ view mirv2_bridge_array.Pending
 
 _formal(b *Builder,eid,ty uint) ?uint:
  ei=b.sm.einfo[eid]

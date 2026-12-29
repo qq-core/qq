@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare strict MIR C11 fixed arrays with ordinary C11."""
+"""Compare strict MIR C11 fixed arrays and shared slices with ordinary C11."""
 import argparse
 from pathlib import Path
 import re
@@ -10,6 +10,7 @@ from test_shared_mir import ROOT
 
 
 def array_cases():
+    yield from slice_calls()
     yield "array_record_copy", """struct Box: cells i16[3], ready bool
 
 pick(index i8) int:
@@ -235,6 +236,58 @@ main() int!no_index: read({lo},{hi},{i},{ok})?
         yield f"slice_{name}", body, status, 3, tag, trap
 
 
+def slice_calls():
+    yield "forward_slices", """combine(a const []i16,p const *int,b const []i16,i uint) int:
+ (a[i] as int)+*p+(b[b.len-1] as int)
+
+relay(xs const []i16,idx uint) int:
+ n=5 as int
+ combine(b=xs[1..],p=&n,a=xs,i=match idx { 0 => 2, _ => 0 })
+
+main() int:
+ a i16[5]=[3,5,7,11,13]
+ relay(a[1..],0)
+""", 29, 3, None, None
+    yield "slice_formal_iteration", """sum(a const []uint) uint:
+ n=0
+ for i,v in a if i>0: n+=i*v
+ for j,v in a[1..]: n+=j+v
+ n
+
+main() int:
+ a uint[5]=[3,5,7,11,13]
+ sum(a) as int
+""", 146, 2, None, None
+    yield "slice_bytes", """pick(s str) int: (s[1] as int)+(s.len as int)
+part(a const []byte) int: pick(a[1..3])
+
+main() int:
+ a byte[4]=[21,33,47,50]
+ part(a[..])
+""", 49, 3, None, None
+    ordered = """index(ok bool) uint!missing:
+ if !ok: fail missing
+ 1
+
+read(a const []int,i uint) int!short:
+ if i>=a.len: fail short
+ a[i]
+
+relay(lo i8,ok bool) int!missing|short:
+ a int[4]=[5,7,11,13]
+ read(a[lo..],index(ok)?)?
+
+main() int!missing|short: relay({lo},{ok})?
+"""
+    for name, lo, ok, status, tag, trap in (
+        ("success", 1, "true", 11, None, None),
+        ("index_fails", 1, "false", 1, "missing", None),
+        ("callee_fails", 4, "true", 1, "short", None),
+        ("range_first", -1, "false", 1, None, 5),
+    ):
+        yield f"slice_call_{name}", ordered.format(lo=lo, ok=ok), status, 4, tag, trap
+
+
 def execute(qq, cc, work, source, flags, bodies):
     mode = "ordinary" if bodies is None else "mir"
     output = work / f"{source.stem}.{mode}.c"
@@ -288,6 +341,14 @@ stop(n int) int uses panic:
  n
 
 main() int uses panic: Box{items=[stop(0),4,6,8]}.items[1..3].len as int
+""",
+        "mutable_slice": """write(xs []int) int:
+ xs[0]=9
+ xs[0]
+
+main() int:
+ a int[2]=[5,11]
+ write(a[..])
 """,
         "temporary_slice_index": """struct Box: values int[4]
 
