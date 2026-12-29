@@ -276,6 +276,23 @@ def compare(binary, case, source):
     check_expectation(case, ordinary, result.returncode)
     rows, marker, status = invoke(binary, case, source, ROOT, ROOT, case.check_flags, 30, True)
     check_expectation(case, rows, status)
+    binding_line = {
+        "owned_fn_borrowed_receiver_cleanup": 6,
+        "owned_fn_borrowed_index_cleanup": 7,
+    }.get(case.name)
+    sites = ()
+    if binding_line is not None:
+        sites = (("owner_created", binding_line, 2), ("conflict_op", binding_line + 1, 4))
+    elif case.name in ("owned_fn_pending_global_drop", "owned_fn_index_exit_drop"):
+        # Both failure edges run this defer. Cutover can identify its scheduling site.
+        sites = (("borrow_origin", 9, 2), ("borrow_end", 11, 4), ("conflict_op", 10, 12), ("deferred_cleanup", 10, 2))
+    if sites:
+        row, = ordinary
+        timeline = [dict(kind=kind, file=row["file"], line=line, col=col) for kind, line, col in sites]
+        allowed = (timeline,) if binding_line is not None else (timeline, timeline[:-1])
+        if row.get("timeline") not in allowed:
+            raise AssertionError((case.name, binary, row.get("timeline")))
+        ordinary = [dict(row, timeline=timeline)]
     expected, actual = signature(ordinary, source.parent), signature(rows, source.parent)
     # Ownership errors are emitted by the solver after a successful frontend.
     frontend_ok = data["ok"] or case.expected in ("err:E123", "err:E130")
