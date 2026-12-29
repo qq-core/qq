@@ -399,7 +399,7 @@ pub(crate) fn diag_msg(kind: u8) -> &'static str {
         DIAG_FORMAT => crate::check::fstr::FORMAT_ESCAPE,
         DIAG_FORMAT_RESULT => crate::check::fstr::FORMAT_MISMATCH,
         DIAG_FORMAT_BORROW => "bind the formatted buffer before borrowing it as an argument",
-        DIAG_UNLOCKED_BORROW => "view escapes the SharedLock callback while its lock is released",
+        DIAG_UNLOCKED_BORROW => "view of locked data escapes the SharedLock callback. Return a scalar or make an owned copy inside the callback",
         DIAG_OWNED_CAPTURE => "owned closure cannot capture borrowed or arena-backed value",
         DIAG_ERASED_INVOKE | DIAG_ERASED_CLEANUP => retention_message(kind == DIAG_ERASED_CLEANUP),
         DIAG_CAPTURE_MOVE => "cannot move captured owning variable out of closure",

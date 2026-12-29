@@ -35,7 +35,7 @@ diag_msg(kind byte) str:
   SC_DIAG_ESCAPE: "returned view escapes local or temporary storage"
   SC_DIAG_TEMP_VIEW: safety_view.TEMP_VIEW
   SC_DIAG_FORMAT,SC_DIAG_FORMAT_RESULT,SC_DIAG_FORMAT_BORROW: scfg_format.message(kind)
-  SC_DIAG_UNLOCKED_BORROW: "view escapes the SharedLock callback while its lock is released"
+  SC_DIAG_UNLOCKED_BORROW: "view of locked data escapes the SharedLock callback. Return a scalar or make an owned copy inside the callback"
   SC_DIAG_OWNED_CAPTURE: "owned closure cannot capture borrowed or arena-backed value"
   SC_DIAG_ERASED_INVOKE,SC_DIAG_ERASED_CLEANUP: erased.retention_message(kind==SC_DIAG_ERASED_CLEANUP)
   SC_DIAG_CAPTURE_MOVE: "cannot move captured owning variable out of closure"

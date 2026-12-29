@@ -11,6 +11,23 @@ import tempfile
 from safety_cfg_cutover import ROOT, check_report
 
 
+LOCK_VIEW_RETURN = """import std/par
+import std/str
+
+main() uses alloc io sync:
+ b=str.buf_from("x")
+ sl=par.shared_lock(b)
+ view=sl.with(|p| p.as_str())
+ print_u(view.len)
+"""
+LOCK_RESULT_SITES = {
+    "shared_lock_with_view_return": (7, 7),
+    "shared_lock_with_pointer_return": (5, 4),
+    "shared_lock_with_mut_pointer_return": (5, 4),
+}
+LOCK_RESULT_MESSAGE = ("view of locked data escapes the SharedLock callback. "
+                       "Return a scalar or make an owned copy inside the callback")
+
 CASES = {
     "scalar_field_result": ("""struct Box: op fn() bool
 f(b Box) bool: b.op()
@@ -57,15 +74,10 @@ main() uses alloc io sync:
  *escaped = 99
  print_u(*escaped)
 """, [("E130", 7), ("E130", 9), ("E130", 10)]),
-    "shared_lock_with_view_return": ("""import std/par
-import std/str
-
-main() uses alloc io sync:
- b=str.buf_from("x")
- sl=par.shared_lock(b)
- view=sl.with(|p| p.as_str())
- print_u(view.len)
-""", [("E122", 7), ("E134", 7)]),
+    "shared_lock_with_view_return": (LOCK_VIEW_RETURN, [("E122", 7), ("E134", 7)]),
+    "shared_lock_with_owned_copy": (
+        LOCK_VIEW_RETURN.replace("view=sl.with(|p| p.as_str())",
+                                 "use view=sl.with(|p| str.buf_from(p.as_str()))"), []),
     "shared_lock_with_pointer_return": ("""import std/par
 
 main() uses alloc io sync:
@@ -111,7 +123,12 @@ def check(binary: Path, path: Path) -> Counter:
     )
     data = json.loads(process.stdout)
     rows = check_report(data, process.returncode, require_solver_work=True)
-    return Counter((row["code"], row["line"]) for row in rows if row["file"] == str(relative))
+    rows = [row for row in rows if row["file"] == str(relative)]
+    if site := LOCK_RESULT_SITES.get(path.stem):
+        actual = [(row["line"], row["col"], row["msg"]) for row in rows if row["code"] == "E122"]
+        if actual != [(*site, LOCK_RESULT_MESSAGE)]:
+            raise AssertionError((binary, path.stem, actual))
+    return Counter((row["code"], row["line"]) for row in rows)
 
 
 def main():
