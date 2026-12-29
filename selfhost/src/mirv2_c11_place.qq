@@ -108,9 +108,8 @@ pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) us
  if v.op==ir.PLACE_INDEX:
   base=m.code[p.base]
   if base.op==ir.VIEW_RANGE:
-   view=m.views[base.x]
-   source=view.base
-   offset=view.lo
+   source=_root_data(m,p.base)
+   offset=p.base
   elif base.op!=ir.VIEW_ARG:
    info=layouts.lookup(m.places[base.x].ty) else: return
    length=info.length
@@ -127,8 +126,8 @@ pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) us
  else:
   _data(g,m,source)
   wb(g,'[')
-  if lo=offset:
-   name(g,lo)
+  if view=offset:
+   _offset(g,m,view)
    wb(g,'+')
   w(g,"qq_idx(")
   cgen_trap.bounds(g,v.loc.file,v.loc.line)
@@ -175,6 +174,18 @@ _data(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
   write(g,m,id)
   w(g,".d")
 
+_root_data(m const *ir.Mir,id uint) uint:
+ base=id
+ while m.code[base].op==ir.VIEW_RANGE: base=m.views[m.code[base].x].base
+ base
+
+_offset(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
+ d=m.views[m.code[id].x]
+ if m.code[d.base].op==ir.VIEW_RANGE:
+  w(g,"qqmv_off_")
+  wu(g,id)
+ else: name(g,d.lo)
+
 pkg argument(g *CGen,m const *ir.Mir,id,ty uint) uses alloc mem:
  v=m.code[id]
  d=m.views[v.x]
@@ -185,15 +196,16 @@ pkg argument(g *CGen,m const *ir.Mir,id,ty uint) uses alloc mem:
  cgen_cty.write(g,ty)
  w(g,"){")
  // An empty input may have a null data pointer. Preserve it for a zero offset.
+ base=_root_data(m,id)
  if d.formal:
-  name(g,d.lo)
+  _offset(g,m,id)
   wb(g,'?')
- _data(g,m,d.base)
+ _data(g,m,base)
  wb(g,'+')
- name(g,d.lo)
+ _offset(g,m,id)
  if d.formal:
   wb(g,':')
-  _data(g,m,d.base)
+  _data(g,m,base)
  wb(g,',')
  _extent(g,m,id)
  wb(g,'}')
@@ -211,7 +223,7 @@ pkg range_length(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storag
  wb(g,',')
  name(g,d.hi)
  wb(g,',')
- if d.formal: _extent(g,m,d.base)
+ if _base_view(m,d.base): _extent(g,m,d.base)
  else:
   src=m.places[m.code[d.base].x]
   layout=layouts.lookup(src.ty) else: return
@@ -221,6 +233,16 @@ pkg range_length(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storag
  w(g,"(void)")
  _extent(g,m,id)
  w(g,";\n")
+ if m.code[d.base].op==ir.VIEW_RANGE:
+  w(g,"uint64_t ")
+  _offset(g,m,id)
+  wb(g,'=')
+  _offset(g,m,d.base)
+  wb(g,'+')
+  name(g,d.lo)
+  w(g,";\n(void)")
+  _offset(g,m,id)
+  w(g,";\n")
 
 pkg view_length(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
  mirv2_c11_ops.decl(g,v.ty,id)

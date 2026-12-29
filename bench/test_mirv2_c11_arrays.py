@@ -5,12 +5,15 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 
+from cases.mirv2_local_slices import LOCAL_DECLINES, local_slices, nested_slices
 from test_mirv2_c11 import REJECT, call, require_ok
 from test_shared_mir import ROOT
 
 
 def array_cases():
     yield from slice_calls()
+    yield from local_slices()
+    yield from nested_slices()
     yield "array_record_copy", """struct Box: cells i16[3], ready bool
 
 pick(index i8) int:
@@ -325,7 +328,7 @@ def check_arrays(qq, cc, work, flags):
 
 def check_declines(qq, work, flags):
     samples = {
-        "slice": "main() int:\n a int[2]=[5,11]\n window=a[..]\n window[1]\n",
+        **LOCAL_DECLINES,
         "effectful_length": """struct Box: items int[2]
 
 stop(n int) int uses panic:

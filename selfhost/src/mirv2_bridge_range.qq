@@ -57,31 +57,24 @@ pkg iterate(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  else:
   // Check both bounds once, even when the loop never enters its body.
   view=mirv2_bridge_array.slice_view(b,eid,loc) else: return false
-  data=b.m.views[b.m.code[view].x]
+  inst=b.m.code[view.id]
+  data=b.m.views[inst.x]
   if data.element!=element: return false
-  upper=b.m.add(ir.Inst{op=ir.VIEW_LEN ty=U64 x=view =loc})
+  upper=b.m.add(ir.Inst{op=ir.VIEW_LEN ty=U64 x=view.id =loc})
   formal=data.formal
-  if b.m.code[view].op==ir.VIEW_ARG: source=eid
-  else:
-   source=b.sm.ctx.exprs[eid].a
-   offset=_slot(b,data.lo,loc)
+  source=view.origin
+  if view.lo!=NO: offset=b.save_slot(view.lo,loc)
  zero=b.m.add(ir.Inst{op=ir.LIT ty=U64 =loc})
  index=NO
- if lid==NO: index=_slot(b,zero,loc)
+ if lid==NO: index=b.save_slot(zero,loc)
  else:
   if !b.bind(lid,U64,zero,loc): return false
   index=b.slots[lid]
  plan=Counted{=index =upper =first =count =filter =source =item =element =offset =formal}
  _counted(b,plan,outer,loc)
 
-_slot(b *Builder,value uint,loc ir.SourceLoc) uint uses alloc:
- slot=b.m.slot(U64)
- b.store_slot(slot,value,loc)
- b.initialized.push(slot)
- slot
-
 _counted(b *Builder,plan Counted,outer uint,loc ir.SourceLoc) bool uses alloc mem:
- limit=_slot(b,plan.upper,loc)
+ limit=b.save_slot(plan.upper,loc)
  live=b.initialized.len
 
  entry=b.block

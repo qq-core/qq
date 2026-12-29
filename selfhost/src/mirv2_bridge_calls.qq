@@ -80,10 +80,10 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
     roots.push(root)
    signatures.VIEW_SHARED:
     view=mirv2_bridge_array.slice_view(b,eid,loc,whole=true) else: return none
-    data=b.m.views[b.m.code[view].x]
+    data=b.m.views[b.m.code[view.id].x]
     if data.element!=ty: return none
     order[pi]=data.root
-    saved=mirv2_bridge_array.hold(b,eid,view)
+    saved=mirv2_bridge_array.hold(b,view)
     roots.push(Root{id=data.root ordinal=pi formal=data.formal view=saved})
    _: return none
  for pi in 0..order.len:
@@ -98,7 +98,8 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
    ty=b.declarations.param_types[sig.params.first+pi]
    order[pi]=if root.formal: b.m.arg_place(root.id,ty) else: b.m.root(root.id)
   else:
-   order[pi]=mirv2_bridge_array.resume(b,root.view) else: return none
+   view=mirv2_bridge_array.resume(b,root.view) else: return none
+   order[pi]=view.id
   witness.push(pi)
  mirv2_bridge_logic.release(b,top)
  fid

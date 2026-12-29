@@ -82,7 +82,7 @@ _supported_inst(sm const *tys.Sema,m const *ir.Mir,table const *signatures.Signa
   ir.CALL:
    callee=m.calls[v.x].callee
    _abi(sm,table,callee)&&!table.entries[callee].fallible
-  ir.VIEW_RANGE: m.code[m.views[v.x].base].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.VIEW_ARG
+  ir.VIEW_RANGE: m.code[m.views[v.x].base].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.VIEW_ARG,ir.VIEW_RANGE
   ir.VIEW_ARG,ir.VIEW_LEN: true
   _: false
 

@@ -19,6 +19,7 @@ pkg struct Builder:
  storage_types Vec<NominalStorage>
  slots,initialized Vec<uint>
  held Vec<Held>
+ view_locals Vec<uint>
  loop_scope Scope
  transfers Vec<Transfer>
  formals ir.Span
@@ -29,6 +30,7 @@ Builder.close() uses alloc:
  slots.close()
  initialized.close()
  held.close()
+ view_locals.close()
  transfers.close()
 
 /// Lower a checked function into an empty body for independent replay.
@@ -79,12 +81,16 @@ pkg Builder.store_slot(slot,value uint,loc ir.SourceLoc) uses alloc:
  place=m.root(slot)
  _=m.add(ir.Inst{op=ir.STORE x=place y=value =loc})
 
-Builder.bind(lid uint,ty byte,value uint,loc ir.SourceLoc) bool uses alloc:
- if lid>=slots.len||slots[lid]!=NO||ty==types.VOID||m.code[value].ty!=ty: return false
- slot=m.slot(ty)
- slots[lid]=slot
+pkg Builder.save_slot(value uint,loc ir.SourceLoc) uint uses alloc:
+ slot=m.slot(m.code[value].ty)
  store_slot(slot,value,loc)
  initialized.push(slot)
+ slot
+
+Builder.bind(lid uint,ty byte,value uint,loc ir.SourceLoc) bool uses alloc:
+ if lid>=slots.len||slots[lid]!=NO||ty==types.VOID||m.code[value].ty!=ty: return false
+ slot=save_slot(value,loc)
+ slots[lid]=slot
  true
 
 Builder.ret(value uint,loc ir.SourceLoc):
@@ -149,7 +155,9 @@ Builder.statement(sid uint,tail bool) bool uses alloc mem:
 
 Builder.local(si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  ty=scalar(si.var_ty)
- if ty==types.VOID: return mirv2_bridge_record.local(self,si,eid,loc)
+ if ty==types.VOID:
+  if sm.is_slice_like(si.var_ty): return mirv2_bridge_array.local(self,si,eid,loc)
+  return mirv2_bridge_record.local(self,si,eid,loc)
  value=if eid==NO: m.add(ir.Inst{op=ir.LIT =ty =loc}) else: mirv2_bridge_expr.lower(self,eid) else return false
  bind(si.var_id,ty,value,loc)
 

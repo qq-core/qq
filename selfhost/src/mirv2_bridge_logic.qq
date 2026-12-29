@@ -26,9 +26,7 @@ pkg spill(b *Builder,loc ir.SourceLoc) uses alloc:
  for i in 0..b.held.len:
   saved=b.held[i]
   if saved.slot!=NO: continue
-  slot=b.m.slot(b.m.code[saved.value].ty)
-  b.store_slot(slot,saved.value,loc)
-  b.initialized.push(slot)
+  slot=b.save_slot(saved.value,loc)
   b.held[i].slot=slot
 
 pkg short_circuit(b *Builder,op,left,right uint,loc ir.SourceLoc) ?uint uses alloc mem:

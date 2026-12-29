@@ -1,0 +1,209 @@
+"""Named scalar slice cases for the strict MIR C11 comparison."""
+
+def local_slices():
+    yield "saved_slice_bounds", """struct Box: values i16[5]
+
+read(i uint) int:
+ box=Box{values=[5,7,11,13,17]}
+ lo uint=1
+ hi uint=4
+ window=box.values[lo..hi]
+ alias=window
+ lo=0
+ hi=5
+ if i==2: assert(alias.len==3)
+ (alias[i] as int)+((window.len+lo+hi) as int)
+
+main() int: read(2)
+""", 21, 2, None, None
+
+    yield "slice_local_iteration", """run(k uint) int:
+ a int[5]=[3,5,7,11,13]
+ total int=0
+ for i in 0..k:
+  window=a[i..i+3]
+  for j,value in window if j!=1:
+   if i==1&&j==0: continue
+   total+=(j as int)*2+value
+  if i==2: total+=window[0]
+ total
+
+main() int: run(3)
+""", 60, 2, None, None
+
+    yield "slice_local_shadow", """run(k uint) int:
+ first int[3]=[5,7,11]
+ second int[3]=[13,17,19]
+ window=first[1..]
+ sum int=0
+ if k!=0:
+  window const []int=second[..2]
+  sum=window[1]
+ _=window.len
+ sum+window[0]
+
+main() int: run(1)
+""", 24, 2, None, None
+
+    yield "slice_local_formal", """take(a str,b const []byte,n uint) int:
+ (a[n] as int)+(b[b.len-1] as int)
+
+relay(source const []byte,word str,n uint) int:
+ original=source
+ part=word[1..]
+ copy=part
+ take(b=original,a=copy,n=match n { 0 => 1, _ => 0 })
+
+main() int:
+ codes byte[4]=[3,5,7,11]
+ word=codes[..3]
+ relay(codes[1..],word,0)
+""", 18, 3, None, None
+
+    yield "slice_local_whole_array", """read(n int) int:
+ a int[3]=[n,7,11]
+ window const []int=a
+ if n==5: assert(window.len==3)
+ window[2]+window[0]
+
+main() int: read(5)
+""", 16, 2, None, None
+
+    indexed = """bound(n i8,ok bool) i8!no_bound:
+ if !ok: fail no_bound
+ n
+
+index(n i8,ok bool) i8!no_index:
+ if !ok: fail no_index
+ n
+
+take(xs const []int,i i8) int!short:
+ if xs.len==0: fail short
+ xs[i]
+
+read(lo i8,hi i8,b_ok,i_ok bool,idx i8,forward bool) int!no_bound|no_index|short:
+ a int[5]=[5,7,11,13,17]
+ part=a[bound(lo,true)?..bound(hi,b_ok)?]
+ if forward: return take(part,index(idx,i_ok)?)?
+ part[index(idx,i_ok)?]+(part.len as int)
+
+main() int!no_bound|no_index|short: read({lo},{hi},{b_ok},{i_ok},{idx},{forward})?
+"""
+    for name, lo, hi, b_ok, i_ok, idx, forward, status, tag, trap in (
+        ("read_after_invoke", 1, 4, "true", "true", 2, "false", 16, None, None),
+        ("arg_after_invoke", 2, 5, "true", "true", 1, "true", 13, None, None),
+        ("bound_fails", -1, 3, "false", "false", 0, "true", 1, "no_bound", None),
+        ("initializer_traps", 4, 3, "true", "false", 0, "true", 1, None, 5),
+        ("index_fails", 1, 4, "true", "false", -1, "false", 1, "no_index", None),
+        ("relative_index_traps", 1, 4, "true", "true", 3, "false", 1, None, 5),
+        ("empty_one_past", 5, 5, "true", "true", 0, "true", 1, "short", None),
+    ):
+        source = indexed.format(lo=lo, hi=hi, b_ok=b_ok, i_ok=i_ok, idx=idx, forward=forward)
+        yield f"slice_local_{name}", source, status, 5, tag, trap
+
+    yield "slice_local_unused_traps", """read(lo i8) int:
+ a int[2]
+ window=a[lo..1]
+ if lo<0: return window.len as int
+ 19
+
+main() int: read(2)
+""", 1, 2, None, 5
+
+
+LOCAL_DECLINES = {
+    "rebound_slice": """main() int:
+ a int[3]=[5,7,11]
+ window const []int=a[0..1]
+ window=a[1..3]
+ window[1]
+""",
+    "written_slice": """main() int:
+ a int[3]=[5,7,11]
+ window=a[1..]
+ window[0]=13
+ window[0]
+""",
+    "escaping_local": """keep(a const []int) const []int:
+ window=a
+ window
+
+main() int:
+ a int[3]=[5,7,11]
+ keep(a[..])[0]
+""",
+}
+
+
+def nested_slices():
+    yield "nested_slice_iteration", """struct Box: values int[7]
+
+take(xs const []int,i uint) int: xs[i]
+
+run(n uint) int:
+ box=Box{values=[3,5,7,11,13,17,19]}
+ lo=n
+ outer=box.values[lo..6]
+ inner=outer[1..5][1..]
+ eager=inner[0]+take(inner[1..],0)
+ lo=0
+ if n==1: assert(inner.len==3)
+ total int=0
+ for i,value in inner[..2]: total+=(i as int)+value
+ eager+total+inner[2]+(lo as int)
+
+main() int: run(1)
+""", 66, 3, None, None
+
+    yield "nested_formal_view", """take(xs str,i int) int:
+ (xs[i] as int)+(xs.len as int)
+
+relay(xs str,n int) int:
+ a=xs[1..]
+ b=a[..][1..]
+ direct=take(a[1..][1..],0)
+ resumed=take(xs=b[1..],i=match n { 0 => 1, _ => 0 })
+ direct+resumed
+
+main() int:
+ codes byte[6]=[3,5,7,11,13,17]
+ relay(codes[..],0)
+""", 30, 3, None, None
+
+    nested = """bound(n i8,ok bool) i8!missing:
+ if !ok: fail missing
+ n
+
+index(n i8,ok bool) i8!bad_index:
+ if !ok: fail bad_index
+ n
+
+read(a const []int,lo,hi i8,ok,idx_ok bool,idx i8) int!missing|bad_index:
+ a[lo..4][bound(1,ok)?..hi][index(idx,idx_ok)?]
+
+main() int!missing|bad_index:
+ a int[8]=[3,5,7,11,13,17,19,23]
+ read(a[..],{lo},{hi},{ok},{idx_ok},{idx})?
+"""
+    for name, lo, hi, ok, idx_ok, idx, status, tag, trap in (
+        ("resumed", 1, 3, "true", "true", 1, 11, None, None),
+        ("parent_first", -1, 3, "false", "false", 0, 1, None, 5),
+        ("bound_first", 1, 4, "false", "false", 0, 1, "missing", None),
+        ("relative_limit", 1, 4, "true", "false", 0, 1, None, 5),
+        ("index_failure", 1, 3, "true", "false", 0, 1, "bad_index", None),
+        ("relative_index", 1, 3, "true", "true", 2, 1, None, 5),
+    ):
+        body = nested.format(lo=lo, hi=hi, ok=ok, idx_ok=idx_ok, idx=idx)
+        yield f"nested_slice_{name}", body, status, 4, tag, trap
+
+    yield "nested_empty_formal", """take(xs const []i16) uint: xs.len
+
+last(xs const []i16,n uint) uint:
+ outer=xs[1..]
+ empty=outer[n..]
+ take(empty[..][..])
+
+main() int:
+ a i16[4]=[3,5,7,11]
+ 19+(last(a[..],3) as int)
+""", 19, 3, None, None
