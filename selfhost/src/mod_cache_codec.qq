@@ -43,14 +43,17 @@ _row_default<T>() T:
  elif T.type_id==ast.Expr.type_id: ast.Expr{s=""}
  else: tys.ExprInfo{iface_impl=ast.NO as word}
 
+_read_sparse<T>(s *Stream,sp *pool.Pool,v *T,mask uint) !short uses alloc:
+ mask>>T.field_count==0 else short
+ if mask==0: return
+ for i,f in T.fields:
+  if mask&(1<<i)!=0: value(s,sp,f.ptr(v))?
+
 _sparse<T>(s *Stream,sp *pool.Pool,v *T) !short uses alloc:
  if T.field_count>16: comptime_error("checked row exceeds field mask")
  if s.reading:
   mask=if T.field_count<=8: s.input.u8()? as uint else: s.input.u16_le()?
-  mask>>T.field_count==0 else short
-  if mask==0: return
-  for i,f in T.fields:
-   if mask&(1<<i)!=0: value(s,sp,f.ptr(v))?
+  _read_sparse(s,sp,v,mask)?
  else:
   initial=_row_default<T>()
   mask=0
@@ -162,6 +165,44 @@ _expr_code(v const *tys.ExprInfo) uint:
  if v.r2>=64||v.r3>=2||v.ord_n>=16: return _WIDE
  code|_WIDE
 
+_plain<T>(row const *T) bool:
+ initial=_row_default<T>()
+ for f in T.fields:
+  if !(f.name in "kind","file","line","col","a","b","c","s"):
+   if f.get(*row)!=f.get(initial): return false
+ true
+
+// Adjacent synthetic rows often share a file and line. A high bit then
+// packs the 5-bit kind, 7-bit column and three operand flags into the mask.
+// The first row in every frame always carries its own location.
+_syntax<T>(s *Stream,sp *pool.Pool,row *T,first bool,file,line uint) !short uses alloc:
+ if T.field_count<=8||T.field_count>15: comptime_error("syntax row needs 9 to 15 mask bits")
+ code=0
+ if s.reading:
+  code=s.input.u16_le()?
+  if code<1<<15:
+   _read_sparse(s,sp,row,code)?
+   return
+  !first else short
+  row.file=file
+  row.line=line
+  row.kind=(code&31) as byte
+  row.col=(code>>5)&127
+ else:
+  if first||file!=row.file||line!=row.line||row.kind>=32||row.col>=128||!_plain(row):
+   _sparse(s,sp,row)?
+   return
+  code=(1<<15)|(row.col<<5)|(row.kind as uint)
+  if row.a!=0: code|=1<<12
+  if (row.b|row.c)!=0: code|=1<<13
+  if row.s.len!=0: code|=1<<14
+  bytes.push_u16_le(&s.out,code)
+ if code&(1<<12)!=0: value(s,sp,&row.a)?
+ if code&(1<<13)!=0:
+  value(s,sp,&row.b)?
+  value(s,sp,&row.c)?
+ if code&(1<<14)!=0: value(s,sp,&row.s)?
+
 // Initialize rows in batches so decoding writes to the same cache lines.
 // Rewind the entire frame on a short or invalid row.
 _read_rows<T>(s *Stream,sp *pool.Pool,v *Vec<T>,n uint) !short uses alloc:
@@ -173,6 +214,7 @@ _read_rows<T>(s *Stream,sp *pool.Pool,v *Vec<T>,n uint) !short uses alloc:
  complete=false
  defer:
   if !complete: v.truncate(start)
+ file,line=(0,0)
  end=start+n
  while v.len<end:
   lo=v.len
@@ -194,6 +236,10 @@ _read_rows<T>(s *Stream,sp *pool.Pool,v *Vec<T>,n uint) !short uses alloc:
       item.r2=(more>>5)&63
       item.r3=(more>>11)&1
       item.ord_n=more>>12
+   elif T.type_id==ast.Expr.type_id||T.type_id==ast.Stmt.type_id:
+    _syntax(s,sp,item,i==start,file,line)?
+    file=item.file
+    line=item.line
    else: _sparse(s,sp,item)?
  complete=true
 
@@ -224,6 +270,7 @@ pkg block<T>(s *Stream,sp *pool.Pool,v *Vec<T>,start,end uint) !short uses alloc
     value(s,sp,&item)?
     v.push(item)
  else:
+  file,line=(0,0)
   for i in start..end:
    if T.type_id==map.StrMap.type_id: _dictionary(s,sp,&v[i])?
    elif T.type_id==tys.ExprInfo.type_id:
@@ -233,6 +280,10 @@ pkg block<T>(s *Stream,sp *pool.Pool,v *Vec<T>,start,end uint) !short uses alloc
     elif code>_WIDE:
      item=&v[i]
      bytes.push_u16_le(&s.out,(item.r1>>10)|(item.r2<<5)|(item.r3<<11)|(item.ord_n<<12))
+   elif T.type_id==ast.Expr.type_id||T.type_id==ast.Stmt.type_id:
+    _syntax(s,sp,&v[i],i==start,file,line)?
+    file=v[i].file
+    line=v[i].line
    else: value(s,sp,&v[i])?
 
 pkg vector<T>(s *Stream,sp *pool.Pool,v *Vec<T>) !short uses alloc: block(s,sp,v,0,v.len)?
@@ -376,3 +427,29 @@ test "syntax rows retract earlier batches on a late decode error":
  use valid=reader(wire.as_str())
  vector(&valid,&sp,&rows)?
  assert(rows.len==258&&rows[0]==first&&rows[256]==ast.Expr{}&&rows[257].s=="ab")
+
+test "syntax locations stay inside one frame and survive a batch boundary":
+ use sp=pool.pool_new()
+ seed=ast.Expr{kind=1 file=7 line=19 col=3}
+ end=ast.Expr{kind=31 file=7 line=19 col=127 a=1<<40 c=ast.NO s="a\x00b"}
+ use src=vec.filled<ast.Expr>(258,seed)
+ src[256]=end
+ src[257]=end
+ use wire=Stream{out=str.buf_new()}
+ block(&wire,&sp,&src,0,257)?
+ size=wire.out.len
+ block(&wire,&sp,&src,257,258)?
+ use rows=vec.new<ast.Expr>()
+ rows.push(seed)
+ for bad in ["\x01\x00\x80",wire.out.as_str()[..size-1]]:
+  use broken=reader(bad)
+  rejected=false
+  vector(&broken,&sp,&rows) !short {rejected=true}
+  assert(rejected&&rows.len==1&&rows[0]==seed)
+ use input=reader(wire.out.as_str())
+ vector(&input,&sp,&rows)?
+ assert(input.input.pos==size&&rows.len==258&&rows[257]==end)
+ rows.clear()
+ vector(&input,&sp,&rows)?
+ assert(input.input.remaining()==0&&rows.len==1&&rows[0]==end)
+ assert(size<600)
