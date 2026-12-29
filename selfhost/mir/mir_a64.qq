@@ -74,6 +74,7 @@ Emit.imm_ok(op,n uint,branch bool) bool:
  if ast.is_cmp(op): return a64_scalar.cmp_imm_code(n)!=ast.NO
  if op==ast.BO_MUL: return popcnt(n)==1||popcnt(n-1)==1
  if op in ast.BO_SHL,ast.BO_SHR: return true
+ if op==ast.BO_XOR&&n==~0: return true
  a64_scalar.imm_code(op,n,true)!=ast.NO
 
 Emit.cmp_constant(op,x,n uint) uint uses alloc:
@@ -94,6 +95,7 @@ Emit.imm(op,dst,x,n uint) uint uses alloc:
  elif ast.is_cmp(op) {cc=cmp_constant(op,x,n);a.cset(dst,cc)}
  elif op==ast.BO_SHL: a.lsl_imm(dst,x,n)
  elif op==ast.BO_SHR: a.lsr_imm(dst,x,n)
+ elif op==ast.BO_XOR&&n==~0: a.mvn(dst,x)
  elif op==ast.BO_MUL:
   if popcnt(n)==1: a.lsl_imm(dst,x,ctz(n))
   else: a.add_lsl(dst,x,x,ctz(n-1))
@@ -120,10 +122,10 @@ Emit.fuse(dst,x,y,add uint,k ?uint,sub bool) bool uses alloc:
  else: a.madd(dst,x,y,add)
  true
 
-Emit.shifted(op,dst,left,src,n uint,right bool) bool uses alloc:
+Emit.shifted(op,dst,left,src,n uint,right,inverted bool) bool uses alloc:
  enc=a64_scalar.shifted_enc(op)
  if enc==0: return false
- a.rrr(enc|((right as uint)<<22)|((n&63)<<10),dst,left,src)
+ a.rrr(enc|((right as uint)<<22)|((inverted as uint)<<21)|((n&63)<<10),dst,left,src)
  true
 
 Emit.binary_op(op,dst,x,y uint) uint uses alloc:

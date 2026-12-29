@@ -1,0 +1,45 @@
+import ast;import chk;import lex;import prs;import tys
+import a64_asm as arm;import mir_a64
+
+struct Arm: sm const *tys.Sema,a arm.Asm,release,unchecked,has_trap bool
+Arm.close() uses alloc: a.close()
+
+_mvn(w word) bool: (w&0xffe0ffe0)==0xaa2003e0
+_inverted_logic(w word) bool:
+ (w&0xff200000) in 0x8a200000,0xaa200000,0xca200000&&!_mvn(w)
+
+test "AArch64 folds a single-use complement into a logical operand":
+ src=r"clear(x,y uint) uint: x&~y
+merge(x,y uint) uint: ~x|y
+toggle(x,y uint) uint: x^~y
+invert(x,y uint) uint: ~x
+shift(x,y uint) uint: x^(y<<5)
+shared(x,y uint) uint:
+ n=~x
+ (n&y)+(n^y)
+add(x,y uint) uint: ~x+y
+mask(x,y uint) uint: x&(y^255)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="complement.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"complement",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ for fid,expected in [0x8a210000,0xaa200020,0xca210000,0xaa2003e0,0xca011400]:
+  use a=Arm{sm=&sm release=true}
+  assert(mir_a64.typed(&a,fid))
+  assert(a.a.words.len==2&&a.a.fixups.len==0)
+  assert((a.a.words[0] as uint)==expected&&a.a.words[1]==0xd65f03c0)
+ for fid in 5..8:
+  use a=Arm{sm=&sm release=true}
+  assert(mir_a64.typed(&a,fid))
+  for w in a.a.words: assert(!_inverted_logic(w))
+  if fid!=7: assert(_mvn(a.a.words[0]))
+ use spill=Arm{sm=&sm release=true}
+ assert(mir_a64.typed(&spill,0,regs=0))
+ inverted=0
+ for w in spill.a.words:
+  assert(!_inverted_logic(w))
+  if _mvn(w): inverted++
+ assert(inverted==1)
