@@ -5,6 +5,7 @@ import ast.*; import interp_rt.*; import tys.*
 SOCK_FD_BASE = 3 + MAX_FDS
 MAX_SOCKS = 3 * 64 // Allow 64 listeners and both ends of a connection per listener.
 MAX_POLL_FDS = 256
+const _POLL_INLINE=8
 MAX_POLL_MS = 10000
 
 sock_get(vm *Vm, gfd uint) int:
@@ -90,6 +91,9 @@ sock_close(vm *Vm, gfd uint) uint uses io:
  vm.socks[gfd - SOCK_FD_BASE] = -1
  close_fd(hfd) as uint
 
+// A missing guest descriptor reports an error without entering the host poll set.
+const _POLL_MISSING=-2
+
 _bi_poll(vm *Vm, fp, ep, rp, n, to, p0, p1, p2 uint) uint uses alloc mem io sync net:
  if n > MAX_POLL_FDS { trap(vm, TRAP_LIMIT); return 0 }
  bytes = n * 8
@@ -97,17 +101,22 @@ _bi_poll(vm *Vm, fp, ep, rp, n, to, p0, p1, p2 uint) uint uses alloc mem io sync
  if vm.flow != FL_NONE: return 0
  step_n(vm, 1 + n)
  if vm.flow != FL_NONE: return 0
- hf = vec.with_cap<int>(n); he = vec.with_cap<uint>(n); hr = vec.zeros<uint>(n); bad = vec.zeros<byte>(n)
+ if n <=_POLL_INLINE:
+  hf int[_POLL_INLINE];he uint[_POLL_INLINE];hr uint[_POLL_INLINE]
+  return _poll_slots(vm,fp,ep,rp,n,to,p0,p1,p2,hf[..],he[..],hr[..])
+ hf int[MAX_POLL_FDS];he uint[MAX_POLL_FDS];hr uint[MAX_POLL_FDS]
+ _poll_slots(vm,fp,ep,rp,n,to,p0,p1,p2,hf[..],he[..],hr[..])
+
+_poll_slots(vm *Vm,fp,ep,rp,n,to,p0,p1,p2 uint,hf []int,he,hr []uint) uint uses alloc mem io sync net:
  bad_cnt = 0
  for i..n:
   gfd_u = rd_u64(vm, fp + i * 8, p0); gfd = gfd_u as int; ev = rd_u64(vm, ep + i * 8, p1)
   if vm.flow != FL_NONE: return 0
-  if gfd < 0: hf.push(-1)
-  else:
-   hfd = sock_get(vm, gfd_u)
-   if hfd >= 0: hf.push(hfd)
-   else { hf.push(-1); bad[i] = 1; bad_cnt++ }
-  he.push(ev)
+  hfd=if gfd < 0: -1 else: sock_get(vm,gfd_u)
+  if gfd>=0&&hfd < 0:
+   hfd=_POLL_MISSING
+   bad_cnt++
+  hf[i]=hfd;he[i]=ev
  ti = to as int
  t int = if bad_cnt > 0: 0 elif ti < 0 || ti > (MAX_POLL_MS as int): MAX_POLL_MS as int else: ti
  rc int = 0
@@ -132,10 +141,9 @@ _bi_poll(vm *Vm, fp, ep, rp, n, to, p0, p1, p2 uint) uint uses alloc mem io sync
  ret = -1 as uint
  if rc >= 0:
   for i..n:
-   out = if bad[i] != 0: 4 else: hr[i]
+   out=if hf[i]==_POLL_MISSING: 4 else: hr[i]
    wr_u64(vm, rp + i * 8, out, p2)
   ret = (rc as uint) + bad_cnt
- hf.close(); he.close(); hr.close(); bad.close()
  ret
 
 // Datagram descriptors occupy the existing guest socket table. Only the VM

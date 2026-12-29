@@ -4,11 +4,13 @@ main() int uses io mem net:
  use listener=net.listen("127.0.0.1",0)?
  writer=net.connect("127.0.0.1",listener.port()?)?
  use reader=listener.accept()?
- fds int[5]=[reader.fd,-1,reader.fd,writer.fd,0x7fff_ffff]
- ev uint[5]=[net.POLL_IN,net.POLL_IN,net.POLL_IN,net.POLL_OUT,net.POLL_IN]
- out uint[5]=[99,99,99,99,99]
- if poll_fds(fds.ptr,ev.ptr,out.ptr,5,1000)!=2: return 11
+ fds int[9]=[reader.fd,-2,reader.fd,writer.fd,0x7fff_ffff,-1,-1,-1,-2]
+ ev uint[9]=[net.POLL_IN,net.POLL_IN,net.POLL_IN,net.POLL_OUT,net.POLL_IN,0,0,0,net.POLL_IN]
+ out uint[9]=[99,99,99,99,99,99,99,99,99]
+ if poll_fds(fds.ptr,ev.ptr,out.ptr,9,1000)!=2: return 11
  if out[0]!=0||out[1]!=0||out[2]!=0||out[3]!=net.POLL_OUT||out[4]!=net.POLL_ERR: return 12
+ for i in 5..9:
+  if out[i]!=0: return 25
  fds[1]=fds[4]
  before=clock_ns()
  if poll_fds(fds.ptr,ev.ptr,out.ptr,2,2000)!=1||out[0]!=0||out[1]!=net.POLL_ERR: return 21
