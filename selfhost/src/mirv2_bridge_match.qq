@@ -8,7 +8,7 @@ struct Point: bits,arm uint
 struct Target: entry,end,result uint
 
 _points(b *Builder,ty byte,first,count uint,points *Vec<Point>) bool uses alloc:
- if count<2: return false
+ if count==0: return false
  sm=b.sm
  for i in 0..count:
   aid=first+i
@@ -61,7 +61,7 @@ _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc)
  use targets=vec.with_cap<Target>(count)
  for i in 0..count:
   arm=b.sm.ctx.arms[first+i]
-  entry=b.begin()
+  entry=if count==1: dispatch else: b.begin()
   result=NO
   if valued:
    result=_arm_value(b,arm,wanted) else: return none
@@ -70,12 +70,14 @@ _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc)
    if tail&&b.block!=NO: return none
   targets.push(Target{=entry end=b.block =result})
   b.initialized.len=before
- use cases=vec.with_cap<ir.SwitchCase>(points.len)
- for p in points:
-  cases.push(ir.SwitchCase{bits=p.bits edge=b.m.edge(targets[p.arm].entry,[])})
- fallback=b.m.edge(targets[count-1].entry,[])
- term=b.m.switch_term(value,cases[..],fallback,loc)
- b.m.finish(dispatch,term)
+ // A lone wildcard still evaluates the subject and opens a scope, but needs no switch.
+ if count>1:
+  use cases=vec.with_cap<ir.SwitchCase>(points.len)
+  for p in points:
+   cases.push(ir.SwitchCase{bits=p.bits edge=b.m.edge(targets[p.arm].entry,[])})
+  fallback=b.m.edge(targets[count-1].entry,[])
+  term=b.m.switch_term(value,cases[..],fallback,loc)
+  b.m.finish(dispatch,term)
  join=NO
  for target in targets:
   if target.end==NO: continue

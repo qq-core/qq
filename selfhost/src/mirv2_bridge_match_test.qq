@@ -86,6 +86,29 @@ test "MirV2 joins open match arms with only enclosing slots initialized":
  assert(body.slots.len==3&&witness.count==2)
  assert(body.init_slots[witness.first]==0&&body.init_slots[witness.first+1]==1)
 
+test "MirV2 evaluates a wildcard subject once and joins only the enclosing slots":
+ src=r"key(x int) int: x+1
+main() int:
+ x int=9
+ y=x+(match key(x) {
+  _ => {
+   local int=11
+   local+x
+  }
+ })
+ y
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ assert(body.calls.len==1&&body.switch_cases.len==0)
+ assert(body.blocks.len==2)
+ first=body.blocks[0]
+ assert(first.term.kind==ir.JUMP&&first.term.yes.count==1)
+ join=body.blocks[first.term.yes.target]
+ assert(join.params==1&&join.init.count==2)
+ assert(body.code[body.args[first.term.yes.first]].op==ir.ADD)
+ assert(join.term.kind==ir.RET)
+
 test "MirV2 declines points whose source comparison cannot use a unique switch key":
  for src in [r"main() int:
  n i8=-1
