@@ -211,9 +211,8 @@ Docs._select(params str) bool uses alloc mem io:
 Docs.actions(id_raw,params str,enabled bool) uses io alloc mem:
  if !enabled||!_select(params)||sm.ctx.mods.len==0||entries[current].version==NO:
   lsp_wire.send_res(id_raw,"[]");return
- _ensure_diag()
  sb=str.buf_new()
- lsp_actions.render(&sb,sm.ctx,&li,entries[current].uri,entries[current].version,params)
+ lsp_actions.render(&sb,self,params)
  lsp_wire.send_res(id_raw,sb.as_str())
 
 Docs.format(id_raw,params str) uses io alloc mem:

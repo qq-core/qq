@@ -13,7 +13,7 @@ if __package__:
     from .lsp_harness import (
         Client, RENAME_CAPABILITIES, ROOT, URI, VIRTUAL_RENAME, _apply_rename_plan, _rename,
         _rename_client, _rename_offset, _rename_position, _rename_workspace, check, check_bindings,
-        check_signatures, check_symbols, span, stdio_process, units,
+        check_signatures, check_symbols, require, span, stdio_process, units,
     )
     from .lsp_refactor_cases import check_extraction, check_lsp_rename, check_rename_and_rollback
     from .lsp_workspace_cases import check_analysis_limits, check_function_analysis, check_imports
@@ -22,7 +22,7 @@ else:
     from lsp_harness import (
         Client, RENAME_CAPABILITIES, ROOT, URI, VIRTUAL_RENAME, _apply_rename_plan, _rename,
         _rename_client, _rename_offset, _rename_position, _rename_workspace, check, check_bindings,
-        check_signatures, check_symbols, span, stdio_process, units,
+        check_signatures, check_symbols, require, span, stdio_process, units,
     )
     from lsp_refactor_cases import check_extraction, check_lsp_rename, check_rename_and_rollback
     from lsp_workspace_cases import check_analysis_limits, check_function_analysis, check_imports
@@ -61,7 +61,20 @@ def check_borrow(c, related):
     ambiguous = "run(s []*uint):\n for p in s:\n  for q in s:\n   _=q\n   s[0]=p\n"
     diag, = c.edit("Change", ambiguous, 3)
     assert diag["code"] == "E130" and "relatedInformation" not in diag, diag
-    assert not c.edit("Change", "f(): _=1", 4)
+
+    owner = "struct Owner: n uint\r\nOwner.close(): _=n\r\nconsume(o Owner): o.close()\r\n"
+    decl, move, read = ' _="🦉"; ', ' _="é⭐"; consume(', ' _="😅"; _='
+    rebound = (owner + "work() {\r\n a=Owner{1}\r\n consume(a)\r\n" + decl + "a=Owner{2}\r\n"
+               + move + "a)\r\n" + read + "a.n\r\n}\r\n")
+    diag, = c.edit("Change", rebound, 4)
+    require(diag["code"] == "E123" and diag["range"] == where(8, read, "a"), diag)
+    expected = [note(7, move, "a", "owner moved here"), note(6, decl, "a", "owner created here")]
+    require(diag.get("relatedInformation") == (expected if related else None), diag)
+    managed = owner + "work():\r\n use a=Owner{1}\r\n a.close()\r\n"
+    diag, = c.edit("Change", managed, 5)
+    expected = [note(4, " ", "use", "cleanup scheduled here")]
+    require(diag["code"] == "E123" and diag.get("relatedInformation") == (expected if related else None), diag)
+    require(not c.edit("Change", managed.replace(" a.close()", " _=a.n"), 6), managed)
     assert not c.edit("Close")
 
 
@@ -76,7 +89,7 @@ def check_fixes(c):
         for action in actions(uri, diagnostics, **filters):
             assert action["kind"] == "quickfix" and action["title"], action
             diagnostic, = action["diagnostics"]
-            assert diagnostic in diagnostics
+            require(diagnostic in diagnostics, (action, diagnostics))
             change, = action["edit"]["documentChanges"]
             assert change["textDocument"] == {"uri": uri, "version": version}, change
             results.append(sorted((e["newText"], e["range"]) for e in change["edits"]))
@@ -157,6 +170,16 @@ def check_fixes(c):
     assert action["title"] == "Remove unexpected keyword", action
     assert fixes(URI, version + 3, obsolete) == [[("", span(0, 0, 5))]], obsolete
 
+    cleanup = ("import std/str\nconsume(b str.Buf) uses alloc: b.close()\nexplicit() uses alloc:\n"
+               ' greeting=str.buf_from("héllo")\n defer greeting.close()\n consume(greeting)\n')
+    errors = c.edit("Change", cleanup, version + 4)
+    moved, = (d for d in errors if d["range"] == span(5, 9, 17))
+    require(moved["code"] == "E123" and moved.get("relatedInformation") == [{
+        "message": "cleanup scheduled here", "location": {"uri": URI, "range": span(4, 1, 6)},
+    }], errors)
+    require(fixes(URI, version + 4, [moved]) == [[("greeting.take()", moved["range"])]], errors)
+    fixed = cleanup.replace("consume(greeting)", "consume(greeting.take())")
+    require(not c.edit("Change", fixed, version + 5) and not actions(URI, [moved]), fixed)
     assert not c.edit("Close", uri=other)
     assert not c.edit("Close")
 
@@ -318,6 +341,7 @@ if __name__ == "__main__":
     symbols = {"hierarchicalDocumentSymbolSupport": True, "symbolKind": {"valueSet": list(range(1, 27))}}
     run(qq, version, {**changes, "textDocument": {"publishDiagnostics": {"relatedInformation": True},
                                                 "documentSymbol": symbols}})
+    actions["textDocument"]["publishDiagnostics"] = {"relatedInformation": True}
     run(qq, version, {**actions, **changes}, quickfix=True)
     run(qq, version, n=args.n if args.bench else 0)
     check_save(qq)
