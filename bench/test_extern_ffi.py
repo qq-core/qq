@@ -234,6 +234,25 @@ def check_abi_roundtrip(exe: Path, stage: str, directory: Path) -> list[str]:
     return targets
 
 
+def build_exports(exe: Path, target: str, source: Path, output: Path) -> None:
+    flags = ["--emit-def"] if target == "dll" else []
+    built = run(exe, ["build", "-t", target, "--emit-header", *flags, "-o", str(output), str(source)])
+    if built.returncode or not output.is_file():
+        raise AssertionError((exe, output, built.returncode, built.stdout, built.stderr))
+
+
+def check_consumer(library: Path, consumer: str) -> None:
+    for compiler, std, suffix in (("gcc", "c11", ".c"), ("clang", "c11", ".c"), ("clang++", "c++11", ".cpp")):
+        if not shutil.which(compiler):
+            continue
+        path = library.parent / ("consumer" + suffix)
+        path.write_text(consumer, encoding="utf-8")
+        binary = library.parent / ("consumer-" + compiler)
+        subprocess.run([compiler, f"-std={std}", "-Wall", "-Wextra", "-Werror",
+                        path, library, "-lm", "-o", binary], check=True, timeout=60)
+        subprocess.run([binary], check=True, timeout=30)
+
+
 def check_c_header_std_typedefs(exe: Path, directory: Path) -> None:
     directory.mkdir()
     (directory / "uint8.qq").write_text("struct t: value int\n", encoding="utf-8")
@@ -257,14 +276,16 @@ def check_c_header_std_typedefs(exe: Path, directory: Path) -> None:
         encoding="utf-8",
     )
     library = directory / "librecords.a"
-    built = run(exe, ["build", "-t", "staticlib", "--emit-header", "-o", str(library), str(source)])
-    assert built.returncode == 0, (exe, built.stdout, built.stderr)
+    build_exports(exe, "staticlib", source, library)
     header = library.with_suffix(".h").read_text(encoding="utf-8")
     signature = re.search(r"\bextern int64_t read_records\(([^)]+)\);", header)
-    assert signature, header
+    if not signature:
+        raise AssertionError(header)
     names = [param.split()[0] for param in signature[1].split(", ")]
-    assert len(set(names)) == len(names) == 9 and names[-1] == "max_align_t_view", header
-    assert " intmax_t(" not in header, header
+    if len(names) != 9 or len(set(names)) != 9 or names[-1] != "max_align_t_view":
+        raise AssertionError(header)
+    if " intmax_t(" in header:
+        raise AssertionError(header)
     bindings = "\n".join(f"    {name} v{i} = {{ {i + 1} }};" for i, name in enumerate(names))
     arguments = ", ".join(f"v{i}" for i in range(len(names)))
     consumer = (
@@ -273,18 +294,11 @@ def check_c_header_std_typedefs(exe: Path, directory: Path) -> None:
         f"    return read_records({arguments}) != 987654321 || echo_record(v0).value != 1;\n"
         "}\n"
     )
-    for compiler, std, suffix in (("gcc", "c11", ".c"), ("clang", "c11", ".c"), ("clang++", "c++11", ".cpp")):
-        if not shutil.which(compiler):
-            continue
-        path = directory / ("consumer" + suffix)
-        path.write_text(consumer, encoding="utf-8")
-        binary = directory / ("consumer-" + compiler)
-        subprocess.run([compiler, f"-std={std}", "-Wall", "-Wextra", "-Werror",
-                        path, library, "-lm", "-o", binary], check=True, timeout=60)
-        subprocess.run([binary], check=True, timeout=30)
     reserved = ("max_align_t", "int_least16_t", "uint_fast32_t", "rsize_t", "uintmax_t", "uint8_t",
                 "INT64_MAX", "dynamic_cast")
-    assert set(names).isdisjoint(reserved), header
+    if not set(names).isdisjoint(reserved):
+        raise AssertionError(header)
+    check_consumer(library, consumer)
 
 
 def check_c_header_names(exe: Path, directory: Path) -> None:
@@ -305,11 +319,11 @@ def check_c_header_names(exe: Path, directory: Path) -> None:
         encoding="utf-8",
     )
     library = directory / "libnames.a"
-    built = run(exe, ["build", "-t", "staticlib", "--emit-header", "-o", str(library), str(source)])
-    assert built.returncode == 0, (exe, built.stdout, built.stderr)
+    build_exports(exe, "staticlib", source, library)
     header = library.with_suffix(".h").read_text(encoding="utf-8")
     record = re.search(r"\bimported_x\((shapes_Point_\w+) p\);", header)
-    assert record and record[1] != "shapes_Point_3", header
+    if not record or record[1] == "shapes_Point_3":
+        raise AssertionError(header)
     consumer = """#include "libnames.h"
 int main(void) {
     Point p = { 7 };
@@ -322,15 +336,7 @@ int main(void) {
            imported_x(imported) != 19 || stable_x(stable) != 23 || shapes_Point() != 7;
 }
 """.replace("IMPORTED_POINT", record[1])
-    for compiler, std, suffix in (("gcc", "c11", ".c"), ("clang", "c11", ".c"), ("clang++", "c++11", ".cpp")):
-        if not shutil.which(compiler):
-            continue
-        path = directory / ("consumer" + suffix)
-        path.write_text(consumer, encoding="utf-8")
-        binary = directory / ("consumer-" + compiler)
-        subprocess.run([compiler, f"-std={std}", "-Wall", "-Wextra", "-Werror",
-                        path, library, "-lm", "-o", binary], check=True, timeout=60)
-        subprocess.run([binary], check=True, timeout=30)
+    check_consumer(library, consumer)
 
 
 def check_dll_def_name(exe: Path, directory: Path) -> list[str]:
@@ -360,11 +366,11 @@ def check_dll_def_name(exe: Path, directory: Path) -> list[str]:
         link = quote and can_link
         dll = stem + ".dll"
         output = directory / (dll if link else stem + ".c")
-        built = run(exe, ["build", "-t", "dll", "--emit-header", "--emit-def", "-o", str(output), str(source)])
-        assert built.returncode == 0 and output.is_file(), (exe, built.stdout, built.stderr)
+        build_exports(exe, "dll", source, output)
         definition = output.with_suffix(".def").read_text(encoding="utf-8")
         library = f'"{dll}"' if quote else dll
-        assert definition == f'LIBRARY {library}\nEXPORTS\n    increment\n    "LIBRARY"\n', definition
+        if definition != f'LIBRARY {library}\nEXPORTS\n    increment\n    "LIBRARY"\n':
+            raise AssertionError(definition)
         if not link:
             continue
         consumer = output.with_suffix(".c")
@@ -379,7 +385,8 @@ def check_dll_def_name(exe: Path, directory: Path) -> list[str]:
             subprocess.run([tool, *flags, "-d", output.with_suffix(".def"), "-l", archive], check=True, timeout=30)
             subprocess.run([cc, "-std=c11", consumer, archive, "-o", binary], check=True, timeout=30)
             imports = subprocess.check_output([*inspect, binary], text=True, timeout=30, env=dict(os.environ, LC_ALL="C"))
-            assert import_line in [line.strip() for line in imports.splitlines()], imports
+            if not any(line.strip() == import_line for line in imports.splitlines()):
+                raise AssertionError(imports)
     return [tool for tool, _ in import_tools] if can_link else ["DEF"]
 
 
