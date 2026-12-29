@@ -1,296 +1,300 @@
 /// Direct AST-to-RISC-V 64-bit (`RV64IMAFD`) backend driver (`riscv64-linux` ELF64 and `riscv64-raw`).
 
-import tys.*; import ast.*; import rv_common.*; import rv64_asm.*; import rv64_rt.*; import rv64_reactor
+import tys.*;import ast.*;import rv_common.*;import rv64_asm.*;import rv64_rt.*;import rv64_reactor
 import rv64_relax
 
-_probe_stack(a *Asm, n uint) uses alloc:
- if n <= linux_abi.STACK_STEP { a.addi(T4, SP, -2048); a.ld(ZERO, T4, -2048); return }
- a.li(T3, n); a.sub(T3, SP, T3); a.mv(T4, SP); a.li(T6, linux_abi.STACK_STEP)
- lp = a.pos(); a.sub(T4, T4, T6); j_tail = a.b_fwd(BR_LTU, T4, T3)
- a.ld(ZERO, T4, 0); a.b_pos(BR_LTU, T3, T4, lp); a.patch_j_here(j_tail); a.ld(ZERO, T3, 0)
+_probe_stack(a *Asm,n uint) uses alloc:
+ if n <=linux_abi.STACK_STEP {a.addi(T4,SP,-2048);a.ld(ZERO,T4,-2048);return}
+ a.li(T3,n);a.sub(T3,SP,T3);a.mv(T4,SP);a.li(T6,linux_abi.STACK_STEP)
+ lp=a.pos();a.sub(T4,T4,T6);j_tail=a.b_fwd(BR_LTU,T4,T3)
+ a.ld(ZERO,T4,0);a.b_pos(BR_LTU,T3,T4,lp);a.patch_j_here(j_tail);a.ld(ZERO,T3,0)
 
 // Only a large frame needs room for the walk. Put it in the reserved
 // words and slide the body as a unit, preserving local branch displacements.
-pkg insert_probe(a *Asm, p, n uint) uint uses alloc:
- fx_n = a.fixups.len; end = a.pos(); _probe_stack(a, n); size = a.pos() - end
- assert(size <= 11)
- use probe = vec.with_cap<word>(size)
- for k..size: probe.push(a.words[end + k])
- i = end
- while i > p + 7 { i--; a.words[i + size] = a.words[i] }
- for k..size: a.words[p + k] = probe[k]
- for i..fx_n { if a.fixups[i].idx >= p + 7: a.fixups[i].idx += size }
- p + size
+pkg insert_probe(a *Asm,p,n uint) uint uses alloc:
+ fx_n=a.fixups.len;end=a.pos();_probe_stack(a,n);size=a.pos() - end
+ assert(size <=11)
+ use probe=vec.with_cap<word>(size)
+ for k..size: probe.push(a.words[end+k])
+ i=end
+ while i > p+7 {i--;a.words[i+size]=a.words[i]}
+ for k..size: a.words[p+k]=probe[k]
+ for i..fx_n {if a.fixups[i].idx>=p+7: a.fixups[i].idx+=size}
+ p+size
 
-pkg reserve_stack(a *Asm, n uint, linux bool = true) uses alloc:
- if linux && n >= linux_abi.STACK_STEP: _probe_stack(a, n)
- a.add_imm(SP, SP, 0 - (n as int))
+pkg reserve_stack(a *Asm,n uint,linux bool=true) uses alloc:
+ if linux&&n>=linux_abi.STACK_STEP: _probe_stack(a,n)
+ a.add_imm(SP,SP,0 - (n as int))
 
 emit_epilog(g *RGen) uses alloc:
- if g.frameless { g.a.ret(); return }
+ if g.frameless {g.a.ret();return}
  if g.a.bt.symbols: g.a.add_fix(rv64_cfi.EXIT,g.a.words.len,g.n_saved,0,false)
  emit_rest_sregs(g);g.a.ld(RA,FP,-8);g.a.mv(T6,FP);g.a.ld(FP,T6,-16);g.a.mv(SP,T6);g.a.ret()
 
 // --- Public entrypoints ---
 emit_linux_elf_ex(sm *Sema,entry uint,release,is_test,unchecked bool,opts trap_table.Options) RvOut uses alloc mem:
  debug=opts.symbols()
- g = init_gen(sm, true, release, false, unchecked)
+ g=init_gen(sm,true,release,false,unchecked)
  g.a.bt.active=opts.detailed()
  g.a.bt.symbols=debug
  g.a.bt.compact=opts.compact(release)
- usage = reach.Usage{}
- _emit_reach_fns(&g, entry, is_test, debug, if debug: none else: &usage)
- g.a.bt.active = false
- if g.err.len > 0 { em = g.err; return err_out(em) }
+ usage=reach.Usage{}
+ _emit_reach_fns(&g,entry,is_test,debug,if debug: none else: &usage)
+ g.a.bt.active=false
+ if g.err.len > 0 {em=g.err;return err_out(em)}
  // Inline instruction words can contain offsets the backend does not track.
- if !debug && !usage.builtins[BI_ASM_U32]: rv64_relax.compact_calls(&g)
- launches = _launches(g.rt_used)
- args = is_test || launches || has_rt(g.rt_used, RT_ARG) || has_rt(g.rt_used, RT_ARGS_LEN) || has_rt(g.rt_used, RT_GETENV)
- argc_off = if args: linux_abi.argc_offset(g.glob_sz, launches) else: NO
- if args: g.glob_sz = argc_off + 16
- hs_off = if has_rt(g.rt_used, RT_HASH_SEED): elf64.align_up(g.glob_sz, 8) else: 0
- if has_rt(g.rt_used, RT_HASH_SEED): g.glob_sz = hs_off + 32
- sig_off = if g.need_signal: elf64.align_up(g.glob_sz, 8) else: NO
- if g.need_signal: g.glob_sz = sig_off + linux_abi.SIG_STATE_SIZE
- init_end = g.a.pos(); start_pos = _emit_start(&g, entry, is_test, argc_off); start_end = g.a.pos()
+ if !debug&&!usage.builtins[BI_ASM_U32]: rv64_relax.compact_calls(&g)
+ launches=_launches(g.rt_used)
+ args=is_test||launches||has_rt(g.rt_used,RT_ARG)||has_rt(g.rt_used,RT_ARGS_LEN)||has_rt(g.rt_used,RT_GETENV)
+ argc_off=if args: linux_abi.argc_offset(g.glob_sz,launches) else: NO
+ if args: g.glob_sz=argc_off+16
+ hs_off=if has_rt(g.rt_used,RT_HASH_SEED): elf64.align_up(g.glob_sz,8) else: 0
+ if has_rt(g.rt_used,RT_HASH_SEED): g.glob_sz=hs_off+32
+ sig_off=if g.need_signal: elf64.align_up(g.glob_sz,8) else: NO
+ if g.need_signal: g.glob_sz=sig_off+linux_abi.SIG_STATE_SIZE
+ init_end=g.a.pos();start_pos=_emit_start(&g,entry,is_test,argc_off);start_end=g.a.pos()
  if g.a.bt.compact&&g.has_trap: rv64_bt.emit_compact(&g.a,g.sm,&g.ro)
  bare=if g.a.bt.compact: g.a.bt.bare else: g.has_trap
  rt=emit_linux_runtime(&g.a,g.glob_sz,argc_off,hs_off,g.rt_used,g.need_fs_at,g.need_signal,bare,
   g.need_cv_wait_timeout,&g.ro)
- if !rt.ok { em = rt.err; return err_out(em) }
- if g.need_reactor: rt.rt_pos[RT_REACTOR] = rv64_reactor.emit(&g.a,sig_off)
- err = ""
- out = if debug:
-  use sp = pool.pool_new()
-  use syms = elf64.collect_fn_syms(sm, &sp, &g.fn_pos, &g.fn_end, 4, g.init_pos, init_end, 0, 0, start_pos, start_end * 4)
+ if !rt.ok {em=rt.err;return err_out(em)}
+ if g.need_reactor: rt.rt_pos[RT_REACTOR]=rv64_reactor.emit(&g.a,sig_off)
+ err=""
+ out=if debug:
+  use sp=pool.pool_new()
+  use syms=elf64.collect_fn_syms(sm,&sp,&g.fn_pos,&g.fn_end,4,g.init_pos,init_end,0,0,start_pos,start_end * 4)
   frames=g.a.bt.frames
   syms.extend_slice(frames.syms[..frames.len])
   link_elf64(&g,&rt,start_pos * 4,&err,&syms,opts.debug_cwd)
- else: link_elf64(&g, &rt, start_pos * 4, &err)
+ else: link_elf64(&g,&rt,start_pos * 4,&err)
  if err.len > 0: return err_out(err)
  RvOut{ok=true err="" data=out code_len=0}
 
-emit_raw_ex(sm *Sema, entry uint, release, unchecked bool) RvOut uses alloc mem:
- if entry >= sm.fns.len: return err_out("riscv64-raw entry function not found")
- g = init_gen(sm, true, release, true, unchecked)
- ef = sm.fns[entry]
- sret_sz = if has_sret(sm, ef.ret): sm.ty_size(ef.ret) else: 0
- init_fix = emit_raw_entry(&g.a, entry, sret_sz)
- _emit_reach_fns(&g, entry, false)
- if g.err.len > 0 { em = g.err; return err_out(em) }
- if g.need_signal || g.need_reactor || g.need_cv_wait_timeout: return err_out("riscv64-raw does not support OS runtime op")
- patch_auipc_jalr(&g.a, init_fix, init_fix * 4, g.init_pos * 4, false)
- err = ""
- out = link_raw(&g, &err)
+emit_raw_ex(sm *Sema,entry uint,release,unchecked bool) RvOut uses alloc mem:
+ if entry>=sm.fns.len: return err_out("riscv64-raw entry function not found")
+ g=init_gen(sm,true,release,true,unchecked)
+ ef=sm.fns[entry]
+ sret_sz=if has_sret(sm,ef.ret): sm.ty_size(ef.ret) else: 0
+ init_fix=emit_raw_entry(&g.a,entry,sret_sz)
+ _emit_reach_fns(&g,entry,false)
+ if g.err.len > 0 {em=g.err;return err_out(em)}
+ if g.need_signal||g.need_reactor||g.need_cv_wait_timeout: return err_out("riscv64-raw does not support OS runtime op")
+ patch_auipc_jalr(&g.a,init_fix,init_fix * 4,g.init_pos * 4,false)
+ err=""
+ out=link_raw(&g,&err)
  if err.len > 0: return err_out(err)
  RvOut{ok=true err="" data=out code_len=0}
 
 // --- Reachability, function, init, and main emission ---
-_emit_reach_fns(g *RGen, entry uint, is_test bool, debug bool = false, usage ?*reach.Usage = none):
- if !is_test && entry >= g.sm.fns.len { set_err(g, "riscv64 entry function not found"); return }
- r = reach.compute(g.sm, entry, is_test, usage=usage)
+_emit_reach_fns(g *RGen,entry uint,is_test bool,debug bool=false,usage ?*reach.Usage=none):
+ if !is_test&&entry>=g.sm.fns.len {set_err(g,"riscv64 entry function not found");return}
+ r=reach.compute(g.sm,entry,is_test,usage=usage)
  g.need_signal=!g.is_raw&&r.installs_signal
- if !g.unchecked && (bk_util.has_seq_idx(g.sm) || (g.release && verify_contract.has_any_con(g.sm, &r.fn_live))) { verify.compute_elidable_ex(g.sm.ctx, g.sm, &r.fn_live, false, false, &g.elid, &g.con) }
- need_init = layout_module(g, &r) || g.is_raw // The raw entry reserves an init call.
- raw_hdr = g.a.pos(); raw_fx = g.a.fixups.len
+ if !g.unchecked&&(bk_util.has_seq_idx(g.sm)||(g.release&&verify_contract.has_any_con(g.sm,&r.fn_live))):
+  verify.compute_elidable_ex(g.sm.ctx,g.sm,&r.fn_live,false,false,&g.elid,&g.con)
+ need_init=layout_module(g,&r)||g.is_raw // The raw entry reserves an init call.
+ raw_hdr=g.a.pos();raw_fx=g.a.fixups.len
  for fid..g.sm.fns.len:
-  fp_cur = g.a.pos(); fxs = g.a.fixups.len; g.fn_pos[fid] = fp_cur; g.fn_fxs[fid] = fxs
+  fp_cur=g.a.pos();fxs=g.a.fixups.len;g.fn_pos[fid]=fp_cur;g.fn_fxs[fid]=fxs
   if r.fn_live[fid]:
    if g.a.bt.locations():
-    f = g.sm.fns[fid]
-    g.a.bt.fid = fid; g.a.bt.here = SourceLoc{f.file, f.line, f.col}
-   _emit_fn(g, fid)
-   if !debug: rv_peep.opt_fn(&g.a, fp_cur, fxs)
-  ep_cur = g.a.pos(); fxe = g.a.fixups.len; g.fn_end[fid] = ep_cur; g.fn_fxe[fid] = fxe
+    f=g.sm.fns[fid]
+    g.a.bt.fid=fid;g.a.bt.here=SourceLoc{f.file,f.line,f.col}
+   _emit_fn(g,fid)
+   if !debug: rv_peep.opt_fn(&g.a,fp_cur,fxs)
+  ep_cur=g.a.pos();fxe=g.a.fixups.len;g.fn_end[fid]=ep_cur;g.fn_fxe[fid]=fxe
   if g.err.len > 0: return
- init_s = g.a.pos(); init_fxs = g.a.fixups.len
+ init_s=g.a.pos();init_fxs=g.a.fixups.len
  if need_init:
   if g.a.bt.locations() {g.a.bt.fid=NO;g.a.bt.here=SourceLoc{}}
-  _emit_init(g, r.glob_live.as_slice())
-  if !debug: rv_peep.opt_fn(&g.a, init_s, init_fxs)
- init_e = g.a.pos(); init_fxe = g.a.fixups.len
- g.init_pos = if debug: init_s else: rv_peep.icf_compact(&g.a, &g.fn_pos, &g.fn_end, &g.fn_fxs, &g.fn_fxe, g.sm.fns.len, raw_hdr, raw_fx, init_s, init_e, init_fxs, init_fxe)
- if !need_init: g.init_pos = NO
+  _emit_init(g,r.glob_live.as_slice())
+  if !debug: rv_peep.opt_fn(&g.a,init_s,init_fxs)
+ init_e=g.a.pos();init_fxe=g.a.fixups.len
+ g.init_pos=if debug: init_s else: rv_peep.icf_compact(&g.a,&g.fn_pos,&g.fn_end,&g.fn_fxs,&g.fn_fxe,
+  g.sm.fns.len,raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe)
+ if !need_init: g.init_pos=NO
 
-_ld_arg(g *RGen, rd, sl uint) uint:
- if sl < 8: return A0 + sl
- g.a.load_sz(rd, FP, ((sl - 8) * 8) as int, 8, false); rd
+_ld_arg(g *RGen,rd,sl uint) uint:
+ if sl < 8: return A0+sl
+ g.a.load_sz(rd,FP,((sl - 8) * 8) as int,8,false);rd
 
-_can_copy_param_descriptors(g *RGen, f FnInfo, nslots uint) bool:
- if !g.release || g.is_raw || g.a.bt.active || nslots > 8: return false
+_can_copy_param_descriptors(g *RGen,f FnInfo,nslots uint) bool:
+ if !g.release||g.is_raw||g.a.bt.active||nslots > 8: return false
  for i..f.par_n:
-  pt = g.sm.fparams[f.par_s + i].ty
-  if is_scalar(g.sm, pt): continue
-  off = g.loc_off[i]
-  if !(g.sm.tys[pt].kind in K_STR,K_BYTES,K_SLICE) || g.sm.ty_size(pt) != 16 || off < 16 || off > 2048: return false
+  pt=g.sm.fparams[f.par_s+i].ty
+  if is_scalar(g.sm,pt): continue
+  off=g.loc_off[i]
+  if !(g.sm.tys[pt].kind in K_STR,K_BYTES,K_SLICE)||g.sm.ty_size(pt)!=16||off < 16||off > 2048: return false
  true
 
-_emit_params(g *RGen, f FnInfo, hs, copy_descriptors bool):
- dsts uint[16]; srcs uint[16]; nm = 0; sl = 0
+_emit_params(g *RGen,f FnInfo,hs,copy_descriptors bool):
+ dsts uint[16];srcs uint[16];nm=0;sl=0
  // 1. Store stack-spilled reg args (sl < 8) before shuffling A0..A7
- if hs { if g.sret_reg == 0 { st_sret(g, A0) } else { dsts[nm] = g.sret_reg; srcs[nm] = A0; nm++ }; sl++ }
- if f.recv != NO:
-  if g.self_reg == 0 { st_self(g, A0 + sl) } else { dsts[nm] = g.self_reg; srcs[nm] = A0 + sl; nm++ }
+ if hs {if g.sret_reg==0 {st_sret(g,A0)} else {dsts[nm]=g.sret_reg;srcs[nm]=A0;nm++};sl++}
+ if f.recv!=NO:
+  if g.self_reg==0 {st_self(g,A0+sl)} else {dsts[nm]=g.self_reg;srcs[nm]=A0+sl;nm++}
   sl++
  for i..f.par_n:
-  pt = g.sm.fparams[f.par_s + i].ty
+  pt=g.sm.fparams[f.par_s+i].ty
   if sl < 8:
-   if copy_descriptors && !is_scalar(g.sm, pt):
+   if copy_descriptors&&!is_scalar(g.sm,pt):
     // Copy both words before any incoming argument register is reassigned.
-    off = g.loc_off[i]
-    g.a.ld(T5, A0 + sl, 0); st_w_fp(g, T5, off)
-    g.a.ld(T5, A0 + sl, 8); st_w_fp(g, T5, off - 8)
+    off=g.loc_off[i]
+    g.a.ld(T5,A0+sl,0);st_w_fp(g,T5,off)
+    g.a.ld(T5,A0+sl,8);st_w_fp(g,T5,off - 8)
    else:
-    pr = g.loc_reg[i]
-    if pr == 0: st_fp_sc(g, A0 + sl, g.loc_off[i], pt)
-    else { dsts[nm] = pr; srcs[nm] = A0 + sl; nm++ }
+    pr=g.loc_reg[i]
+    if pr==0: st_fp_sc(g,A0+sl,g.loc_off[i],pt)
+    else {dsts[nm]=pr;srcs[nm]=A0+sl;nm++}
   sl++
  // 2. Cycle-free parallel moves into pinned regs
- if nm > 0: rv_reg.emit_par_moves(&g.a, dsts[..], srcs[..], nm)
+ if nm > 0: rv_reg.emit_par_moves(&g.a,dsts[..],srcs[..],nm)
  // 3. Load stack-passed args (sl >= 8) from [FP + (sl - 8) * 8]
- sl = (if hs: 1 else: 0) + (if f.recv != NO: 1 else: 0)
+ sl=(if hs: 1 else: 0)+(if f.recv!=NO: 1 else: 0)
  for i..f.par_n:
-  if sl >= 8 { pt = g.sm.fparams[f.par_s + i].ty; g.a.load_sz(T0, FP, ((sl - 8) * 8) as int, 8, false); st_loc_from(g, T0, i, pt) }
+  if sl>=8 {pt=g.sm.fparams[f.par_s+i].ty;g.a.load_sz(T0,FP,((sl - 8) * 8) as int,8,false);st_loc_from(g,T0,i,pt)}
   sl++
 
-_emit_fn_once(g *RGen, fid uint, f FnInfo, hs, any_agg, frameless bool, tco_k uint):
- g.frameless = frameless; g.used_fp = false
+_emit_fn_once(g *RGen,fid uint,f FnInfo,hs,any_agg,frameless bool,tco_k uint):
+ g.frameless=frameless;g.used_fp=false
  fp_p=if frameless: NO else: rv64_cfi.begin(g)
- if !frameless && g.n_saved > 0: emit_save_sregs(g)
- nslots = (if hs: 1 else: 0) + (if f.recv != NO: 1 else: 0) + f.par_n
- copy_descriptors = any_agg && _can_copy_param_descriptors(g, f, nslots)
- if any_agg && !copy_descriptors:
-  raw = vec.with_cap<uint>(nslots); m_raw = g.tcur
-  for k..nslots { ro = alloc_tmp(g, 8, 8); raw.push(ro); r = _ld_arg(g, T0, k); st_w_fp(g, r, ro) }
-  sl = 0
-  if hs { ld_w_fp(g, T0, raw[sl]); st_sret(g, T0); sl++ }
-  if f.recv != NO { ld_w_fp(g, T0, raw[sl]); st_self(g, T0); sl++ }
+ if !frameless&&g.n_saved > 0: emit_save_sregs(g)
+ nslots=(if hs: 1 else: 0)+(if f.recv!=NO: 1 else: 0)+f.par_n
+ copy_descriptors=any_agg&&_can_copy_param_descriptors(g,f,nslots)
+ if any_agg&&!copy_descriptors:
+  raw=vec.with_cap<uint>(nslots);m_raw=g.tcur
+  for k..nslots {ro=alloc_tmp(g,8,8);raw.push(ro);r=_ld_arg(g,T0,k);st_w_fp(g,r,ro)}
+  sl=0
+  if hs {ld_w_fp(g,T0,raw[sl]);st_sret(g,T0);sl++}
+  if f.recv!=NO {ld_w_fp(g,T0,raw[sl]);st_self(g,T0);sl++}
   for i..f.par_n:
-   pt = g.sm.fparams[f.par_s + i].ty; ld_w_fp(g, T0, raw[sl]); sl++
-   if is_scalar(g.sm, pt): st_loc_from(g, T0, i, pt)
-   else { fp_addr(g, T1, g.loc_off[i]); emit_copy(g, T1, T0, g.sm.ty_size(pt)) }
-  reset_tmp(g, m_raw)
- else: _emit_params(g, f, hs, copy_descriptors)
- if tco_k == 2: g.a.li(g.tco_acc_reg, 0)
- g.tco_pos = if tco_k != 0: g.a.pos() else: NO
- rv64_stmt.emit_fn_body(g, fid)
+   pt=g.sm.fparams[f.par_s+i].ty;ld_w_fp(g,T0,raw[sl]);sl++
+   if is_scalar(g.sm,pt): st_loc_from(g,T0,i,pt)
+   else {fp_addr(g,T1,g.loc_off[i]);emit_copy(g,T1,T0,g.sm.ty_size(pt))}
+  reset_tmp(g,m_raw)
+ else: _emit_params(g,f,hs,copy_descriptors)
+ if tco_k==2: g.a.li(g.tco_acc_reg,0)
+ g.tco_pos=if tco_k!=0: g.a.pos() else: NO
+ rv64_stmt.emit_fn_body(g,fid)
  if !frameless: rv64_cfi.finish(g,fp_p)
 
-_emit_fn(g *RGen, fid uint):
- f = g.sm.fns[fid]
- if !g.is_raw && test_hooks.is_thread(&f) { g.a.li(A7,178); g.a.ecall(); g.a.ret(); return }
- if !g.is_raw && bk_util.is_run_proc_stderr(g.sm, &f):
-  g.a.li(A3, 1); g.rt_used |= 1 << RT_RUN_PROC
-  emit_call_fix(&g.a, FX_RT, RT_RUN_PROC, true); return
- if !g.is_raw && cgen_proc.is_capture_proc(g.sm, &f):
-  g.rt_used |= 1 << RT_CAPTURE_PROC
-  emit_call_fix(&g.a, FX_RT, RT_CAPTURE_PROC, true); return
- if rv64_tco.try_emit_shrinkwrap(g, fid): return
+_emit_fn(g *RGen,fid uint):
+ f=g.sm.fns[fid]
+ if !g.is_raw&&test_hooks.is_thread(&f) {g.a.li(A7,178);g.a.ecall();g.a.ret();return}
+ if !g.is_raw&&bk_util.is_run_proc_stderr(g.sm,&f):
+  g.a.li(A3,1);g.rt_used|=1 <<RT_RUN_PROC
+  emit_call_fix(&g.a,FX_RT,RT_RUN_PROC,true);return
+ if !g.is_raw&&cgen_proc.is_capture_proc(g.sm,&f):
+  g.rt_used|=1 <<RT_CAPTURE_PROC
+  emit_call_fix(&g.a,FX_RT,RT_CAPTURE_PROC,true);return
+ if rv64_tco.try_emit_shrinkwrap(g,fid): return
  wide=bk_scan.widen(g.sm,fid,g.release&&!g.a.bt.active&&!g.is_raw,true)
- hs = rv_reg.plan_fn(g, fid)
- tco_k = rv64_tco.setup_tco_acc(g, fid)
- nslots = (if hs: 1 else: 0) + (if f.recv != NO: 1 else: 0) + f.par_n
- any_agg = false
- for i..f.par_n { if !is_scalar(g.sm, g.sm.fparams[f.par_s + i].ty): any_agg = true }
+ hs=rv_reg.plan_fn(g,fid)
+ tco_k=rv64_tco.setup_tco_acc(g,fid)
+ nslots=(if hs: 1 else: 0)+(if f.recv!=NO: 1 else: 0)+f.par_n
+ any_agg=false
+ for i..f.par_n {if !is_scalar(g.sm,g.sm.fparams[f.par_s+i].ty): any_agg=true}
  base=(2+g.n_saved)*8
  try_fl=!g.a.bt.symbols&&g.is_leaf&&g.n_saved==0&&g.tmax==base&&nslots<=8&&!any_agg&&(!hs||g.sret_reg!=0)&&tco_k!=2
- fn_s = g.a.pos(); fx_s = g.a.fixups.len; t0 = g.tcur; m0 = g.tmax; p0 = g.tpin
- _emit_fn_once(g, fid, f, hs, any_agg, try_fl, tco_k)
- if try_fl && g.used_fp:
-  g.a.words.len = fn_s; g.a.fixups.len = fx_s; g.a.overflow = false
-  g.clean.len = 0; g.loops.len = 0; g.brks.len = 0; g.cnts.len = 0
-  g.tcur = t0; g.tmax = m0; g.tpin = p0
-  _emit_fn_once(g, fid, f, hs, any_agg, false, tco_k)
+ fn_s=g.a.pos();fx_s=g.a.fixups.len;t0=g.tcur;m0=g.tmax;p0=g.tpin
+ _emit_fn_once(g,fid,f,hs,any_agg,try_fl,tco_k)
+ if try_fl&&g.used_fp:
+  g.a.words.len=fn_s;g.a.fixups.len=fx_s;g.a.overflow=false
+  g.clean.len=0;g.loops.len=0;g.brks.len=0;g.cnts.len=0
+  g.tcur=t0;g.tmax=m0;g.tpin=p0
+  _emit_fn_once(g,fid,f,hs,any_agg,false,tco_k)
  if mark=wide: bk_scan.restore(g.sm,fid,f,mark)
- g.tco_pos = NO; g.tco_acc_reg = 0
+ g.tco_pos=NO;g.tco_acc_reg=0
 
-_emit_init(g *RGen, glive const []bool):
- has_gi = rv_reg.plan_glob(g, glive)
+_emit_init(g *RGen,glive const []bool):
+ has_gi=rv_reg.plan_glob(g,glive)
  fp_p=rv64_cfi.begin(g)
  emit_vtables(g)
  if has_gi:
   for gi..g.sm.globals.len:
    if !glive[gi]: continue
-   gl = g.sm.globals[gi]; if gl.val == NO: continue
-   m = g.tcur; rv64_expr.emit_coerce(g, gl.val, gl.ty, 0)
-   if is_scalar(g.sm, gl.ty) { emit_glob_addr(&g.a, T0, g.glob_off[gi]); st_sc_addr(g, A0, T0, gl.ty) }
-   else { ts = alloc_tmp(g, 8, 8); st_w_fp(g, A0, ts); emit_glob_addr(&g.a, T0, g.glob_off[gi]); ld_w_fp(g, T1, ts); emit_copy(g, T0, T1, g.sm.ty_size(gl.ty)) }
-   reset_tmp(g, m)
+   gl=g.sm.globals[gi];if gl.val==NO: continue
+   m=g.tcur;rv64_expr.emit_coerce(g,gl.val,gl.ty,0)
+   if is_scalar(g.sm,gl.ty) {emit_glob_addr(&g.a,T0,g.glob_off[gi]);st_sc_addr(g,A0,T0,gl.ty)}
+   else:
+    ts=alloc_tmp(g,8,8);st_w_fp(g,A0,ts);emit_glob_addr(&g.a,T0,g.glob_off[gi])
+    ld_w_fp(g,T1,ts);emit_copy(g,T0,T1,g.sm.ty_size(gl.ty))
+   reset_tmp(g,m)
  emit_epilog(g)
  rv64_cfi.finish(g,fp_p)
 
 // Entry code only targets earlier positions. JAL reaches back one MiB.
-_entry_transfer(a *Asm, pos uint, tail bool=false):
- if pos == NO: return
+_entry_transfer(a *Asm,pos uint,tail bool=false):
+ if pos==NO: return
  if a.pos() - pos > 262144:
-  p = a.reserve_pair(); patch_auipc_jalr(a, p, p * 4, pos * 4, tail)
+  p=a.reserve_pair();patch_auipc_jalr(a,p,p * 4,pos * 4,tail)
  elif tail: a.j_pos(pos)
  else: a.call_pos(pos)
 
-_launches(used uint) bool: has_rt(used, RT_RUN_PROC) || has_rt(used, RT_CAPTURE_PROC)
+_launches(used uint) bool: has_rt(used,RT_RUN_PROC)||has_rt(used,RT_CAPTURE_PROC)
 
 // Linux supplies argc at sp followed by argv. Exit directly from this entry point.
-_emit_start(g *RGen, entry uint, is_test bool, argc_off uint) uint:
+_emit_start(g *RGen,entry uint,is_test bool,argc_off uint) uint:
  // Give the test dispatcher's many exits one known backward target.
- exit_pos = g.a.pos()
+ exit_pos=g.a.pos()
  if is_test: emit_exit(&g.a)
- pos = g.a.pos(); g.a.li(FP, 0)
+ pos=g.a.pos();g.a.li(FP,0)
  if g.need_signal: rv64_signal.main_stack(&g.a,g.glob_sz-linux_abi.SIG_STATE_SIZE)
- if argc_off != NO:
-  g.a.ld(A0, SP, 0); g.a.addi(A1, SP, 8)
-  emit_glob_addr(&g.a, T0, argc_off); g.a.sd(A0, T0, 0); g.a.sd(A1, T0, 8)
- if g.rt_used != 0 || g.has_trap || is_test || g.sm.fns[entry].fallible:
-  g.a.addi(SP, SP, -32); g.a.li(T0, 1) // SIG_IGN, flags, mask
-  g.a.sd(T0, SP, 0); g.a.sd(ZERO, SP, 8); g.a.sd(ZERO, SP, 16)
-  g.a.li(A0, linux_abi.SIGPIPE); g.a.mv(A1, SP); g.a.li(A3, 8)
-  if _launches(g.rt_used): emit_glob_addr(&g.a, A2, argc_off - linux_abi.SIGACT_SLOT)
-  else: g.a.li(A2, 0)
-  syscall(&g.a, linux_abi.SYS_RT_SIGACTION); g.a.addi(SP, SP, 32)
+ if argc_off!=NO:
+  g.a.ld(A0,SP,0);g.a.addi(A1,SP,8)
+  emit_glob_addr(&g.a,T0,argc_off);g.a.sd(A0,T0,0);g.a.sd(A1,T0,8)
+ if g.rt_used!=0||g.has_trap||is_test||g.sm.fns[entry].fallible:
+  g.a.addi(SP,SP,-32);g.a.li(T0,1) // SIG_IGN, flags, mask
+  g.a.sd(T0,SP,0);g.a.sd(ZERO,SP,8);g.a.sd(ZERO,SP,16)
+  g.a.li(A0,linux_abi.SIGPIPE);g.a.mv(A1,SP);g.a.li(A3,8)
+  if _launches(g.rt_used): emit_glob_addr(&g.a,A2,argc_off - linux_abi.SIGACT_SLOT)
+  else: g.a.li(A2,0)
+  syscall(&g.a,linux_abi.SYS_RT_SIGACTION);g.a.addi(SP,SP,32)
  if !is_test:
-  _entry_transfer(&g.a, g.init_pos)
-  ef = g.sm.fns[entry]
-  if has_sret(g.sm, ef.ret):
-   rsz = pool.align_u(g.sm.ty_size(ef.ret), 16)
-   if rsz > 0: reserve_stack(&g.a, rsz)
-   g.a.mv(A0, SP)
-  _entry_transfer(&g.a, g.fn_pos[entry]); j_err = NO
+  _entry_transfer(&g.a,g.init_pos)
+  ef=g.sm.fns[entry]
+  if has_sret(g.sm,ef.ret):
+   rsz=pool.align_u(g.sm.ty_size(ef.ret),16)
+   if rsz > 0: reserve_stack(&g.a,rsz)
+   g.a.mv(A0,SP)
+  _entry_transfer(&g.a,g.fn_pos[entry]);j_err=NO
   if ef.fallible:
-   g.a.slli(A1, A1, 32); g.a.srli(A1, A1, 32)
-   j_ok = g.a.b_fwd(BR_EQ, A1, ZERO)
+   g.a.slli(A1,A1,32);g.a.srli(A1,A1,32)
+   j_ok=g.a.b_fwd(BR_EQ,A1,ZERO)
    use dones=vec.new<uint>()
    for i..ef.err_n:
     code,off=bk_util.error_literal(&g.ro,g.sm.strs[ef.err_s+i])
     g.a.li(T0,code)
     skip=g.a.b_fwd(BR_NE,A1,T0)
-    emit_ro_addr(&g.a,A0,off); g.a.li(A1,g.ro.len-off)
-    call_rt(g,RT_EPUTS); dones.push(g.a.j_fwd())
+    emit_ro_addr(&g.a,A0,off);g.a.li(A1,g.ro.len-off)
+    call_rt(g,RT_EPUTS);dones.push(g.a.j_fwd())
     g.a.patch_j_here(skip)
    for done in dones: g.a.patch_j_here(done)
-   g.a.li(A0, 1); j_err = g.a.j_fwd(); g.a.patch_j_here(j_ok)
-  if g.sm.is_int(ef.ret): g.a.andi(A0, A0, 0xff) else: g.a.li(A0, 0)
-  if j_err != NO: g.a.patch_j_here(j_err)
+   g.a.li(A0,1);j_err=g.a.j_fwd();g.a.patch_j_here(j_ok)
+  if g.sm.is_int(ef.ret): g.a.andi(A0,A0,0xff) else: g.a.li(A0,0)
+  if j_err!=NO: g.a.patch_j_here(j_err)
   emit_exit(&g.a)
  else:
-  g.a.short_br = true
-  g.a.li(S1, -1 as uint); call_rt(g, RT_ARGS_LEN); g.a.li(T0, 2); j_all = g.a.b_fwd(BR_LTU, A0, T0)
-  g.a.li(A0, 1); call_rt(g, RT_ARG); g.a.li(S1, 0); g.a.li(T0, 0); g.a.li(T3, 10)
-  j_pe = g.a.b_fwd(BR_EQ, A1, ZERO); lp = g.a.pos()
-  g.a.add(T1, A0, T0); g.a.lbu(T2, T1, 0); g.a.addi(T2, T2, -48)
-  g.a.mul(S1, S1, T3); g.a.add(S1, S1, T2); g.a.addi(T0, T0, 1); g.a.b_pos(BR_LTU, T0, A1, lp)
+  g.a.short_br=true
+  g.a.li(S1,-1 as uint);call_rt(g,RT_ARGS_LEN);g.a.li(T0,2);j_all=g.a.b_fwd(BR_LTU,A0,T0)
+  g.a.li(A0,1);call_rt(g,RT_ARG);g.a.li(S1,0);g.a.li(T0,0);g.a.li(T3,10)
+  j_pe=g.a.b_fwd(BR_EQ,A1,ZERO);lp=g.a.pos()
+  g.a.add(T1,A0,T0);g.a.lbu(T2,T1,0);g.a.addi(T2,T2,-48)
+  g.a.mul(S1,S1,T3);g.a.add(S1,S1,T2);g.a.addi(T0,T0,1);g.a.b_pos(BR_LTU,T0,A1,lp)
   g.a.patch_j_here(j_pe)
   // Keep argv[argc] in place so the environment still follows the argument list.
   g.a.ld(T1,SP,0);g.a.addi(T1,T1,-2);g.a.addi(T2,SP,24)
   emit_glob_addr(&g.a,T0,argc_off);g.a.sd(T1,T0,0);g.a.sd(T2,T0,8)
   g.a.patch_j_here(j_all)
-  ti = 0
+  ti=0
   for fi..g.sm.fns.len:
    if !g.sm.fns[fi].is_test: continue
-   j_run = g.a.b_fwd(BR_LT, S1, ZERO); g.a.li(T0, ti); j_skip = g.a.b_fwd(BR_NE, S1, T0)
-   g.a.patch_j_here(j_run); _entry_transfer(&g.a, g.init_pos); _entry_transfer(&g.a, g.fn_pos[fi])
-   g.a.slli(A1, A1, 32); g.a.srli(A1, A1, 32); j_ok = g.a.b_fwd(BR_EQ, A1, ZERO)
-   g.a.li(A0, 1); _entry_transfer(&g.a, exit_pos, true); g.a.patch_j_here(j_ok)
-   j_cont = g.a.b_fwd(BR_LT, S1, ZERO); g.a.li(A0, 0); _entry_transfer(&g.a, exit_pos, true)
-   g.a.patch_j_here(j_cont); g.a.patch_j_here(j_skip); ti++
-  g.a.li(A0, 3); g.a.bcc(BR_GE, S1, ZERO, 2); g.a.li(A0, 0); _entry_transfer(&g.a, exit_pos, true)
-  g.a.short_br = false
+   j_run=g.a.b_fwd(BR_LT,S1,ZERO);g.a.li(T0,ti);j_skip=g.a.b_fwd(BR_NE,S1,T0)
+   g.a.patch_j_here(j_run);_entry_transfer(&g.a,g.init_pos);_entry_transfer(&g.a,g.fn_pos[fi])
+   g.a.slli(A1,A1,32);g.a.srli(A1,A1,32);j_ok=g.a.b_fwd(BR_EQ,A1,ZERO)
+   g.a.li(A0,1);_entry_transfer(&g.a,exit_pos,true);g.a.patch_j_here(j_ok)
+   j_cont=g.a.b_fwd(BR_LT,S1,ZERO);g.a.li(A0,0);_entry_transfer(&g.a,exit_pos,true)
+   g.a.patch_j_here(j_cont);g.a.patch_j_here(j_skip);ti++
+  g.a.li(A0,3);g.a.bcc(BR_GE,S1,ZERO,2);g.a.li(A0,0);_entry_transfer(&g.a,exit_pos,true)
+  g.a.short_br=false
  pos
