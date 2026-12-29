@@ -39,7 +39,8 @@ struct FnCtx:
  cg_head, eff_head Vec<uint>
  cg_edges Vec<CgEdge>
  eff_edges Vec<EffEdge>
- capture_revs Vec<uint>
+ capture_revs,revised_callbacks Vec<uint>
+ probe_named_arg,probe_named_fid uint
  body_effects Vec<BodyEffects>
  capture_roots map.U64Map
  capture_root_rev uint

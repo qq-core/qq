@@ -152,7 +152,8 @@ impl Checker<'_> {
                     .check_closure_lambda(arena, ctx, id, params, ptys, body, caps, exp_ret, exp_clos, expected, span);
             }
         }
-        if ctx.in_probe {
+        // An untyped pointer needs an inferred error set from a tracked body.
+        if ctx.in_probe && expected.is_some() {
             let mut lctx = FnCtx::default();
             lctx.reset(None, ctx.module, None, false);
             lctx.in_probe = true;

@@ -278,7 +278,7 @@ pkg fn_value(fc *chk.FnCtx, id, fid, ein uint) uint uses alloc mem io:
   msg=f"cannot convert fallible function '{name}' to {quote}{target}{quote} (handle errors in a wrapper)"
   err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,sm.ctx.sp.take(&msg))
   return T_ERR
- sm.set_callback(id,RK_FNVAL,fid)
+ if !fc.in_probe: fc.sm.set_callback(id,RK_FNVAL,fid)
  infer.fn_ptr_ty(fc,fid)
 
 // Coerce a top-level function value `fn(...)` to a non-capturing `Fn(...)` closure.

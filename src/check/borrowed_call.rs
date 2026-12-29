@@ -44,13 +44,18 @@ impl Checker<'_> {
         self.types.intern(ty)
     }
 
+    pub(super) fn inferred_type(&mut self, sig: TyId, errs: ErrSet, span: Span, report: bool) -> TyId {
+        if errs.is_empty() { return sig; }
+        if errs.iter().any(|tag| errs.payload(tag) == Some(self.types.error)) {
+            return if report { self.types.error } else { sig };
+        }
+        let ty = self.borrowed_type(sig, Some(CallableErrors::Closed(errs)), span, report);
+        if !report && ty == self.types.error { sig } else { ty }
+    }
+
     // A generic callback slot may need the lambda's errors to resolve its types.
     pub(super) fn probe_callback_type(&mut self, sig: TyId, errs: ErrSet, span: Span) -> TyId {
-        if errs.has_payloads() && errs.iter().all(|tag| errs.payload(tag) != Some(self.types.error)) {
-            let typed = self.borrowed_type(sig, Some(CallableErrors::Closed(errs)), span, false);
-            if typed != self.types.error { return typed; }
-        }
-        sig
+        if errs.has_payloads() { self.inferred_type(sig, errs, span, false) } else { sig }
     }
 
     // The caller and every adapter use the slot's schema. A narrower source
@@ -70,13 +75,30 @@ impl Checker<'_> {
 
     pub(super) fn pointer_callback(&mut self, ctx: &mut FnCtx, id: ExprId, fid: FnId, expected: Option<TyId>, span: Span) -> Option<TyId> {
         self.apply_call(ctx, fid, super::effects::EdgeKind::Call);
-        let to = self.types.unwrap_opts(expected?);
-        let Ty::FnPtr { params, ret, errors: Some(_) } = self.types.get(to) else { return None };
         let f = &self.fns[fid.0 as usize];
-        if f.recv.is_some() || f.recv_enum.is_some() || f.params.len() != params.len() || f.ret != *ret
-            || !f.params.iter().zip(params).all(|((_, given, _), &slot)| self.types.fn_param_accepts(*given, slot)) {
-            return None;
-        }
+        if f.recv.is_some() || f.recv_enum.is_some() { return None; }
+        let named_schema = self.callbacks.note_named_arg(id, fid);
+        let to = if let Some(ty) = expected {
+            let to = self.types.unwrap_opts(ty);
+            let Ty::FnPtr { params, ret, errors: Some(_) } = self.types.get(to) else { return None };
+            if f.params.len() != params.len() || f.ret != *ret
+                || !f.params.iter().zip(params).all(|((_, given, _), &slot)| self.types.fn_param_accepts(*given, slot)) {
+                return None;
+            }
+            to
+        } else {
+            // A declared schema unifies its payloads independently of this raw type.
+            if named_schema { return None; }
+            // An unconstrained slot must not specialize against a partial error set.
+            if self.pending_named_errors(fid) { return Some(self.types.void); }
+            let errs = self.fns[fid.0 as usize].errs.clone();
+            if errs.is_empty() { return None; }
+            let sig = self.fn_ptr_ty(fid);
+            if sig == self.types.void { return Some(sig); }
+            let to = self.inferred_type(sig, errs, span, ctx.report);
+            if to == self.types.error || to == sig { return Some(to); }
+            to
+        };
         if ctx.report && !ctx.in_probe {
             let thunk = self.callback_thunk(fid, to, span);
             self.erased.callback_sites.insert(id, (fid, thunk));

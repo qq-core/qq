@@ -272,12 +272,13 @@ check_lambda(fc *FnCtx,id uint,ex Expr,exp uint) uint uses alloc mem io:
    return capture.check_closure_lambda(fc,id,ex,ptys,caps,er,has_clos,ee,slot)
   caps.close()
  sm=fc.sm
- if fc.in_probe:
+ // An untyped pointer needs an inferred error set from a tracked body.
+ if fc.in_probe&&exp!=NO:
   lctx=lam_fctx(sm,NO,fc.module,fc.sub_s,fc.sub_n,true)
   lctx.lambda_probe_errors=is_fp_exp
   for i..ex.b {_=lctx.define(sm.ctx.lam_params[ex.a+i].name,ptys[i])}
   bt=check_block(&lctx,ex.c,ex.d,er);sm=fc.sm
-  rty=if er!=NO: er else: bt
+  rty=if er!=NO: er elif lctx.has_inf: lctx.inf_ret else: bt
   if !fc.in_fp||er!=NO||!infer.contains_void(sm,rty):
    if lctx.raised_types.len!=0:
     return borrowed_call.probe_type(lctx,SourceLoc{ex.file ex.line ex.col},ptys,rty,0,true)
@@ -308,7 +309,7 @@ check_lambda(fc *FnCtx,id uint,ex Expr,exp uint) uint uses alloc mem io:
  sm=fc.sm
  if fc.report&&(sm.fns[fid].fallible||sm.fns[fid].err_n>0):
   err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"cannot convert fallible lambda to function pointer")
- sm.set_callback(id,RK_FNVAL,fid)
+ if !fc.in_probe: sm.set_callback(id,RK_FNVAL,fid)
  infer.fn_ptr_ty(fc,fid)
 
 safety_lambda(sc *safety_state.SCtx,id,fi,ln,col uint,st *safety_state.State) bool uses alloc mem io:

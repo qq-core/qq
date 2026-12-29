@@ -487,11 +487,13 @@ later() uint!: fail bad(Receipt{23})
         if errors != want:
             raise ValueError((exe, errors))
 
-    source.write_text("""short() uint!bad(byte): fail bad(byte(1))
-take<T>(cb T): _=cb
-probe(): take(short)
-""", encoding="utf-8")
-    for exe in compilers:
-        errors = diagnostics(exe, source)
-        if [e[0] for e in errors] != ["E116"] or "cannot convert fallible function" not in str(errors):
-            raise ValueError((exe, errors))
+    for declaration, body, message in (
+        ("short() uint!bad(byte): fail bad(byte(1))", "take<fn() uint>(short)", "cannot convert fallible function"),
+        ("short() uint!bad(byte): fail bad(byte(1))", "cb=short\n take<fn() uint>(cb)", "argument 1 of 'take'"),
+        ("short() uint!: 1", "take(short)", "cannot convert fallible function"),
+    ):
+        source.write_text(f"take<T>(cb T): _=cb\nprobe():\n {body}\n{declaration}\n", encoding="utf-8")
+        for exe in compilers:
+            errors = diagnostics(exe, source)
+            if [e[0] for e in errors] != ["E116"] or message not in errors[0][3]:
+                raise ValueError((exe, errors))

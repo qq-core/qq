@@ -42,6 +42,14 @@ _NAMED_PENDING byte=1
 _NAMED_SETTLED byte=2
 _NAMED_PROBE byte=4
 
+_NAMED_REVISED byte=8
+
+pkg note_named_revision(fc *FnCtx,fid uint) uses alloc:
+ state=fc.sm.fns[fid].named_error_state
+ if state&(_NAMED_SETTLED|_NAMED_REVISED)!=_NAMED_SETTLED: return
+ fc.sm.fns[fid].named_error_state=state|_NAMED_REVISED
+ fc.revised_callbacks.push(fid)
+
 pkg named_probe(sm const *Sema,fid uint) bool: sm.fns[fid].named_error_state&_NAMED_PROBE!=0
 
 pkg mark_named_probe(sm *Sema,fid uint):
@@ -281,21 +289,20 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
    rk=if context&&(k in EK_IDENT,EK_FIELD,EK_UNARY,EK_BINARY): numeric.rank(fc,ca.val) else: numeric.FIXED
    hintable=context&&((k in EK_IDENT,EK_FIELD,EK_UNARY)&&(rk in numeric.POS,numeric.NEG,numeric.FLOAT)||
     (k==EK_BINARY&&rk==numeric.FLOAT))
-   at=NO
-   if !lit_pass: at=cexpr.check_expr(fc,ca.val,NO)
+   at=NO;named=NO;pattern word=0
+   if !lit_pass:
+    if pt!=NO&&(k in EK_IDENT,EK_FIELD,EK_GENERIC_REF): pattern=named_payload_pattern(fc.sm.ctx,pt)
+    old_arg=fc.probe_named_arg;old_fid=fc.probe_named_fid
+    fc.probe_named_arg=if pattern!=0: ca.val+1 else: 0
+    fc.probe_named_fid=NO
+    at=cexpr.check_expr(fc,ca.val,NO);named=fc.probe_named_fid
+    fc.probe_named_arg=old_arg;fc.probe_named_fid=old_fid
+    if named!=NO&&defer_named_errors(fc,named): waiting.push(pattern)
    elif k==EK_NONE: at=fc.sm.mk_opt(T_U64)
    else: at=if k==EK_INT: T_U64 elif k==EK_FLOAT: T_F64 else: fc.sm.einfo[ca.val].ty
    sm=fc.sm
    if context&&at!=NO&&sm.tys[at].kind==K_CLOSURE: hintable=true
    if lit_pass&&!lit&&!hintable: continue
-   named=NO;pattern word=0
-   // Register the source before its provisional return type can skip this argument.
-   if !lit_pass&&pt!=NO&&sm.einfo[ca.val].rk==RK_FNVAL:
-    if at==T_VOID||at!=NO&&sm.tys[at].kind==K_FNPTR&&!sm.tys[at].flag:
-     pattern=named_payload_pattern(sm.ctx,pt)
-     if pattern!=0:
-      named=sm.einfo[ca.val].r1
-      if defer_named_errors(fc,named): waiting.push(pattern)
    if !lit_pass&&contains_void(fc.sm,at):
     pending=true
     if named!=NO: unify_named_errors(fc.sm,pattern,named,ts,tn,&targs)

@@ -1,0 +1,118 @@
+import std/str
+
+mut _closed uint=0
+
+struct Payload:
+ value str.Buf
+
+Payload.close() uses alloc state:
+ _closed+=1
+ value.close()
+
+test "inferred function pointers carry a named function's owning errors":
+ _closed=0
+ callback=read
+ missing=callback(0) catch {missing(p): p.value.len}
+ found=callback(4) catch {missing(p): p.value.len}
+ assert(missing==5&&found==6&&_closed==1)
+
+test "inferred noncapturing lambda carries its own errors and propagated errors":
+ _closed=0
+ callback=|n uint|:
+  if n==1: fail busy
+  (read(n)?)+1
+ missing=callback(0) catch {busy: 0;missing(p): p.value.len}
+ busy=callback(1) catch {busy: 7;missing(p): p.value.len}
+ found=callback(4) catch {busy: 0;missing(p): p.value.len}
+ assert(missing==5&&busy==7&&found==7&&_closed==1)
+
+test "generic forwarding preserves inferred function pointer errors":
+ _closed=0
+ typed=keep(|n uint|read(n)?)
+ missing=typed(0) catch {missing(p): p.value.len}
+ found=typed(4) catch {missing(p): p.value.len}
+ named=keep(read)
+ forwarded=named(0) catch {missing(p): p.value.len}
+ bare=keep(|n uint| {
+  if n==0: fail busy
+  n+3
+ })
+ busy=bare(0) !busy: 9
+ available=bare(4) !busy: 9
+ assert(missing==5&&found==6&&forwarded==5&&busy==9&&available==7&&_closed==2)
+
+keep<T>(value T) T: value
+
+!read(n uint) uint uses alloc:
+ if n==0: fail missing(Payload{str.buf_from("empty")})
+ n+2
+
+struct Ticket: id uint
+
+small(n byte) uint: uint(n)
+
+relay<A,B>(cb fn(uint) uint!bad(A)|other(B),n uint) uint!:
+ cb(n) catch:
+  bad(v): fail bad(v)
+  other(v): fail other(v)
+
+test "named function pointers in a cycle resolve both error payloads":
+ value=first(1) catch {bad(v): v.id;other(v): small(v)}
+ marker=first(2) catch {bad(v): v.id;other(v): small(v)}
+ assert(value==23&&marker==1)
+
+first(n uint) uint!:
+ if n!=2: return relay(second,n)?
+ fail other(byte(1))
+
+second(n uint)!:
+ if n!=0: return relay(first,n-1)?
+ fail bad(Ticket{23})
+
+_recover_forward<T>(cb T,n uint) uint:
+ cb(n) catch {delayed(n): n}
+
+test "unconstrained callbacks wait for a forward error and an early return":
+ assert(_recover_forward(_later,0)==7)
+ callback=_later
+ assert(_recover_forward(callback,1)==9)
+ assert(_recover_forward(|n uint| {
+  if n!=0: return 6
+  _later(n)?
+ },0)==7)
+ assert(_recover_forward(|n uint| {
+  if n!=0: return 6
+  _later(n)?
+ },1)==6)
+
+_later(n uint) uint:
+ if n==0: fail delayed(uint(7))
+ 9
+
+struct CycleCode: id uint
+
+_invoke_cycle<T>(cb T,n uint) uint!: cb(n)?
+
+_rethrow_cycle<T>(cb T,n uint) uint!:
+ _invoke_cycle(cb,n) catch:
+  early(v): fail early(v)
+  late(v): fail late(v)
+
+test "recursive callback errors settle and keep a shared narrower instance":
+ early=_cycle_first(0) catch {early(v): v.id;late(v): uint(v)}
+ late=_cycle_first(1) catch {early(v): v.id;late(v): uint(v)}
+ again=_cycle_first(2) catch {early(v): v.id;late(v): uint(v)}
+ narrow_early=_invoke_cycle(_only_early,11) catch {early(v): v.id}
+ narrow_late=_invoke_cycle(_only_late,12) catch {late(v): uint(v)}
+ assert(early==7&&late==9&&again==7&&narrow_early==11&&narrow_late==12)
+
+_cycle_first(n uint) uint!:
+ if n==0: fail early(CycleCode{7})
+ _rethrow_cycle(_cycle_second,n-1)?
+
+_cycle_second(n uint) uint!:
+ if n==0: fail late(byte(9))
+ _rethrow_cycle(|x uint|_cycle_first(x)?,n-1)?
+
+_only_early(n uint) uint!early(CycleCode): fail early(CycleCode{n})
+_only_late(n uint) uint!late(byte): fail late(byte(n))

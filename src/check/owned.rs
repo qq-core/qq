@@ -46,11 +46,11 @@ impl Checked {
 impl Owned {
     pub(super) fn begin_roots(&mut self) { self.root_revision += 1; }
 
-    pub(super) fn begin_body(&mut self, caller: FnId) {
+    pub(super) fn begin_body(&mut self, caller: FnId, track_callbacks: bool) {
         let fi = caller.0 as usize;
         if self.checked_bodies.len() <= fi { self.checked_bodies.resize(fi + 1, false); }
         // A first body pass cannot leave an earlier call edge behind.
-        if std::mem::replace(&mut self.checked_bodies[fi], true) && !self.shapes.is_empty() {
+        if std::mem::replace(&mut self.checked_bodies[fi], true) && (track_callbacks || !self.shapes.is_empty()) {
             self.last_body_calls.entry(caller).or_default().clear();
         }
     }
@@ -226,13 +226,13 @@ impl Checker<'_> {
         self.owned.active.get(&id).is_some_and(|&active| s != active)
     }
 
-    pub(super) fn retire_owned_shapes(&mut self) {
+    pub(super) fn retire_owned_shapes(&mut self, revised: &FxSet<usize>) {
         let mut obsolete = FxSet::default();
         for (id, shapes) in &self.owned.shapes {
             let Some(&active) = self.owned.active.get(id) else { continue };
             obsolete.extend(shapes.iter().copied().filter(|&s| s != active));
         }
-        if obsolete.is_empty() && self.owned.retired.is_empty() { return; }
+        if obsolete.is_empty() && self.owned.retired.is_empty() && revised.is_empty() { return; }
         // Non-capturing lambdas cloned with an owned body can themselves
         // mention the old representation, even with no substitutions.
         let lambdas: FxSet<_> = self.lambda_fns.values().map(|&(id, _)| id).collect();
@@ -259,7 +259,7 @@ impl Checker<'_> {
             }
         }
         self.owned.obsolete = obsolete;
-        self.retire_owned_descendants(&lambdas);
+        self.retire_owned_descendants(&lambdas, revised);
         for &fid in &self.owned.retired {
             let fi = fid.0 as usize;
             let (_, _, reqs, ens, body) = &mut self.fn_bodies[fi];
@@ -288,13 +288,15 @@ impl Checker<'_> {
     // its type arguments do not name the superseded capture environment.
     // Discard old edges in that inference chain. Keep shared instances with
     // a current caller outside the affected region, including recursive ones.
-    fn retire_owned_descendants(&mut self, lambdas: &FxSet<FnId>) {
-        if self.owned.retired.is_empty() { return; }
+    fn retire_owned_descendants(&mut self, lambdas: &FxSet<FnId>, revised: &FxSet<usize>) {
+        if self.owned.retired.is_empty() && revised.is_empty() { return; }
         let n = self.fns.len();
         let mut callees = vec![Vec::new(); n];
         let mut todo: Vec<_> = self.owned.retired.iter().map(|id| id.0 as usize).collect();
         let mut upstream = vec![false; n];
         let mut pending = todo.clone();
+        // An inferred signature can change again after a callback cycle is released.
+        pending.extend(revised);
         while let Some(fi) = pending.pop() {
             if !std::mem::replace(&mut upstream[fi], true) {
                 pending.extend(self.callers[fi].iter().map(|&caller| caller as usize));

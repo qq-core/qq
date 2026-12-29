@@ -82,7 +82,7 @@ impl Checker<'_> {
         None
     }
 
-    pub(super) fn pending_named_errors(&mut self, fid: FnId) -> bool {
+    pub(in crate::check) fn pending_named_errors(&mut self, fid: FnId) -> bool {
         let i = fid.0 as usize;
         if !self.callbacks.probing || i < self.callbacks.from || self.fns[i].errs_explicit.is_some()
             || self.callbacks.settled_errors.contains(&i)

@@ -1,4 +1,4 @@
-/// Retire generic bodies that only served a superseded move capture.
+/// Retire generic bodies that only served a superseded callback type.
 import ast.*;import chk.*;import tys.*
 
 struct Link: target,next uint
@@ -40,20 +40,25 @@ pkg excludes(inactive const []bool,fid uint) bool: fid<inactive.len&&inactive[fi
 // separate from removing bodies so those retries can still reuse a shape.
 pkg plan(fc *FnCtx,from uint) Vec<bool> uses alloc:
  sm=fc.sm
- if sm.moved.records.len==0&&!sm.has_named_probes: return vec.new<bool>()
+ if sm.moved.records.len==0&&!sm.has_named_probes&&fc.revised_callbacks.len==0: return vec.new<bool>()
  n=sm.fns.len
  use obsolete=vec.new<uint>()
  for fid in from..n:
   if owned.retired(sm,fid): continue
   if infer.named_probe(sm,fid)||owned.capture_shape(sm,fid,signature=true)==owned.SUPERSEDED: obsolete.push(fid)
- if obsolete.len==0: return vec.new<bool>()
+ if obsolete.len==0&&fc.revised_callbacks.len==0: return vec.new<bool>()
  inactive=vec.zeros<bool>(n)
  use sensitive=vec.zeros<bool>(n)
- use todo=vec.with_cap<uint>(obsolete.len)
- for fid in obsolete:
-  inactive[fid]=true
+ use todo=vec.with_cap<uint>(obsolete.len+fc.revised_callbacks.len)
+ // A released callback can acquire more tags when the cycle makes progress.
+ // Its caller can change specialization while the callback itself stays live.
+ for fid in fc.revised_callbacks:
   sensitive[fid]=true
   todo.push(fid)
+ for fid in obsolete:
+  if !sensitive[fid]: todo.push(fid)
+  inactive[fid]=true
+  sensitive[fid]=true
  _callers(fc,&todo,&sensitive)
  todo.clear();todo.extend_slice(obsolete[..])
  use links=Links{heads=vec.filled<uint>(n,NO)}

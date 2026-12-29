@@ -34,21 +34,46 @@ pkg intern(sm *Sema,ps,pn,ret,eff uint,at SourceLoc,report bool,tags Vec<str>,it
  if !sm.probe_named_types&&!err_payload.valid(&set): return T_ERR
  if tags.len==0: return invalid(sm,at,report)
  sig=if raw: sm.mk_fnptr(ps,pn,ret) else: sm.mk_closure(ps,pn,ret,eff)
- if !mono.callable_contract_fits(sm,sig,&set):
-  mono.emit_mono_limit(sm,at.file,at.line,at.col,report,"fallible callback type exceeds the type complexity limit")
-  return T_ERR
- idx=NO
- for i,e in sm.erased.borrowed.errors:
-  if err_payload.same(sm,&set,e.start,e.n) {idx=i;break}
- if idx==NO:
+ idx=_find_contract(sm,sig,&set)
+ if idx==NO: return _limit(sm,at,report)
+ if idx==sm.erased.borrowed.errors.len:
   s,n=err_payload.save(sm,tags,items)
-  idx=sm.erased.borrowed.errors.len
   sm.erased.borrowed.errors.push(erased.Contract{start=s n closed=true})
+ _bind(sm,sig,idx)
+
+_limit(sm *Sema,at SourceLoc,report bool) uint uses alloc mem io:
+ mono.emit_mono_limit(sm,at.file,at.line,at.col,report,"fallible callback type exceeds the type complexity limit")
+ T_ERR
+
+_find_contract(sm const *Sema,sig uint,set const *err_payload.Set) uint:
+ if !mono.callable_contract_fits(sm,sig,set): return NO
+ for i,e in sm.erased.borrowed.errors:
+  if err_payload.same(sm,set,e.start,e.n): return i
+ sm.erased.borrowed.errors.len
+
+_bind(sm *Sema,sig,idx uint) uint uses alloc mem:
  key=f"cl!{sig}:{idx}"
  t=sm.tys[sig];t.flag=true
- ty=sm.intern(sm.ctx.sp.take(&key),t)
+ name=sm.ctx.sp.take(&key)
+ ty=sm.intern(name,t)
  sm.erased.borrowed.contracts.set(ty,idx)
  ty
+
+// Inference appends new error sets. A later revision leaves the old slots intact.
+_inferred_type(sm *Sema,sig,fid uint,at SourceLoc,report bool) uint uses alloc mem io:
+ f=sm.fns[fid];start=f.err_s;n=f.err_n
+ use items=vec.new<err_payload.Raised>()
+ for i..n:
+  slot=start+i;pt=err_payload.ty(sm,slot)
+  if pt==T_ERR: return if report: T_ERR else: sig
+  if pt!=NO: items.push(err_payload.Raised{sm.strs[slot] pt at})
+ set=err_payload.Set{tags=sm.strs[start..start+n] items=items[..]}
+ idx=_find_contract(sm,sig,&set)
+ if idx==NO:
+  _=_limit(sm,at,report)
+  return if report: T_ERR else: sig
+ if idx==sm.erased.borrowed.errors.len: sm.erased.borrowed.errors.push(erased.Contract{start n closed=true})
+ _bind(sm,sig,idx)
 
 // The concrete slot is checked after generic arguments have been inferred.
 pkg probe_type(context_in chk.FnCtx,at SourceLoc,ptys Vec<uint>,ret,eff uint,raw bool) uint uses alloc mem io:
@@ -56,8 +81,8 @@ pkg probe_type(context_in chk.FnCtx,at SourceLoc,ptys Vec<uint>,ret,eff uint,raw
  sm=fc.sm;ps=sm.push_tids(&ptys);pn=ptys.len
  has_payload=false
  for item in items:
-  if item.ty==NO||item.ty==T_ERR: continue
-  has_payload=true;break
+  if item.ty==T_ERR {has_payload=false;break}
+  if item.ty!=NO: has_payload=true
  if has_payload:
   pool.sort_strs(&tags)
   ty=intern(sm,ps,pn,ret,eff,at,false,tags,items,raw)
@@ -84,19 +109,34 @@ pkg same_signature(sm const *Sema,fr,to uint) bool:
 pkg fits(sm const *Sema,fr,to uint) bool:
  (clos_eff(sm.tys[fr]) & ~clos_eff(sm.tys[to]) & EFF_ENF)==0&&same_signature(sm,fr,to)
 
-pkg pointer(fc *chk.FnCtx,id,fid,expected uint) uint uses alloc mem:
- sm=fc.sm
- if expected==NO: return NO
- ty=sm.unwrap_opts(expected);t=sm.tys[ty]
- if t.kind!=K_FNPTR||!t.flag: return NO
- if infer.defer_callback(fc,fid): return T_VOID
- f=sm.fns[fid]
- if f.recv!=NO||t.b!=f.par_n||t.c!=f.ret: return NO
- for i..t.b:
-  if !closure.fn_param_accepts(sm,sm.fparams[f.par_s+i].ty,sm.tids[t.a+i]): return NO
+pkg pointer(fc *chk.FnCtx,id,fid,expected uint) uint uses alloc mem io:
+ sm=fc.sm;f=sm.fns[fid];ty=NO
+ if f.recv!=NO: return NO
+ if fc.probe_named_arg==id+1: fc.probe_named_fid=fid
+ if expected!=NO:
+  ty=sm.unwrap_opts(expected);t=sm.tys[ty]
+  if t.kind!=K_FNPTR||!t.flag: return NO
+  if infer.defer_callback(fc,fid): return T_VOID
+  if t.b!=f.par_n||t.c!=f.ret: return NO
+  for i..t.b:
+   if !closure.fn_param_accepts(sm,sm.fparams[f.par_s+i].ty,sm.tids[t.a+i]): return NO
+ elif fc.probe_named_arg==id+1:
+  // The named-slot probe reads the producer's payload schema separately.
+  return NO
+ else:
+  // An unconstrained slot must not specialize against a partial error set.
+  if infer.defer_named_errors(fc,fid): return T_VOID
+  if f.err_n==0: return NO
+  sig=infer.fn_ptr_ty(fc,fid)
+  if sig==T_VOID: return T_VOID
+  sm=fc.sm
+  ex=sm.ctx.exprs[id]
+  ty=_inferred_type(sm,sig,fid,SourceLoc{ex.file ex.line ex.col},fc.report)
+  if ty==T_ERR||ty==sig: return ty
  if fc.report&&!fc.in_probe:
-  sm.set_callback(id,RK_FNVAL,fid)
-  note_adapter(fc,id,fid,ty,sm.ctx.exprs[id])
+  fc.sm.set_callback(id,RK_FNVAL,fid)
+  ex=fc.sm.ctx.exprs[id]
+  note_adapter(fc,id,fid,ty,Expr{file=ex.file line=ex.line col=ex.col})
  ty
 
 pkg thunk(fc *chk.FnCtx,target,ty uint,ex Expr) uint uses alloc mem:

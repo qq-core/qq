@@ -16,6 +16,7 @@ pub(super) struct Callbacks {
     settled: Vec<bool>,
     pending_errors: FxSet<usize>,
     settled_errors: FxSet<usize>,
+    revised_callbacks: FxSet<usize>,
     named_probes: FxSet<FnId>,
     probe_named_types: bool,
     in_named_probe: bool,
@@ -32,8 +33,12 @@ impl Callbacks {
 
     fn ready(&self, i: usize) -> bool { self.settled.get(i) == Some(&true) }
 
-    pub(super) fn note_named_arg(&mut self, id: ExprId, fid: FnId) {
-        if let Some((arg, found)) = &mut self.named_arg && *arg == id { *found = Some(fid); }
+    pub(super) fn note_named_arg(&mut self, id: ExprId, fid: FnId) -> bool {
+        if let Some((arg, found)) = &mut self.named_arg && *arg == id {
+            *found = Some(fid);
+            return true;
+        }
+        false
     }
 
     // A discarded callback can create a cycle without affecting the result.
@@ -159,7 +164,7 @@ impl Checker<'_> {
             if roots { self.check_extern_contracts(arena, ctx, false); }
             while let Some((fi, input_changed)) = self.next_inference_body(&mut next, &mut pending) {
                 self.dirty[fi] = false;
-                self.owned.begin_body(self.fns[fi].id);
+                self.owned.begin_body(self.fns[fi].id, !self.callbacks.settled_errors.is_empty());
                 self.maybe_expand_reflect(arena, fi);
                 self.callbacks.in_named_probe = self.callbacks.named_probes.contains(&self.fns[fi].id);
                 let update = self.check_fn(arena, ctx, fi, false);
@@ -180,6 +185,7 @@ impl Checker<'_> {
                     }
                 }
                 if !update && !input_changed { continue; }
+                if self.callbacks.settled_errors.contains(&fi) { self.callbacks.revised_callbacks.insert(fi); }
                 self.record_revision(&mut revisions, ng + fi, self.fns[fi].span)?;
                 changed = true;
                 self.queue_callers(fi, &mut pending);
@@ -187,7 +193,8 @@ impl Checker<'_> {
             if roots && changed { continue; }
             if !self.resolve_callbacks(&mut pending) {
                 self.owned.retired.extend(self.callbacks.named_probes.drain());
-                self.retire_owned_shapes();
+                let revised = std::mem::take(&mut self.callbacks.revised_callbacks);
+                self.retire_owned_shapes(&revised);
                 self.callbacks = Callbacks::default();
                 return Ok(());
             }
