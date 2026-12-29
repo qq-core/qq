@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Measure cold, repeated, and one-edit compiler runs in an isolated cache."""
+"""Measure cold, repeated, and one-edit compiler runs in an isolated cache.
+
+By file suffix, writes counts new or replaced cache files and record_bytes sums their final sizes.
+Each path counts once per run. These figures exclude temporary files and do not measure physical I/O.
+"""
 import argparse
 from collections import Counter
 import hashlib
@@ -10,6 +14,7 @@ import platform
 import re
 import resource
 import shutil
+import stat
 from statistics import median
 import subprocess
 import tempfile
@@ -20,7 +25,6 @@ from mod_cache_workload import SELFHOST, generate, note_source
 
 
 SOURCE_DIRS = ('selfhost/src', 'selfhost/mir', 'selfhost/mir2', 'std')
-RECORDS = ('.ok', '.graph', '.qmi', '.obj')
 RELEASE_TARGET = 'x86_64-linux'
 BUILD_PHASES = re.compile(
     rb'^timings: load=(?P<load_ms>\d+\.\d\d)ms check=(?P<check_ms>\d+\.\d\d)ms '
@@ -79,8 +83,8 @@ def build_timings(stderr):
 def snapshot(cache):
     records = {}
     for path in cache.rglob('*'):
-        if path.suffix in RECORDS:
-            stamp = path.stat()
+        stamp = path.lstat()
+        if stat.S_ISREG(stamp.st_mode):
             records[path.relative_to(cache)] = stamp.st_ino, stamp.st_size, stamp.st_mtime_ns
     return records
 
@@ -142,9 +146,15 @@ def sample(qq, mode, work, cache, trial, workload):
             wall = time.perf_counter_ns() - start
             final = resource.getrusage(resource.RUSAGE_CHILDREN)
             cpu = final.ru_utime - usage.ru_utime + final.ru_stime - usage.ru_stime
-            writes = Counter(f.suffix for f, mtime in snapshot(cache).items() if before.get(f) != mtime)
-            if not enabled and writes:
-                raise RuntimeError(f'Disabled run wrote cache records: {dict(writes)}')
+            current = snapshot(cache)
+            if not enabled and current != before:
+                raise RuntimeError('Disabled run changed cache records')
+            # Count final sizes of new or replaced records outside the timed interval.
+            writes, record_bytes = Counter(), Counter()
+            for path, stamp in current.items():
+                if before.get(path) != stamp:
+                    writes[path.suffix] += 1
+                    record_bytes[path.suffix] += stamp[1]
             phases = {}
             if mode == 'build':
                 phases, stderr = build_timings(result.stderr)
@@ -154,7 +164,8 @@ def sample(qq, mode, work, cache, trial, workload):
                 output.extend(hashlib.sha256(stream).hexdigest() for stream in build_diagnostics)
             else:
                 output = [hashlib.sha256(result.stdout).hexdigest(), hashlib.sha256(result.stderr).hexdigest()]
-            rows[name] = dict(wall_ms=wall / 1e6, cpu_ms=cpu * 1000, output=output, writes=dict(writes), **phases)
+            rows[name] = dict(wall_ms=wall / 1e6, cpu_ms=cpu * 1000, output=output,
+                              writes=dict(writes), record_bytes=dict(record_bytes), **phases)
     finally:
         edit(edited_source, original, times)
     for group in (order, after):
@@ -180,6 +191,8 @@ def verify_reference(qq, work, workload, result):
             out.unlink(missing_ok=True)
             receipt.unlink(missing_ok=True)
             run(command, settings, work)
+            if snapshot(cache):
+                raise RuntimeError('Verified reference wrote cache records')
             stdout = runtime(out, work, settings, workload, revised)
             actual = [digest(out), hashlib.sha256(stdout).hexdigest()]
             report = json.loads(receipt.read_text())
