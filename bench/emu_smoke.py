@@ -820,7 +820,8 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
         main_h: {"state": "ready", "ctx": base_ctx, "init": None, "joiners": [], "closed": False}
     }
     ready_q: list[int] = [main_h]
-    cur = {"h": main_h, "yielded": False, "next_tid": 1, "next_stack": 0x6100_0000}
+    cur = {"h": main_h, "next_tid": 1, "next_stack": 0x6100_0000}
+    pending_ret: int | None = None
     lock_owner: dict[int, int] = {}
     lock_waiters: dict[int, list[int]] = {}
     cond_waiters: dict[int, list[tuple[int, int]]] = {}
@@ -863,6 +864,12 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
             ret_ip = struct.unpack("<Q", bytes(uc.mem_read(rsp_now, 8)))[0]
             uc.reg_write(x86c.UC_X86_REG_RSP, rsp_now + 8)
             uc.reg_write(x86c.UC_X86_REG_RIP, ret_ip)
+
+    def yield_import(uc: Uc, value: int) -> None:
+        nonlocal pending_ret
+        # Writing the guest PC in a code hook can override Unicorn's stop request.
+        pending_ret = value
+        uc.emu_stop()
 
     def release_srw(uc: Uc, lock_addr: int, owner_h: int) -> bool:
         if lock_owner.get(lock_addr) != owner_h:
@@ -923,7 +930,6 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
                 threads[jh]["state"] = "ready"
                 ready_q.append(jh)
             joiners.clear()
-            cur["yielded"] = True
             uc.emu_stop()
             return
         info = stubs.get(addr)
@@ -1012,9 +1018,7 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
                 uc.mem_write(lp_tid, struct.pack("<I", tid))
             threads[wh] = {"state": "ready", "ctx": None, "init": (a2, t_rsp, a3), "joiners": [], "closed": False}
             ready_q.append(wh)
-            emulate_ret(uc, wh)
-            cur["yielded"] = True
-            uc.emu_stop()
+            yield_import(uc, wh)
         elif fn == "WaitForSingleObject":
             th = threads.get(a0)
             if th is None or th["closed"]:
@@ -1028,9 +1032,7 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
                 raise AssertionError(f"Invalid joiner list for the awaited thread {a0:#x}")
             joiners.append(ch)
             threads[ch]["state"] = "blocked_join"
-            emulate_ret(uc, 0)
-            cur["yielded"] = True
-            uc.emu_stop()
+            yield_import(uc, 0)
         elif fn == "CloseHandle":
             th = threads.get(a0)
             if th is not None:
@@ -1056,9 +1058,7 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
             else:
                 lock_waiters.setdefault(a0, []).append(ch)
                 threads[ch]["state"] = "blocked_lock"
-                emulate_ret(uc, 0)
-                cur["yielded"] = True
-                uc.emu_stop()
+                yield_import(uc, 0)
         elif fn == "ReleaseSRWLockExclusive":
             release_srw(uc, a0, ch)
         elif fn == "SleepConditionVariableSRW":
@@ -1070,9 +1070,7 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
                 return
             cond_waiters.setdefault(a0, []).append((ch, a1))
             threads[ch]["state"] = "blocked_cond"
-            emulate_ret(uc, 1)
-            cur["yielded"] = True
-            uc.emu_stop()
+            yield_import(uc, 1)
         elif fn == "WakeConditionVariable":
             ws = cond_waiters.get(a0)
             if ws:
@@ -1085,9 +1083,7 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
                 wake_cond_waiter(uc, wh, m_addr)
         elif fn == "Sleep":
             if ready_q:
-                emulate_ret(uc, 0)
-                cur["yielded"] = True
-                uc.emu_stop()
+                yield_import(uc, 0)
             else:
                 set_ret(uc, 0)
         elif fn == "GetCommandLineW":
@@ -1114,7 +1110,7 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
                 raise RuntimeError(f"win64-pe deadlock (no ready threads): {st_desc}")
             ch = ready_q.pop(0)
             cur["h"] = ch
-            cur["yielded"] = False
+            pending_ret = None
             th = threads[ch]
             if th["ctx"] is None:
                 mu.context_restore(base_ctx)
@@ -1134,6 +1130,8 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
             other_live = any(h != ch and t["state"] != "exited" for h, t in threads.items())
             pc = mu.reg_read(pc_reg)
             mu.emu_start(pc, 0, timeout=30_000_000, count=5000 if other_live else 0)
+            if pending_ret is not None:
+                emulate_ret(mu, pending_ret)
             th["ctx"] = mu.context_save()
             if state["exit"] is None and state["err"] is None and th["state"] == "ready":
                 ready_q.append(ch)
