@@ -8,7 +8,9 @@ import std/str
 import std/sync
 import std/vec
 
-record(walked const *fs.DirList,i uint,name str,chunk bytes,out *str.Buf) !io uses io alloc:
+struct Entry: size uint,digest byte[32],crc word
+
+read(walked const *fs.DirList,i uint,chunk bytes) Entry!io uses io:
  f=fs.open(walked.name(i)) !open: fail io
  sha=crypto.sha256_init()
  crc word=0
@@ -19,12 +21,7 @@ record(walked const *fs.DirList,i uint,name str,chunk bytes,out *str.Buf) !io us
   sha.update_bytes(chunk[..n])
   crc=bytes.crc32_bytes(chunk[..n],crc)
   size+=n
- bytes.push_u32_le(out,name.len)
- out.push(name)
- bytes.push_u64_le(out,size)
- digest=sha.finish_bytes()
- out.push(digest[..] as str)
- bytes.push_u32_le(out,crc as uint)
+ Entry{size digest=sha.finish_bytes() crc}
 
 struct NameKey: file,lo,hi uint
 struct Names: data str.Buf,keys vec.Vec<NameKey>
@@ -46,27 +43,39 @@ Names.relative(walked const *fs.DirList,i,file uint) str:
  k=keys.get(i)
  data.as_str()[k.lo..k.hi]
 
-struct Input: walked fs.DirList,files vec.Vec<uint>,names Names,next sync.Atomic
-// walk_dir caps the count at one million and joined paths at 16 MiB.
-// Each record adds 48 bytes, so both the index and its byte offset fit in a word.
-struct Span: index,lo word
-struct Part: records str.Buf,spans vec.Vec<Span>
+struct Pending: index uint,entry Entry
+struct Input: walked fs.DirList,files vec.Vec<uint>,next sync.Atomic
 
-scan(shared par.Shared<Input>) ?Part uses alloc io sync:
+publish(entries const *par.SharedLock<vec.Vec<Entry>>,batch const []Pending) uses sync:
+ guard=entries.lock()
+ out=guard.as_mut()
+ for result in batch: out.set(result.index,result.entry)
+
+scan(job (par.Shared<Input>,par.SharedLock<vec.Vec<Entry>>)) bool uses alloc io sync:
+ shared,entries=job
  input=shared.as_ref()
  files=input.files[..]
  // Keep the read buffer off the interpreter's worker stack.
  chunk=vec.zeros<byte>(131072)
- records=str.buf_with_cap(80)
- spans=vec.new<Span>()
+ batch Pending[32]
+ count=0
  while true:
   i=input.next.add(1)
   if i>=files.len: break
-  spans.push(Span{i as word records.len as word})
-  file=files[i]
-  name=input.names.relative(&input.walked,i,file)
-  record(&input.walked,file,name,chunk[..],&records) !io: return none
- Part{records spans}
+  entry=read(&input.walked,files[i],chunk[..]) !io: return false
+  batch[count]=Pending{i entry}
+  count++
+  if count==batch.len {publish(&entries,batch[..]);count=0}
+ if count>0: publish(&entries,batch[..count])
+ true
+
+parallel(input par.Shared<Input>,workers uint) vec.Vec<Entry>!io|thread uses alloc io sync:
+ entries=par.shared_lock(vec.filled(input.as_ref().files.len,Entry{}))
+ tasks=vec.with_cap<par.Future<bool>>(workers-1)
+ for _ in 1..workers: tasks.push(par.go(scan,(input.clone(),entries.clone()))?)
+ scan((input,entries.clone())) else io
+ for i..tasks.len: tasks[i].join() else io
+ entries.take_last() else io
 
 const BATCH=65536
 struct Manifest: dst fs.AtomicFile,mac crypto.HmacSha256
@@ -86,30 +95,15 @@ Manifest.flush(block *str.Buf,next uint=0)!write uses alloc io:
  dst.write_all(block.as_str())?
  block.clear()
 
-Manifest.merge(parts const []Part,n uint,block *str.Buf)!write uses alloc io:
- // manifest caps requested workers at 64.
- owners=vec.zeros<byte>(n)
- for i..parts.len:
-  for span in parts[i].spans: owners[span.index as uint]=i as byte
- cursors=vec.zeros<uint>(parts.len)
- for owner_byte in owners:
-  owner=owner_byte as uint
-  part=&parts[owner]
-  i=cursors[owner]
-  start=part.spans[i].lo as uint
-  end=if i+1<part.spans.len: part.spans[i+1].lo as uint else: part.records.len
-  flush(block,end-start)?
-  block.push(part.records[start..end])
-  cursors[owner]=i+1
+Manifest.start_record(block *str.Buf,name str)!write uses alloc io:
+ flush(block,48+name.len)?
+ bytes.push_u32_le(block,name.len)
+ block.push(name)
 
-parallel(walked fs.DirList,files vec.Vec<uint>,names Names,workers uint) vec.Vec<Part>!io|thread uses alloc io sync:
- input=par.shared(Input{walked files names next=sync.atomic(0)})
- tasks=vec.with_cap<par.Future<?Part>>(workers-1)
- for _ in 1..workers: tasks.push(par.go(scan,input.clone())?)
- parts=vec.with_cap<Part>(workers)
- parts.push(scan(input) else io)
- for i..tasks.len: parts.push(tasks[i].join() else io)
- parts
+Entry.append_to(block *str.Buf) uses alloc:
+ bytes.push_u64_le(block,size)
+ block.push(digest[..] as str)
+ bytes.push_u32_le(block,crc as uint)
 
 manifest(root,out str,requested uint,durable bool)!io|open|write|thread uses alloc io sync:
  // Check the final entry even when the walker recognizes a system root alias.
@@ -134,13 +128,19 @@ manifest(root,out str,requested uint,durable bool)!io|open|write|thread uses all
   for i..files.len:
    file=files.get(i)
    name=names.relative(&walked,i,file)
-   writer.flush(&block,48+name.len)?
-   record(&walked,file,name,chunk[..],&block)?
+   writer.start_record(&block,name)?
+   read(&walked,file,chunk[..])?.append_to(&block)
   writer
  else:
-  parts=parallel(walked,files,names,workers)?
+  // Workers claim files independently. Only the fixed-size results need a shared slot.
+  shared=par.shared(Input{walked files next=sync.atomic(0)})
+  results=parallel(shared.clone(),workers)?
+  input=shared.as_ref()
   writer=begin(out)?
-  writer.merge(parts[..],n,&block)?
+  for i..n:
+   name=names.relative(&input.walked,i,input.files[i])
+   writer.start_record(&block,name)?
+   results[i].append_to(&block)
   writer
  output.flush(&block)?
  if durable: output.dst.commit_durable()?
