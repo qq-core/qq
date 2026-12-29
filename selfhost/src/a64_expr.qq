@@ -224,7 +224,9 @@ _emit_val(g *AGen, eid, dst uint) uses alloc mem:
  if k == EK_IF:
   if ei.ty == T_VOID { a64_stmt.emit_if_val(g, ex.a, 0, T_VOID); return }
   if a64_opt15.if_drop_free(g.sm, g.cur_fn, ex.a) && a64_inl.try_emit_csel(g, ex.a, ei.ty): return
-  if is_scalar(g.sm, ei.ty) { a64_stmt.emit_if_val(g, ex.a, NO, ei.ty); return }
+  if is_scalar(g.sm,ei.ty):
+   if !a64_peep.try_local_exit(g,eid,0,ei.ty): a64_stmt.emit_if_val(g,ex.a,NO,ei.ty)
+   return
   d = if dst != 0: dst else: alloc_tmp_ty(g, ei.ty)
   ifd = g.sm.ctx.ifs[ex.a]
   nz = ifd.el_n == 0 && ifd.eb_n > 0 && ifd.th_n > 0 && g.sm.ctx.stmts[g.sm.ctx.ids[ifd.th_s + ifd.th_n - 1]].kind == SK_EXPR && g.sm.ctx.stmts[g.sm.ctx.ids[ifd.eb_s + ifd.eb_n - 1]].kind == SK_EXPR

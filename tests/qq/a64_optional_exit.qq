@@ -1,0 +1,25 @@
+_take(hit bool,value,old uint,cleaned *uint) uint:
+ n=if hit: value else: (none as ?uint)
+ defer: *cleaned+=1
+ dst=old
+ dst=n else return dst+3
+ dst+1
+
+_small(hit bool,x i8) int:
+ n=if hit: x else: (none as ?i8)
+ result=n else return 91
+ result as int
+
+_use(hit bool,x uint) uint:
+ n=if hit: x else: (none as ?uint)
+ (n else return 17)+4
+
+test "optional exit loads the present value or returns with the previous destination":
+ cleaned=0
+ assert(_take(true,0,77,&cleaned)==1&&cleaned==1)
+ assert(_take(true,42,77,&cleaned)==43&&cleaned==2)
+ assert(_take(false,42,77,&cleaned)==80&&cleaned==3)
+ assert(_small(true,-7)==-7)
+ assert(_small(false,-7)==91)
+ assert(_use(true,9)==13)
+ assert(_use(false,9)==17)

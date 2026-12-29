@@ -20,8 +20,12 @@ try_emit_to(g *AGen,eid,pr,tt uint) bool uses alloc mem:
  if tk!=tys.K_BOOL&&k==EK_FIELD&&a64_opt4.try_load_field_to(g,eid,pr,tt): return true
  if tk!=tys.K_BOOL&&(k==EK_DEREF||(k==EK_FIELD&&sm.einfo[eid].rk==tys.RK_FIELD)):
   a64_expr.emit_addr(g,eid);ld_scalar(g,pr,0,tt);return true
- if k==EK_IF {if a64_inl.try_emit_csel_to(g,sm.ctx.exprs[eid].a,tt,pr): return true;
-  a64_stmt.emit_if_val(g,sm.ctx.exprs[eid].a,NO,tt);g.a.mov_reg(pr,0);return true}
+ if k==EK_IF:
+  id=sm.ctx.exprs[eid].a
+  if a64_inl.try_emit_csel_to(g,id,tt,pr)||try_local_exit(g,eid,pr,tt): return true
+  a64_stmt.emit_if_val(g,id,NO,tt)
+  g.a.mov_reg(pr,0)
+  return true
  if k==EK_COALESCE&&g.esp==0:
   ex=sm.ctx.exprs[eid];lt=sm.einfo[ex.a].ty
   if sm.is_opt(lt)&&sm.unwrap_opt(lt)==tt&&a64_scan.can_inline_idx_byte(sm,g.cur_fn,ex.a) {b0=g.brs.len;
@@ -89,6 +93,28 @@ try_emit_to(g *AGen,eid,pr,tt uint) bool uses alloc mem:
   if pb!=0&&enc!=0:
    g.a.rrr(if is_w: enc & 0x7fffffff else: enc,pr,pa,pb);return true
  false
+
+// The return edge still sees the old destination. Branch folding shortens the jump when it fits.
+pkg try_local_exit(g *AGen,eid,pr,tt uint) bool uses alloc mem:
+ sm=g.sm
+ id=sm.ctx.exprs[eid].a
+ d=sm.ctx.ifs[id]
+ if !d.has_bind||d.eb_n!=1||sm.ctx.stmts[sm.ctx.ids[d.eb_s]].kind!=SK_RETURN: return false
+ if !g.release||g.cur_fn==NO||g.esp!=0||g.a.bt.active||g.a.bt.symbols||drop_plan.fn_has_drops(sm,g.cur_fn): return false
+ cond=patterns.guarded_input(sm,eid)
+ if cond==NO||sm.if_ty[id]!=tt: return false
+ lid=_loc_of(sm,cond)
+ ct=sm.einfo[cond].ty
+ if lid==NO||!sm.is_opt(ct)||sm.unwrap_opt(ct)!=tt: return false
+ if is_sp_param(g,lid)||is_ptr_param(g,lid)||is_sroa_loc(g,lid): return false
+ lo=g.loc_off[lid]
+ ld_fp_scalar(g,0,lo+sm.ty_size(tt),tys.T_U8)
+ g.a.cbz(0,2)
+ present=g.a.reserve()
+ a64_stmt.emit_block(g,d.eb_s,1)
+ g.a.patch_b_here(present)
+ ld_fp_scalar(g,pr,lo,tt)
+ true
 
 _loc_of(sm *tys.Sema,eid uint) uint:
  ex=sm.ctx.exprs[eid];ei=sm.einfo[eid]
