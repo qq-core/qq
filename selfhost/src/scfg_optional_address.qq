@@ -7,6 +7,7 @@ import scfg_sum_util.*
 import scfg_alias
 import scfg_temp_receiver
 import std/vec
+import std/sort
 import std/map
 import scfg_call_util
 import drop_projection
@@ -53,13 +54,16 @@ _takes_receiver(sm *Sema,sum const *ScfgSum,op ScfgOp) bool:
  effects=call_summary(sm,sum,op.origin_expr)
  ((effects.close_p|effects.glob_p)&1)==0&&(fid>=sum.store_n.len||sum.store_n[fid]==0)
 
+struct _ReadSite: start,idx uint
+_by_start(a,b _ReadSite) int: (a.start as int)-(b.start as int)
+
 _READ=1;_OWN=2
 _RETURN=3;_TEST=4
 // Each expression temporary is defined before its consumers, including every
 // arm of a join. A named binding stops the walk and starts a new lifetime.
 pkg optional_reads(sm *Sema,cfg const *Scfg,sum const *ScfgSum,out *Vec<ScfgDiag>) uses alloc:
  if cfg.expr_seen.len<=EK_TRY||cfg.expr_seen[EK_TRY]==0: return
- use needs=vec.zeros<byte>(cfg.places.len);use sites=vec.new<uint>()
+ use needs=vec.zeros<byte>(cfg.places.len);use sites=vec.new<_ReadSite>()
  use direct=map.u64_new();use seen=map.u64_new()
  i=cfg.ops.len
  while i>0:
@@ -107,11 +111,11 @@ pkg optional_reads(sm *Sema,cfg const *Scfg,sum const *ScfgSum,out *Vec<ScfgDiag
    if !needed&&dest!=_TEST: continue
   elif op.kind==SC_COPY&&needed&&k in EK_IF,EK_MATCH,EK_TRUST,EK_CATCH,EK_COALESCE,EK_TRY:
    if k==EK_TRY&&sm.einfo[id].rk==RK_OPT_TRY&&is_move_ty(sm,sm.einfo[id].ty)&&!drop_projection.computed_owner(sm,drop_projection.lifted_source(sm,id)):
-    if !seen.has(id) {seen.set(id,1);sites.push(i)}
+    if !seen.has(id) {seen.set(id,1);sites.push(_ReadSite{op.span.start,i})}
   else: continue
   needs[op.src]=edge
  // Deferred expressions may be lowered on multiple exits. Nested unwraps can share a span.
- if sites.len>1: sites.sort_by(|a,b|(cfg.ops[*a].span.start as int)-(cfg.ops[*b].span.start as int))
- for j in sites:
-  op=cfg.ops[j]
+ if sites.len>1: sort.sort_by(sites[..],_by_start)
+ for site in sites:
+  op=cfg.ops[site.idx]
   out.push(ScfgDiag{kind=SC_DIAG_OPTIONAL_PLACE fn_id=cfg.fn_id place=place_key(cfg,op.src) primary=op.span})
