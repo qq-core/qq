@@ -9,14 +9,28 @@ use crate::span::{DiagBag, SourceMap, Span};
 
 const SOURCE: &str = include_str!("../../../../selfhost/src/diag_take_sdk.qq");
 
+fn shadowed(name: &str) -> bool {
+    matches!(name, "assert" | "alloc" | "free" | "memcpy" | "memzero" | "realloc" | "clz" | "comptime_error"
+        | "raw" | "vec" | "slot" | "mem" | "uint" | "byte" | "str" | "bool")
+}
+
 fn scope(c: &Checked, mid: usize) -> bool {
     let m = &c.program.modules[mid];
-    m.imports.iter().all(|i| i.items == ImportItems::None && !i.reexport)
-        && m.decls.iter().all(|d| {
-            !d.name_and_pkg().is_some_and(|(n, _)| matches!(n,
-                "assert" | "alloc" | "free" | "memcpy" | "memzero" | "realloc" | "clz" | "comptime_error"
-                | "raw" | "vec" | "slot" | "uint" | "byte" | "str"))
-        })
+    // Named imports can add unrelated exports without changing a binding used in the proof.
+    for import in &m.imports {
+        match &import.items {
+            ImportItems::None if !import.reexport => {}
+            ImportItems::List(items) => {
+                for (name, _) in items {
+                    if shadowed(name) || m.decls.iter().any(|d| d.name_and_pkg().is_some_and(|(n, _)| n == name)) {
+                        return false;
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    !m.decls.iter().any(|d| d.name_and_pkg().is_some_and(|(name, _)| shadowed(name)))
 }
 
 fn edge(c: &Checked, from: usize, alias: &str, path: &str, short: &str) -> Option<usize> {

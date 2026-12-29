@@ -46,14 +46,21 @@ g vec Vec._grow_one - df014fb953f569f1e96742b36893ca89eb13a372f706ab3af94255f51b
 "
 
 _shadowed(n str) bool:
- n in "assert","alloc","free","memcpy","memzero","realloc","clz","comptime_error","raw","vec","slot","uint","byte","str"
+ if n in "assert","alloc","free","memcpy","memzero","realloc","clz","comptime_error": return true
+ n in "raw","vec","slot","mem","uint","byte","str","bool"
 
-// No opened import can change the meaning of a bare name in the proof.
+// Named imports can add unrelated exports without changing a binding used in the proof.
 _scope(ctx const *Ctx,mid uint) bool:
  m=ctx.mods[mid]
  for i in m.imp_s..m.imp_s+m.imp_n:
   imp=ctx.imports[i]
-  if imp.kind!=IK_NONE||imp.reexport: return false
+  if imp.kind==IK_NONE&&!imp.reexport: continue
+  if imp.kind!=IK_LIST: return false
+  for j..imp.item_n:
+   name=ctx.imp_items[imp.item_s+j].name
+   if _shadowed(name): return false
+   for k in m.decl_s..m.decl_s+m.decl_n:
+    if ctx.decls[k].name==name: return false
  for i in m.decl_s..m.decl_s+m.decl_n:
   if _shadowed(ctx.decls[i].name): return false
  true
