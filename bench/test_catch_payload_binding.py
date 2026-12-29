@@ -15,6 +15,10 @@ EMPTY = "omit '()' to ignore the payload, or write '(name)' to bind it"
 INFERRED = "the payload binding type is inferred. Write '(name)' without a type"
 
 INVALID = (
+    ("inline_block", "f() uint!other((uint,uint)):\n v = read() @!bad(pair) { return pair.0 }\n v\n",
+     ("unexpected '!' in statement (write '!tag(name): { ... }' for a payload handler)",)),
+    ("inline_wildcard", "f() uint:\n v = read() @!bad(_) { return 0 }\n v\n",
+     ("unexpected '!' in statement",)),
     ("inline_extra", "f() uint!other((uint,uint)) { read() !bad(a@,b): a+b }\n", (ONE,)),
     ("inline_empty", "f() uint!other((uint,uint)) { read() !bad@(): 0 }\n", (EMPTY,)),
     ("inline_tuple", "f() uint!other((uint,uint)) { read() !bad(@(a,b)): a+b }\n", (ONE,)),
@@ -79,12 +83,19 @@ select(ok bool,a,b uint) uint:
  if flag(ok) catch pred(a,b): return 7
  3
 choose(n uint,yes bool) uint: if yes: n else: 0
+struct Row: n uint
+positive(n uint) bool: n>0
+pick(n uint,yes bool,row Row) uint: if yes: row.n else: n
+before() uint: 7 !after(a) { if a==0: fail bad }
 first() uint: 7 !next(a,b): a>b else fail bad
 first_if(flag bool) uint: return if flag: 7 else: 8 !next_if(a,b): a>b else fail bad
 first_trust() uint: return trust: 7 !next_trust(a,b): a>b else fail bad
 bare() uint!missing: fail missing
 main() uses alloc:
  assert((discardable() !discarded: 9)==9)
+ n=discardable() !discarded(msg): { msg.len }
+ assert(n==7 && pick(1 !positive(n) {3})==1 && before()==7)
+ after(n) !bad: { assert(false) }
  assert(select(true,1,2)==7)
  assert(select(false,3,2)==7)
  assert(select(false,1,2)==3)

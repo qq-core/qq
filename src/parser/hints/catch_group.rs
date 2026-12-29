@@ -5,6 +5,12 @@ pub(super) fn unexpected_token_hint(p: &Parser<'_>, in_statement: bool) -> Optio
     if in_statement && catch_all_after_group(p) {
         return Some(" (put the catch-all last inside 'catch { tag: ..., _: ... }')");
     }
+    if in_statement && p.at(&Bang) && p.peek(5).kind == LBrace
+        && let Some((tag, name)) = bound_tag(&p.tokens[p.pos + 1..p.pos + 5])
+        && tag != "_" && name != "_"
+    {
+        return Some(" (write '!tag(name): { ... }' for a payload handler)");
+    }
     mixed_catch_group(p)
 }
 
@@ -27,6 +33,18 @@ fn catch_all_after_group(p: &Parser<'_>) -> bool {
     false
 }
 
+fn bound_tag(tokens: &[Token]) -> Option<(&str, &str)> {
+    match tokens {
+        [
+            Token { kind: Ident(tag), .. },
+            Token { kind: LParen, ws_before: false, .. },
+            Token { kind: Ident(name), .. },
+            Token { kind: RParen, .. },
+        ] => Some((tag, name)),
+        _ => None,
+    }
+}
+
 // Call only after the parser has rejected the colon as a delimiter.
 pub(super) fn mixed_catch_group(p: &Parser<'_>) -> Option<&'static str> {
     if !p.at(&Colon) { return None; }
@@ -34,12 +52,7 @@ pub(super) fn mixed_catch_group(p: &Parser<'_>) -> Option<&'static str> {
     let limit = i.saturating_sub(MAX_CHAIN as usize);
     let mut saw_payload = false;
     while i > limit {
-        let bound = i - limit >= 4 && matches!(p.tokens[i - 4..i], [
-            Token { kind: Ident(_), .. },
-            Token { kind: LParen, ws_before: false, .. },
-            Token { kind: Ident(_), .. },
-            Token { kind: RParen, .. },
-        ]);
+        let bound = i - limit >= 4 && bound_tag(&p.tokens[i - 4..i]).is_some();
         if bound { i -= 4; }
         else if matches!(p.tokens[i - 1].kind, Ident(_)) { i -= 1; }
         else { return None; }

@@ -3,6 +3,9 @@ import prs.*;import tok.*
 pkg unexpected_token_hint(p const *Parser,in_statement bool) ?str:
  if in_statement&&_catch_all_after_group(p):
   return " (put the catch-all last inside 'catch { tag: ..., _: ... }')"
+ if (in_statement&&p.at(TK_BANG)&&p.peek_kind(5)==TK_LBRACE&&_bound_tag(p,p.pos+1)
+  &&p.toks[p.pos+1].text!="_"&&p.toks[p.pos+3].text!="_"):
+  return " (write '!tag(name): { ... }' for a payload handler)"
  mixed_catch_group(p)
 
 _catch_all_after_group(p const *Parser) bool:
@@ -18,14 +21,17 @@ _catch_all_after_group(p const *Parser) bool:
    if depth==0: return p.toks[i-1].kind==TK_CATCH
  false
 
+_bound_tag(p const *Parser,i uint) bool:
+ (p.toks[i].kind==TK_IDENT&&p.toks[i+1].kind==TK_LPAREN&&!p.toks[i+1].ws
+  &&p.toks[i+2].kind==TK_IDENT&&p.toks[i+3].kind==TK_RPAREN)
+
 // Call only after the parser has rejected the colon as a delimiter.
 pkg mixed_catch_group(p const *Parser) ?str:
  if !p.at(TK_COLON): return none
  i=p.pos;limit=if i>MAX_CHAIN: i-MAX_CHAIN else: 0
  saw_payload=false
  while i>limit:
-  bound=i-limit>=4&&(p.toks[i-4].kind==TK_IDENT&&p.toks[i-3].kind==TK_LPAREN&&!p.toks[i-3].ws
-   &&p.toks[i-2].kind==TK_IDENT&&p.toks[i-1].kind==TK_RPAREN)
+  bound=i-limit>=4&&_bound_tag(p,i-4)
   if bound: i-=4
   elif p.toks[i-1].kind==TK_IDENT: i--
   else: return none
