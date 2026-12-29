@@ -36,11 +36,11 @@ _cmp_rng(g *AGen, ilid, ir, eimm, er, eslot, ecv uint):
 emit_range(g *AGen, st Stmt, si tys.StmtInfo) uses alloc mem:
  ilid = si.var_id; ir = g.loc_reg[ilid]
  if ir == 0 || g.sm.einfo[st.a].ty != tys.T_U64 || !a64_reg.try_emit_simple(g, st.a, ir) { emit_coerce(g, st.a, tys.T_U64, 0); st_loc(g, 0, ilid, tys.T_U64) }
- has_inv = !g.release && st.f > 0
+ has_inv=reg_alloc.active_inv(&st,g.release)
  eimm = a64_reg.small_imm(g.sm, st.b); incl = st.flag
  if incl && !has_inv && eimm < 0xfff { eimm++; incl = false }
  ecv = if eimm > 0xfff && !incl { ec = a64_opt.const_u64(g.sm, st.b); if ec.ok: ec.v else: 0 } else: 0
- er = if eimm > 0xfff && st.filter == NO && g.sm.einfo[st.b].ty == tys.T_U64: a64_reg.pinned_read(g, st.b) else: 0
+ er=if !has_inv&&eimm>0xfff&&st.filter==NO&&g.sm.einfo[st.b].ty==tys.T_U64: a64_reg.pinned_read(g,st.b) else: 0
  if er != 0:
   be = g.sm.ctx.exprs[st.b]; bei = g.sm.einfo[st.b]
   if be.kind == EK_IDENT { if bei.rk != tys.RK_LOCAL || bei.r1 == ilid || a64_chk.is_written(g.sm, st.c, st.d, bei.r1): er = 0 }

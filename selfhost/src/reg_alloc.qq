@@ -61,19 +61,29 @@ pkg peel_cast(sm *Sema,id uint,wide bool=true) uint:
   if !is_noop_cast(sm,sm.einfo[b].ty,sm.einfo[cur].ty,wide): return NO
   cur=b
 
-// Treat a nested block as a possible write even if it has no explicit exit.
-has_blk_expr(sm const *Sema,eid uint) bool:
+// Checked invariants may write the bound or call code that clobbers a scratch register.
+pkg active_inv(st const *Stmt,release bool) bool: !release&&st.f!=0&&(st.kind in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER)
+
+// A block can write any local. For a range bound, inspect catch arms in
+// simple expressions instead of assuming that every arm writes the bound.
+has_blk_expr(sm const *Sema,eid uint,catch_lid uint=NO,release bool=true) bool:
  if eid==NO: return false
  ctx const *Ctx=sm.ctx;ex=&ctx.exprs[eid];k=ex.kind
- if k in EK_IF,EK_MATCH,EK_TRUST,EK_CATCH: return true
- if k in EK_UNARY,EK_CAST: return has_blk_expr(sm,ex.b)
- if k==EK_BINARY: return has_blk_expr(sm,ex.b)||has_blk_expr(sm,ex.c)
- if k in EK_INDEX,EK_COALESCE: return has_blk_expr(sm,ex.a)||has_blk_expr(sm,ex.b)
- if k in EK_ADDROF,EK_DEREF,EK_FIELD,EK_TRY: return has_blk_expr(sm,ex.a)
- if k==EK_SLICE: return has_blk_expr(sm,ex.a)||has_blk_expr(sm,ex.b)||has_blk_expr(sm,ex.c)
+ if k in EK_IF,EK_MATCH,EK_TRUST: return true
+ if k==EK_CATCH:
+  if catch_lid==NO||has_blk_expr(sm,ex.a,catch_lid,release): return true
+  for i in ex.b..ex.b+ex.c:
+   arm=&ctx.carms[i]
+   if loc_mutated_in_stmts(sm,catch_lid,arm.b_s,arm.b_n,release,true): return true
+  return false
+ if k in EK_UNARY,EK_CAST: return has_blk_expr(sm,ex.b,catch_lid,release)
+ if k==EK_BINARY: return has_blk_expr(sm,ex.b,catch_lid,release)||has_blk_expr(sm,ex.c,catch_lid,release)
+ if k in EK_INDEX,EK_COALESCE: return has_blk_expr(sm,ex.a,catch_lid,release)||has_blk_expr(sm,ex.b,catch_lid,release)
+ if k in EK_ADDROF,EK_DEREF,EK_FIELD,EK_TRY: return has_blk_expr(sm,ex.a,catch_lid,release)
+ if k==EK_SLICE: return has_blk_expr(sm,ex.a,catch_lid,release)||has_blk_expr(sm,ex.b,catch_lid,release)||has_blk_expr(sm,ex.c,catch_lid,release)
  if k==EK_CALL:
-  if has_blk_expr(sm,ex.a): return true
-  for i..ex.ival: if has_blk_expr(sm,ctx.cargs[ex.d+i].val): return true
+  if has_blk_expr(sm,ex.a,catch_lid,release): return true
+  for i..ex.ival: if has_blk_expr(sm,ctx.cargs[ex.d+i].val,catch_lid,release): return true
  elif k in EK_CHAINED,EK_ARRAY,EK_FSTR:
   n=if k==EK_FSTR: ex.c else: ex.b
   for i..n: if has_blk_expr(sm,ctx.ids[ex.a+i]): return true
@@ -84,18 +94,20 @@ has_blk_expr(sm const *Sema,eid uint) bool:
   for i..ex.c: if has_blk_expr(sm,ctx.lfields[ex.b+i].val): return true
  false
 
-loc_mutated_in_stmts(sm *Sema,lid,s,n uint) bool:
- ctx=sm.ctx
+loc_mutated_in_stmts(sm const *Sema,lid,s,n uint,release bool=true,catches bool=false) bool:
+ ctx const *Ctx=sm.ctx;catch_lid=if catches: lid else: NO
  for i..n:
   sid=ctx.ids[s+i];st=&ctx.stmts[sid];si=&sm.sinfo[sid];k=st.kind
+  if active_inv(st,release): return true
   if k in SK_EXPR,SK_RETURN:
-   if has_blk_expr(sm,st.a): return true
+   if has_blk_expr(sm,st.a,if k==SK_EXPR: catch_lid else: NO,release): return true
   elif k in SK_ASSIGN,SK_INCDEC:
    if k==SK_ASSIGN&&si.is_new&&si.var_id==lid: return true
-   if bk_util.is_local(sm,st.a,lid)||has_blk_expr(sm,st.a): return true
-   if k==SK_ASSIGN&&has_blk_expr(sm,st.c): return true
+   lhs=&sm.einfo[st.a]
+   if (ctx.exprs[st.a].kind==EK_IDENT&&lhs.rk==RK_LOCAL&&lhs.r1==lid)||has_blk_expr(sm,st.a,catch_lid,release): return true
+   if k==SK_ASSIGN&&has_blk_expr(sm,st.c,catch_lid,release): return true
   elif k in SK_DECL,SK_WITH,SK_USE:
-   if si.var_id==lid||has_blk_expr(sm,if k==SK_DECL: st.b else: st.a): return true
+   if si.var_id==lid||has_blk_expr(sm,if k==SK_DECL: st.b else: st.a,catch_lid,release): return true
   elif k==SK_UNPACK:
    if has_blk_expr(sm,st.c): return true
    if si.var_id!=NO: for j..si.extra: if sm.tids[si.var_id+j]==lid: return true
@@ -104,16 +116,16 @@ loc_mutated_in_stmts(sm *Sema,lid,s,n uint) bool:
   elif k==SK_IF:
    d=&ctx.ifs[st.a]
    if has_blk_expr(sm,d.cond)||(d.has_bind&&sm.if_var[st.a]==lid): return true
-   if loc_mutated_in_stmts(sm,lid,d.th_s,d.th_n)||loc_mutated_in_stmts(sm,lid,d.eb_s,d.eb_n): return true
+   if loc_mutated_in_stmts(sm,lid,d.th_s,d.th_n,release)||loc_mutated_in_stmts(sm,lid,d.eb_s,d.eb_n,release): return true
    for j in d.el_s..d.el_s+d.el_n:
     el=&ctx.elifs[j]
-    if has_blk_expr(sm,el.cond)||(el.has_bind&&sm.elif_var[j]==lid)||loc_mutated_in_stmts(sm,lid,el.b_s,el.b_n): return true
+    if has_blk_expr(sm,el.cond)||(el.has_bind&&sm.elif_var[j]==lid)||loc_mutated_in_stmts(sm,lid,el.b_s,el.b_n,release): return true
   elif k==SK_WHILE:
-   if has_blk_expr(sm,st.a)||(st.flag&&si.var_id==lid)||loc_mutated_in_stmts(sm,lid,st.b,st.c): return true
+   if has_blk_expr(sm,st.a)||(st.flag&&si.var_id==lid)||loc_mutated_in_stmts(sm,lid,st.b,st.c,release): return true
   elif k in SK_FOR_RANGE,SK_FOR_ITER:
    if k==SK_FOR_RANGE&&has_blk_expr(sm,st.filter): return true
    if k==SK_FOR_ITER&&st.flag&&si.var2_id==lid: return true
-   if has_blk_expr(sm,st.a)||has_blk_expr(sm,st.b)||si.var_id==lid||loc_mutated_in_stmts(sm,lid,st.c,st.d): return true
+   if has_blk_expr(sm,st.a)||has_blk_expr(sm,st.b)||si.var_id==lid||loc_mutated_in_stmts(sm,lid,st.c,st.d,release): return true
   elif k==SK_MATCH:
    if has_blk_expr(sm,st.a): return true
    for ai..st.c:
@@ -121,9 +133,9 @@ loc_mutated_in_stmts(sm *Sema,lid,s,n uint) bool:
     for pj..ar.p_n:
      pi=&sm.pinfo[ar.p_s+pj]
      for bi..pi.b_n: if sm.pbinds[pi.b_s+bi].var_id==lid: return true
-    if loc_mutated_in_stmts(sm,lid,ar.b_s,ar.b_n): return true
+    if loc_mutated_in_stmts(sm,lid,ar.b_s,ar.b_n,release): return true
   elif k in SK_TRUST,SK_DEFER:
-   if loc_mutated_in_stmts(sm,lid,st.a,st.b): return true
+   if loc_mutated_in_stmts(sm,lid,st.a,st.b,release): return true
  false
 
 // Keep the inliner conservative when a projection chain exceeds its analysis budget.

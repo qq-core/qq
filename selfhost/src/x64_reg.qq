@@ -189,7 +189,7 @@ _scan_stmts(g *XGen, sc *Scan, s, n, depth uint):
     if (sd == 1 && bs0.kind == SK_ASSIGN && bs0.b == AO_ADD && sm.einfo[bs0.a].ty == T_F64) || (sd == 3 && sm.ctx.stmts[sm.ctx.ids[sc_ + 2]].kind == SK_FOR_RANGE): _r89_pt(g, sc)
    _scan_e(g, sc, sa, depth)
    sc.pt++; lp_s = sc.pt; _rec(g, sc, si.var_id, T_U64, wi * 2)
-   if x64_opt2.can_reuse_bound(sm, st, si.var_id): _touch(g, sc, sm.einfo[sb].r1, wi)
+   if x64_opt2.can_reuse_bound(sm,st,si.var_id,g.release): _touch(g,sc,sm.einfo[sb].r1,wi)
    else: _scan_e(g, sc, sb, depth)
    sc.pt++
    if st.filter != NO: _scan_e(g, sc, st.filter, depth + 1)

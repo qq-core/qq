@@ -13,6 +13,19 @@ mask_div(a, b uint) uint:
 low_byte(x uint) uint ens ret <= 255:
  x & 255
 
+test "range endpoints are saved before invariants run":
+ n=7;count=0
+ for i..n inv (if true {n=0;true} else {true}): count++
+ assert(count==7)
+ n=6;count=0
+ for i..=n inv (if true {n=0;true} else {true}): count++
+ assert(count==7)
+ n=7;count=0
+ for i..n:
+  while false inv (if true {n=0;true} else {true}) {}
+  count++
+ assert(count==7)
+
 sum_slice(s const []uint) uint:
  acc = 0
  for i..s.len inv i <= s.len:

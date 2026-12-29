@@ -364,7 +364,7 @@ _emit_for_range(g *XGen, st Stmt, si tys.StmtInfo):
  if bc.ok && bc.v <= 0x7fffffff { bmode = 1; bval = bc.v }
  else:
   br = x64_reg.pinned_of(g, st.b)
-  if br != 0 && x64_opt2.can_reuse_bound(g.sm, st, lid) { bmode = 2; bval = br }
+  if br!=0&&x64_opt2.can_reuse_bound(g.sm,st,lid,g.release) {bmode=2;bval=br}
   elif st.filter == NO { sr = x64_opt4.sroa_len_bound(g, st.b); if sr != 0 { bmode = 2; bval = sr } }
  if bmode == 0:
   pin_br = x64_opt2.alloc_loop_bound_reg(g, st); x64_expr.emit_coerce(g, st.b, tys.T_U64, 0)

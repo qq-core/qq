@@ -301,8 +301,8 @@ _emit_for_range(g *RGen, st Stmt, si StmtInfo):
  g.a.j_pos(top); g.a.patch_j_here(j_end); pop_loop(g)
 
 rv64_opt_mut(sm *Sema, lid uint, st Stmt, release bool) bool:
- if !release && st.f > 0: return true
- (st.filter != NO && rv_reg.has_blk_expr(sm, st.filter)) || rv_reg.loc_mutated_in_stmts(sm, lid, st.c, st.d)
+ if reg_alloc.active_inv(&st,release): return true
+ (st.filter!=NO&&rv_reg.has_blk_expr(sm,st.filter))||rv_reg.loc_mutated_in_stmts(sm,lid,st.c,st.d,release)
 
 _iter_value(g *RGen, si StmtInfo, addr, esz uint):
  if is_scalar(g.sm, si.var_ty) { ld_sc_addr(g, A0, addr, si.var_ty); st_loc(g, si.var_id, si.var_ty) }

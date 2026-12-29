@@ -156,53 +156,19 @@ pkg try_mul_imm(g *XGen, dst, src, c, ty uint) bool uses alloc:
  true
 
 // --- 3. Call-free loop bound register pinning (`R8`/`R9` when `!g.uses_r89`) ---
-// Use a snapshot of the upper bound when the filter could change it.
-can_reuse_bound(sm *Sema, st Stmt, lid uint) bool:
- if st.filter != NO || sm.ctx.exprs[st.b].kind != EK_IDENT: return false
+// A filter or a checked invariant can change the upper bound.
+can_reuse_bound(sm *Sema,st Stmt,lid uint,release bool) bool:
+ if st.filter!=NO||sm.ctx.exprs[st.b].kind!=EK_IDENT||reg_alloc.active_inv(&st,release): return false
  bound = sm.einfo[st.b]
  if bound.rk != RK_LOCAL || bound.r1 == lid || bound.ty != T_U64: return false
- !_loc_mut_ex(sm, bound.r1, st.c, st.d)
-
-_expr_mut_lid(sm *Sema, lid, eid uint) bool:
- if eid == NO: return false
- ex = sm.ctx.exprs[eid]; k = ex.kind
- if k == EK_CATCH:
-  if _expr_mut_lid(sm, lid, ex.a): return true
-  for i..ex.c { ca = sm.ctx.carms[ex.b + i]; if _loc_mut_ex(sm, lid, ca.b_s, ca.b_n): return true }
-  return false
- if k == EK_IF || k == EK_MATCH || k == EK_TRUST: return true
- if k == EK_UNARY || k == EK_CAST: return _expr_mut_lid(sm, lid, ex.b)
- if k == EK_BINARY: return _expr_mut_lid(sm, lid, ex.b) || _expr_mut_lid(sm, lid, ex.c)
- if k == EK_INDEX || k == EK_COALESCE: return _expr_mut_lid(sm, lid, ex.a) || _expr_mut_lid(sm, lid, ex.b)
- if k == EK_ADDROF || k == EK_DEREF || k == EK_FIELD || k == EK_TRY: return _expr_mut_lid(sm, lid, ex.a)
- if k == EK_SLICE: return _expr_mut_lid(sm, lid, ex.a) || _expr_mut_lid(sm, lid, ex.b) || _expr_mut_lid(sm, lid, ex.c)
- if k == EK_CALL { if _expr_mut_lid(sm, lid, ex.a): return true; for i..ex.ival { if _expr_mut_lid(sm, lid, sm.ctx.cargs[ex.d + i].val): return true }; return false }
- has_blk_expr(sm, eid)
-
-_loc_mut_ex(sm *Sema, lid, s, n uint) bool:
- for i..n:
-  sid = sm.ctx.ids[s + i]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]; k = st.kind
-  if k == SK_EXPR { if _expr_mut_lid(sm, lid, st.a): return true }
-  elif k == SK_ASSIGN:
-   if si.is_new && si.var_id == lid: return true
-   if sm.ctx.exprs[st.a].kind == EK_IDENT && sm.einfo[st.a].rk == RK_LOCAL && sm.einfo[st.a].r1 == lid: return true
-   if _expr_mut_lid(sm, lid, st.a) || _expr_mut_lid(sm, lid, st.c): return true
-  elif k == SK_INCDEC:
-   if sm.ctx.exprs[st.a].kind == EK_IDENT && sm.einfo[st.a].rk == RK_LOCAL && sm.einfo[st.a].r1 == lid: return true
-   if _expr_mut_lid(sm, lid, st.a): return true
-  elif k == SK_DECL || k == SK_WITH || k == SK_USE:
-   if si.var_id == lid: return true
-   if k == SK_DECL { if _expr_mut_lid(sm, lid, st.b): return true } elif _expr_mut_lid(sm, lid, st.a): return true
-  else:
-   if loc_mutated_in_stmts(sm, lid, s + i, 1): return true
- false
+ !loc_mutated_in_stmts(sm,bound.r1,st.c,st.d,release,true)
 
 _stmts_cf_r89(g *XGen, s, n uint) bool:
  sm = g.sm
  for i..n:
   st = sm.ctx.stmts[sm.ctx.ids[s + i]]; k = st.kind
   // A nested invariant can call a function that clobbers the saved bound.
-  if !g.release && st.f > 0 && (k in SK_WHILE, SK_FOR_RANGE): return false
+  if reg_alloc.active_inv(&st,g.release): return false
   if k == SK_EXPR || k == SK_INCDEC { if !is_call_free(sm, st.a): return false }
   elif k == SK_DECL { if st.b != NO && !is_call_free(sm, st.b): return false }
   elif k == SK_ASSIGN { if (!sm.sinfo[sm.ctx.ids[s + i]].is_new && !is_call_free(sm, st.a)) || !is_call_free(sm, st.c): return false }
@@ -222,7 +188,7 @@ _stmts_cf_r89(g *XGen, s, n uint) bool:
  true
 
 alloc_loop_bound_reg(g *XGen, st Stmt) uint:
- if st.filter != NO || g.uses_r89 || (!g.release && st.f > 0): return 0
+ if st.filter!=NO||g.uses_r89||reg_alloc.active_inv(&st,g.release): return 0
  free = ~g.gp_mask & ((1 << R8) | (1 << R9))
  if free == 0 || !_stmts_cf_r89(g, st.c, st.d): return 0
  ctz(free)
