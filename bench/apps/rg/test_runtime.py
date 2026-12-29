@@ -96,8 +96,9 @@ class RuntimeTest(unittest.TestCase):
             for index in range(BLOCK):
                 samples = [dict(name=name, ns=1000000, peak_kib=800, involuntary_switches=0,
                                 input_blocks=0, pages=100, resident=100) for name in order(programs, index)]
-                row = dict(cohort=cohort, index=index, mode="byte", query="literal", cache="warm",
-                           samples=samples, vmhwm_kib=dict.fromkeys(programs, 900))
+                row = dict(cohort=cohort, index=index, mode="byte", query="literal", cache="warm", samples=samples)
+                if index == 0:
+                    row["vmhwm_kib"] = dict.fromkeys(programs, 900)
                 rows.append(json.dumps(row))
             (work / "runs/byte-literal-warm.jsonl").write_text("\n".join(rows) + "\n")
             coverage = {"byte": dict(programs=list(programs), workers=2)}
@@ -154,6 +155,21 @@ class RuntimeTest(unittest.TestCase):
             self.assertEqual(summary_path.read_bytes(), saved_summary)
             self.assertEqual(stdout.getvalue(), "")
             start_of_second["window_ns"] = first_points
+
+            extra_round_memory = dict(observed[1], vmhwm_kib=observed[0]["vmhwm_kib"])
+            sample = dict(observed[1]["samples"][0], vmhwm_kib=None)
+            extra_sample_memory = dict(observed[1], samples=[sample, *observed[1]["samples"][1:]])
+            malformed = (
+                (extra_round_memory, r"Unexpected isolated VmHWM readings.*round 1"),
+                (extra_sample_memory, r"Timed samples cannot contain isolated VmHWM readings"),
+            )
+            for invalid, reason in malformed:
+                with self.subTest(reason=reason), patch("run.verify"), redirect_stdout(io.StringIO()) as stdout:
+                    write_rows(samples, [observed[0], invalid, *observed[2:]])
+                    with self.assertRaisesRegex(ValueError, reason):
+                        report(args, require_isolation=True)
+                    self.assertEqual(summary_path.read_bytes(), saved_summary)
+                    self.assertEqual(stdout.getvalue(), "")
 
             first = observed[0]
             with patch("run.verify"):

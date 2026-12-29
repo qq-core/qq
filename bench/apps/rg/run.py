@@ -154,6 +154,8 @@ def sample(work, name, mode, query, cache, cpus, expected, file_count, cache_pag
 def validate_sample(data, mode, cache, cache_pages):
     if not isinstance(data, dict) or "peak_kib" not in data:
         raise ValueError("Missing timing, memory or page counts")
+    if "vmhwm_kib" in data:
+        raise ValueError("Timed samples cannot contain isolated VmHWM readings")
     resident, pages = data.get("resident"), data.get("pages")
     metrics = ("ns", "pages", "resident", "involuntary_switches", "input_blocks")
     peak = data["peak_kib"]
@@ -258,6 +260,8 @@ def read_round(line, path, index, cohort, programs):
         if (not isinstance(memory, dict) or memory.keys() != set(programs)
                 or any(n is not None and (not isolation.is_u64(n) or n == 0) for n in memory.values())):
             raise ValueError(f"Invalid isolated VmHWM readings at {path}")
+    elif "vmhwm_kib" in row:
+        raise ValueError(f"Unexpected isolated VmHWM readings at {path} round {index}")
     return row
 
 

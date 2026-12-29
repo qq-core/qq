@@ -51,8 +51,10 @@ class CoverageTest(TestCase):
         for index in range(count):
             samples = [dict(name=name, ns=1000000, peak_kib=800, involuntary_switches=0,
                             input_blocks=0, pages=100, resident=100) for name in order(programs, index)]
-            rows.append(dict(cohort=cohort, index=index, mode=mode, query="literal", cache="warm",
-                             samples=samples, vmhwm_kib=dict.fromkeys(programs, 900)))
+            row = dict(cohort=cohort, index=index, mode=mode, query="literal", cache="warm", samples=samples)
+            if index == 0:
+                row["vmhwm_kib"] = dict.fromkeys(programs, 900)
+            rows.append(row)
         return rows
 
     def test_resume_rejects_oversized_unselected_case(self):
