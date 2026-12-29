@@ -10,9 +10,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from test_report import NATIVE_AND_FLATE2, recorded
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from apps.gzip import isolation, measurements, run
 from apps.gzip.report import replay
+from apps.gzip.test_report import NATIVE_AND_FLATE2, recorded
 
 NS = 1_000_000_000
 
