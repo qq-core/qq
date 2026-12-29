@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check indexed closes under borrowed fixed arrays with no local cleanup."""
+"""Check borrowed storage across indexed closes and structural cleanup."""
 import argparse
 from collections import Counter
 from pathlib import Path
@@ -9,7 +9,48 @@ from test_scfg_cutover_gate import ROOT, check
 from scfg_test_args import matching_results, parse_compilers
 
 
+def structural_cases():
+    # The cleanup helper visits an owning field alongside a borrowed context.
+    head = """import std/vec
+struct Context: value uint
+Context.close(): value=0
+struct Live: context *Context,owned Context
+Live.close():
+ owned.close()
+"""
+    tail = """struct Base: rows Rows
+struct Wrapper: live Live,base Base
+Wrapper.close() uses alloc mem:
+ drop_val(&base)
+ live.close()
+attached(c *Context) Live: Live{context=c}
+wrap(c *Context) Wrapper: Wrapper{live=attached(c)}
+run() uses alloc mem:
+ c=Context{}
+ defer c.close()
+ use w=wrap(&c)
+"""
+    # Rows and the common vector consume two slots. The final vector in
+    # the 62nd node must reuse a completed visit at the exact limit.
+    for count in (62, 63):
+        nodes = "".join(f"struct Node{i}: items vec.Vec<uint>\n" for i in range(count))
+        fields = "".join(f" row{i} Node{i}\n" for i in range(count))
+        source = head + nodes + "struct Rows:\n" + fields + tail
+        yield f"shared_vector_{count}", source, 0 if count == 62 else source.count("\n")
+    groups = "struct Group: a,b,c,d,e,f,g vec.Vec<uint>\nstruct Rows: a,b,c,d,e,f,g,h Group\n"
+    source = head + groups + tail
+    yield "shared_group", source, 0
+    close = source.replace(" owned.close()", " context.close()\n owned.close()")
+    yield "close_context", close, close.count("\n")
+    cycle = head + "struct Link: next *Link\n" + groups.rstrip() + ",link *Link\n" + tail
+    cycle = cycle.replace("wrap(c *Context)", "wrap(c *Context,p *Link)").replace(
+        "Wrapper{live=attached(c)}", "Wrapper{live=attached(c) base=Base{rows=Rows{link=p}}}"
+    ).replace("run()", "run(p *Link)").replace("wrap(&c)", "wrap(&c,p)")
+    yield "recursive_link", cycle, cycle.count("\n")
+
+
 def cases():
+    yield from structural_cases()
     head = """struct Item: n uint
 Item.close(): n=0
 struct Group: items Item[2]

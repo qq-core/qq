@@ -4,6 +4,14 @@ use super::*;
 use super::super::summary::{call_invoke_args, call_store_edges, call_summary_in, closes_value, direct_call_id, resolved_call, InvokeArg};
 use super::super::args::actual_args;
 
+// Each owning child gets a bounded traversal. A type on the current
+// path has a slot but cannot prove a recursive visit to itself.
+struct InlineStorage {
+    types: [TyId; 64],
+    used: usize,
+    done: u64,
+}
+
 impl Walk<'_> {
     // Loading a pointer from an interior field redirects subsequent writes to other storage.
     pub(super) fn interior_result(&self, id: ExprId) -> bool {
@@ -36,23 +44,31 @@ impl Walk<'_> {
 
     // A child cleanup may delegate through a pointer even when its summary
     // has no resolved close. Keep the loan if it can reach another owner.
-    fn inline_storage(&self, ty: TyId, budget: &mut u8) -> bool {
-        if *budget == 0 || ty == self.c.types.error { return false; }
-        if !self.facts.escape(ty) { return true; }
-        *budget -= 1;
-        match *self.c.types.get(ty) {
+    fn inline_storage(&self, ty: TyId, seen: &mut InlineStorage) -> bool {
+        if ty == self.c.types.error { return false; }
+        let slot = seen.used;
+        if !self.facts.escape(ty) { return slot < seen.types.len(); }
+        if let Some(i) = seen.types[..slot].iter().rposition(|&t| t == ty) {
+            return seen.done & (1 << i) != 0;
+        }
+        if slot == seen.types.len() { return false; }
+        seen.types[slot] = ty;
+        seen.used += 1;
+        let ok = match *self.c.types.get(ty) {
             Ty::Str | Ty::Bytes => true,
-            Ty::Ptr { inner, .. } => !self.facts.owns(inner) && self.inline_storage(inner, budget),
+            Ty::Ptr { inner, .. } => !self.facts.owns(inner) && self.inline_storage(inner, seen),
             Ty::Struct(s) => {
                 if let Some((_, _, elem)) = self.c.vec_buf_elem(ty) {
                     // Retiring a vector with trivial elements only frees its own storage.
-                    return (elem != self.c.types.error && self.c.drops.known_trivial(elem))
-                        || self.inline_storage(elem, budget);
+                    (elem != self.c.types.error && self.c.drops.known_trivial(elem)) || self.inline_storage(elem, seen)
+                } else {
+                    self.c.types.structs[s.0 as usize].fields.iter().all(|f| self.inline_storage(f.ty, seen))
                 }
-                self.c.types.structs[s.0 as usize].fields.iter().all(|f| self.inline_storage(f.ty, budget))
             }
             _ => false,
-        }
+        };
+        if ok { seen.done |= 1 << slot; }
+        ok
     }
 
     // A structural drop takes the address of its storage. Only the child
@@ -70,7 +86,9 @@ impl Walk<'_> {
             _ => false,
         };
         direct && c.types.structs[s.0 as usize].fields.iter()
-            .all(|f| !self.facts.owns(f.ty) || self.inline_storage(f.ty, &mut 64))
+            .all(|f| !self.facts.owns(f.ty) || self.inline_storage(f.ty, &mut InlineStorage {
+                types: [f.ty; 64], used: 0, done: 0,
+            }))
     }
 
     fn scalar_storage(&self, mut id: ExprId) -> bool {
