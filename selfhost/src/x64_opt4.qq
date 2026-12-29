@@ -143,7 +143,9 @@ _try_rhs(g *XGen,lhs,rhs uint) bool uses alloc mem:
  code=x64_scalar.alu_code(op);if code==NO: return false
  v,k,narrow=bk_util.match_rot(sm,op,e.b,e.c,ty)
  if v!=NO:
-  x64_expr.emit_val(g,lhs,0);ld_loc(g,RCX,sm.einfo[v].r1,sm.einfo[v].ty)
+  rot_local,rot_ty=(sm.einfo[v].r1,sm.einfo[v].ty)
+  x64_expr.emit_val(g,lhs,0)
+  ld_loc(g,RCX,rot_local,rot_ty)
   if narrow: g.a.ror32_i(RCX,k) else: g.a.ror_i(RCX,k)
   return true
  c=const_u64(sm,e.c);leaf=e.b
@@ -155,10 +157,15 @@ _try_rhs(g *XGen,lhs,rhs uint) bool uses alloc mem:
   if c.v!=0: g.a.alu_ri(code,RCX,c.v as int)
   norm_reg(g,RCX,ty);return true
  r=pinned_read(g,e.c)
+ rhs_local uint=0
+ rhs_ty uint=0
  if r==0:
-  if t.a!=64||sm.ctx.exprs[e.c].kind!=EK_IDENT||sm.einfo[e.c].rk!=RK_LOCAL||!can_simple(sm,e.c,sm.einfo[e.c].ty): return false
+  if t.a!=64||sm.ctx.exprs[e.c].kind!=EK_IDENT: return false
+  rhs_info=sm.einfo[e.c]
+  if rhs_info.rk!=RK_LOCAL||!can_simple(sm,e.c,rhs_info.ty): return false
+  rhs_local,rhs_ty=(rhs_info.r1,rhs_info.ty)
  if !_load_rcx(g,lhs,e.b): return false
- if r==0 {r=R11;ld_loc(g,r,sm.einfo[e.c].r1,sm.einfo[e.c].ty)}
+ if r==0 {r=R11;ld_loc(g,r,rhs_local,rhs_ty)}
  emit_alu_reg(g,op,RCX,r,ty);true
 
 pkg try_bin_rhs_fast(g *XGen,op,lhs,rhs,cty uint) bool uses alloc mem:
