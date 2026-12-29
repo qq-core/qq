@@ -114,7 +114,7 @@ _push_node(sm *Sema, head uint, tmi uint) uint uses alloc:
 
 /// Registers module-level aliases plus selective (`: A, B`) and wildcard (`.*`) imports.
 reg_imports(sm *Sema) uses alloc mem:
- _collect_exports(sm)
+ reexport.collect(sm)
  nm = sm.ctx.mods.len
  sm.glob_head.grow_fill(nm, NO); sm.has_imp.reset_zeros(nm)
  for ai..sm.ctx.package_aliases.len:
@@ -440,48 +440,3 @@ collect_prelude_refs(ctx const *Ctx, m Mod, refs byte) uint:
   for j in imp.item_s..imp.item_s + imp.item_n:
    mask &= ~(prs.prelude_bit(ctx.imp_items[j].name) as uint)
  mask
-
-struct _Edge: target, next uint
-struct _Source: from, owner, decl uint
-
-// Only declarations seed the walk. A second path to a known name cannot
-// change the owner. Import validation reports conflicting definitions.
-_collect_exports(sm *Sema) uses alloc mem:
- ctx=sm.ctx; n=ctx.mods.len
- use heads=reexport.Index{}
- use edges=vec.new<_Edge>()
- for mi..n:
-  m=ctx.mods[mi]
-  for i in m.imp_s..m.imp_s+m.imp_n:
-   imp=ctx.imports[i]
-   if !imp.reexport || imp.kind!=IK_LIST: continue
-   source=resolve_imp_mod(sm,imp)
-   if source==NO: continue
-   if heads.mods.len==0: heads.prepare(n)
-   for j in imp.item_s..imp.item_s+imp.item_n:
-    nm=ctx.imp_items[j].name
-    if nm.len==0 || is_priv(nm): continue
-    prev=heads.mods[source].get(nm) ?? NO
-    heads.mods[source].set(nm,edges.len)
-    edges.push(_Edge{mi,prev})
- if edges.len==0: return
- sm.exports.prepare(n)
- use ready=vec.new<_Source>()
- for mi..n:
-  m=ctx.mods[mi]
-  for i in m.decl_s..m.decl_s+m.decl_n:
-   d=ctx.decls[i]
-   if d.kind==DK_TEST || (d.kind==DK_FN && ctx.fndecls[d.a].recv.len!=0) || is_priv(d.name): continue
-   _record(sm,mi,i,mi)
-   if !d.is_pkg && heads.mods[mi].has(d.name): ready.push(_Source{mi,mi,i})
- while entry=ready.pop():
-  cur=heads.mods[entry.from].get(ctx.decls[entry.decl].name) ?? NO
-  while cur!=NO:
-   edge=edges[cur]; cur=edge.next
-   if sm.exports.mods[edge.target].has(ctx.decls[entry.decl].name): continue
-   _record(sm,edge.target,entry.decl,entry.owner)
-   ready.push(_Source{edge.target,entry.owner,entry.decl})
-
-_record(sm *Sema,mi,decl,owner uint) uses alloc mem:
- tab=&sm.exports.mods[mi]
- tab.set(sm.ctx.decls[decl].name,owner)
