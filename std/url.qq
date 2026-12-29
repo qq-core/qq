@@ -220,7 +220,7 @@ decode(s str) str.Buf!badurl uses alloc:
 /// Appends the bytes from `decode(s)` to a separate buffer. On `badurl`, `dst` keeps its original contents.
 decode_into(s str,dst *str.Buf)!badurl uses alloc:
  start=dst.len;dst.push(s)
- off=str.index_of_byte(s,'%') else return
+ let off=str.index_of_byte(s,'%') else: return
  // Every decoded byte leaves two more bytes between the write and read cursors.
  a=dst[start+off..];i=0;o=0;n=a.len
  while i<n:
