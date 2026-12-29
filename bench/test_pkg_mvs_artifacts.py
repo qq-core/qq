@@ -60,7 +60,8 @@ def _check_file_registry_uri(project, package):
     project.config["QQ_REGISTRY"] = legacy_origin
     project.sync(obsolete="1.0.0")
     legacy_lock = project.lock.read_text(encoding="utf-8")
-    if f"{legacy_origin}#obsolete@" not in legacy_lock:
+    source = project.quoted_registry_source("obsolete")
+    if source not in legacy_lock:
         raise AssertionError(legacy_lock)
     legacy_sha = tomllib.loads(legacy_lock)["pkg"][0]["sha256"]
 
@@ -68,11 +69,11 @@ def _check_file_registry_uri(project, package):
     project.registry = project.registry.rename(canonical)
     legacy.mkdir()
     project.select("file-canonical", common="^1.0.0")
-    if project.config["QQ_REGISTRY"] != legacy_origin:
-        raise AssertionError("the canonical directory must share the legacy URL")
+    if project.config["QQ_REGISTRY"] != f"{project.base.as_uri()}/{legacy.name}":
+        raise AssertionError("the encoded directory name must match the literal legacy name")
     project.sync(common="1.0.0")
     canonical_lock = project.lock.read_bytes()
-    if f"file://{canonical.as_posix()}#common@".encode() not in canonical_lock:
+    if project.quoted_registry_source("common").encode() not in canonical_lock:
         raise AssertionError(canonical_lock)
     legacy.rmdir()
     canonical.rename(project.base / "offline-registry")
@@ -97,7 +98,8 @@ def _check_file_registry_uri(project, package):
     project.cmd("sync", "--locked", fail="drift:common")
     project.config["QQ_REGISTRY"] = canonical.as_uri()
     # Simulate an obsolete origin with spelling equal to the configured URI.
-    obsolete = legacy_lock.split("[[pkg]]", 1)[1].replace(legacy_origin, canonical.as_uri(), 1)
+    stale = json.dumps(f"registry:{canonical.as_uri()}#obsolete@1.0.0")
+    obsolete = legacy_lock.split("[[pkg]]", 1)[1].replace(source, stale, 1)
     project.lock.write_bytes(canonical_lock + ("\n[[pkg]]" + obsolete).encode())
     project.cmd("sync", "--locked", fail="lock_extra_packages")
     project.sync(common="1.0.0")

@@ -119,6 +119,10 @@ class Project:
             "QQ_STD": str(ROOT / "std"), "QQ_REGISTRY": self.registry.as_uri(),
         }
 
+    def quoted_registry_source(self, name, version=V):
+        # File registry locks use the filesystem spelling, including literal percent signs.
+        return json.dumps(f"registry:file://{self.registry.as_posix()}#{name}@{version}", ensure_ascii=False)
+
     def snapshot(self):
         return [(p.stat().st_mtime_ns, p.read_bytes()) if p.exists() else None for p in (self.doc, self.lock)]
 

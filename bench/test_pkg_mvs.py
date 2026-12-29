@@ -286,19 +286,21 @@ def locked(p):
 
 
 def metadata(p):
+    p.registry = p.registry.rename(p.base / "metadata registry")
     # A pinned release must satisfy both the source fragment and every saved edge.
     package(p.registry, "alpha", deps=["common@<2.0.0", "common@>=1.5.0", "common@<2.0.0"])
     p.select(alpha=V)
     p.sync(alpha=V, common="1.5.0")
     original = p.lock.read_text()
     edge = 'index_deps = ["common@<2.0.0", "common@>=1.5.0"]\n'
-    if edge not in original:
+    source = p.quoted_registry_source("common", "1.5.0")
+    if edge not in original or source not in original:
         raise AssertionError(original)
     for text, err in (
         (original.replace('version = "1.5.0"', 'version = "1.8.0"'), "lock_version_mismatch:common"),
         (original.replace("common@>=1.5.0", "common@>=1.8.0"), "lock_mvs_conflict:common"),
         (original.replace("common@>=1.5.0", "missing@>=1.5.0"), "lock_bad_index_deps"),
-        (original.replace(p.registry.as_uri() + "#common", "#common"), "lock_version_mismatch:common"),
+        (original.replace(source, '"registry:#common@1.5.0"'), "lock_version_mismatch:common"),
     ):
         p.lock.write_text(text)
         p.cmd("sync", "--locked", fail=err)
@@ -309,9 +311,7 @@ def metadata(p):
     p.lock.write_text(original.replace(edge, ""))
     p.cmd("sync", "--locked")
     p.check()
-    wrong = original.replace(edge, "").replace(
-        f"registry:{p.registry.as_uri()}#common@1.5.0", "path:common")
-    p.lock.write_text(wrong)
+    p.lock.write_text(original.replace(edge, "").replace(source, '"path:common"'))
     p.check("drift:common")
 
 
