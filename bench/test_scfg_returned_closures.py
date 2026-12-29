@@ -78,7 +78,8 @@ def main():
     parser.add_argument("--selfhost", type=Path, required=True)
     args = parser.parse_args()
     binaries = args.stage0.resolve(), args.selfhost.resolve()
-    assert not binaries[0].samefile(binaries[1]), "use distinct Stage 0 and Selfhost executables"
+    if binaries[0].samefile(binaries[1]):
+        parser.error("use distinct Stage 0 and Selfhost executables")
     count = 0
     failures = []
     with tempfile.TemporaryDirectory(prefix="scfg_returned_closures_") as folder:
