@@ -4,9 +4,11 @@ import mod_cache_codec as codec
 import query_cache: Counts
 import pool.*
 
-pkg save(dst *ast.Ctx,src const *ast.Ctx) uses alloc mem:
+pkg save(dst *ast.Ctx,src const *ast.Ctx) uses alloc mem: _append_prefix(dst,src,query_cache.counts(src))
+
+_append_prefix(dst *ast.Ctx,src const *ast.Ctx,hi Counts) uses alloc mem:
  for f in Counts.fields:
-  query_cache.append_range(f.ptr(dst),f.ptr(src),0,f.ptr(src).len)
+  query_cache.append_range(f.ptr(dst),f.ptr(src),0,f.get(hi))
 
 _same<T>(a,b const *T) bool:
  if T.kind=="struct":
@@ -63,20 +65,20 @@ pkg Parser.capture(ctx const *ast.Ctx,fi uint) uses alloc:
  mods.extend_slice(ctx.mods[..])
  for imp in ctx.imports: targets.push(imp.target)
 
-_parse_module(ctx *ast.Ctx,fi uint,name str) uint uses alloc mem io:
+_parse_module(ctx *ast.Ctx,fi uint) uint uses alloc mem io:
  use toks=vec.new<tok.Tok>()
  use ind=vec.new<uint>()
  use scratch=prs.scratch_new()
  lex.Lexer{=ctx file=fi out=&toks indents=&ind}.scan()
- prs.parse_module_with(ctx,name,fi,&toks,&scratch)
+ prs.parse_module_with(ctx,"",fi,&toks,&scratch)
 
 // Emission requires identical parser indices and source sites. Track
 // changed integers for the narrower typed scalar check.
-_same_native_parse(old const *ast.Ctx,name,source str,edits *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+_same_native_parse(old const *ast.Ctx,source str,edits *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
  use fresh=ast.ctx_new()
  fresh.quiet=true
  fresh.files.push(ast.File{src=source})
- mid=_parse_module(&fresh,0,name)
+ mid=_parse_module(&fresh,0)
  if fresh.errs!=0||mid!=0: return false
  if !mod_cache_offsets.normalize(old,&fresh,edits): return false
  for f in Counts.fields:
@@ -104,7 +106,7 @@ pkg preflight(ctx const *ast.Ctx,fi uint,text,blocked str,edits ?*mod_cache_scal
  use old=ast.ctx_new()
  old.quiet=true
  old.files.push(ast.File{src=text})
- prev=_parse_module(&old,0,ctx.mods[fi].name)
+ prev=_parse_module(&old,0)
  if old.errs!=0||prev>=old.mods.len: return false
  inferred=blocked.len!=0
  if inferred&&old.fndecls.len!=blocked.len: return false
@@ -119,23 +121,25 @@ pkg preflight(ctx const *ast.Ctx,fi uint,text,blocked str,edits ?*mod_cache_scal
    fa=old.fndecls[da.a]
    fb=ctx.fndecls[db.a]
    if !serve_inc_ast.same_stmts(&old,ctx,fa.body_s,fa.body_n,fb.body_s,fb.body_n): return false
- if e=edits: return _same_native_parse(&old,b.name,ctx.files[fi].src,e)
+ if e=edits: return _same_native_parse(&old,ctx.files[fi].src,e)
  true
 
-_parse(ctx *ast.Ctx,mid uint,m ast.Mod,targets const *Vec<uint>) bool uses alloc mem io:
- ix=_parse_module(ctx,mid,m.name)
+_parse(ctx *ast.Ctx,mid,first,count uint,targets const *Vec<uint>) bool uses alloc mem io:
+ // The caller retains the loaded module record, including its name.
+ ix=_parse_module(ctx,mid)
  if ctx.errs!=0||ix>=ctx.mods.len: return false
  old=ctx.mods[ix]
- if old.imp_s!=m.imp_s||old.imp_n!=m.imp_n: return false
- for i in m.imp_s..m.imp_s+m.imp_n: ctx.imports[i].target=targets[i]
+ if old.imp_s!=first||old.imp_n!=count: return false
+ for i in first..first+count: ctx.imports[i].target=targets[i]
  true
 
 Parser._suffix(ctx *ast.Ctx,mid uint,lo Counts) bool uses alloc mem io:
  ctx.mods.truncate(mid)
  for f in Counts.fields: f.ptr(ctx).truncate(f.get(lo))
  for i in mid..mods.len:
-  if !_parse(ctx,i,mods[i],&targets): return false
-  ctx.mods[i]=mods[i]
+  if !_parse(ctx,i,mods[i].imp_s,mods[i].imp_n,&targets): return false
+ ctx.mods.truncate(mid)
+ query_cache.append_range(&ctx.mods,&mods,mid,mods.len)
  true
 
 pkg Parser.recover(ctx *ast.Ctx) uses alloc mem io:
@@ -160,9 +164,8 @@ pkg Parser.replace(ctx *ast.Ctx,lo,hi,loaded Counts,text str) bool uses alloc me
  if !_same(&hi,&loaded): return _suffix(ctx,file,lo)
  prefix.quiet=true
  prefix.files.extend_slice(ctx.files[..])
- for f in Counts.fields:
-  query_cache.append_range(f.ptr(&prefix),f.ptr(ctx),0,f.get(lo))
- if !_parse(&prefix,file,ctx.mods[file],&targets): return false
+ _append_prefix(&prefix,ctx,lo)
+ if !_parse(&prefix,file,ctx.mods[file].imp_s,ctx.mods[file].imp_n,&targets): return false
  for f in Counts.fields:
   if f.ptr(&prefix).len!=f.get(hi): return false
   for i in f.get(lo)..f.get(hi): (*f.ptr(ctx))[i]=(*f.ptr(&prefix))[i]
