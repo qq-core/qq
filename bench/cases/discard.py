@@ -146,6 +146,13 @@ main() uses alloc state:
  assert(trace==312&&count==3)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
     _check("discard_effect", "mk() Leaf: Leaf{1}\nf() uses io: _=mk()\n", "err:E105"),
+    _check("discard_enum_invalidation", """enum Flag: Red Green
+Flag.close() uses state: trace++
+f() uses state:
+ p=&trace
+ _=Flag.Red
+ _=*p
+""", "err:E130", must_contain=("use of 'p' invalidated by mutation of 'trace'",)),
     _check("discard_defer_effect", "f(): defer Leaf{1}\n", "err:E105"),
     _check("discard_reuse", "f() uses state:\n x=Leaf{1}\n _=x\n _=x.n\n", "err:E123"),
     _check("discard_use", "f() uses state:\n use x=Leaf{1}\n _=x\n", "err:E123"),

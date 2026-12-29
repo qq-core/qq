@@ -35,18 +35,21 @@ _safety_expr(sc *SCtx,id uint,st *State,dest byte,projected,transient,storage_pr
  if k in EK_IF,EK_MATCH,EK_TRUST: return view_coerce.safety_block_expr(sc,id,st,dest)
  ret_pos=dest==drop_live.DEST_RET;consume=drop_live.dest_takes(dest);if ret_pos: safety_index.check_stored_ret(sc,id)
  sm=sc.sm;ctx=sm.ctx;ex=&ctx.exprs[id]
+ ea=ex.a;eb=ex.b;ec=ex.c
+ fi=ex.file;ln=ex.line;col=ex.col
+ esc=false
  if k == EK_IDENT:
-  ei = &sm.einfo[id]; rk = ei.rk; ety = ei.ty; esc = false
+  ei=&sm.einfo[id];rk=ei.rk;ety=ei.ty
   if rk in RK_LOCAL,RK_SELF:
    v = if rk == RK_SELF: sc.self_vid else: ei.r1; fl byte = 0
    if v < st.flags.len:
     fl = st.flags[v]
     if (fl & (FL_CLOSED | FL_MOVED)) != 0:
-     fi = ex.file; ln = ex.line; col = ex.col; nm = ex.s
+     nm=ex.s
      if (fl & FL_CLOSED) != 0: emit_e123(sc, id, fi, ln, col, trust { pool.join3(&ctx.sp, "use of closed/freed variable '", nm, "'") })
      else: emit_e123(sc, id, fi, ln, col, trust { pool.join3(&ctx.sp, "use of moved owning value '", nm, "'") })
     elif v < st.inv_own.len && st.inv_own[v].own != NO:
-     fi = ex.file; ln = ex.line; col = ex.col; nm = ex.s; inv = st.inv_own[v]
+     nm=ex.s;inv=st.inv_own[v]
      msg = safety_names.stale_use_msg(sc,inv.reported,nm)
      emit_e130(sc, id, fi, ln, col, msg, inv.mutation, v)
    if consume&&sc.sum.is_move_ty(sc.sm,ety)&&!view_coerce.ret_owner_view(sc,id,ret_pos): safety.consume_place(sc,id,st)
@@ -71,18 +74,16 @@ _safety_expr(sc *SCtx,id uint,st *State,dest byte,projected,transient,storage_pr
    if consume&&sc.sum.is_move_ty(sc.sm,ety)&&!view_coerce.ret_owner_view(sc,id,ret_pos): safety.consume_place(sc,id,st)
   elif rk == RK_GLOBAL:
    if consume&&sc.sum.is_move_ty(sc.sm,ety)&&!view_coerce.ret_owner_view(sc,id,ret_pos): safety.consume_place(sc,id,st)
-  if discard: drop_live.invalidate_temp(sc,st,id)
-  if ret_pos: safety_projection.check_return(sc,st,id,esc)
-  return esc
- if k == EK_FIELD:
+ elif k==EK_FIELD:
   if !projected && dest!=drop_live.DEST_PLACE: drop_projection.plan_deref(sc,id)
-  ea = sm.ctx.exprs[id].a; temporary=drop_projection.plan_projection(sc,id,ea,dest); is_ptr_f = ex.s.len == 3 && ex.s == "ptr"; id_ty = sm.einfo[id].ty
+  temporary=drop_projection.plan_projection(sc,id,ea,dest)
+  is_ptr_f=ex.s.len==3&&ex.s=="ptr";id_ty=sm.einfo[id].ty
   itf = if id_ty < sm.ty_flags.len: sm.ty_flags[id_ty] else: 0
   be = false; done = false
   if st.inv_own.len > 0 && !is_ptr_f && sm.einfo[id].rk==RK_FIELD && (itf & 1) == 0:
    eaty = sm.einfo[ea].ty
    if !(eaty < sm.ty_flags.len && sm.is_ptr(eaty)) && can_skip_e130(sm, ea):
-    fi = ex.file; ln = ex.line; col = ex.col; vp = safety_borrow.extract_var_path(sc, ea)
+    vp=safety_borrow.extract_var_path(sc,ea)
     // A scalar field still reads a borrowed owning payload.
     if vp.ok && !safety_index.readonly_payload(sc,vp.vid):
      cur = ea; d_ = 0
@@ -112,10 +113,7 @@ _safety_expr(sc *SCtx,id uint,st *State,dest byte,projected,transient,storage_pr
   if st.intra_i.len > 0 && dest != drop_live.DEST_PLACE && !(sm.einfo[id].rk == RK_FIELD && !is_ptr_f && (itf & 1) == 0 && sm.vec_buf_elem(sm.einfo[ea].ty) != NO) && !(projected && sm.vec_buf_elem(id_ty) != NO): safety_intra.check_read(sc, id, st)
   if consume && sc.sum.is_move_ty(sm, id_ty) && !view_coerce.ret_owner_view(sc, id, ret_pos): safety.consume_place(sc, id, st, ret_pos)
   esc = (be && (is_ptr_f || (itf & 1) != 0 || arr_ref || storage_proj || (sm.einfo[id].rk in RK_METHOD,RK_IFACE_CALL))) || (arr_ref && (local_root_vid(sm, id) != NO || safety_path.with_copy_root(sc, id) || safety_projection.array_call_storage(sm,id))) || (sm.einfo[id].rk == RK_FIELD && safety_borrow.owning_field_view(sc, id, sm.einfo[id].r1) && !sm.is_ptr(sm.einfo[ea].ty) && safety_borrow.local_owning_root(sc, ea))
-  if ret_pos: safety_projection.check_return(sc,st,id,esc)
-  return esc
- ea = ex.a; eb = ex.b; ec = ex.c; fi = ex.file; ln = ex.line; col = ex.col; esc = false
- if k == EK_BINARY: esc = view_coerce.safety_binary(sc, id, ea, eb, ec, st)
+ elif k==EK_BINARY: esc=view_coerce.safety_binary(sc,id,ea,eb,ec,st)
  elif k==EK_CALL: esc=_safety_call(sc,id,st,!transient && !drop_live.dest_discards(dest)) || safety_projection.array_call_storage(sm,id)
  elif k == EK_ADDROF:
   drop_projection.check_addrof_temp(sc, id, ea)
