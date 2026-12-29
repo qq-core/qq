@@ -206,8 +206,9 @@ def byte_sinks(binaries, folder):
     for name, source, conflict in _cases():
         path = folder / "io.qq" if name == "user" else sdk / f"reader_{name}.qq"
         path.write_text(source)
-        first, second = (run(binary, path) for binary in binaries)
-        if first != second or first[1] != expected_sites(source, conflict):
-            raise AssertionError((name, first[1], second[1], expected_sites(source, conflict)))
+        reports = [run(binary, path) for binary in binaries]
+        expected = expected_sites(source, conflict)
+        if reports[0][1] != expected or any(report != reports[0] for report in reports[1:]):
+            raise AssertionError((name, [report[1] for report in reports], expected))
         count += 1
     return count

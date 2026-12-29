@@ -473,11 +473,11 @@ def main():
     else:
         from test_scfg_e132_byte_sink import byte_sinks, expected_sites
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
+    parser.add_argument("--stage0", type=Path, help="also require parity with this Stage 0 compiler")
     parser.add_argument("--selfhost", required=True, type=Path)
     args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if binaries[0].samefile(binaries[1]):
+    binaries = tuple(path.resolve() for path in (args.stage0, args.selfhost) if path is not None)
+    if len(binaries) == 2 and binaries[0].samefile(binaries[1]):
         parser.error("Stage 0 and Selfhost must be distinct executables")
     (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="scfg_e132_", dir=ROOT / "target") as folder:
@@ -486,13 +486,13 @@ def main():
             total += 1
             path = Path(folder) / f"{name}.qq"
             path.write_text(source)
-            first, second = (check(binary, path) for binary in binaries)
+            reports = [check(binary, path) for binary in binaries]
             expected = Counter(expected_sites(source, conflict))
-            if first != second or first[1] or first[0] != expected:
-                print("FAIL", name, first[:2], second[:2], "expected", expected)
+            if reports[0][:2] != (expected, 0) or any(report != reports[0] for report in reports[1:]):
+                print("FAIL", name, *(report[:2] for report in reports), "expected", expected)
                 continue
             passed += 1
-    print(f"Call field paths passed {passed}/{total} paired cases")
+    print(f"Call field paths passed {passed}/{total} {'paired' if args.stage0 else 'Selfhost'} cases")
     return int(passed != total)
 
 
