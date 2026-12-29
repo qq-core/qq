@@ -13,23 +13,18 @@ from direct_host import verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-windows"
-POSIX = """main() int uses io:
- if mkdir("made/child")!=0: return 1
- if mkdir("made/child")!=0: return 2
- if mkdir("block") != 0: return 3
- if mkdir("block/child")==0: return 4
- if mkdir("")==0: return 5
- 0
-"""
-WINDOWS = """main() int uses io:
+SOURCE = """main() int uses io:
  if mkdir("made")!=0: return 1
- if mkdir("made")>=0: return 2
- if mkdir("block")>=0: return 3
- if mkdir("absent/child")>=0: return 4
- if mkdir("made/child")!=0: return 5
- if mkdir("")>=0: return 6
- if mkdir(arg(1))!=0: return 7
- if mkdir(arg(1))>=0: return 8
+ if mkdir("made")!=-1: return 2
+ if mkdir("block")!=-1: return 3
+ if mkdir("block/child")!=-1: return 4
+ if mkdir("absent/child")!=-1: return 5
+ if mkdir("made/child")!=0: return 6
+ if mkdir("made/child")!=-1: return 7
+ if mkdir("")!=-1: return 8
+ if args_len()>1:
+  if mkdir(arg(1))!=0: return 9
+  if mkdir(arg(1))!=-1: return 10
  0
 """
 
@@ -68,7 +63,7 @@ def long_case(case, runner):
 def exercise(args, root, cc, windows, runner=()):
     suffix = ".exe" if windows else ".out"
     source = root / ("windows.qq" if windows else "posix.qq")
-    source.write_text(WINDOWS if windows else POSIX, encoding="ascii")
+    source.write_text(SOURCE, encoding="ascii")
     settings = dict(os.environ, QQ_STD=str(args.std.resolve()), QQ_NO_CACHE="1")
     if runner:
         settings.update(WINEDEBUG="-all", WINEARCH="win64")
