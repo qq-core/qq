@@ -28,6 +28,25 @@ main():
  assert(same("a\x00b",a,b,"a\x00b"))
  assert(("a" in "x","a")&&!("" in "a","b"))
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("compare_views_bulk", "arith", "run", "pass", """same(a,b const []byte) bool: a==b
+
+main():
+ left byte[165]
+ right byte[169]
+ for i..162:
+  v byte=i&127
+  left[i+1]=v
+  right[i+3]=v
+ for n..161:
+  assert(same(left[1..1+n],right[3..3+n]))
+  assert(same(left[1..1+n],left[1..1+n]))
+  assert(!same(left[1..1+n],right[3..4+n]))
+  for i..n:
+   pos=i+3
+   right[pos]^=0x80
+   assert(!same(left[1..1+n],right[3..3+n]))
+   right[pos]^=0x80
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
     Case("compare_buffer", "arith", "run", "pass", """import std/str
 left(s str) bool uses alloc { b=str.buf_from("ab"); b==s }
 right(s str) bool uses alloc { b=str.buf_from("ab"); s!=b }

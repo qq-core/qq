@@ -174,7 +174,13 @@ emit_memzero_fast(a *Asm) uint uses alloc:
  a.store(R10, 0, RAX, 1)
  a.patch_here(jd1); a.ret_(); p
 
-// Standard ABI (a0..a3). Uses ONLY {RAX, R8, R9, R10, R11, XMM0, XMM1} (100% Win64 & SysV safe).
+_str_eq_lane(a *Asm,x,y uint,off int) uses alloc:
+ ld_dqu(a,x,R10,off);ld_dqu(a,y,R11,off);pcmpeqb(a,x,y)
+
+_str_eq_miss(a *Asm) uint uses alloc:
+ pmovmskb(a,R8,0);a.cmp_i(R8,0xffff);a.jcc_rel32(CC_NE)
+
+// SysV and Win64. Clobbers only RAX, R8..R11 and XMM0..XMM3.
 emit_str_eq_fast(a *Asm, is_win bool) uint uses alloc:
  p = a.pos()
  a0 = x64_rt_linux.arg_reg(is_win, 0); a1 = x64_rt_linux.arg_reg(is_win, 1)
@@ -184,15 +190,23 @@ emit_str_eq_fast(a *Asm, is_win bool) uint uses alloc:
  a.cmp(a0, a2); je1 = a.jcc_rel32(CC_E)
  a.mov_rr(R10, a0); a.mov_rr(R11, a2); a.mov_rr(RAX, a1)
  a.cmp_i(RAX, 16); j_lt16 = a.jcc_rel32(CC_B)
- lp16 = a.pos()
- ld_dqu(a, 0, R10, 0); ld_dqu(a, 1, R11, 0); pcmpeqb(a, 0, 1); pmovmskb(a, R8, 0)
- a.cmp_i(R8, 0xffff); jn1 = a.jcc_rel32(CC_NE)
- a.add_i(R10, 16); a.add_i(R11, 16); a.sub_i(RAX, 16)
- a.cmp_i(RAX, 16); a.jcc_pos(CC_AE, lp16)
- a.test_(RAX, RAX); je2 = a.jcc_rel32(CC_E)
- a.add(R10, RAX); a.add(R11, RAX)
- ld_dqu(a, 0, R10, -16); ld_dqu(a, 1, R11, -16); pcmpeqb(a, 0, 1); pmovmskb(a, R8, 0)
- a.cmp_i(R8, 0xffff); jn2 = a.jcc_rel32(CC_NE)
+ // Check the first lane before taking the bulk path.
+ _str_eq_lane(a,0,1,0);jn1=_str_eq_miss(a)
+ a.sub_i(RAX,48);j_short=a.jcc_rel32(CC_B)
+ bulk=a.pos()
+ _str_eq_lane(a,0,1,16);_str_eq_lane(a,2,3,32);pand(a,0,2)
+ jn_bulk=_str_eq_miss(a)
+ a.add_i(R10,32);a.add_i(R11,32);a.sub_i(RAX,32);a.jcc_pos(CC_AE,bulk)
+ a.patch_here(j_short)
+ // RAX becomes the offset of the last lane. Zero means the first lane is enough.
+ a.add_i(RAX,32);je2=a.jcc_rel32(CC_E)
+ // The first lane matches. Check the middle only when more than 32 bytes remain.
+ a.cmp_i(RAX,16);j_tail=a.jcc_rel32(CC_BE)
+ _str_eq_lane(a,0,1,16);jn16=_str_eq_miss(a)
+ a.patch_here(j_tail)
+ x64_simd_enc.ld_ups_idx(a,0,R10,RAX,0,0)
+ x64_simd_enc.ld_ups_idx(a,1,R11,RAX,0,0)
+ pcmpeqb(a,0,1);jn2=_str_eq_miss(a)
  je3 = a.jmp_rel32()
  a.patch_here(j_lt16)
  a.cmp_i(RAX, 8); j_lt8 = a.jcc_rel32(CC_B)
@@ -213,6 +227,7 @@ emit_str_eq_fast(a *Asm, is_win bool) uint uses alloc:
  a.load(R8, R10, 0, 1); a.load(R9, R11, 0, 1); a.cmp(R8, R9); jn9 = a.jcc_rel32(CC_NE)
  a.patch_here(je0); a.patch_here(je1); a.patch_here(je2); a.patch_here(je3); a.patch_here(je4); a.patch_here(je5); a.patch_here(je6)
  a.mov_ri64(RAX, 1); a.ret_()
+ a.patch_here(jn_bulk);a.patch_here(jn16)
  a.patch_here(jn0); a.patch_here(jn1); a.patch_here(jn2); a.patch_here(jn3); a.patch_here(jn4); a.patch_here(jn5); a.patch_here(jn6); a.patch_here(jn7); a.patch_here(jn8); a.patch_here(jn9)
  a.mov_ri64(RAX, 0); a.ret_(); p
 
