@@ -126,17 +126,26 @@ pkg ty(g *CGen, id uint) str uses alloc mem:
 
 // C headers can define object-like macros with the same spelling as a
 // member. Only these declarations need the original identifier tokens.
-_macro(g *CGen, name str, save bool):
- if name == "defined": return
- w(g, if save: "#pragma push_macro(\"" else: "#pragma pop_macro(\"")
- w(g, name); w(g, "\")\n")
- if save { w(g, "#undef "); w(g, name); wb(g, '\n') }
+_write_macro(out *Buf,name str,save bool):
+ if name=="defined": return
+ bf_w(out,if save: "#pragma push_macro(\"" else: "#pragma pop_macro(\"")
+ bf_w(out,name);bf_w(out,"\")\n")
+ if save {bf_w(out,"#undef ");bf_w(out,name);bf_b(out,'\n')}
 
-pkg declare_opaque(g *CGen, sid uint):
- nm = g.sm.structs[sid].name
- _macro(g,nm,true)
- w(g,"typedef struct "); w(g,nm); w(g," qqs_"); wu(g,sid); w(g,";\n")
- _macro(g,nm,false)
+_macro(g *CGen,name str,save bool): _write_macro(&g.out,name,save)
+
+_write_opaque(out *Buf,name str,sid uint):
+ _write_macro(out,name,true)
+ bf_w(out,"typedef struct ")
+ bf_w(out,name)
+ bf_w(out," qqs_")
+ bf_u(out,sid)
+ bf_w(out,";\n")
+ _write_macro(out,name,false)
+
+_declare_opaque(out *Buf,sm const *Sema,sid uint): _write_opaque(out,sm.structs[sid].name,sid)
+
+pkg declare_opaque(g *CGen,sid uint): _declare_opaque(&g.out,g.sm,sid)
 
 pkg declare(g *CGen) uses alloc mem:
  for sid..g.abi.len:
