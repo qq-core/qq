@@ -71,6 +71,14 @@ test "gzip verifier resumes inside one dynamic block through multiple output flu
  r=_Source{data=pair.as_str() limit=13}
  n,size=gzip.verify(&r,393216)?
  assert(n==2&&size==393216&&_verify(pair,393215)==2)
+ // Change the dynamic tree to emit 'B', switch to fixed, then return to the first tree.
+ // Enough following input keeps paired decoding active across the drains and the tree changes.
+ other=str.buf_from(s[..10])
+ other.push("\xed\xc1\x31\x01\x00\x00\x00\xc2\xa0\x6e\xeb\x1f\xca\xd3\x12\x40\x01")
+ other.push(zeros);other.push("\xc0\x0d\xc9\x01\xe4\x55\x00\x00\x03\x00")
+ pair.push(other);pair.push(_SINGLE_MEMBER);pair.push(s)
+ tail=str.repeat(_SINGLE_EMPTY,410);pair.push(tail)
+ assert(_verify(pair,786436)==0)
 
 test "gzip verifier preserves partial literal bits at input refill and then aligns a stored block":
  // A non-final fixed block coding 65536 literals 'A' at a three-bit offset, then stored "xyz".

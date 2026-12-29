@@ -30,7 +30,14 @@ BR._refill():
 BR._fill(need uint) bool {if bits<need: _refill();bits>=need}
 BR._rewind_bytes() {nb=bits>>3;pos=if pos>=nb: pos-nb else: 0;buf=0;bits=0}
 
-struct HT: fast []u32,cnt []uint,sym []half
+// The literal table owns paired entries for the current literal and distance trees.
+struct HT: fast []u32,cnt []uint,sym []half,_pairs vec.Vec<uint>,_paired bool
+
+HT.close() uses alloc: _pairs.close()
+
+HT._restore(table vec.Vec<uint>) uses alloc:
+ _pairs.close();_pairs=table
+
 pkg table(fast []u32,cnt []uint,sym []half) HT: HT{=fast =cnt =sym}
 
 _huff_build(lens const []byte,allow_single,allow_empty bool,ht *HT,bits,kind uint) bool:
@@ -143,14 +150,13 @@ _inflate_fast<T>(br *BR,ob []byte,olen_p *uint,out_start uint,lfast const []T,ds
   bits=bb;bb>>=e;bn-=e&63
   dist=huff.match_dist(e,bits);mlen=(e>>32)&511
   if (e>>32)==0:
-   next=lfast[bb&huff.FMASK] as uint
-   after=bb>>next
-   if (e&huff.LIT&next)!=0:
-    ob[olen]=(e>>8) as byte;ob[olen+1]=(next>>8) as byte
-    bb=after;bn-=next&63;olen+=2;continue
    if (e&huff.LIT)!=0:
+    next=lfast[bb&huff.FMASK] as uint
     ob[olen]=(e>>8) as byte;olen++
-    e=next;bits=bb;bb=after;bn-=e&63
+    e=next;bits=bb
+    bb>>=e;bn-=e&63
+    if (e&huff.LIT)!=0:
+     ob[olen]=(e>>8) as byte;olen++;continue
    if (e&huff.LEN)==0:
     if e!=0: status=_OK
     break
@@ -183,19 +189,23 @@ _inflate_fast<T>(br *BR,ob []byte,olen_p *uint,out_start uint,lfast const []T,ds
   if bn<huff.PAIR_BITS: break
  *olen_p=olen;br.buf=bb;br.bits=bn;br.pos=bp;status
 
-_inflate_huff(br *BR,out *str.Buf,start,lim uint,lit,dst const *HT,b const *Blocks,stream,eof bool) uint uses alloc:
- lfast const []u32=lit.fast;dfast const []u32=dst.fast
- if lfast.len<huff.FSIZE||dfast.len<huff.DSIZE: return _EBAD
- table=vec.new<uint>()
+_inflate_huff(br *BR,out *str.Buf,start,lim uint,lit *HT,dst const *HT,b const *Blocks,stream,eof bool) uint uses alloc:
  bend=br.s.len;cap_lim=lim+_SLACK;cap_lim max=lim
  window=b.window;if window==0: window=32768
- wide=b.wide&&bend-br.pos>=_WIDE_MIN
+ wide=b.wide&&(lit._paired||bend-br.pos>=_WIDE_MIN)&&out.len<=lim&&lim-out.len>=_ROOM
+ table=if wide: lit._pairs.take() else: vec.new<uint>()
+ defer: if wide: lit._restore(table.take())
+ lfast const []u32=lit.fast;dfast const []u32=dst.fast
+ if lfast.len<huff.FSIZE||dfast.len<huff.DSIZE: return _EBAD
+ if wide&&table.len==0: table=vec.zeros<uint>(huff.PAIR_SIZE+huff.PAD)
  while true:
   olen=out.len
   if br.bits>=huff.PAIR_BITS&&br.pos<=bend&&bend-br.pos>=8&&olen<=lim&&lim-olen>=_ROOM:
    out.reserve(_RESERVE)
    cap=out.cap;cap min=cap_lim
-   if wide&&table.len==0: table=huff.pair_table(lfast,dfast)
+   if wide&&!lit._paired:
+    if !huff.pair_table(lfast,dfast,table[..]): return _EBAD
+    lit._paired=true
    // Copies may use reserved slack. Only the decoded prefix is published.
    rc=trust {
     if table.len==0: _inflate_fast<u32>(br,out.ptr[..cap],&out.len,start,lfast,dst,window)
@@ -273,6 +283,8 @@ pkg inflate_chunk(s str,pos_p *uint,out *str.Buf,max_out uint,lit,dst *HT,state 
     continue
    else:
     state.wide=state.small_blocks<2&&sn-br.pos>=_WIDE_MIN
+    // Refills and consecutive fixed blocks reuse both trees. Rebuilding either invalidates the pair table.
+    if btype==2||!state.fixed: lit._paired=false
     if btype==2:
      state.fixed=false
      if !_build_dyn(&br,lit,dst,&state.wide):

@@ -1,7 +1,6 @@
 /// Compact and paired Huffman entries for RFC 1951 DEFLATE decoding.
 
 import std/mem
-import std/vec
 
 pkg const FBITS=10
 pkg const FSIZE=1<<FBITS
@@ -47,10 +46,8 @@ pkg valid_length(n uint) bool: n-3<=255
 
 // A wide entry packs a distance below a decoded length at bit 32. High word zero selects
 // the compact decoder. A literal has length one, distance zero and its byte at bit 48.
-pkg pair_table(root,df const []u32) vec.Vec<uint> uses alloc:
- if root.len<FSIZE||df.len<DSIZE: return vec.new<uint>()
- table=vec.zeros<uint>(PAIR_SIZE+PAD)
- lf=table[..]
+pkg pair_table(root,df const []u32,lf []uint) bool:
+ if root.len<FSIZE||df.len<DSIZE||lf.len<PAIR_SIZE+PAD: return false
  for i..FSIZE:
   e=root[i] as uint;n=e&63
   if (e&LEN)==0||n>FBITS:
@@ -58,7 +55,7 @@ pkg pair_table(root,df const []u32) vec.Vec<uint> uses alloc:
    for r..(PAIR_SIZE>>FBITS): lf[i+r*FSIZE]=ent
    continue
   length=match_len(e,i)
-  if !valid_length(length): return vec.new<uint>()
+  if !valid_length(length): return false
   // Shift both distance offsets past the length. Each sum fits in six bits.
   add=n|(n<<6)|(length<<32)
   for r..(PAIR_SIZE>>FBITS):
@@ -67,7 +64,7 @@ pkg pair_table(root,df const []u32) vec.Vec<uint> uses alloc:
    // Only the distance code must fit. Its extra bits still come from the bit buffer.
    joined=de+add
    lf[j]=if de!=0&&end<=PAIR_BITS: joined else: e
- table
+ true
 
 // Longer codes produce the same entries as the tables. Invalid codes return zero.
 pkg long(buf uint,cnt const []uint,sym const []half,distance bool) uint:
