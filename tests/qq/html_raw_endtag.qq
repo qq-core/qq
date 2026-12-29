@@ -12,15 +12,15 @@ test "raw end tags consume quoted delimiters and embedded false end tags":
     src.push("<p>end</p>"); h=html.parse(src.as_str()); p=start
     assert(h.raw(&p,canonical)=="one &amp; <b>"&&p==stop)
     p=0; b=str.buf_new(); b.push("prefix ")
-    t=h.next(&p,&b) else { assert(false); return }
+    let t=h.next(&p,&b) else: assert(false)
     if mode<2:
      assert(t.name==name&&p==start)
-     end=h.next(&p,&b) else { assert(false); return }
+     let end=h.next(&p,&b) else: assert(false)
      assert(end.name=="p"&&b.as_str()=="prefix one & <b>")
      p=start; assert(h.text(&p,canonical,&b)=="one & <b>"&&p==stop)
     else: assert(t.name=="p"&&b.as_str()=="prefix ")
     p=stop; b.clear()
-    next=h.next(&p,&b) else { assert(false); return }
+    let next=h.next(&p,&b) else: assert(false)
     assert(next.name=="p"&&b.len==0&&h.text(&p,"p",&b)=="end"&&p==src.len)
 
 test "unfinished quoted end tags consume to EOF consistently":
@@ -32,7 +32,7 @@ test "unfinished quoted end tags consume to EOF consistently":
    assert(h.raw(&p,name)=="one &amp; <b>"&&p==src.len)
    p=0; tag=h.next(&p,&b)
    if mode<2:
-    t=tag else { assert(false); return }
+    let t=tag else: assert(false)
     assert(t.name==name&&h.next(&p,&b)==none&&b.as_str()=="one & <b>")
     p=start; assert(h.text(&p,name,&b)=="one & <b>"&&p==src.len)
    else: assert(tag==none&&p==src.len&&b.len==0)
@@ -45,7 +45,7 @@ test "quotes and equals inside raw end-tag names and unquoted values stay litera
    use src=str.buf_from(f"one</{name} {attrs}>"); stop=src.len
    src.push("<p>end</p>"); h=html.parse(src.as_str()); p=0; b=str.buf_new()
    assert(h.raw(&p,name)=="one"&&p==stop)
-   t=h.next(&p,&b) else { assert(false); return }
+   let t=h.next(&p,&b) else: assert(false)
    assert(t.name=="p"&&b.len==0)
 
 
@@ -56,7 +56,7 @@ test "raw end-tag scan blocks preserve delimiter ordering":
    use src=str.buf_from(f"one</title {gap.as_str()}{attrs}>"); stop=src.len
    src.push("<p>end</p>"); h=html.parse(src.as_str()); p=0; b=str.buf_new()
    assert(h.raw(&p,"title")=="one"&&p==stop)
-   t=h.next(&p,&b) else { assert(false); return }
+   let t=h.next(&p,&b) else: assert(false)
    assert(t.name=="p"&&b.len==0)
 
 test "script double-escaped end tags stay inside the raw element":
@@ -64,8 +64,8 @@ test "script double-escaped end tags stay inside the raw element":
  h=html.parse(src); p="<script>".len
  raw=h.raw(&p,"script")
  assert(raw=="<!--<script>inner</script><p>outer</p>"&&src[p..]=="<span>ok</span>")
- p=0; first=h.next(&p) else { assert(false); return }
- after=h.next(&p) else { assert(false); return }
+ p=0;let first=h.next(&p) else: assert(false)
+ let after=h.next(&p) else: assert(false)
  assert(first.name=="span"&&after.name=="/span"&&h.next(&p)==none)
  for case in [
   ("<!--escaped</script><p>","<!--escaped"),

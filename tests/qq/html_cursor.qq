@@ -10,22 +10,22 @@ test "HTML cursor preserves pending RCDATA across a copy":
    s.push(f"one &amp; <b>literal</b></{name}><p>after</p>")
    page=html.parse(s.as_str())
    c=scan.new()
-   t=c.next(page) else {assert(false);return}
+   let t=c.next(page) else: assert(false)
    assert(t.name==name&&t.raw==attrs&&c.offset()==body)
    if mode==0&&attrs==" a=\"> x=\" b=y\"": assert(t.attr("a")=="> x="&&t.attr("b")=="y\"")
    saved=c
    other=html.parse(s.as_str());b=str.buf_from("prefix ")
-   after=c.next(other,&b) else {assert(false);return}
+   let after=c.next(other,&b) else: assert(false)
    assert(after.name=="p"&&b.as_str()=="prefix one & <b>literal</b>")
    assert(c.text(other,"p",&b)=="after"&&c.offset()==s.len)
    assert(c.next(other)==none)
    c=saved
    assert(c.text(page,name,&b)=="one & <b>literal</b>")
-   n=c.next(page) else {assert(false);return}
+   let n=c.next(page) else: assert(false)
    assert(n.name=="p")
    c=saved
    assert(c.raw(page,name)=="one &amp; <b>literal</b>")
-   n=c.next(page) else {assert(false);return}
+   let n=c.next(page) else: assert(false)
    assert(n.name=="p")
 
 test "a byte offset can carry distinct HTML cursor modes":
@@ -33,15 +33,15 @@ test "a byte offset can carry distinct HTML cursor modes":
  page=html.parse(s)
  normal=scan.new()
  inside=scan.new("<div data=\"".len)
- d=normal.next(page) else {assert(false);return}
- title=inside.next(page) else {assert(false);return}
+ let d=normal.next(page) else: assert(false)
+ let title=inside.next(page) else: assert(false)
  assert(d.name=="div"&&d.raw==" data=\"<title a=x\"")
  assert(title.name=="title"&&title.raw==" a=x\""&&normal.offset()==inside.offset())
  b=str.buf_new()
- n=normal.next(page,&b) else {assert(false);return}
+ let n=normal.next(page,&b) else: assert(false)
  assert(n.name=="b"&&b.as_str()=="A")
  b.clear()
- n=inside.next(page,&b) else {assert(false);return}
+ let n=inside.next(page,&b) else: assert(false)
  assert(n.name=="p"&&b.as_str()=="A<b>B</b>")
 
 test "cursor skips hidden markup and consumes unfinished RCDATA":

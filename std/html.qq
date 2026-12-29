@@ -431,7 +431,7 @@ test "a wide tag does not retain stale keys or offsets":
  b.push(" K0=x k159=y");t=Tag{raw=b.as_str()};it=attrs();n=0
  while t.next_attr(&it) as a {assert(a.value=="v");n++}
  assert(n==160);it.clear();u=Tag{raw=" K0=next"}
- a=u.next_attr(&it) else {assert(false);return}
+ let a=u.next_attr(&it) else: assert(false)
  assert(a.value=="next"&&u.next_attr(&it)==none)
 
 test "nested textarea keeps markup as literal text":
@@ -443,11 +443,11 @@ test "nested textarea keeps markup as literal text":
 test "quoted delimiters and entities across word boundaries":
  h=parse("12345678<a href='1234567>z' title=\"0123456789abcdef&amp;\">Hi<b title='abc>def'>!</b></a>")
  p=0;b=str.buf_new();it=attrs()
- t=h.next(&p,&b) else {assert(false);return}
+ let t=h.next(&p,&b) else: assert(false)
  assert((t.attr("title")??"")=="0123456789abcdef&amp;")
- a=t.next_attr(&it,none,&b) else {assert(false);return}
+ let a=t.next_attr(&it,none,&b) else: assert(false)
  assert(a.value=="1234567>z"&&b.as_str()=="12345678")
- x=t.next_attr(&it,none,&b) else {assert(false);return}
+ let x=t.next_attr(&it,none,&b) else: assert(false)
  assert(x.value=="0123456789abcdef&")
  assert(h.text(&p,"a",&b)=="Hi!"&&p==h.src.len)
 
@@ -458,6 +458,6 @@ test "keyed attr dedup handles large values and many distinct attrs":
  for i..256: s.push(f" a{i}=1")
  s.push(" BIG=dup A42=dup>")
  h=parse(s.as_str());p=0;use it=attrs()
- t=h.next(&p) else {assert(false);return}
+ let t=h.next(&p) else: assert(false)
  n=0;while t.next_attr(&it) as _: n++
  assert(n==257)
