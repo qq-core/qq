@@ -1,0 +1,11 @@
+/// Build for wasm32-wasi to compress or extract to stdout and verify without named output.
+import cli
+
+struct _Pipe:
+
+_Pipe.target() str: "-"
+
+_Pipe.publish(src *cli.Input,source,dst str,t const *cli.Transfer) int!read|write|badgzip|bomb|crc uses io alloc:
+ cli.error("qq-gzip: use - for output in stream mode",2)
+
+main() int uses io alloc: cli.run(_Pipe{})

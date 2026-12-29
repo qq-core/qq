@@ -309,7 +309,8 @@ def main() -> int:
         child_env = {"PATH": os.environ.get("PATH", os.defpath), "QQ_STD": str(ROOT / "std"), "TMPDIR": str(temp)}
         if os.environ.get("CARGO_TARGET_DIR"):
             child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
-        harness = {"app": APP, "runner": pathlib.Path(__file__), "flagship": ROOT / "bench/apps/flagship.py",
+        harness = {"app": APP, "app-cli": APP.with_name("cli.qq"), "app-stream": APP.with_name("stream.qq"),
+                   "runner": pathlib.Path(__file__), "flagship": ROOT / "bench/apps/flagship.py",
                    "release-check": ROOT / "bench/apps/release.py",
                    "receipt-validator": ROOT / "bench/verify_receipts.py", "direct-host": ROOT / "bench/direct_host.py",
                    "commands": APP.with_name("commands.py"), "measurements": APP.with_name("measurements.py"),

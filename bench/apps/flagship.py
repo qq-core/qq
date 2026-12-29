@@ -25,7 +25,7 @@ from apps.release import check_release_receipt
 
 ROOT = HERE.parents[1]
 APPS = {
-    "gzip": ("main.qq",), "rg": ("search.qq", "ignore.qq"), "http": ("http.qq",),
+    "gzip": ("main.qq", "cli.qq", "stream.qq"), "rg": ("search.qq", "ignore.qq"), "http": ("http.qq",),
     "hash": ("hash.qq",), "data": ("data.qq",),
 }
 QQ_PROGRAMS = ("qq",)
@@ -255,9 +255,10 @@ def check_qq(qq, source, *, cutover=False, env=None):
         _check_source_limits(path)
     run([qq, "fmt", "--check", *sources], cwd=ROOT, env=child)
     args = [qq, "check", "--dead", "--warn-leaks"]
-    run([*args, source], cwd=ROOT, env=child)
-    if cutover:
-        run([*args, "--safety-cfg-cutover", source], cwd=ROOT, env=child)
+    for path in sources:
+        run([*args, path], cwd=ROOT, env=child)
+        if cutover:
+            run([*args, "--safety-cfg-cutover", path], cwd=ROOT, env=child)
     return [_check_safety(qq, path, child) for path in sources][0]
 
 

@@ -8,6 +8,7 @@ import gzip
 import os
 import pathlib
 import random
+import shutil
 import stat
 import subprocess
 import sys
@@ -19,7 +20,7 @@ APP = pathlib.Path(__file__).resolve().with_name("main.qq")
 STREAM_ADDRESS_SPACE = 32 << 20
 
 sys.path.insert(0, str(ROOT / "bench"))
-from verify_receipts import build_probe, replay_receipt
+from verify_receipts import build_probe, replay_receipt, verified_wasm
 
 
 def run(binary, source, output, env, level=None):
@@ -197,15 +198,53 @@ def check_linked_output(binary, root, env):
         raise AssertionError("linked output handling left a staged file")
 
 
+def check_wasi(qq, wasmtime, binary, root, env):
+    module = root / "stream.wasm"
+    cmd = [qq, "build", "-t", "wasm32-wasi", "--release", "--verify-output", "--receipt", "-",
+           APP.with_name("stream.qq"), "-o", module]
+    receipt = subprocess.run(cmd, stdout=subprocess.PIPE, env=env, cwd=ROOT, check=True, timeout=60)
+    verified_wasm(receipt.stdout, module, "wasm32-wasi", True)
+
+    def stream(args, data, status=0, error=b"", *, files=False):
+        preopen = ["--dir=.::/"] if files else []
+        result = subprocess.run([wasmtime, "run", *preopen, module, *args], input=data,
+                                cwd=root, capture_output=True, env=env, timeout=30)
+        if result.returncode != status or error not in result.stderr or (not error and result.stderr):
+            raise AssertionError((args, result.returncode, result.stderr))
+        return result.stdout
+
+    plain = b"\0\x1a\r\n" + bytes(range(256)) * 513
+    encoded = stream(["-", "-", "6"], plain)
+    native = subprocess.run([binary, "-", "-", "6"], input=plain, cwd=root, capture_output=True,
+                            env=env, check=True, timeout=30)
+    if decode_single_member(encoded) != plain or encoded != native.stdout:
+        raise AssertionError("WASI compression differs from the native stream")
+    joined = encoded + gzip.compress(b"tail", mtime=0)
+    (root / "stream.gz").write_bytes(joined)
+    if stream(["-d", "stream.gz", "-", str(len(plain) + 4)], b"", files=True) != plain + b"tail":
+        raise AssertionError("WASI extraction differs across members")
+    if (stream(["-t", "-"], joined)
+            or stream(["-t", "-", str(len(plain))], joined, 1, b"byte limit exceeded")
+            or stream(["-t", "-"], joined[:-1], 1, b"invalid gzip")
+            or stream(["-", "out.gz"], plain, 2, b"use - for output", files=True) or (root / "out.gz").exists()):
+        raise AssertionError("WASI verification or rejected output wrote data")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--qq-bin", default=str(ROOT / "bin" / "qq"))
     parser.add_argument("--verify-output", action="store_true",
                         help="Verify and replay the receipt for the direct x86-64 Linux executable")
+    parser.add_argument("--wasmtime", help="Also check the stream command with this Wasmtime executable")
     args = parser.parse_args()
     qq = pathlib.Path(args.qq_bin).resolve()
     if not qq.is_file():
         parser.error(f"qq compiler not found at {qq}")
+    if args.wasmtime is not None:
+        executable = shutil.which(args.wasmtime)
+        if executable is None:
+            parser.error(f"Wasmtime executable not found at {args.wasmtime}")
+        args.wasmtime = pathlib.Path(executable).resolve()
     child_env = {"PATH": os.environ.get("PATH", os.defpath), "QQ_STD": str(ROOT / "std"), "QQ_NO_CACHE": "1"}
     if os.environ.get("CARGO_TARGET_DIR"):
         child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
@@ -221,6 +260,8 @@ def main() -> int:
                                    capture_output=True, text=True, env=child_env, timeout=60)
             if build.returncode:
                 raise RuntimeError(build.stderr or build.stdout)
+        if args.wasmtime:
+            check_wasi(qq, args.wasmtime, binary, root, child_env)
         check_output_modes(binary, root / "modes", child_env)
         if sys.platform in ("linux", "darwin"):
             check_linked_output(binary, root / "links", child_env)
@@ -346,6 +387,8 @@ def main() -> int:
         bad = run(binary, source, root / "bad-level.gz", child_env, "2")
         if bad.returncode == 0:
             raise AssertionError("unsupported compression level was accepted")
+    if args.wasmtime:
+        print("qq-gzip WASI streaming checks PASS")
     if args.verify_output:
         print("qq-gzip direct x86-64 executable verified")
     print("qq-gzip alias, compression, extraction and streaming verification checks PASS")

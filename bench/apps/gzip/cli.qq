@@ -1,0 +1,86 @@
+/// Shared input, size limits and streaming operations for both gzip commands.
+
+import std/fs
+import std/gzip
+import std/gzip_enc
+import std/io
+import std/str
+
+pkg error(message str,status int=1) int uses io:
+ eputs(message)
+ status
+
+struct Input: file ?*fs.File
+
+Input.read(dst bytes) uint!read uses io:
+ if f=file: return f.read(dst)?
+ io.read_stdin_bytes(dst)?
+
+struct _Stdout:
+
+_Stdout.write_all(s str)!write uses io: io.write_stdout(s)?
+
+_compress<W>(src *Input,dst *W,level uint)!read|write uses io alloc:
+ buf byte[65535]
+ enc=gzip_enc.encoder(level)
+ out=str.buf_new()
+ while true:
+  n=src.read(buf[..])?
+  if n==0: enc.finish(&out)
+  else: enc.write(buf[..n] as str,&out)
+  dst.write_all(out.as_str())?
+  if n==0: break
+  out.clear()
+
+pkg struct Transfer: decode bool,level,limit uint
+
+pkg Transfer.write_to<W>(src *Input,dst *W)!read|write|badgzip|bomb|crc uses io alloc:
+ if decode: _=gzip.decompress_to(src,dst,limit)?
+ else: _compress(src,dst,level)?
+
+Transfer.process<P>(src *Input,source str,target ?str,output P) int!read|write|badgzip|bomb|crc uses io alloc:
+ if dst=target:
+  if dst!="-": return output.publish(src,source,dst,self)?
+  // A read or checksum error can leave a decoded prefix on stdout.
+  out _Stdout
+  write_to(src,&out)?
+ else: _=gzip.verify(src,limit)?
+ 0
+
+_usage(target str) int uses io:
+ eputs(f"usage: qq-gzip INPUT|- {target} [LEVEL 1|6|9]")
+ eputs(f"       qq-gzip -d INPUT|- {target} [MAX_BYTES]")
+ error("       qq-gzip -t INPUT|- [MAX_BYTES]",2)
+
+_run<P>(output P) int!read|write|badgzip|bomb|crc|badint uses io alloc:
+ argc=args_len()
+ if argc<3: return _usage(output.target())
+ decode=arg(1)=="-d"
+ verify=arg(1)=="-t"
+ last=if decode: 4 else: 3
+ if argc<last||argc>last+1: return _usage(output.target())
+ limit=0xffff_ffff_ffff_ffff
+ level=6
+ if argc>last:
+  if decode||verify: limit=str.parse_u64_strict(arg(last))?
+  else:
+   level=match arg(last) {"1": 1 "6": 6 "9": 9 _: 0}
+   if level==0: return error("qq-gzip: level must be 1, 6, or 9",2)
+ source=arg(if decode||verify: 2 else: 1)
+ target ?str=if verify: none else: arg(last-1)
+ transfer=Transfer{decode level limit}
+ if source=="-":
+  input Input
+  return transfer.process(&input,source,target,output)?
+ use src=fs.open(source) !open: return error("qq-gzip: cannot open input")
+ input=Input{file=&src}
+ transfer.process(&input,source,target,output)?
+
+pkg run<P>(output P) int uses io alloc:
+ _run(output) catch {
+  badint: return error("qq-gzip: invalid byte limit",2)
+  bomb: return error("qq-gzip: decoded byte limit exceeded")
+  crc|badgzip: return error("qq-gzip: invalid gzip stream or checksum")
+  read: return error("qq-gzip: read failed")
+  write: return error("qq-gzip: write failed")
+ }

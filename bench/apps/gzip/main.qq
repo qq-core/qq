@@ -3,118 +3,46 @@
 /// Streams output to stdout or publishes a named file atomically after rejecting canonical input aliases.
 
 import std/fs
-import std/gzip
-import std/gzip_enc
-import std/io
 import std/path
-import std/str
+import cli
 
 const _CREATE_ERROR="qq-gzip: cannot create output"
 
-_error(message str,status int=1) int uses io:
- eputs(message)
- status
-
-struct _Input: file ?*fs.File
-
-_Input.read(dst bytes) uint!read uses io:
- if f=file: return f.read(dst)?
- io.read_stdin_bytes(dst)?
-
-struct _Stdout:
-
-_Stdout.write_all(s str)!write uses io: io.write_stdout(s)?
-
-_compress<W>(src *_Input,dst *W,level uint)!read|write uses io alloc:
- buf byte[65535]
- enc=gzip_enc.encoder(level)
- out=str.buf_new()
- while true:
-  n=src.read(buf[..])?
-  if n==0: enc.finish(&out)
-  else: enc.write(buf[..n] as str,&out)
-  dst.write_all(out.as_str())?
-  if n==0: break
-  out.clear()
-
-_transfer<W>(src *_Input,dst *W,decode bool,level,limit uint)!read|write|badgzip|bomb|crc uses io alloc:
- if decode: _=gzip.decompress_to(src,dst,limit)?
- else: _compress(src,dst,level)?
-
-_output_at(src *_Input,source ?str,target str,decode bool,
- level,limit uint) int!open|read|write|badgzip|bomb|crc uses io alloc:
+_output_at(src *cli.Input,source ?str,target str,
+ t const *cli.Transfer) int!open|read|write|badgzip|bomb|crc uses io alloc:
  kind=fs.path_kind(target)
  mode=0o644
  if kind!=fs.PK_MISSING:
-  dst_path=fs.real_path(target) !io: return _error("qq-gzip: cannot resolve output path")
+  dst_path=fs.real_path(target) !io: return cli.error("qq-gzip: cannot resolve output path")
   if path=source:
-   if path==dst_path.as_str(): return _error("qq-gzip: output aliases input")
+   if path==dst_path.as_str(): return cli.error("qq-gzip: output aliases input")
   if kind==fs.PK_FILE:
-   info=fs.stat(target) !io: return _error("qq-gzip: cannot read output permissions")
+   info=fs.stat(target) !io: return cli.error("qq-gzip: cannot read output permissions")
    mode=info.mode&0o777
  // Atomic creation requires a nonzero mode. A staged file can be set to zero after opening.
- use dst=fs.atomic_file(target,if mode==0: 0o600 else: mode) !io: return _error(_CREATE_ERROR)
- if mode==0: dst.set_mode(0) !io|unsupported: return _error("qq-gzip: cannot set output permissions")
- _transfer(src,&dst,decode,level,limit)?
- dst.commit() !write|io: return _error("qq-gzip: cannot publish output")
+ use dst=fs.atomic_file(target,if mode==0: 0o600 else: mode) !io: return cli.error(_CREATE_ERROR)
+ if mode==0: dst.set_mode(0) !io|unsupported: return cli.error("qq-gzip: cannot set output permissions")
+ t.write_to(src,&dst)?
+ dst.commit() !write|io: return cli.error("qq-gzip: cannot publish output")
  0
 
-_output(src *_Input,source ?str,target str,decode bool,level,limit uint) int!read|write|badgzip|bomb|crc uses io alloc:
- _output_at(src,source,target,decode,level,limit) !open {
-  if !fs.dir_ops_supported()||target.len==0||target[target.len-1]=='/': return _error(_CREATE_ERROR)
+_output(src *cli.Input,source ?str,target str,t const *cli.Transfer) int!read|write|badgzip|bomb|crc uses io alloc:
+ _output_at(src,source,target,t) !open {
+  if !fs.dir_ops_supported()||target.len==0||target[target.len-1]=='/': return cli.error(_CREATE_ERROR)
   // Resolve the parent in filesystem order and keep the final component for the atomic writer.
-  parent=fs.real_path(path.dir(target)) !io: return _error(_CREATE_ERROR)
+  parent=fs.real_path(path.dir(target)) !io: return cli.error(_CREATE_ERROR)
   resolved=path.join(parent.as_str(),path.base(target))
-  if resolved.as_str()==target: return _error(_CREATE_ERROR)
-  return _output_at(src,source,resolved.as_str(),decode,level,limit) !open: return _error(_CREATE_ERROR)
+  if resolved.as_str()==target: return cli.error(_CREATE_ERROR)
+  return _output_at(src,source,resolved.as_str(),t) !open: return cli.error(_CREATE_ERROR)
  }
 
-_process(src *_Input,source,target ?str,decode bool,level,limit uint) int!read|write|badgzip|bomb|crc uses io alloc:
- if dst=target:
-  if dst=="-":
-   // A read or checksum error can leave a decoded prefix on stdout.
-   out _Stdout
-   _transfer(src,&out,decode,level,limit)?
-   return 0
-  return _output(src,source,dst,decode,level,limit)?
- _=gzip.verify(src,limit)?
- 0
+struct _Files:
 
-_usage() int uses io:
- eputs("usage: qq-gzip INPUT|- OUTPUT|- [LEVEL 1|6|9]")
- eputs("       qq-gzip -d INPUT|- OUTPUT|- [MAX_BYTES]")
- _error("       qq-gzip -t INPUT|- [MAX_BYTES]",2)
+_Files.target() str: "OUTPUT|-"
 
-_run() int!read|write|badgzip|bomb|crc|badint uses io alloc:
- argc=args_len()
- if argc<3: return _usage()
- decode=arg(1)=="-d"
- verify=arg(1)=="-t"
- last=if decode: 4 else: 3
- if argc<last||argc>last+1: return _usage()
- limit=0xffff_ffff_ffff_ffff
- level=6
- if argc>last:
-  if decode||verify: limit=str.parse_u64_strict(arg(last))?
-  else:
-   level=match arg(last) {"1": 1 "6": 6 "9": 9 _: 0}
-   if level==0: return _error("qq-gzip: level must be 1, 6, or 9",2)
- source=arg(if decode||verify: 2 else: 1)
- target ?str=if verify: none else: arg(last-1)
- if source=="-":
-  input _Input
-  return _process(&input,none,target,decode,level,limit)?
- use src=fs.open(source) !open: return _error("qq-gzip: cannot open input")
- input=_Input{file=&src}
- if verify||arg(last-1)=="-": return _process(&input,none,target,decode,level,limit)?
- path=fs.real_path(source) !io: return _error("qq-gzip: cannot resolve input path")
- _process(&input,path.as_str(),target,decode,level,limit)?
+_Files.publish(src *cli.Input,source,dst str,t const *cli.Transfer) int!read|write|badgzip|bomb|crc uses io alloc:
+ if source=="-": return _output(src,none,dst,t)?
+ real=fs.real_path(source) !io: return cli.error("qq-gzip: cannot resolve input path")
+ _output(src,real.as_str(),dst,t)?
 
-main() int uses io alloc:
- _run() catch {
-  badint: return _error("qq-gzip: invalid byte limit",2)
-  bomb: return _error("qq-gzip: decoded byte limit exceeded")
-  crc|badgzip: return _error("qq-gzip: invalid gzip stream or checksum")
-  read: return _error("qq-gzip: read failed")
-  write: return _error("qq-gzip: write failed")
- }
+main() int uses io alloc: cli.run(_Files{})
