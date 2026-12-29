@@ -361,7 +361,9 @@ enter_fn(vm *Vm,fid,self_v,self_prov,arg_s,arg_n uint) (uint,uint) uses alloc me
      _reg_const_ty(vm,av,t.a,ap,0)
      shadow_set(vm,la,ap)
     else:
-     tag=_reg_prot(vm,av,sm.ty_size(t.a),ap,t.flag,false)
+     // The first parameter of a capturing closure points to a table of pointers.
+     size=if i==0&&f.cap_n!=0: f.cap_n*8 else: sm.ty_size(t.a)
+     tag=_reg_prot(vm,av,size,ap,t.flag,false)
      shadow_set(vm,la,tag)
   elif t.kind==K_SLICE||t.kind==K_STR||t.kind==K_BYTES:
    ptr=rd_u64(vm,la);ln=rd_u64(vm,la+8)

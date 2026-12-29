@@ -1,0 +1,39 @@
+import ast;import chk;import lex;import prs;import tys
+import interp;import interp_borrows;import interp_rt.*
+
+// Leave enough room for the outer interpreter to run the same test.
+_run(sm *tys.Sema):
+ top=STACK_LIM+4096
+ n=top-MEM_BASE
+ use vm=Vm{sm=sm ro_map=map.str_new() mem=vec.zeros<byte>(n) init_bm=vec.zeros<byte>(n/8)
+  sp=top fp=top stack_lim=STACK_LIM stack_top=top stack_low=top cur_fn=ast.NO max_steps=STEP_LIMIT
+  fn_lay_s=vec.filled<uint>(sm.fns.len,ast.NO) fn_lay_sz=vec.zeros<uint>(sm.fns.len)
+  fn_layout_mode=vec.zeros<byte>(sm.fns.len)}
+ interp_borrows.borrows_init(&vm)
+ interp.call_fn(&vm,0,0,0,0,0)
+ assert(vm.flow==FL_NONE&&vm.ret_val==36)
+ _check_tables(&vm)
+
+_check_tables(vm const *Vm):
+ // borrows_init owns this table until the enclosing VM closes.
+ bs=trust {vm.borrows as const *interp_borrows.BorrowState}
+ seen=0
+ for t in bs.tags:
+  if t.depth==0: continue
+  count=vm.sm.fns[t.fn_id].cap_n
+  assert(t.accessed&&!t.protected&&!t.from_wild)
+  assert(t.alloc_id!=0&&t.hi-t.lo==count*8)
+  a=bs.allocs[t.alloc_id]
+  assert(!a.live&&a.base==t.lo&&a.end==t.hi&&a.root_tag==t.parent)
+  seen|=1<<count
+ assert(seen==((1<<2)|(1<<3)))
+
+test "nested closures read every capture table through its argument borrow":
+ src="compute() uint:\n x=4\n y=5\n outer=|a uint| {inner=|b uint| a*x+b+y;inner(3)}\n outer(7)\n"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="nested.qq" =src})
+ toks=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,toks)
+ sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ _run(&sm)

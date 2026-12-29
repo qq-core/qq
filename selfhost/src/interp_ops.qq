@@ -341,18 +341,19 @@ pkg eval_indirect_call(vm *Vm, eid uint, ex const *Expr, ei, ci const *ExprInfo,
 pkg eval_closure(vm *Vm, ei const *ExprInfo, dst uint) uint uses alloc mem:
  d = if dst != NO: dst else: sp_alloc(vm, 16, 8)
  if vm.flow != FL_NONE: return 0
- ea = 0
+ ea=0;ep=0
  if ei.r4 > 0:
-  ea = loc_addr(vm, ei.r2)
+  ea=loc_addr(vm,ei.r2)
+  ep=interp_borrows.cap_local_prov(vm,ei.r2,ea,ei.ord_s)
   for ci..ei.r4:
    cp = vm.sm.caps[ei.r3 + ci]
    p = 0; pp = 0
-   if cp.outer_cap != NO { ea0 = rd_u64(vm, loc_addr(vm, 0)); p = rd_u64(vm, ea0 + cp.outer_cap * 8); pp = vm.last_prov }
+   if cp.outer_cap!=NO {p=capture_addr(vm,cp.outer_cap);pp=vm.last_prov}
    elif cp.is_self { p = rd_u64(vm, vm.self_slot); pp = vm.last_prov }
    else { p = loc_addr(vm, cp.outer_lid); pp = interp_borrows.cap_local_prov(vm, cp.outer_lid, p, cp.ty) }
    if vm.flow != FL_NONE: return 0
-   wr_u64(vm, ea + ci * 8, p, 0, pp)
- wr_u64(vm, d, ei.r1 + 1); wr_u64(vm, d + 8, ea); vm.slot_result(d)
+   wr_u64(vm,ea+ci*8,p,ep,pp)
+ wr_u64(vm,d,ei.r1+1);wr_u64(vm,d+8,ea,0,ep);vm.slot_result(d)
 
 pkg exec_assign(vm *Vm,sid uint,st const *Stmt,si const *StmtInfo) uses alloc mem io sync net:
  sm=vm.sm;te=&sm.ctx.exprs[st.a]

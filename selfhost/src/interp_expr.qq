@@ -28,6 +28,12 @@ _eval_rval_addr(vm *Vm, eid uint) uint uses alloc mem io sync net:
  if is_scalar(vm.sm, ty) { ts = vm.temp_slot(ty); if vm.flow != FL_NONE { return 0 }; eval_into(vm, eid, ty, ts); return vm.slot_result(ts) }
  eval_val(vm, eid, NO)
 
+// Follow the environment tag to the slot, then return the captured pointer's tag.
+pkg capture_addr(vm *Vm,index uint) uint uses alloc mem:
+ ea=rd_u64(vm,loc_addr(vm,0))
+ if vm.flow!=FL_NONE: return 0
+ rd_u64(vm,ea+index*8,vm.last_prov)
+
 eval_addr(vm *Vm, eid uint) uint uses alloc mem io sync net:
  sm = vm.sm
  if sm.ctx.exprs[eid].kind == EK_CAST:
@@ -35,7 +41,7 @@ eval_addr(vm *Vm, eid uint) uint uses alloc mem io sync net:
   if drop_temp.peel_addr_cast(sm, eid, inner): return eval_addr(vm, inner)
  ex = &sm.ctx.exprs[eid]; ei = &sm.einfo[eid]
  if ei.rk == RK_LOCAL { vm.last_prov = 0; return loc_addr(vm, ei.r1) }
- if ei.rk == RK_CAPTURE && ei.r2 == 0 { ea = rd_u64(vm, loc_addr(vm, 0)); return rd_u64(vm, ea + ei.r1 * 8) }
+ if ei.rk==RK_CAPTURE&&ei.r2==0: return capture_addr(vm,ei.r1)
  if ei.rk == RK_SELF { vm.last_prov = 0; return vm.self_slot }
  if ei.rk == RK_GLOBAL { vm.last_prov = interp_borrows.glob_prov(vm, ei.r1); return GLOB_BASE + vm.glob_off[ei.r1] }
  if ei.rk == RK_CONST_ARR { vm.last_prov = interp_borrows.ca_prov(vm, ei.r1); return vm.ca_off[ei.r1] }
@@ -101,7 +107,7 @@ eval_cast_scalar(sm *Sema, v, fr, to uint) uint uses mem:
 pkg load_lval(vm *Vm, eid, ty, dst uint) uint uses alloc mem io sync net:
  sm = vm.sm; ei = &sm.einfo[eid]
  if ei.rk == RK_LOCAL: return load_at(vm, loc_addr(vm, ei.r1), ty, dst, 0)
- if ei.rk == RK_CAPTURE && ei.r2 != 0 { ea = rd_u64(vm, loc_addr(vm, 0)); return rd_u64(vm, ea + ei.r1 * 8) }
+ if ei.rk==RK_CAPTURE&&ei.r2!=0: return capture_addr(vm,ei.r1)
  cb = vm.clean.len; a = eval_addr(vm, eid)
  load_at(vm, a, ty, dst, vm.last_prov, cb)
 
@@ -219,7 +225,8 @@ _eval_call_args(vm *Vm, f const *FnInfo, ex const *Expr, ei const *ExprInfo, use
  if mapped { for _..f.par_n { vm.astack.push(0) } }
  interp_borrows.aprov_prep(vm, ab, f.par_n)
  skip = if env == NO: 0 else: 1
- if env != NO: vm.astack.push(env)
+ // The environment was the last word loaded by the indirect call.
+ if env!=NO {vm.astack.push(env);interp_borrows.aprov_set(vm,ab,vm.last_prov)}
  for ai..f.par_n - skip:
   pi = if mapped: vm.sm.arg_slot(ei.ord_s, ei.ord_n, ai) else: ai + skip
   pt = sm.fparams[f.par_s + pi].ty
