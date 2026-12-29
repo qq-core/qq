@@ -186,14 +186,18 @@ Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
     fid=sigs.lookup_fn_id(&sm,fi,fa,true)
     if fid==NO||(sm.fns[fid].decl as uint)!=da.a+1: return _ApplyResult.declined
     if sm.fns[fid].body_s!=fa.body_s||!_fn_eligible(&sm,base,fid): return _ApplyResult.declined
-    if serve_inc_ast.has_lambda_stmts(sm.ctx,fa.body_s,fa.body_n)||serve_inc_ast.has_lambda_stmts(&tmp,fb.body_s,fb.body_n): return _ApplyResult.declined
+    if (serve_inc_ast.has_lambda_stmts(sm.ctx,fa.body_s,fa.body_n)||
+     serve_inc_ast.has_lambda_stmts(&tmp,fb.body_s,fb.body_n)):
+     return _ApplyResult.declined
     if reflect_scan.stmts_need_reflect(&sm,fi,0,0,fa.body_s,fa.body_n): return _ApplyResult.declined
     changed_decl[di] = 1; changed.push(_ChangedItem{=di fid is_fn=true})
   elif da.kind == DK_TEST:
    if !serve_inc_ast.same_stmts(sm.ctx, &tmp, da.a, da.b, db.a, db.b):
     fid = _lookup_test_id(&sm, fi, tord)
     if fid==NO||sm.fns[fid].body_s!=da.a||!_fn_eligible(&sm,base,fid): return _ApplyResult.declined
-    if serve_inc_ast.has_lambda_stmts(sm.ctx,da.a,da.b)||serve_inc_ast.has_lambda_stmts(&tmp,db.a,db.b): return _ApplyResult.declined
+    if (serve_inc_ast.has_lambda_stmts(sm.ctx,da.a,da.b)||
+     serve_inc_ast.has_lambda_stmts(&tmp,db.a,db.b)):
+     return _ApplyResult.declined
     if reflect_scan.stmts_need_reflect(&sm,fi,0,0,da.a,da.b): return _ApplyResult.declined
     changed_decl[di] = 1; changed.push(_ChangedItem{=di fid is_fn=false})
    tord++
