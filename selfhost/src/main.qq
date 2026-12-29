@@ -285,7 +285,7 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  if path=runner:
   if _is_wasm(fl.target)||_is_web(fl.target): *path=c_hdr.replace_ext(paths,out,".cjs")
  nmir=0
- rc=if selected=mirv2_c11_program.build(paths,&sm,fl,cmd,out,&nmir,&direct): selected
+ rc=if selected=mirv2_driver.build(paths,&sm,fl,cmd,out,&nmir,&direct): selected
  elif cmd=="build" && _is_web(fl.target):
   wasm_web.bundle(paths,&sm,fl.release,fl.unchecked,out,str.path_stem(fl.files[0]),fl.exports[..],fl.simd)
  elif cmd=="build" && _is_clib(fl.target): _emit_clib(paths,&sm,fl,out)
