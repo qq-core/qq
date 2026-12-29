@@ -94,7 +94,7 @@ _adapter(sp *Pool,kind,work str) (str,str):
  for name in [
   "lldb-dap","lldb-dap-22","lldb-dap-21","lldb-dap-20","lldb-dap-19","xcrun","gdb","lldb-dap-18","lldb-vscode",
  ]:
-  if name=="xcrun"&&!fs.is_dir("/System/Library/CoreServices"): continue
+  if name=="xcrun"&&!source_path.on_macos(): continue
   if kind!="auto"&&(name=="gdb")!=(kind=="gdb"): continue
   path,backend=_tool(sp,name,log,until)
   if path.len>0: return (path,backend)
@@ -172,7 +172,7 @@ pkg run(st,n uint) int:
   elif arg=="--formatters"&&val.len>0: dir=val
   else: return cli_aux.check_usage(st,n,USAGE)
   i+=2
- if os.is_windows(): return dap_io.unavailable("qq dap requires a POSIX host.")
+ if source_path.on_windows(): return dap_io.unavailable("qq dap requires a POSIX host.")
  use sp=pool_new()
  exe=compiler_path(&sp)
  found_sdk=load.find_trusted_std_dir(&sp)

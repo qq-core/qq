@@ -191,7 +191,8 @@ def check(opts, tools):
         path = tools / name
         path.write_text(f"#!/bin/sh\nread line\necho 'No adapter support'\nexit {code}\n", encoding="utf-8")
         path.chmod(0o755)
-    unavailable(opts.qq, tools, "auto", "lldb-dap")
+    with patch.dict(os.environ, OS="Windows_NT"):
+        unavailable(opts.qq, tools, "auto", "lldb-dap")
     unavailable(opts.qq, tools, "lldb", "lldb-dap")
     unavailable(opts.qq, tools, "gdb", "GDB")
     # A real debugger later on PATH must receive the original initialize.
