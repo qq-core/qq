@@ -1,7 +1,52 @@
 use super::{MAX_NEST, Parser};
+use crate::ast::{Arena, Expr, Stmt, StmtId};
 use crate::lexer::TokKind;
+use crate::span::DiagBag;
 
 impl Parser<'_> {
+    pub(super) fn parse_closure_block(&mut self, empty_move: bool) -> Vec<StmtId> {
+        let open = self.pos + 1;
+        let (colon, brace) = (self.cur().span, self.peek(1).span);
+        // In a list item the colon distinguishes an empty move closure from an expression.
+        let inline_record = !self.arena.closure_brace_probe && !(empty_move && self.in_list_item)
+            && self.at(&TokKind::Colon) && self.peek(1).kind == TokKind::LBrace && !self.peek(1).nl_before;
+        let errors = self.diags.items.len();
+        let body = self.parse_block();
+        if inline_record && self.diags.items.len() == errors
+            && let [stmt] = body.as_slice() && let Stmt::Expr(id) = self.arena.get_stmt(*stmt).0
+            && let (Expr::StructLit { ty: None, .. }, span) = self.arena.get_expr(*id)
+            && span.start == brace.start
+            && self.record_body_can_be_block(open)
+        {
+            self.arena.closure_record_colons.insert((span.file, span.start), colon);
+        }
+        body
+    }
+
+    fn record_body_can_be_block(&self, open: usize) -> bool {
+        // Limit the extra parse and keep its nodes and diagnostics out of the source arena.
+        let Some(tokens @ [_, brace, .., close]) = self.tokens.get(open - 1..self.pos) else { return false };
+        if tokens.len() > 256 || close.kind != TokKind::RBrace || close.span.end - brace.span.start > 4096 {
+            return false;
+        }
+        let mut arena = Arena::default();
+        arena.closure_brace_probe = true;
+        let mut diags = DiagBag::default();
+        let mut probe = Parser {
+            tokens, pos: 1, prev_span: tokens[0].span,
+            arena: &mut arena, diags: &mut diags, format_tail: None,
+            literal_sources: self.literal_sources, list_body: (0, 0),
+            no_inline_catch: self.no_inline_catch, in_inline_arm: self.in_inline_arm,
+            stop_at_as: self.stop_at_as, in_call_arg: self.in_call_arg, in_list_item: self.in_list_item,
+            spaced_record: self.spaced_record, in_brace: self.in_brace, brace_depth: self.brace_depth,
+            statement_line: Default::default(), bounded_annotation: self.bounded_annotation, brace_close: Vec::new(),
+            scalar_receivers: Vec::new(), type_tail: self.type_tail.clone(), inline_if: self.inline_if,
+            value_end: self.value_end, depth: self.depth,
+        };
+        probe.parse_block();
+        probe.pos == tokens.len() && probe.diags.items.is_empty()
+    }
+
     // Scan delimiters without parsing types. An array index can contain another move | a[i].
     pub(super) fn move_header(&self) -> bool {
         use TokKind::*;

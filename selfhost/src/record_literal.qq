@@ -4,10 +4,12 @@ import ast.*;import chk.*;import tys.*
 pkg check(fc *FnCtx,id uint,ex Expr,ein,mode uint,stmt bool) uint:
  st=if ex.a!=NO: mono.resolve_ty(fc.sm,fc.module,ex.a,fc.sub_s,fc.sub_n,ex.file,ex.line,ex.col,fc.report) else: ein
  if st==NO||fc.sm.tys[st].kind!=K_STRUCT||fc.sm.source_record(st)==NO:
-  scope=fc.report&&stmt&&ex.a==NO&&ein==NO&&suggest.scope_error(fc.sm.ctx,ex)
+  colon=fc.report&&ex.ival!=0&&st!=T_ERR&&(st==NO||fc.sm.tys[st].kind!=K_ARRAY)
+  if colon: err_code(fc.sm.ctx,"E116",ex.file,ex.line,ex.ival,"A struct literal needs a struct result type. For a braced closure body, remove ':'")
+  scope=fc.report&&!colon&&stmt&&ex.a==NO&&ein==NO&&suggest.scope_error(fc.sm.ctx,ex)
   before=fc.sm.ctx.errs
   for i..ex.c: _=cexpr.check_expr(fc,fc.sm.ctx.lfields[ex.b+i].val,T_ERR)
-  if fc.report&&!scope&&st!=T_ERR&&!coalesce_chk.brace_error(fc.sm,ex,st,mode):
+  if fc.report&&!colon&&!scope&&st!=T_ERR&&!coalesce_chk.brace_error(fc.sm,ex,st,mode):
    suggest.literal_error(fc.sm,id,ex,st,ein==NO&&ex.a==NO&&before==fc.sm.ctx.errs,stmt)
   return T_ERR
  sid=fc.sm.tys[st].a;safety_chk.check_foreign_struct_lit(fc,sid,ex)

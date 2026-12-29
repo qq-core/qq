@@ -151,6 +151,41 @@ _result_delimiter(k uint) bool: k in TK_COLON,TK_LBRACE,TK_COMMA,TK_RPAREN,TK_RB
 _result_statement_end(k uint) bool: k in TK_NL,TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF
 _result_boundary(p *Parser) bool: p.at_stmt_end()||_result_delimiter(p.peek_kind(0))
 
+_record_body_can_be_block(p *Parser,lo uint) bool:
+ // Limit the extra parse and keep its nodes and diagnostics out of the source context.
+ if p.pos<=lo+1||p.pos-lo>=256: return false
+ close=p.toks[p.pos-1]
+ if close.kind!=TK_RBRACE||close.start-p.toks[lo].start>=4096: return false
+ use ctx=ctx_new()
+ ctx.quiet=true;ctx.closure_brace_probe=true
+ if p.file<p.ctx.files.len: ctx.files.push(p.ctx.files[p.file])
+ use sc=scratch_new()
+ use probe=Parser{
+  ctx=&ctx sc=&sc toks=p.toks[lo-1..p.pos] pos=1
+  no_icatch=p.no_icatch in_inline_arm=p.in_inline_arm stop_as=p.stop_as
+  in_arg=p.in_arg in_list_item=p.in_list_item spaced_record=p.spaced_record
+  in_brace=p.in_brace brace_depth=p.brace_depth in_inline_if=p.in_inline_if val_end=p.val_end
+  type_tail=p.type_tail depth=p.depth
+  bounded_annotation=p.bounded_annotation
+ }
+ _=pstmt.parse_block(&probe)
+ probe.pos==probe.toks.len&&ctx.errs==0
+
+_parse_block(p *Parser,empty_move bool) Span:
+ lo=p.pos+1;errors=p.ctx.errs
+ colon=p.peek(0);open=p.peek(1)
+ // In a list item the colon distinguishes an empty move closure from an expression.
+ inline_record=!p.ctx.closure_brace_probe&&!(empty_move&&p.in_list_item)&&colon.kind==TK_COLON&&open.kind==TK_LBRACE&&colon.ends_on_line(open)
+ bd=pstmt.parse_block(p)
+ if inline_record&&p.ctx.errs==errors&&bd.n==1:
+  st=p.ctx.stmts[p.ctx.ids[bd.s]]
+  if st.kind==SK_EXPR:
+   e=p.ctx.exprs[st.a]
+   // For a bare record closure body, ival holds the preceding colon column.
+   if e.kind==EK_STRUCT&&e.a==NO&&!e.flag&&e.line==open.line&&e.col==open.col&&_record_body_can_be_block(p,lo):
+    p.ctx.exprs[st.a].ival=colon.col
+ bd
+
 pkg parse(p *Parser, ln, col uint, moved bool = false) uint:
  // The move fast path skips the primary parser's nesting increment.
  if moved: p.depth++
@@ -187,7 +222,7 @@ pkg parse(p *Parser, ln, col uint, moved bool = false) uint:
  if moved&&!bad_result&&!p.depth_hit&&!p.at(TK_LBRACE)&&!p.at(TK_COLON):
   err_code(p.ctx,"E010",p.file,ln,col,"use 'move |x uint| { x+1 }' or indent the body after 'move |x uint|:'")
  bd=Span{};brace=p.at(TK_LBRACE);start=p.pos
- if brace||p.at(TK_COLON): bd = pstmt.parse_block(p)
+ if brace||p.at(TK_COLON): bd=_parse_block(p,moved&&n==0)
  elif !bad_result||!_result_boundary(p):
   e=pexpr.parse_expr(p);ee=p.ctx.exprs[e];st=mk_s(SK_EXPR,p.file,ee.line,ee.col)
   st.a=e;bd=p.one_id(add_s(p.ctx,st))

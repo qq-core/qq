@@ -107,13 +107,19 @@ impl Checker<'_> {
         };
         let Some((sid, false)) = self.types.source_record(st) else {
             let untyped = ty.is_none() && expected.is_none();
-            // A binding parses as a field, so explain it before any unresolved uses.
-            let scope = ctx.report && untyped && stmt && fields.iter().any(|f| f.name.is_some());
-            if scope { self.scope_error(span); }
+            let report = ctx.report && (st != self.types.error || untyped);
+            let colon = if report && ty.is_none() && !matches!(self.types.get(st), Ty::Array { .. }) {
+                arena.closure_record_colons.get(&(span.file, span.start))
+            } else { None };
+            // Explain a block parsed as a literal before reporting unresolved field values.
+            let scope = report && untyped && stmt && fields.iter().any(|f| f.name.is_some());
+            if let Some(&at) = colon {
+                self.diags.error("E116", at, "A struct literal needs a struct result type. For a braced closure body, remove ':'");
+            } else if scope { self.scope_error(span); }
             // Keep checking field values without reporting a missing context at every nested literal.
             let before = self.diags.items.len();
             for lf in fields { self.check_expr(arena, ctx, lf.value, Some(self.types.error)); }
-            if ctx.report && !scope && (st != self.types.error || untyped) {
+            if report && colon.is_none() && !scope {
                 if untyped && before == self.diags.items.len() {
                     if self.if_block_error(arena, id, fields, stmt) { return self.types.error; }
                     if stmt && self.call_only_scope(arena, span, fields) {

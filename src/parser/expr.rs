@@ -484,7 +484,7 @@ impl Parser<'_> {
                 "use 'move |x uint| { x+1 }' or indent the body after 'move |x uint|:'");
         }
         let body = if matches!(self.cur().kind, TokKind::LBrace | TokKind::Colon) {
-            self.parse_block()
+            self.parse_closure_block(move_captures && params.is_empty())
         } else if bad_result && self.closure_result_boundary() {
             Vec::new()
         } else {
