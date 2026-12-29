@@ -202,6 +202,12 @@ _emit_fld_store_val(g *AGen, br, off, sz, val_e, tt uint) uses alloc mem:
  if can_simple(g.sm, val_e, tt) { _= try_emit_simple(g, val_e, 1); g.a.str_uoff(1, br, sz, off); return }
  a64_expr.emit_coerce(g, val_e, tt, 0); g.a.str_uoff(0, br, sz, off)
 
+// A call preserves a saved register. A block in its operands can rebind
+// the pointer in that register before the store uses it.
+_stable_base(g *AGen,fc FldChain,br,rhs uint) bool uses mem:
+ if br>=19: return fc.kind==1||!reg_alloc.has_blk_expr(g.sm,rhs)
+ a64_opt.is_call_free(g.sm,g.cur_fn,rhs)
+
 /// Direct `[base, #off]` store / `+=` / `-=` for `p.a.b = val`, `self.out.len += n`, `s.f = val`.
 try_field_assign(g *AGen, st Stmt, tt uint) bool uses alloc mem:
  if !is_scalar(g.sm,tt): return false
@@ -212,12 +218,12 @@ try_field_assign(g *AGen, st Stmt, tt uint) bool uses alloc mem:
   br=_pin_fld_base(g,fc)
   bare=fc.kind==1&&g.sm.ctx.exprs[st.a].kind==EK_IDENT
   if br!=0&&(bare||!g.sm.is_float(tt)):
-   if br>=19||(bare&&g.leaf_mask&64!=0)||a64_opt.is_call_free(g.sm,g.cur_fn,st.c):
+   if (bare&&g.leaf_mask&64!=0)||_stable_base(g,fc,br,st.c):
     _emit_fld_store_val(g,br,fc.off,sz,st.c,tt);return true
  if g.sm.is_float(tt): return a64_for.try_fp_mem_assign(g,st,tt)
  if (st.b == AO_ADD || st.b == AO_SUB) && g.sm.tys[tt].kind == tys.K_INT && (fc.kind == 1 || fc.kind == 3) && _uoff_ok(sz, fc.off):
   br = if fc.kind == 1: g.self_reg else: pinned_read(g, fc.base)
-  if br != 0 && (br >= 19 || a64_opt.is_call_free(g.sm, g.cur_fn, st.c)):
+  if br!=0&&_stable_base(g,fc,br,st.c):
    imm = small_imm(g.sm, st.c); qr = if imm > 0xfff && g.sm.einfo[st.c].ty == tt: pinned_read(g, st.c) else: 0
    if imm <= 0xfff { _ld_uoff_sc(g, 1, br, fc.off, tt); if st.b == AO_ADD { g.a.add_imm(1, 1, imm) } else { g.a.sub_imm(1, 1, imm) } }
    elif qr != 0 { _ld_uoff_sc(g, 1, br, fc.off, tt); if st.b == AO_ADD { g.a.add(1, 1, qr) } else { g.a.sub(1, 1, qr) } }

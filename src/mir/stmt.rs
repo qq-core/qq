@@ -251,26 +251,21 @@ impl Lowerer<'_> {
                     self.drop_before_write(Binding::Local(sid, 0), loc);
                     self.write_var(loc, v, vt);
                 }
-            } else if self.late_address(target, false) {
-                if let Some(cv) = self.lower_expr_ok(value).and_then(|v| self.coerce_ok(v, vt, tt))
-                    && let Some(addr) = self.lvalue_ok(target)
-                {
-                    self.store_after_drop(sid, addr, cv, tt);
-                }
             } else {
                 self.store_reserved(sid, target, value);
             }
             return;
         }
         // Compute the place once. The RHS can change the scalar stored there.
-        let mut dest = self.lookup_local_target(target);
-        if dest.is_none() && !self.late_address(target, false) {
-            let Some(addr) = self.lvalue_ok(target) else { return };
-            dest = Some(VarLoc::AddrRef(addr, tt));
-        }
+        let dest = match self.lookup_local_target(target) {
+            Some(loc) => loc,
+            None => {
+                let Some(addr) = self.lvalue_ok(target) else { return };
+                VarLoc::AddrRef(addr, tt)
+            }
+        };
         let Some(rhs) = self.lower_expr_ok(value).and_then(|v| self.coerce_ok(v, vt, tt)) else { return };
         let rhs = rhs.as_scalar();
-        let Some(dest) = dest.or_else(|| self.lvalue_ok(target).map(|a| VarLoc::AddrRef(a, tt))) else { return };
         let lhs = self.read_var(dest).as_scalar();
         let res = match op.to_bin() {
             Some(bop) => self.emit_arith_op(bop, lhs, rhs, value, tt),
@@ -278,20 +273,6 @@ impl Lowerer<'_> {
         };
         let res = self.normalize_scalar(res, tt);
         self.write_var(dest, Val::Scalar(res), tt);
-    }
-
-    // An index or call can have side effects. Reserve its address once before the RHS.
-    fn late_address(&self, id: ExprId, ptr: bool) -> bool {
-        match self.c.program.arena.get_expr(id).0 {
-            Expr::Index { .. } | Expr::Call { .. } => false,
-            Expr::Slice { .. } => true,
-            Expr::Deref(p) => self.late_address(*p, true),
-            Expr::Field { base, .. } => {
-                self.late_address(*base, ptr || matches!(self.c.types.get(self.c.ty_of(*base)), Ty::Ptr { .. }))
-            }
-            Expr::Cast { inner, .. } | Expr::Try(inner) => self.late_address(*inner, ptr),
-            _ => ptr,
-        }
     }
 
     pub(super) fn expr_may_mutate(&self, id: ExprId) -> bool {
@@ -316,7 +297,6 @@ impl Lowerer<'_> {
     }
 
     fn lower_assign_qq(&mut self, target: ExprId, tt: TyId, value: ExprId, vt: TyId) {
-        let reeval = self.late_address(target, false) && self.expr_may_mutate(value);
         if let Ty::Opt(inner) = *self.c.types.get(tt) {
             let Some(addr) = self.lvalue_ok(target) else { return };
             let haddr = self.opt_tag_addr(addr, inner);
@@ -326,12 +306,10 @@ impl Lowerer<'_> {
             self.switch_to(set_bb);
             if let Some(v) = self.lower_expr_ok(value) {
                 if self.c.types.is_opt(vt) {
-                    if let Some(cv) = self.coerce_ok(v, vt, tt)
-                        && let Some(a) = if reeval { self.lvalue_ok(target) } else { Some(addr) }
-                    { self.store_val(a, cv, tt); }
-                } else if let Some(cv) = self.coerce_ok(v, vt, inner)
-                    && let Some(a) = if reeval { self.lvalue_ok(target) } else { Some(addr) }
-                { self.write_opt_some(a, cv, inner); }
+                    if let Some(cv) = self.coerce_ok(v, vt, tt) { self.store_val(addr, cv, tt); }
+                } else if let Some(cv) = self.coerce_ok(v, vt, inner) {
+                    self.write_opt_some(addr, cv, inner);
+                }
                 self.jump(done_bb);
             }
             self.switch_to(done_bb);
@@ -348,7 +326,7 @@ impl Lowerer<'_> {
         self.switch_to(set_bb);
         if let Some(cv) = self.lower_expr_ok(value).and_then(|v| self.coerce_ok(v, vt, tt)) {
             if let Some(r) = reg { self.emit(Inst::Copy(r, cv.as_scalar())); }
-            else if let Some(a) = if reeval { self.lvalue_ok(target) } else { addr } { self.store_val(a, cv, tt); }
+            else if let Some(a) = addr { self.store_val(a, cv, tt); }
             self.jump(done_bb);
         }
         self.switch_to(done_bb);

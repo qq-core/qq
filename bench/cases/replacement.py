@@ -55,6 +55,24 @@ main() uses state:
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
     Case(
+        "m3b_pointer_before_rhs", "temporal", "run", "pass",
+        """struct Cell: n uint, opt ?uint
+late() uint!skip: fail skip
+main():
+ x Cell
+ y Cell
+ p=&x
+ p.n=late() catch {skip {p=&y;6}}
+ assert(x.n==6 && y.n==0 && p==&y)
+ p=&x
+ p.n+=late() catch {skip {p=&y;3}}
+ assert(x.n==9 && y.n==0 && p==&y)
+ p=&x
+ p.opt??=late() catch {skip {p=&y;2}}
+ assert(x.opt==2 && y.opt==none && p==&y)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
         "m3b_index_before_rhs", "temporal", "run", "pass",
         _INDEX + """struct Item: x Leaf
 struct Slot: y ?Leaf
