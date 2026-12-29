@@ -36,3 +36,25 @@ test "a trailing JSON token leaves both borrowed array entries unchanged":
  assert(rejected&&values[0]=="old first"&&values[1]=="old last")
  serde.from_json_into(src[..src.len-2] as str,&values)?
  assert(values[0]=="first"&&values[1]=="last")
+
+enum _Tier: basic,premium
+struct _Profile: home,alias str,age byte,subscribed bool,tier _Tier,value f64
+
+test "an update preserves omitted fields and rolls back repeated keys on a late error":
+ row=_Profile{"Montréal","old",42,true,_Tier.basic,4.5}
+ serde.from_json_into("{\"alias\":\"first\",\"a\\u006cias\":\"Ada\",\"age\":0,\"tier\":\"premium\"}",&row)?
+ assert(row.alias=="Ada"&&row.age==0&&row.tier==_Tier.premium)
+ assert(row.home=="Montréal"&&row.subscribed&&row.value==4.5)
+ rejected=false
+ serde.from_json_into("{\"age\":19,\"age\":256}",&row) !overflow {rejected=true} !_ {trap()}
+ assert(rejected&&row.age==0&&row.alias=="Ada")
+ rejected=false
+ serde.from_json_into("{\"home\":\"discard\"}[]",&row) !trailing {rejected=true} !_ {trap()}
+ assert(rejected&&row.home=="Montréal"&&row.tier==_Tier.premium)
+
+struct _Member: id uint,child _Child
+
+test "a partial update merges repeated nested records after a scalar field":
+ row=_Member{1,_Child{"keep","old"}}
+ serde.from_json_into("{\"id\":4,\"child\":{\"updated\":\"new\"},\"child\":{}}",&row)?
+ assert(row.id==4&&row.child.kept=="keep"&&row.child.updated=="new")

@@ -300,9 +300,11 @@ pkg decode_json_value<T,P,C>(src str,pos *uint,dst *T,policy P,remaining uint,co
    fail overflow
  else: fail badtype
 
+enum _RecordUpdate: partial
 pkg decode_json<T,P,C>(src str,dst *T,policy P,codec C) !SerdeErr uses alloc:
  pos=0
- decode_json_value(src,&pos,dst,policy,_MAX_DEPTH,codec)?
+ if P.type_id==_RecordUpdate.type_id: decode_json_record(src,&pos,dst,false,_MAX_DEPTH,codec)?
+ else: decode_json_value(src,&pos,dst,policy,_MAX_DEPTH,codec)?
  if peek_json(src,&pos)!=none: fail trailing
 
 _replace_array<T,E,C>(src str,dst *T,element ?const *E,codec C) bool!SerdeErr uses alloc:
@@ -341,7 +343,18 @@ from_json_exact<T>(src str) T!SerdeErr uses alloc:
 /// Decodes RFC 8259 JSON into existing `*dst`, updating only present struct fields.
 /// A parse error leaves `*dst` unchanged.
 from_json_into<T>(src str,dst *T) !SerdeErr uses alloc:
- update_json(src,dst,_PlainJsonCodec{})?
+ // Bound code size and the cost of copying fields before validation.
+ // A record without a destructor can still contain move-only fields.
+ if T.kind=="struct"&&!T.has_close&&T.field_count<=8&&T.size<=64:
+  staged T
+  replay=false
+  for f in T.fields:
+   if f.type.kind in "int","uint","float","bool","str"||f.type.is_plain_enum: *f.ptr(&staged)=*f.ptr(dst)
+   else {replay=true;break}
+  decode_json(src,&staged,_RecordUpdate.partial,_PlainJsonCodec{})?
+  if replay: decode_json(src,dst,_RecordUpdate.partial,_PlainJsonCodec{})?
+  else: *dst=staged
+ else: update_json(src,dst,_PlainJsonCodec{})?
 
 /// Decodes RFC 8259 JSON into zero-initialized `T`, leaving omitted struct fields zeroed.
 from_json_partial<T>(src str) T!SerdeErr uses alloc:
