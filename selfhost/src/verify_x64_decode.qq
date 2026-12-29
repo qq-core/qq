@@ -22,7 +22,7 @@ pkg const XK_BP_SP=16
 pkg const XK_SP_BP=17
 pkg const XK_LEA_BP=18
 pkg const XK_LEA_SP=19
-pkg const XK_ADJ_BP=20
+pkg const XK_ADD_BP=20
 pkg const XK_EAX_IMM=21
 pkg const XK_LEA_RIP=22
 pkg const XK_XMM_LOAD=23
@@ -31,6 +31,7 @@ pkg const XK_SUB_SP_REG=25
 pkg const XK_SHR=26
 pkg const XK_MUL=27
 pkg const XK_SCALE=28
+pkg const XK_SUB_BP=29
 
 pkg const XV_MULHI=1<<15
 pkg const XV_SCAN=1<<11
@@ -381,12 +382,11 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   il=if op==0x81: (if p66&&!rex_w: 2 else: 4) else: 1
   m=_dec_mrm(p,cur,end,rx);if !m.ok||m.next+il > end: return XDec{ok=false}
   ext=m.reg & 7;iv=if il==1: read_i8(p,m.next) elif il==4: read_i32(p,m.next) else: (read_u16(p,m.next) as int)
-  if op!=0x80&&rex_w&&m.md==3&&m.rm==4:
-   if ext==5: return XDec{ok=true len=m.next+il - off kind=XK_SUB_SP imm=iv}
-   if ext==0: return XDec{ok=true len=m.next+il - off kind=XK_ADD_SP imm=iv}
-   if ext==4: return XDec{ok=true len=m.next+il - off kind=XK_AND_SP imm=iv}
-  if op!=0x80&&rex_w&&m.md==3&&m.rm==5&&(ext==0||ext==5):
-   return XDec{ok=true len=m.next+il - off kind=XK_ADJ_BP wmask=1 <<5 imm=if ext==0: iv else: 0 - iv}
+  if op!=0x80&&rex_w&&m.md==3&&(m.rm in 4,5):
+   if m.rm==4&&ext==4: return XDec{ok=true len=m.next+il - off kind=XK_AND_SP imm=iv}
+   if ext in 0,5:
+    k=if m.rm==4: (if ext==0: XK_ADD_SP else: XK_SUB_SP) elif ext==0: XK_ADD_BP else: XK_SUB_BP
+    return XDec{ok=true len=m.next+il - off kind=k wmask=if m.rm==5: 1 <<5 else: 0 imm=iv}
   wm=if ext!=7&&m.md==3: (1 <<m.rm) else: 0
   store=m.md!=3&&ext!=7
   width=if op==0x80: 1 elif rex_w: 8 elif p66: 2 else: 4

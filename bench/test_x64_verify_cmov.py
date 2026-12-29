@@ -187,7 +187,12 @@ def main():
         check_debug_frames(probe, work)
 
     checked(qq, "test", "-t", "native", "selfhost/src/verify_mc_x64_cmov_test.qq")
-    print("PASS x64 debug frame bounds, conditional moves and verified gzip output")
+    decoder = json.loads(checked(qq, "test", "-t", "x86_64-linux", "--release", "--verify-output",
+                                 "--no-cache", "--json", "selfhost/src/verify_x64_decode_test.qq"))
+    if not (decoder["total"] > 0 and decoder["passed"] == decoder["total"] and decoder["failed"] == 0
+            and decoder["verified_drivers"] == 1 and decoder["backend_verified"]):
+        raise RuntimeError(f"incomplete x64 decoder verification: {decoder}")
+    print("PASS x64 decoder, debug frame bounds, conditional moves and verified gzip output")
 
 
 if __name__ == "__main__":

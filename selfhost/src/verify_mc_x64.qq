@@ -34,6 +34,10 @@ _forget(st *XSt,mask uint):
  st.alias_unknown&=~mask
  range_drop(st,mask)
 
+// The compact table holds the signed operand. Negate after widening it to int.
+pkg frame_delta(kind uint,operand i32) int:
+ if kind in XK_SUB_SP,XK_SUB_BP: 0-(operand as int) else: operand as int
+
 _check_fn(
  text_off,text_sz,f,entry_off uint,is_pe,track,retry bool,cs_mask uint,
  idx_of *XOffsetIndex,op_info *Vec<uint>,op_imm *Vec<i32>,op_meta *Vec<XMeta>,
@@ -76,7 +80,7 @@ _check_fn(
    mb=(info>>46)&31;mw=(info>>51)&31
    mem_write=((info>>56)&1)!=0;mem_indexed=((info>>57)&1)!=0;mem_wide=((info>>58)&1)!=0
    if mem_wide: mw=0x7fffffff
-   imm=op_imm[ix] as int
+   operand=op_imm[ix];imm=operand as int
    if track:
     st.divisors&=~wm
     if (info&X_DIVISOR)!=0: st.divisors|=wm
@@ -123,7 +127,12 @@ _check_fn(
     st.sp=st.bp+8;st.sv&=~(1<<5);st.bp_ok=false
     _forget(&st,1<<5)
     pc=nx;continue
-   if k==XK_SUB_SP {eq_kill(&st,1<<4);st.sp-=imm;pc=nx;continue}
+   if k==XK_SUB_SP {
+    eq_kill(&st,1<<4)
+    st.sp+=frame_delta(k,operand)
+    pc=nx
+    continue
+   }
    if k==XK_ADD_SP:
     eq_kill(&st,1<<4);st.sp+=imm
     // Temporaries such as the two timespec words can be released together.
@@ -134,12 +143,12 @@ _check_fn(
     pc=nx;continue
    if k==XK_SUB_SP_REG: return (false,"untracked RSP modification",text_off+pc)
    if k==XK_AND_SP {eq_kill(&st,1<<4);st.sp=0;st.rem=0;st.sv=0;st.dirty=0;st.did_and=true;pc=nx;continue}
-   if k in XK_BP_SP,XK_LEA_BP,XK_ADJ_BP:
+   if k in XK_BP_SP,XK_LEA_BP,XK_ADD_BP,XK_SUB_BP:
     eq_kill(&st,1<<5)
     if k==XK_BP_SP:
      if (st.sv&(1<<5))==0: st.dirty|=1<<5
      st.bp=st.sp;st.bp_ok=true
-    elif st.bp_ok: st.bp+=imm
+    elif st.bp_ok: st.bp+=frame_delta(k,operand)
     elif k==XK_LEA_BP: return (false,"lea rbp, [rbp+disp] without active frame",text_off+pc)
     elif (st.sv&(1<<5))==0: st.dirty|=1<<5
     _forget(&st,1<<5)

@@ -1,4 +1,6 @@
+import verify_mc_x64: frame_delta
 import verify_x64_decode: decode,XK_OTHER,XK_SHR,XMeta,XV_SHR_CL
+import verify_x64_decode: XK_ADD_BP,XK_SUB_BP,XK_ADD_SP,XK_SUB_SP,XK_LEA_BP
 import verify_x64_state: XMEM_N,XSave,check_store,mem_find,mem_invalidate_span,mem_store,range_set
 import verify_x64_state: XSt,eq_copy,range_add,range_exact,range_floor_one,transfer
 import x64_asm: asm_new,R10,R13
@@ -12,6 +14,22 @@ test "Win64 thread identity consumes exactly one GS load into RAX":
  for i..9: assert(!decode(code.ptr,1,i+1,true).ok)
  other="\x65\x48\x8b\x04\x25\x38\x00\x00\x00"
  assert(!decode(other.ptr,0,other.len,true).ok)
+
+test "x64 frame operands preserve signed displacement in verifier metadata":
+ for i,code in [
+  "\x48\x81\xed\x00\x00\x00\x80","\x48\x81\xc5\x00\x00\x00\x80",
+  "\x48\x81\xec\x00\x00\x00\x80","\x48\x81\xc4\x00\x00\x00\x80",
+  "\x48\x8d\xad\x00\x00\x00\x80","\x48\x81\xed\xff\xff\xff\x7f","\x48\x83\xed\x80"
+ ]:
+  d=decode(code.ptr,0,code.len)
+  kind=[XK_SUB_BP,XK_ADD_BP,XK_SUB_SP,XK_ADD_SP,XK_LEA_BP,XK_SUB_BP,XK_SUB_BP][i]
+  value=if i==5: 0x7fff_ffff elif i==6: -128 else: -0x8000_0000
+  assert(d.ok&&d.len==code.len&&d.kind==kind)
+  assert(d.wmask==(if kind in XK_SUB_BP,XK_ADD_BP,XK_LEA_BP: 1<<5 else: 0))
+  operand=d.imm as i32
+  assert(d.imm==value&&(operand as int)==value)
+  delta=if kind in XK_SUB_BP,XK_SUB_SP: 0-value else: value
+  assert(frame_delta(kind,operand)==delta)
 
 test "x64 variable logical shift keeps only an existing unsigned upper bound":
  code="\x49\xd3\xe9"
