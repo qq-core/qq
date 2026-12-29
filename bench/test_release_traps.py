@@ -12,6 +12,7 @@ import struct
 import subprocess
 import tempfile
 
+from c11_trap_sites import check_invalid_table, check_reason_counts, reason_counts
 from direct_host import direct_runner
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,6 +122,10 @@ def check_target(qq, src, target, compilers):
         assert os.fsencode(src.parent) not in data, target
         assert (b"helper.qq" in data) != stripped, target
         if c11:
+            reasons = set(reason_counts(data.decode()))
+            expected = set() if stripped else {code for code, _, _ in FAILURES}
+            if reasons != expected:
+                raise AssertionError((reasons, expected))
             assert (b" qq_sites[]=" in data) != stripped
             assert b"qq_here" not in data and b"qq_top" not in data
             for cc in compilers:
@@ -324,7 +329,12 @@ def check_c11_row_widths(qq, src, compilers):
     for line, width in ((3, 8), (4, 16), (1023, 16), (1024, 32)):
         src.write_text("main() uses io panic:\n" + "\n" * (line - 2) + " assert(args_len()==2)\n")
         run(qq, "build", "--release", "-t", "c11", "-o", out, src)
-        assert f"static const uint{width}_t qq_sites[]".encode() in out.read_bytes(), (line, width)
+        data = out.read_bytes()
+        check_reason_counts(data, {1: 1})
+        check_invalid_table(data, b" reasons[]={0,0,};", b" reasons[]={0,256,};")
+        check_invalid_table(data, b"U,\n};\nconst char *text=", b",\n};\nconst char *text=")
+        if f"static const uint{width}_t qq_sites[]".encode() not in data:
+            raise AssertionError((line, width))
         expected = f"qq trap 0x01 (assert) at a.qq:{line}\n".encode()
         for cc in compilers:
             run(cc, "-std=c11", "-O3", "-pedantic-errors", out, "-o", exe)
@@ -351,11 +361,14 @@ def check_wide_c11_labels(qq, src, compilers):
         module.write_text("\n" * (line - 2) + read)
         run(qq, "build", "--release", "-t", "c11", "-o", out, src)
         data = out.read_bytes()
+        check_reason_counts(data, {5: len(paths)})
         assert b"static const unsigned char labels[]={" in data
         if line == 4095:
             assert b"static const uint32_t qq_sites[]" in data
         else:
             assert b"uint32_t reason,file;" in data
+            check_invalid_table(data, b" qq_sites[]={\n{5,", b" qq_sites[]={\n{5,,")
+            check_invalid_table(data, b" qq_sites[]={\n{5,", b" qq_sites[]={\n{6,")
         expected = f"qq trap 0x05 (bounds) at {paths[-1]}.qq:{line}\n".encode()
         for cc in compilers:
             run(cc, "-std=c11", "-O3", "-pedantic-errors", out, "-o", exe)
@@ -369,6 +382,7 @@ def check_wide_c11_labels(qq, src, compilers):
         (src.parent / (path + ".qq")).write_text(head + "\n" + checks + rest)
     run(qq, "build", "--release", "-t", "c11", "-o", out, src)
     data = out.read_bytes()
+    check_reason_counts(data, {5: len(paths) * 33})
     runs = re.search(rb"static const uint64_t qq_runs\[\]=\{\n([\dUL,\n]+)\};", data)
     assert runs and max(map(int, re.findall(rb"(\d+)ULL,", runs[1]))) > 0xffffffff
     for cc in compilers:
@@ -413,6 +427,7 @@ def check_c11_run_layout(qq, src, compilers):
     out, exe = src.with_suffix(".c"), src.with_name("site_runs")
     run(qq, "build", "--release", "-t", "c11", "-o", out, src)
     data = out.read_bytes()
+    check_reason_counts(data, {5: 160, 1: 80})
     assert b"static const uint8_t qq_sites[]" in data and b" qq_runs[]={" in data
     for cc in compilers:
         run(cc, "-std=c11", "-O3", "-pedantic-errors", out, "-o", exe)

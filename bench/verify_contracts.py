@@ -2,13 +2,13 @@
 """Contract-driven interprocedural verification, --release trap elision, and soundness probes.
 
 Covers:
-  1. Positive multi-module interproc `req`/`ens` verification + exact before-vs-after
-     `--release` trap elision on AArch64 (`objdump -d`), C11 (`-t c11`), and `wasm32`.
+  1. Check multi-module preconditions and postconditions, inspect release checks
+     in AArch64 Mach-O and C11 output, and validate wasm32.
   2. Positive `ens` postcondition propagation (`std/math.clamp_u`, `clamp_idx`, nonzero)
      eliding downstream bounds & div-by-zero checks in `--release`.
   3. Static `disproved` detection (`qq verify --json` & `qq safety --json` -> `"ok": false`)
      for violated call-site `req` and violated branch `ens`.
-  4. Adversarial soundness probes executed in `--release` across AArch64,
+  4. Runtime probes across the host backend,
      C11 (`-t native`), and `interp` (plus `wasm32` export & `dylib` boundary checks),
      verifying exact runtime trap codes (`0x02` req, `0x03` ens, `0x05` bounds).
 """
@@ -19,12 +19,16 @@ import json
 import os
 import platform
 import re
+import struct
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
+from c11_trap_sites import reason_counts
+from direct_host import matches_target, verified_artifact
 from verify_loop_reports import LOOP_SOURCES, check_loop_reports
+from verify_output import parse_macho_text
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -55,12 +59,11 @@ def _count_c11_user_traps(c_src: str) -> dict[str, int]:
         and not ln.startswith("QQ_COLD static _Noreturn void qq_trap")
     ]
     body = "\n".join(lines)
-    sites = c_src.partition(" qq_sites[]={\n")[2].partition("};")[0]
+    sites = reason_counts(c_src)
 
     def checks(code):
         direct = re.findall(rf"\bqq_trap\({code}\)", body)
-        entries = re.findall(rf"^\{{{code},\d+,\d+\}},$", sites, re.M)
-        return len(direct) + len(entries)
+        return len(direct) + sites[code]
 
     return {
         "req": checks(2),
@@ -72,21 +75,32 @@ def _count_c11_user_traps(c_src: str) -> dict[str, int]:
 
 
 def _count_a64_traps(bin_path: Path) -> tuple[int, bool, int]:
-    """Return (objdump_insns, has_trap_handler, trap_mov_count) for AArch64 Mach-O."""
-    d = _run(["objdump", "-d", str(bin_path)], bin_path.parent).stdout
-    insns = [ln for ln in d.splitlines() if re.match(r"^\s*[0-9a-f]+:\s+[0-9a-f]{8}\s+", ln)]
-    has_brk = any("\tbrk\t" in ln or " brk " in ln for ln in insns)
-    # Count trap-code loads immediately before trap handler calls (excluding write(2, ...) fd=2)
-    trap_codes = 0
-    for i, ln in enumerate(insns):
-        if re.search(r"\bmov\s+x0, #0x(2|3|5|10)\b", ln) and i + 1 < len(insns):
-            nxt = insns[i + 1]
-            if "\tbl\t" in nxt or "\tb\t" in nxt:
-                # Filter out the trap handler's own `mov x0, #2; bl _write`
-                if i + 2 < len(insns) and "#0x3f" in insns[i + 2]:
-                    continue
-                trap_codes += 1
-    return len(insns), has_brk, trap_codes
+    """Count instructions, the reporter breakpoint and direct trap stubs in Mach-O text."""
+    data = bin_path.read_bytes()
+    if not matches_target(data, "aarch64"):
+        raise ValueError(f"Expected AArch64 Mach-O in {bin_path}")
+    start, size = parse_macho_text(data)
+    if not size or size % 4:
+        raise ValueError(f"Invalid AArch64 text size {size}")
+    words = struct.unpack_from(f"<{size // 4}I", data, start)
+    # Mach-O stubs load the reason with MOVZ X0 and branch with B or BL.
+    reasons = {0xd2800000 | code << 5 for code in (2, 3, 5, 0x10)}
+    stubs = sum(op in reasons and branch & 0x7c000000 == 0x14000000 for op, branch in zip(words, words[1:]))
+    return len(words), 0xd4200000 in words, stubs
+
+
+def _verified_a64_traps(qq: str, source: Path) -> tuple[int, bool, int]:
+    binary = source.with_suffix(".a64")
+    build = _run([qq, "build", "--release", "-t", "aarch64", "--verify-output",
+                  "--receipt", "-", str(source), "-o", str(binary)], source.parent)
+    if build.returncode:
+        raise AssertionError(build.stderr)
+    verified_artifact(build.stdout, binary, "aarch64", release=True)
+    counts = _count_a64_traps(binary)
+    verified = json.loads(build.stdout)["verified_instructions"]
+    if counts[0] != verified:
+        raise AssertionError(("AArch64 text and receipt disagree", counts[0], verified))
+    return counts
 
 
 def check_positive_and_elision(qq: str, baseline_qq: str | None, td: Path) -> dict:
@@ -142,12 +156,14 @@ main() uint:
     sd = json.loads(sr.stdout)
     assert sd["ok"] is True and sd["disproved"] == 0 and sd["assumed"] == 0, sd
 
-    # 1b. Build AArch64 --release, C11 --release, wasm32 --release, and run all + interp
-    a64_new = td / "pos_a64_new"
+    # Run the default executable on this host and inspect a separate AArch64 Mach-O.
+    host_new = td / "pos_host_new"
     c11_new = td / "pos_new.c"
     nat_new = td / "pos_nat_new"
     wasm_new = td / "pos_new.wasm"
-    assert _run([qq, "build", "--release", str(main_qq), "-o", str(a64_new)], td).returncode == 0
+    host = _run([qq, "build", "--release", str(main_qq), "-o", str(host_new)], td)
+    if host.returncode:
+        raise AssertionError(host.stderr)
     assert _run([qq, "build", "--release", "-t", "c11", str(main_qq), "-o", str(c11_new)], td).returncode == 0
     assert _run([qq, "build", "--release", "-t", "native", str(main_qq), "-o", str(nat_new)], td).returncode == 0
     assert _run([qq, "build", "--release", "-t", "wasm32", str(main_qq), "-o", str(wasm_new)], td).returncode == 0
@@ -156,28 +172,18 @@ main() uint:
     wv = _run(["node", "-e", f"const fs=require('fs'); if(!WebAssembly.validate(fs.readFileSync({str(wasm_new)!r}))) process.exit(1);"], td)
     assert wv.returncode == 0, wv.stderr
 
-    # Exact runtime parity across AArch64, native C11, interp
-    rc_a64 = _run([str(a64_new)], td).returncode
+    rc_host = _run([str(host_new)], td).returncode
     rc_nat = _run([str(nat_new)], td).returncode
     rc_int = _run([qq, "run", "--release", "-t", "interp", str(main_qq)], td).returncode
-    assert rc_a64 == rc_nat == rc_int, (rc_a64, rc_nat, rc_int)
+    if not rc_host == rc_nat == rc_int:
+        raise AssertionError((rc_host, rc_nat, rc_int))
 
-    # Assert ZERO user traps in both AArch64 disassembly and C11 output!
-    new_insns, new_brk, new_traps = _count_a64_traps(a64_new)
+    new_insns, new_brk, new_traps = _verified_a64_traps(qq, main_qq)
     new_c = _count_c11_user_traps(c11_new.read_text())
-    assert not new_brk and new_traps == 0, (new_insns, new_brk, new_traps)
+    if new_brk or new_traps:
+        raise AssertionError((new_insns, new_brk, new_traps))
     assert all(v == 0 for v in new_c.values()), new_c
 
-    # Compare against uncontracted version (same code without req/ens) to prove measurable drop!
-    uncon_mod = td / "uncon_mod.qq"
-    uncon_mod.write_text(
-        """import std/math
-opaque_idx(xs const []uint, raw uint) uint:
- i = raw % 16
- if i < xs.len: i else: 0
-"""
-    )
-    # Better: compare against baseline compiler if provided, plus check runtime-enforced ens propagation!
     stats = {
         "new_a64_insns": new_insns,
         "new_a64_has_trap_handler": new_brk,
@@ -186,22 +192,23 @@ opaque_idx(xs const []uint, raw uint) uint:
         "verify_proved": vd["proved"],
         "verify_elidable": vd["elidable"],
     }
-    if baseline_qq and Path(baseline_qq).exists():
+    if baseline_qq:
         a64_old = td / "pos_a64_old"
         c11_old = td / "pos_old.c"
-        r1 = _run([baseline_qq, "build", "--release", str(main_qq), "-o", str(a64_old)], td)
+        r1 = _run([baseline_qq, "build", "--release", "-t", "aarch64", str(main_qq), "-o", str(a64_old)], td)
         r2 = _run([baseline_qq, "build", "--release", "-t", "c11", str(main_qq), "-o", str(c11_old)], td)
-        if r1.returncode == 0 and r2.returncode == 0:
-            old_insns, old_brk, old_traps = _count_a64_traps(a64_old)
-            old_c = _count_c11_user_traps(c11_old.read_text())
-            assert old_brk and old_traps > 0, (old_insns, old_brk, old_traps)
-            assert sum(old_c.values()) > 0, old_c
-            stats.update({
-                "old_a64_insns": old_insns,
-                "old_a64_has_trap_handler": old_brk,
-                "old_a64_trap_stubs": old_traps,
-                "old_c11_checks": old_c,
-            })
+        if r1.returncode or r2.returncode:
+            raise AssertionError(("baseline build failed", r1.stderr, r2.stderr))
+        old_insns, old_brk, old_traps = _count_a64_traps(a64_old)
+        old_c = _count_c11_user_traps(c11_old.read_text())
+        if not old_brk or not old_traps or not any(old_c.values()):
+            raise AssertionError(("expected retained checks in baseline", old_insns, old_brk, old_traps, old_c))
+        stats.update({
+            "old_a64_insns": old_insns,
+            "old_a64_has_trap_handler": old_brk,
+            "old_a64_trap_stubs": old_traps,
+            "old_c11_checks": old_c,
+        })
 
     # Test 2b: Runtime-enforced `ens` on an opaque/address-taken fn STILL propagates into caller!
     ens_prop_qq = td / "ens_prop.qq"
@@ -349,7 +356,7 @@ def _assert_trap_3_backends(qq: str, td: Path, name: str, src: str, want_code: i
 
 
 def check_adversarial_probes(qq: str, td: Path) -> int:
-    """Test 4: 12 adversarial soundness bypass probes across AArch64, C11, interp, wasm32/dylib."""
+    """Check retained contracts and trap codes across the available backends."""
     trap_probes = [
         # 1. Address-taken fn pointer bypassing valid direct call
         (
@@ -778,7 +785,11 @@ main() uint:
     unp_bin = td / "adv_unproved_req_static_bin"
     assert _run([qq, "build", "--release", "-t", "c11", str(unp_req_qq), "-o", str(unp_c)], td).returncode == 0
     unp_counts = _count_c11_user_traps(unp_c.read_text())
-    assert unp_counts["idx"] >= 1 and unp_counts["req"] >= 1, unp_counts
+    if not unp_counts["idx"] or not unp_counts["req"]:
+        raise AssertionError(unp_counts)
+    retained = _verified_a64_traps(qq, unp_req_qq)
+    if not retained[1] or not retained[2]:
+        raise AssertionError(("missing AArch64 trap handler or stub", retained))
     assert _run([qq, "build", "--release", "--receipt", str(unp_rcp), str(unp_req_qq), "-o", str(unp_bin)], td).returncode == 0
     rcp_d = json.loads(unp_rcp.read_text())
     assert rcp_d["bounds_proved"] == 0 and rcp_d["bounds_retained"] == 1, rcp_d
@@ -854,10 +865,14 @@ main() uint uses state: work(10)
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--qq", default=str(ROOT / "bin" / "qq"))
-    ap.add_argument("--baseline-qq", default="")
+    ap.add_argument("--baseline-qq", default="", help="compare with an older compiler that retains the checks")
     args = ap.parse_args()
+    if not __debug__:
+        ap.error("contract checks require Python assertions")
     qq = str(Path(args.qq).resolve())
     base = str(Path(args.baseline_qq).resolve()) if args.baseline_qq else None
+    if base and not Path(base).is_file():
+        ap.error(f"baseline compiler not found at {base}")
 
     with tempfile.TemporaryDirectory(prefix="qq_verify_contracts_") as raw:
         td = Path(raw)

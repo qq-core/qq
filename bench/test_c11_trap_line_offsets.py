@@ -2,12 +2,15 @@
 """Check byte line offsets across C11 release trap runs."""
 
 import argparse
+from collections import Counter
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+
+from c11_trap_sites import check_invalid_table, check_reason_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = rb"static const uint(32|64)_t qq_runs\[\]=\{\n([0-9UL,\n]+)\};"
@@ -62,9 +65,17 @@ def check(qq, cc, folder, first, run_width):
     cmd = (qq, "build", "--release", "-t", "c11", "-o", c, src)
     run(*cmd)
     data = c.read_bytes()
+    check_reason_counts(data, Counter(code for code, _, _, _ in cases.values()))
     runs, sites = re.search(RUNS, data), re.search(SITES, data)
     if run_width:
         require(runs and int(runs[1]) == run_width and sites, f"expected {run_width}-bit runs and byte line offsets")
+        # Missing runs must never turn line offsets into packed reasons.
+        check_invalid_table(data, b"row=(uint32_t)qq_runs[lo];", b"row=0*qq_runs[lo];")
+        check_invalid_table(data, runs[0], b"")
+        check_invalid_table(data, runs[0], runs[0].replace(runs[2], b""))
+        check_invalid_table(data, runs[0], re.sub(rb"U(?:LL)?,", b"ULUL,", runs[0], count=1))
+        check_invalid_table(data, sites[0], sites[0].replace(b"255U,", b"-1U,", 1))
+        check_invalid_table(data, sites[0], sites[0][:-2])
         require(b"255U,\n" in sites[1], "255 must fit in the first line run")
         if run_width == 64:
             require(max(map(int, re.findall(rb"(\d+)ULL,", runs[2]))) > 0xffffffff, "run starts must use high bits")
