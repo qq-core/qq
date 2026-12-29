@@ -341,14 +341,14 @@ def vmhwm(argv, *, cwd, env=None, stdout=subprocess.PIPE, timeout=240, umask=-1)
     return subprocess.CompletedProcess(argv, child.returncode, out, err), peak.result()
 
 
-def build_qq(work, qq, source):
+def build_qq(work, qq, source, *, cutover=False):
     work = work.resolve()
     os.environ["QQ_STD"] = str(ROOT / "std")
     os.environ["TMPDIR"] = str(work)
     (work / "bin").mkdir()
     args = _qq_build_args(qq, source)
     program = compile_one(work, "qq", args, ROOT)
-    safety = check_qq(qq, source)
+    safety = check_qq(qq, source, cutover=cutover)
     # Rebuild with a receipt outside the timer and compare before and after stripping.
     run([*args, "--receipt", work / "receipt.json", "-o", work / "release"], cwd=ROOT)
     run(["strip", "--strip-all", "-o", work / "stripped", work / "release"])

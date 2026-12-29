@@ -452,6 +452,7 @@ def main():
             p.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
         if action == "check":
             p.add_argument("--vs-rg", action="store_true", help="Also check the installed ripgrep")
+            p.add_argument("--safety-cfg-cutover", action="store_true", help="Also check with the new safety analysis")
         if action == "prepare":
             p.description = "Prepare qq and installed ripgrep for both search tiers."
             mode = p.add_mutually_exclusive_group()
@@ -479,7 +480,7 @@ def main():
     if args.action == "check":
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            programs, _, _ = build_qq(work, args.qq.resolve(), HERE / "search.qq")
+            programs, _, _ = build_qq(work, args.qq.resolve(), HERE / "search.qq", cutover=args.safety_cfg_cutover)
             if args.vs_rg:
                 install_rg(work, programs)
             checks.check(work / "controls", executables(work, programs))
