@@ -434,7 +434,8 @@ def smoke(qq, work):
     fixtures.mkdir(parents=True)
     for name, body, detail in (("fs_range_lock", 'puts("extra")', "extra"),
                                ("fs_file_lock_interp", 'puts("guest deadline ok")\n eputs("extra")', "extra"),
-                               ("fs_file_lock_interp", 'puts("guest deadline ok\\r")', r"\r")):
+                               ("fs_file_lock_interp", 'puts("guest deadline ok\\r")', r"\r"),
+                               ("fs_link_count", 'puts("linked\\r")', r"\r")):
         fixture = fixtures / f"{name}.qq"
         fixture.write_text(f"main() uses io:\n {body}\n", encoding="utf-8")
         locks = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
@@ -453,9 +454,7 @@ def smoke(qq, work):
     programs = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
     with patch.object(tracker, "ROOT", work):
         tracker.run_programs(programs, target, [nested], os.environ)
-    if not (not programs.build_only and len(programs.gaps) == 1):
-        raise AssertionError(programs.gaps)
-    if not ("exit 19" in programs.gaps[0]["detail"]):
+    if programs.build_only or len(programs.gaps) != 1 or "exit 19" not in programs.gaps[0]["detail"]:
         raise AssertionError(programs.gaps)
 
     # The Linux CI job must exercise both an inline driver and a verified executable.

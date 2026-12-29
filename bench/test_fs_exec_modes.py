@@ -15,6 +15,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from direct_host import require_output
 from direct_linux import check_release
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -77,7 +78,7 @@ def host_direct() -> str | None:
 
 
 def command(argv: list, work: Path, environment: dict, pass_fds: tuple = ()) -> dict:
-    proc = subprocess.Popen(list(map(str, argv)), cwd=work, env=environment, text=True,
+    proc = subprocess.Popen(list(map(str, argv)), cwd=work, env=environment,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             start_new_session=True, pass_fds=pass_fds)
     timed_out = False
@@ -90,7 +91,8 @@ def command(argv: list, work: Path, environment: dict, pass_fds: tuple = ()) -> 
         except ProcessLookupError:
             pass
         stdout, stderr = proc.communicate(timeout=5)
-    return dict(code=proc.returncode, stdout=stdout, stderr=stderr, timed_out=timed_out)
+    # Text mode would translate a stray carriage return into a newline.
+    return dict(code=proc.returncode, stdout=stdout.decode(), stderr=stderr.decode(), timed_out=timed_out)
 
 
 def observed(name: str, run: dict, fixed: bool, baseline: bool, **details) -> dict:
@@ -326,8 +328,9 @@ def exercise_link_count(prefix, folder, mode, settings=None):
         after = os.fstat(witness.fileno())
         intact = (before.st_mode == after.st_mode and before.st_mtime_ns == after.st_mtime_ns
                   and witness.read() == data)
-    if run["code"] or run["timed_out"] or run["stderr"] or run["stdout"] != mode + "\n":
-        raise RuntimeError(f"{mode} link count failed " + json.dumps(run))
+    if run["timed_out"]:
+        raise RuntimeError(f"{mode} link count timed out")
+    require_output(f"{mode} link count", run["code"], run["stdout"], run["stderr"], mode + "\n")
     if mode == "linked":
         valid = (after.st_nlink == 0 and not alias.exists()
                  and path.stat().st_nlink == 1 and path.read_bytes() == b"new")
