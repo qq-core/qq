@@ -43,9 +43,11 @@ _pat_branch(g *RGen,sslot,sty,pid uint,tagged,hit bool) uint:
  pt=g.sm.ctx.pats[pid];k=pt.kind
  if k==PK_WILD: return if hit: g.a.j_fwd() else: NO
  if k==PK_RANGE:
-  lo_u,span_u,md=pt.range_bounds(g.sm.is_signed(sty))
+  pair=is_pair(g,sty)
+  mask=if g.a.rv64||pair: ~0 else: 0xffff_ffff
+  lo_u,span_u,md=pt.range_bounds_mask(g.sm.is_signed(sty),mask)
   if md!=1: return if (md==2)==hit: g.a.j_fwd() else: NO
-  if is_pair(g,sty):
+  if pair:
    ld64_fp(g,A0,A1,sslot)
    if lo_u!=0 {li64(&g.a,T0,T1,lo_u);sub64(&g.a)}
    li64(&g.a,T0,T1,span_u);rv32_expr.emit_cmp64(g,if hit: BO_LE else: BO_GT,false)
@@ -62,4 +64,8 @@ _pat_branch(g *RGen,sslot,sty,pid uint,tagged,hit bool) uint:
  elif is_pair(g,sty):
   ld64_fp(g,A0,A1,sslot);li64(&g.a,T0,T1,want)
   rv32_expr.emit_cmp64(g,if hit: BO_EQ else: BO_NE,false);return g.a.b_fwd(BR_NE,A0,ZERO)
+ if !g.a.rv64:
+  // An immediate must extend to the same bits as the scrutinee.
+  narrow=if g.sm.is_signed(sty): ((want as i32) as int) as uint else: (want as u32) as uint
+  if narrow!=want: return if hit: NO else: g.a.j_fwd()
  ld_fp_sc(g,A0,sslot,sty);g.a.li(T0,want);g.a.b_fwd(if hit: BR_EQ else: BR_NE,A0,T0)

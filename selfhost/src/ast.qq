@@ -239,17 +239,20 @@ struct Pat:
  neg2, incl, dot, is_bool bool
  b_s, b_n uint
 
-// Clip pattern literals that extend past the scrutinee domain.
-Pat.range_bounds(signed bool) (uint,uint,uint):
- bias=if signed: 1<<63 else: 0
- limit=~bias
- if (!neg && ival>limit) || (neg2 && ival2>bias): return (0,0,0)
- lo=if !neg: ival elif ival>bias: bias else: 0-ival
+Pat.range_bounds(signed bool) (uint,uint,uint): range_bounds_mask(signed,~0)
+
+// Clip pattern literals to the range represented by the low-bit mask.
+Pat.range_bounds_mask(signed bool,mask uint) (uint,uint,uint):
+ bias=if signed: (mask>>1)+1 else: 0
+ limit=mask-bias
+ if (!neg&&ival>limit)||(neg2&&ival2>bias): return (0,0,0)
+ lo=if !neg: ival elif ival>bias: 0-bias else: 0-ival
  // An exclusive upper bound above the domain still includes its last value.
- finite=neg2 || ival2<=limit
+ finite=neg2||ival2<=limit
  hi=if !finite: limit elif neg2: 0-ival2 else: ival2
  mode=interval_bounds(&lo,&hi,false,finite&&!incl,signed)
- if mode==1: (lo,hi,1) else: (0,0,if mode==2: 2 else: 0)
+ if mode==1&&hi!=mask: return (lo,hi,1)
+ (0,0,if mode in 1,2: 2 else: 0)
 
 const INTERVAL_DECLINED=3
 

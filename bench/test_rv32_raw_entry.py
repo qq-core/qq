@@ -21,6 +21,8 @@ WFI = 0x10500073
 EBREAK = 0x00100073
 OVERFLOW = 0x995CA76B  # FNV-1a tag for overflow
 MAX = 0xFFFFFFFFFFFFFFFF
+WIDTH_PROBE = 1 << 32
+WIDTH_EXPECTED = 0x2323432323
 
 CHECKED_ADD = """\
 _checked_add(a,b uint) uint!overflow:
@@ -30,12 +32,31 @@ _checked_add(a,b uint) uint!overflow:
 """
 
 PROGRAM = f"""const INPUT = {INPUT:#x}
+const ABOVE_WORD = {WIDTH_PROBE:#x}
+
+_word_patterns(raw uint) uint:
+ u=raw as u32
+ s=raw as i32
+ a=match u:
+  ABOVE_WORD|4294967297|4294967298..=4294967299: 1
+  -1|-3..=-1: 2
+  0..4294967297: 3
+  _: 7
+ b=match s:
+  -4294967296|2147483648..=2147483650: 0x10
+  -4294967296..=1: 0x20
+  _: 0x40
+ a|b
 
 {CHECKED_ADD}
 main() uint!overflow uses mem:
  a=load(INPUT as const *uint)
  if a==0:
   result=_checked_add({MAX:#x},1) !overflow: return 7
+  return result
+ if a>>32==1:
+  result=0
+  for i,offset in [0,1,2,0x8000_0000,0xffff_ffff]: result|=_word_patterns(a+offset)<<(8*i)
   return result
  _checked_add(a,1)?
 """
@@ -141,6 +162,12 @@ def check(compiler, emulator, work):
             address, opcode, regs = observe(emulator, image, work, MAX, True)
             assert (address, opcode, regs["a2"], regs["sp"], regs["ra"]) == (
                 LOAD + 12, WFI, OVERFLOW, 0x80100000, LOAD + 12), regs
+            _, opcode, regs = observe(emulator, image, work, WIDTH_PROBE, False)
+            if opcode != WFI or regs["a2"] != 0:
+                raise AssertionError(f"unexpected RV32 terminal opcode {opcode:#x} and registers {regs}")
+            if (regs["a1"] << 32 | regs["a0"]) != WIDTH_EXPECTED:
+                raise AssertionError(regs)
+            print(f"PASS {profile} QEMU integer pattern widths")
             print(f"PASS {profile} QEMU reset success, caught overflow, trap 0x11 and caller error return")
         assert struct.pack("<2I", 0x01100513, EBREAK) in raw, "missing trap 0x11"
         rejected = subprocess.run([*cmd, "--stack-limit", "1"], capture_output=True, timeout=30)
