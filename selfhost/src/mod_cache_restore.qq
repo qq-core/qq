@@ -89,6 +89,7 @@ _same_native_parse(old const *ast.Ctx,source str,edits *mod_cache_scalar_edit.Ed
    for i..a.len:
     if !_same(&(*a)[i],&(*b)[i]): return false
  for i..old.exprs.len:
+  if !edits.identifier(&old.exprs[i],&fresh.exprs[i],old.files[0].src,source): return false
   x=&old.exprs[i]
   y=fresh.exprs[i]
   if x.kind==ast.EK_STR&&y.kind==ast.EK_STR&&x.s.len==y.s.len: y.s=x.s

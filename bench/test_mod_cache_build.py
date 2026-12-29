@@ -76,6 +76,23 @@ class Build:
         self.compare(exit_code=1, trap=b"qq trap 0x05 (bounds) at main.qq:4")
         require(self.records() == seed, "edited build did not replay the checked records")
 
+        source = "const K=8\noffset() uint:\n x=1\n y=8\n x+(y&0)\n"
+        change(self.core, source)
+        self.compare(exit_code=5)
+        seed = self.records(pin=True)
+        require(len(seed) == 3, "expected three checked records")
+        for name in ("y", "z", "x", "K"):
+            change(self.core, source.replace(" x+", f" {name}+"))
+            if name == "z":
+                diagnostics, _, _ = self.compare(status=1)
+                require(b"E108" in diagnostics[2], diagnostics)
+            elif name == "x":
+                self.compare(exit_code=5)
+            else:
+                cached = self.compare(exit_code=1, trap=b"qq trap 0x05 (bounds) at main.qq:4")
+                require(self.build(False, "--verify-output") == cached, "changed read produced a different image")
+            require((self.records() == seed) == (name != "K"), f"unexpected checked generation after reading {name}")
+
     def fallback(self):
         self.compare(exit_code=1)
         seed = self.records(pin=True)
