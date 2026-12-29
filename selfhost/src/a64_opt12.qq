@@ -75,18 +75,31 @@ cls9_is_pure(w uint) bool:
   return rd < 31 && rd != 29
  false
 
-/// Scalar-packed FP-relative memory access classifier: `kd | (off << 8) | (sz << 24)` (`0` if not `[x29, ...]`).
+/// Packs a frame access as kind, byte offset at bit 8, and byte width at bit 24.
+/// Kind 0 is unrelated to X29, 1 reads, 2 writes, and 3 has an unresolved frame interval.
 fp_acc9_pack(w uint) uint:
- if ((w >> 5) & 31) != 29: return 0
- if (w & 0x3f000000) == 0x39000000 || (w & 0xbf800000) == 0xbd000000:
-  sh = w >> 30; sz = 1 << sh; kd = if (w & 0x00c00000) != 0: 1 else: 2
-  return kd | ((((w >> 10) & 0xfff) << sh) << 8) | (sz << 24)
- if (w & 0x7f800000) == 0x29000000 || (w & 0xff800000) == 0xad000000:
-  imm7 = (w >> 15) & 0x7f; if (imm7 & 0x40) != 0: return 3
-  sh = if (w & 0x04000000) != 0: 4 elif (w & 0x80000000) != 0: 3 else: 2
-  kd = if (w & 0x00400000) != 0: 1 else: 2
-  return kd | ((imm7 << sh) << 8) | ((2 << sh) << 24)
- 0
+ if ((w>>5) & 31)!=29||((w>>25) & 5)!=4||(w & 0x3b000000)==0x18000000: return 0
+ v=(w & 0x04000000)!=0
+ sz=w>>30
+ scaled=(w & 0x3b000000)==0x39000000
+ if scaled||(w & 0x3b200c00)==0x38000000:
+  op=(w>>22) & 3
+  if v&&op>=2:
+   if sz!=0: return 3
+   sz=4
+  elif !v&&((op==2&&sz==3)||(op==3&&sz>=2)):
+   return 3
+  kd=if (if v: (op & 1)!=0 else: op!=0): 1 else: 2
+  off=if scaled: ((w>>10) & 0xfff) <<sz else: (w>>12) & 0x1ff
+  if !scaled&&off>=0x100: return 3
+  return kd|(off <<8)|((1 <<sz) <<24)
+ if (w & 0x3b800000)==0x29000000:
+  imm7=(w>>15) & 0x7f
+  is_ld=(w & 0x00400000)!=0
+  if imm7>=64||sz==3||(!v&&sz==1&&!is_ld): return 3
+  sh=if v: 2+sz elif sz==2: 3 else: 2
+  return (if is_ld: 1 else: 2)|((imm7 <<sh) <<8)|((2 <<sh) <<24)
+ 3
 
 /// Sets inclusive bit range `[lo..=hi]` in a 256-bit byte-predicate mask `m[0..4]` in O(4).
 bmask_set_range(m *uint, lo, hi uint):

@@ -1,0 +1,25 @@
+import a64_opt9: min_esc_fp
+import a64_opt12: fp_acc9_pack
+
+test "A64 frame address formation alone gives no alias limit":
+ words word[2]=[0xf9000ba1,0xd65f03c0] // str x1, [x29, #16] and ret
+ assert(min_esc_fp(words.ptr,0,words.len)==2048)
+ words[0]=0x910083a1 // add x1, x29, #32
+ assert(min_esc_fp(words.ptr,0,words.len)==0)
+ words[0]=0x910063e2 // add x2, sp, #24
+ assert(min_esc_fp(words.ptr,0,words.len)==0)
+
+test "A64 distinguishes exact, unresolved and indirect frame accesses":
+ assert(fp_acc9_pack(0xb840d3a2)==(1|(13 <<8)|(4 <<24))) // ldur w2, [x29, #13]
+ assert(fp_acc9_pack(0x3d800ba1)==(2|(32 <<8)|(16 <<24))) // str q1, [x29, #32]
+ assert(fp_acc9_pack(0x6d420fa2)==(1|(32 <<8)|(16 <<24))) // ldp d2, d3, [x29, #32]
+ assert(fp_acc9_pack(0x290213a3)==(2|(16 <<8)|(8 <<24))) // stp w3, w4, [x29, #16]
+ assert(fp_acc9_pack(0xf8646ba3)==3) // ldr x3, [x29, x4]
+ assert(fp_acc9_pack(0xa93f13a3)==3) // stp x3, x4, [x29, #-16]
+ assert(fp_acc9_pack(0xf9401083)==0) // ldr x3, [x4, #32]
+ words word[2]=[0xf9000bbd,0xd65f03c0] // str x29, [x29, #16] and ret
+ assert(min_esc_fp(words.ptr,0,words.len)==0)
+ words[0]=0xf9400bbd // ldr x29, [x29, #16]
+ assert(min_esc_fp(words.ptr,0,words.len)==0)
+ words[0]=0xfd000bbd // str d29, [x29, #16]
+ assert(min_esc_fp(words.ptr,0,words.len)==2048)

@@ -3,6 +3,7 @@
 /// and generalized natural-loop Machine LICM driver.
 
 import a64_asm.*
+import a64_frame_access: FRAME_TRACK_BYTES,frame_add_offset,frame_alias_unknown
 import a64_opt7.*
 import a64_opt9.*
 import a64_opt12.*
@@ -168,51 +169,53 @@ _fp_prom_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *Vec
    if nx >= tot: continue
    l_out = mp[o_gi + (mp[nx] & 0xffff)] & 0x7fffffff
   free_m = 0x3fffc & ~(l_rw | l_out); if free_m == 0: continue
-  hdr_b = trust { mp[top] } & 0xffff; esc_cut = 2048
+  hdr_b=trust {mp[top]} & 0xffff
   arr_lo uint[8]; arr_hi uint[8]; arr_n = 0; bad_esc = false
   breg uint[4]; boff uint[4]; bn = 0
   trust:
    for k in body..tot:
     w = wp[k] as uint
-    if w == 0 || w == 0xd503201f || w == 0xd65f03c0 || w == 0x910003bf || (w & 0xfe407fff) == 0xa8407bfd: continue
-    if (w & 0x1c000000) == 0x14000000:
-     if (w & 0x7c000000) == 0x14000000 || (w & 0xff000010) == 0x54000000 || (((w & 0x7e000000) == 0x34000000 || (w & 0x7e000000) == 0x36000000) && (w & 31) != 29):
-      continue
-     bad_esc = true; break
-    p = fp_acc9_pack(w); if (p & 3) == 1 || (p & 3) == 2: continue
-    if (w & 0xff800000) == 0x91000000 && ((w >> 5) & 31) == 29:
-     rd = w & 31; o = ((w >> 10) & 0xfff) << (if (w & 0x00400000) != 0: 12 else: 0)
+    o=frame_add_offset(w)
+    if o!=0xffffffff:
+     rd=w & 31
      if k < top || k > back:
       be_k = (mp[tot + (mp[k] & 0xffff)] >> 16) & 0xffff
       if _is_safe_memset_bb(wp, mp, fixups.ptr, sw, k, be_k, rd, sf, fixups.len, ret_x1): continue
-      if o < esc_cut: esc_cut = o
-      continue
-     if rd < 19 && (mp[o_gi + hdr_b] & (1 << rd)) == 0 && (l_out & (1 << rd)) == 0:
-      fd = 4; for q..bn { if breg[q] == rd { fd = q; break } }
-      if fd < 4 { if boff[fd] == o: continue }
-      elif bn < 4 { breg[bn] = rd; boff[bn] = o; bn++; continue }
-     if o < esc_cut: esc_cut = o
-     continue
-    if (w & 0xff800000) == 0x91000000 && ((w >> 5) & 31) == 31 && (w & 31) != 31 && (w & 31) != 29 { bad_esc = true; break }
-    if peep_rw_reg(w, 29) != 0 { bad_esc = true; break }
+     elif rd < 19&&(mp[o_gi+hdr_b] & (1 <<rd))==0&&(l_out & (1 <<rd))==0:
+      fd=4
+      for q..bn:
+       if breg[q]==rd {fd=q;break}
+      if fd < 4:
+       if boff[fd]==o: continue
+      elif bn < 4:
+       breg[bn]=rd
+       boff[bn]=o
+       bn++
+       continue
+    if frame_alias_unknown(w,fp_acc9_pack(w)) {bad_esc=true;break}
    if bad_esc: continue
    for q..bn:
-    rb = breg[q]; bo = boff[q]; ok_b = true; max_hi = bo
+    rb=breg[q]
+    bo=boff[q]
+    max_hi=bo
     for k in top..(back + 1):
      w = wp[k] as uint; if w == 0: continue
      ud = mp[o_ud + k]; iug = 0; idg = 0
      if ud != 0xffffffff { iug = ud & 0xffffffff; idg = ud >> 32 }
      else { iug, idg, _, _, _ = cls9(w, mp[k] >> 32, ret_x1) }
-     if (idg & (1 << rb)) != 0:
-      is_same_add = (w & 0xff800000) == 0x91000000 && ((w >> 5) & 31) == 29 && (w & 31) == rb && (((w >> 10) & 0xfff) << (if (w & 0x00400000) != 0: 12 else: 0)) == bo
-      if !is_same_add { ok_b = false; break }
+     if (idg & (1 <<rb))!=0&&((w & 31)!=rb||frame_add_offset(w)!=bo):
+      bad_esc=true
+      break
      if (iug & (1 << rb)) != 0:
       bs_k = mp[tot + (mp[k] & 0xffff)] & 0xffff
       ub = _bounded_idx_ub(wp, mp, trap_brs.ptr, sw, bs_k, k, st_tr, trap_brs.len, rb)
-      if ub == 0 { ok_b = false; break }
+      if ub==0 {bad_esc=true;break}
       if bo + ub > max_hi: max_hi = bo + ub
-    if ok_b && arr_n < 8 { arr_lo[arr_n] = bo; arr_hi[arr_n] = max_hi; arr_n++ }
-    elif bo < esc_cut: esc_cut = bo
+    if bad_esc: break
+    arr_lo[arr_n]=bo
+    arr_hi[arr_n]=max_hi
+    arr_n++
+   if bad_esc: continue
   // Same-width accesses to distinct fields cannot overlap. Reject mixed widths within an 8-byte lane.
   cand_o uint[16]; cand_sh uint[16]; score uint[16]; written bool[16]; cn = 0; bad_s uint[4] = [0, 0, 0, 0]
   trust:
@@ -220,7 +223,7 @@ _fp_prom_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *Vec
     w = wp[k] as uint; if w == 0 || w == 0xd503201f: continue
     p = fp_acc9_pack(w); if p == 0: continue
     kd = p & 3; off = (p >> 8) & 0xffff; sz = p >> 24
-    if kd == 3 || off >= 2048 { for z..4 { bad_s[z] = 0xffffffffffffffff }; break }
+    if kd==3||off>=FRAME_TRACK_BYTES {for z..4 {bad_s[z]=0xffffffffffffffff};break}
     sh = w >> 30; op = (w >> 22) & 3
     scalar = (w & 0x3f000000) == 0x39000000 && op != 3 && !(op == 2 && sh == 3) && (w & 31) != 29 && (op == 0 || (w & 31) < 31)
     s0 = off >> 3; s1 = (off + sz - 1) >> 3; if s1 >= 256: s1 = 255
@@ -239,7 +242,7 @@ _fp_prom_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *Vec
   po uint[8]; psh uint[8]; pr byte[8]; pwb bool[8]; pn = 0
   for q..cn:
    o = cand_o[q]; s = o >> 3; width = 1 << cand_sh[q]
-   if !written[q] || score[q] < 2 || (bad_s[s >> 6] & (1 << (s & 63))) != 0 || o + width > esc_cut: continue
+   if !written[q]||score[q] < 2||(bad_s[s>>6] & (1 <<(s & 63)))!=0||o+width > FRAME_TRACK_BYTES: continue
    ov = false
    for a..arr_n:
     if o < arr_hi[a] && o + width > arr_lo[a] { ov = true; break }
@@ -277,7 +280,7 @@ _fp_prom_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *Vec
 
 /// Phase-6 loop optimizer: runs loop-carried FP-slot scalar promotion + generalized Machine LICM.
 /// Returns bitmask: bit 0 = any change, bit 1 = needs follow-up p1/p2/cfg_dce cleanup.
-peep_licm10(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *Vec<uint>, sw, body, sf, st_tr uint, has_jtab, ret_x1 bool, cfg_nb, mn_p *uint, no_fp bool) uint uses alloc mem:
+peep_licm10(words *Vec<word>,fixups *Vec<Fixup>,trap_brs *Vec<uint>,pmp *Vec<uint>,sw,body,sf,st_tr uint,has_jtab,ret_x1 bool,cfg_nb *uint,no_fp bool) uint uses alloc mem:
  if has_jtab || words.len - sw > 1000: return 0
  res = 0; l_top uint[32]; l_bak uint[32]; l_minb uint[32]; ln = 0; have_sc = false; tot = words.len - sw
  if !no_fp:
@@ -303,13 +306,13 @@ peep_licm10(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *Vec<
   if try_addr:
    try_addr = false
    if licm_frame_address10(words, fixups, trap_brs, pmp, sw, body, tot, sf, st_tr, ln, l_top.ptr, l_bak.ptr, ret_x1, cfg_nb):
-    *mn_p = 0xffffffff; res = 3; continue
+    res=3;continue
   has_cf = res != 0
   if !has_cf:
    wp_pre = trust { (words.ptr as uint + sw * 4) as *word }
    has_cf = licm10_has_hoist_cand(wp_pre, fixups.ptr, sw, sf, fixups.len, ln, l_top.ptr, l_minb.ptr, no_fp)
   if !has_cf: break
-  r1 = licm10_run(words, fixups, trap_brs, pmp, sw, body, tot, sf, st_tr, ln, l_top.ptr, l_bak.ptr, ret_x1, no_fp, cfg_nb, mn_p)
+  r1=licm10_run(words,fixups,trap_brs,pmp,sw,body,tot,sf,st_tr,ln,l_top.ptr,l_bak.ptr,ret_x1,no_fp,cfg_nb)
   if r1 == 0: break
   res |= r1
  res

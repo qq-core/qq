@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that AArch64 Linux top-byte tags cannot hide loop-carried dependencies."""
+"""Check overlapping AArch64 frame reads and loop-carried dependencies."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -45,19 +45,45 @@ main() uses io mem:
   matrix(tag,false)
   matrix(tag,true)
 """
+FRAME_PAIR = """read_pair(second *uint) uint uses mem:
+ trust:
+  first=((second as uint)-8) as *uint
+  *first+*second
+
+sum_pair(base uint) uint uses mem:
+ items uint[2]
+ items[0]=base+3
+ items[1]=base+5
+ total=read_pair(&items[1])
+ total+items[1]
+
+main() uses io mem:
+ seed=str.parse_u64(arg(1)) !_: return
+ print_u(sum_pair(seed))
+"""
+
 
 
 def check(qq, work):
     runner = direct_runner(TARGET, ROOT)
     if runner is None:
         raise RuntimeError("requires AArch64 Linux or qemu-aarch64")
-    source, exe = work / "alias.qq", work / "alias"
-    source.write_text(SOURCE)
-    for flags in ([], ["--release"]):
-        subprocess.run([qq, "build", *flags, "--verify-output", "-t", TARGET, "-o", exe, source], check=True)
-        output = subprocess.check_output([*runner, exe], timeout=10)
-        assert output == b"17\n17\n3\n" * 2, (flags, output)
-    print("PASS AArch64 overlapping rows and matrix inputs with and without pointer tags")
+    pair_samples = (0, 29, 0xffffffff)
+    cases = (
+        ("alias", SOURCE, (((), b"17\n17\n3\n" * 2),)),
+        ("frame_pair", FRAME_PAIR, tuple(((str(seed),), f"{3 * seed + 13}\n".encode()) for seed in pair_samples)),
+    )
+    for name, program, checks in cases:
+        source, exe = work / f"{name}.qq", work / name
+        source.write_text(program, encoding="utf-8")
+        for flags in ([], ["--release"]):
+            subprocess.run([qq, "build", *flags, "--verify-output", "-t", TARGET, "-o", exe, source], check=True)
+            for arguments, expected in checks:
+                output = subprocess.check_output([*runner, exe, *arguments], timeout=10)
+                if output != expected:
+                    raise AssertionError((name, flags, arguments, expected, output))
+    print("PASS AArch64 frame reads and overlapping loops")
+
 
 
 if __name__ == "__main__":

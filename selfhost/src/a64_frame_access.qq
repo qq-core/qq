@@ -1,0 +1,30 @@
+/// Frame address classification shared by AArch64 machine optimizations.
+import a64_asm: peep_rw_reg
+
+FRAME_TRACK_BYTES=2048
+
+/// Recognizes the address form whose uses loop promotion can prove bounded.
+pkg frame_add_offset(w uint) uint:
+ if (w & 0xff8003e0)!=0x910003a0||(w & 31)>=29: return 0xffffffff
+ ((w>>10) & 0xfff) <<(if (w & 0x00400000)!=0: 12 else: 0)
+
+/// True if a word can expose the frame address or invalidate the known frame base.
+pkg frame_alias_unknown(w,access uint) bool:
+ if w==0||w==0xd503201f||w==0xd65f03c0||w==0x910003bf||(w & 0xfe407fff)==0xa8407bfd:
+  return false
+ if access!=0:
+  if access==3: return true
+  if (w & 0x04000000)!=0: return false
+  return (w & 31)==29||((w & 0x3b800000)==0x29000000&&((w>>10) & 31)==29)
+ if (w & 0x1c000000)==0x14000000:
+  if (w & 0xfc000000)==0x14000000||(w & 0xff000010)==0x54000000: return false
+  if (w & 0x7e000000)==0x34000000||(w & 0x7e000000)==0x36000000: return (w & 31)==29
+  return true
+ // An address formed from SP may also point into the frame.
+ if ((w>>5) & 31)==31&&(w & 31)!=31:
+  if (w & 0x1f000000)==0x11000000||(w & 0x1f200000)==0x0b200000: return true
+ g5=(w>>25) & 15
+ if (((g5 & 5)==4||(g5 & 14)==8||(g5 & 7)==5)&&
+  (w & 31)!=29&&((w>>5) & 31)!=29&&((w>>16) & 31)!=29&&((w>>10) & 31)!=29):
+  return false
+ peep_rw_reg(w,29)!=0

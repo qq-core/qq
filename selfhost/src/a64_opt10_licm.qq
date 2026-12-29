@@ -1,6 +1,7 @@
 /// Phase-6 AArch64 post-emit optimizer: generalized natural-loop Machine LICM and pre-filter scans.
 
 import a64_asm.*
+import a64_frame_access: FRAME_TRACK_BYTES
 import a64_opt7.*
 import a64_opt9.*
 import a64_opt12.*
@@ -155,12 +156,12 @@ pkg licm10_has_hoist_cand(wp *word, fx_p *Fixup, sw, sf, fx_n, ln uint, l_top, l
     if !cl: return true
  false
 
-pkg licm10_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *Vec<uint>, sw, body, tot, sf, st_tr, ln uint, l_top, l_bak *uint, ret_x1, no_fp bool, cfg_nb, mn_p *uint) uint uses alloc mem:
+pkg licm10_run(words *Vec<word>,fixups *Vec<Fixup>,trap_brs *Vec<uint>,pmp *Vec<uint>,sw,body,tot,sf,st_tr,ln uint,l_top,l_bak *uint,ret_x1,no_fp bool,cfg_nb *uint) uint uses alloc mem:
  wp = trust { (words.ptr as uint + sw * 4) as *word }
  nb = if *cfg_nb != 0xffffffff: *cfg_nb else { n0 = build_cfg9(wp, fixups.ptr, trap_brs.ptr, pmp, sw, body, tot, sf, fixups.len, st_tr, trap_brs.len, ret_x1, trust { 0 as *uint }); *cfg_nb = n0; n0 }
  if nb == 0: return 0
  mp = pmp.ptr; o_gi = tot + nb * 2; o_fi = tot + nb * 4; o_ud = tot + nb * 5
- mn_esc = if no_fp: 0 elif *mn_p != 0xffffffff: *mn_p else { m0 = min_esc_fp(wp, body, tot); *mn_p = m0; m0 }
+ mn_esc=if no_fp: 0 else: 0xffffffff
  be_t uint[48]; be_b uint[48]; ben = 0; br_m uint[128]; nbr = 0; res = 0
  trust:
   for k in body..tot:
@@ -196,7 +197,7 @@ pkg licm10_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *V
      l_wr |= idg & 0x7fffffff; l_rw |= (iug | idg) & 0x7fffffff; lf_rw |= iuf | idf
      p = fp_acc9_pack(w); kd = p & 3; off = (p >> 8) & 0xffff; sz = p >> 24
      if kd == 2:
-      if off + sz > 2048: fp_wr_hi = true
+      if off+sz > FRAME_TRACK_BYTES: fp_wr_hi=true
       else:
        s0 = off >> 3; s1 = (off + sz - 1) >> 3
        for s in s0..(s1 + 1): fp_wr[s >> 6] |= 1 << (s & 63)
@@ -224,6 +225,7 @@ pkg licm10_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *V
    if nbak == 0: break
    back = nbak
   if !nat: continue
+  if has_nf_st&&!fp_wr_hi&&mn_esc==0xffffffff: mn_esc=min_esc_fp(wp,body,tot)
   hdr_b = mp[top] & 0xffff; ph word[16]; ph_n = 0
   h_li = trust { mp[o_gi + hdr_b] } & 0x7fffffff
   _licm10_hoist_dup_alu(wp, mp, o_ud, top, back, l_wr & ~h_li & ~l_out & 0x7fffc, l_wr, ret_x1, ph.ptr, &ph_n)
@@ -302,7 +304,7 @@ pkg licm10_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *V
         if rf < 31 { apply_sub_bb(wp, mp, k + 1, lm, rd, rf, ret_x1); wp[k] = 0; res |= 2 }
      elif (l_wr & (1 << 29)) == 0 && (w & 0x3f000000) == 0x39000000 && (w & 0x00c00000) != 0 && ((w >> 5) & 31) == 29 && (w & 31) < 31 && (w & 31) != 29:
       sz = 1 << (w >> 30); off = ((w >> 10) & 0xfff) * sz
-      if !fp_wr_hi && off >= 16 && off + sz <= 2048 && (!has_nf_st || off + sz <= mn_esc):
+      if !fp_wr_hi&&off>=16&&off+sz <=FRAME_TRACK_BYTES&&(!has_nf_st||off+sz <=mn_esc):
        s0 = off >> 3; s1 = (off + sz - 1) >> 3; clean = true
        for s in s0..(s1 + 1):
         if (fp_wr[s >> 6] & (1 << (s & 63))) != 0 { clean = false; break }
@@ -319,7 +321,7 @@ pkg licm10_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *V
       ok_fp = true
       if (w & 0xbf800000) == 0xbd400000:
        sz = 1 << (w >> 30); off = ((w >> 10) & 0xfff) * sz
-       if fp_wr_hi || off < 16 || off + sz > 2048 || (has_nf_st && off + sz > mn_esc): ok_fp = false
+       if fp_wr_hi||off < 16||off+sz > FRAME_TRACK_BYTES||(has_nf_st&&off+sz > mn_esc): ok_fp=false
        else:
         s0 = off >> 3; s1 = (off + sz - 1) >> 3
         for s in s0..(s1 + 1):

@@ -160,7 +160,8 @@ _compact(words *Vec<word>,fixups *Vec<Fixup>,ts *Vec<uint>,pb *Vec<byte>,pmp *Ve
   if pb.len < 4096 { while pb.len < 4096: pb.push(0) }
   _mark_fx(tp, fixups.ptr, trap_brs.ptr, sw, tot, nw, sf, fixups.len, st_tr, trap_brs.len)
   no_fp = (in_arg_m & 512) != 0; cfg_nb = 0xffffffff
-  mn_esc = if no_fp: 0 else: 0xffffffff; b_del = false; dce2 = false
+  frame_limit_init=if no_fp: 0 else: 0xffffffff
+  mn_esc=frame_limit_init;b_del=false;dce2=false
   if (flags & 32) != 0:
    trust:
     k = body
@@ -207,18 +208,19 @@ _compact(words *Vec<word>,fixups *Vec<Fixup>,ts *Vec<uint>,pb *Vec<byte>,pmp *Ve
    has_bk = (flags & 8) != 0; has_br = (flags & 16) != 0
   tp = ts.ptr; d2f = peep_p2(wp, tp, tot, nw, body, (flags & 2) != 0, ret_x1); d2 = d2f != 0
   if d2:
+   mn_esc=frame_limit_init
    if (d2f & 4) != 0 || repair_tp(wp, tp, tot, nw):
     flags |= _re_mark(wp, tp, fixups, trap_brs, sw, tot, nw, sf, st_tr)
     has_bk = (flags & 8) != 0; has_br = (flags & 16) != 0
    if ((d2f & 2) != 0 || ((d2f & 8) != 0 && trap_brs.len >= st_tr + 2)) && (peep_p1(wp, tp, pb.ptr, fixups.ptr, trap_brs.ptr, sw | (sf << 32), body | (if ret_x1: 1 << 63 else: 0), tot | (fixups.len << 32), st_tr | (trap_brs.len << 32), &mn_esc, (flags & 2) != 0) & 1) != 0 && repair_tp(wp, tp, tot, nw):
     flags |= _re_mark(wp, tp, fixups, trap_brs, sw, tot, nw, sf, st_tr)
-  d9a = if tot >= 12: peep_cfg_dce(wp, fixups.ptr, trap_brs.ptr, pmp, sw, body, tot, sf, fixups.len, st_tr, trap_brs.len, 1, (flags & 2) != 0, ret_x1, &cfg_nb, &mn_esc, no_fp, has_br, trust { (tp as uint + nw * 16) as *uint }) else: false
+  d9a=if tot>=12: peep_cfg_dce(wp,fixups.ptr,trap_brs.ptr,pmp,sw,body,tot,sf,fixups.len,st_tr,trap_brs.len,1,(flags & 2)!=0,ret_x1,&cfg_nb,no_fp,has_br,trust { (tp as uint+nw * 16) as *uint}) else: false
   tp = ts.ptr
   if d9a && repair_tp(wp, tp, tot, nw):
    cfg_nb = 0xffffffff; flags |= _re_mark(wp, tp, fixups, trap_brs, sw, tot, nw, sf, st_tr)
    has_bk = (flags & 8) != 0; has_br = (flags & 16) != 0
   d9l = if has_bk: peep_latch_dup(words, fixups, trap_brs, pmp, sw, body, sf, st_tr, (flags & 2) != 0, &cfg_nb) else: false
-  d9cm = if has_bk: peep_licm10(words, fixups, trap_brs, pmp, sw, body, sf, st_tr, (flags & 2) != 0, ret_x1, &cfg_nb, &mn_esc, no_fp) else: 0
+  d9cm=if has_bk: peep_licm10(words,fixups,trap_brs,pmp,sw,body,sf,st_tr,(flags & 2)!=0,ret_x1,&cfg_nb,no_fp) else: 0
   d9c = d9cm != 0
   d9s = if has_br: peep_sink_entry(words, fixups, trap_brs, pmp, sw, body, sf, st_tr, (flags & 2) != 0, ret_x1, &cfg_nb) else: false
   d9b = d9s || d9l || d9c; wp = trust { (words.ptr as uint + sw * 4) as *word }
@@ -238,12 +240,13 @@ _compact(words *Vec<word>,fixups *Vec<Fixup>,ts *Vec<uint>,pb *Vec<byte>,pmp *Ve
     if d9l_del { flags |= _re_mark(wp, tp, fixups, trap_brs, sw, tot, nw, sf, st_tr); cfg_nb = 0xffffffff }
    if (d9cm & 2) != 0:
     cfg_nb = 0xffffffff
+    mn_esc=frame_limit_init
     if (peep_p1(wp, tp, pb.ptr, fixups.ptr, trap_brs.ptr, sw | (sf << 32), body | (if ret_x1: 1 << 63 else: 0), tot | (fixups.len << 32), st_tr | (trap_brs.len << 32), &mn_esc, (flags & 2) != 0) & 1) != 0 && repair_tp(wp, tp, tot, nw):
      flags |= _re_mark(wp, tp, fixups, trap_brs, sw, tot, nw, sf, st_tr)
     d2f2 = peep_p2(wp, tp, tot, nw, body, (flags & 2) != 0, ret_x1)
     if d2f2 != 0 && ((d2f2 & 4) != 0 || repair_tp(wp, tp, tot, nw)):
      flags |= _re_mark(wp, tp, fixups, trap_brs, sw, tot, nw, sf, st_tr)
-   if tot >= 12 && peep_cfg_dce(wp, fixups.ptr, trap_brs.ptr, pmp, sw, body, tot, sf, fixups.len, st_tr, trap_brs.len, 1, (flags & 2) != 0, ret_x1, &cfg_nb, &mn_esc, no_fp, has_br, trust { (tp as uint + nw * 16) as *uint }):
+   if tot>=12&&peep_cfg_dce(wp,fixups.ptr,trap_brs.ptr,pmp,sw,body,tot,sf,fixups.len,st_tr,trap_brs.len,1,(flags & 2)!=0,ret_x1,&cfg_nb,no_fp,has_br,trust { (tp as uint+nw * 16) as *uint}):
     tp = ts.ptr
     if repair_tp(wp, tp, tot, nw): flags |= _re_mark(wp, tp, fixups, trap_brs, sw, tot, nw, sf, st_tr)
     dce2 = true; d2 = true
