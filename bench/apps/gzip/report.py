@@ -100,31 +100,35 @@ def check_commands(report):
             and report["atomic_gnu"] is (atomic_inline or native or external_python),
             "gzip publication settings mismatch")
     outputs = {original, source}
+    # Both zlib bindings use the same decoder in each generation of the runner.
+    decoders = ("bounded", "members") if atomic_inline else ("members", "single")
     for name, job in programs.items():
         output, argv = job["output"], job["argv"][1:]
         require(output not in outputs, f"reused output path for {name}")
         outputs.add(output)
         require(job["stdout"] is (name == "gzip"), f"output mode mismatch for {name}")
-        expected = []
+        expected = None
         if name == "gzip":
-            expected.append(gnu_args(source, level, decode=decode))
+            expected = gnu_args(source, level, decode=decode)
         elif name in NATIVE_PROGRAMS and (not decode or name in NATIVE_DECODERS):
-            expected.append(native_args(source, output, level, decoded_size=limit))
+            expected = native_args(source, output, level, decoded_size=limit)
         elif name == "python-zlib-ng" and external_python:
             if len(argv) == 5:
-                expected.append(["-BI", argv[1], *native_args(source, output, level)])
+                expected = ["-BI", argv[1], *native_args(source, output, level)]
         elif name.startswith("python-") and (codec := name.removeprefix("python-")) in INLINE_CODECS:
-            script = python_codec(codec, level, decode)
             target = str(inline_stage(Path(output))) if atomic_inline else output
             if atomic_inline:
                 require(target not in outputs, f"reused staging path for {name}")
                 outputs.add(target)
-            expected.append(["-B", "-c", script, source, target])
-            if decode and codec != "cramjam" and not atomic_inline:
-                # Archived runs can contain the earlier single-member Python decoder.
-                legacy = python_codec(codec, level, decode, legacy_decode=True)
-                expected.append(["-B", "-c", legacy, source, output])
-        require(argv in expected, f"benchmark command mismatch for {name}")
+            if decode and codec != "cramjam":
+                for key in decoders:
+                    expected = ["-B", "-c", python_codec(codec, level, True, decoder=key), source, target]
+                    if argv == expected:
+                        decoders = (key,)
+                        break
+            else:
+                expected = ["-B", "-c", python_codec(codec, level, decode), source, target]
+        require(argv == expected, f"benchmark command mismatch for {name}")
 
 
 def replay(report, *, require_isolation=False):

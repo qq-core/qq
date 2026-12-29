@@ -4,7 +4,7 @@ from collections import Counter
 from contextlib import redirect_stdout
 import gzip
 from hashlib import sha256
-from io import StringIO
+from io import BytesIO, StringIO
 from itertools import permutations
 import json
 import os
@@ -170,6 +170,25 @@ class Measurements(unittest.TestCase):
             done = subprocess.run(command, capture_output=True, timeout=10)
             self.assertNotEqual(done.returncode, 0)
             self.assertIn(b"incomplete gzip data", done.stderr)
+
+    def test_python_decoder_bounds_writes_and_resumes_within_a_member(self):
+        line = b"GET /items HTTP/1.1\n"
+        logs = line * 150_000
+        members = b"".join(gzip.compress(part, mtime=0) for part in (logs, b"", b"last"))
+        writes = []
+
+        class Output(BytesIO):
+            def write(self, data):
+                writes.append(data)
+                return len(data)
+
+        def stream(path, mode):
+            return BytesIO(members) if mode == "rb" else Output()
+
+        with patch.object(sys, "argv", ["-c", "input", "output"]):
+            exec(python_codec("zlib", 6, True), {"open": stream})
+        self.assertEqual(b"".join(writes), logs + b"last")
+        self.assertLessEqual(max(map(len, writes)), 1 << 20)
 
     def test_inline_codec_publishes_after_the_child_exits(self):
         opts = SimpleNamespace(zlib_ng=False, cramjam=False, level=6, decode=True)

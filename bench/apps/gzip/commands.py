@@ -27,7 +27,7 @@ def inline_stage(output):
     return output.with_name(f".{output.name}.pending")
 
 
-def python_codec(codec, level, decode, *, legacy_decode=False):
+def python_codec(codec, level, decode, *, decoder="bounded"):
     if codec == "cramjam":
         method = "decompress_into(a,b)" if decode else f"compress_into(a,b,{level})"
         return f"""import sys
@@ -37,7 +37,7 @@ b=cramjam.File(sys.argv[2],write=True,truncate=True)
 cramjam.gzip.{method}
 """
     module = "import zlib" if codec == "zlib" else "from zlib_ng import zlib_ng as zlib"
-    if decode and legacy_decode:
+    if decode and decoder == "single":
         create = "decompressobj(31)"
         body = """\
  while q:=a.read(65535):
@@ -46,12 +46,18 @@ cramjam.gzip.{method}
 """
     elif decode:
         create = "decompressobj(31)"
-        body = """\
+        # A short compressed read can expand into many MiB. Resume the same
+        # member until EOF, when unused_data belongs to the next member.
+        args, tail = {
+            "bounded": ("q,1<<20", "c.unused_data if c.eof else c.unconsumed_tail"),
+            "members": ("q", "c.unused_data"),
+        }[decoder]
+        body = f"""\
  while q:=a.read(65535):
   while q:
    if c.eof: c=zlib.decompressobj(31)
-   b.write(c.decompress(q))
-   q=c.unused_data
+   b.write(c.decompress({args}))
+   q={tail}
  if not c.eof: raise EOFError("incomplete gzip data")
 """
     else:

@@ -60,7 +60,8 @@ def recorded(operation="decompress", rounds=12, *, schema=1, arms=("zlib-ng-nati
             if external_python and name == "python-zlib-ng":
                 args = ["-BI", "/zlib-ng.py", path, output, "6"]
             else:
-                args = ["-B", "-c", python_codec(name.removeprefix("python-"), 6, decode), path, output]
+                script = python_codec(name.removeprefix("python-"), 6, decode, decoder="members")
+                args = ["-B", "-c", script, path, output]
         else:
             args = ["-d", path, output, "240"] if decode else [path, output, "6"]
         programs[name] = dict(argv=[binary, *args], output=output, stdout=name == "gzip")
@@ -335,6 +336,29 @@ class GzipReportTest(unittest.TestCase):
         argv[-1] = report["programs"]["python-zlib-ng"]["output"]
         with self.assertRaisesRegex(ValueError, "command mismatch for python-zlib-ng"):
             replay(report)
+
+    def test_zlib_decoders_match_the_same_runner_and_publication_mode(self):
+        arms = ("python-zlib", "python-zlib-ng")
+        for staged, alternate, invalid in ((False, "single", "bounded"), (True, "bounded", "single")):
+            report = recorded(schema=2, arms=arms)
+            if staged:
+                report["atomic_inline"] = report["atomic_gnu"] = True
+                for name in arms:
+                    job = report["programs"][name]
+                    job["argv"][-1] = str(inline_stage(Path(job["output"])))
+            self.assertEqual(replay(report)["summary"], report["summary"])
+
+            def set_scripts(first, second):
+                for name, decoder in zip(arms, (first, second)):
+                    codec = name.removeprefix("python-")
+                    report["programs"][name]["argv"][3] = python_codec(codec, 6, True, decoder=decoder)
+
+            set_scripts(alternate, alternate)
+            self.assertEqual(replay(report)["summary"], report["summary"])
+            for pair in ((invalid, invalid), (alternate, "members"), ("members", alternate)):
+                set_scripts(*pair)
+                with self.assertRaisesRegex(ValueError, "command mismatch"):
+                    replay(report)
 
     def test_external_python_uses_only_the_recorded_script_command(self):
         for schema in (1, 2):
