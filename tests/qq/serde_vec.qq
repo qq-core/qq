@@ -88,3 +88,14 @@ test "non-vector owning record of the same size retains decoding policy":
  assert(excess)
  serde.from_json_into("{\"n\":6}",&data)?
  assert(data.n==6&&data.p==2&&data.q==3)
+
+test "a root JSON vector publishes its parsed owners once after checking the suffix":
+ _drops=0
+ rows=serde.from_json<vec.Vec<Probe>>("[{\"id\":1,\"text\":\"keep\"}]")?
+ failed=false
+ serde.from_json_into("[{\"id\":2,\"text\":\"discard\"}] null",&rows) !trailing: failed=true
+ assert(failed&&_drops==2&&rows.len==1&&rows.ref(0).text.as_str()=="keep")
+ serde.from_json_into(" \t[{\"id\":4},{\"id\":8,\"text\":\"a\\nb\"}] \r\n",&rows)?
+ assert(_drops==3&&rows.len==2&&rows.ref(0).text.len==0&&rows.ref(1).text.as_str()=="a\nb")
+ serde.from_json_into("[]",&rows)?
+ assert(_drops==15&&rows.len==0)
