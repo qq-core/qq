@@ -6,25 +6,66 @@ import scfg_lower_util.*
 import scfg_sum_util.*
 import scfg_lower_ast.*
 
+_address_argument(sm *Sema,id uint) uint:
+ while id<sm.einfo.len:
+  ex=sm.ctx.exprs[id]
+  if ex.kind==EK_ADDROF: return id
+  if ex.kind!=EK_CAST||ex.b>=sm.einfo.len: return NO
+  source=sm.einfo[ex.b].ty;target=sm.einfo[id].ty
+  if source>=sm.tys.len||target>=sm.tys.len: return NO
+  source=sm.unwrap_opts(source);target=sm.unwrap_opts(target)
+  if sm.tys[source].kind!=K_PTR||sm.tys[target].kind!=K_PTR||sm.tys[source].a!=sm.tys[target].a: return NO
+  id=ex.b
+ NO
+
+// Only a direct call can establish the temporary's cleanup scope.
+// A callback's physical outcome type can differ from its source result.
+_scoped_address(w *LowerWalk,eid,av,fid,slot,i,formal uint) bool:
+ sm=w.sm
+ call=sm.ctx.exprs[eid];ce=sm.einfo[call.a]
+ if sm.ctx.exprs[av].kind!=EK_ADDROF||fid>=sm.fns.len||!(ce.rk in RK_FN,RK_METHOD): return false
+ f=sm.fns[fid]
+ if fstr.independent_result(sm,f.ret,f.fallible):
+  if sm.is_const_ptr(formal): return true
+  // The temporary receiver and formatted borrows share cleanup. Check effects at the call.
+  if sm.is_ptr(formal)&&ce.rk==RK_METHOD&&ce.r2==0&&fstr.borrowed_format(sm,av):
+   method=sm.ctx.exprs[call.a]
+   if method.kind==EK_FIELD:
+    for j in w.temp_base..w.temp_drops.len: if w.temp_drops[j].expr==method.a: return true
+ if sum=w.defer_sum:
+  if !slot_must_close(sum,fid,slot+1): return false
+  inner=sm.ctx.exprs[av].a
+  while sm.ctx.exprs[inner].kind==EK_TRY: inner=sm.ctx.exprs[inner].a
+  k=sm.ctx.exprs[inner].kind;ei=sm.einfo[inner]
+  if !(k in EK_STRUCT,EK_CALL,EK_FSTR)||!is_owns_ty(sm,ei.ty): return false
+  // Only the formatting guard can close this argument before dispatch.
+  if k==EK_FSTR&&ei.r3==fstr.FSTR_GUARD&&ei.r2!=NO: return true
+  for j in i+1..call.ival:
+   if fstr.expr_may_exit(sm.ctx,sm.ctx.cargs[call.d+j].val): return false
+  return true
+ false
+
 _args(w *LowerWalk,eid uint) uint uses alloc mem io:
  ex=w.sm.ctx.exprs[eid];fid=resolved_callee_fid(w.sm,eid)
  st=w.cfg.values.len;w.cfg.values.grow_fill(st+ex.ival,NO)
- checked=false;requires_owner=false
  for i in 0..ex.ival:
   ca=w.sm.ctx.cargs[ex.d+i]
   pi=if fid!=NO: param_index(w.sm,fid,ca,i) else: safety_util.arg_to_param(w.sm,eid,i)
   formal=call_param_ty(w.sm,eid,pi);slot=if pi!=NO: pi else: i
   moving=formal!=NO&&is_move_ty(w.sm,formal)
+  first=w.cfg.ops.len
   val=scfg_lower.lower_expr(w,ca.val,moving)
   // Diagnose at the address even if a later operand exits before dispatch.
-  if val!=NO&&w.sm.ctx.exprs[ca.val].kind==EK_ADDROF&&formal<w.sm.tys.len&&w.sm.is_const_ptr(formal)&&w.cfg.ops.len!=0:
-   at=w.cfg.ops.len-1
-   if w.cfg.ops[at].kind==SC_BORROW&&w.cfg.ops[at].origin_expr==ca.val&&w.cfg.ops[at].dst==val:
-    if !checked:
-     checked=true;rk=w.sm.einfo[ex.a].rk
-     if (rk in RK_FN,RK_METHOD)&&fid<w.sm.fns.len:
-      f=w.sm.fns[fid];requires_owner=!fstr.independent_result(w.sm,f.ret,f.fallible)
-    if requires_owner: w.cfg.ops[at].target2=SC_ADDRESS_RESULT_REQUIRES_OWNER
+  kind=w.sm.ctx.exprs[ca.val].kind
+  if val!=NO&&(kind in EK_ADDROF,EK_CAST)&&formal<w.sm.tys.len&&w.sm.tys[w.sm.unwrap_opts(formal)].kind==K_PTR:
+   address=_address_argument(w.sm,ca.val)
+   if address!=NO&&!_scoped_address(w,eid,ca.val,fid,slot,i,formal):
+    at=w.cfg.ops.len
+    while at>first:
+     at--
+     if w.cfg.ops[at].kind==SC_BORROW&&w.cfg.ops[at].origin_expr==address:
+      w.cfg.ops[at].target2=SC_ADDRESS_RESULT_REQUIRES_OWNER
+      break
   if formal!=NO&&view_target(w.sm,ca.val,formal):
    dst=mk_temp(w);src=bind_temp(w,ca.val,val)
    expr_op(w,SC_BORROW,0,ca.val,dst,val,src,slot,0,0,1);val=dst

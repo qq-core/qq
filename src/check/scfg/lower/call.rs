@@ -29,25 +29,75 @@ impl Walker<'_> {
         val
     }
 
+    fn address_argument(&self, mut id: ExprId) -> Option<ExprId> {
+        let types = &self.c.types;
+        loop {
+            match *self.expr(id) {
+                Expr::AddrOf(_) => return Some(id),
+                Expr::Cast { inner, .. } => {
+                    let from = types.get(types.unwrap_opts(self.c.ty_of(inner)));
+                    let to = types.get(types.unwrap_opts(self.c.ty_of(id)));
+                    if !matches!((from, to), (Ty::Ptr { inner: a, .. }, Ty::Ptr { inner: b, .. }) if a == b) {
+                        return None;
+                    }
+                    id = inner;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    // Only a direct call can establish the temporary's cleanup scope. An
+    // indirect callback may already have a physical outcome type here.
+    fn scoped_address(&self, call: ExprId, arg: args::ActualArg, i: usize, formal: TyId) -> bool {
+        let Expr::AddrOf(mut inner) = *self.expr(arg.expr) else { return false };
+        let callee = summary::resolved_call(self.c, call.0);
+        let Some(ExprRes::Fn(f) | ExprRes::MethodCall { func: f, .. }) = callee else { return false };
+        if fstr::independent_result(&self.c.types, &self.c.fns[f.0 as usize]) {
+            if matches!(self.c.types.get(formal), Ty::Ptr { is_const: true, .. }) { return true; }
+            // An owning temporary receiver shares its cleanup with direct
+            // formatted borrows. The call checks the effects of every slot.
+            if matches!(self.c.types.get(formal), Ty::Ptr { .. })
+                && matches!(self.expr(inner), Expr::FStr(_))
+                && let Some(ExprRes::MethodCall { recv, .. }) = callee
+                && self.temp_drops.iter().skip(self.temp_base).any(|(e, _)| e == recv) {
+                return true;
+            }
+        }
+        let Some(sum) = self.defer_sum else { return false };
+        if !sum.must_close(f.0, (arg.param.unwrap_or(i) + 1) as u32) { return false; }
+        while let Expr::Try(source) = *self.expr(inner) { inner = source; }
+        if !self.facts.owns(self.c.ty_of(inner)) { return false; }
+        // Only the formatting guard can close this argument before dispatch.
+        match self.expr(inner) {
+            Expr::FStr(_) => {
+                if matches!(self.c.expr_res.get(&inner), Some(ExprRes::FStr {
+                    mode: crate::check::FStrMode::ArgGuard, close_fn: Some(_), ..
+                })) { return true; }
+            }
+            Expr::StructLit { .. } | Expr::Call { .. } => {}
+            _ => return false,
+        }
+        !args::actual_args(self.c, call.0).skip(i + 1).any(|a| fstr::may_exit(&self.c.program.arena, a.expr))
+    }
+
     fn arguments(&mut self, id: ExprId) -> (u32, u32) {
         let args = args::actual_args(self.c, id.0);
         let n = args.len();
         let start = self.cfg.values.len();
         self.cfg.values.resize(start + n, SC_NO);
-        let mut requires_owner = None;
         for (i, arg) in args.enumerate() {
             let ty = args::parameter_ty(self.c, id.0, arg.param);
+            let first = self.cfg.ops.len();
             let val = self.input(arg.expr, ty.is_some_and(|t| self.facts.moves(t)));
             // Diagnose at the address even if a later operand exits before dispatch.
-            if val != SC_NO && matches!(self.expr(arg.expr), Expr::AddrOf(_))
-                && ty.is_some_and(|t| t != crate::check::fx::NO_TY && matches!(self.c.types.get(t), Ty::Ptr { is_const: true, .. }))
-                && let Some(borrow) = self.cfg.ops.last_mut()
-                && borrow.kind == SC_BORROW && borrow.origin_expr == arg.expr.0 && borrow.dst == val
-                && *requires_owner.get_or_insert_with(|| match summary::resolved_call(self.c, id.0) {
-                    Some(ExprRes::Fn(f) | ExprRes::MethodCall { func: f, .. }) =>
-                        !fstr::independent_result(&self.c.types, &self.c.fns[f.0 as usize]),
-                    _ => false,
-                })
+            if val != SC_NO && matches!(self.expr(arg.expr), Expr::AddrOf(_) | Expr::Cast { .. })
+                && let Some(formal) = ty.filter(|&t| t != crate::check::fx::NO_TY)
+                && matches!(self.c.types.get(self.c.types.unwrap_opts(formal)), Ty::Ptr { .. })
+                && let Some(address) = self.address_argument(arg.expr)
+                && !self.scoped_address(id, arg, i, formal)
+                && let Some(borrow) = self.cfg.ops[first..].iter_mut().rev()
+                    .find(|op| op.kind == SC_BORROW && op.origin_expr == address.0)
             {
                 borrow.target2 = SC_ADDRESS_RESULT_REQUIRES_OWNER;
             }

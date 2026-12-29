@@ -93,6 +93,63 @@ g() ? ?uint uses state: nest(&fresh().digit)
     "temporary_address_early_exit": (ADDRESS_OWNER + """read(p const *uint,n uint) Row: Row{*p,n,11}
 f() uint uses state: read(&fresh().digit, if true { return 7 } else: 1).left
 """, [(7, 27)]),
+    "temporary_address_dispatch": ("""struct Marker: digit uint
+Marker.close(): _=0
+fresh() Marker: Marker{2}
+struct Row: left uint
+iface Reader: read(p const *uint) Row
+read_mut(p *uint) Row: Row{*p}
+read_const(p const *uint) Row: Row{*p}
+read_opt(p ?const *uint) Row:
+ if q=p: return Row{*q}
+ Row{}
+mut_arg() Row: read_mut(&fresh().digit)
+fnptr_arg(cb fn(const *uint) Row) Row: cb(&fresh().digit)
+closure_arg(cb Fn(const *uint) Row) Row: cb(&fresh().digit)
+iface_arg(r Reader) Row: r.read(&fresh().digit)
+cast_arg() Row: read_const(&fresh().digit as const *uint)
+opt_arg() Row: read_opt(&fresh().digit)
+const_arg() Row: read_const(&fresh().digit)
+fnptr_fallible(cb fn(const *uint) uint!bad) uint!bad: cb(&fresh().digit)?
+closure_fallible(cb Fn(const *uint) uint!bad) uint!bad: cb(&fresh().digit)?
+iface Counter: count(p const *uint) uint
+count_mut(p *uint) uint: *p
+count_const(p const *uint) uint: *p
+count_opt(p ?const *uint) uint:
+ if q=p: return *q
+ 0
+mut_scalar() uint: count_mut(&fresh().digit)
+iface_scalar(r Counter) uint: r.count(&fresh().digit)
+cast_scalar() uint: count_const(&fresh().digit as const *uint)
+opt_scalar() uint: count_opt(&fresh().digit)
+const_scalar() uint: count_const(&fresh().digit)
+""", [(11, 25), (12, 43), (13, 45), (14, 33), (15, 28), (16, 25), (17, 29),
+      (18, 58), (19, 60), (26, 30), (27, 39), (28, 33), (29, 30)]),
+    "temporary_address_close_early_exit": (ADDRESS_OWNER + """finish(n uint,p *Marker) Row uses state:
+ p.close()
+ Row{n,7,11}
+f() uint uses state: finish(p=&fresh() n=if true { return 7 } else: 1).left
+make() Marker!bad: fresh()
+success() uint!bad uses state: finish(p=&make()? n=23).left
+exit() uint!bad uses state: finish(p=&make()? n=if true { return 7 } else: 1).left
+""", [(9, 31), (12, 38)]),
+    "temporary_address_format": ("""import std/str
+struct Owner: n uint
+Owner.close(): _=0
+size(v *str.Buf) uint: v.len
+Owner.size(v *str.Buf) uint: v.len
+Owner.scalar(v *Owner) uint: v.n
+finish(v *str.Buf,b uint) uint uses alloc { v.close(); b }
+Owner.finish(v *str.Buf) uses alloc: v.close()
+free(x uint) uint uses alloc: size(&f"{x}")
+named(o *Owner,x uint) uint uses alloc: o.size(&f"{x}")
+cast(x uint) uint uses alloc: Owner{}.size(&f"{x}" as *str.Buf)
+plain() uint: Owner{}.scalar(&Owner{})
+temporary(x uint) uint uses alloc: Owner{}.size(&f"{x}")
+closed(x uint) uint uses alloc: finish(b=x v=&f"{x}")
+method(o *Owner,x uint) uses alloc: o.finish(&f"{x}")
+early(x uint) uint uses alloc: finish(v=&f"{x}" b=if x>0 { return 3 } else: 1)
+""", [(9, 36), (10, 48), (11, 44), (12, 30)]),
     "temporary_address_allowed": (ADDRESS_OWNER + """read(p const *uint) Row: Row{*p,7,11}
 finish(n uint,p *Marker) Row uses state { p.close(); Row{n,7,11} }
 optional(p const *uint) ?uint: *p
@@ -223,6 +280,14 @@ def main(argv=None):
                                   for r in data["safety_cfg_shadow"]["findings"]]
                         for mode, got in (("ordinary", primary(data, source)), ("shadow", shadow),
                                           ("cutover", primary(cutover[label], source))):
+                            if name == "temporary_address_dispatch":
+                                escapes = [(line, col) for code, line, col, _ in got if code == "E122"]
+                                expected_escapes = [(12, 40), (13, 42), (18, 55), (19, 57)]
+                                if mode == "ordinary":
+                                    expected_escapes.extend([(14, 26), (27, 31)])
+                                if sorted(escapes) != sorted(expected_escapes):
+                                    issues.append([label, "temporary address escape", mode, expected_escapes, escapes])
+                                got = [row for row in got if row[0] != "E122"]
                             if sorted(got) != want:
                                 issues.append([label, "temporary address result", mode, want, sorted(got)])
                     elif name in INDEXED_VIEWS:
