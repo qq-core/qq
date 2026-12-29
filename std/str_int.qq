@@ -1,4 +1,5 @@
 /// Decimal integer formatting and checked fields with arbitrary underscore separators.
+import std/_bit_repr: r_u32_le,r_u64_le
 
 const _MAX=0xffff_ffff_ffff_ffff
 const _LIMIT1=_MAX/10
@@ -24,7 +25,7 @@ const _WEIGHTS uint[_]=[
 // Zero-fill the unused lanes so both boundaries use the same eight-digit decoder.
 pkg head_digits(x,n uint) uint: (x^EIGHT_ZEROS)<<((8-n)*8)
 pkg tail_digits(x,skip uint) uint:
- pad=skip*8; (x^EIGHT_ZEROS)&(_MAX<<pad)
+ pad=skip*8;(x^EIGHT_ZEROS)&(_MAX<<pad)
 
 pkg nondigits(d uint) uint: (d|(d+0x0606_0606_0606_0606))&0xf0f0_f0f0_f0f0_f0f0
 // Multiply adjacent digits by 10 and 1, then pairs by 100 and 1.
@@ -35,57 +36,69 @@ pkg groups(d uint) uint:
 pkg swar8(d uint) uint:
  (((((((d*0x0a01)>>8)&0x00ff_00ff_00ff_00ff)*0x0064_0001)>>16)&0x0000_ffff_0000_ffff)*0x0000_2710_0000_0001)>>32
 
-pkg read4(p const *byte,o uint) uint uses mem: (p[o] as uint)|((p[o+1] as uint)<<8)|((p[o+2] as uint)<<16)|((p[o+3] as uint)<<24)
-
 pkg parse_slow(p const *byte,n uint) uint!badint uses mem:
  d=0
  // Align the suffix to whole groups. Retain at least one padding byte
  // so zeros followed only by separators still parse as zero.
  if n>20:
-  d=read4(p,0)|(read4(p,4)<<32)
-  if d==EIGHT_ZEROS||d==0x5f5f_5f5f_5f5f_5f5f { p+=n&7; n&=~7 }
- v=0; seen=0
+  d=r_u64_le(p,0)
+  if d==EIGHT_ZEROS||d==0x5f5f_5f5f_5f5f_5f5f {p+=n&7;n&=~7}
+ v=0;seen=0
  while n>=8&&v<_LIMIT8:
-  d=(read4(p,0)|(read4(p,4)<<32))^EIGHT_ZEROS
-  if d==0x6f6f_6f6f_6f6f_6f6f { p+=8; n-=8; continue }
+  d=r_u64_le(p,0)^EIGHT_ZEROS
+  if d==0x6f6f_6f6f_6f6f_6f6f {p+=8;n-=8;continue}
   if nondigits(d)!=0: break
-  v=v*SCALE8+swar8(d); seen=1; p+=8; n-=8
+  v=v*SCALE8+swar8(d);seen=1
+  p+=8;n-=8
  while n>=4&&v<_LIMIT4:
   // Pad the partial first group with separators so the remaining groups are full.
-  d=read4(p,0); used=4
+  d=r_u32_le(p,0);used=4
   if n&3!=0:
    used=n&3
    d=(d&((1<<(used*8))-1))|(0x5f5f_5f5f&~((1<<(used*8))-1))
   // XOR maps digits to 0..9 and underscore to 0x6f. Only the latter sets bit 6.
   d^=0x3030_3030
-  z=(d>>6)&0x0101_0101; u=d^(z*0x6f)
+  z=(d>>6)&0x0101_0101;u=d^(z*0x6f)
   // Adding 6 detects values above 9. Adding 15 requires a separator lane to be zero.
   ((u|(u+0x0606_0606+z*9))&0xf0f0_f0f0)==0 else badint
   mask=((z*0x0102_0408)>>24)&15
   // Spread four bytes into 16-bit lanes. The top product lane is the weighted sum.
   a=(u|(u<<16))&0x0000_ffff_0000_ffff
   a=(a|(a<<8))&0x00ff_00ff_00ff_00ff
-  v=v*(_SCALES[mask] as uint)+((a*_WEIGHTS[mask>>1])>>48); p+=used; n-=used
+  v=v*(_SCALES[mask] as uint)+((a*_WEIGHTS[mask>>1])>>48);p+=used;n-=used
   seen|=mask^15
  while n>0:
-  d=p[0] as uint; p++; n--
+  d=p[0] as uint;p++;n--
   if d=='_': continue
-  d=(d-'0')&255; d<=9 else badint
+  d=(d-'0')&255;d<=9 else badint
   v<_LIMIT1||(v==_LIMIT1&&d<=_REM1) else badint
-  v=v*10+d; seen=1
- seen!=0 else badint; v
+  v=v*10+d;seen=1
+ seen!=0 else badint;v
 
-pkg const PAIRS="00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
+pkg const PAIRS byte[200]=[
+ '0','0','0','1','0','2','0','3','0','4','0','5','0','6','0','7','0','8','0','9',
+ '1','0','1','1','1','2','1','3','1','4','1','5','1','6','1','7','1','8','1','9',
+ '2','0','2','1','2','2','2','3','2','4','2','5','2','6','2','7','2','8','2','9',
+ '3','0','3','1','3','2','3','3','3','4','3','5','3','6','3','7','3','8','3','9',
+ '4','0','4','1','4','2','4','3','4','4','4','5','4','6','4','7','4','8','4','9',
+ '5','0','5','1','5','2','5','3','5','4','5','5','5','6','5','7','5','8','5','9',
+ '6','0','6','1','6','2','6','3','6','4','6','5','6','6','6','7','6','8','6','9',
+ '7','0','7','1','7','2','7','3','7','4','7','5','7','6','7','7','7','8','7','9',
+ '8','0','8','1','8','2','8','3','8','4','8','5','8','6','8','7','8','8','8','9',
+ '9','0','9','1','9','2','9','3','9','4','9','5','9','6','9','7','9','8','9','9']
 pkg fmt_u64(v uint,out []byte) str:
  i=out.len
  while v>=10000:
-  r=v%10000; v/=10000; i-=4; a=(r/100)*2; b=(r%100)*2
-  out[i]=PAIRS[a]; out[i+1]=PAIRS[a+1]; out[i+2]=PAIRS[b]; out[i+3]=PAIRS[b+1]
+  r=v%10000;v/=10000;i-=4
+  a=(r/100)*2;b=(r%100)*2
+  out[i]=PAIRS[a];out[i+1]=PAIRS[a+1]
+  out[i+2]=PAIRS[b];out[i+3]=PAIRS[b+1]
  // For v below 10000, (v * 5243) >> 19 is exactly v / 100.
  if v>=100:
-  h=(v*5243)>>19; k=(v-h*100)*2; v=h; i-=2
-  out[i]=PAIRS[k]; out[i+1]=PAIRS[k+1]
+  h=(v*5243)>>19;k=(v-h*100)*2
+  v=h;i-=2
+  out[i]=PAIRS[k];out[i+1]=PAIRS[k+1]
  // For a single digit the second store replaces the leading zero in place.
  start=i-1-((v>=10) as uint)
- out[start]=PAIRS[v*2]; out[i-1]=PAIRS[v*2+1]
+ out[start]=PAIRS[v*2];out[i-1]=PAIRS[v*2+1]
  out[start..] as str

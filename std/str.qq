@@ -1,5 +1,5 @@
 /// String inspection, RFC 3629 UTF-8 validation, overflow-checked parsing, hashing and a growable `Buf`.
-import std/_bit_repr: r_u64_le
+import std/_bit_repr: r_u32_le,r_u64_le
 import std/vec;import std/mem;import std/str_float;import std/str_hex;import std/str_int;import std/str_scan
 import std/_core_unsafe as raw;pub import std/_str_tokens: AsciiWords,split_ascii_whitespace
 const _I64_MAX_U=0x7fff_ffff_ffff_ffff;const _U64_MAX=0xffff_ffff_ffff_ffff
@@ -167,7 +167,7 @@ parse_u64(s str) uint!badint:
    p[0]=='_'||p[1]=='_'||p[n-1]=='_' else badint
   elif n<=8:
    // Overlapping digits occupy identical lanes and leading lanes stay zero.
-   a=str_int.read4(p,0)^0x3030_3030;a<<=(8-n)*8;a|=(str_int.read4(p,n-4)^0x3030_3030)<<32
+   a=r_u32_le(p,0)^0x3030_3030;a<<=(8-n)*8;a|=(r_u32_le(p,n-4)^0x3030_3030)<<32
    if str_int.nondigits(a)==0: return str_int.swar8(a)
   elif n<=20:
    a=r_u64_le(p,0)^str_int.EIGHT_ZEROS;b=r_u64_le(p,n-8)^str_int.EIGHT_ZEROS
@@ -268,9 +268,10 @@ digits10(v uint) uint ens ret<=20 {k=((64-clz(v))*1233)>>12;k+((v>=_POW10[k]) as
 fmt_u64(v uint,out []byte) str req out.len>=digits10(v): str_int.fmt_u64(v,out)
 Buf._push_dec4(v uint) uses alloc:
  if cap-len<4: reserve(4)
- h=(v*5243)>>19;a=h*2;b=(v-h*100)*2;len+=4 // h = v/100 for v < 10000
- self[len-4]=str_int.PAIRS[a];self[len-3]=str_int.PAIRS[a+1]
- self[len-2]=str_int.PAIRS[b];self[len-1]=str_int.PAIRS[b+1]
+ h=(v*5243)>>19;a=h*2;b=(v-h*100)*2 // h = v/100 for v < 10000
+ i=len;len+=4
+ self[i]=str_int.PAIRS[a];self[i+1]=str_int.PAIRS[a+1]
+ self[i+2]=str_int.PAIRS[b];self[i+3]=str_int.PAIRS[b+1]
 /// Appends unsigned decimal digits without leading zeros.
 Buf.push_u64(v uint) uses alloc:
  if v<1000:
