@@ -21,6 +21,7 @@ pkg struct Builder:
  held Vec<Held>
  loop_scope Scope
  transfers Vec<Transfer>
+ formals ir.Span
  block uint
 
 Builder.close() uses alloc:
@@ -42,14 +43,19 @@ pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body 
  b.lower(f.body_s,f.body_n,sig.params,location(f.file,f.line,f.col))
 
 Builder.lower(first,count uint,inputs ir.Span,loc ir.SourceLoc) bool uses alloc mem:
+ formals=inputs
  use params=vec.with_cap<byte>(inputs.count)
- for i in 0..inputs.count:
-  param=scalar_tag(declarations.param_types[inputs.first+i])
+ for i in inputs.first..inputs.first+inputs.count:
+  if declarations.param_modes[i]!=signatures.BY_VALUE: continue
+  param=scalar_tag(declarations.param_types[i])
   if param==types.VOID: return false
   params.push(param)
  begin(params[..])
- for i,ty in params:
-  if !bind(i,ty,i,ir.SourceLoc{}): return false
+ value=0 as uint
+ for i in 0..inputs.count:
+  if declarations.param_modes[inputs.first+i]!=signatures.BY_VALUE: continue
+  if !bind(i,params[value],value,ir.SourceLoc{}): return false
+  value++
  if !sequence(first,count,m.result!=types.VOID): return false
  if block==NO: return true
  if m.result!=types.VOID: return false

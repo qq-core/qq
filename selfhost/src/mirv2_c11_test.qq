@@ -96,10 +96,10 @@ test "MirV2 C11 emits a bare error tag and void success separately":
  assert(!mirv2_c11.emit(&g,&body,&table,0,1,fallible_type=tys.T_VOID))
  assert(g.out.len==before)
 
-test "MirV2 C11 declines a borrowed formal before binding scalar ordinals":
+test "MirV2 C11 declines a mutable formal before binding scalar ordinals":
  use table=signatures.new(1)
  assert(table.define_borrows(0,[types.U64 as uint,types.U64],
-  [signatures.SHARED,signatures.BY_VALUE],types.U64))
+  [signatures.MUTABLE,signatures.BY_VALUE],types.U64))
  use body=ir.Mir{result=types.U64}
  entry=body.start([types.U64])
  body.finish(entry,ir.Term{kind=ir.RET})

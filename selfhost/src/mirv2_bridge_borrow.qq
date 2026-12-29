@@ -1,0 +1,67 @@
+/// Describe shared roots without carrying a place across an expression split.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/signatures: SHARED
+import mirv2_bridge: Builder
+import mirv2_bridge_expr: scalar
+
+pkg struct Root: id,ordinal uint,formal bool
+
+_formal(b *Builder,eid,ty uint) ?uint:
+ ei=b.sm.einfo[eid]
+ if b.sm.ctx.exprs[eid].kind!=EK_IDENT||ei.rk!=RK_LOCAL||ei.r1>=b.formals.count: return none
+ param=b.formals.first+ei.r1
+ if b.declarations.param_modes[param]!=SHARED||b.declarations.param_types[param]!=ty: return none
+ if !b.sm.is_const_ptr(ei.ty)||scalar(b.sm.elem_ty(ei.ty))!=ty: return none
+ ei.r1
+
+pkg argument(b *Builder,eid,ty,ordinal uint) ?Root:
+ sm=b.sm
+ ei=sm.einfo[eid]
+ if !sm.is_ptr(ei.ty)||scalar(sm.elem_ty(ei.ty))!=ty: return none
+ if ei.fallible||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
+ ex=sm.ctx.exprs[eid]
+ if ex.kind==EK_ADDROF:
+  place=sm.einfo[ex.a]
+  if sm.ctx.exprs[ex.a].kind!=EK_IDENT||place.rk!=RK_LOCAL||place.r1>=b.slots.len: return none
+  slot=b.slots[place.r1]
+  if slot==NO||b.m.slots[slot]!=ty: return none
+  return Root{id=slot =ordinal}
+ id=_formal(b,eid,ty) else return none
+ Root{=id =ordinal formal=true}
+
+_before(a,b Root) bool:
+ if a.formal!=b.formal: return b.formal
+ if a.id!=b.id: return a.id<b.id
+ a.ordinal<b.ordinal
+
+_sink(roots []Root,start,end uint):
+ value=roots[start]
+ pos=start
+ while pos<end/2:
+  child=pos*2+1
+  if child+1<end&&_before(roots[child],roots[child+1]): child++
+  if !_before(value,roots[child]): break
+  roots[pos]=roots[child]
+  pos=child
+ roots[pos]=value
+
+/// Sort place witnesses in place using the verifier's root order.
+pkg order(roots []Root):
+ end=roots.len
+ start=end/2
+ while start>0:
+  start--
+  _sink(roots,start,end)
+ while end>1:
+  end--
+  top=roots[0]
+  roots[0]=roots[end]
+  roots[end]=top
+  _sink(roots,0,end)
+
+pkg read(b *Builder,eid,ty uint,loc ir.SourceLoc) ?uint uses alloc:
+ ordinal=_formal(b,eid,ty) else return none
+ place=b.m.arg_place(ordinal,ty)
+ b.m.add(ir.Inst{op=ir.LOAD ty=ty as byte x=place =loc})

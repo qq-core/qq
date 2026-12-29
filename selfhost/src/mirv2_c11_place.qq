@@ -88,8 +88,16 @@ pkg write(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
  if v.op==ir.PLACE_ROOT: _slot(g,m.places[v.x].root)
  else:
   w(g,"(*")
-  _pointer(g,id)
+  if v.op==ir.PLACE_ARG: w_lv(g,m.places[v.x].root)
+  else: _pointer(g,id)
   wb(g,')')
+
+pkg address(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
+ v=m.code[id]
+ if v.op==ir.PLACE_ARG: w_lv(g,m.places[v.x].root)
+ else:
+  wb(g,'&')
+  write(g,m,id)
 
 // A projection evaluates its bounds check even when the place has no later use.
 pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses alloc mem:

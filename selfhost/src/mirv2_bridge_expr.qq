@@ -97,6 +97,7 @@ pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
  match ex.kind:
   EK_INT: if types.integer(ty): _literal(b,ty,ex.ival,loc) else: none
   EK_BOOL: if ty==types.BOOL: _literal(b,ty,ex.flag as uint,loc) else: none
+  EK_DEREF: mirv2_bridge_borrow.read(b,ex.a,ty,loc)
   EK_FLOAT:
    if !types.floating(ty): return none
    _literal(b,ty,consts.float_literal_bits(ex.s,ty==types.F32),loc)

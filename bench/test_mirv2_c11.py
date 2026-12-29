@@ -36,6 +36,19 @@ choose(left,right int) int: left + right
 
 main() int uses panic: choose(right=stop(0),left=divide(0))
 """, 1, 4),
+    "shared_borrows": ("""read(a const *i16,add int,b const *bool,c,d const *byte) int:
+ if !*b: return 1
+ (*a as int)+add+(*c as int)+(*d as int)
+
+relay(b const *bool,a i16,x byte) int:
+ y=x
+ y+=1
+ read(c=&y,add=15,b=b,d=&y,a=&a)
+
+main() int:
+ yes=true
+ relay(&yes,-173,99)
+""", 42, 3),
     "narrow": ("""check(a,b i16,k int) int:
  assert(a * b == 48)
  assert(a / -1 == 32765)

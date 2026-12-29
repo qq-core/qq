@@ -8,7 +8,7 @@ import mir2/verify
 import mir2/storage: Storage
 import std/vec
 import mir2/signatures
-import mir2/signatures: BY_VALUE
+import mir2/signatures: BY_VALUE,SHARED
 import mirv2_c11_ops: scalar,decl,name,literal,arithmetic,compare,divide,shift,cast
 
 pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files uint,
@@ -23,7 +23,8 @@ pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files ui
   // A later callee can trap even when this body has no local checks.
   cgen_trap.require(g)
   cgen_trap.enter(g,fid)
- _body(g,m,local_types,required[..],fallible_type)
+ params=table.entries[fid].params
+ _body(g,m,local_types,required[..],fallible_type,table.param_modes[params.first..params.first+params.count])
  true
 
 // The result wrapper name uses the checked source type.
@@ -40,7 +41,7 @@ _scalar_abi(table const *signatures.Signatures,fid uint) bool:
  sig=table.entries[fid]
  if sig.result!=types.VOID&&scalar(sig.result).len==0: return false
  for i in sig.params.first..sig.params.first+sig.params.count:
-  if table.param_modes[i]!=BY_VALUE||scalar(table.param_types[i]).len==0: return false
+  if !(table.param_modes[i] in BY_VALUE,SHARED)||scalar(table.param_types[i]).len==0: return false
  true
 
 _invoke_abi(sm const *tys.Sema,table const *signatures.Signatures,callee uint) bool:
@@ -64,7 +65,7 @@ _supported_body(sm const *tys.Sema,m const *ir.Mir,table const *signatures.Signa
 
 _supported_inst(m const *ir.Mir,table const *signatures.Signatures,v ir.Inst) bool:
  match v.op:
-  ir.PARAM,ir.PLACE_ROOT,ir.LIT,ir.ADD,ir.SUB,ir.MUL,ir.DIV,ir.REM: true
+  ir.PARAM,ir.PLACE_ROOT,ir.PLACE_ARG,ir.LIT,ir.ADD,ir.SUB,ir.MUL,ir.DIV,ir.REM: true
   ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.SHL,ir.SHR,ir.INT_CAST: true
   ir.FNEG,ir.FLOAT_CAST: true
   ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE: true
@@ -87,7 +88,7 @@ _edge_temp(g *CGen,id uint) uses alloc mem:
  wu(g,id)
 
 _body(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool,
- fallible_type ?uint) uses alloc mem:
+ fallible_type ?uint,inputs const []byte) uses alloc mem:
  w(g,"/* MirV2 */\n")
  mirv2_c11_place.declare(g,m,layouts,required)
  for bid in 1..m.blocks.len:
@@ -101,18 +102,21 @@ _body(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool,
    wb(g,':')
   w(g,"{\n")
   if bid==0:
-   for id in 0..b.params:
+   id=0 as uint
+   for ordinal,mode in inputs:
+    if mode!=BY_VALUE: continue
     decl(g,m.code[id].ty,id)
     wb(g,'=')
-    w_lv(g,id)
+    w_lv(g,ordinal)
     w(g,";\n")
+    id++
   for id in b.first+b.params..b.end: _inst(g,m,m.code[id],id,layouts)
   _term(g,m,b.term,fallible_type)
   w(g,"}\n")
 
 _inst(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses alloc mem:
  match v.op:
-  ir.PLACE_ROOT: {}
+  ir.PLACE_ROOT,ir.PLACE_ARG: {}
   ir.PLACE_FIELD,ir.PLACE_INDEX: mirv2_c11_place.project(g,m,v,id,layouts)
   ir.LIT: literal(g,v.ty,id,v.x)
   ir.ADD: arithmetic(g,v.ty,id,v.x,v.y,'+')
@@ -155,7 +159,10 @@ _call_expr(g *CGen,m const *ir.Mir,call ir.Call) uses alloc mem:
  wb(g,'(')
  for i in 0..call.args.count:
   if i!=0: wb(g,',')
-  name(g,m.args[call.args.first+i])
+  operand=m.args[call.args.first+i]
+  if m.code[operand].op in ir.PLACE_ROOT,ir.PLACE_ARG,ir.PLACE_FIELD,ir.PLACE_INDEX:
+   mirv2_c11_place.address(g,m,operand)
+  else: name(g,operand)
  wb(g,')')
 
 _edge(g *CGen,m const *ir.Mir,e ir.Edge,field byte=0) uses alloc mem:

@@ -1,0 +1,75 @@
+import ast
+import chk
+import lex
+import prs
+import mir2/ir
+import mir2/types
+import mir2/verify
+import mirv2_bridge_borrow: Root
+
+// ABI ordinals survive source evaluation order and a split inside an argument.
+test "MirV2 reconstructs shared call roots after scalar arguments split":
+ src=r"combine(a uint,p const *uint,b uint,q const *uint,c uint,r const *uint,s const *uint) uint:
+ a+*p*2+b*3+*q*5+c*7+*r*11+*s*13
+
+relay(left const *uint,n uint,right const *uint) uint:
+ local=19 as uint
+ combine(b=3,r=left,q=right,s=left,c=match n { 5 => 7, _ => 90 },p=&local,a=n)
+
+main() int:
+ left=11 as uint
+ right=17 as uint
+ if relay(&left,5,&right)!=450: return 1
+ 42
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="borrow.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ checked=0 as uint
+ relays=0 as uint
+ for fid,needed in live.fn_live:
+  if !needed: continue
+  use body=ir.Mir{}
+  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
+  assert(verify.check_body(&body,&table,fid)==none)
+  checked++
+  if sm.fns[fid].name!="relay": continue
+  assert(body.blocks[0].params==1&&body.code[0].ty==types.U64)
+  assert(body.blocks[0].term.kind==ir.SWITCH&&body.calls.len==1)
+  call=body.calls[0]
+  expected=[1 as uint,5,6,3]
+  assert(call.args.count==7&&call.borrows.count==expected.len)
+  for i,ordinal in expected:
+   assert(body.args[call.borrows.first+i]==ordinal)
+   def=body.code[body.args[call.args.first+ordinal]]
+   assert(def.op==(if i==0: ir.PLACE_ROOT else: ir.PLACE_ARG))
+   root=body.places[def.x]
+   id=if i==0: 1 elif i==3: 2 else: 0
+   assert(root.root==id&&root.ty==types.U64)
+  assert(body.code[body.args[call.args.first+2]].op==ir.LOAD)
+  relays++
+ assert(checked==3&&relays==1)
+
+// Compare each sorted witness with an independent enumeration by root and ABI ordinal.
+test "MirV2 orders all shared roots across heap sizes":
+ use roots=Vec<Root>{}
+ for count in [0 as uint,1,2,3,7,8,31,32,65]:
+  roots.clear()
+  for ordinal in 0..count:
+   roots.push(Root{id=(97+ordinal*5)%7 =ordinal formal=ordinal%3!=0})
+  mirv2_bridge_borrow.order(roots[..])
+  rank=0 as uint
+  for formal in [false,true]:
+   for id in 0..7:
+    for ordinal in 0..count:
+     if (ordinal%3!=0)!=formal||(97+ordinal*5)%7!=id: continue
+     root=roots[rank]
+     assert(root.id==id&&root.ordinal==ordinal&&root.formal==formal)
+     rank++
+  assert(rank==count)
