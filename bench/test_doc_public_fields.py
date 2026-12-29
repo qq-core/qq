@@ -81,6 +81,7 @@ TcpStream.write_str_timeout() uint: 0
 poller() uint: 0
 Poller.add() uint: 0
 Poller.wait() uint: 0
+Poller.interrupted() bool: false
 Poller.revents() uint: 0
 Poller.clear() uint: 0
 ''', encoding='utf-8')

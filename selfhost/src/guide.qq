@@ -243,6 +243,14 @@ run(n uint) int uses io alloc mem:
   }
   _Group{"os" "argc argv arg_at now_ns exit"}
   _Group{
+   "signal"
+   "install take"
+   r"On POSIX, check that signal.install() succeeds before p.wait(-1)? on a net.Poller.
+   Stop on p.interrupted() even when sockets are ready.
+   signal.take() clears the pending signal number. The poller stays interrupted.
+   Windows console events cannot wake a poller."
+  }
+  _Group{
    "cli"
    r"args parse Args.has Args.get Args.get_u64 Args.values Args.pos_len Args.pos_at Args.rest
    Args.validate Args.validate_strict Issue.message Args.close"
@@ -264,7 +272,9 @@ run(n uint) int uses io alloc mem:
    "net"
    r"listen connect TcpListener.port TcpListener.accept
    TcpStream.fd TcpStream.read_into TcpStream.write_str_timeout
-   poller Poller.add Poller.wait Poller.revents Poller.clear"
+   poller Poller.add Poller.wait Poller.interrupted Poller.revents Poller.clear"
+   r"On POSIX, if signal.install() succeeds, p.wait(-1)? waits without a timer.
+   Stop if p.interrupted() is true, even when sockets are ready."
   }
   _Group{
    "http"
