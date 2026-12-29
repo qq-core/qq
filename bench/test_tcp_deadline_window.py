@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Check TCP deadlines across capped polls and early empty results."""
+"""Check TCP and HTTP/2 upload deadlines across capped and early empty polls."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -11,7 +13,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAM = """\
+import std/h2
 import std/net
+import std/str: parse_u64
 
 read_case(rx *net.TcpStream,tx *net.TcpStream,mode str) int uses io net:
  early=mode in "read-early","read-early-expiry"
@@ -54,8 +58,26 @@ write_case(tx *net.TcpStream,rx *net.TcpStream,mode str) int uses io net:
   return 58
  0
 
-main() int uses io net:
+upload_case(mode str) int uses alloc io mem net:
+ port=parse_u64(arg(2)) !badint: return 61
+ cfg=h2.default_config()
+ cfg.set_window_update(0)
+ use client=h2.connect_h2c_timeout("127.0.0.1",port,&cfg,2000)?
+ if !client.c.poll_read(2000): return 62
+ req=h2.request("POST","one.test","http","/")
+ req.set_body("upload")
+ expires=mode=="upload-early-expiry"
+ start=clock_ns()
+ reply=client.send_timeout(&cfg,&req,0,7) !net {
+  if expires&&clock_ns()-start==7_000_000&&client.dead&&!client.c.open: return 0
+  return 63
+ }
+ if expires||clock_ns()-start!=2_000_000||client.dead||reply.status!=200: return 64
+ 0
+
+main() int uses alloc io mem net:
  mode=arg(1)
+ if mode in "upload-early","upload-early-expiry": return upload_case(mode)?
  use ln=net.listen("127.0.0.1",0)?
  tx=net.connect("127.0.0.1",ln.port()?)?
  rx=ln.accept()?
@@ -65,18 +87,58 @@ main() int uses io net:
 """
 
 
+def h2_frame(wire):
+    header = wire.read(9)
+    if len(header) != 9:
+        raise AssertionError(f"short HTTP/2 frame header {header!r}")
+    size = int.from_bytes(header[:3], "big")
+    return (header[3], header[4], int.from_bytes(header[5:], "big"), wire.read(size))
+
+
+def serve_upload(listener, expires):
+    conn, _ = listener.accept()
+    with conn, conn.makefile("rb") as wire:
+        conn.settimeout(6)
+        if wire.read(24) != b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n":
+            raise AssertionError("invalid HTTP/2 client preface")
+        conn.sendall(bytes.fromhex("000000040000000000"))
+        if h2_frame(wire)[:3] != (4, 0, 0):
+            raise AssertionError("missing HTTP/2 client SETTINGS")
+        opening = {h2_frame(wire)[:3], h2_frame(wire)[:3]}
+        if opening != {(1, 4, 1), (4, 1, 0)}:
+            raise AssertionError(f"unexpected HTTP/2 opening frames {opening}")
+        if expires:
+            if wire.read(1):
+                raise AssertionError("expired upload sent DATA")
+        else:
+            if h2_frame(wire) != (0, 1, 1, b"upload"):
+                raise AssertionError("missing complete HTTP/2 upload")
+            conn.sendall(bytes.fromhex("00000101050000000188"))
+
+
+def run_case(command, mode, settings):
+    options = dict(cwd=ROOT, env=settings, capture_output=True, timeout=10)
+    if not mode.startswith("upload-"):
+        return subprocess.run([*command, mode], **options)
+    with socket.create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor(1) as worker:
+        listener.settimeout(6)
+        peer = worker.submit(serve_upload, listener, mode.endswith("-expiry"))
+        result = subprocess.run([*command, mode, str(listener.getsockname()[1])], **options)
+        if result.returncode == 0:
+            peer.result()
+        return result
+
+
 def check(command, preload, first_window):
     modes = [f"{direction}-{finish}" for direction in ("read", "write")
              for finish in ("ready", "expiry", "early", "early-expiry", "late")]
-    for mode in [*modes, "write-fast"]:
+    for mode in [*modes, "write-fast", "upload-early", "upload-early-expiry"]:
         settings = {
             "QQ_STD": str(ROOT / "std"),
             "LD_PRELOAD": str(preload),
             "QQ_TCP_WINDOW_CASE": mode,
         }
-        result = subprocess.run(
-            [*command, mode], cwd=ROOT, env=settings, capture_output=True, timeout=10,
-        )
+        result = run_case(command, mode, settings)
         if "-early" in mode:
             windows = (7, 7, 5)
         elif mode == "write-fast":
@@ -114,7 +176,7 @@ def main():
                 check=True, timeout=30,
             )
             check([executable], preload, 15000)
-            print(f"PASS {compiler.name} TCP read and write deadline windows in interp and native")
+            print(f"PASS {compiler.name} TCP and HTTP/2 deadline windows in interp and native")
 
 
 if __name__ == "__main__":

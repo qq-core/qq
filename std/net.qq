@@ -160,7 +160,7 @@ TcpStream.read_once_deadline(buf bytes,deadline_ns uint) uint!net|timeout uses i
 pkg TcpStream.read_after_poll(buf bytes,deadline_ns,ready uint,exact bool=false) uint!net uses io net:
  _read_before(buf,deadline_ns,ready,exact) !timeout {_reset();fail net} !net {fail net}
 
-TcpStream._wait_io_deadline(events,deadline_ns,ready uint) uint!net|timeout uses io net:
+pkg TcpStream.wait_io_deadline(events,deadline_ns,ready uint) uint!net|timeout uses io net:
  start=clock_ns()
  while true:
   ms=_deadline_remaining_at(deadline_ns,start)
@@ -184,7 +184,7 @@ TcpStream._read_before(buf bytes,deadline_ns,ready uint,exact bool) uint!net|tim
  if restore: set_nonblock(true) !net {_reset();fail net}
  off=0
  while buf.len>0:
-  rv=_wait_io_deadline(POLL_IN,deadline_ns,ready) !net {_reset();fail net} !timeout {fail timeout}
+  rv=wait_io_deadline(POLL_IN,deadline_ns,ready) !net {_reset();fail net} !timeout {fail timeout}
   ready=0
   r=try_read_into(buf) !wouldblock {
    if (rv&(POLL_ERR|POLL_HUP))!=0 {_reset();fail net}
@@ -225,7 +225,7 @@ TcpStream.write_str_deadline(s str,deadline_ns uint) uint!net uses io net:
  off=0
  while off<s.len:
   if wait:
-   rv=_wait_io_deadline(POLL_OUT,deadline_ns,0) !_ {_reset();fail net}
+   rv=wait_io_deadline(POLL_OUT,deadline_ns,0) !_ {_reset();fail net}
    if (rv&(POLL_ERR|POLL_HUP))!=0 {_reset();fail net}
   elif clock_ns()>=deadline_ns {_reset();fail net}
   wait=true

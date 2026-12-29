@@ -1,13 +1,29 @@
 /* Model capped polls and early empty results with a scripted clock. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 
 static _Thread_local unsigned elapsed_ms, waits;
+static _Thread_local int upload_fd = -1;
+
+ssize_t send(int fd, const void *data, size_t len, int flags) {
+    static const unsigned char upload[] = {0, 0, 6, 0, 1, 0, 0, 0, 1, 'u', 'p', 'l', 'o', 'a', 'd'};
+    const char *mode = getenv("QQ_TCP_WINDOW_CASE");
+    if (mode && !strncmp(mode, "upload-", 7) && upload_fd < 0
+        && len == sizeof(upload) && !memcmp(data, upload, len)) {
+        upload_fd = fd;
+        errno = EAGAIN;
+        return -1;
+    }
+    ssize_t (*real_send)(int, const void *, size_t, int) = dlsym(RTLD_NEXT, "send");
+    return real_send(fd, data, len, flags);
+}
 
 int clock_gettime(clockid_t id, struct timespec *ts) {
     if (id == CLOCK_MONOTONIC) {
@@ -26,6 +42,10 @@ int poll(struct pollfd *fds, nfds_t count, int timeout) {
         return real_poll(fds, count, timeout);
     }
     int events = !strncmp(mode, "read-", 5) ? POLLIN : POLLOUT;
+    if (!strncmp(mode, "upload-", 7)) {
+        if (fds[0].fd != upload_fd) return real_poll(fds, count, timeout);
+        events = POLLIN | POLLOUT;
+    }
     if (fds[0].events != events) return real_poll(fds, count, timeout);
     fprintf(stderr, "tcp deadline poll %d\n", timeout);
     fds[0].revents = 0;
