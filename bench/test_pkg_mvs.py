@@ -1,6 +1,7 @@
 """Resolve intersecting package ranges offline and replay the locks in both compilers."""
 import argparse
 import itertools
+import json
 import os
 import subprocess
 import tempfile
@@ -465,6 +466,12 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
+    fixture = ROOT / "selfhost/src/pkg_mvs_fixed_test.qq"
+    result = subprocess.run([str(args.qq.resolve()), "test", "-t", "interp", "--json", str(fixture)],
+                            cwd=ROOT / "selfhost", text=True, capture_output=True, timeout=60, check=False)
+    if result.returncode or result.stderr or json.loads(result.stdout)["passed"] != 1:
+        raise AssertionError((result.stdout, result.stderr))
+    print("settled_prefix PASS")
     suites = (intersections, retired, provisional, retired_source, sparse, workspace_order, ceiling, mixed, latest,
               pins, add, versions, locked, metadata, mounted, origins, active_paths,
               prepared_choices, joined_components, fixed_source_components, terminal_choices,

@@ -1,0 +1,30 @@
+import pkg_lock;import pkg_manifest.*;import pkg_mvs;import pkg_mvs_fixed.*;import pkg_resolve
+
+test "settled prefix keeps a parent with an off-index lock pin":
+ use plan=pkg_mvs.new_plan()
+ plan.ids.set("anchor",0)
+ plan.ids.set("leaf",1)
+ plan.items.push(pkg_mvs.Selection{name="anchor" pin="1.0.0" selected=2})
+ plan.items[0].vers.push(pkg_lock.IdxVer{num="1.1.0"})
+ plan.items.push(pkg_mvs.Selection{name="leaf" selected=2})
+ plan.items[1].vers.push(pkg_lock.IdxVer{num="1.0.0"})
+ plan.items[1].vers.push(pkg_lock.IdxVer{num="1.1.0"})
+ use memo=vec.new<pkg_resolve.Prepared>()
+ memo.push(pkg_resolve.Prepared{it={name="anchor" kind=SPEC_VER} ver="1.0.0"})
+ memo[0].children.push(Dep{name="leaf" kind=SPEC_VER val="1.0.0"})
+ memo.push(pkg_resolve.Prepared{it={name="anchor" kind=SPEC_VER} ver="1.1.0"})
+ memo[1].children.push(Dep{name="leaf" kind=SPEC_VER val="1.1.0"})
+ memo.push(pkg_resolve.Prepared{it={name="leaf" kind=SPEC_VER} ver="1.0.0"})
+ use active=map.str_new()
+ active.set("anchor",1)
+ active.set("leaf",2)
+ use roots=vec.from<Dep>([Dep{name="anchor" kind=SPEC_VER val="^1.0.0"}])
+ for excludes_pin in [false,true]:
+  if excludes_pin: roots[0].val="^1.1.0"
+  use direct=ReleaseBounds{}
+  use projected=vec.new<ReleaseBounds>()
+  assert(project_bounds(&memo,&roots,&plan.ids,&direct,&projected))
+  use prefix=SettledPrefix{}
+  assert(prefix.reduce(&plan,&roots,&memo,&direct,&projected,&active)==excludes_pin)
+  assert(prefix.has(0)==excludes_pin&&!prefix.has(1))
+  if excludes_pin: assert(prefix.rows.len==1&&prefix.rows[0]==1)

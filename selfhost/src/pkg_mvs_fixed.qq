@@ -1,0 +1,135 @@
+/// Project prepared fixed descendants onto the registry requirements they introduce.
+
+import pkg_lock;import pkg_manifest.*;import pkg_mvs;import pkg_resolve;import pool
+
+pkg struct RequiredRange: item,row,pos uint
+
+RequiredRange.value(memo const *Vec<pkg_resolve.Prepared>,roots const *Vec<Dep>) str:
+ if row==ast.NO: roots[pos].val else: memo[row].children[pos].val
+
+pkg struct ReleaseBounds: edges Vec<RequiredRange>,partial bool
+
+ReleaseBounds.close() uses alloc: edges.close()
+
+struct FixedScan:
+ heads map.StrMap
+ next,marks Vec<uint>
+ stamp,work uint
+
+FixedScan.close() uses alloc {heads.close();next.close();marks.close()}
+
+// Use the same preparation identity as the ordinary walk. Each command has
+// a single origin for its direct roots. A missing origin may require a fetch.
+FixedScan.child(memo const *Vec<pkg_resolve.Prepared>,d Dep,base str,direct bool) ?uint:
+ at=heads.get(d.name) ??ast.NO
+ while at!=ast.NO&&work>0:
+  work--
+  it=memo[at].it
+  if it.kind==d.kind&&it.val==d.val&&it.rev==d.rev&&it.direct==direct&&(direct||it.from_dir==base):
+   return at
+  at=next[at]
+ none
+
+FixedScan.collect(memo const *Vec<pkg_resolve.Prepared>,roots const *Vec<Dep>,ids const *map.StrMap,
+ row uint,out *ReleaseBounds,depth uint=0) bool uses alloc:
+ if depth>MAX_RESOLVE_DEPTH {out.partial=true;return true}
+ direct=row==ast.NO
+ n=if direct: roots.len else: memo[row].children.len
+ base=if direct: "" else: memo[row].child_base
+ for pos..n:
+  if work==0: return false
+  work--
+  d=if direct: roots[pos] else: memo[row].children[pos]
+  if d.kind==SPEC_VER:
+   item=ids.get(d.name) else {out.partial=true;continue}
+   out.edges.push(RequiredRange{=item =row =pos});continue
+  at=child(memo,d,base,direct) else {out.partial=true;continue}
+  if marks[at]==stamp {out.partial=true;continue}
+  if marks[at]==stamp+1: continue
+  marks[at]=stamp
+  if !collect(memo,roots,ids,at,out,depth+1): return false
+  marks[at]=stamp+1
+ work>0
+
+// Every release owns its flattened requirements. Shared descendants can
+// appear under several releases, so any selected parent can activate them.
+pkg project_bounds(memo const *Vec<pkg_resolve.Prepared>,roots const *Vec<Dep>,ids const *map.StrMap,
+ direct *ReleaseBounds,releases *Vec<ReleaseBounds>) bool uses alloc:
+ names=pool.pool_new()
+ scan=FixedScan{heads=map.str_new() next=vec.zeros<uint>(memo.len)
+  marks=vec.zeros<uint>(memo.len) stamp=1 work=MAX_RESOLVE_EDGES*4}
+ edges=0
+ for i..memo.len:
+  edges+=memo[i].children.len
+  if edges>MAX_RESOLVE_EDGES: return false
+  if memo[i].it.kind==SPEC_VER: continue
+  name=memo[i].it.name
+  scan.next[i]=scan.heads.get(name) ??ast.NO
+  scan.heads.set(names.dup(name),i)
+ if !scan.collect(memo,roots,ids,ast.NO,direct): return false
+ for i..memo.len:
+  bounds=ReleaseBounds{}
+  if memo[i].it.kind==SPEC_VER:
+   scan.stamp+=2
+   if !scan.collect(memo,roots,ids,i,&bounds): return false
+  releases.push(bounds)
+ true
+
+// An unread manifest can add bounds. Remove a parent only when its
+// known permanent requirements leave no other release to select.
+_single_choice(s const *pkg_mvs.Selection,reqs const *Vec<str>,work *uint) bool uses alloc:
+ if !s.accepts(reqs): return false
+ if s.selected!=1&&s.pin_matches(reqs): return false
+ for req in *reqs: if pkg_lock.valid_semver(req): return true
+ if s.vers.len==0: return false
+ cost=s.vers.len*reqs.len
+ if cost> *work: return false
+ *work-=cost
+ !s.has_index_alternative(reqs)
+
+pkg struct SettledPrefix: omitted Vec<bool>,rows Vec<uint>
+
+SettledPrefix.close() uses alloc {omitted.close();rows.close()}
+
+SettledPrefix.has(i uint) bool: omitted.len!=0&&omitted[i]
+
+_add_bounds(target *Vec<Vec<str>>,bounds const *ReleaseBounds,
+ memo const *Vec<pkg_resolve.Prepared>,roots const *Vec<Dep>) uses alloc:
+ for d in bounds.edges: target[d.item].push(str.trim(d.value(memo,roots)))
+
+// The surviving parent is already prepared and cannot change releases.
+// A known edge from any remaining release keeps its target in the search.
+SettledPrefix.reduce(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
+ direct const *ReleaseBounds,projected const *Vec<ReleaseBounds>,active const *map.StrMap) bool uses alloc:
+ if direct.partial: return false
+ n=plan.items.len
+ omitted.grow_fill(n,false)
+ incoming=vec.zeros<uint>(n);heads=vec.zeros<uint>(n);next=vec.zeros<uint>(memo.len)
+ for pos..memo.len:
+  row=&memo[pos]
+  if row.it.kind!=SPEC_VER: continue
+  i=plan.ids.get(row.it.name) else return false
+  next[pos]=heads[i];heads[i]=pos+1
+  for d in projected[pos].edges: incoming[d.item]++
+ bounds=vec.new<Vec<str>>();pending=vec.new<uint>()
+ for i..n:
+  bounds.push(vec.new<str>())
+  if incoming[i]==0: pending.push(i)
+ _add_bounds(&bounds,direct,memo,roots)
+ work=MAX_RESOLVE_EDGES*8;head=0
+ while head<pending.len:
+  i=pending[head];head++
+  if bounds[i].len==0: continue
+  s=&plan.items[i]
+  row=active.get(s.name) ??ast.NO
+  if row==ast.NO||memo[row].it.kind!=SPEC_VER||projected[row].partial||memo[row].ver!=s.version(): continue
+  if !_single_choice(s,&bounds[i],&work): continue
+  omitted[i]=true;rows.push(row)
+  _add_bounds(&bounds,&projected[row],memo,roots)
+  at=heads[i]
+  while at!=0:
+   for d in projected[at-1].edges:
+    incoming[d.item]--
+    if incoming[d.item]==0: pending.push(d.item)
+   at=next[at-1]
+ rows.len!=0

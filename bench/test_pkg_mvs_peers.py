@@ -112,14 +112,20 @@ def fixed_source_components(p):
     name = "snapshot"
     src = p.base / name
     src.mkdir()
-    (src / "qq.toml").write_text(manifest(name, V, {}))
     (src / "lib.qq").write_text("value() int: 1\n")
     archive = p.base / "package.tar.gz"
-    with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
-        tar.add(src, arcname=name)
+    fetches = p.base / "fetches"
+
+    def write_snapshot(**deps):
+        (src / "qq.toml").write_text(manifest(name, V, deps))
+        with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
+            tar.add(src, arcname=name)
+
+    write_snapshot()
     url = "https://fixture.invalid/snapshot.tar.gz"
     addon = p.registry / f"pkgs/zaddon-{V}/qq.toml"
-    addon.write_text(manifest("zaddon", V, {}) + f'[deps]\nsnapshot={{url="{url}"}}\n')
+    fixed_dep = f'[deps]\nsnapshot={{url="{url}"}}\n'
+    addon.write_text(manifest("zaddon", V, {}) + fixed_dep)
     tools = p.base / "tools with spaces"
     tools.mkdir()
     curl = tools / "curl"
@@ -134,6 +140,7 @@ do
     shift
 done
 [ "$1" = '-o' ] && [ "$3" = '--' ] && [ "$4" = '{url}' ] || exit 2
+printf '%s\n' "$4" >> {shlex.quote(str(fetches))}
 exec /bin/cp -- {shlex.quote(str(archive))} "$2"
 """)
     curl.chmod(0o700)
@@ -146,6 +153,85 @@ exec /bin/cp -- {shlex.quote(str(archive))} "$2"
         else:
             p.sync_checked(**expected, zaddon=V, snapshot=V)
             p.stable_tidy(fresh=True)
+
+    # Driver replaces zaddon after its original snapshot has been prepared.
+    write_snapshot(anchor=V)
+    package(p.registry, "zaddon", MID)
+    package(p.registry, "driver", zaddon=MID)
+    roots.update(driver=V, zaddon="^1.0.0")
+    expected.update(driver=V, zaddon=MID)
+    p.select("retired-snapshot", **roots)
+    p.config["PATH"] = str(tools)
+    fetches.unlink(missing_ok=True)
+    p.sync_checked(**expected)
+    if not fetches.is_file() or fetches.read_text().splitlines() != [url]:
+        raise AssertionError("expected one fetch for the retired snapshot")
+    p.stable_tidy(fresh=True)
+
+    # The same snapshot stays binding if another parent still reaches it.
+    package(p.registry, "zsteady")
+    steady = p.registry / f"pkgs/zsteady-{V}/qq.toml"
+    steady.write_text(manifest("zsteady", V, {}) + fixed_dep)
+    for client, bound in (("reachable-conflict", V), ("reachable-snapshot", "^1.0.0")):
+        write_snapshot(anchor=bound)
+        p.select(client, **roots, zsteady=V)
+        p.config["PATH"] = str(tools)
+        if bound == V:
+            p.cmd("sync", fail="no_range:branch")
+        else:
+            p.sync_checked(**expected, zsteady=V, snapshot=V)
+
+    prepared_fixed_parents(p, tools, url, write_snapshot)
+
+
+def prepared_fixed_parents(p, tools, url, write_snapshot):
+    anchor = p.registry / f"pkgs/anchor-{V}/qq.toml"
+    relay = p.registry / f"pkgs/relay-{MID}/qq.toml"
+    fixed = f'snapshot = {{ url = "{url}" }}\n'
+    relay.write_text(manifest("relay", MID, {}) + "[deps]\n" + fixed)
+    write_snapshot(branch=MID)
+
+    # One old edge brings relay into the disputed component. In both cases
+    # its fixed child supplies the only reachable requirement for branch.
+    for client, old in (("settled-parent", {}), ("participating-parent", {"relay": MID})):
+        anchor.write_text(manifest("anchor", V, {"branch": V, **old}))
+        p.select(client, anchor="^1.0.0", relay=MID)
+        p.config["PATH"] = str(tools)
+        p.sync_checked(anchor=MID, branch=MID, relay=MID, snapshot=V)
+        rows = {row["name"]: row for row in tomllib.loads(p.lock.read_text())["pkg"]}
+        if (rows["relay"]["deps"], rows["snapshot"]["deps"], rows["snapshot"]["source"]) != (
+            ["snapshot"], ["branch"], "url:" + url
+        ):
+            raise AssertionError(rows)
+        p.stable_tidy(fresh=True)
+
+    # The same closure has no influence once the release that owns it retires.
+    relay.write_text(manifest("relay", MID, {"branch": MID}))
+    anchor.write_text(manifest("anchor", V, {"branch": V}))
+
+    # A prepared tree crosses the 64-name search limit through one fixed bound.
+    leaves = dict.fromkeys((f"leaf{i:02d}" for i in range(61)), V)
+    for name in leaves:
+        package(p.registry, name)
+    package(p.registry, "zdriver", **leaves)
+    driver = p.registry / f"pkgs/zdriver-{V}/qq.toml"
+    driver.write_text(driver.read_text() + fixed)
+    for client, bound in (("wide-compatible", {"anchor": "^1.0.0"}), ("wide-required", {"branch": MID})):
+        if "branch" in bound:
+            relay.write_text(manifest("relay", MID, {}))
+            anchor.write_text(manifest("anchor", V, {"branch": V, "relay": MID}))
+        write_snapshot(**bound)
+        p.select(client, anchor="^1.0.0", relay=MID, zdriver="^1.0.0")
+        p.config["PATH"] = str(tools)
+        p.sync_checked(anchor=MID, branch=MID, relay=MID, snapshot=V, zdriver=V, **leaves)
+        p.cmd("pkg-verify")
+
+    relay.write_text(manifest("relay", MID, {"branch": MID}))
+    anchor.write_text(manifest("anchor", V, {"branch": V}) + fixed)
+    write_snapshot(branch=V)
+    p.select("retired-participating-parent", anchor="^1.0.0", relay=MID)
+    p.config["PATH"] = str(tools)
+    p.sync_checked(anchor=MID, branch=MID, relay=MID)
 
 
 def terminal_choices(p):
