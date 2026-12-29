@@ -1,6 +1,9 @@
 /// Compose headers that emit the same C record declaration independently.
 import ast.*;import pool.*;import tys.*;import std/crypto;import std/str
 
+pkg const PACK_PUSH="#ifdef _MSC_VER\n#pragma pack(push, 1)\n#endif\n"
+pkg const PACK_POP="#ifdef _MSC_VER\n#pragma pack(pop)\n#endif\n"
+
 pkg record_name(sp *Pool,module,nm str) str uses alloc mem:
  raw=if module.len==0: nm else: join3(sp,module,"_",nm)
  prefix="qq_abi_module_m"

@@ -175,8 +175,11 @@ fn emit_types(s: &mut String, prog: &MirProgram, used: &Used) {
     for (i, record) in prog.extern_records.iter().enumerate() {
         if record.direct_slice.is_some() { continue; }
         let Some(layout) = record.layout.filter(|_| live[i]) else { continue };
-        s.push_str("struct ");
-        if record.packed { s.push_str("__attribute__((packed)) "); }
+        if record.packed {
+            s.push_str("#ifdef _MSC_VER\n#pragma pack(push, 1)\nstruct\n#else\nstruct __attribute__((packed))\n#endif\n");
+        } else {
+            s.push_str("struct ");
+        }
         write_tag(s, i, tags[i]);
         s.push('{');
         for (k, (name, ty, dims)) in record.fields.iter().enumerate() {
@@ -187,6 +190,7 @@ fn emit_types(s: &mut String, prog: &MirProgram, used: &Used) {
             s.push(';');
         }
         s.push_str("};\n");
+        if record.packed { s.push_str("#ifdef _MSC_VER\n#pragma pack(pop)\n#endif\n"); }
         let _ = writeln!(s, "_Static_assert(sizeof(qq_rec{i})=={} && _Alignof(qq_rec{i})=={},\"extern record layout\");", layout.size, layout.align);
     }
     for name in names {

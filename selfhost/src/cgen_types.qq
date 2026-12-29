@@ -116,6 +116,8 @@ _dfs_struct(g *CGen, sid uint, svis, evis, tvis *Vec<byte>):
  svis[sid] = 1
  si = g.sm.structs[sid]
  for i..si.f_n: _dfs_ty(g, g.sm.sfields[si.f_s + i].ty, svis, evis, tvis)
+ // The private record and its C ABI twin share one packing scope.
+ if si.is_packed: w(g,c_hdr_guard.PACK_PUSH)
  w(g, if si.is_packed: "struct QQ_PACKED qqs_" else: "struct qqs_")
  wu(g, sid); w(g, " { ")
  if si.size == 0:
@@ -139,6 +141,8 @@ _dfs_struct(g *CGen, sid uint, svis, evis, tvis *Vec<byte>):
  w(g, "};\n")
  cgen_extern.define(g,sid)
  svis[sid] = 2
+
+ if si.is_packed: w(g,c_hdr_guard.PACK_POP)
 
 _dfs_enum(g *CGen, eid uint, svis, evis, tvis *Vec<byte>):
  ei = g.sm.enums[eid]

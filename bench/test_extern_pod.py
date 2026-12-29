@@ -4,6 +4,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import sys
 import subprocess
 import tempfile
@@ -140,6 +141,48 @@ _Static_assert(_Generic(((struct Packet*)0)->op, struct Pair (*)(struct Pair):1,
 """
 
 
+# Select the MSVC packing path without accepting a GNU attribute.
+MSVC_PACKING = """
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef _WIN32
+#include <signal.h>
+#endif
+#ifndef _MSC_VER
+#define _MSC_VER 1930
+#endif
+#undef __GNUC__
+#undef __clang__
+#pragma GCC poison __attribute__
+#include "call.c"
+_Static_assert(sizeof(struct Wire) == 8 && _Alignof(struct Wire) == 1 && offsetof(struct Wire, n) == 1, "packed Wire layout");
+_Static_assert(sizeof(struct Pair) == 16 && _Alignof(struct Pair) == 8 && offsetof(struct Pair, y) == 8, "unpacked Pair layout");
+struct AfterPack { uint8_t tag; uint32_t n; };
+_Static_assert(sizeof(struct AfterPack) == 8 && _Alignof(struct AfterPack) == 4 &&
+               offsetof(struct AfterPack, n) == 4, "packing scope");
+"""
+
+
+def check_msvc_packing(tmp, output, c_compile, selfhost):
+    source = MSVC_PACKING
+    if selfhost:
+        c = output.read_text(encoding="utf-8")
+        for member, size, align, offset in (("buf", 8, 1, 5), ("y", 16, 8, 8)):
+            decl = re.search(rf"(?m)^struct (?:QQ_PACKED )?(qqs_\d+)\s*\{{[^}}]*\bqqm_{member};", c)
+            if decl is None:
+                raise AssertionError(f"missing private record with field {member}")
+            tag = decl[1]
+            source += (f'_Static_assert(sizeof({tag}) == {size} && _Alignof({tag}) == {align} && '
+                       f'offsetof({tag}, qqm_{member}) == {offset}, "private record {member} layout");\n')
+    probe = tmp / "packing.c"
+    probe.write_text(source, encoding="utf-8")
+    subprocess.run([*c_compile, "-fsyntax-only", probe], check=True, timeout=60)
+
+
 def emit_callback_provider(tmp, qq, build_env):
     provider = tmp / "provider.qq"
     shim = tmp / "shim.c"
@@ -203,12 +246,13 @@ def main():
         source.write_text(PROGRAM)
         oracle.write_text(NATIVE)
         c_sources = emit_callback_provider(tmp, compilers[0], build_env)
-        for compiler in compilers:
+        for i, compiler in enumerate(compilers):
             for flags in ([], ["--release"]):
                 output.unlink(missing_ok=True)
                 exe.unlink(missing_ok=True)
                 subprocess.run([compiler, "build", "-t", "c11", *flags, "-o", output, source],
                                env=build_env, check=True, timeout=60)
+                check_msvc_packing(tmp, output, c_compile, selfhost=i == 0)
                 subprocess.run([*c_compile, checked, oracle, "-lm", "-o", exe], check=True, timeout=60)
                 rc = subprocess.run([*runner, exe], env=run_env, timeout=30).returncode
                 if rc:
