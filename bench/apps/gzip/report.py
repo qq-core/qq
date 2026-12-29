@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from apps.flagship import parse_build_json, valid_mount_record
+from apps.flagship import SAFETY_CHECKS, check_safety_counts, parse_build_json, valid_mount_record
 from apps.gzip import isolation
 from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, check_executables, gnu_args,
                                 inline_stage, native_args, python_codec)
@@ -18,6 +18,7 @@ from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, OUTPUT_U
                                     summary_rows)
 from apps.release import RELEASE_TARGETS
 from apps.runtime import validate_runtime
+from verify_receipts import COUNTERS, KEYS, NUMBERS
 
 
 def require(condition, message):
@@ -60,16 +61,22 @@ def check_release(report):
     if "commands" in hashes:
         require(is_sha256(hashes["commands"]), "invalid recorded gzip command identity")
         require(report["programs"]["qq"]["argv"][0] == argv[6], "timed qq executable differs from release output")
-    require(type(receipt["schema"]) is int and receipt["schema"] == 1
+    # The executable is temporary. Replay the receipt fields that can be checked without the file.
+    require(isinstance(receipt, dict) and receipt.keys() == KEYS
+            and all(type(receipt[key]) is int and 0 <= receipt[key] < 1 << 64 for key in NUMBERS)
+            and receipt["schema"] == 1 and isinstance(receipt["compiler"], str) and receipt["compiler"]
             and receipt["target"] in RELEASE_TARGETS and receipt["release"] is True
-            and receipt["backend_verified"] is False and positive(receipt["artifact_bytes"])
-            and type(receipt.get("reachable_extern_count")) is int and receipt["reachable_extern_count"] == 0
+            and receipt["backend_verified"] is False and not any(receipt[key] for key in COUNTERS)
+            and positive(receipt["artifact_bytes"]) and receipt["reachable_extern_count"] == 0
             and is_sha256(qq["compiler_sha256"]) and is_sha256(receipt["source_sha256"])
             and is_sha256(receipt["artifact_sha256"]) and receipt["artifact_sha256"] == hashes["qq"],
             "release receipt mismatch")
-    require(all(type(qq["safety"][field]) is int and qq["safety"][field] == 0
-                for field in ("root_unsafe_blocks", "root_uses_mem", "root_extern",
-                              "ownership_errors", "possible_leaks", "disproved")), "qq safety check failed")
+    safety = qq["safety"]
+    if isinstance(safety, dict) and safety.keys() == set(SAFETY_CHECKS):
+        # Early reports only saved the six zero counts.
+        require(all(type(value) is int and value == 0 for value in safety.values()), "qq safety check failed")
+    else:
+        check_safety_counts(safety, source, receipt)
 
 
 def check_commands(report):

@@ -229,18 +229,21 @@ class BuildReceipt(unittest.TestCase):
                            verified_indirect_calls=0)
             safety = dict.fromkeys(("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors",
                                     "possible_leaks", "disproved", "reachable_extern_count"), 0)
-            safety["reachable_trust_count"] = 1
+            safety.update(ok=True, extern=0, reachable_trust_count=1)
             with (patch.object(run, "check_qq", return_value=safety),
                   patch.object(run.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)),
                   redirect_stdout(StringIO())):
                 path.write_text(json.dumps(receipt))
-                self.assertEqual(run.build_qq(compiler, program, {})["receipt"], receipt)
+                saved = run.build_qq(compiler, program, {})
+                self.assertEqual(saved["receipt"], receipt)
+                self.assertEqual(saved["safety"], safety)
                 for field, value, error in (
                     ("artifact_bytes", float(receipt["artifact_bytes"]), "invalid receipt artifact_bytes"),
                     ("source_sha256", "unknown", "invalid receipt source digest"),
                     ("backend_verified", True, "receipt verification flag"),
                     ("verified_functions", 1, "unverified receipt contains verifier counts"),
                     ("reachable_extern_count", 1, "without reachable externs"),
+                    ("reachable_trust_count", 2, "reachable_trust_count"),
                 ):
                     with self.subTest(field=field):
                         changed = dict(receipt, **{field: value})

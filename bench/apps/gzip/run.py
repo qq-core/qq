@@ -21,7 +21,8 @@ MIB = 1024 * 1024
 CHUNK = MIB
 
 sys.path.insert(0, str(ROOT / "bench"))
-from apps.flagship import check_qq, digest, mount_identity, parse_build_json, source_revision
+from apps.flagship import (SAFETY_CHECKS, check_qq, check_safety_counts, digest, mount_identity, parse_build_json,
+                           source_revision)
 from apps.gzip import isolation
 from apps.gzip.commands import (LEVELS, REFERENCE_ENCODERS, check_executables, gnu_args, inline_stage,
                                 native_args, python_codec)
@@ -141,8 +142,8 @@ def make_corpus(path: pathlib.Path, size_mib: int, profile: str = "mixed") -> No
 def build_qq(qq, binary, child_env):
     compiler_sha = digest(qq)
     safety = check_qq(qq, APP, env=child_env)
-    checks = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks", "disproved")
-    print(" ".join(f"{k}={safety[k]}" for k in (*checks, "reachable_trust_count", "reachable_extern_count")))
+    checks = (*SAFETY_CHECKS, "reachable_trust_count", "reachable_extern_count", "extern", "ok")
+    print(" ".join(f"{k}={safety[k]}" for k in checks))
     receipt = binary.with_suffix(".json")
     argv = [qq, "build", "--release", "--receipt", receipt, "-o", binary, APP]
     build = subprocess.run(argv, env=child_env, capture_output=True, text=True)
@@ -152,6 +153,7 @@ def build_qq(qq, binary, child_env):
     check_release_receipt(proof, binary)
     if proof["reachable_extern_count"] != 0:
         raise ValueError("Expected a qq release receipt without reachable externs")
+    check_safety_counts(safety, APP, proof)
     if compiler_sha != digest(qq):
         raise RuntimeError("qq compiler changed during the release build")
     print(f"qq={qq} compiler={proof['compiler']} target={proof['target']} release=yes compiler_sha256={compiler_sha} "

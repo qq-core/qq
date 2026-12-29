@@ -31,6 +31,8 @@ APPS = {
 QQ_PROGRAMS = ("qq",)
 MAX_SOURCE_LINES = 500
 MAX_SOURCE_COLUMNS = 120
+SAFETY_CHECKS = ("root_unsafe_blocks", "root_uses_mem", "root_extern",
+                 "ownership_errors", "possible_leaks", "disproved")
 _CARGO_ENV_UNSET = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS",
                     "CARGO_TARGET_*_RUSTFLAGS", "CARGO_PROFILE_RELEASE_*")
 
@@ -241,11 +243,10 @@ def verify_receipts(work, info, source):
     return proof
 
 
-def _check_safety_counts(safety, source, proof=None):
+def check_safety_counts(safety, source, proof=None):
     if not isinstance(safety, dict):
         raise ValueError(f"{source} is missing a valid qq safety record")
-    expected = dict.fromkeys(
-        ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks", "disproved"), 0)
+    expected = dict.fromkeys(SAFETY_CHECKS, 0)
     if proof is not None:
         expected["extern"] = 0
         expected.update({key: proof[key] for key in ("reachable_trust_count", "reachable_extern_count")})
@@ -256,12 +257,12 @@ def _check_safety_counts(safety, source, proof=None):
 
 def verify_prepared_qq(work, info, source):
     proof = verify_receipts(work, info, source)
-    _check_safety_counts(info.get("safety"), source, proof)
+    check_safety_counts(info.get("safety"), source, proof)
 
 
 def _check_safety(qq, source, child):
     safety = parse_build_json(run([qq, "safety", "--json", source], cwd=ROOT, env=child).stdout)
-    _check_safety_counts(safety, source)
+    check_safety_counts(safety, source)
     return safety
 
 
@@ -372,7 +373,7 @@ def build_qq(work, qq, source, *, cutover=False):
     run([*args, "--receipt", work / "receipt.json", "-o", work / "release"], cwd=ROOT)
     run(["strip", "--strip-all", "-o", work / "stripped", work / "release"])
     proof = receipt(work, program, run([qq, "--version"], cwd=ROOT).stdout.strip())
-    _check_safety_counts(safety, source, proof)
+    check_safety_counts(safety, source, proof)
     return {"qq": program}, proof, {k: v for k, v in safety.items() if isinstance(v, int)}
 
 

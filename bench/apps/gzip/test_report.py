@@ -17,6 +17,7 @@ from apps.gzip.commands import inline_stage, python_codec
 from apps.gzip.measurements import WILLIAMS, balance_block, schedule, schedule_kind
 from apps.gzip.report import replay
 from apps.runtime import capture_runtime
+from verify_receipts import COUNTERS
 
 
 NATIVE_AND_FLATE2 = ("flate2-rust-backend", "zlib-ng-native")
@@ -31,7 +32,8 @@ def recorded(operation="decompress", rounds=12, *, schema=1, arms=("zlib-ng-nati
     decode = operation == "decompress"
     safety = {field: 0 for field in ("root_unsafe_blocks", "root_uses_mem", "root_extern",
                                     "ownership_errors", "possible_leaks", "disproved")}
-    receipt = dict(schema=1, target="native", release=True, backend_verified=False,
+    receipt = dict(schema=1, compiler="0.8.21", target="native", release=True, backend_verified=False,
+                   bounds_proved=13, bounds_retained=12, reachable_trust_count=7, **dict.fromkeys(COUNTERS, 0),
                    artifact_bytes=150, source_sha256="c" * 64, artifact_sha256="d" * 64, reachable_extern_count=0)
     build = dict(argv=["/qq", "build", "--release", "--receipt", "/qq-gzip.json", "-o", "/qq-gzip",
                        "/repo/bench/apps/gzip/main.qq"],
@@ -283,6 +285,20 @@ class GzipReportTest(unittest.TestCase):
                 self.assertEqual(proof["target"], target)
         proof["target"] = "wasm32-wasi"
         with self.assertRaisesRegex(ValueError, "release receipt mismatch"):
+            replay(data)
+
+    def test_replay_checks_graph_counts_and_unverified_release(self):
+        data = recorded(schema=2)
+        expected = replay(data)
+        data["qq"]["safety"].update(ok=True, extern=0, reachable_trust_count=7, reachable_extern_count=0)
+        self.assertEqual(replay(data), expected)
+        for field, value in (("verified_functions", 1), ("bounds_retained", 12.0), ("compiler", ""),
+                             ("reachable_trust_count", 8)):
+            with self.subTest(field=field), patch.dict(data["qq"]["receipt"], {field: value}):
+                with self.assertRaises(ValueError):
+                    replay(data)
+        del data["qq"]["safety"]["reachable_trust_count"]
+        with self.assertRaisesRegex(ValueError, "reachable_trust_count"):
             replay(data)
 
     def test_replay_requires_zero_reachable_externs(self):
