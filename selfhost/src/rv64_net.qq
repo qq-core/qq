@@ -68,7 +68,9 @@ pkg wait(a *Asm, clock, signal_off uint) uses alloc:
   no_revents = a.b_fwd(BR_EQ, T1, ZERO); no_ready = a.b_fwd(BR_GE, ZERO, A0)
   a.addi(A0,A0,-1);a.patch_j_here(no_revents);a.patch_j_here(no_ready);a.patch_j_here(no_signal)
  a.li(T0, -4 as uint); done = a.b_fwd(BR_NE, A0, T0)
- a.b_pos(BR_LT, S3, ZERO, retry); zero = a.b_fwd(BR_EQ, S3, ZERO)
+ // A null timespec is unbounded. A finite deadline can use the sign bit.
+ a.b_pos(BR_EQ,A2,ZERO,retry)
+ zero=a.b_fwd(BR_EQ,S3,ZERO)
  a.patch_j_here(pending); a.call_pos(clock); error = a.b_fwd(BR_LT, A0, ZERO)
  a.b_pos(BR_LTU, A0, S3, remaining)
  a.patch_j_here(zero); a.li(A0, 0)
