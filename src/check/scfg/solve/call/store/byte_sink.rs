@@ -147,9 +147,7 @@ impl Output<'_> {
         let Some(fid) = direct_call_id(self.c, id.0) else { return false };
         let sig = &self.c.fns[fid as usize];
         let Some((_, ty, false)) = sig.params.get(param) else { return false };
-        *ty == self.c.types.bytes && param == 0 && (copies_bytes(self.c, fid)
-            || matches!(sig.name.as_str(), "read" | "read_into")
-                && crate::check::safety_util::std_short_name(&self.c.program.modules, sig.module) == Some("fs"))
+        *ty == self.c.types.bytes && param == 0 && copies_bytes(self.c, fid)
             || byte_writer(self.c, fid, param, depth, self.budget)
     }
 
@@ -269,9 +267,12 @@ impl Output<'_> {
                 let mut values = actual_args(c, id.0);
                 matches!(c.expr_res.get(callee), Some(ExprRes::Fn(_) | ExprRes::MethodCall { .. }))
                     && values.len() == args.len()
-                    && values.all(|v| if self.dest(v.expr) {
-                        v.param.is_some_and(|param| self.forward(id, param, n))
-                    } else { self.expr(v.expr, n) })
+                    && values.all(|v| {
+                        let window = self.slice(v.expr);
+                        if !window && !self.dest(v.expr) { return self.expr(v.expr, n); }
+                        (!window || self.bounds(v.expr, n))
+                            && v.param.is_some_and(|param| self.forward(id, param, n))
+                    })
             }
             _ => false,
         }
@@ -305,6 +306,9 @@ impl Output<'_> {
                     _ => self.expr(*target, n),
                 };
                 ok && self.expr(*value, n)
+            }
+            Stmt::While { bind: None, cond, invs, body } if self.writer.is_none() && !self.record => {
+                invs.is_empty() && self.expr(*cond, n) && self.block(body, n, None)
             }
             Stmt::ForRange { start, end, filter, invs, body, .. } if self.writer.is_some() => {
                 self.expr(*start, n) && self.expr(*end, n) && filter.is_none_or(|e| self.expr(e, n))

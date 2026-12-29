@@ -136,9 +136,7 @@ _forward(p *Output,id,param,d uint) bool:
  if param>=f.par_n: return false
  dest=sm.fparams[f.par_s+param]
  if dest.use_fields: return false
- if dest.ty==T_BYTES&&param==0:
-  if scfg_alias_proof.copies_bytes(sm,fid): return true
-  if (f.name in "read","read_into")&&safety_util.std_short_name(sm.ctx,f.module)=="fs": return true
+ if dest.ty==T_BYTES&&param==0&&scfg_alias_proof.copies_bytes(sm,fid): return true
  _byte_writer(sm,fid,param,d,p.budget)
 
 _slice(p *Output,id uint) bool:
@@ -191,12 +189,13 @@ _call(p *Output,id,d uint) bool:
  if p.writer==NO&&(count!=e.ival||!(p.sm.einfo[e.a].rk in RK_FN,RK_METHOD)): return false
  seen=false
  for i..count:
-  v=p.sm.ctx.cargs[args+i].val
-  if p.writer!=NO&&_slice(p,v):
+  v=p.sm.ctx.cargs[args+i].val;window=_slice(p,v)
+  if p.writer!=NO&&window:
    if seen||count!=e.ival||safety_util.arg_to_param(p.sm,id,i)!=0||p.record&&count!=1: return false
    if resolved_callee_fid(p.sm,id)!=p.writer||!_bounds(p,v,d): return false
    seen=true
-  elif p.writer==NO&&_dest(p,v):
+  elif p.writer==NO&&(_dest(p,v)||window):
+   if window&&!_bounds(p,v,d): return false
    if !_forward(p,id,safety_util.arg_to_param(p.sm,id,i),d): return false
   elif !_expr(p,v,d): return false
  true
@@ -261,6 +260,8 @@ _block(p *Output,s,n,d uint) bool:
     if !_expr(p,e.b,d+1): return false
    elif !_expr(p,st.a,d+1): return false
    if !_expr(p,st.c,d+1): return false
+  elif st.kind==SK_WHILE&&p.writer==NO&&!p.record:
+   if st.flag||st.f!=0||!_expr(p,st.a,d+1)||!_block(p,st.b,st.c,d+1): return false
   elif st.kind==SK_FOR_RANGE&&p.writer!=NO:
    if !_expr(p,st.a,d+1)||!_expr(p,st.b,d+1): return false
    if st.filter!=NO&&!_expr(p,st.filter,d+1): return false

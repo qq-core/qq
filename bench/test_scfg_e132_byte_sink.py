@@ -28,6 +28,35 @@ def _read_helpers():
     ))
 
 
+def _file_reads():
+    exact = """import std/bytes
+import std/fs
+read_file(dst bytes) uint!read|eof uses io:
+ file=fs.open("fixtures/example.txt") !open: fail read
+ file.read_exact(dst)?
+ dst.len
+struct Reader: src str, flag bool
+Reader.read(dst bytes) uint!read|eof uses io:
+ if flag: return read_file(dst)?
+ bytes.copy_slice(dst,src)
+f() uint uses io:
+ r=Reader{src="ab"}
+ b byte[2]
+ _=r.read(b[..1]) !_: return 0
+ _=r.read(b[1..]) !_: return 0
+ 0
+"""
+    call = " file.read_exact(dst)?\n dst.len"
+    for method in ("read", "read_into"):
+        yield f"file_local_{method}", exact.replace(call, f" file.{method}(dst)?"), False
+    yield "file_exact", exact, False
+    yield "file_window", exact.replace(call, " file.read_into(dst[..dst.len])?"), False
+    bound = " if dst.len==0: return 0\n file.read_into(dst[(if dst[0]==0: 0 else: 1)..])?"
+    yield "file_window_observation", exact.replace(call, bound), [("E132", 15, 4)]
+    loop = " while dst.len>0&&dst[0]==0: return file.read_into(dst)?\n 0"
+    yield "file_loop_observation", exact.replace(call, loop), [("E132", 15, 4)]
+
+
 def expected_sites(source, conflict):
     if isinstance(conflict, list):
         return conflict
@@ -124,7 +153,10 @@ f() uint uses io:
     yield "fd", reader, False
     yield from _caller_ranges(reader)
     yield "named", reader.replace("0,dst", "buf=dst,fd=0"), False
+    window = reader.replace("0,dst", "buf=dst[..dst.len],fd=0")
+    yield "named_read_window", window, False
     yield "stdin", reader.replace("read_bytes_fd(0,dst)", "read_stdin_bytes(dst)"), False
+    yield from _file_reads()
     call = "read_bytes_fd(0,dst)?"
     yield "renamed_read", reader.replace(call, "read_window(out=dst,fd=0)?"), False
     yield "read_observe", reader.replace(call, "read_observe(0,dst)?"), [("E132", 11, 4)]
