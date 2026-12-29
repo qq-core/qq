@@ -153,7 +153,7 @@ _count(p const *Pattern,w *Matcher,data str) uint uses alloc:
  while pos<data.len:
   start=pos
   if pos>=probe:
-   i=str.find(data[pos..],key) else break
+   let i=str.find(data[pos..],key) else: break
    pos+=i
    if re.pfx_len!=0&&re.has_bm_match&&!re.has_anchor: start=pos
    elif prev=str.last_index_of_byte(data[start..pos],'\n') {start+=prev+1;backoff=512}

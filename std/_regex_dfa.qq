@@ -51,7 +51,8 @@ pkg Cache.search(s str) ?bool uses alloc:
   edge=_edges[at]
   if edge==0:
    next=_successors(_states[id]&_tm[b as uint],initial,_ep.as_const_slice())
-   edge=_record(at,next,(next&_match_bit)!=0) else return none
+   if recorded=_record(at,next,(next&_match_bit)!=0): edge=recorded
+   else: return none
   if edge==_ACCEPT: return true
   id=(edge as uint)-1
  false
