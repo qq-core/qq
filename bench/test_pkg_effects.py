@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from pkg_workspace_cases import expect
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -21,52 +23,56 @@ def check(qq: Path, root: Path) -> None:
 
     def run(*args, code=0):
         r = subprocess.run([qq, *args], cwd=app, env=settings, capture_output=True, text=True, timeout=30)
-        assert r.returncode == code, (args, r)
-        if code == 0 or "--json" in args:
-            assert not r.stderr, (args, r)
-            return json.loads(r.stdout) if "--json" in args else r.stdout
-        assert not r.stdout, (args, r)
-        return r.stderr
+        diagnostic = code != 0 and "--json" not in args
+        if r.returncode != code or (r.stdout if diagnostic else r.stderr):
+            raise AssertionError((args, r))
+        if diagnostic:
+            return r.stderr
+        return json.loads(r.stdout) if "--json" in args else r.stdout
 
     def reject(*args):
         data = run(*args, "--json", code=1)
-        assert data == {"ok": False, "err": data["err"]}, data
-        assert run(*args, code=1) == f'err {data["err"]}\n'
+        if data.get("ok") is not False or data.keys() != {"ok", "err"}:
+            raise AssertionError(data)
+        expect(run(*args, code=1), f'err {data["err"]}\n')
         return data["err"]
 
-    assert run("sync", "--json")["n"] == 2
+    expect(run("sync", "--json")["n"], 2)
     entry, = (cache / "sha256").iterdir()
     sha = entry.name[:12]
     rows = [dict(name=name, ver="1.0.0", sha=sha, uses="io") for name in ("alpha", "omega")]
-    assert run("list", "--json") == rows
+    expect(run("list", "--json"), rows)
     text = f"alpha 1.0.0 io {sha}\nomega 1.0.0 io {sha}\n"
-    assert run("list") == text
+    expect(run("list"), text)
     info = ("info", "omega")
-    assert run(*info, "--json") == dict(rows[1], sha256=entry.name, sigs=["lib.val() uint"])
-    assert run(*info) == f"omega@1.0.0 sha={sha} uses=io\nlib.val() uint\n"
+    expect(run(*info, "--json"), dict(rows[1], sha256=entry.name, sigs=["lib.val() uint"]))
+    expect(run(*info), f"omega@1.0.0 sha={sha} uses=io\nlib.val() uint\n")
 
     # A cold list can still read the lock. Info needs source for signatures.
     settings["QQ_CACHE"] = str(root / "cold")
-    assert run("list", "--json") == [dict(row, cached=False) for row in rows]
-    assert run("list") == text.replace(sha, sha + " [uncached]")
-    assert reject(*info) == "cache_missing"
+    expect(run("list", "--json"), [dict(row, cached=False) for row in rows])
+    expect(run("list"), text.replace(sha, sha + " [uncached]"))
+    expect(reject(*info), "cache_missing")
     settings["QQ_CACHE"] = str(cache)
 
     # Both aliases share a tree. Check the second record before printing the first.
     lock = app / "qq.lock"
     original = lock.read_text()
     head, key, tail = original.rpartition('effects = "io"')
-    assert key
+    if not key:
+        raise AssertionError(original)
     changed = head + 'effects = "pure"' + tail
     lock.write_text(changed)
     for args in (("list",), info, ("pkg-verify",), ("sync", "--locked")):
-        assert reject(*args) == "lock_effects_mismatch:omega=io"
-        assert lock.read_text() == changed
+        expect(reject(*args), "lock_effects_mismatch:omega=io")
+        expect(lock.read_text(), changed)
 
     lock.write_text(original)
     (entry / "src/lib.qq").write_text("val() uint: 8\n")
     for args in (("list",), info):
-        assert reject(*args).startswith("sha_mismatch:")
+        error = reject(*args)
+        if not error.startswith("sha_mismatch:"):
+            raise AssertionError((args, error))
 
 
 if __name__ == "__main__":

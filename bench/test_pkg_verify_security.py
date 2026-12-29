@@ -9,20 +9,28 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from pkg_workspace_cases import expect, output
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _run(qq: Path, cwd: Path, env: dict[str, str], *args: str):
-    r = subprocess.run([str(qq), *args], cwd=cwd, env=env, text=True, capture_output=True, timeout=30)
-    return r.returncode, r.stdout, r.stderr
+def _run_json(qq: Path, cwd: Path, env: dict[str, str], *args: str, code: int = 0):
+    out = output(qq, cwd, env, *args, "--json", code=code)
+    lines = [line for line in out.splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise AssertionError((args, out))
+    data = json.loads(lines[0])
+    if data.get("ok") is not (code == 0):
+        raise AssertionError((args, data))
+    return data
 
 
-def _run_json(qq: Path, cwd: Path, env: dict[str, str], *args: str):
-    rc, out, err = _run(qq, cwd, env, *args, "--json")
-    assert not err, (args, rc, out, err)
-    lines = [ln for ln in out.splitlines() if ln.strip()]
-    assert len(lines) == 1, (args, rc, out)
-    return rc, json.loads(lines[0])
+def _verify(qq: Path, app: Path, env: dict[str, str], expected: int | str) -> None:
+    if isinstance(expected, str):
+        data = _run_json(qq, app, env, "pkg-verify", code=1)
+        expect(data.get("err"), expected)
+    else:
+        expect(_run_json(qq, app, env, "pkg-verify"), {"ok": True, "n": expected})
 
 
 def _make_env(base: Path) -> dict[str, str]:
@@ -47,12 +55,8 @@ def test_zero_dep_project(qq: Path) -> None:
         app.mkdir()
         (app / "qq.toml").write_text('name = "app"\nversion = "0.1.0"\n')
         env = _make_env(base)
-
-        rc, data = _run_json(qq, app, env, "pkg-verify")
-        assert rc == 0 and data == {"ok": True, "n": 0}, (rc, data)
-
-        rc_txt, out_txt, err_txt = _run(qq, app, env, "pkg-verify")
-        assert rc_txt == 0 and out_txt.strip() == "ok 0" and not err_txt, (rc_txt, out_txt, err_txt)
+        _verify(qq, app, env, 0)
+        expect(output(qq, app, env, "pkg-verify").strip(), "ok 0")
 
 
 def test_missing_lockfile_with_deps_fails_closed(qq: Path) -> None:
@@ -64,12 +68,10 @@ def test_missing_lockfile_with_deps_fails_closed(qq: Path) -> None:
         _write_pkg(dep, "depa", "val() uint: 1\n")
         (app / "qq.toml").write_text('name = "app"\n[deps]\ndepa = { path = "../depa" }\n')
         env = _make_env(base)
-
-        rc, data = _run_json(qq, app, env, "pkg-verify")
-        assert rc == 1 and data.get("ok") is False and data.get("err") == "missing_lock", (rc, data)
-
-        rc_txt, out_txt, err_txt = _run(qq, app, env, "pkg-verify")
-        assert rc_txt == 1 and not out_txt.strip() and "missing_lock" in err_txt, (rc_txt, out_txt, err_txt)
+        _verify(qq, app, env, "missing_lock")
+        result = subprocess.run([qq, "pkg-verify"], cwd=app, env=env, text=True, capture_output=True, timeout=30)
+        if result.returncode != 1 or result.stdout.strip() or "missing_lock" not in result.stderr:
+            raise AssertionError(result)
 
 
 def test_unlocked_dep_added_to_manifest_fails_closed(qq: Path) -> None:
@@ -84,17 +86,13 @@ def test_unlocked_dep_added_to_manifest_fails_closed(qq: Path) -> None:
         (app / "qq.toml").write_text('name = "app"\n')
         env = _make_env(base)
 
-        rc, data = _run_json(qq, app, env, "add", "depa=path:../depa")
-        assert rc == 0 and data.get("ok") is True, (rc, data)
-
-        rc, data = _run_json(qq, app, env, "pkg-verify")
-        assert rc == 0 and data == {"ok": True, "n": 1}, (rc, data)
+        _run_json(qq, app, env, "add", "depa=path:../depa")
+        _verify(qq, app, env, 1)
 
         (app / "qq.toml").write_text(
             'name = "app"\n[deps]\ndepa = { path = "../depa" }\ndepb = { path = "../depb" }\n'
         )
-        rc, data = _run_json(qq, app, env, "pkg-verify")
-        assert rc == 1 and data.get("ok") is False and data.get("err") == "not_locked:depb", (rc, data)
+        _verify(qq, app, env, "not_locked:depb")
 
 
 def test_drifted_direct_and_nested_path_dep_fails_closed(qq: Path) -> None:
@@ -109,26 +107,20 @@ def test_drifted_direct_and_nested_path_dep_fails_closed(qq: Path) -> None:
         (app / "qq.toml").write_text('name = "app"\n')
         env = _make_env(base)
 
-        rc, data = _run_json(qq, app, env, "add", "depa=path:../depa")
-        assert rc == 0 and data.get("ok") is True, (rc, data)
-
-        rc, data = _run_json(qq, app, env, "pkg-verify")
-        assert rc == 0 and data == {"ok": True, "n": 2}, (rc, data)
+        _run_json(qq, app, env, "add", "depa=path:../depa")
+        _verify(qq, app, env, 2)
 
         # Drift transitive nested path dependency.
         (depb / "src/lib.qq").write_text("val() uint: 99\n")
-        rc, data = _run_json(qq, app, env, "pkg-verify")
-        assert rc == 1 and data.get("ok") is False and data.get("err") == "drift:depb", (rc, data)
+        _verify(qq, app, env, "drift:depb")
 
         # Restore depb and verify clean pass again.
         (depb / "src/lib.qq").write_text("val() uint: 2\n")
-        rc, data = _run_json(qq, app, env, "pkg-verify")
-        assert rc == 0 and data == {"ok": True, "n": 2}, (rc, data)
+        _verify(qq, app, env, 2)
 
         # Drift direct path dependency.
         (depa / "src/lib.qq").write_text("import depb\nval() uint: depb.val() + 100\n")
-        rc, data = _run_json(qq, app, env, "pkg-verify")
-        assert rc == 1 and data.get("ok") is False and data.get("err") == "drift:depa", (rc, data)
+        _verify(qq, app, env, "drift:depa")
 
 
 def test_changed_source_spec_and_extra_lock_entry_and_cache_tamper(qq: Path) -> None:
@@ -143,28 +135,27 @@ def test_changed_source_spec_and_extra_lock_entry_and_cache_tamper(qq: Path) -> 
         (app / "qq.toml").write_text('name = "app"\n')
         env = _make_env(base)
 
-        rc, data = _run_json(qq, app, env, "add", "depa=path:../depa")
-        assert rc == 0 and data.get("ok") is True, (rc, data)
+        data = _run_json(qq, app, env, "add", "depa=path:../depa")
         sha = data["pkgs"][0]["sha256"]
 
         # Spec changed in qq.toml to a different path even with identical contents.
         (app / "qq.toml").write_text('name = "app"\n[deps]\ndepa = { path = "../depa_alt" }\n')
-        rc, data = _run_json(qq, app, env, "pkg-verify")
-        assert rc == 1 and data.get("ok") is False and data.get("err") == "drift:depa", (rc, data)
+        _verify(qq, app, env, "drift:depa")
 
         # Restore manifest, then remove dep from qq.toml so qq.lock has an extra unreferenced package.
         (app / "qq.toml").write_text('name = "app"\n')
-        rc, data = _run_json(qq, app, env, "pkg-verify")
-        assert rc == 1 and data.get("ok") is False and data.get("err") == "lock_extra_packages", (rc, data)
+        _verify(qq, app, env, "lock_extra_packages")
 
         # Restore manifest and verify cache tamper still reports structured bad array.
         (app / "qq.toml").write_text('name = "app"\n[deps]\ndepa = { path = "../depa" }\n')
         cached_lib = base / "cache" / "sha256" / sha / "src" / "lib.qq"
         cached_lib.write_text("val() uint: 777\n")
-        rc, data = _run_json(qq, app, env, "pkg-verify")
-        assert rc == 1 and data.get("ok") is False and data.get("n") == 1, (rc, data)
-        assert isinstance(data.get("bad"), list) and len(data["bad"]) == 1, data
-        assert data["bad"][0]["name"] == "depa" and "sha_mismatch" in data["bad"][0]["err"], data
+        data = _run_json(qq, app, env, "pkg-verify", code=1)
+        bad = data.get("bad")
+        if data.get("n") != 1 or not isinstance(bad, list) or len(bad) != 1:
+            raise AssertionError(data)
+        if bad[0]["name"] != "depa" or "sha_mismatch" not in bad[0]["err"]:
+            raise AssertionError(data)
 
 
 def test_registry_version_drift_fails_closed(qq: Path) -> None:
@@ -179,16 +170,12 @@ def test_registry_version_drift_fails_closed(qq: Path) -> None:
         (app / "qq.toml").write_text('name = "app"\n')
         env = dict(_make_env(base), QQ_REGISTRY=reg.as_uri())
 
-        rc, data = _run_json(qq, app, env, "add", "leaf@0.1.0")
-        assert rc == 0 and data.get("ok") is True, (rc, data)
-
-        rc, data = _run_json(qq, app, env, "pkg-verify")
-        assert rc == 0 and data == {"ok": True, "n": 1}, (rc, data)
+        _run_json(qq, app, env, "add", "leaf@0.1.0")
+        _verify(qq, app, env, 1)
 
         # Bump manifest version constraint while qq.lock still pins 0.1.0.
         (app / "qq.toml").write_text('name = "app"\n[deps]\nleaf = "0.2.0"\n')
-        rc, data = _run_json(qq, app, env, "pkg-verify")
-        assert rc == 1 and data.get("ok") is False and data.get("err") == "drift:leaf", (rc, data)
+        _verify(qq, app, env, "drift:leaf")
 
 
 def test_missing_manifest_fails_closed(qq: Path) -> None:
@@ -197,9 +184,7 @@ def test_missing_manifest_fails_closed(qq: Path) -> None:
         empty = base / "empty"
         empty.mkdir()
         env = _make_env(base)
-
-        rc, data = _run_json(qq, empty, env, "pkg-verify")
-        assert rc == 1 and data.get("ok") is False and data.get("err") == "no_qq_toml", (rc, data)
+        _verify(qq, empty, env, "no_qq_toml")
 
 
 def main() -> None:
