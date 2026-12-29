@@ -138,8 +138,11 @@ fn emit_grouped(out: &mut Vec<Diag>, d: Diag, exact: bool) {
     let take = exact || matches!(d.kind, DIAG_CLOSED | DIAG_DBL_CLOSE | DIAG_PLACE_MOVE | DIAG_FIELD_MOVE | DIAG_GLOBAL_MOVE | DIAG_CONST_PAYLOAD | DIAG_ENUM_PAYLOAD
         | DIAG_CAPTURE_CLOSE | DIAG_OWNED_CLOSE | DIAG_CAPTURE_ELEMENT | DIAG_CAPTURE_MOVE | DIAG_CELL_VIEW
         | call::close_effects::DIAG_MANAGED_CLOSE | DIAG_MANAGED_MOVE);
+    // Different owners can share an implicit cleanup site at function exit.
+    let cleanup = d.kind == DIAG_DBL_CLOSE && d.origin.line != 0 && d.origin == d.primary;
     if out.iter().any(|x| x.kind == d.kind && x.primary.file == d.primary.file
-        && x.primary.line == d.primary.line && (!take || x.primary.col == d.primary.col)) { return; }
+        && x.primary.line == d.primary.line && (!take || x.primary.col == d.primary.col)
+        && (!cleanup || x.place == d.place)) { return; }
     out.push(d);
 }
 // Keep the outer call only when the same loan originates inside both calls.

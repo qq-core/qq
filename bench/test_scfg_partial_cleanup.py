@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 
 from cases import build_cases
+from test_diag_display_columns import run
 from test_scfg_cutover_gate import ROOT, check
 from scfg_test_args import matching_results, parse_compilers
 
@@ -38,6 +39,9 @@ worker(arg Conn):
  close_handle(&arg.a)
 """
     yield "forwarded_parameter_close", parameter, [(5, 1, 5, 6)]
+    shared = parameter.replace("arg Conn", "arg,other Conn") + " other.b.close()\n"
+    yield "shared_exit_cleanup", shared, [(5, 1, 5, 6), (5, 1, 5, 7)]
+    yield "shared_return_cleanup", shared + " return\n", [(8, 2, 8, 6), (8, 2, 8, 7)]
     yield "forwarded_parameter_return", parameter + " return\n", [(7, 2, 7, 6)]
     named = parameter.replace("close_handle(h *Handle): h.close()", "close_handle(n uint,h *Handle) { _=n; h.close() }")
     yield "forwarded_parameter_named", named.replace("close_handle(&arg.a)", "close_handle(h=&arg.a,n=1)"), [(5, 1, 5, 6)]
@@ -108,6 +112,17 @@ def main():
             actual = Counter((d["line"], d["col"], d["binding"]["line"], d["mutation"]["line"]) for d in rows)
             if actual != Counter(sites):
                 raise AssertionError((name, actual, sites))
+            if name in ("shared_exit_cleanup", "shared_return_cleanup"):
+                reports = [rows] + [json.loads(run(binary, path.parent, path.name, "--json").stdout)["errors"]
+                                    for binary in compilers]
+                want = Counter((f"cannot implicitly close '{owner}' with a closed field",
+                                (("owner_created", 5, col), ("conflict_op", line, 2)))
+                               for owner, col, line in (("arg", 8, 6), ("other", 12, 7)))
+                for report in reports:
+                    events = Counter((row["msg"], tuple((e["kind"], e["line"], e["col"]) for e in row["timeline"]))
+                                     for row in report)
+                    if events != want:
+                        raise AssertionError((name, events, want))
             if name == "with_cleanup_local":
                 if rows[0]["msg"] != "cannot implicitly close 'x' with a closed field":
                     raise AssertionError(rows)

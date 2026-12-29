@@ -45,15 +45,24 @@ fn attach_take(d: &mut Diag, sites: &TakeSites<'_>) -> Option<()> {
 
 fn attach(diags: &mut [Diag], rows: &[Diag]) {
     let mut sites = Index::default();
+    let mut closes = Index::default();
     let mut take_sites = TakeSites::default();
     for (i, row) in rows.iter().enumerate() {
         if matches!(row.code, "E123" | "E130") && row.timeline.is_some() { index(&mut sites, rows, i, row.span); }
+        // Parameter cleanups can share an exit. The field close identifies the owner
+        // even when a return moves the graph's cleanup away from the declaration.
+        if row.code == "E123" && let Some(at) = row.timeline.as_ref().and_then(|t| t.conflict)
+            && row.mutation.is_some_and(|m| same(at, m)) && row.binding.is_some_and(|b| same(b, row.span))
+        {
+            index(&mut closes, rows, i, at);
+        }
         if let Some(key) = take_site(row) {
             take_sites.entry(key).and_modify(|candidate| *candidate = None).or_insert(Some(row));
         }
     }
     for d in diags.iter_mut() {
-        let Some(Some(i)) = sites.get(&(d.code, d.span.file, d.span.start)) else { continue };
+        let close = d.origin.as_ref().and_then(|o| closes.get(&(d.code, o.span.file, o.span.start)));
+        let Some(Some(i)) = close.or_else(|| sites.get(&(d.code, d.span.file, d.span.start))) else { continue };
         let src = &rows[*i];
         let Some(mut t) = src.timeline.clone() else { continue };
         // A move can be reported at its statement or at the moved operand.

@@ -62,15 +62,21 @@ _index(ctx const *Ctx,sp *Pool,sites *map.StrMap,i uint,at SourceLoc) uses alloc
 _attach(ctx *Ctx,first,end uint) uses alloc:
  use sp=pool_new()
  use sites=map.str_new()
+ use closes=map.str_new()
  repairs=false
  for i in end..ctx.diags.len:
   row=ctx.diags[i]
   if !(row.code in "E123","E130"): continue
   _index(ctx,&sp,&sites,i,_primary(row))
+  // The field close can distinguish parameter cleanups that share an exit.
+  at=row.trace.conflict
+  if row.code=="E123"&&at.line!=0&&at==row.mutation&&row.binding==_primary(row):
+   _index(ctx,&sp,&closes,i,at)
   if _index_take(ctx,&sp,&sites,i): repairs=true
  for i in first..end:
   d=ctx.diags[i]
-  j=sites.get(_key(&sp,d.code,_primary(d))) ??NO
+  hit=if d.code=="E123"&&d.origin.line!=0: closes.get(_key(&sp,d.code,d.origin)) else: none
+  j=hit ??(sites.get(_key(&sp,d.code,_primary(d))) ??NO)
   if j==NO: continue
   src=ctx.diags[j]
   t=src.trace

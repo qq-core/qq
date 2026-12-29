@@ -30,6 +30,8 @@ pkg emit_diag(out *Vec<ScfgDiag>,kind byte,fn_id,place uint,primary,origin,inval
      stop=i
      break
   elif d.primary.file==primary.file&&d.primary.line==primary.line:
+   // Different owners can share an implicit cleanup site at function exit.
+   if kind==SC_DIAG_DBL_CLOSE&&origin.line!=0&&origin==primary&&d.place!=place: continue
    if d.primary.col==primary.col: return
    if kind==SC_DIAG_NON_SEND&&place==0&&primary.has_end:
     // The operand check can carry only a point, as it does for a record literal.
