@@ -1,0 +1,50 @@
+import ir.*
+import storage: Storage,POINTER,RECEIVER,AGGREGATE_BASE
+import types: VOID,U8,U64,PTR
+import signatures: SHARED
+import verify
+
+test "opaque pointees retain source identities even when they coincide with MIR tags":
+ use l=Storage{}
+ assert(l.opaque_pointer(0)==none&&l.opaque_pointer(~0)==none)
+ plain=l.pointer_member(U8)??0
+ assert(plain==AGGREGATE_BASE&&l.opaque_pointee(plain)==none)
+ for key in [U8 as uint,plain,plain+1,~1]:
+  p=l.opaque_pointer(key,read_only=true)??0
+  owner=l.record([p,U64])??0
+  info=l.lookup(p) else:
+   assert(false)
+   return
+  assert(info.kind==POINTER&&info.read_only&&info.element==VOID)
+  assert(l.opaque_pointee(p)==key&&l.opaque_pointee(owner)==none)
+  assert(l.field(p,0)==none&&l.function_param(p,0)==none)
+  assert(l.pointer_member(p)==none&&l.array(p,1)==none&&l.optional(p)==none)
+  layout=l.lookup(owner) else:
+   assert(false)
+   return
+  assert(layout.kind==RECEIVER&&!layout.zeroable&&l.record([owner])==none)
+ assert(l.opaque_pointee(plain+1)==(U8 as uint)&&l.opaque_pointee(~0)==none)
+
+test "a recursive source pointer remains a terminal member of a borrowed record":
+ use l=Storage{}
+ key=AGGREGATE_BASE+1
+ p=l.opaque_pointer(key)??0
+ owner=l.record([p,U64])??0
+ assert(owner==key&&l.opaque_pointee(p)==owner)
+ use s=signatures.new(1)
+ assert(s.define_borrows(0,[owner],[SHARED],U64))
+ use m=Mir{result=U64}
+ b=m.start([])
+ arg=m.arg_place(0,owner)
+ field=m.place(PLACE_FIELD,Place{ty=U64 formal=true base=arg item=1},SourceLoc{})
+ value=m.add(Inst{op=LOAD ty=U64 x=field})
+ m.finish(b,Term{kind=RET value=value})
+ assert(verify.check_body(&m,&s,0,&l)==none)
+ at=m.code[field].x
+ m.places[at].item=0
+ for ty in [owner,p,PTR as uint,U64 as uint]:
+  m.places[at].ty=ty
+  refusal=verify.check_body(&m,&s,0,&l) else:
+   assert(false)
+   return
+  assert(refusal.at==field)

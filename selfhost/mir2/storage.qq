@@ -82,6 +82,20 @@ Storage.array(element,length uint) ?uint uses alloc:
  _layouts.push(Layout{kind=ARRAY =element =length zeroable=zero})
  id
 
+/// Keep the declaration key outside the MIR type space. Recursive pointers
+/// need no layout walk and their targets cannot be projected as fields.
+Storage.opaque_pointer(pointee uint,read_only bool=false) ?uint uses alloc:
+ if pointee==0||pointee==~0: return none
+ id=AGGREGATE_BASE+_layouts.len
+ key=_add_fields([pointee])
+ _layouts.push(Layout{kind=POINTER fields=key =read_only})
+ id
+
+Storage.opaque_pointee(tag uint) ?uint:
+ l=lookup(tag) else: return none
+ if l.kind!=POINTER||l.element!=VOID||l.fields.count!=1: return none
+ _fields[l.fields.first]
+
 /// Declare an optional with a void or exact storable payload.
 Storage.optional(element uint) ?uint uses alloc:
  if element!=VOID&&!_member_type(element): return none
