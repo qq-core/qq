@@ -73,6 +73,7 @@ class Comparison(unittest.TestCase):
             return dict(compiler_sha256=run.digest(qq), receipt=dict(artifact_sha256=run.digest(binary)))
 
         for failure, expected_error in (
+            ("duplicate", "flate2-rust-backend and zlib-ng-native use the same executable"),
             ("mount", "benchmark mounts changed"),
             ("runtime", "benchmark library dependencies changed"),
             ("path", "report.json"),
@@ -84,6 +85,9 @@ class Comparison(unittest.TestCase):
                 scratch.mkdir()
                 args = ["run.py", "--qq-bin", sys.executable, "--zlib-ng-native-bin", sys.executable,
                         "--json", str(report), "--comparison"]
+
+                if failure == "duplicate":
+                    args.extend(["--flate2-rust-bin", sys.executable])
 
                 def compare(*args, **kwargs):
                     if failure == "path":
@@ -105,7 +109,7 @@ class Comparison(unittest.TestCase):
                       patch.object(run, "measurement_storage",
                                    side_effect=[{}, changed if failure == "mount" else {}]),
                       patch.object(run, "capture_runtime", side_effect=[{}, changed if failure == "runtime" else {}]),
-                      patch.object(run, "compare", side_effect=compare),
+                      patch.object(run, "compare", side_effect=compare) as measured,
                       redirect_stdout(output), redirect_stderr(errors)):
                     status = run.main()
                 medians = [line for line in output.getvalue().splitlines() if line.startswith("median ")]
@@ -117,6 +121,8 @@ class Comparison(unittest.TestCase):
                     self.assertEqual(status, 1)
                     self.assertIn(expected_error, errors.getvalue())
                     self.assertFalse(medians)
+                    if failure == "duplicate":
+                        measured.assert_not_called()
                     self.assertEqual((scratch / "mixed.bin").read_bytes(), b"input")
                     if failure == "path":
                         self.assertEqual(report.read_bytes(), existing)
@@ -169,10 +175,10 @@ class Comparison(unittest.TestCase):
         cases = (
             (["--comparison"], 12, inline, True),
             (["--comparison", "--runs", "24", "--zlib-ng-native-bin", sys.executable,
-              "--flate2-rust-bin", sys.executable], 24, native, True),
+              "--flate2-rust-bin", __file__], 24, native, True),
             (["--runs", "3"], 3, inline, False),
             (["--runs", "9", "--zlib-ng-native-bin", sys.executable,
-              "--flate2-rust-bin", sys.executable], 9, native, False),
+              "--flate2-rust-bin", __file__], 9, native, False),
         )
 
         def build(qq, binary, child_env):

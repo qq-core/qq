@@ -200,7 +200,7 @@ class GzipIsolation(unittest.TestCase):
             scratch, report = root / "scratch", root / "result.json"
             scratch.mkdir()
             args = ["run.py", "--require-isolation", "--comparison", "--qq-bin", sys.executable,
-                    "--zlib-ng-native-bin", sys.executable, "--flate2-rust-bin", sys.executable, "--json", str(report)]
+                    "--zlib-ng-native-bin", sys.executable, "--flate2-rust-bin", __file__, "--json", str(report)]
             with (patch.object(sys, "argv", args), patch.object(isolation, "affinity", return_value=[12]),
                   patch.object(isolation, "read_topology", return_value=(topology, [28])),
                   patch.object(run.tempfile, "mkdtemp", return_value=str(scratch)),

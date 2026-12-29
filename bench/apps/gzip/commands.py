@@ -12,6 +12,15 @@ NATIVE_PROGRAMS = frozenset((*NATIVE_DECODERS, *REFERENCE_ENCODERS.values()))
 INLINE_CODECS = ("zlib", "zlib-ng", "cramjam")
 
 
+def check_executables(programs, hashes):
+    # Python codecs share an interpreter. Native programs must have distinct binaries.
+    seen = {}
+    for name in sorted(programs.keys() & (NATIVE_PROGRAMS | {"gzip"})):
+        previous = seen.setdefault(hashes[name], name)
+        if previous != name:
+            raise ValueError(f"{previous} and {name} use the same executable")
+
+
 def gnu_args(source, level, *, decode=False):
     return ["-dc", "--", source] if decode else ["-n", f"-{level}", "-c", "--", source]
 

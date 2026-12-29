@@ -11,8 +11,8 @@ if __name__ == "__main__":
 
 from apps.flagship import parse_build_json, valid_mount_record
 from apps.gzip import isolation
-from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, gnu_args, inline_stage,
-                                native_args, python_codec)
+from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, check_executables, gnu_args,
+                                inline_stage, native_args, python_codec)
 from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, OUTPUT_UMASK, WILLIAMS, balance_block,
                                     comparison_ready, compression_size_comparison, schedule, schedule_kind,
                                     summary_rows)
@@ -156,6 +156,7 @@ def replay(report, *, require_isolation=False):
                 f"invalid program record for {name}")
     check_release(report)
     check_commands(report)
+    check_executables(programs, hashes)
     if "runtime" in report:
         modules = {name for name in hashes if name.startswith("module-")}
         require(is_sha256(hashes.get("runtime")) and all(is_sha256(hashes[name]) for name in modules),

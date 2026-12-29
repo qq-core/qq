@@ -23,7 +23,8 @@ CHUNK = MIB
 sys.path.insert(0, str(ROOT / "bench"))
 from apps.flagship import check_qq, digest, mount_identity, parse_build_json, source_revision
 from apps.gzip import isolation
-from apps.gzip.commands import LEVELS, REFERENCE_ENCODERS, gnu_args, inline_stage, native_args, python_codec
+from apps.gzip.commands import (LEVELS, REFERENCE_ENCODERS, check_executables, gnu_args, inline_stage,
+                                native_args, python_codec)
 from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, ROUND_TRANSITIONS, MeasurementPaused,
                                     balance_block, checkpoint, compare, comparison_ready, print_summary,
                                     schedule_kind, summary_rows, verify, write_report)
@@ -406,6 +407,7 @@ def main() -> int:
         inputs = {name: pathlib.Path(cmd[0]) for name, (cmd, _, _) in jobs.items()}
         inputs.update({f"module-{key}": value for key, value in modules.items()})
         hashes = {name: digest(path) for name, path in inputs.items()}
+        check_executables(jobs, hashes)
         for name, sha in hashes.items():
             print(f"component={name} sha256={sha}")
         if hashes["qq"] != qq_build["receipt"]["artifact_sha256"]:

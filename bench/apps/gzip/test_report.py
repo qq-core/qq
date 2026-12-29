@@ -1,6 +1,7 @@
 """Check replay against a balanced ledger with known quartiles and output bytes."""
 
 import copy
+from hashlib import sha256
 import json
 import os
 import subprocess
@@ -65,7 +66,8 @@ def recorded(operation="decompress", rounds=12, *, schema=1, arms=("zlib-ng-nati
         else:
             args = ["-d", path, output, "240"] if decode else [path, output, "6"]
         programs[name] = dict(argv=[binary, *args], output=output, stdout=name == "gzip")
-    hashes = dict.fromkeys(names, "d" * 64)
+    hashes = {name: sha256(job["argv"][0].encode()).hexdigest() for name, job in programs.items()}
+    hashes["qq"] = receipt["artifact_sha256"]
     if external_python:
         hashes["zlib-ng-cli"] = "f" * 64
     report = dict(schema=schema, operation=operation, input=original, timed_input=timed, level=None if decode else 6,
@@ -102,6 +104,15 @@ class GzipReportTest(unittest.TestCase):
         compression["rounds"][0][0]["output_sha256"] = "c" * 64
         self.assertEqual(replay(compression)["summary"]["qq"]["output_bytes"], 100)
         self.assertIsNone(replay(recorded(rounds=3))["summary"])
+
+    def test_native_labels_need_distinct_executables(self):
+        for operation in ("compress", "decompress"):
+            with self.subTest(operation=operation):
+                report = recorded(operation, schema=2, arms=NATIVE_AND_FLATE2)
+                report["sha256"]["flate2-rust-backend"] = report["sha256"]["zlib-ng-native"]
+                message = "flate2-rust-backend and zlib-ng-native use the same executable"
+                with self.assertRaisesRegex(ValueError, message):
+                    replay(report)
 
     def test_four_arm_transition_schedule_replays_one_complete_cycle(self):
         legacy = recorded(arms=NATIVE_AND_FLATE2)
