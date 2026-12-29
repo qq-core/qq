@@ -1,4 +1,4 @@
-/// C11 integer operations over already evaluated SSA values.
+/// C11 scalar operations over already evaluated SSA values.
 import cgen.*
 import mir2/ir
 import mir2/types
@@ -8,7 +8,7 @@ pkg name(g *CGen,id uint) uses alloc mem:
  w(g,"qqmv_")
  wu(g,id)
 
-pkg scalar(ty byte) str:
+pkg scalar(ty uint) str:
  match ty:
   types.I8: "int8_t"
   types.I16: "int16_t"
@@ -19,6 +19,8 @@ pkg scalar(ty byte) str:
   types.I64: "int64_t"
   types.U64: "uint64_t"
   types.BOOL: "bool"
+  types.F32: "float"
+  types.F64: "double"
   _: ""
 
 pkg decl(g *CGen,ty byte,id uint) uses alloc mem:
@@ -60,16 +62,20 @@ _finish(g *CGen,ty byte,id uint) uses alloc mem:
 
 pkg literal(g *CGen,ty byte,id,bits uint) uses alloc mem:
  _start(g,ty,id)
+ if ty==types.F32: w(g,"((union{uint32_t u;float f;}){")
+ elif ty==types.F64: w(g,"((union{uint64_t u;double f;}){")
  wu(g,bits)
  w(g,"ULL")
+ if types.floating(ty): w(g,"}).f")
  _finish(g,ty,id)
 
 pkg arithmetic(g *CGen,ty byte,id,lhs,rhs uint,op byte) uses alloc mem:
  _start(g,ty,id)
- w(g,"(uint64_t)")
+ wide=!types.floating(ty)
+ if wide: w(g,"(uint64_t)")
  name(g,lhs)
  wb(g,op)
- w(g,"(uint64_t)")
+ if wide: w(g,"(uint64_t)")
  name(g,rhs)
  _finish(g,ty,id)
 
@@ -97,6 +103,23 @@ _count(g *CGen,id uint) uses alloc mem:
 pkg cast(g *CGen,v ir.Inst,id uint) uses alloc mem:
  _start(g,v.ty,id)
  name(g,v.x)
+ _finish(g,v.ty,id)
+
+pkg float_unary(g *CGen,v ir.Inst,id uint) uses alloc mem:
+ _start(g,v.ty,id)
+ integer=types.integer(v.ty)
+ if v.op==ir.FNEG: wb(g,'-')
+ elif integer:
+  // Saturate at 64 bits before narrowing through the unsigned lane.
+  first=g.eb.len
+  cgen.from_float(g,types.signed(v.ty))
+  eb_flush(g,first)
+ else:
+  wb(g,'(')
+  w(g,scalar(v.ty))
+  wb(g,')')
+ name(g,v.x)
+ if integer: w(g,"))")
  _finish(g,v.ty,id)
 
 pkg divide(g *CGen,v ir.Inst,id uint) uses alloc mem:

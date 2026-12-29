@@ -2,7 +2,6 @@
 import cgen.*
 import mir2/ir
 import mir2/storage: Storage,AGGREGATE_BASE,RECORD,ARRAY
-import mirv2_bridge_expr: scalar_tag
 import mirv2_c11_ops: scalar,name
 import std/vec
 
@@ -14,7 +13,7 @@ pkg select(required *Vec<bool>,m const *ir.Mir,layouts const *Storage) bool uses
   if ty>=AGGREGATE_BASE:
    needed=ty-AGGREGATE_BASE+1
    if needed>limit: limit=needed
-  elif scalar(scalar_tag(ty)).len==0: return false
+  elif scalar(ty).len==0: return false
  required.grow_zeros(limit)
  for ty in m.slots:
   if ty>=AGGREGATE_BASE: required[ty-AGGREGATE_BASE]=true
@@ -34,13 +33,13 @@ pkg select(required *Vec<bool>,m const *ir.Mir,layouts const *Storage) bool uses
  true
 
 _member(required *Vec<bool>,parent,member uint) bool:
- if member < AGGREGATE_BASE: return scalar(scalar_tag(member)).len!=0
+ if member < AGGREGATE_BASE: return scalar(member).len!=0
  if member>=parent: return false
  required[member-AGGREGATE_BASE]=true
  true
 
 _type(g *CGen,ty uint) uses alloc mem:
- if ty < AGGREGATE_BASE: w(g,scalar(scalar_tag(ty)))
+ if ty < AGGREGATE_BASE: w(g,scalar(ty))
  else:
   w(g,"qqmt_")
   wu(g,ty)

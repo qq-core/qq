@@ -9,7 +9,6 @@ import mir2/storage: Storage
 import std/vec
 import mir2/signatures
 import mir2/signatures: BY_VALUE
-import mirv2_bridge_expr: scalar_tag
 import mirv2_c11_ops: scalar,decl,name,literal,arithmetic,compare,divide,shift,cast
 
 pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files uint,
@@ -35,9 +34,9 @@ _return_type_matches(result,ty uint) bool:
 _scalar_abi(table const *signatures.Signatures,fid uint) bool:
  if fid>=table.entries.len: return false
  sig=table.entries[fid]
- if sig.result!=types.VOID&&scalar(scalar_tag(sig.result)).len==0: return false
+ if sig.result!=types.VOID&&scalar(sig.result).len==0: return false
  for i in sig.params.first..sig.params.first+sig.params.count:
-  if table.param_modes[i]!=BY_VALUE||scalar(scalar_tag(table.param_types[i])).len==0: return false
+  if table.param_modes[i]!=BY_VALUE||scalar(table.param_types[i]).len==0: return false
  true
 
 _invoke_abi(sm const *tys.Sema,table const *signatures.Signatures,callee uint) bool:
@@ -63,6 +62,7 @@ _supported_inst(m const *ir.Mir,table const *signatures.Signatures,v ir.Inst) bo
  match v.op:
   ir.PARAM,ir.PLACE_ROOT,ir.LIT,ir.ADD,ir.SUB,ir.MUL,ir.DIV,ir.REM: true
   ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.SHL,ir.SHR,ir.INT_CAST: true
+  ir.FNEG,ir.FLOAT_CAST: true
   ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE: true
   ir.PLACE_FIELD,ir.PLACE_INDEX,ir.LOAD,ir.STORE,ir.ZERO: true
   ir.COPY: m.code[v.y].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX
@@ -114,12 +114,15 @@ _inst(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses all
   ir.ADD: arithmetic(g,v.ty,id,v.x,v.y,'+')
   ir.SUB: arithmetic(g,v.ty,id,v.x,v.y,'-')
   ir.MUL: arithmetic(g,v.ty,id,v.x,v.y,'*')
-  ir.DIV,ir.REM: divide(g,v,id)
+  ir.DIV:
+   if types.floating(v.ty): arithmetic(g,v.ty,id,v.x,v.y,'/') else: divide(g,v,id)
+  ir.REM: divide(g,v,id)
   ir.BIT_AND: arithmetic(g,v.ty,id,v.x,v.y,'&')
   ir.BIT_OR: arithmetic(g,v.ty,id,v.x,v.y,'|')
   ir.BIT_XOR: arithmetic(g,v.ty,id,v.x,v.y,'^')
   ir.SHL,ir.SHR: shift(g,v,id)
   ir.INT_CAST: cast(g,v,id)
+  ir.FNEG,ir.FLOAT_CAST: mirv2_c11_ops.float_unary(g,v,id)
   ir.CALL: _call(g,m,v,id)
   ir.EQ: compare(g,id,v.x,v.y,"==")
   ir.NE: compare(g,id,v.x,v.y,"!=")
