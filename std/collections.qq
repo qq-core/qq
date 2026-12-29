@@ -1,5 +1,4 @@
 /// Everyday safe collections: ring-buffer `Deque<T>`, binary `Heap<T>`, `StrSet`, and `U64Set`.
-/// 100% pure safe `qq` (zero `trust`, zero `uses mem`).
 
 import std/iter
 import std/map
@@ -11,19 +10,17 @@ _pow2_cap(cap uint) uint uses alloc:
  if cap > (1 <<63): vec.oom()
  1 <<(64 - clz(cap - 1))
 
-/// Ring-buffer double-ended queue for non-owning `T` (O(1) push/pop on both ends, power-of-2 mask).
+/// Ring-buffer double-ended queue with amortized O(1) push and O(1) pop at either end.
+/// Push, pop, and replacement transfer ownership. Copying and iteration require non-owning elements.
 struct Deque<T>:
+ // For owning elements, Vec.len stays zero and the deque tracks live slots.
  _buf vec.Vec<T>
  _head,_len uint
 
 /// Creates an empty `Deque<T>` without allocating.
-deque_new<T>() Deque<T>:
- if T.has_close: comptime_error("Deque does not support owning element types")
- else: Deque<T>{_buf=vec.new()}
+deque_new<T>() Deque<T>: Deque<T>{_buf=vec.new()}
 /// Creates an empty `Deque<T>` pre-sized to at least `cap` slots.
-deque_with_cap<T>(cap uint) Deque<T> uses alloc:
- if T.has_close: comptime_error("Deque does not support owning element types")
- else: Deque<T>{_buf=vec.with_cap(_pow2_cap(cap))}
+deque_with_cap<T>(cap uint) Deque<T> uses alloc: Deque<T>{_buf=vec.with_cap(_pow2_cap(cap))}
 /// Return the number of elements currently in the deque.
 Deque<T>.len() uint: _len
 /// Return `true` when the deque contains no elements.
@@ -31,9 +28,16 @@ Deque<T>.is_empty() bool: _len==0
 /// Return the ring capacity in elements, including space reserved before the first push.
 Deque<T>.cap() uint: if _buf.len > 0: _buf.len else: _buf.cap
 /// Remove all elements and keep the ring storage for reuse.
-Deque<T>.clear() {_head=0;_len=0}
-/// Free the ring storage and reset the deque to empty.
-Deque<T>.close() uses alloc {_buf.close();_head=0;_len=0}
+Deque<T>.clear():
+ if T.has_close:
+  while _len>0:
+   i=_head;_head=(i+1)&(_buf.cap-1);_len--
+   _buf.ring_slot(i).drop_live()
+ _head=0;_len=0
+/// Drop remaining elements, free the ring storage and reset the deque to empty.
+Deque<T>.close() uses alloc:
+ if T.has_close: clear()
+ _buf.close();_head=0;_len=0
 
 Deque<T>._grow(fill T) uses alloc:
  if _buf.len==0:
@@ -43,68 +47,100 @@ Deque<T>._grow(fill T) uses alloc:
   // Duplicating a full ring makes its logical range contiguous at the same head.
   _buf.extend_from_within(0,_buf.len)
 
+Deque<T>._grow_owned() uses alloc:
+ c=_buf.cap
+ if c>(1<<62): vec.oom()
+ _buf.grow_ring(if c==0: 8 else: c*2,_head)
+
+Deque<T>._push_owned(v T,front bool) uses alloc:
+ if _len==_buf.cap: _grow_owned()
+ mask=_buf.cap-1
+ i=(_head+_len)&mask
+ if front {i=(_head+mask)&mask;_head=i}
+ _buf.ring_slot(i).write(v)
+ _len++
+
 /// Appends `v` to the back of the deque in amortized O(1).
 Deque<T>.push_back(v T) uses alloc:
- if T.has_close: comptime_error("Deque does not support owning element types")
- if _len==_buf.len: _grow(v)
- mask=_buf.len - 1
- _buf.set((_head+_len) & mask,v)
- _len++
+ if T.has_close: _push_owned(v,false)
+ else:
+  if _len==_buf.len: _grow(v)
+  mask=_buf.len - 1
+  _buf.set((_head+_len) & mask,v)
+  _len++
 
 /// Prepends `v` to the front of the deque in amortized O(1).
 Deque<T>.push_front(v T) uses alloc:
- if T.has_close: comptime_error("Deque does not support owning element types")
- if _len==_buf.len: _grow(v)
- mask=_buf.len - 1
- _head=(_head+mask) & mask
- _buf.set(_head,v)
- _len++
+ if T.has_close: _push_owned(v,true)
+ else:
+  if _len==_buf.len: _grow(v)
+  mask=_buf.len - 1
+  _head=(_head+mask) & mask
+  _buf.set(_head,v)
+  _len++
 
 /// Removes and returns the back element, or `none` if empty.
 Deque<T>.pop_back() ?T:
  if _len==0: return none
  _len--
+ if T.has_close: return _buf.ring_slot((_head+_len)&(_buf.cap-1)).take_live()
  _buf[(_head+_len) & (_buf.len - 1)]
 
 /// Removes and returns the front element, or `none` if empty.
 Deque<T>.pop_front() ?T:
  if _len==0: return none
  i=_head
+ if T.has_close:
+  _head=(i+1)&(_buf.cap-1);_len--
+  return _buf.ring_slot(i).take_live()
  _head=(i+1) & (_buf.len - 1)
  _len--
  _buf[i]
 
-/// Return the front element without removing it, or `none` if empty.
-Deque<T>.front() ?T: if _len==0: none else: _buf[_head]
-/// Return the back element without removing it, or `none` if empty.
-Deque<T>.back() ?T: if _len==0: none else: _buf[(_head+_len - 1) & (_buf.len - 1)]
-/// Return element at logical index `i`, or `none` if out of bounds.
-Deque<T>.get(i uint) ?T: if i>=_len: none else: _buf[(_head+i) & (_buf.len - 1)]
-/// Replace element at logical index `i`. Returns `false` if out of bounds.
+/// Copy the front element or return `none` if empty.
+Deque<T>.front() ?T:
+ if T.has_close: comptime_error("Deque.front cannot copy an owning element")
+ elif _len==0: none else: _buf[_head]
+/// Copy the back element or return `none` if empty.
+Deque<T>.back() ?T:
+ if T.has_close: comptime_error("Deque.back cannot copy an owning element")
+ elif _len==0: none else: _buf[(_head+_len - 1) & (_buf.len - 1)]
+/// Copy element `i`, or return `none` if out of bounds.
+Deque<T>.get(i uint) ?T:
+ if T.has_close: comptime_error("Deque.get cannot copy an owning element")
+ elif i>=_len: none else: _buf[(_head+i) & (_buf.len - 1)]
+/// Replace element `i` and drop any previous owner. An out of bounds index drops `v` and returns `false`.
 Deque<T>.set(i uint,v T) bool:
  if i>=_len: return false
- _buf.set((_head+i) & (_buf.len - 1),v)
+ if T.has_close:
+  slot=_buf.ring_slot((_head+i)&(_buf.cap-1))
+  _old=slot.take_live()
+  slot.write(v)
+ else: _buf.set((_head+i) & (_buf.len - 1),v)
  true
 
 /// Copies all elements in logical front-to-back order into a new `Vec<T>`.
 Deque<T>.to_vec() vec.Vec<T> uses alloc:
- if T.has_close: comptime_error("Deque does not support owning element types")
- out=vec.with_cap<T>(_len)
- if _len==0: return out
- c=_buf.len;sl=_buf.as_slice();tail=c - _head
- if _len <=tail: out.extend_slice(sl[_head.._head+_len])
- else {out.extend_slice(sl[_head..c]);out.extend_slice(sl[.._len - tail])}
- out
+ if T.has_close: comptime_error("Deque.to_vec requires a non-owning element type")
+ else:
+  out=vec.with_cap<T>(_len)
+  if _len==0: return out
+  c=_buf.len;sl=_buf.as_slice();tail=c - _head
+  if _len <=tail: out.extend_slice(sl[_head.._head+_len])
+  else {out.extend_slice(sl[_head..c]);out.extend_slice(sl[.._len - tail])}
+  out
 /// Zero-alloc borrowing iterator over logical front-to-back elements of a `Deque<T>`.
 struct DequeIter<T>: _src const []T,_head,_pos,_len uint
 /// Return the next logical element copy, or `none` when exhausted.
 DequeIter<T>.next() ?T:
- if T.has_close: comptime_error("Deque does not support owning element types")
+ if T.has_close: comptime_error("DequeIter.next cannot copy an owning element")
  else:
   if _pos>=_len: return none
   i=(_head+_pos) & (_src.len - 1);_pos++;_src[i]
 /// Yields logical front-to-back elements without allocating. Keep the deque unchanged during iteration.
-Deque<T>.iter() DequeIter<T>: DequeIter<T>{_src=_buf.as_slice() _head=_head _len=_len}
+Deque<T>.iter() DequeIter<T>:
+ if T.has_close: comptime_error("Deque.iter requires a non-owning element type")
+ else: DequeIter<T>{_src=_buf.as_slice() _head=_head _len=_len}
 
 /// Binary heap for non-owning `T`. The least element under `less(a, b)` is at the root.
 struct Heap<T>:

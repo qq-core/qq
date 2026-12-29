@@ -93,6 +93,19 @@ Vec<T>.reserve(extra uint) uses alloc:
  if extra>_UMAX-len: oom()
  need=len+extra;if need>cap: _grow(need)
 
+// The ring tracks which slots are live. Vec owns the allocation and has no live prefix.
+pkg Vec<T>.ring_slot(i uint) *mem.Uninit<T>:
+ assert(len==0&&i<cap)
+ trust {if T.size==0: &len as *mem.Uninit<T> else: (ptr+i*T.size) as *mem.Uninit<T>}
+
+// A full ring starts at head. Move its wrapped prefix so that the old head stays valid.
+pkg Vec<T>.grow_ring(n,head uint) uses alloc:
+ c=cap
+ assert(len==0&&n>c&&head<=c&&head<=n-c)
+ reserve(n)
+ // The prefix becomes vacant. Only the new positions own those values.
+ if T.size>0&&head>0: trust {memcpy(ptr+c*T.size,ptr,head*T.size)}
+
 Vec<T>._grow_one() uses alloc {if len==_UMAX: oom();_grow(len+1)}
 Vec<T>._take_slot(i uint) T: trust {load(ptr+i*T.size)}
 

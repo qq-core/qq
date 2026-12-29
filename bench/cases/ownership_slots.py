@@ -10,6 +10,20 @@ def _case(label, source):
                 profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True)
 
 
+_DEQUE_STORED_VIEW = """import std/collections
+import std/str
+struct Response: body str.Buf, label str
+main() uses alloc:
+ source=str.buf_from("a heap-allocated label backing a queued response")
+ queue=collections.deque_new<Response>()
+ queue.push_back(Response{{str.buf_from("message body"),source.as_str()}})
+ {before}
+ item=queue.pop_front() else return
+ {after}
+ assert(item.label.len>0)
+"""
+
+
 CASES = [
     _case("prefix", """import std/vec
 const ROWS=4
@@ -119,6 +133,17 @@ main() uses alloc sync state panic:
   _cycle(drain)
   assert((trace==563421 || trace==564321) && count==6)
 """),
+    *[
+        Case(f"ownership_slot_deque_stored_view_{when}{suffix}", "cap", "check", expected,
+             _DEQUE_STORED_VIEW.format(before=before, after=after),
+             check_flags=flags, selfhost_strict=True)
+        for when, expected, before, after in (
+            ("live", "pass", "", ""),
+            ("before_pop", "err:E130", "source.close()", ""),
+            ("after_pop", "err:E130", "", "source.close()"),
+        )
+        for suffix, flags in (("", ()), ("_cutover", ("--safety-cfg-cutover",)))
+    ],
 ]
 
 

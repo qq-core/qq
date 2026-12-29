@@ -1,4 +1,5 @@
 import std/collections: Deque,deque_new,deque_with_cap
+import std/str
 import std/vec
 
 struct Z:
@@ -62,3 +63,88 @@ test "Deque moves out of a grown Vec and survives clearing its siblings":
  queues.push(first)
  again=queues.pop() else trap()
  assert(queues.is_empty()&&(again.front() ??0)==30&&again.len()==1)
+
+mut dropped uint=0
+mut zero_drops uint=0
+
+struct Packet: id uint,body str.Buf
+Packet.close() uses alloc state:
+ bit=1<<id;assert((dropped&bit)==0);dropped|=bit
+ body.close()
+
+_packet(id uint) Packet uses alloc: Packet{id str.buf_from("buffered response longer than the inline allocation limit")}
+_take(p Packet,id uint) uses alloc state:
+ assert(p.id==id&&p.body.as_str()=="buffered response longer than the inline allocation limit")
+ assert((dropped&(1<<id))==0)
+
+struct EmptyOwner:
+EmptyOwner.close() uses state: zero_drops++
+
+_cycle(head uint) uses alloc state panic:
+ d=deque_with_cap<Packet>(8)
+ for i..8: d.push_back(_packet(i))
+ for i..head: _take(d.pop_front() else trap(),i)
+ prefix=(1<<head)-1
+ assert(dropped==prefix)
+ for i in 8..8+head: d.push_back(_packet(i))
+ d.push_front(_packet(16));d.push_back(_packet(17))
+ assert(d.cap()==16&&d.len()==10&&dropped==prefix)
+ _take(d.pop_back() else trap(),17)
+ _take(d.pop_front() else trap(),16)
+ assert(d.set(0,_packet(18))&&!d.set(8,_packet(19)))
+ assert(dropped==(prefix|(1<<head)|(11<<16)))
+ _take(d.pop_front() else trap(),18)
+ for i in head+1..8+head: _take(d.pop_front() else trap(),i)
+ assert(d.is_empty()&&d.pop_back()==none&&dropped==(((1<<(8+head))-1)|(15<<16)))
+ d.push_back(_packet(20));d.push_front(_packet(21))
+ d.clear()
+ assert(d.is_empty()&&d.cap()==16&&((dropped>>20)&3)==3)
+ d.push_front(_packet(22))
+ v=vec.new<Deque<Packet>>()
+ v.push(d)
+ again=v.pop() else trap()
+ again.push_back(_packet(23))
+
+test "Deque transfers wrapped heap owners through growth, replacement and scope exit":
+ for head..8:
+  dropped=0
+  _cycle(head)
+  assert((dropped>>20)==15)
+
+_zero_cycle() uses alloc state panic:
+ d=deque_new<EmptyOwner>()
+ assert(d.cap()==0)
+ for _ in 0..10: d.push_front(EmptyOwner{})
+ assert(d.cap()==16&&d.len()==10&&zero_drops==0)
+ if z=d.pop_front(): z.close() else: assert(false)
+ assert(d.set(0,EmptyOwner{})&&!d.set(9,EmptyOwner{}))
+ assert(zero_drops==3)
+ d.clear()
+ assert(zero_drops==12&&d.is_empty()&&d.cap()==16)
+ d.push_back(EmptyOwner{})
+ d.close()
+ assert(zero_drops==13)
+ again=deque_new<EmptyOwner>()
+ again.push_back(EmptyOwner{})
+
+test "Deque tracks zero-sized owners without allocating the ring":
+ zero_drops=0
+ _zero_cycle()
+ assert(zero_drops==14)
+
+_optional_cycle() uses alloc state panic:
+ d=deque_with_cap<?Packet>(2)
+ d.push_front(none)
+ d.push_back(_packet(24))
+ d.push_back(none)
+ assert(d.cap()>=3&&d.len()==3)
+ assert((d.pop_front() else trap())==none)
+ assert((d.pop_back() else trap())==none)
+ v=d.pop_front() else trap()
+ _take(v else trap(),24)
+ assert(d.is_empty()&&d.pop_back()==none)
+
+test "Deque preserves owning optionals through wraparound and growth":
+ dropped=0
+ _optional_cycle()
+ assert(dropped==(1<<24))
