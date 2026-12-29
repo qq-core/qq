@@ -125,6 +125,34 @@ class GzipIsolation(unittest.TestCase):
                     report[isolation.VERDICT]["status"] = "qualified"
                 replay(report)
 
+    def test_memory_and_timing_jobs_stop_at_the_first_cpu_change(self):
+        topology = dict(cpus=[12], siblings=["12"], clock_ticks=100)
+        host = dict(affinity=[12], governors=["performance"], sibling_topology=topology)
+        with TemporaryDirectory() as folder, redirect_stdout(StringIO()):
+            output = Path(folder) / "decoded"
+            output.write_bytes(b"plain")
+            output.chmod(0o600)
+            jobs = {"qq": (["qq"], output, False)}
+            # The recorded CPU has no sibling counters to sample.
+            for edge, reason in enumerate(("affinity", "topology", "governors", "affinity")):
+                masks = [[12]] * 4
+                policies = ["performance"] * 4
+                layouts = [(topology, [])] * 4
+                if reason == "affinity":
+                    masks[edge] = [12, 13]
+                elif reason == "governors":
+                    policies[edge] = "powersave"
+                else:
+                    layouts[edge] = (dict(topology, siblings=["12,28"]), [28])
+                with (self.subTest(edge=edge), patch.object(isolation, "affinity", side_effect=masks),
+                      patch.object(isolation, "cpu_file", side_effect=policies),
+                      patch.object(isolation, "read_topology", side_effect=layouts),
+                      patch.object(measurements, "run_job", return_value=(5, dict(wall_ns=10), 1024)) as job):
+                    with self.assertRaisesRegex(RuntimeError, reason):
+                        measurements.compare(jobs, 1, {}, run.digest(output), 5, True, host=host)
+                    self.assertEqual([call.kwargs["observe"] for call in job.call_args_list],
+                                     [True, False][:(edge + 1) // 2])
+
     def test_counter_io_is_outside_timing_and_after_stdout_publication(self):
         with TemporaryDirectory() as directory:
             output = Path(directory) / "gzip.gz"

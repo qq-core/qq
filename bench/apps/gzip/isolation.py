@@ -39,9 +39,12 @@ def cpu_model():
     return platform.processor() or None
 
 
+def governors(cpus):
+    return [cpu_file(cpu, "cpufreq/scaling_governor") for cpu in cpus] if cpus else None
+
+
 def host_info(cpus):
-    return dict(platform=platform.platform(), cpu_model=cpu_model(), affinity=cpus,
-                governors=[cpu_file(cpu, "cpufreq/scaling_governor") for cpu in cpus] if cpus else None)
+    return dict(platform=platform.platform(), cpu_model=cpu_model(), affinity=cpus, governors=governors(cpus))
 
 
 def read_topology(cpus):
@@ -53,6 +56,16 @@ def read_topology(cpus):
     if siblings is None:
         raise ValueError("Cannot identify sibling CPUs and the Linux clock tick rate")
     return topology, siblings
+
+
+def check_placement(host):
+    cpus = affinity()
+    if cpus != host["affinity"]:
+        raise RuntimeError("gzip driver CPU affinity changed")
+    if governors(cpus) != host["governors"]:
+        raise RuntimeError("CPU governors changed")
+    if TOPOLOGY in host and read_topology(cpus)[0] != host[TOPOLOGY]:
+        raise RuntimeError("CPU sibling topology changed")
 
 
 def observed_snapshot(cpus):

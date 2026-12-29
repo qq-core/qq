@@ -415,7 +415,7 @@ def main() -> int:
         runtime = capture_runtime(runtime_paths, cwd=temp, env=child_env) if inspect_runtime else None
         started = datetime.now(timezone.utc).isoformat()
         results = compare(jobs, runs, child_env, expected_sha, expected_size, args.decode,
-                          atomic_stdout=True, pause_file=args.pause_file, siblings=siblings)
+                          atomic_stdout=True, pause_file=args.pause_file, siblings=siblings, host=host)
         finished = datetime.now(timezone.utc).isoformat()
         inputs.update(harness)
         hashes.update(pinned)

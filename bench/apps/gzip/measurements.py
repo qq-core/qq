@@ -130,19 +130,21 @@ def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *, concate
 
 
 def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomic_stdout=False, pause_file=None,
-            siblings=()):
+            siblings=(), host=None):
+    if host is None:
+        host = isolation.host_info(isolation.affinity())
     # The driver also opens output files for stdout adapters.
     prior = os.umask(OUTPUT_UMASK) if os.name == "posix" else None
     try:
         return _compare(jobs, runs, child_env, expected_sha, expected_size, decode,
-                        atomic_stdout, prior is not None, pause_file, siblings)
+                        atomic_stdout, prior is not None, pause_file, siblings, host)
     finally:
         if prior is not None:
             os.umask(prior)
 
 
 def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_stdout, posix_modes, pause_file,
-             siblings):
+             siblings, host):
     warmup, rounds, sizes = [], [], {}
     for number, names in enumerate(schedule(tuple(jobs), runs, schedule_kind(len(jobs)))):
         row = []
@@ -150,8 +152,10 @@ def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_
         for name in names:
             checkpoint(pause_file)
             output = jobs[name][1]
+            isolation.check_placement(host)
             size, timing, peak = run_job(name, jobs[name], child_env, observe=number == 0,
                                          atomic_stdout=atomic_stdout, siblings=siblings)
+            isolation.check_placement(host)
             if decode:
                 if size != expected_size or (sha := digest(output)) != expected_sha:
                     raise RuntimeError(f"{name} decoded different bytes")
