@@ -3,6 +3,7 @@
 /// See `std/tls13` for pure-`.qq` TLS 1.3 key schedule, encrypted records, and X25519/X25519MLKEM768 handshake.
 /// Pure safe `.qq`: zero `trust`, zero `uses mem`.
 import std/bytes: push_u16_be, push_u24_be, read_u16_be
+import std/_tls_handshake_records as records
 import std/crypto; import std/sort; import std/str; import std/tls_hs; import std/vec
 
 const VER_10 = 0x0301; const VER_11 = 0x0302; const VER_12 = 0x0303; const VER_13 = 0x0304
@@ -240,8 +241,6 @@ parse_alert(rec str) ?(byte,byte):
  if ct!=0x15||frag.len!=2||(frag[0]!=1&&frag[0]!=2): return none
  (frag[0],frag[1])
 
-_unwrap_hs(rec str,htype byte,out *str.Buf) bool uses alloc: tls_hs.unwrap_hs_into(rec,htype,out)
-
 /// Parsed TLS 1.2/1.3 `ServerHello` summary (`is_hrr` set for RFC 8446 HelloRetryRequest).
 struct ServerHello: version, cipher, selected_ver, key_share_group half, session_id_len uint, is_hrr bool
 /// Parses a TLS `ServerHello` record (single or multi-record, or bare `0x02` handshake), rejecting truncation/malformed extensions.
@@ -286,7 +285,7 @@ _parse_ch_ext_common(eid half,ed str,cfg *TlsConfig) bool uses alloc:
  else: cfg.add_raw_ext(eid,ed)
  true
 
-_parse_ch_body(b str,cfg *TlsConfig) bool uses alloc:
+_parse_ch_body(b str,cfg *TlsConfig,source tls_hs.HelloSource) bool uses alloc:
  o=_parse_ch_head(b,cfg) else return false
  if !tls_hs.exts_ok(b,o,b.len): return false
  while o<b.len:
@@ -294,49 +293,26 @@ _parse_ch_body(b str,cfg *TlsConfig) bool uses alloc:
   ed=if xn==0: "" else: b[o..o+xn];o+=xn;cfg.ext_order.push(eid)
   if eid==EXT_SNI:
    if ed.len<5||read_u16_be(ed,0)!=ed.len-2||ed[2]!=0: return false
-   nl=read_u16_be(ed,3); if nl==0||nl!=ed.len-5||!_sni_ok(ed[5..5+nl]) { return false }; cfg.sni=ed[5..5+nl]
+   if read_u16_be(ed,3)!=ed.len-5||!_sni_ok(ed[5..]): return false
+   if source.fragmented: cfg.add_raw_ext(eid,ed)
+   if name=tls_hs.hello_name(source,ed[5..],o-xn+5): cfg.sni=name
   elif eid==EXT_ALPN:
-   if ed.len<3||read_u16_be(ed,0)==0||read_u16_be(ed,0)!=ed.len-2: return false
-   ao=2; while ao<ed.len { al=ed[ao] as uint; ao++; if al==0||al>ed.len-ao { return false }; cfg.alpn.push(ed[ao..ao+al]); ao+=al }
-  elif !_parse_ch_ext_common(eid,ed,cfg): return false
- true
-
-_parse_ch_multi(b str,cfg *TlsConfig,rec str) bool uses alloc:
- o=_parse_ch_head(b,cfg) else return false
- if !tls_hs.exts_ok(b,o,b.len): return false
- while o<b.len:
-  eid=read_u16_be(b,o) as half;xn=read_u16_be(b,o+2);o+=4
-  ed=if xn==0: "" else: b[o..o+xn];o+=xn;cfg.ext_order.push(eid)
-  if eid==EXT_SNI:
-   if ed.len<5||read_u16_be(ed,0)!=ed.len-2||ed[2]!=0: return false
-   nl=read_u16_be(ed,3); if nl==0||nl!=ed.len-5||!_sni_ok(ed[5..5+nl]): return false
-   cfg.add_raw_ext(eid,ed)
-   if p=str.find(rec,ed[5..5+nl]): cfg.sni=rec[p..p+nl]
-  elif eid==EXT_ALPN:
-   if ed.len<3||read_u16_be(ed,0)==0||read_u16_be(ed,0)!=ed.len-2: return false
-   ok_all=true; ao=2; while ao<ed.len { al=ed[ao] as uint; ao++; if al==0||al>ed.len-ao { return false }; ap=ed[ao..ao+al]; if ok_all { if p=str.find(rec,ap) { cfg.alpn.push(rec[p..p+al]) } else { cfg.alpn.clear(); ok_all=false } }; ao+=al }
-   cfg.add_raw_ext(eid,ed)
+   if !tls_hs.ch_alpn(source,ed,o-xn,&cfg.alpn): return false
+   if source.fragmented: cfg.add_raw_ext(eid,ed)
   elif !_parse_ch_ext_common(eid,ed,cfg): return false
  true
 /// Parses a raw TLS record (single or multi-record, or bare `0x01` Handshake message) into `TlsConfig` (borrows `rec`).
 /// For multi-record input, reassembles the handshake stream and populates all parsed fields (`sni`/`alpn` are validated and stored in `raw_exts`).
 parse_client_hello(rec str) TlsConfig!badtls uses alloc:
  cfg=_empty_cfg("")
- if rec.len>=5&&rec[0]==0x16: cfg.record_ver=read_u16_be(rec,1) as half
- if rec.len>0&&rec[0]==0x16:
-  if rec.len>=9:
-   rl=read_u16_be(rec,3)
-   if 5+rl==rec.len&&rl<=16384&&read_u16_be(rec,1)>=0x0301&&read_u16_be(rec,1)<=0x0304&&rec[5]==0x01:
-    hl=((rec[6] as uint)<<16)|read_u16_be(rec,7)
-    if hl==rl-4 { _parse_ch_body(rec[9..9+hl],&cfg) else badtls; return cfg }
+ if rec.len>=5&&records.framed(rec): cfg.record_ver=read_u16_be(rec,1) as half
+ if msg=records.single(rec):
+  b=records.body(msg,0x01) else badtls
+  _parse_ch_body(b,&cfg,tls_hs.HelloSource{data=b}) else badtls
+ else:
   bb=str.buf_new()
-  _unwrap_hs(rec,0x01,&bb) else badtls
-  _parse_ch_multi(bb.as_str(),&cfg,rec) else badtls
-  return cfg
- if rec.len<4||rec[0]!=0x01: fail badtls
- hl=((rec[1] as uint)<<16)|read_u16_be(rec,2)
- if hl>65536||hl!=rec.len-4: fail badtls
- _parse_ch_body(rec[4..4+hl],&cfg) else badtls
+  tls_hs.unwrap_hs_into(rec,0x01,&bb) else badtls
+  _parse_ch_body(bb.as_str(),&cfg,tls_hs.HelloSource{data=rec fragmented=true}) else badtls
  cfg
 
 _push_dec_list(b *str.Buf,v *vec.Vec<half>) uses alloc:

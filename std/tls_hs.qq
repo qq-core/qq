@@ -2,13 +2,12 @@
 /// Zero `trust`, zero `uses mem`.
 
 import std/bytes: push_u16_be,push_u24_be,read_u16_be,read_u24_be
+import std/_tls_handshake_records as records
 import std/str
 import std/vec
 
-const _CT_HANDSHAKE byte=0x16
 const _HS_ENC_EXTENSIONS byte=0x08
 const _EXT_ALPN half=16
-const _MAX_HS_BYTES uint=65536
 const _SMALL_EXT_BYTES uint=128
 
 /// Lazy two-level O(1) index from 16-bit TLS extension ID to `raw_exts` slot + 1.
@@ -104,54 +103,23 @@ pkg exts_ok(b str,start,end uint) bool:
 /// Unwraps one or more TLS Handshake records (or a bare handshake message) into `out`,
 /// validating exact handshake type `htype` and complete 24-bit message framing.
 /// Supports fragmented / multi-record handshake messages up to 64 KiB.
-pkg unwrap_hs_into(rec str, htype byte, out *str.Buf) bool uses alloc:
- if rec.len == 0: return false
- if rec[0] != _CT_HANDSHAKE:
-  if rec.len < 4 || rec[0] != htype: return false
-  hl = read_u24_be(rec, 1)
-  if hl > _MAX_HS_BYTES || hl != rec.len - 4: return false
-  if hl > 0: out.push(rec[4..4 + hl])
+pkg unwrap_hs_into(rec str,htype byte,out *str.Buf) bool uses alloc:
+ if !records.framed(rec):
+  body=records.body(rec,htype) else return false
+  out.push(body)
   return true
- off uint = 0
- while off < rec.len:
-  if rec.len - off < 5: return false
-  ct = rec[off]; ver = read_u16_be(rec, off + 1) as half; rl = read_u16_be(rec, off + 3)
-  if ct != _CT_HANDSHAKE || ver < 0x0301 || ver > 0x0304 || rl == 0 || rl > 16384 || rl > rec.len - off - 5: return false
-  if rl > _MAX_HS_BYTES + 4 - out.len: return false
-  out.push(rec[off + 5..off + 5 + rl])
-  off += 5 + rl
- if out.len < 4 || (*out)[0] != htype: return false
- hl = read_u24_be(out.as_str(), 1)
- if hl > _MAX_HS_BYTES || hl != out.len - 4: return false
- // Shift body to start of `out` so callers read `out.as_str()` directly as the message body.
- if hl == 0 { out.clear(); return true }
- body = str.buf_with_cap(hl)
- body.push(out.as_str()[4..4 + hl])
- out.clear(); out.push(body.as_str())
+ if !records.append_message(rec,out)||(*out)[0]!=htype: return false
+ out.drain_prefix(4)
  true
 
 /// Reassembles one or more plaintext TLS Handshake records (or a bare handshake message)
 /// into raw handshake message bytes (`type || u24 len || body`) in `out`.
-pkg collect_hs_records(rec str, out *str.Buf) bool uses alloc:
+pkg collect_hs_records(rec str,out *str.Buf) bool uses alloc:
  out.clear()
- if rec.len == 0: return false
- if rec[0] != _CT_HANDSHAKE:
-  if rec.len < 4: return false
-  hl = read_u24_be(rec, 1)
-  if hl > _MAX_HS_BYTES || hl != rec.len - 4: return false
-  out.push(rec)
-  return true
- off uint = 0
- while off < rec.len:
-  if rec.len - off < 5: return false
-  ct = rec[off]; ver = read_u16_be(rec, off + 1) as half; rl = read_u16_be(rec, off + 3)
-  if ct != _CT_HANDSHAKE || ver < 0x0301 || ver > 0x0304 || rl == 0 || rl > 16384 || rl > rec.len - off - 5: return false
-  if rl > _MAX_HS_BYTES + 4 - out.len: return false
-  out.push(rec[off + 5..off + 5 + rl])
-  off += 5 + rl
- if out.len < 4: return false
- hl = read_u24_be(out.as_str(), 1)
- hl <= _MAX_HS_BYTES && hl == out.len - 4
+ if records.framed(rec): return records.append_message(rec,out)
+ if !records.message_ok(rec): return false
+ out.push(rec)
+ true
 
 /// Validates RFC 8446 §4.3.1 `EncryptedExtensions` framing, rejecting duplicate extension IDs
 /// and any ALPN protocol not present in `offered_alpn` (when empty, ALPN extension is rejected).
@@ -178,6 +146,30 @@ pkg ee_ok_alpn(msg str, offered_alpn const []str) bool:
     if oa == sel { matched = true; break }
    if !matched: return false
   o += xn
+ true
+
+/// Returned names must borrow the input, even when parsing a temporary reassembly.
+pkg struct HelloSource: data str,fragmented bool
+
+pkg hello_name(source HelloSource,part str,offset uint) ?str:
+ pos=if source.fragmented: str.find(source.data,part)? else: offset
+ source.data[pos..pos+part.len]
+
+/// If a protocol has no contiguous view in the input, validate the rest without keeping partial results.
+pkg ch_alpn(source HelloSource,ed str,start uint,out *vec.Vec<str>) bool uses alloc:
+ if ed.len<3||read_u16_be(ed,0)!=ed.len-2: return false
+ off=2
+ borrowing=true
+ while off<ed.len:
+  n=ed[off] as uint
+  off++
+  if n==0||n>ed.len-off: return false
+  if borrowing:
+   if name=hello_name(source,ed[off..off+n],start+off): out.push(name)
+   else:
+    out.clear()
+    borrowing=false
+  off+=n
  true
 
 /// Extracts `(session_id, key_exchange)` for `want_group` from a `ClientHello` handshake message.
@@ -305,24 +297,11 @@ pkg parse_server_hello(rec str) ?(half, half, half, half, uint, bool) uses alloc
 
 /// Validates a TLS `Certificate` (`0x0b`) single/multi-record or bare handshake and returns cert count.
 /// Zero-alloc: streams across record boundaries directly without allocating.
-pkg parse_cert_list(rec str, tls13 bool) ?uint:
- if rec.len == 0: return none
- if rec[0] != _CT_HANDSHAKE:
-  if rec.len < 4 || rec[0] != 0x0b: return none
-  hl = read_u24_be(rec, 1)
-  if hl > _MAX_HS_BYTES || hl != rec.len - 4: return none
-  return _parse_cert_body(rec[4..4 + hl], tls13)
- // Fast single-record path.
- if rec.len >= 5:
-  ver0 = read_u16_be(rec, 1) as half; rl0 = read_u16_be(rec, 3)
-  if ver0 >= 0x0301 && ver0 <= 0x0304 && rl0 > 0 && rl0 <= 16384 && 5 + rl0 == rec.len:
-   frag = rec[5..5 + rl0]
-   if frag.len < 4 || frag[0] != 0x0b: return none
-   hl = read_u24_be(frag, 1)
-   if hl > _MAX_HS_BYTES || hl != frag.len - 4: return none
-   return _parse_cert_body(frag[4..4 + hl], tls13)
- // Multi-record streaming parser (validates every record header and parses cert list in one pass).
- _parse_cert_multi(rec, tls13)
+pkg parse_cert_list(rec str,tls13 bool) ?uint:
+ if msg=records.single(rec):
+  b=records.body(msg,0x0b)?
+  return _parse_cert_body(b,tls13)
+ _parse_cert_multi(rec,tls13)
 
 _parse_cert_body(b str, tls13 bool) ?uint:
  o uint = 0
@@ -347,50 +326,7 @@ _parse_cert_body(b str, tls13 bool) ?uint:
    o+=el
  cnt
 
-struct _RecCursor: rec str, roff, fend, rem uint
-
-_rc_init(rec str) ?_RecCursor:
- off uint = 0; total uint = 0
- while off < rec.len:
-  if rec.len - off < 5: return none
-  ct = rec[off]; ver = read_u16_be(rec, off + 1) as half; rl = read_u16_be(rec, off + 3)
-  if ct != _CT_HANDSHAKE || ver < 0x0301 || ver > 0x0304 || rl == 0 || rl > 16384 || rl > rec.len - off - 5: return none
-  if rl > _MAX_HS_BYTES + 4 - total: return none
-  total += rl; off += 5 + rl
- if total < 4: return none
- _RecCursor{=rec roff=0 fend=0 rem=total}
-
-_RecCursor.next_byte() ?byte:
- while roff == fend:
-  if roff >= rec.len || rec.len - roff < 5: return none
-  rl = read_u16_be(rec, roff + 3)
-  roff += 5; fend = roff + rl
- if rem == 0: return none
- b = rec[roff]; roff++; rem--
- b
-
-_RecCursor.read_u16() ?uint:
- b0 = next_byte()?; b1 = next_byte()?
- ((b0 as uint) << 8) | (b1 as uint)
-
-_RecCursor.read_u24() ?uint:
- b0 = next_byte()?; b1 = next_byte()?; b2 = next_byte()?
- ((b0 as uint) << 16) | ((b1 as uint) << 8) | (b2 as uint)
-
-_RecCursor.skip(n uint) bool:
- if n > rem: return false
- left = n
- while left > 0:
-  while roff == fend:
-   if roff >= rec.len || rec.len - roff < 5: return false
-   rl = read_u16_be(rec, roff + 3)
-   roff += 5; fend = roff + rl
-  avail = fend - roff
-  take = if left < avail: left else: avail
-  roff += take; rem -= take; left -= take
- true
-
-_rc_exts_ok_bits(c *_RecCursor,el uint) bool:
+_rc_exts_ok_bits(c *records.Cursor,el uint) bool:
  seen uint[1024]
  erem=el
  while erem > 0:
@@ -406,7 +342,7 @@ _rc_exts_ok_bits(c *_RecCursor,el uint) bool:
   erem-=xl
  true
 
-_rc_exts_ok(c *_RecCursor,el uint) bool:
+_rc_exts_ok(c *records.Cursor,el uint) bool:
  if el==0: return true
  if el > _SMALL_EXT_BYTES: return _rc_exts_ok_bits(c,el)
  seen half[32]
@@ -426,11 +362,7 @@ _rc_exts_ok(c *_RecCursor,el uint) bool:
  true
 
 _parse_cert_multi(rec str, tls13 bool) ?uint:
- c = _rc_init(rec)?
- ht = c.next_byte()?
- if ht != 0x0b: return none
- hl = c.read_u24()?
- if hl > _MAX_HS_BYTES || hl != c.rem: return none
+ c=records.cursor(rec,0x0b)?
  if tls13:
   cl = c.next_byte()? as uint
   if !c.skip(cl): return none

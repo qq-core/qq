@@ -1,0 +1,93 @@
+/// Plaintext TLS records carrying a single handshake message.
+import std/bytes: read_u16_be,read_u24_be
+import std/str
+
+const _HANDSHAKE byte=0x16
+const _MAX_BODY uint=65536
+
+pkg framed(rec str) bool: rec.len!=0&&rec[0]==_HANDSHAKE
+
+_fragment_len(rec str,off,used uint) ?uint:
+ if rec.len-off<5||rec[off]!=_HANDSHAKE: return none
+ ver=read_u16_be(rec,off+1)
+ if ver<0x0301||ver>0x0304: return none
+ n=read_u16_be(rec,off+3)
+ if n==0||n>16384||n>rec.len-off-5||n>_MAX_BODY+4-used: return none
+ n
+
+/// Borrow the message when it is bare or occupies one complete record.
+pkg single(rec str) ?str:
+ if !framed(rec): return rec
+ n=_fragment_len(rec,0,0)?
+ if n!=rec.len-5: return none
+ rec[5..]
+
+pkg message_ok(msg str) bool:
+ msg.len>=4&&msg.len-4<=_MAX_BODY&&read_u24_be(msg,1)==msg.len-4
+
+pkg body(msg str,htype byte) ?str:
+ if !message_ok(msg)||msg[0]!=htype: return none
+ msg[4..]
+
+pkg append_message(rec str,out *str.Buf) bool uses alloc:
+ off=0
+ while off<rec.len:
+  n=_fragment_len(rec,off,out.len) else return false
+  off+=5
+  out.push(rec[off..off+n])
+  off+=n
+ message_ok(out.as_str())
+
+pkg struct Cursor: _rec str,_off,_end,rem uint
+
+/// Check the fragment bounds and declared message size before streaming the body.
+pkg cursor(rec str,htype byte) ?Cursor:
+ off=0
+ total=0
+ while off<rec.len:
+  n=_fragment_len(rec,off,total)?
+  total+=n
+  off+=5+n
+ if total<4: return none
+ c=Cursor{_rec=rec rem=total}
+ if c.next_byte()?!=htype: return none
+ size=c.read_u24()?
+ if size!=c.rem: return none
+ c
+
+// With bytes remaining, a fragment boundary always precedes a nonempty record.
+Cursor._advance():
+ if _off==_end:
+  n=read_u16_be(_rec,_off+3)
+  _off+=5
+  _end=_off+n
+
+pkg Cursor.next_byte() ?byte:
+ if rem==0: return none
+ _advance()
+ b=_rec[_off]
+ _off++
+ rem--
+ b
+
+pkg Cursor.read_u16() ?uint:
+ a=next_byte()?
+ b=next_byte()?
+ ((a as uint)<<8)|(b as uint)
+
+pkg Cursor.read_u24() ?uint:
+ a=next_byte()?
+ b=read_u16()?
+ ((a as uint)<<16)|b
+
+pkg Cursor.skip(n uint) bool:
+ if n>rem: return false
+ left=n
+ while left>0:
+  _advance()
+  take=left
+  take min=_end-_off
+  _off+=take
+  left-=take
+ rem-=n
+ true
