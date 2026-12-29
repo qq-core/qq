@@ -17,6 +17,7 @@ pkg struct Debug:
  here SourceLoc
  fid, fmt uint
  sites Vec<Site>
+ frames rv64_rt_frame.Ranges
 
 pkg Debug.locations() bool: symbols||compact
 

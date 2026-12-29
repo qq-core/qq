@@ -1,0 +1,54 @@
+/// Register saves and unwind ranges for RV64 Linux path runtime calls.
+import rv_common.*
+
+struct Stack: restore,size,count uint
+
+// One path conversion and at most four syscall wrappers, in emission order.
+// The generated names use $ to avoid collisions with source declarations.
+pkg struct Ranges:
+ syms elf64.Sym[5]
+ stacks Stack[5]
+ len uint
+
+pkg record(a *Asm,name str,start,restore,size,count uint) uint:
+ if a.bt.symbols:
+  end=a.words.len
+  frames=&a.bt.frames
+  n=frames.len
+  frames.syms[n]=elf64.Sym{name,start*4,(end-start)*4}
+  frames.stacks[n]=Stack{restore*4,size,count}
+  frames.len++
+ start
+
+_reg(i uint) uint: if i==0: RA elif i==1: S1 else: S2+i-2
+
+pkg save_s(a *Asm,size,count uint):
+ a.addi(SP,SP,0-(size as int))
+ for i..count+1: a.sd(_reg(i),SP,(size-8-i*8) as int)
+
+pkg rest_s(a *Asm,size,count uint):
+ for j..count+1:
+  i=count-j
+  a.ld(_reg(i),SP,(size-8-i*8) as int)
+ a.addi(SP,SP,size as int)
+ a.ret()
+
+pkg unwind(w *eh_frame.Writer,s Stack,start,end uint) uses alloc:
+ w.at(start+4)
+ w.cfa(SP,s.size)
+ for i..s.count+1:
+  w.at(start+(i+2)*4)
+  w.save(_reg(i),8+i*8)
+ // The overflow branch in path conversion reaches the tail before any restore.
+ after=s.restore+(s.count+3)*4
+ if after<end:
+  w.at(s.restore)
+  w.remember()
+ for j..s.count+1:
+  w.at(s.restore+(j+1)*4)
+  w.restore(_reg(s.count-j))
+ w.at(after-4)
+ w.cfa(SP,0)
+ if after<end:
+  w.at(after)
+  w.resume()

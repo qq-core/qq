@@ -88,11 +88,15 @@ pkg prepare(g *RGen,start uint,syms ?const *Vec<elf64.Sym>,debug_cwd str) debug_
  d
 
 _collect(g *RGen,syms const *Vec<elf64.Sym>,start uint,d *debug_elf.Build) uses alloc mem:
- i=0
+ i=0;j=0
+ frames=&g.a.bt.frames
  for s in *syms:
   end=s.off+s.size
   d.begin(g.sm,g.fn_end[..],4,rv64_rt.EM_RISCV,s)
   if s.off==start: d.w.root(RA)
+  elif j<frames.len&&frames.syms[j].off==s.off:
+   rv64_rt_frame.unwind(&d.w,frames.stacks[j],s.off,end)
+   j++
   else:
    while i<g.a.fixups.len:
     fx=g.a.fixups[i]
