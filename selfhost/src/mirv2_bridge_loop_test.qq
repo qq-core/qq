@@ -1,0 +1,47 @@
+import ast
+import chk
+import lex
+import prs
+import mir2/ir
+import mir2/verify
+
+// Inner transfers use the range latch while the outer guard uses the while header.
+test "MirV2 replays scoped transfers and filtered inclusive ranges":
+ src=r"take(i uint) bool: i%2==0
+score(n uint) uint:
+ out=0 as uint
+ k=0 as uint
+ while k<n:
+  k+=1
+  k!=2 else continue
+  for i in 0..=k if i<n && take(i):
+   digit=i+1
+   if digit==1: continue
+   out+=digit
+   i!=6 else break
+  if k==4: break
+  out+=k
+ for i in 0xffff_ffff_ffff_ffff..=0xffff_ffff_ffff_ffff if i!=0: continue
+ out
+main() int: score(8) as int
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="loops.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ checked=false
+ for fid,needed in live.fn_live:
+  if !needed||sm.fns[fid].name!="score": continue
+  use body=ir.Mir{}
+  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
+  assert(verify.check_body(&body,&table,fid)==none)
+  assert(body.calls.len==1&&sm.fns[body.calls[0].callee].name=="take")
+  g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+  assert(mirv2_c11.emit(&g,&body,&table,fid,1))
+  checked=true
+ assert(checked)

@@ -1,0 +1,42 @@
+/// Collect loop transfers until the enclosing exit and step blocks are known.
+import ast: NO,GK_BREAK,GK_CONT
+import mir2/ir
+import mirv2_bridge: Builder
+
+pkg struct Scope: first uint,active,has_continue bool
+pkg struct Transfer: from uint,stop bool,loc ir.SourceLoc
+
+pkg enter(b *Builder) Scope:
+ previous=b.loop_scope
+ b.loop_scope=Scope{first=b.transfers.len active=true}
+ previous
+
+pkg leave(b *Builder,previous Scope,exit,latch uint) bool uses alloc:
+ first=b.loop_scope.first
+ for i in first..b.transfers.len:
+  site=b.transfers[i]
+  target=if site.stop: exit else: latch
+  if target==NO: return false
+  b.jump(site.from,target,site.loc)
+ b.transfers.len=first
+ b.loop_scope=previous
+ true
+
+pkg transfer(b *Builder,stop bool,loc ir.SourceLoc) bool uses alloc:
+ if !b.loop_scope.active||b.block==NO: return false
+ b.transfers.push(Transfer{from=b.block =stop =loc})
+ if !stop: b.loop_scope.has_continue=true
+ b.block=NO
+ true
+
+pkg guard(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
+ st=b.sm.ctx.stmts[sid]
+ eid,kind=(st.a,st.b)
+ if !(kind in GK_BREAK,GK_CONT): return false
+ value=b.condition(eid) else: return false
+ src=b.block
+ taken=b.begin()
+ if !transfer(b,kind==GK_BREAK,loc): return false
+ next=b.begin()
+ b.branch(src,value,next,taken,loc)
+ true

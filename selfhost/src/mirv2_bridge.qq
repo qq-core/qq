@@ -6,6 +6,7 @@ import mir2/types
 import mir2/signatures
 import mir2/storage: Storage
 import mirv2_bridge_expr: scalar,scalar_tag,location
+import mirv2_bridge_loop: Scope,Transfer
 
 pkg struct Held: value,block,slot uint
 pkg struct Nominal: source,layout uint
@@ -18,6 +19,8 @@ pkg struct Builder:
  records Vec<Nominal>
  slots,initialized Vec<uint>
  held Vec<Held>
+ loop_scope Scope
+ transfers Vec<Transfer>
  block uint
 
 Builder.close() uses alloc:
@@ -25,6 +28,7 @@ Builder.close() uses alloc:
  slots.close()
  initialized.close()
  held.close()
+ transfers.close()
 
 /// Lower a checked function into an empty body for independent replay.
 /// Pass a layout table to admit non-owning records within the body.
@@ -117,6 +121,9 @@ Builder.statement(sid uint,tail bool) bool uses alloc mem:
    if tail: return return_expr(st.a,loc)
    mirv2_bridge_expr.lower(self,st.a)!=none
   SK_RETURN: return_expr(st.a,loc)
+  SK_BREAK: mirv2_bridge_loop.transfer(self,true,loc)
+  SK_CONT: mirv2_bridge_loop.transfer(self,false,loc)
+  SK_GUARD: mirv2_bridge_loop.guard(self,sid,loc)
   SK_DECL: local(si,st.b,loc)
   SK_ASSIGN:
    if si.is_new: return local(si,st.c,loc)
@@ -202,10 +209,11 @@ Builder.loop(cond,first,count uint,loc ir.SourceLoc) bool uses alloc mem:
  value=condition(cond) else return false
  cond_block=block
  before=initialized.len
+ previous=mirv2_bridge_loop.enter(self)
  body=begin()
  if !sequence(first,count,false): return false
  if block!=NO: jump(block,header,loc)
  initialized.len=before
  exit=begin()
  branch(cond_block,value,body,exit,loc)
- true
+ mirv2_bridge_loop.leave(self,previous,exit,header)

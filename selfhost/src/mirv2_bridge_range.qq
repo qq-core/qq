@@ -15,8 +15,8 @@ _bound(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
 pkg lower(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  st=b.sm.ctx.stmts[sid]
  si=b.sm.sinfo[sid]
- if st.filter!=NO||st.f!=0||si.var_ty!=T_U64: return false
- lo,hi,first,count,inclusive=(st.a,st.b,st.c,st.d,st.flag)
+ if st.f!=0||si.var_ty!=T_U64: return false
+ lo,hi,first,count,inclusive,filter=(st.a,st.b,st.c,st.d,st.flag,st.filter)
  lid=si.var_id
  outer=b.initialized.len
  lower=_bound(b,lo,loc) else: return false
@@ -35,13 +35,23 @@ pkg lower(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  end=b.load_slot(limit,loc)
  active=b.m.add(ir.Inst{op=if inclusive: ir.LE else: ir.LT ty=BOOL x=i y=end =loc})
 
- body=b.begin()
+ gate=b.begin()
+ filter_end=NO
+ keep=NO
+ if filter!=NO:
+  keep=b.condition(filter) else: return false
+  filter_end=b.block
+  _=b.begin()
+ body=b.block
+ previous=mirv2_bridge_loop.enter(b)
  if !b.sequence(first,count,false): return false
  b.initialized.len=live
  body_end=b.block
+ latch=if filter_end!=NO||b.loop_scope.has_continue: b.begin() else: body_end
  step=NO
  more=NO
- if body_end!=NO:
+ if latch!=NO:
+  if body_end!=NO&&body_end!=latch: b.jump(body_end,latch,loc)
   if inclusive:
    // Exit after the final inclusive iteration before the index can wrap.
    current=b.load_slot(index,loc)
@@ -56,6 +66,7 @@ pkg lower(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
 
  b.initialized.len=outer
  done_=b.begin()
- b.branch(header,active,body,done_,loc)
- if step!=NO: b.branch(body_end,more,step,done_,loc)
- true
+ b.branch(header,active,gate,done_,loc)
+ if filter_end!=NO: b.branch(filter_end,keep,body,latch,loc)
+ if step!=NO: b.branch(latch,more,step,done_,loc)
+ mirv2_bridge_loop.leave(b,previous,done_,latch)
