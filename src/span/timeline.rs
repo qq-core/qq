@@ -20,6 +20,12 @@ fn same_site(a: Span, b: Span) -> bool {
 
 pub(super) fn related_note(d: &Diag, site: Span, mutation: bool) -> Option<&'static str> {
     let at = |s: Option<Span>| s.is_some_and(|s| same_site(s, site));
+    if d.code == "E132" {
+        if same_site(site, d.span) || !mutation && at(d.mutation) { return None; }
+        return Some(if mutation { "conflicting call here" }
+            else if d.timeline.as_ref().is_some_and(|t| t.moved.is_some()) { "closure address needed here" }
+            else { "conflicting operand here" });
+    }
     if let Some(t) = &d.timeline {
         // A move at the conflicting expression can describe an attempted transfer.
         if mutation && at(t.moved) && !same_site(site, t.conflict.unwrap_or(d.span)) { return Some("owner moved here"); }
@@ -70,9 +76,14 @@ impl Timeline {
         }
         let causes = usize::from(borrow.is_some()) + usize::from(moved.or(end).is_some()) + usize::from(cleanup.is_some());
         let label = if moved.is_some_and(|s| same_site(s, conflict)) { "conflicting move" } else { "owner moved" };
+        let borrow_label = match (d.code, moved.is_some()) {
+            ("E132", true) => "closure address needed",
+            ("E132", false) => "conflicting operand",
+            _ => "borrow starts",
+        };
         [
             ("owner_created", "owner created", owner.filter(|_| causes < 3)),
-            ("borrow_origin", "borrow starts", borrow),
+            ("borrow_origin", borrow_label, borrow),
             ("move_site", label, moved),
             ("borrow_end", "borrow ends", end.filter(|_| moved.is_none())),
             ("conflict_op", "conflict", Some(conflict)),

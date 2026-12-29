@@ -139,6 +139,11 @@ print_error_at(ctx const *Ctx,i uint,sites const *DisplayLoc[4]) uses alloc mem 
 
 _related_note(d const *Diag,site SourceLoc,mutation bool) str:
  primary=SourceLoc{d.file d.line d.col}
+ if d.code=="E132":
+  if site==primary||!mutation&&site==d.mutation: return ""
+  if mutation: return "conflicting call here"
+  if d.trace.moved.line!=0: return "closure address needed here"
+  return "conflicting operand here"
  if mutation:
   conflict=if d.trace.conflict.line!=0: d.trace.conflict else: primary
   if d.trace.moved==site&&site!=conflict: return "owner moved here"

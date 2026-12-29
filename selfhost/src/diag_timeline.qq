@@ -34,7 +34,8 @@ _events(d const *Diag) _Event[4]:
   out[i]=_Event{"owner_created" "owner created" t.owner}
   i++
  if t.borrow.line!=0:
-  out[i]=_Event{"borrow_origin" "borrow starts" t.borrow}
+  label=if d.code!="E132": "borrow starts" elif t.moved.line!=0: "closure address needed" else: "conflicting operand"
+  out[i]=_Event{"borrow_origin" label t.borrow}
   i++
  if t.moved.line!=0:
   label=if at==t.moved: "conflicting move" else: "owner moved"

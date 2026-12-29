@@ -383,6 +383,40 @@ def field_aliases(binary, wd):
         15: events((OWNER, 12, 2), (BORROW, 15, 7), (CONFLICT, 15, 14)),
         17: events((OWNER, 17, 8), (BORROW, 17, 24), (CONFLICT, 17, 32)),
     } and len(rows) == len(actual), rows)
+    plain = run(binary, wd, NAME, CUTOVER).stderr
+    require(b"owner.qq:15:7: note: conflicting operand here" in plain, plain)
+    require(b"owner.qq:15:14: note: conflicting call here" in plain, plain)
+    require(b"conflicting operand at 15:7 -> conflict at 15:14" in plain, plain)
+
+
+def e132_related_notes(binary, wd):
+    for text, primary, binding, mutation, notes, timeline_label, timeline in (
+        ("""take(a: [1]OwnedFn(uint) uint) uint uses alloc: 1
+bad() uses alloc:
+ f OwnedFn(uint) uint=move |x| { x }
+ a=[f]
+ _=a[0](take(a))
+""", (5, 14), (5, 4), (5, 14), ["5:4: note: closure address needed here"], b"closure address needed at 5:4",
+         events((OWNER, 4, 2), (BORROW, 5, 4), (MOVE, 5, 14), (CONFLICT, 5, 14))),
+        ("""import std/vec
+bad() uses alloc:
+ use v=vec.new<uint>()
+ v.push(1)
+ f=|| { v.push(2); 0 }
+ _=v[..][f()]
+""", (6, 4), (6, 4), (6, 10), ["6:10: note: conflicting call here"],
+         b"conflict at 6:4", events((OWNER, 3, 2), (CONFLICT, 6, 4))),
+    ):
+        (wd / NAME).write_text(text, encoding="utf-8")
+        rows = errors(binary, wd)
+        require(len(rows) == 1 and rows[0]["code"] == "E132", rows)
+        (row,) = rows
+        require((row["line"], row["col"]) == primary and row["timeline"] == timeline, row)
+        for key, (line, col) in (("binding", binding), ("mutation", mutation)):
+            require(row[key] == dict(file=NAME, line=line, col=col), row)
+        plain = run(binary, wd, NAME, CUTOVER).stderr
+        require([line for line in plain.splitlines() if b": note: " in line]
+                == [f"{NAME}:{note}".encode() for note in notes] and timeline_label in plain, plain)
 
 
 def deferred_bodies(binary, wd):
@@ -447,6 +481,7 @@ def main():
             projected(binary, Path(folder))
             arguments(binary, Path(folder))
             field_aliases(binary, Path(folder))
+            e132_related_notes(binary, Path(folder))
             deferred_bodies(binary, Path(folder))
             repairs(binary, Path(folder))
     print("PASS ownership timelines and checked cleanup suggestions in both compilers")
