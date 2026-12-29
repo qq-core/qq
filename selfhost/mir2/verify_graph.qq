@@ -82,12 +82,21 @@ _edge_fields(m const *Mir,b Block,e Edge,binding byte) bool:
  dst=m.blocks[e.target]
  start=0
  if binding!=VOID:
-  if dst.params==0||m.code[dst.first].ty!=binding: return false
+  if dst.params==0||m.code[dst.first].op!=PARAM||m.code[dst.first].ty!=binding: return false
   start=1
  if e.count!=dst.params-start: return false
  for k in 0..e.count:
-  ty=prior_type(m,b,m.args[e.first+k],b.end)
-  if ty==VOID||ty!=m.code[dst.first+start+k].ty: return false
+  id=m.args[e.first+k]
+  param=m.code[dst.first+start+k]
+  if param.op==VIEW_PARAM:
+   src=prior_view(m,b,id,b.end) else: return false
+   // A forward edge can name a block whose parameter checks have yet to run.
+   if param.x>=m.views.len: return false
+   d=m.views[param.x]
+   if !src.formal||!src.read_only||src.root!=d.root||src.element!=d.element: return false
+  else:
+   ty=prior_type(m,b,id,b.end)
+   if ty==VOID||ty!=param.ty: return false
  true
 
 _success_type(m const *Mir,b Block,table ?const *Signatures,layouts ?const *Storage,

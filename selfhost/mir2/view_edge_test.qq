@@ -1,0 +1,105 @@
+import ir.*
+import types: BOOL,U8,U64,VOID,ERROR_TAG
+import signatures: new,VIEW_SHARED,VIEW_MUTABLE,BY_VALUE
+import verify
+import verify_graph: Failure
+import liveness
+import regalloc: scalar_homes,RegisterFile
+import edge_transfer: prepare
+
+_at() SourceLoc: SourceLoc{file=1 line=7 col=1}
+
+test "a join takes distinct bounds from one shared formal on every incoming arm":
+ use table=new(2)
+ assert(table.define_borrows(0,[BOOL,U8,U8],[BY_VALUE,VIEW_SHARED,VIEW_SHARED],VOID,view_from=1))
+ assert(table.define_borrows(1,[U8],[VIEW_SHARED],VOID,view_from=0))
+ use m=Mir{}
+ entry=m.start([BOOL])
+ d=View{element=U8 root=1 formal=true read_only=true}
+ src=m.view(VIEW_ARG,d)
+ other=m.view(VIEW_ARG,View{element=U8 root=2 formal=true read_only=true})
+ d.base=src
+ trimmed=m.view_call(1,[src],d,_at(),[0])
+ yes=m.edge(1,[trimmed])
+ no=m.edge(1,[src])
+ m.finish(entry,Term{kind=BRANCH =yes =no})
+ join=m.start([])
+ p=m.view_param(1,U8)
+ m.finish(join,Term{kind=RET_VIEW value=p})
+ assert(verify.check_body(&m,&table,0)==none)
+ for bad in [other,0,p,~0]:
+  m.args[no.first]=bad
+  assert(verify.check_body(&m,&table,0)==Failure{issue=.edge block=entry at=1})
+ m.args[no.first]=src
+ index=m.code[p].x
+ m.code[p].x=~0
+ assert(verify.check_body(&m,&table,0)==Failure{issue=.edge block=entry})
+ m.code[p].x=index
+ m.views[index].base=src
+ assert(verify.check_body(&m,&table,0)==Failure{issue=.instruction block=join at=p})
+ m.views[index].base=0
+ m.views[index].read_only=false
+ assert(verify.check_body(&m,&table,0)!=none)
+
+test "a call can narrow a shared loop parameter and forward it across the backedge":
+ use table=new(2)
+ assert(table.define_borrows(0,[U8],[VIEW_SHARED],U64))
+ assert(table.define_borrows(1,[U8],[VIEW_SHARED],VOID,view_from=0))
+ use m=Mir{result=U64}
+ entry=m.start([])
+ d=View{element=U8 formal=true read_only=true}
+ src=m.view(VIEW_ARG,d)
+ into=m.edge(1,[src])
+ m.finish(entry,Term{kind=JUMP yes=into})
+ body=m.start([])
+ p=m.view_param(0,U8)
+ d.base=p
+ next=m.view_call(1,[p],d,_at(),[0])
+ n=m.add(Inst{op=VIEW_LEN ty=U64 x=next})
+ zero=m.add(Inst{op=LIT ty=U64})
+ more=m.add(Inst{op=NE ty=BOOL x=n y=zero})
+ again=m.edge(1,[next])
+ done=m.edge(2,[n])
+ m.finish(body,Term{kind=BRANCH value=more yes=again no=done})
+ exit=m.start([U64])
+ m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+ assert(verify.check_body(&m,&table,0)==none)
+ use life=liveness.measure(&m) else:
+  assert(false)
+  return
+ assert(life[src].last==p&&life[p].last==next&&life[next].last==m.blocks[body].end)
+ use plan=scalar_homes(&m,RegisterFile{}) else:
+  assert(false)
+  return
+ use copies=prepare(&plan)
+ assert(copies.edge(&m,&plan,body,0)==none&&copies.edge(&m,&plan,body,1)!=none)
+ m.args[again.first]=src
+ assert(verify.check_body(&m,&table,0)==Failure{issue=.edge block=body})
+
+test "shared views follow the implicit scalar and error tag on both invoke arms":
+ use table=new(2)
+ assert(table.define_borrows(0,[U8],[VIEW_SHARED],U64))
+ table.define(1,[],U64,fallible=true)
+ use m=Mir{result=U64}
+ entry=m.start([])
+ src=m.view(VIEW_ARG,View{element=U8 formal=true read_only=true})
+ yes=m.edge(1,[src])
+ no=m.edge(2,[src])
+ t=m.invoke(1,[],yes,no,_at())
+ m.finish(entry,t)
+ for tag in [U64,ERROR_TAG]:
+  arm=m.start([tag])
+  p=m.view_param(0,U8)
+  n=m.add(Inst{op=VIEW_LEN ty=U64 x=p})
+  m.finish(arm,Term{kind=RET value=n})
+ assert(verify.check_body(&m,&table,0)==none)
+ use life=liveness.measure(&m) else:
+  assert(false)
+  return
+ assert(life[src].first_call==m.blocks[entry].end)
+ m.blocks[2].params=1
+ assert(verify.check_body(&m,&table,0)==Failure{issue=.edge block=entry at=1})
+ m.blocks[2].params=2
+ table.param_modes[0]=VIEW_MUTABLE
+ m.views[0].read_only=false
+ assert(verify.check_body(&m,&table,0)!=none)

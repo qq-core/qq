@@ -1,5 +1,5 @@
 /// Edge copies for a verified body with scalar register homes.
-import ir: Mir,Span,successor_count
+import ir: Mir,Span,successor_count,VIEW_PARAM
 import types: floating
 import regalloc: Home,Plan
 import copy_schedule: Move,schedule
@@ -69,6 +69,8 @@ pkg Transfers.edge(m const *Mir,p const *Plan,block,arm uint,incoming ?Home=none
  for i in 0..edge.count:
   source=m.args[edge.first+i]
   id=dst.first+offset+i
+  // An absent scalar home cannot stand in for a descriptor copy.
+  if m.code[id].op==VIEW_PARAM: return none
   if !_pair(p.home_at(source,b.end),p.home_at(id,id),floating(m.code[id].ty)): return none
  if from=occupied:
   for pair in pairs[explicit..]:

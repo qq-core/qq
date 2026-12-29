@@ -2,7 +2,7 @@
 import ir.*
 import types: VOID,U64
 import storage: Storage,ARRAY
-import signatures: view_mode,can_write
+import signatures: view_mode,can_write,VIEW_SHARED
 import verify_graph: Issue
 
 pkg handles(op byte) bool: op in VIEW_ARG,VIEW_RANGE,VIEW_LEN
@@ -34,5 +34,6 @@ pkg replay(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const [
  if v.op==VIEW_RANGE: return _range(m,b,d,id,modes,layouts,initialized,stamp)
  if !d.formal||d.root>=modes.len||d.base!=0||d.lo!=0||d.hi!=0: return Issue.instruction
  mode=modes[d.root]
+ if v.op==VIEW_PARAM&&mode!=VIEW_SHARED: return Issue.instruction
  if !view_mode(mode)||d.element!=params[d.root]||d.read_only==can_write(mode): return Issue.instruction
  none

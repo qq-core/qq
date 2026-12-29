@@ -57,6 +57,8 @@ const FN_REF byte=38
 const CALL_INDIRECT byte=39
 /// A direct call producing a shared descriptor. The operands index views and calls.
 const VIEW_CALL byte=40
+/// A nonentry block input carrying a pointer and length together.
+const VIEW_PARAM byte=41
 
 const RET byte=1
 const JUMP byte=2
@@ -121,6 +123,11 @@ Mir.start(params const []byte) uint uses alloc:
  blocks.push(Block{=first end=code.len params=params.len})
  blocks.len-1
 
+/// Append a shared view to the parameter prefix before emitting any instructions.
+Mir.view_param(root,element uint) uint uses alloc:
+ blocks[blocks.len-1].params+=1
+ view(VIEW_PARAM,View{=root =element formal=true read_only=true})
+
 /// Append an instruction to the last block and return its value ID.
 Mir.add(v Inst) uint uses alloc:
  id=code.len
@@ -162,7 +169,7 @@ pkg prior_place(m const *Mir,b Block,id,limit uint) ?Place:
 pkg prior_view(m const *Mir,b Block,id,limit uint) ?View:
  if !earlier(b,id,limit): return none
  v=m.code[id]
- if !(v.op in VIEW_ARG,VIEW_RANGE,VIEW_CALL)||v.x>=m.views.len: return none
+ if !(v.op in VIEW_ARG,VIEW_RANGE,VIEW_CALL,VIEW_PARAM)||v.x>=m.views.len: return none
  m.views[v.x]
 
 pkg prior_type(m const *Mir,b Block,id,limit uint) byte:

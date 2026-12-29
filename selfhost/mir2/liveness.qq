@@ -39,6 +39,7 @@ _reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint) bool:
    life[view.base].last=id
    life[view.lo].last=id
    life[view.hi].last=id
+  VIEW_PARAM: return true
   VIEW_CALL: _reads_call(m,v.y,life,id)
   CALL,CALL_INDIRECT: _reads_call(m,v.x,life,id,indirect=v.op==CALL_INDIRECT)
   OPT_SOME:

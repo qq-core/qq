@@ -73,10 +73,11 @@ _blocks(m const *Mir,params const []uint=[],modes const []byte=[],
    v=m.code[k]
    if !location_valid(v.loc)||(_needs_location(v)&&v.loc.line==0):
     return Failure{issue=Issue.location block=id at=k}
-   if k-b.first>=b.params&&verify_place.handles(v.op):
+   param=k-b.first < b.params
+   if !param&&verify_place.handles(v.op):
     if issue=verify_place.replay(m,b,v,k,params,modes,layouts,initialized[..],stamp):
      return Failure{=issue block=id at=k}
-   elif k-b.first>=b.params&&verify_view.handles(v.op):
+   elif (if param: id!=0&&v.op==VIEW_PARAM else: verify_view.handles(v.op)):
     if issue=verify_view.replay(m,b,v,k,params,modes,layouts,initialized[..],stamp):
      return Failure{=issue block=id at=k}
    elif !_instruction(m,b,v,k,table,layouts,id,initialized[..],modes,orders):
