@@ -4,7 +4,7 @@
 /// Leaf / non-call-crossing caller-saved pool: `A1..A7` (RV64) / `A2..A7` (RV32).
 
 import ast.*; import tys.*; import rv_common.*
-pub import reg_alloc: has_blk_expr,loc_mutated_in_stmts
+pub import reg_alloc: is_noop_cast,has_blk_expr,loc_mutated_in_stmts
 
 struct Scan: pt, self_s, self_e, self_wt uint, track, in_defer, has_cl, self_nopin, has_nc, has_i64, has_frame_temp bool
 
@@ -348,13 +348,6 @@ emit_par_moves(a *Asm, dsts []uint, srcs []uint, n uint) uses alloc:
   a.mv(T0, srcs[rem]); srcs[rem] = T0
 
 // --- Fast operand queries (no-op casts, pinned regs, simple scalar emission into `rd` using `rd`/`T5`) ---
-is_noop_cast(sm *Sema,fr,to uint,rv64 bool) bool:
- if rv64: return reg_alloc.is_noop_cast(sm,fr,to)
- if fr==to: return true
- a=&sm.tys[fr];b=&sm.tys[to]
- if (a.kind==K_INT&&a.a==32)||a.kind==K_PTR: return (b.kind==K_INT&&b.a==32)||b.kind==K_PTR
- b.kind==K_INT&&b.a<=32&&(a.kind==K_BOOL||(a.kind==K_INT&&a.a<b.a&&(!a.flag||b.flag)))
-
 is_callee_saved(r uint) bool: r == S1 || (r >= S2 && r <= S11)
 
 // The compiler stores S1 through S11 in order after RA and FP.
@@ -369,16 +362,11 @@ pinned_of(g *RGen, eid uint) uint:
  if ei.rk == RK_LOCAL && ei.r1 < g.loc_reg.len: g.loc_reg[ei.r1] else: 0
 
 pinned_read(g *RGen, eid uint) uint:
- sm = g.sm; cur = eid; ex = sm.ctx.exprs[cur]
- while ex.kind == EK_CAST:
-  if drop_plan.expr_acts(sm, cur).1 > 0 || drop_plan.has_temp(sm, cur): return 0
-  if !is_noop_cast(sm, sm.einfo[ex.b].ty, sm.einfo[cur].ty, g.a.rv64): return 0
-  cur = ex.b; ex = sm.ctx.exprs[cur]
- if drop_plan.expr_acts(sm, cur).1 > 0 || drop_plan.has_temp(sm, cur): return 0
- ei = sm.einfo[cur]
- if ex.kind == EK_IDENT:
-  if ei.rk == RK_LOCAL && ei.r1 < g.loc_reg.len: return g.loc_reg[ei.r1]
-  if ei.rk == RK_SELF: return g.self_reg
+ sm=g.sm;cur=reg_alloc.peel_cast(sm,eid,g.a.rv64);if cur==NO: return 0
+ ex=&sm.ctx.exprs[cur];ei=&sm.einfo[cur]
+ if ex.kind==EK_IDENT:
+  if ei.rk==RK_LOCAL&&ei.r1<g.loc_reg.len: return g.loc_reg[ei.r1]
+  if ei.rk==RK_SELF: return g.self_reg
  0
 
 can_simple(g *RGen, eid, pt uint) bool:

@@ -19,14 +19,17 @@ int_cc(op uint,signed bool) uint:
   BO_GT: if signed: CC_G else: CC_A
   _: if signed: CC_GE else: CC_AE
 
-alu(a *Asm,op,dst,src uint) bool uses alloc:
- if op==BO_MUL {a.imul(dst,src);return true}
- code=match op:
+pkg alu_code(op uint) uint:
+ match op:
   BO_ADD: ALU_ADD
   BO_SUB: ALU_SUB
   BO_AND: ALU_AND
   BO_OR: ALU_OR
   BO_XOR: ALU_XOR
-  _: return false
+  _: NO
+
+alu(a *Asm,op,dst,src uint) bool uses alloc:
+ if op==BO_MUL {a.imul(dst,src);return true}
+ code=alu_code(op);if code==NO: return false
  a.alu_rr(code,dst,src)
  true

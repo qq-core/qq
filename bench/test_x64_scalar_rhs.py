@@ -21,6 +21,10 @@ pack(length, distance uint) uint:
 signed_value(a, b, c, d int) uint:
  ((a * b) - (((a - c) >> 33) ^ ((c - d) * ((b + d) - a)))) as uint
 
+branch(x uint) uint:
+ if x*x<(((257 as byte) as uint)+3): return 1
+ 0
+
 mutate(p *uint) uint:
  *p = (*p * 2) ^ 1234
  *p + 2
@@ -30,6 +34,7 @@ main() uses io:
   print_u(pack(i, 0xffff_ffff_ffff_ffff - i))
  for i in [0, 1, -1, 9223372036854775807, -9223372036854775808, -9223372036854775807]:
   print_u(signed_value(i, i, 13, -17))
+ for x in [1,2]: print_u(branch(x))
  a = 99
  n = 11
  p = (mutate(&a) * 3) - ((a * 37) ^ (n - (a ^ (n + 13))))
@@ -50,7 +55,7 @@ def expected():
     arithmetic = [((i * i) - ((signed(i - 13) >> 33) ^ ((13 + 17) * ((i - 17) - i)))) & MASK for i in values]
     a = (99 * 2) ^ 1234
     p = ((a + 2) * 3 - ((a * 37) ^ (11 - (a ^ 24)))) & MASK
-    return ''.join(f'{v}\n' for v in (*packed, *arithmetic, p, a)).encode()
+    return ''.join(f'{v}\n' for v in (*packed, *arithmetic, 1, 0, p, a)).encode()
 
 
 def check_registers(binary, objdump):

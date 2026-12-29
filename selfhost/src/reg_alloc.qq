@@ -42,13 +42,24 @@ pkg conflicts<G,S>(g const *G, sc const *S, id, pinned uint) (uint,uint,uint):
    used|=1<<g.loc_reg[j]
  (lo,hi,used)
 
-// A normalized 64-bit register can carry these values without a conversion.
-is_noop_cast(sm *Sema,fr,to uint) bool:
+// A normalized register already holds the cast result. On RV32 a 64-bit integer takes two registers.
+is_noop_cast(sm *Sema,fr,to uint,wide bool=true) bool:
  if fr==to: return true
- a=&sm.tys[fr];b=&sm.tys[to]
- if (a.kind==K_INT&&a.a==64)||a.kind==K_PTR: return (b.kind==K_INT&&b.a==64)||b.kind==K_PTR
- if b.kind!=K_INT: return false
- a.kind==K_BOOL||(a.kind==K_INT&&(b.a==64||(a.a<b.a&&(!a.flag||b.flag))))
+ a=&sm.tys[fr];b=&sm.tys[to];bits=if wide: 64 else: 32
+ if (a.kind==K_INT&&a.a==bits)||a.kind==K_PTR: return (b.kind==K_INT&&b.a==bits)||b.kind==K_PTR
+ if b.kind!=K_INT||(!wide&&b.a>32): return false
+ a.kind==K_BOOL||(a.kind==K_INT&&((wide&&b.a==64)||(a.a<b.a&&(!a.flag||b.flag))))
+
+// Skipping a cast chain also bypasses the leaf's usual evaluation. Check every step for cleanup.
+pkg peel_cast(sm *Sema,id uint,wide bool=true) uint:
+ cur=id
+ while true:
+  if drop_plan.expr_acts(sm,cur).1!=0||drop_plan.has_temp(sm,cur): return NO
+  e=&sm.ctx.exprs[cur]
+  if e.kind!=EK_CAST: return cur
+  b=e.b
+  if !is_noop_cast(sm,sm.einfo[b].ty,sm.einfo[cur].ty,wide): return NO
+  cur=b
 
 // Treat a nested block as a possible write even if it has no explicit exit.
 has_blk_expr(sm const *Sema,eid uint) bool:

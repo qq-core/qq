@@ -32,14 +32,9 @@ _fit(g *XGen, eid, spare uint, fuel *uint) bool uses mem:
  (c.ok && x64_opt.fits_i32(c.v)) || _src(g, ex.c) != 0 || (spare > 0 && _fit(g, ex.c, spare - 1, fuel))
 
 _emit_i(g *XGen, op, r, c uint) uses alloc:
- if op == BO_ADD: g.a.add_i(r, c as int)
- elif op == BO_SUB: g.a.sub_i(r, c as int)
- elif op == BO_MUL:
-  if c in 2, 3, 5, 9: g.a.lea_idx(r, r, r, if c == 2: 0 elif c == 3: 1 elif c == 5: 2 else: 3, 0)
-  elif c != 1: g.a.imul_i(r, r, c as int)
- elif op == BO_AND: g.a.and_i(r, c as int)
- elif op == BO_OR: g.a.or_i(r, c as int)
- else: g.a.xor_i(r, c as int)
+ if op!=BO_MUL {g.a.alu_ri(x64_scalar.alu_code(op),r,c as int);return}
+ if c in 2,3,5,9: g.a.lea_idx(r,r,r,if c==2: 0 elif c==3: 1 elif c==5: 2 else: 3,0)
+ elif c!=1: g.a.imul_i(r,r,c as int)
 
 _emit(g *XGen, eid uint, regs const []uint) uses alloc:
  sm = g.sm; ex = sm.ctx.exprs[eid]; e = sm.einfo[eid]; dst = regs[0]

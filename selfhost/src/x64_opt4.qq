@@ -104,19 +104,9 @@ pkg sroa_len_bound(g *XGen, eid uint) uint:
 // --- 32-bit zero-extending ALU & generalized zero-spill RHS in `RCX` ---
 pkg emit_alu_reg(g *XGen, op, dst, src, ty uint) uses alloc:
  if ty == T_U32 && op != BO_MUL:
-  ag = if op == BO_ADD: ALU_ADD elif op == BO_SUB: ALU_SUB elif op == BO_AND: ALU_AND elif op == BO_OR: ALU_OR else: ALU_XOR
-  g.a.alu32_rr(ag, dst, src); return
+  g.a.alu32_rr(x64_scalar.alu_code(op),dst,src);return
  _= x64_scalar.alu(&g.a, op, dst, src)
  norm_reg(g, dst, ty)
-
-_peel_safe_cast(sm *Sema, eid uint) uint:
- cur = eid
- while sm.ctx.exprs[cur].kind == EK_CAST:
-  ex = sm.ctx.exprs[cur]
-  if drop_plan.expr_acts(sm, cur).1 > 0 || drop_plan.has_temp(sm, cur): return NO
-  if !is_noop_cast(sm, sm.einfo[ex.b].ty, sm.einfo[cur].ty): return NO
-  cur = ex.b
- cur
 
 _idx_no_rax(g *XGen, eid uint) bool:
  sp = parse_idx(g, eid); if !sp.ok: return false
@@ -125,83 +115,59 @@ _idx_no_rax(g *XGen, eid uint) bool:
  if can_simple(g.sm, g.sm.ctx.exprs[eid].b, g.sm.einfo[g.sm.ctx.exprs[eid].b].ty): return true
  ie.kind == EK_BINARY && ie.a == BO_ADD && pinned_read(g, ie.b) != 0 && pinned_read(g, ie.c) != 0
 
-_can_rcx_leaf(g *XGen, eid uint) bool:
- cur = _peel_safe_cast(g.sm, eid); if cur == NO: return false
- sm = g.sm; ex = sm.ctx.exprs[cur]; ei = sm.einfo[cur]
- if drop_plan.expr_acts(sm, cur).1 > 0 || drop_plan.has_temp(sm, cur): return false
- if can_simple(sm, cur, ei.ty) && is_call_free(sm, cur): return true
- ex.kind == EK_INDEX && _idx_no_rax(g, cur)
+// Choose the leaf before emitting either operand. A rejected leaf leaves the generator unchanged.
+_load_rcx(g *XGen,lhs,id uint) bool uses alloc mem:
+ sm=g.sm;cur=reg_alloc.peel_cast(sm,id);if cur==NO: return false
+ simple=can_simple(sm,cur,sm.einfo[cur].ty)&&is_call_free(sm,cur)
+ if !simple&&(sm.ctx.exprs[cur].kind!=EK_INDEX||!_idx_no_rax(g,cur)): return false
+ x64_expr.emit_val(g,lhs,0)
+ if simple: _=try_emit_simple(g,cur,RCX) else: _=try_idx_load(g,cur,RCX)
+ true
 
-_emit_rcx_leaf(g *XGen, eid uint) uses alloc mem:
- cur = _peel_safe_cast(g.sm, eid); sm = g.sm; ei = sm.einfo[cur]
- if can_simple(sm, cur, ei.ty) { _= try_emit_simple(g, cur, RCX); return }
- _= try_idx_load(g, cur, RCX)
+_try_rhs(g *XGen,lhs,rhs uint) bool uses alloc mem:
+ sm=g.sm;if has_blk_expr(sm,lhs): return false
+ id=reg_alloc.peel_cast(sm,rhs);if id==NO: return false
+ e=sm.ctx.exprs[id];ty=sm.einfo[id].ty;t=sm.tys[ty]
+ if !(e.kind in EK_BINARY,EK_UNARY)||t.kind!=K_INT: return _load_rcx(g,lhs,id)
+ op=e.a
+ if e.kind==EK_UNARY:
+  if !(op in UO_BNOT,UO_NEG)||!_load_rcx(g,lhs,e.b): return false
+  if op==UO_BNOT: g.a.not_(RCX) else: g.a.neg(RCX)
+  norm_reg(g,RCX,ty);return true
+ if op in BO_SHL,BO_SHR:
+  c=const_u64(sm,e.c)
+  if !c.ok||(t.a!=64&&c.v>=t.a)||!_load_rcx(g,lhs,e.b): return false
+  if op==BO_SHR&&ty==T_U32 {g.a.shr32_i(RCX,c.v);return true}
+  if op==BO_SHL: g.a.shl_i(RCX,c.v) elif t.flag: g.a.sar_i(RCX,c.v) else: g.a.shr_i(RCX,c.v)
+  norm_reg(g,RCX,ty);return true
+ code=x64_scalar.alu_code(op);if code==NO: return false
+ v,k,narrow=bk_util.match_rot(sm,op,e.b,e.c,ty)
+ if v!=NO:
+  x64_expr.emit_val(g,lhs,0);ld_loc(g,RCX,sm.einfo[v].r1,sm.einfo[v].ty)
+  if narrow: g.a.ror32_i(RCX,k) else: g.a.ror_i(RCX,k)
+  return true
+ c=const_u64(sm,e.c);leaf=e.b
+ if op!=BO_SUB&&(!c.ok||!fits_i32(c.v)):
+  c=const_u64(sm,e.b);leaf=e.c
+ if c.ok&&fits_i32(c.v):
+  if !_load_rcx(g,lhs,leaf): return false
+  if op==BO_AND&&c.v==0 {g.a.mov_ri64(RCX,0);return true}
+  if c.v!=0: g.a.alu_ri(code,RCX,c.v as int)
+  norm_reg(g,RCX,ty);return true
+ r=pinned_read(g,e.c)
+ if r==0:
+  if t.a!=64||sm.ctx.exprs[e.c].kind!=EK_IDENT||sm.einfo[e.c].rk!=RK_LOCAL||!can_simple(sm,e.c,sm.einfo[e.c].ty): return false
+ if !_load_rcx(g,lhs,e.b): return false
+ if r==0 {r=R11;ld_loc(g,r,sm.einfo[e.c].r1,sm.einfo[e.c].ty)}
+ emit_alu_reg(g,op,RCX,r,ty);true
 
-_can_rcx_expr(g *XGen, eid uint) bool:
- cur = _peel_safe_cast(g.sm, eid); if cur == NO: return false
- sm = g.sm; ex = sm.ctx.exprs[cur]; ei = sm.einfo[cur]
- if drop_plan.expr_acts(sm, cur).1 > 0 || drop_plan.has_temp(sm, cur): return false
- if _can_rcx_leaf(g, cur): return true
- t = sm.tys[ei.ty]; if t.kind != K_INT: return false
- if ex.kind == EK_UNARY && (ex.a == UO_BNOT || ex.a == UO_NEG): return _can_rcx_leaf(g, ex.b)
- if ex.kind != EK_BINARY: return false
- op = ex.a
- if op == BO_SHL || op == BO_SHR:
-  sc = const_u64(sm, ex.c)
-  return sc.ok && sc.v < t.a && _can_rcx_leaf(g, ex.b)
- if op in BO_ADD,BO_SUB,BO_AND,BO_OR,BO_XOR:
-  rc = const_u64(sm, ex.c)
-  if rc.ok && fits_i32(rc.v) && _can_rcx_leaf(g, ex.b): return true
-  if op != BO_SUB { lc = const_u64(sm, ex.b); if lc.ok && fits_i32(lc.v) && _can_rcx_leaf(g, ex.c): return true }
-  return _can_rcx_leaf(g, ex.b) && pinned_read(g, ex.c) != 0
- false
+pkg try_bin_rhs_fast(g *XGen,op,lhs,rhs,cty uint) bool uses alloc mem:
+ if !(op in BO_ADD,BO_SUB,BO_MUL,BO_AND,BO_OR,BO_XOR)||g.sm.tys[cty].kind!=K_INT||!_try_rhs(g,lhs,rhs): return false
+ emit_alu_reg(g,op,RAX,RCX,cty);true
 
-_emit_rcx_expr(g *XGen, eid uint) uses alloc mem:
- cur = _peel_safe_cast(g.sm, eid); sm = g.sm; ex = sm.ctx.exprs[cur]; ty = sm.einfo[cur].ty; t = sm.tys[ty]
- if _can_rcx_leaf(g, cur) { _emit_rcx_leaf(g, cur); return }
- if ex.kind == EK_UNARY:
-  _emit_rcx_leaf(g, ex.b)
-  if ex.a == UO_BNOT: g.a.not_(RCX) else: g.a.neg(RCX)
-  norm_reg(g, RCX, ty); return
- op = ex.a
- if op == BO_SHL || op == BO_SHR:
-  sc = const_u64(sm, ex.c); _emit_rcx_leaf(g, ex.b)
-  if op == BO_SHR && ty == T_U32 { g.a.shr32_i(RCX, sc.v); return }
-  if op == BO_SHL: g.a.shl_i(RCX, sc.v) elif t.flag: g.a.sar_i(RCX, sc.v) else: g.a.shr_i(RCX, sc.v)
-  norm_reg(g, RCX, ty); return
- rc = const_u64(sm, ex.c)
- if rc.ok && fits_i32(rc.v):
-  _emit_rcx_leaf(g, ex.b)
-  if op == BO_AND && rc.v == 0 { g.a.mov_ri64(RCX, 0); return }
-  if rc.v != 0:
-   if op == BO_ADD: g.a.add_i(RCX, rc.v as int) elif op == BO_SUB: g.a.sub_i(RCX, rc.v as int)
-   elif op == BO_AND: g.a.and_i(RCX, rc.v as int) elif op == BO_OR: g.a.or_i(RCX, rc.v as int) else: g.a.xor_i(RCX, rc.v as int)
-  norm_reg(g, RCX, ty); return
- if op != BO_SUB:
-  lc = const_u64(sm, ex.b)
-  if lc.ok && fits_i32(lc.v):
-   _emit_rcx_leaf(g, ex.c)
-   if op == BO_AND && lc.v == 0 { g.a.mov_ri64(RCX, 0); return }
-   if lc.v != 0:
-    if op == BO_ADD: g.a.add_i(RCX, lc.v as int) elif op == BO_AND: g.a.and_i(RCX, lc.v as int)
-    elif op == BO_OR: g.a.or_i(RCX, lc.v as int) else: g.a.xor_i(RCX, lc.v as int)
-   norm_reg(g, RCX, ty); return
- _emit_rcx_leaf(g, ex.b); emit_alu_reg(g, op, RCX, pinned_read(g, ex.c), ty)
-
-/// Evaluates `lhs` into `RAX` and `rhs` directly into `RCX` (zero stack spill!) for int ALU ops.
-pkg try_bin_rhs_fast(g *XGen, op, lhs, rhs, cty uint) bool uses alloc mem:
- if !(op in BO_ADD,BO_SUB,BO_MUL,BO_AND,BO_OR,BO_XOR) || has_blk_expr(g.sm, lhs): return false
- if g.sm.tys[cty].kind != K_INT || !_can_rcx_expr(g, rhs): return false
- x64_expr.emit_val(g, lhs, 0)
- _emit_rcx_expr(g, rhs)
- emit_alu_reg(g, op, RAX, RCX, cty); true
-
-/// Evaluates `lhs` into `RAX` and `rhs` directly into `RCX` (zero stack spill!) for `cmp + jcc`.
-pkg try_cmp_rhs_rcx(g *XGen, lhs, rhs, cc uint) bool uses alloc mem:
- if has_blk_expr(g.sm, lhs) || !_can_rcx_expr(g, rhs): return false
- x64_expr.emit_val(g, lhs, 0)
- _emit_rcx_expr(g, rhs)
- g.a.cmp(RAX, RCX); g.brs.push(g.a.jcc_rel32(cc)); true
+pkg try_cmp_rhs_rcx(g *XGen,lhs,rhs,cc uint) bool uses alloc mem:
+ if !_try_rhs(g,lhs,rhs): return false
+ g.a.cmp(RAX,RCX);g.brs.push(g.a.jcc_rel32(cc));true
 
 // --- SSE2 + tight-scalar `while i < lim && s[i] != ch: i++` delimiter scan ---
 /// Accelerates pure `while i < lim && s[i] != const_byte: i++` (or `i += 1`) when `lim <= s.len`.

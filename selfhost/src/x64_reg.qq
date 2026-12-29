@@ -328,19 +328,15 @@ pinned_of(g *XGen, eid uint) uint:
  if ei.rk == RK_LOCAL && ei.r1 < g.loc_reg.len: g.loc_reg[ei.r1] else: 0
 
 pinned_read(g *XGen, eid uint) uint:
- sm = g.sm; cur = eid; ex = sm.ctx.exprs[cur]
- while ex.kind == EK_CAST:
-  if drop_plan.expr_acts(sm, cur).1 > 0 || drop_plan.has_temp(sm, cur): return 0
-  b = ex.b
-  if !is_noop_cast(sm, sm.einfo[b].ty, sm.einfo[cur].ty): return 0
-  cur = b; ex = sm.ctx.exprs[cur]
- if drop_plan.expr_acts(sm, cur).1 > 0 || drop_plan.has_temp(sm, cur): return 0
- ei = sm.einfo[cur]
- if ex.kind == EK_IDENT:
-  if ei.rk == RK_LOCAL && ei.r1 < g.loc_reg.len: return g.loc_reg[ei.r1]
-  if ei.rk == RK_SELF: return g.self_reg
- if ex.kind == EK_FIELD && ((ei.rk == RK_SLICE_PTR && ei.r1 == 0) || (ei.rk == RK_SLICE_LEN && ei.r1 == NO)) && sm.ctx.exprs[ex.a].kind == EK_IDENT && sm.einfo[ex.a].rk == RK_LOCAL && x64_sroa.is_sp_param(g, sm.einfo[ex.a].r1):
-  lid = sm.einfo[ex.a].r1; return g.loc_reg[if ei.rk == RK_SLICE_PTR: g.sp_ptr[lid] else: g.sp_len[lid]]
+ sm=g.sm;cur=reg_alloc.peel_cast(sm,eid);if cur==NO: return 0
+ ex=&sm.ctx.exprs[cur];ei=&sm.einfo[cur]
+ if ex.kind==EK_IDENT:
+  if ei.rk==RK_LOCAL&&ei.r1<g.loc_reg.len: return g.loc_reg[ei.r1]
+  if ei.rk==RK_SELF: return g.self_reg
+ if ex.kind==EK_FIELD&&((ei.rk==RK_SLICE_PTR&&ei.r1==0)||(ei.rk==RK_SLICE_LEN&&ei.r1==NO)):
+  lid=sm.einfo[ex.a].r1;ptr=ei.rk==RK_SLICE_PTR
+  if bk_util.is_local(sm,ex.a,lid)&&x64_sroa.is_sp_param(g,lid):
+   return g.loc_reg[if ptr: g.sp_ptr[lid] else: g.sp_len[lid]]
  0
 
 _fl_bits(s str, is32 bool) uint { f = consts.parse_f64(s); if is32 { f3 = f as f32; trust { load(&f3 as *word) as uint } } else: trust { load(&f as *uint) } }
