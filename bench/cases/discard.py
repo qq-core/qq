@@ -151,6 +151,11 @@ main() uses alloc state:
     _check("discard_use", "f() uses state:\n use x=Leaf{1}\n _=x\n", "err:E123"),
     _check("discard_deferred", "f() uses state:\n x=Leaf{1}\n defer x.close()\n _=x\n", "err:E123"),
     _check("discard_invalid", "struct Bad: n uint\nBad.close() uint: n\nf(): _=Bad{1}\n", "err:E116"),
+    Case("m3b_projection_unused_global", "temporal", "run", "trap:0x01", """struct Item: n uint
+Item.close(): assert(n==0)
+mut saved=Item{7}.n
+main(): _=0
+""", profiles=ALL_RT_INTERP_PROFILES, check_flags=("--warn-leaks",), selfhost_strict=True),
     _trials("scalar", [
         ("record(maybe(ok)?.n+3)", 814),
         ("n=fresh().n\n record(n+3)", 1414),

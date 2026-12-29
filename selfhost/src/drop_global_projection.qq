@@ -39,6 +39,8 @@ _cleanup(fc *chk.FnCtx,base uint) uses alloc mem io:
  if cf==NO: return
  tuple_chk.apply_close(fc,cf,ex.file,ex.line,ex.col,false)
  fc.sm.drops.set_pending(root,cf)
+ gi=fc.last_glob;fc.sm.drops.global_cleanup.grow_zeros(gi+1)
+ fc.sm.drops.global_cleanup[gi]=true
 
 pkg finish(fc *chk.FnCtx) uses alloc mem io:
  fc.sm.drops.in_global_init=false

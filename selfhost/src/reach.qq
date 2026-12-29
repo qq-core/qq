@@ -229,7 +229,8 @@ _walk_e(w *Walk, id uint) bool:
 
 startup(sm const *Sema,gi uint) bool:
  id=sm.globals[gi].val
- id!=NO && has_call(sm.ctx,id)
+ cleanups=&sm.drops.global_cleanup
+ id!=NO&&(gi<cleanups.len&&(*cleanups)[gi]||has_call(sm.ctx,id))
 
 _run_walk(sm *Sema, entry uint, is_test bool, fl, gl, cl *Vec<bool>,
  roots ?const *Vec<uint>, callbacks ?*Vec<uint>, include_tests bool,refs ?*Vec<uint>, usage ?*Usage, lint_paths bool) uses alloc:
