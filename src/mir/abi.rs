@@ -5,7 +5,6 @@ use crate::check::{Builtin, ExprRes};
 use crate::mir::lower::{Cleanup, Lowerer, Val, VarLoc};
 use crate::mir::{BasicBlock, BlockId, Inst, Local, MBinOp, MUnOp, TRAP_ENS, TRAP_UNHANDLED_ERR, Term};
 use crate::types::{Layout, MAX_TYPE_BYTES, Ty, TyId};
-use std::collections::HashMap;
 
 impl Lowerer<'_> {
     pub(super) fn new_local(&mut self) -> Local {
@@ -166,12 +165,8 @@ impl Lowerer<'_> {
         }
     }
 
-    pub(super) fn lookup_var(&self, name: &str) -> Option<VarLoc> {
-        self.scopes.iter().rev().find_map(|s| s.get(name).copied())
-    }
-
     pub(super) fn bind_var(&mut self, name: &str, ty: TyId) -> VarLoc {
-        if let Some(existing) = self.scopes.last().and_then(|s| s.get(name).copied())
+        if let Some(existing) = self.scopes.last().and_then(|s| s.bindings.get(name).copied())
             && existing.ty() == ty
         {
             return existing;
@@ -181,7 +176,7 @@ impl Lowerer<'_> {
 
     pub(super) fn bind_var_shadow(&mut self, name: &str, ty: TyId) -> VarLoc {
         let loc = self.alloc_var_loc(ty, self.addr_taken.contains(name));
-        self.scopes.last_mut().unwrap().insert(name.to_string(), loc);
+        self.scopes.last_mut().unwrap().bindings.insert(name.to_string(), loc);
         loc
     }
 
@@ -349,7 +344,7 @@ impl Lowerer<'_> {
     pub(super) fn register_defer(&mut self, sid: StmtId) {
         // Later declarations can shadow these bindings. Keep their locations, not a copy of their values.
         self.cleanups.push(Cleanup::Defer(sid, self.scopes.len()));
-        self.scopes.push(HashMap::new());
+        self.push_defer_scope();
     }
 
     pub(super) fn finish_scope(&mut self, cleanup_depth: usize) {
@@ -413,6 +408,10 @@ impl Lowerer<'_> {
         }
     }
 
+    pub(super) fn checks_postconditions(&self) -> bool {
+        !self.ens.is_empty() && !self.in_cleanup && !(self.release && self.unchecked)
+    }
+
     pub(super) fn emit_return_ok(&mut self, val: Option<Val>) {
         if self.terminated {
             return;
@@ -427,8 +426,8 @@ impl Lowerer<'_> {
             self.store_val(sret, v, ret_ty);
         }
         let mut result_slot = None;
-        if !(self.release && self.unchecked) && !self.ens.is_empty() && !self.in_cleanup {
-            self.scopes.push(HashMap::new());
+        if self.checks_postconditions() {
+            self.push_postcondition_scope();
             if let Some(sc) = saved {
                 // A postcondition may update the returned value through &ret.
                 let loc = if self.addr_taken.contains("ret") {
@@ -439,12 +438,12 @@ impl Lowerer<'_> {
                 } else {
                     VarLoc::Reg(sc, ret_ty)
                 };
-                self.scopes.last_mut().unwrap().insert("ret".into(), loc);
+                self.scopes.last_mut().unwrap().bindings.insert("ret".into(), loc);
             } else if let Some(sret) = self.sret_local {
-                self.scopes.last_mut().unwrap().insert("ret".into(), VarLoc::AddrRef(sret, ret_ty));
+                self.scopes.last_mut().unwrap().bindings.insert("ret".into(), VarLoc::AddrRef(sret, ret_ty));
             }
             let depth = self.cleanups.len();
-            if let Some(&loc) = self.scopes.last().unwrap().get("ret") {
+            if let Some(&loc) = self.scopes.last().unwrap().bindings.get("ret") {
                 self.bind_drop(crate::check::implicit::Binding::Post(self.sig.id), loc);
             }
             let guarded = self.cleanups.len() > depth;

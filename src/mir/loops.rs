@@ -2,7 +2,6 @@ use crate::ast::{Arena, Expr, ExprId, StmtId, visit::Visit};
 use crate::mir::lower::{LoopTarget, Lowerer, TailDest, Val};
 use crate::mir::{BlockId, Inst, MBinOp, TRAP_INV, Term};
 use crate::types::TyId;
-use std::collections::HashMap;
 
 // In indexed loops, `_` is readable. Avoid loading discarded elements.
 struct LoopRead<'a> {
@@ -42,7 +41,7 @@ impl Lowerer<'_> {
     fn lower_loop_body(&mut self, body_bb: BlockId, cont_bb: BlockId, exit_bb: BlockId, invs: &[ExprId], filter: Option<ExprId>, body: &[StmtId], setup: impl FnOnce(&mut Self)) {
         self.switch_to(body_bb);
         let cd = self.cleanups.len();
-        self.scopes.push(HashMap::new());
+        self.push_scope();
         setup(self);
         if let Some(fl) = filter {
             let run_bb = self.new_block();
@@ -94,7 +93,7 @@ impl Lowerer<'_> {
         let Some(sv) = self.lower_expr_ok(start).and_then(|v| self.coerce_ok(v, st, var_ty)) else { return };
         let Some(ev) = self.lower_expr_ok(end).and_then(|v| self.coerce_ok(v, et, var_ty)) else { return };
 
-        self.scopes.push(HashMap::new());
+        self.push_scope();
         let ivar = self.bind_var_shadow(var, var_ty);
         self.write_var(ivar, sv, var_ty);
         let end_loc = self.copy_local(ev.as_scalar());

@@ -9,7 +9,7 @@ impl Lowerer<'_> {
     pub(super) fn with_field_addr(&mut self, name: &str, record: StructId, index: usize) -> Option<Local> {
         let loc = if self.sig.with_param_index(name, record, &self.c.types).is_some() {
             // Use the parameter's storage so an assignment can still change its value.
-            self.scopes.first()?.get(name).copied()
+            self.scopes.first()?.bindings.get(name).copied()
         } else { self.lookup_var(name) }?;
         let base = self.struct_base_ptr(loc);
         Some(self.field_addr(base, record, index))

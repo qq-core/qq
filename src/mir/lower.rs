@@ -1,3 +1,6 @@
+mod scope;
+
+use self::scope::Scope;
 use crate::ast::{Expr, ExprId, GuardAction, Stmt, StmtId};
 use crate::check::{Checked, FnSig};
 use crate::mir::{BasicBlock, BlockId, Inst, Local, MirFn, MirProgram, TRAP_REQ, Term, fn_is_fallible, fn_uses_sret};
@@ -123,7 +126,7 @@ pub(super) struct Lowerer<'a> {
     none_exit: Option<BlockId>,
     pub(super) self_local: Option<Local>,
     pub(super) addr_taken: HashSet<String>,
-    pub(super) scopes: Vec<HashMap<String, VarLoc>>,
+    pub(super) scopes: Vec<Scope>,
     pub(super) cleanups: Vec<Cleanup>,
     pub(super) drop_flags: HashMap<usize, Local>,
     pub(super) pending_cleanups: Vec<Cleanup>,
@@ -155,7 +158,7 @@ impl<'a> Lowerer<'a> {
             cur: BlockId(0), terminated: false, params: Vec::new(), sret_local: None, none_exit: None,
             payload_dst: Vec::new(), payload_scratch: HashMap::new(), invalid_payload: false, self_local: None,
             drop_flags: HashMap::new(),
-            addr_taken, scopes: vec![HashMap::new()], cleanups: Vec::new(), pending_cleanups: Vec::new(),
+            addr_taken, scopes: vec![Scope::function()], cleanups: Vec::new(), pending_cleanups: Vec::new(),
             in_cleanup: false, cleanup_base: 0, cleanup_end: 0, loops: Vec::new(), fallible: fn_is_fallible(sig),
         }
     }
@@ -164,7 +167,7 @@ impl<'a> Lowerer<'a> {
         let dst = self.sret_local.expect("optional return slot");
         let inner = self.c.types.unwrap_opt(self.sig.ret).expect("optional return type");
         // Share absent returns only when no postcondition or pending cleanup can run.
-        if value.is_none() && self.cleanups.is_empty() && !self.in_cleanup && (self.release || self.ens.is_empty()) {
+        if value.is_none() && self.cleanups.is_empty() && !self.in_cleanup && !self.checks_postconditions() {
             if let Some(bb) = self.none_exit { self.jump(bb); return; }
             let bb = self.new_block();
             self.none_exit = Some(bb);
@@ -210,7 +213,7 @@ impl<'a> Lowerer<'a> {
             }
             VarLoc::Slot(slot, ty)
         };
-        self.scopes[0].insert(name.to_string(), loc);
+        self.scopes[0].bindings.insert(name.to_string(), loc);
     }
 
     pub(super) fn finish_fn(self, name: String, returns_val: bool) -> Result<MirFn, String> {
@@ -399,15 +402,7 @@ fn lower_fn(ctx: &LowerCtx<'_>, sig: &FnSig, reqs: &[ExprId], ens: &[ExprId], bo
 
     let want_ret = sig.ret != checked.types.void;
     if !l.terminated {
-        if want_ret { l.lower_tail(body, TailDest::Return(sig.ret)); }
-        else {
-            if sig.params.iter().any(|p| p.2) { l.scopes.push(HashMap::new()); }
-            l.lower_stmts(body);
-        }
-    }
-    if !l.terminated {
-        let z = want_ret.then(|| l.zero_val(sig.ret));
-        l.emit_return_ok(z);
+        l.lower_function_body(body, want_ret);
     }
 
     let name = if sig.is_test {

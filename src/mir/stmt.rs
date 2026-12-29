@@ -5,7 +5,6 @@ use crate::check::{ExprRes, implicit::Binding};
 use crate::mir::lower::{Cleanup, Lowerer, TailDest, Val, VarLoc};
 use crate::mir::{Inst, Local, MBinOp, Term};
 use crate::types::{Ty, TyId};
-use std::collections::HashMap;
 
 impl Lowerer<'_> {
     pub(super) fn lower_stmts(&mut self, stmts: &[StmtId]) {
@@ -17,12 +16,31 @@ impl Lowerer<'_> {
         }
     }
 
+    pub(super) fn lower_function_body(&mut self, stmts: &[StmtId], returns_value: bool) {
+        if returns_value || self.sig.params.iter().any(|p| p.2) { self.push_body_scope(); }
+        let ret = self.sig.ret;
+        if returns_value {
+            self.lower_block_tail(stmts, TailDest::Return(ret));
+        } else {
+            self.lower_stmts(stmts);
+        }
+        if !self.terminated {
+            // A default return still evaluates ens in the body scope before running defers.
+            let result = returns_value.then(|| self.zero_val(ret));
+            self.emit_return_ok(result);
+        }
+    }
+
     pub(super) fn lower_tail(&mut self, stmts: &[StmtId], dest: TailDest) {
-        self.scopes.push(HashMap::new());
+        self.push_scope();
         let cd = self.cleanups.len();
+        self.lower_block_tail(stmts, dest);
+        self.finish_scope(cd);
+    }
+
+    fn lower_block_tail(&mut self, stmts: &[StmtId], dest: TailDest) {
         let Some((&last, body)) = stmts.split_last() else {
             if let TailDest::Store(rv) = dest { self.zero_var(rv); }
-            self.finish_scope(cd);
             return;
         };
         self.lower_stmts(body);
@@ -48,13 +66,13 @@ impl Lowerer<'_> {
                     if !matches!(dest, TailDest::None) && !else_body.is_empty() =>
                 {
                     let bind = cond_bind.as_deref().map(|n| (n, self.c.stmt_var_ty.get(&last).copied()));
-                    self.lower_if(bind, *cond, then_body, elifs, else_body, dest);
+                    self.lower_nested_tail(dest, |l, d| l.lower_if(bind, *cond, then_body, elifs, else_body, d));
                 }
                 Stmt::Match { scrut, arms } if !matches!(dest, TailDest::None) => {
-                    self.lower_match(*scrut, arms, dest);
+                    self.lower_nested_tail(dest, |l, d| l.lower_match(*scrut, arms, d));
                 }
                 Stmt::Trust { body, .. } if !matches!(dest, TailDest::None) => {
-                    self.lower_tail(body, dest);
+                    self.lower_nested_tail(dest, |l, d| l.lower_tail(body, d));
                 }
                 _ => {
                     self.lower_stmt(last);
@@ -64,7 +82,17 @@ impl Lowerer<'_> {
                 }
             }
         }
-        self.finish_scope(cd);
+    }
+
+    fn lower_nested_tail(&mut self, dest: TailDest, lower: impl FnOnce(&mut Self, TailDest)) {
+        let TailDest::Return(ret) = dest else { lower(self, dest); return };
+        // A nested block finishes its cleanups before its value becomes the function result.
+        let result = self.alloc_var_loc(ret, false);
+        lower(self, TailDest::Store(result));
+        if !self.terminated {
+            let value = self.read_var(result);
+            self.emit_return_ok(Some(value));
+        }
     }
 
     pub(super) fn lower_stmt(&mut self, sid: StmtId) {

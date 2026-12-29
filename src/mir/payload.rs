@@ -91,7 +91,7 @@ impl Lowerer<'_> {
             if let VarLoc::Slot(off, _) = loc { self.payload_scratch.insert(key, off); }
             loc
         };
-        if let Some((_, name)) = arm { self.scopes.last_mut().unwrap().insert(name.to_owned(), loc); }
+        if let Some((_, name)) = arm { self.scopes.last_mut().unwrap().bindings.insert(name.to_owned(), loc); }
         loc
     }
 

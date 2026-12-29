@@ -2,7 +2,6 @@ use crate::ast::{BinOp, Expr, ExprId, MatchArm, Pattern, StmtId, UnOp};
 use crate::mir::lower::{Lowerer, TailDest, Val};
 use crate::mir::{BlockId, Local, MBinOp, Term};
 use crate::types::{EnumId, Ty, TyId};
-use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 pub(super) enum Scrut {
@@ -32,7 +31,7 @@ impl Lowerer<'_> {
             let (then_bb, next_bb) = (self.new_block(), self.new_block());
             let Some(bound) = self.lower_cond_or_bind(bind.is_some(), bcond, then_bb, next_bb) else { reached_else = false; break; };
             self.switch_to(then_bb);
-            self.scopes.push(HashMap::new());
+            self.push_scope();
             let cd = self.cleanups.len();
             if let Some((bval, bty)) = bound {
                 self.bind_cond_var(bcond, bind, bval, bty);
@@ -99,7 +98,7 @@ impl Lowerer<'_> {
             self.switch_to(next_bb);
             let (arm_bb, fall_bb) = (self.new_block(), self.new_block());
             had_wild |= matches!(arm.pat, Pattern::Wild);
-            self.scopes.push(HashMap::new());
+            self.push_scope();
             self.emit_pat_branch(scrut, &arm.pat, arm_bb, fall_bb, key);
             self.switch_to(arm_bb);
             let cd = self.cleanups.len();

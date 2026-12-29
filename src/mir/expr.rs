@@ -429,7 +429,7 @@ impl Lowerer<'_> {
             if arm.tags.is_empty() { rem.clear(); } else { rem.retain(|t| !arm.tags.contains(t)); }
             let cd = self.cleanups.len();
             if let Some(b) = &arm.bind {
-                self.scopes.push(std::collections::HashMap::new());
+                self.push_scope();
                 if arm.is_payload {
                     let ty = arm.tags.first().and_then(|tag| self.c.expr_err.get(&inner)?.payload(tag));
                     self.bind_payload((id, ai), b, ty, &error);

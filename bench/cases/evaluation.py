@@ -171,6 +171,88 @@ main(): _=wrap(none,0)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
     Case(
+        "postcondition_scope_before_defer", "temporal", "run", "pass",
+        """stamp(out *uint, digit uint) bool:
+ *out=*out*10+digit
+ true
+checked_stamp(out *uint, digit uint, reject bool) bool!stop:
+ _=stamp(out,digit)
+ if reject: fail stop
+ true
+read(out *uint, seed uint, probe ?uint, reject bool) uint!stop ens checked_stamp(out,seen,reject)?:
+ defer: _=stamp(out,3)
+ seen=seed
+ if seen=probe:
+  defer: _=stamp(out,seen)
+  return seen
+ seen
+main() uses panic:
+ order uint=0
+ assert((read(&order,5,7,false) !stop: 99)==7 && order==573)
+ order=0
+ assert((read(&order,5,7,true) !stop: 99)==99 && order==573)
+ order=0
+ assert((read(&order,5,none,false) !stop: 99)==5 && order==53)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
+        "postcondition_default_exit", "temporal", "run", "pass",
+        """stamp(out *uint, digit uint) bool:
+ *out=*out*10+digit
+ true
+read(out *uint, selector uint, seed uint) uint ens stamp(out,digit):
+ defer: _=stamp(out,3)
+ digit=seed
+ match selector:
+  1: 9
+main() uses panic:
+ matched uint=0
+ defaulted uint=0
+ assert(read(&matched,1,5)==9 && matched==53)
+ assert(read(&defaulted,2,5)==0 && defaulted==53)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
+        "postcondition_nested_tail_scope", "temporal", "run", "pass",
+        """stamp(out *uint, digit uint) bool:
+ *out=*out*10+digit
+ true
+read(out *uint, selector uint, seed uint) uint ens stamp(out,digit):
+ defer: _=stamp(out,3)
+ digit=seed
+ if selector<4:
+  defer: _=stamp(out,4)
+  match selector:
+   1: 9
+   3: return 7
+ else:
+  6
+main() uses panic:
+ matched uint=0
+ defaulted uint=0
+ explicit uint=0
+ assert(read(&matched,1,5)==9 && matched==453)
+ assert(read(&defaulted,2,5)==0 && defaulted==453)
+ assert(read(&explicit,3,5)==7 && explicit==543)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
+        "optional_postcondition_shadowed_exit", "temporal", "run", "pass",
+        """record(out *uint, value uint) bool:
+ *out=value
+ true
+pick(out *uint, value uint, candidate ?uint) ?uint ens record(out,value):
+ if value=candidate: return none
+ return none
+main() uses panic:
+ first uint=0
+ second uint=0
+ _=pick(&first,5,7)
+ _=pick(&second,5,none)
+ assert(first==5 && second==5)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
         "checked_index_raw_pointer", "spatial", "check", "err:E116",
         "read(p *byte, i uint) ?byte uses mem: p?[i]\n",
         must_contain=("checked indexing requires a length",), selfhost_strict=True,
