@@ -15,7 +15,15 @@ test "WebSocket TCP timeout preserves a split frame from the HTTP upgrade":
  reader ws_io.Reader
  reader.prime("\x81\x03he")?
  timeout=false
- _=reader.read_tcp(&session,&client,net.deadline_after(3)?) !timeout {timeout=true;sessions.Event{}} !_: trap()
+ _=reader.read_tcp(&session,&client,0) !timeout {timeout=true;sessions.Event{}} !_: trap()
+ assert(timeout&&reader.buffered()==4&&client.open&&!client.nonblock)
+ // Move the split frame into the session before testing the second timeout.
+ client.set_nonblock(true)?
+ step,event=reader.poll_tcp(&session,&client,net.deadline_after(2000)?)?
+ client.set_nonblock(false)?
+ assert(event==none&&step.state==async.PENDING_IO_TIMER&&step.events==net.POLL_IN)
+ timeout=false
+ _=reader.read_tcp(&session,&client,0) !timeout {timeout=true;sessions.Event{}} !_: trap()
  assert(timeout&&reader.buffered()==0&&client.open&&!client.nonblock)
  assert(server.write_str("y\x89\x01Q\x82\x02hi")?==8)
  end=net.deadline_after(2000)?
