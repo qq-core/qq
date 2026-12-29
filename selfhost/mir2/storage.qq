@@ -103,6 +103,34 @@ Storage.optional(element uint) ?uint uses alloc:
  _layouts.push(Layout{kind=OPTIONAL =element zeroable=true})
  id
 
+/// A borrowed record may expose only some members. Store the source keys
+/// after the field span so they cannot be mistaken for MIR types.
+Storage.borrowed_record(fields,hidden const []uint) ?uint uses alloc:
+ if fields.len!=hidden.len: return none
+ partial=false
+ for i,ty in fields:
+  if ty==VOID:
+   if hidden[i]==0||hidden[i]==~0: return none
+   partial=true
+   continue
+  if hidden[i]!=0: return none
+  if !_member_type(ty):
+   member=lookup(ty) else: return none
+   if member.kind!=POINTER: return none
+ if !partial: return none
+ id=AGGREGATE_BASE+_layouts.len
+ members=_add_fields(fields)
+ _fields.extend_slice(hidden)
+ _layouts.push(Layout{kind=RECEIVER fields=members})
+ id
+
+Storage.opaque_field(tag,ordinal uint) ?uint:
+ l=lookup(tag) else: return none
+ if l.kind!=RECEIVER||ordinal>=l.fields.count: return none
+ i=l.fields.first+ordinal
+ if _fields[i]!=VOID: return none
+ _fields[i+l.fields.count]
+
 /// Register a checked nonfallible function type with value operands and a scalar or void result.
 Storage.function_type(params const []uint,result uint) ?uint uses alloc:
  if result!=VOID&&!numeric_or_bool_type(result): return none

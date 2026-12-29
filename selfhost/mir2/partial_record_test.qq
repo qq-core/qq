@@ -1,0 +1,50 @@
+import ir.*
+import storage: Storage,AGGREGATE_BASE
+import types: VOID,U8,U64,PTR
+import signatures: SHARED,MUTABLE
+import verify
+
+test "a borrowed record keeps inaccessible source types separate from visible MIR fields":
+ use l=Storage{}
+ inner=l.record([U8])??0
+ pointer=l.pointer_member(U8)??0
+ assert(l.borrowed_record([VOID],[])==none&&l.borrowed_record([U64],[0])==none)
+ for key in [0 as uint,~0]: assert(l.borrowed_record([VOID],[key])==none)
+ for ty in [PTR as uint,~0]: assert(l.borrowed_record([ty,VOID],[0,inner])==none)
+ assert(l.borrowed_record([U64,VOID],[inner,inner])==none)
+ before=l.record([pointer,U64])??0
+ partial=l.borrowed_record([VOID,pointer,inner,VOID],[inner,0,0,U64])??0
+ assert(partial==AGGREGATE_BASE+3&&l.field(partial,2)==inner)
+ assert(l.opaque_field(partial,0)==inner&&l.opaque_field(partial,3)==(U64 as uint))
+ assert(l.opaque_field(partial,1)==none&&l.opaque_field(partial,~0)==none)
+ assert(l.opaque_field(before,0)==none&&l.opaque_field(inner,0)==none)
+ assert(l.record([partial])==none&&l.array(partial,2)==none&&l.optional(partial)==none)
+ assert(l.borrowed_record([partial,VOID],[0,pointer])==none)
+
+test "a hidden member rejects every field type including its source key":
+ use l=Storage{}
+ key=U64 as uint
+ owner=l.borrowed_record([U64,VOID],[0,key])??0
+ use s=signatures.new(1)
+ assert(owner!=0&&s.define_borrows(0,[owner],[MUTABLE],VOID))
+ use m=Mir{}
+ b=m.start([])
+ arg=m.arg_place(0,owner)
+ field=m.place(PLACE_FIELD,Place{ty=U64 formal=true base=arg},SourceLoc{})
+ value=m.add(Inst{op=LOAD ty=U64 x=field})
+ store=m.add(Inst{op=STORE x=field y=value})
+ m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&s,0,&l)==none)
+ s.param_modes[0]=SHARED
+ refusal=verify.check_body(&m,&s,0,&l) else:
+  assert(false)
+  return
+ assert(refusal.at==store)
+ at=m.code[field].x
+ m.places[at].item=1
+ for ty in [key,owner,VOID,PTR,~0]:
+  m.places[at].ty=ty
+  bad=verify.check_body(&m,&s,0,&l) else:
+   assert(false)
+   return
+  assert(bad.at==field)
