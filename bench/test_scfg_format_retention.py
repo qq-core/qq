@@ -145,15 +145,18 @@ def main():
                 nested.mkdir()
                 (nested / "mem.qq").write_text(NAMESAKE)
             first, second = (check(binary, path, std=std) for binary in binaries)
-            assert first == second, (name, first, second)
+            if first != second:
+                raise AssertionError((name, first, second))
             actual, other, rows = first
-            assert actual == Counter(wanted) and not other, (name, wanted, actual, rows)
+            if actual != Counter(wanted) or other:
+                raise AssertionError((name, wanted, actual, rows))
             for item in rows:
                 row = json.loads(item)
-                if row["code"] == "E122":
-                    assert row["msg"].startswith("callee may retain formatted argument"), (name, row)
-                else:
-                    assert row["msg"] == MESSAGES[row["code"]], (name, row)
+                code, message = row["code"], row["msg"]
+                matches = (message.startswith("callee may retain formatted argument") if code == "E122"
+                           else message == MESSAGES[code])
+                if not matches:
+                    raise AssertionError((name, row))
     print(f"Both compilers passed {count} formatted argument checks")
 
 
