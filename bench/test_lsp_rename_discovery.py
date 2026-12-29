@@ -319,6 +319,36 @@ def check_alias_rename(qq, temp):
     require(helper.read_bytes() == declaration.encode(), "rename modified the declaration on disk")
 
 
+def check_rootless_linked_roots(qq, temp):
+    if os.name == "nt":
+        return
+    physical = temp / "physical"
+    physical.mkdir(parents=True)
+    linked = temp / "linked"
+    linked.symlink_to(physical, target_is_directory=True)
+    sources = {
+        "helper.qq": "lookup() uint: 2\n",
+        "closed.qq": "import helper\nread() uint: helper.lookup()\n",
+    }
+    for name, text in sources.items():
+        (physical / name).write_text(text, encoding="utf-8")
+    for directory, empty in ((physical, False), (linked, False), (linked, True)):
+        params = {"capabilities": RENAME_CAPABILITIES}
+        if empty:
+            params["workspaceFolders"] = []
+        files = {(directory / name).as_uri(): text for name, text in sources.items()}
+        target = (directory / "helper.qq").as_uri()
+        versions = dict.fromkeys(files)
+        versions[target] = 7
+        expected = {uri: text.replace("lookup", "replacement") for uri, text in files.items()}
+        with _rename_session(qq, temp / "cache", params, b"", cwd=physical) as client:
+            require(not client.edit("Open", files[target], 7, target), target)
+            reply = _rename(client, files[target], "lookup", "replacement", target)
+            require(_apply_rename_plan(reply, files, versions) == expected, (target, empty, reply))
+    require(all((physical / name).read_bytes() == text.encode() for name, text in sources.items()),
+            "rename modified source files on disk")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -329,6 +359,7 @@ def main():
         check(qq, root / "cache")
         check_linked_roots(qq, root)
         check_alias_rename(qq, root / "aliases")
+        check_rootless_linked_roots(qq, root / "rootless")
     print("LSP discovery keeps callers and client paths within the selected workspace")
 
 

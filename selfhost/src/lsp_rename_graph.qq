@@ -92,10 +92,7 @@ pkg discovery_roots(active str,workspace const *Vec<Buf>,win bool,
  names=pool.pool_new()
  mf=load.discover_manifest(&names,dir,win)
  if mf.err.len>0 { *problem="cannot discover the project source directory";return false}
- path=if mf.found: mf.src_dir else: dir
- if fs.path_kind(path)!=fs.PK_DIR:
-  *problem="workspace root is not a local directory";return false
- _add_root(out,path,problem)
+ _add_root(out,if mf.found: mf.src_dir else: dir,problem)
 
 pkg present(path,disk str,folders const []Root) Buf uses alloc:
  for i..folders.len:
