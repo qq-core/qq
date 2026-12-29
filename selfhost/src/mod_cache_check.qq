@@ -198,9 +198,8 @@ pkg Checked.check(sp *Pool,plan const *query_cache.Plan,
   live.sm.tids.clear()
   if _replay(plan,sp,key,native): return
   parser.recover(live.sm.ctx)
-  fresh=serve_inc.new_live(live.sm.ctx)
-  live.close()
-  live=fresh
+  live.clear_inc()
+  live.sm.reset()
  live.sm.library_mode=lib
  if key.len==0:
   chk.check_into(&live.sm,warn,free,sl,limit)
