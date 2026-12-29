@@ -25,6 +25,8 @@ _binary(m const *Mir,b Block,v Inst,id uint) bool:
 
 _call(m const *Mir,b Block,v Inst,id uint,table const *Signatures,layouts ?const *Storage,
  initialized const []uint,modes const []byte,block uint,orders ?const *Orders) bool:
+ if v.op==VIEW_CALL:
+  return v.ty==VOID&&verify_call.result(m,b,v.y,id,table,layouts,false,initialized,modes,block,orders,view=v.x)!=none
  result=verify_call.result(m,b,v.x,id,table,layouts,false,initialized,modes,block,orders) else: return false
  scalar=scalar_type(result)
  v.ty==scalar&&v.y==(if scalar==VOID: result else: 0)
@@ -51,18 +53,18 @@ _instruction(m const *Mir,b Block,v Inst,id uint,table ?const *Signatures,layout
   FNEG: v.y==0&&floating(v.ty)&&prior_type(m,b,v.x,id)==v.ty
   FLOAT_CAST: v.y==0&&_float_cast(prior_type(m,b,v.x,id),v.ty)
   OPT_NONE,OPT_SOME: _option(m,b,v,id,layouts)
-  CALL:
+  CALL,VIEW_CALL:
    if signatures=table: _call(m,b,v,id,signatures,layouts,initialized,modes,block,orders) else: false
   FN_REF: verify_call.reference(v,table,layouts)
   CALL_INDIRECT: verify_call.indirect(m,b,v,id,layouts)
   _: _binary(m,b,v,id)
 
-_needs_location(v Inst) bool: v.op in REM,CALL,CALL_INDIRECT,PLACE_INDEX,VIEW_RANGE||(v.op==DIV&&!floating(v.ty))
+_needs_location(v Inst) bool: v.op in REM,CALL,VIEW_CALL,CALL_INDIRECT,PLACE_INDEX,VIEW_RANGE||(v.op==DIV&&!floating(v.ty))
 
 // Entry starts with no initialized slots. Stores extend the facts and every
 // edge justifies the target's witnesses. Replay needs no fixed point.
 _blocks(m const *Mir,params const []uint=[],modes const []byte=[],
- table ?const *Signatures=none,layouts ?const *Storage=none,orders ?const *Orders=none) ?Failure uses alloc:
+ table ?const *Signatures=none,layouts ?const *Storage=none,orders ?const *Orders=none,view_from ?uint=none) ?Failure uses alloc:
  use initialized=vec.zeros<uint>(m.slots.len)
  for id,b in m.blocks:
   stamp=id+1
@@ -79,7 +81,7 @@ _blocks(m const *Mir,params const []uint=[],modes const []byte=[],
      return Failure{=issue block=id at=k}
    elif !_instruction(m,b,v,k,table,layouts,id,initialized[..],modes,orders):
     return Failure{issue=Issue.instruction block=id at=k}
-  if error=term(m,b,id,initialized[..],modes,table,layouts,orders): return error
+  if error=term(m,b,id,initialized[..],modes,table,layouts,orders,view_from): return error
  reachable(m)
 
 /// Check an immutable body immediately before code generation.
@@ -123,19 +125,19 @@ check_body(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage
  params=table.param_types[a..a+decl.params.count]
  modes=table.param_modes[a..a+decl.params.count]
  if error=_declaration(m,params,decl.result,layouts,decl.fallible,modes): return error
- _replay(m,params,modes,table,layouts,orders)
+ _replay(m,params,modes,table,layouts,orders,decl.view_from)
 
 /// Check initialization code with a void, nonfallible ABI and no formals.
 check_startup(m const *Mir,table const *Signatures,layouts ?const *Storage=none,
  orders ?const *Orders=none) ?Failure uses alloc:
  if error=shape(m,layouts): return error
  if error=_declaration(m,[],VOID,layouts): return error
- _replay(m,[],[],table,layouts,orders)
+ _replay(m,[],[],table,layouts,orders,none)
 
 _replay(m const *Mir,params const []uint,modes const []byte,table const *Signatures,
- layouts ?const *Storage,orders ?const *Orders) ?Failure uses alloc:
+ layouts ?const *Storage,orders ?const *Orders,view_from ?uint) ?Failure uses alloc:
  // Call checks match exact indices to cited rows. Accept only after replaying those rows on every edge.
- if failure=_blocks(m,params,modes,table,layouts,orders): return failure
+ if failure=_blocks(m,params,modes,table,layouts,orders,view_from): return failure
  if proof=orders:
   if failure=proof.replay(m):
    at=if failure.issue in OrderIssue.edge,OrderIssue.step: failure.arm else: failure.fact

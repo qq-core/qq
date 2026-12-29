@@ -1,0 +1,90 @@
+import ir.*
+import types: U8,U64,VOID,PTR
+import storage: Storage
+import signatures: new,VIEW_SHARED,VIEW_MUTABLE,BY_VALUE
+import verify
+import liveness
+
+_at() SourceLoc: SourceLoc{file=1 line=9 col=5}
+
+test "a shared result names the same formal on each return":
+ use s=new(1)
+ assert(!s.define_borrows(0,[U8],[VIEW_SHARED],VOID,view_from=1))
+ assert(!s.define_borrows(0,[U8],[VIEW_MUTABLE],VOID,view_from=0))
+ assert(!s.define_borrows(0,[PTR],[VIEW_SHARED],VOID,view_from=0))
+ assert(!s.define_borrows(0,[U8],[VIEW_SHARED],VOID,fallible=true,view_from=0))
+ assert(s.define_borrows(0,[U8,U8],[VIEW_SHARED,VIEW_SHARED],VOID,view_from=0))
+ use m=Mir{}
+ entry=m.start([])
+ src=m.view(VIEW_ARG,View{element=U8 formal=true read_only=true})
+ m.finish(entry,Term{kind=RET_VIEW value=src})
+ assert(verify.check_body(&m,&s,0)==none)
+ m.blocks[entry].term.kind=RET
+ assert(verify.check_body(&m,&s,0)!=none)
+ m.blocks[entry].term.kind=RET_VIEW
+ m.views[0].root=1
+ assert(verify.check_body(&m,&s,0)!=none)
+ s.entries[0].view_from=1
+ assert(verify.check_body(&m,&s,0)==none)
+ s.entries[0].view_from=~0
+ assert(verify.check_body(&m,&s,0)!=none)
+
+test "forwarded descriptors follow the actual operand after argument ordering":
+ use s=new(2)
+ assert(s.define_borrows(0,[U64,U8,U8],[BY_VALUE,VIEW_SHARED,VIEW_SHARED],VOID,view_from=1))
+ assert(s.define_borrows(1,[U8,U8],[VIEW_SHARED,VIEW_SHARED],VOID,view_from=1))
+ use m=Mir{}
+ b=m.start([U64])
+ left=m.view(VIEW_ARG,View{root=1 element=U8 formal=true read_only=true})
+ right=m.view(VIEW_ARG,View{root=2 element=U8 formal=true read_only=true})
+ end=m.add(Inst{op=VIEW_LEN ty=U64 x=left})
+ part=m.view(VIEW_RANGE,View{root=1 element=U8 base=left hi=end formal=true read_only=true},_at())
+ d=View{root=1 element=U8 base=part formal=true read_only=true}
+ result=m.view_call(1,[right,part],d,_at(),[1,0])
+ n=m.add(Inst{op=VIEW_LEN ty=U64 x=result})
+ narrowed=m.view(VIEW_RANGE,View{root=1 element=U8 base=result hi=n formal=true read_only=true},_at())
+ m.finish(b,Term{kind=RET_VIEW value=narrowed})
+ assert(verify.check_body(&m,&s,0)==none)
+ use life=liveness.measure(&m) else:
+  assert(false)
+  return
+ assert(life[0].first_call==result&&life[part].last==result&&life[narrowed].last==m.code.len)
+ index=m.code[result].x
+ m.views[index].base=left
+ assert(verify.check_body(&m,&s,0)!=none)
+ m.views[index]=d
+ m.views[index].read_only=false
+ assert(verify.check_body(&m,&s,0)!=none)
+ m.views[index]=d
+ m.calls[0].borrows.count=1
+ assert(verify.check_body(&m,&s,0)!=none)
+ m.calls[0].borrows.count=2
+ _=m.call(1,VOID,[right,part],_at(),borrow_order=[1,0])
+ assert(verify.check_body(&m,&s,0)!=none)
+
+test "a local array can back an immediate read but cannot supply a returned view":
+ use storage=Storage{}
+ ty=storage.array(U8,4) else:
+  assert(false)
+  return
+ use s=new(2)
+ assert(s.define_borrows(0,[U8],[VIEW_SHARED],U64))
+ assert(s.define_borrows(1,[U8],[VIEW_SHARED],VOID,view_from=0))
+ use m=Mir{result=U64}
+ slot=m.slot(ty)
+ b=m.start([])
+ base=m.root(slot)
+ _=m.add(Inst{op=ZERO x=base})
+ lo=m.add(Inst{op=LIT ty=U64})
+ hi=m.add(Inst{op=LIT ty=U64 x=4})
+ input=m.view(VIEW_RANGE,View{root=slot element=U8 =base =lo =hi read_only=true},_at())
+ result=m.view_call(1,[input],View{root=slot element=U8 base=input read_only=true},_at(),[0])
+ n=m.add(Inst{op=VIEW_LEN ty=U64 x=result})
+ m.finish(b,Term{kind=RET value=n})
+ assert(verify.check_body(&m,&s,0,&storage)==none)
+ assert(s.define_borrows(0,[U8],[VIEW_SHARED],VOID,view_from=0))
+ m.result=VOID
+ m.finish(b,Term{kind=RET_VIEW value=result})
+ assert(verify.check_body(&m,&s,0,&storage)!=none)
+ m.views[m.code[result].x].formal=true
+ assert(verify.check_body(&m,&s,0,&storage)!=none)

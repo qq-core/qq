@@ -55,6 +55,8 @@ const VIEW_RANGE byte=36
 const VIEW_LEN byte=37
 const FN_REF byte=38
 const CALL_INDIRECT byte=39
+/// A direct call producing a shared descriptor. The operands index views and calls.
+const VIEW_CALL byte=40
 
 const RET byte=1
 const JUMP byte=2
@@ -64,6 +66,7 @@ const SWITCH byte=5
 const INVOKE byte=6
 const RET_ERROR byte=7
 const OPT_BRANCH byte=8
+const RET_VIEW byte=9
 
 const TRAP_ASSERT uint=0x01
 const TRAP_EXPLICIT uint=0x04
@@ -159,7 +162,7 @@ pkg prior_place(m const *Mir,b Block,id,limit uint) ?Place:
 pkg prior_view(m const *Mir,b Block,id,limit uint) ?View:
  if !earlier(b,id,limit): return none
  v=m.code[id]
- if !(v.op in VIEW_ARG,VIEW_RANGE)||v.x>=m.views.len: return none
+ if !(v.op in VIEW_ARG,VIEW_RANGE,VIEW_CALL)||v.x>=m.views.len: return none
  m.views[v.x]
 
 pkg prior_type(m const *Mir,b Block,id,limit uint) byte:
@@ -226,6 +229,14 @@ Mir.call(callee,result uint,values const []uint,loc SourceLoc,
  ty=scalar_type(result)
  agg=if ty==VOID: result else: 0
  add(Inst{op=CALL =ty x=record y=agg =loc})
+
+/// The result names its source operand in base, after ordering arguments by ABI position.
+Mir.view_call(callee uint,values const []uint,result View,loc SourceLoc,
+ borrow_order const []uint,borrow_fact ?uint=none) uint uses alloc:
+ record=_record_call(callee,values,borrow_order,borrow_fact)
+ index=views.len
+ views.push(result)
+ add(Inst{op=VIEW_CALL x=index y=record =loc})
 
 /// Refer to an internal declaration with its checked function type.
 Mir.function_ref(ty,callee uint,loc SourceLoc=SourceLoc{}) uint uses alloc:

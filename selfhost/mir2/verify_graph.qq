@@ -42,12 +42,16 @@ pkg shape(m const *Mir,layouts ?const *Storage) ?Failure:
 
 _empty(e Edge) bool: e.target==0&&e.first==0&&e.count==0
 
-_term_fields(m const *Mir,b Block) bool:
+_term_fields(m const *Mir,b Block,view_from ?uint) bool:
  t=b.term
  if t.kind!=SWITCH&&(t.cases.first!=0||t.cases.count!=0): return false
  match t.kind:
-  RET:
+  RET,RET_VIEW:
    if !_empty(t.yes)||!_empty(t.no): return false
+   if source=view_from:
+    d=prior_view(m,b,t.value,b.end) else: return false
+    return t.kind==RET_VIEW&&d.formal&&d.read_only&&d.root==source
+   if t.kind==RET_VIEW: return false
    if m.result==VOID: t.value==0 else: prior_abi_type(m,b,t.value,b.end)==m.result
   RET_ERROR: m.fallible&&_empty(t.yes)&&_empty(t.no)&&prior_type(m,b,t.value,b.end)==ERROR_TAG
   INVOKE,OPT_BRANCH: true
@@ -100,11 +104,11 @@ _success_type(m const *Mir,b Block,table ?const *Signatures,layouts ?const *Stor
  VOID
 
 pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byte,
- table ?const *Signatures,layouts ?const *Storage,orders ?const *Orders) ?Failure:
+ table ?const *Signatures,layouts ?const *Storage,orders ?const *Orders,view_from ?uint) ?Failure:
  t=b.term
  if !location_valid(t.loc)||((t.kind in TRAP,INVOKE)&&t.loc.line==0):
   return Failure{issue=Issue.location block=id at=b.end}
- if !_term_fields(m,b): return Failure{issue=Issue.terminator block=id}
+ if !_term_fields(m,b,view_from): return Failure{issue=Issue.terminator block=id}
  if t.kind==SWITCH:
   if error=_switch_cases(m,b,id): return error
  result=_success_type(m,b,table,layouts,initialized,modes,id,orders) else:

@@ -39,6 +39,7 @@ _reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint) bool:
    life[view.base].last=id
    life[view.lo].last=id
    life[view.hi].last=id
+  VIEW_CALL: _reads_call(m,v.y,life,id)
   CALL,CALL_INDIRECT: _reads_call(m,v.x,life,id,indirect=v.op==CALL_INDIRECT)
   OPT_SOME:
    storage=layouts else: return false
@@ -50,7 +51,7 @@ _reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint) bool:
 _reads_term(m const *Mir,b Block,life []Lifetime) bool:
  t=b.term
  if t.kind==INVOKE: _reads_call(m,t.value,life,b.end)
- elif t.kind in BRANCH,SWITCH,RET_ERROR,OPT_BRANCH||(t.kind==RET&&m.result!=VOID):
+ elif t.kind in BRANCH,SWITCH,RET_ERROR,RET_VIEW,OPT_BRANCH||(t.kind==RET&&m.result!=VOID):
   life[t.value].last=b.end
  elif !(t.kind in JUMP,TRAP,RET): return false
  for arm in 0..successor_count(t):
@@ -58,7 +59,7 @@ _reads_term(m const *Mir,b Block,life []Lifetime) bool:
   _read_args(m,Span{first=edge.first count=edge.count},life,b.end,after_call=t.kind==INVOKE)
  true
 
-_clobber(op byte) bool: op in CALL,CALL_INDIRECT
+_clobber(op byte) bool: op in CALL,VIEW_CALL,CALL_INDIRECT
 
 /// Read a body and layouts that have passed verification together. Edge reads
 /// belong to the source block, and destination parameters start new lifetimes.

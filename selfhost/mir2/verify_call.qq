@@ -78,8 +78,15 @@ _borrows(m const *Mir,b Block,c Call,limit uint,table const *Signatures,s Signat
   prev_mode=mode
  used_fact==(c.borrow_fact!=none)
 
+_returned_view(m const *Mir,b Block,c Call,limit uint,source,index uint) bool:
+ if index>=m.views.len: return false
+ id=m.args[c.args.first+source]
+ arg=prior_view(m,b,id,limit) else: return false
+ d=m.views[index]
+ d.read_only&&d.base==id&&d.lo==0&&d.hi==0&&d.formal==arg.formal&&d.root==arg.root&&d.element==arg.element
+
 pkg result(m const *Mir,b Block,record,limit uint,table const *Signatures,layouts ?const *Storage,
- fallible bool,initialized const []uint,caller_modes const []byte,block uint,orders ?const *Orders,output_slot ?uint=none) ?uint:
+ fallible bool,initialized const []uint,caller_modes const []byte,block uint,orders ?const *Orders,output_slot ?uint=none,view ?uint=none) ?uint:
  if record>=m.calls.len: return none
  c=m.calls[record]
  s=table.lookup_call(c.callee) else: return none
@@ -94,6 +101,10 @@ pkg result(m const *Mir,b Block,record,limit uint,table const *Signatures,layout
    if ty==VOID||ty!=table.param_types[formal]: return none
   else: borrowed+=1
  if !_borrows(m,b,c,limit,table,s,initialized,caller_modes,block,borrowed,orders,output_slot): return none
+ if source=s.view_from:
+  index=view else: return none
+  if !_returned_view(m,b,c,limit,source,index): return none
+ elif view!=none: return none
  s.result
 
 pkg reference(v Inst,table ?const *Signatures,layouts ?const *Storage) bool:
