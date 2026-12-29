@@ -244,11 +244,10 @@ pkg verify_projects(sp *Pool,root str,projects const []str,pins const *Vec<pkg_l
  // A workspace has at least one member and the full list was checked.
  in_workspace=projects.len>1
  for project in projects:
-  mark=sp.mark()
+  use scratch=pool_new()
   lock=VerifiedLock{=root =project =pins =found =in_workspace =snapshots}
   issue=""
-  if !_verify_project_links(sp,lock,&issue) { *err=issue;return false}
-  sp.rewind(mark)
+  if !_verify_project_links(&scratch,lock,&issue) { *err=sp.dup(issue);return false}
  true
 
 // Follow the source loader's manifest walk before resolving a linked directory.

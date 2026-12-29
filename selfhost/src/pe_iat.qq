@@ -136,6 +136,7 @@ Plan._bind_searched(sm *tys.Sema,p Providers,slots *Vec<Slot>,inputs const *pkg_
   calls.push(pe_direct.Binding{name=n slot=i dll=ast.NO})
  if calls.len==0: return
  sp=&sm.ctx.sp
+ use scratch=pool.pool_new()
  use scanned=vec.zeros<bool>(dlls.len)
  for group..2:
   libs=if group==0: inputs.requested[..] else: inputs.libs[..]
@@ -144,8 +145,8 @@ Plan._bind_searched(sm *tys.Sema,p Providers,slots *Vec<Slot>,inputs const *pkg_
    if d<=_CRT||d==p.legacy||d==p.shell||scanned[d]: continue
    if _sqlite(dlls[d].stem): continue
    scanned[d]=true
-   err=pe_direct.bind(sp,inputs.dll_dirs[..],lib,d,calls[..])
-   if err.len>0: return
+   issue=pe_direct.bind(&scratch,inputs.dll_dirs[..],lib,d,calls[..])
+   if issue.len>0 {err=sp.dup(issue);return}
  for call in calls:
   err=call.issue(sp)
   if err.len>0: return
