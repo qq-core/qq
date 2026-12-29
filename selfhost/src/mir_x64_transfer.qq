@@ -109,7 +109,7 @@ _literals(m const *Mir,fid,size,target uint,receiver ?mir_bridge_tail.ReceiverOf
  for i in n..b.end: if m.code[i].op!=LIT: return none
  use p=mir_alloc.allocate(m,if stack: n else: 7,transfer=true) else return none
  if (stack&&p.regs!=n)||p.slots!=0||!mir_locations.valid(m,&p,transfer=true): return none
- use out=Out{}
+ use out=Out{core={a={last_patch=0}}}
  if stack:
   for i in n..b.end: out.stack_literal(p.steps[i].dst,m.code[i].x)
   for mv in p.moves: out.stack_copy(mv,n)
@@ -136,14 +136,14 @@ _sequence(sm const *tys.Sema,fid,size uint,targets const []uint) ?Body uses allo
   if r.site>=targets.len||r.arg!=0||r.off==0||r.off>0x7fffffff: return none
   e=m.blocks[r.site].term.yes
   if e.target!=r.site+1||e.count==0||e.first>=m.args.len||m.args[e.first]!=r.src: return none
- use out=Out{offsets=offsets[..]}
+ use out=Out{core={a={last_patch=0}} offsets=offsets[..]}
  if !mir_x64.transfer_sequence(&out,sm,&m,targets)||out.applied!=offsets.len: return none
  out.finish(fid,size)
 
 pkg select(sm const *tys.Sema,fid,size uint,fixes const []Fix) ?Body uses alloc:
  f=sm.fns[fid]
  if fixes.len==0||fixes[0].kind!=FX_FN||fixes.len!=f.body_n: return none
- use out=Out{}
+ use out=Out{core={a={last_patch=0}}}
  if fixes.len==1:
   target=fixes[0].a
   args=f.par_n+(f.recv!=ast.NO) as uint
