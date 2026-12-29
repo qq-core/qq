@@ -1,4 +1,5 @@
 import verify_mc_rv64_state.*
+import verify_mc_rv64_join: rv_join_state
 
 test "RV64 float arithmetic preserves scalar spills only with two known inputs":
  s=RvState{sp=-32}

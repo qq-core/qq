@@ -1,4 +1,5 @@
 import verify_mc_rv64_state.*
+import verify_mc_rv64_join: rv_join_state
 import verify_mc_rv64_call
 
 test "a call preserves incoming values only in callee-saved registers":

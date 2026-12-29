@@ -1,4 +1,5 @@
 import verify_mc_rv64_state.*
+import verify_mc_rv64_join: rv_join_state
 import verify_mc_rv64_index as bounds
 
 test "a masked address has a store interval but cannot become an unchecked index":

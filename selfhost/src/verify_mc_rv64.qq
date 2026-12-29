@@ -2,6 +2,7 @@
 /// Decodes instruction fields locally and never imports backend encoder logic.
 import verify_mc_a64: McVerifyRes
 import verify_mc_rv64_state.*
+import verify_mc_rv64_join: rv_join_state
 import verify_mc_rv64_call
 import verify_mc_rv64_index as bounds
 
