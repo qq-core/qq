@@ -252,8 +252,9 @@ fn update_indirect(
                 if !retains && check_body {
                     retains = match inputs {
                         CallbackInputs::Fields => captures || !projection_reader(c, fid),
-                        CallbackInputs::Text if !captures => capture_retains(c, fid, None)
-                            && !projection_reader(c, fid) && !record_reader::forwarded(c, facts, fid),
+                        CallbackInputs::Text => capture_retains(c, fid, None)
+                            && (captures || !projection_reader(c, fid))
+                            && !record_reader::compare(c, facts, fid, captures),
                         _ => captures && capture_retains(c, fid, None),
                     };
                 }

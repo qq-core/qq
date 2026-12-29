@@ -116,26 +116,31 @@ fn independent_value(c: &Checked, ty: TyId) -> bool {
         && (scalar(c, ty) || safety_util::is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new()))
 }
 
-// A record read starts at a visible formal. Skip the environment in a thunk.
-fn input_field(c: &Checked, (fid, first): (FnId, usize), id: ExprId, base: ExprId, name: &str) -> bool {
+// Literal environments and leading table arguments are separate from the record inputs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reader { Literal, Helper, Table }
+
+type Inputs = (FnId, Reader);
+
+fn input_field(c: &Checked, (fid, kind): Inputs, id: ExprId, base: ExprId, name: &str) -> bool {
     let Some(ExprRes::FieldAccess(sid, i)) = c.expr_res.get(&id) else { return false };
     let Some(ExprRes::Local(local)) = c.expr_res.get(&base) else { return false };
     let f = &c.fns[fid.0 as usize];
     let ty = c.ty_of(base);
     let inner = match *c.types.get(ty) {
         Ty::Ptr { is_const: true, inner } => inner,
-        Ty::Struct(_) if first == 0 => ty,
+        Ty::Struct(_) if kind != Reader::Literal => ty,
         _ => return false,
     };
     matches!(c.program.arena.get_expr(base).0, Expr::Ident(_))
-        && f.params.iter().skip(first).any(|p| &p.0 == local && p.1 == ty)
+        && f.params.iter().skip(usize::from(kind != Reader::Helper)).any(|p| &p.0 == local && p.1 == ty)
         && matches!(c.types.get(inner), Ty::Struct(s) if s == sid)
         && c.types.structs[sid.0 as usize].fields.get(*i).is_some_and(|x| x.name == name && x.ty == c.ty_of(id))
 }
 
 // A scalar result alone does not rule out an encoded address. Inspect only
 // value expressions in the checked body, before call summaries have converged.
-fn text_operand(c: &Checked, id: ExprId, depth: u8, inputs: Option<(FnId, usize)>) -> bool {
+fn text_operand(c: &Checked, id: ExprId, depth: u8, inputs: Option<Inputs>) -> bool {
     let ty = c.ty_of(id);
     if depth == 0 || ty != c.types.str_ && !scalar(c, ty) { return false; }
     let read = |e| text_operand(c, e, depth - 1, inputs);
@@ -173,13 +178,17 @@ fn scalar(c: &Checked, ty: TyId) -> bool {
 
 // A callback type can permit effects that this literal never uses. Specialize
 // only a direct wrapper with no other statements, captures or implicit calls.
-fn reader_body(c: &Checked, fid: FnId) -> Option<ExprId> {
+fn reader_stmts(c: &Checked, fid: FnId) -> Option<&[StmtId]> {
     let f = c.fns.get(fid.0 as usize)?;
     if f.recv.is_some() || f.recv_enum.is_some() || f.has_trust || f.has_arena_trust
         || f.fallible || !f.errs.is_empty() || !scalar(c, f.ret) { return None; }
     let (key, _, reqs, ensures, body) = c.fn_bodies.get(fid.0 as usize)?;
     if *key != fid || !reqs.is_empty() || !ensures.is_empty() { return None; }
-    let [stmt] = body.as_slice() else { return None };
+    Some(body)
+}
+
+fn reader_body(c: &Checked, fid: FnId) -> Option<ExprId> {
+    let [stmt] = reader_stmts(c, fid)? else { return None };
     match *c.program.arena.get_stmt(*stmt).0 {
         crate::ast::Stmt::Expr(e) | crate::ast::Stmt::Return(Some(e)) => Some(e),
         _ => None,
@@ -257,7 +266,7 @@ fn reader_call(c: &Checked, callee: ExprId) -> Option<&crate::check::FnSig> {
 pub(super) fn projection_reader(c: &Checked, fid: FnId) -> bool {
     let Some(e) = reader_body(c, fid) else { return false };
     if c.fns[fid.0 as usize].effective_effects().0 != 0 { return false; }
-    let read = |id| text_operand(c, id, 24, Some((fid, 1)));
+    let read = |id| text_operand(c, id, 24, Some((fid, Reader::Literal)));
     let Expr::Call { callee, args, .. } = c.program.arena.get_expr(e).0 else { return read(e) };
     reader_call(c, *callee).is_some_and(|f| f.params.len() == args.len()) && args.iter().all(|a| read(a.value))
 }

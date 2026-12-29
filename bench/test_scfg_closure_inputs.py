@@ -193,6 +193,44 @@ read() int: visit(|a,b| order(*a,*b))
         yield Case(f"forwarded_{name}", "temporal", "check", "pass" if accepted else "err:E122", text), site, True
 
 
+def table_reads():
+    header = """import std/vec
+import std/str
+mut count=0
+struct Entry: title str
+struct Table: items vec.Vec<Entry>
+struct Row: name str,rank uint
+visit(cb Fn(const *Row,const *Row) int) int:
+ bytes byte[1]=[65]
+ a=Row{bytes as str,0}
+ b=Row{"x",1}
+ cb(&a,&b)
+"""
+    helper = """order(t const *Table,a,b Row) int:
+ if a.rank!=b.rank: return str.cmp(t.items[a.rank].title,t.items[b.rank].title)
+ str.cmp(a.name,b.name)
+"""
+    read = "read(t const *Table) int: visit(|a,b| order(t,*a,*b))\n"
+    literal = """read(t const *Table) int:
+ visit(|a,b| { c=str.cmp(a.name,b.name); if c!=0: c else: str.cmp(t.items[a.rank].title,t.items[b.rank].title) })
+"""
+    save = "save(dst *str) int: visit(|a,b| { *dst=a.name; 0 })\n"
+    # Each matching callback must leave the input local, in either declaration order.
+    for name, text, accepted, ordinary in (
+        ("inline", literal, True, True),
+        ("value", helper + read, True, True),
+        ("pointer", helper.replace("a,b Row", "a,b const *Row") + read.replace("*a,*b", "a,b"), True, True),
+        ("mutable", literal.replace("const *Table", "*Table"), False, True),
+        ("default", helper.replace("a,b Row", "a,b Row,n uint=0") + read, False, True),
+        ("address", literal.replace("a.rank", "(&a.name[0]) as uint"), False, True),
+        ("write_first", save + helper + read, False, False),
+        ("write_last", literal + save, False, False),
+    ):
+        site = [] if accepted else [(11, 2)]
+        case = Case(f"table_{name}", "temporal", "check", "pass" if accepted else "err:E122", header + text)
+        yield case, site, ordinary
+
+
 def check(binaries, folder, case, expected, ordinary_pass):
     (folder / "main.qq").write_text(case.code)
     reports, direct = [], []
@@ -231,7 +269,7 @@ def main():
         parser.error("use different compilers")
     # Ordinary safety does not see through a separately captured writer.
     inputs = ((case, site, not site or case.name.endswith("writer")) for case, site in cases())
-    selected = [row for row in (*inputs, *record_reads(), *forwarded_records()) if args.filter in row[0].name]
+    selected = [row for row in (*inputs, *record_reads(), *forwarded_records(), *table_reads()) if args.filter in row[0].name]
     if not selected:
         parser.error("no matching cases")
     with tempfile.TemporaryDirectory(prefix="closure_inputs_") as folder:
