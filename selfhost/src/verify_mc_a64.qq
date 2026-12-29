@@ -24,58 +24,6 @@ _eq_cstr(p const *byte, o, cap uint, want str) bool:
 _bget(bs *Vec<uint>, i uint) bool: (bs[i >> 6] & (1 << (i & 63))) != 0
 _bset(bs *Vec<uint>, i uint): bs[i >> 6] |= 1 << (i & 63)
 
-/// Independent ARMv8-A + FP/NEON/SHA2/CRC32/LSE 32-bit instruction encoding validator.
-_a64_valid(w uint) bool:
- if w == 0 || (w & 0xffff0000) == 0 || w == 0xffffffff: return false
- op0 = (w >> 25) & 15
- if op0 <= 3: return false
- if op0 == 8 || op0 == 9:
-  op1 = (w >> 23) & 7
-  if op1 <= 1: return true
-  if op1 == 2: return true
-  if op1 == 4:
-   sf = w >> 31; n = (w >> 22) & 1; imms = (w >> 10) & 63
-   if sf == 0 && n != 0: return false
-   return if n != 0: imms != 63 else: imms < 62
-  if op1 == 5:
-   opc = (w >> 29) & 3; hw = (w >> 21) & 3; sf = w >> 31
-   return opc != 1 && (sf != 0 || hw < 2)
-  if op1 == 6: return ((w >> 29) & 3) != 3 && ((w >> 22) & 1) == (w >> 31)
-  if op1 == 7: return ((w >> 29) & 3) == 0 && ((w >> 21) & 1) == 0 && ((w >> 22) & 1) == (w >> 31) && ((w >> 31) != 0 || ((w >> 10) & 63) < 32)
-  return false
- if op0 == 10 || op0 == 11:
-  if (w & 0x7c000000) == 0x14000000 || (w & 0xff000010) == 0x54000000: return true
-  if (w & 0x7e000000) == 0x34000000 || (w & 0x7e000000) == 0x36000000: return true
-  if (w & 0xffe0001f) == 0xd4000001: return true
-  if (w & 0xffe0001f) == 0xd4200000: return ((w >> 5) & 0xffff) <= 0xff
-  if (w & 0xfffff01f) == 0xd503201f || (w & 0xfffff09f) == 0xd503309f || (w & 0xfffff0ff) == 0xd503305f || (w & 0xffd00000) == 0xd5100000: return true
-  if (w & 0xfffffc1f) == 0xd61f0000 || (w & 0xfffffc1f) == 0xd63f0000 || (w & 0xfffffc1f) == 0xd65f0000: return true
-  return false
- if op0 == 4 || op0 == 6 || op0 == 12 || op0 == 14:
-  if (w & 0x3f000000) == 0x08000000: return true
-  if (w & 0x3b000000) == 0x18000000: return ((w >> 30) & 3) != 3
-  if (w & 0x3a000000) == 0x28000000: return ((w >> 26) & 1) != 0 || ((w >> 30) & 3) != 3
-  if (w & 0x3b000000) == 0x39000000: return true
-  if (w & 0x3b200000) == 0x38000000: return ((w >> 10) & 3) != 2
-  if (w & 0x3b200c00) == 0x38200800:
-   opt = (w >> 13) & 7
-   return opt == 2 || opt == 3 || opt == 6 || opt == 7
-  if (w & 0x3f200c00) == 0x38200000: return true
-  if (w & 0xbfbf0000) == 0x0c000000 || (w & 0xbfbf0000) == 0x0d000000: return true
-  return false
- if op0 == 5 || op0 == 13:
-  if (w & 0x1f000000) == 0x0a000000 || (w & 0x1f000000) == 0x1b000000: return true
-  if (w & 0x1f200000) == 0x0b000000: return ((w >> 22) & 3) != 3
-  if (w & 0x1fe00000) == 0x0b200000: return ((w >> 10) & 7) <= 4
-  if (w & 0x1fe0fc00) == 0x1a000000 || (w & 0x1fe00400) == 0x1a400000 || (w & 0x1fe00800) == 0x1a800000: return true
-  if (w & 0x5fe00000) == 0x1ac00000 || (w & 0x5fe00000) == 0x5ac00000: return true
-  return false
- // op0 == 7 || op0 == 15: Scalar FP, AdvSIMD, SHA256
- if (w & 0x5f000000) == 0x1e000000: return true
- if (w & 0x9f000000) == 0x0e000000 || (w & 0x9f000000) == 0x0f000000: return true
- if (w & 0xff208c00) == 0x5e000000 || (w & 0xfffffc00) == 0x5e282800 || (w & 0xfffffc00) == 0x5e280800: return true
- (w & 0x5f200000) == 0x5e000000 || (w & 0x5f000000) == 0x5f000000
-
 _cs_gpr_idx(r uint) uint: if r >= 19 && r <= 30: r - 19 else: 32
 _cs_fp_idx(r uint) uint: if r >= 8 && r <= 15: 12 + (r - 8) else: 32
 
@@ -351,7 +299,7 @@ _verify_text(p const *byte, text_off, text_sz, text_va, entry_w, stubs_s, stubs_
  for i..n:
   if _bget(&lit, i): continue
   w = _u32(p, text_off + i * 4)
-  if !_a64_valid(w): return _fail("illegal or unsupported AArch64 instruction encoding", text_off + i * 4)
+  if !verify_a64_decode.valid(w): return _fail("illegal or unsupported AArch64 instruction encoding",text_off+i*4)
   insns++
   if (w & 0x7c000000) == 0x14000000: // B / BL
    t = (i as int) + _sext(w & 0x03ffffff, 26)
