@@ -329,3 +329,39 @@ test "a large optional guard calls its producer exactly once on either exit":
  done=0
  assert(_guard_consume(&calls,&done,true)==42&&calls==1&&done==1)
  assert(_guard_consume(&calls,&done,false)==2&&calls==2&&done==2)
+
+enum GuardMode: pass,stop,other
+const BLOCKED GuardMode=GuardMode.stop
+packed struct GuardPacket: tag byte,src str
+
+mut _visits uint=0
+
+_visit(n uint) uint uses state:
+ _visits++
+ n+7
+
+_count_mode(mode GuardMode,n uint) uint uses state:
+ if BLOCKED==mode: return 0
+ _visit(n)+_visit(n+1)
+
+_count_packet(p *GuardPacket,n uint) uint uses state:
+ if p.src.len!=2: return 0
+ _visit(n)+_visit(n+1)
+
+GuardPacket.count(n uint) uint uses state:
+ if src.len!=2: return 0
+ _visit(n)+_visit(n+1)
+
+test "a named enum constant on the left of a guard keeps its discriminant":
+ _visits=0
+ assert(_count_mode(.stop,2)==0&&_visits==0)
+ assert(_count_mode(.pass,4)==23&&_visits==2)
+ assert(_count_mode(.other,6)==27&&_visits==4)
+
+test "guards read packed string lengths through pointers and receivers":
+ p=GuardPacket{41,"ok"}
+ _visits=0
+ assert(_count_packet(&p,4)==23)
+ assert(p.count(6)==27)
+ p.src="a"
+ assert(_count_packet(&p,4)==0&&p.count(6)==0&&_visits==4)

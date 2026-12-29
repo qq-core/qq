@@ -20,7 +20,7 @@ _pre_val_ok(sm *Sema, f FnInfo, id uint, blid *uint[2], nb, d uint) bool:
  if k == EK_INT || k == EK_CHAR || k == EK_BOOL: return true
  if k == EK_IDENT:
   rk = ei.rk
-  if (rk == RK_CONST && ei.r2 == 0) || (rk == RK_ENUM_VAL && !sm.enums[ei.r1].is_tagged): return true
+  if rk in RK_CONST,RK_ENUM_VAL: return bk_util.const_u64(sm,eid).ok
   if rk == RK_SELF: return f.recv != NO
   if rk == RK_SELF_FIELD: return f.recv != NO && _pre_uoff(sm, et, sm.sfields[sm.structs[ei.r1].f_s + ei.r2].off)
   if rk == RK_LOCAL: return (ei.r1 < f.par_n && is_scalar(sm, sm.fparams[f.par_s + ei.r1].ty)) || _pre_bind_idx(blid, nb, ei.r1) != NO
@@ -31,10 +31,15 @@ _pre_val_ok(sm *Sema, f FnInfo, id uint, blid *uint[2], nb, d uint) bool:
   if ei.rk == RK_SLICE_LEN && ei.r1 != NO: return true
   if (ei.rk == RK_SLICE_LEN && ei.r1 == NO) || (ei.rk == RK_SLICE_PTR && ei.r1 == 0):
    ae = sm.ctx.exprs[ex.a]; aei = sm.einfo[ex.a]
-   if ae.kind == EK_IDENT && aei.rk == RK_SELF_FIELD && f.recv != NO: return sm.sfields[sm.structs[aei.r1].f_s + aei.r2].off + 8 <= 32760
-   if ae.kind == EK_IDENT && aei.rk == RK_LOCAL && aei.r1 < f.par_n && sm.tys[aei.ty].kind != K_PTR: return true
-   if ae.kind == EK_FIELD && aei.rk == RK_FIELD && aei.r3 != 0: return sm.sfields[sm.structs[aei.r1].f_s + aei.r2].off + 8 <= 32760 && _pre_val_ok(sm, f, ae.a, blid, nb, d)
-   return false
+   if ae.kind==EK_IDENT&&aei.rk==RK_LOCAL&&aei.r1<f.par_n&&sm.tys[aei.ty].kind!=K_PTR: return true
+   if ae.kind==EK_IDENT&&aei.rk==RK_SELF_FIELD:
+    if f.recv==NO: return false
+   elif ae.kind==EK_FIELD&&aei.rk==RK_FIELD&&aei.r3!=0:
+    if !_pre_val_ok(sm,f,ae.a,blid,nb,d): return false
+   else: return false
+   // Both words of a packed slice must be addressable by scaled 64-bit loads.
+   off=sm.sfields[sm.structs[aei.r1].f_s+aei.r2].off
+   return _pre_uoff(sm,T_U64,off+8)
   if ei.rk == RK_FIELD:
    fc = a64_opt4.fold_field(sm, eid)
    if fc.kind == 1 && f.recv != NO: return _pre_uoff(sm, et, fc.off)
@@ -82,11 +87,11 @@ _pre_ld_uoff(g *AGen, rd, rn, off, ty uint) uses alloc:
 _pre_eval(g *AGen, f FnInfo, id uint, blid *uint[2], nb, rd uint) uint uses alloc:
  sm = g.sm; eid = _pre_unwrap(sm, id); ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; et = ei.ty; k = ex.kind
  bs = if f.recv != NO: 1 else: 0
- if k == EK_INT || k == EK_CHAR || (k == EK_IDENT && ei.rk == RK_CONST):
-  c = a64_opt.const_u64(sm, eid); g.a.mov_imm64(rd, c.v); return rd
+ if k==EK_INT||k==EK_CHAR||(k==EK_IDENT&&(ei.rk in RK_CONST,RK_ENUM_VAL)):
+  g.a.mov_imm64(rd,bk_util.const_u64(sm,eid).v)
+  return rd
  if k == EK_BOOL { g.a.movz(rd, if ex.flag: 1 else: 0, 0); return rd }
  if k == EK_IDENT:
-  if ei.rk == RK_ENUM_VAL { g.a.mov_imm64(rd, ei.r2); return rd }
   if ei.rk == RK_SELF: return 0
   if ei.rk == RK_SELF_FIELD { _pre_ld_uoff(g, rd, 0, sm.sfields[sm.structs[ei.r1].f_s + ei.r2].off, et); return rd }
   if ei.rk == RK_LOCAL:
