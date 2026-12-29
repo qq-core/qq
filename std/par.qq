@@ -481,11 +481,11 @@ test "par transfers a joined result to a scoped worker and closes an unclaimed r
   _unclaimed=go(_prepare_add,_PrepareAdd{amount.clone(),total.clone()})?
  assert(amount.strong_count()==1&&total.strong_count()==1&&total.get()==5)
 
+struct _DropCount: count Shared<sync.Atomic>,xs vec.Vec<uint>
+_DropCount.close() uses alloc sync {_=count.as_ref().inc();count.close();xs.close()}
 test "Locked.close is idempotent and does not double-drop":
- lk=locked(vec.new<uint>())
- if true:
-  g=lk.lock()
-  g.as_mut().push(7)
- a=(&lk) as uint;b=a
- trust { (a as *Locked<vec.Vec<uint>>).close()}
- trust { (b as *Locked<vec.Vec<uint>>).close()}
+ n=shared(sync.atomic(0));lk=locked(_DropCount{count=n.clone() xs=vec.new<uint>()})
+ if true {g=lk.lock();g.as_mut().xs.push(7)}
+ a=(&lk) as uint;trust { (a as *Locked<_DropCount>).close()}
+ assert(n.as_ref().load()==1&&n.strong_count()==1)
+ lk.close();assert(n.as_ref().load()==1)

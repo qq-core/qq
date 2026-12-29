@@ -101,11 +101,12 @@ test "Box scalar, ZST, large struct, replace, set, take, and close":
  v=b.take()
  assert(v==123)
  b.close()
- // Runtime idempotency of close on already-closed Box.
+ // A close through the address must leave the owner disarmed.
  b2=new(5 as int)
- ra=(&b2) as uint;rb=ra
- trust { (ra as *Box<int>).close()}
- trust { (rb as *Box<int>).close()}
+ addr=(&b2) as uint
+ trust { (addr as *Box<int>).close()}
+ assert((b2._p as uint)==0)
+ b2.close()
 
  bz=new(_BZst{})
  _=bz.as_ref()
