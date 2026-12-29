@@ -22,6 +22,9 @@ pkg finish_closes(w *SumWalk) uses alloc:
   // The receiver binding is immutable. Ordinary parameters need a separate stability proof.
   if (slot==0&&has_receiver(w))||scfg_sum_stability.stable(w.sm,w.fid,slot): w.cur.must_close|=1<<slot
   low&=low-1
+ // An implicit receiver has no operand from which to build a conditional close edge.
+ if (w.cur.close_p&1)!=0&&(w.cur.must_close&1)==0&&has_receiver(w)&&!is_close_fn(w.sm.fns[w.fid]):
+  _add(w,ScfgClosePath{slot=0})
  for i in closed.high.start..closed.high.end:
   slot=w.origins[i].slot
   if scfg_sum_stability.stable(w.sm,w.fid,slot): w.sum.slots.record(&w.cur.wide,slot,SLOT_MUST_CLOSE)
@@ -238,16 +241,21 @@ pkg close_path_effect(w *SumWalk, eid uint, source, invoked SumMask, arg uint, d
  k=sm.ctx.exprs[eid].kind;ptr=ty<sm.tys.len&&sm.tys[ty].kind==K_PTR
  // An inline owner closes in place when selected through a caller's pointer.
  if !ptr&&(k!=EK_FIELD||!is_owns_ty(sm,ty)): return closed
- // An alias or a projected field cannot prove that the whole receiver closed.
- if definite&&(source.b&1)!=0&&is_receiver_ident(w,eid): closed.low=1
  callback=0
  if invoked.b!=0 && invoked.b<(1<<63) && (invoked.b & (invoked.b-1))==0:
   callback=ctz(invoked.b)
+ if callback==0: arg=0
  slots=slot_iter(source.b,source.a,source.high)
  while src=slots.next(&w.origins):
   slot=src.slot; f=sm.fns[w.fid]
-  if slot==0 || slot>f.par_n || (src.flags & SLOT_ARENA)!=0: continue
-  formal=sm.fparams[f.par_s+slot-1].ty;path=store_path(w,eid,slot)
+  if slot>f.par_n||(src.flags & SLOT_ARENA)!=0: continue
+  // Only a pointer anchored to the receiver itself can alias its whole storage.
+  formal=ty
+  if slot!=0: formal=sm.fparams[f.par_s+slot-1].ty
+  elif !is_receiver_ident(w,eid):
+   if (source.sa & (1<<63))==0||!ptr||f.recv==NO: continue
+   if (if f.recv>=RECV_ENUM: sm.enum_of(ty)!=f.recv-RECV_ENUM else: sm.struct_of(ty)!=f.recv): continue
+  path=store_path(w,eid,slot)
   if !ptr&&(!sm.is_ptr(formal)||path==0): continue
   if path==0 && definite:
    if slot<63: closed.low|=1<<slot
@@ -263,6 +271,10 @@ pkg close_path_effect(w *SumWalk, eid uint, source, invoked SumMask, arg uint, d
   if path==NO:
    // A joined pointer can select any incoming owner without closing all of them.
    if formal!=ty||!(k in EK_IDENT,EK_IF,EK_MATCH,EK_TRUST,EK_COALESCE,EK_CATCH): continue
+   // Callers forward whole-slot effects via close_p. Keep callback selection on the edge.
+   if invoked.b==0:
+    w.cur.close_p|=slot_bit(slot)
+    if slot>=63: w.sum.slots.record(&w.cur.wide,slot,SLOT_CLOSE)
    path=0
   _add(w,ScfgClosePath{=slot path callback arg})
  closed

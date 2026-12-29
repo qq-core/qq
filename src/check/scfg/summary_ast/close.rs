@@ -149,6 +149,12 @@ impl Walk<'_> {
             }
             low &= low - 1;
         }
+        // An implicit receiver has no operand from which to build a conditional close edge.
+        if self.cur.close_p & 1 != 0 && self.cur.must_close & 1 == 0 && self.receiver()
+            && !super::super::summary::is_close(self.sig)
+        {
+            add(self.sum, self.fid, ClosePath { slot: 0, path: 0, callback: 0, arg: 0 });
+        }
         for &(slot, _) in self.origins.get(closed.high) {
             if stability::stable(self, slot as usize) { self.sum.slots.record(&mut self.cur, slot, MUST_CLOSE); }
         }
@@ -182,13 +188,17 @@ impl Walk<'_> {
         let pointer = matches!(self.c.types.get(ty), Ty::Ptr { .. });
         // An inline owner closes in place when selected through a caller's pointer.
         if !(pointer || matches!(expr, Expr::Field { .. }) && self.facts.owns(ty)) { return closed; }
-        // An alias or a projected field cannot prove that the whole receiver closed.
-        if definite && source.0 & 1 != 0 && self.receiver_ident(id) { closed.receiver(); }
         let callback = if invoked.0.is_power_of_two() && invoked.0 < 1 << 63 { invoked.0.trailing_zeros() } else { 0 };
+        let arg = if callback == 0 { 0 } else { arg };
         let mut wide = None;
         for (slot, arena) in self.origins.slots(source.0, source.1, source.5) {
-            if arena || slot == 0 || slot as usize > self.sig.params.len() { continue; }
-            let formal = self.sig.params[slot as usize - 1].1;
+            if arena || slot as usize > self.sig.params.len() { continue; }
+            // Only a pointer anchored to the receiver itself can alias its whole storage.
+            let formal = if slot != 0 { self.sig.params[slot as usize - 1].1 }
+                else if self.receiver_ident(id) || source.3 & (1 << 63) != 0
+                    && (self.sig.recv.is_some_and(|s| self.c.types.struct_id_of(ty) == Some((s, true)))
+                        || self.sig.recv_enum.is_some_and(|e| self.c.types.enum_id_of(ty) == Some((e, true)))) { ty }
+                else { continue };
             let mut path = self.store_path(id, slot);
             if !pointer && (!matches!(self.c.types.get(formal), Ty::Ptr { .. }) || path == 0) { continue; }
             if path == 0 && definite {
@@ -208,6 +218,11 @@ impl Walk<'_> {
                 // A joined pointer can select any incoming owner without closing all of them.
                 if formal != ty || !matches!(expr, Expr::Ident(_) | Expr::IfExpr { .. } | Expr::MatchExpr { .. }
                     | Expr::Trust { .. } | Expr::Coalesce { .. } | Expr::Catch { .. }) { continue; }
+                // Callers forward whole-slot effects via close_p. Keep callback selection on the edge.
+                if invoked.0 == 0 {
+                    self.cur.close_p |= super::super::ir::slot_bit(slot as usize);
+                    if slot >= 63 { self.sum.slots.record(&mut self.cur, slot, CLOSE); }
+                }
                 path = 0;
             }
             add(self.sum, self.fid, ClosePath { slot, path, callback, arg });

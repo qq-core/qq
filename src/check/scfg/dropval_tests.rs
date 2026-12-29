@@ -122,3 +122,45 @@ fn generic_cleanup_methods_keep_receiver_close_summaries() {
     assert!(!cfg.failed && out.converged && !out.widened);
     assert!(out.diags.iter().any(|d| d.kind == solve::DIAG_CLOSED), "{:?}", out.diags);
 }
+
+#[test]
+fn forwarded_pointer_aliases_keep_possible_closes_on_the_selected_slots() {
+    let padding = (0..62).map(|i| format!("n{i}")).collect::<Vec<_>>().join(",");
+    let source = format!("struct Item: n uint\nItem.close(): n=0\n\
+        release(p *Item): p.close()\n\
+        Item.finish(other *Item) {{ self *Item=other; self.close() }}\n\
+        Item.pick(other *Item,flag bool): release(if flag {{ self }} else {{ other }})\n\
+        Item.relay(other *Item,flag bool): pick(other,flag)\n\
+        wide({padding} uint,a,b *Item) {{ q=b; q.close() }}\n\
+        wrap(p,q *Item): p.finish(q)\n\
+        swap(p,q *Item): wide({}q,p)\n\
+        closed(p *Item) uint {{ x=Item{{1}}; wrap(p,&x); x.n }}\n\
+        live(p *Item) uint {{ x=Item{{1}}; wrap(&x,p); x.n }}\n", "0,".repeat(62));
+    let (c, sm) = checked(&source);
+    let facts = Facts::new(&c);
+    let sum = summary::build_summaries(&c, &sm, &facts);
+    assert!(sum.converged);
+    let function = |name: &str| c.fns.iter().find(|f| f.name == name).unwrap();
+    for (name, slots) in [
+        ("finish", &[1][..]), ("wrap", &[2]), ("pick", &[0, 1]), ("relay", &[0, 1]), ("wide", &[64]), ("swap", &[1]),
+    ] {
+        let sig = function(name);
+        let fid = sig.id.0;
+        for slot in 0..=sig.params.len() {
+            let expected = slots.contains(&(slot as u32));
+            let edges = &sum.close_paths[fid as usize];
+            assert_eq!(sum.slot_facts(sum.fns[fid as usize], slot).close_p, expected, "{name} slot {slot}");
+            assert_eq!(edges.iter().any(|e| e.slot == slot as u32 && e.path == 0 && e.callback == 0), expected, "{name} {edges:?}");
+            assert!(!sum.must_close(fid, slot as u32), "{name} slot {slot}");
+        }
+    }
+    for name in ["closed", "live"] {
+        let sig = function(name);
+        let body = &c.fn_bodies.iter().find(|body| body.0 == sig.id).unwrap().4;
+        let cfg = lower_fn(&c, &sm, &facts, sig, body);
+        let out = solve::solve_cfg(&c, &cfg, &sum, &facts);
+        assert!(!cfg.failed && out.converged && !out.widened);
+        if name == "closed" { assert!(out.diags.iter().any(|d| d.kind == solve::DIAG_CLOSED), "{:?}", out.diags); }
+        else { assert!(out.diags.is_empty(), "{:?}", out.diags); }
+    }
+}
