@@ -18,6 +18,44 @@ f():
     ):
         yield "nested_" + name, nested + f" y=2\n see(&x,({expr}))\n", bad
 
+    row = """struct Row: view str,n uint
+write(dst bytes,r Row,k uint) uint:
+ dst[0]=65
+ r.n+k
+bump(dst bytes) uint { dst[0]=66; 0 }
+f(dst bytes,i uint) uint:
+ r=Row{dst[..] as str,7}
+ ids uint[2]=[8,9]
+"""
+    for name, args, bad in (
+        ("local", "dst,r,ids[i-1]", False),
+        ("named", "k=ids[i],r=r,dst=dst", False),
+        ("index_write", "dst,r,ids[bump(dst)]", True),
+        ("index_view", "dst,r,ids[r.view.len]", True),
+    ):
+        yield "copy_array_" + name, row + f" write({args})\n", bad
+    call = " write(dst,r,ids[i])\n"
+    yield "copy_array_observed", row.replace("r.n+k", "r.view.len+k") + call, True
+    yield "copy_array_slice", row + " s=ids[..]\n" + call.replace("ids", "s"), True
+    yield "copy_array_addressed", row + " p=&ids\n" + call, True
+
+    host = """struct Host: data byte[4],tag uint
+struct Row: view str,n uint
+write(dst *Host,r Row,k uint) uint:
+ dst.data[0]=65
+ r.n+k
+f(dst,other *Host,i uint) uint:
+ r=Row{dst.data[..] as str,7}
+ ids uint[2]=[8,9]
+"""
+    for name, setup, expr, bad in (
+        ("field", "p=&dst.tag", "ids[i-1]", False),
+        ("sum", "p=&dst.tag", "i+1", False),
+        ("slot", "p=&dst", "ids[i-1]", True),
+        ("rebind", "p=&(dst as *Host)\n *p=other", "ids[i-1]", True),
+    ):
+        yield "copy_host_" + name, host + f" {setup}\n write(dst,r,{expr})\n", bad
+
     catch = """copy_value_or_fail(a *uint,b const *uint) uint!same:
  saved=*a
  *a=*b

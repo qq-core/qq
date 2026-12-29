@@ -2,6 +2,7 @@
 import ast.*
 import tys.*
 import scfg_ir.*
+import scfg_storage
 import scfg_state.*
 import scfg_sum_util.*
 import scfg_ops
@@ -217,14 +218,19 @@ pkg literal_choice(sm *Sema,sum const *ScfgSum,op ScfgOp,id uint) bool:
   if x.has_bind||!_choice(sm,x.b_s,x.b_n,f.par_n)||!scfg_table.read_expr(sm,x.cond,0,&budget,true): return false
  true
 
-// A direct pointer-field load leaves its target in a separate alias group.
-_copy_operand_field(sm *Sema,cfg const *Scfg,st const *ScfgState,id,copied uint,allow_pointer bool) bool:
- info=sm.einfo[id];base=sm.ctx.exprs[id].a
- if info.rk!=RK_FIELD||info.ty>=sm.tys.len||sm.ctx.exprs[base].kind!=EK_IDENT: return false
- src=sm.einfo[base];ty=src.ty
+// The array and its index must supply a scalar without following a view or writing.
+_copy_projection(sm *Sema,cfg const *Scfg,st const *ScfgState,id,copied uint,allow_pointer bool) bool:
+ info=sm.einfo[id];e=sm.ctx.exprs[id]
+ if info.ty>=sm.tys.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return false
+ src=sm.einfo[e.a];ty=src.ty
  if src.rk!=RK_LOCAL||ty>=sm.tys.len: return false
- if allow_pointer&&sm.tys[info.ty].kind==K_PTR: return sm.struct_of(ty)!=NO
- if !is_scalar_ty(sm,info.ty)||sm.tys[ty].kind!=K_STRUCT: return false
+ if e.kind==EK_INDEX:
+  if e.flag||sm.tys[ty].kind!=K_ARRAY||sm.tys[ty].a!=info.ty||!_copy_value(sm,e.b,0,false): return false
+ else:
+  if info.rk!=RK_FIELD: return false
+  if allow_pointer&&sm.tys[info.ty].kind==K_PTR: return sm.struct_of(ty)!=NO
+  if sm.tys[ty].kind!=K_STRUCT: return false
+ if !is_scalar_ty(sm,info.ty): return false
  root=local_root_key(sm,cfg.fn_id,src.r1)
  if root==copied: return true
  if key_root_kind(root)!=SC_ROOT_LOCAL||is_move_ty(sm,ty)||is_owns_ty(sm,ty)||st.is_addressed(root): return false
@@ -326,7 +332,7 @@ pkg scalar_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  computed=false
  for i..e.ival:
   if sm.fparams[f.par_s+i].has_def: return false
-  if sm.ctx.exprs[sm.ctx.cargs[e.d+i].val].kind in EK_ADDROF,EK_BINARY: computed=true
+  if sm.ctx.exprs[sm.ctx.cargs[e.d+i].val].kind in EK_ADDROF,EK_BINARY,EK_INDEX: computed=true
  if computed:
   if op.place!=NO: return false
   for o in cfg.ops:
@@ -342,9 +348,15 @@ pkg scalar_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
    if computed&&(is_view_ty(sm,ty)||is_owns_ty(sm,ty)):
     if sm.einfo[id].rk!=RK_LOCAL: return false
     source=local_root_key(sm,cfg.fn_id,sm.einfo[id].r1)
-    if source!=key&&!scfg_ops.incoming_parameter(sm,cfg,st,id,source): return false
-  elif k==EK_FIELD:
-   if !_copy_operand_field(sm,cfg,st,id,key,allow_pointer): return false
+    if source==key||scfg_ops.incoming_parameter(sm,cfg,st,id,source): continue
+    // A field borrow through a pointer need not expose the pointer slot.
+    pos=source & 0x00ffffff
+    if !st.is_addressed(source)||!sm.is_ptr(ty)||sm.struct_of(ty)==NO: return false
+    if source!=key_root_only(source)||pos==0||cfg.fn_id>=sm.fns.len||pos>sm.fns[cfg.fn_id].par_n: return false
+    if !scfg_storage.stable_parameter(cfg,source): return false
+    for d in st.deps: if key_root_only(d.place)==source: return false
+  elif k in EK_FIELD,EK_INDEX:
+   if !_copy_projection(sm,cfg,st,id,key,allow_pointer): return false
   elif k==EK_ADDROF:
    if !_scalar_output(sm,cfg,st,id,key): return false
   elif k==EK_BINARY:
@@ -415,7 +427,8 @@ pkg address_slot(sm *Sema,id uint) scfg_table.ScfgSlotRef uses alloc:
   inner=sm.ctx.exprs[id].b
   if inner>=sm.einfo.len: return scfg_table.ScfgSlotRef{}
   a=sm.einfo[id].ty;b=sm.einfo[inner].ty
-  if a>=sm.tys.len||b>=sm.tys.len||!sm.is_ptr(a)||!sm.is_ptr(b)||sm.tys[a].a!=sm.tys[b].a: return scfg_table.ScfgSlotRef{}
+  if a>=sm.tys.len||b>=sm.tys.len||!sm.is_ptr(a)||!sm.is_ptr(b)||sm.tys[a].a!=sm.tys[b].a:
+   return scfg_table.ScfgSlotRef{}
   id=inner
  if sm.ctx.exprs[id].kind!=EK_ADDROF: return scfg_table.ScfgSlotRef{}
  scfg_table.indexed_slot(sm,id)

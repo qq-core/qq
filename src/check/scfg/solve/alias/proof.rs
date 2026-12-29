@@ -163,7 +163,8 @@ pub(super) fn byte_windows(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp) -> b
 pub(super) fn reserved_store(c: &Checked, cfg: &Scfg, p: &ScfgPlace, key: u64, writes: &[u64]) -> bool {
     if writes.is_empty() { return false; }
     let start = p.projection_start as usize;
-    let Some(index) = cfg.projections[start..start + p.projection_len as usize].iter().find(|pr| pr.kind == SC_PROJ_INDEX) else { return false; };
+    let path = &cfg.projections[start..start + p.projection_len as usize];
+    let Some(index) = path.iter().find(|pr| pr.kind == SC_PROJ_INDEX) else { return false };
     if index.origin_expr == SC_NO { return false; }
     let Expr::Index { base, .. } = *c.program.arena.get_expr(ExprId(index.origin_expr)).0 else { return false; };
     reserved_sibling(c, key, base, writes)
@@ -241,24 +242,30 @@ pub(super) fn literal_choice(c: &Checked, facts: &Facts, sum: &Summary, op: Scfg
             && read::expr(c, facts, *id, 0, &mut budget, true))
 }
 
-// A direct pointer-field load has no evaluation writes. Its target stays
-// in its own alias group. Scalar fields retain the inline storage proof.
-fn copy_operand_field(
+// An inline array element is a scalar copy only if computing its index
+// cannot follow a view or mutate another argument.
+fn copy_projection(
     c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, id: ExprId, copied: u64, allow_pointer: bool,
 ) -> bool {
     let arena = &c.program.arena;
-    let Expr::Field { base, .. } = *arena.get_expr(id).0 else { return false };
-    if !matches!(c.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
-        || !matches!(arena.get_expr(base).0, Expr::Ident(_)) { return false; }
+    let (base, index) = match *arena.get_expr(id).0 {
+        Expr::Field { base, .. } if matches!(c.expr_res.get(&id), Some(ExprRes::FieldAccess(..))) => (base, None),
+        Expr::Index { base, idx, checked: false } => (base, Some(idx)),
+        _ => return false,
+    };
+    if !matches!(arena.get_expr(base).0, Expr::Ident(_)) { return false; }
     let Some(ExprRes::Local(name)) = c.expr_res.get(&base) else { return false };
     let ty = c.ty_of(base);
     let field = c.ty_of(id);
-    if allow_pointer && matches!(c.types.get(field), Ty::Ptr { .. }) {
+    if let Some(idx) = index {
+        if !matches!(c.types.get(ty), Ty::Array { inner, .. } if *inner == field)
+            || !copy_value(c, idx, 0, false) { return false; }
+    } else if allow_pointer && matches!(c.types.get(field), Ty::Ptr { .. }) {
         // Keep the method receiver outside the local pointer-load proof.
         let receiver = name == "self" && cfg.function(c).is_some_and(|f| f.recv.is_some() || f.recv_enum.is_some());
         return !receiver && c.types.struct_id_of(ty).is_some();
-    }
-    if !is_scalar_ty(c, field) || !matches!(c.types.get(ty), Ty::Struct(_)) { return false; }
+    } else if !matches!(c.types.get(ty), Ty::Struct(_)) { return false; }
+    if !is_scalar_ty(c, field) { return false; }
     let root = expr_key(c, cfg, base, 0);
     root == copied || root_kind(root) == SC_ROOT_LOCAL && root == root_only(root)
         && !facts.owns(ty) && !facts.moves(ty) && !st.is_addressed(root)
@@ -389,7 +396,8 @@ pub(super) fn scalar_copy(
     }
     // Saved pointers and returned receivers can hold an address through
     // a temporary. Require stable inputs beside an output or computation.
-    let computed = args.iter().any(|a| matches!(arena.get_expr(a.value).0, Expr::AddrOf(_) | Expr::Binary { .. }));
+    let computed = args.iter().any(|a| matches!(arena.get_expr(a.value).0,
+        Expr::AddrOf(_) | Expr::Binary { .. } | Expr::Index { .. }));
     if computed && (op.place != SC_NO || cfg.ops.iter().any(|o| {
         o.kind == SC_BORROW && o.origin_expr != SC_NO
             && matches!(root_kind(root_key(cfg, o.place)), SC_ROOT_TEMP | u8::MAX)
@@ -402,9 +410,15 @@ pub(super) fn scalar_copy(
             let ty = c.ty_of(a.value);
             if !computed || !facts.escape(ty) && !facts.owns(ty) { return true; }
             let source = expr_key(c, cfg, a.value, 0);
-            source == key || copy::incoming_parameter(c, cfg, st, a.value, source)
+            if source == key || copy::incoming_parameter(c, cfg, st, a.value, source) { return true; }
+            // A borrow of a field through a pointer need not expose the pointer slot.
+            let slot = (source & 0x00ff_ffff) as usize;
+            st.is_addressed(source) && matches!(c.types.struct_id_of(ty), Some((_, true)))
+                && source == root_only(source) && slot != 0 && cfg.function(c).is_some_and(|f| slot <= f.params.len())
+                && storage::stable_parameter(cfg, source)
+                && !st.deps.iter().any(|d| root_only(d.place) == source)
         }
-        Expr::Field { .. } => copy_operand_field(c, cfg, st, facts, a.value, key, allow_pointer),
+        Expr::Field { .. } | Expr::Index { .. } => copy_projection(c, cfg, st, facts, a.value, key, allow_pointer),
         Expr::AddrOf(_) => scalar_output(c, cfg, st, a.value, key),
         Expr::Binary { .. } => copy_value(c, a.value, 0, false),
         Expr::Int(_) | Expr::Bool(_) | Expr::Float(_) | Expr::Char(_) | Expr::Str(_) => true,
