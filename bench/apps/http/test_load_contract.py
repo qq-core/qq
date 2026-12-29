@@ -80,6 +80,25 @@ class LoadContractTest(unittest.TestCase):
             with self.subTest(phase="capture"), self.assertRaisesRegex(ValueError, "reply size frequencies"):
                 capture(changed)
 
+    def test_starts_on_dial_and_reply_boundaries_count_in_both_replays(self):
+        tasks = workload("hot", 0)
+        account, region, units = tasks[0]
+        # The second connection finishes dialing at 150 ms and receives its first reply at 300 ms.
+        # The first can be reused just before, at and just after both boundaries.
+        rows = [(0, 1, 10), (100, 50, 200), *((t, 0, 1) for t in (149, 150, 151, 299, 300, 301))]
+        sizes = [len(totals(account, region, 23 + i * units, 89 + i * units)) for i in range(1, len(rows) + 1)]
+        with (TemporaryDirectory() as temp, patch("load.server", return_value=nullcontext(8888)),
+              patch("load.probe", return_value=[len(rows)]),
+              patch("load.run_client", return_value=(csv(rows, sizes), {}))):
+            path = Path(temp) / "batch.csv.gz"
+            row = sample("measure", "qq", [12], "oha", [13], 1, tasks, None, 2, len(rows), path)
+            self.assertEqual((row["after_last_dial"], row["after_first_wave"]), (5, 2))
+            self.assertEqual((row["first_wave_ms"], row["startup_fraction"]), (300, 0.75))
+            audit_spread.replay_csv(path, row, tasks)
+            for field, message in (("after_last_dial", "dial count"), ("after_first_wave", "wave count")):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, message):
+                    audit_spread.replay_csv(path, dict(row, **{field: row[field] - 1}), tasks)
+
     def test_invalid_traces_with_matching_aggregate_metrics(self):
         tasks = workload("hot", 0)
         account, region, units = tasks[0]

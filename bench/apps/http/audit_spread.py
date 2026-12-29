@@ -172,12 +172,10 @@ def replay_csv(path, row, tasks, *, window_ms=None):
     require(sha256(raw).hexdigest() == row["csv_sha256"], (path, "CSV hash"))
     lines = list(csv.reader(raw.decode("ascii").splitlines()))
     require(len(lines) == row["requests"] + 1 and lines[0] == HEADER, (path, "CSV shape"))
-    starts = []
     durations = []
     dials = []
     total = 0
-    last_dial = 0.0
-    last_first = 0.0
+    last_dial_ns = 0
     end = 0.0
     start = math.inf
     for values in lines[1:]:
@@ -193,15 +191,13 @@ def replay_csv(path, row, tasks, *, window_ms=None):
         duration_ns = round(elapsed * 1_000_000_000)
         require(duration_ns > 0, (path, "request duration is below one nanosecond"))
         times.append((start_ns, start_ns + duration_ns, bool(dial)))
-        starts.append(t)
         durations.append(elapsed)
         total += size
         start = min(start, t)
         end = max(end, t + elapsed)
         if dial:
             dials.append(dial)
-            last_dial = max(last_dial, t + dial)
-            last_first = max(last_first, t + elapsed)
+            last_dial_ns = max(last_dial_ns, start_ns + round(dial * 1_000_000_000))
     require(total == expected == row["response_bytes"], (path, "body bytes"))
     require(len(dials) == row["connections"], (path, "dials"))
     replies = verify_connections(path, times, row["connections"])
@@ -209,11 +205,13 @@ def replay_csv(path, row, tasks, *, window_ms=None):
     require(row["span_s"] == span and row["rps"] == row["requests"] / span,
             (path, "span"))
     require(row["max_dial_ms"] == max(dials) * 1000, (path, "dial"))
-    require(row["first_wave_ms"] == (last_first - start) * 1000, (path, "wave"))
-    after = sum(t >= last_first for t in starts)
+    last_reply_ns = max(end for _, end, connected in times if connected)
+    first_start_ns = min(t for t, _, _ in times)
+    require(row["first_wave_ms"] == (last_reply_ns - first_start_ns) / 1_000_000, (path, "wave"))
+    after = sum(t >= last_reply_ns for t, _, _ in times)
     require(row["after_first_wave"] == after, (path, "wave count"))
-    require(row["startup_fraction"] == 1 - after / len(starts), (path, "startup fraction"))
-    require(row["after_last_dial"] == sum(t >= last_dial for t in starts), (path, "dial count"))
+    require(row["startup_fraction"] == 1 - after / len(times), (path, "startup fraction"))
+    require(row["after_last_dial"] == sum(t >= last_dial_ns for t, _, _ in times), (path, "dial count"))
     active = math.fsum(durations) / span
     require(row["avg_inflight"] == active and 0 < active <= row["connections"] + 0.001, (path, "in flight"))
     durations.sort()

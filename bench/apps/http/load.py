@@ -1,5 +1,6 @@
 """Run a closed-loop HTTP/1.1 batch, including connection establishment."""
 
+from bisect import bisect_left
 from contextlib import contextmanager, nullcontext
 import gzip
 from hashlib import sha256
@@ -198,9 +199,10 @@ def metrics(data, connections, requests, expected, *, window_ms=None):
     lines = data.splitlines()
     require(len(lines) == requests + 1 and lines[0] == HEADER, ("oha CSV", len(lines), requests))
     total = dials = 0
-    last_dial = last_first = end = max_dial = 0
+    last_dial_ns = last_reply_ns = 0
+    end = max_dial = 0
     start = math.inf
-    latencies, starts, intervals = [], [], []
+    latencies, intervals = [], []
     sizes = [0] * (expected.maximum - expected.minimum + 1)
     window = EstablishedWindow(window_ms, connections, requests) if window_ms is not None else None
     for line in lines[1:]:
@@ -218,10 +220,9 @@ def metrics(data, connections, requests, expected, *, window_ms=None):
         end = max(end, t + elapsed)
         if dial:
             dials += 1
-            last_dial = max(last_dial, t + dial)
+            last_dial_ns = max(last_dial_ns, start_ns + round(dial * 1_000_000_000))
             max_dial = max(max_dial, dial)
-            last_first = max(last_first, t + elapsed)
-        starts.append(t)
+            last_reply_ns = max(last_reply_ns, start_ns + duration_ns)
         latencies.append(elapsed)
         if window is not None:
             window.add(start_ns, duration_ns, dial)
@@ -239,12 +240,14 @@ def metrics(data, connections, requests, expected, *, window_ms=None):
     latencies.sort()
     # Match oha's zero-based order statistics on the complete sample.
     us = {k: latencies[n * requests // 10_000] * 1e6 for k, n in PERCENTILES.items()}
-    after = sum(t >= last_first for t in starts)
+    # verify_connections sorted the starts. Include requests at the exact nanosecond of each cutoff.
+    after = requests - bisect_left(intervals, last_reply_ns, key=itemgetter(0))
+    after_dial = requests - bisect_left(intervals, last_dial_ns, key=itemgetter(0))
     result = dict(requests=requests, response_bytes=total, connections=dials, latency_us=us,
-                  after_first_wave=after, first_wave_ms=(last_first - start) * 1000,
+                  after_first_wave=after, first_wave_ms=(last_reply_ns - intervals[0][0]) / 1_000_000,
                   avg_inflight=avg, startup_fraction=1 - after / requests,
                   rps=requests / span, span_s=span, max_dial_ms=max_dial * 1000,
-                  after_last_dial=sum(t >= last_dial for t in starts), csv_sha256=sha256(data).hexdigest())
+                  after_last_dial=after_dial, csv_sha256=sha256(data).hexdigest())
     if window is not None:
         result["established_window"] = window.result()
     return result

@@ -73,8 +73,9 @@ class FirstRepliesTest(unittest.TestCase):
             with self.subTest(count=count), TemporaryDirectory() as temp:
                 data = decimal_cutoff_batch(count)
                 sample = metrics(data, 1, count + 1, ReplySizes(count + 1, 1, 1))
-                legacy_count = sample["after_first_wave"]
-                self.assertEqual(legacy_count, count - 1)
+                self.assertEqual(sample["after_first_wave"], count)
+                # Adding tail statistics must still leave a saved legacy count untouched.
+                sample["after_first_wave"] = count - 1
                 out = Path(temp)
                 compressed = gzip.compress(data, mtime=0)
                 (out / "0000.csv.gz").write_bytes(compressed)
@@ -82,7 +83,7 @@ class FirstRepliesTest(unittest.TestCase):
                 add_after_first_replies(out, [sample], None)
                 expected = 10.0 if count >= MIN_AFTER_FIRST_REPLIES else None
                 self.assertEqual(sample["p999_after_first_replies_us"], expected)
-                self.assertEqual(sample["after_first_wave"], legacy_count)
+                self.assertEqual(sample["after_first_wave"], count - 1)
 
     def test_replay_requires_the_original_csv(self):
         with TemporaryDirectory() as temp:
