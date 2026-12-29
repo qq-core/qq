@@ -13,7 +13,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot
-from apps.flagship import order, parse_build_json, verify_prepared_qq
+from apps.flagship import mount_identity, order, parse_build_json, verify_prepared_qq
 from apps.runtime import capture_runtime, validate_runtime
 import checks
 import fixtures
@@ -100,10 +100,11 @@ def host(cpus, work):
     siblings = [path.read_text().strip() if path.is_file() else None for path in topology]
     policy = [Path(f"/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_governor") for i in cpus]
     governor = [path.read_text().strip() if path.is_file() else None for path in policy]
-    volume = subprocess.check_output(["findmnt", "-n", "-o", "SOURCE,FSTYPE", "-T", work], text=True)
-    return dict(cpus=cpus, model=model, governor=governor, volume=volume.strip(), kernel=platform.release(),
-                machine=platform.machine(), siblings=siblings, pagesize=os.sysconf("SC_PAGE_SIZE"),
-                clock_ticks=os.sysconf("SC_CLK_TCK"))
+    corpus = work / "linux"
+    volume = subprocess.check_output(["findmnt", "-n", "-o", "SOURCE,FSTYPE", "-T", corpus], text=True)
+    return dict(cpus=cpus, model=model, governor=governor, volume=volume.strip(), corpus_mount=mount_identity(corpus),
+                kernel=platform.release(), machine=platform.machine(), siblings=siblings,
+                pagesize=os.sysconf("SC_PAGE_SIZE"), clock_ticks=os.sysconf("SC_CLK_TCK"))
 
 
 def check_runtime(runtime, info):
