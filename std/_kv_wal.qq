@@ -1,5 +1,5 @@
 import std/bytes
-import std/fs;import std/fs_at;import std/io;import std/rand
+import std/fs;import std/fs_at;import std/io;import std/rand;import std/str
 
 const _HEX="0123456789abcdef"
 
@@ -72,13 +72,30 @@ pkg finish_compact_at(pfd,sfd int,stage,name str,written bool)!io uses io:
 pkg const HEADER_LEN uint=9
 pkg const FRAME_OVERHEAD uint=HEADER_LEN+4
 
-// A frame larger than the batch buffer streams directly from its owned key and value.
-pkg write_frame(fd int,op byte,k,v str) bool uses io:
+_frame_header(op byte,klen,vlen uint) byte[HEADER_LEN]:
  hdr byte[HEADER_LEN]
  hdr[0]=op
- bytes.write_u32_le(hdr[..],1,k.len)
- bytes.write_u32_le(hdr[..],5,v.len)
- crc=bytes.crc32(v,bytes.crc32(k,bytes.crc32_bytes(hdr[..])))
+ bytes.write_u32_le(hdr[..],1,klen)
+ bytes.write_u32_le(hdr[..],5,vlen)
+ hdr
+
+_frame_trailer(crc uint) byte[4]:
  trl byte[4]
- bytes.write_u32_le(trl[..],0,crc as uint)
+ bytes.write_u32_le(trl[..],0,crc)
+ trl
+
+pkg encode_frame(b *str.Buf,op byte,k,v str) uses alloc:
+ start=b.len
+ hdr=_frame_header(op,k.len,v.len)
+ b.push(hdr);b.push(k);b.push(v)
+ end=b.len
+ crc=if start <=end&&end <=b.len: bytes.crc32_bytes(b[start..end]) as uint else: 0
+ trl=_frame_trailer(crc)
+ b.push(trl)
+
+// A frame larger than the batch buffer streams directly from its owned key and value.
+pkg write_frame(fd int,op byte,k,v str) bool uses io:
+ hdr=_frame_header(op,k.len,v.len)
+ crc=bytes.crc32(v,bytes.crc32(k,bytes.crc32_bytes(hdr[..])))
+ trl=_frame_trailer(crc as uint)
  io.write_all_fd(fd,hdr[..] as str)&&io.write_all_fd(fd,k)&&io.write_all_fd(fd,v)&&io.write_all_fd(fd,trl[..] as str)

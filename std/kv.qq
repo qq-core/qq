@@ -73,19 +73,6 @@ Db._close_wal() uses io:
 _validate_key(k str)!KvErr {if k.len==0: fail badkey;if k.len > MAX_KEY_LEN: fail toolarge}
 _validate_kv(k,v str)!KvErr {_validate_key(k)?;if v.len > MAX_VAL_LEN: fail toolarge}
 
-_encode_frame(b *str.Buf,op byte,k,v str) uses alloc:
- start=b.len
- hdr byte[9]=[
-  op,
-  k.len as byte,(k.len>>8) as byte,(k.len>>16) as byte,(k.len>>24) as byte,
-  v.len as byte,(v.len>>8) as byte,(v.len>>16) as byte,(v.len>>24) as byte
- ]
- b.push(hdr);b.push(k);b.push(v)
- end=b.len
- crc=if start <=end&&end <=b.len: bytes.crc32_bytes(b[start..end]) as uint else: 0
- trl byte[4]=[crc as byte,(crc>>8) as byte,(crc>>16) as byte,(crc>>24) as byte]
- b.push(trl)
-
 Db._find_slot(k str,h uint) ?uint:
  n=buckets.len
  if n==0||live_count==0: return none
@@ -195,7 +182,7 @@ _new_db(path str,fd,pfd int,has_dir bool,name str,max_bytes,max_records uint) Db
   wbuf=str.buf_with_cap(256),wal_bytes=MAGIC.len, =h0, =h1,_max_bytes=max_bytes,_max_records=max_records
  }
 
-_replay_wal(db *Db,data const []byte,max_records uint) uint!KvErr uses alloc:
+_replay_wal(db *Db,data const []byte,strict bool) uint!KvErr uses alloc:
  pos=MAGIC.len
  while pos < data.len:
   rem=data.len - pos
@@ -211,13 +198,15 @@ _replay_wal(db *Db,data const []byte,max_records uint) uint!KvErr uses alloc:
   want_crc=bytes.read_u32_le(data,body_end)
   got_crc=if pos <=body_end&&body_end <=data.len: bytes.crc32_bytes(data[pos..body_end]) as uint else: want_crc^1
   if got_crc!=want_crc: break
-  if db._records>=max_records: fail toolarge
+  if db._records>=db._max_records: fail toolarge
   ks=pos+_HEADER_LEN;ke=ks+klen;ve=ke+vlen
   if ke <=data.len&&ve <=data.len:
    k=data[ks..ke] as str
    if op==OP_PUT: db._apply_put(k,data[ke..ve] as str,need)
    else: _=db._apply_del(k,need)
   db.recovered_frames++;pos+=need
+ if strict&&pos!=data.len: fail corrupt
+ db.truncated_tail_bytes=data.len - pos
  pos
 
 _open_at_impl(path str,strict bool,max_bytes,max_records uint) Db!KvErr uses alloc io:
@@ -243,15 +232,11 @@ _open_at_impl(path str,strict bool,max_bytes,max_records uint) Db!KvErr uses all
   keep_dir=true
   return _new_db(path,wfd,pfd,true,name,max_bytes,max_records)
  data=raw[..]
- if data.len < MAGIC.len||(data[..8] as str)!=MAGIC: fail badmagic
+ if !str.starts_with(data as str,MAGIC): fail badmagic
  db=_new_db(path,-1,-1,false,name,max_bytes,max_records)
- pos=_replay_wal(&db,data,max_records)?
- tail=data.len - pos
- if tail > 0&&strict: fail corrupt
+ pos=_replay_wal(&db,data,strict)?
  wfd=wal.open_write_at(pfd,name,path,rfd)?
- if tail > 0:
-  db.truncated_tail_bytes=tail
-  if truncate_fd(wfd as uint,pos)!=0 {fs_at.close(wfd);fail io}
+ if pos < data.len&&truncate_fd(wfd as uint,pos)!=0 {fs_at.close(wfd);fail io}
  if seek_fd(wfd as uint,pos as int,fs.SEEK_SET) < 0 {fs_at.close(wfd);fail io}
  db._fd=wfd;db._open=true;db._pfd=pfd;db._has_dir=true;keep_dir=true
  db
@@ -274,14 +259,10 @@ _open_impl(path str,strict bool,max_bytes,max_records uint) Db!KvErr uses alloc 
   afd=wal.init_empty(path,wfd,MAGIC)?
   return _new_db(path,afd,-1,false,"",max_bytes,max_records)
  data=raw[..]
- if data.len < MAGIC.len||(data[..8] as str)!=MAGIC {fs_at.close(wfd);fail badmagic}
+ if !str.starts_with(data as str,MAGIC) {fs_at.close(wfd);fail badmagic}
  db=_new_db(path,wfd,-1,false,"",max_bytes,max_records)
- pos=_replay_wal(&db,data,max_records)?
- tail=data.len - pos
- if tail > 0:
-  if strict: fail corrupt
-  db.truncated_tail_bytes=tail
-  if truncate_fd(db._fd as uint,pos)!=0: fail io
+ pos=_replay_wal(&db,data,strict)?
+ if pos < data.len&&truncate_fd(db._fd as uint,pos)!=0: fail io
  db._close_wal()
  afd=wal.open_append(path)?
  db._fd=afd;db._open=true
@@ -329,7 +310,7 @@ Db.stats() Stats:
 Db.put(k,v str)!KvErr uses alloc io:
  _validate_kv(k,v)?
  _check_append(_FRAME_OVERHEAD+k.len+v.len,1)?
- wbuf.clear();_encode_frame(&wbuf,OP_PUT,k,v)
+ wbuf.clear();wal.encode_frame(&wbuf,OP_PUT,k,v)
  _append()?
  _apply_put(k,v,wbuf.len)
 
@@ -339,7 +320,7 @@ Db.del(k str) bool!KvErr uses alloc io:
  _validate_key(k)?
  if !has(k): return false
  _check_append(_FRAME_OVERHEAD+k.len,1)?
- wbuf.clear();_encode_frame(&wbuf,OP_DEL,k,"")
+ wbuf.clear();wal.encode_frame(&wbuf,OP_DEL,k,"")
  _append()?
  _apply_del(k,wbuf.len)
 
@@ -357,7 +338,7 @@ Db.put_batch(keys,vals const []str)!KvErr uses alloc io:
   total_need+=need
  _check_append(total_need,keys.len)?
  wbuf.clear();wbuf.reserve(total_need)
- for i..keys.len: _encode_frame(&wbuf,OP_PUT,keys[i],vals[i])
+ for i..keys.len: wal.encode_frame(&wbuf,OP_PUT,keys[i],vals[i])
  _append()?
  if buckets.len==0||(bucket_fill+keys.len) * 4>=buckets.len * 3:
   _rehash((live_count+keys.len) * 2)
@@ -383,7 +364,7 @@ Db._write_compact(fd int) uint!io uses alloc io:
    io.write_all_fd(fd,out.as_str()) else io
    out.clear()
   if need>cap: wal.write_frame(fd,OP_PUT,k,v) else io
-  else: _encode_frame(&out,OP_PUT,k,v)
+  else: wal.encode_frame(&out,OP_PUT,k,v)
   written+=need
  io.write_all_fd(fd,out.as_str()) else io
  written
