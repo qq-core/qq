@@ -251,7 +251,10 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
             let dst_owner = cfg.places.get(op.dst as usize).is_some_and(|p| {
                 p.projection_len > 0 && cfg.projections.get(p.projection_start as usize).is_some_and(|p| p.kind == SC_PROJ_FIELD)
             }) && (op.flags == SC_VIEW_STORE || is_view_expr(c, op.origin_expr));
-            if emit_it && dst_owner { assign::check_owner(c, st, cfg, dk, sk, false, op.span, out); }
+            let window = if dst_owner { storage::slice_window(c, cfg, st, op, dk, sk) } else { None };
+            if emit_it && dst_owner && window.is_none() {
+                assign::check_owner(c, st, cfg, dk, sk, false, op.span, out);
+            }
             if dk == u64::MAX { return; }
             let projected = cfg.places.get(op.dst as usize).is_some_and(|p| p.projection_len > 0);
             // A rejected pointer rebind must not redirect deferred cleanup to a later local.
@@ -284,7 +287,8 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
                         let array_write = cfg.places.get(op.dst as usize).is_some_and(|p| p.projection_len > 0
                             && cfg.projections.get(p.projection_start as usize).is_some_and(|p| p.kind == SC_PROJ_INDEX));
                         if array_write || addressed_scalar || (!scalar && !assign::pure_scalar_field_write(c, cfg, op)) {
-                            assign::invalidate_store(c, cfg, st, op, inv_key);
+                            if let Some(key) = window { st.inval_except(inv_key, key, op.span, false); }
+                            else { assign::invalidate_store(c, cfg, st, op, inv_key); }
                         }
                         st.clear_moved_closed(dk);
                         if dk == drk || single_deref(cfg, op.dst) { st.clear_moved_closed(drk); }

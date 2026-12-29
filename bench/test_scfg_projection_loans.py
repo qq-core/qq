@@ -115,6 +115,54 @@ f(p,q *R) uint:
 
 
 def prefix_cases():
+    # Narrowing an incoming slice replaces the descriptor. Only its saved copy survives.
+    window = """struct Window: data []uint, n uint
+read_window(w *Window,other []uint,b bool) uint:
+ old=w.data
+ w.data=old[..1]
+ n=w.data.len
+"""
+    for name, edit, result, column in (
+        ("restore", "w.data=old", "n", 0),
+        ("sibling", "w.n=8", "old.len", 0),
+        ("element", "w.data[0]=9", "old[0]", 2),
+        ("parent", "*w=Window{other,0}", "old.len", 2),
+        ("field", "if b: w.data=other", "old.len", 8),
+    ):
+        expected = [("E130", (7, 2), (3, 6), (6, column))] if column else []
+        yield "slice_window_" + name, window + f" {edit}\n {result}\n", expected
+    yield "slice_window_input", """struct Window: data []uint
+read_window(w *Window,input []uint) uint:
+ w.data=input[..1]
+ n=w.data.len
+ w.data=input
+ n
+""", []
+    yield "slice_window_receiver", """struct Window: data []uint
+ref(w *Window) *Window: w
+read_window(w *Window) uint:
+ ptr=ref(w)
+ old=w.data
+ w.data=old[..1]
+ ptr.data.len
+""", [("E130", (7, 2), (4, 10), (6, 2))]
+    yield "slice_window_slot", """struct Window: data []uint
+read_window(w *Window) uint:
+ ptr=&w.data
+ old=w.data
+ w.data=old[..1]
+ (*ptr).len
+""", [("E130", (5, 2), (4, 6), (5, 2)), ("E130", (6, 4), (3, 6), (5, 2))]
+    yield "slice_window_growth", """import std/vec
+struct Window: data const []uint
+read_window(w *Window,v *Vec<uint>) uint uses alloc:
+ w.data=v.as_const_slice()
+ old=w.data
+ w.data=old[..1]
+ v.push(1)
+ old[0]
+""", [("E130", (8, 2), (4, 9), (7, 2))]
+
     # A wrapper's method call keeps the field written by the original receiver.
     for kind, imports, ty, suffix, edit, uses in (
         ("vec", "import std/vec\n", "Vec<uint>", ".as_slice()", "first.push(3)", " uses alloc"),
@@ -292,13 +340,30 @@ def shadow(binary, path, stale):
     result = subprocess.run([binary, "check", "--json", "--safety-cfg-shadow", path],
                             cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
                             timeout=30, text=True, capture_output=True)
-    assert result.returncode in (0, 1), (binary, result.stderr)
+    if result.returncode not in (0, 1):
+        raise AssertionError((binary, result.stderr))
     data = json.loads(result.stdout)
-    assert data["ok"] == (result.returncode == 0)
-    assert data["ok"] or (stale and {d["code"] for d in data["errors"]} == {"E130"}), data
-    report = data["safety_cfg_shadow"]
-    assert report["fns_solved"] and not report["fns_widened"], report
-    return report
+    if data["ok"] != (result.returncode == 0):
+        raise AssertionError((binary, result.returncode, data))
+    if not data["ok"] and (not stale or {d["code"] for d in data["errors"]} != {"E130"}):
+        raise AssertionError(data)
+    return data["safety_cfg_shadow"]
+
+
+def check_findings(reports, expected, *, invalid_read=False):
+    compare(*reports)
+    for report in reports:
+        if not report["fns_solved"] or report["fns_widened"]:
+            raise AssertionError(report)
+        findings = report["findings"]
+        if invalid_read:
+            sites = [(f["code"], f["primary"]["col"], f["origin"]["line"]) for f in findings]
+            if any(f["primary"]["line"] != 8 or f["invalidation"]["line"] != 7 for f in findings):
+                raise AssertionError(findings)
+        else:
+            sites = [(f["code"], f["primary"]["line"], f["invalidation"]["line"]) for f in findings]
+        if sites != expected:
+            raise AssertionError((sites, expected))
 
 
 def invalid_reads():
@@ -355,12 +420,8 @@ def main():
             path.write_text(source)
             try:
                 reports = [shadow(binary, path.relative_to(ROOT), stale) for binary in binaries]
-                compare(*reports)
-                sites = [(f["code"], f["primary"]["line"], f["invalidation"]["line"])
-                         for f in reports[0]["findings"]]
                 line = len(source.splitlines())
-                expected = [("E130", line, line - 1)] if stale else []
-                assert sites == expected, (sites, expected)
+                check_findings(reports, [("E130", line, line - 1)] if stale else [])
             except AssertionError as error:
                 print("FAIL", name, error)
                 failures += 1
@@ -370,14 +431,7 @@ def main():
             path.write_text(source)
             try:
                 reports = [run(binary, path.relative_to(ROOT), False)[0] for binary in binaries]
-                compare(*reports)
-                report = reports[0]
-                assert report["fns_solved"] and not report["fns_widened"]
-                sites = [(f["code"], f["primary"]["col"], f["origin"]["line"])
-                         for f in report["findings"]]
-                assert sites == expected, (sites, expected)
-                assert all(f["primary"]["line"] == 8 and f["invalidation"]["line"] == 7
-                           for f in report["findings"])
+                check_findings(reports, expected, invalid_read=True)
             except AssertionError as error:
                 print("FAIL", source, error)
                 failures += 1

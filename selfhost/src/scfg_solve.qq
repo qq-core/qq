@@ -129,7 +129,8 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
    p_dst=cfg.places[op.dst]
    dst_own=(p_dst.projection_n>0&&cfg.projections[p_dst.projection_s].kind==SC_PROJ_FIELD&&
     (op.flags==SC_VIEW_STORE||_is_view_expr(sm,op.origin_expr)))
-   check_self_borrow(sm,cfg,st,dk,sk,dst_own,op.span,emit,out)
+   window=if dst_own: slice_window(sm,cfg,st,op,dk,sk) else: NO
+   check_self_borrow(sm,cfg,st,dk,sk,dst_own&&window==NO,op.span,emit,out)
    if (dk==NO||(op.target2!=0&&st.trust_depth==0&&p_dst.projection_n==0&&
     op.origin_expr<sm.einfo.len&&sm.is_ptr(sm.einfo[op.origin_expr].ty))): return
    if key_root_kind(drk)!=SC_ROOT_TEMP||p_dst.projection_n>0:
@@ -165,7 +166,8 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
      if key_root_kind(drk)!=SC_ROOT_TEMP:
       is_arr_w=p_dst.projection_n>0&&cfg.projections[p_dst.projection_s].kind==SC_PROJ_INDEX
       if is_arr_w||addr_sc||(!sc&&!_is_pure_scalar_field_write(sm,cfg,op)):
-       scfg_assign.invalidate_store(sm,cfg,st,op,inv_key)
+       if window==NO: scfg_assign.invalidate_store(sm,cfg,st,op,inv_key)
+       else: st.invalidate_deps_on_except(inv_key,window,op.span)
       st.clear_moved_closed(dk)
       if dk==drk||_single_deref(cfg,op.dst): st.clear_moved_closed(drk)
       update_split_fact(sm,cfg,st,dk,sk,op.origin_expr)

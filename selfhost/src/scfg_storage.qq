@@ -1,6 +1,6 @@
 /// Track partial cleanup of embedded owning values in indexed storage.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_alias.*
-import std/vec
+import std/vec;import scfg_ops
 
 /// Encoded step in `ScfgState.pc_steps`:
 /// bit 63 set = Field(val & 0x7fffffff), 0 = unknown Index, n+1 = constant Index(n).
@@ -18,6 +18,50 @@ pkg stable_parameter(cfg const *Scfg,root uint) bool:
   if (o.kind==SC_BORROW&&place_key(cfg,o.place)==root)||place_key(cfg,o.dst)==root: return false
   if o.kind==SC_SWAP&&(place_key(cfg,o.src)==root||place_key(cfg,o.place)==root): return false
  true
+
+// A slice assignment can change the bounds without changing the backing.
+// Keep only the saved descriptor live. Slot addresses and other loans still expire.
+pkg slice_window(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,dst,src uint) uint:
+ if st.saturated||st.trust_depth!=0||op.subkind!=AO_SET||saturated_path(dst): return NO
+ if op.origin_expr>=sm.einfo.len: return NO
+ root=key_root_only(dst)
+ if key_root_kind(root)!=SC_ROOT_PARAM||key_root_kind(src)!=SC_ROOT_TEMP||src!=key_root_only(src): return NO
+ p=cfg.places[op.dst]
+ if p.projection_n!=1||p.root==0||cfg.fn_id>=sm.fns.len||p.root>sm.fns[cfg.fn_id].par_n: return NO
+ pr=cfg.projections[p.projection_s];id=pr.origin_expr
+ if pr.kind!=SC_PROJ_FIELD||id>=sm.einfo.len||sm.einfo[id].rk!=RK_FIELD: return NO
+ ty=sm.einfo[id].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_SLICE||sm.einfo[op.origin_expr].ty!=ty: return NO
+ base=sm.ctx.exprs[id].a
+ if sm.ctx.exprs[id].kind!=EK_FIELD||base>=sm.einfo.len||sm.ctx.exprs[base].kind!=EK_IDENT: return NO
+ if !sm.is_ptr(sm.einfo[base].ty)||expr_place_key(sm,cfg.fn_id,base)!=root||st.is_addressed(root): return NO
+ rhs=sm.ctx.exprs[op.origin_expr]
+ item=if rhs.kind==EK_SLICE: rhs.a else: op.origin_expr
+ if item>=sm.einfo.len||sm.einfo[item].ty!=ty: return NO
+ key=expr_place_key(sm,cfg.fn_id,item)
+ local=key_root_kind(key)==SC_ROOT_LOCAL&&key_root_only(key)==key&&sm.ctx.exprs[item].kind==EK_IDENT
+ backing=NO;prev=NO;saved=false
+ for d in st.deps:
+  if d.place==root: return NO
+  if d.place!=src&&d.place!=dst&&!(local&&d.place==key): continue
+  if d.gen!=0||d.flags!=0||d.kind>1||d.storage_place!=0: return NO
+  if d.place==src:
+   if backing!=NO: return NO
+   backing=d.target
+  elif d.place==dst:
+   if prev!=NO: return NO
+   prev=d.target
+  else:
+   if saved||d.target!=dst: return NO
+   saved=true
+ if backing==NO||!stable_parameter(cfg,root): return NO
+ if backing==dst&&prev==NO:
+  if saved&&!st.is_addressed(key): return key
+  if key==dst&&sm.ctx.exprs[item].kind==EK_FIELD:
+   b=sm.ctx.exprs[item].a
+   if b<sm.einfo.len&&sm.ctx.exprs[b].kind==EK_IDENT&&expr_place_key(sm,cfg.fn_id,b)==root: return src
+ if backing==prev&&key==backing&&scfg_ops.incoming_parameter(sm,cfg,st,item,key): return src
+ NO
 
 _is_ptr_expr(sm *Sema, eid uint) bool:
  eid!=NO && eid<sm.einfo.len && sm.einfo[eid].ty<sm.tys.len && sm.tys[sm.einfo[eid].ty].kind==K_PTR

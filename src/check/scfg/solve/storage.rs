@@ -34,6 +34,55 @@ pub(super) fn stable_parameter(cfg: &Scfg, root: u64) -> bool {
         || o.kind == SC_SWAP && (place_key(cfg, o.src) == root || place_key(cfg, o.place) == root))
 }
 
+// A slice assignment can change the bounds without changing the backing.
+// Keep only the saved descriptor live. Slot addresses and other loans still expire.
+pub(super) fn slice_window(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, dst: u64, src: u64) -> Option<u64> {
+    if st.saturated || st.trust != 0 || op.subkind != 1 || saturated_path(dst) { return None; }
+    let root = root_only(dst);
+    if root_kind(root) != SC_ROOT_PARAM || root_kind(src) != SC_ROOT_TEMP || src != root_only(src) { return None; }
+    let p = cfg.places.get(op.dst as usize)?;
+    if p.projection_len != 1 || p.root == 0 || p.root as usize > cfg.function(c)?.params.len() { return None; }
+    let pr = cfg.projections.get(p.projection_start as usize)?;
+    let id = ExprId(pr.origin_expr);
+    if pr.kind != SC_PROJ_FIELD || !matches!(c.expr_res.get(&id), Some(ExprRes::FieldAccess(..))) { return None; }
+    let ty = c.ty_of(id);
+    if !matches!(c.types.get(ty), Ty::Slice { .. }) || expr_ty(c, op.origin_expr)? != ty { return None; }
+    let Expr::Field { base, .. } = c.program.arena.get_expr(id).0 else { return None };
+    if !matches!(c.program.arena.get_expr(*base).0, Expr::Ident(_))
+        || !matches!(c.types.get(c.ty_of(*base)), Ty::Ptr { .. })
+        || alias::expr_key(c, cfg, *base, 0) != root || st.is_addressed(root) { return None; }
+    let rhs = ExprId(op.origin_expr);
+    let item = match c.program.arena.get_expr(rhs).0 { Expr::Slice { base, .. } => *base, _ => rhs };
+    if c.ty_of(item) != ty { return None; }
+    let key = alias::expr_key(c, cfg, item, 0);
+    let expr = c.program.arena.get_expr(item).0;
+    let local = root_kind(key) == SC_ROOT_LOCAL && root_only(key) == key && matches!(expr, Expr::Ident(_));
+    let (mut backing, mut prev, mut saved) = (None, None, false);
+    for d in &st.deps {
+        if d.place == root { return None; }
+        if d.place != src && d.place != dst && !(local && d.place == key) { continue; }
+        if d.generation != 0 || d.address || d.conditional || d.epoch || d.carried || d.kind > 1
+            || d.storage.is_some() { return None; }
+        if d.place == src {
+            if backing.replace(d.target).is_some() { return None; }
+        } else if d.place == dst {
+            if prev.replace(d.target).is_some() { return None; }
+        } else {
+            if saved || d.target != dst { return None; }
+            saved = true;
+        }
+    }
+    let backing = backing?;
+    if !stable_parameter(cfg, root) { return None; }
+    if backing == dst && prev.is_none() {
+        if saved && !st.is_addressed(key) { return Some(key); }
+        if key == dst && let Expr::Field { base: from, .. } = expr
+            && matches!(c.program.arena.get_expr(*from).0, Expr::Ident(_))
+            && alias::expr_key(c, cfg, *from, 0) == root { return Some(src); }
+    }
+    (prev == Some(backing) && key == backing && copy::incoming_parameter(c, cfg, st, item, key)).then_some(src)
+}
+
 pub(super) fn references(c: &Checked, cfg: &Scfg, st: &State, pid: u32) -> Vec<(u64, StorageRef)> {
     let ps = projections(cfg, pid);
     let root = root_key(cfg, pid);
