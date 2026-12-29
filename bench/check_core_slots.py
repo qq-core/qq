@@ -175,7 +175,7 @@ main() uses mem panic alloc state:
  assert(closes==4&&trace==expected*8+4)
 """
 # Model every three-operation replace/take sequence and the final drain.
-# Observe the padded payload and ensure each removed owner closes exactly once.
+# Mutate each live payload through its borrow before checking the displaced owner and close order.
 OPTION_EXCHANGE = """import std/opt
 extern nondet_uint() uint uses mem
 mut trace=0
@@ -184,6 +184,11 @@ struct Expected: tag uint,payload u32,trace uint
 Owner.close() uses state: trace=trace*8+(tag as uint)
 
 step(slot *?Owner,expected *Expected,id uint,put bool,value u32) uses panic state:
+ if live=opt.as_mut(slot):
+  assert(expected.tag!=0&&(live.tag as uint)==expected.tag&&live.payload==expected.payload)
+  live.payload=~live.payload
+  expected.payload=~expected.payload
+ else: assert(expected.tag==0)
  prior=if put: opt.replace(slot,Owner{id as byte,value}) else: opt.take(slot)
  assert(trace==expected.trace)
  if old=prior:
