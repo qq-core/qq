@@ -1,5 +1,22 @@
+import std/fs
 import std/io
 import std/os
+import std/time
+
+wait_for(path str) bool uses io sync:
+ for i..500:
+  if fs.exists(path): return true
+  time.sleep_ms(5)
+ false
+
+// The grandchild keeps both pipe writers until the parent observes the limit.
+inherited_writer(exe,side str) bool uses io alloc sync:
+ mark=f"{os.pid()}-{os.now_ns()}-{side}"
+ _=os.capture([exe,"spawn",side,mark],0) !limit {
+  fs.write_all(mark,"") !_: return false
+  return wait_for(f"{mark}-done")
+ } !_ {return false}
+ false
 
 capture_child(exe str) int uses io alloc mem:
  use got = os.capture([exe, "child", "", "two words", "C:\\Folder With Spaces\\", "a\"b"], 256) !_: return 31
@@ -8,9 +25,22 @@ capture_child(exe str) int uses io alloc mem:
  io.println("capture argc and streams agree")
  0
 
-main() int uses io alloc mem:
+main() int uses io alloc mem sync:
+ if os.argc()==4:
+  side=os.argv(2)
+  mark=os.argv(3)
+  if os.argv(1)=="spawn": return os.exec([os.argv(0),"hold",side,mark])
+  if os.argv(1)!="hold": return 24
+  if side=="out": io.print("!")
+  else: io.eprint("!")
+  if !wait_for(mark): return 25
+  fs.write_all(f"{mark}-done","") !_: return 26
+  return 0
  if os.argc() == 3 && os.argv(1) == "parent":
-  return capture_child(os.argv(2))
+  exe=os.argv(2)
+  if !inherited_writer(exe,"out"): return 34
+  if !inherited_writer(exe,"err"): return 35
+  return capture_child(exe)
  if os.argc() != 6 || os.argv(1) != "child": return 20
  if os.argv(2) != "" || os.argv(3) != "two words": return 21
  if os.argv(4) != "C:\\Folder With Spaces\\" || os.argv(5) != "a\"b": return 22
