@@ -193,11 +193,14 @@ _path_query(g *WGen,b *Buf,exists bool):
  _stat_check(b)
  _stat_type(b)
  lset(b,2)
+ emit_path_kind(b,2)
+
+// Preview 1 regular file, directory and symlink in qq's path kind order.
+pkg emit_path_kind(b *Buf,typ uint):
  i32c(b,0)
- // Preview1 regular file, directory and symlink in qq's path kind order.
  for k,t in [4,3,7]:
   i32c_u(b,k+1)
-  lget(b,2)
+  lget(b,typ)
   i32c_u(b,t)
   op(b,I32_NE)
   op(b,SELECT)

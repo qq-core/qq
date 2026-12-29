@@ -5,7 +5,13 @@ import pool.*
 W_WRITE=0;W_READ=1;W_CLOSE=2;W_STAT=3;W_EXIT=4
 W_ARGS_SIZE=5;W_ARGS_GET=6;W_ENV_SIZE=7;W_ENV_GET=8;W_CLOCK=9;W_RANDOM=10
 W_SYNC=11;W_DATASYNC=12;W_SEEK=13;W_PREAD=14;W_PWRITE=15;W_PATH_STAT=16;W_PATH_OPEN=17
-W_SET_SIZE=18;W_TELL=19;W_PATH_RENAME=20;W_PATH_UNLINK=21;W_PATH_RMDIR=22;W_COUNT=23
+W_SET_SIZE=18
+W_TELL=19
+W_PATH_RENAME=20
+W_PATH_UNLINK=21
+W_PATH_RMDIR=22
+W_READDIR=23
+W_COUNT=24
 ARGS_CACHE=256;ENV_CACHE=288;HS_CACHE=320
 
 pkg struct State:
@@ -33,6 +39,11 @@ pkg prepare(g *WGen):
   elif rt in RT_REMOVE_FILE,RT_REMOVE_DIR: _need(g,_remove_import(rt))
   elif rt==RT_OPEN_FD: _need(g,W_PATH_OPEN)
   elif rt==RT_CLOSE_FD: _need(g,W_CLOSE)
+  elif rt==RT_READ_DIR:
+   _need(g,W_PATH_OPEN)
+   _need(g,W_READDIR)
+   _need(g,W_CLOSE)
+   g.need_realloc=true
   elif rt in RT_FILE_SIZE,RT_FILE_STAT: _need(g,W_STAT)
   elif rt in RT_PATH_STAT,RT_FILE_EXISTS,RT_PATH_KIND: _need(g,W_PATH_STAT)
   elif rt==RT_FILE_SYNC {_need(g,W_SYNC);_need(g,W_DATASYNC)}
@@ -84,6 +95,7 @@ _import_name(id uint) str:
   W_PATH_RENAME: "path_rename"
   W_PATH_UNLINK: "path_unlink_file"
   W_PATH_RMDIR: "path_remove_directory"
+  W_READDIR: "fd_readdir"
   _: "random_get"
 
 _signature(st *SigTab,params str,result bool) uint:
@@ -101,7 +113,7 @@ pkg imports(g *WGen,st *SigTab,names *Vec<str>,tids *Vec<uint>):
    W_CLOCK: "ili"
    W_CLOSE,W_EXIT,W_SYNC,W_DATASYNC: "i"
    W_SEEK: "ilii"
-   W_PREAD,W_PWRITE: "iiili"
+   W_PREAD,W_PWRITE,W_READDIR: "iiili"
    W_PATH_STAT: "iiiii"
    W_SET_SIZE: "il"
    W_PATH_OPEN: "iiiiillii"
@@ -213,6 +225,7 @@ pkg bodies(g *WGen,sec *Buf):
   elif rt==RT_EXIT: _emit_exit(g,sec)
   elif rt in RT_CLOCK_NS,RT_UNIX_MS,RT_CLOCK_MS: _emit_clock(g,sec,rt)
   elif rt==RT_SYS_RANDOM: _emit_random(g,sec)
+  elif rt==RT_READ_DIR: wasm_wasi_dir.emit(g,sec)
   elif rt in RT_REMOVE_FILE,RT_REMOVE_DIR: _emit_remove(g,sec,rt)
   elif rt==RT_HASH_SEED: _emit_hash_seed(g,sec)
   else: wasm_wasi_io.emit(g,sec,rt)
