@@ -46,6 +46,11 @@ main() int uses io alloc:
 '''
 
 
+def require(condition, detail="unexpected profiler result"):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def check(compiler, root):
     tmp = root / "temp dir"
     tmp.mkdir()
@@ -54,14 +59,14 @@ def check(compiler, root):
     def run(*args, status=0, stdout=subprocess.PIPE):
         proc = subprocess.run([compiler, "profile", *args], stdout=stdout, stderr=subprocess.PIPE, cwd=root,
                               env=settings, timeout=30)
-        assert proc.returncode == status, (args, proc.returncode, proc.stderr[:500], (proc.stdout or b"")[:300])
+        require(proc.returncode == status, (args, proc.returncode, proc.stderr[:500], (proc.stdout or b"")[:300]))
         return proc
 
     def result(*args, status=0):
         proc = run(*args, "--json", status=status)
         data = json.loads(proc.stdout)
         if status:
-            assert data["ok"] is False and data["err"] and not data.get("hotspots"), data
+            require(data["ok"] is False and data["err"] and not data.get("hotspots"), data)
         return data
 
     def write(name, data):
@@ -73,27 +78,34 @@ def check(compiler, root):
 
     help_text = run("--help").stdout
     for arg in [b"--allocations", b"--report", b"--compare", b"--folded"]:
-        assert arg in help_text, help_text
-    assert "--compare" in result("--compare", "one.json", status=2)["err"]
-    assert "--top" in result("--report", "a.json", "--top", "0", status=2)["err"]
+        require(arg in help_text, help_text)
+    require("--compare" in result("--compare", "one.json", status=2)["err"])
+    require("--top" in result("--report", "a.json", "--top", "0", status=2)["err"])
     result("--report", "a.json", "--allocations", status=2)
+
+    saved = write("focused.json", capture(100, False))
+    for focus, expected in [("missing", "No definite matches"), ("parse", "Few samples matched --focus (50 of 100)")]:
+        warnings = result("--report", saved, "--focus", focus)["warnings"]
+        require(any(expected in w for w in warnings), warnings)
+    warnings = result("--report", saved, "--focus", "walk")["warnings"]
+    require(not any("--focus" in w for w in warnings), warnings)
 
     # The same recursive source changes position, symbol number, self share and raw count.
     a, b = capture(10, False), capture(20, True)
     changes = diff(a, b)
-    assert changes == compare.compare(a, b, 5), changes
-    assert changes["run"]["max_rss_bytes"]["delta"] == -10 and changes["variance"] is None
+    require(changes == compare.compare(a, b, 5), changes)
+    require(changes["run"]["max_rss_bytes"]["delta"] == -10 and changes["variance"] is None)
     walk, = diff(a, b, "--focus", "walk", "--top", "1")["hotspots"]
-    assert walk["inclusive"]["delta_pp"] == 0 and walk["self"]["delta_pp"] == -50
+    require(walk["inclusive"]["delta_pp"] == 0 and walk["self"]["delta_pp"] == -50)
     # Two C11 symbols at one source location exchange work. Count recursion once per identity.
     twins = copy.deepcopy(a)
     twins["frames"]["qqf_2"] = dict(twins["frames"]["qqf_1"], symbol="qqf_2")
     twins["stacks"] = [[["qqf_1", "qqf_1"], 8], [["qqf_2"], 2]]
     swapped = dict(twins, stacks=[[["qqf_2"], 8], [["qqf_1"], 2]])
     changes = diff(twins, swapped, "--focus", "qqf_1")
-    assert changes == compare.compare(twins, swapped, 5, "qqf_1")
+    require(changes == compare.compare(twins, swapped, 5, "qqf_1"))
     row, = changes["hotspots"]
-    assert row["id"] == "qqf_1" and row["self"] == row["inclusive"] == dict(before=8, after=2, delta=-6, delta_pp=-60)
+    require(row["id"] == "qqf_1" and row["self"] == row["inclusive"] == dict(before=8, after=2, delta=-6, delta_pp=-60))
     # Sharing walk's native address changes attribution even when the recursive stack is unchanged.
     shared = copy.deepcopy(a)
     shared["build"]["artifact_sha256"] = "d"*64
@@ -101,9 +113,9 @@ def check(compiler, root):
     shared["shared_symbols"] = {"qqf_1": [walk, dict(walk, symbol="qqf_9", name="sibling")]}
     shared["frames"]["qqf_1"] = dict(name="shared", symbol="qqf_1", image="qq-profiled", alias_count=2)
     changes = diff(a, shared, "--focus", "walk")
-    assert changes == compare.compare(a, shared, 5, "walk")
-    assert changes["possible_shared_samples"] == dict(before=0, after=10, delta=10)
-    assert any("after 10 additional samples" in message for message in changes["warnings"])
+    require(changes == compare.compare(a, shared, 5, "walk"))
+    require(changes["possible_shared_samples"] == dict(before=0, after=10, delta=10))
+    require(any("after 10 additional samples" in message for message in changes["warnings"]))
     for invalid in (dict(b, interval_ms=2), dict(b, run=dict(b["run"], stdout_sha256="0"*64)),
                     dict(b, build=dict(b["build"], flags=[])), dict(b, samples=21), dict(b, schema="qq.profile.v2")):
         diff(a, invalid, status=1)
@@ -115,11 +127,13 @@ def check(compiler, root):
     result("--report", write("bad.json", bad), status=1)
     result("--report", write("bad.json", dict(b, stacks=[[["unknown"], 20]])), status=1)
     first, second = elf_capture("vec.Vec$u64.push$127", "a"), elf_capture("vec.Vec$u64.push$145", "b")
-    assert diff(first, second) == compare.compare(first, second, 5)
-    generic, = diff(first, second, "--focus", "$145")["hotspots"]
-    assert generic["self"]["delta_pp"] == 0 and generic["name"] == "vec.Vec$u64.push"
+    require(diff(first, second) == compare.compare(first, second, 5))
+    changes = diff(first, second, "--focus", "$145")
+    require(changes == compare.compare(first, second, 5, "$145"), changes)
+    generic, = changes["hotspots"]
+    require(generic["self"]["delta_pp"] == 0 and generic["name"] == "vec.Vec$u64.push")
     first, second = elf_capture("qqf_work", "a"), elf_capture("qqf_work", "b")
-    assert diff(first, second)["hotspots"][0]["name"] == "qqf_work"
+    require(diff(first, second)["hotspots"][0]["name"] == "qqf_work")
     # Only reserved helpers can match across builds without a source row.
     for label in ["__qq_rt_memmove", "__qq_rt_realloc", "__qq_rt_read", "__qq_rt_write",
                   "__qq_rt_clock_ns", "__qq_rt_clock_ms", "__qq_rt_deadline", "__qq_rt_other"]:
@@ -133,24 +147,24 @@ def check(compiler, root):
             raise AssertionError((label, expected, changes))
     inclusive = events_capture(False)
     text = run("--report", write("events.json", inclusive)).stdout
-    assert b"inclusive bytes" in text and b"2   0   0   0   16" in text, text
+    require(b"inclusive bytes" in text and b"2   0   0   0   16" in text, text)
     updated = copy.deepcopy(inclusive)
     updated["build"]["clang_sha256"] = "b"*64
-    assert diff(inclusive, updated) == compare.compare(inclusive, updated, 5)
+    require(diff(inclusive, updated) == compare.compare(inclusive, updated, 5))
     # The two helpers have identical source coordinates and exchange bytes without changing the total.
     def helpers(x, y):
         return direct(("qqf_11", "work.<lambda@37:2>", 37, 2, 1, x), ("qqf_22", "work.<lambda@37:2>", 37, 2, 5, y))
 
     first, second = helpers(64, 16), helpers(16, 64)
     changes = diff(first, second, "--focus", "qqf_11")
-    assert changes == compare.compare(first, second, 5, "qqf_11")
+    require(changes == compare.compare(first, second, 5, "qqf_11"))
     row, = changes["hotspots"]
-    assert row["id"] == "qqf_11" and row["requested_bytes"] == dict(before=64, after=16, delta=-48)
-    assert changes["allocations"]["requested_bytes"]["delta"] == 0
+    require(row["id"] == "qqf_11" and row["requested_bytes"] == dict(before=64, after=16, delta=-48))
+    require(changes["allocations"]["requested_bytes"]["delta"] == 0)
     high = direct(("qqf_1", "parse", 3, 2, 1, 2**64-1))
     low = direct(("qqf_9", "parse", 4, 2, 1, 0), digest="b")
     for first, second in [(high, low), (low, high)]:
-        assert diff(first, second) == compare.compare(first, second, 5)
+        require(diff(first, second) == compare.compare(first, second, 5))
     diff(low, direct(("qqf_9", "parse", 4, 2, 1, 0), machine="aarch64"), status=1)
     # Two functions exchange alloc and realloc. Calls, sizes and global totals stay the same.
     start = direct(("qqf_1", "cache", 3, 2, 1, 16), ("qqf_2", "parse", 4, 2, 1, 16),
@@ -159,23 +173,23 @@ def check(compiler, root):
     for recording, key in [(start, "qqf_1"), (end, "qqf_2")]:
         recording["records"][key].update(alloc_calls=0, realloc_calls=1)
         recording["allocations"].update(alloc_calls=2, realloc_calls=1)
-    assert diff(start, end) == compare.compare(start, end, 5)
-    assert [r["name"] for r in diff(start, end, "--top", "2")["hotspots"]] == ["cache", "parse"]
+    require(diff(start, end) == compare.compare(start, end, 5))
+    require([r["name"] for r in diff(start, end, "--top", "2")["hotspots"]] == ["cache", "parse"])
     rows = run("--compare", "a.json", "b.json").stdout
-    assert b"+0   +1   -1   +0   cache" in rows and b"+0   -1   +1   +0   parse" in rows, rows
+    require(b"+0   +1   -1   +0   cache" in rows and b"+0   -1   +1   +0   parse" in rows, rows)
     # Later batches displace the initial leaders, with ties across the cutoff.
     def batch(sizes):
         return direct(*[(f"qqf_{i}", f"row{i}", i+1, 1, 1, n) for i, n in enumerate(sizes)])
 
     start, end = batch([1]*11), batch([3, 1, 1, 4, 8, 9, 1, 11, 12, 12, 12])
     for top in [1, 2, 5, 2**64-1]:
-        assert diff(start, end, "--top", str(top)) == compare.compare(start, end, top)
-    assert not diff(start, end, "--focus", "absent")["hotspots"]
+        require(diff(start, end, "--top", str(top)) == compare.compare(start, end, top))
+    require(not diff(start, end, "--focus", "absent")["hotspots"])
     high["records"]["qqf_1"]["requested_bytes"] -= 1
     diff(low, high, "--focus", "absent", status=1)
     if sys.platform == "linux" and Path("/dev/full").exists():
         with open("/dev/full", "wb") as full:
-            assert run("--report", "events.json", status=1, stdout=full).stderr
+            require(run("--report", "events.json", status=1, stdout=full).stderr)
     if sys.platform != "linux" or platform.machine() not in ("x86_64", "aarch64", "arm64"):
         return
 
@@ -184,23 +198,23 @@ def check(compiler, root):
     write("work.qq", WORK)
     run("--save", "cpu.json", "--folded", "./cpu.json", *args, status=2)
     run("--save", "work.qq", *args, status=2)
-    assert not marker.exists() and not saved.exists()
+    require(not marker.exists() and not saved.exists())
     report = json.loads(run("--json", "--save", "cpu.json", *args).stdout)
-    assert marker.read_bytes() == b"x"
+    require(marker.read_bytes() == b"x")
     raw = json.loads(saved.read_bytes())
-    assert raw["method"] == "linux.sigprof" and raw["samples"] == sum(n for _, n in raw["stacks"])
+    require(raw["method"] == "linux.sigprof" and raw["samples"] == sum(n for _, n in raw["stacks"]))
     run_data = raw["run"]
-    assert run_data["stdout_sha256"] == hashlib.sha256(b"same output\n").hexdigest()
-    assert run_data["elapsed_ns"] > 0 and run_data["user_ns"] + run_data["system_ns"] > 0
-    assert run_data["max_rss_bytes"] >= 0 and report["self"][0]["name"] == "hot"
-    assert any(site["file"] == "work.qq" and site["line"] == 8 for site in report["sites"])
+    require(run_data["stdout_sha256"] == hashlib.sha256(b"same output\n").hexdigest())
+    require(run_data["elapsed_ns"] > 0 and run_data["user_ns"] + run_data["system_ns"] > 0)
+    require(run_data["max_rss_bytes"] >= 0 and report["self"][0]["name"] == "hot")
+    require(any(site["file"] == "work.qq" and site["line"] == 8 for site in report["sites"]))
     (root / "work.qq").unlink()
     replay = result("--report", "cpu.json", "--focus", "drive", "--top", "1", "--folded", "out.folded")
     lines = (root / "out.folded").read_text().splitlines()
-    assert any(line.count("drive") >= 2 and "hot" in line for line in lines), lines
-    assert replay["matched_samples"] == sum(int(line.rsplit(" ", 1)[1]) for line in lines)
-    assert replay["matched_samples"] == replay["inclusive"][0]["inclusive_samples"]
-    assert marker.read_bytes() == b"x"
+    require(any(line.count("drive") >= 2 and "hot" in line for line in lines), lines)
+    require(replay["matched_samples"] == sum(int(line.rsplit(" ", 1)[1]) for line in lines))
+    require(replay["matched_samples"] == replay["inclusive"][0]["inclusive_samples"])
+    require(marker.read_bytes() == b"x")
     for field in ["leaf_sites", "pc_lines"]:
         damaged = copy.deepcopy(raw)
         damaged[field].append(damaged[field][0])
@@ -210,16 +224,16 @@ def check(compiler, root):
         write("work.qq", WORK.replace("alloc(37)", f"alloc({size})"))
         proc = run("--json", "--allocations", "--save", name, "--focus", "work.drive", *args)
         data = json.loads(proc.stdout)
-        assert data["totals"] == dict(calls=5, alloc_calls=4, realloc_calls=4, requested_bytes=4*(size+89)), data
-        assert "inclusive_requested_bytes" not in data
+        require(data["totals"] == dict(calls=5, alloc_calls=4, realloc_calls=4, requested_bytes=4*(size+89)), data)
+        require("inclusive_requested_bytes" not in data)
         rows = json.loads((root / name).read_bytes())["records"].values()
-        assert all(not (row["file"] or "").startswith("/") for row in rows)
-    assert marker.read_bytes() == b"xxx"
+        require(all(not (row["file"] or "").startswith("/") for row in rows))
+    require(marker.read_bytes() == b"xxx")
     result("--report", "after", "--folded", "unused", status=1)
-    assert not (root / "unused").exists()
+    require(not (root / "unused").exists())
     changes = result("--compare", "before", "after", "--focus", "work.drive")
-    assert changes["allocations"]["requested_bytes"]["delta"] == 16
-    assert changes["hotspots"][0]["requested_bytes"]["delta"] == 16 and changes["samples"] is None
+    require(changes["allocations"]["requested_bytes"]["delta"] == 16)
+    require(changes["hotspots"][0]["requested_bytes"]["delta"] == 16 and changes["samples"] is None)
 
     # The helper has no frame pointer or source row. Its caller must remain visible.
     # A user declaration with the same spelling still needs its own symbol and line.
@@ -280,28 +294,28 @@ main() int uses io alloc:
 """
     counted = result("--allocations", write("inline.qq", inline))
     totals = counted["totals"]
-    assert (totals["alloc_calls"], totals["realloc_calls"], totals["requested_bytes"]) == (8192, 4096, 784384)
-    assert sum(row["requested_bytes"] for row in counted["requested_bytes"]) == 784384
+    require((totals["alloc_calls"], totals["realloc_calls"], totals["requested_bytes"]) == (8192, 4096, 784384))
+    require(sum(row["requested_bytes"] for row in counted["requested_bytes"]) == 784384)
 
     # A program that exits from a function must still flush the same records and preserve its status.
     early = WORK.replace(" 0\n", " os.exit(0)\n 0\n")
     for flags in [[], ["--allocations"]]:
         data = json.loads(run("--json", *flags, write("work.qq", early), *args[1:]).stdout)
-        assert data["run"]["stdout_sha256"] == run_data["stdout_sha256"]
+        require(data["run"]["stdout_sha256"] == run_data["stdout_sha256"])
         if flags:
-            assert data["totals"]["requested_bytes"] >= 504
+            require(data["totals"]["requested_bytes"] >= 504)
         else:
-            assert data["self"][0]["name"] == "hot"
+            require(data["self"][0]["name"] == "hot")
     failing = write("work.qq", early.replace("os.exit(0)", "os.exit(23)"))
     failure = run("--json", "--save", "failed", "--allocations", failing, *args[1:], status=1)
-    assert b"exit 23" in failure.stderr and not (root / "failed").exists()
+    require(b"exit 23" in failure.stderr and not (root / "failed").exists())
     for code in (0, 8):
         write("conflict.qq", 'import std/fs\nmain() int uses io alloc:\n'
               f' fs.write_atomic("child{code}", "child result") !_: return 1\n {code}\n')
         result("--save", f"child{code}", "--allocations", "conflict.qq", status=1)
-        assert (root / f"child{code}").read_bytes() == b"child result"
+        require((root / f"child{code}").read_bytes() == b"child result")
     result("--save", "failed", "--allocations", write("fail.qq", "main() int: 31\n"), status=1)
-    assert not (root / "failed").exists() and not list(tmp.iterdir())
+    require(not (root / "failed").exists() and not list(tmp.iterdir()))
 
 
 if __name__ == "__main__":
