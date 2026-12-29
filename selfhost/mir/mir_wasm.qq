@@ -249,7 +249,7 @@ Emit.operation(op uint,s Step,literal ?uint,dead bool,check bool=false) uses all
  if n=literal:
   take(s.x,s.dst,dead)
   if op==ast.BO_EQ&&n==0: w.op(&b,w.I64_EQZ)
-  else {w.i64c(&b,n);w.op(&b,wasm_scalar.i64_opcode(op,false))}
+  else: wasm_scalar.i64_imm(&b,wasm_scalar.i64_opcode(op,false),n)
   return
  s=mir_flow.inputs(op,s,held)
  // Repeated operands still need a local for the second read.
@@ -342,8 +342,8 @@ Emit.step(inst uint,v Inst,s Step,literal ?uint,dead bool) bool uses alloc:
  elif unary_numeric(v.op):
   take(s.x,s.dst,dead)
   if v.op==CTZ: w.op(&b,w.I64_CTZ)
-  elif v.op==SHR_IMM {w.i64c(&b,v.y);w.op(&b,w.I64_SHR_U)}
-  else {w.i64c(&b,(1<<v.y)-1);w.op(&b,w.I64_AND)}
+  elif v.op==SHR_IMM: wasm_scalar.i64_imm(&b,w.I64_SHR_U,v.y)
+  else: wasm_scalar.i64_imm(&b,w.I64_AND,(1<<v.y)-1)
  elif binary(v.op):
   operation(v.op,s,literal,dead,can_trap(v.op)&&v.proof==CHECKED)
   if ast.is_cmp(v.op): w.op(&b,w.I64_ZEXT32)

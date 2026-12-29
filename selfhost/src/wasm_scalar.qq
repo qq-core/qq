@@ -1,4 +1,4 @@
-/// WebAssembly opcodes for checked integer binary operators.
+/// WebAssembly encoding for integer scalar operations.
 import ast.*;import wasm_enc.*
 
 const _I64_UNSIGNED byte[16]=[
@@ -10,5 +10,7 @@ const _I64_UNSIGNED byte[16]=[
 i64_opcode(op uint,sg bool) uint:
  code=_I64_UNSIGNED[op-BO_EQ] as uint
  // Each sign-dependent opcode pairs its signed form with the next unsigned form.
- if sg && (BO_LT<=op && op<=BO_GE || (op in BO_SHR,BO_DIV,BO_REM)): return code-1
+ if sg&&(BO_LT<=op&&op<=BO_GE||(op in BO_SHR,BO_DIV,BO_REM)): return code-1
  code
+
+i64_imm(b *Buf,code,value uint) uses alloc {i64c(b,value);wasm_enc.op(b,code)}
