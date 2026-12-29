@@ -59,13 +59,20 @@ main() uses alloc:
  m = map.new<str, Buf>()
  _ = m.get("a")
 """, must_contain=("Map.get", "get_ref", ".qq:5:6:")),
-    _check("comptime_error_map_remove_owner_key_e116", "err:E116", """import std/map
+    *[
+        _check(f"comptime_error_map_{op}_owner_key_e116", "err:E116", f"""import std/map
 enum Key: A,B
-Key.close() {}
+Key.close() {{}}
 main() uses alloc:
  m = map.new_fast<Key,uint>()
- _ = m.remove(Key.A)
-""", must_contain=("Map.remove", "non-owning key", ".qq:6:6:"), must_not_contain_re="E123"),
+ {call}
+""", must_contain=(message, "non-owning key", f".qq:6:{col}:"), must_not_contain_re="E123")
+        for op, call, message, col in (
+            ("remove", "_ = m.remove(Key.A)", "Map.remove", 6),
+            ("reserve", "m.reserve(16)", "Map growth", 2),
+            ("insert", "m.set(Key.A,42)", "Map insertion", 2),
+        )
+    ],
     _check("comptime_error_map_clone_owner_e116", "err:E116", """import std/map
 import std/str
 main() uses alloc:
