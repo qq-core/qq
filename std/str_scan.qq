@@ -1,6 +1,7 @@
 /// String scanning helpers for `std/str`.
 
 import std/str as text
+import std/_bit_repr: r_u64_le
 
 const _U64_MAX=0xffff_ffff_ffff_ffff
 
@@ -10,40 +11,57 @@ _eq_byte(a,b byte) bool:
  d=a^b
  d==0||(d==32&&_case_bit(a)!=0)
 
+// Both loops prove eight live bytes at offset i. The read may be unaligned.
+_word(p const *byte,i uint) uint: trust {r_u64_le(p,i)}
+
 _contains_byte(h str,c byte) bool:
- bit=_case_bit(c);pat=text.splat_byte(c|bit);mask=text.splat_byte(bit)
+ bit=_case_bit(c);want=c|bit
  i=0
- while h.len - i>=8:
-  x=trust {text.u64_le(h.ptr,i)}
-  if text.zero_byte_hits((x|mask)^pat)!=0: return true
-  i+=8
+ if h.len>=8:
+  if (h[0]|bit)==want: return true
+  p=&h[0];end=h.len - 7
+  pat=text.splat_byte(want);mask=text.splat_byte(bit)
+  while true:
+   x=_word(p,i)
+   if text.zero_byte_hits((x|mask)^pat)!=0: return true
+   i+=8
+   if i>=end: break
  for j in i..h.len:
-  if (h[j]|bit)==(c|bit): return true
+  if (h[j]|bit)==want: return true
  false
 
 pkg contains_ascii_folded(h,q str) bool:
  n=q.len
  if n==0: return true
- if n > h.len: return false
- if n==h.len: return text.eq_ignore_ascii(h,q)
+ if n>h.len: return false
  if n==1: return _contains_byte(h,q[0])
+ if n==h.len: return text.eq_ignore_ascii(h,q)
  first=q[0];b0=_case_bit(first);first|=b0
  span=n - 1
- while span > 1&&(q[span]|b0)==first: span--
- last=q[span];b1=_case_bit(last);last|=b1
- p0=text.splat_byte(first);m0=text.splat_byte(b0)
- p1=text.splat_byte(last);m1=text.splat_byte(b1)
- lim=h.len - n+1;i=0;cost=0
- // A block of eight candidate starts has eight readable bytes at both anchors.
- while lim - i>=8:
-  x=0;y=0;trust {x=text.u64_le(h.ptr,i);y=text.u64_le(h.ptr,i+span)}
-  hits=text.zero_byte_hits(((x|m0)^p0)|((y|m1)^p1))
-  if hits==0 {i+=8;continue}
-  i+=ctz(hits)>>3
-  if n==2||text.eq_ignore_ascii(h[i..i+n],q): return true
-  // Bound time spent verifying candidates before switching to Two-Way.
-  if n>=64&&cost>=lim: return two_way<bool>(h,q,i+1,false)!=none
-  cost+=n;i++
+ last=q[span]
+ while span > 1&&(last|b0)==first {span--;last=q[span]}
+ b1=_case_bit(last);last|=b1
+ lim=h.len - n+1;i=0
+ if lim>=8:
+  end=lim - 7;cost=0
+  p0=text.splat_byte(first);m0=text.splat_byte(b0)
+  p1=text.splat_byte(last);m1=text.splat_byte(b1)
+  p=&h[0]
+  // A block of eight candidate starts has eight readable bytes at both anchors.
+  while i<end:
+   x=_word(p,i);y=_word(p,i+span)
+   hits=text.zero_byte_hits(((x|m0)^p0)|((y|m1)^p1))
+   if hits==0 {i+=8;continue}
+   i+=ctz(hits)>>3
+   if n==2: return true
+   if n<8:
+    k=1
+    while k<n&&_eq_byte(h[i+k],q[k]): k++
+    if k==n: return true
+   elif text.eq_ignore_ascii(h[i..i+n],q): return true
+   // Bound time spent verifying candidates before switching to Two-Way.
+   if n>=64&&cost>=lim: return two_way<bool>(h,q,i+1,false)!=none
+   cost+=n;i++
  for j in i..lim:
   if (h[j]|b0)==first&&(h[j+span]|b1)==last&&(n==2||text.eq_ignore_ascii(h[j..j+n],q)): return true
  false
