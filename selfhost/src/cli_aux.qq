@@ -403,35 +403,59 @@ _doc_sdk_roots(sp *Pool, ctx const *ast.Ctx, files const *Vec<str>) bool uses io
   found = true
  found
 
-cmd_doc(st, n uint) int uses io alloc mem:
- out_p = ""; has_out = false; no_std = false; as_html = false
- root_only ?bool = none
- sdk_selectors = true
- use files=vec.new<str>()
- i = st
+cmd_doc(st,n uint) int uses io alloc mem:
+ out_p ?str=none
+ root_only ?bool=none
+ no_std=false
+ as_html=false
+ compact=false
+ show_all=false
+ positional=false
+ bad_page="";bad_card=""
+ use fsp=pool_new();use files=vec.new<str>()
+ i=st
  while i < n:
-  a = os.argv(i)
-  if a == "-o":
-   if i + 1 >= n: return err_arg("doc", a)
-   i++; out_p = os.argv(i); has_out = true
-  elif a == "--html": as_html = true
-  elif a == "--deps": root_only = false
-  elif a == "--no-deps": root_only = true
-  elif a == "--no-std": no_std = true
-  elif str.starts_with(a, "-"): return err_flag("doc", a)
+  a=os.argv(i)
+  if positional||!str.starts_with(a,"-"): files.push(a)
+  elif a=="--": positional=true
+  elif a=="--compact"&&!compact: compact=true
+  elif a=="--all":
+   show_all=true
+   if bad_page.len==0: bad_page=a
   else:
-   files.push(a)
-   sdk_selectors = sdk_selectors && str.starts_with(a, "std/") && pkg_cache.is_safe_rel_path(a[4..])
+   // The first unsupported option depends on which view was requested.
+   if bad_card.len==0: bad_card=a
+   if a=="-o"&&i+1<n:
+    i++
+    out_p=os.argv(i)
+   elif a=="--html": as_html=true
+   elif a=="--deps": root_only=false
+   elif a=="--no-deps": root_only=true
+   elif a=="--no-std": no_std=true
+   elif bad_page.len==0: bad_page=a
   i++
- sdk_selectors = sdk_selectors && files.len > 0
- use fsp=pool_new(); ctx=ast.ctx_new(); defer close_ctx_srcs(&ctx)
- if !resolve_cli_files(&fsp, &files): return 2
- lok = cli_sdk_hint.load_docs(&fsp, &ctx, &files)
- if !lok: return 1
- no_deps = root_only ?? (sdk_selectors && _doc_sdk_roots(&fsp, &ctx, &files))
+ if compact:
+  if bad_card.len>0: return err_flag("doc",bad_card)
+  return doc_compact.run(&fsp,&files,show_all)
+ if bad_page=="-o": return err_arg("doc",bad_page)
+ if bad_page.len>0: return err_flag("doc",bad_page)
+ if out_p==none&&root_only==none&&!as_html&&!no_std:
+  if status=doc_symbol.run_args(files[..]): return status
+ _doc_page(&fsp,&files,out_p,root_only,no_std,as_html)
+
+_doc_page(fsp *Pool,files *Vec<str>,out_p ?str,root_only ?bool,no_std,as_html bool) int uses io alloc mem:
+ sdk_selectors=files.len>0
+ for a in *files:
+  if !str.starts_with(a,"std/")||!pkg_cache.is_safe_rel_path(a[4..]):
+   sdk_selectors=false
+   break
+ ctx=ast.ctx_new();defer close_ctx_srcs(&ctx)
+ if !resolve_cli_files(fsp,files): return 2
+ if !cli_sdk_hint.load_docs(fsp,&ctx,files): return 1
+ no_deps=root_only ??(sdk_selectors&&_doc_sdk_roots(fsp,&ctx,files))
  sm = chk.check(&ctx)
  if ctx.errs > 0: return 1
- use body = doc.format_doc_opts(&sm, no_deps, no_std, &files, as_html)
- if has_out: return if write_file_out(out_p, body.as_str(), false): 0 else: 1
+ use body=doc.format_doc_opts(&sm,no_deps,no_std,files,as_html)
+ if path=out_p: return if write_file_out(path,body.as_str(),false): 0 else: 1
  io.print(body.as_str())
  0

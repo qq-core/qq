@@ -175,6 +175,43 @@ def check_generic_module_identity(compiler, sdk):
                 raise AssertionError((order, result))
 
 
+def check_option_delimiter(compiler, sdk, cwd):
+    cwd.mkdir()
+
+    def call(*args):
+        result = run(compiler, sdk, 'doc', *args, cwd=cwd)
+        return result.returncode, result.stdout, result.stderr
+
+    names = ('-entry.qq', '--compact', '--help', '--all', '--json')
+    for i, name in enumerate(names):
+        (cwd / name).write_text(f'probe{i}() uint: {i}\n', encoding='utf-8')
+    query = 'std/fs.write_atomic'
+    for flags, paths, marker in (
+        ((), names, 'probe4()'),
+        (('--html',), names[:1], '<!doctype html>'),
+        (('--compact',), names[2:], 'probe3()'),
+        ((), (query,), 'Signature: write_atomic('),
+        (('--compact',), (query, names[0]), 'Signature: write_atomic('),
+    ):
+        plain = call(*flags, *(('./' + p) if p.startswith('-') else p for p in paths))
+        literal = call(*flags, '--', *paths)
+        if plain[0] or plain[2] or marker not in plain[1] or literal != plain:
+            raise AssertionError((flags, paths, plain, literal))
+
+    report = call('--html', '-o', '--', '--', names[0])
+    if report != (0, '', '') or (cwd / '--').read_text(encoding='utf-8') != call('--html', './-entry.qq')[1]:
+        raise AssertionError(report)
+    for args, bad in (
+        (('--json', '--', '--json'), '--json'),
+        (('--all', '--', '--help'), '--all'),
+        (('--compact', '--compact', '--', names[0]), '--compact'),
+        (('--all', '--html', '--compact', '--', names[0]), '--html'),
+    ):
+        result = call(*args)
+        if result != (2, '', f'qq doc: unknown flag {bad}\n'):
+            raise AssertionError(result)
+
+
 def check(qq, qqc, sdk, root):
     seed = seed_copy(root, qqc, forward_to=qq)
     local = root / 'local'
@@ -188,6 +225,7 @@ def check(qq, qqc, sdk, root):
         raise AssertionError(help_page)
     missing = 'std/regex.Regex.command_does_not_exist'
     for compiler in (qq, seed):
+        check_option_delimiter(compiler, sdk, root / (compiler.name + '-option-delimiter'))
         check_lookup_hint(compiler, sdk)
         check_generic_thread_safety(compiler, sdk, local)
         check_generic_module_identity(compiler, local)

@@ -401,15 +401,6 @@ _render(sm *tys.Sema,mi,di,scope uint,facts const *validate_facts.ValidationFact
   _push_methods(sm,mi,recv,&out)
  io.println(out.as_str())
 
-/// An absent result leaves file options and output destinations with the file parser.
-run(st,n uint) ?int uses io alloc mem:
- use args=vec.new<str>()
- for i in st..n:
-  a=os.argv(i)
-  if str.starts_with(a,"-"): return none
-  args.push(a)
- run_args(args[..])
-
 /// Share one checked snapshot for exact symbols and any requested pages.
 pkg run_args(args const []str,compact bool=false) ?int uses io alloc mem:
  use sp=pool_new();use exact=vec.with_cap<bool>(args.len)

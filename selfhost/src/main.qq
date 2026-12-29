@@ -1,6 +1,6 @@
 /// Unified pure-`qq` CLI entry point.
 
-import cli_aux.*; import doc_compact; import pkg_link; import pkg_link_stage.*; import pool.*
+import cli_aux.*;import pkg_link;import pkg_link_stage.*;import pool.*
 struct Flags:
  coverage cli_coverage_flags.Options
  target, opt, out, hdr_out, def_out, filter, affected, receipt str
@@ -34,10 +34,7 @@ main() int uses io alloc mem sync net state:
 pkg cmd_compile(st,n uint) int: _cmd_compile(os.argv(1),st,n)
 pkg cmd_test(st,n uint) int: _cmd_test(st,n,os.argv(1))
 
-pkg doc(st,n uint) int:
- if flag=doc_compact.option(st,n): return doc_compact.run(st,n,flag)
- if status=doc_symbol.run(st,n): return status
- cmd_doc(st,n)
+pkg doc(st,n uint) int: cmd_doc(st,n)
 
 _is_x64_win(t str) bool: t in "x86_64-windows","x64-windows","pe"
 _is_x64_raw(t str) bool: t in "x86_64-raw","x64-raw"
