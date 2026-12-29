@@ -1,4 +1,4 @@
-"""Check that the prepared ripgrep version belongs to the saved executable."""
+"""Check the saved search executables and the version of the installed ripgrep."""
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +9,21 @@ from unittest.mock import patch
 import build
 
 
+def program(work, name, data):
+    exe = work / "bin" / name
+    exe.write_bytes(data)
+    return dict(source=name, sha256=build.digest(exe), bytes=len(data))
+
+
 class RipgrepBuildTest(TestCase):
+    def test_distinct_labels_and_matching_digests_can_describe_one_executable(self):
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "bin").mkdir()
+            programs = {name: program(work, name, b"same search") for name in ("c", "go")}
+            with self.assertRaisesRegex(ValueError, "c and go use the same executable"):
+                build.verify_executables(work, programs)
+
     def test_version_follows_the_copy_when_path_changes_during_build(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -37,7 +51,7 @@ class RipgrepBuildTest(TestCase):
             def build_qq(*args):
                 os.environ["PATH"] = str(lookup)
                 (work / "bin").mkdir()
-                return {"qq": {}}, {}, {}
+                return {"qq": program(work, "qq", b"qq search")}, {}, {}
 
             with (patch.dict(os.environ, PATH=str(tool_dirs[0])), patch.object(build, "run", side_effect=run),
                   patch.object(build, "require_tools"), patch.object(build, "source_revision", return_value="fixture"),
@@ -49,3 +63,7 @@ class RipgrepBuildTest(TestCase):
             self.assertEqual(info["programs"]["rg"]["path"], str(tool_dirs[1] / "rg"))
             self.assertEqual(info["programs"]["rg"]["sha256"], build.digest(installed))
             self.assertEqual(info["tools"]["rg"], expected)
+            row = info["programs"]["rg"]
+            for change in (dict(source="qq"), dict(bytes=row["bytes"] + 1), dict(bytes=float(row["bytes"]))):
+                with self.subTest(change=change), patch.dict(row, change), self.assertRaisesRegex(ValueError, "for rg"):
+                    build.verify_executables(work, info["programs"])

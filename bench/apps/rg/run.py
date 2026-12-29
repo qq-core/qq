@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 
-from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot
+from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot, verify_executables
 from apps.flagship import mount_identity, order, parse_build_json, verify_prepared_qq
 from apps.runtime import capture_runtime, validate_runtime
 from search_rounds import log_digests, ordered_rounds, read_rounds, validate_sample
@@ -71,9 +71,7 @@ def verify(work, info, *, check_link_inputs=True):
     if (check_link_inputs and not info["vs_rg"]
             and digest(Path(info["pcre2"]["path"])) != info["pcre2"]["sha256"]):
         raise ValueError("PCRE2 library changed")
-    for name, exe in executables(work, info["programs"]).items():
-        if digest(exe) != info["programs"][name]["sha256"]:
-            raise ValueError(f"Executable changed for {name}")
+    verify_executables(work, info["programs"])
     tree_sha256, observed_pages = fixtures.scan_projection(work / "linux", cache_pages["page_size"])
     if tree_sha256 != info["corpus"]["tree_sha256"]:
         raise ValueError("The prepared corpus changed")

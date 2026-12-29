@@ -96,6 +96,21 @@ def install_rg(work, programs):
     return installed
 
 
+def verify_executables(work, programs):
+    seen = {}
+    for name, row in programs.items():
+        exe = work / "bin" / name
+        source = "installed" if name == "rg" else name
+        if not isinstance(row, dict) or row.get("source") != source:
+            raise ValueError(f"Invalid source for {name}")
+        size = row.get("bytes")
+        if type(size) is not int or size <= 0 or size != exe.stat().st_size or digest(exe) != row.get("sha256"):
+            raise ValueError(f"Executable changed for {name}")
+        previous = seen.setdefault(row["sha256"], name)
+        if previous != name:
+            raise ValueError(f"{previous} and {name} use the same executable")
+
+
 def build(work, qq, header, vs_rg=False):
     tools = ["clang", "strip"]
     if not vs_rg:
@@ -121,6 +136,7 @@ def build(work, qq, header, vs_rg=False):
         raise ValueError("Compiler or sources changed during the build")
     if tuple(programs) != (REPO if vs_rg else BYTE):
         raise ValueError("Incomplete build")
+    verify_executables(work, programs)
     return dict(base_revision=revision, python=sys.version, vs_rg=vs_rg,
                 tools=versions, sources=hashes, qq_sha256=compiler_hash, sizes=sizes, programs=programs,
                 receipt=receipt, safety=safety, build_cpus=sorted(os.sched_getaffinity(0)),
