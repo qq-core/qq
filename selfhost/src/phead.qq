@@ -384,14 +384,21 @@ pkg coalesce_exit(p *Parser,cond uint) uint uses alloc mem io:
  } else: pstmt.parse_stmt(p)
  eb=p.one_id(exit);wrap_opt_else(p,cond,eb,marker)
 
-_catch_binding_close(p *Parser,i uint) ?uint:
- nested=0
+_catch_binding_close(p *Parser,i uint,recover bool=false) ?uint:
+ nested=0;brackets=0;crossed_delimiter=false
  while true:
   k=p.peek_kind(i)
   if k==TK_RPAREN:
-   if nested==0: return i
+   if nested==0:
+    // When recovery crossed a delimiter, require the rest of the arm head.
+    if brackets!=0||crossed_delimiter&&!(p.peek_kind(i+1) in TK_COLON,TK_LBRACE,TK_AS,TK_PIPE): return none
+    return i
    nested--
   elif k==TK_LPAREN: nested++
+  elif recover&&k==TK_COLON: crossed_delimiter=true
+  elif recover&&(k in TK_LBRACK,TK_QLBRACK):
+   brackets++;crossed_delimiter=true
+  elif recover&&k==TK_RBRACK&&brackets!=0: brackets--
   elif k in TK_EOF,TK_NL,TK_INDENT,TK_DEDENT,TK_SEMI,TK_COLON,TK_LBRACE,TK_RBRACE,TK_LBRACK,TK_QLBRACK,TK_RBRACK,TK_FATARROW: return none
   i++
  none
@@ -404,10 +411,11 @@ _catch_payload_binding(p *Parser,tag str,malformed *bool) ?str uses alloc mem io
   if name=="_"||tag=="_":
    err_code(p.ctx,"E116",p.file,ln,col,"bind a named tag to a variable or omit the payload binding")
   return name
- if close=_catch_binding_close(p,at):
+ if close=_catch_binding_close(p,at,true):
   if close==0 {ln=ol;col=oc}
   else {site=p.peek(at);ln=site.line;col=site.col}
   msg=if close==0: "omit '()' to ignore the payload, or write '(name)' to bind it"
+  elif named&&p.peek_kind(at)==TK_COLON: "the payload binding type is inferred. Write '(name)' without a type"
   else: "bind the payload to one name (unpack a tuple in the handler body)"
   err_code(p.ctx,"E010",p.file,ln,col,msg)
   for _..close+1: p.bump()

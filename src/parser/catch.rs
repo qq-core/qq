@@ -96,7 +96,7 @@ impl Parser<'_> {
                     if matches!(self.peek(at).kind, TokKind::Eof | TokKind::Newline) { return true; }
                     // At module layout, the same spelling can start a fallible declaration.
                     if self.brace_depth == 0 && self.format_tail.is_none() { return false; }
-                    let Some(close) = self.catch_binding_close(at) else { return false };
+                    let Some(close) = self.catch_binding_close(at, false) else { return false };
                     i = close + 1;
                     malformed = true;
                 }
@@ -121,13 +121,23 @@ impl Parser<'_> {
         false
     }
 
-    fn catch_binding_close(&self, mut i: usize) -> Option<usize> {
-        let mut nested = 0;
+    fn catch_binding_close(&self, mut i: usize, recover: bool) -> Option<usize> {
+        let (mut nested, mut brackets, mut crossed_delimiter) = (0, 0, false);
         loop {
             match self.peek(i).kind {
-                TokKind::RParen if nested == 0 => return Some(i),
+                TokKind::RParen if nested == 0 => {
+                    // When recovery crossed a delimiter, require the rest of the arm head.
+                    let arm_head = matches!(self.peek(i + 1).kind, TokKind::Colon | TokKind::LBrace | TokKind::As | TokKind::Pipe);
+                    return (brackets == 0 && (!crossed_delimiter || arm_head)).then_some(i);
+                }
                 TokKind::LParen => nested += 1,
                 TokKind::RParen => nested -= 1,
+                TokKind::Colon if recover => crossed_delimiter = true,
+                TokKind::LBrack | TokKind::QLBrack if recover => {
+                    brackets += 1;
+                    crossed_delimiter = true;
+                }
+                TokKind::RBrack if recover && brackets != 0 => brackets -= 1,
                 TokKind::Eof | TokKind::Newline | TokKind::Indent | TokKind::Dedent | TokKind::Semi
                 | TokKind::Colon | TokKind::LBrace | TokKind::RBrace | TokKind::LBrack | TokKind::QLBrack | TokKind::RBrack
                 | TokKind::FatArrow => return None,
@@ -149,9 +159,11 @@ impl Parser<'_> {
             }
             return Some(Some(name));
         }
-        if let Some(close) = self.catch_binding_close(at) {
+        if let Some(close) = self.catch_binding_close(at, true) {
             let (site, msg) = if close == 0 {
                 (open, "omit '()' to ignore the payload, or write '(name)' to bind it")
+            } else if named && self.peek(at).kind == TokKind::Colon {
+                (self.peek(at).span, "the payload binding type is inferred. Write '(name)' without a type")
             } else {
                 (self.peek(at).span, "bind the payload to one name (unpack a tuple in the handler body)")
             };

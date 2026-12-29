@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HEAD = "read() uint!bad((uint,uint))|other((uint,uint)): fail bad((2,3))\n"
 ONE = "bind the payload to one name (unpack a tuple in the handler body)"
 EMPTY = "omit '()' to ignore the payload, or write '(name)' to bind it"
+INFERRED = "the payload binding type is inferred. Write '(name)' without a type"
 
 INVALID = (
     ("inline_extra", "f() uint!other((uint,uint)) { read() !bad(a@,b): a+b }\n", (ONE,)),
@@ -19,6 +20,9 @@ INVALID = (
     ("inline_tuple", "f() uint!other((uint,uint)) { read() !bad(@(a,b)): a+b }\n", (ONE,)),
     ("framed_extra", "f() uint: read() catch {bad(a@,b): a+b, other(p): p.0}\n", (ONE,)),
     ("framed_group", "f() uint: read() catch {bad(p)|other(a@,b): 0}\n", (ONE,)),
+    ("framed_type", "f() uint: read() catch {bad(p@: (uint,uint)): 0, other(q): q.0}\n", (INFERRED,)),
+    ("framed_array", "f() uint: read() catch {bad(@[a,b]): 0, other(q): q.0}\n", (ONE,)),
+    ("indented_type", "f() uint:\n read() catch:\n  bad(p)|other(q@: []uint): 0\n", (INFERRED,)),
     ("indented_sibling", "f() uint:\n read() catch:\n  bad@(): 0\n  other(@(a,b)): a+b\n", (EMPTY, ONE)),
     ("interpolation", 'f() uses alloc: _=f"{read() !bad(a@,b):a}()"\n', (ONE,)),
 )
