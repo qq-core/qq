@@ -9,14 +9,14 @@ _target(i,w,op,n uint) uint:
  if (off & 3)!=0||dst < 0||(dst as uint) > n: return NO
  dst as uint
 
-pkg compact_calls(g *RGen) uses alloc:
- a=&g.a;n=a.words.len
+pkg compact_calls(a *Asm,fn_pos *Vec<uint>,init_pos *uint) uses alloc:
+ n=a.words.len
  if a.overflow||n < 2||n>=NO||a.fixups.len>=NO: return
  use pos=vec.new<word>()
  for fi..a.fixups.len:
   fx=a.fixups[fi]
-  if fx.kind!=FX_FN||fx.idx>=n - 1||fx.a>=g.fn_pos.len: continue
-  to=g.fn_pos[fx.a]
+  if fx.kind!=FX_FN||fx.idx>=n - 1||fx.a>=fn_pos.len: continue
+  to=fn_pos[fx.a]
   if to>=n: continue
   d=((to as int) - (fx.idx as int)) * 4
   if !rv_disp.fits_jump(d): continue
@@ -37,8 +37,9 @@ pkg compact_calls(g *RGen) uses alloc:
   if i>=n||pos[i]!=0: return
   if i+1 < n&&pos[i+1]!=0&&(pos[i+1] as uint)!=fi+1: return
   if i+2 < n&&pos[i+2]!=0: return // Another pair starts at our second word.
- for p in g.fn_pos {if p > n||pos[p]!=0: return}
- if g.init_pos!=NO&&(g.init_pos > n||pos[g.init_pos]!=0): return
+ for p in fn_pos {if p > n||pos[p]!=0: return}
+ init=*init_pos
+ if init!=NO&&(init > n||pos[init]!=0): return
 
  end word=0
  for i..n {remove=pos[i]!=0;pos[i]=end;if !remove: end++}
@@ -58,11 +59,11 @@ pkg compact_calls(g *RGen) uses alloc:
  for fi..a.fixups.len:
   fx=a.fixups[fi];p=pos[fx.idx]
   if fx.kind==FX_FN&&fx.idx < n - 1&&pos[fx.idx+1]==pos[fx.idx+2]:
-   off=((pos[g.fn_pos[fx.a]] as int) - (p as int)) * 4
+   off=((pos[fn_pos[fx.a]] as int) - (p as int)) * 4
    a.words[p as uint]=enc_j(if fx.tail: ZERO else: RA,off) as word
   else:
    fx.idx=p as uint;a.fixups[keep]=fx;keep++
  a.fixups.truncate(keep)
  // Function ends and per-function fixup ranges are unused after non-debug ICF.
- for i..g.fn_pos.len: g.fn_pos[i]=pos[g.fn_pos[i]] as uint
- if g.init_pos!=NO: g.init_pos=pos[g.init_pos] as uint
+ for i..fn_pos.len: fn_pos[i]=pos[fn_pos[i]] as uint
+ if init!=NO: *init_pos=pos[init] as uint

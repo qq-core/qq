@@ -43,7 +43,7 @@ emit_linux_elf_ex(sm *Sema,entry uint,release,is_test,unchecked bool,opts trap_t
  g.a.bt.active=false
  if g.err.len > 0 {em=g.err;return err_out(em)}
  // Inline instruction words can contain offsets the backend does not track.
- if !debug&&!usage.builtins[BI_ASM_U32]: rv64_relax.compact_calls(&g)
+ if !debug&&!usage.builtins[BI_ASM_U32]: rv64_relax.compact_calls(&g.a,&g.fn_pos,&g.init_pos)
  launches=_launches(g.rt_used)
  args=is_test||launches||has_rt(g.rt_used,RT_ARG)||has_rt(g.rt_used,RT_ARGS_LEN)||has_rt(g.rt_used,RT_GETENV)
  argc_off=if args: linux_abi.argc_offset(g.glob_sz,launches) else: NO
