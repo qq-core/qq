@@ -289,12 +289,18 @@ _blend_span(buf []byte,color word):
  if buf.len>=64&&(buf[..buf.len - 4] as str)==(buf[4..] as str):
   vec.fill_u32_le(buf,_over(bytes.read_u32_le(buf,0),src,inv) as word)
   return
- o=buf.len
- while o>=4:
-  o-=4
-  trust:
-   p=bytes.r_u32_le(buf.ptr,o)
-   bytes.w_u32_le(buf.ptr,o,_over(p,src,inv))
+ if buf.len<4: return
+ last=buf.len-4
+ // A short prefix lies outside the complete pixels.
+ o=buf.len&3
+ while o<=last:
+  p=(buf[o] as uint)|((buf[o+1] as uint) <<8)|((buf[o+2] as uint) <<16)|((buf[o+3] as uint) <<24)
+  v=_over(p,src,inv)
+  buf[o]=v as byte
+  buf[o+1]=(v>>8) as byte
+  buf[o+2]=(v>>16) as byte
+  buf[o+3]=(v>>24) as byte
+  o+=4
 
 _rast_shadow(buf []byte,w uint,rec SdfRect,left,right,top,bottom uint):
  sa=(rec.fill>>24) as uint
@@ -465,3 +471,20 @@ test "RGBA fill handles unaligned spans and preserves trailing bytes":
  for b in fb.as_bytes(): assert(b==0)
  _clear_buf(fb.as_bytes()[1..],0xffffffff);s=fb.as_bytes()
  for i,b in s: assert(b==(if i > 0&&i < s.len - 3: 255 else: 0) as byte)
+
+test "gfx blends unaligned spans without changing surrounding bytes":
+ pixels byte[73]
+ for n in [0,1,2,3,14,15,16,17]:
+  for off in [1,2,3,4]:
+   for a in [0,1,101,254,255]:
+    fg=rgba(233,117,9,a as byte)
+    end=off+n*4
+    for i..pixels.len: pixels[i]=(i*13+7) as byte
+    _blend_span(pixels[off..end],fg)
+    for i..pixels.len:
+     want=(i*13+7)&255
+     if i>=off&&i<end:
+      c=(i-off)&3
+      src=if c==3: 255 else: ((fg as uint)>>(c*8))&255
+      want=(src*a+want*(255-a)+127)/255
+     assert(pixels[i]==want as byte)
