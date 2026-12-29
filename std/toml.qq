@@ -172,7 +172,7 @@ _Keys._add(ps str,off,parent,kind uint) ?uint uses alloc:
   for j..sn:
    k=small[j];parts.push(k);ks=ps[k.off..k.off+k.len];kh=_hash(k.parent,ks)
    while true:
-    eid=ids.get(kh) else break
+    let eid=ids.get(kh) else: break
     if eid==0||eid>parts.len: return none
     ek=&parts[eid-1]
     if ek.parent==k.parent&&ek.len==k.len&&ps[ek.off..ek.off+ek.len]==ks: break
@@ -180,7 +180,7 @@ _Keys._add(ps str,off,parent,kind uint) ?uint uses alloc:
    ids.set(kh,j+1)
  h=_hash(parent,seg)
  while true:
-  id=ids.get(h) else break
+  let id=ids.get(h) else: break
   if id==0||id>parts.len: return none
   k=&parts[id-1]
   if k.parent!=parent||k.len!=seg.len||ps[k.off..k.off+k.len]!=seg {h++;continue}

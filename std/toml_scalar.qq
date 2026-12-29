@@ -150,7 +150,7 @@ pkg escape(s str,i uint,pool *str.Buf,skip bool,ln ?*uint) ?uint uses alloc:
   else: unicode.push(pool,cp) !_: return none
   return i+1+un
  if e in ' ','\t','\r','\n':
-  line=ln else return none
+  let line=ln else: return none
   before=*line
   while i<n:
    c=s[i]
