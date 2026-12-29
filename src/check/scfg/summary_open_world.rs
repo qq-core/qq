@@ -340,7 +340,7 @@ fn capture_block(c: &Checked, record: Option<&Summary>, body: &[StmtId], depth: 
             let discard = matches!(c.program.arena.get_expr(*target).0, Expr::Ident(n) if n == "_");
             (discard || independent_value(c, c.ty_of(*target)) && read(*target)) && read(*value)
         }
-        Stmt::If { cond_bind: None, cond, then_body, elifs, else_body } if record.is_some() =>
+        Stmt::If { cond_bind: None, cond, then_body, elifs, else_body } =>
             capture_if(c, record, depth - 1, *cond, then_body, elifs, else_body),
         Stmt::Defer(block) => capture_block(c, record, block, depth - 1, false),
         _ => false,

@@ -73,8 +73,10 @@ def readonly_text_record():
 """
     inline = "inline() uint: compare(|r| r.name.len)\n"
     yield "text_record_inline", True, (), compare + inline
-    yield "text_record_opaque_target", True, ("E122",), compare + inline + """width(r const *Row) uint: r.name.len
-read() uint: compare(|r| width(r))
+    opaque = compare + inline + "width(r const *Row) uint: r.name.len\n"
+    yield "text_record_opaque_target", True, ("E122",), opaque + "read() uint: compare(|r| width(r))\n"
+    yield "text_record_opaque_elif", True, ("E122",), opaque + """read() uint:
+ compare(|r| { if r.name.len>1: 1 elif r.name.len==1: width(r) else: 0 })
 """
     yield "text_record_unknown_target", False, ("E122",), compare
     yield "text_record_mixed", False, ("E122",), row + """compare(cb Fn(const *Row,*uint) uint,p *uint) uint:
@@ -87,11 +89,15 @@ read(p *uint) uint: compare(|r,n| r.name.len+*n,p)
  cb(rows[..])
 read() uint: visit(|rows| rows[0].name.len)
 """
-    yield "text_record_sort", True, (), "import std/str\nimport std/vec\n" + row + """sort_rows() uses alloc:
+    sort = "import std/str\nimport std/vec\n" + row + """sort_rows() uses alloc:
  use rows=vec.new<Row>()
  rows.push(Row{"z"})
  rows.push(Row{"a"})
- rows.sort_by(|a,b| str.cmp(a.name,b.name))
+"""
+    yield "text_record_sort", True, (), sort + " rows.sort_by(|a,b| str.cmp(a.name,b.name))\n"
+    yield "text_record_sort_block", True, (), sort + """ rows.sort_by(|a,b| { order=str.cmp(a.name,b.name)
+  if order<0: -1 elif order>0: 1 else: 0
+ })
 """
     visit = row + """visit(cb Fn(const *Row)):
  bytes byte[1]=[65]

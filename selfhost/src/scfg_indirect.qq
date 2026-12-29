@@ -174,7 +174,7 @@ _capture_block(sm *Sema,sum ?const *ScfgSum,start,n,depth uint,forward bool=fals
    if lhs.kind!=EK_IDENT||lhs.s!="_":
     if !_independent(sm,sm.einfo[st.a].ty)||!_capture_use(sm,sum,st.a,d): return false
    if !_capture_use(sm,sum,st.c,d): return false
-  elif st.kind==SK_IF&&sum!=none:
+  elif st.kind==SK_IF:
    if !_capture_if(sm,sum,st.a,d): return false
   elif st.kind==SK_DEFER:
    if !_capture_block(sm,sum,st.a,st.b,d): return false
