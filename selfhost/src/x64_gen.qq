@@ -292,15 +292,7 @@ emit_copy(g *XGen, src, n uint, keep_args bool = false) uses alloc:
    g.a.store(R10, 32, RCX, 8); if n == 48: g.a.store(R10, 40, RDX, 8)
    return
  if n >= 16 && (n <= 32 || (n <= 64 && (g.loops.len > 0 || g.is_lf))) && src != RBP { x64_vec.emit_copy_sse2(&g.a, src, n); return }
- if n <= 32:
-  s = src
-  if s == RCX { g.a.mov_rr(R11, s); s = R11 }
-  o = 0
-  while o + 8 <= n { g.a.load(RCX, s, o as int, 8); g.a.store(R10, o as int, RCX, 8); o += 8 }
-  while o + 4 <= n { g.a.load(RCX, s, o as int, 4); g.a.store(R10, o as int, RCX, 4); o += 4 }
-  while o + 2 <= n { g.a.load(RCX, s, o as int, 2); g.a.store(R10, o as int, RCX, 2); o += 2 }
-  while o < n { g.a.load(RCX, s, o as int, 1); g.a.store(R10, o as int, RCX, 1); o++ }
-  return
+ if n < 16 {x64_vec.emit_copy_small(&g.a,src,n);return}
  g.a.mov_rr(R11, src); g.a.mov_ri64(RCX, n); call_rt(g, RT_MEMMOVE)
 
 emit_zero(g *XGen, n uint) uses alloc:

@@ -90,7 +90,7 @@ pkg try_inline_direct_store(g *AGen, ex Expr, ei, ci ExprInfo) bool uses alloc m
   p0 = g.a.pos(); _emit_recv_addr(g, ex, ci, ds.off)
   sr = 9 + g.esp; g.esp++; a64_opt3.mov_from_x0(&g.a, sr, p0)
   a64_expr.emit_coerce(g, av, ds.pty, 0); g.esp--
-  emit_copy(g, sr, 0, ds.sz)
+  a64_opt2.emit_memmove_small(g,sr,0,ds.sz)
   return true
  false
 

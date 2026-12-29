@@ -1,7 +1,7 @@
 /// Round-6a AArch64 optimizations: frameless leaf verifier, pure 64-bit add reassociation,
 /// spilled param shuffle, 4x scalar reduction unrolling, and direct-branch / jump-table match.
 
-import a64_gen.*; import a64_asm.*; import ast.*
+import a64_gen.*;import a64_asm.*;import ast.*;import a64_raw_move
 
 /// True if emitted code `sw..` / fixups `sf..` contains no call fixup or `bl`/`blr` branch.
 frameless_ok(a *Asm, sw, sf uint) bool:
@@ -140,6 +140,7 @@ _move_vectors(a *Asm, base, n uint, load bool) uses alloc:
 
 emit_memmove_small(g *AGen, dst, src, n uint) uses alloc:
  if n == 0: return
+ if g.is_raw {a64_raw_move.emit_small(&g.a,dst,src,n);return}
  // Fetch every source byte before writing, including the overlapping final vector.
  if n > 16 && n != 32:
   _move_vectors(&g.a, src, n, true)
@@ -162,6 +163,9 @@ emit_memmove_small(g *AGen, dst, src, n uint) uses alloc:
  if tail != 0: g.a.ldur_w(y, src, size, tail)
  g.a.str_uoff(x, dst, size, 0)
  if tail != 0: g.a.stur_w(y, dst, size, tail)
+
+pkg emit_move(g *AGen,dst,src,n uint) uses alloc:
+ if n <=MAX_INLINE_MOVE: emit_memmove_small(g,dst,src,n) else: emit_copy(g,dst,src,n)
 
 _try_br_chained(g *AGen, ex Expr, on_true bool) bool uses alloc mem:
  sm = g.sm; if ex.b <= ex.d: return false

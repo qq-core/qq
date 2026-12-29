@@ -1,7 +1,7 @@
 /// Zero-libc static `aarch64-linux` (`svc #0`) runtime thunks, `_start`, and ELF64/raw linkers.
 
 import a64_asm.*; import a64_rt.*; import ast.*; import a64_fs_at; import a64_linux_signal; import a64_linux_reactor
-import std/bytes
+import std/bytes;import a64_raw_move
 import linux_abi.*
 
 _X8 = 8; _BRK0 word = 0xd4200000
@@ -471,7 +471,7 @@ link_raw(a *Asm, fn_pos *Vec<uint>, ro *Buf, data_sz uint) LinkOut uses alloc me
    else: return _link_err("aarch64-raw does not support OS runtime calls")
   elif fx.kind == FX_EXT || fx.kind == FX_IMP:
    return _link_err("aarch64-raw does not support extern/import calls")
- mm_pos = if need_mm: _emit_memmove(a) else: NO
+ mm_pos=if need_mm: a64_raw_move.emit_runtime(a) else: NO
  ms_pos = if need_ms: _emit_memset(a) else: NO
  se_pos = if need_se: _emit_str_eq(a) else: NO
  sha_pos = if need_sha: a64_sha2.emit_sha256_block(a, ro, NO) else: NO

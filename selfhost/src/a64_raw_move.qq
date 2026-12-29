@@ -1,0 +1,43 @@
+/// Overlap-safe copies for freestanding systems with alignment checks or SIMD disabled.
+import a64_asm.*
+
+_walk(a *Asm,dst,src,n,i,v,w uint) uses alloc:
+ a.cmp(dst,src);same=a.reserve();back=a.reserve()
+ a.movz(i,0,0);fwd=a.pos()
+ a.ldr_reg(v,src,i,w);a.str_reg(v,dst,i,w);a.add_imm(i,i,1)
+ a.cmp(i,n);a.b_cc(CC_LO,(fwd as int)-(a.pos() as int));end=a.reserve()
+ a.patch_cc_here(back,CC_HI);a.mov_reg(i,n);bwd=a.pos()
+ a.sub_imm(i,i,1);a.ldr_reg(v,src,i,w);a.str_reg(v,dst,i,w)
+ a.cbnz(i,(bwd as int)-(a.pos() as int))
+ a.patch_b_here(end);a.patch_cc_here(same,CC_EQ)
+
+_regs(dst,src uint) uint: ((15 <<14)|3)&~((1 <<dst)|(1 <<src))
+
+pkg emit_small(a *Asm,dst,src,n uint) uses alloc:
+ if n==0||dst==src: return
+ regs=_regs(dst,src)
+ if n<=4:
+  rs uint[4]
+  for k..n {r=63-clz(regs);regs^=1 <<r;rs[k]=r;a.ldr_uoff(r,src,1,k)}
+  for k..n: a.str_uoff(rs[k],dst,1,k)
+  return
+ i=63-clz(regs);regs^=1 <<i;v=63-clz(regs);regs^=1 <<v
+ count=63-clz(regs)
+ if (n & 7)==0:
+  a.orr(i,dst,src);a.tst_imm(i,0x1002);slow=a.reserve()
+  if n<=32:
+   rs uint[4];regs=_regs(dst,src)
+   for k..(n/8) {r=63-clz(regs);regs^=1 <<r;rs[k]=r;a.ldr_uoff(r,src,8,k*8)}
+   for k..(n/8): a.str_uoff(rs[k],dst,8,k*8)
+  else {a.movz(count,n/8,0);_walk(a,dst,src,count,i,v,8)}
+  done=a.reserve();a.patch_cc_here(slow,CC_NE)
+  a.movz(count,n,0);_walk(a,dst,src,count,i,v,1);a.patch_b_here(done)
+ else {a.movz(count,n,0);_walk(a,dst,src,count,i,v,1)}
+
+pkg emit_runtime(a *Asm) uint uses alloc:
+ p=a.pos();empty=a.reserve()
+ a.orr(14,0,1);a.orr(14,14,2);a.tst_imm(14,0x1002);slow=a.reserve()
+ a.lsr_imm(16,2,3);_walk(a,0,1,16,14,15,8);a.ret()
+ a.patch_cc_here(slow,CC_NE);_walk(a,0,1,2,14,15,1)
+ a.patch_cbz_here(empty,2);a.ret()
+ p

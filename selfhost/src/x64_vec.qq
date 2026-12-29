@@ -32,6 +32,17 @@ splat_u8_const(a *Asm, xd, b, tmp uint) uses alloc:
 splat_u8_reg(a *Asm, xd, src, tmp uint) uses alloc:
  a.movzx8(tmp, src); a.imul_i(tmp, tmp, 0x01010101); a.mov_xr(false, xd, tmp); pshufd(a, xd, xd, 0)
 
+// For 1..15 bytes, snapshot both ends before writing. The chunks may overlap each other.
+pkg emit_copy_small(a *Asm,src,n uint) uses alloc:
+ size=1 <<(63 - clz(n))
+ tail=(n - size) as int
+ head=if src==RCX: R11 else: RCX
+ last=if src==RCX: RCX else: R11
+ a.load(head,src,0,size)
+ if tail!=0: a.load(last,src,tail,size)
+ a.store(R10,0,head,size)
+ if tail!=0: a.store(R10,tail,last,size)
+
 // --- 2. Inline overlap-safe 16..64B SSE2 copy & zero (uses xmm0..xmm3 only, never touches RBP) ---
 emit_copy_sse2(a *Asm, src, n uint) uses alloc:
  if n == 16 || n == 24 || n == 32:

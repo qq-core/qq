@@ -236,8 +236,8 @@ _emit_bi(g *XGen, ex ast.Expr, rty, bid, cty, dst uint):
  if bid == BI_STORE:
   pe_id = g.sm.ctx.cargs[ex.d].val; pt = g.sm.tys[g.sm.einfo[pe_id].ty].a
   ps = _ev_slot(g, ex, 0, ast.NO)
-  if is_scalar(g.sm, pt) { _ev(g, ex, 1, pt); ld64_fp(g, R10, ps); st_scalar(g, RAX, R10, pt) }
-  else { vs = _ev_slot(g, ex, 1, pt); ld64_fp(g, R10, ps); ld64_fp(g, R11, vs); emit_copy(g, R11, g.sm.ty_size(pt)) }
+  _ev(g,ex,1,pt);ld64_fp(g,R10,ps)
+  if is_scalar(g.sm,pt): st_scalar(g,RAX,R10,pt) else: emit_copy(g,RAX,g.sm.ty_size(pt))
   return
  if bid == BI_MEMZERO:
   if x64_vec.try_memzero_const(g, ex): return

@@ -338,8 +338,8 @@ _emit_bi(g *AGen, ex ast.Expr, rty, bid, cty, dst uint):
   if is_scalar(g.sm, pt) && g.esp < g.esp_lim && a64_opt.is_call_free(g.sm, g.cur_fn, g.sm.ctx.cargs[ex.d + 1].val):
    p0 = g.a.pos(); _ev(g, ex, 0, ast.NO); sr = 9 + g.esp; g.esp++; a64_opt3.mov_from_x0(&g.a, sr, p0); _ev(g, ex, 1, pt); g.esp--; st_scalar(g, 0, sr, pt); return
   ps = _ev_slot(g, ex, 0, ast.NO)
-  if is_scalar(g.sm, pt) { _ev(g, ex, 1, pt); ld64_fp(g, 14, ps); st_scalar(g, 0, 14, pt) }
-  else { vs = _ev_slot(g, ex, 1, pt); ld64_fp(g, 14, ps); ld64_fp(g, 15, vs); emit_copy(g, 14, 15, g.sm.ty_size(pt)) }
+  _ev(g,ex,1,pt);ld64_fp(g,14,ps)
+  if is_scalar(g.sm,pt): st_scalar(g,0,14,pt) else: a64_opt2.emit_move(g,14,0,g.sm.ty_size(pt))
   return
  if bid == BI_MEMZERO:
   zc = a64_opt.const_u64(g.sm, g.sm.ctx.cargs[ex.d + 1].val)

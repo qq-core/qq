@@ -322,8 +322,10 @@ emit_realloc(sec *Buf, af, ff, trap_fn uint) uses alloc mem:
 
 emit_copy16(sec *Buf) uses alloc mem:
  use b = str.buf_with_cap(28); b.push_byte(0)
- lget(&b, 0); lget(&b, 1); mem_op(&b, I64_LD, 0, 0); mem_op(&b, I64_ST, 0, 0)
- lget(&b, 0); lget(&b, 1); mem_op(&b, I64_LD, 0, 8); mem_op(&b, I64_ST, 0, 8)
+ // Keep both destination and value pairs on the stack until both loads finish.
+ lget(&b,0);lget(&b,1);mem_op(&b,I64_LD,0,0)
+ lget(&b,0);lget(&b,1);mem_op(&b,I64_LD,0,8)
+ mem_op(&b,I64_ST,0,8);mem_op(&b,I64_ST,0,0)
  op(&b, END); put_body(sec, &b)
 
 emit_mcpy(sec *Buf) uses alloc mem:
