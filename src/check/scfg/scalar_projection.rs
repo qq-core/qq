@@ -1,102 +1,20 @@
 //! Positive facts for by-value formals used only through scalar reads.
-use super::super::Facts;
-use crate::ast::{AssignOp, Decl, Expr, ExprId, FPart, GuardAction, Stmt, StmtId};
-use crate::check::{Checked, ExprRes, FnSig, fx::FxSet};
+use crate::ast::{AssignOp, Expr, ExprId, FPart, GuardAction, Stmt, StmtId};
+use crate::check::{Checked, ExprRes, FnSig};
 use crate::types::{Ty, TyId};
 
 #[path = "scalar_projection/facts.rs"]
 mod facts;
 pub(in crate::check::scfg) use facts::ScalarProjections;
-use facts::{Candidate, Forward};
+use facts::Forward;
 
 const BLOCKED: u8 = 0;
 const UNREAD: u8 = 1;
 const READ: u8 = 2;
-
 const INDEXED: u8 = 3;
 
 fn byte_view(c: &Checked, ty: TyId) -> bool {
     ty == c.types.str_ || matches!(c.types.get(ty), Ty::Slice { is_const: true, inner } if *inner == c.types.u8_)
-}
-
-impl ScalarProjections {
-    pub(super) fn collect(c: &Checked, facts: &Facts) -> Self {
-        let declared: FxSet<_> = c
-            .program
-            .modules
-            .iter()
-            .enumerate()
-            .flat_map(|(mi, module)| {
-                module.decls.iter().filter_map(move |d| match d {
-                    Decl::Fn(f) => Some((mi, f.span.file, f.span.start)),
-                    _ => None,
-                })
-            })
-            .collect();
-        let mut candidates = Vec::new();
-        let mut calls = Vec::new();
-        let mut states = Vec::new();
-        let mut heads = Vec::new();
-        for (fid, _, req, ens, body) in &c.fn_bodies {
-            if body.is_empty() || !req.is_empty() || !ens.is_empty() {
-                continue;
-            }
-            let Some(sig) = c.fns.get(fid.0 as usize) else { continue };
-            if sig.id != *fid || sig.has_trust || !declared.contains(&(sig.module, sig.span.file, sig.span.start)) {
-                continue;
-            }
-            states.clear();
-            states.extend(sig.params.iter().enumerate().map(|(i, (name, ty, implicit))| {
-                let value = match *c.types.get(*ty) {
-                    Ty::Ptr { is_const: true, inner } if !sig.fallible && scalar(c, sig.ret)
-                        && (sig.declared_effects.0 | sig.inferred_effects.0) == 0 => inner,
-                    _ => *ty,
-                };
-                let record = matches!(c.types.get(value), Ty::Struct(sid) if !c.types.structs[sid.0 as usize].opaque);
-                if (record || byte_view(c, *ty))
-                    && !facts.moves(value)
-                    && !implicit
-                    && name != "_"
-                    && sig.default_of(i).is_none()
-                    && sig.params.iter().filter(|p| p.0 == *name).count() == 1
-                {
-                    UNREAD
-                } else {
-                    BLOCKED
-                }
-            }));
-            if !states.contains(&UNREAD) {
-                continue;
-            }
-            heads.clear();
-            heads.resize(states.len(), 0);
-            let first = calls.len();
-            let mut scan = Scan {
-                heads: &mut heads,
-                calls: &mut calls,
-                c,
-                sig,
-                states: &mut states,
-                unsupported: false,
-            };
-            scan.block(body, scalar(c, sig.ret) || sig.ret == c.types.void, 0);
-            if scan.unsupported {
-                calls.truncate(first);
-                continue;
-            }
-            for (i, &state) in states.iter().enumerate() {
-                if matches!(state, READ | INDEXED) {
-                    candidates.push(Candidate {
-                        slot: (fid.0, i),
-                        head: heads[i],
-                        indexed: state == INDEXED,
-                        borrowed: matches!(c.types.get(sig.params[i].1), Ty::Ptr { .. }),
-                    });
-                }
-            }
-        }
-        Self::resolve(candidates, &calls)
-    }
 }
 
 fn scalar(c: &Checked, ty: TyId) -> bool {
