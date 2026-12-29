@@ -291,11 +291,11 @@ _cty_raw(g *CGen, id uint) str:
   K_CLOSURE: "qqt_clos"
   _: "uint64_t"
 
-w_cstr(g *CGen, s str) uses alloc mem:
- need = g.out.len + s.len * 4 + 2
- if need > g.out.cap: _bf_grow(&g.out, need)
+bf_cstr(out *Buf,s str) uses alloc mem:
+ need=out.len+s.len * 4+2
+ if need > out.cap: _bf_grow(out,need)
  trust:
-  dst = g.out.ptr; k = g.out.len; src = s.ptr
+  dst=out.ptr;k=out.len;src=s.ptr
   dst[k] = '"'; k++
   for i..s.len:
    b = src[i]
@@ -311,8 +311,8 @@ w_cstr(g *CGen, s str) uses alloc mem:
     dst[k] = '\\'; dst[k + 1] = ('0' as uint + ((v >> 6) & 7)) as byte
     dst[k + 2] = ('0' as uint + ((v >> 3) & 7)) as byte; dst[k + 3] = ('0' as uint + (v & 7)) as byte
     k += 4
-  dst[k] = '"'; k++
-  g.out.len = k
+  dst[k]='"';out.len=k+1
+w_cstr(g *CGen,s str) uses alloc mem: bf_cstr(&g.out,s)
 
 _emit_runtime(g *CGen, library bool):
  if has(g, BI_RESET_CHILD_SIGNAL): cgen_child_signal.emit(g)
@@ -444,10 +444,7 @@ _emit_iimpls(g *CGen, r *reach.Reach):
   for j..ii.fids_n { if !r.fn_live[sm.tids[ii.fids_s + j]] { all = false; break } }
   if all: cbi.emit_itable(g, i, ii)
 
-emit_line_dir(g *CGen, file, line uint) uses alloc mem:
- if line == 0 || file >= g.debug_paths.len: return
- if g.out.len > 0 && g.out[g.out.len - 1] != '\n': wb(g, '\n')
- w(g, "#line "); wu(g, line); wb(g, ' '); w_cstr(g, g.debug_paths[file]); wb(g, '\n')
+emit_line_dir(g *CGen,file,line uint) uses alloc mem: cgen_line_rows.write_directive(g,file,line)
 
 _emit_selected_defs(sm *Sema,g *CGen,r *reach.Reach,mir,strict_mir ?*uint) bool:
  if selected=strict_mir: return mirv2_c11_program.emit(g,r,selected)
@@ -455,10 +452,11 @@ _emit_selected_defs(sm *Sema,g *CGen,r *reach.Reach,mir,strict_mir ?*uint) bool:
 _emit_fn_defs(sm *Sema,g *CGen,r *reach.Reach,mir ?*uint):
  for i..sm.fns.len:
   if !r.fn_live[i]: continue
-  start=g.out.len
-  if g.has_lines() {f=sm.fns[i];emit_line_dir(g,f.file,f.line)}
+  f=sm.fns[i];start=g.out.len
+  if g.has_lines(): emit_line_dir(g,f.file,f.line)
   _emit_fn_sig(g, i); w(g, " {\n")
   if g.need_capture && cgen_proc.is_capture_proc(g.sm, &g.sm.fns[i]):
+   if g.has_lines(): emit_line_dir(g,f.file,f.line)
    w(g, "return qq_capture_proc(qqv_0,qqv_1,qqv_2,qqv_3,qqv_4);\n}\n"); continue
   if g.need_run_stderr: cgen_proc.emit_run_stderr_guard(g,i)
   if g.sm.fns[i].intrinsic==.crc32_ieee: cgen_isa.emit_crc32_pclmul_guard(g)
@@ -466,4 +464,4 @@ _emit_fn_defs(sm *Sema,g *CGen,r *reach.Reach,mir ?*uint):
    if mir_c11.select(g,i) {(*n)++;w(g,"}\n");continue}
   btop = g.out.len; g.clos_lids.len = 0
   cbody.emit_fn_body(g, i); cframe.splice(g, btop); w(g, "}\n")
-  if g.debug: dap_names.finish(sm,&g.out,i,start)
+  if g.debug||g.has_lines(): dap_names.finish(sm,&g.out,i,start,g.debug)

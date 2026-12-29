@@ -111,6 +111,7 @@ _startup(g *CGen):
  if g.has_lines(): w(g,"#line 1 \"<qq startup>\"\n")
 
 pkg emit_init(g *CGen,r *reach.Reach,name str) uses alloc mem:
+ start=g.out.len
  _startup(g)
  w(g,"static void ");w(g,name);w(g,"(void) {\n")
  g.cur_fn=NO;g.tmp=0;btop=g.out.len;g.clos_lids.len=0
@@ -123,6 +124,7 @@ pkg emit_init(g *CGen,r *reach.Reach,name str) uses alloc mem:
    m = g.eb.len; cval.emit_coerce(g, gl.val, gl.ty); w(g, "qqg_"); wu(g, i); wb(g, '='); eb_flush(g, m); w(g, ";\n")
    if g.debug&&g.need_trap { cgen_trap.leave(g); w(g,"}\n") }
  splice(g, btop)
+ if g.has_lines(): cgen_line_rows.preserve(&g.out,start)
  _startup(g)
  w(g, "}\n")
 

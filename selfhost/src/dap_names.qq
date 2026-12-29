@@ -70,20 +70,10 @@ _aliases(sm *Sema,fid uint,src str,before,body,after *str.Buf) uses alloc mem:
   if plain: before.push("#endif\n")
   after.push(f"#undef qqv_{lid}\n")
 
-// C statements for one qq expression can span several physical lines.
-// Keep them on the last #line row, preserving preprocessing boundaries.
-_rows(code []byte):
- if code.len==0: return
- directive=code[0]=='#'
- for i..code.len-1:
-  if code[i]!='\n': continue
-  next=code[i+1]=='#'
-  if !directive&&!next: code[i]=' '
-  directive=next
-
 // Keep source names independent of the other references held by the C generator.
-pkg finish(sm *Sema,out *str.Buf,fid,start uint) uses alloc mem:
- _rows((*out)[start..])
+pkg finish(sm *Sema,out *str.Buf,fid,start uint,names bool) uses alloc mem:
+ cgen_line_rows.preserve(out,start)
+ if !names: return
  use before=str.buf_new();use body=str.buf_new();use after=str.buf_new()
  _aliases(sm,fid,out.as_str()[start..],&before,&body,&after)
  out.len=start

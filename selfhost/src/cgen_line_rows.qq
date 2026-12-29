@@ -1,0 +1,64 @@
+/// Keep generated C statements on their qq source row.
+import std/bytes;import std/str;import cgen.*
+
+struct Row: start,size uint
+struct Insert: at uint,row Row
+
+// Keep directive boundaries and restore the enclosing row at branch edges.
+// A source marker inside one preprocessing arm cannot set a sibling's row.
+_collect(code []byte,inserts *Vec<Insert>) uint uses alloc mem:
+ if code.len==0: return 0
+ use branches=vec.new<Row>()
+ row=Row{};start=0;extra=0
+ directive=code[0]=='#'
+ for i..code.len-1:
+  if code[i]!='\n': continue
+  if directive&&i>start&&code[i-1]=='\\': continue
+  next=i+1;next_directive=code[next]=='#'
+  if directive:
+   line=code[start..next]
+   if bytes.starts_with(line,"#line "):
+    row=Row{start,next-start}
+   else:
+    if bytes.starts_with(line,"#if"):
+     branches.push(row)
+    elif bytes.starts_with(line,"#endif"):
+     if saved=branches.pop(): row=saved
+    elif branches.len>0&&(bytes.starts_with(line,"#else")||bytes.starts_with(line,"#elif")):
+     row=branches[branches.len-1]
+    if !next_directive&&row.size!=0:
+     inserts.push(Insert{next,row})
+     extra+=row.size
+  elif !next_directive:
+   code[i]=' '
+  start=next;directive=next_directive
+ extra
+
+// Grow once and copy backward so all marker source spans remain readable.
+_apply(code []byte,original uint,inserts const []Insert):
+ src=original;dst=code.len
+ for i..inserts.len:
+  ins=inserts[inserts.len-i-1]
+  n=src-ins.at;dst-=n
+  bytes.copy_within(code,dst,ins.at,n)
+  dst-=ins.row.size
+  bytes.copy_within(code,dst,ins.row.start,ins.row.size)
+  src=ins.at
+
+pkg preserve(out *str.Buf,start uint) uses alloc mem:
+ use inserts=vec.new<Insert>()
+ size=out.len-start
+ extra=_collect((*out)[start..],&inserts)
+ if extra==0: return
+ out.reserve(extra);out.len+=extra
+ _apply((*out)[start..],size,inserts[..])
+
+_write_directive(out *str.Buf,paths const *Vec<str>,file,line uint) uses alloc mem:
+ if line==0||file>=paths.len: return
+ if out.len > 0&&(*out)[out.len - 1]!='\n': bf_b(out,'\n')
+ bf_w(out,"#line ");bf_u(out,line);bf_b(out,' ');bf_cstr(out,(*paths)[file]);bf_b(out,'\n')
+
+pkg write_directive(g *CGen,file,line uint) uses alloc mem:
+ paths const *Vec<str> =&g.debug_paths
+ out=&g.out
+ _write_directive(out,paths,file,line)
