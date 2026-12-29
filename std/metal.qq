@@ -1,6 +1,7 @@
 /// Pure-qq Apple Silicon Metal GPU instanced-SDF renderer (`std/gfx.SdfRect` 1:1).
 /// Loads Objective-C, Foundation and Metal dynamically via package-internal bridge helpers.
 
+import std/_core_unsafe: copy_cstr
 import std/_dylib
 import std/_metal_rects
 import std/bytes
@@ -279,19 +280,13 @@ init(w,h uint) MetalCtx!MetalErr uses alloc io state sync:
 
 /// Returns the name of the active Apple GPU.
 MetalCtx.device_name() str.Buf uses alloc io state:
- out = str.buf_new()
- if _dev==0: return out
+ if _dev==0: return str.buf_new()
  trust:
-  pool = pool_push()
-  ns = msg0(_dev, _rt.s_name)
-  if ns != 0:
-   cs = msg0(ns, _rt.s_utf8) as const *byte
-   if (cs as uint) != 0:
-    n uint = 0
-    while cs[n] != 0 && n < 256: n++
-    for i..n: out.push_byte(cs[i])
+  pool=pool_push()
+  ns=msg0(_dev,_rt.s_name)
+  out=if ns==0: str.buf_new() else: copy_cstr<str.Buf>(msg0(ns,_rt.s_utf8) as const *byte,256)
   pool_pop(pool)
- out
+  out
 
 /// Renders `rects` in one instanced Metal GPU draw call into `out_rgba` (`w * h * 4` bytes).
 MetalCtx.render(rects []gfx.SdfRect, clear_rgba word, out_rgba []byte) !MetalErr uses alloc io state:

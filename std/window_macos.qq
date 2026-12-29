@@ -1,6 +1,7 @@
 /// AppKit and Metal presentation for `std/window`.
 
 import std/metal
+import std/_core_unsafe: copy_cstr
 import std/_dylib
 import std/str
 
@@ -275,15 +276,14 @@ pkg Host.pump<T>(out *T) uses io:
   metal.pool_pop(pool)
 
 pkg Host.clipboard_get() str.Buf uses alloc io state sync:
- out = str.buf_new()
+ if !_wrt_init.ready(): return str.buf_new()
  trust:
-  if !_wrt_init.ready(): return out
-  pool = metal.pool_push(); pb = metal.msg0(metal.cls("NSPasteboard\0"), metal.sel("generalPasteboard\0"))
-  ns = if pb != 0: metal.msg1(pb, metal.sel("stringForType:\0"), _wrt.k_pb_str) else: 0
-  if ns != 0:
-   cs = metal.msg0(ns, _wrt.s_utf8) as const *byte
-   if (cs as uint) != 0 { n uint = 0; while cs[n] != 0 && n < 65536 { out.push_byte(cs[n]); n++ } }
-  metal.pool_pop(pool); out
+  pool=metal.pool_push()
+  pb=metal.msg0(metal.cls("NSPasteboard\0"),metal.sel("generalPasteboard\0"))
+  ns=if pb!=0: metal.msg1(pb,metal.sel("stringForType:\0"),_wrt.k_pb_str) else: 0
+  out=if ns==0: str.buf_new() else: copy_cstr<str.Buf>(metal.msg0(ns,_wrt.s_utf8) as const *byte,65536)
+  metal.pool_pop(pool)
+  out
 
 /// Writes UTF-8 text to the macOS pasteboard.
 pkg Host.clipboard_set(s str) bool uses alloc io state sync:

@@ -72,6 +72,17 @@ pkg append_zeroes<B>(out *B,n uint) uses alloc:
  o=out.len
  trust {memzero(out.ptr+o,n);out.len=o+n}
 
+// For non-null p the caller keeps the source readable through the first NUL or limit bytes.
+// The limit fits the allocator. The result excludes the NUL and owns its bytes before the source is released.
+// B accepts zero initialization and an untagged allocation with len == cap.
+pkg copy_cstr<B>(p const *byte,limit uint) B uses alloc mem:
+ if limit==0||(p as uint)==0||p[0]==0: return B{}
+ n uint=1
+ while n<limit&&p[n]!=0: n++
+ base=alloc(n)
+ memcpy(base,p,n)
+ B{ptr=base len=n cap=n}
+
 // The buffer follows the same reserve contract. The integer uses the native little-endian layout.
 pkg append_fixed_le<B,T>(out *B,v T) uses alloc:
  if !T.is_int||(T.size!=2&&T.size!=4&&T.size!=8):

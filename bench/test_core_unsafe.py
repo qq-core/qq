@@ -15,6 +15,7 @@ from torture_output import compiler_env, diff_lines, run_cmd, std_path
 from verify_receipts import check_receipt_schema, check_wasm_counts
 
 SOURCE = """import std/crypto
+import std/str
 import std/vec
 import _core_unsafe as slot
 import ownership_exchange
@@ -39,6 +40,19 @@ emit(s const []Owner) uses io state:
   value=value*10+id
  print_u(value)
 
+_check_cstr() uses alloc mem panic:
+ src=str.buf_from("abcd")
+ missing=slot.copy_cstr<str.Buf>(0 as const *byte,8)
+ empty=slot.copy_cstr<str.Buf>(src.ptr+src.len,0)
+ nul=slot.copy_cstr<str.Buf>("\\0x".ptr,2)
+ full=slot.copy_cstr<str.Buf>(src.ptr,src.len)
+ short=slot.copy_cstr<str.Buf>(src.ptr,2)
+ src.close()
+ part=slot.copy_cstr<str.Buf>("y\\0z".ptr,3)
+ assert(missing.len==0&&empty.len==0&&nul.len==0&&part.as_str()=="y")
+ full.push("e")
+ assert(full.as_str()=="abcde"&&short.as_str()=="ab")
+
 main() uses io alloc mem panic state sync:
  z Zero[3]
  if args_len()>1:
@@ -55,6 +69,7 @@ main() uses io alloc mem panic state sync:
    v.swap(if arg(1)=="enum-right": 0 else: 1,if arg(1)=="enum-left": 0 else: 1)
   return
  ownership_exchange.check()
+ _check_cstr()
  _check_wipe()
  slot.swap_at(z,0,2)
  slot.rotate_right(z)
