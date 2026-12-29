@@ -135,22 +135,34 @@ def _http(command, folder):
 
 
 def _gzip(command, folder):
+    initial = set(folder.iterdir())
+
+    def run(*args, output=None, **checks):
+        files = set(folder.iterdir())
+        keep = {p: p.read_bytes() for p in files - initial if p != output}
+        _run(command, folder, *args, quiet=True, **checks)
+        if output is not None:
+            files.add(output)
+        if set(folder.iterdir()) != files:
+            raise ValueError(f"gzip {args!r} changed the wrong files")
+        for path, data in keep.items():
+            if path.read_bytes() != data:
+                raise ValueError(f"gzip {args!r} changed {path.name}")
+
     # Cross two input blocks and include a tail that does not fill a word.
     content = bytes(range(256)) * 513 + b"last"
     (folder / "input").write_bytes(content)
     limit = b"qq-gzip: decoded byte limit exceeded\n"
     for level in ("1", "6", "9"):
-        output = f"level-{level}.gz"
-        _run(command, folder, "input", output, level, quiet=True)
-        if decode_single_member((folder / output).read_bytes()) != content:
+        archive = folder / f"level-{level}.gz"
+        run("input", archive.name, level, output=archive)
+        if decode_single_member(archive.read_bytes()) != content:
             raise ValueError(f"gzip level {level} did not round-trip")
-        _run(command, folder, "-t", output, str(len(content)), quiet=True)
-        _run(command, folder, "-t", output, str(len(content) - 1), status=1, stderr=limit)
-        if (folder / "input").read_bytes() != content:
-            raise ValueError(f"gzip level {level} altered the input")
+        run("-t", archive.name, str(len(content)))
+        run("-t", archive.name, str(len(content) - 1), status=1, stderr=limit)
 
     output = folder / "plain"
-    _run(command, folder, "-d", "level-6.gz", output.name, str(len(content)), quiet=True)
+    run("-d", "level-6.gz", output.name, str(len(content)), output=output)
     if output.read_bytes() != content:
         raise ValueError("wrong single-member gzip extraction")
 
@@ -159,16 +171,11 @@ def _gzip(command, folder):
     source = folder / "joined.gz"
     source.write_bytes(joined)
     output.write_bytes(b"original")
-    before = set(folder.iterdir())
     args = ("-d", source.name, output.name)
-    _run(command, folder, *args, str(len(content) - 1), status=1, stderr=limit)
-    if output.read_bytes() != b"original" or set(folder.iterdir()) != before:
-        raise ValueError("failed extraction changed the output directory")
-    _run(command, folder, *args, str(len(content)), quiet=True)
+    run(*args, str(len(content) - 1), status=1, stderr=limit)
+    run(*args, str(len(content)), output=output)
     if output.read_bytes() != content:
         raise ValueError("wrong concatenated gzip extraction")
-    if source.read_bytes() != joined or set(folder.iterdir()) != before:
-        raise ValueError("gzip extraction changed its input or left a staging file")
 
 
 def _data(command, folder):
