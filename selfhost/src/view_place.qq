@@ -36,9 +36,105 @@ direct(use v *View,st Stmt) bool:
  dst=exprs[st.a];value=exprs[st.c]
  if dst.kind==EK_DEREF: return view_chain.simple(v,dst.a)
  if !view_chain.simple(v,st.a): return false
+ if lang==JS&&dst.kind==EK_INDEX&&value.kind==EK_IF:
+  b=ifs[value.a]
+  return !b.has_bind||b.bind=="$v"
  if lang==JS||dst.kind!=EK_INDEX||value.kind!=EK_IF: return true
  // A call in the condition or selected arm may change even a bare index.
  v.value_arms(ifs[value.a],stable=true)
+
+_js_store(use v *View,array,index str,st Stmt,ty uint):
+ v.line(seen)
+ out.push(array)
+ v.put("[")
+ out.push(index)
+ v.put("] = ")
+ view_lit.value_expr(v,st,ty)
+
+// A later local declaration also shadows a JavaScript global.
+_js_global(use v *View,name str) bool:
+ if !v.available(name): return false
+ if !str.contains(src,name): return true
+ with tree
+ for st in stmts:
+  if st.kind==SK_ASSIGN&&st.b==AO_SET:
+   lhs=exprs[st.a]
+   if lhs.kind==EK_IDENT&&lhs.s==name: return false
+  elif st.kind in SK_DECL,SK_USE:
+   if st.s==name: return false
+  elif st.kind==SK_UNPACK:
+   for i..st.b: if strs[st.a+i]==name: return false
+ for branch in ifs: if branch.has_bind&&branch.bind==name: return false
+ for arm in elifs: if arm.has_bind&&arm.bind==name: return false
+ true
+
+// JavaScript has no bounds check on element assignment. Check the saved index before branching.
+pkg js_choice(use v *View,st Stmt) uses alloc:
+ with tree
+ dst=exprs[st.a];value=exprs[st.c];b=ifs[value.a]
+ if !b.has_bind:
+  bind_to(v,st.a,false);v.expr(st.c);return
+ base=exprs[dst.a]
+ if base.kind!=EK_IDENT||dst.line!=seen||value.line!=seen||seen==0||value.end==0 {raw=true;return}
+ if seen<idx.offs.len&&value.end as uint>idx.offs[seen] {raw=true;return}
+ if b.el_n!=0||b.th_n!=1||b.eb_n!=1||view_scope.implicit(v) {raw=true;return}
+ // The payload must stay distinct from the helpers used by the selected value.
+ if b.bind in "Math","byte","byteLength","byteAt","zero","TextEncoder","globalThis","qq" {raw=true;return}
+ if b.bind in "view","bitnot","onError","require_some","unwrap_or_return" {raw=true;return}
+ yes=stmts[ids[b.th_s]];no=stmts[ids[b.eb_s]]
+ if yes.kind!=SK_EXPR||no.kind!=SK_EXPR||yes.line!=seen||no.line!=seen {raw=true;return}
+ if exprs[b.cond].line!=seen||exprs[yes.a].line!=seen||exprs[no.a].line!=seen {raw=true;return}
+ item=v.binding(base.s) else {raw=true;return}
+ if item.ty>=tys.len||item.has_initial&&!item.written_type {raw=true;return}
+ typ=tys[item.ty]
+ if !(typ.kind in TE_ARRAY,TE_SLICE)||typ.kind==TE_SLICE&&typ.flag {raw=true;return}
+ payload=view_optional.js_choice_payload(v,b.cond)
+ if payload==NO {raw=true;return}
+ error=if _js_global(v,"RangeError"): "RangeError"
+ elif _js_global(v,"globalThis"): "globalThis.RangeError" else: ""
+ if error.len==0 {raw=true;return}
+ array=view_names.generated(v,"qq_array",st.a);index=view_names.generated(v,"qq_index",st.a)
+ result=view_names.generated(v,"qq_value",b.cond)
+ v.put("{");depth++;v.line(seen)
+ v.put("const ")
+ out.push(array)
+ v.put(" = ")
+ v.expr(dst.a)
+ v.line(seen)
+ v.put("const ")
+ out.push(index)
+ v.put(" = ")
+ v.expr(dst.b)
+ v.line(seen)
+ v.put("if (")
+ out.push(index)
+ v.put(" < 0 || ")
+ out.push(index)
+ v.put(" >= ")
+ out.push(array)
+ v.put(".length) throw new ")
+ out.push(error)
+ v.put("(\"index out of bounds\")")
+ v.line(seen);v.put("const ")
+ if b.bind=="_": view_sites.word(v,b.bind,result) else: out.push(result)
+ v.put(" = ");v.expr(b.cond)
+ v.line(seen)
+ v.put("if (")
+ out.push(result)
+ v.put(" !== null)")
+ v.begin()
+ mark=names.len
+ if b.bind!="_":
+  v.line(seen)
+  v.put("const ")
+  v.put(b.bind)
+  v.put(" = ")
+  out.push(result)
+  names.push(Binding{name=b.bind ty=payload})
+ _js_store(v,array,index,yes,typ.a);names.truncate(mark)
+ v.end_block();v.put(" else");v.begin()
+ _js_store(v,array,index,no,typ.a)
+ v.end_block();v.end_block()
 
 pkg address(use v *View,id uint) uses alloc:
  e=tree.exprs[id]

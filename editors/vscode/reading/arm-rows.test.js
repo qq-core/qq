@@ -109,11 +109,250 @@ total(n uint) uint:
     assert.ok(aligned.has(source.indexOf(token)), token)
   }
   if (style === 2) assert.match(view.text, /else if \(x === 4\) \{\}\s+\/\/ last\s+else \{/)
+  if (style === 2) jsIndexedChoices(read, preview)
   if (style === 3) {
     assert.match(view.text, /} else if x == 1/)
     assert.match(view.text, /} else if err != nil/)
     assert.match(view.text, /} else if [^\n]*\bval\b/)
     goLiteralDefaults(read, preview)
+  }
+}
+
+function jsIndexedChoices(read, preview) {
+  const fixture = `mut cursor uint=0
+choose(found bool) ?uint uses state:
+ cursor=1
+ if found: return 7
+ none
+probe(found bool) (uint,uint) uses state:
+ cursor=0
+ slots uint[2]
+ slots[cursor]=if value=choose(found): value else: 5 // Destination first 🪴
+ (slots[0],slots[1])
+`
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  const save = /const (qq_array\d+_*) = slots\n\s+const (qq_index\d+_*) = cursor/
+  const bounds = /if \((qq_index\d+_*) < 0 \|\| \1 >= (qq_array\d+_*)\.length\) throw new RangeError/
+  const optional = /const (qq_value\d+_*) = choose\(\s*found\s*,?\s*\)/
+  const branch = /if \((qq_value\d+_*) !== null\) \{\s*const value = \1/
+  const store = /(qq_array\d+_*)\[(qq_index\d+_*)\] = (value|5)/g
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const { sites, ...view } = read(source, 2)
+    assert.ok(!view.mixed && !view.paused, view.text)
+    assert.deepEqual(preview(source, 2), view)
+    const captured = view.text.match(save)
+    const checked = view.text.match(bounds)
+    const evaluated = view.text.match(optional)
+    const present = view.text.match(branch)
+    const assigned = [...view.text.matchAll(store)]
+    assert.ok(captured && checked && evaluated && present, view.text)
+    assert.deepEqual(captured.slice(1), [checked[2], checked[1]])
+    assert.equal(evaluated[1], present[1])
+    assert.deepEqual(assigned.map(m => m.slice(1)), [
+      [...captured.slice(1), 'value'],
+      [...captured.slice(1), '5'],
+    ])
+    assert.ok(captured.index < checked.index && checked.index < evaluated.index, view.text)
+    assert.ok(evaluated.index < present.index && present.index < assigned[0].index, view.text)
+    const start = source.indexOf('slots[cursor]')
+    for (const token of ['slots', 'cursor', 'value=', 'choose(found)', ': 5']) {
+      const offset = source.indexOf(token, start) + (token === ': 5' ? 2 : 0)
+      const site = sites.find(s => s.start === offset)
+      assert.ok(site, token + view.text)
+      assert.equal(view.lines[row(view.text, site.at) - 1], row(source, site.start), token)
+    }
+    assert.equal(view.lines[row(view.text, view.text.indexOf('Destination first')) - 1], row(source, start))
+  }
+  const method = `import std/str
+struct Query: key byte[4]
+Query.scan(data str) uint:
+ offsets uint[2]
+ offsets[0]=if off=str.find(data[1..],key[..2] as str): 1+off else: data.len
+ offsets[0]
+`
+  const { sites, ...projected } = read(method, 2)
+  assert.ok(!projected.mixed && !projected.paused, projected.text)
+  assert.deepEqual(preview(method, 2), projected)
+  assert.match(projected.text, /throw new RangeError[\s\S]*?str\.find\(/)
+  assert.ok(sites.some(s => s.start === method.indexOf('key[..2]')), projected.text)
+  const mention = read(fixture.replace('Destination first', 'RangeError is raised for a bad index'), 2)
+  assert.ok(!mention.mixed && !mention.paused, mention.text)
+  assert.match(mention.text, /throw new RangeError/)
+  const beforeReturn = text => fixture.replace(' (slots[0],slots[1])', text + '\n (slots[0],slots[1])')
+  for (const source of [
+    fixture + '\nRangeError() uint: 1\n',
+    beforeReturn(' RangeError=1'),
+    beforeReturn(' RangeError uint=1'),
+    beforeReturn(' RangeError,unused=(1,2)'),
+  ]) {
+    const { sites, ...view } = read(source, 2)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(source, 2), view)
+    assert.match(view.text, /throw new globalThis\.RangeError/)
+  }
+  const guarded = read(beforeReturn(' RangeError=1\n globalThis=2'), 2)
+  assert.ok(guarded.mixed && !guarded.paused, guarded.text)
+  assert.match(guarded.text, /\/\/ qq \|  slots\[cursor\]=if/)
+  assert.doesNotMatch(guarded.text, /throw new (?:globalThis\.)?RangeError/)
+  const unqualified = read(beforeReturn(' globalThis=2'), 2)
+  assert.ok(!unqualified.mixed && !unqualified.paused, unqualified.text)
+  assert.match(unqualified.text, /throw new RangeError/)
+
+  const laterBindings = [
+    [' let RangeError=choose(found) else: return (0,0)', true],
+    [' if RangeError=choose(found): return (RangeError,0)', true],
+    [' if !found: return (0,0)\n elif RangeError=choose(found): return (RangeError,0)', true],
+    [' RangeError=1\n if globalThis=choose(found): return (globalThis,0)', false],
+  ]
+  for (const [later, qualified] of laterBindings) for (const eol of ['\n', '\r\n']) {
+    const source = beforeReturn(later).replaceAll('\n', eol)
+    const { sites, ...view } = read(source, 2)
+    assert.ok(!view.paused, view.text)
+    assert.equal(!!view.mixed, !qualified, view.text)
+    assert.deepEqual(preview(source, 2), view)
+    if (qualified) assert.match(view.text, /throw new globalThis\.RangeError/)
+    else assert.doesNotMatch(view.text, /throw new (?:globalThis\.)?RangeError/)
+    const start = source.indexOf('slots[cursor]')
+    const token = sites.find(site => site.start === start)
+    assert.ok(token, view.text)
+    assert.equal(view.lines[row(view.text, token.at) - 1], row(source, start))
+  }
+
+  jsIndexedChoiceRows(read, preview, fixture)
+  jsIndexedChoiceLiterals(read, preview)
+  jsIndexedChoiceTypes(read, preview, fixture)
+  jsIndexedChoiceHelpers(read, preview, fixture)
+}
+
+function jsIndexedChoiceTypes(read, preview, fixture) {
+  const lookup = `import std/str
+probe(input str) bool:
+ flags bool[1]=[false]
+ flags[0]=if off=str.find(input,"x"): off/2==0 else: false
+ flags[0]
+`
+  const cases = [
+    [fixture.replace('slots uint[2]', 'slots uint[2]=[0,0]'), /const (?:qq_array)\d+ = slots/],
+    [lookup, /Math\.trunc\(off \/ 2\) === 0/],
+    [fixture.replace('slots uint[2]', 'slots=[0,0]')],
+    [lookup.replace('probe(input', 'probe<uint>(input')],
+    [lookup.replace(' flags bool', ' uint=4\n flags bool')],
+    [lookup.replace('std/str', 'demo/str')],
+  ]
+  for (const [source, assignment] of cases) {
+    const { sites, ...view } = read(source, 2)
+    assert.ok(!view.paused, view.text)
+    assert.equal(!!view.mixed, !assignment, view.text)
+    assert.deepEqual(preview(source, 2), view)
+    if (assignment) assert.match(view.text, assignment)
+    else assert.match(view.text, /qq \|.*(?:flags\[0\]|slots\[cursor\])=if/)
+    const offset = source.search(/(?:flags\[0\]|slots\[cursor\])=if/)
+    const link = sites.find(site => site.start === offset)
+    assert.ok(link, view.text)
+    const row = (value, position) => value.slice(0, position).split('\n').length
+    assert.equal(view.lines[row(view.text, link.at) - 1], row(source, offset))
+  }
+}
+
+function jsIndexedChoiceHelpers(read, preview, fixture) {
+  const options = [
+    ['view', 'slots[..][1]+view'],
+    ['bitnot', '~bitnot'],
+    ['onError', 'rescue() catch { _: onError }'],
+  ]
+  for (const [name, result] of options) {
+    const source = fixture.replace('if value=choose(found): value else:', `if ${name}=choose(found): ${result} else:`) +
+      '\nrescue() uint ! : 1\n'
+    const { sites, ...view } = read(source, 2)
+    assert.ok(view.mixed && !view.paused, view.text)
+    assert.deepEqual(preview(source, 2), view)
+    assert.match(view.text, /qq \|.*slots\[cursor\]=if/)
+    assert.doesNotMatch(view.text, /throw new (?:globalThis\.)?RangeError/)
+    const offset = source.indexOf(name + '=choose')
+    assert.ok(sites.some(site => site.start === offset), view.text)
+  }
+  const exits = [
+    ['require_some', 'other ?? fail missing', ' uint!missing', 'slots[0]'],
+    ['unwrap_or_return', 'other ?? return', ' uses io', 'print_u(slots[0])'],
+  ]
+  for (const [name, fallback, signature, tail] of exits) {
+    const fixture = `shadow(input,other ?uint)${signature}:
+ slots uint[1]=[0]
+ slots[0]=if ${name}=input: ${name}+(${fallback}) else: 5
+ ${tail}
+`
+    for (const eol of ['\n', '\r\n']) {
+      const source = fixture.replaceAll('\n', eol)
+      const { sites, ...view } = read(source, 2)
+      assert.ok(view.mixed && !view.paused, view.text)
+      assert.deepEqual(preview(source, 2), view)
+      assert.ok(view.text.includes(`slots[0]=if ${name}=input`), view.text)
+      assert.ok(sites.some(site => site.start === source.indexOf(`${name}=input`)), view.text)
+    }
+  }
+}
+
+function jsIndexedChoiceRows(read, preview, fixture) {
+  for (const choice of [
+    'slots[cursor]=if value=choose(found):\n  value // present 🪴\n else: // absent\n  5 // default 🌖',
+    'slots[cursor]=if value=choose(\n  found // argument\n ): value else: 5',
+    'slots[cursor]=(if value=choose(found): value else: 5\n ) // closing delimiter',
+    'slots[\n  cursor]=if value=choose(found): value else: 5',
+  ]) {
+    for (const eol of ['\n', '\r\n']) {
+      const part = choice.replaceAll('\n', eol)
+      const source = fixture.replace(/slots\[cursor\]=[^\n]+/, choice)
+        .replace(' (slots[0],slots[1])', ' return (slots[0],slots[1])').replaceAll('\n', eol)
+      const { sites, ...view } = read(source, 2)
+      assert.ok(view.mixed && !view.paused, view.text)
+      assert.deepEqual(preview(source, 2), view)
+      assert.doesNotMatch(view.text, /throw new (?:globalThis\.)?RangeError/)
+      const rows = view.text.split('\n')
+      const first = source.indexOf(part)
+      const authored = source.slice(0, first).split('\n').length
+      for (const [index, line] of choice.split('\n').entries()) {
+        const rendered = rows.findIndex((text, at) => view.lines[at] === authored + index &&
+          text === '// qq | ' + (index === 0 ? ' ' : '') + line)
+        assert.ok(rendered >= 0, line + '\n' + view.text)
+      }
+      for (const token of ['slots', 'cursor', 'choose', 'value=', '5']) {
+        const start = source.indexOf(token, first)
+        assert.ok(start >= first && start < first + part.length, token)
+        const site = sites.find(site => site.start === start)
+        assert.ok(site, token)
+        const rendered = view.text.slice(0, site.at).split('\n').length
+        assert.equal(view.lines[rendered - 1], source.slice(0, start).split('\n').length, token)
+      }
+    }
+  }
+}
+
+function jsIndexedChoiceLiterals(read, preview) {
+  const fixture = `choose(n uint) ?str: none
+project() str uses alloc:
+ slots str[1]
+ slots[0]=if value=choose(1):
+  value
+ else:
+  f"🪴 {choose(2)??"none"}"
+ slots[0]
+`
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const view = read(source, 2)
+    const { sites, ...rows } = view
+    assert.ok(view.mixed && !view.paused, view.text)
+    assert.deepEqual(preview(source, 2), rows)
+    const start = source.indexOf('choose(2)')
+    const site = sites.find(site => site.start === start)
+    assert.equal(site?.value, 'choose', view.text)
+    assert.equal(view.lines[view.text.slice(0, site.at).split('\n').length - 1],
+      source.slice(0, start).split('\n').length)
+    const raw = source.replace('f"🪴 {choose(2)??"none"}"', 'r"first 🪴' + eol + 'second"')
+    const token = read(raw, 2).sites.find(site => site.start === raw.indexOf('r"first'))
+    assert.equal(token?.sourceValue, 'r"first 🪴' + eol + 'second"')
+    assert.equal(token.value, 'r"first 🪴\n// qq | second"')
   }
 }
 

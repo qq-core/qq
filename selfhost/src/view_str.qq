@@ -70,6 +70,13 @@ pkg boolean(use v *View,e Expr) bool:
  f=tree.exprs[e.a]
  _predicate(tree,&e,&f)&&_standard(v,&f)
 
+pkg optional_find(use v *View,id uint) bool:
+ with tree
+ e=exprs[id]
+ if e.kind!=EK_CALL||e.c!=0||tree.explicit_args(&e)!=2: return false
+ f=exprs[e.a]
+ f.s=="find"&&_standard(v,&f)
+
 _go_method(use v *View,f const *Expr,word str) bool uses alloc:
  if modules.len==0||modules[modules.len-1].slot!=NO-1: return false
  name=modules[modules.len-1].name

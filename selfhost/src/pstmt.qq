@@ -215,7 +215,7 @@ parse_bound_value(p *Parser) uint uses alloc mem io:
  cond = pexpr.parse_expr(p)
  if !p.pending_eq && p.pos < p.toks.len && p.toks.ptr[p.pos].kind == TK_ELSE: return finish_bound_else(p, cond)
  diag_hints.check_stmt_trailing_habit(p)
- cond
+ if p.sc.reading: pcond.reading_choice_end(p,cond) else: cond
 
 _assigned_value(p *Parser) uint uses alloc mem io:
  if !p.at(TK_NL): return parse_bound_value(p)

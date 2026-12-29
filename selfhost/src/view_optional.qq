@@ -215,6 +215,13 @@ _scalar(use v *View,ty uint) bool:
  t=tys[ty]
  t.kind==TE_NAMED&&pool.is_scalar_name(t.s)&&!(t.s in "void","bytes")&&v.available(t.s)
 
+// An explicit std/str find returns an optional byte offset. The reader
+// can retain its unsigned type even without a written uint token.
+pkg js_choice_payload(use v *View,id uint) uint:
+ if view_str.optional_find(v,id):
+  return if v.available("uint")&&!view_names.type_parameter(v,"uint"): NO-1 else: NO
+ loop_payload(v,id)
+
 _go_type(use v *View,ty uint) uses alloc:
  if ty==NO: v.put("auto")
  else:

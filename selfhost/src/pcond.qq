@@ -91,3 +91,16 @@ pkg recover_inline_else(p *Parser, vb bool) (Span,Span):
   sid=pstmt.parse_stmt(p); eb=p.one_id(sid)
  p.in_arg=arg; p.stop_as=cast; p.val_end=ve
  (th,eb)
+
+// A choice can be enclosed by another delimiter in the assignment.
+pkg reading_choice_end(p *Parser,id uint) uint:
+ if p.ctx.exprs[id].kind!=EK_IF: return id
+ i=p.pos
+ while i>0:
+  i--
+  t=&p.toks[i]
+  if t.kind<=TK_DOC: continue
+  end=t.start+t.len
+  if end<=NO: p.ctx.exprs[id].end=end as word
+  break
+ id

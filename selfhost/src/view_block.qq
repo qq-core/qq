@@ -160,9 +160,9 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
   bind_to(v,st.a,fresh,written);v.expr(st.c,expected=view_names.expr_type(v,st.a));return
  if st.b==AO_SET&&(e.kind==EK_MATCH||(e.kind==EK_IF&&ifs[e.a].bind!="$v")):
   if !direct:
-   // Select the element once, before the condition. JavaScript already does this.
+   // Resolve the destination before evaluating the condition.
    if target.kind!=EK_INDEX||target.flag||e.kind!=EK_IF {raw=true;return}
-   if lang==JS {bind_to(v,st.a,false);v.expr(st.c);return}
+   if lang==JS: return view_place.js_choice(v,st)
    if lang==GO:
     if !view_go.typed_choice(v,place_slot,e,st.a): raw=true
     return
@@ -460,7 +460,8 @@ _block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,cle
   elif k==SK_DECL&&st.a==NO: _let_else(v,st,written)
   elif k==SK_DECL:
    first=if st.b==NO: 0 else: st.b+1
-   names.push(Binding{name=st.s ty=view_names.local_type(v,st) initial=st.b origin=first has_initial=st.b!=NO})
+   bound=Binding{name=st.s ty=view_names.local_type(v,st) initial=st.b origin=first has_initial=st.b!=NO}
+   bound.written_type=true;names.push(bound)
    view_lit.declaration(v,st,written)
   elif k==SK_IF: _branch(v,ifs[st.a],last,dest)
   elif k==SK_MATCH: view_match.render(v,st.a,st.b,st.c,last,dest)
