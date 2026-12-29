@@ -156,6 +156,11 @@ run(n uint) int uses io alloc mem:
    OwnedStrMap.set OwnedStrMap.get_or_put OwnedStrMap.get_or_put_with
    OwnedStrMap.key_at OwnedStrMap.val_at"
   }
+  _Group{
+   "owned_set"
+   r"new with_cap OwnedStrSet.len OwnedStrSet.has OwnedStrSet.add OwnedStrSet.remove
+   OwnedStrSet.iter Iter.next"
+  }
   _Group{"collections" "deque_new heap_new str_set"}
   _Group{
    "mem"

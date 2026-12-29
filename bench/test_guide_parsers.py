@@ -16,6 +16,16 @@ SIGNATURES = {
         "Vec<T>.ref(i uint) const *T",
         "Vec<T>.at(i uint) ?const *T",
     ),
+    "owned_set": (
+        "new() OwnedStrSet",
+        "with_cap(cap uint) OwnedStrSet uses alloc",
+        "OwnedStrSet.len() uint",
+        "OwnedStrSet.has(key str) bool",
+        "OwnedStrSet.add(key str) bool uses alloc",
+        "OwnedStrSet.remove(key str) bool",
+        "OwnedStrSet.iter() Iter",
+        "Iter.next() ?str",
+    ),
     "str": (
         "lines(s str) Lines",
         "Lines.next() ?str",
@@ -150,6 +160,18 @@ def check(qq: Path, std: Path) -> None:
     )
     require(batch.returncode == 0 and not batch.stderr, batch)
     require(batch.stdout == "".join(singles[name] for name in order), batch)
+
+    owned_map = guide("owned_map")
+    require(
+        owned_map.returncode == 0 and not owned_map.stderr and owned_map.stdout.startswith("std/owned_map  "),
+        owned_map,
+    )
+    set_aliases = invoke("std/owned_map.qq", "std/owned_set", "owned_set.qq", "owned_map", "std/owned_set.qq")
+    require((set_aliases.returncode, set_aliases.stdout, set_aliases.stderr) ==
+            (0, owned_map.stdout + singles["owned_set"], ""), set_aliases)
+    mixed = guide("owned_set", "owned_setx")
+    require(mixed.returncode == 2 and mixed.stdout == singles["owned_set"] and
+            "Did you mean std/owned_set" in mixed.stderr, mixed)
 
     sync = guide("sync")
     require(sync.returncode == 0 and not sync.stderr and sync.stdout.startswith("std/sync  "), sync)
