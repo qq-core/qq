@@ -76,6 +76,20 @@ def check(compiler, cc, tmp):
                         "-Werror=implicit-function-declaration", "-fsyntax-only", out], check=True, timeout=30)
         print("PASS", compiler, "portable TCP accept without an explicit close")
 
+        # The reactor alone needs the monotonic clock and must leave fortified string functions intact.
+        src.write_text("""main() int uses net mem:
+ t uint[2]
+ if sys_reactor(6,-1,t.ptr,0,0)==0&&t[1]<1_000_000_000: 0 else: 1
+""")
+        subprocess.run([compiler, "build", "--release", "-t", "c11", "-o", out, src],
+                       env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60)
+        if "#define _NETBSD_SOURCE" not in out.read_text().partition("#include")[0]:
+            raise SystemExit(f"{compiler} reactor needs NetBSD clock declarations before system headers")
+        subprocess.run([cc, "-std=c11", "-O2", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=2",
+                        "-pedantic-errors", out, "-o", exe], check=True, timeout=30)
+        subprocess.run([exe], check=True, timeout=10)
+        print("PASS", compiler, "standalone C11 reactor clock")
+
     # Only the system trust path needs the macOS Keychain subprocess.
     for program, system in ((TLS_CLIENT, False), (TLS_SYSTEM, True)):
         src.write_text(program)

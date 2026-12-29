@@ -2,14 +2,7 @@
 import cgen.*
 
 pkg emit(g *CGen) uses alloc mem:
- w(g,r"#if defined(__NetBSD__) && !defined(_NETBSD_SOURCE)
-#define _NETBSD_SOURCE 1
-#endif
-#include <stdint.h>
-#ifndef UINT64_MAX
-#define UINT64_MAX ((uint64_t)~(uint64_t)0)
-#endif
-#if defined(__linux__)
+ w(g,r"#if defined(__linux__)
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #define QQ_EPOLL 1
@@ -22,8 +15,6 @@ pkg emit(g *CGen) uses alloc mem:
 #if defined(QQ_EPOLL) || defined(QQ_KQUEUE)
 #include <errno.h>
 #include <fcntl.h>
-#include <string.h>
-#include <time.h>
 #include <unistd.h>
 static void qq_event_out(uint64_t ptr,int i,uint64_t value) {
     memcpy((unsigned char*)(uintptr_t)ptr+8*i,&value,8);

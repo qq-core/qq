@@ -227,7 +227,8 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
         (u.has(ReadDir), "#include <dirent.h>\n"),
         (u.any(&[Rename, RealPath, FsLockRange]), ""),
         (u.has_capture || u.any(&[FsAt, ReadDir, Mkdir, ChmodExec, WriteFd, ReadFd, TruncateFd, FileSync, PreadFd, PwriteFd, TcpAccept, TcpConnect, PollFds, RunProc, SleepNs, CondWaitTimeout]), "#include <errno.h>\n"),
-        (u.any(&[ClockNs, UnixMs, ClockMs, SleepNs, TcpConnect, PollFds, CondNew, CondWaitTimeout]), "#include <time.h>\n"),
+        (u.any(&[ClockNs, UnixMs, ClockMs, SleepNs, TcpConnect, PollFds, Reactor, CondNew, CondWaitTimeout]),
+            "#include <time.h>\n"),
         (u.any(&[TcpListen, TcpLocalPort, TcpAccept, TcpConnect]),
             "#ifndef _WIN32\n#include <sys/socket.h>\n#include <netinet/in.h>\n#include <netinet/tcp.h>\n#include <arpa/inet.h>\n#endif\n"),
         (u.has(TcpConnect), "#ifndef _WIN32\n#include <netdb.h>\n#endif\n"),
@@ -245,6 +246,9 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
         s.push_str("#define _XOPEN_SOURCE 700\n#define _DEFAULT_SOURCE\n#endif\n#define _POSIX_C_SOURCE 200809L\n#endif\n");
     }
     if need_posix {
+        if u.has(Reactor) {
+            s.push_str("#if defined(__NetBSD__) && !defined(_NETBSD_SOURCE)\n#define _NETBSD_SOURCE 1\n#endif\n");
+        }
         s.push_str("#include <stdint.h>\n#include <string.h>\n#include <stdio.h>\n#include <stdlib.h>\n");
         if winsock(u) {
             s.push_str(embedded_runtime(include_str!("../../../selfhost/src/cgen_winsock_header.qq")));
