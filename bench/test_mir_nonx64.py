@@ -15,8 +15,8 @@ from mir_wasm_exports import check as check_wasm_exports
 from test_shared_mir import DATA, MASK, ROOT, SOURCE, expected, run
 from test_verify_programs import source_facts, verify as verify_program
 from verify_receipts import PROBE_QQ
-from wasm_parity import HOST, HOST_START, function_count, hosted, quoted, run_wast
-from wasm_wasi import imports
+from wasm_parity import HOST, HOST_START, hosted, quoted, run_wast
+from wasm_sections import imports, receipt_counts
 
 
 EXTRA = """struct Record: x uint,ok bool,unused,y uint
@@ -397,14 +397,14 @@ def complete(tmp, qq, verifier, wasmtime, driver, mode, facts):
         ordinary = plain.read_bytes()
         if ordinary != paths[0].read_bytes():
             raise ValueError(f"{source} ordinary {target} emission differs from the CLI")
-        if function_count(ordinary) != proof["verified_functions"]:
+        if receipt_counts(ordinary)[0] != proof["verified_functions"]:
             raise ValueError(f"{source} incorrect verified function count")
         required = imports(ordinary, namespace)
         for path in paths:
             body = path.read_bytes()
             if len(body) > proof["artifact_bytes"] or imports(body, namespace) != required:
                 raise ValueError(f"{source} selected a larger Wasm module or changed its imports")
-            verify(verifier, target, path, function_count(body))
+            verify(verifier, target, path, receipt_counts(body)[0])
             if wasi:
                 exercise([wasmtime, "run", path], cases)
             else:
@@ -419,11 +419,8 @@ def main():
     parser.add_argument("--wasmtime", default=shutil.which("wasmtime"))
     parser.add_argument("--native-only", action="store_true", help="run only the AArch64 and RV64 gates")
     args = parser.parse_args()
-    if not args.native_only:
-        if not __debug__:
-            parser.error("Wasm metadata checks require Python assertions")
-        if not args.wasmtime:
-            parser.error("Wasmtime is required to run typed Wasm calls")
+    if not args.native_only and not args.wasmtime:
+        parser.error("Wasmtime is required to run typed Wasm calls")
     if direct_runner("x86_64-linux", ROOT) != ():
         parser.error("the MIR probe requires an x86-64 Linux host")
     with tempfile.TemporaryDirectory(prefix="qq_typed_") as td:

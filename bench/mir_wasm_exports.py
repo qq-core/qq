@@ -3,10 +3,11 @@ import json
 import re
 import subprocess
 
+from direct_host import unique_fields
 from test_shared_mir import run
 from verify_receipts import check_receipt_schema
-from wasm_parity import HOST, function_count, quoted, run_wast
-from wasm_wasi import imports, name, sections
+from wasm_parity import HOST, quoted, run_wast
+from wasm_sections import export_kinds, imports, name, receipt_counts, sections
 
 SOURCE = """pub divide(a,d uint,enabled bool) uint:
  if enabled: return a/d
@@ -20,7 +21,26 @@ pub low_word(a uint,b byte) word:
 
 main() {}
 """
-EXPORTS = ("divide", "guarded", "low_word")
+
+
+def scalar_type(qq, wasm, js):
+    return {"qq": qq, "wasm": wasm, "js": js}
+
+
+def signature(name, result, **params):
+    return {"name": name, "params": [{"name": key, "type": ty} for key, ty in params.items()], "result": result}
+
+
+U64 = scalar_type("u64", "i64", "bigint")
+BYTE = scalar_type("u8", "i32", "number")
+BOOL = scalar_type("bool", "i32", "boolean")
+WORD = scalar_type("u32", "i32", "number")
+ABI = {
+    "schema": 1, "target": "wasm32", "memory": "memory", "initialize": None,
+    "exports": [signature("divide", U64, a=U64, d=U64, enabled=BOOL),
+                signature("guarded", U64, d=BYTE), signature("low_word", WORD, a=U64, b=BYTE)],
+}
+EXPORTS = tuple(item["name"] for item in ABI["exports"])
 CASES = (
     ("divide", (("i64", -1), ("i64", 7), ("i32", -2147483648)), "i64", ((1 << 64) - 1) // 7, 0),
     ("divide", (("i64", -1), ("i64", 0), ("i32", 0)), "i64", -1, 0),
@@ -36,12 +56,26 @@ def abi_section(image):
     matches = []
     for section, start, end in sections(image):
         if section == 0:
-            field, payload = name(image, start)
+            field, payload = name(image, start, end)
             if field == "qq.abi":
                 matches.append(image[payload:end])
     if len(matches) != 1:
         raise ValueError(f"expected one Wasm export ABI section, got {len(matches)}")
     return matches[0]
+
+
+def check_abi(sidecar, *images):
+    if any(abi_section(image) != sidecar for image in images):
+        raise ValueError("Wasm embedded ABI differs from the sidecar")
+    manifest = json.loads(sidecar, object_pairs_hook=unique_fields)
+    if manifest != ABI or type(manifest["schema"]) is not int:
+        raise ValueError("Wasm export ABI differs from the fixture")
+    for image in images:
+        kinds = export_kinds(image)
+        if kinds.get(manifest["memory"]) != 2:
+            raise ValueError("Wasm export ABI requires a memory export")
+        if any(kinds.get(item["name"]) != 0 for item in manifest["exports"]):
+            raise ValueError("Wasm export ABI requires function exports")
 
 
 def execute(path, target, wasmtime):
@@ -87,11 +121,8 @@ def check(tmp, qq, driver, verify, wasmtime):
         if imports(before, namespace) != imports(after, namespace):
             raise ValueError(f"{target} MIR changed the imports")
         abi = cli.with_suffix(".abi.json").read_bytes()
-        if abi_section(before) != abi or abi_section(after) != abi:
-            raise ValueError(f"{target} embedded ABI differs from the sidecar")
-        if [f["name"] for f in json.loads(abi)["exports"]] != list(EXPORTS):
-            raise ValueError(f"{target} exported names differ from the fixture")
-        verify(target, mir, function_count(after))
+        check_abi(abi, before, after)
+        verify(target, mir, receipt_counts(after)[0])
         for p in (ordinary, mir):
             execute(p, target, wasmtime)
         print(f"{target} verified public exports and passed {2*len(CASES)} host calls", flush=True)

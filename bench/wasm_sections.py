@@ -75,6 +75,26 @@ def imports(data, module="wasi_snapshot_preview1"):
     return result
 
 
+def export_kinds(data):
+    result = {}
+    for section, start, end in sections(data):
+        if section != 7:
+            continue
+        size, pos = leb(data, start, end)
+        for _ in range(size):
+            symbol, pos = name(data, pos, end)
+            if pos == end:
+                raise ValueError("missing Wasm export kind")
+            kind = data[pos]
+            _, pos = leb(data, pos + 1, end)
+            if symbol in result:
+                raise ValueError(f"duplicate Wasm export {symbol!r}")
+            result[symbol] = kind
+        if pos != end:
+            raise ValueError("trailing Wasm exports")
+    return result
+
+
 def _code(data, start, end):
     bodies, pos = leb(data, start, end)
     size = 0
