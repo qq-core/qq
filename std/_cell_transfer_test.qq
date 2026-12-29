@@ -1,0 +1,42 @@
+import std/cell
+import std/sync
+
+// The test is sequential. A synchronized trace keeps the owner transferable without a borrowed field.
+mut _last sync.Atomic=sync.atomic(0)
+struct _Owner: tag uint
+_Owner.close() uses sync panic: assert(_last.xchg(tag)+1==tag)
+
+test "cell exchange and extraction close each owner once in order":
+ assert(cell.Cell<_Owner>.size==_Owner.size&&cell.Cell<_Owner>.align==_Owner.align&&cell.Cell<_Owner>.has_close)
+ assert(cell.SyncCell<_Owner>.size==_Owner.size&&cell.SyncCell<_Owner>.align==_Owner.align)
+ assert(cell.SyncCell<_Owner>.has_close)
+ _last.store(0)
+ if true:
+  c=cell.new(_Owner{1})
+  cp const *cell.Cell<_Owner>=&c
+  old=cp.replace(_Owner{2})
+  assert(_last.load()==0&&old.tag==1)
+  old.close()
+  assert(_last.load()==1)
+  cp.set(_Owner{3})
+  assert(_last.load()==2)
+  other=cell.new(_Owner{4})
+  cp.swap(&other)
+  cp.swap(cp)
+  assert(_last.load()==2)
+  extracted=cell.into_inner(other)
+  assert(_last.load()==2&&extracted.tag==3)
+  extracted.close()
+  assert(_last.load()==3)
+ assert(_last.load()==4)
+ // The only thread with access to sc finishes both borrows before its implicit drop.
+ trust:
+  sc=cell.sync_cell(_Owner{9})
+  assert(sc.as_const_ptr().tag==9)
+  sc.as_ptr().tag=5
+ assert(_last.load()==5)
+ sc2=trust {cell.sync_cell(_Owner{6})}
+ taken=cell.sync_into_inner(sc2)
+ assert(_last.load()==5&&taken.tag==6)
+ taken.close()
+ assert(_last.load()==6)

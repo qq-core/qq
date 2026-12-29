@@ -33,7 +33,7 @@ MOVED_CASES = {
 # Keep each source's floor independent. Added tests in one module cannot replace missing tests in another.
 # The report must match every current test name, including new tests above these minimums.
 BATCHES = (
-    ("std", dict(_map_transfer_test=1, box=3, cell=2, collections=3, map=1, map_hash=2,
+    ("std", dict(_cell_transfer_test=1, _map_transfer_test=1, box=3, cell=2, collections=3, map=1, map_hash=2,
                  mem=3, owned_map=3, sort=4, vec=2)),
     ("std", dict(math=1, math3d=4, gfx=4, ui=4, cli=7, web=2)),
     ("std", dict(_csv_scan=1, cookies=2, csv=1, encoding=5, html=6, json_builder=2, json_ext=1,
