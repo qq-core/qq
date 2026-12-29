@@ -342,7 +342,7 @@ impl<'a> Vm<'a> {
                 self.require_os()?;
                 self.path_op(arg(0), arg(1), |p| {
                     let mut db = fs::DirBuilder::new();
-                    db.recursive(true);
+                    db.recursive(false);
                     #[cfg(unix)]
                     std::os::unix::fs::DirBuilderExt::mode(&mut db, 0o700);
                     db.create(p).is_ok()

@@ -91,11 +91,19 @@ def main():
         source.write_text(SOURCE, encoding="utf-8")
         probe = build_probe(qq, ROOT, folder, settings)
         launcher = build_launcher(qq, folder, settings)
+        mkdir_source = ROOT / "tests/qq/fs_mkdir_all_paths.qq"
         for profile, release in (("dev", False), ("release", True)):
             root = folder / profile
             root.mkdir()
             checked = verify_image(qq, probe, source, root, settings, release)
             failures.extend(run_roundtrips(launcher, checked, root, settings, profile))
+            checked = verify_image(qq, probe, mkdir_source, root, settings, release)
+            command = node_command(launcher, checked, root, settings)
+            proc = subprocess.run(command, cwd=root, env=settings, capture_output=True, timeout=30)
+            if proc.returncode or proc.stdout or proc.stderr:
+                failures.append((profile, "mkdir", proc.returncode, proc.stdout, proc.stderr))
+            else:
+                print(f"PASS {profile} verified Node Wasm directory creation")
     if failures:
         raise ValueError(failures)
 

@@ -276,7 +276,7 @@ pkg push_file_imports(sb *Buf) uses alloc:
  sb.push(" path_stat(p,n,out){try{return putStat(fs.statSync(pathArg(p,n),{bigint:true}),out);}catch(_){return -1;}},\n")
  sb.push(" file_exists(p,n){try{return fs.existsSync(pathArg(p,n))?1:0;}catch(_){return 0;}},\n")
  sb.push(" remove_file(p,n){try{fs.unlinkSync(pathArg(p,n));return 0;}catch(_){return -1;}},\n")
- sb.push(" mkdir(p,n){try{fs.mkdirSync(pathArg(p,n),{recursive:true,mode:0o700});return 0;}catch(_){return -1;}},\n")
+ sb.push(" mkdir(p,n){try{fs.mkdirSync(pathArg(p,n),{mode:0o700});return 0;}catch(_){return -1;}},\n")
  sb.push(" chmod_exec(p,n){return chmodExec(sl(p,n));},\n")
  sb.push(" path_kind(p,n){try{const st=fs.lstatSync(pathArg(p,n));return st.isFile()?1:st.isDirectory()?2:st.isSymbolicLink()?3:0;}catch(_){return -1;}},\n")
  sb.push(" rename_path(op,on,np,nn){try{fs.renameSync(pathArg(op,on),pathArg(np,nn));return 0;}catch(_){return -1;}},\n")

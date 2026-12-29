@@ -6,6 +6,14 @@ _check_paths() !io uses io alloc:
  td=fs.temp_dir_new("qq_mkdir_all_")?
  root=td.as_str()
  defer fs.remove_all(root) !io {}
+ raw=f"{root}/raw"
+ child=f"{raw.as_str()}/child"
+ assert(mkdir(child.as_str())==-1&&!fs.exists(raw.as_str()))
+ assert(mkdir(raw.as_str())==0)
+ assert(mkdir(raw.as_str())==-1&&fs.is_dir(raw.as_str()))
+ file=f"{root}/file"
+ fs.write_all(file.as_str(),"contents") !_: fail io
+ assert(mkdir(file.as_str())==-1&&fs.is_file(file.as_str()))
  win=os.is_windows()
  sep=if win: "\\" else: "/"
  name=if win: "first" else: "first\\literal"
@@ -29,7 +37,7 @@ _check_paths() !io uses io alloc:
    namespace_root=f"\\\\?\\{drive}\\"
    fs.mkdir_all(namespace_root.as_str())?
 
-test "mkdir_all resolves native parent separators without changing literal names":
+test "mkdir and mkdir_all preserve single-level and recursive creation":
  _check_paths()?
 
 main() int uses io alloc:
