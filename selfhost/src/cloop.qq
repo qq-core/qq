@@ -1,17 +1,18 @@
-/// C11 loops. A transfer in a nested header still targets the enclosing body,
-/// even when the C condition or filter runs inside another physical loop.
+/// C11 loops. Transfers in headers and invariants target the enclosing loop.
 import ast.*; import cgen.*; import cval.*; import cbody.*
 
 struct Targets: base, keep, stop, step uint
 
-_enter(g *CGen) Targets:
+_enter(g *CGen,base,keep uint) Targets:
  outer = g.jumps
- g.jumps = Targets{g.clean.len,g.clean.len,NO,NO}
+ g.jumps=Targets{base,keep,NO,NO}
  outer
 
-pkg enter_loop(g *CGen) Targets: _enter(g)
+pkg enter_loop(g *CGen) Targets: _enter(g,g.clean.len,g.clean.len)
 pkg step_label(g *CGen): _label(g, g.jumps.step)
-pkg leave_loop(g *CGen, outer Targets): _leave(g, outer)
+pkg leave_loop(g *CGen,outer Targets):
+ stop=_exit_body(g,outer)
+ _label(g,stop)
 
 jump(g *CGen, stop bool) uses alloc mem:
  emit_cleanups(g, if stop: g.jumps.base else: g.jumps.keep)
@@ -24,9 +25,10 @@ jump(g *CGen, stop bool) uses alloc mem:
 _label(g *CGen, id uint):
  if id != NO { w(g, "qql_"); wu(g, id); w(g, ":;\n") }
 
-_leave(g *CGen, outer Targets):
- _label(g, g.jumps.stop)
- g.jumps = outer
+_exit_body(g *CGen,outer Targets) uint:
+ stop=g.jumps.stop
+ g.jumps=outer
+ stop
 
 _emit_invs(g *CGen, st Stmt):
  if g.release || st.f == 0: return
@@ -58,36 +60,41 @@ emit_while(g *CGen, sid uint, st Stmt, si tys.StmtInfo) uses alloc mem:
   w_truthy_tm(g, ctm, ct); w(g, "))break;\n")
  else: _emit_while_cond(g, st.a)
  cov_emit.loop(g,sid,true)
- outer = _enter(g); w(g, "{\n")
+ base=g.clean.len
+ paired=st.flag&&!g.release&&st.f!=0
+ w(g,"{\n")
  if st.flag:
   emit_stmt_acts(g, sid)
   cgen_opt.bind_cond(g, ct, si.var_id, si.var_ty, ctm); push_imp(g, si.var_id, true)
-  if !g.release && st.f > 0:
-   _emit_invs(g, st)
-   g.jumps.keep=g.clean.len
+ // Body continue keeps the binding live until the postcondition.
+ keep=if paired: g.clean.len else: base
+ if paired: _emit_invs(g,st)
+ outer=_enter(g,base,keep)
  for i..st.c: emit_stmt(g, g.sm.ctx.ids[st.b + i])
- emit_cleanups(g,g.jumps.keep); g.clean.len=g.jumps.keep
- _label(g, g.jumps.step)
- if st.flag && !g.release && st.f > 0:
+ emit_cleanups(g,keep);g.clean.len=keep
+ step_label(g)
+ stop=_exit_body(g,outer)
+ if paired:
   _emit_invs(g, st)
-  emit_cleanups(g, g.jumps.base); g.clean.len = g.jumps.base
+  emit_cleanups(g,base);g.clean.len=base
  w(g, "}\n}\n")
  cov_emit.loop(g,sid,false)
- _leave(g, outer)
+ _label(g,stop)
 
-// A break jumps over the natural exit probe to the stop label in _leave.
-_body(g *CGen,sid uint,st Stmt,filter uint,post bool) Targets:
+// A body break jumps over the postcondition and natural exit probe.
+_body(g *CGen,sid uint,st Stmt,filter uint,paired bool) uint:
  cov_emit.loop(g,sid,true)
  if filter != NO:
   m = g.eb.len
   emit_expr(g, filter)
   w(g,"if(!(");cov_emit.flush(g,filter,m);w(g,"))continue;\n")
- outer = _enter(g)
- if post: _emit_invs(g, st)
+ if paired: _emit_invs(g,st)
+ outer=enter_loop(g)
  emit_block(g, st.c, st.d)
- _label(g, g.jumps.step)
- if post: _emit_invs(g, st)
- outer
+ step_label(g)
+ stop=_exit_body(g,outer)
+ if paired: _emit_invs(g,st)
+ stop
 
 emit_range(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
  // The upper bound can mutate a local read by the lower bound.
@@ -111,10 +118,10 @@ emit_range(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
     copt.try_range_opt(g,st,si,et)
     if !g.trace&&!g.unchecked&&copt_hoist.try_hoist_range(g,st,si,et) {w(g,"}\n");return}
    w(g, "for(;"); w_lv(g, iv); wb(g, '<'); w_tm(g, et); wb(g, ';'); w_lv(g, iv); w(g, "++){\n")
- outer=_body(g,sid,st,st.filter,st.flag||st.filter!=NO)
+ stop=_body(g,sid,st,st.filter,st.flag||st.filter!=NO)
  w(g, if st.flag: "}}}\n" else: "}}\n")
  cov_emit.loop(g,sid,false)
- _leave(g, outer)
+ _label(g,stop)
 
 emit_iter(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
  it_ty = g.sm.einfo[st.a].ty; m = g.eb.len; emit_expr(g, st.a); it_t = next_tmp(g)
@@ -138,7 +145,7 @@ emit_iter(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
  else:
   if vbe != NO { w_tm(g, pt_v); wb(g, '[') } else { w_tm(g, it_t); w(g, if ity.kind == tys.K_ARRAY: ".d[" else: ".ptr[") }
   w_rvar(g, idx_rk, idx_id); w(g, "];\n")
- outer=_body(g,sid,st,st.b,true)
+ stop=_body(g,sid,st,st.b,true)
  w(g, "}}\n")
  cov_emit.loop(g,sid,false)
- _leave(g, outer)
+ _label(g,stop)
