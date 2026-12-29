@@ -210,7 +210,7 @@ Queue._unpack_poll(users,end uint):
    _results[i]=mask&(_masks[i]|_FAIL)
    p=_links[i].next
 
-Queue._poll(ms int) uint!net uses net io:
+Queue._poll(ms,timeout int,start_ns uint,batch bool) uint!net uses net io:
  users=_fds.len
  start uint=0
  if _index.len!=users:
@@ -222,7 +222,14 @@ Queue._poll(ms int) uint!net uses net io:
  if _signal_fd>=0: _poll_add(_signal_fd,_IN)
  if _wake_fd>=0: _poll_add(_wake_fd,_IN)
  off=start*uint.size
- r=trust {poll_fds(_fds.ptr+off,_masks.ptr+off,_results.ptr+off,_fds.len-start,ms)}
+ r int
+ while true:
+  r=trust {poll_fds(_fds.ptr+off,_masks.ptr+off,_results.ptr+off,_fds.len-start,ms)}
+  if r!=0||ms==0||batch: break
+  // A raw poll can cap the wait. Keep the original budget until a slot is ready.
+  if ms>0:
+   ms=_remaining_ms(start_ns,timeout) !net {r=-1;break}
+   if ms==0: break
  if r>0:
   if _signal_fd>=0&&_results[end]!=0: _interrupted=true
   if _wake_fd>=0&&_results[_fds.len-1]!=0: _woken=true
@@ -241,7 +248,7 @@ Queue._poll(ms int) uint!net uses net io:
 _clock_ns() uint!net uses io net:
  t uint[2]
  status=trust {sys_reactor(_CLOCK,-1,t.ptr,0,0)}
- if status==-1: return clock_ns() // Older compiler runtime.
+ if status==-1||status==-3: return clock_ns() // Runtime without reactor clock support.
  status==0 else net
  t[0]*1_000_000_000+t[1]
 
@@ -255,10 +262,10 @@ pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
  for i.._count: _results[_ready[i]]=0
  _count=0;_interrupted=false;_woken=false
  if !_sync(timeout!=0||_fds.len!=0||_wake_fd>=0): return 0
- if _fallback: return _poll(timeout)?
+ start=if timeout>0&&(!_fallback||!batch): _clock_ns()? else: 0
+ if _fallback: return _poll(timeout,timeout,start,batch)?
  buf uint[_BATCH*2]
  ms=timeout
- start=if ms>0: _clock_ns()? else: 0
  while true:
   n=trust {sys_reactor(_WAIT,_handle-1,buf.ptr,_BATCH,ms)}
   if n==-2:
@@ -277,7 +284,7 @@ pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
     for i.._count: _results[_ready[i]]=0
     _repair();_count=0
     if ms>0: ms=_remaining_ms(start,timeout)?
-    return _poll(ms)?
+    return _poll(ms,timeout,start,batch)?
   if batch||n as uint<_BATCH||!progress: break
   ms=0
  if _woken: drain_wake(_wake_fd,_wake_once)

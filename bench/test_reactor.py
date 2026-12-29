@@ -149,6 +149,34 @@ def interp_wake_pair(compiler):
     print(f"PASS {compiler.name} POSIX interpreter wake pair")
 
 
+def fallback_wait(compiler, directory):
+    fixture = ROOT / "bench" / "fixtures" / "reactor_fallback_wait.qq"
+    preload = directory / "reactor-fallback.so"
+    if not preload.exists():
+        subprocess.run(
+            ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
+             fixture.with_name("reactor_fallback_clock.c"), "-o", preload, "-ldl"],
+            cwd=ROOT, check=True, timeout=30,
+        )
+    sdk = {"QQ_STD": str(ROOT / "std"), "QQ_NO_CACHE": "1"}
+    binary = directory / f"fallback-{compiler.name}"
+    subprocess.run([compiler, "build", "--release", "-t", "native", "-o", binary, fixture],
+                   cwd=ROOT, env=dict(os.environ, **sdk), check=True, timeout=60)
+    for command, first, indefinite in (
+        ([compiler, "run", "--release", "-t", "interp", fixture, "--"], 10000, 10000),
+        ([binary], 15000, -1),
+    ):
+        for mode, windows in (("expired", (first, 5000)), ("ready", (first, 5000)),
+                              ("wake", (indefinite, indefinite))):
+            settings = dict(os.environ, **sdk, LD_PRELOAD=str(preload), QQ_REACTOR_FALLBACK_CASE=mode)
+            result = subprocess.run([*command, mode], cwd=ROOT, env=settings,
+                                    capture_output=True, timeout=10)
+            expected = "".join(f"reactor fallback poll {ms}\n" for ms in windows).encode()
+            if (result.returncode, result.stdout, result.stderr) != (0, b"", expected):
+                raise AssertionError((mode, result, expected))
+    print(f"PASS {compiler.name} fallback reactor deadline, readiness and wakeup")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--qq", type=Path, required=True)
@@ -164,6 +192,9 @@ def main():
         interp_reactor_batch(args.qq.resolve())
         native_clock_retry(args.qq.resolve(), temp / "clock-retry", args.targets)
         c11_clock_retry(args.qq.resolve(), temp / "clock-retry-selfhost")
+        if platform.system() == "Linux":
+            for compiler in filter(None, (args.qq, args.stage0_native_qqc)):
+                fallback_wait(compiler.resolve(), temp)
         if args.stage0_native_qqc:
             interp_reactor_batch(args.stage0_native_qqc.resolve())
             c11_clock_retry(args.stage0_native_qqc.resolve(), temp / "clock-retry-stage0")

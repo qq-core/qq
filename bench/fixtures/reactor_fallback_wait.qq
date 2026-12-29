@@ -1,0 +1,26 @@
+import std/async
+import std/net
+
+main() int uses alloc io net sync:
+ mode=arg(1)
+ use ln=net.listen("127.0.0.1",0)?
+ use event=async.waker()?
+ p,w=net.poller_with_waker()?
+ p.add(ln.fd,0)
+ p.add(event.fd(),net.POLL_IN)
+ if p.wait(0)?!=0||p.woken(): return 1
+ if mode=="wake"&&!w.wake(): return 2
+ if mode=="ready"&&!event.wake(): return 3
+ start=clock_ns()
+ count=p.wait(if mode=="wake": -1 else: 15_000)?
+ if p.interrupted(): return 4
+ if mode=="wake":
+  if count!=0||!p.woken(): return 5
+ elif p.woken(): return 6
+ elif mode=="ready":
+  if count!=1||p.ready_at(0)!=1||p.revents(1)!=net.POLL_IN: return 7
+  event.drain()
+ elif count!=0||clock_ns()-start<15_000_000_000: return 8
+ if p.wait(0)?!=0||p.woken()||p.interrupted()||p.ready_at(0)!=none||p.revents(1)!=0: return 9
+ p.close();w.close()
+ 0
