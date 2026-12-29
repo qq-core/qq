@@ -11,7 +11,7 @@ import subprocess as sp
 import sys
 import time
 
-from check import require
+from check import is_sha256, require
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -227,7 +227,17 @@ def reference_build(manifest, name, manifest_hash):
     return dict(origin, manifest_sha256=manifest_hash)
 
 
+def verify_server_binaries(arms):
+    seen = {}
+    for name, row in arms.items():
+        binary = row.get("binary_sha256")
+        require(is_sha256(binary), (name, "invalid server digest"))
+        first = seen.setdefault(binary, name)
+        require(first == name, (first, name, "duplicate server executable"))
+
+
 def verify_reference_receipts(directory, manifest):
+    verify_server_binaries(manifest["arms"])
     reused = {name: row for name, row in manifest["arms"].items() if "reference_build" in row}
     path = directory / REFERENCE_MANIFEST
     require(not path.is_symlink(), "reference build manifest must be a regular file")
@@ -238,6 +248,7 @@ def verify_reference_receipts(directory, manifest):
     raw = path.read_bytes()
     manifest_hash = sha256(raw).hexdigest()
     donor = json.loads(raw)
+    verify_server_binaries(donor["arms"])
     recounted = {"prod_o200k", "test_o200k", "reference_build"}
     for name, row in reused.items():
         origin = row["reference_build"]
@@ -354,6 +365,7 @@ def main():
                     launcher_sha256=digest(launcher))
     if references:
         (out / REFERENCE_MANIFEST).write_bytes(reference_manifest)
+    verify_reference_receipts(out, manifest)
     (out / "build.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 

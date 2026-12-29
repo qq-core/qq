@@ -229,10 +229,16 @@ def verify_qq_receipt(build, manifest):
 
 
 def verify_reference_receipts(build, arms):
+    def check_binaries(rows):
+        hashes = {arm["binary_sha256"] for arm in rows.values()}
+        require(len(hashes) == len(rows), "duplicate server executable")
+
+    check_binaries(arms)
     reused = {name: arm for name, arm in arms.items() if "reference_build" in arm}
     if reused:
         data = (build / "reference-build.json").read_bytes()
         reference = json.loads(data)["arms"]
+        check_binaries(reference)
         manifest_hash = sha256(data).hexdigest()
         for name, arm in reused.items():
             require(name != "qq" and arm["reference_build"]["manifest_sha256"] == manifest_hash,

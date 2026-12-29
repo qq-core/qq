@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import audit_spread
 import build
 from build import (LABEL, REFERENCE_MANIFEST, copy_reference, digest, fingerprints,
                    go_toolchain, inputs, prepare, read_references)
@@ -112,6 +113,23 @@ class ReferenceBuildTest(unittest.TestCase):
         self.binary.write_bytes(b"!" + self.initial_binary[1:])
         with self.assertRaisesRegex(ValueError, "reference executable changed"):
             read_references(self.path, ["nethttp"])
+
+    def test_same_executable_with_distinct_sources_and_labels(self):
+        arms = self.manifest["arms"]
+        arms["fasthttp"] = dict(arms["nethttp"], label=LABEL["fasthttp"],
+                                files=fingerprints(sum(inputs("fasthttp"), [])))
+        (self.path / "fasthttp").write_bytes(self.initial_binary)
+        launcher = self.path / "measure"
+        launcher.write_bytes(b"launcher")
+        self.manifest.update(harness={}, launcher_sha256=digest(launcher))
+        self.save_manifest()
+        with self.assertRaisesRegex(ValueError, "duplicate server executable"):
+            read_references(self.path, list(arms))
+        for live in (True, False):
+            with self.subTest(live=live), self.assertRaisesRegex(ValueError, "duplicate server executable"):
+                verify(self.path, self.manifest, live=live)
+        with self.assertRaisesRegex(ValueError, "duplicate server executable"):
+            audit_spread.verify_reference_receipts(self.path, arms)
 
     def test_rejects_dangling_reference_manifest(self):
         self.save_manifest()
