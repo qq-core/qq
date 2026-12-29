@@ -129,10 +129,10 @@ Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,
  visited=0;count=0
  while item=dirs.pop():
   path=item.path.as_str()
-  // Resolve only the root for disk traversal. Keep the client path for overlays
-  // and locations. A link that ends the root is excluded like a child link.
+  // Resolve the root for disk traversal and keep the client path for locations
+  // and overlays. Only a client-selected root may end in a link.
   if item.depth==0:
-   if fs.path_kind(path)!=fs.PK_DIR:
+   if workspace.len==0&&fs.path_kind(path)!=fs.PK_DIR:
     *problem="workspace root is not a local directory";return false
    physical=fs.real_path(path) !_ { *problem="cannot list the workspace source directory";return false}
    if physical.as_str()!=path: item.physical=physical

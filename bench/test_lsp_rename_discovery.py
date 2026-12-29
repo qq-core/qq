@@ -48,7 +48,7 @@ def _references(client, uri):
     })
 
 
-def check_linked_parent(qq, temp):
+def check_linked_roots(qq, temp):
     # POSIX directory enumeration refuses links in each path component.
     if os.name == "nt":
         return
@@ -71,21 +71,30 @@ def check_linked_parent(qq, temp):
     (source / "linked_file.qq").symlink_to(large)
     linked = temp / "linked"
     linked.symlink_to(project.parent, target_is_directory=True)
-    root = linked / "project"
-    h, closed, opened = ((root / "src" / name).as_uri() for name in files)
-    sources = {h: declaration, closed: caller, opened: overlay}
-    expected = {uri: text.replace("lookup", "replacement") for uri, text in sources.items()}
-
-    for folders in ([root], [root, project], []):
+    ancestor = linked / "project"
+    direct = temp / "linked-project"
+    direct.symlink_to(project, target_is_directory=True)
+    for root, folders, root_uri in (
+        (ancestor, [ancestor], None),
+        (ancestor, [ancestor, project], None),
+        (ancestor, [], None),
+        (direct, [], direct),
+        (direct, [direct, project], None),
+    ):
+        h, closed, opened = ((root / "src" / name).as_uri() for name in files)
+        sources = {h: declaration, closed: caller, opened: overlay}
+        expected = {uri: text.replace("lookup", "replacement") for uri, text in sources.items()}
         params = {"capabilities": RENAME_CAPABILITIES}
         if folders:
             params["workspaceFolders"] = [{"uri": folder.as_uri(), "name": folder.parent.name} for folder in folders]
+        if root_uri:
+            params["rootUri"] = root_uri.as_uri()
         with _rename_session(qq, temp / "cache", params, b"", cwd=project) as client:
             require(not client.edit("Open", declaration, 7, h), "linked declaration must open cleanly")
             require(not client.edit("Open", overlay, 9, opened), "linked overlay must open cleanly")
-            if folders:
+            if folders or root_uri:
                 reply = _references(client, h)
-                require("result" in reply, reply)
+                require("result" in reply, (root, reply))
                 want = {}
                 for uri in (closed, opened):
                     col = sources[uri].splitlines()[1].index("lookup")
@@ -100,7 +109,7 @@ def check_linked_parent(qq, temp):
             symbols = sorted((hit["name"], hit["location"]["uri"]) for hit in reply["result"])
             require(symbols == [("linked_closed", closed), ("linked_open", opened)], symbols)
 
-            if folders == [root]:
+            if folders == [root] or root_uri:
                 overflow = source / "large.qq"
                 overflow.write_bytes(large.read_bytes())
                 reply = _rename(client, declaration, "lookup", "replacement", h)
@@ -111,15 +120,6 @@ def check_linked_parent(qq, temp):
                 }, reply)
                 overflow.unlink()
 
-    direct = temp / "linked-project"
-    direct.symlink_to(project, target_is_directory=True)
-    direct_uri = (direct / "src/helper.qq").as_uri()
-    params = {"capabilities": RENAME_CAPABILITIES, "rootUri": direct.as_uri()}
-    with _rename_session(qq, temp / "cache", params, b"", cwd=project) as client:
-        require(not client.edit("Open", declaration, 7, direct_uri), "direct link control must open cleanly")
-        reply = _references(client, direct_uri)
-        require(reply.get("error", {}).get("code") == -32803, reply)
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -129,7 +129,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq_lsp_rename_discovery_") as temp:
         root = Path(temp).resolve()
         check(qq, root / "cache")
-        check_linked_parent(qq, root)
+        check_linked_roots(qq, root)
     print("LSP discovery keeps callers and client paths within the selected workspace")
 
 
