@@ -78,7 +78,8 @@ _can_leave_pin(roots const *Vec<Dep>,name,pin str) bool:
 
 // Try the individual changes first. Contradictory provisional requirements
 // can hide a viable release, so also try alternatives from indexes already read.
-VersionRound.next_move(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,err *str,at *RoundCursor,scope const []bool) ?pkg_mvs_peers.VersionMove uses io alloc:
+VersionRound.next_move(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,
+ err *str,at *RoundCursor,scope const []bool) ?pkg_mvs_peers.VersionMove uses io alloc:
  while (terminal||moves.len>1||scope.len>0)&&at.next<moves.len:
   idx=at.next;at.next++
   if scope.len==0||scope[moves[idx].item]: return moves[idx]
