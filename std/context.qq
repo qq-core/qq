@@ -115,8 +115,7 @@ _WaitHub._attach(id,parent uint):
 _WaitHub._branch(chain0 const *?par.Shared<_CancelLink>) uint uses alloc sync:
  chain=opt.as_ref(chain0)
  first,child=(0,0)
- while true:
-  link=chain else: break
+ while link=chain:
   token=link.as_ref()
   id=token.branch.load()
   if id!=0:
@@ -146,7 +145,7 @@ _WaitHub._prune(id uint,chain0 const *?par.Shared<_CancelLink>) uses alloc sync:
  while b!=0:
   entry=branches.ref(b - 1)
   if entry.first_watch!=0||entry.first_child!=0||entry.waiters!=0: return
-  link=chain else: break
+  let link=chain else: break
   token=link.as_ref()
   token.branch.store(0)
   b=_free_branch(b)
@@ -180,7 +179,7 @@ pkg watch_cancel(ctx const *Context,ready par.Shared<sync.Chan<byte>>) CancelWat
  CancelWatch{_owner=owner _slot=id}
 
 _WaitHub._remove(id uint,chain const *?par.Shared<_CancelLink>) _WatchSlot uses alloc sync:
- link=opt.as_ref(chain) else: return _WatchSlot{}
+ let link=opt.as_ref(chain) else: return _WatchSlot{}
  parent=link.as_ref().branch.load()
  entry=watches.ref(id - 1)
  next,prev=(entry.next,entry.prev)
@@ -270,11 +269,10 @@ Context.is_canceled() bool uses sync:
  // The context owns the first link. Each link owns the next.
  chain=opt.as_ref(&s.chain)
  while true:
-  link=chain else: return false
+  let link=chain else: return false
   node=link.as_ref()
   if node.flag.load()!=0: return true
   chain=opt.as_ref(&node.parent)
- false
 
 /// Return true only if a deadline is set and has been reached.
 Context.is_expired() bool uses io:
