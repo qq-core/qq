@@ -275,18 +275,21 @@ main() int:
  if !ok: fail missing
  1
 
-read(a const []int,i uint) int!short:
+read(i uint,p const *int,a const []int,q,r const *int) int!short:
  if i>=a.len: fail short
- a[i]
+ a[i]+*p+2*(*q)+3*(*r)
 
-relay(lo i8,ok bool) int!missing|short:
+relay(lo i8,ok bool,x const *int) int!missing|short:
  a int[4]=[5,7,11,13]
- read(a[lo..],index(ok)?)?
+ y int=5
+ read(r=x,a=a[lo..],q=&y,i=index(ok)?,p=x)?
 
-main() int!missing|short: relay({lo},{ok})?
+main() int!missing|short:
+ x int=3
+ relay({lo},{ok},&x)?
 """
     for name, lo, ok, status, tag, trap in (
-        ("success", 1, "true", 11, None, None),
+        ("success", 1, "true", 33, None, None),
         ("index_fails", 1, "false", 1, "missing", None),
         ("callee_fails", 4, "true", 1, "short", None),
         ("range_first", -1, "false", 1, None, 5),

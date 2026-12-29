@@ -29,7 +29,7 @@ pkg declare(sm *Sema,live const []bool) signatures.Signatures uses alloc:
   modes.clear()
   for i in 0..f.par_n:
    source=sm.fparams[f.par_s+i].ty
-   shared=!f.fallible&&sm.is_const_ptr(source)
+   shared=sm.is_const_ptr(source)
    view=source==T_STR||sm.is_const_slice(source)
    ty=scalar(if shared||view: sm.elem_ty(source) else: source)
    if ty==types.VOID: break
