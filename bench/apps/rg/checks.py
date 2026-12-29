@@ -201,7 +201,8 @@ def check_ignore_rules(folder, programs):
         "src/a.txt": 0, "src/b.txt": 0, "src/c.txt": 1,
         "qC2.log": 0, "qq2.log": 1, "src/q92.log": 1,
         "posix/file1.log": 0, "posix/filed].log": 1, "slot1.log": 1, "slotQ.log": 0,
-        "-xa.c": 1, "src/-xa.c": 1,
+        "axa.c": 0, "src/cxb.c": 0, "dxa.c": 0, "-xa.c": 1, "src/-xa.c": 1,
+        "src/narrow-a": 0, "src/narrow-c": 0, "src/narrow-d": 1, "src/narrow-z": 1,
         "trace-7.log": 0, "src/trace-8.txt": 0, "trace-x.log": 1, "trace-3{.log,.txt}": 1,
         "level-xa": 0, "level-4b": 1, "src/level-zc": 0,
         "src/{foo.c": 1, "src/foo}.c": 1, "root{foo.c": 1,
@@ -219,7 +220,8 @@ def check_ignore_rules(folder, programs):
         "range-b.c": 0, "range-1.c": 1, "src/path-b.c": 0, "other/path-b.c": 1,
         "branch-x.log": 0, "branch-y.log": 1, "branch-all.log": 0,
         "blend-x[.c": 0, "blend-y[.c": 1, "invalid-b.dat": 1,
-        "named-.dat": 1, "chained-.dat": 1,
+        "named-.dat": 1, "named-4.dat": 0, "named-B.dat": 0, "named-a.dat": 1,
+        "chained-.dat": 1, "chained-_.dat": 0, "chained-y.dat": 0, "chained-7.dat": 1,
         "src/foo": 1, "src/x/foo": 0, "src/x/y/foo": 1, "src/y/foo": 0,
         "p/a/0/z": 1, "p/file/a/0/z": 0, "p/f/g/a/0/z": 1, "p/fast/m/a/0/z": 0,
         "r/a/hit": 0, "r/ab/c/hit": 0,
@@ -241,6 +243,7 @@ def check_ignore_rules(folder, programs):
             b"src/path-empty{{},yes}.c\nsrc/path-all{{,}{,},}.c\n"
             b"/lex[.txt\nsrc/open[*.log\n/cache[dir/\npair-[bx][.in\npick{[.c,.b}\n"
             b"*note*.txt\n!keep[note.txt\nbad[z-.txt\n"
+            b"/src/narrow-[a-z-c]\n"
             b"range-[a\\-c].c\n/src/path-[a\\-c].c\nbranch-{[x\\],all}.log\n"
             b"blend-[x\\][{.c,.h}\ninvalid-[^z-a].dat\n"
             b"named-[[:digit:]-\\].dat\nchained-[A-\\-z].dat\n"

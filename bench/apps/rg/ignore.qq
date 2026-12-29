@@ -134,14 +134,13 @@ pkg Rules.load_dir(folder str,entries const *fs.DirList)!io uses io alloc sync:
  if git_base!=0: _load_file(&rules,folder,".gitignore",base,_GIT_IGNORE,git_ignore)?
  _prepend(rules,base)
 
-_wild(pat str) bool:
- for c in pat:
-  if c in '*','?','[','\\','{','}': return true
- false
-
-_plain(s str,path_rule bool) _Pattern uses alloc:
+_ignore_pattern(s str,path_rule bool) ?_Pattern uses alloc:
  suffix=!path_rule&&s.len>0&&s[0]=='*'
- if !_wild(s[(suffix as uint)..]):
+ wild=false
+ for c in s[(suffix as uint)..]:
+  if c in '[','{','}': return _compile_ignore(s)
+  if c in '*','?','\\': wild=true
+ if !wild:
   return if suffix: _Pattern.Suffix(str.buf_from(s[1..])) else: _Pattern.Literal(str.buf_from(s))
  if !path_rule: return _Pattern.Leaf(str.buf_from(s))
  pat=str.buf_from(s)
@@ -175,150 +174,76 @@ _load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
    offset=if path_rule: base else: 0
    rules.push(Rule{=pattern base=offset priority dir allow})
 
-_ignore_pattern(s str,path_rule bool) ?_Pattern uses alloc:
- closed=true
- while true:
-  rewrite=_quote_ignore_classes(s,closed) !unsupported {closed=false;continue} !invalid: return none
-  pat=s;paired=false
-  if q=opt.as_ref(&rewrite):
-   pat=q.0.as_str()
-   paired=q.1
-  if str.index_of_byte(pat,'{')!=none||str.index_of_byte(pat,'}')!=none:
-   return _ignore_braces(pat,paired) !unsupported {
-    if paired {closed=false;continue}
-    return _plain(pat,path_rule)
-   }
-  return _plain(pat,path_rule)
+struct _ByteClass: words uint[4]
+
+_ByteClass._has(c byte) bool: (words[c>>6]&(1<<(c&63)))!=0
+
+_ByteClass._mark(lo,hi byte):
+ for b in (lo as uint)..=(hi as uint): words[b>>6]|=1<<(b&63)
+
+// Each pair gives the inclusive endpoints of one range. Keep the last
+// one separate because a following dash replaces its upper endpoint.
+_named_ranges(s str,start uint) ?(str,uint):
+ i=start+1
+ while i<s.len&&i-start<9&&'a'<=s[i]&&s[i]<='z': i++
+ if s.len-i<2||s[i]!=':'||s[i+1]!=']': return none
+ pairs=match s[start+1..i]:
+  "alnum": "09AZaz"
+  "alpha": "AZaz"
+  "blank": "\t\t  "
+  "cntrl": "\x00\x1f\x7f\x7f"
+  "digit": "09"
+  "graph": "!~"
+  "lower": "az"
+  "print": " ~"
+  "punct": "!/:@[`{~"
+  "space": "\t\r  "
+  "upper": "AZ"
+  "xdigit": "09AFaf"
+  // An unknown name contributes its opening bracket.
+  _: "[["
+ return (pairs,i+2)
+
+_class_scalar(s str,i *uint) str!invalid:
+ start=*i
+ _=unicode.next(s,i) !badutf8: fail invalid
+ s[start..*i]
+
+// Check the range order on Unicode scalars. Ignore rules match bytes, so
+// the interior of a range runs from the last low byte to the first high byte.
+_ignore_class(s str,i uint) ?(_ByteClass,uint)!invalid:
+ neg=i<s.len&&(s[i] in '!','^')
+ if neg: i++
+ chars=_ByteClass{}
+ first=true
+ while i<s.len:
+  if s[i]==']'&&!first:
+   if neg: for k..chars.words.len: chars.words[k]=~chars.words[k]
+   return (chars,i+1)
+  first=false
+  lo=_class_scalar(s,&i)?
+  hi=lo
+  if lo=="["&&i<s.len&&s[i]==':':
+   if atom=_named_ranges(s,i):
+    pairs,end=atom
+    last=pairs.len-2
+    for j..last/2: chars._mark(pairs[2*j],pairs[2*j+1])
+    lo=pairs[last..last+1]
+    hi=pairs[last+1..]
+    i=end
+  while i+1<s.len&&s[i]=='-'&&s[i+1]!=']':
+   i++
+   hi=_class_scalar(s,&i)?
+   if str.cmp(lo,hi)>0: fail invalid
+  if lo==hi:
+   for c in lo: chars._mark(c,c)
+  else:
+   for c in lo[..lo.len-1]: chars._mark(c,c)
+   chars._mark(lo[lo.len-1],hi[0])
+   for c in hi[1..]: chars._mark(c,c)
  none
 
-// The last range start is needed only if a dash follows this atom.
-_ignore_named_atom(s str,start uint) ?(uint,uint):
- i=start+2
- while i<s.len&&i-start<10&&'a'<=s[i]&&s[i]<='z': i++
- if s.len-i<2||s[i]!=':'||s[i+1]!=']': return none
- lo=match s[start+2..i]:
-  "alnum","alpha","lower","xdigit": 'a'
-  "blank","print","space": ' '
-  "cntrl": 127
-  "digit": '0'
-  "graph": '!'
-  "punct": '{'
-  "upper": 'A'
-  _: '['
- return (i+2,lo as uint)
-
-// Return the end of a closed class, zero at EOF, or none for an invalid range.
-_ignore_class_end(s str,i uint) ?uint:
- i++
- if i<s.len&&(s[i] in '!','^'): i++
- first=true
- dash=false
- lo uint=0
- while i<s.len:
-  start=i
-  cp=unicode.next(s,&i) !badutf8: return none
-  c=cp else return none
-  if c==']' as uint&&!first: return i
-  if c=='-' as uint&&!first&&!dash {dash=true;continue}
-  if dash:
-   if c<lo: return none
-   dash=false
-  else:
-   lo=c
-   if c=='[' as uint&&i<s.len&&s[i]==':':
-    if atom=_ignore_named_atom(s,start):
-     end,last=atom
-     i=end;lo=last
-  first=false
- 0
-
-_quote_ignore_byte(out *str.Buf,s str,start,i uint) uint uses alloc:
- out.push(s[start..i])
- out.push_byte('\\')
- i
-
-// Ripgrep takes backslashes literally in closed classes. Quote them only
-// when every closed class can use the same glob grammar as the rewritten one.
-_quote_ignore_classes(s str,closed bool) ?(str.Buf,bool) !invalid|unsupported uses alloc:
- if str.index_of_byte(s,'[')==none: return none
- simple=closed&&str.index_of_byte(s,'\\')!=none
- out=str.buf_new()
- start=0
- i=0
- unclosed=false
- paired=false
- while i<s.len:
-  c=s[i]
-  if c=='\\' {i+=2;continue}
-  if c!='[' {i++;continue}
-  if !unclosed:
-   end=_ignore_class_end(s,i) else invalid
-   if end!=0:
-    if simple&&_simple_ignore_class_end(s,i,.literal)!=end:
-     if paired: fail unsupported
-     simple=false
-    if simple:
-     while off=str.index_of_byte(s[i..end],'\\'):
-      i+=off
-      start=_quote_ignore_byte(&out,s,start,i)
-      paired=true
-      i++
-    i=end
-    continue
-   // Ripgrep treats this opener and all later unescaped openers as literal.
-   unclosed=true
-  start=_quote_ignore_byte(&out,s,start,i)
-  i++
- if out.len==0: return none
- out.push(s[start..])
- (out,paired)
-
-enum _IgnoreClassQuotes: none_,literal,paired
-
-_simple_ignore_class_atom(s str,i uint,quotes _IgnoreClassQuotes) ?(byte,uint):
- c=s[i]
- if c=='\\':
-  if quotes==.literal: return (c,i+1)
-  if quotes!=.paired||i+1==s.len||s[i+1]!='\\': return none
-  return (c,i+2)
- if c>=128||(c=='['&&(i+1==s.len||s[i+1]!=']')): return none
- (c,i+1)
-
-// Keep the basename matcher for class syntax that the path glob interprets differently.
-_simple_ignore_class_end(s str,i uint,quotes _IgnoreClassQuotes) uint:
- j=i+1
- if j<s.len&&(s[j] in '!','^'): j++
- first=true
- while j<s.len:
-  c=s[j]
-  if c==']'&&!first: return j+1
-  if c=='['&&j+1<s.len&&s[j+1]==':':
-   if quotes==.none_:
-    start=j+2
-    size=str.index_of_byte(s[start..],']') else return 0
-    if size==0||s[start+size-1]!=':': return 0
-    j=start+size+1
-   else:
-    atom=_ignore_named_atom(s,j) else return 0
-    end,lo=atom
-    if lo=='[' as uint: return 0
-    j=end
-    // Ripgrep extends the final named range, while glob reads the dash literally.
-    if s.len-j>=2&&s[j]=='-'&&s[j+1]!=']': return 0
-   first=false
-   continue
-  atom=_simple_ignore_class_atom(s,j,quotes) else return 0
-  lo,next=atom
-  j=next;first=false
-  if s.len-j>=2&&s[j]=='-'&&s[j+1]!=']':
-   high=_simple_ignore_class_atom(s,j+1,quotes) else return 0
-   hi,end=high
-   if hi<lo||hi=='[': return 0
-   j=end
-   if s.len-j>=2&&s[j]=='-'&&s[j+1]!=']': return 0
- 0
-
-enum _Step: Byte(byte),One,Class(str.Buf),Star(bool),Directory,Split(uint),Jump(uint)
+enum _Step: Byte(byte),One,Class(_ByteClass),Star(bool),Directory,Split(uint),Jump(uint)
 struct _Choices: steps vec.Vec<_Step>
 
 // Each byte advances all matching alternatives together. A split or a jump
@@ -354,8 +279,7 @@ _Choices._run(s str,states []bool) bool:
      if c!='/': continue
     .One: if c=='/': continue
     .Byte(b): if b!=c: continue
-    .Class(pat):
-     if end||c=='/'||!glob.is_match(pat.as_str(),s[pos..pos+1]): continue
+    .Class(chars): if end||c=='/'||!chars._has(c): continue
    states[next+i+1]=true
    more=true
   if end: return states[here+steps.len]
@@ -394,8 +318,8 @@ struct _GroupStart: base,arm uint
 
 // Link each nonempty arm to the next one and its exit to the end of the
 // group. The stack holds only unfinished arms, even for nested groups.
-_ignore_braces(s str,paired bool) ?_Pattern!unsupported uses alloc:
- quotes=if paired: _IgnoreClassQuotes.paired else: _IgnoreClassQuotes.none_
+_compile_ignore(s str) ?_Pattern uses alloc:
+ unclosed=false
  groups=vec.new<_GroupStart>()
  arms=vec.new<uint>()
  out=vec.new<_Step>()
@@ -416,10 +340,16 @@ _ignore_braces(s str,paired bool) ?_Pattern!unsupported uses alloc:
     separator=s[j]=='/'
     out.push(.Byte(s[j]))
    j++
-  elif c=='[':
-   j=_simple_ignore_class_end(s,i,quotes)
-   if j==0: fail unsupported
-   out.push(.Class(str.buf_from(s[i..j])))
+  elif c=='['&&!unclosed:
+   parsed=_ignore_class(s,j) !invalid: return none
+   if pair=parsed:
+    chars,end=pair
+    out.push(.Class(chars))
+    j=end
+   else:
+    // An unfinished class makes all remaining openers literal.
+    unclosed=true
+    out.push(.Byte(c))
   elif c=='{':
    groups.push(_GroupStart{base=arms.len arm=out.len})
    out.push(.Jump(out.len+1))
