@@ -55,6 +55,12 @@ pkg emit_init(g *XGen, glive *Vec<bool>) uses alloc mem:
  emit_epilog(g)
  if !g.frameless: patch_frame_pub(g, fp_p)
 
+pkg emit_host_value(g *XGen,bid uint) uses alloc:
+ if g.is_raw {call_trap(g,0x22);return}
+ if bid==BI_SIGNAL_TAKE&&!g.is_win&&!g.a.need_signal {g.a.xor32(RAX,RAX);return}
+ call_rt(g,if bid==BI_HASH_SEED: RT_HASH_SEED elif bid==BI_SIGNAL_INSTALL: RT_SIGNAL_INSTALL else: RT_SIGNAL_TAKE)
+ g.a.mark_call(0,g.is_win)
+
 pkg emit_main(g *XGen, entry uint, is_test bool) uint uses alloc mem:
  sh = if g.is_win: 32 else: 0
  pos = prolog(&g.a, 1, R12, 0, 0, sh)

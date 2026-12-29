@@ -164,12 +164,31 @@ def walk_without_sidecar(trial):
 
 
 def long_entry(trial):
-    program = "main() uint uses io:\n v=os.argc()\n" + " v=v+1\n" * 512 + " v&255\n"
+    from test_signal_linux import interrupt
+
+    # Emission visits the reader before the installer, including on a cache hit.
+    program = """pending() int uses io sync: signal_take() as int
+main() int uses io net mem sync:
+ v=os.argc()
+""" + " v=v+1\n" * 512 + """ if v==513: return 1
+ if signal_install()==0: return 91
+ fds int[1]; events uint[1]; ready uint[1]
+ puts("READY")
+ _=poll_fds(fds.ptr,events.ptr,ready.ptr,0,-1)
+ pending()
+"""
     change(trial.main, program)
     fresh = reference(trial, 1)
     require(trial.build(True) == fresh, "long entry changed the verified artifact")
     sidecar, = trial.cache.rglob("*.xreach")
-    require(watched(trial, sidecar, True) == fresh, "long entry did not reuse its sidecar")
+    stamp = sidecar.stat()
+    warm = watched(trial, sidecar, True)
+    current = sidecar.stat()
+    require((current.st_ino, current.st_mtime_ns) == (stamp.st_ino, stamp.st_mtime_ns),
+            "warm long entry rewrote its reachability sidecar")
+    require(warm[0] == fresh[0] and warm[2] == fresh[2], warm[0::2])
+    interrupt([trial.out, "wait"], ready_fd=False)
+    require(warm[1] == fresh[1], "warm long entry differs from the verified artifact")
 
 
 def main():

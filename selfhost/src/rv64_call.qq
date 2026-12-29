@@ -130,6 +130,7 @@ _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
  if bid == BI_HASH_SEED { if g.is_raw { call_trap(g, 0x22); return }; call_rt(g, RT_HASH_SEED); return }
  if bid in BI_SIGNAL_INSTALL,BI_SIGNAL_TAKE:
   if g.is_raw { call_trap(g, 0x22); return }
+  if bid==BI_SIGNAL_TAKE&&!g.need_signal {g.a.li(A0,0);return}
   call_rt(g, if bid == BI_SIGNAL_INSTALL: RT_SIGNAL_INSTALL else: RT_SIGNAL_TAKE); return
  if bid == BI_CPU_COUNT { call_rt(g, RT_CPU_COUNT); return }
  if bid == BI_RESET_CHILD_SIGNAL { if !g.is_raw: cli_child_signal_emit.linux_rv64(&g.a); return }

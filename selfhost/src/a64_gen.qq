@@ -60,7 +60,7 @@ _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux boo
   loc_nopin=vec.new<byte>() sc_spb=vec.with_cap<byte>(8) ty_sc=tsc peep_b=pb fn_inl=vec.zeros<byte>(sm.fns.len)
   clean=vec.new<Cleanup>() loops=vec.new<LoopCtx>() sroa=vec.with_cap<SroaLoc>(8)
   brks=vec.new<uint>() cnts=vec.new<uint>() scr=vec.with_cap<uint>(64) brs=vec.with_cap<uint>(32) crc_stubs=vec.new<uint>() ep_patches=vec.with_cap<uint>(8) ep_brs=vec.with_cap<uint>(8) trap_brs=vec.with_cap<uint>(wcap >> 4)
-  elid=vec.new<bool>() con=verify_contract.con_elid_new()
+  elid=vec.new<bool>() con=verify_contract.con_elid_new() need_signal=is_linux&&r.installs_signal
  }
  g.ro.push_byte(0)
  // The runtime precedes the entry point on both AArch64 targets.

@@ -25,6 +25,8 @@ KIB = 1024
 GUARD = 64 * KIB
 STACK = 2048 * KIB
 PROGRAM = """import std/sync
+import std/signal
+
 _pause(tag str) uses io:
  io.print(tag)
  ack byte[1]
@@ -32,7 +34,8 @@ _pause(tag str) uses io:
 
 struct Pad: data byte[524288]
 
-_worker(seed uint) uses io:
+_worker(seed uint) uses io sync:
+ if signal.take()!=0: return
  // Grow the frame with a late temporary but skip its zero initialization at run time.
  if seed==0: print_u(Pad{}.data[seed] as uint)
  _pause("w")
@@ -48,6 +51,8 @@ main() int uses io mem sync alloc:
 SIGNAL_PROGRAM = """import std/signal
 import std/io
 
+_install(cb Fn() bool uses io sync) bool uses io sync: cb()
+
 _worker(n uint) uses io:
  ack byte[SIZE]
  _ = io.read_stdin_bytes(ack[..n]) !read { return }
@@ -55,7 +60,7 @@ _worker(n uint) uses io:
 main() int uses io mem sync:
  t = thread_spawn(_worker, 1)
  if t == 0: return 92
- if !signal.install(): return 91
+ if !_install(|| t!=0&&signal.install()): return 91
  puts("i")
  if thread_join(t) != 0: return 93
  if signal.take() != signal.SIGTERM: return 94
@@ -161,15 +166,22 @@ def check(cmd):
         try:
             proc = Path(f"/proc/{child.pid}")
             wait_for(child, b"w")
+            before = list(mappings(proc))
             active = {base: probed(proc, base) for base in guarded_stacks(proc)}
             child.stdin.write(b"1")
             wait_for(child, b"j")
             # Check that both guard and stack were unmapped, even if a larger VMA split.
             after = list(mappings(proc))
-            gone = [pages for base, pages in active.items()
+            gone = [base for base in active
                     if all(hi <= base - GUARD or lo >= base + STACK for lo, hi, _ in after)]
             assert len(gone) == 1, f"{cmd} expected one guarded stack released on join"
-            pages = gone[0]
+            base = gone[0]
+            # A take without a reachable installer needs no alternate stack.
+            # Allow an unrelated adjacent mapping to remain across the join.
+            end = base + STACK
+            if any(lo <= end < hi for lo, hi, _ in before) and not any(lo <= end < hi for lo, hi, _ in after):
+                raise AssertionError(f"{cmd} released an unused signal stack")
+            pages = active[base]
             if pages is None:
                 print("SKIP page presence check, pagemap unavailable")
             else:

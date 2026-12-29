@@ -21,10 +21,11 @@ pkg State.clear():
  mask.fn_live.clear()
  mask.glob_live.clear()
  mask.ca_live.clear()
+ mask.installs_signal=false
 
 _key(sp *pool.Pool,sm const *tys.Sema,entry uint,origin const *Origin) str uses alloc:
  h=crypto.sha256_init()
- disk.field(&h,"qq-x64-reach-v1")
+ disk.field(&h,"qq-x64-reach-v2")
  h.update_bytes(origin.stamp.digest[..])
  disk.num(&h,entry)
  disk.num(&h,origin.functions)
@@ -45,12 +46,16 @@ _unpack(sm const *tys.Sema,entry uint,raw str) ?reach.Reach!short uses alloc:
  use r=bytes.reader(raw)
  if r.u64_le()?!=entry||r.u64_le()?!=sm.fns.len||r.u64_le()?!=sm.globals.len||r.u64_le()?!=sm.const_arrs.len:
   return none
- if r.remaining()!=sm.fns.len+sm.globals.len+sm.const_arrs.len: return none
+ installs=r.u8()?
+ if installs > 1||r.remaining()!=sm.fns.len+sm.globals.len+sm.const_arrs.len: return none
  for b in raw[r.pos..]: if b>1: return none
  if raw[r.pos+entry]==0: return none
  g=r.pos+sm.fns.len
  c=g+sm.globals.len
- reach.Reach{fn_live=_bits(raw[r.pos..g]) glob_live=_bits(raw[g..c]) ca_live=_bits(raw[c..])}
+ reach.Reach{
+  fn_live=_bits(raw[r.pos..g]) glob_live=_bits(raw[g..c])
+  ca_live=_bits(raw[c..]) installs_signal=installs!=0
+ }
 
 _pack(r const *reach.Reach,entry,size uint) Buf uses alloc:
  use w=bytes.writer_with_cap(size)
@@ -58,6 +63,7 @@ _pack(r const *reach.Reach,entry,size uint) Buf uses alloc:
  w.u64_le(r.fn_live.len)
  w.u64_le(r.glob_live.len)
  w.u64_le(r.ca_live.len)
+ w.u8(r.installs_signal as byte)
  for on in r.fn_live: w.u8(on as byte)
  for on in r.glob_live: w.u8(on as byte)
  for on in r.ca_live: w.u8(on as byte)
@@ -70,7 +76,7 @@ _prepare(sp *pool.Pool,sm *tys.Sema,entry uint) reach.Reach uses io alloc mem:
  if !origin.stamp.valid||origin.functions>sm.fns.len||entry>=sm.fns.len: return reach.Reach{}
  // Use the checked graph and entry size as cheap estimates of walk cost.
  if origin.call_edges<_MIN_CALL_EDGES&&sm.fns[entry].body_n<_MIN_ENTRY_STMTS: return reach.Reach{}
- size=32+sm.fns.len+sm.globals.len+sm.const_arrs.len
+ size=33+sm.fns.len+sm.globals.len+sm.const_arrs.len
  if size>_MAX: return reach.Reach{}
  key=_key(sp,sm,entry,&origin)
  use raw=disk.read(sp,key,_KIND,size)

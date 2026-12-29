@@ -1,5 +1,11 @@
 /// Hosted AArch64 program and test entry points.
-import a64_gen.*; import a64_asm.*; import ast.*
+import a64_gen.*;import a64_asm.*;import ast.*;import a64_rt.*;import tys.*
+
+pkg emit_host_value(g *AGen,bid uint) uses alloc:
+ if bid==BI_GETPID {call_rt(g,RT_GETPID);return}
+ if g.is_raw {call_trap(g,0x22);return}
+ if bid==BI_SIGNAL_TAKE&&g.is_linux&&!g.need_signal {g.a.movz(0,0,0);return}
+ call_rt(g,if bid==BI_HASH_SEED: RT_HASH_SEED elif bid==BI_SIGNAL_INSTALL: RT_SIGNAL_INSTALL else: RT_SIGNAL_TAKE)
 
 _write_tag(g *AGen, fmt_pos uint, imps *Vec<str>):
  a = &g.a
