@@ -1,0 +1,74 @@
+/// Run one interpreter schedule or replay a multithreaded entry across seeds.
+
+import ast: NO
+import interp: RunRes,call_fn
+import interp_rt.*
+import std/cell
+
+_annotate_fail(r *RunRes,seed,total uint) uses alloc:
+ if total <=1: return
+ if r.stderr.len+96 <=MAX_OUT:
+  r.stderr.push("[interp] FAIL on schedule seed=");r.stderr.push_u64(seed)
+  r.stderr.push_byte('/');r.stderr.push_u64(total)
+  if r.err_tag!=0: r.stderr.push(f" (error 0x{r.err_tag:08x})")
+  elif !r.ok {r.stderr.push(" (trap ");r.stderr.push_u64(r.code);r.stderr.push_byte(')')}
+  r.stderr.push_byte('\n')
+
+pkg interleaved(sm *tys.Sema,entry uint,argv const []str,release,redirect bool,interleave uint,strict_borrows bool,
+ stream bool=false,bitmap ?*cell.Cell<Vec<byte>> =none,
+ coverage ?const *cell.Cell<interp_cov.Session> =none,live ?const []bool=none) RunRes uses alloc mem io sync net:
+ n_sched,pin=interp_races.resolve_interleave(interleave)
+ seed=if pin!=NO: pin else: 0
+ r0=once(sm,entry,argv,release,redirect,seed,strict_borrows,stream=stream&&(pin!=NO||n_sched<=1),
+  bitmap=bitmap,coverage=coverage,live=live)
+ if pin!=NO: return r0
+ if n_sched <=1||r0.unsupported||!r0.ok||r0.code!=0||!r0.used_mt:
+  if !r0.ok||r0.code!=0: _annotate_fail(&r0,0,n_sched)
+  return r0
+ for s in 1..n_sched:
+  rs=once(sm,entry,argv,release,redirect,s,strict_borrows,bitmap=bitmap,coverage=coverage,live=live)
+  if rs.unsupported||!rs.ok||rs.code!=0:
+   _annotate_fail(&rs,s,n_sched);r0.close();return rs
+  rs.close()
+ r0
+
+pkg once(sm *tys.Sema,entry uint,argv const []str,release,redirect bool,sched_seed uint,strict_borrows bool,
+ trace_ptr uint=0,stream bool=false,bitmap ?*cell.Cell<Vec<byte>> =none,
+ coverage ?const *cell.Cell<interp_cov.Session> =none,live ?const []bool=none) RunRes uses alloc mem io sync net:
+ if entry==NO||entry>=sm.fns.len:
+  return RunRes{code=TRAP_MEM bt=vec.new<Frame>() stdout=str.buf_new() stderr=str.buf_new()}
+ cached=if bm=bitmap: bm.replace(vec.new<byte>()) else: vec.new<byte>()
+ vm=vm_new_with_bitmap(sm,argv,true,cached)
+ vm.redirect=redirect;vm.release=release
+ vm.sched_seed=sched_seed;vm.trace=trace_ptr;vm.stream=stream
+ if probes=coverage: vm.coverage=probes.replace(interp_cov.empty_session())
+ if vm.flow==FL_NONE&&interp_borrows.resolve_strict(strict_borrows): interp_borrows.borrows_init(&vm)
+ if vm.flow==FL_NONE: interp_layout.init_globals(&vm,live)
+ sr=0;ef=sm.fns[entry];hs=has_sret(sm,ef.ret)
+ if vm.flow==FL_NONE&&hs: sr=vm.temp_slot(ef.ret)
+ if vm.flow==FL_NONE: call_fn(&vm,entry,0,0,0,sr)
+ if vm.mt!=0: interp_mt.mt_finish(&vm)
+ ok=vm.flow in FL_NONE,FL_RET,FL_EXIT
+ code=0;etag=0;val=0
+ ffn=NO;fln=0
+ if vm.flow in FL_NONE,FL_RET:
+  if !hs: val=vm.ret_val
+  if sm.is_int(ef.ret): code=val&0xff
+ elif vm.flow in FL_EXIT,FL_FAIL,FL_TRAP:
+  ffn=vm.tr_trap_fn;fln=vm.tr_trap_line
+  if vm.flow==FL_EXIT {val=vm.code;code=val&0xff}
+  elif vm.flow==FL_FAIL {code=1;etag=vm.err_tag}
+  else:
+   if vm.trace!=0: diff_trace.vm_trap_ev(&vm,ffn,fln,vm.code)
+   code=vm.code
+ unsup=vm.flow==FL_TRAP&&code==TRAP_UNSUP
+ used_mt=vm.used_mt;bt_trunc=vm.trap_bt_trunc
+ bt=vec.with_cap<Frame>(vm.trap_bt_n)
+ for bi..vm.trap_bt_n: bt.push(vm.trap_bt[bi])
+ so=vm.stdout.take();se=vm.stderr.take()
+ if probes=coverage:
+  complete=vm.flow in FL_NONE,FL_RET,FL_FAIL
+  probes.set(vm.coverage.take(complete))
+ interp_mem.recycle_bitmap(&vm,bitmap)
+ RunRes{=ok unsupported=unsup =used_mt =bt_trunc =code err_tag=etag =val
+  fail_seed=sched_seed fail_fn=ffn fail_line=fln =bt stdout=so stderr=se}
