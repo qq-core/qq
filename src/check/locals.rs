@@ -4,7 +4,7 @@ use super::collect::Checker;
 use super::fx::{BindingKind, FnCtx, FxHasher, FxMap, FxSet, NO_TY, ScopeBinding};
 use super::{Checked, ExprRes, FnSig};
 use crate::ast::{Arena, Expr, ExprId, StmtId, TypeExpr};
-use crate::span::Level;
+use crate::span::{Level, Span};
 use crate::types::{Effects, FnId, Ty, TyId};
 use std::hash::Hasher;
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ impl Checker<'_> {
             if ctx.report && vt == self.types.void { self.diags.error("E116", span, "local cannot have type void"); }
             if let Some(v) = value {
                 self.refine_zero_local(arena, ctx, prior, v, vt);
-                self.check_initializer(arena, ctx, v, Some(vt), span);
+                self.check_initializer_in(arena, ctx, v, Some(vt), span, true);
             } else if self.ty_has_no_empty(ctx.module, vt, &mut Vec::new()) {
                 ctx.used_effects = ctx.used_effects.union(Effects::MEM);
             }
@@ -78,6 +78,22 @@ impl Checker<'_> {
         };
         ctx.bind(name, vt, kind);
         if ctx.report { self.stmt_var_ty.insert(sid, vt); }
+    }
+
+    pub(super) fn check_initializer(&mut self, arena: &Arena, ctx: &mut FnCtx, value: ExprId, expected: Option<TyId>, span: Span) {
+        self.check_initializer_in(arena, ctx, value, expected, span, false);
+    }
+
+    fn check_initializer_in(&mut self, arena: &Arena, ctx: &mut FnCtx, value: ExprId, expected: Option<TyId>, span: Span, local: bool) {
+        let ty = self.check_expr(arena, ctx, value, expected);
+        if let Some(to) = expected {
+            if local && ty == self.types.void && self.scalar_if_exits(arena, value, to) {
+                self.expr_ty[value.0 as usize] = to;
+                return;
+            }
+            self.closure_use(arena, ctx, value, ty, Some(to), None);
+            self.check_compat_expr(arena, ctx, value, ty, to, span);
+        }
     }
 
     // Bind the name only after checking both the initializer and the exit.

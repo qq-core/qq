@@ -433,7 +433,7 @@ pkg check_local_decl(fc *chk.FnCtx, sid uint, st Stmt, s,n uint) uses alloc mem 
   if vt == T_VOID && fc.report: err_code(fc.sm.ctx, "E116", st.file, st.line, st.col, "local cannot have type void")
   if st.b != NO:
    zero.refine_local(fc,st.b,s,n,vt)
-   ccall.check_initializer(fc, st.b, vt, st.file, st.line, st.col)
+   ccall.check_initializer(fc,st.b,vt,st.file,st.line,st.col,local=true)
   elif safety_chk.has_no_empty_std(fc.sm, fc.module, vt, 0): fc.eff |= EFF_MEM
  vid = closure.define_local(fc, st.s, vt, st.b, st.a != NO)
  fc.sm.sinfo[sid].var_id = vid

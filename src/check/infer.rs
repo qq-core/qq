@@ -352,14 +352,6 @@ impl Checker<'_> {
         visit(&self.types, ty, &mut Vec::new())
     }
 
-    pub(super) fn check_initializer(&mut self, arena: &Arena, ctx: &mut FnCtx, value: ExprId, expected: Option<TyId>, span: Span) {
-        let ty = self.check_expr(arena, ctx, value, expected);
-        if let Some(to) = expected {
-            self.closure_use(arena, ctx, value, ty, Some(to), None);
-            self.check_compat_expr(arena, ctx, value, ty, to, span);
-        }
-    }
-
     pub(super) fn check_argument(&mut self, arena: &Arena, ctx: &mut FnCtx, value: ExprId, (ty, want): (TyId, TyId), param: Option<ClosureArg>, site: Option<super::compat::ArgSite<'_>>) {
         let (expr, span) = arena.get_expr(value);
         if ctx.report && self.contains_void(ty) {

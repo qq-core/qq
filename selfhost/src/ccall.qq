@@ -178,9 +178,12 @@ _type_args_error(fc *chk.FnCtx,ex Expr,ty uint,value bool=true) uint:
   else: err_code(fc.sm.ctx,"E111",ex.file,ex.line,ex.col,"non-generic call takes no type arguments")
  check_args_err(fc,ex)
 
-check_initializer(fc *chk.FnCtx, id, expected, fi, ln, col uint) uses alloc mem io:
+check_initializer(fc *chk.FnCtx,id,expected,fi,ln,col uint,local bool=false) uses alloc mem io:
  actual = check_expr(fc, id, expected)
  if expected == NO: return
+ if local&&actual==T_VOID&&return_flow.scalar_if_exits(fc.sm,id,expected):
+  fc.sm.einfo[id].ty=expected
+  return
  if fc.sm.tys[actual].kind == K_CLOSURE: closure_init.check(fc,id,actual,expected)
  _=check_iface_box(fc, id, actual, expected, fi, ln, col)
 
