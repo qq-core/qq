@@ -71,14 +71,14 @@ def case_failure(detail, verified):
     return "trap/" + last[1] if last else classify(detail, "test failure" if verified else "build")
 
 
-def isolate(cmd, child, cwd, path, name, cluster, detail, target, release, verified):
+def isolate(run_driver, cmd, path, name, cluster, detail, target, release, verified):
     def together(kind, outcome):
         # A failed build ran no tests. An isolated result cannot replace that evidence.
         failure = kind if verified and kind else "shared driver/" + cluster
         return failure, f"{excerpt(detail, 190)}\nIn isolation: {excerpt(outcome, 190)}"
 
     try:
-        p = subprocess.run([*cmd, "-k", name], env=child, cwd=cwd, capture_output=True, timeout=120)
+        p = run_driver([*cmd, "-k", name])
         if p.returncode and not p.stdout.strip():
             error = p.stderr.decode(errors="replace").strip()
             return together(classify(error, "isolation failed"), f"exit {p.returncode}: {error}")
@@ -101,6 +101,15 @@ def isolate(cmd, child, cwd, path, name, cluster, detail, target, release, verif
 
 
 def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT):
+    def run_driver(cmd):
+        # --no-cache covers the driver. Compiler tests exercise cache publication
+        # themselves and need an empty private directory on every replay.
+        with artifact_directory() if suite == "compiler-tests" else nullcontext() as cache:
+            settings = child
+            if cache:
+                settings = dict(child, QQ_CACHE_DIR="Z:" + cache if wine_driver else cache)
+            return subprocess.run(cmd, env=settings, cwd=cwd, capture_output=True, timeout=120)
+
     entries = {}
     driver = [*report.targets[target], wine_driver] if wine_driver else [report.compiler]
     for source in paths:
@@ -117,7 +126,7 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
             continue
         cmd = [*driver, "test", "-t", target, *report.flags, "--no-cache", "--verify-output", "--json", path]
         try:
-            p = subprocess.run(cmd, env=child, cwd=cwd, capture_output=True, timeout=120)
+            p = run_driver(cmd)
         except (OSError, subprocess.TimeoutExpired) as e:
             driver_error(report, target, suite, label, expected, str(e), classify(e, "driver"))
             continue
@@ -156,7 +165,7 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
                 cluster = case_failure(detail, verified)
                 # A file can contain several distinct traps. Replay when it has no per-case detail.
                 if len(cases) > 1 and not case.get("detail") and stderr:
-                    cluster, detail = isolate(cmd, child, cwd, path, case["name"], cluster, detail,
+                    cluster, detail = isolate(run_driver, cmd, path, case["name"], cluster, detail,
                                               target, report.release, verified)
                 report.record(target, suite, name, cluster, detail)
             else:

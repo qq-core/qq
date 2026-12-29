@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Use the physical temporary root for tracker artifacts."""
 import argparse
+import json
 from pathlib import Path
+from subprocess import CompletedProcess, TimeoutExpired
 import sys
 import tempfile
 from unittest.mock import patch
@@ -10,11 +12,45 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import direct_burndown as tracker
 
 
+def compiler_cache(work, alias, storage, driver=None):
+    source = work / "pair.qq"
+    source.write_text('test "first": assert(true)\ntest "second": assert(false)\n', encoding="utf-8")
+    target = tracker.WINDOWS if driver else "x86_64-linux"
+    report = tracker.Report("qq", work, {target: ()})
+    child = {"QQ_CACHE_DIR": str(work)}
+    paths = []
+
+    def run(cmd, *, env, **kwargs):
+        raw = env["QQ_CACHE_DIR"]
+        if driver and not raw.startswith("Z:/"):
+            raise AssertionError(f"Wine needs a guest cache path, got {raw}")
+        cache = Path(raw[2:] if driver else raw)
+        if cache.parent != storage or any(cache.iterdir()):
+            raise AssertionError(f"expected a private empty cache under {storage}, got {cache}")
+        paths.append(cache)
+        (cache / "record").touch()
+        if cmd[-2:] == ["-k", "second"]:
+            raise TimeoutExpired(cmd, 120)
+        cases = [dict(file=cmd[-1], name=name, ok=name == "first") for name in ("first", "second")]
+        data = dict(total=2, passed=1, failed=1, cases=cases, target=target, release=True,
+                    verified_drivers=1, backend_verified=True)
+        return CompletedProcess(cmd, 1, json.dumps(data).encode(), b"qq trap 0x01")
+
+    with patch.object(tempfile, "tempdir", str(alias)), patch.object(tracker.subprocess, "run", run):
+        tracker.run_tests(report, target, "compiler-tests", [source], child, wine_driver=driver)
+    if len(set(paths)) != 2 or any(p.exists() for p in paths) or child != {"QQ_CACHE_DIR": str(work)}:
+        raise AssertionError((paths, child))
+    if report.result()["clusters"] != {"isolation timeout": 1}:
+        raise AssertionError(report.result())
+
+
 def check(work):
     storage = work / "storage"
     storage.mkdir()
     alias = work / "alias"
     alias.symlink_to(storage, target_is_directory=True)
+    compiler_cache(work, alias, storage)
+    compiler_cache(work, alias, storage, "qq.exe")
     drive = work / "wine"
     drive.mkdir()
     report = tracker.Report("qq", tracker.ROOT / "std", {"x86_64-linux": ()}, drive=drive)

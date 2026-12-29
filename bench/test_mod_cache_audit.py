@@ -29,6 +29,10 @@ def main():
         run = subprocess.run(cmd, cwd=root, env=settings, capture_output=True, timeout=75)
         if run.returncode != 0 or json.loads(run.stdout)["passed"] != 2:
             raise AssertionError(run)
+        # Linux must exercise publication even if the driver's capability probe changes.
+        records = sorted(p.suffix for p in cache.rglob("*") if p.is_file())
+        if records != [".graph", ".qmi"]:
+            raise AssertionError(f"expected one checked graph and one module record, got {records}")
         print("PASS audit graph identity and uncached checks")
 
 

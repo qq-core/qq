@@ -15,7 +15,7 @@ test "audit grant mode changes checked graph identity":
  ctx.grants[0].audit=false
  assert(_graph(&sp,&ctx)==normal)
 
-_check(entry str,audit,native bool) uses io alloc mem:
+_check(entry str,audit,native,disk bool) uses io alloc mem:
  use sp=pool_new()
  use files=vec.with_cap<str>(1)
  files.push(entry)
@@ -28,26 +28,31 @@ _check(entry str,audit,native bool) uses io alloc mem:
  ctx.grants.push(pkg_policy.Grant{mid=0 caps=0 =audit name=str.buf_from("example")})
  image="audit grant test image"
  use key=check_cache.check_key(&sp,&ctx,&files,&image,false,false,false,0)
- assert((key.name.len==0)==audit)
+ assert(key.image==(if audit: "" else: image))
+ assert((key.name.len>0)==(disk&&!audit))
  use checked=mod_cache_check.checked(&ctx)
  checked.check(&sp,&plan,"x86_64-linux","",true,false,false,false,false,false,0,false,image,native)
  assert(ctx.errs==0&&checked.live.sm.main_fn!=ast.NO)
+ assert(checked.base.valid!=audit)
 
 test "audit grants keep checks uncached":
  use root=fs.temp_dir_new("qq_checked_audit_")?
  defer: _=fs.remove_all(root.as_str())
  use entry=path.join(root.as_str(),"main.qq")
  fs.write_all(entry.as_str(),"main() int: 0\n")?
+ disk=fs.dir_ops_supported()
  cache=os.env_or("QQ_CACHE_DIR","")
- assert(cache.len>0)
+ assert(!disk||cache.len>0)
  use sp=pool_new()
  use dir=check_cache.directory(&sp)
- assert(dir.name.len>0)
+ assert((dir.name.len>0)==disk)
  use output=path.join(cache,"v2/qq")
- _check(entry.as_str(),true,false)
- _check(entry.as_str(),true,true)
- use audit=fs.list_dir(output.as_str())?
- assert(audit.len()==0)
- _check(entry.as_str(),false,true)
- use normal=fs.list_dir(output.as_str())?
- assert(normal.len()==2)
+ _check(entry.as_str(),true,false,disk)
+ _check(entry.as_str(),true,true,disk)
+ if disk:
+  use audit=fs.list_dir(output.as_str())?
+  assert(audit.len()==0)
+ _check(entry.as_str(),false,true,disk)
+ if disk:
+  use normal=fs.list_dir(output.as_str())?
+  assert(normal.len()==2)
