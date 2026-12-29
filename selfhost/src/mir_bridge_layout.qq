@@ -19,13 +19,20 @@ _install(g *x64_gen.XGen,a *Asm,pos *Vec<uint>,init uint):
  mem.swap(&g.fn_pos,pos)
 
 // Return false while the ordinary buffers are still untouched.
-pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count *uint) bool uses alloc mem:
+pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count *uint,
+ parts *mod_cache_x64_chunks.Parts) bool uses alloc mem:
  if g.debug||g.unchecked||g.a.overflow||g.err.len!=0: return false
  use bodies=vec.new<Body>()
+ // Preserve the pre-folding candidates even when the direct layout wins.
+ defer:
+  if parts.saving:
+   n=g.sm.reach_state.origin.functions
+   parts.saving=mod_cache_x64_choices.save(&parts.output,bodies[..],starts[..],stops[..],n)
  n=ends.len;site=0
  for i..n:
   start=g.fn_pos[i]
   if start==ends[i]: continue
+  if parts.choices.restore(parts.input.as_str(),i,ends[i]-start,starts[i]==stops[i],&bodies): continue
   text=g.a.code.as_str()[start..ends[i]]
   first=site
   while site<g.mir_sites.len&&g.mir_sites[site].fix<stops[i]: site++

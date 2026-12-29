@@ -47,7 +47,7 @@ pkg prepare(sp *Pool,sm *tys.Sema,entry uint,mir bool) uses io alloc mem:
  if !origin.stamp.valid||state.mask.fn_live.len==0||sm.externs.len!=0: return
  if origin.edited&&state.parts.dirty.len!=origin.functions: return
  h=crypto.sha256_init()
- disk.field(&h,"qq-static-x64-parts-v6")
+ disk.field(&h,if mir: "qq-static-x64-choices-v2" else: "qq-static-x64-parts-v6")
  disk.num(&h,mir as uint)
  h.update_bytes(origin.stamp.digest[..])
  disk.num(&h,entry)

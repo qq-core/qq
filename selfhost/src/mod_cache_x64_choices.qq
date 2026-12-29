@@ -1,0 +1,71 @@
+/// Keep scalar selection decisions alongside the original function rows.
+import std/bytes
+import mir_bridge: Body
+import mod_cache_x64_plan as plan
+
+_FRESH=0xffff_ffff
+_ACCEPTED=1<<31
+
+pkg struct Choices:
+ index Vec<uint>
+
+pkg Choices.close() uses alloc: index.close()
+
+// Only checked MIR records have a directory following the direct rows.
+pkg end(raw str,mir bool) uint:
+ if !mir: return raw.len
+ if raw.len<4: return 0
+ pos=bytes.read_u32_le(raw,raw.len-4)
+ if pos>raw.len-4: 0 else: pos
+
+// Each checked function has a length, a zero for a declined selection,
+// or a marker requiring fresh selection. A bounded prefix is sufficient.
+pkg open(raw str,n uint) Choices uses alloc:
+ pos=end(raw,true)
+ if pos==0||pos==raw.len-4: return Choices{}
+ use offsets=vec.with_cap<uint>(n)
+ limit=raw.len-4
+ while pos<limit:
+  if limit-pos<4||offsets.len>=n: return Choices{}
+  size=bytes.read_u32_le(raw,pos)
+  offsets.push(if size==_FRESH: 0 else: pos)
+  pos+=4
+  if size==_FRESH: continue
+  if size>limit-pos: return Choices{}
+  pos+=size
+ Choices{index=offsets.take()}
+
+// Record offsets fit in 25 bits. Mark one only after restoring its full
+// direct row, including every dependency, proof and runtime check.
+pkg Choices.accept(fid uint):
+ if fid<index.len&&index[fid]!=0: index[fid]|=_ACCEPTED
+
+pkg Choices.restore(raw str,fid,original uint,leaf bool,bodies *Vec<Body>) bool uses alloc:
+ if fid>=index.len||index[fid]<_ACCEPTED: return false
+ pos=index[fid]-_ACCEPTED
+ size=bytes.read_u32_le(raw,pos)
+ if size==0: return true
+ if !leaf||size>original: return false
+ pos+=4
+ bodies.push(Body{=fid code=str.buf_from(raw[pos..pos+size])})
+ true
+
+pkg save(out *bytes.Writer,bodies const []Body,starts,stops const []uint,n uint) bool uses alloc:
+ start=out.len()
+ j=0
+ for fid..n:
+  if out.len()+8>plan.LIMIT: break
+  if j>=bodies.len||bodies[j].fid!=fid:
+   out.u32_le(0)
+   continue
+  b=&bodies[j]
+  j++
+  if starts[fid]!=stops[fid]||b.fixes.len!=0||b.code.len==0:
+   out.u32_le(_FRESH)
+   continue
+  if out.len()+8+b.code.len>plan.LIMIT: break
+  out.u32_le(b.code.len)
+  out.str(b.code.as_str())
+ if out.len()+4>plan.LIMIT: return false
+ out.u32_le(start)
+ true

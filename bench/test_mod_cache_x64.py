@@ -306,6 +306,47 @@ width<T>() uint: T.size
     require(watched(trial, record, False) == failed, "invalid generic reused a native record")
 
 
+def mir_choices(trial):
+    # The two address-taken functions begin identical. Changing only one
+    # splits the fold and invalidates the caller in a third module.
+    source = "mix(v uint) uint:\n x=v\n x^=23\n x+=x*58\n x\n"
+    change(trial.core, source)
+    change(trial.root / "side.qq", source)
+    change(trial.root / "nested.qq", "import core\ncall(x uint) uint: core.mix(x)^31\n")
+    change(trial.main, """import core
+import side
+import nested
+main() uint uses io:
+ v=os.argc()
+""" + " v+=1\n" * 512 + """ f fn(uint) uint=core.mix
+ g fn(uint) uint=side.mix
+ (f(v)+g(v)+nested.call(v))&255
+""")
+    fresh = reach.reference(trial, 49, "--mir")
+    require(trial.build(True, "--mir") == fresh, "cold MIR image differs")
+    record, = trial.cache.rglob("*.xparts")
+    # The final offset precedes the content tag. Require two actual
+    # candidates so ordinary emission alone cannot satisfy the check.
+    data = record.read_bytes()[:-32]
+    pos = int.from_bytes(data[-4:], "little")
+    choices = []
+    while pos + 4 <= len(data) - 4:
+        size = int.from_bytes(data[pos:pos + 4], "little")
+        pos += 4
+        if size not in (0, 0xffffffff):
+            choices.append(data[pos:pos + size])
+            pos += size
+    require(pos == len(data) - 4 and len(choices) >= 2 and choices[0] == choices[1],
+            "missing matching pre-fold MIR candidates")
+    require(watched(trial, record, True, "--mir") == fresh, "folded MIR image differs")
+    change(trial.core, source.replace("23", "24"))
+    after = reach.reference(trial, 177, "--mir")
+    require(watched(trial, record, True, "--mir") == after, "edited MIR choice reused a folded body")
+    require(trial.build(True, "--mir") == after, "repeated edit retained a folded body")
+    change(trial.core, source)
+    require(watched(trial, record, True, "--mir") == fresh, "MIR revert lost the original fold")
+
+
 def mir_sites(trial):
     # Identical reasons at different lines need the original expression and
     # statement identities after the preceding function changes.
@@ -353,7 +394,7 @@ def main():
         print("SKIP native x86-64 Linux required")
         return
     for case in (proof_sites, adjacent_comments, closure_calls, signal_closure, scalar_returns, pools,
-                 decoded_length, contract, interfaces, mir_sites):
+                 decoded_length, contract, interfaces, mir_choices, mir_sites):
         with tempfile.TemporaryDirectory() as tmp:
             trial = BuildTrial(Path(tmp).resolve(), args.qq.resolve())
             case(trial)

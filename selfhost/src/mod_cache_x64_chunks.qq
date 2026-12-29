@@ -13,19 +13,24 @@ pkg struct Parts:
  pos uint
  output bytes.Writer
  initial,flags,rt,site uint
+ choices mod_cache_x64_choices.Choices
 
 pkg Parts.close() uses alloc:
+ choices.close()
  input.close()
  output.close()
 
 _reader(g *XGen) Parts uses alloc:
  p=&g.sm.reach_state.parts
  raw=mem.replace(&p.raw,str.buf_new())
- Parts{reading=true input=raw pos=p.rows initial=g.ro.len flags=state.flags(g) rt=g.rt_used}
+ choices=if g.mir_checks: mod_cache_x64_choices.open(raw.as_str(),g.sm.reach_state.origin.functions)
+ else: mod_cache_x64_choices.Choices{}
+ Parts{=choices reading=true input=raw pos=p.rows initial=g.ro.len flags=state.flags(g) rt=g.rt_used}
 
 pkg open(g *XGen,r *reach.Reach) Parts uses alloc:
  p=&g.sm.reach_state.parts
- // A failed MIR link retries ordinary emission on the same checked state.
+ // A direct retry discards pending output from a failed MIR link.
+ p.saved=""
  // Consume the plan before the reader takes ownership of its bytes.
  enabled=p.ready&&p.mir==g.mir_checks&&!g.a.symbols&&!g.debug&&!g.counters
  p.ready=false
@@ -34,7 +39,8 @@ pkg open(g *XGen,r *reach.Reach) Parts uses alloc:
  if enabled&&p.rows!=0:
   data=p.raw.as_str()
   digest=plan.prefix(g,r,p.decisions())
-  valid=data[..32]==digest[..] as str&&rows.valid(g,r,data)
+  stop=mod_cache_x64_choices.end(data,g.mir_checks)
+  valid=data[..32]==digest[..] as str&&stop>=p.rows&&rows.valid(g,r,data[..stop])
   if valid&&(proof.restore(g,r) !_: false): return _reader(g)
  proof.fresh(g,r)
  if !enabled||(!valid&&g.sm.reach_state.origin.edited): return Parts{}
@@ -97,7 +103,6 @@ pkg Parts.save(g *XGen,fid,begin uint,tail byte,live bool) uses alloc:
  g.interns.begin(output.buf.len)
 
 pkg Parts.finish(g *XGen) uses alloc:
- g.interns.active=false
  if !saving: return
  data=output.into_buf()
  g.sm.reach_state.parts.saved=g.sm.ctx.sp.take(&data)
@@ -135,6 +140,7 @@ pkg Parts.replay(g *XGen,fid uint,tail *byte) bool uses alloc mem:
  g.rt_used=row.rt
  state.apply(g,row.flags)
  *tail=row.ending
+ if g.mir_checks&&row.sites.len==0: choices.accept(fid)
  _advance(row.end,row.flags,row.rt)
  true
 
