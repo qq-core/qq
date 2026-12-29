@@ -8,10 +8,10 @@ import subprocess
 import tempfile
 
 if __package__:
-    from .scfg_cutover_report import GateError, check_report
+    from .scfg_cutover_report import GateError, check_report, fixture_errors
     from .scfg_test_args import parse_compilers
 else:
-    from scfg_cutover_report import GateError, check_report
+    from scfg_cutover_report import GateError, check_report, fixture_errors
     from scfg_test_args import parse_compilers
 
 
@@ -62,7 +62,7 @@ def invoke(binary, source, mode):
     command.append(str(source))
     done = subprocess.run(command, text=True, capture_output=True, timeout=30)
     report = json.loads(done.stdout)
-    errors = [(row["code"], row["line"], row["col"]) for row in report.get("errors", [])]
+    errors = [(row["code"], row["line"], row["col"]) for row in fixture_errors(report, source, Path.cwd())]
     return done.returncode, report, errors
 
 

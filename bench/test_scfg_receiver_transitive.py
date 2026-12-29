@@ -8,10 +8,10 @@ import subprocess
 import tempfile
 
 if __package__:
-    from .scfg_cutover_report import GateError, check_report
+    from .scfg_cutover_report import GateError, check_report, fixture_errors
     from .scfg_test_args import parse_compilers
 else:
-    from scfg_cutover_report import GateError, check_report
+    from scfg_cutover_report import GateError, check_report, fixture_errors
     from scfg_test_args import parse_compilers
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,14 +102,7 @@ def run(binary: Path, source: Path) -> tuple[tuple[str, int], ...]:
     check_report(data, result.returncode, require_solver_work=True)
     if result.returncode != 1 or not data["safety_cfg_cutover"]["frontend_ok"]:
         raise GateError(f"{binary} did not report the expected rejection after SCFG analysis")
-    local = []
-    for error in data.get("errors", []):
-        path = Path(error["file"])
-        if not path.is_absolute():
-            path = ROOT / path
-        if path.resolve() == source.resolve():
-            local.append((error["code"], error["line"]))
-    return tuple(sorted(local))
+    return tuple(sorted((row["code"], row["line"]) for row in fixture_errors(data, source, ROOT)))
 
 
 def main() -> int:

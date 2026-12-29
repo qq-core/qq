@@ -10,7 +10,7 @@ import tempfile
 from cases import build_cases
 from scfg_replacement_cases import restore_cases
 from safety_cfg_parity import CASES as SHADOW_CASES
-from scfg_cutover_report import GateError, check_report
+from scfg_cutover_report import GateError, check_report, fixture_errors
 from scfg_test_args import parse_compilers
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -425,13 +425,9 @@ def check(binary: Path, source_path: Path, columns: bool, *, frontend_ok: bool) 
     if data["safety_cfg_cutover"]["frontend_ok"] != frontend_ok:
         raise GateError(f"{binary} had unexpected frontend status for {source_path.name}")
     local = []
-    for error in data.get("errors", []):
-        path = Path(error["file"])
-        if not path.is_absolute():
-            path = ROOT / path
-        if path.resolve() == source_path.resolve():
-            row = (error["code"], error["line"])
-            local.append((*row, error["col"]) if columns else row)
+    for error in fixture_errors(data, source_path, ROOT):
+        row = (error["code"], error["line"])
+        local.append((*row, error["col"]) if columns else row)
     return tuple(sorted(local))
 
 

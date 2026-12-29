@@ -11,9 +11,11 @@ from unittest.mock import patch
 
 if __package__:
     from . import safety_cfg_cutover as gate
+    from . import test_scfg_library_open_world as open_world
     from .cases import Case
 else:
     import safety_cfg_cutover as gate
+    import test_scfg_library_open_world as open_world
     from cases import Case
 
 
@@ -367,6 +369,27 @@ class FixtureExpectationTests(unittest.TestCase):
                 self.assertEqual(item["local_ok"], retained == 2)
                 if retained == 1:
                     self.assertIn("at least 2 times, got 1", item["local_error"])
+
+    def test_library_fixture_rejects_import_errors(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / "fixture.qq"
+            fixture.touch()
+            local = dict(diagnostic("E130"), file=str(fixture))
+            imported = dict(local, file="std/str.qq")
+            for library in (False, True):
+                expected = [local] if library else []
+                for outside in (False, True):
+                    errors = [*expected, imported] if outside else expected
+                    data = dict(report(ok=not errors), errors=errors)
+                    response = subprocess.CompletedProcess([], int(bool(errors)), json.dumps(data), "")
+                    with self.subTest(library=library, outside=outside), patch.object(open_world, "ROOT", root), \
+                            patch.object(open_world.subprocess, "run", return_value=response):
+                        if outside:
+                            with self.assertRaisesRegex(gate.GateError, "outside fixture"):
+                                open_world.run(Path("qq"), fixture, library, library)
+                        else:
+                            open_world.run(Path("qq"), fixture, library, library)
 
     def test_imports_do_not_hide_std_and_selfhost_local_results(self):
         binaries = {"stage0": Path("qqc"), "selfhost": Path("qq")}

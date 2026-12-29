@@ -79,6 +79,17 @@ def check_report(data, returncode, require_solver_work=False):
     return diagnostics
 
 
+def fixture_errors(data, source, directory):
+    """Require each error to name the fixture relative to the compiler's working directory."""
+    source = (directory / source).resolve()
+    errors = data.get("errors", [])
+    for row in errors:
+        if (directory / row["file"]).resolve() != source:
+            code, file, line, col = (row[key] for key in ("code", "file", "line", "col"))
+            raise GateError(f"{source.name} has unexpected diagnostic outside fixture at {file}:{line}:{col} ({code})")
+    return errors
+
+
 def _file_counts(marker, source, directory, kind, columns):
     rows = marker.get(kind + "_coverage")
     if not isinstance(rows, list) or (not marker["frontend_ok"] and rows):

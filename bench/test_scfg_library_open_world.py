@@ -8,10 +8,10 @@ import subprocess
 import tempfile
 
 if __package__:
-    from .scfg_cutover_report import GateError, check_report
+    from .scfg_cutover_report import GateError, check_report, fixture_errors
     from .scfg_test_args import parse_compilers
 else:
-    from scfg_cutover_report import GateError, check_report
+    from scfg_cutover_report import GateError, check_report, fixture_errors
     from scfg_test_args import parse_compilers
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,8 +55,7 @@ def run(binary, fixture, library, expect_e130):
     check_report(data, process.returncode, require_solver_work=True)
     if not data["safety_cfg_cutover"]["frontend_ok"]:
         raise GateError(f"{binary} rejected the fixture before SCFG analysis")
-    codes = [row["code"] for row in data.get("errors", [])
-             if Path(row["file"]).resolve() == fixture.resolve()]
+    codes = [row["code"] for row in fixture_errors(data, fixture, ROOT)]
     expected = ["E130"] if expect_e130 else []
     if codes != expected:
         raise GateError(f"{binary} {fixture.name} produced {codes}, expected {expected}")
