@@ -1,0 +1,105 @@
+import std/str
+mut _dropped=0
+struct _Detail: code uint,text str.Buf
+_Detail.close() uses alloc state:
+ _dropped+=code
+ text.close()
+type _ParseErr=eof|bad(_Detail)
+_pick_capture(mode uint):
+ if mode==1: return _wide_capture()
+ small byte=7
+ small
+_check_word_capture<T>(value T) uint:
+ if T.size!=8: comptime_error("unexpected capture width")
+ uint(value)
+_captured_failure() uint!_ParseErr uses alloc state:
+ value=_pick_capture(1)
+ cb=move|| {fail bad(_Detail{_check_word_capture(value),str.buf_from("details")})}
+ cb()?
+ 0
+_make_capture():
+ value=_pick_capture(1)
+ move|| {value}
+_check_capture<F>(f F) uint:
+ if F.size!=8: comptime_error("unexpected capture environment size")
+ f()
+_wide_capture():
+ value=257
+ outer=move|| {
+  local=value
+  inner=move|| {local}
+  inner()
+ }
+ outer()
+_pick_short_capture(mode uint):
+ if mode==1: return _wide_short_capture()
+ small byte=7
+ small
+_check_erased_capture<T>(f OwnedFn() T) uint uses alloc:
+ if T.size!=2: comptime_error("unexpected callback result width")
+ uint(f())
+_inferred_erased_capture() uint uses alloc:
+ value=_pick_short_capture(1)
+ _check_erased_capture(move|| {value})
+_wide_short_capture():
+ value u16=257
+ cb=move|| {value}
+ cb()
+_invoke_capture<F>(f F): f()
+mut _global_invoked_capture=_check_word_capture(if true: _make_capture()() else: byte(7))
+mut _global_forwarded_capture=_check_word_capture(if true: _invoke_capture(_make_capture()) else: byte(7))
+enum _WrappedCapture<T>: Empty,Present(T[1])
+_wrapped_capture_size<T>(value T) uint:
+ if T.size<8: comptime_error("unexpected wrapped capture width")
+ _=value
+ T.size
+mut _global_wrapped_capture=if true {
+ value=if true: _wide_capture() else: byte(7)
+ _wrapped_capture_size(_WrappedCapture.Present([move|| {value},]))
+} else: 0
+test "a widened capture feeds a typed error and runs payload cleanup":
+ _dropped=0
+ code=_captured_failure() catch {
+  eof: 0
+  bad(item): if item.text.as_str()=="details": item.code else: 0
+ }
+ assert(code==257&&_dropped==257)
+ _=_captured_failure() catch _: 0
+ assert(_dropped==514)
+test "a widened capture gives a factory caller the final record layout":
+ f=_make_capture()
+ assert(_check_capture(f)==257)
+test "an erased callback specializes on its final inferred result":
+ assert(_inferred_erased_capture()==257)
+test "a caller specializes on the final result of an invoked closure":
+ f=_make_capture()
+ assert(_check_word_capture(f())==257)
+test "a global initializer uses the final invocation specialization":
+ assert(_global_invoked_capture==257&&_global_forwarded_capture==257)
+test "a capture widens inside a global enum and array":
+ assert(_global_wrapped_capture>=8)
+_apply_capture<T>(value T,f fn(T) uint) uint: f(value)
+_nested_capture():
+ value=_pick_capture(1)
+ move|| {_apply_capture(value,|item|_check_word_capture(item))}
+_nested_owned_argument():
+ inner=_make_capture()
+ move|| {
+  callback=inner
+  _apply_capture(callback,|f|uint(f()))
+ }
+_print_narrow_capture<T>(value T) uint:
+ if T.size==1: print_u(uint(value))
+ uint(value)
+_forward_capture():
+ callback=_make_capture()
+ callback()
+mut _retired_capture_effect=_print_narrow_capture(_forward_capture())
+_pure_capture_result() uint: _print_narrow_capture(_forward_capture())
+test "nested callbacks use the final capture types":
+ scalar=_nested_capture()
+ assert(scalar()==257)
+ owned=_nested_owned_argument()
+ assert(owned()==257)
+test "provisional effects stay out of live callers and initializers":
+ assert(_retired_capture_effect==257&&_pure_capture_result()==257)

@@ -7,8 +7,15 @@ _INPUTS_CHANGED=2
 pkg infer_fn(fc *FnCtx,fi uint) bool:
  sm=fc.sm;pe=sm.ctx.errs;d0=sm.ctx.diags.len;types=sm.tys.len
  sm.mono_limit_hit=false;sm.fns[fi].pending_global=false
+ if owned.retired(sm,fi): return false
+ if fi<fc.eff_head.len: fc.eff_head[fi]=ast.NO
  first=fc.closure_pairs.len;changed=check_fn(fc,fi)
+ if fi<fc.capture_revs.len&&fc.capture_revs[fi]!=0:
+  fc.body_effects.grow_fill(fi+1,BodyEffects{})
+  f=&fc.sm.fns[fi]
+  fc.body_effects[fi]=BodyEffects{f.inf_eff as half,f.type_eff as half}
  closure_init.finish(fc,fi,first)
+ sm=fc.sm
  if fc.note_type_limits: mod_cache_check.note_types(&sm.type_limits,fi,types,sm.tys.len)
  real=pe+(sm.ctx.diags.len - d0)
  fc.need_rep=fc.need_rep||sm.ctx.errs > real||sm.mono_limit_hit
@@ -24,10 +31,17 @@ pkg run(fc *FnCtx,saw_diag *Vec<byte>,from uint=0,base ?*Baseline=none) bool use
  use revs=vec.zeros<uint>(ng+sm.fns.len)
  if base!=none: fc.note_type_limits=true
  use pending=vec.new<uint>();phead=0;next=from;layouts=0
+ use owned_pending=vec.new<uint>();ohead=0;retry_effects=false
  while true:
   chg=false
   if roots: chg=chk.infer_roots(fc,&revs,has_ext) else return false
-  if chg&&next!=0 {for di..dirty.len: dirty[di]=1;pending.len=0;next=0}
+  if chg&&next!=0:
+   for di..dirty.len: dirty[di]=1
+   pending.clear()
+   phead=0
+   owned_pending.clear()
+   ohead=0
+   next=0
   while true:
    // Unvisited bodies already read the new inputs on their first visit.
    if fc.lambda_inputs.len!=0:
@@ -36,14 +50,29 @@ pkg run(fc *FnCtx,saw_diag *Vec<byte>,from uint=0,base ?*Baseline=none) bool use
      if dirty[fid]==0: pending.push(fid)
      dirty[fid]=_INPUTS_CHANGED
     fc.lambda_inputs.clear()
-   if next>=sm.fns.len&&phead>=pending.len: break
-   while dirty.len < sm.fns.len: dirty.push(1)
-   while saw_diag.len < sm.fns.len: saw_diag.push(0)
-   fi=if next < sm.fns.len {next++;next - 1} else {phead++;pending[phead - 1]}
+   sm=fc.sm
+   before=sm.fns.len
+   delayed=next>=before&&phead>=pending.len
+   if delayed&&ohead>=owned_pending.len: break
+   while dirty.len < before: dirty.push(1)
+   while saw_diag.len < before: saw_diag.push(0)
+   fi=if next<before:
+    next++
+    next-1
+   elif !delayed:
+    phead++
+    pending[phead-1]
+   else:
+    ohead++
+    owned_pending[ohead-1]
+   // Let ordinary type producers settle before checking captured bodies.
+   shape=owned.capture_shape(sm,fi)
+   if shape==owned.SUPERSEDED&&!sm.fns[fi].deferred_callback {dirty[fi]=0;continue}
+   if !delayed&&shape!=0 {owned_pending.push(fi);continue}
    inputs=dirty[fi]==_INPUTS_CHANGED;dirty[fi]=0
    if drop_plan.is_helper(sm,fi): continue
-   before=sm.fns.len
    changed=infer_fn(fc,fi)
+   sm=fc.sm
    if b=base:
     // Only reuse specializations available before this body's first inference pass.
     b.fn_limit.grow_fill(fi+1,before as word)
@@ -53,8 +82,12 @@ pkg run(fc *FnCtx,saw_diag *Vec<byte>,from uint=0,base ?*Baseline=none) bool use
     if !call_graph.record_revision(sm,&revs,ng+fi,f0.file,f0.line,f0.col,fc.old_sil): return false
     chg=true;call_graph.enqueue_callers(fc,fi,&dirty,&pending)
    saw_diag[fi]=if fc.need_rep: 1 else: 0
-  pending.len=0;phead=0
+  pending.len=0
+  phead=0
+  owned_pending.clear()
+  ohead=0
   more=(roots&&chg)||infer.resume_callbacks(fc,&dirty,&pending)
+  sm=fc.sm
   if (more||from!=0)&&coll.step_mono_se(sm,fc.ms0,fc.me0,false):
    layouts++
    if layouts > sm.structs.len+sm.enums.len:
@@ -64,4 +97,10 @@ pkg run(fc *FnCtx,saw_diag *Vec<byte>,from uint=0,base ?*Baseline=none) bool use
    for di in from..dirty.len: dirty[di]=1
    pending.clear();next=from
   elif !more:
-   call_graph.propagate_effects(fc);if !closure_init.resume(fc,&dirty,&pending): return true
+   use inactive=owned_retire.plan(fc,from)
+   if retry_effects: call_graph.reset_effects(fc,from)
+   call_graph.propagate_effects(fc,inactive[..])
+   if !closure_init.resume(fc,&dirty,&pending,inactive[..]):
+    owned_retire.finish(fc,from,inactive[..])
+    return true
+   retry_effects=true

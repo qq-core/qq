@@ -188,16 +188,20 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
         c.expr_res.reserve(arena.exprs.len());
         c.stmt_var_ty.reserve(arena.stmts.len() / 2);
         c.check_bodies_report(&mut arena, &mut ctx);
-        if c.types.structs.len() + c.types.enums.len() > ntypes { c.check_type_cycles(); }
-        if c.reported_cycles.is_empty() && opts.safety_cfg_cutover {
-            c.materialize_owned(&mut arena);
-            c.validate_cutover(&mut arena, &modules, &mut ctx);
-        } else if c.reported_cycles.is_empty() { c.complete_drops(&mut arena, &mut ctx); }
-        c.report_effects(&arena, &mut ctx);
-        c.check_erased_effects(&arena);
-        c.finish_callbacks(&mut arena);
-        c.check_freestanding();
-        c.check_stack_limit(&arena);
+        if c.check_retired_owned_shapes(&arena) {
+            if c.types.structs.len() + c.types.enums.len() > ntypes { c.check_type_cycles(); }
+            if c.reported_cycles.is_empty() && opts.safety_cfg_cutover {
+                c.materialize_owned(&mut arena);
+                c.validate_cutover(&mut arena, &modules, &mut ctx);
+            } else if c.reported_cycles.is_empty() { c.complete_drops(&mut arena, &mut ctx); }
+            c.report_effects(&arena, &mut ctx);
+            c.check_erased_effects(&arena);
+            c.finish_callbacks(&mut arena);
+            if c.check_retired_owned_shapes(&arena) {
+                c.check_freestanding();
+                c.check_stack_limit(&arena);
+            }
+        }
     }
     let format_views = c.finish_format_views();
     let thread_substs = c.fn_type_subst.into_iter().filter(|(f, _)| matches!(safety_util::std_short_name(&modules, c.fns[f.0 as usize].module), Some("par" | "sync"))).collect();

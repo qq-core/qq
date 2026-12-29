@@ -15,6 +15,7 @@ mod contracts;
 
 impl Checker<'_> {
     pub(super) fn check_bodies_report(&mut self, arena: &mut Arena, ctx: &mut FnCtx) {
+        let settled = self.fn_bodies.len();
         let mut initializers = Vec::new();
         for gi in 0..self.globals.len() {
             let Some(init) = self.globals[gi].init else { continue };
@@ -32,17 +33,7 @@ impl Checker<'_> {
             }
         }
         self.check_extern_contracts(arena, ctx, true);
-        let mut i = 0;
-        while i < self.fn_bodies.len() {
-            let mark = self.diags.items.len();
-            self.check_fn(arena, ctx, i, true);
-            self.flush_pending_mono(arena);
-            if !self.flush_iter_desugars(arena).is_empty() {
-                self.diags.items.truncate(mark);
-                continue;
-            }
-            i += 1;
-        }
+        self.report_body_range(arena, ctx, 0, settled);
         // A factory can return a local. Resolve that binding before deciding whether
         // a projected scalar owns cleanup, and before the first safety walk.
         for (gi, init, effects, called_extern) in initializers {
@@ -52,15 +43,26 @@ impl Checker<'_> {
             ctx.called_extern = called_extern;
             self.global_init_effects(arena, ctx, gi, init);
         }
-        self.flush_pending_mono(arena);
-        if self.fn_bodies.len() > i { self.infer_close_suffix(arena, ctx, i); }
-        self.normalize_view_casts(arena, ctx);
+        self.infer_close_suffix(arena, ctx, settled);
+    }
+
+    pub(super) fn report_body_range(&mut self, arena: &mut Arena, ctx: &mut FnCtx, start: usize, end: usize) {
+        for i in start..end {
+            loop {
+                let mark = self.diags.items.len();
+                self.check_fn(arena, ctx, i, true);
+                self.flush_pending_mono(arena);
+                if self.flush_iter_desugars(arena).is_empty() { break; }
+                self.diags.items.truncate(mark);
+            }
+        }
     }
 
     pub(super) fn check_fn(&mut self, arena: &Arena, ctx: &mut FnCtx, bi: usize, report: bool) -> bool {
         let (fid, mi) = (self.fn_bodies[bi].0, self.fn_bodies[bi].1);
         // Structural cleanup has resolved edges but no source body to re-check.
         if self.drops.helpers.contains_key(&fid) || self.erased.generated.contains(&fid) { return false; }
+        if self.owned.retired.contains(&fid) { return false; }
         let reqs = std::mem::take(&mut self.fn_bodies[bi].2);
         let ens = std::mem::take(&mut self.fn_bodies[bi].3);
         let body = std::mem::take(&mut self.fn_bodies[bi].4);

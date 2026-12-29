@@ -13,19 +13,24 @@ _literal_only(sm *Sema,site,callee uint) bool:
 
 // Keep one reverse edge per pair. The same callee can receive both a literal
 // and a borrowed view, so keep those calls distinct within each effect class.
+// A probe may defer inference through this edge without executing the call.
 record_edge(fc *chk.FnCtx,caller,callee uint,trusted,by_type bool,ref_only bool=false,site uint=NO) uses alloc:
  with fc
  k=(caller<<32)|callee
  literal_only=site!=NO && _literal_only(sm,site,callee)
- bit=if ref_only: 0 else: 1<<(((literal_only as uint)<<2)|((by_type as uint)<<1)|(trusted as uint))
+ bit=if ref_only||in_probe: 0 else: 1<<(((literal_only as uint)<<2)|((by_type as uint)<<1)|(trusted as uint))
+ stamp=if caller<capture_revs.len: capture_revs[caller]<<8 else: 0
  if seen=edge_seen.get(k):
-  if (seen&bit)==bit: return
-  edge_seen.set(k,seen|bit)
+  if in_probe: return
+  bits=if (seen&~255)==stamp: seen&255 else: 0
+  next=bits|bit|stamp
+  if next!=seen: edge_seen.set(k,next)
+  if (bits&bit)==bit: return
  else:
-  edge_seen.set(k,bit)
+  edge_seen.set(k,if in_probe: 0 else: bit|stamp)
   while cg_head.len<=callee: cg_head.push(NO)
   cg_edges.push(chk.CgEdge{caller,cg_head[callee]}); cg_head[callee]=cg_edges.len-1
-  if ref_only: return
+  if bit==0: return
  while eff_head.len<=caller: eff_head.push(NO)
  eff_edges.push(chk.EffEdge{callee,eff_head[caller],trusted,by_type,literal_only}); eff_head[caller]=eff_edges.len-1
 
@@ -113,27 +118,38 @@ pkg limit_drop_order(head const *Vec<uint>, edges const *Vec<chk.CgEdge>, ord *V
   ord.truncate(n)
   return
 
+// An initializer retry can change an edge. Restart from each body's own effects.
+pkg reset_effects(fc *chk.FnCtx,from uint):
+ sm=fc.sm
+ for fid in from..fc.body_effects.len:
+  if fc.capture_revs[fid]==0: continue
+  b=fc.body_effects[fid];f=sm.fns[fid]
+  sm.fns[fid].inf_eff=b.all as uint;sm.fns[fid].type_eff=b.type_only as uint
+  if sm.moved.records.len!=0:
+   for i..f.sub_n: sm.substs[f.sub_s+i].invoked=0
+
 // Sweep once in declaration order. Only changed effects can wake earlier callers.
 // A generic may retain an effect after it stops depending on a type argument.
-propagate_effects(fc *chk.FnCtx) uses alloc:
+propagate_effects(fc *chk.FnCtx,inactive const []bool=[]) uses alloc:
  sm=fc.sm; n=fc.eff_head.len
  use queued=vec.zeros<byte>(n); use pending=vec.new<uint>()
  next=0; head=0
  while next<n || head<pending.len:
   fi=if next<n { next++; next-1 } else { head++; pending[head-1] }
   queued[fi]=0; ei=fc.eff_head[fi]
-  if ei==NO: continue
+  if ei==NO||owned_retire.excludes(inactive,fi): continue
   f=sm.fns[fi]; cur=f.inf_eff; plain=cur & (~f.type_eff); mono=f.is_mono && f.sub_n>0
   changed=false
   while ei!=NO:
-   ed=fc.eff_edges[ei]; cal=&sm.fns[ed.callee]; ef=safety_util.fn_eff(*cal)
+   ed=fc.eff_edges[ei];ei=ed.next
+   if owned_retire.excludes(inactive,ed.callee): continue
+   cal=&sm.fns[ed.callee];ef=safety_util.fn_eff(*cal)
    if ed.in_trust: ef &= ~EFF_MEM
    cur|=ef
    if mono && ef!=0:
     derived=if ed.by_type: ef else: ef & owned.forwarded_effects(sm,fi,ed.callee)
     plain|=ef & (~derived)
     if owned.note_invocations(sm,fi,ed.callee,derived,ed.by_type): changed=true
-   ei=ed.next
   only=if mono: cur & (~(plain|f.decl_eff)) else: f.type_eff
   if !changed && cur==f.inf_eff && only==f.type_eff: continue
   sm.fns[fi].inf_eff=cur; sm.fns[fi].type_eff=only

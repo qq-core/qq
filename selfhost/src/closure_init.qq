@@ -50,17 +50,17 @@ _captured(sm const *Sema,caller uint,fid word) bool:
    p=node.next
  false
 
-pkg resume(fc *FnCtx,dirty *Vec<byte>,pending *Vec<uint>) bool uses alloc:
+pkg resume(fc *FnCtx,dirty *Vec<byte>,pending *Vec<uint>,inactive const []bool) bool uses alloc:
  sm=fc.sm
  for i in fc.initializers.saved..fc.initializers.sites.len:
   s=fc.initializers.sites[i]
   caller=s.caller as uint
-  if fc.initializers.owners[caller].retried: continue
+  if fc.initializers.owners[caller].retried||owned_retire.excludes(inactive,caller): continue
   b=fc.closure_pairs[s.pair as uint]
   p=b.src
   while p!=0:
    node=sm.origins[(p as uint)-1]
-   if node.slot==0:
+   if node.slot==0&&!owned_retire.excludes(inactive,node.fid as uint):
     f=&sm.fns[node.fid as uint]
     miss=f.inf_eff & EFF_ENF & (~((f.closure_forbid|s.known) as uint))
     if miss!=0&&!_captured(sm,caller,node.fid):

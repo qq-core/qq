@@ -8,6 +8,16 @@ def _check(name, code, source, *details):
                 source, must_contain=details, selfhost_strict=True)
 
 
+def _late_cleanup(name, helper, close, code, message):
+    return _check("late_cleanup_" + name, code, f"""{helper}
+struct Holder<T>: value T
+Holder<T>.close(): {close}
+make() (OwnedFn() uint) uses alloc:
+ h=Holder<uint>{{7}}
+ move|| {{h.value}}
+""", message)
+
+
 _DROP = """mut g=0
 struct Mark<T>: x T
 Mark<T>.close() uses state: g+=1
@@ -241,6 +251,16 @@ bad() uses alloc:
  move || { m.x }
 """, "OwnedFn cleanup performs undeclared effect(s): state (permits only alloc)",
         ":3:1: note: calling 'Mark.close' requires state"),
+    _late_cleanup("effects", """mut total uint=0
+_cleanup<T>(value T):
+ total+=uint(value)
+ print_u(total)
+""", "_cleanup(value)", "E105", "OwnedFn cleanup performs undeclared effect(s): io state"),
+    _late_cleanup("return", "_value<T>(value T): uint(value)\n", "_value(value)", "E116",
+                  "automatic cleanup requires 'close()' to return void"),
+    _late_cleanup("error", """_try_cleanup<T>(value T):
+ if uint(value)==0: fail stop
+""", "_try_cleanup(value)?", "E116", "automatic cleanup requires an infallible 'close()'"),
     _check("invoke_retention", "E122", _LEAK + """bad() (OwnedFn() uses state) uses alloc:
  x=1
  move || { saved=&x }

@@ -1,0 +1,106 @@
+/// Retire generic bodies that only served a superseded move capture.
+import ast.*;import chk.*;import tys.*
+
+struct Link: target,next uint
+struct Links: heads Vec<uint>,edges Vec<Link>
+
+Links.add(caller,callee uint) uses alloc:
+ edges.push(Link{callee heads[caller]})
+ heads[caller]=edges.len-1
+
+_current(fc const *FnCtx,caller,callee uint) bool:
+ if caller>=fc.capture_revs.len||fc.capture_revs[caller]==0: return true
+ stamp=(fc.edge_seen.get((caller<<32)|callee) ??0)>>8
+ stamp==fc.capture_revs[caller]
+
+_grow(links const *Links,seeds *Vec<uint>,seen *Vec<bool>,allowed const *Vec<bool>) uses alloc:
+ while fid=seeds.pop():
+  if (*seen)[fid]||(allowed.len!=0&&!(*allowed)[fid]): continue
+  (*seen)[fid]=true
+  e=links.heads[fid]
+  while e!=NO:
+   seeds.push(links.edges[e].target)
+   e=links.edges[e].next
+
+// A superseded invoke can feed a caller through an ordinary inferred result.
+_callers(fc const *FnCtx,todo *Vec<uint>,seen *Vec<bool>) uses alloc:
+ at=0
+ while at<todo.len:
+  f=(*todo)[at];at++
+  e=if f<fc.cg_head.len: fc.cg_head[f] else: NO
+  while e!=NO:
+   edge=fc.cg_edges[e];e=edge.next
+   if (*seen)[edge.caller]: continue
+   (*seen)[edge.caller]=true
+   todo.push(edge.caller)
+
+pkg excludes(inactive const []bool,fid uint) bool: fid<inactive.len&&inactive[fid]
+
+// Inference can retry a live initializer after effects settle. Keep the plan
+// separate from removing bodies so those retries can still reuse a shape.
+pkg plan(fc *FnCtx,from uint) Vec<bool> uses alloc:
+ sm=fc.sm
+ if sm.moved.records.len==0: return vec.new<bool>()
+ n=sm.fns.len
+ use obsolete=vec.new<uint>()
+ for fid in from..n:
+  if !owned.retired(sm,fid)&&owned.capture_shape(sm,fid,signature=true)==owned.SUPERSEDED: obsolete.push(fid)
+ if obsolete.len==0: return vec.new<bool>()
+ inactive=vec.zeros<bool>(n)
+ use sensitive=vec.zeros<bool>(n)
+ use todo=vec.with_cap<uint>(obsolete.len)
+ for fid in obsolete:
+  inactive[fid]=true
+  sensitive[fid]=true
+  todo.push(fid)
+ _callers(fc,&todo,&sensitive)
+ todo.clear();todo.extend_slice(obsolete[..])
+ use links=Links{heads=vec.filled<uint>(n,NO)}
+ for fid in from..n:
+  f=&sm.fns[fid]
+  if !f.is_mono&&!owned.is_lambda(sm,fid): continue
+  // An initializer has no function caller to mark an old specialization.
+  if rev=fc.capture_roots.get(fid):
+   if rev!=fc.capture_root_rev: todo.push(fid)
+  e=if fid<fc.cg_head.len: fc.cg_head[fid] else: NO
+  while e!=NO:
+   edge=fc.cg_edges[e];e=edge.next
+   if _current(fc,edge.caller,fid): links.add(edge.caller,fid)
+   elif sensitive[edge.caller]: todo.push(fid)
+ use affected=vec.zeros<bool>(n)
+ use all=vec.new<bool>()
+ _grow(&links,&todo,&affected,&all)
+ for fid in from..n:
+  if !affected[fid]||inactive[fid]||owned.retired(sm,fid): continue
+  live=(fc.capture_roots.get(fid) ??NO)==fc.capture_root_rev
+  e=if fid<fc.cg_head.len: fc.cg_head[fid] else: NO
+  while !live&&e!=NO:
+   edge=fc.cg_edges[e];e=edge.next
+   live=!affected[edge.caller]&&!owned.retired(sm,edge.caller)&&_current(fc,edge.caller,fid)
+  if live: todo.push(fid)
+ for fid in obsolete: affected[fid]=false
+ use kept=vec.zeros<bool>(n)
+ _grow(&links,&todo,&kept,&affected)
+ for fid in from..n:
+  if affected[fid]&&!kept[fid]: inactive[fid]=true
+ inactive
+
+pkg finish(fc *FnCtx,from uint,inactive const []bool) uses alloc:
+ if inactive.len==0: return
+ sm=fc.sm;sm.moved.inactive.grow_fill(inactive.len,false)
+ for fid in from..inactive.len:
+  if !inactive[fid]: continue
+  sm.moved.inactive[fid]=true
+  if fid<fc.eff_head.len: fc.eff_head[fid]=NO
+  f=&sm.fns[fid]
+  f.req_n=0
+  f.ens_n=0
+  f.body_n=0
+  f.err_n=0
+  f.fallible=false
+  f.has_err_exp=false
+  f.decl_eff=0
+  f.inf_eff=0
+  f.type_eff=0
+  f.calls_extern=false
+  f.is_priv=true;f.is_mono=true

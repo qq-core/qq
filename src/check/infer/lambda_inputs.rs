@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 pub(super) struct LambdaInputs {
     pending: Vec<usize>,
     changed: FxSet<usize>,
+    owned: VecDeque<usize>,
 }
 
 impl Checker<'_> {
@@ -36,6 +37,10 @@ impl Checker<'_> {
         if changed { self.callbacks.lambda_inputs.pending.push(fi); }
     }
 
+    pub(in crate::check) fn recheck_owned_lambda(&mut self, fid: FnId) {
+        if self.callbacks.probing { self.callbacks.lambda_inputs.pending.push(fid.0 as usize); }
+    }
+
     pub(super) fn next_inference_body(
         &mut self, next: &mut usize, pending: &mut VecDeque<usize>,
     ) -> Option<(usize, bool)> {
@@ -45,12 +50,30 @@ impl Checker<'_> {
             inputs.changed.insert(fi);
             if !std::mem::replace(&mut self.dirty[fi], true) { pending.push_back(fi); }
         }
-        let fi = if *next < self.fn_bodies.len() {
-            *next += 1;
-            *next - 1
-        } else {
-            pending.pop_front()?
-        };
-        Some((fi, inputs.changed.remove(&fi)))
+        loop {
+            let (fi, delayed) = if *next < self.fn_bodies.len() {
+                *next += 1;
+                (*next - 1, false)
+            } else if let Some(fi) = pending.pop_front() {
+                (fi, false)
+            } else {
+                (self.callbacks.lambda_inputs.owned.pop_front()?, true)
+            };
+            if let Some((id, s)) = self.owned_inference_shape(fi) {
+                // First settle ordinary return-type dependencies. A provisional
+                // capture can specialize a generic that takes only its field.
+                // A generic argument may need to infer a new invoke before
+                // it can select the corresponding shape outside the probe.
+                if self.owned_shape_inactive(id, s) && !self.callbacks.pending.contains(&fi) {
+                    self.dirty[fi] = false;
+                    continue;
+                }
+                if !delayed {
+                    self.callbacks.lambda_inputs.owned.push_back(fi);
+                    continue;
+                }
+            }
+            return Some((fi, self.callbacks.lambda_inputs.changed.remove(&fi)));
+        }
     }
 }

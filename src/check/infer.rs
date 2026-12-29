@@ -94,9 +94,9 @@ impl Checker<'_> {
 
     #[inline]
     pub(super) fn record_caller(&mut self, ctx: &FnCtx, callee: FnId) {
-        if !ctx.report && let Some(caller) = ctx.fn_id {
-            self.link_caller(caller, callee);
-        }
+        if ctx.report { return; }
+        if let Some(caller) = ctx.fn_id { self.link_caller(caller, callee); }
+        if !ctx.in_probe { self.owned.record_call(ctx.fn_id, callee); }
     }
 
     pub(super) fn link_caller(&mut self, caller: FnId, callee: FnId) {
@@ -168,6 +168,7 @@ impl Checker<'_> {
         let mut next = start;
         loop {
             let mut changed = false;
+            if roots { self.owned.begin_roots(); }
             for gi in 0..if roots { ng } else { 0 } {
                 let update = self.check_global_init(arena, ctx, gi, false);
                 self.flush_pending_mono(arena);
@@ -184,6 +185,7 @@ impl Checker<'_> {
             if roots { self.check_extern_contracts(arena, ctx, false); }
             while let Some((fi, input_changed)) = self.next_inference_body(&mut next, &mut pending) {
                 self.dirty[fi] = false;
+                self.owned.begin_body(self.fns[fi].id);
                 self.maybe_expand_reflect(arena, fi);
                 let update = self.check_fn(arena, ctx, fi, false);
                 if let Some((owner, id)) = self.callbacks.void_call.take() {
@@ -208,6 +210,7 @@ impl Checker<'_> {
             }
             if roots && changed { continue; }
             if !self.resolve_callbacks(&mut pending) {
+                self.retire_owned_shapes();
                 self.callbacks = Callbacks::default();
                 return Ok(());
             }

@@ -5,6 +5,7 @@ struct ScopeVar: name str, ty, lid, depth, prev uint, is_const, fits_int bool, o
 struct WithVar: lid, sid, depth uint, is_ptr bool
 struct CgEdge: caller, next uint
 struct EffEdge: callee, next uint, in_trust, by_type, literal_only bool
+struct BodyEffects: all,type_only half
 
 struct Baseline:
  sum safety_sum.SafetySum
@@ -38,6 +39,10 @@ struct FnCtx:
  cg_head, eff_head Vec<uint>
  cg_edges Vec<CgEdge>
  eff_edges Vec<EffEdge>
+ capture_revs Vec<uint>
+ body_effects Vec<BodyEffects>
+ capture_roots map.U64Map
+ capture_root_rev uint
  initializers closure_init.Pending
  closure_pairs Vec<closure.Rebind>; forwards Vec<closure.Flow>
  edge_seen map.U64Map
@@ -64,12 +69,14 @@ FnCtx.add_err(tg str) uses alloc:
  raised.push(tg)
 FnCtx.record_caller(callee uint) uses alloc:
  if (in_fp||track_global_frame)&&report&&fn_id!=NO: call_graph.record_edge(self,fn_id,callee,false,false,true)
+ elif in_fp&&fn_id==NO&&!in_probe: capture_roots.set(callee,capture_root_rev)
 
 FnCtx.record_call(callee uint,by_type bool=false,site uint=NO) uses alloc:
  if (in_fp||track_global_frame)&&report&&fn_id!=NO:
   call_graph.record_edge(self,fn_id,callee,in_trust,by_type,site=site)
  // A later argument hint can replace the specialization selected during inference.
- elif in_probe && callee > probe_fid: probe_fid = callee
+ elif in_probe&&callee > probe_fid: probe_fid=callee
+ elif in_fp&&fn_id==NO&&!in_probe: capture_roots.set(callee,capture_root_rev)
 
 FnCtx._reset(fid, mi, rv, ss, sn uint, rep bool):
  fn_id = fid; module = mi; recv = rv; sub_s = ss; sub_n = sn; cap_s = 0; cap_n = 0
@@ -102,6 +109,7 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
  fc.in_fp = false; fc.sm.ctx.silent = old_sil
  if ok:
   _=coll.step_mono_se(fc.sm, ms0, me0, true); ms0 = fc.sm.structs.len; me0 = fc.sm.enums.len
+  settled=fc.sm.fns.len
   for gi..fc.sm.globals.len:
    if fc.sm.globals[gi].val != NO:
     _=_check_global(&fc, gi, true)
@@ -109,8 +117,10 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
     if freestanding: check_glob_fs(fc.sm, gi, fc.eff, fc.called_extern)
   callback_diag.snapshot(&fc)
   _check_externs(&fc, true)
-  _recheck(&fc, &saw_diag, 0, any_mono)
-  _=coll.step_mono_se(fc.sm, ms0, me0, true); fc.ms0 = fc.sm.structs.len; fc.me0 = fc.sm.enums.len; fc.warn_leaks = warn_leaks
+  _recheck(&fc,&saw_diag,0,settled,any_mono)
+  _=coll.step_mono_se(fc.sm,ms0,me0,true);fc.ms0=fc.sm.structs.len;fc.me0=fc.sm.enums.len
+  if !infer_new_suffix(&fc,settled): return
+  fc.warn_leaks=warn_leaks
   valid = layout.valid(fc.sm, pending)
   hc = false
   if valid:
@@ -197,6 +207,7 @@ resolve_drops(fc *FnCtx, from, end uint, ui=0, pi=0, rep0=0) uses alloc mem io:
 // A changed global can affect any body. Record each revision before rescheduling.
 pkg infer_roots(fc *FnCtx,revs *Vec<uint>,has_ext bool) ?bool uses alloc mem io:
  sm=fc.sm;changed=false
+ fc.capture_root_rev++
  for gi..sm.globals.len:
   g=sm.globals[gi]
   if g.val==NO: continue
@@ -208,15 +219,26 @@ pkg infer_roots(fc *FnCtx,revs *Vec<uint>,has_ext bool) ?bool uses alloc mem io:
  if has_ext: _check_externs(fc,false)
  changed
 
-pkg infer_new_suffix(fc *FnCtx, from uint) bool uses alloc mem io:
- sm = fc.sm; use replay = vec.zeros<byte>(sm.fns.len)
- mr0 = sm.mono_rep.len; sm.ctx.silent = true; fc.in_fp = true
- ok=infer_bodies.run(fc,&replay,from)
- any_mr = sm.mono_rep.len > mr0; if any_mr: sm.mono_rep.clear()
- sm.ctx.silent = fc.old_sil; fc.in_fp = false
- if !ok: return false
- _recheck(fc, &replay, from, any_mr)
- _=coll.step_mono_se(sm, fc.ms0, fc.me0, true); fc.ms0 = sm.structs.len; fc.me0 = sm.enums.len; true
+pkg infer_new_suffix(fc *FnCtx,from uint) bool uses alloc mem io:
+ // Registering an adapter can specialize cleanup during reporting.
+ while from < fc.sm.fns.len:
+  use replay=vec.zeros<byte>(fc.sm.fns.len)
+  mr0=fc.sm.mono_rep.len
+  fc.sm.ctx.silent=true
+  fc.in_fp=true
+  ok=infer_bodies.run(fc,&replay,from)
+  any_mr=fc.sm.mono_rep.len > mr0
+  if any_mr: fc.sm.mono_rep.clear()
+  fc.sm.ctx.silent=fc.old_sil
+  fc.in_fp=false
+  if !ok: return false
+  end=fc.sm.fns.len
+  _recheck(fc,&replay,from,end,any_mr)
+  _=coll.step_mono_se(fc.sm,fc.ms0,fc.me0,true)
+  fc.ms0=fc.sm.structs.len
+  fc.me0=fc.sm.enums.len
+  from=end
+ true
 
 // Each completed wave can specialize another close method. Use the same
 // inference and convergence checks as source functions on the new suffix.
@@ -230,10 +252,9 @@ check_new_fns(fc *FnCtx, from uint, sum_out ?*safety_sum.SafetySum = none, flows
   owned.materialize(sm); _=safety.check_safety_cg(fc,cur,end,false,flows,false,sum_out)
   resolve_drops(fc, cur, end, unp0, pend0, rep0); cur = end
 
-_recheck(fc *FnCtx, replay const *Vec<byte>, fi uint, all bool) uses alloc mem io:
- while fi < fc.sm.fns.len:
-  if all || fi >= replay.len || replay[fi] != 0: _=check_fn(fc, fi)
-  fi++
+_recheck(fc *FnCtx,replay const *Vec<byte>,from,end uint,all bool) uses alloc mem io:
+ for fi in from..end:
+  if all||fi>=replay.len||replay[fi]!=0: _=check_fn(fc,fi)
 
 _new_fctx(sm *Sema) FnCtx uses alloc mem:
  nf = sm.fns.len; cap_m = if nf > 64: nf * 3 + sm.ctx.cargs.len / 8 else: 0
@@ -287,6 +308,10 @@ pkg report_miss_eff(fc *FnCtx, fid uint) uses alloc mem io:
  elif !f.is_test: eff_blame.emit_fn_miss(fc, fid)
 pkg check_fn(fc *FnCtx, fid uint) bool:
  sm = fc.sm; if sm.fns[fid].erased_helper || drop_plan.is_helper(sm, fid): return false
+ if owned.retired(sm,fid): return false
+ if fc.in_fp:
+  fc.capture_revs.grow_fill(fid+1,0)
+  fc.capture_revs[fid]++
  prev_md = sm.mono_depth; sm.mono_depth = sm.fn_mdepth.get(fid) ?? 0; prev_inst = sm.swap_inst(fid)
  reflect_exp.maybe_expand_fn(fc, fid)
  if sm.einfo.len < sm.ctx.exprs.len || sm.sinfo.len < sm.ctx.stmts.len: sm.sync_tables()

@@ -2,16 +2,23 @@
 import ast.*; import tys.*
 
 struct Binding: lid uint, immutable bool
-struct Record: literal, sid, first uint
+struct Record: literal,sid,first,prior uint
 
 struct Registry:
  records Vec<Record>
  fields Vec<Binding>
+ active,latest map.U64Map
+ inactive Vec<bool>
  calls Vec<uint>
  placed, wrapped uint
 
 Registry.clear() uses alloc:
- records.clear(); fields.clear(); calls.clear()
+ records.clear()
+ fields.clear()
+ active.clear()
+ latest.clear()
+ inactive.clear()
+ calls.clear()
  placed=0; wrapped=0
 
 // Render invocations inside checked results without changing type identities.
@@ -52,8 +59,13 @@ pkg is_closure(sm const *Sema, ty uint) bool:
 pkg diagnostic_type(sm *Sema, ty uint) str uses alloc mem:
  if is_closure(sm,ty) && erased.signature(sm,ty)==NO: "owned closure" else: sm.fmt_ty(ty)
 
-is_invoke(sm *Sema, fid uint) bool:
+is_invoke(sm const *Sema,fid uint) bool:
  fid<sm.fns.len && sm.fns[fid].recv!=NO && invoke(sm,sm.fns[fid].recv)==fid
+
+// Generated lambda names distinguish these bodies from ordinary declarations.
+pkg is_lambda(sm const *Sema,fid uint) bool:
+ f=&sm.fns[fid]
+ f.decl==0&&(is_invoke(sm,fid)||str.starts_with(f.name,"__lam_")||str.starts_with(f.name,"__clos_"))
 
 immutable(sm *Sema, sid, field uint) bool:
  for r in sm.moved.records:
@@ -66,35 +78,111 @@ _error(fc *chk.FnCtx, ex Expr, msg str) uint uses alloc mem io:
 
 // Lambda IDs are distinct in each generic specialization. The regular body
 // worklist infers the method result and effects, including forward calls.
-_register(fc *chk.FnCtx,id uint,ex Expr,ptys const []uint,caps const []CapItem,ret uint) uint uses alloc mem:
- sm=fc.sm; sid=sm.structs.len; fs=sm.sfields.len
- sm.moved.records.push(Record{id sid sm.moved.fields.len})
+_record(sm *Sema,id,prior uint,caps const []CapItem) uint uses alloc mem:
+ sid=sm.structs.len
+ fs=sm.sfields.len
+ sm.moved.records.push(Record{id sid sm.moved.fields.len prior})
  for cp in caps:
   name=sm.ctx.sp.dup(cp.name)
   sm.sfields.push(SField{name=name ty=cp.ty})
   sm.moved.fields.push(Binding{cp.outer_lid cp.is_const})
  name=pool.join_u(&sm.ctx.sp,"__owned$",id)
+ if prior!=NO: name=pool.join_u(&sm.ctx.sp,pool.join2(&sm.ctx.sp,name,"$"),sid)
  sm.structs.push(SInfo{module=NO orig_mod=NO f_s=fs f_n=caps.len align=1 name=name})
  sm.index_fields(sid)
- fid=lambda.register(fc,id,ex,"__invoke$",ptys,ret,recv=sid)
- sm.structs[sid].invoke_plus_one=fid+1
+ sid
+
+_register(fc *chk.FnCtx,id uint,ex Expr,ptys const []uint,caps const []CapItem,ret,prior uint) uint uses alloc mem:
+ sid=_record(fc.sm,id,prior,caps)
+ // Each shape needs independent expression and statement information.
+ body=ex
+ body.c=clone.clone_stmts(fc.sm.ctx,ex.c,ex.d)
+ fid=lambda.register(fc,id,body,"__invoke$",ptys,ret,recv=sid)
+ fc.sm.structs[sid].invoke_plus_one=fid+1
  fid
 
-// Inference can renumber locals. Validate the whole signature before
-// refreshing any local IDs, so failed rounds leave the record intact.
-_refresh(sm *Sema,fid uint,caps const []CapItem) bool:
- first=NO; sid=sm.fns[fid].recv
- for r in sm.moved.records:
-  if r.sid==sid { first=r.first; break }
- if first==NO: return false
- si=sm.structs[sid]
+// Shapes are appended in receiver order. Other types need no record entry.
+_slot(moved const *Registry,sid uint) uint:
+ lo=0;hi=moved.records.len
+ while lo<hi:
+  mid=lo+(hi-lo)/2
+  if moved.records[mid].sid<sid: lo=mid+1 else: hi=mid
+ if lo<moved.records.len&&moved.records[lo].sid==sid: lo else: NO
+
+_matches(sm const *Sema,r Record,caps const []CapItem) bool:
+ si=sm.structs[r.sid]
  if si.f_n!=caps.len: return false
  for i,cp in caps:
   f=sm.sfields[si.f_s+i]
-  if f.name!=cp.name || f.ty!=cp.ty: return false
- for i..caps.len:
-  sm.moved.fields[first+i]=Binding{caps[i].outer_lid caps[i].is_const}
+  if f.name!=cp.name||f.ty!=cp.ty||sm.moved.fields[r.first+i].immutable!=cp.is_const: return false
  true
+
+_refresh(sm *Sema,r Record,caps const []CapItem):
+ for i,cp in caps: sm.moved.fields[r.first+i].lid=cp.outer_lid
+
+const CURRENT=1;const SUPERSEDED=2
+
+_shape(sm const *Sema,sid uint) uint:
+ if sid>=sm.structs.len: return 0
+ slot=_slot(&sm.moved,sid)
+ if slot==NO||sm.structs[sid].f_n==0: return 0
+ r=sm.moved.records[slot]
+ if active=sm.moved.active.get(r.literal):
+  if active!=slot: return SUPERSEDED
+ CURRENT
+
+_capture_payloads(sm const *Sema,todo *Vec<uint>,contract ?erased.Contract) uses alloc:
+ if ec=contract:
+  for i..ec.n: todo.push(err_payload.ty(sm,ec.start+i))
+
+// Generic code can reflect on a capture through a type argument or field.
+pkg capture_shape(sm const *Sema,fid uint,signature bool=false) uint uses alloc:
+ if sm.moved.records.len==0: return 0
+ f=&sm.fns[fid]
+ shape=_shape(sm,f.recv)
+ check_sig=signature&&is_lambda(sm,fid)
+ if shape==SUPERSEDED||(f.sub_n==0&&!check_sig): return shape
+ use todo=vec.new<uint>()
+ if check_sig:
+  for i..f.par_n: todo.push(sm.fparams[f.par_s+i].ty)
+  for i..f.cap_n: todo.push(sm.caps[f.cap_s+i].ty)
+  if f.ret>T_BYTES: todo.push(f.ret)
+  for i..f.err_n: todo.push(err_payload.ty(sm,f.err_s+i))
+ for i..f.sub_n:
+  ty=sm.substs[f.sub_s+i].ty
+  if ty>T_BYTES&&ty<sm.tys.len: todo.push(ty)
+ use seen=map.u64_new_fast()
+ while ty=todo.pop():
+  if ty<=T_BYTES||ty>=sm.tys.len||seen.has(ty): continue
+  seen.set(ty,1)
+  t=sm.tys[ty]
+  match t.kind:
+   K_STRUCT:
+    other=_shape(sm,t.a)
+    if other==SUPERSEDED: return other
+    if other>shape: shape=other
+    si=&sm.structs[t.a]
+    for i..si.f_n: todo.push(sm.sfields[si.f_s+i].ty)
+    if si.orig_n!=0: todo.extend_slice(sm.tids[si.orig_s..si.orig_s+si.orig_n])
+    sig=erased.signature(sm,ty)
+    if sig!=NO: todo.push(sig)
+    _capture_payloads(sm,&todo,erased.contract(sm,ty))
+   K_ENUM:
+    en=&sm.enums[t.a]
+    for i..en.v_n:
+     v=&sm.evars[en.v_s+i]
+     for j..v.f_n: todo.push(sm.vfields[v.f_s+j].ty)
+    if en.orig_n!=0: todo.extend_slice(sm.tids[en.orig_s..en.orig_s+en.orig_n])
+   K_PTR|K_SLICE|K_ARRAY|K_OPT: todo.push(t.a)
+   K_FNPTR|K_CLOSURE:
+    todo.extend_slice(sm.tids[t.a..t.a+t.b])
+    todo.push(if t.kind==K_CLOSURE: clos_ret(t) else: t.c)
+    _capture_payloads(sm,&todo,borrowed_call.contract(sm,ty))
+   _: {}
+ shape
+
+pkg retired(sm const *Sema,fid uint) bool:
+ fid<sm.moved.inactive.len&&sm.moved.inactive[fid]
 
 // The generated method has an implicit receiver and ordinary named arguments.
 _parameters(fc *chk.FnCtx,ex Expr,ptys const []uint) bool uses alloc mem io:
@@ -115,9 +203,9 @@ _parameters(fc *chk.FnCtx,ex Expr,ptys const []uint) bool uses alloc mem io:
  true
 
 check_literal(fc *chk.FnCtx,id uint,ex Expr,ptys const []uint,ret uint) uint uses alloc mem io:
- sm=fc.sm
  if ex.b!=0 && !_parameters(fc,ex,ptys): return T_ERR
  use caps=capture.find_captures(fc,ex)
+ sm=fc.sm
  for i..caps.len:
   cp=caps[i]
   if cp.is_self || cp.outer_cap!=NO:
@@ -129,15 +217,42 @@ check_literal(fc *chk.FnCtx,id uint,ex Expr,ptys const []uint,ret uint) uint use
    return T_ERR
   if cp.ty==T_ERR: return T_ERR
   if cp.ty==NO || infer.contains_void(sm,cp.ty): return infer.value_error(fc,id)
- fid=sm.lam_map.get(id) ?? NO
- if fid==NO: fid=_register(fc,id,ex,ptys,caps[..],ret)
+ active=sm.moved.active.get(id) ??NO
+ slot=active;prior=NO
+ // Only speculative or changed layouts need a separate history head.
+ if slot==NO||!_matches(sm,sm.moved.records[slot],caps[..]):
+  prior=sm.moved.latest.get(id) ??active
+  slot=prior
+  while slot!=NO&&!_matches(sm,sm.moved.records[slot],caps[..]): slot=sm.moved.records[slot].prior
+ if !fc.in_fp&&fc.report&&active!=NO&&slot!=active:
+  return _error(fc,ex,"owned closure capture types changed after inference")
+ fid=NO
+ if slot==NO:
+  slot=sm.moved.records.len
+  fid=_register(fc,id,ex,ptys,caps[..],ret,prior)
+  sm=fc.sm
+  if fc.in_probe||prior!=NO: sm.moved.latest.set(id,slot)
+  if fc.in_probe&&active!=NO:
+   // Restore the active invocation after registering a speculative shape.
+   sm.lam_map.set(id,invoke(sm,sm.moved.records[active].sid))
  else:
-  if !_refresh(sm,fid,caps[..]): return _error(fc,ex,"owned closure captures changed during inference")
+  r=sm.moved.records[slot]
+  fid=invoke(sm,r.sid)
   lambda.refresh_inputs(fc,fid,ptys,ret)
+ sm=fc.sm
+ if !fc.in_probe:
+  _refresh(sm,sm.moved.records[slot],caps[..])
+  if active!=slot:
+   sm.moved.active.set(id,slot)
+   sm.lam_map.set(id,fid)
+   if active!=NO&&fc.in_fp: fc.lambda_inputs.push(fid)
+ elif active==NO:
+  // A pending call can still depend on the first speculative invocation.
+  sm.lam_map.set(id,fid)
  sid=sm.fns[fid].recv
  tuple_chk.layout_record(sm,sid)
  fc.record_caller(fid)
- sm.mk_struct(sid)
+ fc.sm.mk_struct(sid)
 
 _supplied(sm const *Sema, caller, sid uint) uint:
  if caller>=sm.fns.len: return NO
@@ -234,7 +349,9 @@ _wrap(sm *Sema,id uint) uses alloc:
 materialize(sm *Sema) uses alloc mem io:
  if sm.moved.records.len==0 && sm.erased.types.len==0 && sm.erased.fn_thunks.len==0 && sm.erased.borrowed.readers.len==0: return
  sm.sync_tables()
- for i in sm.moved.placed..sm.moved.records.len: _literal(sm,sm.moved.records[i])
+ for i in sm.moved.placed..sm.moved.records.len:
+  r=sm.moved.records[i]
+  if (sm.moved.active.get(r.literal) ??NO)==i: _literal(sm,r)
  for i in sm.moved.wrapped..sm.moved.calls.len: _wrap(sm,sm.moved.calls[i])
  sm.moved.placed=sm.moved.records.len
  sm.moved.wrapped=sm.moved.calls.len

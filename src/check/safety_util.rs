@@ -430,7 +430,8 @@ impl Checker<'_> {
         if !self.freestanding { return; }
         let mut hits = Vec::new();
         for f in &self.fns {
-            if self.drops.helpers.contains_key(&f.id) || self.erased.generated.contains(&f.id) { continue; }
+            if self.owned.retired.contains(&f.id) || self.drops.helpers.contains_key(&f.id)
+                || self.erased.generated.contains(&f.id) { continue; }
             let eff = if f.is_test { f.inferred_effects } else { f.effective_effects() };
             let bad = Effects(eff.0 & FS_FORBID.0);
             let calls_extern = self.fn_calls_extern.contains(&f.id);

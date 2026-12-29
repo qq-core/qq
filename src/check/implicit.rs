@@ -457,18 +457,20 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn infer_close_suffix(&mut self, arena: &mut Arena, ctx: &mut super::fx::FnCtx, end: usize) -> bool {
+    pub(super) fn infer_close_suffix(
+        &mut self, arena: &mut Arena, ctx: &mut super::fx::FnCtx, mut start: usize,
+    ) -> bool {
         self.flush_pending_mono(arena);
-        if let Err(span) = self.infer_bodies(arena, ctx, end) {
-            self.diags.error("E116", span, "type inference did not converge, add an explicit type");
-            return false;
-        }
-        self.propagate_effects();
-        let mut i = end;
-        while i < self.fn_bodies.len() {
-            self.check_fn(arena, ctx, i, true);
-            self.flush_pending_mono(arena);
-            i += 1;
+        // Registering an adapter can specialize cleanup during reporting.
+        while start < self.fn_bodies.len() {
+            if let Err(span) = self.infer_bodies(arena, ctx, start) {
+                self.diags.error("E116", span, "type inference did not converge, add an explicit type");
+                return false;
+            }
+            self.propagate_effects();
+            let end = self.fn_bodies.len();
+            self.report_body_range(arena, ctx, start, end);
+            start = end;
         }
         self.normalize_view_casts(arena, ctx);
         true

@@ -115,6 +115,7 @@ pkg thunk(fc *chk.FnCtx,target,ty uint,ex Expr) uint uses alloc mem:
 
 // The same source expression may acquire a new signature during inference.
 pkg note_adapter(fc *chk.FnCtx,id,fid,ty uint,ex Expr) uses alloc mem:
+ if !erased.record_adapter(fc): return
  tid=thunk(fc,fid,ty,ex);b=&fc.sm.erased.borrowed
  a=Adapter{id target=fid thunk=tid ty}
  if i=b.adapter_by_site.get(id): b.adapters[i]=a
@@ -185,7 +186,7 @@ pkg check_call(fc *chk.FnCtx,id uint,ex Expr,ty uint) uint uses alloc mem io:
  if t.kind==K_CLOSURE: closure.check_use(fc,ex.a,ty,NO)
  if c=contract(sm,ty):
   sm.einfo[id].fallible=true;sm.einfo[id].err_s=c.start;sm.einfo[id].err_n=c.n
-  if fc.report&&!fc.in_probe:
+  if erased.record_adapter(fc):
    idx=_reader(fc,ty,ex,c)
    b=&sm.erased.borrowed
    if i=b.by_site.get(id): b.sites[i]=Site{id reader=idx}

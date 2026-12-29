@@ -175,8 +175,13 @@ _adapter(sm *Sema,src,dst,target,cleanup,effects uint,loc SourceLoc) uint uses a
  sm.erased.adapters.push(Adapter{src dst target cleanup invoke destroy pack})
  i
 
-// Inference can revisit a site before the invocation's return type settles.
-// Record the adapter once and check the final signature after convergence.
+// The reporting pass registers adapters only for the settled body.
+pkg record_adapter(fc *chk.FnCtx) bool:
+ if !fc.report||fc.in_probe: return false
+ if !fc.in_fp: return true
+ fc.need_rep=true
+ false
+
 pkg convert(fc *chk.FnCtx, id, src, dst, mode uint) uint uses alloc mem io:
  sm=fc.sm
  if src==dst || dst==NO || (mode & (1 | 4 | 8 | cexpr.MODE_PEER | cexpr.MODE_WRITE))!=0 || sm.einfo[id].fallible: return src
@@ -195,7 +200,7 @@ pkg convert(fc *chk.FnCtx, id, src, dst, mode uint) uint uses alloc mem io:
  target=owned.invoke(sm,sm.tys[src].a)
  fc.record_caller(target)
  fc.eff|=EFF_ALLOC
- if !fc.report || fc.in_probe: return dst
+ if !record_adapter(fc): return dst
  ex=fc.sm.ctx.exprs[id]
  loc=SourceLoc{ex.file ex.line ex.col}
  cleanup=drop_plan.lookup_close_fn(fc,src,loc.file,loc.line,loc.col)
@@ -288,7 +293,7 @@ _fn_as_closure(fc *chk.FnCtx, id, fid, ein uint) uint uses alloc mem:
  if f.ret!=er || f.par_n!=et.b: return NO
  for i..et.b:
   if !closure.fn_param_accepts(sm,sm.fparams[f.par_s+i].ty,sm.tids[et.a+i]): return NO
- if fc.in_probe || !fc.report: return ein
+ if !record_adapter(fc): return ein
  sig_key=if et.flag: ein else: sm.mk_fnptr(et.a,et.b,er)
  tid=NO
  for ft in sm.erased.fn_thunks:

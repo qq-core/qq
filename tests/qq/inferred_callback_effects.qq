@@ -1,0 +1,17 @@
+import std/io
+
+struct Deferred:
+ run Fn(uint) uint uses io
+
+pub choose(forward bool) uint:
+ callback=if forward: later().run else: |value uint|:
+  io.print("unused")
+  value+1
+ _=callback
+ 8
+
+later(): Deferred{run=|value|value+10}
+
+test "creating an inferred scoped callback does not use its effects":
+ assert(choose(false)==8)
+ assert(choose(true)==8)

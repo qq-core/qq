@@ -1,15 +1,32 @@
 //! Owned closures use an ordinary inline record and a private receiver method.
 use super::call::CallSite;
 use super::collect::Checker;
-use super::fx::{BindingKind, FnCtx, FxMap, FxSet, NO_TY};
+use super::fx::{BindingKind, FnCtx, FxMap, FxSet, NO_TY, PendingMono};
 use super::*;
 
+mod references;
+
 const INVOKE: &str = "__invoke$";
+
+fn walk_calls(callees: &[Vec<usize>], todo: &mut Vec<usize>, seen: &mut [bool], include: impl Fn(usize) -> bool) {
+    while let Some(fi) = todo.pop() {
+        if include(fi) && !std::mem::replace(&mut seen[fi], true) { todo.extend(&callees[fi]); }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Owned {
     immutable: FxSet<(StructId, usize)>,
     pub(super) invoked: FxMap<(usize, StructId), Effects>,
+    shapes: FxMap<ExprId, Vec<StructId>>,
+    sites: FxMap<StructId, ExprId>,
+    active: FxMap<ExprId, StructId>,
+    obsolete: FxSet<StructId>,
+    pub(super) retired: FxSet<FnId>,
+    root_callees: FxMap<FnId, usize>,
+    root_revision: usize,
+    checked_bodies: Vec<bool>,
+    last_body_calls: FxMap<FnId, FxSet<FnId>>,
     literals: Vec<(ExprId, StructId)>,
     calls: Vec<(ExprId, ExprId, FnId)>,
 }
@@ -27,6 +44,29 @@ impl Checked {
 }
 
 impl Owned {
+    pub(super) fn begin_roots(&mut self) { self.root_revision += 1; }
+
+    pub(super) fn begin_body(&mut self, caller: FnId) {
+        let fi = caller.0 as usize;
+        if self.checked_bodies.len() <= fi { self.checked_bodies.resize(fi + 1, false); }
+        // A first body pass cannot leave an earlier call edge behind.
+        if std::mem::replace(&mut self.checked_bodies[fi], true) && !self.shapes.is_empty() {
+            self.last_body_calls.entry(caller).or_default().clear();
+        }
+    }
+
+    pub(super) fn record_call(&mut self, caller: Option<FnId>, callee: FnId) {
+        if let Some(caller) = caller {
+            if let Some(calls) = self.last_body_calls.get_mut(&caller) { calls.insert(callee); }
+        } else if self.root_revision != 0 {
+            self.root_callees.insert(callee, self.root_revision);
+        }
+    }
+
+    fn has_current_call(&self, caller: FnId, callee: FnId) -> bool {
+        self.last_body_calls.get(&caller).is_none_or(|calls| calls.contains(&callee))
+    }
+
     fn note_invocation(&mut self, caller: usize, sid: StructId, effects: Effects) -> bool {
         if effects.is_empty() { return false; }
         let mask = self.invoked.entry((caller, sid)).or_insert(Effects::EMPTY);
@@ -120,32 +160,48 @@ impl Checker<'_> {
         if caps.iter().any(|c| c.1 == self.types.error) { return self.types.error; }
         if caps.iter().any(|c| c.1 == NO_TY || self.contains_void(c.1)) { return self.value_error(ctx, span); }
 
-        // Each monomorphization has its own expression IDs. Reuse the same shell
-        // across inference passes, without exposing the method to name lookup.
-        let name = format!("__owned${}", id.0);
-        let (sid, invoke) = if let Some(&s) = self.struct_map[ctx.module].get(&name) {
+        // Callers, specializations and cleanup can keep the old type ID. Give
+        // each distinct environment its own identity so those results stay valid.
+        let shapes = self.owned.shapes.entry(id).or_default();
+        let found = shapes.iter().copied().find(|s| {
             let fields = &self.types.structs[s.0 as usize].fields;
-            if fields.len() != caps.len() || fields.iter().zip(&caps).any(|(f, c)| f.name != c.0.as_ref() || f.ty != c.1) {
-                if ctx.report { self.diags.error("E116", span, "owned closure captures changed during inference"); }
-                return self.types.error;
-            }
+            fields.len() == caps.len() && fields.iter().zip(&caps).enumerate().all(|(i, (f, c))| {
+                f.name == c.0.as_ref() && f.ty == c.1
+                    && self.owned.immutable.contains(&(*s, i)) == c.3.immutable()
+            })
+        });
+        if ctx.report && let Some(&active) = self.owned.active.get(&id) && Some(active) != found {
+            self.diags.error("E116", span, "owned closure capture types changed after inference");
+            return self.types.error;
+        }
+        let (sid, invoke) = if let Some(s) = found {
             let invoke = self.types.owned_invoke(s).expect("owned closure method");
             self.refresh_lambda_inputs(ctx, invoke, &ptys, result, None);
             (s, invoke)
         } else {
+            let name = if shapes.is_empty() { format!("__owned${}", id.0) }
+                else { format!("__owned${}${}", id.0, shapes.len()) };
             let s = self.push_struct_shell(ctx.module, name, false, None, span);
             self.types.structs[s.0 as usize].fields = caps.iter().map(|c| StructFieldInfo {
                 name: c.0.to_string(), ty: c.1, offset: 0,
             }).collect();
             let signature = params.iter().zip(ptys).map(|(p, ty)| (p.name.clone(), ty, false)).collect();
-            let fid = self.register_lambda(ctx, body, span, INVOKE.into(), signature, result);
+            let fid = self.register_lambda(ctx, &[], span, INVOKE.into(), signature, result);
+            self.pending_mono.push(PendingMono {
+                fid, mi: ctx.module, reqs: vec![], ens: vec![], body: body.to_vec(), subst: FxMap::default(),
+            });
             self.fns[fid.0 as usize].recv = Some(s);
             self.types.structs[s.0 as usize].owned_invoke = Some(fid);
+            self.owned.sites.insert(s, id);
+            self.owned.shapes.get_mut(&id).unwrap().push(s);
+            for (i, cap) in caps.iter().enumerate() {
+                if cap.3.immutable() { self.owned.immutable.insert((s, i)); }
+            }
             (s, fid)
         };
-        for (i, cap) in caps.iter().enumerate() {
-            if cap.3.immutable() { self.owned.immutable.insert((sid, i)); }
-            else { self.owned.immutable.remove(&(sid, i)); }
+        if !ctx.in_probe {
+            let changed = self.owned.active.insert(id, sid).is_some_and(|previous| previous != sid);
+            if changed { self.recheck_owned_lambda(invoke); }
         }
         // Only invocation executes the body. Creation depends on inference
         // but does not inherit the callback's effects.
@@ -155,6 +211,155 @@ impl Checker<'_> {
             self.owned.literals.push((id, sid));
         }
         self.layout_inline_record(sid)
+    }
+
+    pub(super) fn owned_inference_shape(&self, fi: usize) -> Option<(ExprId, StructId)> {
+        let f = &self.fns[fi];
+        let s = f.recv?;
+        if self.types.owned_invoke(s) != Some(f.id) || self.types.structs[s.0 as usize].fields.is_empty() {
+            return None;
+        }
+        self.owned.sites.get(&s).map(|&id| (id, s))
+    }
+
+    pub(super) fn owned_shape_inactive(&self, id: ExprId, s: StructId) -> bool {
+        self.owned.active.get(&id).is_some_and(|&active| s != active)
+    }
+
+    pub(super) fn retire_owned_shapes(&mut self) {
+        let mut obsolete = FxSet::default();
+        for (id, shapes) in &self.owned.shapes {
+            let Some(&active) = self.owned.active.get(id) else { continue };
+            obsolete.extend(shapes.iter().copied().filter(|&s| s != active));
+        }
+        if obsolete.is_empty() { return; }
+        // Non-capturing lambdas cloned with an owned body can themselves
+        // mention the old representation, even with no substitutions.
+        let lambdas: FxSet<_> = self.lambda_fns.values().map(|&(id, _)| id).collect();
+        for f in &self.fns {
+            let mut args = Vec::new();
+            if let Some(s) = f.recv && obsolete.contains(&s) {
+                self.owned.retired.insert(f.id);
+                continue;
+            }
+            if let Some(params) = self.fn_type_subst.get(&f.id) {
+                args.extend(params.values().copied());
+            }
+            args.extend(self.drops.helpers.get(&f.id).copied());
+            if lambdas.contains(&f.id) {
+                args.extend(f.params.iter().map(|p| p.1));
+                args.push(f.ret);
+                args.extend(f.errs.payload_types());
+                if let Some(captures) = self.fn_captures.get(&f.id) {
+                    args.extend(captures.iter().map(|c| c.1));
+                }
+            }
+            if self.uses_obsolete_capture(args, &obsolete) {
+                self.owned.retired.insert(f.id);
+            }
+        }
+        self.owned.obsolete = obsolete;
+        self.retire_owned_descendants(&lambdas);
+        for &fid in &self.owned.retired {
+            let fi = fid.0 as usize;
+            let (_, _, reqs, ens, body) = &mut self.fn_bodies[fi];
+            reqs.clear();
+            ens.clear();
+            body.clear();
+            self.eff_callees[fi].clear();
+            let f = &mut self.fns[fi];
+            f.is_private = true;
+            f.is_mono = true;
+            f.fallible = false;
+            f.errs = ErrSet::new();
+            f.errs_explicit = None;
+            f.declared_effects = Effects::EMPTY;
+            f.inferred_effects = Effects::EMPTY;
+            self.type_only.remove(&fi);
+            self.fn_calls_extern.remove(&fid);
+            self.drops.helpers.remove(&fid);
+        }
+    }
+
+    // A caller can specialize a generic on an invocation result, even when
+    // its type arguments do not name the superseded capture environment.
+    // Discard old edges in that inference chain. Keep shared instances with
+    // a current caller outside the affected region, including recursive ones.
+    fn retire_owned_descendants(&mut self, lambdas: &FxSet<FnId>) {
+        if self.owned.retired.is_empty() { return; }
+        let n = self.fns.len();
+        let mut callees = vec![Vec::new(); n];
+        let mut todo: Vec<_> = self.owned.retired.iter().map(|id| id.0 as usize).collect();
+        let mut upstream = vec![false; n];
+        let mut pending = todo.clone();
+        while let Some(fi) = pending.pop() {
+            if !std::mem::replace(&mut upstream[fi], true) {
+                pending.extend(self.callers[fi].iter().map(|&caller| caller as usize));
+            }
+        }
+        let live_edge = |caller: u32, callee| {
+            !upstream[caller as usize] || self.owned.has_current_call(FnId(caller), callee)
+        };
+        for (fi, callers) in self.callers.iter().enumerate() {
+            let sig = &self.fns[fi];
+            if sig.is_mono || self.is_owned_invoke(sig.id) || lambdas.contains(&sig.id) {
+                // An initializer has no function caller to mark an old specialization.
+                if self.owned.root_callees.get(&sig.id).is_some_and(|&rev| rev != self.owned.root_revision) {
+                    todo.push(fi);
+                }
+                for &caller in callers {
+                    if live_edge(caller, sig.id) { callees[caller as usize].push(fi); }
+                    else { todo.push(fi); }
+                }
+            }
+        }
+        let mut affected = vec![false; n];
+        walk_calls(&callees, &mut todo, &mut affected, |_| true);
+        let retired = |fi: usize| self.owned.retired.contains(&self.fns[fi].id);
+        for (fi, &seen) in affected.iter().enumerate() {
+            if seen && !retired(fi) && (self.owned.root_callees.get(&self.fns[fi].id) == Some(&self.owned.root_revision)
+                || self.callers[fi].iter().any(|&caller| {
+                    !affected[caller as usize] && live_edge(caller, self.fns[fi].id)
+                }))
+            {
+                todo.push(fi);
+            }
+        }
+        let mut kept = vec![false; n];
+        walk_calls(&callees, &mut todo, &mut kept, |fi| affected[fi] && !retired(fi));
+        for (fi, seen) in affected.into_iter().enumerate() {
+            if seen && !kept[fi] { self.owned.retired.insert(self.fns[fi].id); }
+        }
+    }
+
+    fn uses_obsolete_capture(&self, mut args: Vec<TyId>, obsolete: &FxSet<StructId>) -> bool {
+        let mut seen = FxSet::default();
+        while let Some(ty) = args.pop() {
+            if ty == NO_TY || !seen.insert(ty) { continue; }
+            match self.types.get(ty) {
+                Ty::Struct(s) => {
+                    if obsolete.contains(s) { return true; }
+                    let record = &self.types.structs[s.0 as usize];
+                    args.extend(record.fields.iter().map(|f| f.ty));
+                    args.extend(record.erased_signature);
+                    if let Some((_, _, ts)) = &record.generic_origin { args.extend(ts); }
+                }
+                Ty::Enum(e) => {
+                    let en = &self.types.enums[e.0 as usize];
+                    args.extend(en.variants.iter().flat_map(|v| v.fields.iter().map(|(_, t, _)| *t)));
+                    if let Some((_, _, ts)) = &en.generic_origin { args.extend(ts); }
+                }
+                Ty::Ptr { inner, .. } | Ty::Slice { inner, .. } | Ty::Array { inner, .. } | Ty::Opt(inner) => {
+                    args.push(*inner);
+                }
+                Ty::FnPtr { params, ret, errors } | Ty::Closure { params, ret, errors, .. } => {
+                    args.extend(params);
+                    args.extend(CallableErrors::result_types(*ret, errors.as_deref()));
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     pub(super) fn callable_field(&self, ty: TyId) -> bool {

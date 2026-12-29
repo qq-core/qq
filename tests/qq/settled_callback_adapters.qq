@@ -1,0 +1,100 @@
+import std/io
+import std/str
+
+mut _drops uint=0
+
+struct Detail:
+ number uint
+ text str.Buf
+Detail.close() uses alloc state:
+ _drops+=number
+ text.close()
+
+type Fault=done|bad(Detail)
+
+pub consume(keep bool) uint uses alloc state: factory()(keep)
+
+choose(mode uint):
+ if mode==1: return wide()
+ small byte=7
+ small
+
+factory():
+ value=choose(1)
+ move|keep bool| {
+  local=value
+  callback OwnedFn() uint!Fault uses alloc=move|| {
+   if local==0: return 17
+   if local==1: fail done
+   fail bad(Detail{narrow(local),str.buf_from("typed")})
+  }
+  if keep {
+   return callback() catch {done: 0,bad(item): item.number+item.text.as_str().len}
+  }
+  callback() catch _: 2
+ }
+
+narrow<T>(value T) uint:
+ if T.size==1: io.print("unused")
+ uint(value)
+
+wide():
+ value=257
+ outer=move|| {
+  local=value
+  inner=move|| {local}
+  inner()
+ }
+ outer()
+
+pub consume_borrowed() uint uses alloc: borrowed_factory()()
+
+borrowed_factory():
+ value=choose(1)
+ move|| {read_callbacks(value)}
+
+read_callbacks<T>(value T) uint:
+ scoped Fn(T) uint!bad(uint)=fail_for<T>
+ pointer fn(T) uint!bad(uint)=fail_for<T>
+ a=scoped(value) catch {bad(n): n}
+ b=pointer(value) catch {bad(n): n}
+ a+b
+
+fail_for<T>(value T) uint!bad(T):
+ if uint(value)==0: return 0
+ fail bad(value)
+
+test "a settled owned callback closes a caught payload once":
+ _drops=0
+ assert(consume(true)==262&&_drops==257)
+ assert(consume(false)==2&&_drops==514)
+
+test "typed scoped and pointer adapters use the final capture type":
+ assert(consume_borrowed()==514)
+
+mut _closed uint=0
+
+struct LeafCleanup<T>: value T
+struct OuterCleanup<T>: value T
+
+_add_closed<T>(value T): _closed+=uint(value)
+
+LeafCleanup<T>.close() uses state: _add_closed(value)
+
+OuterCleanup<T>.close() uses alloc state:
+ leaf=LeafCleanup<T>{value}
+ callback OwnedFn() uint uses state=move|| {uint(leaf.value)}
+ _=callback()
+
+_build_cleanup() (OwnedFn() uint uses state) uses alloc:
+ h=OuterCleanup<uint>{7}
+ move|| {h.value}
+
+_read_cleanup() uint uses alloc state:
+ use callback=_build_cleanup()
+ assert(_closed==0)
+ callback()
+
+test "late cleanup infers nested generic helpers":
+ _closed=0
+ assert(_read_cleanup()==7&&_closed==7)
