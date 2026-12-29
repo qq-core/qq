@@ -175,6 +175,14 @@ def exercise(qq, target, args, work):
     prefix = direct_runner(target, ROOT)
     hosted = dynamic_runner(target, ROOT, args.aarch64_sysroot, args.aarch64_libs)
     exercise_manifest_only(qq, target, hosted, work, settings)
+    # A call inside sizeof must not even change the checked build's stack frame.
+    src, exe = work / "layout.qq", work / "layout"
+    images = []
+    for operand in ("1 as i32", "abs(1)"):
+        src.write_text(f"extern abs(n i32) i32\nmain() int uses mem: sizeof({operand}) as int-4\n", encoding="utf-8")
+        run([qq, "build", "-t", target, "--verify-output", "-o", exe, src], cwd=work, settings=settings)
+        images.append(exe.read_bytes())
+    _require(images[0] == images[1], (target, "unevaluated call changed the static image"))
     for dynamic, source, release in ((False, STATIC, True), (True, SOURCE, False), (True, SOURCE, True)):
         mode = "release" if release else "checked"
         name = f"dynamic-{mode}" if dynamic else "static"

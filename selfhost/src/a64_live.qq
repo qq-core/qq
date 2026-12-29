@@ -156,7 +156,7 @@ _scan_e(g *AGen, sc *_Scan, id, depth uint) uses alloc mem:
   if !_scan_sp(g, sc, ex.a, depth): _scan_e(g, sc, ex.a, depth)
   if ex.b != NO: _scan_e(g, sc, ex.b, depth)
   if ex.c != NO: _scan_e(g, sc, ex.c, depth)
- elif k == EK_CALL:
+ elif k==EK_CALL&&!(ei.rk in RK_CONST,RK_CONST_STR):
   ci = g.sm.einfo[ex.a]
   if ci.rk == RK_LOCAL && sc.track: ci = a64_inl.scan_callback(g, ex.a, ci, depth)
   if ci.rk == RK_BUILTIN && ci.r1 >= BI_CRC32_U8 && ci.r1 <= BI_CRC32_U64 && !g.is_raw: g.need_hwc = true
