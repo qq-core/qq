@@ -5,7 +5,7 @@ pkg admit(fl const *main.Flags,cmd str) bool uses io:
  tgt=receipt.canon_target(fl.target)
  (cmd=="build"&&fl.release&&(tgt in "x86_64-linux","aarch64-linux","riscv64-linux","c11","native")&&
   !fl.warn_leaks&&!fl.freestanding&&!fl.has_sl&&!fl.debug.symbols()&&!fl.debug.strip&&
-  !fl.mir&&!fl.verify_out&&fl.receipt.len==0&&
+  (!fl.mir||tgt=="x86_64-linux")&&!fl.verify_out&&fl.receipt.len==0&&
   mod_cache_io.configured()&&!check_cache.disabled(fl.no_cache))
 
 pkg prepare(sp *Pool,fl const *main.Flags,checked *mod_cache_check.Checked,cache,lib bool) ?uint uses io alloc mem:
@@ -14,6 +14,7 @@ pkg prepare(sp *Pool,fl const *main.Flags,checked *mod_cache_check.Checked,cache
  plan.snapshot=cache
  if !load.load_plan(ctx,&fl.files,[],&plan): return none
  stamp=os.now_ns()
+ checked.live.sm.reach_state.parts.requested=receipt.canon_target(fl.target)=="x86_64-linux"
  checked.check(sp,&plan,fl.target,fl.opt,fl.release,fl.unchecked,fl.debug.symbols(),fl.warn_leaks,
   fl.freestanding,fl.has_sl,fl.stack_limit,lib,native=true)
  stamp

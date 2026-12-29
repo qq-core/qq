@@ -1,0 +1,135 @@
+/// Static reverse dependencies after lowering, including global initializers.
+/// The checked overlay preserves typed reference sites and their order.
+import std/bytes
+import tys: Sema
+import mod_cache_x64_plan as plan
+
+// Bound the saved prefix. Each caller adds at most n distinct edges
+// and one count. Remaining live bodies still participate in tree shaking.
+_LIST_LIMIT=plan.LIMIT/32
+
+_visit(w *reach.Walk,id,nf uint) uses alloc:
+ if id<nf: reach.walk_fn(w,id)
+ else: reach.walk_global(w,id-nf)
+
+// Record the resolved calls of each live body during the first walk.
+// Impact numbers globals after functions, so each initializer has a list.
+pkg cold(sm *Sema,entry uint) reach.Reach uses alloc mem:
+ if sm.externs.len!=0: return reach.compute(sm,entry,false)
+ nf=sm.fns.len
+ ng=sm.globals.len
+ n=nf+ng
+ if n>=_LIST_LIMIT: return reach.compute(sm,entry,false)
+ mask=reach.Reach{fn_live=vec.zeros<bool>(nf) glob_live=vec.zeros<bool>(ng)
+  ca_live=vec.zeros<bool>(sm.const_arrs.len)}
+ usage=reach.Usage{}
+ known=impact.Calls{}
+ known.starts.grow_fill(n,ast.NO)
+ use seen=vec.zeros<bool>(n)
+ use pending=vec.new<uint>()
+ pending.push(entry)
+ mask.fn_live[entry]=true
+ for gi..ng:
+  if reach.startup(sm,gi):
+   mask.glob_live[gi]=true
+   pending.push(nf+gi)
+ use no_globals=vec.new<bool>()
+ while id=pending.pop():
+  start=known.edges.len
+  keep=start+n+1<=_LIST_LIMIT
+  if keep: known.starts[id]=start
+  known.edges.push(0)
+  w=reach.Walk{=sm fn_live=&seen glob_live=&no_globals ca_live=&mask.ca_live wl=&known.edges for_impact=true
+   usage=&usage}
+  _visit(&w,id,nf)
+  known.edges[start]=known.edges.len-start-1
+  check_invoke=false
+  for i in start+1..known.edges.len:
+   c=known.edges[i]
+   seen[c]=false
+   if c<nf:
+    if mask.fn_live[c]: continue
+    if owned.is_invoke(sm,c):
+     check_invoke=true
+     continue
+    mask.fn_live[c]=true
+   else:
+    if mask.glob_live[c-nf]: continue
+    mask.glob_live[c-nf]=true
+   pending.push(c)
+  if !keep: known.edges.truncate(start)
+  // Impact includes the invoke body of a constructed closure. Check
+  // whether this caller actually needs it before marking it for emission.
+  if check_invoke:
+   direct=reach.Walk{=sm fn_live=&mask.fn_live glob_live=&no_globals ca_live=&mask.ca_live wl=&pending}
+   _visit(&direct,id,nf)
+ mask.installs_signal=usage.builtins[tys.BI_SIGNAL_INSTALL]
+ use old=mem.replace(&sm.reach_state.parts.calls,known)
+ mask
+
+_graph(sm *Sema) impact.Graph uses alloc mem:
+ use calls=mem.replace(&sm.reach_state.parts.calls,impact.Calls{})
+ impact.static_graph(sm,&calls)
+
+pkg write(sm *Sema,out *bytes.Writer) bool uses alloc mem:
+ use graph=_graph(sm)
+ if out.buf.len+4*(graph.heads.len+graph.edges.len+1)>plan.LIMIT: return false
+ out.u32_le(graph.heads.len)
+ for start in graph.heads:
+  edge=start
+  count=0
+  while edge!=ast.NO:
+   count++
+   edge=graph.edges[edge].next
+  out.u32_le(count)
+  edge=start
+  while edge!=ast.NO:
+   e=graph.edges[edge]
+   out.u32_le(e.caller)
+   edge=e.next
+ true
+
+// Validate complete lists before indexing them. Start from the changed
+// source bodies, then follow static callers through the original graph.
+pkg read(sm *Sema,raw str) uint!short uses alloc:
+ use r=bytes.reader_at(raw,32)
+ size=r.u32_le()?
+ n=sm.fns.len
+ if size!=n+sm.globals.len||size>r.remaining()/4: return 0
+ use starts=vec.with_cap<uint>(size)
+ for _i..size:
+  starts.push(r.pos)
+  count=r.u32_le()?
+  if count>size: return 0
+  next=0
+  for _j..count:
+   caller=r.u32_le()?
+   if caller<next||caller>=size: return 0
+   next=caller+1
+ if !sm.reach_state.origin.edited: return r.pos
+ use work=vec.new<uint>()
+ use dirty=vec.zeros<byte>(size)
+ for fid,b in sm.reach_state.parts.dirty:
+  if b!=0:
+   dirty[fid]=1
+   work.push(fid)
+ // Type-derived equality helpers have no source body. Their ordered
+ // type IDs and signatures are bound by the proof digest. Rebuild the
+ // helpers themselves and follow callers of other synthesized functions.
+ for fid in sm.reach_state.origin.functions..n:
+  if fid<sm.reach_state.parts.eq_start||fid>=sm.reach_state.parts.eq_end:
+   dirty[fid]=1
+   work.push(fid)
+ while id=work.pop():
+  off=starts[id]
+  count=bytes.read_u32_le(raw,off)
+  for i..count:
+   caller=bytes.read_u32_le(raw,off+4+i*4)
+   if dirty[caller]!=0: continue
+   dirty[caller]=1
+   work.push(caller)
+ file=sm.reach_state.parts.file
+ for fid,f in sm.fns:
+  if fid>=sm.reach_state.origin.functions||(file!=ast.NO&&(f.file==file||f.module==file)): dirty[fid]=1
+ sm.reach_state.parts.dirty=sm.ctx.sp.dup(dirty[..n] as str)
+ r.pos

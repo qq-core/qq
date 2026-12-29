@@ -1,5 +1,4 @@
-/// Compare typed bodies before reusing checked state. Code generation
-/// and its proof analysis still run on the edited program.
+/// Compare typed bodies before reusing checked state for emission.
 import ast.*
 import tys.*
 import std/serde
@@ -114,7 +113,7 @@ _scalar_signature(sm const *Sema,f const *FnInfo) bool:
 
 // The checker already matched signatures, imports and unedited declarations.
 // Compare the old and new typed bodies before any backend lowers them.
-pkg same(live const *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits=none) bool:
+pkg same(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits=none) bool uses alloc mem io:
  sm=&live.sm
  if !live.active||sm.ctx.errs!=0||sm.ctx.warnings.len!=0: return false
  for u in live.drop_undo.fns:
@@ -134,5 +133,7 @@ pkg same(live const *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits=none) bo
   a.col=b.col
   a.rf_done=b.rf_done
   if !serde.eq(&a,&b): return false
- if scalar=edits: return scalar.complete()
+ if scalar=edits:
+  if !scalar.complete(): return false
+ if live.sm.reach_state.parts.requested: mod_cache_x64_plan.mark(live,edits)
  true

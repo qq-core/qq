@@ -282,6 +282,8 @@ pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal,
   v.paths.push(SmtPath{live=v.smt_trail.live =prior});v.smt_q.push(g)
 
 _verify_fn(v *Ver,fid uint,f FnInfo) uses alloc:
+ // Return summaries can change a caller's proof before the elision pass.
+ v.con.visited[fid]=1
  eff_n=f.body_n
  if v.tail_ok:
   if !v.ip.cur_has_ec&&v.ip.active_pass>=2&&fid < v.ip.last_chk.len: eff_n=v.ip.last_chk[fid]

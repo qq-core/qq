@@ -1,4 +1,4 @@
-/// Reuse tree shaking for an ordinary x86-64 Linux release build.
+/// Reuse tree shaking for an x86-64 Linux release build.
 import std/bytes
 import mod_cache_io as disk
 
@@ -14,14 +14,16 @@ pkg struct Origin:
  edited bool
 
 // The mask belongs to a single emission and is never serialized with Sema.
-pkg struct State: origin Origin,mask reach.Reach
+pkg struct State: origin Origin,mask reach.Reach,parts mod_cache_x64_plan.Plan
 
-pkg State.clear():
+pkg State.clear() uses alloc:
  origin=Origin{}
  mask.fn_live.clear()
  mask.glob_live.clear()
  mask.ca_live.clear()
  mask.installs_signal=false
+ drop_val(&parts)
+ parts=mod_cache_x64_plan.Plan{}
 
 _key(sp *pool.Pool,sm const *tys.Sema,entry uint,origin const *Origin) str uses alloc:
  h=crypto.sha256_init()
@@ -69,13 +71,18 @@ _pack(r const *reach.Reach,entry,size uint) Buf uses alloc:
  for on in r.ca_live: w.u8(on as byte)
  w.into_buf()
 
+// Checking and emission use the same estimate of walk cost. Lowering can
+// add functions, so recheck eligibility before reading a sidecar.
+pkg eligible(sm const *tys.Sema,entry uint) bool:
+ origin=sm.reach_state.origin
+ if !origin.stamp.valid||origin.functions>sm.fns.len||entry>=sm.fns.len: return false
+ origin.call_edges>=_MIN_CALL_EDGES||sm.fns[entry].body_n>=_MIN_ENTRY_STMTS
+
 // Run after error and drop lowering. The edited body admission compared
 // typed dependency sites and rejected structural changes to cleanup.
 _prepare(sp *pool.Pool,sm *tys.Sema,entry uint) reach.Reach uses io alloc mem:
+ if !eligible(sm,entry): return reach.Reach{}
  origin=sm.reach_state.origin
- if !origin.stamp.valid||origin.functions>sm.fns.len||entry>=sm.fns.len: return reach.Reach{}
- // Use the checked graph and entry size as cheap estimates of walk cost.
- if origin.call_edges<_MIN_CALL_EDGES&&sm.fns[entry].body_n<_MIN_ENTRY_STMTS: return reach.Reach{}
  size=33+sm.fns.len+sm.globals.len+sm.const_arrs.len
  if size>_MAX: return reach.Reach{}
  key=_key(sp,sm,entry,&origin)
@@ -84,11 +91,12 @@ _prepare(sp *pool.Pool,sm *tys.Sema,entry uint) reach.Reach uses io alloc mem:
   if live=_unpack(sm,entry,raw.as_str()) !_: none: return live
  // Preserve the checked baseline when a lowered edit needs a fresh walk.
  if origin.edited: return reach.Reach{}
- live=reach.compute(sm,entry,false)
+ live=mod_cache_x64_deps.cold(sm,entry)
  use data=_pack(&live,entry,size)
  disk.write(sp,key,_KIND,data.as_str())
  live
 
-pkg prepare(sp *pool.Pool,sm *tys.Sema,entry uint) uses io alloc mem:
+pkg prepare(sp *pool.Pool,sm *tys.Sema,entry uint,mir bool=false) uses io alloc mem:
  mask=_prepare(sp,sm,entry)
  use previous=mem.replace(&sm.reach_state.mask,mask)
+ mod_cache_x64_plan.prepare(sp,sm,entry,mir)

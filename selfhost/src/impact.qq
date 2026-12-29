@@ -8,7 +8,7 @@ Graph.clear():
 
 // Invert the same resolved edges as tree shaking. Include function values, interface
 // conversions and synthetic closures/drops. Global initializers connect their dependencies to users.
-Graph._build(sm *Sema,conservative bool):
+Graph._build(sm *Sema,conservative bool,known ?const *Calls=none):
  nf = sm.fns.len; n = nf + sm.globals.len
  // Test selection separates scoped Fn calls from other unresolved calls.
  size=if conservative: n+2 else: n
@@ -20,12 +20,17 @@ Graph._build(sm *Sema,conservative bool):
  for k..n:
   walk = reach.Walk{=sm fn_live=&seen glob_live=&no_globals ca_live=&no_arrays wl=&calls for_impact=true watch_calls=conservative}
   id = n - k - 1
+  if saved=known:
+   start=saved.starts[id]
+   if start!=NO:
+    for i in start+1..start+1+saved.edges[start]: _add(id,saved.edges[i])
+    continue
   if id < nf: reach.walk_fn(&walk, id)
   else: reach.walk_global(&walk, id - nf)
   if walk.indirect: calls.push(n)
   elif walk.scoped: calls.push(n+1)
   for c in calls:
-   edges.push(chk.CgEdge{id, heads[c]}); heads[c] = edges.len - 1
+   _add(id,c)
    seen[c] = false
   calls.clear()
 
@@ -119,6 +124,19 @@ _startup_tests(sm const *Sema,ids const *Vec<uint>,depth *Vec<uint>,direct uint)
  for i..nf:
   f=&sm.fns[i]
   if f.is_test && (f.module==0 || modules[f.module]): depth[i]=0
+
+Graph._add(id,c uint) uses alloc:
+ edges.push(chk.CgEdge{id,heads[c]})
+ heads[c]=edges.len-1
+
+// The reachability walk can supply the exact resolved calls of live bodies.
+// Keep caller order identical when a partial record needs reconstruction.
+pkg struct Calls: starts,edges Vec<uint>
+
+pkg static_graph(sm *Sema,known const *Calls) Graph uses alloc mem:
+ graph=Graph{}
+ graph._build(sm,false,if known.starts.len==sm.fns.len+sm.globals.len: known else: none)
+ graph
 
 affected(sm *Sema,decl uint,depth *Vec<uint>) uses alloc mem:
  use graph=Graph{}

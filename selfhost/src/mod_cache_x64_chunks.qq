@@ -1,0 +1,144 @@
+/// Reassemble pre-folding text and relocation records in current function order.
+import mod_cache_x64_plan as plan
+import mod_cache_x64_proof as proof
+import mod_cache_x64_state as state
+import x64_gen.*
+import x64_asm.*
+import std/bytes
+import mod_cache_x64_rows as rows
+
+pkg struct Parts:
+ reading,saving bool
+ input Buf
+ pos uint
+ output bytes.Writer
+ initial,flags,rt,site uint
+
+pkg Parts.close() uses alloc:
+ input.close()
+ output.close()
+
+_reader(g *XGen) Parts uses alloc:
+ p=&g.sm.reach_state.parts
+ raw=mem.replace(&p.raw,str.buf_new())
+ Parts{reading=true input=raw pos=p.rows initial=g.ro.len flags=state.flags(g) rt=g.rt_used}
+
+pkg open(g *XGen,r *reach.Reach) Parts uses alloc:
+ p=&g.sm.reach_state.parts
+ // A failed MIR link retries ordinary emission on the same checked state.
+ // Consume the plan before the reader takes ownership of its bytes.
+ enabled=p.ready&&p.mir==g.mir_checks&&!g.a.symbols&&!g.debug&&!g.counters
+ p.ready=false
+ enabled=enabled&&!g.is_raw&&!g.is_win&&g.release&&!g.dyn.active()
+ valid=false
+ if enabled&&p.rows!=0:
+  data=p.raw.as_str()
+  digest=plan.prefix(g,r,p.decisions())
+  valid=data[..32]==digest[..] as str&&rows.valid(g,r,data)
+  if valid&&(proof.restore(g,r) !_: false): return _reader(g)
+ proof.fresh(g,r)
+ if !enabled||(!valid&&g.sm.reach_state.origin.edited): return Parts{}
+ use current=proof.encode(g)
+ if current.len==0: return Parts{}
+ if valid&&g.sm.reach_state.parts.decisions()==current.as_str(): return _reader(g)
+ if g.sm.reach_state.origin.edited: return Parts{}
+ digest=plan.prefix(g,r,current.as_str())
+ out=bytes.writer_with_cap(1<<20)
+ out.str(digest[..] as str)
+ if !mod_cache_x64_deps.write(g.sm,&out)||out.buf.len+4+current.len>plan.LIMIT:
+  out.close()
+  return Parts{}
+ out.u32_le(current.len)
+ out.str(current.as_str())
+ g.interns.begin(out.buf.len)
+ Parts{saving=true output=out}
+
+pkg Parts.save(g *XGen,fid,begin uint,tail byte,live bool) uses alloc:
+ if !live: return
+ start=g.fn_pos[fid]
+ code=g.a.code.as_str()[start..]
+ events=g.interns.log.as_str()
+ count=g.a.fixes.len-begin
+ n=g.mir_sites.len-site
+ needed=code.len+count*rows.FIX_BYTES
+ if g.mir_checks: needed+=4+n*rows.SITE_BYTES
+ if !g.interns.active||g.a.overflow||g.a.in_fn||g.ro.len>0xffffffff||needed>g.interns.remaining:
+  saving=false
+  g.interns.active=false
+  return
+ output.u32_le(fid)
+ output.u32_le(code.len)
+ output.u32_le(count)
+ output.u32_le(events.len)
+ output.u64_le(g.rt_used)
+ output.u32_le(state.flags(g))
+ output.u8(tail)
+ output.u8((g.a.last_patch==g.a.pos()) as byte)
+ output.u64_le(g.here.file)
+ output.u64_le(g.here.line)
+ output.u64_le(g.here.col)
+ if g.mir_checks: output.u32_le(n)
+ output.str(code)
+ output.str(events)
+ for i in begin..g.a.fixes.len:
+  f=g.a.fixes[i]
+  if f.off<start||f.off+4>g.a.pos()||f.kind<FX_FN||f.kind>FX_FNADDR:
+   saving=false
+   g.interns.active=false
+   return
+  output.u8(f.kind as byte)
+  output.u32_le(f.off-start)
+  output.u64_le(f.a)
+ for i in site..g.mir_sites.len:
+  t=g.mir_sites[i]
+  output.u32_le(t.fix-begin)
+  output.u64_le(t.node)
+ site=g.mir_sites.len
+ g.interns.begin(output.buf.len)
+
+pkg Parts.finish(g *XGen) uses alloc:
+ g.interns.active=false
+ if !saving: return
+ data=output.into_buf()
+ g.sm.reach_state.parts.saved=g.sm.ctx.sp.take(&data)
+
+// The preflight consumed these exact bytes, including every pool request.
+// If a fresh row changes the cumulative runtime state, emit the rest fresh.
+pkg Parts.replay(g *XGen,fid uint,tail *byte) bool uses alloc mem:
+ if !reading: return false
+ if flags!=state.flags(g)||rt!=g.rt_used:
+  reading=false
+  return false
+ row=rows.read(input.as_str(),pos,fid,g.mir_checks) !_: return false
+ p=&g.sm.reach_state.parts
+ dirty=fid>=p.dirty.len||p.dirty[fid]!=0
+ if g.sm.reach_state.origin.edited&&(dirty||!row.locations(g.sm)):
+  _advance(row.end,row.flags,row.rt)
+  return false
+ use slots=map.u64_new_fast()
+ if !(state.replay(g,row.events,&slots) !_: false): return false
+ start=g.a.pos()
+ begin=g.a.fixes.len
+ for i..row.fixes.len/rows.FIX_BYTES:
+  k=i*rows.FIX_BYTES
+  kind=row.fixes[k] as uint
+  off=bytes.read_u32_le(row.fixes,k+1)
+  target=bytes.read_u64_le(row.fixes,k+5)
+  if kind==FX_RO&&target>=initial:
+   next=slots.get(target) else return false
+   target=next
+  g.a.add_fix(kind,start+off,target)
+ if row.sites.len!=0: row.restore_sites(g,begin)
+ g.a.code.push(row.text)
+ g.a.last_patch=if row.patched==1: g.a.pos() else: ast.NO
+ g.here=row.here
+ g.rt_used=row.rt
+ state.apply(g,row.flags)
+ *tail=row.ending
+ _advance(row.end,row.flags,row.rt)
+ true
+
+Parts._advance(end,next_flags,next_rt uint):
+ pos=end
+ flags=next_flags
+ rt=next_rt

@@ -1,0 +1,115 @@
+/// Compile the changed module and its callers against current proof decisions.
+import mod_cache_io as disk
+import std/bytes
+import pool.*
+
+pkg const LIMIT=32<<20
+_KIND="xparts"
+
+pkg struct Plan:
+ dirty,key,saved str
+ calls impact.Calls
+ requested,equal,ready,mir bool
+ proof,scalar uint
+ raw Buf
+ file,expr_limit,stmt_limit,rows,eq_start,eq_end uint
+
+pkg Plan.close() uses alloc:
+ raw.close()
+ drop_val(&calls)
+pkg Plan.decisions() str: raw.as_str()[proof..rows]
+
+// Capture the checked IDs before lowering adds functions and expressions.
+pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc mem io:
+ if !live.active||!live.borrowed: return
+ sm=&live.sm
+ n=sm.reach_state.origin.functions
+ if n==0||sm.fns.len!=n||sm.externs.len!=0||live.file>=sm.ctx.files.len: return
+ if !mod_cache_reach.eligible(sm,sm.main_fn): return
+ use changed=vec.zeros<byte>(n)
+ for row in live.fn_undo:
+  if row.fid>=n||row.old.file!=live.file: return
+  changed[row.fid]=1
+ equal=mod_cache_x64_proof.equivalent(live)
+ if live.fn_undo.len==0&&!equal: return
+ if scalar=edits:
+  if mod_cache_x64_proof.scalar(live,scalar): sm.reach_state.parts.scalar=live.fn_undo[0].fid+1
+ sm.reach_state.parts.equal=equal
+ // If no checked body changed, the token and line comparison covers the entire file.
+ sm.reach_state.parts.file=if live.fn_undo.len==0: ast.NO else: live.file
+ sm.reach_state.parts.expr_limit=live.counts.exprs
+ sm.reach_state.parts.stmt_limit=live.counts.stmts
+ sm.reach_state.parts.dirty=sm.ctx.sp.dup(changed[..] as str)
+
+pkg prepare(sp *Pool,sm *tys.Sema,entry uint,mir bool) uses io alloc mem:
+ state=&sm.reach_state
+ origin=state.origin
+ if !origin.stamp.valid||state.mask.fn_live.len==0||sm.externs.len!=0: return
+ if origin.edited&&state.parts.dirty.len!=origin.functions: return
+ h=crypto.sha256_init()
+ disk.field(&h,"qq-static-x64-parts-v6")
+ disk.num(&h,mir as uint)
+ h.update_bytes(origin.stamp.digest[..])
+ disk.num(&h,entry)
+ key=disk.digest(&sm.ctx.sp,&h)
+ b=disk.read(sp,key,_KIND,LIMIT)
+ pos=if b.len>=36: mod_cache_x64_deps.read(sm,b.as_str()) !_: 0 else: 0
+ rows=0
+ if pos!=0&&pos+4<=b.len:
+  n=bytes.read_u32_le(b.as_str(),pos)
+  if n>=8&&pos+4+n<=b.len:
+   sm.reach_state.parts.proof=pos+4
+   rows=pos+4+n
+ if rows==0&&origin.edited:
+  b.close()
+  return
+ sm.reach_state.parts.key=key
+ sm.reach_state.parts.mir=mir
+ sm.reach_state.parts.ready=true
+ use old=mem.replace(&sm.reach_state.parts.raw,b)
+ sm.reach_state.parts.rows=rows
+
+pkg finish(sp *Pool,sm *tys.Sema) uses io alloc mem:
+ p=&sm.reach_state.parts
+ if p.saved.len>0&&p.key.len!=0&&!sm.reach_state.origin.edited:
+  disk.write(sp,p.key,_KIND,p.saved)
+
+_vector(w *bytes.Writer,values const []uint) uses alloc:
+ w.u64_le(values.len)
+ for v in values: w.u64_le(v)
+
+// Bind the serialized masks to the current layout and ordered lowered functions.
+pkg prefix(g const *x64_gen.XGen,r const *reach.Reach,decisions str) byte[32] uses alloc:
+ use w=bytes.writer_with_cap(65536)
+ w.u8(g.mir_checks as byte)
+ w.u8(g.compact as byte)
+ w.u8(g.unchecked as byte)
+ w.u8(g.sm.preserve_calls as byte)
+ w.u64_le(g.glob_sz)
+ w.u64_le(g.ro.len)
+ w.str(g.ro.as_str())
+ _vector(&w,g.glob_off[..])
+ _vector(&w,g.ca_off[..])
+ _vector(&w,g.vtbl_off[..])
+ w.u64_le(g.rt_used)
+ w.u64_le(mod_cache_x64_state.flags(g))
+ w.u64_le(decisions.len)
+ w.str(decisions)
+ w.u64_le(g.sm.fns.len)
+ w.u64_le(g.sm.reach_state.parts.eq_start)
+ w.u64_le(g.sm.reach_state.parts.eq_end)
+ for fid,on in r.fn_live:
+  w.u8(on as byte)
+  if fid>=g.sm.reach_state.origin.functions:
+   f=g.sm.fns[fid]
+   w.u64_le(f.name.len)
+   w.str(f.name)
+   w.u64_le(f.file)
+   w.u64_le(f.line)
+   w.u64_le(f.ret)
+   w.u64_le(f.body_n)
+   w.u64_le(f.par_n)
+   for i..f.par_n: w.u64_le(g.sm.fparams[f.par_s+i].ty)
+ for on in r.glob_live: w.u8(on as byte)
+ for on in r.ca_live: w.u8(on as byte)
+ crypto.sha256_bytes(w.as_str())

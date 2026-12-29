@@ -190,6 +190,7 @@ _ensure_helper(sm *Sema,helpers *map.U64Map,ty uint) uint uses alloc mem:
  fid
 
 pkg materialize(sm *Sema,sites const *Vec<uint>) uses alloc mem:
+ sm.reach_state.parts.eq_start=sm.fns.len
  use helpers=map.u64_new()
  for eid in *sites:
   e=&sm.ctx.exprs[eid]
@@ -214,3 +215,4 @@ pkg materialize(sm *Sema,sites const *Vec<uint>) uses alloc mem:
    cid=sm.add_typed_expr(cex,cei)
    sm.ctx.exprs[eid]=Expr{kind=EK_UNARY a=UO_NOT b=cid file=site.file line=site.line col=site.col}
    sm.einfo[eid]=ExprInfo{ty=T_BOOL rk=RK_NONE iface_impl=NO}
+ sm.reach_state.parts.eq_end=sm.fns.len

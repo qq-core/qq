@@ -1,0 +1,178 @@
+/// Carry exact verifier decisions across isolated checked edits.
+import ast.*
+import tys.*
+import x64_gen: XGen
+import std/bytes
+
+_literal(sm const *Sema,f const *FnInfo,file uint) ?uint:
+ if f.file!=file||f.module!=file||f.decl==0||f.ret!=T_STR||f.body_n!=1||f.nlocals!=0: return none
+ if f.recv!=NO||f.par_n!=0||f.cap_n!=0||f.sub_n!=0||f.req_n!=0||f.ens_n!=0: return none
+ if f.is_mono||f.ret_inf||f.fallible||f.is_test||f.intrinsic!=.ordinary: return none
+ if (f.decl_eff|f.inf_eff|f.type_eff)!=0: return none
+ d=&sm.ctx.fndecls[(f.decl as uint)-1]
+ if d.file!=file||d.tp_n!=0||d.rtp_n!=0||d.reflect_sites!=0: return none
+ st=&sm.ctx.stmts[sm.ctx.ids[f.body_s]]
+ if st.file!=file||!(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return none
+ e=&sm.ctx.exprs[st.a]
+ ei=&sm.einfo[st.a]
+ if e.kind!=EK_STR||e.file!=file||ei.ty!=T_STR||ei.rk!=RK_NONE||ei.fallible: return none
+ st.a
+
+// The verifier observes the length of a returned string. Require one
+// change in the direct return and compare the surrounding source bytes.
+pkg equivalent(live const *serve_inc.Live) bool uses alloc mem io:
+ if live.fn_undo.len==0: return mod_cache_check.same_tokens(live.saved_src,live.sm.ctx.files[live.file].src)
+ if live.fn_undo.len!=1: return false
+ sm=&live.sm
+ file=live.file
+ u=&live.fn_undo[0]
+ old=_literal(sm,&u.old,file) else return false
+ new=_literal(sm,&sm.fns[u.fid],file) else return false
+ a=&sm.ctx.exprs[old]
+ b=&sm.ctx.exprs[new]
+ if a.s.len!=b.s.len||a.s==b.s||a.line!=b.line||a.col!=b.col||a.line==0||a.col==0: return false
+ x=live.saved_src
+ y=sm.ctx.files[file].src
+ if x.len!=y.len: return false
+ use lines=sigs.build_lines(x)
+ if a.line>lines.nlines: return false
+ begin=lines.offs[a.line-1]+a.col
+ end=begin+a.s.len
+ if end>=x.len||x[begin-1]!='"'||x[end]!='"': return false
+ x[..begin]==y[..begin]&&x[end..]==y[end..]&&x[begin..end]==a.s&&y[begin..end]==b.s
+
+// Compare every byte outside the checked sites. Multiple changes must
+// be same-width integer tokens with distinct parser and checker matches.
+_token(x,y str,edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+ use ctx=ctx_new()
+ ctx.quiet=true
+ ctx.files.push(File{src=x})
+ ctx.files.push(File{src=y})
+ use before=lex.lex_vec(&ctx,0,x)
+ use after=lex.lex_vec(&ctx,1,y)
+ if ctx.errs!=0||before.len!=after.len: return false
+ left,covered,matched=(0,0,0)
+ for i,a in before:
+  b=&after[i]
+  if a.start!=b.start||a.line!=b.line||a.col!=b.col: return false
+  p=a.start
+  u,v=(p+a.len,p+b.len)
+  if u>x.len||v>y.len: return false
+  pos=(a.line<<32)|a.col
+  at=!edits.text.noted&&edits.positions.has(pos)
+  if x[p..u]==y[p..v]:
+   if at: left=a.line
+   continue
+  if p<covered||x[covered..p]!=y[covered..p]: return false
+  if a.kind==tok.TK_INT&&b.kind==tok.TK_INT:
+   idx=edits.positions.get(pos) else return false
+   site=&edits.sites[idx]
+   if a.ival!=site.before||b.ival!=site.after: return false
+   if edits.sites.len==1: return x[u..]==y[v..]
+   if u!=v: return false
+   covered=u
+   matched++
+   continue
+  if x[u..]!=y[v..]: return false
+  if edits.text.noted:
+   if a.kind!=tok.TK_IDENT||b.kind!=tok.TK_IDENT||a.len!=b.len||pos!=edits.text.pos: return false
+   return x[p..u]==edits.text.before.as_str()&&y[p..v]==edits.text.after.as_str()
+  if edits.sites.len!=1: return false
+  site=&edits.sites[0]
+  // Binary nodes identify the left operand. Require that position on
+  // this line before the exact operator spellings matched by the checker.
+  if left==0||left!=a.line||a.len!=b.len: return false
+  if site.before<BO_EQ||site.before>BO_MUL||site.after<BO_EQ||site.after>BO_MUL: return false
+  if (site.before<=BO_GE)!=(site.after<=BO_GE): return false
+  return x[p..u]==binary_op(site.before)&&y[p..v]==binary_op(site.after)
+ matched>0&&matched==edits.sites.len&&x[covered..]==y[covered..]
+
+pkg scalar(live const *serve_inc.Live,edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+ if live.fn_undo.len!=1: return false
+ // A checked name change must stand alone. Resized string literals
+ // cannot qualify, even if the changed text resembles an identifier.
+ if edits.text.noted:
+  if !edits.text.seen||edits.matched!=0||edits.sites.len!=0: return false
+  if edits.text.before.as_str().len!=edits.text.after.as_str().len: return false
+ elif edits.matched==0||edits.matched!=edits.sites.len: return false
+ sm=&live.sm
+ f=&sm.fns[live.fn_undo[0].fid]
+ if f.file!=live.file||f.module!=live.file||f.decl==0||f.intrinsic!=.ordinary: return false
+ d=&sm.ctx.fndecls[(f.decl as uint)-1]
+ if d.file!=live.file||d.tp_n!=0||d.rtp_n!=0||d.reflect_sites!=0: return false
+ _token(live.saved_src,sm.ctx.files[live.file].src,edits)
+
+// The typed scalar comparison excludes calls, contracts, sequence accesses,
+// division and remainder. The verifier's scheduling scan therefore cannot
+// observe a change. Exclude synthesized bodies other than type-derived equality.
+_unseen(g const *XGen,r const *reach.Reach,seen str) bool:
+ p=&g.sm.reach_state.parts
+ n=g.sm.reach_state.origin.functions
+ if p.scalar==0||p.scalar>n||seen.len!=g.sm.fns.len||n>seen.len: return false
+ if seen[p.scalar-1]!=0: return false
+ for fid in n..seen.len:
+  if r.fn_live[fid]&&(fid<p.eq_start||fid>=p.eq_end): return false
+ true
+
+pkg fresh(g *XGen,r *reach.Reach) uses alloc:
+ if !g.unchecked&&(bk_util.has_seq_idx(g.sm)||(g.release&&verify_contract.has_any_con(g.sm,&r.fn_live))):
+  verify.compute_elidable_ex(g.sm.ctx,g.sm,&r.fn_live,false,false,&g.elid,&g.con)
+
+// Compare exact elision sites, including both per-function contract masks.
+// Aggregate counts can match even when a retained check changes functions.
+pkg encode(g const *XGen) Buf uses alloc:
+ seen=g.con.visited[..]
+ if g.elid.len>0xffffffff||g.con.req.len!=g.con.ens.len: return str.buf_new()
+ if seen.len>mod_cache_x64_plan.LIMIT-8: return str.buf_new()
+ if g.con.req.len>(mod_cache_x64_plan.LIMIT-8-seen.len)/16: return str.buf_new()
+ use w=bytes.writer_with_cap(1024)
+ w.u32_le(seen.len)
+ w.str(seen as str)
+ w.u32_le(g.con.req.len)
+ for fid,req in g.con.req:
+  w.u64_le(req)
+  w.u64_le(g.con.ens[fid])
+ for eid,on in g.elid:
+  if !on: continue
+  if g.sm.reach_state.origin.edited&&eid>=g.sm.reach_state.parts.expr_limit: return str.buf_new()
+  if w.buf.len>mod_cache_x64_plan.LIMIT-4: return str.buf_new()
+  w.u32_le(eid)
+ w.into_buf()
+
+pkg restore(g *XGen,r const *reach.Reach) bool!short uses alloc:
+ use cur=bytes.reader(g.sm.reach_state.parts.decisions())
+ n=cur.u32_le()?
+ if n!=0&&n!=g.sm.fns.len: return false
+ seen=cur.take_str(n)?
+ for b in seen: if b>1: return false
+ if g.sm.reach_state.origin.edited&&!g.sm.reach_state.parts.equal&&!_unseen(g,r,seen): return false
+ nf=cur.u32_le()?
+ // Skipped verification cannot supply either contract masks or elided sites.
+ if n==0&&(nf!=0||cur.remaining()!=0): return false
+ if nf!=0&&nf!=n: return false
+ if nf>cur.remaining()/16||cur.remaining()%4!=0: return false
+ use req=vec.with_cap<uint>(nf)
+ use ens=vec.with_cap<uint>(nf)
+ for fid..nf:
+  a=cur.u64_le()?
+  b=cur.u64_le()?
+  f=&g.sm.fns[fid]
+  if (f.req_n<64&&a>>f.req_n!=0)||(f.ens_n<64&&b>>f.ens_n!=0): return false
+  req.push(a)
+  ens.push(b)
+ // New expression IDs after a checked edit can occupy a generated
+ // expression's old slot. Accept only proofs from the checked prefix.
+ total=g.sm.ctx.exprs.len
+ bound=if g.sm.reach_state.origin.edited: g.sm.reach_state.parts.expr_limit else: total
+ if bound>total||cur.remaining()/4>bound: return false
+ use sites=vec.zeros<bool>(if cur.remaining()!=0: total else: 0)
+ next=0
+ while cur.remaining()!=0:
+  eid=cur.u32_le()?
+  if eid<next||eid>=bound: return false
+  sites[eid]=true
+  next=eid+1
+ use old_req=mem.replace(&g.con.req,req.take())
+ use old_ens=mem.replace(&g.con.ens,ens.take())
+ use old_sites=mem.replace(&g.elid,sites.take())
+ true

@@ -24,6 +24,7 @@ struct XGen:
  extern_types ffi_ty.Types
  ro Buf
  ro_map map.StrMap
+ interns mod_cache_x64_state.Events
  dyn elf_dyn.Image
  glob_off, fn_pos, fn_end, ca_off, vtbl_off Vec<uint>
  glob_sz, init_pos, init_end, rt_used, cur_fn, sret_off, self_off, sret_reg, self_reg, tcur, tmax, tpin, n_saved, n_xsaved, xsave_off, tco_pos, tco_acc_reg, inl_depth, hc_n uint
@@ -75,10 +76,9 @@ _emit_reach_fns(g *XGen,entry uint,is_test bool,mir ?*uint=none):
 _emit_reach_body(g *XGen,entry uint,is_test bool,mir ?*uint):
  if !is_test && entry >= g.sm.fns.len { set_err(g, "x86_64 entry function not found"); return }
  use r=
-  if !g.is_win&&!g.is_raw&&!is_test&&mir==none&&g.sm.reach_state.mask.fn_live.len!=0:
+  if !g.is_win&&!g.is_raw&&!is_test&&g.sm.reach_state.mask.fn_live.len!=0:
    mem.replace(&g.sm.reach_state.mask,reach.Reach{})
   else: reach.compute(g.sm,entry,is_test)
- if !g.unchecked && (bk_util.has_seq_idx(g.sm) || (g.release && verify_contract.has_any_con(g.sm, &r.fn_live))) { verify.compute_elidable_ex(g.sm.ctx, g.sm, &r.fn_live, false, false, &g.elid, &g.con) }
  goff=prof_native.counter_bytes(g.counters,g.sm.fns.len)
  for gi..g.sm.globals.len:
   if !r.glob_live[gi] { g.glob_off.push(0); continue }
@@ -96,13 +96,17 @@ _emit_reach_body(g *XGen,entry uint,is_test bool,mir ?*uint):
  raw_hdr = g.a.code.len; raw_fx = g.a.fixes.len; nf = g.sm.fns.len
  use fn_fxs = vec.with_cap<uint>(nf); use fn_fxe = vec.with_cap<uint>(nf); use tails = vec.zeros<byte>(nf)
  g.mir_checks=mir!=none&&g.compact&&!g.unchecked&&!g.debug&&!g.a.symbols
+ use parts=mod_cache_x64_chunks.open(g,&r)
  for fid..nf:
   g.fn_pos[fid] = g.a.pos(); fn_fxs.push(g.a.fixes.len)
-  if r.fn_live[fid]&&!(g.is_win&&x64_win_child.emit_stub(g,fid)): _emit_fn(g,fid)
+  if r.fn_live[fid]&&!(g.is_win&&x64_win_child.emit_stub(g,fid)):
+   if !parts.replay(g,fid,&tails[fid]): _emit_fn(g,fid)
   if g.mir_checks: mir_bridge_traps.take_sites(&g.a.fixes,fn_fxs[fid],&g.mir_sites)
   if g.a.restore_pos != 0 { tails[fid] = x64_compact.ending(&g.a, g.fn_pos[fid]); g.a.restore_pos = 0 }
+  if parts.saving: parts.save(g,fid,fn_fxs[fid],tails[fid],r.fn_live[fid])
   g.fn_end.push(g.a.pos()); fn_fxe.push(g.a.fixes.len)
   if g.err.len > 0: return
+ parts.finish(g)
  g.mir_checks=false;init_s=g.a.pos();init_fxs=g.a.fixes.len
  x64_entry.emit_init(g, &r.glob_live)
  init_e=g.a.pos();init_fxe=g.a.fixes.len;g.init_end=init_e
@@ -328,7 +332,12 @@ emit_copy_fp(g *XGen, doff, soff, n uint) uses alloc:
  while o + 2 <= n { g.a.load(RCX, RBP, 0 - ((soff - o) as int), 2); g.a.store(RBP, 0 - ((doff - o) as int), RCX, 2); o += 2 }
  while o < n { g.a.load(RCX, RBP, 0 - ((soff - o) as int), 1); g.a.store(RBP, 0 - ((doff - o) as int), RCX, 1); o++ }
 
-intern_ro(g *XGen, s str) uint uses alloc mem:
+intern_ro(g *XGen,s str) uint uses alloc mem:
+ off=_string(g,s)
+ if g.interns.active: g.interns.text(off,s)
+ off
+
+_string(g *XGen,s str) uint uses alloc mem:
  if s.len == 0: return 0
  if off = g.ro_map.get(s): return off
  off = g.ro.len; g.ro.push(s); g.ro.push_byte(0); g.ro_map.set(s, off); off

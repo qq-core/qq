@@ -206,6 +206,8 @@ build_direct(sp *Pool,sm *tys.Sema,files_sl const []str,tgt str,release,unchecke
  libs ?const []str=none,link ?const *pkg_link.Direct=none) int uses io alloc mem:
  use files = vec.with_cap<str>(files_sl.len)
  for f in files_sl: files.push(f)
+ if mir!=none&&_is_x64_lin(tgt)&&sm.reach_state.origin.stamp.valid:
+  mod_cache_reach.prepare(sp,sm,sm.main_fn,mir=true)
  if _is_web(tgt):
   use r = wasm_gen.emit_wasm_ex(sm, sm.main_fn, release, false, unchecked, true, exports, simd=simd)
   if !r.ok { io.eprint("qq: "); io.eprintln(r.err); return 1 }

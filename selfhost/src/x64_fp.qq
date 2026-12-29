@@ -38,7 +38,12 @@ emit_u64_to_fp_x(a *Asm, dbl bool, xd uint) uses alloc:
  a.patch_here(jb); a.mov_rr(RCX, RAX); a.shr_i(RAX, 1); a.and_i(RCX, 1); a.or_(RAX, RCX)
  a.cvtsi2s(dbl, xd, RAX); a.fp_bin(dbl, SSE_ADD, xd, xd); a.patch_here(jd)
 
-intern_ro_fp(g *XGen, bits, nb uint) uint uses alloc:
+intern_ro_fp(g *XGen,bits,nb uint) uint uses alloc:
+ off=_float(g,bits,nb)
+ if g.interns.active: g.interns.number(off,bits,nb)
+ off
+
+_float(g *XGen,bits,nb uint) uint uses alloc:
  for i..g.ro_f_bits.len { if g.ro_f_bits[i] == bits && g.ro_f_nb[i] == (nb as byte): return g.ro_f_off[i] }
  while (g.ro.len % nb) != 0: g.ro.push_byte(0)
  off = g.ro.len

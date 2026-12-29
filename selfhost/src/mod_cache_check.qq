@@ -3,6 +3,7 @@
 import mod_cache_codec as codec
 import mod_cache_io as disk
 import pool.*
+import std/serde
 
 _MAX_GRAPH=128<<20
 _MAX_UNIT=32<<20
@@ -21,6 +22,32 @@ pkg note_final_pass(limits *Vec<word>,replay const *Vec<byte>,all bool):
 // The index names the exact contents expected in each module slot. Mixed
 // generations, including races between writers, are cache misses.
 struct Row: source,record,blocked str,end query_cache.Counts
+
+// Keep one recheck slot for a body edit when other files changed only
+// between tokens. Preserve spelling, whitespace flags and physical sites.
+_trivia(sp *Pool,ctx const *ast.Ctx,row Row,i uint,key str,dir const *check_cache.Entry) bool uses io alloc mem:
+ use raw=disk.ModuleSlot{graph=key index=i}.read(sp,row.record,_MAX_UNIT,dir)
+ r=bytes.reader(raw.as_str())
+ n=codec.get(&r) !_: return false
+ x=r.take_str(n) !_: return false
+ same_tokens(x,ctx.files[i].src)
+
+pkg same_tokens(x,y str) bool uses io alloc mem:
+ if x.len!=y.len: return false
+ for j,c in x:
+  if c!=y[j]&&((c in '\r','\n')||(y[j] in '\r','\n')): return false
+ use scan=ast.ctx_new()
+ scan.quiet=true
+ scan.files.push(ast.File{src=x})
+ scan.files.push(ast.File{src=y})
+ use a=lex.lex_vec(&scan,0,x)
+ use b=lex.lex_vec(&scan,1,y)
+ if scan.errs!=0||a.len!=b.len: return false
+ for j,t in a:
+  if !serde.eq(&t,&b[j]): return false
+  end=t.start+t.len
+  if end>x.len||x[t.start..end]!=y[t.start..end]: return false
+ true
 
 _key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses io alloc mem:
  if image.len==0: image=disk.compiler(sp)
@@ -166,7 +193,10 @@ Checked._replay(plan const *query_cache.Plan,sp *Pool,key str,native bool) bool 
  fi=ast.NO
  for i,row in rows:
   if row.source!=_src(sp,ctx.files[i]):
-   if fi!=ast.NO||ctx.mods[i].is_std: return false
+   if ctx.mods[i].is_std: return false
+   if fi!=ast.NO:
+    if _trivia(sp,ctx,row,i,key,&dir): continue
+    if !_trivia(sp,ctx,rows[fi],fi,key,&dir): return false
    fi=i
  use changed=if fi==ast.NO: str.buf_new() else:
   disk.ModuleSlot{graph=key index=fi}.read(sp,rows[fi].record,_MAX_UNIT,&dir)

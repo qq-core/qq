@@ -7,7 +7,9 @@ import verify: ver_env_new,ver_env_put,ver_mut_ex,ver_mut_blk,ver_cmp_sg,ver_cmp
 import verify_ip: IpRet,IP_TOP,IP_CYCLE,IP_HAS_RET,IP_RET_SL,MAX_RET_RELS
 
 /// Per-function contract elision bitmasks (bit `i` set => clause `i` statically proved & trap-free pure).
-struct ConElid: req,ens Vec<uint>
+struct ConElid:
+ req,ens Vec<uint>
+ visited Vec<byte>
 
 pkg con_elid_new() ConElid uses alloc: ConElid{req=vec.new<uint>() ens=vec.new<uint>()}
 _mask_n(n uint) uint: if n>=64: ~0 else: (1 <<n) - 1
@@ -31,10 +33,12 @@ pkg has_any_con(sm *Sema,live *Vec<bool>) bool:
 struct ConState:
  req_seen,req_bad,ens_seen,ens_bad,imm_val,imm_len Vec<uint>
  has_req_edge,ens_checked,imm_done Vec<bool>
+ visited Vec<byte>
 
 pkg con_new() ConState uses alloc: ConState{}
 
 pkg con_init(c *ConState,nf uint) uses alloc:
+ c.visited.reset_zeros(nf)
  c.req_seen.grow_fill(nf,0);c.req_bad.grow_fill(nf,0)
  c.ens_seen.grow_fill(nf,0);c.ens_bad.grow_fill(nf,0)
  c.imm_val.grow_fill(nf,0);c.imm_len.grow_fill(nf,0)
@@ -434,6 +438,7 @@ pkg con_arg_pure(v *Ver,id uint) bool:
 /// Populates per-function `req`/`ens` elision bitmasks from completed verification state.
 pkg con_fill_elid(v *Ver,out *ConElid) uses alloc:
  nf=v.sm.fns.len
+ use previous=mem.replace(&out.visited,v.con.visited.take())
  out.req.clear();out.ens.clear()
  any=false
  for fid..nf:
