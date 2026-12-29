@@ -202,7 +202,6 @@ _emit_ind_call(g *XGen, ex ast.Expr, cty_id, dst uint):
  for i..ex.ival { pt = if i < cty.b: g.sm.tids[cty.a + i] else: ast.NO; slots.push(_eval_arg_slot(g, g.sm.ctx.cargs[ex.d + i].val, pt, sret_d, i + 1 >= li)) }
  _dispatch_slots(g, &slots, true, fns, 0, 0)
  x64_ext_call.finish_indirect(g,cty.kind,rt,has_sret,sret_d)
- if g.is_win&&!has_sret&&!is_cl&&g.sm.externs.len!=0: norm_reg(g,RAX,rt)
 _emit_enum_call(g *XGen, ex ast.Expr, ei ExprInfo, eid, vi, dst uint):
  en = g.sm.enums[eid]
  if !en.is_tagged { g.a.mov_ri64(RAX, vi); return }

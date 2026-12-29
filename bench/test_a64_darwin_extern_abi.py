@@ -30,6 +30,25 @@ class Case:
 
 
 CASES = (
+    # Bits above W0 may be unspecified even when W0 is already extended.
+    *(Case(
+        f"bool_result_{value}",
+        f"extern probe(n uint) bool\n\nmain() int uses mem: if probe({value}): 71 else: 72\n",
+        "__attribute__((naked)) _Bool probe(unsigned long long n)",
+        r'__asm__("and w0, w0, #1\nmovk x0, #0x8000, lsl #48\nret");',
+        f"return probe({value}) ? 71 : 72;",
+        71 if value else 72,
+    ) for value in (0, 1)),
+    Case(
+        "indirect_bool_result",
+        "extern probe() *byte\n\nmain() int uses mem:\n p=probe() as fn(uint) bool\n"
+        " (p(0) as int) | (((!p(1)) as int) << 1)\n",
+        "__attribute__((naked)) void *probe(void)",
+        r'__asm__("adr x0, 1f\nret\n1: and w0, w0, #1\nmovk x0, #0x8000, lsl #48\nret");',
+        "_Bool (*p)(unsigned long long) = (_Bool (*)(unsigned long long))probe(); "
+        "return (p(0) ? 1 : 0) | (p(1) ? 0 : 2);",
+        0,
+    ),
     Case(
         "eight_floats",
         """extern probe(a,b,c,d,e,f,g,h f64) f64
