@@ -212,6 +212,22 @@ def exercise(qq, base, ar):
     require(invalidates(126, 2) == build(126, QQ_NO_CACHE="1"),
             "an edit below pragma once must rebuild both dependent objects")
 
+    # An empty include is part of the staged graph and can change future builds.
+    optional = write("shared/optional.h", "")
+    shared.write_text('#pragma once\n#include "amount.h"\n#include "optional.h"\n')
+    empty = invalidates(126, 2)
+    require(empty == build(126, QQ_NO_CACHE="1") and invalidates(126, 0) == empty,
+            "the empty header changed the compiled image or prevented object reuse")
+    stamp = optional.stat()
+    optional.write_text("#define ADJUST 16\n")
+    os.utime(optional, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    edited = invalidates(128, 2)
+    require(edited != empty and edited == build(128, QQ_NO_CACHE="1"),
+            "a changed empty header did not invalidate both dependent objects")
+    optional.write_bytes(b"")
+    os.utime(optional, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    require(invalidates(126, 0) == empty, "restoring the empty header changed replay")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

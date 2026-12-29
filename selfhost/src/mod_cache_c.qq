@@ -114,7 +114,6 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
    return none
  start=*budget
  use raw=fs.read_limit(src,*budget) !_: return none
- if raw.len==0: return none
  *budget-=raw.len
  data=raw.as_str()
  for token in ["??","%:","\\","\0","__","asm","_Pragma","##"]:
