@@ -1,0 +1,37 @@
+import ast
+import lex
+import prs
+import chk
+
+// Calls within the SDK can reach these private definitions without a process wrapper.
+test "MirV2 C11 preserves hosted child dispatch only for the trusted SDK":
+ src=r"_terminate(process uint,code word) int uses io: -2
+_close(process uint) uses io {}
+main() int uses io:
+ _close(0)
+ _terminate(0,0)
+"
+ for sdk in ["std/_child_proc.qq","std/other.qq"]:
+  for trusted in [false,true]:
+   for hosted in [true,false]:
+    use ctx=ast.ctx_new()
+    ctx.files.push(ast.File{path="child.qq" sdk_name=sdk =src})
+    tokens=lex.lex_vec(&ctx,0,src)
+    mid=prs.parse_module(&ctx,"child",0,tokens)
+    ctx.mods[mid].is_std=trusted
+    use sm=chk.check(&ctx)
+    assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+    _check_child(&sm,trusted&&sdk=="std/_child_proc.qq",hosted)
+
+_check_child(sm *tys.Sema,trusted,hosted bool) uses alloc mem:
+ sm.freestanding=!hosted
+ drop_emit.materialize_views(sm)
+ abi=cgen_extern.records(sm)
+ count=0 as uint
+ entry=sm.main_fn
+ text=cgen.emit_with_abi(sm,abi,entry,true,false,false,strict_mir=&count)
+ assert(text.len!=0&&count==3)
+ guard=trusted&&hosted
+ assert(str.contains(text,"#define QQ_WIN_CHILD 1")==guard)
+ assert(str.contains(text,"#ifdef QQ_WIN_CHILD\nreturn qq_win_child_terminate(qqv_0,qqv_1)")==guard)
+ assert(str.contains(text,"#ifdef QQ_WIN_CHILD\nqq_win_child_close(qqv_0)")==guard)

@@ -12,6 +12,7 @@ pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
  for fid,live in r.fn_live:
   if !live: continue
   emit_fn_header(g,fid)
+  if !g.sm.freestanding: cgen_win_child.emit_guard(g,fid)
   use body=ir.Mir{}
   use layouts=Storage{}
   if !mirv2_bridge.lower_body(g.sm,fid,&table,&body,&layouts): return false
