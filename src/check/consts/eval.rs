@@ -1,6 +1,14 @@
 use super::*;
 use crate::check::fx::FxMap;
 
+fn const_truthy(value: ConstVal) -> Option<bool> {
+    match value {
+        ConstVal::Int(v) => Some(v != 0),
+        ConstVal::Float(v) => Some(v != 0.0),
+        ConstVal::Str(_) => None,
+    }
+}
+
 impl Checker<'_> {
     pub(in crate::check) fn eval_const(
         &mut self,
@@ -55,12 +63,12 @@ impl Checker<'_> {
                     ));
                 }
                 if args.len() == 2 && n == "umulh" && args[0].name.is_none() && args[1].name.is_none() {
-                    let (ConstVal::Int(a), at, _, _) =
+                    let (ConstVal::Int(a), at, ae, _) =
                         self.eval_const_as(arena, mi, args[0].value, report, None, subst)?
                     else {
                         return None;
                     };
-                    let (ConstVal::Int(b), bt, _, _) =
+                    let (ConstVal::Int(b), bt, be, _) =
                         self.eval_const_as(arena, mi, args[1].value, report, None, subst)?
                     else {
                         return None;
@@ -70,6 +78,9 @@ impl Checker<'_> {
                         && self.types.is_int(bt)
                         && !self.types.is_signed(bt)
                     {
+                        if ae.is_some_and(|e| e.ovf) || be.is_some_and(|e| e.ovf) {
+                            return self.const_overflow(span, report, false);
+                        }
                         let hi = ((u128::from(a as u64) * u128::from(b as u64)) >> 64) as u64;
                         return Some((ConstVal::Int(i128::from(hi)), self.types.u64_, None, false));
                     }
@@ -77,10 +88,14 @@ impl Checker<'_> {
                 None
             }
             Expr::Cast { ty, inner } => {
-                let (cv, it, _, _) = self.eval_const_as(arena, mi, *inner, report, None, subst)?;
+                let (cv, it, ex, _) = self.eval_const_as(arena, mi, *inner, report, None, subst)?;
                 let tt = self.resolve_type_impl(arena, mi, ty, span, subst, report);
                 if tt == self.types.error {
                     return None;
+                }
+                // An explicit integer cast needs only the retained low bits.
+                if !self.types.is_int(tt) && ex.is_some_and(|e| e.ovf) {
+                    return self.const_overflow(span, report, false);
                 }
                 if matches!(cv, ConstVal::Str(_)) || tt == self.types.str_ {
                     if it == self.types.str_ && tt == self.types.str_ {
@@ -110,6 +125,9 @@ impl Checker<'_> {
                 if !self.check_const_unary(*op, ty, span, report) {
                     return None;
                 }
+                if *op != UnOp::Neg && ex.is_some_and(|e| e.ovf) {
+                    return self.const_overflow(span, report, false);
+                }
                 if let (Some(t), UnOp::Neg, Some(e)) = (float, op, ex)
                     && e.fits_float(t == self.types.f32_)
                 {
@@ -130,17 +148,16 @@ impl Checker<'_> {
                     (UnOp::BitNot, ConstVal::Int(v), _) => {
                         Some((self.cast_const(ConstVal::Int(!v), ty), ty, None, false))
                     }
-                    (UnOp::Not, ConstVal::Int(v), _) => {
-                        Some((ConstVal::Int(i128::from(v == 0)), self.types.bool_, None, false))
-                    }
-                    (UnOp::Not, ConstVal::Float(v), _) => {
-                        Some((ConstVal::Int(i128::from(v == 0.0)), self.types.bool_, None, false))
+                    (UnOp::Not, v, _) => {
+                        Some((ConstVal::Int(i128::from(!const_truthy(v)?)), self.types.bool_, None, false))
                     }
                     _ => None,
                 }
             }
             Expr::Binary { op, lhs, rhs } => {
-                let hint = if op.is_cmp() || matches!(op, BinOp::LogAnd | BinOp::LogOr) { None } else { float };
+                let logical = matches!(op, BinOp::LogAnd | BinOp::LogOr);
+                let cmp = op.is_cmp();
+                let hint = if cmp || logical { None } else { float };
                 let left @ (lv, lt, le, _) = self.eval_const_as(arena, mi, *lhs, report, hint, subst)?;
                 let right @ (rv, rt, re, _) = self.eval_const_as(arena, mi, *rhs, report, hint, subst)?;
                 if matches!(lv, ConstVal::Str(_)) || matches!(rv, ConstVal::Str(_)) {
@@ -156,17 +173,30 @@ impl Checker<'_> {
                     }
                     return None;
                 }
-                if self.types.is_float(lt)
-                    || self.types.is_float(rt)
-                    || (hint.is_some() && le.is_some() && re.is_some())
+                if !logical
+                    && (self.types.is_float(lt) || self.types.is_float(rt)
+                        || (hint.is_some() && le.is_some() && re.is_some()))
                 {
                     return self.fold_float(arena, (*lhs, left), (*rhs, right), *op, hint, report);
                 }
-                if !self.check_const_bin(*op, lt, rt, span, report) {
+                let both_typed = le.is_none() && re.is_none();
+                if !logical && !self.check_const_bin(*op, lt, rt, span, both_typed, report) {
                     return None;
                 }
+                let keeps_exact = le.is_some() && re.is_some() && !cmp && !logical;
+                // Division and right shift can move discarded high bits into the result.
+                if (!keeps_exact || matches!(op, BinOp::Div | BinOp::Rem | BinOp::Shr))
+                    && (le.is_some_and(|e| e.ovf) || re.is_some_and(|e| e.ovf))
+                {
+                    return self.const_overflow(span, report, cmp);
+                }
+                if logical {
+                    let (a, b) = (const_truthy(lv)?, const_truthy(rv)?);
+                    let value = if *op == BinOp::LogAnd { a && b } else { a || b };
+                    return Some((ConstVal::Int(i128::from(value)), self.types.bool_, None, false));
+                }
                 if let (Some(a), Some(b)) = (le, re) {
-                    return self.eval_exact_bin(*op, a, b, lt, rt, span, report);
+                    return self.eval_exact_bin(*op, a, b, lt, rt);
                 }
                 let ty = if matches!(op, BinOp::Shl | BinOp::Shr) {
                     lt
@@ -181,6 +211,37 @@ impl Checker<'_> {
             }
             _ => None,
         }
+    }
+
+    fn const_overflow(&mut self, span: Span, report: bool, comparison: bool) -> Option<EvalRes> {
+        if report {
+            let msg = if comparison { "integer constant overflow in comparison" } else { "integer constant overflow in operand" };
+            self.diags.error("E116", span, msg);
+        }
+        None
+    }
+
+    fn check_const_bin(&mut self, op: BinOp, lt: TyId, rt: TyId, span: Span, both_typed: bool, report: bool) -> bool {
+        if op.is_cmp() {
+            if lt == rt { return true; }
+            if self.types.is_int(lt) && self.types.is_int(rt) {
+                return !both_typed || self.check_cmp_signs(lt, rt, span, report);
+            }
+            if report { self.diags.error("E116", span, "comparison requires compatible scalar values"); }
+            return false;
+        }
+        if self.types.is_int(lt) {
+            if self.types.is_int(rt) { return true; }
+            if matches!(op, BinOp::Shl | BinOp::Shr) {
+                self.integer_rhs(lt, rt, span, report, "shift count");
+                return false;
+            }
+        }
+        if matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) && lt == self.types.bool_ && rt == self.types.bool_ {
+            return true;
+        }
+        if report { self.diags.error("E116", span, "arithmetic and bitwise operators require numeric operands"); }
+        false
     }
 
     pub(in crate::check) fn lookup_const_mod(
@@ -333,24 +394,8 @@ impl Checker<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn eval_exact_bin(
-        &mut self,
-        op: BinOp,
-        a: ExactInt,
-        b: ExactInt,
-        lt: TyId,
-        rt: TyId,
-        span: Span,
-        report: bool,
-    ) -> Option<EvalRes> {
+    fn eval_exact_bin(&self, op: BinOp, a: ExactInt, b: ExactInt, lt: TyId, rt: TyId) -> Option<EvalRes> {
         if op.is_cmp() {
-            if a.ovf || b.ovf {
-                if report {
-                    self.diags.error("E116", span, "integer constant overflow in comparison");
-                }
-                return None;
-            }
             let ord = ExactInt::cmp_ord(a, b);
             let r = match op {
                 BinOp::Eq => ord.is_eq(),
@@ -362,15 +407,6 @@ impl Checker<'_> {
                 _ => false,
             };
             return Some((ConstVal::Int(i128::from(r)), self.types.bool_, None, false));
-        }
-        if matches!(op, BinOp::LogAnd | BinOp::LogOr) {
-            let (az, bz) = (a.mag != 0 || a.ovf, b.mag != 0 || b.ovf);
-            return Some((
-                ConstVal::Int(i128::from(if op == BinOp::LogAnd { az && bz } else { az || bz })),
-                self.types.bool_,
-                None,
-                false,
-            ));
         }
         if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) {
             let ex = match op {

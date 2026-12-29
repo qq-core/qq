@@ -204,9 +204,9 @@ impl Checker<'_> {
             let span = arena.get_expr(id).1;
             optional |= self.types.is_opt(vt);
             if !member {
-                if let Some(p) = previous { self.check_cmp_signs(ctx, p, vt, span); }
+                if ctx.report && let Some(p) = previous { self.check_cmp_signs(p, vt, span, true); }
                 previous = Some(vt);
-            } else if !both { self.check_cmp_signs(ctx, ty, vt, span); }
+            } else if ctx.report && !both { self.check_cmp_signs(ty, vt, span, true); }
             if id != skip && !optional { byte_chain |= self.check_cmp_pair(ctx, ty, vt, span, member, None); }
         }
         if ctx.report && (optional || byte_chain) {
@@ -267,12 +267,13 @@ impl Checker<'_> {
         }
     }
 
-    fn check_cmp_signs(&mut self, ctx: &FnCtx, lt: TyId, rt: TyId, span: Span) {
-        if ctx.report && self.types.is_int(lt) && self.types.is_int(rt)
-            && !self.types.can_widen(lt, rt) && !self.types.can_widen(rt, lt)
-        {
+    pub(super) fn check_cmp_signs(&mut self, lt: TyId, rt: TyId, span: Span, report: bool) -> bool {
+        if !self.types.is_int(lt) || !self.types.is_int(rt)
+            || self.types.can_widen(lt, rt) || self.types.can_widen(rt, lt) { return true; }
+        if report {
             self.diags.error("E116", span, format!("cannot compare signed and unsigned integers '{}' and '{}'", self.types.display(lt), self.types.display(rt)));
         }
+        false
     }
 
     // Let more specific operand, pointer, float or mutation errors win.
@@ -382,7 +383,7 @@ impl Checker<'_> {
         }
         let join = (op == BinOp::Add).then_some((arena, lhs, rhs));
         if is_cmp {
-            self.check_cmp_signs(ctx, lt, rt, span);
+            if ctx.report { self.check_cmp_signs(lt, rt, span, true); }
             self.types.bool_
         } else if matches!(op, BinOp::Shl | BinOp::Shr) {
             if !self.check_operands(ctx, &[lt], span, before, false) { return self.types.error; }
@@ -396,16 +397,6 @@ impl Checker<'_> {
     // Match the arithmetic precision of the checked expression at every node.
     pub(super) fn fold_float(&mut self, arena: &Arena, l: (ExprId, EvalRes), r: (ExprId, EvalRes),
                              op: BinOp, hint: Option<TyId>, report: bool) -> Option<EvalRes> {
-        if matches!(op, BinOp::LogAnd | BinOp::LogOr) {
-            let truthy = |(v, _, exact, _): EvalRes| match v {
-                ConstVal::Int(v) => Some(v != 0 || exact.is_some_and(|n| n.mag != 0 || n.ovf)),
-                ConstVal::Float(v) => Some(v != 0.0),
-                ConstVal::Str(_) => None,
-            };
-            let (a, b) = (truthy(l.1)?, truthy(r.1)?);
-            let value = if op == BinOp::LogAnd { a && b } else { a || b };
-            return Some((ConstVal::Int(i128::from(value)), self.types.bool_, None, false));
-        }
         let mut ty = None;
         for (_, (_, t, _, uf)) in [l, r] {
             if self.types.is_float(t) && !uf { ty = Some(ty.map_or(t, |prev| self.unify_ty(prev, t))); }
@@ -452,29 +443,6 @@ impl Checker<'_> {
         false
     }
 
-    pub(super) fn check_const_bin(&mut self, op: BinOp, lt: TyId, rt: TyId, span: Span, report: bool) -> bool {
-        if matches!(op, BinOp::LogAnd | BinOp::LogOr) { return true; }
-        if op.is_cmp() {
-            if lt == rt || (self.types.is_int(lt) && self.types.is_int(rt)) { return true; }
-            if report { self.diags.error("E116", span, "comparison requires compatible scalar values"); }
-            return false;
-        }
-        if matches!(op, BinOp::Shl | BinOp::Shr) {
-            if !self.types.is_int(lt) {
-                if report { self.diags.error("E116", span, "arithmetic and bitwise operators require numeric operands"); }
-                return false;
-            }
-            if !self.types.is_int(rt) { self.integer_rhs(lt, rt, span, report, "shift count"); return false; }
-            return true;
-        }
-        if matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) && lt == self.types.bool_ && rt == self.types.bool_ {
-            return true;
-        }
-        if self.types.is_int(lt) && self.types.is_int(rt) { return true; }
-        if report { self.diags.error("E116", span, "arithmetic and bitwise operators require numeric operands"); }
-        false
-    }
-
     pub(super) fn eval_const_bin(&self, op: BinOp, lv: ConstVal, rv: ConstVal, ty: TyId) -> Option<(ConstVal, TyId)> {
         match (lv, rv) {
             (ConstVal::Int(a), ConstVal::Int(b)) => {
@@ -486,11 +454,9 @@ impl Checker<'_> {
                     BinOp::Eq => i128::from(a == b), BinOp::Ne => i128::from(a != b),
                     BinOp::Lt => i128::from(a < b), BinOp::Le => i128::from(a <= b),
                     BinOp::Gt => i128::from(a > b), BinOp::Ge => i128::from(a >= b),
-                    BinOp::LogAnd => i128::from(a != 0 && b != 0), BinOp::LogOr => i128::from(a != 0 || b != 0),
                     _ => return None,
                 };
-                let t = if op.is_cmp() || matches!(op, BinOp::LogAnd | BinOp::LogOr) { self.types.bool_ }
-                    else { ty };
+                let t = if op.is_cmp() { self.types.bool_ } else { ty };
                 Some((self.cast_const(ConstVal::Int(v), t), t))
             }
             _ => None,

@@ -29,6 +29,104 @@ main() uses sync alloc mem panic:
 
 CASES = [
     Case(
+        "const_integer_comparison_incompatible", "arith", "check", "err:E116",
+        """const SIGNED int = -1
+const UNSIGNED uint = 1
+const ORDER = SIGNED < UNSIGNED
+const EQUALITY = UNSIGNED == SIGNED
+""", selfhost_strict=True, min_count=2, must_contain=(
+            "cannot compare signed and unsigned integers 'int' and 'uint'",
+            "cannot compare signed and unsigned integers 'uint' and 'int'",
+        ),
+    ),
+    Case(
+        "const_integer_comparison_widening_and_literals", "arith", "run", "pass",
+        """const SIGNED i16 = -1
+const UNSIGNED u8 = 255
+const YES = SIGNED < UNSIGNED && UNSIGNED > SIGNED
+const ALSO = SIGNED < 0 && UNSIGNED > 0 && (4 as uint) == 4
+const NEG = -1
+const BOTH = NEG < UNSIGNED && UNSIGNED > -1
+const LIMIT = 256
+const WIDE = UNSIGNED < LIMIT && LIMIT > UNSIGNED
+main() uses panic: assert(YES && ALSO && BOTH && WIDE)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
+        "const_integer_comparison_exact_overflow", "arith", "check", "err:E116",
+        """const BAD = (18446744073709551615 + 1) > (0 as uint)
+""", selfhost_strict=True, must_contain=("integer constant overflow in comparison",),
+    ),
+    Case(
+        "const_integer_overflow_operands", "arith", "check", "err:E116",
+        """const MAX uint = 0xffffffffffffffff
+OVER = 0xffffffffffffffff + 1
+STICKY = OVER * 0
+const CAST_FLOAT = (-OVER) as f64
+const CAST_BOOL = OVER as bool
+const COMPLEMENT = ~OVER
+const NOT = !OVER
+const AND = OVER && 1
+const OR = 0.0 || STICKY
+const ADD = OVER + MAX
+const DIVIDE = MAX / OVER
+const SHIFT_VALUE = OVER << MAX
+const SHIFT_COUNT = MAX >> OVER
+const HIGH_LEFT = umulh(OVER, 1)
+const HIGH_RIGHT = umulh(1, OVER)
+""", selfhost_strict=True, min_count=12, must_contain=("integer constant overflow in operand",),
+    ),
+    Case(
+        "const_integer_overflow_aggregate_operands", "arith", "check", "err:E116",
+        """OVER = 0xffffffffffffffff + 1
+struct Bad: data byte[(OVER >> 1) as byte]
+const BAD byte[1] = [~OVER as byte]
+""", selfhost_strict=True, min_count=2, must_contain=("integer constant overflow in operand",),
+    ),
+    Case(
+        "const_integer_overflow_invalid_builtin_peer", "arith", "check", "err:E124",
+        """OVER = 0xffffffffffffffff + 1
+const BAD_FLOAT = umulh(OVER, 1.0)
+const BAD_STRING = umulh("text", OVER)
+""", selfhost_strict=True, min_count=2,
+    ),
+    Case(
+        "const_integer_overflow_discards_needed_bits", "arith", "check", "err:E116",
+        """const OVER = 0xffffffffffffffff + 2
+const QUOTIENT = ((OVER + 3) / 3) as byte
+const REMAINDER = (7 % OVER) as byte
+const RIGHT = (OVER >> 1) as byte
+""", selfhost_strict=True, min_count=3, must_contain=("integer constant overflow in operand",),
+    ),
+    Case(
+        "const_integer_explicit_truncation", "arith", "run", "pass",
+        """const FORWARD = OVER
+const OVER = 0xffffffffffffffff + 2
+const ALIAS = FORWARD as byte
+const NESTED = ((OVER + 7) * 3 - 4) as byte
+const SIGNED = (-OVER - 130) as i8
+const LEFT = ((OVER << 4) | 7) as byte
+const QUOTIENT = (OVER as uint) / 2
+main() uses panic:
+ assert(ALIAS == 1 && NESTED == 20 && SIGNED == 125)
+ assert(LEFT == 23 && QUOTIENT == 0)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
+        "const_integer_materialization_controls", "arith", "run", "pass",
+        """const MAX uint = 0xffffffffffffffff
+const WRAPPED = MAX + 1
+const NARROW byte = (255 + 1) as byte
+const HIGH = umulh(MAX, 2)
+const MIXED = (MAX >> 63) + 1
+const TRUTH = !(-0.0) && -1 && 1.0 && !(0.0 || 0)
+const HALF f64 = 1 / 2
+main() uses panic:
+ assert(WRAPPED == 0 && NARROW == 0 && HIGH == 1 && MIXED == 2)
+ assert(TRUTH && HALF == 0.5)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
         "postcondition_result_slot", "temporal", "run", "pass",
         """struct Pair: a,b uint
 bump(x *uint) bool:

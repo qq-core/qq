@@ -322,7 +322,7 @@ comparisons(fc *FnCtx,e Expr) uint uses io alloc mem:
   prev=v
   if !fc.report || (left==v && v==t && T_BOOL<=t<=T_F64): continue
   x=ctx.exprs[id]
-  if !both: safety_util.check_mixed_cmp(fc.sm,left,v,x.file,x.line,x.col,true)
+  if !both: _=safety_util.check_mixed_cmp(fc.sm,left,v,x.file,x.line,x.col,true)
   if id==skip: continue
   optional=optional || fc.sm.is_opt(v)
   if !optional && _cmp_pair(fc,t,v,x,member): byte_chain=true
@@ -333,6 +333,22 @@ comparisons(fc *FnCtx,e Expr) uint uses io alloc mem:
    else: "split chained byte comparisons with '&&'. For ordering, compare each 'str.cmp(a, b)' result with 0"
   err_code(ctx,"E116",x.file,x.line,x.col,msg)
  T_BOOL
+
+pkg check_const_bin(sm *Sema,op,lt,rt,eid uint,both_typed,rep bool) bool uses alloc mem io:
+ ex=sm.ctx.exprs[eid]
+ if is_cmp(op):
+  if lt==rt: return true
+  if sm.is_int(lt)&&sm.is_int(rt): return !both_typed||safety_util.check_mixed_cmp(sm,lt,rt,ex.file,ex.line,ex.col,rep)
+  if rep: err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"comparison requires compatible scalar values")
+  return false
+ if sm.is_int(lt):
+  if sm.is_int(rt): return true
+  if op in BO_SHL,BO_SHR:
+   _=integer_rhs(sm,lt,rt,ex.file,ex.line,ex.col,rep)
+   return false
+ if (op in BO_AND,BO_OR,BO_XOR)&&lt==T_BOOL&&rt==T_BOOL: return true
+ if rep: err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"arithmetic and bitwise operators require numeric operands")
+ false
 
 _valid_operand(sm *Sema, ty uint, logical bool) bool:
  if ty == NO: return true
@@ -408,14 +424,39 @@ binary(fc *FnCtx, ex Expr, ein,peer uint) uint uses io alloc mem:
  else: _float_pair(fc,lt,rt,ex)
  if fc.report && ((BO_OR<=op<=BO_SHR)||op==BO_REM) && (fc.sm.is_float(lt)||fc.sm.is_float(rt)):
   err_code(fc.sm.ctx,"E116",ex.file,ex.line,ex.col,"invalid binary operator on float")
- if ic { safety_util.check_mixed_cmp(fc.sm, lt, rt, ex.file, ex.line, ex.col, fc.report); return T_BOOL }
+ if ic:
+  if fc.report: _=safety_util.check_mixed_cmp(fc.sm,lt,rt,ex.file,ex.line,ex.col,true)
+  return T_BOOL
  if shift:
   if invalid_operands(fc, before, ex.file, ex.line, ex.col, lt): return T_ERR
   return integer_rhs(fc.sm,lt,rt,ex.file,ex.line,ex.col,fc.report && fc.sm.ctx.errs==before)
  if invalid_operands(fc,before,ex.file,ex.line,ex.col,lt,rt,lhs=(if op==BO_ADD: ex.b else: NO),rhs=ex.c): return T_ERR
  if fc.sm.can_widen(lt,rt): rt else: lt
 
-_operand(sm *Sema,id uint,v consts.CVal,ty uint,rep bool) ?uint uses alloc mem io:
+// Numeric folding never needs the borrowed spelling of a literal.
+pkg struct Operand: ty,val,mag uint,ok,is_fl,untyped,is_neg,ovf bool
+
+pkg operand(v consts.CVal) Operand:
+ Operand{ty=v.ty val=v.val mag=v.mag ok=v.ok is_fl=v.is_fl untyped=v.untyped is_neg=v.is_neg ovf=v.ovf}
+
+_exact_parts(v Operand,signed bool) (uint,bool):
+ if v.untyped: return (v.mag,v.is_neg)
+ neg=signed&&(v.val as int) < 0
+ ((if neg: 0 - v.val else: v.val),neg)
+
+pkg compare_exact(op uint,a,b Operand,sa,sb bool) uint:
+ am,an=_exact_parts(a,sa)
+ bm,bn=_exact_parts(b,sb)
+ eq=an==bn&&am==bm
+ lt=if an!=bn: an elif an: am > bm else: am < bm
+ (match op {BO_EQ: eq,BO_NE: !eq,BO_LT: lt,BO_LE: lt||eq,BO_GT: !lt&&!eq,BO_GE: !lt,_: false}) as uint
+
+pkg truthy(cv Operand) bool:
+ if !cv.is_fl: return cv.val!=0
+ sign=if cv.ty==T_F32: 31 else: 63
+ cv.val & ((1 <<sign) - 1)!=0
+
+_float_operand(sm *Sema,id uint,v Operand,ty uint,rep bool) ?uint uses alloc mem io:
  if v.is_fl: return interp_expr.eval_cast_scalar(sm,v.val,v.ty,ty)
  if v.untyped && !v.ovf && fits_float(v.mag,ty): return float_bits(sm,v.mag,v.is_neg,ty)
  if rep:
@@ -423,19 +464,16 @@ _operand(sm *Sema,id uint,v consts.CVal,ty uint,rep bool) ?uint uses alloc mem i
   err_code(sm.ctx,"E116",e.file,e.line,e.col,"expected a float or an exactly representable integer")
  none
 
-fold(sm *Sema,e Expr,a,b consts.CVal,goal uint,rep bool) consts.CVal uses alloc mem io:
- if e.a == BO_LAND || e.a == BO_LOR:
-  az=if a.is_fl: a.val & ((1 << (sm.tys[a.ty].a - 1)) - 1) != 0 elif a.untyped: a.mag != 0 || a.ovf else: a.val != 0
-  bz=if b.is_fl: b.val & ((1 << (sm.tys[b.ty].a - 1)) - 1) != 0 elif b.untyped: b.mag != 0 || b.ovf else: b.val != 0
-  return consts.CVal{ok=true ty=T_BOOL val=if e.a==BO_LAND: (az && bz) as uint else: (az || bz) as uint}
+pkg fold(sm *Sema,eid uint,a,b Operand,goal uint,rep bool) consts.CVal uses alloc mem io:
+ e=sm.ctx.exprs[eid]
  ty=NO
  if a.is_fl && !a.untyped: ty=a.ty
  if b.is_fl && !b.untyped: ty=if ty==NO: b.ty else: sm.unify(ty,b.ty)
  cmp=is_cmp(e.a)
  ut=!cmp && ty==NO && a.untyped && b.untyped
  if ty==NO: ty=if goal==NO: T_F64 else: goal
- x=_operand(sm,e.b,a,ty,rep) else return consts.CVal{}
- y=_operand(sm,e.c,b,ty,rep) else return consts.CVal{}
+ x=_float_operand(sm,e.b,a,ty,rep) else return consts.CVal{}
+ y=_float_operand(sm,e.c,b,ty,rep) else return consts.CVal{}
  if !cmp && !(BO_ADD<=e.a<=BO_DIV):
   if rep: err_code(sm.ctx,"E116",e.file,e.line,e.col,"invalid binary operator on float")
   return consts.CVal{}

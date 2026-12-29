@@ -17,43 +17,40 @@ _exact_fits_ty(sm *Sema, mag uint, neg, ovf bool, ty uint) bool:
  t = sm.tys[ty]; t.kind == K_INT && exact_fits(mag, neg, ovf, t.a, t.flag)
 
 _exact_add(am uint, an, ao bool, bm uint, bn, bo bool) CVal:
- if ao || bo: return CVal{ok=true ty=T_I64 untyped=true ovf=true}
+ if ao||bo:
+  r=_exact_raw(am,an)+_exact_raw(bm,bn)
+  return CVal{ok=true ty=T_I64 val=r mag=r untyped=true ovf=true}
  if an == bn { s = am + bm; ov = s < am; ng = (s != 0 || ov) && an; return CVal{ok=true ty=T_I64 val=_exact_raw(s, ng) mag=s untyped=true is_neg=ng ovf=ov} }
  if am == bm: return CVal{ok=true ty=T_I64 val=0 mag=0 untyped=true}
  if am > bm { d = am - bm; return CVal{ok=true ty=T_I64 val=_exact_raw(d, an) mag=d untyped=true is_neg=an} }
  d = bm - am; CVal{ok=true ty=T_I64 val=_exact_raw(d, bn) mag=d untyped=true is_neg=bn}
 
 _exact_mul(am uint, an, ao bool, bm uint, bn, bo bool) CVal:
- if ao || bo: return CVal{ok=true ty=T_I64 untyped=true ovf=true}
+ if ao||bo:
+  r=_exact_raw(am,an) * _exact_raw(bm,bn)
+  return CVal{ok=true ty=T_I64 val=r mag=r untyped=true ovf=true}
  if am == 0 || bm == 0: return CVal{ok=true ty=T_I64 val=0 mag=0 untyped=true}
  p = am * bm; ov = umulh(am, bm) != 0; ng = an != bn
  CVal{ok=true ty=T_I64 val=_exact_raw(p, ng) mag=p untyped=true is_neg=ng ovf=ov}
 
 _exact_div_rem(am uint, an, ao bool, bm uint, bn, bo, rem bool) CVal:
- if bm == 0 && !bo: return _cbad()
- if ao || bo: return CVal{ok=true ty=T_I64 untyped=true ovf=true}
+ if ao||bo||bm==0: return _cbad()
  m = if rem: am % bm else: am / bm; ng = m != 0 && (if rem: an else: an != bn)
  CVal{ok=true ty=T_I64 val=_exact_raw(m, ng) mag=m untyped=true is_neg=ng}
 
-_exact_cmp(op, am uint, an bool, bm uint, bn bool) uint:
- if op == BO_EQ: return if an == bn && am == bm: 1 else: 0
- if op == BO_NE: return if an != bn || am != bm: 1 else: 0
- lt = if an != bn: an elif an: am > bm else: am < bm
- eq = an == bn && am == bm
- if op == BO_LT: (if lt: 1 else: 0) elif op == BO_LE: (if lt || eq: 1 else: 0) elif op == BO_GT: (if !lt && !eq: 1 else: 0) elif op == BO_GE: (if !lt: 1 else: 0) else: 0
-
-_eval_exact_bin(sm *Sema, op uint, lv, rv CVal, ex Expr, rep bool) CVal uses alloc mem io:
- if is_cmp(op):
-  if lv.ovf || rv.ovf { if rep { err_code(sm.ctx, "E116", ex.file, ex.line, ex.col, "integer constant overflow in comparison") }; return _cbad() }
-  return CVal{ok=true ty=T_BOOL val=_exact_cmp(op, lv.mag, lv.is_neg, rv.mag, rv.is_neg)}
+_eval_exact_bin(op uint,lv,rv numeric.Operand) CVal:
  if op in BO_ADD, BO_SUB, BO_MUL, BO_DIV, BO_REM:
-  res = if op == BO_ADD: _exact_add(lv.mag, lv.is_neg, lv.ovf, rv.mag, rv.is_neg, rv.ovf) elif op == BO_SUB: _exact_add(lv.mag, lv.is_neg, lv.ovf, rv.mag, rv.mag != 0 && !rv.is_neg, rv.ovf) elif op == BO_MUL: _exact_mul(lv.mag, lv.is_neg, lv.ovf, rv.mag, rv.is_neg, rv.ovf) else: _exact_div_rem(lv.mag, lv.is_neg, lv.ovf, rv.mag, rv.is_neg, rv.ovf, op == BO_REM)
+  res=match op:
+   BO_ADD: _exact_add(lv.mag,lv.is_neg,lv.ovf,rv.mag,rv.is_neg,rv.ovf)
+   BO_SUB: _exact_add(lv.mag,lv.is_neg,lv.ovf,rv.mag,rv.mag!=0&&!rv.is_neg,rv.ovf)
+   BO_MUL: _exact_mul(lv.mag,lv.is_neg,lv.ovf,rv.mag,rv.is_neg,rv.ovf)
+   _: _exact_div_rem(lv.mag,lv.is_neg,lv.ovf,rv.mag,rv.is_neg,rv.ovf,op==BO_REM)
   if res.ok && !res.is_neg && lv.ty != T_I64 && rv.ty != T_I64: res.ty = T_U64
   return res
  if !lv.is_neg && !rv.is_neg && !lv.ovf && !rv.ovf && lv.ty != T_I64 && rv.ty != T_I64:
-  r = eval_int_op(sm, op, lv.mag, rv.mag, T_U64)
+  r=int_eval.word(op,lv.mag,rv.mag,false)
   return CVal{ok=true ty=T_U64 val=r mag=r untyped=true}
- r = eval_int_op(sm, op, lv.val, rv.val, T_I64)
+ r=int_eval.word(op,lv.val,rv.val,true)
  ng = (r as int) < 0; m = if ng: 0 - r else: r
  CVal{ok=true ty=T_I64 val=r mag=m untyped=true is_neg=ng ovf=lv.ovf || rv.ovf}
 
@@ -157,30 +154,18 @@ _cast_const(sm *Sema, cv CVal, ty uint) CVal:
    txt = join_su(&sm.ctx.sp, if neg: "-" else: "", if neg: 0 - cv.val else: cv.val, ".0")
  CVal{ok=true ty=ty val=v ftxt=txt is_fl=sm.is_float(ty)}
 
-_check_const_unary(sm *Sema,op,ty,fi,ln,col uint,rep bool) bool uses alloc mem io:
- if (op==UO_NOT&&ty!=T_STR)||(op==UO_BNOT&&sm.is_int(ty)): return true
- if op==UO_NEG&&(sm.is_int(ty)||sm.is_float(ty)): return true
- if rep:
-  msg="arithmetic and bitwise operators require numeric operands"
-  if op==UO_NOT: msg="logical operators require scalar operands"
-  elif op==UO_BNOT&&sm.is_float(ty): msg="invalid bitwise operator on float"
-  err_code(sm.ctx,"E116",fi,ln,col,msg)
- false
+_unary_error(sm *Sema,op,ty uint) str:
+ if op==UO_NOT: return if ty==T_STR: "logical operators require scalar operands" else: ""
+ if op==UO_BNOT&&sm.is_float(ty): return "invalid bitwise operator on float"
+ if (op==UO_BNOT&&sm.is_int(ty))||(op==UO_NEG&&(sm.is_int(ty)||sm.is_float(ty))): return ""
+ "arithmetic and bitwise operators require numeric operands"
 
-_check_const_bin(sm *Sema, op, lt, rt uint, ex Expr, rep bool) bool uses alloc mem io:
- if op == BO_LAND || op == BO_LOR: return true
- if is_cmp(op):
-  if lt == rt || (sm.is_int(lt) && sm.is_int(rt)): return true
-  if rep: err_code(sm.ctx, "E116", ex.file, ex.line, ex.col, "comparison requires compatible scalar values")
-  return false
- if op in BO_SHL, BO_SHR:
-  if !sm.is_int(lt) { if rep { err_code(sm.ctx, "E116", ex.file, ex.line, ex.col, "arithmetic and bitwise operators require numeric operands") }; return false }
-  if !sm.is_int(rt) { _ = numeric.integer_rhs(sm, lt, rt, ex.file, ex.line, ex.col, rep); return false }
-  return true
- if (op in BO_AND, BO_OR, BO_XOR) && lt == T_BOOL && rt == T_BOOL: return true
- if sm.is_int(lt) && sm.is_int(rt): return true
- if rep: err_code(sm.ctx, "E116", ex.file, ex.line, ex.col, "arithmetic and bitwise operators require numeric operands")
- false
+_const_overflow(sm *Sema,eid uint,rep bool,comparison bool=false) CVal uses alloc mem io:
+ if rep:
+  ex=sm.ctx.exprs[eid]
+  msg=if comparison: "integer constant overflow in comparison" else: "integer constant overflow in operand"
+  err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,msg)
+ _cbad()
 
 eval_const(sm *Sema, mi,eid uint,rep bool,want uint=NO,ss uint=0,sn uint=0) CVal uses alloc mem io:
  ex = sm.ctx.exprs[eid]
@@ -206,13 +191,21 @@ eval_const(sm *Sema, mi,eid uint,rep bool,want uint=NO,ss uint=0,sn uint=0) CVal
     if t!=NO&&ffi_ty.value_type(sm,t,fi,ln,col,rep)!=T_ERR:
      return CVal{ok=true ty=T_U64 val=if size: sm.ty_size(t) else: sm.ty_align(t) ftxt="" is_fl=false}
    elif ex.ival == 2 && ce.s == "umulh" && sm.ctx.cargs[ex.d].name.len == 0 && sm.ctx.cargs[ex.d + 1].name.len == 0:
-    a = eval_const(sm, mi, sm.ctx.cargs[ex.d].val, rep, NO, ss, sn); b = eval_const(sm, mi, sm.ctx.cargs[ex.d + 1].val, rep, NO, ss, sn)
-    if a.ok && b.ok && !a.is_fl && !b.is_fl && sm.is_int(a.ty) && !sm.is_signed(a.ty) && sm.is_int(b.ty) && !sm.is_signed(b.ty):
-     return CVal{ok=true ty=T_U64 val=umulh(a.val, b.val) ftxt="" is_fl=false}
+    a=eval_const(sm,mi,sm.ctx.cargs[ex.d].val,rep,NO,ss,sn)
+    valid=a.ok&&!a.is_fl&&sm.is_int(a.ty)&&!sm.is_signed(a.ty)
+    av,overflow=(a.val,a.ovf)
+    b=eval_const(sm,mi,sm.ctx.cargs[ex.d+1].val,rep,NO,ss,sn)
+    if valid&&b.ok&&!b.is_fl&&sm.is_int(b.ty)&&!sm.is_signed(b.ty):
+     if overflow||b.ovf: return _const_overflow(sm,eid,rep)
+     return CVal{ok=true ty=T_U64 val=umulh(av,b.val)}
   return _cbad()
  if k == EK_UNARY:
   op=ex.a;fi=ex.file;ln=ex.line;col=ex.col;iv=eval_const(sm,mi,ex.b,rep,want,ss,sn)
-  if !iv.ok||!_check_const_unary(sm,op,iv.ty,fi,ln,col,rep): return _cbad()
+  if !iv.ok: return _cbad()
+  msg=_unary_error(sm,op,iv.ty)
+  if msg.len!=0:
+   if rep: err_code(sm.ctx,"E116",fi,ln,col,msg)
+   return _cbad()
   if op==UO_NEG:
    if (want==T_F32 || want==T_F64) && iv.untyped && !iv.is_fl && !iv.ovf && numeric.fits_float(iv.mag,want):
     return CVal{ok=true ty=want val=numeric.float_bits(sm,iv.mag,!iv.is_neg,want) is_fl=true}
@@ -223,44 +216,56 @@ eval_const(sm *Sema, mi,eid uint,rep bool,want uint=NO,ss uint=0,sn uint=0) CVal
     nneg = iv.mag != 0 && !iv.is_neg; nty = if nneg || iv.mag == 0: T_I64 else: T_U64
     return CVal{ok=true ty=nty val=_exact_raw(iv.mag, nneg) mag=iv.mag ftxt="" untyped=true is_neg=nneg ovf=iv.ovf}
    return CVal{ok=true ty=iv.ty val=interp_rt.norm_val(sm, 0 - iv.val, iv.ty) ftxt="" is_fl=false}
+  if iv.ovf: return _const_overflow(sm,eid,rep)
   if op==UO_BNOT: return CVal{ok=true ty=iv.ty val=interp_rt.norm_val(sm,~iv.val,iv.ty) ftxt="" is_fl=false}
-  if op==UO_NOT:
-   zero = if iv.is_fl: iv.val & ((1 << (sm.tys[iv.ty].a - 1)) - 1) == 0 else: iv.val == 0
-   return CVal{ok=true ty=T_BOOL val=if zero: 1 else: 0 ftxt="" is_fl=false}
+  if op==UO_NOT: return CVal{ok=true ty=T_BOOL val=(!numeric.truthy(numeric.operand(iv))) as uint}
  if k == EK_CAST:
   iv = eval_const(sm, mi, ex.b, rep, NO, ss, sn)
   if !iv.ok: return iv
+  ty,overflow=(iv.ty,iv.ovf)
   tt = mono.resolve_ty(sm, mi, ex.a, ss, sn, ex.file, ex.line, ex.col, rep)
   if tt == T_ERR: return _cbad()
-  if iv.ty==T_STR&&tt==T_STR: return iv
-  msg=if iv.ty==T_STR||tt==T_STR: "cannot cast to or from 'str' in constant expression"
+  // An explicit integer cast needs only the retained low bits.
+  if overflow&&!sm.is_int(tt): return _const_overflow(sm,eid,rep)
+  if ty==T_STR&&tt==T_STR: return iv
+  msg=if ty==T_STR||tt==T_STR: "cannot cast to or from 'str' in constant expression"
   elif safety_chk.const_disallowed_ty(sm,tt): "cannot cast to non-scalar type in constant expression"
-  elif iv.ty!=tt&&sm.tys[tt].kind==K_ENUM: "use a named enum variant in this constant expression"
+  elif ty!=tt&&sm.tys[tt].kind==K_ENUM: "use a named enum variant in this constant expression"
   else: ""
   if msg.len!=0 {if rep: err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,msg);return _cbad()}
   return _cast_const(sm, iv, tt)
  if k == EK_BINARY:
   op=ex.a
-  goal=if !is_cmp(op) && op != BO_LAND && op != BO_LOR && (want==T_F32 || want==T_F64): want else: NO
-  lv=eval_const(sm,mi,ex.b,rep,goal,ss,sn)
-  rv=eval_const(sm,mi,ex.c,rep,goal,ss,sn)
-  if !lv.ok || !rv.ok: return _cbad()
-  if lv.ty == T_STR || rv.ty == T_STR:
-   if lv.ty == T_STR && rv.ty == T_STR && (op == BO_EQ || op == BO_NE): return CVal{ok=true ty=T_BOOL val=if (lv.ftxt == rv.ftxt) == (op == BO_EQ): 1 else: 0}
+  logical=op in BO_LAND,BO_LOR
+  cmp=is_cmp(op)
+  goal=if !cmp&&!logical&&(want==T_F32||want==T_F64): want else: NO
+  left=eval_const(sm,mi,ex.b,rep,goal,ss,sn)
+  lv=numeric.operand(left)
+  right=eval_const(sm,mi,ex.c,rep,goal,ss,sn)
+  rv=numeric.operand(right)
+  if !lv.ok||!rv.ok: return _cbad()
+  lt,rt=(lv.ty,rv.ty)
+  if lt==T_STR||rt==T_STR:
+   if lt==T_STR&&rt==T_STR&&(op in BO_EQ,BO_NE):
+    return CVal{ok=true ty=T_BOOL val=((left.ftxt==right.ftxt)==(op==BO_EQ)) as uint}
    return _cbad()
-  if lv.is_fl || rv.is_fl || (goal!=NO && lv.untyped && rv.untyped):
-   return numeric.fold(sm,ex,lv,rv,goal,rep)
-  if !_check_const_bin(sm, op, lv.ty, rv.ty, ex, rep): return _cbad()
-  if op == BO_LAND || op == BO_LOR:
-   az = if lv.untyped: lv.mag != 0 || lv.ovf else: lv.val != 0
-   bz = if rv.untyped: rv.mag != 0 || rv.ovf else: rv.val != 0
-   return CVal{ok=true ty=T_BOOL val=if (if op == BO_LAND: az && bz else: az || bz): 1 else: 0}
-  if lv.untyped && rv.untyped: return _eval_exact_bin(sm, op, lv, rv, ex, rep)
+  lu,ru=(lv.untyped,rv.untyped)
+  if !logical&&(lv.is_fl||rv.is_fl||(goal!=NO&&lu&&ru)):
+   return numeric.fold(sm,eid,lv,rv,goal,rep)
+  if !logical&&!numeric.check_const_bin(sm,op,lt,rt,eid,!lu&&!ru,rep): return _cbad()
+  keeps_exact=lu&&ru&&!cmp&&!logical
+  // Division and right shift can move discarded high bits into the result.
+  if (lv.ovf||rv.ovf)&&(!keeps_exact||op in BO_DIV,BO_REM,BO_SHR): return _const_overflow(sm,eid,rep,cmp)
+  if logical:
+   az,bz=(numeric.truthy(lv),numeric.truthy(rv))
+   return CVal{ok=true ty=T_BOOL val=(if op==BO_LAND: az&&bz else: az||bz) as uint}
+  if keeps_exact: return _eval_exact_bin(op,lv,rv)
+  if cmp&&(lu||ru): return CVal{ok=true ty=T_BOOL val=numeric.compare_exact(op,lv,rv,sm.is_signed(lt),sm.is_signed(rt))}
   if (op == BO_DIV || op == BO_REM) && rv.val == 0: return _cbad()
-  ty=lv.ty
+  ty=lt
   if !(op in BO_SHL,BO_SHR):
-   if lv.untyped: ty=rv.ty
-   elif !rv.untyped: ty=sm.unify(lv.ty,rv.ty)
+   if lu: ty=rt
+   elif !ru: ty=sm.unify(lt,rt)
   res = eval_int_op(sm, op, lv.val, rv.val, ty)
   return CVal{ok=true ty=if is_cmp(op): T_BOOL else: ty val=res ftxt="" is_fl=false}
  _cbad()

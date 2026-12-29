@@ -45,9 +45,13 @@ impl ExactInt {
             Self { mag: v as u64, neg: false, ovf }
         }
     }
+    fn overflow(raw: u64) -> Self {
+        Self { mag: raw, neg: false, ovf: true }
+    }
+
     fn add(a: Self, b: Self) -> Self {
         if a.ovf || b.ovf {
-            return Self { mag: 0, neg: false, ovf: true };
+            return Self::overflow(a.raw().wrapping_add(b.raw()));
         }
         if a.neg == b.neg {
             let (mag, ovf) = a.mag.overflowing_add(b.mag);
@@ -62,7 +66,7 @@ impl ExactInt {
     }
     fn mul(a: Self, b: Self) -> Self {
         if a.ovf || b.ovf {
-            return Self { mag: 0, neg: false, ovf: true };
+            return Self::overflow(a.raw().wrapping_mul(b.raw()));
         }
         if a.mag == 0 || b.mag == 0 {
             return Self::u64(0);
@@ -71,11 +75,8 @@ impl ExactInt {
         Self { mag: p as u64, neg: a.neg != b.neg, ovf: p > u128::from(u64::MAX) }
     }
     fn div_rem(a: Self, b: Self, rem: bool) -> Option<Self> {
-        if b.mag == 0 && !b.ovf {
+        if a.ovf || b.ovf || b.mag == 0 {
             return None;
-        }
-        if a.ovf || b.ovf {
-            return Some(Self { mag: 0, neg: false, ovf: true });
         }
         let mag = if rem { a.mag % b.mag } else { a.mag / b.mag };
         Some(Self { mag, neg: mag != 0 && if rem { a.neg } else { a.neg != b.neg }, ovf: false })
