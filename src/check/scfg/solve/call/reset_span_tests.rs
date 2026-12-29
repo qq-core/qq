@@ -87,6 +87,7 @@ fn direct_and_descendant_reads_share_reset_references_and_legacy_fallbacks() {
         check_descendant_read(&cfg, &st, root_key(&cfg, root), span(10), true, &mut descendant);
         assert_eq!(direct, descendant);
         assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].owner, target);
         assert_eq!((direct[0].origin.line, direct[0].invalidation.line), (5, expected));
     }
 }

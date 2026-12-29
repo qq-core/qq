@@ -123,6 +123,7 @@ append_error(ctx *Ctx,i uint,sb *Buf) uses alloc mem:
  sites DisplayLoc[4]
  for j..locs.len: sites[j]=display_location(ctx,locs[j])
  _append_error_at(ctx,i,&sites,sb)
+ diag_timeline.human(ctx,i,sb)
  _append_fix(ctx,i,sb)
 
 print_error(ctx *Ctx,i uint) uses alloc mem io:

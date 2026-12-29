@@ -375,7 +375,17 @@ _failed_guard(cfg const *Scfg, k, at uint, kind byte, sp, origin, inv ScfgSpan, 
   return false
  false
 
-pkg direct_view_site(cfg const *Scfg, current_op, k uint, loan ScfgDep, kind byte, sp, origin, inv ScfgSpan, out const *Vec<ScfgDiag>) bool:
+// Grouping can discard duplicate reads. Tag only a newly emitted row.
+pkg emit_loan(out *Vec<ScfgDiag>,kind byte,fid,place,owner uint,sp,origin,inv ScfgSpan,exact bool=false) uses alloc:
+ start=out.len
+ emit_diag(out,kind,fid,place,sp,origin,inv,exact)
+ if out.len>start: out[start].owner=owner
+
+pkg emit_view(cfg const *Scfg,current,k uint,d ScfgDep,kind byte,sp,inv ScfgSpan,out *Vec<ScfgDiag>) uses alloc:
+ exact=direct_view_site(cfg,current,k,d,kind,sp,d.origin,inv,out)
+ emit_loan(out,kind,cfg.fn_id,d.place,d.target,sp,d.origin,inv,exact)
+
+direct_view_site(cfg const *Scfg,current_op,k uint,loan ScfgDep,kind byte,sp,origin,inv ScfgSpan,out const *Vec<ScfgDiag>) bool:
  if !(kind in SC_DIAG_VIEW_CLOSED,SC_DIAG_VIEW_MOVED,SC_DIAG_VIEW_MUT) || key_root_kind(k)==SC_ROOT_TEMP || current_op==0 || current_op>cfg.ops.len: return false
  if kind==SC_DIAG_VIEW_MUT && (loan.place!=k || key_root_kind(loan.target)!=SC_ROOT_LOCAL || !dep_physical(loan)): return false
  at=current_op-1; o=cfg.ops[at]
@@ -393,7 +403,8 @@ pkg view(cfg const *Scfg, d ScfgDep, sp, inv ScfgSpan, kind byte, out *Vec<ScfgD
    break
   if d.gen>=2 && d.gen-2<cfg.ops.len: mutation=_cleanup_site(cfg,cfg.ops[d.gen-2])
  start=out.len
- emit_diag(out,kind,cfg.fn_id,key,sp,at,mutation,direct_view_site(cfg,current_op,checked_place,d,kind,sp,at,mutation,out))
+ exact=direct_view_site(cfg,current_op,checked_place,d,kind,sp,at,mutation,out)
+ emit_loan(out,kind,cfg.fn_id,key,d.target,sp,at,mutation,exact)
  // The generated cursor read uses the loop header as its source location.
  if out.len>start && kind==SC_DIAG_VIEW_MUT && current_op>0 && current_op<=cfg.ops.len:
   op=cfg.ops[current_op-1]

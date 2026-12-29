@@ -156,7 +156,7 @@ _to_loc(ctx const *Ctx, sp ScfgSpan) ?SourceLoc:
 _same_span(a,b ScfgSpan) bool:
  a.file==b.file&&a.line==b.line&&a.col==b.col&&a.start==b.start&&a.end==b.end&&a.has_end==b.has_end
 
-_promote_diag(sm *Sema, d ScfgDiag, fallback SourceLoc, message str) uses alloc mem io:
+_promote_diag(sm *Sema,d ScfgDiag,fallback SourceLoc,message str,body ?const *Scfg=none) uses alloc mem io:
  primary=_to_loc(sm.ctx,d.primary)
  repeated=d.kind==SC_DIAG_ALIAS_MUT&&_same_span(d.primary,d.origin)&&_same_span(d.primary,d.invalidation)
  m=if repeated: none else: _to_loc(sm.ctx,d.invalidation)
@@ -169,7 +169,13 @@ _promote_diag(sm *Sema, d ScfgDiag, fallback SourceLoc, message str) uses alloc 
   if view.file==write.file&&write.file==read.file&&view.start<write.start&&write.start<read.start:
    text=pool.join2(&sm.ctx.sp,text,". Use the view before the mutation or borrow again afterward if the owner is still live.")
  p=primary ??fallback
- err_fix_at(sm.ctx, diag_code(d.kind), p.file, p.line, p.col, text, FX_NONE, 0, "", mutation=m, binding=b)
+ code=diag_code(d.kind)
+ if cfg=body:
+  if code in "E123","E130","E132":
+   trace=scfg_diag_timeline.collect(sm,cfg,d,p,b,m)
+   diag_timeline.report(sm.ctx,code,p,text,trace,m,b)
+   return
+ err_fix_at(sm.ctx,code,p.file,p.line,p.col,text,FX_NONE,0,"",mutation=m,binding=b)
 
 _cell_constructor(sm *Sema, fid, ty uint) bool:
  if fid>=sm.fns.len || ty>=sm.tys.len || sm.tys[ty].kind!=K_STRUCT: return false
@@ -224,7 +230,7 @@ _promote_solved(sm *Sema, cfg const *Scfg, sr const *ScfgSolveRes, fallback Sour
    pending.push(PendingCellFinding{diag=d fallback=fallback})
    continue
   message=_optional_owner_message(sm,cfg,d) ?? scfg_smoke.owner_message(sm,cfg,d)
-  _promote_diag(sm,d,fallback,message)
+  _promote_diag(sm,d,fallback,message,cfg)
   if site.callee!=NO && sr.converged && d.primary.line!=0 && d.primary.file<sm.ctx.files.len && !safety_util.has_u(reported,site.callee):
    reported.push(site.callee)
 

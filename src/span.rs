@@ -1,4 +1,6 @@
+mod timeline;
 use std::path::PathBuf;
+use timeline::Timeline;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct FileId(pub u32);
@@ -175,6 +177,7 @@ pub struct Diag {
     pub binding: Option<Span>,
     pub origin: Option<EffectOrigin>,
     pub fix: Option<Fix>,
+    pub(crate) timeline: Option<Box<Timeline>>,
 }
 
 #[derive(Default, Clone)]
@@ -200,6 +203,7 @@ impl DiagBag {
             mutation: None,
             binding: None,
             origin: None,
+            timeline: matches!(code, "E123" | "E130" | "E132").then(Box::default),
             fix,
         });
     }
@@ -273,6 +277,12 @@ impl DiagBag {
                 let via = if orig.chain.len() > 1 { format!(" (via {})", orig.chain.join(" -> ")) } else { String::new() };
                 out.push_str(&format!("{}:{line}:{col}: note: {}{}\n", terminal_esc(&file.name), terminal_esc(&orig.reason), terminal_esc(&via)));
             }
+            if let Some(events) = &d.timeline {
+                events.human(sm, d, &mut out);
+                if events.edit.is_some() && let Some(hint) = &d.hint {
+                    out.push_str(&format!("help: use `{}` to leave an empty owner for cleanup\n", terminal_esc(hint)));
+                }
+            }
             if let Some(ref fx) = d.fix && fx.matches_source(&f.src) {
                 let what = if fx.old.is_empty() { "insert".into() } else { format!("replace `{}` with", terminal_esc(&fx.old)) };
                 out.push_str(&format!("fix (line {}, byte {}): {what} `{}`\n", if fx.line == 0 { line } else { fx.line }, fx.at, terminal_esc(&fx.new)));
@@ -342,8 +352,10 @@ impl DiagBag {
                 }
                 out.push_str("]}");
             }
+            if let Some(events) = &d.timeline { events.json(sm, d, out); }
             if let Some(ref h) = d.hint {
-                let _ = write!(out, ",\"suggest\":{{\"p\":[{},{}],\"s\":\"{}\"}}", d.span.start, d.span.end, json_esc(h));
+                let edit = d.timeline.as_ref().and_then(|t| t.edit).unwrap_or(d.span);
+                let _ = write!(out, ",\"suggest\":{{\"p\":[{},{}],\"s\":\"{}\"}}", edit.start, edit.end, json_esc(h));
             }
             if let Some(ref fx) = d.fix && sm.files.get(d.span.file.0 as usize).is_some_and(|f| fx.matches_source(&f.src)) {
                 let at = fx.at;

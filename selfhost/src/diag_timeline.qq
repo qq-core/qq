@@ -1,0 +1,107 @@
+/// Source witnesses for ownership errors. Only the checker supplies events.
+import ast.*
+import tys.*
+
+struct Trace:
+ owner,borrow,moved,ended,cleanup,conflict SourceLoc
+ take uint
+
+struct _Event: kind,label str,at SourceLoc
+
+// Keep one event per cause. A move may itself end the borrow. Reserve the
+// conflict and cleanup slots before adding an earlier declaration.
+_events(d const *Diag) _Event[4]:
+ t=d.trace
+ at=if t.conflict.line!=0: t.conflict else: SourceLoc{d.file d.line d.col}
+ // Reuse existing secondary sites for diagnostics without a solved CFG.
+ if d.code=="E130":
+  if t.borrow.line==0&&d.binding!=at: t.borrow=d.binding
+  if t.ended.line==0&&d.mutation!=at: t.ended=d.mutation
+  if d.origin.line!=0&&d.origin!=at:
+   if t.owner.line==0&&d.origin_reason=="owner declared here": t.owner=d.origin
+   if t.borrow.line==0&&d.origin_reason=="iteration starts here": t.borrow=d.origin
+ elif d.code=="E132"&&t.borrow.line==0&&d.origin!=at: t.borrow=d.origin
+ elif d.code=="E123"&&d.origin.line!=0&&d.origin_reason=="cleanup scheduled here":
+  t.cleanup=d.origin
+  t.moved=at
+ out _Event[4]
+ n=0
+ if t.borrow.line!=0: n++
+ if t.moved.line!=0||t.ended.line!=0: n++
+ if t.cleanup.line!=0: n++
+ i=0
+ if t.owner.line!=0&&n<3:
+  out[i]=_Event{"owner_created" "owner created" t.owner}
+  i++
+ if t.borrow.line!=0:
+  out[i]=_Event{"borrow_origin" "borrow starts" t.borrow}
+  i++
+ if t.moved.line!=0:
+  label=if at==t.moved: "conflicting move" else: "owner moved"
+  out[i]=_Event{"move_site" label t.moved}
+  i++
+ elif t.ended.line!=0:
+  out[i]=_Event{"borrow_end" "borrow ends" t.ended}
+  i++
+ out[i]=_Event{"conflict_op" "conflict" at}
+ i++
+ if t.cleanup.line!=0&&i<out.len: out[i]=_Event{"deferred_cleanup" "deferred cleanup" t.cleanup}
+ out
+
+pkg json(ctx const *Ctx,d const *Diag,sb *Buf,literal ?const *map.StrMap) uses alloc:
+ if !(d.code in "E123","E130","E132"): return
+ sb.push(",\"timeline\":[")
+ comma=false
+ for e in _events(d):
+  at=e.at
+  if at.line==0||at.file>=ctx.files.len: continue
+  if comma: sb.push_byte(',')
+  comma=true
+  sb.push("{\"kind\":")
+  sigs.push_jstr(sb,e.kind)
+  sb.push(",\"file\":")
+  sigs.push_jstr(sb,source_path.diagnostic(ctx,at.file,literal))
+  sb.push(",\"line\":")
+  sb.push_u64(at.line)
+  sb.push(",\"col\":")
+  sb.push_u64(at.col)
+  sb.push_byte('}')
+ sb.push_byte(']')
+
+pkg human(ctx *Ctx,i uint,sb *Buf) uses alloc:
+ d=ctx.diags[i]
+ if !(d.code in "E123","E130","E132"): return
+ // Keep the secondary notes intact. Show the chain once in execution order.
+ started=false
+ moved=SourceLoc{}
+ for e in _events(&d):
+  at=e.at
+  if at.line==0||at.file>=ctx.files.len: continue
+  if e.kind=="conflict_op"&&(at==moved||(!started&&at==SourceLoc{d.file d.line d.col}&&d.trace.cleanup.line==0)): continue
+  if e.kind=="move_site": moved=at
+  site=diag_columns.display_location(ctx,at)
+  sb.push(if started: " -> " else: "  timeline: ")
+  started=true
+  sb.push(e.label)
+  sb.push(" at ")
+  if at.file!=d.file {pool.push_term_esc(sb,site.path);sb.push_byte(':')}
+  sb.push_u64(site.line)
+  sb.push_byte(':')
+  sb.push_u64(site.col)
+ if started: sb.push_byte('\n')
+ if d.trace.take!=0&&d.suggest_end!=0:
+  sb.push("help: use `")
+  pool.push_term_esc(sb,ctx.diags[i].fix_arg)
+  sb.push("` to leave an empty owner for cleanup\n")
+
+pkg report(ctx *Ctx,code str,at SourceLoc,msg str,trace Trace,mutation,binding ?SourceLoc) uses alloc mem io:
+ ctx.errs++
+ if ctx.silent: return
+ d=Diag{=code file=at.file line=at.line col=at.col =msg trace mutation=mutation ??SourceLoc{} binding=binding ??SourceLoc{}}
+ if trace.take>0:
+  ex=ctx.exprs[trace.take-1]
+  if offset=suggest.name_start(ctx,ex):
+   d.fix_at=offset
+   d.suggest_end=offset+ex.s.len
+   d.fix_arg=pool.join2(&ctx.sp,ex.s,".take()")
+ append_error(ctx,d)

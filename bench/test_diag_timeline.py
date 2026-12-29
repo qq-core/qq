@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""Check causal ownership sites, display columns and the scope of deferred cleanup suggestions."""
+
+import argparse
+import json
+from pathlib import Path
+import tempfile
+
+from test_diag_display_columns import ROOT, run
+
+
+NAME = "owner.qq"
+CUTOVER = "--safety-cfg-cutover"
+NORMAL = """import std/str
+struct Owner: x uint
+Owner.close(): _=x
+Owner.view() *uint: &x
+consume(v Owner): v.close()
+transfer(flag bool):
+ a=Owner{1}
+ if flag: consume(a)
+ else: consume(a)
+ _=a.x
+rebind():
+ a=Owner{1}
+ consume(a)
+ a=Owner{2}
+ consume(a)
+ _=a.x
+maybe(flag bool):
+ a=Owner{1}
+ if flag: a=Owner{2}
+ consume(a)
+ _=a.x
+stale():
+ a=Owner{1}
+ v=a.view()
+ b=a
+ _=*v
+ b.close()
+mutate() uses alloc {
+ use buf=str.buf_from("hi")
+ _="é"; view=buf.as_str()
+ _="界"; buf.push("x")
+ _="🫥"; _=view.len
+ _=view.len
+}
+swap(a,b *uint): *a=*b
+alias() { _="é"; x=4; swap(&x,&x) }
+managed() uses alloc:
+ use buf=str.buf_new()
+ buf.close()
+mut G uint
+const_pair(a,b const *uint) uses state { G=8; _=*a+*b }
+global_call() uses state: const_pair(&G,&G)
+looped(o ?Owner):
+ while v=o: consume(v)
+"""
+POSITIVE = """import std/str as text
+import std/vec
+consume(b text.Buf) uses alloc: b.close()
+list(v vec.Vec<uint>) uses alloc: v.close()
+explicit() uses alloc:
+ greeting=text.buf_from("héllo")
+ defer greeting.close()
+ consume(greeting)
+array() uses alloc:
+ ids=vec.with_cap<uint>(3)
+ defer ids.close()
+ list(ids)
+"""
+NEGATIVE = """import std/str
+consume(b str.Buf) uses alloc: b.close()
+read() uses alloc:
+ b=str.buf_from("saved")
+ defer b.close()
+ defer { _=b.len }
+ consume(b)
+input(v str.Buf) uses alloc:
+ b=v
+ defer b.close()
+ consume(b)
+struct Fake: x uint
+Fake.close(): _=x
+Fake.take() Fake: Fake{x}
+sink(s Fake): s.close()
+fake():
+ s=Fake{3}
+ defer s.close()
+ sink(s)
+follow() uses alloc:
+ b=str.buf_new()
+ defer b.close()
+ consume(b)
+ _=b.len
+optional(b str.Buf,n uint=0) uses alloc: b.close()
+defaults() uses alloc:
+ b=str.buf_new()
+ defer b.close()
+ optional(b)
+"""
+REBOUND = """import std/str
+replaced() uses alloc:
+ use left=str.buf_from("one")
+ use right=str.buf_from("two")
+ view=left.as_str()
+ view=right.as_str()
+ right.push("x")
+ _=view.len
+same(flag bool) uses alloc:
+ use b=str.buf_from("one")
+ view=b.as_str()
+ if flag: view=b.as_str()
+ b.push("x")
+ _=view.len
+changed() uses alloc:
+ b=str.buf_from("one")
+ b=str.buf_from("two")
+ view=b.as_str()
+ b.push("x")
+ _=view.len
+ b.close()
+older() uses alloc:
+ b=str.buf_from("one")
+ b=str.buf_from("two")
+ view=b.as_str()
+ b=str.buf_from("three")
+ _=view.len
+ b.close()
+"""
+PROJECTED = """import std/str
+import std/vec
+struct Row: b str.Buf
+borrowed() uses alloc:
+ xs=vec.new<Row>()
+ xs.push(Row{str.buf_from("x")})
+ r=xs.ref_mut(0)
+ r.b.close()
+removed() uses alloc:
+ xs=vec.new<Row>()
+ xs.push(Row{str.buf_from("x")})
+ r=xs.swap_remove(0)
+ r.b.close()
+explicit() uses alloc:
+ b=str.buf_from("a")
+ b.close()
+ b.close()
+managed() uses alloc:
+ use xs=vec.new<Row>()
+ xs.push(Row{str.buf_from("x")})
+ r=xs.ref_mut(0)
+ r.b.close()
+struct Job: a,b str.Buf
+read(job Job) uint uses alloc:
+ x=job.a
+ x.len
+"""
+ARGUMENTS = """import std/str
+struct Row: n str.Buf
+take(owner str.Buf,s str) byte uses alloc { owner.close(); s[0] }
+first() byte uses alloc:
+ x=str.buf_from("a")
+ s=x.as_str()
+ take(s=s,owner=x)
+last() byte uses alloc:
+ x=str.buf_from("b")
+ s=x.as_str()
+ take(x,s)
+field() uses alloc:
+ r=Row{str.buf_new()}
+ defer: r.n.close()
+ r.n.close()
+"""
+ORDINARY = """import std/str
+slot(s []*uint):
+ for p in s:
+  q=&s[0]
+  *q=p
+name(n uint) uint uses alloc:
+ s str = match n {
+  0: "no"
+  _ {
+   b=str.buf_from("hi")
+   b
+  }
+ }
+ s.len
+"""
+FIELD_ALIASES = """import std/vec
+struct Row: a,b uint
+struct Pair: left,right Row
+swap(a,b *uint): *a=*b
+same(r Row): swap(&r.a,&r.a)
+other(r Row): swap(&r.a,&r.b)
+nested(p Pair): swap(&p.left.b,&p.left.b)
+reversed(p Pair): swap(b=&p.right.a,a=&p.right.a)
+indexed(i,j uint) { xs=[1,2]; swap(&xs[i],&xs[j]) }
+pair(s const []uint,n uint): _=s.len+n
+sibling() uses alloc:
+ use v=vec.new<uint>()
+ v.push(1)
+ f=|x uint| { v.push(x); v.len }
+ pair(v[..], f(9))
+update(row *Row,n *uint): row.a=*n
+parent(p Pair): update(&p.left,&p.left.a)
+"""
+OWNER = "owner_created"
+BORROW = "borrow_origin"
+END = "borrow_end"
+MOVE = "move_site"
+CONFLICT = "conflict_op"
+CLEANUP = "deferred_cleanup"
+
+
+def require(condition, *detail):
+    if not condition:
+        raise AssertionError(*detail)
+
+
+def events(*sites):
+    return [dict(kind=kind, file=NAME, line=line, col=col) for kind, line, col in sites]
+
+
+def errors(binary, wd, *flags):
+    result = run(binary, wd, NAME, "--json", CUTOVER, *flags)
+    report = json.loads(result.stdout)
+    require(report["safety_cfg_cutover"]["legacy_safety_runs"] == 0, report)
+    rows = report["errors"]
+    for row in rows:
+        require(row["code"] in {"E123", "E130", "E132"}, row)
+        timeline = row.get("timeline", [])
+        require(1 <= len(timeline) <= 4, row)
+        require(sum(e["kind"] == CONFLICT for e in timeline) == 1, row)
+        require("fix" not in row, row)
+    return rows
+
+
+def causal_sites(binary, wd):
+    (wd / NAME).write_text(NORMAL, encoding="utf-8")
+    rows = errors(binary, wd)
+    actual = {(r["code"], r["line"]): r["timeline"] for r in rows}
+    expected = {
+        ("E123", 10): events((OWNER, 7, 2), (MOVE, 8, 19), (CONFLICT, 10, 4)),
+        ("E123", 16): events((OWNER, 14, 2), (MOVE, 15, 10), (CONFLICT, 16, 4)),
+        ("E123", 21): events((MOVE, 20, 10), (CONFLICT, 21, 4)),
+        ("E130", 26): events((OWNER, 23, 2), (BORROW, 24, 4), (MOVE, 25, 4), (CONFLICT, 26, 5)),
+        ("E130", 32): events((OWNER, 29, 2), (BORROW, 30, 15), (END, 31, 11), (CONFLICT, 32, 14)),
+        ("E130", 33): events((OWNER, 29, 2), (BORROW, 30, 15), (END, 31, 11), (CONFLICT, 33, 4)),
+        ("E132", 36): events((OWNER, 36, 19), (BORROW, 36, 29), (CONFLICT, 36, 32)),
+        ("E123", 39): events((OWNER, 38, 2), (CONFLICT, 39, 2), (CLEANUP, 38, 2)),
+        # The callee writes a global. The two const reads do not conflict with each other.
+        ("E132", 42): events((CONFLICT, 42, 27)),
+        # On the backedge the same operand is the move and the next conflicting read.
+        ("E123", 44): events((OWNER, 43, 8), (MOVE, 44, 10), (CONFLICT, 44, 10)),
+    }
+    require(actual == expected and len(rows) == len(expected), (binary, actual))
+    alias = next(r for r in rows if r["code"] == "E132")
+    require(alias["col"] == 24, alias)
+    view = next(r for r in rows if r["line"] == 32)
+    require(view["binding"]["col"] == 15 and view["mutation"]["col"] == 11, view)
+    plain = run(binary, wd, NAME, CUTOVER).stderr.splitlines()
+    for chain in (
+        b"owner created at 29:2 -> borrow starts at 30:14 -> borrow ends at 31:9 -> conflict at 32:11",
+        b"owner created at 23:2 -> borrow starts at 24:4 -> owner moved at 25:4 -> conflict at 26:5",
+        b"owner created at 38:2 -> conflict at 39:2 -> deferred cleanup at 38:2",
+        b"owner created at 43:8 -> conflicting move at 44:10",
+    ):
+        require(b"  timeline: " + chain in plain, (binary, chain, plain))
+    # The ordinary mode carries its own binding and mutation sites.
+    legacy = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
+    view = next(r for r in legacy if r["code"] == "E130" and r["line"] == 32)
+    require(view["timeline"][-3:] == events((BORROW, 30, 10), (END, 31, 11), (CONFLICT, 32, 14)))
+    (wd / NAME).write_text(ORDINARY)
+    existing = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
+    require([r["timeline"] for r in existing] == [
+        events((BORROW, 3, 2), (CONFLICT, 5, 3)),
+        events((OWNER, 10, 4), (CONFLICT, 11, 4)),
+    ], existing)
+    (wd / NAME).write_text(REBOUND, encoding="utf-8")
+    actual = {r["line"]: r["timeline"] for r in errors(binary, wd)}
+    # A later assignment to the view or the owner must not change which value was borrowed.
+    require(actual[8] == events((OWNER, 4, 2), (BORROW, 6, 7), (END, 7, 2), (CONFLICT, 8, 4)))
+    require(actual[20] == events((OWNER, 17, 2), (BORROW, 18, 7), (END, 19, 2), (CONFLICT, 20, 4)))
+    require(actual[27] == events((OWNER, 24, 2), (BORROW, 25, 7), (END, 26, 2), (CONFLICT, 27, 4)))
+
+
+def projected(binary, wd):
+    (wd / NAME).write_text(PROJECTED, encoding="utf-8")
+    rows = errors(binary, wd)
+    by_line = {r["line"]: r for r in rows}
+    require(set(by_line) == {5, 12, 17, 19, 25} and len(rows) == 5, rows)
+    # An implicit drop names the binding. Only the field close is the source operation.
+    require(by_line[5]["binding"]["line"] == 5 and by_line[5]["mutation"]["line"] == 8, rows)
+    require(by_line[5]["timeline"] == events((OWNER, 5, 2), (BORROW, 7, 4), (CONFLICT, 8, 2)))
+    require(by_line[19]["timeline"] == events((OWNER, 19, 2), (BORROW, 21, 4), (CONFLICT, 22, 2), (CLEANUP, 19, 2)))
+    # Removing the element creates a distinct owner. An explicit second close has its own conflict.
+    require(by_line[12]["timeline"] == events((OWNER, 12, 2), (CONFLICT, 13, 2)))
+    require(by_line[17]["timeline"] == events((OWNER, 15, 2), (CONFLICT, 17, 2)))
+    require(by_line[25]["timeline"] == events((OWNER, 24, 6), (MOVE, 25, 4), (CONFLICT, 25, 4)))
+    require(all("suggest" not in r for r in rows))
+    plain = run(binary, wd, NAME, CUTOVER).stderr.splitlines()
+    require(b"  timeline: owner created at 5:2 -> borrow starts at 7:4 -> conflict at 8:2" in plain, plain)
+    require(b"  timeline: owner created at 24:6 -> conflicting move at 25:4" in plain, plain)
+
+
+def arguments(binary, wd):
+    (wd / NAME).write_text(ARGUMENTS)
+    rows = errors(binary, wd)
+    # Grouping nonfinal arguments must preserve the same loan target as a final argument.
+    views = {r["line"]: r["timeline"] for r in rows if r["code"] == "E130"}
+    require(views == {
+        7: events((OWNER, 5, 2), (BORROW, 6, 4), (MOVE, 7, 17), (CONFLICT, 7, 2)),
+        11: events((OWNER, 9, 2), (BORROW, 10, 4), (MOVE, 11, 7), (CONFLICT, 11, 9)),
+    }, rows)
+    # Projected receivers prove a scheduled close but do not justify taking the owner.
+    fields = [r for r in rows if r["line"] == 14]
+    require(fields and all(r["timeline"] == events((OWNER, 13, 2), (CONFLICT, 14, 9), (CLEANUP, 14, 2)) for r in fields), rows)
+    require(all("suggest" not in r for r in fields))
+
+
+def field_aliases(binary, wd):
+    (wd / NAME).write_text(FIELD_ALIASES)
+    rows = errors(binary, wd)
+    # A pair of field paths is exact even with named operands. A runtime index may differ.
+    actual = {r["line"]: r["timeline"] for r in rows if r["code"] == "E132"}
+    require(actual == {
+        5: events((OWNER, 5, 6), (BORROW, 5, 19), (CONFLICT, 5, 24)),
+        7: events((OWNER, 7, 8), (BORROW, 7, 22), (CONFLICT, 7, 32)),
+        8: events((OWNER, 8, 10), (BORROW, 8, 26), (CONFLICT, 8, 39)),
+        9: events((CONFLICT, 9, 31)),
+        15: events((OWNER, 12, 2), (BORROW, 15, 7), (CONFLICT, 15, 14)),
+        17: events((OWNER, 17, 8), (BORROW, 17, 24), (CONFLICT, 17, 32)),
+    } and len(rows) == len(actual), rows)
+
+
+def repairs(binary, wd):
+    path = wd / NAME
+    src = POSITIVE.replace("\n", "\r\n").encode()
+    path.write_bytes(src)
+    legacy = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
+    move = next(r for r in legacy if r["code"] == "E123" and r["line"] == 8)
+    require(move["timeline"][-3:] == events((MOVE, 8, 10), (CONFLICT, 8, 10), (CLEANUP, 7, 2)))
+    rows = errors(binary, wd)
+    edits = [r["suggest"] for r in rows if "suggest" in r]
+    require([e["s"] for e in edits] == ["greeting.take()", "ids.take()"], rows)
+    for r in rows:
+        line, col = r["line"], 10 if r["line"] == 7 else 7
+        require(r["timeline"] == events((OWNER, line-1, 2), (MOVE, line+1, col), (CONFLICT, line, 8), (CLEANUP, line, 2)), r)
+    plain = run(binary, wd, NAME, CUTOVER).stderr
+    require(all(f"help: use `{e['s']}`".encode() in plain for e in edits), plain)
+    run(binary, wd, NAME, CUTOVER, "--fix")
+    require(path.read_bytes() == src, "suggestions must never be automatic fixes")
+    for edit in reversed(edits):
+        start, end = edit["p"]
+        require(src[start:end] + b".take()" == edit["s"].encode(), edit)
+        src = src[:start] + edit["s"].encode() + src[end:]
+    path.write_bytes(src)
+    run(binary, wd, NAME, CUTOVER, status=0)
+    run(binary, wd, NAME, status=0)
+    path.write_text(NEGATIVE)
+    rows = errors(binary, wd)
+    require({6, 10, 18, 24, 28} <= {r["line"] for r in rows}, rows)
+    require(all("suggest" not in r for r in rows), rows)
+    for r in rows:
+        if r["line"] in (5, 10, 18, 22, 28):
+            require(r["timeline"][-1] == events((CLEANUP, r["line"], 2))[0], r)
+        if r["line"] == 24:
+            require(r["timeline"][-1]["kind"] == CONFLICT, r)
+    require(b".take()" not in run(binary, wd, NAME, CUTOVER).stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="qq-timeline-", dir=Path.cwd()) as folder:
+        for binary in (args.qqc.resolve(), args.qq.resolve()):
+            causal_sites(binary, Path(folder))
+            projected(binary, Path(folder))
+            arguments(binary, Path(folder))
+            field_aliases(binary, Path(folder))
+            repairs(binary, Path(folder))
+    print("PASS ownership timelines and checked cleanup suggestions in both compilers")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,252 @@
+//! Translate resolved CFG evidence before releasing the function's typed operation table.
+use super::*;
+use super::call::close_effects::{DIAG_CLEANUP_MUT, DIAG_MANAGED_CLOSE};
+use crate::ast::Decl;
+use crate::span::{FileId, Span};
+
+// Zero means unseen, one forwards the input (a parameter at entry), and SC_NO
+// means unknown or conflicting definitions. Other values identify an op plus two.
+#[derive(Clone, Copy, Default)]
+struct Flow { input: u32, write: u32, before: u32 }
+
+fn join(a: u32, b: u32) -> u32 {
+    if a == 0 || a == b { b } else { SC_NO }
+}
+
+fn creator(cfg: &Scfg, owner: u64, at: ScfgSpan) -> u32 {
+    if at.line == 0 || !matches!(root_kind(owner), SC_ROOT_LOCAL | SC_ROOT_PARAM) { return SC_NO; }
+    let whole = |p| root_key(cfg, p) == owner && cfg.places[p as usize].projection_len == 0;
+    let mut flow = vec![Flow::default(); cfg.blocks.len()];
+    // Operations can be interleaved across blocks. Observe the value before
+    // executing the anchor, since a replacement can itself end an old loan.
+    for (i, op) in cfg.ops.iter().enumerate() {
+        let f = &mut flow[op.block as usize];
+        if op.span == at { f.before = join(f.before, f.write.max(1)); }
+        if op.kind == SC_SWAP && (whole(op.src) || whole(op.place)) {
+            f.write = SC_NO;
+        } else if whole(op.dst) && !(op.kind == SC_ASSIGN && op.subkind > 1) {
+            f.write = if matches!(op.kind, SC_ASSIGN | SC_MOVE | SC_COPY | SC_BORROW | SC_UNINIT) {
+                i as u32 + 2
+            } else { SC_NO };
+        }
+    }
+
+    // A reachable input can change only once more, from a single definition
+    // to unknown. This also accounts for loop backedges and ignores dead arms.
+    flow[cfg.entry as usize].input = if root_kind(owner) == SC_ROOT_PARAM { 1 } else { SC_NO };
+    let mut pending = vec![cfg.entry as usize];
+    while let Some(b) = pending.pop() {
+        let Some(op) = cfg.ops.get(cfg.blocks[b].terminator_op as usize) else { continue };
+        if op.kind != SC_EXIT || op.subkind != SC_BRANCH { continue; }
+        let f = flow[b];
+        let output = if f.write == 0 { f.input } else { f.write };
+        for t in [op.target, op.target2] {
+            let Some(dst) = flow.get_mut(t as usize) else { continue };
+            let next = join(dst.input, output);
+            if next != dst.input { dst.input = next; pending.push(t as usize); }
+        }
+    }
+    let mut witness = 0;
+    for f in flow {
+        if f.input != 0 && f.before != 0 {
+            witness = join(witness, if f.before == 1 { f.input } else { f.before });
+        }
+    }
+    witness
+}
+
+fn declaration(c: &Checked, cfg: &Scfg, owner: u64, at: ScfgSpan) -> Option<Span> {
+    match creator(cfg, owner, at) {
+        0 | SC_NO => None,
+        1 => {
+            let sig = cfg.function(c)?;
+            let index = (owner as u32 & 0x00ff_ffff).checked_sub(1)? as usize;
+            let name = &sig.params.get(index)?.0;
+            c.program.modules[sig.module].decls.iter().find_map(|d| match d {
+                Decl::Fn(f) if f.span == sig.span => f.params.get(index).filter(|p| &p.name == name).map(|p| p.span),
+                _ => None,
+            })
+        }
+        id => {
+            let sp = cfg.ops[(id - 2) as usize].span;
+            (sp.line != 0).then_some(Span { file: FileId(sp.file), start: sp.start, end: sp.start })
+        }
+    }
+}
+
+// Rebinding changes the owner but the registered cleanup stays at the use statement.
+fn managed(c: &Checked, cfg: &Scfg, owner: u64) -> Option<Span> {
+    let drop = cfg.ops.iter().find(|o| o.kind == SC_DROP && o.subkind == 0 && o.flags != 0 && root_key(cfg, o.place) == owner)?;
+    let (crate::ast::Stmt::UseBind { .. }, span) = c.program.arena.stmts.get(drop.aux as usize)? else { return None };
+    Some(*span)
+}
+
+// A move into a new binding has the statement's source site. Record the transferring
+// identifier when lowering preserved it as the source of that exact move.
+fn transfer(c: &Checked, cfg: &Scfg, owner: u64, at: ScfgSpan) -> Option<Span> {
+    let op = cfg.ops.iter().find(|o| o.kind == SC_MOVE && o.span == at && root_key(cfg, o.src) == owner)?;
+    let (Expr::Ident(_), span) = c.program.arena.exprs.get(op.origin_expr as usize)? else { return None };
+    Some(*span)
+}
+
+// A field read copies the base into a temporary. The projected place
+// still names the original record when it is held by value.
+fn field_owner(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<u64> {
+    let op = cfg.ops.iter().find(|o| o.kind == SC_COPY && o.flags == SC_TAKE_FIELD && o.span == d.primary
+        && place_key(cfg, o.src) == d.place)?;
+    let (Expr::Field { base, .. }, _) = c.program.arena.exprs.get(op.origin_expr as usize)? else { return None };
+    if !matches!(c.expr_res.get(base), Some(ExprRes::Local(_))) || !matches!(c.types.get(c.ty_of(*base)), Ty::Struct(_)) {
+        return None;
+    }
+    Some(root_key(cfg, op.place))
+}
+
+// A close through a local reference can invalidate the container. Only
+// attribute a borrow to a unique assignment from that container's method.
+fn element_borrow(c: &Checked, cfg: &Scfg, owner: u64, at: ScfgSpan) -> Option<Span> {
+    let close = cfg.ops.iter().find(|o| o.kind == SC_CLOSE && o.span == at)?;
+    let key = root_key(cfg, close.place);
+    if key == owner || root_kind(key) != SC_ROOT_LOCAL { return None; }
+    let id = creator(cfg, key, at).checked_sub(2)?;
+    let store = cfg.ops.get(id as usize)?;
+    if store.kind != SC_ASSIGN { return None; }
+    let call = cfg.ops.iter().find(|o| o.kind == SC_CALL && o.dst == store.src && o.origin_expr == store.origin_expr)?;
+    if place_key(cfg, call.place) != owner { return None; }
+    let expr = ExprId(call.origin_expr);
+    let ExprRes::MethodCall { recv, func } = c.expr_res.get(&expr)? else { return None };
+    let (sid, false, elem) = c.vec_buf_elem(c.ty_of(*recv))? else { return None };
+    if c.fns[func.0 as usize].module != c.types.structs[sid.0 as usize].module { return None; }
+    let Ty::Ptr { inner, .. } = c.types.get(c.ty_of(expr)) else { return None };
+    (*inner == elem).then(|| c.program.arena.get_expr(expr).1)
+}
+
+// Recover exact operands without changing the existing call-level primary span.
+fn alias(c: &Checked, cfg: &Scfg, at: ScfgSpan) -> Option<(u64, Span, Span)> {
+    let op = cfg.ops.iter().find(|o| o.kind == SC_CALL && o.span == at && o.place == SC_NO && o.target == 2)?;
+    let arena = &c.program.arena;
+    let (Expr::Call { args, .. }, _) = arena.exprs.get(op.origin_expr as usize)? else { return None };
+    let [a, b] = args.as_slice() else { return None };
+    // Two const reads can conflict with a separate global write in the callee.
+    let ExprRes::Fn(fid) = c.expr_res.get(&ExprId(op.origin_expr))? else { return None };
+    let f = c.fns.get(fid.0 as usize)?;
+    if f.params.len() != 2 || !f.params.iter().any(|p| matches!(c.types.get(p.1), Ty::Ptr { is_const: false, .. })) {
+        return None;
+    }
+    let address = |i: usize, id: ExprId| {
+        let (Expr::AddrOf(_), span) = arena.get_expr(id) else { return None };
+        let dst = *cfg.values.get(op.aux as usize + i)?;
+        let o = cfg.ops.iter().find(|o| o.kind == SC_BORROW && o.origin_expr == id.0 && o.dst == dst)?;
+        // Packed keys lose index and dereference identity. Only compare complete field paths.
+        let p = cfg.places.get(o.place as usize)?;
+        let start = p.projection_start as usize;
+        let fields = cfg.projections.get(start..start + p.projection_len as usize)?;
+        let key = place_key(cfg, o.place);
+        (!saturated_path(key) && fields.iter().all(|f| f.kind == SC_PROJ_FIELD)).then_some((key, span))
+    };
+    let (key, first) = address(0, a.value)?;
+    if !matches!(root_kind(key), SC_ROOT_LOCAL | SC_ROOT_PARAM) { return None; }
+    let (other, second) = address(1, b.value)?;
+    (overlap(key, other) && first.file == second.file && first.start < second.start).then_some((root_only(key), first, second))
+}
+
+// The cleanup site is evidence even when a different statement uses the
+// owner again. An edit additionally requires a fresh local, its sole deferred
+// close and a single direct consuming call, with no further reads.
+fn cleanup(c: &Checked, cfg: &Scfg, d: &Diag, row: &mut crate::span::Diag) -> Option<()> {
+    use crate::ast::{AssignOp, Stmt};
+    let sig = cfg.function(c)?;
+    let (_, _, requires, ensures, body) = c.fn_bodies.iter().find(|b| b.0 == sig.id)?;
+    let arena = &c.program.arena;
+    let (defer, scheduled, receiver) = body.iter().find_map(|&sid| {
+        let (Stmt::Defer(block), scheduled) = arena.get_stmt(sid) else { return None };
+        let &[close] = block.as_slice() else { return None };
+        let Stmt::Expr(close) = *arena.get_stmt(close).0 else { return None };
+        let Expr::Call { args, .. } = arena.get_expr(close).0 else { return None };
+        let ExprRes::MethodCall { recv, func } = c.expr_res.get(&close)? else { return None };
+        let (_, site) = arena.get_expr(*recv);
+        if !args.is_empty() || c.fns[func.0 as usize].name != "close" || site.file != row.span.file || site.start != row.span.start {
+            return None;
+        }
+        Some((sid, scheduled, *recv))
+    })?;
+    let t = row.timeline.as_mut()?;
+    t.cleanup = Some(scheduled);
+    if d.kind != DIAG_MOVED || sig.recv.is_some() || sig.recv_enum.is_some() || !requires.is_empty() || !ensures.is_empty() {
+        return None;
+    }
+    let (Expr::Ident(name), _) = arena.get_expr(receiver) else { return None };
+    let &[init, middle, last] = body.as_slice() else { return None };
+    if middle != defer || root_kind(d.owner) != SC_ROOT_LOCAL { return None; }
+    let Stmt::Assign { target, value, op: AssignOp::Set } = *arena.get_stmt(init).0 else { return None };
+    let Stmt::Expr(call) = *arena.get_stmt(last).0 else { return None };
+    let Expr::Call { args, .. } = arena.get_expr(call).0 else { return None };
+    let [arg] = args.as_slice() else { return None };
+    let (Expr::Ident(moved), at) = arena.get_expr(arg.value) else { return None };
+    let (Expr::Ident(bound), _) = arena.get_expr(target) else { return None };
+    let ExprRes::Fn(sink) = c.expr_res.get(&call)? else { return None };
+    if c.fns.get(sink.0 as usize)?.params.len() != 1 || name != moved || name != bound
+        || sig.params.iter().any(|p| &p.0 == name) || at.file != row.span.file || at.start != d.invalidation.start
+        || at.end.checked_sub(at.start)? as usize != name.len() { return None; }
+    let ty = c.ty_of(arg.value);
+    let (sid, false, _) = c.vec_buf_elem(ty)? else { return None };
+    let ExprRes::Fn(f) = c.expr_res.get(&value)? else { return None };
+    let constructor = c.fns.get(f.0 as usize)?;
+    if c.ty_of(value) != ty || constructor.module != c.types.structs[sid.0 as usize].module || constructor.recv.is_some()
+        || !matches!(constructor.name.split('$').next()?, "buf_new" | "buf_from" | "buf_with_cap" | "new" | "with_cap" | "from" | "zeros") {
+        return None;
+    }
+    t.edit = Some(at);
+    row.hint = Some(format!("{name}.take()"));
+    Some(())
+}
+
+pub(in crate::check::scfg) fn record(c: &Checked, cfg: &Scfg, d: &Diag, row: &mut crate::span::Diag) {
+    let Some(events) = row.timeline.as_mut() else { return };
+    let owner = if d.kind == DIAG_FIELD_MOVE { field_owner(c, cfg, d).unwrap_or(u64::MAX) } else { root_only(d.owner) };
+    let view = matches!(d.kind, DIAG_VIEW_CLOSED | DIAG_VIEW_MOVED | DIAG_VIEW_MUT | DIAG_CLEANUP_MUT);
+    let anchor = if view && d.origin.line != 0 { d.origin }
+        else if d.invalidation.line != 0 { d.invalidation } else { d.primary };
+    events.owner = declaration(c, cfg, owner, anchor);
+    if matches!(d.kind, DIAG_MOVED | DIAG_CLOSE_MOVED | DIAG_VIEW_MOVED | DIAG_RESERVED_CALL) {
+        events.moved = transfer(c, cfg, owner, d.invalidation).or(row.mutation);
+    }
+    let distinct = |s: &Span| s.file != row.span.file || s.start != row.span.start;
+    if matches!(d.kind, DIAG_FIELD_MOVE | DIAG_PLACE_MOVE | DIAG_GLOBAL_MOVE | DIAG_CAPTURE_MOVE) {
+        events.moved = Some(row.span);
+    }
+    // An implicit close of a partial owner is reported at its binding. The
+    // field close is the conflicting operation. An explicit second close
+    // has its own primary and no binding.
+    if d.kind == DIAG_DBL_CLOSE && d.place == owner && d.origin.line != 0 && d.primary == d.origin
+        && let Some(site) = row.mutation.filter(distinct)
+    {
+        events.borrow = element_borrow(c, cfg, owner, d.invalidation);
+        events.conflict = Some(site);
+        events.cleanup = managed(c, cfg, owner);
+    }
+    if view || matches!(d.kind, DIAG_RESERVED_CALL | DIAG_ALIAS_MUT) {
+        events.borrow = row.binding.filter(distinct);
+    }
+    if view {
+        events.end = events.moved.or(row.mutation).filter(distinct);
+    }
+    if d.kind == DIAG_ALIAS_MUT {
+        if let Some(first) = events.borrow {
+            // A later argument invalidated an earlier operand during evaluation.
+            events.conflict = row.mutation.filter(|s| s.file != first.file || s.start != first.start);
+        } else if row.binding.is_none() && let Some((key, first, second)) = alias(c, cfg, d.primary) {
+            events.owner = declaration(c, cfg, key, d.primary);
+            events.borrow = Some(first);
+            events.conflict = Some(second);
+        }
+    }
+    if matches!(d.kind, DIAG_MOVED | DIAG_CLOSE_MOVED | DIAG_DBL_CLOSE | DIAG_CLOSED) {
+        cleanup(c, cfg, d, row);
+    } else if d.kind == DIAG_MANAGED_CLOSE {
+        events.cleanup = managed(c, cfg, owner);
+    } else if row.code == "E123" && row.binding.is_some() && d.invalidation == d.primary
+        && cfg.ops.iter().any(|op| op.kind == SC_DROP && op.subkind == 1 && op.span == d.origin)
+    {
+        events.cleanup = row.binding;
+    }
+}

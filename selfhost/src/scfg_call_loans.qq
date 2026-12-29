@@ -115,7 +115,7 @@ pkg arguments(sm *Sema, cfg const *Scfg, st const *ScfgState, sum const *ScfgSum
   for j..rows.len:
    row=rows[j]
    if row.kind==SC_DIAG_VIEW_MUT && _sibling(sm,cfg,st,op,pid,row): row.kind=SC_DIAG_ALIAS_MUT
-   emit_diag(out,row.kind,row.fn_id,row.place,row.primary,row.origin,row.invalidation)
+   scfg_drop_mut.emit_loan(out,row.kind,row.fn_id,row.place,row.owner,row.primary,row.origin,row.invalidation)
   rows.clear()
 
 pkg escape(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, src,key uint, origin ScfgSpan, out *Vec<ScfgDiag>) uses alloc:

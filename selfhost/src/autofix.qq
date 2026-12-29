@@ -184,6 +184,7 @@ _diagnostic(ctx const *Ctx,d Diag,warning bool,sb *Buf,literal ?const *map.StrMa
  sb.push(",\"file\":"); sigs.push_jstr(sb, fp)
  sb.push(",\"line\":"); sb.push_u64(d.line); sb.push(",\"col\":"); sb.push_u64(d.col)
  sb.push(",\"msg\":"); sigs.push_jstr(sb, d.msg)
+ diag_timeline.json(ctx,&d,sb,literal)
  for i,m in [d.mutation,d.binding]:
   if m.line==0 || m.file>=ctx.files.len: continue
   sb.push(if i==0: ",\"mutation\":{\"file\":" else: ",\"binding\":{\"file\":")

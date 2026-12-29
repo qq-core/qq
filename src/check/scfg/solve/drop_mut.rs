@@ -363,11 +363,13 @@ fn cleanup_site(cfg: &Scfg, op: ScfgOp) -> ScfgSpan {
 }
 
 pub(super) fn view(cfg: &Scfg, d: Dep, span: ScfgSpan, inv: ScfgSpan) -> Diag {
-    if root_kind(d.target) != SC_ROOT_GLOBAL { return diag(DIAG_VIEW_MUT, cfg, d.place, span, d.origin, inv); }
+    if root_kind(d.target) != SC_ROOT_GLOBAL {
+        return Diag { owner: d.target, ..diag(DIAG_VIEW_MUT, cfg, d.place, span, d.origin, inv) };
+    }
     let mut at = d.origin;
     if let Some(borrow) = cfg.ops.iter().find(|o| o.kind == SC_BORROW && o.span == at)
         && let Some(local) = cfg.ops.iter().find(|o| o.kind == SC_ASSIGN && o.src == borrow.dst
             && root_kind(root_key(cfg, o.dst)) == SC_ROOT_LOCAL) { at = local.span; }
     let mutation = d.reset_op.checked_sub(1).and_then(|i| cfg.ops.get(i as usize)).map_or(inv, |o| cleanup_site(cfg, *o));
-    diag(DIAG_VIEW_MUT, cfg, root_only(d.target), span, at, mutation)
+    Diag { owner: d.target, ..diag(DIAG_VIEW_MUT, cfg, root_only(d.target), span, at, mutation) }
 }

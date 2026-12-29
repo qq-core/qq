@@ -8,6 +8,7 @@ use captured_close::{DIAG_CAPTURE_CLOSE, DIAG_OWNED_CLOSE, DIAG_CAPTURE_ELEMENT,
 mod helpers;
 pub(super) use helpers::place_key;
 mod diagnostic_sites;
+pub(super) mod diag_timeline;
 use diagnostic_sites::{emit, emit_view_read};
 mod return_globals;
 pub(super) use return_globals::ReturnGlobal;
@@ -116,6 +117,7 @@ pub(crate) struct Diag {
     pub iteration_read: bool,
     pub fn_id: u32,
     pub place: u64,
+    pub(super) owner: u64,
     pub primary: ScfgSpan,
     pub origin: ScfgSpan,
     pub invalidation: ScfgSpan,
@@ -163,7 +165,7 @@ fn source_deps(deps: &[Dep], key: u64) -> impl Iterator<Item = &Dep> {
 }
 
 fn diag(kind: u8, cfg: &Scfg, place: u64, primary: ScfgSpan, origin: ScfgSpan, invalidation: ScfgSpan) -> Diag {
-    Diag { kind, iteration_read: false, fn_id: cfg.fn_id, place, primary, origin, invalidation }
+    Diag { kind, iteration_read: false, fn_id: cfg.fn_id, place, owner: place, primary, origin, invalidation }
 }
 fn check_read(cfg: &Scfg, st: &State, pid: u32, span: ScfgSpan, emit_it: bool, out: &mut Vec<Diag>) {
     check_selected(cfg, st, pid, span, emit_it, out, None);
@@ -190,7 +192,8 @@ fn check_loans(cfg: &Scfg, st: &State, key: u64, span: ScfgSpan, out: &mut Vec<D
         if d.lifetime() && let Some((closed, inv)) = invalidation(&st.closed).map(|s| (true, s)).or_else(|| invalidation(&st.moved).map(|s| (false, s))) {
             if adjacent_anchor(cfg, st, key, *d) { continue; }
             let kind = if !closed { DIAG_VIEW_MOVED } else if root_kind(tk) == SC_ROOT_TEMP { DIAG_ESCAPE } else { DIAG_VIEW_CLOSED };
-            emit_view_read(cfg, st, key, *d, diag(kind, cfg, d.place, span, d.origin, inv), out); return;
+            let fault = Diag { owner: tk, ..diag(kind, cfg, d.place, span, d.origin, inv) };
+            emit_view_read(cfg, st, key, *d, fault, out); return;
         }
         if d.generation != 0 {
             let d = reach::stale_origin(cfg, st, d);

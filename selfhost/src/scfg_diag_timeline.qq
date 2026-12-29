@@ -1,0 +1,260 @@
+/// Recover source events while the solved function still has its typed operations.
+import ast.*
+import tys.*
+import scfg_ir.*
+import std/vec
+
+_location(at ScfgSpan) SourceLoc:
+ SourceLoc{at.file at.line at.col}
+
+// Zero means unseen, one forwards the input (a parameter at entry), and NO
+// means unknown or conflicting definitions. Other values identify an op plus two.
+struct _Flow: input,write,before uint
+
+_join(a,b uint) uint: if a==0||a==b: b else: NO
+
+_whole(cfg const *Scfg,p,key uint) bool:
+ p<cfg.places.len&&cfg.places[p].projection_n==0&&root_key(cfg,p)==key
+
+_creator(cfg const *Scfg,key uint,at ScfgSpan) uint uses alloc:
+ kind=key_root_kind(key)
+ if at.line==0||!(kind in SC_ROOT_LOCAL,SC_ROOT_PARAM): return NO
+ use flow=vec.filled<_Flow>(cfg.blocks.len,_Flow{})
+ // Operations can be interleaved across blocks. Observe the value before
+ // executing the anchor, since a replacement can itself end an old loan.
+ for i..cfg.ops.len:
+  op=&cfg.ops[i]
+  f=&flow[op.block]
+  if op.span==at: f.before=_join(f.before,if f.write==0: 1 else: f.write)
+  if op.kind==SC_SWAP&&(_whole(cfg,op.src,key)||_whole(cfg,op.place,key)):
+   f.write=NO
+  elif _whole(cfg,op.dst,key)&&!(op.kind==SC_ASSIGN&&op.subkind>1):
+   f.write=if op.kind in SC_ASSIGN,SC_MOVE,SC_COPY,SC_BORROW,SC_UNINIT: i+2 else: NO
+
+ // A reachable input can change only once more, from a single definition
+ // to unknown. This also accounts for loop backedges and ignores dead arms.
+ flow[cfg.entry].input=if kind==SC_ROOT_PARAM: 1 else: NO
+ use pending=vec.new<uint>()
+ pending.push(cfg.entry)
+ while b=pending.pop():
+  term=cfg.blocks[b].terminator_op
+  if term>=cfg.ops.len: continue
+  op=&cfg.ops[term]
+  if op.kind!=SC_EXIT||op.subkind!=SC_BRANCH: continue
+  f=flow[b]
+  output=if f.write==0: f.input else: f.write
+  for t in [op.target,op.target2]:
+   if t>=flow.len: continue
+   next=_join(flow[t].input,output)
+   if next!=flow[t].input {flow[t].input=next;pending.push(t)}
+ witness=0
+ for f in flow:
+  if f.input!=0&&f.before!=0:
+   witness=_join(witness,if f.before==1: f.input else: f.before)
+ witness
+
+_declaration(sm *Sema,cfg const *Scfg,key uint,at ScfgSpan) SourceLoc uses alloc:
+ id=_creator(cfg,key,at)
+ if id==0||id==NO: return SourceLoc{}
+ if id!=1: return _location(cfg.ops[id-2].span)
+ if cfg.is_global||cfg.fn_id>=sm.fns.len: return SourceLoc{}
+ f=&sm.fns[cfg.fn_id]
+ slot=key & 0x00ffffff
+ if f.decl==0||slot==0||slot>f.par_n: return SourceLoc{}
+ fd=&sm.ctx.fndecls[(f.decl as uint)-1]
+ if slot>fd.par_n: return SourceLoc{}
+ p=&sm.ctx.params[fd.par_s+slot-1]
+ if p.name!=sm.fparams[f.par_s+slot-1].name: return SourceLoc{}
+ SourceLoc{fd.file p.line p.col}
+
+// Rebinding changes the owner but the registered cleanup stays at the use statement.
+_managed(sm *Sema,cfg const *Scfg,key uint) SourceLoc:
+ for op in cfg.ops:
+  if op.kind!=SC_DROP||op.subkind!=0||op.flags==0||root_key(cfg,op.place)!=key: continue
+  if op.aux>=sm.ctx.stmts.len: break
+  st=&sm.ctx.stmts[op.aux]
+  if st.kind==SK_USE: return SourceLoc{st.file st.line st.col}
+  break
+ SourceLoc{}
+
+// A new binding carries the statement span. Use the source operand only
+// when the resolved move and the invalidating operation are identical.
+_transfer(sm *Sema,cfg const *Scfg,key uint,at ScfgSpan) SourceLoc:
+ for op in cfg.ops:
+  if op.kind!=SC_MOVE||op.span!=at||root_key(cfg,op.src)!=key: continue
+  if op.origin_expr>=sm.ctx.exprs.len: break
+  ex=&sm.ctx.exprs[op.origin_expr]
+  if ex.kind==EK_IDENT: return SourceLoc{ex.file ex.line ex.col}
+  break
+ _location(at)
+
+// A field read copies the base into a temporary. The projected place
+// still names the original record when it is held by value.
+_field_owner(sm *Sema,cfg const *Scfg,d ScfgDiag) uint:
+ for op in cfg.ops:
+  if op.kind!=SC_COPY||op.flags!=SC_TAKE_FIELD||op.span!=d.primary||place_key(cfg,op.src)!=d.place: continue
+  if op.origin_expr>=sm.ctx.exprs.len: break
+  ex=sm.ctx.exprs[op.origin_expr]
+  if ex.kind!=EK_FIELD||ex.a>=sm.einfo.len: break
+  base=sm.einfo[ex.a]
+  if base.rk==RK_LOCAL&&base.ty<sm.tys.len&&sm.tys[base.ty].kind==K_STRUCT: return root_key(cfg,op.place)
+  break
+ NO
+
+// A close through a local reference can invalidate the container. Require
+// a unique assignment from a method returning a pointer to its element.
+_element_borrow(sm *Sema,cfg const *Scfg,owner uint,at ScfgSpan) SourceLoc uses alloc:
+ for close in cfg.ops:
+  if close.kind!=SC_CLOSE||close.span!=at: continue
+  key=root_key(cfg,close.place)
+  if key==owner||key_root_kind(key)!=SC_ROOT_LOCAL: break
+  id=_creator(cfg,key,at)
+  if id<2||id-2>=cfg.ops.len: break
+  store=cfg.ops[id-2]
+  if store.kind!=SC_ASSIGN: break
+  for op in cfg.ops:
+   if op.kind!=SC_CALL||op.dst!=store.src||op.origin_expr!=store.origin_expr: continue
+   if place_key(cfg,op.place)!=owner||op.origin_expr>=sm.einfo.len: break
+   ex=sm.ctx.exprs[op.origin_expr]
+   if ex.kind!=EK_CALL||sm.einfo[ex.a].rk!=RK_METHOD: break
+   field=sm.ctx.exprs[ex.a]
+   if field.kind!=EK_FIELD: break
+   ty=sm.einfo[field.a].ty
+   ret=sm.einfo[op.origin_expr].ty
+   if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||ret>=sm.tys.len||!sm.is_ptr(ret): break
+   if sm.fns[sm.einfo[ex.a].r1].module!=sm.structs[sm.tys[ty].a].module||sm.vec_buf_elem(ty)!=sm.tys[ret].a: break
+   return SourceLoc{ex.file ex.line ex.col}
+  break
+ SourceLoc{}
+
+// An alias diagnostic can name only the call. Recover a pair only when both
+// explicit arguments directly address the same typed place or its fields.
+_address(sm *Sema,cfg const *Scfg,op ScfgOp,i uint) uint:
+ ex=&sm.ctx.exprs[op.origin_expr]
+ a=sm.ctx.cargs[ex.d+i]
+ if a.is_def||sm.ctx.exprs[a.val].kind!=EK_ADDROF||op.aux+i>=cfg.values.len: return NO
+ dst=cfg.values[op.aux+i]
+ for o in cfg.ops:
+  if o.kind!=SC_BORROW||o.origin_expr!=a.val||o.dst!=dst: continue
+  if o.place>=cfg.places.len: break
+  // Packed keys lose index and dereference identity. Only compare complete field paths.
+  p=cfg.places[o.place]
+  for j..p.projection_n:
+   if cfg.projections[p.projection_s+j].kind!=SC_PROJ_FIELD: return NO
+  key=place_key(cfg,o.place)
+  if saturated_path(key): break
+  return key
+ NO
+
+_alias(sm *Sema,cfg const *Scfg,at ScfgSpan,t *diag_timeline.Trace) uses alloc:
+ for op in cfg.ops:
+  if op.kind!=SC_CALL||op.span!=at||op.place!=NO||op.origin_expr>=sm.ctx.exprs.len: continue
+  ex=sm.ctx.exprs[op.origin_expr]
+  if ex.kind!=EK_CALL||ex.ival!=2||op.target!=2: continue
+  // A global write in the callee can conflict with two unrelated const reads.
+  callee=sm.einfo[ex.a]
+  if callee.rk!=RK_FN: return
+  f=sm.fns[callee.r1]
+  if f.par_n!=2: return
+  mut_ptr=false
+  for i..f.par_n:
+   ty=sm.fparams[f.par_s+i].ty
+   if sm.is_ptr(ty)&&!sm.is_const_ptr(ty): mut_ptr=true
+  if !mut_ptr: return
+  key=_address(sm,cfg,op,0)
+  if !(key_root_kind(key) in SC_ROOT_LOCAL,SC_ROOT_PARAM)||!keys_overlap(key,_address(sm,cfg,op,1)): return
+  a=sm.ctx.exprs[sm.ctx.cargs[ex.d].val]
+  b=sm.ctx.exprs[sm.ctx.cargs[ex.d+1].val]
+  if a.file!=b.file||a.line>b.line||(a.line==b.line&&a.col>=b.col): return
+  t.owner=_declaration(sm,cfg,key_root_only(key),at)
+  t.borrow=SourceLoc{a.file a.line a.col}
+  t.conflict=SourceLoc{b.file b.line b.col}
+  return
+
+_at(e Expr,at ScfgSpan) bool: e.file==at.file&&e.line==at.line&&e.col==at.col
+
+// Keep the scheduling site even when other statements preclude an edit.
+_scheduled(sm const *Sema,sid uint,at ScfgSpan) uint:
+ ctx const *Ctx=sm.ctx
+ deferred=ctx.stmts[sid]
+ if deferred.kind!=SK_DEFER||deferred.b!=1: return NO
+ body=ctx.stmts[ctx.ids[deferred.a]]
+ if body.kind!=SK_EXPR: return NO
+ close=ctx.exprs[body.a]
+ if close.kind!=EK_CALL||close.ival!=0: return NO
+ field=ctx.exprs[close.a];method=sm.einfo[close.a]
+ if field.kind!=EK_FIELD||method.rk!=RK_METHOD||method.r2!=0||sm.fns[method.r1].name!="close": return NO
+ if !_at(ctx.exprs[field.a],at): return NO
+ field.a
+
+// Only a fresh standard buffer, a single deferred close and one consuming
+// call. No other code can inspect an alias or depend on the moved contents.
+_cleanup(sm *Sema,cfg const *Scfg,d ScfgDiag,t *diag_timeline.Trace):
+ if cfg.is_global||cfg.fn_id>=sm.fns.len: return
+ f=&sm.fns[cfg.fn_id]
+ ctx=sm.ctx
+ recv=NO
+ for i..f.body_n:
+  deferred=ctx.ids[f.body_s+i]
+  recv=_scheduled(sm,deferred,d.primary)
+  if recv==NO: continue
+  st=ctx.stmts[deferred]
+  t.cleanup=SourceLoc{st.file st.line st.col}
+  if d.kind!=SC_DIAG_MOVED||i!=1: return
+  break
+ if recv==NO||f.body_n!=3||f.req_n!=0||f.ens_n!=0||f.recv!=NO: return
+ sid=ctx.ids[f.body_s]
+ bind=ctx.stmts[sid]
+ last=ctx.stmts[ctx.ids[f.body_s+2]]
+ if bind.kind!=SK_ASSIGN||!sm.sinfo[sid].is_new||last.kind!=SK_EXPR: return
+ call=ctx.exprs[last.a]
+ if call.kind!=EK_CALL||call.ival!=1||sm.einfo[call.a].rk!=RK_FN: return
+ if sm.fns[sm.einfo[call.a].r1].par_n!=1: return
+ arg=ctx.cargs[call.d]
+ id=arg.val;v=ctx.exprs[id];info=sm.einfo[id]
+ if arg.is_def||v.kind!=EK_IDENT||!_at(v,d.invalidation)||v.file!=d.primary.file: return
+ if info.rk!=RK_LOCAL||info.r1!=sm.sinfo[sid].var_id||sm.einfo[recv].rk!=RK_LOCAL||sm.einfo[recv].r1!=info.r1: return
+ if sm.is_ptr(info.ty)||sm.vec_buf_elem(info.ty)==NO||sm.einfo[bind.c].ty!=info.ty: return
+ init=ctx.exprs[bind.c]
+ if init.kind!=EK_CALL: return
+ callee=sm.einfo[init.a]
+ if callee.rk!=RK_FN: return
+ factory=sm.fns[callee.r1]
+ module=safety_util.std_short_name(ctx,factory.module)
+ name=factory.name
+ if i=str.index_of_byte(name,'$'): name=name[..i]
+ if (module=="str"&&(name in "buf_new","buf_from","buf_with_cap"))||(module=="vec"&&(name in "new","with_cap","from","zeros")):
+  t.take=id+1
+
+pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?SourceLoc) diag_timeline.Trace uses alloc:
+ key=key_root_only(if d.owner==0: d.place else: d.owner)
+ kind=d.kind
+ if kind==SC_DIAG_FIELD_MOVE: key=_field_owner(sm,cfg,d)
+ view=kind in SC_DIAG_VIEW_CLOSED,SC_DIAG_VIEW_MOVED,SC_DIAG_VIEW_MUT,SC_DIAG_CLEANUP_MUT
+ anchor=if view&&d.origin.line!=0: d.origin elif d.invalidation.line!=0: d.invalidation else: d.primary
+ t=diag_timeline.Trace{owner=_declaration(sm,cfg,key,anchor)}
+ if kind in SC_DIAG_MOVED,SC_DIAG_CLOSE_MOVED,SC_DIAG_VIEW_MOVED,SC_DIAG_RESERVED_CALL:
+  t.moved=_transfer(sm,cfg,key,d.invalidation)
+ elif kind in SC_DIAG_FIELD_MOVE,SC_DIAG_PLACE_MOVE,SC_DIAG_GLOBAL_MOVE,SC_DIAG_CAPTURE_MOVE: t.moved=at
+ // Partial-owner cleanup points at the binding. An explicit second close
+ // instead has its own primary operation and no binding.
+ if kind==SC_DIAG_DBL_CLOSE&&d.place==key&&d.origin.line!=0&&d.primary==d.origin:
+  if site=mutation:
+   if site!=at:
+    t.borrow=_element_borrow(sm,cfg,key,d.invalidation)
+    t.conflict=site
+    t.cleanup=_managed(sm,cfg,key)
+ if view||(kind in SC_DIAG_RESERVED_CALL,SC_DIAG_ALIAS_MUT):
+  if b=binding: if b!=at: t.borrow=b
+ if view:
+  end=if t.moved.line!=0: t.moved else: mutation ??SourceLoc{}
+  if end!=at: t.ended=end
+ if kind==SC_DIAG_ALIAS_MUT:
+  // A later argument invalidated an earlier operand during evaluation.
+  if t.borrow.line!=0:
+   if site=mutation: if site!=t.borrow: t.conflict=site
+  elif binding==none: _alias(sm,cfg,d.primary,&t)
+ if kind in SC_DIAG_MOVED,SC_DIAG_CLOSE_MOVED,SC_DIAG_DBL_CLOSE,SC_DIAG_CLOSED: _cleanup(sm,cfg,d,&t)
+ elif kind==SC_DIAG_MANAGED_CLOSE: t.cleanup=_managed(sm,cfg,key)
+ elif kind==scfg_state.SC_DIAG_DEFER_WRITE: t.cleanup=binding ??SourceLoc{}
+ t

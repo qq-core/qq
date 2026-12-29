@@ -151,8 +151,10 @@ def check(driver, directory, case):
     result = run("--json")
     report = json.loads(result.stdout)
     errors = report.get("errors", [])
-    assert result.returncode == len(errors) == int(bool(case.owner)), (case.name, report, result.stderr)
-    assert report["ok"] == (not case.owner), (case.name, report)
+    if not (result.returncode == len(errors) == int(bool(case.owner))):
+        raise AssertionError((case.name, report, result.stderr))
+    if not (report["ok"] == (not case.owner)):
+        raise AssertionError((case.name, report))
     if not errors:
         return
     row, = errors
@@ -161,15 +163,33 @@ def check(driver, directory, case):
     if case.origin:
         expected["origin"] = {"file": filename, "line": case.origin[0], "col": case.origin[1],
                               "reason": NOTE, "chain": []}
+    timeline = row.pop("timeline")
+    def event(kind, point):
+        return {"kind": kind, "file": filename, "line": point[0], "col": point[1]}
+
+    tail = [event("conflict_op", case.primary)]
+    if case.origin:
+        tail.insert(0, event("borrow_origin", case.origin))
+    if timeline[0]["kind"] == "owner_created":
+        owner = timeline[0]
+        if not (owner["file"] == filename and 0 < owner["line"] <= case.primary[0] and owner["col"] > 0):
+            raise AssertionError(owner)
+        timeline = timeline[1:]
+    if not (timeline == tail):
+        raise AssertionError((case.name, timeline, tail))
     row.pop("level", None)
-    assert row == expected, (case.name, row, expected)
+    if not (row == expected):
+        raise AssertionError((case.name, row, expected))
     plain = run()
     text = plain.stdout + plain.stderr
-    assert plain.returncode == 1 and f"{filename}:{case.primary[0]}:{case.primary[1]}:" in text, text
+    if not (plain.returncode == 1 and f"{filename}:{case.primary[0]}:{case.primary[1]}:" in text):
+        raise AssertionError(text)
     if case.origin:
-        assert f"{filename}:{case.origin[0]}:{case.origin[1]}: note: {NOTE}" in text, text
+        if not (f"{filename}:{case.origin[0]}:{case.origin[1]}: note: {NOTE}" in text):
+            raise AssertionError(text)
     else:
-        assert NOTE not in text, text
+        if not (NOTE not in text):
+            raise AssertionError(text)
 
 
 def main():
