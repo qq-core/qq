@@ -59,10 +59,13 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
     oldest=if ref>gm.WINDOW_SIZE: ref-gm.WINDOW_SIZE else: 1
     while v>=oldest&&budget>0:
      if s[v-1-base]==s[pos]:
-      lim=if n-pos>258: 258 else: n-pos
-      key=gm.hash_key(s,pos)
-      if P.size==0: ml,dist=gm.best<u32[1],u32[gm.SCAN_SIZE],byte[0]>(s,base,pos,lim,v,0,key,head,prev,budget)
-      else: ml,dist=gm.best<H,u32[gm.SCAN_SIZE],byte[2]>(s,base,pos,lim,v,0,key,head,prev,budget,stop)
+      if P.size==0:
+       hit=gm.fast_best<byte[0]>(s,prev,ref,pos,v,budget)
+       ml=hit&gm.FAST_LEN_MASK;dist=hit>>gm.FAST_LEN_BITS
+      else:
+       lim=if n-pos>258: 258 else: n-pos
+       key=gm.hash_key(s,pos)
+       ml,dist=gm.best<H,u32[gm.SCAN_SIZE],byte[2]>(s,base,pos,lim,v,0,key,head,prev,budget,stop)
       break
      v=prev[v&(gm.SCAN_SIZE-1)] as uint
      budget--
@@ -106,9 +109,9 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
    elif 3<=ml<32&&n-pos>ml+2:
     v=prev[(ref+1)&(gm.SCAN_SIZE-1)] as uint
     if v>0&&ref+1-v<=gm.WINDOW_SIZE:
-     lim=if n-pos>259: 258 else: n-pos-1
-     k,d=gm.best<u32[1],u32[gm.SCAN_SIZE],byte[0]>(s,base,pos+1,lim,v,ml+1,gm.hash_key(s,pos+1),head,prev,gm.FAST_CHAIN)
-     if d!=0&&(k>ml+1||d<=dist*4) {pending=k;pending_d=d;ml=0}
+     hit=gm.fast_best<byte[1]>(s,prev,ref+1,pos+1,v,ml+1)
+     d=hit>>gm.FAST_LEN_BITS
+     if d!=0 {pending=hit&gm.FAST_LEN_MASK;pending_d=d;ml=0}
    if ml>=3:
     c=length_code(ml);ds=distance_code(dist)
     tokens[used]=((c&0x3fff)|((ds&0x3ffff)<<14)) as u32
