@@ -3,7 +3,7 @@ import ast.*; import tys.*; import scfg_ir.*; import std/vec; import erased
 
 SC_DIAG_REPLACE=45;SC_DIAG_DEFER_WRITE=48
 SC_DIAG_FORMAT=54;SC_DIAG_AMBIGUOUS_CLOSE=55;SC_DIAG_FORMAT_RESULT=58;SC_DIAG_FORMAT_BORROW=59
-SC_DIAG_MANAGED_MOVE=56
+SC_DIAG_MANAGED_MOVE=56; SC_DIAG_TEMP_VIEW=62
 diag_code(kind byte) str:
  match kind:
   SC_DIAG_DEFER_WRITE,SC_DIAG_AMBIGUOUS_CLOSE,SC_DIAG_FORMAT_BORROW,SC_DIAG_MANAGED_MOVE: "E123"
@@ -33,6 +33,7 @@ diag_msg(kind byte) str:
   SC_DIAG_SELF_BORROW: "self-borrowing view stored into its own owner"
   SC_DIAG_SELF_ALIAS: "self-borrowing view stored through alias into its owner"
   SC_DIAG_ESCAPE: "returned view escapes local or temporary storage"
+  SC_DIAG_TEMP_VIEW: safety_view.TEMP_VIEW
   SC_DIAG_FORMAT,SC_DIAG_FORMAT_RESULT,SC_DIAG_FORMAT_BORROW: scfg_format.message(kind)
   SC_DIAG_UNLOCKED_BORROW: "view escapes the SharedLock callback while its lock is released"
   SC_DIAG_OWNED_CAPTURE: "owned closure cannot capture borrowed or arena-backed value"

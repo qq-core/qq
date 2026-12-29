@@ -1,8 +1,35 @@
 //! Diagnostic grouping for source reads and their lowered operands.
 use super::*;
 
+pub(super) const DIAG_TEMP_VIEW: u8 = 62;
+
+// Match the direct local binding to the evaluated temporary and its statement cleanup.
+pub(super) fn temporary_view(cfg: &Scfg, drop_no: u32, (key, origin): (u64, ScfgSpan),
+                            closed: ScfgSpan, binding: Option<u64>, out: &mut Vec<Diag>) -> bool {
+    if root_kind(key) != SC_ROOT_TEMP || root_only(key) != key { return false; }
+    let Some((drop, before)) = cfg.ops.get(..drop_no as usize).and_then(|ops| ops.split_last()) else { return false };
+    if drop.kind != SC_DROP || drop.subkind != 2 || drop.src != SC_NO || drop.aux == SC_NO
+        || !cfg.places.get(drop.place as usize).is_some_and(|p| p.projection_len == 0)
+        || drop.span != origin || drop.span != closed || place_key(cfg, drop.place) != key { return false; }
+    let mut prior = before.iter().rev().take_while(|op| op.block == drop.block);
+    if !prior.any(|op| {
+        op.kind == SC_BORROW && op.subkind == 0 && op.flags == 1 && op.span == origin
+            && op.src == drop.place && op.place == drop.place && op.origin_expr == drop.aux
+            && cfg.places.get(op.dst as usize).is_some_and(|p| p.root_kind == SC_ROOT_LOCAL && p.projection_len == 0)
+            && binding.is_none_or(|key| key == place_key(cfg, op.dst))
+    }) { return false; }
+    let Some(producer) = prior.find(|op| op.kind == SC_CALL && op.dst == drop.place && op.origin_expr == drop.aux)
+        else { return false };
+    emit(out, diag(DIAG_TEMP_VIEW, cfg, key, producer.span, origin, ScfgSpan::default()));
+    true
+}
+
 pub(super) fn emit(out: &mut Vec<Diag>, d: Diag) { emit_grouped(out, d, false); }
 fn emit_grouped(out: &mut Vec<Diag>, d: Diag, exact: bool) {
+    if d.kind == DIAG_TEMP_VIEW {
+        if !out.contains(&d) { out.push(d); }
+        return;
+    }
     // Separate cells and ownership errors can share a source line.
     let take = exact || matches!(d.kind, DIAG_CLOSED | DIAG_DBL_CLOSE | DIAG_PLACE_MOVE | DIAG_FIELD_MOVE | DIAG_GLOBAL_MOVE | DIAG_CONST_PAYLOAD | DIAG_ENUM_PAYLOAD
         | DIAG_CAPTURE_CLOSE | DIAG_OWNED_CLOSE | DIAG_CAPTURE_ELEMENT | DIAG_CAPTURE_MOVE | DIAG_CELL_VIEW

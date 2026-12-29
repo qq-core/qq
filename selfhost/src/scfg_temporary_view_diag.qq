@@ -1,0 +1,28 @@
+// Match the direct local binding to the evaluated temporary and its statement cleanup.
+import ast: NO
+import scfg_alias: emit_diag
+import scfg_ir.*;import scfg_state: SC_DIAG_TEMP_VIEW
+
+pkg report(cfg const *Scfg,drop_no,key uint,origin,closed ScfgSpan,out *Vec<ScfgDiag>,binding uint=NO) bool uses alloc:
+ if key_root_kind(key)!=SC_ROOT_TEMP||key_root_only(key)!=key||drop_no==0||drop_no>cfg.ops.len: return false
+ drop=cfg.ops[drop_no-1]
+ if drop.kind!=SC_DROP||drop.subkind!=2||drop.src!=NO||drop.aux==NO: return false
+ if drop.place>=cfg.places.len||cfg.places[drop.place].projection_n!=0: return false
+ if drop.span!=origin||drop.span!=closed||place_key(cfg,drop.place)!=key: return false
+ before=drop_no-1;bound=false
+ while before>0:
+  before--
+  op=cfg.ops[before]
+  if op.block!=drop.block: return false
+  if !bound:
+   bound=op.kind==SC_BORROW&&op.subkind==0&&op.flags==1&&op.span==origin&&op.origin_expr==drop.aux
+   if !bound||op.src!=drop.place||op.place!=drop.place||op.dst>=cfg.places.len:
+    bound=false
+    continue
+   local=cfg.places[op.dst]
+   bound=local.root_kind==SC_ROOT_LOCAL&&local.projection_n==0
+   bound=bound&&(binding==NO||binding==place_key(cfg,op.dst))
+  elif op.kind==SC_CALL&&op.dst==drop.place&&op.origin_expr==drop.aux:
+   emit_diag(out,SC_DIAG_TEMP_VIEW as byte,cfg.fn_id,key,op.span,origin,ScfgSpan{})
+   return true
+ false

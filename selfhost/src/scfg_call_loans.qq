@@ -2,6 +2,7 @@
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*
 import scfg_sum_util.*; import scfg_alias.*; import scfg_ops.*
 import std/vec;import scfg_assign;import scfg_format;import scfg_ptr_copy
+import scfg_temporary_view_diag
 
 pkg inline_storage(sm *Sema, ty uint, depth uint = 0) bool:
  if ty==NO || ty>=sm.tys.len: return false
@@ -120,8 +121,14 @@ pkg arguments(sm *Sema, cfg const *Scfg, st const *ScfgState, sum const *ScfgSum
 
 pkg escape(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, src,key uint, origin ScfgSpan, out *Vec<ScfgDiag>) uses alloc:
  kind=if sm.drops.cutover: scfg_format.view_kind(sm,src) else: 0 as byte
- if kind!=0: scfg_format.escape(cfg,st,op,src,key,kind,out)
- else: emit_diag(out, SC_DIAG_ESCAPE as byte, cfg.fn_id, key, op.span, origin, op.span)
+ if kind!=0 { scfg_format.escape(cfg,st,op,src,key,kind,out); return }
+ if op.kind==SC_DROP:
+  for d in st.deps:
+   if dep_lifetime(d) && key_root_only(d.target)==key && key_root_kind(d.place)!=SC_ROOT_TEMP:
+    if (d.target==key && d.origin==origin && (d.flags&2)==0 &&
+     scfg_temporary_view_diag.report(cfg,st.current_op,key,origin,op.span,out,d.place)): return
+    break
+ emit_diag(out, SC_DIAG_ESCAPE as byte, cfg.fn_id, key, op.span, origin, op.span)
 
 // A read after the temporary expires can repeat the escape at the same binding.
 pkg format_reports(rows *Vec<ScfgDiag>):

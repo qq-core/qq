@@ -209,7 +209,12 @@ pub(in super::super) fn escape(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, 
     (key, origin): (u64, ScfgSpan), out: &mut Vec<Diag>) {
     if let Some(id) = src.filter(|id| c.format_views.contains_key(id)) {
         format_escape(cfg, st, op, id, scalar_result(c, op.origin_expr), key, out);
-    } else { emit(out, diag(DIAG_ESCAPE, cfg, key, op.span, origin, op.span)); }
+    } else if !(op.kind == SC_DROP && st.deps.iter().find(|d|
+        d.lifetime() && root_only(d.target) == key && root_kind(d.place) != SC_ROOT_TEMP)
+        .is_some_and(|d| d.target == key && d.origin == origin && !d.conditional
+            && diagnostic_sites::temporary_view(cfg, st.current_op, (key, origin), op.span, Some(d.place), out))) {
+        emit(out, diag(DIAG_ESCAPE, cfg, key, op.span, origin, op.span));
+    }
 }
 
 // A read after the temporary expires can repeat the escape at the same binding.

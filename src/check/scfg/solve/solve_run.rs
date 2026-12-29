@@ -395,6 +395,7 @@ pub(crate) fn diag_msg(kind: u8) -> &'static str {
         6 => "self-borrowing view stored into its own owner",
         7 => "self-borrowing view stored through alias into its owner",
         8 => "returned view escapes local or temporary storage",
+        diagnostic_sites::DIAG_TEMP_VIEW => crate::check::view_coerce::TEMP_VIEW,
         DIAG_FORMAT => crate::check::fstr::FORMAT_ESCAPE,
         DIAG_FORMAT_RESULT => crate::check::fstr::FORMAT_MISMATCH,
         DIAG_FORMAT_BORROW => "bind the formatted buffer before borrowing it as an argument",

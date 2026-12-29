@@ -1,6 +1,7 @@
 /// Read checks, slot propagation, return/escape checks, and temp-copy provenance for Safety CFG.
 import scfg_reach; import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*; import scfg_alias.*
 import scfg_drop_mut; import scfg_capture; import scfg_assign.*; import scfg_ptr_copy
+import scfg_temporary_view_diag
 import safety_flags; import safety_util; import std/vec
 
 _is_owning_ty(sm *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.OWN)!=0
@@ -93,6 +94,8 @@ pkg check_loans(cfg const *Scfg, st const *ScfgState, k uint, sp ScfgSpan, out *
     if tci!=NO:
      dkind=if key_root_kind(tk)==SC_ROOT_TEMP: SC_DIAG_ESCAPE as byte else: SC_DIAG_VIEW_CLOSED as byte
      inv=st.closed[tci].span
+     if dkind==SC_DIAG_ESCAPE && d.gen>=2 && (d.flags&2)==0:
+      if scfg_temporary_view_diag.report(cfg,d.gen-1,tk,d.origin,inv,out): return
      scfg_drop_mut.emit_view(cfg,st.current_op,k,d,dkind,sp,inv,out)
     else:
      inv=st.moved[tmi].span
