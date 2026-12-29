@@ -8,7 +8,7 @@ pkg supported() bool:
   elif f.name in "package_aliases","package_alias_pool","package_modules": known++
   // Diagnostics and editor inputs are not part of a clean checked record.
   elif f.name in "diags","warnings","fix_index","terminal_columns","errs","silent","quiet","sdk_hint": known++
-  elif f.name in "editor_single_file","editor_roots","capture_error_aliases","recovering_stmt": known++
+  elif f.name in "editor_single_file","editor_roots","capture_error_aliases","recovering_stmt","closure_brace_probe": known++
   // The synthetic graph and parser checkpoint handle these fields separately.
   elif f.name in "saved_exprs","saved_stmts","parsed_exprs","parsed_stmts": known++
  known==ast.Ctx.field_count
