@@ -6,8 +6,9 @@ pkg emit_path(g *CGen) uses alloc mem:
 
 pkg emit(g *CGen) uses alloc mem:
  w(g,r"#ifdef _WIN32
+#include <io.h>
+#include <windows.h>
 typedef struct _stat64 qq_stat_info;
-#define QQ_CRT_STAT _stat64
 #define QQ_CRT_FSTAT _fstat64
 #else
 typedef struct stat qq_stat_info;
@@ -20,20 +21,82 @@ static inline int64_t qq_file_size(uint64_t fd) {
  if (QQ_CRT_FSTAT((int)fd, &st) || !S_ISREG(st.st_mode)) return -1;
  return (int64_t)st.st_size;
 }
-static inline int64_t qq_stat_result(const qq_stat_info *st, void *out) {
- if (st->st_size < 0) return -1;
- uint64_t v[3] = {(uint64_t)st->st_size, (uint64_t)(int64_t)st->st_mtime, (uint64_t)st->st_mode};
+static inline int64_t qq_stat_result(uint64_t size, int64_t mtime, uint64_t mode, void *out) {
+ if (size > INT64_MAX) return -1;
+ uint64_t v[3] = {size, (uint64_t)mtime, mode};
  memcpy(out, v, sizeof(v));
  return 0;
 }
+#ifdef _WIN32
+/* Path stat recognizes the CRT's four executable extensions. */
+static inline int qq_win_executable_path(const char *path, size_t n) {
+ while (n && path[n-1] == ' ') --n;
+ if (n < 4 || path[n-4] != '.') return 0;
+ unsigned a = (unsigned char)path[n-3] | 32;
+ unsigned b = (unsigned char)path[n-2] | 32;
+ unsigned c = (unsigned char)path[n-1] | 32;
+ return (a == 'e' && b == 'x' && c == 'e') || (a == 'c' && b == 'o' && c == 'm') ||
+        (a == 'b' && b == 'a' && c == 't') || (a == 'c' && b == 'm' && c == 'd');
+}
+static inline uint64_t qq_win_u64(DWORD high, DWORD low) {
+ return ((uint64_t)high << 32) | low;
+}
+static inline int64_t qq_win_stat_result(uint64_t size, uint64_t ticks, DWORD attrs, int executable, void *out) {
+ /* Divide before subtracting the epoch, so negative timestamps round down. */
+ int64_t mtime = (int64_t)(ticks / 10000000) - INT64_C(11644473600);
+ uint64_t mode = attrs & FILE_ATTRIBUTE_DIRECTORY ? 0040555 : 0100444;
+ if (!(attrs & FILE_ATTRIBUTE_READONLY)) mode |= 0222;
+ if (executable) mode |= 0111;
+ return qq_stat_result(size, mtime, mode, out);
+}
+static inline int64_t qq_win_stat_handle(HANDLE handle, int executable, void *out) {
+ FILE_BASIC_INFO basic;
+ FILE_STANDARD_INFO standard;
+ if (!GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof(basic)) ||
+     !GetFileInformationByHandleEx(handle, FileStandardInfo, &standard, sizeof(standard))) return -1;
+ return qq_win_stat_result((uint64_t)standard.EndOfFile.QuadPart, (uint64_t)basic.LastWriteTime.QuadPart,
+                           basic.FileAttributes, executable, out);
+}
+#endif
 static inline int64_t qq_file_stat(uint64_t fd, void *out) {
  if (fd > INT32_MAX) return -1;
+#ifdef _WIN32
+ intptr_t handle = _get_osfhandle((int)fd);
+ if (handle == -1 || handle == -2) return -1;
+ if (GetFileType((HANDLE)handle) == FILE_TYPE_DISK) return qq_win_stat_handle((HANDLE)handle, 0, out);
+#endif
  qq_stat_info st;
- return QQ_CRT_FSTAT((int)fd, &st) ? -1 : qq_stat_result(&st, out);
+ if (QQ_CRT_FSTAT((int)fd, &st)) return -1;
+ return qq_stat_result((uint64_t)st.st_size, (int64_t)st.st_mtime, (uint64_t)st.st_mode, out);
 }
 static inline int64_t qq_stat_cstr(const char *path, void *out) {
+#ifdef _WIN32
+ size_t n = strlen(path);
+ /* Keep the CRT's handling of drive-only and trailing-separator paths. */
+ if (n && (path[n-1] == '\\' || path[n-1] == '/' || (n == 2 && path[1] == ':'))) {
+  qq_stat_info st;
+  if (_stat64(path, &st)) return -1;
+ }
+ int executable = qq_win_executable_path(path, n);
+ WIN32_FILE_ATTRIBUTE_DATA data;
+ if (!GetFileAttributesExA(path, GetFileExInfoStandard, &data)) return -1;
+ if (!(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+  FILETIME time = data.ftLastWriteTime;
+  return qq_win_stat_result(qq_win_u64(data.nFileSizeHigh, data.nFileSizeLow),
+                            qq_win_u64(time.dwHighDateTime, time.dwLowDateTime), data.dwFileAttributes, executable, out);
+ }
+ /* Open through the reparse point so path_stat reports the target. */
+ HANDLE handle = CreateFileA(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+ if (handle == INVALID_HANDLE_VALUE) return -1;
+ int64_t rc = qq_win_stat_handle(handle, executable, out);
+ CloseHandle(handle);
+ return rc;
+#else
  qq_stat_info st;
- return QQ_CRT_STAT(path, &st) ? -1 : qq_stat_result(&st, out);
+ if (QQ_CRT_STAT(path, &st)) return -1;
+ return qq_stat_result((uint64_t)st.st_size, (int64_t)st.st_mtime, (uint64_t)st.st_mode, out);
+#endif
 }
 #undef QQ_CRT_STAT
 #undef QQ_CRT_FSTAT

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check sparse file sizes and signed seek on both C11 emitters."""
+"""Check sparse file sizes, signed seeks and modification times on both C11 emitters."""
 from __future__ import annotations
 
 import argparse
@@ -14,7 +14,13 @@ from test_win_c11_fs_bytes import build, run
 
 ROOT = Path(__file__).resolve().parents[1]
 FAR = 0x1_0000_0007
-SIZES = (0, 17, 0x8000_0007, 0x1_0000_0031)
+SECOND = 1_000_000_000
+FIXTURES = (
+    (0, -250_000_000),
+    (17, -1_250_000_000),
+    (0x8000_0007, 0),
+    (0x1_0000_0031, 4_102_444_800 * SECOND + 500_000_000),
+)
 SOURCE = r'''import std/fs
 
 main() int uses io:
@@ -24,7 +30,7 @@ main() int uses io:
  size=f.size() !_: return 2
  fd_stat=f.stat() !_: return 3
  path_stat=fs.stat(path) !_: return 4
- if fd_stat.mtime!=path_stat.mtime||fd_stat.mode!=path_stat.mode: return 5
+ if fd_stat.mode!=path_stat.mode: return 5
  end=f.seek(0,fs.SEEK_END) !_: return 6
  far=f.seek(0x1_0000_0007,fs.SEEK_SET) !_: return 7
  back=f.seek(-5,fs.SEEK_CUR) !_: return 8
@@ -33,6 +39,7 @@ main() int uses io:
  cursor=f.seek(0,fs.SEEK_CUR) !_: return 10
  print_u(size); print_u(fd_stat.size); print_u(path_stat.size); print_u(end)
  print_u(far); print_u(back); print_u(cursor)
+ print_i(fd_stat.mtime); print_i(path_stat.mtime)
  0
 '''
 
@@ -43,11 +50,15 @@ def check(
     source = tmp / "position.qq"
     source.write_text(SOURCE, encoding="ascii")
     fixtures = []
-    for size in SIZES:
+    for size, mtime_ns in FIXTURES:
         path = tmp / f"length-{size}"
         with path.open("wb") as file:
             file.truncate(size)
-        fixtures.append((path.name, size))
+        os.utime(path, ns=(mtime_ns, mtime_ns))
+        seconds = mtime_ns // SECOND
+        if path.stat().st_mtime_ns // SECOND != seconds:
+            raise AssertionError(f"{path}: fixture filesystem lost mtime {mtime_ns} ns")
+        fixtures.append((path.name, size, seconds))
 
     failures = []
     for name, compiler in compilers:
@@ -56,9 +67,10 @@ def check(
             binary = generated.with_suffix(".exe" if runner else ".out")
             build([compiler, "build", *flags, "-t", "c11", "-o", generated, source], tmp, settings)
             build([cc, "-std=c11", "-O2" if flags else "-O0", generated, "-o", binary], tmp, settings)
-            for filename, size in fixtures:
+            for filename, size, seconds in fixtures:
                 result = run([*runner, binary, filename], tmp, settings)
-                expected = [str(n).encode("ascii") for n in (size, size, size, size, FAR, FAR - 5, FAR - 5)]
+                values = (size, size, size, size, FAR, FAR - 5, FAR - 5, seconds, seconds)
+                expected = [str(value).encode("ascii") for value in values]
                 if result.returncode or result.stderr or result.stdout.splitlines() != expected:
                     failures.append((name, profile, size, result.returncode, result.stdout, result.stderr, expected))
                 else:
