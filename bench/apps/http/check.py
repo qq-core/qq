@@ -109,6 +109,8 @@ def check_head(port):
         limit = f"{prefix}keep-alive\r\n{body}"
         cases.append((f"HEAD{limit}", ("close",), b""))
         cases.append((f"HEAD{keep}POST{limit}", ("keep-alive", "close"), b"{}"))
+        # Leave part of the oversized body beyond the first read and queue more than one turn of replies.
+        cases.append((f"HEAD{keep}" * 17 + f"POST{limit}", ("keep-alive",) * 17 + ("close",), b"{}"))
     for requests, states, expected in cases:
         with create_connection((host, port), timeout=10) as conn, conn.makefile("rb") as reader:
             conn.sendall(requests.encode("ascii"))

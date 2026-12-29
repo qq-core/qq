@@ -9,9 +9,10 @@ import std/vec
 struct Usage: account,region,units uint
 struct Totals: account,region,account_units,region_units uint
 
+struct Listener: server http.Server,ready bool
+
 struct Worker:
- listener par.SharedLock<http.Server>
- fd int
+ listener par.SharedLock<Listener>
  counters par.Shared<vec.Vec<sync.Atomic>>
 
 Worker.update(req const *http.Req) ?Totals uses alloc sync:
@@ -25,35 +26,59 @@ Worker.update(req const *http.Req) ?Totals uses alloc sync:
 
 const REJECT_BODY="{}"
 
-reject(c *http.Conn,head bool) bool uses alloc io net:
+reject(r *http.ReqReader,head bool)!net|timeout|wouldblock uses alloc io:
  if head:
-  c.write_head(400,"Content-Type: application/json\r\n",true,
-   content_length=REJECT_BODY.len) !net: return false
- else: c.write_resp(400,"application/json",REJECT_BODY,true) !net: return false
- true
+  r.try_write_head(400,"Content-Type: application/json\r\n",true,
+   content_length=REJECT_BODY.len)?
+ else: r.try_write_resp(400,"application/json",REJECT_BODY,true)?
+
+// queued is one plus the client's position in the ready list, or zero if absent.
+struct Client:
+ reader http.ReqReader
+ queued,signals,remaining,close_at uint
+
+Client.respond(w *Worker,body *str.Buf)!net|timeout|wouldblock uses alloc io net sync:
+ head=false
+ req=reader.try_read(head_on_limit=&head) !wouldblock: fail wouldblock !limit {
+  remaining=64*1024
+  reject(&reader,head)?
+  return
+ } !_: fail net
+ if totals=w.update(&req):
+  body.clear()
+  serde.to_json(&totals,body)
+  reader.try_write_resp(200,"application/json",body.as_str(),true)?
+ else: reject(&reader,req.method()=="HEAD")?
 
 enum Turn: wait,again,close
 
-Worker.service(r *http.ReqReader,body *str.Buf) Turn uses alloc io net sync:
+Client.deadline() ?uint: if close_at!=0: close_at else: reader.deadline()
+
+// Closing with unread input can reset TCP and lose earlier replies.
+// Allow a delayed upload after a size rejection. Read at most one block per poll under a fixed deadline.
+Client.finish() Turn uses io:
+ if remaining==0: return .close
+ if close_at==0: close_at=net.deadline_after(500) !net: return .close
+ elif clock_ns()>=close_at: return .close
+ buf byte[4096]
+ want=remaining
+ want min=buf.len
+ n=reader.try_discard(buf[..want]) !wouldblock: return .wait !net: return .close
+ if n==0||n==remaining: return .close
+ remaining-=n
+ .wait
+
+Client.service(w *Worker,body *str.Buf) Turn uses alloc io net sync:
+ if close_at!=0: return finish()
+ if reader.events()==net.POLL_OUT:
+  reader.try_flush(signals) !wouldblock: return .wait !_: return .close
+  if !reader.conn().is_open(): return finish()
  // Give other sockets a turn even if this client pipelined many small requests.
  for _..16:
-  head=false
-  req=r.try_read(head_on_limit=&head) !wouldblock: return .wait !limit {
-   _=reject(r.conn(),head)
-   return .close
-  } !_: return .close
-  c=r.conn()
-  if totals=update(&req):
-   body.clear()
-   serde.to_json(&totals,body)
-   c.write_resp(200,"application/json",body.as_str(),true) !_: return .close
-  elif !reject(c,req.method()=="HEAD"): return .close
-  if !c.is_open(): return .close
-  if c.buffered()==0: return .wait
+  respond(w,body) !wouldblock: return .wait !_: return .close
+  if !reader.conn().is_open(): return finish()
+  if reader.conn().buffered()==0: return .wait
  .again
-
-// queued is one plus the client's position in the ready list, or zero if absent.
-struct Client: reader http.ReqReader,queued uint
 
 Client.watch(p *net.Poller,slot uint) uses alloc:
  fd=reader.conn().fd()
@@ -69,7 +94,7 @@ struct Pool:
 Pool.accept(w *Worker) uses alloc io net sync:
  guard=w.listener.lock()
  for _..128:
-  c=guard.as_mut().accept_conn() !net: break
+  c=guard.as_mut().server.accept_conn() !net: break
   reader=http.req_reader(c,1024) !_: return
   i=clients.len
   clients.push(Client{=reader})
@@ -91,7 +116,7 @@ Pool.expire() uses alloc io:
  if d>now: return
  due=none
  for i..clients.len:
-  if limit=clients[i].reader.deadline():
+  if limit=clients[i].deadline():
    if limit<=now: enqueue(i)
    else: note(limit)
 
@@ -102,7 +127,9 @@ Pool.wait() bool!net uses alloc net io:
  for k..count:
   slot=poll.ready_at(k) else continue
   if slot==0: incoming=true
-  else: enqueue(slot-1)
+  else:
+   clients[slot-1].signals=poll.revents(slot)
+   enqueue(slot-1)
  expire()
  incoming
 
@@ -120,10 +147,11 @@ Pool.run(w *Worker,body *str.Buf) uses alloc io net sync:
  keep=0
  for k..ready.len:
   i=ready[k]
+  events=clients[i].reader.events()
+  turn=clients[i].service(w,body)
   client=&clients[i]
   client.queued=0
-  events=client.reader.events()
-  turn=w.service(&client.reader,body)
+  client.signals=0
   if turn==.close:
    remove(i)
    continue
@@ -131,34 +159,40 @@ Pool.run(w *Worker,body *str.Buf) uses alloc io net sync:
    client.queued=keep+1
    ready[keep]=i
    keep++
-  elif d=client.reader.deadline(): note(d)
+  elif d=client.deadline(): note(d)
   if clients[i].reader.events()!=events: clients[i].watch(&poll,i+1)
  ready.truncate(keep)
 
 serve(w Worker) uses alloc io net sync:
+ fd=w.listener.with(|l|if l.ready: l.server.fd() else: -1)
+ if fd<0: return
  pool=Pool{poll=net.poller()}
  body=str.buf_with_cap(96)
- pool.poll.add(w.fd,net.POLL_IN)
+ pool.poll.add(fd,net.POLL_IN)
  while true:
   incoming=pool.wait() !net: return
   if pool.poll.interrupted(): return
   if incoming: pool.accept(&w)
   pool.run(&w,&body)
 
+// Release the workers together. If a spawn fails, earlier workers return before entering the poll loop.
+Worker.start(group *par.Scope,count uint)!thread uses alloc io net sync:
+ guard=listener.lock()
+ for _..count:
+  group.go(serve,Worker{listener.clone() counters.clone()})?
+ guard.as_mut().ready=true
+
 !main() uses io net alloc sync:
  workers=str.parse_u64_strict(arg(1))?
  1 <=workers <=256 else badint
  server=http.serve_listen("127.0.0.1",0)?
  server.set_nonblock(true)?
- fd=server.fd()
  port=server.port()?
- listener=par.shared_lock(server)
  counts=vec.with_cap<sync.Atomic>(128)
  for _..128: counts.push(sync.atomic(0))
- counters=par.shared(counts)
+ worker=Worker{par.shared_lock(Listener{=server}) par.shared(counts)}
  group=par.scope()
- for _..workers - 1:
-  group.go(serve,Worker{listener.clone() fd counters.clone()})?
+ worker.start(&group,workers - 1)?
  puts(f"PORT {port}")
- serve(Worker{listener fd counters})
+ serve(worker)
  group.wait()
