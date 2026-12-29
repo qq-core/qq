@@ -102,8 +102,48 @@ def create_edge(root):
     os.mkfifo(root / "pipe")
 
 
+def _check_batch_publication(work, binary, modes):
+    import resource
+    import signal
+
+    # The header and 512 records of 128 bytes put the last record in a second batch.
+    root = work / "batches"
+    root.mkdir()
+    for i in range(512):
+        (root / f"{i:080d}").touch()
+    expected, _, _ = reference(root)
+
+    def limit_output():
+        # Make the last byte of the tag fail in write() while the process can still clean up.
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        limit = len(expected) - 1
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+
+    directory = work / "batch-output"
+    directory.mkdir()
+    target = directory / "manifest"
+    for workers in (1, 2):
+        for mode in modes:
+            def run(limit=None):
+                return subprocess.run([binary, root, target, str(workers), mode], capture_output=True,
+                                      timeout=20, umask=MANIFEST_UMASK, preexec_fn=limit)
+
+            target.write_bytes(b"previous-manifest")
+            with target.open("rb") as previous:
+                before = os.fstat(previous.fileno())
+                failed = run(limit_output)
+                if (failed.returncode != 1 or not os.path.samestat(before, target.lstat()) or
+                        target.read_bytes() != b"previous-manifest" or list(directory.iterdir()) != [target]):
+                    raise AssertionError((workers, mode, "short write", failed.returncode, failed.stderr))
+                done = run()
+                if (done.returncode or done.stdout or done.stderr or os.path.samestat(before, target.lstat()) or
+                        not manifest_matches(target, expected) or list(directory.iterdir()) != [target]):
+                    raise AssertionError((workers, mode, "batch publication", done.returncode, done.stderr))
+
+
 def check_release(work, binary, modes):
     """Check raw filename ordering and publication without preparing a comparison."""
+    _check_batch_publication(work, binary, modes)
     root = work / "tree" / "edge"
     root.mkdir(parents=True)
     create_edge(root)
