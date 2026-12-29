@@ -108,9 +108,19 @@ pub(super) struct Checker<'a> {
     pub expanded_reflect: FxSet<usize>,
     pub library_mode: bool,
     pub warn_leaks: bool, pub freestanding: bool, pub stack_limit: Option<u64>, pub legacy_safety_runs: u32,
+    pub(super) timeline_end: &'a mut usize,
     pub sm: &'a SourceMap, pub diags: &'a mut DiagBag,
 }
 pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: CheckOpts) -> Checked {
+    let mut timeline_end = 0;
+    let checked = check_program(program, sm, diags, opts, &mut timeline_end);
+    if timeline_end != 0 && let Some(batch) = diags.items.get_mut(..timeline_end) {
+        super::scfg::ownership_timeline::enrich(&checked, sm, batch);
+    }
+    checked
+}
+
+fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: CheckOpts, timeline_end: &mut usize) -> Checked {
     let Program { mut arena, mut modules } = program;
     let nm = modules.len();
     let mut c = Checker {
@@ -141,7 +151,7 @@ pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, op
         stmt_var_ty: HashMap::new(), stmt_close: HashMap::new(), stmt_with_key: HashMap::new(), vtables: Vec::new(),
         vtable_map: FxMap::default(), expr_iface_box: HashMap::new(), docs: HashMap::new(),
         const_arr_exprs: FxSet::default(), packed_arr_exprs: FxSet::default(), fn_calls_extern: FxSet::default(), expanded_reflect: FxSet::default(), library_mode: opts.library_mode, warn_leaks: opts.warn_leaks, freestanding: opts.freestanding, stack_limit: opts.stack_limit, legacy_safety_runs: 0, sm, diags,
-        format_views: opts.safety_cfg_cutover.then(Vec::new),
+        timeline_end, format_views: opts.safety_cfg_cutover.then(Vec::new),
     };
     c.register_modules(&mut modules);
     c.modules = &modules;

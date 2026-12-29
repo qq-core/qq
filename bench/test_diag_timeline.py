@@ -397,22 +397,13 @@ def repairs(binary, wd):
     move = next(r for r in legacy if r["code"] == "E123" and r["line"] == 8)
     require(move["timeline"][-3:] == events((MOVE, 8, 10), (CONFLICT, 8, 10), (CLEANUP, 7, 2)))
     rows = errors(binary, wd)
-    edits = [r["suggest"] for r in rows if "suggest" in r]
-    require([e["s"] for e in edits] == ["greeting.take()", "ids.take()"], rows)
+    require([(r["line"], r["msg"]) for r in rows] == [
+        (7, "close of moved owning value 'greeting'"),
+        (11, "close of moved owning value 'ids'"),
+    ], rows)
     for r in rows:
         line, col = r["line"], 10 if r["line"] == 7 else 7
         require(r["timeline"] == events((OWNER, line-1, 2), (MOVE, line+1, col), (CONFLICT, line, 8), (CLEANUP, line, 2)), r)
-    plain = run(binary, wd, NAME, CUTOVER).stderr
-    require(all(f"help: use `{e['s']}`".encode() in plain for e in edits), plain)
-    run(binary, wd, NAME, CUTOVER, "--fix")
-    require(path.read_bytes() == src, "suggestions must never be automatic fixes")
-    for edit in reversed(edits):
-        start, end = edit["p"]
-        require(src[start:end] + b".take()" == edit["s"].encode(), edit)
-        src = src[:start] + edit["s"].encode() + src[end:]
-    path.write_bytes(src)
-    run(binary, wd, NAME, CUTOVER, status=0)
-    run(binary, wd, NAME, status=0)
     path.write_text(NEGATIVE)
     rows = errors(binary, wd)
     require({6, 10, 18, 24, 28} <= {r["line"] for r in rows}, rows)

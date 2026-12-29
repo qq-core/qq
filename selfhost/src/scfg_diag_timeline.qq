@@ -2,6 +2,7 @@
 import ast.*
 import tys.*
 import scfg_ir.*
+import diag_take_sdk
 import std/vec
 
 _location(at ScfgSpan) SourceLoc:
@@ -193,30 +194,30 @@ _scheduled(cfg const *Scfg,at ScfgSpan) SourceLoc:
  if first!=NO: return SourceLoc{}
  _location(found)
 
-_close_receiver(sm const *Sema,sid uint,at ScfgSpan) uint:
+_close_receiver(sm const *Sema,sid uint,at ScfgSpan) (uint,uint):
  ctx const *Ctx=sm.ctx
  deferred=ctx.stmts[sid]
- if deferred.kind!=SK_DEFER||deferred.b!=1: return NO
+ if deferred.kind!=SK_DEFER||deferred.b!=1: return (NO,NO)
  body=ctx.stmts[ctx.ids[deferred.a]]
- if body.kind!=SK_EXPR: return NO
+ if body.kind!=SK_EXPR: return (NO,NO)
  close=ctx.exprs[body.a]
- if close.kind!=EK_CALL||close.ival!=0: return NO
+ if close.kind!=EK_CALL||close.ival!=0: return (NO,NO)
  field=ctx.exprs[close.a];method=sm.einfo[close.a]
- if field.kind!=EK_FIELD||method.rk!=RK_METHOD||method.r2!=0||sm.fns[method.r1].name!="close": return NO
- if !_at(ctx.exprs[field.a],at): return NO
- field.a
+ if field.kind!=EK_FIELD||method.rk!=RK_METHOD||method.r2!=0||sm.fns[method.r1].name!="close": return (NO,NO)
+ if !_at(ctx.exprs[field.a],at): return (NO,NO)
+ (field.a,method.r1)
 
 // Only a fresh standard buffer, a single deferred close and one consuming
 // call. No other code can inspect an alias or depend on the moved contents.
-_suggest_take(sm *Sema,cfg const *Scfg,d ScfgDiag,t *diag_timeline.Trace):
+_suggest_take(sm *Sema,cfg const *Scfg,d ScfgDiag,t *diag_timeline.Trace) uses alloc mem:
  if cfg.is_global||cfg.fn_id>=sm.fns.len: return
  f=&sm.fns[cfg.fn_id]
  ctx=sm.ctx
- if f.body_n!=3||f.req_n!=0||f.ens_n!=0||f.recv!=NO: return
+ if f.body_n!=3||f.is_mono||f.req_n!=0||f.ens_n!=0||f.recv!=NO: return
  deferred=ctx.ids[f.body_s+1]
  st=ctx.stmts[deferred]
  if t.cleanup!=SourceLoc{st.file st.line st.col}: return
- recv=_close_receiver(sm,deferred,d.primary)
+ recv,cleanup=_close_receiver(sm,deferred,d.primary)
  if recv==NO: return
  sid=ctx.ids[f.body_s]
  bind=ctx.stmts[sid]
@@ -229,19 +230,15 @@ _suggest_take(sm *Sema,cfg const *Scfg,d ScfgDiag,t *diag_timeline.Trace):
  id=arg.val;v=ctx.exprs[id];info=sm.einfo[id]
  if arg.is_def||v.kind!=EK_IDENT||!_at(v,d.invalidation)||v.file!=d.primary.file: return
  if info.rk!=RK_LOCAL||info.r1!=sm.sinfo[sid].var_id||sm.einfo[recv].rk!=RK_LOCAL||sm.einfo[recv].r1!=info.r1: return
- if sm.is_ptr(info.ty)||sm.vec_buf_elem(info.ty)==NO||sm.einfo[bind.c].ty!=info.ty: return
+ elem=sm.vec_buf_elem(info.ty)
+ if sm.is_ptr(info.ty)||elem==NO||sm.einfo[bind.c].ty!=info.ty: return
  init=ctx.exprs[bind.c]
  if init.kind!=EK_CALL: return
  callee=sm.einfo[init.a]
  if callee.rk!=RK_FN: return
- factory=sm.fns[callee.r1]
- module=safety_util.std_short_name(ctx,factory.module)
- name=factory.name
- if i=str.index_of_byte(name,'$'): name=name[..i]
- if (module=="str"&&(name in "buf_new","buf_from","buf_with_cap"))||(module=="vec"&&(name in "new","with_cap","from","zeros")):
-  t.take=id+1
+ if diag_take_sdk.audited(sm,sm.tys[info.ty].a,elem,callee.r1,cleanup): t.take=id+1
 
-pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?SourceLoc) diag_timeline.Trace uses alloc:
+pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?SourceLoc) diag_timeline.Trace uses alloc mem:
  key=key_root_only(if d.owner==0: d.place else: d.owner)
  kind=d.kind
  if kind==SC_DIAG_FIELD_MOVE: key=_field_owner(sm,cfg,d)
@@ -273,7 +270,7 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
  owner_use=kind in SC_DIAG_MOVED,SC_DIAG_CLOSE_MOVED,SC_DIAG_DBL_CLOSE,SC_DIAG_CLOSED
  if owner_use||(view&&kind!=SC_DIAG_CLEANUP_MUT)||(kind in SC_DIAG_ALIAS_MUT,SC_DIAG_RESERVED_CALL):
   t.cleanup=_scheduled(cfg,d.primary)
-  if kind==SC_DIAG_MOVED&&t.cleanup.line!=0: _suggest_take(sm,cfg,d,&t)
+  if (kind in SC_DIAG_MOVED,SC_DIAG_CLOSE_MOVED)&&t.cleanup.line!=0: _suggest_take(sm,cfg,d,&t)
  elif kind==SC_DIAG_MANAGED_CLOSE: t.cleanup=_managed(sm,cfg,key)
  elif kind==scfg_state.SC_DIAG_DEFER_WRITE: t.cleanup=binding ??SourceLoc{}
  t

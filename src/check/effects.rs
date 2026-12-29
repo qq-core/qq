@@ -170,6 +170,10 @@ impl Checker<'_> {
 
 
     pub(super) fn report_effects(&mut self, arena: &crate::ast::Arena, ctx: &mut FnCtx) {
+        // Later effect and target diagnostics cannot affect the already-checked ownership sites.
+        if self.legacy_safety_runs != 0 {
+            *self.timeline_end = super::scfg::ownership_timeline::prefix(self.diags);
+        }
         self.propagate_effects();
         // A global has no caller edge. Recover its cleanup after a plan reset
         // and check all final effects, including state inferred through close.

@@ -2,7 +2,10 @@
 use super::*;
 use super::call::close_effects::{DIAG_CLEANUP_MUT, DIAG_MANAGED_CLOSE};
 use crate::ast::Decl;
-use crate::span::{FileId, Span};
+use crate::span::{FileId, SourceMap, Span};
+
+#[path = "diag_take_sdk.rs"]
+mod take_sdk;
 
 // Zero means unseen, one forwards the input (a parameter at entry), and SC_NO
 // means unknown or conflicting definitions. Other values identify an op plus two.
@@ -173,12 +176,12 @@ fn scheduled(cfg: &Scfg, at: ScfgSpan) -> Option<Span> {
 
 // An edit requires a fresh local, its sole deferred close and a single
 // direct consuming call, with no further reads.
-fn suggest_take(c: &Checked, cfg: &Scfg, d: &Diag, row: &mut crate::span::Diag) -> Option<()> {
+fn certify_take(c: &Checked, sm: &SourceMap, cfg: &Scfg, d: &Diag, row: &mut crate::span::Diag) -> Option<()> {
     use crate::ast::{AssignOp, Stmt};
     let sig = cfg.function(c)?;
     let (_, _, requires, ensures, body) = c.fn_bodies.iter().find(|b| b.0 == sig.id)?;
     let &[init, middle, last] = body.as_slice() else { return None };
-    if root_kind(d.owner) != SC_ROOT_LOCAL || sig.recv.is_some() || sig.recv_enum.is_some()
+    if root_kind(d.owner) != SC_ROOT_LOCAL || sig.is_mono || sig.recv.is_some() || sig.recv_enum.is_some()
         || !requires.is_empty() || !ensures.is_empty() { return None; }
     let arena = &c.program.arena;
     let (Stmt::Defer(block), scheduled) = arena.get_stmt(middle) else { return None };
@@ -203,19 +206,17 @@ fn suggest_take(c: &Checked, cfg: &Scfg, d: &Diag, row: &mut crate::span::Diag) 
         || sig.params.iter().any(|p| &p.0 == name) || at.file != row.span.file || at.start != d.invalidation.start
         || at.end.checked_sub(at.start)? as usize != name.len() { return None; }
     let ty = c.ty_of(arg.value);
-    let (sid, false, _) = c.vec_buf_elem(ty)? else { return None };
+    let (sid, false, elem) = c.vec_buf_elem(ty)? else { return None };
     let ExprRes::Fn(f) = c.expr_res.get(&value)? else { return None };
-    let constructor = c.fns.get(f.0 as usize)?;
-    if c.ty_of(value) != ty || constructor.module != c.types.structs[sid.0 as usize].module || constructor.recv.is_some()
-        || !matches!(constructor.name.split('$').next()?, "buf_new" | "buf_from" | "buf_with_cap" | "new" | "with_cap" | "from" | "zeros") {
-        return None;
-    }
+    if c.ty_of(value) != ty { return None; }
+    take_sdk::audited(c, sm, sid, elem, *f, *func)?;
     t.edit = Some(at);
     row.hint = Some(format!("{name}.take()"));
     Some(())
 }
 
-pub(in crate::check::scfg) fn record(c: &Checked, cfg: &Scfg, d: &Diag, row: &mut crate::span::Diag) {
+pub(in crate::check::scfg) fn record(c: &Checked, sm: &SourceMap, cfg: &Scfg, d: &Diag, row: &mut crate::span::Diag) {
+    let suggest_take = |c, cfg, d, row| certify_take(c, sm, cfg, d, row);
     let Some(events) = row.timeline.as_mut() else { return };
     let owner = if d.kind == DIAG_FIELD_MOVE { field_owner(c, cfg, d).unwrap_or(u64::MAX) } else { root_only(d.owner) };
     let view = matches!(d.kind, DIAG_VIEW_CLOSED | DIAG_VIEW_MOVED | DIAG_VIEW_MUT | DIAG_CLEANUP_MUT);
@@ -260,7 +261,7 @@ pub(in crate::check::scfg) fn record(c: &Checked, cfg: &Scfg, d: &Diag, row: &mu
         | DIAG_DBL_CLOSE | DIAG_CLOSED | DIAG_ALIAS_MUT | DIAG_RESERVED_CALL)
     {
         events.cleanup = scheduled(cfg, d.primary);
-        if d.kind == DIAG_MOVED && events.cleanup.is_some() { suggest_take(c, cfg, d, row); }
+        if matches!(d.kind, DIAG_MOVED | DIAG_CLOSE_MOVED) && events.cleanup.is_some() { suggest_take(c, cfg, d, row); }
     } else if d.kind == DIAG_MANAGED_CLOSE {
         events.cleanup = managed(c, cfg, owner);
     } else if row.code == "E123" && row.binding.is_some() && d.invalidation == d.primary

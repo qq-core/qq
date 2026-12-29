@@ -13,6 +13,7 @@ mod summary_ast;
 mod solve;
 pub(crate) mod smoke;
 pub(crate) mod cutover;
+pub(super) mod ownership_timeline;
 #[cfg(test)]
 mod facts_tests;
 

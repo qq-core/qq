@@ -112,6 +112,8 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
   hc = false
   if valid:
    ffi_ty.check_externs(fc.sm)
+   batch=diag_ownership.begin(fc.sm.ctx,safety_cfg_cutover)
+   defer diag_ownership.finish(fc.sm,batch)
    if safety_cfg_cutover:
     owned.materialize(fc.sm)
     scfg_cutover.validate_cutover(&fc)

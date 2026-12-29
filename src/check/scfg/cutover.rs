@@ -196,7 +196,7 @@ impl CellFindings {
             }
             let message = optional_owner_message(c, cfg, d).or_else(|| super::solve::owner_message(c, cfg, d));
             promote_diag(sm, diags, d, fallback, message);
-            super::solve::diag_timeline::record(c, cfg, d, diags.items.last_mut().unwrap());
+            super::solve::diag_timeline::record(c, sm, cfg, d, diags.items.last_mut().unwrap());
             if let Some(CellSite::Call(fid)) = site && solved.converged && to_span(sm, d.primary).is_some() {
                 self.reported.insert(fid);
             }

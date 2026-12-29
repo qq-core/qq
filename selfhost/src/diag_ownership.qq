@@ -1,0 +1,114 @@
+/// Enrich existing diagnostics while the default checker still uses legacy safety.
+import ast.*
+import tys.*
+import pool.*
+
+pkg struct Batch: first,warnings uint,quiet,active bool
+
+pkg begin(ctx *Ctx,cutover bool) Batch:
+ if cutover||ctx.errs!=0||ctx.silent: return Batch{}
+ batch=Batch{first=ctx.diags.len warnings=ctx.warnings.len quiet=ctx.quiet active=true}
+ ctx.quiet=true
+ batch
+
+_primary(d Diag) SourceLoc: SourceLoc{d.file d.line d.col}
+
+_key(sp *Pool,code str,at SourceLoc) str uses alloc:
+ sb=f"{code}/{at.file}/{at.line}/{at.col}"
+ sp.take(&sb)
+
+_take_key(sp *Pool,at,cleanup SourceLoc) str uses alloc:
+ sb=f"take/{at.file}/{at.line}/{at.col}/{cleanup.line}/{cleanup.col}"
+ sp.take(&sb)
+
+_index_take(ctx const *Ctx,sp *Pool,sites *map.StrMap,i uint) bool uses alloc:
+ row=ctx.diags[i]
+ t=row.trace
+ if row.code!="E123"||t.take==0||row.fix_kind!=FX_NONE||row.suggest_end<=row.fix_at: return false
+ e=ctx.exprs[t.take-1]
+ at=SourceLoc{e.file e.line e.col}
+ if at.file!=row.file||at!=t.moved||at!=row.mutation||t.cleanup.line==0||t.cleanup.file!=at.file: return false
+ key=_take_key(sp,at,t.cleanup)
+ sites.set(key,if sites.get(key)==none: i else: NO)
+ true
+
+// Ordinary safety rejects the move. The graph reports the later cleanup use.
+_attach_take(ctx *Ctx,sp *Pool,sites const *map.StrMap,i uint) uses alloc:
+ d=ctx.diags[i]
+ if d.code!="E123"||d.fix_kind!=FX_NONE||d.suggest_end!=0: return
+ if d.origin_reason!="cleanup scheduled here"||d.origin.line==0||d.origin.file!=d.file: return
+ j=sites.get(_take_key(sp,_primary(d),d.origin)) ??NO
+ if j==NO: return
+ src=ctx.diags[j]
+ d.trace.take=src.trace.take
+ d.fix_at=src.fix_at
+ d.suggest_end=src.suggest_end
+ d.fix_arg=src.fix_arg
+ ctx.diags[i]=d
+
+// Several specializations can share a span. Keep only agreed sites.
+_index(ctx const *Ctx,sp *Pool,sites *map.StrMap,i uint,at SourceLoc) uses alloc:
+ row=ctx.diags[i]
+ key=_key(sp,row.code,at)
+ j=sites.get(key) ??i
+ if j==NO: return
+ if j!=i:
+  a=ctx.diags[j].trace;b=row.trace
+  a.take=0;b.take=0
+  if a!=b: sites.set(key,NO)
+  return
+ sites.set(key,i)
+
+_attach(ctx *Ctx,first,end uint) uses alloc:
+ use sp=pool_new()
+ use sites=map.str_new()
+ repairs=false
+ for i in end..ctx.diags.len:
+  row=ctx.diags[i]
+  if !(row.code in "E123","E130"): continue
+  _index(ctx,&sp,&sites,i,_primary(row))
+  if _index_take(ctx,&sp,&sites,i): repairs=true
+ for i in first..end:
+  d=ctx.diags[i]
+  j=sites.get(_key(&sp,d.code,_primary(d))) ??NO
+  if j==NO: continue
+  src=ctx.diags[j]
+  t=src.trace
+  // A move can be reported at its statement or at the moved operand.
+  if d.code=="E130":
+   if t.moved.line==0||d.mutation.line==0||src.mutation.line==0: continue
+   if d.mutation!=src.mutation&&d.mutation!=t.moved: continue
+  t.take=0
+  ctx.diags[i].trace=t
+ if repairs:
+  for i in first..end: _attach_take(ctx,&sp,&sites,i)
+
+_enrich(sm *Sema,first uint) uses alloc mem io:
+ ctx=sm.ctx
+ end=ctx.diags.len
+ if first==end||sm.legacy_safety_runs==0: return
+ found=false
+ for i in first..end:
+  code=ctx.diags[i].code
+  if !(code in "E123","E130","E132"): return
+  if code in "E123","E130": found=true
+ if !found: return
+ // The solved graph supplies locations only. No extra diagnostic escapes.
+ errors=ctx.errs
+ hint=ctx.sdk_hint
+ ctx.errs=0
+ use rep=scfg_cutover.run(sm)
+ ctx.errs=errors
+ ctx.sdk_hint=hint
+ solved=rep.summaries_converged&&!rep.findings_truncated&&rep.fns_failed==0&&rep.globals_failed==0
+ if solved&&rep.fns_unconverged==0&&rep.globals_unconverged==0:
+  _attach(ctx,first,end)
+ ctx.diags.truncate(end)
+
+pkg finish(sm *Sema,batch Batch) uses alloc mem io:
+ if !batch.active: return
+ if sm.ctx.errs!=0: _enrich(sm,batch.first)
+ sm.ctx.quiet=batch.quiet
+ if batch.quiet: return
+ for i in batch.first..sm.ctx.diags.len: diag_columns.print_error(sm.ctx,i)
+ for i in batch.warnings..sm.ctx.warnings.len: diag_columns.print_warning(sm.ctx,i)

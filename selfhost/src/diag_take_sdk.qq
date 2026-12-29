@@ -1,0 +1,138 @@
+/// SDK declarations that prove a fresh owner can be taken and then closed empty.
+import ast.*
+import tys.*
+import std/crypto
+
+// The table is also read by the bootstrap compiler. Each row gives the
+// constructors that rely on a declaration, its module, name, visibility
+// and digest from its first token (after pkg) through its last token.
+// a/b/c: buf_new, buf_with_cap, buf_from. d/e/f/g: new, with_cap, zeros, from.
+// Recheck ownership transfer and empty cleanup before changing any pin.
+const _DECLARATIONS=r"
+abc str Buf - 84e5e8c354008aa70045607a4830790380e3d74f5daada607032a25bb9d1082a
+abc str Buf.take - 078872ee865c2528047949088b208710001c92190fe90f33a0fa6c791f8d0007
+abc str Buf.close - d32bd83b6fce9a10f70cfe6f792e8cd5826ecd082c6a1c1a31bc5df0ac31fc29
+abc str buf_new - b6920ab73e61e7a81021c26f7204e825fb293f310d013ee9879dc949f329ac2d
+bc str buf_with_cap - ebad9297a0c07434ea46e7b6d2b9bbfdccaa7a71814d9b33fe5c60d0f0586154
+bc str _I64_MAX_U - 103ad4d0dfca72a6a68255b0422c51e428928fce28d00d05218a6555a4f09c40
+c str buf_from - 73a79f3e8c1a277b15e08f1f2f8dd005a02d7920ad48d5eabd87393cb76fc546
+c str Buf.push - 31912a0a5ffd55c4faa18a7dd830f83a9d2a70f099805212b7ab314a56ee880a
+c str Buf._can_copy - fec7fcf35f3df762c61210ca72fee9f034df9357c60f80007d062656c66dba70
+c str Buf._reserve_src - 3eb79ddeddfe1844547b87eeba91b8d55e17f047e8ac9e95a583394102f17d72
+c str Buf.reserve - fdd9c89fa6d91fafe267d2cf76ef0df17af08766ea233e334e00009d3bb2b3a4
+c str _U64_MAX - e4cfb4aedcebf2da8822e680ace30b43f3e3559869362eecacd6fc420a8ab93d
+defg vec Vec - 4ad4df592a7290e709defccf666282d3c8f718ea326e9fa8a812cbce9764a186
+defg vec Vec.take - c969931f40f227856634eb8fb6f62fd9dcbb1af90a5a3caf33919c7c190faa69
+defg vec Vec.close - acdc9526b6b121e33c70cbe9baa69b7a9e0f6e4f51cfb5e80b6970cfb1cb561c
+defg vec new - 7e7280b59fe2972f63a73aa409b7a9d0f6058e173de58ba907da66fdce4f2029
+efg vec with_cap - ae45eae8dd8d8966f30e3aba65adddf27d1dd94ff0cd7ffb5327e8188c19a6a1
+efg vec _IMAX - 5cfd9a68d10c0f6f9aa53ef62e715fc3fb4174b5489fef9064b3cba01c92491e
+bcefg vec oom + 9d2c4d538f6e565b2fdf41ae92e0ab732a98082e3d22fde23cf6b066150182a2
+bcefg vec _UMAX - e879a925f658d1a6a22c8c6072b2934f823ca58573782b365d13867eaf301f1a
+f vec zeros - 7a8a01170ab232a4984b464f67b190b486c1b6ba85e02df2adfe60a61862e0b5
+f vec Vec._zero_from - d8d5db25412855632cba7b98d58bea199c636c9356c3e78fc2f87a581e0e349e
+fg vec Vec._grow - 46c37fa8b02f9f36354052ed362b7a1a3a492703aac4189204dd3bef76d8bca7
+abcdefg _core_unsafe clear + 5e98c15267f204375819e8c254d27cffc2af0b7763fb325d4e4a511d8a410bcb
+abcdefg _core_unsafe empty + 556c50a399744d74d4d35d1bc4f4336a8b20d99d0cad6e06a865c1ea142434de
+efg _core_unsafe storage + c2c82c02c8933ac25beb2850c822e78c7b9c458137c78fd1e513593aa9e33fed
+defg _core_unsafe retire + 7788fbbbba41a7de80951f5902c5d7b5f998745632afbda1957c51328218ec0c
+defg _core_unsafe dispose + b619950a28f0598efaa445a6ff68343cd3381c71c677c5263066b9a5601bb4d8
+defg _core_unsafe drop_range + 7f2fece7e5feb4de419bbcafbef50a3a8805a3ff5af2f5333230fa9505272a76
+g vec from - d00b4851e32fca4255dc94ce5aea864814de5412b04df0e51bb26bdea48a6ea5
+g vec Vec.extend_slice - f7e1e85d510f6f3d8668c94250783bcd8d21ad144c5c4f59d3a1dcfc1f18e273
+g vec Vec.reserve - f5ee8adea6f5ee24ab2bd042f457f60b726b74a18907973e9f9679ac16d1a33b
+g vec Vec.push - 7da6cef8a794c731cb223bf5e8983a0bd728ab6cf3c7ef99c49f09726fff71e4
+g vec Vec._grow_one - 040aa2adb8f7a90e14b8211270413021bdfb10f7d0b821dddd8562c9dc42b264
+"
+
+_shadowed(n str) bool:
+ n in "assert","alloc","free","memcpy","memzero","realloc","clz","comptime_error","raw","vec","slot","uint","byte","str"
+
+// No opened import can change the meaning of a bare name in the proof.
+_scope(ctx const *Ctx,mid uint) bool:
+ m=ctx.mods[mid]
+ for i in m.imp_s..m.imp_s+m.imp_n:
+  imp=ctx.imports[i]
+  if imp.kind!=IK_NONE||imp.reexport: return false
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  if _shadowed(ctx.decls[i].name): return false
+ true
+
+_edge(sm *Sema,from uint,alias,path,short str) uint uses alloc mem:
+ m=sm.ctx.mods[from]
+ target=NO
+ for i in m.imp_s..m.imp_s+m.imp_n:
+  imp=sm.ctx.imports[i]
+  if import_alias(imp)!=alias: continue
+  if target!=NO||imp.path!=path||safety_util.std_short_name(sm.ctx,imp.target)!=short: return NO
+  target=imp.target
+ if target==NO||sm.lookup_mod(from,alias)!=target: return NO
+ target
+
+_decl(ctx const *Ctx,mid uint,symbol str,is_pkg bool) uint:
+ m=ctx.mods[mid]
+ recv="";name=symbol
+ if pair=str.split_once(symbol,".") {recv=pair.0;name=pair.1}
+ found=NO
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.name!=name: continue
+  actual=if d.kind==DK_FN: ctx.fndecls[d.a].recv else: ""
+  if actual!=recv: continue
+  if found!=NO||d.is_pkg!=is_pkg||d.file!=m.file: return NO
+  found=i
+ found
+
+_matches(ctx const *Ctx,mid uint,lines const *sigs.LineIdx,symbol,visibility,digest str) bool uses alloc:
+ id=_decl(ctx,mid,symbol,visibility=="+")
+ if id==NO: return false
+ d=ctx.decls[id]
+ src=ctx.files[d.file].src
+ if d.line==0||d.line>lines.nlines||d.col==0: return false
+ start=lines.offs[d.line-1]+d.col-1
+ if start>=d.end_at||d.end_at>src.len: return false
+ use proof=crypto.sha256_hex_buf(src[start..d.end_at])
+ proof.as_str()==digest
+
+_choice(buffer bool,name str) byte:
+ if buffer:
+  if name=="buf_new": 'a' elif name=="buf_with_cap": 'b' elif name=="buf_from": 'c' else: 0
+ else:
+  if name=="new": 'd' elif name=="with_cap": 'e' elif name=="zeros": 'f' elif name=="from": 'g' else: 0
+
+pkg audited(sm *Sema,sid,elem,factory,cleanup uint) bool uses alloc mem:
+ owner=sm.structs[sid].module
+ f=sm.fns[factory];c=sm.fns[cleanup]
+ if f.module!=owner||f.recv!=NO||c.module!=owner||c.recv!=sid: return false
+ family=safety_util.std_short_name(sm.ctx,owner)
+ if !(family in "str","vec"): return false
+ buffer=family=="str"
+ name=f.name
+ if i=str.index_of_byte(name,'$'): name=name[..i]
+ choice=_choice(buffer,name)
+ if choice==0||!_scope(sm.ctx,owner): return false
+ // Copying a slice of pointers would retain loans even in a fresh vector.
+ if choice=='g'&&!scfg_sum_util.is_scalar_ty(sm,elem): return false
+
+ alias=if buffer: "raw" else: "slot"
+ raw=_edge(sm,owner,alias,"std/_core_unsafe","_core_unsafe")
+ if raw==NO||!_scope(sm.ctx,raw): return false
+ vec_mod=if buffer&&choice!='a': _edge(sm,owner,"vec","std/vec","vec") elif buffer: NO else: owner
+ if buffer&&choice!='a':
+  if vec_mod==NO||!_scope(sm.ctx,vec_mod)||sm.exports.owner(vec_mod,"oom")!=vec_mod: return false
+ use owner_lines=sigs.build_lines(sm.ctx.files[sm.ctx.mods[owner].file].src)
+ use raw_lines=sigs.build_lines(sm.ctx.files[sm.ctx.mods[raw].file].src)
+ use vec_lines=if buffer&&vec_mod!=NO: sigs.build_lines(sm.ctx.files[sm.ctx.mods[vec_mod].file].src) else: sigs.LineIdx{}
+ for line in str.lines(_DECLARATIONS):
+  if line.len==0: continue
+  variants,rest=str.split_once(line," ") else return false
+  if str.index_of_byte(variants,choice)==none: continue
+  mod_name,tail=str.split_once(rest," ") else return false
+  symbol,data=str.split_once(tail," ") else return false
+  visibility,digest=str.split_once(data," ") else return false
+  mid=if mod_name=="str": owner elif mod_name=="vec": vec_mod elif mod_name=="_core_unsafe": raw else: NO
+  if mid==NO: return false
+  if mid==raw&&sm.exports.owner(raw,symbol)!=raw: return false
+  lines=if mid==owner: &owner_lines elif mid==raw: &raw_lines else: &vec_lines
+  if !_matches(sm.ctx,mid,lines,symbol,visibility,digest): return false
+ true
