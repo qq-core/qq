@@ -57,8 +57,6 @@ Box<T>.close() uses alloc:
   trust {free(p)}
  else: raw.dispose(&_p)
 
-struct _BProbe: p,tag uint
-_BProbe.close() uses mem {if p!=0 {q=p as *uint;*q+=tag}}
 struct _BZst:
 struct _BBig: xs uint[16]
 
@@ -122,24 +120,6 @@ test "Box scalar, ZST, large struct, replace, set, take, and close":
  assert(bb.as_ref().xs[0]==1&&bb.as_ref().xs[15]==46)
  bb.as_mut().xs[15]=999
  assert(bb.get().xs[15]==999)
-
-test "Box owning drop, replace, set, and take drop counts":
- drops=0;dp=(&drops) as uint
- if true:
-  bp=new(_BProbe{p=dp tag=1})
-  old=bp.replace(_BProbe{p=dp tag=2})
-  assert(drops==0&&old.tag==1)
-  old.close();assert(drops==1)
-  bp.set(_BProbe{p=dp tag=4})
-  assert(drops==3)
- assert(drops==7)
-
- drops=0
- b2=new(_BProbe{p=dp tag=10})
- got=b2.take()
- assert(drops==0&&got.tag==10)
- b2.close();assert(drops==0)
- got.close();assert(drops==10)
 
 test "Box recursive enum tree evaluation, transform, and cleanup":
  tree=_add(_add(_Expr.Lit(10),_neg(_Expr.Lit(3))),_add(_Expr.Lit(20),_Expr.Lit(15)))

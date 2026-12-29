@@ -1,0 +1,59 @@
+import std/box
+import std/mem
+
+// Keep test state out of the modules imported by library clients.
+mut _drops=0
+struct _Owner: tag uint
+_Owner.close() uses state: _drops=_drops*10+tag
+
+test "Box owning drop, replace, set, and take drop counts":
+ _drops=0
+ if true:
+  b=box.new(_Owner{1})
+  old=b.replace(_Owner{2})
+  assert(_drops==0&&old.tag==1)
+  old.close()
+  assert(_drops==1)
+  b.set(_Owner{3})
+  assert(_drops==12)
+ assert(_drops==123)
+ b=box.new(_Owner{4})
+ got=b.take()
+ assert(_drops==123&&got.tag==4)
+ b.close()
+ assert(_drops==123)
+ got.close()
+ assert(_drops==1234)
+
+test "Uninit transfers ownership on reuse and only drops initialized slots":
+ assert(mem.Uninit<_Owner>.size==_Owner.size&&mem.Uninit<_Owner>.align==_Owner.align&&!mem.Uninit<_Owner>.has_close)
+ _drops=0
+ if true:
+  empty=mem.uninit<_Owner>()
+  slot=mem.init(_Owner{1})
+  assert(_drops==0)
+  trust {slot.drop_in_place()}
+  assert(_drops==1)
+  slot.write(_Owner{2})
+  taken=trust {slot.take()}
+  assert(_drops==1&&taken.tag==2)
+  taken.close()
+  assert(_drops==12)
+  slot.write(_Owner{3})
+  moved=slot.take_live()
+  slot.write(_Owner{4})
+  assert(moved.tag==3&&_drops==12)
+  slot.drop_live()
+  assert(_drops==124)
+  moved.close()
+  assert(_drops==1243)
+  _=empty
+  arr mem.Uninit<_Owner>[3]
+  arr[0].write(_Owner{5})
+  arr[2].write(_Owner{6})
+  assert(_drops==1243)
+  // Only slots 0 and 2 are initialized.
+  trust:
+   arr[0].drop_in_place()
+   arr[2].drop_in_place()
+ assert(_drops==124356)

@@ -219,15 +219,12 @@ test "arena bump, align, overflow, reset, dup, and cmp":
    assert(cmp(ca.ptr+1,cb.ptr+1,ln)==-1&&cmp(cb.ptr+1,ca.ptr+1,ln)==1)
    b=((1+pos)*7+1) as byte;ca[1+pos]=b;cb[1+pos]=b
 
-struct _UProbe: p uint,tag uint
-_UProbe.close() uses mem {if p!=0 {q=p as *uint;*q+=tag}}
 struct _UZst:
 struct _UPad: a byte,b uint
 struct _UBig: xs uint[24]
 
-test "Uninit layout, ownership, ZST, padding, large struct, and reuse":
+test "Uninit layout, ZST, padding, large struct, and reuse":
  assert(Uninit<uint>.size==uint.size&&Uninit<uint>.align==uint.align&&!Uninit<uint>.has_close)
- assert(Uninit<_UProbe>.size==_UProbe.size&&Uninit<_UProbe>.align==_UProbe.align&&!Uninit<_UProbe>.has_close)
  assert(Uninit<_UZst>.size==0&&Uninit<_UZst>.align==_UZst.align&&!Uninit<_UZst>.has_close)
  assert(Uninit<_UPad>.size==_UPad.size&&Uninit<_UPad>.align==_UPad.align)
  assert(Uninit<_UBig>.size==192&&Uninit<_UBig>.align==8)
@@ -235,27 +232,6 @@ test "Uninit layout, ownership, ZST, padding, large struct, and reuse":
  u=uninit<uint>();u.write(41)
  trust {assert(*u.as_const_ptr()==41);*u.as_ptr()=42;assert(u.take()==42)}
  u.write(99);assert(u.take_live()==99)
- // Manual storage suppresses automatic drops. Check explicit drop and transfer before reuse.
- drops=0;dp=(&drops) as uint
- empty=uninit<_UProbe>()
- slot=init(_UProbe{p=dp tag=1})
- assert(drops==0)
- trust {slot.drop_in_place()}
- assert(drops==1)
- slot.write(_UProbe{p=dp tag=2})
- taken=trust {slot.take()}
- assert(drops==1&&taken.tag==2)
- taken.close();assert(drops==3)
- // Transfer the owner out, refill the same slot, then retire the owners separately.
- slot.write(_UProbe{p=dp tag=4})
- moved=slot.take_live()
- slot.write(_UProbe{p=dp tag=8})
- assert(moved.tag==4&&drops==3)
- slot.drop_live()
- assert(drops==11)
- moved.close()
- assert(drops==15)
- _=empty
  // Field writes through the pointer leave padding untouched.
  up=uninit<_UPad>()
  trust:
@@ -275,10 +251,3 @@ test "Uninit layout, ownership, ZST, padding, large struct, and reuse":
  _=trust {uz.take()}
  uz.write(_UZst{})
  uz.drop_live()
- // Only the explicitly initialized slots may be dropped.
- arr Uninit<_UProbe>[3]
- arr[0].write(_UProbe{p=dp tag=16})
- arr[2].write(_UProbe{p=dp tag=32})
- assert(drops==15)
- trust {arr[0].drop_in_place();arr[2].drop_in_place()}
- assert(drops==63)
