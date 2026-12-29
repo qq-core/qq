@@ -381,13 +381,17 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                         copy_backing(cfg, st, dk, arg_place(i), 0);
                         continue;
                     }
-                    // The wide forwarding rule requires every backing owner to be stable.
-                    if pi >= 63 && emit_it && st.trust == 0 && !owns_return && view_arg(arg) {
+                    // A returned view must keep each backing owner alive.
+                    if emit_it && st.trust == 0 && !owns_return && view_arg(arg) {
                         for d in st.source_deps(place_key(cfg, arg_place(i))) {
                             if !d.lifetime() || root_kind(d.target) != SC_ROOT_TEMP { continue; }
                             if let Some(drop) = cfg.ops.iter().find(|o| o.kind == SC_DROP && o.subkind == 2
                                 && root_key(cfg, o.place) == root_only(d.target)) {
-                                emit(out, diag(DIAG_ESCAPE, cfg, d.target, op.span, d.origin, drop.span));
+                                // The format report already explains this backing owner.
+                                if out.iter().any(|row| matches!(row.kind, DIAG_FORMAT | DIAG_FORMAT_RESULT)
+                                    && row.primary == d.origin) { continue; }
+                                emit(out, diag(diagnostic_sites::DIAG_TEMP_VIEW, cfg,
+                                    d.target, op.span, d.origin, drop.span));
                                 break;
                             }
                         }

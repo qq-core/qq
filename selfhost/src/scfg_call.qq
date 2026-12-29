@@ -152,7 +152,7 @@ _apply_store_edge(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,edge
 
 import scfg_call_lock
 
-// The wide forwarding rule requires every backing owner to be stable.
+// A returned view must keep each backing owner alive.
 _check_forward(cfg const *Scfg,st const *ScfgState,slot uint,sp ScfgSpan,out *Vec<ScfgDiag>) uses alloc:
  use deps=vec.new<ScfgDep>();collect_source_deps(&st.deps,place_key(cfg,slot),&deps)
  for i..deps.len:
@@ -161,7 +161,12 @@ _check_forward(cfg const *Scfg,st const *ScfgState,slot uint,sp ScfgSpan,out *Ve
   for j..cfg.ops.len:
    o=cfg.ops[j]
    if o.kind==SC_DROP&&o.subkind==2&&root_key(cfg,o.place)==key_root_only(d.target):
-    emit_diag(out,SC_DIAG_ESCAPE as byte,cfg.fn_id,d.target,sp,d.origin,o.span)
+    // The format report already explains this backing owner.
+    explained=false
+    for row in *out:
+     if row.kind in SC_DIAG_FORMAT,SC_DIAG_FORMAT_RESULT&&row.primary==d.origin {explained=true;break}
+    if explained: break
+    emit_diag(out,SC_DIAG_TEMP_VIEW as byte,cfg.fn_id,d.target,sp,d.origin,o.span)
     return
 
 _argument_effects(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp,cs ScfgFnSum,
@@ -387,7 +392,7 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
       _copy_backing(cfg,st,dk,cfg.values[arg_s+i],0)
       continue
      if !a_own&&!a_vw: continue
-     if pi>=63&&emit&&st.trust_depth==0&&!owns_ret&&a_vw: _check_forward(cfg,st,cfg.values[arg_s+i],op.span,out)
+     if emit&&st.trust_depth==0&&!owns_ret&&a_vw: _check_forward(cfg,st,cfg.values[arg_s+i],op.span,out)
      d_k=if sf.ret_a&&!sf.ret_b: 3 as byte else: 0 as byte
      // Keep the aggregate loan alongside the selected payload.
      ctor=sm.einfo[ex0.a]
