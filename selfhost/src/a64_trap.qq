@@ -19,6 +19,7 @@ pkg struct Debug:
  heap a64_cfi.Heap
  sites Vec<Location>
  pending Vec<Check>
+ arg_ranges eh_frame.ArgRanges
 
 pkg Debug.locations() bool: active||compact
 pkg Debug.plain(traps,trace bool) bool: if compact: bare else: traps&&!trace

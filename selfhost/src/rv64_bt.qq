@@ -13,6 +13,7 @@ HI = 3
 struct Site: fid, file, line, code, detail uint
 
 pkg struct Debug:
+ arg_ranges eh_frame.ArgRanges
  active,compact,bare,has_trap,bounds,symbols bool
  here SourceLoc
  fid, fmt uint

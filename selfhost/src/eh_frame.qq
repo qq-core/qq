@@ -3,9 +3,21 @@ import a64_asm: put16,put32
 import wasm_enc: uleb,sleb
 import std/bytes
 
+struct Range: start,end uint
+
+// Both argument readers leave the stack pointer and return register unchanged.
+pkg struct ArgRanges: items Range[2],len uint
+
+pkg ArgRanges.record(enabled bool,start,end uint) uint:
+ if enabled:
+  items[len]=Range{start*4,end*4}
+  len++
+ start
+
 pkg struct Writer:
  data Buf
- record,pc uint
+ record,pc,next_arg uint
+ args ArgRanges
 
 // The CIE and each FDE are independently padded with DW_CFA_nop.
 pkg Writer.end() uses alloc mem:
@@ -46,6 +58,10 @@ Writer._cie(machine uint) uses alloc mem:
 
 pkg Writer.begin(machine,start,stop uint) uses alloc mem:
  if data.len==0: _cie(machine)
+ _args_before(start)
+ _fde(start,stop)
+
+Writer._fde(start,stop uint) uses alloc:
  record=data.len
  pc=start
  put32(&data,0)
@@ -53,6 +69,13 @@ pkg Writer.begin(machine,start,stop uint) uses alloc mem:
  put32(&data,start) // Converted to a signed PC-relative address at final layout.
  put32(&data,stop-start)
  data.push_byte(0)
+
+Writer._args_before(limit uint) uses alloc mem:
+ while next_arg<args.len&&args.items[next_arg].start<limit:
+  r=args.items[next_arg]
+  _fde(r.start,r.end)
+  end()
+  next_arg++
 
 pkg Writer.at(pos uint) uses alloc:
  d=pos-pc
@@ -68,6 +91,7 @@ pkg Writer.at(pos uint) uses alloc:
 // the .eh_frame_hdr binary search used by libunwind and perf.
 pkg Writer.attach(ro *Buf,text_len uint) (uint,uint) uses alloc mem:
  if data.len==0: return (0,0)
+ _args_before(text_len)
  while (ro.len&7)!=0: ro.push_byte(0)
  at=ro.len
  base=elf64.align_up(text_len,16)+at

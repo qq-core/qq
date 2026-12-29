@@ -83,9 +83,7 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  if has_rt(used, RT_REALPATH): rpos[RT_REALPATH] = a64_linux_fs.emit_realpath(a, ro, alloc_pos, free_pos, mm_pos, fmt_pos)
  if has_rt(used, RT_READ_DIR): rpos[RT_READ_DIR] = a64_linux_fs.emit_read_dir(a, rpos[RT_REALLOC], free_pos, mm_pos)
  if has_rt(used, RT_GETPID): rpos[RT_GETPID] = _emit_sys_leaf(a, SYS_GETPID)
- if has_rt(used, RT_ARGS_LEN):
-  p = a.pos(); emit_glob_addr(a, 0, argc_off); a.ldr_uoff(0, 0, 8, 0); a.ret()
-  rpos[RT_ARGS_LEN] = p
+ if has_rt(used,RT_ARGS_LEN): rpos[RT_ARGS_LEN]=a64_linux_args.emit_args_len(a,argc_off)
  if has_rt(used, RT_ARG): rpos[RT_ARG] = a64_linux_args.emit_arg(a, argc_off)
  if has_rt(used, RT_GETENV) || has_rt(used, RT_RUN_PROC) || need_cap: rpos[RT_GETENV] = a64_linux_args.emit_getenv(a, argc_off)
  if has_rt(used, RT_RUN_PROC): rpos[RT_RUN_PROC] = a64_linux_proc.emit_run(a, ro, argc_off, rpos[RT_GETENV], alloc_pos, free_pos)

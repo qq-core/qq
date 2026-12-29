@@ -69,9 +69,9 @@ emit_linux_runtime(a *Asm, glob_sz, argc_off, hs_off, used uint, need_fs_at, nee
  if has_rt(used, RT_PATH_KIND): rpos[RT_PATH_KIND] = _emit_path_kind(a, cstr_pos, free_pos)
  if has_rt(used, RT_REALPATH): rpos[RT_REALPATH] = _emit_realpath(a, ro, alloc_pos, free_pos, mm_pos, fmt_pos)
  if has_rt(used, RT_READ_DIR): rpos[RT_READ_DIR] = _emit_read_dir(a, rpos[RT_REALLOC], free_pos, mm_pos)
- if has_rt(used, RT_ARGS_LEN) { p = a.pos(); emit_glob_addr(a, A0, argc_off); a.ld(A0, A0, 0); a.ret(); rpos[RT_ARGS_LEN] = p }
- if has_rt(used, RT_ARG): rpos[RT_ARG] = _emit_stack_str(a, argc_off, false)
- if run || cap || has_rt(used, RT_GETENV): rpos[RT_GETENV] = _emit_stack_str(a, argc_off, true)
+ if has_rt(used,RT_ARGS_LEN): rpos[RT_ARGS_LEN]=rv64_linux_args.emit_args_len(a,argc_off)
+ if has_rt(used,RT_ARG): rpos[RT_ARG]=rv64_linux_args.emit_str(a,argc_off,false)
+ if run||cap||has_rt(used,RT_GETENV): rpos[RT_GETENV]=rv64_linux_args.emit_str(a,argc_off,true)
  if run { rpos[RT_RUN_PROC] = a.pos(); _save_s(a, 48, 3); rv64_proc.emit_run(a, ro, argc_off, rpos[RT_GETENV], alloc_pos, free_pos); _rest_s(a, 48, 3) }
  if cap: rpos[RT_CAPTURE_PROC] = rv64_cap.emit_capture(a, ro, argc_off, rpos[RT_GETENV], alloc_pos, rpos[RT_REALLOC], free_pos, mm_pos)
  if has_rt(used, RT_CPU_COUNT): rpos[RT_CPU_COUNT] = _emit_cpu_count(a)
@@ -372,34 +372,6 @@ _emit_file_size(a *Asm) uint:
  lwu(a, T1, SP, STAT_MODE_OFF as int); a.li(T2, 0xf000); a.and_(T1, T1, T2); a.li(T2, 0x8000); j_nr = a.b_fwd(BR_NE, T1, T2)
  a.ld(A0, SP, STAT_SIZE_OFF as int); j_dn = a.j_fwd()
  a.patch_j_here(j_err); a.patch_j_here(j_nr); a.li(A0, -1 as uint); a.patch_j_here(j_dn); a.addi(SP, SP, STAT_SZ as int); a.ret(); p
-
-// argv and envp borrow NUL-terminated strings from the initial Linux stack.
-_emit_stack_str(a *Asm, argc_off uint, env bool) uint:
- p = a.pos(); emit_glob_addr(a, T0, argc_off); a.ld(T1, T0, 0); a.ld(T2, T0, 8)
- empty = NO; miss = NO
- if env:
-  empty = a.b_fwd(BR_EQ, A1, ZERO)
-  a.slli(T1, T1, 3); a.add(T2, T2, T1); a.li(T4, '=' as uint) // argv[argc] precedes envp
-  next = a.pos(); a.addi(T2, T2, 8); a.ld(T0, T2, 0); miss = a.b_fwd(BR_EQ, T0, ZERO)
-  a.li(T1, 0); key = a.pos(); a.lbu(T3, T0, 0)
-  sep = a.b_fwd(BR_EQ, T3, T4); a.b_pos(BR_EQ, T3, ZERO, next); a.b_pos(BR_GEU, T1, A1, next)
-  a.add(T5, A0, T1); a.lbu(T5, T5, 0); a.b_pos(BR_NE, T3, T5, next)
-  a.addi(T1, T1, 1); a.addi(T0, T0, 1); a.j_pos(key)
-  a.patch_j_here(sep); a.b_pos(BR_NE, T1, A1, next); a.addi(A0, T0, 1)
- else:
-  miss = a.b_fwd(BR_GEU, A0, T1)
-  a.slli(A0, A0, 3); a.add(T2, T2, A0); a.ld(A0, T2, 0)
- // Check each byte before reading the next, even at the end of a page.
- a.mv(A1, A0); lp = a.pos(); end uint[3]
- for i..3 { a.lbu(T3, A1, i as int); end[i] = a.b_fwd(BR_EQ, T3, ZERO) }
- a.lbu(T3, A1, 3); a.addi(A1, A1, 4); a.b_pos(BR_NE, T3, ZERO, lp)
- // Fall through at offset 3. Earlier terminators enter the suffix at +2, +1 or +0.
- a.addi(A1, A1, -3)
- a.patch_j_here(end[2]); a.addi(A1, A1, 1)
- a.patch_j_here(end[1]); a.addi(A1, A1, 1)
- a.patch_j_here(end[0]); a.sub(A1, A1, A0); a.ret()
- if env: a.patch_j_here(empty)
- a.patch_j_here(miss); a.li(A0, 0); a.li(A1, 0); a.ret(); p
 
 // Linux returns the byte size of the affinity mask, in whole unsigned longs.
 _emit_cpu_count(a *Asm) uint:
