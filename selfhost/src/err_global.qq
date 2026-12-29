@@ -33,7 +33,10 @@ pkg frame(fc *chk.FnCtx,gi uint) bool uses alloc mem io:
  key=pool.key_mi(&ctx.sp,g.module,name)
  sm.fn_map.set(key,fid)
  imports.record_sym(sm,g.module,key,imports.SYM_FN)
+ // Record the frame's calls so later cleanup reaches the initializer.
+ fc.track_global_frame=true
  _=chk.check_fn(fc,fid)
+ fc.track_global_frame=false
  cal=sm.add_typed_expr(Expr{kind=EK_IDENT s=name file=e.file line=e.line col=e.col},
   ExprInfo{ty=g.ty rk=RK_FN r1=fid iface_impl=NO})
  value=typed.call(sm,cal,ctx.cargs.len,g.ty)

@@ -46,7 +46,9 @@ pkg finish(fc *chk.FnCtx) uses alloc mem io:
  fc.sm.drops.in_global_init=false
  for i..fc.sm.drops.global_reads.len:
   read=fc.sm.drops.global_reads[i]
-  before=fc.eff
+  before=fc.eff;trusted=fc.in_trust
+  fc.in_trust=read.trusted
   _cleanup(fc,read.base)
+  fc.in_trust=trusted
   if read.trusted: fc.eff=before|(fc.eff&(~EFF_MEM))
  fc.sm.drops.global_reads.clear()

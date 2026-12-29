@@ -1,5 +1,5 @@
 //! Generic calls forward effects determined by their concrete type arguments.
-mod global;
+pub(super) mod global;
 use super::call::CallSite;
 use super::collect::Checker;
 use super::fx::FnCtx;
@@ -71,6 +71,9 @@ impl Checker<'_> {
         self.effect_edge(ctx, fid, kind);
         let ci = fid.0 as usize;
         let all = self.fns[ci].effective_effects();
+        if let Some(gi) = ctx.effect_global && !ctx.in_probe {
+            self.observe_global_call(gi, fid, all, ctx.in_trust);
+        }
         if !ctx.type_subst.is_empty() && !ctx.in_probe {
             let derived = if kind == EdgeKind::TypeDependent { all } else { self.forwarded_effects(ctx.fn_id, ci) };
             ctx.type_effects = ctx.type_effects.union(if ctx.in_trust { derived.diff(Effects::MEM) } else { derived });
@@ -175,11 +178,16 @@ impl Checker<'_> {
             *self.timeline_end = super::scfg::ownership_timeline::prefix(self.diags);
         }
         self.propagate_effects();
-        // A global has no caller edge. Recover its cleanup after a plan reset
-        // and check all final effects, including state inferred through close.
-        if !self.diags.has_errors() {
-            for gi in 0..self.globals.len() { self.check_global_init(arena, ctx, gi, true); }
+        // A closure may acquire effects through calls or implicit cleanup.
+        let calls = self.closure_bounds.calls(&self.fns, |id| self.fn_captures.contains_key(&id));
+        if !calls.is_empty() {
+            for (caller, callee, trusted) in calls {
+                self.link_caller(caller, callee);
+                self.eff_callees[caller.0 as usize].push((callee.0 as usize, trusted, EdgeKind::Call));
+            }
+            self.propagate_effects();
         }
+        self.report_late_global_effects();
         for i in 0..self.diags.items.len() {
             if let Some(orig) = &self.diags.items[i].origin
                 && orig.reason.is_empty()
@@ -191,15 +199,6 @@ impl Checker<'_> {
                 let mi = self.globals[gi].module;
                 self.diags.items[i].origin = self.blame_global_effect(arena, mi, init, Effects(bits));
             }
-        }
-        // A closure may acquire effects through calls or implicit cleanup.
-        let calls = self.closure_bounds.calls(&self.fns, |id| self.fn_captures.contains_key(&id));
-        if !calls.is_empty() {
-            for (caller, callee, trusted) in calls {
-                self.link_caller(caller, callee);
-                self.eff_callees[caller.0 as usize].push((callee.0 as usize, trusted, EdgeKind::Call));
-            }
-            self.propagate_effects();
         }
         self.resolve_callback_arguments(arena);
         self.finish_call_views();

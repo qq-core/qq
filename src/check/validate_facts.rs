@@ -196,7 +196,7 @@ impl Checker<'_> {
             }
             start = end;
         };
-        self.link_implicit_drops(arena, ctx);
+        self.link_implicit_drops();
         self.validate_globals(arena, &vfacts);
         for bi in 0..self.fn_bodies.len() {
             let fid = self.fn_bodies[bi].0;

@@ -1,0 +1,32 @@
+/// Carry initializer call effects through cleanup and callback lowering.
+import tys.*
+
+pkg struct Call: global_id,callee,ignored uint
+
+pkg begin(fc *chk.FnCtx,global_id uint):
+ calls=&fc.global_effect_calls
+ // A framed initializer replaces the original observations.
+ while calls.len!=0&&calls[calls.len-1].global_id==global_id: calls.len--
+ fc.track_global_effects=true
+
+pkg charge(fc *chk.FnCtx,callee,effects uint) uses alloc:
+ fc.eff|=effects
+ if !fc.track_global_effects||!fc.report||fc.in_probe: return
+ ignored=if fc.in_trust: effects|EFF_MEM else: effects
+ fc.global_effect_calls.push(Call{global_id=fc.last_glob callee ignored})
+
+// Final call effects can change after lowering rewrites the initializer.
+pkg report_late(fc *chk.FnCtx,freestanding bool) uses alloc mem io:
+ sm=fc.sm
+ if sm.ctx.errs!=0||fc.global_effect_calls.len==0: return
+ use added=vec.new<uint>()
+ for call in fc.global_effect_calls:
+  effects=safety_util.fn_eff(sm.fns[call.callee]) & (~call.ignored)
+  if effects==0: continue
+  if added.len==0: added.grow_fill(sm.globals.len,0)
+  added[call.global_id]|=effects
+ for gi..added.len:
+  effects=added[gi]
+  if effects==0: continue
+  if (effects & EFF_ENF)!=0: eff_blame.emit_glob_miss(fc,gi,effects & EFF_ENF)
+  if freestanding: safety_util.check_glob_fs(sm,gi,effects,false)

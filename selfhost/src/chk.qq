@@ -43,6 +43,7 @@ struct FnCtx:
  edge_seen map.U64Map
  len_sites Vec<suggest.LenSite>
  fn_pointer_misses Vec<uint>; note_fn_pointer_misses bool
+ global_effect_calls Vec<global_effects.Call>;track_global_effects,track_global_frame bool
  collect_views bool; format_views Vec<fstr_effects.View>
  format_todo Vec<uint>;note_type_limits bool
  lambda_inputs Vec<uint>
@@ -62,16 +63,18 @@ FnCtx.add_err(tg str) uses alloc:
  for i..raised.len { if raised[i] == tg { return } }
  raised.push(tg)
 FnCtx.record_caller(callee uint) uses alloc:
- if in_fp && report && fn_id!=NO: call_graph.record_edge(self,fn_id,callee,false,false,true)
+ if (in_fp||track_global_frame)&&report&&fn_id!=NO: call_graph.record_edge(self,fn_id,callee,false,false,true)
 
 FnCtx.record_call(callee uint,by_type bool=false,site uint=NO) uses alloc:
- if in_fp && report && fn_id!=NO: call_graph.record_edge(self,fn_id,callee,in_trust,by_type,site=site)
+ if (in_fp||track_global_frame)&&report&&fn_id!=NO:
+  call_graph.record_edge(self,fn_id,callee,in_trust,by_type,site=site)
  // A later argument hint can replace the specialization selected during inference.
  elif in_probe && callee > probe_fid: probe_fid = callee
 
 FnCtx._reset(fid, mi, rv, ss, sn uint, rep bool):
  fn_id = fid; module = mi; recv = rv; sub_s = ss; sub_n = sn; cap_s = 0; cap_n = 0
  scopes.len = 0; depth = 0; withs.len = 0
+ track_global_effects=false
  names.clear()
  next_lid = 0; inf_ret = T_VOID; has_inf = false; inf_ret_af = 0; value_return = false; discard_tail = false; tail_mode = 0
  raised.len = 0; raised_types.len = 0; eff = 0; type_eff = 0; loop_d = 0; report = rep; need_rep = false; ret_lid = NO; empty_return = NO
@@ -132,14 +135,11 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
      drop_plan.finalize_implicit_drops(&fc,&sum,flows)
      if fc.indirect_close || fc.global_close: safety.verify_cleanup_inputs(&fc,flows,&sum,hc)
     drop_emit.materialize_bodies(fc.sm)
-   // Cleanup and mutating std-field receivers can add effects to callees of a global initializer.
    call_graph.propagate_effects(&fc)
    call_view.finish(&fc)
-   if fc.sm.ctx.errs==0 && (fc.sm.drops.fn_cfs.len!=0 || fc.sm.globals.len!=0):
-    for gi..fc.sm.globals.len:
-     if fc.sm.globals[gi].val!=NO: _=_check_global(&fc,gi,true)
-  eff_blame.resolve_glob_origins(&fc)
   closure.resolve_bounds(&fc)
+  if valid: global_effects.report_late(&fc,freestanding)
+  eff_blame.resolve_glob_origins(&fc)
   erased.check_bounds(&fc)
   callback_diag.finish(&fc)
   for fi2..fc.sm.fns.len: report_miss_eff(&fc, fi2)
@@ -270,10 +270,12 @@ _check_global(fc *FnCtx, gi uint, rep bool) uint:
  if sm.einfo.len < sm.ctx.exprs.len || sm.sinfo.len < sm.ctx.stmts.len: sm.sync_tables()
  if gi <= fc.last_glob { fc.glob_lid = 0 }; fc.last_glob = gi
  fc._reset(NO, g.module, NO, 0, 0, rep); fc.next_lid = fc.glob_lid
+ if rep: global_effects.begin(fc,gi)
  fc.sm.drops.in_global_init=rep;t=cexpr.check_expr(fc,g.val,if g.ty_inf: NO else: g.ty)
  drop_global_projection.finish(fc);fc.glob_lid=fc.next_lid
  if !g.ty_inf: _=ccall.check_iface_box(fc, g.val, t, g.ty, g.file, g.line, g.col)
  elif rep && infer.contains_void(sm,t): _=infer.value_error(fc,g.val)
+ fc.track_global_effects=false
  if rep && (fc.eff & EFF_ENF) != 0: eff_blame.emit_glob_miss(fc, gi, fc.eff & EFF_ENF)
  t
 pkg report_miss_eff(fc *FnCtx, fid uint) uses alloc mem io:

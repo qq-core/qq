@@ -425,6 +425,7 @@ impl Checker<'_> {
     // A first call to a generic close method can itself create new owners.
     // Only process newly appended bodies; never charge a pure ownership transfer.
     pub(super) fn complete_drops(&mut self, arena: &mut Arena, ctx: &mut super::fx::FnCtx) {
+        let global_temps = self.drops.implicit.temps.clone();
         let mut indirect = false;
         let mut start = 0;
         while start < self.fn_bodies.len() || start == 0 {
@@ -438,7 +439,7 @@ impl Checker<'_> {
             start = end;
         }
         // Link implicit drops before re-running safety so cleanup effects propagate first.
-        let drop_state = self.link_implicit_drops(arena, ctx);
+        let drop_state = self.link_implicit_drops();
         let e130_only = self.diags.items.iter().filter(|d| d.level == crate::span::Level::Error).all(|d| d.code == "E130");
         if (indirect || drop_state) && !self.drops.implicit.owners.is_empty() && e130_only {
             self.diags.items.retain(|d| d.level != crate::span::Level::Error || d.code != "E130");
@@ -447,6 +448,7 @@ impl Checker<'_> {
             *plans = Plans {
                 catch_types: std::mem::take(&mut plans.catch_types),
                 discarded: std::mem::take(&mut plans.discarded),
+                temps: global_temps,
                 ..Plans::default()
             };
             let warn_leaks = std::mem::take(&mut self.warn_leaks); // The first pass reported each projection.
@@ -472,7 +474,7 @@ impl Checker<'_> {
         true
     }
 
-    pub(super) fn link_implicit_drops(&mut self, arena: &Arena, ctx: &mut super::fx::FnCtx) -> bool {
+    pub(super) fn link_implicit_drops(&mut self) -> bool {
         let (mut needed, mut drop_state) = (self.has_erased_cleanup(), false);
         for i in 0..self.drops.implicit.owners.len() {
             let owner = self.drops.implicit.owners[i];
@@ -485,12 +487,7 @@ impl Checker<'_> {
             drop_state |= (self.fns[method.0 as usize].effective_effects().0 & Effects::STATE.0) != 0;
             needed = true;
         }
-        if needed {
-            self.propagate_effects();
-            if !self.diags.has_errors() {
-                for gi in 0..self.globals.len() { self.check_global_init(arena, ctx, gi, true); }
-            }
-        }
+        if needed { self.propagate_effects(); }
         drop_state
     }
 }

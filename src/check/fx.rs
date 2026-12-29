@@ -110,6 +110,7 @@ pub(super) struct FnCtx {
     pub generic_parameter_reads: FxMap<ExprId, usize>,
     pub used_effects: Effects,
     pub type_effects: Effects,
+    pub effect_global: Option<usize>,
     pub raised_errs: ErrSet,
     pub inferred_ret: Option<TyId>,
     pub inferred_ret_ca: bool,
@@ -156,6 +157,7 @@ impl FnCtx {
         if !self.type_subst.is_empty() { self.type_subst.clear(); }
         if !self.generic_parameter_reads.is_empty() { self.generic_parameter_reads.clear(); }
         (self.used_effects, self.type_effects) = (Effects::EMPTY, Effects::EMPTY);
+        self.effect_global = None;
         if !self.raised_errs.is_empty() { self.raised_errs.clear(); }
         (self.trust_blocks, self.has_arena_trust, self.sole_write) = (0, false, false);
         (self.inferred_ret, self.inferred_ret_ca, self.inferred_ret_pa, self.loop_depth, self.in_defer, self.in_trust, self.declares_mem, self.in_inf_ret_tail, self.called_extern) = (None, false, false, 0, false, false, false, false, false);

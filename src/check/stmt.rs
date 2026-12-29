@@ -468,6 +468,10 @@ impl Checker<'_> {
     fn check_global_value(&mut self, arena: &Arena, ctx: &mut FnCtx, gi: usize, init: ExprId, report: bool) -> bool {
         let (mi, inferred, gty, sp) = (self.globals[gi].module, self.global_inferred[gi], self.globals[gi].ty, self.globals[gi].span);
         ctx.reset(None, mi, None, report);
+        if report {
+            self.reset_global_calls(gi);
+            ctx.effect_global = Some(gi);
+        }
         let vt = self.check_expr(arena, ctx, init, (!inferred).then_some(gty));
         if inferred {
             // Preserve pending forward results instead of exposing the initial
@@ -479,16 +483,10 @@ impl Checker<'_> {
     }
 
     fn global_init_effects(&mut self, arena: &Arena, ctx: &mut FnCtx, gi: usize, init: ExprId) {
-        let sp = self.globals[gi].span;
+        ctx.effect_global = Some(gi);
         self.global_projections(arena, ctx, init);
-        let bad = Effects(ctx.used_effects.0 & Effects::ENFORCED.0);
-        if !bad.is_empty() {
-            self.diags.error("E105", sp, Self::global_init_effect_message(&self.globals[gi].name, &bad.format()));
-            self.diags.items.last_mut().unwrap().origin = Some(crate::span::EffectOrigin { span: sp, reason: String::new(), chain: vec![format!("#glob:{gi}:{}", bad.0)] });
-        }
-        if self.freestanding && (ctx.called_extern || (ctx.used_effects.0 & super::safety_util::FS_FORBID.0) != 0) {
-            self.diags.error("E135", sp, format!("global '{}' initializer is disallowed in --freestanding mode", self.globals[gi].name));
-        }
+        ctx.effect_global = None;
+        self.emit_global_init_effects(gi, ctx.used_effects, ctx.called_extern);
     }
 
     pub(super) fn global_init_effect_message(name: &str, effects: &str) -> String {

@@ -485,11 +485,11 @@ place_flags(fc *chk.FnCtx,eid uint) uint:
 is_const_lval(fc *chk.FnCtx,eid uint) bool: (place_flags(fc,eid)&PLACE_CONST)!=0
 
 // A generic can forward effects of a supplied callback or a type-dependent drop.
-apply_effects(fc *chk.FnCtx,fid uint,by_type bool):
+apply_effects(fc *chk.FnCtx,fid uint,by_type bool) uses alloc:
  // Recorded edges propagate once the types settle. A provisional cast can lose its mem effect.
  if fc.in_fp && fc.report && fc.fn_id!=NO && !fc.in_probe: return
- f=fc.sm.fns[fid]; all=fn_eff(f)
- if fc.fn_id==NO || !fc.sm.fns[fc.fn_id].is_mono || fc.sm.fns[fc.fn_id].sub_n==0 || fc.in_probe { fc.eff|=all; return }
+ all=fn_eff(fc.sm.fns[fid]);if fc.fn_id==NO: return global_effects.charge(fc,fid,all)
+ if !fc.sm.fns[fc.fn_id].is_mono||fc.sm.fns[fc.fn_id].sub_n==0||fc.in_probe {fc.eff|=all;return}
  derived=if by_type: all else: owned.forwarded_effects(fc.sm,fc.fn_id,fid)
  fc.eff|=all & (~derived)
  fc.type_eff|=if fc.in_trust: derived & (~EFF_MEM) else: derived

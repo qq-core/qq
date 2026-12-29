@@ -9,6 +9,7 @@ pub(super) struct Checker<'a> {
     pub fn_bodies: Vec<FnBody>,
     pub globals: Vec<GlobalInfo>,
     pub global_inferred: Vec<bool>,
+    pub global_effect_calls: Vec<super::effects::global::Call>,
     pub globals_size: u32,
     pub externs: Vec<ExternInfo>,
     pub consts: Vec<FxMap<String, (TyId, u64, bool)>>,
@@ -125,7 +126,8 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
     let nm = modules.len();
     let mut c = Checker {
         types: TypeArena::new(), fns: Vec::new(), fn_bodies: Vec::new(),
-        globals: Vec::new(), global_inferred: Vec::new(), globals_size: 0, externs: Vec::new(),
+        globals: Vec::new(), global_inferred: Vec::new(), global_effect_calls: Vec::new(),
+        globals_size: 0, externs: Vec::new(),
         consts: vec_fx(nm), const_untyped: vec_fx(nm), const_untyped_float: vec![FxSet::default(); nm], const_strs: Vec::new(), const_str_map: FxMap::default(), const_arrays: Vec::new(), const_array_map: vec_fx(nm),
         exports: reexport::Exports::default(), sel_imports: vec_fx(nm), glob_imports: vec![Vec::new(); nm],
         err_aliases: FxMap::default(), known_aliases: FxSet::default(),

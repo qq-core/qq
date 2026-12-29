@@ -2,6 +2,8 @@
 use crate::check::{collect::Checker, fx::FnCtx, *};
 use crate::ast::visit::Visit;
 
+pub(in crate::check) struct Call { global: usize, callee: FnId, ignored: Effects }
+
 struct Reads<'a, 'b, 'c> {
     arena: &'a Arena,
     ck: &'b mut Checker<'c>,
@@ -16,7 +18,9 @@ impl<'a> Visit<'a> for Reads<'a, '_, '_> {
 
     fn trust(&mut self, body: &[StmtId]) {
         let before = self.ctx.used_effects;
+        let trusted = std::mem::replace(&mut self.ctx.in_trust, true);
         self.branch(body, None);
+        self.ctx.in_trust = trusted;
         self.ctx.used_effects = before.union(self.ctx.used_effects.diff(Effects::MEM));
     }
 
@@ -39,6 +43,48 @@ impl<'a> Visit<'a> for Reads<'a, '_, '_> {
 }
 
 impl Checker<'_> {
+    pub(in crate::check) fn reset_global_calls(&mut self, global: usize) {
+        // A retried or framed initializer replaces the current observations.
+        while self.global_effect_calls.last().is_some_and(|call| call.global == global) {
+            self.global_effect_calls.pop();
+        }
+    }
+
+    pub(super) fn observe_global_call(&mut self, global: usize, callee: FnId, known: Effects, trusted: bool) {
+        let ignored = if trusted { known.union(Effects::MEM) } else { known };
+        self.global_effect_calls.push(Call { global, callee, ignored });
+    }
+
+    pub(super) fn report_late_global_effects(&mut self) {
+        if self.diags.has_errors() || self.global_effect_calls.is_empty() { return; }
+        let mut added = Vec::new();
+        for call in &self.global_effect_calls {
+            let effects = self.fns[call.callee.0 as usize].effective_effects().diff(call.ignored);
+            if effects.is_empty() { continue; }
+            if added.is_empty() { added.resize(self.globals.len(), Effects::EMPTY); }
+            added[call.global] = added[call.global].union(effects);
+        }
+        for (global, effects) in added.into_iter().enumerate() {
+            if !effects.is_empty() { self.emit_global_init_effects(global, effects, false); }
+        }
+    }
+
+    pub(in crate::check) fn emit_global_init_effects(&mut self, gi: usize, effects: Effects, called_extern: bool) {
+        let sp = self.globals[gi].span;
+        let bad = Effects(effects.0 & Effects::ENFORCED.0);
+        if !bad.is_empty() {
+            let msg = Self::global_init_effect_message(&self.globals[gi].name, &bad.format());
+            self.diags.error("E105", sp, msg);
+            self.diags.items.last_mut().unwrap().origin = Some(crate::span::EffectOrigin {
+                span: sp, reason: String::new(), chain: vec![format!("#glob:{gi}:{}", bad.0)],
+            });
+        }
+        if self.freestanding && (called_extern || (effects.0 & super::super::safety_util::FS_FORBID.0) != 0) {
+            let msg = format!("global '{}' initializer is disallowed in --freestanding mode", self.globals[gi].name);
+            self.diags.error("E135", sp, msg);
+        }
+    }
+
     pub(in crate::check) fn global_projections(&mut self, arena: &Arena, ctx: &mut FnCtx, init: ExprId) {
         Reads { arena, ck: self, ctx, locals: Vec::new() }.expr(init);
     }
