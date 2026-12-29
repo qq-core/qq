@@ -1,5 +1,7 @@
 import std/box
 import std/mem
+import std/opt
+import std/vec
 
 // Keep test state out of the modules imported by library clients.
 mut _drops=0
@@ -57,3 +59,33 @@ test "Uninit transfers ownership on reuse and only drops initialized slots":
    arr[0].drop_in_place()
    arr[2].drop_in_place()
  assert(_drops==124356)
+
+_forward(v _Owner,stop bool) _Owner!skip uses state:
+ if stop: fail skip
+ v
+
+_shift(head *_Owner,rows *vec.Vec<_Owner>,tail *?_Owner,stop uint) !skip uses state panic:
+ a=mem.replace(head,_forward(_Owner{4},stop==0)?)
+ b=rows.replace(0,_forward(a,stop==1)?)
+ c=opt.replace(tail,_forward(b,stop==2)?) else trap()
+ _=mem.replace(head,_forward(c,stop==3)?)
+
+test "early returns close the pending owner and preserve earlier replacements":
+ // The first digit records the rejected argument or the discarded result.
+ // The remaining digits record the owners left in the head, vector and optional.
+ traces uint[5]=[4123,1423,2413,3412,4312]
+ for stop,trace in traces:
+  _drops=0
+  head=_Owner{1}
+  rows=vec.with_cap<_Owner>(1)
+  rows.push(_Owner{2})
+  tail ?_Owner=_Owner{3}
+  failed=false
+  _shift(&head,&rows,&tail,stop) !skip {failed=true}
+  assert(failed==(stop<4)&&_drops==trace/1000)
+  end=opt.take(&tail) else trap()
+  assert(rows.len==1&&tail==none)
+  head.close()
+  rows.close()
+  end.close()
+  assert(_drops==trace)
