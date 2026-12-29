@@ -10,8 +10,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Shared groups keep only one pending run, even with cancellation disabled.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # CI builds Stage 0 (`qqc`/`qq`) as throwaway bootstrap seeds, not release artifacts
 # (`release.yml` builds release binaries with full `Cargo.toml` opt-level=3 + thin-LTO + cgu=1).
@@ -32,25 +33,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Enforce 800-line file limit (OVER_800 == [])
-        run: |
-          python3 - <<'PY'
-          import sys
-          from pathlib import Path
-
-          over = []
-          for root in ("src", "selfhost/src", "selfhost/mir", "selfhost/mir2", "std", "examples", "tests", "bench"):
-              p = Path(root)
-              if not p.exists():
-                  continue
-              for f in sorted(p.rglob("*")):
-                  if f.suffix in (".rs", ".qq"):
-                      n = len(f.read_text(encoding="utf-8", errors="replace").splitlines())
-                      if n > 800:
-                          over.append((str(f), n))
-          print("OVER_800:", over)
-          if over:
-              sys.exit(1)
-          PY
+        run: python3 -B bench/check_source_lines.py
 
       - name: Setup Rust stable + clippy
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -371,7 +354,7 @@ jobs:
       - name: Full strict safety matrix and ASan, UBSan, and LSan suites
         run: |
           QQ_STD=std python3 -B bench/safety_matrix.py --both --strict
-          QQ_STD=std python3 -B bench/torture_sanitizers.py --suite all --compiler both --strict-warnings
+          QQ_STD=std python3 -B bench/torture_sanitizers.py --suite all --compiler both --strict-warnings --oracle-seeds 300
 
       - name: Verify core storage operations with CBMC and Z3
         timeout-minutes: 6

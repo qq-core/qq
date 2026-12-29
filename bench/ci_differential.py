@@ -19,7 +19,7 @@ def jobs(qq, target):
     if (ROOT / "examples/frames.qq").is_file():
         files.append("examples/frames.qq")
     for directory in ("tests/qq", "selfhost/tests"):
-        found = list((ROOT / directory).glob("*.qq"))
+        found = [path for path in (ROOT / directory).rglob("*.qq") if path.is_file()]
         if not found:
             raise ValueError(f"no test files in {directory}")
         files.extend(str(path.relative_to(ROOT)) for path in found)
