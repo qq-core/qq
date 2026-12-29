@@ -11,6 +11,9 @@ SOURCE = """letters(first byte) byte[3]: [first, 'b', 'c']
 plus(n uint) uint: n+1
 through_binding(str fn(uint) uint) uint: str(4)
 noop() {}
+struct Item: value uint
+missing<T>() ?T: none as ?T
+item_default(v ?Item=none as ?Item) bool: v==none
 through_inference() uint: later() as uint
 
 main() int:
@@ -23,6 +26,15 @@ main() int:
  assert(through_binding(plus)==5)
  _=noop() as void
  assert((noop() as ?void)!=none)
+ assert((none as ?bool)==none && (none as ?void)==none)
+ assert((none as ?Item)==none && missing<Item>()==none)
+ assert(item_default() && !item_default(Item{7}))
+ ptr=none as ?*uint
+ assert(ptr==none)
+ empty ?uint=none
+ assert((none as ? ?uint)==none)
+ if wrapped=empty as ? ?uint: assert(wrapped==none)
+ else: assert(false)
  assert(through_inference()==13)
  0
 later(): 13
@@ -89,6 +101,8 @@ def main():
     parser.add_argument("--qq", type=lambda name: Path(name).resolve(), required=True)
     parser.add_argument("--qqc", type=lambda name: Path(name).resolve(), required=True)
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("cast checks require Python assertions")
     with tempfile.TemporaryDirectory(prefix="qq-cast-calls-") as temp:
         root = Path(temp)
         source = root / "cast.qq"

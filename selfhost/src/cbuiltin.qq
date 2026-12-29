@@ -24,7 +24,8 @@ _check_cast_operand(fc *chk.FnCtx,value,from,to uint) uses alloc mem io:
 pkg check_cast(fc *chk.FnCtx,ex const *Expr,value,to uint) uses alloc mem io:
  sm=fc.sm
  is_iface=sm.is_iface(to)
- from=check_expr(fc,value,if is_iface || to==T_STR: to else: NO)
+ is_none=sm.is_opt(to)&&sm.ctx.exprs[value].kind==EK_NONE
+ from=check_expr(fc,value,if is_iface||to==T_STR||is_none: to else: NO)
  if is_iface: _=ccall.check_iface_box(fc,value,from,to,ex.file,ex.line,ex.col)
  else:
   if fc.report && sm.is_slice_like(sm.unwrap_opts(to)) && (sm.einfo[value].arr_flags&ARR_PACKED)!=0:
