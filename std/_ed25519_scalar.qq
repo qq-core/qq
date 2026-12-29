@@ -1,0 +1,106 @@
+/// Scalar arithmetic for Ed25519.
+
+import std/crypto
+import std/_ed25519_fe: load64
+
+// Group order L = 2^252 + 27742317777372353535851937790883648493 and 2^(64k) mod L.
+pkg const L0 uint=0x5812_631a_5cf5_d3ed
+pkg const L1 uint=0x14de_f9de_a2f7_9cd6
+pkg const L3 uint=0x1000_0000_0000_0000
+const _K5 uint[4]=[0x5812631a5cf5d3ed,0x93b8c838d39a5e06,0xb2106215d086329a,0x0ffffffffffffffe]
+const _K6 uint[4]=[0x39822129a02a6271,0xb64a7f435e4fdd95,0x7ed9ce5a30a2c131,0x02106215d086329a]
+const _K7 uint[4]=[0x79daf520a00acb65,0xe24babbe38d1d7a9,0xb399411b7c309a3d,0x0ed9ce5a30a2c131]
+
+// Scalar arithmetic modulo L (constant-time 512-bit reduction and muladd).
+_mac4(y *uint[6],m uint,k const *uint[4]):
+ c=0
+ for i..4:
+  kv=(*k)[i]
+  lo=m*kv;hi=umulh(m,kv)
+  lo+=c;hi+=(lo<c) as uint
+  yv=(*y)[i]+lo;c=hi+((yv<lo) as uint)
+  (*y)[i]=yv
+ y4=(*y)[4]+c;(*y)[4]=y4;(*y)[5]+=(y4<c) as uint
+
+_sc_reduce_u8(x const *uint[8],out *uint[4]):
+ y uint[6]=[(*x)[0],(*x)[1],(*x)[2],(*x)[3],(*x)[4],0];defer crypto.ct_zero_slice(y[..])
+ _mac4(&y,(*x)[5],&_K5);_mac4(&y,(*x)[6],&_K6);_mac4(&y,(*x)[7],&_K7)
+ q0=(y[3]>>60)|(y[4]<<4);q1=(y[4]>>60)|(y[5]<<4)
+ r0=y[0];r1=y[1]
+ r2=y[2];r3=y[3]&0x0fff_ffff_ffff_ffff
+ p0=q0*L0;c0=umulh(q0,L0)
+ t=q0*L1;c1=umulh(q0,L1)
+ t2=q1*L0;c2=umulh(q1,L0)
+ p1=c0+t;k1=(p1<t) as uint
+ p1+=t2;k1+=(p1<t2) as uint
+ t3=q1*L1;c3=umulh(q1,L1)
+ p2=c1+c2;k2=(p2<c2) as uint
+ p2+=k1;k2+=(p2<k1) as uint
+ p2+=t3;k2+=(p2<t3) as uint
+ p3=c3+k2
+ z0=r0+L0;ca=(z0<r0) as uint
+ z1=r1+L1;cb=(z1<r1) as uint
+ z1+=ca;cb+=(z1<ca) as uint
+ z2=r2+cb;cc=(z2<cb) as uint;z3=r3+L3+cc
+ bw=(z0<p0) as uint;z0-=p0
+ t=p1+bw;bw2=((t<bw) as uint)|((z1<t) as uint)
+ z1-=t
+ t=p2+bw2;bw3=((t<bw2) as uint)|((z2<t) as uint)
+ z2-=t;z3-=p3+bw3
+ d0=z0-L0;b0=(z0<L0) as uint
+ t=L1+b0;b1=((t<b0) as uint)|((z1<t) as uint)
+ d1=z1-t
+ b2=(z2<b1) as uint;d2=z2-b1
+ t=L3+b2;b3=((t<b2) as uint)|((z3<t) as uint)
+ d3=z3-t;m=0-b3
+ (*out)[0]=d0^((z0^d0)&m);(*out)[1]=d1^((z1^d1)&m)
+ (*out)[2]=d2^((z2^d2)&m);(*out)[3]=d3^((z3^d3)&m)
+
+pkg reduce64(in64 const []byte,out *uint[4]):
+ x uint[8]
+ defer crypto.ct_zero_slice(x[..])
+ s=in64 as str
+ for i..8: x[i]=load64(s,i<<3)
+ _sc_reduce_u8(&x,out)
+
+pkg muladd(out *uint[4],a,b,c const *uint[4]):
+ x uint[8]=[(*c)[0],(*c)[1],(*c)[2],(*c)[3],0,0,0,0];defer crypto.ct_zero_slice(x[..])
+ for i..4:
+  ai=(*a)[i];carry=0
+  for j..4:
+   bj=(*b)[j];lo=ai*bj;hi=umulh(ai,bj)
+   lo+=carry;hi+=(lo<carry) as uint
+   s=x[i+j]+lo;carry=hi+((s<lo) as uint);x[i+j]=s
+  x[i+4]+=carry
+ _sc_reduce_u8(&x,out)
+
+pkg is_canonical(s const []byte) bool:
+ b=s as str;s0=load64(b,0)
+ s1=load64(b,8);s2=load64(b,16)
+ s3=load64(b,24)
+ if s3!=L3: return s3<L3
+ if s2!=0: return false
+ if s1!=L1: return s1<L1
+ s0<L0
+
+// Variable-time recoding for the public scalars used in verification.
+pkg wnaf(sc const *uint[4],w uint,out *byte[256]):
+ s0=(*sc)[0];s1=(*sc)[1]
+ s2=(*sc)[2];s3=(*sc)[3]
+ for i..256: (*out)[i]=0
+ mask=(1<<w)-1;half=1<<(w-1)
+ mod=1<<w;i=0
+ while (s0|s1|s2|s3)!=0&&i<256:
+  if (s0&1)!=0:
+   di=s0&mask
+   if di>=half:
+    add=mod-di;(*out)[i]=(((add>>1)+1)|0x80) as byte
+    ns0=s0+add;c=(ns0<s0) as uint
+    s0=ns0;ns1=s1+c
+    c=(ns1<s1) as uint;s1=ns1
+    ns2=s2+c;c=(ns2<s2) as uint
+    s2=ns2;s3+=c
+   else { (*out)[i]=((di>>1)+1) as byte;s0-=di}
+  s0=(s0>>1)|(s1<<63);s1=(s1>>1)|(s2<<63)
+  s2=(s2>>1)|(s3<<63);s3>>=1
+  i++

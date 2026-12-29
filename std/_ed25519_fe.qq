@@ -1,0 +1,399 @@
+/// Radix-2^51 arithmetic for GF(2^255 - 19).
+
+const _M51 uint=0x7_ffff_ffff_ffff
+pkg const P2_0 uint=0xf_ffff_ffff_ffda
+pkg const P2_N uint=0xf_ffff_ffff_fffe
+const _P0_MAX uint=0x7_ffff_ffff_ffed
+
+pkg load64(s str,o uint) uint:
+ if o+8>s.len: return 0
+ b=s[o..o+8]
+ if b.len<8: return 0
+ lo=(b[0] as uint)|((b[1] as uint)<<8)|((b[2] as uint)<<16)|((b[3] as uint)<<24)
+ hi=(b[4] as uint)|((b[5] as uint)<<8)|((b[6] as uint)<<16)|((b[7] as uint)<<24)
+ lo|(hi<<32)
+
+pkg store64(out []byte,o,v uint):
+ if o+8>out.len: return
+ b=out[o..o+8]
+ if b.len<8: return
+ b[0]=v as byte
+ b[1]=(v>>8) as byte
+ b[2]=(v>>16) as byte
+ b[3]=(v>>24) as byte
+ b[4]=(v>>32) as byte
+ b[5]=(v>>40) as byte
+ b[6]=(v>>48) as byte
+ b[7]=(v>>56) as byte
+
+/// Unpacks 32 LE bytes into GF(2^255 - 19) 5x51-bit limbs, masking bit 255.
+fe_from_bytes(s str,f *uint[5]):
+ w0=load64(s,0)
+ w1=load64(s,8)
+ w2=load64(s,16)
+ w3=load64(s,24)&0x7fff_ffff_ffff_ffff
+ (*f)[0]=w0&_M51
+ (*f)[1]=((w0>>51)|(w1<<13))&_M51
+ (*f)[2]=((w1>>38)|(w2<<26))&_M51
+ (*f)[3]=((w2>>25)|(w3<<39))&_M51
+ (*f)[4]=(w3>>12)&_M51
+
+pkg from_strict(s const []byte,f *uint[5]) bool:
+ fe_from_bytes(s as str,f)
+ !((*f)[4]==_M51&&(*f)[3]==_M51&&(*f)[2]==_M51&&(*f)[1]==_M51&&(*f)[0]>=_P0_MAX)
+
+/// Constant-time canonical reduction mod p = 2^255 - 19.
+fe_canon(f *uint[5]):
+ h0=(*f)[0]
+ h1=(*f)[1]
+ h2=(*f)[2]
+ h3=(*f)[3]
+ h4=(*f)[4]
+ for _p..2:
+  c=h0>>51
+  h0&=_M51
+  h1+=c
+  c=h1>>51
+  h1&=_M51
+  h2+=c
+  c=h2>>51
+  h2&=_M51
+  h3+=c
+  c=h3>>51
+  h3&=_M51
+  h4+=c
+  c=h4>>51
+  h4&=_M51
+  h0+=c*19
+ q=(h0+19)>>51
+ q=(h1+q)>>51
+ q=(h2+q)>>51
+ q=(h3+q)>>51
+ q=(h4+q)>>51
+ h0+=19*q
+ c=h0>>51
+ h0&=_M51
+ h1+=c
+ c=h1>>51
+ h1&=_M51
+ h2+=c
+ c=h2>>51
+ h2&=_M51
+ h3+=c
+ c=h3>>51
+ h3&=_M51
+ h4+=c
+ h4&=_M51
+ (*f)[0]=h0
+ (*f)[1]=h1
+ (*f)[2]=h2
+ (*f)[3]=h3
+ (*f)[4]=h4
+
+/// Constant-time canonical LE 32-byte encoding of a GF(2^255 - 19) element.
+fe_to_bytes(f const *uint[5],out []byte):
+ h=*f
+ fe_canon(&h)
+ store64(out,0,h[0]|(h[1]<<51))
+ store64(out,8,(h[1]>>13)|(h[2]<<38))
+ store64(out,16,(h[2]>>26)|(h[3]<<25))
+ store64(out,24,(h[3]>>39)|(h[4]<<12))
+
+pkg is_zero(f const *uint[5]) bool:
+ h=*f
+ fe_canon(&h)
+ (h[0]|h[1]|h[2]|h[3]|h[4])==0
+
+/// Field multiplication using hardware `umulh` with parallel 5-limb accumulation. Output may alias either input.
+fe_mul(r *uint[5],a,b const *uint[5]):
+ a0=(*a)[0]
+ a1=(*a)[1]
+ a2=(*a)[2]
+ a3=(*a)[3]
+ a4=(*a)[4]
+ b0=(*b)[0]
+ b1=(*b)[1]
+ b2=(*b)[2]
+ b3=(*b)[3]
+ b4=(*b)[4]
+ b1_19=b1*19
+ b2_19=b2*19
+ b3_19=b3*19
+ b4_19=b4*19
+ lo=a0*b0
+ hi=umulh(a0,b0)
+ p=a1*b4_19
+ lo+=p
+ hi+=umulh(a1,b4_19)+((lo<p) as uint)
+ p=a2*b3_19
+ lo+=p
+ hi+=umulh(a2,b3_19)+((lo<p) as uint)
+ p=a3*b2_19
+ lo+=p
+ hi+=umulh(a3,b2_19)+((lo<p) as uint)
+ p=a4*b1_19
+ lo+=p
+ hi+=umulh(a4,b1_19)+((lo<p) as uint)
+ m0=lo&_M51
+ c=(lo>>51)|(hi<<13)
+ lo=a0*b1
+ hi=umulh(a0,b1)
+ p=a1*b0
+ lo+=p
+ hi+=umulh(a1,b0)+((lo<p) as uint)
+ p=a2*b4_19
+ lo+=p
+ hi+=umulh(a2,b4_19)+((lo<p) as uint)
+ p=a3*b3_19
+ lo+=p
+ hi+=umulh(a3,b3_19)+((lo<p) as uint)
+ p=a4*b2_19
+ lo+=p
+ hi+=umulh(a4,b2_19)+((lo<p) as uint)
+ m1=(lo&_M51)+c
+ c=(lo>>51)|(hi<<13)
+ lo=a0*b2
+ hi=umulh(a0,b2)
+ p=a1*b1
+ lo+=p
+ hi+=umulh(a1,b1)+((lo<p) as uint)
+ p=a2*b0
+ lo+=p
+ hi+=umulh(a2,b0)+((lo<p) as uint)
+ p=a3*b4_19
+ lo+=p
+ hi+=umulh(a3,b4_19)+((lo<p) as uint)
+ p=a4*b3_19
+ lo+=p
+ hi+=umulh(a4,b3_19)+((lo<p) as uint)
+ m2=(lo&_M51)+c
+ c=(lo>>51)|(hi<<13)
+ lo=a0*b3
+ hi=umulh(a0,b3)
+ p=a1*b2
+ lo+=p
+ hi+=umulh(a1,b2)+((lo<p) as uint)
+ p=a2*b1
+ lo+=p
+ hi+=umulh(a2,b1)+((lo<p) as uint)
+ p=a3*b0
+ lo+=p
+ hi+=umulh(a3,b0)+((lo<p) as uint)
+ p=a4*b4_19
+ lo+=p
+ hi+=umulh(a4,b4_19)+((lo<p) as uint)
+ m3=(lo&_M51)+c
+ c=(lo>>51)|(hi<<13)
+ lo=a0*b4
+ hi=umulh(a0,b4)
+ p=a1*b3
+ lo+=p
+ hi+=umulh(a1,b3)+((lo<p) as uint)
+ p=a2*b2
+ lo+=p
+ hi+=umulh(a2,b2)+((lo<p) as uint)
+ p=a3*b1
+ lo+=p
+ hi+=umulh(a3,b1)+((lo<p) as uint)
+ p=a4*b0
+ lo+=p
+ hi+=umulh(a4,b0)+((lo<p) as uint)
+ m4=(lo&_M51)+c
+ m0+=((lo>>51)|(hi<<13))*19
+ (*r)[0]=(m0&_M51)+(m4>>51)*19
+ (*r)[1]=(m1&_M51)+(m0>>51)
+ (*r)[2]=(m2&_M51)+(m1>>51)
+ (*r)[3]=(m3&_M51)+(m2>>51)
+ (*r)[4]=(m4&_M51)+(m3>>51)
+
+/// 5x51-bit GF(2^255 - 19) squaring (15 `umulh` products, parallel 5-limb accumulation).
+fe_sqr(r *uint[5],a const *uint[5]):
+ a0=(*a)[0]
+ a1=(*a)[1]
+ a2=(*a)[2]
+ a3=(*a)[3]
+ a4=(*a)[4]
+ a0_2=a0<<1
+ a1_2=a1<<1
+ a3_19=a3*19
+ a4_19=a4*19
+ a3_38=a3_19<<1
+ a4_38=a4_19<<1
+ lo=a0*a0
+ hi=umulh(a0,a0)
+ p=a1*a4_38
+ lo+=p
+ hi+=umulh(a1,a4_38)+((lo<p) as uint)
+ p=a2*a3_38
+ lo+=p
+ hi+=umulh(a2,a3_38)+((lo<p) as uint)
+ m0=lo&_M51
+ c=(lo>>51)|(hi<<13)
+ lo=a0_2*a1
+ hi=umulh(a0_2,a1)
+ p=a2*a4_38
+ lo+=p
+ hi+=umulh(a2,a4_38)+((lo<p) as uint)
+ p=a3*a3_19
+ lo+=p
+ hi+=umulh(a3,a3_19)+((lo<p) as uint)
+ m1=(lo&_M51)+c
+ c=(lo>>51)|(hi<<13)
+ lo=a0_2*a2
+ hi=umulh(a0_2,a2)
+ p=a1*a1
+ lo+=p
+ hi+=umulh(a1,a1)+((lo<p) as uint)
+ p=a3*a4_38
+ lo+=p
+ hi+=umulh(a3,a4_38)+((lo<p) as uint)
+ m2=(lo&_M51)+c
+ c=(lo>>51)|(hi<<13)
+ lo=a0_2*a3
+ hi=umulh(a0_2,a3)
+ p=a1_2*a2
+ lo+=p
+ hi+=umulh(a1_2,a2)+((lo<p) as uint)
+ p=a4*a4_19
+ lo+=p
+ hi+=umulh(a4,a4_19)+((lo<p) as uint)
+ m3=(lo&_M51)+c
+ c=(lo>>51)|(hi<<13)
+ lo=a0_2*a4
+ hi=umulh(a0_2,a4)
+ p=a1_2*a3
+ lo+=p
+ hi+=umulh(a1_2,a3)+((lo<p) as uint)
+ p=a2*a2
+ lo+=p
+ hi+=umulh(a2,a2)+((lo<p) as uint)
+ m4=(lo&_M51)+c
+ m0+=((lo>>51)|(hi<<13))*19
+ (*r)[0]=(m0&_M51)+(m4>>51)*19
+ (*r)[1]=(m1&_M51)+(m0>>51)
+ (*r)[2]=(m2&_M51)+(m1>>51)
+ (*r)[3]=(m3&_M51)+(m2>>51)
+ (*r)[4]=(m4&_M51)+(m3>>51)
+
+/// Repeated squaring `r = a^(2^n)` in GF(2^255 - 19), register-resident across all `n` squarings.
+fe_sqrn(r *uint[5],a const *uint[5],n uint):
+ a0=(*a)[0]
+ a1=(*a)[1]
+ a2=(*a)[2]
+ a3=(*a)[3]
+ a4=(*a)[4]
+ for _..n:
+  a0_2=a0<<1
+  a1_2=a1<<1
+  a3_19=a3*19
+  a4_19=a4*19
+  a3_38=a3_19<<1
+  a4_38=a4_19<<1
+  lo=a0*a0
+  hi=umulh(a0,a0)
+  p=a1*a4_38
+  lo+=p
+  hi+=umulh(a1,a4_38)+((lo<p) as uint)
+  p=a2*a3_38
+  lo+=p
+  hi+=umulh(a2,a3_38)+((lo<p) as uint)
+  m0=lo&_M51
+  c=(lo>>51)|(hi<<13)
+  lo=a0_2*a1
+  hi=umulh(a0_2,a1)
+  p=a2*a4_38
+  lo+=p
+  hi+=umulh(a2,a4_38)+((lo<p) as uint)
+  p=a3*a3_19
+  lo+=p
+  hi+=umulh(a3,a3_19)+((lo<p) as uint)
+  m1=(lo&_M51)+c
+  c=(lo>>51)|(hi<<13)
+  lo=a0_2*a2
+  hi=umulh(a0_2,a2)
+  p=a1*a1
+  lo+=p
+  hi+=umulh(a1,a1)+((lo<p) as uint)
+  p=a3*a4_38
+  lo+=p
+  hi+=umulh(a3,a4_38)+((lo<p) as uint)
+  m2=(lo&_M51)+c
+  c=(lo>>51)|(hi<<13)
+  lo=a0_2*a3
+  hi=umulh(a0_2,a3)
+  p=a1_2*a2
+  lo+=p
+  hi+=umulh(a1_2,a2)+((lo<p) as uint)
+  p=a4*a4_19
+  lo+=p
+  hi+=umulh(a4,a4_19)+((lo<p) as uint)
+  m3=(lo&_M51)+c
+  c=(lo>>51)|(hi<<13)
+  lo=a0_2*a4
+  hi=umulh(a0_2,a4)
+  p=a1_2*a3
+  lo+=p
+  hi+=umulh(a1_2,a3)+((lo<p) as uint)
+  p=a2*a2
+  lo+=p
+  hi+=umulh(a2,a2)+((lo<p) as uint)
+  m4=(lo&_M51)+c
+  m0+=((lo>>51)|(hi<<13))*19
+  a0=(m0&_M51)+(m4>>51)*19
+  a1=(m1&_M51)+(m0>>51)
+  a2=(m2&_M51)+(m1>>51)
+  a3=(m3&_M51)+(m2>>51)
+  a4=(m4&_M51)+(m3>>51)
+ (*r)[0]=a0
+ (*r)[1]=a1
+ (*r)[2]=a2
+ (*r)[3]=a3
+ (*r)[4]=a4
+
+// Shared addition chain: computes z^(2^250 - 1) and z^11 for both inv and pow22523.
+_fe_pow250(out,z11 *uint[5],z const *uint[5]):
+ z2 uint[5]
+ z9 uint[5]
+ t0 uint[5]
+ t1 uint[5]
+ z5 uint[5]
+ z10 uint[5]
+ z20 uint[5]
+ z50 uint[5]
+ z100 uint[5]
+ fe_sqr(&z2,z)
+ fe_sqrn(&t0,&z2,2)
+ fe_mul(&z9,&t0,z)
+ fe_mul(z11,&z9,&z2)
+ fe_sqr(&t0,z11)
+ fe_mul(&z5,&t0,&z9)
+ fe_sqrn(&t0,&z5,5)
+ fe_mul(&z10,&t0,&z5)
+ fe_sqrn(&t0,&z10,10)
+ fe_mul(&z20,&t0,&z10)
+ fe_sqrn(&t0,&z20,20)
+ fe_mul(&t1,&t0,&z20)
+ fe_sqrn(&t0,&t1,10)
+ fe_mul(&z50,&t0,&z10)
+ fe_sqrn(&t0,&z50,50)
+ fe_mul(&z100,&t0,&z50)
+ fe_sqrn(&t0,&z100,100)
+ fe_mul(&t1,&t0,&z100)
+ fe_sqrn(&t0,&t1,50)
+ fe_mul(out,&t0,&z50)
+
+/// Modular inverse `z^(p - 2)` in GF(2^255 - 19).
+fe_inv(out *uint[5],z const *uint[5]):
+ p250 uint[5]
+ z11 uint[5]
+ t uint[5]
+ _fe_pow250(&p250,&z11,z)
+ fe_sqrn(&t,&p250,5)
+ fe_mul(out,&t,&z11)
+pkg pow22523(out *uint[5],z const *uint[5]):
+ p250 uint[5]
+ z11 uint[5]
+ t uint[5]
+ _fe_pow250(&p250,&z11,z)
+ fe_sqrn(&t,&p250,2)
+ fe_mul(out,&t,z)
