@@ -8,9 +8,10 @@ const SIGTERM int = 15
 const SIGHUP int = 1
 
 /// Install runtime handlers for SIGINT, SIGTERM and SIGHUP before blocking waits.
-/// POSIX poll and accept waits wake on delivery. Windows maps console events
-/// to SIGINT or SIGTERM. Blocking accept cannot wake on Windows because console
-/// events do not provide a pollable descriptor. Library outputs return false.
+/// On POSIX, `net.Poller` watches for signals automatically. Use `p.wait(-1)?` to wait without a timer.
+/// Check `p.interrupted()` before accepting a connection, even when the listener is ready.
+/// Signals also wake POSIX poll and accept waits. Windows maps console events to SIGINT or SIGTERM.
+/// These events have no pollable descriptor and cannot wake a blocking accept. Library outputs return false.
 /// The interpreter accepts installation but does not report OS signals.
 install() bool uses io sync: signal_install() != 0
 

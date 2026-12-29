@@ -350,14 +350,14 @@ Poller.wake() bool uses alloc io sync:
   return ok
  false
 
-/// Returns the number of ready slots. A negative timeout waits indefinitely.
-/// A wake request ends the wait without occupying a ready slot.
+/// Returns the ready slot count. A negative timeout waits indefinitely. Signals and wake requests take no slots.
+/// On POSIX, call `signal.install()` before waiting. Check `interrupted()` even when slots are ready.
 Poller.wait(timeout_ms int) uint!net uses alloc net io: _q.wait(_clamp_ms(timeout_ms),false)?
 /// Returns the event mask for slot i, or zero for an unknown slot.
 Poller.revents(i uint) uint: _q.revents(i)
 /// Return the slot of the kth ready event from the last wait, or none.
 Poller.ready_at(k uint) ?uint: if k<_q.count(): _q.ready(k) else: none
-/// Report whether a termination request woke the last wait.
+/// Reports a POSIX shutdown signal at the last wait. Later waits still report it after `signal.take()`.
 Poller.interrupted() bool: _q.interrupted()
 /// Reports whether a wake sender requested a wakeup during or before the last wait.
 Poller.woken() bool: _q.woken()

@@ -1,15 +1,19 @@
 import std/net
 import std/signal
 
-main() uses alloc io net sync mem:
- signal.install() else { print_u(99); return }
- ln=net.listen("127.0.0.1",0)?
- p=net.poller()
+main() uses alloc io net sync:
+ use ln=net.listen("127.0.0.1",0)?
+ use listener=net.poller()
+ listener.add(ln.fd,net.POLL_IN)
+ if listener.wait(0)?!=0||listener.interrupted() {print_u(97);return}
+ signal.install() else {print_u(99);return}
+ // A zero mask forces poll. The listener already has its own kernel queue.
+ use p=net.poller()
  p.add(ln.fd,0)
  puts("READY")
  count=p.wait(-1)?
  n=signal.take()
  good=p.interrupted()&&count==0&&p.revents(0)==0
- p.close()
- ln.close()
- if good&&n==2: print_u(2) else: print_u(98)
+ // Taking the number must not hide shutdown from an existing poller.
+ good=good&&listener.wait(0)?==0&&listener.interrupted()&&!listener.woken()&&signal.take()==0
+ print_u(if good: n as uint else: 98)
