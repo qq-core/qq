@@ -241,9 +241,7 @@ _emit_bi(g *XGen, ex ast.Expr, rty, bid, cty, dst uint):
  if bid == BI_MEMZERO:
   if x64_vec.try_memzero_const(g, ex): return
   ps = _ev_slot(g, ex, 0, ast.NO); _ev(g, ex, 1, T_U64); g.a.mov_rr(RCX, RAX); ld64_fp(g, R10, ps); call_rt(g, RT_MEMZERO); return
- if bid == BI_MEMCPY:
-  ds = _ev_slot(g, ex, 0, ast.NO); ss = _ev_slot(g, ex, 1, ast.NO); _ev(g, ex, 2, T_U64)
-  g.a.mov_rr(RCX, RAX); ld64_fp(g, R10, ds); ld64_fp(g, R11, ss); call_rt(g, RT_MEMMOVE); return
+ if bid==BI_MEMCPY {x64_vec.emit_memcpy(g,ex);return}
  if bid == BI_ASSERT { b0 = g.brs.len; x64_opt.emit_br_list(g, g.sm.ctx.cargs[ex.d].val, true); call_trap(g, 1); x64_opt.patch_brs(g, b0); return }
  if bid == BI_TRAP { call_trap(g, 4); return }
  if bid == BI_ALIGN_UP:

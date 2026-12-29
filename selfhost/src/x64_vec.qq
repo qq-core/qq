@@ -382,3 +382,24 @@ try_strided_byte_fill(g *XGen, st Stmt) uses alloc mem:
  g.a.add(R11, RDX); g.a.cmp(R11, RAX); g.a.jcc_pos(CC_BE, lp4)
  ld_loc(g, RAX, plid, pei.ty); g.a.sub(R11, RAX); st_loc(g, R11, jlid, T_U64)
  for qi..sk.len: g.a.patch_here(sk[qi])
+
+// Inline small constant copies using the same overlap-safe loads as aggregate stores.
+pkg emit_memcpy(g *XGen,ex Expr) uses alloc mem:
+ sm=g.sm;dst=sm.ctx.cargs[ex.d].val;src=sm.ctx.cargs[ex.d+1].val
+ size=sm.ctx.cargs[ex.d+2].val;si=sm.einfo[size]
+ n=if si.ty==T_U64&&(si.rk==RK_CONST||sm.ctx.exprs[size].kind==EK_INT): x64_opt.const_u64(sm,size) else: bk_util.OptU{}
+ small=n.ok&&n.v <=32&&x64_reg.can_simple(sm,size,T_U64)
+ x64_expr.emit_coerce(g,dst,NO,0)
+ // A zero-width copy still evaluates both pointers in source order.
+ ds=0
+ if !small||n.v!=0 {ds=alloc_tmp(g,8,8);st64_fp(g,RAX,ds)}
+ x64_expr.emit_coerce(g,src,NO,0)
+ if small:
+  if n.v==0: return
+  ld64_fp(g,R10,ds)
+  if n.v < 16: emit_copy_small(&g.a,RAX,n.v)
+  else: emit_copy_sse2(&g.a,RAX,n.v)
+  return
+ ss=alloc_tmp(g,8,8);st64_fp(g,RAX,ss)
+ x64_expr.emit_coerce(g,size,T_U64,0)
+ g.a.mov_rr(RCX,RAX);ld64_fp(g,R10,ds);ld64_fp(g,R11,ss);call_rt(g,RT_MEMMOVE)
