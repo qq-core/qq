@@ -407,7 +407,7 @@ copy_file_ex(src,dst str,exec_bit bool,mode uint=0o644,replace_link bool=false)!
 /// Commit path checks and rename are separate. The parent directory must not be concurrently modified by an untrusted process.
 struct AtomicFile: _fd,_parent int,_split uint,_names str.Buf,_replace_link bool
 /// Opens an exclusive temporary sibling with nonzero `mode & 0o777` subject to umask.
-/// Refuses a final symlink unless `replace_link` is set. Commit then replaces the link itself and leaves its target untouched.
+/// Refuses a final symlink by default. With `replace_link`, commit replaces the link and leaves its target untouched.
 atomic_file(path str,mode uint=0o600,replace_link bool=false) AtomicFile!open|io uses io alloc:
  fd,parent,split,names=fs_ops.atomic_file_impl(path,mode,replace_link)?
  AtomicFile{_fd=fd _parent=parent _split=split _names=names _replace_link=replace_link}
