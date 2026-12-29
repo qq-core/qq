@@ -7,8 +7,10 @@ from pathlib import Path
 import tempfile
 
 if __package__:
+    from .scfg_test_args import matching_results, parse_compilers
     from .test_scfg_cutover_gate import ROOT, check
 else:
+    from scfg_test_args import matching_results, parse_compilers
     from test_scfg_cutover_gate import ROOT, check
 
 
@@ -140,20 +142,16 @@ main() uses alloc:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--stage0', required=True, type=Path)
-    parser.add_argument('--selfhost', required=True, type=Path)
-    args = parser.parse_args()
-    compilers = [args.stage0.resolve(), args.selfhost.resolve()]
-    if compilers[0].samefile(compilers[1]):
-        parser.error('Stage 0 and Selfhost must be distinct executables')
+    compilers, mode = parse_compilers(parser)
     (ROOT / 'target').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='scfg_element_expiry_', dir=ROOT / 'target') as folder:
         for count, (name, source, site, mutation) in enumerate(cases(), 1):
             path = Path(folder) / f'{name}.qq'
             path.write_text(source)
-            first, second = (check(binary, path) for binary in compilers)
-            if first != second:
-                raise SystemExit(f"{name}: compiler reports differ: {first} vs {second}")
+            results = [check(binary, path) for binary in compilers]
+            first = results[0]
+            if not matching_results(results):
+                raise SystemExit(f"{name}: compiler reports differ: {results}")
             local, other, signature = first
             expected = Counter([site] if site else [])
             if local != expected or other:
@@ -165,7 +163,7 @@ def main():
                 span = row.get('mutation') or {}
                 if (span.get('line'), span.get('col')) != mutation:
                     raise SystemExit(f"{name}: expected mutation at {mutation}, got {span}")
-    print(f'Vector element expiry {count}/{count} paired cases passed')
+    print(f'Vector element expiry {count}/{count} {mode} cases passed')
 
 
 if __name__ == '__main__':

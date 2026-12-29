@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 
 from test_scfg_cutover_gate import check
+from scfg_test_args import matching_results, parse_compilers
 
 
 SOURCE = """import std/cell
@@ -50,23 +51,21 @@ def cases():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    compilers = args.stage0.resolve(), args.selfhost.resolve()
-    if compilers[0].samefile(compilers[1]):
-        parser.error("provide distinct Stage 0 and Selfhost binaries")
+    compilers, mode = parse_compilers(parser)
     count = 0
     with tempfile.TemporaryDirectory(prefix="scfg_cell_replace_") as folder:
         for name, source, expected in cases():
             path = Path(folder) / (name + ".qq")
             path.write_text(source, encoding="utf-8")
-            first, second = (check(binary, path) for binary in compilers)
-            assert first == second, (name, first, second)
+            results = [check(binary, path) for binary in compilers]
+            first = results[0]
+            if not matching_results(results):
+                raise AssertionError((name, results))
             sites, imported, _ = first
-            assert not imported and sites == Counter(expected), (name, sites, imported, expected)
+            if imported or sites != Counter(expected):
+                raise AssertionError((name, sites, imported, expected))
             count += 1
-    print(f"Cell replacement passed {count} paired cases")
+    print(f"Cell replacement passed {count} {mode} cases")
 
 
 if __name__ == "__main__":

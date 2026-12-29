@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 
 from test_scfg_cutover_gate import ROOT, check
+from scfg_test_args import matching_results, parse_compilers
 
 
 def cases():
@@ -95,12 +96,7 @@ follow(item Item) *Item: next(&item)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    pair = args.stage0.resolve(), args.selfhost.resolve()
-    if pair[0].samefile(pair[1]):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    compilers, mode = parse_compilers(parser)
     (ROOT / "target").mkdir(exist_ok=True)
     passed = total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_parameter_array_", dir=ROOT / "target") as folder:
@@ -108,12 +104,13 @@ def main():
             total += 1
             path = Path(folder) / (name + ".qq")
             path.write_text(source, encoding="utf-8")
-            first, second = (check(binary, path) for binary in pair)
-            if first != second or first[0] != Counter(expected) or first[1]:
-                print(f"FAIL {name}", first[:2], second[:2], "expected", expected)
+            results = [check(binary, path) for binary in compilers]
+            first = results[0]
+            if not matching_results(results) or first[0] != Counter(expected) or first[1]:
+                print(f"FAIL {name}", [item[:2] for item in results], "expected", expected)
             else:
                 passed += 1
-    print(f"Parameter array effects passed {passed}/{total} paired cases")
+    print(f"Parameter array effects passed {passed}/{total} {mode} cases")
     return int(passed != total)
 
 

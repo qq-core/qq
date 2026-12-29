@@ -7,6 +7,7 @@ import tempfile
 
 from cases.store_alias import CASES
 from test_scfg_cutover_gate import ROOT, check
+from scfg_test_args import matching_results, parse_compilers
 
 
 def offset_cases():
@@ -356,12 +357,7 @@ f() uint uses mem:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if binaries[0].samefile(binaries[1]):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
     (ROOT / "target").mkdir(exist_ok=True)
     passed = total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_ptr_index_", dir=ROOT / "target") as folder:
@@ -369,12 +365,13 @@ def main():
             total += 1
             path = Path(folder) / f"{name}.qq"
             path.write_text(source)
-            first, second = (check(binary, path) for binary in binaries)
-            if first != second or first[0] != Counter(expected) or first[1]:
-                print(f"FAIL {name}", first[:2], second[:2], "expected", expected)
+            results = [check(binary, path) for binary in binaries]
+            first = results[0]
+            if not matching_results(results) or first[0] != Counter(expected) or first[1]:
+                print(f"FAIL {name}", [item[:2] for item in results], "expected", expected)
                 continue
             passed += 1
-    print(f"Pointer index writes passed {passed}/{total} paired cases")
+    print(f"Pointer index writes passed {passed}/{total} {mode} cases")
     return int(passed != total)
 
 

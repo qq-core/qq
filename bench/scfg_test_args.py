@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compiler selection for SCFG fixtures with standalone expectations."""
 from argparse import ArgumentParser
+from collections.abc import Sequence
 from pathlib import Path
 
 
@@ -32,3 +33,7 @@ def parse_compilers(
     if stage0.samefile(selfhost):
         parser.error("Stage 0 and Selfhost must be distinct executables")
     return (stage0, selfhost), "paired"
+
+
+def matching_results(results: Sequence[object]) -> bool:
+    return bool(results) and all(result == results[0] for result in results[1:])

@@ -8,8 +8,10 @@ import subprocess
 import tempfile
 
 if __package__:
+    from .scfg_test_args import parse_compilers
     from .safety_cfg_cutover import ROOT, check_report
 else:
+    from scfg_test_args import parse_compilers
     from safety_cfg_cutover import ROOT, check_report
 
 OWNER = """struct Owner: n uint
@@ -36,28 +38,26 @@ def check(binary, entry, expected):
     check_report(data, result.returncode, require_solver_work=not expected)
     marker = data["safety_cfg_cutover"]
     errors = data.get("errors", [])
-    assert marker["frontend_ok"] == (not expected), (binary, entry.name, marker, errors)
-    assert tuple(error["code"] for error in errors) == expected, (binary, entry.name, errors)
+    if marker["frontend_ok"] != (not expected):
+        raise AssertionError((binary, entry.name, marker, errors))
+    if tuple(error["code"] for error in errors) != expected:
+        raise AssertionError((binary, entry.name, errors))
     if expected:
         origin = errors[0].get("origin", {})
-        assert "implicit cleanup calling 'Owner.close' requires io" in origin.get("reason", ""), (binary, errors)
+        if "implicit cleanup calling 'Owner.close' requires io" not in origin.get("reason", ""):
+            raise AssertionError((binary, errors))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if os.path.samefile(*binaries):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
     with tempfile.TemporaryDirectory(prefix="qq_scfg_typed_store_") as tmp:
         for name, source, expected in CASES:
             entry = Path(tmp) / f"{name}.qq"
             entry.write_text(source)
             for binary in binaries:
                 check(binary, entry, expected)
-    print(f"{len(CASES)} typed store cases passed in both compilers")
+    print(f"{len(CASES)} typed store cases passed in {mode} mode")
 
 
 if __name__ == "__main__":

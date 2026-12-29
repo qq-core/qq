@@ -7,6 +7,7 @@ import tempfile
 from cases import Case
 from safety_cfg_cutover import ROOT, invoke, signature
 from scfg_cutover_report import GateError, function_coverage
+from scfg_test_args import matching_results, parse_compilers
 
 HEADER = """import std/vec
 struct Outer: v *Vec<uint>
@@ -137,12 +138,7 @@ def check(binary, case, path, expected, functions):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    pair = args.stage0.resolve(), args.selfhost.resolve()
-    if pair[0].samefile(pair[1]):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    compilers, mode = parse_compilers(parser)
     passed = 0
     with tempfile.TemporaryDirectory(prefix="scfg_pointer_identity_") as folder:
         root = Path(folder)
@@ -152,17 +148,17 @@ def main():
             path = root / case.src_rel
             path.write_text(case.code, encoding="utf-8")
             results = []
-            for binary in pair:
+            for binary in compilers:
                 try:
                     results.append(check(binary, case, path, expected, functions))
                 except GateError as error:
                     print(f"FAIL {name} {binary.name} {error}")
-            if len(results) == 2:
-                if results[0] == results[1]:
+            if len(results) == len(compilers):
+                if matching_results(results):
                     passed += 1
                 else:
                     print(f"FAIL {name} compiler diagnostics differ {results}")
-    print(f"Pointer identity passed {passed}/{len(CASES)} paired cases")
+    print(f"Pointer identity passed {passed}/{len(CASES)} {mode} cases")
     return int(passed != len(CASES))
 
 

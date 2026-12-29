@@ -6,8 +6,10 @@ from pathlib import Path
 import tempfile
 
 if __package__:
+    from .scfg_test_args import matching_results, parse_compilers
     from .test_scfg_cutover_gate import ROOT, check
 else:
+    from scfg_test_args import matching_results, parse_compilers
     from test_scfg_cutover_gate import ROOT, check
 
 
@@ -60,12 +62,7 @@ probe(f *Frame) uses alloc:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if binaries[0].samefile(binaries[1]):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
     (ROOT / "target").mkdir(exist_ok=True)
     passed = total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_map_", dir=ROOT / "target") as folder:
@@ -73,13 +70,14 @@ def main():
             total += 1
             path = Path(folder) / f"{name}.qq"
             path.write_text(source)
-            first, second = (check(binary, path) for binary in binaries)
+            results = [check(binary, path) for binary in binaries]
+            first = results[0]
             expected = Counter([("E132", len(source.splitlines()), column)] if column else [])
-            if first != second or first[1] or first[0] != expected:
-                print("FAIL", name, first[:2], second[:2], "expected", expected)
+            if not matching_results(results) or first[1] or first[0] != expected:
+                print("FAIL", name, [item[:2] for item in results], "expected", expected)
                 continue
             passed += 1
-    print(f"Scalar map borrows passed {passed}/{total} paired cases")
+    print(f"Scalar map borrows passed {passed}/{total} {mode} cases")
     return int(passed != total)
 
 

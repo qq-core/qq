@@ -1,2 +1,2 @@
 def suites(c):
-    return [("test_scfg_borrowed_storage", c.pair)]
+    return [("test_scfg_borrowed_storage", c.sh)]

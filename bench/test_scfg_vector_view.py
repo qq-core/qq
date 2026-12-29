@@ -2,13 +2,14 @@
 """Check vector views across calls through a receiver's pointer fields."""
 import argparse
 import json
-import os
 from pathlib import Path
 import tempfile
 
 if __package__:
+    from .scfg_test_args import matching_results, parse_compilers
     from .test_scfg_cutover_gate import ROOT, check
 else:
+    from scfg_test_args import matching_results, parse_compilers
     from test_scfg_cutover_gate import ROOT, check
 
 
@@ -38,28 +39,27 @@ run() uint uses alloc:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if os.path.samefile(*binaries):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
     (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="scfg_vector_view_", dir=ROOT / "target") as folder:
         for count, (name, source, stale) in enumerate(cases(), 1):
             path = Path(folder) / f"{name}.qq"
             path.write_text(source)
-            first, second = (check(binary, path) for binary in binaries)
-            assert first == second, (name, first, second)
+            results = [check(binary, path) for binary in binaries]
+            first = results[0]
+            if not matching_results(results):
+                raise AssertionError((name, results))
             actual, other, signature = first
             end = len(source.splitlines())
             expected = {("E130", end, 2): 1} if stale else {}
-            assert actual == expected and not other, (name, expected, actual, other)
+            if actual != expected or other:
+                raise AssertionError((name, expected, actual, other))
             if stale:
                 row = json.loads(next(iter(signature)))
                 for label, line, column in (("binding", end - 2, 7), ("mutation", end - 1, 2)):
-                    assert (row[label]["line"], row[label]["col"]) == (line, column), (name, row)
-    print(f"Both compilers passed {count} vector receiver checks")
+                    if (row[label]["line"], row[label]["col"]) != (line, column):
+                        raise AssertionError((name, row))
+    print(f"Passed {count} vector receiver checks in {mode} mode")
 
 
 if __name__ == "__main__":

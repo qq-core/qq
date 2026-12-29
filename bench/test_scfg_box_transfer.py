@@ -7,6 +7,7 @@ import tempfile
 from cases import Case
 from cases.view_coerce import CASES as VIEW_CASES
 from safety_cfg_cutover import GateError, ROOT, check_expectation, invoke, signature
+from scfg_test_args import parse_compilers
 
 
 def cases():
@@ -39,12 +40,8 @@ def check(binary, case, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    binaries = [("Stage 0", args.stage0.resolve()), ("Selfhost", args.selfhost.resolve())]
-    if binaries[0][1].samefile(binaries[1][1]):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    compilers, _ = parse_compilers(parser)
+    binaries = tuple(zip(("Stage 0", "Selfhost")[-len(compilers):], compilers, strict=True))
     failures = 0
     total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_box_") as directory:

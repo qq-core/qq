@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 
 from test_scfg_cutover_gate import ROOT, check
+from scfg_test_args import matching_results, parse_compilers
 
 
 def cases():
@@ -42,25 +43,23 @@ run(b,next *Box):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, required=True)
-    parser.add_argument("--selfhost", type=Path, required=True)
-    args = parser.parse_args()
-    compilers = args.stage0.resolve(), args.selfhost.resolve()
-    if compilers[0].samefile(compilers[1]):
-        parser.error("provide distinct Stage 0 and Selfhost binaries")
+    compilers, mode = parse_compilers(parser)
     (ROOT / "target").mkdir(exist_ok=True)
     count = 0
     with tempfile.TemporaryDirectory(prefix="scfg_storage_", dir=ROOT / "target") as folder:
         for name, source, line in cases():
             path = Path(folder) / (name + ".qq")
             path.write_text(source)
-            first, second = (check(binary, path) for binary in compilers)
-            assert first == second, (name, first, second)
+            results = [check(binary, path) for binary in compilers]
+            first = results[0]
+            if not matching_results(results):
+                raise AssertionError((name, results))
             local, other, _ = first
             expected = Counter([("E123", line, 2)] if line else [])
-            assert not other and local == expected, (name, first, expected)
+            if other or local != expected:
+                raise AssertionError((name, first, expected))
             count += 1
-    print(f"Borrowed storage passed {count} paired cases")
+    print(f"Borrowed storage passed {count} {mode} cases")
 
 
 if __name__ == "__main__":

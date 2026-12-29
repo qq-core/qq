@@ -8,6 +8,7 @@ import tempfile
 
 from cases import build_cases
 from test_scfg_cutover_gate import ROOT, check
+from scfg_test_args import matching_results, parse_compilers
 
 
 def cases():
@@ -88,30 +89,30 @@ probe(ext *Leaf):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, required=True)
-    parser.add_argument("--selfhost", type=Path, required=True)
-    args = parser.parse_args()
-    compilers = args.stage0.resolve(), args.selfhost.resolve()
-    if compilers[0].samefile(compilers[1]):
-        parser.error("provide distinct Stage 0 and Selfhost binaries")
+    compilers, mode = parse_compilers(parser)
     (ROOT / "target").mkdir(exist_ok=True)
     count = 0
     with tempfile.TemporaryDirectory(prefix="scfg_partial_", dir=ROOT / "target") as folder:
         for name, code, sites in cases():
             path = Path(folder) / (name + ".qq")
             path.write_text(code)
-            first, second = (check(binary, path) for binary in compilers)
-            assert first == second, (name, first, second)
+            results = [check(binary, path) for binary in compilers]
+            first = results[0]
+            if not matching_results(results):
+                raise AssertionError((name, results))
             local, other, signature = first
             expected = Counter(("E123", line, col) for line, col, _, _ in sites)
-            assert not other and local == expected, (name, first, expected)
+            if other or local != expected:
+                raise AssertionError((name, first, expected))
             rows = [json.loads(row) for row in signature.elements()]
             actual = Counter((d["line"], d["col"], d["binding"]["line"], d["mutation"]["line"]) for d in rows)
-            assert actual == Counter(sites), (name, actual, sites)
+            if actual != Counter(sites):
+                raise AssertionError((name, actual, sites))
             if name == "with_cleanup_local":
-                assert rows[0]["msg"] == "cannot implicitly close 'x' with a closed field", rows
+                if rows[0]["msg"] != "cannot implicitly close 'x' with a closed field":
+                    raise AssertionError(rows)
             count += 1
-    print(f"Partial cleanup passed {count} paired cases")
+    print(f"Partial cleanup passed {count} {mode} cases")
 
 
 if __name__ == "__main__":

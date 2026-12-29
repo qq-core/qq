@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from safety_cfg_cutover import ROOT, check_report, function_coverage
+from scfg_test_args import parse_compilers
 
 
 SOURCE = """import std/str
@@ -215,9 +216,11 @@ def check(binary, path, expected, functions):
     data = json.loads(run.stdout)
     rows = check_report(data, run.returncode, require_solver_work=True)
     marker = data["safety_cfg_cutover"]
-    assert marker["frontend_ok"] and function_coverage(marker, path, ROOT)[path][2] == functions, marker
+    if not marker["frontend_ok"] or function_coverage(marker, path, ROOT)[path][2] != functions:
+        raise AssertionError(marker)
     found = [(Path(row["file"]).resolve(), row["code"], row["line"], row["col"]) for row in rows]
-    assert found == [(path, *site) for site in expected], (binary, path, found)
+    if found != [(path, *site) for site in expected]:
+        raise AssertionError((binary, path, found))
 
 
 def cases():
@@ -305,20 +308,15 @@ run() uint:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    pair = args.stage0.resolve(), args.selfhost.resolve()
-    if pair[0].samefile(pair[1]):
-        parser.error("Stage 0 and Selfhost need distinct binaries")
+    compilers, mode = parse_compilers(parser)
     with tempfile.TemporaryDirectory(prefix="scfg_retained_vector_") as tmp:
         fixtures = list(cases())
         for name, source, expected, functions in fixtures:
             path = (Path(tmp) / f"{name}.qq").resolve()
             path.write_text(source, encoding="utf-8")
-            for binary in pair:
+            for binary in compilers:
                 check(binary, path, expected, functions)
-    print(f"PASS {len(fixtures)} paired retained-vector store cases")
+    print(f"PASS {len(fixtures)} {mode} retained-vector store cases")
 
 
 if __name__ == "__main__":
