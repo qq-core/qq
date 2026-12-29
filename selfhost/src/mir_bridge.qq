@@ -33,22 +33,28 @@ _back_jumps_fit(body str,budget uint) bool:
   off+=d.len
  true
 
-// Keep a direct SIMD reduction or reciprocal multiply. When the direct
-// body has a conditional latch, cap unconditional back edges at its count.
-// A second loop may already have an unconditional back edge.
-pkg scalar(body,replacement str) bool:
+struct _Shape: jumps uint,conditional bool
+
+// Keep a direct SIMD reduction or reciprocal multiply.
+_shape(body str) ?_Shape:
  off=0
- conditional=false
- jumps=0
+ shape=_Shape{}
  while off<body.len:
   d=verify_x64_decode.decode(body.ptr,off,body.len)
-  if !d.ok||d.len==0||d.kind==verify_x64_decode.XK_MUL: return false
-  if d.xmask!=0&&d.kind!=verify_x64_decode.XK_XMM_LOAD: return false
+  if !d.ok||d.len==0||d.kind==verify_x64_decode.XK_MUL: return none
+  if d.xmask!=0&&d.kind!=verify_x64_decode.XK_XMM_LOAD: return none
   if (d.kind in verify_x64_decode.XK_JCC,verify_x64_decode.XK_JMP)&&_back_edge(d,off):
-   if d.kind==verify_x64_decode.XK_JCC: conditional=true
-   else: jumps++
+   if d.kind==verify_x64_decode.XK_JCC: shape.conditional=true
+   else: shape.jumps++
   off+=d.len
- !conditional||_back_jumps_fit(replacement,jumps)
+ shape
+
+// A second loop may already have an unconditional back edge.
+_Shape.fits(replacement str) bool uses mem: !conditional||_back_jumps_fit(replacement,jumps)
+
+pkg scalar(body,replacement str) bool:
+ shape=_shape(body) else return false
+ shape.fits(replacement)
 
 pkg struct Body: fid uint,code Buf,fixes Vec<Fix>
 Body.close() uses alloc {code.close();fixes.close()}
@@ -66,9 +72,17 @@ pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool,
  use fnc=mir_native.Function<mir_x64_emit.Cpu>{external=true}
  fnc.cpu.inputs=args.take()
  fnc.cpu.option=option
- if !calls&&!option&&!fnc.cpu.text_loop(&m,&p): return none
+ leaf=!calls&&!option
+ if leaf&&!fnc.cpu.text_loop(&m,&p): return none
  if !fnc.cpu.bind(&p): return none
- if fnc.cpu.unpack_text:
+ ordered=fnc.cpu.unpack_text
+ shape ?_Shape=none
+ if leaf&&!ordered&&p.slots==0&&p.moves.len!=0&&mir_flow.has_loop(&m):
+  scan=_shape(body) else return none
+  shape=scan
+  if scan.conditional||scan.jumps!=0:
+   ordered=mir_x64.scalar_loop(&m,&p,fnc.cpu.home[..]) else return none
+ if ordered:
   if !mir_flow.emit_ordered(&fnc,&m,&p,mir_x64_pack.Selector{},mir_x64_emit.Words{}): return none
  // Keep the existing homes when the loop still needs its descriptor.
  elif !mir_flow.emit_bound(&fnc,&m,&p,mir_x64_pack.Selector{},mir_x64_emit.Words{},
@@ -78,5 +92,9 @@ pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool,
  if compact&&calls&&traps.len!=0: return none
  a=&fnc.cpu.core.a
  if !mir_x64_emit.relocate(a,traps[..],&m,fixes,compact,sites,first,elid): return none
- if a.code.len>body.len||!scalar(body,a.code.as_str()): return none
+ code=a.code.as_str()
+ if code.len>body.len: return none
+ if scan=shape:
+  if !scan.fits(code): return none
+ elif !scalar(body,code): return none
  Body{=fid code=a.code.take() fixes=a.fixes.take()}

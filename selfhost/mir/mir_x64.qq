@@ -172,5 +172,22 @@ text_loop(m const *Mir,p *mir_alloc.Plan) ?bool uses alloc:
  if cycle&&!mir_coalesce.coalesce(m,p,fixed): return none
  true
 
+// Use a changed plan only when verified edges need fewer register copies.
+scalar_loop(m const *Mir,p *mir_alloc.Plan,home []uint) ?bool uses alloc:
+ for w in m.code:
+  if !(w.ty in NUM,BIT)||effect(w.op)||can_trap(w.op): return false
+ // A scaled address on R13 needs a displacement. Prefer a spare home
+ // or preserve the existing operands assigned to R13.
+ special=ABSENT
+ for i..p.regs:
+  if home[i]==R13 {special=i;break}
+ fixed=if special!=ABSENT&&p.regs==home.len: 1<<special else: 0
+ moves=p.moves.len
+ if !mir_coalesce.coalesce(m,p,fixed): return none
+ if p.moves.len>=moves: return false
+ if special!=ABSENT&&fixed==0:
+  last=home.len-1;home[special]=home[last];home[last]=R13
+ true
+
 _new() Emit uses alloc: Emit{a=asm_new()}
 main() int uses io alloc mem: mir_native.driver<Emit>(9,_new)

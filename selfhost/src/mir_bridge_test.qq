@@ -327,3 +327,64 @@ main() int uses io:
  n=arg(2).len
  f(arg(1),Weight{n,n!=0,arg(3).len},7) as int
 ",0)
+
+test "MIR removes edge copies from a scalar loop with two exits":
+ _check(r"pack(base,fidx uint) uint:
+ tag=(base>>24)&0xefffffff
+ root=base&0xff00000000ffffff
+ wild=base&(1<<52)
+ next=0
+ if fidx<31:
+  next=tag+fidx
+ else:
+  digits=tag&0x0fffffff
+  rest=fidx;more=0
+  while true:
+   if digits>0x1fffff: return root|(0xffffffff<<24)
+   digits=(digits<<7)|(rest&63)|more
+   rest>>=6
+   if rest==0: break
+   more=64
+  next=digits
+ root|wild|(next<<24)
+main() int uses io:
+ f fn(uint,uint) uint=pack
+ f(arg(1).len,arg(2).len) as int
+",1)
+
+test "MIR uses a short scaled address for a loop-carried multiply under register pressure":
+ use out=_build(r"fold(n,a,b,c,d,e,f,g,h uint) uint:
+ while n!=0:
+  h=h*3
+  if n==7:
+   t=a
+   a=b
+   b=t
+  n--
+ (a*17+b)^c^d^e^f^g^h
+main() int uses io:
+ run fn(uint,uint,uint,uint,uint,uint,uint,uint,uint) uint=fold
+ n=arg(1).len
+ run(n,1,2,3,4,5,6,7,8) as int
+",1)
+ data=out.as_str()
+ sh=read_u64(data.ptr,40)+read_u16(data.ptr,58)
+ start=read_u64(data.ptr,sh+24);size=read_u64(data.ptr,sh+32)
+ text=data[start..start+size]
+ first=_fold_entry(text);pc=first
+ while pc<text.len:
+  d=decode(text.ptr,pc,text.len)
+  assert(d.ok&&d.len!=0)
+  if d.kind==XK_RET: break
+  target=((pc+d.len) as int)+d.imm
+  if d.kind==XK_JCC&&(first as int)<=target&&target<pc as int:
+   i=target as uint
+   while i<pc:
+    ins=decode(text.ptr,i,pc)
+    assert(ins.ok&&ins.len!=0)
+    if ins.val_kind==XV_LEA64&&ins.mem_base==ins.mem_index&&ins.mem_scale==1:
+     assert(ins.len==4&&ins.imm==0)
+     return
+    i+=ins.len
+  pc+=d.len
+ assert(false)
