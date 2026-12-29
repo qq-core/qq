@@ -304,6 +304,20 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
                 run.prepare(SimpleNamespace(**vars(args), reuse_references=donor, build_reference=selected))
             self.assertFalse(self.copy.exists())
 
+    def test_nested_work_preserves_donor_fixtures(self):
+        self.read(self.first)
+        root = self.donor / "tree" / "small"
+        root.mkdir(parents=True)
+        (root / "input").write_bytes(b"data")
+        before = run.tree_fingerprint(root)
+        self.copy.symlink_to(root, target_is_directory=True)
+        for path in (root, self.copy):
+            args = SimpleNamespace(work=path / "new" / "work", qq=Path(__file__), group="openssl",
+                                   reuse_references=self.donor, build_reference=[])
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "donor fixtures"):
+                run.prepare(args)
+            self.assertEqual(run.tree_fingerprint(root), before)
+
     def test_invalid_runtime_fails_before_build_or_fixture_generation(self):
         args = SimpleNamespace(work=self.copy, qq=Path(__file__), group="openssl",
                                reuse_references=self.donor, build_reference=[])

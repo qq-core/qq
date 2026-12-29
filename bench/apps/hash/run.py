@@ -97,6 +97,8 @@ def prepare(args):
         raise ValueError("--build-reference needs a donor and distinct group members, with at least one reused")
 
     work = args.work.resolve()
+    if donor and any(work.is_relative_to((donor / "tree" / name).resolve()) for name in VARIANTS):
+        raise ValueError("prepare requires a work directory outside the donor fixtures")
     work.mkdir(parents=True, exist_ok=True)
     if any(work.iterdir()):
         raise ValueError("prepare requires an empty work directory")
