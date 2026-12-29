@@ -86,7 +86,7 @@ _separable(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_re
  if !project_bounds(memo,roots,&plan.ids,&direct,&projected): return false
  separable_releases(plan,roots,memo,&projected,active,&prefix)
 
-test "archive leaves require an exact prepared owner and no competing name":
+test "archive leaves require a fixed prepared owner and no competing name":
  use plan=pkg_mvs.new_plan()
  plan.ids.set("addon",0)
  ver="1.0.0+leaf"
@@ -113,6 +113,23 @@ test "archive leaves require an exact prepared owner and no competing name":
  assert(_separable(&plan,&roots,&memo,&active))
  roots[0].val="=1.0.0"
  assert(!_separable(&plan,&roots,&memo,&active))
+ plan.items[0].pin=""
+ assert(_separable(&plan,&roots,&memo,&active))
+ plan.items[0].vers.push(pkg_lock.IdxVer{num="1.0.0+other"})
+ assert(!_separable(&plan,&roots,&memo,&active))
+ plan.items[0].vers.clear()
+ plan.items[0].selected=1
+ plan.items[0].pin=ver
+ assert(_separable(&plan,&roots,&memo,&active))
+ memo[3].children.push(Dep{name="addon" kind=SPEC_VER val="^1.0.0"})
+ assert(_separable(&plan,&roots,&memo,&active))
+ memo[3].children[0].val="1.0.0+other"
+ assert(!_separable(&plan,&roots,&memo,&active))
+ _=memo[3].children.pop()
+ memo.push(pkg_resolve.Prepared{it={name="relay" kind=SPEC_VER} ver="2.0.0"})
+ memo[4].children.push(Dep{name="addon" kind=SPEC_VER val="2.x"})
+ assert(!_separable(&plan,&roots,&memo,&active))
+ _=memo.pop()
  roots[0].val=ver
  roots[1].name="archive"
  assert(!_separable(&plan,&roots,&memo,&active))

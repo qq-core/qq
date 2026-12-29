@@ -125,6 +125,25 @@ def private_archive_leaves(parent, graph, want):
             if locked[name]["source"] != "url:" + source:
                 raise AssertionError(locked[name])
 
+    # The same root release is forced by a range, including when only the pin is available.
+    package(p.registry, "aa_shared", "2.0.0")
+    expected["aa_shared"] = V
+    requests = {"aa_shared": "^1.0.0"}
+    p.select("unique", **roots, **requests)
+    sources.attach(p)
+    p.sync(**expected)
+    sources.expect("archive", "second")
+    lock = p.lock.read_bytes()
+    p.select("pinned", **requests)
+    sources.attach(p)
+    p.sync(aa_shared=V, sibling=MID, snapshot=V, backup=V)
+    (p.registry / "index/aa_shared.toml").rename(p.base / "offline-index")
+    p.select("pinned", **roots, **requests)
+    p.sync(**expected)
+    sources.expect("archive", "second")
+    if p.lock.read_bytes() != lock:
+        raise AssertionError("the cached archive owner changed the selected releases")
+
 
 def settled_component_order(parent, graph, want):
     for count, variants in ((1, (("a", 3, False), ("z", 3, False))),

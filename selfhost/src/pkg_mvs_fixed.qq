@@ -75,29 +75,33 @@ pkg project_bounds(memo const *Vec<pkg_resolve.Prepared>,roots const *Vec<Dep>,i
   releases.push(bounds)
  true
 
-// An exact root keeps the same owner release active throughout the search.
-_exact_root_owner(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,row const *pkg_resolve.Prepared) bool:
- item=plan.ids.get(row.it.name) else return false
+enum OwnerChoice: changing,single,pinned
+
+// All root constraints together must keep the same prepared owner. A pinned
+// owner can also stay fixed without its index if every known edge accepts it.
+_root_owner(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,row const *pkg_resolve.Prepared,
+ work *uint) OwnerChoice uses alloc:
+ item=plan.ids.get(row.it.name) else return .changing
  sel=&plan.items[item]
- if sel.version()!=row.ver: return false
+ if sel.version()!=row.ver: return .changing
  i=pkg_lock.find_pkg(roots,row.it.name)
- if i==ast.NO: return false
+ if i==ast.NO: return .changing
  while i>0&&roots[i-1].name==row.it.name: i--
- exact=false
+ use bounds=vec.new<str>()
  while i<roots.len&&roots[i].name==row.it.name:
   root=&roots[i];i++
-  if root.kind!=SPEC_VER: return false
-  req=str.trim(root.val)
-  if !pkg_semver.matches_valid(row.ver,req): return false
-  if pkg_lock.valid_semver(req):
-   if sel.pin!=row.ver&&pkg_semver.same_release(sel.pin,req): return false
-   exact=true
- exact
+  if root.kind!=SPEC_VER: return .changing
+  bounds.push(str.trim(root.val))
+ if _single_choice(sel,&bounds,work): return .single
+ if sel.pin!=row.ver||!sel.accepts(&bounds): return .changing
+ .pinned
 
 // A private archive leaf has one owner and no competing name or source.
 _private_leaves(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
  projected const *Vec<ReleaseBounds>,active const *map.StrMap) bool uses alloc:
  use leaves=map.str_new()
+ use pinned=map.str_new()
+ work=MAX_RESOLVE_EDGES*8
  for i..memo.len:
   row=&memo[i]
   if row.it.kind!=SPEC_VER:
@@ -108,8 +112,11 @@ _private_leaves(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<p
    if d.kind==SPEC_VER: continue
    if d.kind!=SPEC_URL||leaves.has(d.name): return false
    if !certified:
-    if projected[i].partial||(active.get(row.it.name) ??ast.NO)!=i||!_exact_root_owner(plan,roots,row):
-     return false
+    if projected[i].partial||(active.get(row.it.name) ??ast.NO)!=i: return false
+    match _root_owner(plan,roots,row,&work):
+     .changing: return false
+     .pinned: pinned.set(row.it.name,i)
+     .single: {}
     certified=true
    at=active.get(d.name) else return false
    if at==ast.NO||memo[at].children.len!=0: return false
@@ -122,6 +129,8 @@ _private_leaves(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<p
   row=&memo[i]
   if at=leaves.get(row.it.name): if i!=at: return false
   for d in row.children:
+   if owner=pinned.get(d.name):
+    if d.kind!=SPEC_VER||!pkg_semver.matches_valid(memo[owner].ver,str.trim(d.val)): return false
    // Only the registry archive edges certified above can name these leaves.
    if row.it.kind==SPEC_VER&&d.kind==SPEC_URL: continue
    if leaves.has(d.name): return false
