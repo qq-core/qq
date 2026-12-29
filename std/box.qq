@@ -39,6 +39,8 @@ Box<T>.set(v T):
 /// Replace the boxed value in place and return ownership of the previous value.
 Box<T>.replace(v T) T:
  assert((_p as uint)!=0)
+ // A zero-sized slot stays live. Transfer one logical value without touching its storage.
+ if T.size==0: return v
  trust {old=load(_p);*_p=v;old}
 
 /// Move the inner value out of the box, freeing its heap storage and leaving the box empty.
