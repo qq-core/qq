@@ -2,7 +2,8 @@
 import pool.*
 
 pkg admit(fl const *main.Flags,cmd str) bool uses io:
- (cmd=="build"&&fl.release&&(fl.target in "x86_64-linux","x64-linux","c11","native")&&
+ tgt=receipt.canon_target(fl.target)
+ (cmd=="build"&&fl.release&&(tgt in "x86_64-linux","aarch64-linux","riscv64-linux","c11","native")&&
   !fl.warn_leaks&&!fl.freestanding&&!fl.has_sl&&!fl.debug.symbols()&&!fl.debug.strip&&
   !fl.mir&&!fl.verify_out&&fl.receipt.len==0&&
   mod_cache_io.configured()&&!check_cache.disabled(fl.no_cache))
