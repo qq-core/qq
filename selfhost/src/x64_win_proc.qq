@@ -229,9 +229,29 @@ _create_process(a *Asm, imps *Vec<str>, alloc_pos, free_pos uint):
  a.patch_here(done); a.mov_rr(RAX, RSI)
 
 _close_handle(a *Asm, imps *Vec<str>):
- k32(a, imps, "CloseHandle")
- a.mov_rr32(RAX, RAX); a.test_(RAX, RAX); j_ok = a.jcc_rel32(CC_NE)
+ k32(a,imps,"CloseHandle");a.and32(RAX,RAX);j_ok=a.jcc_rel32(CC_NE)
  a.mov_ri64(RBX, U64_MAX); a.patch_here(j_ok)
+
+// Wait for the handle in RCX and test the DWORD result.
+pkg emit_wait(a *Asm,imps *Vec<str>):
+ a.mov_ri64(RDX,0xffffffff);k32(a,imps,"WaitForSingleObject");a.and32(RAX,RAX)
+
+pkg emit_terminate_child(a *Asm,imps *Vec<str>):
+ a.mov_ri64(RDX,1);k32(a,imps,"TerminateProcess")
+
+// Return the success branch with the exit code stored at dst. RSI keeps the child handle.
+// On a failed wait, request termination and wait for it before releasing the handle.
+pkg emit_child_exit(a *Asm,imps *Vec<str>,dst int) uint:
+ a.load(RSI,RSP,LAUNCH_INFO,8)
+ a.mov_rr(RCX,RSI);emit_wait(a,imps);waited=a.jcc_rel32(CC_E)
+ a.mov_rr(RCX,RSI);emit_terminate_child(a,imps)
+ a.and32(RAX,RAX);failed=a.jcc_rel32(CC_E)
+ a.mov_rr(RCX,RSI);emit_wait(a,imps);retry=a.jmp_rel32()
+ a.patch_here(waited)
+ a.mov_rr(RCX,RSI);a.lea(RDX,RSP,dst);k32(a,imps,"GetExitCodeProcess")
+ a.and32(RAX,RAX);got=a.jcc_rel32(CC_NE)
+ a.patch_here(failed);a.patch_here(retry)
+ got
 
 emit_run_proc(a *Asm,imps *Vec<str>,alloc_pos,free_pos,command uint) uint uses alloc:
  p = prolog(a, 3, RBX, RSI, RDI, _HANDLES+24)
@@ -240,16 +260,13 @@ emit_run_proc(a *Asm,imps *Vec<str>,alloc_pos,free_pos,command uint) uint uses a
  a.store(RSP,LAUNCH_CMD,RAX,8)
  _create_process(a, imps, alloc_pos, free_pos)
  a.test_(RAX, RAX); j_create = a.jcc_rel32(CC_E)
- a.mov_rr(RDI, RBX); a.mov_ri64(RBX, U64_MAX) // Preserve duplicate-close errors while waiting.
- a.load(RCX,RSP,LAUNCH_INFO,8);a.mov_ri64(RDX,0xffffffff)
- k32(a, imps, "WaitForSingleObject"); a.mov_rr32(RAX, RAX)
- a.test_(RAX, RAX); j_wait = a.jcc_rel32(CC_NE)
- a.load(RCX,RSP,LAUNCH_INFO,8);a.lea(RDX,RSP,_EXIT as int)
- k32(a, imps, "GetExitCodeProcess"); a.mov_rr32(RAX, RAX)
- a.test_(RAX, RAX); j_exit = a.jcc_rel32(CC_E); a.load(RBX, RSP, _EXIT as int, 4)
- a.patch_here(j_wait); a.patch_here(j_exit); a.or_(RBX, RDI)
+ // RBX is zero or -1 from closing the duplicates. Keep any earlier error.
+ got=emit_child_exit(a,imps,_EXIT as int)
+ a.mov_ri64(RBX,U64_MAX);close=a.jmp_rel32()
+ a.patch_here(got);a.load(RAX,RSP,_EXIT as int,4);a.or_(RBX,RAX)
+ a.patch_here(close)
  a.load(RCX,RSP,LAUNCH_INFO+8,8);_close_handle(a,imps)
- a.load(RCX,RSP,LAUNCH_INFO,8);_close_handle(a,imps)
+ a.mov_rr(RCX,RSI);_close_handle(a,imps)
  j_free = a.jmp_rel32()
  a.patch_here(j_create);a.mov_ri64(RBX,U64_MAX)
  a.patch_here(j_free);a.load(RCX,RSP,LAUNCH_CMD,8);a.call_pos(free_pos)

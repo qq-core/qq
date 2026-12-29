@@ -22,7 +22,7 @@ _emit_stop(a *Asm,imps *Vec<str>) uint:
  p=prolog(a,1,RBX,0,0,32)
  a.mov_rr(RBX,RCX);a.load(R10,RBX,_ST_STATUS,8)
  a.xor32(RAX,RAX);a.lock_cmpxchg(R10,RDX);other=a.jcc_rel32(CC_NE)
- a.load(RCX,R10,LAUNCH_INFO-_STATUS,8);a.mov_ri64(RDX,1);k32(a,imps,"TerminateProcess")
+ a.load(RCX,R10,LAUNCH_INFO-_STATUS,8);x64_win_proc.emit_terminate_child(a,imps)
  retry=a.pos()
  a.load(RAX,RBX,_ST_DONE,8);a.test_(RAX,RAX);done=a.jcc_rel32(CC_NE)
  a.load(RCX,RBX,_ST_THREAD,8);k32(a,imps,"CancelSynchronousIo")
@@ -107,10 +107,6 @@ _init_reader(a *Asm,state,peer int):
  a.lea(RAX,RSP,_STATUS);a.store(RSP,state+_ST_STATUS,RAX,8)
  a.lea(RAX,RSP,peer);a.store(RSP,state+_ST_PEER,RAX,8)
 
-_wait(a *Asm,imps *Vec<str>,off int):
- a.load(RCX,RSP,off,8);a.mov_ri64(RDX,0xffffffff);k32(a,imps,"WaitForSingleObject")
- a.test32_i(RAX,0xffffffff)
-
 // A real thread handle lets the worker cancel the caller's synchronous read.
 _readers(a *Asm,imps *Vec<str>,drain,stop uint):
  _init_reader(a,_STO,_STE);_init_reader(a,_STE,_STO)
@@ -126,7 +122,7 @@ _readers(a *Asm,imps *Vec<str>,drain,stop uint):
  k32(a,imps,"CreateThread");a.test_(RAX,RAX);th_fail=a.jcc_rel32(CC_E)
  a.store(RSP,_STE+_ST_THREAD,RAX,8)
  a.lea(RCX,RSP,_STO);a.call_pos(drain)
- _wait(a,imps,_STE+_ST_THREAD);joined=a.jcc_rel32(CC_E)
+ a.load(RCX,RSP,_STE+_ST_THREAD,8);x64_win_proc.emit_wait(a,imps);joined=a.jcc_rel32(CC_E)
  // A failed wait does not end the worker's borrow of this frame.
  a.lea(RCX,RSP,_STE);a.mov_ri64(RDX,_RC_IO);a.call_pos(stop)
  poll=a.pos()
@@ -137,22 +133,17 @@ _readers(a *Asm,imps *Vec<str>,drain,stop uint):
  completed=a.jmp_rel32()
  a.patch_here(dup_fail);a.patch_here(th_fail)
  a.mov_ri64(RAX,_RC_IO);a.store(RSP,_STATUS,RAX,8)
- a.load(RCX,RSP,LAUNCH_INFO,8);a.mov_ri64(RDX,1);k32(a,imps,"TerminateProcess")
+ a.load(RCX,RSP,LAUNCH_INFO,8);x64_win_proc.emit_terminate_child(a,imps)
  a.patch_here(completed);_close_if(a,imps,_STO+_ST_THREAD)
 
 // RBX retains the first stream error. A failed process wait or exit query is an IO error.
 _finish(a *Asm,imps *Vec<str>):
  a.load(RBX,RSP,_STATUS,8)
- _wait(a,imps,LAUNCH_INFO);waited=a.jcc_rel32(CC_E)
- a.load(RCX,RSP,LAUNCH_INFO,8);a.mov_ri64(RDX,1);k32(a,imps,"TerminateProcess")
- a.test32_i(RAX,0xffffffff);failed=a.jcc_rel32(CC_E)
- _wait(a,imps,LAUNCH_INFO);retry=a.jmp_rel32()
- a.patch_here(waited)
- a.load(RCX,RSP,LAUNCH_INFO,8);a.lea(RDX,RSP,_TEMP);k32(a,imps,"GetExitCodeProcess")
- a.test32_i(RAX,0xffffffff);got=a.jcc_rel32(CC_NE)
- a.patch_here(failed);a.patch_here(retry)
+ got=x64_win_proc.emit_child_exit(a,imps,_TEMP)
  a.mov_ri64(RAX,_RC_IO);a.test_(RBX,RBX);a.cmovcc(CC_E,RBX,RAX)
- a.patch_here(got);_close_if(a,imps,LAUNCH_INFO+8);_close_if(a,imps,LAUNCH_INFO)
+ a.patch_here(got)
+ a.load(RCX,RSP,LAUNCH_INFO+8,8);k32(a,imps,"CloseHandle")
+ a.mov_rr(RCX,RSI);k32(a,imps,"CloseHandle")
 
 // Win64 ABI: RCX=ptrs, RDX=lens, R8=argc, R9=max_b, [RBP+48]=out_p.
 pkg emit_capture(a *Asm,imps *Vec<str>,alloc_pos,realloc_pos,free_pos,command uint) uint uses alloc:
