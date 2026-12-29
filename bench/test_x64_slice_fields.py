@@ -136,23 +136,28 @@ def check(qq, objdump, tmp):
     for flags in ([], ["--release"], ["--release", "--profile"]):
         subprocess.run([qq, "build", "--verify-output", "-t", TARGET, *flags, "-o", exe, src], check=True, timeout=45)
         got = subprocess.check_output([*runner, exe], timeout=20)
-        assert list(map(int, got.split())) == want, flags
+        if list(map(int, got.split())) != want:
+            raise AssertionError((flags, got))
         trap = subprocess.run([*runner, exe, "bounds"], capture_output=True, timeout=20)
-        assert trap.returncode == 1 and not trap.stdout and b"qq trap 0x05" in trap.stderr, trap
+        if trap.returncode != 1 or trap.stdout or b"qq trap 0x05" not in trap.stderr:
+            raise AssertionError(trap)
         if flags == ["--release"]:
             release_asm = subprocess.check_output([objdump, "-d", "-M", "intel", exe], text=True, timeout=30)
     asm = subprocess.check_output([objdump, "-d", "-M", "intel", exe], text=True, timeout=30)
     for name in ("window", "span", "address", "ViewCursor.skip"):
         body = asm.split(f"<{name}>:\n", 1)[1].split("\n\n", 1)[0]
-        assert not re.search(r"\bptr\s*\[(?:rbp|rsp)\b", body, re.I), f"{name} rebuilt the slice in the frame\n{body}"
+        if re.search(r"\bptr\s*\[(?:rbp|rsp)\b", body, re.I):
+            raise AssertionError(f"{name} rebuilt the slice in the frame\n{body}")
     body = asm.split("<ViewCursor.saved_size>:\n", 1)[1].split("\n\n", 1)[0]
-    assert re.search(r"\bcmp\s+\w+,\s*qword ptr\s*\[\w+\s*\+\s*0x98\]", body, re.I), body
+    if not re.search(r"\bcmp\s+\w+,\s*qword ptr\s*\[\w+\s*\+\s*0x98\]", body, re.I):
+        raise AssertionError(body)
     # Profiling changes tail-call selection. Locate the plain release tails by their first arguments.
     insns = release_asm.splitlines()
     for marker in (30001, 40009):
         start = next(i for i, line in enumerate(insns) if re.search(rf",\s*{marker:#x}\s*$", line))
         tail = "\n".join(insns[start:start + 16])
-        assert re.search(r"\b(?:leave|pop\s+rbp)\s*\n[^\n]*\bjmp\s", tail, re.I), tail
+        if not re.search(r"\b(?:leave|pop\s+rbp)\s*\n[^\n]*\bjmp\s", tail, re.I):
+            raise AssertionError(tail)
     print(f"PASS x86-64 slice fields, {len(want)} values and a bounds trap per mode")
 
 
