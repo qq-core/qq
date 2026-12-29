@@ -114,16 +114,14 @@ VersionRound.take_move(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,err *str,
  cursor=at
  move
 
-VersionRound.restore(plan *pkg_mvs.Plan,scope const []bool=[]):
+VersionRound.restore(plan *pkg_mvs.Plan):
  for i..plan.items.len:
-  if scope.len!=0&&!scope[i]: continue
   plan.items[i].selected=0;plan.items[i].hint=0
  for c in choices:
-  if scope.len!=0&&!scope[c.item]: continue
   plan.items[c.item].selected=c.selected;plan.items[c.item].hint=c.hint
 
-// The untouched choices are inputs to a scoped replay. Changes inside the
-// scope are replaced by the saved frame before each attempt.
+// A scoped replay starts from the original dispute and changes only the
+// ancestors for which a saved round offers a release.
 struct SourceBoundary: choice RoundChoice,scoped bool
 
 struct SourceContext:
@@ -208,14 +206,26 @@ _frame_key(frame const *VersionRound,boundary const *Vec<SourceBoundary>,move pk
   if !b.scoped: continue
   item=b.choice.item
   while pos<frame.choices.len&&frame.choices[pos].item<item: pos++
-  c=if pos<frame.choices.len&&frame.choices[pos].item==item: frame.choices[pos] else: RoundChoice{}
+  // A frame saved before this ancestor was selected has no alternative for it.
+  // Clearing it would temporarily erase its constraints on the next pass.
+  c=b.choice
+  if pos<frame.choices.len&&frame.choices[pos].item==item&&frame.choices[pos].selected!=0:
+   c=frame.choices[pos]
   release=if item==move.item: move.release else: c.selected
   _record_choice(key,release,c.hint)
 
-VersionRound.apply_scoped(plan *pkg_mvs.Plan,move pkg_mvs_peers.VersionMove,scope const []bool):
- if move.release==0: return
- restore(plan,scope)
- plan.items[move.item].selected=move.release
+// Replay precisely the choices recorded for this dispute.
+SourceContext.apply_new(plan *pkg_mvs.Plan,key str) bool uses alloc:
+ if !record(key): return false
+ origin.restore(plan)
+ pos=0
+ for b in boundary:
+  if !b.scoped: continue
+  i=b.choice.item
+  plan.items[i].selected=bytes.read_u64_le(key,pos)
+  plan.items[i].hint=bytes.read_u64_le(key,pos+8)
+  pos+=16
+ true
 
 // Keep earlier choices available if validation of a later attempt fails.
 SourceRetries.begin(plan const *pkg_mvs.Plan,scope const []bool,issue str) uses alloc:
@@ -234,13 +244,6 @@ SourceContext.scope(n uint) Vec<bool> uses alloc:
  for b in boundary: if b.scoped: out[b.choice.item]=true
  out
 
-SourceContext.restore_boundary(plan *pkg_mvs.Plan,scope const []bool):
- for i..scope.len:
-  if !scope[i] {plan.items[i].selected=0;plan.items[i].hint=0}
- for b in boundary:
-  if b.scoped: continue
-  c=b.choice;plan.items[c.item].selected=c.selected;plan.items[c.item].hint=c.hint
-
 // A move with release zero requests the index before continuing this cursor.
 SourceContext.next(rounds const *Vec<VersionRound>,plan *pkg_mvs.Plan,roots const *Vec<Dep>,
  err *str) ?pkg_mvs_peers.VersionMove uses io alloc:
@@ -252,10 +255,7 @@ SourceContext.next(rounds const *Vec<VersionRound>,plan *pkg_mvs.Plan,roots cons
  while move=origin.take_move(plan,roots,err,allowed):
   if move.release==0: return move
   _frame_key(&origin,&boundary,move,&key)
-  if !record(key.as_str()): continue
-  restore_boundary(plan,allowed)
-  origin.apply_scoped(plan,move,allowed)
-  return move
+  if apply_new(plan,key.as_str()): return move
  if str.starts_with(*err,"resolve_limit_"): return none
  for offset..rounds.len:
   id=rounds.len-1-offset
@@ -264,10 +264,7 @@ SourceContext.next(rounds const *Vec<VersionRound>,plan *pkg_mvs.Plan,roots cons
   while move=frame.next_move(plan,roots,err,&cursors[slot],allowed):
    if move.release==0: return move
    _frame_key(frame,&boundary,move,&key)
-   if !record(key.as_str()): continue
-   restore_boundary(plan,allowed)
-   frame.apply_scoped(plan,move,allowed)
-   return move
+   if apply_new(plan,key.as_str()): return move
   if str.starts_with(*err,"resolve_limit_"): return none
  none
 

@@ -116,8 +116,10 @@ def required_origins(parent):
     package(p.registry, "a_addon")
     package(p.registry, "z_peer")
     package(p.registry, "z_peer", MID)
+    package(p.registry, "z_peer", high)
     package(p.registry, "driver", bridge=V)
-    package(p.registry, "bridge", z_peer=MID)
+    package(p.registry, "bridge")
+    bridge = p.registry / f"pkgs/bridge-{V}/qq.toml"
 
     sources = ArchiveSources(p.base)
     sources.write("first", "snapshot")
@@ -129,18 +131,22 @@ def required_origins(parent):
 
     # An independent release change must not hide two required origins.
     # Two names for the same archive still require distinct lock sources.
-    for label in ("second", "first"):
-        last.write_text(manifest("z_peer", MID, {}, urls={"snapshot": sources.url(label)}))
-        for reverse in (False, True):
-            ordered = dict(reversed(roots.items())) if reverse else roots
-            p.select(f"origins-{label}-{reverse}", **ordered)
-            sources.attach(p)
-            if label == "second":
-                p.cmd("sync", fail="conflict:snapshot")
-            else:
-                p.sync(a_addon=V, driver=V, bridge=V, z_peer=MID, snapshot=V, relay=MID, router=V, proxy=high)
-                p.cmd("pkg-verify")
-            sources.expect("first")
+    # An older round can predate the bridge that sets the peer minimum.
+    # A higher release alone cannot justify dropping that requirement.
+    for kind, req in (("exact", MID), ("range", "^" + MID)):
+        bridge.write_text(manifest("bridge", V, dict(z_peer=req)))
+        for label in ("second", "first"):
+            last.write_text(manifest("z_peer", MID, {}, urls={"snapshot": sources.url(label)}))
+            for reverse in (False, True):
+                ordered = dict(reversed(roots.items())) if reverse else roots
+                p.select(f"origins-{kind}-{label}-{reverse}", **ordered)
+                sources.attach(p)
+                if label == "second":
+                    p.cmd("sync", fail="conflict:snapshot")
+                else:
+                    p.sync(a_addon=V, driver=V, bridge=V, z_peer=MID, snapshot=V, relay=MID, router=V, proxy=high)
+                    p.cmd("pkg-verify")
+                sources.expect("first")
 
 
 def _replay_registry(p, sources, name, watcher, width, missing=()):
