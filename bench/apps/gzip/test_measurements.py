@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from apps.gzip import measurements
-from apps.gzip.measurements import compare, run_job, summarize, write_report
+from apps.gzip.measurements import compare, run_job, summary_rows, write_report
 from apps.gzip.run import measurement_storage, python_codec, python_jobs
 
 
@@ -45,7 +45,7 @@ class Measurements(unittest.TestCase):
 
             with patch("apps.gzip.measurements.run_job", side_effect=execute):
                 results = compare(jobs, 12, {}, sha256(plain).hexdigest(), len(plain), False)
-            results["summary"] = summarize(results, jobs, len(plain), False)
+            results["summary"] = summary_rows(results, jobs, len(plain))
             report = root / "report.json"
             write_report(report, results)
             result = json.loads(report.read_bytes())

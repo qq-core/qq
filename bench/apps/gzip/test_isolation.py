@@ -179,11 +179,11 @@ class GzipIsolation(unittest.TestCase):
                   patch.object(run, "capture_runtime", return_value={}),
                   patch.object(run, "make_corpus", side_effect=lambda path, *_: path.write_bytes(b"plain")),
                   patch.object(run, "compare", return_value=samples) as compare,
-                  patch.object(run, "summarize") as summarize, redirect_stdout(StringIO()) as output,
+                  patch.object(run, "summary_rows") as summary_rows, redirect_stdout(StringIO()) as output,
                   redirect_stderr(StringIO()) as errors):
                 self.assertEqual(run.main(), 1)
             self.assertEqual(compare.call_args.kwargs["siblings"], [28])
-            summarize.assert_not_called()
+            summary_rows.assert_not_called()
             self.assertNotIn("median ", output.getvalue())
             self.assertIn("sibling CPU counter checks", errors.getvalue())
             self.assertIn(f"artifacts={scratch}", errors.getvalue())

@@ -25,8 +25,8 @@ from apps.flagship import check_qq, digest, mount_identity, parse_build_json, so
 from apps.gzip import isolation
 from apps.gzip.commands import LEVELS, REFERENCE_ENCODERS, gnu_args, inline_stage, native_args, python_codec
 from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, ROUND_TRANSITIONS, MeasurementPaused,
-                                    balance_block, checkpoint, compare, comparison_ready, schedule_kind, summarize,
-                                    verify, write_report)
+                                    balance_block, checkpoint, compare, comparison_ready, print_summary,
+                                    schedule_kind, summary_rows, verify, write_report)
 from apps.release import check_release_receipt
 from apps.rg.isolation import COUNTER_NOTE
 from apps.runtime import capture_runtime
@@ -430,10 +430,7 @@ def main() -> int:
         eligible = verdict is None or isolation.qualified(verdict)
         if verdict is not None:
             print(COUNTER_NOTE + " These counters do not verify exclusive CPU placement.")
-        summary = summarize(results, jobs, expected_size, args.decode) if ready and eligible else None
-        if not ready and eligible:
-            print(f"Smoke check passed. Use at least {MIN_COMPARISON_ROUNDS} rounds in complete blocks of {block} "
-                  "for a comparison.")
+        summary = summary_rows(results, jobs, expected_size) if ready and eligible else None
         if args.json:
             if storage != measurement_storage(corpus, source, temp):
                 raise RuntimeError("benchmark mounts changed during the run")
@@ -458,6 +455,13 @@ def main() -> int:
                 report["runtime"] = runtime
             checkpoint(args.pause_file)
             write_report(args.json, report)
+        # Display results only once the requested report is saved.
+        if summary is not None:
+            print_summary(summary, expected_size, args.decode)
+        elif eligible:
+            print(f"Smoke check passed. Use at least {MIN_COMPARISON_ROUNDS} rounds in complete blocks of {block} "
+                  "for a comparison.")
+        if args.json:
             print(f"report={args.json}")
         if not eligible:
             raise ValueError(f"Gzip failed the sibling CPU counter checks. {isolation.reason(verdict)}")

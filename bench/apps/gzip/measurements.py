@@ -213,8 +213,7 @@ def compression_size_comparison(summary):
                 all_references_within_limit=all(row["within_limit"] for row in references.values()))
 
 
-def summarize(results, programs, expected_size, decode):
-    summary = summary_rows(results, programs, expected_size)
+def print_summary(summary, expected_size, decode):
     references = {} if decode else compression_size_comparison(summary)["references"]
     for name, row in summary.items():
         size, peak = row["output_bytes"], row["vmhwm_kib"]
@@ -227,7 +226,6 @@ def summarize(results, programs, expected_size, decode):
             ref = references[name]
             print(f"reference={name} qq_minus_reference_bytes={ref['qq_minus_reference_bytes']:+d} "
                   f"qq_relative_pct={ref['qq_relative_pct']:+.6f} qq_within_1pct={ref['within_limit']}")
-    return summary
 
 
 def write_report(path, data):

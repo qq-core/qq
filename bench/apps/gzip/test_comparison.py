@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from apps import flagship
 from apps.gzip import run
+from apps.gzip.test_report import recorded
 
 
 class Comparison(unittest.TestCase):
@@ -53,13 +54,74 @@ class Comparison(unittest.TestCase):
                   patch.object(run, "build_qq", side_effect=build),
                   patch.object(run, "make_corpus", side_effect=lambda path, *args: path.write_bytes(b"input")),
                   patch.object(run, "capture_runtime", return_value={}),
-                  patch.object(run, "compare", side_effect=sample), patch.object(run, "summarize") as summarize,
+                  patch.object(run, "compare", side_effect=sample), patch.object(run, "summary_rows") as summary_rows,
                   redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors):
                 self.assertEqual(run.main(), 75)
-            summarize.assert_not_called()
+            summary_rows.assert_not_called()
             self.assertFalse(report.exists())
             self.assertEqual((scratch / "mixed.bin").read_bytes(), b"input")
             self.assertIn(f"artifacts={scratch}", errors.getvalue())
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("gzip"), "requires Linux and GNU gzip")
+    def test_comparison_prints_medians_only_after_report_publication(self):
+        fixture = recorded(operation="compress", schema=2)
+        samples = {key: fixture[key] for key in ("warmup", "rounds")}
+        existing = b"previous report"
+
+        def build(qq, binary, child_env):
+            binary.write_bytes(b"test executable")
+            return dict(compiler_sha256=run.digest(qq), receipt=dict(artifact_sha256=run.digest(binary)))
+
+        for failure, expected_error in (
+            ("mount", "benchmark mounts changed"),
+            ("runtime", "benchmark library dependencies changed"),
+            ("path", "report.json"),
+            (None, ""),
+        ):
+            with self.subTest(failure=failure), TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                scratch, report = root / "samples", root / "report.json"
+                scratch.mkdir()
+                args = ["run.py", "--qq-bin", sys.executable, "--zlib-ng-native-bin", sys.executable,
+                        "--json", str(report), "--comparison"]
+
+                def compare(*args, **kwargs):
+                    if failure == "path":
+                        report.write_bytes(existing)
+                    return samples
+
+                class Output(StringIO):
+                    def write(output, value):
+                        if failure is None and value.startswith("median "):
+                            self.assertTrue(report.is_file())
+                        return super().write(value)
+
+                output, errors = Output(), StringIO()
+                changed = {"changed": True}
+                with (patch.object(sys, "argv", args),
+                      patch.object(run.tempfile, "mkdtemp", return_value=str(scratch)),
+                      patch.object(run, "build_qq", side_effect=build),
+                      patch.object(run, "make_corpus", side_effect=lambda path, *_: path.write_bytes(b"input")),
+                      patch.object(run, "measurement_storage",
+                                   side_effect=[{}, changed if failure == "mount" else {}]),
+                      patch.object(run, "capture_runtime", side_effect=[{}, changed if failure == "runtime" else {}]),
+                      patch.object(run, "compare", side_effect=compare),
+                      redirect_stdout(output), redirect_stderr(errors)):
+                    status = run.main()
+                medians = [line for line in output.getvalue().splitlines() if line.startswith("median ")]
+                if failure is None:
+                    self.assertEqual(status, 0, errors.getvalue())
+                    self.assertEqual(len(medians), 3)
+                    self.assertEqual(json.loads(report.read_bytes())["rounds"], samples["rounds"])
+                else:
+                    self.assertEqual(status, 1)
+                    self.assertIn(expected_error, errors.getvalue())
+                    self.assertFalse(medians)
+                    self.assertEqual((scratch / "mixed.bin").read_bytes(), b"input")
+                    if failure == "path":
+                        self.assertEqual(report.read_bytes(), existing)
+                    else:
+                        self.assertFalse(report.exists())
 
     def test_dispatch_rejects_a_partial_block_before_building(self):
         def dispatch(argv, *, env):
@@ -134,13 +196,15 @@ class Comparison(unittest.TestCase):
                       patch.object(sys, "argv", args), patch.object(run, "build_qq", side_effect=build),
                       patch.object(run, "make_corpus", side_effect=make_corpus),
                       patch.object(run, "compare", return_value={}) as compare,
-                      patch.object(run, "summarize", return_value={}) as summarize, redirect_stdout(StringIO())):
+                      patch.object(run, "summary_rows", return_value={}) as summary_rows,
+                      patch.object(run, "print_summary") as display, redirect_stdout(StringIO())):
                     self.assertEqual(run.main(), 0)
                 self.assertFalse(scratch.exists())
                 compare.assert_called_once()
                 self.assertEqual(tuple(compare.call_args.args[0]), programs)
                 self.assertEqual(compare.call_args.args[1], rounds)
-                self.assertEqual(summarize.call_count, int(comparison))
+                self.assertEqual(summary_rows.call_count, int(comparison))
+                self.assertEqual(display.call_count, int(comparison))
 
 
 class BuildReceipt(unittest.TestCase):
