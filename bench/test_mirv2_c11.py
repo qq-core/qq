@@ -49,6 +49,49 @@ main() int uses panic: choose(right=stop(0),left=divide(0))
 
 main() int: check(-32765,16,-1)
 """, 17, 2),
+    "record_locals": ("""struct Pair: a,b i16
+struct Nested: pair Pair, ready bool
+struct Counter: n uint
+
+adjust(a int,ready bool) int:
+ original=Nested{ready=ready pair=Pair{b=7 a=a as i16}}
+ saved=original
+ original.pair.a+=3
+ if !(original.ready && saved.pair.b==7): return -1
+ (original.pair.a as int)+(saved.pair.a as int)
+
+read(n uint) int:
+ counter=Counter{n}
+ counter.n as int
+
+main() int: adjust(17,true)+read(2)
+""", 39, 3),
+    "record_defaults": ("""struct Pair: left,right int
+struct Box: pair Pair,ready bool
+
+choose(branch bool,n int) int:
+ box Box
+ if branch:
+  box.pair.left=n
+  box.ready=true
+ else: box.pair.right=n
+ assert(box.ready==branch)
+ box.pair.left*2+box.pair.right
+
+main() int: choose(true,9)+choose(false,5)
+""", 23, 2),
+    "record_order": ("""struct Pair: left,right int
+
+stop(n int) int uses panic:
+ if n == 0: trap()
+ n
+
+divide(n int) int: 17 / n
+
+main() int uses panic:
+ box=Pair{right=stop(0) left=divide(0)}
+ box.left
+""", 1, 3),
 }
 REJECT = "qq build: the MIR C11 path cannot compile this program yet"
 
@@ -74,6 +117,24 @@ work(n,later int) int!missing|negative:
 main() int!missing|negative:
  forward({gate})?
  work({first},{second})?
+"""
+
+
+def record_propagation_source(value):
+    return f"""struct Box: value int
+struct Input: parcel Box
+
+read(n int) int!missing:
+ request=Input{{Box{{5}}}}
+ if n==0: fail missing
+ request.parcel.value*n
+
+use_box(n int) int!missing:
+ box=Box{{19}}
+ box.value+=read(n)?
+ box.value
+
+main() int!missing: use_box({value})?
 """
 
 
@@ -113,9 +174,9 @@ def check_program(qq, compiler, work, name, source, exit_code, bodies, flags, er
     ordinary, mir = outcomes
     if mir != ordinary or mir[0] != exit_code or mir[1]:
         raise ValueError(f"{name} expected status {exit_code}, ordinary={ordinary!r}, MIR={mir!r}")
-    if name == "trap_order":
+    if name in ("trap_order", "record_order"):
         if not re.match(rb"qq trap 0x0*4\b", mir[2]):
-            raise ValueError(f"{name} lost named-argument evaluation order: {mir[2]!r}")
+            raise ValueError(f"{name} changed evaluation order: {mir[2]!r}")
     else:
         expected = f"qq error: {error_tag}\n".encode() if error_tag is not None else b""
         if mir[2] != expected:
@@ -125,7 +186,7 @@ def check_program(qq, compiler, work, name, source, exit_code, bodies, flags, er
 def check_reject(qq, work, flags):
     sources = (
         "mut state_value uint = 4\nmain() int uses state: state_value as int\n",
-        "step(n int) int: n * 2 + 1\nstruct Box: value int\n"
+        "step(n int) int: n * 2 + 1\npacked struct Box: value int\n"
         "pick(n int) int:\n box=Box{n}\n box.value\nmain() int: step(20)+pick(1)\n",
         "detail(n int) int!missing(int): fail missing(n)\nmain() int!missing(int): detail(3)?\n",
         "step(n int) int!missing:\n defer: assert(n==0)\n fail missing\n"
@@ -167,6 +228,9 @@ def main():
             for name, gate, first, second, status, tag in cases:
                 check_program(args.qq.resolve(), args.cc, work, f"propagate_{name}",
                               propagation_source(gate, first, second), status, 6, flags, error_tag=tag)
+            for value, status, tag in ((2, 29, None), (0, 1, "missing")):
+                check_program(args.qq.resolve(), args.cc, work, f"record_propagate_{value}",
+                              record_propagation_source(value), status, 3, flags, error_tag=tag)
             check_reject(args.qq.resolve(), work, flags)
     print("Strict MIR C11 agrees with ordinary C11 and preserves output on rejection")
 

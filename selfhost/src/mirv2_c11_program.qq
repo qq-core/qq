@@ -1,6 +1,7 @@
 /// Select one verified C11 body for each reachable function.
 import cgen.*
 import mir2/ir
+import mir2/storage: Storage
 
 pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
  if g.trace||g.debug||g.unchecked||g.need_capture||g.need_run_stderr: return false
@@ -12,9 +13,10 @@ pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
   if !live: continue
   emit_fn_header(g,fid)
   use body=ir.Mir{}
-  if !mirv2_bridge.lower_body(g.sm,fid,&table,&body): return false
+  use layouts=Storage{}
+  if !mirv2_bridge.lower_body(g.sm,fid,&table,&body,&layouts): return false
   wrap=if body.fallible: g.sm.fns[fid].ret else: none
-  if !mirv2_c11.emit(g,&body,&table,fid,g.sm.ctx.files.len,fallible_type=wrap): return false
+  if !mirv2_c11.emit(g,&body,&table,fid,g.sm.ctx.files.len,&layouts,fallible_type=wrap): return false
   w(g,"}\n")
   count++
  *selected=count
