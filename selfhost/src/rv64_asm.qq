@@ -19,6 +19,12 @@ RT_REACTOR=67;RT_CV_WAIT_TIMEOUT=68;RT_FS_LOCK_RANGE=69;RT_UDP=70;RT_COUNT=71
 patch_auipc_jalr(a *Asm, idx, pc, target uint, tail bool) { a.patch_auipc_pair(idx, if tail: T6 else: RA, if tail: ZERO else: RA, 0x67, pc, target) }
 add_popcnt(a *Asm) uses alloc { lp = a.pos(); done = a.b_fwd(BR_EQ, A0, ZERO); a.addi(T0, A0, -1); a.and_(A0, A0, T0); a.addi(T1, T1, 1); a.j_pos(lp); a.patch_j_here(done) }
 
+// The work register is consumed and must be distinct from T0, T1 and T2.
+pkg emit_bswap64(a *Asm,rd,work uint) uses alloc:
+ a.li(T0,0);a.li(T1,8)
+ lp=a.pos();a.slli(T0,T0,8);a.andi(T2,work,0xff);a.or_(T0,T0,T2)
+ a.srli(work,work,8);a.addi(T1,T1,-1);a.b_pos(BR_NE,T1,ZERO,lp);a.mv(rd,T0)
+
 // --- RV64I 32-bit word ops & fence ---
 slliw(a *Asm, rd, rs1, sh uint) uses alloc: a.emit(enc_i(0x1b, rd, 1, rs1, sh & 31))
 srliw(a *Asm, rd, rs1, sh uint) uses alloc: a.emit(enc_i(0x1b, rd, 5, rs1, sh & 31))

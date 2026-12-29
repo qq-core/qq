@@ -29,11 +29,6 @@ _emit_vf(g *RGen, eid, rd uint) uses alloc mem:
  if rv64_opt.try_emit_to(g, eid, rd, g.sm.einfo[eid].ty): return
  rv64_expr.emit_val(g, eid, 0); if rd != A0: g.a.mv(rd, A0)
 
-_emit_bswap64(a *Asm, rd, rs uint) uses alloc:
- a.mv(T3, rs); a.li(T0, 0); a.li(T1, 8)
- lp = a.pos(); a.slli(T0, T0, 8); a.andi(T2, T3, 0xff); a.or_(T0, T0, T2)
- a.srli(T3, T3, 8); a.addi(T1, T1, -1); a.b_pos(BR_NE, T1, ZERO, lp); a.mv(rd, T0)
-
 try_or_load(g *RGen, lhs, rhs, cty, rd uint) bool uses alloc mem:
  bl = bk_util.or_load(g.sm, lhs, rhs, cty, &g.elid, g.unchecked)
  if !bl.first.ok: return false
@@ -54,7 +49,8 @@ try_or_load(g *RGen, lhs, rhs, cty, rd uint) bool uses alloc mem:
  if bl.width == 4: g.a.load_sz(rd, br, f.delta as int, 4, false)
  else: g.a.load_sz(rd, br, f.delta as int, 8, false)
  if bl.big:
-  if bl.width == 4: emit_bswap32(&g.a, rd, rd) else: _emit_bswap64(&g.a, rd, rd)
+  if bl.width==4: emit_bswap32(&g.a,rd,rd)
+  else {g.a.mv(T3,rd);emit_bswap64(&g.a,rd,T3)}
  true
 
 // --- 1. Base+Offset Addressing for Fields & Indexed Loads/Stores ---

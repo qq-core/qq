@@ -222,10 +222,7 @@ _emit_isa_bi(g *RGen, ex Expr, bid, cty uint) bool:
    g.a.patch_j_here(j_dn);g.a.patch_j_here(j_z)
   g.a.mv(A0,T1);return true
  if bid == BI_BSWAP32 { _ev(g, ex, 0, T_U32); emit_bswap32(&g.a, A0, A0); return true }
- if bid == BI_BSWAP64:
-  _ev(g, ex, 0, T_U64); g.a.li(T0, 0); g.a.li(T1, 8)
-  lp = g.a.pos(); g.a.slli(T0, T0, 8); g.a.andi(T2, A0, 0xff); g.a.or_(T0, T0, T2)
-  g.a.srli(A0, A0, 8); g.a.addi(T1, T1, -1); g.a.b_pos(BR_NE, T1, ZERO, lp); g.a.mv(A0, T0); return true
+ if bid==BI_BSWAP64 {_ev(g,ex,0,T_U64);emit_bswap64(&g.a,A0,A0);return true}
  if bid == BI_SYS_RANDOM:
   if g.is_raw { set_err(g,bk_util.unsupported_builtin(g.sm.ctx,"riscv64-raw",ex.a,bid)); return true }
   ps = _ev_slot(g, ex, 0, NO); _ev(g, ex, 1, T_U64); g.a.mv(A1, A0); ld_w_fp(g, A0, ps); call_rt(g, RT_SYS_RANDOM); return true
