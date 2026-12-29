@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check C11 slice arguments and results against a public header."""
+"""Check C11 views in extern and callback signatures against a public header."""
 
 import argparse
 import os
@@ -12,6 +12,39 @@ import tempfile
 from seed_fixture import seed_copy
 
 ROOT = Path(__file__).resolve().parents[1]
+CALLBACK_API = "public_text(s str) str: s\n"
+CALLBACK_PROGRAM = """\
+extern check_text(cb fn(str) str) uint
+extern foreign_text() fn(str) str
+trim_start(s str) str: s[1..]
+apply_text(cb fn(str) str, s str) str: cb(s)
+main() int uses mem:
+ if check_text(trim_start) != 1: return 1
+ cb = foreign_text()
+ if cb("body") != "bod": return 2
+ if apply_text(trim_start, "leaf") != "eaf": return 3
+ 0
+"""
+CALLBACK_COMPANION = """\
+#include "libapi.h"
+typedef qq_str (*text_callback)(qq_str);
+
+uint64_t check_text(text_callback callback) {
+    const uint8_t message[] = "trim";
+    qq_str result = callback((qq_str){message, 4});
+    return result.ptr == message + 1 && result.len == 3;
+}
+static qq_str trim_end(qq_str s) {
+    if (s.len) s.len--;
+    return s;
+}
+text_callback foreign_text(void) { return trim_end; }
+"""
+CALLBACK_SYMBOL_TYPES = {
+    "check_text": "uint64_t (*)(qq_str (*)(qq_str))",
+    "foreign_text": "qq_str (*(*)(void))(qq_str)",
+}
+
 API = """\
 inspect_text(s str) str: s
 trim_bytes(b bytes) bytes: b
@@ -145,6 +178,7 @@ def run(command, root, settings):
 def check(root, qq, seed, compilers):
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
     fixtures = (
+        ("callback", CALLBACK_API, CALLBACK_PROGRAM, CALLBACK_COMPANION, CALLBACK_SYMBOL_TYPES),
         ("scalar", API, PROGRAM, COMPANION, SYMBOL_TYPES),
         ("string", TEXT_API, TEXT_PROGRAM, TEXT_COMPANION, TEXT_SYMBOL_TYPES),
     )

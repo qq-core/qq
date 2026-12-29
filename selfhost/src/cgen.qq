@@ -20,7 +20,7 @@ struct CGen:
  clean Vec<Cleanup>
  ctys, debug_paths Vec<str>
  callbacks Vec<uint>
- abi Vec<str>
+ abi cgen_extern.Abi
  elid Vec<bool>
  const_self Vec<byte>
  con verify_contract.ConElid
@@ -96,7 +96,7 @@ emit_c_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
  emit_with_abi(sm,cgen_extern.records(sm),entry,release,is_test,unchecked,trace=trace,debug=debug,
   strip_traps=strip_traps,profile=profile,mir=mir,coverage=coverage)
 
-pkg emit_with_abi(sm *Sema,abi Vec<str>,entry uint,release,is_test,unchecked bool,
+pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchecked bool,
  strict_mir ?*uint=none,
  trace bool=false,debug bool=false,library ?str=none,strip_traps bool=false,profile bool=false,
  exports ?const *Vec<uint>=none,mir ?*uint=none,coverage ?const *cli_cov.Plan=none) str uses alloc mem:

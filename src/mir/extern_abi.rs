@@ -158,7 +158,7 @@ impl Records {
     }
 
     // The C header uses separate slice types for each element and qualifier.
-    // Direct calls and record fields use those types. Callback descriptors stay separate.
+    // Direct calls and record fields use those types.
     fn c_slice(&mut self, types: &TypeArena, id: TyId) -> Option<ExternTy> {
         let (inner, is_const, is_str) = match *types.get(id) {
             Ty::Str => (types.u8_, true, true),
@@ -189,6 +189,12 @@ impl Records {
 
     fn direct_ty(&mut self, types: &TypeArena, id: TyId) -> Result<ExternTy, String> {
         if let Some(ty) = self.c_slice(types, id) { Ok(ty) }
+        else { self.ty(types, id) }
+    }
+
+    fn callback_ty(&mut self, types: &TypeArena, id: TyId) -> Result<ExternTy, String> {
+        // String mutability is fixed. Other slice qualifiers can share a callback slot.
+        if id == types.str_ { self.direct_ty(types, id) }
         else { self.ty(types, id) }
     }
 
@@ -304,8 +310,8 @@ impl Records {
             }
         }
         for (params, ret) in exposed {
-            let params = params.iter().map(|&p| self.ty(types, p)).collect::<Result<_, _>>()?;
-            let ret = self.ty(types, ret)?;
+            let params = params.iter().map(|&p| self.callback_ty(types, p)).collect::<Result<_, _>>()?;
+            let ret = self.callback_ty(types, ret)?;
             self.callbacks.sigs.push(ExternSig { params, ret });
         }
         for (&id, res) in &c.expr_res {

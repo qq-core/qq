@@ -1,128 +1,147 @@
 /// C11 compares record tags, field names and types across translation units.
 /// Keep qq's private array wrappers and field names out of the C interface.
-import ast.*; import cgen.*; import tys.*
+import std/mem
+import ast.*;import cgen.*;import tys.*
 
-const _POINTER = 1 as byte
-const _VALUE = 2 as byte
-const _POINTER_ALIAS = "qqt_ptr_"
+const _POINTER=1 as byte
+const _VALUE=2 as byte
+const _POINTER_ALIAS="qqt_ptr_"
 
-struct _RecordUses: kinds Vec<byte>, values, pointers Vec<uint>
+pkg struct Abi: records Vec<str>,callback_text bool
+
+struct _RecordUses: kinds Vec<byte>,values,pointers Vec<uint>
 
 _RecordUses.close() uses alloc:
- kinds.close(); values.close(); pointers.close()
+ kinds.close();values.close();pointers.close()
 
 _name(s str) bool:
- if s.len == 0 || !str.is_alpha(s[0]) || s[0]=='_' || str.starts_with(s,"qq") || str.starts_with(s,"QQ_"): return false
+ if s.len==0||!str.is_alpha(s[0])||s[0]=='_'||str.starts_with(s,"qq")||str.starts_with(s,"QQ_"): return false
  if c_hdr.c11_keyword(s): return false
- for c in s { if !str.is_alnum(c): return false }
+ for c in s {if !str.is_alnum(c): return false}
  true
 
-_RecordUses.mark(sm const *Sema, id uint) uses alloc:
- t = sm.tys[id]
- while t.kind == K_ARRAY: t = sm.tys[t.a]
- ptr = t.kind == K_PTR
- while t.kind == K_PTR: t = sm.tys[t.a]
- if t.kind != K_STRUCT || sm.structs[t.a].is_opaque: return
- kind = if ptr: _POINTER else: _VALUE
- if kinds[t.a] >= kind: return
- kinds[t.a] = kind
+_RecordUses.mark(sm const *Sema,id uint) uses alloc:
+ t=sm.tys[id]
+ while t.kind==K_ARRAY: t=sm.tys[t.a]
+ ptr=t.kind==K_PTR
+ while t.kind==K_PTR: t=sm.tys[t.a]
+ if t.kind!=K_STRUCT||sm.structs[t.a].is_opaque: return
+ kind=if ptr: _POINTER else: _VALUE
+ if kinds[t.a]>=kind: return
+ kinds[t.a]=kind
  if ptr: pointers.push(t.a)
  else: values.push(t.a)
 
-_RecordUses.sig(sm const *Sema, ret, start, count uint) uses alloc:
- mark(sm, ret)
- for i..count: mark(sm, sm.tids[start+i])
+_RecordUses.sig(sm const *Sema,ret,start,count uint) uses alloc:
+ mark(sm,ret)
+ for i..count: mark(sm,sm.tids[start+i])
 
-_unique_tag(names const *map.StrMap, name str, sid uint) bool:
- (names.get(name) ?? 0) == sid + 1 && _name(name) && name[0] >= 'A' && name[0] <= 'Z'
+_unique_tag(names const *map.StrMap,name str,sid uint) bool:
+ (names.get(name) ??0)==sid+1&&_name(name)&&name[0]>='A'&&name[0] <='Z'
 
 /// Include callbacks nested in pointers and in other records. Only a record
 /// that itself crosses by value needs a second representation.
-pkg records(sm *Sema, exports ?const *Vec<str> = none) Vec<str> uses alloc mem:
- if sm.externs.len == 0 || sm.structs.len == 0: return vec.new<str>()
- use types = ffi_ty.extern_types(sm)
- use refs = _RecordUses{kinds=vec.zeros<byte>(sm.structs.len)}
- for x in sm.externs: refs.sig(sm, x.ret, x.par_s, x.par_n)
+pkg records(sm *Sema,exports ?const *Vec<str> =none) Abi uses alloc mem:
+ if sm.externs.len==0: return Abi{}
+ use types=ffi_ty.extern_types(sm)
+ use refs=_RecordUses{kinds=vec.zeros<byte>(sm.structs.len)}
+ for x in sm.externs: refs.sig(sm,x.ret,x.par_s,x.par_n)
+ callback_text=false
  for id..types.seen.len:
-  if types.seen[id] == 0: continue
-  t = sm.tys[id]
-  if t.kind == K_FNPTR: refs.sig(sm, t.c, t.a, t.b)
- if refs.values.len == 0 && refs.pointers.len == 0: return vec.new<str>()
- use names = map.str_new()
- use opaque = types.opaque_structs(sm)
+  if types.seen[id]==0: continue
+  t=sm.tys[id]
+  if t.kind!=K_FNPTR: continue
+  refs.sig(sm,t.c,t.a,t.b)
+  // Unlike slices, str has one qualifier in every compatible callback slot.
+  if !callback_text:
+   callback_text=t.c==T_STR
+   for i..t.b:
+    if sm.tids[t.a+i]==T_STR {callback_text=true;break}
+ if refs.values.len==0&&refs.pointers.len==0: return Abi{=callback_text}
+ use names=map.str_new()
+ use opaque=types.opaque_structs(sm)
  for sid in opaque: names.set(sm.structs[sid].name,0)
- i = 0
+ i=0
  while i < refs.values.len:
-  sid = refs.values[i]; i++
-  s = sm.structs[sid]
-  names.set(s.name, if names.has(s.name): 0 else: sid + 1)
-  for j..s.f_n: refs.mark(sm, sm.sfields[s.f_s+j].ty)
- aliases = vec.filled<str>(sm.structs.len, "")
- has_pointer_alias = false
+  sid=refs.values[i];i++
+  s=sm.structs[sid]
+  names.set(s.name,if names.has(s.name): 0 else: sid+1)
+  for j..s.f_n: refs.mark(sm,sm.sfields[s.f_s+j].ty)
+ aliases=vec.filled<str>(sm.structs.len,"")
+ has_pointer_alias=false
  // A library already declares all exported C types, including pointers
  // and qualified slices. Reuse those definitions when tags coincide.
- if p = exports:
+ if p=exports:
   for sid..p.len:
-   nm = (*p)[sid]
-   if nm.len == 0: continue
-   if nm == sm.structs[sid].name:
-    if refs.kinds[sid] == _VALUE: aliases[sid] = sm.structs[sid].name
-    elif refs.kinds[sid] == _POINTER:
-     aliases[sid] = pool.join_u(&sm.ctx.sp, _POINTER_ALIAS, sid)
-     has_pointer_alias = true
-   names.set(nm, 0)
+   nm=(*p)[sid]
+   if nm.len==0: continue
+   if nm==sm.structs[sid].name:
+    if refs.kinds[sid]==_VALUE: aliases[sid]=sm.structs[sid].name
+    elif refs.kinds[sid]==_POINTER:
+     aliases[sid]=pool.join_u(&sm.ctx.sp,_POINTER_ALIAS,sid)
+     has_pointer_alias=true
+   names.set(nm,0)
  for sid in refs.values:
-  s = sm.structs[sid]
-  if !_unique_tag(&names, s.name, sid): continue
-  ok = true
-  for j..s.f_n { if !_name(sm.sfields[s.f_s+j].name) { ok=false; break } }
-  if ok: aliases[sid] = pool.join_u(&sm.ctx.sp, "qqt_ext_", sid)
+  s=sm.structs[sid]
+  if !_unique_tag(&names,s.name,sid): continue
+  ok=true
+  for j..s.f_n {if !_name(sm.sfields[s.f_s+j].name) {ok=false;break}}
+  if ok: aliases[sid]=pool.join_u(&sm.ctx.sp,"qqt_ext_",sid)
  // Reserve opaque and complete tags before considering pointer-only records.
  for sid in refs.pointers:
-  if refs.kinds[sid] != _POINTER || aliases[sid].len != 0: continue
-  nm = sm.structs[sid].name
-  names.set(nm, if names.has(nm): 0 else: sid + 1)
+  if refs.kinds[sid]!=_POINTER||aliases[sid].len!=0: continue
+  nm=sm.structs[sid].name
+  names.set(nm,if names.has(nm): 0 else: sid+1)
  for sid in refs.pointers:
-  if refs.kinds[sid] != _POINTER || !_unique_tag(&names, sm.structs[sid].name, sid): continue
-  aliases[sid] = pool.join_u(&sm.ctx.sp, _POINTER_ALIAS, sid)
-  has_pointer_alias = true
- if refs.values.len == 0 && !has_pointer_alias:
+  if refs.kinds[sid]!=_POINTER||!_unique_tag(&names,sm.structs[sid].name,sid): continue
+  aliases[sid]=pool.join_u(&sm.ctx.sp,_POINTER_ALIAS,sid)
+  has_pointer_alias=true
+ if refs.values.len==0&&!has_pointer_alias:
   aliases.close()
-  return vec.new<str>()
- aliases
+  return Abi{=callback_text}
+ Abi{records=aliases =callback_text}
 
-_value_alias(name str) bool: name.len != 0 && !str.starts_with(name, _POINTER_ALIAS)
+_value_alias(name str) bool: name.len!=0&&!str.starts_with(name,_POINTER_ALIAS)
 
 pkg has_value_records(g const *CGen) bool:
- for name in g.abi: if _value_alias(name): return true
+ for name in g.abi.records: if _value_alias(name): return true
  false
 
-_record(g *CGen, ty uint) bool:
- if g.abi.len == 0 || ty >= g.sm.tys.len: return false
- t = g.sm.tys[ty]
- t.kind == K_STRUCT && _value_alias(g.abi[t.a])
+_record(g *CGen,ty uint) bool:
+ if g.abi.records.len==0||ty>=g.sm.tys.len: return false
+ t=g.sm.tys[ty]
+ t.kind==K_STRUCT&&_value_alias(g.abi.records[t.a])
 
 // Reuse a C record tag through any pointer depth. Other pointees keep their ordinary type.
-_record_pointer(g *CGen, id uint) bool:
- if g.abi.len == 0 || id >= g.sm.tys.len || g.sm.tys[id].kind != K_PTR: return false
- inner = g.sm.tys[id].a
- while g.sm.tys[inner].kind == K_PTR: inner = g.sm.tys[inner].a
- t = g.sm.tys[inner]
- t.kind == K_STRUCT && g.abi[t.a].len != 0
+_record_pointer(g *CGen,id uint) bool:
+ if g.abi.records.len==0||id>=g.sm.tys.len||g.sm.tys[id].kind!=K_PTR: return false
+ inner=g.sm.tys[id].a
+ while g.sm.tys[inner].kind==K_PTR: inner=g.sm.tys[inner].a
+ t=g.sm.tys[inner]
+ t.kind==K_STRUCT&&g.abi.records[t.a].len!=0
 
-_pointer_ty(g *CGen, id uint) str uses alloc mem:
- t = g.sm.tys[id]
- inn = g.sm.tys[t.a]
- sp = &g.sm.ctx.sp
- if inn.kind == K_PTR:
-  return pool.join2(sp,_pointer_ty(g,t.a),if t.flag: " const*" else: "*")
- name = g.abi[inn.a]
+_pointer_ty(sp *pool.Pool,types const *Vec<Ty>,records const *Vec<str>,id uint) str uses alloc mem:
+ t=types[id]
+ inn=types[t.a]
+ if inn.kind==K_PTR:
+  inner=_pointer_ty(sp,types,records,t.a)
+  return pool.join2(sp,inner,if t.flag: " const*" else: "*")
+ name=records[inn.a]
  if t.flag: pool.join3(sp,"const ",name,"*") else: pool.join2(sp,name,"*")
 
-pkg ty(g *CGen, id uint) str uses alloc mem:
- if _record(g,id): return g.abi[g.sm.tys[id].a]
- if _record_pointer(g,id): return _pointer_ty(g,id)
+_callback_text(g const *CGen,id uint) bool: id==T_STR&&g.abi.callback_text
+
+pkg ty(g *CGen,id uint) str uses alloc mem:
+ if _callback_text(g,id): return "qq_str"
+ if _record(g,id): return g.abi.records[g.sm.tys[id].a]
+ if _record_pointer(g,id): return _pointer_ty(&g.sm.ctx.sp,&g.sm.tys,&g.abi.records,id)
  cty(g,id)
+
+_write_ty(g *CGen,id uint) uses alloc mem:
+ out=Buf{}
+ mem.swap(&out,&g.out)
+ out.push(ty(g,id))
+ mem.swap(&out,&g.out)
 
 // C headers can define object-like macros with the same spelling as a
 // member. Only these declarations need the original identifier tokens.
@@ -132,40 +151,51 @@ _write_macro(out *Buf,name str,save bool):
  bf_w(out,name);bf_w(out,"\")\n")
  if save {bf_w(out,"#undef ");bf_w(out,name);bf_b(out,'\n')}
 
-_macro(g *CGen,name str,save bool): _write_macro(&g.out,name,save)
+_local_name(out *Buf,sid uint) {bf_w(out,"qqs_");bf_u(out,sid)}
 
-_write_opaque(out *Buf,name str,sid uint):
+_record_name(out *Buf,alias str,sid uint,external bool):
+ if external: bf_w(out,alias)
+ else: _local_name(out,sid)
+
+_declare_record(out *Buf,name,alias str,sid uint):
  _write_macro(out,name,true)
  bf_w(out,"typedef struct ")
  bf_w(out,name)
- bf_w(out," qqs_")
- bf_u(out,sid)
+ bf_b(out,' ')
+ if alias.len!=0: out.push(alias) else: _local_name(out,sid)
  bf_w(out,";\n")
  _write_macro(out,name,false)
 
-_declare_opaque(out *Buf,sm const *Sema,sid uint): _write_opaque(out,sm.structs[sid].name,sid)
+_opaque(out *Buf,sm const *Sema,sid uint): _declare_record(out,sm.structs[sid].name,"",sid)
 
-pkg declare_opaque(g *CGen,sid uint): _declare_opaque(&g.out,g.sm,sid)
+pkg declare_opaque(g *CGen,sid uint): _opaque(&g.out,g.sm,sid)
+
+_declare_records(out *Buf,sm const *Sema,abi const *Abi):
+ for sid..abi.records.len:
+  if abi.records[sid].len==0||abi.records[sid]==sm.structs[sid].name: continue
+  _declare_record(out,sm.structs[sid].name,abi.records[sid],sid)
 
 pkg declare(g *CGen) uses alloc mem:
- for sid..g.abi.len:
-  if g.abi[sid].len == 0: continue
-  nm = g.sm.structs[sid].name
-  if nm == g.abi[sid]: continue
-  _macro(g, nm, true)
-  w(g, "typedef struct "); w(g, nm); wb(g,' '); w(g, g.abi[sid]); w(g, ";\n")
-  _macro(g, nm, false)
+ abi=&g.abi
+ sm=g.sm
+ out=&g.out
+ _declare_records(out,sm,abi)
  _declare_views(g)
 
-_copy(g *CGen, sid uint, into_c bool):
- c = g.abi[sid]; q = pool.join_u(&g.sm.ctx.sp, "qqs_", sid)
- w(g, "static inline "); w(g, if into_c: c else: q)
- w(g, if into_c: " qqf_out_" else: " qqf_in_"); wu(g,sid); wb(g,'(')
- w(g, if into_c: q else: c); w(g, " v){"); w(g, if into_c: c else: q)
- w(g, " r;memcpy(&r,&v,sizeof(r));return r;}\n")
+_copies(out *Buf,alias str,sid uint):
+ for into_c in [true,false]:
+  bf_w(out,"static inline ")
+  _record_name(out,alias,sid,into_c)
+  bf_w(out,if into_c: " qqf_out_" else: " qqf_in_")
+  bf_u(out,sid)
+  bf_b(out,'(')
+  _record_name(out,alias,sid,!into_c)
+  bf_w(out," v){")
+  _record_name(out,alias,sid,into_c)
+  bf_w(out," r;memcpy(&r,&v,sizeof(r));return r;}\n")
 
 _defines_value_tag(g const *CGen,sid uint) bool:
- name=g.abi[sid]
+ name=g.abi.records[sid]
  _value_alias(name)&&name!=g.sm.structs[sid].name
 
 _field_base(sm const *Sema,id uint) uint:
@@ -173,71 +203,107 @@ _field_base(sm const *Sema,id uint) uint:
  while sm.tys[base].kind==K_ARRAY: base=sm.tys[base].a
  base
 
-_define_tag(g *CGen, sid uint) uses alloc mem:
- if !_defines_value_tag(g,sid): return
- s = g.sm.structs[sid]; name = g.abi[sid]
- _macro(g,s.name,true)
- for i..s.f_n: _macro(g,g.sm.sfields[s.f_s+i].name,true)
- w(g, if s.is_packed: "struct QQ_PACKED " else: "struct ")
- w(g, s.name); w(g, " {")
- for i..s.f_n:
-  f=g.sm.sfields[s.f_s+i]
-  _direct_ty(g,_field_base(g.sm,f.ty));wb(g,' ');w(g,f.name)
-  id = f.ty
-  while g.sm.tys[id].kind == K_ARRAY:
-   t = g.sm.tys[id]; wb(g,'['); wu(g,t.b); wb(g,']'); id = t.a
-  wb(g,';')
- w(g,"};\n_Static_assert(sizeof("); w(g,name); w(g,")=="); wu(g,s.size)
- w(g," && _Alignof("); w(g,name); w(g,")=="); wu(g,s.align)
- for i..s.f_n:
-  f = g.sm.sfields[s.f_s+i]
-  w(g," && __builtin_offsetof("); w(g,name); wb(g,','); w(g,f.name); w(g,")=="); wu(g,f.off)
- w(g,",\"extern record layout\");\n")
- for i..s.f_n: _macro(g,g.sm.sfields[s.f_s+s.f_n-1-i].name,false)
- _macro(g,s.name,false)
+_begin_tag(out *Buf,sm const *Sema,sid uint):
+ s=sm.structs[sid]
+ _write_macro(out,s.name,true)
+ for i..s.f_n: _write_macro(out,sm.sfields[s.f_s+i].name,true)
+ bf_w(out,if s.is_packed: "struct QQ_PACKED " else: "struct ")
+ bf_w(out,sm.structs[sid].name)
+ bf_w(out," {")
 
-pkg define(g *CGen, sid uint) uses alloc mem:
- if sid >= g.abi.len || !_value_alias(g.abi[sid]): return
- _define_tag(g,sid)
- _copy(g,sid,true); _copy(g,sid,false)
+_field(out *Buf,sm const *Sema,index uint):
+ f=sm.sfields[index]
+ bf_b(out,' ')
+ bf_w(out,f.name)
+ id=f.ty
+ while sm.tys[id].kind==K_ARRAY:
+  t=sm.tys[id]
+  bf_b(out,'[');bf_u(out,t.b);bf_b(out,']')
+  id=t.a
+ bf_b(out,';')
 
-pkg convert(g *CGen, tid uint, into_c bool) bool uses alloc mem:
+_end_tag(out *Buf,sm const *Sema,sid uint,name str):
+ s=sm.structs[sid]
+ bf_w(out,"};\n_Static_assert(sizeof(");bf_w(out,name)
+ bf_w(out,")==");bf_u(out,s.size)
+ bf_w(out," && _Alignof(");bf_w(out,name)
+ bf_w(out,")==");bf_u(out,s.align)
+ for i..s.f_n:
+  f=sm.sfields[s.f_s+i]
+  bf_w(out," && __builtin_offsetof(");bf_w(out,name);bf_b(out,',')
+  bf_w(out,f.name);bf_w(out,")==");bf_u(out,f.off)
+ bf_w(out,",\"extern record layout\");\n")
+ for i..s.f_n: _write_macro(out,sm.sfields[s.f_s+s.f_n-1-i].name,false)
+ _write_macro(out,s.name,false)
+
+_field_name(g *CGen,index uint): _field(&g.out,g.sm,index)
+
+_layout(out *Buf,sm const *Sema,abi const *Abi,sid uint): _end_tag(out,sm,sid,abi.records[sid])
+
+_finish_tag(g *CGen,sid uint):
+ abi=&g.abi
+ sm=g.sm
+ out=&g.out
+ _layout(out,sm,abi,sid)
+
+_define_tag(g *CGen,sid uint) uses alloc mem:
+ _begin_tag(&g.out,g.sm,sid)
+ start=g.sm.structs[sid].f_s
+ for i..g.sm.structs[sid].f_n:
+  id=_field_base(g.sm,g.sm.sfields[start+i].ty)
+  _direct_ty(g,id)
+  _field_name(g,start+i)
+ _finish_tag(g,sid)
+
+_copy_record(out *Buf,abi const *Abi,sid uint): _copies(out,abi.records[sid],sid)
+
+pkg define(g *CGen,sid uint) uses alloc mem:
+ if sid>=g.abi.records.len||!_value_alias(g.abi.records[sid]): return
+ if _defines_value_tag(g,sid): _define_tag(g,sid)
+ abi=&g.abi
+ out=&g.out
+ _copy_record(out,abi,sid)
+
+pkg convert(g *CGen,tid uint,into_c bool) bool uses alloc mem:
+ if _callback_text(g,tid): return _open_view(g,tid,into_c)
  if _record(g,tid):
-  w(g, if into_c: "qqf_out_" else: "qqf_in_")
-  wu(g,g.sm.tys[tid].a); wb(g,'(')
+  w(g,if into_c: "qqf_out_" else: "qqf_in_")
+  wu(g,g.sm.tys[tid].a);wb(g,'(')
   return true
  if !_record_pointer(g,tid): return false
- wb(g,'('); w(g,if into_c: ty(g,tid) else: cty(g,tid)); w(g,")(")
+ wb(g,'(')
+ if into_c: _write_ty(g,tid) else: cgen_cty.write(g,tid)
+ w(g,")(")
  true
 
-pkg argument(g *CGen, tid, index uint, direct bool=false) uses alloc mem:
- copy = if direct: direct_convert(g,tid,true) else: convert(g,tid,true)
- eb_span_w(g, g.aoff[index], g.alen[index])
+pkg argument(g *CGen,tid,index uint,direct bool=false) uses alloc mem:
+ copy=if direct: direct_convert(g,tid,true) else: convert(g,tid,true)
+ eb_span_w(g,g.aoff[index],g.alen[index])
  if copy: wb(g,')')
 
-_slice_elem(sm const *Sema, id uint) uint:
+_slice_elem(sm const *Sema,id uint) uint:
  if id in T_STR,T_BYTES: return T_U8
- t = sm.tys[id]
+ t=sm.tys[id]
  if t.kind==K_SLICE&&sm.tys[t.a].kind in K_BOOL,K_INT,K_FLOAT,K_STR: return t.a
  NO
 
-_slice_const(sm const *Sema, id uint) bool: id == T_STR || (sm.tys[id].kind == K_SLICE && sm.tys[id].flag)
+_slice_const(sm const *Sema,id uint) bool: id==T_STR||(sm.tys[id].kind==K_SLICE&&sm.tys[id].flag)
 
 _slice_tag(sm const *Sema,el uint) str: if el==T_STR: "str" else: c_hdr_slice.scalar_tag(sm.tys[el])
 
-_slice_ty(g *CGen, id, el uint):
- if id == T_STR: w(g,"qq_str")
+_slice_ty(g *CGen,id,el uint):
+ if id==T_STR: w(g,"qq_str")
  else:
-  w(g,c_hdr_slice.prefix(_slice_const(g.sm,id)))
-  w(g,_slice_tag(g.sm,el))
+  bf_w(&g.out,c_hdr_slice.prefix(_slice_const(g.sm,id)))
+  bf_w(&g.out,_slice_tag(g.sm,el))
 
-_direct_ty(g *CGen, id uint) uses alloc mem:
- el = _slice_elem(g.sm,id)
- if el == NO: w(g,ty(g,id))
+_direct_ty(g *CGen,id uint) uses alloc mem:
+ el=_slice_elem(g.sm,id)
+ if el==NO: _write_ty(g,id)
  else: _slice_ty(g,id,el)
 
-_slice_adapter(g *CGen, id uint, into_c bool):
- w(g,if into_c: "qqf_slice_out_" else: "qqf_slice_in_"); wu(g,id)
+_slice_adapter(g *CGen,id uint,into_c bool):
+ w(g,if into_c: "qqf_slice_out_" else: "qqf_slice_in_");wu(g,id)
 
 _declare_view(g *CGen,seen *Vec<bool>,id uint) uses alloc mem:
  el=_slice_elem(g.sm,id)
@@ -252,98 +318,115 @@ _declare_view(g *CGen,seen *Vec<bool>,id uint) uses alloc mem:
  ic=_slice_const(g.sm,id)
  tag=_slice_tag(g.sm,el)
  c_hdr_slice.begin(&g.out,tag,ic)
- w(g,if el==T_STR: "qq_str" else: cty(g,el))
+ if el==T_STR: w(g,"qq_str") else: cgen_cty.write(g,el)
  c_hdr_slice.end(&g.out,tag,ic,el==T_U8&&!ic)
 
 // Record fields and extern prototypes share the public view declarations.
 _declare_views(g *CGen) uses alloc mem:
- sm=g.sm
- if sm.externs.len==0: return
- use seen=vec.zeros<bool>(sm.tys.len)
- for x in sm.externs:
-  _declare_view(g,&seen,x.ret)
-  for i..x.par_n: _declare_view(g,&seen,sm.tids[x.par_s+i])
- for sid..g.abi.len:
+ if g.sm.externs.len==0: return
+ use seen=vec.zeros<bool>(g.sm.tys.len)
+ if g.abi.callback_text: _declare_view(g,&seen,T_STR)
+ for i..g.sm.externs.len:
+  ret=g.sm.externs[i].ret
+  start=g.sm.externs[i].par_s
+  count=g.sm.externs[i].par_n
+  _declare_view(g,&seen,ret)
+  for j..count: _declare_view(g,&seen,g.sm.tids[start+j])
+ for sid..g.abi.records.len:
   if !_defines_value_tag(g,sid): continue
-  s=sm.structs[sid]
-  for i..s.f_n: _declare_view(g,&seen,_field_base(sm,sm.sfields[s.f_s+i].ty))
+  start=g.sm.structs[sid].f_s
+  for i..g.sm.structs[sid].f_n:
+   id=_field_base(g.sm,g.sm.sfields[start+i].ty)
+   _declare_view(g,&seen,id)
 
-_define_direct_slice(g *CGen, seen *Vec<bool>, id uint) uses alloc mem:
+_define_direct_slice(g *CGen,seen *Vec<bool>,id uint) uses alloc mem:
  if seen[id]: return
- seen[id] = true
- el = _slice_elem(g.sm,id)
- if el == NO: return
- ic = _slice_const(g.sm,id)
+ seen[id]=true
+ el=_slice_elem(g.sm,id)
+ if el==NO: return
+ ic=_slice_const(g.sm,id)
  for into_c in [true,false]:
   w(g,"static inline ")
-  if into_c: _slice_ty(g,id,el) else: w(g,cty(g,id))
-  wb(g,' '); _slice_adapter(g,id,into_c); wb(g,'(')
-  if into_c: w(g,cty(g,id)) else: _slice_ty(g,id,el)
+  if into_c: _slice_ty(g,id,el) else: cgen_cty.write(g,id)
+  wb(g,' ');_slice_adapter(g,id,into_c);wb(g,'(')
+  if into_c: cgen_cty.write(g,id) else: _slice_ty(g,id,el)
   w(g," v){return (")
-  if into_c: _slice_ty(g,id,el) else: w(g,cty(g,id))
+  if into_c: _slice_ty(g,id,el) else: cgen_cty.write(g,id)
   w(g,"){")
   // The C backend compiles with aliasing optimizations disabled.
   if el==T_STR:
    w(g,if !into_c: "(qqt_str*)" elif ic: "(const qq_str*)" else: "(qq_str*)")
-  elif !into_c&&ic {wb(g,'(');w(g,cty(g,el));w(g,"*)")}
+  elif !into_c&&ic {wb(g,'(');cgen_cty.write(g,el);w(g,"*)")}
   w(g,"v.ptr,v.len};}\n")
 
-pkg direct_convert(g *CGen, id uint, into_c bool) bool uses alloc mem:
- if _slice_elem(g.sm,id) == NO: return convert(g,id,into_c)
- _slice_adapter(g,id,into_c); wb(g,'(')
+_open_view(g *CGen,id uint,into_c bool) bool:
+ _slice_adapter(g,id,into_c);wb(g,'(')
  true
 
-pkg addr(g *CGen, fid uint) str:
- if g.abi.len != 0:
-  f = g.sm.fns[fid]
-  if _record(g,f.ret) || _record_pointer(g,f.ret): return "qqf_cb_"
+pkg direct_convert(g *CGen,id uint,into_c bool) bool uses alloc mem:
+ if _slice_elem(g.sm,id)==NO: return convert(g,id,into_c)
+ _open_view(g,id,into_c)
+
+_adapter(g *CGen,id uint) bool: _callback_text(g,id)||_record(g,id)||_record_pointer(g,id)
+
+pkg addr(g *CGen,fid uint) str:
+ if g.abi.callback_text||g.abi.records.len!=0:
+  f=g.sm.fns[fid]
+  if _adapter(g,f.ret): return "qqf_cb_"
   for i..f.par_n:
-   id = g.sm.fparams[f.par_s+i].ty
-   if _record(g,id) || _record_pointer(g,id): return "qqf_cb_"
+   if _adapter(g,g.sm.fparams[f.par_s+i].ty): return "qqf_cb_"
  "qqf_"
 
 // A callback has one address across all split objects, including when the
 // ordinary function is small enough for the C splitter to inline.
-pkg thunks(g *CGen, r *reach.Reach) uses alloc mem:
- if g.abi.len == 0: return
- use done = vec.zeros<bool>(g.sm.fns.len)
+pkg thunks(g *CGen,r *reach.Reach) uses alloc mem:
+ if !g.abi.callback_text&&g.abi.records.len==0: return
+ use done=vec.zeros<bool>(g.sm.fns.len)
  for id..g.sm.einfo.len:
-  ei = g.sm.einfo[id]
-  if ei.rk != RK_FNVAL: continue
-  fid = ei.r1
-  if fid >= done.len || done[fid] || !r.fn_live[fid] || addr(g,fid) == "qqf_": continue
-  done[fid] = true
-  f = g.sm.fns[fid]
+  ei=g.sm.einfo[id]
+  if ei.rk!=RK_FNVAL: continue
+  fid=ei.r1
+  if fid>=done.len||done[fid]||!r.fn_live[fid]||addr(g,fid)=="qqf_": continue
+  done[fid]=true
+  f=g.sm.fns[fid]
   w(g,"#ifndef QQ_SHARED\nstatic\n#endif\n")
-  w(g,ty(g,f.ret)); w(g," qqf_cb_"); wu(g,fid); wb(g,'(')
-  if f.par_n == 0: w(g,"void")
+  _write_ty(g,f.ret)
+  w(g," qqf_cb_");wu(g,fid);wb(g,'(')
+  if f.par_n==0: w(g,"void")
   for i..f.par_n:
-   if i != 0: wb(g,',')
-   w(g,ty(g,g.sm.fparams[f.par_s+i].ty)); w(g," a"); wu(g,i)
+   if i!=0: wb(g,',')
+   _write_ty(g,g.sm.fparams[f.par_s+i].ty);w(g," a");wu(g,i)
   w(g,")\n#ifdef QQ_SECONDARY\n;\n#else\n{")
-  if f.ret != T_VOID: w(g,"return ")
-  ret = convert(g,f.ret,true)
-  w(g,"qqf_"); wu(g,fid); wb(g,'(')
+  if f.ret!=T_VOID: w(g,"return ")
+  ret=convert(g,f.ret,true)
+  w(g,"qqf_");wu(g,fid);wb(g,'(')
   for i..f.par_n:
-   if i != 0: wb(g,',')
-   copy = convert(g,g.sm.fparams[f.par_s+i].ty,false)
-   wb(g,'a'); wu(g,i)
+   if i!=0: wb(g,',')
+   copy=convert(g,g.sm.fparams[f.par_s+i].ty,false)
+   wb(g,'a');wu(g,i)
    if copy: wb(g,')')
   if ret: wb(g,')')
   w(g,");}\n#endif\n")
 
+_symbol(out *Buf,sm const *Sema,index uint):
+ bf_w(out,") QQ_SYM(")
+ bf_cstr(out,sm.externs[index].link)
+ bf_w(out,");\n")
+
 pkg signatures(g *CGen) uses alloc mem:
- if g.sm.externs.len == 0: return
- use seen = vec.zeros<bool>(g.sm.tys.len)
+ if g.sm.externs.len==0: return
+ use seen=vec.zeros<bool>(g.sm.tys.len)
+ if g.abi.callback_text: _define_direct_slice(g,&seen,T_STR)
  for i..g.sm.externs.len:
-  ret = g.sm.externs[i].ret; ps = g.sm.externs[i].par_s; pn = g.sm.externs[i].par_n
+  ret=g.sm.externs[i].ret;ps=g.sm.externs[i].par_s;pn=g.sm.externs[i].par_n
   _define_direct_slice(g,&seen,ret)
   for j..pn: _define_direct_slice(g,&seen,g.sm.tids[ps+j])
-  w(g, "extern "); _direct_ty(g,ret); w(g, " qqx_"); wu(g, i); wb(g, '(')
-  if pn == 0: w(g, "void")
+  w(g,"extern ");_direct_ty(g,ret)
+  w(g," qqx_");wu(g,i);wb(g,'(')
+  if pn==0: w(g,"void")
   else:
-   for j..pn { if j > 0: w(g, ", "); _direct_ty(g,g.sm.tids[ps+j]) }
-  w(g, ") QQ_SYM("); w_cstr(g,g.sm.externs[i].link); w(g, ");\n")
+   for j..pn {if j > 0: w(g,", ");_direct_ty(g,g.sm.tids[ps+j])}
+  _symbol(&g.out,g.sm,i)
  // Keep the generated C portable across target hosts.
  for i..g.sm.externs.len:
   if win=ffi_ty.sdk_loader(g.sm,g.sm.externs[i]):
