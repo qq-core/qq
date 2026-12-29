@@ -1,6 +1,6 @@
 /// Registry choices persist across graph passes. Requirements come only from reachable parents.
 
-import pkg_lock.*;import pkg_manifest.*;import pkg_mvs_peers.*;import pkg_resolve;import pkg_source;import pool.*
+import pkg_lock.*;import pkg_manifest.*;import pkg_mvs_fixed;import pkg_mvs_peers.*;import pkg_mvs_round.*;import pkg_resolve;import pkg_source;import pool.*
 
 MAX_RESOLVE_REQUESTS=MAX_RESOLVE_PACKAGES * 2
 MAX_RESOLVE_NS=15 * 60 * 1_000_000_000
@@ -50,9 +50,9 @@ struct Plan:
  items Vec<Selection>
  moves Vec<VersionMove>
  budget ResolveBudget
- source_error str
+ configured_registry,source_error str
  range_conflicts Vec<uint>
- failed_selection,metadata uint
+ failed_selection,metadata,index_probe uint
  retry,stalled,pending_first bool
 
 pkg new_plan() Plan uses alloc io:
@@ -153,6 +153,24 @@ Plan.load_index(sp *Pool,i uint,registry str,err *str) bool uses io alloc mem st
  metadata++
  true
 
+// Record a failed index once for both the ordinary walk and scoped retries.
+Plan.ensure_index(sp *Pool,i uint,err *str) bool uses io alloc mem state:
+ known_error=items[i].index_error.len!=0
+ if load_index(sp,i,configured_registry,err): return true
+ if !known_error&&!str.starts_with(*err,"resolve_limit_"):
+  metadata++
+  if items[i].index_error.len==0: items[i].index_error=sp.dup(*err)
+ false
+
+// A scoped replay can request an index even when its current pin fits.
+Plan.finish_probe(sp *Pool,err *str) bool uses io alloc mem state:
+ if index_probe==0: return true
+ i=index_probe-1;index_probe=0
+ issue=""
+ if ensure_index(sp,i,&issue)||!str.starts_with(issue,"resolve_limit_"): return true
+ *err=issue
+ false
+
 // A compatible lock wins. An unconstrained latest request chooses the newest
 // stable release. Otherwise use the minimum satisfying the whole intersection.
 _matches(ver str,reqs const *Vec<str>) bool:
@@ -184,6 +202,8 @@ Selection.best(reqs const *Vec<str>) uint uses alloc:
 // Settle previously selected parents before fetching newly discovered children.
 // Defer an empty intersection until no other selection can retire its edges.
 Plan.advance(sp *Pool,registry str,err *str) bool uses io alloc mem state:
+ configured_registry=registry
+ if !finish_probe(sp,err): return false
  changed=false;conflict=""
  range_conflicts.clear()
  // Settle known versions, expand new parents, then reconsider an incompatible
@@ -199,11 +219,9 @@ Plan.advance(sp *Pool,registry str,err *str) bool uses io alloc mem state:
    if !budget.check(err): return false
    next=1
    if !items[i].pin_matches(&items[i].reqs):
-    issue="";known_error=items[i].index_error.len!=0
-    if !load_index(sp,i,registry,&issue):
+    issue=""
+    if !ensure_index(sp,i,&issue):
      if str.starts_with(issue,"resolve_limit_") { *err=issue;return false}
-     if !known_error: metadata++
-     if items[i].index_error.len==0: items[i].index_error=issue
      if conflict.len==0: conflict=issue
      continue
     ci=items[i].best(&items[i].reqs)
@@ -230,95 +248,12 @@ Plan.advance(sp *Pool,registry str,err *str) bool uses io alloc mem state:
  elif conflict.len>0: *err=conflict
  false
 
-// The normal walk tries all proposed changes together. A repeated walk
-// replays choices from that search, with fresh reachability and constraints.
-struct RoundChoice: item,selected,hint uint,active bool
-
-_choice(s const *Selection,i uint) RoundChoice:
- RoundChoice{item=i selected=s.selected hint=s.hint active=s.reqs.len>0}
-
-RoundChoice.saved() bool: selected>0||hint>0||active
-
-struct VersionRound:
- choices Vec<RoundChoice>
- moves Vec<VersionMove>
- prepared,metadata,next,probe_item,probe_release uint
- terminal bool
-
-VersionRound.close() uses alloc:
- choices.close()
- moves.close()
-
-VersionRound.matches(plan const *Plan,prepared_count uint) bool:
- if prepared!=prepared_count||metadata!=plan.metadata: return false
- if !terminal:
-  if moves.len!=plan.moves.len: return false
-  for i..moves.len:
-   if moves[i].item!=plan.moves[i].item||moves[i].release!=plan.moves[i].release: return false
- n=0
- for i..plan.items.len:
-  c=_choice(&plan.items[i],i)
-  if !c.saved(): continue
-  if n==choices.len: return false
-  saved=choices[n]
-  if c.item!=saved.item||c.selected!=saved.selected||c.hint!=saved.hint||c.active!=saved.active: return false
-  n++
- n==choices.len
-
-_save_round(plan *Plan,prepared uint,terminal bool=false) VersionRound uses alloc:
- choices=vec.new<RoundChoice>()
- for i..plan.items.len:
-  c=_choice(&plan.items[i],i)
-  if c.saved(): choices.push(c)
- metadata=plan.metadata;moves=plan.moves.take()
- VersionRound{=choices =moves =prepared =metadata =terminal}
-
-// Direct requirements stay in the graph regardless of a release's children.
-_matches_roots(roots const *Vec<Dep>,name,version str) bool:
- i=find_pkg(roots,name)
- if i==ast.NO: return true
- while i>0&&roots[i-1].name==name: i--
- while i<roots.len&&roots[i].name==name:
-  if roots[i].kind!=SPEC_VER||!pkg_semver.satisfies(version,roots[i].val): return false
-  i++
- true
-
-// Try the individual changes first. Contradictory provisional requirements
-// can hide a viable release, so also try alternatives from indexes already read.
-VersionRound.next_move(plan const *Plan,roots const *Vec<Dep>,err *str) ?VersionMove uses io alloc:
- if (terminal||moves.len>1)&&next<moves.len:
-  idx=next;next++
-  return moves[idx]
- if terminal: return none
- while probe_item<choices.len:
-  c=choices[probe_item]
-  bound=plan.items[c.item].vers.len+2
-  if !c.active||c.selected==0||probe_release>=bound:
-   probe_item++;probe_release=0
-   continue
-  if probe_release%64==0&&!plan.budget.check(err): return none
-  release=probe_release;probe_release++
-  if release==0||release==c.selected: continue
-  selected=&plan.items[c.item]
-  ver=if release==1: selected.pin else: selected.vers[release-2].num
-  if ver.len==0||(release>=2&&ver==selected.pin)||!_matches_roots(roots,selected.name,ver): continue
-  used=false
-  for m in moves:
-   if m.item==c.item&&m.release==release {used=true;break}
-  if !used: return VersionMove{item=c.item =release}
- none
-
-VersionRound.restore(plan *Plan):
- for i..plan.items.len {plan.items[i].selected=0;plan.items[i].hint=0}
- for c in choices:
-  plan.items[c.item].selected=c.selected
-  plan.items[c.item].hint=c.hint
-
 struct MvsRounds:
  seen Vec<VersionRound>
  branches Vec<uint>
  range_error str
  peers PeerSearch
+ source_retries SourceRetries
  recovering bool
 
 pkg new_rounds() MvsRounds:
@@ -328,6 +263,7 @@ MvsRounds.close() uses alloc:
  seen.close()
  branches.close()
  peers.close()
+ source_retries.close()
 
 MvsRounds.alternate(plan *Plan,roots const *Vec<Dep>,err *str,with_ranges bool=false) bool uses io alloc:
  if (!recovering&&!with_ranges)||str.starts_with(*err,"resolve_limit_"): return false
@@ -340,7 +276,7 @@ MvsRounds.alternate(plan *Plan,roots const *Vec<Dep>,err *str,with_ranges bool=f
    branches.truncate(top)
   id=branches[branches.len-1]
   if seen[id].terminal&&!with_ranges: return false
-  move=seen[id].next_move(plan,roots,err) else:
+  move=seen[id].take_move(plan,roots,err) else:
    if str.starts_with(*err,"resolve_limit_"): return false
    _=branches.pop();continue
   seen[id].restore(plan)
@@ -350,16 +286,25 @@ MvsRounds.alternate(plan *Plan,roots const *Vec<Dep>,err *str,with_ranges bool=f
  if (*err).len==0: *err="resolve_mvs_cycle"
  false
 
+MvsRounds.resume_source(plan *Plan,roots const *Vec<Dep>,err *str) bool uses io alloc:
+ if str.starts_with(*err,"resolve_limit_"): return false
+ move=source_retries.alternate(&seen,plan,roots,err) else return false
+ if move.release==0: plan.index_probe=move.item+1
+ *err=""
+ true
+
 MvsRounds.apply(plan *Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
  active const *map.StrMap,err *str) bool uses io alloc:
+ peers.abandon_offer()
  prepared=memo.len
  for i..seen.len:
   if !seen[i].terminal&&seen[i].matches(plan,prepared):
    recovering=true
    // Repeated ordinary passes can revisit every subset of independent changes.
    if retry=peers.reconsider(plan,roots,memo,active,err):
-    if !retry&&(*err).len==0: *err="resolve_mvs_cycle"
-    return retry
+    if retry: return true
+    if (*err).len==0: *err="resolve_mvs_cycle"
+    return resume_source(plan,roots,err)
    // An oscillating parent can keep an independent index waiting indefinitely.
    for j..plan.items.len:
     s=&plan.items[j]
@@ -370,8 +315,9 @@ MvsRounds.apply(plan *Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Pre
    for id in branches:
     if id==i {stacked=true;break}
    if !stacked: branches.push(i)
-   return alternate(plan,roots,err,with_ranges=true)
- saved=_save_round(plan,prepared)
+   if alternate(plan,roots,err,with_ranges=true): return true
+   return resume_source(plan,roots,err)
+ saved=save_round(plan,prepared)
  for move in saved.moves: plan.items[move.item].selected=move.release
  branches.push(seen.len)
  seen.push(saved)
@@ -397,22 +343,32 @@ MvsRounds.try_range(sp *Pool,plan *Plan,roots const *Vec<Dep>,memo const *Vec<pk
   if group.len>2&&trials.len==0: trials=peer_moves(plan,group,roots,memo,active,err)
  if trials.len==0: return false
  if range_error.len==0: range_error=sp.dup(*err)
- saved=_save_round(plan,memo.len,true);saved.moves=trials;saved.next=if together: saved.moves.len else: 1
- if saved.next<saved.moves.len: branches.push(seen.len)
- for move in saved.moves[..saved.next]: plan.items[move.item].selected=move.release
+ saved=save_round(plan,memo.len,true);saved.moves=trials
+ saved.cursor.next=if together: saved.moves.len else: 1
+ if saved.cursor.next<saved.moves.len: branches.push(seen.len)
+ for move in saved.moves[..saved.cursor.next]: plan.items[move.item].selected=move.release
  seen.push(saved);*err="";true
 
 MvsRounds.recover(sp *Pool,plan *Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
- active const *map.StrMap,err *str) bool uses io alloc mem:
- if str.starts_with(*err,"resolve_limit_"): return false
- if recovering&&plan.stalled: if retry=peers.reconsider(plan,roots,memo,active,err): return retry
+ active const *map.StrMap,err *str) bool uses io alloc mem state:
+ if str.starts_with(*err,"resolve_limit_")||!plan.finish_probe(sp,err): return false
+ source_conflict=plan.source_error==*err&&str.starts_with(*err,"conflict:")
+ rejected=peers.take_conflict(plan,*err)
+ if rejected||(recovering&&plan.stalled):
+  if retry=peers.reconsider(plan,roots,memo,active,err,rejected):
+   if retry: return true
+   if !source_conflict: return resume_source(plan,roots,err)
  if alternate(plan,roots,err): return true
  if try_range(sp,plan,roots,memo,active,err): return true
  if alternate(plan,roots,err,with_ranges=true): return true
- // A cycle or a missing provisional dependency may disappear with a different parent order.
- if !plan.stalled&&*err!="cycle": return false
- if range_error.len==0: range_error=sp.dup(*err)
- peers.reconsider(plan,roots,memo,active,err) ??false
+ if str.starts_with(*err,"resolve_limit_"): return false
+ if plan.stalled||*err=="cycle"||source_conflict:
+  if range_error.len==0: range_error=sp.dup(*err)
+  if peers.reconsider(plan,roots,memo,active,err) ??false: return true
+  if source_conflict&&!str.starts_with(*err,"resolve_limit_"):
+   scope=pkg_mvs_fixed.source_parents(plan.source_error[9..],plan,memo,active)
+   source_retries.begin(plan,scope[..],plan.source_error)
+ resume_source(plan,roots,err)
 
 MvsRounds.restore_range_error(sp *Pool,err *str) uses alloc:
  if range_error.len>0&&!str.starts_with(*err,"resolve_limit_"): *err=sp.dup(range_error)
@@ -479,8 +435,8 @@ test "a different range branch can revisit an ordinary round":
   plan.items.push(Selection{=name selected=1 pin="1.0.0"})
  plan.moves.push(VersionMove{item=0 release=3})
  plan.moves.push(VersionMove{item=1 release=3})
- saved=_save_round(&plan,0,true)
- saved.next=1
+ saved=save_round(&plan,0,true)
+ saved.cursor.next=1
  rounds.seen.push(saved);rounds.branches.push(0)
  for i..2: plan.moves.push(VersionMove{item=i release=2})
  assert(rounds.apply(&plan,&roots,&memo,&active,&err))

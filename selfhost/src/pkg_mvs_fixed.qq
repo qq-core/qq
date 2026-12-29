@@ -1,6 +1,6 @@
 /// Project prepared fixed descendants onto the registry requirements they introduce.
 
-import pkg_lock;import pkg_manifest.*;import pkg_mvs;import pkg_resolve;import pool
+import pkg_lock;import pkg_manifest.*;import pkg_mvs;import pkg_resolve;import pkg_source;import pool
 
 pkg struct RequiredRange: item,row,pos uint
 
@@ -24,7 +24,7 @@ FixedScan.child(memo const *Vec<pkg_resolve.Prepared>,d Dep,base str,direct bool
  at=heads.get(d.name) ??ast.NO
  while at!=ast.NO&&work>0:
   work--
-  it=memo[at].it
+  it=&memo[at].it
   if it.kind==d.kind&&it.val==d.val&&it.rev==d.rev&&it.direct==direct&&(direct||it.from_dir==base):
    return at
   at=next[at]
@@ -133,3 +133,38 @@ SettledPrefix.reduce(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *
     if incoming[d.item]==0: pending.push(d.item)
    at=next[at-1]
  rows.len!=0
+
+// Both demands for a disputed name seed the search. Follow only the source
+// identities reached by the ordinary pass when tracing their ancestors.
+pkg source_parents(name str,plan const *pkg_mvs.Plan,
+ memo const *Vec<pkg_resolve.Prepared>,active const *map.StrMap) Vec<bool> uses io alloc mem:
+ root=""
+ for r in memo.iter_ref():
+  if r.it.direct {root=r.it.from_dir;break}
+ scope=vec.zeros<bool>(plan.items.len)
+ if root.len==0: return scope
+ scratch=pool.pool_new()
+ parents=vec.new<Vec<uint>>()
+ for _..memo.len: parents.push(vec.new<uint>())
+ marked=vec.zeros<bool>(memo.len);pending=vec.new<uint>()
+ for pos..memo.len:
+  row=&memo[pos]
+  if (active.get(row.it.name) ??ast.NO)!=pos: continue
+  for d in row.children:
+   if d.name==name:
+    if !marked[pos] {marked[pos]=true;pending.push(pos)}
+    continue
+   child=active.get(d.name) else continue
+   if child==ast.NO: continue
+   selected=&memo[child]
+   if d.kind!=selected.it.kind: continue
+   if d.kind!=SPEC_VER&&!pkg_source.matches(&scratch,root,d,selected.source,"",row.child_base): continue
+   parents[child].push(pos)
+ head=0
+ while head<pending.len:
+  row=pending[head];head++
+  if memo[row].it.kind==SPEC_VER:
+   if item=plan.ids.get(memo[row].it.name): scope[item]=true
+  for parent in parents[row]:
+   if !marked[parent] {marked[parent]=true;pending.push(parent)}
+ scope

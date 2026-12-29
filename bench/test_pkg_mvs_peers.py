@@ -1,10 +1,8 @@
 """Cases where a temporary parent or cycle hides a valid minimum assignment."""
 import os
-import shlex
-import tarfile
 import tomllib
 
-from pkg_mvs_fixture import V, manifest, package
+from pkg_mvs_fixture import ArchiveSources, V, manifest, package
 
 MID, HIGH = "1.1.0", "1.2.0"
 
@@ -109,41 +107,18 @@ def fixed_source_components(p):
         return
 
     # This registry package adds an unrelated, already resolved URL dependency.
-    name = "snapshot"
-    src = p.base / name
-    src.mkdir()
-    (src / "lib.qq").write_text("value() int: 1\n")
-    archive = p.base / "package.tar.gz"
-    fetches = p.base / "fetches"
+    sources = ArchiveSources(p.base)
 
     def write_snapshot(**deps):
-        (src / "qq.toml").write_text(manifest(name, V, deps))
-        with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
-            tar.add(src, arcname=name)
+        sources.write("snapshot", "snapshot", **deps)
+        sources.alias("alternate", "snapshot")
 
     write_snapshot()
-    url = "https://fixture.invalid/snapshot.tar.gz"
+    url, alternate = sources.url("snapshot"), sources.url("alternate")
     addon = p.registry / f"pkgs/zaddon-{V}/qq.toml"
     fixed_dep = f'[deps]\nsnapshot={{url="{url}"}}\n'
     addon.write_text(manifest("zaddon", V, {}) + fixed_dep)
-    tools = p.base / "tools with spaces"
-    tools.mkdir()
-    curl = tools / "curl"
-    curl.write_text(fr"""#!/bin/sh
-if [ "$*" = '-q --version' ]
-then
-    printf '%s\n' 'curl 8.4.0'
-    exit
-fi
-while [ "$#" -gt 4 ]
-do
-    shift
-done
-[ "$1" = '-o' ] && [ "$3" = '--' ] && [ "$4" = '{url}' ] || exit 2
-printf '%s\n' "$4" >> {shlex.quote(str(fetches))}
-exec /bin/cp -- {shlex.quote(str(archive))} "$2"
-""")
-    curl.chmod(0o700)
+    tools, fetches = sources.tools, sources.fetches
 
     for client, bound in (("with-addon", roots["anchor"]), ("unsatisfiable", V)):
         p.select(client, anchor=bound, relay=MID, zaddon=V)
@@ -182,6 +157,8 @@ exec /bin/cp -- {shlex.quote(str(archive))} "$2"
             p.sync_checked(**expected, zsteady=V, snapshot=V)
 
     prepared_fixed_parents(p, tools, url, write_snapshot)
+    rejected_fixed_order(p, tools, url, alternate, write_snapshot, fetches)
+    deferred_fixed_order(p, tools, url, alternate, write_snapshot, fetches)
 
 
 def prepared_fixed_parents(p, tools, url, write_snapshot):
@@ -232,6 +209,99 @@ def prepared_fixed_parents(p, tools, url, write_snapshot):
     p.select("retired-participating-parent", anchor="^1.0.0", relay=MID)
     p.config["PATH"] = str(tools)
     p.sync_checked(anchor=MID, branch=MID, relay=MID)
+
+
+def rejected_fixed_order(p, tools, url, alternate, write_snapshot, fetches):
+    write_snapshot()
+    # Different URLs serve identical bytes. Only matching origins can share a name.
+    populate(p, {
+        "first": ({"second": MID, "target": f"{V} || {HIGH}"}, {"target": MID}),
+        "second": ({"first": MID, "target": f"{MID} || {HIGH}"}, {"target": V}),
+        "target": ({}, {}, {"first": MID, "second": MID}),
+    })
+    first = p.registry / f"pkgs/first-{V}/qq.toml"
+    second = p.registry / f"pkgs/second-{MID}/qq.toml"
+    first_doc, second_doc = first.read_text(), second.read_text()
+    first_edge = f'snapshot = {{ url = "{url}" }}\n'
+    second_edge = f'snapshot = {{ url = "{alternate}" }}\n'
+    roots = dict.fromkeys(("first", "second", "target"), "^1.0.0")
+
+    def select(client, **bounds):
+        p.select(client, **(roots | bounds))
+        p.config["PATH"] = str(tools)
+        fetches.unlink(missing_ok=True)
+
+    def replay(want, requests):
+        p.sync_checked(**want)
+        p.cmd("pkg-verify")
+        observed = fetches.read_text().splitlines()
+        if observed != requests:
+            raise AssertionError((requests, observed))
+
+    first.write_text(first_doc + first_edge)
+    second.write_text(second_doc + second_edge)
+    select("invalid-fixed-order", first=V, second=MID)
+    p.cmd("sync", fail="conflict:snapshot")
+    select("alternate-fixed-order")
+    replay(dict(first=MID, second=V, target=MID), [url, alternate])
+
+    second.write_text(second_doc + first_edge)
+    select("shared-fixed-order")
+    p.sync_checked(first=V, second=MID, target=V, snapshot=V)
+    p.cmd("pkg-verify")
+
+    first.write_text(first_doc)
+    second.write_text(second_doc + second_edge)
+    select("direct-fixed-order")
+    p.doc.write_text(p.doc.read_text() + first_edge)
+    replay(dict(first=MID, second=V, target=MID, snapshot=V), [url])
+
+    # The only viable order must keep the fixed child of the omitted prefix.
+    leaves = dict.fromkeys((f"leaf{i:02d}" for i in range(61)), V)
+    package(p.registry, "zsettled", target="^1.0.0", **leaves)
+    settled = p.registry / f"pkgs/zsettled-{V}/qq.toml"
+    settled.write_text(settled.read_text() + first_edge)
+    select("wide-alternate-fixed-order", zsettled=V)
+    p.sync_checked(first=MID, second=V, target=MID, zsettled=V, snapshot=V, **leaves)
+    p.cmd("pkg-verify")
+    rows = {row["name"]: row for row in tomllib.loads(p.lock.read_text())["pkg"]}
+    if rows["snapshot"]["source"] != "url:" + url or rows["zsettled"]["deps"] != sorted(
+        [*leaves, "snapshot", "target"]
+    ):
+        raise AssertionError((rows["snapshot"], rows["zsettled"]))
+
+
+def deferred_fixed_order(p, tools, url, alternate, write_snapshot, fetches):
+    # Both origins lead back to carrier. Once the registry choices stop moving,
+    # the source conflict is the only reason to search for a different order.
+    write_snapshot(carrier=MID)
+    populate(p, {
+        "base": ({"bridge": MID}, {}),
+        "bridge": ({"base": MID}, {}),
+        "carrier": ({}, {"bridge": MID}),
+    })
+    for name, version, origin in (("base", V, url), ("bridge", MID, alternate)):
+        path = p.registry / f"pkgs/{name}-{version}/qq.toml"
+        text = path.read_text()
+        if "[deps]\n" not in text:
+            text += "[deps]\n"
+        path.write_text(text + f'snapshot = {{ url = "{origin}" }}\n')
+    roots = dict.fromkeys(("base", "bridge", "carrier"), "^1.0.0")
+
+    p.select("unavoidable-source-conflict", **(roots | dict(base=V, bridge=MID)))
+    p.config["PATH"] = str(tools)
+    fetches.unlink(missing_ok=True)
+    p.cmd("sync", fail="conflict:snapshot")
+    if not fetches.is_file() or fetches.read_text().splitlines() != [url]:
+        raise AssertionError("expected one archive request for the exact conflicting order")
+
+    p.select("deferred-source-conflict", **roots)
+    p.config["PATH"] = str(tools)
+    fetches.unlink(missing_ok=True)
+    p.sync_checked(base=MID, bridge=V, carrier=V)
+    p.cmd("pkg-verify")
+    if not fetches.is_file() or fetches.read_text().splitlines() != [url, alternate]:
+        raise AssertionError("expected both origins to be prepared by ordinary resolution")
 
 
 def terminal_choices(p):

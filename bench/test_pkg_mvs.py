@@ -18,6 +18,8 @@ from test_pkg_mvs_peers import (
     prepared_choices,
     terminal_choices,
 )
+from test_pkg_mvs_sources import scoped_source_replay
+
 
 __all__ = ["ROOT", "Project", "V", "manifest", "package", "run"]
 
@@ -476,7 +478,7 @@ def main():
               pins, add, versions, locked, metadata, mounted, origins, active_paths,
               prepared_choices, joined_components, fixed_source_components, terminal_choices,
               deferred_indexes, deferred_pins,
-              failed_edge_budget, conflicts)
+              failed_edge_budget, conflicts, scoped_source_replay)
     for case in suites:
         with tempfile.TemporaryDirectory(prefix="qq-mvs-") as d:
             case(Project(Path(d).resolve(), args.qq.resolve(), args.qqc.resolve()))

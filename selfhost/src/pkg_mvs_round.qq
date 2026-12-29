@@ -1,0 +1,281 @@
+/// Save ordinary version choices and replay the ancestry of a disputed source.
+
+import pkg_lock.*;import pkg_manifest.*;import pkg_mvs;import pkg_mvs_peers
+import std/bytes;import std/owned_map
+
+// The normal walk tries all proposed changes together. A repeated walk
+// replays choices from that search, with fresh reachability and constraints.
+struct RoundChoice: item,selected,hint uint,active bool
+
+_choice(s const *pkg_mvs.Selection,i uint) RoundChoice:
+ RoundChoice{item=i selected=s.selected hint=s.hint active=s.reqs.len>0}
+
+RoundChoice.saved() bool: selected>0||hint>0||active
+
+pkg struct RoundCursor: next,item,release uint
+
+pkg struct VersionRound:
+ choices Vec<RoundChoice>
+ moves Vec<pkg_mvs_peers.VersionMove>
+ prepared,metadata uint
+ cursor RoundCursor
+ terminal bool
+
+VersionRound.close() uses alloc:
+ choices.close()
+ moves.close()
+
+VersionRound.matches(plan const *pkg_mvs.Plan,prepared_count uint) bool:
+ if prepared!=prepared_count||metadata!=plan.metadata: return false
+ if !terminal:
+  if moves.len!=plan.moves.len: return false
+  for i..moves.len:
+   if moves[i].item!=plan.moves[i].item||moves[i].release!=plan.moves[i].release: return false
+ n=0
+ for i..plan.items.len:
+  c=_choice(&plan.items[i],i)
+  if !c.saved(): continue
+  if n==choices.len: return false
+  saved=choices[n]
+  if c.item!=saved.item||c.selected!=saved.selected||c.hint!=saved.hint||c.active!=saved.active: return false
+  n++
+ n==choices.len
+
+_save_choices(plan const *pkg_mvs.Plan) Vec<RoundChoice> uses alloc:
+ choices=vec.new<RoundChoice>()
+ for i..plan.items.len:
+  c=_choice(&plan.items[i],i)
+  if c.saved(): choices.push(c)
+ choices
+
+pkg save_round(plan *pkg_mvs.Plan,prepared uint,terminal bool=false) VersionRound uses alloc:
+ choices=_save_choices(plan)
+ metadata=plan.metadata
+ moves=plan.moves.take()
+ VersionRound{=choices =moves =prepared =metadata =terminal}
+
+// Direct requirements stay in the graph regardless of a release's children.
+_matches_roots(roots const *Vec<Dep>,name,version str) bool:
+ i=find_pkg(roots,name)
+ if i==ast.NO: return true
+ while i>0&&roots[i-1].name==name: i--
+ while i<roots.len&&roots[i].name==name:
+  if roots[i].kind!=SPEC_VER||!pkg_semver.satisfies(version,roots[i].val): return false
+  i++
+ true
+
+// An exact direct pin or a fixed source cannot use another registry release.
+_can_leave_pin(roots const *Vec<Dep>,name,pin str) bool:
+ i=find_pkg(roots,name)
+ if i==ast.NO: return true
+ while i>0&&roots[i-1].name==name: i--
+ while i<roots.len&&roots[i].name==name:
+  d=&roots[i]
+  req=str.trim(d.val)
+  if d.kind!=SPEC_VER||(valid_semver(req)&&pkg_semver.same_release(req,pin)): return false
+  i++
+ true
+
+// Try the individual changes first. Contradictory provisional requirements
+// can hide a viable release, so also try alternatives from indexes already read.
+VersionRound.next_move(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,err *str,at *RoundCursor,scope const []bool) ?pkg_mvs_peers.VersionMove uses io alloc:
+ while (terminal||moves.len>1||scope.len>0)&&at.next<moves.len:
+  idx=at.next;at.next++
+  if scope.len==0||scope[moves[idx].item]: return moves[idx]
+ if terminal: return none
+ while at.item<choices.len:
+  c=choices[at.item]
+  if !c.active||c.selected==0||(scope.len>0&&!scope[c.item]):
+   at.item++;at.release=0
+   continue
+  selected=&plan.items[c.item]
+  if at.release>=selected.vers.len+2:
+   if (scope.len>0&&c.selected==1&&selected.vers.len==0&&selected.index_error.len==0&&
+    _can_leave_pin(roots,selected.name,selected.pin)):
+    return pkg_mvs_peers.VersionMove{item=c.item}
+   at.item++;at.release=0
+   continue
+  if at.release%64==0&&!plan.budget.check(err): return none
+  release=at.release;at.release++
+  if release==0||release==c.selected: continue
+  ver=if release==1: selected.pin else: selected.vers[release-2].num
+  if ver.len==0||(release>=2&&ver==selected.pin)||!_matches_roots(roots,selected.name,ver): continue
+  used=false
+  for m in moves:
+   if m.item==c.item&&m.release==release {used=true;break}
+  if !used: return pkg_mvs_peers.VersionMove{item=c.item =release}
+ none
+
+VersionRound.take_move(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,err *str,
+ scope const []bool=[]) ?pkg_mvs_peers.VersionMove uses io alloc:
+ at=cursor
+ move=next_move(plan,roots,err,&at,scope)
+ cursor=at
+ move
+
+VersionRound.restore(plan *pkg_mvs.Plan,scope const []bool=[]):
+ for i..plan.items.len:
+  if scope.len!=0&&!scope[i]: continue
+  plan.items[i].selected=0;plan.items[i].hint=0
+ for c in choices:
+  if scope.len!=0&&!scope[c.item]: continue
+  plan.items[c.item].selected=c.selected;plan.items[c.item].hint=c.hint
+
+// The untouched choices are inputs to a scoped replay. Changes inside the
+// scope are replaced by the saved frame before each attempt.
+struct SourceBoundary: choice RoundChoice,scoped bool
+
+struct SourceContext:
+ issue str.Buf
+ boundary Vec<SourceBoundary>
+ origin VersionRound
+ slots map.U64Map
+ cursors Vec<RoundCursor>
+ tried owned_map.OwnedStrMap<bool>
+
+SourceContext.close() uses alloc:
+ issue.close()
+ boundary.close()
+ origin.close()
+ slots.close()
+ cursors.close()
+ tried.close()
+
+// Preparing another source does not change the boundary of a replay.
+SourceContext.matches(plan const *pkg_mvs.Plan,scope const []bool,label str) bool:
+ if issue.as_str()!=label: return false
+ n=0
+ for i..scope.len:
+  c=_choice(&plan.items[i],i)
+  if !scope[i]&&!c.saved(): continue
+  if n==boundary.len: return false
+  b=boundary[n];n++
+  if b.choice.item!=i||b.scoped!=scope[i]: return false
+  if !b.scoped&&(b.choice.selected!=c.selected||b.choice.hint!=c.hint||b.choice.active!=c.active): return false
+ n==boundary.len
+
+SourceContext.slot(id uint) uint uses alloc:
+ if pos=slots.get(id): return pos
+ pos=cursors.len
+ slots.set(id,pos)
+ cursors.push(RoundCursor{})
+ pos
+
+pkg struct SourceRetries: contexts Vec<SourceContext>,pending Vec<uint>
+
+SourceRetries.close() uses alloc:
+ contexts.close()
+ pending.close()
+
+SourceRetries.context(plan const *pkg_mvs.Plan,scope const []bool,issue str) uint uses alloc:
+ for i..contexts.len:
+  if contexts[i].matches(plan,scope,issue): return i
+ choices=_save_choices(plan)
+ state=SourceContext{issue=str.buf_from(issue)
+  slots=map.u64_new() origin=VersionRound{=choices} tried=owned_map.new<bool>()}
+ for i..scope.len:
+  c=_choice(&plan.items[i],i)
+  if scope[i]||c.saved(): state.boundary.push(SourceBoundary{choice=c scoped=scope[i]})
+ pos=contexts.len
+ contexts.push(state)
+ pos
+
+_record_choice(out *str.Buf,release,hint uint) uses alloc:
+ bytes.push_u64_le(out,release)
+ bytes.push_u64_le(out,hint)
+
+SourceContext.record(key str) bool uses alloc:
+ if tried.has(key): return false
+ tried.set(key,true)
+ true
+
+// Save the conflicting assignment as well as each attempted alternative.
+SourceContext.remember(plan const *pkg_mvs.Plan) uses alloc:
+ key=str.buf_new()
+ for b in boundary:
+  if !b.scoped: continue
+  s=&plan.items[b.choice.item]
+  _record_choice(&key,s.selected,s.hint)
+ _=record(key.as_str())
+
+// Several ordinary frames can replay the same assignment in this scope.
+_frame_key(frame const *VersionRound,boundary const *Vec<SourceBoundary>,move pkg_mvs_peers.VersionMove,
+ key *str.Buf) uses alloc:
+ key.clear()
+ pos=0
+ for b in *boundary:
+  if !b.scoped: continue
+  item=b.choice.item
+  while pos<frame.choices.len&&frame.choices[pos].item<item: pos++
+  c=if pos<frame.choices.len&&frame.choices[pos].item==item: frame.choices[pos] else: RoundChoice{}
+  release=if item==move.item: move.release else: c.selected
+  _record_choice(key,release,c.hint)
+
+VersionRound.apply_scoped(plan *pkg_mvs.Plan,move pkg_mvs_peers.VersionMove,scope const []bool):
+ if move.release==0: return
+ restore(plan,scope)
+ plan.items[move.item].selected=move.release
+
+// Keep earlier choices available if validation of a later attempt fails.
+SourceRetries.begin(plan const *pkg_mvs.Plan,scope const []bool,issue str) uses alloc:
+ can_move=false
+ for selected in scope: if selected {can_move=true;break}
+ if !can_move: return
+ id=context(plan,scope,issue)
+ contexts[id].remember(plan)
+ // Retrying an ancestor can rediscover its conflict without exhausting
+ // the inner search that changed it.
+ for previous in pending: if previous==id: return
+ pending.push(id)
+
+SourceContext.scope(n uint) Vec<bool> uses alloc:
+ out=vec.zeros<bool>(n)
+ for b in boundary: if b.scoped: out[b.choice.item]=true
+ out
+
+SourceContext.restore_boundary(plan *pkg_mvs.Plan,scope const []bool):
+ for i..scope.len:
+  if !scope[i] {plan.items[i].selected=0;plan.items[i].hint=0}
+ for b in boundary:
+  if b.scoped: continue
+  c=b.choice;plan.items[c.item].selected=c.selected;plan.items[c.item].hint=c.hint
+
+// A move with release zero requests the index before continuing this cursor.
+SourceContext.next(rounds const *Vec<VersionRound>,plan *pkg_mvs.Plan,roots const *Vec<Dep>,
+ err *str) ?pkg_mvs_peers.VersionMove uses io alloc:
+ selected=scope(plan.items.len)
+ allowed=selected[..]
+ key=str.buf_new()
+ // An index probe extends the current release list at this cursor.
+ // Finish the original assignment before replaying combinations from history.
+ while move=origin.take_move(plan,roots,err,allowed):
+  if move.release==0: return move
+  _frame_key(&origin,&boundary,move,&key)
+  if !record(key.as_str()): continue
+  restore_boundary(plan,allowed)
+  origin.apply_scoped(plan,move,allowed)
+  return move
+ if str.starts_with(*err,"resolve_limit_"): return none
+ for offset..rounds.len:
+  id=rounds.len-1-offset
+  frame=&rounds[id]
+  slot=slot(id)
+  while move=frame.next_move(plan,roots,err,&cursors[slot],allowed):
+   if move.release==0: return move
+   _frame_key(frame,&boundary,move,&key)
+   if !record(key.as_str()): continue
+   restore_boundary(plan,allowed)
+   frame.apply_scoped(plan,move,allowed)
+   return move
+  if str.starts_with(*err,"resolve_limit_"): return none
+ none
+
+// Try the most recent source dispute before returning to its parent choice.
+SourceRetries.alternate(rounds const *Vec<VersionRound>,plan *pkg_mvs.Plan,roots const *Vec<Dep>,
+ err *str) ?pkg_mvs_peers.VersionMove uses io alloc:
+ while pending.len>0:
+  id=pending[pending.len-1]
+  if move=contexts[id].next(rounds,plan,roots,err): return move
+  if str.starts_with(*err,"resolve_limit_"): return none
+  _=pending.pop()
+ none

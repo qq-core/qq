@@ -1,6 +1,7 @@
 /// Recover registry choices from surviving bounds and parent order.
 
 import pkg_manifest.*;import pkg_mvs;import pkg_mvs_fixed.*;import pkg_resolve;import pool
+import std/bytes;import std/owned_map
 
 pkg struct VersionMove: item,release uint
 
@@ -74,9 +75,50 @@ PeerMoves.matches(moves const []VersionMove,count uint) bool:
  for m in moves: if rows[m.item]!=m.release: return false
  true
 
-pkg struct PeerSearch: examined uint,group,settled Vec<uint>
+OFFER_CHOICE_BYTES=16
 
-PeerSearch.close() uses alloc {group.close();settled.close()}
+// Plan positions and registry release numbers are stable across projections.
+_offer_choices(plan const *pkg_mvs.Plan,out *str.Buf) uses alloc:
+ out.clear()
+ for s in plan.items.iter_ref():
+  bytes.push_u64_le(out,s.selected)
+  bytes.push_u64_le(out,s.hint)
+
+_same_choices(plan const *pkg_mvs.Plan,key str) bool:
+ if key.len!=plan.items.len*OFFER_CHOICE_BYTES: return false
+ for i..plan.items.len:
+  p=i*OFFER_CHOICE_BYTES;s=&plan.items[i]
+  if bytes.read_u64_le(key,p)!=s.selected||bytes.read_u64_le(key,p+8)!=s.hint: return false
+ true
+
+pkg struct PeerSearch:
+ examined,visits,work,rejected_metadata uint
+ group,settled Vec<uint>
+ rejected owned_map.OwnedStrMap<bool>
+ replay,examined_choices str.Buf
+
+PeerSearch.close() uses alloc:
+ group.close()
+ settled.close()
+ rejected.close()
+ replay.close()
+ examined_choices.close()
+
+PeerSearch.abandon_offer(): replay.clear()
+
+// Ordinary work can revise a selection within its pass. A rejection belongs
+// to the offer only if that pass left every choice and provisional hint intact.
+pkg PeerSearch.take_conflict(plan const *pkg_mvs.Plan,issue str) bool uses alloc:
+ if str.starts_with(issue,"conflict:")&&replay.len>0&&_same_choices(plan,replay.as_str()):
+  if rejected.is_empty(): _=mem.replace(&rejected,owned_map.new<bool>())
+  if rejected_metadata!=plan.metadata:
+   rejected.clear()
+   rejected_metadata=plan.metadata
+  saved=replay.take()
+  rejected.set(saved.as_str(),true)
+  return true
+ abandon_offer()
+ false
 
 // Recheck the whole batch with every surviving parent's constraints.
 pkg peer_moves(plan const *pkg_mvs.Plan,group const []uint,roots const *Vec<Dep>,
@@ -126,6 +168,10 @@ Incoming.pick(s const *pkg_mvs.Selection,picked uint,work *uint) ?uint uses allo
  choice
 
 struct ParentRelease: ver str,children uint,partial,active bool
+PROBE_INDEX=1
+PROBE_RELEASE=2
+PROBE_FIXED=3
+
 // Local bit sets cover at most 64 participating names and 64 prepared releases.
 // Outside this bound the ordinary resolver continues with its existing limits.
 struct ParentOrder:
@@ -134,7 +180,7 @@ struct ParentOrder:
  releases Vec<ParentRelease>
  seen map.U64Map
  path,probe Vec<VersionMove>
- work,probe_rank uint
+ visits,work,probe_rank uint
  deferred bool
 
 ParentOrder.close() uses alloc:
@@ -198,7 +244,11 @@ PeerSearch.repeated(items const *Vec<Incoming>,prefix const *SettledPrefix,stamp
  if same:
   for i..settled.len: if settled[i]!=prefix.rows[i] {same=false;break}
  if same: return true
- examined=stamp;group.clear();settled.clear()
+ examined=stamp
+ group.clear()
+ settled.clear()
+ visits=MAX_RESOLVE_PACKAGES
+ work=MAX_RESOLVE_EDGES*8
  for i..items.len: group.push(items[i].item)
  for row in prefix.rows: settled.push(row)
  false
@@ -227,15 +277,18 @@ ParentOrder.remember(rank uint,can_probe bool) bool uses alloc:
 // Some reachable package must come next with every parent already fixed.
 // Its minimum is final. The set of prepared parents determines all bounds
 // and the remaining package names, regardless of how we got here.
-ParentOrder.walk(plan const *pkg_mvs.Plan,
+ParentOrder.walk(plan const *pkg_mvs.Plan,rejected const *owned_map.OwnedStrMap<bool>,assignment *str.Buf,
  picked,done,needed uint,err *str,partial bool,changed bool=false) ?bool uses io alloc:
+ if seen.has(picked): return false
  if partial: deferred=true
  if needed==0:
+  // Prepared rows can change the compact bits or extend an old terminal order.
+  if assignment.len>0&&rejected.has(assignment.as_str()): return false
   if !partial: return true
-  if changed: _=remember(3,true)
+  if changed: _=remember(PROBE_FIXED,true)
   return false
- if seen.has(picked): return false
- if seen.len>=MAX_RESOLVE_PACKAGES||!plan.budget.check(err): return none
+ if visits==0||!plan.budget.check(err): return none
+ visits--
  seen.set(picked,1)
  pending=needed;can_probe=true
  candidates=vec.new<VersionMove>()
@@ -250,7 +303,7 @@ ParentOrder.walk(plan const *pkg_mvs.Plan,
  // Further parents cannot make an incompatible pin fit this prefix.
  for c in candidates:
   if c.release==0:
-   if remember(1,can_probe): probe.push(c)
+   if remember(PROBE_INDEX,can_probe): probe.push(c)
    return false
  for c in candidates:
   i=c.item
@@ -263,22 +316,25 @@ ParentOrder.walk(plan const *pkg_mvs.Plan,
    if releases[row].ver==v: break
    matches&=matches-1
   if matches==0:
-   if remember(2,can_probe): probe.push(c)
+   if remember(PROBE_RELEASE,can_probe): probe.push(c)
    continue
   row=ctz(matches);bit=1 <<i
   children=releases[row].children
   if children&(done|bit)!=0: continue
   path.push(c)
-  found=walk(plan,picked|(1 <<row),done|bit,(needed^bit)|children,err,
+  off=items[i].item*OFFER_CHOICE_BYTES
+  if assignment.len>0: bytes.write_u64_le((*assignment)[..],off,c.release)
+  found=walk(plan,rejected,assignment,picked|(1 <<row),done|bit,(needed^bit)|children,err,
    partial||releases[row].partial,changed||c.release!=s.selected||!releases[row].active) else return none
   if found: return true
+  if assignment.len>0: bytes.write_u64_le((*assignment)[..],off,s.selected)
   _=path.pop()
  false
 
 PeerSearch.reconsider(plan *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
- active const *map.StrMap,err *str) ?bool uses io alloc:
+ active const *map.StrMap,err *str,rejected_offer bool=false) ?bool uses io alloc:
  if str.starts_with(*err,"resolve_limit_"): return none
- order=ParentOrder{seen=map.u64_new() work=MAX_RESOLVE_EDGES*8}
+ order=ParentOrder{seen=map.u64_new()}
  roots_bounds=ReleaseBounds{};projected=vec.new<ReleaseBounds>()
  if !project_bounds(memo,roots,&plan.ids,&roots_bounds,&projected): return none
  prefix=SettledPrefix{}
@@ -286,7 +342,9 @@ PeerSearch.reconsider(plan *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<p
   if !indexed: return none
  elif !prefix.reduce(plan,roots,memo,&roots_bounds,&projected,active)||!(order.index(plan,memo,&projected,&prefix) ??false):
   return none
- if repeated(&order.items,&prefix,memo.len+plan.metadata): return none
+ filter=rejected_metadata==plan.metadata&&!rejected.is_empty()
+ if repeated(&order.items,&prefix,memo.len+plan.metadata)&&!rejected_offer:
+  if !filter||_same_choices(plan,examined_choices.as_str()): return none
  direct=order.add(&roots_bounds,memo,roots,0)
  for pos in prefix.rows: direct|=order.add(&projected[pos],memo,roots,0)
  for pos..memo.len:
@@ -300,15 +358,28 @@ PeerSearch.reconsider(plan *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<p
   order.items[order.slots[i]-1].prepared|=source
   kids=order.add(&projected[pos],memo,roots,source)
   order.releases.push(ParentRelease{ver=memo[pos].ver children=kids partial=projected[pos].partial active=reached})
- complete=order.walk(plan,0,0,direct,err,roots_bounds.partial)
+ // Resuming a rejected order spends the original search's remaining work.
+ order.visits=visits
+ order.work=work
+ choices=str.buf_new()
+ if filter: _offer_choices(plan,&choices)
+ complete=order.walk(plan,&rejected,&choices,0,0,direct,err,roots_bounds.partial)
+ visits=order.visits
+ work=order.work
  if !plan.budget.check(err): return false
  // A skipped probe leaves the search open. Let the ordinary walk try pending
  // indexes and saved alternatives before reporting an unsatisfied graph.
- if !(complete ??false)&&order.probe.len==0: return if order.deferred: none else: complete
- // All proposed releases go back through source, cycle and budget checks.
- moves=if complete ??false: order.path[..] else: order.probe[..]
+ found=complete ??false
+ if !found&&order.probe.len==0:
+  if filter: _offer_choices(plan,&examined_choices)
+  return if order.deferred||rejected_offer: none else: complete
+ moves=if found: order.path[..] else: order.probe[..]
  for m in moves:
   plan.items[order.items[m.item].item].selected=m.release
   if m.release==0: plan.pending_first=true
+ // Ordinary validation checks every offer. Only a full release choice can
+ // be remembered if its fixed sources conflict. Unread releases stay open.
+ if filter: _offer_choices(plan,&examined_choices)
+ if moves.len>0&&(found||order.probe_rank==PROBE_FIXED): _offer_choices(plan,&replay)
  *err=""
  true

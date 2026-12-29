@@ -1,0 +1,140 @@
+import pkg_manifest.*;import pkg_mvs;import pkg_mvs_peers;import pkg_resolve
+
+const V="1.0.0"
+const MID="1.1.0"
+const RANGE="^1.0.0"
+const ONE="https://fixture.invalid/one.tar.gz"
+const TWO="https://fixture.invalid/two.tar.gz"
+const EXTRA="https://fixture.invalid/extra.tar.gz"
+const OTHER="https://fixture.invalid/other.tar.gz"
+
+_version(name,value str) Dep: Dep{=name kind=SPEC_VER val=value}
+_fixed(name,value str) Dep: Dep{=name kind=SPEC_URL val=value}
+
+struct Graph:
+ plan pkg_mvs.Plan
+ memo Vec<pkg_resolve.Prepared>
+ roots Vec<Dep>
+ active map.StrMap
+
+Graph.close() uses alloc:
+ plan.close()
+ memo.close()
+ roots.close()
+ active.close()
+
+_graph() Graph uses io alloc:
+ Graph{plan=pkg_mvs.new_plan() active=map.str_new()}
+
+Graph.setup() uses alloc:
+ for i,name in ["alpha","beta","gamma"]:
+  plan.ids.set(name,i)
+  plan.items.push(pkg_mvs.Selection{=name selected=2})
+  plan.items[i].vers.push(pkg_lock.IdxVer{num=V})
+  plan.items[i].vers.push(pkg_lock.IdxVer{num=MID})
+  plan.items[i].reqs.push(RANGE)
+ plan.items[0].selected=3
+ plan.items[2].checked=1
+ for name in ["alpha","beta","gamma"]: roots.push(_version(name,RANGE))
+ memo.push(pkg_resolve.Prepared{it={name="gamma" kind=SPEC_VER} ver=V})
+ memo.push(pkg_resolve.Prepared{it={name="alpha" kind=SPEC_VER} ver=MID})
+ memo.push(pkg_resolve.Prepared{it={name="alpha" kind=SPEC_VER} ver=V})
+ memo[2].children.push(_version("beta",MID))
+ memo[2].children.push(_fixed("snapshot",TWO))
+ memo[2].children.push(_fixed("extra",EXTRA))
+ memo.push(pkg_resolve.Prepared{it={name="beta" kind=SPEC_VER} ver=MID})
+ memo[3].children.push(_fixed("snapshot",ONE))
+ memo.push(pkg_resolve.Prepared{it={name="snapshot" kind=SPEC_URL val=ONE}})
+ memo.push(pkg_resolve.Prepared{it={name="snapshot" kind=SPEC_URL val=TWO}})
+ active.set("gamma",0);active.set("alpha",1);active.set("beta",3)
+
+Graph.prepare_extra(req str="") uses alloc:
+ at=memo.len
+ memo.push(pkg_resolve.Prepared{it={name="extra" kind=SPEC_URL val=EXTRA}})
+ if req.len>0: memo[at].children.push(_version("gamma",req))
+
+Graph.offer(peers *pkg_mvs_peers.PeerSearch,err *str,rejected bool=false) ?bool uses io alloc:
+ peers.reconsider(&plan,&roots,&memo,&active,err,rejected)
+
+_replay(mode uint) uses io alloc:
+ use graph=_graph()
+ graph.setup()
+ if mode==0: graph.prepare_extra()
+ use peers=pkg_mvs_peers.PeerSearch{}
+ err=""
+ assert(graph.offer(&peers,&err) ??false)
+ assert(graph.plan.items[0].selected==2&&graph.plan.items[1].selected==3)
+ graph.active.set("alpha",2)
+ // Ordinary validation prepares extra before finding a conflicting snapshot origin.
+ if mode==1: graph.prepare_extra()
+ if mode==2: graph.prepare_extra(RANGE)
+ err="conflict:snapshot"
+ rejected=peers.take_conflict(&graph.plan,err)
+ assert(rejected)
+ assert(graph.offer(&peers,&err,rejected) ??false)
+ // Beta's unread minimum is the next probe once the rejected terminal order is skipped.
+ assert(graph.plan.items[1].selected==2)
+
+test "reject terminal offer with unchanged projection": _replay(0)
+
+test "reject terminal offer after a fixed row is prepared": _replay(1)
+
+test "reject terminal offer after compact release bits are remapped": _replay(2)
+
+test "old terminal choices can lead to a different terminal assignment":
+ use graph=_graph()
+ graph.setup()
+ graph.memo.push(pkg_resolve.Prepared{it={name="gamma" kind=SPEC_VER} ver=MID})
+ use peers=pkg_mvs_peers.PeerSearch{}
+ err=""
+ assert(graph.offer(&peers,&err) ??false)
+ assert(graph.plan.items[0].selected==2&&graph.plan.items[1].selected==3&&graph.plan.items[2].selected==2)
+ graph.active.set("alpha",2)
+ graph.prepare_extra(MID)
+ err="conflict:snapshot"
+ rejected=peers.take_conflict(&graph.plan,err)
+ assert(rejected)
+ assert(graph.offer(&peers,&err,rejected) ??false)
+ assert(graph.plan.items[0].selected==2&&graph.plan.items[1].selected==3&&graph.plan.items[2].selected==3)
+
+test "two rejected offers survive fixed-source preparation":
+ use graph=_graph()
+ graph.setup()
+ graph.memo.push(pkg_resolve.Prepared{it={name="beta" kind=SPEC_VER} ver=V})
+ graph.memo[6].children.push(_version("alpha",MID))
+ graph.memo[6].children.push(_fixed("other",OTHER))
+ graph.memo[6].children.push(_fixed("snapshot",TWO))
+ graph.memo[1].children.push(_fixed("snapshot",ONE))
+ use peers=pkg_mvs_peers.PeerSearch{}
+ err=""
+ assert(graph.offer(&peers,&err) ??false)
+ assert(graph.plan.items[0].selected==2&&graph.plan.items[1].selected==3)
+ graph.active.set("alpha",2)
+ graph.prepare_extra()
+ err="conflict:snapshot"
+ first=peers.take_conflict(&graph.plan,err)
+ assert(first)
+ assert(graph.offer(&peers,&err,first) ??false)
+ assert(graph.plan.items[0].selected==3&&graph.plan.items[1].selected==2)
+ graph.active.set("alpha",1)
+ graph.active.set("beta",6)
+ graph.memo.push(pkg_resolve.Prepared{it={name="other" kind=SPEC_URL val=OTHER}})
+ err="conflict:snapshot"
+ second=peers.take_conflict(&graph.plan,err)
+ assert(second)
+ assert(graph.offer(&peers,&err,second)==none)
+ assert(graph.plan.items[0].selected==3&&graph.plan.items[1].selected==2)
+
+ // The same compact assignment can be retried when a choice outside it changes.
+ graph.plan.items[2].hint=2
+ assert(graph.offer(&peers,&err) ??false)
+ assert(graph.plan.items[0].selected==2&&graph.plan.items[1].selected==3)
+
+test "a conflict after an unrelated choice changes does not reject the offer":
+ use graph=_graph()
+ graph.setup()
+ use peers=pkg_mvs_peers.PeerSearch{}
+ err=""
+ assert(graph.offer(&peers,&err) ??false)
+ graph.plan.items[2].hint=2
+ assert(!peers.take_conflict(&graph.plan,"conflict:snapshot"))
