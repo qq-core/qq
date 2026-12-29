@@ -1,6 +1,8 @@
 /// Independent post-codegen AArch64 binary verifier for Mach-O and ELF64 artifacts.
 /// Parses raw container bytes and decodes 32-bit machine words without sharing any emitter logic.
 
+import std/bytes
+
 struct McVerifyRes:
  ok bool
  fns,insns,branches,indirect_calls,syscalls,traps uint
@@ -135,9 +137,11 @@ _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,has_stubs bool,
   while pc < n:
    if _bget(lit,pc): return (false,"execution fell into literal pool",text_off+pc * 4)
    w=_u32(p,text_off+pc * 4)
-   // Shared trap stub (`movz x0, #code; bl <noreturn>`): verify SP alignment and stop.
-   if (w & 0xff80001f)==0xd2800000&&pc+1 < n:
+   // A shared trap has no successor that needs a common frame. Raw code uses BRK in place of BL.
+   if (w&0xffe0001f)==0xd4200000: break
+   if (w&0xff80001f)==0xd2800000&&pc+1<n&&!_bget(lit,pc+1):
     nw=_u32(p,text_off+(pc+1) * 4)
+    if nw==0xd4200000: break
     if (nw & 0xfc000000)==0x94000000:
      bt=(((pc+1) as int)+_sext(nw & 0x03ffffff,26)) as uint
      if bt < n&&_bget(is_nr,bt):
@@ -160,8 +164,6 @@ _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,has_stubs bool,
     if st.sv!=0: return (false,"unrestored callee-saved register at ret",text_off+pc * 4)
     if st.dirty!=0: return (false,"clobbered unsaved callee-saved register at ret",text_off+pc * 4)
     break
-   // BRK (noreturn trap)
-   if (w & 0xffe0001f)==0xd4200000: break
    // BL / BLR: check 16-byte SP alignment and record LR clobber if unsaved.
    if (w & 0xfc000000)==0x94000000||(w & 0xfffffc1f)==0xd63f0000:
     if (st.sp & 15)!=0: return (false,"misaligned SP at call site",text_off+pc * 4)
@@ -479,3 +481,19 @@ verify_elf64(data str) McVerifyRes uses alloc mem:
  plt=verify_elf_dyn.check(data,183,text_off,text_sz,text_va)
  if plt.err.len!=0: return _fail(plt.err,plt.off)
  _verify_text(p,text_off,text_sz,text_va,(e_entry-text_va)/4,plt.start/4,plt.end/4,plt.end!=0)
+
+test "shared AArch64 traps may terminate paths with different frame depths":
+ // Four branches and the fallthrough reach the last pair at depths 0, 16, 32, 48 and 64.
+ trap=0xd4200000
+ code=0xd28000a0
+ for i,head in [code,trap,code,0xd503201f]:
+  use b=str.buf_with_cap(40)
+  for k..4:
+   bytes.push_u32_le(&b,0xb4000000|((8-2*k)<<5)|k)
+   bytes.push_u32_le(&b,0xd10043ff)
+  bytes.push_u32_le(&b,head)
+  bytes.push_u32_le(&b,if i==2: 0xd65f03c0 else: trap)
+  r=_verify_text(b.as_str().ptr,0,b.len,0,0,0,0,false)
+  if i<2: assert(r.ok)
+  elif i==2: assert(!r.ok&&r.err=="unbalanced stack pointer at ret"&&r.err_off==36)
+  else: assert(!r.ok&&r.err=="inconsistent stack frame depth at control-flow merge"&&r.err_off==32)
