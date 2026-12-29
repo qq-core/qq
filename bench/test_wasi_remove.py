@@ -80,8 +80,6 @@ def check(qq, root, release, wasmtime, node):
 
 
 def main():
-    if not __debug__:
-        raise SystemExit("WASI build and runner checks require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--wasmtime", default=shutil.which("wasmtime"))

@@ -69,8 +69,8 @@ def imports(data, module="wasi_snapshot_preview1"):
     for section, start, end in sections(data):
         if section == 2:
             for namespace, symbol, kind in _imports(data, start, end):
-                assert kind == 0, "only function imports are expected"
-                assert namespace == module, (namespace, symbol)
+                if kind != 0 or namespace != module:
+                    raise ValueError(f"unexpected Wasm import {namespace}.{symbol} of kind {kind}")
                 result.add(symbol)
     return result
 

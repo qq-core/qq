@@ -34,7 +34,7 @@ pkg prepare(g *WGen):
   elif rt==RT_OPEN_FD: _need(g,W_PATH_OPEN)
   elif rt==RT_CLOSE_FD: _need(g,W_CLOSE)
   elif rt in RT_FILE_SIZE,RT_FILE_STAT: _need(g,W_STAT)
-  elif rt==RT_PATH_STAT: _need(g,W_PATH_STAT)
+  elif rt in RT_PATH_STAT,RT_FILE_EXISTS,RT_PATH_KIND: _need(g,W_PATH_STAT)
   elif rt==RT_FILE_SYNC {_need(g,W_SYNC);_need(g,W_DATASYNC)}
   elif rt==RT_TRUNCATE_FD: _need(g,W_SET_SIZE)
   elif rt==RT_SEEK_FD: _need(g,W_SEEK)

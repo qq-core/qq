@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from wasm_wasi import ROOT, build, run
+from wasm_wasi import ROOT, build, require, run
 
 
 def check_interrupted_io(qq, node, root, release):
@@ -67,7 +67,7 @@ assert.equal(inst.exports.main(), 0n)
 assert.equal(step, steps.length)
 '''
     result = run([node, "-e", source, str(wasm)])
-    assert result.returncode == 0, result.stderr.decode()
+    require(result.returncode == 0, result.stderr.decode())
 
 
 def main():

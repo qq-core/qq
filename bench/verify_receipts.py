@@ -110,11 +110,10 @@ def check_wasm_counts(data, checked):
 
 
 def verified_wasm(raw, output, target, release):
-    if not __debug__:
-        raise RuntimeError("receipt checks require Python assertions")
     proof = json.loads(raw, object_pairs_hook=unique_fields)
     check_receipt_schema(proof, output, target, True)
-    assert proof["release"] is release
+    if proof["release"] is not release:
+        raise ValueError(f"{target} {output} receipt has the wrong profile")
     check_wasm_counts(output.read_bytes(), proof)
     return proof
 

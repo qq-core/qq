@@ -5,61 +5,15 @@ import argparse
 import json
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 import time
 
 if __package__:
-    from .torture_output import compiler_env
-    from .verify_receipts import verified_wasm
     from .wasm_sections import imports, leb, name, sections
+    from .wasm_test_support import ROOT, build_wasi as build, execute_wasi as execute, require, run
 else:
-    from torture_output import compiler_env
-    from verify_receipts import verified_wasm
     from wasm_sections import imports, leb, name, sections
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def run(command, **kwargs):
-    if "env" not in kwargs:
-        kwargs["env"] = compiler_env()
-    return subprocess.run(command, cwd=ROOT, capture_output=True, timeout=60, **kwargs)
-
-
-def build(qq, root, stem, source, release, exports=()):
-    path = root / f"{stem}.qq"
-    path.write_text(source)
-    output = path.with_suffix(".wasm")
-    receipt = path.with_suffix(".json")
-    command = [str(qq), "build", "-t", "wasm32-wasi", "--verify-output",
-               "--receipt", str(receipt), "-o", str(output), str(path)]
-    if release:
-        command.append("--release")
-    for export in exports:
-        command += ["--export", export]
-    result = run(command)
-    assert result.returncode == 0, (stem, result.stderr.decode())
-    verified_wasm(receipt.read_bytes(), output, "wasm32-wasi", release)
-    imports(output.read_bytes())
-    return output, command
-
-
-def execute(wasmtime, wasm, arguments=(), environment=(), input=b"", status=0,
-            stdout=None, stderr=b"", stdin=None, directory=None):
-    command = [wasmtime, "run"]
-    if directory is not None:
-        command.append(f"--dir={directory}::/")
-    for value in environment:
-        command += ["--env", value]
-    command += [str(wasm), *arguments]
-    options = {"stdin": stdin} if stdin is not None else {"input": input}
-    result = run(command, **options)
-    assert result.returncode == status, (wasm.name, result.returncode, result.stderr)
-    if stdout is not None:
-        assert result.stdout == stdout, (wasm.name, result.stdout, stdout)
-    assert result.stderr == stderr, (wasm.name, result.stderr, stderr)
-    return result.stdout
+    from wasm_test_support import ROOT, build_wasi as build, execute_wasi as execute, require, run
 
 
 def execute_node_files(node, wasm, directory, *, limit_resize=False):
@@ -91,7 +45,7 @@ process.exitCode = wasi.start(guest)
 """
     result = run([node, "--no-warnings", "-e", source, str(wasm), str(directory), str(int(limit_resize))])
     expected = (35, b"", b"") if limit_resize else (0, b"WASI_FILE_OK\n", b"")
-    assert (result.returncode, result.stdout, result.stderr) == expected, result
+    require((result.returncode, result.stdout, result.stderr) == expected, result)
 
 
 def check_line_write(qq, wasmtime, root, release, node):
@@ -165,7 +119,7 @@ assert.deepEqual(simulate({limit: 7, stop: 8}).bytes, [
 ])
 '''
     result = run([node, "-e", source, str(wasm), stdout.hex(), stderr.hex()])
-    assert result.returncode == 0, result.stderr.decode()
+    require(result.returncode == 0, result.stderr.decode())
 
 
 
@@ -177,7 +131,7 @@ def check_seek_bounds(qq, root, release):
     wasm, _ = build(qq, root, "seek_probe", source, release, exports=("seek_probe",))
     script = ROOT / "bench/wasm_wasi_seek.cjs"
     result = run([node, str(script), str(wasm)])
-    assert result.returncode == 0, (result.stdout, result.stderr)
+    require(result.returncode == 0, (result.stdout, result.stderr))
 
 
 def check_reactor_arguments(qq, wasmtime, root, release):
@@ -205,11 +159,12 @@ main() int uses net state:
 
 def check(qq, wasmtime, root, release, node):
     plain, command = build(qq, root, "empty", "main() {}\n", release)
-    assert imports(plain.read_bytes()) == {"proc_exit"}
+    actual = imports(plain.read_bytes())
+    require(actual == {"proc_exit"}, (plain.name, actual))
     execute(wasmtime, plain, stdout=b"")
     original = plain.read_bytes()
     repeated = run(command)
-    assert repeated.returncode == 0 and plain.read_bytes() == original
+    require(repeated.returncode == 0 and plain.read_bytes() == original, (plain.name, repeated))
 
     hello, _ = build(qq, root, "hello", '''
 main() uses io:
@@ -221,7 +176,8 @@ main() uses io:
  print_i(9223372036854775807)
  eputs("stderr")
 ''', release)
-    assert imports(hello.read_bytes()) == {"fd_write", "proc_exit"}
+    actual = imports(hello.read_bytes())
+    require(actual == {"fd_write", "proc_exit"}, (hello.name, actual))
     execute(wasmtime, hello, stdout="hello 雪\n\n0\n18446744073709551615\n-9223372036854775808\n9223372036854775807\n".encode(), stderr=b"stderr\n")
     check_line_write(qq, wasmtime, root, release, node)
     check_seek_bounds(qq, root, release)
@@ -254,7 +210,7 @@ main() uses io:
 ''', release)
     result = run([wasmtime, "run", "-W", "max-memory-size=8388608",
                   "--env", "QQ_WASI_REPEAT=" + "雪" * 128, str(repeat)])
-    assert result.returncode == 0 and not result.stdout and not result.stderr, result
+    require(result.returncode == 0 and not result.stdout and not result.stderr, result)
 
     echo, _ = build(qq, root, "echo", '''
 import std/io
@@ -367,11 +323,12 @@ main() int uses io:
             execute(runner, files, directory=directory, stdout=b"WASI_FILE_OK\n")
         else:
             execute_node_files(runner, files, directory, limit_resize=limited)
-        assert (directory / "sample.bin").read_bytes() == b"abXdef"
-        assert (directory / "truncate.bin").stat().st_size == 0
-        assert (directory / "append.bin").read_bytes() == (b"olda" if limited else b"")
+        require((directory / "sample.bin").read_bytes() == b"abXdef", (engine, "wrong sample bytes"))
+        require((directory / "truncate.bin").stat().st_size == 0, (engine, "wrong truncated size"))
+        require((directory / "append.bin").read_bytes() == (b"olda" if limited else b""),
+                (engine, "wrong append bytes"))
         if not limited:
-            assert (directory / "exclusive.bin").read_bytes() == b"x"
+            require((directory / "exclusive.bin").read_bytes() == b"x", (engine, "wrong exclusive bytes"))
 
     clocks, _ = build(qq, root, "clocks", '''
 main() uses io mem:
@@ -388,7 +345,8 @@ main() uses io mem:
 ''', release)
     before = int(time.time() * 1000)
     legacy, signed = map(int, execute(wasmtime, clocks).split())
-    assert before <= legacy <= signed <= int(time.time() * 1000)
+    after = int(time.time() * 1000)
+    require(before <= legacy <= signed <= after, (before, legacy, signed, after))
 
     for stem, source, status, error in (
         ("status", "main() int: 257\n", 1, b""),
@@ -409,16 +367,16 @@ main() uses state: _=saved
     api, _ = build(qq, root, "exports", "twice(x uint) uint: x*2\nbyte_id(x u8) u8: x\nmain() {}\n",
                    release, exports=("twice", "byte_id"))
     manifest = json.loads(api.with_suffix(".abi.json").read_text())
-    assert [item["name"] for item in manifest["exports"]] == ["twice", "byte_id"]
+    exports = [item["name"] for item in manifest["exports"]]
+    require(exports == ["twice", "byte_id"], exports)
     execute(wasmtime, api, stdout=b"")
     for function, argument in (("twice", "21"), ("byte_id", "298")):
         result = run([wasmtime, "run", "--invoke", function, str(api), argument])
         # Some Wasmtime versions warn that value-bearing invocation is experimental.
-        assert result.returncode == 0 and result.stdout == b"42\n", result
+        require(result.returncode == 0 and result.stdout == b"42\n", result)
 
     for stem, source, diagnostic in (
         ("float", "main() uses io: print_f(1.5)\n", "print_f64"),
-        ("exists", 'main() uses io: _=file_exists("missing")\n', "file_exists"),
         ("pid", "main() uses io: _=sys_getpid()\n", "get_pid"),
         ("sleep", "main() uses sync: sleep_ns(1)\n", "wasm32-wasi"),
         ("host", 'extern "host_ping" ping() word uses io\nmain() uses io: trust { _=ping() }\n', "external host functions"),
@@ -430,11 +388,11 @@ main() uses state: _=saved
         if release:
             command.append("--release")
         result = run(command)
-        assert result.returncode == 1 and diagnostic.encode() in result.stderr, (stem, result.stderr)
-        assert not output.exists()
+        require(result.returncode == 1 and diagnostic.encode() in result.stderr, (stem, result))
+        require(not output.exists(), (stem, "unexpected Wasm output"))
     for operation in ("run", "test"):
         result = run([str(qq), operation, "-t", "wasm32-wasi", str(root / "empty.qq")])
-        assert result.returncode == 2 and b"unsupported target" in result.stderr, result
+        require(result.returncode == 2 and b"unsupported target" in result.stderr, result)
     print("WASI", "release" if release else "dev", "runtime, capabilities, receipts and reproducibility passed")
 
 
@@ -466,7 +424,7 @@ main() {}
     flags = ["--release"] if release else []
     result = run([qq, "build", "-t", "wasm32", "--verify-output", *flags,
                   "--export", "probe", "--export", "seen", "--export", "recover", "-o", image, source])
-    assert result.returncode == 0, (source.name, result.stderr)
+    require(result.returncode == 0, (source.name, result.stderr))
     script = r'''
 const assert = require('node:assert/strict')
 const mod = new WebAssembly.Module(require('node:fs').readFileSync(process.argv[1]))
@@ -487,7 +445,7 @@ assert.equal(e.recover(), 123n)
 assert.equal(code, undefined)
 '''
     result = run([node, "-e", script, image])
-    assert result.returncode == 0, (image.name, result.stdout, result.stderr)
+    require(result.returncode == 0, (image.name, result.stdout, result.stderr))
 
 
 def main():

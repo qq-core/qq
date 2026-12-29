@@ -12,9 +12,11 @@ import tempfile
 if __package__:
     from .verify_receipts import verified_wasm
     from .wasm_abi_bindings import DOC_SOURCE, check_binding_docs, typescript_check
+    from .wasm_test_support import require
 else:
     from verify_receipts import verified_wasm
     from wasm_abi_bindings import DOC_SOURCE, check_binding_docs, typescript_check
+    from wasm_test_support import require
 
 ROOT = Path(__file__).resolve().parents[1]
 SCALARS = (("flag", "bool"), ("byte", "byte"), ("signed_byte", "i8"),
@@ -70,9 +72,9 @@ main() {}
         for enabled in (False, True):
             exports = ["read"] if enabled else []
             receipt = build(qq, target, True, root / "app", source, exports, verify=True)
-            assert receipt["reachable_extern_count"] == int(enabled), receipt
-            assert (receipt["reachable_trust_count"] > 0) == enabled, receipt
-            assert receipt["bounds_retained"] == int(enabled), receipt
+            require(receipt["reachable_extern_count"] == int(enabled), receipt)
+            require((receipt["reachable_trust_count"] > 0) == enabled, receipt)
+            require(receipt["bounds_retained"] == int(enabled), receipt)
         # Only the exported table reaches read(). Its argument keeps at()'s
         # bounds check live even though main() calls at() with a constant.
         source.write_text("""extern "web_now_ms" host() f64
@@ -84,8 +86,8 @@ mut entry fn(uint) uint = read
 main(): assert(at(0)==11)
 """)
         receipt = build(qq, target, True, root / "callback", source, [], verify=True)
-        assert receipt["reachable_extern_count"] == 1 and receipt["reachable_trust_count"] == 1, receipt
-        assert receipt["bounds_retained"] == 1, receipt
+        require(receipt["reachable_extern_count"] == 1 and receipt["reachable_trust_count"] == 1, receipt)
+        require(receipt["bounds_retained"] == 1, receipt)
         wasm = root / ("callback/app.wasm" if target == "web" else "callback")
         subprocess.run([node, "-e", """
 const assert = require("node:assert/strict");
@@ -148,7 +150,7 @@ main() uses state mem:
                        cwd=ROOT, timeout=30, check=True)
         p = subprocess.run([qq, "build", "--wasm-simd", "-t", target, "-o", root / "bad", source],
                            cwd=ROOT, timeout=30, capture_output=True, text=True)
-        assert p.returncode == 2 and "--wasm-simd requires --release" in p.stderr, p
+        require(p.returncode == 2 and "--wasm-simd requires --release" in p.stderr, p)
         for enabled in (False, True):
             out = root / "app"
             exports = ["reset", "mix", "short", "window", "fixed", "limited", "shift", "at"]
@@ -156,8 +158,8 @@ main() uses state mem:
             wasm = out / "app.wasm" if target == "web" else out
             # Only the 12-element .len loop subtracts.
             code = wasm.read_bytes()
-            assert (b"\xfd\xe5\x01" in code) == enabled  # f32x4.sub
-            assert (b"\xfd\xe6\x01" in code) == enabled  # f32x4.mul
+            require((b"\xfd\xe5\x01" in code) == enabled, (target, enabled, "f32x4.sub"))
+            require((b"\xfd\xe6\x01" in code) == enabled, (target, enabled, "f32x4.mul"))
             subprocess.run([node, "-e", r"""
 const assert = require('node:assert/strict');
 const mod = new WebAssembly.Module(require('node:fs').readFileSync(process.argv[1]));
@@ -203,10 +205,10 @@ for (const n of [4, 13, 16, 29, 45, 49]) for (let gap = 0; gap <= 17; ++gap) {
                 # Dynamic bounds also vectorize. Check folding against the equivalent literal.
                 literal = root / "literal.qq"
                 original = source.read_text()
-                assert "..block.len:" in original
+                require("..block.len:" in original, "missing array length in SIMD fixture")
                 literal.write_text(original.replace("..block.len:", "..12:"))
                 build(qq, target, True, out, literal, exports, verify=True, simd=True)
-                assert wasm.read_bytes() == code, "fixed array length did not fold to 12"
+                require(wasm.read_bytes() == code, "fixed array length did not fold to 12")
     print(target, "scalar and SIMD128 tails, bounds traps and forward overlap passed")
 
 
@@ -304,8 +306,8 @@ def check(qq: Path, node: str, target: str, release: bool, tsc: Path | None = No
             typescript_check(outputs[0], tsc)
         for suffix in (".wasm", ".abi.json", ".mjs", ".d.mts", ".d.ts"):
             first, second = [out.with_suffix(suffix).read_bytes() for out in outputs]
-            assert first == second, (target, release, suffix)
-            assert b"/tmp/" not in first, (target, release, suffix)
+            require(first == second, (target, release, suffix))
+            require(b"/tmp/" not in first, (target, release, suffix))
         if release:
             probe = roots[0] / "binding_docs.qq"
             probe.write_text(DOC_SOURCE)
@@ -317,7 +319,8 @@ def check(qq: Path, node: str, target: str, release: bool, tsc: Path | None = No
         source = roots[0] / "app.qq"
         plain = roots[0] / "plain.wasm"
         build(qq, "wasm32", release, plain, source, exports=[])
-        assert not any(plain.with_suffix(suffix).exists() for suffix in (".abi.json", ".mjs", ".d.mts", ".d.ts"))
+        sidecars = (".abi.json", ".mjs", ".d.mts", ".d.ts")
+        require(not any(plain.with_suffix(suffix).exists() for suffix in sidecars), "unexpected ABI sidecar")
         subprocess.run(
             [node, "-e",
              "const fs=require('fs'),m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));"

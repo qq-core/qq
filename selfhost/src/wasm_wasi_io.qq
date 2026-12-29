@@ -160,21 +160,60 @@ _seek(g *WGen,b *Buf):
  op(b,END);i64c(b,0-1)
  op(b,ELSE);lget(b,5);op(b,END)
 
+_path_filestat(g *WGen,b *Buf,follow bool):
+ // Query relative to the first preopened directory. The host writes at offset 16.
+ i32c(b,3)
+ i32c(b,if follow: 1 else: 0)
+ lget(b,0)
+ lget(b,1)
+ i32c(b,16)
+ call(b,g.wasi.ids[wasm_wasi.W_PATH_STAT])
+
+_stat_type(b *Buf):
+ i32c(b,32)
+ mem_op(b,I32_LD8_U,0,0)
+
+_stat_check(b *Buf):
+ op(b,IF)
+ op(b,VOID)
+ i32c(b,-1)
+ op(b,RET)
+ op(b,END)
+
+_path_query(g *WGen,b *Buf,exists bool):
+ if exists:
+  b.push_byte(0)
+  _path_filestat(g,b,true)
+  op(b,I32_EQZ)
+  return
+ b.push_byte(1)
+ b.push_byte(1)
+ b.push_byte(I32)
+ _path_filestat(g,b,false)
+ _stat_check(b)
+ _stat_type(b)
+ lset(b,2)
+ i32c(b,0)
+ // Preview1 regular file, directory and symlink in qq's path kind order.
+ for k,t in [4,3,7]:
+  i32c_u(b,k+1)
+  lget(b,2)
+  i32c_u(b,t)
+  op(b,I32_NE)
+  op(b,SELECT)
+
 _stat(g *WGen,b *Buf,path bool):
  b.push_byte(1);b.push_byte(1);b.push_byte(I32)
  out=if path: 2 else: 1
- if path:
-  // Resolve relative to the first preopened directory and follow the final symlink.
-  i32c(b,3);i32c(b,1);lget(b,0);lget(b,1);i32c(b,16)
-  call(b,g.wasi.ids[wasm_wasi.W_PATH_STAT])
+ if path: _path_filestat(g,b,true)
  else:
   lget(b,0);i32c(b,16);call(b,g.wasi.ids[wasm_wasi.W_STAT])
- op(b,IF);op(b,VOID);i32c(b,-1);op(b,RET);op(b,END)
+ _stat_check(b)
  lget(b,out);i32c(b,48);mem_op(b,I64_LD,3,0);mem_op(b,I64_ST,3,0)
  lget(b,out);i32c(b,64);mem_op(b,I64_LD,3,0);i64c(b,1000000000);op(b,I64_DIV_U);mem_op(b,I64_ST,3,8)
  // Preview1 exposes a file type and no permission bits.
  modes=[0,0o60000,0o20000,0o40000,0o100000,0o140000,0o140000,0o120000]
- i32c(b,32);mem_op(b,I32_LD8_U,0,0);lset(b,out+1)
+ _stat_type(b);lset(b,out+1)
  lget(b,out);i64c(b,0)
  for i in 1..modes.len:
   i64c(b,modes[i]);lget(b,out+1);i32c_u(b,i);op(b,I32_NE);op(b,SELECT)
@@ -184,7 +223,7 @@ _size(g *WGen,b *Buf):
  b.push_byte(1);b.push_byte(1);b.push_byte(I64)
  lget(b,0);i32c(b,16);call(b,g.wasi.ids[wasm_wasi.W_STAT])
  op(b,IF);op(b,VOID);i64c(b,0-1);op(b,RET);op(b,END)
- i32c(b,32);mem_op(b,I32_LD8_U,0,0);i32c(b,4);op(b,I32_NE)
+ _stat_type(b);i32c(b,4);op(b,I32_NE)
  op(b,IF);op(b,VOID);i64c(b,0-1);op(b,RET);op(b,END)
  i32c(b,48);mem_op(b,I64_LD,3,0);ltee(b,1);i64c(b,0);op(b,I64_LT_S)
  op(b,IF);op(b,I64);i64c(b,0-1);op(b,ELSE);lget(b,1);op(b,END)
@@ -229,6 +268,7 @@ pkg emit(g *WGen,sec *Buf,rt uint):
  elif rt==RT_TRUNCATE_FD: _truncate(g,&b)
  elif rt==RT_SEEK_FD: _seek(g,&b)
  elif rt==RT_OPEN_FD: _open(g,&b)
+ elif rt in RT_FILE_EXISTS,RT_PATH_KIND: _path_query(g,&b,rt==RT_FILE_EXISTS)
  elif rt==RT_FILE_STAT||rt==RT_PATH_STAT: _stat(g,&b,rt==RT_PATH_STAT)
  elif rt==RT_FILE_SIZE: _size(g,&b)
  else:

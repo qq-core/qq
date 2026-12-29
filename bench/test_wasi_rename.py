@@ -7,7 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from wasm_wasi import ROOT, build, execute, imports, run
+from wasm_wasi import ROOT, build, execute, imports, require, run
 
 
 RENAME = '''
@@ -42,9 +42,9 @@ process.exitCode = wasi.start(inst)
 """
 
 
-def node_execute(node, image, directory=None):
+def node_execute(node, image, directory=None, *, stdout=b""):
     result = run([node, "--no-warnings", "-e", NODE, str(image), str(directory or "")])
-    assert (result.returncode, result.stdout, result.stderr) == (0, b"", b""), (image.name, result)
+    require((result.returncode, result.stdout, result.stderr) == (0, stdout, b""), (image.name, result))
 
 
 def prepare(directory):
@@ -58,8 +58,8 @@ def prepare(directory):
 def check(qq, root, release, wasmtime, node):
     rename, _ = build(qq, root, "rename", RENAME, release)
     no_preopen, _ = build(qq, root, "rename_no_preopen", NO_PREOPEN, release)
-    assert imports(rename.read_bytes()) - {"fd_write"} == {"proc_exit", "path_rename", "path_open", "fd_close"}
-    assert imports(no_preopen.read_bytes()) == {"proc_exit", "path_rename"}
+    require(imports(rename.read_bytes()) - {"fd_write"} == {"proc_exit", "path_rename", "path_open", "fd_close"}, root)
+    require(imports(no_preopen.read_bytes()) == {"proc_exit", "path_rename"}, root)
     runners = []
     if wasmtime:
         runners.append(("Wasmtime", partial(execute, wasmtime, stdout=b"")))
@@ -70,11 +70,12 @@ def check(qq, root, release, wasmtime, node):
         prepare(directory)
         run_guest(no_preopen)
         run_guest(rename, directory=directory)
-        assert sorted(p.name for p in directory.iterdir()) == ["archived-link", "archived-work", "queues", "report-雪"]
-        assert not list((directory / "queues").iterdir())
-        assert (directory / "report-雪").read_bytes() == b"replacement bytes"
-        assert (directory / "archived-work" / "child").read_bytes() == b"child bytes"
-        assert (directory / "archived-link").readlink() == Path("report-雪")
+        entries = sorted(p.name for p in directory.iterdir())
+        require(entries == ["archived-link", "archived-work", "queues", "report-雪"], (directory, entries))
+        require(not list((directory / "queues").iterdir()), directory)
+        require((directory / "report-雪").read_bytes() == b"replacement bytes", directory)
+        require((directory / "archived-work" / "child").read_bytes() == b"child bytes", directory)
+        require((directory / "archived-link").readlink() == Path("report-雪"), directory)
         print(f"WASI {root.name} rename passed on {name}", flush=True)
 
 
