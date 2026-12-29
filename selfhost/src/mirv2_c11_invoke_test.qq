@@ -88,6 +88,7 @@ test "MirV2 C11 binds no success result for a void invoke and rejects a mismatch
  table.define(1,[types.BOOL as uint],types.VOID,fallible=true)
  use body=_void()
  assert(verify.check_body(&body,&table,0)==none)
+ _declines(none,&body,&table)
  use sm=tys.Sema{}
  sm.fns.push(tys.FnInfo{})
  sm.fns.push(tys.FnInfo{ret=tys.T_U64 fallible=true})
@@ -115,9 +116,59 @@ qqmv_4=qqme_1;
 goto qqmb_2;
 "))
 
-_declines(sm *tys.Sema,body const *ir.Mir,table const *signatures.Signatures) uses alloc mem:
- use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+test "MirV2 C11 checks view metadata and debug frames before changing the caller":
+ use table=signatures.new(1)
+ table.define(0,[],types.U64,fallible=true)
+ use body=ir.Mir{result=types.U64 fallible=true}
+ entry=body.start([])
+ value=body.add(ir.Inst{op=ir.LIT ty=types.U64 x=7})
+ body.finish(entry,ir.Term{kind=ir.RET =value})
+ assert(verify.check_body(&body,&table,0)==none)
+ _declines(none,&body,&table,debug=true)
+ use sm=tys.Sema{}
+ sm.fns.push(tys.FnInfo{recv=0})
+ _declines(&sm,&body,&table,debug=true)
+ assert(table.define_borrows(0,[types.U8 as uint],[signatures.VIEW_SHARED],types.U64,fallible=true))
+ assert(verify.check_body(&body,&table,0)==none)
+ _declines(none,&body,&table)
+ sm.fns[0].par_n=1
+ _declines(&sm,&body,&table)
+ sm.fparams.push(tys.FnParam{ty=tys.T_STR})
+ _declines(&sm,&body,&table)
+
+test "MirV2 C11 can use a cached range type in a standalone caller":
+ use table=signatures.new(2)
+ assert(table.define_borrows(0,[types.U64 as uint],[signatures.VIEW_SHARED],types.U64,fallible=true))
+ assert(table.define_borrows(1,[types.U64 as uint],[signatures.VIEW_SHARED],types.U64))
+ use body=ir.Mir{result=types.U64 fallible=true}
+ entry=body.start([])
+ loc=ir.SourceLoc{line=1 col=1}
+ src=body.view(ir.VIEW_ARG,ir.View{formal=true read_only=true element=types.U64})
+ lo=body.add(ir.Inst{op=ir.LIT ty=types.U64})
+ hi=body.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=src})
+ part=body.view(ir.VIEW_RANGE,ir.View{formal=true read_only=true element=types.U64 base=src =lo =hi},loc)
+ value=body.call(1,types.U64,[part],loc,borrow_order=[0])
+ body.finish(entry,ir.Term{kind=ir.RET =value})
+ assert(verify.check_body(&body,&table,0)==none)
+ use sm=tys.Sema{}
+ ty=tys.T_BYTES+1
+ for i in 0..ty: sm.tys.push(tys.Ty{})
+ sm.tys.push(tys.Ty{kind=tys.K_SLICE a=tys.T_U64 flag=true})
+ sm.fparams.push(tys.FnParam{=ty})
+ sm.fns.push(tys.FnInfo{par_n=1})
+ sm.fns.push(tys.FnInfo{par_n=1})
+ _declines(&sm,&body,&table)
+ use g=cgen.CGen{sm=&sm out=str.buf_new() eb=str.buf_new()}
+ for i in 0..ty: g.ctys.push("")
+ g.ctys.push("cached_slice")
+ assert(mirv2_c11.emit(&g,&body,&table,0,1,fallible_type=tys.T_U64))
+ assert(str.contains(g.out.as_str(),"qqf_1((cached_slice){"))
+
+_declines(sm ?*tys.Sema,body const *ir.Mir,table const *signatures.Signatures,debug bool=false) uses alloc mem:
+ use g=cgen.CGen{=debug out=str.buf_new() eb=str.buf_new()}
+ if source=sm: g.sm=source
  g.out.push("header")
  g.eb.push("buffer")
  assert(!mirv2_c11.emit(&g,body,table,0,1,fallible_type=tys.T_U64))
  assert(g.out.as_str()=="header"&&g.eb.as_str()=="buffer")
+ assert(!g.need_trap&&!g.need_stdio&&!g.usage.builtins[tys.BI_TRAP])

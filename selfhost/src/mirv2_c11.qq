@@ -13,8 +13,9 @@ import mirv2_c11_ops: scalar,decl,name,literal,arithmetic,compare,divide,shift,c
 
 pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files uint,
  layouts ?const *Storage=none,fallible_type ?uint=none) bool uses alloc mem:
+ if g.debug&&!_debug_frame(g,fid): return false
  if !_return_abi(m,fallible_type): return false
- if verify.check_body(m,table,fid,layouts)!=none||!_supported_body(g.sm,m,table,fid,files): return false
+ if verify.check_body(m,table,fid,layouts)!=none||!_supported_body(g,m,table,fid,files): return false
  use empty=Storage{}
  local_types=if available=layouts: available else: &empty
  use required=Vec<bool>{}
@@ -36,6 +37,18 @@ _return_type_matches(result,ty uint) bool:
  if result==types.VOID: return ty==tys.T_VOID
  mirv2_bridge_expr.scalar(ty)==result
 
+// Standalone scalar bodies can use a signature without source declarations.
+_function(sm const *tys.Sema,fid uint) bool: (sm as uint)!=0&&fid<sm.fns.len
+
+_debug_frame(g const *CGen,fid uint) bool:
+ sm const *tys.Sema=g.sm
+ if !_function(sm,fid): return false
+ f=sm.fns[fid]
+ if f.file<g.debug_paths.len&&((sm.ctx as uint)==0||f.file>=sm.ctx.files.len): return false
+ if f.is_test||f.recv==ast.NO: return true
+ if f.recv>=tys.RECV_ENUM: return f.recv-tys.RECV_ENUM < sm.enums.len
+ f.recv < sm.structs.len
+
 _abi(sm const *tys.Sema,table const *signatures.Signatures,fid uint) bool:
  if fid>=table.entries.len: return false
  sig=table.entries[fid]
@@ -44,30 +57,43 @@ _abi(sm const *tys.Sema,table const *signatures.Signatures,fid uint) bool:
   if scalar(table.param_types[i]).len==0: return false
   mode=table.param_modes[i]
   if mode in BY_VALUE,SHARED: continue
-  if mode!=VIEW_SHARED||fid>=sm.fns.len: return false
+  if mode!=VIEW_SHARED||!_function(sm,fid): return false
   f=sm.fns[fid]
-  if f.par_n!=sig.params.count: return false
+  if f.par_n!=sig.params.count||f.par_s>sm.fparams.len||f.par_n>sm.fparams.len-f.par_s: return false
   ty=sm.fparams[f.par_s+(i-sig.params.first)].ty
-  if ty!=tys.T_STR&&!sm.is_const_slice(ty): return false
+  if ty>=sm.tys.len||(ty!=tys.T_STR&&!sm.is_const_slice(ty)): return false
   if mirv2_bridge_expr.scalar(sm.elem_ty(ty))!=table.param_types[i]: return false
  true
 
 _invoke_abi(sm const *tys.Sema,table const *signatures.Signatures,callee uint) bool:
- if callee>=sm.fns.len||!_abi(sm,table,callee): return false
+ if !_function(sm,callee)||!_abi(sm,table,callee): return false
  f=sm.fns[callee]
  f.fallible&&_return_type_matches(table.entries[callee].result,f.ret)
 
+// A range argument needs a C compound literal. An uncached non-byte
+// slice name is allocated from the source pool by cgen.cty.
+_range_types(g const *CGen,m const *ir.Mir,call ir.Call) bool:
+ if (g.sm as uint)==0||(g.sm.ctx as uint)!=0: return true
+ for i in 0..call.args.count:
+  if m.code[m.args[call.args.first+i]].op!=ir.VIEW_RANGE: continue
+  ty=g.sm.fparams[g.sm.fns[call.callee].par_s+i].ty
+  if !g.sm.is_str_like(ty)&&(ty>=g.ctys.len||g.ctys[ty].len==0): return false
+ true
+
 // Replay proves the MIR is valid. This pass checks the emitter's smaller vocabulary.
-_supported_body(sm const *tys.Sema,m const *ir.Mir,table const *signatures.Signatures,fid,files uint) bool:
+_supported_body(g const *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files uint) bool:
+ sm const *tys.Sema=g.sm
  if !_abi(sm,table,fid): return false
  for v in m.code:
   if v.ty!=types.VOID&&scalar(v.ty).len==0: return false
   if !_location(v.loc,files)||!_supported_inst(sm,m,table,v): return false
+  if v.op==ir.CALL&&!_range_types(g,m,m.calls[v.x]): return false
  for b in m.blocks:
   t=b.term
   if !_location(t.loc,files): return false
   if t.kind==ir.INVOKE:
-   if t.result_slot!=none||!_invoke_abi(sm,table,m.calls[t.value].callee): return false
+   call=m.calls[t.value]
+   if t.result_slot!=none||!_invoke_abi(sm,table,call.callee)||!_range_types(g,m,call): return false
   elif !(t.kind in ir.RET,ir.RET_ERROR,ir.JUMP,ir.TRAP,ir.BRANCH,ir.SWITCH): return false
  true
 
