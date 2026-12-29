@@ -1,0 +1,157 @@
+/// Scaled register addresses for AArch64 loads and stores.
+import a64_gen.*
+import a64_reg.*
+import ast.*
+import tys.*
+
+enum _Mode: pinned,simple,pair,offset,scalar
+pkg struct Plan: id uint,mode _Mode,reg,addend uint
+
+// Only 64-bit addition can move into the address without changing the wrap width.
+_sum(g *AGen,id uint) ?Plan:
+ sm=g.sm
+ idx=sm.ctx.exprs[id].b
+ e=sm.ctx.exprs[idx]
+ if e.kind!=EK_BINARY||e.a!=BO_ADD: return none
+ t=sm.tys[sm.einfo[idx].ty]
+ if t.kind!=K_INT||t.a!=64: return none
+ lhs=pinned_read(g,e.b)
+ rhs=pinned_read(g,e.c)
+ if lhs!=0&&rhs!=0: return Plan{id,.pair,lhs,rhs}
+ if lhs==0&&rhs==0: return none
+ k=small_imm(sm,if lhs!=0: e.c else: e.b)
+ if k>0xfff: return none
+ Plan{id,.offset,if lhs!=0: lhs else: rhs,k}
+
+// Select every operand before emitting the first instruction of an assignment.
+pkg plan(g *AGen,id uint) ?Plan uses mem:
+ sm=g.sm
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_INDEX||e.flag||a64_chk.idx_needs_chk(g,id,e): return none
+ bt=sm.einfo[e.a].ty
+ bk=sm.tys[bt].kind
+ if bk==K_PTR:
+  if !can_simple(sm,e.a,bt): return none
+ else:
+  if !(bk in K_ARRAY,K_SLICE,K_STR,K_BYTES)&&sm.vec_buf_elem(bt)==NO: return none
+  if sm.ctx.exprs[e.a].kind!=EK_IDENT||sm.einfo[e.a].rk!=RK_LOCAL: return none
+ r=pinned_read(g,e.b)
+ if r!=0: return Plan{id,.pinned,r,0}
+ if can_simple(sm,e.b,sm.einfo[e.b].ty): return Plan{id,.simple,0,0}
+ _sum(g,id)
+
+_frame_offset(off,k,width uint) ?uint:
+ if width==0||k>0xffffffffffffffff/width: return none
+ extra=k*width
+ if off>0xffffffffffffffff-extra: return none
+ next=off+extra
+ if a64_asm.encode_add_sub_imm(next)==NO: return none
+ next
+
+_base(g *AGen,id,tmp uint) uint uses alloc mem:
+ sm=g.sm
+ ei=sm.einfo[id]
+ if sm.tys[ei.ty].kind==K_PTR:
+  r=pinned_read(g,id)
+  if r==0 {_=try_emit_simple(g,id,tmp);r=tmp}
+  if sm.vec_buf_elem(ei.ty)==NO: return r
+  g.a.ldr_uoff(tmp,r,8,0)
+ elif is_sp_param(g,ei.r1):
+  ptr=g.sp_ptr[ei.r1]
+  if g.loc_reg[ptr]!=0: return g.loc_reg[ptr]
+  ld64_fp(g,tmp,g.loc_off[ptr])
+ elif is_ptr_param(g,ei.r1):
+  ld_loc(g,tmp,g.sp_ptr[ei.r1],T_U64)
+  g.a.ldr_uoff(tmp,tmp,8,0)
+ else: ld64_fp(g,tmp,g.loc_off[ei.r1])
+ tmp
+
+pkg emit(g *AGen,p Plan,btmp,itmp uint) a64_opt.IdxRef uses alloc mem:
+ sm=g.sm
+ e=sm.ctx.exprs[p.id]
+ base=sm.einfo[e.a]
+ br=btmp
+ if sm.tys[base.ty].kind==K_ARRAY:
+  off=g.loc_off[base.r1]
+  if p.mode==.offset:
+   if folded=_frame_offset(off,p.addend,sm.ty_size(sm.einfo[p.id].ty)):
+    off=folded
+    p.mode=.pinned
+  fp_addr(g,btmp,off)
+ else: br=_base(g,e.a,btmp)
+ ir=itmp
+ if p.mode==.pinned: ir=p.reg
+ elif p.mode==.simple: _=try_emit_simple(g,e.b,itmp)
+ elif p.mode==.pair: g.a.add(itmp,p.reg,p.addend)
+ else: g.a.add_imm(itmp,p.reg,p.addend)
+ a64_opt.IdxRef{ok=true br=br ir=ir}
+
+// A load can also evaluate a call-free index in X0 before materializing the array base.
+pkg load_addr(g *AGen,id,sz uint) a64_opt.IdxRef uses alloc mem:
+ if p=plan(g,id): return emit(g,p,14,15)
+ sm=g.sm
+ e=sm.ctx.exprs[id]
+ base=sm.einfo[e.a]
+ if a64_chk.idx_needs_chk(g,id,e)||sm.vec_buf_elem(base.ty)!=NO: return a64_opt.IdxRef{}
+ if !a64_opt.is_call_free(sm,g.cur_fn,e.b): return a64_opt.IdxRef{}
+ t=sm.tys[base.ty]
+ if t.kind==K_PTR:
+  br=pinned_of(g,e.a)
+  if br==0: return a64_opt.IdxRef{}
+  a64_expr.emit_val(g,e.b,0)
+  return a64_opt.IdxRef{ok=true br=br ir=0}
+ if t.kind!=K_ARRAY||sm.ctx.exprs[e.a].kind!=EK_IDENT||!(base.rk in RK_LOCAL,RK_CONST_ARR):
+  return a64_opt.IdxRef{}
+ off=0
+ ir=pinned_read(g,e.b)
+ if ir==0&&base.rk==RK_CONST_ARR:
+  if sum=_sum(g,id):
+   if sum.mode==.offset&&sum.addend<t.b:
+    ir=sum.reg
+    off=sum.addend*sz
+ if ir==0: a64_expr.emit_val(g,e.b,0)
+ if base.rk==RK_LOCAL: fp_addr(g,14,g.loc_off[base.r1])
+ else: a64_rt.emit_ro_addr(&g.a,14,g.ca_off[base.r1]+off)
+ a64_opt.IdxRef{ok=true br=14 ir=ir}
+
+pkg simple_value(g *AGen,id,ty uint) bool:
+ can_simple(g.sm,id,ty)||(pinned_of(g,id)!=0&&g.sm.einfo[id].ty==ty)
+
+// Leave X0 live when it holds a computed pointer index.
+pkg value_reg(g *AGen,id,tmp uint) uint uses alloc:
+ pr=pinned_of(g,id)
+ if pr!=0: return pr
+ k=small_imm(g.sm,id)
+ if k==0: return 31
+ if k<=0xfff:
+  g.a.movz(17,k,0)
+  return 17
+ _=try_emit_simple(g,id,tmp)
+ tmp
+
+_fp_operand(g *AGen,id uint) ?Plan uses mem:
+ pr=pinned_of(g,id)
+ if pr!=0: return Plan{id,.scalar,pr,0}
+ plan(g,id)
+
+_load_fp(g *AGen,p Plan,fd,btmp,itmp uint,dbl bool) uses alloc mem:
+ if p.mode==.scalar: g.a.fmov_to(dbl,fd,p.reg)
+ else:
+  r=emit(g,p,btmp,itmp)
+  g.a.ldr_fp_reg(dbl,fd,r.br,r.ir)
+
+pkg try_accumulate(g *AGen,st Stmt,tt uint,dbl bool) bool uses alloc mem:
+ sm=g.sm
+ mul=sm.ctx.exprs[st.c]
+ if mul.kind!=EK_BINARY||mul.a!=BO_MUL||sm.einfo[mul.b].ty!=tt||sm.einfo[mul.c].ty!=tt: return false
+ dst=plan(g,st.a) else return false
+ lhs=_fp_operand(g,mul.b) else return false
+ rhs=_fp_operand(g,mul.c) else return false
+ r=emit(g,dst,10,14)
+ g.a.ldr_fp_reg(dbl,0,r.br,r.ir)
+ _load_fp(g,lhs,1,11,15,dbl)
+ _load_fp(g,rhs,2,12,13,dbl)
+ g.a.fmul(dbl,1,1,2)
+ g.a.fadd(dbl,0,0,1)
+ g.a.str_fp_reg(dbl,0,r.br,r.ir)
+ true
