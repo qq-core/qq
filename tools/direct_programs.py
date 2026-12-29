@@ -10,7 +10,7 @@ import test_fs_range_lock as ranges
 import test_fs_file_lock as locks
 import test_signal_linux as signals
 import test_numeric_runtime_edges as numeric
-from direct_host import canonical_target, require_output
+from direct_host import MissingDependency, canonical_target, require_output
 
 DARWIN_UDP = Path("tests/qq/net_udp_darwin_abi.qq")
 
@@ -45,10 +45,13 @@ def exercise(source, target, command, folder):
     if source == DARWIN_UDP:
         # This ABI probe needs scripted libSystem results, even on a Darwin host.
         try:
-            from unicorn import UcError
-            from test_a64_darwin_udp import emulate
-        except ImportError as error:
-            raise RuntimeError(f"Darwin UDP emulation needs Unicorn: {error}") from error
+            from unicorn import UC_ARCH_ARM64, UcError, uc_arch_supported
+        except (ImportError, OSError) as error:
+            raise MissingDependency(f"Darwin UDP emulation needs Unicorn: {error}", name="unicorn") from error
+        if not uc_arch_supported(UC_ARCH_ARM64):
+            raise MissingDependency("Darwin UDP emulation needs Unicorn with ARM64 support", name="unicorn")
+        from test_a64_darwin_udp import emulate
+
         try:
             return emulate(Path(command[-1]).read_bytes())
         except (UcError, struct.error) as error:

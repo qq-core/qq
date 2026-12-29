@@ -21,7 +21,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
 
-from direct_host import direct_runner, verified_artifact, wine_drive
+from direct_host import MissingDependency, direct_runner, verified_artifact, wine_drive
 import safety_matrix as matrix
 if __package__:
     from .direct_apps import APPS, for_target
@@ -230,6 +230,9 @@ def run_binary(report, target, family, source, oracle, child, *, emulated=False)
         try:
             with runtime_temp(drive, folder):
                 oracle([*runner, binary], folder)
+        except MissingDependency as e:
+            report.block(target, runs, source, "missing dependency")
+            report.record(target, "execution", e.name, "missing dependency", str(e))
         except (AssertionError, HTTPException, OSError, KeyError, TypeError, ValueError, RuntimeError,
                 subprocess.SubprocessError, zlib.error) as e:
             cluster = classify(e, "output/" + Path(source).stem)

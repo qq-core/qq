@@ -14,6 +14,10 @@ import tempfile
 SOURCE_FACTS = ("source_sha256", "bounds_proved", "bounds_retained", "reachable_trust_count", "reachable_extern_count")
 
 
+class MissingDependency(ImportError):
+    """An optional host dependency is unavailable before a program can run."""
+
+
 def direct_runner(target: str, root: Path, *, test_driver: bool = False) -> tuple[str, ...] | None:
     """Return an optional command prefix, with an empty tuple for native runs."""
     system = platform.system()

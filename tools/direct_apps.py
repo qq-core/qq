@@ -10,6 +10,7 @@ from apps.gzip.test_cli import decode_single_member
 from apps.hash import fixtures as hashes
 from apps.http.check import contract
 from apps.rg import fixtures as search
+from direct_host import MissingDependency
 
 
 def _run(command, folder, *args, status=0, stderr=b"", quiet=False):
@@ -184,7 +185,7 @@ def _data(command, folder):
     except ModuleNotFoundError as e:
         if e.name != "tomllib":
             raise
-        raise RuntimeError("data controls require tomllib (Python 3.11 or later)") from e
+        raise MissingDependency("data controls require tomllib (Python 3.11 or later)", name=e.name) from e
 
     for fixture, expected in data.controls(folder / "controls"):
         actual = _run(command, fixture, "keyed", *data.INPUTS, status=int(expected is None))

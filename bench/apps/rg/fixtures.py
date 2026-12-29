@@ -8,8 +8,6 @@ from pathlib import Path
 from stat import S_ISREG
 from urllib.request import urlopen
 
-from apps.flagship import digest
-
 ARCHIVE = "linux-6.12.tar.xz"
 URL = "https://cdn.kernel.org/pub/linux/kernel/v6.x/" + ARCHIVE
 SHA256 = "b1a2562be56e42afb3f8489d4c2a7ac472ac23098f1ef1c1e40da601f54625eb"
@@ -45,6 +43,8 @@ def included(path):
 
 
 def extract(work, archive):
+    from apps.flagship import digest
+
     if not archive:
         archive = work / ARCHIVE
         with urlopen(URL, timeout=120) as response, archive.open("xb") as f:

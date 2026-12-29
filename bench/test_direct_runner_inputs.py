@@ -5,7 +5,7 @@ from argparse import ArgumentParser, Namespace
 import json
 import os
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, run
 import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -32,7 +32,8 @@ def platform_inputs(qq):
     args = Namespace(bin=qq.resolve(), target=["x86_64-linux", "aarch64"], std=tracker.ROOT / "std",
                      wine=None, suite=["tests"], dev=False, filter=[fixture.name])
     call = Mock(side_effect=AssertionError("bad packet"))
-    modules = {"unicorn": Namespace(UcError=RuntimeError), "test_a64_darwin_udp": Namespace(emulate=call)}
+    emulator = Namespace(UcError=RuntimeError, UC_ARCH_ARM64=2, uc_arch_supported=lambda arch: True)
+    modules = {"unicorn": emulator, "test_a64_darwin_udp": Namespace(emulate=call)}
     with patch.object(tracker, "direct_runner", return_value=None), patch.dict(sys.modules, modules):
         result = tracker.analyze(args)
     counts = {"x86_64-linux/other platform builds": {"total": 1, "passed": 1},
@@ -43,6 +44,35 @@ def platform_inputs(qq):
             or not call.call_args.args[0].startswith(b"\xcf\xfa\xed\xfe")
             or result["build_only"] != {"x86_64-linux": [fixture.as_posix()]}):
         raise AssertionError(result)
+
+    # Missing ARM64 support blocks the probe even on a host with a native runner.
+    args.target = ["aarch64"]
+    emulator.uc_arch_supported = lambda arch: False
+    blocked = [{"name": fixture.as_posix(), "reason": "missing dependency"}]
+    for available in (None, emulator):
+        modules["unicorn"] = available
+        with patch.object(tracker, "direct_runner", return_value=()), patch.dict(sys.modules, modules):
+            result = tracker.analyze(args)
+        if (result["blocked"] != {"aarch64/test program emulations": blocked} or call.call_count != 1
+                or result["clusters"] != {"missing dependency": 1} or result["gaps"][0]["name"] != "unicorn"
+                or result["counts"] != {"aarch64/test program builds": {"total": 1, "passed": 1},
+                                        "aarch64/execution": {"total": 1, "passed": 0}}):
+            raise AssertionError(result)
+
+    # Start a fresh interpreter so an earlier import cannot hide an eager tomllib dependency.
+    target = native_target()
+    if tracker.direct_runner(target, tracker.ROOT) is not None:
+        program = ("import sys\nsys.modules['tomllib'] = None\n"
+                   "from tools.direct_burndown import main\nsys.exit(main())")
+        p = run([sys.executable, "-B", "-c", program, "--bin", qq.resolve(), "-t", target,
+                 "--suite", "apps", "-k", "data", "--json"], cwd=tracker.ROOT, capture_output=True, timeout=210)
+        if p.returncode != 1 or p.stderr:
+            raise AssertionError(p)
+        result = json.loads(p.stdout)
+        blocked = [{"name": "bench/apps/data/data.qq", "reason": "missing dependency"}]
+        if (result["blocked"] != {target + "/app runs": blocked} or result["clusters"] != {"missing dependency": 1}
+                or result["gaps"][0]["name"] != "tomllib"):
+            raise AssertionError(result)
 
 
 def signal_inputs(root, qq):
