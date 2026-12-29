@@ -28,7 +28,7 @@ struct Walk:
  fn_live, glob_live, ca_live *Vec<bool>
  wl *Vec<uint>
  for_impact, watch_calls, indirect, scoped bool
- skip_invariants bool
+ skip_invariants,runtime bool
  limit, current uint
  callbacks, refs ?*Vec<uint>
  usage ?*Usage
@@ -170,10 +170,10 @@ _walk_e(w *Walk, id uint) bool:
   if ei.iface_impl != NO && ei.iface_impl < sm.iimpls.len:
    ii = sm.iimpls[ei.iface_impl]
    for k..ii.fids_n: _mark_fn(w, sm.tids[ii.fids_s + k])
+  // Layout queries and reflection evaluate no operands. Source dependency walks still need them.
+  if (rk in RK_CONST,RK_CONST_STR)&&(w.runtime||w.expr_ids!=none): return false
  if k <= EK_DOTIDENT: return false
  if ids=w.expr_ids:
-  // Layout queries and reflection can have operands that never execute.
-  if id<sm.einfo.len&&(sm.einfo[id].rk in RK_CONST,RK_CONST_STR): return false
   if k in EK_TRY,EK_CATCH,EK_IF,EK_MATCH,EK_COALESCE,EK_CHAINED,EK_IN: ids.push(id)
   elif k==EK_BINARY&&(ex.a in BO_LAND,BO_LOR): ids.push(id)
   elif sm.lam_map.has(id): ids.push(id)
@@ -238,6 +238,7 @@ _run_walk(sm *Sema, entry uint, is_test bool, fl, gl, cl *Vec<bool>,
  ctx = sm.ctx; nf = sm.fns.len; ng = sm.globals.len
  use wl = vec.with_cap<uint>(if nf < 32: 32 else: (nf >> 2) + 8)
  w = Walk{=sm fn_live=fl glob_live=gl ca_live=cl wl=&wl =callbacks =refs =usage =lint_paths}
+ w.runtime=!include_tests&&refs==none&&!lint_paths
  if is_test { for fid..nf { if sm.fns[fid].is_test: _mark_fn(&w, fid) } }
  elif entry != NO: _mark_fn(&w, entry)
  else:

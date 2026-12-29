@@ -27,7 +27,15 @@ __attribute__((constructor)) static void init(void) {
 STATIC = """\
 extern never_reached() i32
 unused() i32 uses mem: never_reached()
-main() int: 0
+struct Row: items i32[2]
+mut calls uint=0
+produce() Row uses state:
+ calls++
+ Row{}
+main() int uses mem state:
+ if sizeof(unused())!=4: return 1
+ if produce().items.len!=2: return 2
+ if calls==1: 0 else: 3
 """
 HASH_CARRY = """\
 extern hxxyiciz() i32
