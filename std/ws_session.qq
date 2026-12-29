@@ -192,8 +192,7 @@ Session._complete(header const []byte,body str.Buf) ?Event!WsErr|rand uses alloc
 // The header and the aggregate length have already been validated.
 Session._fragment(src const []byte,end uint) ?Event!badtext uses alloc:
  pos=_offset;_offset=0
- let pair=_parts.push_wire_fragment(src[..end],pos)? else: return none
- op,body=pair
+ let op,body=_parts.push_wire_fragment(src[..end],pos)? else: return none
  Event{opcode=op payload=body}
 
 // After the header is complete, _used counts buffered bytes of a split data fragment.
@@ -204,8 +203,7 @@ Session._split_fragment(src const []byte) (uint,?Event)!badtext uses alloc:
  if take<need {_used+=take;return (take,none)}
  pos=_offset;_offset=0;_used=0
  header=_prefix
- let pair=_parts.finish_wire_fragment(header,pos,_size)? else: return (take,none)
- op,body=pair
+ let op,body=_parts.finish_wire_fragment(header,pos,_size)? else: return (take,none)
  (take,Event{opcode=op payload=body})
 
 Session._step(src const []byte) (uint,?Event)!WsErr|rand uses alloc io:
