@@ -17,33 +17,52 @@ align(x,a): align_up(x,a)
 // The period of w (1, 2, 4 or 8 bytes) divides nb, so overlapping tail stores stay in phase.
 pkg fill_pattern64(dst *byte,nb,w uint) uses mem:
  if nb>=32:
-  if w==0&&nb>=64 { memzero(dst,nb); return }
-  ww uint[4]=[w,w,w,w]; i=0
-  while nb-i>=64 { memcpy(dst+i,ww.ptr,32); memcpy(dst+i+32,ww.ptr,32); i+=64 }
+  if w==0&&nb>=64 {memzero(dst,nb);return}
+  ww uint[4]=[w,w,w,w];i=0
+  while nb-i>=64 {memcpy(dst+i,ww.ptr,32);memcpy(dst+i+32,ww.ptr,32);i+=64}
   if nb-i>32: memcpy(dst+i,ww.ptr,32)
-  memcpy(dst+(nb-32),ww.ptr,32); return
- if nb>=16 { ww uint[2]=[w,w]; memcpy(dst,ww.ptr,16); memcpy(dst+(nb-16),ww.ptr,16); return }
- if nb>=8 { memcpy(dst,&w,8); memcpy(dst+(nb-8),&w,8); return }
- if nb>=4 { memcpy(dst,&w,4); memcpy(dst+(nb-4),&w,4); return }
- if nb>=2 { memcpy(dst,&w,2); memcpy(dst+(nb-2),&w,2); return }
+  memcpy(dst+(nb-32),ww.ptr,32);return
+ if nb>=16:
+  ww uint[2]=[w,w]
+  memcpy(dst,ww.ptr,16)
+  memcpy(dst+(nb-16),ww.ptr,16)
+  return
+ if nb>=8 {memcpy(dst,&w,8);memcpy(dst+(nb-8),&w,8);return}
+ if nb>=4 {memcpy(dst,&w,4);memcpy(dst+(nb-4),&w,4);return}
+ if nb>=2 {memcpy(dst,&w,2);memcpy(dst+(nb-2),&w,2);return}
  if nb>0: dst[0]=w as byte
 
 // dst is disjoint from s and has room for nb bytes, a positive multiple of s.len.
 pkg repeat_into(dst *byte,s str,nb uint) uses mem:
  width=s.len
- if width==nb { memcpy(dst,s.ptr,nb); return }
- if width==2 { w half=0; memcpy(&w as *byte,s.ptr,2); fill_pattern64(dst,nb,(w as uint)*0x0001_0001_0001_0001); return }
- if width==4 { w word=0; memcpy(&w as *byte,s.ptr,4); fill_pattern64(dst,nb,(w as uint)*0x1_0000_0001); return }
- if width==8 { w uint=0; memcpy(&w as *byte,s.ptr,8); fill_pattern64(dst,nb,w); return }
+ if width==nb {memcpy(dst,s.ptr,nb);return}
+ if width==2:
+  w half=0
+  memcpy(&w as *byte,s.ptr,2)
+  fill_pattern64(dst,nb,(w as uint)*0x0001_0001_0001_0001)
+  return
+ if width==4:
+  w word=0
+  memcpy(&w as *byte,s.ptr,4)
+  fill_pattern64(dst,nb,(w as uint)*0x1_0000_0001)
+  return
+ if width==8:
+  w uint=0
+  memcpy(&w as *byte,s.ptr,8)
+  fill_pattern64(dst,nb,w)
+  return
  if width==16:
-  pat uint[4]; memcpy(pat.ptr,s.ptr,16); memcpy(pat.ptr+16,s.ptr,16); i=0
-  while nb-i>=32 { memcpy(dst+i,pat.ptr,32); i+=32 }
+  pat uint[4]
+  memcpy(pat.ptr,s.ptr,16)
+  memcpy(pat.ptr+16,s.ptr,16)
+  i=0
+  while nb-i>=32 {memcpy(dst+i,pat.ptr,32);i+=32}
   if i<nb: memcpy(dst+i,pat.ptr,16)
   return
  // Each copy reads only the initialized prefix.
  memcpy(dst,s.ptr,width)
- i=width; half=nb>>1
- while i<=half { copy_within(dst[..nb],i,0,i); i+=i }
+ i=width;half=nb>>1
+ while i<=half {copy_within(dst[..nb],i,0,i);i+=i}
  if i<nb: copy_within(dst[..nb],i,0,nb-i)
 
 // Every leaf must hold its own value. A borrowed view would need to retain its source.
@@ -74,8 +93,10 @@ cmp(a const *byte,b const *byte,n) int uses mem:
  if a==b||n==0: return 0
  i=0
  while n-i>=8:
-  va=(a[i] as uint)|((a[i+1] as uint)<<8)|((a[i+2] as uint)<<16)|((a[i+3] as uint)<<24)|((a[i+4] as uint)<<32)|((a[i+5] as uint)<<40)|((a[i+6] as uint)<<48)|((a[i+7] as uint)<<56)
-  vb=(b[i] as uint)|((b[i+1] as uint)<<8)|((b[i+2] as uint)<<16)|((b[i+3] as uint)<<24)|((b[i+4] as uint)<<32)|((b[i+5] as uint)<<40)|((b[i+6] as uint)<<48)|((b[i+7] as uint)<<56)
+  va=((a[i] as uint)|((a[i+1] as uint)<<8)|((a[i+2] as uint)<<16)|((a[i+3] as uint)<<24)|
+   ((a[i+4] as uint)<<32)|((a[i+5] as uint)<<40)|((a[i+6] as uint)<<48)|((a[i+7] as uint)<<56))
+  vb=((b[i] as uint)|((b[i+1] as uint)<<8)|((b[i+2] as uint)<<16)|((b[i+3] as uint)<<24)|
+   ((b[i+4] as uint)<<32)|((b[i+5] as uint)<<40)|((b[i+6] as uint)<<48)|((b[i+7] as uint)<<56))
   if va!=vb: return if bswap64(va)<bswap64(vb): -1 else: 1
   i+=8
  while i<n:
@@ -83,40 +104,44 @@ cmp(a const *byte,b const *byte,n) int uses mem:
   i++
  0
 
-struct Arena: base *byte, cap,used uint
+struct Arena: base *byte,cap,used uint
 
 /// Create an empty arena with a fixed capacity of `cap` bytes. Zero capacity allocates nothing.
 arena_new(cap) Arena uses alloc: Arena{=cap base=raw.storage<byte>(cap)}
 
 /// Reserve `size` bytes at power-of-two alignment `align`. Return null on invalid alignment or insufficient space.
-/// The returned pointer is valid only while this arena remains open and before `reset` or `close`. The caller must keep that lifetime proof and declare `uses mem`.
+/// The caller declares `uses mem` and keeps the arena open without resetting it while the pointer is in use.
 Arena.push(size,align) *byte uses mem:
  b=base as uint
  if b==0||align==0||(align&(align-1))!=0||used>_UMAX-b: return 0 as *byte
- cur=b+used; off_addr=align_up(cur,align)
+ cur=b+used;off_addr=align_up(cur,align)
  if off_addr<cur: return 0 as *byte
  new_used=off_addr-b
  if size>cap||new_used>cap-size: return 0 as *byte
- used=new_used+size; off_addr as *byte
+ used=new_used+size;off_addr as *byte
 
 /// Copy `s` into the arena and borrow it until reset or close. Return `none` if it does not fit.
 Arena.dup(s str) ?str uses alloc:
  if s.len==0: return ""
  b=base as uint
  if b==0||used>_UMAX-b||s.len>cap||used>cap-s.len: return none
- trust arena { off=used; memcpy((b+off) as *byte,s.ptr,s.len); used=off+s.len; base[off..used] as str }
+ trust arena:
+  off=used
+  memcpy((b+off) as *byte,s.ptr,s.len)
+  used=off+s.len
+  base[off..used] as str
 
 /// Invalidate all arena allocations and reuse the storage from the beginning.
 Arena.reset(): used=0
 /// Free the arena storage and invalidate all pointers and views into it.
-Arena.close() uses alloc { if (base as uint)!=0 { raw.dispose(&base); cap=0; used=0 } }
+Arena.close() uses alloc {if (base as uint)!=0 {raw.dispose(&base);cap=0;used=0}}
 
 /// Uninitialized or manually managed storage for `T` with identical size and alignment.
 /// Does not run `T.close()` on scope exit. Inherits `Send`/`Sync` and move-only rules from `T`.
 struct Uninit<T>: _val T
 
 /// Return uninitialized storage for `T`. Reading before `write` is UB (traps `TRAP_UNINIT` in `interp`).
-uninit<T>() Uninit<T> { u Uninit<T>; u }
+uninit<T>() Uninit<T> {u Uninit<T>;u}
 
 /// Wrap an initialized `v` without running `T.close()` when the wrapper leaves scope.
 init<T>(v T) Uninit<T>: Uninit<T>{_val=v}
@@ -134,7 +159,7 @@ pkg Uninit<T>.take_live() T:
   T.kind=="slice"||T.kind=="str"||T.kind=="bytes"||T.kind=="fn"): return _take_live_owned()
  _val
 
-pkg Uninit<T>._take_live_owned() T: trust { load(&_val) }
+pkg Uninit<T>._take_live_owned() T: trust {load(&_val)}
 
 /// Drop an initialized `T` in place and leave the slot uninitialized. Requires `uses mem`.
 Uninit<T>.drop_in_place() uses mem: if T.has_close: drop_val(&_val)
@@ -163,36 +188,40 @@ test "overlapping record copies preserve nested fields in both directions":
  assert(a[0].data.tag==11&&a[0].data.value==-4)
 
 test "arena bump, align, overflow, reset, dup, and cmp":
- a=arena_new(1024); p0=a.push(0,8) as uint; p1=a.push(13,8) as uint; p2=a.push(16,8) as uint
+ a=arena_new(1024);p0=a.push(0,8) as uint
+ p1=a.push(13,8) as uint;p2=a.push(16,8) as uint
  assert(p0!=0&&p0==p1&&(p1&7)==0&&p2==p1+16&&a.used==32)
- assert((a.push(8,0) as uint)==0&&(a.push(8,3) as uint)==0&&(a.push(8,6) as uint)==0&&(a.push(8,1<<62) as uint)==0&&(a.push(8,1<<63) as uint)==0)
+ assert((a.push(8,0) as uint)==0&&(a.push(8,3) as uint)==0&&(a.push(8,6) as uint)==0&&
+  (a.push(8,1<<62) as uint)==0&&(a.push(8,1<<63) as uint)==0)
  assert((a.push(_UMAX,8) as uint)==0&&(a.push(1025,8) as uint)==0&&a.used==32)
- a.reset(); assert(a.used==0&&(a.push(16,8) as uint)==p1&&a.used==16)
- pad=arena_new(16); a2=arena_new(1024); p32=a2.push(32,32) as uint; p64=a2.push(64,64) as uint
+ a.reset();assert(a.used==0&&(a.push(16,8) as uint)==p1&&a.used==16)
+ pad=arena_new(16);a2=arena_new(1024)
+ p32=a2.push(32,32) as uint;p64=a2.push(64,64) as uint
  assert(p32!=0&&(p32&31)==0&&p64!=0&&(p64&63)==0)
- buf byte[256]; bu=buf.ptr as uint
+ buf byte[256];bu=buf.ptr as uint
  am=Arena{base=(bu+(if (bu&31)==0: 16 else: 0)) as *byte cap=240}
- m32=am.push(32,32) as uint; m64=am.push(64,64) as uint
- assert(m32!=0&&(m32&31)==0&&m64!=0&&(m64&63)==0); am.base=0 as *byte
- z=arena_new(0); assert((z.push(0,8) as uint)==0&&(z.push(1,8) as uint)==0&&(z.dup("")??"x")=="")
- ad=arena_new(4); s1=ad.dup("hi")??""; s2=ad.dup("yo")??""
+ m32=am.push(32,32) as uint;m64=am.push(64,64) as uint
+ assert(m32!=0&&(m32&31)==0&&m64!=0&&(m64&63)==0);am.base=0 as *byte
+ z=arena_new(0);assert((z.push(0,8) as uint)==0&&(z.push(1,8) as uint)==0&&(z.dup("")??"x")=="")
+ ad=arena_new(4);s1=ad.dup("hi")??"";s2=ad.dup("yo")??""
  assert(s1=="hi"&&s2=="yo"&&ad.used==4&&(ad.dup("")??"x")==""&&(ad.push(0,1) as uint)!=0&&(ad.push(1,1) as uint)==0)
  if _=ad.dup("z"): assert(false)
- ad.reset(); assert((ad.dup("abcd")??"")=="abcd"&&ad.used==4)
- x byte[3]=[0x7f,1,2]; y byte[3]=[0x80,1,2]
+ ad.reset();assert((ad.dup("abcd")??"")=="abcd"&&ad.used==4)
+ x byte[3]=[0x7f,1,2];y byte[3]=[0x80,1,2]
  assert(cmp(x.ptr,x.ptr,3)==0&&cmp(x.ptr,y.ptr,0)==0&&cmp(x.ptr,y.ptr,3)==-1&&cmp(y.ptr,x.ptr,3)==1)
- ca byte[36]; cb byte[36]; for i..36 { b=(i*7+1) as byte; ca[i]=b; cb[i]=b }
+ ca byte[36];cb byte[36]
+ for i..36 {b=(i*7+1) as byte;ca[i]=b;cb[i]=b}
  for ln in [1,7,8,9,15,16,17,24,33]:
   assert(cmp(ca.ptr+1,cb.ptr+1,ln)==0)
   for pos in [0,ln>>1,ln-1]:
-   cb[1+pos]=0xff; ca[1+pos]=0x7f
+   cb[1+pos]=0xff;ca[1+pos]=0x7f
    assert(cmp(ca.ptr+1,cb.ptr+1,ln)==-1&&cmp(cb.ptr+1,ca.ptr+1,ln)==1)
-   b=((1+pos)*7+1) as byte; ca[1+pos]=b; cb[1+pos]=b
+   b=((1+pos)*7+1) as byte;ca[1+pos]=b;cb[1+pos]=b
 
-struct _UProbe: p uint, tag uint
-_UProbe.close() uses mem { if p!=0 { q=p as *uint; *q+=tag } }
+struct _UProbe: p uint,tag uint
+_UProbe.close() uses mem {if p!=0 {q=p as *uint;*q+=tag}}
 struct _UZst:
-struct _UPad: a byte, b uint
+struct _UPad: a byte,b uint
 struct _UBig: xs uint[24]
 
 test "Uninit layout, ownership, ZST, padding, large struct, and reuse":
@@ -202,39 +231,53 @@ test "Uninit layout, ownership, ZST, padding, large struct, and reuse":
  assert(Uninit<_UPad>.size==_UPad.size&&Uninit<_UPad>.align==_UPad.align)
  assert(Uninit<_UBig>.size==192&&Uninit<_UBig>.align==8)
  // Scalar write, pointer views, take, and reuse.
- u=uninit<uint>(); u.write(41)
- trust { assert(*u.as_const_ptr()==41); *u.as_ptr()=42; assert(u.take()==42) }
- u.write(99); assert(trust { u.take() }==99)
- // Owning value: uninit never drops, init suppresses auto-drop, take/drop_in_place manage lifecycle.
- drops=0; dp=(&drops) as uint
+ u=uninit<uint>();u.write(41)
+ trust {assert(*u.as_const_ptr()==41);*u.as_ptr()=42;assert(u.take()==42)}
+ u.write(99);assert(u.take_live()==99)
+ // Manual storage suppresses automatic drops. Check explicit drop and transfer before reuse.
+ drops=0;dp=(&drops) as uint
  empty=uninit<_UProbe>()
  slot=init(_UProbe{p=dp tag=1})
  assert(drops==0)
- trust { slot.drop_in_place() }
+ trust {slot.drop_in_place()}
  assert(drops==1)
  slot.write(_UProbe{p=dp tag=2})
- taken=trust { slot.take() }
+ taken=trust {slot.take()}
  assert(drops==1&&taken.tag==2)
- taken.close(); assert(drops==3)
- // Reuse after take.
+ taken.close();assert(drops==3)
+ // Transfer the owner out, refill the same slot, then retire the owners separately.
  slot.write(_UProbe{p=dp tag=4})
- trust { slot.drop_in_place() }
- assert(drops==7)
+ moved=slot.take_live()
+ slot.write(_UProbe{p=dp tag=8})
+ assert(moved.tag==4&&drops==3)
+ slot.drop_live()
+ assert(drops==11)
+ moved.close()
+ assert(drops==15)
  _=empty
- // Field-by-field initialization of padded struct via as_ptr (padding bytes stay uninit).
+ // Field writes through the pointer leave padding untouched.
  up=uninit<_UPad>()
- trust { p=up.as_ptr(); p.a=7; p.b=0x1234_5678; got=up.take(); assert(got.a==7&&got.b==0x1234_5678) }
+ trust:
+  p=up.as_ptr()
+  p.a=7
+  p.b=0x1234_5678
+  got=up.take()
+  assert(got.a==7&&got.b==0x1234_5678)
  // Large struct & ZST.
  ub=uninit<_UBig>()
- b0=_UBig{}; for i..24: b0.xs[i]=i*3+1
+ b0=_UBig{};for i..24: b0.xs[i]=i*3+1
  ub.write(b0)
- b1=trust { ub.take() }
+ b1=ub.take_live()
  assert(b1.xs[0]==1&&b1.xs[23]==70)
- uz=uninit<_UZst>(); uz.write(_UZst{}); _=trust { uz.take() }; uz.write(_UZst{}); trust { uz.drop_in_place() }
- // Array of Uninit<owning>: initialize subset, drop only initialized slots.
+ uz=uninit<_UZst>()
+ uz.write(_UZst{})
+ _=trust {uz.take()}
+ uz.write(_UZst{})
+ uz.drop_live()
+ // Only the explicitly initialized slots may be dropped.
  arr Uninit<_UProbe>[3]
- arr[0].write(_UProbe{p=dp tag=8})
- arr[2].write(_UProbe{p=dp tag=16})
- assert(drops==7)
- trust { arr[0].drop_in_place(); arr[2].drop_in_place() }
- assert(drops==31)
+ arr[0].write(_UProbe{p=dp tag=16})
+ arr[2].write(_UProbe{p=dp tag=32})
+ assert(drops==15)
+ trust {arr[0].drop_in_place();arr[2].drop_in_place()}
+ assert(drops==63)
