@@ -32,7 +32,7 @@ _header(out *Buf,meta,arch,target,compiler str,counters bool) bool uses alloc:
 
 _build(path,target,exe,meta str,counters bool) int uses io alloc mem sync net state:
  use paths=pool.pool_new()
- fl=main.Flags{target=paths.dup(target) has_tgt=true release=true receipt=paths.dup(meta)}
+ fl=main.Flags{target=paths.dup(target) has_tgt=true release=true verify_out=true receipt=paths.dup(meta)}
  defer: fl.close()
  fl.debug.profile=true
  fl.debug.record=if counters: 2 else: 1

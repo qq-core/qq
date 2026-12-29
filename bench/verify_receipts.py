@@ -68,12 +68,12 @@ def check_receipt_schema(d: dict, art_path: Path, expected_target: str, expected
     if d["artifact_sha256"] != hashlib.sha256(art).hexdigest():
         raise ValueError("receipt artifact digest does not match the file")
 
-def build_probe(qq, root, tmp, env, *, direct=False):
+def build_probe(qq, root, tmp, env, *, direct=False, target="x86_64-linux"):
     source = tmp / "probe.qq"
     source.write_text(PROBE_QQ, encoding="utf-8")
     probe = tmp / "probe"
     # The first source sets the package root for transitive compiler imports.
-    flags = ("-t", "x86_64-linux", "--verify-output") if direct else ("-t", "native", "-O2")
+    flags = ("-t", target, "--verify-output") if direct else ("-t", "native", "-O2")
     subprocess.run([qq, "build", "--release", *flags, "-o", probe,
                     root / "selfhost/src/receipt.qq", source], cwd=root, env=env, check=True, timeout=60)
     return probe

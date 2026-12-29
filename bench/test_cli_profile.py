@@ -13,8 +13,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+from direct_host import unique_fields
 from qq_profile import compare
 from test_profile_compare import capture, direct, elf_capture, events_capture
+from verify_receipts import KEYS, build_probe, check_receipt_schema, replay_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = r'''import std/fs
@@ -40,6 +42,8 @@ drive(k uint) uint uses alloc:
 main() int uses io alloc:
  if os.argc()!=4||os.argv(1)!="--help"||os.argv(2)!=""||os.argv(3)!="two words": return 6
  fs.append_all("runs","x") !_: return 7
+ use image=fs.read_all("/proc/self/exe") !_: return 8
+ fs.write_all("measured.elf",image.as_str()) !_: return 9
  assert(drive(4)>10)
  io.print("same output\n")
  0
@@ -193,6 +197,19 @@ def check(compiler, root):
     if sys.platform != "linux" or platform.machine() not in ("x86_64", "aarch64", "arm64"):
         return
 
+    host = "x86_64-linux" if platform.machine() == "x86_64" else "aarch64-linux"
+    probe = build_probe(compiler, ROOT, root, settings, direct=True, target=host)
+
+    def recorded(path):
+        # The profiler removes its private executable. Replay verification on the child's copy.
+        profile = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+        image = root / "measured.elf"
+        receipt = {key: profile["build"][key] for key in KEYS}
+        check_receipt_schema(receipt, image, host, True)
+        replay_counts(probe, host, image, receipt)
+        image.unlink()
+        return profile
+
     marker, saved = root / "runs", root / "cpu.json"
     args = ["work.qq", "--", "--help", "", "two words"]
     write("work.qq", WORK)
@@ -201,7 +218,7 @@ def check(compiler, root):
     require(not marker.exists() and not saved.exists())
     report = json.loads(run("--json", "--save", "cpu.json", *args).stdout)
     require(marker.read_bytes() == b"x")
-    raw = json.loads(saved.read_bytes())
+    raw = recorded(saved)
     require(raw["method"] == "linux.sigprof" and raw["samples"] == sum(n for _, n in raw["stacks"]))
     run_data = raw["run"]
     require(run_data["stdout_sha256"] == hashlib.sha256(b"same output\n").hexdigest())
@@ -226,7 +243,7 @@ def check(compiler, root):
         data = json.loads(proc.stdout)
         require(data["totals"] == dict(calls=5, alloc_calls=4, realloc_calls=4, requested_bytes=4*(size+89)), data)
         require("inclusive_requested_bytes" not in data)
-        rows = json.loads((root / name).read_bytes())["records"].values()
+        rows = recorded(root / name)["records"].values()
         require(all(not (row["file"] or "").startswith("/") for row in rows))
     require(marker.read_bytes() == b"xxx")
     result("--report", "after", "--folded", "unused", status=1)
@@ -255,7 +272,6 @@ __qq_rt_memmove(n uint) uint:
 main() uses io: print_u(__qq_rt_memmove(8192))
 """
     # Exercise the AArch64 recording wrappers even on an x86 host.
-    host = "x86_64-linux" if platform.machine() == "x86_64" else "aarch64-linux"
     test = ROOT / "selfhost/src/prof_a64_test.qq"
     subprocess.run([compiler, "test", "-t", host, "--release", "--verify-output", "--no-cache", test],
                    cwd=root, env=settings, check=True, timeout=90)
