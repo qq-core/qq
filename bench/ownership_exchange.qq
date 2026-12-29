@@ -108,6 +108,19 @@ _rollback() uses alloc panic:
  mem.swap(&before,&book.entries)
  assert(book.entries[0].as_str()=="before"&&before[0].as_str()=="after")
 
+// A detached buffer remains live when the cell is borrowed again and then moved.
+_cell_owners() uses alloc panic:
+ c=cell.new(str.buf_from("one"))
+ a const *cell.Cell<str.Buf>=&c
+ first=a.replace(str.buf_from("two"))
+ b const *cell.Cell<str.Buf>=&c
+ second=b.replace(str.buf_from("three"))
+ saved=mem.replace(&c,cell.new(str.buf_from("four")))
+ third=cell.into_inner(saved)
+ last=cell.into_inner(c)
+ assert(first.as_str()=="one"&&second.as_str()=="two")
+ assert(third.as_str()=="three"&&last.as_str()=="four")
+
 mut _dropped=0
 struct _Zero:
 _Zero.close() uses state {_dropped++}
@@ -210,6 +223,7 @@ check() uses alloc state panic sync:
  _owners()
  for count in _closed: assert(count==1)
  _rollback()
+ _cell_owners()
  _zero()
  assert(_dropped==3)
  _enums()
