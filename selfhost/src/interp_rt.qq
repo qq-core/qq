@@ -236,7 +236,9 @@ pkg vm_new_with_bitmap(sm *Sema, argv const []str, allow_os bool, init_bitmap Ve
   ca = sm.const_arrs[ci]
   gp = vm_bump(&vm, if ca.byte_n == 0: 1 else: ca.byte_n, ca.align)
   if vm.flow != FL_NONE: break
-  if ca.byte_n > 0: memcpy(mem_r(&vm, gp, ca.byte_n), (sm.const_bytes.ptr as uint + ca.byte_s) as const *byte, ca.byte_n)
+  if ca.byte_n > 0:
+   // vm_bump has already checked and grown this startup range.
+   memcpy(vm.mem.ptr+(gp - MEM_BASE),sm.const_bytes.ptr+ca.byte_s,ca.byte_n)
   vm.ca_off.push(gp)
  for s in argv:
   if s.len >= MEM_SIZE { trap(&vm, TRAP_OOM); break }
