@@ -334,7 +334,8 @@ impl Parser<'_> {
     }
 
     pub(super) fn unexpected_token(&mut self, code: &'static str, context: &str) {
-        if code == "E010" && context == "in statement" && self.at(&TokKind::Colon)
+        let in_statement = code == "E010" && context == "in statement";
+        if in_statement && self.at(&TokKind::Colon)
             && let Some(at) = self.inline_handler_after_return() {
             self.diags.error(code, at,
                 "wrap the preceding bare 'return' in '{ return }' before the next inline error handler");
@@ -344,8 +345,13 @@ impl Parser<'_> {
         let hint = if code == "E012" && matches!(self.cur().kind, TokKind::If | TokKind::While | TokKind::For
             | TokKind::Return | TokKind::Fail | TokKind::Defer | TokKind::Match) {
             " (put statements inside a function)"
+        } else if in_statement && self.at_ident() && !self.cur().ws_before
+            && self.previous_source_token().is_some_and(|t| matches!(t.kind, TokKind::Str(_)))
+            && matches!(self.peek(1).kind, TokKind::Str(_)) && !self.peek(1).ws_before
+        {
+            " (use 'r#\"...\"#' to keep double quotes inside the string)"
         } else if matches!(code, "E010" | "E012") {
-            catch_group::unexpected_token_hint(self, code == "E010" && context == "in statement").unwrap_or_default()
+            catch_group::unexpected_token_hint(self, in_statement).unwrap_or_default()
         } else { "" };
         self.diags.error(code, self.cur().span, format!("unexpected {desc} {context}{hint}"));
     }

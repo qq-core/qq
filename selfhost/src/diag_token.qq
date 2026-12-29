@@ -6,6 +6,16 @@ pkg push_current(p *Parser,sb *str.Buf) uses alloc:
  if k==TK_IDENT {sb.push_byte('\'');sb.push(p.cur().text);sb.push_byte('\'')}
  else: sb.push(_tok_desc(k))
 
+pkg unexpected_hint(p const *Parser,code,context str) ?str:
+ if code!="E010"&&code!="E012": return none
+ if code=="E012"&&(p.peek_kind(0) in TK_IF,TK_WHILE,TK_FOR,TK_RETURN,TK_FAIL,TK_DEFER,TK_MATCH):
+  return " (put statements inside a function)"
+ in_statement=code=="E010"&&context=="in statement"
+ if (in_statement&&p.at_tight(TK_IDENT)&&p.pos>0&&p.toks[p.pos-1].kind==TK_STR
+  &&p.peek_kind(1)==TK_STR&&!p.toks[p.pos+1].ws):
+  return " (use 'r#\"...\"#' to keep double quotes inside the string)"
+ diag_catch_group.unexpected_token_hint(p,in_statement)
+
 _tok_desc(k uint) str:
  match k:
   TK_EOF: "end of file"
