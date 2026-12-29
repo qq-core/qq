@@ -93,8 +93,8 @@ impl Checker<'_> {
         if to == NO_TY || (to != self.types.bool_ && !self.types.is_int(to)) { return false; }
         let Expr::IfExpr { cond_bind: None, then_body, elifs, else_body, .. } = arena.get_expr(id).0 else { return false };
         let exits = |body: &[StmtId]| {
-            let [sid] = body else { return false };
-            let Stmt::Expr(call) = *arena.get_stmt(*sid).0 else { return false };
+            let Some(&sid) = body.last() else { return false };
+            let Stmt::Expr(call) = *arena.get_stmt(sid).0 else { return false };
             self.expr_ty[call.0 as usize] == self.types.void
                 && matches!(arena.get_expr(call).0, Expr::Call { .. })
                 && self.operand_exits(arena, call, ExitContext::Coalesce)

@@ -14,8 +14,8 @@ pkg scalar_if_exits(sm *Sema,id,to uint) bool uses alloc:
  true
 
 _scalar_arm_exits(sm *Sema,start,count uint) bool uses alloc:
- if count!=1: return false
- st=sm.ctx.stmts[sm.ctx.ids[start]]
+ if count==0: return false
+ st=sm.ctx.stmts[sm.ctx.ids[start+count-1]]
  st.kind==SK_EXPR&&sm.ctx.exprs[st.a].kind==EK_CALL&&sm.einfo[st.a].ty==T_VOID&&_operand_exits(sm,st.a,.coalesce)
 
 pkg operand_exits(sm *Sema,id uint) bool uses alloc:

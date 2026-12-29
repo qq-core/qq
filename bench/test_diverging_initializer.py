@@ -38,12 +38,26 @@ TRAP = """choose(pick bool) uint uses panic:
 main() uint uses panic: choose({choice})
 """
 
+TRACE_AND_EXIT = """choose(pick bool) uint uses io:
+ x uint=if pick {
+  if pick: return 23
+  exit(17)
+ } else {
+  puts("leaving")
+  exit(19)
+ }
+ x
+main() uint uses io: choose(CHOICE)
+"""
+
 RUNTIME = (
-    (MUTABLE.format(choice="true"), 17),
-    (MUTABLE.format(choice="false"), 19),
-    (NO_TAIL, 31),
-    (NESTED + "main() uint uses io: choose(true)\n", 17),
-    (NESTED + "main() uint uses io: choose(false)\n", 29),
+    (MUTABLE.format(choice="true"), 17, ""),
+    (MUTABLE.format(choice="false"), 19, ""),
+    (NO_TAIL, 31, ""),
+    (NESTED + "main() uint uses io: choose(true)\n", 17, ""),
+    (NESTED + "main() uint uses io: choose(false)\n", 29, ""),
+    (TRACE_AND_EXIT.replace("CHOICE", "true"), 23, ""),
+    (TRACE_AND_EXIT.replace("CHOICE", "false"), 19, "leaving\n"),
 )
 
 INFER_FORWARD = """main() uint uses io: return choose(false)
@@ -87,6 +101,10 @@ choose(pick bool) uint:
         ("E116", "argument 1 of 'exit' expects 'uint'"),
     ),
     (INFER_FORWARD, ("E116", "expected 'uint', got 'void'")),
+    (
+        "exit(n uint) { _=n }\n" + TRACE_AND_EXIT.replace("CHOICE", "false"),
+        ("E116", "got 'void'"),
+    ),
 )
 
 
@@ -98,12 +116,13 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="qq-diverging-initializer-") as directory:
         source = Path(directory, "main.qq")
         for exe in (args.qqc.resolve(), args.qq.resolve()):
-            for text, status in RUNTIME:
+            for text, status, stdout in RUNTIME:
                 source.write_text(text, encoding="utf-8")
                 for target in ("interp", "native"):
                     result = run(exe, source, "run", "-t", target)
-                    if (result.returncode, result.stdout, result.stderr) != (status, "", ""):
-                        raise AssertionError((exe, target, status, result))
+                    actual = result.returncode, result.stdout, result.stderr
+                    if actual != (status, stdout, ""):
+                        raise AssertionError((exe, target, result))
             for choice in ("true", "false"):
                 source.write_text(TRAP.format(choice=choice), encoding="utf-8")
                 for target in ("interp", "native"):
@@ -117,7 +136,7 @@ def main() -> None:
                 row = json.loads(result.stdout)
                 errors = [(e["code"], message in e["msg"]) for e in row["errors"]]
                 if (result.returncode, row["ok"], errors) != (1, False, [(code, True)]):
-                    raise AssertionError((exe, code, message, row))
+                    raise AssertionError((exe, row))
                 if text == INFER_FORWARD and row["errors"][0]["line"] != 1:
                     raise AssertionError((exe, row))
     print("PASS diverging scalar initializers in Stage 0 and Selfhost")
