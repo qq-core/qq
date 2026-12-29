@@ -224,7 +224,9 @@ Function<T>.result(src uint) uses alloc:
  x=if held==src: r else: read(src,r)
  output(x)
 Function<T>.output(x uint) uses alloc:
- held=ABSENT;cpu.output(x)
+ cpu.output(x);done()
+Function<T>.done() uses alloc:
+ held=ABSENT
  // Status zero is the first exit. A final return falls through to it.
  used|=1<<DONE;jump(blocks+DONE,next)
 Function<T>.compare(op uint,s Step,target uint,literal ?uint,dead bool) uint uses alloc:

@@ -216,6 +216,27 @@ emit_fused<T,S,W,F>(g *T,m const *Mir,p const *Plan,selector S,words W,fusion F)
  if !mir_locations.valid(m,p,last=&order.last): return false
  _emit(g,m,p,selector,words,fusion,&order)
 
+struct Invokes: targets *Vec<uint>
+Invokes.step<T>(g *T,v Inst,s Step,dead bool) bool uses alloc:
+ if v.op!=CALL: return false
+ g.flush()
+ if !g.cpu.invoke(v,s.dst): return false
+ targets.push(v.x)
+ true
+
+// Check source order before layout. Record the actual emission order
+// for relocation checks, reusing the original ordinal buffer.
+emit_calls<T>(g *T,sm const *tys.Sema,fid uint,targets *Vec<uint>) ?Mir uses alloc:
+ abi,saved=g.cpu.call_regs()
+ m=mir_call_flow.checked(sm,fid,targets[..],abi) else return none
+ use p=mir_sequence.plan(&m,abi,saved) else return none
+ use order=Layout{}
+ if !mir_locations.valid(&m,&p,abi=abi,last=&order.last): return none
+ count=targets.len
+ targets.clear()
+ if !_emit(g,&m,&p,Scalar{},Invokes{=targets},Scalar{},&order)||targets.len!=count: return none
+ m
+
 // Entry homes have already been bound. Coalescing keeps them fixed and
 // checks the plan before and after any changes to the parallel copies.
 emit_entry<T>(g *T,m const *Mir,p *Plan,home uint=ABSENT) bool uses alloc:
@@ -312,7 +333,10 @@ _emit<T,S,W,F>(g *T,m const *Mir,p const *Plan,selector S,words W,fusion F,order
    if !g.step(id,v,s,literal,id==last): return false
    literal=none;last=order.last[id]
   t=b.term
-  if t.kind==RET: g.result(tail.value)
+  if t.kind==RET:
+   if W.type_id==Invokes.type_id:
+    if m.result==UNIT {g.done();continue}
+   g.result(tail.value)
   elif t.kind==JUMP: _route(g,p,tail.yes,order.rank(t.yes.target),pos+1)
   else:
    // With no true-edge copies the target can take a single branch.
