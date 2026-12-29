@@ -366,7 +366,7 @@ def main():
     print(f"Verified {len(controls)} controls and {len(done)} prior samples out of {len(jobs)}.", flush=True)
     hashes = {name: row["binary_sha256"] for name, row in manifest["arms"].items()}
     hashes.update(measure=manifest["launcher_sha256"], oha=settings["oha"]["sha256"])
-    with (out / "samples.ndjson").open("a") as stream:
+    with (out / "samples.ndjson").open("ab", buffering=0) as stream:
         for index, job in enumerate(jobs[len(done):], len(done)):
             checkpoint(args.pause_file)
             r, c, n, name = job
@@ -403,8 +403,12 @@ def main():
                         exc.add_note(f"could not retain unrecorded CSV for {raw}: {retain_error}")
                 raise
             row.update(id=job, started=start, binary_sha256=hashes[name], input_sha256=settings["inputs"][r])
-            stream.write(json.dumps(row) + "\n")
-            stream.flush()
+            entry = (json.dumps(row) + "\n").encode("ascii")
+            written = stream.write(entry)
+            if written != len(entry):
+                # Keep the preceding complete samples readable on resume.
+                stream.truncate(stream.tell() - written)
+                raise OSError("short write to sample log")
             if guarded:
                 active_window.unlink()
             print(index+1, job, f'{row["rps"]:.0f} req/s', flush=True)

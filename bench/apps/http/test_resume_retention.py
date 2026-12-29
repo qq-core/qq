@@ -47,7 +47,7 @@ class ResumeRetentionTest(unittest.TestCase):
 
     def test_unrecorded_captures_survive_retries_and_are_excluded_from_the_seal(self):
         with TemporaryDirectory() as temp:
-            work = Path(temp)
+            work = Path(temp).resolve()
             build, out, oha = (work / name for name in ("build", "out", "oha"))
             build.mkdir()
             oha.write_bytes(b"load client")
@@ -93,17 +93,32 @@ class ResumeRetentionTest(unittest.TestCase):
                     run.main()
                 self.assertEqual(journal.read_bytes(), prefix)
                 self.assertFalse((out / "complete.json").exists())
+
+                original_open = Path.open
+
+                def short_append(path, mode="r", *args, **kwargs):
+                    stream = original_open(path, mode, *args, **kwargs)
+                    if path == journal and "a" in mode:
+                        write = stream.write
+                        stream.write = lambda data: write(data[:17])
+                    return stream
+
+                with patch.object(Path, "open", short_append), self.assertRaisesRegex(OSError, "short write"):
+                    run.main()
+                self.assertEqual(journal.read_bytes(), prefix)
+                self.assertFalse((out / "complete.json").exists())
+                interrupted = raw.read_bytes()
                 run.main()
 
             first_arm, second_arm = [job[3] for job in run.schedule(list(manifest["arms"]), [64], [1], 1)]
-            self.assertEqual(calls, [first_arm] + [second_arm] * 3)
+            self.assertEqual(calls, [first_arm] + [second_arm] * 4)
             self.assertEqual(run.raw_file(out, 0).read_bytes(), first)
             self.assertTrue(journal.read_bytes().startswith(prefix))
             self.assertEqual(len(journal.read_bytes().splitlines()), 2)
             self.assertEqual(set(out.glob("*.csv.gz")), {run.raw_file(out, 0), raw})
             self.assertEqual(run.read(out / "complete.json"), run.seal(out, 2))
             captures = sorted(path.read_bytes() for path in (out / "unrecorded").rglob("*") if path.is_file())
-            self.assertEqual(captures, sorted([*rejected, orphan, leftovers]))
+            self.assertEqual(captures, sorted([*rejected, orphan, leftovers, interrupted]))
 
 
 if __name__ == "__main__":
