@@ -34,6 +34,7 @@ impl Parser<'_> {
         let mut diags = DiagBag::default();
         let mut probe = Parser {
             tokens, pos: 1, prev_span: tokens[0].span,
+            source: self.source, branch_pairs: Vec::new(),
             arena: &mut arena, diags: &mut diags, format_tail: None,
             literal_sources: self.literal_sources, list_body: (0, 0),
             no_inline_catch: self.no_inline_catch, in_inline_arm: self.in_inline_arm,
