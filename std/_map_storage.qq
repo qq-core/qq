@@ -1,0 +1,133 @@
+// Reserve and insertion require a unique mutable borrow of the whole map.
+// Only live control bytes name initialized entries. Never keep a slot across a rebuild.
+import std/map_hash.*
+import std/map_iter
+import std/_core_unsafe as storage
+import std/vec
+
+// Rebuild requires a power of two with room for every live slot and at least one empty byte.
+// Each new group starts empty. Its live tags fill a prefix with the high bit set in every byte.
+// Thus 64-clz gives the next shift in bits, including zero for an empty group.
+// The map owns this table and its live entries. Reserve never shrinks it.
+// The spare count discounts tombstones. A same-size rebuild can reclaim them.
+pkg reserve<M>(m *M,extra,shift uint) uses alloc:
+ if extra>U64_MAX-m.len: vec.oom()
+ nc=cap_for(m.len+extra,shift)
+ trust {m.rebuild(if nc<m.cap: m.cap else: nc)}
+
+_rehash<M>(m *M) uses alloc mem:
+ if m.len==0:
+  storage.zero_words_prefix(m.ctrl,m.cap)
+  m.fill=0
+ else: m.rebuild(if m.len<m.cap-(m.cap>>2): m.cap else: m.cap*2)
+
+// The low bit marks a newly reserved slot. The caller must populate its value before any read.
+pkg str_slot<M>(m *M,key str) uint uses alloc mem:
+ kp=key.ptr;kl=key.len;if m.cap==0: m.rebuild(16)
+ h=if m.keyed: sip13_raw(m.seed,m.k1,kp,kl) else: hash_bytes(kp,kl,m.seed)
+ gmask=(m.cap>>3)-1;c=m.ctrl;e=m.ents as *uint
+ tag=0x80|(h>>57);tpat=tag*SWAR_ONES
+ g=h&gmask;ft=U64_MAX
+ while true:
+  w=c[g];em=swar_eq(w,tpat)
+  while em!=0:
+   os=ctz(em)>>3;idx=(g<<3)+os;ep=((e as uint)+(idx<<5)) as *uint
+   if ep[3]==h&&ep[1]==kl&&memeq(ep[0] as const *byte,kp,kl): return idx<<1
+   em&=em-1
+  em=swar_empty(w)
+  if em!=0:
+   idx=if ft!=U64_MAX: reuse_tomb(c,ft,tag) else:
+    if m.fill>=m.cap-(m.cap>>3) {_rehash(m);return str_slot(m,key)}
+    sh=ctz(em)&56
+    c[g]=w|(tag<<sh)
+    m.fill++
+    (g<<3)+(sh>>3)
+   slot=&m.ents[idx];slot.key=key;slot.hash=h
+   m.len++;return (idx<<1)|1
+  if ft==U64_MAX&&((~w)&SWAR_HIGH)!=0: ft=g
+  g=(g+1)&gmask
+
+pkg set_number<M>(m *M,key,val uint) uses alloc mem:
+ if m.cap==0: m.rebuild(16)
+ h=scalar_hash<uint>(key,m.seed,m.k1,m.keyed)
+ gmask=(m.cap>>3)-1;c=m.ctrl;p=m.kv
+ tag=0x80|(h>>57);tpat=tag*SWAR_ONES
+ g=h&gmask;ft=U64_MAX
+ while true:
+  w=c[g];em=swar_eq(w,tpat)
+  while em!=0:
+   ep=((p as uint)+(g<<7)+((ctz(em)&56)<<1)) as *uint
+   if ep[0]==key {ep[1]=val;return}
+   em&=em-1
+  em=swar_empty(w)
+  if em!=0:
+   idx=if ft!=U64_MAX: reuse_tomb(c,ft,tag) else:
+    if m.fill>=m.cap-(m.cap>>2):
+     _rehash(m)
+     set_number(m,key,val)
+     return
+    sh=ctz(em)&56
+    c[g]=w|(tag<<sh)
+    m.fill++
+    (g<<3)+(sh>>3)
+   nb=idx<<1;p[nb]=key;p[nb+1]=val
+   m.len++;return
+  if ft==U64_MAX&&((~w)&SWAR_HIGH)!=0: ft=g
+  g=(g+1)&gmask
+
+// A new slot owns its key. The caller initializes the value before exposing the slot.
+pkg insert<M,K,V>(m *M,key K) uint uses alloc mem:
+ if m.cap==0: m.rebuild(16)
+ h=if K.kind=="str" {if m.keyed: sip13_raw(m.seed,m.k1,key.ptr,key.len) else: hash_bytes(key.ptr,key.len,m.seed)}
+ else: scalar_hash<K>(key,m.seed,m.k1,m.keyed)
+ gmask=(m.cap>>3)-1;c=m.ctrl
+ tag=0x80|(h>>57);tpat=tag*SWAR_ONES
+ g=h&gmask;ft=U64_MAX
+ while true:
+  w=c[g];em=swar_eq(w,tpat)
+  while em!=0:
+   idx=(g<<3)+(ctz(em)>>3);akp=(m.slots+idx*map_iter.Slot<K,V>.size).key.as_const_ptr()
+   if K.kind=="str":
+    if (*akp).len==key.len:
+     item=(*akp).ptr
+     if item==key.ptr||key.len==0||item[..key.len]==key: return idx<<1
+   elif scalar_eq<K>(*akp,key): return idx<<1
+   em&=em-1
+  emp=swar_empty(w)
+  if emp!=0:
+   idx=if ft!=U64_MAX: reuse_tomb(c,ft,tag) else:
+    if m.fill>=m.cap-(m.cap>>3) {_rehash(m);return insert<M,K,V>(m,key)}
+    sh=ctz(emp)&56
+    c[g]=w|(tag<<sh)
+    m.fill++
+    (g<<3)+(sh>>3)
+   store((m.slots+idx*map_iter.Slot<K,V>.size).key.as_ptr(),key);m.len++;return (idx<<1)|1
+  if ft==U64_MAX&&((~w)&SWAR_HIGH)!=0: ft=g
+  g=(g+1)&gmask
+
+pkg slot_off<K,V>(nc uint) uint: align_up(nc,if map_iter.Slot<K,V>.align>8: map_iter.Slot<K,V>.align else: 8)
+
+pkg grow<M,K,V>(m *M,nc uint) uses alloc mem:
+ if nc<16||nc>MAX_CAP: vec.oom()
+ off=slot_off<K,V>(nc)
+ if map_iter.Slot<K,V>.size>0&&nc>(I64_MAX_U-off)/map_iter.Slot<K,V>.size: vec.oom()
+ raw=alloc(off+nc*map_iter.Slot<K,V>.size);memzero(raw,nc)
+ nctrl=raw as *uint;nsl=(raw+off) as *map_iter.Slot<K,V>
+ gmask=(nc>>3)-1;oc=m.ctrl;osl=m.slots
+ ocap=m.cap;ng=ocap>>3
+ sd=m.seed;k1v=m.k1;is_k=m.keyed
+ for gi..ng:
+  w=oc[gi];lm=w&SWAR_HIGH
+  while lm!=0:
+   os=ctz(lm)>>3;lm&=lm-1;osp=osl+((gi<<3)+os)*map_iter.Slot<K,V>.size
+   k=*osp.key.as_const_ptr()
+   h=if K.kind=="str" {if is_k: sip13_raw(sd,k1v,k.ptr,k.len) else: hash_bytes(k.ptr,k.len,sd)}
+   else: scalar_hash<K>(k,sd,k1v,is_k)
+   g=h&gmask;cw=nctrl[g]
+   while (cw as int)<0 {g=(g+1)&gmask;cw=nctrl[g]}
+   shift=64-clz(cw);nctrl[g]=cw|((0x80|(h>>57))<<shift)
+   ns=shift>>3
+   nsp=nsl+((g<<3)+ns)*map_iter.Slot<K,V>.size;store(nsp.key.as_ptr(),k);store(nsp.val.as_ptr(),load(osp.val.as_ptr()))
+ if ocap>0: free(oc as *byte)
+ m.ctrl=nctrl;m.slots=nsl
+ m.cap=nc;m.fill=m.len

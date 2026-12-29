@@ -1,4 +1,5 @@
 import std/map
+import std/map_hash.*
 import std/str
 
 mut _closed uint[41]
@@ -28,3 +29,36 @@ test "map table transfer leaves the source reusable and closes each entry once":
  assert(m.len==0&&m.cap==0&&entries.len==1&&entries[0].0==40&&entries[0].1.id==40)
  entries.close()
  assert(_closed[40]==1)
+
+test "reserve moves live owners once and keeps equal keys from separate buffers":
+ for i..41: _closed[i]=0
+ use source=str.buf_from("abcdefghijklmnopqrstuvwxyz0123456789")
+ use other=str.buf_from(source.as_str())
+ m=map.new_fast<str,_Entry>()
+ for i..28: m.set(source.as_str()[..i],_entry(i))
+ for i in [2,9,18,23]: assert(m.remove(other.as_str()[..i]))
+ m.reserve(85)
+ assert(m.len==24&&m.spare()>=85)
+ for i..28:
+  key=other.as_str()[..i]
+  if i==2||i==9||i==18||i==23:
+   assert(_closed[i]==1&&!m.has(key))
+  else:
+   p=m.get_or_put(key,_entry(40))
+   assert(_closed[i]==0&&p.id==i&&p.text.as_str()=="entry")
+ assert(_closed[40]==24&&m.len==24)
+ m.close()
+ for i..28: assert(_closed[i]==1)
+
+test "Map<K, V>, StrMap, U64Map core operations":
+ sm=map.str_new();sm2=map.str_new();sm.set("a",1)
+ assert(sm.inc("a",4)==5&&sm.inc("b",3)==3&&sm.len==2)
+ assert(sm.keyed&&sm.seed!=0&&(sm.seed!=sm2.seed||sm.k1!=sm2.k1))
+ smf=map.str_new_fast();smf.set("a",1);assert(!smf.keyed&&smf.seed==WY_SEED&&(smf.get("a")??0)==1)
+ smc=sm.clone();assert((smc.get("a")??0)==5&&(smc.get("b")??0)==3)
+ gm=map.new<str,uint>();*gm.entry("x")+=10;*gm.entry("x")+=5
+ gm.set("y",20)
+ gmf=map.with_cap_fast<str,uint>(8);gmf.set("k",3);assert(!gmf.keyed&&gmf.seed==WY_SEED&&(gmf.get("k")??0)==3)
+ assert((gm.get("x")??0)==15&&(gm.get("y")??0)==20&&gm.has("x")&&gm.remove("y")&&!gm.has("y"))
+ um=map.u64_with_cap(8);um.set(7,49);assert(um.keyed&&(um.get(7)??0)==49&&um.remove(7)&&!um.has(7))
+ umf=map.u64_with_cap_fast(8);umf.set(9,81);assert(!umf.keyed&&umf.seed==WY_SEED&&(umf.get(9)??0)==81)
