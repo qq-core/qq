@@ -312,6 +312,11 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         (src / "sibling.qq").write_text('test "sibling": assert(true)\n')
         tests = report(*workspace_test, "--affected", "answer", cwd=src)
         expect(tests["cases"], [{"file": str(src.resolve() / "lib.qq"), "name": "library", "ok": True}])
+        # A library entry and an executable outside its source directory share the member name.
+        (lib / "run.qq").write_text('start() int: 2\ntest "run": assert(start()==2)\n')
+        (lib / "qq.toml").write_text(package + 'entry="run.qq"\n')
+        tests = report(*workspace_test, "--affected", "lib.start", cwd=src)
+        expect(tests["cases"], [{"file": str(lib / "run.qq"), "name": "run", "ok": True}])
         # Even an explicitly selected default path must exist.
         (lib / "qq.toml").write_text(package + '"entry" = "src/main.qq"\n')
         reject_test(case, "missing project entry")
@@ -397,6 +402,10 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         (case / "Widget/src/lib.qq").write_text("helper() int: 0\n")
         (case / "Widget2/src/lib.qq").write_text('open() int: 2\ntest "package": assert(open()==2)\n')
         (case / "Widget/src/nested/src/lib.qq").write_text('ping() int: 8\ntest "nested": assert(ping()==8)\n')
+        (case / "Widget/src/nested/src/box.qq").write_text("struct Widget: value int\nWidget.open() int: value\n")
+        (case / "app/src/Widget.qq").write_text(
+            'import unit\nghost() int: 1\nopen() int: 5\ntest "local": assert(open()==5)\n'
+        )
         (case / "fx/src/lib.qq").write_text("finish() int: 3\n")
         (case / "unit/src/lib.qq").write_text(
             'struct Widget: value int\nWidget.open() int: 1\nWidget.finish() int: 2\nWidget.ping() int: 4\n'
@@ -429,6 +438,7 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         if not (missing.returncode == 1 and "function not found" in missing.stderr):
             raise AssertionError(missing)
         for selector, wanted in (
+            ("app.open", ["local"]),
             ("Widget.ping", ["client-ping", "method-ping"]),
             ("unit.Widget.open", ["client-open", "method-open"]),
             ("unit.Widget.finish", ["client-finish", "method-finish"]),
