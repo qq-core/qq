@@ -42,7 +42,7 @@ pkg swap<T>(a,b *T):
    left=a as *mem.Uninit<T>
    right=b as *mem.Uninit<T>
    old=left.take()
-   left.write(right.take())
+   store(a,right.take())
    right.write(old)
 
 // Move the last slot to the front. The caller checked the slice range.
