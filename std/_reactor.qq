@@ -262,9 +262,8 @@ pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
  while true:
   n=trust {sys_reactor(_WAIT,_handle-1,buf.ptr,_BATCH,ms)}
   if n==-2:
-   if ms>0:
-    ms=_remaining_ms(start,timeout)?
-    if ms==0: break
+   if ms>0: ms=_remaining_ms(start,timeout)?
+   if ms==0: break
    continue
   if n<0||n as uint>_BATCH:
    for i.._count: _results[_ready[i]]=0

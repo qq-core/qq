@@ -1,12 +1,24 @@
 import std/net
 
-main() uses alloc io net sync:
+_zero_wait() int!net uses alloc io net sync:
+ p,w=net.poller_with_waker()?
+ defer p.close()
+ defer w.close()
+ if !w.wake(): return 1
+ if p.wait(0)?!=0||p.woken()||p.interrupted(): return 2
+ if p.wait(0)?!=0||!p.woken()||p.interrupted(): return 3
+ if p.wait(0)?!=0||p.woken()||p.interrupted(): return 4
+ 0
+
+main() int uses alloc io net sync:
+ if arg(1)=="zero-wake": return _zero_wait()?
  q=net.poller()
  defer q.close()
  n=q.wait(60) !net:
   assert(q.ready_at(0)==none&&!q.interrupted())
   assert(q.wait(0)?==0)
   puts("net")
-  return
+  return 0
  assert(n==0)
  puts("timeout")
+ 0

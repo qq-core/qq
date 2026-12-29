@@ -95,18 +95,19 @@ def native_clock_retry(compiler, directory, targets):
     directory.mkdir()
     command, = programs(compiler, directory, ("reactor_clock_retry_linux",), (target,))
     interrupt = ["-e", f"inject={wait_syscall}:error=EINTR:when=1"]
-    for expected, faults in (
-        (b"timeout\n", []),
-        (b"timeout\n", interrupt),
-        (b"net\n", ["-e", "inject=clock_gettime:error=EPERM:when=1"]),
-        (b"net\n", interrupt + ["-e", "inject=clock_gettime:error=EINVAL:when=2"]),
+    for args, expected, faults in (
+        ([], b"timeout\n", []),
+        ([], b"timeout\n", interrupt),
+        ([], b"net\n", ["-e", "inject=clock_gettime:error=EPERM:when=1"]),
+        ([], b"net\n", interrupt + ["-e", "inject=clock_gettime:error=EINVAL:when=2"]),
+        (["zero-wake"], b"", interrupt),
     ):
         result = subprocess.run(
-            [strace, "-qq", "-e", f"trace=clock_gettime,{wait_syscall}", *faults, *command],
-            cwd=ROOT, capture_output=True, check=True, timeout=5,
+            [strace, "-qq", "-e", f"trace=clock_gettime,{wait_syscall}", *faults, *command, *args],
+            cwd=ROOT, capture_output=True, timeout=5,
         )
-        if result.stdout != expected:
-            raise AssertionError((faults, expected, result.stdout, result.stderr))
+        if (result.returncode, result.stdout) != (0, expected):
+            raise AssertionError((args, faults, result.returncode, expected, result.stdout, result.stderr))
     print(f"PASS {target} reactor clock faults")
 
 
@@ -125,12 +126,20 @@ def c11_clock_retry(compiler, directory):
          "-Wl,--wrap=clock_gettime,--wrap=epoll_wait", "-pthread", "-lm", "-o", binary],
         cwd=ROOT, check=True, timeout=30,
     )
-    for case in ("plain", "initial", "retry", "stale", "zero", "backwards", "expired"):
-        expected = b"timeout\n" if case in ("plain", "zero", "expired") else b"net\n"
-        result = subprocess.run([binary], env={"QQ_REACTOR_CASE": case}, capture_output=True,
-                                cwd=ROOT, check=True, timeout=5)
-        if (result.stdout, result.stderr) != (expected, b""):
-            raise AssertionError((case, expected, result.stdout, result.stderr))
+    for case, expected in (
+        ("plain", b"timeout\n"),
+        ("initial", b"net\n"),
+        ("retry", b"net\n"),
+        ("stale", b"net\n"),
+        ("zero", b"timeout\n"),
+        ("backwards", b"net\n"),
+        ("expired", b"timeout\n"),
+        ("zero-wake", b""),
+    ):
+        result = subprocess.run([binary, case], env={"QQ_REACTOR_CASE": case}, capture_output=True,
+                                cwd=ROOT, timeout=5)
+        if (result.returncode, result.stdout, result.stderr) != (0, expected, b""):
+            raise AssertionError((case, result.returncode, expected, result.stdout, result.stderr))
     print(f"PASS {compiler.name} C11 reactor clock faults")
 
 

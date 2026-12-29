@@ -16,6 +16,7 @@ static int mode(void) {
     if (name && !strcmp(name, "zero")) return 4;
     if (name && !strcmp(name, "backwards")) return 5;
     if (name && !strcmp(name, "expired")) return 6;
+    if (name && !strcmp(name, "zero-wake")) return 7;
     return 0;
 }
 
@@ -36,10 +37,17 @@ int __wrap_clock_gettime(clockid_t id, struct timespec *out) {
     return 0;
 }
 
+int __real_epoll_wait(int fd, struct epoll_event *es, int count, int ms);
+
 int __wrap_epoll_wait(int fd, struct epoll_event *es, int count, int ms) {
     assert(fd >= 0 && es && count == 64);
     ++waits;
     int m = mode();
+    if (m == 7) {
+        assert(ms == 0);
+        if (waits == 1) { errno = EINTR; return -1; }
+        return __real_epoll_wait(fd, es, count, ms);
+    }
     assert(ms == ((m == 4 && waits == 2) ? 59 : 60));
     if ((m == 2 || m == 4 || m == 5 || m == 6) && waits == 1) { errno = EINTR; return -1; }
     if (m == 3 && waits == 1) {
@@ -53,6 +61,10 @@ int __wrap_epoll_wait(int fd, struct epoll_event *es, int count, int ms) {
 __attribute__((destructor))
 static void check_calls(void) {
     int m = mode();
+    if (m == 7) {
+        assert(clocks == 0 && waits == 3);
+        return;
+    }
     assert(clocks == (m == 0 || m == 1 ? 1 : 2));
     assert(waits == (m == 1 ? 0 : m == 4 ? 2 : 1));
 }
