@@ -138,3 +138,19 @@ test "a foreign generic map with the same name retains ordinary JSON":
  assert(serde_map.to_json_checked_buf(&record)?.as_str()==src)
  assert(OwnedStrMap<uint>.size==owned_map.OwnedStrMap<uint>.size)
  assert(OwnedStrMap<uint>.type_id!=owned_map.OwnedStrMap<uint>.type_id)
+ serde_map.from_json_into("{\"a\":9}",&record)?
+ assert(record.a==9&&record.b==2&&record.entries.ref(0).1==42)
+
+test "root map updates publish once after the whole input is valid":
+ _drops=0
+ dst=serde_map.from_json<owned_map.OwnedStrMap<_Owner>>("{\"old\":{\"id\":1,\"text\":\"keep\"}}")?
+ failed=false
+ serde_map.from_json_into("{\"new\":{\"id\":2,\"text\":\"discard\"}} []",&dst) !trailing: failed=true
+ old=dst.get_ref("old") else trap()
+ assert(failed&&_drops==2&&dst.len()==1&&old.text.as_str()=="keep")
+ src="{\"new\":{\"id\":4,\"text\":\"first\"},\"\\u006eew\":{\"id\":8}} \n"
+ serde_map.from_json_into(src,&dst)?
+ last=dst.get_ref("new") else trap()
+ assert(_drops==7&&dst.len()==1&&last.id==8&&last.text.len==0)
+ serde_map.from_json_into("{}",&dst)?
+ assert(_drops==15&&dst.is_empty())
