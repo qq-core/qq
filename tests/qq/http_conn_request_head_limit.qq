@@ -117,3 +117,32 @@ test "A request reader preserves HEAD on a limit and ends reuse on framing error
  expired=false
  _=timed.try_read() !timeout {expired=true;http.Req{}}
  assert(expired&&!timed.conn().is_open()&&timed.deadline()==none)
+
+test "A rejected upload can drain late bytes without reading a new request":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?,2000)?
+ r=http.req_reader(sv.accept_conn()?,1)?
+ buf byte[4]
+ denied=false
+ _=r.try_discard(buf[..]) !net {denied=true;0}
+ assert(denied)
+ _=cli.write_raw("POST / HTTP/1.1\r\nHost: e\r\nContent-Length: 6\r\n\r\n",2000)?
+ assert(r.conn().poll_read(2000))
+ limited=false
+ _=r.try_read() !limit {limited=true;http.Req{}}
+ assert(limited&&!r.conn().is_open())
+ r.try_write_resp(413,"","",false,2000)?
+ res=cli.read_resp(0,false,2000)?
+ assert(res.status==413&&!res.should_keep_alive())
+ blocked=false
+ _=r.try_discard(buf[..]) !wouldblock {blocked=true;0}
+ assert(blocked)
+ _=cli.write_raw("abcdef",2000)?
+ off=0
+ while off<6:
+  assert(r.conn().poll_read(2000))
+  n=r.try_discard(buf[..])?
+  assert(n>0&&buf[..n] as str=="abcdef"[off..off+n])
+  off+=n
+ cli.close()
+ assert(r.conn().poll_read(2000)&&r.try_discard(buf[..])?==0)

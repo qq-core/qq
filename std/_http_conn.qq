@@ -2,6 +2,10 @@ import std/http
 import std/_http_head
 import std/http_frame
 import std/net
+import std/str
+import std/mem
+import std/http_wire
+import std/_http_write as write
 
 pkg is_open(stream const *net.TcpStream) bool: stream.open&&stream.fd>=0
 
@@ -20,11 +24,17 @@ pkg send(stream *net.TcpStream,keep_alive *bool,method,host str,port uint,path,e
  n=stream.write_str_deadline(req,dl) !net {*keep_alive=false;fail net}
  (n,dl)
 
-/// A nonblocking HTTP/1.1 request reader. Use `conn()` to poll the socket and send responses.
+enum _Reply: ready,closing,failed
+
+/// Reads HTTP/1.1 requests and sends final responses without waiting for socket readiness.
 /// Read requests only through `try_read`. Drain buffered requests before waiting for more input.
+/// Errors keep the descriptor open so you can unregister it before dropping the reader.
 struct ReqReader:
  _conn http.Conn
  _state http_frame.RequestFrame
+ _reply str.Buf
+ _sent,_until uint
+ _phase _Reply
 
 /// Takes ownership of `c` and enables nonblocking I/O. Limits and query handling match `Conn.read_req`.
 /// The timeout starts when the reader takes the first bytes of a request. The caller controls idle time.
@@ -37,17 +47,99 @@ req_reader(c http.Conn,max_body uint,read_timeout_ms int=net.DEFAULT_IO_TIMEOUT_
  ReqReader{_conn=c _state=state}
 
 /// Borrows the connection for polling or sending responses. Keep its socket and nonblocking mode intact.
+/// During a pending response use only `try_flush` to write.
 /// After a successful read, `buffered()` counts only bytes for subsequent requests.
 ReqReader.conn() *http.Conn: &_conn
 
-/// Returns `net.POLL_OUT` while sending 100 Continue, otherwise `net.POLL_IN`.
-ReqReader.events() uint: if _state.pending!=0: net.POLL_OUT else: net.POLL_IN
+/// Returns `net.POLL_OUT` for an unfinished 100 Continue or final response, otherwise `net.POLL_IN`.
+ReqReader.events() uint: if _state.pending!=0||_reply.len!=0: net.POLL_OUT else: net.POLL_IN
 
-/// The current request's monotonic deadline in nanoseconds, or `none` while idle.
-ReqReader.deadline() ?uint: if _state.dl!=0&&_conn.is_open(): _state.dl else: none
+/// The current read or write deadline in monotonic nanoseconds, or `none` while idle.
+ReqReader.deadline() ?uint:
+ if _reply.len!=0: return _until
+ if _state.dl!=0&&_conn.is_open(): _state.dl else: none
 
 /// Returns one complete request. On `wouldblock`, wait for `events()` or the deadline and call again.
 /// Partial requests and unsent bytes of a 100 Continue response stay with this reader.
-/// Any other error ends reuse. On a body limit you can still reply. Use `write_head` if `head_on_limit` is true.
+/// Any other error ends reuse. On a body limit you can still reply. Use `try_write_head` if `head_on_limit` is true.
 ReqReader.try_read(head_on_limit ?*bool=none) http.Req!net|badhttp|limit|eof|wouldblock|timeout uses alloc io net:
+ if _reply.len!=0:
+  if head=head_on_limit: *head=false
+  fail wouldblock
  _conn.read_step(&_state,head_on_limit)?
+
+/// Start a final response with status 200 or above. On `wouldblock` the reader owns the unsent bytes and the caller may
+/// reuse its buffers. Wait for `events()` or `deadline()` and call `try_flush` before reading or replying again.
+ReqReader.try_write_resp(status uint,ct,body str,keep bool,
+ timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS)!net|timeout|wouldblock uses alloc io:
+ _respond(status,ct,body,keep,false,none,timeout_ms)?
+
+/// Start a final HEAD response with the same length and header rules as `Conn.write_head`.
+/// Resume with `try_flush` on `wouldblock`, even when the request ended keep-alive.
+ReqReader.try_write_head(status uint,extra_hdrs str,keep bool,content_length ?uint=none,
+ timeout_ms int=net.DEFAULT_IO_TIMEOUT_MS)!net|timeout|wouldblock uses alloc io:
+ _respond(status,extra_hdrs,"",keep,true,content_length,timeout_ms)?
+
+ReqReader._respond(status uint,fields,body str,keep,head bool,length ?uint,
+ timeout_ms int)!net|timeout|wouldblock uses alloc io:
+ _phase==.ready&&_reply.len==0&&_state.pending==0&&status>=200&&_conn.fd()>=0 else net
+ // A body limit ends reuse but leaves the socket available for the error response.
+ _state.dl==0||!_conn.keep_alive else net
+ dl=net.deadline_after(timeout_ms)?
+ keep=keep&&_conn.keep_alive
+ if !head:
+  buf byte[2048]
+  n=write.put_typed(buf[..],status,fields,body,keep)?
+  if n!=0:
+   _send(buf[..n] as str,"",keep,dl)?
+   return
+ hdr=str.buf_new()
+ if !head: hdr=http_wire.ct_hdr(fields) !badhttp: fail net
+ extra=if head: fields else: hdr.as_str()
+ prefix=http_frame.resp_prefix(status,extra,body,http.status_text(status),keep,head,length) !badhttp: fail net
+ _send(prefix.as_str(),if body.len>http_frame.INLINE: body else: "",keep,dl)?
+
+// A poller may still be watching the descriptor. Leave it open on error until the owner unregisters it.
+ReqReader._step(data str,dl uint,keep bool,ready uint=0) uint!net|timeout uses io:
+ _phase=.failed
+ n=_conn.write_step(data,dl,keep,ready)?
+ _phase=if keep: .ready else: .closing
+ n
+
+ReqReader._send(prefix,body str,keep bool,dl uint)!net|timeout|wouldblock uses alloc io:
+ n=_step(prefix,dl,keep)?
+ off=0
+ if n==prefix.len:
+  if body.len==0: return
+  off=_step(body,dl,keep)?
+  if off==body.len: return
+ _reply.reserve((prefix.len-n)+(body.len-off))
+ _reply.push(prefix[n..])
+ _reply.push(body[off..])
+ _sent=0
+ _until=dl
+ fail wouldblock
+
+/// Resume a final response under its original deadline. Pass the latest poll mask if available.
+/// Does nothing if no final response is pending. On success check `conn().is_open()` and drain
+/// buffered requests before waiting. A timeout or transport failure ends reuse. Remove the
+/// descriptor from any poller before dropping the reader, including on error.
+ReqReader.try_flush(ready uint=0)!net|timeout|wouldblock uses alloc io:
+ if _reply.len==0: return
+ tail=_reply.take()
+ off=_sent
+ dl=_until
+ keep=_conn.keep_alive
+ n=_step(tail.as_str()[off..],dl,keep,ready)?
+ _sent=off+n
+ if _sent<tail.len:
+  mem.swap(&_reply,&tail)
+  fail wouldblock
+
+/// Discard at most `buf.len` more socket bytes after sending a closing response.
+/// After a 413, unread uploads can cause a reset on close. This skips already buffered bytes.
+/// Pass a nonempty buffer. Zero means EOF. A peer can still send data until the connection closes.
+/// On `wouldblock` wait for readable events. Bound the total bytes and time before dropping the reader.
+ReqReader.try_discard(buf bytes) uint!net|wouldblock uses io:
+ _phase==.closing&&_reply.len==0&&buf.len!=0 else net
+ _conn.discard_step(buf)?

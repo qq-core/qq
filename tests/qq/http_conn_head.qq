@@ -1,4 +1,5 @@
 import std/http
+import std/net
 import std/str
 
 test "HEAD response lengths stay with their requests when a server reads ahead":
@@ -72,3 +73,68 @@ test "HEAD framing omits unknown lengths and preserves transfer metadata":
  assert(last.status==204&&last.header("Content-Length")==none&&last.body()=="")
  tail byte[1]
  assert(!cli.is_open()&&cli.read_raw(tail[..],2000)?==0)
+
+test "A blocked response owns its suffix until the next pipelined request can run":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?,2000)?
+ r=http.req_reader(sv.accept_conn()?,0)?
+ body=str.repeat("abcdefgh",8192)
+ wire=f"HTTP/1.1 200 OK\r\nContent-Length: 65536\r\nConnection: keep-alive\r\n\r\n{body}"
+ count=0
+ for _..1024:
+  _=cli.write_raw("GET / HTTP/1.1\r\nHost: a\r\n\r\n",2000)?
+  assert(r.conn().poll_read(2000))
+  req=r.try_read()?
+  assert(req.path()=="/")
+  count++
+  r.try_write_resp(200,"",body.as_str(),true) !wouldblock: break
+ let end=r.deadline() else: trap()
+ assert(r.events()==net.POLL_OUT)
+ body.clear()
+ body.push(wire.as_str()[..65536])
+ _=cli.write_raw("HEAD /next HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\n",2000)?
+ assert(r.conn().poll_read(2000))
+ blocked=false
+ _=r.try_read() !wouldblock {blocked=true;http.Req{}}
+ rejected=false
+ r.try_write_head(200,"",false,1) !net: rejected=true
+ assert(blocked&&rejected&&r.deadline()==end)
+ buf byte[16_384]
+ for _..count:
+  off=0
+  while off<wire.len:
+   if r.events()==net.POLL_OUT:
+    r.try_flush() !wouldblock: assert(r.deadline()==end)
+   want=wire.len-off
+   want min=buf.len
+   n=cli.read_raw(buf[..want],2000)?
+   assert(n>0&&buf[..n] as str==wire.as_str()[off..off+n])
+   off+=n
+ assert(r.deadline()==none&&r.events()==net.POLL_IN)
+ head=false;limited=false
+ _=r.try_read(&head) !limit {limited=true;http.Req{}}
+ assert(head&&limited&&!r.conn().is_open())
+ r.try_write_head(413,"",true,70_000,2000)?
+ err=cli.read_resp(0,true,2000)?
+ assert(err.status==413&&err.header("Content-Length")=="70000"&&!err.should_keep_alive())
+
+test "A late writable event cannot extend a blocked response deadline":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?,2000)?
+ r=http.req_reader(sv.accept_conn()?,0)?
+ fd=r.conn().fd()
+ poll=net.poller()
+ poll.add(fd,net.POLL_IN)
+ body=str.repeat("x",65_536)
+ for _..1024:
+  r.try_write_resp(200,"",body.as_str(),true,200) !wouldblock: break
+ let end=r.deadline() else: trap()
+ while clock_ns()<end: assert(poll.wait(net.deadline_remaining(end))?==0)
+ timed=false
+ r.try_flush(net.POLL_OUT) !timeout: timed=true
+ assert(timed&&r.deadline()==none&&!r.conn().is_open()&&r.conn().fd()==fd)
+ denied=false
+ r.try_write_resp(200,"","",true) !net: denied=true
+ _=cli.write_raw("x",2000)?
+ assert(denied&&poll.wait(2000)?==1&&poll.revents(0)&net.POLL_IN!=0)
+ assert(poll.set(0,-1,0))

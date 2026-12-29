@@ -125,19 +125,17 @@ pkg write_chunk_deadline(c *net.TcpStream,data str,dl uint)!net uses alloc io ne
  b=str.buf_with_cap(data.len+20); b.push_hex(data.len); b.push("\r\n")
  b.push(data); b.push("\r\n"); _=c.write_str_deadline(b.as_str(),dl)?
 
-pkg write_resp_small(c *net.TcpStream,status uint,status_s,ct,body str,no_body bool,
- dl uint,keep_alive bool=false)!net uses io net:
- sbuf byte[2048]
+pkg put_small_resp(dst []byte,status uint,status_s,ct,body str,no_body,keep_alive bool) uint:
  o=0
- if status==200: o=put(sbuf[..],0,"HTTP/1.1 200 OK\r\n")
+ if status==200: o=put(dst,0,"HTTP/1.1 200 OK")
  else:
-  o=put(sbuf[..],0,"HTTP/1.1 "); o=put_u64(sbuf[..],o,status)
-  o=put(sbuf[..],o," "); o=put(sbuf[..],o,status_s); o=put(sbuf[..],o,"\r\n")
- if ct.len>0 { o=put(sbuf[..],o,"Content-Type: "); o=put(sbuf[..],o,ct); o=put(sbuf[..],o,"\r\n") }
- if !no_body { o=put(sbuf[..],o,"Content-Length: "); o=put_u64(sbuf[..],o,body.len); o=put(sbuf[..],o,"\r\n") }
- o=put(sbuf[..],o,if keep_alive: "Connection: keep-alive\r\n\r\n" else: "Connection: close\r\n\r\n")
- if body.len>0 { o=put(sbuf[..],o,body) }
- _=c.write_str_deadline(sbuf[..o] as str,dl)?
+  o=put(dst,0,"HTTP/1.1 ");o=put_u64(dst,o,status)
+  o=put(dst,o," ");o=put(dst,o,status_s)
+ if ct.len>0 {o=put(dst,o,"\r\nContent-Type: ");o=put(dst,o,ct)}
+ if !no_body {o=put(dst,o,"\r\nContent-Length: ");o=put_u64(dst,o,body.len)}
+ o=put(dst,o,if keep_alive: "\r\nConnection: keep-alive\r\n\r\n" else: "\r\nConnection: close\r\n\r\n")
+ if body.len>0 {o=put(dst,o,body)}
+ o
 
 // prepare_req validates all fields and checks that the complete request fits.
 pkg put_small_req(dst []byte, method, host str, port uint, path, authority str, def_port uint, keep bool) uint:
