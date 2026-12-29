@@ -1,0 +1,40 @@
+/// Shared AArch64 chmod_exec instructions for Linux and macOS.
+import a64_asm.*
+
+// Convert the path in x0 and x1 to a C string in x19. Set x22 if the suffix requires a directory.
+pkg path(a *Asm,cstr_pos uint) (uint,uint) uses alloc:
+ empty=a.reserve()
+ a.movz(9,0,0)
+ nul_lp=a.pos()
+ a.ldr_reg(10,0,9,1);has_nul=a.reserve()
+ a.add_imm(9,9,1);a.cmp(9,1);a.b_cc(CC_LO,(nul_lp as int) - (a.pos() as int))
+ a.movz(22,0,0) // need_dir
+ trim=a.pos()
+ a.cmp_imm(1,1);trim_done=a.reserve()
+ a.sub_imm(9,1,1);a.ldr_reg(10,0,9,1)
+ a.cmp_imm(10,'/' as uint);not_sl=a.reserve()
+ a.movz(22,1,0);a.sub_imm(1,1,1);a.b((trim as int) - (a.pos() as int))
+ a.patch_cc_here(not_sl,CC_NE)
+ a.cmp_imm(10,'.' as uint);not_dot=a.reserve()
+ a.sub_imm(9,1,2);a.ldr_reg(10,0,9,1)
+ a.cmp_imm(10,'/' as uint);not_sd=a.reserve()
+ a.movz(22,1,0);a.sub_imm(1,1,2);a.b((trim as int) - (a.pos() as int))
+ a.patch_cc_here(trim_done,CC_LS);a.patch_cc_here(not_dot,CC_NE);a.patch_cc_here(not_sd,CC_NE)
+ nonz=a.reserve()
+ a.ldr_uoff(10,0,1,0);a.cmp_imm(10,'/' as uint);not_root=a.reserve()
+ a.movz(1,1,0)
+ a.patch_cbnz_here(nonz,1);a.patch_cc_here(not_root,CC_NE)
+ a.bl_pos(cstr_pos);a.mov_reg(19,0)
+ (empty,has_nul)
+
+// Reject symlinks and check the directory requirement before adding execute bits for readers.
+pkg mode(a *Asm,dst uint) (uint,uint) uses alloc:
+ a.movz(10,0xf000,0);a.and_(10,9,10)
+ a.movz(11,0xa000,0);a.cmp(10,11);is_lnk=a.reserve()
+ no_dir=a.reserve()
+ a.movz(11,0x4000,0);a.cmp(10,11);not_dir=a.reserve()
+ a.patch_cbz_here(no_dir,22)
+ a.movz(10,0o7777,0);a.and_(9,9,10)
+ a.movz(10,0o444,0);a.and_(10,9,10)
+ a.lsr_imm(10,10,2);a.orr(dst,9,10)
+ (is_lnk,not_dir)
