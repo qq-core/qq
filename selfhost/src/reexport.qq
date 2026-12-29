@@ -23,25 +23,27 @@ pkg collect(sm *tys.Sema) uses alloc mem:
     heads.mods[source].set(nm,edges.len)
     edges.push(_Edge{mi,prev})
  if edges.len==0: return
- sm.exports.prepare(n)
+ sm.exports._populate(ctx,&heads,edges[..])
+
+Index._populate(ctx const *ast.Ctx,heads const *Index,edges const []_Edge) uses alloc mem:
+ prepare(ctx.mods.len)
  use ready=vec.new<_Source>()
- for mi..n:
+ for mi..ctx.mods.len:
   m=ctx.mods[mi]
   for i in m.decl_s..m.decl_s+m.decl_n:
    d=ctx.decls[i]
    if d.kind==ast.DK_TEST: continue
    if d.kind==ast.DK_FN&&ctx.fndecls[d.a].recv.len!=0: continue
    if pool.is_priv(d.name): continue
-   sm.exports.mods[mi].set(d.name,mi)
+   mods[mi].set(d.name,mi)
    if !d.is_pkg&&heads.mods[mi].has(d.name): ready.push(_Source{mi,mi,i})
  while entry=ready.pop():
   name=ctx.decls[entry.decl].name
   cur=heads.mods[entry.from].get(name) ??ast.NO
   while cur!=ast.NO:
    edge=edges[cur];cur=edge.next
-   owners=&sm.exports.mods[edge.target]
-   if owners.has(name): continue
-   owners.set(name,entry.owner)
+   if mods[edge.target].has(name): continue
+   mods[edge.target].set(name,entry.owner)
    ready.push(_Source{edge.target,entry.owner,entry.decl})
 
 // Store owners separately from the kind masks for declared symbols.
