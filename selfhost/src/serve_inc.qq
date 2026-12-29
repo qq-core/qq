@@ -138,6 +138,8 @@ _reset_tmp(tmp *Ctx):
  query_cache.ErrorSyntax{}.restore(tmp)
  tmp.sp.rewind(pool.PoolMark{})
 
+enum _ApplyResult: declined,unchanged,applied
+
 Live.try_apply(base *chk.Baseline, prelude uint, peer_names const *Vec<str>, changed_idx uint) bool uses alloc mem io:
  if !ready || changed_idx >= sm.ctx.files.len || sm.ctx.mods[changed_idx].is_std: return false
  if active && changed_idx != file: return false
@@ -146,57 +148,63 @@ Live.try_apply(base *chk.Baseline, prelude uint, peer_names const *Vec<str>, cha
  new_src = pkg_cache.read_src(path) !_: return false
  if !str.is_utf8(new_src) { pkg_cache.free_str(new_src); return false }
  if active: revert()
- _apply_src(base,changed_idx,new_src,prelude,peer_names)
+ borrowed=false
+ result=_apply_src(base,changed_idx,new_src,prelude,peer_names)
+ if result==_ApplyResult.applied: return true
+ // Release the candidate only after the parser's source borrow has ended.
+ if active: revert()
+ else: pkg_cache.free_str(new_src)
+ result==_ApplyResult.unchanged
 
 Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
- peer_names ?const *Vec<str>=none) bool uses alloc mem io:
- took = false
- defer:
-  _reset_tmp(&tmp)
-  if !took&&!borrowed: pkg_cache.free_str(new_src)
+ peer_names ?const *Vec<str>=none) _ApplyResult uses alloc mem io:
+ defer: _reset_tmp(&tmp)
  _reset_tmp(&tmp); tmp.quiet = true
  use toks = vec.new<tok.Tok>(); use ind = vec.new<uint>()
  psc = prs.scratch_new()
  tmp.files.push(File{path="" src=new_src})
  lex.Lexer{ctx=&tmp out=&toks indents=&ind}.scan()
  _ = prs.parse_module_with(&tmp, "", 0, &toks, &psc)
- if tmp.errs!=0||tmp.mods.len!=1: return false
+ if tmp.errs!=0||tmp.mods.len!=1: return _ApplyResult.declined
  // Callable error sets and payload schemas have cross-module indices.
  // The body copier does not relocate them or rebuild the global registry.
  for errors in [query_cache.error_syntax(sm.ctx),query_cache.error_syntax(&tmp)]:
-  if errors.payload||errors.typed||errors.callable: return false
- if !_same_edges(sm.ctx,&tmp,psc.prelude,prelude,fi,peer_names): return false
+  if errors.payload||errors.typed||errors.callable: return _ApplyResult.declined
+ if !_same_edges(sm.ctx,&tmp,psc.prelude,prelude,fi,peer_names): return _ApplyResult.declined
  m = sm.ctx.mods[fi]; tm = tmp.mods[0]
- if m.decl_n != tm.decl_n: return false
+ if m.decl_n!=tm.decl_n: return _ApplyResult.declined
  use changed_decl = vec.zeros<byte>(m.decl_n)
  use changed = vec.new<_ChangedItem>()
  tord = 0
  for di..m.decl_n:
   da = sm.ctx.decls[m.decl_s + di]; db = tmp.decls[tm.decl_s + di]
-  if !serve_inc_ast.same_decl_non_body(sm.ctx, &tmp, da, db): return false
+  if !serve_inc_ast.same_decl_non_body(sm.ctx,&tmp,da,db): return _ApplyResult.declined
   if da.kind == DK_FN:
    fa = sm.ctx.fndecls[da.a]; fb = tmp.fndecls[db.a]
    if !serve_inc_ast.same_stmts(sm.ctx, &tmp, fa.body_s, fa.body_n, fb.body_s, fb.body_n):
-    if fa.tp_n > 0 || fa.rtp_n > 0 || (fa.recv.len > 0 && fa.name == "close"): return false
+    if fa.tp_n > 0||fa.rtp_n > 0||(fa.recv.len > 0&&fa.name=="close"): return _ApplyResult.declined
     fid=sigs.lookup_fn_id(&sm,fi,fa,true)
-    if fid==NO||(sm.fns[fid].decl as uint)!=da.a+1: return false
-    if sm.fns[fid].body_s!=fa.body_s||!_fn_eligible(&sm,base,fid): return false
-    if serve_inc_ast.has_lambda_stmts(sm.ctx, fa.body_s, fa.body_n) || serve_inc_ast.has_lambda_stmts(&tmp, fb.body_s, fb.body_n): return false
-    if reflect_scan.stmts_need_reflect(&sm, fi, 0, 0, fa.body_s, fa.body_n): return false
+    if fid==NO||(sm.fns[fid].decl as uint)!=da.a+1: return _ApplyResult.declined
+    if sm.fns[fid].body_s!=fa.body_s||!_fn_eligible(&sm,base,fid): return _ApplyResult.declined
+    if serve_inc_ast.has_lambda_stmts(sm.ctx,fa.body_s,fa.body_n)||serve_inc_ast.has_lambda_stmts(&tmp,fb.body_s,fb.body_n): return _ApplyResult.declined
+    if reflect_scan.stmts_need_reflect(&sm,fi,0,0,fa.body_s,fa.body_n): return _ApplyResult.declined
     changed_decl[di] = 1; changed.push(_ChangedItem{=di fid is_fn=true})
   elif da.kind == DK_TEST:
    if !serve_inc_ast.same_stmts(sm.ctx, &tmp, da.a, da.b, db.a, db.b):
     fid = _lookup_test_id(&sm, fi, tord)
-    if fid == NO || sm.fns[fid].body_s != da.a || !_fn_eligible(&sm, base, fid): return false
-    if serve_inc_ast.has_lambda_stmts(sm.ctx, da.a, da.b) || serve_inc_ast.has_lambda_stmts(&tmp, db.a, db.b): return false
-    if reflect_scan.stmts_need_reflect(&sm, fi, 0, 0, da.a, da.b): return false
+    if fid==NO||sm.fns[fid].body_s!=da.a||!_fn_eligible(&sm,base,fid): return _ApplyResult.declined
+    if serve_inc_ast.has_lambda_stmts(sm.ctx,da.a,da.b)||serve_inc_ast.has_lambda_stmts(&tmp,db.a,db.b): return _ApplyResult.declined
+    if reflect_scan.stmts_need_reflect(&sm,fi,0,0,da.a,da.b): return _ApplyResult.declined
     changed_decl[di] = 1; changed.push(_ChangedItem{=di fid is_fn=false})
    tord++
  _sort_changed(&changed)
- // Take ownership of new_src & tmp's decoded string pool; from here revert() handles all cleanup.
+ // Install the source and decoded strings. The caller rolls back a declined edit.
  _move_chunks(&sm, &tmp)
- took = true; saved_src = sm.ctx.files[fi].src; sm.ctx.files[fi].src = new_src; active = true; file = fi
- if !serve_inc_loc.patch_mod_locs(self, fi, &changed_decl) { revert(); return false }
+ saved_src=sm.ctx.files[fi].src
+ sm.ctx.files[fi].src=new_src
+ active=true
+ file=fi
+ if !serve_inc_loc.patch_mod_locs(self,fi,&changed_decl): return _ApplyResult.declined
  use fids = vec.with_cap<uint>(changed.len)
  use new_bs = vec.with_cap<uint>(changed.len)
  use new_bn = vec.with_cap<uint>(changed.len)
@@ -207,18 +215,18 @@ Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
    fbs = tmp.fndecls[dba].body_s; fbn = tmp.fndecls[dba].body_n
    nbs = serve_inc_ast.copy_stmts(self, fi, fbs, fbn)
    sm.ctx.fndecls[da.a].body_s = nbs; sm.ctx.fndecls[da.a].body_n = fbn
-   if reflect_scan.stmts_need_reflect(&sm, fi, 0, 0, nbs, fbn) { revert(); return false }
+   if reflect_scan.stmts_need_reflect(&sm,fi,0,0,nbs,fbn): return _ApplyResult.declined
    fids.push(item.fid); new_bs.push(nbs); new_bn.push(fbn)
   else:
    loc_undo.tests.push(serve_inc_loc.TestBodyUndo{idx=didx a=da.a b=da.b test_reflection_free=da.test_reflection_free})
    nbs = serve_inc_ast.copy_stmts(self, fi, dba, dbb)
    sm.ctx.decls[didx].a = nbs; sm.ctx.decls[didx].b = dbb
    sm.ctx.decls[didx].test_reflection_free = tmp.decls[tm.decl_s + item.di].test_reflection_free
-   if reflect_scan.stmts_need_reflect(&sm, fi, 0, 0, nbs, dbb) { revert(); return false }
+   if reflect_scan.stmts_need_reflect(&sm,fi,0,0,nbs,dbb): return _ApplyResult.declined
    fids.push(item.fid); new_bs.push(nbs); new_bn.push(dbb)
  if fids.len == 0:
-  if !borrowed&&sm.ctx.files[fi].src==saved_src: revert()
-  return true
+  if !borrowed&&sm.ctx.files[fi].src==saved_src: return _ApplyResult.unchanged
+  return _ApplyResult.applied
  sm.ctx.swap_rewrites(false)
  sm.ctx.begin_rewrites()
  ok = serve_inc_chk.recheck_fns(self, base, &fids, &new_bs, &new_bn)
@@ -227,12 +235,14 @@ Live._apply_src(base *chk.Baseline,fi uint,new_src str,prelude uint=0,
   test_hooks.check(&sm)
  sm.ctx.end_rewrites()
  sm.ctx.swap_rewrites(true)
- if !ok { revert(); return false }
- true
+ if !ok: return _ApplyResult.declined
+ _ApplyResult.applied
 
 // The loader has already resolved the graph and read the new source.
 // The caller retains the source on both success and fallback.
 pkg Live.apply_loaded(base *chk.Baseline,fi uint,src str) bool uses alloc mem io:
  if !ready||fi>=sm.ctx.files.len||sm.ctx.mods[fi].is_std: return false
  borrowed=true
- _apply_src(base,fi,src)
+ if _apply_src(base,fi,src)==_ApplyResult.applied: return true
+ revert()
+ false

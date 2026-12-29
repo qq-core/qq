@@ -1,0 +1,56 @@
+// Keep the caller unchanged while exercising two body-only edits.
+_source(owner_step,scalar_step uint) Buf uses alloc:
+ use code=str.buf_from("struct Item: n uint\nItem.close(): _=n\nstruct Maker: n uint\n")
+ code.push("read(m Maker) uint:\n use item=m.make()\n item.n+next(m.n)\n")
+ code.push("Maker.make() Item: Item{n+")
+ code.push_u64(owner_step)
+ code.push("}\nnext(n uint) uint: n+")
+ code.push_u64(scalar_step)
+ code.push_byte(10)
+ code.take()
+
+struct Overlay:
+ live serve_inc.Live
+ base chk.Baseline
+
+Overlay.capture(edges uint) uses alloc mem io:
+ live.sm.ctx.begin_rewrites()
+ chk.check_into(&live.sm,true,false,false,0,base=&base)
+ live.sm.ctx.end_rewrites()
+ live.capture(&base,edges)
+
+Overlay.try_edit(plan const *query_cache.Plan) bool uses alloc mem io:
+ edge=plan.edges[0]
+ use names=vec.with_cap<str>(edge.n)
+ for i..edge.n: names.push(plan.names[edge.first+i])
+ live.try_apply(&base,edge.prelude,&names,0)
+
+_check(ctx *ast.Ctx,plan const *query_cache.Plan,entry,original str)! uses alloc mem io panic:
+ use overlay=Overlay{live=serve_inc.new_live(ctx)}
+ overlay.capture(plan.edges.len)
+ assert(overlay.live.ready)
+ assert(overlay.try_edit(plan)&&!overlay.live.active)
+ fs.write_all(entry,"main() int: 0\n")?
+ assert(!overlay.try_edit(plan)&&!overlay.live.active)
+ use scalar_edit=_source(1,2)
+ fs.write_all(entry,scalar_edit.as_str())?
+ assert(overlay.try_edit(plan)&&overlay.live.active)
+ overlay.live.revert()
+ use owner_edit=_source(2,1)
+ fs.write_all(entry,owner_edit.as_str())?
+ assert(!overlay.try_edit(plan)&&!overlay.live.active)
+ assert(ctx.files[0].src==original)
+
+test "owning method body edits invalidate cached callers":
+ use root=fs.temp_dir_new("qq_inc_method_")?
+ defer: _=fs.remove_all(root.as_str())
+ use entry=path.join(root.as_str(),"main.qq")
+ use original=_source(1,1)
+ fs.write_all(entry.as_str(),original.as_str())?
+ use files=vec.with_cap<str>(1)
+ files.push(entry.as_str())
+ use ctx=ast.ctx_new()
+ defer: query_cache.trim_files(&ctx,0)
+ use plan=query_cache.new(true)
+ assert(load.load_plan(&ctx,&files,[],&plan))
+ _check(&ctx,&plan,entry.as_str(),original.as_str())?

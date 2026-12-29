@@ -102,7 +102,8 @@ _may_have_callers(sm const *Sema, base const *chk.Baseline, fid uint) bool:
 // Conservatively guard every callee-body-inspection heuristic used by callers in safety/drop passes.
 _callee_body_inspected(sm *Sema, sum *safety_sum.SafetySum, fid uint) bool uses alloc:
  f = sm.fns[fid]
- if f.recv == NO && sum.is_owning_ty(sm, f.ret): return true
+ // A method can supply fresh storage that the caller plans to clean up.
+ if sum.is_owning_ty(sm,f.ret): return true
  if f.recv == NO && f.par_n == 1 && sm.fparams[f.par_s].ty == T_STR:
   rt = sm.unwrap_opts(f.ret)
   if rt == T_STR || (rt < sm.tys.len && sm.tys[rt].kind == K_STRUCT && safety_util.is_escape_ty0(sm, f.ret)): return true
