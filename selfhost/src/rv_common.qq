@@ -266,18 +266,17 @@ alloc_tmp(g *RGen, sz, al uint) uint:
  off = pool.align_u(g.tcur + s, a); g.tcur = off; if off > g.tmax { g.tmax = off }; off
 alloc_tmp_ty(g *RGen, ty uint) uint: alloc_tmp(g, g.sm.ty_size(ty), g.sm.ty_align(ty))
 alloc_w(g *RGen) uint: alloc_tmp(g, if g.a.rv64: 8 else: 4, if g.a.rv64: 8 else: 4)
-_chk_off(g *RGen, off uint) bool { if off > MAX_FRAME { set_err(g, "riscv frame offset overflow"); return false }; true }
-fp_addr(g *RGen, rd, off uint) uses alloc { g.used_fp = true; if _chk_off(g, off): g.a.add_imm(rd, FP, 0 - (off as int)) }
-ld_w_fp(g *RGen, rd, off uint) uses alloc { g.used_fp = true; if _chk_off(g, off): g.a.load_sz(rd, FP, 0 - (off as int), if g.a.rv64: 8 else: 4, false) }
-st_w_fp(g *RGen, rs, off uint) uses alloc { g.used_fp = true; if _chk_off(g, off): g.a.store_sz(rs, FP, 0 - (off as int), if g.a.rv64: 8 else: 4) }
-ld64_fp(g *RGen, rd_lo, rd_hi, off uint) uses alloc { g.used_fp = true; if _chk_off(g, off): g.a.load64(rd_lo, rd_hi, FP, 0 - (off as int)) }
-st64_fp(g *RGen, rs_lo, rs_hi, off uint) uses alloc { g.used_fp = true; if _chk_off(g, off): g.a.store64(rs_lo, rs_hi, FP, 0 - (off as int)) }
+_use_fp(g *RGen,off uint) bool {g.used_fp=true;if off<=MAX_FRAME: true else {set_err(g,"riscv frame offset overflow");false}}
+fp_addr(g *RGen,rd,off uint) uses alloc {if _use_fp(g,off): g.a.add_imm(rd,FP,0 - (off as int))}
+ld_w_fp(g *RGen,rd,off uint) uses alloc {if _use_fp(g,off): g.a.load_sz(rd,FP,0 - (off as int),if g.a.rv64: 8 else: 4,false)}
+st_w_fp(g *RGen,rs,off uint) uses alloc {if _use_fp(g,off): g.a.store_sz(rs,FP,0 - (off as int),if g.a.rv64: 8 else: 4)}
+ld64_fp(g *RGen,rd_lo,rd_hi,off uint) uses alloc {if _use_fp(g,off): g.a.load64(rd_lo,rd_hi,FP,0 - (off as int))}
+st64_fp(g *RGen,rs_lo,rs_hi,off uint) uses alloc {if _use_fp(g,off): g.a.store64(rs_lo,rs_hi,FP,0 - (off as int))}
 ld_sc_addr(g *RGen, rd, addr, ty uint) uses alloc { if !g.a.rv64 && is_ptr_like(g.sm, ty) { g.a.lw(rd, addr, 0); return }; sz = g.sm.ty_size(ty); if sz == 0 { g.a.li(rd, 0); return }; g.a.load_sz(rd, addr, 0, sz, g.sm.is_signed(ty)) }
 st_sc_addr(g *RGen, rs, addr, ty uint) uses alloc { if !g.a.rv64 && is_ptr_like(g.sm, ty) { g.a.sw(rs, addr, 0); g.a.sw(ZERO, addr, 4); return }; sz = g.sm.ty_size(ty); if sz != 0: g.a.store_sz(rs, addr, 0, sz) }
 
 ld_fp_sc(g *RGen,rd,off,ty uint) uses alloc:
- g.used_fp=true
- if !_chk_off(g,off): return
+ if !_use_fp(g,off): return
  sz=rv_packed_opt.val_width(g,ty)
  if sz==0 {g.a.li(rd,0);return}
  if off&(sz-1)!=0 {rv_packed_opt.ld_frame(g,rd,off,ty,sz);return}
@@ -285,8 +284,7 @@ ld_fp_sc(g *RGen,rd,off,ty uint) uses alloc:
  g.a.load_sz(rd,FP,0-(off as int),sz,g.sm.is_signed(ty))
 
 st_fp_sc(g *RGen,rs,off,ty uint) uses alloc:
- g.used_fp=true
- if !_chk_off(g,off): return
+ if !_use_fp(g,off): return
  sz=rv_packed_opt.val_width(g,ty)
  if sz==0: return
  if off&(sz-1)!=0 {rv_packed_opt.st_frame(g,rs,off,ty,sz);return}
@@ -310,14 +308,10 @@ norm_reg(g *RGen, rd, ty uint) uses alloc:
  elif t.a == 16 { g.a.slli(rd, rd, w - 16); if t.flag: g.a.srai(rd, rd, w - 16) else: g.a.srli(rd, rd, w - 16) }
  elif g.a.rv64 && t.a == 32 { if t.flag { g.a.addiw(rd, rd, 0) } else { g.a.slli(rd, rd, 32); g.a.srli(rd, rd, 32) } }
 
-ld_loc_to(g *RGen, rd, lid, ty uint) uses alloc:
- if lid < g.loc_reg.len && g.loc_reg[lid] != 0 { g.a.mv(rd, g.loc_reg[lid]); return }
- ld_fp_sc(g, rd, g.loc_off[lid], ty)
-st_loc_from(g *RGen, rs, lid, ty uint) uses alloc:
- if lid < g.loc_reg.len && g.loc_reg[lid] != 0 { g.a.mv(g.loc_reg[lid], rs); return }
- st_fp_sc(g, rs, g.loc_off[lid], ty)
-ld_loc(g *RGen, lid, ty uint) uses alloc { if !is_pair(g, ty) && lid < g.loc_reg.len && g.loc_reg[lid] != 0: g.a.mv(A0, g.loc_reg[lid]) else: ld_val_fp(g, g.loc_off[lid], ty) }
-st_loc(g *RGen, lid, ty uint) uses alloc { if !is_pair(g, ty) && lid < g.loc_reg.len && g.loc_reg[lid] != 0: g.a.mv(g.loc_reg[lid], A0) else: st_val_fp(g, g.loc_off[lid], ty) }
+ld_loc_to(g *RGen,rd,lid,ty uint) uses alloc {if lid<g.loc_reg.len&&g.loc_reg[lid]!=0: g.a.mv(rd,g.loc_reg[lid]) else: ld_fp_sc(g,rd,g.loc_off[lid],ty)}
+st_loc_from(g *RGen,rs,lid,ty uint) uses alloc {if lid<g.loc_reg.len&&g.loc_reg[lid]!=0: g.a.mv(g.loc_reg[lid],rs) else: st_fp_sc(g,rs,g.loc_off[lid],ty)}
+ld_loc(g *RGen,lid,ty uint) uses alloc {if is_pair(g,ty): ld_val_fp(g,g.loc_off[lid],ty) else: ld_loc_to(g,A0,lid,ty)}
+st_loc(g *RGen,lid,ty uint) uses alloc {if is_pair(g,ty): st_val_fp(g,g.loc_off[lid],ty) else: st_loc_from(g,A0,lid,ty)}
 ld_self(g *RGen, rd uint) uses alloc { if g.self_reg != 0: g.a.mv(rd, g.self_reg) else: ld_w_fp(g, rd, g.self_off) }
 st_self(g *RGen, rs uint) uses alloc { if g.self_reg != 0: g.a.mv(g.self_reg, rs) elif g.a.rv64: st_w_fp(g, rs, g.self_off) else: st64_fp(g, rs, ZERO, g.self_off) }
 ld_sret(g *RGen, rd uint) uses alloc { if g.sret_reg != 0: g.a.mv(rd, g.sret_reg) else: ld_w_fp(g, rd, g.sret_off) }
