@@ -1,12 +1,13 @@
 /// Capture a single optimized child or inspect portable recordings offline.
 import std/opt
 
-pkg const USAGE="usage: qq profile [--json] [--allocations] [--save PATH] FILE.qq [-- args...]"
+pkg const USAGE="usage: qq profile [--json] [--save PATH] [--allocations|--folded PATH] FILE.qq [-- args...]"
 pkg const HELP=r"
   qq profile --report PATH [--top N] [--focus TEXT] [--folded PATH] [--json]
   qq profile --compare BEFORE AFTER [--top N] [--focus TEXT] [--json]
 Sample one optimized run on x86-64 or ARM64 Linux. Use --allocations to count calls and requested bytes.
-Save to a new file. Replay and compare offline. A comparison requires matching settings and identical stdout.
+Use --folded to export sampled stacks. Give --save and --folded distinct new paths.
+Replay and compare offline. A comparison requires matching settings and identical stdout.
 "
 
 struct _Config:

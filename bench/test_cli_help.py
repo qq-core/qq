@@ -76,6 +76,10 @@ def check_help(qq, work, *, seed=False):
     assert set(commands) <= advertised.keys(), set(commands) - advertised.keys()
     pages = {cmd: run("help", cmd).stdout for cmd in advertised}
     check_codegen_help(pages)
+    summary, = (row for row in top.splitlines() if row.startswith(b"profile "))
+    for usage in (summary, pages["profile"].splitlines()[0]):
+        if b"[--save PATH]" not in usage or b"[--allocations|--folded PATH]" not in usage:
+            raise AssertionError(("profile capture options", usage))
     for cmd, canonical in advertised.items():
         explicit = pages[cmd]
         if canonical == "get":
