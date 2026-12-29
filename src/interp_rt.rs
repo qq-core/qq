@@ -213,8 +213,7 @@ impl Vm<'_> {
         #[cfg(unix)]
         if flags != 0 {
             use std::os::unix::fs::OpenOptionsExt;
-            let m = mode as u32;
-            opts.mode(if m == 0 { 0o644 } else { m });
+            opts.mode(if mode == 0 { 0o644 } else { mode as u32 });
         }
         #[cfg(not(unix))]
         let _ = mode;

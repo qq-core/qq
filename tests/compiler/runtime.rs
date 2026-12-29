@@ -223,6 +223,7 @@ fn exclusive_file_creation() {
     let literal = |name: &str| dir.0.join(name).to_str().unwrap().as_bytes().escape_ascii().to_string();
     let p_s = literal(if cfg!(windows) { "excl.txt" } else { r#"excl\".txt"# });
     let p_rec = literal("rec.txt");
+    let unix = cfg!(unix);
 
     // File modes must neither create unexpectedly nor truncate existing contents.
     let excl_src = format!(
@@ -250,6 +251,12 @@ fn exclusive_file_creation() {
         \x20assert(write_fd(rw, msg.ptr, 1) == (1 as int))\n\
         \x20assert(file_size(rw) == (4 as int) && close_fd(rw) == (0 as int))\n\
         \x20assert(remove_file(p) == (0 as int))\n\
+        \x20if {unix}:\n\
+        \x20\x20wide = open_fd(p, 4, 1 << 32)\n\
+        \x20\x20words uint[3]\n\
+        \x20\x20assert(wide >= 0 && file_stat(wide as uint, &words) == 0)\n\
+        \x20\x20assert(close_fd(wide as uint) == 0 && remove_file(p) == 0)\n\
+        \x20\x20assert((words[2] & 0o777) == 0)\n\
         \x20for i..75:\n\
         \x20\x20_ = i\n\
         \x20\x20f = open_fd(\"{p_rec}\", 1, 0)\n\
