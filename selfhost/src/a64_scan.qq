@@ -28,11 +28,7 @@ _load_local(g *AGen,lid uint):
 
 pkg load_pair(g *AGen,eid uint):
  sm=g.sm; ex=sm.ctx.exprs[eid]; ei=sm.einfo[eid]
- if ex.kind==EK_STR:
-  ro=intern_ro(g,ex.s)
-  a64_rt.emit_ro_addr(&g.a,14,ro)
-  g.a.mov_imm64(15,ex.s.len)
-  return
+ if a64_opt4.load_ro_str(g,eid,14,15): return
  if ex.kind==EK_IDENT && ei.rk==RK_LOCAL && sm.is_str_like(ei.ty) { _load_local(g,ei.r1); return }
  if ex.kind==EK_SLICE && !drop_plan.has_temp(sm,eid) && sm.is_str_like(sm.einfo[ex.a].ty):
   if pair=a64_chk.local_slice_pair(g,eid,ex,1) { g.a.mov_reg(14,pair.0); g.a.mov_reg(15,pair.1); return }

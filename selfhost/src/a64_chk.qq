@@ -70,6 +70,7 @@ _emit_seq_hdr(g *AGen, ex_a, br, lr uint, chk bool) uses alloc mem:
   off = g.loc_off[lid]
   if chk && off <= 504 && (off & 7) == 0 { g.used_fp = true; g.a.ldp_off(br, lr, 29, off as int); return }
   ld64_fp(g, br, off); if chk { ld64_fp(g, lr, off + 8) }; return
+ if a64_opt4.load_ro_str(g,ex_a,br,lr,chk): return
  fc = a64_opt4.fold_field(sm, ex_a)
  if fc.kind != 0 && fc.off <= (if chk: 504 else: 32760) && (fc.off & 7) == 0:
   if fc.kind == 1 { p = self_base(g, 16); if chk { g.a.ldp_off(br, lr, p, fc.off as int) } else { g.a.ldr_uoff(br, p, 8, fc.off) }; return }

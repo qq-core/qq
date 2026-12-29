@@ -395,9 +395,18 @@ try_fast_agg_assign(g *AGen, st Stmt, tt uint) bool uses alloc mem:
   a64_expr.emit_addr(g, st.a); emit_copy_fp_src(g, 0, soff, sz); return true
  false
 
+pkg load_ro_str(g *AGen,eid,rptr,rlen uint,need_len bool=true) bool uses alloc mem:
+ sm=g.sm;named=sm.einfo[eid].rk==tys.RK_CONST_STR
+ if !named&&sm.ctx.exprs[eid].kind!=EK_STR: return false
+ s=if named: sm.strs[sm.einfo[eid].r1] else: sm.ctx.exprs[eid].s
+ ro=intern_ro(g,s)
+ a64_rt.emit_ro_addr(&g.a,rptr,ro)
+ if need_len: g.a.mov_imm64(rlen,s.len)
+ true
+
 load_str_regs(g *AGen, eid, rptr, rlen uint) bool uses alloc mem:
  sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]
- if ex.kind == EK_STR { ro = intern_ro(g, ex.s); a64_rt.emit_ro_addr(&g.a, rptr, ro); if ex.s.len == 0: g.a.movz(rlen, 0, 0) else: g.a.mov_imm64(rlen, ex.s.len); return true }
+ if load_ro_str(g,eid,rptr,rlen): return true
  if ex.kind == EK_IDENT && ei.rk == tys.RK_LOCAL:
   lid = ei.r1
   if is_sp_param(g, lid) { ld_loc(g, rptr, g.sp_ptr[lid], tys.T_U64); ld_loc(g, rlen, g.sp_len[lid], tys.T_U64); return true }

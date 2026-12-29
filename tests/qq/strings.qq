@@ -1,5 +1,15 @@
 import std/str.*
 
+const _LABEL="Q\x00é"
+
+test "indexed string constants count bytes and preserve optional reads":
+ want byte[4]=[0x51,0,0xc3,0xa9]
+ assert(_LABEL.len==want.len)
+ for i..want.len:
+  assert(_LABEL[i]==want[i]&&"Q\x00é"[i]==want[i])
+  assert(_LABEL?[i]==want[i]&&"Q\x00é"?[i]==want[i])
+ assert(_LABEL?[4]==none&&""?[0]==none)
+
 test "string equality checks unequal offsets and word boundaries":
  a byte[144];b byte[144]
  for i..144: a[i]=((i*37+11)&255) as byte
