@@ -16,9 +16,9 @@ import tempfile
 import time
 
 if __package__:
-    from .direct_host import direct_runner
+    from .direct_host import direct_runner, verified_artifact
 else:
-    from direct_host import direct_runner
+    from direct_host import direct_runner, verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 KIB = 1024
@@ -174,7 +174,8 @@ def check(cmd):
             after = list(mappings(proc))
             gone = [base for base in active
                     if all(hi <= base - GUARD or lo >= base + STACK for lo, hi, _ in after)]
-            assert len(gone) == 1, f"{cmd} expected one guarded stack released on join"
+            if len(gone) != 1:
+                raise AssertionError(f"{cmd} expected one guarded stack released on join")
             base = gone[0]
             # A take without a reachable installer needs no alternate stack.
             # Allow an unrelated adjacent mapping to remain across the join.
@@ -184,8 +185,8 @@ def check(cmd):
             pages = active[base]
             if pages is None:
                 print("SKIP page presence check, pagemap unavailable")
-            else:
-                assert pages[0] == pages[1], f"{cmd} touched {pages[0]} of {pages[1]} interior pages"
+            elif pages[0] != pages[1]:
+                raise AssertionError(f"{cmd} touched {pages[0]} of {pages[1]} interior pages")
             child.stdin.write(b"2")
             if child.wait(timeout=10):
                 raise AssertionError(f"{cmd} exited with {child.returncode}")
@@ -223,18 +224,20 @@ def check_near_guard(cmd):
             wait_tag(child, b"w")
             proc = Path(f"/proc/{child.pid}")
             active = list(guarded_stacks(proc))
-            assert len(active) == 1, f"{cmd} expected one guarded stack"
+            if len(active) != 1:
+                raise AssertionError(f"{cmd} expected one guarded stack")
             pages = probed_bottom(proc, active[0])
             if pages is None:
                 print("SKIP bottom-page presence check, pagemap unavailable")
-            else:
-                assert pages[0] == pages[1], f"{cmd} touched {pages[0]} of {pages[1]} pages next to the guard"
+            elif pages[0] != pages[1]:
+                raise AssertionError(f"{cmd} touched {pages[0]} of {pages[1]} pages next to the guard")
             child.stdin.write(b"1")
             wait_tag(child, b"j")
             after = list(mappings(proc))
             gone = [base for base in active
                     if all(hi <= base - GUARD or lo >= base + STACK for lo, hi, _ in after)]
-            assert len(gone) == 1, f"{cmd} expected the guarded stack released on join"
+            if len(gone) != 1:
+                raise AssertionError(f"{cmd} expected the guarded stack released on join")
             child.stdin.write(b"2")
             if child.wait(timeout=10):
                 raise AssertionError(f"{cmd} exited with {child.returncode}")
@@ -278,9 +281,11 @@ def check_signal_stack(cmd):
             child.stdin.write(b"1")
             wait_tag(child, b"j")
             # Include the first byte above the original mapping to catch a leaked alternate stack.
-            assert all(hi <= base - GUARD or lo > base + STACK for lo, hi, _ in mappings(proc)), cmd
+            if any(hi > base - GUARD and lo <= base + STACK for lo, hi, _ in mappings(proc)):
+                raise AssertionError(f"{cmd} retained a signal stack after join")
             child.stdin.write(b"2")
-            assert child.wait(timeout=5) == 0, cmd
+            if child.wait(timeout=5):
+                raise AssertionError(f"{cmd} exited with {child.returncode}")
         finally:
             if child.poll() is None:
                 child.kill()
@@ -301,10 +306,12 @@ def check_probe_shape(binary, target, symbol):
         if symbol == "probe_4064":
             target_probe = re.search(r"ldr\s+xzr,\s*\[x16\]", text)
         else:
-            assert re.search(r"cmp\s+x15,\s*x16", text) and "b.hi" in text, text
+            if not re.search(r"cmp\s+x15,\s*x16", text) or "b.hi" not in text:
+                raise AssertionError(text)
             target_probe = re.search(r"ldr\s+xzr,\s*\[x15\]", text)
         frame = re.search(r"sub\s+sp,\s*sp,\s*x16", text)
-        assert target_probe and frame and target_probe.start() < frame.start(), text
+        if not (target_probe and frame and target_probe.start() < frame.start()):
+            raise AssertionError(text)
     elif target == "riscv64-linux":
         if symbol == "probe_4064":
             start = re.search(r"addi\s+t4,\s*sp,\s*(?:-0x800|-2048)", text)
@@ -316,21 +323,24 @@ def check_probe_shape(binary, target, symbol):
             page_probe = re.search(r"ld\s+zero,\s*(?:0x)?0\(t4\)", text)
         frame = re.search(r"sub\s+sp,\s*sp,\s*t6", text)
         if symbol == "probe_4064":
-            assert start and target_probe and frame and start.start() < target_probe.start() < frame.start(), text
-        else:
-            assert (
-                guard and page_probe and loop_branch and target_probe and frame
-                and guard.start() < page_probe.start() < loop_branch.start()
-                < target_probe.start() < frame.start()
-            ), text
+            if not (start and target_probe and frame and start.start() < target_probe.start() < frame.start()):
+                raise AssertionError(text)
+        elif not (
+            guard and page_probe and loop_branch and target_probe and frame
+            and guard.start() < page_probe.start() < loop_branch.start()
+            < target_probe.start() < frame.start()
+        ):
+            raise AssertionError(text)
 
 
 def build(qq, directory, target, name, program, *flags):
     source = directory / f"{name}.qq"
     source.write_text(program)
     binary = directory / f"{target}-{name}"
-    subprocess.run([qq, "build", *flags, "--verify-output", "-t", target, "-o", binary, source],
+    receipt = binary.with_suffix(".json")
+    subprocess.run([qq, "build", *flags, "--verify-output", "--receipt", receipt, "-t", target, "-o", binary, source],
                    env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60)
+    verified_artifact(receipt.read_bytes(), binary, target, "--release" in flags)
     return binary
 
 
