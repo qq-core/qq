@@ -1,0 +1,111 @@
+/// Linux RV64 timed capture waits on one monotonic timer from before clone through child exit.
+import rv_common.*
+import rv64_asm: lwu
+import rv64_rt: retry,syscall
+import linux_abi.*
+
+_CLOCK_MONOTONIC=1
+_SIG_IGN=1
+_SA_NOCLDWAIT=2
+_POLLIN=1
+_POLLHUP=0x10
+_P_PID=1
+_WEXITED=4
+_WNOHANG=1
+_WNOWAIT=0x01000000
+_ESRCH=-3 as uint
+_ENOSYS=-38 as uint
+_ECHILD=-10 as uint
+pkg const RC_IO=-3 as uint
+_RC_UNSUPPORTED=-4 as uint
+pkg const RC_TIMEOUT=-5 as uint
+pkg const TIMER_PF int=1664
+pkg const DATA_PF int=TIMER_PF+8
+
+// The caller initializes the timer slot to -1 and closes it on every exit.
+pkg start(a *Asm,ms,tmp int) uses alloc:
+ // An auto-reaped leader cannot safely anchor the child process group.
+ a.li(A0,SIGCHLD);a.li(A1,0);a.addi(A2,SP,tmp);a.li(A3,8)
+ syscall(a,SYS_RT_SIGACTION)
+ action_err=a.b_fwd(BR_LT,A0,ZERO)
+ a.ld(T0,SP,tmp);a.li(T1,_SIG_IGN);ignored=a.b_fwd(BR_EQ,T0,T1)
+ a.ld(T0,SP,tmp+8);a.andi(T0,T0,_SA_NOCLDWAIT);no_wait=a.b_fwd(BR_NE,T0,ZERO)
+ a.li(A0,_CLOCK_MONOTONIC);a.li(A1,O_CLOEXEC);syscall(a,SYS_TIMERFD_CREATE)
+ create_err=a.b_fwd(BR_LT,A0,ZERO)
+ a.sw(A0,SP,TIMER_PF);a.li(T0,_POLLIN);a.sw(T0,SP,TIMER_PF+4)
+ a.sd(ZERO,SP,tmp);a.sd(ZERO,SP,tmp+8)
+ a.ld(T0,SP,ms);a.li(T1,1000);a.divu(T2,T0,T1);a.sd(T2,SP,tmp+16)
+ a.remu(T2,T0,T1);a.li(T1,1_000_000);a.mul(T2,T2,T1);a.sd(T2,SP,tmp+24)
+ a.li(A1,0);a.addi(A2,SP,tmp);a.li(A3,0);syscall(a,SYS_TIMERFD_SETTIME)
+ failed=a.b_fwd(BR_LT,A0,ZERO);ready=a.j_fwd()
+ a.patch_j_here(create_err);a.patch_j_here(failed)
+ a.li(T0,_ENOSYS);unavailable=a.b_fwd(BR_EQ,A0,T0)
+ a.patch_j_here(action_err);a.patch_j_here(ignored);a.patch_j_here(no_wait)
+ a.li(A0,RC_IO);done=a.j_fwd()
+ a.patch_j_here(unavailable);a.li(A0,_RC_UNSUPPORTED)
+ a.patch_j_here(ready);a.patch_j_here(done)
+
+// A0 is the pollfd count including the timer. A1 is a timespec pointer or zero.
+pkg emit_poll(a *Asm) uint uses alloc:
+ pos=a.pos()
+ a.mv(A2,A1);a.mv(A1,A0);a.addi(A0,SP,TIMER_PF);a.li(A3,0);a.li(A4,8)
+ retry(a,SYS_PPOLL)
+ failed=a.b_fwd(BR_LT,A0,ZERO);empty=a.b_fwd(BR_EQ,A0,ZERO)
+ a.lhu(T0,SP,TIMER_PF+6);ready=a.b_fwd(BR_EQ,T0,ZERO)
+ a.andi(T0,T0,_POLLIN);expired=a.b_fwd(BR_NE,T0,ZERO)
+ a.patch_j_here(failed);a.li(A0,RC_IO);a.ret()
+ a.patch_j_here(expired);a.li(A0,RC_TIMEOUT)
+ a.patch_j_here(empty);a.patch_j_here(ready);a.ret()
+ pos
+
+pkg poll_fd(a *Asm,fd,poll_pos uint) uses alloc:
+ a.sw(fd,SP,DATA_PF);a.li(T0,_POLLIN);a.sw(T0,SP,DATA_PF+4)
+ a.li(A0,2);a.li(A1,0);a.call_pos(poll_pos)
+
+// Query this specific child without consuming its status or releasing its PID.
+_waitid(a *Asm,pid,tmp int) uses alloc:
+ a.li(A0,_P_PID);a.ld(A1,SP,pid);a.addi(A2,SP,tmp);a.sw(ZERO,SP,tmp+16)
+ a.li(A3,_WEXITED|_WNOHANG|_WNOWAIT);a.li(A4,0);retry(a,SYS_WAITID)
+
+pkg wait_exit(a *Asm,pid,tmp int,poll_pos uint) uses alloc:
+ a.ld(A0,SP,pid);a.li(A1,0);syscall(a,SYS_PIDFD_OPEN)
+ no_pidfd=a.b_fwd(BR_LT,A0,ZERO)
+ poll_fd(a,A0,poll_pos)
+ a.mv(T1,A0);a.lw(A0,SP,DATA_PF);syscall(a,SYS_CLOSE);a.mv(A0,T1)
+ failed=a.b_fwd(BR_LT,A0,ZERO)
+ a.lhu(T0,SP,DATA_PF+6);a.andi(T0,T0,_POLLIN|_POLLHUP);bad_event=a.b_fwd(BR_EQ,T0,ZERO)
+ success=a.j_fwd()
+ // Kernels without pidfd_open can sample exit status without reaping.
+ a.patch_j_here(no_pidfd)
+ a.sd(ZERO,SP,tmp+8)
+ again=a.pos();a.sd(ZERO,SP,tmp)
+ a.li(A0,1);a.addi(A1,SP,tmp);a.call_pos(poll_pos)
+ elapsed=a.b_fwd(BR_LT,A0,ZERO)
+ _waitid(a,pid,tmp)
+ wait_err=a.b_fwd(BR_LT,A0,ZERO)
+ lwu(a,T0,SP,tmp+16);waited=a.b_fwd(BR_NE,T0,ZERO)
+ a.li(T0,1_000_000);a.sd(T0,SP,tmp+8);a.j_pos(again)
+ a.patch_j_here(wait_err);a.patch_j_here(bad_event);a.li(A0,RC_IO);io_err=a.j_fwd()
+ a.patch_j_here(success);a.patch_j_here(waited);a.li(A0,0)
+ a.patch_j_here(failed);a.patch_j_here(elapsed);a.patch_j_here(io_err)
+
+pkg group(a *Asm) uint uses alloc:
+ a.li(A0,0);a.li(A1,0);syscall(a,SYS_SETPGID)
+ a.b_fwd(BR_LT,A0,ZERO)
+
+// A2 selects blocking wait4 only after a successful signal to the owned PID.
+pkg terminate(a *Asm,pid,tmp,rc int) uses alloc:
+ _waitid(a,pid,tmp)
+ a.li(T0,_ECHILD);gone=a.b_fwd(BR_EQ,A0,T0)
+ // A failed observation can still leave an owned child. SIGCHLD was checked before clone.
+ // Stop a child still setting up, then signal its group while the leader's PID is reserved.
+ a.ld(A0,SP,pid);a.li(A1,9);syscall(a,SYS_KILL);a.mv(T2,A0)
+ a.ld(A0,SP,pid);a.neg(A0,A0);a.li(A1,9);syscall(a,SYS_KILL)
+ a.li(T0,_ESRCH);group_ok=a.b_fwd(BR_GE,A0,ZERO);group_gone=a.b_fwd(BR_EQ,A0,T0)
+ a.li(T1,RC_IO);a.sd(T1,SP,rc)
+ a.patch_j_here(group_ok);a.patch_j_here(group_gone)
+ a.li(A2,0);stopped=a.b_fwd(BR_GE,T2,ZERO)
+ already_exited=a.b_fwd(BR_EQ,T2,T0)
+ a.patch_j_here(gone);a.li(T1,RC_IO);a.sd(T1,SP,rc)
+ a.patch_j_here(already_exited);a.li(A2,_WNOHANG)
+ a.patch_j_here(stopped)

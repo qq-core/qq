@@ -44,7 +44,7 @@ emit_linux_elf_ex(sm *Sema,entry uint,release,is_test,unchecked bool,opts trap_t
  if g.err.len > 0 {em=g.err;return err_out(em)}
  // Inline instruction words can contain offsets the backend does not track.
  if !debug&&!usage.builtins[BI_ASM_U32]: rv64_relax.compact_calls(&g.a,&g.fn_pos,&g.init_pos)
- launches=_launches(g.rt_used)
+ launches=_launches(&g)
  args=is_test||launches||has_rt(g.rt_used,RT_ARG)||has_rt(g.rt_used,RT_ARGS_LEN)||has_rt(g.rt_used,RT_GETENV)
  argc_off=if args: linux_abi.argc_offset(g.glob_sz,launches) else: NO
  if args: g.glob_sz=argc_off+16
@@ -186,6 +186,9 @@ _emit_fn(g *RGen,fid uint):
  if !g.is_raw&&cgen_proc.is_capture_proc(g.sm,&f):
   g.rt_used|=1 <<RT_CAPTURE_PROC
   emit_call_fix(&g.a,FX_RT,RT_CAPTURE_PROC,true);return
+ if !g.is_raw&&cgen_proc.is_capture_proc_timeout(g.sm,&f):
+  g.a.need_capture_timeout=true
+  emit_call_fix(&g.a,FX_RT,RT_CAPTURE_PROC_TIMEOUT,true);return
  if rv64_tco.try_emit_shrinkwrap(g,fid): return
  wide=bk_scan.widen(g.sm,fid,g.release&&!g.a.bt.active&&!g.is_raw,true)
  hs=rv_reg.plan_fn(g,fid)
@@ -230,7 +233,8 @@ _entry_transfer(a *Asm,pos uint,tail bool=false):
  elif tail: a.j_pos(pos)
  else: a.call_pos(pos)
 
-_launches(used uint) bool: has_rt(used,RT_RUN_PROC)||has_rt(used,RT_CAPTURE_PROC)
+_launches(g const *RGen) bool:
+ g.a.need_capture_timeout||has_rt(g.rt_used,RT_RUN_PROC)||has_rt(g.rt_used,RT_CAPTURE_PROC)
 
 // Linux supplies argc at sp followed by argv. Exit directly from this entry point.
 _emit_start(g *RGen,entry uint,is_test bool,argc_off uint) uint:
@@ -242,11 +246,11 @@ _emit_start(g *RGen,entry uint,is_test bool,argc_off uint) uint:
  if argc_off!=NO:
   g.a.ld(A0,SP,0);g.a.addi(A1,SP,8)
   emit_glob_addr(&g.a,T0,argc_off);g.a.sd(A0,T0,0);g.a.sd(A1,T0,8)
- if g.rt_used!=0||g.has_trap||is_test||g.sm.fns[entry].fallible:
+ if g.rt_used!=0||g.a.need_capture_timeout||g.has_trap||is_test||g.sm.fns[entry].fallible:
   g.a.addi(SP,SP,-32);g.a.li(T0,1) // SIG_IGN, flags, mask
   g.a.sd(T0,SP,0);g.a.sd(ZERO,SP,8);g.a.sd(ZERO,SP,16)
   g.a.li(A0,linux_abi.SIGPIPE);g.a.mv(A1,SP);g.a.li(A3,8)
-  if _launches(g.rt_used): emit_glob_addr(&g.a,A2,argc_off - linux_abi.SIGACT_SLOT)
+  if _launches(g): emit_glob_addr(&g.a,A2,argc_off - linux_abi.SIGACT_SLOT)
   else: g.a.li(A2,0)
   syscall(&g.a,linux_abi.SYS_RT_SIGACTION);g.a.addi(SP,SP,32)
  if !is_test:

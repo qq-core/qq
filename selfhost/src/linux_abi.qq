@@ -33,8 +33,11 @@ pkg const SYS_NEWFSTATAT = 79
 pkg const SYS_FSTAT = 80
 pkg const SYS_FSYNC = 82
 pkg const SYS_FDATASYNC = 83
+pkg const SYS_TIMERFD_CREATE=85
+pkg const SYS_TIMERFD_SETTIME=86
 pkg const SYS_EXIT = 93
 pkg const SYS_EXIT_GROUP = 94
+pkg const SYS_WAITID=95
 pkg const SYS_FUTEX = 98
 pkg const SYS_NANOSLEEP = 101
 pkg const SYS_CLOCK_GETTIME = 113
@@ -43,6 +46,7 @@ pkg const SYS_GETPID = 172
 pkg const SYS_KILL = 129
 pkg const SYS_SIGALTSTACK=132
 pkg const SYS_RT_SIGACTION = 134
+pkg const SYS_SETPGID=154
 pkg const SYS_SOCKET = 198
 pkg const SYS_BIND = 200
 pkg const SYS_LISTEN = 201
@@ -66,6 +70,7 @@ pkg const SYS_MMAP = 222
 pkg const SYS_MPROTECT = 226
 pkg const SYS_WAIT4 = 260
 pkg const SYS_GETRANDOM = 278
+pkg const SYS_PIDFD_OPEN=434
 
 // Probe every 4 KiB and reserve a full guard even on 64 KiB kernels.
 // The stack and its TCB retain the original 2 MiB above the guard.

@@ -24,7 +24,7 @@ emit_linux_runtime(a *Asm, glob_sz, argc_off, hs_off, used uint, need_fs_at, nee
  saved_short = a.short_br; a.short_br = true
  rpos = vec.filled<uint>(RT_COUNT, NO)
  need_cstr = has_rt(used, RT_STAT) || has_rt(used, RT_OPEN_FD) || has_rt(used, RT_FILE_EXISTS) || has_rt(used, RT_REMOVE_FILE) || has_rt(used, RT_MKDIR) || has_rt(used, RT_CHMOD_EXEC) || has_rt(used, RT_RENAME) || has_rt(used, RT_RMDIR) || has_rt(used, RT_PATH_KIND)
- run = has_rt(used, RT_RUN_PROC); cap = has_rt(used, RT_CAPTURE_PROC); need_hs = has_rt(used, RT_HASH_SEED)
+ run=has_rt(used,RT_RUN_PROC);cap=has_rt(used,RT_CAPTURE_PROC)||a.need_capture_timeout;need_hs=has_rt(used,RT_HASH_SEED)
  path_buf = need_cstr || has_rt(used, RT_REALPATH) || has_rt(used, RT_READ_DIR)
  need_mm = path_buf || cap || has_rt(used, RT_MEMMOVE)
  need_heap = path_buf || run || cap || has_rt(used, RT_POLL)
@@ -73,7 +73,7 @@ emit_linux_runtime(a *Asm, glob_sz, argc_off, hs_off, used uint, need_fs_at, nee
  if has_rt(used,RT_ARG): rpos[RT_ARG]=rv64_linux_args.emit_str(a,argc_off,false)
  if run||cap||has_rt(used,RT_GETENV): rpos[RT_GETENV]=rv64_linux_args.emit_str(a,argc_off,true)
  if run { rpos[RT_RUN_PROC] = a.pos(); _save_s(a, 48, 3); rv64_proc.emit_run(a, ro, argc_off, rpos[RT_GETENV], alloc_pos, free_pos); _rest_s(a, 48, 3) }
- if cap: rpos[RT_CAPTURE_PROC] = rv64_cap.emit_capture(a, ro, argc_off, rpos[RT_GETENV], alloc_pos, rpos[RT_REALLOC], free_pos, mm_pos)
+ if cap: rv64_cap.emit_routes(a,ro,argc_off,&rpos,alloc_pos,free_pos,mm_pos,has_rt(used,RT_CAPTURE_PROC))
  if has_rt(used, RT_CPU_COUNT): rpos[RT_CPU_COUNT] = _emit_cpu_count(a)
  if has_rt(used, RT_TCP_TIMED) || has_rt(used, RT_POLL) || (need_signal && has_rt(used, RT_TCP_ACCEPT)): rpos[RT_CLOCK_NS] = _emit_clock_ns(a, false)
  _emit_net(a, ro, used, &rpos, alloc_pos, free_pos, sig_off)

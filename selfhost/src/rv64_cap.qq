@@ -6,7 +6,7 @@ _O_NOFOLLOW=0x20000;_O_PATH=1 <<21
 _AT_FDCWD=0xffffffffffffff9c // -100
 _F_SETFD=2
 _RC_LIMIT=0xfffffffffffffffe
-_RC_IO=0xfffffffffffffffd
+_RC_IO=rv64_cap_time.RC_IO
 
 // Strip trailing `/` and `/.` aliases, pin via O_PATH|O_NOFOLLOW|O_CLOEXEC,
 // preserve existing permission bits and add execute bits matching read bits.
@@ -80,7 +80,8 @@ pkg emit_chmod_exec(a *Asm,ro *Buf,cstr_pos,free_pos,mm_pos,fmt_pos uint) uint u
 // [104..120]  pollfd[2] (2 x 8 bytes)
 // [120..128]  map[2] (2 x 4 bytes) / wait status
 // [128..1664] read scratch buffer (1536 bytes)
-// [1664..1760] saved RA, S1..S7 (64 bytes)
+// [1664..1688] timed pollfd[3]
+// [1696..1760] saved RA, S1..S7
 _OP int=0;_EP int=8;_XP int=16;_MAX int=24;_OUT int=32;_PID int=40;_RC int=48
 _BUF int=56;_LEN int=72;_CAP int=88;_PF int=104;_MAP int=120;_TMP int=128
 _TMP_SZ=1536;_FRAME int=1760
@@ -118,21 +119,40 @@ _dup_std(a *Asm,off int,dst uint) uint:
  a.patch_j_here(done1);a.patch_j_here(done2)
  bad
 
-// RV64 LP64D ABI: A0=ptrs, A1=lens, A2=argc, A3=max_b, A4=out_p -> A0=rc.
-pkg emit_capture(a *Asm,ro *Buf,argc_off,env_pos,alloc_pos,realloc_pos,free_pos,mm_pos uint) uint uses alloc mem:
+pkg emit_routes(a *Asm,ro *Buf,argc_off uint,rpos *Vec<uint>,alloc_pos,free_pos,mm_pos uint,plain bool) uses alloc mem:
+ env_pos=rpos[RT_GETENV];realloc_pos=rpos[RT_REALLOC]
+ if plain:
+  rpos[RT_CAPTURE_PROC]=_emit_capture(a,ro,argc_off,env_pos,alloc_pos,realloc_pos,free_pos,mm_pos,false)
+ if a.need_capture_timeout:
+  rpos[RT_CAPTURE_PROC_TIMEOUT]=_emit_capture(a,ro,argc_off,env_pos,alloc_pos,realloc_pos,free_pos,mm_pos,true)
+
+// RV64 LP64D capture ABI: ptrs, lens, argc, max_bytes, [timeout_ms], out.
+_emit_capture(a *Asm,ro *Buf,argc_off,env_pos,alloc_pos,realloc_pos,free_pos,mm_pos uint,
+ timed bool) uint uses alloc mem:
+ poll_pos=if timed: rv64_cap_time.emit_poll(a) else: 0
+ poll_slots=if timed: rv64_cap_time.DATA_PF else: _PF
+ out_reg=if timed: A5 else: A4
  p=a.pos()
  a.addi(SP,SP,0 - _FRAME)
  a.sd(RA,SP,1752);a.sd(S1,SP,1744);a.sd(S2,SP,1736);a.sd(S3,SP,1728)
  a.sd(S4,SP,1720);a.sd(S5,SP,1712);a.sd(S6,SP,1704);a.sd(S7,SP,1696)
- no_out=a.b_fwd(BR_EQ,A4,ZERO)
- for i..5: a.sd(ZERO,A4,(i * 8) as int)
- a.sd(A3,SP,_MAX);a.sd(A4,SP,_OUT);a.sd(ZERO,SP,_RC)
+ if timed:
+  a.li(T0,-1 as uint);a.sw(T0,SP,rv64_cap_time.TIMER_PF)
+ no_out=a.b_fwd(BR_EQ,out_reg,ZERO)
+ for i..5: a.sd(ZERO,out_reg,(i * 8) as int)
+ a.sd(A3,SP,_MAX);a.sd(out_reg,SP,_OUT);a.sd(ZERO,SP,_RC)
+ zero_ms=if timed: a.b_fwd(BR_EQ,A4,ZERO) else: 0
+ if timed: a.sd(A4,SP,_TMP+32)
  a.sd(ZERO,SP,_BUF);a.sd(ZERO,SP,_BUF+8)
  a.sd(ZERO,SP,_LEN);a.sd(ZERO,SP,_LEN+8)
  a.sd(ZERO,SP,_CAP);a.sd(ZERO,SP,_CAP+8)
  a.li(T0,-1 as uint)
  for i..3: a.sd(T0,SP,(i * 8) as int)
  invalid=rv64_proc.argv_buf(a,alloc_pos) // sets S1 = argv
+ setup_err=if timed:
+  rv64_cap_time.start(a,_TMP+32,_TMP)
+  a.b_fwd(BR_LT,A0,ZERO)
+ else: 0
  p1=_pipe_cloexec(a,_OP)
  p2=_pipe_cloexec(a,_EP)
  p3=_pipe_cloexec(a,_XP)
@@ -142,7 +162,11 @@ pkg emit_capture(a *Asm,ro *Buf,argc_off,env_pos,alloc_pos,realloc_pos,free_pos,
  _close_slot(a,_OP+4);_close_slot(a,_EP+4);_close_slot(a,_XP+4)
  a.mv(A0,S1);a.call_pos(free_pos)
  a.ld(T0,SP,_PID);fork_err=a.b_fwd(BR_LT,T0,ZERO)
- // Read exec-status pipe: 0 bytes means child exec succeeded.
+ exec_poll_err=if timed:
+  a.lw(A0,SP,_XP);rv64_cap_time.poll_fd(a,A0,poll_pos)
+  a.b_fwd(BR_LT,A0,ZERO)
+ else: 0
+ // EOF on the exec-status pipe means exec succeeded.
  a.lw(A0,SP,_XP);a.addi(A1,SP,_MAP);a.li(A2,1)
  retry(a,SYS_READ);a.mv(S2,A0);_close_slot(a,_XP)
  exec_fail=a.b_fwd(BR_NE,S2,ZERO)
@@ -150,22 +174,25 @@ pkg emit_capture(a *Asm,ro *Buf,argc_off,env_pos,alloc_pos,realloc_pos,free_pos,
  drain=a.pos()
  a.li(S2,0) // nf
  a.lw(T0,SP,_OP);op_closed=a.b_fwd(BR_LT,T0,ZERO)
- a.sw(T0,SP,_PF);a.li(T0,1);a.sw(T0,SP,_PF+4)
+ a.sw(T0,SP,poll_slots);a.li(T0,1);a.sw(T0,SP,poll_slots+4)
  a.sw(ZERO,SP,_MAP);a.addi(S2,S2,1)
  a.patch_j_here(op_closed)
  a.lw(T0,SP,_EP);ep_closed=a.b_fwd(BR_LT,T0,ZERO)
  a.slli(T1,S2,3);a.add(T1,SP,T1)
- a.sw(T0,T1,_PF);a.li(T0,1);a.sw(T0,T1,_PF+4)
+ a.sw(T0,T1,poll_slots);a.li(T0,1);a.sw(T0,T1,poll_slots+4)
  a.slli(T1,S2,2);a.add(T1,SP,T1);a.li(T0,1);a.sw(T0,T1,_MAP)
  a.addi(S2,S2,1)
  a.patch_j_here(ep_closed)
  drain_done=a.b_fwd(BR_EQ,S2,ZERO)
- a.addi(A0,SP,_PF);a.mv(A1,S2);a.li(A2,0);a.li(A3,0);a.li(A4,8)
- retry(a,SYS_PPOLL)
+ if timed:
+  a.addi(A0,S2,1);a.li(A1,0);a.call_pos(poll_pos)
+ else:
+  a.addi(A0,SP,_PF);a.mv(A1,S2);a.li(A2,0);a.li(A3,0);a.li(A4,8)
+  retry(a,SYS_PPOLL)
  poll_err=a.b_fwd(BR_LT,A0,ZERO)
  a.li(S3,0) // k = 0..nf
  next_fd=a.pos()
- a.slli(T1,S3,3);a.add(T1,SP,T1);a.lhu(T0,T1,_PF+6)
+ a.slli(T1,S3,3);a.add(T1,SP,T1);a.lhu(T0,T1,poll_slots+6)
  a.andi(T0,T0,0x39);skip_fd=a.b_fwd(BR_EQ,T0,ZERO)
  a.slli(T1,S3,2);a.add(T1,SP,T1);lwu(a,S4,T1,_MAP) // stream idx 0 or 1
  a.li(T0,2);valid_stream=a.b_fwd(BR_LTU,S4,T0);bad_stream=a.j_fwd();a.patch_j_here(valid_stream)
@@ -206,14 +233,34 @@ pkg emit_capture(a *Asm,ro *Buf,argc_off,env_pos,alloc_pos,realloc_pos,free_pos,
  // Error handling after drain loop.
  a.patch_j_here(over1);a.patch_j_here(over2)
  a.li(T0,_RC_LIMIT);a.sd(T0,SP,_RC);abort1=a.j_fwd()
- a.patch_j_here(poll_err);a.patch_j_here(read_err);a.patch_j_here(bad_stream)
- a.li(T0,_RC_IO);a.sd(T0,SP,_RC)
- a.patch_j_here(abort1);a.patch_j_here(drain_done)
+ if timed:
+  a.patch_j_here(exec_fail)
+  a.li(A0,-1 as uint);read_failed=a.b_fwd(BR_LT,S2,ZERO)
+  a.lbu(T0,SP,_MAP);a.li(T1,2);exec_error=a.b_fwd(BR_NE,T0,T1)
+  a.patch_j_here(read_failed);a.li(A0,_RC_IO)
+  a.patch_j_here(exec_error);a.sd(A0,SP,_RC);exec_abort=a.j_fwd()
+  a.patch_j_here(poll_err);a.patch_j_here(exec_poll_err)
+  a.sd(A0,SP,_RC);poll_abort=a.j_fwd()
+  a.patch_j_here(read_err);a.patch_j_here(bad_stream)
+  a.li(T0,_RC_IO);a.sd(T0,SP,_RC);read_abort=a.j_fwd()
+  a.patch_j_here(drain_done)
+  rv64_cap_time.wait_exit(a,_PID,_TMP,poll_pos);a.sd(A0,SP,_RC)
+  a.patch_j_here(exec_abort);a.patch_j_here(poll_abort);a.patch_j_here(read_abort)
+  a.patch_j_here(abort1)
+  _close_slot(a,_XP)
+ else:
+  a.patch_j_here(poll_err);a.patch_j_here(read_err);a.patch_j_here(bad_stream)
+  a.li(T0,_RC_IO);a.sd(T0,SP,_RC)
+  a.patch_j_here(abort1);a.patch_j_here(drain_done)
  _close_slot(a,_OP);_close_slot(a,_EP)
+ if timed: a.li(A2,0)
  a.ld(T0,SP,_RC);no_kill=a.b_fwd(BR_EQ,T0,ZERO)
- a.ld(A0,SP,_PID);a.li(A1,9);syscall(a,SYS_KILL)
+ if timed: rv64_cap_time.terminate(a,_PID,_TMP,_RC)
+ else {a.ld(A0,SP,_PID);a.li(A1,9);syscall(a,SYS_KILL)}
  a.patch_j_here(no_kill)
- a.ld(A0,SP,_PID);a.addi(A1,SP,_MAP);a.li(A2,0);a.li(A3,0)
+ a.ld(A0,SP,_PID);a.addi(A1,SP,_MAP)
+ if !timed: a.li(A2,0)
+ a.li(A3,0)
  retry(a,SYS_WAIT4);a.mv(S2,A0)
  a.ld(S3,SP,_RC);err_clean=a.b_fwd(BR_NE,S3,ZERO)
  a.ld(T0,SP,_PID);wait_bad=a.b_fwd(BR_NE,S2,T0)
@@ -231,10 +278,12 @@ pkg emit_capture(a *Asm,ro *Buf,argc_off,env_pos,alloc_pos,realloc_pos,free_pos,
  a.ld(A0,SP,_BUF);f0=a.b_fwd(BR_EQ,A0,ZERO);a.call_pos(free_pos);a.patch_j_here(f0)
  a.ld(A0,SP,_BUF+8);f1=a.b_fwd(BR_EQ,A0,ZERO);a.call_pos(free_pos);a.patch_j_here(f1)
  a.mv(A0,S3);done2=a.j_fwd()
- a.patch_j_here(exec_fail)
- _close_slot(a,_OP);_close_slot(a,_EP)
- a.ld(A0,SP,_PID);a.addi(A1,SP,_MAP);a.li(A2,0);a.li(A3,0);retry(a,SYS_WAIT4)
- a.li(A0,-1 as uint);done3=a.j_fwd()
+ done3=if !timed:
+  a.patch_j_here(exec_fail)
+  _close_slot(a,_OP);_close_slot(a,_EP)
+  a.ld(A0,SP,_PID);a.addi(A1,SP,_MAP);a.li(A2,0);a.li(A3,0);retry(a,SYS_WAIT4)
+  a.li(A0,-1 as uint);a.j_fwd()
+ else: 0
  a.patch_j_here(p1);a.patch_j_here(p2);a.patch_j_here(p3)
  for i..6: _close_slot(a,(i * 4) as int)
  a.mv(A0,S1);a.call_pos(free_pos)
@@ -242,19 +291,39 @@ pkg emit_capture(a *Asm,ro *Buf,argc_off,env_pos,alloc_pos,realloc_pos,free_pos,
  a.patch_j_here(fork_err)
  _close_slot(a,_OP);_close_slot(a,_EP);_close_slot(a,_XP)
  a.patch_j_here(invalid);a.patch_j_here(no_out);a.li(A0,-1 as uint)
- a.patch_j_here(done);a.patch_j_here(done2);a.patch_j_here(done3);a.patch_j_here(done4)
+ invalid_done=if timed: a.j_fwd() else: 0
+ if timed:
+  a.patch_j_here(setup_err);a.mv(S2,A0);a.mv(A0,S1);a.call_pos(free_pos);a.mv(A0,S2)
+  setup_done=a.j_fwd()
+  a.patch_j_here(zero_ms);a.li(A0,rv64_cap_time.RC_TIMEOUT)
+  a.patch_j_here(setup_done);a.patch_j_here(invalid_done)
+ else: a.patch_j_here(done3)
+ a.patch_j_here(done);a.patch_j_here(done2);a.patch_j_here(done4)
+ if timed:
+  a.mv(S2,A0);_close_slot(a,rv64_cap_time.TIMER_PF);a.mv(A0,S2)
  a.ld(S7,SP,1696);a.ld(S6,SP,1704);a.ld(S5,SP,1712);a.ld(S4,SP,1720)
  a.ld(S3,SP,1728);a.ld(S2,SP,1736);a.ld(S1,SP,1744);a.ld(RA,SP,1752)
  a.addi(SP,SP,_FRAME);a.ret()
  // Child process path.
  a.patch_j_here(child)
  _close_slot(a,_OP);_close_slot(a,_EP);_close_slot(a,_XP)
+ group_failed=if timed:
+  _close_slot(a,rv64_cap_time.TIMER_PF)
+  rv64_cap_time.group(a)
+ else: 0
  h_xp=_hoist_fd(a,_XP+4)
  h_ew=_hoist_fd(a,_EP+4)
  d1=_dup_std(a,_OP+4,1)
  d2=_dup_std(a,_EP+4,2)
  rv64_proc.search_exec(a,ro,argc_off,env_pos)
  a.patch_j_here(h_xp);a.patch_j_here(h_ew);a.patch_j_here(d1);a.patch_j_here(d2)
- a.lw(A0,SP,_XP+4);a.mv(A1,SP);a.li(A2,1);retry(a,SYS_WRITE)
+ if timed:
+  a.li(T0,1);marker=a.j_fwd()
+  a.patch_j_here(group_failed);a.li(T0,2)
+  a.patch_j_here(marker);a.sb(T0,SP,_TMP)
+ a.lw(A0,SP,_XP+4)
+ if timed: a.addi(A1,SP,_TMP)
+ else: a.mv(A1,SP)
+ a.li(A2,1);retry(a,SYS_WRITE)
  a.li(A0,127);syscall(a,SYS_EXIT_GROUP);a.ebreak()
  p
