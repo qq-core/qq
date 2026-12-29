@@ -220,7 +220,7 @@ pkg copy_file_impl(src,dst str,exec_bit bool,mode uint,replace_link,preserve_mod
  dp=fs_at.parent(dst)?;defer fs_at.close(dp.0)
  fs_stage.copy_file_at(sp.0,sp.1,dp.0,dp.1,exec_bit,mode,replace_link,preserve_mode)?
 
-pkg atomic_file_impl(path str,mode uint) (int,int,uint,str.Buf)!open|io uses io alloc:
+pkg atomic_file_impl(path str,mode uint,replace_link bool=false) (int,int,uint,str.Buf)!open|io uses io alloc:
  if !ok_path(path)||path[path.len-1]=='/': fail io
  parent=-1;dst=path;dir=""
  if fs_at.supported():
@@ -230,7 +230,7 @@ pkg atomic_file_impl(path str,mode uint) (int,int,uint,str.Buf)!open|io uses io 
   dir=paths.sibling_prefix(path,windows_path(path)?)
   dir.len<path.len else io
  names=fs_stage.atomic_name(dir,dst.len)
- fd=fs_stage.begin_atomic(parent,dst,mode,false,names[..]) !open {
+ fd=fs_stage.begin_atomic(parent,dst,mode,replace_link,names[..]) !open {
   fs_at.close(parent)
   fail open
  } !io {
@@ -240,15 +240,15 @@ pkg atomic_file_impl(path str,mode uint) (int,int,uint,str.Buf)!open|io uses io 
  split=names.len;names.push(dst)
  (fd,parent,split,names)
 
-pkg finish_atomic(fd,parent int,names str,split uint,commit,durable bool)!write|io uses io:
+pkg finish_atomic(fd,parent int,names str,split uint,commit,durable bool,replace_link bool=false)!write|io uses io:
  defer fs_at.close(parent)
  stage=names[..split];dst=names[split..]
- if !commit||!durable: return fs_stage.finish(fd,parent,stage,dst,commit,false)?
+ if !commit||!durable: return fs_stage.finish(fd,parent,stage,dst,commit,replace_link)?
  sync_fd=if parent>=0: fs_at.open_sync_dir_at(parent) else: -1
  if sync_fd<0:
   fs_stage.finish(fd,parent,stage,dst,false,false) !_ {}
   fail io
- fs_stage.commit(fd,parent,sync_fd,stage,dst,true,false)?
+ fs_stage.commit(fd,parent,sync_fd,stage,dst,true,replace_link)?
 
 pkg write_atomic_impl(path,data str,mode uint,exec_bit,replace_link,durable bool)!open|write|io uses io alloc:
  if !ok_path(path)||path[path.len-1]=='/': fail io

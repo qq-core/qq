@@ -1,4 +1,5 @@
 import std/fs
+import std/os
 
 test "durable atomic stream matches one-shot publication and consumes the stage":
  dir=fs.temp_dir_new("qq_atomic_durable_")?
@@ -39,3 +40,45 @@ test "durable atomic stream discards its stage when publication fails":
  refused=false
  stage.commit_durable() !io { refused=true } !write: assert(false)
  assert(refused&&fs.is_dir(dst)&&fs.list_dir(root)?.len()==1)
+
+test "atomic stream replaces only the final link when requested":
+ if !fs.dir_ops_supported(): return
+ use dir=fs.temp_dir_new("qq_atomic_link_")?
+ root=dir.as_str()
+ use target=f"{root}/target"
+ use path=f"{root}/output"
+ dst=path.as_str()
+ defer {fs.remove_all(root) !io: assert(false)}
+ fs.write_all(target.as_str(),"original")?
+ ln=if fs.exists("/bin/ln"): "/bin/ln" else: "ln"
+ use pending=fs.atomic_file(dst)?
+ pending.write_all("unpublished")?
+ if os.exec([ln,"-s","target",dst])!=0: return
+ refused=false
+ pending.commit() !io {refused=true} !write: assert(false)
+ assert(refused&&fs.is_symlink(dst))
+ refused=false
+ _=fs.atomic_file(dst) !io {refused=true} !open: assert(false)
+ assert(refused&&fs.list_dir(root)?.len()==2)
+ use control=f"{root}/control"
+ for durable in [false,true]:
+  link=if durable: "missing" else: "target"
+  if durable:
+   fs.remove(dst)?
+   assert(os.exec([ln,"-s",link,dst])==0)
+  assert(os.exec([ln,"-s",link,control.as_str()])==0)
+  one_shot_error=false
+  fs.write_atomic_ex(control.as_str(),"new output",0o600,false,true,durable) !io {one_shot_error=true} !_ {assert(false)}
+  use stage=fs.atomic_file(dst,replace_link=true)?
+  stage.write_all("new")?
+  stage.write_all(" output")?
+  assert(fs.is_symlink(dst))
+  refused=false
+  if durable: stage.commit_durable() !io {refused=true} !write: assert(false)
+  else: stage.commit()?
+  assert(refused==one_shot_error&&fs.path_kind(dst)==fs.path_kind(control.as_str()))
+  if fs.is_file(dst): assert(fs.read_all(dst)?.as_str()=="new output")
+  else: assert(durable&&refused&&fs.is_symlink(dst))
+  fs.remove(control.as_str())?
+  assert(fs.read_all(target.as_str())?.as_str()=="original")
+  assert(fs.list_dir(root)?.len()==2)

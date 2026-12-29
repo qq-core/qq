@@ -405,15 +405,16 @@ copy_file(src str,dst str)!io uses io: fs_ops.copy_file_impl(src,dst,false,0,fal
 copy_file_ex(src,dst str,exec_bit bool,mode uint=0o644,replace_link bool=false)!io uses io: fs_ops.copy_file_impl(src,dst,exec_bit,mode,replace_link,false)?
 /// Streaming sibling file. Dropping it before commit discards the staged bytes.
 /// Commit path checks and rename are separate. The parent directory must not be concurrently modified by an untrusted process.
-struct AtomicFile: _fd,_parent int, _split uint, _names str.Buf
-/// Opens an exclusive temporary sibling with nonzero `mode & 0o777` subject to umask. Refuses final symlinks.
-atomic_file(path str,mode uint=0o600) AtomicFile!open|io uses io alloc:
- fd,parent,split,names=fs_ops.atomic_file_impl(path,mode)?
- AtomicFile{_fd=fd _parent=parent _split=split _names=names}
+struct AtomicFile: _fd,_parent int,_split uint,_names str.Buf,_replace_link bool
+/// Opens an exclusive temporary sibling with nonzero `mode & 0o777` subject to umask.
+/// Refuses a final symlink unless `replace_link` is set. Commit then replaces the link itself and leaves its target untouched.
+atomic_file(path str,mode uint=0o600,replace_link bool=false) AtomicFile!open|io uses io alloc:
+ fd,parent,split,names=fs_ops.atomic_file_impl(path,mode,replace_link)?
+ AtomicFile{_fd=fd _parent=parent _split=split _names=names _replace_link=replace_link}
 AtomicFile._finish(commit,durable bool)!write|io uses io:
  _split>0 else io
  split=_split; _split=0
- fs_ops.finish_atomic(_fd,_parent,_names.as_str(),split,commit,durable)?
+ fs_ops.finish_atomic(_fd,_parent,_names.as_str(),split,commit,durable,_replace_link)?
 /// Appends all bytes to the stage. A failed write cancels this file, including earlier writes.
 AtomicFile.write_all(data str)!write uses io:
  _split>0 else write
