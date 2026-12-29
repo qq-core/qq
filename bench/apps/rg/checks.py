@@ -227,6 +227,8 @@ def check_ignore_rules(folder, programs):
         "r/a/hit": 0, "r/ab/c/hit": 0,
         "branch/post/leaf": 1, "branch/post/a/leaf": 0, "branch/token/leaf": 0,
         "merge/last": 1, "merge/x/last": 0, "merge/x/y/last": 1,
+        "flat/log": 1, "flat/x/log": 0, "flat/x/y/log": 1,
+        "tree/log": 0, "tree/x/log": 0, "tree/x/y/log": 0,
         "b/f/x/end": 0, "b/f,c/end": 1,
         "drop.aa.01": 0, "drop.hh.08": 0, "src/drop.ii.01": 0, "drop.ii.08": 0, "drop.ii.09": 1,
         "restore.ii.08": 1, "restore.jj.08": 0, "src/restore.ii.08": 0,
@@ -249,6 +251,7 @@ def check_ignore_rules(folder, programs):
             b"named-[[:digit:]-\\].dat\nchained-[A-\\-z].dat\n"
             b"src/{x,**}/foo\np/{{**/m,**},e}/{a,b,c,d}/{0,1,2,3}/z\n"
             b"r/a{**/,}**/hit\nbranch/{**/token,post/**}/leaf\nmerge/{*}*/last\nb/{f\\,**,c}/end\n"
+            b"flat/**\\/log\ntree/**/log\n"
         )
         long_tail = b"{a,b}.txt"
         with (root / ".gitignore").open("ab") as ignore:

@@ -138,8 +138,9 @@ _ignore_pattern(s str,path_rule bool) ?_Pattern uses alloc:
  suffix=!path_rule&&s.len>0&&s[0]=='*'
  wild=false
  for c in s[(suffix as uint)..]:
-  if c in '[','{','}': return _compile_ignore(s)
-  if c in '*','?','\\': wild=true
+  // Only an unescaped slash after ** starts a recursive directory match.
+  if c in '[','{','}','\\': return _compile_ignore(s)
+  if c in '*','?': wild=true
  if !wild:
   return if suffix: _Pattern.Suffix(str.buf_from(s[1..])) else: _Pattern.Literal(str.buf_from(s))
  if !path_rule: return _Pattern.Leaf(str.buf_from(s))
