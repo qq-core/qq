@@ -26,6 +26,7 @@ _push_chain(sm *Sema, root, leaf uint, parent *map.U64Map) (uint, uint) uses all
  cs = sm.ctx.strs.len; i = nodes.len
  while i > 0:
   i--; fi = nodes[i]
+  if sm.fns[fi].erased_helper: continue
   if !drop_plan.is_helper(sm, fi): sm.ctx.strs.push(clean_fn_label(sm, fi))
  (cs, sm.ctx.strs.len - cs)
 
@@ -187,6 +188,11 @@ _scan_call(sc _Scan, id uint, ex Expr, in_trust bool) _Hit uses alloc mem:
   elif cei.ty != NO && sm.tys[cei.ty].kind == K_CLOSURE && (clos_eff(sm.tys[cei.ty]) & sc.bit) != 0:
    msg = f"calling closure requires {sc.eff_name}"
    return _Hit{true, loc, ctx.sp.take(&msg)}
+  if rk in RK_FN,RK_METHOD:
+   if site=forwarded_callback(sm,id,cei.r1,sc.bit,sc.trace_values):
+    e=ctx.exprs[site.id]
+    at=SourceLoc{e.file,e.line,e.col}
+    return _Hit{true,at,forward_reason(sm,sc.from_mod,site.target,cei.r1,sc.eff_name)}
  if !(sc.bit == EFF_STATE && ccall.private_atomic_global_call(sm, sc.from_mod, ex.a)):
   h = _scan_expr(sc, ex.a, in_trust); if h.ok: return h
  for i..ex.ival { h = _scan_expr(sc, ctx.cargs[ex.d + i].val, in_trust); if h.ok: return h }
@@ -200,10 +206,7 @@ _scan_expr(sc _Scan, id uint, in_trust bool) _Hit uses alloc mem:
  if k == EK_TRUST: return if sc.bit == EFF_MEM: _Hit{} else: _scan_stmts(sc, ex.a, ex.b, true)
  if k == EK_LAMBDA: return _Hit{}
  if ei.rk==RK_FNVAL:
-  f=&sm.fns[ei.r1]
-  // Trace inferred effects into private bodies before blaming the reference.
-  inferred=f.is_priv&&(f.decl_eff & sc.bit)==0
-  if (fn_eff(*f) & sc.bit)!=0&&!(sc.trace_values&&inferred):
+  if (fn_eff(sm.fns[ei.r1]) & sc.bit)!=0&&!(sc.trace_values&&inferred_value(sm,ei.r1,sc.bit)):
    msg=f"taking '{callee_label(sm, sc.from_mod, ei.r1)}' as a function pointer requires {sc.eff_name}"
    return _Hit{true,loc,ctx.sp.take(&msg)}
  if k == EK_IDENT:
@@ -323,7 +326,7 @@ _fn_scan(sm *Sema,fi,bit,missing uint) _Scan uses alloc:
  _Scan{=sm from_mod=f.module =bit =missing recv_mem=rm eff_name=_bit_name(bit) plain=_plain_effect(f,bit)}
 
 _direct_trigger(sm *Sema,fi,bit,missing uint,cutover bool) _Hit uses alloc mem:
- if drop_plan.is_helper(sm, fi): return _Hit{}
+ if sm.fns[fi].erased_helper||drop_plan.is_helper(sm,fi): return _Hit{}
  sc=_fn_scan(sm,fi,bit,missing);sc.trace_values=true
  h = _scan_body(sc, sm.fns[fi]); if h.ok: return h
  _drop_trigger(sc, fi, cutover)
@@ -348,7 +351,7 @@ blame_fn_effect(fc *chk.FnCtx, root, missing uint) Origin uses alloc mem:
  eff_name = _bit_name(bit)
  for fi in order:
   f = sm.fns[fi]; helper = drop_plan.is_helper(sm, fi)
-  if !helper:
+  if !helper&&!f.erased_helper:
    sc=_fn_scan(sm,fi,bit,missing)
    h=_scan_body(sc,f)
    if h.ok:

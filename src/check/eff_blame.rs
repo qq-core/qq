@@ -46,7 +46,7 @@ impl Checker<'_> {
             cur = p;
         }
         nodes.reverse();
-        nodes.into_iter().filter(|&fi| !self.drops.helpers.contains_key(&FnId(fi as u32)))
+        nodes.into_iter().filter(|&fi| self.written_function(FnId(fi as u32)))
             .map(|fi| self.clean_fn_label(fi)).collect()
     }
 
@@ -150,7 +150,7 @@ impl Checker<'_> {
                          first_call: Option<&Cell<Option<(Span, FnId)>>>) -> Option<(Span, String)> {
         let fid = FnId(fi as u32);
         // Lowered adapters have no written operation to blame.
-        if self.drops.helpers.contains_key(&fid) || self.erased.generated.contains(&fid) { return None; }
+        if !self.written_function(fid) { return None; }
         let body = self.fn_bodies.get(fi).filter(|b| b.0.0 as usize == fi)
             .or_else(|| self.fn_bodies.iter().find(|b| b.0.0 as usize == fi))?;
         let from_mod = self.fns[fi].module;
@@ -455,6 +455,7 @@ impl BlameScan<'_, '_> {
                     if !f.is_private && (forwarded || f.declared_effects.0 & self.bit.0 != 0 || (!f.is_mono && f.inferred_effects.0 & self.bit.0 != 0)) {
                         return Some((span, format!("calling '{}' requires {}", self.ck.fmt_callee_name(self.from_mod, fid), self.eff_name)));
                     }
+                    if let Some(hit) = self.forwarded_callback(id, fid, args) { return Some(hit); }
                 }
                 Some(&ExprRes::IfaceCall { iface, method, .. }) => {
                     let ii = &self.ck.types.ifaces[iface.0 as usize];

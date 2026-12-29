@@ -76,6 +76,46 @@ worker(arg Arg) uint{effects}:
 """
 
 
+def forwarded_origins(check, flags):
+    # Both callbacks fit either slot. Only the forwarded slot charges the caller.
+    prefix = """pick(skip,task Fn() uint uses io) uint uses ..task: 0
+read_n() uint uses io: 1
+other() uint uses io: 2
+pure() uint: 3
+"""
+    miss = "function 'probe' performs undeclared effect(s): io"
+    reason = "passing 'read_n' to 'pick' requires io"
+    call = "pick(task=read_n,skip=other)"
+    site = "_leaf() uint: " + call
+    glob = ("global 'saved' initializer performs disallowed effect(s): io. "
+            "Initialize the value in a function with the required effects, then pass it where needed")
+    fallible = """relay(f Fn() uint!bad(uint) uses io) uint!bad(uint) uses ..f: f()?
+read_f() uint!bad(uint) uses io: fail bad(6)
+allowed() uint!bad(uint) uses io: relay(read_f)?
+probe() uint!bad(uint): relay(read_f)?"""
+    cases = (
+        ("probe() uint: " + call, 5, miss, 5, 25, reason, ["probe"]),
+        (site + "\n_relay() uint: _leaf()\nmut saved=_relay()", 7, glob, 5, 25, reason, ["_relay", "_leaf"]),
+        ("""probe(b bool) uint:
+ pick(other,if b {
+  _=pick(other,pure)
+  pure
+ } else: read_n)""", 5, miss, 9, 10, reason, ["probe"]),
+        (fallible, 8, miss, 8, 31, "passing 'read_f' to 'relay' requires io", ["probe"]),
+        ("_quiet() uint: read_n()\nprobe() uint: pick(other,_quiet)",
+         6, miss, 5, 16, "calling 'read_n' requires io", ["probe", "_quiet"]),
+        ("probe() uint: pick(other,|| read_n())", 5, miss, 5, 29, "calling 'read_n' requires io", ["probe", "closure"]),
+    )
+    origins = []
+    for body, line, message, at, col, text, chain in cases:
+        row = check(prefix + body + "\n", (line, 1, message, at, col, text), flags=flags)
+        if row["origin"]["chain"] != chain:
+            raise AssertionError(row)
+        origins.append(row)
+    check(prefix + "probe() uint: pick(other,pure)\n", flags=flags)
+    return origins
+
+
 def global_cleanup_effects(check, flags):
     types = "struct M: n uint\nM.close() uses alloc sync: _ = n\n"
     cases = (
@@ -182,6 +222,7 @@ fixed() uint[1]: [5]
                              (1, 1, alloc_msg, 2, 2, f"implicit cleanup of '{short}' requires alloc")))
     for flags in ((), ("--safety-cfg-cutover",)):
         origins.extend(global_cleanup_effects(check, flags))
+        origins.extend(forwarded_origins(check, flags))
         for source, effects, line, missing, required, fix in (
             (SHARED_DROP, "", 6, "alloc sync", "alloc sync", " uses alloc sync"),
             (SHARED_DROP, " uses alloc", 6, "sync", "sync", " sync"),
