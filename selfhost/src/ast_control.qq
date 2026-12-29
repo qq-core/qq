@@ -52,23 +52,21 @@ pkg Walk.expr(id uint) uint:
   for i..e.c {ca=&ctx.carms[e.b+i];m|=block(ca.b_s,ca.b_n)}
  m
 
-Walk.writes_local(sid uint,st const *Stmt) bool:
- sema=sm else: return false
- if st.kind==SK_UNPACK:
-  si=&sema.sinfo[sid]
-  if si.var_id!=NO:
-   for i..si.extra:
-    if sema.tids[si.var_id+i]==lid: return true
-  return false
- e=&sema.einfo[st.a]
- e.rk==tys.RK_LOCAL&&e.r1==lid
-
 pkg Walk.block(s,n uint) uint:
  writes=scope==.writes
  m=0
  for i..n:
   sid=ctx.ids[s+i];st=&ctx.stmts[sid];k=st.kind
-  if writes&&(k in SK_ASSIGN,SK_INCDEC,SK_UNPACK)&&writes_local(sid,st): return WRITE
+  if writes&&(k in SK_ASSIGN,SK_INCDEC,SK_UNPACK):
+   if sema=sm:
+    if k==SK_UNPACK:
+     si=&sema.sinfo[sid]
+     if si.var_id!=NO:
+      for j..si.extra:
+       if sema.tids[si.var_id+j]==lid: return WRITE
+    else:
+     e=&sema.einfo[st.a]
+     if e.rk==tys.RK_LOCAL&&e.r1==lid: return WRITE
   if k in SK_EXPR,SK_INCDEC: m|=expr(st.a)
   elif k==SK_ASSIGN: m|=expr(st.a)|expr(st.c)
   elif k==SK_DECL: m|=expr(st.b)
