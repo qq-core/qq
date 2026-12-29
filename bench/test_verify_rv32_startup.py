@@ -12,6 +12,7 @@ from direct_host import direct_runner, unique_fields
 from test_rv32_raw_entry import (
     CHECKED_ADD, EBREAK, INPUT, LOAD, MAX, OVERFLOW, ROOT, STARTUP, WFI, observe, raw_emulator,
 )
+from verify_output import run_probe, rv32_words
 from verify_receipts import COUNTERS, KEYS, build_probe, check_receipt_schema, replay_counts
 
 TARGET = "riscv32-raw"
@@ -50,6 +51,51 @@ main() uint uses mem state:
  value=load({INPUT:#x} as const *uint)
  _mix(1,2,3,4,5,6,7,value,9,0x123456789abcdef0)
 """
+
+ROW = f"""\
+struct Row: a,b,c uint
+mut count uint=0
+_stamp(d uint) uses state: count=count*10+d
+_maybe(n uint) ?Row: if n==0: none else: Row{{1,n,5}}
+
+_row(n uint) Row uses state:
+ _stamp(1)
+ _maybe(n) ??Row{{13,17,21}}
+
+main() uint uses mem state:
+ v=_row(load({INPUT:#x} as const *uint))
+ v.a+v.b+v.c+count
+"""
+
+
+def check_join(probe, tmp):
+    # Save ra. One arm puts a frame address in t0 and the other clears t0.
+    head = (0xff010113, 0x00112623, 0x00051663, 0x00410293, 0x0080006f, 0x00000293)
+    # Store through a1, restore ra and return.
+    tail = (0x0005a023, 0x00c12083, 0x01010113, 0x00008067)
+    reject = "untracked store may overwrite RV32 saved register"
+    clear, copy, ret = 0x00000293, 0x00028313, 0x00008067
+    for name, body, callee, expected in (
+        ("overwrite", (clear,), (), None),
+        ("read_modify", (0x00428293, clear), (), reject),
+        ("store_base", (0x0002a023, clear), (), reject),
+        ("store_value", (0x00512023, clear), (), reject),
+        ("propagate", (copy, clear, 0x00000313), (), reject),
+        ("both_dead", (0x00051463, 0x00100073, clear), (), None),
+        ("taken_read", (0x00051463, clear, copy, clear), (), reject),
+        ("fallthrough_read", (0x00051463, copy, clear), (), reject),
+        ("direct", (0x018000ef, clear), (clear, ret), None),
+        ("callee_read", (0x018000ef, clear), (copy, clear, ret), reject),
+        ("indirect", (0x000300e7, clear), (), reject),
+    ):
+        data = rv32_words(*head, *body, *tail, *callee)
+        run_probe(probe, TARGET, data, tmp, name, expected, len(data))
+    # The same register can hold different offsets at a join.
+    offsets = (*head[:-1], 0x00810293)
+    for name, body, expected in (("offset_dead", (clear,), None), ("offset_read", (copy, clear), reject)):
+        data = rv32_words(*offsets, *body, *tail)
+        run_probe(probe, TARGET, data, tmp, name, expected, len(data))
+
 
 # Preserve a present zero and carry into the high word of an optional result.
 WIDE_CASES = ((0, 0x897654321), (MAX, 0),
@@ -135,6 +181,7 @@ def main():
         qq = args.qq.resolve()
         direct = direct_runner("x86_64-linux", ROOT) == ()
         probe = build_probe(qq, ROOT, tmp, os.environ, direct=direct)
+        check_join(probe, tmp)
         for profile in ("debug", "release"):
             # Success, outer catch and propagation from an argument evaluated before the call.
             for value in (41, 0, MAX):
@@ -143,8 +190,13 @@ def main():
             wide = checked_image(qq, probe, tmp / f"{profile}-wide", profile, WIDE)
             fallible = checked_image(qq, probe, tmp / f"{profile}-fallible", profile, FALLIBLE)
             mixed = checked_image(qq, probe, tmp / f"{profile}-mixed", profile, MIXED_CALL)
-            print(f"PASS {profile} replayed six RV32 receipts and matched ordinary builds")
+            row = checked_image(qq, probe, tmp / f"{profile}-row", profile, ROW)
+            cleanup = ROW.replace(" _stamp(1)", " defer: _stamp(8)\n _stamp(1)")
+            deferred = checked_image(qq, probe, tmp / f"{profile}-deferred", profile, cleanup)
+            print(f"PASS {profile} replayed eight RV32 receipts and matched ordinary builds")
             if emulator:
+                check_wide(emulator, row, ((0, 52), (0x100000001, 0x100000008)), fallible=False)
+                check_wide(emulator, deferred, ((0, 69), (0x100000001, 0x100000019)), fallible=False)
                 check_wide(emulator, wide, WIDE_CASES, fallible=False)
                 check_wide(emulator, fallible, FALLIBLE_CASES, fallible=True)
                 print(f"PASS {profile} QEMU wide optional and fallible results at reset and on return")
