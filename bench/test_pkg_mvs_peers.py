@@ -2,16 +2,8 @@
 import os
 import tomllib
 
+from pkg_mvs_components import HIGH, MID, independent_prepared_choices, populate, settled_component_order
 from pkg_mvs_fixture import ArchiveSources, V, manifest, package
-
-MID, HIGH = "1.1.0", "1.2.0"
-
-
-def populate(p, rows):
-    for name, releases in rows.items():
-        for i, deps in enumerate(releases):
-            package(p.registry, name, (V, MID, HIGH)[i], **deps)
-
 
 def prepared_choices(p):
     # Moving one parent alone cannot retire both the peer cycle and its incompatible target.
@@ -32,6 +24,8 @@ def prepared_choices(p):
 
     populate(p, graph)
     verify("initial")
+    independent_prepared_choices(p, graph, want)
+    settled_component_order(p, graph, want)
 
     # A retired proxy must not force an index read for the compatible cached pin.
     populate(p, {"zeta": ({}, {})})
@@ -156,12 +150,13 @@ def fixed_source_components(p):
         else:
             p.sync_checked(**expected, zsteady=V, snapshot=V)
 
-    prepared_fixed_parents(p, tools, url, write_snapshot)
+    prepared_fixed_parents(p, sources, write_snapshot)
     rejected_fixed_order(p, tools, url, alternate, write_snapshot, fetches)
     deferred_fixed_order(p, tools, url, alternate, write_snapshot, fetches)
 
 
-def prepared_fixed_parents(p, tools, url, write_snapshot):
+def prepared_fixed_parents(p, sources, write_snapshot):
+    tools, url = sources.tools, sources.url("snapshot")
     anchor = p.registry / f"pkgs/anchor-{V}/qq.toml"
     relay = p.registry / f"pkgs/relay-{MID}/qq.toml"
     fixed = f'snapshot = {{ url = "{url}" }}\n'
@@ -182,14 +177,31 @@ def prepared_fixed_parents(p, tools, url, write_snapshot):
             raise AssertionError(rows)
         p.stable_tidy(fresh=True)
 
+    # The original anchor release connects the fixed relay to the disputed names.
+    leaves = dict.fromkeys((f"leaf{i:02d}" for i in range(62)), V)
+    for name in leaves:
+        package(p.registry, name)
+    relay.write_text(manifest("relay", MID, leaves) + fixed)
+    locks = []
+    for i, roots in enumerate((dict(anchor="^1.0.0", relay=MID), dict(relay=MID, anchor="^1.0.0"))):
+        p.select(f"wide-relay-{i}", **roots)
+        sources.attach(p)
+        p.sync_checked(anchor=MID, branch=MID, relay=MID, snapshot=V, **leaves)
+        p.cmd("pkg-verify")
+        sources.expect("snapshot")
+        locks.append(p.lock.read_bytes())
+    if locks[0] != locks[1]:
+        raise AssertionError("root order changed the lock")
+    p.select("wide-exact-anchor", anchor=V, relay=MID)
+    sources.attach(p)
+    p.cmd("sync", fail="no_range:branch")
+
     # The same closure has no influence once the release that owns it retires.
     relay.write_text(manifest("relay", MID, {"branch": MID}))
     anchor.write_text(manifest("anchor", V, {"branch": V}))
 
     # A prepared tree crosses the 64-name search limit through one fixed bound.
-    leaves = dict.fromkeys((f"leaf{i:02d}" for i in range(61)), V)
-    for name in leaves:
-        package(p.registry, name)
+    leaves.pop("leaf61")
     package(p.registry, "zdriver", **leaves)
     driver = p.registry / f"pkgs/zdriver-{V}/qq.toml"
     driver.write_text(driver.read_text() + fixed)

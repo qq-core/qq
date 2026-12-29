@@ -133,12 +133,14 @@ pkg registry_origin(sp *Pool,setting str,pins const []LockedPkg) str uses io all
  base
 
 // Load an index at most once, and only for an unpinned choice or a missing cached tree.
-Plan.load_index(sp *Pool,i uint,registry str,err *str) bool uses io alloc mem state:
+Plan.load_index(sp *Pool,i uint,err *str,registry ?str=none) bool uses io alloc mem state:
  if items[i].index_error.len>0 { *err=sp.dup(items[i].index_error);return false}
  if items[i].vers.len>0: return true
  base=sp.dup(items[i].base)
  if base.len==0 { *err="no_registry";return false}
- if _is_file_scheme(base)&&!pkg_source.same_registry(base,registry) { *err="lock_file_registry_denied";return false}
+ if _is_file_scheme(base)&&!pkg_source.same_registry(base,registry ??configured_registry):
+  *err="lock_file_registry_denied"
+  return false
  if !budget.request(err): return false
  remaining=MAX_RESOLVE_TEXT_BYTES-budget.retained_bytes
  if remaining==0 { *err="resolve_limit_index_bytes";return false}
@@ -157,7 +159,7 @@ Plan.load_index(sp *Pool,i uint,registry str,err *str) bool uses io alloc mem st
 // Record a failed index once for both the ordinary walk and scoped retries.
 Plan.ensure_index(sp *Pool,i uint,err *str) bool uses io alloc mem state:
  known_error=items[i].index_error.len!=0
- if load_index(sp,i,configured_registry,err): return true
+ if load_index(sp,i,err): return true
  if !known_error&&!str.starts_with(*err,"resolve_limit_"):
   metadata++
   if items[i].index_error.len==0: items[i].index_error=sp.dup(*err)
@@ -354,6 +356,9 @@ MvsRounds.recover(sp *Pool,plan *Plan,roots const *Vec<Dep>,memo const *Vec<pkg_
  active const *map.StrMap,err *str) bool uses io alloc mem state:
  if str.starts_with(*err,"resolve_limit_")||!plan.finish_probe(sp,err): return false
  source_conflict=plan.source_error==*err&&str.starts_with(*err,"conflict:")
+ if source_conflict&&pkg_mvs_fixed.required_origin_conflict(plan.source_error[9..],plan,roots,memo,active):
+  range_error=""
+  return false
  rejected=peers.take_conflict(plan,*err)
  if rejected||(recovering&&plan.stalled):
   if retry=peers.reconsider(plan,roots,memo,active,err,rejected):
@@ -375,7 +380,7 @@ MvsRounds.restore_range_error(sp *Pool,err *str) uses alloc:
  if range_error.len>0&&!str.starts_with(*err,"resolve_limit_"): *err=sp.dup(range_error)
 
 Plan.release(sp *Pool,i uint,registry str,err *str) uint uses io alloc mem state:
- if !load_index(sp,i,registry,err): return ast.NO
+ if !load_index(sp,i,err,registry): return ast.NO
  selected=items[i].selected
  if selected>=2: return selected-2
  ver=items[i].version()

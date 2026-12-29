@@ -1,6 +1,6 @@
 /// Project prepared fixed descendants onto the registry requirements they introduce.
 
-import pkg_lock;import pkg_manifest.*;import pkg_mvs;import pkg_resolve;import pkg_source;import pool
+import pkg_lock;import pkg_manifest.*;import pkg_mvs;import pkg_resolve;import pkg_semver;import pkg_source;import pool
 
 pkg struct RequiredRange: item,row,pos uint
 
@@ -97,42 +97,151 @@ _add_bounds(target *Vec<Vec<str>>,bounds const *ReleaseBounds,
  memo const *Vec<pkg_resolve.Prepared>,roots const *Vec<Dep>) uses alloc:
  for d in bounds.edges: target[d.item].push(str.trim(d.value(memo,roots)))
 
+struct PrefixBound: owner uint,edge RequiredRange
+
+struct PrefixProof:
+ incoming Vec<Vec<PrefixBound>>
+ marks,pending Vec<uint>
+ stamp,work uint
+
+PrefixProof.close() uses alloc:
+ incoming.close();marks.close();pending.close()
+
+PrefixProof.accepts(item uint,ver str,omit const *Vec<bool>,memo const *Vec<pkg_resolve.Prepared>,
+ roots const *Vec<Dep>) bool uses alloc:
+ n=incoming[item].len
+ for k..n:
+  if work==0: return false
+  work--
+  b=incoming[item][k]
+  if !omit[b.owner]&&!pkg_semver.matches_valid(ver,str.trim(b.edge.value(memo,roots))): return false
+ true
+
+// Removing a fixed release must leave the ordering constraints of every
+// possible prepared cycle intact.
+PrefixProof.acyclic(item uint,omit const *Vec<bool>,heads,next const *Vec<uint>,
+ projected const *Vec<ReleaseBounds>) bool uses alloc:
+ stamp++
+ marks[item]=stamp
+ pending.clear();pending.push(item);head=0
+ while head<pending.len:
+  if work==0: return false
+  work--
+  at=heads[pending[head]];head++
+  while at!=0:
+   if work==0: return false
+   work--
+   for d in projected[at-1].edges:
+    if work==0: return false
+    work--
+    j=d.item
+    if j==item: return false
+    if !omit[j]&&marks[j]!=stamp {marks[j]=stamp;pending.push(j)}
+   at=next[at-1]
+ true
+
 // The surviving parent is already prepared and cannot change releases.
-// A known edge from any remaining release keeps its target in the search.
+// Relax the incoming-edge rule only if the first reduction still overflows.
 SettledPrefix.reduce(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
- direct const *ReleaseBounds,projected const *Vec<ReleaseBounds>,active const *map.StrMap) bool uses alloc:
+ direct const *ReleaseBounds,projected const *Vec<ReleaseBounds>,active const *map.StrMap,
+ compatible bool=false) bool uses alloc:
  if direct.partial: return false
  n=plan.items.len
- omitted.grow_fill(n,false)
+ omitted.clear();omitted.grow_fill(n,false);rows.clear()
  incoming=vec.zeros<uint>(n);heads=vec.zeros<uint>(n);next=vec.zeros<uint>(memo.len)
+ proof=PrefixProof{work=MAX_RESOLVE_EDGES*8}
+ if compatible:
+  proof.marks=vec.zeros<uint>(n)
+  for _..n: proof.incoming.push(vec.new<PrefixBound>())
  for pos..memo.len:
   row=&memo[pos]
   if row.it.kind!=SPEC_VER: continue
   i=plan.ids.get(row.it.name) else return false
   next[pos]=heads[i];heads[i]=pos+1
-  for d in projected[pos].edges: incoming[d.item]++
+  for d in projected[pos].edges:
+   incoming[d.item]++
+   if compatible: proof.incoming[d.item].push(PrefixBound{owner=i edge=d})
  bounds=vec.new<Vec<str>>();pending=vec.new<uint>()
- for i..n:
-  bounds.push(vec.new<str>())
-  if incoming[i]==0: pending.push(i)
+ queued=vec.zeros<bool>(n)
+ for _..n: bounds.push(vec.new<str>())
  _add_bounds(&bounds,direct,memo,roots)
+ for i..n:
+  if incoming[i]==0||(compatible&&bounds[i].len!=0) {queued[i]=true;pending.push(i)}
  work=MAX_RESOLVE_EDGES*8;head=0
  while head<pending.len:
-  i=pending[head];head++
+  i=pending[head];head++;queued[i]=false
   if bounds[i].len==0: continue
   s=&plan.items[i]
   row=active.get(s.name) ??ast.NO
   if row==ast.NO||memo[row].it.kind!=SPEC_VER||projected[row].partial||memo[row].ver!=s.version(): continue
+  if compatible:
+   cost=bounds[i].len
+   if cost>proof.work: continue
+   proof.work-=cost
   if !_single_choice(s,&bounds[i],&work): continue
+  if incoming[i]!=0&&(!proof.accepts(i,s.version(),&omitted,memo,roots)||
+   !proof.acyclic(i,&omitted,&heads,&next,projected)): continue
   omitted[i]=true;rows.push(row)
   _add_bounds(&bounds,&projected[row],memo,roots)
   at=heads[i]
   while at!=0:
    for d in projected[at-1].edges:
-    incoming[d.item]--
-    if incoming[d.item]==0: pending.push(d.item)
+    j=d.item
+    incoming[j]--
+    if !omitted[j]&&!queued[j]&&(incoming[j]==0||(compatible&&bounds[j].len!=0)):
+     queued[j]=true;pending.push(j)
    at=next[at-1]
  rows.len!=0
+
+pkg struct PeerComponent: items,rows Vec<uint>
+
+PeerComponent.close() uses alloc {items.close();rows.close()}
+
+pkg struct PeerComponents: ids Vec<uint>,groups Vec<PeerComponent>
+
+PeerComponents.close() uses alloc {ids.close();groups.close()}
+
+// All prepared releases contribute edges. Another release can join two
+// disputes even when its requirements are absent from the current pass.
+pkg peer_components(plan const *pkg_mvs.Plan,memo const *Vec<pkg_resolve.Prepared>,
+ projected const *Vec<ReleaseBounds>,prefix const *SettledPrefix) ?PeerComponents uses alloc:
+ n=plan.items.len
+ if n>MAX_RESOLVE_PACKAGES: return none
+ near=vec.new<Vec<uint>>()
+ for _..n: near.push(vec.new<uint>())
+ row_items=vec.new<uint>()
+ for pos..memo.len:
+  if memo[pos].it.kind!=SPEC_VER {row_items.push(ast.NO);continue}
+  i=plan.ids.get(memo[pos].it.name) else return none
+  row_items.push(i)
+  if prefix.has(i): continue
+  for d in projected[pos].edges:
+   if prefix.has(d.item): continue
+   near[i].push(d.item);near[d.item].push(i)
+ out=PeerComponents{ids=vec.zeros<uint>(n)}
+ pending=vec.new<uint>()
+ for start..n:
+  if out.ids[start]!=0||prefix.has(start): continue
+  pending.clear();pending.push(start);out.ids[start]=ast.NO
+  head=0;degree=0;uncertain=false
+  while head<pending.len:
+   i=pending[head];head++
+   s=&plan.items[i]
+   if s.checked!=s.reqs.len||s.failed.len!=0: uncertain=true
+   degree+=near[i].len
+   for j in near[i]:
+    if out.ids[j]==0 {out.ids[j]=ast.NO;pending.push(j)}
+  if !uncertain&&degree/2<pending.len: continue
+  out.groups.push(PeerComponent{})
+  for i in pending: out.ids[i]=out.groups.len
+ for i..n:
+  id=out.ids[i]
+  if id==ast.NO {out.ids[i]=0;continue}
+  if id!=0: out.groups[id-1].items.push(i)
+ for pos..row_items.len:
+  i=row_items[pos]
+  if i!=ast.NO&&out.ids[i]!=0: out.groups[out.ids[i]-1].rows.push(pos)
+ out
 
 // Both demands for a disputed name seed the search. Follow only the source
 // identities reached by the ordinary pass when tracing their ancestors.
@@ -168,3 +277,45 @@ pkg source_parents(name str,plan const *pkg_mvs.Plan,
   for parent in parents[row]:
    if !marked[parent] {marked[parent]=true;pending.push(parent)}
  scope
+
+// Local paths can have aliases. Registry ranges are checked separately.
+_origin_conflict(a,b Dep) bool:
+ if a.kind!=b.kind: return true
+ if a.kind==SPEC_URL: return a.val!=b.val
+ if a.kind==SPEC_GIT&&a.val==b.val: return a.rev!=b.rev
+ false
+
+// Only an exact registry release can prove its outgoing edges.
+// A matching lock pin keeps the ordinary source recovery path.
+pkg required_origin_conflict(name str,plan const *pkg_mvs.Plan,roots const *Vec<Dep>,
+ memo const *Vec<pkg_resolve.Prepared>,active const *map.StrMap) bool uses alloc:
+ pending=vec.new<uint>()
+ reached=vec.zeros<bool>(memo.len)
+ first_row=ast.NO
+ first_pos=0
+ row=ast.NO
+ head=0
+ while true:
+  n=if row==ast.NO: roots.len else: memo[row].children.len
+  for i..n:
+   d=if row==ast.NO: roots[i] else: memo[row].children[i]
+   if d.name==name:
+    if first_pos==0:
+     first_row=row
+     first_pos=i+1
+    else:
+     first=if first_row==ast.NO: roots[first_pos-1] else: memo[first_row].children[first_pos-1]
+     if _origin_conflict(first,d): return true
+   if d.kind!=SPEC_VER: continue
+   pos=active.get(d.name) else continue
+   if pos==ast.NO||reached[pos]||memo[pos].it.kind!=SPEC_VER: continue
+   req=str.trim(d.val)
+   ver=memo[pos].ver
+   if !pkg_lock.valid_semver(req)||!pkg_semver.same_release(ver,req): continue
+   item=plan.ids.get(d.name) else continue
+   if pkg_semver.same_release(plan.items[item].pin,req): continue
+   reached[pos]=true
+   pending.push(pos)
+  if head==pending.len: return false
+  row=pending[head]
+  head++

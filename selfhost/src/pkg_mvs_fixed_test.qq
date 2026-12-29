@@ -24,7 +24,56 @@ test "settled prefix keeps a parent with an off-index lock pin":
   use direct=ReleaseBounds{}
   use projected=vec.new<ReleaseBounds>()
   assert(project_bounds(&memo,&roots,&plan.ids,&direct,&projected))
+  for compatible in [false,true]:
+   use prefix=SettledPrefix{}
+   assert(prefix.reduce(&plan,&roots,&memo,&direct,&projected,&active,compatible)==excludes_pin)
+   assert(prefix.has(0)==excludes_pin&&!prefix.has(1))
+   if excludes_pin: assert(prefix.rows.len==1&&prefix.rows[0]==1)
+
+test "a prepared fixed release can retire with compatible incoming bounds and no return path":
+ use plan=pkg_mvs.new_plan()
+ plan.ids.set("anchor",0)
+ plan.ids.set("relay",1)
+ plan.ids.set("leaf",2)
+ plan.items.push(pkg_mvs.Selection{name="anchor" selected=2})
+ plan.items[0].vers.push(pkg_lock.IdxVer{num="1.0.0"})
+ plan.items[0].vers.push(pkg_lock.IdxVer{num="1.1.0"})
+ plan.items.push(pkg_mvs.Selection{name="relay" selected=2})
+ plan.items[1].vers.push(pkg_lock.IdxVer{num="1.1.0"})
+ plan.items.push(pkg_mvs.Selection{name="leaf" selected=2})
+ plan.items[2].vers.push(pkg_lock.IdxVer{num="1.0.0"})
+ use active=map.str_new()
+ active.set("anchor",0)
+ active.set("relay",2)
+ active.set("leaf",3)
+ use roots=vec.from<Dep>([Dep{name="anchor" kind=SPEC_VER val="^1.0.0"},
+  Dep{name="relay" kind=SPEC_VER val="1.1.0"}])
+ forward_url="https://fixture.invalid/forward.tar.gz"
+ return_url="https://fixture.invalid/return.tar.gz"
+ for mode..5:
+  use memo=vec.new<pkg_resolve.Prepared>()
+  memo.push(pkg_resolve.Prepared{it={name="anchor" kind=SPEC_VER} ver="1.0.0"})
+  memo.push(pkg_resolve.Prepared{it={name="anchor" kind=SPEC_VER} ver="1.1.0"})
+  memo[1].children.push(Dep{name="forward" kind=SPEC_URL val=forward_url})
+  memo.push(pkg_resolve.Prepared{it={name="relay" kind=SPEC_VER} ver="1.1.0"})
+  memo[2].children.push(Dep{name="leaf" kind=SPEC_VER val="1.0.0"})
+  memo.push(pkg_resolve.Prepared{it={name="leaf" kind=SPEC_VER} ver="1.0.0"})
+  memo.push(pkg_resolve.Prepared{it={name="forward" kind=SPEC_URL val=forward_url}})
+  req=if mode==1: "1.0.0" else: "1.1.0"
+  memo[4].children.push(Dep{name="relay" kind=SPEC_VER val=req})
+  if mode in 2,3: memo[2].children.push(Dep{name="return" kind=SPEC_URL val=return_url})
+  if mode==2:
+   memo.push(pkg_resolve.Prepared{it={name="return" kind=SPEC_URL val=return_url}})
+   memo[5].children.push(Dep{name="anchor" kind=SPEC_VER val="1.1.0"})
+  if mode==4:
+   plan.items[1].pin="1.0.0"
+   roots[1].val="^1.0.0"
+  use direct=ReleaseBounds{}
+  use projected=vec.new<ReleaseBounds>()
+  assert(project_bounds(&memo,&roots,&plan.ids,&direct,&projected))
+  assert(projected[2].partial==(mode==3))
   use prefix=SettledPrefix{}
-  assert(prefix.reduce(&plan,&roots,&memo,&direct,&projected,&active)==excludes_pin)
-  assert(prefix.has(0)==excludes_pin&&!prefix.has(1))
-  if excludes_pin: assert(prefix.rows.len==1&&prefix.rows[0]==1)
+  assert(!prefix.reduce(&plan,&roots,&memo,&direct,&projected,&active))
+  assert(prefix.reduce(&plan,&roots,&memo,&direct,&projected,&active,true)==(mode==0))
+  assert(!prefix.has(0)&&prefix.has(1)==(mode==0)&&prefix.has(2)==(mode==0))
+  if mode==0: assert(prefix.rows.len==2&&prefix.rows[0]==2&&prefix.rows[1]==3)

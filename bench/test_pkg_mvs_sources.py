@@ -4,7 +4,7 @@ import os
 import subprocess
 import tomllib
 
-from pkg_mvs_fixture import ArchiveSources, ROOT, V, manifest, package
+from pkg_mvs_fixture import ArchiveSources, Project, ROOT, V, manifest, package
 
 MID, RANGE = "1.1.0", "^1.0.0"
 
@@ -13,7 +13,7 @@ def scoped_source_replay(p):
     fixture = ROOT / "selfhost/src/pkg_mvs_peer_replay_test.qq"
     result = subprocess.run([str(p.qq), "test", "-t", "interp", "--json", str(fixture)],
                             cwd=ROOT / "selfhost", text=True, capture_output=True, timeout=60, check=False)
-    if result.returncode or result.stderr or json.loads(result.stdout)["passed"] != 6:
+    if result.returncode or result.stderr or json.loads(result.stdout)["passed"] != 8:
         raise AssertionError((result.stdout, result.stderr))
     if os.name != "posix":
         return
@@ -97,10 +97,50 @@ def scoped_source_replay(p):
     sources.attach(p)
     p.cmd("sync", fail="conflict:snapshot")
     sources.expect("snapshot-left")
+    required_origins(p)
     retry_cursor_growth(p, sources)
     retry_locked_index(p, sources)
     retry_pinned_chain(p, sources)
     retry_missing_archive(p, sources)
+
+
+def required_origins(parent):
+    p = Project(parent.base / "required-origins", parent.qq, parent.qqc)
+    high = "1.2.0"
+    for version in (V, MID, high):
+        package(p.registry, "proxy", version)
+    package(p.registry, "relay", V, proxy=MID)
+    package(p.registry, "relay", MID, proxy=high)
+    package(p.registry, "router", V, relay=MID)
+    package(p.registry, "router", MID)
+    package(p.registry, "a_addon")
+    package(p.registry, "z_peer")
+    package(p.registry, "z_peer", MID)
+    package(p.registry, "driver", bridge=V)
+    package(p.registry, "bridge", z_peer=MID)
+
+    sources = ArchiveSources(p.base)
+    sources.write("first", "snapshot")
+    sources.alias("second", "first")
+    first = p.registry / f"pkgs/a_addon-{V}/qq.toml"
+    last = p.registry / f"pkgs/z_peer-{MID}/qq.toml"
+    first.write_text(manifest("a_addon", V, {}, urls={"snapshot": sources.url("first")}))
+    roots = dict(a_addon=V, driver=V, z_peer=RANGE, relay=RANGE, router=RANGE)
+
+    # An independent release change must not hide two required origins.
+    # Two names for the same archive still require distinct lock sources.
+    for label in ("second", "first"):
+        last.write_text(manifest("z_peer", MID, {}, urls={"snapshot": sources.url(label)}))
+        for reverse in (False, True):
+            ordered = dict(reversed(roots.items())) if reverse else roots
+            p.select(f"origins-{label}-{reverse}", **ordered)
+            sources.attach(p)
+            if label == "second":
+                p.cmd("sync", fail="conflict:snapshot")
+            else:
+                p.sync(a_addon=V, driver=V, bridge=V, z_peer=MID, snapshot=V, relay=MID, router=V, proxy=high)
+                p.cmd("pkg-verify")
+            sources.expect("first")
 
 
 def _replay_registry(p, sources, name, watcher, width, missing=()):

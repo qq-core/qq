@@ -1,4 +1,4 @@
-import pkg_manifest.*;import pkg_mvs;import pkg_mvs_peers;import pkg_resolve
+import pkg_manifest.*;import pkg_mvs;import pkg_mvs_peers;import pkg_resolve;import pool
 
 const V="1.0.0"
 const MID="1.1.0"
@@ -138,3 +138,101 @@ test "a conflict after an unrelated choice changes does not reject the offer":
  assert(graph.offer(&peers,&err) ??false)
  graph.plan.items[2].hint=2
  assert(!peers.take_conflict(&graph.plan,"conflict:snapshot"))
+
+_wide_probe_graph(names *pool.Pool) Graph uses io alloc:
+ g=_graph()
+ for i,name in ["anchor","cached","later"]:
+  selected=if i==0: 2 elif i==1: 1 else: 3
+  g.plan.ids.set(name,i)
+  g.roots.push(_version(name,RANGE))
+  g.plan.items.push(pkg_mvs.Selection{=name =selected})
+  g.plan.items[i].reqs.push(RANGE)
+  if i!=1:
+   g.plan.items[i].vers.push(pkg_lock.IdxVer{num=V})
+   g.plan.items[i].vers.push(pkg_lock.IdxVer{num=MID})
+ g.plan.items[0].checked=1
+ g.plan.items[1].pin=V
+ g.plan.items[1].reqs.push(MID)
+ g.plan.items[1].checked=1
+ g.memo.push(pkg_resolve.Prepared{it={name="anchor" kind=SPEC_VER} ver=V})
+ g.memo[0].children.push(_version("cached",MID))
+ g.memo.push(pkg_resolve.Prepared{it={name="anchor" kind=SPEC_VER} ver=MID})
+ g.memo.push(pkg_resolve.Prepared{it={name="cached" kind=SPEC_VER} ver=V cached=true})
+ g.memo.push(pkg_resolve.Prepared{it={name="later" kind=SPEC_VER} ver=MID})
+ g.active.set("anchor",0)
+ g.active.set("cached",2)
+ g.active.set("later",3)
+ // Prepared cycles in alternate releases keep the combined search above 64 names.
+ use label=str.buf_new()
+ previous=""
+ for j..62:
+  label.clear()
+  label.push("sealed")
+  label.push_u64(j)
+  name=names.dup(label.as_str())
+  i=g.plan.items.len;row=g.memo.len
+  g.plan.ids.set(name,i)
+  g.roots.push(_version(name,RANGE))
+  g.plan.items.push(pkg_mvs.Selection{=name selected=2 checked=1})
+  g.plan.items[i].reqs.push(RANGE)
+  g.plan.items[i].vers.push(pkg_lock.IdxVer{num=V})
+  g.plan.items[i].vers.push(pkg_lock.IdxVer{num=MID})
+  g.memo.push(pkg_resolve.Prepared{it={=name kind=SPEC_VER} ver=V})
+  g.active.set(name,row)
+  if j%2!=0:
+   alt=g.memo.len
+   g.memo.push(pkg_resolve.Prepared{it={name=previous kind=SPEC_VER} ver=MID})
+   g.memo[alt].children.push(_version(name,RANGE))
+   g.memo.push(pkg_resolve.Prepared{it={=name kind=SPEC_VER} ver=MID})
+   g.memo[alt+1].children.push(_version(previous,RANGE))
+  previous=name
+ g
+
+test "independent probes prefer an unread release to a missing index":
+ use names=pool.pool_new()
+ use g=_wide_probe_graph(&names)
+ use peers=pkg_mvs_peers.PeerSearch{}
+ err=""
+ assert(g.offer(&peers,&err) ??false)
+ assert(g.plan.items[1].selected==1&&g.plan.items[2].selected==2)
+ assert(!g.plan.pending_first)
+
+ next=g.memo.len
+ g.memo.push(pkg_resolve.Prepared{it={name="later" kind=SPEC_VER} ver=V})
+ g.memo[next].children.push(_version("anchor",MID))
+ g.active.set("later",next)
+ assert(g.offer(&peers,&err) ??false)
+ assert(g.plan.items[0].selected==3&&g.plan.items[1].selected==1)
+ assert(!g.plan.pending_first)
+
+Graph.add_floor(name,ver,other str) uses alloc:
+ at=memo.len
+ memo.push(pkg_resolve.Prepared{it={=name kind=SPEC_VER} =ver})
+ memo[at].children.push(_version(other,MID))
+ active.set(name,at)
+
+_unsettled_failure() uses io alloc:
+ use names=pool.pool_new()
+ use g=_wide_probe_graph(&names)
+ for name in ["base","floor"]:
+  i=g.plan.items.len
+  g.plan.ids.set(name,i)
+  g.roots.push(_version(name,RANGE))
+  g.plan.items.push(pkg_mvs.Selection{=name selected=if name=="base": 3 else: 2 checked=2})
+  g.plan.items[i].reqs.push(RANGE)
+  g.plan.items[i].reqs.push(MID)
+  g.plan.items[i].vers.push(pkg_lock.IdxVer{num=V})
+  g.plan.items[i].vers.push(pkg_lock.IdxVer{num=MID})
+  if name=="base":
+   g.plan.items[i].pin=V
+   g.plan.items[i].failed.push(pkg_mvs.FailedVersion{version=1 issue="missing"})
+ g.add_floor("base",MID,"floor")
+ g.add_floor("floor",V,"base")
+ g.memo.push(pkg_resolve.Prepared{it={name="floor" kind=SPEC_VER} ver=MID})
+ // The current floor could change. A sibling must not probe past the failed pin.
+ use peers=pkg_mvs_peers.PeerSearch{}
+ err="missing"
+ assert(g.offer(&peers,&err)==none)
+ assert(g.plan.items[2].selected==3&&err=="missing")
+
+test "an inactive failed pin still blocks probes if its floor can change": _unsettled_failure()

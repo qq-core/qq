@@ -1,0 +1,133 @@
+"""Registry component fixtures for package resolution."""
+import tomllib
+
+from pkg_mvs_fixture import Project, V, manifest, package
+from seed_fixture import seed_copy
+
+MID, HIGH = "1.1.0", "1.2.0"
+
+
+def populate(p, rows):
+    for name, releases in rows.items():
+        for i, deps in enumerate(releases):
+            package(p.registry, name, (V, MID, HIGH)[i], **deps)
+
+
+def _independent_groups(graph, want, count=12):
+    rows, expected, roots = {}, {}, {}
+    for i in range(count):
+        names = {name: f"group{i:02d}_{name}" for name in graph}
+        for name, releases in graph.items():
+            rows[names[name]] = tuple({names[d]: req for d, req in deps.items()} for deps in releases)
+            expected[names[name]] = want[name]
+            roots[names[name]] = V if name == "target" else "^1.0.0"
+    return rows, expected, roots
+
+
+def independent_prepared_choices(p, graph, want):
+    # The independent prepared rows overflow the bit set when grouped together.
+    rows, expected, roots = _independent_groups(graph, want)
+    # Untouched leaf pins make one group wider until the compatible prefix is reduced.
+    leaves = dict.fromkeys((f"wide_leaf_{i:02d}" for i in range(64)), V)
+    first, second = rows["group00_router"]
+    rows["group00_router"] = (first | leaves, second)
+    roots.update(leaves)
+    expected.update(leaves)
+    populate(p, rows | dict.fromkeys(leaves, ({},)))
+    basekit = p.base / "basekit"
+    basekit.mkdir()
+    (basekit / "qq.toml").write_text(manifest("basekit", V, {}))
+    (basekit / "lib.qq").write_text("value() int: 1\n")
+
+    forward = seed_copy(p.base / "component-forward", p.qqc, forward_to=p.qq)
+    lock = None
+    for client, requirements, tool in (("independent", roots, p.qq),
+                                       ("reversed", dict(reversed(roots.items())), forward)):
+        p.select(client, **requirements)
+        with p.doc.open("a") as doc:
+            doc.write('basekit = { path = "../basekit" }\n')
+        p.cmd("sync", tool=tool)
+        p.expect_lock(basekit=V, **expected)
+        p.cmd("pkg-verify", tool=tool)
+        if lock is not None and p.lock.read_bytes() != lock:
+            raise AssertionError("manifest order changed the lock")
+        lock = p.lock.read_bytes()
+
+    # The exact floor retires the failed pin and its conflicting cross-component edge.
+    package(p.registry, "aa_base", deps=[f"group00_target@{MID}"], group00_target=MID)
+    package(p.registry, "aa_base", MID)
+    package(p.registry, "aa_floor", aa_base=MID)
+    retired_clients = (("retired", roots, p.qq), ("retired-reversed", dict(reversed(roots.items())), forward))
+    for client, _, _ in retired_clients:
+        p.select(client, aa_base=V)
+        p.sync(aa_base=V, group00_target=MID)
+        p.cache.rename(p.app / "old-cache")
+    (p.registry / f"pkgs/aa_base-{V}").rename(p.base / "missing-aa-base")
+    for client, requirements, tool in retired_clients:
+        p.select(client, **requirements, aa_base="^1.0.0", aa_floor=V)
+        p.cmd("sync", tool=tool)
+        p.expect_lock(**expected, aa_base=MID, aa_floor=V)
+        p.cmd("pkg-verify", tool=tool)
+
+    # An exact root that still needs the missing release must fail without a lock.
+    p.select("required-missing", **roots, aa_base=V)
+    before = p.snapshot()
+    row = p.query("sync", ok=False)
+    if "aa_base" not in row["err"] or p.snapshot() != before:
+        raise AssertionError((row, "expected the required release failure and no lock"))
+
+    p.select("impossible", **(roots | {"group11_peer": V}))
+    before = p.snapshot()
+    row = p.query("sync", ok=False)
+    if not row["err"].startswith("no_range:") or p.snapshot() != before:
+        raise AssertionError((row, "expected unchanged manifest and absent lock"))
+
+
+def settled_component_order(parent, graph, want):
+    for count, variants in ((1, (("a", 3, False), ("z", 3, False))),
+                            (12, (("a", 9, False), ("z", 9, False), ("a_wide", 14, True)))):
+        p = Project(parent.base / f"settled-components-{count}", parent.qq, parent.qqc)
+        _settled_cases(p, graph, want, count, variants)
+
+
+def _settled_cases(p, graph, want, count, variants):
+    rows, expected, roots = _independent_groups(graph, want, count)
+    broad = "^1.0.0"
+    release_versions = (V, MID, HIGH)
+    extra_roots = {}
+    for prefix, width, _ in variants:
+        leaves = {f"{prefix}_leaf{i:02d}": broad for i in range(width)}
+        parents = {f"{prefix}_parent{i}": (leaves, leaves) for i in range(2)}
+        rows.update(dict.fromkeys(leaves, ({}, {})) | parents)
+        extra_roots[prefix] = leaves | dict.fromkeys(parents, broad)
+    # These names are already settled while the peer groups still need search.
+    populate(p, rows)
+    forward = seed_copy(p.base / "component-forward", p.qqc, forward_to=p.qq)
+    for prefix, _, latest in variants:
+        extra = extra_roots[prefix]
+        if latest:
+            extra[f"{prefix}_leaf00"] = "latest"
+        requirements = roots | extra
+        versions = expected | dict.fromkeys(extra, V)
+        lock = None
+        for reversed_manifest, tool in ((False, p.qq), (True, forward)):
+            ordered = dict(reversed(requirements.items())) if reversed_manifest else requirements
+            client = f"settled-{prefix}-{reversed_manifest}"
+            p.select(client, **ordered)
+            p.cmd("sync", tool=tool)
+            p.expect_lock(**versions)
+            p.cmd("pkg-verify", tool=tool)
+            text = p.lock.read_text()
+            if lock is not None and text != lock:
+                raise AssertionError("manifest order changed the lock")
+            lock = text
+            for pkg in tomllib.loads(text)["pkg"]:
+                wanted = rows[pkg["name"]][release_versions.index(pkg["version"])]
+                if sorted(pkg.get("deps", [])) != sorted(wanted):
+                    raise AssertionError((pkg, wanted))
+
+            p.select(client, **(ordered | {f"group{count - 1:02d}_peer": V}))
+            before = p.snapshot()
+            row = p.query("sync", tool=tool, ok=False)
+            if not row["err"].startswith("no_range:") or p.snapshot() != before:
+                raise AssertionError((row, "expected the prior lock to be retained"))
