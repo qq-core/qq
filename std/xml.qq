@@ -78,25 +78,26 @@ AttrIter.next() ?Attr!bad_xml:
  if !validated:
   xn.check_chars(src) else bad_xml
   if pos!=0 {_=_validate_attrs(src)?;validated=true}
- next=pos;span=_attr_step_span(src,&next)?
+ next=pos
+ let ns,ne,vs,ve=_attr_step_span(src,&next)? else:
+  validated=true;pos=next;return none
  if !validated:
-  if head=span:
-   ns,ne,_,_=head;_=_validate_attrs(src,false,next,src[ns..ne])?
+  _=_validate_attrs(src,false,next,src[ns..ne])?
   validated=true
- pos=next;ns,ne,vs,ve=span else return none
+ pos=next
  if count>=_MAX_ATTRS: fail bad_xml
  count++
  Attr{name=src[ns..ne] val=src[vs..ve]}
 
 _validate_attrs(s str,in_tag bool=false,pos uint=0,first str="") uint!bad_xml:
  if pos==0:
-  ns,ne,_,_=_attr_step_span(s,&pos,in_tag)? else return pos
+  let ns,ne,_,_=_attr_step_span(s,&pos,in_tag)? else: return pos
   first=s[ns..ne]
  if pos==s.len||(in_tag&&_at_tag_end(s,pos)): return pos
  // Keep small tags off the full duplicate table. Restart there if the buffer fills.
  names str[8];names[0]=first;count=1
  while count<names.len:
-  ns,ne,_,_=_attr_step_span(s,&pos,in_tag)? else return pos
+  let ns,ne,_,_=_attr_step_span(s,&pos,in_tag)? else: return pos
   name=s[ns..ne]
   for j..count: if names[j]==name: fail bad_xml
   if pos==s.len: return pos
@@ -109,7 +110,7 @@ _validate_many(s str,in_tag bool) uint!bad_xml:
  ns u32[512];ne u32[512];ht u16[1024]
  while true:
   start=pos
-  a_ns,a_ne,_,_=_attr_step_span(s,&pos,in_tag)? else break
+  let a_ns,a_ne,_,_=_attr_step_span(s,&pos,in_tag)? else: break
   if count>=_MAX_ATTRS: fail bad_xml
   name=s[a_ns..a_ne]
   if a_ne<=0xffff_ffff:
@@ -122,7 +123,7 @@ _validate_many(s str,in_tag bool) uint!bad_xml:
   else:
    prev_pos=0
    while prev_pos < start:
-    lo,hi,_,_=_attr_step_span(s,&prev_pos,in_tag)? else break
+    let lo,hi,_,_=_attr_step_span(s,&prev_pos,in_tag)? else: break
     if s[lo..hi]==name: fail bad_xml
   count++
  pos
