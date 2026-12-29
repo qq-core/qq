@@ -2,6 +2,7 @@
 """Exercise direct Linux signal installation, poll wakeups and interrupted sleep."""
 import argparse
 import platform
+import re
 import select
 import shlex
 import signal
@@ -12,6 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from direct_host import require_output
 from direct_linux import programs, started
 
 ACCEPT_TERMINAL = "signal_accept_terminal_linux"
@@ -33,9 +35,19 @@ def check_accept_terminal(command):
         if events != [(listener.fileno(), select.POLLHUP)]:
             raise RuntimeError(f"shut-down listener returned unexpected poll events {events}")
         flags = fcntl.fcntl(listener, fcntl.F_GETFL)
-        subprocess.run(command, stdin=listener, timeout=5, check=True)
+        proc = subprocess.run(command, stdin=listener, timeout=5, capture_output=True)
+        require_output(ACCEPT_TERMINAL, proc.returncode, proc.stdout, proc.stderr)
         if fcntl.fcntl(listener, fcntl.F_GETFL) != flags:
             raise RuntimeError("accept did not restore the listener flags")
+
+
+def connect_elapsed(mode, status, out, err, wall_ms):
+    if status or err or not re.fullmatch(rb"(?:0|[1-9][0-9]{0,19})\n", out):
+        raise RuntimeError(f"{mode}: exit {status}, stdout {out[:80]!r}, stderr {err[:80]!r}")
+    ms = int(out)
+    if not 250 <= ms <= wall_ms:
+        raise RuntimeError(f"{mode}: connect reported {ms} ms, budget 250 ms, process ran {wall_ms} ms")
+    return ms
 
 
 def check_connect_timeout(command):
@@ -47,17 +59,15 @@ def check_connect_timeout(command):
             listener.listen(0)
             address = listener.getsockname()
             with socket.create_connection(address, timeout=5):
+                start = time.monotonic_ns()
                 with started([*command, str(address[1]), mode], stderr=subprocess.PIPE) as proc:
                     if mode == "during":
                         time.sleep(0.05)
                     if mode != "control":
                         proc.send_signal(signal.SIGTERM)
                     out, err = proc.communicate(timeout=5)
-        if proc.returncode or err or not out.strip().isdigit():
-            raise RuntimeError(f"{mode}: exit {proc.returncode}, stdout {out!r}, stderr {err!r}")
-        elapsed[mode] = int(out)
-        if elapsed[mode] < 250:
-            raise RuntimeError(f"{mode}: connect timed out in {elapsed[mode]} ms with a 250 ms budget")
+                wall_ms = (time.monotonic_ns() - start) // 1_000_000
+        elapsed[mode] = connect_elapsed(mode, proc.returncode, out, err, wall_ms)
     return ", ".join(f"{mode} {ms} ms" for mode, ms in elapsed.items())
 
 

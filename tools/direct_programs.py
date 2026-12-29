@@ -27,8 +27,8 @@ def runnable(source, target):
     name = _fixture(source)
     if source == Path("tests/wasm_par_start.qq"):
         return False  # Requires the wasm32 thread_spawn stub.
-    if name in ("signal_accept_collision", signals.ACCEPT_TERMINAL):
-        return target.endswith("-linux")  # The fixtures require /proc or Linux poll flags.
+    if name in ("signal_accept_collision", signals.ACCEPT_TERMINAL, signals.CONNECT_TIMEOUT):
+        return target.endswith("-linux")  # Requires /proc, Linux poll flags or Linux listen backlog semantics.
     if name == "signal_sleep_linux":
         return target != "x86_64-windows"
     # A signal installation failure is a runtime gap even when delivery cannot be exercised.
@@ -54,6 +54,8 @@ def exercise(source, target, command, folder):
     if name in UPPER_READY:
         return signals.interrupt(command, ready_fd=name in signals.READY_CASES,
                                  expect_zero=name == "signal_accept_linux")
+    if name == signals.CONNECT_TIMEOUT:
+        return signals.check_connect_timeout(command)
     if name == signals.ACCEPT_TERMINAL:
         return signals.check_accept_terminal(command)
     if name == "signal_sleep_linux":
