@@ -96,6 +96,15 @@ def _code(data, start, end):
     return bodies, size
 
 
+def count_function_declarations(data, start, end):
+    count, pos = leb(data, start, end)
+    for _ in range(count):
+        _, pos = leb(data, pos, end)
+    if pos != end:
+        raise ValueError("trailing Wasm function declarations")
+    return count
+
+
 def receipt_counts(data):
     # Count defined functions, instruction bytes including END and all import
     # entries. Repeated import names still occupy separate entries.
@@ -104,11 +113,7 @@ def receipt_counts(data):
         if section == 2:
             imported = sum(1 for _ in _imports(data, start, end))
         elif section == 3:
-            functions, pos = leb(data, start, end)
-            for _ in range(functions):
-                _, pos = leb(data, pos, end)
-            if pos != end:
-                raise ValueError("trailing Wasm function declarations")
+            functions = count_function_declarations(data, start, end)
         elif section == 10:
             bodies, size = _code(data, start, end)
     if not functions or functions != bodies:

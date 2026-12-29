@@ -3,7 +3,8 @@ import json
 import re
 
 from direct_host import unique_fields
-from wasm_wasi import imports, leb, name, run, sections
+from wasm_sections import count_function_declarations, imports, leb, name, sections
+from wasm_test_support import run
 
 
 def quoted(data):
@@ -13,10 +14,13 @@ def quoted(data):
 def function_count(data):
     # Wasm folding can change the function count when a body is replaced.
     # Check each module against its own function section.
-    for section, start, _ in sections(data):
+    count = None
+    for section, start, end in sections(data):
         if section == 3:
-            return leb(data, start)[0]
-    raise ValueError("missing Wasm function section")
+            count = count_function_declarations(data, start, end)
+    if count is None:
+        raise ValueError("missing Wasm function section")
+    return count
 
 
 # Wasmtime can exit silently on a successful script. Count the host checks that

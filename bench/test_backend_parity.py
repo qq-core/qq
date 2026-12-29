@@ -317,8 +317,6 @@ def main():
     parser.add_argument("--selfhost", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--wasmtime", default="wasmtime")
     args = parser.parse_args()
-    if not __debug__:
-        parser.error("receipt checks require Python assertions")
     if args.stage0.samefile(args.selfhost):
         parser.error("pass distinct Stage 0 and Selfhost compilers")
     os.environ["QQ_STD"] = str(ROOT / "std")

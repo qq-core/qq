@@ -5,7 +5,8 @@ import subprocess
 import sys
 import unittest
 
-from wasm_parity import bindings
+from wasm_parity import bindings, function_count
+from wasm_sections import imports
 
 HEADER = b"\0asm\1\0\0\0"
 
@@ -48,6 +49,35 @@ class ParityMetadata(unittest.TestCase):
             with self.subTest(kind=kind, payload=payload):
                 with self.assertRaisesRegex(ValueError, message):
                     bindings(HEADER + section(kind, payload) + following)
+
+    def test_function_declarations(self):
+        following = section(0, sized(b"other"))
+        self.assertEqual(function_count(HEADER + section(3, b"\x02\x00\x81\x01") + following), 2)
+        self.assertEqual(function_count(HEADER + section(3, b"\x00")), 0)
+        for payload, message in (
+            (b"", "truncated Wasm integer"),
+            (b"\x01\x80", "truncated Wasm integer"),
+            (b"\x00\x00", "trailing Wasm function declarations"),
+        ):
+            with self.subTest(payload=payload):
+                with self.assertRaisesRegex(ValueError, message):
+                    function_count(HEADER + section(3, payload) + following)
+        with self.assertRaisesRegex(ValueError, "duplicate Wasm section 3"):
+            function_count(HEADER + section(3, b"\x00") * 2)
+
+    def test_host_imports(self):
+        def fixture(module, descriptor):
+            return HEADER + section(2, b"\x01" + sized(module) + sized(b"args_len") + descriptor)
+
+        function = b"\x00\x00"
+        self.assertEqual(imports(fixture(b"env", function), "env"), {"args_len"})
+        for module, descriptor, message in (
+            (b"other", function, r"other\.args_len of kind 0"),
+            (b"env", b"\x02\x00\x01", r"env\.args_len of kind 2"),
+        ):
+            with self.subTest(module=module, descriptor=descriptor):
+                with self.assertRaisesRegex(ValueError, message):
+                    imports(fixture(module, descriptor), "env")
 
     def test_initializer_must_identify_one_function(self):
         for payload in (b"\x01" + export(b"__qq_init", kind=2), b"\x02" + export(b"__qq_init") * 2):
