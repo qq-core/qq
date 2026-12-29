@@ -252,11 +252,11 @@ pkg call_fn(g *XGen, fid uint, nargs uint = ast.NO) uses alloc:
  p = g.a.call_rel32()
  if nargs != ast.NO: g.a.mark_call(nargs, g.is_win)
  g.a.add_fix(FX_FN, p, fid)
- if g.debug: x64_bt.note(g, p + 3)
+ if g.a.symbols||g.debug: x64_cfi.call_site(g,p - 1,p+3)
 
 pkg call_indirect(g *XGen, reg uint) uses alloc:
- g.a.call_r(reg)
- if g.debug: x64_bt.note(g, g.a.pos() - 1)
+ p=g.a.pos();g.a.call_r(reg)
+ if g.a.symbols||g.debug: x64_cfi.call_site(g,p,g.a.pos() - 1)
 
 call_trap(g *XGen, code uint, eid uint = ast.NO) uses alloc:
  if g.is_raw { g.a.ud2(); return }
@@ -425,7 +425,7 @@ _emit_fn(g *XGen, fid uint):
  f = g.sm.fns[fid]
  if !g.is_raw&&x64_entry.builtin(g,fid): return
  g.cur_fn = fid; g.tco_pos = ast.NO; g.tco_acc_reg = 0; g.inl_depth = 0; g.clean.clear(); g.loops.clear(); g.brks.clear(); g.cnts.clear(); g.brs.clear(); g.ret_jmps.clear()
- if g.debug||g.compact: g.here=ast.SourceLoc{f.file,f.line,f.col}
+ if x64_cfi.tracks_source(g): g.here=ast.SourceLoc{f.file,f.line,f.col}
  if !g.a.symbols&&x64_tco.try_emit_shrinkwrap(g,fid): return
  x64_reg.plan_fn(g, fid)
  tco_k=if g.a.symbols: 0 else: x64_tco.setup_tco_acc(g,fid)

@@ -119,7 +119,7 @@ emit_block(g *XGen, s, n uint, bbase uint = NO) uses alloc mem:
  prev=g.here;x64_cfi.scope(g,true,s);defer x64_cfi.scope(g,false)
  base = if bbase != NO: bbase else: g.clean.len
  _emit_stmts(g, s, n); emit_cleanups(g, base); g.clean.len = base
- if g.debug||g.compact: g.here=prev
+ if x64_cfi.tracks_source(g): g.here=prev
 
 emit_block_val(g *XGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
  prev=g.here;x64_cfi.scope(g,true);defer x64_cfi.scope(g,false)
@@ -144,7 +144,7 @@ emit_block_val(g *XGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
  else: emit_cleanups(g, base, sk)
  g.clean.len = base
  // After a branch joins, attribute shared cleanup to the enclosing statement.
- if g.debug||g.compact: g.here=prev
+ if x64_cfi.tracks_source(g): g.here=prev
 
 _bind_false_jump(g *XGen, ct uint) uint:
  r = RAX

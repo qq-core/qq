@@ -23,9 +23,16 @@ pkg binding(g *x64_gen.XGen,sid uint) uses alloc:
  key=dap_slots.binding(g.sm,sid,g.loc_off[..],g.loc_reg[..])
  if key!=0: g.a.add_fix(VAR,g.a.pos(),key)
 
+pkg tracks_source(g const *x64_gen.XGen) bool: g.a.symbols||g.debug||g.compact
+
 pkg statement(g *x64_gen.XGen,st ast.Stmt) uses alloc:
- if g.debug||g.compact: g.here=ast.SourceLoc{st.file,st.line,st.col}
+ if tracks_source(g): g.here=ast.SourceLoc{st.file,st.line,st.col}
  if g.a.symbols: g.a.add_fix(LINE,g.a.pos(),(st.file<<32)|st.line)
+
+// The line row precedes the call. The trap walker still uses the return address.
+pkg call_site(g *x64_gen.XGen,start,last uint) uses alloc:
+ if g.a.symbols&&g.here.line!=0: g.a.add_fix(LINE,start,(g.here.file <<32)|g.here.line)
+ if g.debug: x64_bt.note(g,last)
 
 struct Frame:
  regs uint[5]
