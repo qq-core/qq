@@ -45,3 +45,41 @@ main() int: score(8) as int
   assert(mirv2_c11.emit(&g,&body,&table,fid,1))
   checked=true
  assert(checked)
+
+// Only the failed return guard can invoke ratio. Either error exits the function.
+test "MirV2 directs guarded returns and errors to distinct exits":
+ src=r"ratio(n uint) uint!zero:
+ n!=0 else zero
+ 84/n
+choose(n uint) uint!zero|large:
+ n!=1 else return 2+ratio(n)?
+ n<10 else large
+ n
+main() int!zero|large: choose(0)? as int
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="guards.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ for fid,needed in live.fn_live:
+  if !needed||sm.fns[fid].name!="choose": continue
+  use body=ir.Mir{}
+  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
+  assert(verify.check_body(&body,&table,fid)==none)
+  first=body.blocks[0].term
+  assert(first.kind==ir.BRANCH)
+  call=body.blocks[first.no.target].term
+  assert(call.kind==ir.INVOKE&&body.calls.len==1)
+  assert(body.blocks[call.yes.target].term.kind==ir.RET)
+  assert(body.blocks[call.no.target].term.kind==ir.RET_ERROR)
+  second=body.blocks[first.yes.target].term
+  assert(second.kind==ir.BRANCH&&body.blocks[second.yes.target].term.kind==ir.RET)
+  failure=body.blocks[second.no.target].term
+  assert(failure.kind==ir.RET_ERROR&&body.code[failure.value].x==pool.fnv1a_32("large"))
+  return
+ assert(false)

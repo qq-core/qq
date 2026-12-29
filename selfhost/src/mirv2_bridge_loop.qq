@@ -1,5 +1,5 @@
 /// Collect loop transfers until the enclosing exit and step blocks are known.
-import ast: NO,GK_BREAK,GK_CONT
+import ast: NO,GK_BREAK,GK_CONT,GK_RETURN,GK_FAIL
 import mir2/ir
 import mirv2_bridge: Builder
 
@@ -31,12 +31,15 @@ pkg transfer(b *Builder,stop bool,loc ir.SourceLoc) bool uses alloc:
 
 pkg guard(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  st=b.sm.ctx.stmts[sid]
- eid,kind=(st.a,st.b)
- if !(kind in GK_BREAK,GK_CONT): return false
+ eid,kind,result=(st.a,st.b,st.c)
  value=b.condition(eid) else: return false
  src=b.block
  taken=b.begin()
- if !transfer(b,kind==GK_BREAK,loc): return false
+ match kind:
+  GK_RETURN: if !b.return_expr(result,loc): return false
+  GK_FAIL: if !mirv2_bridge_error.failure(b,sid,loc): return false
+  GK_BREAK,GK_CONT: if !transfer(b,kind==GK_BREAK,loc): return false
+  _: return false
  next=b.begin()
  b.branch(src,value,next,taken,loc)
  true

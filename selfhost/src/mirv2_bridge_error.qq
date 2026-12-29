@@ -1,5 +1,5 @@
 /// Lower checked bare errors through a separate SSA continuation.
-import ast: EK_CALL,NO
+import ast: EK_CALL,SK_FAIL,NO
 import tys: FnInfo,Sema
 import mir2/ir
 import mir2/types
@@ -18,7 +18,8 @@ _return(b *Builder,tag uint,loc ir.SourceLoc):
 
 pkg failure(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc:
  st=b.sm.ctx.stmts[sid]
- if !b.m.fallible||st.a!=NO: return false
+ payload=if st.kind==SK_FAIL: st.a else: st.c
+ if !b.m.fallible||payload!=NO: return false
  bits=pool.fnv1a_32(st.s)
  if bits==0: return false
  tag=b.m.add(ir.Inst{op=ir.LIT ty=types.ERROR_TAG x=bits =loc})
