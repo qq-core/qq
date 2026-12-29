@@ -197,7 +197,7 @@ _resolve_https(base,location str) ?str.Buf uses alloc:
  if burl.0.scheme!="https": return none
  if str.starts_with(location,"//"):
   next=str.buf_with_cap(location.len+6); next.push("https:"); next.push(location); return next
- colon=str.index_of_byte(base,':') else return none
+ let colon=str.index_of_byte(base,':') else: return none
  auth=colon+3; auth_end=auth
  while auth_end<base.len&&!(base[auth_end] in '/','?','#'): auth_end++
  out=str.buf_with_cap(base.len+location.len+8); out.push(base[..auth_end])

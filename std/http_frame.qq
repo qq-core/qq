@@ -64,7 +64,7 @@ _chunk_scan(raw *str.Buf,st *RState,max_body,prev uint) uint:
   if !fast:
    start=if prev > p: prev - 1 else: p
    bad=false
-   le=http_wire.crlf(s,start,lim,&bad) else return if bad||n - p>=room: EBAD else: MORE
+   let le=http_wire.crlf(s,start,lim,&bad) else: return if bad||n - p>=room: EBAD else: MORE
    dp=le+2
    st.scan_meta+=dp - p
    st.scan_pos=dp
@@ -72,14 +72,15 @@ _chunk_scan(raw *str.Buf,st *RState,max_body,prev uint) uint:
     if le==p {st.msg_end=dp;return if st.keep_alive||dp==n: OK else: EBAD}
     st.trailers++
     if st.trailers > _http_head.MAX_FIELDS: return EBAD
-    f=_http_head.field(s,le,&p) else return EBAD
+    let f=_http_head.field(s,le,&p) else: return EBAD
     name=s[f.name_off..f.name_off+f.name_len]
     is_cl=str.eq_ignore_ascii(name,"content-length")
     is_te=str.eq_ignore_ascii(name,"transfer-encoding")
     if is_cl||is_te||str.eq_ignore_ascii(name,"host"): return EBAD
     prev=dp
     continue
-   sz=http_wire.chunk_size(s,p,le) else return EBAD
+   let chunk=http_wire.chunk_size(s,p,le) else: return EBAD
+   sz=chunk
   if sz==0:
    st.in_tr=true
    prev=dp
@@ -142,7 +143,7 @@ _rstate_step(st *RState,raw *str.Buf,prev,max_body,kind uint,
  s=raw.as_str()
  scan=if prev>=3: prev - 3 else: 0
  while !st.got_hdr:
-  he=_http_head.find_end(s,scan,st.head_limit) else return if raw.len>=st.head_limit: EBAD else: MORE
+  let he=_http_head.find_end(s,scan,st.head_limit) else: return if raw.len>=st.head_limit: EBAD else: MORE
   hs.clear()
   h=_http_head.parse(s,he,kind,hs,st.raw_query) else {
    if is_req||_http_head.unfold_response(raw,he)==he: return EBAD
