@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+
+sum_raw(a const *f64,lo,hi,offset uint,seed f64) f64 uses mem:
+ total=seed
+ for i in lo..hi: total+=a[offset+i]
+ for i in lo..hi: total+=a[offset+i]
+ for i in lo..hi: total+=a[offset+i]
+ for i in lo..hi: total+=a[offset+i]
+ total
+
+sum_view(a const []f64,lo,hi,offset uint) f64:
+ total f64=0.0
+ for i in lo..hi: total+=a[offset+i]
+ total
+
+main() int uses io mem:
+ lo=args_len()
+ data f64[8]=[1.0,2.0,4.0,8.0,16.0,32.0,64.0,128.0]
+ offset=0 - lo
+ if lo > 1: return sum_view(data[..],lo,lo+data.len+1,offset) as int
+ if trust {sum_raw(data.ptr,lo,lo+2,offset,10.0)}!=22.0: return 11
+ if trust {sum_raw(data.ptr,lo,lo+5,0,10.0)}!=258.0: return 12
+ ordered f64[4]=[9007199254740992.0,1.0,-9007199254740992.0,1.0]
+ if sum_view(ordered[..],0,ordered.len,offset+lo)!=1.0: return 13
+ 0
