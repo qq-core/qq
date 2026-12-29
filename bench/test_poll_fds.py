@@ -48,6 +48,10 @@ def check(compiler, path):
     for case in DESCRIPTORS:
         subprocess.run([compiler, "run", "--release", "-t", "native", ROOT / "tests/qq" / f"{case}.qq"],
                        env=settings, check=True, timeout=60)
+    fixture = ROOT / "tests/qq/poll_file_fds.qq"
+    for target in ("interp", "native"):
+        subprocess.run([compiler, "run", "-t", target, fixture], cwd=path,
+                       env=settings, check=True, timeout=60)
     src, out, watch, exe = (path / name for name in ("poll.qq", "poll.c", "watch.c", "poll"))
     src.write_text(PROGRAM)
     watch.write_text(OBSERVER)
@@ -60,7 +64,7 @@ def check(compiler, path):
         dest.write(b"x")
         dest.flush()
         subprocess.run([exe], stdin=source, check=True, timeout=10)
-    print("PASS", compiler, "descriptor handling, poll growth, reuse and stale events")
+    print("PASS", compiler, "file readiness, descriptor handling, poll growth, reuse and stale events")
 
 
 def main():

@@ -1,4 +1,4 @@
-//! Translate interpreter socket IDs and readiness bits for the host poll API.
+//! Translate interpreter descriptor IDs and readiness bits for the host poll API.
 
 use crate::{interp::Vm, interp_rt::Monotonic};
 
@@ -166,6 +166,14 @@ mod host {
     }
 
     impl Vm<'_> {
+        fn poll_host_fd(&self, gfd: i64) -> Option<Socket> {
+            #[cfg(unix)]
+            if gfd < crate::interp::SOCK_FD_BASE {
+                return self.files.get(&gfd).map(AsRawFd::as_raw_fd);
+            }
+            self.socks.get(&gfd).map(socket_fd)
+        }
+
         pub(crate) fn rt_poll_fds(&mut self, fp: u64, ep: u64, rp: u64, n: u64, to: u64) -> Option<u64> {
             if n > MAX_WATCHES as u64 { return self.trap(0x22); }
             let bytes = n * 8;
@@ -186,7 +194,7 @@ mod host {
             for i in (0..rr.len()).step_by(8) {
                 let gfd = self.read_u64_at(fp + i) as i64;
                 let ev = self.read_u64_at(ep + i);
-                let fd = if gfd < 0 { SKIP_SOCKET } else { self.socks.get(&gfd).map_or(SKIP_SOCKET, socket_fd) };
+                let fd = if gfd < 0 { SKIP_SOCKET } else { self.poll_host_fd(gfd).unwrap_or(SKIP_SOCKET) };
                 let is_bad = gfd >= 0 && fd == SKIP_SOCKET;
                 if is_bad { missing += 1; }
                 bad.push(is_bad);
@@ -213,12 +221,11 @@ mod host {
                     watches.push(Watch::Ignored);
                     continue;
                 }
-                let Some(sock) = self.socks.get(&gfd) else {
+                let Some(fd) = self.poll_host_fd(gfd) else {
                     missing = true;
                     watches.push(Watch::Missing);
                     continue;
                 };
-                let fd = socket_fd(sock);
                 let ev = self.read_u64_at(ep + i);
                 let events = encode_events(ev);
                 let index = *groups.entry(fd).or_insert_with(|| {

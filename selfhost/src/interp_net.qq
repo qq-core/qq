@@ -112,7 +112,7 @@ _poll_slots(vm *Vm,fp,ep,rp,n,to,p0,p1,p2 uint,hf []int,he,hr []uint) uint uses 
  for i..n:
   gfd_u = rd_u64(vm, fp + i * 8, p0); gfd = gfd_u as int; ev = rd_u64(vm, ep + i * 8, p1)
   if vm.flow != FL_NONE: return 0
-  hfd=if gfd < 0: -1 else: sock_get(vm,gfd_u)
+  hfd=if gfd < 0: -1 elif gfd_u < SOCK_FD_BASE: interp_file.host_fd(vm,gfd_u) else: sock_get(vm,gfd_u)
   if gfd>=0&&hfd < 0:
    hfd=_POLL_MISSING
    bad_cnt++

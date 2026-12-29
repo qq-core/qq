@@ -1,0 +1,30 @@
+import std/net
+
+_check(fds []int,masks,want []uint,timeout int) bool uses mem net:
+ out uint[9]
+ for i..out.len: out[i]=99
+ ready int=0
+ for x in want:
+  if x!=0: ready++
+ if poll_fds(fds.ptr,masks.ptr,out.ptr,fds.len,timeout)!=ready: return false
+ for i..out.len:
+  if out[i]!=(if i<want.len: want[i] else: 99): return false
+ true
+
+main() int uses io mem net:
+ fd=open_fd("poll-file.data",2,0o600)
+ if fd<0: return 10
+ fds int[9]=[fd,fd,-1,fd,-2,-1,-1,-1,fd]
+ masks uint[9]=[net.POLL_IN,net.POLL_OUT,net.POLL_IN,0,net.POLL_OUT,0,0,0,net.POLL_IN|net.POLL_OUT]
+ unsupported uint[9]=[net.POLL_ERR,net.POLL_ERR,0,net.POLL_ERR,0,0,0,0,net.POLL_ERR]
+ live uint[9]=[net.POLL_IN,net.POLL_OUT,0,0,0,0,0,0,net.POLL_IN|net.POLL_OUT]
+ if arg(1)=="windows":
+  if !_check(fds[..4],masks[..4],unsupported[..4],0): return 11
+  if !_check(fds[..],masks[..],unsupported[..],0): return 15
+ else:
+  if !_check(fds[..4],masks[..4],live[..4],0): return 12
+  if !_check(fds[..],masks[..],live[..],0): return 16
+ if close_fd(fd as uint)!=0: return 13
+ if !_check(fds[..4],masks[..4],unsupported[..4],1000): return 14
+ if !_check(fds[..],masks[..],unsupported[..],1000): return 17
+ 0
