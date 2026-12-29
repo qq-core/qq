@@ -28,7 +28,7 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
  n_spstd=has(g,BI_RENAME)||has(g,BI_REALPATH)||has(g,BI_FS_LOCK_RANGE)
  n_rand=has(g,BI_SYS_RANDOM)||has(g,BI_HASH_SEED);n_sha=has(g,BI_SHA256_BLOCK);n_crc=g.usage.crc32_ieee
  posix = n_fcntl || n_uni || n_stat || n_dir || n_err || n_sp || g.need_capture || n_time || n_pth || n_sock || n_poll || n_spstd || n_rand || n_signal
- if has(g,BI_UDP)||n_close: posix=true
+ if has(g,BI_UDP)||n_close||g.need_win_child: posix=true
  if posix || n_crc || n_sha:
   w(g, "#if !defined(__FreeBSD__) && !defined(__NetBSD__) && !defined(__OpenBSD__)\n#ifdef __APPLE__\n#define _DARWIN_C_SOURCE\n#else\n")
   // Keep BSD signal semantics without requesting the extra GNU declarations.
@@ -55,6 +55,7 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
   if n_poll: w(g, "#ifndef _WIN32\n#include <poll.h>\n#endif\n")
   if n_signal: w(g, "#include <stdatomic.h>\n#include <signal.h>\n")
   if has(g, BI_WRITE_FD) && !n_sock: w(g, "#if !defined(__APPLE__) && !defined(_WIN32)\n#include <sys/socket.h>\n#endif\n")
+  if g.need_win_child: cgen_win_child.emit(g)
   if n_rand:
    w(g,"#if defined(__APPLE__)\n#include <sys/random.h>\n#elif !defined(_WIN32)\n#include <unistd.h>\n#endif\n")
    cgen_random.emit(g)

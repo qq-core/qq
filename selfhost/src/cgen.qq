@@ -16,7 +16,7 @@ struct CGen:
  release,unchecked,trace,debug,need_div,need_idx,need_slice,need_trap,need_stdio,need_cstr,need_capture bool
  need_eq, need_shrs, need_f2i, need_f2u, load32, load64, load_crc bool
  crc_operand uint
- need_run_stderr bool
+ need_run_stderr,need_win_child bool
  clean Vec<Cleanup>
  ctys, debug_paths Vec<str>
  callbacks Vec<uint>
@@ -460,6 +460,7 @@ _emit_fn_defs(sm *Sema,g *CGen,r *reach.Reach,mir ?*uint):
    w(g, "return qq_capture_proc(qqv_0,qqv_1,qqv_2,qqv_3,qqv_4);\n}\n"); continue
   if g.need_run_stderr: cgen_proc.emit_run_stderr_guard(g,i)
   if g.sm.fns[i].intrinsic==.crc32_ieee: cgen_isa.emit_crc32_pclmul_guard(g)
+  if !sm.freestanding: cgen_win_child.emit_guard(g,i)
   if n=mir:
    if mir_c11.select(g,i) {(*n)++;w(g,"}\n");continue}
   btop = g.out.len; g.clos_lids.len = 0

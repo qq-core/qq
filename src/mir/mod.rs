@@ -335,6 +335,15 @@ pub struct BasicBlock {
 pub enum StdProc {
     Capture,
     RunStderr,
+    WinChild(WinChildOp),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WinChildOp {
+    Spawn,
+    Wait,
+    Terminate,
+    Close,
 }
 
 #[derive(Debug, Clone)]

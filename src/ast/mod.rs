@@ -59,6 +59,7 @@ pub struct Module {
     pub name: String,
     pub file: FileId,
     pub is_std: bool,
+    pub(crate) is_std_child_proc: bool,
     pub has_pkg: bool,
     pub origin: u32,
     pub imports: Vec<ImportDecl>,

@@ -193,6 +193,7 @@ fn load_inputs_with_labels(files: &[PathBuf], trusted_std: Option<&Path>, timing
         if literal { roots_left -= 1; }
         let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         let is_std = owner.is_none() && std_canon.as_ref().is_some_and(|sd| canon.starts_with(sd));
+        let is_child = is_std && canon.parent() == std_canon.as_deref() && canon.ends_with("_child_proc.qq");
         let sdk_path = search.sdk.as_ref().filter(|_| owner.is_none()).and_then(|sd| canon.strip_prefix(sd).ok());
         let in_sdk = sdk_path.is_some();
         // API hints need the canonical SDK path. Flat SDK files already have it as their filename.
@@ -319,10 +320,9 @@ fn load_inputs_with_labels(files: &[PathBuf], trusted_std: Option<&Path>, timing
             }
         }
         origins.push(Origin { owner, ambiguous: false });
-        modules.push(m);
+        modules.push(Module { is_std_child_proc: is_child, ..m });
         d_scan += ts.elapsed();
     }
-
     // The SDK and a local std/ file can appear in either order.
     for i in search.labels.local_std {
         if sm.files.iter().any(|f| f.sdk_name.as_ref() == Some(&sm.files[i].name)) {

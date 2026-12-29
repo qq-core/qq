@@ -1,5 +1,5 @@
 use crate::check::{Checked, FnSig};
-use crate::mir::{MirFn, MirProgram, StdProc};
+use crate::mir::{MirFn, MirProgram, StdProc, WinChildOp};
 use crate::types::{Effects, Ty, TyId};
 
 fn is_std_os(c: &Checked, sig: &FnSig) -> bool {
@@ -28,21 +28,54 @@ fn is_std_os_capture_sig(c: &Checked, sig: &FnSig) -> bool {
     )
 }
 
+fn has_no_contract(c: &Checked, sig: &FnSig) -> bool {
+    c.fn_bodies.get(sig.id.0 as usize)
+        .is_some_and(|(id, _, reqs, ens, _)| *id == sig.id && reqs.is_empty() && ens.is_empty())
+}
+
 pub(crate) fn std_proc_kind(c: &Checked, sig: &FnSig) -> Option<StdProc> {
-    if !matches!(sig.name.as_str(), "_capture_proc" | "_run_proc_stderr") || !is_std_os(c, sig)
-        || sig.recv.is_some() || sig.recv_enum.is_some() || sig.fallible
-    {
-        return None;
+    if sig.recv.is_some() || sig.recv_enum.is_some() || sig.fallible { return None; }
+    match sig.name.as_str() {
+        "_capture_proc" if is_std_os(c, sig) => is_std_os_capture_sig(c, sig).then_some(StdProc::Capture),
+        "_run_proc_stderr" if is_std_os(c, sig) => {
+            let [(_, ptrs, _), (_, lens, _), (_, n, _)] = sig.params.as_slice() else { return None };
+            let signature = sig.ret == c.types.i64_ && is_mut_u64(c, *ptrs) && ptrs == lens && *n == c.types.u64_
+                && sig.declared_effects == Effects::IO.union(Effects::MEM);
+            (signature && has_no_contract(c, sig)).then_some(StdProc::RunStderr)
+        }
+        "_spawn" | "_wait" | "_terminate" | "_close" if c.program.modules[sig.module].is_std_child_proc => {
+            win_child_kind(c, sig).map(StdProc::WinChild)
+        }
+        _ => None,
     }
-    if sig.name == "_capture_proc" {
-        return is_std_os_capture_sig(c, sig).then_some(StdProc::Capture);
+}
+
+fn win_child_kind(c: &Checked, sig: &FnSig) -> Option<WinChildOp> {
+    let effects = match sig.name.as_str() {
+        "_spawn" => Effects::IO.union(Effects::ALLOC).union(Effects::MEM),
+        "_wait" => Effects::IO.union(Effects::SYNC),
+        "_terminate" | "_close" => Effects::IO,
+        _ => return None,
+    };
+    if sig.declared_effects != effects || !has_no_contract(c, sig) { return None; }
+    let t = &c.types;
+    let ptr = |ty, is_const, inner| *t.get(ty) == Ty::Ptr { is_const, inner };
+    match (sig.name.as_str(), sig.params.as_slice()) {
+        ("_spawn", [(_, p, _), (_, l, _), (_, n, _), (_, out, _)])
+            if sig.ret == t.i64_ && ptr(*p, true, t.u64_) && p == l && *n == t.u64_
+                && matches!(*t.get(*out), Ty::Ptr { is_const: false, inner }
+                    if *t.get(inner) == Ty::Array { inner: t.u64_, len: 4 }) => Some(WinChildOp::Spawn),
+        ("_wait", [(_, p, _), (_, ms, _), (_, out, _)])
+            if sig.ret == t.i64_ && *p == t.u64_ && p == ms && ptr(*out, false, t.u32_) => Some(WinChildOp::Wait),
+        ("_terminate", [(_, p, _), (_, code, _)])
+            if sig.ret == t.i64_ && *p == t.u64_ && *code == t.u32_ => Some(WinChildOp::Terminate),
+        ("_close", [(_, p, _)]) if sig.ret == t.void && *p == t.u64_ => Some(WinChildOp::Close),
+        _ => None,
     }
-    let [(_, ptrs, _), (_, lens, _), (_, n, _)] = sig.params.as_slice() else { return None };
-    let signature = sig.ret == c.types.i64_ && is_mut_u64(c, *ptrs) && ptrs == lens && *n == c.types.u64_
-        && sig.declared_effects == Effects::IO.union(Effects::MEM);
-    let no_contract = c.fn_bodies.get(sig.id.0 as usize)
-        .is_some_and(|(id, _, reqs, ens, _)| *id == sig.id && reqs.is_empty() && ens.is_empty());
-    (signature && no_contract).then_some(StdProc::RunStderr)
+}
+
+pub(super) fn win_child_runtime() -> &'static str {
+    super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_child.qq"))
 }
 
 pub(crate) fn is_capture_proc(f: &MirFn) -> bool { f.std_proc == Some(StdProc::Capture) }
@@ -54,16 +87,46 @@ pub(crate) fn emit_capture_body(s: &mut String, f: &MirFn, fpp: &[bool]) {
 }
 
 pub(super) fn emit_std_proc_guard(s: &mut String, f: &MirFn, fpp: &[bool]) {
-    if f.std_proc != Some(StdProc::RunStderr) { return; }
-    s.push_str("#ifdef __APPLE__\n return (uint64_t)qq_run_proc_to(");
-    emit_proc_args(s, f, fpp);
-    s.push_str(",STDERR_FILENO);\n#endif\n");
+    match f.std_proc {
+        Some(StdProc::RunStderr) => {
+            s.push_str("#ifdef __APPLE__\n return (uint64_t)qq_run_proc_to(");
+            emit_proc_args(s, f, fpp);
+            s.push_str(",STDERR_FILENO);\n#endif\n");
+        }
+        Some(StdProc::WinChild(op)) => emit_win_child_guard(s, f, op),
+        Some(StdProc::Capture) | None => {}
+    }
+}
+
+fn emit_win_child_guard(s: &mut String, f: &MirFn, op: WinChildOp) {
+    let (name, casts): (&str, &[&str]) = match op {
+        WinChildOp::Spawn => (
+            "spawn",
+            &["(const void*)(uintptr_t)", "(const void*)(uintptr_t)", "", "(void*)(uintptr_t)"],
+        ),
+        WinChildOp::Wait => ("wait", &["", "", "(void*)(uintptr_t)"]),
+        WinChildOp::Terminate => ("terminate", &["", "(uint32_t)"]),
+        WinChildOp::Close => ("close", &[""]),
+    };
+    s.push_str("#ifdef QQ_WIN_CHILD\n ");
+    if f.returns_val { s.push_str("return (uint64_t)"); }
+    s.push_str("qq_win_child_");
+    s.push_str(name);
+    s.push('(');
+    emit_args(s, f, |i| casts[i]);
+    s.push_str(");\n");
+    if !f.returns_val { s.push_str(" return;\n"); }
+    s.push_str("#endif\n");
 }
 
 fn emit_proc_args(s: &mut String, f: &MirFn, fpp: &[bool]) {
+    emit_args(s, f, |i| if fpp[i] { "(uint64_t)(uintptr_t)" } else { "" });
+}
+
+fn emit_args(s: &mut String, f: &MirFn, cast: impl Fn(usize) -> &'static str) {
     for (i, &p) in f.params.iter().enumerate() {
         if i > 0 { s.push(','); }
-        if fpp[i] { s.push_str("(uint64_t)(uintptr_t)"); }
+        s.push_str(cast(i));
         s.push('r');
         super::push_u64(s, u64::from(p.0));
     }

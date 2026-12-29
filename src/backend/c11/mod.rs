@@ -47,6 +47,7 @@ pub(crate) struct Used {
     rodata: bool,
     globals: bool,
     has_capture: bool,
+    has_win_child: bool,
     has_crc32_str: bool,
     externs: BTreeSet<u32>,
     callbacks: Vec<bool>,
@@ -81,6 +82,7 @@ fn scan_used(prog: &MirProgram, live: &[bool]) -> Used {
         match f.std_proc {
             Some(StdProc::Capture) => u.has_capture = true,
             Some(StdProc::RunStderr) => { u.rt.insert(RuntimeFn::RunProc); }
+            Some(StdProc::WinChild(_)) => u.has_win_child = true,
             None => {}
         }
         for bb in &f.blocks {
@@ -200,6 +202,7 @@ fn winsock(u: &Used) -> bool {
 
 fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool, driver: Driver) {
     use RuntimeFn::*;
+    let child_runtime = u.has_win_child.then(rt_proc::win_child_runtime);
     let signals = driver != Driver::Library && u.has(SignalInstall);
     let need_pthread = u.any(&[
         ThreadSpawn, ThreadJoin, MutexNew, MutexFree, MutexLock, MutexUnlock,
@@ -232,6 +235,7 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
         (u.has(WriteFd) && !u.any(&[TcpListen, TcpLocalPort, TcpAccept, TcpConnect]), "#if !defined(__APPLE__) && !defined(_WIN32)\n#include <sys/socket.h>\n#endif\n"),
         (u.any(&[SysRandom, HashSeed]), "#if defined(__APPLE__)\n#include <sys/random.h>\n#elif !defined(_WIN32)\n#include <unistd.h>\n#endif\n"),
         (signals, "#include <signal.h>\n#include <stdatomic.h>\n"),
+        (u.has_win_child, child_runtime.unwrap_or_default()),
     ];
     let need_posix = u.has(Udp) || posix.iter().any(|&(c, _)| c);
     if need_posix || u.has_crc32_str || u.has(Sha256Block) {

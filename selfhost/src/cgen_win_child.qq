@@ -1,0 +1,241 @@
+import cgen.*
+import child_proc_abi as abi
+
+pkg emit_guard(g *CGen,fid uint) uses alloc mem:
+ op=abi.kind(g.sm,&g.sm.fns[fid])
+ if op==0: return
+ g.need_win_child=true
+ w(g,"#ifdef QQ_WIN_CHILD\n")
+ if op==abi.SPAWN: w(g,"return qq_win_child_spawn(qqv_0,qqv_1,qqv_2,qqv_3?qqv_3->d:NULL);\n")
+ elif op==abi.WAIT: w(g,"return qq_win_child_wait(qqv_0,qqv_1,qqv_2);\n")
+ elif op==abi.TERMINATE: w(g,"return qq_win_child_terminate(qqv_0,qqv_1);\n")
+ else: w(g,"qq_win_child_close(qqv_0);return;\n")
+ w(g,"#endif\n")
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef _WIN32
+#include <windows.h>
+#if _WIN32_WINNT >= 0x0600
+#define QQ_WIN_CHILD 1
+#include <fcntl.h>
+#include <io.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { QQ_WIN_QUOTE = 34, QQ_WIN_LINE_UNITS = 32767, QQ_WIN_LINE_BYTES = 3 * (QQ_WIN_LINE_UNITS - 1) + 1 };
+
+static int qq_win_command_put(char **at, const char *end, int byte, size_t count) {
+    if ((size_t)(end - *at) < count) return 0;
+    memset(*at, byte, count);
+    *at += count;
+    return 1;
+}
+
+static int qq_win_command_arg(char **at, const char *end, const char *arg, size_t n, int first) {
+    if (!n && first) return 0;
+    if (n && (!arg || memchr(arg, 0, n))) return 0;
+    int quote = !n;
+    for (size_t i = 0; i < n; i++) {
+        char c = arg[i];
+        if (c == QQ_WIN_QUOTE && first) return 0;
+        if (c == ' ' || c == '\t' || c == QQ_WIN_QUOTE) quote = 1;
+    }
+
+    if (!quote) {
+        if ((size_t)(end - *at) < n) return 0;
+        memcpy(*at, arg, n);
+        *at += n;
+        return 1;
+    }
+    if (!qq_win_command_put(at, end, QQ_WIN_QUOTE, 1)) return 0;
+    if (first) {
+        if ((size_t)(end - *at) < n) return 0;
+        memcpy(*at, arg, n);
+        *at += n;
+    } else {
+        size_t slashes = 0;
+        for (size_t i = 0; i < n; i++) {
+            unsigned char c = (unsigned char)arg[i];
+            if (c == '\\') {
+                slashes++;
+                continue;
+            }
+            if (c == QQ_WIN_QUOTE) slashes = 2 * slashes + 1;
+            if (slashes && !qq_win_command_put(at, end, '\\', slashes)) return 0;
+            if (!qq_win_command_put(at, end, c, 1)) return 0;
+            slashes = 0;
+        }
+        if (slashes && !qq_win_command_put(at, end, '\\', 2 * slashes)) return 0;
+    }
+    return qq_win_command_put(at, end, QQ_WIN_QUOTE, 1);
+}
+
+static uint64_t qq_win_word(const void *base, size_t i) {
+    uint64_t word;
+    memcpy(&word, (const unsigned char *)base + i * sizeof(word), sizeof(word));
+    return word;
+}
+
+static inline wchar_t *qq_win_command_utf8(const void *ptrs, const void *lens, uint64_t argc) {
+    if (!ptrs || !lens || !argc || argc > QQ_WIN_LINE_UNITS / 2) return NULL;
+    size_t bytes = (size_t)argc * 3;
+    for (size_t i = 0; i < argc; i++) {
+        uint64_t n = qq_win_word(lens, i), ptr = qq_win_word(ptrs, i);
+        if (n >= QQ_WIN_LINE_BYTES || (n && (uintptr_t)ptr != ptr)) return NULL;
+        bytes += 2 * (size_t)n;
+        if (bytes > QQ_WIN_LINE_BYTES) bytes = QQ_WIN_LINE_BYTES;
+    }
+    int units = bytes < QQ_WIN_LINE_UNITS ? (int)bytes : QQ_WIN_LINE_UNITS;
+    wchar_t *wide = malloc((size_t)units * sizeof(*wide) + bytes);
+    if (!wide) return NULL;
+
+    char *line = (char *)(wide + units), *at = line;
+    const char *end = line + bytes;
+    for (size_t i = 0; i < argc; i++) {
+        if (i && !qq_win_command_put(&at, end, ' ', 1)) goto fail;
+        const char *arg = (const char *)(uintptr_t)qq_win_word(ptrs, i);
+        if (!qq_win_command_arg(&at, end, arg, (size_t)qq_win_word(lens, i), !i)) goto fail;
+    }
+    if (!qq_win_command_put(&at, end, 0, 1)) goto fail;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line, -1, wide, units)) return wide;
+
+fail:
+    free(wide);
+    return NULL;
+}
+
+static inline wchar_t *qq_win_span_utf8(const char *src, uint64_t n) {
+    if (!src || !n || n >= QQ_WIN_LINE_BYTES || memchr(src, 0, (size_t)n)) return NULL;
+    int units = n < QQ_WIN_LINE_UNITS ? (int)n + 1 : QQ_WIN_LINE_UNITS;
+    wchar_t *wide = malloc((size_t)units * sizeof(*wide));
+    if (!wide) return NULL;
+    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, src, (int)n, wide, units - 1);
+    if (!count) {
+        free(wide);
+        return NULL;
+    }
+    wide[count] = 0;
+    return wide;
+}
+
+typedef struct {
+    HANDLE process;
+    int fd[3];
+} qq_win_live_child;
+
+static inline int qq_win_live_start(const wchar_t *exe, wchar_t *command, const wchar_t *cwd, qq_win_live_child *out) {
+    if (!command || !out) return -1;
+    qq_win_live_child child = {NULL, {-1, -1, -1}};
+    HANDLE parent_end[3] = {0}, child_end[3] = {0};
+    STARTUPINFOEXW startup = {0};
+    PROCESS_INFORMATION info = {0};
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
+    BOOL initialized = FALSE;
+    int rc = -2;
+
+    for (int i = 0; i < 3; i++) {
+        HANDLE read_end, write_end;
+        if (!CreatePipe(&read_end, &write_end, NULL, 0)) goto done;
+        parent_end[i] = i == 0 ? write_end : read_end;
+        child_end[i] = i == 0 ? read_end : write_end;
+        child.fd[i] = _open_osfhandle((intptr_t)parent_end[i], _O_BINARY | _O_NOINHERIT |
+            (i == 0 ? _O_WRONLY : _O_RDONLY));
+        if (child.fd[i] < 0) goto done;
+        parent_end[i] = NULL;
+    }
+    SIZE_T bytes = 0;
+    if (InitializeProcThreadAttributeList(NULL, 1, 0, &bytes)
+        || GetLastError() != ERROR_INSUFFICIENT_BUFFER || !bytes) goto done;
+    attrs = malloc(bytes);
+    if (!attrs) goto done;
+    initialized = InitializeProcThreadAttributeList(attrs, 1, 0, &bytes);
+    if (!initialized) goto done;
+    for (int i = 0; i < 3; i++)
+        if (!SetHandleInformation(child_end[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) goto done;
+    if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+        child_end, sizeof(child_end), NULL, NULL)) goto done;
+
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = child_end[0];
+    startup.StartupInfo.hStdOutput = child_end[1];
+    startup.StartupInfo.hStdError = child_end[2];
+    startup.lpAttributeList = attrs;
+    if (!CreateProcessW(exe, command, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT,
+        NULL, cwd, &startup.StartupInfo, &info)) {
+        rc = -1;
+        goto done;
+    }
+    child.process = info.hProcess;
+    CloseHandle(info.hThread);
+    rc = 0;
+
+done:
+    for (int i = 0; i < 3; i++) {
+        if (child_end[i]) CloseHandle(child_end[i]);
+        if (parent_end[i]) CloseHandle(parent_end[i]);
+        if (rc && child.fd[i] >= 0) _close(child.fd[i]);
+    }
+    if (initialized) DeleteProcThreadAttributeList(attrs);
+    free(attrs);
+    if (!rc) *out = child;
+    return rc;
+}
+
+static inline int qq_win_live_wait(HANDLE process, DWORD timeout_ms, DWORD *code) {
+    if (!process || !code || timeout_ms == INFINITE) return -1;
+    DWORD result = WaitForSingleObject(process, timeout_ms);
+    if (result == WAIT_TIMEOUT) return 1;
+    if (result != WAIT_OBJECT_0 || !GetExitCodeProcess(process, code)) return -1;
+    return 0;
+}
+
+
+static inline int64_t qq_win_child_spawn(const void *ptrs, const void *lens, uint64_t argc, void *out) {
+    if (!ptrs || !lens || !out || !argc || argc > QQ_WIN_LINE_UNITS / 2) return -1;
+    uint64_t exe_ptr = qq_win_word(ptrs, 0), cwd_ptr = qq_win_word(ptrs, 1), cwd_len = qq_win_word(lens, 1);
+    if ((uintptr_t)exe_ptr != exe_ptr || (cwd_len && (uintptr_t)cwd_ptr != cwd_ptr)) return -1;
+    wchar_t *exe = qq_win_span_utf8((const char *)(uintptr_t)exe_ptr, qq_win_word(lens, 0));
+    if (!exe) return -1;
+    wchar_t *cwd = NULL, *command = NULL;
+    int rc = -1;
+    qq_win_live_child child;
+    if (cwd_len) {
+        cwd = qq_win_span_utf8((const char *)(uintptr_t)cwd_ptr, cwd_len);
+        if (!cwd) goto done;
+    }
+    command = qq_win_command_utf8((const unsigned char *)ptrs + 2 * sizeof(uint64_t),
+        (const unsigned char *)lens + 2 * sizeof(uint64_t), argc);
+    if (!command || qq_win_live_start(exe, command, cwd, &child)) goto done;
+    uint64_t result[4] = {(uint64_t)(uintptr_t)child.process,
+        (uint64_t)child.fd[0], (uint64_t)child.fd[1], (uint64_t)child.fd[2]};
+    memcpy(out, result, sizeof(result));
+    rc = 0;
+
+done:
+    free(command);
+    free(cwd);
+    free(exe);
+    return rc;
+}
+
+static inline int64_t qq_win_child_wait(uint64_t process, uint64_t timeout_ms, void *code) {
+    if (!process || (uintptr_t)process != process || !code || timeout_ms >= INFINITE) return -1;
+    DWORD status;
+    int rc = qq_win_live_wait((HANDLE)(uintptr_t)process, (DWORD)timeout_ms, &status);
+    if (!rc) { uint32_t word = status; memcpy(code, &word, sizeof(word)); }
+    return rc;
+}
+
+static inline int64_t qq_win_child_terminate(uint64_t process, uint32_t code) {
+    if (!process || (uintptr_t)process != process) return -1;
+    return TerminateProcess((HANDLE)(uintptr_t)process, code) ? 0 : -1;
+}
+
+static inline void qq_win_child_close(uint64_t process) {
+    if (process && (uintptr_t)process == process) CloseHandle((HANDLE)(uintptr_t)process);
+}
+#endif
+#endif
+")
