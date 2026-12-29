@@ -18,6 +18,7 @@ Cell<T>.get() T: _val
 
 /// Replace the inner value and return ownership of the previous value without copying.
 Cell<T>.replace(v T) T:
+ if T.size==0: return v
  trust {old=load(&_val);store(&_val,v);old}
 
 /// Store `v` into the cell, dropping any previous owning value after installing the replacement.
@@ -27,6 +28,7 @@ Cell<T>.set(v T):
 
 /// Exchange the values of two cells (safe even when `self` and `other` alias).
 Cell<T>.swap(other const *Cell<T>):
+ if T.size==0: return
  if self==other: return
  trust:
   p=other as *Cell<T>

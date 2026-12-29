@@ -3,6 +3,8 @@ import std/sync
 
 // The test is sequential. A synchronized trace keeps the owner transferable without a borrowed field.
 mut _last sync.Atomic=sync.atomic(0)
+struct _Marker: pad uint[0]
+_Marker.close() uses sync: _=_last.inc()
 struct _Owner: tag uint
 _Owner.close() uses sync panic: assert(_last.xchg(tag)+1==tag)
 
@@ -40,3 +42,17 @@ test "cell exchange and extraction close each owner once in order":
  assert(_last.load()==5&&taken.tag==6)
  taken.close()
  assert(_last.load()==6)
+
+ // No bytes move, but the two cells and the returned value each own a close.
+ _last.store(0)
+ if true:
+  a=cell.new(_Marker{})
+  b=cell.new(_Marker{})
+  p const *cell.Cell<_Marker>=&a
+  old=p.replace(_Marker{})
+  p.swap(&b)
+  p.swap(p)
+  assert(_Marker.size==0&&_last.load()==0)
+  old.close()
+  assert(_last.load()==1)
+ assert(_last.load()==3)
