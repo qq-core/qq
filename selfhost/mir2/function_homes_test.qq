@@ -1,0 +1,89 @@
+import ir.*
+import types.*
+import signatures: new
+import storage: Storage
+import regalloc: Bank,Plan,RegisterFile,scalar_homes
+import liveness
+import verify
+
+_site() SourceLoc: SourceLoc{line=4 col=3}
+
+_assert_crossing(plan const *Plan,value,clobber,last uint):
+ start=plan.home_at(value,value)
+ end=plan.home_at(value,last)
+ assert(start.kind==.gp&&start.index==0)
+ assert(end.kind==.stack&&end.index==0)
+ assert(plan.words==1&&plan.saves.len==1)
+ save=plan.saves[0]
+ assert(save.value==value&&save.at==clobber&&save.slot==end.index)
+ assert(save.from.kind==.gp&&save.from.index==0)
+
+test "a direct function result keeps its address across the next call":
+ use layouts=Storage{}
+ ft=layouts.function_type([],U64) else:
+  assert(false)
+  return
+ use table=new(3)
+ table.define(0,[],U64)
+ table.define(1,[],ft)
+ table.define(2,[],VOID)
+ use m=Mir{result=U64}
+ b=m.start([])
+ f=m.call(1,ft,[],_site())
+ pulse=m.call(2,VOID,[],_site())
+ out=m.call_indirect(f,U64,[],_site())
+ m.finish(b,Term{kind=RET value=out})
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ use lives=liveness.measure(&m,&layouts) else:
+  assert(false)
+  return
+ assert(lives[f].first_call==pulse&&lives[f].last==out)
+ use plan=scalar_homes(&m,RegisterFile{gp=Bank{regs=1}},&layouts) else:
+  assert(false)
+  return
+ assert(plan.home_at(pulse,pulse).kind==.absent)
+ _assert_crossing(&plan,f,pulse,out)
+
+test "an initialized function slot yields a live saved capture after a CFG edge":
+ use layouts=Storage{}
+ ft=layouts.function_type([],U64) else:
+  assert(false)
+  return
+ record=layouts.record([U64]) else:
+  assert(false)
+  return
+ use table=new(3)
+ table.define(0,[ft],U64)
+ table.define(1,[],VOID)
+ table.define(2,[record],VOID)
+ use m=Mir{result=U64}
+ f_slot=m.slot(ft)
+ r_slot=m.slot(record)
+ entry=m.start([])
+ incoming=m.root(f_slot)
+ m.copy_arg(incoming,0)
+ next=m.edge(1,[])
+ m.finish(entry,Term{kind=JUMP yes=next})
+ join=m.start([])
+ m.set_init(join,[f_slot])
+ f_place=m.root(f_slot)
+ r_place=m.root(r_slot)
+ _=m.add(Inst{op=ZERO x=r_place})
+ f=m.capture(f_place)
+ r=m.capture(r_place)
+ pulse=m.call(1,VOID,[],_site())
+ other=m.call(2,VOID,[r],_site())
+ out=m.call_indirect(f,U64,[],_site())
+ m.finish(join,Term{kind=RET value=out})
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ use lives=liveness.measure(&m,&layouts) else:
+  assert(false)
+  return
+ assert(lives[f].first_call==pulse&&lives[f].last==out)
+ assert(lives[r].first_call==pulse&&lives[r].last==other)
+ use plan=scalar_homes(&m,RegisterFile{gp=Bank{regs=1}},&layouts) else:
+  assert(false)
+  return
+ assert(plan.home_at(f_place,f).kind==.absent)
+ assert(plan.home_at(r,other).kind==.absent)
+ _assert_crossing(&plan,f,pulse,out)

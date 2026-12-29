@@ -1,7 +1,7 @@
 /// Register homes for scalar values in closed SSA blocks.
-import ir: Mir,Span,FN_REF
+import ir: Mir,Span,Block,prior_abi_type
 import types: VOID,floating
-import storage: Storage
+import storage: Storage,FUNCTION
 import liveness: Lifetime,measure
 import std/vec
 
@@ -104,6 +104,11 @@ Scan.define(p *Plan,id uint,life Lifetime,fp bool) uses alloc:
  next[id].expire=events[life.last].expire
  events[life.last].expire=id+1
 
+_function_value(m const *Mir,b Block,id uint,layouts ?const *Storage) bool:
+ table=layouts else: return false
+ shape=table.lookup(prior_abi_type(m,b,id,id+1)) else: return false
+ shape.kind==FUNCTION
+
 /// Use the same checked MIR and storage as the liveness analysis. General and
 /// floating registers are separate. Each spill word has room for a full scalar.
 /// Place, view and aggregate representations and ABI transfers are separate.
@@ -123,7 +128,7 @@ pkg scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none) ?P
   for id in b.first..b.end:
    scan.before(&p,id)
    v=m.code[id]
-   if life[id].last!=id&&(v.ty!=VOID||v.op==FN_REF): scan.define(&p,id,life[id],floating(v.ty))
+   if life[id].last!=id&&(v.ty!=VOID||_function_value(m,b,id,layouts)): scan.define(&p,id,life[id],floating(v.ty))
   scan.before(&p,b.end)
   p.words max=scan.words
   p.blocks.push(Span{=first count=p.saves.len-first})
