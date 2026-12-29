@@ -1,11 +1,11 @@
-/// Lower a checked integer match with point patterns and a trailing default.
-import ast: NO,PK_INT,PK_CHAR,PK_WILD
+/// Lower checked integer matches with point patterns and a trailing default.
+import ast: NO,PK_INT,PK_CHAR,PK_WILD,SK_EXPR,MatchArm
 import mir2/ir
 import mir2/types
 import mirv2_bridge: Builder
 
 struct Point: bits,arm uint
-struct Target: entry,end uint
+struct Target: entry,end,result uint
 
 _points(b *Builder,ty byte,first,count uint,points *Vec<Point>) bool uses alloc:
  if count<2: return false
@@ -29,33 +29,66 @@ _points(b *Builder,ty byte,first,count uint,points *Vec<Point>) bool uses alloc:
   if points[i-1].bits==points[i].bits: return false
  true
 
-pkg lower(b *Builder,sid uint,tail bool,loc ir.SourceLoc) bool uses alloc mem:
+_arm_value(b *Builder,arm MatchArm,ty byte) ?uint uses alloc mem:
+ if arm.b_n==0: return none
+ if !b.sequence(arm.b_s,arm.b_n-1,false): return none
+ if b.block==NO: return NO
+ sid=b.sm.ctx.ids[arm.b_s+arm.b_n-1]
  st=b.sm.ctx.stmts[sid]
- ty=mirv2_bridge_expr.scalar(b.sm.einfo[st.a].ty)
- if !types.integer(ty): return false
- use points=vec.with_cap<Point>(st.c)
- if !_points(b,ty,st.b,st.c,&points): return false
- value=mirv2_bridge_expr.lower(b,st.a) else: return false
- if b.m.code[value].ty!=ty: return false
+ if st.kind!=SK_EXPR:
+  if !b.statement(sid,false)||b.block!=NO: return none
+  return NO
+ if drop_plan.stmt_acts(b.sm,sid).1!=0: return none
+ if handled=mirv2_bridge_logic.trap_stmt(b,st.a):
+  if !handled||b.block!=NO: return none
+  return NO
+ result=mirv2_bridge_expr.lower(b,st.a) else: return none
+ if b.m.code[result].ty!=ty: return none
+ result
+
+_lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc) ?uint uses alloc mem:
+ ty=mirv2_bridge_expr.scalar(b.sm.einfo[scrut].ty)
+ if !types.integer(ty): return none
+ use points=vec.with_cap<Point>(count)
+ if !_points(b,ty,first,count,&points): return none
+ value=mirv2_bridge_expr.lower(b,scrut) else: return none
+ if b.m.code[value].ty!=ty: return none
+ valued=wanted!=types.VOID
+ // Every arm starts with a home for operands evaluated before the switch.
+ if valued: mirv2_bridge_logic.spill(b,loc)
  dispatch=b.block
  before=b.initialized.len
- use targets=vec.with_cap<Target>(st.c)
- for i in 0..st.c:
-  arm=b.sm.ctx.arms[st.b+i]
+ use targets=vec.with_cap<Target>(count)
+ for i in 0..count:
+  arm=b.sm.ctx.arms[first+i]
   entry=b.begin()
-  if !b.sequence(arm.b_s,arm.b_n,tail): return false
-  if tail&&b.block!=NO: return false
-  targets.push(Target{=entry end=b.block})
+  result=NO
+  if valued:
+   result=_arm_value(b,arm,wanted) else: return none
+  else:
+   if !b.sequence(arm.b_s,arm.b_n,tail): return none
+   if tail&&b.block!=NO: return none
+  targets.push(Target{=entry end=b.block =result})
   b.initialized.len=before
  use cases=vec.with_cap<ir.SwitchCase>(points.len)
  for p in points:
   cases.push(ir.SwitchCase{bits=p.bits edge=b.m.edge(targets[p.arm].entry,[])})
- fallback=b.m.edge(targets[st.c-1].entry,[])
+ fallback=b.m.edge(targets[count-1].entry,[])
  term=b.m.switch_term(value,cases[..],fallback,loc)
  b.m.finish(dispatch,term)
  join=NO
  for target in targets:
-  if target.end!=NO:
-   if join==NO: join=b.begin()
-   b.jump(target.end,join,loc)
- true
+  if target.end==NO: continue
+  if join==NO: join=if valued: b.begin([wanted]) else: b.begin()
+  if valued: b.jump(target.end,join,loc,[target.result])
+  else: b.jump(target.end,join,loc)
+ if valued&&join!=NO: b.m.blocks[join].first else: NO
+
+pkg lower(b *Builder,sid uint,tail bool,loc ir.SourceLoc) bool uses alloc mem:
+ st=b.sm.ctx.stmts[sid]
+ _lower(b,st.a,st.b,st.c,tail,types.VOID,loc)!=none
+
+pkg value(b *Builder,eid uint,ty byte,loc ir.SourceLoc) ?uint uses alloc mem:
+ ex=b.sm.ctx.exprs[eid]
+ value=_lower(b,ex.a,ex.b,ex.c,false,ty,loc) else: return none
+ if value!=NO: value else: none

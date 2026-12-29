@@ -103,3 +103,50 @@ test "MirV2 declines points whose source comparison cannot use a unique switch k
   use body=ir.Mir{}
   assert(!_lower(src,&body))
   assert(body.switch_cases.len==0)
+
+test "MirV2 passes nested match results through typed edges with scoped slots":
+ src=r"main() int:
+ n i8=-1
+ base int=9
+ value=base-(20-(match n {
+  -1 => {
+   local int=4
+   local+(match n { -1 => 9, _ => 3 })
+  },
+  0 => return 21,
+  _ => 7
+ }))
+ value
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ outer=body.blocks[0].term
+ assert(outer.kind==ir.SWITCH)
+ inner=body.blocks[body.successor(outer,1).target].term
+ assert(inner.kind==ir.SWITCH)
+ nested_edge=body.blocks[inner.yes.target].term.yes
+ nested_join=body.blocks[nested_edge.target]
+ edge=nested_join.term.yes
+ join=body.blocks[edge.target]
+ assert(nested_edge.count==1&&nested_join.params==1)
+ assert(edge.count==1&&join.params==1&&body.code[join.first].ty==types.I64)
+ assert(body.code[body.args[edge.first]].op==ir.ADD)
+ assert(body.blocks[body.successor(outer,0).target].term.kind==ir.RET)
+ assert(nested_join.init.count==6&&join.init.count==4)
+ for i in 0..join.init.count:
+  assert(body.init_slots[join.init.first+i]==body.init_slots[nested_join.init.first+i])
+
+test "MirV2 preserves a boolean match result across short circuit branches":
+ src=r"main() int:
+ n int=3
+ if (match n { 3 => n==3, _ => false })||n==4: return 17
+ 29
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ term=body.blocks[_dispatch(&body)].term
+ edge=body.blocks[term.yes.target].term.yes
+ join=body.blocks[edge.target]
+ assert(edge.count==1&&join.params==1&&body.code[join.first].ty==types.BOOL)
+ assert(join.term.kind==ir.BRANCH&&join.term.value==join.first)
+ assert(join.term.yes.count==1&&body.args[join.term.yes.first]==join.first)

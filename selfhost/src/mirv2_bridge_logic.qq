@@ -22,7 +22,7 @@ pkg release(b *Builder,top uint):
 
 // Spill across an expression split only. Values that stay in one block need
 // no slot, and a value saved before an earlier split already has a home.
-_save(b *Builder,loc ir.SourceLoc) uses alloc:
+pkg spill(b *Builder,loc ir.SourceLoc) uses alloc:
  for i in 0..b.held.len:
   saved=b.held[i]
   if saved.slot!=NO: continue
@@ -34,7 +34,7 @@ _save(b *Builder,loc ir.SourceLoc) uses alloc:
 pkg short_circuit(b *Builder,op,left,right uint,loc ir.SourceLoc) ?uint uses alloc mem:
  lhs=b.condition(left) else return none
  src=b.block
- _save(b,loc)
+ spill(b,loc)
  rhs_block=b.begin()
  rhs=b.condition(right) else return none
  rhs_end=b.block
