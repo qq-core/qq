@@ -97,12 +97,6 @@ _load_lval(g *RGen, eid, ty, dst uint):
  if is_scalar(g.sm,ty): ld_field(g,eid,ty,A0,A0)
  elif dst != 0 { fp_addr(g, T0, dst); emit_copy(g, T0, A0, g.sm.ty_size(ty)); fp_addr(g, A0, dst) }
 
-_call_str_eq_slot_expr(g *RGen, ls, re uint):
- rex = g.sm.ctx.exprs[re]
- if rex.kind == EK_STR { ld_w_fp(g, A0, ls); ld_w_fp(g, A1, ls - 8); ro = intern_ro(g, rex.s); emit_ro_addr(&g.a, A2, ro); g.a.li(A3, rex.s.len); call_rt(g, RT_STR_EQ); return }
- emit_val(g, re, 0); ld_fat_pair(&g.a, A2, A3, A0)
- ld_w_fp(g, A0, ls); ld_w_fp(g, A1, ls - 8); call_rt(g, RT_STR_EQ)
-
 emit_val(g *RGen, eid, dst uint) uses alloc mem:
  act = drop_plan.temp_action(g.sm, eid)
  d = if (act & drop_plan.TEMP_INDEX) != 0: alloc_tmp_ty(g, g.sm.einfo[eid].ty) else: dst
@@ -238,7 +232,7 @@ _emit_bin(g *RGen, ex Expr, ty uint):
   lex = g.sm.ctx.exprs[ex.b]; rex = g.sm.ctx.exprs[ex.c]
   if rex.kind == EK_STR { emit_val(g, ex.b, 0); emit_str_eq_lit_a0(g, rex.s) }
   elif lex.kind == EK_STR { emit_val(g, ex.c, 0); emit_str_eq_lit_a0(g, lex.s) }
-  else { ls = alloc_tmp(g, 16, 8); emit_val(g, ex.b, ls); _call_str_eq_slot_expr(g, ls, ex.c) }
+  else {ls=alloc_tmp(g,16,8);emit_val(g,ex.b,ls);emit_str_eq_slot_expr(g,ls,ex.c)}
   if op == BO_NE: g.a.seqz(A0, A0)
   return
  cty = if is_cmp(op): g.sm.unify(lt, rt) else: ty
@@ -283,7 +277,7 @@ _emit_in(g *RGen, ex Expr):
  hits = vec.new<uint>()
  for i..ex.c:
   it = g.sm.ctx.ids[ex.b + i]
-  if g.sm.is_str_like(vt) { _call_str_eq_slot_expr(g, vs, it); hits.push(g.a.b_fwd(BR_NE, A0, ZERO)) }
+  if g.sm.is_str_like(vt) {emit_str_eq_slot_expr(g,vs,it);hits.push(g.a.b_fwd(BR_NE,A0,ZERO))}
   else:
    ut = g.sm.unify(vt, g.sm.einfo[it].ty); emit_coerce(g, it, ut, 0)
    if is_i64(g.sm, ut):

@@ -363,6 +363,17 @@ emit_copy_fp(g *RGen,doff,soff,n uint) uses alloc:
 
 intern_ro(g *RGen, s str) uint uses alloc mem { if s.len == 0 { if g.empty_ro == NO { g.empty_ro = g.ro.len; g.ro.push_byte(0) }; return g.empty_ro }; if off = g.ro_map.get(s) { return off }; off = g.ro.len; g.ro.push(s); g.ro.push_byte(0); g.ro_map.set(s, off); off }
 emit_str_eq_lit_a0(g *RGen, lit str) uses alloc mem { ld_fat_pair(&g.a, A0, A1, A0); ro = intern_ro(g, lit); emit_ro_addr(&g.a, A2, ro); g.a.li(A3, lit.len); call_rt(g, RT_STR_EQ) }
+
+pkg emit_str_eq_slot_expr(g *RGen,ls,re uint) uses alloc mem:
+ rex=g.sm.ctx.exprs[re]
+ if rex.kind==EK_STR:
+  ld_w_fp(g,A0,ls);ld_w_fp(g,A1,ls - 8);ro=intern_ro(g,rex.s)
+  emit_ro_addr(&g.a,A2,ro);g.a.li(A3,rex.s.len)
+ else:
+  if g.a.rv64: rv64_expr.emit_val(g,re,0) else: rv32_expr.emit_val(g,re,0)
+  ld_fat_pair(&g.a,A2,A3,A0);ld_w_fp(g,A0,ls);ld_w_fp(g,A1,ls - 8)
+ call_rt(g,RT_STR_EQ)
+
 emit_pat_str(g *RGen, sslot uint, ps str, hit bool) uint uses alloc mem { ro = intern_ro(g, ps); ld_w_fp(g, A0, sslot); ld_w_fp(g, A1, sslot - 8); emit_ro_addr(&g.a, A2, ro); g.a.li(A3, ps.len); call_rt(g, RT_STR_EQ); g.a.b_fwd(if hit: BR_NE else: BR_EQ, A0, ZERO) }
 
 reset_fn(g *RGen, fid uint):
