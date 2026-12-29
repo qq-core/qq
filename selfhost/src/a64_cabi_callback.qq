@@ -4,23 +4,12 @@ import a64_gen.*
 import ast: NO
 import tys.*
 
-_slot(sm const *Sema,ty uint) bool: sm.tys[ty].kind in K_INT,K_PTR,K_FLOAT
-
-_parameter_slot(sm const *Sema,ty uint,linux bool) bool:
- _slot(sm,ty)||(!linux&&ty==T_BOOL)
-
-pkg supports(sm const *Sema,t Ty,linux bool=false) bool:
- if t.flag||(t.c!=T_VOID&&!_slot(sm,t.c)): return false
- for i..t.b:
-  if !_parameter_slot(sm,sm.tids[t.a+i],linux): return false
- true
-
 _arg_bridge(sm const *Sema,ty,pos uint,linux bool) bool:
  // Darwin places spilled narrow scalars in packed slots.
  sm.is_float(ty)||(!linux&&pos>=8&&sm.ty_size(ty)<8)
 
 pkg uses_c_abi(g const *AGen,t Ty) bool:
- if g.is_raw||g.sm.externs.len==0||t.kind!=K_FNPTR||!supports(g.sm,t,g.is_linux): return false
+ if g.is_raw||g.sm.externs.len==0||!ffi_ty.scalar_callback(g.sm,t): return false
  if g.sm.is_float(t.c): return true
  for i..t.b:
   if _arg_bridge(g.sm,g.sm.tids[t.a+i],i,g.is_linux): return true
@@ -108,10 +97,10 @@ _int_entry(g *AGen,fid uint) uint:
 pkg entry(g *AGen,fid uint,normalize,trace bool) uint:
  f=g.sm.fns[fid]
  body=g.fn_pos[fid]
- if f.recv!=NO||f.fallible||f.cap_n!=0||(f.ret!=T_VOID&&!_slot(g.sm,f.ret)): return body
+ if f.recv!=NO||f.fallible||f.cap_n!=0||(f.ret!=T_VOID&&!ffi_ty.callback_slot(g.sm,f.ret)): return body
  bridge=g.sm.is_float(f.ret)
  for i..f.par_n:
   ty=g.sm.fparams[f.par_s+i].ty
-  if !_parameter_slot(g.sm,ty,g.is_linux): return body
+  if !ffi_ty.callback_slot(g.sm,ty): return body
   bridge|=_arg_bridge(g.sm,ty,i,g.is_linux)
  if bridge: _bridge_entry(g,fid,trace) elif normalize: _int_entry(g,fid) else: body

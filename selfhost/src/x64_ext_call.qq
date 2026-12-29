@@ -33,8 +33,8 @@ _integer(sm *Sema,id,off uint) uint:
 _shape(g *XGen,types *ffi_ty.Types,id uint,result bool=false) Shape:
  size=g.sm.ty_size(id)
  if id==T_VOID: return Shape{}
- if !types.direct(g.sm,id,result)&&!x64_linux_callback.extern_ok(g,types,id):
-  set_err(g,"x86_64-linux direct externs require plain C values or scalar integer, pointer and float callbacks")
+ if !types.direct(g.sm,id,result):
+  set_err(g,"x86_64-linux direct externs require plain C values or scalar bool, integer, pointer or float callbacks")
  if size==0||size>0x7fff0000: set_err(g,"x86_64 extern value size out of range")
  if size>16: return Shape{=size}
  bits=_integer(g.sm,id,0)

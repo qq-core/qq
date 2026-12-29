@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner, verified_artifact
+from ffi_bool_callbacks import cases as bool_cases
 from test_a64_darwin_extern_abi import emulate, read_macho
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,6 +16,7 @@ TARGET = "aarch64"
 LIB = "qq_callbacks"
 
 CASES = {
+    **bool_cases(darwin=True),
     "fp_roundtrip": (
         """extern probe(cb fn(f32,i8) f64) fn(f32,i8) f64
 
@@ -114,26 +116,6 @@ main() int uses mem:
 """,
         """typedef int (*callback)(float, _Bool);
 callback probe(callback f) { return f(2.5f, 0) == 71 ? f : 0; }
-""",
-    ),
-    "bool_fp_erased": (
-        """extern struct ScoreCallback
-extern probe(cb const *ScoreCallback) const *ScoreCallback
-
-score(n f32,active bool) i32: if n==2.5&&active: 73 else: 2
-
-main() int uses mem:
- raw=probe(score as const *ScoreCallback)
- if raw!=(score as const *ScoreCallback): return 69
- cb=raw as fn(f32,bool) i32
- if cb(2.5,true)!=73||cb(2.5,false)!=2: return 70
- 0
-""",
-        """struct ScoreCallback;
-typedef int (*callback)(float, _Bool);
-const struct ScoreCallback *probe(const struct ScoreCallback *p) {
-    return ((callback)p)(2.5f, 1) == 73 ? p : 0;
-}
 """,
     ),
     "bool_packed": (

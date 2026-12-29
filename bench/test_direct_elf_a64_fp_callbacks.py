@@ -9,12 +9,14 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner, verified_artifact
+from ffi_bool_callbacks import elf_cases
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-linux"
 LIB = "libqq_a64_callbacks.so"
 SIGNATURE = "i8,f32,f64,u16,f64,uint,f64,i32,f32,int,f64,u8,f32,int,f64,f64,i16,f32,u32,f64,i32"
 CALL_ARGS = "-11,1.5,2.5,33,3.5,55,4.5,-77,5.5,99,6.5,111,7.5,-121,8.5,9.5,-151,10.5,171"
+BOOL_CASES, BOOL_PROVIDER = elf_cases(TARGET)
 PROVIDER = r'''
 #include <stdint.h>
 
@@ -37,7 +39,7 @@ double qq_wide(wide_cb cb) {
     return cb(-11, 1.5f, 2.5, 33, 3.5, 55, 4.5, -77, 5.5, 99, 6.5,
               111, 7.5f, -121, 8.5, 9.5, -151, 10.5f, 171, 11.5, -181);
 }
-'''
+''' + BOOL_PROVIDER
 PROBE = r'''
 wide(a i8,b f32,c f64,d u16,e f64,f uint,g f64,h i32,i f32,j int,k f64,l u8,
  m f32,n int,o,p f64,q i16,r f32,s u32,t f64,u i32) f64:
@@ -112,7 +114,7 @@ def exercise(qq, work, cc, runner):
     cases = (("erased", ERASED, True, False), ("typed", TYPED, True, False),
              ("static_trace", unlinked, False, True), ("unused_trace", IDENTITY + unlinked, False, True),
              ("hosted_trace", IDENTITY + TRACE.format(setup="cb=qq_identity(wide)"), True, True))
-    for name, body, linked, debug in cases:
+    for name, body, linked, debug in (*cases, *BOOL_CASES):
         path = work / f"{name}.qq"
         path.write_text(body, encoding="utf-8")
         modes = (("-g",), ("--release", "-g")) if debug else ((), ("-g",), ("--release",))

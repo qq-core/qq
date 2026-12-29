@@ -130,7 +130,7 @@ pkg fixups(n_pages,seg_off uint,imps const []str,libs const *Dylibs) Buf uses al
  out.push(sii.as_str());out.push(itab.as_str());out.push(spool.as_str())
  out
 
-pkg const CALLBACK_ERROR="aarch64 extern callbacks require scalar integer, pointer or floating-point slots"
+pkg const CALLBACK_ERROR="aarch64 extern callbacks require scalar bool, integer, pointer or floating-point slots"
 
 pkg callbacks(g *AGen,adapters *Vec<uint>) bool uses alloc mem:
  sm=g.sm
@@ -146,7 +146,7 @@ pkg callbacks(g *AGen,adapters *Vec<uint>) bool uses alloc mem:
    if !types.ok(sm,sm.tids[x.par_s+i],false): return false
  for i..types.seen.len:
   if types.seen[i]==0||sm.tys[i].kind!=tys.K_FNPTR: continue
-  if !a64_cabi_callback.supports(sm,sm.tys[i]): return false
+  if !ffi_ty.scalar_callback(sm,sm.tys[i]): return false
  // Keep one adapter per function even when C receives an erased pointer.
  for i..g.a.fixups.len:
   fx=g.a.fixups[i]

@@ -9,11 +9,13 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner, verified_artifact
+from ffi_bool_callbacks import elf_cases
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-linux"
 LIB = "libqq_float_callbacks.so"
 
+BOOL_CASES, BOOL_PROVIDER = elf_cases(TARGET)
 PROVIDER = r'''
 #include <stdint.h>
 
@@ -59,7 +61,7 @@ void qq_float_remember(wide_cb cb) {
 int32_t qq_float_same(wide_cb cb) {
     return cb == remembered;
 }
-'''
+''' + BOOL_PROVIDER
 
 TYPED = r'''
 extern qq_float_wide(cb fn(i8,f32,f64,u16,f64,uint,f64,i32,f32,int,f64,u8,f32,int,f64,f64,i16,f32) f64) f64 uses mem
@@ -191,7 +193,7 @@ def exercise(qq, work, cc):
     cases = (("typed", TYPED, True, False), ("erased", ERASED, True, False),
              ("static_trace", static_trace, False, True), ("unused_trace", unused_trace, False, True),
              ("hosted_trace", hosted_trace, True, True))
-    for name, body, linked, debug in cases:
+    for name, body, linked, debug in (*cases, *BOOL_CASES):
         path = work / f"{name}.qq"
         path.write_text(body, encoding="utf-8")
         modes = (("-g",), ("--release", "-g")) if debug else ((), ("--release",))

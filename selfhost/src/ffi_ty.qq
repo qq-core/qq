@@ -98,7 +98,16 @@ pkg Types.ok(sm *Sema,tid uint,result bool) bool uses alloc mem:
   i++
  true
 
-// Only a top-level extern parameter may carry a qq function pointer.
+pkg callback_slot(sm const *Sema,ty uint) bool: sm.tys[ty].kind in K_BOOL,K_INT,K_PTR,K_FLOAT
+
+// Keep signature support independent of register placement on each target.
+pkg scalar_callback(sm const *Sema,t Ty) bool:
+ if t.kind!=K_FNPTR||t.flag||(t.c!=T_VOID&&!callback_slot(sm,t.c)): return false
+ for i..t.b:
+  if !callback_slot(sm,sm.tids[t.a+i]): return false
+ true
+
+// Only a top-level extern parameter or result may carry a function pointer.
 Types._direct_plain(sm *Sema,id uint,result bool) bool uses alloc mem:
  t=sm.tys[id]
  while t.kind in K_PTR,K_ARRAY,K_SLICE: t=sm.tys[t.a]
@@ -113,11 +122,10 @@ Types._direct_plain(sm *Sema,id uint,result bool) bool uses alloc mem:
 
 pkg Types.direct(sm *Sema,id uint,result bool) bool uses alloc mem:
  t=sm.tys[id]
- if result||t.kind!=K_FNPTR: return _direct_plain(sm,id,result)
- if !(sm.tys[t.c].kind in K_VOID,K_INT,K_PTR)||!_direct_plain(sm,t.c,true): return false
+ if t.kind!=K_FNPTR: return _direct_plain(sm,id,result)
+ if !scalar_callback(sm,t)||!_direct_plain(sm,t.c,true): return false
  for i..t.b:
-  ty=sm.tids[t.a+i]
-  if !(sm.tys[ty].kind in K_INT,K_PTR)||!_direct_plain(sm,ty,false): return false
+  if !_direct_plain(sm,sm.tids[t.a+i],false): return false
  true
 
 pkg extern_types(sm *Sema) Types uses alloc mem:

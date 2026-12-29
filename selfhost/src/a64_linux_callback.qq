@@ -7,14 +7,6 @@ import tys.*
 // DWARF source and frame records use fixup kinds 10 through 14.
 pkg const FX_TEXTADDR=15
 
-_direct(g *AGen,types *ffi_ty.Types,ty uint,result bool) bool uses alloc mem:
- if types.direct(g.sm,ty,result): return true
- t=g.sm.tys[ty]
- if !a64_cabi_callback.uses_c_abi(g,t)||!types.direct(g.sm,t.c,true): return false
- for i..t.b:
-  if !types.direct(g.sm,g.sm.tids[t.a+i],false): return false
- true
-
 // Run after compaction and before the linker replaces extern IDs with import IDs.
 pkg prepare(g *AGen,trace bool) bool uses alloc mem:
  if g.sm.externs.len==0: return true
@@ -27,9 +19,9 @@ pkg prepare(g *AGen,trace bool) bool uses alloc mem:
   seen[fx.a]=true
   has_extern=true
   xe=g.sm.externs[fx.a]
-  if !_direct(g,&types,xe.ret,true): return false
+  if !types.direct(g.sm,xe.ret,true): return false
   for i..xe.par_n:
-   if !_direct(g,&types,g.sm.tids[xe.par_s+i],false): return false
+   if !types.direct(g.sm,g.sm.tids[xe.par_s+i],false): return false
  // A C function can receive a callback through an untyped pointer.
  // Cache one adapter per function so repeated references compare equal.
  use targets=vec.new<uint>()
