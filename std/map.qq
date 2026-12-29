@@ -424,11 +424,12 @@ Map<K,V>.get_ref(key K) ?const *V {idx=_find(key);if idx==U64_MAX: none else: tr
 Map<K,V>.get_mut(key K) ?*V {idx=_find(key);if idx==U64_MAX: none else: trust {slots[idx].val.as_ptr()}}
 /// Returns `true` if `key` is present in the map.
 Map<K,V>.has(key K) bool: _find(key)!=U64_MAX
-/// Removes `key` if present, dropping any owned key/value, and returns whether it existed.
+/// Removes `key` if present, drops its value and returns whether the entry existed.
 Map<K,V>.remove(key K) bool:
+ if K.has_close: comptime_error("Map.remove requires a non-owning key type")
  if len==0: return false
  idx=_find(key);if idx==U64_MAX: return false
- if K.has_close {trust { &slots[idx].key}.drop_live()};if V.has_close {trust { &slots[idx].val}.drop_live()}
+ if V.has_close: trust { &slots[idx].val}.drop_live()
  p=trust {&ctrl[idx>>3]};w=*p;sh=(idx&7)<<3
  v=w&(~(0xff<<sh))
  if swar_empty(w)!=0 {*p=v;fill--} else: *p=v|(1<<sh)

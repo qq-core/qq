@@ -59,6 +59,13 @@ main() uses alloc:
  m = map.new<str, Buf>()
  _ = m.get("a")
 """, must_contain=("Map.get", "get_ref", ".qq:5:6:")),
+    _check("comptime_error_map_remove_owner_key_e116", "err:E116", """import std/map
+enum Key: A,B
+Key.close() {}
+main() uses alloc:
+ m = map.new_fast<Key,uint>()
+ _ = m.remove(Key.A)
+""", must_contain=("Map.remove", "non-owning key", ".qq:6:6:"), must_not_contain_re="E123"),
     _check("comptime_error_map_clone_owner_e116", "err:E116", """import std/map
 import std/str
 main() uses alloc:
@@ -155,7 +162,8 @@ main() uses alloc:
  0
 main():
  _ = probe("hi")
-""", must_contain=("bad str", ".qq:8:6:"), must_not_contain_re="missing_inner_should_be_pruned|missing_outer_should_be_pruned|E108"),
+""", must_contain=("bad str", ".qq:8:6:"),
+           must_not_contain_re="missing_inner_should_be_pruned|missing_outer_should_be_pruned|E108"),
     _run("comptime_error_shadowed_fn", """comptime_error(s str): _ = s.len
 probe<T>() uint:
  n = 0
