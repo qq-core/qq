@@ -1,8 +1,8 @@
-/// TLS 1.3 WebPKI ClientHello preferences and certificate signature negotiation.
+/// TLS 1.3 client negotiation, server authentication and handshake completion.
 
 import std/str;import std/tls;import std/tls13
-import std/bytes: write_u16_be
-
+import std/bytes: read_u24_be,write_u16_be
+import std/_tls_pinned as pinned;import std/_tls_verify
 import std/_tls_cv as cv
 import std/_tls_trust;import std/_tls_x509
 import std/crypto;import std/net;import std/_tls_cert;import std/_tls_suite
@@ -81,7 +81,8 @@ pkg read_server_hello(conn *net.TcpStream,hello *str.Buf,tr *tls13.Transcript,dl
  _tls_retry.write_client_hello(conn,second.as_str(),dl)?
  _tls_stream.read_plain_hs_after_client_hello(conn,tls13.HS_SERVER_HELLO,hello,dl)?
  final=tls.parse_server_hello(hello.as_str())?
- if final.is_hrr||final.version!=tls.VER_12||final.selected_ver!=tls.VER_13||final.cipher!=sh.cipher||final.key_share_group!=selected: fail badtls
+ if (final.is_hrr||final.version!=tls.VER_12||final.selected_ver!=tls.VER_13||
+  final.cipher!=sh.cipher||final.key_share_group!=selected): fail badtls
  _=_tls_retry.extensions(hello.as_str(),sid,0)?
  (final.cipher,selected,true)
 
@@ -91,6 +92,49 @@ pkg server_secret(hello str,group half,dk *byte[2432],ss *byte[64]) uint!badtls:
   if !p256.shared_x((*dk)[..p256.SCALAR_BYTES] as str,peer,(*ss)[..p256.SCALAR_BYTES]): fail badtls
   return p256.SCALAR_BYTES
  tls13.kx_decaps(group,(*dk)[..],peer,(*ss)[..])?
+
+pkg struct ServerFlight<R>:
+ webpki bool,server_pk str,roots R,stage byte,requested bool
+
+pkg ServerFlight<R>.complete() bool: stage==4
+
+// Return the consumed prefix. The caller keeps any partial message for the next record.
+pkg ServerFlight<R>.consume(s str,tr *tls13.Transcript,suite *_tls_suite.SuiteState,
+ spki *str.Buf) uint!badtls|badcert|badfin|badlen uses io alloc:
+ off=0
+ while off<s.len&&s.len-off>=4:
+  kind=s[off];size=read_u24_be(s,off+1);if size>s.len-off-4: break
+  msg=s[off..off+4+size];off+=4+size
+  if stage==0:
+   if !tls13.ee_ok(msg): fail badtls
+   stage=1
+  elif stage==1&&kind==_tls_cert.REQUEST:
+   if requested||!webpki||!_tls_cert.request_ok(msg): fail badtls
+   requested=true
+  elif stage==1:
+   if kind!=pinned.HS_CERTIFICATE: fail badcert
+   if webpki: verify_chain(roots,msg,spki)?
+   else: pinned.verify_certificate(msg,server_pk)?
+   stage=2
+  elif stage==2:
+   if kind!=pinned.HS_CERT_VERIFY: fail badcert
+   cv_hash_len=suite.hash_bytes();tr_cert byte[48];suite.hash_transcript(tr,tr_cert[..cv_hash_len])?
+   if !webpki: pinned.verify_cert_verify(msg,server_pk,tr_cert[..cv_hash_len] as str)?
+   elif !_tls_verify.verify_certificate_verify_spki(spki.as_str(),msg,tr_cert[..cv_hash_len] as str):
+    fail badcert
+   stage=3
+  elif stage==3:
+   hash_len=suite.hash_bytes()
+   if kind!=tls13.HS_FINISHED||size!=hash_len: fail badtls
+   tr_pre byte[48];suite.hash_transcript(tr,tr_pre[..hash_len])?;exp_sf byte[48]
+   defer crypto.ct_zero_slice(exp_sf[..])
+   suite.finished(true,tr_pre[..hash_len] as str,exp_sf[..hash_len])?
+   if !crypto.ct_eq_str(exp_sf[..hash_len] as str,msg[4..]): fail badfin
+   stage=4
+  else: fail badtls
+  tr.update(msg)
+ if complete()&&off<s.len: fail badtls
+ off
 
 // Application secrets use the transcript through server Finished. When a server
 // requests a client certificate, client Finished also covers our empty list.
