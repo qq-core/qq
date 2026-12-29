@@ -418,6 +418,25 @@ call_close_slot(g *RGen, lo, cfid uint, is_ptr bool) uses alloc:
  if is_ptr: ld_w_fp(g, a0, lo) else: fp_addr(g, a0, lo)
  call_fn(g, cfid)
 
+emit_cleanups(g *RGen,base uint,skip_lid uint=NO) uses alloc mem:
+ i=g.clean.len
+ while i > base:
+  i--;cl=g.clean[i]
+  if cl.is_use:
+   if (cl.lid!=NO&&cl.lid==skip_lid)||cl.cfid==NO: continue
+   j_sk=NO;lo=if cl.lid==NO: cl.s else: g.loc_off[cl.lid]
+   if cl.flag_lid!=0 {ld_fp_sc(g,T0,g.loc_off[cl.flag_lid - 1],T_BOOL);j_sk=g.a.b_fwd(BR_EQ,T0,ZERO)}
+   elif g.a.rv64&&cl.is_stack {ld_w_fp(g,T0,lo);g.a.andi(T0,T0,1);j_sk=g.a.b_fwd(BR_NE,T0,ZERO)}
+   call_close_slot(g,lo,cl.cfid,cl.is_ptr)
+   if j_sk!=NO: g.a.patch_j_here(j_sk)
+  else:
+   saved=g.clean.len;tail=vec.with_cap<Cleanup>(saved - i)
+   for k in i..saved: tail.push(g.clean[k])
+   g.clean.len=i
+   if g.a.rv64: rv64_stmt.emit_block(g,cl.s,cl.n) else: rv32_stmt.emit_block(g,cl.s,cl.n)
+   g.clean.len=i
+   for cl2 in tail: g.clean.push(cl2)
+
 compact_guards(g *RGen,cb uint) bool: drop_temp.compact_guards(&g.clean,cb)
 
 push_pending(g *RGen, eid, dst, act uint) uses alloc:

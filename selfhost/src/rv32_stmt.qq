@@ -2,6 +2,7 @@
 
 import ast.*;import tys.*;import rv_common.*;import rv32_asm.*;import rv_packed_opt.*
 import rv32_gen: emit_epilog
+pub import rv_common: emit_cleanups
 
 emit_fn_body(g *RGen, fid uint) uses alloc mem:
  f = g.sm.fns[fid]
@@ -64,23 +65,6 @@ emit_default_ret(g *RGen) uses alloc mem: _emit_default_ret(g)
 emit_fail_a2(g *RGen) uses alloc mem:
  if g.clean.len == 0 { emit_epilog(g); return }
  es = alloc_tmp(g, 4, 4); st_w_fp(g, A2, es); emit_cleanups(g, 0); ld_w_fp(g, A2, es); emit_epilog(g)
-
-emit_cleanups(g *RGen, base uint, skip_lid uint = NO) uses alloc mem:
- i = g.clean.len
- while i > base:
-  i--; cl = g.clean[i]
-  if cl.is_use:
-   if cl.lid != NO && cl.lid == skip_lid: continue
-   if cl.cfid != NO:
-    j_sk = NO
-    if cl.flag_lid != 0 { ld_fp_sc(g, T0, g.loc_off[cl.flag_lid - 1], T_BOOL); j_sk = g.a.b_fwd(BR_EQ, T0, ZERO) }
-    call_close_slot(g, if cl.lid == NO: cl.s else: g.loc_off[cl.lid], cl.cfid, cl.is_ptr)
-    if j_sk != NO: g.a.patch_j_here(j_sk)
-  else:
-   saved = g.clean.len; tail = vec.with_cap<Cleanup>(saved - i)
-   for k in i..saved: tail.push(g.clean[k])
-   g.clean.len = i; emit_block(g, cl.s, cl.n); g.clean.len = i
-   for cl2 in tail: g.clean.push(cl2)
 
 emit_block(g *RGen, s, n uint, bbase uint = NO) uses alloc mem:
  base = if bbase != NO: bbase else: g.clean.len
