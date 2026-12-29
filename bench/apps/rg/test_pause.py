@@ -121,6 +121,39 @@ class QuietWindowTest(unittest.TestCase):
         self.assertFalse(self.coverage.exists())
         self.assertFalse(self.dest.exists())
 
+    def test_placement_change_stops_coverage_and_memory(self):
+        self.coverage.unlink()
+        for stage in ("coverage", "memory"):
+            with self.subTest(stage=stage):
+                run.os.sched_getaffinity.return_value = {12}
+
+                def search(*args, **kwargs):
+                    if kwargs.get("memory", False) == (stage == "memory"):
+                        run.os.sched_getaffinity.return_value = {13}
+                    return 900
+
+                with patch.object(run.checks, "check_search", side_effect=search) as calls:
+                    with self.assertRaisesRegex(ValueError, "CPU affinity"):
+                        run.measure(self.args)
+                self.assertEqual(calls.call_count, 1 if stage == "coverage" else len(self.programs) + 1)
+                self.assertEqual(self.coverage.exists(), stage == "memory")
+                self.assertFalse(self.dest.exists())
+
+    def test_widened_mask_aborts_resume_before_next_sample(self):
+        run.measure(self.args)
+        saved, coverage = self.dest.read_bytes(), self.coverage.read_bytes()
+
+        def sample(*args, **kwargs):
+            run.os.sched_getaffinity.return_value = {12, 13}
+            return self.sample(*args, **kwargs)
+
+        with patch.object(run, "sample", side_effect=sample) as timed:
+            with self.assertRaisesRegex(ValueError, "CPU affinity"):
+                run.measure(self.args)
+        timed.assert_called_once()
+        self.assertEqual(self.dest.read_bytes(), saved)
+        self.assertEqual(self.coverage.read_bytes(), coverage)
+
     def test_late_marker_preserves_the_saved_batch_and_resume_order(self):
         run.measure(self.args)
         saved, coverage = self.dest.read_bytes(), self.coverage.read_bytes()

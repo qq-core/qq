@@ -188,8 +188,8 @@ def checkpoint(pause):
     raise SystemExit(os.EX_TEMPFAIL)
 
 
-def record(work, info, cohort, mode, query, cache, rounds, batch, *, pause=None):
-    checkpoint(pause)
+def record(work, info, cohort, mode, query, cache, rounds, batch, *, check_batch):
+    check_batch()
     programs = tiers(info)[mode]
     expected = (work / f"{mode}-{query}.out").read_bytes()
     files = info["corpus"]["tiers"]["byte"]["files"] + len(fixtures.RULES)
@@ -204,7 +204,7 @@ def record(work, info, cohort, mode, query, cache, rounds, batch, *, pause=None)
         stamp = datetime.now(timezone.utc).isoformat()
         data = []
         for name in names:
-            checkpoint(pause)
+            check_batch()
             data.append(sample(work, name, mode, query, cache, cohort["host"]["cpus"], expected, files, cache_pages,
                                siblings=siblings))
         row = dict(cohort=cohort, index=i, start=stamp, mode=mode, query=query, cache=cache, samples=data)
@@ -212,7 +212,7 @@ def record(work, info, cohort, mode, query, cache, rounds, batch, *, pause=None)
             # Fresh processes after the first round. The cache state applies to the timed samples only.
             memory = {}
             for name in names:
-                checkpoint(pause)
+                check_batch()
                 memory[name] = checks.check_search(work / "linux", work / "bin" / name, name, mode, query,
                                                    fixtures.QUERIES[query], expected, len(cohort["host"]["cpus"]),
                                                    timeout=240, memory=True)
@@ -300,14 +300,15 @@ def write_rows(dest, rows):
         temp.unlink(missing_ok=True)
 
 
-def ensure_coverage(work, info, cohort, selected, *, pause=None):
+def ensure_coverage(work, info, cohort, selected, *, check_batch=None):
     coverage = read_coverage(work, info, cohort)
     missing = {mode: names for mode, names in tiers(info).items() if mode in selected and mode not in coverage}
     if missing:
         workers = len(cohort["host"]["cpus"])
         coverage.update(checks.check_coverage(work, executables(work, info["programs"]), missing,
-                                              workers=workers, before_search=lambda: checkpoint(pause)))
-        checkpoint(pause)
+                                              workers=workers, before_search=check_batch))
+        if check_batch is not None:
+            check_batch()
         write_rows(work / "runs" / "coverage.json", [dict(cohort=cohort, tiers=coverage)])
 
 
@@ -320,6 +321,13 @@ def measure(args):
         raise ValueError(f"Choose 1 to {isolation.MAX_MEASURED_CPUS} distinct CPUs in the process affinity mask")
     # Keep the output reader in the same CPU budget as the timed process.
     os.sched_setaffinity(0, cpus)
+
+    def check_batch():
+        checkpoint(pause)
+        if os.sched_getaffinity(0) != set(cpus):
+            raise ValueError("Driver CPU affinity changed during measurement")
+
+    check_batch()
     if args.blocks < 1 or args.batch <= 0:
         raise ValueError("Use positive block and batch counts")
     prepared = work / "prepared.json"
@@ -336,11 +344,11 @@ def measure(args):
     for path in (work / "runs").glob("*.jsonl"):
         read_rounds(path, cohort, tiers(info)[path.name.split("-", 1)[0]], cache_pages)
     selected = list(cases(args))
-    checkpoint(pause)
-    ensure_coverage(work, info, cohort, {mode for mode, _, _ in selected}, pause=pause)
-    records = [record(work, info, cohort, mode, query, cache, rounds[mode], args.batch, pause=pause)
+    check_batch()
+    ensure_coverage(work, info, cohort, {mode for mode, _, _ in selected}, check_batch=check_batch)
+    records = [record(work, info, cohort, mode, query, cache, rounds[mode], args.batch, check_batch=check_batch)
                for mode, query, cache in selected]
-    checkpoint(pause)
+    check_batch()
     verify(work, info)
     if digest(prepared) != cohort["prepared_sha256"]:
         raise ValueError("Prepared manifest changed during measurement")
@@ -348,7 +356,7 @@ def measure(args):
         raise ValueError("Runtime libraries or loader settings changed during measurement")
     if host(cpus, work) != cohort["host"]:
         raise ValueError("Recorded host settings changed during measurement")
-    checkpoint(pause)
+    check_batch()
     for dest, done, pending in records:
         if not pending:
             continue
