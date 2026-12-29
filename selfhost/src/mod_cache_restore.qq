@@ -133,11 +133,15 @@ _parse(ctx *ast.Ctx,mid,first,count uint,targets const *Vec<uint>) bool uses all
  for i in first..first+count: ctx.imports[i].target=targets[i]
  true
 
-Parser._suffix(ctx *ast.Ctx,mid uint,lo Counts) bool uses alloc mem io:
+Parser._suffix(ctx *ast.Ctx,mid uint,lo Counts,expected ?Counts=none) bool uses alloc mem io:
  ctx.mods.truncate(mid)
  for f in Counts.fields: f.ptr(ctx).truncate(f.get(lo))
  for i in mid..mods.len:
   if !_parse(ctx,i,mods[i].imp_s,mods[i].imp_n,&targets): return false
+  if i==mid:
+   if end=expected:
+    got=query_cache.counts(ctx)
+    if !_same(&got,&end): return false
  ctx.mods.truncate(mid)
  query_cache.append_range(&ctx.mods,&mods,mid,mods.len)
  true
@@ -156,12 +160,24 @@ pkg Parser.recover(ctx *ast.Ctx) uses alloc mem io:
  if file!=ast.NO: ctx.files[file].src=source
  _=_suffix(ctx,0,Counts{})
 
-// When the module has the same table boundaries, its old parse fits exactly.
-// No other module needs to be copied or reparsed. A size change renumbers
-// later nodes, so reparse that suffix at the old offsets instead.
+// Reparse a small tail in place when copying the preceding syntax would
+// cost more. Charge a minimum per file for lexer and parser setup.
+_short_tail(ctx const *ast.Ctx,file uint,lo Counts) bool:
+ left=lo.exprs*ast.Expr.size+lo.stmts*ast.Stmt.size
+ budget=left/64
+ for i in file+1..ctx.files.len:
+  n=ctx.files[i].src.len
+  if n<256: n=256
+  if n>budget: return false
+  budget-=n
+ true
+
+// A changed boundary renumbers later nodes. Otherwise either rebuild a
+// short suffix at the original offsets or isolate this module in a copy.
 pkg Parser.replace(ctx *ast.Ctx,lo,hi,loaded Counts,text str) bool uses alloc mem io:
  ctx.files[file].src=text
  if !_same(&hi,&loaded): return _suffix(ctx,file,lo)
+ if _short_tail(ctx,file,lo): return _suffix(ctx,file,lo,hi)
  prefix.quiet=true
  prefix.files.extend_slice(ctx.files[..])
  _append_prefix(&prefix,ctx,lo)
