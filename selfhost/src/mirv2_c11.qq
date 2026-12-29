@@ -94,7 +94,7 @@ _supported_body(g const *CGen,m const *ir.Mir,table const *signatures.Signatures
   if t.kind==ir.INVOKE:
    call=m.calls[t.value]
    if t.result_slot!=none||!_invoke_abi(sm,table,call.callee)||!_range_types(g,m,call): return false
-  elif !(t.kind in ir.RET,ir.RET_ERROR,ir.JUMP,ir.TRAP,ir.BRANCH,ir.SWITCH): return false
+  elif !(t.kind in ir.RET,ir.RET_ERROR,ir.JUMP,ir.TRAP,ir.BRANCH,ir.OPT_BRANCH,ir.SWITCH): return false
  true
 
 _supported_inst(sm const *tys.Sema,m const *ir.Mir,table const *signatures.Signatures,v ir.Inst) bool:
@@ -104,7 +104,8 @@ _supported_inst(sm const *tys.Sema,m const *ir.Mir,table const *signatures.Signa
   ir.FNEG,ir.FLOAT_CAST: true
   ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE: true
   ir.PLACE_FIELD,ir.PLACE_INDEX,ir.LOAD,ir.STORE,ir.ZERO: true
-  ir.COPY: m.code[v.y].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX
+  ir.OPT_NONE,ir.OPT_SOME,ir.CAPTURE: true
+  ir.COPY: m.code[v.y].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.CAPTURE,ir.OPT_NONE,ir.OPT_SOME
   ir.CALL:
    callee=m.calls[v.x].callee
    _abi(sm,table,callee)&&!table.entries[callee].fallible
@@ -154,6 +155,7 @@ _inst(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses all
  match v.op:
   ir.VIEW_RANGE: mirv2_c11_place.range_length(g,m,v,id,layouts)
   ir.VIEW_LEN: mirv2_c11_place.view_length(g,m,v,id)
+  ir.OPT_NONE,ir.OPT_SOME,ir.CAPTURE: mirv2_c11_place.value(g,m,v,id)
   ir.PLACE_ROOT,ir.PLACE_ARG,ir.VIEW_ARG: {}
   ir.PLACE_FIELD,ir.PLACE_INDEX: mirv2_c11_place.project(g,m,v,id,layouts)
   ir.LIT: literal(g,v.ty,id,v.x)
@@ -206,19 +208,20 @@ _call_expr(g *CGen,m const *ir.Mir,call ir.Call) uses alloc mem:
   else: name(g,operand)
  wb(g,')')
 
-_edge(g *CGen,m const *ir.Mir,e ir.Edge,field byte=0) uses alloc mem:
+_edge(g *CGen,m const *ir.Mir,e ir.Edge,field byte=0,option ?uint=none) uses alloc mem:
  dst=m.blocks[e.target].first
  bound=(field!=0) as uint
  count=e.count+bound
  w(g,"{\n")
- // Read the call result and explicit arguments before assigning block parameters.
+ // Read the bound value and explicit arguments before assigning block parameters.
  for i in 0..count:
   w(g,scalar(m.code[dst+i].ty))
   wb(g,' ')
   _edge_temp(g,i)
   wb(g,'=')
   if i<bound:
-   w(g,"qqmr.")
+   if id=option: name(g,id) else: w(g,"qqmr")
+   wb(g,'.')
    wb(g,field)
   else: name(g,m.args[e.first+i-bound])
   w(g,";\n")
@@ -289,10 +292,12 @@ _term(g *CGen,m const *ir.Mir,t ir.Term,fallible_type ?uint) uses alloc mem:
   ir.TRAP:
    cgen_trap.site(g,t.loc.file,t.loc.line)
    cgen_trap.raise_trap(g,t.value,t.loc.file,t.loc.line)
-  ir.BRANCH:
+  ir.BRANCH,ir.OPT_BRANCH:
    w(g,"if(")
    name(g,t.value)
+   if t.kind==ir.OPT_BRANCH: w(g,".ok")
    wb(g,')')
-   _edge(g,m,t.yes)
+   if t.kind==ir.OPT_BRANCH: _edge(g,m,t.yes,'v',t.value)
+   else: _edge(g,m,t.yes)
    w(g,"else")
    _edge(g,m,t.no)

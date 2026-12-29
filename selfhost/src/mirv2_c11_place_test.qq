@@ -61,13 +61,13 @@ test "MirV2 C11 declines an unsupported nested layout without adding trap sites"
  use m=_fixture(&layouts) else:
   assert(false)
   return
- optional=layouts.optional(U64) else:
+ array=layouts.array(U64,2) else:
   assert(false)
   return
- array=layouts.array(optional,2) else:
+ optional=layouts.optional(array) else:
   assert(false)
   return
- _=m.slot(array)
+ _=m.slot(optional)
  use table=_table()
  assert(verify.check_body(&m,&table,0,&layouts)==none)
  g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}

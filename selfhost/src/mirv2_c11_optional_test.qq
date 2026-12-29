@@ -1,0 +1,66 @@
+import mir2/ir.*
+import mir2/types: U64,VOID
+import mir2/storage: Storage
+import mir2/signatures
+import mir2/verify
+
+// The payload precedes explicit arguments on the present edge. The empty
+// edge carries only the fallback, even when the branch reads an old copy.
+test "MirV2 C11 snapshots a local optional and binds its payload only when present":
+ use layouts=Storage{}
+ ty=layouts.optional(U64) else:
+  assert(false)
+  return
+ use table=signatures.new(1)
+ table.define(0,[U64 as uint,U64 as uint],U64)
+ use m=Mir{result=U64}
+ entry=m.start([U64,U64])
+ some=m.option_some(ty,0)
+ slot=m.slot(ty)
+ place=m.root(slot)
+ _=m.add(Inst{op=COPY x=place y=some})
+ saved=m.capture(place)
+ empty=m.option_none(ty)
+ _=m.add(Inst{op=COPY x=place y=empty})
+ yes=m.edge(1,[1])
+ no=m.edge(2,[1])
+ m.finish(entry,m.option_branch(saved,yes,no))
+ found=m.start([U64,U64])
+ base=m.blocks[found].first
+ sum=m.add(Inst{op=ADD ty=U64 x=base y=base+1})
+ m.finish(found,Term{kind=RET value=sum})
+ missing=m.start([U64])
+ m.finish(missing,Term{kind=RET value=m.blocks[missing].first})
+ use g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit(&g,&m,&table,0,0,&layouts))
+ out=g.out.as_str()
+ assert(str.contains(out,"qqmv_5=qqms_0;")&&str.contains(out,"qqms_0=qqmv_6;"))
+ assert(str.contains(out,r"if(qqmv_5.ok){
+uint64_t qqme_0=qqmv_5.v;
+uint64_t qqme_1=qqmv_1;
+"))
+ assert(str.contains(out,r"else{
+uint64_t qqme_0=qqmv_1;
+"))
+
+test "MirV2 C11 checks slotless optional constructors before emission":
+ use layouts=Storage{}
+ use table=signatures.new(1)
+ table.define(0,[],VOID)
+ use m=Mir{}
+ entry=m.start([])
+ ty=layouts.optional(U64) else:
+  assert(false)
+  return
+ id=m.option_none(ty)
+ m.finish(entry,Term{kind=RET})
+ use g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit(&g,&m,&table,0,0,&layouts))
+ assert(str.contains(g.out.as_str(),"typedef struct{bool ok;uint64_t v;}"))
+ unit=layouts.optional(VOID) else:
+  assert(false)
+  return
+ m.code[id].x=unit
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ size=g.out.len
+ assert(!mirv2_c11.emit(&g,&m,&table,0,0,&layouts)&&g.out.len==size)
