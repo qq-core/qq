@@ -58,7 +58,16 @@ fn attach(diags: &mut [Diag], rows: &[Diag]) {
         let Some(mut t) = src.timeline.clone() else { continue };
         // A move can be reported at its statement or at the moved operand.
         if d.code == "E130" {
-            let (Some(a), Some(b), Some(moved)) = (d.mutation, src.mutation, t.moved) else { continue };
+            let (Some(a), Some(b)) = (d.mutation, src.mutation) else { continue };
+            let Some(moved) = t.moved else {
+                // Both checkers must identify the same invalidation and borrow.
+                if same(a, b) && d.binding.zip(src.binding).is_some_and(|(a, b)| same(a, b))
+                    && let (Some(trace), Some(cleanup)) = (&mut d.timeline, t.cleanup)
+                {
+                    trace.cleanup.get_or_insert(cleanup);
+                }
+                continue;
+            };
             if !same(a, b) && !same(a, moved) { continue; }
         }
         t.edit = None;

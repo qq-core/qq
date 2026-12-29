@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 import tempfile
 
-from test_diag_timeline import BORROW, CONFLICT, CUTOVER, MOVE, NAME, OWNER, ROOT, events, run
+from cases import build_cases
+from test_diag_timeline import BORROW, CLEANUP, CONFLICT, CUTOVER, END, MOVE, NAME, OWNER, ROOT, events, require, run
 
 
 SOURCE = """import std/vec
@@ -35,6 +36,30 @@ def check(binary, wd):
         text = run(binary, wd, NAME, *flags).stderr
         if not (b"owner created at 4:2 -> borrow starts at 5:5 -> owner moved at 6:12" in text):
             raise AssertionError(text)
+
+
+def deferred_invalidation(binary, wd, sources):
+    expected = events((BORROW, 9, 2), (END, 11, 4), (CONFLICT, 10, 12), (CLEANUP, 10, 2))
+    chain = (
+        b"  timeline: borrow starts at 9:2 -> borrow ends at 11:4"
+        b" -> conflict at 10:12 -> deferred cleanup at 10:2"
+    )
+    for name, code in sources:
+        (wd / NAME).write_text(code, encoding="utf-8")
+        for flags in ((), (CUTOVER,)):
+            (row,) = json.loads(run(binary, wd, NAME, "--json", *flags).stdout)["errors"]
+            if not ((row["code"], row["line"], row["col"]) == ("E130", 10, 12)):
+                raise AssertionError(row)
+            if not (row["binding"] == dict(file=NAME, line=9, col=2)):
+                raise AssertionError(row)
+            if not (row["mutation"] == dict(file=NAME, line=11, col=4)):
+                raise AssertionError(row)
+            if not (row["timeline"] == expected):
+                raise AssertionError((name, binary, flags, row))
+            if not ("suggest" not in row):
+                raise AssertionError(row)
+            text = run(binary, wd, NAME, *flags).stderr
+            require(text.splitlines().count(chain) == 1, (name, binary, flags, text))
 
 
 def mixed_post_safety(binary, wd):
@@ -70,8 +95,13 @@ if __name__ == "__main__":
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
+    names = {"owned_fn_pending_global_drop", "owned_fn_index_exit_drop"}
+    sources = [(case.name, case.code) for case in build_cases() if case.name in names]
+    if not ({name for name, _ in sources} == names):
+        raise AssertionError(sources)
     with tempfile.TemporaryDirectory(prefix="qq-borrow-timeline-") as folder:
         for binary in (args.qqc.resolve(), args.qq.resolve()):
             check(binary, Path(folder))
+            deferred_invalidation(binary, Path(folder), sources)
             mixed_post_safety(binary, Path(folder))
     print("PASS ordinary E123 and E130 ownership timelines and cutover E130 evidence in both compilers")
