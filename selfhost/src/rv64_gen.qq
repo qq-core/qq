@@ -199,9 +199,10 @@ _emit_fn(g *RGen,fid uint):
  base=(2+g.n_saved)*8
  try_fl=!g.a.bt.symbols&&g.is_leaf&&g.n_saved==0&&g.tmax==base&&nslots<=8&&!any_agg&&(!hs||g.sret_reg!=0)&&tco_k!=2
  fn_s=g.a.pos();fx_s=g.a.fixups.len;t0=g.tcur;m0=g.tmax;p0=g.tpin
+ overflow=g.a.overflow
  _emit_fn_once(g,fid,f,hs,any_agg,try_fl,tco_k)
  if try_fl&&g.used_fp:
-  g.a.words.len=fn_s;g.a.fixups.len=fx_s;g.a.overflow=false
+  g.a.words.len=fn_s;g.a.fixups.len=fx_s;g.a.overflow=overflow
   g.clean.len=0;g.loops.len=0;g.brks.len=0;g.cnts.len=0
   g.tcur=t0;g.tmax=m0;g.tpin=p0
   _emit_fn_once(g,fid,f,hs,any_agg,false,tco_k)
@@ -301,3 +302,22 @@ _emit_start(g *RGen,entry uint,is_test bool,argc_off uint) uint:
   g.a.li(A0,3);g.a.bcc(BR_GE,S1,ZERO,2);g.a.li(A0,0);_entry_transfer(&g.a,exit_pos,true)
   g.a.short_br=false
  pos
+
+test "RV64 leaf frame retry preserves an earlier jump range error":
+ src="main() int {x int=1; y int=2; z int=3; ((x+y)*(y+z))^((z+x)*(x+y))}\n"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="leaf.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=NO)
+ drop_emit.materialize_views(&sm)
+ _check_leaf_retry(&sm)
+
+_check_leaf_retry(sm *Sema):
+ for prior in [false,true]:
+  use g=init_gen(sm,true,true,false,false)
+  g.a.jal(ZERO,if prior: 1048576 else: 1048572)
+  _emit_fn(&g,sm.main_fn)
+  assert(g.err.len==0&&g.is_leaf&&g.used_fp&&!g.frameless)
+  assert(g.a.overflow==prior)
