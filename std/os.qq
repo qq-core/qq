@@ -1,5 +1,6 @@
 /// OS process, argument, environment, and monotonic clock helpers.
 
+import std/_core_unsafe as raw
 import std/_owned_buf as owned
 import std/io
 import std/str
@@ -80,15 +81,18 @@ Output.take_stderr() str.Buf: stderr.take()
 Output.close() uses alloc { stdout.close(); stderr.close() }
 
 /// Spawns a subprocess with explicit arguments (no shell). Returns its exit code or -1.
-exec(argv_s const []str) int uses io alloc: _exec(argv_s,none)
+exec(argv_s const []str) int uses io alloc:
+ mode=_ExecCall{}
+ _exec(argv_s,&mode,false)
 
 /// Sends both child output streams to stderr. The program name cannot start with `-`.
 /// Direct Linux and Windows targets redirect without a shell. The fallback returns the status of `/bin/sh`.
 exec_stderr(argv_s const []str) int uses io alloc:
- rc=_exec(argv_s,_run_proc_stderr)
+ mode=_RedirectCall{}
+ rc=_exec(argv_s,&mode,true)
  if rc!=-2: return rc
  use av=vec.with_cap<str>(argv_s.len+4)
- av.push("/bin/sh"); av.push("-c"); av.push("exec \"$@\" >&2"); av.push("qq-test")
+ av.push("/bin/sh");av.push("-c");av.push("exec \"$@\" >&2");av.push("qq-test")
  for a in argv_s: av.push(a)
  exec(av.as_slice())
 
@@ -102,48 +106,32 @@ _capture_proc(ptrs,lens *uint,n,max_bytes uint,out *[5]uint) int uses io mem all
 // The timed hook uses the same output layout and adds -4 (unsupported) and -5 (timeout).
 _capture_proc_timeout(ptrs,lens *uint,n,max_bytes,timeout_ms uint,out *[5]uint) int uses io mem alloc: -4
 
-struct _TimedCapture:
- out *[5]uint
- ms uint
+struct _ExecCall {}
+pkg _ExecCall.launch(ptrs,lens *uint,n uint) int uses io mem: run_proc(ptrs,lens,n)
 
-const _STACK_ARGC=24
-// Each argument occupies one address and one length in 64-bit slots, including on wasm32.
-const _MAX_ARGC=0x7fff_ffff_ffff_ffff/(2*uint.size)
-_exec(argv_s const []str,redirect ?fn(*uint,*uint,uint) int) int uses io alloc:
+struct _RedirectCall {}
+pkg _RedirectCall.launch(ptrs,lens *uint,n uint) int uses io mem: _run_proc_stderr(ptrs,lens,n)
+
+struct _CaptureCall: max_bytes uint,out uint[5]
+pkg _CaptureCall.launch(ptrs,lens *uint,n uint) int uses io alloc mem:
+ _capture_proc(ptrs,lens,n,max_bytes,&out)
+
+struct _TimedCapture: ms,max_bytes uint,out uint[5]
+pkg _TimedCapture.launch(ptrs,lens *uint,n uint) int uses io alloc mem:
+ _capture_proc_timeout(ptrs,lens,n,max_bytes,ms,&out)
+
+_exec<T>(argv_s const []str,mode *T,forbid_dash bool) int uses io alloc:
  n=argv_s.len
- if n==0||n>_MAX_ARGC: return -1
+ if n==0: return -1
  program=argv_s[0]
- if program.len==0||redirect!=none&&program[0]=='-': return -1
- for s in argv_s: if _has_nul(s): return -1
- if n<=_STACK_ARGC:
-  small uint[2*_STACK_ARGC]
-  return _launch(small,argv_s,redirect)
- large=vec.zeros<uint>(2*n)
- _launch(large[..],argv_s,redirect)
+ if program.len==0||forbid_dash&&program[0]=='-': return -1
+ head str[0]
+ raw.with_process_args<T,str[0]>(head,argv_s,mode)
 
-// The caller passes n>0 strings and keeps them and the 2*n scratch words live until the launch returns.
-// Keep the redirect hook reachable only from exec_stderr. The other modes use direct calls.
-_launch<T>(words []uint,argv_s const []str,mode T,max_bytes uint=0) int uses io alloc:
- n=argv_s.len
- trust:
-  for i,s in argv_s {words[i]=s.ptr as uint;words[n+i]=s.len}
-  ptrs=words.ptr;lens=&words[n]
-  if T.kind=="ptr": return _capture_proc(ptrs,lens,n,max_bytes,mode)
-  elif T.kind=="struct": return _capture_proc_timeout(ptrs,lens,n,max_bytes,mode.ms,mode.out)
-  else:
-   if launch=mode: return launch(ptrs,lens,n)
-   return run_proc(ptrs,lens,n)
-
-_capture_with<T>(argv_s const []str,mode T,max_bytes uint) int uses io alloc:
- n=argv_s.len
- if n==0||argv_s[0].len==0||argv_s[0][0]=='-'||n>_MAX_ARGC: return -1
- for s in argv_s: if _has_nul(s): return -1
- if n<=_STACK_ARGC:
-  small uint[2*_STACK_ARGC]
-  _launch(small,argv_s,mode,max_bytes)
- else:
-  large=vec.zeros<uint>(2*n)
-  _launch(large[..],argv_s,mode,max_bytes)
+_capture_with<T>(argv_s const []str,mode *T) int uses io alloc:
+ if argv_s.len==0||argv_s[0].len==0||argv_s[0][0]=='-': return -1
+ head str[0]
+ raw.with_process_args<T,str[0]>(head,argv_s,mode)
 
 _capture_result(rc int,out const *[5]uint) Output!io|exec|limit uses alloc:
  if rc==-2: fail limit
@@ -157,9 +145,9 @@ _capture_result(rc int,out const *[5]uint) Output!io|exec|limit uses alloc:
 /// Fails `exec` on invalid arguments or spawn failure.
 /// Fails `limit` if either stream exceeds `max_bytes`, or `io` on capture setup failure.
 capture(argv_s const []str,max_bytes uint=16*1024*1024) Output!io|exec|limit uses io alloc:
- out uint[5]
- rc=_capture_with(argv_s,&out,max_bytes)
- _capture_result(rc,&out)?
+ mode=_CaptureCall{=max_bytes}
+ rc=_capture_with(argv_s,&mode)
+ _capture_result(rc,&mode.out)?
 
 /// Like `capture`, with one monotonic deadline for both streams and child exit.
 /// Fails `timeout` at the deadline. A zero timeout starts no child.
@@ -169,17 +157,35 @@ capture_timeout(
  argv_s const []str,timeout_ms uint,max_bytes uint=16*1024*1024
 ) Output!io|exec|limit|timeout|unsupported uses io alloc:
  if timeout_ms==0: fail timeout
- out uint[5]
- rc=_capture_with(argv_s,_TimedCapture{out=&out ms=timeout_ms},max_bytes)
+ mode=_TimedCapture{ms=timeout_ms =max_bytes}
+ rc=_capture_with(argv_s,&mode)
  if rc==-5: fail timeout
  if rc==-4: fail unsupported
- _capture_result(rc,&out)?
+ _capture_result(rc,&mode.out)?
 
 /// Runs `argv_s`, requires exit status `0` (else fails `exec`), and returns captured `stdout`.
 exec_output(argv_s const []str,max_bytes uint=16*1024*1024) str.Buf!io|exec|limit uses io alloc:
  res=capture(argv_s,max_bytes)?
  res.code==0 else exec
  res.stdout.take()
+
+test "process arguments preserve spans on stack and heap":
+ if is_windows(): return
+ args str[25]
+ args[0]="/bin/sh";args[1]="-c"
+ args[2]="for last; do :; done; printf '%s|%s|%s|%s' \"$#\" \"$1\" \"$2\" \"$last\"";args[3]="qq-test"
+ args[4]="";args[5]="λ \"雪\""
+ for i in 6..args.len: args[i]="tail"
+ for n in [24,25]:
+  args[23]="stack";args[24]="heap"
+  out=capture(args[..n])?
+  expected=if n==24: "20||λ \"雪\"|stack" else: "21||λ \"雪\"|heap"
+  assert(out.ok()&&out.stderr.len==0&&out.stdout.as_str()==expected)
+  args[n-1]="invalid\x00tail"
+  assert(exec(args[..n])==-1)
+  rejected=false
+  _=capture(args[..n]) !exec {rejected=true} !_ {assert(false)}
+  assert(rejected)
 
 test "thread marker adds no storage or alignment":
  assert(ThreadBound.size==0&&ThreadBound.align==1)

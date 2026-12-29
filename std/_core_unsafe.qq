@@ -159,6 +159,42 @@ pkg retire<T>(s **T,start,end uint) uses alloc:
  if T.size!=0: dispose(s)
  else: assert((*s as uint)==0)
 
+const _PROCESS_STACK_ARGC=24
+
+// The allocation holds two arrays of count writable words. The prefix and args fit in each array.
+// The strings are live and their spans have been checked for NUL.
+_pack_process_args<H>(slots *uint,args const []str,count uint) uses mem:
+ ptrs=slots+(H.size/str.size)*uint.size
+ lens=ptrs+count*uint.size
+ for i,s in args:
+  ptrs[i]=s.ptr as uint;lens[i]=s.len
+
+// The caller supplies a nonempty argument span and a mode whose launch reads the arrays synchronously.
+// The two aligned scratch arrays and their borrowed strings stay live until launch returns.
+// The checked count bounds both array offsets and the allocation size before raw writes.
+pkg with_process_args<T,H>(head H,args const []str,mode *T) int uses io alloc:
+ if mem.Uninit<H>.type_id!=mem.Uninit<str[0]>.type_id&&mem.Uninit<H>.type_id!=mem.Uninit<str[2]>.type_id:
+  comptime_error("process prefixes contain zero or two strings")
+ n=args.len;pre=H.size/str.size;max=0x7fff_ffff_ffff_ffff/(2*uint.size)-pre
+ if n>max: return -1
+ if H.size!=0:
+  for s in head:
+   for c in s: if c==0: return -1
+ // Check all spans before taking stack or heap storage.
+ for s in args:
+  for c in s: if c==0: return -1
+ count=n+pre
+ stack mem.Uninit<uint[2*(_PROCESS_STACK_ARGC+2)]>
+ trust:
+  slots=if n<=_PROCESS_STACK_ARGC: stack.as_ptr() as *uint else: alloc(2*count*uint.size) as *uint
+  if H.size!=0:
+   slots[0]=head[0].ptr as uint;slots[count]=head[0].len
+   slots[1]=head[1].ptr as uint;slots[count+1]=head[1].len
+  _pack_process_args<H>(slots,args,count)
+  result=mode.launch(slots,slots+count*uint.size,n)
+  if n>_PROCESS_STACK_ARGC: free(slots as *byte)
+  result
+
 // Float encodings and same-width signed keys admit every bit pattern.
 // Keep the slice length and exclusive access through the key view.
 pkg float_keys<T,I>(values []T) []I:

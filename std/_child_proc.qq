@@ -1,8 +1,7 @@
 /// Internal process and directional stream owners for the debugger transport.
 
+import std/_core_unsafe as raw
 import std/io
-import std/str
-import std/vec
 
 /// Owns a process handle independently of its streams.
 struct Process: _handle uint
@@ -20,20 +19,16 @@ _wait(process,timeout_ms uint,code *word) int uses io sync: -2
 _terminate(process uint,code word) int uses io: -2
 _close(process uint) uses io {}
 
-const _STACK_ARGC=24
 const _MAX_ARGC=0x7fff_ffff_ffff_ffff/(2*uint.size)-2
 const _MAX_WAIT_MS=0xffff_fffe
 
-_has_nul(s str) bool: str.index_of_byte(s,0)!=none
+struct _SpawnCall: out *uint[4]
+pkg _SpawnCall.launch(ptrs,lens *uint,n uint) int uses io alloc mem: _spawn(ptrs,lens,n,out)
 
-// words holds two live slots per span. Each byte span is valid for the call and is never retained.
-_spawn_words(words []uint,exe,cwd str,argv const []str,out *uint[4]) int uses io alloc:
- count=argv.len+2
- trust:
-  words[0]=exe.ptr as uint;words[count]=exe.len
-  words[1]=cwd.ptr as uint;words[count+1]=cwd.len
-  for i,a in argv {words[i+2]=a.ptr as uint;words[count+i+2]=a.len}
-  _spawn(words.ptr,&words[count],argv.len,out)
+_spawn_words(exe,cwd str,argv const []str,out *uint[4]) int uses io alloc:
+ head=[exe,cwd]
+ mode=_SpawnCall{=out}
+ raw.with_process_args<_SpawnCall,str[2]>(head,argv,&mode)
 
 // A successful spawn transfers each live descriptor once. Zero is valid.
 struct _Pipe: fd int,open bool
@@ -49,15 +44,9 @@ _Pipe.close() uses io:
 /// Fails `unavailable` without a hosted implementation.
 start(exe str,argv const []str,cwd str="") (Process,Input,Output,Output)!io|unavailable uses io alloc:
  n=argv.len
- if exe.len==0||n==0||n>_MAX_ARGC||argv[0].len==0||_has_nul(exe)||_has_nul(cwd): fail io
- for a in argv: if _has_nul(a): fail io
+ if exe.len==0||n==0||n>_MAX_ARGC||argv[0].len==0: fail io
  handles uint[4]
- rc=if n<=_STACK_ARGC:
-  words uint[2*(_STACK_ARGC+2)]
-  _spawn_words(words,exe,cwd,argv,&handles)
- else:
-  words=vec.zeros<uint>(2*(n+2))
-  _spawn_words(words[..],exe,cwd,argv,&handles)
+ rc=_spawn_words(exe,cwd,argv,&handles)
  if rc==-2: fail unavailable
  rc==0 else io
  (
