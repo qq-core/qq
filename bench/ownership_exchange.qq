@@ -168,7 +168,7 @@ _enums() uses alloc state panic:
 mut _protected_drops sync.Atomic=sync.atomic(0)
 struct _ProtectedZero: _align uint[0]
 _ProtectedZero.close() uses sync:
- assert(trust {((self as uint)&(_ProtectedZero.align-1))==0})
+ assert(((self as uint)&(_ProtectedZero.align-1))==0)
  _=_protected_drops.inc()
 struct _ProtectedRecord: val cell.SyncCell<_ProtectedZero>
 
@@ -180,6 +180,13 @@ _protected_retirement<T>(make fn() T) uses alloc sync:
  _protected_drops.store(0)
  v=vec.with_cap<T>(3)
  for i..3: v.push(make())
+ addr=v.ref(0) as uint
+ assert(addr!=0&&(addr&(T.align-1))==0)
+ seen=0
+ for p in v.iter_ref():
+  assert((p as uint)==addr&&(v.ref(seen) as uint)==addr)
+  seen++
+ assert(seen==3&&_protected_drops.load()==0)
  v.set(0,make())
  assert(v.len==3&&_protected_drops.load()==1)
  v.truncate(1)
