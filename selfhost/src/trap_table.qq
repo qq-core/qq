@@ -22,7 +22,7 @@ pkg header(code uint,b *Buf) uses alloc:
  b.push(f"qq trap 0x{code:02x} ({diff_trace.trap_name(code)}) at ")
 
 pkg struct Options:
- trace,strip,profile bool
+ trace,strip,profile,x64_opt_reuse bool
  debug_cwd str
  // Private child instrumentation selected by qq profile.
  record uint

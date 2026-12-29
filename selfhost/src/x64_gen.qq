@@ -41,6 +41,7 @@ struct XGen:
  loops Vec<LoopCtx>
  brks, cnts, brs, ret_jmps Vec<uint>
  elid Vec<bool>; con verify_contract.ConElid; mir_sites Vec<mir_bridge_traps.Site>; mir_checks bool
+ optimizer mod_cache_x64_opt.Memo
 
 is_elid(g *XGen, eid uint) bool: eid < g.elid.len && g.elid[eid]
 
@@ -61,7 +62,7 @@ _init_gen(sm *Sema, release, is_win, is_raw, unchecked bool, debug bool = false)
   sc_s=vec.with_cap<uint>(32) sc_e=vec.with_cap<uint>(32) sc_cpts=vec.with_cap<uint>(32) sc_r89=vec.with_cap<uint>(16)
   sp_ptr=vec.new<uint>() sp_len=vec.new<uint>() iter_idx=vec.new<uint>() sc_spb=vec.new<byte>()
   loc_xreg=vec.new<byte>() ro_f_bits=vec.new<uint>() ro_f_off=vec.new<uint>() ro_f_nb=vec.new<byte>()
-  clean=vec.new<Cleanup>() loops=vec.new<LoopCtx>()
+  clean=vec.new<Cleanup>() loops=vec.new<LoopCtx>() optimizer=mod_cache_x64_opt.empty()
   brks=vec.new<uint>() cnts=vec.new<uint>() brs=vec.with_cap<uint>(32) ret_jmps=vec.with_cap<uint>(16) elid=vec.new<bool>() con=verify_contract.con_elid_new()
  }
  g.ro.push_byte(0); g
@@ -358,21 +359,27 @@ _patch_frame(g *XGen, p uint):
  sh = if g.is_win: 32 else: 0; save_sz = g.n_saved * 8
  if g.tmax > _MAX_FRAME - sh { set_err(g, "x86_64 stack frame too large"); return }
  tot = pool.align_u(g.tmax + sh, 16); sub = if tot > save_sz: tot - save_sz else: 0; nres = g.a.fn_nres
- if sub == 0 { g.a.nop_pad_at(p, nres); return }
+ if sub==0 {g.a.nop_pad_at(p,nres,&g.optimizer);return}
  if g.is_win && sub >= 4096 { g.need_chkstk = true; g.a.code[p] = 0xb8; g.a.put32_at(p + 1, sub); g.a.code[p + 5] = 0xe8; g.a.add_fix(FX_CHKSTK, p + 6, 0) }
  elif !g.is_win && !g.is_raw && sub >= linux_abi.STACK_STEP:
   // Late temporaries can grow the frame beyond the inline probes. Use a local stub in that case.
   if nres==PROBE_MAX&&sub < 2 * linux_abi.STACK_STEP:
    if sub==linux_abi.STACK_STEP: nres=14
-   x64_icf.opt_fn(&g.a, nres)
+   x64_icf.opt_fn(&g.a,nres,&g.optimizer)
    end = g.a.pos(); reserve_stack(&g.a, sub); assert(g.a.pos() == end + nres)
    for i..nres: g.a.code[p + i] = g.a.code[end + i]
    g.a.code.truncate(end)
   else:
-   g.a.code[p] = 0xe9; g.a.nop_pad_at(p + 5, nres - 5); g.a.patch_here(p + 1)
+   g.a.code[p]=0xe9;g.a.nop_pad_at(p+5,nres-5,&g.optimizer);g.a.patch_here(p+1)
    g.a.restore_pos = 0; reserve_stack(&g.a, sub); g.a.jmp_pos(p + 5)
- elif sub <= 127 { g.a.code[p] = 0x48; g.a.code[p + 1] = 0x83; g.a.code[p + 2] = 0xec; g.a.code[p + 3] = sub as byte; g.a.nop_pad_at(p + 4, nres - 4) }
- else { g.a.code[p] = 0x48; g.a.code[p + 1] = 0x81; g.a.code[p + 2] = 0xec; g.a.put32_at(p + 3, sub); if nres > 7: g.a.nop_pad_at(p + 7, nres - 7) }
+ elif sub<=127:
+  g.a.code[p]=0x48;g.a.code[p+1]=0x83
+  g.a.code[p+2]=0xec;g.a.code[p+3]=sub as byte
+  g.a.nop_pad_at(p+4,nres-4,&g.optimizer)
+ else:
+  g.a.code[p]=0x48;g.a.code[p+1]=0x81
+  g.a.code[p+2]=0xec;g.a.put32_at(p+3,sub,&g.optimizer)
+  if nres>7: g.a.nop_pad_at(p+7,nres-7,&g.optimizer)
 
 begin_frame_pub(g *XGen) uint uses alloc: _begin_frame(g)
 pkg patch_frame_pub(g *XGen, p uint) uses alloc: _patch_frame(g, p)
@@ -457,7 +464,7 @@ _emit_fn(g *XGen, fid uint):
   if tco_k != 0 { if g.tco_acc_reg != 0: g.a.mov_ri64(g.tco_acc_reg, 0); g.tco_pos = g.a.pos() }
   x64_stmt.emit_fn_body(g, fid)
   if g.frameless:
-   if g.tmax == 0 && _frameless_fixes_ok(&g.a, sf) { x64_icf.opt_fn(&g.a, 0); return }
+   if g.tmax==0&&_frameless_fixes_ok(&g.a,sf) {x64_icf.opt_fn(&g.a,0,&g.optimizer);return}
    g.a.in_fn = false; g.a.code.len = sw; g.a.fixes.len = sf; g.a.overflow = sov; g.a.last_patch = slp; g.frameless = false
    g.tcur = save_sz; g.tmax = save_sz; g.tpin = save_sz; g.clean.clear(); g.loops.clear(); g.brks.clear(); g.cnts.clear(); g.brs.clear(); g.ret_jmps.clear()
   else { _finish_epilog(g); _patch_frame(g, fp_p); return }
@@ -474,3 +481,7 @@ push_imp(g *XGen, lid uint, init bool) uses alloc:
  fl = if ld.kind == drop_plan.DROP_FLAG && ld.flag_lid != ast.NO: ld.flag_lid + 1 else: 0
  if fl != 0: set_drop_flag(g, ld.flag_lid, if init: 1 else: 0)
  g.clean.push(Cleanup{is_use=true is_ptr=false s=0 n=0 lid=lid cfid=ld.cfid flag_lid=fl})
+
+pkg gen_cached_linux(sm *Sema,entry uint,unchecked bool,memo mod_cache_x64_opt.Memo) XGen:
+ g=_init_gen(sm,true,false,false,unchecked);g.compact=true;g.optimizer=memo
+ _emit_reach_fns(&g,entry,false);g

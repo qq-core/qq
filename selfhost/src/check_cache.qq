@@ -131,10 +131,23 @@ _image(h *crypto.Sha256,path str,compiler bool,small bool=false) bool uses io:
   total+=n
  total==st.size
 
+// Interpreted compiler source sees the host executable and its own argument list.
+_running_cli() bool uses io:
+ if os.argc()<2: return false
+ a,b=(os.argv(0),os.argv(1))
+ if a.len>4094||b.len>4094-a.len: return false
+ use file=fs.open("/proc/self/cmdline") !_: return false
+ head byte[4096]
+ n=a.len+b.len+2
+ file.read_exact(head[..n]) !_: return false
+ head[a.len]==0&&head[n-1]==0&&head[..a.len] as str==a&&head[a.len+1..n-1] as str==b
+
 // A replacement at argv(0) may be a different executable from the running image.
 _compiler(sp *Pool,h *crypto.Sha256,small bool=false,require_running bool=false) bool uses io alloc mem:
  exe="/proc/self/exe"
- if fs.is_symlink(exe): return _image(h,exe,true,small)
+ if fs.is_symlink(exe):
+  if require_running&&!_running_cli(): return false
+  return _image(h,exe,true,small)
  if require_running: return false
  _image(h,source_path.resolve_exe(sp,os.argv(0)),true,small)
 

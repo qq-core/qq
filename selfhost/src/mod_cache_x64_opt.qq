@@ -1,0 +1,176 @@
+/// Reuse local x86-64 optimization after emitting the current instructions.
+/// The native linker always receives the current relocation operands.
+import pool.*
+import x64_asm.*
+import std/bytes
+
+_MAX_BANK=64<<20
+_MAX_BODY=2<<20
+_MAX_ROWS=262144
+_HEAD=12
+_KIND="x64opt"
+
+pkg struct Memo:
+ enabled,dirty bool
+ bank,shape bytes.Writer
+ index map.U64Map
+ moves Vec<word>
+ rows uint
+
+pkg Memo.close() uses alloc:
+ index.close()
+ bank.close()
+ shape.close()
+ moves.close()
+
+_index(data str,index *map.U64Map) ?uint uses alloc:
+ r=bytes.reader(data)
+ rows=0
+ while r.remaining()>0:
+  if rows==_MAX_ROWS: return none
+  pos=r.pos
+  short_key=r.u64_le() !_: return none
+  _=r.take_str(24) !_: return none
+  n=r.u32_le() !_: return none
+  if n<=_HEAD: return none
+  _=r.take_str(n) !_: return none
+  index.set(short_key,pos)
+  rows++
+ rows
+
+pkg empty() Memo: Memo{index=map.u64_new_fast()}
+
+pkg open(sp *Pool,key str,directory const *check_cache.Entry) Memo uses io alloc mem:
+ m=empty()
+ if key.len!=64||directory.name.len==0: return m
+ m.enabled=true
+ use old=mod_cache_io.read(sp,key,_KIND,_MAX_BANK,directory)
+ if n=_index(old.as_str(),&m.index):
+  m.bank=bytes.Writer{buf=old.take()}
+  m.rows=n
+ else:
+  m.index.clear()
+ m
+
+pkg publish(sp *Pool,key str,directory const *check_cache.Entry,m const *Memo) uses io alloc mem:
+ if m.dirty: mod_cache_io.write(sp,key,_KIND,m.bank.as_str(),directory)
+
+// The current byte stream, instruction descriptors and ordered relocation
+// locations determine the optimizer's behavior. Relocation values stay live.
+pkg Memo.request(a const *Asm,pro_keep uint) ?byte[32] uses alloc:
+ if !enabled||!a.in_fn||a.overflow||a.symbols||a.fn_sf>a.fixes.len: return none
+ start=a.fn_p
+ stop=a.code.len
+ if start>=stop||stop>0xffffffff||stop-start>_MAX_BODY: return none
+ if a.fn_nres>stop-start||pro_keep>a.fn_nres: return none
+ if a.ins.len>_MAX_BODY||a.fixes.len-a.fn_sf>_MAX_BODY: return none
+ if a.restore_pos!=0&&(a.restore_pos<start||a.restore_pos>=stop): return none
+ shape.clear()
+ shape.u32_le(a.fn_nres)
+ shape.u32_le(pro_keep)
+ // Offset zero is also the sentinel for an absent frame restore.
+ shape.u32_le(((start==0) as uint)<<1|(a.fn_raw_rbp as uint))
+ shape.u32_le(if a.restore_pos==0: 0 else: a.restore_pos-start+1)
+ shape.u32_le(a.ins.len)
+ shape.u32_le(a.fixes.len-a.fn_sf)
+ for i..a.ins.len:
+  v=&a.ins[i]
+  off=v.off as uint
+  if off<start||off>stop||(v.len as uint)>stop-off: return none
+  shape.u32_le(off-start)
+  shape.u32_le(v.len as uint)
+  shape.u32_le((v.kind as uint)|((v.r1 as uint)<<8)|((v.r2 as uint)<<16)|((v.sz as uint)<<24))
+  shape.u32_le(v.mod as uint)
+  shape.u64_le(v.aux as uint)
+ for i in a.fn_sf..a.fixes.len:
+  v=&a.fixes[i]
+  if !_rel32(v.kind)||v.off<start||v.off>stop||stop-v.off<4: return none
+  shape.u32_le(v.off-start)
+  shape.u64_le(v.kind)
+ h=crypto.sha256_init()
+ h.update_str(shape.as_str())
+ h.update_str(a.code.as_str()[start..stop])
+ h.finish_bytes()
+
+_rel32(kind uint) bool:
+ kind in FX_FN,FX_RT,FX_TRAP,FX_RO,FX_GLOB,FX_FNADDR,x64_ext_call.FX_ELF_EXT
+
+pkg Memo.replay(a *Asm,request str) bool uses alloc:
+ if request.len!=32||a.fn_sf>a.fixes.len||a.fn_p>0xffffffff: return false
+ pos=index.get(bytes.read_u64_le(request,0)) else return false
+ r=bytes.reader(bank.as_str()[pos..])
+ if (r.take_str(32) !_: return false)!=request: return false
+ length=r.u32_le() !_: return false
+ row=r.take_str(length) !_: return false
+ r=bytes.reader(row)
+ n=r.u32_le() !_: return false
+ end=r.u32_le() !_: return false
+ nr=r.u32_le() !_: return false
+ count=a.fixes.len-a.fn_sf
+ if n==0||n>_MAX_BODY||n>0xffffffff-a.fn_p||end>n||nr>count: return false
+ text=r.take_str(n) !_: return false
+ fixes=r.take_str(nr*8) !_: return false
+ if r.remaining()!=0: return false
+ last=0
+ for i..nr:
+  source=bytes.read_u32_le(fixes,i*8)
+  off=bytes.read_u32_le(fixes,i*8+4)
+  if source<last||source>=count||off>n: return false
+  if n-off<4||!_rel32(a.fixes[a.fn_sf+source].kind): return false
+  last=source+1
+ // Source indices increase, so writing a kept fix cannot overwrite a
+ // later operand before it is read.
+ for i..nr:
+  source=bytes.read_u32_le(fixes,i*8)
+  v=a.fixes[a.fn_sf+source]
+  v.off=a.fn_p+bytes.read_u32_le(fixes,i*8+4)
+  a.fixes[a.fn_sf+i]=v
+ a.fixes.truncate(a.fn_sf+nr)
+ a.code.truncate(a.fn_p)
+ a.code.push(text)
+ a.last_patch=0xffffffffffffffff
+ a.restore_pos=if end==0: 0 else: a.fn_p+end-1
+ a.in_fn=false
+ true
+
+pkg Memo.save(a const *Asm,request str) uses alloc:
+ text=a.code.as_str()[a.fn_p..]
+ if text.len==0||text.len>_MAX_BODY||moves.len!=2*(a.fixes.len-a.fn_sf): return
+ if a.restore_pos!=0&&(a.restore_pos<a.fn_p||a.restore_pos>=a.code.len): return
+ n=_HEAD+text.len+4*moves.len
+ if n+36>_MAX_BANK-bank.len()||rows==_MAX_ROWS: return
+ index.set(bytes.read_u64_le(request,0),bank.len())
+ bank.str(request)
+ bank.u32_le(n)
+ bank.u32_le(text.len)
+ bank.u32_le(if a.restore_pos==0: 0 else: a.restore_pos-a.fn_p+1)
+ bank.u32_le(moves.len/2)
+ bank.str(text)
+ for i..moves.len: bank.u32_le(moves[i] as uint)
+ rows++
+ dirty=true
+
+_key(sp *Pool,sm const *tys.Sema,entry uint,unchecked bool) str uses io alloc mem:
+ if entry>=sm.fns.len||sm.fns[entry].file>=sm.ctx.files.len: return ""
+ image=mod_cache_io.compiler(sp)
+ if image.len==0: return ""
+ h=crypto.sha256_init()
+ mod_cache_io.field(&h,"qq-x64-linux-release-local-opt-v1")
+ mod_cache_io.field(&h,image)
+ mod_cache_io.field(&h,sm.ctx.files[sm.fns[entry].file].path)
+ mod_cache_io.num(&h,unchecked as uint)
+ mod_cache_io.digest(sp,&h)
+
+pkg emit(sm *tys.Sema,entry uint,unchecked bool,opts trap_table.Options,
+ libs const []str) x64_gen.X64Out uses io alloc mem:
+ if opts.symbols()||!opts.compact(true)||opts.record!=0:
+  return x64_gen.emit_linux_ex(sm,entry,true,false,unchecked,opts,libs=libs)
+ use sp=pool_new()
+ key=_key(&sp,sm,entry,unchecked)
+ if key.len==0: return x64_gen.emit_linux_ex(sm,entry,true,false,unchecked,opts,libs=libs)
+ use directory=check_cache.directory(&sp)
+ use g=x64_gen.gen_cached_linux(sm,entry,unchecked,open(&sp,key,&directory))
+ if g.err.len>0: return x64_gen.X64Out{ok=false err=g.err data=str.buf_new()}
+ use out=x64_linux_link.finish(&g,entry,false,libs,opts)
+ if out.ok: publish(&sp,key,&directory,&g.optimizer)
+ x64_gen.X64Out{ok=out.ok err=out.err data=out.data.take()}

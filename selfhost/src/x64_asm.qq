@@ -96,7 +96,7 @@ Asm.nop() uses alloc:
  u8(0x90); rec_end = code.len
 Asm.align_nop(al uint) uses alloc:
  while al > 1 && (code.len % al) != 0: u8(0x90)
-Asm.nop_pad_at(off, n uint) uses alloc:
+Asm.nop_pad_at(off,n uint,memo ?*mod_cache_x64_opt.Memo=none) uses alloc:
  p = off; r = n
  while r > 0:
   if r >= 7 { code[p] = 0x0f; code[p + 1] = 0x1f; code[p + 2] = 0x80; _put32(p + 3, 0); p += 7; r -= 7 }
@@ -104,8 +104,7 @@ Asm.nop_pad_at(off, n uint) uses alloc:
   elif r >= 3 { code[p] = 0x0f; code[p + 1] = 0x1f; code[p + 2] = (if r == 4: 0x40 else: 0) as byte; if r == 4 { code[p + 3] = 0 }; r = 0 }
   elif r == 2 { code[p] = 0x66; code[p + 1] = 0x90; r = 0 }
   else { code[p] = 0x90; r = 0 }
- if in_fn && off >= fn_p && off <= fn_p + fn_nres && off + n == fn_p + fn_nres: x64_icf.opt_fn(self, off - fn_p)
-
+ if in_fn&&off>=fn_p&&off<=fn_p+fn_nres&&off+n==fn_p+fn_nres: x64_icf.opt_fn(self,off-fn_p,memo)
 // --- Moves & addressing ---
 Asm.mov_rr(dst, src uint) uses alloc:
  if dst != src { s = code.len; _rex(true, src, 0, dst, false); u8(0x89); _modrm(3, src, dst); _rec(s, XI_MOV_RR, dst as byte, src as byte, 8, 0) }
@@ -320,9 +319,9 @@ Asm._put32(off, v uint):
  code[off] = (v & 0xff) as byte; code[off + 1] = ((v >> 8) & 0xff) as byte
  code[off + 2] = ((v >> 16) & 0xff) as byte; code[off + 3] = ((v >> 24) & 0xff) as byte
 
-Asm.put32_at(off, v uint) uses alloc:
+Asm.put32_at(off,v uint,memo ?*mod_cache_x64_opt.Memo=none) uses alloc:
  _put32(off, v)
- if in_fn && fn_nres == 7 && off == fn_p + 3: x64_icf.opt_fn(self, 7)
+ if in_fn&&fn_nres==7&&off==fn_p+3: x64_icf.opt_fn(self,7,memo)
 
 Asm.patch_rel32(off, target uint) bool:
  diff = (target as int) - ((off + 4) as int)

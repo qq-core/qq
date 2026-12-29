@@ -57,8 +57,9 @@ class Build:
             require(trap in fresh[2][2], fresh[2])
         return cached
 
-    def records(self, pin=False):
-        paths = sorted(p for p in self.cache.rglob("*") if p.suffix in (".graph", ".qmi"))
+    def records(self, pin=False, *, cache=None):
+        directory = self.cache if cache is None else cache
+        paths = sorted(p for p in directory.rglob("*") if p.suffix in (".graph", ".qmi"))
         if pin:
             for p in paths:
                 os.utime(p, ns=(0, 0))
@@ -264,7 +265,7 @@ hold(a,b A,c,d B) bool:
         self.settings["QQ_CACHE_DIR"] = str(second)
         self.compare(exit_code=1)
         require({p.relative_to(self.cache): data for p, data in original.items()} == {
-            p.relative_to(second): p.read_bytes() for p in second.rglob("*") if p.is_file()
+            p.relative_to(second): p.read_bytes() for p in self.records(cache=second)
         }, "cold checked records were not deterministic")
 
     def image_and_flags(self):
