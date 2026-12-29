@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Keep incomplete runs, unchecked artifacts and host substitutions out of the pass count."""
 import argparse
+from functools import partial
 import hashlib
 import json
 import os
@@ -28,8 +29,8 @@ def reports(work):
             proof["backend_verified"] = True
         return json.dumps(proof | data).encode()
 
-    def submit(rc, data, stderr=b""):
-        response = CompletedProcess([], rc, payload(data), stderr)
+    def submit(rc, data, stderr=b"", *, built=True):
+        response = CompletedProcess([], rc, payload(data, built=built), stderr)
         with patch.object(tracker.subprocess, "run", return_value=response):
             tracker.run_tests(report, "riscv64-linux", "tests", [source], {})
 
@@ -37,15 +38,15 @@ def reports(work):
     submit(0, dict(total=2, passed=2, failed=0, cases=[one, one]))
     submit(0, dict(total=1, passed=1, failed=0, cases=[one]))
     submit(0, dict(total=2, passed=1, failed=0, skipped=1, cases=[one, dict(two, skipped=True)]))
-    submit(1, dict(total=2, passed=2, failed=0, cases=[one, dict(two, ok=True)]))
     valid = dict(total=2, passed=2, failed=0, cases=[one, dict(two, ok=True)])
+    submit(1, valid)
     submit(0, valid, b"error[verify-output]: missing return")
     submit(0, dict(valid, target="x86_64-linux"))
     submit(0, dict(valid, backend_verified=False))
     submit(0, dict(valid, release=False))
     for offset in (4, 28):
-        detail = f"error[verify-output]: invalid store at offset 0x{offset:x}"
-        submit(1, dict(total=2, passed=1, failed=1, cases=[one, dict(two, detail=detail)]))
+        submit(1, dict(total=1, passed=0, failed=1, cases=[dict(two, name="<compile>")]),
+               f"error[verify-output]: invalid store at offset 0x{offset:x}".encode(), built=False)
     blocked = dict(total=2, passed=0, failed=2, cases=[dict(one, ok=False), two])
     failures = {
         "riscv64-linux": b"backend does not support extern calls",
@@ -65,13 +66,11 @@ def reports(work):
             tracker.run_tests(report, target, "tests", [source], {})
     result = report.result()
     if result["clusters"] != {
-        "extern": 2, "shared driver/extern": 2,
-        "missing loader": 1, "shared driver/missing loader": 1,
-        "invalid test report": 12,
-        "incomplete test report": 1, "skipped": 1, "verify-output/invalid store": 2,
+        "extern": 2, "shared driver/extern": 2, "missing loader": 1, "shared driver/missing loader": 1,
+        "invalid test report": 12, "incomplete test report": 1, "skipped": 1, "verify-output/invalid store": 4,
     }:
         raise AssertionError(result)
-    if result["counts"]["riscv64-linux/tests"] != {"passed": 6, "total": 24}:
+    if result["counts"]["riscv64-linux/tests"] != {"passed": 4, "total": 24}:
         raise AssertionError(result)
     if [g["name"] for g in result["gaps"] if g["cluster"] == "incomplete test report"] != [path + " / two"]:
         raise AssertionError
@@ -290,7 +289,7 @@ def wine_cleanup(work):
     args = argparse.Namespace(bin=Path(sys.executable), wine=Path(sys.executable),
                               std=work, target=[target], dev=False, suite=["tests"], filter=[])
 
-    def finished(args, report):
+    def finished(args, report, sources):
         if report.drive != work / "drive_c":
             raise AssertionError
         report.record(target, "tests", "already ran")
@@ -317,7 +316,7 @@ def source_change(work):
     args = argparse.Namespace(bin=Path(sys.executable), wine=None, std=work / "std", dev=False,
                               target=["x86_64-linux"], suite=["tests"], filter=[])
 
-    def change(args, report):
+    def change(args, report, sources):
         path.write_text('test "after": assert(true)\n', encoding="utf-8")
 
     with patch.object(tracker, "ROOT", work), patch.object(tracker, "sweep", change), \
@@ -390,22 +389,30 @@ def smoke(qq, work):
     if report.result()["clusters"] != {"trap/0x01": 1, "trap/0x05": 1, "trap/0x10": 1}:
         raise AssertionError(report.result())
 
-    for gap in report.gaps:
-        if gap["detail"].count("qq trap") != 1:
-            raise AssertionError(gap)
+    if any(gap["detail"].count("qq trap") != 1 for gap in report.gaps):
+        raise AssertionError(report.gaps)
     source.write_text('test "quoted":\n puts("error[verify-output]: bad branch")\n puts("' + "z" * 860 +
-                      '")\n puts("timeout")\n assert(false)\n', encoding="utf-8")
+                      '")\n puts("timeout")\n assert(false)\n'
+                      'test "message":\n eputs("not a qq trap 0x05")\n exit(7)\n'
+                      'test "sample":\n puts("error[verify-output]: sample")\n exit(7)\n', encoding="utf-8")
     noisy = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
     tracker.run_tests(noisy, target, "tests", [source], os.environ)
-    if noisy.result()["clusters"] != {"trap/0x01": 1} or "qq trap 0x01" not in noisy.gaps[0]["detail"]:
+    expected = {"trap/0x01": 1, "test failure": 2}
+    if noisy.result()["clusters"] != expected or "qq trap 0x01" not in noisy.gaps[0]["detail"]:
         raise AssertionError(noisy.result())
 
-    # The matrix combines stdout and stderr in its human-readable detail.
-    # The status still identifies both an unexpected trap and a wrong trap.
+    # Quoted diagnostics and a non-trap exit must not outrank the real runtime trap.
     loud = 'main() uses io:\n puts("error[verify-output]: sample")\n puts("timeout")\n'
     code = loud + ' eputs("qq trap 0x05")\n assert(false)\n'
     missing = loud + ' puts("qq trap 0x05")\n'
     wrong_exit = loud + ' eputs("qq trap 0x05")\n exit(7)\n'
+    oracle = partial(tracker.direct_programs.exercise, source, target)
+    programs = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
+    for text in (code, missing, wrong_exit):
+        source.write_text(text, encoding="utf-8")
+        tracker.run_binary(programs, target, "program", str(source), oracle, os.environ)
+    if programs.result()["clusters"] != {"trap/0x01": 1, "output/entry": 2}:
+        raise AssertionError(programs.result())
     matrix = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
     cases = [tracker.matrix.Case("unexpected", "runtime", "run", "pass", code),
              tracker.matrix.Case("wrong", "runtime", "run", "trap:0x05", code),

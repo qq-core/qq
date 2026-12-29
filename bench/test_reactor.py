@@ -10,6 +10,7 @@ import signal
 import subprocess
 import tempfile
 
+from direct_host import require_output
 from direct_linux import ROOT, TARGETS, programs, started
 
 SIGNALS = (
@@ -33,8 +34,7 @@ def interrupt(command, signum):
         proc.send_signal(signum)
         stdout, stderr = proc.communicate(timeout=5)
         expected_stdout = f"{signum}\n".encode()
-        if (proc.returncode, stdout, stderr) != (0, expected_stdout, b""):
-            raise AssertionError((proc.args, proc.returncode, stdout, stderr))
+        require_output(proc.args, proc.returncode, stdout, stderr, expected_stdout)
 
 
 def exercise(command, case):

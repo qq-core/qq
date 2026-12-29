@@ -13,7 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from direct_host import require_output
+from direct_host import OutputMismatch, require_output
 from direct_linux import programs, started
 
 ACCEPT_TERMINAL = "signal_accept_terminal_linux"
@@ -43,7 +43,7 @@ def check_accept_terminal(command):
 
 def connect_elapsed(mode, status, out, err, wall_ms):
     if status or err or not re.fullmatch(rb"(?:0|[1-9][0-9]{0,19})\n", out):
-        raise RuntimeError(f"{mode}: exit {status}, stdout {out[:80]!r}, stderr {err[:80]!r}")
+        raise OutputMismatch(mode, status, out, err)
     ms = int(out)
     if not 250 <= ms <= wall_ms:
         raise RuntimeError(f"{mode}: connect reported {ms} ms, budget 250 ms, process ran {wall_ms} ms")
@@ -100,8 +100,7 @@ def check_sleep(command):
         out, err = proc.communicate(timeout=5)
         elapsed = time.monotonic() - start
         if out or err or (proc.returncode == 0 and elapsed < 0.25):
-            raise RuntimeError(f"sleep took {elapsed:.3f}s, exit {proc.returncode}, stdout {out[:80]!r}, "
-                               f"stderr {err[:80]!r}")
+            raise OutputMismatch(f"sleep took {elapsed:.3f}s", proc.returncode, out, err)
         return proc.returncode
 
 
@@ -115,8 +114,7 @@ def interrupt(command, *, marker=b"READY\n", ready_fd=True, expect_zero=False):
             proc.wait(timeout=5)
             out, err = proc.communicate(timeout=1)
             expected = 0 if expect_zero else signum
-            if (proc.returncode, out, err) != (expected, b"", b""):
-                raise RuntimeError(f"{signum.name} exit {proc.returncode}, stdout {out[:120]!r}, stderr {err[:120]!r}")
+            require_output(signum.name, proc.returncode, out, err, expected_status=expected)
 
 
 def check(commands) -> int:

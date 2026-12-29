@@ -16,6 +16,8 @@ import sys
 import tempfile
 import time
 
+from direct_host import OutputMismatch
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tests" / "qq" / "net_udp_cancel_linux.qq"
 MODES = ("cancel", "deadline")
@@ -116,7 +118,7 @@ def exercise_program(command, folder):
                 log.seek(max(0, err.stat().st_size - 4000))
                 detail = log.read(4000)
             if not sent or child.returncode or line != marker[0] or detail:
-                raise AssertionError(f"UDP {mode} exit {child.returncode}\n{line!r}\n{detail!r}")
+                raise OutputMismatch(f"UDP {mode}", child.returncode, line, detail)
 
 
 def exercise(command, modes=MODES, *, check_budget=True):

@@ -11,7 +11,7 @@ import struct
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import OutputMismatch, direct_runner
 from direct_linux import TARGETS, fixture_receipt, programs
 from emu_smoke import HAS_UNICORN, run_raw_rv32_kernel
 
@@ -145,7 +145,7 @@ def check_scales(binary):
 def output(command):
     result = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=60)
     if result.returncode or result.stderr:
-        raise AssertionError((command, result.returncode, result.stderr))
+        raise OutputMismatch(command, result.returncode, result.stdout, result.stderr)
     return result.stdout
 
 

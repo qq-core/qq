@@ -329,7 +329,7 @@ def exercise_link_count(prefix, folder, mode, settings=None):
         intact = (before.st_mode == after.st_mode and before.st_mtime_ns == after.st_mtime_ns
                   and witness.read() == data)
     if run["timed_out"]:
-        raise RuntimeError(f"{mode} link count timed out")
+        raise TimeoutError(f"{mode} link count timed out")
     require_output(f"{mode} link count", run["code"], run["stdout"], run["stderr"], mode + "\n")
     if mode == "linked":
         valid = (after.st_nlink == 0 and not alias.exists()

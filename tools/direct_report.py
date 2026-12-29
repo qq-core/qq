@@ -1,8 +1,32 @@
 """Validate direct test reports and keep ranked failures separate from blocked runs."""
 from collections import Counter
 import json
+from pathlib import Path
+import re
+import subprocess
 
-from direct_host import unique_fields
+from direct_host import OutputMismatch, unique_fields
+
+LOADER = re.compile(r"qemu-[\w-]+: Could not open '/[^'\n]*/ld[^'/\n]*': No such file or directory")
+FINAL_TRAP = re.compile(r"(?:^|\n)qq trap (0x[0-9a-fA-F]{2})(?: \([^\n)]*\)(?: at [^\n]*)?)?\s*\Z")
+
+
+def runtime_diagnostic(stderr, default, *, status=None):
+    # Verified test drivers report a failed case without its individual exit code.
+    if LOADER.fullmatch(stderr.strip()):
+        return "missing loader"
+    if status in (None, 1) and (trap := FINAL_TRAP.search(stderr)):
+        return "trap/" + trap[1]
+    return default
+
+
+def runtime_failure(error, source):
+    if isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
+        return "timeout"
+    default = "output/" + Path(source).stem
+    if isinstance(error, OutputMismatch) and error.status:
+        return runtime_diagnostic(error.stderr, default, status=error.status)
+    return default
 
 
 def excerpt(text, half=400):

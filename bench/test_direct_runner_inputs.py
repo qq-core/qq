@@ -3,6 +3,7 @@
 
 from argparse import ArgumentParser, Namespace
 import json
+import ntpath
 import os
 from pathlib import Path
 from subprocess import CompletedProcess, run
@@ -11,7 +12,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools import direct_burndown as tracker
+from tools import direct_burndown as tracker, direct_discovery
 
 
 def native_target():
@@ -112,6 +113,40 @@ def signal_inputs(root, qq):
         raise AssertionError(out)
 
 
+def failed_children(root):
+    def failed_child(name, code, cluster):
+        command = [sys.executable, "-c", code]
+        try:
+            if name == "http":
+                file, oracle = tracker.for_target(name, "x86_64-linux")
+                path = Path("bench/apps/http") / file
+                oracle(command, root)
+            else:
+                path = Path(f"tests/qq/{name}.qq")
+                tracker.direct_programs.exercise(path, "x86_64-linux", command, root)
+        except (RuntimeError, TimeoutError) as error:
+            if tracker.runtime_failure(error, path) != cluster:
+                raise AssertionError((cluster, error)) from error
+            if cluster.startswith("trap/") and "qq trap 0x05" not in str(error):
+                raise AssertionError("lost the final trap") from error
+        else:
+            raise AssertionError(f"accepted a failed {name} child")
+
+    # Preserve the real exit and the end of stderr on both sides of the readiness handshake.
+    trap = ('import signal, sys\n'
+            'def fail(*args):\n'
+            '    print("x" * 200 + "\\nqq trap 0x05", file=sys.stderr)\n'
+            '    sys.exit(1)\n')
+    for name in ("signal_linux", "http"):
+        failed_child(name, trap + "fail()", "trap/0x05")
+    ready = 'signal.signal(signal.SIGINT, fail)\nprint("READY", flush=True)\nsignal.pause()'
+    failed_child("signal_linux", trap + ready, "trap/0x05")
+    with patch("direct_linux.select.select", return_value=([], [], [])):
+        failed_child("signal_linux", "import time\ntime.sleep(10)", "timeout")
+    with patch("test_fs_exec_modes.command", return_value={"timed_out": True}):
+        failed_child("fs_link_count", "", "timeout")
+
+
 def entry_inputs(root, qq):
     target = native_target()
     fixtures = root / "tests" / "qq"
@@ -163,7 +198,7 @@ def reject_edit(root, name, switch=None):
     args = Namespace(bin=Path(sys.executable), wine=None, std=root / "std", dev=False,
                      target=["x86_64-linux"], suite=["tests"], filter=[])
 
-    def change(_args, _report):
+    def change(_args, _report, _sources):
         if switch:
             path.unlink()
             path.symlink_to(switch[1], target_is_directory=True)
@@ -191,12 +226,103 @@ def compiler_inputs(root):
     report = tracker.Report("qq", root / "std", {target: None})
     args = Namespace(std=report.sdk, suite=["compiler-tests"], filter=[])
     with patch.object(tracker, "ROOT", root):
-        tracker.sweep(args, report)
+        sources = {}
+        tracker.inventory(root, report.sdk, sources=sources)
+        tracker.sweep(args, report, sources)
     cases = report.blocked.get(target + "/compiler-tests", [])
     if report.result()["clusters"] != {"missing runner": 1}:
         raise AssertionError(report.result())
     if [case["name"] for case in cases] != ['selfhost/case.qq / title "# and "quotes"\nraw\\n']:
         raise AssertionError(report.result())
+
+    denied = src / "nested"
+    denied.mkdir()
+    hidden = denied / "hidden.QQ"
+    hidden.write_bytes(b'test "hidden": assert(false)\n')
+    scan = os.scandir
+
+    def checked_scan(path):
+        if Path(path) == denied:
+            raise PermissionError(13, "cannot scan", str(path))
+        return scan(path)
+
+    with patch.object(os, "scandir", checked_scan):
+        try:
+            tracker.inventory(root, report.sdk)
+        except PermissionError as error:
+            if Path(error.filename) != denied:
+                raise
+        else:
+            raise AssertionError("accepted a partial source inventory")
+    # A Windows import can resolve to this file even though directory tests skip its suffix.
+    with patch.object(direct_discovery, "normcase", ntpath.normcase):
+        before = tracker.inventory(root, report.sdk, sources=sources)
+        hidden.write_bytes(b"")
+        if hidden in sources["selfhost"] or tracker.inventory(root, report.sdk) == before:
+            raise AssertionError("selected a mixed-case test or missed its edit")
+
+
+def ordinary_sources(root):
+    # Directory discovery ignores links and special files, including a pipe named as source.
+    tests = root / "tests"
+    tests.mkdir(exist_ok=True)
+    ordinary = tests / "ordinary.qq"
+    ordinary.touch()
+    alias, pipe = tests / os.fsdecode(b"alias-\xff.qq"), tests / "pipe.qq"
+    alias.symlink_to(ordinary.name)
+    os.mkfifo(pipe)
+    read = Path.read_bytes
+    sources = {}
+
+    def regular_read(path):
+        if path in (alias, pipe):
+            raise AssertionError(f"opened a non-regular source: {path}")
+        return read(path)
+
+    with patch.object(Path, "read_bytes", regular_read):
+        before = tracker.inventory(root, root / "std", sources=sources)
+        alias.unlink()
+        alias.symlink_to(alias.name)
+        if sources["tests"] != [ordinary] or tracker.inventory(root, root / "std") == before:
+            raise AssertionError("incorrect source selection or missed link retarget")
+        moved = root / "elsewhere"
+        tests.rename(moved)
+        tests.symlink_to(moved, target_is_directory=True)
+        sources.clear()
+        tracker.inventory(root, root / "std", sources=sources)
+        if sources.get("tests"):
+            raise AssertionError("followed a linked test directory")
+
+
+def ambiguous_titles(root, qq):
+    source = root / "tests/names.qq"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b'test "\\xff": assert(false)\ntest "\xc3\xbf": assert(true)\n')
+    target = native_target()
+    # Before verification neither case ran. Preserve the shared failure without replaying either title.
+    row = dict(file="tests/names.qq", name="\xff", ok=False)
+    data = dict(total=2, passed=0, failed=2, cases=[row] * 2, target=target, release=True, verified_drivers=0)
+    error = CompletedProcess([], 1, json.dumps(data).encode(), b"error[verify-output]: invalid store")
+    report = tracker.Report("qq", root / "std", {target: ()})
+    with patch.object(tracker, "ROOT", root), patch.object(tracker.subprocess, "run", return_value=error) as driver:
+        tracker.run_tests(report, target, "tests", [source], {})
+    if driver.call_count != 1 or report.result()["clusters"] != {"shared driver/verify-output/invalid store": 2}:
+        raise AssertionError(report.result())
+    if not qq:
+        return
+    args = Namespace(bin=qq.resolve(), wine=None, std=tracker.ROOT / "std", dev=False,
+                     target=[target], suite=["tests"], filter=[])
+    previous = Path.cwd()
+    os.chdir(root)
+    try:
+        with patch.object(tracker, "ROOT", root):
+            result = tracker.analyze(args)
+    finally:
+        os.chdir(previous)
+    if (result["counts"] != {target + "/tests": {"total": 2, "passed": 1}}
+            or result["clusters"] != {"ambiguous test output": 1}
+            or "In isolation:" in result["gaps"][0]["detail"]):
+        raise AssertionError(result)
 
 
 def main():
@@ -206,8 +332,11 @@ def main():
     with TemporaryDirectory() as tmp:
         entry_inputs(Path(tmp), args.qq)
         signal_inputs(Path(tmp), args.qq)
+        if sys.platform == "linux":
+            failed_children(Path(tmp))
         platform_inputs(args.qq)
         compiler_inputs(Path(tmp))
+        ambiguous_titles(Path(tmp) / "same names", args.qq)
         for name in ("bench/test_reactor.py", "bench/stdlib_cases/fs_path_time.py",
                      "tools/direct_programs.py", "qq.toml", "src/helper.qq", "tests/qq.lock"):
             reject_edit(Path(tmp), name)
@@ -215,6 +344,9 @@ def main():
         reject_edit(nested, "tests/app/qq.toml")
         reject_edit(nested, "sibling/src/lib.qq")
         if os.name == "posix":
+            ordinary = Path(tmp) / "regular"
+            ordinary.mkdir()
+            ordinary_sources(ordinary)
             reject_edit(nested, "tests/app/active", ("first", "second"))
     print("PASS direct compiler test selection and runner input checks")
 

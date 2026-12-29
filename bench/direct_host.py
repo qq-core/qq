@@ -100,9 +100,27 @@ def verified_artifact(raw: str | bytes, binary: Path, target: str, release: bool
         raise ValueError("receipt does not match the requested build or artifact")
 
 
-def require_output(name, status, stdout, stderr, expected=b""):
-    if status != 0 or stdout != expected or stderr:
-        raise RuntimeError(f"{name}: exit {status}, stdout {stdout[:160]!r}, stderr {stderr[:160]!r}")
+class OutputMismatch(RuntimeError):
+    """Keep the complete error stream separate from the abbreviated display message."""
+
+    def __init__(self, name, status, stdout, stderr):
+        shown = repr(stderr) if len(stderr) <= 160 else f"{stderr[:80]!r} ... {stderr[-80:]!r}"
+        super().__init__(f"{name}: exit {status}, stdout {stdout[:160]!r}, stderr {shown}")
+        self.status = status
+        self.stderr = stderr.decode(errors="replace") if isinstance(stderr, bytes) else stderr
+
+
+def require_output(name, status, stdout, stderr, expected=b"", *, expected_status=0):
+    if status != expected_status or stdout != expected or stderr:
+        raise OutputMismatch(name, status, stdout, stderr)
+
+
+def early_status(proc):
+    # A closed pipe can become readable just before the child's status is available.
+    try:
+        return proc.wait(timeout=0.1)
+    except subprocess.TimeoutExpired:
+        return None
 
 
 @contextmanager

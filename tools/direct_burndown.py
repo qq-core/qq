@@ -26,12 +26,12 @@ import safety_matrix as matrix
 if __package__:
     from .direct_apps import APPS, for_target
     from .direct_discovery import declared_tests, has_main, inventory
-    from .direct_report import Report, excerpt, parse_tests
+    from .direct_report import LOADER, Report, excerpt, parse_tests, runtime_diagnostic, runtime_failure
     from . import direct_programs, direct_qemu
 else:
     from direct_apps import APPS, for_target
     from direct_discovery import declared_tests, has_main, inventory
-    from direct_report import Report, excerpt, parse_tests
+    from direct_report import LOADER, Report, excerpt, parse_tests, runtime_diagnostic, runtime_failure
     import direct_programs, direct_qemu
 
 TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux", "aarch64", "x86_64-windows")
@@ -39,7 +39,6 @@ WINDOWS = "x86_64-windows"
 MAIN = "selfhost/src/main.qq"
 SUITES = ("tests", "std", "apps", "safety", "selfhost", "compiler-tests")
 VERIFY = "error[verify-output]:"
-LOADER = re.compile(r"qemu-[\w-]+: Could not open '/[^'\n]*/ld[^'/\n]*': No such file or directory")
 
 
 def classify(error, default):
@@ -66,9 +65,8 @@ def classify(error, default):
 
 
 def case_failure(detail, verified):
-    # A running program's final trap takes precedence over earlier printed examples.
-    last = verified and re.search(r"qq trap (0x[0-9a-fA-F]+)(?: \([^\n)]*\)(?: at [^\n]*)?)?\s*\Z", detail)
-    return "trap/" + last[1] if last else classify(detail, "test failure" if verified else "build")
+    # A verified driver shares stderr with programs that can print example diagnostics.
+    return runtime_diagnostic(detail, "test failure") if verified else classify(detail, "build")
 
 
 def isolate(run_driver, cmd, path, name, cluster, detail, target, release, verified):
@@ -165,8 +163,12 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
                 cluster = case_failure(detail, verified)
                 # A file can contain several distinct traps. Replay when it has no per-case detail.
                 if len(cases) > 1 and not case.get("detail") and stderr:
-                    cluster, detail = isolate(run_driver, cmd, path, case["name"], cluster, detail,
-                                              target, report.release, verified)
+                    # Different byte titles can have the same JSON spelling.
+                    if expected[case["name"]] > 1:
+                        cluster = "ambiguous test output" if verified else "shared driver/" + cluster
+                    else:
+                        cluster, detail = isolate(run_driver, cmd, path, case["name"], cluster, detail,
+                                                  target, report.release, verified)
                 report.record(target, suite, name, cluster, detail)
             else:
                 report.record(target, suite, name)
@@ -235,8 +237,7 @@ def run_binary(report, target, family, source, oracle, child, *, emulated=False)
             report.record(target, "execution", e.name, "missing dependency", str(e))
         except (AssertionError, HTTPException, OSError, KeyError, TypeError, ValueError, RuntimeError,
                 subprocess.SubprocessError, zlib.error) as e:
-            cluster = classify(e, "output/" + Path(source).stem)
-            report.record(target, runs, source, cluster, repr(e))
+            report.record(target, runs, source, runtime_failure(e, source), repr(e))
         else:
             report.record(target, runs, source)
 
@@ -356,24 +357,25 @@ def analyze(args):
     if not targets:
         raise ValueError("no runnable direct target")
     digest = hashlib.sha256(args.bin.read_bytes()).hexdigest()
-    sources = inventory(ROOT, args.std)
+    sources = {}
+    fingerprint = inventory(ROOT, args.std, sources=sources)
     report = Report(args.bin, args.std, targets, release=not args.dev)
     failure = partial(report.record, WINDOWS, "execution", "Wine helper", "wine helper")
     roots = direct_qemu.sysroots(targets, getattr(args, "qemu_sysroot", ()))
     with direct_qemu.drivers(targets, roots) as (report.targets, report.driver_dir):
         with wine_drive(args.wine, failure) if args.wine else nullcontext() as drive:
             report.drive = drive
-            sweep(args, report)
+            sweep(args, report, sources)
     report.targets = targets
     if digest != hashlib.sha256(args.bin.read_bytes()).hexdigest():
         raise ValueError("compiler changed during the run")
-    if sources != inventory(ROOT, args.std):
+    if fingerprint != inventory(ROOT, args.std):
         raise ValueError("source inventory changed during the run")
-    return dict(compiler_sha256=digest, inventory_sha256=sources, qemu_sysroots=roots,
+    return dict(compiler_sha256=digest, inventory_sha256=fingerprint, qemu_sysroots=roots,
                 suites=args.suite or SUITES, filters=args.filter or [], **report.result())
 
 
-def sweep(args, report):
+def sweep(args, report, sources):
     drive = report.drive
     suites = args.suite or SUITES
     child = dict(os.environ, QQ_STD=str(args.std))
@@ -386,17 +388,20 @@ def sweep(args, report):
     def selected(name, path=None):
         return not args.filter or path in files or any(term in name for term in args.filter)
 
+    groups = {}
+    for group, root in (("tests", ROOT / "tests"), ("std", args.std), ("compiler-tests", ROOT / "selfhost")):
+        if group not in suites:
+            continue
+        key = "selfhost" if group == "compiler-tests" else group
+        paths = [p for p in sorted(sources.get(key, ())) if selected(p.relative_to(root).as_posix(), p)]
+        if group == "compiler-tests":
+            paths = [p for p in paths if declared_tests(p)]
+        if not paths and (key not in sources or not args.filter):
+            raise ValueError(f"no sources in {root}")
+        groups[group] = paths
+
     for target in report.targets:
         selfhost = "selfhost" in suites and selected(MAIN, ROOT / MAIN)
-        groups = {}
-        for group, root in (("tests", ROOT / "tests"), ("std", args.std), ("compiler-tests", ROOT / "selfhost")):
-            if group in suites:
-                groups[group] = [p for p in sorted(root.rglob("*.qq"))
-                                 if selected(p.relative_to(root).as_posix(), p)]
-                if group == "compiler-tests":
-                    groups[group] = [p for p in groups[group] if declared_tests(p)]
-                if not groups[group] and not args.filter:
-                    raise ValueError(f"no sources in {root}")
         # The Windows test driver launches PE children through CreateProcess.
         # Keep the verified PE compiler and its working directory on Wine's C: drive.
         hosted = target == WINDOWS and drive and any(groups.values())
@@ -464,7 +469,7 @@ def main():
         parser.error("supply a compiler with --bin and the standard library with --std")
     try:
         result = analyze(args)
-    except ValueError as e:
+    except (OSError, ValueError) as e:
         parser.error(str(e))
     if args.json:
         print(json.dumps(result, indent=2))

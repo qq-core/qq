@@ -6,7 +6,8 @@ import select
 import subprocess
 import time
 
-from direct_host import canonical_target, direct_runner, matches_target, source_facts, unique_fields
+from direct_host import (OutputMismatch, canonical_target, direct_runner, early_status, matches_target,
+                         source_facts, unique_fields)
 from verify_receipts import check_receipt_schema
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,7 +60,7 @@ def wait_ready(pipe, marker=b"READY\n"):
     while len(seen) < len(marker):
         timeout = deadline - time.monotonic()
         if timeout <= 0 or not select.select([pipe], [], [], timeout)[0]:
-            raise RuntimeError(f"readiness timed out with stdout {seen!r}")
+            raise TimeoutError(f"readiness timed out with stdout {seen!r}")
         chunk = pipe.read1(len(marker) - len(seen))
         if not chunk:
             raise RuntimeError(f"stdout closed before READY with {seen!r}")
@@ -71,18 +72,21 @@ def wait_ready(pipe, marker=b"READY\n"):
 @contextmanager
 def started(command, *, marker=b"READY\n", **options):
     with subprocess.Popen(command, stdout=subprocess.PIPE, **options) as proc:
+        def early_exit(reason):
+            out, err = proc.communicate(timeout=1)
+            return OutputMismatch(f"{reason} for {command}", proc.returncode, out, err or b"")
+
         try:
             try:
                 wait_ready(proc.stdout, marker)
+            except TimeoutError as error:
+                raise TimeoutError(f"{error} for {command}") from error
             except RuntimeError as error:
-                try:
-                    status = f"exit {proc.wait(timeout=0.1)}"
-                except subprocess.TimeoutExpired:
-                    status = "process still running"
-                raise RuntimeError(f"{error} ({status}) for {command}") from error
-            status = proc.poll()
-            if status is not None:
-                raise RuntimeError(f"process exited {status} after READY for {command}")
+                if early_status(proc) is None:
+                    raise RuntimeError(f"{error} (process still running) for {command}") from error
+                raise early_exit(error) from error
+            if proc.poll() is not None:
+                raise early_exit("process exited after READY")
             yield proc
         finally:
             if proc.poll() is None:

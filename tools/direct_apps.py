@@ -10,14 +10,14 @@ from apps.gzip.test_cli import decode_single_member
 from apps.hash import fixtures as hashes
 from apps.http.check import contract
 from apps.rg import fixtures as search
-from direct_host import MissingDependency
+from direct_host import MissingDependency, OutputMismatch, early_status
 
 
 def _run(command, folder, *args, status=0, stderr=b"", quiet=False):
     p = subprocess.run([*command, *args], cwd=folder, capture_output=True, timeout=30)
     if (p.returncode, p.stderr) != (status, stderr):
-        raise ValueError(f"{args!r} expected exit {status} and stderr {stderr!r}, "
-                         f"got exit {p.returncode} and stderr {p.stderr[:160]!r}")
+        message = f"{args!r} expected exit {status} and stderr {stderr!r}"
+        raise OutputMismatch(message, p.returncode, p.stdout, p.stderr)
     if (quiet or status) and p.stdout:
         raise ValueError(f"{args!r} unexpected stdout {p.stdout[:160]!r}")
     return p.stdout
@@ -115,8 +115,17 @@ def _rg(command, folder, *, windows=False):
 def _http(command, folder):
     with subprocess.Popen([*command, "2"], cwd=folder, bufsize=0,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-        timer = Timer(30, proc.kill)
+        expired = False
+
+        def stop():
+            nonlocal expired
+            expired = True
+            proc.kill()
+
+        timer = Timer(30, stop)
         timer.start()
+        checked = False
+        line = b""
         try:
             line = proc.stdout.readline(80)
             if not line.startswith(b"PORT ") or not line[5:].strip().isdigit():
@@ -125,12 +134,18 @@ def _http(command, folder):
             if not 0 < port < 65536:
                 raise ValueError(f"invalid HTTP port {port}")
             contract(port, check_rejection_head=True)
-            if proc.poll() is not None:
-                raise ValueError(f"HTTP server exited with {proc.returncode}")
+            checked = True
         finally:
             timer.cancel()
-            proc.kill()
+            timer.join()
+            status = proc.poll() if checked else early_status(proc)
+            if status is None:
+                proc.kill()
             out, err = proc.communicate(timeout=5)
+            if expired:
+                raise TimeoutError("HTTP server timed out")
+            if status is not None:
+                raise OutputMismatch("HTTP server exited", status, line + out, err)
         if out or err:
             raise ValueError(f"unexpected HTTP stdout {out[:160]!r}, stderr {err[:160]!r}")
 

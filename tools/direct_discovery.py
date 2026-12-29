@@ -2,20 +2,38 @@
 from collections import Counter
 import hashlib
 import json
-from os import fsencode, walk
+from operator import attrgetter
+import os
+from os.path import normcase
 from pathlib import Path
 import re
+from stat import S_ISLNK
 import subprocess
 
 from direct_host import unique_fields
 
 
-def inventory(root, sdk):
-    """Fingerprint suites and runner inputs independently of checkout and SDK locations."""
+_ENTRY_NAME = attrgetter("name")
+
+
+def _walk(folder):
+    pending = [folder]
+    while pending:
+        parent = pending.pop()
+        dirs, files = [], []
+        with os.scandir(parent) as entries:
+            for entry in sorted(entries, key=_ENTRY_NAME):
+                (dirs if entry.is_dir(follow_symlinks=False) else files).append(entry)
+        yield parent, dirs, files
+        pending.extend(Path(entry.path) for entry in reversed(dirs) if not os.path.islink(entry.path))
+
+
+def inventory(root, sdk, *, sources=None):
+    """Fingerprint inputs and optionally collect the same suite files for all targets."""
     digest = hashlib.sha256()
 
     def add(key, data):
-        digest.update(key.encode("utf-8") + b"\0")
+        digest.update(os.fsencode(key) + b"\0")
         digest.update(hashlib.sha256(data).digest())
 
     suites = (
@@ -25,31 +43,48 @@ def inventory(root, sdk):
         ("bench", root / "bench", (".qq", ".py")),
     )
     project = False
-    for name, folder, suffixes in (*suites, ("project", root, (".qq",))):
-        for directory, dirs, files in walk(folder):
-            parent = Path(directory)
+    for name, folder, suffixes in (*suites, ("project", root, (".qq",)), ("tools", root / "tools", (".py",))):
+        # A partial checkout can omit a suite. Once present, every directory must be readable.
+        try:
+            mode = folder.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if name in ("tests", "selfhost") and S_ISLNK(mode):
+            # An explicit test directory must be a real directory.
+            add(name + "/", os.fsencode(folder.readlink()))
+            continue
+        selected = [] if sources is not None and name in ("tests", "std", "selfhost") else None
+        if selected is not None:
+            sources[name] = selected
+        for parent, dirs, files in _walk(folder):
+            if name == "tools":
+                dirs.clear()
+                files = [entry for entry in files if Path(entry.name).match("direct_*.py")]
             # Test projects can import a main from a sibling package or custom source directory.
-            if name == "tests" and "qq.toml" in files:
+            if name == "tests" and any(normcase(entry.name) == "qq.toml" for entry in files):
                 project = True
             if name == "project" and parent == root:
                 covered = {p for _, p, _ in suites}
-                if project or "qq.toml" in files:
-                    dirs[:] = [d for d in dirs if d != ".git" and root / d not in covered]
+                if project or any(normcase(entry.name) == "qq.toml" for entry in files):
+                    dirs[:] = [entry for entry in dirs if entry.name != ".git" and Path(entry.path) not in covered]
                 else:
                     dirs.clear()
-            dirs.sort()
             relative = parent.relative_to(folder).as_posix()
             prefix = f"{name}/" if relative == "." else f"{name}/{relative}/"
-            # A directory link can select different sources even if both files stay unchanged.
-            for entry in dirs:
-                link = parent / entry
-                if link.is_symlink():
-                    add(prefix + entry + "/", fsencode(link.readlink()))
-            for entry in sorted(files):
-                if entry.endswith(suffixes) or entry in ("qq.toml", "qq.lock"):
-                    add(prefix + entry, (parent / entry).read_bytes())
-    for path in sorted((root / "tools").glob("direct_*.py")):
-        add(path.relative_to(root).as_posix(), path.read_bytes())
+            for entry in files:
+                # Directory links can redirect imports even when their names have no extension.
+                if entry.is_symlink():
+                    add(prefix + entry.name + "/", os.fsencode(os.readlink(entry.path)))
+                    continue
+                # Hash possible imports under host case rules. The test walker selects literal .qq files.
+                filename = normcase(entry.name)
+                if not (filename.endswith(suffixes) or filename in ("qq.toml", "qq.lock")):
+                    continue
+                if entry.is_file(follow_symlinks=False):
+                    path = Path(entry.path)
+                    add(prefix + entry.name, path.read_bytes())
+                    if selected is not None and entry.name.endswith(".qq"):
+                        selected.append(path)
     return digest.hexdigest()
 
 

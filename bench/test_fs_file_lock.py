@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import time
 
-from direct_host import direct_runner, require_output
+from direct_host import OutputMismatch, direct_runner, require_output
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tests/qq/fs_file_lock.qq"
@@ -71,7 +71,7 @@ def live_until_marker(proc, mode, marker, work):
     deadline = time.monotonic() + RUN_TIMEOUT
     while not (work / marker).is_file():
         if proc.poll() is not None:
-            raise AssertionError(f"{mode} exited before {marker} appeared: {observation(proc, mode, work)!r}")
+            raise OutputMismatch(f"{mode} exited before {marker} appeared", *observation(proc, mode, work))
         if time.monotonic() >= deadline:
             raise TimeoutError(f"{mode} did not publish {marker} within {RUN_TIMEOUT}s")
         time.sleep(0.01)
@@ -106,9 +106,9 @@ def exercise(prefix, label, work, env, *, text_stdio=False):
             except subprocess.TimeoutExpired:
                 pass
             else:
-                raise AssertionError(f"waiter exited before release: {observation(waiter, 'waiter', work)!r}")
+                raise OutputMismatch("waiter exited before release", *observation(waiter, "waiter", work))
             if holder.poll() is not None:
-                raise AssertionError(f"holder exited before release: {observation(holder, 'holder', work)!r}")
+                raise OutputMismatch("holder exited before release", *observation(holder, "holder", work))
             (work / "release").touch()
             send_control(holder, b"r")
             finish(holder, "holder")

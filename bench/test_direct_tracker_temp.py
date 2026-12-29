@@ -73,7 +73,7 @@ def check(work):
             patch.object(tracker, "run_matrix", side_effect=lambda _, cases, child, folder: record("safety", folder)):
         tracker.run_binary(report, "x86_64-linux", "program", "main.qq", None, {})
         tracker.run_binary(wine, tracker.WINDOWS, "program", "main.qq", None, {})
-        tracker.sweep(args, report)
+        tracker.sweep(args, report, {})
     expected = [("program builds x86_64-linux", storage), ("program builds x86_64-windows", drive),
                 ("selfhost x86_64-linux", storage), ("safety", storage)]
     if rows != expected:
