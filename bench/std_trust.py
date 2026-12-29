@@ -8,12 +8,16 @@ import argparse
 from collections import Counter
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
+
+from test_diagnostic_source_prose import lex
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE = Path("std/_core_unsafe.qq")
 KINDS = ("trust", "trust_arena", "uses_mem")
+ARENA = re.compile(r"\s+arena\b")
 
 
 def group(path, name):
@@ -22,6 +26,27 @@ def group(path, name):
     if path == CORE.as_posix():
         return "core"
     return "library"
+
+
+def check_regions(root, files, items):
+    # Audit totals and entries can agree even when the same expression is missing from both.
+    parsed = Counter((item["file"], item["line"], item["kind"]) for item in items
+                     if item["kind"] in ("trust", "trust_arena"))
+    source = Counter()
+    for path in files:
+        text = (root / path).read_text(encoding="utf-8")
+        if "trust" not in text:
+            continue
+        for token in lex(text, ".qq"):
+            if token[0] != "trust":
+                continue
+            line = text.count("\n", 0, token.start()) + 1
+            kind = "trust_arena" if ARENA.match(text, token.end()) else "trust"
+            source[path, line, kind] += 1
+    if source != parsed:
+        key = min((source - parsed) or (parsed - source))
+        path, line, kind = key
+        raise SystemExit(f"{root / path}:{line} {kind} count differs, source {source[key]}, audit {parsed[key]}")
 
 
 def measure(qq, root):
@@ -37,6 +62,7 @@ def measure(qq, root):
         check=True,
     )
     report = json.loads(run.stdout)
+    check_regions(root, files, report["items"])
     # A function can contain several regions on one line. Ignore unrelated line shifts.
     sites = Counter((r["file"], r["name"], r["kind"]) for r in report["items"] if r["kind"] in KINDS)
     counts = Counter()
