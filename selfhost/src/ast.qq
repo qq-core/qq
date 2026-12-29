@@ -163,10 +163,7 @@ struct Import: path, alias str, kind, item_s, item_n, line, col, target uint, re
 import_alias(imp Import) str: if imp.alias.len>0: imp.alias else: str.path_stem(imp.path)
 import_name(ctx const *Ctx,imp Import) str: if imp.target<ctx.mods.len: ctx.mods[imp.target].name else: imp.path
 
-struct Field:
- name str
- ty, line, col uint
- is_pkg, readonly bool
+struct Field: name str,ty,line,col uint,is_pkg,readonly bool
 
 Field.is_public() bool: !is_pkg && !pool.is_priv(name)
 
@@ -284,10 +281,7 @@ struct CallArg:
  next word // Byte where the next argument starts, including space after a comma. Zero if absent.
  val uint
 
-struct LitField:
- name str
- has_name bool
- val, line, col uint
+struct LitField: name str,has_name bool,val,line,col uint
 
 struct LamParam: name str, ty, line, col uint
 
