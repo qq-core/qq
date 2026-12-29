@@ -7,6 +7,7 @@ import tempfile
 
 from cases import Case
 from safety_cfg_cutover import ROOT, invoke
+from scfg_test_args import matching_results, parse_compilers
 
 
 HANDLE = """struct Handle: n uint
@@ -71,12 +72,7 @@ def positions(rows, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, required=True)
-    parser.add_argument("--selfhost", type=Path, required=True)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if binaries[0].samefile(binaries[1]):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder).resolve() / "main.qq"
         for name, source, expected in CASES:
@@ -90,9 +86,9 @@ def main():
                 if not marker["frontend_ok"] or status != int(bool(expected)) or actual != expected:
                     raise SystemExit(f"{binary.name} {name} expected {expected}, got {actual}")
                 reports.append(rows)
-            if reports[0] != reports[1]:
+            if not matching_results(reports):
                 raise SystemExit(f"{name} compiler diagnostics differ")
-    print(f"PASS {len(CASES)} moved-close and cleanup cases in both compilers")
+    print(f"PASS {len(CASES)} moved-close and cleanup cases in {mode} mode")
 
 
 if __name__ == "__main__":

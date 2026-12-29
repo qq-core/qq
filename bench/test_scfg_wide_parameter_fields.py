@@ -7,8 +7,10 @@ from pathlib import Path
 import tempfile
 
 if __package__:
+    from .scfg_test_args import matching_results, parse_compilers
     from .test_scfg_cutover_gate import ROOT, check
 else:
+    from scfg_test_args import matching_results, parse_compilers
     from test_scfg_cutover_gate import ROOT, check
 
 
@@ -90,27 +92,23 @@ main() int uses alloc:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if binaries[0].samefile(binaries[1]):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
     (ROOT / "target").mkdir(exist_ok=True)
     failed = 0
     with tempfile.TemporaryDirectory(prefix="scfg_wide_fields_", dir=ROOT / "target") as folder:
         for count, (name, program, expected) in enumerate(cases(), 1):
             path = Path(folder) / f"{name}.qq"
             path.write_text(program)
-            first, second = (check(binary, path) for binary in binaries)
+            results = [check(binary, path) for binary in binaries]
+            first = results[0]
             rows = [json.loads(row) for row in first[2].elements()]
             sites = [(r["line"], r["col"], r.get("binding", {}).get("line"),
                       r.get("mutation", {}).get("line")) for r in rows]
-            if (first != second or first[1] or any(r["code"] != "E130" for r in rows)
+            if (not matching_results(results) or first[1] or any(r["code"] != "E130" for r in rows)
                     or Counter(sites) != Counter(expected)):
-                print(f"FAIL {name} expected {expected}, got {sites} and {second[:2]}")
+                print(f"FAIL {name} expected {expected}, got {sites} and {[item[:2] for item in results]}")
                 failed += 1
-    print(f"Wide vector fields passed {count - failed}/{count} paired cases")
+    print(f"Wide vector fields passed {count - failed}/{count} {mode} cases")
     return int(failed != 0)
 
 

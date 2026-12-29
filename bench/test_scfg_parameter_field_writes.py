@@ -5,8 +5,10 @@ from pathlib import Path
 import tempfile
 
 if __package__:
+    from .scfg_test_args import matching_results, parse_compilers
     from .safety_cfg_cutover import Case, GateError, ROOT, invoke, signature
 else:
+    from scfg_test_args import matching_results, parse_compilers
     from safety_cfg_cutover import Case, GateError, ROOT, invoke, signature
 
 
@@ -104,12 +106,7 @@ update(tag uint,r *Row):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if binaries[0].samefile(binaries[1]):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
     passed = total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_parameter_field_writes_") as folder:
         directory = Path(folder)
@@ -121,19 +118,19 @@ def main():
             line = next(i for i, text in enumerate(source.splitlines(), 1) if text.startswith(" keep[0]"))
             expected = [("E130", line, 2)] if rejects else []
             try:
-                pair = [invoke(binary, fixture, filename, directory, ROOT, ("--no-cache",), 60,
-                               require_solver_work=True)[0] for binary in binaries]
-                observed = [[(row["code"], row["line"], row["col"]) for row in rows] for rows in pair]
-                if observed != [expected, expected] or any(
+                reports = [invoke(binary, fixture, filename, directory, ROOT, ("--no-cache",), 60,
+                                  require_solver_work=True)[0] for binary in binaries]
+                observed = [[(row["code"], row["line"], row["col"]) for row in rows] for rows in reports]
+                if any(sites != expected for sites in observed) or any(
                     row["level"] != "error" or (directory / row["file"]).resolve() != directory / filename
-                    for rows in pair for row in rows
-                ) or signature(pair[0], directory) != signature(pair[1], directory):
-                    raise GateError(f"expected {expected}, Stage 0 {observed[0]}, Selfhost {observed[1]}")
+                    for rows in reports for row in rows
+                ) or not matching_results([signature(rows, directory) for rows in reports]):
+                    raise GateError(f"expected {expected}, got {observed}")
             except (GateError, OSError) as error:
                 print(f"FAIL {name} {error}")
                 continue
             passed += 1
-    print(f"Parameter field writes passed {passed}/{total} paired cases")
+    print(f"Parameter field writes passed {passed}/{total} {mode} cases")
     return int(passed != total)
 
 

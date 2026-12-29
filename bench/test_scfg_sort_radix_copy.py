@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from scfg_test_args import parse_compilers
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """import std/sort
 sort_keys(a *uint, n uint) uses mem: sort.sort_u64(a,n)
@@ -42,12 +44,7 @@ def check(binary, path, cutover):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if os.path.samefile(*binaries):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
     (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="scfg_sort_radix_", dir=ROOT / "target") as folder:
         path = Path(folder) / "sort_radix.qq"
@@ -55,7 +52,7 @@ def main():
         for binary in binaries:
             check(binary, path, False)
             check(binary, path, True)
-    print("Radix scalar-copy parity passed on Stage 0 and Selfhost")
+    print(f"Radix scalar-copy checks passed in {mode} mode")
 
 
 if __name__ == "__main__":

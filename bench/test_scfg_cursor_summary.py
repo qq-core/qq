@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 
 from safety_cfg_cutover import Case, GateError, ROOT, invoke, signature
+from scfg_test_args import matching_results, parse_compilers
 
 
 def cases():
@@ -56,12 +57,7 @@ main() int:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, required=True)
-    parser.add_argument("--selfhost", type=Path, required=True)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if binaries[0].samefile(binaries[1]):
-        parser.error("Stage 0 and selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
     (ROOT / "target").mkdir(exist_ok=True)
     passed = total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_cursor_", dir=ROOT / "target") as folder:
@@ -73,16 +69,18 @@ def main():
                 reports = []
                 for binary in binaries:
                     rows, _, _ = invoke(binary, case, case.src_rel, folder, ROOT, (), 30, require_solver_work=True)
-                    reports.append([r for r in rows if r["file"] == case.src_rel])
+                    if any(row["file"] != case.src_rel or row["level"] != "error" for row in rows):
+                        raise GateError(f"{binary.name} reported diagnostics outside the expected fixture errors")
+                    reports.append(rows)
                 sites = [[(r["code"], r["line"], r["col"]) for r in report] for report in reports]
                 if any(found != expected for found in sites):
                     raise GateError(f"compilers emitted {sites}, expected {expected}")
-                if signature(reports[0], Path(folder)) != signature(reports[1], Path(folder)):
+                if not matching_results([signature(rows, folder) for rows in reports]):
                     raise GateError("paired diagnostics differ")
                 passed += 1
             except GateError as error:
                 print("FAIL", name, error)
-    print(f"Cursor summaries passed {passed}/{total} paired cases")
+    print(f"Cursor summaries passed {passed}/{total} {mode} cases")
     return int(passed != total)
 
 

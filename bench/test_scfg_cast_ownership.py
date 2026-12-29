@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from safety_cfg_cutover import ROOT, GateError, check_report
+from scfg_test_args import parse_compilers
 
 
 def cases():
@@ -72,12 +73,7 @@ def check(binary, path, cutover):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, required=True)
-    parser.add_argument("--selfhost", type=Path, required=True)
-    args = parser.parse_args()
-    binaries = (args.stage0.resolve(), args.selfhost.resolve())
-    if os.path.samefile(*binaries):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
     (ROOT / "target").mkdir(exist_ok=True)
     total = failures = 0
     with tempfile.TemporaryDirectory(prefix="scfg_cast_", dir=ROOT / "target") as folder:
@@ -95,7 +91,7 @@ def main():
             if actual != expected:
                 print("FAIL", name, "expected", expected, "actual", actual)
                 failures += 1
-    print(f"Cast ownership passed {total - failures}/{total} paired cases")
+    print(f"Cast ownership passed {total - failures}/{total} {mode} cases")
     return int(failures != 0)
 
 

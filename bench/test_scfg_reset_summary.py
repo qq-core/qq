@@ -7,6 +7,7 @@ import tempfile
 from cases import Case
 from safety_cfg_cutover import invoke
 from safety_cfg_parity import ROOT
+from scfg_test_args import parse_compilers
 
 
 GROW = """import std/vec
@@ -88,12 +89,7 @@ read() uint uses alloc:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, required=True)
-    parser.add_argument("--selfhost", type=Path, required=True)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if binaries[0].samefile(binaries[1]):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
 
     failures = []
     total = 0
@@ -114,7 +110,7 @@ def main():
         for failure in failures:
             print(*failure)
         raise SystemExit(1)
-    print(f"Owner replacement summaries passed {total}/{total} paired cases")
+    print(f"Owner replacement summaries passed {total}/{total} {mode} cases")
 
 
 if __name__ == "__main__":
