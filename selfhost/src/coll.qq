@@ -264,34 +264,52 @@ _reg_val_fn(sm *Sema,mi,idx uint,kb []byte) uses alloc mem io:
   fi=dl.a
   fd=sm.ctx.fndecls[fi]
   if fd.recv.len > 0:
-   // Method type parameters do not make the receiver generic.
    key=key_mi_buf(kb,mi,fd.recv,&sm.ctx.sp)
-   rid=NO;gen_recv=fd.rtp_n > 0;conflict=""
+   rid=NO
+   conflict=""
+   recv_param_n=NO
+   imported_recv=false
    if sid=sm.struct_map.get(key):
     rid=sid
+    recv_param_n=0
     if sm.field_idx(sid,fd.name)!=NO: conflict="field"
    elif eid=sm.enum_map.get(key):
     rid=RECV_ENUM|eid
+    recv_param_n=0
     if sm.var_idx(eid,fd.name)!=NO: conflict="variant"
    elif gsi=sm.gstruct_map.get(key):
-    gen_recv=true
     gdl=sm.ctx.decls[sm.gstructs[gsi].decl_idx]
+    recv_param_n=gdl.b
     for fi..gdl.d:
      if sm.ctx.fields[gdl.c+fi].name==fd.name {conflict="field";break}
    elif gei=sm.genum_map.get(key):
-    gen_recv=true
     gdl=sm.ctx.decls[sm.genums[gei].decl_idx]
+    recv_param_n=gdl.b
     for vi..gdl.d:
      if sm.ctx.variants[gdl.c+vi].name==fd.name {conflict="variant";break}
-   is_gm=gen_recv||fd.tp_n > 0
-   _check_param_defaults(sm,mi,fi,is_gm)
+   elif fd.rtp_n > 0:
+    recv_param_n=_imported_recv_params(sm,mi,&fd,kb)
+    imported_recv=recv_param_n!=NO
+   is_gm=(recv_param_n!=NO&&recv_param_n!=0)||fd.tp_n > 0
+   _check_param_defaults(sm,mi,fi,is_gm||fd.rtp_n > 0)
    fd=sm.ctx.fndecls[fi]
+   if recv_param_n==imports.IMP_AMBIG:
+    msg=f"ambiguous receiver type '{fd.recv}'. Import it from one module"
+    diag_buffer.emit(sm.ctx,"E118",fd.file,fd.line,fd.col,&msg)
+    return
    if conflict.len > 0:
     msg=f"method '{fd.recv}.{fd.name}' conflicts with a {conflict}. Rename either declaration"
     diag_buffer.emit(sm.ctx,"E116",fd.file,fd.line,fd.col,&msg)
     return
-   if !gen_recv&&rid==NO:
+   if recv_param_n==NO:
     err_code(sm.ctx,"E100",fd.file,fd.line,fd.col,join3(&sm.ctx.sp,"unknown receiver type '",fd.recv,"'"))
+    return
+   if fd.rtp_n!=0&&fd.rtp_n!=recv_param_n:
+    plural=if recv_param_n==1: "" else: "s"
+    repair="Match the type declaration or omit the list"
+    if imported_recv: repair=if recv_param_n==0: "Declare the method where the type is defined" else: "Match the type declaration"
+    msg=f"receiver '{fd.recv}' expects {recv_param_n} type parameter{plural}, got {fd.rtp_n}. {repair}"
+    diag_buffer.emit(sm.ctx,"E111",fd.file,fd.line,fd.col,&msg)
     return
    if is_gm:
     gid=sm.gmethods.len
@@ -328,6 +346,17 @@ _reg_val_fn(sm *Sema,mi,idx uint,kb []byte) uses alloc mem io:
    ret=T_VOID fallible=true decl_eff=0x1ff is_test=true rf_done=dl.test_reflection_free
    body_s=dl.a body_n=dl.b ret_lid=NO
   })
+
+// A facade can declare a signature for an imported generic type. Keep its method in the facade.
+_imported_recv_params(sm *Sema,mi uint,fd const *FnDecl,kb []byte) uint uses alloc mem io:
+ owner=imports.resolve_imported(sm,mi,fd.recv,imports.PK_GTYPE,fd.file,fd.line,fd.col,false)
+ if owner==NO: owner=imports.resolve_imported(sm,mi,fd.recv,imports.PK_TYPE,fd.file,fd.line,fd.col,false)
+ if owner==NO||owner==imports.IMP_AMBIG: return owner
+ key=key_mi_buf(kb,owner,fd.recv,&sm.ctx.sp)
+ if gsi=sm.gstruct_map.get(key): return sm.ctx.decls[sm.gstructs[gsi].decl_idx].b
+ if gei=sm.genum_map.get(key): return sm.ctx.decls[sm.genums[gei].decl_idx].b
+ if sm.struct_map.has(key)||sm.enum_map.has(key): return 0
+ NO
 
 _build_decl_fn(sm *Sema,mi,rid,fi uint) uint uses alloc mem io:
  mono.build_fn(sm,mi,rid,sm.ctx.fndecls[fi].name,fi,0,0,false)

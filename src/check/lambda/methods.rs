@@ -40,13 +40,53 @@ impl Checker<'_> {
             );
             return;
         }
-        let is_gen_recv = !f.recv_type_params.is_empty() || gs.is_some() || ge.is_some();
-        if is_gen_recv || !f.type_params.is_empty() {
-            if !is_gen_recv && sid.is_none() && eid.is_none() {
-                self.diags.error("E100", f.span, format!("unknown receiver type '{rn}'"));
-            } else {
-                self.generic_methods.insert((mi, rn.to_string(), f.name.clone()), f.clone());
+        let local_arity = if sid.is_some() || eid.is_some() { Some(0) }
+            else { gs.map(|g| g.type_params.len()).or_else(|| ge.map(|g| g.type_params.len())) };
+        let (recv_params, imported) = if local_arity.is_some() || f.recv_type_params.is_empty() {
+            (local_arity, false)
+        } else {
+            // A facade signature remains registered in the facade module.
+            let owner = match self.find_imported_mod_ro(mi, rn, Self::has_generic_type) {
+                Ok(None) => self.find_imported_mod_ro(mi, rn, Self::has_type),
+                found => found,
+            };
+            match owner {
+                Ok(Some(owner)) => {
+                    let arity = self.generic_structs[owner].get(rn).map(|g| g.type_params.len())
+                        .or_else(|| self.generic_enums[owner].get(rn).map(|g| g.type_params.len()))
+                        .or_else(|| (self.struct_map[owner].contains_key(rn) || self.enum_map[owner].contains_key(rn)).then_some(0));
+                    (arity, true)
+                }
+                Ok(None) => (None, false),
+                Err(_) => {
+                    self.diags.error("E118", f.span, format!("ambiguous receiver type '{rn}'. Import it from one module"));
+                    return;
+                }
             }
+        };
+        let Some(want) = recv_params else {
+            self.diags.error("E100", f.span, format!("unknown receiver type '{rn}'"));
+            return;
+        };
+        let got = f.recv_type_params.len();
+        if got != 0 && got != want {
+            let plural = if want == 1 { "" } else { "s" };
+            let repair = if !imported {
+                "Match the type declaration or omit the list"
+            } else if want == 0 {
+                "Declare the method where the type is defined"
+            } else {
+                "Match the type declaration"
+            };
+            self.diags.error(
+                "E111",
+                f.span,
+                format!("receiver '{rn}' expects {want} type parameter{plural}, got {got}. {repair}"),
+            );
+            return;
+        }
+        if want != 0 || !f.type_params.is_empty() {
+            self.generic_methods.insert((mi, rn.to_string(), f.name.clone()), f.clone());
             return;
         }
         let id = FnId(self.fns.len() as u32);
@@ -61,8 +101,6 @@ impl Checker<'_> {
             self.enum_method_map.insert((eid, f.name.clone()), id);
             self.fns.push(sig);
             self.fn_bodies.push((id, mi, f.reqs.clone(), f.ens.clone(), f.body.clone()));
-        } else {
-            self.diags.error("E100", f.span, format!("unknown receiver type '{rn}'"));
         }
     }
 
