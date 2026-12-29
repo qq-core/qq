@@ -3,13 +3,20 @@ mod opaque_tag;
 use super::Parser;
 use crate::ast::{Arena, Decl, ImportDecl, ImportItems, Module};
 use crate::lexer::{TokKind, Token};
-use crate::span::{DiagBag, FileId, Fix, Span};
+use crate::span::{DiagBag, FileId, Fix, SourceFile, Span};
 use crate::types::Intrinsic;
 
 pub fn parse_module(name: String, file: FileId, tokens: &[Token], arena: &mut Arena, diags: &mut DiagBag) -> Module {
+    parse_module_with_source(name, file, tokens, arena, diags, None)
+}
+
+pub(crate) fn parse_module_with_source(
+    name: String, file: FileId, tokens: &[Token], arena: &mut Arena, diags: &mut DiagBag, source: Option<&SourceFile>,
+) -> Module {
     let first_diag = diags.items.len();
     let init = tokens.first().map_or(0, |t| t.span.start as usize);
     let mut p = Parser {
+        source, branch_pairs: Vec::new(),
         format_tail: None, literal_sources: &[], tokens, pos: 0, list_body: (0, 0), prev_span: Span::new(file, init, init),
         no_inline_catch: false, in_inline_arm: false, stop_at_as: false, in_call_arg: false, in_list_item: false, in_brace: false,
         spaced_record: false,

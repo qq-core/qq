@@ -30,7 +30,7 @@ _mk_sf(p *Parser, k byte, ln, col, a, b uint, fl bool) uint uses alloc mem:
  p.ctx.stmts.len = id + 1; id
 
 parse_block(p *Parser) Span uses alloc mem io: _parse_body(p, 0, false, false)
-parse_block_in(p *Parser, vb, ib bool) Span uses alloc mem io: _parse_body(p, 0, vb, ib)
+parse_block_in(p *Parser,vb,ib bool,branch uint=NO) Span uses alloc mem io: _parse_body(p,0,vb,ib,branch=branch)
 parse_fn_body(p *Parser, vb,typed bool) Span uses alloc mem io: _parse_body(p,1,vb,false,if typed && vb: p.pos else: NO)
 
 struct LoopBody: s, n, inv_s, inv_n uint
@@ -44,13 +44,13 @@ _parse_loop_body(p *Parser,sep ?ForSeparator=none) LoopBody:
  isp = commit<uint>(&p.ctx.ids, &p.sc.ids2, im)
  LoopBody{s=bd.s n=bd.n inv_s=if isp.n > 0: isp.s else: 0 inv_n=isp.n}
 
-_parse_body(p *Parser, mode uint, vb, ib bool, scalar uint=NO) Span uses alloc mem io:
+_parse_body(p *Parser,mode uint,vb,ib bool,scalar uint=NO,branch uint=NO) Span uses alloc mem io:
  if p.depth_hit || p.depth >= MAX_NEST { if !p.enter(): return Span{} }
  else: p.depth++
  pc = p.in_arg; pa = p.stop_as; p.in_arg = false; p.stop_as = false
  im=p.sc.ids.len;started=mode==0
  if phead.at_brace_block(p,false): phead.remove_block_colon(p)
- fr = p.open_frame(1, "expected indented block", vb, ib); fk = fr.kind
+ fr=p.open_frame(1,"expected indented block",vb,ib,branch);fk=fr.kind
  sr=p.spaced_record; sl=p.statement_line
  p.spaced_record=fk==2||(fk==3&&(mode==1||sr))
  if fk == 2 || fk == 1:
@@ -321,12 +321,12 @@ _try_typed_decl(p *Parser, ln, col uint, scoped bool) uint:
  NO
 
 parse_if_data(p *Parser, val_block bool = false) uint uses alloc mem io:
- nested = p.in_inline_if; p.pos++
+ nested=p.in_inline_if;header=p.pos;p.pos++
  // The condition ends at its block, even inside a call argument.
  sub=p.enter_sub(false); cb=pcond.parse_cond(p); p.leave_sub(sub)
  if !val_block: phead.control_block_colon(p,unpaired=true)
  th, eb = pcond.recover_inline_else(p, val_block)
- if th.n == 0: th = parse_block_in(p, val_block, true)
+ if th.n==0: th=parse_block_in(p,val_block,true,header)
  em = p.sc.elifs.len
  tl = p.toks.len
  while eb.n==0&&p.type_tail==0&&p.pos < tl:
@@ -340,12 +340,12 @@ parse_if_data(p *Parser, val_block bool = false) uint uses alloc mem io:
    p.pos = j + 1; if kj==TK_ELSE { p.perr("write 'elif' for this branch", "E010"); p.pos++ }
    sub=p.enter_sub(false); ec=pcond.parse_cond(p); p.leave_sub(sub)
    if !val_block: phead.control_block_colon(p)
-   bd = parse_block_in(p, val_block, true)
+   bd=parse_block_in(p,val_block,true,j)
    p.sc.elifs.push(Elif{bind=ec.bind has_bind=ec.has cond=ec.cond b_s=bd.s b_n=bd.n})
   elif kj == TK_ELSE:
    p.pos = j + 1
    if !val_block: phead.control_block_colon(p)
-   eb = parse_block_in(p, val_block, false)
+   eb=parse_block_in(p,val_block,false,j)
    break
   else: break
  ep = if p.sc.elifs.len > em: commit<Elif>(&p.ctx.elifs, &p.sc.elifs, em) else: Span{}

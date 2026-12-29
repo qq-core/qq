@@ -280,7 +280,7 @@ impl Parser<'_> {
         let before = self.diags.items.len();
         // Brace and receiver lookahead belong to the token view that produced them.
         let mut probe = Parser {
-            tokens: &self.tokens[..end], literal_sources: self.literal_sources, pos: self.pos,
+            tokens: &self.tokens[..end], literal_sources: self.literal_sources, source: self.source, branch_pairs: Vec::new(), pos: self.pos,
             prev_span: self.prev_span, list_body: self.list_body, format_tail: self.format_tail,
             no_inline_catch: self.no_inline_catch, in_inline_arm: self.in_inline_arm, stop_at_as: self.stop_at_as,
             in_call_arg: self.in_call_arg, in_list_item: self.in_list_item, spaced_record: self.spaced_record,

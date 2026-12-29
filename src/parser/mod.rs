@@ -10,6 +10,7 @@ mod module;
 mod move_closure;
 mod snapshot;
 pub use module::parse_module;
+pub(crate) use module::parse_module_with_source;
 mod stmt;
 use crate::ast::{Arena, ArrayLen, Expr, ExprId, Stmt, StmtId, TypeExpr};
 use crate::lexer::{TokKind, Token, token::EOF_TOKEN};
@@ -36,11 +37,12 @@ pub(super) struct FrameOpts {
     pub(super) val_block: bool,
     pub(super) if_branch: bool,
     pub(super) fn_body: bool,
+    pub(super) branch_header: Option<usize>,
 }
 
 impl FrameOpts {
     const fn new(mode: BlockMode, allow_comma: bool, require_delim: bool, require_indent: bool, val_block: bool, if_branch: bool) -> Self {
-        Self { mode, allow_comma, require_delim, require_indent, val_block, if_branch, fn_body: false }
+        Self { mode, allow_comma, require_delim, require_indent, val_block, if_branch, fn_body: false, branch_header: None }
     }
 }
 
@@ -52,6 +54,8 @@ pub(super) const ITEMS_OPTS: FrameOpts = FrameOpts::new(BlockMode::MultiInline, 
 pub(super) const MATCH_OPTS: FrameOpts = FrameOpts::new(BlockMode::SingleInline, true, true, true, false, false);
 
 pub struct Parser<'a> {
+    source: Option<&'a crate::span::SourceFile>,
+    branch_pairs: Vec<usize>,
     pub(super) format_tail: Option<(&'a str, usize)>,
     literal_sources: &'a [fstr::LiteralSource<'a>],
     pub(super) tokens: &'a [Token],

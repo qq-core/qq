@@ -263,7 +263,7 @@ fn load_inputs_with_labels(files: &[PathBuf], trusted_std: Option<&Path>, timing
         let toks = lexer::lex(fid, &sm.get(fid).src, &mut diags);
         d_lex += tl.elapsed();
         let tp = Instant::now();
-        let mut m = parser::parse_module(mod_name, fid, &toks, &mut arena, &mut diags);
+        let mut m = parser::parse_module_with_source(mod_name, fid, &toks, &mut arena, &mut diags, Some(sm.get(fid)));
         m.is_std = is_std;
         d_parse += tp.elapsed();
         let ts = Instant::now();

@@ -380,7 +380,7 @@ impl Parser<'_> {
                 self.bump();
                 let is_arena = matches!(&self.cur().kind, TokKind::Ident(s) if s == "arena");
                 if is_arena { self.bump(); }
-                let body = self.with_brace(|p| p.parse_block_in(true, false));
+                let body = self.with_brace(|p| p.parse_block_in(true, None));
                 self.expr(Expr::Trust { is_arena, body }, start)
             }
             TokKind::Pipe | TokKind::OrOr => self.parse_lambda(start, false),

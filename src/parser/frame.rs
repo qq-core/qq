@@ -1,5 +1,7 @@
 use super::{BlockMode, FrameOpts, Parser, TokKind, expr_layout};
 
+mod branch_recovery;
+
 impl Parser<'_> {
     fn push_framed_item<T>(
         &mut self,
@@ -104,6 +106,7 @@ impl Parser<'_> {
                 self.eat(&TokKind::Dedent);
             } else if opts.require_indent {
                 self.emit_missing_indent(opts.if_branch, opts.val_block, self.tokens[colon].span);
+                if self.brace_depth > 0 { self.recover_rejected_branch(opts.branch_header); }
             }
             self.in_brace = prev_brace;
             self.no_inline_catch = prev_catch;
@@ -114,6 +117,7 @@ impl Parser<'_> {
         }
         if self.brace_depth > 0 && opts.require_indent && self.cur().nl_before {
             self.emit_braced_indent("E010", self.tokens[colon].span, opts.if_branch);
+            self.recover_rejected_branch(opts.branch_header);
             return items;
         }
         if opts.mode == BlockMode::SingleInline {

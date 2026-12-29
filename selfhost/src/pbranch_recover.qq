@@ -1,0 +1,94 @@
+/// Synchronize after a rejected indented branch inside braces.
+
+import prs.*
+import tok.*
+
+_indent(src str,t Tok) uint:
+ if t.col==0||t.col - 1 > t.start||t.start > src.len: return 0
+ i=t.start - (t.col - 1);col=0
+ while i < t.start:
+  ch=src[i]
+  if ch==' ': col++
+  elif ch=='\t': col=(col+4) & ~3
+  else: break
+  i++
+ col
+
+_closing(k byte) byte:
+ if k==TK_LPAREN: TK_RPAREN
+ elif k in TK_LBRACK,TK_QLBRACK: TK_RBRACK
+ elif k==TK_LBRACE: TK_RBRACE
+ else: TK_EOF
+
+_is_closer(k byte) bool: k in TK_RPAREN,TK_RBRACK,TK_RBRACE
+
+struct Open: token,enclosing uint
+
+// Index pairs once even if several unclosed groups run into sibling statements.
+_pair_closers(p *Parser) uses alloc:
+ p.branch_pairs.reset_zeros(p.toks.len)
+ use opens=Vec<Open>{}
+ brace=0
+ for i..p.toks.len:
+  k=p.toks[i].kind
+  if _closing(k)!=TK_EOF:
+   opens.push(Open{token=i enclosing=brace})
+   if k==TK_LBRACE: brace=i+1
+  elif _is_closer(k):
+   if open=opens.pop():
+    if _closing(p.toks[open.token].kind)==k:
+     p.branch_pairs[open.token]=i
+     if k==TK_RBRACE:
+      // A brace closer points back to the surrounding brace opener, plus one.
+      p.branch_pairs[i]=open.enclosing
+      brace=open.enclosing
+    else:
+     opens.truncate(0)
+     brace=0
+
+_enclosing_brace_closes_after(p *Parser,close uint) bool uses alloc:
+ if p.branch_pairs.len==0: _pair_closers(p)
+ enclosing=p.branch_pairs[close]
+ enclosing!=0&&p.branch_pairs[enclosing - 1] > close
+
+_group_continues(p *Parser,src str,open,anchor uint) bool uses alloc:
+ if p.branch_pairs.len==0: _pair_closers(p)
+ close=p.branch_pairs[open]
+ if close==0: return false
+ t=p.toks[close];prev=p.toks[close - 1]
+ t.kind!=TK_RBRACE||(prev.kind!=TK_NL&&prev.ends_on_line(t))||_indent(src,t) > anchor||_enclosing_brace_closes_after(p,close)
+
+pkg recover(p *Parser,header uint) uses alloc:
+ i=p.pos
+ if header>=i||i>=p.toks.len: return
+ first=p.toks[i]
+ if first.kind in TK_ELIF,TK_ELSE,TK_NL,TK_INDENT,TK_DEDENT,TK_EOF: return
+ src=p.ctx.files[p.file].src
+ anchor=_indent(src,p.toks[header]);body=_indent(src,first)
+ if body <=anchor: return
+ use opens=Vec<uint>{}
+ prev=first;end=i;outdent_ok=false
+ while i < p.toks.len:
+  t=p.toks[i];k=t.kind
+  if k in TK_EOF,TK_INDENT,TK_DEDENT: break
+  if k==TK_NL {i++;continue}
+  closer=_is_closer(k)
+  if closer&&(opens.len==0||_closing(p.toks[opens[opens.len - 1]].kind)!=k): break
+  if opens.len==0&&(k in TK_COMMA,TK_SEMI): break
+  if i!=end||!prev.ends_on_line(t):
+   col=_indent(src,t)
+   if col<body:
+    if opens.len==0: break
+    if !(k in TK_RPAREN,TK_RBRACK):
+     // Leave an ambiguous closer to the surrounding frame.
+     if k==TK_RBRACE&&col <=anchor&&!_enclosing_brace_closes_after(p,i): break
+     if !outdent_ok:
+      if !_group_continues(p,src,opens[0],anchor): break
+      outdent_ok=true
+  if closer:
+   opens.truncate(opens.len - 1)
+   if opens.len==0: outdent_ok=false
+  elif _closing(k)!=TK_EOF: opens.push(i)
+  prev=t;i++;end=i
+ // Keep a trailing explicit newline for the enclosing parser.
+ p.pos=end

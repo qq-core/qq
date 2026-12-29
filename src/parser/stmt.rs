@@ -20,14 +20,15 @@ mod match_diag;
 use for_header::ForSeparator;
 
 impl Parser<'_> {
-    pub(super) fn parse_block(&mut self) -> Vec<StmtId> { self.parse_block_in(false, false) }
+    pub(super) fn parse_block(&mut self) -> Vec<StmtId> { self.parse_block_in(false, None) }
 
-    pub(super) fn parse_block_in(&mut self, val_block: bool, if_branch: bool) -> Vec<StmtId> {
+    pub(super) fn parse_block_in(&mut self, val_block: bool, branch_header: Option<usize>) -> Vec<StmtId> {
+        let if_branch = branch_header.is_some_and(|i| self.tokens[i].kind != TokKind::Else);
         let opts = match (val_block, if_branch) {
             (true, true) => IF_VAL_OPTS, (true, false) => VAL_BLOCK_OPTS,
             (false, true) => IF_BLOCK_OPTS, (false, false) => BLOCK_OPTS,
         };
-        self.parse_body(opts, |p| Some(p.parse_stmt()))
+        self.parse_body(FrameOpts { branch_header, ..opts }, |p| Some(p.parse_stmt()))
     }
 
     pub(super) fn parse_body(&mut self, opts: FrameOpts, next: impl FnMut(&mut Self) -> Option<StmtId>) -> Vec<StmtId> {
@@ -228,30 +229,31 @@ impl Parser<'_> {
     }
 
     pub(super) fn parse_if_parts(&mut self, val_block: bool) -> IfParts {
-        let body = |p: &mut Self, branch| {
+        let body = |p: &mut Self, branch, header| {
             if !val_block && (branch == TokKind::If && p.unpaired_block() || p.at_brace_block(false)) {
                 p.bump();
             }
-            p.parse_block_in(val_block, branch != TokKind::Else)
+            p.parse_block_in(val_block, Some(header))
         };
-        let nested = self.in_inline_if();
+        let (nested, header) = (self.in_inline_if(), self.pos);
         self.bump();
         // The condition ends at its block, even inside a call argument.
         let (cond_bind, cond) = self.with_delim(false, false, Self::parse_cond_maybe_bind);
         if let Some((then_body, else_body)) = self.recover_inline_else(val_block) {
             return IfParts { cond_bind, cond, then_body, elifs: Vec::new(), else_body };
         }
-        let then_body = body(self, TokKind::If);
+        let then_body = body(self, TokKind::If, header);
         let (mut elifs, mut else_body) = (Vec::new(), Vec::new());
         loop {
             if nested && self.previous_source_token().is_some_and(|t| t.kind == TokKind::Dedent) { break; }
             let saved = self.save(); if !nested { self.skip_nl(); }
             let typo = self.at_else_if(); if typo || self.eat(&TokKind::Elif) {
                 if typo { self.bump(); let sp = self.bump().span; self.diags.error("E010", sp, "write 'elif' for this branch"); }
+                let header = self.pos - 1;
                 let (b, c) = self.with_delim(false, false, Self::parse_cond_maybe_bind);
-                elifs.push((b, c, body(self, TokKind::Elif)));
+                elifs.push((b, c, body(self, TokKind::Elif, header)));
             } else if self.eat(&TokKind::Else) {
-                else_body = body(self, TokKind::Else);
+                else_body = body(self, TokKind::Else, self.pos - 1);
                 break;
             } else { self.restore(saved); break; }
         }
@@ -396,7 +398,7 @@ impl Parser<'_> {
             Pattern::Wild
         } else { self.parse_pattern() };
         let body = if self.eat(&TokKind::FatArrow) {
-            if self.at(&TokKind::LBrace) { self.parse_block_in(val_block, false) } else {
+            if self.at(&TokKind::LBrace) { self.parse_block_in(val_block, None) } else {
                 let pv = self.val_end(); self.set_val_end(if val_block { 3 } else { 0 });
                 let s = self.parse_stmt(); self.set_val_end(pv); vec![s]
             }
@@ -404,7 +406,7 @@ impl Parser<'_> {
             Vec::new()
         } else {
             if self.at_brace_block(true) { self.bump(); }
-            self.parse_block_in(val_block, false)
+            self.parse_block_in(val_block, None)
         };
         MatchArm { pat, body, span: self.span_from(asp) }
     }

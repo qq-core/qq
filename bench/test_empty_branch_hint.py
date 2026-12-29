@@ -29,14 +29,31 @@ choose(ok bool) uint:
  }@CLOSE@
 """
 INDENTED = """  if ok:
-   return 7
-  else:
-   return 9"""
+   7
+  else { 9 }"""
 BRACED = """  if ok {
    return 7
   } else {
    return 9
   }"""
+
+# The raw literal closes on a shallower line but its postfix still belongs to the body.
+FSTR_BRANCHES = r"""  if (ok && (\"β\" == \"β\")):
+   r\"first
+\".len
+  elif false:
+   8
+  else { 9 }"""
+# The lone closer belongs to the enclosing handler.
+ENCLOSING_BRACE = """read() uint!bad: fail bad
+choose(ok bool) uint:
+ value = read() !bad: {
+  if ok:
+   {
+ }
+ x = (?)
+ value
+"""
 
 CALLBACK = """call(f Fn(int) int) int: f(1)
 probe() int: call(|n| {
@@ -65,14 +82,91 @@ def check_braced_callback(compiler: Path, source: Path):
 def check_braced_handler(compiler: Path, source: Path):
     for opening, closing, code in (("", "", "E016"), ("(", ")", "E010")):
         body = HANDLER.replace("@OPEN@", opening).replace("@CLOSE@", closing)
-        source.write_text(body.replace("@BODY@", INDENTED), encoding="utf-8")
-        rc, row = run(compiler, source)
-        if rc != 1 or diagnostic_signature(row)[:1] != [(code, 4, 8, BRACED_HINT)]:
-            raise AssertionError((compiler, row))
+        primary = (code, 4, 8, BRACED_HINT)
+        cases = [
+            (INDENTED, [primary]),
+            (
+                INDENTED.replace("  else", "  elif false:\n   8\n  else"),
+                [primary, (code, 6, 13, BRACED_HINT)],
+            ),
+        ]
+        if not opening:
+            orphan = (
+                "expected expression, found 'else' (use 'if c { ... } else { ... }' "
+                "inside '{ ... }' or move into a helper fn)"
+            )
+            cases.extend((
+                (
+                    INDENTED.replace("  else", "  x = (?)\n  else"),
+                    [primary, ("E010", 6, 8, "expected expression, found '?'"), ("E010", 7, 3, orphan)],
+                ),
+                # The first else belongs to the outer if after the hard newline.
+                (
+                    INDENTED.replace("if ok:", "if ok: if ok:") + "\n  else { 8 }",
+                    [("E016", 4, 15, BRACED_HINT), ("E010", 7, 3, orphan)],
+                ),
+            ))
+            # An unmatched opener must leave the aligned sibling's error visible.
+            for opener in ("n = (0", "{"):
+                cases.append((
+                    f"  if ok:\n   {opener}\n  x = (?)",
+                    [primary, ("E010", 6, 8, "expected expression, found '?'")],
+                ))
+            # A matching closer can align with the header and still belong to the body.
+            for expr in ("(0\n  )", "values?[0\n  ]"):
+                cases.append((f"  if ok:\n   n = {expr}\n  else {{ 9 }}", [primary]))
+        for block, expected in cases:
+            source.write_text(body.replace("@BODY@", block), encoding="utf-8")
+            rc, row = run(compiler, source)
+            if rc != 1 or diagnostic_signature(row) != expected:
+                raise AssertionError((compiler, block, row))
+        # An aligned closer may belong to a balanced nested expression.
+        for inside in (
+            "   _ = (\n  7\n  )",
+            "   _ = (\n    if ok { 7 }\n  else { 8 }\n  )",
+            "   _ = if ok {\n  7\n  } else { 8 }",
+        ):
+            rejected = f"  if ok:\n{inside}\n  else {{ 9 }}"
+            repaired = f"  if ok {{\n{inside}\n  }} else {{ 9 }}"
+            source.write_text(body.replace("@BODY@", rejected), encoding="utf-8")
+            rc, row = run(compiler, source)
+            if rc != 1 or diagnostic_signature(row) != [primary]:
+                raise AssertionError((compiler, rejected, row))
+            source.write_text(body.replace("@BODY@", repaired), encoding="utf-8")
+            rc, row = run(compiler, source)
+            if rc != 0 or not row["ok"]:
+                raise AssertionError((compiler, repaired, row))
         source.write_text(body.replace("@BODY@", BRACED), encoding="utf-8")
         rc, row = run(compiler, source)
         if rc != 0 or not row["ok"]:
             raise AssertionError((compiler, row))
+
+
+def check_braced_interpolation(compiler: Path, source: Path):
+    wrapper = HANDLER.replace("choose(ok bool) uint:", "choose(ok bool) Buf uses alloc:")
+    repaired = FSTR_BRANCHES.replace(")):", ")) {").replace(
+        "  elif false:\n   8\n  else", "  } elif false {\n   8\n  } else"
+    )
+    for opening, closing, code in (("", "", "E016"), ("(", ")", "E010")):
+        body = wrapper.replace("@OPEN@", 'f"{' + opening).replace("@CLOSE@", closing + '}"')
+        expected = [(code, 4, 32, BRACED_HINT), (code, 7, 13, BRACED_HINT)]
+        for eol in ("\n", "\r\n"):
+            source.write_bytes(body.replace("@BODY@", FSTR_BRANCHES).replace("\n", eol).encode("utf-8"))
+            rc, row = run(compiler, source)
+            if rc != 1 or diagnostic_signature(row) != expected:
+                raise AssertionError((compiler, code, eol, row))
+            source.write_bytes(body.replace("@BODY@", repaired).replace("\n", eol).encode("utf-8"))
+            rc, row = run(compiler, source)
+            if rc != 0 or not row["ok"]:
+                raise AssertionError((compiler, code, eol, row))
+
+
+def check_enclosing_brace(compiler: Path, source: Path):
+    source.write_text(ENCLOSING_BRACE, encoding="utf-8")
+    rc, row = run(compiler, source)
+    expected = [("E016", 4, 8, BRACED_HINT), ("E010", 7, 7, "expected expression, found '?'")]
+    if rc != 1 or diagnostic_signature(row) != expected:
+        raise AssertionError((compiler, row))
 
 
 def check_untyped_empty_branch(compiler: Path, source: Path):
@@ -134,6 +228,8 @@ def main():
                 raise AssertionError((compiler, row))
             check_braced_callback(compiler, source)
             check_braced_handler(compiler, source)
+            check_braced_interpolation(compiler, source)
+            check_enclosing_brace(compiler, source)
             check_untyped_empty_branch(compiler, source)
     print("Missing and indented statement branch diagnostics and repairs agree")
 
