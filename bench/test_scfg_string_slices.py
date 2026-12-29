@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Check which storage backs a substring in both Safety CFG solvers."""
+"""Check which storage backs a substring in the Safety CFG."""
 import argparse
 from pathlib import Path
 import tempfile
 
 from cases import Case
 from safety_cfg_cutover import GateError, ROOT, invoke
+from scfg_test_args import parse_compilers
 
 
 def cases():
@@ -119,12 +120,7 @@ check() uint:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", required=True, type=Path)
-    parser.add_argument("--selfhost", required=True, type=Path)
-    args = parser.parse_args()
-    pair = [path.resolve() for path in (args.stage0, args.selfhost)]
-    if pair[0].samefile(pair[1]):
-        parser.error("Stage 0 and Selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
     total = failures = 0
     with tempfile.TemporaryDirectory(prefix="scfg_string_slices_") as folder:
         for name, expected, code in cases():
@@ -132,7 +128,7 @@ def main():
             case = Case(name, "temporal", "check", "pass", code)
             (Path(folder) / case.src_rel).write_text(code, encoding="utf-8")
             ok = True
-            for binary in pair:
+            for binary in binaries:
                 try:
                     rows, marker, status = invoke(binary, case, case.src_rel, folder, ROOT, (), 60,
                                                   require_solver_work=True)
@@ -145,7 +141,7 @@ def main():
                     print("FAIL", name, binary, error)
                     ok = False
             failures += not ok
-    print(f"String slices passed {total - failures}/{total} paired cases")
+    print(f"String slices passed {total - failures}/{total} {mode} cases")
     return int(failures != 0)
 
 

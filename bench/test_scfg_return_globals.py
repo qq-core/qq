@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Check the exact global places retained by returned views in both Safety CFG solvers."""
+"""Check the exact global places retained by returned views in the Safety CFG."""
 import argparse
 from pathlib import Path
 import tempfile
 
 from cases import Case
 from safety_cfg_cutover import GateError, ROOT, invoke
+from scfg_test_args import parse_compilers
 
 
 def sample(name, prefix, write, owner=None, call="pass()", read="*q", setup=""):
@@ -91,12 +92,7 @@ walk(n uint) *Link uses state:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, required=True)
-    parser.add_argument("--selfhost", type=Path, required=True)
-    args = parser.parse_args()
-    pair = args.stage0.resolve(), args.selfhost.resolve()
-    if pair[0].samefile(pair[1]):
-        parser.error("Stage 0 and selfhost must be distinct executables")
+    binaries, mode = parse_compilers(parser)
 
     def site(span):
         if span and span["file"] == "main.qq":
@@ -110,15 +106,16 @@ def main():
             case = Case(name, "temporal", "check", "err:E130" if expected else "pass", source)
             (Path(folder) / case.src_rel).write_text(source, encoding="utf-8")
             try:
-                reports = [invoke(b, case, case.src_rel, folder, ROOT, (), 120, require_solver_work=True) for b in pair]
-                for binary, (rows, marker, status) in zip(pair, reports):
+                for binary in binaries:
+                    rows, marker, status = invoke(binary, case, case.src_rel, folder, ROOT, (), 120,
+                                                  require_solver_work=True)
                     actual = [(r["code"], site(r), site(r.get("binding")), site(r.get("mutation")), r["msg"]) for r in rows]
                     if not marker["frontend_ok"] or status != int(bool(expected)) or actual != expected:
                         raise GateError(f"{binary.name} got {actual} expected {expected}")
             except GateError as error:
                 print("FAIL", name, error)
                 failures += 1
-    print(f"Returned global views passed {total - failures}/{total} paired cases")
+    print(f"Returned global views passed {total - failures}/{total} {mode} cases")
     return int(failures != 0)
 
 
