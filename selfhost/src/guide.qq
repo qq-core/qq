@@ -173,7 +173,15 @@ run(n uint) int uses io alloc mem:
    r"validate obj_iter ObjIter.next ObjIter.ok unescape_str obj_get obj_get_str arr_iter ArrIter.next ArrIter.ok
    parser Parser.parse_str Parser.parse_u64 push_str"
    r"ObjIter.next returns unquoted keys with escapes intact. Decode with unescape_str.
-   For JSON Lines, validate each line from str.lines."
+   For JSON Lines, use std/json_pull to read each line from str.lines in one pass."
+  }
+  _Group{
+   "json_pull"
+   r"pull Pull.enter_object Pull.next_key Pull.enter_array Pull.next_element
+   Pull.parse_u64 Pull.parse_i64 Pull.parse_f64 Pull.parse_bool Pull.parse_null
+   Pull.parse_raw_str Pull.parse_str Pull.skip_val Pull.finish"
+   r"Read or skip each value and check finish() after the root.
+   Both integer readers reject leading zeros and a plus sign. Use parse_i64 for a minus sign."
   }
   _Group{
    "json_builder"

@@ -93,6 +93,18 @@ SIGNATURES = {
         "ObjIter.next() ?(str, str)",
         "unescape_str(raw_inner str, out *str.Buf)!badjson uses alloc",
     ),
+    "json_pull": (
+        "pull(s str) Pull",
+        "Pull.enter_object() bool",
+        "Pull.next_key() ?str",
+        "Pull.enter_array() bool",
+        "Pull.next_element() bool",
+        "Pull.parse_u64() ?uint",
+        "Pull.parse_i64() ?int",
+        "Pull.parse_str(out *str.Buf) bool uses alloc",
+        "Pull.skip_val() bool",
+        "Pull.finish() bool",
+    ),
     "json_builder": (
         "Obj.finish() str uses alloc",
         "Obj.into_buf() str.Buf uses alloc",
@@ -124,7 +136,9 @@ NOTES = {
             "The scanner validates DOCTYPE without expanding its entities."),
     "toml": "Use an empty section for root keys. Doc.get and Doc.val borrow decoded strings or raw value text.",
     "json": ("ObjIter.next returns unquoted keys with escapes intact. Decode with unescape_str. "
-             "For JSON Lines, validate each line from str.lines."),
+             "For JSON Lines, use std/json_pull to read each line from str.lines in one pass."),
+    "json_pull": ("Read or skip each value and check finish() after the root. "
+                  "Both integer readers reject leading zeros and a plus sign. Use parse_i64 for a minus sign."),
     "json_builder": "Use finish() for a borrowed view or into_buf() for an owned buffer. Call reset() before adding more.",
     "gzip": ("Use decompress_single for exactly one member with no trailing bytes. "
              "For compression levels or incremental writes, use std/gzip_enc."),
