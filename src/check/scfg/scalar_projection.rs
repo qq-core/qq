@@ -47,9 +47,14 @@ impl ScalarProjections {
             }
             states.clear();
             states.extend(sig.params.iter().enumerate().map(|(i, (name, ty, implicit))| {
-                let record = matches!(c.types.get(*ty), Ty::Struct(sid) if !c.types.structs[sid.0 as usize].opaque);
+                let value = match *c.types.get(*ty) {
+                    Ty::Ptr { is_const: true, inner } if !sig.fallible && scalar(c, sig.ret)
+                        && (sig.declared_effects.0 | sig.inferred_effects.0) == 0 => inner,
+                    _ => *ty,
+                };
+                let record = matches!(c.types.get(value), Ty::Struct(sid) if !c.types.structs[sid.0 as usize].opaque);
                 if (record || byte_view(c, *ty))
-                    && !facts.moves(*ty)
+                    && !facts.moves(value)
                     && !implicit
                     && name != "_"
                     && sig.default_of(i).is_none()
@@ -85,6 +90,7 @@ impl ScalarProjections {
                         slot: (fid.0, i),
                         head: heads[i],
                         indexed: state == INDEXED,
+                        borrowed: matches!(c.types.get(sig.params[i].1), Ty::Ptr { .. }),
                     });
                 }
             }
@@ -131,7 +137,14 @@ impl Scan<'_> {
                 }
                 _ => return None,
             };
-            if self.c.types.get(self.c.ty_of(*base)) != &Ty::Struct(*sid) {
+            // Only the formal itself can supply the pointer. A pointer field follows other storage.
+            let mut ty = self.c.ty_of(*base);
+            if let Ty::Ptr { is_const: true, inner } = *self.c.types.get(ty)
+                && matches!(self.c.program.arena.get_expr(*base).0, Expr::Ident(_))
+            {
+                ty = inner;
+            }
+            if self.c.types.get(ty) != &Ty::Struct(*sid) {
                 return None;
             }
             let record = &self.c.types.structs[sid.0 as usize];
@@ -150,19 +163,27 @@ impl Scan<'_> {
         (self.sig.params[i].1 == self.c.ty_of(id)).then_some(i)
     }
 
-    fn forward(&mut self, id: ExprId, f: &FnSig, pi: usize) -> bool {
-        let Some(ExprRes::Local(name)) = self.c.expr_res.get(&id) else {
-            return false;
+    fn forward(&mut self, arg: ExprId, f: &FnSig, pi: usize) -> bool {
+        let arena = &self.c.program.arena;
+        let id = match *arena.get_expr(arg).0 {
+            Expr::AddrOf(base) => base,
+            _ => arg,
         };
+        if !matches!(arena.get_expr(id).0, Expr::Ident(_)) { return false; }
+        let Some(ExprRes::Local(name)) = self.c.expr_res.get(&id) else { return false };
         let Some(i) = self.formal(name) else { return false };
-        let Some((_, ty, false)) = f.params.get(pi) else {
-            return false;
-        };
-        if self.states[i] == BLOCKED
-            || self.sig.params[i].1 != *ty
-            || self.c.ty_of(id) != *ty
-            || !matches!(self.c.program.arena.get_expr(id).0, Expr::Ident(_))
-        {
+        let Some((_, ty, false)) = f.params.get(pi) else { return false };
+        let value = self.c.ty_of(id);
+        if self.states[i] == BLOCKED || self.sig.params[i].1 != value { return false; }
+        if id != arg {
+            if !matches!(self.c.types.get(value), Ty::Struct(_))
+                || !matches!(self.c.types.get(self.c.ty_of(arg)), Ty::Ptr { inner, .. } if *inner == value)
+                || !matches!(self.c.types.get(*ty), Ty::Ptr { is_const: true, inner } if *inner == value)
+                || f.params.iter().any(|p| p.2)
+            {
+                return false;
+            }
+        } else if value != *ty || f.recv.is_some() || matches!(self.c.types.get(value), Ty::Ptr { .. }) {
             return false;
         }
         self.calls.push((self.heads[i], (f.id.0, pi)));
@@ -189,7 +210,8 @@ impl Scan<'_> {
             return;
         }
         let depth = depth + 1;
-        match self.c.program.arena.get_expr(id).0 {
+        let arena = &self.c.program.arena;
+        match arena.get_expr(id).0 {
             Expr::Int(_)
             | Expr::Float(_)
             | Expr::Char(_)
@@ -231,7 +253,7 @@ impl Scan<'_> {
             // Bounds are evaluated by value even when the indexed place is borrowed or written.
             Expr::Index { base, idx, .. } => {
                 if observe
-                    && let Expr::Ident(_) = self.c.program.arena.get_expr(*base).0
+                    && let Expr::Ident(_) = arena.get_expr(*base).0
                     && let Some(ExprRes::Local(name)) = self.c.expr_res.get(base)
                     && let Some(i) = self.formal(name)
                     && self.sig.params[i].1 == self.c.ty_of(*base)
@@ -262,9 +284,13 @@ impl Scan<'_> {
                     _ => None,
                 };
                 let forward = sig.filter(|f| {
-                    matches!(self.c.expr_res.get(callee), Some(ExprRes::Fn(_)))
-                        && f.recv.is_none()
-                        && f.recv_enum.is_none()
+                    let direct = match self.c.expr_res.get(callee) {
+                        Some(ExprRes::Fn(_)) => f.recv.is_none(),
+                        Some(ExprRes::MethodCall { recv, .. }) => f.recv.is_some()
+                            && matches!(arena.get_expr(*callee).0, Expr::Field { base, .. } if base == recv),
+                        _ => false,
+                    };
+                    direct && f.recv_enum.is_none()
                         && !f.has_arena_trust
                         && args.len() == f.params.len()
                         && !f.defaults.iter().any(Option::is_some)

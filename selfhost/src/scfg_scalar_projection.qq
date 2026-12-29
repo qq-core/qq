@@ -8,7 +8,7 @@ _INDEXED=3 as byte
 
 struct ScalarProjection: function_id,formal_index uint,indexed bool
 struct Forward: previous,function_id,formal_index uint
-struct Candidate: head uint,valid,indexed bool
+struct Candidate: head uint,valid,indexed,borrowed bool
 pkg struct ScalarProjections: entries Vec<ScalarProjection>
 pkg ScalarProjections.close() uses alloc: entries.close()
 
@@ -72,8 +72,14 @@ _projection(w *Scan,eid uint) uint:
   if ei.rk==RK_SLICE_LEN&&base<sm.einfo.len&&base<sm.ctx.exprs.len&&_byte_view(sm,sm.einfo[base].ty):
    id=base
    break
-  if ei.rk!=RK_FIELD||ei.r3!=0||ei.r1>=sm.structs.len||base>=sm.einfo.len||base>=sm.ctx.exprs.len: return NO
+  if ei.rk!=RK_FIELD||ei.r1>=sm.structs.len||base>=sm.einfo.len||base>=sm.ctx.exprs.len: return NO
   bt=sm.einfo[base].ty
+  // Dereference only the formal itself. Pointer fields follow other storage.
+  if ei.r3!=0:
+   if ei.r3!=1||sm.ctx.exprs[base].kind!=EK_IDENT||bt>=sm.tys.len: return NO
+   t=sm.tys[bt]
+   if t.kind!=K_PTR||!t.flag: return NO
+   bt=t.a
   if bt>=sm.tys.len||sm.tys[bt].kind!=K_STRUCT||sm.tys[bt].a!=ei.r1: return NO
   record=sm.structs[ei.r1]
   if record.is_opaque||ei.r2>=record.f_n||sm.sfields[record.f_s+ei.r2].ty!=ei.ty: return NO
@@ -83,13 +89,22 @@ _projection(w *Scan,eid uint) uint:
  if ei.rk!=RK_LOCAL||ei.r1>=w.states.len||sm.fparams[w.par_s+ei.r1].ty!=ei.ty: return NO
  ei.r1
 
-_forward(w *Scan,id,fid,pi uint) bool uses alloc:
+_forward(w *Scan,arg,fid,pi uint) bool uses alloc:
  sm=w.sm
- if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
+ if arg>=sm.einfo.len||arg>=sm.ctx.exprs.len: return false
+ e=sm.ctx.exprs[arg];id=if e.kind==EK_ADDROF: e.a else: arg
+ if id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
  ei=sm.einfo[id];i=ei.r1
  if ei.rk!=RK_LOCAL||i>=w.states.len||w.states[i]==_BLOCKED||sm.fparams[w.par_s+i].ty!=ei.ty: return false
- p=sm.fparams[sm.fns[fid].par_s+pi]
- if p.use_fields||p.ty!=ei.ty: return false
+ f const *FnInfo=&sm.fns[fid];p=sm.fparams[f.par_s+pi]
+ if p.use_fields||ei.ty>=sm.tys.len: return false
+ if id!=arg:
+  at=sm.einfo[arg].ty
+  if sm.tys[ei.ty].kind!=K_STRUCT||at>=sm.tys.len||p.ty>=sm.tys.len: return false
+  a=sm.tys[at];t=sm.tys[p.ty]
+  if a.kind!=K_PTR||a.a!=ei.ty||t.kind!=K_PTR||!t.flag||t.a!=ei.ty: return false
+  for j..f.par_n: if sm.fparams[f.par_s+j].use_fields: return false
+ elif p.ty!=ei.ty||f.recv!=NO||sm.tys[ei.ty].kind==K_PTR: return false
  w.calls.push(Forward{w.heads[i],fid,pi})
  w.heads[i]=w.calls.len
  if w.states[i]==_UNREAD: w.states[i]=_READ
@@ -136,16 +151,19 @@ _expr(w *Scan,eid uint,observe bool,depth uint) uses alloc:
  elif k==EK_SLICE:
   _expr(w,e.a,false,next);_expr(w,e.b,true,next);_expr(w,e.c,true,next)
  elif k==EK_CALL:
-  if e.a>=sm.einfo.len {w.unsupported=true;return}
+  if e.a>=sm.einfo.len||e.a>=sm.ctx.exprs.len {w.unsupported=true;return}
   _expr(w,e.a,false,next)
   ce=sm.einfo[e.a];direct=(ce.rk in RK_FN,RK_METHOD)&&ce.r1<sm.fns.len
-  forward=direct&&ce.rk==RK_FN&&sm.fns[ce.r1].recv==NO&&sm.fns[ce.r1].par_n==e.ival
+  forward=direct&&sm.fns[ce.r1].par_n==e.ival
   if forward:
-   f=sm.fns[ce.r1];forward=!f.has_arena_trust
+   f const *FnInfo=&sm.fns[ce.r1]
+   method=ce.rk==RK_METHOD&&ce.r2==0&&sm.ctx.exprs[e.a].kind==EK_FIELD&&f.recv<sm.structs.len
+   forward=!f.has_arena_trust&&(method||ce.rk==RK_FN&&f.recv==NO)
    for j..f.par_n: if sm.fparams[f.par_s+j].has_def: forward=false
   for i..e.ival:
-   pi=sm.arg_slot(ei.ord_s,ei.ord_n,i);id=sm.ctx.cargs[e.d+i].val
-   copied=direct&&pi<sm.fns[ce.r1].par_n&&_scalar(sm,sm.fparams[sm.fns[ce.r1].par_s+pi].ty)
+   args=w.sm
+   pi=args.arg_slot(ei.ord_s,ei.ord_n,i);id=args.ctx.cargs[e.d+i].val
+   copied=direct&&pi<args.fns[ce.r1].par_n&&_scalar(args,args.fparams[args.fns[ce.r1].par_s+pi].ty)
    if !copied&&forward&&pi<e.ival&&_forward(w,id,ce.r1,pi): continue
    _expr(w,id,copied,next)
  elif k==EK_STRUCT:
@@ -224,9 +242,12 @@ _block(w *Scan,s,n uint,observe_tail bool,depth uint) uses alloc:
 _eligible(sm const *Sema,f const *FnInfo,i uint) bool:
  p=sm.fparams[f.par_s+i]
  if p.use_fields||p.has_def||p.name=="_"||p.ty>=sm.tys.len: return false
- ty=sm.tys[p.ty]
+ value=p.ty;ty=sm.tys[value]
+ if ty.kind==K_PTR:
+  if !ty.flag||f.fallible||!_scalar(sm,f.ret)||(f.decl_eff|f.inf_eff)!=0||ty.a>=sm.tys.len: return false
+  value=ty.a;ty=sm.tys[value]
  record=ty.kind==K_STRUCT&&!sm.structs[ty.a].is_opaque
- if (!record&&!_byte_view(sm,p.ty))||p.ty>=sm.non_copy.len||sm.non_copy[p.ty]!=0: return false
+ if (!record&&!_byte_view(sm,p.ty))||value>=sm.non_copy.len||sm.non_copy[value]!=0: return false
  for j..f.par_n:
   if j!=i&&sm.fparams[f.par_s+j].name==p.name: return false
  true
@@ -254,9 +275,11 @@ pkg collect(sm const *Sema) ScalarProjections uses alloc:
   if w.unsupported {calls.len=first;continue}
   for i..par_n:
    if !(states[i] in _READ,_INDEXED): continue
-   all.push(Candidate{head=heads[i]})
+   all.push(Candidate{head=heads[i] borrowed=sm.tys[sm.fparams[par_s+i].ty].kind==K_PTR})
    out.entries.push(ScalarProjection{function_id=fid formal_index=i indexed=states[i]==_INDEXED})
  for i..all.len:
+  // Pointer entries serve only as dependencies of copied arguments.
+  if all[i].borrowed: continue
   budget=32;access=out._access(&all,&calls,i,&budget)
   all[i].valid=access!=_BLOCKED
   all[i].indexed=access==_INDEXED

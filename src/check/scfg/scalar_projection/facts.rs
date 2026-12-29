@@ -9,6 +9,7 @@ pub(super) struct Candidate {
     pub(super) slot: Slot,
     pub(super) head: usize,
     pub(super) indexed: bool,
+    pub(super) borrowed: bool,
 }
 
 // Share the budget between branches. Missing proofs and cycles stay conservative.
@@ -31,7 +32,9 @@ pub(in crate::check::scfg) struct ScalarProjections(Vec<(Slot, bool)>);
 impl ScalarProjections {
     pub(super) fn resolve(mut all: Vec<Candidate>, calls: &[Forward]) -> Self {
         all.sort_unstable_by_key(|p| p.slot);
-        Self(all.iter().filter_map(|p| Some((p.slot, indexed(&all, calls, p, &mut 32)?))).collect())
+        // A borrowed formal can justify a copy passed by address, never a loan at the call site.
+        let values = all.iter().filter(|p| !p.borrowed);
+        Self(values.filter_map(|p| Some((p.slot, indexed(&all, calls, p, &mut 32)?))).collect())
     }
 
     fn lookup(&self, function_id: FnId, formal_index: usize) -> Option<bool> {
