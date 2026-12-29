@@ -201,7 +201,7 @@ def check_lines(image):
                               "Resource.close": {"calls.qq:44", "calls.qq:48"}}, (image, cleanup_lines))
 
 
-def optional_lines(image, source, rows):
+def check_call_sites(image, source, rows):
     calls = decoded_calls(image, rows)
     for function, expected in rows.items():
         targets = {target for target, _ in expected}
@@ -225,7 +225,7 @@ def check_optional(qq, root, runner, mode, flags):
         build = run(qq, "build", "-t", TARGET, *flags, "--verify-output", "--receipt", "-",
                     "-o", image, source, cwd=root)
         verified_artifact(build.stdout, image, TARGET, mode != "debug")
-        optional_lines(image, source, rows)
+        check_call_sites(image, source, rows)
         if runner is None:
             continue
         guest = run(*runner, image, cwd=root)
@@ -239,6 +239,26 @@ def check_optional(qq, root, runner, mode, flags):
             expected = (f"qq trap 0x01 (assert)\n  in {leaf} ({source}:{leaf_line})\n"
                         f"  in choose ({source}:{call_line})\n  in main ({source}:{main_line})\n")
         require((trap.returncode, trap.stdout, trap.stderr) == (1, before_trap, expected), (image, trap, expected))
+
+
+def check_predicates(qq, root, runner):
+    source = ROOT / "tests/qq/a64_constant_predicate.qq"
+    for mode in ("debug", "release"):
+        image = root / f"predicates-{mode}"
+        build = run(qq, "build", "-t", TARGET, f"--{mode}", "-g", "--verify-output", "--receipt", "-",
+                    "-o", image, source, cwd=root)
+        verified_artifact(build.stdout, image, TARGET, mode == "release")
+        if mode == "debug":
+            check_call_sites(image, source.name, {
+                "_full": (("_wide", 7),), "_empty": (("_wide", 13),), "_check": (("_all", 31), ("_band", 33)),
+                "_count": (("_pack", 45),), "_pack": (("_sparse", 40),),
+            })
+        else:
+            calls = decoded_calls(image, ("_count", "_full", "_empty"))
+            require(not any(calls.values()), (image, calls))
+        if runner is not None:
+            guest = run(*runner, image, cwd=root)
+            require(not guest.stdout and not guest.stderr, (image, guest))
 
 
 def main():
@@ -268,6 +288,7 @@ def main():
                 require((guest.stdout, guest.stderr) == (RESULT, ""), (image, guest))
             check_optional(args.qq.resolve(), root, runner, mode, flags)
         check_optional(args.qq.resolve(), root, runner, "debug", ("-g",))
+        check_predicates(args.qq.resolve(), root, runner)
     label = "native" if runner == () else " ".join(runner) if runner else "ELF inspection only"
     print(f"PASS AArch64 ELF call and cleanup lines ({label})")
 

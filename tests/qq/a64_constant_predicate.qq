@@ -1,0 +1,51 @@
+// Too wide for one mask and too large to inline as an ordinary leaf.
+_wide(c byte) bool: c==1||c==3||c==5||c==7||c==9||c==11||c==13||c==200
+
+_full(c byte,step uint) uint:
+ total=0
+ for _..3:
+  if _wide(c)||c!=1: total+=step
+ total
+
+_empty(c byte,step uint) uint:
+ total=0
+ for _..3:
+  if _wide(c)&&c==2: return 0
+  total+=step
+ total
+
+mut _calls uint=0
+
+_next() byte uses state:
+ _calls++
+ 42
+
+_all(c byte) bool: c<128||c>=128
+_band(c byte) bool: 40<=c&&c<45
+
+_check() uses state:
+ assert(_full(2,111)==333)
+ assert(_full(1,222)==666)
+ assert(_empty(2,333)==999)
+ assert(_empty(200,111)==333)
+ assert(_all(_next()))
+ assert(_calls==1)
+ assert(_band(_next()))
+ assert(_calls==2)
+ assert(_count(3)==11645759)
+
+// The byte operand on the right must use the same mask as the comparison in the other order.
+_sparse(c byte) bool: 3>(c-1)||c==5||c==7||c==9||c==11||c==13||c==15||c==17
+
+_pack(c byte,keep uint) uint: (_sparse(c) as uint)|(keep<<1)
+
+_count(seed uint) uint:
+ total=0
+ for i..256:
+  v=_pack((seed+i) as byte,i+7)
+  total+=v*(i+1)
+ total
+
+test "constant byte predicates preserve loop state and evaluate helper arguments once": _check()
+
+main() uses state: _check()

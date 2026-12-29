@@ -39,6 +39,14 @@ _is_pure_if_id(sm *Sema, if_id, rty, lim uint, nodes *uint) bool:
  if d.el_n == 1 { el = sm.ctx.elifs[d.el_s]; if el.has_bind || el.b_n != 1: return false; els = sm.ctx.stmts[sm.ctx.ids[el.b_s]]; if els.kind != SK_EXPR || !expr_ok(sm, el.cond, 0, lim, nodes, false) || !expr_ok(sm, els.a, 0, lim, nodes, false): return false }
  expr_ok(sm, d.cond, 0, lim, nodes, false) && expr_ok(sm, ts.a, 0, lim, nodes, false) && expr_ok(sm, es.a, 0, lim, nodes, false)
 
+// The backend supplies these bodies. Their source stubs cannot justify a leaf call.
+_runtime_body(sm const *Sema,f const *FnInfo) bool:
+ match f.par_n:
+  2: bk_util.is_darwin_exe_path(sm,f)
+  3: bk_util.is_run_proc_stderr(sm,f)
+  5: cgen_proc.is_capture_proc(sm,f)
+  _: false
+
 pkg expr_ok(sm *Sema, id, depth, lim uint, nodes *uint, allow_if bool) bool uses mem:
  if id == NO || depth > 16 || *nodes >= lim: return false
  *nodes += 1; ex = sm.ctx.exprs[id]; k = ex.kind
@@ -59,15 +67,23 @@ pkg expr_ok(sm *Sema, id, depth, lim uint, nodes *uint, allow_if bool) bool uses
   // Predicate position in a boolean expression need not impose a second, smaller depth limit.
   if ci.rk == RK_FN && ex.ival <= 4 && (depth < 2 || sm.einfo[id].ty == T_BOOL):
    cf = sm.fns[ci.r1]
-   if bk_util.is_darwin_exe_path(sm,&cf): return false
+   if _runtime_body(sm,&cf): return false
    if cf.recv == NO && cf.par_n == ex.ival && !cf.fallible && cf.req_n == 0 && cf.ens_n == 0 && cf.ret_lid == NO && cf.ret != T_VOID && is_scalar(sm, cf.ret) && !drop_plan.fn_has_drops(sm, ci.r1) && a64_chk.inl_ro_ok(sm, ci.r1):
     cbs, cbn = unwrap_body(sm, cf.body_s, cf.body_n)
     if (cbn == 1 && cf.nlocals == cf.par_n) || (cbn == 2 && cf.nlocals == cf.par_n + 1):
      for pi..cf.par_n { if !is_scalar(sm, sm.fparams[cf.par_s + pi].ty) || !expr_ok(sm, sm.ctx.cargs[ex.d + pi].val, depth + 1, lim, nodes, false): return false }
-     if cbn == 2:
-      s0 = sm.ctx.stmts[sm.ctx.ids[cbs]]; si0 = sm.sinfo[sm.ctx.ids[cbs]]
-      if s0.kind != SK_ASSIGN || !si0.is_new || s0.b != AO_SET || si0.var_id != cf.par_n || !is_scalar(sm, si0.var_ty) || !expr_ok(sm, s0.c, depth + 1, lim, nodes, false): return false
-     cbe = body_expr(sm, sm.ctx.ids[cbs + cbn - 1]); return cbe != NO && expr_ok(sm, cbe, depth + 1, lim, nodes, false)
+     // Charge arguments to the caller. The body must fit both budgets or emission can leave a call.
+     tail=body_expr(sm,sm.ctx.ids[cbs+cbn - 1])
+     if tail==NO: return false
+     if cbn==1: return _single_ok(sm,tail,depth+1,lim,nodes,false)
+     end=*nodes+_SMALL_LIMIT
+     end min=lim
+     sid=sm.ctx.ids[cbs]
+     st=sm.ctx.stmts[sid]
+     si=sm.sinfo[sid]
+     if st.kind!=SK_ASSIGN||!si.is_new||st.b!=AO_SET||si.var_id!=cf.par_n||!is_scalar(sm,si.var_ty): return false
+     if !expr_ok(sm,st.c,depth+1,end,nodes,false): return false
+     return expr_ok(sm,tail,depth+1,end,nodes,false)
   return false
  if k == EK_TRUST && ex.b == 1 { st = sm.ctx.stmts[sm.ctx.ids[ex.a]]; return st.kind == SK_EXPR && expr_ok(sm, st.a, depth + 1, lim, nodes, allow_if) }
  k == EK_IF && allow_if && _is_pure_if_id(sm, ex.a, sm.einfo[id].ty, lim, nodes)
@@ -105,20 +121,29 @@ pkg ViewArgs.plan(g *AGen,av,pi,nlocals uint) bool:
  len[pi]=l
  true
 
-// Byte packing can collapse into a single load. Give an OR tail the same budget after a guard.
-_tail_limit(sm *Sema, id, used, limit uint) uint:
- e = sm.ctx.exprs[id]
- // A nested call costs at least three nodes, leaving its own 28-node cap intact.
- if used==0&&e.kind==EK_BINARY&&e.a==BO_LOR: return 29
- if e.kind == EK_BINARY && e.a == BO_OR: used + 72 else: limit
+const _SMALL_LIMIT=28
+const _BODY_LIMIT=48
+const _PACK_LIMIT=72
+
+// Keep the caller's charge. Only ask the emitter about a byte mask when the usual budget runs out.
+_single_ok(sm *Sema,id,depth,lim uint,nodes *uint,allow_if bool) bool uses mem:
+ start=*nodes
+ e=sm.ctx.exprs[id]
+ budget=_SMALL_LIMIT
+ if e.kind==EK_BINARY:
+  if e.a==BO_OR: budget=_PACK_LIMIT
+  elif e.a==BO_LOR: budget++
+ logic=e.kind==EK_BINARY&&(e.a in BO_LOR,BO_LAND)
+ end=start+(if logic: _BODY_LIMIT else: budget)
+ end min=lim
+ if !expr_ok(sm,id,depth,end,nodes,allow_if): return false
+ *nodes-start<=budget||a64_bmask.folds_logic(sm,id)
 
 /// Up to six statements, or fourteen for a single f64 argument.
 pkg can_inline_fn(sm *Sema, cur_fn, fid uint, is_m, allow_if bool, available uint = 0, in_loop bool = false) bool uses mem:
  if fid == cur_fn: return false
  f = sm.fns[fid]
- if bk_util.is_darwin_exe_path(sm,&f): return false
- if f.par_n == 3 && bk_util.is_run_proc_stderr(sm, &f): return false
- if f.par_n == 5 && cgen_proc.is_capture_proc(sm, &f): return false
+ if _runtime_body(sm,&f): return false
  if f.body_n == 3 && !is_m && a64_inl.is_bitcast_fn(sm, fid): return true
  bs, bn = unwrap_body(sm, f.body_s, f.body_n)
  big_f64 = allow_if && bn > 6 && bn <= 14 && f.par_n == 1 && f.recv == NO && f.ret == T_F64 && f.nlocals <= 6
@@ -139,8 +164,11 @@ pkg can_inline_fn(sm *Sema, cur_fn, fid uint, is_m, allow_if bool, available uin
   if f.nlocals > f.par_n: return false
   sid0 = sm.ctx.ids[bs]; be = body_expr(sm, sid0)
   if be == NO { if !allow_if || !is_scalar(sm, f.ret): return false; iid = tail_if(sm, sid0); nodes = 0; return iid != NO && _is_pure_if_id(sm, iid, f.ret, 22, &nodes) }
-  nodes = 0; return expr_ok(sm, be, 0, _tail_limit(sm, be, 0, 28), &nodes, allow_if)
- lim = if big_f64: 160 elif bn <= 2: 28 elif f.ret == T_F64: 96 else: 48; nodes = 0; nl = f.par_n
+  nodes=0
+  return _single_ok(sm,be,0,NO,&nodes,allow_if)
+ lim=if big_f64: 160 elif bn<=2: _SMALL_LIMIT elif f.ret==T_F64: 96 else: _BODY_LIMIT
+ nodes=0
+ nl=f.par_n
  for k..(bn - 1):
   sid = sm.ctx.ids[bs + k]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]
   if st.kind == SK_TRUST && st.b == 1 { sid = sm.ctx.ids[st.a]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid] }
@@ -170,7 +198,10 @@ pkg can_inline_fn(sm *Sema, cur_fn, fid uint, is_m, allow_if bool, available uin
  if nl != f.nlocals: return false
  lsid = sm.ctx.ids[bs + bn - 1]; be = body_expr(sm, lsid)
  if be != NO:
-  if bn == 2 && sm.ctx.stmts[sm.ctx.ids[bs]].kind == SK_IF: lim = _tail_limit(sm, be, nodes, lim)
+  // Byte packing can collapse into a single load even after a guard.
+  if bn==2&&sm.ctx.stmts[sm.ctx.ids[bs]].kind==SK_IF:
+   e=sm.ctx.exprs[be]
+   if e.kind==EK_BINARY&&e.a==BO_OR: lim=nodes+_PACK_LIMIT
   return expr_ok(sm, be, 0, lim, &nodes, allow_if)
  if !allow_if || !is_scalar(sm, f.ret): return false
  iid = tail_if(sm, lsid); iid != NO && _is_pure_if_id(sm, iid, f.ret, lim, &nodes)
@@ -353,3 +384,17 @@ pkg can_inline_leaf_loop(sm *Sema, cur_fn, fid uint, is_m bool) bool uses mem:
  for pi..f.par_n { pt = sm.fparams[f.par_s + pi].ty; if !is_scalar(sm, pt) || sm.is_float(pt): return false }
  sc = _LlScan{}; nodes = 0
  _scan_ll_blk(sm, cur_fn, fid, f.body_s, f.body_n, 0, false, true, &sc, &nodes) && sc.has_loop
+
+test "AArch64 keeps calls to runtime hooks inside small wrappers":
+ src="_run_proc_stderr(p,l *uint,n uint) int: -2\ncall(p,l *uint,n uint) int: _run_proc_stderr(p,l,n)\nmain() int:0\n"
+ use ctx=ast.ctx_new()
+ ctx.files.push(File{path="os.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ mi=prs.parse_module(&ctx,"os",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=NO)
+ wrapper=NO
+ for i,f in sm.fns: if f.name=="call": wrapper=i
+ assert(wrapper!=NO&&can_inline_fn(&sm,NO,wrapper,false,false))
+ sm.ctx.mods[mi].is_std=true
+ assert(!can_inline_fn(&sm,NO,wrapper,false,false))
