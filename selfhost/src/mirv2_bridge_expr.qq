@@ -111,6 +111,9 @@ pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
    x=mirv2_bridge_logic.read(b,top,loc)
    mirv2_bridge_logic.release(b,top)
    binary(b,op,ty,x,y,loc)
+  EK_INDEX:
+   at=mirv2_bridge_array.place(b,eid) else return none
+   b.m.add(ir.Inst{op=ir.LOAD =ty x=at =loc})
   EK_MATCH: mirv2_bridge_match.value(b,eid,ty,loc)
   EK_CAST:
    x=lower(b,ex.b) else return none

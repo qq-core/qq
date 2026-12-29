@@ -1,10 +1,10 @@
-/// Lower by-value records whose storage remains within a single body.
+/// Lower by-value aggregates whose storage remains within a single body.
 import ast.*
 import tys.*
 import mir2/ir
 import mir2/types
 import mir2/storage: AGGREGATE_BASE
-import mirv2_bridge: Builder,Nominal
+import mirv2_bridge: Builder,NominalStorage
 import mirv2_bridge_expr: scalar,location
 
 _tag(b *Builder,ty uint) ?uint uses alloc mem:
@@ -12,10 +12,15 @@ _tag(b *Builder,ty uint) ?uint uses alloc mem:
  if code!=types.VOID: return code as uint
  if b.layouts==none||ty>=b.sm.tys.len: return none
  t=b.sm.tys[ty]
- if t.kind!=K_STRUCT: return none
- for seen in b.records:
+ if !(t.kind in K_STRUCT,K_ARRAY): return none
+ for seen in b.storage_types:
   if seen.source==ty: return seen.layout
- info=b.sm.structs[t.a]
+ tag=if t.kind==K_ARRAY: mirv2_bridge_array.layout(b,t) else: _record(b,ty,t.a) else: return none
+ b.storage_types.push(NominalStorage{source=ty layout=tag})
+ tag
+
+_record(b *Builder,ty,sid uint) ?uint uses alloc mem:
+ info=b.sm.structs[sid]
  if info.is_opaque||info.is_packed||info.f_n==0||scfg_ir.is_move_ty(b.sm,ty): return none
  if drop_plan.explicit_close(b.sm,ty): return none
  use fields=vec.with_cap<uint>(info.f_n)
@@ -23,9 +28,7 @@ _tag(b *Builder,ty uint) ?uint uses alloc mem:
   field=_tag(b,b.sm.sfields[info.f_s+i].ty) else: return none
   fields.push(field)
  layouts=b.layouts else: return none
- tag=layouts.record(fields[..]) else: return none
- b.records.push(Nominal{source=ty layout=tag})
- tag
+ layouts.record(fields[..])
 
 _plain(b *Builder,eid uint) bool:
  !b.sm.einfo[eid].fallible&&!drop_plan.has_temp(b.sm,eid)&&drop_plan.expr_acts(b.sm,eid).1==0
@@ -52,7 +55,7 @@ pkg place(b *Builder,eid uint) ?uint uses alloc mem:
 
 _source(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
  if eid==NO||b.sm.einfo[eid].ty!=source_ty: return none
- if b.sm.ctx.exprs[eid].kind!=EK_STRUCT: return place(b,eid)
+ if !(b.sm.ctx.exprs[eid].kind in EK_STRUCT,EK_ARRAY): return place(b,eid)
  slot=_literal(b,eid,source_ty,ty,loc) else: return none
  b.m.root(slot)
 
@@ -64,6 +67,9 @@ _literal(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem
  if eid==NO: return slot
  if !_plain(b,eid)||b.sm.einfo[eid].ty!=source_ty: return none
  ex=b.sm.ctx.exprs[eid]
+ if ex.kind==EK_ARRAY:
+  if !mirv2_bridge_array.fill(b,slot,eid,loc): return none
+  return slot
  ei=b.sm.einfo[eid]
  if ex.kind!=EK_STRUCT||ei.ord_n!=ex.c: return none
  info=b.sm.structs[b.sm.tys[source_ty].a]
@@ -86,7 +92,7 @@ pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  if lid>=b.slots.len||b.slots[lid]!=NO: return false
  ty=_tag(b,si.var_ty) else: return false
  if ty < AGGREGATE_BASE: return false
- if eid==NO||b.sm.ctx.exprs[eid].kind==EK_STRUCT:
+ if eid==NO||b.sm.ctx.exprs[eid].kind in EK_STRUCT,EK_ARRAY:
   slot=_literal(b,eid,si.var_ty,ty,loc) else: return false
   b.slots[lid]=slot
  else:
@@ -103,7 +109,7 @@ pkg copy_assign(b *Builder,left,right uint,loc ir.SourceLoc) bool uses alloc mem
  tag=_tag(b,source_ty) else: return false
  if tag < AGGREGATE_BASE: return false
  // Build the right-hand value before replacing its destination. Its
- // initializer may read more than one member of the old record.
+ // initializer may read more than one member of the old value.
  src=_source(b,right,source_ty,tag,loc) else: return false
  dst=place(b,left) else: return false
  _=b.m.add(ir.Inst{op=ir.COPY x=dst y=src =loc})

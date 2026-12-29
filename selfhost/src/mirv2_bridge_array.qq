@@ -1,0 +1,57 @@
+/// Lower checked scalar arrays rooted in local storage.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/types
+import mirv2_bridge: Builder
+import mirv2_bridge_expr: location,scalar
+
+pkg layout(b *Builder,t Ty) ?uint uses alloc:
+ element=scalar(t.a)
+ if element==types.VOID: return none
+ layouts=b.layouts else: return none
+ layouts.array(element,t.b)
+
+_project(b *Builder,base,element,index uint,loc ir.SourceLoc) uint uses alloc:
+ p=b.m.places[b.m.code[base].x]
+ b.m.place(ir.PLACE_INDEX,ir.Place{root=p.root ty=element =base item=index},loc)
+
+pkg fill(b *Builder,slot,eid uint,loc ir.SourceLoc) bool uses alloc mem:
+ ex=b.sm.ctx.exprs[eid]
+ first,count=(ex.a,ex.b)
+ t=b.sm.tys[b.sm.einfo[eid].ty]
+ if t.kind!=K_ARRAY||count!=t.b: return false
+ element=scalar(t.a)
+ if element==types.VOID: return false
+ for i in 0..count:
+  value=mirv2_bridge_expr.lower(b,b.sm.ctx.ids[first+i]) else: return false
+  if b.m.code[value].ty!=element: return false
+  index=b.m.add(ir.Inst{op=ir.LIT ty=types.U64 x=i =loc})
+  base=b.m.root(slot)
+  dst=_project(b,base,element,index,loc)
+  _=b.m.add(ir.Inst{op=ir.STORE x=dst y=value =loc})
+ true
+
+// A fixed chain of local fields may be rebuilt without evaluation. The
+// index is already available in this block and retains its unsigned width.
+pkg project(b *Builder,eid,index uint) ?uint uses alloc mem:
+ ex=b.sm.ctx.exprs[eid]
+ base=mirv2_bridge_record.place(b,ex.a) else: return none
+ _project(b,base,scalar(b.sm.einfo[eid].ty),index,location(ex.file,ex.line,ex.col))
+
+pkg place(b *Builder,eid uint) ?uint uses alloc mem:
+ sm=b.sm
+ ex=sm.ctx.exprs[eid]
+ ei=sm.einfo[eid]
+ if b.layouts==none||ex.kind!=EK_INDEX||ex.flag||ei.rk!=RK_NONE||ei.fallible: return none
+ if drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
+ source=sm.einfo[ex.a].ty
+ if source>=sm.tys.len: return none
+ array=sm.tys[source]
+ if array.kind!=K_ARRAY||array.a!=ei.ty||scalar(ei.ty)==types.VOID: return none
+ item=mirv2_bridge_expr.lower(b,ex.b) else: return none
+ ty=b.m.code[item].ty
+ if !types.integer(ty): return none
+ loc=location(ex.file,ex.line,ex.col)
+ widened=if ty==types.U64: item else: b.m.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=item =loc})
+ project(b,eid,widened)

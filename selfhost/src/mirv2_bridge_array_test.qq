@@ -1,0 +1,64 @@
+import ast
+import chk
+import lex
+import prs
+import mir2/ir
+import mir2/storage
+import mir2/types
+import mir2/verify
+
+test "MirV2 replays a checked array destination across a fallible call":
+ src=r"index(i i8) i8: i
+value(ok bool) int!missing:
+ if !ok: fail missing
+ 9
+visit(i i8,ok bool) int!missing:
+ data int[3]
+ data[index(i)]+=value(ok)?
+ data[0]
+main() int!missing: visit(0,true)?
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="array.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ checked=false
+ for fid,needed in live.fn_live:
+  if !needed||sm.fns[fid].name!="visit": continue
+  use body=ir.Mir{}
+  use layouts=storage.Storage{}
+  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body,&layouts))
+  assert(verify.check_body(&body,&table,fid,&layouts)==none)
+  assert(body.calls.len==2&&sm.fns[body.calls[0].callee].name=="index")
+  entry=body.blocks[0]
+  assert(entry.term.kind==ir.INVOKE&&entry.term.value==1)
+  first=ast.NO
+  for id in entry.first..entry.end:
+   inst=body.code[id]
+   if inst.op!=ir.PLACE_INDEX: continue
+   assert(first==ast.NO)
+   saved=body.code[body.places[inst.x].item]
+   assert(saved.op==ir.INT_CAST&&saved.ty==types.U64&&body.code[saved.x].ty==types.I8)
+   first=id
+  assert(first!=ast.NO)
+  for id in first+1..entry.end:
+   inst=body.code[id]
+   assert(inst.op!=ir.STORE||inst.x!=first)
+  failed=body.blocks[entry.term.no.target]
+  assert(failed.term.kind==ir.RET_ERROR&&failed.end==failed.first+failed.params)
+  success=body.blocks[entry.term.yes.target]
+  stored=false
+  for id in success.first..success.end:
+   inst=body.code[id]
+   if inst.op!=ir.STORE||body.code[inst.x].op!=ir.PLACE_INDEX: continue
+   at=body.places[body.code[inst.x].x]
+   assert(body.code[at.item].op==ir.LOAD&&at.root==body.places[body.code[first].x].root)
+   stored=true
+  assert(stored)
+  checked=true
+ assert(checked)

@@ -9,14 +9,14 @@ import mirv2_bridge_expr: scalar,scalar_tag,location
 import mirv2_bridge_loop: Scope,Transfer
 
 pkg struct Held: value,block,slot uint
-pkg struct Nominal: source,layout uint
+pkg struct NominalStorage: source,layout uint
 
 pkg struct Builder:
  sm *Sema
  declarations const *signatures.Signatures
  m *ir.Mir
  layouts ?*Storage
- records Vec<Nominal>
+ storage_types Vec<NominalStorage>
  slots,initialized Vec<uint>
  held Vec<Held>
  loop_scope Scope
@@ -25,14 +25,14 @@ pkg struct Builder:
  block uint
 
 Builder.close() uses alloc:
- records.close()
+ storage_types.close()
  slots.close()
  initialized.close()
  held.close()
  transfers.close()
 
 /// Lower a checked function into an empty body for independent replay.
-/// Pass a layout table to admit non-owning records within the body.
+/// Pass a layout table to admit non-owning aggregates within the body.
 pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body *ir.Mir,
  layouts ?*Storage=none) bool uses alloc mem:
  sig=mirv2_bridge_calls.entry(declarations,fid) else return false
@@ -168,16 +168,32 @@ Builder.assign(sid uint,loc ir.SourceLoc) bool uses alloc mem:
  ty=scalar(sm.einfo[dst_id].ty)
  if ty==types.VOID: return op==AO_SET&&mirv2_bridge_record.copy_assign(self,dst_id,rhs_id,loc)
  top=held.len
- if op!=AO_SET:
+ indexed=sm.ctx.exprs[dst_id].kind==EK_INDEX
+ original=NO
+ origin=block
+ // Check the destination before evaluating the right-hand side.
+ if indexed:
+  original=mirv2_bridge_array.place(self,dst_id) else: return false
+  origin=block
+  mirv2_bridge_logic.hold(self,m.places[m.code[original].x].item)
+ elif op!=AO_SET:
   dst=assignment_place(dst_id) else: return false
   prior=m.add(ir.Inst{op=ir.LOAD =ty x=dst =loc})
   mirv2_bridge_logic.hold(self,prior)
  rhs=mirv2_bridge_expr.lower(self,rhs_id) else: return false
  if m.code[rhs].ty!=ty: return false
- lhs=if op==AO_SET: NO else: mirv2_bridge_logic.read(self,top,loc)
+ dst=original
+ if !indexed:
+  dst=assignment_place(dst_id) else: return false
+ elif origin!=block:
+  // Rebuild the place using the checked index and the same fixed extent.
+  index=mirv2_bridge_logic.read(self,top,loc)
+  dst=mirv2_bridge_array.project(self,dst_id,index) else: return false
+ lhs=NO
+ if op!=AO_SET:
+  lhs=if indexed: m.add(ir.Inst{op=ir.LOAD =ty x=dst =loc}) else: mirv2_bridge_logic.read(self,top,loc)
  mirv2_bridge_logic.release(self,top)
  value=if op==AO_SET: rhs else: mirv2_bridge_expr.binary(self,ao_to_bo(op),ty,lhs,rhs,loc) else: return false
- dst=assignment_place(dst_id) else: return false
  _=m.add(ir.Inst{op=ir.STORE x=dst y=value =loc})
  true
 
