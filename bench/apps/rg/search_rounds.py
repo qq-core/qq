@@ -1,0 +1,88 @@
+"""Validate search sample metrics and the order of saved CPU observations."""
+
+from apps.flagship import digest, order, parse_build_json
+import isolation
+
+
+def log_digests(directory):
+    # A failed directory listing must not look like a fresh run.
+    return {path: digest(path) for path in directory.iterdir() if path.name.endswith(".jsonl")}
+
+
+def validate_sample(data, mode, cache, cache_pages):
+    if not isinstance(data, dict) or "peak_kib" not in data:
+        raise ValueError("Missing timing, memory or page counts")
+    if "vmhwm_kib" in data:
+        raise ValueError("Timed samples cannot contain isolated VmHWM readings")
+    resident, pages = data.get("resident"), data.get("pages")
+    metrics = ("ns", "pages", "resident", "involuntary_switches", "input_blocks")
+    peak = data["peak_kib"]
+    if (any(not isolation.is_u64(data.get(k)) for k in metrics)
+            or data["ns"] == 0 or pages == 0 or resident > pages
+            or peak is not None and (not isolation.is_u64(peak) or peak == 0)):
+        raise ValueError("Invalid timing, memory or page counts")
+    if pages != cache_pages["byte"]:
+        raise ValueError(f"Unexpected full-tree page count, got {pages}, expected {cache_pages['byte']}")
+    # The launcher reports aggregate observations. In the worst case all
+    # resident cold pages or missing warm pages belong to the selected tier.
+    outside_target = resident if cache == "cold" else pages - resident
+    limit = cache_pages[mode] // 100
+    if outside_target > limit:
+        raise ValueError(f"Failed to establish {cache} page-cache state for {mode}: "
+                         f"{outside_target} pages outside target in the full tree, limit {limit}")
+
+
+def read_rounds(path, cohort, programs, cache_pages):
+    rows = []
+    if path.exists():
+        siblings = isolation.siblings(cohort["host"])
+        with path.open("rb") as saved:
+            for index, line in enumerate(saved):
+                row = read_round(line, path, index, cohort, programs)
+                for entry in row["samples"]:
+                    validate_sample(entry, row["mode"], row["cache"], cache_pages)
+                rows.append(row)
+        isolation.validate_windows(rows, siblings)
+    return rows
+
+
+def read_round(line, path, index, cohort, programs):
+    row = parse_build_json(line)
+    problem = f"Inconsistent measurement at {path} round {index}"
+    if not isinstance(row, dict):
+        raise ValueError(problem)
+    mode, query, cache = (row.get(key) for key in ("mode", "query", "cache"))
+    samples = row.get("samples")
+    if (not all(isinstance(value, str) for value in (mode, query, cache))
+            or f"{mode}-{query}-{cache}" != path.stem or mode not in cohort["rounds"]
+            or type(row.get("index")) is not int or row["index"] != index or row.get("cohort") != cohort
+            or not isinstance(samples, list) or len(samples) != len(programs)
+            or any(not isinstance(entry, dict) for entry in samples)
+            or [s.get("name") for s in samples] != order(programs, index)):
+        raise ValueError(problem)
+    limit = cohort["rounds"][mode]
+    if index >= limit:
+        raise ValueError(f"Too many saved rounds in {path}. Expected at most {limit}.")
+    if index == 0:
+        memory = row.get("vmhwm_kib")
+        if (not isinstance(memory, dict) or memory.keys() != set(programs)
+                or any(n is not None and (not isolation.is_u64(n) or n == 0) for n in memory.values())):
+            raise ValueError(f"Invalid isolated VmHWM readings at {path}")
+    elif "vmhwm_kib" in row:
+        raise ValueError(f"Unexpected isolated VmHWM readings at {path} round {index}")
+    return row
+
+
+def ordered_rounds(cases, host):
+    """Check the shared timeline after validating each case in its original file order."""
+    # A resumed batch can switch case files between complete rounds. Missing observations impose no order.
+    def start(row):
+        for sample in row["samples"]:
+            observed = sample.get("sibling_counters")
+            if observed is not None:
+                return observed["window_ns"][0]
+        return 0
+
+    rows = sorted((row for case in cases for row in case), key=start)
+    isolation.validate_windows(rows, isolation.siblings(host))
+    return rows

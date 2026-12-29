@@ -52,6 +52,88 @@ class QuietWindowTest(unittest.TestCase):
         return dict(name=name, ns=1000000, peak_kib=800, involuntary_switches=0,
                     input_blocks=0, pages=100, resident=100)
 
+    def observe_queries(self):
+        self.cohort["host"]["siblings"] = ["12,28"]
+        run.write_rows(self.coverage, [dict(cohort=self.cohort,
+                                            tiers={"repo": dict(programs=list(self.programs), workers=1)})])
+        self.args.query = None
+        for query in run.fixtures.QUERIES:
+            (self.args.work / f"repo-{query}.out").write_bytes(b"expected")
+        self.clock = 0
+
+        def observed(*args, **kwargs):
+            data = self.sample(*args, **kwargs)
+            points = [self.clock + t for t in (0, 1, 2, 1_000_002, 1_000_003, 1_000_004)]
+            data["sibling_counters"] = dict(window_ns=points, counters={"28": [100, 200, 100, 200]})
+            self.clock += 8_000_000
+            return data
+
+        run.sample.side_effect = observed
+
+    def test_report_checks_between_interleaved_query_logs(self):
+        self.observe_queries()
+        run.measure(self.args)
+        self.args.batch = run.BLOCK - 1
+        run.measure(self.args)
+        with patch.object(run, "check_runtime"):
+            run.report(self.args, require_isolation=True)
+            summary = self.args.work / "summary-repo-all-warm.json"
+            saved = summary.read_bytes()
+            self.assertEqual(len(json.loads(saved)["cases"]), len(run.fixtures.QUERIES))
+            dest = self.dest.with_name("repo-regex-warm.jsonl")
+            duplicate = [dict(json.loads(line), query="regex") for line in self.dest.read_bytes().splitlines()]
+            reset = [json.loads(line) for line in dest.read_bytes().splitlines()]
+            reset[0]["samples"][0]["sibling_counters"]["counters"]["28"] = [100, 199, 100, 199]
+            for rows, reason in ((duplicate, "overlap between samples"), (reset, "decreased between samples")):
+                run.write_rows(dest, rows)
+                for strict in (False, True):
+                    with self.subTest(reason=reason, strict=strict), contextlib.redirect_stdout(io.StringIO()) as out:
+                        with self.assertRaisesRegex(ValueError, reason):
+                            run.report(self.args, require_isolation=strict)
+                        self.assertEqual(out.getvalue(), "")
+                        self.assertEqual(summary.read_bytes(), saved)
+
+    def test_resume_checks_saved_and_pending_windows_across_queries(self):
+        self.observe_queries()
+        run.measure(self.args)
+        saved = {path: path.read_bytes() for path in self.dest.parent.iterdir()}
+        # Both new windows fit into gaps in the old timeline, after the last literal sample.
+        self.args.query = "literal"
+        self.clock = 10_000_000
+        with self.assertRaisesRegex(ValueError, "overlap between samples"):
+            run.measure(self.args)
+        self.assertEqual({path: path.read_bytes() for path in self.dest.parent.iterdir()}, saved)
+
+        duplicate = [dict(json.loads(line), query="regex") for line in saved[self.dest].splitlines()]
+        run.write_rows(self.dest.with_name("repo-regex-warm.jsonl"), duplicate)
+        self.args.query = "rare"
+        self.clock = 100_000_000
+        with patch.object(run, "ensure_coverage") as coverage:
+            with self.assertRaisesRegex(ValueError, "overlap between samples"):
+                run.measure(self.args)
+            coverage.assert_not_called()
+
+    def test_failed_directory_scan_stops_before_recording(self):
+        with (patch("os.scandir", side_effect=PermissionError), patch("os.listdir", side_effect=PermissionError),
+              self.assertRaises(PermissionError)):
+            run.measure(self.args)
+        run.sample.assert_not_called()
+        self.assertFalse(self.dest.exists())
+
+    def test_batch_preserves_a_log_changed_during_measurement(self):
+        run.measure(self.args)
+        prior = self.dest.read_bytes()
+        self.dest.unlink()
+
+        def verify(*args, **kwargs):
+            if checked.call_count == 2:
+                self.dest.write_bytes(prior)
+
+        with patch.object(run, "verify", side_effect=verify) as checked:
+            with self.assertRaisesRegex(ValueError, "Saved search rounds changed"):
+                run.measure(self.args)
+        self.assertEqual(self.dest.read_bytes(), prior)
+
     def measure_paused(self):
         with contextlib.redirect_stderr(io.StringIO()) as errors:
             with self.assertRaises(SystemExit) as stopped:

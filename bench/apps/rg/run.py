@@ -15,6 +15,7 @@ from pathlib import Path
 from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot
 from apps.flagship import mount_identity, order, parse_build_json, verify_prepared_qq
 from apps.runtime import capture_runtime, validate_runtime
+from search_rounds import log_digests, ordered_rounds, read_rounds, validate_sample
 import checks
 import fixtures
 import isolation
@@ -152,29 +153,6 @@ def sample(work, name, mode, query, cache, cpus, expected, file_count, cache_pag
     return data
 
 
-def validate_sample(data, mode, cache, cache_pages):
-    if not isinstance(data, dict) or "peak_kib" not in data:
-        raise ValueError("Missing timing, memory or page counts")
-    if "vmhwm_kib" in data:
-        raise ValueError("Timed samples cannot contain isolated VmHWM readings")
-    resident, pages = data.get("resident"), data.get("pages")
-    metrics = ("ns", "pages", "resident", "involuntary_switches", "input_blocks")
-    peak = data["peak_kib"]
-    if (any(not isolation.is_u64(data.get(k)) for k in metrics)
-            or data["ns"] == 0 or pages == 0 or resident > pages
-            or peak is not None and (not isolation.is_u64(peak) or peak == 0)):
-        raise ValueError("Invalid timing, memory or page counts")
-    if pages != cache_pages["byte"]:
-        raise ValueError(f"Unexpected full-tree page count, got {pages}, expected {cache_pages['byte']}")
-    # The launcher reports aggregate observations. In the worst case all
-    # resident cold pages or missing warm pages belong to the selected tier.
-    outside_target = resident if cache == "cold" else pages - resident
-    limit = cache_pages[mode] // 100
-    if outside_target > limit:
-        raise ValueError(f"Failed to establish {cache} page-cache state for {mode}: "
-                         f"{outside_target} pages outside target in the full tree, limit {limit}")
-
-
 def checkpoint(pause):
     if pause is None:
         return
@@ -189,14 +167,15 @@ def checkpoint(pause):
     raise SystemExit(os.EX_TEMPFAIL)
 
 
-def record(work, info, cohort, mode, query, cache, rounds, batch, *, check_batch):
+def record(work, info, cohort, mode, query, cache, saved, batch, *, check_batch):
     check_batch()
     programs = tiers(info)[mode]
     expected = (work / f"{mode}-{query}.out").read_bytes()
     files = info["corpus"]["tiers"]["byte"]["files"] + len(fixtures.RULES)
     cache_pages = info["corpus"]["cache_pages"]
     dest = work / "runs" / f"{mode}-{query}-{cache}.jsonl"
-    done = read_rounds(dest, cohort, programs, cache_pages)
+    done = saved.get(dest, [])
+    rounds = cohort["rounds"][mode]
     stop = min(rounds, len(done) + batch)
     pending = []
     siblings = isolation.siblings(cohort["host"])
@@ -220,50 +199,7 @@ def record(work, info, cohort, mode, query, cache, rounds, batch, *, check_batch
             row["vmhwm_kib"] = memory
         pending.append(row)
         print(f"{mode} {query} {cache} {i + 1}/{rounds}", flush=True)
-    if pending:
-        isolation.validate_windows(done + pending, siblings)
     return dest, done, pending
-
-
-def read_rounds(path, cohort, programs, cache_pages):
-    rows = []
-    if path.exists():
-        siblings = isolation.siblings(cohort["host"])
-        with path.open("rb") as saved:
-            for index, line in enumerate(saved):
-                row = read_round(line, path, index, cohort, programs)
-                for entry in row["samples"]:
-                    validate_sample(entry, row["mode"], row["cache"], cache_pages)
-                rows.append(row)
-        isolation.validate_windows(rows, siblings)
-    return rows
-
-
-def read_round(line, path, index, cohort, programs):
-    row = parse_build_json(line)
-    problem = f"Inconsistent measurement at {path} round {index}"
-    if not isinstance(row, dict):
-        raise ValueError(problem)
-    mode, query, cache = (row.get(key) for key in ("mode", "query", "cache"))
-    samples = row.get("samples")
-    if (not all(isinstance(value, str) for value in (mode, query, cache))
-            or f"{mode}-{query}-{cache}" != path.stem or mode not in cohort["rounds"]
-            or type(row.get("index")) is not int or row["index"] != index or row.get("cohort") != cohort
-            or not isinstance(samples, list) or len(samples) != len(programs)
-            or any(not isinstance(entry, dict) for entry in samples)
-            or [s.get("name") for s in samples] != order(programs, index)):
-        raise ValueError(problem)
-    limit = cohort["rounds"][mode]
-    if index >= limit:
-        raise ValueError(f"Too many saved rounds in {path}. Expected at most {limit}.")
-    if index == 0:
-        memory = row.get("vmhwm_kib")
-        if (not isinstance(memory, dict) or memory.keys() != set(programs)
-                or any(n is not None and (not isolation.is_u64(n) or n == 0) for n in memory.values())):
-            raise ValueError(f"Invalid isolated VmHWM readings at {path}")
-    elif "vmhwm_kib" in row:
-        raise ValueError(f"Unexpected isolated VmHWM readings at {path} round {index}")
-    return row
 
 
 def cases(args):
@@ -341,14 +277,16 @@ def measure(args):
         raise ValueError("Host page size differs from prepare. Run prepare again.")
     cohort["runtime"] = runtime_identity(work, info)
     os.environ.update(GOMAXPROCS=str(len(cpus)), BLOOD_THREADS=str(len(cpus)))
-    (work / "runs").mkdir(exist_ok=True)
-    for path in (work / "runs").glob("*.jsonl"):
-        read_rounds(path, cohort, tiers(info)[path.name.split("-", 1)[0]], cache_pages)
+    runs = work / "runs"
+    runs.mkdir(exist_ok=True)
+    logs = log_digests(runs)
+    programs = tiers(info)
+    saved = {path: read_rounds(path, cohort, programs[path.name.partition("-")[0]], cache_pages) for path in logs}
+    timeline = ordered_rounds(saved.values(), cohort["host"])
     selected = list(cases(args))
     check_batch()
     ensure_coverage(work, info, cohort, {mode for mode, _, _ in selected}, check_batch=check_batch)
-    records = [record(work, info, cohort, mode, query, cache, rounds[mode], args.batch, check_batch=check_batch)
-               for mode, query, cache in selected]
+    records = [record(work, info, cohort, *case, saved, args.batch, check_batch=check_batch) for case in selected]
     check_batch()
     verify(work, info)
     if digest(prepared) != cohort["prepared_sha256"]:
@@ -357,11 +295,15 @@ def measure(args):
         raise ValueError("Runtime libraries or loader settings changed during measurement")
     if host(cpus, work) != cohort["host"]:
         raise ValueError("Recorded host settings changed during measurement")
+    if log_digests(runs) != logs:
+        raise ValueError("Saved search rounds changed during measurement")
+    # New observations must follow every saved round, in capture order.
+    timeline.extend(row for _, _, batch in records for row in batch)
+    isolation.validate_windows(timeline, isolation.siblings(cohort["host"]))
     check_batch()
     for dest, done, pending in records:
-        if not pending:
-            continue
-        write_rows(dest, done + pending)
+        if pending:
+            write_rows(dest, done + pending)
 
 
 def report(args, *, require_isolation=False):
@@ -394,12 +336,14 @@ def report(args, *, require_isolation=False):
     results = []
     lines = []
     cpu_isolation = {}
+    saved_cases = []
     for mode, k, cache in selected:
         programs = tiers(info)[mode]
         path = work / f"runs/{mode}-{k}-{cache}.jsonl"
         rows = read_rounds(path, cohort, programs, cache_pages)
         if len(rows) != cohort["rounds"][mode]:
             raise ValueError(f"Expected {cohort['rounds'][mode]} complete rounds in {path}")
+        saved_cases.append(rows)
         cpu_isolation[path.stem] = isolation.assess(rows, cohort["host"])
         for name in programs:
             data = [s for r in rows for s in r["samples"] if s["name"] == name]
@@ -415,6 +359,7 @@ def report(args, *, require_isolation=False):
             lines.append(f"{mode:4} {k:7} {cache} {name:10} {median:9.2f} ms  "
                          f"IQR {q3-q1:7.2f}  wait4 {peak} KiB ({len(rss)}/{len(data)})  "
                          f"separate VmHWM {vmhwm} KiB")
+    ordered_rounds(saved_cases, host)
     failed = [label for label, decision in cpu_isolation.items() if decision["status"] != "qualified"]
     if require_isolation and failed:
         raise ValueError(f"Sibling CPU counter checks failed for {', '.join(failed)}")
