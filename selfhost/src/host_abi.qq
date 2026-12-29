@@ -1,0 +1,35 @@
+/// Process ABI reported by the hosted runtime's filesystem platform probe.
+
+// Action zero retains the legacy OS probe. The ABI query takes fd -1 and empty names.
+QUERY=0x100
+UNAVAILABLE=-2
+
+// Return the OS even if this compiler cannot emit its architecture directly.
+LINUX=0x10000
+MACOS=0x20000
+WINDOWS=0x30000
+MACHINE_MASK=0xffff
+
+// Architecture numbers use the ELF e_machine registry on every OS.
+X86_64=62
+AARCH64=183
+RISCV64=243
+LINUX_X86_64=LINUX|X86_64
+LINUX_AARCH64=LINUX|AARCH64
+LINUX_RISCV64=LINUX|RISCV64
+MACOS_AARCH64=MACOS|AARCH64
+WINDOWS_X86_64=WINDOWS|X86_64
+
+pkg current() int uses io: sys_fs_at(-1,QUERY,"","")
+
+pkg system(abi uint) uint: abi & ~MACHINE_MASK
+pkg machine(abi uint) uint: abi & MACHINE_MASK
+
+pkg direct_target(abi uint) str:
+ match abi:
+  LINUX_X86_64: "x86_64-linux"
+  LINUX_AARCH64: "aarch64-linux"
+  LINUX_RISCV64: "riscv64-linux"
+  MACOS_AARCH64: "aarch64"
+  WINDOWS_X86_64: "x86_64-windows"
+  _: ""

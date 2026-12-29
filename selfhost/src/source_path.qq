@@ -1,4 +1,5 @@
 /// Filesystem paths for the loader. Source imports remain portable relative names.
+import host_abi
 import pool.*
 import std/_exec_path
 
@@ -22,9 +23,8 @@ pkg is_absolute(p str) bool:
 _ambiguous(p str) bool:
  has_drive(p)||str.starts_with(p,"//")||str.contains(p,"\\")
 
-on_windows() bool uses io alloc mem:
- cwd=os.cwd() !_: return false
- volume(cwd.as_str())>0
+// Action zero distinguishes Windows even on the older bootstrap runtime.
+pkg on_windows() bool uses io: sys_fs_at(-1,0,"","")==2
 
 windows(files const *Vec<str>) bool uses io alloc mem:
  for f in *files: if _ambiguous(f): return on_windows()
@@ -275,25 +275,47 @@ run_static_ar(sp *Pool,is_mac,is_win bool,link_out str,objects const []str) int 
  if (is_win||rw)&&rc==-1: io.eprintln("qq build: -t staticlib requires ar or llvm-ar on PATH outside current directory")
  rc
 
-pkg linux_machine() uint uses io alloc mem:
- f=fs.open("/proc/self/exe") !_: return 0
+pkg elf_machine(file str) uint uses io alloc mem:
+ f=fs.open(file) !_: return 0
  defer f.close()
  hdr byte[20]
  f.read_exact(hdr[..]) !_: return 0
- if hdr[0]!=0x7f||hdr[1]!='E'||hdr[2]!='L'||hdr[3]!='F'||hdr[5]!=1: return 0
+ if hdr[0]!=0x7f||hdr[1]!='E'||hdr[2]!='L'||hdr[3]!='F'||hdr[4]!=2||hdr[5]!=1||!(hdr[7] in 0,3): return 0
  (hdr[18] as uint)|((hdr[19] as uint) <<8)
 
+// Only the older bootstrap runtime needs filesystem hints.
+_process_abi() uint uses io alloc mem:
+ abi=host_abi.current()
+ if abi>=0: return abi as uint
+ if abi!=host_abi.UNAVAILABLE: return 0
+ if on_windows(): return host_abi.WINDOWS_X86_64
+ machine=elf_machine("/proc/self/exe")
+ if machine!=0: return host_abi.LINUX|machine
+ if fs.is_dir("/System/Library/CoreServices"): return host_abi.MACOS_AARCH64
+ 0
+
+_linux_abi() uint uses io alloc mem:
+ abi=_process_abi()
+ if host_abi.system(abi)==host_abi.LINUX: abi else: 0
+
+pkg linux_machine() uint uses io alloc mem: host_abi.machine(_linux_abi())
+
+pkg on_linux() bool uses io alloc mem: _linux_abi()!=0
+
+pkg on_macos() bool uses io alloc mem: host_abi.system(_process_abi())==host_abi.MACOS
+
+pkg native_target() str uses io alloc mem: host_abi.direct_target(_process_abi())
+
 /// Return an explicit `qemu-*` user-mode emulator for cross-arch Linux ELF targets when needed.
-linux_cross_runner(sp *Pool,tgt str,mac,win bool) str uses io alloc mem:
- if mac||win: return ""
- host=linux_machine()
- if host==0: return ""
- tool="";alt=""
- if tgt=="aarch64-linux"&&host!=elf64.EM_AARCH64 {tool="qemu-aarch64";alt="qemu-aarch64-static"}
- elif (tgt in "x86_64-linux","x64-linux")&&host!=elf64.EM_X86_64 {tool="qemu-x86_64";alt="qemu-x86_64-static"}
- elif (tgt in "riscv64-linux","rv64-linux")&&host!=rv64_rt.EM_RISCV:
-  tool="qemu-riscv64";alt="qemu-riscv64-static"
- else: return ""
+linux_cross_runner(sp *Pool,tgt str) str uses io alloc mem:
+ arch,tool,alt=match tgt:
+  "aarch64-linux": (host_abi.AARCH64,"qemu-aarch64","qemu-aarch64-static")
+  "x86_64-linux","x64-linux": (host_abi.X86_64,"qemu-x86_64","qemu-x86_64-static")
+  "riscv64-linux","rv64-linux": (host_abi.RISCV64,"qemu-riscv64","qemu-riscv64-static")
+  _: (0,"","")
+ if arch==0: return ""
+ abi=_linux_abi()
+ if abi==0||host_abi.machine(abi)==arch: return ""
  path=os.env_or("PATH","")
  for cand in [tool,alt]:
   i=0

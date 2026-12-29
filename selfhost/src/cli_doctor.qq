@@ -40,7 +40,7 @@ _clang_link(sp *pool.Pool,exe str,win bool) str uses io alloc mem:
  fs.write_atomic(source,"#include <stdint.h>\n#include <stdio.h>\nint main(void) { return 0; }\n") !_: return "probe_setup_failed"
  use args=vec.with_cap<str>(6)
  args.extend_slice([exe,"-std=c11",source,"-o",output])
- if !win&&main.default_build_target()=="native": args.push("-lm")
+ if !win&&!source_path.on_macos(): args.push("-lm")
  result=os.capture(args[..],65536) !_: return "link_failed"
  if !result.ok()||!fs.is_file(output): return "link_failed"
  size=fs.size(output) !_: return "link_failed"

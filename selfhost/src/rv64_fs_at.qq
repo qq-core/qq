@@ -1,4 +1,5 @@
 /// Linux RV64 descriptor-relative operations for one path component at a time.
+import host_abi
 import rv_common.*
 import linux_abi.*
 import rv64_rt: syscall
@@ -116,11 +117,33 @@ _not_regular(a *Asm) uint:
  a.lhu(T0,SP,(_STAT+STAT_MODE_OFF) as int);a.srli(T0,T0,12)
  a.li(T1,8);a.b_fwd(BR_NE,T0,T1)
 
+_platform_probe(a *Asm) uses alloc:
+ a.andi(T5,A1,255)
+ path_op=a.b_fwd(BR_NE,T5,ZERO)
+ a.bcc(BR_NE,A1,ZERO,3)
+ a.li(A0,0)
+ a.ret()
+ a.li(T0,host_abi.QUERY)
+ bad_op=a.b_fwd(BR_NE,A1,T0)
+ a.li(T0,-1 as uint)
+ bad_fd=a.b_fwd(BR_NE,A0,T0)
+ a.or_(T0,A3,A5)
+ bad_name=a.b_fwd(BR_NE,T0,ZERO)
+ a.li(A0,host_abi.LINUX_RISCV64)
+ a.ret()
+ a.patch_j_here(bad_op)
+ a.patch_j_here(bad_fd)
+ a.patch_j_here(bad_name)
+ a.li(A0,host_abi.UNAVAILABLE as uint)
+ a.ret()
+ a.patch_j_here(path_op)
+
 pkg emit_linux(a *Asm) uint uses alloc:
  copy = _component(a)
  p = a.pos()
- a.bcc(BR_NE, A1, ZERO, 3); a.li(A0, 0); a.ret()
- a.andi(T5,A1,255);a.li(T0,14);path=a.b_fwd(BR_NE,T5,T0)
+ _platform_probe(a)
+ a.li(T0,14)
+ path=a.b_fwd(BR_NE,T5,T0)
  _set_mode(a)
  a.patch_j_here(path)
  a.andi(T5,A1,255);a.li(T0,15);lock=a.b_fwd(BR_EQ,T5,T0)

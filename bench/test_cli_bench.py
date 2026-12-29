@@ -91,6 +91,14 @@ def check_cross_runner(compiler, root, settings, result):
     rows = [json.loads(line) for line in (root / "runner.jsonl").read_text().splitlines()]
     assert len(rows) == 3 and len({row[2] for row in rows}) == 1, rows
     assert all((elf, actual, args) == (header[:6].hex(), machine, sentinels) for elf, actual, _, args in rows), rows
+    # A Linux compiler must still dispatch the foreign program through QEMU with a stale OS marker.
+    subprocess.run(
+        [compiler, "run", "-t", target, "cross.qq", "--", *sentinels],
+        capture_output=True, cwd=root, env=dict(settings, OS="Windows_NT"), timeout=30, check=True,
+    )
+    calls = [json.loads(line) for line in (root / "runner.jsonl").read_text().splitlines()]
+    if len(calls) != 4 or calls[:3] != rows or calls[-1][:2] != rows[0][:2] or calls[-1][3] != sentinels:
+        raise ValueError(f"unexpected Linux runner calls {calls}")
     native = {62: "x86_64-linux", 183: "aarch64-linux", 243: "riscv64-linux"}.get(host)
     if native is None:
         return

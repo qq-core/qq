@@ -96,7 +96,7 @@ pkg names(libs ?const []str,link ?const *pkg_link.Direct) ?const []str:
 
 // The Linux C driver needs exact-file syntax for literal names.
 pkg prepare_compare_libs(sp *pool.Pool,libs *Vec<str>) uses io alloc mem:
- if libs.len==0||source_path.linux_machine()==0: return
+ if libs.len==0||!source_path.on_linux(): return
  for i..libs.len:
   lib=libs[i]
   if elf_dyn.literal_dso_name(lib): libs[i]=pool.join2(sp,":",lib)

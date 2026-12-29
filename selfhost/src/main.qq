@@ -154,9 +154,9 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
   fl.target = "ERR"
  if fl.opt.len==0: fl.opt=if is_test: "0" elif fl.release: "3" else: "2"
  fl
-_win_host() bool: if w = os.env("OS"): w == "Windows_NT" else: false
-_mac_host() bool: fs.is_dir("/System/Library/CoreServices")
-pkg default_build_target() str: if _mac_host(): "aarch64" else: "native"
+_win_host() bool: source_path.on_windows()
+_mac_host() bool: source_path.on_macos()
+pkg default_build_target() str: if source_path.native_target()=="aarch64": "aarch64" else: "native"
 _auto_c_link(fl const *Flags) bool: !fl.has_tgt&&fl.target=="aarch64"
 
 _emit_clib(sp *Pool, sm *tys.Sema, fl *Flags, out str) int:
@@ -332,7 +332,7 @@ _cmd_compile(cmd str,st,n uint) int:
  rc=_compile(&paths,&fl,cmd,art,&js_p)
  if rc!=0: return rc
  use av=vec.with_cap<str>(fl.pargs.len+3)
- runner=if wasm: "" else: source_path.linux_cross_runner(&paths,fl.target,_mac_host(),_win_host())
+ runner=if wasm: "" else: source_path.linux_cross_runner(&paths,fl.target)
  if wasm { av.push("node"); av.push(js_p) }
  elif runner.len>0 { av.push(runner); av.push(art) }
  else: av.push(art)
@@ -364,11 +364,11 @@ _cmd_test(st,n uint,cmd str) int:
  if fl.doc_tests: return cli_doc_test.run(test_files,&fl)
  wasm = _is_wasm(fl.target) || _is_web(fl.target)
  use_interp = fl.target == "interp"
- runner = if wasm || use_interp: "" else: source_path.linux_cross_runner(&paths,fl.target,_mac_host(),_win_host())
+ runner=if wasm||use_interp: "" else: source_path.linux_cross_runner(&paths,fl.target)
  use report=cli_coverage_report.new(fl.target)
  reuse=!fl.coverage.enabled&&!fl.trace&&!check_cache.disabled(fl.no_cache)
- diff_tgt = if fl.trace: "" elif fl.target == "native": (if _mac_host(): "aarch64" else: "") else: "native"
- link_target=if fl.diff&&diff_tgt=="native": "native" else: fl.target
+ diff_tgt=cli_test_cases.comparison(&fl)
+ link_target=if diff_tgt=="native": "native" else: fl.target
  if !_check_link_flags("test",link_target,&fl): return 2
  auto_link=_auto_c_link(&fl)
  total = 0; failed = 0; skips=0; jcnt = 0
@@ -424,7 +424,7 @@ _cmd_test(st,n uint,cmd str) int:
   groups=vec.new<SourceGroup>()
   defer: close_groups(&groups)
   stage_root=""
-  target=fl.target;compare=if fl.diff: diff_tgt else: "";linux=elf_direct.target(target)
+  target,compare,linux=(fl.target,diff_tgt,elf_direct.target(fl.target))
   direct_target=receipt.has_direct_link(target)||receipt.has_direct_link(compare);use direct=pkg_link.Direct{}
   if _is_clink(link_target)||direct_target||linux:
    dirs.extend_slice(fl.link_dirs[..]);libs.extend_slice(fl.link_libs[..])
@@ -453,7 +453,7 @@ _cmd_test(st,n uint,cmd str) int:
    !run_main,fl.unchecked,bin,[],dirs[..],libs[..],groups[..],stage_root,fl.trace,&js_p,fl.simd,fl.debug,reuse=reuse,
    verify_out=fl.verify_out,link=&direct,coverage=if fl.coverage.enabled: &coverage else: none)==0
   if bok&&fl.verify_out: verified.drivers++
-  if bok&&fl.diff&&compare.len>0:
+  if bok&&compare.len>0:
    dbin = tmp_path(&sp, "tdf", if _win_host(): ".exe" else: "")
    if _emit_target(&sp,&sm,ast.NO,compare,fl.opt,fl.release,true,fl.unchecked,dbin,[],dirs[..],libs[..],groups[..],
     stage_root,reuse=reuse,link=&direct)!=0: bok=false

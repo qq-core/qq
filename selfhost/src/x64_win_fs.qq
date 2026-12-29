@@ -1,4 +1,5 @@
 /// Optional path strings return a freeable base in RAX and length in RDX.
+import x64_fs_at
 import x64_asm.*; import x64_rt_linux.*; import x64_rt_win: k32
 
 _none(a *Asm):
@@ -146,8 +147,9 @@ _win_prefix_decodes(a *Asm, imps *Vec<str>) uses alloc:
 
 pkg emit_fs_at(a *Asm, imps *Vec<str>, meta_pos uint) uint uses alloc:
  p = a.pos()
- a.test_(RDX, RDX); probe = a.jcc_rel32(CC_NE); a.mov_ri64(RAX, 2); a.ret_()
- a.patch_here(probe); a.cmp_i(RDX, 8); same = a.jcc_rel32(CC_E)
+ x64_fs_at.emit_platform_probe(a,true)
+ a.cmp_i(RDX,8)
+ same=a.jcc_rel32(CC_E)
  a.mov_rr(RAX,RDX);a.and_i(RAX,255);a.cmp_i(RAX,15);lock=a.jcc_rel32(CC_E)
  a.cmp_i(RDX, 13); other = a.jcc_rel32(CC_NE)
  a.test_(R9, R9); nonempty = a.jcc_rel32(CC_NE); a.mov_ri64(RAX, 1); a.ret_()

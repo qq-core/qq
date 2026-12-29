@@ -1,5 +1,10 @@
 /// Select test indices before emitting a driver, then run each selected case.
 
+pkg comparison(fl const *main.Flags) str uses io alloc mem:
+ if !fl.diff||fl.trace: return ""
+ if fl.target!="native": return "native"
+ if source_path.native_target()=="aarch64": "aarch64" else: ""
+
 pkg select(sm *tys.Sema,fl const *main.Flags,symbol uint,cases *Vec<uint>) bool:
  pending=symbol
  // Only --affected follows imports. The drivers number retained tests in order.

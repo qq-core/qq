@@ -1,4 +1,5 @@
 /// Linux x86-64 descriptor-relative operations for one path component at a time.
+import host_abi
 import x64_asm.*
 
 _SYS_GETEUID=107;_SYS_FSTAT=5;_SYS_CLOSE=3;_SYS_FCHMOD=91;_SYS_FLOCK=73;_SYS_MKDIRAT=258;_SYS_UNLINKAT=263
@@ -89,11 +90,36 @@ _not_regular(a *Asm) uint:
  a.load(R8,RSP,560+24,4);a.shr_i(R8,12);a.cmp_i(R8,8)
  a.jcc_rel32(CC_NE)
 
+// Platform requests do not enter the path operations below.
+pkg emit_platform_probe(a *Asm,win bool) uses alloc:
+ fd,op=(if win: RCX else: RDI,if win: RDX else: RSI)
+ a.test32_i(op,255)
+ path_op=a.jcc_rel32(CC_NE)
+ a.test_(op,op)
+ abi=a.jcc_rel32(CC_NE)
+ a.mov_ri64(RAX,if win: 2 else: 0)
+ a.ret_()
+ a.patch_here(abi)
+ a.cmp_i(op,host_abi.QUERY)
+ bad_op=a.jcc_rel32(CC_NE)
+ a.cmp_i(fd,-1)
+ bad_fd=a.jcc_rel32(CC_NE)
+ if win: a.load(RAX,RSP,48,8) else: a.mov_rr(RAX,RCX)
+ a.or_(RAX,R9)
+ bad_name=a.jcc_rel32(CC_NE)
+ a.mov_ri64(RAX,if win: host_abi.WINDOWS_X86_64 else: host_abi.LINUX_X86_64)
+ a.ret_()
+ a.patch_here(bad_op)
+ a.patch_here(bad_fd)
+ a.patch_here(bad_name)
+ a.mov_ri64(RAX,host_abi.UNAVAILABLE as uint)
+ a.ret_()
+ a.patch_here(path_op)
+
 pkg emit_linux(a *Asm) uint uses alloc:
  copy=_component(a)
  p=a.pos()
- a.test_(RSI,RSI); no_probe=a.jcc_rel32(CC_NE); a.mov_ri64(RAX,0); a.ret_()
- a.patch_here(no_probe)
+ emit_platform_probe(a,false)
  a.mov_rr(RAX,RSI);a.and_i(RAX,255);a.cmp_i(RAX,14);path=a.jcc_rel32(CC_NE)
  _set_mode(a)
  a.patch_here(path)

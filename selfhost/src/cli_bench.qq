@@ -93,16 +93,14 @@ Config._measure(cmd str,first,n uint,runner str="",label str="") int uses io all
  _report(samples[..],label)
  0
 
-_execution_label(bin,runner str) str uses io alloc mem:
+_execution_label(exe,bin,runner str) str uses io alloc mem:
  if runner.len>0: return pool.path_base(runner)
  host=source_path.linux_machine()
+ // An unsupported Linux CPU still has an ELF machine number for benchmark attribution.
+ if host==0&&source_path.on_linux(): host=source_path.elf_machine(exe)
  if host==0: return ""
  // A foreign ELF can run through the kernel even without an emulator on PATH.
- use f=fs.open(bin) !_: return ""
- hdr byte[20]
- f.read_exact(hdr[..]) !_: return ""
- if hdr[..4] as str!="\x7fELF"||hdr[4]!=2||hdr[5]!=1: return ""
- machine=(hdr[18] as uint)|((hdr[19] as uint)<<8)
+ machine=source_path.elf_machine(bin)
  if machine!=0&&machine!=host: "binfmt_misc" else: ""
 
 Config._build(file str,first,n uint) int uses io alloc mem:
@@ -134,8 +132,8 @@ Config._build(file str,first,n uint) int uses io alloc mem:
   if selected=="\"native\"": target="native"
   elif selected!="\"aarch64\"": return _error("build","invalid target in build receipt")
  linux=str.ends_with(target,"-linux")
- runner=if linux: source_path.linux_cross_runner(&sp,target,false,win) else: ""
- label=if linux: _execution_label(bin,runner) else: ""
+ runner=if linux: source_path.linux_cross_runner(&sp,target) else: ""
+ label=if linux: _execution_label(exe,bin,runner) else: ""
  _measure(bin,first,n,runner,label)
 
 run(st,n uint) int uses io alloc mem:
