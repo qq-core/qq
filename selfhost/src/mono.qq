@@ -2,7 +2,7 @@
 
 import ast.*;import mono_name;import pool.*;import tys.*
 MAX_MONO_DEPTH=64
-MAX_MONO_TOTAL=8192;MAX_MONO_TYPE_NODES=512
+MAX_MONO_TOTAL=16384;MAX_MONO_TYPE_NODES=512
 
 emit_mono_limit(sm *Sema,fi,ln,col uint,rep bool,msg str="monomorphization depth limit exceeded") uses alloc mem io:
  sm.mono_limit_hit=true
