@@ -330,7 +330,8 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
     if dk != u64::MAX {
         st.clear_moved_closed(dk);
         st.clear_deps(dk);
-        let record = (view_return || owns_return) && parameter::returned_record(c, cfg, st, facts, op, &cs, dk);
+        let record = (view_return || owns_return) && parameter::returned_record(c, cfg, st, facts, op, &cs, dk)
+            || before_result && view_return && !owns_return && effect::returned_pointer(c, cfg, st, sum, op, &cs, dk);
         let field_address = view_return && !owns_return && !record
             && field_address::returned(c, cfg, st, op, &cs, callee, recv);
         let mut element = false;

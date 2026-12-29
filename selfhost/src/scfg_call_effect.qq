@@ -3,6 +3,7 @@ import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias
 import scfg_reach;import scfg_close_effects;import scfg_call_util.*;import scfg_sum_util.*;import scfg_string_fields
 import safety_flags;import safety_util;import std/vec
 import scfg_assign;import scfg_ops;import scfg_stable_records;import scfg_store_order
+import scfg_call_loans;import scfg_sum_field_writes: call_field_writes
 
 // A reflected field pointer lowers to a direct typed address expression.
 _addressed_record_type(sm *Sema,cfg const *Scfg,eid,key uint) uint:
@@ -31,6 +32,61 @@ _inline_field_type(sm *Sema,ty,tag uint) uint:
  if base>=sm.tys.len||sm.tys[base].kind!=K_STRUCT: return NO
  si=sm.structs[sm.tys[base].a];i=last_field(tag)
  if i<si.f_n: sm.sfields[si.f_s+i].ty else: NO
+
+// An incoming pointer field can stand for its pointee. Vector storage and
+// implicit receiver projections cannot prove an ordinary field load.
+_incoming_field(sm *Sema,cfg const *Scfg,st const *ScfgState,expr,root uint) bool:
+ id=expr
+ for _..16:
+  ex=sm.ctx.exprs[id];info=sm.einfo[id]
+  if ex.kind!=EK_FIELD||info.rk!=RK_FIELD||ex.a>=sm.einfo.len: return false
+  if storage_pointer(sm,ex.s,ex.a,info.rk,info.r2): return false
+  ty=sm.einfo[ex.a].ty
+  if ty>=sm.tys.len: return false
+  t=sm.tys[ty]
+  if t.kind==K_STRUCT&&t.a==info.r1 {id=ex.a;continue}
+  if t.kind!=K_PTR||t.a>=sm.tys.len||sm.tys[t.a].kind!=K_STRUCT||sm.tys[t.a].a!=info.r1: return false
+  return expr_place_key(sm,cfg.fn_id,ex.a)==root&&scfg_ops.incoming_parameter(sm,cfg,st,ex.a,root)
+ false
+
+// Only the checked result is fresh. Earlier copies still observe the call's write.
+// A store through the result field must also reach the original dependency.
+pkg returned_pointer(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp,
+ cs const *ScfgFnSum,dst uint) bool uses alloc:
+ if st.saturated||st.trust_depth!=0||st.current_op==0||cs.wide!=0||cs.glob_all||cs.is_arena: return false
+ if cs.ret_b!=cs.mut_p||cs.ret_b<=1||(cs.ret_b & (cs.ret_b-1))!=0||(cs.ret_a|cs.scalar_mut)!=0: return false
+ slot=ctz(cs.ret_b);eid=op.origin_expr
+ if call_field_writes(sm,sum,eid,slot).len==0: return false
+ i=scfg_call_loans.argument_index(sm,eid,op.target,slot) else return false
+ if op.aux+i>=cfg.values.len: return false
+ key=place_key(cfg,cfg.values[op.aux+i]);expr=sm.ctx.cargs[sm.ctx.exprs[eid].d+i].val
+ if key_root_kind(key)!=SC_ROOT_TEMP||key_root_only(key)!=key||expr>=sm.einfo.len: return false
+ ty=sm.einfo[expr].ty
+ if !sm.is_ptr(ty): return false
+ selected=expr_place_key(sm,cfg.fn_id,expr);root=key_root_only(selected)
+ if selected==root||(selected & (1<<52))!=0||key_root_kind(root)!=SC_ROOT_PARAM: return false
+ // An intervening argument write would have set the first invalidation to a different operation.
+ ex=sm.ctx.exprs[expr];seen=false;origin=ScfgSpan{}
+ for d in st.deps:
+  if key_root_only(d.place)!=key: continue
+  if seen||d.place!=key||d.target!=selected||d.gen!=st.current_op+1||d.kind!=0||d.flags!=0: return false
+  if d.storage_place!=0||d.storage_tail!=0: return false
+  if d.origin.file!=ex.file||d.origin.line!=ex.line||d.origin.col!=ex.col: return false
+  seen=true;origin=d.origin
+ if !seen||!_incoming_field(sm,cfg,st,expr,root): return false
+ ret=sm.einfo[eid].ty
+ if ret!=ty:
+  if ret>=sm.tys.len||sm.tys[ret].kind!=K_STRUCT||sm.vec_buf_elem(ret)!=NO: return false
+  si=sm.structs[sm.tys[ret].a];field=NO
+  for j..si.f_n:
+   ft=sm.sfields[si.f_s+j].ty
+   if is_scalar_ty(sm,ft): continue
+   if j>=31||ft!=ty||field!=NO: return false
+   field=j
+  if field==NO: return false
+  _=st.add_dep(compose_field_key(dst,field),selected,0,origin,0)
+ _=st.add_dep(dst,selected,0,origin,0)
+ true
 
 pkg owns_type(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.OWN)!=0
 

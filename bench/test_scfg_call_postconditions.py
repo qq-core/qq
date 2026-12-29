@@ -187,6 +187,35 @@ read() byte uses alloc:
 '''
 
 
+def returned_pointers():
+    prefix = """struct Buffer: data uint[2]
+struct Link: target *Buffer
+struct Result: tag uint, target *Buffer
+refresh(tag uint,target *Buffer) Result:
+ target.data=[tag,4]
+ Result{=tag =target}
+"""
+    reader = "read(link *Link) uint:\n"
+    call = " result=refresh(target=link.target,tag=3)\n"
+    read = " result.target.data[0]\n"
+    start = prefix + reader
+    yield "returned_field", start + call + read, []
+    nested = prefix.replace("struct Link:", "struct Link: inner Inner\nstruct Inner:")
+    yield "returned_nested_field", nested + reader + call.replace("link.target", "link.inner.target") + read, []
+    yield "prior_slice", start + " keep=link.target.data[:]\n" + call + " keep[0]\n", [("E130", 10, 2)]
+    saved = start + call + " keep=result.target.data[:]\n"
+    for name, target in (("result", "result.target"), ("input", "link.target")):
+        yield "later_write_" + name, saved + f" {target}.data=[5,6]\n keep[0]\n", [("E130", 11, 2)]
+    yield "later_copy", saved + " copy=result\n copy.target.data=[5,6]\n keep[0]\n", [("E130", 12, 2)]
+    bare = start.replace(") Result:", ") *Buffer:").replace("Result{=tag =target}", "target") + call
+    yield "returned_pointer", bare + " result.data[0]\n", []
+    yield "later_pointer", bare + " keep=result.data[:]\n result.data=[5,6]\n keep[0]\n", [("E130", 11, 2)]
+    # A different argument may have invalidated the pointer before the call.
+    touch = "touch(link *Link) uint:\n link.target.data=[7,8]\n 1\n"
+    yield "argument_write", prefix + touch + reader + call.replace("tag=3", "tag=touch(link)") + read, [
+        ("E130", 11, 2), ("E130", 12, 2), ("E132", 11, 9)]
+
+
 def local_dual_source():
     yield "toml_local_output", """import std/toml
 count(raw str) uint uses alloc:
@@ -402,6 +431,7 @@ def main():
         ("earlier_direct_lambda", EARLIER_DIRECT_LAMBDA, [("E130", 16, 2)]),
         ("earlier_named", EARLIER_NAMED, []),
         ("earlier_default", EARLIER_DEFAULT, [("E130", 16, 2)]),
+        *returned_pointers(),
         ("aliased_output", ALIASED_OUTPUT, [("E130", 14, 5), ("E132", 13, 2)]),
         ("same_output", SAME_OUTPUT, [("E130", 13, 5), ("E132", 12, 2)]),
         ("toml_later", TOML_LATER, [("E130", 9, 2)]),

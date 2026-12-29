@@ -352,7 +352,8 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
  // 2. Return provenance propagation
  if dk!=NO:
   st.clear_moved_closed(dk);st.clear_deps_of(dk)
-  record=(vw_ret||owns_ret)&&scfg_call_loans.returned_record(sm,cfg,st,op,&cs,dk)
+  record=((vw_ret||owns_ret)&&scfg_call_loans.returned_record(sm,cfg,st,op,&cs,dk)||
+   before_result&&vw_ret&&!owns_ret&&scfg_call_effect.returned_pointer(sm,cfg,st,sum,op,&cs,dk))
   field_addr=vw_ret&&!owns_ret&&!record&&scfg_call_field_address.returned(sm,cfg,st,op,&cs,efid,recv_e)
   element=false
   if (vw_ret||owns_ret)&&!record&&!field_addr:

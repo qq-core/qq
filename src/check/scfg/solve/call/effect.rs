@@ -32,6 +32,72 @@ fn inline_field_type(c: &Checked, ty: TyId, tag: u64) -> Option<TyId> {
     c.types.structs[sid.0 as usize].fields.get(last_field(tag) as usize).map(|field| field.ty)
 }
 
+// An incoming pointer field can stand for its pointee, but a vector's
+// storage projection and an implicit receiver access cannot prove a field load.
+fn incoming_field(c: &Checked, cfg: &Scfg, st: &State, mut id: ExprId, root: u64) -> bool {
+    for _ in 0..16 {
+        let Expr::Field { base, name } = c.program.arena.get_expr(id).0 else { return false };
+        let Some(ExprRes::FieldAccess(owner, _)) = c.expr_res.get(&id) else { return false };
+        if alias::storage_pointer(c, id, *base, name) { return false; }
+        match *c.types.get(c.ty_of(*base)) {
+            Ty::Struct(sid) if sid == *owner => id = *base,
+            Ty::Ptr { inner, .. } if matches!(c.types.get(inner), Ty::Struct(sid) if sid == owner) => {
+                return expr_key(c, cfg, *base, 0) == root && copy::incoming_parameter(c, cfg, st, *base, root);
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+// Only the checked result is fresh. Earlier copies still observe the call's write.
+// A store through the result field must also reach the original dependency.
+pub(super) fn returned_pointer(
+    c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: ScfgOp,
+    cs: &super::super::super::summary::FnSummary, dst: u64,
+) -> bool {
+    if st.saturated || st.trust != 0 || st.current_op == 0 || cs.wide != 0 || cs.glob_all || cs.is_arena
+        || cs.ret_b != cs.mut_p || cs.ret_b & 1 != 0 || !cs.ret_b.is_power_of_two()
+        || cs.ret_a | cs.scalar_mut != 0 { return false; }
+    let slot_id = cs.ret_b.trailing_zeros();
+    if sum.call_field_writes(c, op.origin_expr, slot_id).paths().is_empty() { return false; }
+    let (src, Some(expr)) = slot(c, cfg, op, slot_id) else { return false };
+    let key = place_key(cfg, src);
+    let ty = c.ty_of(expr);
+    if root_kind(key) != SC_ROOT_TEMP || key != root_only(key) || !matches!(c.types.get(ty), Ty::Ptr { .. }) {
+        return false;
+    }
+    let selected = expr_key(c, cfg, expr, 0);
+    let root = root_only(selected);
+    if selected == root || selected & (1 << 52) != 0 || root_kind(root) != SC_ROOT_PARAM { return false; }
+    // An intervening argument write would have set the first invalidation to a different operation.
+    let origin = {
+        let mut deps = st.source_deps(key);
+        let Some(d) = deps.next() else { return false };
+        let (_, span) = c.program.arena.get_expr(expr);
+        let expected = Dep { place: key, target: selected, origin: d.origin, generation: 1,
+            reset_op: st.current_op, ..Dep::default() };
+        if *d != expected || deps.next().is_some() || d.origin.file != span.file.0 || d.origin.start != span.start {
+            return false;
+        }
+        d.origin
+    };
+    if !incoming_field(c, cfg, st, expr, root) { return false; }
+    let Some(ret) = expr_ty(c, op.origin_expr) else { return false };
+    let fresh = Dep { place: dst, target: selected, origin, ..Dep::default() };
+    if ret != ty {
+        let Ty::Struct(sid) = *c.types.get(ret) else { return false };
+        if c.vec_buf_elem(ret).is_some() { return false; }
+        let mut fields = c.types.structs[sid.0 as usize].fields.iter().enumerate()
+            .filter(|(_, f)| !is_scalar_ty(c, f.ty));
+        let Some((i, field)) = fields.next() else { return false };
+        if i >= 31 || field.ty != ty || fields.next().is_some() { return false; }
+        let _ = add_dep(st, Dep { place: compose_field(dst, i as u64), ..fresh });
+    }
+    let _ = add_dep(st, fresh);
+    true
+}
+
 fn scalar_ptr(c: &Checked, eid: u32) -> bool {
     let Some(&ty) = c.expr_ty.get(&ExprId(eid)) else { return false };
     is_scalar_ty(c, ty) || matches!(c.types.get(ty), Ty::Ptr { inner, .. } if is_scalar_ty(c, *inner))
