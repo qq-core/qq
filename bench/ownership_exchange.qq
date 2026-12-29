@@ -47,6 +47,28 @@ _owners() uses alloc state panic:
  _=opt.replace(&slot,_owner(6,"six"))
  for count in _closed: assert(count==0)
 
+// Returning the second displaced owner retires every other owner with the vector.
+_reinsert(i,j uint) _Owner uses alloc state panic:
+ names=["zero","one","two","new"]
+ v=vec.with_cap<_Owner>(5)
+ for k..3: v.push(_owner(k as byte,names[k]))
+ first=v.replace(i,_owner(3,names[3]))
+ _check(&first,i as byte,names[i])
+ last=v.replace(j,first)
+ out=if i==j: 3 else: j
+ _check(&last,out as byte,names[out])
+ assert(v.len==3&&v.cap==5)
+ for k..3:
+  src=if k==j: i elif k==i: 3 else: k
+  _check(&v[k],src as byte,names[src])
+ for k..4: assert(_closed[k]==0)
+ last
+
+_reinserted(i,j uint) uses alloc state panic:
+ for k..4: _closed[k]=0
+ held=_reinsert(i,j)
+ for k..4: assert(_closed[k]==(if k==held.id as uint: 0 else: 1))
+
 struct _State: entries vec.Vec<str.Buf>
 
 _rollback() uses alloc panic:
@@ -146,6 +168,9 @@ check() uses alloc state panic sync:
  assert(outer==none&&moved==none)
  _tagged_exchange()
  for count in _closed: assert(count==2)
+ for i..3: for j..3:
+  _reinserted(i,j)
+  for k..4: assert(_closed[k]==1)
 
 out_of_bounds() uses alloc state panic:
  v=vec.with_cap<_Zero>(2)
