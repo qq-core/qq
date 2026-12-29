@@ -11,6 +11,20 @@ impl Facts {
     }
 }
 
+// An optional lookup may copy a plain value inside a scalar reader.
+// Count the field checks against the same budget as the expression walk.
+fn copied_option(c: &Checked, facts: &Facts, ty: crate::types::TyId, scope: Scope, budget: &mut usize) -> bool {
+    if !matches!(scope, Scope::Callee) { return false; }
+    let Ty::Opt(inner) = *c.types.get(ty) else { return false };
+    let leaf = |t| t == c.types.str_ || is_scalar_ty(c, t);
+    if leaf(inner) { return true; }
+    let Ty::Struct(sid) = *c.types.get(inner) else { return false };
+    let Some(record) = c.types.structs.get(sid.0 as usize) else { return false };
+    if record.opaque || facts.moves(inner) || facts.owns(inner) || record.fields.len() > *budget { return false; }
+    *budget -= record.fields.len();
+    record.fields.iter().all(|field| leaf(field.ty))
+}
+
 // Summary bits alone cannot certify a read. In particular, a deferred
 // action or a write through an iterator binding may lack a parameter bit.
 fn reads_only(c: &Checked, facts: &Facts, call: ExprId, d: u8, budget: &mut usize, scope: Scope) -> bool {
@@ -30,12 +44,12 @@ fn reads_only(c: &Checked, facts: &Facts, call: ExprId, d: u8, budget: &mut usiz
             || !rest.iter().all(|p| is_scalar_ty(c, p.1)) { return false; }
     }
     let fid = &sig.id;
-    // A nested reader may return a string to its caller. The outer call
-    // still returns a scalar, so the view cannot escape as its result.
-    let text = matches!(scope, Scope::Callee) && sig.ret == c.types.str_;
     if super::super::super::summary::is_close(sig) || sig.has_trust || sig.has_arena_trust || sig.fallible
-        || sig.declared_effects.0 | sig.inferred_effects.0 != 0 || !text && !is_scalar_ty(c, sig.ret)
+        || sig.declared_effects.0 | sig.inferred_effects.0 != 0
         || sig.params.len() >= 64 || sig.defaults.iter().any(Option::is_some) { return false; }
+    // Only the inner calls can return a string or optional value.
+    if !is_scalar_ty(c, sig.ret) && (!matches!(scope, Scope::Callee) || sig.ret != c.types.str_)
+        && !copied_option(c, facts, sig.ret, scope, budget) { return false; }
     // A by-value owner can run its close method on exit.
     if sig.params.iter().any(|p| facts.moves(p.1) || facts.owns(p.1)) { return false; }
     let Some((id, _, reqs, ens, body)) = c.fn_bodies.get(fid.0 as usize) else { return false };
@@ -60,6 +74,7 @@ fn read_expr(
     let mut child = |e| read_expr(c, facts, e, n, budget, scope);
     match c.program.arena.get_expr(id).0 {
         Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_) | Expr::Ident(_) => true,
+        Expr::None => copied_option(c, facts, c.ty_of(id), scope, budget),
         Expr::Call { .. } | Expr::Cast { .. } if matches!(scope, Scope::Observer) => false,
         Expr::ChainedCmp { vals, .. } => vals.iter().all(|e| child(*e)),
         Expr::InList { val, items } => child(*val)
@@ -71,9 +86,11 @@ fn read_expr(
         Expr::Slice { base, start, end } => matches!(scope, Scope::Callee)
             && c.ty_of(*base) == c.types.str_ && c.ty_of(id) == c.types.str_
             && child(*base) && start.is_none_or(&mut child) && end.is_none_or(child),
-        Expr::IfExpr { cond_bind: None, cond, then_body, elifs, else_body } =>
+        Expr::IfExpr { cond_bind, cond, then_body, elifs, else_body } =>
             !matches!(scope, Scope::Caller) && elifs.is_empty() && child(*cond)
-                && read_block(c, facts, then_body, n, budget, scope) && read_block(c, facts, else_body, n, budget, scope),
+                && (cond_bind.is_none() || copied_option(c, facts, c.ty_of(*cond), scope, budget))
+                && read_block(c, facts, then_body, n, budget, scope)
+                && read_block(c, facts, else_body, n, budget, scope),
         Expr::Call { callee, args, .. } => child(*callee) && args.iter().all(|a| child(a.value))
             && reads_only(c, facts, id, n, budget, scope),
         _ => false,
@@ -108,9 +125,11 @@ fn read_block(
                 && matches!(c.program.arena.get_expr(*target).0, Expr::Ident(_))
                 && read_binding(c, facts, *value, n, budget, scope)
         }
-        Stmt::If { cond_bind: None, cond, then_body, elifs, else_body } =>
+        Stmt::If { cond_bind, cond, then_body, elifs, else_body } =>
             elifs.is_empty() && read_expr(c, facts, *cond, n, budget, scope)
-                && read_block(c, facts, then_body, n, budget, scope) && read_block(c, facts, else_body, n, budget, scope),
+                && (cond_bind.is_none() || copied_option(c, facts, c.ty_of(*cond), scope, budget))
+                && read_block(c, facts, then_body, n, budget, scope)
+                && read_block(c, facts, else_body, n, budget, scope),
         Stmt::IncDec { target, .. } => is_scalar_ty(c, c.ty_of(*target))
             && matches!(c.expr_res.get(target), Some(ExprRes::Local(_)))
             && matches!(c.program.arena.get_expr(*target).0, Expr::Ident(_)),

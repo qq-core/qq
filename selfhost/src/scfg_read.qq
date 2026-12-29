@@ -10,6 +10,22 @@ pkg vector_observer(sm *Sema,call uint) bool:
  budget=384
  _reads_only(sm,call,0,&budget,_OBSERVER)
 
+// A nested lookup may copy a plain value. Charge its fields to the expression budget.
+_copied_option(sm *Sema,ty uint,scope byte,budget *uint) bool:
+ if scope!=_CALLEE||ty>=sm.tys.len||sm.tys[ty].kind!=K_OPT: return false
+ inner=sm.tys[ty].a
+ if inner==T_STR||is_scalar_ty(sm,inner): return true
+ if inner>=sm.tys.len||sm.tys[inner].kind!=K_STRUCT||is_move_ty(sm,inner)||is_owns_ty(sm,inner): return false
+ sid=sm.tys[inner].a
+ if sid>=sm.structs.len||sm.structs[sid].is_opaque: return false
+ start=sm.structs[sid].f_s;n=sm.structs[sid].f_n
+ if n>*budget: return false
+ *budget-=n
+ for i..n:
+  field=sm.sfields[start+i].ty
+  if field!=T_STR&&!is_scalar_ty(sm,field): return false
+ true
+
 // An iterator binding or deferred action can hide a write from the
 // summary. Check the body before sharing a mutable pointer with a copy.
 _reads_only(sm *Sema,call,d uint,budget *uint,scope byte) bool:
@@ -23,9 +39,9 @@ _reads_only(sm *Sema,call,d uint,budget *uint,scope byte) bool:
   if f.recv>=sm.structs.len||e.kind!=EK_FIELD||!sm.is_ptr(sm.einfo[e.a].ty): return false
  elif f.recv!=NO: return false
  if is_close_fn(f)||f.has_trust||f.has_arena_trust||f.fallible||(f.decl_eff|f.inf_eff)!=0: return false
- // A string result stays inside the outer scalar reader.
- if !is_scalar_ty(sm,f.ret)&&(scope!=_CALLEE||f.ret!=T_STR): return false
  if f.par_n>=64||f.req_n!=0||f.ens_n!=0||f.body_n==0: return false
+ // Only the inner calls can return a string or optional value.
+ if !is_scalar_ty(sm,f.ret)&&(scope!=_CALLEE||f.ret!=T_STR)&&!_copied_option(sm,f.ret,scope,budget): return false
  if scope==_OBSERVER:
   if f.recv!=NO||f.par_n==0: return false
   first=sm.fparams[f.par_s]
@@ -40,7 +56,8 @@ _reads_only(sm *Sema,call,d uint,budget *uint,scope byte) bool:
 
 _read_if(sm *Sema,id,d uint,budget *uint,scope byte) bool:
  b=sm.ctx.ifs[id]
- if b.has_bind||b.el_n!=0||!_read_expr(sm,b.cond,d,budget,scope): return false
+ if b.el_n!=0||!_read_expr(sm,b.cond,d,budget,scope): return false
+ if b.has_bind&&(b.cond>=sm.einfo.len||!_copied_option(sm,sm.einfo[b.cond].ty,scope,budget)): return false
  _read_block(sm,b.th_s,b.th_n,d,budget,scope)&&_read_block(sm,b.eb_s,b.eb_n,d,budget,scope)
 
 pkg read_expr(sm *Sema,id,d uint,budget *uint,caller bool=false) bool:
@@ -51,6 +68,7 @@ _read_expr(sm *Sema,id,d uint,budget *uint,scope byte) bool:
  *budget-=1
  e=sm.ctx.exprs[id];k=e.kind;n=d+1
  if k in EK_INT,EK_BOOL,EK_CHAR,EK_STR,EK_IDENT: return true
+ if k==EK_NONE: return id<sm.einfo.len&&_copied_option(sm,sm.einfo[id].ty,scope,budget)
  if scope==_OBSERVER&&(k in EK_CALL,EK_CAST): return false
  if k==EK_CHAINED:
   for i..e.b: if !_read_expr(sm,sm.ctx.ids[e.a+i],n,budget,scope): return false

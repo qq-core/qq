@@ -3,6 +3,7 @@
 
 def byte_reads():
     yield from text_reads()
+    yield from optional_reads()
     plain = """import std/bytes
 struct Table: data byte[16]
 Table.mark(s const []byte): data[0]=s[1]
@@ -56,3 +57,35 @@ probe(r *Row) bool:
     returned = reader.replace("bool: suffix(r)==n", "str: if n.len>1: suffix(r) else: n")
     yield "text_returned", row + returned.replace("probe(r *Row) bool", "probe(r *Row) str"), True
     yield "text_caller", row + reader.replace("same(r,r.name)", "same(r,suffix(r))"), True
+
+
+def optional_reads():
+    table = """struct Entry: tag str, n uint
+struct Table: rows Entry[2],name str,pos uint
+Table.find(key str) ?Entry:
+ for i..2:
+  row=rows[i]
+  if row.tag==key: return row
+ none
+"""
+    read = """same(t *Table,k str) bool:
+ item=t.find(k) else return false
+ item.n==t.pos
+probe(t *Table) bool:
+ same(t,t.name)
+"""
+    yield "opt_record", table + read, False
+    value = " item=t.find(k) else return false\n item.n==t.pos"
+    branch = read.replace(value, " if item=t.find(k): return item.n==t.pos\n false")
+    yield "opt_branch", table + branch, False
+    for ty, field, rhs in (("uint", "n", "t.pos"), ("str", "tag", "k")):
+        lookup = table.replace("?Entry", "?" + ty).replace("return row", "return row." + field)
+        yield "opt_" + ty, lookup + read.replace("item.n==t.pos", "item==" + rhs), False
+    yield "opt_lookup_write", table.replace("for i..2", "defer { pos++ }\n for i..2") + read, True
+    write = branch.replace(": return item.n==t.pos", " { t.pos++;return item.n==t.pos }")
+    yield "opt_success_write", table + write, True
+    fallback = read.replace("else return false", "else { t.pos++;return false }")
+    yield "opt_fallback_write", table + fallback, True
+    yield "opt_pointer", table.replace(", n uint", ", n uint, p *uint") + read, True
+    outer = read.replace("bool:", "?uint:").replace(value, " item=t.find(k) else return none\n item.n")
+    yield "opt_result", table + outer, True
