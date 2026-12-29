@@ -233,14 +233,7 @@ pub(super) fn scalar_store(
                 if c.ty_of(first.value) != ty || expr_key(c, cfg, first.value, 0) != root {
                     return false;
                 }
-                return ScalarStore {
-                    c,
-                    ty,
-                    field: pr.value,
-                    fuel: 256,
-                    receiver: None,
-                }
-                .value(rhs, 0);
+                return ScalarStore::new(c, ty, pr.value, None).value(rhs, 0);
             }
             _ => return false,
         }
@@ -254,11 +247,18 @@ struct ScalarStore<'a> {
     field: u32,
     fuel: usize,
     receiver: Option<ExprId>,
+    // Only a direct helper taking the record may run a loop or call a void sibling writer.
+    owner_body: bool,
+    writer: Option<(crate::types::FnId, u8)>,
 }
 
 mod fields;
 
-impl ScalarStore<'_> {
+impl<'a> ScalarStore<'a> {
+    fn new(c: &'a Checked, ty: crate::types::TyId, field: u32, receiver: Option<ExprId>) -> Self {
+        Self { c, ty, field, fuel: 256, receiver, owner_body: false, writer: None }
+    }
+
     fn branch(
         &mut self,
         cond: ExprId,
@@ -298,27 +298,34 @@ impl ScalarStore<'_> {
         self.fuel -= body.len();
         let c = self.c;
         body.iter().all(|s| match c.program.arena.get_stmt(*s).0 {
-            Stmt::If {
-                cond_bind: None,
-                cond,
-                then_body,
-                elifs,
-                else_body,
-            } => self.branch(*cond, then_body, elifs, else_body, d),
+            Stmt::If { cond_bind: None, cond, then_body, elifs, else_body } =>
+                self.branch(*cond, then_body, elifs, else_body, d),
+            Stmt::ForRange { start, end, filter: None, invs, body, .. } => {
+                let literal = |e| matches!(c.program.arena.get_expr(e).0, Expr::Int(_));
+                self.owner_body && invs.is_empty() && literal(*start) && literal(*end) && self.block(body, d + 1)
+            }
             Stmt::Assign { target, value, .. } => self.target(*target) && self.value(*value, d),
             Stmt::IncDec { target, .. } => self.target(*target),
-            Stmt::Expr(v) | Stmt::Return(Some(v)) => self.value(*v, d),
+            Stmt::Expr(v) => self.expression(*v, d, true),
+            Stmt::Return(Some(v)) => self.value(*v, d),
             _ => false,
         })
     }
 
     fn value(&mut self, id: ExprId, d: u8) -> bool {
+        self.expression(id, d, false)
+    }
+
+    fn expression(&mut self, id: ExprId, d: u8, statement: bool) -> bool {
         let c = self.c;
         if d > 24 || self.fuel == 0 {
             return false;
         }
         self.fuel -= 1;
-        if !is_scalar_ty(c, c.ty_of(id)) { return fields::set_literal(self, id, d); }
+        if !is_scalar_ty(c, c.ty_of(id)) {
+            return fields::set_literal(self, id, d)
+                || statement && self.owner_body && c.ty_of(id) == c.types.void && self.call(id, d + 1, true);
+        }
         let n = d + 1;
         match c.program.arena.get_expr(id).0 {
             Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) => true,
@@ -329,43 +336,38 @@ impl ScalarStore<'_> {
             Expr::Binary { lhs, rhs, .. } => self.value(*lhs, n) && self.value(*rhs, n),
             Expr::Cast { inner, .. } | Expr::Unary { inner, .. } => self.value(*inner, n),
             Expr::Field { .. } => fields::read(self, id, d),
-            Expr::IfExpr {
-                cond_bind: None,
-                cond,
-                then_body,
-                elifs,
-                else_body,
-            } => self.branch(*cond, then_body, elifs, else_body, n),
-            Expr::Call { args, .. } => {
-                let resolved = super::super::super::summary::resolved_call(c, id.0);
-                if matches!(resolved, Some(ExprRes::Builtin(Builtin::AlignUp))) {
-                    return args.len() == 2 && args.iter().all(|a| self.value(a.value, n));
-                }
-                let Some(ExprRes::Fn(fid)) = resolved else {
-                    return false;
-                };
-                let Some(f) = c.fns.get(fid.0 as usize) else {
-                    return false;
-                };
-                if f.recv.is_some()
-                    || f.recv_enum.is_some()
-                    || args.len() != f.params.len()
-                    || args.len() >= 63
-                    || !is_scalar_ty(c, f.ret)
-                {
-                    return false;
-                }
-                let Some(body) = scalar_body(c, f) else {
-                    return false;
-                };
-                args.iter().zip(&f.params).enumerate().all(|(i, (a, p))| {
-                    a.name.is_none()
-                        && !p.2
-                        && c.ty_of(a.value) == p.1
-                        && (i == 0 && self.owner(a.value) || self.value(a.value, n))
-                }) && self.in_helper(|scan| scan.block(body, n))
-            }
+            Expr::IfExpr { cond_bind: None, cond, then_body, elifs, else_body } =>
+                self.branch(*cond, then_body, elifs, else_body, n),
+            Expr::Call { .. } => self.call(id, n, false),
             _ => false,
         }
+    }
+
+    fn call(&mut self, id: ExprId, n: u8, void: bool) -> bool {
+        let c = self.c;
+        let Expr::Call { args, .. } = c.program.arena.get_expr(id).0 else { return false };
+        let resolved = super::super::super::summary::resolved_call(c, id.0);
+        if matches!(resolved, Some(ExprRes::Builtin(Builtin::AlignUp))) {
+            return !void && args.len() == 2 && args.iter().all(|a| self.value(a.value, n));
+        }
+        let Some(ExprRes::Fn(fid)) = resolved else { return false };
+        let Some(f) = c.fns.get(fid.0 as usize) else { return false };
+        let owner = args.first().is_some_and(|a| self.owner(a.value));
+        let valid_ret = if void { owner && f.ret == c.types.void } else { is_scalar_ty(c, f.ret) };
+        if f.recv.is_some() || f.recv_enum.is_some() || args.len() != f.params.len() || args.len() >= 63 || !valid_ret {
+            return false;
+        }
+        let Some(body) = scalar_body(c, f) else { return false };
+        for (i, (a, p)) in args.iter().zip(&f.params).enumerate() {
+            if a.name.is_some() || p.2 || c.ty_of(a.value) != p.1 { return false; }
+            if !(i == 0 && owner) && (!is_scalar_ty(c, p.1) || !self.value(a.value, n)) { return false; }
+        }
+        // Recheck every argument, but reuse a proven body at the same or shallower depth.
+        if void && self.writer.is_some_and(|(id, depth)| id == *fid && n <= depth) { return true; }
+        let previous = std::mem::replace(&mut self.owner_body, owner);
+        let valid = self.in_helper(|scan| scan.block(body, n));
+        self.owner_body = previous;
+        if void && valid { self.writer = Some((*fid, n)); }
+        valid
     }
 }

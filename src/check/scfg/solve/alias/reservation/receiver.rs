@@ -83,7 +83,7 @@ pub(in super::super) fn completed(
         }
         _ if matches!(c.expr_res.get(callee), Some(ExprRes::Fn(_))) => {
             let Some(a) = args.first().filter(|a| same_receiver(a.value)) else { return false };
-            ScalarStore { c, ty, field, fuel: 256, receiver: Some(a.value) }.value(scalar, 0)
+            ScalarStore::new(c, ty, field, Some(a.value)).value(scalar, 0)
         }
         _ => false,
     }

@@ -134,12 +134,13 @@ pkg scalar_store(sm *Sema,cfg const *Scfg,st const *ScfgState,p const *ScfgPlace
   elif call.kind==EK_CALL&&call.ival!=0:
    a=sm.ctx.cargs[call.d].val
    if a>=sm.einfo.len||sm.einfo[a].ty!=ty||sm.einfo[a].rk!=RK_LOCAL||sm.einfo[a].r1!=base.r1: return false
-   scan=ScalarStore{sm,ty,pr.value,256,NO}
+   scan=ScalarStore{sm,ty,pr.value,256,NO,NO,0,false}
    return scan.value(rhs,0)
   else: return false
  false
 
-struct ScalarStore: sm *Sema,ty,field,fuel,receiver uint
+// Only a direct helper taking the record may run a loop or call a void sibling writer.
+struct ScalarStore: sm *Sema,ty,field,fuel,receiver,writer,writer_depth uint,owner_body bool
 
 ScalarStore.owner(id uint) bool:
  if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
@@ -167,9 +168,12 @@ ScalarStore.block(s,n,d uint) bool:
   st=sm.ctx.stmts[sm.ctx.ids[s+i]];k=st.kind
   if k==SK_IF:
    if !branch(st.a,d): return false
+  elif k==SK_FOR_RANGE:
+   if !owner_body||st.f!=0||st.filter!=NO: return false
+   if sm.ctx.exprs[st.a].kind!=EK_INT||sm.ctx.exprs[st.b].kind!=EK_INT||!block(st.c,st.d,d+1): return false
   elif k in SK_ASSIGN,SK_INCDEC:
    if !target(st.a)||k==SK_ASSIGN&&!value(st.c,d): return false
-  elif !(k in SK_EXPR,SK_RETURN)||!value(st.a,d): return false
+  elif !(k in SK_EXPR,SK_RETURN)||!expression(st.a,d,k==SK_EXPR): return false
  true
 
 ScalarStore.sibling(id,d uint) bool:
@@ -212,10 +216,13 @@ ScalarStore.set_literal(id,d uint) bool:
  x=sm.ctx.exprs[st.c]
  x.kind==EK_IDENT&&x.s==q.name&&sibling(st.a,d+1)
 
-ScalarStore.value(id,d uint) bool:
+ScalarStore.value(id,d uint) bool: expression(id,d,false)
+
+ScalarStore.expression(id,d uint,statement bool) bool:
  if d>24||fuel==0||id>=sm.einfo.len: return false
  fuel--
- if !is_scalar_ty(sm,sm.einfo[id].ty): return set_literal(id,d)
+ if !is_scalar_ty(sm,sm.einfo[id].ty):
+  return set_literal(id,d)||statement&&owner_body&&sm.einfo[id].ty==T_VOID&&call(id,d+1,true)
  e=sm.ctx.exprs[id];k=e.kind;n=d+1
  if k in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR: return true
  if k==EK_IDENT: return sm.einfo[id].rk in RK_LOCAL,RK_CONST
@@ -223,20 +230,34 @@ ScalarStore.value(id,d uint) bool:
  if k in EK_CAST,EK_UNARY: return value(e.b,n)
  if k==EK_FIELD: return field_value(id,d)
  if k==EK_IF: return branch(e.a,n)
- if k!=EK_CALL||e.a>=sm.einfo.len: return false
+ k==EK_CALL&&call(id,n,false)
+
+ScalarStore.call(id,n uint,is_void bool) bool:
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_CALL||e.a>=sm.einfo.len: return false
  ce=sm.einfo[e.a]
  if ce.rk==RK_BUILTIN&&ce.r1==BI_ALIGN_UP:
-  return e.ival==2&&value(sm.ctx.cargs[e.d].val,n)&&value(sm.ctx.cargs[e.d+1].val,n)
+  return !is_void&&e.ival==2&&value(sm.ctx.cargs[e.d].val,n)&&value(sm.ctx.cargs[e.d+1].val,n)
  if ce.rk!=RK_FN: return false
  fid=resolved_callee_fid(sm,id)
  if fid>=sm.fns.len: return false
  f=sm.fns[fid]
- if f.recv!=NO||f.par_n!=e.ival||e.ival>=63||!is_scalar_ty(sm,f.ret)||!_scalar_body(f): return false
+ if f.recv!=NO||f.par_n!=e.ival||e.ival>=63||!_scalar_body(f): return false
+ first=e.ival!=0&&owner(sm.ctx.cargs[e.d].val)
+ if is_void:
+  if !first||f.ret!=T_VOID: return false
+ elif !is_scalar_ty(sm,f.ret): return false
  for i..e.ival:
   a=sm.ctx.cargs[e.d+i];p=sm.fparams[f.par_s+i]
   if a.has_name||p.has_def||p.use_fields||a.val>=sm.einfo.len||sm.einfo[a.val].ty!=p.ty: return false
-  if !(i==0&&owner(a.val))&&!value(a.val,n): return false
- block(f.body_s,f.body_n,n)
+  if !(i==0&&first)&&(!is_scalar_ty(sm,p.ty)||!value(a.val,n)): return false
+ // Recheck every argument, but reuse a proven body at the same or shallower depth.
+ if is_void&&writer==fid&&n<=writer_depth: return true
+ previous=owner_body;owner_body=first
+ valid=block(f.body_s,f.body_n,n)
+ owner_body=previous
+ if is_void&&valid {writer=fid;writer_depth=n}
+ valid
 
 // Check that an explicit receiver stays valid while a scalar argument is evaluated.
 _receiver_ty(sm *Sema,cfg const *Scfg,id uint) uint:
@@ -288,5 +309,5 @@ pkg completed_receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,cs
  if info.rk!=RK_FN||inner.ival==0: return false
  a=sm.ctx.cargs[inner.d].val
  if _receiver_ty(sm,cfg,a)!=ty: return false
- scan=ScalarStore{sm,ty,field,256,a}
+ scan=ScalarStore{sm,ty,field,256,a,NO,0,false}
  scan.value(scalar,0)

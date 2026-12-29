@@ -23,6 +23,25 @@ f(p *Pair):
     yield "store_nested", nested, False
     yield "store_nested_same", nested.replace("p.next++", "p.dst++"), True
     yield "store_prior_address", shape.replace(" p.dst=step", " q=&p\n p.dst=step"), True
+    loop = shape.replace("p.next+=1", "for i..4 { if i==p.next { p.next++; return i } }")
+    yield "store_loop", loop, False
+    yield "store_loop_dst", loop.replace("p.next++", "p.dst++"), True
+    yield "store_loop_limit", loop.replace("i..4", "i..p.dst"), True
+    yield "store_loop_filter", loop.replace("i..4", "i..4 if i!=p.dst"), True
+    yield "store_loop_invariant", loop.replace("i..4", "i..4 inv i<=p.dst"), True
+    mark = "mark(q *Pair,i uint): q.next+=i\n"
+    yield "store_void", mark + shape.replace("p.next+=1", "mark(p,p.next)"), False
+    reserve = mark + loop.replace("p.next++", "mark(p,i)")
+    yield "store_loop_helper", reserve, False
+    yield "store_loop_helper_dst", reserve.replace("q.next+=i", "q.dst+=i"), True
+    yield "store_loop_helper_arg", reserve.replace("mark(p,i)", "mark(p,p.dst)"), True
+    mixed = reserve.replace(": q.next+=i", " { defer {q.dst+=i}; q.next+=i }")
+    yield "store_loop_helper_defer", mixed, True
+    # Rescanning the writer body for every call would exhaust the scan budget.
+    repeated = mark.replace("q.next+=i", "if i<=q.next: q.next=i+2 else: q.next+=i")
+    repeated += shape.replace("p.next+=1", "mark(p,1)\n " * 23 + "mark(p,p.next)")
+    yield "store_repeat", repeated, False
+    yield "store_repeat_dst", repeated.replace("mark(p,p.next)", "mark(p,p.dst)"), True
     align = """struct Pair: dst,next uint
 rounded(n uint) uint: align_up(n,8)
 step(p *Pair,n uint) uint:
