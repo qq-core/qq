@@ -9,12 +9,12 @@ _make_dir_rejects(path str) bool uses io:
  fs.make_dir(path) !io {rejected=true}
  rejected
 
-_count_open_fds() uint uses io alloc:
- if fs.path_kind("/proc/self/fd")!=fs.PK_DIR: return 0
- d=fs.list_dir("/proc/self/fd") !io: return 0
- n=d.len()
- d.close()
- n
+_count_open_fds() uint!io uses io alloc:
+ // list_dir does not follow the /proc/self symlink.
+ path=f"/proc/{os.pid()}/fd"
+ if fs.path_kind(path.as_str())!=fs.PK_DIR: return 0
+ use d=fs.list_dir(path.as_str())?
+ d.len()
 
 test "make_dir rejects symlink traversal, missing parents, and collisions":
  td=fs.temp_dir_new("qq_fs_mkdir_sec_")?
@@ -22,7 +22,7 @@ test "make_dir rejects symlink traversal, missing parents, and collisions":
  root=td.as_str()
  win=sys_fs_at(-1,0,"","")==2
  // Wine can expose host descriptors through /proc.
- fd_before=if win: 0 else: _count_open_fds()
+ fd_before=if win: 0 else: _count_open_fds()?
 
  outside=f"{root}/outside"
  fs.make_dir(outside.as_str())?
@@ -117,9 +117,7 @@ test "make_dir rejects symlink traversal, missing parents, and collisions":
  for _..80:
   assert(_make_dir_rejects(missing_child.as_str()))
   assert(_make_dir_rejects(bad_up.as_str()))
- if fd_before > 0:
-  fd_after=_count_open_fds()
-  assert(fd_after==fd_before)
+ if fd_before>0: assert(_count_open_fds()?==fd_before)
 
 test "make_dir supports relative single-level creation without missing parents":
  td=fs.temp_dir_new("qq_fs_mkdir_rel_")?
