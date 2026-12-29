@@ -58,6 +58,17 @@ def send(conn, body, status=200, method="POST", path="/usage", split=False):
     return data
 
 
+def read_json(reader, status, expected):
+    line = reader.readline(1024)
+    require(line.split(maxsplit=2)[:2] == [b"HTTP/1.1", str(status).encode("ascii")], line)
+    headers = parse_headers(reader)
+    require(headers.get("Content-Type") == "application/json", headers.items())
+    require(headers.get("Content-Length") == str(len(expected)), headers.items())
+    actual = reader.read(len(expected))
+    require(actual == expected, (actual, expected))
+    return actual
+
+
 def check_pipeline(port, digest):
     """Send several requests before reading replies and reuse the same socket."""
     a, r = 2, 3
@@ -76,13 +87,7 @@ def check_pipeline(port, digest):
         for group in (batch, (followup,)):
             conn.sendall(b"".join(request(body) for body, _, _ in group))
             for _, status, expected in group:
-                line = reader.readline(1024)
-                require(line.split(maxsplit=2)[:2] == [b"HTTP/1.1", str(status).encode("ascii")], line)
-                headers = parse_headers(reader)
-                require(headers.get("Content-Type") == "application/json", headers.items())
-                require(headers.get("Content-Length") == str(len(expected)), headers.items())
-                actual = reader.read(len(expected))
-                require(actual == expected, (actual, expected))
+                actual = read_json(reader, status, expected)
                 digest.update(actual + b"\n")
         # The next client batch checks both counters still start at zero.
         conn.sendall(request(usage(7, 9, 3).ljust(1025)))
@@ -118,7 +123,36 @@ def check_head(port):
             require(actual == expected, ("rejection payload", actual, expected))
 
 
-def contract(port, *, check_rejection_head=False):
+def check_progress(port):
+    """Hold one body open until another connection has received its response."""
+    address = ("127.0.0.1", port)
+    post = b"POST /usage HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue\r\n"
+    get = b"GET /usage HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    with (closing(connection(port)) as peer, create_connection(address, timeout=10) as conn,
+          conn.makefile("rb") as reader):
+        for key, chunked in ((4, False), (5, True)):
+            require(send(peer, usage(key, key, 1)) == totals(key, key, 1, 1), "initial totals")
+            body = usage(key, key, 4)
+            if chunked:
+                header = b"Transfer-Encoding: chunked\r\n\r\n"
+                body = f"{len(body):x}\r\n".encode() + body + b"\r\n0\r\n\r\n"
+            else:
+                header = f"Content-Length: {len(body)}\r\n\r\n".encode()
+            # Put a request beyond the server's first turn in the same read buffer.
+            count = 17 if chunked else 0
+            conn.sendall(get * count + post + header)
+            for _ in range(count):
+                read_json(reader, 400, b"{}")
+            line = reader.readline(1024)
+            require(line == b"HTTP/1.1 100 Continue\r\n", line)
+            parse_headers(reader)
+            conn.sendall(body[:7])
+            require(send(peer, usage(key, key, 2)) == totals(key, key, 3, 3), "peer totals")
+            conn.sendall(body[7:])
+            read_json(reader, 200, totals(key, key, 7, 7))
+
+
+def contract(port, *, qq_checks=False):
     """Compare both counters byte for byte and check atomicity across clients."""
     digest = sha256()
     conn = connection(port)
@@ -146,8 +180,9 @@ def contract(port, *, check_rejection_head=False):
         conn.close()
 
     check_pipeline(port, digest)
-    if check_rejection_head:
+    if qq_checks:
         check_head(port)
+        check_progress(port)
 
     # Earlier requests use counters outside the 10–63 range of the spread workload.
     check_concurrent(port, digest, [(7, 9, 3)], repeats=32)
