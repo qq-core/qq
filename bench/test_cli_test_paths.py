@@ -103,6 +103,18 @@ def check(compiler, root, sdk, *, forwarded=None):
     ])
     (root / 'specs' / 'beta.qq').unlink()
 
+    if forwarded is None:
+        # Entry selection precedes filtering, even when there is no test driver to verify.
+        put(root / 'support.qq', 'pkg main() int: 29\n')
+        put(root / 'program.qq', 'import support\n')
+        put(root / 'generic.qq', 'main<T>(x T) T: x\n')
+        for paths, entry in ((('program.qq',), True), (('generic.qq',), False), (('program.qq', 'generic.qq'), None)):
+            result = run(*paths, '--verify-output', target='x86_64-linux')
+            require(cases(result, passed=0) == [], result)
+            proof = json.loads(result.stdout)
+            require(proof['verified_drivers'] == 0 and 'backend_verified' not in proof, proof)
+            require(('has_main' not in proof) if entry is None else proof.get('has_main') is entry, proof)
+
     # An empty requested directory stays distinct from implicit project discovery.
     (root / 'empty.qq').mkdir()
     require(cases(run('empty.qq'), passed=0) == [])

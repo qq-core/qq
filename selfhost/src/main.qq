@@ -374,7 +374,7 @@ _cmd_test(st,n uint,cmd str) int:
  if !_check_link_flags("test",link_target,&fl): return 2
  auto_link=_auto_c_link(&fl)
  total = 0; failed = 0; skips=0; jcnt = 0
- verified=0
+ verified=cli_test_output.Verification{}
  use jb = str.buf_with_cap(if fl.as_json: 256 else: 0)
  use roots = map.str_new()
  check_paths=source_path.may_repeat(test_files)
@@ -400,6 +400,7 @@ _cmd_test(st,n uint,cmd str) int:
    if fl.as_json: cli_test_output.push_case(&jb, &jcnt, fpath, if ctx.errs > 0: "<check>" else: "<compile>", false, false)
    else { io.print("  FAIL  "); io.print(fpath); io.println(if ctx.errs > 0: "  [check error]" else: "  [compile error]") }
    continue
+  if test_files.len==1: verified.has_main=sm.main_fn!=ast.NO
   if fl.coverage.enabled: report.prepare(&coverage,&sm,test_files,fl.release,fl.unchecked&&!use_interp)
   defer: if fl.coverage.enabled: report.merge(&coverage)
   // Diagnose the symbol even on an empty selection. Build the graph at the first candidate.
@@ -453,7 +454,7 @@ _cmd_test(st,n uint,cmd str) int:
   bok=if redirected: false elif use_interp: true else: _emit_target(&sp,&sm,entry_id,target,"0",fl.release,
    !run_main,fl.unchecked,bin,[],dirs[..],libs[..],groups[..],stage_root,fl.trace,&js_p,fl.simd,fl.debug,reuse=reuse,
    verify_out=fl.verify_out,link=&direct,coverage=if fl.coverage.enabled: &coverage else: none)==0
-  if bok&&fl.verify_out: verified++
+  if bok&&fl.verify_out: verified.drivers++
   if bok&&fl.diff&&compare.len>0:
    dbin = tmp_path(&sp, "tdf", if _win_host(): ".exe" else: "")
    if _emit_target(&sp,&sm,ast.NO,compare,"0",fl.release,true,fl.unchecked,dbin,[],dirs[..],libs[..],groups[..],

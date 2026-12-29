@@ -8,14 +8,18 @@ pkg push_case(jb *Buf,cnt *uint,fpath,tname str,ok,skipped bool,detail str="") u
  if skipped: jb.push(",\"skipped\":true")
  jb.push(if ok&&!skipped: ",\"ok\":true}" else: ",\"ok\":false}")
 
+// A single checked root can also produce a standalone program, even with no inline tests.
+pkg struct Verification: drivers uint,has_main ?bool
+
 // One driver can contain many tests. Empty selections and failed builds have no verified artifact.
-pkg verified(out *Buf,fl const *main.Flags,drivers uint,complete bool) uses alloc:
+pkg verified(out *Buf,fl const *main.Flags,proof Verification,complete bool) uses alloc:
  out.push(",\"target\":")
  sigs.push_jstr(out,receipt.canon_target(fl.target))
  out.push(if fl.release: ",\"release\":true" else: ",\"release\":false")
  out.push(",\"verified_drivers\":")
- out.push_u64(drivers)
- if complete&&drivers>0: out.push(",\"backend_verified\":true")
+ out.push_u64(proof.drivers)
+ if entry=proof.has_main: out.push(if entry: ",\"has_main\":true" else: ",\"has_main\":false")
+ if complete&&proof.drivers>0: out.push(",\"backend_verified\":true")
 
 pkg finish(jb *Buf,total,failed,skips uint,as_json,fail_only bool,extra str="") int uses alloc io:
  passed=total-failed-skips
