@@ -268,26 +268,26 @@ for_each<C>(p const *sync.Pool,n uint,ctx C,f fn(uint,uint,const *C)) uses sync:
 struct MapJob<T,R>: src const []T,dst []R,old []mem.Uninit<R>,f fn(T) R
 /// Compute each result and swap the old slot out before any destructor runs on the caller thread.
 MapJob<T,R>.run(lo,hi uint) uses mem sync:
+ read=src;write=dst;transform=f
  for i in lo..hi:
-  v=(f)(src[i])
-  if R.has_close {prev=_exchange(&dst[i],v);op=old;op[i].write(prev)}
-  else: dst[i]=v
-_map_owned<T,R>(p const *sync.Pool,src const []T,dst []R,f fn(T) R) uses sync:
- old mem.Uninit<R>[16];off=0
- while off<dst.len:
-  rem=dst.len-off;n=if rem>16: 16 else: rem
-  if true {jb=MapJob<T,R>{src=src[off..off+n] dst=dst[off..off+n] old=old[..n] f};sl=RangeSlot{w=&jb}
-   trust {sync.par_for(p,n,_run_rwork,(&sl) as uint)}}
-  for i..n: old[i].drop_live()
-  off+=n
+  v=transform(read[i])
+  if R.has_close {prev=_exchange(&write[i],v);old[i].write(prev)}
+  else: write[i]=v
 /// Map a read-only source into an equally sized destination. Pass each input by value. Input elements must be copyable.
 map<T,R>(p const *sync.Pool,src const []T,dst []R,f fn(T) R) uses sync:
  assert(src.len==dst.len)
  if src.len==0: return
- // Swap old values out before dropping so no slot is ever dropped in place before replacement.
- if R.has_close {_map_owned(p,src,dst,f);return}
- empty mem.Uninit<R>[0]
- jb=MapJob<T,R>{=src dst old=empty[..] f};sl=RangeSlot{w=&jb};trust {sync.par_for(p,src.len,_run_rwork,(&sl) as uint)}
+ // The workers visit only [0,n) and finish before this batch of old owners is dropped.
+ old mem.Uninit<R>[16*(R.has_close as uint)]
+ while true:
+  n=if R.has_close&&src.len>old.len: old.len else: src.len
+  jb=MapJob<T,R>{=src dst old=old[..] f}
+  sl=RangeSlot{w=&jb}
+  trust {sync.par_for(p,n,_run_rwork,(&sl) as uint)}
+  if !R.has_close: return
+  for i..n: old[i].drop_live()
+  if n==src.len: return
+  src=src[n..];dst=dst[n..]
 
 struct PadSlot: v uint,_p byte[56]
 _chunk_bounds(n,chunks,c uint) (uint,uint):
