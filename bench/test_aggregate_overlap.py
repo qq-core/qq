@@ -94,7 +94,8 @@ def main():
         targets = {target: direct_runner(target, ROOT) for target in ("x86_64-linux", "aarch64-linux")}
         targets["wasm32"] = ("node", "-e", WASM_RUNNER)
         for target, runner in targets.items():
-            assert runner is not None, f"requires a {target} runner"
+            if not (runner is not None):
+                raise AssertionError(f"requires a {target} runner")
             for mode in ("dev", "release"):
                 binary = source.parent / f"{target}-{mode}"
                 receipt = binary.with_suffix(".json")
@@ -104,10 +105,13 @@ def main():
                 subprocess.run(cmd, cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60)
                 proof = json.loads(receipt.read_text(encoding="utf-8"))
                 digest = hashlib.sha256(binary.read_bytes()).hexdigest()
-                assert proof["backend_verified"] and proof["artifact_sha256"] == digest, proof
-                assert proof["target"] == target and proof["release"] == (mode == "release"), proof
+                if not (proof["backend_verified"] and proof["artifact_sha256"] == digest):
+                    raise AssertionError(proof)
+                if not (proof["target"] == target and proof["release"] == (mode == "release")):
+                    raise AssertionError(proof)
                 run = subprocess.run([*runner, binary], capture_output=True, timeout=20)
-                assert (run.returncode, run.stdout, run.stderr) == (7, b"", b""), (target, mode, run)
+                if not ((run.returncode, run.stdout, run.stderr) == (7, b"", b"")):
+                    raise AssertionError((target, mode, run))
                 print(f"{target} {mode} passed {len(WIDTHS)*40} aggregate stores and argument evaluation")
 
 

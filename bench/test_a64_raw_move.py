@@ -57,21 +57,26 @@ def check(image, n, src, dst):
         group = (insn >> 25) & 15
         fp = (group & 7) == 7
         vector_memory = (group & 5) == 4 and (insn & (1 << 26)) != 0
-        assert not (fp or vector_memory), f"{label}: FP/SIMD instruction {insn:#010x} at {pc:#x}"
+        if fp or vector_memory:
+            raise AssertionError(f"{label}: FP/SIMD instruction {insn:#010x} at {pc:#x}")
 
     def check_memory(_uc, kind, addr, size, _value, _user):
         base = DATA + (src if kind == UC_MEM_READ else dst)
         action = "read" if kind == UC_MEM_READ else "write"
-        assert base <= addr and addr + size <= base + n, f"{label}: {action} past payload at {addr:#x}"
-        assert addr % size == 0, f"{label}: unaligned {size}-byte {action} at {addr:#x}"
+        if not (base <= addr and addr + size <= base + n):
+            raise AssertionError(f"{label}: {action} past payload at {addr:#x}")
+        if not (addr % size == 0):
+            raise AssertionError(f"{label}: unaligned {size}-byte {action} at {addr:#x}")
 
     mu.hook_add(UC_HOOK_CODE, check_code)
     mu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, check_memory, begin=DATA, end=DATA + PAGE - 1)
     mu.emu_start(0, RETURN, timeout=1_000_000, count=20_000)
-    assert mu.reg_read(arm.UC_ARM64_REG_PC) == RETURN and mu.reg_read(arm.UC_ARM64_REG_X0) == 7, label
+    if not (mu.reg_read(arm.UC_ARM64_REG_PC) == RETURN and mu.reg_read(arm.UC_ARM64_REG_X0) == 7):
+        raise AssertionError(label)
     expected = ORIGINAL[:dst] + ORIGINAL[src:src+n] + ORIGINAL[dst+n:]
     actual = mu.mem_read(DATA, PAGE)
-    assert actual == expected, f"{label}: incorrect copy or modified canary"
+    if not (actual == expected):
+        raise AssertionError(f"{label}: incorrect copy or modified canary")
 
 
 def main():
