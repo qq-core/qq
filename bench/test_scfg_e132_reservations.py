@@ -76,6 +76,35 @@ f(p *State):
 
 
 def scalar_outputs():
+    record = """struct Row: view str,n uint
+struct Writer: dst bytes
+write(w *Writer,r Row) uint:
+ w.dst[0]=65
+ r.n
+f(dst bytes) uint:
+ r=Row{dst[..] as str,7}
+ w=Writer{dst}
+"""
+    call = " write(&w,r)\n"
+    yield "record_output", record + call, False
+    yield "record_output_named", record + " write(r=r,w=&w)\n", False
+    yield "record_output_read", record + " _=w.dst.len\n" + call, False
+    yield "record_output_view", record.replace(" r.n\nf", " r.view.len\nf") + call, True
+    yield "record_output_borrow", record + " p=&r.n\n" + call, True
+    yield "record_output_cast", record + " p=&(r as Row)\n" + call, True
+    extra = record.replace("r Row) uint", "r Row,x *Writer) uint").replace(" r.n\nf", " x.dst[0]=77\n r.n\nf")
+    yield "record_output_duplicate", extra + " write(&w,r,&w)\n", True
+    loop = record + " for i..2: _=write(&w,r)\n 0\n"
+    yield "record_output_invalidated", loop, [("E130", 9, 23)]
+    yield "record_output_same", """struct Row: view str,n uint
+write(w *Row,r Row) uint:
+ w.n++
+ r.n
+f(dst bytes) uint:
+ r=Row{dst[..] as str,7}
+ write(&r,r)
+""", True
+
     row = """struct Row: view str,n uint
 write(dst bytes,v Row,out *uint):
  dst[0]=65

@@ -305,16 +305,23 @@ fn first_address(cfg: &Scfg, current: u32, addr: ExprId, id: ExprId, root: u64) 
 
 // Taking the address of a separate local slot does not read through
 // the copied row. The output still participates in all pair checks.
-fn scalar_output(c: &Checked, cfg: &Scfg, st: &State, addr: ExprId, copied: u64) -> bool {
+fn scalar_output(c: &Checked, cfg: &Scfg, st: &State, addr: ExprId, copied: u64, pair: bool) -> bool {
     let Expr::AddrOf(id) = *c.program.arena.get_expr(addr).0 else { return false };
     if !matches!(c.program.arena.get_expr(id).0, Expr::Ident(_))
         || !matches!(c.expr_res.get(&id), Some(ExprRes::Local(_))) { return false; }
     let ty = c.ty_of(id);
+    let root = expr_key(c, cfg, id, 0);
+    if root_kind(root) != SC_ROOT_LOCAL || root != root_only(root) || root == copied { return false; }
+    // With only these two arguments, the writer is the only address.
+    // Its backing may be shared, but it must not reach the copied slot.
+    if pair && matches!(c.types.get(ty), Ty::Struct(_)) {
+        return !st.deps.iter().any(|d| root_only(d.target) == copied
+            || root_only(d.place) == root && d.kind >= TABLE)
+            && write::local_copy(cfg, root);
+    }
     if !is_scalar_ty(c, ty)
         && !matches!(c.types.get(ty), Ty::Array { inner, .. } if is_scalar_ty(c, *inner)) { return false; }
-    let root = expr_key(c, cfg, id, 0);
-    root_kind(root) == SC_ROOT_LOCAL && root == root_only(root) && root != copied
-        && first_address(cfg, st.current_op, addr, id, root)
+    first_address(cfg, st.current_op, addr, id, root)
         && !st.deps.iter().any(|d| root_only(d.place) == root && (d.physical() || d.kind >= TABLE))
         && write::local_copy(cfg, root)
 }
@@ -419,7 +426,10 @@ pub(super) fn scalar_copy(
                 && !st.deps.iter().any(|d| root_only(d.place) == source)
         }
         Expr::Field { .. } | Expr::Index { .. } => copy_projection(c, cfg, st, facts, a.value, key, allow_pointer),
-        Expr::AddrOf(_) => scalar_output(c, cfg, st, a.value, key),
+        Expr::AddrOf(_) => {
+            let pair = args.len() == 2 && !cs.is_arena && matches!(c.types.get(ty), Ty::Struct(_));
+            scalar_output(c, cfg, st, a.value, key, pair)
+        }
         Expr::Binary { .. } => copy_value(c, a.value, 0, false),
         Expr::Int(_) | Expr::Bool(_) | Expr::Float(_) | Expr::Char(_) | Expr::Str(_) => true,
         _ => false,

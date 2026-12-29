@@ -263,14 +263,19 @@ _first_address(cfg const *Scfg,current,addr,id,root uint) bool:
  true
 
 // Taking a separate local address leaves the output in the pair checks.
-_scalar_output(sm *Sema,cfg const *Scfg,st const *ScfgState,addr,copied uint) bool:
+_scalar_output(sm *Sema,cfg const *Scfg,st const *ScfgState,addr,copied uint,pair bool) bool:
  id=sm.ctx.exprs[addr].a
  if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
  info=sm.einfo[id];ty=info.ty
  if info.rk!=RK_LOCAL||ty>=sm.tys.len: return false
- if !is_scalar_ty(sm,ty)&&!(sm.tys[ty].kind==K_ARRAY&&is_scalar_ty(sm,sm.tys[ty].a)): return false
  root=local_root_key(sm,cfg.fn_id,info.r1)
  if key_root_kind(root)!=SC_ROOT_LOCAL||root==copied: return false
+ // The only address can share backing with the copy, but cannot reach its slot.
+ if pair&&sm.tys[ty].kind==K_STRUCT:
+  for d in st.deps:
+   if key_root_only(d.target)==copied||key_root_only(d.place)==root&&d.kind>=SC_DEP_TABLE: return false
+  return scfg_table.local_copy(cfg,root)
+ if !is_scalar_ty(sm,ty)&&!(sm.tys[ty].kind==K_ARRAY&&is_scalar_ty(sm,sm.tys[ty].a)): return false
  if !_first_address(cfg,st.current_op,addr,id,root): return false
  for d in st.deps:
   if key_root_only(d.place)==root&&(dep_physical(d)||d.kind>=SC_DEP_TABLE): return false
@@ -358,7 +363,8 @@ pkg scalar_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
   elif k in EK_FIELD,EK_INDEX:
    if !_copy_projection(sm,cfg,st,id,key,allow_pointer): return false
   elif k==EK_ADDROF:
-   if !_scalar_output(sm,cfg,st,id,key): return false
+   pair=e.ival==2&&!cs.is_arena&&sm.tys[info.ty].kind==K_STRUCT
+   if !_scalar_output(sm,cfg,st,id,key,pair): return false
   elif k==EK_BINARY:
    if !_copy_value(sm,id,0,false): return false
   elif !(k in EK_INT,EK_BOOL,EK_FLOAT,EK_CHAR,EK_STR): return false
