@@ -45,7 +45,7 @@ SIGNATURES = {
     ),
     "xml": (
         "scanner(src str, max_depth uint = 128) Scanner",
-        "Scanner.next() Tok!bad_xml",
+        "Scanner.next() Tok!bad_xml uses alloc",
         "Tok.raw str",
         "Tok.attr_iter() AttrIter",
         "AttrIter.next() ?Attr!bad_xml",

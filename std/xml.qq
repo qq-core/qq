@@ -153,10 +153,9 @@ _validate_doctype(s str,bom,i,max_depth uint) uint!bad_xml:
  if s.len-bom>5&&s[bom..bom+5]=="<?xml"&&xn.is_ws(s[bom+5]):
   end=str.find(s[bom+5..],"?>") else bad_xml
   standalone=xd.validate(s[bom+5..bom+5+end])?
- scope=xd.entities(s,standalone)
+ use scope=xd.entities(s,standalone)
  start=xd.skip_doctype(s,i,&scope)?
  _=_validate_from(s,start,max_depth,&scope)?
- scope.check_pending(s)?
  start
 
 _validate_from(s str,i,max_depth uint,scope ?*xd.Entities) uint!bad_xml:
@@ -208,8 +207,9 @@ _validate_from(s str,i,max_depth uint,scope ?*xd.Entities) uint!bad_xml:
 /// Scans and returns the next zero-copy XML token, or `TokKind.eof` at end of input.
 /// Validates root, tags, XML characters, phases, nesting and DOCTYPE grammar without expanding entities.
 /// Checks entity names in text, attributes and attribute defaults against available declarations.
+/// Uses heap scratch only when more than 256 distinct general entities are indexed.
 /// Does not load external declarations or expand entity replacement text.
-Scanner.next() Tok!bad_xml:
+Scanner.next() Tok!bad_xml uses alloc:
  if !validated:
   end=_validate_tags(src,max_depth)?
   if end<=0xffff_ffff: doctype_end=end as u32

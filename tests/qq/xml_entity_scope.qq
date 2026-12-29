@@ -91,17 +91,17 @@ test "XML still checks declarations after the local index fills":
 
 test "XML checking a full lookup index preserves the first binding and strict scope":
  doc=str.buf_from("<!DOCTYPE r [")
- for i..420:
+ for i..1025:
   decl=f"<!ENTITY n{i} 'x'>"
   doc.push(decl.as_str())
- doc.push("<!ENTITY n420 SYSTEM 'unused.ent' NDATA n>]><r>")
- for i..420:
+ doc.push("<!ENTITY n1025 SYSTEM 'unused.ent' NDATA n>]><r>")
+ for i..1025:
   ref=f"&n{i};"
   doc.push(ref.as_str())
  mark=doc.len
  doc.push("</r>")
  assert(_accepts(doc.as_str()))
- for tail in ["&n420;</r>","<x a='&n421;'/></r>"]:
+ for tail in ["&n1025;</r>","<x a='&n1026;'/></r>"]:
   doc.truncate(mark)
   doc.push(tail)
   assert(!_accepts(doc.as_str()))
@@ -142,6 +142,23 @@ test "XML attribute defaults see only bindings declared before the attribute lis
  doc.truncate(mark)
  doc.push("<!ATTLIST r x CDATA '&n265;'><!ENTITY n265 'x'>]><r/>")
  assert(!_accepts(doc.as_str()))
+
+test "XML defaults see each newly known binding after the index grows":
+ doc=str.buf_from("<!DOCTYPE r SYSTEM 'unused.dtd' [")
+ for i..460:
+  doc.push(f"<!ENTITY n{i} 'x'>")
+ doc.push("<!ATTLIST r x CDATA '&late;&n257;&n459;&amp;&#65;'>")
+ doc.push("<!ENTITY late SYSTEM 'unused.ent'>")
+ mark=doc.len
+ doc.push("]><r>&late;</r>")
+ assert(_accepts(doc.as_str()))
+ for tail in [
+  "<!ATTLIST r y CDATA '&late;'>]><r/>",
+  "<!ENTITY late 'shadow'>]><r>&late;<s y='&late;'/></r>"
+ ]:
+  doc.truncate(mark)
+  doc.push(tail)
+  assert(!_accepts(doc.as_str()))
 
 test "XML resolves complete names at text and quoted-value boundaries":
  doc=str.buf_from("<!DOCTYPE r [<!ENTITY a 'x'><!ENTITY abcdefg 'x'><!ENTITY abcdefgh 'x'>]><r>")
