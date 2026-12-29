@@ -22,7 +22,7 @@ Query.count(wide *lines.Matcher,data str) uint uses alloc:
 // Drain a long record while keeping the carry state local to this path.
 // An absent result means a later block marked the file as binary.
 Search._long_record(file *fs.File,block bytes,n uint,wide *lines.Matcher,
- q const *Query) ?(uint,uint,bool)!io uses io alloc:
+ q const *Query) ?(uint,uint,bool)!read uses io alloc:
  fixed=q.needle.len!=0
  record=lines.record(&q.pattern,wide)
  if !fixed {record.feed(tail.as_str());tail.clear()}
@@ -37,7 +37,7 @@ Search._long_record(file *fs.File,block bytes,n uint,wide *lines.Matcher,
     matched=str.contains(tail.as_str(),key)
     if !matched: tail.drain_prefix(tail.len-key.len+1)
   if first<n: break
-  n=file.read_into(block) !_: fail io
+  n=file.read_into(block)?
   if n==0: break
   data=block[..n] as str
   if str.index_of_byte(data,0)!=none: return none
@@ -47,12 +47,12 @@ Search._long_record(file *fs.File,block bytes,n uint,wide *lines.Matcher,
  elif !matched: matched=str.contains(tail.as_str(),q.needle.as_str())
  (n,next,matched)
 
-Search.scan(path str,block bytes,wide *lines.Matcher,q const *Query)!io uses io alloc:
- file=fs.open(path) !_: fail io
+Search.scan(path str,block bytes,wide *lines.Matcher,q const *Query)!open|read uses io alloc:
+ file=fs.open(path)?
  tail.clear()
  hits=0
  while true:
-  n=file.read_into(block) !_: fail io
+  n=file.read_into(block)?
   if n==0: break
   data=block[..n] as str
   if str.index_of_byte(data,0)!=none: return
@@ -106,7 +106,7 @@ Worker.flush() bool uses io sync:
  true
 
 Worker.scan(path str,block bytes,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
- search.scan(path,block,wide,q)?
+ search.scan(path,block,wide,q) !open|read: fail io
  if search.output.len>=65536&&!flush(): fail io
 
 // Owners take their latest job. Idle workers steal an older one.
@@ -158,7 +158,7 @@ Worker.batch_size(entries uint) uint uses sync:
  1+(entries-1)/(2*workers)
 
 Worker.directory(folder Folder,block bytes,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
- entries=fs.list_dir(folder.name) !_: fail io
+ entries=fs.list_dir(folder.name)?
  path=str.buf_from(folder.name)
  path.push_byte('/')
  base=path.len
