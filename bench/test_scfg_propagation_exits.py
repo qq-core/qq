@@ -7,7 +7,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from scfg_cutover_report import check_report
+from scfg_test_args import parse_compilers
 
+
+ROOT = Path(__file__).resolve().parents[1]
 DEFS = """struct Owner: n uint
 Owner.close(): n=0
 Owner.reject(unused uint) uint!bad: fail bad
@@ -112,36 +116,34 @@ def source(name, body):
 def invoke(binary, path):
     run = subprocess.run([str(binary), "check", "--json", "--no-cache",
                           "--safety-cfg-cutover", str(path)],
+                         cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
                          capture_output=True, text=True, timeout=40)
     data = json.loads(run.stdout)
-    report = data.get("safety_cfg_cutover")
-    assert report and report["complete"] and report["frontend_ok"], (binary, path, data)
-    assert report["legacy_safety_runs"] == 0 and report["fns_checked"] == report["fns_eligible"] > 0, report
-    errors = [(d["code"], d["line"], d["msg"]) for d in data.get("errors", [])]
-    assert data["ok"] == (run.returncode == 0), (binary, path, run, data)
-    return run.returncode, errors
+    rows = check_report(data, run.returncode, require_solver_work=True)
+    report = data["safety_cfg_cutover"]
+    if not report["frontend_ok"] or not report["fns_checked"]:
+        raise AssertionError((binary, path, data))
+    errors = [row for row in rows if row["level"] == "error"]
+    if any((ROOT / row["file"]).resolve() != path for row in errors):
+        raise AssertionError((binary, path, errors))
+    return run.returncode, [(row["code"], row["line"], row["msg"]) for row in errors]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage0", type=Path, required=True)
-    parser.add_argument("--selfhost", type=Path, required=True)
-    args = parser.parse_args()
-    binaries = args.stage0.resolve(), args.selfhost.resolve()
-    if binaries[0].samefile(binaries[1]):
-        parser.error("Stage 0 and Selfhost need distinct binaries")
-    os.environ["QQ_STD"] = str(Path(__file__).resolve().parents[1] / "std")
+    binaries, mode = parse_compilers(parser)
     with tempfile.TemporaryDirectory(prefix="scfg_propagation_") as directory:
         for name, body, conditional in CASES:
-            path = Path(directory) / f"{name}.qq"
+            path = Path(directory).resolve() / f"{name}.qq"
             program = source(name, body)
             path.write_text(program, encoding="utf-8")
             expected = [("E123", len(program.splitlines()), f"helper may leave '{owner}' only conditionally closed")
                         for owner in conditional]
             for binary in binaries:
                 status, errors = invoke(binary, path)
-                assert status == bool(expected) and sorted(errors) == sorted(expected), (binary, name, errors, expected)
-    print(f"PASS {len(CASES)} paired propagation exit cases")
+                if status != int(bool(expected)) or sorted(errors) != sorted(expected):
+                    raise AssertionError((binary, name, errors, expected))
+    print(f"PASS {len(CASES)} {mode} propagation exit cases")
 
 
 if __name__ == "__main__":

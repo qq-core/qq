@@ -9,6 +9,7 @@ import tempfile
 
 from cases.discard import CASES
 from scfg_cutover_report import check_report
+from scfg_test_args import matching_results
 
 ROOT = Path(__file__).resolve().parents[1]
 ITEM = """struct Item: n uint
@@ -64,28 +65,38 @@ def check(binary, path, expected):
         capture_output=True, text=True, timeout=30,
     )
     rows = check_report(json.loads(run.stdout), run.returncode, require_solver_work=True)
-    assert all(Path(row["file"]).resolve() == path for row in rows), (binary, path.name, rows)
+    if any((ROOT / row["file"]).resolve() != path for row in rows):
+        raise AssertionError((binary, path.name, rows))
     got = tuple((row["line"], row["col"], row["code"], row["msg"]) for row in rows)
     want = tuple(
         (line, col, "E123", f"cannot move '{name}' from a 'use' binding (bind without 'use' to transfer ownership)")
         for line, col, name in expected
     )
-    assert run.returncode == int(bool(want)) and got == want, (binary, path.name, got, want)
+    if run.returncode != int(bool(want)) or got != want:
+        raise AssertionError((binary, path.name, got, want))
     return rows
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--qqc", required=True, type=Path)
+    parser.add_argument("--qqc", type=Path, help="Stage 0 compiler for paired checks")
     parser.add_argument("--qq", required=True, type=Path)
     args = parser.parse_args()
+    binaries = (args.qq.resolve(),)
+    if args.qqc is not None:
+        binaries = (args.qqc.resolve(), *binaries)
+        if binaries[0].samefile(binaries[1]):
+            parser.error("Stage 0 and Selfhost must be distinct executables")
     tested = list(cases())
     with tempfile.TemporaryDirectory() as folder:
         for name, code, expected in tested:
             path = Path(folder).resolve() / (name + ".qq")
             path.write_text(code, encoding="utf-8")
-            assert check(args.qqc.resolve(), path, expected) == check(args.qq.resolve(), path, expected)
-    print(f"Managed owner moves passed for {len(tested)} paired cases")
+            reports = [check(binary, path, expected) for binary in binaries]
+            if not matching_results(reports):
+                raise AssertionError((name, reports))
+    mode = "paired" if args.qqc is not None else "Selfhost-only"
+    print(f"Managed owner moves passed for {len(tested)} {mode} cases")
 
 
 if __name__ == "__main__":

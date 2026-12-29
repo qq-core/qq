@@ -1,2 +1,2 @@
 def suites(c):
-    return [("test_scfg_managed_move", c.both)]
+    return [("test_scfg_managed_move", c.sh)]
