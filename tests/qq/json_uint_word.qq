@@ -29,6 +29,10 @@ test "JSON unsigned member word scan keeps tails, separators, and overflow":
   check(nested)
 
 test "JSON raw and unsigned reads share cursor and error state":
+ for src in ["{}","{} trailing","{\"a\":}"]:
+  empty=json.obj_iter(src)
+  assert(empty.next_span_with_u64()==none)
+  assert(empty.next()==none&&empty.next_span_with_u64()==none&&empty.ok()==(src=="{}"))
  for tail in [""," \t\r\n"," junk"]:
   buf=str.buf_from("{\"a\":1,\"b\":2.5,\"c\":false,\"d\":true,\"e\":3}")
   buf.push(tail)

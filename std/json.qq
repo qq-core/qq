@@ -163,7 +163,7 @@ obj_get_pair(json,a,b str) ?(str,str):
  _obj_find_slow(json,a,b)
 _obj_find_slow(json,a,b str) ?(str,str):
  it=obj_iter(json);xs=0;xe=0;ys=0;ye=0;fx=false;fy=false;same=a==b
- while it._next_span<bool>():
+ while !it._done&&it._next_span<bool>():
   if !fx&&(if it._special: key_eq(json[it._ks..it._ke],a) else: it._ke-it._ks==a.len&&json[it._ks..it._ke]==a):
    xs=it._vs;xe=it._ve;fx=true
    if same {ys=xs;ye=xe;fy=true}
@@ -197,9 +197,9 @@ obj_iter(s str) ObjIter:
 ObjIter.ok() bool: !_err
 // After next succeeds, a plain key can be compared without decoding escapes.
 pkg ObjIter.key_is_plain() bool: !_special
-// A successful span advances _pos even when there is no unsigned integer.
+
+// Scan one active iterator step. Only a failed step sets _err.
 ObjIter._next_span<R>() R:
- if _done: return if R.kind=="bool": false else: none
  s=_src;p=_pos;n=s.len
  if p>=n||s[p]!='"' {_fail();return if R.kind=="bool": false else: none}
  start=p+1;e=0
@@ -302,14 +302,15 @@ ObjIter._next_span_slow(plain_end uint) bool:
  true
 /// Advances to the next `(key, val)` pair, or returns `none` at end or on malformed JSON.
 ObjIter.next() ?(str,str):
- if !_next_span<bool>(): return none
+ if _done||!_next_span<bool>(): return none
  (_src[_ks.._ke],_src[_vs.._ve])
 /// Returns `(key_start, key_end, value_start, value_end, number)` or `none`.
 /// The half-open byte ranges refer to the original input, with quotes excluded from the raw key.
 /// `number` holds an unsigned decimal integer if it fits in `uint`. Check `.ok()` after exhaustion.
 ObjIter.next_span_with_u64() ?(uint,uint,uint,uint,?uint):
- p=_pos;number=_next_span<?uint>()
- if _pos!=p: (_ks,_ke,_vs,_ve,number) else: none
+ if _done: return none
+ number=_next_span<?uint>()
+ if !_err: (_ks,_ke,_vs,_ve,number) else: none
 /// Streams each `(key, val)` pair of a top-level JSON object without allocating
 /// (`key` is unquoted raw interior, `val` is raw JSON slice). Use `obj_iter` for allocating loops.
 obj_each(json str,visit Fn(str,str) bool) bool:
