@@ -296,13 +296,15 @@ check_packed_recv(fc *chk.FnCtx, recv uint, ex Expr) uses alloc mem io:
  if (safety_util.place_flags(fc, recv) & safety_util.PLACE_PACKED) != 0 && fc.sm.ty_align(rt) > 1:
   err_code(fc.sm.ctx, "E116", ex.file, ex.line, ex.col, "cannot call method on unaligned packed struct field")
 
-check_iface_box(fc *chk.FnCtx, eid,fr,to,fi,ln,col uint, name str="", index uint=0,callee uint=NO,assignment uint=NO) uint uses alloc mem io:
+check_iface_box(fc *chk.FnCtx,eid,fr,to,fi,ln,col uint,name str="",index uint=0,
+ callee uint=NO,assignment uint=NO,fn_result bool=false) uint uses alloc mem io:
  if fc.report && fr==T_U64 && to!=fr && to!=NO && eid!=NO:
   if fc.sm.unwrap_opts(to)==T_I64 && numeric.fits_index(fc,eid): return T_I64
- check_resolved_expr(fc,eid,fr,to,fi,ln,col,name,index,callee,assignment)
+ check_resolved_expr(fc,eid,fr,to,fi,ln,col,name,index,callee,assignment,fn_result)
 
 // Delayed checks on block tails must not resolve names in a different scope.
-check_resolved_expr(fc *chk.FnCtx, eid,fr,to,fi,ln,col uint, name str="", index uint=0,callee uint=NO,assignment uint=NO) uint uses alloc mem io:
+check_resolved_expr(fc *chk.FnCtx,eid,fr,to,fi,ln,col uint,name str="",index uint=0,
+ callee uint=NO,assignment uint=NO,fn_result bool=false) uint uses alloc mem io:
  if fr == T_ERR || to == T_ERR || to == NO: return fr
  sm = fc.sm
  tin = sm.unwrap_opts(to)
@@ -324,10 +326,7 @@ check_resolved_expr(fc *chk.FnCtx, eid,fr,to,fi,ln,col uint, name str="", index 
     msg = suggest.type_mismatch(sm,eid,fr,to,name,index,callee)
     if decl = zero.declaration(fc,assignment):
      err_fix_at(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg),FX_NONE,0,"",origin=decl,origin_reason="local inferred as 'uint' from this zero initializer")
-    elif at=result_diag.generic_parameter_origin(sm,fc.fn_id,eid,SourceLoc{fi ln col}):
-     text=sm.ctx.sp.take(&msg)
-     err_fix_at(sm.ctx,"E116",fi,ln,col,text,FX_NONE,0,"",origin=at,origin_reason="generic function instantiated here")
-    else: diag_buffer.emit(sm.ctx,"E116",fi,ln,col,&msg)
+    else: result_diag.compat_mismatch(sm,fc.fn_id,eid,SourceLoc{fi ln col},&msg,fn_result)
   return fr
  ft = sm.tys[fr]
  iid = sm.tys[tin].a
@@ -352,13 +351,15 @@ check_resolved_expr(fc *chk.FnCtx, eid,fr,to,fi,ln,col uint, name str="", index 
      sm.einfo[eid].iface_impl=ii as word
   return tin
  if fc.report:
-  msg=if ft.kind!=K_STRUCT: suggest.type_mismatch(sm,eid,fr,to,name,index,callee)
+  if ft.kind!=K_STRUCT:
+   msg=suggest.type_mismatch(sm,eid,fr,to,name,index,callee)
+   result_diag.compat_mismatch(sm,fc.fn_id,eid,SourceLoc{fi ln col},&msg,fn_result)
   else:
    actual=owned.diagnostic_type(sm,fr)
-   if eid<sm.ctx.exprs.len&&sm.ctx.exprs[eid].kind==EK_IDENT:
+   msg=if eid<sm.ctx.exprs.len&&sm.ctx.exprs[eid].kind==EK_IDENT:
     f"cannot coerce '{actual}' to interface '{sm.fmt_ty(tin)}' (pass '&{sm.ctx.exprs[eid].s}' for a '*{actual}')"
    else: f"cannot coerce '{actual}' to interface '{sm.fmt_ty(tin)}' (pass a pointer, as in '&value')"
-  err_code(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg))
+   diag_buffer.emit(sm.ctx,"E116",fi,ln,col,&msg)
  tin
 
 _iface_error(ctx *Ctx, fi, ln, col uint, name, reason str, code str="E116") uint:

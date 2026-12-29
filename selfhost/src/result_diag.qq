@@ -62,24 +62,34 @@ _emit(sm *Sema, at, base SourceLoc, msg, reason str) uses alloc mem io:
  if at.file!=base.file || at.line!=base.line || at.col!=base.col: origin=base
  err_fix_at(sm.ctx,"E116",at.file,at.line,at.col,msg,FX_NONE,0,"",origin=origin,origin_reason=reason)
 
-// Use the resolved local slot so a shadowing declaration keeps its own type.
-_generic_parameter_type(sm const *Sema,fid,id uint) bool:
- if fid>=sm.fns.len||id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
- f=&sm.fns[fid];e=&sm.einfo[id]
- if f.decl==0||f.sub_n==0||e.rk!=RK_LOCAL||e.r1>=f.par_n: return false
- if sm.fparams[f.par_s+e.r1].origin!=0: return false
+pkg fn_tail(sm const *Sema,fid,sid uint) bool:
+ if fid>=sm.fns.len: return false
+ f=&sm.fns[fid]
+ f.body_n!=0&&sm.ctx.ids[f.body_s+f.body_n-1]==sid
+
+// Use source annotations and resolved local slots to distinguish fixed types and shadows.
+_generic_signature_type(sm const *Sema,fid,id uint,function_result bool) bool:
+ if fid>=sm.fns.len: return false
+ f=&sm.fns[fid]
+ if f.decl==0||f.sub_n==0: return false
  fd=&sm.ctx.fndecls[(f.decl as uint)-1]
- if e.r1>=fd.par_n: return false
- ty=sm.ctx.params[fd.par_s+e.r1].ty
+ param=NO
+ if id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_IDENT:
+  e=&sm.einfo[id]
+  if e.rk==RK_LOCAL&&e.r1<f.par_n&&e.r1<fd.par_n&&sm.fparams[f.par_s+e.r1].origin==0:
+   param=sm.ctx.params[fd.par_s+e.r1].ty
+ result=if function_result: fd.ret else: NO
+ if param==NO&&result==NO: return false
  for j..f.sub_n:
-  if mono_closure.mentions(sm.ctx,ty,sm.substs[f.sub_s+j].name): return true
+  name=sm.substs[f.sub_s+j].name
+  if mono_closure.mentions(sm.ctx,param,name)||mono_closure.mentions(sm.ctx,result,name): return true
  false
 
-pkg generic_parameter_origin(sm const *Sema,fid,id uint,at SourceLoc) ?SourceLoc:
+pkg compat_mismatch(sm *Sema,fid,id uint,at SourceLoc,msg *Buf,function_result bool) uses alloc mem io:
  inst=SourceLoc{sm.cur_inst_file sm.cur_inst_line sm.cur_inst_col}
- if inst.line==0||(inst.file==at.file&&inst.line==at.line&&inst.col==at.col): return none
- if _generic_parameter_type(sm,fid,id): return inst
- none
+ if inst.line!=0&&_generic_signature_type(sm,fid,id,function_result):
+  _emit(sm,at,inst,sm.ctx.sp.take(msg),"generic function instantiated here")
+ else: diag_buffer.emit(sm.ctx,"E116",at.file,at.line,at.col,msg)
 
 pkg missing_catch_value(sm *Sema, at SourceLoc, ty uint) uses alloc mem io:
  end=if tuple_chk.tuple_sid(sm,ty)!=NO: "exit. Use '_ =' to discard the whole result" else: "diverge"

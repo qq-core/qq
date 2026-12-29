@@ -350,7 +350,7 @@ check_stmt(fc *FnCtx, sid uint, tail_exp uint, s uint=0, n uint=0) uint uses all
    sm = fc.sm; tin = sm.unwrap_opts(tail_exp)
    if sm.is_iface(tin)&&t!=tin&&(discard||!optional_branch.is_optional_peer(fc,sa,t,tail_exp)):
     st = ctx.stmts[sid]
-    return ccall.check_iface_box(fc, sa, t, tail_exp, st.file, st.line, st.col)
+    return ccall.check_iface_box(fc,sa,t,tail_exp,st.file,st.line,st.col,fn_result=result_diag.fn_tail(sm,fc.fn_id,sid))
    if !sm.can_widen(t, tail_exp) && (numeric.fits_result(sm, sa, t, tin) || view_coerce.is_owner_view(sm, t, tail_exp)): return tin
   return t
  if k in SK_IF,SK_MATCH && fc.report && ctx.stmts[sid].d!=0: return patterns.check_guard_exit(fc, ctx.stmts[sid], tail_exp)
@@ -417,7 +417,7 @@ _check_ret(fc *FnCtx, sid, eid uint):
  closure.return_flow(fc, vt, eid)
  if exp != NO:
   if vt == T_VOID && exp != vt && return_flow.operand_exits(fc.sm, eid): return
-  _=ccall.check_iface_box(fc, eid, vt, exp, ex.file, ex.line, ex.col)
+  _=ccall.check_iface_box(fc,eid,vt,exp,ex.file,ex.line,ex.col,fn_result=true)
  if fc.report && f.ret_inf && vt == T_VOID && fc.empty_return == NO && !expr_exits(fc.sm, eid, false): fc.empty_return = sid
  if f.ret_inf && vt != T_ERR: merge_inf_ret_e(fc, vt, eid, ex.file, ex.line, ex.col)
 

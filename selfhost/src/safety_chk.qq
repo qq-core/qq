@@ -44,7 +44,7 @@ match_arr_flags(sm *Sema,s,n uint,pin bool=false) byte:
   fl|=block_arr_flags(sm,ar.b_s,ar.b_n,pin)
  fl
 
-check_tail_compat(fc *chk.FnCtx, bs, bn, fr, to, fi, ln, col uint) uses alloc mem io:
+check_tail_compat(fc *chk.FnCtx,bs,bn,fr,to,fi,ln,col uint,fn_result bool=false) uses alloc mem io:
  sm = fc.sm
  if !fc.report || fr == T_ERR || to == T_ERR || to == NO: return
  tin = sm.unwrap_opts(to); af = block_arr_flags(sm, bs, bn)
@@ -56,10 +56,12 @@ check_tail_compat(fc *chk.FnCtx, bs, bn, fr, to, fi, ln, col uint) uses alloc me
   return
  if bn > 0:
   ls = sm.ctx.stmts[sm.ctx.ids[bs + bn - 1]]
-  if ls.kind == SK_EXPR { _=ccall.check_resolved_expr(fc, ls.a, fr, to, ls.file, ls.line, ls.col); return }
+  if ls.kind==SK_EXPR:
+   _=ccall.check_resolved_expr(fc,ls.a,fr,to,ls.file,ls.line,ls.col,fn_result=fn_result)
+   return
  if !sm.can_widen(fr, to) && !view_coerce.is_owner_view(sm, fr, to):
   msg=suggest.type_mismatch(sm,NO,fr,to)
-  err_code(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg))
+  result_diag.compat_mismatch(sm,fc.fn_id,NO,SourceLoc{fi ln col},&msg,fn_result)
 
 arm_init(sm *Sema, ty, bs, bn uint) ArmRes uses alloc:
  ArmRes{ty=ty af=block_arr_flags(sm, bs, bn) div=ty == T_VOID && block_exits(sm, bs, bn)}
@@ -114,7 +116,7 @@ check_fn_tail(fc *chk.FnCtx, fid, tail, before uint) uses alloc mem io:
  if f.ret == T_VOID || f.ret == T_ERR: return
  if !f.ret_inf && tail != T_VOID && f.body_n > 0:
   ls = sm.ctx.stmts[sm.ctx.ids[f.body_s + f.body_n - 1]]
-  check_tail_compat(fc, f.body_s, f.body_n, tail, f.ret, ls.file, ls.line, ls.col)
+  check_tail_compat(fc,f.body_s,f.body_n,tail,f.ret,ls.file,ls.line,ls.col,fn_result=true)
  if !fc.report || sm.ctx.errs != before: return
  // The first empty return may precede the value that determines the result type.
  if fc.empty_return != NO:

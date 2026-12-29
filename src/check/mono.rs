@@ -344,13 +344,16 @@ impl Checker<'_> {
     }
 
     // Compare source annotations, since unrelated types can equal a concrete type argument.
-    pub(super) fn generic_parameter_type(&self, fid: FnId, index: usize) -> bool {
+    pub(super) fn generic_signature_type(&self, fid: FnId, param: Option<usize>, result: bool) -> bool {
+        if param.is_none() && !result { return false; }
         let Some(subst) = self.fn_type_subst.get(&fid) else { return false; };
         let sig = &self.fns[fid.0 as usize];
-        self.modules[sig.module].decls.iter().any(|decl| {
-            matches!(decl, Decl::Fn(f) if f.span == sig.span && f.params.get(index).is_some_and(|p|
-                subst.keys().any(|name| mentions(&p.ty, name))))
-        })
+        let Some(f) = self.modules[sig.module].decls.iter().find_map(|decl| {
+            match decl { Decl::Fn(f) if f.span == sig.span => Some(f), _ => None }
+        }) else { return false; };
+        let generic = |ty: &TypeExpr| subst.keys().any(|name| mentions(ty, name));
+        param.and_then(|i| f.params.get(i)).is_some_and(|p| generic(&p.ty))
+            || (result && f.ret.as_ref().is_some_and(generic))
     }
 
     pub(super) fn emit_mono_limit(&mut self, span: Span, report: bool) {

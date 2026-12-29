@@ -1,7 +1,7 @@
 mod receiver_field;
 mod return_flow;
 mod zero;
-use super::{collect::*, fx::*, *};
+use super::{collect::*, compat::CompatSite, fx::*, *};
 
 pub(super) struct IfParts<'b> {
     pub cond_bind: &'b Option<String>,
@@ -90,6 +90,8 @@ impl Checker<'_> {
                 ctx.withs.push(WithBinding::new(self.fns[fi].params[pi].0.clone(), s, pt, kind));
             }
         }
+        // Interface coercion can diagnose the result before the final check.
+        ctx.function_result_stmt = body.last().copied();
         if !self.fn_type_subst.is_empty() && let Some(s) = self.fn_type_subst.get(&fid) {
             ctx.type_subst.clone_from(s);
         }
@@ -111,7 +113,8 @@ impl Checker<'_> {
             }
             if let Some(rt) = ctx.inferred_ret && rt != self.types.error { self.fns[fi].ret = rt; }
         } else if old_ret != self.types.void && tail_ty != self.types.void && let Some(&last) = body.last() {
-            self.check_tail_compat(arena, ctx, &body, tail_ty, old_ret, arena.get_stmt(last).1);
+            let span = arena.get_stmt(last).1;
+            self.check_tail_compat_at(arena, ctx, &body, (tail_ty, old_ret), span, CompatSite::FunctionResult);
         }
         let ret = self.fns[fi].ret;
         // Infer before diagnosing an empty return, even if it precedes the first value.
@@ -209,7 +212,10 @@ impl Checker<'_> {
                 let inner = self.types.unwrap_opts(exp);
                 if self.types.is_iface(inner) && t != exp && t != inner
                     && !self.inferred_optional_tail(arena, *e, m, exp, t) {
-                    self.check_compat_expr(arena, ctx, *e, t, exp, span);
+                    let site = if ctx.function_result_stmt == Some(sid) {
+                        CompatSite::FunctionResult
+                    } else { CompatSite::Expr };
+                    self.check_compat_site(arena, ctx, *e, (t, exp), span, site);
                     return inner;
                 }
                 if !self.types.can_widen(t, exp) && (self.fits_result(arena, *e, t, inner) || self.is_owner_view(t, exp)) { return inner; }
@@ -432,7 +438,7 @@ impl Checker<'_> {
                     if ctx.report && vt == self.types.void && !self.expr_exits(arena, v, false) { ctx.empty_return.get_or_insert(span); }
                     if vt != self.types.error { self.merge_inferred_ret_expr(arena, ctx, vt, Some(v), arena.get_expr(v).1); }
                 } else if vt != self.types.void || ret == vt || !self.return_operand_exits(arena, v) {
-                    self.check_compat_expr(arena, ctx, v, vt, ret, arena.get_expr(v).1);
+                    self.check_compat_site(arena, ctx, v, (vt, ret), arena.get_expr(v).1, CompatSite::FunctionResult);
                 }
             }
             None if ret_inferred && ctx.report => { ctx.empty_return.get_or_insert(span); }

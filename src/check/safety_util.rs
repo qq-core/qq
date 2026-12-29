@@ -1,4 +1,4 @@
-use super::collect::Checker;
+use super::{collect::Checker, compat::CompatSite};
 use super::fx::*;
 use super::lambda::send_container_args;
 mod record;
@@ -174,7 +174,7 @@ impl Checker<'_> {
             } else if ctx.report && !ctx.in_trust && !ctx.declares_mem && ctx.inferred_ret_ca && matches!(self.types.get(u_in), Ty::Slice { is_const: false, .. } | Ty::Bytes) {
                 self.diags.error("E114", span, "cannot coerce immutable 'const' array to mutable slice or 'bytes'");
             } else if prev != self.types.void && vt != self.types.void && !self.types.can_widen(vt, prev) && !self.types.can_widen(prev, vt) && ctx.report {
-                if let Some(e) = eid { self.check_resolved_expr(arena, ctx, e, (vt, prev), span, None); }
+                if let Some(e) = eid { self.check_resolved_expr(arena, ctx, e, (vt, prev), span, CompatSite::Expr); }
                 else { self.diags.error("E116", span, format!("incompatible return types '{}' and '{}'", self.types.display(prev), self.types.display(vt))); }
             }
             ctx.inferred_ret = Some(u);
@@ -272,7 +272,8 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn check_tail_compat(&mut self, arena: &Arena, ctx: &FnCtx, body: &[StmtId], from: TyId, to: TyId, span: Span) {
+    pub(super) fn check_tail_compat_at(&mut self, arena: &Arena, ctx: &FnCtx, body: &[StmtId],
+        (from, to): (TyId, TyId), span: Span, site: CompatSite<'_>) {
         if !ctx.report || from == self.types.error || to == self.types.error { return; }
         let (to_in, fl) = (self.types.unwrap_opts(to), self.block_arr_flags(arena, body));
         if self.types.is_slice_like(to_in) && fl & 2 != 0 {
@@ -284,9 +285,9 @@ impl Checker<'_> {
             return;
         }
         if let Some(&s) = body.last() && let Stmt::Expr(e) = arena.get_stmt(s).0 {
-            self.check_resolved_expr(arena, ctx, *e, (from, to), arena.get_stmt(s).1, None);
+            self.check_resolved_expr(arena, ctx, *e, (from, to), arena.get_stmt(s).1, site);
         } else if !self.types.can_widen(from, to) && !self.is_owner_view(from, to) {
-            self.diags.error("E116", span, self.type_mismatch(None, from, to, None));
+            self.emit_compat_mismatch(ctx, None, span, self.type_mismatch(None, from, to, None), site);
         }
     }
 

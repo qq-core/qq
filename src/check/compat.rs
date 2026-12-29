@@ -8,6 +8,13 @@ pub(super) enum ArgSite<'a> {
     Written(ExprId, usize),
 }
 
+pub(super) enum CompatSite<'a> {
+    Expr,
+    Argument(ArgSite<'a>),
+    ZeroInitializer(Span),
+    FunctionResult,
+}
+
 pub(super) fn call_arg_name(arena: &Arena, id: ExprId) -> Option<Cow<'_, str>> {
     let mut callee = arena.get_expr(id).0;
     if let Expr::GenericRef { base, .. } = callee { callee = arena.get_expr(*base).0; }
@@ -66,10 +73,24 @@ impl Checker<'_> {
         self.check_compat_at(call.arena, ctx, id, (from, to), call.arena.get_expr(id).1, Some(ArgSite::Named(name, index)));
     }
 
-    pub(super) fn check_compat_at(&mut self, arena: &Arena, ctx: &FnCtx, eid: ExprId, (from, to): (TyId, TyId), span: Span, arg: Option<ArgSite<'_>>) {
+    pub(super) fn check_compat_at(
+        &mut self, arena: &Arena, ctx: &FnCtx, eid: ExprId, types: (TyId, TyId), span: Span, arg: Option<ArgSite<'_>>,
+    ) {
+        self.check_compat_site(arena, ctx, eid, types, span, arg.map_or(CompatSite::Expr, CompatSite::Argument));
+    }
+
+    pub(super) fn check_compat_site(
+        &mut self, arena: &Arena, ctx: &FnCtx, eid: ExprId, (from, to): (TyId, TyId), span: Span, site: CompatSite<'_>,
+    ) {
         if ctx.report && from == self.types.u64_ && from != to && self.types.unwrap_opts(to) == self.types.i64_
             && self.fits_index(arena, ctx, eid) { return; }
-        self.check_resolved_expr(arena, ctx, eid, (from, to), span, arg);
+        self.check_resolved_expr(arena, ctx, eid, (from, to), span, site);
+    }
+
+    pub(super) fn check_tail_compat(
+        &mut self, arena: &Arena, ctx: &FnCtx, body: &[StmtId], from: TyId, to: TyId, span: Span,
+    ) {
+        self.check_tail_compat_at(arena, ctx, body, (from, to), span, CompatSite::Expr);
     }
 
     pub(super) fn check_assignment_compat(&mut self, arena: &Arena, ctx: &FnCtx, target: Option<ExprId>, value: ExprId, (from, to): (TyId, TyId), span: Span) {
@@ -77,18 +98,17 @@ impl Checker<'_> {
             && let Some(target) = target && let Expr::Ident(name) = arena.get_expr(target).0
             && let Some((_, _, super::fx::BindingKind::Zero(decl))) = ctx.local(name)
         {
-            self.check_resolved_with_origin(arena, ctx, value, (from, to), span, (None, Some(arena.get_expr(*decl).1)));
+            let site = CompatSite::ZeroInitializer(arena.get_expr(*decl).1);
+            self.check_resolved_expr(arena, ctx, value, (from, to), span, site);
         } else {
             self.check_compat_expr(arena, ctx, value, from, to, span);
         }
     }
 
     // Delayed checks on block tails must not resolve names in a different scope.
-    pub(super) fn check_resolved_expr(&mut self, arena: &Arena, ctx: &FnCtx, eid: ExprId, types: (TyId, TyId), span: Span, arg: Option<ArgSite<'_>>) {
-        self.check_resolved_with_origin(arena, ctx, eid, types, span, (arg, None));
-    }
-
-    fn check_resolved_with_origin(&mut self, arena: &Arena, ctx: &FnCtx, eid: ExprId, (from, to): (TyId, TyId), span: Span, (arg, origin): (Option<ArgSite<'_>>, Option<Span>)) {
+    pub(super) fn check_resolved_expr(
+        &mut self, arena: &Arena, ctx: &FnCtx, eid: ExprId, (from, to): (TyId, TyId), span: Span, site: CompatSite<'_>,
+    ) {
         let to_in = self.types.unwrap_opts(to);
         if !ctx.report {
             if let Ty::Iface(iid) = *self.types.get(to_in) && let Ty::Ptr { is_const: false, inner } = *self.types.get(from) && let Ty::Struct(sid) = *self.types.get(inner) { self.ensure_iface_methods(arena, sid, iid, span); }
@@ -138,8 +158,8 @@ impl Checker<'_> {
         if self.is_owned_closure(to) && self.is_owned_closure(from) && self.types.erased_signature(to).is_none() && self.types.erased_signature(from).is_none() {
             self.diags.error("E116", span, "type mismatch: each 'move' closure expression has a distinct type");
         } else {
-            let msg = match arg {
-                Some(ArgSite::Written(callee, index)) => {
+            let msg = match site {
+                CompatSite::Argument(ArgSite::Written(callee, index)) => {
                     let label = call_arg_name(arena, callee).unwrap_or_else(|| {
                         let ty = self.expr_ty[callee.0 as usize];
                         if ty != NO_TY && self.is_owned_closure(ty) { "owned closure" }
@@ -152,20 +172,31 @@ impl Checker<'_> {
                     }
                     msg
                 }
-                Some(ArgSite::Named(name, index)) => self.type_mismatch(Some(eid), from, to, Some((name, index))),
-                None => self.type_mismatch(Some(eid), from, to, None),
+                CompatSite::Argument(ArgSite::Named(name, index)) => {
+                    self.type_mismatch(Some(eid), from, to, Some((name, index)))
+                }
+                _ => self.type_mismatch(Some(eid), from, to, None),
             };
-            if let Some(at) = origin {
-                self.emit_result_error(span, at, msg, "local inferred as 'uint' from this zero initializer");
-            } else if let Some(at) = self.cur_inst_span
-                && let Some((&index, fid)) = ctx.generic_parameter_reads.get(&eid).zip(ctx.fn_id)
-                && self.generic_parameter_type(fid, index)
-            {
+            self.emit_compat_mismatch(ctx, Some(eid), span, msg, site);
+        }
+    }
+
+    pub(super) fn emit_compat_mismatch(
+        &mut self, ctx: &FnCtx, eid: Option<ExprId>, span: Span, msg: String, site: CompatSite<'_>,
+    ) {
+        if let CompatSite::ZeroInitializer(at) = site {
+            self.emit_result_error(span, at, msg, "local inferred as 'uint' from this zero initializer");
+            return;
+        }
+        if let Some((at, fid)) = self.cur_inst_span.zip(ctx.fn_id) {
+            let from = eid.and_then(|id| ctx.generic_parameter_reads.get(&id)).copied();
+            let result = matches!(site, CompatSite::FunctionResult);
+            if self.generic_signature_type(fid, from, result) {
                 self.emit_result_error(span, at, msg, "generic function instantiated here");
-            } else {
-                self.diags.error("E116", span, msg);
+                return;
             }
         }
+        self.diags.error("E116", span, msg);
     }
 
     pub(super) fn mutable_arg_hint(&self, from: TyId, to: TyId) -> Option<&'static str> {
