@@ -203,6 +203,10 @@ jobs:
           name: ci-bins
           path: ci-bins
 
+      - name: Verify Windows library output names and publication
+        if: matrix.selfhost
+        run: python -B bench/test_dylib.py --windows-host --qq ci-bins/win-x64/selfhost/qq.exe
+
       - name: Execute & verify cross-compiled native binaries
         run: ${{ matrix.cmd }}
 

@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+import std/fs
+import std/os
+import std/str
+
+main() int uses io mem alloc:
+ for i in 1..os.argc():
+  if os.argv(i)!="-o": continue
+  if i+1==os.argc(): return 2
+  out=os.argv(i+1)
+  if !str.ends_with(out,".dll"): return 2
+  mode=os.env_or("QQ_TEST_IMPORT_LIB","")
+  fs.write_all(out,"dll") !_: return 3
+  if mode=="missing": return 0
+  if !(mode in "empty","complete"): return 2
+  use lib=str.join([out[..out.len - 4],".lib"],"")
+  fs.write_all(lib.as_str(),if mode=="empty": "" else: "complete") !_: return 3
+  return 0
+ 2

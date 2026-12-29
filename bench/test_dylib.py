@@ -46,6 +46,7 @@ WANT_DYLIB_MATH_EXPORTS = {
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STD_DIR = os.path.join(ROOT, "std")
 DEFAULT_QQ = os.path.join(ROOT, "bin", "qq")
+STATIC_NAME_SOURCE = "square(x int) int: x*x\n"
 
 LIBCALC_SRC = """\
 import std/bytes
@@ -940,9 +941,85 @@ def coff_exports(obj: str) -> set[str]:
     return {fn.decode("ascii") for fn in re.findall(rb'(?:/EXPORT:|-export:)"?([A-Za-z_][A-Za-z0-9_]*)"?', bytes(drectve))}
 
 
+def check_square_header(header: Path) -> None:
+    if "square(" not in header.read_text(encoding="utf-8"):
+        raise AssertionError(f"missing square declaration in {header}")
+
+
+def check_static_names(qq: str, work: Path, cases: list[tuple[str, str]], env: dict[str, str]) -> None:
+    for source, stem in cases:
+        before = set(work.iterdir())
+        cmd = [qq, "build", "-t", "staticlib", "--emit-header", source]
+        check_ok(run(cmd, cwd=work, env=env), f"default static library name for {source}")
+        archive, header = work / f"lib{stem}.a", work / f"lib{stem}.h"
+        changed = set(work.iterdir()) ^ (before | {archive, header})
+        if changed:
+            raise AssertionError(f"{source}: missing or unexpected files {changed}")
+        if not archive.read_bytes().startswith(b"!<arch>\n"):
+            raise AssertionError(f"invalid archive {archive}")
+        check_square_header(header)
+
+
+def check_windows_library_outputs(qq: str) -> None:
+    with tempfile.TemporaryDirectory(prefix="qq Windows libraries ") as td:
+        work = Path(td).resolve()
+        src_dir = work / "source files"
+        src_dir.mkdir()
+        absolute = src_dir / "st_name.qq"
+        relative = work / "st_rel.qq"
+        for src in (absolute, relative):
+            src.write_text(STATIC_NAME_SOURCE, encoding="utf-8")
+        if not re.fullmatch(r"[A-Za-z]:", work.drive):
+            raise AssertionError(f"expected a temporary directory on a drive, got {work}")
+        env = dict(os.environ, OS="Windows_NT", QQ_NO_CACHE="1")
+        cases = [(str(absolute), absolute.stem), (work.drive + relative.name, relative.stem)]
+        check_static_names(qq, work, cases, env)
+        print("  PASS  Windows static library naming (absolute and drive-relative inputs)")
+
+        tools = work / "link tool"
+        tools.mkdir()
+        stage = work / "link staging"
+        stage.mkdir()
+        stub = Path(__file__).with_name("fixtures") / "windows_dll_link_stub.qq"
+        check_ok(run([qq, "build", "-t", "x86_64-windows", "--release", "--verify-output", "-o",
+                      str(tools / "clang.exe"), str(stub)], cwd=work, env=env), "build Windows link fixture")
+        out = work / "output files"
+        out.mkdir()
+        (out / "calc.qq").write_text(STATIC_NAME_SOURCE, encoding="utf-8")
+        old = {out / f"calc.{ext}": f"old {ext}".encode() for ext in ("dll", "lib", "def", "h")}
+        for path, data in old.items():
+            path.write_bytes(data)
+        link_env = dict(env, PATH=str(tools), TEMP=str(stage), TMP=str(stage), TMPDIR=str(stage))
+        cmd = [qq, "build", "-t", "dll", "--emit-header", "calc.qq"]
+        for mode in ("missing", "empty", "complete"):
+            result = run(cmd, cwd=out, env=dict(link_env, QQ_TEST_IMPORT_LIB=mode))
+            if mode == "complete":
+                check_ok(result, "publish DLL and import library")
+                for name, expected in (("calc.dll", b"dll"), ("calc.lib", b"complete")):
+                    if (out / name).read_bytes() != expected:
+                        raise AssertionError(f"wrong contents in {name}")
+                exports = parse_def_exports((out / "calc.def").read_text(encoding="utf-8"))
+                if exports != ("calc.dll", ["square"]):
+                    raise AssertionError(f"unexpected DLL exports {exports}")
+                check_square_header(out / "calc.h")
+            else:
+                if (result.returncode != 1 or result.stdout or "missing or empty linker output:" not in result.stderr
+                        or "calc.lib" not in result.stderr):
+                    raise AssertionError(f"{mode} import library: {result}")
+                for path, data in old.items():
+                    if path.read_bytes() != data:
+                        raise AssertionError(f"{mode} import library replaced {path}")
+            changed = set(out.iterdir()) ^ (set(old) | {out / "calc.qq"})
+            staged = list(stage.iterdir())
+            if changed or staged:
+                raise AssertionError(f"{mode} import library: output differences {changed}, staged files {staged}")
+        print("  PASS  Windows DLL publication (missing, empty and complete import library)")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--qq", default=DEFAULT_QQ, help="Path to qq binary")
+    ap.add_argument("--windows-host", action="store_true", help="check Windows library outputs with Windows qq")
     ap.add_argument(
         "-j",
         "--jobs",
@@ -951,12 +1028,20 @@ def main() -> int:
         help="Parallel worker count (default: min(cpu_count, 8))",
     )
     args = ap.parse_args()
+    if not args.windows_host and not __debug__:
+        ap.error("The full library suite requires Python assertions. Run without -O.")
     if args.jobs < 1:
         ap.error("--jobs must be positive")
+    if args.windows_host and os.name != "nt":
+        ap.error("--windows-host requires Windows")
     qq = os.path.abspath(args.qq)
     if not (os.path.isfile(qq) and os.access(qq, os.X_OK)):
         print(f"error: qq binary not found: {qq}", file=sys.stderr)
         return 2
+
+    if args.windows_host:
+        check_windows_library_outputs(qq)
+        return 0
 
     build_help = run([qq, "help", "build"])
     check_ok(build_help, "qq help build")
@@ -1221,15 +1306,14 @@ def main() -> int:
                 assert "CPP_CONSUMER_OK" in r_scpp.stdout
 
             if os.name == "posix":
-                win_nm_dir = os.path.join(tmp, "st_win_name")
-                os.makedirs(win_nm_dir)
-                for src, name in ((r"C:\src\st_name.qq", "st_name"), ("D:st_rel.qq", "st_rel")):
-                    with open(os.path.join(win_nm_dir, src), "w", encoding="utf-8") as f:
-                        f.write("square(x int) int: x*x\n")
-                    for host, stem in (("Windows_NT", name), ("POSIX", src[:-3])):
-                        cmd = [qq, "build", "-t", "staticlib", "--emit-header", src]
-                        check_ok(run(cmd, cwd=win_nm_dir, env=dict(os.environ, OS=host)), f"default name ({host})")
-                        assert all(os.path.isfile(os.path.join(win_nm_dir, f"lib{stem}.{ext}")) for ext in ("a", "h"))
+                work = Path(tmp) / "st_posix_name"
+                work.mkdir()
+                names = (r"C:\src\st_name.qq", "D:st_rel.qq")
+                for name in names:
+                    (work / name).write_text(STATIC_NAME_SOURCE, encoding="utf-8")
+                env = os.environ.copy()
+                env.pop("OS", None)
+                check_static_names(qq, work, [(name, name[:-3]) for name in names], env)
 
             if os.path.isfile(dm_src):
                 dm_st = os.path.join(tmp, "st_dylib_math")
@@ -1414,26 +1498,6 @@ def main() -> int:
                 with _CTYPES_LOCK:
                     verify_ctypes(os.path.join(win_live, "calc.dll"))
                 return "  PASS  -t dll (live Windows calc.dll + ctypes + .def + .h + MSVC/GNU COFF)"
-            rec = Path(tmp) / "host output"
-            rec.mkdir()
-            compiler = rec / "clang"
-            compiler.write_text("""#!/bin/sh
-while [ "$#" -gt 1 ] && [ "$1" != -o ]; do shift; done
-[ "$1" = -o ] || exit 2
-printf dll > "$2"
-if [ "$LIB" != missing ]; then printf '%s' "$LIB" > "${2%.*}.lib"; fi
-""")
-            compiler.chmod(0o700)
-            dll, lib = rec / "calc.dll", rec / "calc.lib"
-            dll.write_bytes(b"old dll")
-            lib.write_bytes(b"old lib")
-            for data in ("missing", "", "complete"):
-                env = dict(os.environ, OS="Windows_NT", PATH=str(rec), TMPDIR=str(rec), LIB=data)
-                r = run([qq, "build", "-t", "dll", os.path.join(src_a, "calc.qq")], cwd=rec, env=env)
-                ok = data == "complete"
-                assert r.returncode == (0 if ok else 1), r
-                assert (dll.read_bytes(), lib.read_bytes()) == ((b"dll", b"complete") if ok else (b"old dll", b"old lib"))
-                assert not list(rec.glob("qq_link.*"))
             no_mingw = os.path.join(tmp, "dll_nomingw")
             os.makedirs(no_mingw)
             env = dict(os.environ, PATH=no_mingw, TMPDIR=no_mingw)
