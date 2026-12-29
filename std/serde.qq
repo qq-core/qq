@@ -20,18 +20,16 @@ type SerdeErr=badjson|badtype|badnum|overflow|missing|trailing|badbin|eof|baddep
 // Exact decoding gets its own specialization. A bool still selects required fields for legacy decoding.
 pkg enum ExactJson: checked
 struct _PlainJsonCodec:
-pkg enum JsonWrite: ok,invalid,too_deep
-// An issue slot marks checked codecs at compile time.
-pkg struct JsonCheck<C>: issue *JsonWrite,remaining uint
-pkg JsonCheck<C>.ok() bool: *issue==JsonWrite.ok
-pkg JsonCheck<C>.reject(): *issue=JsonWrite.invalid
-pkg json_check<C>(codec C,issue *JsonWrite,remaining uint=_MAX_DEPTH) JsonCheck<C>: JsonCheck<C>{issue,remaining}
+enum JsonWrite: ok,invalid,too_deep
+// The codec chooses the record format. Only checked writers carry depth and error state.
+pkg struct JsonWriter<C,P>: policy P
+pkg struct UncheckedJson:
+pkg struct JsonCheck: issue *JsonWrite,remaining uint
+pkg JsonWriter<C,P>.ok() bool: *policy.issue==JsonWrite.ok
+pkg JsonWriter<C,P>.reject(): *policy.issue=JsonWrite.invalid
 
-JsonCheck<C>.encode_struct<T>(v const *T,out *str.Buf) uses alloc:
- if C.type_id==_PlainJsonCodec.type_id: encode_json_record(v,out,JsonCheck<C>{issue,remaining})
- else: C{}.encode_checked_struct(v,out,issue,remaining)
-
-_PlainJsonCodec.encode_struct<T>(v const *T,out *str.Buf) uses alloc: encode_json_record(v,out,_PlainJsonCodec{})
+_PlainJsonCodec.encode_struct<T,P>(v const *T,out *str.Buf,writer JsonWriter<_PlainJsonCodec,P>) uses alloc:
+ encode_json_record(v,out,writer)
 
 _PlainJsonCodec.decode_struct<T,P>(src str,pos *uint,dst *T,policy P,remaining uint) !SerdeErr uses alloc:
  decode_json_record(src,pos,dst,policy,remaining,_PlainJsonCodec{})?
@@ -87,56 +85,57 @@ _check_number(src str,pos *uint,signed,integer bool) !SerdeErr:
 
 pkg json_type_witness<T>(p const *T) ?const *T: none
 
-pkg encode_json_record<T,C>(v const *T,out *str.Buf,codec C) uses alloc:
+pkg encode_json_record<T,C,P>(v const *T,out *str.Buf,writer JsonWriter<C,P>) uses alloc:
  out.push_byte('{')
  for i,f in T.fields:
   if i>0: out.push_byte(',')
-  json.push_str(out,f.name);out.push_byte(':');encode_json_value(f.ptr(v),out,codec)
-  for status in C.fields if status.type.type_id==(*JsonWrite).type_id:
-   if *status.get(codec)!=JsonWrite.ok: return
+  json.push_str(out,f.name);out.push_byte(':');encode_json_value(f.ptr(v),out,writer)
+  if P.type_id==JsonCheck.type_id:
+   if *writer.policy.issue!=JsonWrite.ok: return
  out.push_byte('}')
-_to_json_object_or_vec<T,E,C>(v const *T,out *str.Buf,shape ?const *E,codec C) uses alloc:
+_to_json_object_or_vec<T,E,C,P>(v const *T,out *str.Buf,shape ?const *E,writer JsonWriter<C,P>) uses alloc:
  if T.type_id==vec.Vec<E>.type_id:
   out.push_byte('[')
   for i..v.len:
    if i>0: out.push_byte(',')
-   encode_json_value(v.ref(i),out,codec)
-   for status in C.fields if status.type.type_id==(*JsonWrite).type_id:
-    if *status.get(codec)!=JsonWrite.ok: return
+   encode_json_value(v.ref(i),out,writer)
+   if P.type_id==JsonCheck.type_id:
+    if *writer.policy.issue!=JsonWrite.ok: return
   out.push_byte(']')
- else: codec.encode_struct(v,out)
-pkg encode_json_value<T,C>(v const *T,out *str.Buf,codec C) uses alloc:
- for status in C.fields if status.type.type_id==(*JsonWrite).type_id:
+ else: C{}.encode_struct(v,out,writer)
+pkg encode_json_value<T,C,P>(v const *T,out *str.Buf,writer JsonWriter<C,P>) uses alloc:
+ if P.type_id==JsonCheck.type_id:
   if (T.kind=="struct"&&T.type_id!=str.Buf.type_id)||T.kind=="tuple"||T.kind=="array":
-   if codec.remaining==0 {*status.get(codec)=JsonWrite.too_deep;return}
-   codec.remaining--
+   if writer.policy.remaining==0 {*writer.policy.issue=JsonWrite.too_deep;return}
+   writer.policy.remaining--
  if T.type_id==str.Buf.type_id: json.push_str(out,v.as_str())
  elif T.kind=="struct"&&T.has_close&&T.field_count==vec.Vec<byte>.field_count&&T.size==vec.Vec<byte>.size:
   for i,f in T.fields if i==0:
    if f.name=="ptr"&&f.type.is_pointer:
     shape ?f.type=none;witness=if p=shape: json_type_witness(p) else: none
-    _to_json_object_or_vec(v,out,witness,codec)
-   else: codec.encode_struct(v,out)
+    _to_json_object_or_vec(v,out,witness,writer)
+   else: C{}.encode_struct(v,out,writer)
  elif T.kind=="struct":
-  codec.encode_struct(v,out)
+  if C.type_id==_PlainJsonCodec.type_id: encode_json_record(v,out,writer)
+  else: C{}.encode_struct(v,out,writer)
  elif T.kind=="tuple":
   out.push_byte('[')
   for i,f in T.fields:
    if i>0: out.push_byte(',')
-   encode_json_value(f.ptr(v),out,codec)
-   for status in C.fields if status.type.type_id==(*JsonWrite).type_id:
-    if *status.get(codec)!=JsonWrite.ok: return
+   encode_json_value(f.ptr(v),out,writer)
+   if P.type_id==JsonCheck.type_id:
+    if *writer.policy.issue!=JsonWrite.ok: return
   out.push_byte(']')
  elif T.kind=="array":
   out.push_byte('[')
   for i..(*v).len:
    if i>0: out.push_byte(',')
-   encode_json_value(&(*v)[i],out,codec)
-   for status in C.fields if status.type.type_id==(*JsonWrite).type_id:
-    if *status.get(codec)!=JsonWrite.ok: return
+   encode_json_value(&(*v)[i],out,writer)
+   if P.type_id==JsonCheck.type_id:
+    if *writer.policy.issue!=JsonWrite.ok: return
   out.push_byte(']')
  elif T.kind=="opt":
-  if x=*v: encode_json_value(&x,out,codec) else: out.push("null")
+  if x=*v: encode_json_value(&x,out,writer) else: out.push("null")
  elif T.kind=="str": json.push_str(out,*v)
  elif T.kind=="bool": out.push_bool(*v)
  elif T.kind=="int": out.push_i64(*v as int)
@@ -146,12 +145,13 @@ pkg encode_json_value<T,C>(v const *T,out *str.Buf,codec C) uses alloc:
    for tag in T.variants {if *v==tag.value {json.push_str(out,tag.name);return}}
   elif T.kind=="float":
    if json.push_f64(out,*v as f64): return
-  for status in C.fields if status.type.type_id==(*JsonWrite).type_id {*status.get(codec)=JsonWrite.invalid;return}
+  if P.type_id==JsonCheck.type_id {*writer.policy.issue=JsonWrite.invalid;return}
   out.push("null")
 
 /// Appends RFC 8259 JSON encoding of `*v` to `out` using compile-time reflection.
 /// Unsupported values and nonfinite floats write null. Use `to_json_checked` to reject them.
-to_json<T>(v const *T,out *str.Buf) uses alloc: encode_json_value(v,out,_PlainJsonCodec{})
+to_json<T>(v const *T,out *str.Buf) uses alloc:
+ encode_json_value(v,out,JsonWriter<_PlainJsonCodec,UncheckedJson>{})
 
 /// Encodes `*v` as RFC 8259 JSON into a new owning `str.Buf`.
 to_json_buf<T>(v const *T) str.Buf uses alloc {out=str.buf_with_cap(128);to_json(v,&out);out}
@@ -159,7 +159,7 @@ to_json_buf<T>(v const *T) str.Buf uses alloc {out=str.buf_with_cap(128);to_json
 pkg encode_json_checked<T,C>(v const *T,out *str.Buf,codec C) !SerdeErr uses alloc:
  start=out.len
  issue=JsonWrite.ok
- encode_json_value(v,out,json_check(codec,&issue))
+ encode_json_value(v,out,JsonWriter<C,JsonCheck>{JsonCheck{&issue,_MAX_DEPTH}})
  invalid=issue==JsonWrite.invalid||!str.is_utf8(out.as_str()[start..])
  if !invalid&&issue==JsonWrite.ok: return
  out.truncate(start)
