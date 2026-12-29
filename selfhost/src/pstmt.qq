@@ -2,6 +2,7 @@
 
 import ast.*; import pcond.*; import phead.*; import prs.*; import tok.*
 import match_diag
+import pimport
 
 const _AOP byte[17] = [AO_QQ,0,0,0,AO_ADD,AO_SUB,AO_MUL,AO_DIV,AO_REM,AO_AND,AO_OR,AO_XOR,AO_SHL,AO_SHR,AO_SET,AO_MAX,AO_MIN]
 
@@ -129,6 +130,10 @@ parse_stmt(p *Parser) uint uses alloc mem io:
      bd = if p.at(TK_LBRACE) || p.at(TK_COLON): parse_block(p) else { pv = p.val_end; p.val_end = 0; one = parse_stmt(p); p.val_end = pv; p.one_id(one) }
      _mk_s(p, SK_DEFER, ln, col, bd.s, bd.n, 0)
     TK_USE: _parse_use(p, ln, col)
+    TK_IMPORT:
+     bad=p.bad_e()
+     pimport.recover_local(p)
+     _mk_s(p,SK_EXPR,ln,col,bad,0,0)
     _: _parse_expr_stmt(p, ln, col)
  p.depth--; r
 

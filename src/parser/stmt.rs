@@ -82,6 +82,11 @@ impl Parser<'_> {
             TokKind::While => self.parse_while(start),
             TokKind::For => self.parse_for(start),
             TokKind::Match => self.parse_match_in(start, false),
+            TokKind::Import => {
+                self.recover_local_import(start);
+                let value = self.expr(Expr::Int(0), start);
+                self.stmt(Stmt::Expr(value), start)
+            }
             _ => self.parse_expr_or_decl_stmt(start, false),
         }
     }

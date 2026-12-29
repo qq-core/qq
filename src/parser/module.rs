@@ -204,6 +204,69 @@ impl Parser<'_> {
         }
     }
 
+    pub(super) fn recover_local_import(&mut self, start: Span) {
+        self.diags.error("E010", start, "move this import to module scope");
+        self.bump();
+        let quoted = matches!(self.cur().kind, TokKind::Str(_));
+        if self.cur().nl_before || !(quoted || self.at_ident()) { return; }
+        self.bump();
+        // Leave a spaced `.Variant` for the enclosing match arm.
+        while !quoted && !self.cur().nl_before && (self.at(&TokKind::Slash)
+            || self.at(&TokKind::Dot) && !self.cur().ws_before)
+        {
+            if self.peek(1).nl_before || !matches!(self.peek(1).kind, TokKind::Ident(_)) { break; }
+            self.bump();
+            self.bump();
+        }
+        let (sep, next) = (self.cur(), self.peek(1));
+        if sep.nl_before || next.nl_before { return; }
+        let selecting = sep.kind == TokKind::Colon;
+        if matches!(sep.kind, TokKind::Slash | TokKind::Colon) && next.kind == TokKind::LBrace {
+            self.recover_import_group();
+            return;
+        }
+        let suffix = match sep.kind {
+            TokKind::As | TokKind::Colon => matches!(next.kind, TokKind::Ident(_)),
+            TokKind::Dot => next.kind == TokKind::Star
+                || !sep.ws_before && matches!(next.kind, TokKind::Ident(_)),
+            _ => false,
+        };
+        if !suffix { return; }
+        self.bump();
+        self.bump();
+        if !selecting { return; }
+        while self.at(&TokKind::Comma) && !self.cur().nl_before {
+            if self.peek(1).nl_before || !matches!(self.peek(1).kind, TokKind::Ident(_)) { break; }
+            let after = self.peek(2);
+            // A line break inside parentheses does not separate a closure or match arm header.
+            let starts_stmt = match &after.kind {
+                TokKind::Ident(s) => !matches!(s.as_str(), "and" | "or" | "is"),
+                TokKind::Import | TokKind::Return | TokKind::Fail | TokKind::Break | TokKind::Continue
+                | TokKind::Defer | TokKind::If | TokKind::Match | TokKind::While | TokKind::For | TokKind::Trust => true,
+                _ => false,
+            };
+            let ends = matches!(after.kind, TokKind::Comma | TokKind::RBrace | TokKind::Newline | TokKind::Doc(_)
+                | TokKind::Dedent | TokKind::Semi | TokKind::Eof | TokKind::Else | TokKind::Elif);
+            if !(ends || after.nl_before && starts_stmt) { break; }
+            self.bump();
+            self.bump();
+        }
+    }
+
+    fn recover_import_group(&mut self) {
+        // A missing selector brace must leave enclosing delimiters for their parsers.
+        let mut want_name = true;
+        for i in 2.. {
+            match self.peek(i).kind {
+                TokKind::RBrace => { self.pos += i; self.bump(); return; }
+                TokKind::Ident(_) if want_name => want_name = false,
+                TokKind::Comma if !want_name => want_name = true,
+                TokKind::Newline => {},
+                _ => return,
+            }
+        }
+    }
+
     fn parse_import(&mut self, reexport: bool) -> ImportDecl {
         const PUB_HINT: &str = "write 'pub import a/b: c' to re-export a symbol";
         let start = self.bump().span;

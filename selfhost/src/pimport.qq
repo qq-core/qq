@@ -1,0 +1,55 @@
+/// Recovery for an import that appears inside a statement block.
+import ast.*
+import prs.*
+import tok.*
+
+_on_line(p const *Parser) bool: p.toks[p.pos - 1].ends_on_line(p.cur())
+
+_recover_group(p *Parser):
+ // A missing selector brace must leave enclosing delimiters for their parsers.
+ want_name=true
+ i=2
+ while true:
+  k=p.peek_kind(i)
+  if k==TK_RBRACE {p.pos+=i;p.bump();return}
+  if k==TK_IDENT&&want_name: want_name=false
+  elif k==TK_COMMA&&!want_name: want_name=true
+  elif k!=TK_NL: return
+  i++
+
+pkg recover_local(p *Parser):
+ t=p.bump()
+ err_code(p.ctx,"E010",p.file,t.line,t.col,"move this import to module scope")
+ k=p.peek_kind(0)
+ if !(k in TK_IDENT,TK_STR)||!_on_line(p): return
+ p.bump()
+ // Leave a spaced `.Variant` for the enclosing match arm.
+ if k==TK_IDENT:
+  while _on_line(p)&&(p.at(TK_SLASH)||(p.at(TK_DOT)&&!p.cur().ws)):
+   if p.peek_kind(1)!=TK_IDENT||!p.cur().ends_on_line(p.peek(1)): break
+   p.bump()
+   p.bump()
+ sep=p.cur()
+ item=p.peek(1)
+ k=sep.kind
+ if !_on_line(p)||!sep.ends_on_line(item): return
+ if (k in TK_SLASH,TK_COLON)&&item.kind==TK_LBRACE:
+  _recover_group(p)
+  return
+ suffix=if k==TK_DOT: item.kind==TK_STAR||(!sep.ws&&item.kind==TK_IDENT)
+ else: (k in TK_AS,TK_COLON)&&item.kind==TK_IDENT
+ if !suffix: return
+ p.bump()
+ p.bump()
+ if k!=TK_COLON: return
+ while p.at(TK_COMMA)&&_on_line(p):
+  item=p.peek(1)
+  if item.kind!=TK_IDENT||!p.cur().ends_on_line(item): break
+  after=p.peek(2)
+  // A line break inside parentheses does not separate a closure or match arm header.
+  starts_stmt=if after.kind==TK_IDENT: !(after.text in "and","or","is")
+  else: after.kind in TK_IMPORT,TK_RETURN,TK_FAIL,TK_BREAK,TK_CONTINUE,TK_DEFER,TK_IF,TK_MATCH,TK_WHILE,TK_FOR,TK_TRUST
+  ends=after.kind in TK_COMMA,TK_RBRACE,TK_NL,TK_DOC,TK_DEDENT,TK_SEMI,TK_EOF,TK_ELSE,TK_ELIF
+  if !ends&&(item.ends_on_line(after)||!starts_stmt): break
+  p.bump()
+  p.bump()
