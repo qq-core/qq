@@ -28,14 +28,25 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory target/graph
 
 Open [localhost:8000](http://127.0.0.1:8000/). The graph runs in your tab.
 
-To call the [counter](web_counter.qq) from JavaScript, build it with `qq build -t web --export change --export on_reset -o target/counter examples/web_counter.qq` and serve `target/counter` as above. Run this in the page’s console. The `n` in `3n` passes a JavaScript BigInt for qq’s 64-bit `int`.
+## Counter
+
+Build the [counter](web_counter.qq) with two functions you can call from JavaScript.
+
+```sh
+mkdir -p target
+qq build -t web --export change --export on_reset -o target/counter examples/web_counter.qq
+python3 -m http.server 8000 --bind 127.0.0.1 --directory target/counter
+```
+
+Open [localhost:8000](http://127.0.0.1:8000/) and run this in the page’s console.
 
 ```js
 const {ready} = await import("./qq_web.js")
-const {instance} = await ready
-instance.exports.change(3n)
-instance.exports.on_reset()
+const {change, on_reset} = (await ready).instance.exports
+change(3n)
 ```
+
+The page now shows `Count: 3`. The `n` in `3n` makes it a JavaScript BigInt, which qq expects for its 64-bit `int`. Call `on_reset()` to go back to zero.
 
 ## Move 96 bodies under gravity
 
