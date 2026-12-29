@@ -12,6 +12,14 @@ const _MAX_INNER=MAX_PLAINTEXT+1
 const _TAG_BYTES=16
 const _MAX_SEQ uint=0xffff_ffff_ffff_ffff
 
+// Validate a complete protected record header before accepting its body.
+pkg protected_body_len(header str) uint!badrec:
+ header.len==5&&header[0]==CT_APP_DATA&&header[1]==3&&header[2]==3 else badrec
+ body_len=read_u16_be(header,3)
+ // All supported AEADs add one fixed tag to the encoded inner plaintext.
+ _TAG_BYTES+1<=body_len<=_MAX_INNER+_TAG_BYTES else badrec
+ body_len
+
 _key_len_ok(cipher half,key_len uint) bool:
  if cipher==CS_AES_128_GCM_SHA256: return key_len==16
  if cipher==CS_AES_256_GCM_SHA384||cipher==CS_CHACHA20_POLY1305_SHA256: return key_len==32
@@ -65,10 +73,9 @@ decrypt_record_str(key *byte[32],iv *byte[12],seq *uint,
  cipher half,key_len uint,record str,out []byte) (byte,uint)!badlen|badrec|badtag|seqovf:
  if *seq==_MAX_SEQ: fail seqovf
  if !_key_len_ok(cipher,key_len): fail badlen
- if record.len<22||record[0]!=0x17||record[1]!=0x03||record[2]!=0x03: fail badrec
- enc_len=read_u16_be(record,3)
- // The supported AEADs add exactly one tag to the encoded inner plaintext.
- if enc_len<_TAG_BYTES+1||enc_len>_MAX_INNER+_TAG_BYTES||5+enc_len!=record.len: fail badrec
+ if record.len<5: fail badrec
+ enc_len=protected_body_len(record[..5])?
+ if 5+enc_len!=record.len: fail badrec
  inner_len=enc_len-_TAG_BYTES;nonce byte[12];_nonce(iv,*seq,&nonce)
  aad=record[..5];ct=record[5..5+inner_len];tag=record[5+inner_len..]
  if cipher==CS_AES_128_GCM_SHA256||cipher==CS_AES_256_GCM_SHA384:

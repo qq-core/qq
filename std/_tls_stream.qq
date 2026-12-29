@@ -3,6 +3,7 @@
 
 import std/bytes: read_u16_be,read_u24_be,copy_slice
 import std/crypto
+import std/_tls_record
 import std/net;import std/str;import std/tls13;import std/tls_hs;import std/_tls_suite
 
 const ALERT_WARNING byte=1;const ALERT_FATAL byte=2
@@ -16,11 +17,14 @@ pkg const COMPAT_CCS="\x14\x03\x03\x00\x01\x01"
 // Reads one exact TLS record (5-byte header + payload <= `max_len`) under one absolute deadline.
 read_rec_buf(conn *net.TcpStream,max_len uint,out *str.Buf,dl uint) (byte,uint)!net|eof|badrec uses io alloc net:
  hdr byte[5];conn.read_exact_deadline(hdr[..],dl)?
- ct=hdr[0];version=read_u16_be(hdr[..] as str,1);rl=read_u16_be(hdr[..] as str,3)
- if ct<tls13.CT_CHANGE_CIPHER||ct>tls13.CT_APP_DATA||rl==0||rl>max_len: fail badrec
+ header=hdr[..] as str
+ ct=header[0]
+ if ct<tls13.CT_CHANGE_CIPHER||ct>tls13.CT_APP_DATA: fail badrec
  // RFC 8446 §5.1 ignores plaintext versions subject to the floor in Appendix D.5.
- if version<0x0300||(ct==tls13.CT_APP_DATA&&version!=0x0303): fail badrec
- out.clear();out.reserve(5+rl);out.push(hdr[..] as str)
+ if ct!=tls13.CT_APP_DATA&&read_u16_be(header,1)<0x0300: fail badrec
+ rl=if ct==tls13.CT_APP_DATA: _tls_record.protected_body_len(header)? else: read_u16_be(header,3)
+ if rl==0||rl>max_len: fail badrec
+ out.clear();out.reserve(5+rl);out.push(header)
  chunk byte[2048];rem=rl
  while rem>0:
   take=if rem>2048: 2048 else: rem
@@ -157,11 +161,7 @@ write_all_deadline(conn *net.TcpStream,tx *tls13.TrafficState,data str,dl uint)!
   off+=take
 
 // Validate the complete header before accepting a body or reserving its storage.
-pkg wire_size(header str) uint!badrec:
- header.len==5&&header[0]==tls13.CT_APP_DATA&&header[1]==3&&header[2]==3 else badrec
- n=read_u16_be(header,3)
- 1+tls13.TAG_BYTES<=n<=tls13.MAX_CIPHERTEXT else badrec
- 5+n
+pkg wire_size(header str) uint!badrec: 5+_tls_record.protected_body_len(header)?
 
 // Keep the skip budget and partial post-handshake messages across waits and adapter changes.
 pkg struct RecordInput: _post _Post,_skipped uint

@@ -6,6 +6,7 @@ import std/tls_net
 import std/tls_io
 import std/tls_io: ReadErr
 import std/_tls_suite
+import std/_tls_stream as records
 
 type _OpenErr=net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand
 
@@ -202,3 +203,102 @@ test "Timed and polled TLS reads retire a failed record before changing adapters
      assert(out.as_str()=="prior")
     assert(client.fd()==-1)
    assert(rejected&&buf[0]==123)
+
+const _MAX_PROTECTED_HEADER="\x17\x03\x03\x40\x11"
+const _OVERSIZED_HEADER="\x17\x03\x03\x40\x12"
+
+test "TLS polling rejects an oversized record when the header completes":
+ client,server=_pair()?
+ use stream=tls_io.stream(client)?
+ dl=net.deadline_after(5000)?
+ for i.._OVERSIZED_HEADER.len:
+  assert(server.conn.write_str(_OVERSIZED_HEADER[i..i+1])?==1)
+  _wait(&stream,dl)?
+  buf byte[1]=[123]
+  blocked=false
+  rejected=false
+  _=stream.try_read_into(buf) !wouldblock {blocked=true;0} !badrec {rejected=true;0}
+  complete=i+1==_OVERSIZED_HEADER.len
+  assert(rejected==complete&&blocked!=complete)
+  assert((stream.fd()==-1)==complete&&stream.buffered()==0&&!stream.eof()&&buf[0]==123)
+
+test "TLS polling reads a minimum protected body before a close notification":
+ client,server=_pair()?
+ use stream=tls_io.stream(client)?
+ wire byte[46]
+ empty=tls13.encrypt_record_str(&server.tx,tls13.CT_APP_DATA,"",wire[..])?
+ alert byte[2]=[1,0]
+ close=tls13.encrypt_record(&server.tx,tls13.CT_ALERT,alert[..],wire[empty..])?
+ assert(empty==22&&empty+close==wire.len)
+ dl=net.deadline_after(5000)?
+ for i..wire.len:
+  assert(server.conn.write_str(wire[i..i+1] as str)?==1)
+  _wait(&stream,dl)?
+  buf byte[1]=[123]
+  blocked=false
+  assert((stream.try_read_into(buf) !wouldblock {blocked=true;0})==0)
+  complete=i+1==wire.len
+  assert(blocked!=complete&&stream.eof()==complete)
+  assert(stream.fd()>=0&&stream.buffered()==0&&buf[0]==123)
+
+test "TLS polling reads the body of a maximum protected record":
+ client,server=_pair()?
+ use stream=tls_io.stream(client)?
+ plain byte[tls13.MAX_PLAINTEXT]
+ plain[0]=123
+ plain[plain.len-1]=42
+ wire byte[tls13.MAX_PLAINTEXT+22]
+ wn=tls13.encrypt_record(&server.tx,tls13.CT_APP_DATA,plain[..],wire[..])?
+ assert(wn==plain.len+22&&server.conn.write_str(wire[..5] as str)?==5)
+ dl=net.deadline_after(5000)?
+ _wait(&stream,dl)?
+ probe byte[1]=[123]
+ blocked=false
+ _=stream.try_read_into(probe) !wouldblock {blocked=true;0}
+ assert(blocked&&stream.buffered()==0&&stream.fd()>=0&&probe[0]==123)
+ assert(server.conn.write_str(wire[5..wn] as str)?==wn-5)
+ while true:
+  _wait(&stream,dl)?
+  buf byte[1]=[0]
+  count=stream.try_read_into(buf) !wouldblock: continue
+  assert(count==1&&buf[0]==123&&stream.buffered()==plain.len-1)
+  break
+
+test "TLS blocking readers distinguish an oversized header from a missing body":
+ for mode in ["read","record"]:
+  for oversized in [false,true]:
+   client,server=_pair()?
+   header=if oversized: _OVERSIZED_HEADER else: _MAX_PROTECTED_HEADER
+   assert(server.conn.write_str(header)?==header.len)
+   server.close()
+   dl=net.deadline_after(5000)?
+   expected=false
+   buf byte[1]=[123]
+   if mode=="read":
+    _=client.read_deadline(buf,dl) !badrec {expected=oversized;0} !eof {expected=!oversized;0}
+   else:
+    use out=str.buf_from("prior")
+    _=client.read_record_deadline(&out,dl) !badrec {expected=oversized;0} !eof {expected=!oversized;0}
+    assert(out.as_str()=="prior")
+   assert(expected&&client.fd()==-1&&buf[0]==123)
+
+test "TLS handshake reader consumes legal protected and plaintext bodies":
+ use ln=net.listen("127.0.0.1",0)?
+ sender=net.connect("127.0.0.1",ln.port()?)?
+ use receiver=ln.accept()?
+ use out=str.buf_new()
+ dl=net.deadline_after(5000)?
+ body byte[tls13.MAX_PLAINTEXT+17]
+ body[0]=1
+ body[body.len-1]=42
+ for header in ["\x14\x03\x01\x00\x01","\x17\x03\x03\x00\x11",_MAX_PROTECTED_HEADER]:
+  n=if header[0]==tls13.CT_CHANGE_CIPHER: 1 elif header[3]==0: 17 else: body.len
+  assert(sender.write_str(header)?==5&&sender.write_str(body[..n] as str)?==n)
+  ct,rl=records.read_rec_buf(&receiver,tls13.MAX_CIPHERTEXT,&out,dl)?
+  assert(ct==header[0]&&rl==n&&out.len==5+n)
+  assert(out.as_str()[..5]==header&&out.as_str()[5..]==body[..n] as str)
+ assert(sender.write_str(_OVERSIZED_HEADER)?==5)
+ sender.close()
+ rejected=false
+ _,_=records.read_rec_buf(&receiver,tls13.MAX_CIPHERTEXT,&out,dl) !badrec {rejected=true;(0,0)} !eof {(0,0)}
+ assert(rejected&&out.len==5+body.len&&out.as_str()[out.len-1]==42)
