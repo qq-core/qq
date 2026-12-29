@@ -6,7 +6,7 @@ import sys
 import unittest
 
 from wasm_parity import bindings, function_count
-from wasm_sections import imports
+from wasm_sections import imports, receipt_counts
 
 HEADER = b"\0asm\1\0\0\0"
 
@@ -64,6 +64,18 @@ class ParityMetadata(unittest.TestCase):
                     function_count(HEADER + section(3, payload) + following)
         with self.assertRaisesRegex(ValueError, "duplicate Wasm section 3"):
             function_count(HEADER + section(3, b"\x00") * 2)
+
+    def test_receipt_counts(self):
+        # A padded call index, a float full of opcode bytes and 17 locals
+        # distinguish instruction counts from raw byte counts.
+        prefix = (HEADER + section(1, b"\x01\x60\x00\x00") + section(3, b"\x02\x00\x00")
+                  + section(4, b"\x01\x70\x00\x01"))
+        first = sized(b"\x01\x11\x7f\x43\x10\x11\x0c\x0e\x1a\x10\x81\x00\x41\x00\x11\x00\x00\x0b")
+        second = sized(b"\x00\x02\x40\x41\x00\x0d\x00\x41\x00\x0e\x01\x00\x01\x0b\x0b")
+        self.assertEqual(receipt_counts(prefix + section(10, b"\x02" + first + second)), (2, 13, 3, 0, 1))
+        # An END byte consumed as a constant cannot also end the body.
+        with self.assertRaisesRegex(ValueError, "missing Wasm function end"):
+            receipt_counts(prefix + section(10, b"\x02" + sized(b"\x00\x41\x0b") + second))
 
     def test_host_imports(self):
         def fixture(module, descriptor):

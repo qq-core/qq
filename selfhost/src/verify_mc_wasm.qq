@@ -99,15 +99,17 @@ _operand(s str,pos *uint,op byte,depth uint,limits const *Limits) bool:
  false
 
 _body(s str,start uint,limits const *Limits,blocks *Vec<byte>) McVerifyRes uses alloc:
+ result=McVerifyRes{ok=true}
  pos=start
  while pos<s.len:
   at=pos
   op=s[pos]
   pos++
+  result.insns++
   if op==0x0b:
    if blocks.len==0:
     if pos!=s.len: return _fail("trailing bytes in wasm function body",pos)
-    return McVerifyRes{ok=true}
+    return result
    _=blocks.pop()
   elif op in 2,3,4:
    if !_block(s,&pos,limits.types.len): return _fail("invalid wasm block type",at)
@@ -119,9 +121,13 @@ _body(s str,start uint,limits const *Limits,blocks *Vec<byte>) McVerifyRes uses 
    target=_u32(s,&pos)
    if target==_BAD: return _fail("invalid wasm call index encoding",at)
    if target>=limits.fns.len: return _fail("wasm call index out of bounds",at)
+   result.branches++
   elif !_operand(s,&pos,op,blocks.len,limits):
    if op==0x11: return _fail("invalid wasm indirect call",at)
    return _fail("invalid wasm instruction or operand",at)
+  // Count one site per explicit branch target instruction, including a whole br_table.
+  elif op in 0x0c,0x0d,0x0e: result.branches++
+  elif op==0x11: result.indirect_calls++
  _fail("wasm function body missing END opcode",s.len-1)
 
 _values(s str,pos *uint) uint:
@@ -231,7 +237,7 @@ _code(s str,pos,defined uint,limits *Limits) McVerifyRes uses alloc:
  q=pos
  count=_u32(s,&q)
  if count!=defined: return _fail("wasm code section count mismatch",pos)
- bytes=0
+ result=McVerifyRes{ok=true fns=count}
  use blocks=vec.new<byte>()
  for i..count:
   at=q
@@ -251,10 +257,12 @@ _code(s str,pos,defined uint,limits *Limits) McVerifyRes uses alloc:
   if q==end||s[end-1]!=0x0b: return _fail("wasm function body missing END opcode",end-1)
   proof=_body(body,q,limits,&blocks)
   if !proof.ok: return proof
-  bytes+=end-q
+  result.insns+=proof.insns
+  result.branches+=proof.branches
+  result.indirect_calls+=proof.indirect_calls
   q=end
  if q!=s.len: return _fail("trailing bytes in wasm code section",q)
- McVerifyRes{ok=true fns=count insns=bytes}
+ result
 
 _order(sid uint) uint:
  if sid==12: 10
@@ -347,6 +355,6 @@ pkg verify(data str) McVerifyRes uses alloc:
   pos=end
  if data_count!=_BAD&&data_count!=segments: return _fail("wasm data section count mismatch",pos)
  if defined!=result.fns: return _fail("wasm function/code section count mismatch",pos)
- // Preserve the receipt's count of defined functions, body bytes and host imports.
+ // Host imports include memory as well as functions.
  result.syscalls=imports
  result

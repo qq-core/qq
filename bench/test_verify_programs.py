@@ -328,7 +328,7 @@ def verify(qq, source, target, mir=False, *, output=None, samples=(), wasmtime=N
         if probe is not None:
             data = kernel_data() if target == "riscv32-raw" else b""
             replay_counts(probe, target, checked / member, proof, raw_data=data)
-        # Wasm verification is structural and reports body bytes.
+        # Straight-line Wasm can have zero branches. Replay checks the exact count against the module.
         if target not in ("wasm32", WASI, "web") and not proof["verified_branches"]:
             raise ValueError("native verifier reported no branches")
         # Exercise the normal command without timings, receipt or verification flags.
