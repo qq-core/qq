@@ -4,6 +4,10 @@ pkg const SYS_EVENTFD2 = 19
 pkg const SYS_EPOLL_CREATE1 = 20
 pkg const SYS_EPOLL_CTL = 21
 pkg const SYS_EPOLL_PWAIT = 22
+pkg const EPOLL_CTL_ADD=1
+pkg const EPOLL_CTL_MOD=3
+// An existing reactor watch can try MOD before ADD.
+pkg const REACTOR_ARMED_BIT=2
 pkg const SYS_DUP3 = 24
 pkg const SYS_FCNTL = 25
 pkg const SYS_IOCTL=29

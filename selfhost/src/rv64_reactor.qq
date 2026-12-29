@@ -33,9 +33,13 @@ _wait(a *Asm) uses alloc:
 _set(a *Asm) uses alloc:
  a.andi(T0, A3, 3); a.andi(T1, A3, 2); a.add(T0, T0, T1)
  a.andi(T1, A3, -16); a.addi(SP, SP, -16); a.sd(T0, SP, 0); a.sd(T1, SP, 8)
- a.mv(T2, A1); a.mv(A0, A1); a.li(A1, 1); a.mv(A2, A4); a.mv(A3, SP)
- syscall(a, SYS_EPOLL_CTL); a.li(T0, -17 as uint); done = a.b_fwd(BR_NE, A0, T0)
- a.mv(A0, T2); a.li(A1, 3); syscall(a, SYS_EPOLL_CTL)
+ a.mv(T2,A1);a.mv(A0,A1)
+ a.li(A1,EPOLL_CTL_ADD);a.li(T0,-17 as uint) // EEXIST
+ a.andi(T1,A3,1 <<REACTOR_ARMED_BIT);fresh=a.b_fwd(BR_EQ,T1,ZERO)
+ a.li(A1,EPOLL_CTL_MOD);a.li(T0,-2 as uint) // ENOENT
+ a.patch_j_here(fresh);a.mv(A2,A4);a.mv(A3,SP)
+ syscall(a,SYS_EPOLL_CTL);done=a.b_fwd(BR_NE,A0,T0)
+ a.mv(A0,T2);a.xori(A1,A1,(EPOLL_CTL_ADD^EPOLL_CTL_MOD) as int);syscall(a,SYS_EPOLL_CTL)
  a.patch_j_here(done); a.addi(SP, SP, 16); _result(a)
 
 _del(a *Asm) uses alloc:

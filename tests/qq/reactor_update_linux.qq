@@ -1,0 +1,22 @@
+import std/async
+import std/net
+
+main() int uses alloc io net sync:
+ old=async.waker()?
+ use p=net.poller()
+ fd=old.fd()
+ p.add(fd,net.POLL_IN)
+ if p.wait(0)?!=0: return 1
+ if !p.set(0,fd,net.POLL_OUT)||p.wait(0)?!=1||p.revents(0)!=net.POLL_OUT: return 2
+ if !p.set(0,-1,0): return 3
+ old.close()
+ use replacement=async.waker()?
+ if replacement.fd()!=fd: return 4
+ // Reuse the number before the intervening deletion has reached the kernel.
+ if !p.set(0,fd,net.POLL_IN)||p.wait(0)?!=0||p.revents(0)!=0: return 5
+ if !replacement.wake()||p.wait(1000)?!=1||p.revents(0)!=net.POLL_IN: return 6
+ p.add(fd,net.POLL_IN)
+ if !p.set(0,fd,net.POLL_OUT)||p.wait(0)?!=2: return 7
+ if p.revents(0)!=net.POLL_OUT||p.revents(1)!=net.POLL_IN: return 8
+ if !p.set(0,-1,0)||!p.set(1,-1,0)||p.wait(0)?!=0: return 9
+ 0

@@ -22,6 +22,7 @@ TERMINATION_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 DESCRIPTORS = (
     "poll_fd_width_linux",
     "reactor_del_linux",
+    "reactor_update_linux",
     "reactor_batches_linux",
     "reactor_empty_wait_linux",
 )
@@ -42,6 +43,14 @@ def exercise(command, case):
             interrupt(command, signum)
     elif case in SIGNALS:
         interrupt(command, signal.SIGINT)
+    elif case == "reactor_update_linux" and len(command) == 1 and (tracer := shutil.which("strace")):
+        # A live watch changes in place. Closing the last reference removes the old watch.
+        result = subprocess.run(
+            [tracer, "-qq", "-e", "trace=epoll_ctl", *command],
+            cwd=ROOT, capture_output=True, timeout=5, check=True,
+        )
+        if b"EPOLL_CTL_MOD" not in result.stderr or b"= -1 " in result.stderr:
+            raise AssertionError((command, result.stderr))
     else:
         subprocess.run(command, cwd=ROOT, check=True, timeout=5)
 

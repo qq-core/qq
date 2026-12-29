@@ -2,6 +2,7 @@
 import x64_asm.*
 import x64_rt_linux: sys, norm_sys, lea_glob, U64_MAX
 import linux_abi: O_CLOEXEC, O_NONBLOCK, SIG_STATE_INSTALL, SIG_STATE_READ_FD
+import linux_abi: EPOLL_CTL_ADD,EPOLL_CTL_MOD,REACTOR_ARMED_BIT
 
 _CLOCK_GETTIME = 228; _EPOLL_WAIT = 232; _EPOLL_CTL = 233; _EVENTFD2 = 290; _EPOLL_CREATE1 = 291
 
@@ -30,11 +31,17 @@ _wait(a *Asm) uses alloc:
 _set(a *Asm) uses alloc:
  a.sub_i(RSP, 16)
  a.mov_rr(R9, RCX); a.and_i(R9, 3); a.mov_rr(RAX, R9); a.and_i(RAX, 2); a.add(R9, RAX)
- a.and_i(RCX, -16); a.store(RSP, 0, R9, 4); a.store(RSP, 4, RCX, 8)
- a.mov_rr(RDI, RSI); a.mov_ri64(RSI, 1); a.mov_rr(RDX, R8); a.mov_rr(R10, RSP)
- sys(a, _EPOLL_CTL); a.cmp_i(RAX, -17); done = a.jcc_rel32(CC_NE)
- a.mov_ri64(RSI, 3); sys(a, _EPOLL_CTL)
- a.patch_here(done); a.add_i(RSP, 16); norm_sys(a, false); a.ret_()
+ a.store(RSP,0,R9,4);a.mov_rr(RDI,RSI)
+ a.mov_ri64(RSI,EPOLL_CTL_ADD);a.mov_ri64(R9,U64_MAX - 16) // EEXIST
+ a.test_i(RCX,1 <<REACTOR_ARMED_BIT);fresh=a.jcc_rel32(CC_E)
+ a.mov_ri64(RSI,EPOLL_CTL_MOD);a.mov_ri64(R9,U64_MAX - 1) // ENOENT
+ a.patch_here(fresh)
+ a.and_i(RCX,-16);a.store(RSP,4,RCX,8)
+ a.mov_rr(RDX,R8);a.mov_rr(R10,RSP)
+ sys(a,_EPOLL_CTL);a.cmp(RAX,R9);done=a.jcc_rel32(CC_NE)
+ a.xor_i(RSI,(EPOLL_CTL_ADD^EPOLL_CTL_MOD) as int);sys(a,_EPOLL_CTL)
+ a.patch_here(done);a.add_i(RSP,16)
+ norm_sys(a,false);a.ret_()
 
 _del(a *Asm) uses alloc:
  a.mov_rr(RDI, RSI); a.mov_ri64(RSI, 2); a.mov_rr(RDX, R8); a.xor32(R10, R10)

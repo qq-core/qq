@@ -102,8 +102,9 @@ static uint64_t qq_reactor(uint64_t op,uint64_t queue,uint64_t out,uint64_t valu
         struct epoll_event e={0};
         e.events=(value&1?EPOLLIN:0)|(value&2?EPOLLOUT:0);
         e.data.u64=value&~(uint64_t)15;
-        if(!epoll_ctl(q,EPOLL_CTL_ADD,fd,&e)) return 0;
-        if(errno==EEXIST && !epoll_ctl(q,EPOLL_CTL_MOD,fd,&e)) return 0;
+        int armed=(value&4)!=0;
+        if(!epoll_ctl(q,armed?EPOLL_CTL_MOD:EPOLL_CTL_ADD,fd,&e)) return 0;
+        if(errno==(armed?ENOENT:EEXIST) && !epoll_ctl(q,armed?EPOLL_CTL_ADD:EPOLL_CTL_MOD,fd,&e)) return 0;
 #else
         uintptr_t tag=(uintptr_t)(value&~(uint64_t)15);
         if(qq_event_set(q,fd,EVFILT_READ,op==1 && (value&1),tag) &&

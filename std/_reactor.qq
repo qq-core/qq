@@ -17,6 +17,7 @@ const _WAKE_DRAIN_READS=512
 const _WAKE_DRAIN_BYTES=16_384
 const _IN=1
 const _OUT=2
+const _ARMED=4
 const _WAKE_TAG=1
 const _FAIL=12
 
@@ -26,7 +27,7 @@ struct _Link: prev,next,group uint
 struct _Group:
  fd int
  first,reads,writes,next,tag uint
- dirty,armed bool
+ dirty,armed,detached bool
 
 _Group.events() uint: (if reads>0: _IN else: 0)|(if writes>0: _OUT else: 0)
 
@@ -70,10 +71,15 @@ Queue._lookup(fd int) uint uses alloc:
  _index.set(fd as uint,id)
  id
 
-pkg Queue.remove(i uint):
+pkg Queue.remove(i uint): _unlink(i,false)
+
+Queue._unlink(i uint,keep_fd bool):
  if i>=_fds.len||_fds[i]<0: return
  link=_links[i];g=link.group
- if link.prev==0: _groups[g].first=link.next
+ if link.prev==0:
+  _groups[g].first=link.next
+  // The caller can close the descriptor once its last registration is removed.
+  if link.next==0&&!keep_fd: _groups[g].detached=true
  else: _links[link.prev-1].next=link.next
  if link.next!=0: _links[link.next-1].prev=link.prev
  if (_masks[i]&_IN)!=0: _groups[g].reads--
@@ -88,7 +94,7 @@ pkg Queue.set(i uint,fd int,events uint) uses alloc:
  if fd>=0&&_fds[i]==fd&&_masks[i]==events&&_links[i].prev==0:
   _results[i]=0
   return
- remove(i)
+ _unlink(i,_fds[i]==fd)
  if fd<0: return
  g=_lookup(fd);h=_groups[g].first
  _fds[i]=fd;_masks[i]=events;_links[i]=_Link{next=h group=g}
@@ -165,9 +171,11 @@ Queue._sync(need_poll bool) bool uses net io:
    tag=(_serial<<32)|(g+1)
    group=&_groups[g]
    group.tag=tag
-   r=_control(_SET,q,(tag<<4)|item.events(),item.fd)
+   // Try updating a live watch first. A detached descriptor may have been closed.
+   flags=item.events()|(if item.armed&&!item.detached: _ARMED else: 0)
+   r=_control(_SET,q,(tag<<4)|flags,item.fd)
    if r<0: _fallback=true
-   else: group.armed=true
+   else {group.armed=true;group.detached=false}
  if _fallback: _release()
  true
 
