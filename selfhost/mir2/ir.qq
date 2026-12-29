@@ -34,6 +34,8 @@ const PLACE_ROOT byte=23
 const PLACE_FIELD byte=24
 /// Check the index at this instruction, before any later operation can run.
 const PLACE_INDEX byte=25
+/// Initialize the whole byte array at x from byte_spans[y].
+const INIT_BYTES byte=47
 const ZERO byte=26
 const COPY byte=27
 
@@ -97,6 +99,8 @@ struct Mir:
  code Vec<Inst>
  blocks Vec<Block>
  args Vec<uint>
+ byte_data Vec<byte>
+ byte_spans Vec<Span>
  switch_cases Vec<SwitchCase>
  slots Vec<uint>
  places Vec<Place>
@@ -108,6 +112,8 @@ Mir.close() uses alloc:
  code.close()
  blocks.close()
  args.close()
+ byte_data.close()
+ byte_spans.close()
  switch_cases.close()
  slots.close()
  places.close()
@@ -140,6 +146,12 @@ Mir.slot(ty uint) uint uses alloc:
  id=slots.len
  slots.push(ty)
  id
+
+Mir.init_bytes(root uint,data const []byte,loc SourceLoc) uint uses alloc:
+ first=byte_data.len
+ byte_data.extend_slice(data)
+ byte_spans.push(Span{=first count=data.len})
+ add(Inst{op=INIT_BYTES x=root y=byte_spans.len-1 =loc})
 
 /// Append a root or projected place. Place definitions yield no scalar value.
 Mir.place(op byte,p Place,loc SourceLoc) uint uses alloc:

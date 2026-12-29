@@ -46,6 +46,7 @@ _reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint) bool:
    storage=layouts else: return false
    layout=storage.lookup(v.x) else: return false
    if layout.element!=VOID: life[v.y].last=id
+  INIT_BYTES: life[v.x].last=id
   _: return false
  true
 

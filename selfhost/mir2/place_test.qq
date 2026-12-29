@@ -2,6 +2,7 @@ import ir.*
 import storage: Storage
 import types.*
 import verify
+import liveness
 import verify_graph: Issue
 
 struct Locations: missing,join,projection,field,store uint
@@ -141,3 +142,40 @@ test "local copies require identical nominal types and known storage layouts":
  assert(verify.check(&m,&types)==none)
  m.slots[rhs]=~0
  _reject(&m,&types,Issue.slot_type,~0,rhs)
+
+test "a packed initializer must cover one exact local byte array":
+ use layout=Storage{}
+ bytes=layout.array(U8,3) else:
+  assert(false)
+  return
+ signed=layout.array(I8,3) else:
+  assert(false)
+  return
+ use m=Mir{}
+ slot=m.slot(bytes)
+ b=m.start([])
+ root=m.root(slot)
+ init=m.init_bytes(root,[0,128,255],SourceLoc{})
+ read=m.root(slot)
+ capture=m.add(Inst{op=CAPTURE x=read})
+ m.finish(b,Term{kind=RET})
+ assert(verify.check(&m,&layout)==none)
+ use life=liveness.measure(&m,&layout) else:
+  assert(false)
+  return
+ assert(life[root].last==init)
+ // A later row cannot complete a short initializer.
+ _=m.init_bytes(root,[4,5,6],SourceLoc{})
+ m.byte_spans[0].count=2
+ _reject(&m,&layout,Issue.instruction,b,init)
+ m.byte_spans[0]=Span{first=~0 count=3}
+ _reject(&m,&layout,Issue.instruction,b,init)
+ m.byte_spans[0]=m.byte_spans[1]
+ assert(verify.check(&m,&layout)==none)
+ m.slots[slot]=signed
+ m.places[m.code[root].x].ty=signed
+ _reject(&m,&layout,Issue.instruction,b,init)
+ m.slots[slot]=bytes
+ m.places[m.code[root].x].ty=bytes
+ m.code[init]=Inst{op=LIT ty=U64}
+ _reject(&m,&layout,Issue.uninitialized_load,b,capture)

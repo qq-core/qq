@@ -5,7 +5,7 @@ import storage: Storage,ARRAY,AGGREGATE_BASE,known_type
 import verify_graph: Issue
 import signatures: BY_VALUE,view_mode,can_write
 
-pkg handles(op byte) bool: op in PLACE_ROOT,PLACE_FIELD,PLACE_INDEX,PLACE_ARG,LOAD,STORE,ZERO,COPY,ARG_COPY,CAPTURE
+pkg handles(op byte) bool: op in PLACE_ROOT,PLACE_FIELD,PLACE_INDEX,PLACE_ARG,LOAD,STORE,ZERO,INIT_BYTES,COPY,ARG_COPY,CAPTURE
 
 _definition(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const []byte,layouts ?const *Storage) bool:
  if v.ty!=VOID||v.y!=0||v.x>=m.places.len: return false
@@ -57,6 +57,13 @@ pkg replay(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const [
    if !whole||dst.ty < AGGREGATE_BASE||v.y!=0: return Issue.instruction
    table=layouts else: return Issue.instruction
    if !table.zeroable(dst.ty): return Issue.instruction
+  INIT_BYTES:
+   if !whole||v.y>=m.byte_spans.len: return Issue.instruction
+   table=layouts else: return Issue.instruction
+   array=table.lookup(dst.ty) else: return Issue.instruction
+   span=m.byte_spans[v.y]
+   if array.kind!=ARRAY||array.element!=U8||array.length!=span.count: return Issue.instruction
+   if !span_within(span.first,span.count,m.byte_data.len): return Issue.instruction
   ARG_COPY:
    if !whole||dst.ty < AGGREGATE_BASE||v.y>=params.len||params[v.y]!=dst.ty: return Issue.instruction
    if v.y < modes.len&&modes[v.y]!=BY_VALUE: return Issue.instruction
