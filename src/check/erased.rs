@@ -245,6 +245,7 @@ impl Checker<'_> {
             }
             self.expr_res.insert(id, ExprRes::FnVal(fid));
         }
+        self.callbacks.note_named_arg(id, fid);
         self.fn_ptr_ty(fid)
     }
 

@@ -250,12 +250,18 @@ impl Checker<'_> {
                 None => (self.types.structs[sid.0 as usize].module, self.types.structs[sid.0 as usize].name.clone(), Vec::new()),
             };
             let tmpl = self.generic_methods.get(&(tmod, tname.clone(), name.to_string()))?.clone();
-            let inferred = if tmpl.type_params.is_empty() { Some(Vec::new()) } else {
+            let inferred = if tmpl.type_params.is_empty() { Ok(Vec::new()) } else {
                 let rps = if tmpl.recv_type_params.is_empty() && !rargs.is_empty() { self.generic_structs[tmod].get(&tname).map_or_else(Vec::new, |g| g.type_params.clone()) } else { tmpl.recv_type_params.clone() };
                 let mut preset = Self::make_subst(&rps, &rargs);
-                self.infer_call_targs(ctx, &tmpl.type_params, (tmod, &tmpl.params), call, tmpl.ret.as_ref(), &mut preset)
+                self.infer_call_targs(ctx, &tmpl.type_params, (tmod, &tmpl.params), call,
+                    (tmpl.ret.as_ref(), tmpl.err_set.as_ref()), &mut preset)
             };
-            let Some(inferred) = inferred else { return Some(self.types.void); };
+            let inferred = match inferred {
+                Ok(args) => args,
+                Err(hold) => return Some(self.probe_named_call(ctx, call, &hold, |this, args| {
+                    this.instantiate_method(call.arena, sid, name, args, call.span, false)
+                }).unwrap_or(hold.ty)),
+            };
             match self.instantiate_method(call.arena, sid, name, &inferred, call.span, ctx.report) { Some(f) => f, None => return self.mono_limit_hit.then(|| self.check_args_untyped(ctx, call)) }
         };
         self.check_method_privacy(ctx.module, fid, name, call.span, ctx.report);
@@ -275,8 +281,19 @@ impl Checker<'_> {
     fn check_generic_fn_call(&mut self, ctx: &mut FnCtx, tmod: usize, name: &str, call: &CallSite<'_>) -> TyId {
         let tmpl = self.generic_fns[tmod][name].clone();
         let mut map = FxMap::default();
-        let Some(mut targs) = self.infer_call_targs(ctx, &tmpl.type_params, (tmod, &tmpl.params), call, tmpl.ret.as_ref(), &mut map)
-            else { self.note_void_call(ctx, call, &tmpl); return self.types.void; };
+        let mut targs = match self.infer_call_targs(ctx, &tmpl.type_params, (tmod, &tmpl.params), call,
+            (tmpl.ret.as_ref(), tmpl.err_set.as_ref()), &mut map) {
+            Ok(args) => args,
+            Err(hold) => {
+                if let Some(ty) = self.probe_named_call(ctx, call, &hold, |this, args| {
+                    this.instantiate_fn(call.arena, tmod, name, args, call.span, false)
+                }) {
+                    return ty;
+                }
+                self.note_void_call(ctx, call, &tmpl);
+                return hold.ty;
+            }
+        };
         // Keep the failed lambda type when the call has an independent declared result.
         if call.type_args.is_empty()
             && let ([arg], [param]) = (call.args, tmpl.params.as_slice())
@@ -320,8 +337,11 @@ impl Checker<'_> {
         }
         let vparams: Vec<Param> = tmpl.variants[vidx].fields.iter().map(|f| Param { name: f.name.clone(), ty: f.ty.clone(), use_fields: false, default: None, span: f.span }).collect();
         let mut map = FxMap::default();
-        let Some(targs) = self.infer_call_targs(ctx, &tmpl.type_params, (tmod, &vparams), call, None, &mut map)
-            else { return self.types.void; };
+        let targs = match self.infer_call_targs(ctx, &tmpl.type_params, (tmod, &vparams), call,
+            (None, None), &mut map) {
+            Ok(args) => args,
+            Err(hold) => return hold.ty,
+        };
         let Some(eid) = self.instantiate_enum(call.arena, tmod, ename, &targs, call.span, ctx.report) else { return self.check_args_untyped(ctx, call); };
         self.check_enum_ctor(ctx, eid, vidx, call)
     }

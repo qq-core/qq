@@ -32,9 +32,14 @@ subst_lookup(sm const *Sema,ss uint,sn uint,nm str) uint:
   if su.name==nm: return su.ty
  NO
 
+_fill_subst(sm *Sema,dst,src,ty uint):
+ p=&sm.ctx.strs[src]
+ sm.substs[dst]=Subst{name=*p ty}
+
 push_subst(sm *Sema,tp_s uint,args const []uint) uint uses alloc:
  st=sm.substs.len
- for i,ty in args: sm.substs.push(Subst{name=sm.ctx.strs[tp_s+i] ty})
+ sm.substs.grow_fill(st+args.len,Subst{})
+ for i,ty in args: _fill_subst(sm,st+i,tp_s+i,ty)
  st
 
 // Internal lookup only. Identifiers contain no dot, so the suffix can be raw type IDs.
@@ -292,41 +297,53 @@ parse_effs(sm *Sema,s,n,fi,ln,col uint,rep bool) uint uses alloc mem io:
  for i..n: e|=resolve_effect(sm.ctx,sm.ctx.strs[s+i],fi,ln,col,rep)
  e
 
-_parameter(sm *Sema,fd FnDecl,index uint,name str) word uses alloc:
+_parameter(sm *Sema,fdid,index,ty uint) word uses alloc:
+ fd=&sm.ctx.fndecls[fdid];name=sm.ctx.tys[ty].s
+ found=false
+ for j..fd.tp_n: if sm.ctx.strs[fd.tp_s+j]==name {found=true;break}
+ if !found: return 0
  shared=false
  for i..fd.par_n:
   t=sm.ctx.params[fd.par_s+i].ty
   if i==index||!mono_closure.mentions(sm.ctx,t,name): continue
   if sm.ctx.tys[t].kind!=TE_NAMED: return 0
   shared=true
- closure.parameter(sm,shared,mono_closure.mentions(sm.ctx,fd.ret,name))
+ result=mono_closure.mentions(sm.ctx,fd.ret,name)
+ closure.parameter(sm,shared,result)
 
-build_fn(sm *Sema,mi uint,recv uint,nm str,fdid uint,ss uint,sn uint,is_mono bool,
- validate_alias bool=true) uint uses alloc mem io:
+// Read the parameter name after type resolution and default cloning.
+_fill_param(sm *Sema,dst,src,ty,def_e uint,origin word):
+ p=&sm.ctx.params[src]
+ sm.fparams[dst]=FnParam{=name=p.name ty def_e use_fields=p.use_fields has_def=def_e!=NO origin}
+
+build_fn(sm *Sema,mi,recv uint,nm str,fdid,ss,sn uint,is_mono bool,validate_alias bool=true,
+ probe bool=false) uint uses alloc mem io:
  fd=sm.ctx.fndecls[fdid]
+ private=fd.is_pkg||pool.is_priv(fd.name)||(fd.recv.len>0&&sm.ctx.mods[mi].pkg_item(sm.ctx,fd.recv))
+ old=sm.probe_named_types;sm.probe_named_types=probe
+ defer {sm.probe_named_types=old}
  // Resolving OwnedFn can append the parameters of its dispatch method.
  ps=sm.fparams.len
  sm.fparams.grow_fill(ps+fd.par_n,FnParam{})
  for i..fd.par_n:
   p=sm.ctx.params[fd.par_s+i]
-  pt=resolve_ty(sm,mi,p.ty,ss,sn,fd.file,p.line,p.col,true,recover=!is_mono)
+  pt=resolve_ty(sm,mi,p.ty,ss,sn,fd.file,p.line,p.col,!probe,recover=!is_mono)
   de=if is_mono&&p.def_e!=NO: clone.clone_expr(sm.ctx,p.def_e) else: p.def_e
   // Bare T slots carry their own effects unless a Box<T>-like slot fixes T.
   origin=0 as word
   if is_mono&&sm.tys[pt].kind==K_CLOSURE&&sm.ctx.tys[p.ty].kind==TE_NAMED:
-   tp=sm.ctx.tys[p.ty].s
-   for j..fd.tp_n {if sm.ctx.strs[fd.tp_s+j]==tp: origin=_parameter(sm,fd,i,tp)}
-  sm.fparams[ps+i]=FnParam{name=p.name ty=pt def_e=de use_fields=p.use_fields has_def=de!=NO origin=origin}
+   origin=_parameter(sm,fdid,i,p.ty)
+  _fill_param(sm,ps+i,fd.par_s+i,pt,de,origin)
  rt=T_VOID
  rinf=true
  if fd.ret!=NO:
-  rt=resolve_ty(sm,mi,fd.ret,ss,sn,fd.file,fd.line,fd.col,true,recover=!is_mono)
+  rt=resolve_ty(sm,mi,fd.ret,ss,sn,fd.file,fd.line,fd.col,!probe,recover=!is_mono)
   rinf=false
  ees=0
  een=0
  if fd.has_err:
-  ees,een=err_payload.resolve(sm,mi,fd.ea_s,fd.ea_n,fd.es_s,fd.es_n,
-   SourceLoc{fd.file fd.line fd.col},fdid,ss,sn,validate_alias)
+  at=SourceLoc{fd.file fd.line fd.col}
+  ees,een=err_payload.resolve(sm,mi,fd.ea_s,fd.ea_n,fd.es_s,fd.es_n,at,fdid,ss,sn,validate_alias,report=!probe)
  deff=parse_effs(sm,fd.eff_s,fd.eff_n,fd.file,fd.line,fd.col,true)
  rqs=fd.req_s;rqn=fd.req_n
  ens_=fd.ens_s;enn=fd.ens_n
@@ -335,7 +352,7 @@ build_fn(sm *Sema,mi uint,recv uint,nm str,fdid uint,ss uint,sn uint,is_mono boo
   rqs=clone.clone_exprs(sm.ctx,fd.req_s,fd.req_n)
   ens_=clone.clone_exprs(sm.ctx,fd.ens_s,fd.ens_n)
   bds=clone.clone_stmts(sm.ctx,fd.body_s,fd.body_n)
- shared=fd.is_pkg||(fd.recv.len>0&&sm.ctx.mods[mi].pkg_item(sm.ctx,fd.recv))
+ fd=sm.ctx.fndecls[fdid]
  tag=fd.intrinsic
  if tag!=.ordinary: tag=intrinsic.signature(sm,&fd,mi,ps,rt)
  fid=sm.fns.len
@@ -343,12 +360,13 @@ build_fn(sm *Sema,mi uint,recv uint,nm str,fdid uint,ss uint,sn uint,is_mono boo
   module=mi file=fd.file line=fd.line col=fd.col decl=(fdid+1) as word intrinsic=tag recv name=nm
   par_s=ps par_n=fd.par_n ret=rt ret_inf=rinf fallible=fd.fallible||fd.has_err
   has_err_exp=fd.has_err exp_e_s=ees exp_e_n=een err_s=ees err_n=een
-  decl_eff=deff is_priv=shared||pool.is_priv(fd.name) is_mono
+  decl_eff=deff is_priv=private is_mono
   sub_s=ss sub_n=sn req_s=rqs req_n=rqn ens_s=ens_ ens_n=enn
   body_s=bds body_n=bdn ret_lid=NO rf_done=reflect_scan.skip(sm,fd.reflect_sites,sn)
  })
  sm.sync_tables()
- if is_mono: coll.validate_fn_defaults(sm,fid)
+ if probe: infer.mark_named_probe(sm,fid)
+ elif is_mono: coll.validate_fn_defaults(sm,fid)
  fid
 
 inst_fn(sm *Sema,tmi uint,nm str,args_in Vec<uint>,fi,ln,col uint,rep bool) uint uses alloc mem io:
@@ -371,8 +389,9 @@ inst_fn(sm *Sema,tmi uint,nm str,args_in Vec<uint>,fi,ln,col uint,rep bool) uint
   emit_mono_limit(sm,fi,ln,col,rep,"generic specialization name fingerprint collision")
   return NO
  ss=push_subst(sm,fd.tp_s,args[..])
- validate_alias=sm.gfns[tidx].claim_alias();sm.mono_depth++
- fid=build_fn(sm,tmi,NO,mnm,dl.a,ss,fd.tp_n,true,validate_alias)
+ probe=infer_unify.provisional_specialization(sm,ss,fd.tp_n)
+ validate_alias=!probe&&sm.gfns[tidx].claim_alias();sm.mono_depth++
+ fid=build_fn(sm,tmi,NO,mnm,dl.a,ss,fd.tp_n,true,validate_alias,probe)
  sm.fn_mdepth.set(fid,sm.mono_depth)
  sm.set_inst(fid,fi,ln,col)
  sm.mono_depth--
@@ -390,6 +409,13 @@ method_template(sm *Sema,sid uint,mname str) uint uses alloc mem:
   mi=s.module;nm=if s.is_mono: s.orig_name else: s.name
  mk=trust {key_mi2(&sm.ctx.sp,mi,nm,mname)}
  sm.gmethod_map.get(mk) ??NO
+
+pkg bind_receiver(sm *Sema,orig_s,orig_n,ts,tn uint) uses alloc:
+ start=sm.substs.len
+ sm.substs.grow_fill(start+tn,Subst{})
+ for i..tn:
+  ty=if i < orig_n: sm.tids[orig_s+i] else: T_ERR
+  _fill_subst(sm,start+i,ts+i,ty)
 
 lookup_method(sm *Sema,sid uint,mname str,extra_in Vec<uint>,fi,ln,col uint,rep bool,
  tmpl uint=NO) uint uses alloc mem io:
@@ -427,14 +453,12 @@ lookup_method(sm *Sema,sid uint,mname str,extra_in Vec<uint>,fi,ln,col uint,rep 
   di=if is_e: sm.enums[sid - RECV_ENUM].decl_idx else: sm.structs[sid].decl_idx
   gd=sm.ctx.decls[di];ts=gd.a;tn=gd.b
  // Bind receiver names before build_fn can grow sm.tids.
- ss=sm.substs.len
- for i..tn:
-  ty=if i < on: sm.tids[os+i] else: T_ERR
-  sm.substs.push(Subst{name=sm.ctx.strs[ts+i] ty})
+ ss=sm.substs.len;sn=tn+extra.len
+ bind_receiver(sm,os,on,ts,tn)
  _=push_subst(sm,fd.tp_s,extra[..])
- sn=sm.substs.len - ss
- validate_alias=sm.gmethods[tidx].claim_alias();sm.mono_depth++
- fid=build_fn(sm,tmi,sid,mnm,dl.a,ss,sn,true,validate_alias)
+ probe=infer_unify.provisional_specialization(sm,ss,sn)
+ validate_alias=!probe&&sm.gmethods[tidx].claim_alias();sm.mono_depth++
+ fid=build_fn(sm,tmi,sid,mnm,dl.a,ss,sn,true,validate_alias,probe)
  sm.fn_mdepth.set(fid,sm.mono_depth)
  sm.set_inst(fid,fi,ln,col)
  sm.mono_depth--

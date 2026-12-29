@@ -52,14 +52,26 @@ impl Checker<'_> {
     }
 
     pub(super) fn resolve_err_set(&mut self, arena: &Arena, mi: usize, expr: &ErrSetExpr, span: Span, subst: Option<&FxMap<String, TyId>>, register: bool) -> ErrSet {
-        self.resolve_err_set_impl(arena, mi, expr, span, subst, (register, true))
+        self.resolve_err_set_impl(arena, mi, expr, span, subst, (register, !self.probing_named_types()))
     }
 
     pub(super) fn resolve_err_set_impl(
         &mut self, arena: &Arena, mi: usize, expr: &ErrSetExpr, span: Span,
         subst: Option<&FxMap<String, TyId>>, mode: (bool, bool),
     ) -> ErrSet {
-        self.expand_err_set(Some(arena), mi, expr, span, subst, mode).0
+        self.expand_err_set(mi, expr, span, mode, |this, te, at| {
+            Some(this.resolve_type_impl(arena, mi, te, at, subst, mode.1))
+        }).0
+    }
+
+    pub(super) fn resolve_err_set_partial(
+        &mut self, arena: &Arena, mi: usize, expr: &ErrSetExpr, span: Span,
+        subst: &FxMap<String, TyId>, missing: &[&str],
+    ) -> ErrSet {
+        self.expand_err_set(mi, expr, span, (false, false), |this, te, at| {
+            Some(if missing.iter().any(|n| super::mono::mentions(te, n)) { this.types.error }
+                else { this.resolve_type_impl(arena, mi, te, at, Some(subst), false) })
+        }).0
     }
 
     // Layout can intern provisional empty signatures before resolving aliases.
@@ -70,14 +82,14 @@ impl Checker<'_> {
         arena.callable_sites.iter().any(|(span, expr)| {
             let (Some(expr), Some(&mi)) = (expr, files.get(&span.file)) else { return true };
             // A generic payload can depend on its specialization. Only its tag matters here.
-            let (set, resolved) = self.expand_err_set(None, mi, expr, *span, None, (false, false));
+            let (set, resolved) = self.expand_err_set(mi, expr, *span, (false, false), |_, _, _| None);
             !resolved || set.is_empty()
         })
     }
 
     fn expand_err_set(
-        &mut self, arena: Option<&Arena>, mi: usize, expr: &ErrSetExpr, span: Span,
-        subst: Option<&FxMap<String, TyId>>, (register, report): (bool, bool),
+        &mut self, mi: usize, expr: &ErrSetExpr, span: Span, (register, report): (bool, bool),
+        mut resolve_payload: impl FnMut(&mut Self, &TypeExpr, Span) -> Option<TyId>,
     ) -> (ErrSet, bool) {
         let mut resolved = true;
         let mut set = ErrSet::new();
@@ -85,8 +97,7 @@ impl Checker<'_> {
         let mut payloads = expr.payloads.iter().peekable();
         for (i, tag) in expr.add.iter().enumerate() {
             if let Some((_, te, at)) = payloads.next_if(|(idx, _, _)| *idx == i) {
-                let Some(arena) = arena else { set.insert(tag.clone()); continue };
-                let mut ty = self.resolve_type_impl(arena, mi, te, *at, subst, report);
+                let Some(mut ty) = resolve_payload(self, te, *at) else { set.insert(tag.clone()); continue };
                 if ty == self.types.void {
                     if report { self.diags.error("E116", *at, "an error payload cannot be void, use the bare tag"); }
                     ty = self.types.error;

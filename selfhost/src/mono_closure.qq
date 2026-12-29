@@ -21,3 +21,9 @@ pkg mentions(ctx const *Ctx,id uint,name str) bool:
   e=ctx.callable_errors[(t.error_contract as uint)-1]
   for i..e.add_n: if mentions(ctx,err_syntax.ty(ctx,e.add_s+i),name): return true
  false
+
+pkg mentions_unresolved(sm const *Sema,id,ss,sn uint) bool:
+ for i..sn:
+  su=sm.substs[ss+i]
+  if su.ty==T_ERR&&mentions(sm.ctx,id,su.name): return true
+ false

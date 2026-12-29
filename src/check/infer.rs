@@ -3,14 +3,23 @@ use super::collect::Checker;
 use super::fx::{FnCtx, FxMap, FxSet, NO_TY};
 use super::*;
 mod lambda_inputs;
+mod named;
+pub(super) use named::DeferredCall;
 struct InferInput<'a> { arena: &'a Arena, tparams: &'a [String], params: &'a [Param], args: &'a [CallArg], arg_tys: &'a [TyId], ret_exp: Option<(&'a TypeExpr, TyId)> }
 
 #[derive(Default)]
 pub(super) struct Callbacks {
     probing: bool,
+    from: usize,
     void_call: Option<(FnId, ExprId)>,
     pending: FxSet<usize>,
     settled: Vec<bool>,
+    pending_errors: FxSet<usize>,
+    settled_errors: FxSet<usize>,
+    named_probes: FxSet<FnId>,
+    probe_named_types: bool,
+    in_named_probe: bool,
+    named_arg: Option<(ExprId, Option<FnId>)>,
     globals: FxSet<(usize, usize)>,
     lambda_inputs: lambda_inputs::LambdaInputs,
 }
@@ -22,6 +31,10 @@ impl Callbacks {
     }
 
     fn ready(&self, i: usize) -> bool { self.settled.get(i) == Some(&true) }
+
+    pub(super) fn note_named_arg(&mut self, id: ExprId, fid: FnId) {
+        if let Some((arg, found)) = &mut self.named_arg && *arg == id { *found = Some(fid); }
+    }
 
     // A discarded callback can create a cycle without affecting the result.
     pub(super) fn observe_tail(&mut self, fi: usize, arena: &Arena, body: &[StmtId]) {
@@ -116,51 +129,12 @@ impl Checker<'_> {
         }
     }
 
-    // Do not specialize a generic for fn() void until the producer settles.
-    // Release leaf callbacks first, since a producer may itself consume one.
-    fn resolve_callbacks(&mut self, pending: &mut std::collections::VecDeque<usize>) -> bool {
-        if self.callbacks.pending.is_empty() { return false; }
-        let mut wait: Vec<_> = self.callbacks.pending.iter().copied().filter(|&i| self.contains_void(self.fns[i].ret)).collect();
-        if wait.is_empty() { return false; }
-        wait.sort_unstable();
-        if wait.len() > 1 {
-            let mut blocked = vec![false; self.fns.len()];
-            let mut stack = Vec::new();
-            let mut visit = |i: usize, blocked: &mut [bool]| {
-                stack.push(i);
-                while let Some(k) = stack.pop() {
-                    for &id in &self.callers[k] {
-                        let c = id as usize;
-                        if !std::mem::replace(&mut blocked[c], true) { stack.push(c); }
-                    }
-                }
-            };
-            for &(g, i) in &self.callbacks.globals {
-                if self.contains_void(self.globals[g].ty) && !std::mem::replace(&mut blocked[i], true) {
-                    visit(i, &mut blocked);
-                }
-            }
-            let mut root = wait[0];
-            for &i in &wait {
-                if !blocked[i] { root = i; visit(i, &mut blocked); }
-            }
-            // In a cycle the last untouched root belongs to a source component.
-            wait.retain(|&i| !blocked[i] || self.callbacks.ready(i));
-            if wait.is_empty() { wait.push(root); }
-        }
-        for i in wait {
-            self.callbacks.pending.remove(&i);
-            self.callbacks.settle(i);
-            self.queue_callers(i, pending);
-        }
-        true
-    }
-
     // Recheck only users of a changed signature. Newly instantiated functions
     // run in declaration order. Global initializers and extern contracts have
     // no caller ID, so revisit them after the function queue settles.
     pub(super) fn infer_bodies(&mut self, arena: &mut Arena, ctx: &mut FnCtx, start: usize) -> Result<(), Span> {
         self.callbacks.probing = true;
+        self.callbacks.from = start;
         let ng = self.globals.len();
         let roots = start == 0 && (ng != 0 || self.externs.iter().any(|e| !e.reqs.is_empty() || !e.ens.is_empty()));
         let mut revisions = vec![0; ng + self.fns.len()];
@@ -187,7 +161,9 @@ impl Checker<'_> {
                 self.dirty[fi] = false;
                 self.owned.begin_body(self.fns[fi].id);
                 self.maybe_expand_reflect(arena, fi);
+                self.callbacks.in_named_probe = self.callbacks.named_probes.contains(&self.fns[fi].id);
                 let update = self.check_fn(arena, ctx, fi, false);
+                self.callbacks.in_named_probe = false;
                 if let Some((owner, id)) = self.callbacks.void_call.take() {
                     let (fid, _, reqs, ens, body) = &self.fn_bodies[fi];
                     if owner == *fid && reqs.is_empty() && ens.is_empty() && let [s] = &body[..]
@@ -210,6 +186,7 @@ impl Checker<'_> {
             }
             if roots && changed { continue; }
             if !self.resolve_callbacks(&mut pending) {
+                self.owned.retired.extend(self.callbacks.named_probes.drain());
                 self.retire_owned_shapes();
                 self.callbacks = Callbacks::default();
                 return Ok(());
@@ -227,14 +204,19 @@ impl Checker<'_> {
         Ok(())
     }
 
-    pub(super) fn infer_call_targs(&mut self, ctx: &mut FnCtx, tparams: &[String], (module, params): (usize, &[Param]), call: &CallSite<'_>, ret: Option<&TypeExpr>, preset: &mut FxMap<String, TyId>) -> Option<Vec<TyId>> {
+    pub(super) fn infer_call_targs(
+        &mut self, ctx: &mut FnCtx, tparams: &[String], (module, params): (usize, &[Param]),
+        call: &CallSite<'_>, (ret, errors): (Option<&TypeExpr>, Option<&ErrSetExpr>), preset: &mut FxMap<String, TyId>,
+    ) -> Result<Vec<TyId>, DeferredCall> {
         if !call.type_args.is_empty() {
-            return Some(self.resolve_type_args_ctx(call.arena, ctx, call.type_args, call.span));
+            return Ok(self.resolve_type_args_ctx(call.arena, ctx, call.type_args, call.span));
         }
         let (sr, sp, se, ser) = (ctx.report, ctx.in_probe, ctx.used_effects, ctx.raised_errs.clone());
         let sec = ctx.fn_id.map(|f| self.eff_callees[f.0 as usize].len());
         (ctx.report, ctx.in_probe) = (false, true);
         let mut arg_tys = vec![self.types.error; call.args.len()];
+        let mut named_fns = Vec::new();
+        let mut named_wait = Vec::new();
         let mut has_lam = false;
         let mut pending = false;
         // Explicit move parameters can constrain peers. With no parameters, wait for a result hint.
@@ -243,13 +225,30 @@ impl Checker<'_> {
         for (i, a) in call.args.iter().enumerate() {
             if deferred(a.value) { has_lam = true; }
             else {
+                // Keep the source schema separate from the provisional pointer type.
+                let pattern = matches!(call.arena.get_expr(a.value).0,
+                    Expr::Ident(_) | Expr::Field { .. } | Expr::GenericRef { .. }).then(|| {
+                    let slot = a.name.as_ref().and_then(|n| params.iter().position(|p| p.name == *n)).unwrap_or(i);
+                    unify::named_payload_pattern(&params.get(slot)?.ty)
+                }).flatten();
+                let probe = pattern.map(|_| (a.value, None));
+                let saved = std::mem::replace(&mut self.callbacks.named_arg, probe);
                 arg_tys[i] = self.check_expr(call.arena, ctx, a.value, None);
+                if let Some((_, Some(fid))) = std::mem::replace(&mut self.callbacks.named_arg, saved) {
+                    self.record_caller(ctx, fid);
+                    if self.pending_named_errors(fid) && let Some(pattern) = pattern { named_wait.push(pattern); }
+                    if named_fns.is_empty() { named_fns.resize(call.args.len(), None); }
+                    named_fns[i] = Some(fid);
+                }
                 pending |= self.contains_void(arg_tys[i]);
             }
         }
         if has_lam && !pending {
-            let inp = InferInput { arena: call.arena, tparams, params, args: call.args, arg_tys: &arg_tys, ret_exp: ret.zip(call.expected) };
-            self.infer_type_args(ctx, &inp, preset, call.literal_hint);
+            let inp = InferInput {
+                arena: call.arena, tparams, params, args: call.args, arg_tys: &arg_tys,
+                ret_exp: ret.zip(call.expected),
+            };
+            self.infer_type_args(ctx, &inp, preset, call.literal_hint, &named_fns);
             for (i, a) in call.args.iter().enumerate() {
                 if !deferred(a.value) { continue; }
                 let pidx = a.name.as_ref().and_then(|an| params.iter().position(|p| p.name == *an)).unwrap_or(i);
@@ -271,20 +270,38 @@ impl Checker<'_> {
         }
         (ctx.report, ctx.in_probe, ctx.used_effects, ctx.raised_errs) = (sr, sp, se, ser);
         if let (Some(f), Some(len)) = (ctx.fn_id, sec) { self.eff_callees[f.0 as usize].truncate(len); }
+        let inp = InferInput {
+            arena: call.arena, tparams, params, args: call.args, arg_tys: &arg_tys,
+            ret_exp: ret.zip(call.expected),
+        };
+        if !pending || !named_wait.is_empty() {
+            self.infer_type_args(ctx, &inp, preset, call.literal_hint, &named_fns);
+        }
+        if let Some(partial) = named::missing_payload(&named_wait, tparams, preset)
+            .or_else(|| self.missing_named_args(&inp, preset))
+        {
+            let ty = self.partial_named_call(module, (ret, errors), call, preset, &partial);
+            // Receiver bindings alone do not constrain a method's own parameters.
+            let args = (errors.is_none() && partial.len() < tparams.len()).then(|| {
+                tparams.iter().map(|n| preset.get(n).copied().unwrap_or(self.types.error)).collect()
+            });
+            return Err(DeferredCall { ty, args });
+        }
         if pending {
             if sr {
                 for a in call.args {
-                    if !deferred(a.value) {
-                        self.check_expr(call.arena, ctx, a.value, None);
-                    }
+                    if !deferred(a.value) { self.check_expr(call.arena, ctx, a.value, None); }
                 }
                 self.value_error(ctx, call.span);
             }
-            return None;
+            if !named_wait.is_empty() {
+                let missing: Vec<_> = tparams.iter().filter(|n| !preset.contains_key(*n)).map(String::as_str).collect();
+                let ty = self.partial_named_call(module, (ret, errors), call, preset, &missing);
+                return Err(DeferredCall { ty, args: None });
+            }
+            return Err(DeferredCall { ty: self.types.void, args: None });
         }
-        let inp = InferInput { arena: call.arena, tparams, params, args: call.args, arg_tys: &arg_tys, ret_exp: ret.zip(call.expected) };
-        self.infer_type_args(ctx, &inp, preset, call.literal_hint);
-        Some(tparams.iter().map(|tp| {
+        Ok(tparams.iter().map(|tp| {
             preset.get(tp).copied().unwrap_or_else(|| self.slot_default(&inp, module, tp))
         }).collect())
     }
@@ -372,7 +389,10 @@ impl Checker<'_> {
         }
     }
 
-    fn infer_type_args(&self, ctx: &FnCtx, inp: &InferInput<'_>, out: &mut FxMap<String, TyId>, literal_hint: bool) {
+    fn infer_type_args(
+        &self, ctx: &FnCtx, inp: &InferInput<'_>, out: &mut FxMap<String, TyId>,
+        literal_hint: bool, named_fns: &[Option<FnId>],
+    ) {
         let context = literal_hint && inp.ret_exp.is_some();
         let mut delayed = false;
         for literals in [false, true] {
@@ -394,7 +414,11 @@ impl Checker<'_> {
                 if context && (lit || hintable) && self.infer_hint(inp, &p.ty, at, out, literals) {
                     delayed = true;
                 } else if lit == literals {
-                    self.match_type_expr(inp.tparams, &p.ty, at, out);
+                    let named = named_fns.get(i).copied().flatten();
+                    if !self.contains_void(at) { self.match_type_expr(inp.tparams, &p.ty, at, out); }
+                    if let Some(fid) = named && let Some(pat) = unify::named_payload_pattern(&p.ty) {
+                        self.match_error_payloads(inp.tparams, pat, &self.fns[fid.0 as usize].errs, out);
+                    }
                 }
             }
         }
@@ -430,58 +454,6 @@ impl Checker<'_> {
         if apply { out.insert(name.clone(), hint); }
         true
     }
-
-    fn match_type_expr(&self, tparams: &[String], pat: &TypeExpr, actual: TyId, out: &mut FxMap<String, TyId>) {
-        if actual == NO_TY || actual == self.types.error { return; }
-        let concrete = actual;
-        let actual = if let TypeExpr::Closure { owned: true, params, ret, .. } = pat {
-            if let Some(sig) = self.types.erased_signature(actual) { sig } else {
-                let Ty::Struct(sid) = *self.types.get(actual) else { return };
-                let Some(id) = self.types.owned_invoke(sid) else { return };
-                let f = &self.fns[id.0 as usize];
-                for (p, &(_, t, _)) in params.iter().zip(&f.params) { self.match_type_expr(tparams, p, t, out); }
-                if let Some(r) = ret && f.ret != self.types.void { self.match_type_expr(tparams, r, f.ret, out); }
-                return;
-            }
-        } else { actual };
-        match (pat, self.types.get(actual)) {
-            (TypeExpr::Named(n), _) if tparams.iter().any(|p| p == n) => { out.entry(n.clone()).or_insert(actual); }
-            (TypeExpr::Ptr { inner: pi, .. }, Ty::Ptr { inner: ai, .. })
-            | (TypeExpr::Slice { inner: pi, .. }, Ty::Slice { inner: ai, .. } | Ty::Array { inner: ai, .. })
-            | (TypeExpr::Array { inner: pi, .. }, Ty::Array { inner: ai, .. })
-            | (TypeExpr::Opt(pi), Ty::Opt(ai)) => self.match_type_expr(tparams, pi, *ai, out),
-            (TypeExpr::Slice { inner: pi, .. }, Ty::Str | Ty::Bytes) => self.match_type_expr(tparams, pi, self.types.u8_, out),
-            (TypeExpr::Slice { is_const: true, inner: pi }, _) if let Some((_, _, elem)) = self.vec_buf_elem(actual) =>
-                self.match_type_expr(tparams, pi, elem, out),
-            (TypeExpr::Generic { name, args, .. }, ty) => {
-                let origin = match ty {
-                    Ty::Struct(s) => &self.types.structs[s.0 as usize].generic_origin,
-                    Ty::Enum(e) => &self.types.enums[e.0 as usize].generic_origin,
-                    _ => return,
-                };
-                if let Some((_, tn, aa)) = origin && tn == name {
-                    for (p, &a) in args.iter().zip(aa) { self.match_type_expr(tparams, p, a, out); }
-                }
-            }
-            (TypeExpr::FnPtr { params, ret, err_set, .. }, Ty::FnPtr { params: pp, ret: r, .. })
-            | (TypeExpr::Closure { params, ret, err_set, .. }, Ty::Closure { params: pp, ret: r, .. })
-            | (TypeExpr::Closure { params, ret, err_set, owned: false, .. }, Ty::FnPtr { params: pp, ret: r, .. }) => {
-                for (p, &a) in params.iter().zip(pp) { self.match_type_expr(tparams, p, a, out); }
-                if let Some(p) = ret { self.match_type_expr(tparams, p, *r, out); }
-                let owned = || self.types.erased_errors(concrete)?.closed_tags();
-                if let Some(pattern) = err_set && let Some(errors) = self.callback_tags(concrete).or_else(owned) {
-                    for (slot, payload, _) in &pattern.payloads {
-                        if let Some(tag) = pattern.add.get(*slot) && let Some(ty) = errors.payload(tag) {
-                            self.match_type_expr(tparams, payload, ty, out);
-                        }
-                    }
-                }
-            }
-            (TypeExpr::Tuple(pe), Ty::Struct(sid))
-                if self.types.structs[sid.0 as usize].name.starts_with("__tup$")
-                    && pe.len() == self.types.structs[sid.0 as usize].fields.len() =>
-                for (p, f) in pe.iter().zip(&self.types.structs[sid.0 as usize].fields) { self.match_type_expr(tparams, p, f.ty, out); },
-            _ => {}
-        }
-    }
 }
+
+mod unify;

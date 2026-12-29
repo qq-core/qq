@@ -45,10 +45,94 @@ pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>):
   if str.starts_with(si.name,"__tup$")&&te.b==si.f_n:
    for i..te.b: unify_type(sm,sm.ctx.ids[te.a+i],sm.sfields[si.f_s+i].ty,tp_s,tp_n,out)
 
+pkg named_payload_pattern(ctx const *Ctx,te_id uint) word:
+ te=ctx.tys[te_id]
+ if te.error_contract==0||(te.kind!=TE_FNPTR&&(te.kind!=TE_CLOSURE||te.flag)): return 0
+ pattern=ctx.callable_errors[(te.error_contract as uint)-1]
+ for i..pattern.add_n:
+  if err_syntax.ty(ctx,pattern.add_s+i)!=NO: return te.error_contract
+ 0
+
+pkg unresolved_arg(sm const *Sema,ty uint) bool:
+ if ty==T_ERR: return true
+ if ty==NO: return false
+ t=sm.tys[ty]
+ if t.kind in K_PTR,K_SLICE,K_ARRAY,K_OPT: return unresolved_arg(sm,t.a)
+ if t.kind in K_FNPTR,K_CLOSURE:
+  if unresolved_arg(sm,if t.kind==K_CLOSURE: clos_ret(t) else: t.c): return true
+  for i..t.b: if unresolved_arg(sm,sm.tids[t.a+i]): return true
+  if errors=borrowed_call.contract(sm,ty):
+   for i..errors.n: if unresolved_arg(sm,err_payload.ty(sm,errors.start+i)): return true
+ elif t.kind==K_STRUCT:
+  s=&sm.structs[t.a]
+  if s.is_mono:
+   for i..s.orig_n: if unresolved_arg(sm,sm.tids[s.orig_s+i]): return true
+  elif str.starts_with(s.name,"__tup$"):
+   for i..s.f_n: if unresolved_arg(sm,sm.sfields[s.f_s+i].ty): return true
+ elif t.kind==K_ENUM:
+  e=&sm.enums[t.a]
+  if e.is_mono:
+   for i..e.orig_n: if unresolved_arg(sm,sm.tids[e.orig_s+i]): return true
+ false
+
+pkg provisional_specialization(sm const *Sema,ss,sn uint) bool:
+ if !sm.in_named_probe: return false
+ for i..sn:
+  if unresolved_arg(sm,sm.substs[ss+i].ty): return true
+ false
+
+pkg missing_arg(ctx const *Ctx,te,tp_s,tp_n uint,args const *Vec<uint>) bool:
+ for i..tp_n:
+  if args[i]==NO&&mono_closure.mentions(ctx,te,ctx.strs[tp_s+i]): return true
+ false
+
+pkg needs_named_payload(ctx const *Ctx,source word,tp_s,tp_n uint,args const *Vec<uint>) bool:
+ pattern=ctx.callable_errors[(source as uint)-1]
+ for i..tp_n:
+  if args[i]!=NO: continue
+  for j..pattern.add_n:
+   te=err_syntax.ty(ctx,pattern.add_s+j)
+   if mono_closure.mentions(ctx,te,ctx.strs[tp_s+i]): return true
+ false
+
+// Keep the declared result and the known payloads available to other bodies.
+// A provisional signature does not create a generic specialization.
+pkg partial_named_call(fc *FnCtx,id,fdid,mi uint,args const *Vec<uint>) uint uses alloc mem io:
+ if fdid==NO: return T_VOID
+ sm=fc.sm;fd=sm.ctx.fndecls[fdid]
+ method=fd.recv.len!=0
+ ss=mono.push_subst(sm,fd.tp_s,args[..]);sn=fd.tp_n
+ for i..sn: if args[i]==NO: sm.substs[ss+i].ty=T_ERR
+ if method&&fc.sub_n!=0:
+  sm.substs.extend_from_within(fc.sub_s,fc.sub_s+fc.sub_n)
+  sn+=fc.sub_n
+ if fd.has_err:
+  at=SourceLoc{fd.file fd.line fd.col}
+  tags,items=err_payload.gather(sm,mi,fd.ea_s,fd.ea_n,fd.es_s,fd.es_n,at,ss=ss,ns=sn,report=false,partial=true)
+  s,n=err_payload.save(sm,tags,items)
+  sm.einfo[id].fallible=true;sm.einfo[id].err_s=s;sm.einfo[id].err_n=n
+ // Let an outer generic wait for the result instead of defaulting its arguments.
+ if fd.ret==NO||mono_closure.mentions_unresolved(sm,fd.ret,ss,sn): return T_VOID
+ mono.resolve_ty(sm,mi,fd.ret,ss,sn,fd.file,fd.line,fd.col,false)
+
+// Pass only indices and flags through argument checking. Look up error payloads by declaration index.
+pkg parameter_shape(ctx const *Ctx,fdid uint) FnDecl:
+ f=&ctx.fndecls[fdid]
+ FnDecl{tp_s=f.tp_s tp_n=f.tp_n par_s=f.par_s par_n=f.par_n ret=f.ret has_err=f.has_err
+  rtp_s=f.rtp_s rtp_n=f.rtp_n}
+
+pkg unify_named_errors(sm *Sema,pattern word,fid,tp_s,tp_n uint,out *Vec<uint>):
+ f=sm.fns[fid]
+ if f.err_n==0: return
+ actual=erased.Contract{start=f.err_s n=f.err_n closed=true}
+ _unify_payload_types(sm,pattern,actual,tp_s,tp_n,out)
+
 _unify_callable_errors(sm *Sema,source word,at,tp_s,tp_n uint,out *Vec<uint>):
  schema=if sm.tys[at].kind==K_STRUCT: erased.contract(sm,at) else: borrowed_call.contract(sm,at)
  actual=schema else return
- if !actual.closed: return
+ if actual.closed: _unify_payload_types(sm,source,actual,tp_s,tp_n,out)
+
+_unify_payload_types(sm *Sema,source word,actual erased.Contract,tp_s,tp_n uint,out *Vec<uint>):
  ctx=sm.ctx;pattern=ctx.callable_errors[(source as uint)-1]
  for i..pattern.add_n:
   slot=pattern.add_s+i

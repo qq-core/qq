@@ -232,7 +232,7 @@ impl Checker<'_> {
             let Some(&active) = self.owned.active.get(id) else { continue };
             obsolete.extend(shapes.iter().copied().filter(|&s| s != active));
         }
-        if obsolete.is_empty() { return; }
+        if obsolete.is_empty() && self.owned.retired.is_empty() { return; }
         // Non-capturing lambdas cloned with an owned body can themselves
         // mention the old representation, even with no substitutions.
         let lambdas: FxSet<_> = self.lambda_fns.values().map(|&(id, _)| id).collect();
@@ -270,6 +270,9 @@ impl Checker<'_> {
             let f = &mut self.fns[fi];
             f.is_private = true;
             f.is_mono = true;
+            // The empty body is a placeholder for this ID and has no result ABI.
+            f.ret = self.types.void;
+            f.ret_inferred = false;
             f.fallible = false;
             f.errs = ErrSet::new();
             f.errs_explicit = None;

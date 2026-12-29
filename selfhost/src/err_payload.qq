@@ -201,7 +201,7 @@ pkg resolve_tags(sm *Sema,mi,ea_s,ea_n,es_s,es_n uint,fdid uint=NO,
 // separate from the semantic tables until a consumer needs new slots.
 pkg gather(sm *Sema,mi,ea,en,es,sn uint,at SourceLoc,
  fdid uint=NO,ss uint=0,ns uint=0,validate_alias bool=true,report bool=true,
- require_resolved bool=false) (Vec<str>,Vec<Raised>) uses alloc mem io:
+ require_resolved bool=false,partial bool=false) (Vec<str>,Vec<Raised>) uses alloc mem io:
  if validate_alias&&report: validate_aliases(sm,mi,ea,en,es,sn,at)
  tags=resolve_tags(sm,mi,ea,en,es,sn,fdid,require_resolved);items=Vec<Raised>{}
  if sm.ctx.err_tys.len==0&&!sm.ctx.has_fail_payload: return (tags,items)
@@ -209,7 +209,8 @@ pkg gather(sm *Sema,mi,ea,en,es,sn uint,at SourceLoc,
   tag=sm.ctx.strs[ea+i]
   if te=err_syntax.lookup(sm.ctx,ea+i):
    loc=SourceLoc{at.file te.line te.col}
-   t=mono.resolve_ty(sm,mi,te.ty,ss,ns,at.file,te.line,te.col,report)
+   t=if partial&&mono_closure.mentions_unresolved(sm,te.ty,ss,ns): T_ERR else:
+    mono.resolve_ty(sm,mi,te.ty,ss,ns,at.file,te.line,te.col,report)
    if t==T_VOID:
     if report: err_code(sm.ctx,"E116",at.file,te.line,te.col,"an error payload cannot be void, use the bare tag")
     t=T_ERR

@@ -194,7 +194,7 @@ impl Checker<'_> {
             };
             let tmpl = self.generic_methods.get(&(tmod, tname.clone(), name.to_string()))?.clone();
             let inferred = if tmpl.type_params.is_empty() {
-                Some(Vec::new())
+                Ok(Vec::new())
             } else {
                 let rps = if tmpl.recv_type_params.is_empty() && !rargs.is_empty() {
                     self.generic_enums[tmod].get(&tname).map_or_else(Vec::new, |g| g.type_params.clone())
@@ -207,12 +207,15 @@ impl Checker<'_> {
                     &tmpl.type_params,
                     (tmod, &tmpl.params),
                     call,
-                    tmpl.ret.as_ref(),
+                    (tmpl.ret.as_ref(), tmpl.err_set.as_ref()),
                     &mut preset,
                 )
             };
-            let Some(inferred) = inferred else {
-                return Some(self.types.void);
+            let inferred = match inferred {
+                Ok(args) => args,
+                Err(hold) => return Some(self.probe_named_call(ctx, call, &hold, |this, args| {
+                    this.lookup_enum_method(call.arena, eid, name, args, call.span, false)
+                }).unwrap_or(hold.ty)),
             };
             match self.lookup_enum_method(call.arena, eid, name, &inferred, call.span, ctx.report) {
                 Some(f) => f,

@@ -9,7 +9,10 @@ pkg infer_fn(fc *FnCtx,fi uint) bool:
  sm.mono_limit_hit=false;sm.fns[fi].pending_global=false
  if owned.retired(sm,fi): return false
  if fi<fc.eff_head.len: fc.eff_head[fi]=ast.NO
- first=fc.closure_pairs.len;changed=check_fn(fc,fi)
+ first=fc.closure_pairs.len
+ sm.in_named_probe=infer.named_probe(sm,fi)
+ changed=check_fn(fc,fi)
+ fc.sm.in_named_probe=false
  if fi<fc.capture_revs.len&&fc.capture_revs[fi]!=0:
   fc.body_effects.grow_fill(fi+1,BodyEffects{})
   f=&fc.sm.fns[fi]
@@ -24,7 +27,11 @@ pkg infer_fn(fc *FnCtx,fi uint) bool:
 
 pkg run(fc *FnCtx,saw_diag *Vec<byte>,from uint=0,base ?*Baseline=none) bool uses alloc mem io:
  fc.infer_from=from;fc.has_callbacks=false
- sm=fc.sm;ng=sm.globals.len;has_ext=false
+ sm=fc.sm
+ sm.infer_named_errors=true;sm.has_named_probes=false
+ defer {fc.sm.infer_named_errors=false}
+ for fi in from..sm.fns.len: sm.fns[fi].named_error_state=0
+ ng=sm.globals.len;has_ext=false
  for xi..sm.externs.len {ex=sm.externs[xi];if ex.req_n!=0||ex.ens_n!=0 {has_ext=true;break}}
  roots=from==0&&(ng!=0||has_ext)
  use dirty=vec.filled<byte>(sm.fns.len,1)

@@ -20,7 +20,8 @@ impl Checker<'_> {
             n.to_owned()
         } else { resolved() });
         let te = match self.types.get(ty) {
-            Ty::Void | Ty::Error => TypeExpr::Void,
+            Ty::Void => TypeExpr::Void,
+            Ty::Error => TypeExpr::Named(resolved()),
             Ty::Bool => TypeExpr::Named("bool".into()),
             Ty::Int { bits, signed: false } => TypeExpr::Named(format!("u{bits}")),
             Ty::Int { bits, signed: true } => TypeExpr::Named(format!("i{bits}")),

@@ -2,7 +2,7 @@ use super::collect::*;
 use super::fx::*;
 use super::*;
 
-fn mentions(ty: &TypeExpr, name: &str) -> bool {
+pub(super) fn mentions(ty: &TypeExpr, name: &str) -> bool {
     let has = |t| mentions(t, name);
     match ty {
         TypeExpr::Named(n) => n == name,
@@ -85,8 +85,10 @@ impl Checker<'_> {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_fn_sig(&mut self, arena: &Arena, id: FnId, mi: usize, recv: Option<StructId>, name: String, f: &FnDecl, subst: Option<&FxMap<String, TyId>>) -> FnSig {
-        let report = subst.is_none() || self.reported_gen_sigs.insert((mi, format!("f:{}", id.0)));
-        let report_errs = subst.is_none() || self.reported_gen_sigs.insert((mi, format!("a:{}:{}", f.span.file.0, f.span.start)));
+        let probe = self.probing_named_types();
+        let report = !probe && (subst.is_none() || self.reported_gen_sigs.insert((mi, format!("f:{}", id.0))));
+        let report_errs = !probe && (subst.is_none()
+            || self.reported_gen_sigs.insert((mi, format!("a:{}:{}", f.span.file.0, f.span.start))));
         let params = f.params.iter().enumerate().map(|(i, p)| {
             let ty = self.resolve_type_mode(arena, mi, &p.ty, p.span, subst, (report, subst.is_none()));
             // Bare T slots carry their own effects unless a Box<T>-like slot fixes T.
@@ -199,7 +201,8 @@ impl Checker<'_> {
                 if !owned && !fallible { return sig; }
                 let errors = if let Some(es) = err_set {
                     let es = self.resolve_err_set_impl(arena, mi, es, span, subst, (report, report));
-                    if es.iter().any(|tag| es.payload(tag) == Some(self.types.error)) { return self.types.error; }
+                    if (owned || !self.probing_named_types())
+                        && es.iter().any(|tag| es.payload(tag) == Some(self.types.error)) { return self.types.error; }
                     Some(CallableErrors::Closed(es))
                 } else { fallible.then_some(CallableErrors::Open) };
                 if !owned { return self.borrowed_type(sig, errors, span, report); }
@@ -332,7 +335,9 @@ impl Checker<'_> {
         self.mono_depth += 1;
         self.fn_mono_depth.insert(fid, self.mono_depth as u16);
         if let Some(sp) = self.cur_inst_span.or_else(|| (inst_span.start != 0 || inst_span.end != 0).then_some(inst_span)) { self.fn_inst_span.insert(fid, sp); }
-        let sig = self.build_fn_sig(arena, fid, mi, recv, name, tmpl, Some(&subst));
+        let sig = self.named_signature(fid, &subst, |this| {
+            this.build_fn_sig(arena, fid, mi, recv, name, tmpl, Some(&subst))
+        });
         self.mono_depth -= 1;
         self.fns.push(sig);
         self.fn_bodies.push((fid, mi, Vec::new(), Vec::new(), Vec::new()));

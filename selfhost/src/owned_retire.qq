@@ -40,11 +40,12 @@ pkg excludes(inactive const []bool,fid uint) bool: fid<inactive.len&&inactive[fi
 // separate from removing bodies so those retries can still reuse a shape.
 pkg plan(fc *FnCtx,from uint) Vec<bool> uses alloc:
  sm=fc.sm
- if sm.moved.records.len==0: return vec.new<bool>()
+ if sm.moved.records.len==0&&!sm.has_named_probes: return vec.new<bool>()
  n=sm.fns.len
  use obsolete=vec.new<uint>()
  for fid in from..n:
-  if !owned.retired(sm,fid)&&owned.capture_shape(sm,fid,signature=true)==owned.SUPERSEDED: obsolete.push(fid)
+  if owned.retired(sm,fid): continue
+  if infer.named_probe(sm,fid)||owned.capture_shape(sm,fid,signature=true)==owned.SUPERSEDED: obsolete.push(fid)
  if obsolete.len==0: return vec.new<bool>()
  inactive=vec.zeros<bool>(n)
  use sensitive=vec.zeros<bool>(n)
@@ -96,6 +97,8 @@ pkg finish(fc *FnCtx,from uint,inactive const []bool) uses alloc:
   f.req_n=0
   f.ens_n=0
   f.body_n=0
+  f.ret=T_VOID
+  f.ret_inf=false
   f.err_n=0
   f.fallible=false
   f.has_err_exp=false

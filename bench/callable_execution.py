@@ -19,13 +19,15 @@ def run(exe, source, *args, status=0):
         timeout=25,
         check=False,
     )
-    assert out.returncode == status, (exe, args, source.read_text(), out.returncode, out.stdout, out.stderr)
+    if out.returncode != status:
+        raise AssertionError((exe, args, source.read_text(), out.returncode, out.stdout, out.stderr))
     return out
 
 
 def diagnostics(exe, source):
     row = json.loads(run(exe, source, "check", "--json", status=1).stdout)
-    assert not row["ok"], (exe, row)
+    if row["ok"]:
+        raise AssertionError((exe, row))
     return [(e["code"], e["line"], e["col"], e["msg"]) for e in row["errors"]]
 
 
@@ -105,7 +107,8 @@ main() uses state panic:
         source.write_text(program + "\nmain(): return\n", encoding="utf-8")
         for exe in compilers:
             errors = diagnostics(exe, source)
-            assert [e[0] for e in errors] == [code], (exe, program, errors)
+            if [e[0] for e in errors] != [code]:
+                raise AssertionError((exe, program, errors))
 
     # A second target with the same parameters must not hide a fallible store.
     for save in (False, True):
@@ -128,7 +131,8 @@ main() uses state:
                 got = run(exe, source, "check", "--json", *mode, status=int(save))
                 errors = json.loads(got.stdout).get("errors", [])
                 rows = [(e["code"], e["line"], e["col"]) for e in errors]
-                assert rows == ([("E122", 4, 2)] if save else []), (exe, mode, rows)
+                if rows != ([("E122", 4, 2)] if save else []):
+                    raise AssertionError((exe, mode, rows))
 
 
 def _transfers(compilers, source):
@@ -155,7 +159,8 @@ main() uses alloc sync state:
                 out = run(exe, source, "check", "--json", *mode, status=int(bool(expected)))
                 errors = json.loads(out.stdout).get("errors", [])
                 rows = [(e["code"], e["line"], e["col"]) for e in errors if Path(e["file"]).name == source.name]
-                assert rows == expected, (exe, tags, mode, errors)
+                if rows != expected:
+                    raise AssertionError((exe, tags, mode, errors))
 
     # A local channel checks callback error payloads. Only worker and shared
     # boundaries check the ordinary return type.
@@ -183,7 +188,8 @@ main() uses alloc sync state:
                 out = run(exe, source, "check", "--json", *mode, status=1)
                 errors = json.loads(out.stdout).get("errors", [])
                 rows = [(e["code"], e["line"], e["col"]) for e in errors if Path(e["file"]).name == source.name]
-                assert rows == expected, (exe, ret, mode, errors)
+                if rows != expected:
+                    raise AssertionError((exe, ret, mode, errors))
 
 
 def pointers(compilers, source):
@@ -232,8 +238,10 @@ main():
         row = json.loads(run(exe, source, "check", "--json", status=1).stdout)
         error, = row["errors"]
         origin = error["origin"]
-        assert error["code"] == "E105" and (origin["line"], origin["col"]) == (4, 22), row
-        assert origin["reason"] == "taking 'advance' as a function pointer requires state", row
+        if error["code"] != "E105" or (origin["line"], origin["col"]) != (4, 22):
+            raise AssertionError(row)
+        if origin["reason"] != "taking 'advance' as a function pointer requires state":
+            raise AssertionError(row)
 
     for program in (
         'extern "consume" consume(cb fn(uint) uint!bad) uint',
@@ -244,7 +252,8 @@ main():
         source.write_text(program + "\nmain(): return\n", encoding="utf-8")
         for exe in compilers:
             errors = diagnostics(exe, source)
-            assert [e[0] for e in errors] == ["E116"], (exe, program, errors)
+            if [e[0] for e in errors] != ["E116"]:
+                raise AssertionError((exe, program, errors))
 
 
 def typed(compilers, source):
@@ -309,4 +318,180 @@ take(cb {kind}() uint!bad(A)) uses alloc: _=cb
 reject(cb {kind}() uint!bad(B)) uses alloc: take(cb)
 """, encoding="utf-8")
         results = [diagnostics(exe, source) for exe in compilers]
-        assert results[0] == results[1] and [e[0] for e in results[0]] == ["E116"], (kind, results)
+        if results[0] != results[1] or [e[0] for e in results[0]] != ["E116"]:
+            raise AssertionError((kind, results))
+
+    _named_payload_inference(compilers, source)
+
+
+def _named_payload_inference(compilers, source):
+    source.write_text("""import std/str
+
+mut _drops uint=0
+struct Owned: text str.Buf
+Owned.close() uses alloc state:
+ _drops+=1
+ text.close()
+
+relay_owned<T>(cb Fn() uint!late(T) uses alloc) uint!bad(T) uses alloc:
+ cb() catch {late(v): fail bad(v)}
+
+struct Ticket: id uint
+struct Frame<T>: value T
+declared() uint!bad(Ticket): fail bad(Ticket{23})
+scoped<T>(n byte,cb Fn() uint!stop|bad(T)) uint:
+ cb() catch {
+  stop: 0
+  bad(v): v.id+uint(n)
+ }
+pointer<T>(cb fn() uint!bad(T)) uint: cb() catch { bad(v): v.id }
+nested<T>(cb fn() uint!bad(Frame<T>)) uint: cb() catch { bad(v): uint(v.value)+T.size }
+lift<T>(cb Fn() uint!late(T)) uint!bad(T): cb() catch { late(v): fail bad(v) }
+anchored<T>(arg T,cb Fn() uint!bad(T)) uint:
+ _=arg
+ cb() catch { bad(v): v.id }
+main() uses alloc state panic:
+ length=relay_owned(cb=owned_later) catch bad(v): v.text.as_str().len
+ assert(length==5&&_drops==1)
+ value=relay_owned(owned_later) catch _: 47
+ assert(value==47&&_drops==2)
+ assert(scoped(cb=declared,n=byte(1))==24)
+ assert(scoped(cb=mid,n=byte(2))==25)
+ assert(pointer(later)==23 && nested(generic<byte>)==32)
+ assert(anchored(Ticket{23},empty)==5)
+mid() uint!: lift(leaf)?
+leaf() uint!: fail late(Ticket{23})
+later() uint: fail bad(Ticket{23})
+generic<T>() uint!: fail bad(Frame<T>{31 as T})
+empty() uint!: 5
+owned_later() uint! uses alloc: fail late(Owned{str.buf_from("typed")})
+""", encoding="utf-8")
+    for exe in compilers:
+        for profile in ((), ("--release",)):
+            for target in ("interp", "native"):
+                result = run(exe, source, "run", "-t", target, "--warn-leaks", *profile)
+                if result.returncode or result.stdout or result.stderr:
+                    raise ValueError((exe, target, result.returncode, result.stdout, result.stderr))
+        result = run(exe, source, "check", "--safety-cfg-cutover")
+        if result.returncode:
+            raise ValueError((exe, result.returncode, result.stdout, result.stderr))
+
+    cycle = """struct Ticket: id uint
+relay<T>(cb Fn(uint) uint!bad(T), n uint) uint!bad(T):
+ cb(n) catch { bad(v): { _=v.id; fail bad(v) } }
+main() uses panic:
+ value=first(1) catch { bad(v): v.id }
+ assert(value==23)
+first(n uint) uint!: relay(second,n)?
+second(n uint) uint!:
+ if n==0: fail bad(Ticket{23})
+ relay(first,n-1)?
+"""
+    competing = """struct Ticket: id uint
+small(n byte) uint: uint(n)
+relay<A,B>(cb Fn(uint) uint!bad(A)|other(B),n uint) uint!bad(A)|other(B):
+ cb(n) catch:
+  bad(v):
+   _=v.id
+   fail bad(v)
+  other(v):
+   _=small(v)
+   fail other(v)
+main() uses panic:
+ value=first(1) catch { bad(v): v.id; other(v): small(v) }
+ marker=first(2) catch { bad(v): v.id; other(v): small(v) }
+ assert(value==23&&marker==1)
+"""
+    first = """first(n uint) uint!:
+ if n==2: fail other(byte(1))
+ relay(second,n)?
+"""
+    second = """second(n uint)!:
+ if n==0: fail bad(Ticket{23})
+ relay(first,n-1)?
+"""
+    # An explicit helper inherits the provisional payload types until both rows settle.
+    helper = """struct Ticket: id uint
+small(n byte) uint: uint(n)
+echo<T>(v T) T: v
+relay<A,B>(cb Fn(uint) uint!bad(A)|other(B),n uint) uint!:
+ cb(n) catch:
+  bad(v):
+   _=v.id
+   fail bad(echo<A>(v))
+  other(v):
+   _=small(v)
+   fail other(echo<B>(v))
+main() uses panic:
+ value=first(1) catch { bad(v): v.id; other(v): small(v) }
+ marker=first(2) catch { bad(v): v.id; other(v): small(v) }
+ assert(value==23&&marker==1)
+"""
+    early_first = """first(n uint) uint!:
+ if n!=2: return relay(second,n)?
+ fail other(byte(1))
+"""
+    early_second = """second(n uint)!:
+ if n!=0: return relay(first,n-1)?
+ fail bad(Ticket{23})
+"""
+    # An outer call must wait even when a receiver type is already known.
+    nested = """struct Ticket: id uint
+struct Reader<A>: seed A
+decode<P>(f Fn() uint!late(P)) ?P:
+ _=f() !late(v): return v
+ none
+Reader<A>.read<P>(f Fn() uint!late(P)) ?P:
+ _=f() !late(v): return v
+ none
+item_id<X>(v ?X) uint:
+ item=v else return 0
+ item.id
+main() uses panic:
+ reader=Reader<byte>{3}
+ assert(item_id(decode(later))==23)
+ assert(item_id(reader.read(later))==23)
+later() uint!: fail late(Ticket{23})
+"""
+    # The payload provider can also need its ordinary return type inferred.
+    for program in (
+        nested,
+        cycle,
+        cycle.replace("second(n uint) uint!", "second(n uint)!"),
+        competing + first + second,
+        competing + second + first,
+        competing.replace("<A,B>", "<A>").replace("other(B)", "other(byte)") + first + second,
+        competing.replace("<A,B>", "<A>").replace("other(B)", "other(byte)") + second + first,
+        helper + early_first + early_second,
+        helper + early_second + early_first,
+    ):
+        source.write_text(program, encoding="utf-8")
+        for exe in compilers:
+            run(exe, source, "check", "--safety-cfg-cutover")
+            for target in ("interp", "native"):
+                result = run(exe, source, "run", "-t", target, "--warn-leaks")
+                if result.stdout or result.stderr:
+                    raise ValueError((exe, target, result.stdout, result.stderr))
+
+    source.write_text("""struct Ticket: id uint
+struct Receipt: id uint
+use_cb<T>(arg T,cb Fn() uint!bad(T)) uint:
+ _=arg
+ cb() catch { bad(v): v.id }
+probe() uint: use_cb(Ticket{23},later)
+later() uint!: fail bad(Receipt{23})
+""", encoding="utf-8")
+    for exe in compilers:
+        errors = diagnostics(exe, source)
+        want = [("E116", 6, 33, "callback errors are outside the declared error set")]
+        if errors != want:
+            raise ValueError((exe, errors))
+
+    source.write_text("""short() uint!bad(byte): fail bad(byte(1))
+take<T>(cb T): _=cb
+probe(): take(short)
+""", encoding="utf-8")
+    for exe in compilers:
+        errors = diagnostics(exe, source)
+        if [e[0] for e in errors] != ["E116"] or "cannot convert fallible function" not in str(errors):
+            raise ValueError((exe, errors))

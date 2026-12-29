@@ -31,7 +31,7 @@ pkg invalid(sm *Sema,at SourceLoc,report bool) uint uses alloc mem io:
 
 pkg intern(sm *Sema,ps,pn,ret,eff uint,at SourceLoc,report bool,tags Vec<str>,items Vec<err_payload.Raised>,raw bool) uint uses alloc mem io:
  set=err_payload.Set{tags=tags[..] items=items[..]}
- if !err_payload.valid(&set): return T_ERR
+ if !sm.probe_named_types&&!err_payload.valid(&set): return T_ERR
  if tags.len==0: return invalid(sm,at,report)
  sig=if raw: sm.mk_fnptr(ps,pn,ret) else: sm.mk_closure(ps,pn,ret,eff)
  if !mono.callable_contract_fits(sm,sig,&set):
