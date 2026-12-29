@@ -118,12 +118,17 @@ fn emit_grouped(out: &mut Vec<Diag>, d: Diag, exact: bool) {
         let mut at = out.len();
         for (i, row) in out.iter().enumerate() {
             if *row == d { return; }
+            if d.invalidation.line == 0 || row.kind != d.kind || row.invalidation != d.invalidation { continue; }
             // Call evaluation and statement cleanup visit operands in opposite orders.
-            if at == out.len() && d.invalidation.line != 0 && row.kind == d.kind
-                && row.invalidation == d.invalidation
-                && (d.primary.start, d.origin.start) < (row.primary.start, row.origin.start)
-            {
+            if at == out.len() && (d.primary.start, d.origin.start) < (row.primary.start, row.origin.start) {
                 at = i;
+            }
+            if row.place == d.place && row.origin == d.origin {
+                if nested_view(row.primary, d.primary, d.origin) { return; }
+                if nested_view(d.primary, row.primary, d.origin) {
+                    out.remove(i);
+                    break;
+                }
             }
         }
         out.insert(at, d);
@@ -137,6 +142,12 @@ fn emit_grouped(out: &mut Vec<Diag>, d: Diag, exact: bool) {
         && x.primary.line == d.primary.line && (!take || x.primary.col == d.primary.col)) { return; }
     out.push(d);
 }
+// Keep the outer call only when the same loan originates inside both calls.
+fn nested_view(outer: ScfgSpan, inner: ScfgSpan, origin: ScfgSpan) -> bool {
+    outer.file == inner.file && inner.file == origin.file && outer.start < inner.start
+        && inner.start <= origin.start && origin.start < inner.end && inner.end <= outer.end
+}
+
 fn view_kind(kind: u8) -> bool { matches!(kind, DIAG_VIEW_CLOSED | DIAG_VIEW_MOVED | DIAG_VIEW_MUT) }
 
 fn same_site(a: ScfgSpan, b: ScfgSpan) -> bool {

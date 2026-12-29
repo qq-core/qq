@@ -11,6 +11,11 @@ import safety_util
 import reserve
 import std/vec
 
+// Keep the outer call only when the same loan originates inside both calls.
+pkg nested_view(outer,inner,origin ScfgSpan) bool:
+ (outer.file==inner.file&&inner.file==origin.file&&outer.start<inner.start&&
+  inner.start<=origin.start&&origin.start<inner.end&&inner.end<=outer.end)
+
 // Lowering can put the evaluated receiver in a temporary. Recover the
 // indexed source before comparing it with a mutable slice.
 pkg indexed_receiver(sm *Sema,op ScfgOp) uint:

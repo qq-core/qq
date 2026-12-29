@@ -68,6 +68,8 @@ def cases():
     forward = "identity(v str) str: v\n"
     yield "forwarded_only", RECORD + forward + (
         f"probe() uint uses alloc:\n view=identity({TEMP}.as_str())\n view.len\n"), [(5, 7, 5, 16)]
+    yield "forwarded_nested", RECORD + forward + (
+        f"probe() uint uses alloc:\n view=identity(identity({TEMP}.as_str()))\n view.len\n"), [(5, 7, 5, 25)]
     yield "forwarded_store", RECORD + forward + PROBE + f" dst.value=identity({TEMP})\n" + READ, [(6, 12, 6, 21)]
     yield "forwarded_argument", SAVE + forward + PROBE + f" save(&dst,identity({TEMP}))\n" + READ, [(7, 12, 7, 21)]
     yield "bound", SAVE + PROBE + f" owner={TEMP}\n save(&dst,owner)\n" + READ, []

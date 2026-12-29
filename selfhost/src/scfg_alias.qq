@@ -13,14 +13,22 @@ pkg emit_diag(out *Vec<ScfgDiag>,kind byte,fn_id,place uint,primary,origin,inval
  if kind in SC_DIAG_CONST_PAYLOAD,SC_DIAG_ENUM_PAYLOAD,SC_DIAG_CAPTURE_CLOSE,SC_DIAG_OWNED_CLOSE: take=true
  if kind in SC_DIAG_CAPTURE_ELEMENT,SC_DIAG_CAPTURE_MOVE,SC_DIAG_CELL_VIEW: take=true
  at=out.len
+ stop=out.len
  for i..out.len:
   d=out[i]
   if d.kind!=kind: continue
   if kind==SC_DIAG_TEMP_VIEW:
-   if d.place==place&&d.primary==primary&&d.origin==origin&&d.invalidation==inval: return
+   if d.invalidation!=inval: continue
+   if d.place==place&&d.primary==primary&&d.origin==origin: return
+   if inval.line==0: continue
    // Call evaluation and statement cleanup visit operands in opposite orders.
    before=primary.start<d.primary.start||(primary.start==d.primary.start&&origin.start<d.origin.start)
-   if at==out.len&&inval.line!=0&&d.invalidation==inval&&before: at=i
+   if at==out.len&&before: at=i
+   if d.place==place&&d.origin==origin:
+    if scfg_alias_proof.nested_view(d.primary,primary,origin): return
+    if scfg_alias_proof.nested_view(primary,d.primary,origin):
+     stop=i
+     break
   elif d.primary.file==primary.file&&d.primary.line==primary.line:
    if d.primary.col==primary.col: return
    if kind==SC_DIAG_NON_SEND&&place==0&&primary.has_end:
@@ -31,8 +39,8 @@ pkg emit_diag(out *Vec<ScfgDiag>,kind byte,fn_id,place uint,primary,origin,inval
  if at==out.len:
   out.push(row)
   return
- out.push(out[out.len-1])
- i=out.len-2
+ if stop==out.len: out.push(out[out.len-1])
+ i=stop
  while i>at:
   out[i]=out[i-1]
   i--
