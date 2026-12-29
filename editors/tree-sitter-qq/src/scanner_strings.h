@@ -47,15 +47,33 @@ static bool format_body(TSLexer *l) {
     return false;
 }
 
+static bool raw_body(TSLexer *l) {
+    unsigned hashes = 0;
+    while (take(l, '#')) hashes++;
+    if (!take(l, '"')) return false;
+    while (!l->eof(l)) {
+        if (l->lookahead != '"') {
+            step(l);
+            continue;
+        }
+        step(l);
+        unsigned seen = 0;
+        while (seen < hashes && take(l, '#')) seen++;
+        if (seen == hashes) return true;
+    }
+    return false;
+}
+
 // Speculative block scans consume entire words before looking for a prefix.
 // Leave result_symbol and the marked end untouched during lookahead.
 static bool prefixed_string(TSLexer *l, int prefix) {
-    if (l->lookahead != '"') return true;
-    if (prefix == 'f') return format_body(l);
+    if (prefix == 'f') {
+        if (l->lookahead != '"') return true;
+        return format_body(l);
+    }
     if (prefix == 'r') {
-        step(l);
-        while (!l->eof(l) && l->lookahead != '"') step(l);
-        return take(l, '"');
+        if (l->lookahead != '"' && l->lookahead != '#') return true;
+        return raw_body(l);
     }
     return true;
 }

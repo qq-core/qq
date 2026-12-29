@@ -8,6 +8,7 @@ enum Token { INDENT, DEDENT, NEWLINE, BRACED_BLOCK_START, SEMICOLON_ELIF,
     CAST_TYPE_ARGUMENTS_START, GENERIC_TYPE_ARGUMENTS_START,
     IN_SEPARATOR, HARD_BRACED_BLOCK_START, MATCH_COLON_BLOCK_START,
     MATCH_ARROW_BLOCK_START, IF_BRACED_BLOCK_START, CATCH_HEAD, GROUPED_IF_HEAD, FORMAT_STRING,
+    RAW_STRING,
     PKG_FIELD, READONLY_FIELD, NEXT_FIELD, NEXT_EFFECT,
     ENTER_GROUP, ENTER_MATCH, ENTER_BRACE, LEAVE };
 enum { MAX_LAYOUT_DEPTH = TREE_SITTER_SERIALIZATION_BUFFER_SIZE / sizeof(uint16_t) };
@@ -272,16 +273,21 @@ bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid
     bool enter = valid[ENTER_GROUP] || valid[ENTER_MATCH] || valid[ENTER_BRACE];
     if (enter != valid[LEAVE])
         return delimiter(s, l, valid);
-    if (valid[FORMAT_STRING] && !s->pending_newline) {
+    if ((valid[FORMAT_STRING] || valid[RAW_STRING]) && !s->pending_newline) {
         // Inside parentheses and brackets the next line can start a value.
-        // The internal lexer would split a formatted argument at its prefix.
+        // The internal lexer would split a prefixed string at its prefix.
         bool layout = valid[DEDENT] || (!s->grouped_depth && (valid[INDENT] || valid[NEWLINE]));
         while (l->lookahead == ' ' || l->lookahead == '\t' ||
                (!layout && (l->lookahead == '\n' || l->lookahead == '\r')))
             l->advance(l, true);
-        if (take(l, 'f')) {
+        if (valid[FORMAT_STRING] && take(l, 'f')) {
             if (!format_body(l)) return false;
             l->result_symbol = FORMAT_STRING;
+            return true;
+        }
+        if (valid[RAW_STRING] && take(l, 'r')) {
+            if (!raw_body(l)) return false;
+            l->result_symbol = RAW_STRING;
             return true;
         }
     }
@@ -405,7 +411,7 @@ bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid
     // hides the newline in both lists, even before a leading operator.
     if (s->grouped_depth) {
         unsigned i = s->grouped_depth - 1;
-        if (valid[FORMAT_STRING] || (s->match_arms[i / 8] & (1u << (i % 8)))) return false;
+        if (valid[FORMAT_STRING] || valid[RAW_STRING] || (s->match_arms[i / 8] & (1u << (i % 8)))) return false;
     }
     if (!valid[NEWLINE] || (!candidate && branch_after_layout(l))) return false;
     s->after_catch_dedent = false;

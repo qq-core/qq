@@ -74,7 +74,7 @@ module.exports = grammar({
     $.cast_type_arguments_start, $.generic_type_arguments_start, $._in_separator,
     $._hard_braced_block_start,
     $._match_colon_block_start, $._match_arrow_block_start,
-    $._if_braced_block_start, $._catch_head, $._grouped_if_head, $.format_string,
+    $._if_braced_block_start, $._catch_head, $._grouped_if_head, $.format_string, $.raw_string,
     $._pkg_field, $._readonly_field, $._next_field, $._next_effect,
     $._enter_group, $._enter_match, $._enter_brace, $._leave],
   extras: $ => [/[ \t\n\r]/, $.comment],
@@ -430,6 +430,5 @@ module.exports = grammar({
     escape: _ => token.immediate(/\\(x[0-9a-fA-F]{2}|[nrtvf0"'\\])/),
     character: $ => seq("'", choice($.escape, token.immediate(/[^'\\\n\r]/)), token.immediate("'")),
     string: $ => seq('"', repeat(choice($.escape, token.immediate(prec(1, /[^"\\\n\r]+/)))), token.immediate('"')),
-    raw_string: _ => /r"[^"]*"/,
   },
 })

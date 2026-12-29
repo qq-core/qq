@@ -134,3 +134,36 @@ f() uint uses alloc:
           (else_clause
             (block
               (integer))))))))
+
+==================
+Hash-delimited raw strings
+==================
+sample() str:
+ a = r#"cli.args("o,tag")"#
+ b = r##"keep "# and ""##
+ if r#"a:b"# == r"a:b": a
+ else: b
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (named_type
+      (identifier))
+    (block
+      (assignment
+        (identifier)
+        (raw_string))
+      (assignment
+        (identifier)
+        (raw_string))
+      (if_expression
+        (binary_expression
+          (raw_string)
+          (raw_string))
+        (block
+          (identifier))
+        (else_clause
+          (block
+            (identifier)))))))
