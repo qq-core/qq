@@ -1,7 +1,7 @@
-/// Match changed parser literals to their checked expressions.
-import ast: Expr
+/// Match parser changes to the corresponding checked scalar expressions.
+import ast: Expr,EK_BINARY,BO_EQ,BO_GE,BO_MUL
 
-struct Site: before,after uint,end word,seen bool
+struct Site: before,after uint,end word,kind byte,seen bool
 struct TextSite:
  pos,before_end,after_end uint
  before,after Buf
@@ -22,18 +22,26 @@ pkg Edits.close() uses alloc:
  text.before.close()
  text.after.close()
 
+_value(e Expr) uint: if e.kind==EK_BINARY: e.a else: e.ival
+
 pkg Edits.note(before,after Expr) bool uses alloc:
+ // Exclude short-circuiting, division and remainder. Keep comparisons
+ // separate from the arithmetic and bitwise operators.
+ if before.kind==EK_BINARY:
+  if before.a<BO_EQ||after.a<BO_EQ||before.a>BO_MUL||after.a>BO_MUL: return false
+  if (before.a<=BO_GE)!=(after.a<=BO_GE): return false
  pos=_pos(before)
  if text.noted||before.line==0||before.line>=1<<32||before.col>=1<<32||positions.has(pos): return false
  positions.set(pos,sites.len)
- sites.push(Site{before=before.ival after=after.ival end=before.end})
+ sites.push(Site{before=_value(before) after=_value(after) end=before.end kind=before.kind})
  true
 
 pkg Edits.consume(before,after Expr) bool:
  if before.file!=file||after.file!=file||_pos(before)!=_pos(after)||before.end!=after.end: return false
  i=positions.get(_pos(before)) else return false
  x=sites[i]
- if x.seen||x.before!=before.ival||x.after!=after.ival||x.end!=before.end: return false
+ if x.seen||x.kind!=before.kind||x.end!=before.end: return false
+ if x.before!=_value(before)||x.after!=_value(after): return false
  sites[i].seen=true
  matched++
  true

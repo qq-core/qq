@@ -49,7 +49,10 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
   EK_FIELD: _expr(sm,x.a,y.a,edits)
   EK_UNARY: x.a==y.a&&_expr(sm,x.b,y.b,edits)
   EK_BINARY:
-   if x.a!=y.a||x.a in BO_DIV,BO_REM: return false
+   if x.a in BO_DIV,BO_REM: return false
+   if x.a!=y.a:
+    edit=edits else return false
+    if !edit.consume(*x,*y): return false
    if x.a in BO_EQ,BO_NE:
     if sm.einfo[x.b].ty>T_BYTES||sm.einfo[x.c].ty>T_BYTES: return false
    _expr(sm,x.b,y.b,edits)&&_expr(sm,x.c,y.c,edits)

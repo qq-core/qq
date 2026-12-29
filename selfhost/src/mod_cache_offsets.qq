@@ -1,4 +1,4 @@
-/// Compare parser byte offsets around a single changed string literal.
+/// Compare parser byte offsets around a single changed literal.
 import ast.*
 
 struct Splice: prefix,before_end,after_end uint
@@ -66,4 +66,28 @@ pkg normalize(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits) bool
    if a.s.len==b.s.len||!edits.note_text(*a,b): return false
    fresh.exprs[i].s=a.s
   fresh.exprs[i].end=a.end
- edits.resized()
+ edits.resized()||shift._number(old,fresh)
+
+_digits(src str,start uint) uint:
+ stop=start
+ while stop<src.len&&str.is_digit(src[stop]): stop++
+ stop
+
+// Allow a width change only within one decimal token. The parser comparison
+// records both values and the typed check must consume the same source site.
+Splice._number(old,fresh const *Ctx) bool uses alloc:
+ before=old.files[0].src
+ after=fresh.files[0].src
+ for i,a in old.exprs:
+  if a.kind!=EK_INT: continue
+  b=&fresh.exprs[i]
+  if b.kind!=EK_INT||a.ival==b.ival: continue
+  if a.line==0||a.col==0||a.line!=b.line||a.col!=b.col: return false
+  use lines=sigs.build_lines(before)
+  if a.line>lines.nlines: return false
+  start=lines.offs[a.line-1]+a.col-1
+  if start>prefix: return false
+  x=_digits(before,start)
+  y=_digits(after,start)
+  return x>start&&y>start&&x>=before_end&&y>=after_end
+ false
