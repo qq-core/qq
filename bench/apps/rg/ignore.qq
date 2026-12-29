@@ -9,8 +9,8 @@ import std/str
 import std/unicode
 import std/vec
 
-enum _RuleKind: leaf_glob,path_glob,literal,suffix
-struct Rule: pattern str.Buf,base,priority uint,kind _RuleKind,dir,allow bool
+enum _Pattern: Leaf(str.Buf),Path(str.Buf),Literal(str.Buf),Suffix(str.Buf),Choices(_Choices)
+struct Rule: pattern _Pattern,base,priority uint,dir,allow bool
 struct _Group: rules vec.Vec<Rule>,parent ?par.Shared<_Group>,base uint
 pkg struct Rules: head ?par.Shared<_Group>,git_base uint
 
@@ -39,7 +39,15 @@ Rules._prepend(rules vec.Vec<Rule>,base uint) uses alloc sync:
  group=par.shared(_Group{=rules parent base})
  old=opt.replace(&head,group)
 
-pkg Rules.visible(full,leaf str,dir,hidden bool) bool:
+_Pattern._matches(target str) bool uses alloc:
+ match self:
+  .Literal(p): target==p.as_str()
+  .Suffix(p): str.ends_with(target,p.as_str())
+  .Path(p): glob.match_path(p.as_str(),target)
+  .Leaf(p): glob.is_match(p.as_str(),target)
+  .Choices(r): r._matches(target)
+
+pkg Rules.visible(full,leaf str,dir,hidden bool) bool uses alloc:
  // Scan nearest rules first. Higher-priority sources can override them.
  link=opt.as_ref(&head)
  best=0;show=!hidden
@@ -53,12 +61,7 @@ pkg Rules.visible(full,leaf str,dir,hidden bool) bool:
    r=&group.rules[i]
    if r.priority<=best||r.dir&&!dir: continue
    target=if r.base!=0: full[r.base..] else: leaf
-   hit=match r.kind:
-    .literal: target==r.pattern
-    .suffix: str.ends_with(target,r.pattern)
-    .path_glob: glob.match_path(r.pattern,target)
-    .leaf_glob: glob.is_match(r.pattern,target)
-   if hit:
+   if r.pattern._matches(target):
     best=r.priority;show=r.allow
     if best==_RG_IGNORE: return show
   link=opt.as_ref(&group.parent)
@@ -131,12 +134,20 @@ pkg Rules.load_dir(folder str,entries const *fs.DirList)!io uses io alloc sync:
  if git_base!=0: _load_file(&rules,folder,".gitignore",base,_GIT_IGNORE,git_ignore)?
  _prepend(rules,base)
 
-_rule_kind(pat str,path_rule bool) _RuleKind:
- suffix=!path_rule&&pat.len>0&&pat[0]=='*'
- for c in pat[(suffix as uint)..]:
-  if c in '*','?','[','\\','{','}':
-   return if path_rule: .path_glob else: .leaf_glob
- if suffix: .suffix else: .literal
+_wild(pat str) bool:
+ for c in pat:
+  if c in '*','?','[','\\','{','}': return true
+ false
+
+_plain(s str,path_rule bool) _Pattern uses alloc:
+ suffix=!path_rule&&s.len>0&&s[0]=='*'
+ if !_wild(s[(suffix as uint)..]):
+  return if suffix: _Pattern.Suffix(str.buf_from(s[1..])) else: _Pattern.Literal(str.buf_from(s))
+ if !path_rule: return _Pattern.Leaf(str.buf_from(s))
+ pat=str.buf_from(s)
+ // A terminal double star matches descendants of the directory.
+ if str.ends_with(s,"/**"): pat.push("/*")
+ _Pattern.Path(pat)
 
 _load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
  text=fs.read_all(path) !_: fail io
@@ -160,15 +171,11 @@ _load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
   path_rule=str.index_of_byte(line,'/')!=none
   if line.len!=0&&line[0]=='/': line=line[1..]
   if line.len!=0:
-   pattern,expand=_ignore_pattern(line) else continue
-   // A terminal double star matches descendants of the directory.
-   if str.ends_with(line,"/**"): pattern.push("/*")
+   pattern=_ignore_pattern(line,path_rule) else continue
    offset=if path_rule: base else: 0
-   kind=_rule_kind(pattern,path_rule||expand)
-   if kind==.suffix: pattern.drain_prefix(1)
-   rules.push(Rule{=pattern base=offset priority kind dir allow})
+   rules.push(Rule{=pattern base=offset priority dir allow})
 
-_ignore_pattern(s str) ?(str.Buf,bool) uses alloc:
+_ignore_pattern(s str,path_rule bool) ?_Pattern uses alloc:
  closed=true
  while true:
   rewrite=_quote_ignore_classes(s,closed) !unsupported {closed=false;continue} !invalid: return none
@@ -177,15 +184,11 @@ _ignore_pattern(s str) ?(str.Buf,bool) uses alloc:
    pat=q.0.as_str()
    paired=q.1
   if str.index_of_byte(pat,'{')!=none||str.index_of_byte(pat,'}')!=none:
-   arms=_ignore_braces(pat,paired) !unsupported {
+   return _ignore_braces(pat,paired) !unsupported {
     if paired {closed=false;continue}
-    return (str.buf_from(pat),false)
+    return _plain(pat,path_rule)
    }
-   return arms
-  if q=opt.take(&rewrite):
-   pattern,_=q
-   return (pattern,false)
-  return (str.buf_from(s),false)
+  return _plain(pat,path_rule)
  none
 
 // The last range start is needed only if a dash follows this atom.
@@ -270,7 +273,6 @@ _quote_ignore_classes(s str,closed bool) ?(str.Buf,bool) !invalid|unsupported us
  out.push(s[start..])
  (out,paired)
 
-struct IgnoreBrace: open,arm uint,aligned,repeat bool
 enum _IgnoreClassQuotes: none_,literal,paired
 
 _simple_ignore_class_atom(s str,i uint,quotes _IgnoreClassQuotes) ?(byte,uint):
@@ -316,156 +318,136 @@ _simple_ignore_class_end(s str,i uint,quotes _IgnoreClassQuotes) uint:
    if s.len-j>=2&&s[j]=='-'&&s[j+1]!=']': return 0
  0
 
-const _DESCEND="***/**/"
+enum _Step: Byte(byte),One,Class(str.Buf),Star(bool),Directory,Split(uint),Jump(uint)
+struct _Choices: steps vec.Vec<_Step>
 
-// The path matcher expands the innermost pair first, including irrelevant
-// choices inside sibling arms. Count the full product of group widths.
-_fits(s str,quotes _IgnoreClassQuotes) bool:
- widths uint[4]
- seen=0;depth=0;budget=64
- i=0
- while i<s.len:
-  c=s[i]
-  if c=='\\': i+=2
-  elif c=='[':
-   i=_simple_ignore_class_end(s,i,quotes)
-   if i==0: return false
-  else:
-   if c=='{':
-    if seen==4: return false
-    seen++
-    widths[depth]=1
-    depth++
-   elif c==','&&depth!=0: widths[depth-1]++
-   elif c=='}':
-    if depth==0: return false
-    depth--
-    budget/=widths[depth]
-    if budget==0: return false
-   i++
- depth==0
+// Each byte advances all matching alternatives together. A split or a jump
+// only goes forward, so each step runs at most once per input position.
+_Choices._run(s str,states []bool) bool:
+ width=steps.len+1
+ here=0;next=width
+ states[0]=true
+ for pos..s.len+1:
+  end=pos==s.len
+  c=if end: 0 as byte else: s[pos]
+  more=false
+  for i..steps.len:
+   if !states[here+i]: continue
+   states[here+i]=false
+   match &steps[i]:
+    .Split(to):
+     states[here+i+1]=true
+     states[here+to]=true
+     continue
+    .Jump(to):
+     states[here+to]=true
+     continue
+    .Star(recursive):
+     states[here+i+1]=true
+     if !recursive&&c=='/': continue
+     states[next+i]=true
+     more=true
+     continue
+    .Directory:
+     states[next+i]=true
+     more=true
+     if c!='/': continue
+    .One: if c=='/': continue
+    .Byte(b): if b!=c: continue
+    .Class(pat):
+     if end||c=='/'||!glob.is_match(pat.as_str(),s[pos..pos+1]): continue
+   states[next+i+1]=true
+   more=true
+  if end: return states[here+steps.len]
+  if !more: return false
+  states[here+steps.len]=false
+  here,next=(next,here)
+ false
 
-// An unaligned recursive prefix can consume nothing, or the rest of this
-// component plus any number of further components. Keep both in this group.
-IgnoreBrace._finish(out *str.Buf) uses alloc:
- if repeat:
-  end=out.len
-  out.push_byte(',')
-  out.extend_from_within(arm+_DESCEND.len,end)
-  repeat=false
+_Choices._matches(s str) bool uses alloc:
+ small bool[256]
+ size=2*(steps.len+1)
+ if size<=small.len: return _run(s,small[..])
+ large=vec.zeros<bool>(size)
+ _run(s,large[..])
 
-// Consume a whole star run. An ordinary run must remain ordinary even when
-// brace expansion puts it next to another star or makes it fill a component.
-_stars(s str,i uint,nested,first,aligned,slash bool,out *str.Buf) (uint,bool) uses alloc:
+// A double star in the middle of a component stays ordinary even when
+// a nearby group or arm vanishes.
+_stars(s str,i uint,nested,first,slash bool,out *vec.Vec<_Step>) uint uses alloc:
  j=i+1
  while j<s.len&&s[j]=='*': j++
- end_arm=nested&&j<s.len&&(s[j] in ',','}')
  if j==i+2:
-  if first&&j<s.len&&s[j]=='/':
+  if (i==0||first||slash)&&j<s.len&&s[j]=='/':
    j++
    while str.starts_with(s[j..],"**/"): j+=3
-   if str.starts_with(s[j..],"**")&&j+2<s.len&&(s[j+2] in ',','}'): j+=2
-   if aligned {out.push("**/");return (j,false)}
-   out.push(_DESCEND)
-   return (j,true)
-  if slash&&end_arm {out.push("**/***");return (j,false)}
-  if (i==0||slash)&&(j==s.len||s[j]=='/') {out.push("**");return (j,false)}
- if j>=i+2||j==i+1&&(end_arm||j<s.len&&s[j]=='{'): out.push("***")
- else: out.push(s[i..j])
- (j,false)
+   if first&&str.starts_with(s[j..],"**")&&j+2<s.len&&(s[j+2] in ',','}'): j+=2
+   out.push(.Split(out.len+2))
+   out.push(.Directory)
+   return j
+  if slash&&(j==s.len||nested&&(s[j] in ',','}')):
+   out.push(.Star(true))
+   return j
+ out.push(.Star(false))
+ j
 
-// A choice of literal ASCII letters or digits needs only one path match.
-_simple_choice(s str,i uint,out *str.Buf) ?uint uses alloc:
- j=i+1
- while j+1<s.len&&j-i<512:
-  if !str.is_alnum(s[j]): return none
-  if s[j+1]=='}':
-   if j==i+1: return none
-   out.push_byte('[')
-   k=i+1
-   while k<=j:
-    out.push_byte(s[k])
-    k+=2
-   out.push_byte(']')
-   return j+2
-  if s[j+1]!=',': return none
-  j+=2
- none
+struct _GroupStart: base,arm uint
 
-// Drop empty input arms before introducing any optional recursive prefix.
-// If extra choices exceed the glob limits, retry without changing the stars.
-_ignore_braces(s str,paired bool) ?(str.Buf,bool) !unsupported uses alloc:
+// Link each nonempty arm to the next one and its exit to the end of the
+// group. The stack holds only unfinished arms, even for nested groups.
+_ignore_braces(s str,paired bool) ?_Pattern!unsupported uses alloc:
  quotes=if paired: _IgnoreClassQuotes.paired else: _IgnoreClassQuotes.none_
- _brace_pattern(s,quotes,true) !unsupported: _brace_pattern(s,quotes,false)?
-
-_brace_pattern(s str,quotes _IgnoreClassQuotes,context bool) ?(str.Buf,bool) !unsupported uses alloc:
- groups=vec.new<IgnoreBrace>()
- out=str.buf_with_cap(s.len)
- pairs=0;copied=false;separator=false
+ groups=vec.new<_GroupStart>()
+ arms=vec.new<uint>()
+ out=vec.new<_Step>()
+ separator=false
  i=0
  while i<s.len:
-  if context&&out.len>512: fail unsupported
   c=s[i]
   j=i+1
   slash=separator
   separator=c=='/'
   if c=='\\':
    if j==s.len: return none
-   if (context&&groups.len!=0&&(s[j] in ',','{')&&str.starts_with(s[j+1..],"**")
+   if (groups.len!=0&&(s[j] in ',','{')&&str.starts_with(s[j+1..],"**")
     &&j+3<s.len&&(s[j+3] in '/',',','}')):
-    out.push_byte('/')
+    out.push(.Byte('/'))
     separator=true
-    i+=2
-    continue
-   separator=s[j]=='/'
+   else:
+    separator=s[j]=='/'
+    out.push(.Byte(s[j]))
    j++
   elif c=='[':
    j=_simple_ignore_class_end(s,i,quotes)
    if j==0: fail unsupported
+   out.push(.Class(str.buf_from(s[i..j])))
   elif c=='{':
-   if context:
-    if next=_simple_choice(s,i,&out):
-     i=next
-     continue
-   aligned=out.len==0||out[out.len-1]=='/'
-   if groups.len!=0:
-    g=&groups[groups.len-1]
-    if out.len==g.arm: aligned=g.aligned
-    if g.repeat&&out.len==g.arm+_DESCEND.len: aligned=false
-   groups.push(IgnoreBrace{open=out.len arm=out.len+1 aligned=aligned})
-  elif c=='}':
-   f=groups.pop() else return none
-   if out.len==f.open+1 {out.truncate(f.open);i++;continue}
-   if out.len==f.arm: out.truncate(f.arm-1)
-   else: f._finish(&out)
-   // A group spanning the whole arm is another list of alternatives.
-   if context&&groups.len!=0&&groups[groups.len-1].arm==f.open&&j<s.len&&(s[j] in ',','}'):
-    k=f.open
-    while k+1<out.len:
-     out[k]=out[k+1]
-     k++
-    out.truncate(k)
-    i=j
-    continue
-   pairs++
+   groups.push(_GroupStart{base=arms.len arm=out.len})
+   out.push(.Jump(out.len+1))
   elif c==','&&groups.len!=0:
    k=groups.len-1
-   if groups[k].arm==out.len {i++;continue}
-   groups[k]._finish(&out)
-   groups[k].arm=out.len+1
-  elif context&&c=='*':
+   if groups[k].arm+1!=out.len:
+    arms.push(groups[k].arm)
+    out.push(.Jump(0))
+    groups[k].arm=out.len
+    out.push(.Jump(out.len+1))
+  elif c=='}':
+   g=groups.pop() else return none
+   if g.arm+1==out.len:
+    out.truncate(g.arm)
+    if arms.len==g.base {i++;continue}
+    out.truncate(g.arm-1)
+    g.arm=arms.pop() else return none
+   while arms.len>g.base:
+    prev=arms.pop() else return none
+    out[prev]=.Split(g.arm)
+    out[g.arm-1]=.Jump(out.len)
+    g.arm=prev
+  elif c=='*':
    nested=groups.len!=0
-   first=nested&&i>0&&(s[i-1] in '{',',')&&out.len==groups[groups.len-1].arm
-   aligned=first&&groups[groups.len-1].aligned
-   next,repeat=_stars(s,i,nested,first,aligned,slash,&out)
-   if repeat:
-    groups[groups.len-1].repeat=true
-    copied=true
-   i=next
-   continue
-  out.push(s[i..j])
+   first=nested&&i>0&&(s[i-1] in '{',',')&&out.len==groups[groups.len-1].arm+1
+   j=_stars(s,i,nested,first,slash,&out)
+  elif c=='?': out.push(.One)
+  else: out.push(.Byte(c))
   i=j
  if groups.len!=0: return none
- if pairs>4||out.len>512: fail unsupported
- if context&&((out.len>510&&str.ends_with(s,"/**"))||copied&&!_fits(out,quotes)): fail unsupported
- (out,pairs>0)
+ _Pattern.Choices(_Choices{steps=out})

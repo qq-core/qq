@@ -226,6 +226,10 @@ def check_ignore_rules(folder, programs):
         "branch/post/leaf": 1, "branch/post/a/leaf": 0, "branch/token/leaf": 0,
         "merge/last": 1, "merge/x/last": 0, "merge/x/y/last": 1,
         "b/f/x/end": 0, "b/f,c/end": 1,
+        "drop.aa.01": 0, "drop.hh.08": 0, "src/drop.ii.01": 0, "drop.ii.08": 0, "drop.ii.09": 1,
+        "restore.ii.08": 1, "restore.jj.08": 0, "src/restore.ii.08": 0,
+        "path/a/b/end": 1, "path/a0b/end": 0, "path/axb/end": 1,
+        "chunk-" + "2" * 32 + ".js": 0, "chunk-" + "2" * 31 + "x.js": 1,
     }
     with TemporaryDirectory(dir=folder) as scratch:
         root = Path(scratch)
@@ -245,6 +249,10 @@ def check_ignore_rules(folder, programs):
         )
         long_tail = b"{a,b}.txt"
         with (root / ".gitignore").open("ab") as ignore:
+            # The last row of this product starts after the first 64 alternatives.
+            choices = b"{aa,bb,cc,dd,ee,ff,gg,hh,ii}.{01,02,03,04,05,06,07,08}\n"
+            ignore.write(b"drop." + choices + b"restore.*\n!/restore." + choices)
+            ignore.write(b"path/a[.-0]{b,c}/end\nchunk-" + b"[!a-zA-Z]" * 32 + b".{js,css}\n")
             ignore.write(b"empty{{},yes}.c\nall{{,}{,},}.c\nq[A-Z0-4]{1,2}.log\n[a-b-d]x{a,b}.c\n")
             ignore.write(b"*" * (512 - len(long_tail)) + long_tail + b"\n")
             ignore.write(b"dir-marker\\/\nsrc/dir-path\\/\n")
