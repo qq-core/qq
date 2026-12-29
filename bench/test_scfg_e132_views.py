@@ -1,7 +1,8 @@
-"""A byte window reads its own storage, even if its contents came from another array."""
+"""Check byte windows and string views used by a reader."""
 
 
 def byte_reads():
+    yield from text_reads()
     plain = """import std/bytes
 struct Table: data byte[16]
 Table.mark(s const []byte): data[0]=s[1]
@@ -34,3 +35,24 @@ Table.update():
         for storage in ("a", "data"):
             source = relay + f" v={storage}[..] as str\n mark(v)\n"
             yield f"bytes_forward_{index}_{storage}", source, storage == "data"
+
+
+def text_reads():
+    row = "struct Row: name str, offset uint\n"
+    reader = """suffix(r *Row) str: r.name[r.offset..]
+same(r *Row,n str) bool: suffix(r)==n
+probe(r *Row) bool:
+ same(r,r.name)
+"""
+    yield "text_nested", row + reader, False
+    yield "text_prefix", row + reader.replace("suffix(r)==n", "r.name[..r.offset]==n"), False
+    saved = reader.replace(" suffix(r)==n", "\n s=suffix(r)\n s==n")
+    yield "text_saved", row + saved.replace("same(r,r.name)", "same(n=r.name,r=r)"), False
+    step = "step(r *Row) uint { defer { r.offset++ }; 0 }\n"
+    for side, span in (("start", "step(r).."), ("end", "..step(r)")):
+        yield "text_bound_" + side, row + step + reader.replace("r.offset..", span), True
+    for label, stmt in (("defer", "defer { r.offset++ }"), ("iteration", "for x in [r]: x.offset++")):
+        yield "text_" + label, row + reader.replace(": r.name[", f":\n {stmt}\n r.name["), True
+    returned = reader.replace("bool: suffix(r)==n", "str: if n.len>1: suffix(r) else: n")
+    yield "text_returned", row + returned.replace("probe(r *Row) bool", "probe(r *Row) str"), True
+    yield "text_caller", row + reader.replace("same(r,r.name)", "same(r,suffix(r))"), True

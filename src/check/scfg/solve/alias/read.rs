@@ -30,12 +30,16 @@ fn reads_only(c: &Checked, facts: &Facts, call: ExprId, d: u8, budget: &mut usiz
             || !rest.iter().all(|p| is_scalar_ty(c, p.1)) { return false; }
     }
     let fid = &sig.id;
+    // A nested reader may return a string to its caller. The outer call
+    // still returns a scalar, so the view cannot escape as its result.
+    let text = matches!(scope, Scope::Callee) && sig.ret == c.types.str_;
     if super::super::super::summary::is_close(sig) || sig.has_trust || sig.has_arena_trust || sig.fallible
-        || sig.declared_effects.0 | sig.inferred_effects.0 != 0 || !is_scalar_ty(c, sig.ret)
+        || sig.declared_effects.0 | sig.inferred_effects.0 != 0 || !text && !is_scalar_ty(c, sig.ret)
         || sig.params.len() >= 64 || sig.defaults.iter().any(Option::is_some) { return false; }
     // A by-value owner can run its close method on exit.
     if sig.params.iter().any(|p| facts.moves(p.1) || facts.owns(p.1)) { return false; }
     let Some((id, _, reqs, ens, body)) = c.fn_bodies.get(fid.0 as usize) else { return false };
+    let scope = if matches!(scope, Scope::Caller) { Scope::Callee } else { scope };
     id == fid && reqs.is_empty() && ens.is_empty() && !body.is_empty() && read_block(c, facts, body, d, budget, scope)
 }
 
@@ -64,11 +68,14 @@ fn read_expr(
             child(*base),
         Expr::Binary { lhs, rhs, .. } | Expr::Index { base: lhs, idx: rhs, .. } =>
             child(*lhs) && child(*rhs),
+        Expr::Slice { base, start, end } => matches!(scope, Scope::Callee)
+            && c.ty_of(*base) == c.types.str_ && c.ty_of(id) == c.types.str_
+            && child(*base) && start.is_none_or(&mut child) && end.is_none_or(child),
         Expr::IfExpr { cond_bind: None, cond, then_body, elifs, else_body } =>
             !matches!(scope, Scope::Caller) && elifs.is_empty() && child(*cond)
                 && read_block(c, facts, then_body, n, budget, scope) && read_block(c, facts, else_body, n, budget, scope),
         Expr::Call { callee, args, .. } => child(*callee) && args.iter().all(|a| child(a.value))
-            && reads_only(c, facts, id, n, budget, Scope::Callee),
+            && reads_only(c, facts, id, n, budget, scope),
         _ => false,
     }
 }
