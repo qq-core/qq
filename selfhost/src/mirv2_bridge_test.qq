@@ -44,3 +44,19 @@ main() int: sum(4)
   calls+=body.calls.len
   count++
  assert(count==3&&calls==2&&backedge&&byte_arg)
+
+test "MirV2 closes a terminal literal assertion trap":
+ src="main() int: assert(false)\n"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="assert.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ use body=ir.Mir{}
+ assert(mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&body))
+ assert(body.blocks.len==1&&body.blocks[0].term.kind==ir.TRAP)
+ assert(body.blocks[0].term.value==ir.TRAP_ASSERT)
+ assert(verify.check_body(&body,&table,sm.main_fn)==none)

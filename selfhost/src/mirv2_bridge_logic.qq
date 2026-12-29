@@ -56,7 +56,13 @@ pkg trap_stmt(b *Builder,eid uint) ?bool uses alloc mem:
   b.block=NO
   return true
  if ex.ival!=1: return false
- value=b.condition(sm.ctx.cargs[ex.d].val) else return false
+ arg=sm.ctx.cargs[ex.d]
+ literal=sm.ctx.exprs[arg.val]
+ if !arg.has_name&&literal.kind==EK_BOOL&&!literal.flag:
+  b.m.finish(b.block,ir.Term{kind=ir.TRAP value=ir.TRAP_ASSERT =loc})
+  b.block=NO
+  return true
+ value=b.condition(arg.val) else return false
  src=b.block
  failure=b.begin()
  b.m.finish(failure,ir.Term{kind=ir.TRAP value=ir.TRAP_ASSERT =loc})
