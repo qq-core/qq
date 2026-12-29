@@ -95,6 +95,19 @@ main() uses state:
  f(false)
  assert(trace==1221 && count==4)
 """),
+    _run("conditional_catch", """put(p *Leaf,ok bool)!stop:
+ p.n=7
+ ok else fail stop
+fill(run,ok bool) uses state:
+ x Leaf
+ if run: put(&x,ok) catch stop: return
+main() uses state:
+ fill(false,false)
+ assert(count==0)
+ fill(true,false)
+ fill(true,true)
+ assert(trace==77&&count==2)
+"""),
     _run("no_init", """Leaf.get() uint: n
 f(cond bool) uses state:
  x Leaf

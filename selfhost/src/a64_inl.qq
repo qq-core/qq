@@ -460,13 +460,16 @@ try_inline_catch(g *AGen,ex Expr,ei ExprInfo) bool uses alloc mem:
   if st.kind==SK_GUARD {hit=_match_catch_arm(sm,ex,st.s);a64_opt2.emit_br_list(g,st.a,false)}
   elif st.kind==SK_ASSIGN&&si.is_new {emit_inl_loc(g,si.var_id,st.c,si.var_ty,true)}
   else {a64_stmt.emit_stmt(g,sid)}
- inl_pop(g,&sv);emit_expr_acts(g,ex.a)
+ inl_pop(g,&sv)
+ // An empty handler can share the success path. Otherwise complete the
+ // call on both exits before the handler can return.
  ca=sm.ctx.carms[ex.b+hit]
- if ca.b_n==0 {a64_opt.patch_br_list_here(g,b_fail)}
- else {
+ if ca.b_n==0: a64_opt.patch_br_list_here(g,b_fail)
+ emit_expr_acts(g,ex.a)
+ if ca.b_n!=0:
   j_ok=g.a.reserve();a64_opt.patch_br_list_here(g,b_fail)
+  emit_expr_acts(g,ex.a)
   a64_stmt.emit_block(g,ca.b_s,ca.b_n);g.a.patch_b_here(j_ok)
- }
  true
 
 try_inline_void(g *AGen,ex Expr,ei,ci ExprInfo) bool uses alloc mem:

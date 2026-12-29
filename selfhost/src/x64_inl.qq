@@ -392,11 +392,14 @@ try_inline_catch(g *XGen,ex Expr,ei ExprInfo) bool uses alloc mem:
   elif st.kind==SK_ASSIGN&&si.is_new: frame.emit_local(g,si.var_id,st.c,si.var_ty,true,false,&ux,&ug)
   else: x64_stmt.emit_stmt(g,sid)
  frame.restore(g,&sv)
+ // Both exits complete the call. A handler can return before the join.
+ emit_expr_acts(g,ex.a)
  j_ok=g.a.jmp_rel32()
  patch_brs(g,b_fail)
+ emit_expr_acts(g,ex.a)
  ca=sm.ctx.carms[ex.b+hit]
  x64_stmt.emit_block(g,ca.b_s,ca.b_n)
- g.a.patch_here(j_ok);emit_expr_acts(g,ex.a);true
+ g.a.patch_here(j_ok);true
 
 /// Entry point from `x64_call.emit_call` for leaf/void/`?T` inlining.
 try_inline_ext(g *XGen,eid uint,ex Expr,ei ExprInfo,dst uint) bool uses alloc mem:
