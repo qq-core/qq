@@ -202,3 +202,27 @@ main() uint:
     .unwrap();
     run_all_backends("a5_try_discard", &pt, 15 * 100 + 20 * 10 + 5, None);
 }
+
+#[test]
+fn generic_closers_leave_the_assignment_token_visible() {
+    use qq::ast::{Arena, AssignOp, Decl, Expr, Stmt, UnOp};
+    use qq::span::{DiagBag, FileId};
+
+    for ty in ["Box<u8>", "Box<Box<u8>>", "Box<Box<Box<u8>>>"] {
+        let src = format!("f(a {ty}):\n a as {ty}=-1\n");
+        let file = FileId(0);
+        let mut diags = DiagBag::default();
+        let mut arena = Arena::default();
+        let tokens = qq::lexer::lex(file, &src, &mut diags);
+        let module = qq::parser::parse_module("test".into(), file, &tokens, &mut arena, &mut diags);
+        assert!(diags.items.is_empty(), "{src}");
+        let [Decl::Fn(f)] = module.decls.as_slice() else { panic!("{src}") };
+        let [id] = f.body.as_slice() else { panic!("{src}") };
+        let Stmt::Assign { target, op: AssignOp::Set, value } = arena.get_stmt(*id).0 else { panic!("{src}") };
+        let (cast, span) = arena.get_expr(*target);
+        assert!(matches!(cast, Expr::Cast { .. }), "{src}");
+        assert_eq!(&src[span.start as usize..span.end as usize], format!("a as {ty}"));
+        let Expr::Unary { op: UnOp::Neg, inner } = arena.get_expr(*value).0 else { panic!("{src}") };
+        assert!(matches!(arena.get_expr(*inner).0, Expr::Int(1)), "{src}");
+    }
+}

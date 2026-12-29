@@ -75,7 +75,7 @@ _plain_spaces(raw str,a,b uint) bool:
 
 // Return a completed statement, or NO to resume after any misplaced prefix.
 strip_local_binding_prefix(p *Parser) uint uses alloc mem io:
- if p.pending_eq||p.pos>=p.toks.len: return NO
+ if p.type_tail!=0||p.pos>=p.toks.len: return NO
  t0=p.cur();k0=t0.kind;is_let_tok=k0==TK_IDENT&&t0.text=="let"
  t0_line=t0.line;t0_col=t0.col;t0_start=t0.start;t0_len=t0.len
  guard=is_let_tok&&plet.guard_eq(p)
@@ -193,15 +193,15 @@ parse_same_line_annotation(p *Parser,allow_expr_literals bool) uint uses alloc m
  q=Parser{ctx=p.ctx sc=p.sc file=p.file pos=p.pos toks=p.toks[0..end]
   body_end=p.body_end body_colon=p.body_colon statement_line=p.statement_line
   no_icatch=p.no_icatch in_inline_arm=p.in_inline_arm stop_as=p.stop_as in_arg=p.in_arg
-  in_list_item=p.in_list_item in_brace=p.in_brace in_inline_if=p.in_inline_if pending_gt=p.pending_gt
-  pending_eq=p.pending_eq depth_hit=p.depth_hit spaced_record=p.spaced_record val_end=p.val_end
-  tdepth=p.tdepth depth=p.depth fmt_at=p.fmt_at brace_depth=p.brace_depth fmt_tail=p.fmt_tail
+  in_list_item=p.in_list_item in_brace=p.in_brace in_inline_if=p.in_inline_if type_tail=p.type_tail
+  depth_hit=p.depth_hit spaced_record=p.spaced_record val_end=p.val_end
+  depth=p.depth fmt_at=p.fmt_at brace_depth=p.brace_depth fmt_tail=p.fmt_tail
   bounded_annotation=true}
  if !q.starts_ty(): return NO
  errs=q.ctx.errs
  ty=q.parse_ty()
  if q.ctx.errs!=errs||!q.eat(TK_EQ): return NO
- p.pos=q.pos;p.pending_gt=q.pending_gt;p.pending_eq=q.pending_eq
+ p.pos=q.pos;p.type_tail=q.type_tail
  p.body_end=q.body_end;p.body_colon=q.body_colon;p.statement_line=q.statement_line
  if q.fmt_tail.len==0: p.fmt_tail=""
  ty
@@ -213,7 +213,7 @@ local_type_colon(p *Parser,i uint) uses alloc mem io:
   FX_REPLACE,colon.start,replacement,colon.start+1)
 
 check_stmt_trailing_habit(p *Parser) uses alloc mem io:
- if p.pending_eq||p.in_arg||p.pos>=p.toks.len: return
+ if p.type_tail!=0||p.in_arg||p.pos>=p.toks.len: return
  t=p.cur()
  if t.kind==TK_IDENT&&t.text=="or"&&(p.peek_kind(1) in TK_LBRACE,TK_RETURN,TK_BREAK,TK_CONTINUE):
   p.bump()
@@ -246,7 +246,7 @@ _may_start_decl(p *Parser) bool:
 // arguments and braced blocks can use these names as separate expressions.
 recover_bool_words(p *Parser,inline_fn bool=false) bool uses alloc mem io:
  reported=false
- while !p.pending_eq&&p.pos > 0&&p.pos < p.toks.len:
+ while p.type_tail==0&&p.pos > 0&&p.pos < p.toks.len:
   prev=p.toks[p.pos - 1];t=p.cur()
   infix=t.kind==TK_IDENT&&(t.text in "and","or")
   if !infix&&!(prev.kind==TK_IDENT&&prev.text=="not"): break
@@ -317,7 +317,7 @@ pkg unexpected_token(p *Parser,code,context str) uses alloc mem io:
  p.perr(text,code)
 
 eat_is_none_habit(p *Parser) uint uses alloc mem io:
- if (p.pending_eq||p.pos>=p.toks.len||p.toks.ptr[p.pos].kind!=TK_IDENT||
+ if (p.type_tail!=0||p.pos>=p.toks.len||p.toks.ptr[p.pos].kind!=TK_IDENT||
   p.toks.ptr[p.pos].text!="is"): return 0
  neg=false
  if p.peek_kind(1)==TK_NONE: neg=false
@@ -462,7 +462,7 @@ _push_nested_handler(p *Parser,sb *str.Buf) uses alloc:
    return
 
 unexpected_expr(p *Parser) uses alloc mem io:
- k=if p.pending_eq: TK_EQ else: p.cur().kind
+ k=p.peek_kind(0)
  skip_ind=false;skip_col=false;msg=""
  if k==TK_PUB: msg="'pub' is reserved. Use a different name"
  elif k==TK_COLON&&p.brace_depth > 0:
@@ -494,7 +494,7 @@ unexpected_expr(p *Parser) uses alloc mem io:
   text=f"expected expression, found ':'{hint}"
   msg=p.ctx.sp.take(&text)
  p.perr(msg,"E010")
- was_ind=!p.pending_eq&&k==TK_INDENT
+ was_ind=k==TK_INDENT
  _=p.bump()
  if skip_col: _=p.eat(TK_COLON)
  if was_ind||(skip_ind&&p.eat(TK_INDENT)): p.recover_indent()

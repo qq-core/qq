@@ -47,7 +47,7 @@ impl Parser<'_> {
             return false;
         }
         let msg = "put multiple values in parentheses, as in 'a,b=(b,a)'";
-        let first = &self.tokens[self.pos - 1];
+        let Some(first) = self.previous_source_token() else { return false };
         let last = self.peek(1);
         // Only rewrite an exact swap. Other operands can contain nested lists.
         if let [a, b] = names.as_slice() && a != b && a != "_" && b != "_"
@@ -186,7 +186,6 @@ impl Parser<'_> {
     }
 
     pub(super) fn try_parse_unpack(&mut self, start: Span, from_use: bool) -> Option<StmtId> {
-        if self.pending_eq() { return None; }
         let parens = match self.cur().kind {
             TokKind::Ident(_) if self.peek(1).kind == TokKind::Comma => false,
             TokKind::LParen if !from_use => {
@@ -286,7 +285,7 @@ impl Parser<'_> {
             no_inline_catch: self.no_inline_catch, in_inline_arm: self.in_inline_arm, stop_at_as: self.stop_at_as,
             in_call_arg: self.in_call_arg, in_list_item: self.in_list_item, spaced_record: self.spaced_record,
             in_brace: self.in_brace, brace_depth: self.brace_depth, statement_line: self.statement_line,
-            pending_gt: self.pending_gt, type_arg_depth: self.type_arg_depth, depth: self.depth,
+            type_tail: self.type_tail.clone(), inline_if: self.inline_if, value_end: self.value_end, depth: self.depth,
             bounded_annotation: true, brace_close: Vec::new(), scalar_receivers: Vec::new(),
             arena: self.arena, diags: self.diags,
         };
@@ -294,7 +293,8 @@ impl Parser<'_> {
         let ty = probe.parse_type();
         if probe.diags.items.len() != before || !probe.eat(&TokKind::Eq) { return None; }
         (self.pos, self.prev_span) = (probe.pos, probe.prev_span);
-        (self.pending_gt, self.type_arg_depth) = (probe.pending_gt, probe.type_arg_depth);
+        self.type_tail = probe.type_tail;
+        (self.inline_if, self.value_end) = (probe.inline_if, probe.value_end);
         (self.list_body, self.statement_line) = (probe.list_body, probe.statement_line);
         if probe.format_tail.is_none() { self.format_tail = None; }
         Some(ty)
@@ -358,7 +358,7 @@ impl Parser<'_> {
     // A block consumes its dedent. Only a top-level update makes the next
     // '*' a new statement, since a product can include named call arguments.
     pub(super) fn deref_update(&self) -> bool {
-        if self.pos == 0 || self.tokens[self.pos - 1].kind != TokKind::Dedent { return false; }
+        if !self.previous_source_token().is_some_and(|t| t.kind == TokKind::Dedent) { return false; }
         let mut depth = 0;
         for token in &self.tokens[self.pos + 1..] {
             match &token.kind {

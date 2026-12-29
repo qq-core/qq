@@ -179,7 +179,7 @@ impl<'a> Parser<'a> {
             format_tail: None, literal_sources: &[], tokens, pos: 0, list_body: (0, 0), prev_span: start,
             no_inline_catch: false, in_inline_arm: false, stop_at_as: false, in_call_arg: false, in_list_item: false, in_brace: false,
             spaced_record: true, statement_line: Default::default(),
-            pending_gt: false, type_arg_depth: 0, depth: self.depth + 1, brace_depth: 0,
+            type_tail: None, inline_if: false, value_end: 0, depth: self.depth + 1, brace_depth: 0,
             bounded_annotation: false, brace_close: Vec::new(), scalar_receivers: Vec::new(),
             arena: self.arena, diags: self.diags,
         }
@@ -274,7 +274,7 @@ impl<'a> Parser<'a> {
                         sub.format_tail = Some((tail, base + source.len() - tail.len()));
                     }
                     let eid = sub.parse_expr();
-                    while !sub.pending_eq() && matches!(sub.cur().kind, TokKind::Newline | TokKind::Indent | TokKind::Dedent) {
+                    while matches!(sub.cur().kind, TokKind::Newline | TokKind::Indent | TokKind::Dedent) {
                         sub.bump();
                     }
                     if !sub.at(&TokKind::Eof) {

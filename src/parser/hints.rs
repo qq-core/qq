@@ -113,7 +113,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn check_stmt_trailing_habit(&mut self) {
-        if self.pending_eq() || self.in_call_arg { return; }
+        if self.in_call_arg { return; }
         match &self.cur().kind {
             TokKind::Ident(s) if s == "or"
                 && matches!(self.peek(1).kind, TokKind::LBrace | TokKind::Return | TokKind::Break
@@ -173,8 +173,7 @@ impl Parser<'_> {
 
     pub(super) fn recover_bool_tail(&mut self, inline_fn: bool) -> bool {
         let mut reported = false;
-        while !self.pending_eq() && self.pos > 0 && self.pos < self.tokens.len() {
-            let prev = &self.tokens[self.pos - 1];
+        while self.pos < self.tokens.len() && let Some(prev) = self.previous_source_token() {
             let infix = matches!(&self.cur().kind, TokKind::Ident(s) if s == "and" || s == "or");
             if !infix && !matches!(&prev.kind, TokKind::Ident(s) if s == "not") { break; }
             if !matches!(self.peek(usize::from(infix)).kind, TokKind::Ident(_) | TokKind::LParen
@@ -196,7 +195,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn missing_array_end(&mut self, items: usize) {
-        if items == 1 && self.at(&TokKind::Semi) && self.pos > 0 && self.tokens[self.pos - 1].kind != TokKind::Comma
+        if items == 1 && self.at(&TokKind::Semi) && self.previous_source_token().is_some_and(|t| t.kind != TokKind::Comma)
             && matches!(self.peek(1).kind, TokKind::Int(_) | TokKind::Ident(_)) && self.peek(2).kind == TokKind::RBrack
         {
             let sp = self.bump().span;
@@ -284,7 +283,7 @@ impl Parser<'_> {
     pub(super) fn eat_empty_wild_arm(&mut self, pat: &crate::ast::Pattern) -> bool {
         if !matches!(pat, crate::ast::Pattern::Wild) || !self.at(&TokKind::Colon) { return false; }
         // Failed patterns also produce Wild. Offer a fix only for an actual empty underscore arm.
-        if self.pos == 0 || !matches!(&self.tokens[self.pos - 1].kind, TokKind::Ident(s) if s == "_") { return false; }
+        if !self.previous_source_token().is_some_and(|t| matches!(&t.kind, TokKind::Ident(s) if s == "_")) { return false; }
         if self.brace_depth > 0 && self.peek(1).kind == TokKind::Newline {
             let delim = match self.peek(2).kind {
                 TokKind::RBrace | TokKind::Comma | TokKind::Eof => 0,
@@ -352,7 +351,7 @@ impl Parser<'_> {
     }
 
     fn tok_desc(&self) -> std::borrow::Cow<'static, str> {
-        if self.pending_eq() { "'='".into() } else { self.cur().kind.description() }
+        self.cur().kind.description()
     }
 
     pub(super) fn recover_indent(&mut self) {
@@ -442,9 +441,7 @@ impl Parser<'_> {
     pub(super) fn unexpected_expr(&mut self, start: Span) {
         let (sp, desc) = (self.cur().span, self.tok_desc());
         let in_br = self.brace_depth > 0;
-        let (msg, skip_ind, skip_col) = if self.pending_eq() {
-            (format!("expected expression, found {desc}"), false, false)
-        } else if matches!(self.cur().kind, TokKind::Fail | TokKind::Return)
+        let (msg, skip_ind, skip_col) = if matches!(self.cur().kind, TokKind::Fail | TokKind::Return)
             && let Some(tags) = self.nested_handler_tags() {
             (format!("expected expression, found {desc} (use '!{tags}: {{ ... }}' for a nested handler)"), false, false)
         } else {
@@ -487,7 +484,7 @@ impl Parser<'_> {
         let msg = catch_group::mixed_catch_group(self)
             .map_or(msg, |hint| format!("expected expression, found {desc}{hint}"));
         self.diags.error("E010", if sp.start != 0 || sp.end != 0 { sp } else { start }, msg);
-        let was_ind = !self.pending_eq() && self.cur().kind == TokKind::Indent;
+        let was_ind = self.cur().kind == TokKind::Indent;
         self.bump();
         if skip_col { let _ = self.eat(&TokKind::Colon); }
         if was_ind || (skip_ind && self.eat(&TokKind::Indent)) { self.recover_indent(); }

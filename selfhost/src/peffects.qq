@@ -7,7 +7,7 @@ _effect_name_at(p *Parser,offset uint) bool:
  tk.kind==TK_IDENT&&tk.text!="req"&&tk.text!="ens"&&p.peek_kind(offset+1)!=TK_LPAREN
 
 pkg at_effect_name(p *Parser) bool:
- !p.pending_eq&&_effect_name_at(p,0)
+ _effect_name_at(p,0)
 
 pkg at_parameter_after_effect(p *Parser,has_entry bool) bool:
  if p.at_use_param(): return true
@@ -34,7 +34,7 @@ pkg recover_unsupported_forward(p *Parser,callable bool=false,named bool=false) 
 
 // The forwarding marker belongs to the declaration, along with the preceding effects.
 pkg starts_forwarded_list(p *Parser) bool:
- if p.pending_gt||p.pending_eq||!p.at(TK_USES): return false
+ if !p.at(TK_USES): return false
  offset=1
  while true:
   if p.peek_kind(offset)==TK_DOTDOT: return true

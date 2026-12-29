@@ -209,7 +209,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn at_clause_kw(&self, kw: &str, in_body: bool) -> bool {
-        if self.pending_eq() || !matches!(&self.cur().kind, TokKind::Ident(s) if s == kw) { return false; }
+        if !matches!(&self.cur().kind, TokKind::Ident(s) if s == kw) { return false; }
         if !in_body { return true; }
         match &self.peek(1).kind {
             TokKind::Ident(s) => !is_scalar_type_name(s) && (!is_upper_ident(s) || (!matches!(
@@ -244,7 +244,7 @@ impl Parser<'_> {
         let then_body = body(self, TokKind::If);
         let (mut elifs, mut else_body) = (Vec::new(), Vec::new());
         loop {
-            if nested && self.pos > 0 && self.tokens[self.pos - 1].kind == TokKind::Dedent { break; }
+            if nested && self.previous_source_token().is_some_and(|t| t.kind == TokKind::Dedent) { break; }
             let saved = self.save(); if !nested { self.skip_nl(); }
             let typo = self.at_else_if(); if typo || self.eat(&TokKind::Elif) {
                 if typo { self.bump(); let sp = self.bump().span; self.diags.error("E010", sp, "write 'elif' for this branch"); }

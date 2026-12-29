@@ -3,19 +3,18 @@ import ast.*;import prs.*;import tok.*
 
 pkg parse(p *Parser,is_clos,named,owned bool,position TypePosition) uint uses alloc mem io:
  _=p.expect(TK_LPAREN,"`(`")
- m=p.sc.ids.len;std=p.tdepth;p.tdepth=0
+ m=p.sc.ids.len
  while !p.at(TK_RPAREN)&&!p.at_stmt_end():
   bef=p.pos
   ty=p.parse_ty();p.sc.ids.push(ty)
   _=p.eat(TK_COMMA)
   if p.pos==bef: _=p.bump()
- p.tdepth=std
  _=p.expect(TK_RPAREN,"`)`")
  declaration=position==.declaration_return
  rt=p.parse_opt_ret(named,if declaration: position else: .callable_return)
  sp=p.commit_ids(m)
  contract=0 as word
- if position==.ordinary&&!p.pending_gt&&p.at(TK_BANG):
+ if position==.ordinary&&p.at(TK_BANG):
   bang=p.bump()
   errors=err_syntax.CallableErrors{}
   if p.at_id()&&!(p.cur().ws&&(p.at_clause_kw("req",true)||p.at_clause_kw("ens",true))): errors=err_syntax.parse_set(p,stop_before_closure_block=true)
@@ -29,7 +28,7 @@ pkg parse(p *Parser,is_clos,named,owned bool,position TypePosition) uint uses al
  add_te(p.ctx,TyExpr{kind=TE_CLOSURE a=sp.s b=sp.n c=rt s=effects flag=owned error_contract=contract})
 
 _effects(p *Parser,named bool) str uses alloc mem io:
- if p.pending_gt||p.pending_eq||!p.eat(TK_USES): return ""
+ if !p.eat(TK_USES): return ""
  sb=str.buf_new()
  has_entry=false
  while true:

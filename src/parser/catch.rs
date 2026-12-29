@@ -30,7 +30,7 @@ impl Parser<'_> {
 
     pub(super) fn fail_term(&mut self) -> (String, Option<ExprId>) {
         let explicit = self.eat(&TokKind::Fail);
-        if !explicit && !self.in_inline_if() && self.pos > 0 && self.tokens[self.pos - 1].kind == TokKind::Else
+        if !explicit && !self.in_inline_if() && self.previous_source_token().is_some_and(|t| t.kind == TokKind::Else)
             && self.at_ident() && self.peek(1).kind == TokKind::Dot
             && matches!(self.peek(2).kind, TokKind::Ident(_) | TokKind::Int(_))
             && (0..=2).all(|i| !self.peek(i).nl_before)
@@ -73,7 +73,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn at_inline_catch(&self, i: usize) -> bool {
-        !self.no_inline_catch && !self.pending_eq() && self.peek(i).kind == TokKind::Bang && self.catch_head(i + 1, true)
+        !self.no_inline_catch && self.peek(i).kind == TokKind::Bang && self.catch_head(i + 1, true)
     }
 
     fn catch_head(&self, mut i: usize, inline: bool) -> bool {
@@ -246,7 +246,7 @@ impl Parser<'_> {
     // Inside a list, a newline after a colon need not produce an indent token.
     // Wait until the list parser confirms that the next line is another item.
     pub(super) fn note_list_body(&mut self, colon: usize) {
-        if self.list_body.0 == self.pos || self.pos <= colon + 1 || !self.cur().nl_before || self.pending_eq() { return; }
+        if self.list_body.0 == self.pos || self.pos <= colon + 1 || !self.cur().nl_before { return; }
         let first = &self.tokens[colon + 1];
         if self.tokens[colon].kind == TokKind::Colon && first.nl_before && first.kind != TokKind::LBrace {
             self.list_body = (self.pos, colon);
@@ -348,8 +348,7 @@ impl Parser<'_> {
             arms.push(arm);
         }
         // The arm consumes its dedent. Leave a following '(' to the statement parser.
-        let new_statement = indented && self.at(&TokKind::LParen) && self.pos > 0
-            && self.tokens[self.pos - 1].kind == TokKind::Dedent;
+        let new_statement = indented && self.at(&TokKind::LParen) && self.previous_source_token().is_some_and(|t| t.kind == TokKind::Dedent);
         (self.expr(Expr::Catch { inner, arms, propagate: true }, start), new_statement)
     }
 }

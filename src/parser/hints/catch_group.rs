@@ -10,7 +10,7 @@ pub(super) fn unexpected_token_hint(p: &Parser<'_>, in_statement: bool) -> Optio
 
 fn catch_all_after_group(p: &Parser<'_>) -> bool {
     if p.pos < 3 || !p.at(&Bang) || !matches!(&p.peek(1).kind, Ident(name) if name == "_")
-        || p.peek(2).kind != Colon || p.tokens[p.pos - 1].kind != RBrace
+        || p.peek(2).kind != Colon || !p.previous_source_token().is_some_and(|t| t.kind == RBrace)
     { return false; }
     let mut depth = 1;
     let limit = p.pos.saturating_sub(MAX_CHAIN as usize).max(1);

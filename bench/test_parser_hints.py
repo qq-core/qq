@@ -18,6 +18,11 @@ main() int:
 """
 
 
+def require(condition, context):
+    if not condition:
+        raise AssertionError(context)
+
+
 def tuple_binding_recovery(exe: Path, source: Path) -> None:
     prefix = "_pair() (uint, uint): (1, 2)\nmain():\n"
     suffix = " = _pair()\n _ = a + b\n"
@@ -25,13 +30,13 @@ def tuple_binding_recovery(exe: Path, source: Path) -> None:
     for flags in ((), ("--safety-cfg-cutover",)):
         source.write_text(prefix + " (a, b)" + suffix, encoding="utf-8")
         rc, row = run(exe, source, *flags)
-        assert rc == 1 and diagnostic_signature(row) == [("E010", 3, 2, message)], (exe, row)
+        require(rc == 1 and diagnostic_signature(row) == [("E010", 3, 2, message)], (exe, row))
         source.write_text(prefix + " a, b" + suffix, encoding="utf-8")
         rc, row = run(exe, source, *flags)
-        assert rc == 0 and row["ok"], (exe, row)
+        require(rc == 0 and row["ok"], (exe, row))
         source.write_text("pair(a, b uint) (uint, uint):\n (a, b)\n", encoding="utf-8")
         rc, row = run(exe, source, *flags)
-        assert rc == 0 and row["ok"], (exe, row)
+        require(rc == 0 and row["ok"], (exe, row))
 
 
 def local_const_recovery(exe: Path, source: Path) -> None:
@@ -47,23 +52,23 @@ fast() uint { const WIDTH = 2; WIDTH }
     for flags in ((), ("--safety-cfg-cutover",)):
         source.write_text(text, encoding="utf-8")
         rc, row = run(exe, source, *flags)
-        assert rc == 1 and diagnostic_signature(row) == [
+        require(rc == 1 and diagnostic_signature(row) == [
             ("E010", 2, 2, message), ("E010", 6, 15, message),
-        ], (exe, row)
-        assert all("fix" not in error for error in row["errors"]), (exe, row)
+        ], (exe, row))
+        require(all("fix" not in error for error in row["errors"]), (exe, row))
         local = text.replace("const LIMIT", "LIMIT").replace("const WIDTH =", "WIDTH uint =")
         global_ = module + text.replace(" const LIMIT uint = 10\n", "").replace("const WIDTH = 2; ", "")
         for repaired in (local, global_):
             source.write_text(repaired, encoding="utf-8")
             rc, fixed = run(exe, source, *flags)
-            assert rc == 0 and fixed["ok"], (exe, repaired, fixed)
+            require(rc == 0 and fixed["ok"], (exe, repaired, fixed))
         collision = "mut n uint = 1\nread() uint:\n const n = 10\n n\n"
         source.write_text(collision, encoding="utf-8")
         rc, row = run(exe, source, *flags)
-        assert rc == 1 and diagnostic_signature(row) == [("E010", 3, 2, message)], (exe, row)
+        require(rc == 1 and diagnostic_signature(row) == [("E010", 3, 2, message)], (exe, row))
         source.write_text(collision.replace("const n =", "n uint ="), encoding="utf-8")
         rc, fixed = run(exe, source, *flags)
-        assert rc == 0 and fixed["ok"], (exe, fixed)
+        require(rc == 0 and fixed["ok"], (exe, fixed))
 
 
 def typed_local_colon(exe: Path, source: Path) -> None:
@@ -144,7 +149,7 @@ def run(exe: Path, source: Path, *flags: str) -> tuple[int, dict]:
         timeout=25,
         check=False,
     )
-    assert result.stdout, (exe, result.stderr)
+    require(result.stdout, (exe, result.stderr))
     return result.returncode, json.loads(result.stdout)
 
 
@@ -156,11 +161,11 @@ def reserved_pub(exe: Path, source: Path) -> None:
     source.write_text("main():\n  pub = 1\n  _ = pub\n", encoding="utf-8")
     rc, row = run(exe, source)
     message = "'pub' is reserved. Use a different name"
-    assert rc == 1 and not row["ok"], (exe, row)
-    assert diagnostic_signature(row) == [("E010", 2, 3, message), ("E010", 3, 7, message)], (exe, row)
+    require(rc == 1 and not row["ok"], (exe, row))
+    require(diagnostic_signature(row) == [("E010", 2, 3, message), ("E010", 3, 7, message)], (exe, row))
     source.write_text("pub answer() uint: 7\nmain() uint:\n public_key = answer()\n public_key\n", encoding="utf-8")
     rc, row = run(exe, source)
-    assert rc == 0 and row["ok"], (exe, row)
+    require(rc == 0 and row["ok"], (exe, row))
 
 
 INLINE_SEPARATOR = """choose(x uint) uint:
@@ -198,12 +203,12 @@ def inline_branch_recovery(exe: Path, source: Path) -> None:
             for line, text in enumerate(program.splitlines(), 1)
             if ";" in text
         ]
-        assert rc == 1 and not row["ok"], (exe, row)
-        assert [e[:3] for e in diagnostic_signature(row)] == expected, (exe, row)
-        assert all("{ ... }" in e["msg"] for e in row["errors"]), (exe, row)
+        require(rc == 1 and not row["ok"], (exe, row))
+        require([e[:3] for e in diagnostic_signature(row)] == expected, (exe, row))
+        require(all("{ ... }" in e["msg"] for e in row["errors"]), (exe, row))
     source.write_text(BRACED_SEPARATORS, encoding="utf-8")
     rc, row = run(exe, source)
-    assert rc == 0 and row["ok"], (exe, row)
+    require(rc == 0 and row["ok"], (exe, row))
 
 
 EMPTY_EXPRESSION = "expected an expression inside '()'"
@@ -231,9 +236,9 @@ def empty_failure_payload(compilers, source):
         source.write_text(body, encoding="utf-8")
         for exe in compilers:
             rc, row = run(exe, source, "--warn-leaks")
-            assert rc == 1 and not row["ok"], (exe, body, row)
+            require(rc == 1 and not row["ok"], (exe, body, row))
             expected = [("E010", line, col, msg) for line, col, msg in diagnostics]
-            assert diagnostic_signature(row) == expected, (exe, body, row)
+            require(diagnostic_signature(row) == expected, (exe, body, row))
     controls = (
         ("read() uint!bad: fail bad\nguard(ok bool) uint!bad:\n ok else bad\n 7\n", 0, []),
         ("read() uint!bad(uint): fail bad(1)\n" + guard + " ok else fail bad(0)\n 7\n", 0, []),
@@ -244,8 +249,8 @@ def empty_failure_payload(compilers, source):
         source.write_text(body, encoding="utf-8")
         for exe in compilers:
             rc, row = run(exe, source, "--warn-leaks")
-            assert rc == status and row["ok"] == (status == 0), (exe, body, row)
-            assert diagnostic_signature(row) == expected, (exe, body, row)
+            require(rc == status and row["ok"] == (status == 0), (exe, body, row))
+            require(diagnostic_signature(row) == expected, (exe, body, row))
 
 
 def typed_use_window(compilers, source):
@@ -345,14 +350,14 @@ def empty_parentheses(compilers, source):
     ):
         source.write_text(heading + body, encoding="utf-8")
         results = [run(exe, source) for exe in compilers]
-        assert results[0] == results[1], results
+        require(results[0] == results[1], results)
         rc, row = results[0]
-        assert rc == 1 and not row["ok"], row
-        assert diagnostic_signature(row) == [("E010", ln, col, msg) for ln, col, msg in expected], row
+        require(rc == 1 and not row["ok"], row)
+        require(diagnostic_signature(row) == [("E010", ln, col, msg) for ln, col, msg in expected], row)
     for body in (" _=read() !bad: {}\n 0\n", " n=read() !bad: (7)\n n\n"):
         source.write_text(heading + body, encoding="utf-8")
         for exe in compilers:
-            assert run(exe, source) == (0, {"ok": True}), (exe, body)
+            require(run(exe, source) == (0, {"ok": True}), (exe, body))
 
 
 def string_newline_hints(compilers, source):
@@ -363,10 +368,22 @@ def string_newline_hints(compilers, source):
     for body, message in cases:
         source.write_text(body, encoding="utf-8")
         results = [run(exe, source) for exe in compilers]
-        assert results[0] == results[1], results
+        require(results[0] == results[1], results)
         rc, row = results[0]
-        assert rc == 1 and not row["ok"], row
-        assert row["errors"][0]["code"] == "E003" and row["errors"][0]["msg"] == message, row
+        require(rc == 1 and not row["ok"], row)
+        require(row["errors"][0]["code"] == "E003" and row["errors"][0]["msg"] == message, row)
+
+
+def typed_tail_recovery(compilers, source):
+    for ty in ("Box<u8>", "Box<Box<u8>>"):
+        statement = f" return a as {ty}=1"
+        source.write_text(f"struct Box<T>: a T\nf(a {ty}) {ty}:\n{statement}\n", encoding="utf-8")
+        expected = [("E010", 3, statement.index("=") + 1, "unexpected '=' in statement")]
+        for exe in compilers:
+            rc, row = run(exe, source)
+            actual = diagnostic_signature(row)
+            if rc != 1 or actual != expected:
+                raise AssertionError((exe, ty, expected, actual))
 
 
 def main() -> None:
@@ -384,6 +401,7 @@ def main() -> None:
         compilers = (args.qqc.resolve(), args.qq.resolve())
         empty_parentheses(compilers, root / "empty-parens.qq")
         string_newline_hints(compilers, root / "string-newline.qq")
+        typed_tail_recovery(compilers, root / "typed-tail.qq")
         typed_use_window(compilers, root / "typed-use-window.qq")
         optional_value_else(compilers, root / "optional-value-else.qq")
         for exe in compilers:
@@ -391,13 +409,13 @@ def main() -> None:
         for exe in compilers:
             rc, row = run(exe, tuple_src)
             errors = row.get("errors", [])
-            assert rc != 0 and not row.get("ok", True), (exe, row)
-            assert [e.get("code") for e in errors].count("E010") == 1, (exe, row)
-            assert all(e.get("code") != "E012" for e in errors), (exe, row)
-            assert "Use `if pair = value: a, b = pair`" in errors[0].get("msg", ""), (exe, row)
+            require(rc != 0 and not row.get("ok", True), (exe, row))
+            require([e.get("code") for e in errors].count("E010") == 1, (exe, row))
+            require(all(e.get("code") != "E012" for e in errors), (exe, row))
+            require("Use `if pair = value: a, b = pair`" in errors[0].get("msg", ""), (exe, row))
             alias_src.write_text(ALIASES, encoding="utf-8")
             rc, row = run(exe, alias_src)
-            assert rc != 0 and diagnostic_signature(row)[0][0] == "E104", (exe, row)
+            require(rc != 0 and diagnostic_signature(row)[0][0] == "E104", (exe, row))
             tuple_binding_recovery(exe, root / "paren_tuple.qq")
             local_const_recovery(exe, root / "local-const.qq")
             typed_local_colon(exe, root / "local-type-colon.qq")
@@ -419,9 +437,9 @@ def main() -> None:
             for exe in compilers:
                 rc, row = run(exe, alias_src)
                 diag = diagnostic_signature(row)
-                assert rc != 0 and len(diag) == 1 and diag[0][0] == code, (exe, body, row)
+                require(rc != 0 and len(diag) == 1 and diag[0][0] == code, (exe, body, row))
                 paired.append(diag)
-            assert paired[0] == paired[1], (body, paired)
+            require(paired[0] == paired[1], (body, paired))
         generic_bodies = (
             "bad<T>(x T) int!feed.NoSuch|feed.NoSuch: 0\nmain():\n _=bad(1)\n _=bad(true)\n",
             "struct Box: value int\nBox.bad<T>(x T) int!feed.NoSuch: 0\nmain():\n b=Box{value=0}\n _=b.bad(1)\n _=b.bad(true)\n",
@@ -432,32 +450,32 @@ def main() -> None:
             for exe in compilers:
                 rc, row = run(exe, alias_src)
                 diag = diagnostic_signature(row)
-                assert rc != 0 and len(diag) == 1 and diag[0][0] == "E108", (exe, body, row)
+                require(rc != 0 and len(diag) == 1 and diag[0][0] == "E108", (exe, body, row))
                 paired.append(diag)
-            assert paired[0] == paired[1], (body, paired)
+            require(paired[0] == paired[1], (body, paired))
         alias_src.write_text("import err_mod as feed\ntype A = feed.NoA | B\ntype B = feed.NoB | A\n", encoding="utf-8")
         expected_codes = ["E108", "E117", "E108", "E117"]
         paired = []
         for exe in compilers:
             rc, row = run(exe, alias_src)
             diag = diagnostic_signature(row)
-            assert rc != 0 and [e[0] for e in diag] == expected_codes, (exe, row)
-            assert "NoA" in diag[0][3] and "NoB" in diag[2][3], (exe, row)
-            assert diag[0][1] < diag[2][1], (exe, row)
+            require(rc != 0 and [e[0] for e in diag] == expected_codes, (exe, row))
+            require("NoA" in diag[0][3] and "NoB" in diag[2][3], (exe, row))
+            require(diag[0][1] < diag[2][1], (exe, row))
             paired.append(diag)
-        assert paired[0] == paired[1], paired
+        require(paired[0] == paired[1], paired)
         alias_src.write_text("bad() int!ghost.Missing:\n 0\n", encoding="utf-8")
         paired = []
         for exe in compilers:
             rc, row = run(exe, alias_src)
             diag = diagnostic_signature(row)
-            assert rc != 0 and diag and diag[0][0] == "E108", (exe, row)
+            require(rc != 0 and diag and diag[0][0] == "E108", (exe, row))
             paired.append(diag)
-        assert paired[0] == paired[1], paired
+        require(paired[0] == paired[1], paired)
         alias_src.write_text("import err_mod as feed\ntyped() uint!feed.FeedTyped:\n fail payload(7)\n", encoding="utf-8")
         for exe in compilers:
             rc, row = run(exe, alias_src)
-            assert rc == 0 and row.get("ok", False), (exe, row)
+            require(rc == 0 and row.get("ok", False), (exe, row))
         (root / "left.qq").write_text("type Shared = left_err\n", encoding="utf-8")
         (root / "right.qq").write_text("type Shared = right_err\n", encoding="utf-8")
         alias_src.write_text("import left.*\nimport right.*\ntype Via = Shared\nbad() int!Shared:\n 0\n", encoding="utf-8")
@@ -465,9 +483,9 @@ def main() -> None:
         for exe in compilers:
             rc, row = run(exe, alias_src)
             diag = diagnostic_signature(row)
-            assert rc != 0 and diag and diag[0][0] == "E118", (exe, row)
+            require(rc != 0 and diag and diag[0][0] == "E118", (exe, row))
             paired.append(diag)
-        assert paired[0] == paired[1], paired
+        require(paired[0] == paired[1], paired)
         for exe in compilers:
             reserved_pub(exe, root / "local_keyword.qq")
     print("PASS parser recovery and qualified error-alias diagnostics")

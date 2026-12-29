@@ -4,7 +4,7 @@ use crate::lexer::TokKind;
 impl Parser<'_> {
     pub(super) fn recover_qualified_match_variant(&mut self) {
         if self.peek(3).kind != TokKind::Dot || self.peek(1).kind != TokKind::Dot
-            || self.pending_eq() || !matches!(&self.cur().kind, TokKind::Ident(n) if n != "_")
+            || !matches!(&self.cur().kind, TokKind::Ident(n) if n != "_")
             || !matches!(self.peek(2).kind, TokKind::Ident(_))
             || !matches!(self.peek(5).kind, TokKind::Colon | TokKind::FatArrow | TokKind::LBrace
                 | TokKind::LParen | TokKind::Pipe | TokKind::Comma)
@@ -29,7 +29,7 @@ impl Parser<'_> {
             },
             _ => return None,
         };
-        let prev = &self.tokens.get((self.pos + at).checked_sub(1)?)?.kind;
+        let prev = &if at == 0 { self.previous_source_token()? } else { self.peek(at - 1) }.kind;
         if tok.kind != Dot { return (*prev != Dot).then_some(end); }
         // A unit after a name can be a spaced field access.
         let starts_item = matches!(prev, LParen | Comma)
@@ -66,7 +66,7 @@ impl Parser<'_> {
             return false;
         }
         let definite_variant = self.cur().kind == TokKind::Dot
-            && matches!(self.tokens[self.pos - 1].kind, TokKind::LParen | TokKind::Comma);
+            && self.previous_source_token().is_some_and(|t| matches!(t.kind, TokKind::LParen | TokKind::Comma));
         let msg = if definite_variant {
             "nested variant pattern. Bind the payload to a name, then match it inside this arm"
         } else {

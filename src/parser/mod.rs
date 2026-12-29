@@ -20,11 +20,6 @@ mod frame;
 
 pub(super) const MAX_NEST: u32 = 512;
 pub(super) const MAX_CHAIN: u32 = 256;
-const TD_MASK: usize = 0xffff;
-const FLAG_PEQ: usize = 1 << 16;
-const FLAG_IIF: usize = 1 << 17;
-const VE_SHIFT: u32 = 18;
-const VE_MASK: usize = 3 << 18;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BlockMode { SingleInline, MultiInline }
@@ -74,8 +69,10 @@ pub struct Parser<'a> {
     bounded_annotation: bool,
     pub(super) brace_close: Vec<u32>,
     scalar_receivers: Vec<(&'a str, &'a str)>,
-    pub(super) pending_gt: bool,
-    pub(super) type_arg_depth: usize,
+    // A generic closer may leave part of the current source token unconsumed.
+    type_tail: Option<Token>,
+    inline_if: bool,
+    value_end: u8,
     pub(super) depth: u32,
     pub arena: &'a mut Arena,
     pub diags: &'a mut DiagBag,
@@ -87,28 +84,30 @@ pub(crate) fn is_upper_ident(s: &str) -> bool {
 }
 
 impl Parser<'_> {
-    pub(super) fn tdepth(&self) -> usize { self.type_arg_depth & TD_MASK }
-    pub(super) fn set_tdepth(&mut self, d: usize) { self.type_arg_depth = (self.type_arg_depth & !TD_MASK) | (d & TD_MASK); }
-    pub(super) fn pending_eq(&self) -> bool { (self.type_arg_depth & FLAG_PEQ) != 0 }
-    pub(super) fn set_pending_eq(&mut self, v: bool) { if v { self.type_arg_depth |= FLAG_PEQ; } else { self.type_arg_depth &= !FLAG_PEQ; } }
-    pub(super) fn in_inline_if(&self) -> bool { (self.type_arg_depth & FLAG_IIF) != 0 }
-    pub(super) fn set_in_inline_if(&mut self, v: bool) { if v { self.type_arg_depth |= FLAG_IIF; } else { self.type_arg_depth &= !FLAG_IIF; } }
-    pub(super) fn val_end(&self) -> u8 { ((self.type_arg_depth & VE_MASK) >> VE_SHIFT) as u8 }
-    pub(super) fn set_val_end(&mut self, v: u8) { self.type_arg_depth = (self.type_arg_depth & !VE_MASK) | (((v as usize) & 3) << VE_SHIFT); }
+    pub(super) fn in_inline_if(&self) -> bool { self.inline_if }
+    pub(super) fn set_in_inline_if(&mut self, v: bool) { self.inline_if = v; }
+    pub(super) fn val_end(&self) -> u8 { self.value_end }
+    pub(super) fn set_val_end(&mut self, v: u8) { self.value_end = v; }
 
     pub(super) fn cur(&self) -> &Token { self.peek(0) }
-    pub(super) fn peek(&self, off: usize) -> &Token { self.tokens.get(self.pos.saturating_add(off)).unwrap_or(&EOF_TOKEN) }
-    pub(super) fn at(&self, k: &TokKind) -> bool { if self.pending_eq() { *k == TokKind::Eq } else { &self.cur().kind == k } }
+    pub(super) fn peek(&self, off: usize) -> &Token {
+        if off == 0 && let Some(tail) = &self.type_tail { return tail; }
+        self.tokens.get(self.pos.saturating_add(off)).unwrap_or(&EOF_TOKEN)
+    }
+    // While a closer's suffix is current, its logical predecessor is inside that same token.
+    fn previous_source_token(&self) -> Option<&Token> {
+        if self.type_tail.is_some() { return None; }
+        self.tokens.get(self.pos.checked_sub(1)?)
+    }
+    pub(super) fn at(&self, k: &TokKind) -> bool { &self.cur().kind == k }
     fn at_dot_record(&self) -> bool { self.at(&TokKind::Dot) && self.peek(1).kind == TokKind::LBrace && !self.peek(1).ws_before }
-    pub(super) fn at_ident(&self) -> bool { !self.pending_eq() && matches!(self.cur().kind, TokKind::Ident(_)) }
-    pub(super) fn at_member_ident(&self) -> bool { !self.pending_eq() && matches!(self.cur().kind, TokKind::Ident(_) | TokKind::Type) }
+    pub(super) fn at_ident(&self) -> bool { matches!(self.cur().kind, TokKind::Ident(_)) }
+    pub(super) fn at_member_ident(&self) -> bool { matches!(self.cur().kind, TokKind::Ident(_) | TokKind::Type) }
     pub(super) fn expect_member_ident(&mut self, what: &str) -> (String, Span) {
-        if !self.pending_eq() {
-            match self.cur().kind {
-                TokKind::Type => return ("type".into(), self.bump().span),
-                TokKind::Fail => return self.recover_fail_name(),
-                _ => {}
-            }
+        match self.cur().kind {
+            TokKind::Type => return ("type".into(), self.bump().span),
+            TokKind::Fail => return self.recover_fail_name(),
+            _ => {}
         }
         self.expect_ident(what)
     }
@@ -117,6 +116,7 @@ impl Parser<'_> {
         if self.depth >= MAX_NEST {
             let sp = self.cur().span;
             self.diags.error("E020", sp, format!("nesting depth exceeds maximum of {MAX_NEST}"));
+            self.type_tail = None;
             self.pos = self.tokens.len();
             return false;
         }
@@ -127,6 +127,7 @@ impl Parser<'_> {
         if *steps >= MAX_CHAIN || self.depth >= MAX_NEST {
             let sp = self.cur().span;
             self.diags.error("E020", sp, "expression nesting depth exceeds limit");
+            self.type_tail = None;
             self.pos = self.tokens.len();
             return false;
         }
@@ -152,15 +153,13 @@ impl Parser<'_> {
     }
 
     pub(super) fn bump(&mut self) -> Token {
-        if self.pending_eq() { self.set_pending_eq(false); return Token { kind: TokKind::Eq, span: self.prev_span, ws_before: false, nl_before: false }; }
-        let t = self.cur().clone();
+        let t = self.type_tail.take().unwrap_or_else(|| self.tokens.get(self.pos).unwrap_or(&EOF_TOKEN).clone());
         self.prev_span = t.span;
         if !matches!(t.kind, TokKind::Eof) { self.pos += 1; }
         t
     }
 
     pub(super) fn eat(&mut self, k: &TokKind) -> bool {
-        if self.pending_eq() { if *k == TokKind::Eq { self.set_pending_eq(false); return true; } return false; }
         if self.at(k) { self.bump(); true } else { false }
     }
 
@@ -175,12 +174,12 @@ impl Parser<'_> {
     }
 
     pub(super) fn expect_ident(&mut self, what: &str) -> (String, Span) {
-        if !self.pending_eq() && let TokKind::Ident(s) = &self.cur().kind { let s = s.clone(); (s, self.bump().span) }
+        if let TokKind::Ident(s) = &self.cur().kind { let s = s.clone(); (s, self.bump().span) }
         else { let sp = self.cur().span; self.expected("E011", what); (String::new(), sp) }
     }
 
-    pub(super) fn skip_nl(&mut self) { while !self.pending_eq() && matches!(self.cur().kind, TokKind::Newline | TokKind::Semi) { self.bump(); } }
-    pub(super) fn skip_nl_and_docs(&mut self) { while !self.pending_eq() && matches!(self.cur().kind, TokKind::Newline | TokKind::Semi | TokKind::Doc(_)) { self.bump(); } }
+    pub(super) fn skip_nl(&mut self) { while matches!(self.cur().kind, TokKind::Newline | TokKind::Semi) { self.bump(); } }
+    pub(super) fn skip_nl_and_docs(&mut self) { while matches!(self.cur().kind, TokKind::Newline | TokKind::Semi | TokKind::Doc(_)) { self.bump(); } }
 
     pub(super) fn collect_docs(&mut self) -> String {
         let mut lines = Vec::new();
@@ -191,7 +190,7 @@ impl Parser<'_> {
         lines.join("\n")
     }
 
-    pub(super) fn at_stmt_end(&self) -> bool { !self.pending_eq() && matches!(self.cur().kind, TokKind::Newline | TokKind::Semi | TokKind::Dedent | TokKind::RBrace | TokKind::Eof) }
+    pub(super) fn at_stmt_end(&self) -> bool { matches!(self.cur().kind, TokKind::Newline | TokKind::Semi | TokKind::Dedent | TokKind::RBrace | TokKind::Eof) }
 
     pub(super) fn after_brace(&mut self, open: usize) -> Option<usize> {
         let idx = self.pos.checked_add(open)?;
@@ -237,7 +236,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn try_parse_else_trap(&mut self) -> Option<StmtId> {
-        if self.pending_eq() || !matches!(&self.cur().kind, TokKind::Ident(s) if s == "trap")
+        if !matches!(&self.cur().kind, TokKind::Ident(s) if s == "trap")
             || self.peek(1).kind != TokKind::LParen || self.peek(1).ws_before || self.peek(2).kind != TokKind::RParen { return None; }
         let sp = self.bump().span;
         let callee = self.expr(Expr::Ident("trap".into()), sp);
@@ -249,11 +248,10 @@ impl Parser<'_> {
     pub(super) fn recover_line(&mut self) { self.skip_to_line_end(); self.skip_nl(); }
 
     fn skip_to_line_end(&mut self) {
-        self.set_pending_eq(false);
         while !matches!(self.cur().kind, TokKind::Newline | TokKind::Dedent | TokKind::Eof) { self.bump(); }
     }
 
-    pub(super) fn starts_explicit_type(&self) -> bool { !self.pending_gt && !self.pending_eq() && self.starts_type_at(self.pos) }
+    pub(super) fn starts_explicit_type(&self) -> bool { self.type_tail.is_none() && self.starts_type_at(self.pos) }
 
     pub(super) fn starts_type_at(&self, i: usize) -> bool {
         let cur = self.tokens.get(i).unwrap_or(&EOF_TOKEN);
@@ -302,20 +300,18 @@ impl Parser<'_> {
             && self.peek(1).kind == TokKind::LParen
         { return self.parse_fn_ptr_type(named, position); }
         if self.eat(&TokKind::LParen) {
-            let saved_td = self.tdepth(); self.set_tdepth(0);
             let elems = self.parse_csv(&TokKind::RParen, |p| Some(p.parse_type()));
-            self.set_tdepth(saved_td);
             self.expect(&TokKind::RParen, "`)`");
             if elems.len() == 1 { return elems.into_iter().next().unwrap(); }
             return TypeExpr::Tuple(elems);
         }
         let (first, _) = self.expect_ident("type name");
-        let (module, name) = if !self.pending_gt && (!self.cur().ws_before || !self.at_dot_record())
+        let (module, name) = if (!self.cur().ws_before || !self.at_dot_record())
             && self.eat(&TokKind::Dot) {
             (Some(first), self.expect_member_ident("qualified type name").0)
         } else { (None, first) };
         if module.is_none() && name == "void" { return TypeExpr::Void; }
-        let mut base = if !self.pending_gt && !self.pending_eq() && !is_scalar_type_name(&name)
+        let mut base = if !is_scalar_type_name(&name)
             && self.at(&TokKind::Lt) && !self.cur().ws_before
             && let Some(args) = self.try_parse_type_args()
         {
@@ -324,7 +320,7 @@ impl Parser<'_> {
             match module { Some(m) => TypeExpr::Qual(m, name), None => TypeExpr::Named(name) }
         };
         let mut steps = 0;
-        while !self.pending_gt && !self.pending_eq() && self.at(&TokKind::LBrack) && !self.cur().ws_before {
+        while self.at(&TokKind::LBrack) && !self.cur().ws_before {
             if !self.step_chain(&mut steps) { break; }
             self.bump();
             let len = self.parse_array_len();
@@ -355,9 +351,7 @@ impl Parser<'_> {
                 return ArrayLen::Prop(base, self.expect_member_ident("array length property").0);
             }
         }
-        let saved_td = self.tdepth(); self.set_tdepth(0);
         let eid = self.with_delim(false, false, Self::parse_expr);
-        self.set_tdepth(saved_td);
         ArrayLen::Expr(eid)
     }
 
@@ -374,28 +368,33 @@ impl Parser<'_> {
     }
 
     fn eat_type_gt(&mut self) -> bool {
-        if self.pending_gt { self.pending_gt = false; return true; }
         if self.eat(&TokKind::Gt) { return true; }
-        if !self.pending_eq() {
-            if self.at(&TokKind::GtEq) { self.bump(); self.set_pending_eq(true); return true; }
-            if self.tdepth() > 1 && self.at(&TokKind::Shr) { self.bump(); self.pending_gt = true; return true; }
-            if self.tdepth() > 1 && self.at(&TokKind::ShrEq) { self.bump(); self.pending_gt = true; self.set_pending_eq(true); return true; }
-        }
-        false
+        let kind = match self.cur().kind {
+            TokKind::GtEq => TokKind::Eq,
+            TokKind::Shr => TokKind::Gt,
+            TokKind::ShrEq => TokKind::GtEq,
+            _ => return false,
+        };
+        // Leave the suffix at the same token index so lookahead still addresses the original stream.
+        let span = self.cur().span;
+        let split = span.start + 1;
+        self.prev_span = Span { end: split, ..span };
+        self.type_tail = Some(Token { kind, span: Span { start: split, ..span }, ws_before: false, nl_before: false });
+        true
     }
 
     pub(super) fn try_parse_type_args(&mut self) -> Option<Vec<TypeExpr>> {
-        if self.pending_gt || self.pending_eq() || !self.at(&TokKind::Lt) { return None; }
+        if !self.at(&TokKind::Lt) { return None; }
         let mark = self.save();
-        self.bump(); self.set_tdepth(self.tdepth() + 1);
+        self.bump();
         let mut args = Vec::new();
         loop {
             if !self.starts_explicit_type() { self.restore(mark); return None; }
             args.push(self.parse_type());
             if self.diags.items.len() != mark.diags_len { self.restore(mark); return None; }
-            if self.eat_type_gt() { self.set_tdepth(self.tdepth() - 1); return Some(args); }
+            if self.eat_type_gt() { return Some(args); }
             if !self.eat(&TokKind::Comma) { self.restore(mark); return None; }
-            if self.eat_type_gt() { self.set_tdepth(self.tdepth() - 1); return Some(args); }
+            if self.eat_type_gt() { return Some(args); }
         }
     }
 }

@@ -232,7 +232,6 @@ impl Parser<'_> {
     fn try_parse_generic_postfix(&mut self, expr: ExprId, start: Span) -> Option<ExprId> {
         let mark = self.save();
         let type_args = self.try_parse_type_args()?;
-        if self.pending_eq() { self.restore(mark); return None; }
         if self.at(&TokKind::LParen) {
             return Some(self.parse_call_suffix(expr, type_args, start));
         }

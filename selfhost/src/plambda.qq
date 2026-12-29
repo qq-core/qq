@@ -108,7 +108,7 @@ _reject_result(p *Parser,moved bool) bool:
   // Skip a well-formed type without keeping its annotations.
   mark=p.save();p.ctx.silent=true
   _=p.parse_ty()
-  parsed=p.ctx.errs==mark.errs&&!p.pending_gt&&!p.pending_eq;end=p.pos
+  parsed=p.ctx.errs==mark.errs&&p.type_tail==0&&p.pos>mark.pos;end=p.pos
   p.restore(mark)
   if parsed:
    // A lone closer at the end of a list item may belong to the list.

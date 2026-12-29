@@ -379,7 +379,7 @@ _parse_def_e(p *Parser) uint:
 // A spaced bracket starts the type of the preceding names. A suffix array
 // attaches to its element type without a space.
 _starts_group_type(p *Parser, off uint=0) bool:
- if p.pending_gt || p.pending_eq || !p.starts_ty_at(p.pos+off): return false
+ if p.type_tail!=0||!p.starts_ty_at(p.pos+off): return false
  !(p.peek_kind(off)==TK_IDENT && p.peek_kind(off+1)==TK_LBRACK && (p.peek(off+1).ws || p.peek_kind(off+2)==TK_RBRACK))
 
 // A modifier followed by an explicit type is still an ordinary field name.
@@ -460,7 +460,7 @@ _parse_params(p *Parser, allow_def bool) Span:
 
 _prev_end(p *Parser) word:
  if p.pos==0||p.pos>p.toks.len: return 0
- end=p.toks[p.pos-1].start+p.toks[p.pos-1].len
+ end=if p.type_tail!=0: p.cur().start else: p.toks[p.pos-1].start+p.toks[p.pos-1].len
  if end<=NO: end as word else: 0
 
 _parse_fn(p *Parser, ln, col uint, fall bool) Decl:

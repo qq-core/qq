@@ -335,7 +335,6 @@ impl Parser<'_> {
     }
 
     pub(super) fn parse_opt_ret(&mut self, named: bool, position: super::TypePosition) -> Option<TypeExpr> {
-        if self.pending_gt || self.pending_eq() { return None; }
         let arrow = self.eat(&TokKind::Arrow);
         (arrow || self.starts_explicit_type()).then(|| self.parse_type_in(named, position))
     }
@@ -430,7 +429,7 @@ impl Parser<'_> {
     // A spaced bracket starts the type of the preceding names. A suffix array
     // attaches to its element type without a space.
     fn starts_group_type(&self, off: usize) -> bool {
-        !self.pending_gt && !self.pending_eq() && self.starts_type_at(self.pos + off)
+        self.type_tail.is_none() && self.starts_type_at(self.pos + off)
             && !(matches!(self.peek(off).kind, TokKind::Ident(_)) && self.peek(off + 1).kind == TokKind::LBrack
                 && (self.peek(off + 1).ws_before || self.peek(off + 2).kind == TokKind::RBrack))
     }

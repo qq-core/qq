@@ -144,6 +144,13 @@ struct Tok:
 // column, including interpolations whose offsets refer to dequoted text.
 pkg Tok.ends_on_line(next Tok) bool: next.line<=line || next.start<start+len+next.col
 
+// A type closer can leave the final ASCII operator bytes of this token unread.
+pkg type_tail_len(kind byte) uint: if kind==TK_GTEQ: 2 else: 1
+
+pkg tail_token(t const *Tok,kind byte) Tok:
+ n=type_tail_len(kind);offset=t.len - n
+ Tok{=kind start=t.start+offset len=n line=t.line col=t.col+offset}
+
 pkg const KW_HASH = 0x8d7ca4cebada7129
 
 // A source name must scan as one identifier, including when used as an import qualifier.

@@ -98,7 +98,8 @@ impl Parser<'_> {
             // Skip a well-formed type without keeping its annotations.
             let mark = self.save();
             self.parse_type();
-            let parsed = self.diags.items.len() == mark.diags_len && !self.pending_gt && !self.pending_eq();
+            let parsed = self.diags.items.len() == mark.diags_len
+                && self.type_tail.is_none() && self.pos > mark.pos;
             let (mut end, mut prev) = (self.pos, self.prev_span);
             self.restore(mark);
             if parsed {

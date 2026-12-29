@@ -92,8 +92,8 @@ impl Parser<'_> {
                         break;
                     }
                     self.push_framed_item(opts, &mut items, &mut parse_item, true);
-                    let prev_ok = self.pos > 0
-                        && matches!(self.tokens[self.pos - 1].kind, TokKind::Dedent | TokKind::Newline | TokKind::Semi);
+                    let prev_ok = self.previous_source_token().is_some_and(|t|
+                        matches!(t.kind, TokKind::Dedent | TokKind::Newline | TokKind::Semi));
                     if opts.mode == BlockMode::SingleInline && !opts.allow_comma && !self.at_stmt_end() && !prev_ok {
                         if !self.recover_bool_words() {
                             self.unexpected_token("E010", "in statement");

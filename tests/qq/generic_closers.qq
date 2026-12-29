@@ -1,0 +1,25 @@
+struct _Box<T>: value T
+
+_gt1(a const *_Box<u8>,b const *_Box<u8>) bool: a as const *_Box<u8>>b
+_ge1(a const *_Box<u8>,b const *_Box<u8>) bool: a as const *_Box<u8>>=b
+_gt3(a const *_Box<_Box<_Box<u8>>>,b const *_Box<_Box<_Box<u8>>>) bool: a as const *_Box<_Box<_Box<u8>>>>b
+_ge3(a const *_Box<_Box<_Box<u8>>>,b const *_Box<_Box<_Box<u8>>>) bool: a as const *_Box<_Box<_Box<u8>> >>=b
+
+test "comparisons after a generic cast":
+ x1=_Box<u8>{value=7}
+ assert(_ge1(&x1,&x1))
+ assert(!_gt1(&x1,&x1))
+ x3=_Box<_Box<_Box<u8>>>{value=_Box<_Box<u8>>{value=_Box<u8>{value=7}}}
+ assert(_ge3(&x3,&x3))
+ assert(!_gt3(&x3,&x3))
+
+const _B=8
+
+test "operator lookahead after a generic closer":
+ n=16
+ assert(!(n<_B>>3))
+ n>>=2
+ assert(n==4)
+ x=_Box<u8>{value=7}
+ p=&x
+ assert(p <=p as const *_Box<u8>>=p)

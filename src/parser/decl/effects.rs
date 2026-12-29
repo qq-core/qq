@@ -21,7 +21,7 @@ impl Parser<'_> {
             && self.peek(offset + 1).kind != TokKind::LParen
     }
 
-    fn at_effect_name(&self) -> bool { !self.pending_eq() && self.effect_name_at(0) }
+    fn at_effect_name(&self) -> bool { self.effect_name_at(0) }
 
     // The forwarding marker belongs to the declaration, along with the preceding effects.
     pub(in crate::parser) fn starts_forwarded_effect_list(&self) -> bool {

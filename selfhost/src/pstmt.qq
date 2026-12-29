@@ -48,17 +48,16 @@ _parse_body(p *Parser, mode uint, vb, ib bool, scalar uint=NO) Span uses alloc m
  if p.depth_hit || p.depth >= MAX_NEST { if !p.enter(): return Span{} }
  else: p.depth++
  pc = p.in_arg; pa = p.stop_as; p.in_arg = false; p.stop_as = false
- im = p.sc.ids.len; started = mode == 0; tl = p.toks.len
+ im=p.sc.ids.len;started=mode==0
  if phead.at_brace_block(p,false): phead.remove_block_colon(p)
  fr = p.open_frame(1, "expected indented block", vb, ib); fk = fr.kind
  sr=p.spaced_record; sl=p.statement_line
  p.spaced_record=fk==2||(fk==3&&(mode==1||sr))
  if fk == 2 || fk == 1:
   while true:
-   if !p.pending_eq:
-    p.skip_nl_doc()
-    k = p.peek_kind(0)
-    if k == TK_EOF || (if fk == 2: k == TK_DEDENT else: k == TK_RBRACE): break
+   p.skip_nl_doc()
+   k=p.peek_kind(0)
+   if k==TK_EOF||(if fk==2: k==TK_DEDENT else: k==TK_RBRACE): break
    bef = p.pos
    if fk==1: p.statement_line=StatementLine{start=bef scanned=bef}
    if started { s1 = parse_stmt(p); p.sc.ids.push(s1) }
@@ -67,14 +66,14 @@ _parse_body(p *Parser, mode uint, vb, ib bool, scalar uint=NO) Span uses alloc m
    elif mode == 2 && p.at_clause_kw("inv", true) { p.pos++; e3 = pexpr.parse_expr(p); p.sc.ids2.push(e3) }
    else { started = true; s1 = parse_stmt(p); p.sc.ids.push(s1) }
    if p.at(TK_COMMA): diag_hints.statement_comma(p, bef, fk == 2)
-   if !p.pending_eq && p.pos < tl && p.toks.ptr[p.pos].kind == TK_SEMI: p.pos++
-   if fk == 2 && !p.pending_eq && p.pos < tl && !(p.toks.ptr[p.pos].kind in TK_NL,TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF):
-    prev_ok = p.pos > 0 && (p.toks.ptr[p.pos - 1].kind in TK_DEDENT,TK_NL,TK_SEMI)
+   _=p.eat(TK_SEMI)
+   if fk==2&&!p.at_stmt_end():
+    prev_ok=p.type_tail==0&&p.pos>0&&(p.toks.ptr[p.pos-1].kind in TK_DEDENT,TK_NL,TK_SEMI)
     if !prev_ok:
      if !diag_hints.recover_bool_words(p): diag_hints.unexpected_token(p,"E010","in statement")
      p.recover_line()
    if p.pos == bef { if fk == 2: p.recover_line() else: _=p.bump() }
- elif fk == 3 && (p.pending_eq || (p.pos < tl && !(p.toks.ptr[p.pos].kind in TK_NL, TK_SEMI, TK_DEDENT, TK_RBRACE, TK_EOF))):
+ elif fk==3&&!p.at_stmt_end():
   bef=p.pos; errors=p.ctx.errs
   if !started && mode == 1 && p.at_clause_kw("req", true) { p.pos++; e1 = pexpr.parse_expr(p); p.sc.ids2.push(e1) }
   elif !started && mode == 1 && p.at_clause_kw("ens", true) { p.pos++; e2 = pexpr.parse_expr(p); p.sc.ids3.push(e2) }
@@ -96,7 +95,7 @@ parse_stmt(p *Parser) uint uses alloc mem io:
  if p.depth_hit || p.depth >= MAX_NEST { if !p.enter(): return _mk_s(p, SK_BREAK, p.cur_line(), p.cur_col(), 0, 0, 0) }
  else: p.depth++
  r = 0
- if p.pending_eq || p.pos >= p.toks.len:
+ if p.type_tail!=0||p.pos>=p.toks.len:
   r = _parse_expr_stmt(p, p.cur_line(), p.cur_col())
  else:
   k = phead.stmt_kind(p, 0)
@@ -213,7 +212,7 @@ pkg try_let_else(p *Parser,ln,col uint) (uint,uint): plet.parse(p,ln,col)
 
 parse_bound_value(p *Parser) uint uses alloc mem io:
  cond = pexpr.parse_expr(p)
- if !p.pending_eq && p.pos < p.toks.len && p.toks.ptr[p.pos].kind == TK_ELSE: return finish_bound_else(p, cond)
+ if p.at(TK_ELSE): return finish_bound_else(p,cond)
  diag_hints.check_stmt_trailing_habit(p)
  if p.sc.reading: pcond.reading_choice_end(p,cond) else: cond
 
@@ -239,23 +238,18 @@ _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
   if sid != NO: return sid
   if p.pos != before { ln = p.cur_line(); col = p.cur_col() }
   if p.at(TK_LPAREN) { up = _try_unpack(p, ln, col, parens=true); if up != NO: return up }
- if !p.pending_eq && p.pos + 1 < p.toks.len && p.toks.ptr[p.pos].kind == TK_IDENT:
+ if p.type_tail==0&&p.pos+1 < p.toks.len&&p.toks.ptr[p.pos].kind==TK_IDENT:
   t1 = &p.toks.ptr[p.pos + 1]
   if t1.kind == TK_COMMA { up = _try_unpack(p, ln, col); if up != NO: return up }
-  elif !p.pending_gt&&((t1.ws&&p.starts_ty_at(p.pos+1))||
+  elif ((t1.ws&&p.starts_ty_at(p.pos+1))||
    (t1.kind==TK_COLON&&diag_hints.has_local_type_colon(p,scoped))):
    td=_try_typed_decl(p,ln,col,scoped)
    if td!=NO: return td
   if scoped { p.pos++; we = pexpr.parse_expr(p); return _mk_s(p, SK_WITH, ln, col, we, 0, 0) }
  lhs = pexpr.parse_expr(p)
- if p.pending_eq:
-  p.pending_eq = false; bv = _assigned_value(p)
-  return _mk_s(p, SK_ASSIGN, ln, col, lhs, AO_SET, bv)
- if p.pos >= p.toks.len:
-  return _mk_s(p, SK_EXPR, ln, col, lhs, 0, 0)
- k = p.toks.ptr[p.pos].kind
+ k=p.peek_kind(0)
  if k == TK_EQ:
-  p.pos++; bv = _assigned_value(p)
+  p.advance();bv=_assigned_value(p)
   return _mk_s(p, SK_ASSIGN, ln, col, lhs, AO_SET, bv)
  if k in TK_NL, TK_SEMI, TK_DEDENT, TK_RBRACE, TK_EOF:
   return _mk_s(p, SK_EXPR, ln, col, lhs, 0, 0)
@@ -335,7 +329,7 @@ parse_if_data(p *Parser, val_block bool = false) uint uses alloc mem io:
  if th.n == 0: th = parse_block_in(p, val_block, true)
  em = p.sc.elifs.len
  tl = p.toks.len
- while eb.n == 0 && !p.pending_eq && p.pos < tl:
+ while eb.n==0&&p.type_tail==0&&p.pos < tl:
   if nested && p.pos > 0 && p.toks.ptr[p.pos - 1].kind == TK_DEDENT: break
   j = p.pos
   if !nested:
