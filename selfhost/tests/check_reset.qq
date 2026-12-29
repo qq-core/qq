@@ -1,0 +1,35 @@
+import ast
+import serve_inc
+import tys
+
+test "checker reset restores scalar defaults and retains table storage":
+ use ctx=ast.ctx_new()
+ use sm=tys.sema_new(&ctx)
+ use empty=ast.ctx_new()
+ use fresh=tys.sema_new(&empty)
+ for f in tys.Sema.fields:
+  if f.type.kind=="bool": *f.ptr(&sm)=true
+ sm.main_fn=7
+ sm.mono_depth=5
+ sm.poly_mname1="previous"
+ _=sm.intern("scratch",tys.Ty{kind=tys.K_INT a=17})
+ sm.tids.reserve(256)
+ cap=sm.tids.cap
+ sm.reset()
+ assert(sm.ctx==&ctx)
+ for f in tys.Sema.fields:
+  if f.type.kind=="bool": assert(*f.ptr(&sm)==*f.ptr(&fresh))
+ assert(sm.main_fn==fresh.main_fn&&sm.mono_depth==fresh.mono_depth)
+ assert(sm.poly_mname1==fresh.poly_mname1&&sm.highest_type==fresh.highest_type)
+ assert(sm.tys.len==fresh.tys.len&&sm.tids.len==fresh.tids.len)
+ assert(sm.tids.cap==cap)
+
+test "clearing a borrowed overlay returns source ownership to its default":
+ use ctx=ast.ctx_new()
+ use live=serve_inc.new_live(&ctx)
+ live.ready=true
+ live.active=true
+ live.borrowed=true
+ live.saved_src="cached revision"
+ live.clear_inc()
+ assert(!live.ready&&!live.active&&!live.borrowed&&live.saved_src=="")

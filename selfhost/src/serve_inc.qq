@@ -71,6 +71,7 @@ Live.clear_inc() uses alloc mem:
  if active&&!borrowed: pkg_cache.free_str(saved_src)
  saved_src=""
  active=false
+ borrowed=false
  ready = false
  loc_undo.clear(); fn_undo.clear(); drop_undo.clear()
 

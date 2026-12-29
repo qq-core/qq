@@ -2,4 +2,5 @@
 
 
 def suites(c):
-    return [(name, c.sh) for name in ("test_mod_cache_check", "test_mod_cache_reexports", "test_mod_cache_audit")]
+    checks = ("test_mod_cache_check", "test_mod_cache_reexports", "test_mod_cache_audit")
+    return [("test_mod_cache_reset", c.both), *((name, c.sh) for name in checks)]

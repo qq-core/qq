@@ -143,13 +143,11 @@ sema_new(ctx *Ctx) Sema uses alloc mem:
 Sema.reset() uses alloc mem:
  for f in Sema.fields:
   if f.type.kind=="struct": f.ptr(self).clear()
- main_fn=NO;mono_depth=0;gfn_bloom=0;cur_inst_file=0;cur_inst_line=0;cur_inst_col=0;mono_limit_hit=false;library_mode=false
- freestanding=false
+  elif f.type.kind=="bool": *f.ptr(self)=false
+  elif f.type.is_int: *f.ptr(self)=0
+ main_fn=NO
  poly_mname1=""
- legacy_safety_runs=0; has_lowercase_type=false
- highest_type=0
  _seed_types(self)
- close_decls_ready=false
 
 Sema.set_inst(fid, fi, ln, col uint) uses alloc:
  loc = if cur_inst_line != 0: SourceLoc{cur_inst_file, cur_inst_line, cur_inst_col} elif ln != 0: SourceLoc{fi, ln, col} else: return
