@@ -1,5 +1,9 @@
 /// Precomputed affine Niels coordinates for the Ed25519 base point.
 
+import std/_ed25519_fe: P2_0,P2_N
+
+pkg struct Niels: ypx,ymx,xy2d uint[5]
+
 // Four 16-entry tables for the signed comb, scaled by powers of 2^13.
 // In table g, the five teeth are 2^(13*g + 52*j) * B for j = 0..4.
 // Each entry sums the last tooth and the first four with sign set by the index.
@@ -177,7 +181,7 @@ pkg const COMB3 uint[240]=[
 ]
 
 // Odd multiples of the base point for width-8 verification.
-pkg const W8B uint[960]=[
+const _W8B uint[960]=[
  0x493c6f58c3b85,0xdf7181c325f7,0xf50b0b3e4cb7,0x5329385a44c32,0x7cf9d3a33d4b,
  0x3905d740913e,0xba2817d673a2,0x23e2827f4e67c,0x133d2e0c21a34,0x44fd2f9298f81,
  0x11205877aaa68,0x479955893d579,0x50d66309b67a0,0x2d42d0dbee5ee,0x6f117b689f0c6,
@@ -371,3 +375,87 @@ pkg const W8B uint[960]=[
  0x6a138a034513c,0x5e8df3a73beec,0x51b92983f9880,0x1e994571c80c6,0x44ef4632b581b,
  0x6491c21d364c9,0x58ca44944b47a,0x1c725d1768ee,0x1e7ab7a88ece0,0x7054899c44b5f,
 ]
+
+// Constant-time selection reads every limb of every table entry.
+pkg comb_select(out *Niels,table const *uint[240],idx,neg uint):
+ m0=0-((0==idx) as uint)
+ m1=0-((1==idx) as uint)
+ m2=0-((2==idx) as uint)
+ m3=0-((3==idx) as uint)
+ m4=0-((4==idx) as uint)
+ m5=0-((5==idx) as uint)
+ m6=0-((6==idx) as uint)
+ m7=0-((7==idx) as uint)
+ m8=0-((8==idx) as uint)
+ m9=0-((9==idx) as uint)
+ m10=0-((10==idx) as uint)
+ m11=0-((11==idx) as uint)
+ m12=0-((12==idx) as uint)
+ m13=0-((13==idx) as uint)
+ m14=0-((14==idx) as uint)
+ m15=0-((15==idx) as uint)
+ nm=0-neg
+ for i..5:
+  o=i*48
+  p=((*table)[o+0]&m0)
+  p|=(*table)[o+1]&m1
+  p|=(*table)[o+2]&m2
+  p|=(*table)[o+3]&m3
+  p|=(*table)[o+4]&m4
+  p|=(*table)[o+5]&m5
+  p|=(*table)[o+6]&m6
+  p|=(*table)[o+7]&m7
+  p|=(*table)[o+8]&m8
+  p|=(*table)[o+9]&m9
+  p|=(*table)[o+10]&m10
+  p|=(*table)[o+11]&m11
+  p|=(*table)[o+12]&m12
+  p|=(*table)[o+13]&m13
+  p|=(*table)[o+14]&m14
+  p|=(*table)[o+15]&m15
+  m=((*table)[o+16]&m0)
+  m|=(*table)[o+17]&m1
+  m|=(*table)[o+18]&m2
+  m|=(*table)[o+19]&m3
+  m|=(*table)[o+20]&m4
+  m|=(*table)[o+21]&m5
+  m|=(*table)[o+22]&m6
+  m|=(*table)[o+23]&m7
+  m|=(*table)[o+24]&m8
+  m|=(*table)[o+25]&m9
+  m|=(*table)[o+26]&m10
+  m|=(*table)[o+27]&m11
+  m|=(*table)[o+28]&m12
+  m|=(*table)[o+29]&m13
+  m|=(*table)[o+30]&m14
+  m|=(*table)[o+31]&m15
+  t=((*table)[o+32]&m0)
+  t|=(*table)[o+33]&m1
+  t|=(*table)[o+34]&m2
+  t|=(*table)[o+35]&m3
+  t|=(*table)[o+36]&m4
+  t|=(*table)[o+37]&m5
+  t|=(*table)[o+38]&m6
+  t|=(*table)[o+39]&m7
+  t|=(*table)[o+40]&m8
+  t|=(*table)[o+41]&m9
+  t|=(*table)[o+42]&m10
+  t|=(*table)[o+43]&m11
+  t|=(*table)[o+44]&m12
+  t|=(*table)[o+45]&m13
+  t|=(*table)[o+46]&m14
+  t|=(*table)[o+47]&m15
+  d=(p^m)&nm
+  out.ypx[i]=p^d
+  out.ymx[i]=m^d
+  bias=if i==0: P2_0 else: P2_N
+  out.xy2d[i]=t^((t^(bias-t))&nm)
+
+pkg load_verify_base(idx uint,neg bool,out *Niels):
+ if idx>=64: return
+ o=idx*15
+ if neg:
+  for k..5 {out.ypx[k]=_W8B[o+5+k];out.ymx[k]=_W8B[o+k]}
+  out.xy2d[0]=P2_0-_W8B[o+10];for k in 1..5 {out.xy2d[k]=P2_N-_W8B[o+10+k]}
+ else:
+  for k..5 {out.ypx[k]=_W8B[o+k];out.ymx[k]=_W8B[o+5+k];out.xy2d[k]=_W8B[o+10+k]}

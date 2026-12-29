@@ -6,7 +6,7 @@ import std/crypto
 import std/sha512
 import std/rand
 import std/_ed25519_scalar: L0,L1,L3,reduce64,muladd,is_canonical,wnaf
-import std/_ed25519_tables: COMB0,COMB1,COMB2,COMB3,W8B
+import std/_ed25519_tables: COMB0,COMB1,COMB2,COMB3,Niels,comb_select,load_verify_base
 import std/_ed25519_fe: P2_0,P2_N,load64,store64,from_strict,is_zero,pow22523
 pub import std/_ed25519_fe: fe_from_bytes,fe_canon,fe_to_bytes,fe_mul,fe_sqr,fe_sqrn,fe_inv
 
@@ -20,7 +20,6 @@ const _D2 uint[5]=[0x69b9426b2f159,0x35050762add7a,0x3cf44c0038052,0x6738cc74079
 const _SQRT_M1 uint[5]=[0x61b274a0ea0b0,0x0d5a5fc8f189d,0x7ef5e9cbd0c60,0x78595a6804c9e,0x2b8324804fc1d]
 
 struct _Pt: x,y,z,t uint[5]
-struct _Niels: ypx,ymx,xy2d uint[5]
 struct _Cached: ypx,ymx,z2,t2d uint[5]
 
 // Extended twisted Edwards curve operations (a = -1, complete, unrolled 5-limb ops).
@@ -45,7 +44,7 @@ _pt_dbl(p *_Pt,need_t bool):
  fe_mul(&p.x,&e,&f);fe_mul(&p.y,&g,&h);fe_mul(&p.z,&f,&g)
  if need_t: fe_mul(&p.t,&e,&h)
 
-_pt_add_niels(p *_Pt,n const *_Niels,need_t bool):
+_pt_add_niels(p *_Pt,n const *Niels,need_t bool):
  t0 uint[5];t1 uint[5];a uint[5]
  b uint[5];c uint[5];e uint[5]
  f uint[5];g uint[5];h uint[5]
@@ -132,81 +131,6 @@ _pt_decode_negative(pk const []byte,out *_Pt) bool:
  for i..5 {out.x[i]=x[i];out.y[i]=y[i];out.z[i]=0}
  out.z[0]=1;fe_mul(&out.t,&x,&y);true
 
-// Constant-time selection reads every limb of every table entry.
-_comb_select(out *_Niels,table const *uint[240],idx,neg uint):
- m0=0-((0==idx) as uint)
- m1=0-((1==idx) as uint)
- m2=0-((2==idx) as uint)
- m3=0-((3==idx) as uint)
- m4=0-((4==idx) as uint)
- m5=0-((5==idx) as uint)
- m6=0-((6==idx) as uint)
- m7=0-((7==idx) as uint)
- m8=0-((8==idx) as uint)
- m9=0-((9==idx) as uint)
- m10=0-((10==idx) as uint)
- m11=0-((11==idx) as uint)
- m12=0-((12==idx) as uint)
- m13=0-((13==idx) as uint)
- m14=0-((14==idx) as uint)
- m15=0-((15==idx) as uint)
- nm=0-neg
- for i..5:
-  o=i*48
-  p=((*table)[o+0]&m0)
-  p|=(*table)[o+1]&m1
-  p|=(*table)[o+2]&m2
-  p|=(*table)[o+3]&m3
-  p|=(*table)[o+4]&m4
-  p|=(*table)[o+5]&m5
-  p|=(*table)[o+6]&m6
-  p|=(*table)[o+7]&m7
-  p|=(*table)[o+8]&m8
-  p|=(*table)[o+9]&m9
-  p|=(*table)[o+10]&m10
-  p|=(*table)[o+11]&m11
-  p|=(*table)[o+12]&m12
-  p|=(*table)[o+13]&m13
-  p|=(*table)[o+14]&m14
-  p|=(*table)[o+15]&m15
-  m=((*table)[o+16]&m0)
-  m|=(*table)[o+17]&m1
-  m|=(*table)[o+18]&m2
-  m|=(*table)[o+19]&m3
-  m|=(*table)[o+20]&m4
-  m|=(*table)[o+21]&m5
-  m|=(*table)[o+22]&m6
-  m|=(*table)[o+23]&m7
-  m|=(*table)[o+24]&m8
-  m|=(*table)[o+25]&m9
-  m|=(*table)[o+26]&m10
-  m|=(*table)[o+27]&m11
-  m|=(*table)[o+28]&m12
-  m|=(*table)[o+29]&m13
-  m|=(*table)[o+30]&m14
-  m|=(*table)[o+31]&m15
-  t=((*table)[o+32]&m0)
-  t|=(*table)[o+33]&m1
-  t|=(*table)[o+34]&m2
-  t|=(*table)[o+35]&m3
-  t|=(*table)[o+36]&m4
-  t|=(*table)[o+37]&m5
-  t|=(*table)[o+38]&m6
-  t|=(*table)[o+39]&m7
-  t|=(*table)[o+40]&m8
-  t|=(*table)[o+41]&m9
-  t|=(*table)[o+42]&m10
-  t|=(*table)[o+43]&m11
-  t|=(*table)[o+44]&m12
-  t|=(*table)[o+45]&m13
-  t|=(*table)[o+46]&m14
-  t|=(*table)[o+47]&m15
-  d=(p^m)&nm
-  out.ypx[i]=p^d
-  out.ymx[i]=m^d
-  bias=if i==0: P2_0 else: P2_N
-  out.xy2d[i]=t^((t^(bias-t))&nm)
-
 // Constant-time base multiplication using four signed five-tooth combs.
 _scalarmult_base(sc const *uint[4],out *_Pt):
  s0=(*sc)[0];s1=(*sc)[1];s2=(*sc)[2]
@@ -224,7 +148,7 @@ _scalarmult_base(sc const *uint[4],out *_Pt):
  // The five teeth are 52 bits apart. The top padding bit encodes the odd representative.
  h1=(k0>>52)|(k1<<12);h2=(k1>>40)|(k2<<24);h3=(k2>>28)|(k3<<36)
  h4=(k3>>16)|(1<<51)
- *out=_Pt{y=[1,0,0,0,0] z=[1,0,0,0,0]};np=_Niels{};defer crypto.ct_zero_val(&np)
+ *out=_Pt{y=[1,0,0,0,0] z=[1,0,0,0,0]};np=Niels{};defer crypto.ct_zero_val(&np)
  for step..13:
   t=12-step
   if step>0: _pt_dbl(out,true)
@@ -236,20 +160,11 @@ _scalarmult_base(sc const *uint[4],out *_Pt):
    b2=((h2>>sh)&1)^neg
    b3=((h3>>sh)&1)^neg
    idx=(b3<<3)|(b2<<2)|(b1<<1)|b0
-   if group==0: _comb_select(&np,&COMB3,idx,neg)
-   elif group==1: _comb_select(&np,&COMB2,idx,neg)
-   elif group==2: _comb_select(&np,&COMB1,idx,neg)
-   else: _comb_select(&np,&COMB0,idx,neg)
+   if group==0: comb_select(&np,&COMB3,idx,neg)
+   elif group==1: comb_select(&np,&COMB2,idx,neg)
+   elif group==2: comb_select(&np,&COMB1,idx,neg)
+   else: comb_select(&np,&COMB0,idx,neg)
    _pt_add_niels(out,&np,group<3)
-
-_load_verify_base(idx uint,neg bool,out *_Niels):
- if idx>=64: return
- o=idx*15
- if neg:
-  for k..5 {out.ypx[k]=W8B[o+5+k];out.ymx[k]=W8B[o+k]}
-  out.xy2d[0]=P2_0-W8B[o+10];for k in 1..5 {out.xy2d[k]=P2_N-W8B[o+10+k]}
- else:
-  for k..5 {out.ypx[k]=W8B[o+k];out.ymx[k]=W8B[o+5+k];out.xy2d[k]=W8B[o+10+k]}
 
 /// Constant-time Curve25519 Montgomery basepoint `X25519(sk, 9)` via Edwards comb (`u = (Z+Y)/(Z-Y)`).
 montgomery_base(sk str,out []byte)!badlen:
@@ -331,13 +246,13 @@ verify(pk,msg,sig const []byte) bool:
  wnaf(&s,8,&nb)
  top=255;while top>0&&top<256&&na[top]==0&&nb[top]==0 {top--}
  if top>255: return false
- q=_Pt{y=[1,0,0,0,0] z=[1,0,0,0,0]};np=_Niels{}
+ q=_Pt{y=[1,0,0,0,0] z=[1,0,0,0,0]};np=Niels{}
  for step..top+1:
   i=top-step;if i>=256: break
   da=na[i] as uint;db=nb[i] as uint
   if step>0: _pt_dbl(&q,(da|db)!=0)
   if da!=0 {idx=(da&15)-1;if idx<8: _pt_add_cached(&q,&atab[idx],(da&0x80)!=0,db!=0)}
-  if db!=0 {_load_verify_base((db&0x7f)-1,(db&0x80)!=0,&np);_pt_add_niels(&q,&np,false)}
+  if db!=0 {load_verify_base((db&0x7f)-1,(db&0x80)!=0,&np);_pt_add_niels(&q,&np,false)}
  enc byte[32];_pt_encode(&q,enc[..])
  diff byte=0;for i..32 {diff|=enc[i]^sig[i]}
  diff==0
