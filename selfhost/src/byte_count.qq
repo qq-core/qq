@@ -112,3 +112,39 @@ pkg pointer_base(sm *Sema,p const *Classes,index uint) uint:
  base=sm.einfo[ix.a];bt=sm.tys[base.ty]
  if bt.kind!=K_PTR||bt.a!=T_U8||sm.vec_buf_elem(base.ty)!=NO||!bk_util.is_local(sm,ix.a,base.r1): return NO
  ix.a
+
+// A raw byte store followed by an unsigned index increment.
+// A missing limit local selects the constant bound.
+pkg struct Fill: index,limit,constant,step,base,dst,value uint,lt bool
+
+// Whole-loop emitters need four distinct locals, += and an unsigned byte.
+pkg strided_fill(sm *Sema,st Stmt,whole bool=false) ?Fill:
+ if st.c!=2: return none
+ ctx=sm.ctx;cmp=ctx.exprs[st.a]
+ if cmp.kind!=EK_BINARY||!(cmp.a in BO_LT,BO_LE): return none
+ idx=sm.einfo[cmp.b];j=idx.r1
+ if idx.ty!=T_U64||!bk_util.is_local(sm,cmp.b,j): return none
+ bound=sm.einfo[cmp.c];n=NO;constant=0
+ if bk_util.is_local(sm,cmp.c,bound.r1):
+  if bound.ty!=T_U64||bound.r1==j: return none
+  n=bound.r1
+ elif whole: return none
+ else:
+  c=bk_util.const_u64(sm,cmp.c);if !c.ok: return none
+  constant=c.v
+ a=ctx.ids[st.b];b=ctx.ids[st.b+1];store=ctx.stmts[a];inc=ctx.stmts[b]
+ if store.kind!=SK_ASSIGN||sm.sinfo[a].is_new||store.b!=AO_SET||inc.kind!=SK_ASSIGN||sm.sinfo[b].is_new||!bk_util.is_local(sm,inc.a,j): return none
+ ix=ctx.exprs[store.a]
+ if ix.kind!=EK_INDEX||ix.flag||!bk_util.is_local(sm,ix.b,j): return none
+ et=sm.tys[sm.einfo[store.a].ty];base=sm.einfo[ix.a]
+ if et.kind!=K_INT||et.a!=8||(whole&&et.flag): return none
+ if !bk_util.is_local(sm,ix.a,base.r1)||(base.r1 in j,n)||sm.tys[base.ty].kind!=K_PTR||sm.vec_buf_elem(base.ty)!=NO: return none
+ rhs=inc.c
+ if inc.b==AO_SET&&!whole:
+  add=ctx.exprs[rhs]
+  if add.kind!=EK_BINARY||add.a!=BO_ADD: return none
+  if bk_util.is_local(sm,add.b,j): rhs=add.c elif bk_util.is_local(sm,add.c,j): rhs=add.b else: return none
+ elif inc.b!=AO_ADD: return none
+ step=sm.einfo[rhs]
+ if step.ty!=T_U64||(step.r1 in j,base.r1)||(whole&&step.r1==n)||!bk_util.is_local(sm,rhs,step.r1): return none
+ Fill{index=j limit=n constant=constant step=step.r1 base=base.r1 dst=store.a value=store.c lt=cmp.a==BO_LT}

@@ -213,23 +213,12 @@ try_neon_classify_bytes(g *AGen, st Stmt, si StmtInfo, eimm, er, eslot uint) use
 
 // --- 3. 4x-unrolled strided constant byte-store loop (`while j <= n { p[j] = K; j += step }`) ---
 try_strided_byte_fill(g *AGen, st Stmt) bool uses alloc mem:
- if g.esp != 0 || g.esp_lim < 5 || st.c != 2: return false
- sm = g.sm; ce = sm.ctx.exprs[st.a]
- if ce.kind != EK_BINARY || (ce.a != BO_LE && ce.a != BO_LT) || sm.einfo[ce.b].ty != T_U64 || sm.einfo[ce.c].ty != T_U64: return false
- jr = pinned_of(g, ce.b); nr = pinned_of(g, ce.c); if jr == 0 || nr == 0: return false
- jlid = sm.einfo[ce.b].r1; nlid = sm.einfo[ce.c].r1; if jlid == nlid: return false
- id0 = sm.ctx.ids[st.b]; id1 = sm.ctx.ids[st.b + 1]; s0 = sm.ctx.stmts[id0]; s1 = sm.ctx.stmts[id1]
- if s0.kind != SK_ASSIGN || sm.sinfo[id0].is_new || s0.b != AO_SET || s1.kind != SK_ASSIGN || sm.sinfo[id1].is_new || s1.b != AO_ADD: return false
- if !bk_util.is_local(sm, s1.a, jlid) || sm.einfo[s1.c].ty != T_U64: return false
- sr = pinned_of(g, s1.c); if sr == 0: return false
- slid = sm.einfo[s1.c].r1; if slid == jlid || slid == nlid: return false
- ix = sm.ctx.exprs[s0.a]; if ix.kind != EK_INDEX || ix.flag || a64_chk.idx_needs_chk(g, s0.a, ix): return false
- et = sm.tys[sm.einfo[s0.a].ty]; if et.kind != K_INT || et.flag || et.a != 8: return false
- bt = sm.einfo[ix.a].ty; if sm.tys[bt].kind != K_PTR || sm.vec_buf_elem(bt) != NO: return false
- pr = pinned_of(g, ix.a); if pr == 0 || !bk_util.is_local(sm, ix.b, jlid): return false
- plid = sm.einfo[ix.a].r1; if plid == jlid || plid == nlid || plid == slid: return false
- kv_imm = small_imm(sm, s0.c); if kv_imm > 255: return false
- is_lt = ce.a == BO_LT; g.a.cmp(jr, nr); j_done0 = g.a.reserve()
+ if g.esp!=0||g.esp_lim<5: return false
+ sm=g.sm;p=byte_count.strided_fill(sm,st,whole=true) else return false
+ jr=g.loc_reg[p.index];nr=g.loc_reg[p.limit];sr=g.loc_reg[p.step];pr=g.loc_reg[p.base]
+ if jr==0||nr==0||sr==0||pr==0||a64_chk.idx_needs_chk(g,p.dst,sm.ctx.exprs[p.dst]): return false
+ kv_imm=small_imm(sm,p.value);if kv_imm>255: return false
+ is_lt=p.lt;g.a.cmp(jr,nr);j_done0=g.a.reserve()
  if is_lt: g.a.sub_imm(15, nr, 1) else: g.a.mov_reg(15, nr)
  kv = if kv_imm == 0: 31 else { g.a.movz(9, kv_imm, 0); 9 }; j_sc0 = g.a.reserve()
  g.a.movz(16, 0x0100, 3); g.a.cmp(sr, 16); j_sc1 = g.a.reserve(); g.a.cmp(15, 16); j_sc2 = g.a.reserve()

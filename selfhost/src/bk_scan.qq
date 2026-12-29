@@ -229,3 +229,30 @@ pkg split_plan(sm *Sema,sid uint,redirect uint=NO) ?Split:
  if sm.ctx.exprs[first].kind!=EK_STR:
   if sm.ctx.exprs[src].kind!=EK_IDENT||sm.einfo[src].rk!=RK_LOCAL||!is_local(sm,first,sm.einfo[src].r1): return none
  Split{=src =ch =left =right =first =last =rev}
+
+// A missing limit local means the view's own length. Callers guard aliasing
+// and leave an oversized limit to the original loop for precise traps.
+pkg struct Prefix: index,limit,view,ch uint,plain bool
+
+pkg prefix(sm *Sema,st Stmt) ?Prefix:
+ if st.flag||st.c!=1: return none
+ ctx=sm.ctx;cond=ctx.exprs[st.a]
+ if cond.kind!=EK_BINARY||cond.a!=BO_LAND: return none
+ guard=ctx.exprs[cond.b];cmp=ctx.exprs[cond.c]
+ if guard.kind!=EK_BINARY||guard.a!=BO_LT||cmp.kind!=EK_BINARY||cmp.a!=BO_NE: return none
+ lhs=byte_count.inc_lhs(sm,st.b,st.c)
+ if lhs==NO||sm.einfo[lhs].ty!=T_U64: return none
+ i=sm.einfo[lhs].r1;if !is_local(sm,guard.b,i): return none
+ load=cmp.b;key=cmp.c
+ if ctx.exprs[load].kind!=EK_INDEX {load=cmp.c;key=cmp.b}
+ ix=ctx.exprs[load]
+ if ix.kind!=EK_INDEX||ix.flag||!is_local(sm,ix.b,i)||sm.einfo[load].ty!=T_U8: return none
+ base=sm.einfo[ix.a];s=base.r1
+ if !is_local(sm,ix.a,s)||!sm.is_str_like(base.ty): return none
+ end=sm.einfo[guard.c];e=ctx.exprs[guard.c];limit=NO
+ if end.ty!=T_U64: return none
+ if is_local(sm,guard.c,end.r1)&&end.r1!=i: limit=end.r1
+ elif e.kind!=EK_FIELD||end.rk!=RK_SLICE_LEN||!is_local(sm,e.a,s): return none
+ c=bk_util.const_u64(sm,key);if !c.ok||c.v>255: return none
+ plain=load==cmp.b&&(ctx.exprs[key].kind in EK_CHAR,EK_INT)&&ctx.stmts[ctx.ids[st.b]].kind==SK_INCDEC
+ Prefix{index=i =limit view=s ch=c.v =plain}

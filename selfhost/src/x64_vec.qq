@@ -349,40 +349,17 @@ try_sse2_classify_bytes(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) bool us
 // --- 8. 4x SIB-unrolled strided constant byte fill (`while j <= n { p[j] = C; j += step }`) ---
 /// Emits a 4x-unrolled SIB prefix before the normal `while` loop, using ONLY {RAX, RCX, RDX, R10, R11}.
 try_strided_byte_fill(g *XGen, st Stmt) uses alloc mem:
- if st.flag || st.c != 2 || (!g.release && st.f > 0): return
- sm = g.sm; ce = sm.ctx.exprs[st.a]
- if ce.kind != EK_BINARY || (ce.a != BO_LE && ce.a != BO_LT): return
- je = sm.ctx.exprs[ce.b]; jei = sm.einfo[ce.b]
- if je.kind != EK_IDENT || jei.rk != RK_LOCAL || jei.ty != T_U64 || g.loc_nopin[jei.r1] != 0: return
- jlid = jei.r1; lim_c = x64_opt.const_u64(sm, ce.c); lim_lid = NO
- if !lim_c.ok:
-  le = sm.ctx.exprs[ce.c]; lei = sm.einfo[ce.c]
-  if le.kind != EK_IDENT || lei.rk != RK_LOCAL || lei.ty != T_U64 || lei.r1 == jlid || g.loc_nopin[lei.r1] != 0: return
-  lim_lid = lei.r1
- s0 = sm.ctx.stmts[sm.ctx.ids[st.b]]; s1 = sm.ctx.stmts[sm.ctx.ids[st.b + 1]]
- if s0.kind != SK_ASSIGN || sm.sinfo[sm.ctx.ids[st.b]].is_new || s0.b != AO_SET: return
- ix = sm.ctx.exprs[s0.a]; ixi = sm.einfo[s0.a]
- if ix.kind != EK_INDEX || ix.flag || (ixi.ty != T_U8 && ixi.ty != T_I8) || !bk_util.is_local(sm, ix.b, jlid): return
- pe = sm.ctx.exprs[ix.a]; pei = sm.einfo[ix.a]
- if pe.kind != EK_IDENT || pei.rk != RK_LOCAL || sm.tys[pei.ty].kind != K_PTR || sm.vec_buf_elem(pei.ty) != NO: return
- plid = pei.r1; if plid == jlid || plid == lim_lid || g.loc_nopin[plid] != 0: return
- vc = x64_opt.const_u64(sm, s0.c); if !vc.ok: return
- if s1.kind != SK_ASSIGN || sm.sinfo[sm.ctx.ids[st.b + 1]].is_new || !bk_util.is_local(sm, s1.a, jlid): return
- step_e = NO
- if s1.b == AO_ADD: step_e = s1.c
- elif s1.b == AO_SET:
-  ae = sm.ctx.exprs[s1.c]
-  if ae.kind == EK_BINARY && ae.a == BO_ADD:
-   if bk_util.is_local(sm, ae.b, jlid): step_e = ae.c elif bk_util.is_local(sm, ae.c, jlid): step_e = ae.b
- if step_e == NO: return
- se = sm.ctx.exprs[step_e]; sei = sm.einfo[step_e]
- if se.kind != EK_IDENT || sei.rk != RK_LOCAL || sei.ty != T_U64 || sei.r1 == jlid || sei.r1 == plid || g.loc_nopin[sei.r1] != 0: return
- slid = sei.r1; vb = vc.v & 0xff
+ sm=g.sm;p=byte_count.strided_fill(sm,st) else return
+ if !(sm.einfo[p.dst].ty in T_U8,T_I8): return
+ jlid=p.index;lim_lid=p.limit;slid=p.step;plid=p.base
+ if g.loc_nopin[jlid]!=0||g.loc_nopin[slid]!=0||g.loc_nopin[plid]!=0||(lim_lid!=NO&&g.loc_nopin[lim_lid]!=0): return
+ vc=bk_util.const_u64(sm,p.value);if !vc.ok: return
+ vb=vc.v&255;pei=sm.einfo[sm.ctx.exprs[p.dst].a]
  use sk = vec.with_cap<uint>(6)
  ld_loc(g, R10, slid, T_U64); g.a.test_(R10, R10); sk.push(g.a.jcc_rel32(CC_E))
  g.a.mov_ri64(R11, 0x1000000000000000); g.a.cmp(R10, R11); sk.push(g.a.jcc_rel32(CC_AE))
  ld_loc(g, RAX, jlid, T_U64)
- if lim_lid != NO: ld_loc(g, RDX, lim_lid, T_U64) else: g.a.mov_ri64(RDX, lim_c.v)
+ if lim_lid!=NO: ld_loc(g,RDX,lim_lid,T_U64) else: g.a.mov_ri64(RDX,p.constant)
  g.a.mov_rr(RCX, RDX); g.a.sub(RCX, RAX); sk.push(g.a.jcc_rel32(CC_B))
  g.a.mov_rr(R11, R10); g.a.shl_i(R11, 2); g.a.cmp(RCX, R11); sk.push(g.a.jcc_rel32(CC_B))
  ld_loc(g, RCX, plid, pei.ty)

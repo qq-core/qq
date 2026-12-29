@@ -180,33 +180,10 @@ pkg try_cmp_rhs_rcx(g *XGen,lhs,rhs,cc uint) bool uses alloc mem:
 /// Accelerates pure `while i < lim && s[i] != const_byte: i++` (or `i += 1`) when `lim <= s.len`.
 /// Clobbers ONLY `{RAX, RCX, RDX, R10, R11, XMM0..XMM2}` (zero R8/R9/callee-saved clobber).
 pkg try_while_scan_byte(g *XGen, st Stmt) uses alloc mem:
- if st.flag || st.c != 1 || (!g.release && st.f > 0): return
- sm = g.sm; ce = sm.ctx.exprs[st.a]
- if ce.kind != EK_BINARY || ce.a != BO_LAND: return
- c0 = sm.ctx.exprs[ce.b]; c1 = sm.ctx.exprs[ce.c]
- if c0.kind != EK_BINARY || c0.a != BO_LT || c1.kind != EK_BINARY || c1.a != BO_NE: return
- // Match `i < lim` where `i` and `lim` are unaliased `uint` locals.
- ie = sm.ctx.exprs[c0.b]; iei = sm.einfo[c0.b]; le = sm.ctx.exprs[c0.c]; lei = sm.einfo[c0.c]
- if ie.kind != EK_IDENT || iei.rk != RK_LOCAL || iei.ty != T_U64 || iei.r1 >= g.loc_nopin.len || g.loc_nopin[iei.r1] != 0: return
- if le.kind != EK_IDENT || lei.rk != RK_LOCAL || lei.ty != T_U64 || lei.r1 == iei.r1 || lei.r1 >= g.loc_nopin.len || g.loc_nopin[lei.r1] != 0: return
- ilid = iei.r1; llid = lei.r1
- // Match `s[i] != ch` where `s` is local `str`/`bytes`/`[]byte` and `ch` is a byte constant.
- ix = sm.ctx.exprs[c1.b]; ch_e = c1.c
- if ix.kind != EK_INDEX { ix = sm.ctx.exprs[c1.c]; ch_e = c1.b }
- if ix.kind != EK_INDEX || ix.flag || !bk_util.is_local(sm, ix.b, ilid): return
- ch_c = const_u64(sm, ch_e); if !ch_c.ok || ch_c.v > 255: return
- se = sm.ctx.exprs[ix.a]; sei = sm.einfo[ix.a]
- if se.kind != EK_IDENT || sei.rk != RK_LOCAL || sei.r1 == ilid || sei.r1 == llid: return
- styk = sm.tys[sei.ty].kind
- if !(styk in K_STR,K_BYTES,K_SLICE) || sm.elem_ty(sei.ty) != T_U8: return
- slid = sei.r1
- // Match body `i++` or `i += 1`.
- sid0 = sm.ctx.ids[st.b]; b0 = sm.ctx.stmts[sid0]
- if drop_plan.stmt_acts(sm, sid0).1 > 0: return
- ok_inc = (b0.kind == SK_INCDEC && b0.flag && bk_util.is_local(sm, b0.a, ilid))
- if !ok_inc && b0.kind == SK_ASSIGN && !sm.sinfo[sid0].is_new && b0.b == AO_ADD && bk_util.is_local(sm, b0.a, ilid):
-  inc_c = const_u64(sm, b0.c); ok_inc = inc_c.ok && inc_c.v == 1
- if !ok_inc: return
+ if !g.release&&st.f>0: return
+ p=bk_scan.prefix(g.sm,st) else return
+ ilid=p.index;llid=p.limit;slid=p.view
+ if ilid>=g.loc_nopin.len||llid>=g.loc_nopin.len||g.loc_nopin[ilid]!=0||g.loc_nopin[llid]!=0: return
  // Guard: `lim <= s.len` (preserves exact OOB trap via scalar fallback if `lim > s.len`) & `i < lim`.
  ld_loc(g, RAX, ilid, T_U64); ld_loc(g, R11, llid, T_U64)
  if x64_sroa.is_sp_param(g, slid) { ld_loc(g, RCX, g.sp_len[slid], T_U64); ld_loc(g, R10, g.sp_ptr[slid], T_U64) }
@@ -215,7 +192,7 @@ pkg try_while_scan_byte(g *XGen, st Stmt) uses alloc mem:
  g.a.sub(R11, RAX); j_sk2 = g.a.jcc_rel32(CC_BE)
  // Now R10 = s.ptr + i, R11 = rem = lim - i > 0.
  g.a.add(R10, RAX)
- ch = (ch_c.v & 0xff) as int
+ ch=p.ch as int
  g.a.cmp_i(R11, 16); j_sse = g.a.jcc_rel32(CC_AE)
  // Fast tight scalar loop for short (< 16B) spans: zero bounds check, zero stack reload, zero SSE setup!
  g.a.mov_ri64(RCX, 0)
@@ -227,7 +204,7 @@ pkg try_while_scan_byte(g *XGen, st Stmt) uses alloc mem:
  j_dn1 = g.a.jmp_rel32()
  // >= 16B span: 32B/iter SSE2 scan!
  g.a.patch_here(j_sse)
- jm1, jm2 = x64_vec.emit_find_byte_sse2(g, ch_c.v & 0xff, NO)
+ jm1,jm2=x64_vec.emit_find_byte_sse2(g,p.ch,NO)
  // Found at offset RAX relative to R10 (= s.ptr + old_i): new_i = old_i + RAX.
  ld_loc(g, RCX, ilid, T_U64); g.a.add(RAX, RCX); st_loc(g, RAX, ilid, T_U64)
  j_dn2 = g.a.jmp_rel32()
