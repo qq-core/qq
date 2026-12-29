@@ -24,8 +24,20 @@ pub(super) fn temporary_view(cfg: &Scfg, drop_no: u32, (key, origin): (u64, Scfg
     true
 }
 
+fn same_send_call(d: &Diag, call: ScfgSpan) -> bool {
+    let operand = d.primary;
+    if d.kind != DIAG_NON_SEND || operand.file != call.file || operand.line != call.line { return false; }
+    if operand.col == call.col { return true; }
+    // The operand check can carry only a point, as it does for a record literal.
+    d.place != 0 && call.start < operand.start && operand.start < call.end
+}
+
 pub(super) fn emit(out: &mut Vec<Diag>, d: Diag) { emit_grouped(out, d, false); }
 fn emit_grouped(out: &mut Vec<Diag>, d: Diag, exact: bool) {
+    if d.kind == DIAG_NON_SEND && d.place == 0 && d.primary.has_end {
+        if !out.iter().any(|x| same_send_call(x, d.primary)) { out.push(d); }
+        return;
+    }
     if d.kind == DIAG_TEMP_VIEW {
         if !out.contains(&d) { out.push(d); }
         return;
