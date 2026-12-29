@@ -133,7 +133,7 @@ test "MirV2 C11 declines a verified borrowed call before emitting a scalar opera
  body.finish(entry,ir.Term{kind=ir.RET =value})
  _declines_without_output(&body,&table)
 
-test "MirV2 C11 preflights control transfers before a checked division can mutate the shell":
+test "MirV2 C11 checks the switch file before a checked division can mutate the shell":
  use table=signatures.new(1)
  table.define(0,[types.U64 as uint,types.U64],types.U64)
  use body=ir.Mir{result=types.U64}
@@ -142,7 +142,8 @@ test "MirV2 C11 preflights control transfers before a checked division can mutat
  value=body.add(ir.Inst{op=ir.DIV ty=types.U64 x=0 y=1 =loc})
  next=body.start([types.U64])
  edge=body.edge(next,[value])
- term=body.switch_term(value,[ir.SwitchCase{bits=0 =edge}],edge)
+ missing_file=ir.SourceLoc{file=1 line=3 col=7}
+ term=body.switch_term(value,[ir.SwitchCase{bits=0 =edge}],edge,missing_file)
  body.finish(entry,term)
  body.finish(next,ir.Term{kind=ir.RET value=body.blocks[next].first})
  _declines_without_output(&body,&table)

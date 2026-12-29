@@ -46,7 +46,7 @@ _supported_body(m const *ir.Mir,table const *signatures.Signatures,fid,files uin
   if !_location(v.loc,files)||!_supported_inst(m,table,v): return false
  for b in m.blocks:
   t=b.term
-  if !(t.kind in ir.RET,ir.RET_ERROR,ir.JUMP,ir.TRAP,ir.BRANCH)||!_location(t.loc,files): return false
+  if !(t.kind in ir.RET,ir.RET_ERROR,ir.JUMP,ir.TRAP,ir.BRANCH,ir.SWITCH)||!_location(t.loc,files): return false
  true
 
 _supported_inst(m const *ir.Mir,table const *signatures.Signatures,v ir.Inst) bool:
@@ -176,10 +176,28 @@ _ret(g *CGen,m const *ir.Mir,t ir.Term,fallible_type ?uint) uses alloc mem:
   name(g,t.value)
  w(g,";\n")
 
+// A MIR case key is the fixed-width bit pattern of its discriminant.
+_switch(g *CGen,m const *ir.Mir,t ir.Term) uses alloc mem:
+ w(g,"switch((uint")
+ wu(g,types.width(m.code[t.value].ty))
+ w(g,"_t)")
+ name(g,t.value)
+ w(g,"){\n")
+ for i in t.cases.first..t.cases.first+t.cases.count:
+  arm=m.switch_cases[i]
+  w(g,"case ")
+  wu(g,arm.bits)
+  w(g,"ULL:")
+  _edge(g,m,arm.edge)
+ w(g,"default:")
+ _edge(g,m,t.yes)
+ w(g,"}\n")
+
 _term(g *CGen,m const *ir.Mir,t ir.Term,fallible_type ?uint) uses alloc mem:
  match t.kind:
   ir.RET,ir.RET_ERROR: _ret(g,m,t,fallible_type)
   ir.JUMP: _edge(g,m,t.yes)
+  ir.SWITCH: _switch(g,m,t)
   ir.TRAP:
    g.need_trap=true
    g.usage.builtins[tys.BI_TRAP]=true

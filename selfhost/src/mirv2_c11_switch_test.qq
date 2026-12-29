@@ -1,0 +1,62 @@
+import cgen
+import mir2/ir
+import mir2/signatures
+import mir2/types
+import std/str
+
+// Negative keys and parallel arguments distinguish both entries to a shared block.
+_dispatch(ty byte) ir.Mir uses alloc:
+ body=ir.Mir{result=types.U64}
+ entry=body.start([ty,types.U64,types.U64])
+ zero=body.edge(1,[1,2])
+ minimum=body.edge(1,[2,1])
+ high_bit=(1 as uint)<<(types.width(ty)-1)
+ fallback=body.edge(2,[1])
+ term=body.switch_term(0,[ir.SwitchCase{bits=0 edge=zero},
+  ir.SwitchCase{bits=high_bit edge=minimum}],fallback)
+ body.finish(entry,term)
+ pair=body.start([types.U64,types.U64])
+ first=body.blocks[pair].first
+ value=body.add(ir.Inst{op=ir.SUB ty=types.U64 x=first y=first+1})
+ body.finish(pair,ir.Term{kind=ir.RET =value})
+ other=body.start([types.U64])
+ body.finish(other,ir.Term{kind=ir.RET value=body.blocks[other].first})
+ body
+
+test "MirV2 C11 switches on signed lane bits and snapshots each arm":
+ for ty in [types.I8,types.I16,types.I32,types.I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty as uint,types.U64 as uint,types.U64 as uint],types.U64)
+  use body=_dispatch(ty)
+  use g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+  assert(mirv2_c11.emit(&g,&body,&table,0,1))
+  out=g.out.as_str()
+  assert(str.contains(out,f"switch((uint{types.width(ty)}_t)qqmv_0)"))
+  assert(str.contains(out,"case 0ULL:{\nuint64_t qqme_0=qqmv_1;\nuint64_t qqme_1=qqmv_2;"))
+  key=body.switch_cases[1].bits
+  assert(str.contains(out,f"case {key}ULL:{{\nuint64_t qqme_0=qqmv_2;\nuint64_t qqme_1=qqmv_1;"))
+  assert(str.contains(out,"default:{"))
+  before=g.out.len
+  body.switch_cases[1].bits=0
+  assert(!mirv2_c11.emit(&g,&body,&table,0,1))
+  assert(g.out.len==before)
+
+test "MirV2 C11 switches on an unsigned error tag above INT32_MAX":
+ use table=signatures.new(1)
+ table.define(0,[],types.U64)
+ use body=ir.Mir{result=types.U64}
+ entry=body.start([])
+ tag=body.add(ir.Inst{op=ir.LIT ty=types.ERROR_TAG x=0xfedcba98})
+ on_error=body.edge(1,[])
+ fallback=body.edge(2,[])
+ term=body.switch_term(tag,[ir.SwitchCase{bits=0xfedcba98 edge=on_error}],fallback)
+ body.finish(entry,term)
+ found=body.start([])
+ yes=body.add(ir.Inst{op=ir.LIT ty=types.U64 x=42})
+ body.finish(found,ir.Term{kind=ir.RET value=yes})
+ missing=body.start([])
+ no=body.add(ir.Inst{op=ir.LIT ty=types.U64})
+ body.finish(missing,ir.Term{kind=ir.RET value=no})
+ use g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit(&g,&body,&table,0,1))
+ assert(str.contains(g.out.as_str(),"switch((uint32_t)qqmv_0){\ncase 4275878552ULL:"))
