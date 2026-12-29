@@ -145,6 +145,10 @@ def check_calls(exe, wd):
 
     methods = ["a.Buf.take", "b.Buf.take"]
     cases = {
+        "std/take": ["a.Buf.take", "a.take", "b.Buf.take", "a.Take"],
+        "std/take.qq": [],
+        "std/tak": [],
+        "std/take repeat": ["b.Buf.take"],
         ".take()": methods,
         "take()": ["a.Buf.take", "a.take", "b.Buf.take"],
         "Buf.take()": methods,
@@ -165,4 +169,13 @@ def check_calls(exe, wd):
             {"a.take_more", "a.Take", "a.unrelated"} <= {name(row) for row in literal["out"]}
         ):
             raise AssertionError(literal)
+        module = sdk / "take.qq"
+        module.write_text("other() uint: 2\n")
+        check_hits(query, "STD/TAKE", name, ["take.other"])
+        module.write_text("_private() uint: 2\n")
+        check_hits(query, "std/take", name, [])
+        module.unlink()
+        check_hits(query, "std/take", name, cases["std/take"])
     check_batch(exe, wd, sdk, expected)
+    if find_cli(exe, wd, sdk, "std/take") != expected["std/take"]:
+        raise AssertionError("streamed std/take differs from the index")

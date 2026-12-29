@@ -1,12 +1,9 @@
 /// Exact documentation for builtins listed by find.
 import lsp_builtins;import tys
 
-pkg id(term str,ignore_case bool=false) uint:
- name=str.strip_prefix(term,"builtin/")
- for bid in [tys.BI_ASSERT,tys.BI_SIZEOF,tys.BI_DROP_VAL]:
-  shown=lsp_builtins.info(bid).name
-  if (if ignore_case: str.eq_ignore_ascii(name,shown) else: name==shown): return bid
- 0
+pkg id(term str) uint:
+ bid=tys.builtin_id(str.strip_prefix(term,"builtin/"))
+ if bid in tys.BI_ASSERT,tys.BI_SIZEOF,tys.BI_DROP_VAL: bid else: 0
 
 pkg is_target(term str) bool:
  str.starts_with(term,"builtin/")&&id(term)!=0

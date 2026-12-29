@@ -206,6 +206,7 @@ Session._find(line str,pos *uint,sp *pool.Pool,out *Buf) uses alloc mem io sync:
  if sdir.len==0 {query_error_json("std","qq find: set QQ_STD",out);return}
  paths=find.modules(sp,sdir) !_ {query_error_json(sdir,"qq find: cannot list directory",out);return}
  out.push("{\"ok\":true,\"out\":")
+ cli_find_term.bind_modules(&terms,&paths)
  if !_search_std(&paths,sdir,&terms,sp,out):
   std_exports.clear();std_index.clear()
   name,err=std_index.scan(&paths,sdir,&terms,sp,out,true,true,watch=&std_exports)

@@ -17,10 +17,8 @@ pkg search_term(s str) Term:
  q=if qualified: str.strip_suffix(s[4..],".qq") else: s
  dot=str.index_of_byte(q,'.')
  module=""
- if qualified:
-  // A bare builtin name under std/ searches SDK declarations with that spelling.
-  if q.len!=s.len-4||dot!=none||!_call_name(q,true)||doc_builtin.id(q,ignore_case=true)==0:
-   module=q[..(dot ??q.len)]
+ if qualified&&(q.len!=s.len-4||dot!=none||!_call_name(q,true)):
+  module=q[..(dot ??q.len)]
  if str.ends_with(q,"()"):
   name=q[..q.len-2]
   member=name.len>0&&name[0]=='.'
@@ -28,6 +26,17 @@ pkg search_term(s str) Term:
   if _call_name(name,member): return Term{text=name =module call=true =member =qualified}
  // Dotted paths and std-qualified queries keep literal component boundaries.
  Term{text=q =module =qualified camel=!qualified&&dot==none}
+
+// Bare std/name prefers an existing module, even one with no public rows.
+// Otherwise only an exact SDK declaration can match.
+pkg bind_modules(terms *Vec<Term>,paths const *Vec<str>) uses io:
+ for i..terms.len:
+  t=terms[i]
+  if !t.qualified||t.module.len>0: continue
+  for path in *paths:
+   if str.eq_ignore_ascii(str.path_stem(path),t.text)&&fs.is_file(path):
+    terms[i].module=t.text
+    break
 
 _phrase_len(s str,terms const *Vec<Term>) ?uint:
  rest=s
@@ -111,6 +120,7 @@ pkg score(terms const *Vec<Term>,mod,leaf,name,full,sig,docs str,callable bool,a
   if str.eq_ignore_ascii(leaf,q)||str.eq_ignore_ascii(name,q)||str.eq_ignore_ascii(full,q):
    score+=if leaf==q||name==q||full==q: 12 else: 11
    continue
+  if t.qualified&&t.module.len==0: return 0
   component=false
   points=0
   if _prefix_at(name,q,camel=if t.camel: &component else: none)!=none: points=6

@@ -279,11 +279,12 @@ _push_words(s str,out *Vec<Term>) uses alloc:
   while pos<s.len&&!str.is_space(s[pos]): pos++
   out.push(search_term(s[start..pos]))
 
-_render_batch(idx *Index,queries const *Vec<str>,sp *Pool,as_json,show_all bool,sb *Buf) uses alloc:
+_render_batch(idx *Index,queries,paths const *Vec<str>,sp *Pool,as_json,show_all bool,sb *Buf) uses alloc io:
  if as_json: sb.push_byte('[')
  use qt=vec.new<Term>()
  for i..queries.len:
   q=queries[i];qt.clear();_push_words(q,&qt)
+  cli_find_term.bind_modules(&qt,paths)
   if as_json:
    if i>0: sb.push_byte(',')
    sb.push("{\"query\":");push_jstr(sb,q);sb.push(",\"hits\":")
@@ -331,6 +332,7 @@ scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n 
  for q in queries: _push_words(q,&all_terms)
  if all_terms.len==0: return check_usage(st,n,FIND_USAGE)
  paths=modules(sp,sdir) !_: return query_error(sdir,"qq find: cannot list directory",as_json)
+ cli_find_term.bind_modules(&all_terms,&paths)
  use sb=str.buf_with_cap(paths.len*80+64)
  use idx=new_index()
  // Single query: stream directly without retaining the index.
@@ -348,7 +350,7 @@ scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n 
  if err.len>0: return query_error(name,err,as_json)
  if multi_hint&&queries.len>1:
   _dedup_queries(&queries)
-  if queries.len>1: _render_batch(&idx,&queries,sp,as_json,show_all,&sb)
+  if queries.len>1: _render_batch(&idx,&queries,&paths,sp,as_json,show_all,&sb)
   else: _=idx.search_to(&all_terms,sp,as_json,&sb,show_all)
  else:
   mark=sb.len
@@ -360,8 +362,9 @@ scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n 
     use probe=str.buf_new();use qt=vec.new<Term>();matched=0
     for q in queries:
      qt.clear();_push_words(q,&qt);probe.clear()
+     cli_find_term.bind_modules(&qt,&paths)
      if idx.search_to(&qt,sp,true,&probe,include_builtin=false): matched++
-    if matched>=2 {sb.truncate(mark);_render_batch(&idx,&queries,sp,as_json,show_all,&sb)}
+    if matched>=2 {sb.truncate(mark);_render_batch(&idx,&queries,&paths,sp,as_json,show_all,&sb)}
  if as_json: sb.push_byte('\n')
  io.print(sb.as_str())
  0
