@@ -277,10 +277,13 @@ fn retained_string_vector(c: &Checked, cfg: &Scfg, st: &State, recv: ExprId, key
     found.then_some(sid)
 }
 
-// Mutating a vector through its address leaves the bytes of retained strings read-only.
+mod map_keys;
+
+// The addressed table stays writable. Only its retained strings are shared.
 pub(super) fn string_address(c: &Checked, cfg: &Scfg, st: &State, expr: ExprId, d: Dep) -> bool {
-    d.address && d.kind == 1 && d.generation == 0 && string_vector(c, cfg, st, expr, d.target).is_some()
-        && copy::incoming_parameter(c, cfg, st, expr, d.target)
+    if !d.address || d.kind != 1 || d.generation != 0 { return false; }
+    if root_kind(d.target) == SC_ROOT_LOCAL { return map_keys::retained(c, cfg, st, expr, d); }
+    string_vector(c, cfg, st, expr, d.target).is_some() && copy::incoming_parameter(c, cfg, st, expr, d.target)
 }
 
 // An incoming vector can lose its table loan when a view sees only the

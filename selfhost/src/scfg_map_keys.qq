@@ -1,0 +1,124 @@
+/// Distinguish a private string map's writable table from its retained key bytes.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+import scfg_sum_util.*
+import safety_util
+
+_local(sm *Sema,id,ty uint) bool:
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
+ sm.einfo[id].rk==RK_LOCAL&&sm.einfo[id].ty==ty
+
+_scalar(sm *Sema,id,ptr uint) bool:
+ if id>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[id].ty): return false
+ e=sm.ctx.exprs[id]
+ if e.kind in EK_INT,EK_BOOL: return true
+ if e.kind==EK_IDENT: return sm.einfo[id].rk==RK_LOCAL
+ e.kind==EK_FIELD&&e.s=="len"&&_local(sm,e.a,ptr)
+
+// Only scalar operations and direct key insertions leave the table private.
+_insertion(sm *Sema,eid,sid,ptr uint) bool:
+ ce=call_callee_expr(sm,eid)
+ if ce>=sm.einfo.len||sm.einfo[ce].rk!=RK_FN||sm.einfo[ce].r1>=sm.fns.len: return false
+ f=sm.fns[sm.einfo[ce].r1]
+ if f.recv!=NO||f.has_trust||f.has_arena_trust||f.fallible||f.par_n!=2||f.req_n!=0||f.ens_n!=0: return false
+ if (safety_util.fn_eff(f)& ~(EFF_ALLOC|EFF_DIV))!=0||f.ret!=T_VOID&&!is_scalar_ty(sm,f.ret): return false
+ a=sm.fparams[f.par_s];b=sm.fparams[f.par_s+1]
+ if a.has_def||b.has_def||a.use_fields||b.use_fields: return false
+ if (a.ty!=ptr&&b.ty!=ptr)||(a.ty!=T_STR&&b.ty!=T_STR): return false
+ wrote=false
+ for i..f.body_n:
+  st=sm.ctx.stmts[sm.ctx.ids[f.body_s+i]]
+  val=st.a
+  if st.kind==SK_ASSIGN:
+   if val>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[val].ty)||!_local(sm,val,sm.einfo[val].ty): return false
+   val=st.c
+  elif !(st.kind in SK_EXPR,SK_RETURN): return false
+  if val>=sm.einfo.len: return false
+  e=sm.ctx.exprs[val]
+  if e.kind==EK_CALL:
+   if e.ival!=2||e.a>=sm.einfo.len||sm.einfo[e.a].rk!=RK_METHOD: return false
+   method=sm.ctx.exprs[e.a]
+   if method.kind!=EK_FIELD||!_local(sm,method.a,ptr)||sm.einfo[e.a].r1>=sm.fns.len: return false
+   set=sm.fns[sm.einfo[e.a].r1]
+   if set.recv!=sid||set.module!=sm.structs[sid].module||set.name!="set": return false
+   for j..2:
+    arg=sm.ctx.cargs[e.d+j].val
+    if !_local(sm,arg,T_STR)&&!_scalar(sm,arg,ptr): return false
+   wrote=true
+  elif e.kind==EK_BINARY:
+   if !_scalar(sm,e.b,ptr)||!_scalar(sm,e.c,ptr): return false
+  elif !_scalar(sm,val,ptr): return false
+ wrote
+
+_private_table(sm *Sema,cfg const *Scfg,st const *ScfgState,expr uint,d ScfgDep,ty uint) bool:
+ key=d.target
+ sid=sm.tys[ty].a;si=sm.structs[sid]
+ // Each copy of the identifier must lead to a projection or a checked address.
+ fresh=false;pending=NO;found=false
+ block=NO
+ for i..cfg.ops.len:
+  op=cfg.ops[i]
+  if root_key(cfg,op.dst)==key:
+   if fresh||op.kind!=SC_MOVE||op.subkind!=0||place_key(cfg,op.dst)!=key: return false
+   ce=call_callee_expr(sm,op.origin_expr)
+   if ce>=sm.einfo.len||sm.einfo[ce].rk!=RK_FN||sm.einfo[ce].r1>=sm.fns.len: return false
+   f=sm.fns[sm.einfo[ce].r1]
+   if f.module!=si.module||f.recv!=NO||f.fallible||f.ret!=ty: return false
+   for j..f.par_n {if !is_scalar_ty(sm,sm.fparams[f.par_s+j].ty): return false}
+   fresh=true
+  elif pending!=NO&&op.kind==SC_CALL:
+   if op.block!=block||op.subkind!=0||op.place!=NO||op.target!=2: return false
+   if op.aux>cfg.values.len||cfg.values.len-op.aux<2: return false
+   if cfg.values[op.aux]!=pending&&cfg.values[op.aux+1]!=pending: return false
+   if !_insertion(sm,op.origin_expr,sid,sm.einfo[expr].ty): return false
+   if i+1==st.current_op&&place_key(cfg,pending)==d.place: found=true
+   pending=NO
+  elif root_key(cfg,op.place)==key||root_key(cfg,op.src)==key:
+   if !fresh: return false
+   if op.kind==SC_BORROW&&pending==NO&&place_key(cfg,op.place)==key:
+    if key_root_kind(root_key(cfg,op.dst))!=SC_ROOT_TEMP||op.origin_expr>=sm.ctx.exprs.len: return false
+    if sm.ctx.exprs[op.origin_expr].kind!=EK_ADDROF: return false
+    pending=op.dst;block=op.block
+   elif op.kind==SC_COPY:
+    if place_key(cfg,op.place)==key:
+     if i+1>=cfg.ops.len: return false
+     next=cfg.ops[i+1]
+     if next.block!=op.block||next.src!=op.dst||root_key(cfg,next.place)!=key: return false
+     if !(next.kind in SC_COPY,SC_BORROW): return false
+     continue
+    if op.origin_expr>=sm.ctx.exprs.len: return false
+    e=sm.ctx.exprs[op.origin_expr]
+    if e.kind!=EK_FIELD||!(e.s in "len","reserve","set"): return false
+   elif op.kind==SC_CALL&&place_key(cfg,op.place)==key:
+    ce=call_callee_expr(sm,op.origin_expr)
+    if ce>=sm.einfo.len||sm.einfo[ce].rk!=RK_METHOD||sm.einfo[ce].r1>=sm.fns.len: return false
+    f=sm.fns[sm.einfo[ce].r1]
+    if f.module!=si.module||f.recv!=sid||!(f.name in "reserve","set"): return false
+   elif op.kind!=SC_DROP: return false
+ found&&pending==NO
+
+// A fresh SDK map owns its table. An input retained by a checked key
+// insertion supplies read-only bytes, even on the back edge of a loop.
+pkg retained(sm *Sema,cfg const *Scfg,st const *ScfgState,expr uint,d ScfgDep) bool:
+ key=d.target
+ if key!=key_root_only(key)||d.place!=key_root_only(d.place)||cfg.failed||st.saturated: return false
+ if d.flags!=1||d.storage_place!=0: return false
+ if key_root_kind(d.place)!=SC_ROOT_TEMP||expr>=sm.einfo.len||sm.ctx.exprs[expr].kind!=EK_ADDROF: return false
+ id=sm.ctx.exprs[expr].a
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT||sm.einfo[id].rk!=RK_LOCAL: return false
+ ty=sm.einfo[id].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||cfg.fn_id>=sm.fns.len: return false
+ sid=sm.tys[ty].a;si=sm.structs[sid]
+ if si.name!="StrMap"||!safety_util.is_map_mod(sm.ctx,si.module): return false
+ if local_root_key(sm,cfg.fn_id,sm.einfo[id].r1)!=key: return false
+ caller=sm.fns[cfg.fn_id]
+ if caller.has_trust||caller.has_arena_trust: return false
+ found=false
+ for s in st.deps:
+  if key_root_only(s.place)!=key||!dep_physical(s): continue
+  if s.place!=key||s.kind!=0||(s.flags & 13)!=0||s.storage_place!=0||key_root_kind(s.target)!=SC_ROOT_PARAM:
+   return false
+  found=true
+ found&&_private_table(sm,cfg,st,expr,d,ty)

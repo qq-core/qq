@@ -1,4 +1,5 @@
 /// Reachable physical storage for call effects, aliases and escapes.
+import scfg_map_keys
 import ast.*; import tys.*; import scfg_state.*; import scfg_ir.*; import safety_util; import std/vec; import std/str; import scfg_sum_util; import scfg_ops
 
 EXACT=0
@@ -294,9 +295,11 @@ _retained_string_vector(sm *Sema, cfg const *Scfg, deps const *Vec<ScfgDep>, rec
   found=true
  if found: sm.tys[sm.tys[ty].a].a else: NO
 
-// Mutating a vector through its address leaves the bytes of retained strings read-only.
+// The addressed table stays writable. Only its retained strings are shared.
 pkg string_address(sm *Sema,cfg const *Scfg,st const *ScfgState,expr uint,d ScfgDep) bool:
- (d.flags & 1)!=0 && d.kind==1 && d.gen==0 && string_vector(sm,cfg,&st.deps,expr,d.target)!=NO && scfg_ops.incoming_parameter(sm,cfg,st,expr,d.target)
+ if (d.flags & 1)==0||d.kind!=1||d.gen!=0: return false
+ if key_root_kind(d.target)==SC_ROOT_LOCAL: return scfg_map_keys.retained(sm,cfg,st,expr,d)
+ string_vector(sm,cfg,&st.deps,expr,d.target)!=NO&&scfg_ops.incoming_parameter(sm,cfg,st,expr,d.target)
 
 // For mixed rows a view might only carry the retained bytes. Require every
 // use of the pointer to be the receiver of a direct SDK write with no view result.

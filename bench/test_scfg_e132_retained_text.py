@@ -34,3 +34,45 @@ struct Host: state *State
     mutation = " s.other[0]=65\n r.name[0]==65\n"
     caller = "probe(h *Host) bool:\n r=Row{h.state.other[..] as str,7}\n measure(h.state,&r)\n"
     yield "text_address_write_backing", byte_state + decl + mutation + caller, True
+
+    yield from retained_map_keys()
+
+
+def retained_map_keys():
+    helper = """import std/map
+struct Row: name str
+add(m *map.StrMap,k str) uses alloc:
+ m.set(k,1)
+"""
+    probe = "probe(r *Row) uses alloc:\n m=map.str_new()\n"
+    call = " add(&m,r.name)\n"
+    yield "map_key_repeat", helper + probe + call * 2, False
+    named = " if r.name.len>0: add(k=r.name,m=&m)\n"
+    yield "map_key_join", helper + probe + named + call, False
+    yield "map_key_size", """import std/map
+struct Row: name str
+seen(m *map.StrMap,k str) bool uses alloc:
+ n=m.len
+ m.set(k,1)
+ m.len==n
+probe(r *Row) uses alloc:
+ use m=map.str_with_cap(4)
+ if m.len==0: m.reserve(8)
+ _=seen(&m,r.name)
+ _=seen(&m,r.name)
+""", False
+    for name, first in (
+        ("saved", " p=&m\n add(p,r.name)\n"),
+        ("iterator", call + " _=m.iter()\n"),
+    ):
+        yield "map_key_" + name, helper + probe + first + call, True
+    defer = helper + " defer { m.set(k,2) }\n"
+    yield "map_key_defer", defer + probe + call * 2, True
+    overlap = helper.replace("k str)", "k str,b *map.StrMap)").replace("k,1", "k,b.len")
+    yield "map_key_same", overlap + probe + " add(&m,r.name,&m)\n", True
+    yield "map_key_lifetime", helper + """probe(x bytes) uses alloc:
+ m=map.str_new()
+ add(&m,x[..] as str)
+ x[0]=1
+ _=m.get("a")
+""", [("E130", 9, 4)]
