@@ -9,7 +9,7 @@
 
 import std/str
 import std/encoding
-import std/_crypto_hex: HEX2
+import std/str_hex
 import std/_core_unsafe as core
 
 const _SHA256_MAX_BYTES uint=0x1fff_ffff_ffff_ffff
@@ -260,7 +260,7 @@ ct_zero_val<T>(p *T):
 
 /// Encodes `src[0..n]` as `2 * n` lowercase hexadecimal ASCII bytes into `out`.
 hex_encode(src const *byte,n uint,out *byte) uses mem:
- i=0;op=out as uint;tp=HEX2.ptr
+ i=0;op=out as uint;tp=str_hex.LOWER_WORDS.ptr
  while n-i>=8:
   v=_u64_le(src,i)
   w0=(tp[v&255] as uint)|((tp[(v>>8)&255] as uint)<<16)|((tp[(v>>16)&255] as uint)<<32)|((tp[(v>>24)&255] as uint)<<48)
