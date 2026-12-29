@@ -56,10 +56,7 @@ _pat_branch(g *RGen,sslot,sty,pid uint,tagged,hit bool) uint:
   if lo_u!=0 {g.a.li(T0,lo_u);g.a.sub(A0,A0,T0)}
   g.a.li(T0,span_u);return g.a.b_fwd(if hit: BR_GEU else: BR_LTU,T0,A0)
  ps="";if bk_util.pat_str(g.sm,pid,&ps): return emit_pat_str(g,sslot,ps,hit)
- want=0
- if k==PK_INT: want=if pt.neg: 0 - pt.ival else: pt.ival
- elif k==PK_CHAR: want=pt.ival
- else {pi=g.sm.pinfo[pid];want=pi.vid;if want==NO&&!pi.is_const: return if hit: NO else: g.a.j_fwd()}
+ want=bk_match.scalar_word(g.sm,pid,k) else return if hit: NO else: g.a.j_fwd()
  if tagged: sty=g.sm.enums[g.sm.tys[sty].a].tag_ty()
  elif is_pair(g,sty):
   ld64_fp(g,A0,A1,sslot);li64(&g.a,T0,T1,want)

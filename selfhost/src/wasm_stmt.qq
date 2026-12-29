@@ -361,15 +361,11 @@ _emit_pat_cmp(g *WGen, sslot, sty, pid uint):
   if g.str_eq_lit_fn != NO { fp_addr_i32(g, sslot); i32c_u(&g.b, if ps.len == 0: 0 else: RODATA_BASE + ro); i32c_u(&g.b, ps.len); call(&g.b, g.str_eq_lit_fn); return }
   lget(&g.b, g.fp_loc); mem_op(&g.b, I32_LD, 0, sslot); lget(&g.b, g.fp_loc); mem_op(&g.b, I32_LD, 0, sslot + 8)
   i32c_u(&g.b, if ps.len == 0: 0 else: RODATA_BASE + ro); i32c_u(&g.b, ps.len); call(&g.b, g.str_eq_fn); return
- want = if k == PK_INT: (if pt.neg: 0 - pt.ival else: pt.ival) elif k == PK_CHAR: pt.ival else: 0
- if k != PK_INT && k != PK_CHAR:
-  pi = g.sm.pinfo[pid]
-  if !pi.is_const && pi.vid == NO { i32c(&g.b, 0); return }
-  want = pi.vid
-  if bk_util.is_tagged_pat(g.sm, sty, pi):
-   lget(&g.b, g.fp_loc); mem_op(&g.b, tag_ld32_op(g.sm.enums[g.sm.tys[sty].a].tag_size()), 0, sslot)
-   if want == 0: wasm_enc.op(&g.b, I32_EQZ) else { i32c_u(&g.b, want); wasm_enc.op(&g.b, I32_EQ) }
-   return
+ want=bk_match.scalar_word(g.sm,pid,k) else {i32c(&g.b,0);return}
+ if !(k in PK_INT,PK_CHAR)&&bk_util.is_tagged_pat(g.sm,sty,g.sm.pinfo[pid]):
+  lget(&g.b,g.fp_loc);mem_op(&g.b,tag_ld32_op(g.sm.enums[g.sm.tys[sty].a].tag_size()),0,sslot)
+  if want==0: wasm_enc.op(&g.b,I32_EQZ) else {i32c_u(&g.b,want);wasm_enc.op(&g.b,I32_EQ)}
+  return
  _ld_scrut(g, sslot, sty)
  if want == 0: wasm_enc.op(&g.b, I64_EQZ) else { i64c(&g.b, want); wasm_enc.op(&g.b, I64_EQ) }
 
