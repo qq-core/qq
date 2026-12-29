@@ -3,16 +3,17 @@ import lex
 import prs
 import chk
 import mir2/ir
+import mir2/types
 import mir2/verify
 
 // The call in the loop crosses a branch with initialized locals and a backedge.
 test "MirV2 replays named calls across scalar loop edges":
- src=r"mix(a,b int) int: a*10+b
+ src=r"mix(a int,b byte) int: a*10+(b as int)
 sum(n int) int:
  k=n
  tally int=0
  while k>0:
-  if k%2==0: tally+=mix(b=k,a=tally)
+  if k%2==0: tally+=mix(b='\xff',a=tally)
   else: tally+=k
   k-=1
  tally
@@ -29,6 +30,7 @@ main() int: sum(4)
  use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
  count=0
  backedge=false
+ byte_arg=false
  calls=0
  for i,needed in live.fn_live:
   if !needed: continue
@@ -37,6 +39,8 @@ main() int: sum(4)
   assert(verify.check_body(&body,&table,i)==none)
   for bid,block in body.blocks:
    if block.term.kind==ir.JUMP&&block.term.yes.target < bid: backedge=true
+  for v in body.code:
+   if v.op==ir.LIT&&v.ty==types.U8&&v.x==255: byte_arg=true
   calls+=body.calls.len
   count++
- assert(count==3&&calls==2&&backedge)
+ assert(count==3&&calls==2&&backedge&&byte_arg)
