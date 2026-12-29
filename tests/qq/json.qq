@@ -202,12 +202,16 @@ test "pull reads nested values once and can retry a mismatched type":
  assert(p.next_key()==none&&p.finish()&&!p.skip_val())
 
 test "pull restores unread numbers and string output on failure":
- p=pull("[18446744073709551615,-9223372036854775808,18446744073709551616,1e999]")
- assert(p.enter_array()&&p.next_element())
+ for invalid in ["+1","00","-01","- 1"]:
+  v=pull(invalid)
+  assert(v.parse_u64()==none&&v.parse_i64()==none&&!v.skip_val()&&!v.finish())
+ p=pull("[-0,18446744073709551615,-9223372036854775808,18446744073709551616,1e999]")
+ assert(p.enter_array()&&p.next_element()&&p.parse_u64()==none&&p.parse_i64()==0)
+ assert(p.next_element())
  assert(p.parse_i64()==none&&p.parse_u64()==0xffff_ffff_ffff_ffff)
  assert(p.next_element()&&p.parse_i64()==(-9223372036854775807-1))
  assert(p.next_element()&&p.parse_u64()==none&&p.skip_val())
- assert(p.next_element()&&p.parse_f64()==none&&p.skip_val())
+ assert(p.next_element()&&p.parse_i64()==none&&p.parse_f64()==none&&p.skip_val())
  assert(!p.next_element()&&p.finish())
  use b=str.buf_from("prefix")
  broken=pull("\"a\\u0062\\uD800\"")

@@ -15,6 +15,7 @@ struct Pull:
 
 /// Starts at the root of one JSON value. The reader borrows `s` and allocates nothing.
 /// It accepts up to 128 nested arrays and objects.
+/// For JSON Lines (NDJSON), call `pull` on each line from `str.lines` and check `finish`.
 pull(s str) Pull: Pull{_src=s _value=true}
 
 Pull._ws(p uint) uint:
@@ -80,7 +81,8 @@ Pull.parse_u64() ?uint:
  if !_value: return none
  v=integer_at(_src,&_pos,false)?
  _value=false;v
-/// Reads a signed integer, including the minimum `int`.
+/// Reads a signed integer, including the minimum `int`. A minus sign is allowed, even in `-0`.
+/// A plus sign, leading zeros, fractions, exponents and overflow return `none`.
 Pull.parse_i64() ?int:
  if !_value: return none
  v=integer_at(_src,&_pos,true)?
