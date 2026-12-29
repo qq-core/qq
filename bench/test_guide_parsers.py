@@ -37,6 +37,16 @@ SIGNATURES = {
     "fs": (
         "read_all(path str) str.Buf!open|read uses io alloc",
     ),
+    "cli": (
+        'args(valued str = "") Args uses io alloc',
+        'parse(argv const []str, start uint, valued str = "") Args uses alloc',
+        'Args.validate_strict(known str, valued str = "", repeatable str = "") ?Issue uses alloc',
+        'Issue.message(usage str = "") str.Buf uses alloc',
+        "Args.get(name str) ?str",
+        "Args.values(name str) Values",
+        "Args.pos_at(i uint) str req i < pos.len",
+        "Args.rest vec.Vec<str>",
+    ),
     "yaml": (
         "parse(src str, max_depth uint = 64, max_map_entries uint = _MAX_NODES) Doc!bad_yaml uses alloc",
         "Doc.get_path(path str) ?uint",
@@ -102,6 +112,8 @@ SIGNATURES = {
 }
 
 NOTES = {
+    "cli": ('cli.args("o,tag") reads -o file and --tag=value. Args.get returns the last supplied value. '
+            "Iterate Args.values for repeats. Arguments after -- go to Args.rest."),
     "par": ("After v=guard.as_mut(), use for i..v.len and edit v[i] directly. "
             "For nested vectors, use for j..v[i].items.len and edit v[i].items[j]."),
     "vec": ("get(i) copies a non-owning element. ref(i) borrows an element. Both trap out of bounds. "
@@ -152,11 +164,11 @@ def check(qq: Path, std: Path) -> None:
         require(len(row.encode()) <= 1200, p)
         singles[name] = p.stdout
 
-    order = ("csv", "gzip_enc", "yaml", "toml", "xml", "regex", "gzip", "json", "mem")
+    order = ("csv", "gzip_enc", "yaml", "toml", "xml", "regex", "gzip", "json", "mem", "cli")
     batch = guide(
         "std/csv.qq", "std/gzip_enc.qq", "yaml", "std/toml.qq", "csv",
         "toml.qq", "std/toml", "toml", "std/xml.qq", "std/regex", "xml", "std/yaml.qq", "gzip", "json",
-        "std/mem.qq", "mem", "std/mem",
+        "std/mem.qq", "mem", "std/mem", "std/cli.qq", "cli",
     )
     require(batch.returncode == 0 and not batch.stderr, batch)
     require(batch.stdout == "".join(singles[name] for name in order), batch)

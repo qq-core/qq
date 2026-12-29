@@ -233,6 +233,13 @@ run(n uint) int uses io alloc mem:
    "reader_stdin reader_file Reader.read_line_into writer_file writer_stdout Writer.write_str Writer.flush"
   }
   _Group{"os" "argc argv arg_at now_ns exit"}
+  _Group{
+   "cli"
+   r"args parse Args.has Args.get Args.get_u64 Args.values Args.pos_len Args.pos_at Args.rest
+   Args.validate Args.validate_strict Issue.message Args.close"
+   r#"cli.args("o,tag") reads -o file and --tag=value. Args.get returns the last supplied value.
+   Iterate Args.values for repeats. Arguments after -- go to Args.rest."#
+  }
   _Group{"time" "now Instant.elapsed Dur.as_ms sleep_ms"}
   _Group{"math" "min_u max_u checked_add_u64 checked_mul_i64"}
   _Group{"sync" "atomic Atomic.load Atomic.add pool_new Pool.wait"}
