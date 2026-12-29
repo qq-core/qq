@@ -474,6 +474,10 @@ unexpected_expr(p *Parser) uses alloc mem io:
  elif k==TK_NL:
   msg="expected expression, found newline (wrap multi-line expressions in '( ... )')"
   skip_ind=true
+ elif k==TK_INDENT&&p.peek_kind(1)==TK_ANDAND:
+  msg="expected an expression before '&&'. If this continues the previous line, wrap the whole expression in parentheses"
+  _=p.bump();p.perr(msg,"E010")
+  p.recover_indent();return
  elif k==TK_INDENT:
   msg=if p.brace_depth==0&&p.peek_kind(1)==TK_ELIF:
    "unexpected indentation before 'elif'. Align it with the line that starts the 'if'"

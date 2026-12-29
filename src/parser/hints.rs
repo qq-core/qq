@@ -458,6 +458,14 @@ impl Parser<'_> {
                     "expected expression, found newline (wrap multi-line expressions in '( ... )')".into(),
                     true, false,
                 ),
+                TokKind::Indent if self.peek(1).kind == TokKind::AndAnd => {
+                    self.diags.error("E010", self.peek(1).span,
+                        "expected an expression before '&&'. If this continues the previous line, \
+                         wrap the whole expression in parentheses");
+                    self.bump();
+                    self.recover_indent();
+                    return;
+                }
                 TokKind::Indent if !in_br && self.peek(1).kind == TokKind::Elif => (
                     "unexpected indentation before 'elif'. Align it with the line that starts the 'if'".into(),
                     true, false,

@@ -1,2 +1,6 @@
 def suites(c):
-    return [("test_parser_hints", c.both), ("test_for_header_recovery", c.both)]
+    return [(name, c.both) for name in (
+        "test_parser_hints",
+        "test_for_header_recovery",
+        "test_multiline_logic",
+    )]
