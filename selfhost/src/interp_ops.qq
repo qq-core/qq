@@ -224,16 +224,16 @@ pkg eval_slice(vm *Vm, ex const *Expr, ty, dst uint) uint uses alloc mem io sync
 
 pkg eval_catch(vm *Vm,eid uint,ex const *Expr,ei const *ExprInfo,dst uint) uint uses alloc mem io sync net:
  sm = vm.sm; ii = &sm.einfo[ex.a]; if !ii.fallible: return eval_val(vm, ex.a, dst)
- rty = ii.ty; sc = is_scalar(vm.sm, rty)
- vs = if rty == T_VOID: NO elif !sc && dst != NO: dst else: vm.temp_slot(rty)
- if vm.flow != FL_NONE: return 0
- if vs != NO: mem_zero(vm, vs, vm.sm.ty_size(rty))
+ rty=ii.ty;ty=bk_util.catch_join_type(sm,rty,*ei);sc=is_scalar(sm,ty)
+ vs=if ty==T_VOID: NO elif !sc&&dst!=NO: dst else: vm.temp_slot(ty)
+ if vm.flow!=FL_NONE: return 0
+ if vs!=NO: mem_zero(vm,vs,sm.ty_size(ty))
  if rty == T_VOID: _=eval_val(vm, ex.a, NO) else: eval_into(vm, ex.a, rty, vs)
  if vm.flow == FL_RESULT_ERR:
   origin=vm.tr_trap_line
   if vm.coverage.hits.len!=0: vm.coverage.error(eid,vm.err_tag)
   etag = vm.err_tag; vm.flow = FL_NONE; vm.err_tag = 0; caught = false
-  avs = if ei.r4 == 0: vs else: NO; arty = if ei.r4 == 0: rty else: T_VOID
+  avs=if ei.r4==0: vs else: NO;arty=if ei.r4==0: ty else: T_VOID
   for i..ex.c:
    ai = ex.b + i; ca = &sm.ctx.carms[ai]
    if vm.sm.ctx.catch_matches(*ca, etag) { interp_layout.bind_catch_tag(vm, ai, etag); interp.exec_block_val(vm, ca.b_s, ca.b_n, avs, arty); caught = true; break }
@@ -243,8 +243,9 @@ pkg eval_catch(vm *Vm,eid uint,ex const *Expr,ei const *ExprInfo,dst uint) uint 
    if ei.fallible && !ex.flag { vm.flow = FL_RESULT_ERR; vm.err_tag = etag }
    elif ex.flag && vm.cur_fn != NO && vm.sm.fns[vm.cur_fn].fallible { vm.flow = FL_FAIL; vm.err_tag = etag }
    else: interp_rt.trap(vm, TRAP_UNHANDLED)
- if vm.flow != FL_NONE || rty == T_VOID: return 0
- if sc: rd_scalar(vm, vs, rty) else: vm.slot_result(vs)
+ elif vm.flow==FL_NONE&&ty!=rty: wr_u8(vm,vs+sm.ty_size(rty),1)
+ if vm.flow!=FL_NONE||ty==T_VOID: return 0
+ if sc: rd_scalar(vm,vs,ty) else: vm.slot_result(vs)
 
 pkg eval_coalesce(vm *Vm, ex const *Expr, ty, dst uint) uint uses alloc mem io sync net:
  if !vm.sm.is_opt(vm.sm.einfo[ex.a].ty): return eval_val(vm, ex.a, dst)

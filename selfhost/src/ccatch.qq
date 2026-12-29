@@ -44,17 +44,23 @@ pkg emit(g *CGen,eid uint,ex Expr,ei ExprInfo) uses alloc mem:
    wb(g,'{');w_tm(g,res);w(g,".e=0U;");emit_catch_bind(g,rt,ai);cbody.emit_block_val(g,ca.b_s,ca.b_n,ork,res,ii.ty);wb(g,'}')
    if ca.tag_n==0: break
   w(g,"}\n");ew_tm(g,res);return
+ ty=bk_util.catch_join_type(g.sm,ii.ty,ei)
  out_id=NO;ork=0
- if ii.ty!=T_VOID:
+ if ty!=T_VOID:
   out_id=next_tmp(g);ork=2
-  w(g,cty(g,ii.ty));wb(g,' ');w_tm(g,out_id);w(g,"={0};\nif(");w_tm(g,rt);w(g,".e==0U){");w_tm(g,out_id);wb(g,'=');w_tm(g,rt);w(g,".v;}\nelse{\n")
+  w(g,cty(g,ty));wb(g,' ');w_tm(g,out_id);w(g,"={0};\nif(");w_tm(g,rt);w(g,".e==0U){")
+  if ty==ii.ty||g.sm.ty_size(ii.ty)!=0:
+   w_tm(g,out_id);w(g,if ty==ii.ty: "=" else: ".v=");w_tm(g,rt);w(g,".v;")
+  if ty!=ii.ty {w_tm(g,out_id);w(g,".ok=1;")}
+  w(g,"}\nelse{\n")
  else {w(g,"if(");w_tm(g,rt);w(g,".e!=0U){\n")}
  has_w=false;ark=if ei.r4==0: ork else: 0
  for i..ex.c:
   ai=ex.b+i;ca=g.sm.ctx.carms[ai]
   if i > 0: w(g,"else ")
   if ca.tag_n!=0: emit_catch_cond(g,rt,ca)
-  wb(g,'{');emit_catch_bind(g,rt,ai);cbody.emit_block_val(g,ca.b_s,ca.b_n,ark,out_id,ii.ty);wb(g,'}')
+  wb(g,'{');emit_catch_bind(g,rt,ai)
+  cbody.emit_block_val(g,ca.b_s,ca.b_n,ark,out_id,ty);wb(g,'}')
   if ca.tag_n==0 {has_w=true;break}
  if !has_w:
   if ex.c > 0: w(g,"else ")

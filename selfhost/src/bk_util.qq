@@ -68,6 +68,12 @@ is_scalar(sm *Sema, ty uint) bool:
  t.kind == K_ENUM && !sm.enums[t.a].is_tagged
 
 has_sret(sm *Sema, ty uint) bool: !is_scalar(sm, ty) && ty != T_VOID
+
+// A catch that leaves residual errors keeps the operand's success type.
+pkg catch_join_type(sm const *Sema,success uint,ei ExprInfo) uint:
+ if ei.fallible||ei.r3!=0||ei.r4!=0: return success
+ if ei.ty!=success&&ei.ty<sm.tys.len&&sm.unwrap_opt(ei.ty)==success: return ei.ty
+ success
 is_seq_kind(k uint) bool: k in K_ARRAY,K_SLICE,K_STR,K_BYTES
 
 // Match the width expression in i..i+k or i..k+i.
