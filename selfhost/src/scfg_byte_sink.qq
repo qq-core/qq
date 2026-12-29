@@ -148,14 +148,14 @@ _record_output(p *Output,id,count,d uint) bool:
  if sm.fns[fid].par_n!=count||count!=e.ival: return false
  seen=false
  for i..count:
-  a=ctx.cargs[e.d+i].val;arg=ctx.exprs[a]
+  a=p.sm.ctx.cargs[e.d+i].val;arg=p.sm.ctx.exprs[a]
   if arg.kind==EK_SLICE&&_array(p,arg.a):
    if seen||safety_util.arg_to_param(sm,id,i)!=0||!_bounds(p,a,d): return false
    seen=true
   elif !_expr(p,a,d): return false
  if !seen: return false
  if scfg_alias_proof.copies_bytes(sm,fid): return true
- count==1&&ctx.exprs[e.a].kind==EK_FIELD&&_byte_writer(sm,fid,0,0,p.budget)
+ count==1&&p.sm.ctx.exprs[e.a].kind==EK_FIELD&&_byte_writer(p.sm,fid,0,0,p.budget)
 
 _call(p *Output,id,d uint) bool:
  e=p.sm.ctx.exprs[id]
