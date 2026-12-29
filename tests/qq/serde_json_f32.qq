@@ -1,0 +1,48 @@
+import std/bytes
+import std/serde
+import std/str
+
+_wire_bits(v f32) uint uses alloc:
+ out=serde.to_bin_buf(&v)
+ bytes.read_u32_le(out.as_str(),0)
+
+_bits(src str) uint!serde.SerdeErr uses alloc: _wire_bits(serde.from_json<f32>(src)?)
+
+_error(src str) str uses alloc:
+ _=serde.from_json<f32>(src) !_ as err: return err
+ ""
+
+test "JSON f32 rounds decimal inputs once at both midpoint parities":
+ assert(_bits("1.000000059604644775390625")?==0x3f80_0000)
+ assert(_bits("1.0000000596046447753906250000000000001")?==0x3f80_0001)
+ assert(_bits("1.0000001788139343261718749999999999999")?==0x3f80_0001)
+ assert(_bits("1.000000178813934326171875")?==0x3f80_0002)
+ assert(_bits("9007199791611905")?==0x5a00_0001)
+
+ buf=str.buf_from("1.000000059604644775390625")
+ for _..800: buf.push_byte('0')
+ assert(_bits(buf.as_str())?==0x3f80_0000)
+ buf.push_byte('1')
+ assert(_bits(buf.as_str())?==0x3f80_0001)
+
+test "JSON f32 rounds at the zero, subnormal and overflow boundaries":
+ assert(_bits("-7.0064923216240853546186479164495806e-46")?==0x8000_0000)
+ assert(_bits("7.0064923216240853546186479164495807e-46")?==1)
+ assert(_bits("1.1754942807573642917278829910357665e-38")?==0x007f_ffff)
+ assert(_bits("1.1754942807573642917278829910357666e-38")?==0x0080_0000)
+ assert(_bits("340282356779733661637539395458142568447")?==0x7f7f_ffff)
+ assert(_error("340282356779733661637539395458142568448")=="overflow")
+
+test "JSON f32 preserves parse errors and does not publish rejected arrays":
+ assert(_error("true")=="badtype")
+ assert(_error("+1")=="badjson")
+ assert(_error("01")=="badnum")
+ assert(_error("1e+")=="badnum")
+ assert(_error("1.25a")=="trailing")
+
+ vals f32[2]=[1.0,2.0]
+ rejected=false
+ serde.from_json_into("[3.0,1e39]",&vals) !overflow: rejected=true
+ assert(rejected&&vals[0]==1.0&&vals[1]==2.0)
+ serde.from_json_into("[ 3.0 , -1e-100000 ]",&vals)?
+ assert(vals[0]==3.0&&_wire_bits(vals[1])==0x8000_0000)

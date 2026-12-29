@@ -293,12 +293,9 @@ pkg decode_json_value<T,P,C>(src str,pos *uint,dst *T,policy P,remaining uint,co
   if T.size < 8&&value as uint!=raw: fail overflow
   *dst=value
  elif T.kind=="float":
-  fv=json.float_at(src,pos) else {
+  if !json.float_at(src,pos,dst):
    _check_number(src,pos,true,false)?
    fail overflow
-  }
-  if T.size==4 {f32v=fv as f32;if !math.is_finite(f32v as f64): fail overflow;*dst=f32v as T}
-  else: *dst=fv as T
  else: fail badtype
 
 pkg decode_json<T,P,C>(src str,dst *T,policy P,codec C) !SerdeErr uses alloc:

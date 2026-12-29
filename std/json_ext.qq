@@ -4,7 +4,11 @@ import std/_bit_repr: bitcast,r_u64_le
 import std/str
 import std/str_float: Mant,POW10,POW10_HI;import std/str_scan as scan
 
-_decimal_slow(digits str,e int) f64:
+struct _BinaryFormat: fraction uint,bias int
+_BinaryFormat.least_exponent() int: 1 - bias - (fraction as int)
+_BinaryFormat.infinity() uint: ((2*bias+1) as uint)<<fraction
+
+_decimal_slow(digits str,e int,format _BinaryFormat) uint:
  a=Mant{};b=Mant{}
  n=0;sticky=false;chunk=0;scale=1
  for c in digits:
@@ -23,10 +27,12 @@ _decimal_slow(digits str,e int) f64:
  if delta<0: a.shift((-delta) as uint) else: b.shift(delta as uint)
  e+=delta
  if a.cmp(&b)<0 {a.mul_add(2,0);e--}
- if e>1023: return 1e308*10.0
- if e < -1075: return 0.0
+ least=format.least_exponent()
+ if e>format.bias: return format.infinity()
+ if e < least - 1: return 0
  // One exact quotient, shortened for subnormals. Round halfway cases to even.
- count=if e < -1022: (e+1075) as uint else: 53
+ count=format.fraction+1
+ count min=(e - least+1) as uint
  m=0
  for _..count:
   m<<=1
@@ -34,38 +40,40 @@ _decimal_slow(digits str,e int) f64:
   a.mul_add(2,0)
  cmp=a.cmp(&b)
  if cmp>0||(cmp==0&&(sticky||(m&1)!=0)): m++
- biased=if e > -1022: (e+1022) as uint else: 0
- bitcast<uint,f64>((biased<<52)+m)
+ biased=if e > 1 - format.bias: (e+format.bias - 1) as uint else: 0
+ (biased<<format.fraction)+m
 
-_scaled(digits str,m uint,e int,truncated bool) f64:
- if e < -342: return 0.0
- if e > 308: return 1e308*10.0
+_scaled<T>(digits str,m uint,e int,truncated bool) uint:
+ format=if T.size==4: _BinaryFormat{23,127} else: _BinaryFormat{52,1023}
+ // The prefix contains at most 19 digits. Below these exponents it rounds to zero.
+ if e < (if T.size==4: -64 else: -342): return 0
+ if e > (if T.size==4: 38 else: 308): return format.infinity()
  k=(e+342) as uint
  r=k%19;f=(POW10[r] as int) as uint
  x=clz(m);y=clz(f)
  h=umulh(umulh(m<<x,POW10_HI[k/19]),f<<y)
- // Each high product drops 64 bits. 1139 = 1074 + 128 - 63 (table scaling).
+ // Each high product drops 64 bits. The table contributes a scale of -63 bits.
  // The fixed-point floor of q*log2(10) is exact for all 35 table entries.
- base=(((e-(r as int))*217706)>>16)+1139-((x+y) as int)
- shift=11-clz(h)
+ base=(((e-(r as int))*217706)>>16)+65 - format.least_exponent() - ((x+y) as int)
+ shift=63 - format.fraction - clz(h)
  if base < -(shift as int):
-  if base < -64: return 0.0
+  if base < -64: return 0
   if base==-64 {base++;h>>=1}
   shift=(-base) as uint
  biased=base+(shift as int)
- if biased>=2046: return 1e308*10.0
+ if biased>=2*format.bias: return format.infinity()
  half=1<<(shift-1);rem=h&((half<<1)-1)
  // Two high products and the table round down by <3 units combined.
  // Truncation after 19 significant digits adds <2^x. Resolve uncertain ties exactly.
  // Above halfway, unsigned half-rem wraps out of the uncertainty interval.
  if half-rem<3+(if truncated: 1<<x else: 0):
   // If 5^j divides m, only the integer conversion rounds.
-  if !truncated&&-18<=e&&e<0:
+  if T.size==8&&!truncated&&-18<=e&&e<0:
    j=(-e) as uint;p=((POW10[j] as int) as uint)>>j
-   if p!=0&&m%p==0: return ((m/p) as f64)/((1<<j) as f64)
-  return _decimal_slow(digits,e)
+   if p!=0&&m%p==0: return bitcast<f64,uint>(((m/p) as f64)/((1<<j) as f64))
+  return _decimal_slow(digits,e,format)
  mant=(h>>shift)+((rem>=half) as uint)
- bitcast<uint,f64>(((biased as uint)<<52)+mant)
+ ((biased as uint)<<format.fraction)+mant
 
 /// Rounds a prevalidated JSON number or normalized decimal literal to nearest f64, ties to even.
 /// Returns `none` on overflow to infinity or trailing non-numeric characters.
@@ -90,14 +98,20 @@ parse_f64_str(s str) ?f64:
 
 /// Scans one number and advances pos only on success. Only qq literals allow leading zeros.
 read_f64(s str,pos *uint,leading_zeros bool=false) ?f64:
+ v f64
+ if !read_float(s,pos,&v,leading_zeros): return none
+ v
+
+/// Writes the rounded value and advances the cursor only on success.
+pkg read_float<T>(s str,pos *uint,out *T,leading_zeros bool=false) bool:
  i=*pos
- if i>=s.len: return none
+ if i>=s.len: return false
  neg=s[i]=='-'
  if neg: i++
- if i>=s.len: return none
+ if i>=s.len: return false
  start=i;m=(s[i]-'0') as uint;dot=0;dropped=0;i++
- if m>9: return none
- if !leading_zeros&&m==0&&i<s.len&&(s[i]-'0')<=9: return none
+ if m>9: return false
+ if !leading_zeros&&m==0&&i<s.len&&(s[i]-'0')<=9: return false
  while i<s.len:
   c=s[i]
   if (c-'0')<=9:
@@ -105,7 +119,7 @@ read_f64(s str,pos *uint,leading_zeros bool=false) ?f64:
    else: dropped++
   elif c=='.'&&dot==0:
    dot=i+1
-   if dot>=s.len||(s[dot]-'0')>9: return none
+   if dot>=s.len||(s[dot]-'0')>9: return false
    while s.len-i>8&&m<100_000_000_000:
     tail=str.read_digits8(s,i+1) else break
     m=m*100_000_000+tail;i+=8
@@ -116,12 +130,27 @@ read_f64(s str,pos *uint,leading_zeros bool=false) ?f64:
  if i<s.len&&(s[i]|0x20)=='e':
   i++;en=i<s.len&&s[i]=='-'
   if en||(i<s.len&&s[i]=='+'): i++
-  if i>=s.len||(s[i]-'0')>9: return none
+  if i>=s.len||(s[i]-'0')>9: return false
   p=0
   while i<s.len&&(s[i]-'0')<=9:
    if p<s.len+400: p=p*10+(s[i]-'0') as uint
    i++
   e+=if en: -(p as int) else: p as int
+ if T.size==4:
+  if dropped==0&&m<=1<<24&&-10<=e&&e<=10:
+   // The significand and these powers of ten are exact in f32.
+   f=(m as word) as f32
+   if e<0: f/=POW10[(-e) as uint] as f32
+   elif e>0: f*=POW10[e as uint] as f32
+   *out=(if neg: -f else: f) as T
+   *pos=i
+   return true
+  bits=if m==0: 0 else: _scaled<T>(s[start..end],m,e,dropped>0)
+  if bits==0x7f80_0000: return false
+  sign word=if neg: 0x8000_0000 else: 0
+  *out=bitcast<word,f32>((bits as word)|sign) as T
+  *pos=i
+  return true
  v=0.0
  if m==0||dropped==0&&e==0: v=m as f64
  elif dropped==0&&m<=1<<53&&-22<=e<=22:
@@ -129,10 +158,12 @@ read_f64(s str,pos *uint,leading_zeros bool=false) ?f64:
   f=(m as int) as f64
   v=if e<0: f/POW10[(-e) as uint] else: f*POW10[e as uint]
  else:
-  v=_scaled(s[start..end],m,e,dropped>0)
-  if v-v!=0.0: return none
+  bits=_scaled<T>(s[start..end],m,e,dropped>0)
+  if bits==0x7ff0_0000_0000_0000: return false
+  v=bitcast<uint,f64>(bits)
+ *out=(if neg: -v else: v) as T
  *pos=i
- if neg: -v else: v
+ true
 
 /// Appends a finite binary64 value with the nearest shortest round-tripping decimal.
 write_f64(b *str.Buf,v f64) bool uses alloc: str.write_f64(b,v)

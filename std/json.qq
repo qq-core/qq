@@ -199,8 +199,15 @@ Parser.parse_u64() ?uint: integer_at(src,&pos,false)
 /// Parses a strict RFC 8259 signed integer into `int` (restores `pos` on error).
 Parser.parse_i64() ?int: integer_at(src,&pos,true)? as int
 /// Reads a decimal JSON number into `f64`, including fractions and exponents. Returns `none` and keeps `pos` on failure or overflow.
-Parser.parse_f64() ?f64: float_at(src,&pos)
-pkg float_at(src str,pos *uint) ?f64 {p=_ws(src,*pos);v=jx.read_f64(src,&p)?;*pos=p;v}
+Parser.parse_f64() ?f64:
+ v f64
+ if !float_at(src,&pos,&v): return none
+ v
+pkg float_at<T>(src str,pos *uint,out *T) bool:
+ p=_ws(src,*pos)
+ if !jx.read_float(src,&p,out): return false
+ *pos=p
+ true
 /// Reads `true` or `false` after whitespace. A mismatch restores the cursor and returns `none`.
 Parser.parse_bool() ?bool: bool_at(src,&pos)
 pkg bool_at(src str,pos *uint) ?bool:
