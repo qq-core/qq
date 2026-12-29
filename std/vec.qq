@@ -112,6 +112,7 @@ Vec<T>._take_slot(i uint) T: trust {load(ptr+i*T.size)}
 /// Append `val`, transferring any ownership to the vector and growing it if needed.
 Vec<T>.push(val T) uses alloc:
  n=len;if n==cap: _grow_one()
+ if T.size==0&&!T.has_close {len=n+1;return}
  trust { *(ptr+n*T.size)=val};len=n+1
 
 /// Take ownership of the last element, or return `none` if empty.
