@@ -2,7 +2,7 @@ import ir.*
 import types.*
 import signatures: new
 import regalloc: Bank,Home,Plan,RegisterFile,scalar_homes
-import copy_schedule: Move,schedule
+import copy_schedule: Move,schedule,replay
 import edge_transfer: Transfers,location,prepare
 import verify
 import std/vec
@@ -43,7 +43,7 @@ test "word copies agree with simultaneous reads for every five-location assignme
    shape/=6
   cycles=_cycles(pairs[..])
   seen_cycles+=cycles
-  scratch=schedule(&out,work[..],5,pairs[..])
+  scratch=schedule(&out,work[..],5,pairs[..]) else: trap()
   assert(scratch==(cycles!=0)&&out.len==count+cycles)
   held=false
   for move in out:
@@ -126,6 +126,9 @@ test "a loop backedge rotates a register and two occupied spill words":
   machine.run(&copies,repeat)
  machine.run(&copies,stop)
  for i in 0..3: assert(machine.get(plan.home_at(a+i,a+i))==values[i])
+ // Two live parameters cannot claim the same exit home, even for an identity move.
+ plan.assignments[a+1]=plan.assignments[a]
+ assert(copies.edge(&m,&plan,body,1)==none&&copies.moves.len==stop.first+stop.count)
 
 test "both invoke arms retain forwarded arguments and implicit results":
  use table=new(3)
@@ -262,3 +265,39 @@ test "an omitted invoke result keeps explicit fanout and rejects an occupied res
   machine.run(&copies,route)
   assert(machine.get(plan.home_at(start+1,start+1))==19)
   assert(machine.get(plan.home_at(start+2,start+2))==19)
+
+test "edge replay catches a late cycle snapshot and a missing scratch read":
+ pairs=[Move{src=1 dst=0},Move{src=0 dst=1}]
+ steps=[Move{src=0 dst=2},Move{src=1 dst=0},Move{src=2 dst=1}]
+ ok uint[4]
+ assert(replay(ok[..],2,pairs[..],steps[..],true))
+ missing uint[4]
+ assert(!replay(missing[..],2,pairs[..],steps[..2],true))
+ late=[steps[1],steps[0],steps[2]]
+ work uint[4]
+ assert(!replay(work[..],2,pairs[..],late[..],true))
+ pending uint[4]
+ pending[0]=2
+ pending[3]=1
+ assert(!replay(pending[..],2,pairs[..1],steps[..0],false))
+ use out=vec.new<Move>()
+ out.push(steps[0])
+ conflict=[pairs[0],Move{src=0 dst=0}]
+ assert(schedule(&out,ok[..],2,conflict[..])==none)
+ assert(schedule(&out,ok[..],2,steps[..1])==none)
+ assert(schedule(&out,ok[..3],2,pairs[..])==none)
+ assert(out.len==1&&out[0]==steps[0])
+ assert(schedule(&out,ok[..],2,pairs[..])==true)
+ assert(out.len==4&&out[0]==steps[0])
+
+test "old copy state cannot certify missing or unrelated writes":
+ pairs=[Move{src=1 dst=0}]
+ stale uint[6]
+ stale[3]=2
+ assert(!replay(stale[..],3,pairs[..],[],false))
+ extra uint[6]
+ extra[2]=2
+ assert(!replay(extra[..],3,pairs[..],[pairs[0],Move{src=1 dst=2}],false))
+ fake uint[6]
+ fake[5]=2
+ assert(!replay(fake[..],3,pairs[..],[Move{src=2 dst=0}],false))

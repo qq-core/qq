@@ -74,5 +74,6 @@ pkg Transfers.edge(m const *Mir,p const *Plan,block,arm uint,incoming ?Home=none
   for pair in pairs[explicit..]:
    if pair.src==from: return none
  first=moves.len
- if schedule(&moves,work[..],STACK_BASE+words,pairs[..]): needs_temp=true
+ scratch=schedule(&moves,work[..],STACK_BASE+words,pairs[..]) else: return none
+ if scratch: needs_temp=true
  Span{=first count=moves.len-first}
