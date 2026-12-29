@@ -11,7 +11,6 @@ struct Bindings:
 
 struct Query:
  path Buf
- name str
  start,target_id uint
  win,structural,incomplete bool
  scope Scope
@@ -67,13 +66,15 @@ _source_path(ctx const *Ctx,fi uint,entries const *Vec<lsp_workspace.Document>,c
  sp=pool.pool_new()
  str.buf_from(lsp_workspace.source_name(&sp,ctx,fi,entries))
 
-Query._path(ctx const *Ctx,fi uint,entries const *Vec<lsp_workspace.Document>,current uint) Buf uses alloc mem io:
+// Select the client path and its physical identity together.
+Query._path(ctx const *Ctx,fi uint,entries const *Vec<lsp_workspace.Document>,
+ current uint) (Buf,uint) uses alloc mem io:
  use selected=_source_path(ctx,fi,entries,current)
  src=selected.as_str()
- if aliases.len==0&&lsp_workspace.open_path(entries,src)!=NO: return str.buf_from(src)
  id=_identity(src)
- if slot=aliases.get(id): return str.buf_from(entries[slot].path)
- lsp_rename_graph.present(src,identities[id],folders[..])
+ if aliases.len==0&&lsp_workspace.open_path(entries,src)!=NO: return (str.buf_from(src),id)
+ if slot=aliases.get(id): return (str.buf_from(entries[slot].path),id)
+ (lsp_rename_graph.present(src,identities[id],folders[..]),id)
 
 Query._source(uri,path,text str) uint uses alloc mem:
  for i..sources.len: if sources[i].uri==uri: return i
@@ -97,24 +98,25 @@ Bindings._collect(search const *lsp_def.Search,source uint,instantiated bool) us
  iter=search.seen.iter()
  while iter.next() as row: _bind(source,row.0,row.1,instantiated)
 
-_flush(out *Buf,sources const *Vec<Saved>,bindings const *Vec<Bound>,path,name str,start uint,edits ?*refactor.Plan) uses alloc mem:
+_flush(result *Buf,use q const *Query,width uint,edits ?*refactor.Plan) uses alloc mem:
  if p=edits: if p.problem.len>0: return
  positions=vec.with_cap<Vec<uint>>(sources.len)
  for i..sources.len: positions.push(vec.new<uint>())
- for hit in bindings:
+ for hit in bindings.rows:
   if hit.state in 3,4:
    if p=edits {p.problem="a generic source token could not be resolved consistently";return}
    continue
   if hit.state==1: positions[hit.source].push(hit.pos)
+ target=path.as_str()
  for si..sources.len:
   sort.slice_u64(positions[si][..])
   src_uri=sources[si].uri;src_path=sources[si].path;src_text=sources[si].text
   index=sigs.build_lines(src_text)
   for pos in positions[si]:
-   if src_path==path&&pos==start: continue
-   if p=edits: p.add(src_path,src_uri,src_text,pos,pos+name.len)
-   if out.len>1: out.push_byte(',')
-   lsp_workspace.push_location(out,src_uri,src_text,&index,pos,pos+name.len)
+   if src_path==target&&pos==start: continue
+   if p=edits: p.add(src_path,src_uri,src_text,pos,pos+width)
+   if result.len>1: result.push_byte(',')
+   lsp_workspace.push_location(result,src_uri,src_text,&index,pos,pos+width)
 
 _emit(out *Buf,use search *lsp_def.Search,fi uint,text,uri str,index const *sigs.LineIdx,path str,dedup *map.U64Map,edits ?*refactor.Plan=none) uses alloc mem:
  if p=edits: if conflict: p.problem="one source token refers to multiple symbols"
@@ -135,14 +137,13 @@ _emit(out *Buf,use search *lsp_def.Search,fi uint,text,uri str,index const *sigs
   if out.len>1: out.push_byte(',')
   lsp_workspace.push_location(out,uri,text,index,pos,pos+word.len)
 
-Query._graph(sm *tys.Sema,target uint,entries const *Vec<lsp_workspace.Document>,
+Query._graph(sm *tys.Sema,target uint,word str,entries const *Vec<lsp_workspace.Document>,
  current uint=NO,edits ?*refactor.Plan=none) uses alloc mem io:
  ctx=sm.ctx
- target_loc=lsp_def.Location{file=target start=start end=start+name.len}
+ target_loc=lsp_def.Location{file=target start=start end=start+word.len}
  if p=edits:
   issue=lsp_rename.role(ctx,target_loc,p.replacement.as_str())
   if issue.len>0 {p.problem=issue;return}
- word=name
  queries=vec.with_cap<lsp_def.Search>(ctx.mods.len)
  generic=vec.with_cap<byte>(ctx.mods.len)
  instantiated=vec.with_cap<byte>(ctx.mods.len)
@@ -183,7 +184,7 @@ Query._graph(sm *tys.Sema,target uint,entries const *Vec<lsp_workspace.Document>
   if p=edits: if queries[mi].dependent: p.problem="generic members and argument labels require a coordinated rename"
   if queries[mi].positions.len==0&&(generic[mi]==0||queries[mi].seen.len==0): continue
   f=ctx.files[ctx.mods[mi].file]
-  use selected=if mi==target: str.buf_from(path.as_str()) else: _path(ctx,mi,entries,current)
+  selected,_=if mi==target: (str.buf_from(path.as_str()),target_id) else: _path(ctx,mi,entries,current)
   source=selected.as_str()
   uri=lsp_workspace.path_uri(source,entries,win,if mi==0: current else: NO)
   if uri.len==0: continue
@@ -209,16 +210,16 @@ _may_label(src,name str) bool:
 
 // Keep unreadable sources and structural edits conservative. A generic
 // root can depend on member names spelled only in another module.
-Query._affected(ctx const *Ctx) bool:
+Query._affected(ctx const *Ctx,word str) bool:
  if structural||ctx.files.len==0: return true
  for f in ctx.files:
   if scope.label:
-   if _may_label(f.src,name): return true
-  elif str.contains(f.src,name): return true
+   if _may_label(f.src,word): return true
+  elif str.contains(f.src,word): return true
  false
 
 // A fresh root borrows open buffers. Leave the active editor snapshot intact.
-Query._root(p str,entries const *Vec<lsp_workspace.Document>,
+Query._root(p str,word str,entries const *Vec<lsp_workspace.Document>,
  edits ?*refactor.Plan=none,variant uint=NO) uses io alloc mem:
  if p.len==0: return
  if e=edits: if e.problem.len>0: return
@@ -230,7 +231,7 @@ Query._root(p str,entries const *Vec<lsp_workspace.Document>,
  root=if slot==NO: p else: entries[slot].path
  lsp_workspace.load_root(&ctx,entries,root,slot)
  if ctx.mods.len==0||ctx.errs!=0:
-  if p=edits: if _affected(&ctx): p.problem="a candidate workspace document cannot be parsed"
+  if p=edits: if _affected(&ctx,word): p.problem="a candidate workspace document cannot be parsed"
   return
  for i..ctx.files.len:
   f=ctx.files[i]
@@ -241,12 +242,12 @@ Query._root(p str,entries const *Vec<lsp_workspace.Document>,
    id=_identity(selected.as_str())
    if id!=target_id: continue
   if _alias_conflict(root_id,edits): return
-  if start>f.src.len||!str.starts_with(f.src[start..],name): return
+  if start>f.src.len||!str.starts_with(f.src[start..],word): return
   sm=chk.check(&ctx)
   if ctx.errs!=0&&edits!=none:
    if p=edits: p.problem="an affected workspace document does not typecheck"
    return
-  _graph(&sm,i,entries,NO,edits)
+  _graph(&sm,i,word,entries,NO,edits)
   break
 
 // A top-level declaration can be named directly. Members and labels
@@ -271,9 +272,9 @@ _scope(ctx const *Ctx,loc lsp_def.Location) Scope:
  for f in ctx.imethods: if f.name.ptr==ptr: return Scope{shared=true}
  Scope{}
 
-Query.more(sm *tys.Sema,loc lsp_def.Location,entries const *Vec<lsp_workspace.Document>,current uint,
+Query.more(sm *tys.Sema,loc lsp_def.Location,word str,entries const *Vec<lsp_workspace.Document>,current uint,
  edits ?*refactor.Plan,discover bool,folder_problem str) uses alloc mem io:
- _graph(sm,loc.file,entries,current,edits)
+ _graph(sm,loc.file,word,entries,current,edits)
  if p=edits: if p.problem.len>0: return
  use target=str.buf_from(identities[target_id])
  physical=target.as_str()
@@ -284,20 +285,20 @@ Query.more(sm *tys.Sema,loc lsp_def.Location,entries const *Vec<lsp_workspace.Do
   if conflicts.len>0&&d.path.len>0:
    id=_identity(d.path)
    if conflicts.has(id):
-    _root(d.path,entries,edits,i)
+    _root(d.path,word,entries,edits,i)
     if p=edits: if p.problem.len>0: return
     continue
-  if d.depends(path.as_str())||d.depends(physical) {_root(d.path,entries,edits);continue}
+  if d.depends(path.as_str())||d.depends(physical) {_root(d.path,word,entries,edits);continue}
   // Local edits never change the locked graph. Match physical roots only on a references request.
   if d.packages.len==0: continue
   for dir in d.packages:
-   if pkg_cache.path_within(physical,pkg_cache.canon(&names,dir)) {_root(d.path,entries,edits);break}
+   if pkg_cache.path_within(physical,pkg_cache.canon(&names,dir)) {_root(d.path,word,entries,edits);break}
  if sm.ctx.mods[0].is_std: return
  if discover:
   scan=lsp_rename_graph.Scan{references=edits==none}
   // A closed generic caller can instantiate a template without spelling the
   // referenced declaration. Keep references within the bounded full scan.
-  if edits==none&&scope.direct: scan.word=name
+  if edits==none&&scope.direct: scan.word=word
   paths=vec.new<lsp_rename_graph.Candidate>()
   problem=folder_problem
   use blocked=Buf{}
@@ -308,14 +309,14 @@ Query.more(sm *tys.Sema,loc lsp_def.Location,entries const *Vec<lsp_workspace.Do
     p.problem_path.push(blocked.as_str())
    return
   for fi..paths.len:
-   _root(paths[fi].path.as_str(),entries,edits)
+   _root(paths[fi].path.as_str(),word,entries,edits)
    if p=edits: if p.problem.len>0: return
  dir=source_path.parent(sm.ctx.files[0].path,win)
  mf=load.discover_manifest(&names,dir,win)
  if mf.err.len!=0: return
  if mf.found&&!pkg_cache.path_within(sm.ctx.files[0].path,mf.src_dir): return
  p=if mf.found: mf.entry else: pkg_cache.join_raw(&names,dir,"main.qq")
- if fs.path_kind(p)==fs.PK_FILE: _root(p,entries,edits)
+ if fs.path_kind(p)==fs.PK_FILE: _root(p,word,entries,edits)
 
 _structural_member(ctx const *Ctx,loc lsp_def.Location) bool uses mem:
  token=ctx.files[loc.file].src[loc.start..].ptr
@@ -354,20 +355,20 @@ render(use docs *lsp.Docs,loc lsp_def.Location,params str,local bool,out *Buf,ed
  else:
   bindings=Bindings{rows=vec.new<Bound>() index=map.u64_new()}
   use word=str.buf_from(f.src[loc.start..loc.end])
-  q=Query{name=word.as_str() start=loc.start =win =scope =structural visited=map.u64_new() ids=map.str_new()
+  q=Query{start=loc.start =win =scope =structural visited=map.u64_new() ids=map.str_new()
    emitted=map.u64_new() sources=vec.new<Saved>() =bindings names=pool.pool_new()}
   problem=""
   discover=!sm.ctx.mods[0].is_std&&(edits!=none||roots.len>0)
   if !sm.ctx.mods[0].is_std:
    _=lsp_rename_graph.discovery_roots(sm.ctx.files[0].path,&roots,win,&q.folders,&problem)
   if edits!=none: q._open_aliases(&entries,current)
-  target=q._path(sm.ctx,loc.file,&entries,current)
-  q.target_id=q._identity(target.as_str())
+  target,id=q._path(sm.ctx,loc.file,&entries,current)
+  q.target_id=id
   q.path=target
   q.out.push_byte('[')
   if declare: _declare(docs,loc,q.path.as_str(),&q.out,edits)
-  q.more(&sm,loc,&entries,current,edits,discover,problem)
-  _flush(&q.out,&q.sources,&q.bindings.rows,q.path.as_str(),q.name,q.start,edits)
+  q.more(&sm,loc,word.as_str(),&entries,current,edits,discover,problem)
   mem.swap(out,&q.out)
+  _flush(out,&q,word.len,edits)
   if flag=issue: *flag=q.incomplete
  out.push_byte(']')
