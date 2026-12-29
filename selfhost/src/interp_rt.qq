@@ -208,6 +208,9 @@ pkg Vm.index_fn_values() uses alloc:
 vm_new(sm *Sema, argv const []str, allow_os bool) Vm uses alloc mem:
  vm_new_with_bitmap(sm, argv, allow_os, vec.new<byte>())
 pkg vm_new_with_bitmap(sm *Sema, argv const []str, allow_os bool, init_bitmap Vec<byte>) Vm uses alloc mem:
+ pend_mask=interp_ops.action_mask(&sm.drops.pend_map)
+ expr_mask=interp_ops.action_mask(&sm.drops.expr_act_map)
+ stmt_mask=interp_ops.action_mask(&sm.drops.stmt_act_map)
  // Reserve stable storage once. Only initialize memory up to the guest's high-water mark.
  vm = Vm{
   sm=sm mem=vec.with_cap<byte>(MEM_SIZE) stack_low=STACK_TOP sp=STACK_TOP fp=STACK_TOP stack_lim=STACK_LIM stack_top=STACK_TOP hp=GLOB_BASE heap_start=MEM_END ro_start=GLOB_BASE ro_hp=GLOB_BASE ro_end=GLOB_BASE call_depth=0 last_ci=NO quar_head=0
@@ -218,11 +221,9 @@ pkg vm_new_with_bitmap(sm *Sema, argv const []str, allow_os bool, init_bitmap Ve
   ro_map=map.str_new() fds=vec.new<interp_file.FileSlot>() socks=vec.new<int>()
   fn_lay_s=vec.filled<uint>(sm.fns.len, NO) fn_lay_sz=vec.zeros<uint>(sm.fns.len)
   lay_offs=vec.new<uint>() expr_off=vec.new<uint>() astack=vec.new<uint>() fn_layout_mode=vec.zeros<byte>(sm.fns.len) clean=vec.new<Cleanup>() frames=vec.with_cap<Frame>(16)
+  =pend_mask =expr_mask =stmt_mask
   stdout=str.buf_new() stderr=str.buf_new()
  }
- vm.pend_mask = interp_ops.action_mask(&sm.drops.pend_map)
- vm.expr_mask = interp_ops.action_mask(&sm.drops.expr_act_map)
- vm.stmt_mask = interp_ops.action_mask(&sm.drops.stmt_act_map)
  goff = 0; lim = MEM_END - GLOB_BASE
  for gi..sm.globals.len:
   gt = sm.globals[gi].ty; al = sm.ty_align(gt); a = if al < 1: 1 else: al; sz = sm.ty_size(gt)
