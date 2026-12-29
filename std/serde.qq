@@ -11,6 +11,7 @@ import std/bytes
 import std/_bit_repr: bitcast
 import std/str
 import std/json
+import std/_json_scan: is_ws,skip_at
 import std/math
 import std/vec
 
@@ -42,7 +43,7 @@ pkg peek_json(src str,pos *uint) ?byte:
  if p>=src.len: return none
  ch=src[p]
  if ch > 0x20: return ch
- while json.is_ws(ch):
+ while is_ws(ch):
   p++
   if p>=src.len { *pos=p;return none}
   ch=src[p]
@@ -80,7 +81,7 @@ _check_number(src str,pos *uint,signed,integer bool) !SerdeErr:
  ch=peek_json(src,pos) else badjson
  if ch=='-' {if !signed: fail badnum}
  elif ch < '0'||ch > '9' {if _is_val_start(ch): fail badtype else: fail badjson}
- end=json.skip_at(src,*pos,0) !_: fail badnum
+ end=skip_at(src,*pos,0) !_: fail badnum
  if integer:
   for c in src[*pos..end] {if c in '.','e','E': fail badnum}
 
@@ -165,7 +166,8 @@ pkg encode_json_checked<T,C>(v const *T,out *str.Buf,codec C) !SerdeErr uses all
  if invalid: fail badtype
  fail baddepth
 /// Appends checked JSON, preserving the original output prefix on failure.
-/// Returns the first error in encoding order. Unsupported values, nonfinite floats and invalid UTF-8 fail with `badtype`.
+/// Returns the first error in encoding order.
+/// Unsupported values, nonfinite floats and invalid UTF-8 fail with `badtype`.
 /// Absent optionals write null. More than 64 nested containers fails with `baddepth`.
 to_json_checked<T>(v const *T,out *str.Buf) !SerdeErr uses alloc: encode_json_checked(v,out,_PlainJsonCodec{})?
 
@@ -227,7 +229,7 @@ pkg decode_json_record<T,P,C>(src str,pos *uint,dst *T,policy P,remaining uint,c
      matched=true;break
    if !matched:
     if P.type_id==ExactJson.type_id: fail badtype
-    *pos=json.skip_at(src,*pos,remaining - 1)?
+    *pos=skip_at(src,*pos,remaining - 1)?
    sep=peek_json(src,pos) else badjson
    if sep=='}' { *pos+=1;break}
    if sep!=',': fail badjson
