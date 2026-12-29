@@ -75,14 +75,6 @@ pkg sip13_u64(k0,k1,v uint) uint:
  v0+=v3; v3=(v3<<21)|(v3>>43); v3^=v0; v2+=v1; v1=(v1<<17)|(v1>>47); v1^=v2; v2=(v2<<32)|(v2>>32)
  v0^v1^v2^v3
 
-pkg rand_keys(k0 *uint,k1 *uint) bool uses io:
- raw uint[2]
- trust:
-  ok=sys_random(raw.ptr as *byte,16)>=0
-  if ok { *k0=raw[0]; *k1=raw[1] }
-  store(raw.ptr,0); store(raw.ptr+8,0)
-  ok
-
 pkg cap_for(need,sh uint) uint:
  if need>MAX_CAP-(MAX_CAP>>sh): return U64_MAX
  if need<16: return if need<=16-(16>>sh): 16 else: 32

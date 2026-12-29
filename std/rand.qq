@@ -90,15 +90,11 @@ fill_random(buf []byte)!rand uses io:
 
 /// Creates a new `Rng` seeded directly with 256 bits from the OS CSPRNG.
 seed_os() Rng!rand uses io:
- raw byte[32];fill_random(raw[..])?
- st u64[4]
- for k..4:
-  v=0
-  for b..8: v|=(raw[k*8+b] as uint)<<(b*8)
-  st[k]=v
- core.volatile_zero(&raw[0],raw.len)
- if (st[0]|st[1]|st[2]|st[3])==0: st[0]=1
- Rng{s=st}
+ // Supported targets store uint words in little-endian order.
+ x=0;tail uint[3]
+ if !core.seed<uint[4],uint[3]>(&x,&tail): fail rand
+ if (x|tail[0]|tail[1]|tail[2])==0: x=1
+ Rng{s=[x,tail[0],tail[1],tail[2]]}
 
 test "rand xoshiro256** determinism, Lemire ranges, and shuffle":
  r1=rng(0);r2=rng(0);r3=rng(1);same=true

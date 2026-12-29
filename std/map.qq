@@ -21,7 +21,9 @@ str_map() StrMap: str_new()
 /// Creates an empty `StrMap` using keyed SipHash-1-3 with `(k0, k1)`.
 str_new_keyed(k0,k1 uint) StrMap: StrMap{ctrl=storage.empty<uint>() ents=storage.empty<map_iter.StrSlot>() seed=k0 k1=k1 keyed=true}
 /// Creates an empty `StrMap` keyed with OS cryptographic randomness. Fails `rand` on RNG error.
-str_new_random() StrMap!rand uses io { k0=0; k1=0; if !rand_keys(&k0,&k1): fail rand; str_new_keyed(k0,k1) }
+str_new_random() StrMap!rand uses io:
+ x=0;y=0;if !storage.seed<uint[2],uint>(&x,&y): fail rand
+ str_new_keyed(x,y)
 /// Creates an empty deterministic `StrMap` with space reserved for at least `cap` entries.
 str_with_cap_fast(cap uint) StrMap uses alloc { m=str_new_fast(); m.reserve(cap); m }
 /// Creates an empty `StrMap` with space reserved for at least `cap` entries.
@@ -40,7 +42,6 @@ StrMap._grow(nc uint) uses alloc mem:
    nb=((g<<3)+ns)<<2; ne[nb]=kp; ne[nb+1]=kl; ne[nb+2]=v; ne[nb+3]=h
  if ocap>0: free(oc as *byte)
  ctrl=nctrl; ents=ne as *map_iter.StrSlot; cap=nc; fill=len
-
 /// Minimum number of additional keys that fit without rehashing.
 StrMap.spare() uint: cap-(cap>>3)-fill
 /// Ensures space for at least `extra` additional entries without rehashing.
@@ -124,7 +125,6 @@ StrMap.remove(key str) bool:
     em&=em-1
    if swar_empty(w)!=0: return false
    g=(g+1)&gmask
-
 /// Returns an independent shallow copy of the `StrMap` (retaining borrowed key lifetimes).
 StrMap.clone() StrMap uses alloc:
  if cap==0: return StrMap{ctrl=ctrl ents=ents seed=seed k1=k1 keyed=keyed}
@@ -157,12 +157,13 @@ u64_map() U64Map: u64_new()
 /// Creates an empty `U64Map` with extra mixing keyed by `(k0, k1)`.
 u64_new_keyed(k0,k1 uint) U64Map: U64Map{ctrl=storage.empty<uint>() kv=storage.empty<uint>() seed=k0 k1=k1 keyed=true}
 /// Creates an empty `U64Map` keyed with OS cryptographic randomness. Fails `rand` on RNG error.
-u64_new_random() U64Map!rand uses io { k0=0; k1=0; if !rand_keys(&k0,&k1): fail rand; u64_new_keyed(k0,k1) }
+u64_new_random() U64Map!rand uses io:
+ x=0;y=0;if !storage.seed<uint[2],uint>(&x,&y): fail rand
+ u64_new_keyed(x,y)
 /// Creates an empty `U64Map` with space reserved for at least `cap` entries.
 u64_with_cap(cap uint) U64Map uses alloc { m=u64_new(); m.reserve(cap); m }
 /// Creates an empty deterministic `U64Map` with space reserved for at least `cap` entries.
 u64_with_cap_fast(cap uint) U64Map uses alloc { m=u64_new_fast(); m.reserve(cap); m }
-
 U64Map._grow(nc uint) uses alloc mem:
  if nc<16||nc>MAX_CAP: vec.oom()
  raw=alloc(nc*17); memzero(raw,nc)
@@ -277,8 +278,9 @@ with_cap_fast<K,V>(cap uint) Map<K,V> uses alloc { m=new_fast<K,V>(); m.reserve(
 /// Creates an empty generic `Map<K, V>` using keyed hashing with `(k0, k1)`.
 new_keyed<K,V>(k0,k1 uint) Map<K,V>: Map<K,V>{ctrl=storage.empty<uint>() slots=storage.empty<map_iter.Slot<K,V>>() seed=k0 k1=k1 keyed=true}
 /// Creates an empty generic `Map<K, V>` keyed with OS cryptographic randomness.
-new_random<K,V>() Map<K,V>!rand uses io { k0=0; k1=0; if !rand_keys(&k0,&k1): fail rand; new_keyed<K,V>(k0,k1) }
-
+new_random<K,V>() Map<K,V>!rand uses io:
+ x=0;y=0;if !storage.seed<uint[2],uint>(&x,&y): fail rand
+ new_keyed<K,V>(x,y)
 _slot_off<K,V>(nc uint) uint: align_up(nc,if map_iter.Slot<K,V>.align>8: map_iter.Slot<K,V>.align else: 8)
 Map<K,V>._grow(nc uint) uses alloc mem:
  if nc<16||nc>MAX_CAP: vec.oom()
@@ -324,7 +326,6 @@ Map<K,V>._find(key K) uint:
    em&=em-1
   if swar_empty(w)!=0: return U64_MAX
   g=(g+1)&gmask
-
 Map<K,V>._insert_idx(key K) uint uses alloc mem:
  if cap==0: _grow(16)
  h=if K.kind=="str" { if keyed: sip13_raw(seed,k1,key.ptr,key.len) else: hash_bytes(key.ptr,key.len,seed) } else: scalar_hash<K>(key,seed,k1,keyed)
@@ -342,7 +343,6 @@ Map<K,V>._insert_idx(key K) uint uses alloc mem:
    store((sl+idx*map_iter.Slot<K,V>.size).key.as_ptr(),key); len++; return (idx<<1)|1
   if ft==U64_MAX&&((~w)&SWAR_HIGH)!=0: ft=g
   g=(g+1)&gmask
-
 Map<K,V>._set_slow(key K,val V) uses alloc:
  r=trust {_insert_idx(key)};slot=trust { &slots[r>>1].val}
  if V.has_close&&(r & 1)==0 {slot.drop_live()};trust {store(slot.as_ptr(),val)}

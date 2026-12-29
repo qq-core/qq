@@ -3,6 +3,7 @@
 /// 100% pure safe `qq` (zero `trust`, zero `uses mem`), `Send` when `V` is `Send`, supports Copy and owning `V`.
 
 import std/map
+import std/_core_unsafe as core
 import std/map_hash
 import std/str
 import std/vec
@@ -106,9 +107,9 @@ new_keyed<V>(k0,k1 uint) OwnedStrMap<V>:
 
 /// Creates an empty `OwnedStrMap<V>` keyed with OS cryptographic randomness. Fails `rand` on RNG error.
 new_random<V>() OwnedStrMap<V>!rand uses io:
- k0=0;k1=0
- if !map_hash.rand_keys(&k0,&k1): fail rand
- new_keyed<V>(k0,k1)
+ x=0;y=0
+ if !core.seed<uint[2],uint>(&x,&y): fail rand
+ new_keyed<V>(x,y)
 
 /// Returns the number of live entries in the map.
 OwnedStrMap<V>.len() uint: _ents.len

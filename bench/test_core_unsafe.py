@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the private slot operations on every subslice of seven distinct owners."""
+"""Check private slot operations and typed OS entropy writes."""
 import argparse
 import json
 from pathlib import Path
@@ -8,10 +8,11 @@ import shutil
 import sys
 import tempfile
 
-from direct_host import direct_runner, verified_artifact
+from direct_host import direct_runner, unique_fields, verified_artifact
 from scfg_cutover_report import check_report
 from seed_fixture import ROOT, seed_copy
 from torture_output import compiler_env, diff_lines, run_cmd, std_path
+from verify_receipts import check_receipt_schema, check_wasm_counts
 
 SOURCE = """import std/crypto
 import std/vec
@@ -155,6 +156,122 @@ right() uses alloc:
  owner.clear()
  _=a.len
 """
+ENTROPY_PROBES = """import _core_unsafe as core
+
+struct Pair: before,first,second,after uint
+struct Quartet: before,first uint,rest uint[3],after uint
+const FIRST=0x0807_0605_0403_0201
+const SECOND=0x100f_0e0d_0c0b_0a09
+
+probe_pair(ok bool) uses io:
+ pair=Pair{11 31 32 13}
+ assert(core.seed<uint[2],uint>(&pair.first,&pair.second)==ok)
+ assert(pair.before==11&&pair.after==13)
+ if ok: assert(pair.first==FIRST&&pair.second==SECOND)
+ else: assert(pair.first==31&&pair.second==32)
+
+probe_quartet(ok bool) uses io:
+ q=Quartet{17 1 [2,3,4] 19}
+ assert(core.seed<uint[4],uint[3]>(&q.first,&q.rest)==ok)
+ assert(q.before==17&&q.after==19)
+ if ok:
+  assert(q.first==FIRST&&q.rest[0]==SECOND&&q.rest[1]==0x1817_1615_1413_1211&&q.rest[2]==0x201f_1e1d_1c1b_1a19)
+ else: assert(q.first==1&&q.rest[0]==2&&q.rest[1]==3&&q.rest[2]==4)
+
+"""
+PROBE_SEED = """probe_seed(ok bool) uses io:
+ failed=false
+ s=rand.seed_os() !rand {failed=true;rand.Rng{}}
+ assert(failed!=ok)
+ if ok:
+  assert(s.s[0]==0x0807_0605_0403_0201&&s.s[1]==0x100f_0e0d_0c0b_0a09)
+  assert(s.s[2]==0x1817_1615_1413_1211&&s.s[3]==0x201f_1e1d_1c1b_1a19)
+
+"""
+ENTROPY = """import std/map
+import std/owned_map
+import std/rand
+""" + ENTROPY_PROBES + PROBE_SEED + """main() !rand uses io alloc:
+ probe_pair(true)
+ probe_pair(false)
+ probe_quartet(false)
+ probe_seed(true)
+ zero=rand.seed_os()?
+ assert(zero.s[0]==1&&zero.s[1]==0&&zero.s[2]==0&&zero.s[3]==0)
+ a=map.u64_new_random()?
+ b=map.str_new_random()?
+ c=map.new_random<uint,uint>()?
+ d=owned_map.new_random<uint>()?
+ assert(a.seed==FIRST&&a.k1==SECOND&&b.seed==FIRST&&b.k1==SECOND&&c.seed==FIRST&&c.k1==SECOND)
+ d.set("key",42)
+ assert(d.get("key")==42)
+ probe_seed(false)
+ failed=false;_=map.u64_new_random() !rand {failed=true};assert(failed)
+ failed=false;_=map.str_new_random() !rand {failed=true};assert(failed)
+ failed=false;_=map.new_random<uint,uint>() !rand {failed=true};assert(failed)
+ failed=false;_=owned_map.new_random<uint>() !rand {failed=true};assert(failed)
+ puts("entropy ok")
+"""
+ENTROPY_PROVIDER = """#include <stddef.h>
+#include <stdlib.h>
+
+static const size_t widths[] = {16, 16, 32, 32, 32, 16, 16, 16, 16, 32, 16, 16, 16, 16};
+static size_t call;
+
+static void check_count(void) {
+    if (call != sizeof(widths) / sizeof(widths[0])) abort();
+}
+
+int __wrap_getentropy(void *dst, size_t size) {
+    if (call == 0 && atexit(check_count) != 0) abort();
+    if (call >= sizeof(widths) / sizeof(widths[0]) || size != widths[call]) abort();
+    const size_t i = call++;
+    const int fail = i == 1 || i == 2 || i >= 9;
+    unsigned char *bytes = dst;
+    for (size_t j = 0; j < (fail ? size - 7 : size); ++j) bytes[j] = i == 4 ? 0 : (unsigned char)(j + 1);
+    return fail ? -1 : 0;
+}
+"""
+WASM_PROVIDER = """const {readFileSync} = require("node:fs")
+const assert = require("node:assert/strict")
+
+const [file, ...probes] = process.argv.slice(2)
+const moduleBytes = new WebAssembly.Module(readFileSync(file))
+for (const probe of probes) {
+  const n = probe === "probe_pair" ? 16 : 32
+  for (const ok of [true, false]) {
+    let bytes
+    const fill = (p, len, error) => {
+      assert.equal(bytes, undefined)
+      assert.equal(p % 8, 0)
+      assert.equal(len, n)
+      bytes = new Uint8Array(instance.exports.memory.buffer, p, len)
+      bytes.subarray(0, ok ? n : n - 7).set(Array.from({length: ok ? n : n - 7}, (_, j) => j + 1))
+      return ok ? 0 : error
+    }
+    const unexpected = () => assert.fail("unexpected host call")
+    const instance = new WebAssembly.Instance(moduleBytes, {
+      env: {sys_random: (p, n) => fill(p, n, -1), trap: unexpected},
+      wasi_snapshot_preview1: {
+        random_get: (p, n) => fill(p, n, 29),
+        fd_write: unexpected,
+        proc_exit: unexpected,
+      },
+    })
+    instance.exports[probe](Number(ok))
+    assert(bytes?.every(value => value === 0), `${probe} left staging bytes after ${ok ? "success" : "failure"}`)
+  }
+}
+"""
+INVALID_ENTROPY = """import _core_unsafe as core
+main() uses io:
+ a=1;b=2
+ _=core.seed<bool[16],uint>(&a,&b)
+ c byte[8]
+ _=core.seed<uint[2],byte[8]>(&a,&c)
+"""
+SANITIZER_FLAGS = ("-std=c11", "-O2", "-g", "-fno-omit-frame-pointer", "-fno-strict-aliasing",
+                   "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
 DIRECT_TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux")
 INVALID = ("left", "right", "equal", "empty", "zero", "replace", "enum-left", "enum-right", "enum-equal")
 BOUNDS = re.compile(r"qq(?:c \[interp\]: trapped with code| trap) (?:0x0?5|5)\b")
@@ -197,6 +314,67 @@ def check_exchange(tmp, compiler):
     print(f"PASS {compiler.name} SCFG ownership exchange and stale view rejection")
 
 
+def sanitizer_env():
+    leaks = int(sys.platform == "linux")
+    return dict(compiler_env(),
+                ASAN_OPTIONS=f"detect_stack_use_after_return=1:abort_on_error=1:detect_leaks={leaks}",
+                UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1")
+
+
+def check_entropy(tmp, compiler, clang):
+    (tmp / "entropy.qq").write_text(ENTROPY, encoding="utf-8")
+    (tmp / "provider.c").write_text(ENTROPY_PROVIDER, encoding="utf-8")
+    (tmp / "bad-entropy.qq").write_text(INVALID_ENTROPY, encoding="utf-8")
+
+    reject = [compiler, "check", "--no-cache", "--json", "--safety-cfg-cutover", "bad-entropy.qq"]
+    rc, out, err, expired = run_cmd(list(map(str, reject)), 60, tmp)
+    if rc != 1 or err or expired:
+        raise ValueError(f"{reject} exit={rc} timeout={expired}\n{out}{err}")
+    errors = json.loads(out)["errors"]
+    expected = [("E116", "OS word entropy requires a pair or quartet of uint words")] * 2
+    if [(e["code"], e["msg"]) for e in errors] != expected:
+        raise ValueError(f"unexpected entropy layout diagnostics {errors}")
+
+    commands = (
+        ([compiler, "check", "--no-cache", "--safety-cfg-cutover", "entropy.qq"], "", None),
+        ([compiler, "build", "--release", "-t", "c11", "-o", "entropy.c", "entropy.qq"], "", None),
+        ([clang, *SANITIZER_FLAGS, "-Wl,--wrap=getentropy", "entropy.c", "provider.c", "-lm", "-pthread",
+          "-o", "entropy"], "", None),
+        ([tmp / "entropy"], "entropy ok\n", sanitizer_env()),
+    )
+    for cmd, expected, settings in commands:
+        rc, out, err, expired = run_cmd(list(map(str, cmd)), 60, tmp, settings)
+        if rc != 0 or out != expected or err or expired:
+            raise ValueError(f"{cmd} exit={rc} timeout={expired}\n{out}{err}")
+    print(f"PASS {compiler.name} C11 ASan+UBSan seed layout and partial provider failure")
+
+
+def check_entropy_staging(tmp, compiler, node):
+    probes = ("probe_pair", "probe_quartet", "probe_seed")
+    code = "import std/rand\n" + ENTROPY_PROBES + PROBE_SEED + "main() {}\n"
+    (tmp / "staging.qq").write_text(code, encoding="utf-8")
+    (tmp / "staging.cjs").write_text(WASM_PROVIDER, encoding="utf-8")
+    exports = [word for probe in probes for word in ("--export", probe)]
+    for target in ("wasm32", "wasm32-wasi"):
+        artifact = tmp / f"staging-{target}.wasm"
+        receipt = artifact.with_suffix(".json")
+        commands = (
+            [compiler, "build", "--release", "--verify-output", "--receipt", receipt, "-t", target,
+             *exports, "-o", artifact, "staging.qq"],
+            [node, "staging.cjs", artifact, *probes],
+        )
+        for cmd in commands:
+            rc, out, err, expired = run_cmd(list(map(str, cmd)), 60, tmp)
+            if rc != 0 or out or err or expired:
+                raise ValueError(f"{cmd} exit={rc} timeout={expired}\n{out}{err}")
+        proof = json.loads(receipt.read_bytes(), object_pairs_hook=unique_fields)
+        check_receipt_schema(proof, artifact, target, True)
+        if proof["release"] is not True:
+            raise ValueError(f"{target} {artifact} receipt has the wrong profile")
+        check_wasm_counts(artifact.read_bytes(), proof)
+        print(f"PASS {compiler.name} {target} entropy staging after success and partial writes")
+
+
 def replay(tmp, compiler, target, expected, strict=False, clang=None, runner=None):
     def run(cmd, bounds=False, settings=None):
         rc, out, err, expired = run_cmd(list(map(str, cmd)), 60, tmp, settings)
@@ -220,12 +398,8 @@ def replay(tmp, compiler, target, expected, strict=False, clang=None, runner=Non
         source = tmp / f"{compiler.name}.c"
         exe = tmp / f"{compiler.name}-sanitized"
         run([compiler, "build", *flags, "-o", source, "main.qq"])
-        run([clang, "-std=c11", "-O2", "-g", "-fno-omit-frame-pointer", "-fno-strict-aliasing",
-             "-fsanitize=address,undefined", "-fno-sanitize-recover=all", source, "-lm", "-pthread", "-o", exe])
-        leaks = int(sys.platform == "linux")
-        settings = dict(compiler_env(),
-                        ASAN_OPTIONS=f"detect_stack_use_after_return=1:abort_on_error=1:detect_leaks={leaks}",
-                        UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1")
+        run([clang, *SANITIZER_FLAGS, source, "-lm", "-pthread", "-o", exe])
+        settings = sanitizer_env()
         program = [exe]
     else:
         exe = tmp / f"{compiler.name}-{target}"
@@ -276,6 +450,10 @@ def main():
             replay(tmp, compiler, "native", expected)
             if clang is not None:
                 replay(tmp, compiler, "c11", expected, clang=clang)
+                if sys.platform == "linux":
+                    check_entropy(tmp, compiler, clang)
+        if node := shutil.which("node"):
+            check_entropy_staging(tmp, qq, node)
         for target in DIRECT_TARGETS:
             runner = direct_runner(target, ROOT)
             if runner is not None:

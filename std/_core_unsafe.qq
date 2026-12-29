@@ -216,3 +216,20 @@ pkg volatile_zero<T>(p *T,count uint):
   while (if T.align>=8: i<n else: n-i>=8) {store((base+i) as *uint,0);i+=8}
   if T.align<8:
    while i<n {store((base+i) as *byte,0);i++}
+
+// The provider writes to local word storage and never retains its address.
+// Its requested prefix is unpadded and any returned uint representation is valid.
+// The destination pointers are exclusive. Publish only a complete seed.
+pkg seed<A,R>(first *uint,rest *R) bool uses io:
+ if (mem.Uninit<(A,R)>.type_id!=mem.Uninit<(uint[2],uint)>.type_id&&
+  mem.Uninit<(A,R)>.type_id!=mem.Uninit<(uint[4],uint[3])>.type_id):
+  comptime_error("OS word entropy requires a pair or quartet of uint words")
+ trust:
+  raw A
+  ok=sys_random(raw.ptr as *byte,A.size)>=0
+  if ok:
+   *first=raw[0]
+   *rest=if R.size==uint.size: raw[1] else: [raw[1],raw[2],raw[3]]
+  store(raw.ptr,0);store(raw.ptr+uint.size,0)
+  if R.size!=uint.size {store(raw.ptr+2*uint.size,0);store(raw.ptr+3*uint.size,0)}
+  ok
