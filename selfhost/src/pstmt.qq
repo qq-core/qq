@@ -155,6 +155,12 @@ _opt_ret_val(p *Parser) uint:
  if p.at_stmt_end() || (p.peek_kind(0) in TK_COMMA, TK_RPAREN, TK_RBRACK, TK_ELSE, TK_ELIF): return NO
  parse_bound_value(p)
 
+_at_val_tail(p *Parser) bool:
+ if p.val_end==0: return false
+ if p.val_end==3: return true
+ k=p.peek_kind(p.after_seps(0))
+ if p.val_end==1: k==TK_RBRACE||k==TK_EOF else: k==TK_DEDENT||k==TK_EOF
+
 _else_if_at(p *Parser, i uint) bool: i+1<p.toks.len && p.toks[i].kind==TK_ELSE && p.toks[i+1].kind==TK_IF && p.toks[i].line==p.toks[i+1].line
 _guard_else(p *Parser) bool:
  if !p.at(TK_ELSE): return false
@@ -265,7 +271,7 @@ _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
   et = p.cur()
   if p.at(TK_LBRACE):
    bd = parse_block(p)
-   if p.at_val_tail():
+   if _at_val_tail(p):
     if bd.n == 0: err_code(p.ctx, "E018", p.file, et.line, et.col, "guard 'else' block cannot be empty")
     we=wrap_opt_else(p,lhs,bd,marker);return _mk_s(p,SK_EXPR,ln,col,we,0,0)
    if bd.n == 0: err_code(p.ctx, "E018", p.file, et.line, et.col, "guard 'else' block cannot be empty")
@@ -273,14 +279,14 @@ _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
   tr = _try_else_trap(p)
   if tr != NO:
    eb = p.one_id(tr)
-   if p.at_val_tail() {we=wrap_opt_else(p,lhs,eb,marker);return _mk_s(p,SK_EXPR,ln,col,we,0,0)}
+   if _at_val_tail(p) {we=wrap_opt_else(p,lhs,eb,marker);return _mk_s(p,SK_EXPR,ln,col,we,0,0)}
    return _guard_if(p, lhs, eb, ln, col, et.line, et.col)
   st = mk_s(SK_GUARD, p.file, ln, col); st.a = lhs; st.c = NO
   if p.eat(TK_RETURN) { st.b = GK_RETURN; st.c = _opt_ret_val(p) }
   elif p.eat(TK_BREAK): st.b = GK_BREAK
   elif p.eat(TK_CONTINUE): st.b = GK_CONT
   else { tag,pay=phead.fail_term(p); st.b=GK_FAIL; st.s=tag; st.c=pay }
-  if p.at_val_tail():
+  if _at_val_tail(p):
    ex_s = mk_s(if st.b == GK_RETURN: SK_RETURN elif st.b == GK_BREAK: SK_BREAK elif st.b == GK_CONT: SK_CONT else: SK_FAIL, p.file, et.line, et.col)
    ex_s.a = st.c; ex_s.s = st.s; eb = p.one_id(add_s(p.ctx, ex_s))
    we=wrap_opt_else(p,lhs,eb,marker);return _mk_s(p,SK_EXPR,ln,col,we,0,0)

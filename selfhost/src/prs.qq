@@ -179,12 +179,6 @@ Parser.after_seps(i uint) uint:
  while peek_kind(i) in TK_NL, TK_SEMI, TK_DOC: i++
  i
 
-Parser.at_val_tail() bool:
- if val_end == 0: return false
- if val_end == 3: return true
- k = peek_kind(after_seps(0))
- if val_end == 1: k == TK_RBRACE || k == TK_EOF else: k == TK_DEDENT || k == TK_EOF
-
 Parser.nested_empty_arm_has_sibling(open uint) bool:
  if peek_kind(open) != TK_LBRACE || peek_kind(open + 1) != TK_RBRACE: return false
  i = open + 2
