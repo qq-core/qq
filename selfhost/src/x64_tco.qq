@@ -83,6 +83,7 @@ _simple_reg_mask(g *XGen,eid uint) uint:
   if ae.kind==EK_FIELD&&aei.rk==RK_FIELD&&aei.r3!=0&&sm.ctx.exprs[ae.a].kind==EK_IDENT&&sm.einfo[ae.a].rk==RK_LOCAL:
    lid=sm.einfo[ae.a].r1;return if lid < g.loc_reg.len&&g.loc_reg[lid]!=0: 1 <<g.loc_reg[lid] else: 0
   return 0
+ if k==EK_FIELD&&g.self_reg!=0&&x64_reg.self_slice_offset(sm,cur).ok: return 1<<g.self_reg
  if k==EK_FIELD&&sm.ctx.exprs[ex.a].kind==EK_IDENT&&sm.einfo[ex.a].rk==RK_LOCAL:
   lid=sm.einfo[ex.a].r1
   if (rk==RK_SLICE_PTR&&ei.r1==0)||(rk==RK_SLICE_LEN&&ei.r1==NO):

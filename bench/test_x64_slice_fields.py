@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check split slice parameters and the fallback for computed slice bases."""
+"""Check scalar descriptor reads and the fallback for computed slice bases."""
 
 import argparse
 from pathlib import Path
@@ -29,7 +29,47 @@ change(s,t const []byte) uint:
  s=t
  11*n+s.len
 
-main() uses io mem:
+struct ViewCursor:
+ gap byte[137]
+ text str
+ data bytes
+ words const []word
+ pos uint
+
+ViewCursor.skip() uses panic:
+ while pos<text.len&&text[pos] in ' ','\\t': pos++
+
+ViewCursor.byte_view(p const *byte) uint uses mem:
+ data.len+(if data.ptr==p: 16 else: 0)
+
+ViewCursor.word_view(p const *word) uint uses mem:
+ if words.len==0: return 0
+ (if words.ptr==p: words[0] as uint else: 0)+words.len
+
+ViewCursor.saved_size(i uint) uint uses panic:
+ defer {assert(pos<=2)}
+ if i<text.len: return text.len-i
+ 0
+
+_mix(a,b,c,d uint) uint:
+ x=a+3*b
+ y=5*c+7*d
+ x+y
+
+_mix_ptr(a,b,c uint,p const *byte) uint uses mem:
+ x=a+3*b
+ y=5*c+7*(*p as uint)
+ x+y
+
+ViewCursor.tail_len(left,right uint) uint:
+ while pos!=0: return _mix(30001,30011,30013,(text.len as int) as uint)
+ 17*left+31*right
+
+ViewCursor.tail_ptr(left,right uint) uint uses mem:
+ while pos!=0: return _mix_ptr(40009,40013,40031,data.ptr as const *byte)
+ 19*left+37*right
+
+main() uses io mem panic:
  a byte[17]
  for i..a.len: a[i]=(i*i+17) as byte
  if args_len()>1 {print_u(a[..][span(a[..])] as uint);return}
@@ -44,6 +84,21 @@ main() uses io mem:
  print_u(pick(a[..],&n).len)
  print_u((pick(a[..],&n).ptr==a[1..].ptr) as uint)
  print_u(n)
+ raw byte[4]=[17,29,31,43]
+ words word[4]=[113,211,307,401]
+ for k..5:
+  n=if k<2: k else: 2
+  c=ViewCursor{text="\\t abc"[..k] data=raw[..k] words=words[..k] pos=n}
+  p=&c
+  print_u(p.byte_view(raw.ptr))
+  print_u(c.word_view(words.ptr))
+  print_u(c.saved_size(n))
+  print_u(p.tail_len(k+11,k+17))
+  print_u(c.tail_ptr(k+13,k+19))
+  c.pos=0
+  q=&c
+  q.skip()
+  print_u(c.pos)
 """
 
 
@@ -59,6 +114,14 @@ def expected():
     yield 16
     yield 1
     yield 2
+    for k in range(5):
+        spaces = min(k, 2)
+        yield 16 + k
+        yield 113 + k if k else 0
+        yield k - spaces
+        yield 30001 + 3 * 30011 + 5 * 30013 + 7 * k if spaces else 17 * 11 + 31 * 17
+        yield 40009 + 3 * 40013 + 5 * 40031 + 7 * 17 if spaces else 19 * 13 + 37 * 19
+        yield spaces
 
 
 def check(qq, objdump, tmp):
@@ -76,10 +139,20 @@ def check(qq, objdump, tmp):
         assert list(map(int, got.split())) == want, flags
         trap = subprocess.run([*runner, exe, "bounds"], capture_output=True, timeout=20)
         assert trap.returncode == 1 and not trap.stdout and b"qq trap 0x05" in trap.stderr, trap
+        if flags == ["--release"]:
+            release_asm = subprocess.check_output([objdump, "-d", "-M", "intel", exe], text=True, timeout=30)
     asm = subprocess.check_output([objdump, "-d", "-M", "intel", exe], text=True, timeout=30)
-    for name in ("window", "span", "address"):
+    for name in ("window", "span", "address", "ViewCursor.skip"):
         body = asm.split(f"<{name}>:\n", 1)[1].split("\n\n", 1)[0]
         assert not re.search(r"\bptr\s*\[(?:rbp|rsp)\b", body, re.I), f"{name} rebuilt the slice in the frame\n{body}"
+    body = asm.split("<ViewCursor.saved_size>:\n", 1)[1].split("\n\n", 1)[0]
+    assert re.search(r"\bcmp\s+\w+,\s*qword ptr\s*\[\w+\s*\+\s*0x98\]", body, re.I), body
+    # Profiling changes tail-call selection. Locate the plain release tails by their first arguments.
+    insns = release_asm.splitlines()
+    for marker in (30001, 40009):
+        start = next(i for i, line in enumerate(insns) if re.search(rf",\s*{marker:#x}\s*$", line))
+        tail = "\n".join(insns[start:start + 16])
+        assert re.search(r"\b(?:leave|pop\s+rbp)\s*\n[^\n]*\bjmp\s", tail, re.I), tail
     print(f"PASS x86-64 slice fields, {len(want)} values and a bounds trap per mode")
 
 

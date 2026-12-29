@@ -367,10 +367,26 @@ can_simple(sm *Sema, eid, pt uint) bool:
  if k == EK_FIELD:
   ea = sm.ctx.exprs[eid].a
   if rk == RK_SLICE_LEN && sm.einfo[eid].r1 != NO: return true
-  if ((rk == RK_SLICE_PTR && sm.einfo[eid].r1 == 0) || (rk == RK_SLICE_LEN && sm.einfo[eid].r1 == NO)) && sm.ctx.exprs[ea].kind == EK_IDENT && sm.einfo[ea].rk == RK_LOCAL: return true
+  if (rk==RK_SLICE_PTR&&sm.einfo[eid].r1==0)||(rk==RK_SLICE_LEN&&sm.einfo[eid].r1==NO):
+   if sm.ctx.exprs[ea].kind==EK_IDENT&&sm.einfo[ea].rk==RK_LOCAL: return true
+   return self_slice_offset(sm,eid).ok
   if rk == RK_FIELD && sm.ctx.exprs[ea].kind == EK_IDENT && sm.einfo[ea].rk == RK_LOCAL:
    return sm.sfields[sm.structs[sm.einfo[eid].r1].f_s + sm.einfo[eid].r2].off <= 0x7fffffff
  false
+
+// Only a plain inline descriptor has a word at this displacement.
+pkg self_slice_offset(sm *Sema,eid uint) bk_util.OptU:
+ ex=&sm.ctx.exprs[eid];ei=&sm.einfo[eid]
+ if ex.kind!=EK_FIELD: return bk_util.OptU{}
+ part=if ei.rk==RK_SLICE_PTR&&ei.r1==0: 0 elif ei.rk==RK_SLICE_LEN&&ei.r1==NO: 8 else: NO
+ if part==NO: return bk_util.OptU{}
+ id=ex.a;base=&sm.einfo[id]
+ if sm.ctx.exprs[id].kind!=EK_IDENT||base.rk!=RK_SELF_FIELD||base.ty==NO: return bk_util.OptU{}
+ if !(sm.tys[base.ty].kind in K_STR,K_BYTES,K_SLICE): return bk_util.OptU{}
+ off=sm.sfields[sm.structs[base.r1].f_s+base.r2].off
+ if drop_plan.expr_acts(sm,id).1!=0||drop_plan.has_temp(sm,id): return bk_util.OptU{}
+ if off>0x7fff_ffff-part: return bk_util.OptU{}
+ bk_util.OptU{ok=true v=off+part}
 
 // Keep other operands live. A spilled pointer fits in the load destination.
 _ld_field(g *XGen, rd, lid, off, ty uint, indirect bool) bool uses alloc:
@@ -420,10 +436,14 @@ try_emit_simple(g *XGen, eid, rd uint) bool uses alloc:
  if k == EK_FIELD:
   ea = sm.ctx.exprs[eid].a
   if rk == RK_SLICE_LEN && ei.r1 != NO { g.a.mov_ri64(rd, ei.r1); return true }
-  if ((rk == RK_SLICE_PTR && ei.r1 == 0) || (rk == RK_SLICE_LEN && ei.r1 == NO)) && sm.ctx.exprs[ea].kind == EK_IDENT && sm.einfo[ea].rk == RK_LOCAL:
-   lid = sm.einfo[ea].r1
-   if x64_sroa.is_sp_param(g, lid) { ld_loc(g, rd, if rk == RK_SLICE_PTR: g.sp_ptr[lid] else: g.sp_len[lid], T_U64); return true }
-   ld64_fp(g, rd, if rk == RK_SLICE_PTR: g.loc_off[lid] else: g.loc_off[lid] - 8); return true
+  if (rk==RK_SLICE_PTR&&ei.r1==0)||(rk==RK_SLICE_LEN&&ei.r1==NO):
+   if sm.ctx.exprs[ea].kind==EK_IDENT&&sm.einfo[ea].rk==RK_LOCAL:
+    lid=sm.einfo[ea].r1
+    if x64_sroa.is_sp_param(g,lid):
+     ld_loc(g,rd,if rk==RK_SLICE_PTR: g.sp_ptr[lid] else: g.sp_len[lid],T_U64);return true
+    ld64_fp(g,rd,if rk==RK_SLICE_PTR: g.loc_off[lid] else: g.loc_off[lid] - 8);return true
+   off=self_slice_offset(sm,eid)
+   if off.ok: return _ld_field(g,rd,NO,off.v,T_U64,true)
   if rk == RK_FIELD && sm.ctx.exprs[ea].kind == EK_IDENT && sm.einfo[ea].rk == RK_LOCAL:
    off = sm.sfields[sm.structs[ei.r1].f_s + ei.r2].off
    return _ld_field(g, rd, sm.einfo[ea].r1, off, et, ei.r3 != 0)
