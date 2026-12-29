@@ -19,6 +19,7 @@ from apps.http.check import connection, send, totals, usage
 from apps.http.load import port_line
 from direct_host import SOURCE_FACTS, direct_runner, matches_target, source_facts, unique_fields
 from direct_linux import TARGETS
+from qq_profile import build as profile_build
 from stdlib_cases.core_data_gfx_ui import cases_core_data_gfx_ui
 from stdlib_cases.fs_path_time import cases_fs_path_time
 from stdlib_cases.h2_hpack_ws import cases_h2_hpack_ws
@@ -29,7 +30,7 @@ from stdlib_cases.text_formats_w2 import cases_text_formats_w2
 from stdlib_cases.wave3 import cases_wave3
 from test_x64_mixed_params import EXPECTED as MIXED_OUTPUT, SOURCE as MIXED_SOURCE
 from verify_output import parse_elf64_text
-from verify_receipts import build_probe, check_receipt_schema, replay_counts
+from verify_receipts import KEYS, build_probe, check_receipt_schema, replay_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = (*TARGETS, "x86_64-windows", "aarch64")
@@ -368,6 +369,16 @@ def x64_pair(qq, source, samples, probe, release):
         return proof, selected, changed and elf_text(direct) != elf_text(mir)
 
 
+def check_profile_builds(qq, probe, work):
+    for target in ("x86_64-linux", "aarch64-linux"):
+        image = work / target
+        info = profile_build.build(qq, ROOT / ATOMIC_SOURCE, image, target)
+        profile_build.validate_receipt(info, target, ["-t", target, "--profile"])
+        receipt = {key: info[key] for key in KEYS}
+        check_receipt_schema(receipt, image, target, True)
+        replay_counts(probe, target, image, receipt)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -395,6 +406,8 @@ def main():
         direct = direct_runner("x86_64-linux", ROOT) == ()
         work = Path(td).resolve()
         probe = build_probe(qq, ROOT, work, os.environ, direct=direct)
+        if args.run_linux:
+            check_profile_builds(qq, probe, work)
         for kind, source, targets, fixture in programs(work):
             if wasmtime and WASI not in targets:
                 continue

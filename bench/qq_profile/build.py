@@ -41,13 +41,16 @@ def build(qq, source, out, target, debug=False):
     identity = digest(compiler)
     receipt = out.with_suffix(out.suffix + ".json")
     options = flags(target, debug)
-    subprocess.run([compiler, "build", *options, "--receipt", receipt, "-o", out, source],
+    verify = ["--verify-output"] if target.endswith("-linux") else []
+    subprocess.run([compiler, "build", *options, *verify, "--receipt", receipt, "-o", out, source],
                    env=dict(os.environ, QQ_STD=os.getenv("QQ_STD", str(ROOT / "std"))), check=True)
     metadata = json.loads(receipt.read_text())
     if (metadata["target"] != target or metadata["release"] is not True
             or metadata["artifact_bytes"] != out.stat().st_size
             or metadata["artifact_sha256"] != digest(out)):
         raise ValueError(f"{target} receipt does not identify this artifact")
+    if verify and metadata.get("backend_verified") is not True:
+        raise ValueError(f"{target} profile build was not verified")
     if digest(compiler) != identity:
         raise ValueError("the compiler changed during the build")
     metadata.update(flags=options, compiler_sha256=identity)
