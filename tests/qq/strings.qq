@@ -397,3 +397,26 @@ _stream_push_and_drain() Buf uses alloc:
 test "Buf.push_bytes and Buf.drain_prefix without mem or reallocation":
  b=_stream_push_and_drain()
  assert(b.as_str()=="end")
+
+test "ASCII whitespace splits exactly six delimiter bytes":
+ a byte[3]=['a',0,'b']
+ for n..256:
+  a[1]=n as byte
+  src=a[..] as str
+  words=split_ascii_whitespace(src)
+  if n in 9,10,11,12,13,32:
+   assert(words.next()=="a"&&words.next()=="b")
+  else: assert(words.next()==src)
+  assert(words.next()==none&&words.next()==none)
+
+test "ASCII whitespace iteration preserves non-ASCII bytes":
+ b=buf_from(" \t\r\n\x0b\x0cα\xc2\xa0β\t  γ\xe3\x80\x80δ  ")
+ words=split_ascii_whitespace(b.as_str())
+ assert(words.next()=="α\xc2\xa0β")
+ assert(words.next()=="γ\xe3\x80\x80δ"&&words.next()==none)
+ n=0
+ for w in split_ascii_whitespace("\r x  y\x0c z\n"): n=n*128+(w[0] as uint)
+ assert(n==120*128*128+121*128+122)
+ blank=split_ascii_whitespace("\t\x0b\x0c\n\r ")
+ empty=split_ascii_whitespace("")
+ assert(blank.next()==none&&empty.next()==none)

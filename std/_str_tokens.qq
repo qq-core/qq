@@ -1,0 +1,31 @@
+/// Borrowed ASCII whitespace tokenization for `std/str`.
+
+/// Iterates over nonempty words borrowed from the original string.
+struct AsciiWords:
+ _src str
+ _pos uint
+
+/// Splits on space and bytes U+0009 through U+000D without allocating.
+/// Non-ASCII bytes are kept in their original words.
+/// Use `for word in str.split_ascii_whitespace(text)` to consume the words.
+split_ascii_whitespace(s str) AsciiWords:
+ AsciiWords{_src=s}
+
+_ascii_whitespace(b byte) bool:
+ b==0x20||b-9<=4
+
+/// Borrows the next word, or returns `none` at the end of the string.
+/// Use the returned view before advancing the iterator.
+AsciiWords.next() ?str:
+ s=_src
+ n=s.len
+ i=_pos
+ while i<n&&_ascii_whitespace(s[i]):
+  i++
+ start=i
+ while i<n&&!_ascii_whitespace(s[i]):
+  i++
+ _pos=if i<n: i+1 else: i
+ if start==i:
+  return none
+ s[start..i]
