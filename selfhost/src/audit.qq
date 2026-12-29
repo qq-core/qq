@@ -68,10 +68,9 @@ _aw_ss(w *AW, s, n, d uint) uses alloc:
    else: _aw_ss(w,st.c,st.d,d+1)
   elif k==SK_MATCH: _aw_match(w,st.a,st.b,st.c,d+1)
   elif k == SK_DEFER: _aw_ss(w, st.a, st.b, d + 1)
-  elif k == SK_ASSIGN { _aw_e(w, st.a, d + 1); _aw_e(w, st.c, d + 1) }
+  elif k in SK_ASSIGN,SK_GUARD {_aw_e(w,st.a,d+1);_aw_e(w,st.c,d+1)}
   elif k == SK_DECL: _aw_e(w, st.b, d + 1)
-  elif k == SK_GUARD { _aw_e(w, st.a, d + 1); if st.b == GK_RETURN: _aw_e(w, st.c, d + 1) }
-  elif k in SK_EXPR,SK_INCDEC,SK_WITH,SK_USE,SK_RETURN: _aw_e(w, st.a, d + 1)
+  elif k in SK_EXPR,SK_INCDEC,SK_WITH,SK_USE,SK_RETURN,SK_FAIL: _aw_e(w,st.a,d+1)
   elif k == SK_UNPACK: _aw_e(w, st.c, d + 1)
 
 // Drain before switching owners so deferred trust sites keep their names.

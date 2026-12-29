@@ -10,11 +10,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def run_json(qq, std_dir, cwd, *args):
+def run_json(qq, std_dir, cwd, *args, status=0):
     env = dict(os.environ, QQ_STD=str(std_dir))
     r = subprocess.run([str(qq), *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=20)
-    assert r.returncode == 0, (args, r.returncode, r.stdout[:500], r.stderr[:500])
-    assert not r.stderr, (args, r.stderr[:500])
+    if r.returncode != status or r.stderr:
+        raise AssertionError((args, r.returncode, r.stdout[:500], r.stderr[:500]))
     return json.loads(r.stdout)
 
 
@@ -67,6 +67,25 @@ def check(qq, std_dir, cwd):
     s_real = run_json(qq, std_dir, cwd, "safety", "--json", "real_std.qq")
     assert s_real["ok"] and s_real["reachable_trust_count"] > 0, s_real
     assert all(r["is_std"] is True and r["file"].startswith("std/") for r in s_real["reachable_trust_sites"]), s_real
+
+    (cwd / "payload.qq").write_text("""direct() uint!bad(uint): fail bad(trust { 1 })
+guard(ok bool) uint!bad(uint):
+ ok else fail bad(trust arena { 2 })
+ 3
+main() uint:
+ a=direct() catch {bad(n):n}
+ b=guard(false) catch {bad(n):n}
+ a+b
+""")
+    audit = run_json(qq, std_dir, cwd, "audit", "--json", "payload.qq")
+    items = [(it["name"], it["kind"], it["line"]) for it in audit["items"]]
+    if items != [("direct", "trust", 1), ("guard", "trust_arena", 3)]:
+        raise AssertionError(audit)
+    policy = run_json(qq, std_dir, cwd, "safety", "--json", "--max-trust", "1", "payload.qq", status=1)
+    sites = {r["fn"]: (r["trust_blocks"], r["trust_arena"]) for r in policy["reachable_trust_sites"]}
+    if (policy["ok"] or policy["policy_failures"] != ["--max-trust"] or policy["root_unsafe_blocks"] != 2
+            or sites != {"payload.direct": (1, 0), "payload.guard": (1, 1)}):
+        raise AssertionError(policy)
 
     # Bug B: uses mmio and asm_u32 must be surfaced in audit, safety, and verification receipts.
     (cwd / "mmio.qq").write_text(

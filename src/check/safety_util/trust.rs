@@ -7,6 +7,7 @@ fn or_tb(a: (bool, bool), b: (bool, bool)) -> (bool, bool) {
 
 pub(in crate::check) fn stmts_trust_kind(arena: &Arena, stmts: &[StmtId]) -> (bool, bool) {
     stmts.iter().fold((false, false), |acc, &sid| {
+        let failure = || arena.fail_payloads.get(&sid).map_or((false, false), |&e| expr_trust_kind(arena, e));
         or_tb(
             acc,
             match arena.get_stmt(sid).0 {
@@ -49,14 +50,18 @@ pub(in crate::check) fn stmts_trust_kind(arena: &Arena, stmts: &[StmtId]) -> (bo
                     or_tb(expr_trust_kind(arena, *target), expr_trust_kind(arena, *value))
                 }
                 Stmt::DeclVar { value: Some(e), .. } | Stmt::Return(Some(e)) => expr_trust_kind(arena, *e),
+                Stmt::Fail(_) => failure(),
                 Stmt::Guard { cond, action } => or_tb(
                     expr_trust_kind(arena, *cond),
                     match action {
                         GuardAction::Return(Some(e)) => expr_trust_kind(arena, *e),
-                        _ => (false, false),
+                        GuardAction::Fail(_) => failure(),
+                        GuardAction::Break | GuardAction::Continue | GuardAction::Return(None) => (false, false),
                     },
                 ),
-                _ => (false, false),
+                Stmt::Break | Stmt::Continue | Stmt::Return(None) | Stmt::DeclVar { value: None, .. } => {
+                    (false, false)
+                }
             },
         )
     })

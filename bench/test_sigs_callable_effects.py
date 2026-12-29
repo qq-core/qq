@@ -54,6 +54,20 @@ def verify(compiler, root):
             actual = {fn["name"]: fn["params"][0]["ty"] for fn in module["fns"]}
             if actual != want:
                 raise AssertionError((compiler, flags, path, actual, want))
+    # Generic bodies use the AST even when dependencies are checked.
+    source = root / "failures.qq"
+    source.write_text("""direct<T>(x T) uint!bad(uint): fail bad(trust { 1 })
+guard<T>(x T,ok bool) uint!bad(uint):
+ ok else fail bad(trust arena { 2 })
+ 3
+plain<T>(x T) uint!empty: fail empty
+""", encoding="utf-8")
+    for flags in ((), ("--no-deps",)):
+        [module] = json.loads(run(compiler, root, source.name, "--json", *flags))["modules"]
+        tags = {fn["name"]: (fn.get("trust"), fn.get("arena")) for fn in module["fns"]}
+        if tags != {"direct": (True, None), "guard": (True, True), "plain": (None, None)}:
+            raise AssertionError((compiler, flags, module))
+
     print(f"{compiler.name}: {len(CASES)} callable types in both signature modes")
 
 

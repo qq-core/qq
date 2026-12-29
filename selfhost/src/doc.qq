@@ -53,10 +53,9 @@ _t_ss(ctx const *Ctx, s, n, d uint, m *uint):
    _t_ss(ctx, st.c, st.d, d + 1, m)
   elif k == SK_MATCH { _t_e(ctx, st.a, d + 1, m); for j..st.c { _t_ss(ctx, ctx.arms[st.b + j].b_s, ctx.arms[st.b + j].b_n, d + 1, m) } }
   elif k == SK_DEFER: _t_ss(ctx, st.a, st.b, d + 1, m)
-  elif k == SK_ASSIGN { _t_e(ctx, st.a, d + 1, m); _t_e(ctx, st.c, d + 1, m) }
+  elif k in SK_ASSIGN,SK_GUARD {_t_e(ctx,st.a,d+1,m);_t_e(ctx,st.c,d+1,m)}
   elif k == SK_DECL: _t_e(ctx, st.b, d + 1, m)
-  elif k == SK_GUARD { _t_e(ctx, st.a, d + 1, m); if st.b == GK_RETURN: _t_e(ctx, st.c, d + 1, m) }
-  elif k in SK_EXPR, SK_INCDEC, SK_WITH, SK_USE, SK_RETURN: _t_e(ctx, st.a, d + 1, m)
+  elif k in SK_EXPR,SK_INCDEC,SK_WITH,SK_USE,SK_RETURN,SK_FAIL: _t_e(ctx,st.a,d+1,m)
   elif k == SK_UNPACK: _t_e(ctx, st.c, d + 1, m)
 
 _t_e(ctx const *Ctx, id, d uint, m *uint):
