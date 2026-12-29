@@ -96,8 +96,8 @@ impl Checker<'_> {
         }
     }
 
-    // Bind the name only after checking both the initializer and the exit.
-    fn check_let_else(&mut self, arena: &Arena, ctx: &mut FnCtx, value: ExprId) -> TyId {
+    // Check both the initializer and the exit before introducing the bindings.
+    pub(super) fn check_let_else(&mut self, arena: &Arena, ctx: &mut FnCtx, value: ExprId) -> TyId {
         let before = self.diags.items.len();
         let vt = self.check_expr(arena, ctx, value, None);
         if vt == self.types.void { return self.value_error(ctx, arena.get_expr(value).1); }

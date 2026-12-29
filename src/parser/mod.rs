@@ -5,6 +5,7 @@ mod decl;
 mod expr;
 mod fstr;
 mod hints;
+mod let_else;
 mod module;
 mod move_closure;
 mod snapshot;

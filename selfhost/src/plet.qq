@@ -2,15 +2,33 @@
 
 import ast.*;import prs.*;import tok.*
 
+pkg guard_eq(p *Parser) bool:
+ i=1
+ while p.peek_kind(i)==TK_IDENT:
+  k=p.peek_kind(i+1)
+  if k==TK_EQ: return !(p.peek_kind(i+2) in TK_NL,TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF)
+  if k!=TK_COMMA: return false
+  i+=2
+ false
+
 pkg parse(p *Parser,ln,col uint) (uint,uint) uses alloc mem io:
  p.bump()
  name=p.bump_str()
+ names=Span{0 0}
+ if p.at(TK_COMMA):
+  start=p.sc.strs.len
+  p.sc.strs.push(name)
+  while p.eat(TK_COMMA):
+   part=p.bump_str()
+   p.sc.strs.push(part)
+  names=commit<str>(&p.ctx.strs,&p.sc.strs,start)
  p.bump()
  // A nested if takes its own else. Keep the initializer for prefix recovery.
  cond=pexpr.parse_expr(p)
  if !p.at(TK_ELSE): return (NO,cond)
  if !(p.peek_kind(1) in TK_COLON,TK_LBRACE):
-  if p.in_inline_if&&p.peek_kind(1)==TK_IF&&p.cur_line()==p.peek(1).line: return (NO,cond)
+  // The kind check establishes the next token exists. Read only its line.
+  if p.in_inline_if&&p.peek_kind(1)==TK_IF&&p.cur_line()==p.toks[p.pos+1].line: return (NO,cond)
   p.perr("optional 'let' bindings require 'else:' or 'else { ... }'","E010")
   p.bump()
   if p.at(TK_NL)&&p.peek_kind(1)==TK_INDENT:
@@ -27,9 +45,17 @@ pkg parse(p *Parser,ln,col uint) (uint,uint) uses alloc mem io:
   st=mk_s(SK_EXPR,p.file,ln,col)
   st.a=cond
   return (add_s(p.ctx,st),NO)
+ value=pstmt.finish_bound_else(p,cond,true)
+ if names.n!=0:
+  st=mk_s(SK_UNPACK,p.file,ln,col)
+  st.a=names.s
+  st.b=names.n
+  st.c=value
+  st.flag=true
+  return (add_s(p.ctx,st),NO)
  st=mk_s(SK_DECL,p.file,ln,col)
  st.a=NO
- st.b=pstmt.finish_bound_else(p,cond,true)
+ st.b=value
  // Keep an owning wildcard live for cleanup without introducing a readable name.
  st.s=if name=="_": "$discard" else: name
  (add_s(p.ctx,st),NO)

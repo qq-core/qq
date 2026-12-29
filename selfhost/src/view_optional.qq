@@ -171,8 +171,7 @@ pkg loop_payload(use v *View,id uint) uint:
 
 // Evaluate the optional before the new name enters scope.
 pkg let_else(use v *View,st Stmt,b IfData) uses alloc:
- if st.s in "nil","len"||!view_block.exits(tree,b.eb_s,b.eb_n) {raw=true;return}
- if !v.available(st.s)||!_guard_input(v,b.cond) {raw=true;return}
+ if !view_block.exits(tree,b.eb_s,b.eb_n)||!_guard_input(v,b.cond) {raw=true;return}
  ty=_payload(v,b.cond)
  if ty==NO||view_names.type_parameter(v,tree.tys[ty].s) {raw=true;return}
  tmp=view_names.generated(v,"qq_value",st.b)

@@ -54,7 +54,12 @@ impl Checker<'_> {
         shadow: bool,
         span: Span,
     ) {
-        let vt = self.check_expr(arena, ctx, value, None);
+        // A lowered iterator also introduces fresh tuple bindings from a plain value.
+        let vt = if shadow && matches!(arena.get_expr(value).0, Expr::IfExpr { .. }) {
+            self.check_let_else(arena, ctx, value)
+        } else {
+            self.check_expr(arena, ctx, value, None)
+        };
         let fields = self.tuple_sid(vt).map_or(&[][..], |sid| self.types.structs[sid.0 as usize].fields.as_slice());
         let (values, bindings) = (fields.len(), names.len());
         if ctx.report && values != bindings && vt != self.types.error {

@@ -315,6 +315,7 @@ _tuple_if(use v *View,b IfData,targets,n,fresh uint) bool:
  true
 _unpack(use v *View,st Stmt,written bool):
  with tree
+ if st.flag&&!view_unpack.guard_targets(v,st) {raw=true;return}
  e=exprs[st.c]
  if lang==GO&&e.kind==EK_TRY&&view_try.unpack(v,st,e): return
  if e.kind==EK_CATCH&&view_unpack.caught(v,st,e): return
@@ -368,9 +369,7 @@ _let_else(use v *View,st Stmt,written bool):
  with tree
  b=ifs[exprs[st.b].a];name=st.s
  discard=name=="$discard"
- // A shadow can still refer to the outer binding on the failure path.
- if !discard&&(v.known(name)||v.field(name)||has_name(globals.as_slice(),name)) {raw=true;return}
- if lang==GO&&(!v.available("nil",true)||view_names.type_parameter(v,"nil")) {raw=true;return}
+ if !view_unpack.guard_available(v)||!discard&&!view_unpack.guard_name(v,name) {raw=true;return}
  if !discard:
   if lang==GO: return view_optional.let_else(v,st,b)
   if lang==JS: v.put(if written: "let " else: "const ")

@@ -18,6 +18,54 @@ SHADOW = b"""pick(o ?uint) uint:
 main() uint: pick(3)
 """
 MESSAGE = "optional 'let' bindings require 'else:' or 'else { ... }'"
+TUPLE = """mut trace=0
+struct Mark: digit uint
+Mark.close() uses state: trace=trace*10+digit
+
+pair(ready bool) ?(uint,uint) uses state:
+ trace+=1
+ if ready: (2,3) else: none
+
+shadow(ready bool) uint uses state:
+ x=20
+ if true:
+  let x,y=pair(ready) else: return x+1
+  if x*y!=6: return 0
+ x
+
+positions(p ?(uint,uint,uint)) uint:
+ let a,_,c=p else:
+  return 17
+ a+c
+
+repeated(p ?(uint,uint)) uint:
+ let value,value=p else: return 19
+ value
+
+loop() uint:
+ total=0
+ for i..3:
+  let a,b=if i>0: (i,i) else: none else: continue
+  total+=a+b
+ total
+
+marks(ready bool) ?(Mark,Mark):
+ if !ready: return none
+ (Mark{2},Mark{3})
+
+owning(ready bool) uint uses state:
+ let keep,_=marks(ready) else { return 0 }
+ keep.digit
+
+main() uses panic state:
+ assert(shadow(true)==20 && shadow(false)==21 && trace==2)
+ assert(positions((3,2,4))==7 && positions(none)==17)
+ assert(repeated((2,3))==3 && repeated(none)==19)
+ assert(loop()==6)
+ trace=0
+ assert(owning(false)==0 && trace==0)
+ assert(owning(true)==2 && trace==32)
+"""
 
 
 def invoke(exe, path, *args):
@@ -28,11 +76,16 @@ def invoke(exe, path, *args):
     )
 
 
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def check(exe, path, status, *flags):
     result = invoke(exe, path, "check", "--json", *flags)
-    assert (result.returncode, result.stderr) == (status, b""), (exe, flags, result)
+    require((result.returncode, result.stderr) == (status, b""), (exe, flags, result))
     row = json.loads(result.stdout)
-    assert row["ok"] is (status == 0), row
+    require(row["ok"] is (status == 0), row)
     return row
 
 
@@ -48,9 +101,10 @@ def check_missing_block(exe, path, source):
         expected.append(("E010", line, col, MESSAGE))
     for flags in ((), ("--fix", "--dry-run"), ("--fix",)):
         row = check(exe, path, 1, *flags)
-        assert [(e["code"], e["line"], e["col"], e["msg"]) for e in row["errors"]] == expected, row
-        assert all("fix" not in e for e in row["errors"]), row
-        assert not row.get("edits") and path.read_bytes() == raw, row
+        errors = [(e["code"], e["line"], e["col"], e["msg"]) for e in row["errors"]]
+        require(errors == expected, row)
+        require(all("fix" not in e for e in row["errors"]), row)
+        require(not row.get("edits") and path.read_bytes() == raw, row)
 
 
 def check_depth_limit(exe, path):
@@ -61,12 +115,130 @@ def check_depth_limit(exe, path):
     path.write_bytes(raw)
     row = check(exe, path, 1, "--fix")
     errors = row["errors"]
-    assert [(e["code"], e["line"], e["col"]) for e in errors] == [
-        ("E010", 1, 30), ("E020", 1, 211),
-    ], row
-    assert errors[0]["msg"] == MESSAGE, row
-    assert all("fix" not in e for e in errors) and not row.get("edits"), row
-    assert path.read_bytes() == raw
+    positions = [(e["code"], e["line"], e["col"]) for e in errors]
+    require(positions == [("E010", 1, 30), ("E020", 1, 211)], row)
+    require(errors[0]["msg"] == MESSAGE, row)
+    require(all("fix" not in e for e in errors) and not row.get("edits"), row)
+    require(path.read_bytes() == raw, (exe, path))
+
+
+def check_guard_exit(exe, path):
+    start = "pick(p ?(uint,uint),bail bool) uint:\n let a,b=p else:"
+    for body, pos in ((" (10,20)", (2, 18)), ("\n  if bail: return 7\n  (10,20)", (3, 3))):
+        source = (start + body + "\n a+b\n").encode()
+        path.write_bytes(source)
+        for flags in ((), ("--safety-cfg-cutover",)):
+            row = check(exe, path, 1, *flags)
+            error, = row["errors"]
+            require((error["code"], error["line"], error["col"]) == ("E018", *pos), (exe, row))
+            require(error["msg"] == "the 'else' block of a 'let' binding must exit", (exe, row))
+            require("fix" not in error and not row.get("edits") and path.read_bytes() == source, (exe, row))
+    path.write_text(start + "\n  if bail: return 7\n  else: return 9\n a+b\n", encoding="utf-8")
+    check(exe, path, 0)
+    check(exe, path, 0, "--safety-cfg-cutover")
+
+
+def check_guard_views(exe, path):
+    common = (
+        'let fallback,b=p else: return fallback()',
+        "let text,b=p else: return text.index_of_byte(\"xy\",'y') ?? 0",
+        'let self,b=p else: return self.value',
+        'let fallback=p else: return fallback()',
+    )
+    go_only = (
+        'let a,b=p else: return nil',
+        'let x,y=p else: return 1',
+        'let nil,b=p else: return 2',
+        'let Word,b=p else: return 3',
+    )
+    source = f"""import std/str as text
+fallback() uint: 19
+func_shadow(p ?(uint,uint)) uint:
+ {common[0]}
+ fallback+b
+module_shadow(p ?(uint,uint)) uint:
+ {common[1]}
+ text+b
+struct Counter: value uint
+Counter.recv_shadow(p ?(uint,uint)) uint:
+ {common[2]}
+ self+b
+scalar_shadow(p ?uint) uint:
+ {common[3]}
+ fallback
+nil_param(p ?(uint,uint),nil uint) uint:
+ {go_only[0]}
+ a+b
+nil_type<nil>(p ?(uint,uint),other nil) uint:
+ {go_only[1]}
+ x+y
+nil_target(p ?(uint,uint)) uint:
+ {go_only[2]}
+ nil+b
+type_target<Word>(p ?(uint,uint),w Word) uint:
+ {go_only[3]}
+ Word+b
+separate(p ?(uint,uint)) uint:
+ let first,last=p else: return 0
+ first+last
+"""
+    path.write_text(source, encoding="utf-8")
+    check(exe, path, 0)
+    for style, binding in (("python", b"first, last ="), ("js", b"const [first, last] ="),
+                           ("go", b"first, last :=")):
+        result = invoke(exe, path, "view", "--style", style)
+        require((result.returncode, result.stderr) == (0, b""), (style, result))
+        for guard in common:
+            require(guard.encode() in result.stdout, (style, guard, result))
+        for guard in go_only:
+            require((guard.encode() in result.stdout) == (style == "go"), (style, guard, result))
+        require(binding in result.stdout, (style, result))
+
+
+def check_tuple_bindings(exe, path, views):
+    path.write_text(TUPLE, encoding="utf-8")
+    check(exe, path, 0)
+    check(exe, path, 0, "--safety-cfg-cutover")
+    result = invoke(exe, path, "run", "-t", "interp")
+    require((result.returncode, result.stdout, result.stderr) == (0, b"", b""), (exe, result))
+    if views:
+        for style, binding in (("python", b"a, _, c ="), ("js", b"const [a, , c] ="), ("go", b"a, _, c :=")):
+            result = invoke(exe, path, "view", "--style", style)
+            require((result.returncode, result.stderr) == (0, b""), (style, result))
+            require(b"let x,y=pair(ready) else: return x+1" in result.stdout, (style, result))
+            require(binding in result.stdout, (style, result))
+            repeated = b"value, value =" if style == "python" else b"let value,value=p else: return 19"
+            require(repeated in result.stdout, (style, result))
+
+    check_guard_exit(exe, path)
+    # Iteration introduces new targets through an ordinary unpack in the checker.
+    path.write_text("""struct Pairs: first uint
+Pairs.next() ?(uint,uint): (first,3)
+read() uint:
+ for left,right in Pairs{2}:
+  return left*right
+ 0
+main() uint: read()
+""", encoding="utf-8")
+    check(exe, path, 0)
+    check(exe, path, 0, "--safety-cfg-cutover")
+    result = invoke(exe, path, "run", "-t", "interp")
+    require((result.returncode, result.stdout, result.stderr) == (6, b"", b""), (exe, result))
+    if views:
+        check_guard_views(exe, path)
+    check_missing_block(exe, path, b"f(p ?(uint,uint)) uint { let a,b=p @else return 0; a+b }\n")
+    invalid = (
+        ("?(uint,uint,uint)", "let a,b=p else: return 0", "E116", "tuple has 3 values but 2 bindings"),
+        ("(uint,uint)", "let a,b=p else: return 0", "E116", "binding with 'else' requires an optional"),
+        ("(uint,uint)", "let a,b=p", "E010", "ordinary locals do not use 'let' or 'mut'"),
+    )
+    for ty, binding, code, message in invalid:
+        raw = f"f(p {ty}) uint:\n {binding}\n 1\n".encode()
+        path.write_bytes(raw)
+        row = check(exe, path, 1, "--fix")
+        error, = row["errors"]
+        require(error["code"] == code and message in error["msg"], (exe, row))
+        require("fix" not in error and not row.get("edits") and path.read_bytes() == raw, (exe, row))
 
 
 def main():
@@ -76,7 +248,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-let-else-fix-") as raw:
         path = Path(raw) / "main.qq"
-        for exe in (args.qqc.resolve(), args.qq.resolve()):
+        for exe, views in ((args.qqc.resolve(), False), (args.qq.resolve(), True)):
             check_missing_block(exe, path, SHADOW)
             check_missing_block(exe, path, b"f(o ?uint) uint uses io { let x=o @else exit(7); x }\n")
             check_missing_block(exe, path, b"f(o ?uint,b bool) uint uses io:\n if b: let x=o @else exit(7)\n 1\n")
@@ -86,6 +258,7 @@ def main():
             crlf = indented.replace(b"x=9", b"x=9\n // \xf0\x9f\x8c\xbf").replace(b"\n", b"\r\n")
             check_missing_block(exe, path, crlf)
             check_depth_limit(exe, path)
+            check_tuple_bindings(exe, path, views)
 
             for source, status in (
                 (SHADOW.replace(b"@else", b"else:"), 9),
@@ -93,16 +266,17 @@ def main():
                 (SHADOW.replace(b"let x=o @else", b"x=o else"), 3),
             ):
                 path.write_bytes(source)
-                assert check(exe, path, 0) == {"ok": True}
+                row = check(exe, path, 0)
+                require(row == {"ok": True}, (exe, row))
                 result = invoke(exe, path, "run", "-t", "interp")
-                assert (result.returncode, result.stdout, result.stderr) == (status, b"", b""), (exe, result)
+                require((result.returncode, result.stdout, result.stderr) == (status, b"", b""), (exe, result))
 
             # An initializer's own else does not turn an ordinary local into a guard.
             ordinary = b"f(b bool) uint { let x=if b: 3 else: 9; x }\n"
             path.write_bytes(ordinary)
             edit, = check(exe, path, 1, "--fix", "--dry-run")["edits"]
             lo, hi = edit["p"]
-            assert ordinary[lo:hi] == b"let " and edit["s"] == "", edit
+            require(ordinary[lo:hi] == b"let " and edit["s"] == "", edit)
 
     print("PASS optional binding diagnostics and edit safety in both compilers")
 

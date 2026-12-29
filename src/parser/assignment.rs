@@ -225,85 +225,6 @@ impl Parser<'_> {
         None
     }
 
-    fn starts_local_binding(&self, off: usize) -> bool {
-        if !matches!(self.peek(off).kind, TokKind::Ident(_)) { return false; }
-        matches!(self.peek(off + 1).kind, TokKind::Eq | TokKind::ColonEq | TokKind::Colon)
-            || (self.peek(off + 1).ws_before && self.starts_type_at(self.pos + off + 1))
-    }
-
-    /// Accept an optional binding or recover a misplaced local prefix.
-    pub(super) fn strip_local_prefix(&mut self, start: &mut Span) -> Option<StmtId> {
-        if self.at(&TokKind::Const)
-            && !self.peek(1).nl_before
-            && self.starts_local_binding(1)
-            && !matches!(self.peek(2).kind, TokKind::Colon | TokKind::ColonEq)
-        {
-            let prefix = self.bump().span;
-            self.diags.error("E010", prefix,
-                "declare constants at module scope or write 'name Type = value' for a local binding");
-            *start = self.cur().span;
-            return None;
-        }
-        let (is_let, has_mut, next_off) = match &self.cur().kind {
-            TokKind::Mut if self.starts_local_binding(1) => (false, true, 1usize),
-            TokKind::Ident(s) if s == "let" => {
-                if self.peek(1).kind == TokKind::Mut && self.starts_local_binding(2) {
-                    (true, true, 2)
-                } else if self.starts_local_binding(1) {
-                    (true, false, 1)
-                } else {
-                    return None;
-                }
-            }
-            _ => return None,
-        };
-        let sp = self.cur().span;
-        let next = self.peek(next_off).span;
-        let has_colon = self.peek(next_off + 1).kind == TokKind::Colon;
-        let prev_end = self.peek(next_off - 1).span.end;
-        let mut plain = None;
-        if is_let && !has_mut && self.peek(2).kind == TokKind::Eq
-            && !matches!(self.peek(3).kind, TokKind::Newline | TokKind::Semi | TokKind::Dedent | TokKind::RBrace | TokKind::Eof)
-        {
-            match self.try_let_else(sp) { Ok(sid) => return Some(sid), Err(rhs) => plain = Some(rhs) }
-        }
-        let msg = if is_let {
-            "ordinary locals do not use 'let' or 'mut'. Write 'x = ...'"
-        } else {
-            "locals in qq are mutable by default: write 'x = ...'"
-        };
-        let mut old = String::new();
-        if is_let { old.push_str("let"); }
-        if is_let && has_mut {
-            let gap = self.peek(1).span.start.saturating_sub(sp.end) as usize;
-            for _ in 0..gap { old.push(' '); }
-            old.push_str("mut");
-        } else if !is_let {
-            old.push_str("mut");
-        }
-        let tail = next.start.saturating_sub(prev_end) as usize;
-        for _ in 0..tail { old.push(' '); }
-        // Only attach an automatic fix when tokens sit on one line with plain ASCII spaces.
-        if next.start > sp.start && old.len() == (next.start - sp.start) as usize && !has_colon && !self.in_inline_if() {
-            self.diags.error_fix("E010", sp, msg, Fix { line: 0, at: sp.start as usize, old, new: String::new() });
-        } else {
-            self.diags.error("E010", sp, msg);
-        }
-        if let Some((cond, init)) = plain {
-            let value = self.finish_bound_else(cond, init, false);
-            return Some(self.stmt(Stmt::Expr(value), sp));
-        }
-        self.bump();
-        if is_let && has_mut { self.bump(); }
-        if has_colon {
-            self.recover_line();
-            let z = self.expr(Expr::Int(0), *start);
-            return Some(self.stmt(Stmt::Expr(z), *start));
-        }
-        *start = self.cur().span;
-        None
-    }
-
     pub(super) fn guard_if(&mut self, cond: ExprId, body: Vec<StmtId>, start: Span, guard: Span) -> StmtId {
         let sid = self.stmt(Stmt::If { cond_bind: None, cond, then_body: vec![], elifs: vec![], else_body: body }, start);
         self.arena.guard_exits.insert(sid, guard);
@@ -313,12 +234,23 @@ impl Parser<'_> {
     // A nested if consumes its own else. Keep the parsed initializer for prefix recovery.
     pub(super) fn try_let_else(&mut self, start: Span) -> Result<StmtId, (ExprId, Span)> {
         self.bump();
+        let mut names = Vec::new();
+        while self.peek(1).kind == TokKind::Comma {
+            names.push(self.expect_ident("variable name").0);
+            self.bump();
+        }
         let name = self.expect_ident("variable name").0;
         self.bump();
         let cond = self.parse_expr();
         let init = self.arena.get_expr(cond).1;
         if !self.at(&TokKind::Else) { return Err((cond, init)); }
-        if !matches!(self.peek(1).kind, TokKind::Colon | TokKind::LBrace) {
+        let has_block = matches!(self.peek(1).kind, TokKind::Colon | TokKind::LBrace);
+        if has_block && !names.is_empty() {
+            names.push(name);
+            let value = self.finish_bound_else(cond, init, true);
+            return Ok(self.stmt(Stmt::Unpack { names, value, shadow: true }, start));
+        }
+        if !has_block {
             if self.in_inline_if() && self.peek(1).kind == TokKind::If && !self.peek(1).nl_before {
                 return Err((cond, init));
             }

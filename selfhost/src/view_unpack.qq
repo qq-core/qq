@@ -5,6 +5,25 @@ import view_go
 import view_names
 import view_place
 
+// Emitted optional tests use Go's predeclared nil.
+pkg guard_available(use v *View) bool:
+ lang!=GO||v.available("nil",true)&&!view_names.type_parameter(v,"nil")
+
+// A fresh binding must leave the outer names visible until the guard exits.
+pkg guard_name(use v *View,name str) bool:
+ if !v.available(name)||view_names.explicit_self(v,name): return false
+ lang!=GO||!(name in "nil","len")&&!view_names.type_parameter(v,name)
+
+pkg guard_targets(use v *View,st Stmt) bool:
+ if !guard_available(v): return false
+ for j..st.b:
+  name=tree.strs[st.a+j]
+  if name=="_": continue
+  if !guard_name(v,name): return false
+  // A Go short declaration requires distinct targets.
+  if lang==GO&&has_name(tree.strs[st.a..st.a+j],name): return false
+ true
+
 // Tuple destinations in a closure shadow captures after the inputs are evaluated.
 pkg target_known(use v *View,name str) bool:
  if lang!=GO||callback_base==0||name=="self": return v.known(name)
