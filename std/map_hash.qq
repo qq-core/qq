@@ -1,78 +1,119 @@
 /// Hashing, 8-byte SWAR control-group operations, and key traits for `std/map`.
 
-pkg const MAX_CAP = 1 << 56
-pkg const U64_MAX = 0xffff_ffff_ffff_ffff
-pkg const I64_MAX_U = 0x7fff_ffff_ffff_ffff
-pkg const SIP_K0 = 0x736f_6d65_7073_6575
-pkg const SIP_K1 = 0x646f_7261_6e64_6f6d
-pkg const WY_SEED = 0xa076_1d64_78bd_642f
-pkg const WY_K1 = 0xe703_7ed1_a0b4_28db
-pkg const WY_M1 = 0xd6e8_feb8_6659_fd93
-pkg const WY_M2 = 0x9e37_79b9_7f4a_7c15
-pkg const SWAR_ONES = 0x0101_0101_0101_0101
-pkg const SWAR_HIGH = 0x8080_8080_8080_8080
+import std/_bit_repr: r_u32_le,r_u64_le
 
-pkg u32_le(p const *byte,o uint) uint uses mem:
- (p[o] as uint)|((p[o+1] as uint)<<8)|((p[o+2] as uint)<<16)|((p[o+3] as uint)<<24)
+pkg const MAX_CAP=1 <<56
+pkg const U64_MAX=0xffff_ffff_ffff_ffff
+pkg const I64_MAX_U=0x7fff_ffff_ffff_ffff
+pkg const SIP_K0=0x736f_6d65_7073_6575
+pkg const SIP_K1=0x646f_7261_6e64_6f6d
+pkg const WY_SEED=0xa076_1d64_78bd_642f
+pkg const WY_K1=0xe703_7ed1_a0b4_28db
+pkg const WY_M1=0xd6e8_feb8_6659_fd93
+pkg const WY_M2=0x9e37_79b9_7f4a_7c15
+pkg const SWAR_ONES=0x0101_0101_0101_0101
+pkg const SWAR_HIGH=0x8080_8080_8080_8080
 
-pkg u64_le(p const *byte,o uint) uint uses mem:
- (p[o] as uint)|((p[o+1] as uint)<<8)|((p[o+2] as uint)<<16)|((p[o+3] as uint)<<24)|((p[o+4] as uint)<<32)|((p[o+5] as uint)<<40)|((p[o+6] as uint)<<48)|((p[o+7] as uint)<<56)
-
-pkg swar_eq(w,pat uint) uint { x=w^pat; ((x-SWAR_ONES)&(~x))&SWAR_HIGH }
+pkg swar_eq(w,pat uint) uint {x=w^pat;((x-SWAR_ONES)&(~x))&SWAR_HIGH}
 pkg swar_empty(w uint) uint: (~(w|(w<<7)))&SWAR_HIGH
 pkg wymix(a,b uint) uint: umulh(a,b)^(a*b)
 pkg wymix1(a uint) uint: umulh(a,WY_M1)^(a*WY_M1)
 
 pkg hash_bytes(p const *byte,n,seed uint) uint uses mem:
  if n>16:
-  h1=seed^n; h2=seed^WY_K1; i=0
-  while n-i>16 { h1=(h1^u64_le(p,i))*WY_M1; h2=(h2^u64_le(p,i+8))*WY_M2; i+=16 }
-  return wymix((h1^u64_le(p,n-16))^WY_M1,(h2^u64_le(p,n-8))^WY_M2)
- if n>=8: return wymix(u64_le(p,0)^seed^n,u64_le(p,n-8)^WY_K1)
- if n>=4: return wymix((seed^n)^((u32_le(p,0)<<32)|u32_le(p,n-4)),WY_M1)
+  h1=seed^n;h2=seed^WY_K1;i=0
+  while n-i>16 {h1=(h1^r_u64_le(p,i))*WY_M1;h2=(h2^r_u64_le(p,i+8))*WY_M2;i+=16}
+  return wymix((h1^r_u64_le(p,n-16))^WY_M1,(h2^r_u64_le(p,n-8))^WY_M2)
+ if n>=8: return wymix(r_u64_le(p,0)^seed^n,r_u64_le(p,n-8)^WY_K1)
+ if n>=4: return wymix((seed^n)^((r_u32_le(p,0)<<32)|r_u32_le(p,n-4)),WY_M1)
  if n>0: return wymix((seed^n)^(((p[0] as uint)<<16)|((p[n>>1] as uint)<<8)|(p[n-1] as uint)),WY_M1)
  wymix(seed,WY_M1)
 
 pkg sip13_raw(k0,k1 uint,p const *byte,n uint) uint uses mem:
- v0=k0^0x736f6d6570736575; v1=k1^0x646f72616e646f6d
- v2=k0^0x6c7967656e657261; v3=k1^0x7465646279746573
+ v0=k0^0x736f6d6570736575;v1=k1^0x646f72616e646f6d
+ v2=k0^0x6c7967656e657261;v3=k1^0x7465646279746573
  i=0
  while n-i>=8:
-  m=u64_le(p,i); v3^=m
-  v0+=v1; v1=(v1<<13)|(v1>>51); v1^=v0; v0=(v0<<32)|(v0>>32); v2+=v3; v3=(v3<<16)|(v3>>48); v3^=v2
-  v0+=v3; v3=(v3<<21)|(v3>>43); v3^=v0; v2+=v1; v1=(v1<<17)|(v1>>47); v1^=v2; v2=(v2<<32)|(v2>>32)
-  v0^=m; i+=8
- b=(n&0xff)<<56; rem=n-i
- if rem>=4 { b|=u32_le(p,i); if rem>=6 { b|=((p[i+4] as uint)<<32)|((p[i+5] as uint)<<40); if rem==7: b|=(p[i+6] as uint)<<48 } elif rem==5: b|=(p[i+4] as uint)<<32 }
- elif rem>=2 { b|=(p[i] as uint)|((p[i+1] as uint)<<8); if rem==3: b|=(p[i+2] as uint)<<16 }
+  m=r_u64_le(p,i);v3^=m
+  v0+=v1;v1=(v1<<13)|(v1>>51);v1^=v0
+  v0=(v0<<32)|(v0>>32)
+  v2+=v3;v3=(v3<<16)|(v3>>48);v3^=v2
+  v0+=v3;v3=(v3<<21)|(v3>>43);v3^=v0
+  v2+=v1;v1=(v1<<17)|(v1>>47);v1^=v2
+  v2=(v2<<32)|(v2>>32)
+  v0^=m;i+=8
+ b=(n&0xff)<<56;rem=n-i
+ if rem>=4:
+  b|=r_u32_le(p,i)
+  if rem>=6:
+   b|=((p[i+4] as uint)<<32)|((p[i+5] as uint)<<40)
+   if rem==7: b|=(p[i+6] as uint)<<48
+  elif rem==5: b|=(p[i+4] as uint)<<32
+ elif rem>=2 {b|=(p[i] as uint)|((p[i+1] as uint)<<8);if rem==3: b|=(p[i+2] as uint)<<16}
  elif rem==1: b|=p[i] as uint
  v3^=b
- v0+=v1; v1=(v1<<13)|(v1>>51); v1^=v0; v0=(v0<<32)|(v0>>32); v2+=v3; v3=(v3<<16)|(v3>>48); v3^=v2
- v0+=v3; v3=(v3<<21)|(v3>>43); v3^=v0; v2+=v1; v1=(v1<<17)|(v1>>47); v1^=v2; v2=(v2<<32)|(v2>>32)
- v0^=b; v2^=0xff
- v0+=v1; v1=(v1<<13)|(v1>>51); v1^=v0; v0=(v0<<32)|(v0>>32); v2+=v3; v3=(v3<<16)|(v3>>48); v3^=v2
- v0+=v3; v3=(v3<<21)|(v3>>43); v3^=v0; v2+=v1; v1=(v1<<17)|(v1>>47); v1^=v2; v2=(v2<<32)|(v2>>32)
- v0+=v1; v1=(v1<<13)|(v1>>51); v1^=v0; v0=(v0<<32)|(v0>>32); v2+=v3; v3=(v3<<16)|(v3>>48); v3^=v2
- v0+=v3; v3=(v3<<21)|(v3>>43); v3^=v0; v2+=v1; v1=(v1<<17)|(v1>>47); v1^=v2; v2=(v2<<32)|(v2>>32)
- v0+=v1; v1=(v1<<13)|(v1>>51); v1^=v0; v0=(v0<<32)|(v0>>32); v2+=v3; v3=(v3<<16)|(v3>>48); v3^=v2
- v0+=v3; v3=(v3<<21)|(v3>>43); v3^=v0; v2+=v1; v1=(v1<<17)|(v1>>47); v1^=v2; v2=(v2<<32)|(v2>>32)
+ v0+=v1;v1=(v1<<13)|(v1>>51);v1^=v0
+ v0=(v0<<32)|(v0>>32)
+ v2+=v3;v3=(v3<<16)|(v3>>48);v3^=v2
+ v0+=v3;v3=(v3<<21)|(v3>>43);v3^=v0
+ v2+=v1;v1=(v1<<17)|(v1>>47);v1^=v2
+ v2=(v2<<32)|(v2>>32)
+ v0^=b;v2^=0xff
+ v0+=v1;v1=(v1<<13)|(v1>>51);v1^=v0
+ v0=(v0<<32)|(v0>>32)
+ v2+=v3;v3=(v3<<16)|(v3>>48);v3^=v2
+ v0+=v3;v3=(v3<<21)|(v3>>43);v3^=v0
+ v2+=v1;v1=(v1<<17)|(v1>>47);v1^=v2
+ v2=(v2<<32)|(v2>>32)
+ v0+=v1;v1=(v1<<13)|(v1>>51);v1^=v0
+ v0=(v0<<32)|(v0>>32)
+ v2+=v3;v3=(v3<<16)|(v3>>48);v3^=v2
+ v0+=v3;v3=(v3<<21)|(v3>>43);v3^=v0
+ v2+=v1;v1=(v1<<17)|(v1>>47);v1^=v2
+ v2=(v2<<32)|(v2>>32)
+ v0+=v1;v1=(v1<<13)|(v1>>51);v1^=v0
+ v0=(v0<<32)|(v0>>32)
+ v2+=v3;v3=(v3<<16)|(v3>>48);v3^=v2
+ v0+=v3;v3=(v3<<21)|(v3>>43);v3^=v0
+ v2+=v1;v1=(v1<<17)|(v1>>47);v1^=v2
+ v2=(v2<<32)|(v2>>32)
  v0^v1^v2^v3
 
 pkg sip13_u64(k0,k1,v uint) uint:
- v0=k0^0x736f6d6570736575; v1=k1^0x646f72616e646f6d
- v2=k0^0x6c7967656e657261; v3=k1^0x7465646279746573^v
- v0+=v1; v1=(v1<<13)|(v1>>51); v1^=v0; v0=(v0<<32)|(v0>>32); v2+=v3; v3=(v3<<16)|(v3>>48); v3^=v2
- v0+=v3; v3=(v3<<21)|(v3>>43); v3^=v0; v2+=v1; v1=(v1<<17)|(v1>>47); v1^=v2; v2=(v2<<32)|(v2>>32)
- v0^=v; b=0x0800_0000_0000_0000; v3^=b
- v0+=v1; v1=(v1<<13)|(v1>>51); v1^=v0; v0=(v0<<32)|(v0>>32); v2+=v3; v3=(v3<<16)|(v3>>48); v3^=v2
- v0+=v3; v3=(v3<<21)|(v3>>43); v3^=v0; v2+=v1; v1=(v1<<17)|(v1>>47); v1^=v2; v2=(v2<<32)|(v2>>32)
- v0^=b; v2^=0xff
- v0+=v1; v1=(v1<<13)|(v1>>51); v1^=v0; v0=(v0<<32)|(v0>>32); v2+=v3; v3=(v3<<16)|(v3>>48); v3^=v2
- v0+=v3; v3=(v3<<21)|(v3>>43); v3^=v0; v2+=v1; v1=(v1<<17)|(v1>>47); v1^=v2; v2=(v2<<32)|(v2>>32)
- v0+=v1; v1=(v1<<13)|(v1>>51); v1^=v0; v0=(v0<<32)|(v0>>32); v2+=v3; v3=(v3<<16)|(v3>>48); v3^=v2
- v0+=v3; v3=(v3<<21)|(v3>>43); v3^=v0; v2+=v1; v1=(v1<<17)|(v1>>47); v1^=v2; v2=(v2<<32)|(v2>>32)
- v0+=v1; v1=(v1<<13)|(v1>>51); v1^=v0; v0=(v0<<32)|(v0>>32); v2+=v3; v3=(v3<<16)|(v3>>48); v3^=v2
- v0+=v3; v3=(v3<<21)|(v3>>43); v3^=v0; v2+=v1; v1=(v1<<17)|(v1>>47); v1^=v2; v2=(v2<<32)|(v2>>32)
+ v0=k0^0x736f6d6570736575;v1=k1^0x646f72616e646f6d
+ v2=k0^0x6c7967656e657261;v3=k1^0x7465646279746573^v
+ v0+=v1;v1=(v1<<13)|(v1>>51);v1^=v0
+ v0=(v0<<32)|(v0>>32)
+ v2+=v3;v3=(v3<<16)|(v3>>48);v3^=v2
+ v0+=v3;v3=(v3<<21)|(v3>>43);v3^=v0
+ v2+=v1;v1=(v1<<17)|(v1>>47);v1^=v2
+ v2=(v2<<32)|(v2>>32)
+ v0^=v;b=0x0800_0000_0000_0000;v3^=b
+ v0+=v1;v1=(v1<<13)|(v1>>51);v1^=v0
+ v0=(v0<<32)|(v0>>32)
+ v2+=v3;v3=(v3<<16)|(v3>>48);v3^=v2
+ v0+=v3;v3=(v3<<21)|(v3>>43);v3^=v0
+ v2+=v1;v1=(v1<<17)|(v1>>47);v1^=v2
+ v2=(v2<<32)|(v2>>32)
+ v0^=b;v2^=0xff
+ v0+=v1;v1=(v1<<13)|(v1>>51);v1^=v0
+ v0=(v0<<32)|(v0>>32)
+ v2+=v3;v3=(v3<<16)|(v3>>48);v3^=v2
+ v0+=v3;v3=(v3<<21)|(v3>>43);v3^=v0
+ v2+=v1;v1=(v1<<17)|(v1>>47);v1^=v2
+ v2=(v2<<32)|(v2>>32)
+ v0+=v1;v1=(v1<<13)|(v1>>51);v1^=v0
+ v0=(v0<<32)|(v0>>32)
+ v2+=v3;v3=(v3<<16)|(v3>>48);v3^=v2
+ v0+=v3;v3=(v3<<21)|(v3>>43);v3^=v0
+ v2+=v1;v1=(v1<<17)|(v1>>47);v1^=v2
+ v2=(v2<<32)|(v2>>32)
+ v0+=v1;v1=(v1<<13)|(v1>>51);v1^=v0
+ v0=(v0<<32)|(v0>>32)
+ v2+=v3;v3=(v3<<16)|(v3>>48);v3^=v2
+ v0+=v3;v3=(v3<<21)|(v3>>43);v3^=v0
+ v2+=v1;v1=(v1<<17)|(v1>>47);v1^=v2
+ v2=(v2<<32)|(v2>>32)
  v0^v1^v2^v3
 
 pkg cap_for(need,sh uint) uint:
@@ -87,8 +128,8 @@ pkg memeq(a const *byte,b const *byte,n uint) bool uses mem:
 
 // Group tg has a tombstone and no empty slots. Callers first check later groups for the key.
 pkg reuse_tomb(c *uint,tg,tag uint) uint uses mem:
- w=c[tg]; os=ctz((~w)&SWAR_HIGH)>>3; ts=os<<3
- c[tg]=(w&(~(0xff<<ts)))|(tag<<ts); (tg<<3)+os
+ w=c[tg];os=ctz((~w)&SWAR_HIGH)>>3;ts=os<<3
+ c[tg]=(w&(~(0xff<<ts)))|(tag<<ts);(tg<<3)+os
 
 pkg scalar_hash<K>(k K,seed,k1 uint,keyed bool) uint:
  if K.is_int||K.kind=="bool"||K.is_plain_enum:
@@ -96,7 +137,7 @@ pkg scalar_hash<K>(k K,seed,k1 uint,keyed bool) uint:
  else: comptime_error("Map key type must be str, integer, bool, or plain enum")
 
 test "SipHash-1-3 u64 uses the little-endian eight-byte encoding":
- k0=0x0706050403020100; k1=0x0f0e0d0c0b0a0908
+ k0=0x0706050403020100;k1=0x0f0e0d0c0b0a0908
  assert(sip13_u64(k0,k1,0x0706050403020100)==0x369095118d299a8e)
  assert(scalar_hash<uint>(0x0706050403020100,k0,k1,true)==0x369095118d299a8e)
  assert(scalar_hash<uint>(9,WY_SEED,WY_K1,false)==0xd062_8c56_13c2_0ac6)
@@ -107,8 +148,8 @@ pkg scalar_eq<K>(a,b K) bool:
  else: comptime_error("Map key type must be str, integer, bool, or plain enum")
 
 test "memeq handles unaligned spans across vector tails and each mismatch byte":
- a byte[65]; b byte[67]
- for i..64 { v=((i*73+19)&255) as byte; a[i+1]=v; b[i+3]=v }
+ a byte[65];b byte[67]
+ for i..64 {v=((i*73+19)&255) as byte;a[i+1]=v;b[i+3]=v}
  for n..=64:
   assert(memeq(a.ptr+1,b.ptr+3,n))
   for j..n:

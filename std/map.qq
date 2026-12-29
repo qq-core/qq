@@ -1,6 +1,7 @@
 /// SwissTable hash maps (`Map<K, V>`, `StrMap` and `U64Map`). For owned string keys, use `std/owned_map`.
 /// Control groups (0 empty, 1 deleted, 0x80|h2 live) and slots share an allocation. OS-seeded by default.
 
+import std/_bit_repr: r_u32_le,r_u64_le
 import std/map_hash.*;import std/map_iter;import std/vec
 import std/_core_unsafe as storage
 import std/_map_storage as table
@@ -59,8 +60,8 @@ StrMap.set(key str,val uint) uses alloc:
  trust:
   kp=key.ptr;kl=key.len;cp=cap
   if fill>=cp-(cp>>3) {r=table.str_slot(self,key);(ents as *uint)[((r>>1)<<2)+2]=val;return}
-  h=if keyed: sip13_raw(seed,k1,kp,kl) elif kl>=8&&kl<=16 {ha=u64_le(kp,0)^seed^kl
-   hb=u64_le(kp,kl-8)^WY_K1;umulh(ha,hb)^(ha*hb)} else: hash_bytes(kp,kl,seed)
+  h=if keyed: sip13_raw(seed,k1,kp,kl) elif kl>=8&&kl<=16 {ha=r_u64_le(kp,0)^seed^kl
+   hb=r_u64_le(kp,kl-8)^WY_K1;umulh(ha,hb)^(ha*hb)} else: hash_bytes(kp,kl,seed)
   gmask=(cp>>3)-1;c=ctrl;e=ents as *uint
   tpat=(0x80|(h>>57))*SWAR_ONES;g=h&gmask
   while true:
@@ -87,8 +88,8 @@ StrMap.get(key str) ?uint:
  if len==0: return none
  trust:
   kp=key.ptr;kl=key.len
-  h=if keyed: sip13_raw(seed,k1,kp,kl) elif kl>=8&&kl<=16 {ha=u64_le(kp,0)^seed^kl
-   hb=u64_le(kp,kl-8)^WY_K1;umulh(ha,hb)^(ha*hb)} else: hash_bytes(kp,kl,seed)
+  h=if keyed: sip13_raw(seed,k1,kp,kl) elif kl>=8&&kl<=16 {ha=r_u64_le(kp,0)^seed^kl
+   hb=r_u64_le(kp,kl-8)^WY_K1;umulh(ha,hb)^(ha*hb)} else: hash_bytes(kp,kl,seed)
   gmask=(cap>>3)-1;c=ctrl;e=ents as *uint
   tpat=(0x80|(h>>57))*SWAR_ONES;g=h&gmask
   while true:
@@ -299,12 +300,12 @@ Map<K,V>._get_str_slow(kp const *byte,kl uint) ?V uses mem:
   elif kl>16:
    h1=seed^kl;h2=seed^WY_K1;i=0
    while kl-i>16:
-    h1=(h1^u64_le(kp,i))*WY_M1
-    h2=(h2^u64_le(kp,i+8))*WY_M2
+    h1=(h1^r_u64_le(kp,i))*WY_M1
+    h2=(h2^r_u64_le(kp,i+8))*WY_M2
     i+=16
-   wymix((h1^u64_le(kp,kl-16))^WY_M1,(h2^u64_le(kp,kl-8))^WY_M2)
-  elif kl>=8: wymix(u64_le(kp,0)^seed^kl,u64_le(kp,kl-8)^WY_K1)
-  elif kl>=4: wymix((seed^kl)^((u32_le(kp,0)<<32)|u32_le(kp,kl-4)),WY_M1)
+   wymix((h1^r_u64_le(kp,kl-16))^WY_M1,(h2^r_u64_le(kp,kl-8))^WY_M2)
+  elif kl>=8: wymix(r_u64_le(kp,0)^seed^kl,r_u64_le(kp,kl-8)^WY_K1)
+  elif kl>=4: wymix((seed^kl)^((r_u32_le(kp,0)<<32)|r_u32_le(kp,kl-4)),WY_M1)
   elif kl>0: wymix((seed^kl)^(((kp[0] as uint)<<16)|((kp[kl>>1] as uint)<<8)|(kp[kl-1] as uint)),WY_M1)
   else: wymix(seed,WY_M1)
   gmask=(cap>>3)-1;c=ctrl;sl=slots
@@ -317,11 +318,11 @@ Map<K,V>._get_str_slow(kp const *byte,kl uint) ?V uses mem:
      ap=(*akp).ptr
      if ap==kp||kl==0: return *sp.val.as_const_ptr()
      if kl>=8:
-      if u64_le(ap,0)==u64_le(kp,0)&&u64_le(ap,kl-8)==u64_le(kp,kl-8):
+      if r_u64_le(ap,0)==r_u64_le(kp,0)&&r_u64_le(ap,kl-8)==r_u64_le(kp,kl-8):
        i=8
-       while kl-i>8&&u64_le(ap,i)==u64_le(kp,i): i+=8
+       while kl-i>8&&r_u64_le(ap,i)==r_u64_le(kp,i): i+=8
        if kl-i<=8: return *sp.val.as_const_ptr()
-     elif (if kl>=4: u32_le(ap,0)==u32_le(kp,0)&&u32_le(ap,kl-4)==u32_le(kp,kl-4)
+     elif (if kl>=4: r_u32_le(ap,0)==r_u32_le(kp,0)&&r_u32_le(ap,kl-4)==r_u32_le(kp,kl-4)
       else: ap[0]==kp[0]&&ap[kl>>1]==kp[kl>>1]&&ap[kl-1]==kp[kl-1]):
       return *sp.val.as_const_ptr()
     em&=em-1
@@ -335,8 +336,8 @@ Map<K,V>.entry(key K) *V uses alloc:
   if !keyed&&fill<cp-(cp>>3)&&(if K.kind=="str": key.len>=8&&key.len<=16
    else: K.is_int||K.kind=="bool"||K.is_plain_enum):
    c=ctrl;sl=slots;gmask=(cp>>3)-1
-   h=if K.kind=="str" {ha=u64_le(key.ptr,0)^seed^key.len
-    hb=u64_le(key.ptr,key.len-8)^WY_K1;hl=ha*hb;umulh(ha,hb)^hl}
+   h=if K.kind=="str" {ha=r_u64_le(key.ptr,0)^seed^key.len
+    hb=r_u64_le(key.ptr,key.len-8)^WY_K1;hl=ha*hb;umulh(ha,hb)^hl}
    else: wymix1((key as uint)^seed)
    tpat=(0x80|(h>>57))*SWAR_ONES;g=h&gmask
    while true:
@@ -344,7 +345,8 @@ Map<K,V>.entry(key K) *V uses alloc:
     while em!=0:
      sp=sl+((g<<3)+(ctz(em)>>3))*map_iter.Slot<K,V>.size;akp=sp.key.as_const_ptr()
      hit=if K.kind=="str": (*akp).len==key.len&&((*akp).ptr==key.ptr||(
-      u64_le((*akp).ptr,0)==u64_le(key.ptr,0)&&u64_le((*akp).ptr,key.len-8)==u64_le(key.ptr,key.len-8))) else: *akp==key
+      r_u64_le((*akp).ptr,0)==r_u64_le(key.ptr,0)&&
+       r_u64_le((*akp).ptr,key.len-8)==r_u64_le(key.ptr,key.len-8))) else: *akp==key
      if hit: return sp.val.as_ptr()
      em&=em-1
     emp=swar_empty(w)
@@ -368,8 +370,8 @@ Map<K,V>.set(key K,val V) uses alloc:
  if K.kind=="str" {if fill>=cp-(cp>>3)||keyed||key.len<8||key.len>16 {_set_slow(key,val);return}}
  elif K.is_int||K.kind=="bool"||K.is_plain_enum {if fill>=cp-(cp>>3)||keyed {_set_slow(key,val);return}}
  else {_set_slow(key,val);return}
- h=trust {if K.kind=="str" {ha=u64_le(key.ptr,0)^seed^key.len
-  hb=u64_le(key.ptr,key.len-8)^WY_K1;hl=ha*hb;umulh(ha,hb)^hl}
+ h=trust {if K.kind=="str" {ha=r_u64_le(key.ptr,0)^seed^key.len
+  hb=r_u64_le(key.ptr,key.len-8)^WY_K1;hl=ha*hb;umulh(ha,hb)^hl}
  else: wymix1((key as uint)^seed)}
  gmask=(cp>>3)-1;c=ctrl;sl=slots
  tpat=(0x80|(h>>57))*SWAR_ONES;g=h&gmask
@@ -378,7 +380,7 @@ Map<K,V>.set(key K,val V) uses alloc:
   while em!=0:
    os=ctz(em)>>3;sp=trust {sl+((g<<3)+os)*map_iter.Slot<K,V>.size}
    hit=trust {if K.kind=="str" {akp=sp.key.as_const_ptr();(*akp).len==key.len&&((*akp).ptr==key.ptr||(
-    u64_le((*akp).ptr,0)==u64_le(key.ptr,0)&&u64_le((*akp).ptr,key.len-8)==u64_le(key.ptr,key.len-8)))}
+    r_u64_le((*akp).ptr,0)==r_u64_le(key.ptr,0)&&r_u64_le((*akp).ptr,key.len-8)==r_u64_le(key.ptr,key.len-8)))}
    else: *sp.key.as_const_ptr()==key}
    if hit {if V.has_close {trust { &sp.val}.drop_live()};trust {store(sp.val.as_ptr(),val)};return}
    em&=em-1
@@ -400,8 +402,8 @@ Map<K,V>.get(key K) ?V:
    if keyed||key.len<8||key.len>16: trust {return _get_str_slow(key.ptr,key.len)}
   elif !(K.is_int||K.kind=="bool"||K.is_plain_enum):
    comptime_error("Map key type must be str, integer, bool, or plain enum")
-  h=if K.kind=="str": trust {ha=u64_le(key.ptr,0)^seed^key.len
-   hb=u64_le(key.ptr,key.len-8)^WY_K1;hl=ha*hb;umulh(ha,hb)^hl}
+  h=if K.kind=="str": trust {ha=r_u64_le(key.ptr,0)^seed^key.len
+   hb=r_u64_le(key.ptr,key.len-8)^WY_K1;hl=ha*hb;umulh(ha,hb)^hl}
   else: scalar_hash<K>(key,seed,k1,keyed)
   gmask=(cap>>3)-1;c=ctrl;sl=slots
   tpat=(0x80|(h>>57))*SWAR_ONES;g=h&gmask
@@ -410,7 +412,8 @@ Map<K,V>.get(key K) ?V:
    while em!=0:
     sp=trust {sl+((g<<3)+(ctz(em)>>3))*map_iter.Slot<K,V>.size};akp=trust {sp.key.as_const_ptr()}
     hit=if K.kind=="str": (*akp).len==key.len&&trust { (*akp).ptr==key.ptr||(
-     u64_le((*akp).ptr,0)==u64_le(key.ptr,0)&&u64_le((*akp).ptr,key.len-8)==u64_le(key.ptr,key.len-8))} else: *akp==key
+     r_u64_le((*akp).ptr,0)==r_u64_le(key.ptr,0)&&
+      r_u64_le((*akp).ptr,key.len-8)==r_u64_le(key.ptr,key.len-8))} else: *akp==key
     if hit: trust {return *sp.val.as_const_ptr()}
     em&=em-1
    if swar_empty(w)!=0: return none
