@@ -10,7 +10,7 @@ pkg guard_available(use v *View) bool:
  lang!=GO||v.available("nil",true)&&!view_names.type_parameter(v,"nil")
 
 // A fresh binding must leave the outer names visible until the guard exits.
-pkg guard_name(use v *View,name str) bool:
+pkg guard_name(use v const *View,name str) bool:
  if !v.available(name)||view_names.explicit_self(v,name): return false
  lang!=GO||!(name in "nil","len")&&!view_names.type_parameter(v,name)
 

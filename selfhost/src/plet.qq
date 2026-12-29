@@ -16,12 +16,12 @@ pkg parse(p *Parser,ln,col uint) (uint,uint) uses alloc mem io:
  name=p.bump_str()
  names=Span{0 0}
  if p.at(TK_COMMA):
-  start=p.sc.strs.len
-  p.sc.strs.push(name)
+  start=p.ctx.strs.len
+  p.ctx.strs.push(name)
   while p.eat(TK_COMMA):
    part=p.bump_str()
-   p.sc.strs.push(part)
-  names=commit<str>(&p.ctx.strs,&p.sc.strs,start)
+   p.ctx.strs.push(part)
+  names=Span{start p.ctx.strs.len-start}
  p.bump()
  // A nested if takes its own else. Keep the initializer for prefix recovery.
  cond=pexpr.parse_expr(p)

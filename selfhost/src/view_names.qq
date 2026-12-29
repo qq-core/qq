@@ -85,7 +85,7 @@ local(use v *View,tokens const *Vec<tok.Tok>,name str) str uses alloc mem:
  name
 
 // A type parameter can shadow a record or an explicitly imported type.
-pkg type_parameter(use v *View,name str) bool: signature_parameter(tree,current_fn,name)
+pkg type_parameter(use v const *View,name str) bool: signature_parameter(tree,current_fn,name)
 
 pkg signature_parameter(ctx const *Ctx,fn_id uint,name str) bool:
  with ctx
@@ -96,7 +96,7 @@ pkg signature_parameter(ctx const *Ctx,fn_id uint,name str) bool:
  false
 
 // A use parameter or with block changes the implicit fields, never the method receiver.
-pkg explicit_self(use v *View,name str) bool:
+pkg explicit_self(use v const *View,name str) bool:
  name=="self"&&current_fn<tree.fndecls.len&&tree.fndecls[current_fn].recv.len>0&&!v.known(name)
 
 // Implicit fields require a local declaration, never a guess about an import.
