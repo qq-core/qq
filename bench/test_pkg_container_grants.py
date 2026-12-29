@@ -4,6 +4,8 @@ import argparse
 from pathlib import Path
 import tempfile
 
+from pkg_workspace_cases import expect
+from test_pkg_audit import _expect as audit_entry
 from test_pkg_unsafe_policy import Project, ROOT
 
 
@@ -49,7 +51,7 @@ main() uses alloc:
     p.doc.write_text(MANIFEST)
     p.run("sync", "--allow-effects=pure")
     p.both()
-    assert p.run("pkg-audit") == []
+    expect(p.run("pkg-audit"), [])
 
 
 def raw(p):
@@ -66,7 +68,7 @@ answer() uint: 7
     p.run("sync", "--allow-effects=pure", fail=("effect_denied", "mem"))
     p.run("sync")
     p.both()
-    assert p.run("pkg-audit") == []
+    expect(p.run("pkg-audit"), [])
     p.doc.write_text(manifest)
     p.both(*DENIAL)
     with (dep / "src/lib.qq").open("a") as f:
@@ -78,9 +80,7 @@ main() uint uses mem:
 """)
     p.doc.write_text(manifest + GRANT)
     p.run("sync")
-    assert p.run("pkg-audit") == [{"package": "calc", "capability": "mem", "required_by": [
-        {"function": "calc._read", "file": "src/lib.qq", "line": 3},
-    ]}]
+    expect(p.run("pkg-audit"), [audit_entry("calc", "mem", (3, "_read"))])
     p.both()
 
 

@@ -5,7 +5,7 @@ import argparse
 import tempfile
 from pathlib import Path
 
-from test_pkg_audit import _expect, _report
+from test_pkg_audit import _expect, _report, _require
 from test_pkg_audit_completeness import ROOT
 from test_pkg_unsafe_policy import Project
 
@@ -44,7 +44,7 @@ count(p *uint,LIMIT uint) uint uses mem:
         source.write_text(f"late() uint: trust {{ 19 }}\nmain() uint:\n if {test}: return late()\n 8\n")
         report = p.run("safety", "src/main.qq")
         reachable = {s["fn"].rsplit(".", 1)[-1] for s in report["reachable_trust_sites"]}
-        assert reachable == {"main", "late"}, (test, reachable)
+        _require(reachable == {"main", "late"}, (test, reachable))
 
 
 def main():
