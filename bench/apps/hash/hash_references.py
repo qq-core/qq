@@ -69,6 +69,14 @@ def _programs(info):
         raise ValueError("reference donor binary set mismatch")
     if "reference_build" in rows["qq"] or rows["qq"].get("reused", False) is not False:
         raise ValueError("qq must have its own build receipt")
+    seen = {}
+    for name in programs:
+        identity = rows[name].get("sha256")
+        if not _hex(identity):
+            raise ValueError(f"invalid executable digest for {name}")
+        previous = seen.setdefault(identity, name)
+        if previous != name:
+            raise ValueError(f"{previous} and {name} use the same executable")
     return programs
 
 
@@ -245,9 +253,9 @@ def verify_references(work, info, *, allow_legacy=False):
     legacy = allow_legacy and REUSE_SOURCE not in info["sources"]
     reused = _reused_names(info, programs, legacy=legacy)
     for name in programs[1:]:
-        require_go_pin = name == "go" and not allow_legacy
-        if name not in reused and (require_go_pin or "build_references" in info):
-            _check_release(name, binaries[name], info["host"], require_go_pin=require_go_pin)
+        if name not in reused:
+            _check_release(name, binaries[name], info["host"], archived_go=legacy and name == "go",
+                           require_go_pin=name == "go" and not allow_legacy)
     path = _path(work, REFERENCE_MANIFEST)
     if not reused and not path.exists():
         return

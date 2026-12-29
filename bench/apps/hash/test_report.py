@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import run
 from test_qq_receipt import elf_header
+from test_references import release_settings
 
 class ReportTest(unittest.TestCase):
     def setUp(self):
@@ -56,9 +57,8 @@ class ReportTest(unittest.TestCase):
                    "--receipt", "$WORK/qq.json", "-o", "$WORK/bin/qq"]
         binaries["qq"].update(command=shlex.join(command), bytes=proof["artifact_bytes"],
                               receipt_sha256=run.digest(self.build_receipt))
-        go = ["$GOROOT/bin/go", "build", "-p", "2", "-trimpath", "-o", "$WORK/bin/go", "$REPO/bench/apps/hash/hash.go"]
-        binaries["go"].update(command=shlex.join(go), go_environment=dict(
-            GOENV="off", GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local", GOROOT="$GOROOT"))
+        for name in run.BIN_NAMES[1:]:
+            binaries[name].update(release_settings(name, pinned=True))
         safety = dict.fromkeys(run.ROOT_CHECKS + run.GRAPH_COUNTS, 0)
         safety["reachable_trust_count"] = 8
         host = dict(cpu_model="test", system="test", os="Linux", machine="x86_64", runtime_settings_sha256="0" * 64,

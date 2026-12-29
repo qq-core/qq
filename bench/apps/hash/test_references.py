@@ -13,6 +13,13 @@ import run
 from hash_build import GO_DRIVER, GoDriver, portable_command, reference_command, reference_environment
 
 
+def release_settings(name, *, pinned=False):
+    work = Path("$WORK")
+    go = GO_DRIVER if name == "go" and pinned else None
+    command = portable_command(reference_command(name, work, go=go), work)
+    return dict(command=command, **reference_environment(name, {}, go=go)[1])
+
+
 class ReferenceFixture:
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -41,9 +48,7 @@ class ReferenceFixture:
             path.write_bytes(payload)
             row.update({f"{prefix}bytes": len(payload), f"{prefix}sha256": sha256(payload).hexdigest()})
         if name != "qq":
-            work = Path("$WORK")
-            row["command"] = portable_command(reference_command(name, work), work)
-            row.update(reference_environment(name, {})[1])
+            row.update(release_settings(name))
         return row
 
     def save(self, record, directory=None):
@@ -137,8 +142,25 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "donor binary set"):
             self.read(full)
 
+    def test_same_executable_under_multiple_program_names(self):
+        for name in ("qq", "rust"):
+            full = self.preparation(self.donor, "rust")
+            binary = full["binaries"][name]
+            for key in ("sha256", "bytes", "stripped_sha256", "stripped_bytes"):
+                full["binaries"]["c"][key] = binary[key]
+            for path in (self.donor / "bin", self.donor / "bin/stripped"):
+                (path / "c").write_bytes((path / name).read_bytes())
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "same executable"):
+                refs.verify_references(self.donor, full)
+            with self.subTest(donor=name), self.assertRaisesRegex(ValueError, "same executable"):
+                self.read(full)
+
     def test_checks_release_commands_and_tool_profiles(self):
         full = self.preparation(self.donor, "full")
+        full["host"] = dict(self.host, tools={"go": {"name": "go", "sha256": "d" * 64}},
+                            versions={"go": "go version go1.27.5 linux/amd64"})
+        full["binaries"]["go"].update(release_settings("go", pinned=True))
+        refs.verify_references(self.donor, full)
         changes = {"c": ("-O3", "-O0"), "go": ("-trimpath", "-gcflags=-N"), "rust": ("--release", ""),
                    "zig-fast": ("-O fast", "-O Debug"), "zig-safe": ("-O safe", "-O Debug"),
                    "blood": ("--release", "--debug")}
@@ -146,14 +168,21 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
             tampered = copy.deepcopy(full)
             row = tampered["binaries"][name]
             row["command"] = row["command"].replace(release, other)
-            with self.subTest(program=name), self.assertRaisesRegex(ValueError, f"release command for {name}"):
+            message = f"release command for {name}"
+            with self.subTest(fresh=name), self.assertRaisesRegex(ValueError, message):
+                refs.verify_references(self.donor, tampered)
+            with self.subTest(donor=name), self.assertRaisesRegex(ValueError, message):
                 self.read(tampered)
         for name, field in (("go", "go_environment"), ("rust", "cargo_environment"), ("rust", "cargo_incremental")):
             tampered = copy.deepcopy(full)
             tampered["binaries"][name].pop(field)
-            with self.subTest(setting=field), self.assertRaisesRegex(ValueError, f"release environment for {name}"):
+            message = f"release environment for {name}"
+            with self.subTest(fresh=field), self.assertRaisesRegex(ValueError, message):
+                refs.verify_references(self.donor, tampered)
+            with self.subTest(donor=field), self.assertRaisesRegex(ValueError, message):
                 self.read(tampered)
         full["sources"].pop(refs.REUSE_SOURCE)
+        full["binaries"]["go"].update(release_settings("go"))
         full["binaries"]["go"].pop("go_environment")
         self.read(full, ("c", "rust"))
         with self.assertRaisesRegex(ValueError, "release environment for go"):
@@ -173,9 +202,7 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
         full = self.preparation(self.donor, "rust-go")
         full["host"] = dict(self.host, tools={"go": {"name": "go", "sha256": "d" * 64}},
                             versions={"go": "go version go1.27.5 linux/amd64"})
-        work = Path("$WORK")
-        full["binaries"]["go"].update(command=portable_command(reference_command("go", work, go=GO_DRIVER), work),
-                                      **reference_environment("go", {}, go=GO_DRIVER)[1])
+        full["binaries"]["go"].update(release_settings("go", pinned=True))
         raw, rows = self.read(full, refs.GROUPS["rust-go"][1:])
         refs.copy_references(self.donor, self.copy, rows)
         (self.copy / refs.REFERENCE_MANIFEST).write_bytes(raw)
