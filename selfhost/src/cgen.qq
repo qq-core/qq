@@ -93,13 +93,15 @@ _runtime_needs(g *CGen, is_test bool):
 
 emit_c_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
  trace bool=false,debug bool=false,strip_traps bool=false,profile bool=false,mir ?*uint=none,coverage ?const *cli_cov.Plan=none) str uses alloc mem:
- emit_with_abi(sm,cgen_extern.records(sm),entry,release,is_test,unchecked,trace,debug,
+ emit_with_abi(sm,cgen_extern.records(sm),entry,release,is_test,unchecked,trace=trace,debug=debug,
   strip_traps=strip_traps,profile=profile,mir=mir,coverage=coverage)
 
 pkg emit_with_abi(sm *Sema,abi Vec<str>,entry uint,release,is_test,unchecked bool,
+ strict_mir ?*uint=none,
  trace bool=false,debug bool=false,library ?str=none,strip_traps bool=false,profile bool=false,
  exports ?const *Vec<uint>=none,mir ?*uint=none,coverage ?const *cli_cov.Plan=none) str uses alloc mem:
  cap = sm.ctx.stmts.len * 104
+ if strict_mir!=none&&(is_test||library!=none||profile||coverage!=none): return ""
  if cap < 8192: cap = 8192
  ctys = vec.filled<str>(sm.tys.len, "")
  callbacks = vec.new<uint>()
@@ -126,7 +128,7 @@ pkg emit_with_abi(sm *Sema,abi Vec<str>,entry uint,release,is_test,unchecked boo
  cgen_extern.signatures(&g)
  _emit_globals(&g, &r); _emit_fn_decls(&g, &r)
  cgen_extern.thunks(&g, &r)
- _emit_iimpls(&g,&r);_emit_fn_defs(sm,&g,&r,mir)
+ _emit_iimpls(&g,&r);if !_emit_selected_defs(sm,&g,&r,mir,strict_mir): return ""
  cframe.emit_init(&g,&r,if library==none: "qq_init" else: cframe.LIBRARY_INIT)
  if library == none: cframe.emit_main(&g, entry, is_test)
  body = g.out.take()
@@ -419,6 +421,7 @@ _emit_fn_sig(g *CGen, fid uint):
  if !any: w(g, "void")
  wb(g, ')')
 
+pkg emit_fn_header(g *CGen,fid uint) {_emit_fn_sig(g,fid);w(g," {\n")}
 _emit_fn_decls(g *CGen, r *reach.Reach):
  use name=str.buf_new()
  for i..g.sm.fns.len:
@@ -446,6 +449,9 @@ emit_line_dir(g *CGen, file, line uint) uses alloc mem:
  if g.out.len > 0 && g.out[g.out.len - 1] != '\n': wb(g, '\n')
  w(g, "#line "); wu(g, line); wb(g, ' '); w_cstr(g, g.debug_paths[file]); wb(g, '\n')
 
+_emit_selected_defs(sm *Sema,g *CGen,r *reach.Reach,mir,strict_mir ?*uint) bool:
+ if selected=strict_mir: return mirv2_c11_program.emit(g,r,selected)
+ _emit_fn_defs(sm,g,r,mir);true
 _emit_fn_defs(sm *Sema,g *CGen,r *reach.Reach,mir ?*uint):
  for i..sm.fns.len:
   if !r.fn_live[i]: continue

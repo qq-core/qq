@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Run strict MIR C11 bodies and compare their results with the ordinary C11 path."""
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+from test_shared_mir import ROOT
+
+
+SOURCES = {
+    "arguments": ("""twice(n int) int: 2*n+1
+
+expect(value bool):
+ assert(value)
+
+pick(a,b bool,c int) int:
+ if a && !b: return c
+ 91
+
+main() int:
+ d int = 4
+ d -= 4
+ result = pick(c=twice(19),b=false && 1/d==0,a=true || 2%d==0)
+ expect(result==39)
+ result
+""", 39, 4),
+    "trap_order": ("""stop(n int) int uses panic:
+ if n == 0: trap()
+ n
+
+divide(n int) int: 17 / n
+
+choose(left,right int) int: left + right
+
+main() int uses panic: choose(right=stop(0),left=divide(0))
+""", 1, 4),
+    "narrow": ("""check(a,b i16,k int) int:
+ assert(a * b == 48)
+ assert(a / -1 == 32765)
+ assert(a >> k == -1)
+ assert(a << k == 0)
+ bits = a as u16
+ assert(bits == 32771)
+ assert((bits as i16) == a)
+ assert((a as bool) && !(0 as bool))
+ 17
+
+main() int: check(-32765,16,-1)
+""", 17, 2),
+}
+REJECT = "qq build: the MIR C11 path cannot compile this program yet"
+
+
+def call(*args):
+    return subprocess.run(args, cwd=ROOT, capture_output=True, check=False, timeout=90)
+
+
+def require_ok(*args):
+    result = call(*args)
+    if result.returncode:
+        raise ValueError(f"{args} exited {result.returncode}\n{result.stderr.decode(errors='replace')}")
+    return result
+
+
+def check_program(qq, compiler, work, name, source, exit_code, bodies, flags):
+    fixture = work / f"{name}.qq"
+    fixture.write_text(source, encoding="utf-8")
+    outcomes = []
+    for mode in ("ordinary", "mir"):
+        c_src = work / f"{name}.{mode}.c"
+        binary = c_src.with_suffix("")
+        opt = ("--mir", "--timings") if mode == "mir" else ()
+        build = require_ok(qq, "build", *flags, *opt, "-t", "c11", "-o", c_src, fixture)
+        generated = c_src.read_text(encoding="utf-8")
+        count = generated.count("/* MirV2 */")
+        if mode == "mir":
+            actual = re.findall(rb"^mir: (\d+) functions$", build.stderr, re.M)
+            definitions = re.findall(r"^.* qqf_\d+\(.*\) \{$", generated, re.M)
+            if count != bodies or actual != [str(bodies).encode()] or len(definitions) != bodies:
+                raise ValueError(f"{name} expected {bodies} verified bodies, got {count} markers and {actual}")
+        elif count != 0:
+            raise ValueError(f"{name} ordinary C11 unexpectedly used MIR")
+        require_ok(compiler, "-std=c11", "-O2", "-pedantic-errors", "-fsanitize=undefined",
+                   "-fno-sanitize-recover=all", c_src, "-lm", "-pthread", "-o", binary)
+        run = call(binary)
+        outcomes.append((run.returncode, run.stdout, run.stderr))
+    ordinary, mir = outcomes
+    if mir != ordinary or mir[0] != exit_code or mir[1]:
+        raise ValueError(f"{name} expected status {exit_code}, ordinary={ordinary!r}, MIR={mir!r}")
+    if name == "trap_order":
+        if not re.match(rb"qq trap 0x0*4\b", mir[2]):
+            raise ValueError(f"{name} lost named-argument evaluation order: {mir[2]!r}")
+    elif mir[2]:
+        raise ValueError(f"{name} wrote unexpected stderr: {mir[2]!r}")
+
+
+def check_reject(qq, work, flags):
+    sources = (
+        "mut state_value uint = 4\nmain() int uses state: state_value as int\n",
+        "step(n int) int: n * 2 + 1\nstruct Box: value int\n"
+        "pick(n int) int:\n box=Box{n}\n box.value\nmain() int: step(20)+pick(1)\n",
+    )
+    fixture = work / "unsupported.qq"
+    result = work / "unsupported.c"
+    receipt = work / "unsupported.json"
+    marker, evidence = b"existing output\n", b"existing receipt\n"
+    for source in sources:
+        fixture.write_text(source, encoding="utf-8")
+        require_ok(qq, "build", *flags, "-t", "c11", "-o", work / "ordinary.c", fixture)
+        result.write_bytes(marker)
+        receipt.write_bytes(evidence)
+        rejected = call(qq, "build", *flags, "--mir", "--timings", "-t", "c11", "--receipt", receipt,
+                        "-o", result, fixture)
+        unchanged = result.read_bytes() == marker and receipt.read_bytes() == evidence
+        selected = re.findall(rb"^mir: (\d+) functions$", rejected.stderr, re.M)
+        if rejected.returncode != 1 or REJECT.encode() not in rejected.stderr or selected != [b"0"] or not unchanged:
+            raise ValueError(f"strict C11 did not preserve existing output and receipt: {rejected.stderr!r}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--cc", default="clang")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="qq_mirv2_c11_") as folder:
+        work = Path(folder)
+        for flags in ((), ("--release",)):
+            for name, (source, status, bodies) in SOURCES.items():
+                check_program(args.qq.resolve(), args.cc, work, name, source, status, bodies, flags)
+            check_reject(args.qq.resolve(), work, flags)
+    print("Strict MIR C11 agrees with ordinary C11 and preserves output on rejection")
+
+
+if __name__ == "__main__":
+    main()

@@ -284,9 +284,7 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  if path=runner:
   if _is_wasm(fl.target)||_is_web(fl.target): *path=c_hdr.replace_ext(paths,out,".cjs")
  nmir=0
- rc=if cmd=="build"&&(fl.mir||fl.verify_out||fl.receipt.len>0)&&receipt.can_verify(fl.target):
-  receipt.build_direct(paths,&sm,fl.files[..],fl.target,fl.release,fl.unchecked,fl.verify_out,fl.receipt,out,
-   fl.exports[..],fl.simd,fl.debug,if fl.mir: &nmir else: none,fl.link_libs[..],&direct)
+ rc=if selected=mirv2_c11_program.build(paths,&sm,fl,cmd,out,&nmir,&direct): selected
  elif cmd=="build" && _is_web(fl.target):
   wasm_web.bundle(paths,&sm,fl.release,fl.unchecked,out,str.path_stem(fl.files[0]),fl.exports[..],fl.simd)
  elif cmd=="build" && _is_clib(fl.target): _emit_clib(paths,&sm,fl,out)
@@ -307,7 +305,7 @@ _cmd_compile(cmd str,st,n uint) int:
  fl=_parse_flags(cmd,st,n,cmd=="build",false)
  defer: fl.close()
  if fl.target=="ERR": return 2
- if fl.mir&&!mir_bridge.allowed(fl.target,fl.debug.symbols(),fl.unchecked,fl.has_sl): return 2
+ if fl.mir&&!mirv2_c11_program.allowed(fl.target,fl.debug.symbols(),fl.unchecked,fl.has_sl): return 2
  if fl.debug.profile&&!_has_c_inputs(fl.target)&&fl.target!="c11"&&!receipt.can_profile(fl.target):
   io.eprintln("qq: --profile requires a C11, Linux ELF or ARM64 macOS target")
   return 2

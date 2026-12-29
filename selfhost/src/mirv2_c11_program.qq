@@ -1,0 +1,44 @@
+/// Select one verified C11 body for each reachable function.
+import cgen.*
+import mir2/ir
+
+pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
+ if g.trace||g.debug||g.unchecked||g.need_capture||g.need_run_stderr: return false
+ for live in r.glob_live:
+  if live: return false
+ use table=mirv2_bridge_calls.declare(g.sm,r.fn_live[..])
+ count=0
+ for fid,live in r.fn_live:
+  if !live: continue
+  emit_fn_header(g,fid)
+  use body=ir.Mir{}
+  if !mirv2_bridge.lower_body(g.sm,fid,&table,&body): return false
+  if !mirv2_c11.emit(g,&body,&table,fid,g.sm.ctx.files.len): return false
+  w(g,"}\n")
+  count++
+ *selected=count
+ true
+
+pkg allowed(target str,debug,unchecked,limited bool) bool uses io:
+ if target!="c11": return mir_bridge.allowed(target,debug,unchecked,limited)
+ if !debug&&!unchecked&&!limited: return true
+ io.eprintln("qq build --mir -t c11 does not support --debug, --profile, --unchecked or --stack-limit")
+ false
+
+pkg write(sm *tys.Sema,release,strip bool,out str,selected *uint) int uses alloc mem io:
+ entry=sm.main_fn
+ abi=cgen_extern.records(sm)
+ text=emit_with_abi(sm,abi,entry,release,false,false,strip_traps=strip,strict_mir=selected)
+ if text.len==0:
+  io.eprintln("qq build: the MIR C11 path cannot compile this program yet")
+  return 1
+ if cli_aux.write_file_out(out,text,false): 0 else: 1
+
+/// Builds using an explicit MIR route or the direct artifact verification driver.
+pkg build(sp *pool.Pool,sm *tys.Sema,fl const *main.Flags,cmd,out str,selected *uint,
+ link const *pkg_link.Direct) ?int uses io alloc mem:
+ if cmd!="build": return none
+ if fl.mir&&fl.target=="c11": return write(sm,fl.release,fl.debug.strip,out,selected)
+ if !(fl.mir||fl.verify_out||fl.receipt.len>0)||!receipt.can_verify(fl.target): return none
+ receipt.build_direct(sp,sm,fl.files[..],fl.target,fl.release,fl.unchecked,fl.verify_out,fl.receipt,out,
+  fl.exports[..],fl.simd,fl.debug,if fl.mir: selected else: none,fl.link_libs[..],link)
