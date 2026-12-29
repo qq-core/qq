@@ -284,7 +284,7 @@ _reg_val_fn(sm *Sema,mi,idx uint,kb []byte) uses alloc mem io:
     for vi..gdl.d:
      if sm.ctx.variants[gdl.c+vi].name==fd.name {conflict="variant";break}
    is_gm=gen_recv||fd.tp_n > 0
-   _check_param_defaults(sm,mi,fd,is_gm)
+   _check_param_defaults(sm,mi,fi,is_gm)
    fd=sm.ctx.fndecls[fi]
    if conflict.len > 0:
     msg=f"method '{fd.recv}.{fd.name}' conflicts with a {conflict}. Rename either declaration"
@@ -306,7 +306,7 @@ _reg_val_fn(sm *Sema,mi,idx uint,kb []byte) uses alloc mem io:
     mk=key_mi(&sm.ctx.sp,rid,sm.ctx.fndecls[fi].name)
     sm.method_map.set(mk,fid)
   elif fd.tp_n > 0:
-   _check_param_defaults(sm,mi,fd,true)
+   _check_param_defaults(sm,mi,fi,true)
    gid=sm.gfns.len
    sm.gfns.push(GenTmpl{module=mi decl_idx=idx})
    mk=key_mi(&sm.ctx.sp,mi,sm.ctx.fndecls[fi].name)
@@ -314,7 +314,7 @@ _reg_val_fn(sm *Sema,mi,idx uint,kb []byte) uses alloc mem io:
    imports.record_sym(sm,mi,mk,imports.SYM_GFN)
    sm.add_gfn_name(sm.ctx.fndecls[fi].name)
   else:
-   _check_param_defaults(sm,mi,fd,false)
+   _check_param_defaults(sm,mi,fi,false)
    is_main=sm.ctx.fndecls[fi].name=="main"
    fid=_build_decl_fn(sm,mi,NO,fi)
    mk=key_mi(&sm.ctx.sp,mi,sm.ctx.fndecls[fi].name)
@@ -336,13 +336,15 @@ _default_constant_error(ctx *Ctx,site uint,expr_site SourceLoc) uses alloc mem i
  at=if site==0: expr_site else: ctx.default_sites[site-1]
  err_code(ctx,"E108",at.file,at.line,at.col,"default parameter value must be a compile-time constant")
 
-_check_param_defaults(sm *Sema,mi uint,fd FnDecl,is_gen bool) uses alloc mem io:
+_check_param_defaults(sm *Sema,mi,fi uint,is_gen bool) uses alloc mem io:
+ fd=sm.ctx.fndecls[fi]
  seen_def = false
  for i..fd.par_n:
-  p = sm.ctx.params[fd.par_s + i]
+  pi=fd.par_s+i
+  p=sm.ctx.params[pi]
   if p.def_e != NO:
    seen_def = true
-   if is_gen&&!default_value.template_constant(sm,mi,&fd,p):
+   if is_gen&&!default_value.template_constant(sm,mi,fi,pi):
     de = sm.ctx.exprs[p.def_e]
     _default_constant_error(sm.ctx,p.default_site,SourceLoc{de.file de.line de.col})
   elif seen_def:

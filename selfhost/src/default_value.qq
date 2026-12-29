@@ -55,13 +55,14 @@ pkg ast_constant(ctx *Ctx, id uint, aggregate bool=false) bool:
   return cn == "sizeof" || cn == "alignof"
  false
 
-_template_parameter(ctx const *Ctx,fd const *FnDecl,name str) bool:
+_template_parameter(ctx const *Ctx,fd_idx uint,name str) bool:
+ fd=ctx.fndecls[fd_idx]
  for i..fd.tp_n: if ctx.strs[fd.tp_s+i]==name: return true
  for i..fd.rtp_n: if ctx.strs[fd.rtp_s+i]==name: return true
  false
 
 // Concrete field types are available even when the function is generic.
-_template_records(sm *Sema,mi uint,fd const *FnDecl,id,declared,expected uint) bool uses alloc mem io:
+_template_records(sm *Sema,mi,fd_idx,id,declared,expected uint) bool uses alloc mem io:
  ex=sm.ctx.exprs[id]
  if !_record_literal(sm.ctx,ex): return true
  src=if ex.a!=NO: ex.a else: declared
@@ -82,7 +83,7 @@ _template_records(sm *Sema,mi uint,fd const *FnDecl,id,declared,expected uint) b
  if src!=NO:
   te=sm.ctx.tys[src]
   ty=T_ERR
-  if te.kind==TE_QUAL||(te.kind==TE_NAMED&&!_template_parameter(sm.ctx,fd,te.s)):
+  if te.kind==TE_QUAL||(te.kind==TE_NAMED&&!_template_parameter(sm.ctx,fd_idx,te.s)):
    ty=mono.resolve_ty(sm,mi,src,0,0,ex.file,ex.line,ex.col,false)
  sid=if sm.tys[ty].kind==K_STRUCT: sm.source_record(ty) else: NO
  for i..ex.c:
@@ -92,11 +93,12 @@ _template_records(sm *Sema,mi uint,fd const *FnDecl,id,declared,expected uint) b
    si=sm.structs[sid]
    fi=if lf.has_name: sm.field_idx(sid,lf.name) elif i<si.f_n: i else: NO
    if fi!=NO: ft=sm.sfields[si.f_s+fi].ty
-  if !_template_records(sm,mi,fd,lf.val,NO,ft): return false
+  if !_template_records(sm,mi,fd_idx,lf.val,NO,ft): return false
  true
 
-pkg template_constant(sm *Sema,mi uint,fd const *FnDecl,p Param) bool uses alloc mem io:
- ast_constant(sm.ctx,p.def_e,true)&&_template_records(sm,mi,fd,p.def_e,p.ty,T_ERR)
+pkg template_constant(sm *Sema,mi,fd_idx,pi uint) bool uses alloc mem io:
+ p=sm.ctx.params[pi]
+ ast_constant(sm.ctx,p.def_e,true)&&_template_records(sm,mi,fd_idx,p.def_e,p.ty,T_ERR)
 
 pkg resolved(fc *chk.FnCtx,id uint,pt uint=NO,field bool=false) bool uses alloc mem io:
  sm=fc.sm
