@@ -1,4 +1,37 @@
-import mir_ir.*;import mir_replay
+import mir_alloc;import mir_ir.*;import mir_opt;import mir_replay;import mir_run;import mir_source
+
+_count(m const *Mir) uint:
+ n=0
+ for v in m.code: if v.op==CTZ: n++
+ n
+
+test "dynamic trailing-zero counts preserve control flow and traps":
+ src=r"count(x uint,b bool) uint:
+ n=ctz(x)
+ if b: n+(ctz(x)<<7) else: n>>3
+checked(x,d uint) uint: ctz(x/d)
+known(x uint) uint: if ctz((x<<8)|128)==7: x else: 0
+"
+ use graphs=mir_source.parse(src) else {assert(false);return}
+ for i..graphs.len:
+  g=&graphs[i]
+  assert(_count(g)!=0)
+  for regs in [0,1,8]:
+   use p=mir_alloc.allocate(g,regs) else {assert(false);return}
+   o,q=mir_opt.optimize_and_allocate(g,regs) else {assert(false);return}
+   if i==2: assert(_count(&o)==0)
+   _exercise(g,&p,i)
+   _exercise(&o,&q,i)
+
+_exercise(m const *Mir,p const *mir_alloc.Plan,i uint) uses alloc:
+ for bit in 0..65:
+  x=if bit==64: 0 else: (~0)<<bit
+  for arg in [0,1]:
+   r=if i==2: mir_run.run(m,p,[x],[],64) else: mir_run.run(m,p,[x,arg],[],64)
+   if i==1&&arg==0: assert(r.status==DIV_ZERO)
+   else:
+    expect=if i==2: x elif i==1: bit elif arg==0: bit>>3 else: bit*129
+    assert(r.status==DONE&&r.value==expect)
 
 test "replay only accepts a local numeric operand for trailing-zero count":
  use m=Mir{result=NUM}

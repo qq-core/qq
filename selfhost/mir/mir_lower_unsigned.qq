@@ -30,15 +30,18 @@ _known(m const *Mir,id uint,left *uint) ?uint:
  *left-=1
  v=m.code[id]
  if v.op==LIT: return v.x
- if !binary(v.op)&&!immediate(v.op): return none
+ if !binary(v.op)&&!unary_numeric(v.op): return none
  x=_known(m,v.x,left) else return none
- if immediate(v.op): return eval(v.op,x,v.y)
+ if unary_numeric(v.op): return eval(v.op,x,v.y)
  y=_known(m,v.y,left) else return none
  eval(v.op,x,y)
 
+// Fold known operands for all word intrinsics and keep dynamic CTZ in the graph.
 pkg bit_constant(m *Mir,op,id uint) uint uses alloc:
  left=15
- x=_known(m,id,&left) else return ABSENT
+ x=_known(m,id,&left) else:
+  if op==BI_CTZ&&id!=ABSENT&&m.code[id].ty==NUM: return m.add(Inst{op=CTZ ty=NUM x=id})
+  return ABSENT
  match op:
   BI_POPCNT: m.lit(popcnt(x))
   BI_CLZ: m.lit(clz(x))
