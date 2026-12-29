@@ -122,13 +122,59 @@ _entry(w *eh_frame.Writer,start,end uint) uses alloc:
  w.restore(FP)
  w.restore(LR)
 
+// A heap helper may install one frame only on its slow path. All three
+// PCs are byte offsets just after the corresponding emitted instruction.
+pkg struct Window: saved,linked,restored,size uint
+// The heap lock, three heap operations and up to three clock functions.
+pkg struct Heap: items elf64.Sym[7],frames Window[7],n uint
+
+// Clock helpers reserve one timespec in their first instruction and release
+// it immediately before ret. The return address stays in x30 throughout.
+pkg Heap.clock(name str,start,end uint) uint:
+ frames[n]=Window{saved=(start+1)*4 restored=(end-1)*4 size=16}
+ add(name,start,end)
+
+pkg Heap.add(name str,start,end uint) uint:
+ items[n]=elf64.Sym{name,start*4,(end-start)*4}
+ n++
+ start
+
+_heap(w *eh_frame.Writer,f Window) uses alloc:
+ if f.saved==0: return
+ // SP stays fixed until the common restore, even after x29 takes over.
+ w.at(f.saved)
+ w.cfa(SP,f.size)
+ if f.linked==0:
+  w.at(f.restored)
+  w.cfa(SP,0)
+  return
+ w.save(FP,f.size)
+ w.save(LR,f.size-8)
+ if f.size==48:
+  w.at(f.saved+4)
+  w.save(19,32);w.save(20,24)
+  w.at(f.saved+8)
+  w.save(21,16);w.save(22,8)
+  w.at(f.restored-8)
+  w.restore(21);w.restore(22)
+  w.at(f.restored-4)
+  w.restore(19);w.restore(20)
+ w.at(f.restored)
+ w.cfa(SP,0)
+ w.restore(FP)
+ w.restore(LR)
+
 pkg collect(g *AGen,syms const *Vec<elf64.Sym>,main,start uint,d *debug_elf.Build) uses alloc mem:
  i=0
+ h=0
  for s in *syms:
   end=s.off+s.size
   d.begin(g.sm,g.fn_end[..],4,elf64.EM_AARCH64,s)
   if s.off==start*4: d.w.root(LR)
   elif s.off==main*4: _entry(&d.w,s.off,end)
+  elif h<g.a.bt.heap.n&&s.off==g.a.bt.heap.items[h].off:
+   _heap(&d.w,g.a.bt.heap.frames[h])
+   h++
   else:
    saved=0
    while i<g.a.fixups.len:

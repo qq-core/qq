@@ -70,6 +70,36 @@ _worker(a *Asm) uint uses alloc:
  a.ldp_off(16,15,SP,32)
  failed
 
+_lr_range(a *Asm,here,start,end uint) uses alloc:
+ a.add_sub_const(4,3,here-start,5,false)
+ a.mov_imm64(5,end-start)
+ a.cmp(4,5)
+ a.csel(9,8,9,CC_LO)
+
+// Outside a helper's linked frame, x29 still belongs to its caller.
+// Only then is the interrupted x30 the missing return PC.
+_leaf_caller(a *Asm) uses alloc:
+ if a.bt.leaves.n==0&&a.bt.heap.n==0: return
+ a.ldr_uoff(6,2,8,424)
+ absent=a.reserve()
+ a.str_uoff(6,17,8,8)
+ a.movz(8,2,0)
+ // Derive PC - start without an ADR displacement limit on large images.
+ here=a.pos()*4
+ a.adr(3,0)
+ a.sub(3,15,3)
+ for i..a.bt.leaves.n:
+  s=a.bt.leaves.items[i]
+  _lr_range(a,here,s.off,s.off+s.size)
+ for i..a.bt.heap.n:
+  s=a.bt.heap.items[i]
+  f=a.bt.heap.frames[i]
+  if f.linked==0: _lr_range(a,here,s.off,s.off+s.size)
+  else:
+   _lr_range(a,here,s.off,f.linked)
+   _lr_range(a,here,f.restored,s.off+s.size)
+ a.patch_cbz_here(absent,6)
+
 _handler(a *Asm,argc_off,fd_off uint) uses alloc:
  // Two iovecs, a frame pair, then {depth, tid, pc[128]}.
  a.sub_imm(SP,SP,1088)
@@ -81,6 +111,7 @@ _handler(a *Asm,argc_off,fd_off uint) uses alloc:
  a.add_imm(17,SP,64)
  a.str_uoff(15,17,8,0)
  a.movz(9,1,0)
+ _leaf_caller(a)
  svc(a,_GETTID)
  a.mov_reg(10,0)
  // On an alternate signal stack, SP cannot bound a main stack frame.

@@ -1,0 +1,65 @@
+/// Stack states shared by the Linux x86-64 unwinder and the CPU sampler.
+import x64_asm.*
+
+// Bytes above interrupted RSP to the return slot. NO means to walk RBP.
+pkg struct Row: pc,skip uint
+pkg struct Heap:
+ items elf64.Sym[7]
+ n,prologue,restored uint
+ rows Vec<Row>
+
+Heap._step(pc,skip uint) uses alloc:
+ if rows.len!=0:
+  last=&rows[rows.len-1]
+  if last.pc==pc {last.skip=skip;return}
+  if last.skip==skip: return
+ rows.push(Row{pc,skip})
+
+Heap._begin(name str,start,end uint) uses alloc:
+ items[n]=elf64.Sym{name,start,end-start}
+ n++
+ _step(start,0)
+
+// Clock functions follow the heap routines in the same ordered row table.
+// The public nanosecond clock has a second epilogue for syscall failures.
+pkg Heap.clock(name str,start,end,saved,restored,early,cold uint) uses alloc:
+ _begin(name,start,end)
+ _step(saved,16)
+ if early!=0:
+  _step(early,0)
+  _step(cold,16)
+ _step(restored,0)
+ _step(end,ast.NO)
+
+Heap._helper(a const *Asm,name str,start,end uint) uses alloc:
+ if start==0: return
+ _begin(name,start,end)
+ depth=0
+ for x in a.ins:
+  pc=x.off as uint
+  if pc<start: continue
+  if pc>=end: break
+  next=pc+x.len
+  if name==elf64.REALLOC:
+   // Only growth and large blocks take the normal RBP prologue.
+   if x.kind==XI_PUSH&&x.r1==RBP {prologue=pc;_step(next,8)}
+   elif x.kind==XI_MOV_RR&&x.r1==RBP&&x.r2==RSP: _step(next,ast.NO)
+   elif x.kind==XI_POP&&x.r1==RBP {restored=next;_step(next,0)}
+  elif x.kind==XI_PUSH {depth+=8;_step(next,depth)}
+  elif x.kind==XI_POP {depth-=8;_step(next,depth)}
+  elif x.kind==XI_ALU_RI&&x.r1==RSP&&x.sz==ALU_ADD:
+   // The failed mmap jumps here with the saved registers still on the stack.
+   _step(pc,x.aux as uint)
+   _step(next,0)
+ _step(end,ast.NO)
+
+// Reuse the assembler's instruction records solely for the heap section.
+// No optimizer runs over these thunks. There may be other code before realloc.
+pkg finish(a *Asm,lock,alloc_pos,free_pos,end,realloc_pos uint) Heap uses alloc:
+ a.in_fn=false
+ h=Heap{}
+ h._helper(a,elf64.HEAP_LOCK,lock,if alloc_pos!=0: alloc_pos else: free_pos)
+ h._helper(a,elf64.ALLOC,alloc_pos,if free_pos!=0: free_pos else: end)
+ h._helper(a,elf64.FREE,free_pos,end)
+ h._helper(a,elf64.REALLOC,realloc_pos,a.pos())
+ h

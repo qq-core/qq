@@ -95,13 +95,50 @@ _build_shstrtab(with_syms bool) Buf:
  if with_syms { s.push(".symtab"); s.push_byte(0); s.push(".strtab"); s.push_byte(0) }
  s
 
+pkg const MOVE="__qq_rt_memmove"
+pkg const ZERO="__qq_rt_memzero"
+pkg const FILL="__qq_rt_memset"
+pkg const EQUAL="__qq_rt_str_eq"
+pkg const ALLOC="__qq_rt_alloc"
+pkg const FREE="__qq_rt_free"
+pkg const REALLOC="__qq_rt_realloc"
+pkg const READ="__qq_rt_read"
+pkg const WRITE="__qq_rt_write"
+pkg const CLOCK_NS="__qq_rt_clock_ns"
+pkg const CLOCK_MS="__qq_rt_clock_ms"
+pkg const DEADLINE="__qq_rt_deadline"
+pkg const HEAP_LOCK="__qq_rt_heap_lock"
+
+pkg runtime(name str) bool:
+ name in MOVE,ZERO,FILL,EQUAL,ALLOC,FREE,REALLOC,HEAP_LOCK,READ,WRITE,CLOCK_NS,CLOCK_MS,DEADLINE
+
+// At most three stackless memory helpers plus read and write.
+// Record the end at emission. A helper can have more code after its first return.
+pkg struct Leaves: items Sym[5],n uint
+
+pkg Leaves.fd(read bool,start,end,scale uint) uint:
+ add(if read: READ else: WRITE,start,end,scale)
+
+pkg Leaves.add(name str,start,end,scale uint) uint:
+ items[n]=Sym{name,start*scale,(end-start)*scale}
+ n++
+ start
+
 /// Collects deterministic function symbols for ELF64 `.symtab` / `.strtab` emission.
-collect_fn_syms(sm const *tys.Sema, sp *pool.Pool, fn_pos, fn_end const *Vec<uint>, scale, init_pos, init_end, main_pos, main_end, start_pos, text_len uint) Vec<Sym> uses alloc:
- out = vec.with_cap<Sym>(sm.fns.len + 4)
+collect_fn_syms(sm const *tys.Sema,sp *pool.Pool,fn_pos,fn_end const *Vec<uint>,scale,init_pos,init_end,
+ main_pos,main_end,start_pos,text_len uint,leaves ?const *Leaves=none,extra ?const []Sym=none,
+ callbacks const []Sym=[]) Vec<Sym> uses alloc:
+ count=if l=leaves: l.n else: 0
+ if syms=extra: count+=syms.len
+ count+=callbacks.len
+ out=vec.with_cap<Sym>(sm.fns.len+4+count)
  use tmp = str.buf_with_cap(64)
  // A method and a module function can share a display name. Reserve
  // generated names first and resolve remaining ties in function order.
- use used=map.str_with_cap(sm.fns.len+3)
+ use used=map.str_with_cap(sm.fns.len+3+count)
+ if l=leaves: for s in l.items[..l.n]: used.set(s.name,0)
+ if syms=extra: for s in syms: used.set(s.name,0)
+ for s in callbacks: used.set(s.name,0)
  if init_end>init_pos: used.set("__qq_init",0)
  if main_end>main_pos: used.set("__qq_entry",0)
  if text_len>start_pos*scale: used.set("_start",0)
@@ -121,9 +158,24 @@ collect_fn_syms(sm const *tys.Sema, sp *pool.Pool, fn_pos, fn_end const *Vec<uin
   name=sp.dup(tmp.as_str())
   used.set(name,0)
   out.push(Sym{name=name off=fn_pos[fid]*scale size=(fn_end[fid]-fn_pos[fid])*scale})
+ generated=out.len
  if init_end > init_pos: out.push(Sym{name="__qq_init" off=init_pos * scale size=(init_end - init_pos) * scale})
  if main_end > main_pos: out.push(Sym{name="__qq_entry" off=main_pos * scale size=(main_end - main_pos) * scale})
  if text_len > start_pos * scale: out.push(Sym{name="_start" off=start_pos * scale size=text_len - start_pos * scale})
+ // Only the generated ranges need merging. Some targets emit helpers
+ // before __qq_entry, others between the wrappers or after _start.
+ first=out.len
+ if l=leaves: out.extend_slice(l.items[..l.n])
+ if syms=extra: out.extend_slice(syms)
+ if callbacks.len!=0:
+  out.extend_slice(callbacks)
+  out.sort_by_key(|s|s.off)
+  return out
+ for i in first..out.len:
+  j=i
+  while j>generated&&out[j].off<out[j-1].off:
+   out.swap(j,j-1)
+   j--
  out
 
 emit_elf64(machine,base_va,page_sz,entry_off uint,text,ro,data str,bss_sz uint,

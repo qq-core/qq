@@ -98,11 +98,11 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  // Public reads use zero on failure. Network deadlines keep a negative result.
  if has_rt(used, RT_CLOCK_NS): rpos[RT_CLOCK_NS] = _emit_clock_ns(a, true)
  if has_rt(used, RT_UNIX_MS):
-  rpos[RT_UNIX_MS] = a.pos()
-  a.sub_imm(SP, SP, 16)
+  p=a.pos();a.sub_imm(SP,SP,16)
   a.movz(1, clock_rt.LINUX_BOOTTIME, 0); a.mul(0, 0, 1); a.mov_sp(1, SP); svc(a, SYS_CLOCK_GETTIME)
   emit_clock_ms_result(a, 0)
   a.add_imm(SP, SP, 16); a.ret()
+  rpos[RT_UNIX_MS]=a.bt.heap.clock(elf64.CLOCK_MS,p,a.pos())
  if has_rt(used, RT_PUTS) || has_rt(used, RT_EPUTS):
   nl = ro.len; ro.push_byte('\n')
   if has_rt(used, RT_PUTS): rpos[RT_PUTS] = _emit_puts(a, nl, 1)
@@ -144,7 +144,7 @@ _emit_sys_leaf(a *Asm, nr uint) uint:
   a.mov_reg(9, 0); lp = a.pos(); a.mov_reg(0, 9); svc(a, nr)
   a.adds_imm(31, 0, 4095); failed = a.reserve(); a.ret(); a.patch_cc_here(failed, CC_HS)
   a.adds_imm(31, 0, 4); a.b_cc(CC_EQ, (lp as int) - (a.pos() as int))
-  a.adds_imm(31, 0, 11); a.movn(9, 0, 0); a.csel(0, 0, 9, CC_EQ); a.ret(); return p
+  a.adds_imm(31,0,11);a.movn(9,0,0);a.csel(0,0,9,CC_EQ);a.ret();return a.bt.leaves.fd(nr==SYS_READ,p,a.pos(),4)
  if nr in SYS_PREAD64,SYS_PWRITE64,SYS_FSYNC,SYS_FDATASYNC,SYS_FTRUNCATE { retry(a, nr) } else: svc(a, nr) // Never retry close.
  norm_err(a); a.ret(); p
 
@@ -217,7 +217,7 @@ _emit_clock_ns(a *Asm, zero_on_error bool) uint:
  done = a.reserve(); a.patch_cbnz_here(fail_at, 0)
  if zero_on_error: a.movz(0, 0, 0) else: a.movn(0, 0, 0)
  a.patch_b_here(done); a.add_imm(SP, SP, 16); a.ret()
- p
+ a.bt.heap.clock(if zero_on_error: elf64.CLOCK_NS else: elf64.DEADLINE,p,a.pos())
 
 _emit_puts(a *Asm, nl, fd uint) uint:
  p = a.pos()
@@ -380,7 +380,7 @@ _emit_memmove(a *Asm) uint:
  jb = _copy_loop(a, true)
  a.patch_cbz_here(j0, 16); a.patch_cc_here(j1, CC_EQ)
  a.patch_cbz_here(jf, 16); a.patch_b_here(jskip); a.patch_cbz_here(jb, 16)
- a.ret(); p
+ a.ret();a.bt.leaves.add(elf64.MOVE,p,a.pos(),4)
 
 _emit_memset(a *Asm) uint:
  p = a.pos()
@@ -392,7 +392,7 @@ _emit_memset(a *Asm) uint:
  a.patch_cc_here(j1, CC_LO); jdone = a.reserve()
  l1 = a.pos(); a.str_uoff(15, 14, 1, 0); a.add_imm(14, 14, 1)
  a.sub_imm(16, 16, 1); a.cbnz(16, (l1 as int) - (a.pos() as int))
- a.patch_cbz_here(jdone, 16); a.ret(); p
+ a.patch_cbz_here(jdone,16);a.ret();a.bt.leaves.add(elf64.FILL,p,a.pos(),4)
 
 _emit_str_eq(a *Asm) uint:
  p = a.pos()
@@ -407,7 +407,7 @@ _emit_str_eq(a *Asm) uint:
  a.patch_cbz_here(j_eq0, 1); a.patch_cbz_here(j_eq1, 1); a.movz(0, 1, 0); a.ret()
  a.patch_cc_here(j_ne0, CC_NE); a.patch_cc_here(j_ne1, CC_NE)
  a.patch_cc_here(j_ne2, CC_NE); a.movz(0, 0, 0); a.ret()
- p
+ a.bt.leaves.add(elf64.EQUAL,p,a.pos(),4)
 
 _patch_branch(a *Asm, idx, target uint, tail bool):
  d = (target as int) - (idx as int)

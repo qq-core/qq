@@ -47,13 +47,13 @@ _timer(a *Asm,on bool) uses alloc:
  a.test_(RAX,RAX)
 
 // The runtime can temporarily use a register for a different purpose.
-// Ask the kernel to copy a complete frame pair on unknown worker stacks.
-_worker(a *Asm) uint uses alloc:
+// Ask the kernel to read only complete return slots and frame pairs on worker stacks.
+_worker(a *Asm,base,width uint) uint uses alloc:
  a.lea(RAX,RSP,32)
- a.mov_ri64(RDX,16)
+ a.mov_ri64(RDX,width)
  a.store(RSP,0,RAX,8)
  a.store(RSP,8,RDX,8)
- a.store(RSP,16,R12,8)
+ a.store(RSP,16,base,8)
  a.store(RSP,24,RDX,8)
  a.mov_rr(RDI,RBX)
  a.mov_rr(RSI,RSP)
@@ -62,13 +62,76 @@ _worker(a *Asm) uint uses alloc:
  a.mov_ri64(R8,1)
  a.mov_ri64(R9,0)
  sys(a,_PROCESS_VM_READV)
- a.cmp_i(RAX,16)
+ a.cmp_i(RAX,width as int)
  failed=a.jcc_rel32(CC_NE)
  a.load(RAX,RSP,32,8)
- a.load(RDX,RSP,40,8)
+ if width==16: a.load(RDX,RSP,40,8)
  failed
 
-_handler(a *Asm,argc_off,fd_off uint) uses alloc:
+// Never skip a missing caller and continue at a higher frame. Keep only
+// the contiguous prefix, even if the next worker read would succeed.
+_read(a *Asm,base,width uint,stop *Vec<uint>) uses alloc:
+ a.cmp(base,R13)
+ stop.push(a.jcc_rel32(CC_B))
+ a.cmp(base,R14)
+ stop.push(a.jcc_rel32(CC_A))
+ a.test_i(base,(width-1) as int)
+ stop.push(a.jcc_rel32(CC_NE))
+ if width==8: a.lea(R13,base,8)
+ a.cmp(RBX,RBP)
+ worker=a.jcc_rel32(CC_NE)
+ a.load(RAX,base,0,8)
+ if width==16: a.load(RDX,base,8,8)
+ got=a.jmp_rel32()
+ a.patch_here(worker)
+ stop.push(_worker(a,base,width))
+ a.patch_here(got)
+ a.test_(RAX,RAX)
+ stop.push(a.jcc_rel32(CC_E))
+
+// In a frameless helper RBP belongs to the caller. R9 selects the return
+// slot using the same stack changes as the unwind table. RAX holds the PC.
+_leaf_caller(a *Asm,leaves const *elf64.Leaves,heap const *x64_heap_frames.Heap,stop *Vec<uint>) uses alloc:
+ if leaves.n==0&&heap.n==0: return
+ use hit=vec.new<uint>()
+ use skip=vec.new<uint>()
+ a.load(RAX,RSP,64,8)
+ again=a.pos()
+ a.mov_rr(R9,R13)
+ for s in leaves.items[..leaves.n]:
+  p=a.lea_rip(R10)
+  _=a.patch_rel32(p,s.off)
+  a.mov_rr(RDX,RAX)
+  a.sub(RDX,R10)
+  a.cmp_i(RDX,s.size as int)
+  hit.push(a.jcc_rel32(CC_B))
+ if heap.n!=0:
+  start=heap.items[0].off
+  rows=heap.rows[..]
+  p=a.lea_rip(R10)
+  _=a.patch_rel32(p,start)
+  a.sub(RAX,R10)
+  a.cmp_i(RAX,(rows[rows.len-1].pc-start) as int)
+  skip.push(a.jcc_rel32(CC_AE))
+  for i in 1..rows.len:
+   r=rows[i-1]
+   a.cmp_i(RAX,(rows[i].pc-start) as int)
+   if r.skip==ast.NO: skip.push(a.jcc_rel32(CC_B))
+   else:
+    a.lea(R9,R13,r.skip as int)
+    hit.push(a.jcc_rel32(CC_B))
+ skip.push(a.jmp_rel32())
+ for p in hit: a.patch_here(p)
+ _read(a,R9,8,stop)
+ a.store_idx(RSP,R15,3,64,RAX,8)
+ a.add_i(R15,1)
+ if heap.n!=0&&heap.items[0].name==elf64.HEAP_LOCK:
+  // The lock may itself return into a frameless alloc or free.
+  a.cmp_i(R15,3)
+  a.jcc_pos(CC_B,again)
+ for p in skip: a.patch_here(p)
+
+_handler(a *Asm,argc_off,fd_off uint,leaves const *elf64.Leaves,heap const *x64_heap_frames.Heap) uses alloc:
  // Two iovecs, a frame pair, then {depth, tid, pc[128]}.
  // Keep the normal return convention visible to the machine code verifier.
  for r in [RBP,RBX,R12,R13,R14,R15]: a.push(r)
@@ -84,7 +147,8 @@ _handler(a *Asm,argc_off,fd_off uint) uses alloc:
  sys(a,_GETPID)
  a.mov_rr(RBX,RAX)
  a.test_i(R14,1)
- alternate=a.jcc_rel32(CC_NE)
+ use stop=vec.new<uint>()
+ stop.push(a.jcc_rel32(CC_NE))
  // The shifted argv is initial SP + 16. Read aligned pairs only between
  // the interrupted SP and the top of the main stack.
  lea_glob(a,R14,argc_off+8)
@@ -94,38 +158,18 @@ _handler(a *Asm,argc_off,fd_off uint) uses alloc:
  main_thread=a.jcc_rel32(CC_E)
  a.lea(R14,R13,(linux_abi.THREAD_MAP-linux_abi.THREAD_GUARD-16) as int)
  a.patch_here(main_thread)
+ _leaf_caller(a,leaves,heap,&stop)
  loop=a.pos()
- a.cmp(R12,R13)
- below=a.jcc_rel32(CC_B)
- a.cmp(R12,R14)
- above=a.jcc_rel32(CC_A)
- a.test_i(R12,15)
- misaligned=a.jcc_rel32(CC_NE)
- a.cmp(RBX,RBP)
- worker=a.jcc_rel32(CC_NE)
- a.load(RAX,R12,0,8)
- a.load(RDX,R12,8,8)
- got=a.jmp_rel32()
- a.patch_here(worker)
- failed=_worker(a)
- a.patch_here(got)
- a.test_(RAX,RAX)
- root=a.jcc_rel32(CC_E)
+ _read(a,R12,16,&stop)
  a.test_(RDX,RDX)
- no_pc=a.jcc_rel32(CC_E)
+ stop.push(a.jcc_rel32(CC_E))
  a.store_idx(RSP,R15,3,64,RDX,8)
  a.add_i(R15,1)
  a.lea(R13,R12,16)
  a.mov_rr(R12,RAX)
  a.cmp_i(R15,128)
  a.jcc_pos(CC_B,loop)
- a.patch_here(alternate)
- a.patch_here(below)
- a.patch_here(above)
- a.patch_here(misaligned)
- a.patch_here(failed)
- a.patch_here(root)
- a.patch_here(no_pc)
+ for p in stop: a.patch_here(p)
  a.store(RSP,48,R15,8)
  a.store(RSP,56,RBP,8)
  a.lea(RSI,RSP,48)
@@ -137,13 +181,13 @@ _handler(a *Asm,argc_off,fd_off uint) uses alloc:
  for r in [R15,R14,R13,R12,RBX,RBP]: a.pop(r)
  a.ret_()
 
-pkg entry(a *Asm,rt *x64_rt_linux.RtOut,main_pos,fd_off,counter_bytes uint) uint uses alloc:
+pkg entry(a *Asm,rt *x64_rt_linux.RtOut,main_pos,fd_off,counter_bytes uint,leaves const *elf64.Leaves) uint uses alloc:
  argc_off=rt.argc_off
  sampling=counter_bytes==0
  restorer=a.pos()
  if sampling: sys(a,15) // rt_sigreturn
  handler=a.pos()
- if sampling: _handler(a,argc_off,fd_off)
+ if sampling: _handler(a,argc_off,fd_off,leaves,&rt.heap)
  start=a.pos()
  // status, trailer marker, rusage, then eight bytes of alignment padding.
  a.sub_i(RSP,168)

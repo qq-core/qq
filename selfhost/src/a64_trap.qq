@@ -15,6 +15,8 @@ struct Check: where Location, kind, left, right uint
 pkg struct Debug:
  active,compact,bare,bounds,symbols bool
  here Location
+ leaves elf64.Leaves
+ heap a64_cfi.Heap
  sites Vec<Location>
  pending Vec<Check>
 
@@ -240,8 +242,11 @@ pkg emit_runtime(g *AGen, fmt uint) uint uses alloc:
 pkg elf(g *AGen,rt *a64_rt.RtOut,main,main_end,start uint,opt trap_table.Options) a64_linux.LinkOut uses alloc mem:
  debug=opt.symbols()
  use sp=pool.pool_new()
+ leaves=g.a.bt.leaves
+ heap=g.a.bt.heap
  use syms=if debug:
-  elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,4,g.init_pos,g.init_end,main,main_end,start,g.a.pos()*4)
+  elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,4,g.init_pos,g.init_end,main,main_end,start,g.a.pos()*4,
+   &leaves,heap.items[..heap.n])
  else: vec.new<elf64.Sym>()
  use d=debug_elf.Build{debug_cwd=opt.debug_cwd}
  if debug&&!g.dyn.active(): a64_cfi.collect(g,&syms,main,start,&d)

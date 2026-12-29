@@ -216,10 +216,16 @@ emit_str_eq_fast(a *Asm, is_win bool) uint uses alloc:
  a.patch_here(jn0); a.patch_here(jn1); a.patch_here(jn2); a.patch_here(jn3); a.patch_here(jn4); a.patch_here(jn5); a.patch_here(jn6); a.patch_here(jn7); a.patch_here(jn8); a.patch_here(jn9)
  a.mov_ri64(RAX, 0); a.ret_(); p
 
-emit_fast_rt(a *Asm, used uint, is_win bool, rpos *Vec<uint>) uses alloc:
- if (used & (1 << RT_MEMMOVE)) != 0: rpos[RT_MEMMOVE] = emit_memmove_fast(a)
- if (used & (1 << RT_MEMZERO)) != 0: rpos[RT_MEMZERO] = emit_memzero_fast(a)
- if (used & (1 << RT_STR_EQ)) != 0: rpos[RT_STR_EQ] = emit_str_eq_fast(a, is_win)
+emit_fast_rt(a *Asm,used uint,is_win bool,rpos *Vec<uint>,leaves ?*elf64.Leaves=none) uses alloc:
+ if (used&(1<<RT_MEMMOVE))!=0:
+  rpos[RT_MEMMOVE]=emit_memmove_fast(a)
+  if l=leaves: _=l.add(elf64.MOVE,rpos[RT_MEMMOVE],a.pos(),1)
+ if (used&(1<<RT_MEMZERO))!=0:
+  rpos[RT_MEMZERO]=emit_memzero_fast(a)
+  if l=leaves: _=l.add(elf64.ZERO,rpos[RT_MEMZERO],a.pos(),1)
+ if (used&(1<<RT_STR_EQ))!=0:
+  rpos[RT_STR_EQ]=emit_str_eq_fast(a,is_win)
+  if l=leaves: _=l.add(elf64.EQUAL,rpos[RT_STR_EQ],a.pos(),1)
 
 // --- 4. 32B/iter SSE2 byte search (uses ONLY RAX, RCX, RDX, XMM0..2; preserves R10=ptr, R11=len) ---
 /// Scans `(R10=ptr, R11=len)` for constant byte `ch` (if `dyn_r == NO`) or runtime byte in `dyn_r`.

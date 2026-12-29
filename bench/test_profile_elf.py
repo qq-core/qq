@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 # The RISC-V frame pointer points above the saved pair. The others point at it.
@@ -106,7 +106,7 @@ def inspect(exe, headers):
 
 
 @contextmanager
-def debugger(exe, runner, trap=None):
+def debugger(exe, runner, trap=None, stdout=RESULT):
     if not runner:
         yield "gdb", [], "run fail" if trap else "run"
         return
@@ -125,7 +125,7 @@ def debugger(exe, runner, trap=None):
                 time.sleep(0.01)
             yield "gdb-multiarch", [f"target remote ./{endpoint.name}"], "continue"
             out, err = process.communicate(timeout=5)
-            expected = (1, "", trap) if trap else (0, RESULT, "")
+            expected = (1, "", trap) if trap else (0, stdout, "")
             assert (process.returncode, out, err) == expected, (process.returncode, out, err)
         finally:
             if process.poll() is None:
@@ -199,9 +199,157 @@ main() uses io:
         assert loc == "tail.qq:4", (opts, loc)
 
 
+def check_heap_caller(qq, root, target, runner, use_gdb):
+    # A small growth copies inside realloc. Its fast path precedes the saved frame.
+    src, exe = root / "grow.qq", root / "grow"
+    src.write_text("""grow(n uint) uses alloc:
+ trust:
+  for i..n:
+   p=alloc(32)
+   p[0]=i as byte
+   p=realloc(p,64)
+   assert(p[0]==i as byte)
+   free(p)
+main() uses alloc: grow(2)
+""")
+    run(qq, "build", "--profile", "-t", target, "--verify-output", "-o", exe, src)
+    rows = [s.split() for s in run("readelf", "-Ws", exe).stdout.splitlines() if " FUNC " in s]
+    syms = {s[-1]: (int(s[1], 16), int(s[2])) for s in rows}
+    x64 = target == "x86_64-linux"
+    callee = "__qq_rt_alloc" if x64 else "__qq_rt_memmove"
+    lo, size = syms["__qq_rt_realloc"]
+    frames = run("readelf", "--debug-dump=frames", exe).stdout
+    check_index(exe, run("readelf", "-WS", exe).stdout, frames)
+    entry, = (s for s in frames.split("\n\n") if f"pc={lo:016x}..{lo+size:016x}" in s)
+    if x64:
+        # The null-pointer tail jump follows the slow return. RBP stays restored.
+        if "cfa-16" not in entry or "r7 (rsp) ofs 8" not in entry or "DW_CFA_restore_state" in entry:
+            raise AssertionError(entry)
+        start, length = syms[callee]
+        alloc, = (s for s in frames.split("\n\n") if f"pc={start:016x}..{start+length:016x}" in s)
+        if "r7 (rsp) ofs 32" not in alloc or "r7 (rsp) ofs 8" not in alloc:
+            raise AssertionError(alloc)
+    else:
+        if "cfa-48" not in entry or "cfa-40" not in entry:
+            raise AssertionError(entry)
+    if not use_gdb:
+        if runner is not None:
+            run(*runner, exe)
+        return
+    with debugger(exe, runner, stdout="") as (gdb, setup, begin):
+        fp = FRAMES[target][0]
+        commands = [*setup, f"tbreak *{lo:#x}", begin, f"tbreak *{syms[callee][0]:#x}", "continue", "bt 4",
+                    f'printf "saved=%lx\\n", ((unsigned long *)${fp})[1]', "continue"]
+        result = run(gdb, "-nx", "-batch", "-iex", "set auto-load off", exe,
+                     *(item for command in commands for item in ("-ex", command)), cwd=root)
+    trace = re.findall(r"(?m)^#\d+\s+.*$", result.stdout)
+    order = (callee, "__qq_rt_realloc", "grow", "main")
+    if len(trace) != 4 or any(name not in frame for name, frame in zip(order, trace)):
+        raise AssertionError(result)
+    pc = int(re.search(r"saved=([\da-f]+)", result.stdout)[1], 16)
+    start, length = syms["grow"]
+    if not start < pc <= start + length:
+        raise AssertionError(result)
+
+
+def check_worker_heap_rows(qq, root, runner):
+    src, exe, receipt = (root / f"worker_heap{suffix}" for suffix in (".qq", "", ".json"))
+    src.write_text("""import std/sync
+worker(n uint) uses alloc:
+ trust:
+  p=alloc(n)
+  p[0]=31
+  assert(p[0]==31)
+  free(p)
+
+main() int uses sync alloc mem io:
+ t=sync.spawn(worker,args_len()+64) !_: return 1
+ if t.join()!=0: return 2
+ 0
+""")
+    target = "x86_64-linux"
+    run(qq, "build", "--profile", "-g", "-t", target, "--verify-output", "--receipt", receipt, "-o", exe, src)
+    verified_artifact(receipt.read_bytes(), exe, target, True)
+    if runner is not None:
+        run(*runner, exe)
+    table = run("readelf", "--debug-dump=frames-interp", exe).stdout
+    symbols = run("readelf", "-Ws", exe).stdout
+    for name in ("__qq_rt_alloc", "__qq_rt_free"):
+        symbol, = (line.split() for line in symbols.splitlines() if line.endswith(f" {name}"))
+        lo, size = int(symbol[1], 16), int(symbol[2])
+        frame, = (part for part in table.split("\n\n") if f"pc={lo:016x}..{lo+size:016x}" in part)
+        rows = [(int(pc, 16), cfa, ra) for pc, cfa, ra in re.findall(r"(?m)^(\w{16})\s+(rsp\+\d+)\s+(\S+)", frame)]
+        disasm = run("objdump", "-d", "-M", "intel", "--no-show-raw-insn", f"--disassemble={name}", exe).stdout
+        code = [(int(pc, 16), op, arg) for pc, op, arg in re.findall(r"(?m)^\s+([0-9a-f]+):\s+(\S+) *([^\n]*)", disasm)]
+        lock, = (i for i, (_, op, arg) in enumerate(code) if op == "call" and "__qq_rt_heap_lock" in arg)
+        required = [(code[lock + 1][0], "rsp+32")]
+        if name == "__qq_rt_alloc":
+            # The failed mapping jumps around the normal pops with four saved registers.
+            cleanup, = (i for i, (_, op, arg) in enumerate(code) if op == "add" and arg == "rsp,0x20")
+            required.extend(((code[cleanup][0], "rsp+40"), (code[cleanup + 1][0], "rsp+8")))
+        for pc, expected in required:
+            _, cfa, ra = max(row for row in rows if row[0] <= pc)
+            if (cfa, ra) != (expected, "c-8"):
+                raise AssertionError((name, hex(pc), expected, cfa, ra))
+
+
+def check_clock_frames(exe, rows, target):
+    frames = run("readelf", "--debug-dump=frames-interp", exe).stdout
+    for name in ("__qq_rt_clock_ms", "__qq_rt_clock_ns"):
+        row, = (r for r in rows if r[-1] == name)
+        lo, size = int(row[1], 16), int(row[2])
+        part, = (p for p in frames.split("\n\n") if f"pc={lo:016x}..{lo+size:016x}" in p)
+        states = [s.split() for s in part.splitlines() if re.match(r"^[0-9a-f]{16}\s", s)]
+        # The x86-64 nanosecond clock restores SP on both sides of its error branch.
+        if target == "x86_64-linux":
+            expected = ["rsp+8", "rsp+24", "rsp+8"]
+            if name == "__qq_rt_clock_ns":
+                expected.extend(["rsp+24", "rsp+8"])
+            if any(s[-1] != "c-8" for s in states):
+                raise AssertionError(part)
+        else:
+            expected = ["sp+0", "sp+16", "sp+0"]
+            if any(s[-1] != "s" for s in states):
+                raise AssertionError(part)
+        if [s[1] for s in states] != expected:
+            raise AssertionError(part)
+
+
+def check_fd_leaves(qq, root, target, runner):
+    src, exe = root / "relay.qq", root / "relay"
+    src.write_text("""import std/io
+import std/time
+main() int uses io:
+ if clock_ns()==0: return 3
+ _=time.unix_ms() !_: return 4
+ b byte[8]
+ n=io.read_stdin_bytes(b[..]) !_: return 1
+ io.write_stdout(b[..n] as str) !_: return 2
+ 0
+""")
+    run(qq, "build", "--profile", "-t", target, "--verify-output", "-o", exe, src)
+    rows = [s.split() for s in run("readelf", "-Ws", exe).stdout.splitlines() if " FUNC " in s]
+    frames = run("readelf", "--debug-dump=frames", exe).stdout
+    check_clock_frames(exe, rows, target)
+    for name in ("__qq_rt_read", "__qq_rt_write"):
+        row, = (r for r in rows if r[-1] == name)
+        lo, size = int(row[1], 16), int(row[2])
+        if size <= 0 or f"pc={lo:016x}..{lo+size:016x}" not in frames:
+            raise AssertionError((name, frames))
+    if runner is not None:
+        result = subprocess.run([*runner, exe], input=b"relay", capture_output=True, timeout=10)
+        if (result.returncode, result.stdout, result.stderr) != (0, b"relay", b""):
+            raise AssertionError(result)
+
+
 def check(qq, src, target, remote):
     runner = direct_runner(target, ROOT)
     use_gdb = shutil.which("gdb") if runner == () else remote and runner and "qemu" in runner[0]
+    if target in ("x86_64-linux", "aarch64-linux"):
+        check_heap_caller(qq, src.parent, target, runner, use_gdb)
+        check_fd_leaves(qq, src.parent, target, runner)
+    if target == "x86_64-linux" and shutil.which("objdump"):
+        check_worker_heap_rows(qq, src.parent, runner)
     for mode, opts, trap in (
         ("plain", ["--release"], COMPACT),
         ("profile", ["--profile"], COMPACT),

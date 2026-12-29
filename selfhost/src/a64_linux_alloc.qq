@@ -51,7 +51,7 @@ emit_lock_slow(a *Asm) uint uses alloc:
  _futex_sys(a, 10, _FUTEX_WAIT_PRIV, 2)
  a.b((xchg as int) - (a.pos() as int))
  a.patch_cbz_here(j_ok, 12); a.ret()
- p
+ a.bt.heap.add(elf64.HEAP_LOCK,p,a.pos())
 
 // X13 addresses the worker's slot. X14 is the current stack pointer.
 _cache_addr(a *Asm, mt_off uint) uses alloc:
@@ -101,6 +101,22 @@ _cache(a *Asm, heap_off uint, take bool) uses alloc:
   a.patch_cbnz_here(overflow, 11); a.patch_cc_here(full, CC_HS)
  a.patch_cc_here(miss, CC_HI)
 
+// Both slow paths save FP and LR. Only symbolized code installs the
+// frame link, so a sample inside the nested call retains the caller.
+_enter(a *Asm,wide bool) uses alloc:
+ size=if wide: 48 else: 16
+ a.stp_pre(FP,LR,SP,-(size as int))
+ saved=a.pos()*4
+ if wide {a.stp_off(19,20,SP,16);a.stp_off(21,22,SP,32)}
+ if a.bt.symbols:
+  a.mov_sp(FP,SP)
+  a.bt.heap.frames[a.bt.heap.n]=a64_cfi.Window{=saved linked=a.pos()*4 =size}
+
+_leave(a *Asm,wide bool) uses alloc:
+ if wide {a.ldp_off(21,22,SP,32);a.ldp_off(19,20,SP,16)}
+ a.ldp_post(FP,LR,SP,if wide: 48 else: 16)
+ if a.bt.symbols: a.bt.heap.frames[a.bt.heap.n].restored=a.pos()*4
+
 // X10 is the bin and X11 is the multithread flag. X9 carries the class or pointer.
 _bin(a *Asm,heap_off,lock_slow uint,take bool,threading Threading) uses alloc:
  if threading==.workers: _cache(a,heap_off,take)
@@ -116,7 +132,7 @@ _bin(a *Asm,heap_off,lock_slow uint,take bool,threading Threading) uses alloc:
  _stlxr32(a, 13, 14, 10); a.cbnz(13, (cas_lp as int) - (a.pos() as int))
  fast = a.reserve()
  a.patch_cbnz_here(slow, 12)
- a.stp_pre(FP, LR, SP, -16); a.bl_pos(lock_slow); a.ldp_post(FP, LR, SP, 16)
+ _enter(a,false);a.bl_pos(lock_slow);_leave(a,false)
  if single!=ast.NO: a.patch_cbz_here(single,11)
  a.patch_b_here(fast)
 
@@ -205,7 +221,7 @@ emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading) uint use
  a.str_uoff(9, 0, 8, 0); a.add_imm(0, 0, 16); a.ret()
  a.patch_cc_here(j_hi, CC_MI); a.patch_cc_here(j_oom0, CC_HS); a.patch_cc_here(j_oom1, CC_HS)
  a.movz(0, _TRAP_OOM, 0); a.b((trap_pos as int) - (a.pos() as int))
- p
+ a.bt.heap.add(elf64.ALLOC,p,a.pos())
 
 /// Keep retained slabs hot and return other blocks to their own slab.
 /// Hold the class lock through reclamation and list updates.
@@ -233,7 +249,7 @@ emit_free(a *Asm,heap_off,lock_slow uint,threading Threading) uint uses alloc:
  _unlink(a, unlock); a.b((unlock as int) - (a.pos() as int))
  a.patch_cc_here(j_large, CC_HS)
  a.sub_imm(0, 0, 16); a.mov_reg(1, 12); svc(a, SYS_MUNMAP); a.ret()
- p
+ a.bt.heap.add(elf64.FREE,p,a.pos())
 
 /// `realloc(X0=ptr, X1=size) -> X0`: leaf in-place fast path for small fits, slab grow/shrink, `mremap` for large.
 emit_realloc(a *Asm, alloc_pos, free_pos, mm_pos, trap_pos uint) uint uses alloc:
@@ -246,7 +262,7 @@ emit_realloc(a *Asm, alloc_pos, free_pos, mm_pos, trap_pos uint) uint uses alloc
  a.ret()
  // Non-leaf path: small grow or large realloc
  a.patch_cc_here(j_grow, CC_HI); a.patch_cc_here(j_large, CC_HS)
- a.stp_pre(FP, LR, SP, -48); a.stp_off(19, 20, SP, 16); a.stp_off(21, 22, SP, 32)
+ _enter(a,true)
  a.mov_reg(19, 0); a.mov_reg(20, 1); a.mov_reg(21, 9)
  a.cmp_imm(21, CLASSES); j_do_large = a.reserve()
  // Small -> larger (small or large): alloc, copy `16 << old_cls`, free old
@@ -280,9 +296,9 @@ emit_realloc(a *Asm, alloc_pos, free_pos, mm_pos, trap_pos uint) uint uses alloc
  a.patch_cc_here(j_same, CC_EQ); a.patch_cc_here(j_shrink, CC_LO)
  a.mov_reg(0, 19)
  a.patch_b_here(j_done0); a.patch_b_here(j_done1); a.patch_b_here(j_done2); a.patch_b_here(j_done3)
- a.ldp_off(21, 22, SP, 32); a.ldp_off(19, 20, SP, 16); a.ldp_post(FP, LR, SP, 48); a.ret()
+ _leave(a,true);a.ret()
  a.patch_cbz_here(j_null, 0)
  a.mov_reg(0, 1); a.b((alloc_pos as int) - (a.pos() as int))
  a.patch_cc_here(j_hi, CC_MI)
  a.movz(0, _TRAP_OOM, 0); a.b((trap_pos as int) - (a.pos() as int))
- p
+ a.bt.heap.add(elf64.REALLOC,p,a.pos())

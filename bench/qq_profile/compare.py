@@ -9,6 +9,12 @@ else:
     import report
 
 
+# The ELF writer reserves these names for exact runtime ranges without source rows.
+_RUNTIME = {"__qq_rt_memmove", "__qq_rt_memzero", "__qq_rt_memset", "__qq_rt_str_eq",
+            "__qq_rt_clock_ns", "__qq_rt_clock_ms", "__qq_rt_deadline",
+            "__qq_rt_read", "__qq_rt_write", "__qq_rt_alloc", "__qq_rt_free", "__qq_rt_realloc", "__qq_rt_heap_lock"}
+
+
 def _delta(before, after):
     return dict(before=before, after=after, delta=after-before)
 
@@ -45,6 +51,9 @@ def _identities(profile, duplicates, same_binary, focus, local):
             line = frame.get("line", 0) if (file, name) in duplicates else 0
             col = frame.get("column", 0) if line else 0
             keys[key] = file, name, line, col, ""
+        elif (elf and frame.get("image_start") and not frame.get("alias_count") and
+              name == frame.get("symbol") and name in _RUNTIME):
+            keys[key] = "", name, 0, 0, frame.get("image", "")
         elif not same_binary and (key.startswith("qqf_") or "image_start" in frame or "alias_count" in frame):
             keys[key] = "", "[unresolved or shared]", 0, 0, ""
         else:

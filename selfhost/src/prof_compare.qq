@@ -73,6 +73,9 @@ _key(f Frame,dup const *map.StrMap,same,elf bool,b *Buf) _Key uses alloc:
   k=_Key{file=f.file =name}
   if dup.has(b.as_str()) {k.line=f.line;k.column=f.column}
   return k
+ // The ELF writer reserves these names for exact runtime ranges without source rows.
+ if elf&&f.start!=0&&f.alias_count==0&&f.name==f.symbol&&elf64.runtime(f.name):
+  return _Key{name=f.name image=f.image}
  // An offset or a compiler-generated number identifies only one artifact.
  if !same&&(str.starts_with(f.id,"qqf_")||f.start!=0||f.alias_count!=0):
   return _Key{name="[unresolved or shared]"}

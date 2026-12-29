@@ -116,10 +116,10 @@ pkg resolve(g *XGen) bool uses alloc:
   if !g.a.patch_rel32(fx.off,entries[fx.a]): return false
  !g.a.overflow
 
-pkg add_symbols(g const *XGen,sp *pool.Pool,syms *Vec<elf64.Sym>) uses alloc mem:
- if g.sm.externs.len==0: return
- prior=syms.len
- for fx in g.a.fixes:
-  if fx.kind==FX_CALLBACK_RANGE:
-   syms.push(elf64.Sym{name=pool.join_u(sp,"__qq_callback$",fx.off) off=fx.off size=fx.a})
- if syms.len!=prior: syms.sort_by_key(|s|s.off)
+pkg symbols(g const *XGen,sp *pool.Pool) Vec<elf64.Sym> uses alloc mem:
+ out=vec.new<elf64.Sym>()
+ if g.sm.externs.len!=0:
+  for fx in g.a.fixes:
+   if fx.kind==FX_CALLBACK_RANGE:
+    out.push(elf64.Sym{name=pool.join_u(sp,"__qq_callback$",fx.off) off=fx.off size=fx.a})
+ out

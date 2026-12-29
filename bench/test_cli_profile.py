@@ -120,6 +120,17 @@ def check(compiler, root):
     assert generic["self"]["delta_pp"] == 0 and generic["name"] == "vec.Vec$u64.push"
     first, second = elf_capture("qqf_work", "a"), elf_capture("qqf_work", "b")
     assert diff(first, second)["hotspots"][0]["name"] == "qqf_work"
+    # Only reserved helpers can match across builds without a source row.
+    for label in ["__qq_rt_memmove", "__qq_rt_realloc", "__qq_rt_read", "__qq_rt_write",
+                  "__qq_rt_clock_ns", "__qq_rt_clock_ms", "__qq_rt_deadline", "__qq_rt_other"]:
+        expected = "[unresolved or shared]" if label == "__qq_rt_other" else label
+        first, second = elf_capture(label, "a"), elf_capture(label, "b")
+        for r in (first, second):
+            frame, = r["frames"].values()
+            del frame["file"], frame["line"]
+        changes = diff(first, second)
+        if changes != compare.compare(first, second, 5) or changes["hotspots"][0]["name"] != expected:
+            raise AssertionError((label, expected, changes))
     inclusive = events_capture(False)
     text = run("--report", write("events.json", inclusive)).stdout
     assert b"inclusive bytes" in text and b"2   0   0   0   16" in text, text
@@ -209,6 +220,44 @@ def check(compiler, root):
     changes = result("--compare", "before", "after", "--focus", "work.drive")
     assert changes["allocations"]["requested_bytes"]["delta"] == 16
     assert changes["hotspots"][0]["requested_bytes"]["delta"] == 16 and changes["samples"] is None
+
+    # The helper has no frame pointer or source row. Its caller must remain visible.
+    # A user declaration with the same spelling still needs its own symbol and line.
+    buffers = """copy(n uint) uint:
+ src byte[32768]
+ dst byte[32768]
+ total=0
+ for i..n:
+  src[0]=i as byte
+  dst=src
+  total+=dst[0] as uint
+ total
+
+__qq_rt_memmove(n uint) uint:
+ total=0
+ for _..4: total+=copy(n)
+ total
+
+main() uses io: print_u(__qq_rt_memmove(8192))
+"""
+    result("--save", "buffers.json", write("buffers.qq", buffers))
+    data = json.loads((root / "buffers.json").read_bytes())
+    picked = 0
+    for index, (path, weight) in enumerate(data["stacks"]):
+        frames = [data["frames"][k] for k in path]
+        leaf = frames[-1]
+        if leaf["name"] != "__qq_rt_memmove":
+            continue
+        if "file" in leaf or frames[-2]["name"] != "copy":
+            raise AssertionError(frames)
+        if not frames[-3]["name"].startswith("__qq_rt_memmove$") or frames[-3]["file"] != "buffers.qq":
+            raise AssertionError(frames)
+        if sum(n for i, _, n in data["leaf_sites"] if i == index) != weight:
+            raise AssertionError((index, weight, data["leaf_sites"]))
+        picked += weight
+    focused = result("--report", "buffers.json", "--focus", "copy")["matched_samples"]
+    if not 0 < picked <= focused:
+        raise AssertionError((picked, focused))
 
     # Either helper can disappear into drive. Every request still belongs to one emitted caller.
     inline = """reserve(n uint) uses alloc: trust { free(alloc(n)) }

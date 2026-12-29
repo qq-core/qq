@@ -81,13 +81,30 @@ _return(w *eh_frame.Writer,code str,f const *Frame,pc,end uint) uses alloc:
  w.restore(6)
  if pc+1<end {w.at(pc+1);w.resume()}
 
-pkg collect(g *x64_gen.XGen,syms const *Vec<elf64.Sym>,start uint,d *debug_elf.Build) uses alloc mem:
+_heap(w *eh_frame.Writer,code str,h const *x64_heap_frames.Heap,s elf64.Sym) uses alloc:
+ end=s.off+s.size
+ if s.name==elf64.REALLOC:
+  f=_prologue(w,code,h.prologue,end)
+  // After this return, the null pointer path tail-calls alloc without a frame.
+  _return(w,code,&f,h.restored,h.restored+1)
+ else:
+  for r in h.rows:
+   if r.pc>s.off&&r.pc<end&&r.skip!=ast.NO:
+    w.at(r.pc)
+    w.cfa(7,8+r.skip)
+
+pkg collect(g *x64_gen.XGen,syms const *Vec<elf64.Sym>,start uint,d *debug_elf.Build,
+ heap const *x64_heap_frames.Heap) uses alloc mem:
  i=0
+ h=0
  code=g.a.code.as_str()
  for s in *syms:
   end=s.off+s.size
   d.begin(g.sm,g.fn_end[..],1,elf64.EM_X86_64,s)
   if s.off==start: d.w.root(16)
+  elif h<heap.n&&s.off==heap.items[h].off:
+   _heap(&d.w,code,heap,s)
+   h++
   else:
    f=_prologue(&d.w,code,s.off,end)
    while i<g.a.fixes.len:

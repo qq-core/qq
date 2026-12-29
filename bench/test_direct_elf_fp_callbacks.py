@@ -114,12 +114,61 @@ main() int uses io mem:
  0
 '''
 
+HOSTED_PROFILE = r'''
+extern qq_float_identity(cb fn(f32,i8) f32) fn(f32,i8) f32 uses mem
+
+small(x f32,y i8) f32: x+(y as f32)
+
+main() int uses alloc mem:
+ cb=qq_float_identity(small)
+ if cb(4.5,-6)!=-1.5: return 51
+ trust:
+  p=alloc(32)
+  p[0]=9
+  q=realloc(p,96)
+  value=q[0]
+  free(q)
+  if value!=9: return 52
+ 0
+'''
+
 
 def run(command, settings, status=0):
     result = subprocess.run(command, env=settings, capture_output=True, timeout=45)
     if result.returncode != status:
         raise ValueError((command, result.returncode, result.stdout, result.stderr))
     return result
+
+
+def check_profile_ranges(qq, work, build, runtime):
+    src, image, receipt = (work / f"hosted_profile{suffix}" for suffix in (".qq", "", ".json"))
+    src.write_text(HOSTED_PROFILE, encoding="utf-8")
+    run([qq, "build", "-t", TARGET, "--profile", "--verify-output", "--receipt", receipt,
+         "-l", LIB, "-o", image, src], build)
+    verified_artifact(receipt.read_bytes(), image, TARGET, True)
+    expected = {b"__qq_rt_" + name for name in (b"heap_lock", b"alloc", b"free", b"realloc")}
+    names, callbacks, ranges = set(), set(), []
+    for line in run(["readelf", "--wide", "--symbols", image], None).stdout.splitlines():
+        fields = line.split()
+        if len(fields) != 8 or fields[3] != b"FUNC":
+            continue
+        _, value, size, _, _, _, _, name = fields
+        if name.startswith(b"__qq_callback$"):
+            callbacks.add(name)
+        elif name not in expected:
+            continue
+        if name in names or int(size) <= 0:
+            raise ValueError(f"Invalid profiled function range: {line!r}")
+        names.add(name)
+        start = int(value, 16)
+        ranges.append((start, start + int(size)))
+    if len(callbacks) != 1 or names - callbacks != expected:
+        raise ValueError(f"Missing profiled function symbols: {names!r}")
+    ordered = sorted(ranges)
+    if any(hi > next_lo for (_, hi), (next_lo, _) in zip(ordered, ordered[1:])):
+        raise ValueError(f"Overlapping profiled function ranges: {ordered!r}")
+    run([image], runtime)
+    print(f"PASS {TARGET} hosted profile callback and allocator ranges")
 
 
 def exercise(qq, work, cc):
@@ -132,6 +181,7 @@ def exercise(qq, work, cc):
     build = {"PATH": str(empty), "QQ_STD": str(ROOT / "std"), "QQ_NO_CACHE": "1",
              "QQ_HOME": str(work / "home"), "TMPDIR": str(work), "LC_ALL": "C"}
     runtime = {"LD_LIBRARY_PATH": str(work), "LC_ALL": "C"}
+    check_profile_ranges(qq, work, build, runtime)
     identity = "extern qq_float_identity(cb fn(f32,i8) f32) fn(f32,i8) f32 uses mem\n"
     static_trace = TRACE.format(setup="cb=divide")
     unused_trace = identity + static_trace
