@@ -1,0 +1,67 @@
+import ast;import lex;import prs;import chk;import x64_asm.*;import mir_bridge_cfg
+
+test "continuing calls preserve loop exits and obey the original relocation budget":
+ src=r"struct Cell: bits uint
+Cell.touch(x uint): bits=bits*31+x
+Cell.stop(x uint) bool: bits&7==x
+walk(p *Cell,n uint):
+ for i..n:
+  if i&1==0: continue
+  if p.stop(i): return
+  p.touch(i)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="walk.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==3)
+ use a=asm_new()
+ for _..6: a.u8(0x90)
+ first=a.call_rel32()
+ second=a.call_rel32()
+ for _..128: a.u8(0x90)
+ base=17
+ use elid=vec.new<bool>()
+ f=[Fix{kind=FX_FN off=base+first a=1},Fix{kind=FX_FN off=base+second a=0}]
+ use body=mir_bridge_cfg.select(&sm,2,a.code.as_str(),base,0,f[..],false,[],&elid) else {assert(false);return}
+ assert(body.fixes.len==2&&body.fixes[0].kind==FX_FN&&body.fixes[1].kind==FX_FN)
+ assert(body.fixes[0].a+body.fixes[1].a==1)
+ assert(mir_bridge_cfg.select(&sm,2,a.code.as_str()[..body.code.len-1],base,0,f[..],false,[],&elid)==none)
+ assert(mir_bridge_cfg.select(&sm,2,a.code.as_str(),base,0,f[..1],false,[],&elid)==none)
+ f[0].a=0
+ assert(mir_bridge_cfg.select(&sm,2,a.code.as_str(),base,0,f[..],false,[],&elid)==none)
+ f[0].a=1
+ a.code[first-1]=0xe9
+ assert(mir_bridge_cfg.select(&sm,2,a.code.as_str(),base,0,f[..],false,[],&elid)==none)
+
+test "continuing calls pair fixups with the emitted branch order":
+ src=r"struct Cell: bits uint
+Cell.red(x uint) uint:
+ bits+=x
+ bits
+Cell.blue(x uint) uint:
+ bits^=x
+ bits
+choose(p *Cell,n uint) uint:
+ x=if n&1==0: p.red(n) else: p.blue(n)
+ x+7
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="order.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==3)
+ use a=asm_new()
+ red=a.call_rel32();blue=a.call_rel32()
+ for _..128: a.u8(0x90)
+ use elid=vec.new<bool>()
+ fixes=[Fix{kind=FX_FN off=red a=0},Fix{kind=FX_FN off=blue a=1}]
+ use body=mir_bridge_cfg.select(&sm,2,a.code.as_str(),0,0,fixes[..],false,[],&elid) else {assert(false);return}
+ assert(body.fixes.len==2&&body.fixes[0].a==1&&body.fixes[1].a==0)
+ first=body.fixes[0].off;second=body.fixes[1].off
+ assert(first>0&&first<second&&second+4<=body.code.len)
+ assert(body.code[first-1]==0xe8&&body.code[second-1]==0xe8)
+ fixes[0].a=1;fixes[1].a=0
+ assert(mir_bridge_cfg.select(&sm,2,a.code.as_str(),0,0,fixes[..],false,[],&elid)==none)

@@ -33,6 +33,8 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
   if b=mir_bridge.select(g.sm,i,text,fixes,g.compact,
    g.mir_sites[first..site],starts[i],&g.elid): bodies.push(b)
   elif t=mir_x64_transfer.select(g.sm,i,text.len,fixes): bodies.push(t)
+  elif b=mir_bridge_cfg.select(g.sm,i,text,start,starts[i],fixes,g.compact,g.mir_sites[first..site],&g.elid):
+   if mir_bridge.scalar(text,b.code.as_str()): bodies.push(b)
  if bodies.len==0: return false
 
  use a=Asm{code=str.buf_with_cap(g.a.pos()) fixes=vec.with_cap<Fix>(g.a.fixes.len)}

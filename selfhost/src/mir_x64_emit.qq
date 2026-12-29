@@ -12,7 +12,7 @@ struct Cpu:
  inputs Vec<mir_entry.Argument>
  home uint[REGS]
  stack uint
- failed,option,unpack_text bool
+ failed,option,calls,rdx_arg,unpack_text bool
 
 Cpu.close() uses alloc {inputs.close();core.close()}
 Cpu.reg(i uint) uint: home[i]
@@ -34,14 +34,18 @@ Cpu.imm_ok(op,n uint,branch bool) bool: core.imm_ok(op,n,branch)
 Cpu.imm(op,dst,x,n uint) uint uses alloc: core.imm(op,dst,x,n)
 Cpu.unless_imm(op,x,n uint) uint uses alloc: core.unless_imm(op,x,n)
 Cpu.fuse(dst,x,y,add uint,k ?uint,sub bool) bool uses alloc: core.fuse(dst,x,y,add,k,sub)
-Cpu.binary_op(op,dst,x,y uint) uint uses alloc: core.binary_op(op,dst,x,y)
+Cpu.binary_op(op,dst,x,y uint) uint uses alloc:
+ if rdx_arg&&(op in ast.BO_DIV,ast.BO_REM): return ABSENT
+ core.binary_op(op,dst,x,y)
 
 // Scalar and byte view arguments are immutable for the whole leaf.
 Cpu.view(x uint): core.descriptor=x
 Cpu.length(dst uint) uses alloc:
  core.length(dst)
  if unpack_text: core.a.load(core.descriptor,core.descriptor,0,8)
-Cpu.outside(y uint) uint uses alloc: core.outside(y)
+Cpu.outside(y uint) uint uses alloc:
+ if rdx_arg: failed=true
+ core.outside(y)
 Cpu.index_byte(dst,y uint) uses alloc:
  if unpack_text: core.a.load_idx(dst,core.descriptor,y,0,0,1)
  else: core.index_byte(dst,y)
@@ -55,7 +59,7 @@ pkg Cpu.text_loop(m const *Mir,p *mir_alloc.Plan) bool uses alloc:
 // preserves the replayed moves and needs no argument shuffles on stack.
 pkg Cpu.bind(p const *mir_alloc.Plan) bool:
  if inputs.len>MAX_LOCALS||inputs.len>p.steps.len||p.regs>REGS: return false
- home=[RDI,RSI,R10,R11,R8,R9,RBX,R12,R13,R14,R15]
+ _homes()
  // The hidden result pointer occupies the first integer argument
  // register and stays live through the shared epilogue.
  if option:
@@ -79,7 +83,27 @@ pkg Cpu.bind(p const *mir_alloc.Plan) bool:
    if home[j]==r {home[j]=home[loc];home[loc]=r;break}
  true
 
+Cpu._homes(): home=[RDI,RSI,R10,R11,R8,R9,RBX,R12,R13,R14,R15]
+
+Cpu.call_regs() (uint,uint): (_VOLATILE,REGS-_VOLATILE)
+
+Cpu.invoke(v Inst,dst uint) bool uses alloc:
+ if !calls||v.y>_VOLATILE||dst>=_VOLATILE: return false
+ // RDX and RCX are scratch homes until operands enter the call.
+ if v.y>2&&!rdx_arg: core.copy(RDX,reg(2))
+ if v.y>3: core.copy(RCX,reg(3))
+ pos=core.a.call_rel32()
+ core.a.mark_call(v.y,false)
+ core.a.add_fix(FX_FN,pos,v.x)
+ if v.ty!=UNIT: core.copy(reg(dst),RAX)
+ true
+
 Cpu.start(regs,slots,count uint) bool uses alloc:
+ if calls:
+  if regs<_VOLATILE||count>_VOLATILE: return false
+  _homes()
+  if rdx_arg: home[2]=RDX
+  for i..count: inputs.push(mir_entry.Argument{slot=i off=ast.NO})
  if regs>REGS||slots>480||count!=inputs.len: return false
  core.a.begin_fl()
  core.frame=slots*8
@@ -87,6 +111,8 @@ Cpu.start(regs,slots,count uint) bool uses alloc:
  for i..regs:
   r=reg(i)
   if _callee(r) {core.a.push(r);stack+=8}
+ // Align the call boundary after accounting for the return address.
+ if calls&&stack%16!=0 {core.frame+=8;stack+=8}
  if core.frame!=0: core.a.sub_i(RSP,core.frame as int)
  true
 
@@ -125,8 +151,9 @@ Cpu.finish(regs uint) bool uses alloc:
 
 // Mark external trap branches before shortening local branches.
 pkg relocate(a *Asm,traps const []mir_native.Patch,m const *Mir,old const []Fix,compact bool,
- sites const []mir_bridge_traps.Site,first uint,elid const *Vec<bool>) bool uses alloc:
- if traps.len==0 {x64_icf.opt_fn(a,0);return !a.overflow&&a.fixes.len==0}
+ sites const []mir_bridge_traps.Site,first uint,elid const *Vec<bool>,calls uint=0) bool uses alloc:
+ if a.fixes.len!=calls: return false
+ if traps.len==0 {x64_icf.opt_fn(a,0);return !a.overflow&&a.fixes.len==calls}
  use checks=mir_bridge_traps.inspect(old,compact,sites,first,m)
  i=0
  for t in traps:
@@ -141,8 +168,9 @@ pkg relocate(a *Asm,traps const []mir_native.Patch,m const *Mir,old const []Fix,
   a.ins[i].kind=XI_JTRAP
   a.add_fix(FX_TRAP,t.off,key)
   i++
+ // Shortening keeps the call prefix and the appended trap fixups in order.
  x64_icf.opt_fn(a,0)
- !a.overflow&&mir_bridge_traps.contains(&checks,a.fixes[..])
+ !a.overflow&&a.fixes.len>=calls&&mir_bridge_traps.contains(&checks,a.fixes[calls..])
 
 // Ordered accesses use the same deferred spill as ordinary scalar steps.
 struct Words{}

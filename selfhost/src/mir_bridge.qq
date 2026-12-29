@@ -36,7 +36,7 @@ _back_jumps_fit(body str,budget uint) bool:
 // Keep a direct SIMD reduction or reciprocal multiply. When the direct
 // body has a conditional latch, cap unconditional back edges at its count.
 // A second loop may already have an unconditional back edge.
-_scalar(body,replacement str) bool:
+pkg scalar(body,replacement str) bool:
  off=0
  conditional=false
  jumps=0
@@ -78,5 +78,5 @@ pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool,
  if compact&&calls&&traps.len!=0: return none
  a=&fnc.cpu.core.a
  if !mir_x64_emit.relocate(a,traps[..],&m,fixes,compact,sites,first,elid): return none
- if a.code.len>body.len||!_scalar(body,a.code.as_str()): return none
+ if a.code.len>body.len||!scalar(body,a.code.as_str()): return none
  Body{=fid code=a.code.take() fixes=a.fixes.take()}

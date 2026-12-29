@@ -1,0 +1,32 @@
+/// Keep a real call and its continuation in the same verified graph.
+/// Only direct calls can enter this path. Preserve existing tail jumps.
+import x64_asm.*;import mir/mir_native;import mir/mir_flow;import mir_bridge: Body;import mir_x64_emit
+import mir_bridge_traps
+
+_is_call(body str,base,off uint) bool:
+ if off<=base: return false
+ at=off-base
+ at<=body.len&&body.len-at>=4&&body[at-1]==0xe8
+
+pkg select(sm const *tys.Sema,fid uint,body str,base,first uint,fixes const []Fix,compact bool,
+ sites const []mir_bridge_traps.Site,elid const *Vec<bool>) ?Body uses alloc:
+ if fixes.len==0||fixes.len>64: return none
+ use targets=vec.with_cap<uint>(fixes.len)
+ has_traps=false
+ for f in fixes:
+  if f.kind==FX_FN&&_is_call(body,base,f.off): targets.push(f.a)
+  elif f.kind==FX_TRAP: has_traps=true
+  else: return none
+ if targets.len==0: return none
+ use code=mir_native.Function<mir_x64_emit.Cpu>{external=true}
+ code.cpu.calls=true
+ code.cpu.rdx_arg=!has_traps
+ use m=mir_flow.emit_calls(&code,sm,fid,&targets) else return none
+ use traps=code.traps.take()
+ a=&code.cpu.core.a
+ if !mir_x64_emit.relocate(a,traps[..],&m,fixes,compact,sites,first,elid,targets.len): return none
+ if a.code.len>body.len: return none
+ for i,target in targets:
+  f=a.fixes[i]
+  if f.kind!=FX_FN||f.a!=target||!_is_call(a.code.as_str(),0,f.off): return none
+ Body{=fid code=a.code.take() fixes=a.fixes.take()}
