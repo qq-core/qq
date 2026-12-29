@@ -1,5 +1,6 @@
 """Check ambiguity at the saved hash benchmark record boundaries."""
 import json
+import os
 import shlex
 import tempfile
 import unittest
@@ -24,6 +25,28 @@ class SavedJsonTest(unittest.TestCase):
         result = self.work / "results" / file
         receipt = result.with_suffix(".receipt.json")
         return result, receipt
+
+    def test_replacement_keeps_an_existing_pair_in_view(self):
+        result, receipt = self.saved_result()
+        replace = os.replace
+
+        def observe(src, dst, **kwargs):
+            replace(src, dst, **kwargs)
+            self.assertTrue(result.exists() or receipt.exists())
+
+        with patch.object(hash_report.os, "replace", side_effect=observe):
+            self.saved_result()
+
+    def test_interrupted_backup_cannot_drop_a_comparison(self):
+        pair = self.saved_result()
+        hash_report.write_report(self.work, dict(variant="edge", workers=1, samples=[]))
+        backups = [path.with_name(f".{path.name}.{'a' * 24}.bak") for path in pair]
+        for path, backup in zip(pair, backups, strict=True):
+            path.rename(backup)
+        with self.assertRaisesRegex(ValueError, "missing result file"):
+            hash_report.read_reports(self.work)
+        self.saved_result()
+        self.assertEqual(len(hash_report.read_reports(self.work)), 2)
 
     def test_saved_sample_is_unambiguous_even_with_matching_digest(self):
         result, receipt = self.saved_result()

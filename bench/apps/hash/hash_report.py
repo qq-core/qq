@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import stat
 import statistics
 import struct
@@ -109,26 +110,28 @@ def publish_result_files(dir_fd, files):
 
     staged = []
     backups = {}
-    published = []
+    created = []
     nonce = os.urandom(12).hex()
     committed = False
     try:
         for name, data in files:
             staged.append((name, stage_result_file(dir_fd, name, data)))
-        for name, _ in files:
+        # Keep at least one member of a previous pair visible throughout replacement.
+        for name, temporary in staged:
             backup = f".{name}.{nonce}.bak"
             try:
                 os.replace(name, backup, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
             except FileNotFoundError:
-                continue
-            backups[name] = backup
-        for name, temporary in staged:
+                pass
+            else:
+                backups[name] = backup
             os.replace(temporary, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-            published.append(name)
+            if name not in backups:
+                created.append(name)
         committed = True
     except BaseException as error:
         rollback_errors = 0
-        for name in published:
+        for name in created:
             try:
                 os.unlink(name, dir_fd=dir_fd)
             except FileNotFoundError:
@@ -175,7 +178,7 @@ def write_report(work, report):
 def read_reports(work):
     dir_fd = open_results_dir(work)
     try:
-        names = os.listdir(dir_fd)
+        names = set(os.listdir(dir_fd))
         result_names = sorted(name for name in names if name.endswith(".json") and
                               not name.endswith(".receipt.json"))
         receipt_names = {name for name in names if name.endswith(".receipt.json")}
@@ -184,6 +187,11 @@ def read_reports(work):
         expected = {f"{name[:-5]}.receipt.json" for name in result_names}
         if receipt_names != expected:
             raise ValueError("result and receipt files do not match")
+        # Older writers could stop after moving both files out of view.
+        for name in names:
+            backup = re.fullmatch(r"\.(.+\.json)\.[0-9a-f]{24}\.bak", name)
+            if backup and backup[1] not in names:
+                raise ValueError(f"missing result file with a saved backup: {backup[1]}")
         records = []
         for name in result_names:
             raw = read_result_file(dir_fd, name)
