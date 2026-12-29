@@ -48,30 +48,29 @@ eflush() uses io: _=write_span(2,"")
 pkg proc_exit(code uint) uses io: exit(code)
 
 /// Reads up to `buf.len` bytes from stdin (`0` indicates EOF).
-read_stdin_bytes(buf bytes) uint!read uses io: read_bytes_fd(0, buf)?
-
-// The caller supplies n writable bytes. Builders require len<=cap and n<=cap-len.
-// Publish a builder's new length only after a read within that tail.
-_read_window<T>(fd uint,buf T,n uint) int uses io:
- trust:
-  p=if T.kind=="ptr": buf.ptr+buf.len else: buf.ptr
-  r=read_fd(fd,p,n)
-  if T.kind=="ptr"&&r>0&&(r as uint)<=n: buf.len+=r as uint
-  r
+read_stdin_bytes(buf bytes) uint!read uses io: read_bytes_fd(0,buf)?
 
 // Preserve signed results so streams can distinguish would-block from EOF.
-pkg read_span(fd uint,buf bytes) int uses io: _read_window(fd,buf,buf.len)
+pkg read_span(fd uint,buf bytes) int uses io: trust {read_fd(fd,buf.ptr,buf.len)}
 
-pkg read_bytes_fd(fd uint, buf bytes) uint!read uses io:
- if buf.len == 0: return 0
+// The caller bounds n by cap-len. Publish the new length only after the read.
+_read_window(fd uint,buf *str.Buf,n uint) int uses io:
+ trust:
+  p=buf.ptr+buf.len
+  r=read_fd(fd,p,n)
+  if r>0&&(r as uint)<=n: buf.len+=r as uint
+  r
+
+pkg read_bytes_fd(fd uint,buf bytes) uint!read uses io:
+ if buf.len==0: return 0
  r=read_span(fd,buf)
- r >= 0 && (r as uint) <= buf.len else read
+ r>=0&&(r as uint) <=buf.len else read
  r as uint
 
 /// Clears `out` and reads up to `max_bytes` bytes from stdin, returning bytes read. On error `out` is empty.
-read_stdin_into(out *str.Buf, max_bytes uint = 64 * 1024 * 1024) uint!read uses io alloc:
+read_stdin_into(out *str.Buf,max_bytes uint=64 * 1024 * 1024) uint!read uses io alloc:
  out.clear()
- fill_fd(0, out, max_bytes)?
+ fill_fd(0,out,max_bytes)?
 
 // Read at most `remain` bytes and append the result. Probe when full before growing.
 pkg fill_step_fd(fd uint,out *str.Buf,remain uint) uint!read uses io alloc:
@@ -95,9 +94,9 @@ pkg fill_fd(fd uint,out *str.Buf,max_bytes uint) uint!read uses io alloc:
  out.len
 
 /// Returns up to `max_bytes` bytes from stdin. Excess bytes remain available. Use `read_stdin_limit` to reject a longer input.
-read_stdin(max_bytes uint = 64 * 1024 * 1024) str.Buf!read uses io alloc:
- b = str.buf_new()
- _ = read_stdin_into(&b, max_bytes)?
+read_stdin(max_bytes uint=64 * 1024 * 1024) str.Buf!read uses io alloc:
+ b=str.buf_new()
+ _=read_stdin_into(&b,max_bytes)?
  b
 
 /// Reads stdin to EOF. If input exceeds `max_bytes`, consumes one extra byte and fails with `limit`.
@@ -113,28 +112,28 @@ pkg read_limit_fd(fd,max_bytes uint,out *str.Buf)!read|limit uses io alloc:
 
 /// Reads through LF or CRLF and strips it. At `max_bytes` returns the prefix and leaves the rest unread. EOF or a zero limit returns `none` before any bytes.
 /// For repeated lines, use `r=bufio.reader_stdin()` and `r.read_line()` to buffer reads and detect oversized lines.
-read_line(max_bytes uint = 1024 * 1024) ?str.Buf!read uses io alloc:
- out = str.buf_new()
- got = false
+read_line(max_bytes uint=1024 * 1024) ?str.Buf!read uses io alloc:
+ out=str.buf_new()
+ got=false
  ch byte[1]
  while out.len < max_bytes:
-  n = read_stdin_bytes(ch[..])?
-  if n == 0: break
-  got = true
-  if ch[0] == '\n':
-   if out.len > 0 && out.as_str()[out.len - 1] == '\r': out.truncate(out.len - 1)
+  n=read_stdin_bytes(ch[..])?
+  if n==0: break
+  got=true
+  if ch[0]=='\n':
+   if out.len > 0&&out.as_str()[out.len - 1]=='\r': out.truncate(out.len - 1)
    return out
   out.push_byte(ch[0])
  if !got: return none
  out
 
 test "io empty writes, invalid fd guard, and zero-bound stdin":
- print(""); eprint(""); flush(); eflush()
+ print("");eprint("");flush();eflush()
  assert(write_all_fd(1,"")&&write_all_fd(2,"")&&!write_all_fd(-1,"x")&&!write_all_fd(-1,""))
  empty byte[1]
- assert(read_stdin_bytes(empty[..0])? == 0)
- b = read_stdin(0)?
- assert(b.len == 0 && b.cap == 0)
+ assert(read_stdin_bytes(empty[..0])? ==0)
+ b=read_stdin(0)?
+ assert(b.len==0&&b.cap==0)
  b.push("old")
- assert(read_stdin_into(&b, 0)? == 0 && b.len == 0)
- assert(read_line(0)? == none)
+ assert(read_stdin_into(&b,0)? ==0&&b.len==0)
+ assert(read_line(0)? ==none)

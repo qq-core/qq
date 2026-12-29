@@ -80,13 +80,39 @@ _checked(sm *Sema,fid uint) bool:
 // give slices to that writer or compare their bytes as strings.
 struct Output: sm *Sema,dst,writer uint,budget *uint,record bool,first_local uint
 
+// A raw read can write only this byte window and does not retain its pointer.
+_bounded_read(sm *Sema,fid,param uint) bool:
+ f=sm.fns[fid];ctx=sm.ctx
+ if param!=1||f.recv!=NO||f.par_n!=2||f.fallible||f.ret!=T_I64||f.body_n!=1: return false
+ fd=sm.fparams[f.par_s];dst=sm.fparams[f.par_s+1]
+ if fd.ty!=T_U64||dst.ty!=T_BYTES||fd.has_def||dst.has_def||fd.use_fields||dst.use_fields: return false
+ b=ctx.stmts[ctx.ids[f.body_s]]
+ if b.kind!=SK_TRUST||b.flag||b.b!=1: return false
+ st=ctx.stmts[ctx.ids[b.a]]
+ if st.kind!=SK_EXPR: return false
+ e=ctx.exprs[st.a]
+ if e.kind!=EK_CALL||e.ival!=3: return false
+ ce=sm.einfo[e.a]
+ if ce.rk!=RK_BUILTIN||ce.r1!=BI_READ_FD: return false
+ for i..3:
+  arg=ctx.cargs[e.d+i]
+  if arg.has_name||arg.is_def: return false
+  if i==0:
+   if !_local(sm,arg.val)||sm.einfo[arg.val].r1!=0: return false
+  else:
+   a=ctx.exprs[arg.val];rk=if i==1: RK_SLICE_PTR else: RK_SLICE_LEN
+   if a.kind!=EK_FIELD||sm.einfo[arg.val].rk!=rk||!_local(sm,a.a)||sm.einfo[a.a].r1!=param: return false
+ true
+
 _byte_writer(sm *Sema,fid,param,d uint,budget *uint) bool:
  if d>24||fid>=sm.fns.len: return false
  f=sm.fns[fid]
- if param>=f.par_n||!_checked(sm,fid)||d==0&&f.recv==NO: return false
+ if param>=f.par_n||f.req_n!=0||f.ens_n!=0||d==0&&f.recv==NO: return false
  p=sm.fparams[f.par_s+param]
  if p.ty>=sm.tys.len||p.use_fields||f.body_n==0: return false
  if p.ty!=T_BYTES&&(!sm.is_mut_slice(p.ty)||sm.tys[p.ty].a!=T_U8): return false
+ if f.has_trust: return _bounded_read(sm,fid,param)
+ if !_checked(sm,fid): return false
  out=Output{sm,param,NO,budget,false}
  _block(&out,f.body_s,f.body_n,d)
 
@@ -110,18 +136,9 @@ _forward(p *Output,id,param,d uint) bool:
  if param>=f.par_n: return false
  dest=sm.fparams[f.par_s+param]
  if dest.use_fields: return false
- if dest.ty!=T_BYTES: return _byte_writer(sm,fid,param,d,p.budget)
- if param==0&&scfg_alias_proof.copies_bytes(sm,fid): return true
- m=safety_util.std_short_name(sm.ctx,f.module)
- // Match the resolved formal even when named arguments are reordered.
- if param==1&&m=="io"&&f.name=="read_bytes_fd":
-  if f.recv!=NO||f.par_n!=2: return false
-  if !f.fallible||f.ret!=T_U64: return false
-  fd=sm.fparams[f.par_s]
-  return fd.ty==T_U64&&!fd.use_fields
- if param==0:
-  if m=="io"&&f.name=="read_stdin_bytes": return true
-  if m=="fs"&&(f.name in "read","read_into"): return true
+ if dest.ty==T_BYTES&&param==0:
+  if scfg_alias_proof.copies_bytes(sm,fid): return true
+  if (f.name in "read","read_into")&&safety_util.std_short_name(sm.ctx,f.module)=="fs": return true
  _byte_writer(sm,fid,param,d,p.budget)
 
 _slice(p *Output,id uint) bool:
@@ -232,6 +249,8 @@ _block(p *Output,s,n,d uint) bool:
    if !_expr(p,st.a,d+1): return false
   elif st.kind==SK_FAIL:
    if st.a!=NO: return false
+  elif st.kind==SK_GUARD&&st.b==GK_FAIL&&p.writer==NO&&!p.record:
+   if st.c!=NO||!_expr(p,st.a,d+1): return false
   elif st.kind==SK_DECL:
    if st.b!=NO&&!_expr(p,st.b,d+1): return false
   elif st.kind==SK_USE&&p.writer!=NO&&!p.record:

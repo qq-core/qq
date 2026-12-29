@@ -1,7 +1,7 @@
 //! Distinguish plain byte output from a stored descriptor. Keep the loan on any unknown use.
 use super::*;
 use crate::check::scfg::solve::alias::proof::copies_bytes;
-use crate::ast::{AssignOp, BinOp, Stmt};
+use crate::ast::{AssignOp, BinOp, GuardAction, Stmt, StmtId};
 
 pub(in crate::check::scfg::solve::call) fn isolated(
     c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, fid: u32, dst: ExprId, temp: u64,
@@ -88,6 +88,29 @@ fn checked(f: &crate::check::FnSig) -> bool {
         && (f.declared_effects.0 | f.inferred_effects.0) & crate::types::Effects::MEM.0 == 0
 }
 
+// The raw read can write only this byte window and does not retain its pointer.
+fn bounded_read(c: &Checked, sig: &crate::check::FnSig, body: &[StmtId], param: usize) -> bool {
+    let [(fd, fd_ty, false), (dst, dst_ty, false)] = sig.params.as_slice() else { return false };
+    if param != 1 || *fd_ty != c.types.u64_ || *dst_ty != c.types.bytes || sig.ret != c.types.i64_
+        || sig.recv.is_some() || sig.recv_enum.is_some() || sig.fallible
+        || sig.defaults.iter().any(Option::is_some) { return false; }
+    let &[block] = body else { return false };
+    let a = &c.program.arena;
+    let Stmt::Trust { is_arena: false, body } = a.get_stmt(block).0 else { return false };
+    let &[call] = body.as_slice() else { return false };
+    let Stmt::Expr(e) = *a.get_stmt(call).0 else { return false };
+    let Expr::Call { args, .. } = a.get_expr(e).0 else { return false };
+    let [desc, ptr, len] = args.as_slice() else { return false };
+    if !matches!(c.expr_res.get(&e), Some(ExprRes::Builtin(Builtin::Rt(crate::mir::RuntimeFn::ReadFd))))
+        || args.iter().any(|arg| arg.name.is_some()) { return false; }
+    let local = |id, name: &str| matches!(a.get_expr(id).0, Expr::Ident(_))
+        && matches!(c.expr_res.get(&id), Some(ExprRes::Local(s)) if s == name);
+    let field = |id| matches!(a.get_expr(id).0, Expr::Field { base, .. } if local(*base, dst));
+    local(desc.value, fd) && field(ptr.value) && field(len.value)
+        && matches!(c.expr_res.get(&ptr.value), Some(ExprRes::SlicePtr))
+        && matches!(c.expr_res.get(&len.value), Some(ExprRes::SliceLen))
+}
+
 // A byte array can encode a borrowed descriptor. Prove that the method
 // only measures or writes its destination, including forwarded outputs.
 fn byte_writer(c: &Checked, fid: u32, param: usize, depth: u8, budget: &mut usize) -> bool {
@@ -95,10 +118,11 @@ fn byte_writer(c: &Checked, fid: u32, param: usize, depth: u8, budget: &mut usiz
     let Some((dst, ty, false)) = sig.params.get(param) else { return false };
     let bytes = *ty == c.types.bytes
         || matches!(c.types.get(*ty), Ty::Slice { inner, is_const: false } if *inner == c.types.u8_);
-    if depth > 24 || !bytes || !checked(sig) || depth == 0 && sig.recv.is_none() { return false; }
+    if depth > 24 || !bytes || depth == 0 && sig.recv.is_none() { return false; }
     let Some((id, _, reqs, ens, body)) = c.fn_bodies.get(fid as usize) else { return false };
-    id.0 == fid && reqs.is_empty() && ens.is_empty() && !body.is_empty()
-        && Output { c, dst: Some(dst), budget, writer: None, record: false }.block(body, depth, None)
+    if id.0 != fid || !reqs.is_empty() || !ens.is_empty() || body.is_empty() { return false; }
+    if sig.has_trust { return bounded_read(c, sig, body, param); }
+    checked(sig) && Output { c, dst: Some(dst), budget, writer: None, record: false }.block(body, depth, None)
 }
 
 struct Output<'a> {
@@ -123,16 +147,9 @@ impl Output<'_> {
         let Some(fid) = direct_call_id(self.c, id.0) else { return false };
         let sig = &self.c.fns[fid as usize];
         let Some((_, ty, false)) = sig.params.get(param) else { return false };
-        if *ty != self.c.types.bytes { return byte_writer(self.c, fid, param, depth, self.budget); }
-        let module = crate::check::safety_util::std_short_name(&self.c.program.modules, sig.module);
-        // A named argument can supply the byte destination before the file descriptor.
-        if param == 1 && module == Some("io") && sig.name == "read_bytes_fd" {
-            return sig.recv.is_none() && sig.recv_enum.is_none() && sig.params.len() == 2
-                && sig.fallible && sig.ret == self.c.types.u64_
-                && sig.params[0].1 == self.c.types.u64_ && !sig.params[0].2;
-        }
-        param == 0 && (copies_bytes(self.c, fid) || matches!((module, sig.name.as_str()),
-            (Some("io"), "read_stdin_bytes") | (Some("fs"), "read" | "read_into")))
+        *ty == self.c.types.bytes && param == 0 && (copies_bytes(self.c, fid)
+            || matches!(sig.name.as_str(), "read" | "read_into")
+                && crate::check::safety_util::std_short_name(&self.c.program.modules, sig.module) == Some("fs"))
             || byte_writer(self.c, fid, param, depth, self.budget)
     }
 
@@ -260,7 +277,7 @@ impl Output<'_> {
         }
     }
 
-    fn block(&mut self, body: &[crate::ast::StmtId], d: u8, bind: Option<&str>) -> bool {
+    fn block(&mut self, body: &[StmtId], d: u8, bind: Option<&str>) -> bool {
         if d > 24 || body.len() > *self.budget { return false; }
         *self.budget -= body.len();
         let n = d + 1;
@@ -270,6 +287,9 @@ impl Output<'_> {
         let ok = body.iter().all(|&s| match self.c.program.arena.get_stmt(s).0 {
             Stmt::Expr(e) | Stmt::Return(Some(e)) | Stmt::IncDec { target: e, .. } => self.expr(*e, n),
             Stmt::Fail(_) => !self.c.program.arena.fail_payloads.contains_key(&s),
+            Stmt::Guard { cond, action: GuardAction::Fail(_) } if self.writer.is_none() && !self.record => {
+                !self.c.program.arena.fail_payloads.contains_key(&s) && self.expr(*cond, n)
+            }
             Stmt::DeclVar { name, value, .. } => {
                 if value.is_some_and(|v| !self.expr(v, n)) { return false; }
                 if self.writer.is_none() && self.dst == Some(name.as_str()) { self.dst = None; }

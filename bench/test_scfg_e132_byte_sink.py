@@ -10,6 +10,24 @@ else:
     from safety_cfg_cutover import ROOT, check_report, signature
 
 
+def _read_helpers():
+    leaf = """pkg read_signed(fd uint,out bytes) int uses io:
+ trust {read_fd(fd,out.ptr,out.len)}
+"""
+    window = """pkg read_window(fd uint,out bytes) uint!read uses io:
+ if out.len==0: return 0
+ n=read_signed(out=out,fd=fd)
+ n>=0&&(n as uint)<=out.len else read
+ n as uint
+"""
+    return "\n".join((
+        leaf, window,
+        window.replace("read_window(", "read_observe(").replace("(n as uint)<=out.len", "out[0]==0"),
+        leaf.replace("read_signed(", "read_short(").replace("out.len", "0"),
+        leaf.replace("read_signed(", "write_signed(").replace("read_fd(", "write_fd("),
+    ))
+
+
 def expected_sites(source, conflict):
     if isinstance(conflict, list):
         return conflict
@@ -107,6 +125,11 @@ f() uint uses io:
     yield from _caller_ranges(reader)
     yield "named", reader.replace("0,dst", "buf=dst,fd=0"), False
     yield "stdin", reader.replace("read_bytes_fd(0,dst)", "read_stdin_bytes(dst)"), False
+    call = "read_bytes_fd(0,dst)?"
+    yield "renamed_read", reader.replace(call, "read_window(out=dst,fd=0)?"), False
+    yield "read_observe", reader.replace(call, "read_observe(0,dst)?"), [("E132", 11, 4)]
+    yield "read_short", reader.replace(call, "read_short(0,dst) as uint"), [("E132", 11, 4)]
+    yield "write_signed", reader.replace(call, "write_signed(1,dst) as uint"), [("E132", 11, 4)]
     keep = reader.replace(" bytes.copy_slice(dst,src)", " src=dst[..] as str\n dst.len")
     yield from _observations(reader, keep)
     yield "retain", keep, [("E132", 12, 4)]
@@ -132,6 +155,8 @@ f() uint uses io:
 
 def byte_sinks(binaries, folder):
     sdk = shutil.copytree(ROOT / "std", folder / "std")
+    io = sdk / "io.qq"
+    io.write_text(io.read_text() + "\n" + _read_helpers())
 
     def run(binary, path):
         proc = subprocess.run(
