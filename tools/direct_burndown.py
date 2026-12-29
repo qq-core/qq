@@ -215,16 +215,17 @@ def artifact_directory(drive=None):
     return tempfile.TemporaryDirectory(dir=drive or Path(tempfile.gettempdir()).resolve())
 
 
-def run_binary(report, target, family, source, oracle, child):
+def run_binary(report, target, family, source, oracle, child, *, emulated=False):
+    runs = family + (" emulations" if emulated else " runs")
     drive = report.drive if target == WINDOWS else None
     with artifact_directory(drive) as work:
         folder = Path(work)
         binary = build(report, target, family + " builds", source, folder, child)
-        runner = report.targets[target]
+        runner = () if emulated else report.targets[target]
         if oracle is None:
             return
         if binary is None or runner is None:
-            report.block(target, family + " runs", source, "build failed" if binary is None else "missing runner")
+            report.block(target, runs, source, "build failed" if binary is None else "missing runner")
             return
         try:
             with runtime_temp(drive, folder):
@@ -232,9 +233,9 @@ def run_binary(report, target, family, source, oracle, child):
         except (AssertionError, HTTPException, OSError, KeyError, TypeError, ValueError, RuntimeError,
                 subprocess.SubprocessError, zlib.error) as e:
             cluster = classify(e, "output/" + Path(source).stem)
-            report.record(target, family + " runs", source, cluster, repr(e))
+            report.record(target, runs, source, cluster, repr(e))
         else:
-            report.record(target, family + " runs", source)
+            report.record(target, runs, source)
 
 
 def run_programs(report, target, paths, child, entries=None):
@@ -257,7 +258,8 @@ def run_programs(report, target, paths, child, entries=None):
             continue
         if direct_programs.runnable(fixture, target):
             oracle = partial(direct_programs.exercise, fixture, target)
-            run_binary(report, target, "test program", source, oracle, child)
+            run_binary(report, target, "test program", source, oracle, child,
+                       emulated=fixture == direct_programs.DARWIN_UDP)
         else:
             report.build_only.setdefault(target, []).append(source)
             run_binary(report, target, "other platform", source, None, child)
@@ -378,9 +380,7 @@ def sweep(args, report):
     def selected(name):
         return not args.filter or any(term in name for term in args.filter)
 
-    for target, runner in report.targets.items():
-        if runner is None and any(suite != "selfhost" for suite in suites):
-            report.record(target, "execution", target, "missing runner")
+    for target in report.targets:
         selfhost = "selfhost" in suites and selected(MAIN)
         groups = {}
         for group, root in (("tests", ROOT / "tests"), ("std", args.std), ("compiler-tests", ROOT / "selfhost")):
@@ -421,6 +421,11 @@ def sweep(args, report):
             raise ValueError("duplicate safety case name")
         with artifact_directory() as work:
             run_matrix(report, cases, child, work)
+    # An image check or a build for another platform needs no host runner.
+    missing = {key.split("/", 1)[0] for key, rows in report.blocked.items()
+               if any(row["reason"] == "missing runner" for row in rows)}
+    for target in sorted(missing):
+        report.record(target, "execution", target, "missing runner")
     if not report.blocked and not any(not key.endswith(("/test compiler", "/execution")) for key in report.counts):
         raise ValueError("no matching cases")
 

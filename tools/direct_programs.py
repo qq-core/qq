@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import struct
 import subprocess
 import sys
 
@@ -9,7 +10,9 @@ import test_fs_range_lock as ranges
 import test_fs_file_lock as locks
 import test_signal_linux as signals
 import test_numeric_runtime_edges as numeric
-from direct_host import require_output
+from direct_host import canonical_target, require_output
+
+DARWIN_UDP = Path("tests/qq/net_udp_darwin_abi.qq")
 
 LOWER_READY = {"signal_accept", "signal_only", "signal_poll_ready", "signal_wait", "signal_waiters"}
 UPPER_READY = {*signals.READY_CASES, "signal_cgen_accept", "signal_cgen_wait"}
@@ -25,6 +28,8 @@ def _fixture(source):
 
 def runnable(source, target):
     name = _fixture(source)
+    if source == DARWIN_UDP:
+        return canonical_target(target) == "aarch64"
     if source == Path("tests/wasm_par_start.qq"):
         return False  # Requires the wasm32 thread_spawn stub.
     if name in ("signal_accept_collision", signals.ACCEPT_TERMINAL, signals.CONNECT_TIMEOUT):
@@ -37,6 +42,17 @@ def runnable(source, target):
 
 def exercise(source, target, command, folder):
     name = _fixture(source)
+    if source == DARWIN_UDP:
+        # This ABI probe needs scripted libSystem results, even on a Darwin host.
+        try:
+            from unicorn import UcError
+            from test_a64_darwin_udp import emulate
+        except ImportError as error:
+            raise RuntimeError(f"Darwin UDP emulation needs Unicorn: {error}") from error
+        try:
+            return emulate(Path(command[-1]).read_bytes())
+        except (UcError, struct.error) as error:
+            raise RuntimeError(f"Darwin UDP emulation failed: {error}") from error
     if name == ranges.SOURCE.stem:
         return ranges.exercise_locks(command, target, folder)
     if name == locks.SOURCE.stem:

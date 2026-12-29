@@ -8,7 +8,7 @@ from pathlib import Path
 from subprocess import CompletedProcess
 import sys
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import direct_burndown as tracker
@@ -16,6 +16,33 @@ from tools import direct_burndown as tracker
 
 def native_target():
     return next((t for t in tracker.TARGETS if tracker.direct_runner(t, tracker.ROOT) == ()), "x86_64-linux")
+
+
+def platform_inputs(qq):
+    fixture = Path("tests/qq/net_udp_darwin_abi.qq")
+    nested = fixture.parent / "nested" / fixture.name
+    for target in tracker.TARGETS:
+        if (tracker.direct_programs.runnable(fixture, target) != (target == "aarch64")
+                or not tracker.direct_programs.runnable(nested, target)):
+            raise AssertionError((fixture, target))
+    if not qq:
+        return
+    # Both builds can be checked without a host runner. The scripted image must
+    # reach the oracle and its failure must be visible separately from native runs.
+    args = Namespace(bin=qq.resolve(), target=["x86_64-linux", "aarch64"], std=tracker.ROOT / "std",
+                     wine=None, suite=["tests"], dev=False, filter=[fixture.name])
+    call = Mock(side_effect=AssertionError("bad packet"))
+    modules = {"unicorn": Namespace(UcError=RuntimeError), "test_a64_darwin_udp": Namespace(emulate=call)}
+    with patch.object(tracker, "direct_runner", return_value=None), patch.dict(sys.modules, modules):
+        result = tracker.analyze(args)
+    counts = {"x86_64-linux/other platform builds": {"total": 1, "passed": 1},
+              "aarch64/test program builds": {"total": 1, "passed": 1},
+              "aarch64/test program emulations": {"total": 1, "passed": 0}}
+    if (result["counts"] != counts or result["blocked"] or len(result["gaps"]) != 1
+            or "bad packet" not in result["gaps"][0]["detail"] or call.call_count != 1
+            or not call.call_args.args[0].startswith(b"\xcf\xfa\xed\xfe")
+            or result["build_only"] != {"x86_64-linux": [fixture.as_posix()]}):
+        raise AssertionError(result)
 
 
 def signal_inputs(root, qq):
@@ -136,6 +163,8 @@ def compiler_inputs(root):
     with patch.object(tracker, "ROOT", root):
         tracker.sweep(args, report)
     cases = report.blocked.get(target + "/compiler-tests", [])
+    if report.result()["clusters"] != {"missing runner": 1}:
+        raise AssertionError(report.result())
     if [case["name"] for case in cases] != ['selfhost/case.qq / title "# and "quotes"\nraw\\n']:
         raise AssertionError(report.result())
 
@@ -147,6 +176,7 @@ def main():
     with TemporaryDirectory() as tmp:
         entry_inputs(Path(tmp), args.qq)
         signal_inputs(Path(tmp), args.qq)
+        platform_inputs(args.qq)
         compiler_inputs(Path(tmp))
         for name in ("bench/test_reactor.py", "bench/stdlib_cases/fs_path_time.py",
                      "tools/direct_programs.py", "qq.toml", "src/helper.qq", "tests/qq.lock"):
