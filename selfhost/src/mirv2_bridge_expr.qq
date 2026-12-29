@@ -66,15 +66,18 @@ _literal(b *Builder,ty byte,x uint,loc ir.SourceLoc) uint uses alloc:
  bits=if width==64: x else: x&((1<<width)-1)
  b.m.add(ir.Inst{op=ir.LIT =ty x=bits =loc})
 
-pkg lower(b *Builder,eid uint) ?uint uses alloc mem:
+/// Return NO on successful void propagation when explicitly allowed.
+pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
  if eid==NO: return none
  sm=b.sm
  ex=sm.ctx.exprs[eid]
  ei=sm.einfo[eid]
  ty=scalar(ei.ty)
+ if ty==types.VOID&&(ei.ty!=T_VOID||!allow_void): return none
  if ei.fallible||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
  loc=location(ex.file,ex.line,ex.col)
  if ex.kind==EK_CALL&&ei.rk==RK_NONE: return mirv2_bridge_calls.lower(b,eid,loc)
+ if ex.kind==EK_TRY&&ei.rk==RK_NONE: return mirv2_bridge_error.propagate(b,ex.a,ei.ty,loc)
  if ty==types.VOID: return none
  if ei.rk==RK_CONST&&ei.r2==0: return _literal(b,ty,ei.r1,loc)
  if ei.rk==RK_LOCAL&&ex.kind==EK_IDENT:

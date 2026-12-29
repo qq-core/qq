@@ -37,6 +37,7 @@ pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body 
  sig=mirv2_bridge_calls.entry(declarations,fid) else return false
  f=sm.fns[fid]
  body.result=sig.result
+ body.fallible=sig.fallible
  use b=Builder{=sm =declarations m=body =layouts slots=vec.filled<uint>(f.nlocals,NO)}
  b.lower(f.body_s,f.body_n,sig.params,location(f.file,f.line,f.col))
 
@@ -104,9 +105,10 @@ Builder.return_expr(eid uint,loc ir.SourceLoc) bool uses alloc mem:
   if m.result!=types.VOID: return false
   ret(0,loc)
  else:
-  value=mirv2_bridge_expr.lower(self,eid) else return false
-  if m.code[value].ty!=m.result: return false
-  ret(if m.result==types.VOID: 0 else: value,loc)
+  value=mirv2_bridge_expr.lower(self,eid,allow_void=m.result==types.VOID) else return false
+  ty=if value==NO: types.VOID else: m.code[value].ty
+  if ty!=m.result: return false
+  ret(if ty==types.VOID: 0 else: value,loc)
  true
 
 Builder.statement(sid uint,tail bool) bool uses alloc mem:
@@ -120,16 +122,17 @@ Builder.statement(sid uint,tail bool) bool uses alloc mem:
   SK_EXPR:
    if handled=mirv2_bridge_logic.trap_stmt(self,st.a): return handled
    if tail: return return_expr(st.a,loc)
-   mirv2_bridge_expr.lower(self,st.a)!=none
+   mirv2_bridge_expr.lower(self,st.a,allow_void=true)!=none
   SK_RETURN: return_expr(st.a,loc)
   SK_BREAK: mirv2_bridge_loop.transfer(self,true,loc)
   SK_CONT: mirv2_bridge_loop.transfer(self,false,loc)
   SK_GUARD: mirv2_bridge_loop.guard(self,sid,loc)
+  SK_FAIL: mirv2_bridge_error.failure(self,sid,loc)
   SK_DECL: local(si,st.b,loc)
   SK_ASSIGN:
    if si.is_new: return local(si,st.c,loc)
    if sm.ctx.exprs[st.a].kind==EK_IDENT&&sm.ctx.exprs[st.a].s=="_":
-    return mirv2_bridge_expr.lower(self,st.c)!=none
+    return mirv2_bridge_expr.lower(self,st.c,allow_void=true)!=none
    assign(sid,loc)
   SK_IF: conditional(st.a,0,tail,loc)
   SK_WHILE:

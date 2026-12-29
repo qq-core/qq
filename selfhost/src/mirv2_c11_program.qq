@@ -13,7 +13,8 @@ pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
   emit_fn_header(g,fid)
   use body=ir.Mir{}
   if !mirv2_bridge.lower_body(g.sm,fid,&table,&body): return false
-  if !mirv2_c11.emit(g,&body,&table,fid,g.sm.ctx.files.len): return false
+  wrap=if body.fallible: g.sm.fns[fid].ret else: none
+  if !mirv2_c11.emit(g,&body,&table,fid,g.sm.ctx.files.len,fallible_type=wrap): return false
   w(g,"}\n")
   count++
  *selected=count

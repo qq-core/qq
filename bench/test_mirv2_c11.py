@@ -53,6 +53,30 @@ main() int: check(-32765,16,-1)
 REJECT = "qq build: the MIR C11 path cannot compile this program yet"
 
 
+def propagation_source(gate, first, second):
+    return f"""step(a,b int) int!missing|negative:
+ if b==0: fail missing
+ if b<0: fail negative
+ 84/b+a
+
+validate(n int) void!missing:
+ if n==0: fail missing
+
+forward(n int) void!missing: return validate(n)?
+
+pick(p,q int) int: p-q
+
+work(n,later int) int!missing|negative:
+ value=pick(q=11+step(5,n)?,p=3+step(9,later)?)
+ value+=step(4,3)?
+ value
+
+main() int!missing|negative:
+ forward({gate})?
+ work({first},{second})?
+"""
+
+
 def call(*args):
     return subprocess.run(args, cwd=ROOT, capture_output=True, check=False, timeout=90)
 
@@ -64,7 +88,7 @@ def require_ok(*args):
     return result
 
 
-def check_program(qq, compiler, work, name, source, exit_code, bodies, flags):
+def check_program(qq, compiler, work, name, source, exit_code, bodies, flags, error_tag=None):
     fixture = work / f"{name}.qq"
     fixture.write_text(source, encoding="utf-8")
     outcomes = []
@@ -92,8 +116,10 @@ def check_program(qq, compiler, work, name, source, exit_code, bodies, flags):
     if name == "trap_order":
         if not re.match(rb"qq trap 0x0*4\b", mir[2]):
             raise ValueError(f"{name} lost named-argument evaluation order: {mir[2]!r}")
-    elif mir[2]:
-        raise ValueError(f"{name} wrote unexpected stderr: {mir[2]!r}")
+    else:
+        expected = f"qq error: {error_tag}\n".encode() if error_tag is not None else b""
+        if mir[2] != expected:
+            raise ValueError(f"{name} expected stderr {expected!r}, got {mir[2]!r}")
 
 
 def check_reject(qq, work, flags):
@@ -101,6 +127,9 @@ def check_reject(qq, work, flags):
         "mut state_value uint = 4\nmain() int uses state: state_value as int\n",
         "step(n int) int: n * 2 + 1\nstruct Box: value int\n"
         "pick(n int) int:\n box=Box{n}\n box.value\nmain() int: step(20)+pick(1)\n",
+        "detail(n int) int!missing(int): fail missing(n)\nmain() int!missing(int): detail(3)?\n",
+        "step(n int) int!missing:\n defer: assert(n==0)\n fail missing\n"
+        "main() int!missing: step(0)?\n",
     )
     fixture = work / "unsupported.qq"
     result = work / "unsupported.c"
@@ -129,6 +158,15 @@ def main():
         for flags in ((), ("--release",)):
             for name, (source, status, bodies) in SOURCES.items():
                 check_program(args.qq.resolve(), args.cc, work, name, source, status, bodies, flags)
+            cases = (
+                ("success", 1, 4, 2, 49, None),
+                ("void", 0, -1, 2, 1, "missing"),
+                ("first", 1, 0, -1, 1, "missing"),
+                ("second", 1, 4, -1, 1, "negative"),
+            )
+            for name, gate, first, second, status, tag in cases:
+                check_program(args.qq.resolve(), args.cc, work, f"propagate_{name}",
+                              propagation_source(gate, first, second), status, 6, flags, error_tag=tag)
             check_reject(args.qq.resolve(), work, flags)
     print("Strict MIR C11 agrees with ordinary C11 and preserves output on rejection")
 
