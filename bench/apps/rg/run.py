@@ -46,7 +46,7 @@ def prepare(args):
     fixtures.extract(work, args.archive)
     info["corpus"] = fixtures.reference(work)
     info["coverage"] = checks.check_coverage(work, executables(work, info["programs"]), tiers(info))
-    (work / "prepared.json").write_text(json.dumps(info, indent=2) + "\n")
+    write_rows(work / "prepared.json", [info], indent=2)
     for mode, stats in info["corpus"]["tiers"].items():
         print(f"{mode} searches {stats['files']:,} files and {stats['bytes']:,} bytes")
 
@@ -289,12 +289,12 @@ def read_coverage(work, info, cohort):
     return coverage
 
 
-def write_rows(dest, rows):
+def write_rows(dest, rows, *, indent=None):
     out = tempfile.NamedTemporaryFile("w", dir=dest.parent, delete=False)
     temp = Path(out.name)
     try:
         with out:
-            out.writelines(json.dumps(row) + "\n" for row in rows)
+            out.writelines(json.dumps(row, indent=indent) + "\n" for row in rows)
         temp.replace(dest)
     finally:
         temp.unlink(missing_ok=True)
@@ -429,7 +429,7 @@ def report(args, *, require_isolation=False):
     if args.tier or args.query or args.cache:
         suffix = f"-{args.tier or 'all'}-{args.query or 'all'}-{args.cache or 'all'}"
         print(f"Selected cases only ({rounds} rounds each): {', '.join(labels)}")
-    (work / f"summary{suffix}.json").write_text(json.dumps(out, indent=2) + "\n")
+    write_rows(work / f"summary{suffix}.json", [out], indent=2)
     for label, decision in cpu_isolation.items():
         if decision["status"] == "diagnostic":
             print(f"{label}  Diagnostic timing. {decision['reason']}.")

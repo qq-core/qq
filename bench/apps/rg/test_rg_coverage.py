@@ -129,6 +129,13 @@ class CoverageTest(TestCase):
             report(Namespace(work=self.work, tier="byte", query="literal", cache="warm"))
             coverage = {"repo": byte["byte"], **byte}
             write_rows(runs / "coverage.json", [dict(cohort=cohort, tiers=coverage)])
+            combined.write_bytes(b"earlier summary")
+            before = set(self.work.iterdir())
+            with patch.object(Path, "replace", side_effect=OSError("publish failed")):
+                with self.assertRaisesRegex(OSError, "publish failed"):
+                    report(both)
+            self.assertEqual(combined.read_bytes(), b"earlier summary")
+            self.assertEqual(set(self.work.iterdir()), before)
             report(both)
         summary = json.loads((self.work / "summary-byte-literal-warm.json").read_bytes())
         self.assertEqual(summary["full_tree_coverage"], byte)
