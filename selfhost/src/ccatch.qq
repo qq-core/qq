@@ -48,9 +48,11 @@ pkg emit(g *CGen,eid uint,ex Expr,ei ExprInfo) uses alloc mem:
  out_id=NO;ork=0
  if ty!=T_VOID:
   out_id=next_tmp(g);ork=2
-  w(g,cty(g,ty));wb(g,' ');w_tm(g,out_id);w(g,"={0};\nif(");w_tm(g,rt);w(g,".e==0U){")
+  w(g,cty(g,ty));wb(g,' ');w_tm(g,out_id)
+  w(g,"={0};\nif(");w_tm(g,rt);w(g,".e==0U){")
   if ty==ii.ty||g.sm.ty_size(ii.ty)!=0:
-   w_tm(g,out_id);w(g,if ty==ii.ty: "=" else: ".v=");w_tm(g,rt);w(g,".v;")
+   w_tm(g,out_id);w(g,if ty==ii.ty: "=" else: ".v=")
+   w_tm(g,rt);w(g,".v;")
   if ty!=ii.ty {w_tm(g,out_id);w(g,".ok=1;")}
   w(g,"}\nelse{\n")
  else {w(g,"if(");w_tm(g,rt);w(g,".e!=0U){\n")}
