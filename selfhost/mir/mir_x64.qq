@@ -29,6 +29,13 @@ Emit.compare(op,x,y uint) uint uses alloc:
  a.cmp(x,y);x64_scalar.int_cc(op,false)
 Emit.unless(op,x,y uint) uint uses alloc {cc=compare(op,x,y);a.jcc_rel32(cc^1)}
 
+// BSF leaves the result unspecified at zero. Use its zero flag and
+// the reserved shift-count register to select the language result.
+Emit.trailing_zeros(dst,x uint) uses alloc:
+ a.bsf(dst,x)
+ a.mov_ri64(RCX,64)
+ a.cmovcc(CC_E,dst,RCX)
+
 Emit.bits(dst,x,n uint,low bool) uses alloc:
  if low&&n==8 {a.movzx8(dst,x);return}
  if low&&n==16 {a.movzx16(dst,x);return}
