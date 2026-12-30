@@ -1,5 +1,6 @@
 /// Linux AArch64 async-signal-safe handlers and hidden poll waker.
 import a64_asm.*; import a64_atomic.*; import std/vec
+import a64_linux: retry
 import linux_abi: SYS_CLOSE, SYS_PIPE2, SYS_RT_SIGACTION, SYS_WRITE, O_CLOEXEC, O_NONBLOCK, SIG_STATE_INSTALL, SIG_STATE_PENDING, SIG_STATE_READ_FD, SIG_STATE_WRITE_FD
 
 _sys(a *Asm, nr uint) uses alloc:
@@ -91,7 +92,14 @@ pkg emit(a *Asm, state uint) (uint, uint) uses alloc:
  a.patch_cbnz_here(no_stack,0);a.patch_cc_here(partial,CC_EQ);a.clrex();a.movz(0,0,0);a.add_imm(SP,SP,160);a.ret()
  take = a.pos(); _glob(a, 9, state + SIG_STATE_PENDING); a.movz(1, 0, 0); fetch(a, 1, 0, 9, true); a.ret()
  handler = a.pos(); a.sub_imm(SP, SP, 16); _glob(a, 9, state + SIG_STATE_PENDING); a.stlr(0, 9)
- a.str_uoff(0, SP, 1, 0); _glob(a, 9, state + SIG_STATE_WRITE_FD); a.ldr_uoff(0, 9, 8, 0); a.sub_imm(0, 0, 1)
- a.mov_sp(1, SP); a.movz(2, 1, 0); write = a.pos(); _sys(a, SYS_WRITE); a.adds_imm(31, 0, 4); a.b_cc(CC_EQ, (write as int) - (a.pos() as int)); a.add_imm(SP, SP, 16); a.ret()
+ a.str_uoff(0,SP,1,0)
+ _glob(a,9,state+SIG_STATE_WRITE_FD)
+ a.ldr_uoff(0,9,8,0)
+ a.sub_imm(0,0,1)
+ a.mov_sp(1,SP)
+ a.movz(2,1,0)
+ retry(a,SYS_WRITE)
+ a.add_imm(SP,SP,16)
+ a.ret()
  for p in adr: a.words[p] = encode_adr(9, ((handler as int) - (p as int)) * 4) as word
  (install, take)

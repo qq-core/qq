@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Check descriptor cleanup and retry after Linux signal setup fails."""
+"""Check Linux signal setup cleanup and interrupted wake writes."""
 
 import argparse
 import os
 from pathlib import Path
+import re
 import resource
 import shutil
 import subprocess
@@ -39,11 +40,10 @@ def check_install(compiler, trace_tool, work, target, release):
 
     def trace(args, fault=()):
         log = work / f'{target}.trace'
-        cmd = [trace_tool, '-qq', '-o', log, '-e', 'trace=rt_sigaction', *fault, *runner, binary, *args]
+        cmd = [trace_tool, '-qq', '-xx', '-o', log, '-e', 'trace=rt_sigaction,write', *fault, *runner, binary, *args]
         result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, cwd=work,
                                 preexec_fn=descriptor_limit, check=False, timeout=10)
-        lines = [row for row in log.read_text().splitlines() if row.startswith('rt_sigaction(')]
-        return result, lines
+        return result, log.read_text().splitlines()
 
     # Find the actual registration, since process startup may also call rt_sigaction.
     def installs_handler(row):
@@ -52,9 +52,28 @@ def check_install(compiler, trace_tool, work, target, release):
     healthy, rows = trace(())
     if healthy.returncode:
         raise RuntimeError(f'{target} healthy startup returned {healthy.returncode}: {healthy.stderr!r}')
-    position = next((i for i, row in enumerate(rows, 1) if installs_handler(row)), None)
+    actions = [row for row in rows if row.startswith('rt_sigaction(')]
+    position = next((i for i, row in enumerate(actions, 1) if installs_handler(row)), None)
     if position is None:
         raise RuntimeError(f'{target} did not register SIGINT')
+
+    # Deliver SIGINT after registration. C11 writes a marker and direct targets write the signal.
+    signal = ('-e', f'inject=rt_sigaction:signal=SIGINT:when={position + 1}')
+    probe, rows = trace((), signal)
+    wake = re.compile(r'(write\(\d+, "\\x[0-9a-f]{2}", 1\))\s+= (.+)')
+    writes = [row for row in rows if row.startswith('write(')]
+    positions = [i for i, row in enumerate(writes, 1) if (m := wake.fullmatch(row)) and m[2] == '1']
+    if probe.returncode or len(positions) != 1:
+        raise RuntimeError(f'{target} expected one SIGINT wake write: {writes}')
+    ordinal = positions[0]
+    result, rows = trace((), (*signal, '-e', f'inject=write:error=EINTR:when={ordinal}'))
+    writes = [row for row in rows if row.startswith('write(')][ordinal - 1:]
+    attempts = [wake.fullmatch(row) for row in writes]
+    if (result.returncode or len(attempts) != 2 or not all(attempts)
+            or not attempts[0][2].startswith('-1 EINTR') or '(INJECTED)' not in attempts[0][2]
+            or attempts[0][1] != attempts[1][1] or attempts[1][2] != '1'):
+        raise RuntimeError(f'{target} did not retry the interrupted wake write: {writes}')
+
     result, rows = trace(('retry',), ('-e', f'inject=rt_sigaction:error=EIO:when={position}'))
     injected = [row for row in rows if '(INJECTED)' in row]
     if len(injected) != 1 or not installs_handler(injected[0]):
@@ -62,7 +81,7 @@ def check_install(compiler, trace_tool, work, target, release):
     if result.returncode or result.stdout or result.stderr:
         raise RuntimeError(f'{target} cleanup and retry exited {result.returncode}: '
                            f'{result.stdout!r} {result.stderr!r}')
-    print(f'PASS {target} {"release" if release else "dev"} signal setup cleanup and retry')
+    print(f'PASS {target} {"release" if release else "dev"} signal setup cleanup and wake retry')
 
 
 def main():

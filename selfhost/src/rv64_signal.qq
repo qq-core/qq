@@ -1,5 +1,6 @@
 /// Linux RV64 async-signal-safe handlers and hidden poll waker.
 import rv_common.*; import rv64_asm.*; import std/vec
+import rv64_rt: retry
 import linux_abi: SYS_CLOSE, SYS_PIPE2, SYS_RT_SIGACTION, SYS_WRITE, O_CLOEXEC, O_NONBLOCK, SIG_STATE_INSTALL, SIG_STATE_PENDING, SIG_STATE_READ_FD, SIG_STATE_WRITE_FD
 
 _sys(a *Asm, nr uint) uses alloc:
@@ -74,7 +75,12 @@ pkg emit(a *Asm, state uint) (uint, uint) uses alloc:
  take = a.pos(); _glob(a, T0, state + SIG_STATE_PENDING); amoswap_d(a, A0, ZERO, T0); a.ret()
  handler = a.pos(); a.addi(SP, SP, -16); a.sb(A0, SP, 0)
  _glob(a, T0, state + SIG_STATE_PENDING); amoswap_d(a, ZERO, A0, T0)
- _glob(a, T0, state + SIG_STATE_WRITE_FD); a.ld(A0, T0, 0); a.addi(A0, A0, -1); a.mv(A1, SP); a.li(A2, 1); write = a.pos(); _sys(a, SYS_WRITE); a.li(T1, -4 as uint); a.b_pos(BR_EQ, A0, T1, write)
+ _glob(a,T0,state+SIG_STATE_WRITE_FD)
+ a.ld(A0,T0,0)
+ a.addi(A0,A0,-1)
+ a.mv(A1,SP)
+ a.li(A2,1)
+ retry(a,SYS_WRITE)
  a.addi(SP, SP, 16); a.ret()
  for p in adr: a.patch_auipc_addi(p, T0, p * 4, handler * 4)
  (install, take)
