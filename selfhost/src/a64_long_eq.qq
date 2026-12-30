@@ -1,26 +1,109 @@
-/// Long-string equality for Darwin ARM64. The caller checked n > 64.
-/// x0 and x2 hold the addresses, x1 the common length. Early mismatches
-/// branch to the caller's false return, which follows this sequence.
+/// String equality for hosted ARM64.
 import a64_asm.*
 
-emit(a *Asm) uses alloc:
- a.ldp_off(4,5,0,0);a.ldp_off(9,10,2,0)
- a.eor(4,4,9);a.eor(5,5,10);a.orr(4,4,5);first=a.reserve()
+// Compare the first and last words of a span between width and twice width.
+_short_eq(a *Asm,width uint):
+ a.ldr_uoff(4,0,width,0)
+ a.ldr_uoff(5,2,width,0)
+ a.sub_imm(6,1,width)
+ a.ldr_reg_u(9,0,6,width)
+ a.ldr_reg_u(10,2,6,width)
+ a.cmp(4,5)
+ a.ccmp(9,10,0,CC_EQ)
+ a.cset(0,CC_EQ)
+ a.ret()
+
+/// Compare x0/x1 and x2/x3. Hosted targets allow unaligned loads and Advanced SIMD.
+emit(a *Asm) uint uses alloc:
+ p=a.pos()
+ a.cmp(1,3)
+ j_ne=a.reserve()
+ a.cmp(0,2)
+ j_same=a.reserve()
+ a.cmp_imm(1,8)
+ j_lt8=a.reserve()
+ a.cmp_imm(1,16)
+ j_gt16=a.reserve()
+ _short_eq(a,8)
+ a.patch_cc_here(j_gt16,CC_HI)
+ lp16=a.pos()
+ a.ldp_off(4,5,0,0)
+ a.ldp_off(6,7,2,0)
+ a.cmp(4,6)
+ a.ccmp(5,7,0,CC_EQ)
+ j_ne16=a.reserve()
+ a.cmp_imm(1,64)
+ j_slow=a.reserve()
+ a.add_imm(0,0,16)
+ a.add_imm(2,2,16)
+ a.sub_imm(1,1,16)
+ a.cmp_imm(1,16)
+ a.b_cc(CC_HI,(lp16 as int) - (a.pos() as int))
+ a.add(0,0,1)
+ a.add(2,2,1)
+ a.ldp_off(4,5,0,-16)
+ a.ldp_off(6,7,2,-16)
+ a.cmp(4,6)
+ a.ccmp(5,7,0,CC_EQ)
+ a.cset(0,CC_EQ)
+ a.ret()
+ a.patch_cc_here(j_lt8,CC_LO)
+ a.cmp_imm(1,4)
+ j_lt4=a.reserve()
+ _short_eq(a,4)
+ a.patch_cc_here(j_lt4,CC_LO)
+ j_z=a.reserve()
+ // For lengths 1..3, compare one byte if the length is odd and a pair if bit 1 is set.
+ j_pair=a.reserve()
+ a.ldr_uoff(4,0,1,0)
+ a.ldr_uoff(5,2,1,0)
+ a.cmp(4,5)
+ j_ne1=a.reserve()
+ j_one=a.reserve()
+ a.add_imm(0,0,1)
+ a.add_imm(2,2,1)
+ a.patch_tbz_here(j_pair,1,0)
+ a.ldr_uoff(4,0,2,0)
+ a.ldr_uoff(5,2,2,0)
+ a.cmp(4,5)
+ a.cset(0,CC_EQ)
+ a.ret()
+ a.patch_tbz_here(j_one,1,1)
+ a.patch_cbz_here(j_z,1)
+ a.patch_cc_here(j_same,CC_EQ)
+ a.movz(0,1,0)
+ a.ret()
+ a.patch_cc_here(j_slow,CC_HI)
+ _long(a)
+ a.patch_cc_here(j_ne,CC_NE)
+ a.patch_cc_here(j_ne16,CC_NE)
+ a.patch_cc_here(j_ne1,CC_NE)
+ a.movz(0,0,0)
+ a.ret()
+ p
+
+// The first 16 bytes matched and more than 64 bytes remain.
+// Early mismatches branch to the caller's false return.
+_long(a *Asm) uses alloc:
  a.sub_imm(3,1,8);a.ldr_reg_u(9,0,3,8);a.ldr_reg_u(10,2,3,8)
  a.cmp(9,10);last=a.reserve()
+ // The first 16 bytes are known equal. One final block covers up to 80.
+ a.cmp_imm(1,80)
+ tail=a.reserve()
  top=a.pos()
- _block(a,0)
+ _block(a,16)
  mismatch=a.reserve()
  a.add_imm(0,0,64);a.add_imm(2,2,64);a.sub_imm(1,1,64)
- a.cmp_imm(1,64);a.b_cc(CC_HI,(top as int) - (a.pos() as int))
+ a.cmp_imm(1,80)
+ a.b_cc(CC_HI,(top as int) - (a.pos() as int))
 
- // With 1–64 bytes remaining, the final block overlaps at most 63
- // already checked bytes. Neither load extends past the original end.
+ // The final 64-byte block ends at the original end of each string.
+ a.patch_cc_here(tail,CC_LS)
  a.add(0,0,1);a.add(2,2,1)
  _block(a,-64)
  a.cmp_imm(4,0);a.cset(0,CC_NE);a.ret()
  a.patch_cbz_here(mismatch,4)
- a.patch_cbnz_here(first,4);a.patch_cc_here(last,CC_NE)
+ a.patch_cc_here(last,CC_NE)
 
 /// Compare two complete 64-byte spans at a signed offset from x0 and x2.
 /// Reduce all byte matches to 0xff or 0 in x4 using caller-saved v0–v7.

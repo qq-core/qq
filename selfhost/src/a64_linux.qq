@@ -112,7 +112,9 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  if has_rt(used, RT_PRINT_F): rpos[RT_PRINT_F] = _emit_print_f(a, ro)
  if has_rt(used, RT_MEMMOVE): rpos[RT_MEMMOVE] = mm_pos
  if has_rt(used, RT_MEMSET): rpos[RT_MEMSET] = _emit_memset(a)
- if has_rt(used, RT_STR_EQ): rpos[RT_STR_EQ] = _emit_str_eq(a)
+ if has_rt(used,RT_STR_EQ):
+  p=a64_long_eq.emit(a)
+  rpos[RT_STR_EQ]=a.bt.leaves.add(elf64.EQUAL,p,a.pos(),4)
  if has_rt(used, RT_SYS_RANDOM): rpos[RT_SYS_RANDOM] = _emit_sys_random(a)
  if need_hs: rpos[RT_HASH_SEED] = a64_linux_sync.emit_hash_seed_linux(a, hs_off, trap_pos)
  if has_rt(used, RT_SHA256_BLOCK): rpos[RT_SHA256_BLOCK] = a64_sha2.emit_sha256_block(a, ro, hwc_off)
