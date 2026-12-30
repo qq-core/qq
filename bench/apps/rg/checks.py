@@ -57,7 +57,10 @@ def check_rejections(folder, exe, program):
 def command(exe, program, threads, mode, query):
     kind, pattern = query
     if program == "rg":
-        flags = ["--no-ignore", "--no-unicode"] if mode == "byte" else ["--no-ignore-parent", "--no-ignore-global"]
+        if mode == "byte":
+            flags = ["--no-ignore", "--no-unicode", "--encoding=none"]
+        else:
+            flags = ["--no-ignore-parent", "--no-ignore-global"]
         if kind == "fixed":
             flags.append("--fixed-strings")
         return [exe, "--no-config", "--threads", str(threads), "--color=never",
@@ -354,6 +357,28 @@ def check_output_batches(folder, exe):
                                          f"exit {p.returncode}, wrote {out.tell()}, {p.stderr[:240]!r}")
 
 
+def check_byte_order_mark(folder, exe, program):
+    mark = "\ufeff".encode()
+    sample = {
+        b"first": mark + b"test\n", b"twice": mark * 2 + b"test", b"only": mark,
+        b"later": b"x\n" * 32768 + mark + b"test\n", b"blank": mark + b"\n",
+    }
+    queries = (("fixed", "\ufeff"), ("regex", "^test$"), ("regex", "^$"))
+    modes = ("byte", "repo")
+    with TemporaryDirectory(dir=folder) as scratch:
+        root = Path(scratch)
+        for path, data in sample.items():
+            (root / path.decode()).write_bytes(data)
+        for mode in modes:
+            for query in queries:
+                expected = fixtures.canonical({
+                    path: fixtures.line_count(data.removeprefix(mark) if mode == "repo" else data, *query)
+                    for path, data in sample.items()
+                })
+                check_search(root, exe, program, mode, "byte_order_mark", query, expected, 4)
+    return len(queries) * len(modes)
+
+
 def check(folder, programs):
     sample = fixtures.controls(folder)
     ignore_controls = check_git_exclude(folder, programs) + check_git_boundaries(folder, programs)
@@ -373,7 +398,7 @@ def check(folder, programs):
                 path.unlink(missing_ok=True)
             else:
                 path.write_bytes(data)
-        count = ignore_controls if program in REPO else 0
+        count = ignore_controls + check_byte_order_mark(folder, exe, program) if program in REPO else 0
         if program == "qq":
             check_output_batches(folder, exe)
             count += 2

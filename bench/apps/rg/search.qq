@@ -11,9 +11,27 @@ import ignore
 struct Query: needle str.Buf,pattern lines.Pattern,redirected bool
 struct Search: tail,output str.Buf
 
+struct Input: file fs.File,check_mark bool
+
+// Repository searches skip one leading UTF-8 byte order mark. The first
+// read always has a full block available, even when the file returns less.
+Input.read_into(block bytes) uint!read uses io:
+ n=file.read_into(block)?
+ if !check_mark: return n
+ check_mark=false
+ if n==0||block[0]!=0xef: return n
+ while n<3:
+  more=file.read_into(block[n..])?
+  if more==0: return n
+  n+=more
+ if block[1]!=0xbb||block[2]!=0xbf: return n
+ if n==3: return file.read_into(block)?
+ bytes.copy_within(block,0,3,n-3)
+ n-3
+
 // Only an unfinished match can cross a read boundary. Once a line matches,
 // skip to its newline before looking for the next one.
-fixed_hits(file *fs.File,block *vec.Vec<byte>,key str) ?uint!read uses io alloc:
+fixed_hits(file *Input,block *vec.Vec<byte>,key str) ?uint!read uses io alloc:
  filled=0;hits=0;skip=false
  while true:
   n=file.read_into(block[filled..])?
@@ -52,7 +70,7 @@ fixed_hits(file *fs.File,block *vec.Vec<byte>,key str) ?uint!read uses io alloc:
  hits
 
 // An absent result means a later block marked the file as binary.
-Search._long_record(file *fs.File,block bytes,n uint,wide *lines.Matcher,
+Search._long_record(file *Input,block bytes,n uint,wide *lines.Matcher,
  pattern const *lines.Pattern) ?(uint,uint,bool)!read uses io alloc:
  record=lines.record(pattern,wide)
  record.feed(tail.as_str())
@@ -69,7 +87,7 @@ Search._long_record(file *fs.File,block bytes,n uint,wide *lines.Matcher,
  next=if n!=0: first+1 else: 0
  (n,next,record.finish())
 
-Search._regex_hits(file *fs.File,block bytes,wide *lines.Matcher,pattern const *lines.Pattern) ?uint!read uses io alloc:
+Search._regex_hits(file *Input,block bytes,wide *lines.Matcher,pattern const *lines.Pattern) ?uint!read uses io alloc:
  tail.clear()
  hits=0
  while true:
@@ -99,13 +117,14 @@ Search._regex_hits(file *fs.File,block bytes,wide *lines.Matcher,pattern const *
  if tail.len!=0: hits+=pattern.count(wide,tail.as_str())
  hits
 
-Search.scan(path str,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query)!open|read uses io alloc:
+Search.scan(path str,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query,repo bool)!open|read uses io alloc:
  file=fs.open(path)?
  if q.redirected:
   same=fs.same_regular_file(file.fd,1) !io|unsupported: fail read
   if same: return
+ input=Input{=file check_mark=repo}
  key=q.needle.as_str()
- found=if key.len!=0: fixed_hits(&file,block,key)? else: _regex_hits(&file,block[..],wide,&q.pattern)?
+ found=if key.len!=0: fixed_hits(&input,block,key)? else: _regex_hits(&input,block[..],wide,&q.pattern)?
  hits=found else return
  if hits!=0:
   output.push(path)
@@ -137,7 +156,7 @@ Worker.flush() bool uses io sync:
  true
 
 Worker.scan(path str,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
- search.scan(path,block,wide,q) !open|read: fail io
+ search.scan(path,block,wide,q,repo) !open|read: fail io
  if search.output.len>=65536&&!flush(): fail io
 
 // Owners take their latest job. Idle workers steal an older one.
