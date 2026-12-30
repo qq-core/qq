@@ -1,19 +1,25 @@
-//! Local wake descriptors for the interpreter poll fallback.
+//! Interpreter wake descriptors and socket controls.
 
+use super::GuestSock;
 use crate::interp::Vm;
 #[cfg(unix)]
 use {
-    super::GuestSock,
     crate::interp::{MAX_SOCKS, SOCK_FD_BASE},
     std::os::unix::net::UnixStream,
 };
 
 impl Vm<'_> {
-    pub(crate) fn rt_reactor(&mut self, op: u64, out: u64) -> Option<u64> {
+    pub(crate) fn rt_reactor(&mut self, op: u64, out: u64, fd: u64) -> Option<u64> {
+        if op == 7 {
+            let Some(GuestSock::Stream(stream)) = self.socks.get(&(fd as i64)) else {
+                return Some(u64::MAX);
+            };
+            return Some(if stream.shutdown(std::net::Shutdown::Write).is_ok() { 0 } else { u64::MAX });
+        }
         #[cfg(unix)]
         if op == 4 { return self.rt_wake_pair(out); }
         #[cfg(not(unix))]
-        let _ = (op, out);
+        let _ = out;
         Some(u64::MAX - 2)
     }
 

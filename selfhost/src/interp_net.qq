@@ -25,8 +25,13 @@ _store_sock(vm *Vm, slot uint, hfd int) uint uses alloc:
  else { vm.socks.push(hfd); vm.sock_nb.push(0) }
  SOCK_FD_BASE + slot
 
-call_wake_pair(vm *Vm, out, prov uint) uint uses alloc mem io net:
+call_reactor(vm *Vm,op,out,prov,fd uint) uint uses alloc mem io net:
  if !req_os(vm): return 0
+ if op==7:
+  host_fd=sock_get(vm,fd)
+  if host_fd < 0: return -1 as uint
+  return sys_reactor(7,-1,0 as *uint,0,host_fd) as uint
+ if op!=4: return -3 as uint
  // Ask the native runtime first so unsupported hosts preserve the fallback.
  host uint[1]
  r = sys_reactor(4, -1, host.ptr, 0, 0)

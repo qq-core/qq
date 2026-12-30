@@ -393,7 +393,7 @@ impl<'a> Vm<'a> {
             Sha256Block => self.rt_sha256_block(arg(0), arg(1)),
             Udp | TcpListen | TcpLocalPort | TcpAccept | TcpConnect => { self.require_os()?; self.rt_socket(func, a) }
             FdSetNonblock => { self.require_os()?; Some(self.rt_fd_set_nonblock(arg(0) as i64, arg(1))) }
-            Reactor => { self.require_os()?; self.rt_reactor(arg(0), arg(2)) }
+            Reactor => { self.require_os()?; self.rt_reactor(arg(0), arg(2), arg(4)) }
             PollFds => { self.require_os()?; self.rt_poll_fds(arg(0), arg(1), arg(2), arg(3), arg(4)) }
             AsmU32 | ThreadSpawn | ThreadJoin | CondWait => self.trap(0x1f),
         }

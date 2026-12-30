@@ -4,6 +4,7 @@ import x64_rt_linux: sys, norm_sys, lea_glob, U64_MAX
 import linux_abi: O_CLOEXEC, O_NONBLOCK, SIG_STATE_INSTALL, SIG_STATE_READ_FD
 import linux_abi: EPOLL_CTL_ADD,EPOLL_CTL_MOD,REACTOR_ARMED_BIT
 
+_SHUTDOWN=48
 _CLOCK_GETTIME = 228; _EPOLL_WAIT = 232; _EPOLL_CTL = 233; _EVENTFD2 = 290; _EPOLL_CREATE1 = 291
 
 // epoll_event is packed on x86-64. Read the u64 key at byte 4 and
@@ -79,13 +80,18 @@ pkg emit(a *Asm, signal_off uint) uint uses alloc:
  a.xor32(RDI, RDI); a.mov_ri64(RSI, O_CLOEXEC | O_NONBLOCK); sys(a, _EVENTFD2)
  a.test_(RAX, RAX); failed = a.jcc_rel32(CC_S)
  a.store(RDX, 0, RAX, 8); a.ret_()
- a.patch_here(skip_wake)
+ a.patch_here(skip_wake);a.cmp_i(RDI,7);skip_shutdown=a.jcc_rel32(CC_NE)
+ a.cmp_i(R8,0x7fffffff);bad_target=a.jcc_rel32(CC_A)
+ a.mov_rr(RDI,R8);a.mov_ri64(RSI,1);sys(a,_SHUTDOWN)
+ norm_sys(a,false);a.ret_()
+ a.patch_here(skip_shutdown)
  if signal_off != ast.NO:
   a.cmp_i(RDI, 5); unknown = a.jcc_rel32(CC_NE)
   lea_glob(a, R10, signal_off); a.load(RAX, R10, SIG_STATE_INSTALL, 8)
   a.cmp_i(RAX, 2); inactive = a.jcc_rel32(CC_B)
   a.load(RAX, R10, SIG_STATE_READ_FD, 8); a.ret_()
   a.patch_here(unknown); a.patch_here(inactive)
- a.patch_here(missing); a.patch_here(failed); a.patch_here(bad_queue); a.patch_here(bad_queue_ctl); a.patch_here(bad_fd)
+ a.patch_here(bad_target);a.patch_here(missing);a.patch_here(failed)
+ a.patch_here(bad_queue);a.patch_here(bad_queue_ctl);a.patch_here(bad_fd)
  a.mov_ri64(RAX, U64_MAX); a.ret_()
  p

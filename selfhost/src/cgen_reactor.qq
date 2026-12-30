@@ -37,6 +37,9 @@ static int qq_event_set(int q,int fd,int filter,int on,uintptr_t tag) {
     return n>=0 || (!on && (errno==ENOENT || errno==EBADF));
 }
 #endif
+#if defined(QQ_EPOLL) || defined(QQ_KQUEUE)
+#include <sys/socket.h>
+#endif
 static uint64_t qq_reactor(uint64_t op,uint64_t queue,uint64_t out,uint64_t value,uint64_t arg) {
 #ifdef QQ_SIGNAL_WAKE
 #ifndef _WIN32
@@ -54,8 +57,9 @@ static uint64_t qq_reactor(uint64_t op,uint64_t queue,uint64_t out,uint64_t valu
         return 0;
     }
     if((op==1 || op==2 || op==3) && queue>0x7fffffff) return UINT64_MAX;
-    if((op==1 || op==2) && arg>0x7fffffff) return UINT64_MAX;
+    if((op==1 || op==2 || op==7) && arg>0x7fffffff) return UINT64_MAX;
     int q=(int)queue, fd=(int)arg;
+    if(op==7) return (uint64_t)(int64_t)shutdown(fd,SHUT_WR);
     if((op==3 || op==4) && !out) return UINT64_MAX;
     if(op==3 && (value==0 || value>64 || (arg!=UINT64_MAX && arg>2147483647ULL))) return UINT64_MAX;
     if(op==0) {
@@ -130,6 +134,9 @@ static uint64_t qq_reactor(uint64_t op,uint64_t queue,uint64_t out,uint64_t valu
         return (uint64_t)n;
     }
 #else
+#if defined(_WIN32) && defined(QQ_WS_TAG)
+    if(op==7 && qq_is_socket(arg)) return (uint64_t)(int64_t)shutdown(qq_socket(arg),SD_SEND);
+#endif
     if(op==4) return UINT64_MAX-2;
     (void)queue; (void)out; (void)value; (void)arg;
 #endif

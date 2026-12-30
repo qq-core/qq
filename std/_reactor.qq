@@ -10,6 +10,7 @@ const _WAIT=3
 const _PAIR=4
 const _SIGNAL=5
 const _CLOCK=6
+const _SHUTDOWN_WRITE=7
 const _BATCH=64
 // Both interpreters bound the number of entries in one poll_fds call.
 const _INTERP_POLL_CAP=256
@@ -132,9 +133,11 @@ Queue._repair() uses io:
   _groups[g].armed=false;_groups[g].tag=0
   if _groups[g].first!=0: _change(g)
 
-// Open, set, delete and signal lookup never touch the output buffer.
-_control(op uint,q int,flags uint,fd int) int uses net req op<=_DEL||op==_SIGNAL:
+// These operations never touch the output buffer.
+_control(op uint,q int,flags uint,fd int) int uses net req op<=_DEL||op in _SIGNAL,_SHUTDOWN_WRITE:
  trust {sys_reactor(op,q,0 as *uint,flags,fd)}
+
+pkg shutdown_write(fd int)!net uses net: _control(_SHUTDOWN_WRITE,-1,0,fd)==0 else net
 
 pkg signal_wait_fd() int uses net: _control(_SIGNAL,-1,0,0)
 

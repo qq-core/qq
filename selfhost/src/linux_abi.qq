@@ -63,6 +63,7 @@ pkg const UDP_SEND_FLAGS = 0x40 | 0x4000
 pkg const UDP_RECV_FLAGS = 0x40 | 0x20
 pkg const SYS_SETSOCKOPT = 208
 pkg const SYS_GETSOCKOPT = 209
+pkg const SYS_SHUTDOWN=210
 pkg const SYS_MUNMAP = 215
 pkg const SYS_MREMAP = 216
 pkg const SYS_CLONE = 220

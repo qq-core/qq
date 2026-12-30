@@ -282,7 +282,7 @@ _emit_bi(g *XGen, ex ast.Expr, rty, bid, cty, dst uint):
   if bid in BI_FILE_STAT, BI_PATH_STAT: slots.push(_SLOT_IMM | ((bid == BI_PATH_STAT) as uint))
   rt=(if bid==BI_FD_NB: RT_FD_NB elif bid==BI_POLL: RT_POLL elif bid==BI_REACTOR: RT_REACTOR
    elif bid==BI_UDP: RT_UDP elif bid==BI_FS_LOCK_RANGE: RT_FS_LOCK_RANGE else: bk_util.file_rt(bid,RT_FILE_SYNC))
-  if w&&bid==BI_REACTOR: g.a.mov_ri64(RAX,-3 as uint) else: _dispatch_slots(g,&slots,false,0,FX_RT,rt)
+  _dispatch_slots(g,&slots,false,0,FX_RT,rt)
   return
  if bid in BI_ARG, BI_GETENV, BI_REALPATH, BI_READ_DIR:
   d = if dst != 0: dst else: alloc_tmp_ty(g, rty)

@@ -224,6 +224,12 @@ TcpStream.write_str_timeout(s str,timeout_ms int) uint!net uses io net:
 
 TcpStream._reset() uses io {if open&&fd>=0 {_=close_fd(fd as uint);fd=-1};open=false;nonblock=false}
 
+/// Ends writes after queued bytes. Reads and the blocking mode stay unchanged.
+/// Keep the stream open to drain peer data, then unregister it before closing.
+TcpStream.shutdown_write()!net uses net:
+ open&&fd>=0 else net
+ reactor.shutdown_write(fd)?
+
 /// Closes the stream once and marks its descriptor invalid.
 TcpStream.close() uses io: _reset()
 

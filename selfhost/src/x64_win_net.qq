@@ -319,6 +319,19 @@ _poll(a *Asm, imps, ws *Vec<str>, free_pos uint) uint:
  epilog(a, 3, RBX, RSI, RDI)
  p
 
+// Keep the poll fallback and avoid a Winsock import for programs without sockets.
+_reactor(a *Asm,ws *Vec<str>) uint uses alloc:
+ p=a.pos()
+ if ws.len!=0:
+  a.cmp_i(RCX,7);other=a.jcc_rel32(CC_NE)
+  _=prolog(a,0,0,0,0,32)
+  a.load(RCX,RBP,48,8);bad=untag(a)
+  a.mov_ri64(RDX,1);call_ws(a,ws,"shutdown") // SD_SEND
+  a.movsx32(RAX,RAX);_bad(a,bad);epilog(a,0,0,0,0)
+  a.patch_here(other)
+ a.mov_ri64(RAX,-3 as uint);a.ret_()
+ p
+
 emit(a *Asm, imps, ws *Vec<str>, used, path_pos, free_pos uint, pos *Vec<uint>) uses alloc:
  if a.need_udp: pos[RT_UDP]=x64_win_udp.emit(a,ws)
  if rt_bit(used, RT_TCP_LISTEN): pos[RT_TCP_LISTEN] = _open(a, ws, path_pos, free_pos, true)
@@ -331,3 +344,4 @@ emit(a *Asm, imps, ws *Vec<str>, used, path_pos, free_pos uint, pos *Vec<uint>) 
  if rt_bit(used, RT_TCP_ACCEPT): pos[RT_TCP_ACCEPT] = _accept(a, ws)
  if rt_bit(used, RT_FD_NB): pos[RT_FD_NB] = _nonblock(a, ws)
  if rt_bit(used, RT_POLL): pos[RT_POLL] = _poll(a, imps, ws, free_pos)
+ if a.need_reactor: pos[RT_REACTOR]=_reactor(a,ws)
