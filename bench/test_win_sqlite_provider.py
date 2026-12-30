@@ -1,5 +1,6 @@
 """Check PE32+ SQLite imports and run a retained callback with WinSQLite3 on Windows."""
 import argparse
+from itertools import count
 import os
 from pathlib import Path
 import subprocess
@@ -100,18 +101,25 @@ def check(qq, cwd):
     if os.name == "nt":
         settings.update(SystemRoot=os.environ["SystemRoot"], OS="Windows_NT", TEMP=str(cwd), TMP=str(cwd))
     source = cwd / "main.qq"
-    image = cwd / "app.exe"
-    receipt = cwd / "receipt.json"
-    build = [qq, "build", "-t", TARGET, "--strict-borrows", "--verify-output",
-             "--receipt", receipt, "-o", image, source]
+    cases = count(1)
+
+    def compile_case(flags, libs, *, check):
+        # Windows may keep a process image open after the child exits.
+        case = next(cases)
+        image = cwd / f"app-{case}.exe"
+        receipt = cwd / f"receipt-{case}.json"
+        build = [qq, "build", "-t", TARGET, "--strict-borrows", "--verify-output",
+                 "--receipt", receipt, "-o", image, source, *flags, *libs]
+        run = subprocess.run(build, cwd=cwd, env=settings, capture_output=not check, check=check, timeout=30)
+        return run, image, receipt
 
     def reject(flags, libs, message):
-        run = subprocess.run([*build, *flags, *libs], cwd=cwd, env=settings, capture_output=True, timeout=30)
+        run, image, receipt = compile_case(flags, libs, check=False)
         if not run.returncode or image.exists() or receipt.exists() or message.encode() not in run.stderr:
             raise RuntimeError((flags, libs, run.returncode, run.stderr))
 
     def inspect_imports(flags, libs, expected, *, windows_exit=None):
-        subprocess.run([*build, *flags, *libs], cwd=cwd, env=settings, check=True, timeout=30)
+        _, image, receipt = compile_case(flags, libs, check=True)
         imports = {dll: sorted(names) for dll, names in _pe_imports(image).items()}
         if imports != {**RUNTIME, **expected}:
             raise RuntimeError((flags, libs, imports, expected))
@@ -121,8 +129,6 @@ def check(qq, cwd):
             profile = "release" if flags else "dev"
             require_output(f"WinSQLite3 {profile}", run.returncode, run.stdout, run.stderr, expected_status=windows_exit)
             print(f"WinSQLite3 {profile} query, callback and deferred destructor passed.")
-        image.unlink()
-        receipt.unlink()
 
     for flags in ([], ["--release"]):
         source.write_text(REBASER, encoding="ascii")
@@ -163,6 +169,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.windows_host and os.name != "nt":
         parser.error("--windows-host requires Windows")
-    with tempfile.TemporaryDirectory(prefix="qq-win-sqlite-") as temp:
+    with tempfile.TemporaryDirectory(prefix="qq-win-sqlite-", ignore_cleanup_errors=os.name == "nt") as temp:
         check(args.qq.resolve(), Path(temp).resolve())
     print("WinSQLite3 provider selection passed.")
