@@ -229,8 +229,12 @@ static int64_t qq_poll(uint64_t fp, uint64_t ep, uint64_t rp, uint64_t n, uint64
         ready += !(fd >> 63);
     }
     if (!ready) {
+#ifndef _WINDOWS_
+        __declspec(dllimport) void __stdcall Sleep(unsigned long);
+#endif
+        // Win32 reserves UINT32_MAX for an infinite timeout.
         int64_t ms = (int64_t)to;
-        if (ms) Sleep(ms < 0 ? INFINITE : ms > INT32_MAX ? INT32_MAX : (DWORD)ms);
+        if (ms) Sleep(ms < 0 ? UINT32_MAX : ms > INT32_MAX ? INT32_MAX : (unsigned long)ms);
         if (n) memset(out, 0, (size_t)n * 8);
     } else {
         /* Snapshot the descriptors even when the input and output views overlap. */

@@ -160,19 +160,29 @@ def check_windows_clock(qq: Path, qqc: Path) -> None:
         src = root / "clock.qq"
         src.write_text(
             "import std/os\n"
+            # The DLL must preserve SDK type names and macros in its public interface.
+            "struct POINT: near uint\n"
+            "interface(far POINT) uint uses io: far.near+os.now_ns()\n"
             "monotonic_ns() uint uses io: os.now_ns()\n"
-            "main() i32 uses io:\n"
+            # A standalone poll must declare its own Windows wait function.
+            "idle_poll(ms int) int uses io net mem:\n"
+            " fd int[1]=[-1]; ev uint[1]=[0]; rev uint[1]=[9]\n"
+            " poll_fds(fd.ptr,ev.ptr,rev.ptr,1,ms)\n"
+            "main() i32 uses io net mem:\n"
             " if monotonic_ns()!=5_000_000_100: return 1\n"
             " if monotonic_ns()!=999_999_999: return 2\n"
             " if monotonic_ns()!=0: return 3\n"
             " if monotonic_ns()!=0: return 4\n"
             " if monotonic_ns()!=0: return 5\n"
+            " if idle_poll(1)!=0: return 6\n"
             " 0\n"
         )
         # Model the Windows calls so Linux CI checks the conversion and error paths.
         (root / "windows.h").write_text(
-            "#include <stdint.h>\n"
+            "#pragma once\n#define _WINDOWS_\n#include <stdint.h>\n"
             "typedef struct { int64_t QuadPart; } LARGE_INTEGER;\n"
+            "typedef uint32_t DWORD;\n#define INFINITE UINT32_MAX\n"
+            "static void Sleep(DWORD ms) { (void)ms; }\n"
             "static unsigned clock_call;\n"
             "static int QueryPerformanceCounter(LARGE_INTEGER *out) {\n"
             " static const int64_t ticks[]={50000001,9000000000000000001LL,0,1844674407371500000LL,1};\n"
@@ -189,14 +199,16 @@ def check_windows_clock(qq: Path, qqc: Path) -> None:
             subprocess.run([tool, "build", "-t", "c11", "-o", c_src, src], cwd=root, env=env, check=True, timeout=60)
             subprocess.run(
                 [cc, "-std=c11", "-D_WIN32", "-Dclock_gettime=qq_unexpected_posix_clock",
-                 "-I", root, c_src, "-o", exe],
+                 "-I", root, "-include", "windows.h", c_src, "-o", exe],
                 cwd=root, check=True, timeout=30,
             )
             subprocess.run([exe], cwd=root, check=True, timeout=30)
         if shutil.which("x86_64-w64-mingw32-gcc"):
             dll = root / "qq-clock.dll"
-            subprocess.run([qq, "build", "-t", "dll", "-o", dll, src], cwd=root, env=env, check=True, timeout=60)
-            require(dll.read_bytes().startswith(b"MZ"), dll)
+            subprocess.run([qq, "build", "-t", "dll", "--emit-def", "-o", dll, src],
+                           cwd=root, env=env, check=True, timeout=60)
+            exports = dll.with_suffix(".def").read_text(encoding="ascii").split()
+            require(dll.read_bytes().startswith(b"MZ") and {"interface", "monotonic_ns", "idle_poll"}.issubset(exports), exports)
 
 
 def check(qq: Path, qqc: Path) -> None:
