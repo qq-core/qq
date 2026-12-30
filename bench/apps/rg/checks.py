@@ -353,15 +353,19 @@ def check(folder, programs):
     ignore_controls += check_ignore_rules(folder, programs) + check_hidden_rules(folder, programs)
     # Upstream rg can print results before seeing a late NUL. The local apps
     # withhold a file's count until they know that all its blocks are text.
-    late = folder / "wide/late"
+    late = {
+        folder / "wide/late": b"spin_lock\n" + b"z" * 65536 + b"\0",
+        # The fourth block cancels both a complete match and one in a long line.
+        folder / "wide/late-long": b"spin_lock\nspin_lock".ljust(3 * 65536, b"z") + b"\0",
+    }
     checks = {}
     for program, exe in programs.items():
-        rejected = 0
-        if program != "rg":
-            rejected = check_rejections(folder, exe, program)
-            late.write_bytes(b"spin_lock\n" + b"z" * 65536 + b"\0")
-        else:
-            late.unlink(missing_ok=True)
+        rejected = 0 if program == "rg" else check_rejections(folder, exe, program)
+        for path, data in late.items():
+            if program == "rg":
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(data)
         count = ignore_controls if program in REPO else 0
         if program == "qq":
             check_output_batches(folder, exe)
