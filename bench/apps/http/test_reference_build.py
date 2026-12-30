@@ -131,6 +131,31 @@ class ReferenceBuildTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate server executable"):
             audit_spread.verify_reference_receipts(self.path, arms)
 
+    def test_reference_size_matches_the_server_on_disk(self):
+        launcher = self.path / "measure"
+        launcher.write_bytes(b"launcher")
+        self.manifest.update(harness={}, launcher_sha256=digest(launcher))
+        arms = self.manifest["arms"]
+        size = self.binary.stat().st_size
+        for value in (size + 1, float(size)):
+            arms["nethttp"]["stripped_bytes"] = value
+            self.save_manifest()
+            with self.subTest(donor=value), self.assertRaises(ValueError):
+                read_references(self.path, ["nethttp"])
+            for live in (True, False):
+                with self.subTest(size=value, live=live), self.assertRaises(ValueError):
+                    verify(self.path, self.manifest, live=live)
+            with self.subTest(audit=value), self.assertRaises(ValueError):
+                audit_spread.verify_reference_receipts(self.path, arms)
+
+    def test_reference_rejects_ambiguous_executable_metadata(self):
+        data = json.dumps(self.manifest).replace('"stripped_bytes":', '"stripped_bytes": 0, "stripped_bytes":')
+        self.original.write_text(data)
+        with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+            read_references(self.path, ["nethttp"])
+        with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+            audit_spread.read(self.original)
+
     def test_rejects_dangling_reference_manifest(self):
         self.save_manifest()
         (self.path / REFERENCE_MANIFEST).symlink_to(self.path / "missing.json")
@@ -163,6 +188,7 @@ class ReferenceBuildTest(unittest.TestCase):
         wrong_origin = {**row["reference_build"], "base_commit": "c" * 40}
         for field, update, message in (
                 ("reference_build", wrong_origin, "reference build origin changed"),
+                ("reference_build", dict(row["reference_build"], build_cpus=[7.0]), "reference build origin changed"),
                 ("reference_build", [], "invalid reference build record"),
                 ("stripped_bytes", row["stripped_bytes"] + 1, "reference executable metadata changed")):
             with self.subTest(field=field), patch.dict(row, {field: update}):

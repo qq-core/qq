@@ -63,9 +63,7 @@ def check_batch_hardware(hw, *, pinned=False):
 
 def verify_qq_release(build, row, compiler, *, live=False):
     receipt = verify_build_receipt(build, row, compiler, live=live)
-    require(set(row["files"]) == {"http.qq"}
-            and type(row["stripped_bytes"]) is int and row["stripped_bytes"] == (build / "qq").stat().st_size,
-            "qq build did not match its receipt")
+    require(set(row["files"]) == {"http.qq"}, "qq build did not match its receipt")
     counts = dict.fromkeys(("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors",
                             "possible_leaks", "disproved"), 0)
     for key in ("reachable_trust_count", "reachable_extern_count"):
@@ -84,7 +82,9 @@ def verify(build, manifest, *, live=False):
         if name == "qq":
             verify_qq_release(build, row, manifest["tools"]["qq"], live=live)
         require(row["files"] == fingerprints(row["files"]), f"{name} source changed after build")
-        require(digest(build / name) == row["binary_sha256"], f"{name} executable changed after build")
+        binary = build / name
+        require(binary.stat().st_size == row["stripped_bytes"] and digest(binary) == row["binary_sha256"],
+                f"{name} executable changed after build")
 
 
 def runtime_programs(build, names, oha):

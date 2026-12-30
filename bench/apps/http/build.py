@@ -18,7 +18,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
 from agent_cost.compare_langs import tokenize_batch
 from apps.flagship import cargo_release, cargo_release_env, check_qq as check_app
-from apps.flagship import parse_build_json, source_revision
+from apps.flagship import identity_json, parse_build_json, source_revision
 from apps.http.qq_release import build_host, release_args
 from apps.release import check_release_receipt
 
@@ -232,6 +232,8 @@ def verify_server_binaries(arms):
     for name, row in arms.items():
         binary = row.get("binary_sha256")
         require(is_sha256(binary), (name, "invalid server digest"))
+        size = row.get("stripped_bytes")
+        require(type(size) is int and size > 0, (name, "invalid server size"))
         first = seen.setdefault(binary, name)
         require(first == name, (first, name, "duplicate server executable"))
 
@@ -247,7 +249,7 @@ def verify_reference_receipts(directory, manifest):
     require(path.is_file(), "reference build manifest is missing")
     raw = path.read_bytes()
     manifest_hash = sha256(raw).hexdigest()
-    donor = json.loads(raw)
+    donor = parse_build_json(raw)
     verify_server_binaries(donor["arms"])
     recounted = {"prod_o200k", "test_o200k", "reference_build"}
     for name, row in reused.items():
@@ -255,16 +257,16 @@ def verify_reference_receipts(directory, manifest):
         require(name in REFERENCE_TOOLS and isinstance(origin, dict), (name, "invalid reference build record"))
         require(origin.get("manifest_sha256") == manifest_hash, (name, "reference build manifest changed"))
         require(name in donor["arms"], f"Reference build is missing {name}")
-        require(origin == reference_build(donor, name, manifest_hash),
+        require(identity_json(origin) == identity_json(reference_build(donor, name, manifest_hash)),
                 (name, "reference build origin changed"))
         expected = {key: value for key, value in donor["arms"][name].items() if key not in recounted}
         actual = {key: value for key, value in row.items() if key not in recounted}
-        require(actual == expected, (name, "reference executable metadata changed"))
+        require(identity_json(actual) == identity_json(expected), (name, "reference executable metadata changed"))
 
 
 def read_references(directory, names):
     raw = (directory / "build.json").read_bytes()
-    manifest = json.loads(raw)
+    manifest = parse_build_json(raw)
     verify_reference_receipts(directory, manifest)
     manifest_hash = sha256(raw).hexdigest()
     rows = {}

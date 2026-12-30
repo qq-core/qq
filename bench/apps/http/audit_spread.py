@@ -6,7 +6,6 @@ from bisect import bisect_left
 from collections import Counter, deque
 import gzip
 from hashlib import sha256
-import json
 import math
 from operator import itemgetter
 from pathlib import Path
@@ -17,6 +16,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
+from apps.flagship import parse_build_json
 from apps.http.qq_release import verify_build_receipt
 
 ARMS = ["qq", "hyper", "nethttp", "fasthttp", "c", "blood"]
@@ -46,7 +46,7 @@ def digest(path):
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return parse_build_json(path.read_bytes())
 
 
 def verify_topology(hardware, server_cpus, load_cpus):
@@ -291,14 +291,21 @@ def verify_qq_receipt(build, manifest):
 
 def verify_reference_receipts(build, arms):
     def check_binaries(rows):
+        for name, arm in rows.items():
+            size = arm.get("stripped_bytes")
+            require(type(size) is int and size > 0, (name, "invalid server size"))
         hashes = {arm["binary_sha256"] for arm in rows.values()}
         require(len(hashes) == len(rows), "duplicate server executable")
 
     check_binaries(arms)
+    for name, arm in arms.items():
+        binary = build / name
+        require(binary.stat().st_size == arm["stripped_bytes"] and digest(binary) == arm["binary_sha256"],
+                (name, "binary"))
     reused = {name: arm for name, arm in arms.items() if "reference_build" in arm}
     if reused:
         data = (build / "reference-build.json").read_bytes()
-        reference = json.loads(data)["arms"]
+        reference = parse_build_json(data)["arms"]
         check_binaries(reference)
         manifest_hash = sha256(data).hexdigest()
         for name, arm in reused.items():
@@ -376,7 +383,6 @@ def main():
     for path, expected in manifest["harness"].items():
         require(digest(HERE / path) == expected, (path, "harness"))
     for name, arm in manifest["arms"].items():
-        require(digest(build / name) == arm["binary_sha256"], (name, "binary"))
         for path, expected in arm["files"].items():
             require(digest(HERE / path) == expected, (name, path))
     verify_controls(out, names, workers)
@@ -387,7 +393,7 @@ def main():
         payload = path.read_bytes()
         require(sha256(payload).hexdigest() == settings["inputs"][index], (path, "input"))
         verify_payload(payload, tasks, args.profile)
-    records = [json.loads(line) for line in (out / "samples.ndjson").read_text().splitlines()]
+    records = [parse_build_json(line) for line in (out / "samples.ndjson").read_text().splitlines()]
     jobs = list(schedule(names, settings["rounds"], workers, connections))
     per_round = len(connections) * len(workers) * len(names)
     require(len(records) == len(jobs) == complete["count"] == per_round * settings["rounds"], "sample count")
