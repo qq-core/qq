@@ -273,9 +273,13 @@ run(n uint) int uses io alloc mem:
    "net"
    r"listen connect TcpListener.port TcpListener.accept
    TcpStream.fd TcpStream.read_into TcpStream.write_str_timeout
-   poller Poller.add Poller.wait Poller.interrupted Poller.revents Poller.clear"
+   poller Poller.add Poller.wait Poller.interrupted Poller.revents Poller.clear
+   poller_with_waker PollWaker.clone PollWaker.wake Poller.woken"
    r"In a POSIX executable, if signal.install() succeeds, p.wait(-1)? waits without a timer.
-   Stop if p.interrupted() is true, even when sockets are ready."
+   Stop if p.interrupted() is true, even when sockets are ready.
+   For worker notifications, use p,w=net.poller_with_waker()? and
+   keep p on its thread. Send w.clone() to a worker. Have it call wake() after publishing state.
+   Check p.woken() even with ready sockets. Wakes can coalesce and take no ready slots."
   }
   _Group{
    "http"

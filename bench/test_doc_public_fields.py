@@ -72,6 +72,7 @@ state() uint: 7
     net.write_text('''struct TcpStream: pkg fd int
 struct TcpListener: handle uint
 struct Poller: count uint
+struct PollWaker: count uint
 listen() uint: 0
 connect() uint: 0
 TcpListener.port() uint: 0
@@ -84,6 +85,10 @@ Poller.wait() uint: 0
 Poller.interrupted() bool: false
 Poller.revents() uint: 0
 Poller.clear() uint: 0
+poller_with_waker() uint: 0
+PollWaker.clone() PollWaker: PollWaker{}
+PollWaker.wake() bool: false
+Poller.woken() bool: false
 ''', encoding='utf-8')
     hidden = run('guide', 'std', 'net', sdk=sdk, status=1)
     assert hidden.stderr == 'qq guide std: expected one public net.TcpStream.fd in this SDK\n', hidden
@@ -94,7 +99,8 @@ Poller.clear() uint: 0
 
     origin = sdk / '_transport.qq'
     net.rename(origin)
-    net.write_text('pub import std/_transport: listen,connect,TcpStream,TcpListener,poller,Poller\n', encoding='utf-8')
+    net.write_text('pub import std/_transport: listen,connect,TcpStream,TcpListener,poller,Poller,'
+                   'poller_with_waker,PollWaker\n', encoding='utf-8')
     public = run('guide', 'std', 'net', sdk=sdk)
     if (public.returncode, public.stdout, public.stderr) != (0, direct, ''):
         raise AssertionError(public)

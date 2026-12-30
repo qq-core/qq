@@ -50,6 +50,10 @@ SIGNATURES = {
     "net": (
         "Poller.wait(timeout_ms int) uint!net uses alloc net io",
         "Poller.interrupted() bool",
+        "poller_with_waker() (Poller, PollWaker)!net uses alloc io net sync",
+        "PollWaker.clone() PollWaker uses sync",
+        "PollWaker.wake() bool uses io sync",
+        "Poller.woken() bool",
     ),
     "fs": (
         "read_all(path str) str.Buf!open|read uses io alloc",
@@ -153,7 +157,10 @@ NOTES = {
             "The scanner validates DOCTYPE without expanding its entities."),
     "toml": "Use an empty section for root keys. Doc.get and Doc.val borrow decoded strings or raw value text.",
     "net": ("In a POSIX executable, if signal.install() succeeds, p.wait(-1)? waits without a timer. "
-            "Stop if p.interrupted() is true, even when sockets are ready."),
+            "Stop if p.interrupted() is true, even when sockets are ready. "
+            "For worker notifications, use p,w=net.poller_with_waker()? and "
+            "keep p on its thread. Send w.clone() to a worker. Have it call wake() after publishing state. "
+            "Check p.woken() even with ready sockets. Wakes can coalesce and take no ready slots."),
     "signal": ("In a POSIX executable, check that signal.install() succeeds before p.wait(-1)? on a net.Poller. "
                "Stop on p.interrupted() even when sockets are ready. "
                "signal.take() clears the pending signal number. The poller stays interrupted. "
