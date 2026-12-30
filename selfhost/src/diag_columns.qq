@@ -132,9 +132,10 @@ print_error(ctx *Ctx,i uint) uses alloc mem io:
  _print_buffer(sb.as_str())
 
 /// Render a diagnostic with caller-supplied display sites, keeping the stored spans.
-print_error_at(ctx const *Ctx,i uint,sites const *DisplayLoc[4]) uses alloc mem io:
+print_error_at(ctx const *Ctx,i uint,sites const *DisplayLoc[4],timeline const *SourceLoc[4],root str) uses alloc mem io:
  use sb=str.buf_with_cap(ctx.diags[i].msg.len+64)
  _append_error_at(ctx,i,sites,&sb)
+ diag_timeline.human_mapped(ctx,i,&sb,timeline,root)
  _print_buffer(sb.as_str())
 
 _related_note(d const *Diag,site SourceLoc,mutation bool) str:

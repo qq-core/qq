@@ -8,6 +8,8 @@ struct Trace:
 
 struct _Event: kind,label str,at SourceLoc
 
+_ownership(d const *Diag) bool: d.code in "E123","E130","E132"
+
 // Keep one event per cause. A move may itself end the borrow. Reserve the
 // conflict and cleanup slots before adding an earlier declaration.
 _events(d const *Diag) _Event[4]:
@@ -50,7 +52,7 @@ _events(d const *Diag) _Event[4]:
  out
 
 pkg json(ctx const *Ctx,d const *Diag,sb *Buf,literal ?const *map.StrMap) uses alloc:
- if !(d.code in "E123","E130","E132"): return
+ if !_ownership(d): return
  sb.push(",\"timeline\":[")
  comma=false
  for e in _events(d):
@@ -69,23 +71,31 @@ pkg json(ctx const *Ctx,d const *Diag,sb *Buf,literal ?const *map.StrMap) uses a
   sb.push_byte('}')
  sb.push_byte(']')
 
-pkg human(ctx *Ctx,i uint,sb *Buf) uses alloc:
+pkg source_sites(d const *Diag) SourceLoc[4]:
+ sites SourceLoc[4]
+ if _ownership(d):
+  for i,e in _events(d): sites[i]=e.at
+ sites
+
+_human(ctx const *Ctx,i uint,sb *Buf,events const *_Event[4],sites const *SourceLoc[4],root str) uses alloc:
  d=ctx.diags[i]
- if !(d.code in "E123","E130","E132"): return
  // Keep the secondary notes intact. Show the chain once in execution order.
  started=false
  moved=SourceLoc{}
- for e in _events(&d):
+ for j,e in *events:
   at=e.at
   if at.line==0||at.file>=ctx.files.len: continue
   if e.kind=="conflict_op"&&(at==moved||(!started&&at==SourceLoc{d.file d.line d.col}&&d.trace.cleanup.line==0)): continue
   if e.kind=="move_site": moved=at
-  site=diag_columns.display_location(ctx,at)
+  site=(*sites)[j]
   sb.push(if started: " -> " else: "  timeline: ")
   started=true
   sb.push(e.label)
   sb.push(" at ")
-  if at.file!=d.file {pool.push_term_esc(sb,site.path);sb.push_byte(':')}
+  if at.file!=d.file:
+   path=if at.file==0&&root.len!=0: root else: ctx.files[at.file].path
+   pool.push_term_esc(sb,path)
+   sb.push_byte(':')
   sb.push_u64(site.line)
   sb.push_byte(':')
   sb.push_u64(site.col)
@@ -94,6 +104,22 @@ pkg human(ctx *Ctx,i uint,sb *Buf) uses alloc:
   sb.push("help: use `")
   pool.push_term_esc(sb,ctx.diags[i].fix_arg)
   sb.push("` to leave an empty owner for cleanup\n")
+
+pkg human(ctx *Ctx,i uint,sb *Buf) uses alloc:
+ if !_ownership(&ctx.diags[i]): return
+ events=_events(&ctx.diags[i])
+ sites SourceLoc[4]
+ for j,e in events:
+  at=e.at
+  if at.line==0||at.file>=ctx.files.len: continue
+  site=diag_columns.display_location(ctx,at)
+  sites[j]=SourceLoc{file=at.file line=site.line col=site.col}
+ _human(ctx,i,sb,&events,&sites,"")
+
+pkg human_mapped(ctx const *Ctx,i uint,sb *Buf,sites const *SourceLoc[4],root str) uses alloc:
+ if !_ownership(&ctx.diags[i]): return
+ events=_events(&ctx.diags[i])
+ _human(ctx,i,sb,&events,sites,root)
 
 pkg report(ctx *Ctx,code str,at SourceLoc,msg str,trace Trace,mutation,binding ?SourceLoc) uses alloc mem io:
  ctx.errs++

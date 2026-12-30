@@ -11,6 +11,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from seed_fixture import ROOT, seed_copy
+from test_diag_timeline import require
 
 
 GUIDE = '''/// The documented function is available to its examples.
@@ -54,6 +55,23 @@ ready() bool: false
 BAD_COLUMN = '''/// ```qq test
 /// test "bad column":
 ///  assert("é" != "" && unknown_name)
+/// ```
+value() int: 0
+'''
+BAD_OWNERSHIP = '''/// ```qq test
+/// import std/str as text
+/// finish(label str,b text.Buf) uses alloc:
+///  assert(b.as_str()==label)
+///  b.close()
+/// consume(b text.Buf) uses alloc: finish("héllo",b)
+/// test "unicode timeline":
+///  greeting=text.buf_from("héllo")
+///  defer greeting.close()
+///  finish("héllo",greeting)
+/// test "checked repair":
+///  buffer=text.buf_from("héllo")
+///  defer buffer.close()
+///  consume(buffer)
 /// ```
 value() int: 0
 '''
@@ -104,6 +122,7 @@ def prepare(qq, root, std):
     put(app / 'src/guide.qq', GUIDE)
     put(app / 'src/nested/other.qq', NESTED)
     put(app / 'checks/bad_column.qq', BAD_COLUMN, crlf=True)
+    put(app / 'checks/bad_ownership.qq', BAD_OWNERSHIP, crlf=True)
     put(app / 'checks/bad_runtime.qq', BAD_RUNTIME)
     put(app / 'checks/bad_import.qq', BAD_IMPORT)
     put(app / 'checks/bad_dependency.qq', BAD_DEPENDENCY)
@@ -111,8 +130,8 @@ def prepare(qq, root, std):
     put(app / 'checks/broken_project/qq.toml', 'name = [\n')
     put(app / 'checks/broken_project/load.qq', BAD_RUNTIME)
     synced = run(qq, app, std, 'sync', '--json')
-    assert synced.returncode == 0, synced
-    assert 'name = "fixture"' in (app / 'qq.lock').read_text(encoding='utf-8')
+    require(synced.returncode == 0, synced)
+    require('name = "fixture"' in (app / 'qq.lock').read_text(encoding='utf-8'), synced)
     return app
 
 
@@ -120,14 +139,15 @@ def check_cases(result, *cases):
     expected = sorted(cases)
     passed = sum(ok for _, _, ok in cases)
     failed = len(cases) - passed
-    assert result.returncode == int(failed > 0), result
+    require(result.returncode == int(failed > 0), result)
     report = json.loads(result.stdout)
-    assert (report['total'], report['passed'], report['failed']) == (len(cases), passed, failed), result
+    counts = report['total'], report['passed'], report['failed']
+    require(counts == (len(cases), passed, failed), result)
     actual = sorted(
         (case['file'].replace('\\', '/').rsplit('/', 1)[-1], case['name'], case['ok'])
         for case in report['cases']
     )
-    assert actual == expected, result
+    require(actual == expected, result)
 
 
 def position(source, marker):
@@ -136,12 +156,13 @@ def position(source, marker):
 
 
 def check_location(result, file, line, col=None):
-    assert result.returncode != 0, result
+    require(result.returncode != 0, result)
     path = f'{file}:{line}'
     if col is not None:
         path += f':{col}'
     # The compiler can choose either a project-relative or an absolute file name.
-    assert re.search(rf'(?<![\w.-]){re.escape(path)}(?!\d)', result.stdout + result.stderr), result
+    match = re.search(rf'(?<![\w.-]){re.escape(path)}(?!\d)', result.stdout + result.stderr)
+    require(match, result)
 
 
 def check(compiler, app, std):
@@ -156,13 +177,21 @@ def check(compiler, app, std):
     check_cases(test('src', '--doc', '--json', '-k', 'isolated'), isolated)
     check_cases(test('--doc', '--json', '--'), linked, isolated, nested)
     tail = test('--doc', '--json', '--', 'absent.qq')
-    assert tail.returncode == 2 and not tail.stdout, tail
-    assert tail.stderr == 'qq test --doc: pass source paths before --\n', tail
+    require(tail.returncode == 2 and not tail.stdout, tail)
+    require(tail.stderr == 'qq test --doc: pass source paths before --\n', tail)
     check_cases(test('--json', '-t', 'interp', 'src', 'checks/unclosed.qq'),
                 ('guide.qq', 'ordinary', True), ('unclosed.qq', 'ordinary beside fence', True))
 
     line, col = position(BAD_COLUMN, 'unknown_name')
     check_location(test('--doc', 'checks/bad_column.qq'), 'bad_column.qq', line, col)
+    owner = test('--doc', '--json', 'checks/bad_ownership.qq')
+    check_cases(owner, ('bad_ownership.qq', '<check>', False))
+    line, col = position(BAD_OWNERSHIP, 'greeting)')
+    cleanup_line, cleanup_col = position(BAD_OWNERSHIP, 'defer greeting')
+    check_location(owner, 'bad_ownership.qq', line, col)
+    chain = f'timeline: conflicting move at {line}:{col} -> deferred cleanup at {cleanup_line}:{cleanup_col}'
+    require(chain in owner.stderr, owner)
+    require('help: use `buffer.take()`' in owner.stderr, owner)
     line, col = position(BAD_DEPENDENCY, 'dependency_unknown')
     check_location(test('--doc', 'checks/bad_import.qq'), 'bad_dependency.qq', line, col)
     failure = ('bad_runtime.qq', 'failed assertion', False)
@@ -170,12 +199,12 @@ def check(compiler, app, std):
     check_cases(runtime, failure)
     line, _ = position(BAD_RUNTIME, 'assert(total')
     detail = json.loads(runtime.stdout)['cases'][0]['detail']
-    assert re.search(rf'bad_runtime\.qq:{line}$', detail), runtime
+    require(re.search(rf'bad_runtime\.qq:{line}$', detail), runtime)
     check_location(test('--doc', 'checks/bad_runtime.qq'), 'bad_runtime.qq', line)
     line, col = position(BAD_RUNTIME, '```qq test')
     check_location(test('--doc', 'checks/broken_project/load.qq'), 'load.qq', line, col)
     unsupported = test('--doc', '-t', 'native', 'src/guide.qq')
-    assert unsupported.returncode == 2 and 'interpreter' in unsupported.stderr, unsupported
+    require(unsupported.returncode == 2 and 'interpreter' in unsupported.stderr, unsupported)
     line, _ = position(UNCLOSED, '```qq test')
     check_location(test('--doc', 'checks/unclosed.qq'), 'unclosed.qq', line)
 

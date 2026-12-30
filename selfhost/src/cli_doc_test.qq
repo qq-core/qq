@@ -31,10 +31,14 @@ _display(og Origin,ctx const *Ctx,at SourceLoc) diag_columns.DisplayLoc:
 _diagnostics(og Origin,ctx *Ctx) uses alloc mem io:
  for i..ctx.diags.len:
   raw=diag_columns.error_sites(&ctx.diags[i]); mapped SourceLoc[4]
-  for j..raw.len: mapped[j]=_mapped(og,ctx,raw[j],j==0)
+  timeline=diag_timeline.source_sites(&ctx.diags[i])
+  for j..raw.len:
+   mapped[j]=_mapped(og,ctx,raw[j],j==0)
+   at=timeline[j]
+   if at.line!=0: timeline[j]=_mapped(og,ctx,at)
   sites diag_columns.DisplayLoc[4]
   for j..raw.len: sites[j]=_display(og,ctx,mapped[j])
-  diag_columns.print_error_at(ctx,i,&sites)
+  diag_columns.print_error_at(ctx,i,&sites,&timeline,og.path)
  for i..ctx.warnings.len:
   w=ctx.warnings[i]; mapped=_mapped(og,ctx,SourceLoc{w.file w.line w.col},true)
   diag_columns.print_warning_at(ctx,i,_display(og,ctx,mapped))
