@@ -203,14 +203,20 @@ _projected(sm *Sema,id uint) bool:
  ty<sm.tys.len&&((sm.tys[ty].kind in K_BYTES,K_SLICE)||(ex.kind==EK_FIELD&&ty==T_STR))
 
 // A precise write to a string table leaves the bytes it references unchanged.
-pkg text_fields(sm *Sema,ty,fields uint) bool:
+// A retained string also rules out nested owners in the written fields.
+pkg text_fields(sm *Sema,ty,fields uint,retained bool=false) bool:
  if fields==0||(fields & (1<<63))!=0||ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return false
  ty=sm.tys[ty].a
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
  si=sm.structs[sm.tys[ty].a]
  while fields!=0:
   ix=ctz(fields)
-  if ix>=si.f_n||(_storage_type(sm,sm.sfields[si.f_s+ix].ty) & (BYTE_DATA|EXTERNAL))!=0: return false
+  if ix>=si.f_n: return false
+  t=sm.sfields[si.f_s+ix].ty
+  if (_storage_type(sm,t) & (BYTE_DATA|EXTERNAL))!=0: return false
+  if retained&&is_owns_ty(sm,t):
+   elem=sm.vec_buf_elem(t)
+   if elem==NO||is_owns_ty(sm,elem): return false
   fields&=fields-1
  true
 

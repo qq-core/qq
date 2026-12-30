@@ -48,19 +48,6 @@ _scalar_read(sm *Sema,id uint) bool:
  budget=64
  is_scalar_ty(sm,sm.einfo[id].ty)&&scfg_table.read_expr(sm,id,0,&budget,true)
 
-// A table element may retain a string, but a write through a pointer,
-// a byte buffer or a nested owner can change its backing storage.
-_stores_text(sm *Sema,ty,writes uint) bool:
- if !scfg_table.text_fields(sm,ty,writes): return false
- si=sm.structs[sm.tys[sm.tys[ty].a].a]
- while writes!=0:
-  t=sm.sfields[si.f_s+ctz(writes)].ty
-  if is_owns_ty(sm,t):
-   elem=sm.vec_buf_elem(t)
-   if elem==NO||is_owns_ty(sm,elem): return false
-  writes&=writes-1
- true
-
 pkg source(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,eid,recv,root uint) (uint,uint):
  if st.saturated||!sum.converged||key_root_kind(root)!=SC_ROOT_PARAM||root!=key_root_only(root): return (NO,0)
  if recv>=sm.einfo.len||sm.ctx.exprs[recv].kind!=EK_IDENT||sm.einfo[recv].rk!=RK_LOCAL: return (NO,0)
@@ -86,7 +73,7 @@ pkg source(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,eid,r
    text=a
   elif !_scalar_read(sm,a): return (NO,0)
  ty=sm.einfo[recv].ty;writes=cs.mut_self_fmask|cs.scalar_self_fmask
- if text==NO||!_stores_text(sm,ty,writes)||!scfg_table.stable_input(sm,cfg,root): return (NO,0)
+ if text==NO||!scfg_table.text_fields(sm,ty,writes,true)||!scfg_table.stable_input(sm,cfg,root): return (NO,0)
  field=_input(sm,cfg,st,text,root,sm.tys[ty].a)
  if (field & writes)!=0: return (NO,0)
  (text,field)
