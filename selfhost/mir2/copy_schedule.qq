@@ -89,7 +89,7 @@ pkg replay(work []uint,temp uint,pairs,steps const []Move,scratch bool) bool:
 
 /// Append checked copies and report whether the extra word was used.
 /// Start with two zeroed words per location. On failure keep the old prefix.
-pkg schedule(out *Vec<Move>,work []uint,temp uint,pairs const []Move) ?bool uses alloc:
+schedule(out *Vec<Move>,work []uint,temp uint,pairs const []Move) ?bool uses alloc:
  first=out.len
  if _targets(work,temp,pairs,[]):
   scratch=_order(out,work,temp,pairs)
