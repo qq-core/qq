@@ -158,20 +158,57 @@ _fixed(path,log str) bool uses io alloc:
   "/dev/null","-o","/dev/null"],32768) !_: return false
  fixed.ok()&&fixed.stdout.len==0&&log==fixed.stderr.as_str()
 
-_defaults(h *crypto.Sha256) Buf uses io alloc:
+// LLVM can report build features after InstalledDir.
+_build_features(s str) bool:
+ for field in str.split_by(s,','):
+  feature=str.trim(field)
+  if feature.len<2||feature[0]!='+': return false
+  for c in feature[1..]: if !str.is_alnum(c)&&!(c in '-','_',':'): return false
+ true
+
+// A link query has one linker command. An object query must name the selected integrated frontend.
+pkg driver_plan(log str,driver str="",real str="") ?(str,str):
+ rows=str.lines(log)
+ _,version=str.split_once(rows.next()?,"clang version ")?
+ if version.len==0||!str.is_digit(version[0]): return none
+ header=rows.next()?
+ if !str.starts_with(header,"Target: x86_64-")||!str.ends_with(header,"-linux-gnu"): return none
+ target=header["Target: ".len..]
+ if target!="x86_64-linux-gnu":
+  vendor=str.strip_suffix(target["x86_64-".len..],"-linux-gnu")
+  if vendor.len==0: return none
+  for c in vendor: if !str.is_alnum(c)&&!(c in '_','.'): return none
+ if rows.next()? !="Thread model: posix": return none
+ installed=rows.next()?
+ if !str.starts_with(installed,"InstalledDir: "): return none
+ dir=installed["InstalledDir: ".len..]
+ line=rows.next()?
+ if str.starts_with(line,"Build config: "):
+  if !_build_features(line["Build config: ".len..]): return none
+  line=rows.next()?
+ if driver.len==0:
+  if !(dir in "/usr/bin","/bin"): return none
+ else:
+  if dir!=str.path_dir(driver)||line!=" (in-process)": return none
+  line=str.trim(rows.next()?)
+  parts=str.split_by(line,' ')
+  for arg in [real,"-cc1","-triple",target,"-emit-obj"]:
+   t=parts.next()?
+   if t.len<3||t[0]!='"'||t[t.len-1]!='"'||t[1..t.len-1]!=arg: return none
+  if str.contains(line[parts.pos..],"\"-cc1\""): return none
+ if line.len==0: return none
+ if _=rows.next(): return none
+ (version,str.trim(line))
+
+_defaults(h *crypto.Sha256,driver,real str) Buf uses io alloc:
  use plain=os.capture([_WRAPPER,"clang","-###","-std=c11","-c","-x","c",
   "/dev/null","-o","/dev/null"],32768) !_: return str.buf_new()
  if !plain.ok()||plain.stdout.len!=0: return str.buf_new()
  log=plain.stderr.as_str()
- for line in str.lines(log):
-  if !str.starts_with(line,"Target: "): continue
-  if !str.starts_with(line,"Target: x86_64-")||!str.ends_with(line,"-linux-gnu"): return str.buf_new()
-  // A separate assembler could resolve through a different search path.
-  if str.count(log,"\n \"")!=1||str.count(log," \"-cc1\" ")!=1: return str.buf_new()
-  if !str.contains(log," \"-emit-obj\" "): return str.buf_new()
-  mod_cache_io.field(h,log)
-  return plain.stderr.take()
- str.buf_new()
+ _,line=driver_plan(log,driver,real) else return str.buf_new()
+ if !str.ends_with(line," \"-o\" \"/dev/null\" \"-x\" \"c\" \"/dev/null\""): return str.buf_new()
+ mod_cache_io.field(h,log)
+ plain.stderr.take()
 
 // Host libm can produce different last bits during Clang constant folding.
 _hardware(sp *Pool,h *crypto.Sha256) bool uses io alloc mem:
@@ -224,7 +261,7 @@ pkg open(sp *Pool,prior ImageKey) Toolchain uses io alloc mem sync:
  h=crypto.sha256_init()
  mod_cache_io.field(&h,"qq-c-object-x64-linux-v5")
  if t.stamp.len==0||!_hardware(sp,&h): return Toolchain{}
- use log=_defaults(&h)
+ use log=_defaults(&h,cc.path,cc.real)
  if log.len==0: return Toolchain{}
  // Only the compiler produces this object. The final link resolves its own tools.
  mod_cache_io.field(&h,cc.path)

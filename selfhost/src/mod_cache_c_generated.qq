@@ -110,21 +110,17 @@ _complete_object(path str) bool uses io:
 // Accept one integrated compile plan. Keep the driver's target, language and optimization flags.
 // Clang derives each main file name and sibling object path from the corresponding input.
 _plan(log,driver,real,source,object str,av *Vec<str>) bool uses alloc:
- pre,line=str.split_once(log,"\n (in-process)\n ") else return false
+ version,line=mod_cache_c_tool.driver_plan(log,driver,real) else return false
  // The integrated frontend interface is version specific.
- version,info=str.split_once(pre,"\nTarget: ") else return false
- if str.contains(version,"\n")||!str.contains(version,"clang version 18."): return false
- target,dir=str.split_once(info,"\nThread model: posix\nInstalledDir: ") else return false
- if dir!=str.path_dir(driver)||!str.starts_with(target,"x86_64-")||!str.ends_with(target,"-linux-gnu"): return false
+ if !str.starts_with(version,"18."): return false
  use parts=vec.with_cap<str>(128)
- for token in str.split_by(str.trim(line),' '):
+ for token in str.split_by(line,' '):
   if token.len<3||token[0]!='"'||token[token.len-1]!='"': return false
   arg=token[1..token.len-1]
   for b in arg: if !str.is_alnum(b)&&!(b in '/','-','.',',','_','=','+',':'): return false
   parts.push(arg)
  n=parts.len
- if n<12||parts[0]!=real||parts[1]!="-cc1"||parts[2]!="-triple"||parts[3]!=target||parts[4]!="-emit-obj": return false
- if parts[n-5]!="-o"||parts[n-4]!=object||parts[n-3]!="-x"||parts[n-2]!="c"||parts[n-1]!=source: return false
+ if n<12||parts[n-5]!="-o"||parts[n-4]!=object||parts[n-3]!="-x"||parts[n-2]!="c"||parts[n-1]!=source: return false
  name=false
  i=0
  while i<n-5:
@@ -132,7 +128,7 @@ _plan(log,driver,real,source,object str,av *Vec<str>) bool uses alloc:
   if arg=="-main-file-name":
    if name||i>=n-5||parts[i]!=path_base(source): return false
    name=true;i++
-  elif arg=="-o"||arg==source||arg==object||(arg=="-cc1"&&i!=2): return false
+  elif arg=="-o"||arg==source||arg==object: return false
   else: av.push(arg)
  av.push("-x");av.push("c")
  name
@@ -230,3 +226,22 @@ pkg Session.finish(sp *Pool,complete bool) bool uses io alloc mem:
   if !str.starts_with(obj.as_str(),"\x7fELF")||str.contains(obj.as_str(),stage): continue
   mod_cache_io.write(sp,units[i].key[..] as str,"gco",obj.as_str(),&records)
  true
+
+test "Clang batch plan requires one matching frontend with or without build features":
+ use sp=pool_new()
+ driver="/usr/bin/clang";real="/usr/lib/llvm-18/bin/clang"
+ header="clang version 18.1.3\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin\n"
+ cfg="Build config: +assertions, +unoptimized\n"
+ prefix=" (in-process)\n \"/usr/lib/llvm-18/bin/clang\" \"-cc1\" \"-triple\" \"x86_64-pc-linux-gnu\""
+ cmd=join2(&sp,prefix," \"-emit-obj\" \"-main-file-name\" \"u.c\" \"-o\" \"u.o\" \"-x\" \"c\" \"u.c\"\n")
+ use av=vec.with_cap<str>(12)
+ for metadata in ["",cfg]:
+  av.clear()
+  assert(_plan(join3(&sp,header,metadata,cmd),driver,real,"u.c","u.o",&av))
+  assert(av.len==7&&av[0]==real&&av[5]=="-x"&&av[6]=="c")
+ for metadata in [join2(&sp,cfg,cfg),"Build config: +assertions,\n","Configuration file: clang.cfg\n"]:
+  av.clear()
+  assert(!_plan(join3(&sp,header,metadata,cmd),driver,real,"u.c","u.o",&av))
+ for trailer in ["\t\"/usr/bin/as\" \"u.s\"\n","clang: warning: ignored flag\n"]:
+  av.clear()
+  assert(!_plan(join3(&sp,header,cmd,trailer),driver,real,"u.c","u.o",&av))

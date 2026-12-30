@@ -47,29 +47,9 @@ _command(av *Vec<str>,threads bool) Buf uses io alloc:
  if !r.ok()||r.stdout.len!=0: return str.buf_new()
  r.stderr.take()
 
-// LLVM can report build features after InstalledDir.
-_build_features(s str) bool:
- for field in str.split_by(s,','):
-  feature=str.trim(field)
-  if feature.len<2||feature[0]!='+': return false
-  for c in feature[1..]: if !str.is_alnum(c)&&!(c in '-','_',':'): return false
- true
-
 // Accept one unescaped line of quoted arguments with no extra diagnostics.
 _args(sp *Pool,log,ld,out str,objects const []str,argv *Vec<str>) bool uses io alloc mem:
- line="";n=0;features=false
- for s in str.lines(log):
-  if n==0 {if !str.contains(s,"clang version "): return false}
-  elif n==1 {if !str.starts_with(s,"Target: x86_64-")||!str.ends_with(s,"-linux-gnu"): return false}
-  elif n==2 {if s!="Thread model: posix": return false}
-  elif n==3 {if !(s in "InstalledDir: /usr/bin","InstalledDir: /bin"): return false}
-  elif n==4&&str.starts_with(s,"Build config: "):
-   if !_build_features(s["Build config: ".len..]): return false
-   features=true
-  elif n==4||(n==5&&features): line=str.trim(s)
-  else: return false
-  n++
- if line.len==0: return false
+ _,line=mod_cache_c_tool.driver_plan(log) else return false
  start=argv.len;has_obj=false;has_out=false;output=false
  for tok in str.split_by(line,' '):
   if tok.len<3||tok[0]!='"'||tok[tok.len-1]!='"': return false
