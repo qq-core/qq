@@ -39,8 +39,9 @@ pkg cold(sm *Sema,entry uint) reach.Reach uses alloc mem:
   keep=start+n+1<=_LIST_LIMIT
   if keep: known.starts[id]=start
   known.edges.push(0)
-  w=reach.Walk{=sm fn_live=&seen glob_live=&no_globals ca_live=&mask.ca_live wl=&known.edges for_impact=true
-   usage=&usage}
+  // Both walks select emitted code. Layout query operands stay unevaluated.
+  w=reach.Walk{=sm fn_live=&seen glob_live=&no_globals ca_live=&mask.ca_live wl=&known.edges
+   for_impact=true runtime=true usage=&usage}
   _visit(&w,id,nf)
   known.edges[start]=known.edges.len-start-1
   check_invoke=false
@@ -61,7 +62,7 @@ pkg cold(sm *Sema,entry uint) reach.Reach uses alloc mem:
   // Impact includes the invoke body of a constructed closure. Check
   // whether this caller actually needs it before marking it for emission.
   if check_invoke:
-   direct=reach.Walk{=sm fn_live=&mask.fn_live glob_live=&no_globals ca_live=&mask.ca_live wl=&pending}
+   direct=reach.Walk{=sm fn_live=&mask.fn_live glob_live=&no_globals ca_live=&mask.ca_live wl=&pending runtime=true}
    _visit(&direct,id,nf)
  mask.installs_signal=usage.builtins[tys.BI_SIGNAL_INSTALL]
  use old=mem.replace(&sm.reach_state.parts.calls,known)

@@ -101,15 +101,15 @@ def adjacent_comments(trial):
 
 
 def closure_calls(trial):
-    # Impact follows constructed closures. Emission needs only invoked
-    # bodies, including when both edges occur in the same caller.
+    # Only f runs. Both the initial walk and the closure recheck must
+    # skip the calls under sizeof.
     change(trial.main, """import core
 const _VALUES uint[3]=[9,11,13]
 _dead() uint: _VALUES[1]
 check() uint uses alloc io:
  x=os.argc()
  z=move || { _dead()+x }
- _=z
+ _=sizeof(z()+_dead())
  f=move || { core.offset()+x }
  f()
 """)
