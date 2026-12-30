@@ -9,14 +9,6 @@ _taken_vec_slot(sm *Sema,fid uint) bool:
  s const *SInfo=&sm.structs[f.recv]
  s.module==f.module&&s.is_mono&&s.orig_mod==f.module&&s.orig_name=="Vec"&&s.orig_n==1&&sm.tids[s.orig_s]==f.ret&&safety_util.std_short_name(sm.ctx,s.module)=="vec"
 
-_uninit_payload(sm *Sema,fid,ty uint,name str) bool:
- if !safety_flags.is_uninit_method(sm,fid,name): return false
- f const *FnInfo=&sm.fns[fid];si const *SInfo=&sm.structs[f.recv]
- f.par_n==0&&sm.tids[si.orig_s]==ty
-
-_owned_uninit_load(sm *Sema,fid,arg,ty uint,name str) bool:
- _uninit_payload(sm,fid,ty,name)&&_address(sm,arg,sm.fns[fid].recv)
-
 _mutable_slot(sm *Sema,t,ty uint) bool:
  t<sm.tys.len&&sm.is_ptr(t)&&!sm.is_const_ptr(t)&&sm.tys[t].a==ty
 
@@ -32,12 +24,15 @@ owned(sm *Sema,fid,load,arg,ty uint) bool uses alloc:
  if fid>=sm.fns.len||arg>=sm.einfo.len: return false
  f const *FnInfo=&sm.fns[fid]
  if f.ret!=ty||f.fallible||f.err_n!=0: return false
- name=f.name
- if name in "take","replace"&&f.recv<sm.structs.len&&_field(sm,arg,f.recv,0):
-  return _box_move(sm,fid,load,arg,ty)&&safety_util.is_send_ty0(sm,ty)
+ name=f.name;recv=f.recv
+ mod=f.module;n=f.par_n
+ if name in "take","replace"&&recv<sm.structs.len&&_field(sm,arg,recv,0):
+  s=&sm.structs[recv]
+  if s.module!=mod||s.orig_mod!=mod||ty==NO||safety_flags.box_payload(sm,recv)!=ty: return false
+  return _extracted(sm,fid,load,arg,ty,true)&&safety_util.is_send_ty0(sm,ty)
  if name in "take","_take_live_owned":
-  method=if name=="take": "take" else: "_take_live_owned"
-  return _owned_uninit_load(sm,fid,arg,ty,method)&&safety_util.is_send_ty0(sm,ty)
+  if !safety_flags.is_uninit_method(sm,fid,name)||n!=0||sm.tids[sm.structs[recv].orig_s]!=ty: return false
+  return _address(sm,arg,recv)&&safety_util.is_send_ty0(sm,ty)
  if name!="_exchange"&&!str.starts_with(name,"_exchange$"): return false
  _owned_exchange_load(sm,fid,arg,ty)&&safety_util.is_send_ty0(sm,ty)
 
@@ -83,11 +78,6 @@ _field(sm *Sema,e,sid,n uint) bool:
 _address(sm *Sema,e,sid uint) bool:
  ex=sm.ctx.exprs[e]
  ex.kind==EK_ADDROF&&_field(sm,ex.a,sid,0)
-
-_box_move(sm *Sema,fid,load,slot,ty uint) bool uses alloc:
- f=sm.fns[fid];s=&sm.structs[f.recv]
- if s.module!=f.module||s.orig_mod!=f.module||ty==NO||safety_flags.box_payload(sm,f.recv)!=ty: return false
- _extracted(sm,fid,load,slot,ty,true)
 
 // A returned slot value survives replacement of its old container.
 // Its callers still inherit any loans carried by the payload.
