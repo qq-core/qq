@@ -34,14 +34,30 @@ def check_help(qq, work, *, seed=False):
     env = dict(os.environ, HOME=str(work), USERPROFILE=str(work),
                QQ_CACHE=str(work / "cache"), QQ_STD=str(ROOT / "std"))
 
-    def run(*args, status=0):
+    def run(*args, status=0, json_error=False):
         result = subprocess.run([str(qq), *args], env=env, capture_output=True, timeout=15)
-        assert result.returncode == status, (args, result)
-        if status == 0:
-            assert result.stdout and not result.stderr, (args, result)
-        else:
-            assert result.stderr and not result.stdout, (args, result)
+        expected, other = result.stdout, result.stderr
+        if status and not json_error:
+            expected, other = other, expected
+        if result.returncode != status or not expected or other:
+            raise AssertionError((args, result))
         return result
+
+    bad = '--bad"flag'
+    for cmd in ("check", "sigs"):
+        run(cmd, bad, "--", "--json", status=2)
+        for flags in ((bad, "--json"), ("--json", bad)):
+            result = run(cmd, *flags, status=2, json_error=True)
+            report = json.loads(result.stdout)
+            error, = report["errors"]
+            if report["ok"] is not False or error["code"] != "E001" or bad not in error["msg"]:
+                raise AssertionError((cmd, flags, report))
+
+    if seed:
+        run("sigs", "--jsonl", status=2)
+        stream = run("check", bad, "--jsonl", status=2, json_error=True)
+        if json.loads(stream.stdout)["code"] != "E001":
+            raise AssertionError(stream)
 
     top = run().stdout
     assert top.startswith(b"qq ")

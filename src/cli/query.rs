@@ -26,21 +26,26 @@ fn print_json_err(stdout: &mut Output, sm: &SourceMap, diags: &DiagBag) {
     stdout.print(format_args!("{out}}}\n"));
 }
 
-pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
-    let mut usage = |msg: &str| {
-        if args.iter().any(|a| a == "--json" || a == "--jsonl") {
-            let (mut sm, mut diags) = (SourceMap::new(), DiagBag::default());
-            loader::input_error(&mut sm, &mut diags, msg);
-            if args.iter().any(|a| a == "--jsonl") && !args.iter().any(|a| a == "--json") {
-                stdout.print(format_args!("{}", diags.render_json(&sm)));
-            } else {
-                print_json_err(stdout, &sm, &diags);
-            }
+// An invalid flag can precede the output option. Ignore arguments past the separator.
+fn query_usage(args: &[String], stdout: &mut Output, msg: &str, allow_jsonl: bool) -> i32 {
+    let mut flags = args.iter().take_while(|a| *a != "--");
+    let json = flags.clone().any(|a| a == "--json");
+    if json || (allow_jsonl && flags.any(|a| a == "--jsonl")) {
+        let (mut sm, mut diags) = (SourceMap::new(), DiagBag::default());
+        loader::input_error(&mut sm, &mut diags, msg);
+        if json {
+            print_json_err(stdout, &sm, &diags);
         } else {
-            eprintln!("{msg}");
+            stdout.print(format_args!("{}", diags.render_json(&sm)));
         }
-        2
-    };
+    } else {
+        eprintln!("{msg}");
+    }
+    2
+}
+
+pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
+    let mut usage = |msg: &str| query_usage(args, stdout, msg, true);
     let (mut json, mut jsonl, mut compact, mut dead) = (false, false, false, false);
     let (mut fix, mut show_t, mut warn_leaks, mut freestanding, mut safety_shadow, mut safety_cutover, mut library_mode) = (false, false, false, false, false, false, false);
     let (mut stack_limit, mut files, mut i) = (None, Vec::new(), 0);
@@ -243,7 +248,7 @@ pub(super) fn cmd_sigs(args: &[String], stdout: &mut Output) -> i32 {
             "--pub" => opts.only_pub = true,
             "--layout" => opts.layout = true,
             "--lines" => opts.lines = true,
-            s if s.starts_with('-') => { eprintln!("qq sigs: unknown flag '{s}'"); return 2; }
+            s if s.starts_with('-') => return query_usage(args, stdout, &format!("qq sigs: unknown flag {s}"), false),
             _ => files.push(PathBuf::from(a)),
         }
     }
@@ -251,9 +256,7 @@ pub(super) fn cmd_sigs(args: &[String], stdout: &mut Output) -> i32 {
         Ok(f) => f,
         Err(e) => {
             let msg = format!("qq sigs: {e}");
-            if json { let (mut sm, mut d) = (SourceMap::new(), DiagBag::default()); loader::input_error(&mut sm, &mut d, msg); print_json_err(stdout, &sm, &d); }
-            else { eprintln!("{msg}"); }
-            return 2;
+            return query_usage(args, stdout, &msg, false);
         }
     };
     match load_and_check_timed(&files, CheckOpts::default(), None, &[], json, false) {
