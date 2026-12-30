@@ -218,7 +218,12 @@ impl Parser<'_> {
         loop {
             let (mut tag, start) = self.expect_ident("error tag");
             if tag.is_empty() { break; }
-            if self.at(&TokKind::Dot) && matches!(self.peek(1).kind, TokKind::Ident(_)) { self.bump(); let (member, _) = self.expect_ident("error alias name"); tag.push('.'); tag.push_str(&member); }
+            if self.at(&TokKind::Dot) && matches!(self.peek(1).kind, TokKind::Ident(_)) {
+                self.bump();
+                let (member, _) = self.expect_ident("error alias name");
+                tag.push('.');
+                tag.push_str(&member);
+            }
             if self.at(&TokKind::LParen) {
                 let paren = self.bump().span;
                 let qualified = tag.contains('.');
