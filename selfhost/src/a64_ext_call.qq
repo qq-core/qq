@@ -92,9 +92,10 @@ pkg norm_scalar(g *AGen,rd,ty uint):
  if ty==T_BOOL: g.a.uxtb(rd,rd)
  norm_reg(g,rd,ty)
 
-// A pointer cast can hide a C callee that leaves the upper result bits unspecified.
+// Darwin can resolve C function pointers at runtime even without an extern declaration.
+// Only the declared result width is defined on return from a C call.
 pkg norm_indirect_result(g *AGen,callee_kind,ty uint):
- if !g.is_raw&&callee_kind==K_FNPTR&&g.sm.externs.len!=0: norm_scalar(g,0,ty)
+ if !g.is_raw&&callee_kind==K_FNPTR&&(!g.is_linux||g.sm.externs.len!=0): norm_scalar(g,0,ty)
 
 _finish(g *AGen,ty,dst,slot uint,v Value):
  if v.scalar:
@@ -200,3 +201,15 @@ test "empty AArch64 extern results only materialize a requested address":
  ctx=ast.ctx_new()
  sm=sema_new(&ctx)
  _test_empty_result(&sm)
+
+_test_darwin_result(sm *Sema):
+ g=_test_gen(sm)
+ norm_indirect_result(&g,K_FNPTR,T_I32)
+ norm_indirect_result(&g,K_FNPTR,T_BOOL)
+ // Sign extend W0 for i32 and isolate the low byte before testing a bool.
+ assert(g.a.pos()>=2&&g.a.words[0]==0x93407c00&&g.a.words[1]==0x53001c00)
+
+test "Darwin function pointers respect result widths without declared externs":
+ ctx=ast.ctx_new()
+ sm=sema_new(&ctx)
+ _test_darwin_result(&sm)
