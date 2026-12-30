@@ -3,7 +3,7 @@ import rv_common.*; import rv64_asm: lwu
 import ast: NO, SourceLoc
 import a64_asm: put32
 import rv64_rt: syscall, emit_exit
-import linux_abi: SYS_WRITE
+import linux_abi: SYS_WRITE,SYS_WRITEV
 import diff_trace; import c_hdr; import elf64
 
 SITE = 8
@@ -226,17 +226,16 @@ pkg emit_compact(a *Asm,sm *tys.Sema,ro *Buf) uses alloc:
   if fx.kind!=FX_TRAP||fx.a>>32==0: continue
   if p=table.targets.get(fx.a) {a.fixups[i].b=p;continue}
   if handler==0:
-   wr=_writer(a)
    handler=a.pos()
    emit_ro_addr(a,S2,0)
-   if shared:
-    lwu(a,A1,S4,0)
-    a.andi(A1,A1,-2)
-    a.add(A1,S2,A1)
-    lwu(a,A2,A1,0)
-    a.addi(A1,A1,4)
-    a.call_pos(wr)
-   else: _write(a,0,wr)
+   lwu(a,A1,S4,0)
+   if shared: a.andi(A1,A1,-2)
+   a.add(A1,S2,A1)
+   lwu(a,A2,A1,0)
+   a.addi(A1,A1,4)
+   a.addi(SP,SP,-32)
+   a.sd(A1,SP,0);a.sd(A2,SP,8)
+   short=a.short_br;a.short_br=true
    if shared:
     a.addi(A1,S4,4)
     a.lbu(A2,S4,0)
@@ -250,7 +249,9 @@ pkg emit_compact(a *Asm,sm *tys.Sema,ro *Buf) uses alloc:
    else:
     a.lbu(A2,S4,4)
     a.addi(A1,S4,5)
-   a.call_pos(wr)
+   a.sd(A1,SP,16);a.sd(A2,SP,24)
+   _write_record(a)
+   a.short_br=short
    a.li(A0,1)
    emit_exit(a)
   pc=a.pos()
@@ -263,3 +264,32 @@ pkg emit_compact(a *Asm,sm *tys.Sema,ro *Buf) uses alloc:
    j=a.reserve_pair()
    rv64_asm.patch_auipc_jalr(a,j,j*4,handler*4,true)
  if ro.len>0xffffffff: a.overflow=true
+
+// Submit both spans together. A rejected writev consumes zero bytes.
+// Carry any excess past the prefix into the line, then write only the suffix.
+_write_record(a *Asm) uses alloc:
+ a.mv(A1,SP);a.li(A2,2)
+ a.li(T0,-4 as uint)
+ retry=a.pos()
+ a.li(A0,2);syscall(a,SYS_WRITEV)
+ a.b_pos(BR_EQ,A0,T0,retry)
+ stop=a.b_fwd(BR_EQ,A0,ZERO)
+ positive=a.b_fwd(BR_GE,A0,ZERO)
+ a.mv(A0,ZERO)
+ a.patch_j_here(positive)
+ a.mv(A3,SP)
+ span=a.pos()
+ a.ld(A1,A3,0);a.ld(A2,A3,8)
+ consume=a.pos()
+ a.sub(A2,A2,A0);partial=a.b_fwd(BR_LT,ZERO,A2)
+ done=a.b_fwd(BR_NE,A3,SP)
+ a.addi(A3,SP,16);a.neg(A0,A2)
+ a.j_pos(span)
+ a.patch_j_here(partial)
+ a.add(A1,A1,A0)
+ write=a.pos()
+ a.li(A0,2);syscall(a,SYS_WRITE)
+ a.b_pos(BR_EQ,A0,T0,write)
+ a.b_pos(BR_LT,ZERO,A0,consume)
+ a.patch_j_here(done)
+ a.patch_j_here(stop)

@@ -25,6 +25,7 @@ pkg const SYS_GETDENTS64 = 61
 pkg const SYS_LSEEK = 62
 pkg const SYS_READ = 63
 pkg const SYS_WRITE = 64
+pkg const SYS_WRITEV=66
 pkg const SYS_PREAD64 = 67
 pkg const SYS_PWRITE64 = 68
 pkg const SYS_PPOLL = 73
