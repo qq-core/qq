@@ -1,6 +1,7 @@
 /// Identify the installed Linux compiler and its runtime libraries by content.
 import pool.*
 import std/bytes
+import std/par
 
 _LOADER="/lib64/ld-linux-x86-64.so.2"
 _LD_CACHE="/etc/ld.so.cache"
@@ -14,9 +15,10 @@ pkg struct ImageKey: probe byte[32],key,compiler str
 pkg struct Toolchain:
  key,path,real,stamp,selection,compiler str
  deps ToolDeps
+ pending bool
  probe byte[32]
 
-struct ToolDeps: files str[64],n uint
+struct ToolDeps: files str[64],n,largest,size uint
 
 // Require the actual interpreter before asking that interpreter to enumerate libraries.
 _uses_loader(path str) bool uses io:
@@ -66,9 +68,35 @@ ToolDeps._add(sp *Pool,path str) bool uses io alloc mem:
  if canonical!=_LD_CACHE&&!(str.starts_with(canonical,"/usr/lib/")||str.starts_with(canonical,"/usr/lib64/")||
   str.starts_with(canonical,"/lib/")||str.starts_with(canonical,"/lib64/")||
   str.starts_with(canonical,"/usr/bin/")||str.starts_with(canonical,"/bin/")): return false
+ if st.size>size {largest=n;size=st.size}
  files[n]=sp.dup(path)
  n++
  true
+
+struct _Image: digest byte[32],ok bool
+
+_read_image(name Buf) _Image uses io alloc:
+ use path=name
+ h=crypto.sha256_init()
+ if !check_cache.image(&h,path.as_str()): return _Image{}
+ _Image{digest=h.finish_bytes() ok=true}
+
+// Keep the same file order and key on one worker or after thread refusal.
+ToolDeps._contents(h *crypto.Sha256,task ?*par.Future<_Image>=none) bool uses io alloc sync:
+ mod_cache_io.num(h,largest)
+ for i..n:
+  if i!=largest&&!check_cache.image(h,files[i]): return false
+ image=if job=task: job.join() else: _read_image(str.buf_from(files[largest]))
+ if !image.ok: return false
+ h.update_bytes(image.digest[..])
+ true
+
+// The largest LLVM library often accounts for half of the installed bytes.
+ToolDeps._images(h *crypto.Sha256) bool uses io alloc sync:
+ if size>=1<<20&&mod_cache_c_jobs.limit(2)>1:
+  use worker=par.go(_read_image,str.buf_from(files[largest])) !_: return _contents(h)
+  return _contents(h,&worker)
+ _contents(h)
 
 // Keep each executable's resolved dependencies in loader order, without ASLR addresses.
 _libs(sp *Pool,exe str,h *crypto.Sha256,record ?*ToolDeps) bool uses io alloc mem:
@@ -118,7 +146,11 @@ Toolchain._stamp(sp *Pool) str uses io alloc mem:
  sp.dup(ids.stdout.as_str())
 
 pkg Toolchain.current(sp *Pool) bool uses io alloc mem:
- key.len>0&&_same(sp)
+ if key.len==0: return false
+ pending=false
+ if _same(sp): return true
+ key=""
+ false
 
 // The ordinary lookup must agree with a usable, absolute compiler path.
 _fixed(path,log str) bool uses io alloc:
@@ -171,7 +203,7 @@ _hardware(sp *Pool,h *crypto.Sha256) bool uses io alloc mem:
  mod_cache_io.field(h,signature)
  true
 
-pkg open(sp *Pool,prior ImageKey) Toolchain uses io alloc mem:
+pkg open(sp *Pool,prior ImageKey) Toolchain uses io alloc mem sync:
  if (check_cache.disabled(false)||!check_cache.default_driver()||!fs.is_symlink("/proc/self/exe")||
   fs.path_kind(_PRELOAD)!=fs.PK_MISSING||fs.path_kind(_LD_CACHE)!=fs.PK_FILE): return Toolchain{}
  for name in ["LD_DEBUG","LD_DEBUG_OUTPUT","LD_PROFILE","LD_ASSUME_KERNEL","LD_TRACE_LOADED_OBJECTS",
@@ -190,7 +222,7 @@ pkg open(sp *Pool,prior ImageKey) Toolchain uses io alloc mem:
  if t.selection.len==0: return Toolchain{}
  t.stamp=t._stamp(sp)
  h=crypto.sha256_init()
- mod_cache_io.field(&h,"qq-c-object-x64-linux-v4")
+ mod_cache_io.field(&h,"qq-c-object-x64-linux-v5")
  if t.stamp.len==0||!_hardware(sp,&h): return Toolchain{}
  use log=_defaults(&h)
  if log.len==0: return Toolchain{}
@@ -213,14 +245,16 @@ pkg open(sp *Pool,prior ImageKey) Toolchain uses io alloc mem:
  if prior.key.len>0&&prior.probe==t.probe:
   t.key=prior.key
   return t
- for i..t.deps.n:
-  if !check_cache.image(&h,t.deps.files[i]): return Toolchain{}
+ if !t.deps._images(&h): return Toolchain{}
  t.key=mod_cache_io.digest(sp,&h)
  // The ordinary driver still runs on every lookup. Remember agreement with
  // its absolute path only for this exact invocation plan and installed bytes.
  use known=mod_cache_io.read(sp,t.key,"cplan",64)
- confirmed=known.as_str()==t.key
- if !confirmed&&!_fixed(cc.path,log.as_str()): return Toolchain{}
- if !t._same(sp): return Toolchain{}
- if !confirmed: mod_cache_io.write(sp,t.key,"cplan",t.key)
+ // On a confirmed plan the final check also covers restored objects.
+ // Recheck before launching a compiler if any object is missing.
+ if known.as_str()==t.key:
+  t.pending=true
+  return t
+ if !_fixed(cc.path,log.as_str())||!t._same(sp): return Toolchain{}
+ mod_cache_io.write(sp,t.key,"cplan",t.key)
  t

@@ -224,11 +224,6 @@ pkg Bundles.close() uses io alloc sync:
  writes.close()
  records.close()
 
-Bundles._current(sp *Pool) bool uses io alloc mem:
- if tool.current(sp): return true
- tool.key=""
- false
-
 Bundles._save(sp *Pool,obj PendingObject) uses io alloc mem:
  use raw=fs.read_limit(obj.path,_MAX_INPUT) !_: return
  if !str.contains(raw.as_str(),obj.root)&&!str.contains(raw.as_str(),str.path_dir(obj.path)):
@@ -241,7 +236,7 @@ pkg Bundles.ready() BundleResult uses io alloc mem sync:
  if !unverified: return .Ready
  jobs.finish()
  use sp=pool_new()
- if !_current(&sp): return .Retry
+ if !tool.current(&sp): return .Retry
  for i..writes.len:
   if ok=jobs.replay(i):
    if !ok: return .Failed
@@ -285,16 +280,16 @@ pkg Bundles.compile(owner *Pool,argv const []str,root str,prior mod_cache_c_tool
  if cached.len>0&&_restore(obj,cached.as_str()):
   // After showing driver output, validate each hit so an earlier command never repeats.
   if ordinary:
-   if _current(&sp): return true
+   if tool.current(&sp): return true
    fs.remove(obj) !_: _=0
    return false
   unverified=true
   return true
- if ordinary&&!_current(&sp): return false
+ if (ordinary||tool.pending)&&!tool.current(&sp): return false
  // The toolchain probe admitted the standard driver options. Use those options on a miss.
  if !jobs.run(argv,tool.path,writes.len,!ordinary): return false
  if ordinary:
-  if !_current(&sp): return false
+  if !tool.current(&sp): return false
   _save(&sp,PendingObject{=key path=obj =root})
  else:
   unverified=true

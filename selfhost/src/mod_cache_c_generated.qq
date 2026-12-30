@@ -32,7 +32,7 @@ pkg Session.close() uses io alloc:
 pkg Session.active() bool: records.name.len!=0
 
 pkg open(sp *Pool,stage str,paths,objects const []str,reuse bool,
- prior mod_cache_c_tool.ImageKey) Session uses io alloc mem:
+ prior mod_cache_c_tool.ImageKey) Session uses io alloc mem sync:
  if !reuse||paths.len==0||stage.len<=1||stage[0]!='/': return Session{}
  for b in stage: if !str.is_alnum(b)&&!(b in '/','_','-','.',' '): return Session{}
  header=join2(sp,stage,"/qq_common.h")
@@ -103,6 +103,7 @@ pkg Session.prepare(sp *Pool,prefix const []str,workers uint) bool uses io alloc
  for i..paths.len:
   if !_lookup(h,i): return false
  groups=misses.len
+ if groups!=0&&tool.pending&&!tool.current(sp): return false
  if groups>=workers*mod_cache_c_batch.MIN:
   drop_val(&command)
   use args=_args(prefix,misses[0])
