@@ -66,6 +66,12 @@ _block_name(w *Scan,sid uint,second bool=false):
  i=_formal_index(w.sm,w.par_s,w.states.len,if second: st.s2 else: st.s)
  if i!=NO: w.states[i]=_BLOCKED
 
+_formal(w *Scan,id uint) uint:
+ sm=w.sm
+ if id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.ctx.exprs[id].kind!=EK_IDENT: return NO
+ ei=sm.einfo[id]
+ if ei.rk==RK_LOCAL&&ei.r1<w.states.len&&sm.fparams[w.par_s+ei.r1].ty==ei.ty: ei.r1 else: NO
+
 _projection(w *Scan,eid uint) uint:
  sm=w.sm;id=eid
  while sm.ctx.exprs[id].kind==EK_FIELD:
@@ -85,18 +91,15 @@ _projection(w *Scan,eid uint) uint:
   record=sm.structs[ei.r1]
   if record.is_opaque||ei.r2>=record.f_n||sm.sfields[record.f_s+ei.r2].ty!=ei.ty: return NO
   id=base
- if id==eid||sm.ctx.exprs[id].kind!=EK_IDENT: return NO
- ei=sm.einfo[id]
- if ei.rk!=RK_LOCAL||ei.r1>=w.states.len||sm.fparams[w.par_s+ei.r1].ty!=ei.ty: return NO
- ei.r1
+ if id==eid: NO else: _formal(w,id)
 
 _forward(w *Scan,arg,fid,pi uint) bool uses alloc:
  sm=w.sm
  if arg>=sm.einfo.len||arg>=sm.ctx.exprs.len: return false
  e=sm.ctx.exprs[arg];id=if e.kind==EK_ADDROF: e.a else: arg
- if id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
- ei=sm.einfo[id];i=ei.r1
- if ei.rk!=RK_LOCAL||i>=w.states.len||w.states[i]==_BLOCKED||sm.fparams[w.par_s+i].ty!=ei.ty: return false
+ i=_formal(w,id)
+ if i==NO||w.states[i]==_BLOCKED: return false
+ ei=sm.einfo[id]
  f const *FnInfo=&sm.fns[fid];p=sm.fparams[f.par_s+pi]
  if p.use_fields||ei.ty>=sm.tys.len: return false
  if id!=arg:
@@ -142,10 +145,8 @@ _expr(w *Scan,eid uint,observe bool,depth uint) uses alloc:
  // Bounds are evaluated by value even when the indexed place is borrowed or written.
  elif k in EK_INDEX,EK_COALESCE:
   if e.a>=sm.einfo.len||e.a>=sm.ctx.exprs.len {w.unsupported=true;return}
-  base=sm.einfo[e.a];i=base.r1
-  formal=sm.ctx.exprs[e.a].kind==EK_IDENT&&base.rk==RK_LOCAL&&i<w.states.len
-  formal=formal&&sm.fparams[w.par_s+i].ty==base.ty
-  if k==EK_INDEX&&observed&&formal&&_byte_view(sm,base.ty):
+  i=_formal(w,e.a)
+  if k==EK_INDEX&&observed&&i!=NO&&_byte_view(sm,sm.einfo[e.a].ty):
    if w.states[i]!=_BLOCKED: w.states[i]=_INDEXED
   else: _expr(w,e.a,false,next)
   _expr(w,e.b,k==EK_INDEX||observed,next)
@@ -226,16 +227,12 @@ _block(w *Scan,s,n uint,observe_tail bool,depth uint) uses alloc:
    if st.flag||st.f!=0 {w.unsupported=true;return}
    _expr(w,st.a,true,next)
    _block(w,st.b,st.c,true,next)
-  elif k==SK_FOR_RANGE:
+  elif k in SK_FOR_RANGE,SK_FOR_ITER:
    if st.f!=0 {w.unsupported=true;return}
    _block_name(w,sid)
-   _expr(w,st.a,true,next);_expr(w,st.b,true,next);_expr(w,st.filter as uint,true,next)
-   _block(w,st.c,st.d,true,next)
-  elif k==SK_FOR_ITER:
-   if st.f!=0 {w.unsupported=true;return}
-   _block_name(w,sid)
-   if st.flag: _block_name(w,sid,true)
-   _expr(w,st.a,false,next);_expr(w,st.b,true,next)
+   if k==SK_FOR_ITER&&st.flag: _block_name(w,sid,true)
+   _expr(w,st.a,k==SK_FOR_RANGE,next);_expr(w,st.b,true,next)
+   if k==SK_FOR_RANGE: _expr(w,st.filter as uint,true,next)
    _block(w,st.c,st.d,true,next)
   elif !(k in SK_BREAK,SK_CONT): w.unsupported=true
 

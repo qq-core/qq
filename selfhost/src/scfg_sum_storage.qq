@@ -1,6 +1,6 @@
 /// Local byte destinations in copy summaries.
 import ast.*;import tys.*;import scfg_sum_util.*;import view_coerce
-import scfg_sum_stability;import scfg_sum_path;import safety_util;import scfg_ir
+import scfg_sum_stability;import scfg_sum_path;import scfg_ir
 
 struct Copy:
  sm *Sema
@@ -184,12 +184,9 @@ _scalar_storage_dst(sm *Sema,eid uint) bool:
    return vb!=NO&&!is_view_ty(sm,vb)
   if ex.kind==EK_IDENT&&cur<sm.einfo.len&&sm.einfo[cur].rk==RK_SELF_FIELD&&sm.einfo[cur].r2==0:
    sid=sm.einfo[cur].r1
-   if sid>=sm.structs.len: return false
-   s0=sm.structs[sid];mn=safety_util.std_short_name(sm.ctx,s0.module)
-   ok_c=(mn=="str"&&s0.name=="Buf")||(mn=="vec"&&s0.is_mono&&s0.orig_name=="Vec"&&s0.orig_n==1)
-   if !ok_c: return false
-   ty=sm.einfo[cur].ty
-   return ty<sm.tys.len&&sm.tys[ty].kind==K_PTR&&!is_view_ty(sm,sm.tys[ty].a)
+   if sid>=sm.structs.len||sm.structs[sid].is_mono&&sm.structs[sid].orig_n!=1: return false
+   vb=sm.vec_buf_record(sid);ty=sm.einfo[cur].ty
+   return vb!=NO&&ty<sm.tys.len&&sm.is_ptr(ty)&&sm.tys[ty].a==vb&&!is_view_ty(sm,vb)
   return false
  false
 
@@ -200,10 +197,9 @@ pkg detach_buffer(w *scfg_sum_path.SumWalk):
  if f.name!="take"||f.par_n!=0||f.fallible||f.err_n!=0||f.recv>=sm.structs.len: return
  if f.ret>=sm.tys.len||sm.tys[f.ret].kind!=K_STRUCT||sm.tys[f.ret].a!=f.recv: return
  t=sm.structs[f.recv]
- if t.module!=f.module||t.name!="Buf"||t.is_mono||t.f_n!=3||safety_util.std_short_name(sm.ctx,t.module)!="str": return
+ if t.module!=f.module||t.f_n!=3||!view_coerce.is_str_buf_ty(sm,f.ret): return
  p=sm.sfields[t.f_s];n=sm.sfields[t.f_s+1];cap=sm.sfields[t.f_s+2]
- if p.name!="ptr"||!sm.is_ptr(p.ty)||sm.is_const_ptr(p.ty)||sm.tys[p.ty].a!=T_U8: return
- if n.name!="len"||n.ty!=T_U64||cap.name!="cap"||cap.ty!=T_U64: return
+ if sm.is_const_ptr(p.ty)||sm.tys[p.ty].a!=T_U8||n.ty!=T_U64||cap.name!="cap"||cap.ty!=T_U64: return
  w.cur.ret_b=0
  w.cur.ret_self_fmask=0
  w.cur.ret_self_anchor=0

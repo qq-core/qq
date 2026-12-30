@@ -321,26 +321,27 @@ pkg param_index(sm *Sema,fid uint,ca CallArg,index uint) uint:
  for i in 0..f.par_n { if sm.fparams[f.par_s+i].name==ca.name: return i }
  NO
 
-pkg struct_field(sm const *Sema,ty uint,lf LitField,index uint) uint:
- if ty>=sm.tys.len || sm.tys[ty].kind!=K_STRUCT: return NO
- st=sm.structs[sm.tys[ty].a]
- if lf.has_name:
-  for i in 0..st.f_n { if sm.sfields[st.f_s+i].name==lf.name: return sm.sfields[st.f_s+i].ty }
- elif index<st.f_n: return sm.sfields[st.f_s+index].ty
- NO
+pkg struct LiteralField: ty,index uint
 
-pkg struct_field_idx(sm *Sema,ty uint,lf LitField,index uint) uint:
- if ty>=sm.tys.len || sm.tys[ty].kind!=K_STRUCT: return index
- st=sm.structs[sm.tys[ty].a]
- if lf.has_name:
-  for i in 0..st.f_n { if sm.sfields[st.f_s+i].name==lf.name: return i }
- index
+pkg literal_field(sm const *Sema,ty uint,lf LitField,index uint) LiteralField:
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return LiteralField{NO,index}
+ sid=sm.tys[ty].a;st=sm.structs[sid]
+ i=if lf.has_name: sm.field_idx(sid,lf.name) else: index
+ if i<st.f_n: LiteralField{sm.sfields[st.f_s+i].ty,i} else: LiteralField{NO,index}
+
+pkg struct_field(sm const *Sema,ty uint,lf LitField,index uint) uint: literal_field(sm,ty,lf,index).ty
+pkg struct_field_idx(sm const *Sema,ty uint,lf LitField,index uint) uint: literal_field(sm,ty,lf,index).index
 
 pkg is_move_ty(sm *Sema, ty uint) bool:
  if ty<sm.non_copy.len: sm.non_copy[ty]!=0 else: is_owns_ty(sm,ty)
 
 pkg array_elem(sm const *Sema,ty uint) uint:
  if ty<sm.tys.len && sm.tys[ty].kind in K_ARRAY,K_SLICE: sm.tys[ty].a else: NO
+
+// The shared layout query also accepts pointers and non-generic byte buffers.
+pkg inline_vector_element(sm *Sema,ty uint) uint:
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return NO
+ if sm.structs[sm.tys[ty].a].is_mono: sm.vec_buf_elem(ty) else: NO
 
 // Only Vec and Buf have a checked storage pointer whose copies stay tied to the owner.
 // Their direct realloc replaces the backing without moving the receiver's pointer slot.

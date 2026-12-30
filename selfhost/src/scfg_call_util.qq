@@ -25,7 +25,7 @@ _pushed_vector(sm *Sema,callee,pi uint,nested bool) uint:
  if nested:
   if sm.einfo[base].rk!=RK_FIELD||sm.ctx.exprs[base].kind!=EK_FIELD: return NO
   if !sm.is_ptr(sm.einfo[base].ty)||sm.is_const_ptr(sm.einfo[base].ty): return NO
-  if f.has_trust||f.has_arena_trust||safety_util.std_short_name(sm.ctx,push.module)!="vec": return NO
+  if f.has_trust||f.has_arena_trust||!sm.structs[sid].is_mono: return NO
   base=sm.ctx.exprs[base].a
  root=sm.einfo[base]
  if root.rk!=RK_LOCAL||root.r1!=pi||!sm.is_ptr(root.ty)||sm.is_const_ptr(root.ty): return NO
@@ -77,7 +77,7 @@ pkg call_receiver_expr(sm *Sema, op ScfgOp) uint:
 pkg direct_vector_field(sm *Sema, key, ty uint) bool:
  field=key_field_tag(key)
  if key_root_kind(key)!=SC_ROOT_PARAM || field==0 || field>31 || (key & (1<<52))!=0: return false
- ty<sm.tys.len && sm.tys[ty].kind==K_STRUCT && sm.vec_buf_elem(ty)!=NO && sm.structs[sm.tys[ty].a].name!="Buf"
+ inline_vector_element(sm,ty)!=NO
 
 // A scalar vector field is the whole mutation target, including through a saved pointer.
 pkg inline_vector_field(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,key,ty uint) bool uses alloc:
@@ -167,8 +167,7 @@ pkg mutate_incoming_fields(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, 
  ek=expr_place_key(sm, cfg.fn_id, re)
  exc=if ek!=NO: ek else: place_key(cfg, op.place)
  keep_header=(!arena&&sm.fns[efid].module==sm.structs[sid].module
-  &&safety_util.std_short_name(sm.ctx,sm.fns[efid].module)=="vec"
-  &&sm.vec_buf_elem(rty)!=NO&&scfg_assign.incoming_field(sm,cfg,st,re,ek))
+  &&inline_vector_element(sm,inn)!=NO&&scfg_assign.incoming_field(sm,cfg,st,re,ek))
  use saved=if keep_header: scfg_assign.copied_field_pointers(sm,cfg,st,ek,rty) else: vec.new<uint>()
  use rks=vec.new<uint>(); receiver_keys(sm, cfg, st, op, &rks)
  nf=sm.structs[sid].f_n; lim=nf

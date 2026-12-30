@@ -133,9 +133,9 @@ _value(w *LowerWalk,eid uint,take bool=false,returning bool=false,callback bool=
   EK_STRUCT:
    if w.block!=w.cfg.entry: expr_op(w,SC_UNINIT,0,eid,NO,NO,dst,0,0,0,1)
    for i..ex.c:
-    lf=w.sm.ctx.lfields[ex.b+i]; ft=struct_field(w.sm,w.sm.einfo[eid].ty,lf,i)
-    fidx=struct_field_idx(w.sm,w.sm.einfo[eid].ty,lf,i)
-    fp=proj_place(w,dst,SC_PROJ_FIELD,fidx,eid); _init_value(w,lf.val,fp,ft,ft!=NO && is_move_ty(w.sm,ft))
+    lf=w.sm.ctx.lfields[ex.b+i];field=literal_field(w.sm,w.sm.einfo[eid].ty,lf,i)
+    fp=proj_place(w,dst,SC_PROJ_FIELD,field.index,eid)
+    _init_value(w,lf.val,fp,field.ty,field.ty!=NO&&is_move_ty(w.sm,field.ty))
    if eid<w.sm.einfo.len && check_send_decl(w.sm,w.sm.einfo[eid].ty): expr_op(w,SC_CHECK_SEND,2,eid,NO,dst,NO,w.sm.einfo[eid].ty,0,0,0)
    expr_op(w,SC_ASSIGN,0,eid,dst,NO,NO,ex.b,ex.c,0,0)
   EK_ARRAY:

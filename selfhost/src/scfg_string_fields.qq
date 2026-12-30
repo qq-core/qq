@@ -56,6 +56,4 @@ pkg addressed_scalar_vector(sm *Sema,cfg const *Scfg,st const *ScfgState,eid,key
  if base>=sm.tys.len||sm.tys[base].kind!=K_STRUCT: return false
  ty=sm.einfo[eid].ty
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return false
- inner=sm.tys[ty].a
- if inner>=sm.tys.len||sm.tys[inner].kind!=K_STRUCT||sm.structs[sm.tys[inner].a].name=="Buf": return false
- scfg_sum_util.is_scalar_ty(sm,sm.vec_buf_elem(ty))&&sibling_backing(cfg,st,key,sm)
+ scfg_sum_util.is_scalar_ty(sm,inline_vector_element(sm,sm.tys[ty].a))&&sibling_backing(cfg,st,key,sm)

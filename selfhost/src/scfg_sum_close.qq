@@ -339,9 +339,9 @@ _receiver_writes(w *SumWalk,eid,fid,fields uint) uint:
  method=&sm.fns[fid]
  if sid>=sm.structs.len||method.recv!=sid: return 0
  record=sm.structs[sid]
- if method.name=="push"&&method.module==record.module&&record.f_n==3&&record.name!="Buf"&&method.par_n==1:
+ if method.name=="push"&&method.module==record.module&&record.f_n==3&&method.par_n==1:
   arg=sm.fparams[method.par_s].ty
-  elem=sm.vec_buf_elem(ty)
+  elem=inline_vector_element(sm,inner)
   if is_scalar_ty(sm,elem)&&arg==elem: return 7
  if fields==0||fields>>31!=0: return 0
  bits=fields

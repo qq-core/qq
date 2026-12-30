@@ -409,13 +409,13 @@ pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *S
  use inputs=vec.new<RecordInput>();use deps=vec.new<ScfgDep>()
  for i..record.c:
   field=sm.ctx.lfields[record.b+i]
-  ft=struct_field(sm,ty,field,i)
+  slot=literal_field(sm,ty,field,i);ft=slot.ty
   if ft>=sm.tys.len: return false
   if !sm.is_ptr(ft):
    if !is_view_ty(sm,ft)&&!is_owns_ty(sm,ft)&&_inert(sm,field.val): continue
    if sm.einfo[field.val].ty==ft&&_empty_record(sm,field.val): continue
    return false
-  k=struct_field_idx(sm,ty,field,i);v=sm.einfo[field.val];pi=v.r1
+  k=slot.index;v=sm.einfo[field.val];pi=v.r1
   if k>=31||v.ty!=ft||sm.ctx.exprs[field.val].kind!=EK_IDENT||v.rk!=RK_LOCAL||pi>=f.par_n: return false
   p=sm.fparams[f.par_s+pi]
   if p.ty!=ft||p.has_def: return false
