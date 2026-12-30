@@ -210,11 +210,20 @@ invalidation_msg(sc *SCtx, reported uint, name str="", cleanup bool=false, path 
   return pool.join3(sp,"value is invalidated by 'defer'/'use' cleanup of '",owner,"'")
  pool.join3(sp,subject," invalidated by mutation of '",pool.join2(sp,owner,"'"))
 
-pkg global_escape(sc *SCtx,id,av,ai uint,kind str) uses alloc mem io:
+pkg global_escape(sc *SCtx,id,av,ai uint,kind str,receiver uint=NO,fallback bool=false) uses alloc mem io:
  ctx=sc.sm.ctx; e=ctx.exprs[id]; a=ctx.exprs[av]; sp=&ctx.sp
  msg=pool.join2(sp,kind," may store a local reference in a global (pass a value or borrow global data)")
  reason=pool.join3(sp,"argument ",pool.fmt_u(sp,ai+1)," borrows local data")
- emit_e122(sc,e.file,e.line,e.col,msg,SourceLoc{a.file a.line a.col},reason)
+ origin=SourceLoc{a.file a.line a.col}
+ // The receiver can already have a generic report at the call site.
+ if receiver<ctx.diags.len:
+  refined=if fallback: sdk_fallback_msg(sp,msg) else: msg
+  d=&ctx.diags[receiver]
+  if d.code=="E122"&&d.file==e.file&&d.line==e.line&&d.col==e.col&&d.origin.line==0:
+   d.msg=refined
+   d.origin=origin;d.origin_reason=reason
+   return
+ emit_e122(sc,e.file,e.line,e.col,msg,origin,reason)
 
 // Only name a declaration if the view has a single source.
 _escape_source(sc *SCtx,st *State,id,ret uint) (SourceLoc,str,uint) uses alloc mem io:

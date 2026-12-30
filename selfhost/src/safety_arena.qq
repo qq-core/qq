@@ -200,7 +200,13 @@ safety_iface_call(sc *SCtx, m ICallMeta, aes *Vec<byte>, om uint, st *State) boo
   emit_e122(sc, fi, ln, col, "interface method may store a reference to the local receiver in a global (use a global receiver or copy the data)")
  if (cm & 1) != 0: safety.close_target(sc, id, rv, fi, ln, col, st, "close")
  else { invalidate_target(sc, st, rv, key, fi, ln, col); if st.arena.len > 0 || st.intra_e.len > 0: invalidate_target_arena(sc, st, rv, fi, ln, col) }
+ // A later argument can give the receiver error a more precise cause.
+ first=sc.sm.ctx.diags.len;hint=sc.sm.ctx.sdk_hint
+ buffer=any_esc&&gm>1&&!sc.sm.ctx.quiet
+ if buffer: sc.sm.ctx.quiet=true
  if any_esc: safety_view.taint_escape_target(sc, st, rv, fi, ln, col)
+ receiver=if sc.sm.ctx.diags.len>first: first else: NO
+ fallback=sc.sm.ctx.sdk_hint!=hint
  for ai..eival:
   pi = arg_to_param(sm, id, ai); av0 = ctx.cargs[ed + ai].val
   av = unwrap_addr(ctx, av0)
@@ -214,7 +220,13 @@ safety_iface_call(sc *SCtx, m ICallMeta, aes *Vec<byte>, om uint, st *State) boo
   if (any_esc || ((resc || r_esc) && sc.sum.indirect.contains(idx, pi + 1, 0))) && aty != NO && safety_index.can_receive_escape(sm, aty):
    safety_index.taint_escape_arg(sc, st, av0, fi, ln, col)
   if global && !temp_global:
-   safety_names.global_escape(sc,id,av0,ai,"interface method")
+   // Invalid named arguments can retain a positional slot in the reverse map.
+   info=&sc.sm.einfo[id]
+   bound=pi<63&&pi<info.ord_n&&(info.ord_s==0||sc.sm.tids[info.ord_s+pi]==ai)
+   safety_names.global_escape(sc,id,av0,ai,"interface method",if bound: receiver else: NO,fallback)
+ if buffer:
+  sc.sm.ctx.quiet=false
+  for i in first..sc.sm.ctx.diags.len: diag_columns.print_error(sc.sm.ctx,i)
  safety_glob.invalidate_globals(sc, st, sc.sum.globals.iface_mut_mask(sm, m.b, m.c), NO, key, fi, ln, col)
  safety_index.indirect_stores(sc, st, id, idx, rv, om)
  safety_self_store.apply_iface(sc, id, idx, rv, ed, eival, fi, ln, col, st); safety_intra.apply_iface(sc, id, idx, rv, ed, eival, fi, ln, col, st); (any_esc || resc || r_esc) && (sm.einfo[id].ty == NO || !is_send_ty0(sm, sm.einfo[id].ty))

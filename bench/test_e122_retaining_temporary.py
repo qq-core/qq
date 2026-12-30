@@ -47,8 +47,8 @@ def sites(marked):
     return "\n".join(source) + "\n", found["@"], found["~"]
 
 
-def check(driver, source):
-    def run(marked, *flags, msg=None, note=None):
+def check(driver, source, *, selfhost):
+    def run(marked, *flags, msg=None, note=None, prior=None):
         text, primaries, origins = sites(marked)
         source.write_text(text, encoding="utf-8")
         args = [driver, "check", "--no-cache", *flags, source.name]
@@ -58,6 +58,10 @@ def check(driver, source):
         errors = payload.get("errors", [])
         if proc.returncode != bool(primaries) or payload["ok"] != (not primaries):
             raise AssertionError((driver.name, text, proc.returncode, payload, proc.stderr))
+        if prior:
+            if not errors or errors[0]["code"] != prior:
+                raise AssertionError((driver.name, text, errors))
+            errors = errors[1:]
         expected = [{"code": "E122", "file": source.name, "line": line, "col": col, "msg": msg}
                     for line, col in primaries]
         for row, origin in zip(expected, origins * len(expected)):
@@ -71,9 +75,13 @@ def check(driver, source):
             plain = subprocess.run(args, cwd=source.parent, text=True, env={"QQ_STD": str(ROOT / "std")},
                                    capture_output=True, timeout=30)
             log = plain.stdout + plain.stderr
-            missing = [(line, col) for line, col in origins if f"{source.name}:{line}:{col}: note: {note}" not in log]
-            if plain.returncode != 1 or missing:
-                raise AssertionError((driver.name, text, plain.returncode, missing, log))
+            lines = [s for s in log.splitlines() if ": error[E122]: " in s or ": note: " in s]
+            want = []
+            for (ln, col), (ol, oc) in zip(primaries, origins * len(primaries)):
+                want.append(f"{source.name}:{ln}:{col}: error[E122]: {msg}")
+                want.append(f"{source.name}:{ol}:{oc}: note: {note}")
+            if plain.returncode != 1 or lines != want:
+                raise AssertionError((driver.name, text, plain.returncode, want, log))
 
     for flags in ((), ("--safety-cfg-shadow",)):
         for source_text in GLOBAL_CASES:
@@ -89,6 +97,36 @@ def check(driver, source):
             + f' for i..n: saved[i]=s[i]\nok() uses alloc state: save({TEMP})\n', *flags)
         run(IMPORT + f'read(s str) uint: s.len\nok() uint uses alloc: read({TEMP})\n', *flags)
 
+    if not selfhost:
+        return
+    iface = "iface Sink: put(tag uint,p *uint) uses state\nf(s Sink) uses state:\n n=1\n"
+    hint = "interface method may store a local reference in a global (pass a value or borrow global data)"
+    first = "argument 1 borrows local data"
+    via_param = "cannot store reference to local stack variable into dereferenced parameter (dangling pointer)"
+    for flags in ((), ("--safety-cfg-shadow",)):
+        run(iface + " @s.put(p=~&n,tag=1)\n", *flags, msg=hint, note=first)
+        run(iface + " @s.put(tag=1,\n  p=~&n)\n", *flags, msg=hint, note="argument 2 borrows local data")
+        run(iface.replace(" uses state", "") + " @s.put(tag=1,p=&n)\n", *flags, msg=via_param)
+    # Keep the first written origin even when both arguments escape.
+    run(iface.replace("tag uint", "tag *uint") + " m=2\n @s.put(p=~&n,tag=&m)\n", msg=hint, note=first)
+    # A preceding type error disables the usual diagnostic batch.
+    run('bad() uint: "x"\n' + iface + " @s.put(p=~&n,tag=1)\n", msg=hint, note=first, prior="E116")
+    # An unbound argument has no proven global effect.
+    run(iface + " @s.put(tag=1,bad=&n)\n", msg=via_param, prior="E121")
+    stable = iface.replace("s Sink", "s Sink,stable *uint")
+    run(stable + " @s.put(p=stable,p=&n)\n", msg=via_param, prior="E121")
+    run(stable + " @s.put(tag=1,p=stable,&n)\n", msg=via_param, prior="E111")
+    # A slot outside the effect mask gives no evidence of a global store.
+    names = [f"a{i}" for i in range(63)]
+    wide = iface.replace(" uses state", "").replace("tag uint", ",".join(names) + " uint")
+    run(wide + " @s.put(p=&n," + ",".join(f"{k}=0" for k in names) + ")\n", msg=via_param)
+    # A known method can store both the receiver and its argument.
+    run("iface Sink: put(p *uint) uses state\nmut a ?*uint\nmut b ?*uint\nstruct Wrapper: r uint\n"
+        "Wrapper.put(p *uint) uses state { a=&r; b=p }\n"
+        "f() uses state:\n w=Wrapper{1}\n s Sink=&w\n n=2\n @s.put(&n)\n",
+        msg="interface method may store a reference to the local receiver in a global "
+            "(use a global receiver or copy the data)")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -96,9 +134,10 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-retaining-temporary-") as tmp:
-        for driver in (args.qqc.resolve(), args.qq.resolve()):
-            check(driver, Path(tmp) / "main.qq")
-    print("PASS 52 E122 temporary view and lifetime checks in both compilers")
+        source = Path(tmp) / "main.qq"
+        check(args.qqc.resolve(), source, selfhost=False)
+        check(args.qq.resolve(), source, selfhost=True)
+    print("PASS paired E122 temporary views and selfhost interface argument origins")
 
 
 if __name__ == "__main__":
