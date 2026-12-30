@@ -388,7 +388,8 @@ _dce_1bb(wp *word, fx_p *Fixup, tr_p *uint, pmp *Vec<uint>, sw, body, tot, sf, f
  chg
 
 /// Runs whole-function exact backward CFG DCE + dead non-escaped FP-slot store elimination.
-peep_cfg_dce(wp *word,fx_p *Fixup,tr_p *uint,pmp *Vec<uint>,sw,body,tot,sf,fx_n,st_tr,tr_n,max_rd uint,has_jtab,ret_x1 bool,cfg_nb *uint,no_fp,has_br bool,tp_br *uint) bool uses alloc mem:
+peep_cfg_dce(wp *word,fx_p *Fixup,tr_p *uint,pmp *Vec<uint>,sw,body,tot,sf,fx_n,st_tr,tr_n,max_rd uint,
+ has_jtab,ret_x1 bool,cfg_nb *uint,no_fp,has_br bool,tp_br *uint) bool uses alloc mem:
  if has_jtab || tot > 2048 || tot < 6: return false
  if !has_br && *cfg_nb == 0xffffffff:
   any0=if !no_fp: _dead_fp_stores(wp,body,tot) else: false

@@ -280,7 +280,8 @@ _fp_prom_run(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, pmp *Vec
 
 /// Phase-6 loop optimizer: runs loop-carried FP-slot scalar promotion + generalized Machine LICM.
 /// Returns bitmask: bit 0 = any change, bit 1 = needs follow-up p1/p2/cfg_dce cleanup.
-peep_licm10(words *Vec<word>,fixups *Vec<Fixup>,trap_brs *Vec<uint>,pmp *Vec<uint>,sw,body,sf,st_tr uint,has_jtab,ret_x1 bool,cfg_nb *uint,no_fp bool) uint uses alloc mem:
+peep_licm10(words *Vec<word>,fixups *Vec<Fixup>,trap_brs *Vec<uint>,pmp *Vec<uint>,
+ sw,body,sf,st_tr uint,has_jtab,ret_x1 bool,cfg_nb *uint,no_fp bool) uint uses alloc mem:
  if has_jtab || words.len - sw > 1000: return 0
  res = 0; l_top uint[32]; l_bak uint[32]; l_minb uint[32]; ln = 0; have_sc = false; tot = words.len - sw
  if !no_fp:

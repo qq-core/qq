@@ -156,7 +156,8 @@ pkg licm10_has_hoist_cand(wp *word, fx_p *Fixup, sw, sf, fx_n, ln uint, l_top, l
     if !cl: return true
  false
 
-pkg licm10_run(words *Vec<word>,fixups *Vec<Fixup>,trap_brs *Vec<uint>,pmp *Vec<uint>,sw,body,tot,sf,st_tr,ln uint,l_top,l_bak *uint,ret_x1,no_fp bool,cfg_nb *uint) uint uses alloc mem:
+pkg licm10_run(words *Vec<word>,fixups *Vec<Fixup>,trap_brs *Vec<uint>,pmp *Vec<uint>,
+ sw,body,tot,sf,st_tr,ln uint,l_top,l_bak *uint,ret_x1,no_fp bool,cfg_nb *uint) uint uses alloc mem:
  wp = trust { (words.ptr as uint + sw * 4) as *word }
  nb = if *cfg_nb != 0xffffffff: *cfg_nb else { n0 = build_cfg9(wp, fixups.ptr, trap_brs.ptr, pmp, sw, body, tot, sf, fixups.len, st_tr, trap_brs.len, ret_x1, trust { 0 as *uint }); *cfg_nb = n0; n0 }
  if nb == 0: return 0

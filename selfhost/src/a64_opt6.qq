@@ -214,7 +214,8 @@ _compact(words *Vec<word>,fixups *Vec<Fixup>,ts *Vec<uint>,pb *Vec<byte>,pmp *Ve
     has_bk = (flags & 8) != 0; has_br = (flags & 16) != 0
    if ((d2f & 2) != 0 || ((d2f & 8) != 0 && trap_brs.len >= st_tr + 2)) && (peep_p1(wp, tp, pb.ptr, fixups.ptr, trap_brs.ptr, sw | (sf << 32), body | (if ret_x1: 1 << 63 else: 0), tot | (fixups.len << 32), st_tr | (trap_brs.len << 32), &mn_esc, (flags & 2) != 0) & 1) != 0 && repair_tp(wp, tp, tot, nw):
     flags |= _re_mark(wp, tp, fixups, trap_brs, sw, tot, nw, sf, st_tr)
-  d9a=if tot>=12: peep_cfg_dce(wp,fixups.ptr,trap_brs.ptr,pmp,sw,body,tot,sf,fixups.len,st_tr,trap_brs.len,1,(flags & 2)!=0,ret_x1,&cfg_nb,no_fp,has_br,trust { (tp as uint+nw * 16) as *uint}) else: false
+  d9a=if tot>=12: peep_cfg_dce(wp,fixups.ptr,trap_brs.ptr,pmp,sw,body,tot,sf,fixups.len,st_tr,trap_brs.len,1,
+   (flags & 2)!=0,ret_x1,&cfg_nb,no_fp,has_br,trust { (tp as uint+nw * 16) as *uint}) else: false
   tp = ts.ptr
   if d9a && repair_tp(wp, tp, tot, nw):
    cfg_nb = 0xffffffff; flags |= _re_mark(wp, tp, fixups, trap_brs, sw, tot, nw, sf, st_tr)
@@ -246,7 +247,8 @@ _compact(words *Vec<word>,fixups *Vec<Fixup>,ts *Vec<uint>,pb *Vec<byte>,pmp *Ve
     d2f2 = peep_p2(wp, tp, tot, nw, body, (flags & 2) != 0, ret_x1)
     if d2f2 != 0 && ((d2f2 & 4) != 0 || repair_tp(wp, tp, tot, nw)):
      flags |= _re_mark(wp, tp, fixups, trap_brs, sw, tot, nw, sf, st_tr)
-   if tot>=12&&peep_cfg_dce(wp,fixups.ptr,trap_brs.ptr,pmp,sw,body,tot,sf,fixups.len,st_tr,trap_brs.len,1,(flags & 2)!=0,ret_x1,&cfg_nb,no_fp,has_br,trust { (tp as uint+nw * 16) as *uint}):
+   if tot>=12&&peep_cfg_dce(wp,fixups.ptr,trap_brs.ptr,pmp,sw,body,tot,sf,fixups.len,st_tr,trap_brs.len,1,
+    (flags & 2)!=0,ret_x1,&cfg_nb,no_fp,has_br,trust { (tp as uint+nw * 16) as *uint}):
     tp = ts.ptr
     if repair_tp(wp, tp, tot, nw): flags |= _re_mark(wp, tp, fixups, trap_brs, sw, tot, nw, sf, st_tr)
     dce2 = true; d2 = true
