@@ -1,0 +1,105 @@
+/// Compare a shared string parameter with short, constant byte sequences.
+import ast: NO,EK_STR,EK_IN,BO_NE
+import tys: T_STR
+import mir2/ir
+import mir2/types
+import mirv2_bridge: Builder
+import mirv2_bridge_array: formal,index_place
+
+struct Key: size,lo,hi uint
+
+// Only literal alternatives can be regrouped without changing evaluation order.
+_key(b *Builder,id uint) ?Key:
+ ex=b.sm.ctx.exprs[id]
+ ei=b.sm.einfo[id]
+ if ex.kind!=EK_STR||ei.ty!=T_STR||ei.fallible||ex.s.len>16: return none
+ if drop_plan.has_temp(b.sm,id)||drop_plan.expr_acts(b.sm,id).1!=0: return none
+ n=ex.s.len
+ lo=packed(ex.s,0,if n<8: n else: 8)
+ hi=if n>8: packed(ex.s,8,n-8) else: 0
+ Key{size=n =lo =hi}
+
+pkg packed(s str,off,n uint) uint:
+ value=0
+ for i in 0..n: value|=(s[off+i] as uint)<<(8*i)
+ value
+
+_lit(b *Builder,x uint,loc ir.SourceLoc) uint uses alloc:
+ b.m.add(ir.Inst{op=ir.LIT ty=types.U64 =x =loc})
+
+// Each read is dominated by the matching length edge. Packing bytes here
+// keeps the key independent of host byte order and alignment.
+_word(b *Builder,view,first,end uint,loc ir.SourceLoc) uint uses alloc:
+ value=NO
+ for i in first..end:
+  index=_lit(b,i,loc)
+  place=index_place(b,view,types.U8,index,loc)
+  item=b.m.add(ir.Inst{op=ir.LOAD ty=types.U8 x=place =loc})
+  byte_value=b.m.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=item =loc})
+  if i==first: value=byte_value
+  else:
+   count=_lit(b,8*(i-first),loc)
+   shifted=b.m.add(ir.Inst{op=ir.SHL ty=types.U64 x=byte_value y=count =loc})
+   value=b.m.add(ir.Inst{op=ir.BIT_OR ty=types.U64 x=value y=shifted =loc})
+ value
+
+_cmp(b *Builder,x,bits uint,neg bool,loc ir.SourceLoc) uint uses alloc:
+ y=_lit(b,bits,loc)
+ b.m.add(ir.Inst{op=if neg: ir.NE else: ir.EQ ty=types.BOOL =x =y =loc})
+
+_group(b *Builder,subject uint,keys const []Key,neg bool,loc ir.SourceLoc) ?uint uses alloc:
+ n=keys[0].size
+ if n==0: return b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=(!neg) as uint =loc})
+ view=formal(b,subject) else: return none
+ lo=_word(b,view,0,if n<8: n else: 8,loc)
+ hi=if n>8: _word(b,view,8,n,loc) else: NO
+ result=NO
+ for i,k in keys:
+  if i!=0&&keys[i-1].lo==k.lo&&keys[i-1].hi==k.hi: continue
+  hit=_cmp(b,lo,k.lo,neg,loc)
+  if n>8:
+   tail=_cmp(b,hi,k.hi,neg,loc)
+   hit=b.m.add(ir.Inst{op=if neg: ir.BIT_OR else: ir.BIT_AND ty=types.BOOL x=hit y=tail =loc})
+  if i==0: result=hit
+  else: result=b.m.add(ir.Inst{op=ir.BIT_OR ty=types.BOOL x=result y=hit =loc})
+ result
+
+pkg lower(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc:
+ ex=b.sm.ctx.exprs[eid]
+ member=ex.kind==EK_IN
+ neg=!member&&ex.a==BO_NE
+ reversed=!member&&b.sm.ctx.exprs[ex.b].kind==EK_STR
+ subject=if member: ex.a elif reversed: ex.c else: ex.b
+ if b.sm.einfo[subject].ty!=T_STR||b.sm.einfo[subject].fallible: return none
+ if drop_plan.has_temp(b.sm,subject)||drop_plan.expr_acts(b.sm,subject).1!=0: return none
+ count=if member: ex.c else: 1
+ use keys=vec.with_cap<Key>(count)
+ for i in 0..count:
+  id=if member: b.sm.ctx.ids[ex.b+i] elif reversed: ex.b else: ex.c
+  k=_key(b,id) else: return none
+  keys.push(k)
+ view=formal(b,subject) else: return none
+ if count==0: return b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=0 =loc})
+ keys.sort_by(|a,c|if a.size<c.size: -1 elif a.size>c.size: 1 elif a.lo<c.lo: -1 elif a.lo>c.lo: 1 elif a.hi<c.hi: -1 elif a.hi>c.hi: 1 else: 0)
+ size=b.m.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=view =loc})
+ if keys[count-1].size==0: return _cmp(b,size,0,neg,loc)
+ from=b.block
+ miss=b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=neg as uint =loc})
+ mirv2_bridge_logic.spill(b,loc)
+ use cases=Vec<ir.SwitchCase>{}
+ use results=Vec<uint>{}
+ i=0
+ while i<count:
+  end=i+1
+  while end<count&&keys[end].size==keys[i].size: end++
+  group=b.begin()
+  value=_group(b,subject,keys[i..end],neg,loc) else: return none
+  results.push(value)
+  cases.push(ir.SwitchCase{bits=keys[i].size edge=b.m.edge(group,[])})
+  i=end
+ join=b.begin([types.BOOL])
+ for j,c in cases: b.jump(c.edge.target,join,loc,[results[j]])
+ fallback=b.m.edge(join,[miss])
+ term=b.m.switch_term(size,cases[..],fallback,loc)
+ b.m.finish(from,term)
+ b.m.blocks[join].first

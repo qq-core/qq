@@ -1,0 +1,41 @@
+import mir2/ir
+import mir2/verify
+
+// The zero byte makes both two-byte alternatives equal. The eight-byte
+// alternatives share their low seven bytes and differ only in their high bit.
+test "MirV2 reads a string once per length and preserves a pending operand":
+ src="score(k int,s str) int: k+((s in (\"A\\0BCDEF\\xff\",\"A\\0\",\"\",\"A\\x00\",\"A\\0BCDEF\\x7f\")) as int)\nmain() int: score(41,\"A\\0\")\n"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="text.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ for fid,needed in live.fn_live:
+  if !needed||sm.fns[fid].name!="score": continue
+  use body=ir.Mir{}
+  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
+  assert(verify.check_body(&body,&table,fid)==none)
+  t=body.blocks[0].term
+  assert(t.kind==ir.SWITCH&&t.cases.count==3&&body.code[t.value].op==ir.VIEW_LEN)
+  widths=[0,2,8]
+  for i,n in widths:
+   arm=body.switch_cases[t.cases.first+i]
+   assert(arm.bits==n)
+   block=body.blocks[arm.edge.target]
+   reads=0
+   tests=0
+   for id in block.first..block.end:
+    inst=body.code[id]
+    if inst.op==ir.PLACE_INDEX:
+     index=body.code[body.places[inst.x].item]
+     assert(index.op==ir.LIT&&index.x==reads)
+     reads++
+    if inst.op==ir.EQ: tests++
+   assert(reads==n&&tests==i)
+   assert(block.term.kind==ir.JUMP&&block.term.yes.target==t.yes.target)
+  return
+ assert(false)

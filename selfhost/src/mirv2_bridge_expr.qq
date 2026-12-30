@@ -113,6 +113,10 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
  if ty==types.VOID&&(ei.ty!=T_VOID||!allow_void): return none
  if ei.fallible||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
  loc=location(ex.file,ex.line,ex.col)
+ if ei.rk==RK_NONE&&ty==types.BOOL:
+  if ex.kind==EK_IN&&sm.einfo[ex.a].ty==T_STR: return mirv2_bridge_text.lower(b,eid,loc)
+  if ex.kind==EK_BINARY&&(ex.a in BO_EQ,BO_NE)&&sm.einfo[ex.b].ty==T_STR&&sm.einfo[ex.c].ty==T_STR:
+   return mirv2_bridge_text.lower(b,eid,loc)
  if ex.kind==EK_CALL&&ei.rk==RK_NONE: return mirv2_bridge_calls.lower(b,eid,loc)
  if ex.kind==EK_TRY&&ei.rk==RK_NONE: return mirv2_bridge_error.propagate(b,ex.a,ei.ty,loc)
  if ty==types.VOID: return none

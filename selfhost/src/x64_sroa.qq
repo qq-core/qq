@@ -230,11 +230,6 @@ load_str_pair(g *XGen,eid,rp,rl uint) uses alloc mem:
  g.a.load(rp,RAX,0,8);g.a.load(rl,RAX,8,8)
 
 // --- 2. Short string literal equality (inline <= 16B, zero call) & RT_STR_EQ helpers ---
-_lit_word(s str,off,nb uint) uint:
- v=0
- for i..nb: v|=(s[off+i] as uint) <<(i * 8)
- v
-
 _cmp_reg_u(g *XGen,reg,v uint) uses alloc:
  if fits_i32(v): g.a.cmp_i(reg,v as int) else {g.a.mov_ri64(RCX,v);g.a.cmp(reg,RCX)}
 
@@ -247,13 +242,13 @@ _cmp_lit_regs(g *XGen,pr,lr uint,lit str) uses alloc:
   g.brs.push(g.a.jcc_rel32(CC_NE))
  // Two power-of-two loads cover the literal without reading beyond it.
  width=if n>=8: 8 else: 1 <<(63 - clz(n))
- first=_lit_word(lit,0,width)
+ first=mirv2_bridge_text.packed(lit,0,width)
  g.a.load(RAX,pr,0,width)
  if n==width {_cmp_reg_u(g,RAX,first);return}
  rest=n-width
  size=if rest<=2: rest elif rest<=4: 4 else: 8
  offset=n-size
- last=_lit_word(lit,offset,size)
+ last=mirv2_bridge_text.packed(lit,offset,size)
  if fits_i32(first)&&fits_i32(last):
   g.a.load(RCX,pr,offset as int,size)
   g.a.xor_i(RAX,first as int);g.a.xor_i(RCX,last as int)
