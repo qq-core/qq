@@ -12,6 +12,10 @@ pkg struct Index: _edges owned_map.OwnedStrMap<uint>,_root bool
 
 pkg new() Index: Index{_edges=owned_map.new<uint>()}
 
+pkg Index.clear():
+ _edges.clear()
+ _root=false
+
 // State occupies the low two bits of a stable edge ID. A child key starts with
 // its parent's ID. ID zero denotes the root, where names contain no NUL bytes.
 // The 32-bit index limit keeps a NUL byte in the child's prefix, so it

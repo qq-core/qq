@@ -1,0 +1,82 @@
+import std/str
+import std/tar
+
+_file_rejected(w *tar.Writer,name str) bool uses alloc:
+ w.add_file(name,"rejected") !badtar: return true
+ false
+
+_dir_rejected(w *tar.Writer,name str) bool uses alloc:
+ w.add_dir(name) !badtar: return true
+ false
+
+test "tar writer rejects aliases and file ancestors without changing entries":
+ w=tar.writer_new()
+ w.add_file("solo","kept")?
+ assert(_file_rejected(&w,"./solo"))
+ assert(_dir_rejected(&w,"solo/"))
+ assert(_file_rejected(&w,"solo/child"))
+ w.add_file("tree/leaf","kept too")?
+ assert(_file_rejected(&w,"tree"))
+ w.add_dir("./tree/")?
+ assert(_dir_rejected(&w,"tree"))
+ assert(_file_rejected(&w,"./tree/leaf"))
+ w.add_file("tree/other","sibling")?
+ raw=w.finish()
+ a=tar.parse_str(raw.as_str(),4,19)?
+ assert(a.len()==4)
+ assert(a.entry_name(0)=="solo"&&a.entry_data(0)=="kept")
+ assert(a.entry_name(1)=="tree/leaf"&&a.entry_data(1)=="kept too")
+ assert(a.entry_name(2)=="tree"&&a.entries[2].is_dir)
+ assert(a.entry_name(3)=="tree/other"&&a.entry_data(3)=="sibling")
+
+test "tar writer retains the namespace through USTAR name splitting":
+ prefix=str.repeat("p",153)
+ path=str.buf_from(prefix.as_str())
+ path.push("/child")
+ w=tar.writer_new()
+ w.add_dir(prefix.as_str())?
+ w.add_file(path.as_str(),"payload")?
+ dotted=f"./{prefix}/"
+ assert(_dir_rejected(&w,dotted.as_str()))
+ assert(_file_rejected(&w,path.as_str()))
+ max_file=str.repeat("q",155)
+ leaf=str.repeat("x",100)
+ max_file.push("/")
+ max_file.push(leaf.as_str())
+ assert(_dir_rejected(&w,max_file.as_str()))
+ w.add_file(max_file.as_str(),"file")?
+ raw=w.finish()
+ a=tar.parse_str(raw.as_str(),3,11)?
+ assert(a.len()==3)
+ assert(a.entry_name(0)==prefix.as_str()&&a.entries[0].is_dir)
+ assert(a.entry_name(1)==path.as_str()&&a.entry_data(1)=="payload")
+ assert(a.entry_name(2)==max_file.as_str()&&a.entry_data(2)=="file")
+
+test "tar writer reuses its namespace after finish":
+ w=tar.Writer{}
+ w.clear()
+ bad_mode=false
+ w.add_file("reuse","",0o10000000) !badtar: bad_mode=true
+ assert(bad_mode)
+ w.add_file("reuse","first")?
+ first=w.finish()
+ w.add_file("reuse","discarded")?
+ w.close()
+ w=tar.writer_new()
+ w.add_dir("reuse")?
+ last=w.finish()
+ a=tar.parse_str(first.as_str(),1,5)?
+ b=tar.parse_str(last.as_str(),1,0)?
+ assert(a.len()==1&&a.entry_name(0)=="reuse"&&a.entry_data(0)=="first")
+ assert(b.len()==1&&b.entry_name(0)=="reuse"&&b.entries[0].is_dir)
+
+test "tar writer clears both the bytes and namespace":
+ w=tar.writer_new()
+ w.add_file("same/child","discarded")?
+ assert(w.view().len==1024&&w.view()[..10]=="same/child")
+ w.clear()
+ assert(w.view().len==0)
+ w.add_file("same","retained")?
+ raw=w.finish()
+ a=tar.parse_str(raw.as_str(),1,8)?
+ assert(a.len()==1&&a.entry_name(0)=="same"&&a.entry_data(0)=="retained")

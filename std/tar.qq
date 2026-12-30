@@ -3,6 +3,7 @@
 
 import std/_tar_header as header
 import std/_tar_names as names_index
+import std/opt
 import std/path
 import std/str
 import std/vec
@@ -168,8 +169,11 @@ parse_str(s str,max_entries uint,max_total uint) Archive!badtar|unsafe|limit use
 parse(data const []byte,max_entries uint,max_total uint) Archive!badtar|unsafe|limit uses alloc:
  parse_str(data,max_entries,max_total)?
 
-/// Safe POSIX ustar archive builder. Call `finish()` to finalize or `close()` to discard.
-@zero_valid struct Writer: buf str.Buf
+/// POSIX ustar archive builder. Names are compared without an initial `./` or a trailing slash.
+/// Duplicate entries and file/directory conflicts fail with `badtar` without appending bytes.
+@zero_valid struct Writer:
+ _buf str.Buf
+ _index ?names_index.Index
 
 /// Creates an empty POSIX ustar tar archive writer.
 writer_new() Writer: Writer{}
@@ -187,14 +191,24 @@ Writer._add(name str,data str,is_dir bool,mode uint)!badtar uses alloc:
   // Count the directory slash in the 100-byte name.
   lo=plen-101;lo max=1
   hi=end-1;hi min=156
-  let rel=str.last_index_of_byte(name[lo..hi],'/') else:
-   // For a directory the prefix separator itself can supply the trailing slash.
+  if str.last_index_of_byte(name[lo..hi],'/') as rel:
+   split=lo+rel
+   pre=name[..split]
+   short_nm=name[split+1..end]
+  else:
+   // A prefix-only directory needs no slash in the empty name field.
    is_dir&&end<=155 else badtar
-   header.emit(&buf,"",short_nm,'5',mode,data)
-   return
-  split=lo+rel
-  pre=name[..split];short_nm=name[split+1..end]
- header.emit(&buf,short_nm,pre,if is_dir: '5' else: '0',mode,data,is_dir)
+   pre=short_nm
+   short_nm=""
+ if !_record(_entry_name(name),is_dir): fail badtar
+ header.emit(&_buf,short_nm,pre,if is_dir: '5' else: '0',mode,data,is_dir&&short_nm.len>0)
+
+Writer._record(name str,is_dir bool) bool uses alloc:
+ if opt.as_mut(&_index) as idx: return idx.insert(name,is_dir)
+ idx=names_index.new()
+ inserted=idx.insert(name,is_dir)
+ _=opt.replace(&_index,idx)
+ inserted
 
 /// Appends a regular file entry (supports USTAR `prefix`/`name` splitting up to 256B).
 Writer.add_file(name str,data str,mode uint=0o644)!badtar uses alloc:
@@ -204,16 +218,24 @@ Writer.add_file(name str,data str,mode uint=0o644)!badtar uses alloc:
 Writer.add_dir(name str,mode uint=0o755)!badtar uses alloc:
  _add(name,"",true,mode)?
 
-/// Appends the 1024-byte zero EOF trailer and returns the owned tar archive buffer.
-Writer.finish() str.Buf uses alloc:
- out=str.buf_with_cap(buf.len+1024)
- out.push(buf.as_str())
- header.zeros(&out,1024)
- buf.close()
- out
+/// Borrows the written entries without the EOF trailer. Any change to the writer invalidates the view.
+Writer.view() str: _buf.as_str()
 
-/// Discards any unfinished archive buffer.
-Writer.close() uses alloc: buf.close()
+/// Discards written entries while retaining storage for the next archive.
+Writer.clear():
+ _buf.clear()
+ if opt.as_mut(&_index) as idx: idx.clear()
+
+/// Appends the 1024-byte zero EOF trailer, returns the archive, and empties the writer for reuse.
+Writer.finish() str.Buf uses alloc:
+ header.zeros(&_buf,1024)
+ _=opt.take(&_index)
+ _buf.take()
+
+/// Discards the unfinished archive and releases its storage.
+Writer.close() uses alloc:
+ _buf.close()
+ _=opt.take(&_index)
 
 _tar_err(s str,me uint,mt uint) uint:
  a=parse_str(s,me,mt) !badtar: return _EBAD !unsafe: return _EUNSAFE !limit: return _ELIMIT
@@ -263,7 +285,7 @@ test "tar Writer, ustar prefix splitting, and roundtrip":
  // Default & custom modes, checksum format, files & dirs.
  w1=writer_new()
  w1.add_file("a/b/c.txt","xyz")?
- assert(w1.buf[148..154] as str=="007362"&&w1.buf[155]==' ')
+ assert(w1.view()[148..154]=="007362"&&w1.view()[155]==' ')
  w1.add_dir("pkg")?
  w1.add_file("pkg/hi.txt","hello tar",0o600)?
  // Long USTAR path (>100B, split into prefix + name, up to exact 155+1+100=256B).
@@ -297,7 +319,7 @@ test "tar Writer, ustar prefix splitting, and roundtrip":
  wb.add_file("a/.","x") !badtar: bad++
  assert(bad==10)
  wb.add_dir(lp.as_str()[..255])?
- assert(wb.buf[99]=='/'&&wb.buf[345..500] as str==lp.as_str()[..155])
+ assert(wb.view()[99]=='/'&&wb.view()[345..500]==lp.as_str()[..155])
 
 test "tar USTAR prefix-only directory":
  dir=str.repeat("d",100)
