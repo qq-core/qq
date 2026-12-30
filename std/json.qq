@@ -219,7 +219,8 @@ ObjIter._next_span<R>() R:
    i+=8
   if e!=0:
    v=e+2
-   if v<n:
+   // Keep runs of spaces on this path. Other whitespace uses the full JSON scanner.
+   while v<n:
     number=if R.kind=="bool": false else: (none as ?uint)
     end=0
     c=s[v]
@@ -235,6 +236,9 @@ ObjIter._next_span<R>() R:
       // The shifted final word has a zero stop at EOF.
       elif q<n: q+=ctz(jx.ascii_marks(jx.pair_window(s,q)))>>3
       if q<n&&s[q]=='"': end=q+1
+     elif c==' ':
+      v++
+      continue
      else: end=jx.pair_plain_end(s,v)
     else:
      if c=='0' {number=0;end=v+1}
@@ -259,12 +263,24 @@ ObjIter._next_span<R>() R:
        elif i-v==20&&c=='1'&&value>=dec.SCALE19: number=value
        end=i
     if end!=0&&end<n:
-     if s[end]==','&&n-end>1&&s[end+1]=='"':
-      _ks=start;_ke=e;_vs=v;_ve=end;_special=false;_pos=end+1
-      return if R.kind=="bool": true else: number
+     if s[end]==',':
+      next=end+1
+      while next<n:
+       ch=s[next]
+       if ch=='"':
+        _ks=start
+        _ke=e
+        _vs=v
+        _ve=end
+        _special=false
+        _pos=next
+        return if R.kind=="bool": true else: number
+       if ch!=' ': break
+       next++
      if s[end]=='}'&&end==n-1:
       _ks=start;_ke=e;_vs=v;_ve=end;_special=false;_pos=n;_done=true
       return if R.kind=="bool": true else: number
+    break
  if R.kind=="bool": _next_span_slow(e,q)
  else: if _next_span_slow(e,q)&&s[_vs]-'0'<=9: jx.strict_uint(s[_vs.._ve]) else: none
 _finish_quote(s str,stop uint) uint:
