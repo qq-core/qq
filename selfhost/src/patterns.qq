@@ -4,7 +4,7 @@ import ast.*; import tys.*
 
 const _FLOAT_PATTERN_ERROR="match patterns do not support float values. Use 'if value == other:' to compare floats"
 
-variant(sm *Sema, eid uint, name str) uint:
+variant(sm const *Sema,eid uint,name str) uint:
  if dot = str.index_of_byte(name, '.'):
   en = sm.enums[eid]
   if name[..dot] != (if en.is_mono: en.orig_name else: en.name): return NO
