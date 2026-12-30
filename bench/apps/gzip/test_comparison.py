@@ -132,23 +132,26 @@ class Comparison(unittest.TestCase):
                     else:
                         self.assertFalse(report.exists())
 
-    def test_dispatch_rejects_a_partial_block_before_building(self):
+    def test_dispatch_checks_balance_and_linux_affinity_before_preparation(self):
         def dispatch(argv, *, env):
             with patch.object(sys, "argv", argv[2:]):
                 return run.main()
 
         safety = dict(root_unsafe_blocks=0, root_uses_mem=0, root_extern=0, reachable_trust_count=0)
-        args = ["flagship.py", "--qq", sys.executable, "gzip", "--compare", "--runs=9"]
-        with (TemporaryDirectory() as directory, patch.object(run.tempfile, "mkdtemp", return_value=directory),
-              patch.object(sys, "argv", args), patch.object(flagship, "check_qq", return_value=safety),
+        args = ["flagship.py", "--qq", sys.executable, "gzip", "--compare"]
+        with (patch.object(sys, "platform", "linux"), patch.object(run.isolation, "affinity", return_value=[1, 2]),
+              patch.object(flagship, "check_qq", return_value=safety),
               patch.object(flagship.subprocess, "call", side_effect=dispatch),
-              patch.object(run, "build_qq", side_effect=RuntimeError("unexpected build")) as build,
+              patch.object(run.tempfile, "mkdtemp", side_effect=AssertionError("unexpected preparation")) as prepare,
               redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors):
-            with self.assertRaises(SystemExit) as rejected:
+            with patch.object(sys, "argv", [*args, "--runs=9"]), self.assertRaises(SystemExit) as rejected:
                 flagship.main()
-        self.assertEqual(rejected.exception.code, 2)
-        self.assertIn("complete blocks of 6 for 3 programs", errors.getvalue())
-        build.assert_not_called()
+            self.assertEqual(rejected.exception.code, 2)
+            self.assertIn("complete blocks of 6 for 3 programs", errors.getvalue())
+            with patch.object(sys, "argv", [*args, "--runs=12"]):
+                self.assertEqual(flagship.main(), 1)
+            self.assertIn("affinity to one CPU", errors.getvalue())
+        prepare.assert_not_called()
 
     def test_comparison_uses_the_selected_programs_to_pick_a_block_size(self):
         cases = (
