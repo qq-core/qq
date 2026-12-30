@@ -120,6 +120,18 @@ f(n uint):
     yield "receiver", base + " q=&h; (*q).close()\n _=h.p\n", (("E123", 7),)
     yield from replacements()
     yield from payload_summary_cases()
+    # A conditional pointer can reach its own owner, even when a sibling was assigned first.
+    yield "conditional_field", entry + """struct Pair: left,right *Entry
+f(input Pair,c bool):
+ a=Entry{1}
+ b=Entry{2}
+ p=input
+ p.right=&b
+ if c: p.left=&a
+ p.left.close()
+ _=b.n
+ _=a.n
+""", (("E123", 12),)
     # The selected owner loses its view. The sibling remains usable.
     pair = """struct Owner: n uint
 Owner.close(): n=0
