@@ -150,6 +150,19 @@ def check_full_pipe_handler_errno(compiler: Path, temp: Path, cc: str) -> None:
     print("PASS CGen full-pipe signal handler preserves errno")
 
 
+def check_accept_gate_cache(temp: Path, cc: str) -> None:
+    harness = temp / "signal_accept_gate_cache.c"
+    binary = harness.with_suffix("")
+    generated = temp / "signal_cgen_accept.c"
+    fixture = ROOT / "bench/fixtures/signal_accept_gate_cache.c"
+    harness.write_bytes(
+        b"#define main qq_generated_main\n" + generated.read_bytes() + b"\n#undef main\n" + fixture.read_bytes()
+    )
+    subprocess.run([cc, "-std=c11", "-O2", harness, "-lm", "-pthread", "-o", binary], check=True, timeout=60)
+    subprocess.run([binary], cwd=temp, check=True, timeout=10)
+    print("PASS CGen accept gate cache releases peak usage and reuses idle gates")
+
+
 def run_signal(binary: Path, sig: signal.Signals, ready_line: str) -> None:
     proc = subprocess.Popen(
         [str(binary)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
@@ -251,6 +264,7 @@ def main() -> int:
             if subprocess.run([str(binary)], cwd=ROOT, check=False).returncode != 0:
                 raise RuntimeError(f"{binary.name} partial signal fixture failed")
         print("PASS CGen install-only and take-only -Werror fixtures")
+        check_accept_gate_cache(temp, cc)
         check_library(compiler, temp)
         if subprocess.run([str(binaries[0])], cwd=ROOT, check=False).returncode != 0:
             raise RuntimeError("signal-only CGen fixture failed")

@@ -34,6 +34,7 @@ typedef struct qq_signal_accept_gate_node {
  struct qq_signal_accept_gate_node *next;
 } qq_signal_accept_gate_node;
 #define QQ_SIGNAL_ACCEPT_BUCKETS 64
+#define QQ_SIGNAL_ACCEPT_IDLE_LIMIT 64
 #ifdef QQ_SECONDARY
 extern pthread_mutex_t qq_signal_accept_map_lock;
 #else
@@ -41,6 +42,7 @@ QQ_SHARED pthread_mutex_t qq_signal_accept_map_lock=PTHREAD_MUTEX_INITIALIZER;
 #endif
 QQ_SHARED qq_signal_accept_gate_node *qq_signal_accept_buckets[QQ_SIGNAL_ACCEPT_BUCKETS];
 QQ_SHARED qq_signal_accept_gate_node *qq_signal_accept_free_nodes;
+QQ_SHARED size_t qq_signal_accept_free_count;
 static size_t qq_signal_accept_bucket(uint64_t a,uint64_t b,uint64_t kind) {
  uint64_t x=a^(b+0x9e3779b97f4a7c15ULL+(a<<6)+(a>>2))^(kind*0xbf58476d1ce4e5b9ULL);
  x^=x>>30;x*=0xbf58476d1ce4e5b9ULL;x^=x>>27;x*=0x94d049bb133111ebULL;x^=x>>31;
@@ -63,15 +65,23 @@ static qq_signal_accept_gate_node *qq_signal_accept_new(uint64_t a,uint64_t b,ui
 static int qq_signal_accept_gate_put(qq_signal_accept_gate_node *n) {
  if(pthread_mutex_lock(&qq_signal_accept_map_lock)!=0)return 0;
  if(!n->refs){pthread_mutex_unlock(&qq_signal_accept_map_lock);return 0;}
+ int discard=0;
  n->refs--;
  if(!n->refs) {
   size_t bucket=qq_signal_accept_bucket(n->key_a,n->key_b,n->key_kind);
   qq_signal_accept_gate_node **p=&qq_signal_accept_buckets[bucket];
   while(*p&&*p!=n)p=&(*p)->next;
-  if(*p==n){*p=n->next;n->next=qq_signal_accept_free_nodes;qq_signal_accept_free_nodes=n;}
-  else {pthread_mutex_unlock(&qq_signal_accept_map_lock);return 0;}
+  if(*p!=n){pthread_mutex_unlock(&qq_signal_accept_map_lock);return 0;}
+  *p=n->next;
+  if(qq_signal_accept_free_count<QQ_SIGNAL_ACCEPT_IDLE_LIMIT){
+   n->next=qq_signal_accept_free_nodes;qq_signal_accept_free_nodes=n;
+   qq_signal_accept_free_count++;
+  }else discard=1;
  }
- return pthread_mutex_unlock(&qq_signal_accept_map_lock)==0;
+ int ok=pthread_mutex_unlock(&qq_signal_accept_map_lock)==0;
+ // A detached gate with no references can be destroyed outside the map lock.
+ if(discard)qq_signal_accept_discard(n);
+ return ok;
 }
 static int qq_signal_accept_gate_acquire(int fd,qq_signal_accept_gate_node **out) {
  uint64_t a,b,kind=1;
@@ -95,6 +105,7 @@ static int qq_signal_accept_gate_acquire(int fd,qq_signal_accept_gate_node **out
   }
   if(qq_signal_accept_free_nodes) {
    n=qq_signal_accept_free_nodes;qq_signal_accept_free_nodes=n->next;
+   qq_signal_accept_free_count--;
    n->key_a=a;n->key_b=b;n->key_kind=kind;n->refs=1;
    n->next=qq_signal_accept_buckets[bucket];qq_signal_accept_buckets[bucket]=n;
    if(pthread_mutex_unlock(&qq_signal_accept_map_lock)!=0){qq_signal_accept_discard(fresh);return 0;}
