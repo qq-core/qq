@@ -1,0 +1,58 @@
+/// Q8 coordinates and pixel boundaries for the software rasterizer.
+import std/math
+
+pkg abs(x int) int: if x < 0: -x else: x
+
+pkg clamp_floor(v f64,lo,hi uint) uint:
+ if !(v > (lo as f64)): lo elif v>=(hi as f64): hi else: v as uint
+
+pkg clamp_ceil(v f64,lo,hi uint) uint:
+ if !(v > (lo as f64)): return lo
+ if v>=(hi as f64): return hi
+ i=v as uint;i+(((i as f64) < v) as uint)
+
+pkg from_f64(x f64) int:
+ if !(x==x): return 0
+ c=if x < -1048576.0: -1048576.0 elif x > 1048576.0: 1048576.0 else: x
+ (c * 256.0) as int
+
+pkg span(x,w f32) (int,int):
+ xf=x as f64;wf=w as f64
+ if xf>=-1048576.0&&xf <=1048576.0&&wf <=1048576.0: return ((xf * 256.0) as int,(wf * 256.0) as int)
+ x0=from_f64(xf);x1=from_f64(xf+wf)
+ (x0,if x1 > x0: x1 - x0 else: 0)
+
+pkg sdf(ax,ay,r_q int) int:
+ if ax > 0&&ay > 0:
+  n=(ax as uint) * (ax as uint)+(ay as uint) * (ay as uint)
+  // Q8 bounds keep n below 2^61. Round at (k + 1/2)^2 using the exact integer n.
+  k=math.sqrt(n as f64) as uint
+  (k+((n > k * (k+1)) as uint)) as int - r_q
+ else:
+  (if ax > ay: ax else: ay) - r_q
+
+// First pixel center at or beyond a Q8 boundary.
+_edge(q int,lo,hi uint) uint:
+ x=(q+127)>>8
+ x max=lo as int;x min=hi as int
+ x as uint
+
+// Through 65536 pixels the origin and seven steps lose <8 Q8 units and f32
+// sampling adds <4. Resolve close calls at the center, larger spans by bisection.
+pkg glyph_edges(e []uint,origin,extent f32,lo,hi uint):
+ n=e.len - 1;q=from_f64(origin as f64);step=from_f64((extent as f64)/(n as f64))
+ for i..e.len:
+  edge=q+(i as int) * step
+  if extent <=65536&&abs((edge & 255) - 128) > 12 {e[i]=_edge(edge,lo,hi);continue}
+  a=lo;b=hi
+  if extent <=65536 {a=_edge(edge - 12,lo,hi);b min=a+1}
+  while a < b:
+   p=(a+b)>>1;d=(p as f32)+0.5 - origin
+   before=if i==0: d < 0 elif i==n: d < extent else: d * (n as f32)/extent < (i as f32)
+   if before: a=p+1 else: b=p
+  e[i]=a
+
+// Pixel centers in [cx - span_x, cx + span_x], clipped to [bx0, bx1).
+pkg interior(cx,span_x int,bx0,bx1 uint) (uint,uint):
+ if span_x <=0: return (bx1,bx1)
+ (_edge(cx - span_x,bx0,bx1),_edge(cx+span_x+1,bx0,bx1))

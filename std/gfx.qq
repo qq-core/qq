@@ -2,7 +2,7 @@
 /// and deterministic analytical software SDF framebuffer rasterizer.
 
 import std/vec
-import std/math
+import std/_gfx_q8 as q8
 import std/str;import std/bytes
 
 const FLAG_RECT word=0
@@ -38,7 +38,7 @@ rgb(r,g,b byte) word: rgba(r,g,b,255)
 
 _pack16(a,b uint) word: ((a & 0xffff)|((b & 0xffff) <<16)) as word
 
-_clamp_u16(v f32) uint: _clamp_floor(v as f64,0,65535)
+_clamp_u16(v f32) uint: q8.clamp_floor(v as f64,0,65535)
 
 /// Universal 64-byte GPU-aligned instanced SDF primitive (1:1 Metal/WGSL/CPU layout).
 struct SdfRect:
@@ -137,38 +137,6 @@ DrawList.text(x,y f32,s str,color word,scale f32=1.0) uses alloc:
    rects.push(rec)
   x+=adv
 
-// --- Analytical Q8 Fixed-Point SDF Math (bit-exact across all backends) ---
-
-_abs_i(x int) int: if x < 0: -x else: x
-
-_clamp_floor(v f64,lo,hi uint) uint:
- if !(v > (lo as f64)): lo elif v>=(hi as f64): hi else: v as uint
-
-_clamp_ceil(v f64,lo,hi uint) uint:
- if !(v > (lo as f64)): return lo
- if v>=(hi as f64): return hi
- i=v as uint;i+(((i as f64) < v) as uint)
-
-_to_q8(x f64) int:
- if !(x==x): return 0
- c=if x < -1048576.0: -1048576.0 elif x > 1048576.0: 1048576.0 else: x
- (c * 256.0) as int
-
-_span_q8(x,w f32) (int,int):
- xf=x as f64;wf=w as f64
- if xf>=-1048576.0&&xf <=1048576.0&&wf <=1048576.0: return ((xf * 256.0) as int,(wf * 256.0) as int)
- x0=_to_q8(xf);x1=_to_q8(xf+wf)
- (x0,if x1 > x0: x1 - x0 else: 0)
-
-_sdf_q8(ax,ay,r_q int) int:
- if ax > 0&&ay > 0:
-  n=(ax as uint) * (ax as uint)+(ay as uint) * (ay as uint)
-  // Q8 bounds keep n below 2^61. Round at (k + 1/2)^2 using the exact integer n.
-  k=math.sqrt(n as f64) as uint
-  (k+((n > k * (k+1)) as uint)) as int - r_q
- else:
-  (if ax > ay: ax else: ay) - r_q
-
 _with_alpha(c word,a uint) word: (c & 0xff_ffff)|((a as word) <<24)
 
 // Spread the bytes as R, B, G, A. Each 16-bit lane fits 255*255 + 128 + 254.
@@ -219,27 +187,6 @@ _clear_buf(data []byte,color word):
   bytes.copy_within(data,i,0,count)
   i+=count
 
-// First pixel center at or beyond a Q8 boundary.
-_edge(q int,lo,hi uint) uint:
- x=(q+127)>>8
- x max=lo as int;x min=hi as int
- x as uint
-
-// Through 65536 pixels the origin and seven steps lose <8 Q8 units and f32
-// sampling adds <4. Resolve close calls at the center, larger spans by bisection.
-_glyph_edges(e []uint,origin,extent f32,lo,hi uint):
- n=e.len - 1;q=_to_q8(origin as f64);step=_to_q8((extent as f64)/(n as f64))
- for i..e.len:
-  edge=q+(i as int) * step
-  if extent <=65536&&_abs_i((edge & 255) - 128) > 12 {e[i]=_edge(edge,lo,hi);continue}
-  a=lo;b=hi
-  if extent <=65536 {a=_edge(edge - 12,lo,hi);b min=a+1}
-  while a < b:
-   p=(a+b)>>1;d=(p as f32)+0.5 - origin
-   before=if i==0: d < 0 elif i==n: d < extent else: d * (n as f32)/extent < (i as f32)
-   if before: a=p+1 else: b=p
-  e[i]=a
-
 struct _GlyphRows: y,h f32,lo,hi uint,at uint[8]
 
 _rast_glyph(buf []byte,w uint,rec SdfRect,bx0,bx1,by0,by1 uint,rows *_GlyphRows):
@@ -255,8 +202,8 @@ _rast_glyph(buf []byte,w uint,rec SdfRect,bx0,bx1,by0,by1 uint,rows *_GlyphRows)
    return
  if rows.y!=rec.y||rows.h!=rec.h||rows.lo!=by0||rows.hi!=by1:
   rows.y=rec.y;rows.h=rec.h;rows.lo=by0;rows.hi=by1
-  _glyph_edges(rows.at[..],rec.y,rec.h,by0,by1)
- xs uint[6];_glyph_edges(xs[..],rec.x,rec.w,bx0,bx1)
+  q8.glyph_edges(rows.at[..],rec.y,rec.h,by0,by1)
+ xs uint[6];q8.glyph_edges(xs[..],rec.x,rec.w,bx0,bx1)
  while bits!=0:
   i=ctz(bits);bits&=bits - 1
   y=i/5;x=i - y * 5
@@ -267,11 +214,6 @@ _rast_glyph(buf []byte,w uint,rec SdfRect,bx0,bx1,by0,by1 uint,rows *_GlyphRows)
     c=rec.fill as uint;bytes.write_u64_le(buf,(py * w+left) * 4,c|(c <<32))
    else:
     for px in left..right: _blend(buf,(py * w+px) * 4,rec.fill)
-
-// Pixel centers in [cx - span_x, cx + span_x], clipped to [bx0, bx1).
-_interior(cx,span_x int,bx0,bx1 uint) (uint,uint):
- if span_x <=0: return (bx1,bx1)
- (_edge(cx - span_x,bx0,bx1),_edge(cx+span_x+1,bx0,bx1))
 
 _shadow_alpha(d,soft_q int,sa uint) uint:
  if d>=soft_q: return 0
@@ -305,23 +247,23 @@ _blend_span(buf []byte,color word):
 _rast_shadow(buf []byte,w uint,rec SdfRect,left,right,top,bottom uint):
  sa=(rec.fill>>24) as uint
  if sa==0: return
- rx_q,rw_q=_span_q8(rec.x,rec.w);ry_q,rh_q=_span_q8(rec.y,rec.h)
+ rx_q,rw_q=q8.span(rec.x,rec.w);ry_q,rh_q=q8.span(rec.y,rec.h)
  hx_q=rw_q>>1;hy_q=rh_q>>1
  cx_q=rx_q+hx_q;cy_q=ry_q+hy_q
- r_q=_to_q8(rec.radius as f64)
+ r_q=q8.from_f64(rec.radius as f64)
  r_q max=0;r_q min=hx_q;r_q min=hy_q
- soft_q=_to_q8(rec.soft as f64)
+ soft_q=q8.from_f64(rec.soft as f64)
  soft_q max=128
  ix_q=hx_q - r_q;iy_q=hy_q - r_q
- bx0,bx1=_interior(cx_q,hx_q+soft_q - 1,left,right)
+ bx0,bx1=q8.interior(cx_q,hx_q+soft_q - 1,left,right)
  if bx0==bx1: return
- by0,by1=_interior(cy_q,hy_q+soft_q - 1,top,bottom)
+ by0,by1=q8.interior(cy_q,hy_q+soft_q - 1,top,bottom)
  if by0==by1: return
  // Where ay <= 0 the core is fully covered or ax <= ay. Above and below it, use ax <= 0.
- core0,core1=_interior(cx_q,hx_q - soft_q,bx0,bx1)
- side0,side1=_interior(cx_q,ix_q,bx0,bx1)
+ core0,core1=q8.interior(cx_q,hx_q - soft_q,bx0,bx1)
+ side0,side1=q8.interior(cx_q,ix_q,bx0,bx1)
  for py in by0..by1:
-  ay=_abs_i((((py as int) <<8)+128) - cy_q) - iy_q
+  ay=q8.abs((((py as int) <<8)+128) - cy_q) - iy_q
   lo=if ay <=0: core0 else: side0
   hi=if ay <=0: core1 else: side1
   row_off=py * w * 4
@@ -331,8 +273,8 @@ _rast_shadow(buf []byte,w uint,rec SdfRect,left,right,top,bottom uint):
   // Only the two end segments need the full distance calculation.
   for i in bx0..(bx1 - (hi - lo)):
    px_i=if i < lo: i else: i+(hi - lo)
-   ax=_abs_i((((px_i as int) <<8)+128) - cx_q) - ix_q
-   ea=_shadow_alpha(_sdf_q8(ax,ay,r_q),soft_q,sa)
+   ax=q8.abs((((px_i as int) <<8)+128) - cx_q) - ix_q
+   ea=_shadow_alpha(q8.sdf(ax,ay,r_q),soft_q,sa)
    if ea > 0: _blend(buf,row_off+px_i * 4,_with_alpha(rec.fill,ea))
 
 _weighted(f,b word,fa,ba uint) byte:
@@ -355,18 +297,18 @@ _rect_color(d,bw int,fill,border word) word:
 
 _rast_rect(buf []byte,w uint,rec SdfRect,left,right,top,bottom uint):
  fa=(rec.fill>>24) as uint
- rx_q,rw_q=_span_q8(rec.x,rec.w);ry_q,rh_q=_span_q8(rec.y,rec.h)
+ rx_q,rw_q=q8.span(rec.x,rec.w);ry_q,rh_q=q8.span(rec.y,rec.h)
  hx_q=rw_q>>1;hy_q=rh_q>>1
  cx_q=rx_q+hx_q;cy_q=ry_q+hy_q
- r_q=_to_q8(rec.radius as f64)
+ r_q=q8.from_f64(rec.radius as f64)
  r_q max=0;r_q min=hx_q;r_q min=hy_q
- bw_q=_to_q8(rec.border_w as f64)
+ bw_q=q8.from_f64(rec.border_w as f64)
  if bw_q < 0||rec.border>>24==0: bw_q=0
  if fa==0&&bw_q==0: return
  // Coverage vanishes when either projected distance reaches half a pixel.
- bx0,bx1=_interior(cx_q,hx_q+127,left,right)
+ bx0,bx1=q8.interior(cx_q,hx_q+127,left,right)
  if bx0==bx1: return
- by0,by1=_interior(cy_q,hy_q+127,top,bottom)
+ by0,by1=q8.interior(cy_q,hy_q+127,top,bottom)
  if by0==by1: return
  if r_q==0&&bw_q==0&&((rx_q|ry_q|rw_q|rh_q) & 255)==0:
   for py in by0..by1:
@@ -377,10 +319,10 @@ _rast_rect(buf []byte,w uint,rec SdfRect,left,right,top,bottom uint):
   return
  ix_q=hx_q - r_q;iy_q=hy_q - r_q
  // In the center, either ax <= ay or both distances are inside the fill.
- core0,core1=_interior(cx_q,hx_q - bw_q - 128,bx0,bx1)
- side0,side1=_interior(cx_q,ix_q,bx0,bx1)
+ core0,core1=q8.interior(cx_q,hx_q - bw_q - 128,bx0,bx1)
+ side0,side1=q8.interior(cx_q,ix_q,bx0,bx1)
  for py in by0..by1:
-  ay=_abs_i((((py as int) <<8)+128) - cy_q) - iy_q
+  ay=q8.abs((((py as int) <<8)+128) - cy_q) - iy_q
   lo=if ay <=0: core0 else: side0
   hi=if ay <=0: core1 else: side1
   row=py * w * 4
@@ -389,8 +331,8 @@ _rast_rect(buf []byte,w uint,rec SdfRect,left,right,top,bottom uint):
    _blend_span(buf[row+lo * 4..row+hi * 4],color)
   for i in bx0..(bx1 - (hi - lo)):
    px_i=if i < lo: i else: i+(hi - lo)
-   ax=_abs_i((((px_i as int) <<8)+128) - cx_q) - ix_q
-   d=_sdf_q8(ax,ay,r_q)
+   ax=q8.abs((((px_i as int) <<8)+128) - cx_q) - ix_q
+   d=q8.sdf(ax,ay,r_q)
    _blend(buf,row+px_i * 4,_rect_color(d,bw_q,rec.fill,rec.border))
 
 /// Composites straight RGBA draw colors over premultiplied pixels with per-instance clipping.
@@ -410,8 +352,8 @@ Framebuffer.rasterize(dl const *DrawList):
    if !(x1==x1&&y1==y1): continue
    // Clip before Q8 saturation so a distant soft shadow cannot move into view.
    pad=(if (rec.soft as f64) > 0.5: rec.soft as f64 else: 0.5)+1.0
-   cx0=_clamp_floor(x0 - pad,cx0,cx1);cy0=_clamp_floor(y0 - pad,cy0,cy1)
-   cx1=_clamp_ceil(x1+pad,cx0,cx1);cy1=_clamp_ceil(y1+pad,cy0,cy1)
+   cx0=q8.clamp_floor(x0 - pad,cx0,cx1);cy0=q8.clamp_floor(y0 - pad,cy0,cy1)
+   cx1=q8.clamp_ceil(x1+pad,cx0,cx1);cy1=q8.clamp_ceil(y1+pad,cy0,cy1)
    if cx0>=cx1||cy0>=cy1: continue
    _rast_shadow(buf,w,rec,cx0,cx1,cy0,cy1)
   elif !(x0 < (cx1 as f64)&&y0 < (cy1 as f64)&&x1 > (cx0 as f64)&&y1 > (cy0 as f64)): continue
@@ -442,7 +384,7 @@ test "gfx exact distances near half-integers":
  for y in [2,7,123,10000,20000]:
   k=(y * y) as int
   // n = k*(k+1) just below the upper midpoint, or (k-1)*k+1 just above the lower.
-  assert(_sdf_q8(k,y as int,0)==k&&_sdf_q8(k - 1,y as int,0)==k)
+  assert(q8.sdf(k,y as int,0)==k&&q8.sdf(k - 1,y as int,0)==k)
 
 test "gfx packed source over agrees with scalar channels":
  fg=rgba(0,193,255,0)
