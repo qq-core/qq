@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from audit_spread import verify_payload, workload as expected_workload
-from check import bodies, check_concurrent, check_workloads, totals, varied_usage, workload
+from check import bodies, check_concurrent, check_workloads, totals, usage, varied_usage, workload
 
 
 class WorkloadTest(unittest.TestCase):
@@ -31,7 +31,9 @@ class WorkloadTest(unittest.TestCase):
         tasks = workload("varied", 0)
         selected = varied_usage(tasks[0], 2)
         expected = Counter({varied_usage(task, style): 2 for task in tasks for style in range(4)})
-        for corrupted in (False, True):
+        for a, r, _ in tasks:
+            expected.update((usage(a, 6, 23), usage(6, r, 89)))
+        for corruption in (None, "account", "copy"):
             seen, local, area = Counter(), Counter(), Counter()
             lock = threading.Lock()
 
@@ -42,19 +44,25 @@ class WorkloadTest(unittest.TestCase):
                     seen[body] += 1
                     local[a] += units
                     area[r] += units
-                    good = totals(a, r, local[a], area[r])
-                    if corrupted and body == selected:
-                        wrong = totals(a + 1, r, local[a], area[r])
+                    # The first two clients can update the region in the opposite order.
+                    region = area[r]
+                    if not corruption and a != 6 and r != 6:
+                        region = {89 + units: 89 + 2 * units, 89 + 2 * units: 89 + units}.get(region, region)
+                    good = totals(a, r, local[a], region)
+                    if corruption and body == selected:
+                        wrong = (totals(a + 1, r, local[a], area[r]) if corruption == "account"
+                                 else totals(a, r, local[a], local[a]))
                         self.assertEqual(len(good), len(wrong))
                         return wrong
                     return good
 
             with patch("check.connection"), patch("check.send", side_effect=reply):
-                if corrupted:
-                    with self.assertRaisesRegex(ValueError, "unexpected response body"):
-                        check_concurrent(0, sha256(), tasks, varied=True)
+                if corruption:
+                    reason = "unexpected response body" if corruption == "account" else "misrouted increments"
+                    with self.assertRaisesRegex(ValueError, reason):
+                        check_concurrent(0, sha256(), tasks, sentinels=(6, 6), varied=True)
                 else:
-                    check_concurrent(0, sha256(), tasks, varied=True)
+                    check_concurrent(0, sha256(), tasks, sentinels=(6, 6), varied=True)
             self.assertEqual(seen, expected)
 
     def test_workload_control_catches_same_length_reply_from_a_later_round(self):

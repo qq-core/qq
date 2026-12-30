@@ -199,8 +199,8 @@ def contract(port, *, qq_checks=False):
         check_progress(port)
 
     # Earlier requests use counters outside the 10–63 range of the spread workload.
-    check_concurrent(port, digest, [(7, 9, 3)], repeats=32)
-    check_concurrent(port, digest, workload("varied", 0), varied=True)
+    check_concurrent(port, digest, [(7, 9, 3)], sentinels=(9, 7), repeats=32)
+    check_concurrent(port, digest, workload("varied", 0), sentinels=(6, 6), varied=True)
     return digest.hexdigest()
 
 
@@ -220,7 +220,12 @@ def check_workloads(port, cases):
     return digest.hexdigest()
 
 
-def check_concurrent(port, digest, tasks, *, repeats=1, varied=False):
+ACCOUNT_SEED, REGION_SEED = 23, 89
+
+
+def check_concurrent(port, digest, tasks, *, sentinels, repeats=1, varied=False):
+    # Use the same unequal starting totals as the timed requests so a copied field cannot pass.
+    probe(port, tasks, sentinels=sentinels)
     clients = 8
     barrier = threading.Barrier(clients, timeout=10)
 
@@ -249,18 +254,18 @@ def check_concurrent(port, digest, tasks, *, repeats=1, varied=False):
                 local, area = record["account_units"], record["region_units"]
                 require(type(local) is int and type(area) is int and message == totals(a, r, local, area),
                         ("unexpected response body", tasks[i], message))
-                last_local, last_area = previous.get(i, (0, 0))
+                last_local, last_area = previous.get(i, (ACCOUNT_SEED, REGION_SEED))
                 require(local > last_local and area > last_area, (tasks[i], "non-monotonic totals on a connection"))
                 previous[i] = (local, area)
-                counts[i][0][local] += 1
-                counts[i][1][area] += 1
+                counts[i][0][local - ACCOUNT_SEED] += 1
+                counts[i][1][area - REGION_SEED] += 1
     # The two atomics can interleave. Each counter must still return every rank once.
     for (a, r, units), (local, area) in zip(tasks, counts, strict=True):
         ranks = range(units, (clients * repeats + 1) * units, units)
         expected = Counter(ranks)
         require(local == area == expected, (a, r, "lost, duplicate or misrouted increments"))
         for n in ranks:
-            digest.update(totals(a, r, n, n) + b"\n")
+            digest.update(totals(a, r, ACCOUNT_SEED + n, REGION_SEED + n) + b"\n")
 
 
 def workload(profile, r):
@@ -291,22 +296,25 @@ def bodies(tasks, profile="spread"):
     return b"".join(usage(*t) + b"\n" for t in tasks)
 
 
-def probe(port, tasks, count=0):
+def probe(port, tasks, count=0, *, sentinels=None):
     """Seed or verify every pair through two independent sentinel counters."""
-    a, r, _ = tasks[0]
-    other_a, other_r = (a % 64 + 1, r % 64 + 1) if len(tasks) == 1 else (1, 1)
+    if sentinels is None:
+        a, r, _ = tasks[0]
+        sentinels = (a % 64 + 1, r % 64 + 1) if len(tasks) == 1 else (1, 1)
+    other_a, other_r = sentinels
+    factor = 2 if count else 1
+    local, area = factor * ACCOUNT_SEED, factor * REGION_SEED
     conn = connection(port)
     hits = []
     try:
         for index, (account, region, units) in enumerate(tasks, 1):
-            first = send(conn, usage(account, other_r, 23))
-            second = send(conn, usage(other_a, region, 89))
+            first = send(conn, usage(account, other_r, ACCOUNT_SEED))
+            second = send(conn, usage(other_a, region, REGION_SEED))
             step = index + (len(tasks) if count else 0)
-            local, area = (46, 178) if count else (23, 89)
             n = (json.loads(first)["account_units"] - local) // units
             require(0 <= n <= count, (account, n))
-            require(first == totals(account, other_r, local + n * units, 23 * step), first)
-            require(second == totals(other_a, region, 89 * step, area + n * units), second)
+            require(first == totals(account, other_r, local + n * units, ACCOUNT_SEED * step), first)
+            require(second == totals(other_a, region, REGION_SEED * step, area + n * units), second)
             hits.append(n)
     finally:
         conn.close()
@@ -370,7 +378,7 @@ def response_sizes(tasks, hits, count):
     for (a, r, units), n in zip(tasks, hits, strict=True):
         require(type(n) is int and n > 0, (a, r, n))
         fixed = len(totals(a, r, 0, 0)) - 2
-        account, region = digit_prefixes(n, 23, units), digit_prefixes(n, 89, units)
+        account, region = digit_prefixes(n, ACCOUNT_SEED, units), digit_prefixes(n, REGION_SEED, units)
         pairs.append((fixed, account, region))
         # Include the fixed bytes on the account side. An even reply needs matching parities.
         left, right = odd_widths(account), odd_widths(region)
@@ -379,8 +387,8 @@ def response_sizes(tasks, hits, count):
         fewest_even += abs(n - left - right)
         most_even += n - abs(left - right)
         total += n * fixed + sum(n - below for prefix in (account, region) for below in prefix[:-1])
-        lows.append(len(totals(a, r, 23 + units, 89 + units)))
-        highs.append(len(totals(a, r, 23 + n * units, 89 + n * units)))
+        lows.append(len(totals(a, r, ACCOUNT_SEED + units, REGION_SEED + units)))
+        highs.append(len(totals(a, r, ACCOUNT_SEED + n * units, REGION_SEED + n * units)))
     minimum, maximum = min(lows), max(highs)
     # These are necessary bounds on the lengths. They cannot validate the response bodies.
     cumulative = []
