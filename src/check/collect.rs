@@ -70,6 +70,7 @@ pub(super) struct Checker<'a> {
     pub eff_callees: Vec<Vec<(usize, bool, super::effects::EdgeKind)>>,
     pub type_only: FxMap<usize, Effects>,
     pub header_ends: Vec<(u32, u32)>,
+    pub preconditions: FxSet<FnId>,
     pub excluded: FxMap<FnId, ErrSet>,
     pub dirty: Vec<bool>,
     pub seen_e114: super::validate_const::ConstDiagnostics,
@@ -139,7 +140,8 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
         generic_structs: vec_fx(nm), generic_enums: vec_fx(nm), generic_fns: vec_fx(nm),
         generic_methods: FxMap::default(), mono_structs: FxMap::default(), mono_enums: FxMap::default(),
         mono_fns: FxMap::default(), mono_methods: FxMap::default(), mono_enum_methods: FxMap::default(), lambda_fns: FxMap::default(), fn_captures: FxMap::default(), closure_capture_arena: FxMap::default(), closure_capture_borrows: FxMap::default(), closure_capture_intra: FxMap::default(), tuple_map: FxMap::default(), fn_type_subst: FxMap::default(),
-        owned: Default::default(), erased: Default::default(), fn_values: Default::default(), closure_bounds: Default::default(), header_ends: Vec::new(), excluded: FxMap::default(),
+        owned: Default::default(), erased: Default::default(), fn_values: Default::default(), closure_bounds: Default::default(), header_ends: Vec::new(),
+        preconditions: FxSet::default(), excluded: FxMap::default(),
         pending_mono: Vec::new(), pending_iter_desugar: Vec::new(), pending_vec_lit: Vec::new(), callers: Vec::new(), callbacks: Default::default(), eff_callees: Vec::new(), type_only: FxMap::default(), dirty: Vec::new(),
         seen_e114: Default::default(), reported_cycles: FxSet::default(), reported_gen_sigs: FxSet::default(),
         mono_depth: 0, mono_limit_hit: false, fn_mono_depth: FxMap::default(),
@@ -281,6 +283,8 @@ impl Checker<'_> {
     }
 
     pub(super) fn record_header(&mut self, id: FnId, mi: usize, f: &FnDecl) {
+        // Bodies can be pending specialization or temporarily taken during recursive checks.
+        if !f.reqs.is_empty() { self.preconditions.insert(id); }
         let i = id.0 as usize;
         if i >= self.header_ends.len() { self.header_ends.resize(i + 1, (0, 0)); }
         self.header_ends[i] = f.header_ends;

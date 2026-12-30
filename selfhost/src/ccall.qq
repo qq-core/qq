@@ -365,9 +365,9 @@ _iface_error(ctx *Ctx, fi, ln, col uint, name, reason str, code str="E116") uint
  diag_buffer.emit(ctx, code, fi, ln, col, &msg)
  NO
 
-_bad_impl(sm *Sema, sid, fi, ln, col uint, name str, reason Buf) uint uses alloc mem io:
+_bad_impl(sm *Sema,sid,fi,ln,col,method uint,reason Buf) uint uses alloc mem io:
  receiver=sm.mk_struct(sid)
- msg=f"method '{owned.diagnostic_type(sm,receiver)}.{name}' {reason.as_str()}"
+ msg=f"method '{owned.diagnostic_type(sm,receiver)}.{sm.imethods[method].name}' {reason.as_str()}"
  diag_buffer.emit(sm.ctx,"E116",fi,ln,col,&msg)
  NO
 
@@ -377,7 +377,8 @@ _satisfies_iface(sm *Sema, sid uint, iid uint, fi uint, ln uint, col uint) uint:
  inf = sm.ifaces[iid]
  use fids = vec.with_cap<uint>(inf.im_n)
  for j..inf.im_n:
-  im = sm.imethods[inf.im_s + j]; kb byte[128]
+  method=inf.im_s+j
+  im=sm.imethods[method];kb byte[128]
   fid = trust { sm.method_map.get(pool.key_mi_buf(kb, sid, im.name, &sm.ctx.sp)) } ?? NO
   if fid == NO:
    receiver=sm.mk_struct(sid)
@@ -386,17 +387,19 @@ _satisfies_iface(sm *Sema, sid uint, iid uint, fi uint, ln uint, col uint) uint:
    return NO
   fn_ = sm.fns[fid]
   if fn_.fallible || fn_.err_n > 0:
-   return _bad_impl(sm,sid,fi,ln,col,im.name,f"cannot be fallible to implement '{inf.name}'")
+   return _bad_impl(sm,sid,fi,ln,col,method,f"cannot be fallible to implement '{inf.name}'")
+  if fn_.req_n!=0:
+   return _bad_impl(sm,sid,fi,ln,col,method,f"has preconditions absent from interface '{inf.name}'")
   if fn_.par_n != im.par_n:
-   return _bad_impl(sm,sid,fi,ln,col,im.name,f"has {fn_.par_n} param(s), '{inf.name}' expects {im.par_n}")
+   return _bad_impl(sm,sid,fi,ln,col,method,f"has {fn_.par_n} param(s), '{inf.name}' expects {im.par_n}")
   for pi..im.par_n:
    actual=sm.fparams[fn_.par_s+pi].ty; expected=sm.fparams[im.par_s+pi].ty
    if actual!=expected:
     reason=f"parameter {pi+1} has type '{sm.fmt_ty(actual)}', '{inf.name}' expects '{sm.fmt_ty(expected)}'"
-    return _bad_impl(sm,sid,fi,ln,col,im.name,reason)
+    return _bad_impl(sm,sid,fi,ln,col,method,reason)
   if fn_.ret != im.ret:
    reason=f"returns '{sm.fmt_ty(fn_.ret)}', '{inf.name}' expects '{sm.fmt_ty(im.ret)}'"
-   return _bad_impl(sm,sid,fi,ln,col,im.name,reason)
+   return _bad_impl(sm,sid,fi,ln,col,method,reason)
   fids.push(fid)
  sm.add_iface_impl(iid, sid, &fids, SourceLoc{fi,ln,col})
 

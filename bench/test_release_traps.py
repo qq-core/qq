@@ -229,8 +229,9 @@ def check_c11_calls(qq, src):
  result=(s[i..][0] as uint)/i
  puts("*/")
  result
+sample(s str,i uint) uint uses io: pick(s,i)
 main() uses io:
- f=pick
+ f=sample
  print_u(f("hello",args_len()))
 """)
     out = src.with_suffix(".c")

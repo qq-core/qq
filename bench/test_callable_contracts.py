@@ -171,6 +171,36 @@ def rejections(compilers, source):
             raise AssertionError((name, results))
 
 
+def preconditions(compilers, source):
+    checks = [(exe, "check", "--safety-cfg-cutover") for exe in compilers]
+    checks.extend((compilers[1], cmd) for cmd in ("check", "verify", "safety"))
+    guarded = "positive(x int) int req x>0: x\n"
+    reader = "iface Read: read(x int) int\nstruct Meter: count int\n"
+    use = "sample(m Read) int: m.read(3)\nmain():\n a=Meter{}\n _=sample(&a)\n"
+    for program in (
+        guarded + "main(): f=positive\n",
+        guarded + "main(): f ?fn(int) int=positive\n",
+        guarded + "take(f Fn(int) int!missing): _=f\nmain(): take(positive)\n",
+        "positive<T>(x T) T req x>0: x\nmain(): f Fn(int) int=positive<int>\n",
+        "positive(x int) int req x>0:\n f=positive\n x\nmain(): _=positive(3)\n",
+        reader + "Meter.read(x int) int req x>0: x\n" + use,
+    ):
+        source.write_text(program, encoding="utf-8")
+        expected = diagnostics(compilers[0], source)
+        if len(expected) != 1 or expected[0][0] != "E116" or "precondition" not in expected[0][3]:
+            raise AssertionError(expected)
+        for exe, *cmd in checks:
+            row = json.loads(run(exe, source, *cmd, "--json", status=1).stdout)
+            errors = [(e["code"], e["line"], e["col"], e["msg"]) for e in row["errors"]]
+            if errors != expected:
+                raise AssertionError((exe, cmd, errors, expected))
+
+    source.write_text(guarded + reader + "Meter.read(x int) int ens ret==x: x\n" + use
+                      + " f=checked\n _=f(0)\nchecked(x int) int: if x>0: positive(x) else: 0\n", encoding="utf-8")
+    for exe in compilers:
+        check(exe, source)
+
+
 def nominal_mismatches(compilers, source):
     for module in ("left", "right"):
         (source.parent / f"{module}.qq").write_text("struct Code: n uint\n", encoding="utf-8")
@@ -366,6 +396,7 @@ def main():
         alias_layout(compilers, source)
         type_limits(compilers, source)
         rejections(compilers, source)
+        preconditions(compilers, source)
         nominal_mismatches(compilers, source)
         rejected_operand_diagnostics(compilers, source)
         borrowed(compilers, source)

@@ -263,6 +263,10 @@ pkg check_escape(sm *Sema, sum *safety_sum.SafetySum, from uint) uses alloc mem 
    err_code(sm.ctx,"E122",ex.file,ex.line,ex.col,retention_message(phase!=0))
 
 pkg fn_value(fc *chk.FnCtx, id, fid, ein uint) uint uses alloc mem io:
+ if fc.report&&fc.sm.fns[fid].req_n!=0:
+  ex=fc.sm.ctx.exprs[id]
+  err_code(fc.sm.ctx,"E116",ex.file,ex.line,ex.col,"cannot use a function with 'req' as a value (check its preconditions in a wrapper)")
+  return T_ERR
  ct=_fn_as_closure(fc,id,fid,ein)
  if ct!=NO: return ct
  sm=fc.sm

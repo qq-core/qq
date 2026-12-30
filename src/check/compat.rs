@@ -45,6 +45,9 @@ impl Checker<'_> {
             if sig.fallible || !sig.errs.is_empty() {
                 return Err(format!("method '{}.{}' cannot be fallible to implement '{iname}'", sname(), m.name));
             }
+            if self.preconditions.contains(&fid) {
+                return Err(format!("method '{}.{}' has preconditions absent from interface '{iname}'", sname(), m.name));
+            }
             if sig.params.len() != m.params.len() {
                 return Err(format!("method '{}.{}' has {} param(s), '{iname}' expects {}", sname(), m.name, sig.params.len(), m.params.len()));
             }

@@ -123,8 +123,8 @@ main() uint:
  assert(bx.bump() == 14 && bx.bump(bonus=10) == 21 && bx.bump(5, 2) == 17)
 
  // Function pointer keeps full-arity ABI
- fp = add3
- assert(fp(1, 2, 3) == 6)
+ fp = grouped
+ assert(fp(1, 2) == 12)
  42
 ";
     let (sm, checked, prog) =

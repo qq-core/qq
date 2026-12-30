@@ -229,6 +229,10 @@ impl Checker<'_> {
     }
 
     pub(super) fn fn_value(&mut self, ctx: &mut FnCtx, id: ExprId, fid: FnId, exp_in: Option<TyId>, span: Span) -> TyId {
+        if ctx.report && self.preconditions.contains(&fid) {
+            self.diags.error("E116", span, "cannot use a function with 'req' as a value (check its preconditions in a wrapper)");
+            return self.types.error;
+        }
         if let Some(cty) = self.fn_as_closure(ctx, id, fid, exp_in, span) { return cty; }
         ctx.used_effects = ctx.used_effects.union(self.closure_bounds.ceiling(fid));
         if let Some(to) = self.pointer_callback(ctx, id, fid, exp_in, span) { return to; }
