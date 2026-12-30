@@ -1,0 +1,58 @@
+/// Verifies flat AArch64 code through the existing ELF64 instruction verifier.
+import verify_mc_a64.*
+
+_push(b *str.Buf,v,n uint) uses alloc:
+ for i..n: b.push_byte(((v>>(i * 8)) & 255) as byte)
+
+/// Presents only the raw code prefix as an ELF64 `.text` section at address zero.
+verify(data str,code_len uint) McVerifyRes uses alloc mem:
+ if code_len==0||(code_len & 3)!=0||code_len > data.len||code_len > 0xfffffffffffffea0:
+  return McVerifyRes{ok=false err="invalid AArch64 raw text length" err_off=code_len}
+ text_off=128
+ names_off=(text_off+code_len+7) & ~7
+ shoff=(names_off+24) & ~7
+ use elf=str.buf_with_cap(shoff+192)
+ elf.push("\x7fELF")
+ elf.push_byte(2);elf.push_byte(1);elf.push_byte(1)
+ for _i..9: elf.push_byte(0)
+ _push(&elf,2,2);_push(&elf,183,2);_push(&elf,1,4)
+ _push(&elf,0,8);_push(&elf,64,8);_push(&elf,shoff,8)
+ _push(&elf,0,4);_push(&elf,64,2);_push(&elf,56,2)
+ _push(&elf,1,2)
+ _push(&elf,64,2)
+ _push(&elf,3,2)
+ _push(&elf,1,2)
+ _push(&elf,1,4);_push(&elf,5,4);_push(&elf,text_off,8)
+ _push(&elf,0,8);_push(&elf,0,8);_push(&elf,code_len,8)
+ _push(&elf,code_len,8);_push(&elf,4,8)
+ while elf.len < text_off: elf.push_byte(0)
+ elf.push(data[..code_len])
+ while elf.len < names_off: elf.push_byte(0)
+ elf.push_byte(0)
+ elf.push(".shstrtab")
+ elf.push_byte(0)
+ elf.push(".text")
+ elf.push_byte(0)
+ while elf.len < shoff: elf.push_byte(0)
+ for _i..64: elf.push_byte(0)
+ _push(&elf,1,4);_push(&elf,3,4)
+ _push(&elf,0,8)
+ _push(&elf,0,8)
+ _push(&elf,names_off,8)
+ _push(&elf,17,8)
+ _push(&elf,0,4)
+ _push(&elf,0,4)
+ _push(&elf,1,8)
+ _push(&elf,0,8)
+ _push(&elf,11,4)
+ _push(&elf,1,4)
+ _push(&elf,6,8)
+ _push(&elf,0,8)
+ _push(&elf,text_off,8);_push(&elf,code_len,8)
+ _push(&elf,0,4)
+ _push(&elf,0,4)
+ _push(&elf,4,8)
+ _push(&elf,0,8)
+ res=verify_elf64(elf.as_str())
+ if !res.ok&&res.err_off>=text_off&&res.err_off - text_off < code_len: res.err_off-=text_off
+ res

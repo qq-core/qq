@@ -1,5 +1,6 @@
 /// Post-codegen verification dispatch (AArch64, x86-64, RV64, RV32, Wasm) and canonical JSON verification receipts.
 import ast.*; import cli_aux.*; import pool.*; import verify_mc_a64: McVerifyRes; import verify_mc_rv64; import verify_mc_rv32
+import verify_a64_raw
 
 _is_a64(t str) bool: t in "aarch64","aarch64-darwin","arm64","macho","fast"
 _is_x64_lin(t str) bool: t in "x86_64-linux","x64-linux"
@@ -17,7 +18,7 @@ pkg has_direct_link(t str) bool: _is_a64(t)||_is_x64_win(t)
 
 pkg can_profile(t str) bool: is_native(t)&&!_is_x64_win(t)
 
-can_verify(t str) bool: is_native(t)||_is_wasm(t)||_is_wasi(t)||_is_web(t)||_is_rv32_raw(t)
+can_verify(t str) bool: is_native(t)||_is_wasm(t)||_is_wasi(t)||_is_web(t)||_is_rv32_raw(t)||t=="aarch64-raw"
 
 canon_target(t str) str:
  if _is_a64(t): "aarch64"
@@ -38,6 +39,7 @@ verify_bytes(tgt, data str, code_len uint=0) McVerifyRes uses alloc mem:
  elif _is_x64_win(tgt): verify_mc_x64.verify_pe(data)
  elif _is_rv64_linux(tgt): verify_mc_rv64.verify_elf64(data)
  elif _is_rv32_raw(tgt): verify_mc_rv32.verify_raw(data, code_len)
+ elif tgt=="aarch64-raw": verify_a64_raw.verify(data,code_len)
  elif _is_wasm(tgt) || _is_wasi(tgt) || _is_web(tgt): verify_wasm(data)
  else: McVerifyRes{ok=false err="unsupported verify-output target" err_off=0}
 
@@ -45,6 +47,11 @@ print_verify_err(r McVerifyRes) uses io alloc:
  use sb = str.buf_with_cap(128)
  sb.push("error[verify-output]: "); sb.push(r.err); sb.push(f" at offset 0x{r.err_off:x}")
  io.eprintln(sb.as_str())
+
+pkg reject_verify_target() int uses io:
+ io.eprint("qq build: --verify-output requires -t aarch64|aarch64-linux|aarch64-raw|x86_64-linux|")
+ io.eprintln("x86_64-windows|riscv64-linux|riscv32-raw|wasm32|wasm32-wasi|web")
+ 2
 
 // --- Canonical zero-path-leak source & artifact SHA-256 hashing ---
 struct _SrcKey: key str, idx uint
@@ -235,6 +242,9 @@ build_direct(sp *Pool,sm *tys.Sema,files_sl const []str,tgt str,release,unchecke
   use r=wasm_gen.emit_wasm_ex(sm,sm.main_fn,release,false,unchecked,false,exports,_is_wasi(tgt),simd=simd,mir=mir)
   rc=_finish_direct(sp, sm, &files, tgt, release, verify_out, rpath, out, r.ok, r.err, &r.data, false, roots=&r.roots)
   return if rc==0&&!wasm_bind.write_files(sp,out,&r.bindings): 1 else: rc
+ if tgt=="aarch64-raw":
+  use r=a64_gen.emit_raw_ex(sm,sm.main_fn,release,unchecked)
+  return _finish_direct(sp,sm,&files,tgt,release,verify_out,rpath,out,r.ok,r.err,&r.buf,false,r.code_len)
  1
 
 /// Emits a verification receipt for non-direct targets (e.g. `c11`, `native`, libraries) from the written artifact file.
