@@ -154,6 +154,15 @@ Builder.statement(sid uint,tail bool,base uint=NO) bool uses alloc mem:
    if si.flag||si.extra==NO||drop_plan.is_local_drop_active(sm,fid,si.var_id): return false
    mirv2_bridge_static_close.bind(self,si,st.a,si.extra,loc)
   SK_DECL: local(si,st.b,loc,base)
+  SK_INCDEC:
+   ty=scalar(sm.einfo[st.a].ty)
+   if !types.integer(ty): return false
+   dst=assignment_place(st.a) else: return false
+   old=m.add(ir.Inst{op=ir.LOAD =ty x=dst =loc})
+   one=m.add(ir.Inst{op=ir.LIT =ty x=1 =loc})
+   next=m.add(ir.Inst{op=if st.flag: ir.ADD else: ir.SUB ty=ty x=old y=one =loc})
+   _=m.add(ir.Inst{op=ir.STORE x=dst y=next =loc})
+   true
   SK_ASSIGN:
    if si.is_new: return local(si,st.c,loc,base)
    if sm.ctx.exprs[st.a].kind==EK_IDENT&&sm.ctx.exprs[st.a].s=="_":

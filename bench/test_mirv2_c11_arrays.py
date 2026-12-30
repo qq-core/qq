@@ -114,6 +114,27 @@ main() int: read({index})
     yield "array_signed_in_range", indexed.format(operation="a[i]", index=1), 31, 2, None, None
     yield "array_signed_load", indexed.format(operation="a[i]", index=-1), 1, 2, None, 5
     yield "array_signed_store", indexed.format(operation="a[i]=99\n a[255]", index=-1), 1, 2, None, 5
+    step = """struct Counts: n byte, cells i8[2]
+
+index(i i8,ok bool) i8!bad_index:
+ if !ok: fail bad_index
+ i
+
+run(i i8,ok bool) int!bad_index:
+ c=Counts{{n=0 cells=[127,4]}}
+ c.cells[index(i,ok)?]++
+ c.n--
+ if c.n!=255: return 3
+ 170+(c.cells[0] as int)
+
+main() int!bad_index: run({index},{ok})?
+"""
+    for name, index, ok, status, tag, trap in (
+        ("wrap", 0, "true", 42, None, None),
+        ("error", -1, "false", 1, "bad_index", None),
+        ("bounds", -1, "true", 1, None, 5),
+    ):
+        yield f"array_step_{name}", step.format(index=index, ok=ok), status, 3, tag, trap
     fallible = """index(i i8,ok bool) i8!bad_index:
  if !ok: fail bad_index
  i

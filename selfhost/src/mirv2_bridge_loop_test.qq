@@ -12,7 +12,7 @@ score(n uint) uint:
  out=0 as uint
  k=0 as uint
  while k<n:
-  k+=1
+  k++
   k!=2 else continue
   for i in 0..=k if i<n && take(i):
    digit=i+1
