@@ -70,10 +70,8 @@ pkg Edits.resized() bool: text.noted&&!local
 pkg Edits.scalar() bool: sites.len!=0||local
 pkg Edits.complete() bool: matched==sites.len&&text.noted==text.seen
 
-// The parser comparison uses temporary rows. The checker must resolve
-// the new name independently and confirm the exact read at this site.
-pkg Edits.identifier(a const *Expr,b *Expr,x,y str) bool uses alloc:
- if a.kind!=ast.EK_IDENT||b.kind!=ast.EK_IDENT||a.s==b.s: return true
+// The checker must resolve the new name independently and confirm the exact read at this site.
+pkg Edits.note_identifier(a,b const *Expr,x,y str) bool uses alloc:
  if x.len!=y.len||a.s.len!=b.s.len||a.s.len==0||a.line==0||a.col==0: return false
  use lines=sigs.build_lines(x)
  if a.line>lines.nlines: return false
@@ -82,5 +80,4 @@ pkg Edits.identifier(a const *Expr,b *Expr,x,y str) bool uses alloc:
  if end>x.len||x[start..end]!=a.s||y[start..end]!=b.s: return false
  if x[..start]!=y[..start]||x[end..]!=y[end..]||!note_text(*a,*b): return false
  local=true
- b.s=a.s
  true
