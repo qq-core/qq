@@ -221,6 +221,9 @@ static uint64_t qq_signal_install(void) {
   if(atomic_compare_exchange_weak_explicit(&qq_signal_state,&expected,1,
                                             memory_order_acq_rel,memory_order_acquire))break;
  }
+#ifdef __linux__
+ if(!atomic_load_explicit(&qq_signal_stack_ready,memory_order_acquire))goto failed;
+#endif
  if(!qq_signal_make_pipe())goto failed;
  if(atomic_load_explicit(&qq_signal_pending,memory_order_acquire)&&!qq_signal_wake_pipe()){
   qq_signal_reset_pipe();goto failed;
@@ -229,7 +232,11 @@ static uint64_t qq_signal_install(void) {
  sa.sa_handler=qq_signal_handler;
  sigemptyset(&sa.sa_mask);
  sigaddset(&sa.sa_mask,SIGINT);sigaddset(&sa.sa_mask,SIGTERM);sigaddset(&sa.sa_mask,SIGHUP);
+#ifdef __linux__
+ sa.sa_flags=SA_ONSTACK;
+#else
  sa.sa_flags=0;
+#endif
  int installed=0,restore_failed=0;
  if(sigaction(SIGINT,&sa,&old_int)!=0)goto rollback;
  installed=1;

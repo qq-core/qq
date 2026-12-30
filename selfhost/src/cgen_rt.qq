@@ -157,8 +157,8 @@ emit_sync_net(g *CGen, library bool) uses alloc mem:
   w(g, "static inline uint64_t qq_at_xchg(uint64_t p,uint64_t v){QQ_AT_FAST(p,return __atomic_exchange_n((uint64_t*)(uintptr_t)p,v,__ATOMIC_SEQ_CST))uint64_t old=qq_at_take(p);qq_at_put(p,v);return old;}\n")
   w(g, "static inline uint64_t qq_cas(uint64_t p,uint64_t e,uint64_t d){QQ_AT_FAST(p,__atomic_compare_exchange_n((uint64_t*)(uintptr_t)p,&e,d,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);return e)uint64_t old=qq_at_take(p);if(old==e)qq_at_put(p,d);else qq_at_leave();return old;}\n")
   w(g, "#undef QQ_AT_FAST\n")
- if has(g,BI_TH_SPAWN): cgen_thread.emit(g)
- if has(g, BI_TH_JOIN): w(g, "static int64_t qq_tjoin(uint64_t h){if(!h)return -1;return pthread_join((pthread_t)(uintptr_t)h,NULL)==0?0:-1;}\n")
+ cgen_signal.emit(g,library)
+ if has(g,BI_TH_SPAWN)||has(g,BI_TH_JOIN): cgen_thread.emit(g)
  if has(g, BI_SLEEP_NS): w(g, "static void qq_sleep_ns(uint64_t ns){struct timespec ts={(time_t)(ns/1000000000ULL),(long)(ns%1000000000ULL)};while(nanosleep(&ts,&ts)<0&&errno==EINTR){}}\n")
  if has(g, BI_CPU_COUNT): w(g, r"#if defined(_WIN32)
 #include <windows.h>
@@ -201,7 +201,6 @@ static uint64_t qq_cpu_count(void){
  if has(g, BI_CV_WAIT): w(g, "static inline void qq_cwait(uint64_t c,uint64_t m){if(!c||!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;uint64_t me=qq_tid();if(qq_mu_ld(p)!=me)return;p->sleepers++;qq_mu_st(p,0);pthread_cond_wait((pthread_cond_t*)(uintptr_t)c,&p->m);qq_mu_st(p,me);p->sleepers--;}\n")
  if has(g, BI_CV_SIG): w(g, "static inline void qq_csig(uint64_t c){if(c)pthread_cond_signal((pthread_cond_t*)(uintptr_t)c);}\n")
  if has(g, BI_CV_BCAST): w(g, "static inline void qq_cbcast(uint64_t c){if(c)pthread_cond_broadcast((pthread_cond_t*)(uintptr_t)c);}\n")
- cgen_signal.emit(g, library)
  if has(g,BI_TCP_PORT): cgen_tcp_port.emit(g)
  if _streams(g): cgen_tcp_socket.emit(g)
  if has(g,BI_TCP_LISTEN): cgen_tcp_listen.emit(g)

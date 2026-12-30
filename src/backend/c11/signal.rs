@@ -42,6 +42,7 @@ pub(super) fn emit_runtime_helpers(s: &mut String, u: &Used, library: bool) {
     if u.any(&[TcpAccept, PollFds, Reactor]) {
         s.push_str("#define QQ_SIGNAL_WAKE 1\n");
     }
+    s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_signal_stack.qq")));
     s.push_str(include_str!("signal_runtime.c"));
 }
 

@@ -1,0 +1,52 @@
+/// Linux signal-stack startup shared by both C emitters.
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef __linux__
+#include <errno.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <sys/auxv.h>
+#ifndef QQ_SHARED
+#define QQ_SHARED static
+#endif
+#define QQ_LINUX_SIGNAL_STACK_SIZE (128u * 1024u)
+#define QQ_LINUX_C_HANDLER_ROOM 4096u
+
+static int qq_prepare_signal_stack(void *storage) {
+ int saved=errno;
+ stack_t ss;
+ int ok=sigaltstack(NULL,&ss)==0;
+ if(ok){
+  long recommended=SIGSTKSZ;
+  size_t need=recommended>0?(size_t)recommended:QQ_LINUX_SIGNAL_STACK_SIZE;
+  size_t frame=0;
+#ifdef AT_MINSIGSTKSZ
+  frame=getauxval(AT_MINSIGSTKSZ);
+#endif
+  // The C handler calls libc and needs space above the kernel frame.
+  if(!frame)frame=QQ_LINUX_SIGNAL_STACK_SIZE-QQ_LINUX_C_HANDLER_ROOM;
+  size_t available=(ss.ss_flags&SS_DISABLE)?QQ_LINUX_SIGNAL_STACK_SIZE:ss.ss_size;
+  ok=available>=need&&available>=frame&&available-frame>=QQ_LINUX_C_HANDLER_ROOM;
+  if(ok&&(ss.ss_flags&SS_DISABLE)){
+   stack_t next={.ss_sp=storage,.ss_size=QQ_LINUX_SIGNAL_STACK_SIZE};
+   ok=sigaltstack(&next,NULL)==0;
+  }
+ }
+ errno=saved;
+ return ok;
+}
+
+#ifdef QQ_SECONDARY
+extern _Atomic int qq_signal_stack_ready;
+#else
+QQ_SHARED _Atomic int qq_signal_stack_ready;
+static _Alignas(16) unsigned char qq_signal_main_stack[QQ_LINUX_SIGNAL_STACK_SIZE];
+
+static void qq_prepare_main_signal_stack(void) {
+ int ok=qq_prepare_signal_stack(qq_signal_main_stack);
+ atomic_store_explicit(&qq_signal_stack_ready,ok,memory_order_release);
+}
+#endif
+#endif
+")

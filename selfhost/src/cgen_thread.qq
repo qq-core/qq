@@ -1,29 +1,100 @@
 /// Shared C11 worker startup for Stage 0 and selfhost.
-import cgen.*
+import cgen.*;import tys.*
 
 pkg emit(g *CGen) uses alloc mem:
- // Fresh attributes keep workers joinable even if a library changed process defaults.
- w(g,r"typedef struct { uint64_t fn, arg; } qq_ta;
+ if has(g,BI_TH_SPAWN): w(g,"#define QQ_THREAD_SPAWN 1\n")
+ if has(g,BI_TH_JOIN): w(g,"#define QQ_THREAD_JOIN 1\n")
+ w(g,r"#if defined(QQ_THREAD_SPAWN) || defined(QQ_LINUX_SIGNAL_STACK_SIZE)
+typedef struct {
+ uint64_t fn, arg;
+#ifdef QQ_LINUX_SIGNAL_STACK_SIZE
+ pthread_t tid;
+ pthread_barrier_t ready;
+ int started;
+ _Alignas(16) unsigned char signal_stack[QQ_LINUX_SIGNAL_STACK_SIZE];
+#endif
+} qq_ta;
+
+static void qq_thread_release(qq_ta *b) {
+#ifdef QQ_LINUX_SIGNAL_STACK_SIZE
+ if(pthread_barrier_destroy(&b->ready)!=0)abort();
+#endif
+ free(b);
+}
+#endif
+
+#ifdef QQ_THREAD_SPAWN
+#ifdef QQ_LINUX_SIGNAL_STACK_SIZE
+static void qq_thread_wait_for_stack(qq_ta *b) {
+ // Barrier waits do not add a cancellation point to thread startup.
+ int rc=pthread_barrier_wait(&b->ready);
+ if(rc!=0&&rc!=PTHREAD_BARRIER_SERIAL_THREAD)abort();
+}
+#endif
+
 static void *qq_tramp(void *p) {
-    qq_ta a=*(qq_ta*)p;
-    free(p);
-    ((void(*)(uint64_t))(uintptr_t)a.fn)(a.arg);
-    return NULL;
+ qq_ta *b=(qq_ta*)p;
+ uint64_t fn=b->fn,arg=b->arg;
+#ifdef QQ_LINUX_SIGNAL_STACK_SIZE
+ int started=qq_prepare_signal_stack(b->signal_stack);
+ b->started=started;
+ qq_thread_wait_for_stack(b);
+ if(!started)return NULL;
+#else
+ qq_thread_release(b);
+#endif
+ ((void(*)(uint64_t))(uintptr_t)fn)(arg);
+ return NULL;
 }
+
 static uint64_t qq_tspawn(uint64_t fn, uint64_t arg) {
-    if(!fn) return 0;
-    qq_ta *b=(qq_ta*)malloc(sizeof(*b));
-    if(!b) return 0;
-    b->fn=fn;
-    b->arg=arg;
-    pthread_t t;
-    pthread_attr_t attr;
-    int rc=pthread_attr_init(&attr);
-    if(!rc) {
-        rc=pthread_create(&t,&attr,qq_tramp,b);
-        pthread_attr_destroy(&attr);
-    }
-    if(rc) { free(b); return 0; }
-    return (uint64_t)(uintptr_t)t;
+ if(!fn)return 0;
+ qq_ta *b=(qq_ta*)malloc(sizeof(*b));
+ if(!b)return 0;
+#ifdef QQ_LINUX_SIGNAL_STACK_SIZE
+ if(pthread_barrier_init(&b->ready,NULL,2)!=0){free(b);return 0;}
+#endif
+ b->fn=fn;
+ b->arg=arg;
+ pthread_t t;
+ pthread_attr_t attr;
+ // Keep workers joinable even if a library changed process defaults.
+ int rc=pthread_attr_init(&attr);
+ if(!rc){
+  rc=pthread_create(&t,&attr,qq_tramp,b);
+  pthread_attr_destroy(&attr);
+ }
+#ifdef QQ_LINUX_SIGNAL_STACK_SIZE
+ if(rc){qq_thread_release(b);return 0;}
+ qq_thread_wait_for_stack(b);
+ if(!b->started){
+  int cancel;
+  if(pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel)!=0||pthread_join(t,NULL)!=0)abort();
+  qq_thread_release(b);
+  if(pthread_setcancelstate(cancel,NULL)!=0)abort();
+  return 0;
+ }
+ b->tid=t;
+ return (uint64_t)(uintptr_t)b;
+#else
+ if(rc){qq_thread_release(b);return 0;}
+ return (uint64_t)(uintptr_t)t;
+#endif
 }
+#endif
+
+#ifdef QQ_THREAD_JOIN
+static int64_t qq_tjoin(uint64_t h) {
+ if(!h)return -1;
+#ifdef QQ_LINUX_SIGNAL_STACK_SIZE
+ qq_ta *b=(qq_ta*)(uintptr_t)h;
+ if(pthread_join(b->tid,NULL)!=0)return -1;
+ // The stack is still registered while pthread runs its key destructors.
+ qq_thread_release(b);
+ return 0;
+#else
+ return pthread_join((pthread_t)(uintptr_t)h,NULL)==0?0:-1;
+#endif
+}
+#endif
 ")

@@ -1,0 +1,55 @@
+struct Stack: sp uint,flags,pad i32,size uint
+struct Job: key word,done bool,parent *i32,stack *uint
+
+extern "__errno_location" errno_slot() *i32 uses mem
+extern sigaltstack(stack,old *Stack) i32 uses mem
+extern pthread_key_create(key *word,finish fn(*Job)) i32 uses mem
+extern pthread_setspecific(key word,value *Job) i32 uses mem
+extern pthread_key_delete(key word) i32 uses mem
+extern "raise" send_signal(sig i32) i32 uses io mem
+
+alt_stack() uint uses mem panic:
+ ss=Stack{}
+ assert(sigaltstack(0 as *Stack,&ss)==0&&ss.flags==0&&ss.size==128*1024)
+ ss.sp
+
+// The worker's stack must still handle signals during pthread cleanup.
+finish(job *Job) uses io mem panic:
+ assert(*errno_slot()==217&&alt_stack()==*job.stack)
+ assert(send_signal(15)==0&&*errno_slot()==217)
+ job.done=true
+
+worker(raw uint) uses alloc mem panic:
+ job=raw as *Job
+ job.stack=alloc(8) as *uint
+ *job.stack=alt_stack()
+ slot=errno_slot()
+ assert(slot!=job.parent&&pthread_setspecific(job.key,job)==0)
+ *slot=217
+
+mark(raw uint) uses mem:
+ done=raw as *bool
+ *done=true
+
+main() uses io alloc sync mem panic:
+ // Report which registrations succeeded without delivering a signal.
+ if args_len()>1:
+  ok=signal_install()
+  assert(signal_install()==ok&&signal_take()==0)
+  done=false
+  h=thread_spawn(mark,(&done) as uint)
+  if h!=0: assert(thread_join(h)==0)
+  assert(done==(h!=0))
+  print_u(ok)
+  print_u(done as uint)
+  return
+ before=alt_stack()
+ assert(signal_install()!=0&&alt_stack()==before)
+ job=Job{parent=errno_slot()}
+ assert(pthread_key_create(&job.key,finish)==0)
+ h=thread_spawn(worker,(&job) as uint)
+ assert(h!=0&&thread_join(h)==0)
+ assert(job.done&&*job.stack!=alt_stack()&&signal_take()==15)
+ free(job.stack as *byte)
+ assert(pthread_key_delete(job.key)==0)
+ puts("joined")

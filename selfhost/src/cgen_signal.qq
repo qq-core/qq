@@ -1,6 +1,7 @@
 /// CGen process signal handlers and a pollable wake descriptor.
 import cgen.*;import tys.*
 import cgen_signal_runtime
+import cgen_signal_stack
 
 pkg emit(g *CGen,library bool) uses alloc mem:
  install=has(g,BI_SIGNAL_INSTALL)
@@ -15,6 +16,7 @@ pkg emit(g *CGen,library bool) uses alloc mem:
  if has(g,BI_TCP_ACCEPT)||has(g,BI_POLL)||has(g,BI_REACTOR): cgen.w(g,"#define QQ_SIGNAL_WAKE 1\n")
  if has(g,BI_TCP_ACCEPT): cgen.w(g,"#define QQ_SIGNAL_ACCEPT 1\n")
  if take: cgen.w(g,"#define QQ_SIGNAL_TAKE_USED 1\n")
+ cgen_signal_stack.emit(g)
  cgen_signal_runtime.emit(g)
 
 pkg emit_accept(g *CGen) uses alloc mem:

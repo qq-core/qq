@@ -14,6 +14,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from test_c11_signal_stack import check_stack
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = (
     ROOT / "tests/qq/signal_cgen_only.qq",
@@ -115,6 +117,7 @@ def check_full_pipe_handler_errno(compiler: Path, temp: Path, cc: str) -> None:
     harness.write_text(
         f'#define main qq_generated_main\n#include "{generated.as_posix()}"\n#undef main\n'
         "int main(void) {\n"
+        "#ifdef QQ_LINUX_SIGNAL_STACK_SIZE\n qq_prepare_main_signal_stack();\n#endif\n"
         " if (!qq_signal_install()) return 1;\n"
         " int fd = atomic_load_explicit(&qq_signal_wfd1, memory_order_relaxed) - 1;\n"
         " if (fd < 0) return 2;\n"
@@ -236,6 +239,8 @@ def main() -> int:
         check_accept_platform_headers(temp)
         check_shared_runtime_source(temp)
         check_full_pipe_handler_errno(compiler, temp, cc)
+        if sys.platform == "linux":
+            check_stack(compiler, temp, cc)
         partial = (
             ROOT / "tests/qq/signal_cgen_install_only.qq",
             ROOT / "tests/qq/signal_cgen_take_only.qq",

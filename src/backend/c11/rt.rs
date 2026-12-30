@@ -278,9 +278,8 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
              static inline int qq_mu_release(qq_mu *p){qq_mu_st(p,0);return pthread_mutex_unlock(&p->m)==0;}\n",
         ); if u.has(CondWait) { s.push_str("static inline void qq_cwait(uint64_t c,uint64_t m){if(!c||!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;uint64_t me=qq_tid();if(qq_mu_ld(p)!=me)return;p->sleepers++;qq_mu_st(p,0);pthread_cond_wait((pthread_cond_t*)(uintptr_t)c,&p->m);qq_mu_st(p,me);p->sleepers--;}\n"); }
     }
+    super::thread::emit(s, u);
     let table = [
-        (u.has(ThreadSpawn), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_thread.qq"))),
-        (u.has(ThreadJoin), "static uint64_t qq_tjoin(uint64_t h) { return h && pthread_join((pthread_t)(uintptr_t)h, NULL) == 0 ? 0ULL : UINT64_MAX; }\n"),
         (u.has(SleepNs), "static void qq_sleep_ns(uint64_t ns) { struct timespec ts = { (time_t)(ns / 1000000000ULL), (long)(ns % 1000000000ULL) }; while (nanosleep(&ts, &ts) < 0 && errno == EINTR) { /* retry */ } }\n"),
         (u.has(CpuCount), super::rt_proc::C11_CPU_COUNT),
         (u.has(MutexNew), "static uint64_t qq_mnew(void){qq_mu *m=(qq_mu*)malloc(sizeof(*m));if(QQ_UNLIKELY(!m))qq_trap(0x12);if(QQ_UNLIKELY(pthread_mutex_init(&m->m,NULL)!=0)){free(m);qq_trap(0x12);}atomic_init(&m->owner,0);m->sleepers=0;return(uint64_t)(uintptr_t)m;}\n"),

@@ -1,3 +1,4 @@
+mod thread;
 mod analyze;
 mod crc32;
 mod emit;
@@ -169,6 +170,9 @@ fn emit_main_start(s: &mut String, u: &Used, args: bool, report_mode: bool) {
     if u.has(RuntimeFn::ReadFd) { s.push_str("#ifdef _WIN32\n qq_enable_binary_stdin();\n#endif\n"); }
     if !report_mode && u.writes_stdio() {
         s.push_str("#ifdef _WIN32\n qq_enable_binary_output();\n#endif\n");
+    }
+    if u.has(RuntimeFn::SignalInstall) {
+        s.push_str("#ifdef QQ_LINUX_SIGNAL_STACK_SIZE\n qq_prepare_main_signal_stack();\n#endif\n");
     }
 }
 
