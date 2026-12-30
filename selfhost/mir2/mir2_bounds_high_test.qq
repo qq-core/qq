@@ -1,0 +1,36 @@
+import ir.*
+import types: U8,U64,BOOL
+import signatures: BY_VALUE,VIEW_SHARED
+import verify
+import mir2_bounds
+
+test "a strict edge covers the identical high product but neither operand":
+ use s=signatures.new(1)
+ assert(s.define_borrows(0,[U8,U64,U64],[VIEW_SHARED,BY_VALUE,BY_VALUE],U8))
+ for guard in 0..3:
+  for index in 0..3:
+   use m=Mir{result=U8}
+   b=m.start([U64,U64])
+   high=m.add(Inst{op=UMULH ty=U64 x=0 y=1})
+   assert(high==2)
+   view=View{element=U8 formal=true read_only=true}
+   data=m.view(VIEW_ARG,view)
+   n=m.add(Inst{op=VIEW_LEN ty=U64 x=data})
+   cmp=m.add(Inst{op=LT ty=BOOL x=guard y=n})
+   yes=m.edge(1,[index])
+   no=m.edge(2,[])
+   m.finish(b,Term{kind=BRANCH value=cmp =yes =no})
+   hit=m.start([U64])
+   src=m.view(VIEW_ARG,view)
+   p=Place{ty=U8 formal=true read_only=true base=src item=m.blocks[hit].first}
+   addr=m.place(PLACE_INDEX,p,SourceLoc{line=9 col=3})
+   got=m.add(Inst{op=LOAD ty=U8 x=addr})
+   m.finish(hit,Term{kind=RET value=got})
+   miss=m.start([])
+   zero=m.add(Inst{op=LIT ty=U8})
+   m.finish(miss,Term{kind=RET value=zero})
+   assert(verify.check_body(&m,&s,0)==none)
+   use safe=mir2_bounds.proven(&m,&s,0) else: trap()
+   for i,v in m.code: assert(safe[i]==(v.op==PLACE_INDEX&&guard==index))
+   m.code[high].ty=U8
+   assert(verify.check_body(&m,&s,0)!=none)

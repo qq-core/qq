@@ -16,6 +16,7 @@ _candidate(m const *Mir) bool:
   if !(b.term.kind in RET,JUMP,BRANCH,TRAP): return false
  for v in m.code:
   match v.op:
+   UMULH: {}
    PLACE_INDEX: found=true
    VIEW_ARG,VIEW_RANGE,VIEW_LEN,PLACE_ROOT,PLACE_FIELD,PLACE_ARG,STORE,LOAD,ZERO,ARG_COPY,INIT_BYTES,COPY: {}
    _:
