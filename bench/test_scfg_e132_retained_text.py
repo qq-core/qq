@@ -35,6 +35,14 @@ struct Host: state *State
     caller = "probe(h *Host) bool:\n r=Row{h.state.other[..] as str,7}\n measure(h.state,&r)\n"
     yield "text_address_write_backing", byte_state + decl + mutation + caller, True
 
+    shadow = """import std/vec
+struct Log: lines Vec<str>
+Log.append(self str) uses alloc: lines.push(self)
+Log.relay(self *Log) uses alloc: lines.push(self.lines[0])
+Log.repeat(self *Log) uses alloc: self.lines.push(self.lines[0])
+"""
+    yield "text_shadow_parameter", shadow, [("E132", 5, 35), ("E130", 5, 35)]
+
     yield from retained_map_keys()
 
 

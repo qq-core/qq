@@ -266,8 +266,8 @@ impl<'a> Walker<'a> {
 
     pub(in crate::check::scfg) fn receiver_binding(&self) -> bool {
         !self.bindings.iter().any(|(name, _)| *name == "self")
-            && self.sig.is_some_and(|sig| sig.recv.is_some() || sig.recv_enum.is_some()
-                || self.facts.receiver_closures.contains(&sig.id))
+            && self.sig.is_some_and(|sig| (sig.recv.is_some() || sig.recv_enum.is_some()
+                || self.facts.receiver_closures.contains(&sig.id)) && !sig.params.iter().any(|p| p.0 == "self"))
     }
 
     pub(super) fn lambda_captures(&mut self, id: ExprId, dst: u32) {
