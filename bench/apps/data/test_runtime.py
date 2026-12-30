@@ -37,8 +37,10 @@ class RuntimeTest(unittest.TestCase):
                 return dict(programs=programs, launcher_sha256=run.digest(launcher),
                             sources=run.snapshot(), sizes=sizes)
 
-            def sample(work, cpu, name, expected):
-                return dict(program=name, ns=1_000_000, peak_kib=1024, involuntary_switches=0)
+            def sample(work, cpu, name, expected, siblings=None):
+                # Warmup reads are expected. A CPU without siblings needs no snapshots.
+                return dict(program=name, ns=1_000_000, peak_kib=1024, involuntary_switches=0,
+                            input_blocks=8 if siblings is None else 0)
 
             with (patch.multiple(run, build=DEFAULT, check=DEFAULT, verify_prepared_qq=DEFAULT,
                                  host=DEFAULT, sample=DEFAULT, memory_sample=DEFAULT) as stubs,
@@ -48,7 +50,7 @@ class RuntimeTest(unittest.TestCase):
                   redirect_stdout(StringIO())):
                 stubs["build"].side_effect = build
                 stubs["check"].return_value = ["fixture"]
-                stubs["host"].return_value = {"cpu": measure.cpu}
+                stubs["host"].return_value = {"cpu": measure.cpu, "siblings": "12", "clock_ticks": 100}
                 stubs["sample"].side_effect = sample
                 stubs["memory_sample"].return_value = 1024
                 run.prepare(prepare, Path("qq"))
@@ -76,6 +78,10 @@ class RuntimeTest(unittest.TestCase):
                 prepared = json.loads((work / "prepared.json").read_bytes())
                 measured = json.loads(results.read_bytes())
                 self.assertEqual(prepared["runtime"], measured["runtime"])
+                self.assertEqual(measured["cpu_isolation"]["status"], "qualified")
+                self.assertTrue(all(s["input_blocks"] == 8 for s in measured["warmup"]))
+                self.assertIn("../sibling_counters.h", prepared["sources"])
+                self.assertIn("../rg/isolation.py", prepared["sources"])
                 self.assertEqual(set(measured["runtime"]["libraries"]), {"sample", *run.PROGRAMS})
                 paths = [call.args[0] for call in libraries.call_args_list]
                 self.assertEqual(paths[:len(run.PROGRAMS) + 1],

@@ -12,7 +12,8 @@ from pathlib import Path
 
 import fixtures
 from build import HERE, PROGRAMS, ROOT, SOURCES, build, digest, qq_build, snapshot
-from apps.flagship import order, parse_build_json, verify_prepared_qq, vmhwm
+from apps.flagship import order, parse_build_json, valid_rss, verify_prepared_qq, vmhwm
+from apps.rg import isolation
 from apps.runtime import capture_runtime
 
 MIN_BYTES = 500 * 1024**2
@@ -91,14 +92,21 @@ def check_output(name, result, expected):
         raise ValueError(f"{name} failed byte comparison or exited {result.returncode}: {result.stderr[:200]!r}")
 
 
-def sample(work, cpu, name, expected):
-    cmd = ["taskset", "-c", str(cpu), work / "sample", *command(work, name, work)]
+def sample(work, cpu, name, expected, siblings=None):
+    options = ["--siblings", *map(str, siblings), "--"] if siblings else []
+    cmd = ["taskset", "-c", str(cpu), work / "sample", *options, *command(work, name, work)]
     p = subprocess.run(cmd, capture_output=True, timeout=130)
     check_output(name, p, expected)
-    ns, kib, switches = map(int, p.stderr.split())
-    if ns <= 0 or not 0 <= kib < MAX_RSS_KIB:
+    lines = p.stderr.splitlines()
+    if not lines or (not siblings and len(lines) != 1):
+        raise ValueError(f"Unexpected timing launcher output for {name}")
+    ns, kib, switches, blocks = isolation.decode_fields(lines[0], 4)
+    if ns == 0 or not valid_rss(kib or None, os.sysconf("SC_PAGE_SIZE"), limit=MAX_RSS_KIB):
         raise ValueError(f"{name} exceeded the RSS limit or failed timing: {ns} ns, {kib} KiB")
-    return dict(program=name, ns=ns, peak_kib=kib or None, involuntary_switches=switches)
+    row = dict(program=name, ns=ns, peak_kib=kib or None, involuntary_switches=switches, input_blocks=blocks)
+    if siblings:
+        row["sibling_counters"] = isolation.decode(lines[1:], siblings)
+    return row
 
 
 def memory_sample(work, cpu, name, expected):
@@ -110,7 +118,7 @@ def memory_sample(work, cpu, name, expected):
     finally:
         os.sched_setaffinity(0, previous)
     check_output(name, result, expected)
-    if peak is not None and not 0 < peak < MAX_RSS_KIB:
+    if not valid_rss(peak, os.sysconf("SC_PAGE_SIZE"), limit=MAX_RSS_KIB):
         raise ValueError(f"{name} exceeded the RSS limit or failed observation: {peak} KiB VmHWM")
     return peak
 
@@ -142,7 +150,25 @@ def host(cpu):
     governor = topo.parent / "cpufreq/scaling_governor"
     return dict(model=model, kernel=platform.release(), arch=platform.machine(), cpu=cpu,
                 governor=governor.read_text().strip() if governor.is_file() else None,
-                siblings=(topo / "thread_siblings_list").read_text().strip(), gomaxprocs=1)
+                siblings=(topo / "thread_siblings_list").read_text().strip(), gomaxprocs=1,
+                clock_ticks=os.sysconf("SC_CLK_TCK"), pagesize=os.sysconf("SC_PAGE_SIZE"))
+
+
+def topology(machine):
+    return dict(cpus=[machine["cpu"]], siblings=[machine["siblings"]], clock_ticks=machine["clock_ticks"])
+
+
+def assess(rounds, machine):
+    # Warmups populate the file cache. Only timed children must have zero block input.
+    rows = [dict(index=i, samples=[dict(s, name=s["program"]) for s in batch]) for i, batch in enumerate(rounds)]
+    verdict = isolation.assess(rows, topology(machine))
+    reads = [dict(round=i + 1, program=s["program"], blocks=s["input_blocks"])
+             for i, batch in enumerate(rounds) for s in batch if s["input_blocks"]]
+    if reads:
+        if verdict["status"] == "qualified":
+            verdict["reason"] = "A timed child reported block input"
+        verdict.update(status="diagnostic", reads=reads)
+    return verdict
 
 
 def measure(args):
@@ -158,16 +184,20 @@ def measure(args):
     verify(work, info)
     expected = (work / "expected.out").read_bytes()
     info["host"] = host(args.cpu)
+    siblings = isolation.siblings(topology(info["host"]))
     info["labels"] = LABELS
     info["started_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     info["warmup"] = [sample(work, args.cpu, name, expected) for name in PROGRAMS]
     rounds = []
     for i in range(args.rounds):
-        rounds.append([sample(work, args.cpu, name, expected) for name in order(PROGRAMS, i)])
+        rounds.append([sample(work, args.cpu, name, expected, siblings) for name in order(PROGRAMS, i)])
         print(f"Completed round {i + 1}/{args.rounds}", flush=True)
     memory = {name: memory_sample(work, args.cpu, name, expected) for name in PROGRAMS}
     verify(work, info)
+    if host(args.cpu) != info["host"]:
+        raise ValueError("Measurement host changed during the run")
     info["rounds"] = rounds
+    info["cpu_isolation"] = assess(rounds, info["host"])
     info["vmhwm_kib"] = memory
     full = info["stream_bytes"] >= MIN_BYTES
     if full and any(s["peak_kib"] is None for s in info["warmup"]):
@@ -190,6 +220,9 @@ def measure(args):
     with path.open("x") as out:
         json.dump(info, out, indent=2)
         out.write("\n")
+    if info["cpu_isolation"]["status"] != "qualified":
+        print(f"Diagnostic only. {info['cpu_isolation']['reason']}. See {path}")
+        return
     print("Full workload" if full else "Small smoke run below 500 MiB")
     print("program           median_ms    IQR_ms     MiB/s  wait4_KiB  VmHWM_KiB"
           "      bytes  build_s  prod_o200k")
