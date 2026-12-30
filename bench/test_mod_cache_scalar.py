@@ -33,20 +33,23 @@ def operator_bounds(trial):
     build(trial, 7)
     original = trial.records(pin=True)
     require(len(original) == 3, "missing checked records")
-    change(trial.core, source.replace("n-2", "n+2"))
-    build(trial, 1, BOUNDS)
-    require(trial.records() == original, "an operator edit replaced the checked graph")
+    for expr in ("n+2", "n<<2"):
+        change(trial.core, source.replace("n-2", expr))
+        build(trial, 1, BOUNDS)
+        require(trial.records() == original, f"changing n-2 to {expr} replaced the checked graph")
 
 
 def elif_bounds(trial):
     change(trial.main, ENTRY.replace("offset()", "offset(5)"))
-    source = "offset(n uint) uint: if n<2: 1 elif n<4: 2 elif n<6: 3 else: 5\n"
+    source = "offset(n uint) uint: if n<2: 1 elif n<5: 2 elif n<6: 3 else: 5\n"
     change(trial.core, source)
     build(trial, 13)
     seed = trial.records(pin=True)
     require(len(seed) == 3, "missing checked records")
-    for old, new, code, trap in (("n<6", "n<5", 1, BOUNDS), ("n<4", "n<7", 11, None), (": 3", ": 1", 7, None),
-                                 ("n<6", "n<03", 1, BOUNDS), ("n<2", "n<12", 7, None)):
+    for old, new, code, trap in (("n<6", "n<3", 1, BOUNDS), ("n<5", "n<7", 11, None), (": 3", ": 1", 7, None),
+                                 ("n<6", "n<03", 1, BOUNDS), ("n<2", "n<12", 7, None),
+                                 ("n<5", "n<0x07", 11, None), ("n<6", "n<0_5", 1, BOUNDS),
+                                 ("n<5", "n<=5", 11, None), ("n<6", "n==6", 1, BOUNDS)):
         change(trial.core, source.replace(old, new))
         build(trial, code, trap)
         require(trial.records() == seed, f"changing {old} to {new} replaced the checked graph")
@@ -96,7 +99,7 @@ def shifted_operand(trial):
     build(trial, 13)
     seed = trial.records(pin=True)
     require(len(seed) == 3, "missing checked records")
-    for digits, code, trap in (("9", 7, None), ("111", 1, BOUNDS), ("11", 13, None)):
+    for digits, code, trap in (("9", 7, None), ("111", 1, BOUNDS), ("0b1_100", 17, None), ("11", 13, None)):
         change(trial.core, source.replace("11", digits))
         build(trial, code, trap)
         require(trial.records() == seed, "an unchanged copied default replaced the checked graph")
@@ -162,6 +165,7 @@ def main():
         ("mixed literals", mixed, ()),
         ("signed narrow", narrow, ()),
         ("shifted operand", shifted_operand, ()),
+        ("precedence", fallback, ("offset() uint: 2+1+1\n", "2+1+1", "2<<1+1", 4, 8)),
         ("two widths", fallback, ("offset() uint: 2+1\n", "2+1", "12+10", 3, 22)),
         ("call", fallback, ("offset() uint: adjust(2)\nadjust(n uint) uint: n+1\n", "(2)", "(4)", 3, 5)),
         ("checked index", fallback, ("offset() uint:\n a uint[2]=[5,9]\n a[1]\n", "[1]", "[3]", 9, 1,

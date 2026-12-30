@@ -3,12 +3,19 @@ import ast: Expr,EK_BINARY,BO_EQ,BO_GE,BO_MUL
 
 struct Site: before,after uint,end word,kind byte,seen bool
 struct TextSite:
+ kind byte
  pos,before_end,after_end uint
  before,after Buf
  noted,seen bool
 
+// Only fields changed by the parser comparison are journaled. Their
+// module-relative indices still apply after the loader's earlier modules.
+pkg struct Move: row,field,before,after uint
+pkg struct Moves: decls,fndecls,cargs,carms,pats,exprs,stmts Vec<Move>
+
 pkg struct Edits:
- file,matched uint
+ moves Moves
+ file,matched,text_row uint
  sites Vec<Site>
  rows Vec<uint>
  widths query_cache.Counts
@@ -19,6 +26,7 @@ pkg struct Edits:
 _pos(e Expr) uint: (e.line<<32)|e.col
 
 pkg Edits.close() uses alloc:
+ for f in Moves.fields: f.ptr(&moves).close()
  sites.close()
  rows.close()
  positions.close()
@@ -27,27 +35,65 @@ pkg Edits.close() uses alloc:
 
 _value(e Expr) uint: if e.kind==EK_BINARY: e.a else: e.ival
 
-// The full parser comparison follows this scan. Keep module-relative
-// indices only for scalar differences. Even an equal-width string change
-// needs the old parser's text, so leave the snapshot incomplete then.
+TextSite.save(x,y Expr) uses alloc:
+ pos=_pos(x)
+ kind=x.kind
+ before_end=x.end
+ after_end=y.end
+ before.push(x.s)
+ after.push(y.s)
+
+// The full comparison follows this scan. Keep a single changed string
+// or name separate from scalar edits and leave mixed edits to the parser.
 pkg Edits.index_rows(old,fresh const *ast.Ctx) uses alloc:
  if old.exprs.len!=fresh.exprs.len: return
  for i,x in old.exprs:
   y=&fresh.exprs[i]
-  if x.s!=y.s: return
+  if x.s!=y.s:
+   if text_row!=0||x.kind!=y.kind||!(x.kind in ast.EK_STR,ast.EK_IDENT): return
+   if x.line!=y.line||x.col!=y.col: return
+   text_row=i+1
   if _value(x)!=_value(*y): rows.push(i)
+ if text_row!=0:
+  if rows.len!=0: return
+  i=text_row-1
+  x=old.exprs[i]
+  y=fresh.exprs[i]
+  // Preflight records resized literals and names when it compares each site.
+  if x.kind==ast.EK_STR&&x.s.len==y.s.len: text.save(x,y)
  widths=query_cache.counts(old)
+
+_restore<T>(x *T,m Move,write bool) bool:
+ if T.type_id==uint.type_id||T.type_id==word.type_id:
+  if write: *x=m.before as T
+  else: return (*x as uint)==m.after
+  true
+ else: false
+
+_relocate<T>(changes const *Vec<Move>,table *Vec<T>,start,count uint,write bool) bool:
+ for m in *changes:
+  if m.row>=count||m.field>=T.field_count: return false
+  target=&(*table)[start+m.row]
+  if T.type_id==ast.Pat.type_id:
+   if !serve_inc_ast.has_name_offsets(*target): return false
+  for j,f in T.fields:
+   if j==m.field:
+    if !_restore(f.ptr(target),m,write): return false
+ true
 
 // Check both ends of every table and every loaded site before writing.
 // Nested binary expressions can share a location, so use parser indices.
-pkg Edits.rewind(ctx *ast.Ctx,lo,hi query_cache.Counts,plan const *query_cache.Plan) bool:
- if widths.exprs==0||sites.len==0||sites.len!=rows.len||text.noted: return false
- if file>=plan.boundaries.len||hi.exprs>ctx.exprs.len: return false
+pkg Edits.rewind(ctx *ast.Ctx,lo,hi query_cache.Counts,plan const *query_cache.Plan) bool uses alloc:
+ if widths.exprs==0||sites.len!=rows.len||text_row>widths.exprs: return false
+ if text_row==0:
+  if sites.len==0||text.noted: return false
+ elif sites.len!=0: return false
+ if file>=plan.boundaries.len: return false
  for f in query_cache.Counts.fields:
   start=f.get(lo)
   end=f.get(hi)
   if start!=(if file==0: 0 else: f.get(plan.boundaries[file-1])): return false
-  if end!=f.get(plan.boundaries[file])||end<start||end-start!=f.get(widths): return false
+  if end>f.ptr(ctx).len||end!=f.get(plan.boundaries[file])||end<start||end-start!=f.get(widths): return false
  for j,i in rows:
   if i>=widths.exprs: return false
   x=&ctx.exprs[lo.exprs+i]
@@ -55,6 +101,17 @@ pkg Edits.rewind(ctx *ast.Ctx,lo,hi query_cache.Counts,plan const *query_cache.P
   if x.file!=file||x.kind!=s.kind||x.end!=s.end||!(x.kind in ast.EK_INT,EK_BINARY): return false
   index=positions.get(_pos(*x)) else return false
   if index!=j||_value(*x)!=s.after: return false
+ if text_row!=0:
+  x=&ctx.exprs[lo.exprs+text_row-1]
+  if x.file!=file||x.kind!=text.kind||!(x.kind in ast.EK_STR,ast.EK_IDENT): return false
+  if _pos(*x)!=text.pos||x.end!=text.after_end||x.s!=text.after.as_str(): return false
+ for pass..2:
+  for f in Moves.fields:
+   if !_relocate(f.ptr(&moves),f.ptr(ctx),f.get(lo),f.get(widths),pass==1): return false
+ if text_row!=0:
+  // The comparison buffers are released before emission.
+  previous=ctx.sp.dup(text.before.as_str())
+  ctx.exprs[lo.exprs+text_row-1].s=previous
  for j,i in rows:
   x=&ctx.exprs[lo.exprs+i]
   if x.kind==EK_BINARY: x.a=sites[j].before
@@ -86,11 +143,7 @@ pkg Edits.consume(before,after Expr) bool:
 pkg Edits.note_text(before,after Expr) bool uses alloc:
  if sites.len!=0||text.noted||before.line==0||before.line>=1<<32||before.col>=1<<32: return false
  if _pos(before)!=_pos(after): return false
- text.pos=_pos(before)
- text.before_end=before.end
- text.after_end=after.end
- text.before.push(before.s)
- text.after.push(after.s)
+ text.save(before,after)
  text.noted=true
  true
 

@@ -151,7 +151,7 @@ _token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.
   site=&edits.sites[0]
   // Binary nodes identify the left operand. Require that position on
   // this line before the exact operator spellings matched by the checker.
-  if left==0||left!=a.line||a.len!=b.len: return false
+  if left==0||left!=a.line: return false
   if site.before<BO_EQ||site.before>BO_MUL||site.after<BO_EQ||site.after>BO_MUL: return false
   if (site.before<=BO_GE)!=(site.after<=BO_GE): return false
   return x[p..u]==binary_op(site.before)&&y[p..v]==binary_op(site.after)

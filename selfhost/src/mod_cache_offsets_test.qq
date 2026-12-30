@@ -1,5 +1,6 @@
 import ast.*
 import pool.*
+import std/serde
 import std/bytes
 
 const _SOURCE=r"
@@ -17,10 +18,110 @@ recover(n uint) uint:
 "
 
 _parse(ctx *Ctx,source str) uses io alloc mem:
+ file=ctx.files.len
  ctx.files.push(File{src=source})
- use toks=lex.lex_vec(ctx,0,source)
+ use toks=lex.lex_vec(ctx,file,source)
  use scratch=prs.scratch_new()
- assert(prs.parse_module_with(ctx,"offsets",0,&toks,&scratch)==0&&ctx.errs==0)
+ assert(prs.parse_module_with(ctx,"offsets",file,&toks,&scratch)==file&&ctx.errs==0)
+
+_same_tables(a,b const *Ctx):
+ for f in query_cache.Counts.fields:
+  x=f.ptr(a)
+  y=f.ptr(b)
+  assert(x.len==y.len)
+  for i..x.len: assert(serde.eq(&(*x)[i],&(*y)[i]))
+
+_rewind(before,after str,check_text bool=false) uses io alloc mem:
+ use text=pool_new()
+ use plan=query_cache.new(false)
+ use current=ctx_new()
+ use old=ctx_new()
+ _parse(&current,_SOURCE)
+ _parse(&old,_SOURCE)
+ lo=query_cache.counts(&current)
+ plan.boundaries.push(lo)
+ _parse(&current,after)
+ _parse(&old,before)
+ hi=query_cache.counts(&current)
+ plan.boundaries.push(hi)
+ _parse(&current,_SOURCE)
+ _parse(&old,_SOURCE)
+ if check_text:
+  _check_text(&current,&old,&plan,lo,hi,before,&text)
+  _same_tables(&current,&old)
+  return
+ use edits=mod_cache_scalar_edit.Edits{file=1}
+ assert(mod_cache_restore.preflight(&current,1,before,"",&edits))
+
+ // A mismatch on the last shifted statement must leave all rows untouched.
+ use saved=ctx_new()
+ mod_cache_restore.save(&saved,&current)
+ moved=NO
+ for i in lo.stmts..hi.stmts:
+  if old.stmts[i].col!=current.stmts[i].col: moved=i
+ assert(moved!=NO)
+ current.stmts[moved].col++
+ assert(!edits.rewind(&current,lo,hi,&plan))
+ current.stmts[moved].col--
+ _same_tables(&current,&saved)
+ // A literal pattern's numeric bounds are not source positions.
+ p=lo.pats
+ assert(serve_inc_ast.has_name_offsets(current.pats[p]))
+ current.pats[p].kind=PK_INT
+ assert(!edits.rewind(&current,lo,hi,&plan))
+ current.pats[p].kind=saved.pats[p].kind
+ _same_tables(&current,&saved)
+ assert(edits.rewind(&current,lo,hi,&plan))
+ _same_tables(&current,&old)
+
+test "restoring scalar widths preserves adjacent modules and every parser table":
+ use pool=pool_new()
+ prefix="pick(n uint) uint: if n+1<"
+ tail=join3(&pool,": pair(n,1) else: n+2\n","pair(a,b uint) uint: a+b\n",_SOURCE)
+ small=join3(&pool,prefix,"2",tail)
+ large=join3(&pool,prefix,"12",tail)
+ _rewind(small,large)
+ _rewind(large,small)
+ wide=join3(&pool,prefix,"=2",tail)
+ _rewind(small,wide)
+ _rewind(wide,small)
+
+_check_text(live *Ctx,old const *Ctx,plan const *query_cache.Plan,
+ lo,hi query_cache.Counts,before str,text *Pool) uses io alloc mem:
+ use edits=mod_cache_scalar_edit.Edits{file=1}
+ assert(mod_cache_restore.preflight(live,1,before,"",&edits))
+ use saved=ctx_new()
+ mod_cache_restore.save(&saved,live)
+ site=NO
+ for i in lo.exprs..hi.exprs:
+  if live.exprs[i].s!=old.exprs[i].s: site=i
+ assert(site!=NO)
+ if lo.carms<hi.carms:
+  last=hi.carms-1
+  end=live.carms[last].wild_end
+  assert(end!=0&&end!=old.carms[last].wild_end)
+  live.carms[last].wild_end++
+  assert(!edits.rewind(live,lo,hi,plan))
+  live.carms[last].wild_end=end
+  _same_tables(live,&saved)
+ prior=text.dup(live.exprs[site].s)
+ live.exprs[site].s=text.dup(old.exprs[site].s)
+ assert(!edits.rewind(live,lo,hi,plan))
+ live.exprs[site].s=prior
+ _same_tables(live,&saved)
+ assert(edits.rewind(live,lo,hi,plan))
+
+test "changed text outlives the comparison and remains local to the loaded module":
+ _rewind("label() str: \"\\na\"\n","label() str: \"\\nb\"\n",true)
+ _rewind("label() str: \"wide\"\n","label() str: \"a\"\n",true)
+ _rewind("select(x,y uint) uint: x\n","select(x,y uint) uint: y\n",true)
+
+test "a late catch mismatch leaves the changed return and every earlier position intact":
+ use text=pool_new()
+ small=join2(&text,"label() str: \"a\"\n",_SOURCE)
+ large=join2(&text,"label() str: \"long\"\n",_SOURCE)
+ _rewind(small,large,true)
+ _rewind(large,small,true)
 
 struct Trial:
  live serve_inc.Live

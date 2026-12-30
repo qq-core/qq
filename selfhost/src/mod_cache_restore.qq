@@ -68,22 +68,25 @@ pkg Parser.capture(ctx const *ast.Ctx,fi uint) uses alloc:
  mods.extend_slice(ctx.mods[..])
  for imp in ctx.imports: targets.push(imp.target)
 
-_parse_module(ctx *ast.Ctx,fi uint) uint uses alloc mem io:
+_parse_module(ctx *ast.Ctx,fi uint,shift ?*mod_cache_offsets.Splice=none,
+ edited bool=false) uint uses alloc mem io:
  use toks=vec.new<tok.Tok>()
  use ind=vec.new<uint>()
  use scratch=prs.scratch_new()
  lex.Lexer{=ctx file=fi out=&toks indents=&ind}.scan()
+ if s=shift: s.capture(toks[..],edited)
  prs.parse_module_with(ctx,"",fi,&toks,&scratch)
 
 // Emission requires identical parser indices and source sites. Track
 // changed integers for the narrower typed scalar check.
-_same_native_parse(old const *ast.Ctx,source str,edits *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+_same_native_parse(old const *ast.Ctx,source str,edits *mod_cache_scalar_edit.Edits,
+ shift *mod_cache_offsets.Splice) bool uses alloc mem io:
  use fresh=ast.ctx_new()
  fresh.quiet=true
  fresh.files.push(ast.File{src=source})
- mid=_parse_module(&fresh,0)
+ mid=_parse_module(&fresh,0,shift,true)
  if fresh.errs!=0||mid!=0: return false
- if !mod_cache_offsets.normalize(old,&fresh,edits): return false
+ if !mod_cache_offsets.normalize(old,&fresh,edits,shift): return false
  for f in Counts.fields:
   a=f.ptr(old)
   b=f.ptr(&fresh)
@@ -115,7 +118,8 @@ pkg preflight(ctx const *ast.Ctx,fi uint,text,blocked str,edits ?*mod_cache_scal
  use old=ast.ctx_new()
  old.quiet=true
  old.files.push(ast.File{src=text})
- prev=_parse_module(&old,0)
+ shift=if edits==none: mod_cache_offsets.Splice{} else: mod_cache_offsets.between(text,ctx.files[fi].src)
+ prev=_parse_module(&old,0,&shift)
  if old.errs!=0||prev>=old.mods.len: return false
  if blocked.len!=0&&old.fndecls.len!=blocked.len: return false
  a=old.mods[prev]
@@ -132,7 +136,7 @@ pkg preflight(ctx const *ast.Ctx,fi uint,text,blocked str,edits ?*mod_cache_scal
    if blocked.len!=0&&blocked[da.a]!=0: return false
    if serve_inc_ast.has_lambda_stmts(&old,fa.body_s,fa.body_n)||serve_inc_ast.has_lambda_stmts(ctx,fb.body_s,fb.body_n):
     return false
- if e=edits: return _same_native_parse(&old,ctx.files[fi].src,e)
+ if e=edits: return _same_native_parse(&old,ctx.files[fi].src,e,&shift)
  true
 
 _parse(ctx *ast.Ctx,mid,first,count uint,targets const *Vec<uint>) bool uses alloc mem io:

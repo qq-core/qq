@@ -1,9 +1,15 @@
-/// Compare parser byte offsets around a single changed literal.
+/// Compare parser byte offsets around a single changed token.
 import ast.*
+import mod_cache_scalar_edit: Move,Moves
 
-struct Splice: prefix,before_end,after_end uint
+struct Span: line,col,start,len,value uint
+struct Site: number,symbol Span
+pkg struct Splice:
+ prefix,before_end,after_end uint
+ first,last Site
 
-_between(before,after str) ?Splice:
+pkg between(before,after str) Splice:
+ if before.len==after.len: return Splice{}
  limit=before.len
  limit min=after.len
  left=0
@@ -12,7 +18,7 @@ _between(before,after str) ?Splice:
  while a>left&&b>left&&before[a-1]==after[b-1]:
   a--
   b--
- if str.contains(before[left..a],"\n")||str.contains(after[left..b],"\n"): return none
+ if str.contains(before[left..a],"\n")||str.contains(after[left..b],"\n"): return Splice{}
  Splice{prefix=left before_end=a after_end=b}
 
 Splice._matches(before,after uint) bool:
@@ -20,89 +26,94 @@ Splice._matches(before,after uint) bool:
  if before<=prefix&&after==before: return true
  before>=before_end&&after>=after_end&&before-before_end==after-after_end
 
-// Validate absolute offsets before comparing the parser tables.
-Splice._rows<T>(before const *Vec<T>,after *Vec<T>) bool:
+_record<T>(out *Vec<Move>,row,field uint,before T,after *T) uses alloc:
+ if before==*after: return
+ out.push(Move{row field before=before as uint after=*after as uint})
+ *after=before
+
+// Record the exact pair while normalizing the comparison copy. At a
+// deletion boundary a moved offset can equal the end of the common prefix.
+Splice._rows<T>(before const *Vec<T>,after *Vec<T>,out *Vec<Move>) bool uses alloc:
  if before.len!=after.len: return false
- for i..before.len:
-  a=(*before)[i]
+ for i,a in *before:
   b=&(*after)[i]
-  if T.type_id==Decl.type_id:
-   if !_matches(a.end_at,b.end_at): return false
-   b.end_at=a.end_at
-  elif T.type_id==FnDecl.type_id:
-   if !_matches(a.err_at,b.err_at)||!_matches(a.eff_at,b.eff_at): return false
-   b.err_at=a.err_at
-   b.eff_at=a.eff_at
-  elif T.type_id==CallArg.type_id:
-   if !_matches(a.next,b.next): return false
-   b.next=a.next
-  elif T.type_id==CatchArm.type_id:
-   if !_matches(a.wild_end,b.wild_end): return false
-   b.wild_end=a.wild_end
-  elif T.type_id==Pat.type_id:
-   if serve_inc_ast.has_name_offsets(a):
-    if !serve_inc_ast.has_name_offsets(*b): return false
-    if !_matches(a.ival,b.ival)||!_matches(a.ival2,b.ival2): return false
-    b.ival=a.ival
-    b.ival2=a.ival2
+  if T.type_id==Pat.type_id:
+   if !serve_inc_ast.has_name_offsets(a): continue
+   if !serve_inc_ast.has_name_offsets(*b): return false
+  for j,f in T.fields:
+   if ((f.name in "end_at","eff_at","err_at","next","wild_end","end")||
+    (T.type_id==Pat.type_id&&f.name in "ival","ival2")):
+    if !_matches(f.get(a),f.get(*b)): return false
+    _record(out,i,j,f.get(a),f.ptr(b))
  true
 
 // The temporary parse is used only for equality. The later typed body
-// check must find the same literal in the edited program before reuse.
-pkg normalize(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits) bool uses alloc:
+// check must find the same token in the edited program before reuse.
+pkg normalize(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits,
+ shift const *Splice) bool uses alloc:
  before=old.files[0].src
  after=fresh.files[0].src
- if before.len==after.len:
-  edits.index_rows(old,fresh)
-  return true
- shift=_between(before,after) else return false
- if !shift._rows(&old.decls,&fresh.decls)||!shift._rows(&old.fndecls,&fresh.fndecls): return false
- if !shift._rows(&old.cargs,&fresh.cargs)||!shift._rows(&old.carms,&fresh.carms): return false
- if !shift._rows(&old.pats,&fresh.pats)||old.exprs.len!=fresh.exprs.len: return false
+ edits.index_rows(old,fresh)
+ if before.len==after.len: return true
+ if shift.before_end==shift.after_end: return false
+ for f in Moves.fields:
+  if !shift._rows(f.ptr(old),f.ptr(fresh),f.ptr(&edits.moves)): return false
  for i..old.exprs.len:
   a=&old.exprs[i]
   b=fresh.exprs[i]
-  if !shift._matches(a.end,b.end): return false
   if a.kind==EK_STR&&b.kind==EK_STR&&a.s!=b.s:
    if a.s.len==b.s.len||!edits.note_text(*a,b): return false
    fresh.exprs[i].s=a.s
-  fresh.exprs[i].end=a.end
- edits.resized()||shift._number(old,fresh)
+ edits.resized()||shift._scalar(old,fresh,&edits.moves)
 
-_digits(src str,start uint) uint:
- stop=start
- while stop<src.len&&str.is_digit(src[stop]): stop++
- stop
+// At an insertion point both adjacent tokens can touch the edit. Keep
+// the integer and operator candidates until the parser identifies the site.
+pkg Splice.capture(tokens const []tok.Tok,edited bool):
+ if before_end==after_end: return
+ stop=if edited: after_end else: before_end
+ site=Site{}
+ for t in tokens:
+  if t.start>prefix: break
+  if t.len==0||t.start+t.len<stop: continue
+  x=Span{line=t.line col=t.col start=t.start len=t.len value=t.ival}
+  if t.kind==tok.TK_INT: site.number=x
+  elif t.start+t.len==stop: site.symbol=x
+ if edited: last=site
+ else: first=site
 
-// A wider or shorter decimal shifts only the suffix of its own line.
-// Adjust the comparison copy, leaving the live parse at its new columns.
-_columns<T>(old const *Vec<T>,fresh *Vec<T>,line,x,y uint) bool:
+Span._matches(e Expr,src str) bool:
+ if len==0||e.line!=line||start>src.len||len>src.len-start: return false
+ if e.kind==EK_INT: return col==e.col&&value==e.ival
+ // Binary expressions start at the left operand, before the operator.
+ e.col<col&&src[start..start+len]==binary_op(e.a)
+
+// Adjust only the comparison copy on the line containing the edit.
+_columns<T>(old const *Vec<T>,fresh *Vec<T>,line,x,y uint,out *Vec<Move>) bool uses alloc:
  if old.len!=fresh.len: return false
  for i,a in *old:
   b=&(*fresh)[i]
   if a.col==b.col: continue
   if a.line!=line||b.line!=line||a.col<x||b.col<y||a.col-x!=b.col-y: return false
-  b.col=a.col
+  for j,f in T.fields:
+   if f.name=="col": _record(out,i,j,a.col,&b.col)
  true
 
-// Allow a width change only within one decimal token. The parser comparison
-// records both values and the typed check must consume the same source site.
-Splice._number(old const *Ctx,fresh *Ctx) bool uses alloc:
- before=old.files[0].src
- after=fresh.files[0].src
+// The lexer must account for the full width change. The typed body
+// check must then consume this same pair of parser sites.
+Splice._scalar(old const *Ctx,fresh *Ctx,moves *Moves) bool uses alloc:
  for i,a in old.exprs:
-  if a.kind!=EK_INT: continue
+  if !(a.kind in EK_INT,EK_BINARY): continue
   b=fresh.exprs[i]
-  if b.kind!=EK_INT||a.ival==b.ival: continue
+  if a.kind!=b.kind: continue
+  number=a.kind==EK_INT
+  if (if number: a.ival==b.ival else: a.a==b.a): continue
   if a.line==0||a.col==0||a.line!=b.line||a.col!=b.col: return false
-  use lines=sigs.build_lines(before)
-  if a.line>lines.nlines: return false
-  start=lines.offs[a.line-1]+a.col-1
-  if start>prefix: return false
-  x=_digits(before,start)
-  y=_digits(after,start)
-  if x<=start||y<=start||x<before_end||y<after_end: return false
-  u=a.col+(x-start)
-  v=a.col+(y-start)
-  return _columns(&old.exprs,&fresh.exprs,a.line,u,v)&&_columns(&old.stmts,&fresh.stmts,a.line,u,v)
+  x=if number: first.number else: first.symbol
+  y=if number: last.number else: last.symbol
+  if x.start!=y.start||x.col!=y.col||x.len+after_end!=y.len+before_end: return false
+  if !x._matches(a,old.files[0].src)||!y._matches(b,fresh.files[0].src): return false
+  u=x.col+x.len
+  v=y.col+y.len
+  return (_columns(&old.exprs,&fresh.exprs,a.line,u,v,&moves.exprs)&&
+   _columns(&old.stmts,&fresh.stmts,a.line,u,v,&moves.stmts))
  false
