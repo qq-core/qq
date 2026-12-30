@@ -1,5 +1,5 @@
 /// Reachable physical storage for call effects, aliases and escapes.
-import scfg_map_keys
+import scfg_map_keys;import scfg_element_address
 import ast.*; import tys.*; import scfg_state.*; import scfg_ir.*; import safety_util; import std/vec; import std/str; import scfg_sum_util; import scfg_ops
 
 EXACT=0
@@ -201,19 +201,19 @@ pkg direct_text_vector(sm *Sema,cfg const *Scfg,st const *ScfgState,deps const *
   if d.gen!=0||d.kind!=0||!input_string(sm,cfg,d)||st.is_addressed(d.target): return false
  true
 
+_incoming_receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,recv,key uint) bool:
+ info=sm.einfo[recv]
+ info.rk==RK_LOCAL&&local_root_key(sm,cfg.fn_id,info.r1)==key&&scfg_ops.incoming_parameter(sm,cfg,st,recv,key)
+
 pkg incoming_string_table(sm *Sema,cfg const *Scfg,st const *ScfgState,recv,key uint) uint:
  sid=string_vector(sm,cfg,&st.deps,recv,key)
- if sid!=NO && sm.einfo[recv].rk==RK_LOCAL && local_root_key(sm,cfg.fn_id,sm.einfo[recv].r1)==key && scfg_ops.incoming_parameter(sm,cfg,st,recv,key): sid else: NO
+ if sid!=NO&&_incoming_receiver(sm,cfg,st,recv,key): sid else: NO
 
 // An element reference borrows the vector table and the stored strings.
 pkg element_reference_table(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,recv,key uint) bool:
+ if recv>=sm.einfo.len||sm.einfo[recv].ty>=sm.tys.len: return false
  fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
- if fid>=sm.fns.len: return false
- name=sm.fns[fid].name
- if p=str.index_of_byte(name,'$'): name=name[0..p]
- if !(name in "at","at_mut","ref","ref_mut"): return false
- sid=incoming_string_table(sm,cfg,st,recv,key)
- sid!=NO && sm.fns[fid].recv==sid && sm.fns[fid].module==sm.structs[sid].module
+ scfg_element_address.accessor(sm,fid,recv)!=NO&&incoming_string_table(sm,cfg,st,recv,key)!=NO
 
 // Follow possible addresses for the typed pointer chain, then explicit addresses only.
 store_targets(sm *Sema, cfg const *Scfg, deps const *Vec<ScfgDep>, key, expr uint) Vec<uint> uses alloc:
@@ -278,10 +278,7 @@ operand_conflict(cfg const *Scfg, st const *ScfgState, d ScfgDep) bool:
 
 // A direct vector parameter retains input strings in its elements.
 // The vector itself still supplies the table for a slice.
-pkg string_vector(sm *Sema, cfg const *Scfg, deps const *Vec<ScfgDep>, recv,key uint) uint:
- _retained_string_vector(sm,cfg,deps,recv,key,false)
-
-_retained_string_vector(sm *Sema, cfg const *Scfg, deps const *Vec<ScfgDep>, recv,key uint,scalar_fields bool) uint:
+pkg string_vector(sm *Sema,cfg const *Scfg,deps const *Vec<ScfgDep>,recv,key uint,scalar_fields bool=false) uint:
  if key_root_kind(key)!=SC_ROOT_PARAM || key!=key_root_only(key) || cfg.fn_id>=sm.fns.len || recv>=sm.ctx.exprs.len || sm.ctx.exprs[recv].kind!=EK_IDENT: return NO
  i=key & 0x00ffffff; fun const *FnInfo=&sm.fns[cfg.fn_id]; ty=sm.einfo[recv].ty
  if i==0 || i>fun.par_n || sm.fparams[fun.par_s+i-1].ty!=ty: return NO
@@ -301,6 +298,13 @@ pkg string_address(sm *Sema,cfg const *Scfg,st const *ScfgState,expr uint,d Scfg
  if key_root_kind(d.target)==SC_ROOT_LOCAL: return scfg_map_keys.retained(sm,cfg,st,expr,d)
  string_vector(sm,cfg,&st.deps,expr,d.target)!=NO&&scfg_ops.incoming_parameter(sm,cfg,st,expr,d.target)
 
+_table_method(sm *Sema,op ScfgOp,sid uint) ?str:
+ fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
+ if fid>=sm.fns.len||sm.fns[fid].recv!=sid||sm.fns[fid].module!=sm.structs[sid].module: return none
+ name=sm.fns[fid].name
+ if p=str.index_of_byte(name,'$'): return name[..p]
+ name
+
 // For mixed rows a view might only carry the retained bytes. Require every
 // use of the pointer to be the receiver of a direct SDK write with no view result.
 _write_only_vector(sm *Sema,cfg const *Scfg,key,sid uint) bool uses alloc:
@@ -313,10 +317,9 @@ _write_only_vector(sm *Sema,cfg const *Scfg,key,sid uint) bool uses alloc:
   if op.subkind!=0 || place_key(cfg,op.place)!=key: return false
   callee=scfg_sum_util.call_callee_expr(sm,op.origin_expr)
   if callee>=sm.ctx.exprs.len: return false
-  ce=sm.ctx.exprs[callee]; fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
-  if ce.kind!=EK_FIELD || fid>=sm.fns.len || sm.fns[fid].recv!=sid || sm.fns[fid].module!=sm.structs[sid].module: return false
-  name=sm.fns[fid].name
-  if p=str.index_of_byte(name,'$'): name=name[0..p]
+  ce=sm.ctx.exprs[callee]
+  if ce.kind!=EK_FIELD: return false
+  name=_table_method(sm,op,sid) else return false
   if !(name in "push","reserve") || ce.a>=sm.ctx.exprs.len || sm.ctx.exprs[ce.a].kind!=EK_IDENT: return false
   reads.push(ce.a); reads.push(callee)
  for op in cfg.ops:
@@ -346,13 +349,9 @@ pkg copied_text_push(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,recv
   pt=sm.fparams[f.par_s+slot-1].ty
   if !sm.is_const_ptr(pt)||sm.tys[sm.tys[pt].a].kind!=K_STRUCT: return false
   record=true
- if !record||sm.einfo[recv].rk!=RK_LOCAL||local_root_key(sm,cfg.fn_id,sm.einfo[recv].r1)!=key: return false
- if !scfg_ops.incoming_parameter(sm,cfg,st,recv,key): return false
+ if !record||!_incoming_receiver(sm,cfg,st,recv,key): return false
  sid=sm.tys[sm.tys[ty].a].a
- fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
- if fid>=sm.fns.len||sm.fns[fid].recv!=sid||sm.fns[fid].module!=sm.structs[sid].module: return false
- name=sm.fns[fid].name
- if p=str.index_of_byte(name,'$'): name=name[0..p]
+ name=_table_method(sm,op,sid) else return false
  name=="push"&&_write_only_vector(sm,cfg,key,sid)
 
 pkg copied_text_store(sm *Sema,cfg const *Scfg,st const *ScfgState,edge scfg_sum_util.ScfgStoreEdge,
@@ -363,14 +362,11 @@ pkg copied_text_store(sm *Sema,cfg const *Scfg,st const *ScfgState,edge scfg_sum
  copied_text_push(sm,cfg,st,op,expr,place_key(cfg,dst_pid))
 
 pkg retained_table(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,recv,key uint,push bool) bool uses alloc:
- sid=_retained_string_vector(sm,cfg,&st.deps,recv,key,push)
+ sid=string_vector(sm,cfg,&st.deps,recv,key,push)
  if sid==NO: return push&&copied_text_push(sm,cfg,st,op,recv,key)
- fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
- if fid>=sm.fns.len || sm.fns[fid].recv!=sid || sm.fns[fid].module!=sm.structs[sid].module: return false
+ name=_table_method(sm,op,sid) else return false
  if !push: return true
- name=sm.fns[fid].name
- if p=str.index_of_byte(name,'$'): name=name[0..p]
- if name!="push" || sm.einfo[recv].rk!=RK_LOCAL || local_root_key(sm,cfg.fn_id,sm.einfo[recv].r1)!=key || !scfg_ops.incoming_parameter(sm,cfg,st,recv,key): return false
+ if name!="push"||!_incoming_receiver(sm,cfg,st,recv,key): return false
  _string_element(sm,sm.vec_buf_elem(sm.einfo[recv].ty)) || (!st.saturated && _write_only_vector(sm,cfg,key,sid))
 
 // Accept only the address of a single record with the exact callback parameter type.
