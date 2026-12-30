@@ -202,7 +202,7 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
    is_vw=payload||_is_view_expr(sm,op.origin_expr)
    bits=_address_bits(sm,cfg,st,op,sk)
    is_pure_sc=op.origin_expr<sm.einfo.len&&_is_scalar_ty(sm,sm.einfo[op.origin_expr].ty)
-   iface_method=op.origin_expr<sm.einfo.len&&sm.einfo[op.origin_expr].rk==RK_IFACE_CALL
+   rk=if op.origin_expr<sm.einfo.len: sm.einfo[op.origin_expr].rk else: RK_NONE
    // A branch result written on this iteration has a new lifetime.
    temp=key_root_kind(drk)==SC_ROOT_TEMP
    if (!temp||(dk==drk&&root_key(cfg,op.src)!=dk&&
@@ -216,7 +216,11 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
     if !is_vw: st.invalidate_deps_on(dk,op.span)
     update_split_fact(sm,cfg,st,dk,sk,op.origin_expr)
    elif bits: st.copy_deps(dk,sk)
-   elif !iface_method&&(is_pure_sc||(op.subkind==1&&!is_vw)): st.clear_deps_of(dk)
+   elif is_pure_sc||(op.subkind==1&&!is_vw):
+    // A selected method still needs its receiver while arguments are evaluated.
+    if rk==RK_METHOD&&_ended_receiver(cfg,st,op.place): st.copy_deps(dk,sk)
+    elif !(rk in RK_METHOD,RK_IFACE_CALL): st.clear_deps_of(dk)
+    elif op.src!=NO: copy_temp_deps(sm,cfg,st,op,dk,sk,drk)
    elif op.src!=NO: copy_temp_deps(sm,cfg,st,op,dk,sk,drk)
    if emit&&st.trust_depth==0&&op.flags==SC_BIND_INTERIOR:
     emit_diag(out,SC_DIAG_BIND_INTERIOR,cfg.fn_id,sk,op.span,op.span,op.span)
@@ -449,3 +453,37 @@ pkg solve_with_inputs(sm *Sema,cfg const *Scfg,sum const *ScfgSum,
  if res.saturated {res.diags.clear();res.widened=true;res.converged=false}
  entries.close();in_q.close();wl.close();idx.close()
  res
+
+// The selection already checked this place. Never start a new loan on a moved or closed owner.
+_ended_receiver(cfg const *Scfg,st const *ScfgState,place uint) bool:
+ if place==NO||st.moved.len==0&&st.closed.len==0: return false
+ key=place_key(cfg,place)
+ root=key_root_only(key)
+ if st.find_moved(key)!=NO||st.find_closed(key)!=NO: return true
+ key!=root&&(st.find_moved(root)!=NO||st.find_closed(root)!=NO)
+
+test "scalar method selection keeps receiver dependencies":
+ use ctx=ctx_new()
+ ctx.exprs.push(Expr{kind=EK_IDENT s="receiver"})
+ ctx.exprs.push(Expr{kind=EK_FIELD a=0 s="read"})
+ use sm=sema_new(&ctx)
+ sm.einfo.push(ExprInfo{ty=T_U64})
+ sm.einfo.push(ExprInfo{ty=T_U64})
+ use cfg=scfg_ir.new()
+ src=cfg.add_place(ScfgPlace{root_kind=SC_ROOT_TEMP as byte root=2})
+ dst=cfg.add_place(ScfgPlace{root_kind=SC_ROOT_TEMP as byte root=3})
+ backing=cfg.add_place(ScfgPlace{root_kind=SC_ROOT_PARAM as byte root=1})
+ cfg.record(ScfgOp{kind=SC_COPY as byte origin_expr=1 src=src dst=dst place=NO})
+ use sum=ScfgSum{}
+ use returned=scfg_capture.Returned{rows=vec.new<Vec<ScfgBinding>>()}
+ use diags=vec.new<ScfgDiag>()
+ for rk in [RK_METHOD,RK_IFACE_CALL,RK_FIELD]:
+  sm.einfo[1].rk=rk as word
+  cfg.ops[0].subkind=if rk==RK_FIELD: 1 else: 0
+  use st=state_new()
+  _=st.add_dep(place_key(&cfg,src),place_key(&cfg,backing),0,ScfgSpan{},0)
+  _transfer_op(&sm,&cfg,&st,&sum,&returned,0,false,&diags)
+  found=false
+  for d in st.deps:
+   if d.place==place_key(&cfg,dst)&&d.target==place_key(&cfg,backing): found=true
+  assert(found==(rk!=RK_FIELD))
