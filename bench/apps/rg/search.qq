@@ -27,6 +27,10 @@ fixed_hits(file *fs.File,block *vec.Vec<byte>,key str) ?uint!read uses io alloc:
   if skip:
    if lf=str.index_of_byte(data,'\n') {pos=lf+1;skip=false}
    else: pos=filled
+  // Skip starts whose last byte cannot match, retaining an unfinished suffix.
+  if key.len>1&&filled-pos>=key.len:
+   last=key.len-1
+   pos+=str.index_of_byte(data[pos+last..],key[last])??(filled-pos-last)
   while str.find(data[pos..],key) as off:
    pos+=off+key.len;hits++
    lf=str.index_of_byte(data[pos..],'\n') else {skip=true;break}
