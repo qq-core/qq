@@ -97,7 +97,10 @@ _leaf_caller(a *Asm,handler uint) uses alloc:
   f=a.bt.heap.frames[i]
   if f.linked==0: _lr_range(a,here,s.off,s.off+s.size)
   else:
-   _lr_range(a,here,s.off,f.linked)
+   if s.name==elf64.READ_DIR:
+    _lr_range(a,here,s.off,a.bt.heap.dir.fd.linked)
+    _lr_range(a,here,f.saved-4,f.linked)
+   else: _lr_range(a,here,s.off,f.linked)
    if f.early!=0: _lr_range(a,here,f.early,f.early+4)
    if f.restored!=0: _lr_range(a,here,f.restored,s.off+s.size)
  a.patch_cbz_here(absent,6)

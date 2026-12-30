@@ -1,20 +1,23 @@
 /// Stack states shared by the Linux x86-64 unwinder and the CPU sampler.
 import x64_asm.*
 
+// Early returns resume the current frame for the following instructions.
+pkg enum Step: plain,enter,leave,early
 // Bytes above interrupted RSP to the return slot. NO means to walk RBP.
-pkg struct Row: pc,skip uint
+pkg struct Row: pc,skip,reg uint,restore bool,frame Step
 pkg struct Heap:
- // Lock, three heap operations, five path helpers, up to three clocks and two integer printers.
- items elf64.Sym[14]
- n,prologue,restored,open_frame,cstr_ret uint
+ // Lock, three heap operations, eight paths, three clocks, two printers and five block helpers.
+ items elf64.Sym[22]
+ n uint
  rows Vec<Row>
 
-Heap._step(pc,skip uint) uses alloc:
+Heap._step(pc,skip uint,frame Step=.plain,reg uint=0,restore bool=false) uses alloc:
+ row=Row{pc,skip,reg,restore,frame}
  if rows.len!=0:
-  last=&rows[rows.len-1]
-  if last.pc==pc {last.skip=skip;return}
+  last=rows[rows.len-1]
+  if last.pc==pc {rows[rows.len-1]=row;return}
   if last.skip==skip: return
- rows.push(Row{pc,skip})
+ rows.push(row)
 
 Heap._begin(name str,start,end uint) uses alloc:
  items[n]=elf64.Sym{name,start,end-start}
@@ -23,19 +26,27 @@ Heap._begin(name str,start,end uint) uses alloc:
 
 pkg Heap.print(signed bool,start,end uint) uses alloc:
  _begin(if signed: elf64.PRINT_I else: elf64.PRINT_U,start,end)
- _frame(start,end)
+ _frame(start,end-1,end)
 
 // Open checks its mode before the frame.
 pkg Heap.path(name str,start,end,frame uint) uses alloc:
  _begin(name,start,end)
- if name==elf64.OPEN: open_frame=frame
- _frame(frame,end)
+ _frame(frame,end-1,end)
 
-// Both the path and integer output helpers end in pop rbp and ret.
-Heap._frame(frame,end uint) uses alloc:
- _step(frame+1,8)
+// The component copy, platform probes and final lock branch are stackless.
+// Both returns from the path operations restore the same saved registers.
+pkg Heap.fs_at(copy,start,frame,normal,failed,end uint) uses alloc:
+ _begin(elf64.FS_COMPONENT,copy,start)
+ _begin(elf64.FS_AT,start,end)
+ _frame(frame,failed,end,normal)
+
+Heap._frame(frame,ret,end uint,early uint=0) uses alloc:
+ _step(frame+1,8,.enter)
  _step(frame+4,ast.NO)
- _step(end-1,0)
+ if early!=0:
+  _step(early,0,.early)
+  _step(early+1,ast.NO)
+ _step(ret,0,.leave)
  _step(end,ast.NO)
 
 // Clock functions follow the path helpers in the same ordered row table.
@@ -57,22 +68,37 @@ Heap._helper(a const *Asm,name str,start,end uint) uses alloc:
   if name in elf64.REALLOC,elf64.CSTR:
    // Realloc has a fast path before the frame. C string overflow
    // branches past the return with the original frame still active.
-   if x.kind==XI_PUSH&&x.r1==RBP:
-    if name==elf64.REALLOC: prologue=pc
-    _step(next,8)
+   if x.kind==XI_PUSH&&x.r1==RBP: _step(next,8,.enter)
    elif x.kind==XI_MOV_RR&&x.r1==RBP&&x.r2==RSP: _step(next,ast.NO)
-   elif x.kind==XI_POP&&x.r1==RBP:
-    if name==elf64.REALLOC: restored=next
-    else: cstr_ret=next
-    _step(next,0)
+   elif x.kind==XI_POP&&x.r1==RBP: _step(next,0,if name==elf64.CSTR: .early else: .leave)
    elif name==elf64.CSTR&&x.kind==XI_RET: _step(next,ast.NO)
-  elif x.kind==XI_PUSH {depth+=8;_step(next,depth)}
-  elif x.kind==XI_POP {depth-=8;_step(next,depth)}
-  elif x.kind==XI_ALU_RI&&x.r1==RSP&&x.sz==ALU_ADD:
-   // The failed mmap jumps here with the saved registers still on the stack.
-   _step(pc,x.aux as uint)
-   _step(next,0)
+  elif x.kind==XI_PUSH {depth+=8;_step(next,depth,.plain,x.r1)}
+  elif x.kind==XI_POP {depth-=8;_step(next,depth,.plain,x.r1,true)}
+  elif x.kind==XI_ALU_RI&&x.r1==RSP&&x.sz in ALU_ADD,ALU_SUB:
+   if name==elf64.ALLOC&&x.sz==ALU_ADD:
+    // The failed mmap jumps here with the saved registers still on the stack.
+    depth=x.aux as uint
+    _step(pc,depth)
+   if x.sz==ALU_ADD: depth-=x.aux as uint else: depth+=x.aux as uint
+   _step(next,depth)
  _step(end,ast.NO)
+
+// These helpers are contiguous in emission order. Each selected entry ends
+// at the next one, including dispatch code and any alternate return paths.
+pkg Heap.blocks(a *Asm,ro *Buf,used uint,rpos *Vec<uint>,sha,crc_str bool,sha_off,crc_off uint) uses alloc mem:
+ if a.symbols: a.begin_fl()
+ if sha: rpos[RT_SHA256_BLOCK]=x64_sha2.emit_sha256_block(a,ro,false,sha_off)
+ x64_crc.emit_crc32_thunks(a,ro,used,rpos,crc_str,false,crc_off)
+ if !a.symbols: return
+ a.in_fn=false
+ ids=[RT_SHA256_BLOCK,RT_CRC32_8,RT_CRC32_32,RT_CRC32_64,RT_COUNT+1]
+ names=[elf64.SHA256_BLOCK,elf64.CRC32_8,elf64.CRC32_32,elf64.CRC32_64,elf64.CRC32_STR]
+ prev=ast.NO
+ for i..ids.len:
+  if rpos[ids[i]]==ast.NO: continue
+  if prev!=ast.NO: _helper(a,names[prev],rpos[ids[prev]],rpos[ids[i]])
+  prev=i
+ if prev!=ast.NO: _helper(a,names[prev],rpos[ids[prev]],a.pos())
 
 // Reuse the assembler records for the heap operations and C string copy.
 // No optimizer runs over these thunks. There may be other code before realloc.

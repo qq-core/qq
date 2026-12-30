@@ -222,7 +222,10 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
  if need_cap: rpos[RT_COUNT] = x64_linux_cap.emit_capture(a, ro, argc_off, rpos[RT_GETENV], alloc_pos, rpos[RT_REALLOC], free_pos)
  if rt_bit(used,RT_REALPATH):
   rpos[RT_REALPATH]=x64_linux_fs.emit_realpath(a,ro,cstr_pos,alloc_pos,free_pos,fmt_pos,&heap)
- if rt_bit(used, RT_READ_DIR): rpos[RT_READ_DIR] = x64_linux_fs.emit_read_dir(a, cstr_pos, rpos[RT_REALLOC], free_pos)
+ if rt_bit(used,RT_READ_DIR):
+  p=x64_linux_fs.emit_read_dir(a,cstr_pos,rpos[RT_REALLOC],free_pos)
+  if a.symbols: heap.path(elf64.READ_DIR,p,a.pos(),p)
+  rpos[RT_READ_DIR]=p
  if rt_bit(used, RT_CPU_COUNT): rpos[RT_CPU_COUNT] = x64_linux_fs.emit_cpu_count(a)
  if rt_bit(used, RT_EXIT) { p = a.pos(); sys(a, SYS_EXIT_GROUP); a.ud2(); rpos[RT_EXIT] = p }
  if rt_bit(used,RT_READ_FD):
@@ -279,8 +282,7 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
   p=_emit_arg(a,argc_off)
   rpos[RT_ARG]=if a.symbols: leaves.add(elf64.ARG,p,a.pos(),1) else: p
  if rt_bit(used, RT_SYS_RANDOM): rpos[RT_SYS_RANDOM] = _emit_sys_random(a)
- if need_sha: rpos[RT_SHA256_BLOCK] = x64_sha2.emit_sha256_block(a, ro, false, sha_off)
- x64_crc.emit_crc32_thunks(a, ro, used, &rpos, need_crc_str, false, crc_off)
+ heap.blocks(a,ro,used,&rpos,need_sha,need_crc_str,sha_off,crc_off)
  for id..64:
   if rt_bit(used, id) && rpos[id] == ast.NO: return rt_err(rpos, "x86_64-linux does not support requested runtime op")
  data_sz = if need_heap: heap_off + (if has_threads: x64_linux_alloc.HEAP_SZ else: x64_linux_alloc.BINS_SZ) else: heap_base

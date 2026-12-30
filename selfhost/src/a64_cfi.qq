@@ -127,15 +127,24 @@ _entry(w *eh_frame.Writer,start,end uint) uses alloc:
 pkg struct Window:
  saved,linked,restored,size uint
  early,walk,done,depth uint
-// Lock, three heap operations, four path helpers and up to three clocks.
+
+// The directory descriptor and path entries join after independent prologues.
+// The temporary dot buffer and the file lock never link x29.
+pkg struct DirFrames:
+ dot,opened uint
+ fd Window
+ lock,unlocked uint
+
 struct PrintRange: start,end uint,signed bool
 struct PrintRanges: items PrintRange[2],n uint
 
 pkg struct Heap:
- items elf64.Sym[11]
- frames Window[11]
+ // Lock, three heap operations, seven path helpers and up to three clocks.
+ items elf64.Sym[14]
+ frames Window[14]
  n uint
  prints PrintRanges
+ dir DirFrames
 
 // Link x29 through nested calls only when emitting symbols.
 pkg enter(a *Asm,wide bool,track bool=true) uses alloc:
@@ -169,16 +178,21 @@ pkg Heap.add(name str,start,end uint) uint:
  n++
  start
 
+_pair(w *eh_frame.Writer,saved,size uint) uses alloc:
+ w.at(saved)
+ w.cfa(SP,size)
+ w.save(FP,size)
+ w.save(LR,size-8)
+
 _heap(w *eh_frame.Writer,f Window) uses alloc:
  if f.saved==0: return
- w.at(f.saved)
- w.cfa(SP,f.size)
  if f.linked==0:
+  w.at(f.saved)
+  w.cfa(SP,f.size)
   w.at(f.restored)
   w.cfa(SP,0)
   return
- w.save(FP,f.size)
- w.save(LR,f.size-8)
+ _pair(w,f.saved,f.size)
  if f.size==48:
   w.at(f.saved+4)
   w.save(19,32);w.save(20,24)
@@ -232,10 +246,40 @@ _print_symbols(p const *PrintRanges,syms *Vec<elf64.Sym>) uses alloc mem:
 
 _print_frame(w *eh_frame.Writer,start,end uint) uses alloc:
  // stp saves x29 and x30 and lowers SP. The thunk keeps x29 unchanged.
- w.at(start+4)
- w.cfa(SP,48)
- w.save(FP,48);w.save(LR,40)
+ _pair(w,start+4,48)
  _leave(w,end-4,false)
+
+_unlock(w *eh_frame.Writer,ret uint) uses alloc:
+ w.at(ret-8)
+ w.cfa(SP,32)
+ w.at(ret-4)
+ w.cfa(SP,16)
+ w.restore(19);w.restore(20)
+ _leave(w,ret,false)
+
+_helper(w *eh_frame.Writer,h const *Heap,i,end uint) uses alloc:
+ name=h.items[i].name
+ f=h.frames[i]
+ if name==elf64.READ_DIR:
+  _pair(w,h.dir.dot,32)
+  _leave(w,h.dir.opened,false)
+  w.remember()
+  _heap(w,h.dir.fd)
+  w.at(f.saved-4)
+  w.resume()
+ _heap(w,f)
+ if name==elf64.FS_AT:
+  _pair(w,h.dir.lock,16)
+  w.at(h.dir.lock+4)
+  w.cfa(SP,32)
+  w.save(19,32);w.save(20,24)
+  w.at(h.dir.lock+8)
+  w.cfa(SP,48)
+  w.remember()
+  _unlock(w,h.dir.unlocked)
+  w.at(h.dir.unlocked+4)
+  w.resume()
+  _unlock(w,end-4)
 
 pkg collect(g *AGen,syms *Vec<elf64.Sym>,main,start uint,d *debug_elf.Build) uses alloc mem:
  _print_symbols(&g.a.bt.heap.prints,syms)
@@ -249,7 +293,7 @@ pkg collect(g *AGen,syms *Vec<elf64.Sym>,main,start uint,d *debug_elf.Build) use
   elif s.off==main*4: _entry(&d.w,s.off,end)
   elif s.name in elf64.PRINT_U,elf64.PRINT_I: _print_frame(&d.w,s.off,end)
   elif h<g.a.bt.heap.n&&s.off==g.a.bt.heap.items[h].off:
-   _heap(&d.w,g.a.bt.heap.frames[h])
+   _helper(&d.w,&g.a.bt.heap,h,end)
    h++
   else:
    saved=0

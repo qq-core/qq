@@ -108,6 +108,9 @@ pkg const CSTR="__qq_rt_cstr"
 pkg const FMT_U64="__qq_rt_fmt_u64"
 pkg const CLOSE="__qq_rt_close"
 pkg const OPEN="__qq_rt_open"
+pkg const READ_DIR="__qq_rt_read_dir"
+pkg const FS_COMPONENT="__qq_rt_fs_component"
+pkg const FS_AT="__qq_rt_fs_at"
 pkg const PATH_KIND="__qq_rt_path_kind"
 pkg const REALPATH="__qq_rt_realpath"
 pkg const WALK="__qq_rt_realpath_walk"
@@ -120,8 +123,16 @@ pkg const ARG="__qq_rt_arg"
 pkg const PRINT_U="__qq_rt$print_u"
 pkg const PRINT_I="__qq_rt$print_i"
 
+pkg const SHA256_BLOCK="__qq_rt_sha256_block"
+pkg const CRC32_8="__qq_rt_crc32_8"
+pkg const CRC32_32="__qq_rt_crc32_32"
+pkg const CRC32_64="__qq_rt_crc32_64"
+pkg const CRC32_STR="__qq_rt_crc32_str"
+
 pkg runtime(name str) bool:
  if !str.starts_with(name,"__qq_rt"): return false
+ if name in SHA256_BLOCK,CRC32_8,CRC32_32,CRC32_64,CRC32_STR: return true
+ if name in READ_DIR,FS_COMPONENT,FS_AT: return true
  if name in READ,WRITE,CLOSE,OPEN,PATH_KIND,REALPATH,WALK,CSTR,FMT_U64,ARGS_LEN,ARG,PRINT_U,PRINT_I: return true
  name in MOVE,ZERO,FILL,EQUAL,ALLOC,FREE,REALLOC,HEAP_LOCK,CLOCK_NS,CLOCK_MS,DEADLINE
 

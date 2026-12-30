@@ -70,7 +70,7 @@ _worker(a *Asm,base,width uint) uint uses alloc:
 
 // Never skip a missing caller and continue at a higher frame. Keep only
 // the contiguous prefix, even if the next worker read would succeed.
-_read(a *Asm,base,width uint,stop *Vec<uint>) uses alloc:
+_read(a *Asm,base,width uint,stop *Vec<uint>,allow_zero bool=false) uses alloc:
  a.cmp(base,R13)
  stop.push(a.jcc_rel32(CC_B))
  a.cmp(base,R14)
@@ -86,11 +86,24 @@ _read(a *Asm,base,width uint,stop *Vec<uint>) uses alloc:
  a.patch_here(worker)
  stop.push(_worker(a,base,width))
  a.patch_here(got)
- a.test_(RAX,RAX)
- stop.push(a.jcc_rel32(CC_E))
+ if !allow_zero:
+  a.test_(RAX,RAX)
+  stop.push(a.jcc_rel32(CC_E))
 
-// In a frameless helper RBP belongs to the caller. R9 selects the return
-// slot using the same stack changes as the unwind table. RAX holds the PC.
+// A frameless helper can save RBP and use it as a scratch register. Read
+// the saved pointer below the return slot with the usual worker stack checks.
+_saved_rbp(a *Asm,depth uint,stop,hit *Vec<uint>) uint uses alloc:
+ past=a.jmp_rel32()
+ entry=a.pos()
+ a.lea(R12,R9,0-depth as int)
+ _read(a,R12,8,stop,true)
+ a.lea(R9,R12,depth as int)
+ a.mov_rr(R12,RAX)
+ hit.push(a.jmp_rel32())
+ a.patch_here(past)
+ entry
+
+// R9 selects the return slot using the same stack changes as the unwind table.
 _leaf_caller(a *Asm,leaves const *elf64.Leaves,heap const *x64_heap_frames.Heap,stop *Vec<uint>) uses alloc:
  if leaves.n==0&&heap.n==0: return
  use hit=vec.new<uint>()
@@ -113,13 +126,15 @@ _leaf_caller(a *Asm,leaves const *elf64.Leaves,heap const *x64_heap_frames.Heap,
   a.sub(RAX,R10)
   a.cmp_i(RAX,(rows[rows.len-1].pc-start) as int)
   skip.push(a.jcc_rel32(CC_AE))
+  saved=0
   for i in 1..rows.len:
    r=rows[i-1]
+   if r.reg==RBP: saved=if r.restore: 0 else: _saved_rbp(a,r.skip,stop,&hit)
    a.cmp_i(RAX,(rows[i].pc-start) as int)
    if r.skip==ast.NO: skip.push(a.jcc_rel32(CC_B))
    else:
     a.lea(R9,R13,r.skip as int)
-    hit.push(a.jcc_rel32(CC_B))
+    if saved!=0: a.jcc_pos(CC_B,saved) else: hit.push(a.jcc_rel32(CC_B))
  skip.push(a.jmp_rel32())
  for p in hit: a.patch_here(p)
  _read(a,R9,8,stop)

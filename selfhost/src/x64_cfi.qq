@@ -83,18 +83,17 @@ _return(w *eh_frame.Writer,code str,f const *Frame,pc,end uint) uses alloc:
 
 _heap(w *eh_frame.Writer,code str,h const *x64_heap_frames.Heap,s elf64.Sym) uses alloc:
  end=s.off+s.size
- if s.name==elf64.REALLOC:
-  f=_prologue(w,code,h.prologue,end)
-  // After this return, the null pointer path tail-calls alloc without a frame.
-  _return(w,code,&f,h.restored,h.restored+1)
- elif s.name in elf64.OPEN,elf64.REALPATH,elf64.PATH_KIND,elf64.WALK,elf64.CSTR,elf64.PRINT_U,elf64.PRINT_I:
-  f=_prologue(w,code,if s.name==elf64.OPEN: h.open_frame else: s.off,end)
-  _return(w,code,&f,if s.name==elf64.CSTR: h.cstr_ret else: end-1,end)
- else:
-  for r in h.rows:
-   if r.pc>s.off&&r.pc<end&&r.skip!=ast.NO:
-    w.at(r.pc)
-    w.cfa(7,8+r.skip)
+ f=Frame{}
+ for r in h.rows:
+  if r.pc<=s.off||r.pc>=end||r.skip==ast.NO: continue
+  if r.frame==.enter: f=_prologue(w,code,r.pc-1,end)
+  elif r.frame!=.plain: _return(w,code,&f,r.pc,if r.frame==.early: end else: r.pc+1)
+  else:
+   w.at(r.pc)
+   w.cfa(7,8+r.skip)
+   if r.reg in RBX,RBP,R12,R13,R14,R15:
+    reg=if r.reg==RBP: 6 else: r.reg
+    if r.restore: w.restore(reg) else: w.save(reg,8+r.skip)
 
 pkg collect(g *x64_gen.XGen,syms const *Vec<elf64.Sym>,start uint,d *debug_elf.Build,
  heap const *x64_heap_frames.Heap) uses alloc mem:

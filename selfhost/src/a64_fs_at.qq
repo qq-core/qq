@@ -138,7 +138,9 @@ _set_mode(a *Asm,imps *Vec<str>,mac bool):
  a.patch_cc_here(success,CC_EQ);a.ret()
 
 _file_lock(a *Asm,imps *Vec<str>,mac bool):
- a.stp_pre(FP,LR,SP,-16);a.stp_pre(19,20,SP,-16);a.sub_imm(SP,SP,16)
+ a.stp_pre(FP,LR,SP,-16)
+ if !mac&&a.bt.symbols: a.bt.heap.dir.lock=a.pos()*4
+ a.stp_pre(19,20,SP,-16);a.sub_imm(SP,SP,16)
  a.str_uoff(0,SP,8,0)
  a.orr(9,3,5);bad_path=a.reserve()
  a.lsr_imm(9,0,31);bad_fd=a.reserve()
@@ -178,7 +180,9 @@ _file_lock(a *Asm,imps *Vec<str>,mac bool):
  a.movz(0,1,0);try_done=a.reserve()
  a.patch_cc_here(ok,CC_EQ);a.movz(0,0,0);ok_done=a.reserve()
  a.patch_b_here(blocked);a.patch_b_here(try_done);a.patch_b_here(ok_done);a.patch_b_here(failed_done)
- a.add_imm(SP,SP,16);a.ldp_post(19,20,SP,16);a.ldp_post(FP,LR,SP,16);a.ret()
+ a.add_imm(SP,SP,16);a.ldp_post(19,20,SP,16);a.ldp_post(FP,LR,SP,16)
+ if !mac&&a.bt.symbols: a.bt.heap.dir.unlocked=a.pos()*4
+ a.ret()
  a.patch_cbnz_here(bad_path,9);a.patch_cbnz_here(bad_fd,9);a.patch_b_here(bad_action)
  a.movn(0,1,0);a.add_imm(SP,SP,16);a.ldp_post(19,20,SP,16);a.ldp_post(FP,LR,SP,16);a.ret()
 
@@ -208,13 +212,14 @@ _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  mode = if mac: 4 else: STAT_MODE_OFF
  copy = _component(a, cwd)
  p = a.pos()
+ if !mac: _=a.bt.heap.add(elf64.FS_COMPONENT,copy,p)
  _platform_probe(a,mac)
  a.cmp_imm(10,14)
  path=a.reserve()
  _set_mode(a,imps,mac)
  a.patch_cc_here(path,CC_NE)
  a.uxtb(10,1);a.cmp_imm(10,15);lock=a.reserve()
- a.stp_pre(FP, LR, SP, -48); a.stp_off(19, 20, SP, 16); a.stp_off(21, 22, SP, 32)
+ a64_cfi.enter(a,true,!mac)
  a.sub_imm(SP, SP, _FRAME)
  a.adds_imm(31, 0, 1); cwd_arg = a.reserve()
  a.lsr_imm(9, 0, 31); bad_fd = a.reserve(); fd_done = a.reserve()
@@ -308,8 +313,9 @@ _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  a.patch_b_here(links_done);a.patch_cc_here(success,CC_GE)
  a.patch_b_here(ordinary_err); a.patch_b_here(err_done); a.patch_b_here(missing_done)
  a.add_imm(SP, SP, _FRAME)
- a.ldp_off(21, 22, SP, 32); a.ldp_off(19, 20, SP, 16); a.ldp_post(FP, LR, SP, 48); a.ret()
- a.patch_cbnz_here(bad_path, 10);
+ a64_cfi.leave(a,true,!mac,early=true)
+ a.ret()
+ a.patch_cbnz_here(bad_path,10)
  a.patch_cbnz_here(bad_other_path, 10); a.patch_cbnz_here(bad_other, 22)
  a.patch_cc_here(private_name, CC_NE); a.patch_cc_here(private_other, CC_NE)
  a.patch_tbnz_here(bad_handle,19,63)
@@ -319,6 +325,7 @@ _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  a.patch_cc_here(bad_mode, CC_HI)
  a.movn(0, 1, 0)
  a.add_imm(SP, SP, _FRAME)
- a.ldp_off(21, 22, SP, 32); a.ldp_off(19, 20, SP, 16); a.ldp_post(FP, LR, SP, 48); a.ret()
+ a64_cfi.leave(a,true,!mac)
+ a.ret()
  a.patch_cc_here(lock,CC_EQ);_file_lock(a,imps,mac)
- p
+ if mac: p else: a.bt.heap.add(elf64.FS_AT,p,a.pos())
