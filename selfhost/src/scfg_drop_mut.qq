@@ -151,10 +151,10 @@ pkg finish_close(w *SumWalk, f FnInfo) uses alloc mem:
  w.cur.close_p|=1; w.cur.mut_p|=1; w.cur.mut_self_fmask|=1<<63
  // The boxed pointer owns its storage. Only the payload can close a borrowed field.
  sm=w.sm
- if f.recv>=sm.structs.len: return
- s=sm.structs[f.recv]
- if !s.is_mono || s.orig_n!=1 || s.orig_name!="Box" || s.orig_mod!=f.module || safety_util.std_short_name(sm.ctx,s.orig_mod)!="box": return
- child=drop_plan.known_close_fn(sm,sm.tids[s.orig_s])
+ if f.recv>=sm.structs.len||sm.structs[f.recv].orig_mod!=f.module: return
+ elem=safety_flags.box_payload(sm,f.recv)
+ if elem==NO: return
+ child=drop_plan.known_close_fn(sm,elem)
  w.has_calls=true
  w.cur.close_borrow=if child<w.sum.fns.len && w.sum.fns[child].close_borrow!=0: 1 else: 0
 

@@ -87,11 +87,9 @@ _address(sm *Sema,e,sid uint) bool:
 
 // Share the returned ownership fact between the solver and caller summaries.
 _box_move(sm *Sema,fid,load,slot,ty uint) bool:
- f=sm.fns[fid];s=sm.structs[f.recv];t=sm.einfo[slot].ty
- if s.module!=f.module||s.orig_mod!=f.module||s.orig_name!="Box"||!s.is_mono||s.orig_n!=1||sm.tids[s.orig_s]!=ty:
-  return false
- if safety_util.std_short_name(sm.ctx,f.module)!="box"||f.body_n==0||t>=sm.tys.len||!sm.is_ptr(t)||sm.is_const_ptr(t)||sm.tys[t].a!=ty:
-  return false
+ f=sm.fns[fid];s=&sm.structs[f.recv];t=sm.einfo[slot].ty
+ if s.module!=f.module||s.orig_mod!=f.module||ty==NO||safety_flags.box_payload(sm,f.recv)!=ty: return false
+ if f.body_n==0||t>=sm.tys.len||!sm.is_ptr(t)||sm.is_const_ptr(t)||sm.tys[t].a!=ty: return false
  block=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]
  if block.kind!=SK_TRUST||block.flag||block.b<3: return false
  bind=sm.ctx.stmts[sm.ctx.ids[block.a]];tail=sm.ctx.stmts[sm.ctx.ids[block.a+block.b-1]]

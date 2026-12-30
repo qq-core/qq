@@ -1,5 +1,5 @@
 /// Address and lifetime of a borrowed element in an owned vector.
-import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias.*;import safety_util;import std/str
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias.*;import std/str
 import scfg_sum_util;import scfg_call_util
 
 _length_of(key uint) uint:
@@ -123,11 +123,10 @@ pkg accessor(sm *Sema,fid,recv uint) uint:
  f=sm.fns[fid];name=f.name
  if p=str.index_of_byte(name,'$'): name=name[0..p]
  if !(name in "at","at_mut","ref","ref_mut"): return NO
- ty=sm.einfo[recv].ty;elem=sm.vec_buf_elem(ty)
- if elem==NO: return NO
- pointer=sm.is_ptr(ty);sid=sm.tys[if pointer: sm.tys[ty].a else: ty].a
- if f.recv!=sid||f.module!=sm.structs[sid].module||safety_util.std_short_name(sm.ctx,f.module)!="vec": return NO
- elem
+ ty=sm.einfo[recv].ty
+ if ty>=sm.tys.len||f.recv>=sm.structs.len||sm.struct_of(ty)!=f.recv: return NO
+ s=&sm.structs[f.recv]
+ if f.module==s.module&&s.is_mono: sm.vec_buf_elem(ty) else: NO
 
 pkg returned(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,fid,recv,dst uint) bool uses alloc:
  if st.saturated||st.trust_depth!=0: return false

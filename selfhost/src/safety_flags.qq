@@ -42,8 +42,10 @@ is_uninit_ty(sm *Sema, ty uint) bool:
  ty != NO && ty < sm.tys.len && sm.tys[ty].kind == K_STRUCT && is_uninit_struct(sm, sm.tys[ty].a)
 
 box_elem(sm *Sema, ty uint) uint:
- if ty == NO || ty >= sm.tys.len || sm.tys[ty].kind != K_STRUCT: return NO
- si = sm.structs[sm.tys[ty].a]
+ if ty < sm.tys.len&&sm.tys[ty].kind==K_STRUCT: box_payload(sm,sm.tys[ty].a) else: NO
+
+pkg box_payload(sm *Sema,sid uint) uint:
+ si=sm.structs[sid]
  if si.is_mono && si.orig_n == 1 && si.orig_name == "Box" && safety_util.std_short_name(sm.ctx, si.orig_mod) == "box": sm.tids[si.orig_s] else: NO
 
 is_uninit_method(sm *Sema, fid uint, name str) bool:
