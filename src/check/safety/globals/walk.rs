@@ -447,12 +447,13 @@ impl Checker<'_> {
             }
             (gs, false)
         };
-        let (mut gs, converged) = solve(&[]);
-        if converged { return gs; }
+        // Visit callees first on long chains. Retry in declaration order for
+        // cycles that converge faster there and keep its output aliases on exhaustion.
         if let Some(order) = self.summary_order(MAX_PASSES) && let (next, true) = solve(&order) {
             return next;
         }
-        // If neither order converged, preserve the original output aliases.
+        let (mut gs, converged) = solve(&[]);
+        if converged { return gs; }
         gs.fn_mut.fill(GLOB_ANY_BIT);
         for (fi, &e) in esc_ret.iter().enumerate() { if e { gs.fn_ret[fi] = GLOB_ANY_BIT; } }
         self.refresh_indirect_globals(&mut gs, &taken, &closures);
