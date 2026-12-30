@@ -328,6 +328,8 @@ def report(args, *, require_isolation=False):
             raise ValueError(f"Expected {cohort['rounds'][mode]} complete rounds in {path}")
         saved_cases.append(rows)
         cpu_isolation[path.stem] = isolation.assess(rows, cohort["host"])
+        diagnostic = programs != checks.REPO or cpu_isolation[path.stem]["status"] != "qualified"
+        marker = "  diagnostic" if diagnostic else ""
         for name in programs:
             data = [s for r in rows for s in r["samples"] if s["name"] == name]
             times = [s["ns"] / 1e6 for s in data]
@@ -336,12 +338,12 @@ def report(args, *, require_isolation=False):
             peak = max(rss, default=None)
             vmhwm = rows[0]["vmhwm_kib"][name]
             fractions = [s["resident"] / s["pages"] for s in data]
-            results.append(dict(tier=mode, query=k, cache=cache, name=name,
+            results.append(dict(tier=mode, query=k, cache=cache, name=name, diagnostic=diagnostic,
                                 median_ms=median, iqr_ms=q3 - q1, peak_kib=peak, rss_samples=len(rss),
                                 vmhwm_kib=vmhwm, min_resident=min(fractions), max_resident=max(fractions)))
             lines.append(f"{mode:4} {k:7} {cache} {name:10} {median:9.2f} ms  "
                          f"IQR {q3-q1:7.2f}  wait4 {peak} KiB ({len(rss)}/{len(data)})  "
-                         f"separate VmHWM {vmhwm} KiB")
+                         f"separate VmHWM {vmhwm} KiB{marker}")
     ordered_rounds(saved_cases, host)
     failed = [label for label, decision in cpu_isolation.items() if decision["status"] != "qualified"]
     if require_isolation and failed:

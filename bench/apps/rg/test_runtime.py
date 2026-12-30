@@ -115,6 +115,8 @@ class RuntimeTest(unittest.TestCase):
             self.assertEqual({row["name"]: row["median_ms"] for row in summary["results"]},
                              dict.fromkeys(programs, 1.0))
             self.assertEqual(summary["cpu_isolation"]["byte-literal-warm"]["status"], "diagnostic")
+            self.assertEqual(stdout.getvalue().count("  diagnostic\n"), len(programs))
+            self.assertEqual([row["diagnostic"] for row in summary["results"]], [True] * len(programs))
             summary_path.unlink()
             for prior in (None, b'{"previous": "report"}\n'):
                 with self.subTest(has_prior_summary=prior is not None):
@@ -139,6 +141,8 @@ class RuntimeTest(unittest.TestCase):
             self.assertIn("Passed the sibling CPU counter checks", stdout.getvalue())
             summary = json.loads(summary_path.read_bytes())
             self.assertEqual(summary["cpu_isolation"]["byte-literal-warm"]["status"], "qualified")
+            self.assertEqual(stdout.getvalue().count("  diagnostic\n"), 0)
+            self.assertEqual([row["diagnostic"] for row in summary["results"]], [False] * len(programs))
 
             samples = work / "runs/byte-literal-warm.jsonl"
             end_of_first = observed[0]["samples"][-1]["sibling_counters"]

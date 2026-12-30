@@ -157,8 +157,8 @@ class CoverageTest(TestCase):
         prepared.write_text(json.dumps(dict(self.info, vs_rg=False, programs=dict.fromkeys(checks.BYTE),
                                            corpus={"cache_pages": dict(page_size=4096, byte=100, repo=100)})))
         _, prepared_sha256 = read_prepared(prepared)
-        cohort = dict(host=dict(self.cohort["host"], pagesize=4096), prepared_sha256=prepared_sha256,
-                      rounds=dict.fromkeys(TIERS, BLOCK), runtime={})
+        host = dict(self.cohort["host"], pagesize=4096, clock_ticks=100, siblings=["12", "13"])
+        cohort = dict(host=host, prepared_sha256=prepared_sha256, rounds=dict.fromkeys(TIERS, BLOCK), runtime={})
         runs = self.work / "runs"
         for mode, names in TIERS.items():
             write_rows(runs / f"{mode}-literal-warm.jsonl", self.saved_rounds(cohort, mode, BLOCK, names))
@@ -166,7 +166,10 @@ class CoverageTest(TestCase):
         write_rows(runs / "coverage.json", [dict(cohort=cohort, tiers=coverage)])
         args = Namespace(work=self.work, tier=None, query="literal", cache="warm")
         with patch("run.verify"), patch("run.check_runtime"), redirect_stdout(StringIO()) as output:
-            report(args)
+            report(args, require_isolation=True)
         self.assertIn("The byte tier is diagnostic.", output.getvalue())
         summary = json.loads((self.work / "summary-all-literal-warm.json").read_bytes())
         self.assertEqual(summary["comparisons"], {"byte": "local-references", "repo": "ripgrep"})
+        self.assertEqual(output.getvalue().count("  diagnostic\n"), len(checks.BYTE))
+        self.assertEqual([(r["tier"], r["diagnostic"]) for r in summary["results"]],
+                         [("byte", True)] * len(checks.BYTE) + [("repo", False)] * len(checks.REPO))
