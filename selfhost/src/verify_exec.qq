@@ -60,7 +60,7 @@ _exec_assign(v *Ver,e *Env,sa,sb,sc,sln uint,is_new bool) uses alloc:
    if sl!=NO: assign_loc(v,e,sl,lty,sc,rv)
   return
  // Evaluate the address once. Different backends can read its value on either side of the RHS.
- le=eval_ex(v,e,sa);rv=eval_ex(v,e,sc)
+ le=eval_ex(v,e,sa);rv=eval_ex(v,e,sc,stored=lk==EK_INDEX&&sb==AO_SET)
  sl=le.slot;lv=le.v
  if sb!=AO_SET&&sl!=NO:
   after=if local: e.vals[sl] else: v_meet(e.vals[sl],v_for_ty(v.sm,lty))

@@ -1,0 +1,36 @@
+import ast
+import lex
+import prs
+import chk
+import tys
+
+// Both calls supply stored values. The nested index also affects a bounds check.
+test "indexed stores preserve observations inside call arguments":
+ src=r"value(x uint) uint: 1
+index() uint: 1
+main() uint:
+ a word[2]=[8,9]
+ a[0]=index() as word
+ a[1]=value(a[index()] as uint) as word
+ a[0] as uint
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="store.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ _check_stores(&sm)
+
+_check_stores(sm *tys.Sema) uses alloc mem io:
+ use live=reach.compute(sm,sm.main_fn,false)
+ use out=vec.new<bool>()
+ use con=verify_contract.con_elid_new()
+ verify.compute_elidable_ex(sm.ctx,sm,&live.fn_live,false,false,&out,&con)
+ stored=false
+ observed=false
+ for fid,f in sm.fns:
+  if f.name=="value": stored=con.visited[fid]==verify_ip.UNUSED_VALUE
+  if f.name=="index": observed=con.visited[fid]==1
+ assert(stored&&observed)
