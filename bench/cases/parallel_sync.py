@@ -33,6 +33,19 @@ make(n uint) Cell: Cell{n}
 """
 
 CASES = [
+    _check("sharedlock_forwarded_callbacks", """bump(p *uint) uint uses io:
+ *p+=1
+ print_u(*p)
+ *p
+access(l *par.SharedLock<uint>) uint uses io sync:
+ l.mutate(|p| { *p+=1; print_u(*p) })
+ prev=l.with(|p| { print_u(*p); *p })
+ l.with_mut(bump)-prev
+pure(l *par.SharedLock<uint>) uint uses sync:
+ l.with(|p| *p)"""),
+    _check("sharedlock_missing_callback_effect", """bump(p *uint) uses net: *p+=1
+access(l *par.SharedLock<uint>) uses sync: l.mutate(bump)""",
+           "err:E105", must_contain=("function 'access' performs undeclared effect(s): net",)),
     _check("worker_cleanup", """import std/sync
 mut count uint
 struct Result: x uint

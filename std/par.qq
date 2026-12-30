@@ -151,15 +151,15 @@ SharedLock<T>.set(v T) uses sync:
  if T.has_close {old=_exchange(&p.val,v);p.cv.wake_all_if_live();p.mu.unlock()}
  else {p.val=v;p.cv.wake_all_if_live();p.mu.unlock()}
 /// Lock the shared value for a read-only callback without waking waiters.
-SharedLock<T>.with<R>(f Fn(const *T) R uses alloc sync) R uses alloc sync:
+SharedLock<T>.with<R>(f Fn(const *T) R uses alloc io net sync) R uses sync ..f:
  assert((p as uint)!=0)
  p.mu.lock();out=f((&p.val) as const *T);p.mu.unlock();out
 /// Lock the shared value, run `f(&val)` while holding the lock, unlock, and return its result.
-SharedLock<T>.with_mut<R>(f Fn(*T) R uses alloc) R uses alloc sync:
+SharedLock<T>.with_mut<R>(f Fn(*T) R uses alloc io net sync) R uses sync ..f:
  assert((p as uint)!=0)
  p.mu.lock();out=f(&p.val);p.cv.wake_all_if_live();p.mu.unlock();out
 /// Run `f` under the lock and wake waiters. To move in an owned value, use a named `lock()` guard and `as_mut()`.
-SharedLock<T>.mutate(f Fn(*T) uses alloc) uses alloc sync {assert((p as uint)!=0);p.mu.lock()
+SharedLock<T>.mutate(f Fn(*T) uses alloc io net sync) uses sync ..f {assert((p as uint)!=0);p.mu.lock()
  f(&p.val);p.cv.wake_all_if_live();p.mu.unlock()}
 /// Wait while `ready` remains true. Shared mutations wake all waiters.
 SharedLock<T>.wait_while(ready Fn(const *T) bool uses alloc sync) uses alloc sync:
