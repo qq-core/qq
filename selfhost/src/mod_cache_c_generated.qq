@@ -81,7 +81,9 @@ pkg Session.compile(argv const []str,index uint) bool uses io alloc mem:
   units[index].done=true
   return true
  if !_build(&sp,argv): return false
- _=bytes.copy_slice(units[index].key[..],key)
+ stored byte[64]
+ if bytes.copy_slice(stored[..],key)!=stored.len: return false
+ units[index].key=stored
  units[index].save=true
  units[index].done=true
  true
