@@ -1,0 +1,78 @@
+/// Darwin print and trap output shares a single write loop.
+import a64_asm.*
+import a64_rt: call_imp,cmp_eintr,emit_print_int_prep,emit_ro_addr
+
+// libSystem may clobber every argument. Keep the unwritten suffix on the stack.
+pkg emit_writer(a *Asm,imps *Vec<str>) uint uses alloc:
+ p=a.pos()
+ a.stp_pre(FP,LR,SP,-48)
+ a.str_uoff(0,SP,8,16)
+ retry=a.pos()
+ a.stp_off(1,2,SP,24)
+ call_imp(a,imps,"_write")
+ a.cmp_imm(0,0)
+ progress=a.reserve()
+ zero=a.reserve()
+ cmp_eintr(a,imps)
+ failed=a.reserve()
+ a.movz(0,0,0)
+ a.patch_cc_here(progress,CC_GT)
+ a.ldp_off(1,2,SP,24)
+ a.add(1,1,0)
+ a.sub(2,2,0)
+ a.ldr_uoff(0,SP,8,16)
+ a.cbnz(2,(retry as int)-(a.pos() as int))
+ a.patch_cc_here(zero,CC_EQ)
+ a.patch_cc_here(failed,CC_NE)
+ a.ldp_post(FP,LR,SP,48)
+ a.ret()
+ p
+
+pkg emit_puts(a *Asm,writer,nl,fd uint) uint uses alloc:
+ p=a.pos()
+ a.stp_pre(29,30,31,-16)
+ j_empty=a.reserve()
+ a.mov_reg(2,1)
+ a.mov_reg(1,0)
+ a.movz(0,fd,0)
+ a.bl_pos(writer)
+ a.patch_cbz_here(j_empty,1)
+ a.movz(0,fd,0)
+ emit_ro_addr(a,1,nl)
+ a.movz(2,1,0)
+ a.bl_pos(writer)
+ a.ldp_post(29,30,31,16)
+ a.ret()
+ p
+
+pkg emit_int(a *Asm,writer,fmt_pos uint,signed bool) uint uses alloc:
+ p=emit_print_int_prep(a,fmt_pos,signed)
+ a.movz(0,1,0)
+ a.bl_pos(writer)
+ a.ldp_post(29,30,31,48)
+ a.ret()
+ p
+
+pkg emit_float(a *Asm,imps *Vec<str>,foff,writer uint) uint uses alloc:
+ p=a.pos()
+ a.sub_imm(31,31,64)
+ a.stp_off(29,30,31,48)
+ a.str_uoff(0,31,8,0)
+ a.add_imm(0,31,16)
+ a.movz(1,32,0)
+ emit_ro_addr(a,2,foff)
+ call_imp(a,imps,"_snprintf")
+ a.sxtw(2,0)
+ a.cmp_imm(2,0)
+ j_done=a.reserve()
+ a.cmp_imm(2,32)
+ a.b_cc(CC_LT,2)
+ a.movz(2,31,0)
+ a.movz(0,1,0)
+ a.add_imm(1,SP,16)
+ a.bl_pos(writer)
+ a.patch_cc_here(j_done,CC_LE)
+ a.ldp_off(29,30,31,48)
+ a.add_imm(31,31,64)
+ a.ret()
+ p
