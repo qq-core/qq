@@ -54,7 +54,7 @@ def make_sdk(root, cc, ar):
     (sdk / f"lib/pkgconfig/{MODULE}.pc").write_text(
         f"prefix={sdk}\nlibdir=${{prefix}}/lib\nincludedir=${{prefix}}/include\n"
         "Name: qq fixture SDK\nDescription: Custom prefix fixture\nVersion: 1.0.0\n"
-        'Libs: -L"${libdir}" -lqq_fixture_sdk\nCflags: -I"${includedir}" -I. -I./headers/\n',
+        'Libs: -L"${libdir}" -lqq_fixture_sdk\nCflags: -I"${includedir}" -I. -I./headers//./local/\n',
         encoding="utf-8",
     )
     return sdk, lib
@@ -63,9 +63,9 @@ def make_sdk(root, cc, ar):
 def make_bridge(root, name, offset, *, link_sdk):
     bridge = root / name
     (bridge / "src").mkdir(parents=True)
-    (bridge / "headers").mkdir()
+    (bridge / "headers/local").mkdir(parents=True)
     (bridge / "qq_fixture_root.h").write_text("#define BRIDGE_BASE 1\n")
-    (bridge / "headers/qq_fixture_local.h").write_text(f"#define BRIDGE_OFFSET {offset - 1}\n")
+    (bridge / "headers/local/qq_fixture_local.h").write_text(f"#define BRIDGE_OFFSET {offset - 1}\n")
     (bridge / "bridge.c").write_text(
         "#include <qq_fixture_sdk.h>\n#include <qq_fixture_root.h>\n#include <qq_fixture_local.h>\n"
         f"int {name}_value(void) {{ return sdk_value() + BRIDGE_BASE + BRIDGE_OFFSET; }}\n"
@@ -106,7 +106,7 @@ def check_offline(qq, seed, root, env, trace):
         check_queries(trace)
         run(tool, ["run", "-t", "native", "src/main.qq"], app, cold)
         check_queries(trace, HEADERS, LIBS)
-    header = app / "vendor/bridge/headers/qq_fixture_local.h"
+    header = app / "vendor/bridge/headers/local/qq_fixture_local.h"
     header.write_text("#define BRIDGE_OFFSET 20\n")
     for tool, error in ((qq, "vendor_drift:bridge"), (seed, "sha_mismatch")):
         run(tool, ["run", "-t", "native", "src/main.qq"], app, cold, error=error)
@@ -211,7 +211,7 @@ def check(qq, qqc, pkg_config, cc, ar, root):
         check_queries(trace)
         run(tool, ["run", "-t", "native", "src/main.qq"], app, env)
         check_queries(trace, HEADERS, LIBS)
-        split = dict(env, QQ_TEST_INCLUDE_OUTPUT=f'-I {shlex.quote(str(sdk / "include"))} -I ./ -I ./headers/',
+        split = dict(env, QQ_TEST_INCLUDE_OUTPUT=f'-I {shlex.quote(str(sdk / "include"))} -I .//./ -I ./headers/local/',
                      QQ_TEST_LIB_OUTPUT=f'-L {shlex.quote(str(sdk / "lib"))} -l qq_fixture_sdk')
         run(tool, ["run", "-t", "native", "src/main.qq"], app, split)
         check_queries(trace, HEADERS, LIBS)
@@ -226,6 +226,8 @@ def check(qq, qqc, pkg_config, cc, ar, root):
         for flags, error in (("-DLOCAL_FLAG", "link_pkg_config_unsupported:-DLOCAL_FLAG"),
                              ("-I ../headers", "link_pkg_config_bad_dir"),
                              ("-I ./../headers", "link_pkg_config_bad_dir"),
+                             ("-I ./headers//./../headers", "link_pkg_config_bad_dir"),
+                             ("-I ./headers//target/.", "link_pkg_config_bad_dir"),
                              ("-I", "link_pkg_config_unsupported:-I")):
             run(tool, ["run", "-t", "native", "src/main.qq"], app,
                 dict(env, QQ_TEST_INCLUDE_OUTPUT=flags), error=error)

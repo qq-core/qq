@@ -220,15 +220,21 @@ fn append_headers(
             let normalized = path.replace('\\', "/");
             #[cfg(windows)]
             let path = normalized.as_str();
-            let relative = path.trim_start_matches("./");
-            if matches!(relative, "" | ".") {
+            // Keep parent components for the bundle check and reject a drive-less root.
+            if path.starts_with('/') {
+                return Err("link_pkg_config_bad_dir".into());
+            }
+            let relative = path
+                .split('/')
+                .filter(|part| !matches!(*part, "" | "."))
+                .collect::<Vec<_>>()
+                .join("/");
+            if relative.is_empty() {
                 root.to_path_buf()
-            } else {
-                let relative = relative.trim_end_matches('/');
-                if !valid_bundle_path(relative, true) {
-                    return Err("link_pkg_config_bad_dir".into());
-                }
+            } else if valid_bundle_path(&relative, true) {
                 root.join(relative)
+            } else {
+                return Err("link_pkg_config_bad_dir".into());
             }
         };
         let path = path.to_str().ok_or("link_pkg_config_bad_dir")?;
