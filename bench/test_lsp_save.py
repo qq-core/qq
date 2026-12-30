@@ -14,6 +14,10 @@ else:
     from lsp_harness import Client, ROOT, require, span, stdio_process
 
 
+def _expect(actual, expected):
+    require(actual == expected, (actual, expected))
+
+
 @contextmanager
 def _server(qq, root, watch=None):
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_CACHE=str(root / "cache"))
@@ -28,11 +32,11 @@ def _server(qq, root, watch=None):
         c.send("initialized", {})
         if watch:
             request = c.receive()
-            assert request.get("method") == "client/registerCapability" and request.get("id") is not None, request
+            require(request.get("method") == "client/registerCapability" and request.get("id") is not None, request)
             registration, = request["params"]["registrations"]
-            assert registration["method"] == "workspace/didChangeWatchedFiles", registration
+            require(registration["method"] == "workspace/didChangeWatchedFiles", registration)
             watchers = registration["registerOptions"]["watchers"]
-            assert sorted(w["globPattern"] for w in watchers) == ["**/*.qq", "**/qq.lock", "**/qq.toml"], watchers
+            require(sorted(w["globPattern"] for w in watchers) == ["**/*.qq", "**/qq.lock", "**/qq.toml"], watchers)
             c.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": None}).encode())
         yield c, sync
         require(c.call("shutdown", None) is None, "shutdown")
@@ -58,48 +62,49 @@ def _closed_import(qq):
             return {"uri": uri, "range": span(line, 0, len("increment"))}
 
         with _server(qq, root) as (c, sync):
-            assert not c.edit("Open", source, 1, uri)
-            assert c.definition(1, col, uri) == target(0)
+            _expect(c.edit("Open", source, 1, uri), [])
+            _expect(c.definition(1, col, uri), target(0))
             line = "// edited in the editor\n"
             c.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
                                                "contentChanges": [{"range": span(1, 0, 0), "text": line}]})
-            assert not c.receive(uri, 2)["params"]["diagnostics"]
+            _expect(c.receive(uri, 2)["params"]["diagnostics"], [])
             edited = source.replace("\n", "\n" + line, 1)
             main.write_text(edited, encoding="utf-8")
 
             # Exercise the same notification an ordinary client sends. Sending it
             # even on an older server isolates the stale snapshot from negotiation.
-            assert not c.edit("Save", v=2, uri=uri)
-            assert c.definition(2, col, uri) == target(0)
+            _expect(c.edit("Save", v=2, uri=uri), [])
+            _expect(c.definition(2, col, uri), target(0))
             stamp = helper.stat()
             helper.write_text(moved, encoding="utf-8")
             os.utime(helper, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-            assert not c.edit("Save", v=2, uri=uri)
+            _expect(c.edit("Save", v=2, uri=uri), [])
             actual = c.definition(2, col, uri)
-            assert actual == target(1), actual
-            assert sync == {"openClose": True, "change": 2, "save": True}, sync
+            require(actual == target(1), actual)
+            require(sync == {"openClose": True, "change": 2, "save": True}, sync)
             for _ in range(3):
-                assert not c.edit("Save", v=2, uri=uri)
-                assert c.definition(2, col, uri) == target(1)
+                _expect(c.edit("Save", v=2, uri=uri), [])
+                _expect(c.definition(2, col, uri), target(1))
 
             helper.write_text(moved.replace("increment", "different"), encoding="utf-8")
             diagnostic, = c.edit("Save", v=2, uri=uri)
-            assert "increment" in diagnostic["message"], diagnostic
-            assert c.definition(2, col, uri) is None
+            require("increment" in diagnostic["message"], diagnostic)
+            actual = c.definition(2, col, uri)
+            require(actual is None, actual)
             helper.write_text(moved, encoding="utf-8")
-            assert not c.edit("Save", v=2, uri=uri)
-            assert c.definition(2, col, uri) == target(1)
+            _expect(c.edit("Save", v=2, uri=uri), [])
+            _expect(c.definition(2, col, uri), target(1))
 
             overlay_uri = peer.replace("file://", "file://localhost", 1)
-            assert not c.edit("Open", "\n" + moved, 1, overlay_uri)
-            assert not c.receive(uri, 2)["params"]["diagnostics"]
+            _expect(c.edit("Open", "\n" + moved, 1, overlay_uri), [])
+            _expect(c.receive(uri, 2)["params"]["diagnostics"], [])
             helper.write_text(initial, encoding="utf-8")
-            assert not c.edit("Save", v=2, uri=uri)
-            assert c.definition(2, col, uri) == target(2, overlay_uri)
-            assert not c.edit("Close", uri=overlay_uri)
-            assert not c.receive(uri, 2)["params"]["diagnostics"]
-            assert not c.edit("Save", "\n" + edited, 2, uri)
-            assert c.definition(3, col, uri) == target(0)
+            _expect(c.edit("Save", v=2, uri=uri), [])
+            _expect(c.definition(2, col, uri), target(2, overlay_uri))
+            _expect(c.edit("Close", uri=overlay_uri), [])
+            _expect(c.receive(uri, 2)["params"]["diagnostics"], [])
+            _expect(c.edit("Save", "\n" + edited, 2, uri), [])
+            _expect(c.definition(3, col, uri), target(0))
 
 
 def _watch(c, unopened, *changes):
@@ -113,9 +118,9 @@ def _watch(c, unopened, *changes):
     while True:
         msg = c._message()
         if msg.get("id") == c.request:
-            assert msg["result"] == [], msg
+            require(msg["result"] == [], msg)
             return reports
-        assert msg.get("method") == "textDocument/publishDiagnostics", msg
+        require(msg.get("method") == "textDocument/publishDiagnostics", msg)
         reports.append(msg["params"])
 
 
@@ -137,30 +142,30 @@ def _watched_changes(qq):
             return {"uri": helper.as_uri(), "range": span(line, 0, len("increment"))}
 
         with _server(qq, root, watch=False) as (c, _):
-            assert not c.edit("Open", overlay, 3, uri)
-            assert not c.edit("Open", overlay, 8, other)
-            assert not c.edit("Change", "\r\n" + overlay, 4, uri)
-            assert c.definition(2, col, uri) == target(0)
+            _expect(c.edit("Open", overlay, 3, uri), [])
+            _expect(c.edit("Open", overlay, 8, other), [])
+            _expect(c.edit("Change", "\r\n" + overlay, 4, uri), [])
+            _expect(c.definition(2, col, uri), target(0))
             unrelated = root / "unrelated.qq"
             unrelated.write_bytes(disk)
-            assert not _watch(c, unrelated, (unrelated, 1))
+            _expect(_watch(c, unrelated, (unrelated, 1)), [])
 
             stamp = helper.stat()
             helper.write_bytes(moved)
             os.utime(helper, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             updated = helper.stat()
-            assert (updated.st_size, updated.st_mtime_ns) == (stamp.st_size, stamp.st_mtime_ns)
+            require((updated.st_size, updated.st_mtime_ns) == (stamp.st_size, stamp.st_mtime_ns), updated)
             reports = _watch(c, unrelated, (helper, 2), (unrelated, 2), (helper, 2))
             actual = c.definition(2, col, uri)
-            assert actual == target(1), actual
-            assert c.definition(1, col, other) == target(1)
+            require(actual == target(1), actual)
+            _expect(c.definition(1, col, other), target(1))
             expected = [{"uri": doc, "version": v, "diagnostics": []} for doc, v in ((uri, 4), (other, 8))]
-            assert sorted(reports, key=lambda row: row["uri"]) == expected, reports
-            assert main.read_bytes() == sibling.read_bytes() == disk
+            require(sorted(reports, key=lambda row: row["uri"]) == expected, reports)
+            require(main.read_bytes() == sibling.read_bytes() == disk, "watch changed files on disk")
 
         with _server(qq, root, watch=True) as (c, _):
-            assert not c.edit("Open", overlay, 3, uri)
-            assert c.definition(1, col, uri) == target(1)
+            _expect(c.edit("Open", overlay, 3, uri), [])
+            _expect(c.definition(1, col, uri), target(1))
 
 
 def _local_shadow(qq):
@@ -172,17 +177,17 @@ def _local_shadow(qq):
         uri, col = main.as_uri(), len("run() uint: math.")
         local = root / "std" / "math.qq"
         with _server(qq, root) as (c, _):
-            assert not c.edit("Open", source, 1, uri)
+            _expect(c.edit("Open", source, 1, uri), [])
             sdk = c.definition(1, col, uri)
-            assert sdk and sdk["uri"] == (ROOT / "std" / "math.qq").resolve().as_uri(), sdk
+            require(sdk and sdk["uri"] == (ROOT / "std" / "math.qq").resolve().as_uri(), sdk)
             local.parent.mkdir()
             local.write_text("abs_i(x int) uint: 1\n", encoding="utf-8")
-            assert not c.edit("Save", v=1, uri=uri)
+            _expect(c.edit("Save", v=1, uri=uri), [])
             actual = c.definition(1, col, uri)
-            assert actual == {"uri": local.as_uri(), "range": span(0, 0, 5)}, actual
+            require(actual == {"uri": local.as_uri(), "range": span(0, 0, 5)}, actual)
             local.unlink()
-            assert not c.edit("Save", v=1, uri=uri)
-            assert c.definition(1, col, uri) == sdk
+            _expect(c.edit("Save", v=1, uri=uri), [])
+            _expect(c.definition(1, col, uri), sdk)
 
 
 def _project(qq, change_manifest, watched=False):
@@ -202,16 +207,16 @@ def _project(qq, change_manifest, watched=False):
         lock.write_text("#[pkg]]\nname x\n", encoding="utf-8")
         uri, col = main.as_uri(), len("run() uint: helper.")
         with _server(qq, root) as (c, _):
-            assert not c.edit("Open", source, 1, uri)
+            _expect(c.edit("Open", source, 1, uri), [])
             left_target = {"uri": left.as_uri(), "range": span(0, 0, 5)}
-            assert c.definition(1, col, uri) == left_target
+            _expect(c.definition(1, col, uri), left_target)
             path = manifest if change_manifest else lock
 
             def refresh():
                 if not watched:
                     return c.edit("Save", v=1, uri=uri)
                 report, = _watch(c, path, (path, 2))
-                assert report["uri"] == uri and report["version"] == 1, report
+                require(report["uri"] == uri and report["version"] == 1, report)
                 return report["diagnostics"]
 
             initial = path.read_bytes()
@@ -221,15 +226,15 @@ def _project(qq, change_manifest, watched=False):
             os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             diagnostics = refresh()
             if change_manifest:
-                assert not diagnostics, diagnostics
+                require(not diagnostics, diagnostics)
                 actual = c.definition(1, col, uri)
-                assert actual == {"uri": right.as_uri(), "range": span(0, 0, 5)}, actual
+                require(actual == {"uri": right.as_uri(), "range": span(0, 0, 5)}, actual)
             else:
-                assert [d["code"] for d in diagnostics] == ["E001"], diagnostics
-                assert "lock_bad_line" in diagnostics[0]["message"], diagnostics
+                require([d["code"] for d in diagnostics] == ["E001"], diagnostics)
+                require("lock_bad_line" in diagnostics[0]["message"], diagnostics)
             path.write_bytes(initial)
-            assert not refresh()
-            assert c.definition(1, col, uri) == left_target
+            _expect(refresh(), [])
+            _expect(c.definition(1, col, uri), left_target)
 
 
 def _directory_alias(link, target):
@@ -264,21 +269,21 @@ def _changed_binding(qq):
         uri = main.as_uri()
         col = len("run() uint: chosen.")
         with _server(qq, root) as (c, _):
-            assert not c.edit("Open", source, 1, uri)
-            assert c.definition(3, col, uri) == {"uri": left.as_uri(), "range": span(0, 0, 5)}
+            _expect(c.edit("Open", source, 1, uri), [])
+            _expect(c.definition(3, col, uri), {"uri": left.as_uri(), "range": span(0, 0, 5)})
             # Both files are already loaded. Only the third import changes its binding.
             alias.unlink()
             alias.symlink_to(right.parent, target_is_directory=True)
             diagnostics = c.edit("Save", v=1, uri=uri)
-            assert [d["code"] for d in diagnostics] == ["E116"], diagnostics
-            assert c.definition(3, col, uri) == {"uri": right.as_uri(), "range": span(0, 0, 5)}
+            require([d["code"] for d in diagnostics] == ["E116"], diagnostics)
+            _expect(c.definition(3, col, uri), {"uri": right.as_uri(), "range": span(0, 0, 5)})
 
 
 def _expect_republished_type_error(c, uri, active):
     # Drain notifications without requesting analysis of the document under test.
     c.call("textDocument/documentSymbol", {"textDocument": {"uri": active}})
     diagnostics = c.published[uri]["diagnostics"]
-    assert [d["code"] for d in diagnostics] == ["E116"], diagnostics
+    require([d["code"] for d in diagnostics] == ["E116"], diagnostics)
 
 
 def _missing_alias(qq):
@@ -335,16 +340,16 @@ def _newly_missing_peer(qq):
         col = len("run() uint: shadow.")
         target = {"uri": helper.as_uri(), "range": span(0, 0, 5)}
         with _server(qq, root) as (c, _):
-            assert not c.edit("Open", source, 1, uri)
-            assert c.definition(3, col, uri) == target
+            _expect(c.edit("Open", source, 1, uri), [])
+            _expect(c.definition(3, col, uri), target)
             # The second alias now misses. The fallback still binds the same module.
             alias.unlink()
             alias.mkdir()
-            assert not c.edit("Save", v=1, uri=uri)
-            assert c.definition(3, col, uri) == target
-            assert not c.edit("Open", 'value() str: "overlay"\n', 1, peer)
+            _expect(c.edit("Save", v=1, uri=uri), [])
+            _expect(c.definition(3, col, uri), target)
+            _expect(c.edit("Open", 'value() str: "overlay"\n', 1, peer), [])
             _expect_republished_type_error(c, uri, peer)
-            assert c.definition(3, col, uri) == {"uri": peer, "range": span(0, 0, 5)}
+            _expect(c.definition(3, col, uri), {"uri": peer, "range": span(0, 0, 5)})
 
 
 def _save_refreshes_dependents(qq):
@@ -358,12 +363,12 @@ def _save_refreshes_dependents(qq):
             path.write_text(text, encoding="utf-8")
         uri, peer = main.as_uri(), helper.as_uri()
         with _server(qq, root) as (c, _):
-            assert not c.edit("Open", helper_text, 1, peer)
-            assert not c.edit("Open", source, 1, uri)
+            _expect(c.edit("Open", helper_text, 1, peer), [])
+            _expect(c.edit("Open", source, 1, uri), [])
             # Park the checked snapshot and diagnostics on the unchanged helper.
-            assert not c.edit("Change", helper_text, 2, peer)
+            _expect(c.edit("Change", helper_text, 2, peer), [])
             common.write_text('value() str: "changed"\n', encoding="utf-8")
-            assert not c.edit("Save", v=2, uri=peer)
+            _expect(c.edit("Save", v=2, uri=peer), [])
             _expect_republished_type_error(c, uri, peer)
 
 
@@ -384,19 +389,20 @@ def _changed_package_origin(qq):
         column = len("read_public() uint: helper.")
         target = {"uri": helper.as_uri(), "range": span(0, 0, len("public_value"))}
         with _server(qq, root) as (c, _):
-            assert not c.edit("Open", source, 1, uri)
-            assert c.definition(1, column, uri) == target
+            _expect(c.edit("Open", source, 1, uri), [])
+            _expect(c.definition(1, column, uri), target)
             # Keep both loaded files and the import target fixed while their package boundary changes.
             manifest.write_text('name="nested"\nsrc="."\n', encoding="utf-8")
             diagnostics = c.edit("Save", v=1, uri=uri)
-            assert len(diagnostics) == 1 and "private to package" in diagnostics[0]["message"], diagnostics
-            assert c.definition(1, column, uri) == target
+            require(len(diagnostics) == 1 and "private to package" in diagnostics[0]["message"],
+                    diagnostics)
+            _expect(c.definition(1, column, uri), target)
             with _server(qq, root) as (fresh, _):
-                assert fresh.edit("Open", source, 1, uri) == diagnostics
-                assert fresh.definition(1, column, uri) == target
+                _expect(fresh.edit("Open", source, 1, uri), diagnostics)
+                _expect(fresh.definition(1, column, uri), target)
             manifest.unlink()
-            assert not c.edit("Save", v=1, uri=uri)
-            assert c.definition(1, column, uri) == target
+            _expect(c.edit("Save", v=1, uri=uri), [])
+            _expect(c.definition(1, column, uri), target)
 
 
 def check_save(qq):
