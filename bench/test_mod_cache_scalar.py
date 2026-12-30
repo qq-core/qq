@@ -38,6 +38,19 @@ def operator_bounds(trial):
     require(trial.records() == original, "an operator edit replaced the checked graph")
 
 
+def elif_bounds(trial):
+    change(trial.main, ENTRY.replace("offset()", "offset(5)"))
+    source = "offset(n uint) uint: if n<2: 1 elif n<4: 2 elif n<6: 3 else: 5\n"
+    change(trial.core, source)
+    build(trial, 13)
+    seed = trial.records(pin=True)
+    require(len(seed) == 3, "missing checked records")
+    for old, new, code, trap in (("n<6", "n<5", 1, BOUNDS), ("n<4", "n<7", 11, None), (": 3", ": 1", 7, None)):
+        change(trial.core, source.replace(old, new))
+        build(trial, code, trap)
+        require(trial.records() == seed, f"changing {old} to {new} replaced the checked graph")
+
+
 def scalar(trial):
     change(trial.main, ENTRY)
     change(trial.core, SCALAR)
@@ -124,6 +137,7 @@ def main():
         return
     cases = (
         ("operator bounds", operator_bounds, ()),
+        ("elif bounds", elif_bounds, ()),
         ("scalar", scalar, ()),
         ("decimal width", width, ()),
         ("mixed literals", mixed, ()),

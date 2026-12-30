@@ -73,9 +73,15 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
 _if(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
  x=&sm.ctx.ifs[a]
  y=&sm.ctx.ifs[b]
- if x.el_n!=0||y.el_n!=0||x.has_bind!=y.has_bind||x.bind!=y.bind: return false
+ if x.el_n!=y.el_n||x.has_bind!=y.has_bind||x.bind!=y.bind: return false
+ if x.el_n!=0&&!_narrow(edits): return false
  if x.has_bind&&(_narrow(edits)||sm.if_var[a]!=sm.if_var[b]||sm.if_ty[a]!=sm.if_ty[b]): return false
  if !_expr(sm,x.cond,y.cond,edits)||!_block(sm,x.th_s,x.th_n,y.th_s,y.th_n,edits): return false
+ for i..x.el_n:
+  u=&sm.ctx.elifs[x.el_s+i]
+  v=&sm.ctx.elifs[y.el_s+i]
+  if u.has_bind||v.has_bind||u.bind!=v.bind: return false
+  if !_expr(sm,u.cond,v.cond,edits)||!_block(sm,u.b_s,u.b_n,v.b_s,v.b_n,edits): return false
  _block(sm,x.eb_s,x.eb_n,y.eb_s,y.eb_n,edits)
 
 _stmt(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
