@@ -68,7 +68,7 @@ _place(c_src str,defs const []Definition,defs_end,initial uint,is_inl const []by
   for k in ch_s[i]..ch_s[i+1]: (*units)[k]=slots[i]
  n_units
 
-// Return zero when the source should stay in a single unit and minus one on a write error.
+// Return the number of externally emitted definitions, zero for a single unit or minus one on a write error.
 pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>,
  owner_source ?const *tys.Sema) int uses io alloc mem:
  if c_src.len < _MIN_SPLIT: return 0
@@ -205,4 +205,4 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>,
   if !_write_unit(cp,ubuf.as_str()): return -1
   c_paths.push(cp)
   o_paths.push(op)
- n_units as int
+ (defs.len-inl_n) as int

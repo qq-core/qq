@@ -36,16 +36,22 @@ _uses_loader(path str) bool uses io:
   found=true
  found
 
-_system_clang(path str) bool:
- if path in "/usr/bin/clang","/bin/clang": return true
- prefix="/usr/lib/llvm-";suffix="/bin/clang"
- if str.starts_with(path,prefix)&&str.ends_with(path,suffix):
-  if path.len<=prefix.len+suffix.len: return false
-  for b in path[prefix.len..path.len-suffix.len]: if !str.is_digit(b)&&b!='.': return false
-  return true
+// Distro packages may install a versioned binary or symlink into an LLVM tree.
+pkg system_llvm(path,name str) bool:
+ dir=str.path_dir(path)
  n=path_base(path)
- if !(str.path_dir(path) in "/usr/bin","/bin")||!str.starts_with(n,"clang-")||n.len==6: return false
- for b in n[6..]: if !str.is_digit(b)&&b!='.': return false
+ version=""
+ if dir in "/usr/bin","/bin":
+  if n==name: return true
+  if !str.starts_with(n,name)||n.len<=name.len||n[name.len]!='-': return false
+  version=n[name.len+1..]
+ else:
+  prefix="/usr/lib/llvm-";suffix="/bin"
+  if n!=name||!str.starts_with(dir,prefix)||!str.ends_with(dir,suffix): return false
+  if dir.len<=prefix.len+suffix.len: return false
+  version=dir[prefix.len..dir.len-suffix.len]
+ if version.len==0||!str.is_digit(version[0]): return false
+ for b in version: if !str.is_digit(b)&&b!='.': return false
  true
 
 ToolDeps._add(sp *Pool,path str) bool uses io alloc mem:
@@ -171,7 +177,7 @@ pkg open(sp *Pool) Toolchain uses io alloc mem:
   "CCC_ADD_ARGS","LLVM_PROFILE_FILE","LLVM_STATS_FILE"]:
   if _=os.env(name): return Toolchain{}
  cc=check_cache.system_tool(sp,"clang")
- if !_system_clang(cc.real)||!_uses_loader(cc.real)||!_uses_loader(_WRAPPER)||!_uses_loader(_STAT):
+ if !system_llvm(cc.real,"clang")||!_uses_loader(cc.real)||!_uses_loader(_WRAPPER)||!_uses_loader(_STAT):
   return Toolchain{}
  t=Toolchain{path=cc.path real=cc.real}
  if (!t.deps._add(sp,_LOADER)||!t.deps._add(sp,_LD_CACHE)||

@@ -144,12 +144,12 @@ _compile_units(plan const *_CompileJob,nw uint,cache ?*mod_cache_c_generated.Ses
 /// Return 1 on success, -1 on failure or 0 for single-unit compilation.
 compile_split(sp *Pool,c_src,stage_dir,link_out,oflag str,is_mac,is_win,need_pthread bool,
  compiler,link_dirs,link_libs,bundle_objects const []str,reuse bool,
- owners ?const *tys.Sema=none) int uses io alloc mem sync:
+ plan_driver uint,owners ?const *tys.Sema=none) int uses io alloc mem sync:
  use c_paths=vec.new<str>()
  use o_paths=vec.new<str>()
  prepared=mod_cache_c_partition.prepare(sp,c_src,stage_dir,oflag,&c_paths,&o_paths,owners)
  if prepared<=0: return prepared
- n_units=prepared as uint
+ n_units=c_paths.len
 
  nc = cpu_count()
  nw = if nc > 1: nc else: 1
@@ -168,6 +168,8 @@ compile_split(sp *Pool,c_src,stage_dir,link_out,oflag str,is_mac,is_win,need_pth
   if !cache.finish(sp,o_paths[..],success)&&!_compile_units(&job,nw,&cache): return -1
  elif !_compile_units(&job,nw): return -1
 
+ if plan_driver>0:
+  if c_link_plan.split(sp,compiler[..plan_driver],o_paths[..],prepared as uint,link_out,need_pthread): return 1
  use lav=vec.with_cap<str>(compiler.len+4+n_units+bundle_objects.len+link_dirs.len+link_libs.len)
  lav.extend_slice(compiler)
  if is_mac: lav.push("-Wl,-reproducible")
@@ -249,10 +251,14 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
  if bundled!=.Ready:
   fs.remove_all(stage_dir) !_: _ = 0
   return false
+ // Explicit archives, search paths and bundles rely on the configured linker's resolution order.
+ plain=tgt=="native"&&opt=="3"&&!is_mac&&!is_win&&!trace&&!debug&&groups.len==0&&link_dirs.len==0&&link_libs.len==0
+ plan_driver=if plain&&release&&policy.owners!=none: driver_len else: 0
  rc int = 0
  split_res=if tgt=="native"&&!trace&&!debug:
   compile_split(sp,c_src,stage_dir,link_out,oflag,is_mac,is_win,need_pth,compiler[..],
-   link_dirs,link_libs,bundle_objects[..],reuse&&policy.generated,if is_mac||is_win: none else: policy.owners)
+   link_dirs,link_libs,bundle_objects[..],reuse&&policy.generated,plan_driver,
+   if is_mac||is_win: none else: policy.owners)
  else: 0
  if split_res != 0: rc = if split_res > 0: 0 else: 1
  else:
@@ -282,7 +288,6 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
   av.push("-Wno-pointer-sign"); av.push("-Wno-parentheses-equality")
   if !is_st && save_temps: av.push("-save-temps=obj")
   av.push(tmp_c)
-  plain = tgt == "native" && opt == "3" && !is_mac && !is_win && !trace && !debug && groups.len == 0 && link_dirs.len == 0 && link_libs.len == 0
   planned=if plain: c_link_plan.compile(sp,compiler[..driver_len],av[driver_len..],tmp_o,link_out,need_pth) else: none
   if code = planned: rc = code
   elif is_st:
