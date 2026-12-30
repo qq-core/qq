@@ -132,7 +132,8 @@ scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none) ?Plan 
   scan.before(&p,b.end)
   p.words max=scan.words
   p.blocks.push(Span{=first count=p.saves.len-first})
- if !p._replay(m,file,layouts,life[..]): return none
+ // All spill words have expired. Reuse the free list for occupancy checks.
+ if !p._replay(m,file,layouts,life[..],&scan.spare): return none
  p
 
 // The last read at a site precedes any definition there. A call save
@@ -153,10 +154,10 @@ Occupancy._register(a Assignment,bank Bank,id uint,life Lifetime) bool:
  last[reg]=a.split??life.last
  true
 
-Plan._replay(m const *Mir,file RegisterFile,layouts ?const *Storage,life const []Lifetime) bool uses alloc:
+Plan._replay(m const *Mir,file RegisterFile,layouts ?const *Storage,life const []Lifetime,stack *Vec<uint>) bool uses alloc:
  if assignments.len!=m.code.len||blocks.len!=m.blocks.len||words>m.code.len: return false
  if (file.gp.preserved&~file.gp.regs)!=0||(file.fp.preserved&~file.fp.regs)!=0: return false
- use stack=vec.zeros<uint>(words)
+ stack.reset_zeros(words)
  gp=Occupancy{}
  fp=Occupancy{}
  cursor=0
@@ -206,4 +207,5 @@ Plan._replay(m const *Mir,file RegisterFile,layouts ?const *Storage,life const [
 /// Replay an allocation against the same verified body and storage.
 pkg Plan.valid(m const *Mir,file RegisterFile,layouts ?const *Storage=none) bool uses alloc:
  use life=measure(m,layouts) else: return false
- _replay(m,file,layouts,life[..])
+ use stack=vec.new<uint>()
+ _replay(m,file,layouts,life[..],&stack)
