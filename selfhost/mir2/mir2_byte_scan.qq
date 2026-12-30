@@ -6,12 +6,13 @@ import signatures: Signatures,VIEW_SHARED,BY_VALUE
 import verify
 
 struct Scan: view,start,needle uint
+struct Prefix: view,start uint
 
 _one(m const *Mir,e Edge,id uint) bool:
  e.count==1&&m.args[e.first]==id
 
-_pair(m const *Mir,e Edge,cond,pos uint) bool:
- e.count==2&&m.args[e.first]==cond&&m.args[e.first+1]==pos
+_pair(m const *Mir,e Edge,flag,cond,pos uint) bool:
+ e.count==2&&m.args[e.first+flag]==cond&&m.args[e.first+1-flag]==pos
 
 // The failed length test sends its false result directly to the join.
 // The byte read is strictly on the other arm, even for a maximal start.
@@ -23,13 +24,20 @@ _guard(m const *Mir,b Block,view uint) bool:
  lt=m.code[k+3]
  if d.op!=VIEW_ARG||m.views[d.x].root!=view||n.op!=VIEW_LEN||n.x!=k+1: return false
  if !((lt.op==LT&&lt.x==k&&lt.y==k+2)||(lt.op==GT&&lt.x==k+2&&lt.y==k)): return false
- b.term.value==k+3&&_one(m,b.term.yes,k)&&_pair(m,b.term.no,k+3,k)
+ b.term.value==k+3&&_one(m,b.term.yes,k)
+
+pkg compare(m const *Mir,b Block,index uint,op byte) ?(uint,uint):
+ if !(op in EQ,NE): return none
+ _compare(m,b,index,op,false)
 
 // The five operations after the parameters must read exactly the
 // current element of one shared byte argument and compare to a literal.
-pkg compare(m const *Mir,b Block,index uint,op byte) ?(uint,uint):
- k=b.first+b.params
- if b.end!=k+5: return none
+_compare(m const *Mir,b Block,index uint,op byte,high bool) ?(uint,uint):
+ first=b.first+b.params
+ if b.end!=first+5: return none
+ early=m.code[first].op==LIT
+ k=first+(early as uint)
+ key=if early: first else: k+3
  d=m.code[k]
  addr=m.code[k+1]
  if d.op!=VIEW_ARG||addr.op!=PLACE_INDEX: return none
@@ -37,17 +45,18 @@ pkg compare(m const *Mir,b Block,index uint,op byte) ?(uint,uint):
  p=m.places[addr.x]
  if !src.read_only||src.element!=U8||p.base!=k||p.item!=index: return none
  load=m.code[k+2]
- lit=m.code[k+3]
- cmp=m.code[k+4]
+ lit=m.code[key]
+ cmp=m.code[b.end-1]
  if load.op!=LOAD||load.x!=k+1||lit.op!=LIT||lit.ty!=U8: return none
- if cmp.op!=op||!((cmp.x==k+2&&cmp.y==k+3)||(cmp.x==k+3&&cmp.y==k+2)): return none
+ reverse=cmp.x==key&&cmp.y==k+2
+ if !reverse&&(cmp.x!=k+2||cmp.y!=key): return none
+ if high:
+  // The byte is unsigned. Only these two cutoffs test its high bit.
+  strict=cmp.op==(if reverse: GT else: LT)
+  inclusive=cmp.op==(if reverse: GE else: LE)
+  if !((strict&&lit.x==128)||(inclusive&&lit.x==127)): return none
+ elif cmp.op!=op: return none
  (src.root,lit.x)
-
-_read(m const *Mir,b Block,view,join uint) ?uint:
- if b.params!=1||b.term.kind!=JUMP||b.term.yes.target!=join: return none
- root,key=compare(m,b,b.first,NE) else: return none
- if root!=view||!_pair(m,b.term.yes,b.end-1,b.first): return none
- key
 
 _step(m const *Mir,b Block,header uint) bool:
  if b.params!=1||b.end-b.first!=3||b.term.kind!=JUMP||b.term.yes.target!=header: return false
@@ -59,6 +68,15 @@ _step(m const *Mir,b Block,header uint) bool:
 /// Check the promoted short-circuit loop before selecting a wider scan.
 /// No other expression, call, write or trap may run on a skipped byte.
 plan(m const *Mir,table const *Signatures,fid uint) ?Scan uses alloc:
+ _plan(m,table,fid,false)
+
+/// Stop at the first byte with its high bit set. An empty mask lets
+/// a wider scan skip the whole group. Resume at the first set bit.
+ascii(m const *Mir,table const *Signatures,fid uint) ?Prefix uses alloc:
+ p=_plan(m,table,fid,true) else: return none
+ Prefix{view=p.view start=p.start}
+
+_plan(m const *Mir,table const *Signatures,fid uint,high bool) ?Scan uses alloc:
  if m.blocks.len!=6||m.code.len!=17||m.slots.len!=0||m.calls.len!=0||m.fallible||m.result!=U64: return none
  if verify.check_body(m,table,fid)!=none: return none
  params=table.entries[fid].params
@@ -74,12 +92,21 @@ plan(m const *Mir,table const *Signatures,fid uint) ?Scan uses alloc:
  header=m.blocks[h]
  if !_guard(m,header,view): return none
  t=header.term
- key=_read(m,m.blocks[t.yes.target],view,t.no.target) else: return none
  join=m.blocks[t.no.target]
  i=join.first
  branch=join.term
- if join.params!=2||join.end!=i+2||branch.kind!=BRANCH||branch.value!=i: return none
- if !_one(m,branch.yes,i+1)||!_one(m,branch.no,i+1)||!_step(m,m.blocks[branch.yes.target],h): return none
+ if join.params!=2||join.end!=i+2||branch.kind!=BRANCH: return none
+ // Promotion can put the cursor before the flag. Follow the branch
+ // operand on both incoming edges and pass the other value on exit.
+ if branch.value!=i&&branch.value!=i+1: return none
+ flag=branch.value-i
+ index=i+1-flag
+ if !_pair(m,t.no,flag,t.value,header.first): return none
+ read=m.blocks[t.yes.target]
+ if read.params!=1||read.term.kind!=JUMP||read.term.yes.target!=t.no.target: return none
+ root,key=_compare(m,read,read.first,NE,high) else: return none
+ if root!=view||!_pair(m,read.term.yes,flag,read.end-1,read.first): return none
+ if !_one(m,branch.yes,index)||!_one(m,branch.no,index)||!_step(m,m.blocks[branch.yes.target],h): return none
  ret=m.blocks[branch.no.target]
  if ret.params!=1||ret.end!=ret.first+1||ret.term.kind!=RET||ret.term.value!=ret.first: return none
  Scan{=view start=1-view needle=key}

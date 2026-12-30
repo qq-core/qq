@@ -1,11 +1,11 @@
 import ir.*
 import types: U8,U64,BOOL
-import signatures: VIEW_SHARED,BY_VALUE
+import signatures: Signatures,VIEW_SHARED,BY_VALUE
 import verify
 import mir2_byte_scan
 import mir2_bounds_test: observe
 
-_search(root,key,change uint) Mir uses alloc:
+_search(root,key,change uint,early,reverse,cursor_first bool,op byte=NE) Mir uses alloc:
  m=Mir{result=U64}
  entry=m.start([U64])
  go=m.edge(1,[0])
@@ -17,23 +17,29 @@ _search(root,key,change uint) Mir uses alloc:
  len=m.add(Inst{op=VIEW_LEN ty=U64 x=view})
  cmp=m.add(Inst{op=if change==1: LE else: LT ty=BOOL x=first y=len})
  yes=m.edge(2,[if change==2: len else: first])
- no=m.edge(3,[cmp,if change==3: len else: first])
+ pos=if change==3: len else: first
+ no=if cursor_first: m.edge(3,[pos,cmp]) else: m.edge(3,[cmp,pos])
  m.finish(head,Term{kind=BRANCH value=cmp =yes =no})
  body=m.start([U64])
  i=m.blocks[body].first
+ lit=Inst{op=LIT ty=U8 x=key}
+ byte_=if early: m.add(lit) else: 0
  src=m.view(VIEW_ARG,d)
  place=Place{=root ty=U8 base=src item=i formal=true read_only=true}
  p=m.place(PLACE_INDEX,place,SourceLoc{line=4 col=3})
  value=m.add(Inst{op=LOAD ty=U8 x=p})
- byte_=m.add(Inst{op=LIT ty=U8 x=key})
- more=m.add(Inst{op=if change==4: EQ else: NE ty=BOOL x=value y=byte_})
- done=m.edge(3,[more,i])
+ if !early: byte_=m.add(lit)
+ x=if reverse: byte_ else: value
+ y=if reverse: value else: byte_
+ more=m.add(Inst{op=if change==4: EQ else: op ty=BOOL =x y=if change==9: x else: y})
+ done=if cursor_first: m.edge(3,[i,more]) else: m.edge(3,[more,i])
  m.finish(body,Term{kind=JUMP yes=done})
- join=m.start([BOOL,U64])
+ join=if cursor_first: m.start([U64,BOOL]) else: m.start([BOOL,U64])
  j=m.blocks[join].first
- again=m.edge(4,[j+1])
- stop=m.edge(5,[j+1])
- m.finish(join,Term{kind=BRANCH value=j yes=if change==5: stop else: again no=if change==5: again else: stop})
+ index=if cursor_first: j else: j+1
+ again=m.edge(4,[index])
+ stop=m.edge(5,[index])
+ m.finish(join,Term{kind=BRANCH value=if cursor_first: j+1 else: j yes=if change==5: stop else: again no=if change==5: again else: stop})
  step=m.start([U64])
  k=m.blocks[step].first
  one=m.add(Inst{op=LIT ty=U64 x=if change==6: 2 else: 1})
@@ -44,18 +50,26 @@ _search(root,key,change uint) Mir uses alloc:
  m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
  m
 
+_define(s *Signatures,root uint) uses alloc panic:
+ params=[U64 as uint,U64]
+ modes=[BY_VALUE,BY_VALUE]
+ modes[root]=VIEW_SHARED
+ params[root]=U8
+ assert(s.define_borrows(0,params[..],modes[..],U64))
+
 test "a search must keep the first hit, exact step and unchanged out-of-range start":
+ for early in [false,true]:
+  for reverse in [false,true]:
+   for cursor_first in [false,true]: _check(early,reverse,cursor_first)
+
+_check(early,reverse,cursor_first bool) uses alloc panic:
  data=[0 as byte,9,47,255,9,10,47,0,9]
  for root in 0..2:
   use s=signatures.new(1)
-  params=[U64 as uint,U64]
-  modes=[BY_VALUE,BY_VALUE]
-  modes[root]=VIEW_SHARED
-  params[root]=U8
-  assert(s.define_borrows(0,params[..],modes[..],U64))
-  for change in 0..9:
+  _define(&s,root)
+  for change in 0..10:
    for key in [0,9,47,254,255]:
-    use m=_search(root,key,change)
+    use m=_search(root,key,change,early,reverse,cursor_first)
     assert(verify.check_body(&m,&s,0)==none)
     p=mir2_byte_scan.plan(&m,&s,0) else:
      assert(change!=0)
@@ -67,3 +81,36 @@ test "a search must keep the first hit, exact step and unchanged out-of-range st
       while i<n&&data[i]!=key: i++
       result=observe(&m,start,data[..n],n)
       assert(result.trap==0&&result.value==i)
+
+test "ASCII prefix stops at the first high bit in either operand order":
+ for early in [true,false]:
+  for reverse in [true,false]:
+   for cursor_first in [false,true]:
+    for root in 0..2: _ascii(early,reverse,cursor_first,root)
+
+_ascii(early,reverse,cursor_first bool,root uint) uses alloc panic:
+ use s=signatures.new(1)
+ _define(&s,root)
+ for op in [LT,GT,LE,GE,EQ,NE]:
+  for key in [0,126,127,128,129,255]:
+   use m=_search(root,key,0,early,reverse,cursor_first,op)
+   assert(verify.check_body(&m,&s,0)==none)
+   strict=if reverse: GT else: LT
+   inclusive=if reverse: GE else: LE
+   expected=(key==128&&op==strict)||(key==127&&op==inclusive)
+   p=mir2_byte_scan.ascii(&m,&s,0) else:
+    assert(!expected)
+    continue
+   assert(expected&&p.view==root&&p.start==1-root)
+   assert(mir2_byte_scan.plan(&m,&s,0)==none)
+   data=[0 as byte,127,128,255,0,1,126,129,127]
+   for n in 0..=data.len:
+    for start in [0,1,2,3,4,7,8,9,10,~0]:
+     i=start
+     while i<n&&data[i]<128: i++
+     result=observe(&m,start,data[..n],n)
+     assert(result.trap==0&&result.value==i)
+ for change in 1..10:
+  use m=_search(root,128,change,early,reverse,cursor_first,if reverse: GT else: LT)
+  assert(verify.check_body(&m,&s,0)==none)
+  assert(mir2_byte_scan.ascii(&m,&s,0)==none)
