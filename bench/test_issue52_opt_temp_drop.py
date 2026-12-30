@@ -113,9 +113,122 @@ main() uses alloc state:
   assert((check_call() ?? 0) == 3)
   i += 1
 """,
+    "uses_state_scalar_counter": """import std/json
+import std/str
+
+mut calls = 0
+
+read(data str) str.Buf!bad uses alloc state:
+ calls += 1
+ json.obj_get_str(data, "user_id") else bad
+
+as_id(s str) uint!bad: str.parse_u64_strict(s) !badint: fail bad
+
+main()!bad uses alloc state:
+ total = 0
+ for _..16:
+  total += as_id(read("{\\"user_id\\":\\"42\\"}")?)?
+ assert(total == 672)
+ assert(calls == 16)
+""",
+    "fnptr_closure_and_recursive_buf": """import std/str
+
+make_hi() str.Buf uses alloc: str.buf_from("hello")
+
+wrap(b str.Buf) str.Buf uses alloc:
+ out = str.buf_from(b)
+ out.push_byte(33)
+ b.close()
+ out
+
+echo_view(s str) str: s
+append(b *str.Buf, s str) uses alloc: b.push(echo_view(s))
+build_loop(n uint) str.Buf uses alloc:
+ b = str.buf_new()
+ for _..n: append(&b, "A")
+ b
+
+build_rec(n int) ?str.Buf uses alloc:
+ if n <= 0:
+  return str.buf_from("base")
+ prev = build_rec(n - 1)?
+ out = str.buf_from(prev)
+ out.push_byte(43)
+ prev.close()
+ out
+
+measure(s str) uint: s.len
+
+check_rec(n int) ?uint uses alloc:
+ measure(build_rec(n)?)
+
+main() uses alloc:
+ tag = "hello"
+ mk_plain = || { b = str.buf_from("hello"); b }
+ mk_cap = || { str.buf_from(tag) }
+ f fn() str.Buf = make_hi
+ total = 0
+ for _..8:
+  total += measure(mk_plain())
+  total += measure(mk_cap())
+  total += measure(f())
+  total += measure(wrap(str.buf_from("ok")))
+  total += check_rec(2) ?? 0
+  total += measure(build_loop(4))
+ assert(total == 224)
+""",
+    "enum_view_and_coalesce_temps": """import std/json
+import std/str
+
+enum ViewE:
+ S(str)
+ N
+
+take_v(v ViewE) uint:
+ match v:
+  ViewE.S(s): s.len
+  ViewE.N: 0
+
+check_e(d str) ?uint uses alloc:
+ take_v(ViewE.S(json.obj_get_str(d, "a")?))
+
+make_buf(tag str) str.Buf uses alloc:
+ str.buf_from(tag)
+
+opt_buf(flag bool) ?str.Buf uses alloc:
+ if !flag: return none
+ make_buf("some")
+
+opt_str(flag bool, s str) ?str:
+ if flag: return s
+ none
+
+measure(s str) uint: s.len
+
+main() uses alloc:
+ total = 0
+ for i..8:
+  total += check_e("{\\"a\\":\\"abc\\"}") ?? 0
+  total += measure(opt_buf(true) ?? make_buf("none"))
+  total += measure(opt_buf(false) ?? make_buf("none"))
+  total += measure(opt_str(true, "lit") ?? make_buf("fallback"))
+  total += measure(opt_str(false, "lit") ?? make_buf("fallback"))
+  total += measure(opt_str(false, "aa") ?? (opt_str(false, "bb") ?? make_buf("fallback")))
+  total += measure(opt_str(false, "aa") ?? (opt_buf(true) ?? make_buf("empty")))
+  total += measure(opt_str(false, "aa") ?? (opt_buf(false) ?? make_buf("empty")))
+  total += measure(opt_str(true, "aa") ?? (opt_buf(true) ?? make_buf("empty")))
+  total += measure(opt_str(false, "lit") ?? f"v={i}")
+ assert(total == 352)
+""",
 }
 
 NEGATIVE_SOUNDNESS_CASE = """import std/str
+
+enum BoxB:
+ B(str.Buf)
+
+struct Wrap:
+ cb fn() str.Buf
 
 mut cached = str.Buf{}
 
@@ -135,17 +248,111 @@ maybe_ptr(p const *str.Buf, alias bool) str.Buf uses alloc:
   if b = peek_ptr(p): return b
  str.buf_from("fresh")
 
+alias_pair() (str.Buf, int) uses state:
+ trust { (str.Buf{ptr=cached.ptr len=cached.len cap=cached.cap}, 1) }
+
+wrap_tuple() str.Buf uses alloc state:
+ dummy = str.buf_new()
+ dummy.close()
+ b, _ = alias_pair()
+ b
+
+alias_enum() BoxB uses state:
+ trust { BoxB.B(str.Buf{ptr=cached.ptr len=cached.len cap=cached.cap}) }
+
+wrap_enum() str.Buf uses alloc state:
+ dummy = str.buf_new()
+ dummy.close()
+ match alias_enum():
+  BoxB.B(b): b
+
+fill_alias(out *str.Buf) uses state:
+ trust { *out = str.Buf{ptr=cached.ptr len=cached.len cap=cached.cap} }
+
+wrap_outparam() str.Buf uses alloc state:
+ out = str.buf_new()
+ fill_alias(&out)
+ out
+
+fill_from(src const *str.Buf, out *str.Buf):
+ trust { *out = str.Buf{ptr=src.ptr len=src.len cap=src.cap} }
+
+wrap_outparam_ptr(src const *str.Buf) str.Buf uses alloc:
+ out = str.buf_new()
+ fill_from(src, &out)
+ out
+
+get_alias() str.Buf uses state:
+ trust { str.Buf{ptr=cached.ptr len=cached.len cap=cached.cap} }
+
+wrap_cb(w Wrap) str.Buf uses alloc state:
+ dummy = str.buf_new()
+ dummy.close()
+ f = w.cb
+ f()
+
+id_buf(b str.Buf) str.Buf: b
+
 measure(s str) uint: s.len
 
 main() uses alloc state:
  cached.push("world")
  assert(measure(maybe_cached(true)) == 5)
+ assert(measure(wrap_tuple()) == 5)
+ assert(measure(wrap_enum()) == 5)
+ assert(measure(wrap_outparam()) == 5)
+ w = Wrap{cb = get_alias}
+ assert(measure(wrap_cb(w)) == 5)
+ assert(measure(id_buf(get_alias())) == 5)
  assert(cached.as_str() == "world")
  cached.close()
  owner = str.buf_from("hello")
  assert(measure(maybe_ptr(&owner, true)) == 5)
+ assert(measure(wrap_outparam_ptr(&owner)) == 5)
  assert(owner.as_str() == "hello")
 """
+
+ESCAPE_REJECT_CASES = {
+    "enum_view_escape": """import std/json
+
+enum ViewE:
+ S(str)
+ N
+
+check_esc(d str) ?uint uses alloc:
+ v = ViewE.S(json.obj_get_str(d, "a")?)
+ match v:
+  ViewE.S(s): s.len
+  ViewE.N: 0
+
+main() uses alloc:
+ _ = check_esc("{\\"a\\":\\"abc\\"}")
+""",
+    "coalesce_view_escape": """import std/str
+
+make_buf() str.Buf uses alloc:
+ str.buf_from("fallback")
+
+opt_str(flag bool) ?str:
+ if flag: return "lit"
+ none
+
+main() uses alloc:
+ s = opt_str(false) ?? make_buf()
+ assert(s.len == 8)
+""",
+    "id_str_temp_view_escape": """import std/str
+
+make_buf() str.Buf uses alloc:
+ str.buf_from("hello")
+
+id_str(s str) str: s
+
+main() uses alloc:
+ s = id_str(make_buf())
+ assert(s.len == 5)
+""",
+}
 
 
 def require(cond: bool, msg: str) -> None:
@@ -224,6 +431,17 @@ def verify_interp(compiler: Path, std_dir: Path, src: Path, tag: str) -> None:
     run_cmd([str(compiler), "run", "-t", "interp", str(src)], env, f"{tag} interp run")
 
 
+def verify_escape_rejected(compiler: Path, std_dir: Path, src: Path, tag: str) -> None:
+    env = dict(os.environ, QQ_STD=str(std_dir), QQ_NO_CACHE="1")
+    for mode in ((), ("--safety-cfg-cutover",)):
+        proc = subprocess.run(
+            [str(compiler), "check", *mode, str(src)],
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+        out = proc.stdout + proc.stderr
+        require(proc.returncode != 0 and "E122" in out, f"{tag} {mode} expected E122, got rc={proc.returncode}\n{out}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
@@ -265,8 +483,15 @@ def main() -> None:
             if is_linux_x64 and label == "selfhost":
                 verify_direct_x64(compiler, std_dir, neg_src, work, tag)
 
+        for case_name, source in ESCAPE_REJECT_CASES.items():
+            esc_src = work / f"{case_name}.qq"
+            esc_src.write_text(source, encoding="utf-8")
+            for label, compiler in compilers:
+                verify_escape_rejected(compiler, std_dir, esc_src, f"{case_name}_{label}")
+
     print(
-        f"PASS issue52 opt temp drop ({len(POSITIVE_CASES)} positive + 1 negative soundness cases, "
+        f"PASS issue52 opt temp drop ({len(POSITIVE_CASES)} positive + 1 negative soundness + "
+        f"{len(ESCAPE_REJECT_CASES)} escape reject cases, "
         f"asan={run_asan}, lsan={is_linux}, x86_64_linux={is_linux_x64})"
     )
 

@@ -190,7 +190,7 @@ _index_targets(fc *FnCtx, value,ty uint, retire bool=false, root bool=true) bool
  if kind==K_FNPTR || (root && kind==K_CLOSURE) || (root && kind==K_STRUCT && sm.fn_targets.len!=0 && sm.ctx.exprs[value].kind==EK_IDENT):
   e=sm.einfo[value]
   if !retire && e.ty==ty:
-   if (kind==K_FNPTR && e.rk==RK_FNVAL && sm.ctx.exprs[value].kind!=EK_LAMBDA) || (kind==K_CLOSURE && e.rk==RK_CLOSURE):
+   if (kind==K_FNPTR&&e.rk==RK_FNVAL)||(kind==K_CLOSURE&&e.rk==RK_CLOSURE):
     sm.fn_targets.set(value,e.r1)
     return true
    if _can_follow(fc) && (e.rk==RK_LOCAL || (e.rk==RK_FIELD && kind!=K_CLOSURE)):

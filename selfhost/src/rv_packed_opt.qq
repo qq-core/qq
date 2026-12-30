@@ -268,13 +268,34 @@ _emit_coalesce_value(g *RGen,eid,dst uint) uses alloc mem:
 
 pkg emit_coalesce(g *RGen,ex Expr,ty,dst uint) uses alloc mem:
  if !g.sm.is_opt(g.sm.einfo[ex.a].ty) {_emit_coalesce_value(g,ex.a,dst);return}
- isz=g.sm.ty_size(ty);sc=is_scalar(g.sm,ty);d=if sc: 0 elif dst!=0: dst else: alloc_tmp_ty(g,ty)
- _emit_coalesce_value(g,ex.a,0);g.a.load_sz(T0,A0,isz as int,1,false);j_no=g.a.b_fwd(BR_EQ,T0,ZERO)
+ isz=g.sm.ty_size(ty);sc=is_scalar(g.sm,ty)
+ if !drop_plan.expr_has_pending(g.sm,ex.b):
+  d=if sc: 0 elif dst!=0: dst else: alloc_tmp_ty(g,ty)
+  _emit_coalesce_value(g,ex.a,0);g.a.load_sz(T0,A0,isz as int,1,false);j_no=g.a.b_fwd(BR_EQ,T0,ZERO)
+  if sc: ld_opt_addr(g,A0,ty,opt_value_off(g,ex.a))
+  else {fp_addr(g,T0,d);emit_copy(g,T0,A0,isz,if g.a.rv64: rv_inline_copy.place_offsets(g,ex.a,d) else: NO)}
+  j_end=g.a.j_fwd();g.a.patch_j_here(j_no)
+  od=if sc: 0 else: d
+  if g.a.rv64: rv64_expr.emit_coerce(g,ex.b,ty,od) else: rv32_expr.emit_coerce(g,ex.b,ty,od)
+  g.a.patch_j_here(j_end)
+  if !sc: fp_addr(g,A0,d)
+  return
+ fl=alloc_tmp(g,1,1);pin_tmp(g);st_fp_sc(g,ZERO,fl,T_BOOL)
+ d=if sc: 0 elif dst!=0: dst else: alloc_tmp_ty(g,ty)
+ _emit_coalesce_value(g,ex.a,0);g.a.load_sz(T0,A0,isz as int,1,false);j_some=g.a.b_fwd(BR_NE,T0,ZERO)
+ cb=g.clean.len;od=if sc: 0 else: d
+ if g.a.rv64: rv64_expr.emit_coerce(g,ex.b,ty,od) else: rv32_expr.emit_coerce(g,ex.b,ty,od)
+ used=false
+ for ci in cb..g.clean.len:
+  if g.clean[ci].is_use&&g.clean[ci].lid==NO&&g.clean[ci].flag_lid==0&&g.clean[ci].n==0:
+   g.clean[ci].n=fl+1;used=true
+ if used {g.a.li(T0,1);st_fp_sc(g,T0,fl,T_BOOL)}
+ j_end=g.a.j_fwd();g.a.patch_j_here(j_some)
+ for ci in cb..g.clean.len:
+  if g.clean[ci].is_use&&g.clean[ci].lid==NO&&g.clean[ci].flag_lid==0&&g.clean[ci].n!=0&&g.clean[ci].n!=fl+1:
+   st_fp_sc(g,ZERO,g.clean[ci].n - 1,T_BOOL)
  if sc: ld_opt_addr(g,A0,ty,opt_value_off(g,ex.a))
  else {fp_addr(g,T0,d);emit_copy(g,T0,A0,isz,if g.a.rv64: rv_inline_copy.place_offsets(g,ex.a,d) else: NO)}
- j_end=g.a.j_fwd();g.a.patch_j_here(j_no)
- od=if sc: 0 else: d
- if g.a.rv64: rv64_expr.emit_coerce(g,ex.b,ty,od) else: rv32_expr.emit_coerce(g,ex.b,ty,od)
  g.a.patch_j_here(j_end)
  if !sc: fp_addr(g,A0,d)
 

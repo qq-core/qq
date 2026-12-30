@@ -75,9 +75,9 @@ emit_cleanups(g *WGen, base uint, skip_lid uint = NO) uses alloc mem:
    if cl.lid != NO && cl.lid == skip_lid: continue
    if cl.cfid != NO:
     lo = if cl.lid == NO: cl.s else: g.loc_off[cl.lid]
-    if cl.flag_lid != 0 { begin_flag_if(g, cl.flag_lid - 1) } elif cl.is_stack { drop_temp.wasm_begin_stack_if(g, lo) }
+    if cl.flag_lid!=0 {begin_flag_if(g,cl.flag_lid - 1)} elif cl.n!=0 {begin_slot_flag_if(g,cl.n - 1)} elif cl.is_stack {drop_temp.wasm_begin_stack_if(g,lo)}
     call_close_slot(g, lo, cl.cfid, cl.is_ptr, cl.lid)
-    if cl.flag_lid != 0 || cl.is_stack: end_blk(g)
+    if cl.flag_lid!=0||cl.n!=0||cl.is_stack: end_blk(g)
   else:
    saved = g.clean.len; use tail = vec.with_cap<Cleanup>(saved - i)
    for k in i..saved: tail.push(g.clean[k])

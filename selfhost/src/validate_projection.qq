@@ -62,7 +62,7 @@ pkg deref(sm *Sema,vc *validate.Ctx,id uint,compound bool) uses alloc mem io:
  if !drop_fresh.getter_allows_cleanup(facts,ce.r1)||!validate_const.returns_receiver(&vc.facts.constants,ce.r1): return
  if drop_projection.par_owner(sm,recv,ce.r1)||drop_fresh.fresh_base(sm,facts,recv,false): _proven(sm,vc,recv)
 
-pkg argument(sm *Sema,vc *validate.Ctx,id uint,call uint=NO,ai uint=0) uses alloc mem:
+pkg argument(sm *Sema,vc *validate.Ctx,id uint,call uint=NO,ai uint=0) uses alloc mem io:
  if id==NO: return
  facts=&vc.facts.projection
  source,owner=view_coerce.view_parts(sm,id)
@@ -74,7 +74,7 @@ pkg argument(sm *Sema,vc *validate.Ctx,id uint,call uint=NO,ai uint=0) uses allo
   if ci.rk in RK_FN,RK_METHOD:
    if !validate_const.slot_readonly(&vc.facts.constants,ci.r1,pi+1): return
    if ci.r1<vc.facts.raw_args.len&&vc.facts.raw_args[ci.r1]!=0: return
-  elif ci.rk!=RK_BUILTIN||!view_coerce.is_str_builtin_arg(ci.r1,pi): return
+  elif ci.rk!=RK_ENUM_VAL&&(ci.rk!=RK_BUILTIN||!view_coerce.is_str_builtin_arg(ci.r1,pi)): return
   target=view_coerce.view_param_type(sm,source,callee,pi)
  if sm.einfo[id].ty==T_STR:
   recv=drop_compare.getter_receiver(sm,facts,id)
@@ -82,3 +82,4 @@ pkg argument(sm *Sema,vc *validate.Ctx,id uint,call uint=NO,ai uint=0) uses allo
  if view_coerce.owner_view(sm,source,target)&&drop_fresh.owns_expr(sm,facts,owner):
   storage=sm.vec_buf_elem(sm.einfo[owner].ty)!=NO
   if drop_fresh.fresh_base(sm,facts,owner,storage)||drop_fresh.fresh_buf_method(sm,facts,owner): _proven(sm,vc,owner)
+  else: drop_projection_tail.warn(sm,vc,owner)

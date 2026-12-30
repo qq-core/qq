@@ -454,6 +454,8 @@ begin_flag_if(g *WGen,fl uint) uses alloc:
  else:
   lget(&g.b,g.fp_loc);mem_op(&g.b,I32_LD8_U,0,g.loc_off[fl])
  begin_if(g,VOID)
+begin_slot_flag_if(g *WGen,off uint) uses alloc:
+ lget(&g.b,g.fp_loc);mem_op(&g.b,I32_LD8_U,0,off);begin_if(g,VOID)
 emit_acts(g *WGen,s,n uint) uses alloc:
  for i..n {ac=g.sm.drops.flag_acts[s+i];set_drop_flag(g,ac.flag_lid,ac.val as uint)}
 emit_expr_acts(g *WGen,eid uint) uses alloc {s,n=drop_plan.expr_acts(g.sm,eid);emit_acts(g,s,n)}

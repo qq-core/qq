@@ -62,3 +62,19 @@ pkg contains_ptr(sm *Sema,ty uint,seen *Vec<uint>,sdk bool) bool uses alloc:
    vi=sm.evars[ei.v_s+i]
    for j..vi.f_n: if contains_ptr(sm,sm.vfields[vi.f_s+j].ty,seen,sdk): return true
  false
+
+pkg contains_callable(sm *Sema,ty uint,seen *Vec<uint>) bool uses alloc:
+ if ty==NO||ty==T_ERR||safety_util.has_u(seen,ty): return false
+ seen.push(ty)
+ t=sm.tys[ty];k=t.kind
+ if k in K_FNPTR,K_CLOSURE,K_IFACE: return true
+ if k in K_OPT,K_ARRAY,K_PTR,K_SLICE: return contains_callable(sm,t.a,seen)
+ if k==K_STRUCT:
+  si=sm.structs[t.a]
+  for i..si.f_n: if contains_callable(sm,sm.sfields[si.f_s+i].ty,seen): return true
+ elif k==K_ENUM:
+  ei=sm.enums[t.a]
+  for i..ei.v_n:
+   vi=sm.evars[ei.v_s+i]
+   for j..vi.f_n: if contains_callable(sm,sm.vfields[vi.f_s+j].ty,seen): return true
+ false

@@ -42,6 +42,30 @@ main() uses state:
  tuple()
 """
 
+VIEW_COERCE = """import std/str
+enum ViewE: S(str)
+mut g = str.Buf{}
+alias_buf() str.Buf uses state: trust { str.Buf{ptr=g.ptr len=g.len cap=g.cap} }
+fresh_buf() str.Buf uses alloc: str.buf_from("ok")
+measure(s str) uint: s.len
+take_v(v ViewE) uint: match v { ViewE.S(s): s.len }
+main() uses alloc state:
+ _ = measure(alias_buf())
+ s = f"x={alias_buf()}"
+ s.close()
+ _ = take_v(ViewE.S(alias_buf()))
+ _ = measure(fresh_buf())
+ t = f"y={fresh_buf()}"
+ t.close()
+ _ = take_v(ViewE.S(fresh_buf()))
+struct Wrap: field str.Buf
+make_env(__env Wrap,b bool) str.Buf uses alloc:
+ if b: return __env.field
+ str.buf_from("ok")
+probe(w Wrap,b bool) uint uses alloc:
+ measure(make_env(w,b))
+"""
+
 
 def require(condition, detail):
     if not condition:
@@ -85,6 +109,24 @@ def verify_reassignments(tool, folder):
             require(warnings == ([("E131", 8, 4, projection)] if flags else []), (tool, mode, result))
 
 
+def verify_view_coercions(tool, folder):
+    projection = "projecting from a temporary owner may leak, bind it for automatic cleanup"
+    expected = [
+        ("E131", 9, 14, projection),
+        ("E131", 10, 11, projection),
+        ("E131", 12, 21, projection),
+        # An ordinary parameter named __env still carries the caller's storage.
+        ("E131", 22, 10, projection),
+    ]
+    for mode in ((), ("--safety-cfg-cutover",)):
+        quiet = check(tool, folder, "view_coerce.qq", *mode, "--json", expect_success=True)
+        require(json.loads(quiet.stdout).get("warnings", []) == [], (tool, mode, quiet))
+        result = check(tool, folder, "view_coerce.qq", *mode, "--warn-leaks", "--json", expect_success=True)
+        report = json.loads(result.stdout)
+        warnings = [(w["code"], w["line"], w["col"], w["msg"]) for w in report.get("warnings", [])]
+        require(report["ok"] and warnings == expected, (tool, mode, warnings, result))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -94,9 +136,11 @@ def main():
         folder = Path(td)
         (folder / "warn.qq").write_text(SOURCE, encoding="utf-8")
         (folder / "managed.qq").write_text(MANAGED, encoding="utf-8")
+        (folder / "view_coerce.qq").write_text(VIEW_COERCE, encoding="utf-8")
         for compiler in (args.qq, args.qqc):
             verify(compiler.resolve(), folder)
             verify_reassignments(compiler.resolve(), folder)
+            verify_view_coercions(compiler.resolve(), folder)
     print("PASS projection warnings and rejected managed assignments in both stages")
 
 

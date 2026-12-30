@@ -1,5 +1,4 @@
 /// AArch64 statement, block, control-flow, cleanup (defer/use), and match emission.
-
 import a64_expr.*;import a64_gen.*;import a64_opt15;import ast.*
 emit_fn_body_off(g *AGen,fid,skip uint) uses alloc mem:
  if g.is_linux&&g.a.bt.active&&!g.release: a64_cfi.parameters(g,fid)
@@ -111,6 +110,7 @@ emit_cleanups(g *AGen,base uint,skip_lid uint=NO) uses alloc mem:
     j_sk=NO;sk_odd=false
     lo=if cl.lid==NO: cl.s else: g.loc_off[cl.lid]
     if cl.flag_lid!=0 {ld_fp_scalar(g,17,g.loc_off[cl.flag_lid - 1],tys.T_BOOL);j_sk=g.a.reserve()}
+    elif cl.n!=0 {ld_fp_scalar(g,17,cl.n - 1,tys.T_BOOL);j_sk=g.a.reserve()}
     elif cl.is_stack {ld64_fp(g,17,lo);j_sk=g.a.reserve();sk_odd=true}
     if cl.is_ptr: ld64_fp(g,0,lo) else: fp_addr(g,0,lo)
     ci=g.a.reserve();g.a.add_fix(a64_asm.FX_FN,ci,cl.cfid,0,false)

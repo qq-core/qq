@@ -187,11 +187,12 @@ plan_deref(sc *SCtx,id uint,sid uint=NO) uses alloc mem:
  note_temp(sc,recv,sc.in_trust,false,scope=site+1,store=sid!=NO)
 
 // Interpolation borrows the buffer until push_buf has copied it.
-plan_part(sc *SCtx,pe uint) uses alloc mem:
+plan_part(sc *SCtx,pe uint) uses alloc mem io:
  sm=sc.sm;ex=sm.ctx.exprs[pe]
  base=if ex.kind==EK_ADDROF: ex.a else: pe
  if !sc.sum.is_owning_expr(sm,base)||(sm.ctx.exprs[base].kind==EK_FSTR&&sm.einfo[base].r3!=0): return
  if fresh_base(sc,base,safety_field.scalar_storage(sm,sm.einfo[base].ty)): note_temp(sc,base,sc.in_trust,false,true)
+ else: safety_view.warn_projection(sc,base)
 
 plan_projection(sc *SCtx,id,base uint,dest byte) uint uses alloc mem io:
  sm=sc.sm

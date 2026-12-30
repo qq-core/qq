@@ -313,9 +313,10 @@ pkg eval_enum_call(vm *Vm, eid uint, ex const *Expr, ei, ci const *ExprInfo, dst
   if i >= v.f_n: break
   vf = &sm.vfields[v.f_s + vm.sm.arg_slot(ei.ord_s, ei.ord_n, i)]; eval_into(vm, sm.ctx.cargs[ex.d + i].val, vf.ty, ts + vf.off)
   if vm.flow != FL_NONE: break
- if vm.clean.len != cb: interp.finish_args(vm, cb)
- if vm.flow != FL_NONE { vm.sp = msp; return 0 }
- mem_copy(vm, d, ts, en.size); vm.sp = msp; apply_expr_acts(vm, eid); vm.slot_result(d)
+ if vm.flow!=FL_NONE {if vm.clean.len!=cb: interp.finish_args(vm,cb);vm.sp=msp;return 0}
+ if vm.clean.len!=cb: _=interp.compact_guards(vm,cb)
+ mem_copy(vm,d,ts,en.size);if vm.clean.len==cb {vm.sp=msp}
+ apply_expr_acts(vm,eid);vm.slot_result(d)
 
 pkg eval_indirect_call(vm *Vm, eid uint, ex const *Expr, ei, ci const *ExprInfo, dst, cb uint, tail bool = false) uint uses alloc mem io sync net:
  sm = vm.sm; is_cl = ci.ty != NO && sm.tys[ci.ty].kind == K_CLOSURE

@@ -82,6 +82,16 @@ impl Checker<'_> {
                 });
             }
             Expr::Coalesce { lhs, rhs } => {
+                let cty = self.expr_ty[view.0 as usize];
+                for side in [*lhs, *rhs] {
+                    let st = self.expr_ty[side.0 as usize];
+                    if st != NO_TY && self.is_owner_view(self.types.unwrap_opts(st), cty)
+                        && self.temporary_owner(arena, side, sum).is_some()
+                    {
+                        self.emit_e122(sc, arena.get_expr(id).1, msg.into());
+                        return;
+                    }
+                }
                 self.check_projection_view(arena, *lhs, sum, sc, msg);
                 self.check_projection_view(arena, *rhs, sum, sc, msg);
             }
@@ -288,12 +298,15 @@ impl Checker<'_> {
         (sum.must_close_slot(f, pi + 1) && self.fresh_close_value(arena, place, sum)).then_some(arg)
     }
 
-    pub(super) fn plan_fstr_part(&mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries, x: ExprId) {
+    pub(super) fn plan_fstr_part(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries, x: ExprId) {
         let base = match arena.get_expr(x).0 { Expr::AddrOf(b) => *b, _ => x };
         if sum.is_owning_expr(&self.types, &self.expr_ty, base)
-            && !matches!(self.expr_res.get(&base), Some(ExprRes::FStr { mode, .. }) if *mode != FStrMode::Owned)
-            && self.fresh_base(arena, base, self.scalar_storage(base), sum) {
-            self.drop_temp(arena, sc, base, sc.in_trust, Temp::Pending);
+            && !matches!(self.expr_res.get(&base), Some(ExprRes::FStr { mode, .. }) if *mode != FStrMode::Owned) {
+            if self.fresh_base(arena, base, self.scalar_storage(base), sum) {
+                self.drop_temp(arena, sc, base, sc.in_trust, Temp::Pending);
+            } else if self.warn_leaks {
+                self.warn_projection(arena, sc, sum, base);
+            }
         }
     }
 

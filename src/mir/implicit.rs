@@ -38,6 +38,7 @@ impl Lowerer<'_> {
         if self.deref_receiver(id) { return; }
         self.discard_guards(base);
         let c = self.c;
+        if matches!(c.expr_res.get(&id), Some(ExprRes::EnumConstruct(..))) { return; }
         // Preserve a borrowed buffer through a getter, including a sliced field.
         if c.types.is_slice_like(c.ty_of(id)) && let Some(&ExprRes::MethodCall { mut recv, .. }) = c.expr_res.get(&id) {
             loop {

@@ -402,7 +402,7 @@ pkg solve_with_inputs(sm *Sema,cfg const *Scfg,sum const *ScfgSum,
  inputs.seed(cfg,&entries[cfg.entry])
  use returned=scfg_capture.Returned{rows=vec.new<Vec<ScfgBinding>>()}
  in_q=vec.zeros<byte>(nb);wl=postorder(cfg)
- use live=scfg_liveness.edges(sm,cfg,&idx.op_starts,&idx.op_ids,&wl)
+ use live=scfg_liveness.edges(sm,cfg,&idx.op_starts,&idx.op_ids,&wl,base)
  in_q[cfg.entry]=1;pending=1
  max_iters=if nb<8: 256 else: nb*32
  if max_iters>8192: max_iters=8192

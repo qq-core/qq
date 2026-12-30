@@ -85,6 +85,7 @@ emit_cleanups(g *CGen, base uint, skip_lid uint = ast.NO) uses alloc mem:
    if cl.lid != ast.NO && cl.lid == skip_lid: continue
    if cl.cfid != NO:
     if cl.flag_lid != 0 { w(g, "if("); w_lv(g, cl.flag_lid - 1); wb(g, ')') }
+    elif cl.n!=0 {w(g,"if(");w_tm(g,cl.n - 1);wb(g,')')}
     elif cl.is_stack { w(g, "if(!((uintptr_t)"); w_tm(g, cl.s); w(g, ".qqm_ptr&1U))") }
     w(g, "qqf_"); wu(g, cl.cfid); wb(g, '(')
     if !cl.is_ptr: wb(g, '&')

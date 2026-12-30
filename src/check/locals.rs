@@ -111,9 +111,8 @@ impl Checker<'_> {
         vt
     }
 
-    fn named_fn_value(&self, arena: &Arena, id: ExprId) -> bool {
+    fn named_fn_value(&self, id: ExprId) -> bool {
         matches!(self.expr_res.get(&id), Some(ExprRes::FnVal(_)))
-            && !matches!(arena.get_expr(id).0, Expr::Lambda { .. })
     }
 
     fn record_fn_values(&mut self, arena: &Arena, ctx: &FnCtx, id: ExprId) -> bool {
@@ -124,7 +123,7 @@ impl Checker<'_> {
             return found;
         }
         self.is_ty(id, |t| matches!(t, Ty::FnPtr { .. }))
-            && (self.named_fn_value(arena, id) || self.link_fn_source(arena, ctx, id))
+            && (self.named_fn_value(id) || self.link_fn_source(arena, ctx, id))
     }
 
     // The effect origin can include inferred parameters and partial branch joins.
@@ -185,7 +184,7 @@ impl Checker<'_> {
         if !ctx.report || ctx.in_trust || ctx.in_defer || ctx.declares_mem { return false; }
         let Some((init, leaf)) = self.fn_source(arena, ctx, id) else { return false };
         if self.expr_ty[id.0 as usize] != self.expr_ty[leaf.0 as usize]
-            || !(self.named_fn_value(arena, leaf) || self.fn_values.links.contains_key(&leaf)
+            || !(self.named_fn_value(leaf) || self.fn_values.links.contains_key(&leaf)
                 || matches!(self.expr_res.get(&leaf), Some(ExprRes::Closure { .. }))
                 || matches!(arena.get_expr(leaf).0, Expr::StructLit { .. }))
         { return false; }

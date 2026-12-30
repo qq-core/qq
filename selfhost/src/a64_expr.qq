@@ -422,37 +422,78 @@ _emit_catch(g *AGen, ex Expr, ei ExprInfo, dst uint):
 
 _emit_coalesce(g *AGen, ex Expr, ty, dst uint):
  lt = g.sm.einfo[ex.a].ty
- if !g.sm.is_opt(lt) { emit_val(g, ex.a, dst); return }; if a64_opt15.try_coalesce_idx_byte(g, ex, lt, ty): return
- if a64_inl.try_inline_ropt(g, ex.a) || a64_call.emit_reg_opt_call(g, ex.a):
-  inn = g.sm.unwrap_opt(lt)
-  if ty == inn && a64_peep.is_pure_simple_opt(g.sm, ex.b, ty):
+ if !g.sm.is_opt(lt) {emit_val(g,ex.a,dst);return}
+ has_pend=drop_plan.expr_has_pending(g.sm,ex.b)
+ isz=g.sm.ty_size(ty);sc=is_scalar(g.sm,ty)
+ if !has_pend:
+  if a64_opt15.try_coalesce_idx_byte(g,ex,lt,ty): return
+  if a64_inl.try_inline_ropt(g,ex.a)||a64_call.emit_reg_opt_call(g,ex.a):
+   inn=g.sm.unwrap_opt(lt)
+   if ty==inn&&a64_peep.is_pure_simple_opt(g.sm,ex.b,ty):
+    if a64_reg.small_imm(g.sm,ex.b)==0 {g.a.cmp_imm(1,0);g.a.csel(0,0,31,a64_asm.CC_NE);return}
+    qr=a64_reg.pinned_read(g,ex.b)
+    if qr==0 {_=a64_reg.try_emit_simple(g,ex.b,14);qr=14}
+    g.a.cmp_imm(1,0);g.a.csel(0,0,qr,a64_asm.CC_NE);return
+   j_ok=g.a.reserve();emit_coerce(g,ex.b,ty,0)
+   j_end=if inn!=ty: g.a.reserve() else: NO
+   g.a.patch_cbnz_here(j_ok,1)
+   if inn!=ty {emit_cast_scalar(g,inn,ty);g.a.patch_b_here(j_end)}
+   return
+  if sc&&(isz==1||isz==2||isz==4||isz==8)&&a64_peep.is_pure_simple_opt(g.sm,ex.b,ty):
+   emit_val(g,ex.a,0);g.a.ldr_uoff(1,0,1,isz);ld_scalar(g,0,0,ty)
    if a64_reg.small_imm(g.sm, ex.b) == 0 { g.a.cmp_imm(1, 0); g.a.csel(0, 0, 31, a64_asm.CC_NE); return }
-   qr = a64_reg.pinned_read(g, ex.b)
-   if qr == 0 { _= a64_reg.try_emit_simple(g, ex.b, 14); qr = 14 }
-   g.a.cmp_imm(1, 0); g.a.csel(0, 0, qr, a64_asm.CC_NE); return
-  j_ok = g.a.reserve(); emit_coerce(g, ex.b, ty, 0)
-  j_end = if inn != ty: g.a.reserve() else: NO
-  g.a.patch_cbnz_here(j_ok, 1)
-  if inn != ty { emit_cast_scalar(g, inn, ty); g.a.patch_b_here(j_end) }
+   _=a64_reg.try_emit_simple(g,ex.b,14)
+   g.a.cmp_imm(1,0)
+   g.a.csel(0,0,14,a64_asm.CC_NE)
+   return
+  if !sc&&dst==0:
+   d=alloc_tmp_ty(g,lt)
+   emit_val(g,ex.a,d)
+   ld_fp_scalar(g,1,d+isz,T_U8)
+   j_ok=g.a.reserve()
+   emit_coerce(g,ex.b,ty,d)
+   g.a.patch_cbnz_here(j_ok,1)
+   fp_addr(g,0,d)
+   return
+  d=if !sc&&dst!=0: dst else: alloc_tmp_ty(g,ty)
+  emit_val(g,ex.a,0)
+  os=alloc_tmp(g,8);st64_fp(g,0,os)
+  g.a.add_sub_const(14,0,isz,16,false);g.a.ldr_uoff(1,14,1,0)
+  j_no=g.a.reserve()
+  ld64_fp(g,15,os)
+  if sc {ld_scalar(g,0,15,ty);fp_addr(g,14,d);st_scalar(g,0,14,ty)}
+  else {fp_addr(g,14,d);emit_copy(g,14,15,isz)}
+  j_end=g.a.reserve()
+  g.a.patch_cbz_here(j_no,1)
+  emit_coerce(g,ex.b,ty,if sc: 0 else: d)
+  if sc {fp_addr(g,14,d);st_scalar(g,0,14,ty)}
+  g.a.patch_b_here(j_end)
+  if sc {fp_addr(g,14,d);ld_scalar(g,0,14,ty)}
+  elif dst==0 {fp_addr(g,0,d)}
   return
- isz = g.sm.ty_size(ty); sc = is_scalar(g.sm, ty)
- if sc && (isz == 1 || isz == 2 || isz == 4 || isz == 8) && a64_peep.is_pure_simple_opt(g.sm, ex.b, ty):
-  emit_val(g, ex.a, 0); g.a.ldr_uoff(1, 0, 1, isz); ld_scalar(g, 0, 0, ty)
-  if a64_reg.small_imm(g.sm, ex.b) == 0 { g.a.cmp_imm(1, 0); g.a.csel(0, 0, 31, a64_asm.CC_NE); return }
-  _= a64_reg.try_emit_simple(g, ex.b, 14); g.a.cmp_imm(1, 0); g.a.csel(0, 0, 14, a64_asm.CC_NE); return
- if !sc && dst == 0 { d = alloc_tmp_ty(g, lt); emit_val(g, ex.a, d); ld_fp_scalar(g, 1, d + isz, T_U8); j_ok = g.a.reserve(); emit_coerce(g, ex.b, ty, d); g.a.patch_cbnz_here(j_ok, 1); fp_addr(g, 0, d); return }
+ fl=alloc_tmp(g,8);pin_tmp(g)
+ g.a.movz(14,0,0);st_fp_scalar(g,14,fl,T_BOOL)
  d = if !sc && dst != 0: dst else: alloc_tmp_ty(g, ty)
  emit_val(g, ex.a, 0)
  os = alloc_tmp(g, 8); st64_fp(g, 0, os)
  g.a.add_sub_const(14, 0, isz, 16, false); g.a.ldr_uoff(1, 14, 1, 0)
- j_no = g.a.reserve()
+ j_some=g.a.reserve()
+ cb=g.clean.len
+ emit_coerce(g,ex.b,ty,if sc: 0 else: d)
+ if sc {fp_addr(g,14,d);st_scalar(g,0,14,ty)}
+ used=false
+ for ci in cb..g.clean.len:
+  if g.clean[ci].is_use&&g.clean[ci].lid==NO&&g.clean[ci].flag_lid==0&&g.clean[ci].n==0:
+   g.clean[ci].n=fl+1;used=true
+ if used {g.a.movz(14,1,0);st_fp_scalar(g,14,fl,T_BOOL)}
+ j_end=g.a.reserve()
+ g.a.patch_cbnz_here(j_some,1)
+ for ci in cb..g.clean.len:
+  if g.clean[ci].is_use&&g.clean[ci].lid==NO&&g.clean[ci].flag_lid==0&&g.clean[ci].n!=0&&g.clean[ci].n!=fl+1:
+   g.a.movz(14,0,0);st_fp_scalar(g,14,g.clean[ci].n - 1,T_BOOL)
  ld64_fp(g, 15, os)
  if sc { ld_scalar(g, 0, 15, ty); fp_addr(g, 14, d); st_scalar(g, 0, 14, ty) }
  else { fp_addr(g, 14, d); emit_copy(g, 14, 15, isz) }
- j_end = g.a.reserve()
- g.a.patch_cbz_here(j_no, 1)
- emit_coerce(g, ex.b, ty, if sc: 0 else: d)
- if sc { fp_addr(g, 14, d); st_scalar(g, 0, 14, ty) }
  g.a.patch_b_here(j_end)
  if sc { fp_addr(g, 14, d); ld_scalar(g, 0, 14, ty) }
  elif dst == 0 { fp_addr(g, 0, d) }

@@ -5,7 +5,7 @@ impl Checker<'_> {
     // A slice borrows the successful producer, including any try. The slice
     // itself needs no implicit coercion and still evaluates its own bounds.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::check) fn plan_call_view(&mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries,
+    pub(in crate::check) fn plan_call_view(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries,
                                  call: ExprId, callee: ExprId, ai: usize, pi: usize, arg: ExprId) -> (TyId, ExprId) {
         if let Expr::AddrOf(place) = *arena.get_expr(arg).0 {
             self.plan_arg_address(arena, sc, sum, call, pi, place);
@@ -26,13 +26,34 @@ impl Checker<'_> {
         mask
     }
 
+    fn collect_coalesce_view_owners(&self, arena: &Arena, id: ExprId, writable: bool, sum: &SafetySummaries, out: &mut Vec<ExprId>) {
+        let Expr::Coalesce { lhs, rhs } = *arena.get_expr(id).0 else { return };
+        let cty = self.expr_ty[id.0 as usize];
+        if cty == NO_TY { return; }
+        for side in [lhs, rhs] {
+            let (s, o) = self.view_parts(arena, side);
+            // A nested owner is coerced at this join. Descend only for a view.
+            if self.fresh_owner_view(arena, (s, o), cty, writable, sum) {
+                out.push(o);
+            } else if matches!(arena.get_expr(s).0, Expr::Coalesce { .. }) {
+                self.collect_coalesce_view_owners(arena, s, writable, sum, out);
+            }
+        }
+    }
+
     /// Keep the temporary owner of an implicit view or explicit slice until dispatch.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::check) fn plan_owner_view(
-        &mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries,
+        &mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries,
         call: ExprId, ai: usize, (source, arg): (ExprId, ExprId), pt: TyId, writable: bool,
     ) {
-        if sc.auto.caller.is_none() || !self.fresh_owner_view(arena, (source, arg), pt, writable, sum) { return; }
+        if sc.auto.caller.is_none() { return; }
+        let mut owners = Vec::new();
+        if self.fresh_owner_view(arena, (source, arg), pt, writable, sum) {
+            owners.push(arg);
+        } else if matches!(arena.get_expr(source).0, Expr::Coalesce { .. }) {
+            self.collect_coalesce_view_owners(arena, source, writable, sum, &mut owners);
+        }
         match self.expr_res.get(&call) {
             Some(&ExprRes::Fn(f) | &ExprRes::MethodCall { func: f, .. }) => {
                 let slot = 1 + self.call_arg_order.get(&call).and_then(|ord| ord.get(ai)).copied().unwrap_or(ai);
@@ -46,6 +67,7 @@ impl Checker<'_> {
                     .map_or((u64::MAX, &[u64::MAX; 64][..]), |e| (e.global, e.stores.as_slice()));
                 if self.indirect_may_keep_view(call, slot, 64, gm, stores) { return; }
             }
+            Some(ExprRes::EnumConstruct(..)) => {}
             Some(ExprRes::Builtin(b)) if Self::is_str_builtin_arg(*b, ai) => {}
             None if matches!(arena.get_expr(call).0, Expr::Binary { op: BinOp::Eq | BinOp::Ne, .. } | Expr::InList { .. }) => {}
             None if matches!(arena.get_expr(call).0, Expr::Call { callee, .. } if self.is_ty(*callee, |t| matches!(t, Ty::FnPtr { .. } | Ty::Closure { .. }))) => {
@@ -70,8 +92,16 @@ impl Checker<'_> {
             None if self.expr_ty[call.0 as usize] == self.types.void && matches!(arena.get_expr(call).0, Expr::FStr(_)) => {}
             _ => return,
         }
-        if let Expr::Binary { lhs, .. } = *arena.get_expr(call).0 {
-            self.drop_scoped_temp(arena, sc, arg, implicit::Temp::Pending, (ai == 1).then_some(lhs));
-        } else { self.drop_temp(arena, sc, arg, sc.in_trust, implicit::Temp::Pending); }
+        if owners.is_empty() {
+            if !writable && self.warn_leaks && self.owner_view(source, pt) {
+                self.warn_projection(arena, sc, sum, arg);
+            }
+            return;
+        }
+        for owner in owners {
+            if let Expr::Binary { lhs, .. } = *arena.get_expr(call).0 {
+                self.drop_scoped_temp(arena, sc, owner, implicit::Temp::Pending, (ai == 1).then_some(lhs));
+            } else { self.drop_temp(arena, sc, owner, sc.in_trust, implicit::Temp::Pending); }
+        }
     }
 }

@@ -158,6 +158,7 @@ impl Checker<'_> {
             if ctx.report && ctx.module != imod && name.starts_with('_') { self.privacy_error(imod, name, call.span); }
             ctx.used_effects = ctx.used_effects.union(ieff);
             if ctx.report {
+                if let Some(f) = ctx.fn_id { self.fn_has_ind_call.insert(f); }
                 let res = ExprRes::IfaceCall { recv: base, iface: iid, method: midx };
                 self.expr_res.insert(call.callee, res.clone());
                 self.expr_res.insert(call.id, res);
@@ -385,7 +386,10 @@ impl Checker<'_> {
 
     fn check_value_call(&mut self, ctx: &mut FnCtx, callee_ty: TyId, call: &CallSite<'_>, field_read: bool) -> TyId {
         if let Some(ret) = self.owned_call(ctx, callee_ty, call) { return ret; }
-        if matches!(self.types.get(callee_ty), Ty::FnPtr { .. } | Ty::Closure { .. }) { self.note_fn_call(call.arena, ctx, call.callee); }
+        if matches!(self.types.get(callee_ty), Ty::FnPtr { .. } | Ty::Closure { .. }) {
+            if ctx.report && let Some(f) = ctx.fn_id { self.fn_has_ind_call.insert(f); }
+            self.note_fn_call(call.arena, ctx, call.callee);
+        }
         let (n, ret, ceff) = match self.types.get(callee_ty) {
             Ty::FnPtr { params, ret, .. } => (params.len(), *ret, Effects::EMPTY),
             Ty::Closure { params, ret, .. } => {

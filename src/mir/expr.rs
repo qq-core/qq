@@ -1,6 +1,6 @@
 use crate::ast::{BinOp, CatchArm, Expr, ExprId, UnOp};
 use crate::check::ExprRes;
-use crate::mir::lower::{Lowerer, TailDest, Val, VarLoc};
+use crate::mir::lower::{Cleanup, Lowerer, TailDest, Val, VarLoc};
 use crate::mir::payload::{CallError, ErrorFlow};
 use crate::mir::{Inst, Local, MBinOp, MUnOp, Term};
 use crate::types::{Layout, StructId, Ty, TyId, hash_err_tag};
@@ -238,18 +238,31 @@ impl Lowerer<'_> {
                 let (truthy, bval, bty) = self.lower_cond_with_bind(*lhs);
                 if self.terminated { return None; }
                 let (result, _) = self.alloc_expr_dest(ty, discard);
-                let (none_bb, join_bb) = (self.new_block(), self.new_block());
-                if let Some(rv) = result {
-                    let some_bb = self.new_block();
-                    self.branch(truthy, some_bb, none_bb);
-                    self.switch_to(some_bb);
-                    self.write_var(rv, bval, bty);
-                    self.jump(join_bb);
-                } else { self.branch(truthy, join_bb, none_bb); }
+                let (some_bb, none_bb, join_bb) = (self.new_block(), self.new_block(), self.new_block());
+                let flag = self.const_u64(0);
+                self.branch(truthy, some_bb, none_bb);
+                let cb = self.cleanups.len();
                 self.switch_to(none_bb);
                 if let Some(rv) = result {
                     if let Some(v) = self.lower_expr_ok(*rhs) { self.write_var(rv, v, c.ty_of(*rhs)); }
                 } else { self.lower_expr_discard(*rhs); }
+                let mut inner_flags = Vec::new();
+                let mut used_flag = false;
+                for cl in &mut self.cleanups[cb..] {
+                    if let Cleanup::Close { flag: cf, .. } = cl {
+                        if let Some(inner) = *cf {
+                            inner_flags.push(inner);
+                        } else {
+                            *cf = Some(flag);
+                            used_flag = true;
+                        }
+                    }
+                }
+                if used_flag && !self.terminated { self.emit(Inst::Const(flag, 1)); }
+                self.jump(join_bb);
+                self.switch_to(some_bb);
+                for inner in inner_flags { self.emit(Inst::Const(inner, 0)); }
+                if let Some(rv) = result { self.write_var(rv, bval, bty); }
                 self.jump(join_bb);
                 self.switch_to(join_bb);
                 result.map_or(Val::Void, |r| self.read_var(r))

@@ -70,7 +70,7 @@ impl Checker<'_> {
         matches!(self.drops.implicit.temps.get(&owner), Some((_, super::implicit::Temp::Pending))).then_some(owner)
     }
 
-    pub(super) fn plan_cmp_views(&mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries, id: ExprId, lhs: ExprId, rhs: ExprId) {
+    pub(super) fn plan_cmp_views(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries, id: ExprId, lhs: ExprId, rhs: ExprId) {
         if sc.auto.caller.is_none() { return; }
         if !self.expr_res.contains_key(&id) {
             for right in [false, true] {
@@ -87,7 +87,7 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn plan_in_list_view(&mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries, id: ExprId, val: ExprId, items: &[ExprId]) {
+    pub(super) fn plan_in_list_view(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries, id: ExprId, val: ExprId, items: &[ExprId]) {
         if !self.is_byte_cmp_ty(self.expr_ty[val.0 as usize]) { return; }
         for (ai, arg) in std::iter::once(val).chain(items.iter().copied()).enumerate() {
             let _ = self.plan_arg_view(arena, sc, sum, id, ai, arg);

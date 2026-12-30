@@ -2,13 +2,17 @@
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_proj.*
 import scfg_liveness;import scfg_table_value;import safety_util;import std/vec
 
+_SC_MULTI=NO - 1
+
 // Lowering numbers generated values consecutively above the AST expression IDs.
-_mark_temp(cfg const *Scfg,blocks *Vec<uint>,base,pid,block uint):
+_mark_temp(cfg const *Scfg,blocks *Vec<uint>,base,pid,block uint,pin bool=false):
  if pid>=cfg.places.len: return
  p=cfg.places[pid]
  if p.root_kind!=SC_ROOT_TEMP||p.root<base||p.root-base>=blocks.len: return
  i=p.root-base
- blocks[i]=if blocks[i]!=0&&blocks[i]!=block: NO else: block
+ if pin||block==NO||blocks[i]==NO: blocks[i]=NO
+ elif blocks[i]!=0&&blocks[i]!=block: blocks[i]=_SC_MULTI
+ else: blocks[i]=block
 
 pkg local_temps(sm *Sema,cfg const *Scfg,base uint) Vec<uint> uses alloc:
  blocks=vec.zeros<uint>(cfg.places.len)
@@ -36,7 +40,12 @@ pkg local_temps(sm *Sema,cfg const *Scfg,base uint) Vec<uint> uses alloc:
    ex=sm.ctx.exprs[op.origin_expr]
    if ex.kind==EK_ADDROF:
     scratch.clear()
-    _mark_temp(cfg,&blocks,base,indexed_source(sm,cfg,i,ex.a,&scratch),block)
+    src=indexed_source(sm,cfg,i,ex.a,&scratch)
+    if src<cfg.places.len:
+     p=cfg.places[src]
+     if p.root_kind==SC_ROOT_TEMP&&p.root>=base&&p.root-base<blocks.len:
+      j=p.root-base
+      blocks[j]=if blocks[j]!=0&&blocks[j]!=block: NO else: block
   if op.kind==SC_CALL&&op.subkind==5: _mark_temp(cfg,&blocks,base,op.aux,block)
   if op.kind in SC_CALL,SC_UNINIT&&op.aux<cfg.values.len:
    for j..op.target:
@@ -56,26 +65,54 @@ pkg local_temps(sm *Sema,cfg const *Scfg,base uint) Vec<uint> uses alloc:
      if pid>=cfg.places.len: continue
      p=cfg.places[pid]
      if p.root_kind!=SC_ROOT_TEMP||p.root<base||p.root-base>=blocks.len: continue
-     if blocks[p.root-base]!=NO: blocks[p.root-base]=block
+     if blocks[p.root-base]!=NO&&blocks[p.root-base]!=_SC_MULTI: blocks[p.root-base]=block
  blocks
 
-_local_temp(blocks const *Vec<uint>,base,block,key uint) bool:
+_dead_temp(blocks const *Vec<uint>,live const *scfg_liveness.Live,base,block,key uint,named bool) bool:
+ if key_root_kind(key)!=SC_ROOT_TEMP: return false
  r=key & 0x00ffffff
- key_root_kind(key)==SC_ROOT_TEMP&&r>=base&&r-base<blocks.len&&blocks[r-base]==block+1
+ if r<base||r-base>=blocks.len: return false
+ st=blocks[r-base]
+ st==block+1||(named&&st==_SC_MULTI&&live.dead_temp(block,key,base))
+
+_prune_temp_events(ev *Vec<ScfgEvent>,keep *Vec<uint>,blocks const *Vec<uint>,live const *scfg_liveness.Live,base,block uint,named bool):
+ n=0
+ for i..ev.len:
+  e=ev[i]
+  if _dead_temp(blocks,live,base,block,e.place,named)&&!safety_util.has_u(keep,key_root_only(e.place)): continue
+  if i!=n: ev[n]=e
+  n++
+ ev.truncate(n)
 
 // Keep references to storage and all dependencies that another block can use.
 pkg release_temps(cfg const *Scfg,st *ScfgState,blocks const *Vec<uint>,base,block uint,live const *scfg_liveness.Live) uses alloc:
  use keep=vec.new<uint>()
  named=!cfg.blocks[block].in_expression
+ while true:
+  before=st.deps.len;keep.clear()
+  for i..st.deps.len:
+   d=st.deps[i]
+   if _dead_temp(blocks,live,base,block,d.target,named)||(named&&live.dead(block,d.target)): keep.push(key_root_only(d.target))
+   if d.storage_place!=0: keep.push(root_key(cfg,d.storage_place-1))
+  n=0
+  for i..st.deps.len:
+   d=st.deps[i]
+   dead=_dead_temp(blocks,live,base,block,d.place,named)||(named&&live.dead(block,d.place))
+   if dead&&!safety_util.has_u(&keep,key_root_only(d.place))&&!st.is_addressed(key_root_only(d.place)): continue
+   if i!=n: st.deps[n]=d
+   n++
+  st.deps.truncate(n)
+  if n==before: break
+ keep.clear()
  for i..st.deps.len:
   d=st.deps[i]
-  if _local_temp(blocks,base,block,d.target)||(named&&live.dead(block,d.target)): keep.push(key_root_only(d.target))
-  if d.storage_place!=0: keep.push(root_key(cfg,d.storage_place-1))
- n=0
- for i..st.deps.len:
-  d=st.deps[i]
-  dead=_local_temp(blocks,base,block,d.place)||(named&&live.dead(block,d.place))
-  if dead&&!safety_util.has_u(&keep,key_root_only(d.place))&&!st.is_addressed(key_root_only(d.place)): continue
-  if i!=n: st.deps[n]=d
-  n++
- st.deps.truncate(n)
+  if _dead_temp(blocks,live,base,block,d.target,named): keep.push(key_root_only(d.target))
+  if d.storage_place!=0:
+   sk=root_key(cfg,d.storage_place-1)
+   if _dead_temp(blocks,live,base,block,sk,named): keep.push(sk)
+ for i..st.addressed.len:
+  ak=st.addressed[i]
+  if _dead_temp(blocks,live,base,block,ak,named): keep.push(ak)
+ _prune_temp_events(&st.closed,&keep,blocks,live,base,block,named)
+ _prune_temp_events(&st.inval_spans,&keep,blocks,live,base,block,named)
+ _prune_temp_events(&st.moved,&keep,blocks,live,base,block,named)

@@ -52,22 +52,28 @@ GlobSum.iface_ret_mask(sm const *Sema, iid, mi uint) uint:
  idx = sm.ifaces[iid].im_s + mi
  if idx < iface_ret.len: iface_ret[idx] else: 0
 // A thunk's hidden environment is separate from the explicit argument list.
-_closure_target(sm const *Sema, id uint) uint:
- if sm.einfo[id].rk==RK_CLOSURE: return sm.einfo[id].r1
- if sm.einfo[id].rk!=RK_LOCAL: return NO
+pkg closure_target(sm const *Sema,id uint) uint:
+ ty=sm.einfo[id].ty
+ if ty==NO||sm.tys[ty].kind!=K_CLOSURE: return NO
+ if sm.einfo[id].rk==RK_CLOSURE:
+  t=sm.einfo[id].r1
+  return if t<sm.fns.len: t else: NO
+ if sm.fn_sources.len==0||sm.einfo[id].rk!=RK_LOCAL: return NO
  init=sm.fn_sources.get(id) else return NO
  for _..sm.fn_targets.len:
   target=sm.fn_targets.get(init) else return NO
-  e=sm.einfo[init]
-  if e.ty!=sm.einfo[id].ty: return NO
-  if e.rk==RK_CLOSURE && e.r1==target: return target
-  if e.rk!=RK_LOCAL: return NO
-  init=target
+  e=&sm.einfo[init]
+  if e.ty!=ty: return NO
+  if e.rk==RK_LOCAL:
+   init=target
+   continue
+  if e.rk!=RK_CLOSURE||e.r1!=target||target>=sm.fns.len: return NO
+  return target
  NO
 
 GlobSum.fnptr_mut_mask(sm const *Sema, id,ty uint) uint:
  if sm.tys[ty].kind==K_CLOSURE:
-  f=_closure_target(sm,id)
+  f=closure_target(sm,id)
   if f!=NO: return fn_mut_mask(f)
  fnptr_mut.get(ty) ?? 0
 GlobSum.fnptr_ret_mask(ty uint) uint: fnptr_ret.get(ty) ?? 0

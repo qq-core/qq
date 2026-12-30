@@ -96,8 +96,8 @@ impl Checker<'_> {
     pub(in super::super) fn safety_coalesce(&mut self, arena: &Arena, id: ExprId, lhs: ExprId, rhs: ExprId, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State, dest: Dest) -> bool {
         let ety = self.expr_ty[id.0 as usize];
         let nd = dest.nested();
-        let ld = if self.is_borrowed_view(lhs, ety) { Dest::Read } else { nd };
-        let rd = if self.is_borrowed_view(rhs, ety) { Dest::Read } else { nd };
+        let ld = if self.is_borrowed_view(lhs, ety) { self.view_dest(lhs, ety, sum) } else { nd };
+        let rd = if self.is_borrowed_view(rhs, ety) { self.view_dest(rhs, ety, sum) } else { nd };
         let le = self.safety_expr(arena, lhs, sum, sc, st, ld);
         let le = self.stored_escape(arena, lhs, ety, le, sum, sc, st);
         let skipped = (rd.takes() || super::super::fstr::may_exit(arena, rhs)).then(|| st.clone());

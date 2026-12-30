@@ -447,6 +447,9 @@ simple_call(sm *Sema,id uint) bool:
   if !arg.is_def&&fstr.expr_may_exit(sm.ctx,arg.val): return false
  true
 
+pkg storage_append(name str) bool:
+ eff_blame_label.strip_mono(name) in "push","push_byte","push_u64"
+
 // Return a standard allocation directly or via a local with simple pushes.
 // An early return in any argument could otherwise bypass construction.
 fresh_storage(sm *Sema,fid,ty uint) bool:
@@ -471,6 +474,6 @@ fresh_storage(sm *Sema,fid,ty uint) bool:
   if ci.rk!=RK_METHOD||sm.ctx.exprs[callee].kind!=EK_FIELD: return false
   m=&sm.fns[ci.r1];obj=sm.einfo[sm.ctx.exprs[callee].a]
   if m.module!=sm.structs[sid].module||m.recv!=sid||m.ret!=T_VOID: return false
-  if !(m.name in "push","push_byte","push_u64")&&!str.starts_with(m.name,"push$"): return false
+  if !storage_append(m.name): return false
   if obj.rk!=RK_LOCAL||obj.r1!=sm.einfo[last.a].r1: return false
  true

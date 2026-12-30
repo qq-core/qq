@@ -107,7 +107,8 @@ emit_cleanups(g *XGen,base uint,skip_lid uint=NO) uses alloc mem:
    if cl.cfid!=NO:
     lo=if cl.lid==NO: cl.s else: g.loc_off[cl.lid]
     j_sk=if cl.flag_lid!=0: drop_temp.x64_skip_flag(g,
-     g.loc_off[cl.flag_lid - 1]) elif cl.is_stack: drop_temp.x64_skip_odd(g,lo) else: NO
+     g.loc_off[cl.flag_lid - 1]) elif cl.n!=0: drop_temp.x64_skip_flag(g,
+     cl.n - 1) elif cl.is_stack: drop_temp.x64_skip_odd(g,lo) else: NO
     x64_call.call_close_slot(g,lo,cl.cfid,cl.is_ptr)
     if j_sk!=NO: g.a.patch_here(j_sk)
   else:

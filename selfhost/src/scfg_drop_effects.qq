@@ -115,7 +115,7 @@ _cleanup(sm *Sema,cfg const *Scfg,events *Vec<_Event>,id,slot uint,time=0) uses 
   if step.kind==SC_MOVE:
    local=_local(cfg,step.src,sm.fns[cfg.fn_id].par_n)
    if local!=NO {events.push(_Event{kind=_STRANDED slot=local index=id});return}
- elif slot==NO&&!drop_live.produces_owner(sm,id)&&!(sm.ctx.exprs[id].kind in EK_IDENT,EK_IF,EK_MATCH): return
+ elif slot==NO&&!drop_live.produces_owner(sm,id)&&!(sm.ctx.exprs[id].kind in EK_IDENT,EK_IF,EK_MATCH,EK_COALESCE): return
  events.push(_Event{index=id slot=slot kind=_CLEANUP})
 
 // A pending operand only needs cleanup if a later operand can exit before dispatch.
@@ -125,7 +125,7 @@ _Operands.events(sm *Sema,cfg const *Scfg,j uint,o ScfgOp,sources const *Vec<uin
  if o.dst<drops.len&&drops[o.dst]!=0:
   origin=drops[o.dst]-1
   // Keep a joined owner alive through the consumer outside its arm.
-  joined=origin==id&&id<sm.ctx.exprs.len&&(sm.ctx.exprs[id].kind in EK_IF,EK_MATCH)
+  joined=origin==id&&id<sm.ctx.exprs.len&&(sm.ctx.exprs[id].kind in EK_IF,EK_MATCH,EK_COALESCE)
   producer=if !joined&&o.kind==SC_COPY&&o.place==NO&&o.src<sources.len: sources[o.src] elif origin!=NO: origin else: id
   _cleanup(sm,cfg,events,producer,NO)
  if o.kind==SC_MOVE&&o.dst<cfg.places.len:

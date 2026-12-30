@@ -131,14 +131,16 @@ impl Operands {
                 return;
             }
             if root.is_none() && source.is_none() && !matches!(arena.get_expr(ExprId(id)).0,
-                Expr::Call { .. } | Expr::ArrayLit(_) | Expr::StructLit { .. } | Expr::FStr(_) | Expr::Ident(_) | Expr::IfExpr { .. } | Expr::MatchExpr { .. })
+                Expr::Call { .. } | Expr::ArrayLit(_) | Expr::StructLit { .. } | Expr::FStr(_) | Expr::Ident(_)
+                | Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Coalesce { .. })
                 && !matches!(c.expr_res.get(&ExprId(id)), Some(ExprRes::EnumVal(..))) { return; }
             events.push(Event::Cleanup(ExprId(id), root));
         };
         if let Some(t) = self.completed.get_mut(o.dst as usize) { *t = index + 1; }
         if let Some(&Some(origin)) = self.drops.get(o.dst as usize) {
             // The selected value outlives the arm. Its consumer reads the joined slot.
-            let joined = origin != SC_NO && origin == o.origin_expr && matches!(arena.get_expr(ExprId(origin)).0, Expr::IfExpr { .. } | Expr::MatchExpr { .. });
+            let joined = origin != SC_NO && origin == o.origin_expr
+                && matches!(arena.get_expr(ExprId(origin)).0, Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Coalesce { .. });
             let id = if !joined && o.kind == SC_COPY && o.place == SC_NO && o.src != SC_NO { sources[o.src as usize] }
                 else if origin != SC_NO { origin } else { o.origin_expr };
             cleanup(id, None, None);

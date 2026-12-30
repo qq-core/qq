@@ -155,8 +155,38 @@ call_of(d *Drops, ty uint) uint:
 pkg pending_effect_callee(sm *Sema, pd PendDrop, cutover bool) uint:
  if raw = sm.drops.pend_map.get(pd.eid): return raw & 0x0fffffff
  // Projection can remove a runtime cleanup after its effect edge is recorded.
- if cutover && pd.ty != NO && (sm.ctx.exprs[pd.eid].kind in EK_IF, EK_MATCH): return call_of(&sm.drops, pd.ty)
+ if cutover&&pd.ty!=NO&&(sm.ctx.exprs[pd.eid].kind in EK_IF,EK_MATCH,EK_COALESCE): return call_of(&sm.drops,pd.ty)
  NO
+
+pkg expr_has_pending(sm *Sema,eid uint) bool:
+ if eid==NO: return false
+ if pending_cf(sm,eid)!=NO: return true
+ ctx=sm.ctx;ex=ctx.exprs[eid];k=ex.kind
+ if k <=EK_NONE||(k in EK_IDENT,EK_DOTIDENT,EK_GENERIC_REF,EK_LAMBDA): return false
+ if k in EK_UNARY,EK_CAST: return expr_has_pending(sm,ex.b)
+ if k in EK_FIELD,EK_ADDROF,EK_DEREF,EK_TRY: return expr_has_pending(sm,ex.a)
+ if k in EK_INDEX,EK_COALESCE: return expr_has_pending(sm,ex.a)||expr_has_pending(sm,ex.b)
+ if k==EK_BINARY: return expr_has_pending(sm,ex.b)||expr_has_pending(sm,ex.c)
+ if k==EK_SLICE: return expr_has_pending(sm,ex.a)||expr_has_pending(sm,ex.b)||expr_has_pending(sm,ex.c)
+ if k==EK_CALL:
+  if expr_has_pending(sm,ex.a): return true
+  for i..ex.ival: if expr_has_pending(sm,ctx.cargs[ex.d+i].val): return true
+  return false
+ if k==EK_STRUCT:
+  for i..ex.c: if expr_has_pending(sm,ctx.lfields[ex.b+i].val): return true
+  return false
+ if k in EK_ARRAY,EK_CHAINED:
+  for i..ex.b: if expr_has_pending(sm,ctx.ids[ex.a+i]): return true
+  return false
+ if k==EK_IN:
+  if expr_has_pending(sm,ex.a): return true
+  for i..ex.c: if expr_has_pending(sm,ctx.ids[ex.b+i]): return true
+  return false
+ if k==EK_FSTR:
+  if sm.einfo[eid].r2!=NO: return true
+  for i..ex.c: if expr_has_pending(sm,ctx.ids[ex.a+i]): return true
+  return false
+ true
 
 known_close_fn(sm *Sema, ty uint) uint uses alloc mem:
  if ty == NO || ty == T_ERR: return NO

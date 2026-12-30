@@ -1,12 +1,13 @@
 //! Prove that a temporary owns fresh inline or allocated storage.
 mod scalar;
+mod storage;
 
 use super::{collect::Checker, fx::NO_TY, safety_sum::SafetySummaries, *};
 
 pub(super) trait FreshOwnerFacts {
     fn is_owning_ty(&self, types: &TypeArena, ty: TyId) -> bool;
     fn is_move_ty(&self, types: &TypeArena, ty: TyId) -> bool;
-    fn return_flow(&self, fid: FnId) -> u64;
+    fn return_flow(&self, fid: FnId) -> Option<u64>;
 
     fn is_owning_expr(&self, types: &TypeArena, expr_ty: &[TyId], id: ExprId) -> bool {
         let ty = expr_ty[id.0 as usize];
@@ -23,8 +24,8 @@ impl FreshOwnerFacts for SafetySummaries {
         SafetySummaries::is_move_ty(self, types, ty)
     }
 
-    fn return_flow(&self, fid: FnId) -> u64 {
-        self.fn_ret_borrows[fid.0 as usize] | self.fn_ret_arena[fid.0 as usize]
+    fn return_flow(&self, fid: FnId) -> Option<u64> {
+        Some(self.fn_ret_borrows[fid.0 as usize] | self.fn_ret_arena[fid.0 as usize])
     }
 }
 
@@ -66,7 +67,9 @@ impl Checker<'_> {
 
     // A numeric handle can still own storage. Only accept a read-only formatter
     // on a copyable numeric record in its defining standard module.
-    pub(super) fn fresh_buf_method(&self, sum: &SafetySummaries, id: ExprId) -> bool {
+    pub(super) fn fresh_buf_method(
+        &self, sum: &impl super::drop_projection::compare::ComparisonFacts, id: ExprId,
+    ) -> bool {
         let Some(&ExprRes::MethodCall { func, recv }) = self.expr_res.get(&id) else { return false };
         let i = func.0 as usize;
         let f = &self.fns[i];
@@ -78,8 +81,7 @@ impl Checker<'_> {
         f.params.is_empty() && !f.fallible && !f.has_trust && !f.has_arena_trust
             && effects & Effects::ENFORCED.0 == Effects::ALLOC.0
             && f.module == self.types.structs[sid.0 as usize].module && self.buf_result(func, buf, Some(sid))
-            && self.numeric_element(ty, true) && !sum.is_move_ty(&self.types, ty) && !sum.has_ar[sid.0 as usize]
-            && Self::slot_readonly(sum, func, 0) && (sum.fn_arena_mut[i] | sum.fn_backing_mut[i]) & 1 == 0
+            && self.numeric_element(ty, true) && !sum.is_move_ty(&self.types, ty) && sum.formatter_readonly(func, sid)
     }
 
     // The caller takes the binding's cleanup along with the value. Only
@@ -93,23 +95,35 @@ impl Checker<'_> {
 
     // Building an aggregate consumes its owning locals. A pointer load
     // can copy a handle even when the borrow summary is empty.
-    fn fresh_constructor(&self, arena: &Arena, id: ExprId, sum: &impl FreshOwnerFacts, depth: u8) -> bool {
+    fn fresh_constructor(&self, arena: &Arena, id: ExprId, sum: &impl FreshOwnerFacts, depth: u8, callee: Option<(FnId, bool)>) -> bool {
         if depth >= 8 { return false; }
         let mut value = self.expr_ty[id.0 as usize];
-        if self.is_local_expr(id) && sum.is_owning_expr(&self.types, &self.expr_ty, id) { return true; }
+        if self.is_local_expr(id) && sum.is_owning_expr(&self.types, &self.expr_ty, id) {
+            return match callee {
+                Some((f, args_fresh)) if matches!(self.expr_res.get(&id), Some(ExprRes::Local(n))
+                    if self.fns[f.0 as usize].params.iter().any(|(p, t, _)| p == n && *t == value)) => args_fresh,
+                _ => true,
+            };
+        }
         while value != NO_TY && let Ty::Array { inner, .. } = *self.types.get(value) { value = inner; }
         match arena.get_expr(id).0 {
             Expr::ArrayLit(items) => self.is_ty(id, |t| matches!(t, Ty::Array { .. }))
-                && items.iter().all(|&v| self.fresh_constructor(arena, v, sum, depth + 1)),
+                && items.iter().all(|&v| self.fresh_constructor(arena, v, sum, depth + 1, callee)),
             Expr::StructLit { fields, .. } =>
-                fields.iter().all(|f| self.fresh_constructor(arena, f.value, sum, depth + 1)),
-            Expr::Call { .. } => self.free_call(id).is_some_and(|f| {
+                fields.iter().all(|f| self.fresh_constructor(arena, f.value, sum, depth + 1, callee)),
+            Expr::Call { args, .. } => self.free_call(id).is_some_and(|f| {
                 (value != NO_TY && self.is_owned_closure(value))
                     || self.constructor_call(arena, id) && (self.independent_scalar(value) || self.copy_record(sum, id)
                         || self.scalar_storage(id) && self.fresh_storage(arena, f)
-                        || self.getter_result(arena, f).is_some_and(|v| self.returns_owner(arena, f, v, sum)
-                            || (sum.is_owning_ty(&self.types, value)
-                                && self.fresh_constructor(arena, v, sum, depth + 1))))
+                        || self.getter_result(arena, f).is_some_and(|v| {
+                            let args_fresh = args.iter().all(|a| {
+                                !sum.is_owning_expr(&self.types, &self.expr_ty, a.value)
+                                    || self.fresh_constructor(arena, a.value, sum, depth + 1, callee)
+                            });
+                            (self.returns_owner(arena, f, v, sum) && args_fresh)
+                                || (sum.is_owning_ty(&self.types, value)
+                                    && self.fresh_constructor(arena, v, sum, depth + 1, Some((f, args_fresh))))
+                        }))
             }),
             Expr::None => true,
             Expr::Str(_) => self.expr_ty[id.0 as usize] == self.types.str_,
@@ -119,7 +133,7 @@ impl Checker<'_> {
             Expr::IfExpr { cond, then_body, elifs, else_body, .. } if self.expr_ty[id.0 as usize] == self.types.str_ => {
                 let arm = |body: &[StmtId]| {
                     let [stmt] = body else { return false; };
-                    matches!(arena.get_stmt(*stmt).0, Stmt::Expr(v) if self.fresh_constructor(arena, *v, sum, depth + 1))
+                    matches!(arena.get_stmt(*stmt).0, Stmt::Expr(v) if self.fresh_constructor(arena, *v, sum, depth + 1, callee))
                 };
                 let simple = |cond| !super::fstr::may_exit(arena, cond);
                 simple(*cond) && arm(then_body) && elifs.iter().all(|(_, c, body)| simple(*c) && arm(body)) && arm(else_body)
@@ -167,13 +181,10 @@ impl Checker<'_> {
             || !self.storage_constructor(sid, ctor) || !Self::simple_call(arena, init) {
             return false;
         }
-        let module = self.types.structs[sid.0 as usize].module;
         prefix.iter().skip(1).all(|&stmt| {
             let Stmt::Expr(call) = *arena.get_stmt(stmt).0 else { return false };
             let Some(&ExprRes::MethodCall { func, recv }) = self.expr_res.get(&call) else { return false };
-            let method = &self.fns[func.0 as usize];
-            method.module == module && method.recv == Some(sid) && method.ret == self.types.void
-                && matches!(method.name.split('$').next(), Some("push" | "push_byte" | "push_u64"))
+            self.storage_append(sid, func)
                 && matches!((self.expr_res.get(&recv), self.expr_res.get(&ret)),
                     (Some(ExprRes::Local(a)), Some(ExprRes::Local(b))) if a == b) && Self::simple_call(arena, call)
         })
@@ -199,49 +210,6 @@ impl Checker<'_> {
                 || !matches!(self.expr_res.get(&base), Some(ExprRes::Local(n)) if n == name) { return None; }
         }
         Some(init)
-    }
-
-    // A safe owning-value producer with no trust/mem/state/extern and no aliasing inputs
-    // whose same-type callees resolve to fresh constructors returns a fresh owner.
-    fn fresh_storage_fn(&self, f: FnId, sum: &impl FreshOwnerFacts, seen: &mut Vec<FnId>) -> bool {
-        let fi = f.0 as usize;
-        let sig = &self.fns[fi];
-        let ret_ty = self.unwrap_opt(sig.ret);
-        if ret_ty == NO_TY { return false; }
-        let Some((sid, false, _)) = self.vec_buf_elem(ret_ty) else { return false };
-        if self.buf_result(f, sid, None) || self.storage_constructor(sid, f) { return true; }
-        if seen.len() >= 16 || seen.contains(&f) { return false; }
-        let effects = sig.declared_effects.0 | sig.inferred_effects.0;
-        if sig.has_trust || sig.has_arena_trust || self.fn_calls_extern.contains(&f)
-            || effects & (Effects::MEM.0 | Effects::STATE.0) != 0
-        {
-            return false;
-        }
-        let ret_flow = sum.return_flow(f);
-        if (sig.recv.is_some() || sig.recv_enum.is_some()) && ret_flow & 1 != 0 { return false; }
-        for (pi, &(_, pt, _)) in sig.params.iter().enumerate() {
-            if pt == NO_TY || sum.is_owning_ty(&self.types, pt)
-                || matches!(self.types.get(pt), Ty::FnPtr { .. } | Ty::Closure { .. } | Ty::Iface(_))
-            {
-                return false;
-            }
-            if super::safety_util::contains_mut_ptr(&self.types, pt, &mut Vec::new())
-                && (pi >= 63 || ret_flow & (1u64 << (pi + 1)) != 0)
-            {
-                return false;
-            }
-        }
-        seen.push(f);
-        let mut found = false;
-        for &(ci, _, kind) in &self.eff_callees[fi] {
-            if matches!(kind, super::effects::EdgeKind::TypeDependent) { continue; }
-            if self.unwrap_opt(self.fns[ci].ret) == ret_ty {
-                if !self.fresh_storage_fn(FnId(ci as u32), sum, seen) { seen.pop(); return false; }
-                found = true;
-            }
-        }
-        seen.pop();
-        found
     }
 
     // A projected buffer needs the whole fresh record until its consumer finishes.
@@ -399,6 +367,10 @@ impl Checker<'_> {
                     if value != NO_TY && sum.is_owning_ty(&self.types, value) => {
                     return self.fresh_branch(arena, &Stmt::Expr(id), storage, length, sum, bound);
                 }
+                Expr::Coalesce { lhs, rhs } if value != NO_TY && sum.is_owning_ty(&self.types, value) => {
+                    return self.fresh_result(arena, *lhs, storage, length, sum, bound)
+                        && self.fresh_result(arena, *rhs, storage, length, sum, bound);
+                }
                 Expr::Catch { inner, arms, .. } if value != NO_TY && sum.is_owning_ty(&self.types, value) => {
                     for arm in arms {
                         let visible = |p: &str| if arm.bind.as_deref() == Some(p) { arm.is_payload } else { bound(p) };
@@ -407,7 +379,7 @@ impl Checker<'_> {
                     id = *inner;
                 }
                 Expr::StructLit { .. } | Expr::ArrayLit(_) =>
-                    return length || self.fresh_constructor(arena, id, sum, 0),
+                    return length || self.fresh_constructor(arena, id, sum, 0, None),
                 // A direct fallible forwarder preserves the successful producer.
                 Expr::Call { .. } => {
                     if forwards < 8 && let Some(f) = self.free_call(id) && self.fns[f.0 as usize].fallible
@@ -424,12 +396,28 @@ impl Checker<'_> {
             }
         }
         if self.fresh_std_owner(id) { return true; }
+        let fresh_owning_args = |call_id: ExprId| -> bool {
+            let Expr::Call { args, .. } = arena.get_expr(call_id).0 else { return true };
+            args.iter().all(|a| {
+                !sum.is_owning_expr(&self.types, &self.expr_ty, a.value)
+                    || self.is_local_expr(a.value)
+                    || self.fresh_result(arena, a.value, storage, length, sum, bound)
+            })
+        };
         if storage {
             let callee = match self.expr_res.get(&id) {
                 Some(&ExprRes::MethodCall { func, .. }) => Some(func),
-                _ => self.free_call(id),
+                _ => self.free_call(id).or_else(|| match arena.get_expr(id).0 {
+                    Expr::Call { callee, args, .. } =>
+                        self.known_fn(*callee, args.len()).or_else(|| self.closure_target(*callee)),
+                    _ => None,
+                }),
             };
-            if let Some(f) = callee && self.fresh_storage_fn(f, sum, &mut Vec::new()) { return true; }
+            if let Some(f) = callee && self.fresh_storage_fn(f, sum, &mut Vec::new()) == 2
+                && fresh_owning_args(id)
+            {
+                return true;
+            }
         }
         let Some(f) = self.free_call(id) else { return false };
         let (_, _, req, ens, body) = &self.fn_bodies[f.0 as usize];
@@ -446,6 +434,10 @@ impl Checker<'_> {
                 Self::failure_guard(arena, sid) || aggregate && self.scalar_setup(arena, sid)
             })).then_some(v)
         });
-        result.is_some_and(|v| self.fresh_constructor(arena, v, sum, 0) || self.returns_owner(arena, f, v, sum))
+        result.is_some_and(|v| {
+            let args_fresh = fresh_owning_args(id);
+            self.fresh_constructor(arena, v, sum, 0, Some((f, args_fresh)))
+                || (self.returns_owner(arena, f, v, sum) && args_fresh)
+        })
     }
 }

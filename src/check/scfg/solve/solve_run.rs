@@ -193,6 +193,8 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
 // Only release a value at its defining block exit when no other block uses it.
 // Alias checks can query a computed pointer by its root result key. A field
 // initializer carries the operand type on a different place.
+const SC_MULTI: u32 = SC_NO - 1;
+
 fn local_temps(c: &Checked, cfg: &Scfg, base: usize) -> Vec<u32> {
     let mut blocks = vec![0; cfg.places.len()];
     let temp = |pid: u32| {
@@ -202,9 +204,11 @@ fn local_temps(c: &Checked, cfg: &Scfg, base: usize) -> Vec<u32> {
     };
     let mut last_slice = 0;
     for (i, op) in cfg.ops.iter().enumerate() {
-        let mut mark = |pid: u32, keep: bool| {
+        let mut mark = |pid: u32, pin: u8| {
             let Some(b) = temp(pid).and_then(|j| blocks.get_mut(j)) else { return };
-            *b = if keep || (*b != 0 && *b != op.block + 1) { SC_NO } else { op.block + 1 };
+            *b = if pin == 2 || *b == SC_NO { SC_NO }
+                 else if *b != 0 && *b != op.block + 1 { if pin == 1 { SC_NO } else { SC_MULTI } }
+                 else { op.block + 1 };
         };
         let pointer = op.dst != SC_NO && c.expr_ty.get(&ExprId(op.origin_expr)).is_some_and(|&t| matches!(c.types.get(t), Ty::Ptr { .. }))
             && { let key = place_key(cfg, op.dst); key == root_only(key) };
@@ -212,22 +216,22 @@ fn local_temps(c: &Checked, cfg: &Scfg, base: usize) -> Vec<u32> {
             && matches!(c.program.arena.get_expr(ExprId(op.origin_expr)).0, Expr::Ident(_))
             && cfg.places.get(op.src as usize).is_some_and(|p| p.projection_len == 0
                 && matches!(p.root_kind, SC_ROOT_LOCAL | SC_ROOT_PARAM | SC_ROOT_GLOBAL));
-        mark(op.dst, pointer && !named);
-        mark(op.src, false);
-        mark(op.place, false);
+        mark(op.dst, if pointer && !named { 2 } else { 0 });
+        mark(op.src, 0);
+        mark(op.place, 0);
         // A joined cursor can read an address evaluated inside one expression arm.
         if op.kind == SC_CALL && op.subkind == 3 && op.src < op.dst && (op.dst as usize) < cfg.places.len()
             && op.dst - op.src > 1 && expr_ty(c, op.origin_expr).and_then(|ty| c.vec_buf_elem(ty)).is_some() {
-            for pid in op.src + 1..op.dst { mark(pid, true); }
+            for pid in op.src + 1..op.dst { mark(pid, 2); }
         }
         if op.kind == SC_BORROW && cfg.blocks.len() > 1
             && let Some((Expr::AddrOf(inner), _)) = c.program.arena.exprs.get(op.origin_expr as usize)
             && let Some((source, _)) = projection::indexed_source(c, cfg, i, *inner) {
-            mark(source, false);
+            mark(source, 1);
         }
-        if op.kind == SC_CALL && op.subkind == 5 { mark(op.aux, false); }
+        if op.kind == SC_CALL && op.subkind == 5 { mark(op.aux, 0); }
         if matches!(op.kind, SC_CALL | SC_UNINIT) {
-            for &pid in cfg.values.iter().skip(op.aux as usize).take(op.target as usize) { mark(pid, false); }
+            for &pid in cfg.values.iter().skip(op.aux as usize).take(op.target as usize) { mark(pid, 0); }
         }
         // The callee temporary precedes every argument. Ignore calls that
         // follow the latest slice and retire table reads at their enclosing call.
@@ -237,7 +241,7 @@ fn local_temps(c: &Checked, cfg: &Scfg, base: usize) -> Vec<u32> {
             } else if op.target != 0 && op.src < last_slice {
                 for arg in super::super::args::actual_args(c, op.origin_expr).take(op.target as usize) {
                     alias::table::places(c, cfg, i, arg.expr, |pid| {
-                        if let Some(b) = temp(pid).and_then(|j| blocks.get_mut(j)) && *b != SC_NO {
+                        if let Some(b) = temp(pid).and_then(|j| blocks.get_mut(j)) && *b != SC_NO && *b != SC_MULTI {
                             *b = op.block + 1;
                         }
                     });
@@ -249,17 +253,34 @@ fn local_temps(c: &Checked, cfg: &Scfg, base: usize) -> Vec<u32> {
 }
 
 fn release_temps(cfg: &Scfg, st: &mut State, blocks: &[u32], base: usize, block: usize, live: &Live) {
-    let local = |k| root_kind(k) == SC_ROOT_TEMP && ((k & 0x00ff_ffff) as usize).checked_sub(base)
-        .and_then(|i| blocks.get(i)) == Some(&(block as u32 + 1));
+    let temp_state = |k| (root_kind(k) == SC_ROOT_TEMP)
+        .then(|| ((k & 0x00ff_ffff) as usize).checked_sub(base).and_then(|i| blocks.get(i)).copied())
+        .flatten();
+    let local = |k| temp_state(k) == Some(block as u32 + 1);
+    let multi_dead = |k| !cfg.blocks[block].in_expression
+        && temp_state(k) == Some(SC_MULTI) && live.dead_temp(block, k, base);
+    let temp_dead = |k| local(k) || multi_dead(k);
     // Enclosing expressions can inspect named aliases after evaluating their operands.
     let named_dead = |k| !cfg.blocks[block].in_expression && live.dead(block, k);
-    let dead = |k| local(k) || named_dead(k);
-    let mut keep = Vec::new();
-    for d in &st.deps {
-        if dead(d.target) { keep.push(root_only(d.target)); }
-        if let Some(storage) = d.storage { keep.push(root_key(cfg, storage.place)); }
+    let dead = |k| temp_dead(k) || named_dead(k);
+    loop {
+        let before = st.deps.len();
+        let mut keep = Vec::new();
+        for d in &st.deps {
+            if dead(d.target) { keep.push(root_only(d.target)); }
+            if let Some(storage) = d.storage { keep.push(root_key(cfg, storage.place)); }
+        }
+        st.deps.retain(|d| !dead(d.place) || keep.contains(&root_only(d.place)) || st.addressed.contains(&root_only(d.place)));
+        if st.deps.len() == before { break; }
     }
-    st.deps.retain(|d| !dead(d.place) || keep.contains(&root_only(d.place)) || st.addressed.contains(&root_only(d.place)));
+    let keep_temp = |k| {
+        !temp_dead(k) || st.addressed.contains(&root_only(k))
+            || st.deps.iter().any(|d| root_only(d.target) == root_only(k)
+                || d.storage.is_some_and(|s| root_key(cfg, s.place) == root_only(k)))
+    };
+    st.closed.retain(|e| keep_temp(e.key));
+    st.inval.retain(|e| keep_temp(e.key));
+    st.moved.retain(|e| keep_temp(e.key));
 }
 
 pub(crate) fn solve_cfg(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &Facts) -> SolveRes {
@@ -301,7 +322,7 @@ pub(crate) fn solve_with_inputs(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &
     inputs.seed(cfg, &mut states[cfg.entry as usize]);
     let mut returned = capture::Returned::default();
     let order = postorder(cfg);
-    let live = Live::new(c, cfg, facts, &by_block, &order);
+    let live = Live::new(c, cfg, facts, &by_block, &order, base);
     let mut in_queue = vec![false; cfg.blocks.len()];
     in_queue[cfg.entry as usize] = true;
     let mut pending = 1;

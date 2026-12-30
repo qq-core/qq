@@ -84,7 +84,15 @@ impl Checker<'_> {
                 });
                 found
             }
-            Expr::Coalesce { lhs, rhs } => self.has_temp_view(arena, *lhs, sum, in_loop, next) || self.has_temp_view(arena, *rhs, sum, in_loop, next),
+            Expr::Coalesce { lhs, rhs } => {
+                let cty = self.expr_ty[view.0 as usize];
+                [*lhs, *rhs].into_iter().any(|side| {
+                    let st = self.expr_ty[side.0 as usize];
+                    (st != NO_TY && self.is_owner_view(self.types.unwrap_opts(st), cty)
+                        && self.temporary_owner(arena, side, sum).is_some())
+                        || self.has_temp_view(arena, side, sum, in_loop, next)
+                })
+            }
             Expr::Catch { inner, arms, .. } => {
                 if self.has_temp_view(arena, *inner, sum, in_loop, next) { return true; }
                 let mut found = false;

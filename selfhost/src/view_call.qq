@@ -1,6 +1,7 @@
 /// Plan and check borrowed call arguments through cleanup.
 import ast.*
 import safety_state.*
+import std/vec
 import tys.*
 import view_coerce
 
@@ -65,19 +66,42 @@ pkg plan_call_view(sc *SCtx,call,callee,ai,pi,arg uint) (uint,uint) uses alloc m
  plan_owner_view(sc,call,ai,source,owner,pt,writable_slice(sm,source,arg,pt))
  (if source==arg: pt else: NO,if indexed==NO: owner else: indexed)
 
+_collect_coalesce_view_owners(sc *SCtx,id uint,writable bool,out *Vec<uint>) uses alloc mem:
+ sm=sc.sm;ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_COALESCE: return
+ cty=sm.einfo[id].ty
+ if cty==NO: return
+ for si..2:
+  side=if si==0: ex.a else: ex.b
+  s,o=view_coerce.view_parts(sm,side)
+  // A nested owner is coerced at this join. Descend only for a view.
+  if (writable||view_coerce.owner_view(sm,s,cty))&&sc.sum.is_owning_expr(sm,o):
+   storage=sm.vec_buf_elem(sm.einfo[o].ty)!=NO
+   if drop_projection.fresh_base(sc,o,storage)||drop_projection.fresh_buf_method(sc,o):
+    out.push(o)
+    continue
+  if sm.ctx.exprs[s].kind==EK_COALESCE: _collect_coalesce_view_owners(sc,s,writable,out)
+
 /// Keep the temporary owner of an implicit view or explicit slice until dispatch.
 pkg plan_owner_view(sc *SCtx,call,ai,source,arg,pt uint,writable bool=false) uses alloc mem io:
  sm=sc.sm;ctx=sm.ctx
- if sc.dl.fid==NO||!(writable||view_coerce.owner_view(sm,source,pt))||!sc.sum.is_owning_expr(sm,arg): return
- storage=sm.vec_buf_elem(sm.einfo[arg].ty)!=NO
- if !drop_projection.fresh_base(sc,arg,storage)&&!drop_projection.fresh_buf_method(sc,arg): return
+ if sc.dl.fid==NO: return
+ use owners=vec.new<uint>()
+ if (writable||view_coerce.owner_view(sm,source,pt))&&sc.sum.is_owning_expr(sm,arg):
+  storage=sm.vec_buf_elem(sm.einfo[arg].ty)!=NO
+  if drop_projection.fresh_base(sc,arg,storage)||drop_projection.fresh_buf_method(sc,arg): owners.push(arg)
+ elif ctx.exprs[source].kind==EK_COALESCE:
+  _collect_coalesce_view_owners(sc,source,writable,&owners)
+ if owners.len==0&&!(!writable&&sc.fc.warn_leaks&&view_coerce.owner_view(sm,source,pt)&&sc.sum.is_owning_expr(sm,arg)): return
  outer=ctx.exprs[call]
  if outer.kind==EK_BINARY:
   if !(outer.a in BO_EQ,BO_NE): return
-  drop_live.note_temp(sc,arg,sc.in_trust,false,scope=call+1)
+  if owners.len==0 {safety_view.warn_projection(sc,arg);return}
+  for oi..owners.len: drop_live.note_temp(sc,owners[oi],sc.in_trust,false,scope=call+1)
   return
  if outer.kind==EK_IN:
-  drop_live.note_temp(sc,arg,sc.in_trust,false)
+  if owners.len==0 {safety_view.warn_projection(sc,arg);return}
+  for oi..owners.len: drop_live.note_temp(sc,owners[oi],sc.in_trust,false)
   return
  if outer.kind==EK_FSTR:
   fmt=sm.einfo[call]
@@ -100,5 +124,6 @@ pkg plan_owner_view(sc *SCtx,call,ai,source,arg,pt uint,writable bool=false) use
     lim=if sm.tys[ci.ty].kind==K_CLOSURE: 63 else: 64
     gm=sc.sum.fnptr_glob.get(ci.ty) ??~0
     if indirect_may_keep_view(sc,call,sm.imethods.len+ci.ty,slot,lim,gm): return
-  elif !(ci.rk==RK_BUILTIN&&view_coerce.is_str_builtin_arg(ci.r1,ai)): return
- drop_live.note_temp(sc,arg,sc.in_trust,false)
+  elif ci.rk!=RK_ENUM_VAL&&!(ci.rk==RK_BUILTIN&&view_coerce.is_str_builtin_arg(ci.r1,ai)): return
+ if owners.len==0 {safety_view.warn_projection(sc,arg);return}
+ for oi..owners.len: drop_live.note_temp(sc,owners[oi],sc.in_trust,false)

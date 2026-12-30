@@ -143,7 +143,23 @@ pub(super) fn contains_mut_ptr(types: &TypeArena, ty: TyId, seen: &mut Vec<TyId>
     record::contains_ptr(types, ty, seen, None)
 }
 
+pub(super) fn contains_callable(types: &TypeArena, ty: TyId, seen: &mut Vec<TyId>) -> bool {
+    if ty == NO_TY || seen.contains(&ty) { return false; }
+    seen.push(ty);
+    match *types.get(ty) {
+        Ty::FnPtr { .. } | Ty::Closure { .. } | Ty::Iface(_) => true,
+        Ty::Opt(i) | Ty::Array { inner: i, .. } | Ty::Ptr { inner: i, .. } | Ty::Slice { inner: i, .. } =>
+            contains_callable(types, i, seen),
+        Ty::Struct(sid) => types.structs[sid.0 as usize].fields.iter().any(|f| contains_callable(types, f.ty, seen)),
+        Ty::Enum(eid) => types.enums[eid.0 as usize].variants.iter().any(|v| v.fields.iter().any(|(_, ft, _)| contains_callable(types, *ft, seen))),
+        _ => false,
+    }
+}
+
 impl Checker<'_> {
+    pub(super) fn contains_ptr_sdk(&self, ty: TyId, seen: &mut Vec<TyId>) -> bool {
+        record::contains_ptr(&self.types, ty, seen, Some(self))
+    }
     #[inline] pub(super) fn mod_meta(&self) -> ModMeta<'_> { self.modules }
     #[inline] pub(super) fn is_local_expr(&self, id: ExprId) -> bool { matches!(self.expr_res.get(&id), Some(ExprRes::Local(_))) }
     #[inline] pub(super) fn is_ty(&self, id: ExprId, f: impl FnOnce(&Ty) -> bool) -> bool { let t = self.expr_ty[id.0 as usize]; t != NO_TY && f(self.types.get(t)) }

@@ -15,7 +15,7 @@ c_push_pending(g *cgen.CGen, eid, m uint) uses alloc mem:
  if discard && ei.fallible:
   tm = cgen.next_tmp(g)
   cgen.w(g, "qqr_"); cgen.wu(g, ei.ty); cgen.wb(g, ' '); cgen.w_tm(g, tm); cgen.wb(g, '=')
- else: tm = cframe.temp_lhs(g, ei.ty, false)
+ else: tm=cframe.temp_lhs(g,ei.ty,!discard)
  cgen.eb_flush(g, m); cgen.w(g, ";\n")
  if discard:
   if ei.fallible { cgen.w(g, "if("); cgen.w_tm(g, tm); cgen.w(g, ".e==0U)") }

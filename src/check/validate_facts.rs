@@ -10,7 +10,14 @@ pub(super) struct ValidationFacts {
 
 struct CutoverComparisonFacts {
     owning: Vec<bool>,
-    receiver_closes_or_stores_global: Vec<bool>,
+    functions: Vec<CleanupFacts>,
+    arena: Vec<bool>,
+}
+
+struct CleanupFacts {
+    closed_or_stored: bool,
+    known_returns: bool,
+    local_receiver: bool,
 }
 
 impl ValidationFacts {
@@ -24,14 +31,23 @@ impl FreshOwnerFacts for ValidationFacts {
 
     fn is_move_ty(&self, _types: &TypeArena, ty: TyId) -> bool { self.is_move(ty) }
 
-    fn return_flow(&self, fid: FnId) -> u64 {
-        self.constants.fns.get(fid.0 as usize).map_or(u64::MAX, |f| f.returns)
+    fn return_flow(&self, fid: FnId) -> Option<u64> {
+        let i = fid.0 as usize;
+        if !self.comparison.as_ref()?.functions.get(i)?.known_returns { return None; }
+        Some(self.constants.fns.get(i)?.returns)
     }
 }
 
 impl ComparisonFacts for ValidationFacts {
     fn receiver_closes_or_stores_global(&self, fid: FnId) -> bool {
-        self.comparison.as_ref().is_none_or(|f| f.receiver_closes_or_stores_global.get(fid.0 as usize).copied().unwrap_or(true))
+        self.comparison.as_ref().and_then(|f| f.functions.get(fid.0 as usize)).is_none_or(|f| f.closed_or_stored)
+    }
+
+    fn formatter_readonly(&self, fid: FnId, sid: StructId) -> bool {
+        let Some(c) = &self.comparison else { return false };
+        c.arena.get(sid.0 as usize) == Some(&false)
+            && c.functions.get(fid.0 as usize).is_some_and(|f| f.local_receiver)
+            && self.constants.slot_readonly(fid, 0)
     }
 }
 
@@ -80,9 +96,19 @@ fn from_scfg(c: &Checked, facts: &Facts, sum: &Summary) -> ValidationFacts {
         }
     }
     let move_types = (0..tys_len).map(|i| facts.moves(TyId(i as u32))).collect();
+    // A formatter receiver has only scalar fields. Arena state can only be its own.
+    let mut arena = vec![false; c.types.structs.len()];
+    for f in &c.fns {
+        if f.has_arena_trust && let Some(sid) = f.recv { arena[sid.0 as usize] = true; }
+    }
     let comparison = Some(CutoverComparisonFacts {
         owning: (0..tys_len).map(|i| facts.owns(TyId(i as u32))).collect(),
-        receiver_closes_or_stores_global: sum.fns.iter().map(|s| (s.close_p | s.glob_p) & 1 != 0).collect(),
+        functions: sum.fns.iter().map(|s| CleanupFacts {
+            closed_or_stored: !sum.converged || s.glob_all || (s.close_p | s.glob_p) & 1 != 0,
+            known_returns: sum.converged && !s.ret_all,
+            local_receiver: sum.converged && !s.ret_all && !s.glob_all && !s.is_arena,
+        }).collect(),
+        arena,
     });
     ValidationFacts { constants: ConstFacts { fns }, move_types, comparison }
 }

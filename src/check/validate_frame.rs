@@ -157,6 +157,7 @@ impl Checker<'_> {
             Some(&ExprRes::Fn(f) | &ExprRes::MethodCall { func: f, .. }) => {
                 if !facts.constants.slot_readonly(f, pi + 1) || self.raw_view_escape(f) { return None; }
             }
+            Some(ExprRes::EnumConstruct(..)) => {}
             Some(ExprRes::Builtin(b)) if Self::is_str_builtin_arg(*b, pi) => {}
             _ => return None,
         }
@@ -171,6 +172,8 @@ impl Checker<'_> {
             self.proven_owner(arena, vc, recv);
         } else if self.fresh_owner_view(arena, (source, owner), target, false, vc.facts) {
             self.proven_owner(arena, vc, owner);
+        } else if self.owner_view(source, target) {
+            self.warn_projection_once(arena, &mut vc.seen_projections, vc.facts, owner);
         }
     }
 

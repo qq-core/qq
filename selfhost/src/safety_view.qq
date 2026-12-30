@@ -176,6 +176,10 @@ _view_match(sc *SCtx,s,n,depth uint) bool uses alloc mem io:
  for i..n {ar=sc.sm.ctx.arms[s+i];if _view_tail(sc,ar.b_s,ar.b_n,depth): return true}
  false
 
+_coalesced_view(sc *SCtx,id,ty uint) bool:
+ src=sc.sm.einfo[id].ty
+ src!=NO&&view_coerce.is_owner_view(sc.sm,sc.sm.unwrap_opts(src),ty)&&temporary_owner(sc,id)!=NO
+
 _temp_arg_view(sc *SCtx,av,pt,depth uint) bool uses alloc mem io:
  (view_coerce.owner_view(sc.sm,av,pt)&&temporary_owner(sc,av)!=NO)||has_temp_view(sc,av,depth)
 
@@ -189,7 +193,10 @@ pkg has_temp_view(sc *SCtx,id,depth uint) bool uses alloc mem io:
  ex=ctx.exprs[view];k=ex.kind
  if k==EK_IF: return _view_if(sc,ex.a,nx)
  if k==EK_MATCH: return _view_match(sc,ex.b,ex.c,nx)
- if k==EK_COALESCE: return has_temp_view(sc,ex.a,nx)||has_temp_view(sc,ex.b,nx)
+ if k==EK_COALESCE:
+  cty=sm.einfo[view].ty
+  if _coalesced_view(sc,ex.a,cty)||_coalesced_view(sc,ex.b,cty): return true
+  return has_temp_view(sc,ex.a,nx)||has_temp_view(sc,ex.b,nx)
  if k==EK_CATCH:
   if has_temp_view(sc,ex.a,nx): return true
   for i..ex.c {ca=ctx.carms[ex.b+i];if _view_tail(sc,ca.b_s,ca.b_n,nx): return true}
@@ -265,7 +272,11 @@ pkg check_temp_view(sc *SCtx,id uint,msg str=TEMP_VIEW) uses alloc mem io:
  ex=ctx.exprs[view];k=ex.kind
  if k==EK_IF {_check_view_if(sc,ex.a,msg);return}
  if k==EK_MATCH {_check_view_match(sc,ex.b,ex.c,msg);return}
- if k==EK_COALESCE {check_temp_view(sc,ex.a,msg);check_temp_view(sc,ex.b,msg);return}
+ if k==EK_COALESCE:
+  cty=sm.einfo[view].ty
+  if _coalesced_view(sc,ex.a,cty)||_coalesced_view(sc,ex.b,cty):
+   e=ctx.exprs[id];emit_e122(sc,e.file,e.line,e.col,msg);return
+  check_temp_view(sc,ex.a,msg);check_temp_view(sc,ex.b,msg);return
  if k==EK_CATCH:
   check_temp_view(sc,ex.a,msg)
   for i..ex.c {ca=ctx.carms[ex.b+i];_check_view_tail(sc,ca.b_s,ca.b_n,msg)}

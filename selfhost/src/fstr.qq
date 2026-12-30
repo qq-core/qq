@@ -369,6 +369,7 @@ _arg_view(sm *Sema, ex Expr) bool uses mem:
 
 has_view(sm *Sema, ex Expr) bool uses mem: _receiver(sm,ex) || _arg_view(sm,ex)
 keep_view_ret(sm *Sema, ex Expr) bool uses mem:
+ if sm.einfo[ex.a].rk==RK_ENUM_VAL: return true
  if !_receiver(sm, ex): return false
  f=&sm.fns[sm.einfo[ex.a].r1]
  sm.is_slice_like(f.ret)

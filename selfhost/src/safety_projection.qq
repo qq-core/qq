@@ -183,8 +183,8 @@ stored_escape(sc *SCtx,id,dst uint,esc bool,st *State) bool uses alloc:
 
 safety_coalesce(sc *SCtx,id,ea,eb uint,st *State,dest byte) bool uses alloc mem io:
  sm=sc.sm;ety=sm.einfo[id].ty;nd=drop_live.dest_nested(dest)
- ld=if view_coerce.is_borrowed_view(sm,ea,ety): drop_live.DEST_READ else: nd
- rd=if view_coerce.is_borrowed_view(sm,eb,ety): drop_live.DEST_READ else: nd
+ ld=if view_coerce.is_borrowed_view(sm,ea,ety): view_coerce.view_dest(sc,ea,ety) else: nd
+ rd=if view_coerce.is_borrowed_view(sm,eb,ety): view_coerce.view_dest(sc,eb,ety) else: nd
  le=safety_expr.safety_expr(sc,ea,st,ld)
  le=stored_escape(sc,ea,ety,le,st)
  re=safety_expr.lazy_expr(sc,eb,st,rd)

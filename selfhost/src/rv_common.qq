@@ -437,6 +437,7 @@ emit_cleanups(g *RGen,base uint,skip_lid uint=NO) uses alloc mem:
    if (cl.lid!=NO&&cl.lid==skip_lid)||cl.cfid==NO: continue
    j_sk=NO;lo=if cl.lid==NO: cl.s else: g.loc_off[cl.lid]
    if cl.flag_lid!=0 {ld_fp_sc(g,T0,g.loc_off[cl.flag_lid - 1],T_BOOL);j_sk=g.a.b_fwd(BR_EQ,T0,ZERO)}
+   elif cl.n!=0 {ld_fp_sc(g,T0,cl.n - 1,T_BOOL);j_sk=g.a.b_fwd(BR_EQ,T0,ZERO)}
    elif g.a.rv64&&cl.is_stack {ld_w_fp(g,T0,lo);g.a.andi(T0,T0,1);j_sk=g.a.b_fwd(BR_NE,T0,ZERO)}
    call_close_slot(g,lo,cl.cfid,cl.is_ptr)
    if j_sk!=NO: g.a.patch_j_here(j_sk)

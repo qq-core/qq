@@ -106,6 +106,7 @@ pub(super) struct Checker<'a> {
     pub packed_arr_exprs: FxSet<ExprId>,
     pub format_views: Option<Vec<(ExprId, FnId)>>,
     pub fn_calls_extern: FxSet<FnId>,
+    pub fn_has_ind_call: FxSet<FnId>,
     pub expanded_reflect: FxSet<usize>,
     pub library_mode: bool,
     pub warn_leaks: bool, pub freestanding: bool, pub stack_limit: Option<u64>, pub legacy_safety_runs: u32,
@@ -152,7 +153,10 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
         drops: destruction::Destructors::default(),
         stmt_var_ty: HashMap::new(), stmt_close: HashMap::new(), stmt_with_key: HashMap::new(), vtables: Vec::new(),
         vtable_map: FxMap::default(), expr_iface_box: HashMap::new(), docs: HashMap::new(),
-        const_arr_exprs: FxSet::default(), packed_arr_exprs: FxSet::default(), fn_calls_extern: FxSet::default(), expanded_reflect: FxSet::default(), library_mode: opts.library_mode, warn_leaks: opts.warn_leaks, freestanding: opts.freestanding, stack_limit: opts.stack_limit, legacy_safety_runs: 0, sm, diags,
+        const_arr_exprs: FxSet::default(), packed_arr_exprs: FxSet::default(),
+        fn_calls_extern: FxSet::default(), fn_has_ind_call: FxSet::default(), expanded_reflect: FxSet::default(),
+        library_mode: opts.library_mode, warn_leaks: opts.warn_leaks, freestanding: opts.freestanding, stack_limit: opts.stack_limit,
+        legacy_safety_runs: 0, sm, diags,
         timeline_end, format_views: opts.safety_cfg_cutover.then(Vec::new),
     };
     c.register_modules(&mut modules);
