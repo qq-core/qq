@@ -47,10 +47,10 @@ _entails(have,need Order) bool:
   return (same||reverse)&&(have.relation in Relation.ne,Relation.lt)
  same&&(have.relation==need.relation||(have.relation==Relation.lt&&need.relation==Relation.le))
 
-_guard(m const *Mir,b Block,arm uint,need Order) bool:
- if b.term.kind!=BRANCH||!earlier(b,b.term.value,b.end): return false
- c=m.code[b.term.value]
- if prior_type(m,b,c.x,b.term.value)!=U64||prior_type(m,b,c.y,b.term.value)!=U64: return false
+_guard(m const *Mir,b const *Block,arm uint,need Order) bool:
+ // Exact matches inherit U64 from the checked edge and destination fact.
+ if b.term.kind!=BRANCH: return false
+ c=&m.code[b.term.value]
  same=c.x==need.left&&c.y==need.right
  reverse=c.x==need.right&&c.y==need.left
  if !same&&!reverse: return false
@@ -88,42 +88,36 @@ _shape(m const *Mir,c const *Orders) ?OrderFailure:
  if next_fact!=c.facts.len||next_edge!=c.edges.len: return OrderFailure{issue=OrderIssue.layout block=~0}
  none
 
-_explain(m const *Mir,c const *Orders,b Block,src Span,arm uint,need Order,s Step) bool:
+_explain(m const *Mir,c const *Orders,b const *Block,src Span,arm uint,need Order,s Step) bool:
  match s.evidence:
   guard: s.fact==0&&_guard(m,b,arm,need)
   prior: s.fact < src.count&&_entails(_at(c.facts[src.first+s.fact],b.first),need)
   identity: s.fact==0&&need.left==need.right&&need.relation==Relation.le
   _: false
 
-_edge(m const *Mir,c const *Orders,id,arm,next uint) ?OrderFailure:
- row=c.blocks[id]
- b=m.blocks[id]
- edge=m.successor(b.term,arm)
- dst=m.blocks[edge.target]
- target=c.blocks[edge.target].facts
- steps=c.edges[row.edges.first+arm]
- if steps.first!=next||steps.count!=target.count||!span_within(steps.first,steps.count,c.steps.len):
-  return OrderFailure{issue=OrderIssue.edge block=id =arm}
- implicit=dst.params-edge.count
- for i in 0..target.count:
-  f=c.facts[target.first+i]
-  // A result binding is produced by the terminator and has no source SSA ID.
-  if f.left < implicit||f.right < implicit: return OrderFailure{issue=OrderIssue.step block=id =arm fact=i}
-  left=m.args[edge.first+(f.left-implicit)]
-  right=m.args[edge.first+(f.right-implicit)]
-  need=Order{=left =right relation=f.relation}
-  if !_explain(m,c,b,row.facts,arm,need,c.steps[steps.first+i]):
-   return OrderFailure{issue=OrderIssue.step block=id =arm fact=i}
- none
-
 /// Run after the ordinary body verifier on the same immutable MIR.
 pkg Orders.replay(m const *Mir) ?OrderFailure:
  if failure=_shape(m,self): return failure
  next=0
  for id,row in blocks:
+  b=&m.blocks[id]
   for arm in 0..row.edges.count:
-   if failure=_edge(m,self,id,arm,next): return failure
-   next+=edges[row.edges.first+arm].count
+   edge=m.successor(b.term,arm)
+   target=blocks[edge.target].facts
+   proof=edges[row.edges.first+arm]
+   if proof.first!=next||proof.count!=target.count||!span_within(next,proof.count,steps.len):
+    return OrderFailure{issue=OrderIssue.edge block=id =arm}
+   // Implicit results have no source SSA ID.
+   implicit=m.blocks[edge.target].params-edge.count
+   for i in 0..target.count:
+    f=facts[target.first+i]
+    if f.left < implicit||f.right < implicit: return OrderFailure{issue=OrderIssue.step block=id =arm fact=i}
+    left=m.args[edge.first+(f.left-implicit)]
+    right=m.args[edge.first+(f.right-implicit)]
+    need=Order{=left =right relation=f.relation}
+    if !_explain(m,self,b,row.facts,arm,need,steps[next+i]):
+     return OrderFailure{issue=OrderIssue.step block=id =arm fact=i}
+   next+=proof.count
  if next!=steps.len: return OrderFailure{issue=OrderIssue.layout block=~0}
  none
 
