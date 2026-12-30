@@ -81,3 +81,30 @@ main() int!missing: visit(0,true)?
   assert(stored)
   checked=true
  assert(checked)
+
+test "MirV2 shares a named range inside each branch and checks every index":
+ src=r"main() int:
+ a int[5]=[3,5,7,11,13]
+ window=a[1..4]
+ if window.len==3: return window[0]+window[2]
+ window[1]+window[0]
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="window.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ use body=ir.Mir{}
+ use layouts=storage.Storage{}
+ assert(mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&body,&layouts))
+ assert(verify.check_body(&body,&table,sm.main_fn,&layouts)==none)
+ ranges=0
+ indices=0
+ for inst in body.code:
+  if inst.op==ir.VIEW_RANGE: ranges++
+  if inst.op==ir.PLACE_INDEX&&body.code[body.places[inst.x].base].op==ir.VIEW_RANGE: indices++
+ assert(ranges==3&&indices==4)

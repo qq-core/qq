@@ -71,24 +71,13 @@ _whole(b *Builder,eid uint) ?ViewAt uses alloc:
  id=formal(b,eid) else: return none
  ViewAt{=id origin=eid lo=NO hi=NO}
 
-struct LocalView: block,lo,hi uint,view ViewAt
+pkg struct LocalView: lid,block,lo,hi uint,view ViewAt
 
-// Store source locals and their checked bounds using the scalar vector.
-_LOCAL_VIEW_WORDS=9
-
-_store_local(b *Builder,lid uint,binding LocalView) uses alloc:
- view=binding.view
- b.view_locals.extend_slice([lid,binding.block,binding.lo,binding.hi,view.id,view.origin,view.lo,view.hi,view.home])
-
-_find_local(b *Builder,eid uint) ?LocalView:
+_find_local(b *Builder,eid uint) ?uint:
  ei=b.sm.einfo[eid]
  if b.sm.ctx.exprs[eid].kind!=EK_IDENT||ei.rk!=RK_LOCAL: return none
- for i in 0..b.view_locals.len/_LOCAL_VIEW_WORDS:
-  row=i*_LOCAL_VIEW_WORDS
-  if b.view_locals[row]!=ei.r1: continue
-  data=b.view_locals[row..row+_LOCAL_VIEW_WORDS]
-  view=ViewAt{id=data[4] origin=data[5] lo=data[6] hi=data[7] home=data[8]}
-  return LocalView{block=data[1] lo=data[2] hi=data[3] =view}
+ for i in 0..b.view_locals.len:
+  if b.view_locals[i].lid==ei.r1: return i
  none
 
 _replay(b *Builder,view ViewAt,lo,hi uint) ?ViewAt uses alloc mem:
@@ -110,11 +99,11 @@ pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  inst=b.m.code[view.id]
  data=b.m.views[inst.x]
  if data.element!=element: return false
- binding=LocalView{=view block=b.block lo=NO hi=NO}
+ binding=LocalView{=lid =view block=b.block lo=NO hi=NO}
  if view.lo!=NO:
   binding.lo=b.save_slot(view.lo,loc)
   binding.hi=b.save_slot(view.hi,loc)
- _store_local(b,lid,binding)
+ b.view_locals.push(binding)
  true
 
 pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false) ?ViewAt uses alloc mem:
@@ -124,14 +113,18 @@ pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false) ?ViewAt us
  array=sm.tys[sm.einfo[eid].ty].kind==K_ARRAY
  if array&&!whole: return none
  if !array&&ex.kind!=EK_SLICE:
-  if binding=_find_local(b,eid):
+  if row=_find_local(b,eid):
+   binding=b.view_locals[row]
    view=binding.view
    if binding.block==b.block: return view
    if view.lo==NO: return _whole(b,view.origin)
    // Keep the two absolute endpoints saved at the declaration.
    lo=b.load_slot(binding.lo,loc)
    hi=b.load_slot(binding.hi,loc)
-   return _replay(b,view,lo,hi)
+   current=_replay(b,view,lo,hi) else: return none
+   b.view_locals[row].block=b.block
+   b.view_locals[row].view=current
+   return current
   return _whole(b,eid)
  if !array&&ex.flag: return none
  origin=if array: eid else: ex.a
@@ -174,7 +167,8 @@ pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false) ?ViewAt us
  ViewAt{=id =origin =lo =hi =home}
 
 pkg slice_length(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
- if binding=_find_local(b,eid):
+ if row=_find_local(b,eid):
+  binding=b.view_locals[row]
   // The initializer already checked the endpoints before saving them.
   if binding.block!=b.block&&binding.lo!=NO:
    lo=b.load_slot(binding.lo,loc)

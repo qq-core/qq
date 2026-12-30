@@ -101,6 +101,17 @@ main() int!no_bound|no_index|short: read({lo},{hi},{b_ok},{i_ok},{idx},{forward}
         source = indexed.format(lo=lo, hi=hi, b_ok=b_ok, i_ok=i_ok, idx=idx, forward=forward)
         yield f"slice_local_{name}", source, status, 5, tag, trap
 
+    yield "slice_local_second_index_traps", """read(a const []int,i uint) int:
+ window=a[1..4]
+ if i>0: assert(window.len==3)
+ first=window[0]
+ first+window[i]
+
+main() int:
+ a int[5]=[3,5,7,11,13]
+ read(a[..],3)
+""", 1, 2, None, 5
+
     yield "slice_local_unused_traps", """read(lo i8) int:
  a int[2]
  window=a[lo..1]

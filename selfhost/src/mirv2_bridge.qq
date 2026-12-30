@@ -21,7 +21,7 @@ pkg struct Builder:
  storage_types Vec<NominalStorage>
  slots,initialized Vec<uint>
  held Vec<Held>
- view_locals Vec<uint>
+ view_locals Vec<mirv2_bridge_array.LocalView>
  loop_scope Scope
  transfers Vec<Transfer>
  formals ir.Span
