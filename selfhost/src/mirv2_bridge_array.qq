@@ -60,10 +60,14 @@ pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
 
 _bound(b *Builder,eid,fallback uint,loc ir.SourceLoc) ?uint uses alloc mem:
  if eid==NO: return b.m.add(ir.Inst{op=ir.LIT ty=types.U64 x=fallback =loc})
+ bound(b,eid,loc)
+
+pkg bound(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
  value=mirv2_bridge_expr.lower(b,eid) else: return none
  ty=b.m.code[value].ty
+ if ty==types.U64: return value
  if !types.integer(ty): return none
- if ty==types.U64: value else: b.m.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=value =loc})
+ b.m.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=value =loc})
 
 pkg formal(b *Builder,eid uint) ?uint uses alloc:
  ei=b.sm.einfo[eid]
@@ -74,7 +78,7 @@ pkg formal(b *Builder,eid uint) ?uint uses alloc:
  if scalar(b.sm.elem_ty(ei.ty))!=element: return none
  b.m.view(ir.VIEW_ARG,ir.View{root=ei.r1 =element formal=true read_only=true})
 
-_length(b *Builder,view uint,loc ir.SourceLoc) uint uses alloc:
+pkg view_length(b *Builder,view uint,loc ir.SourceLoc) uint uses alloc:
  b.m.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=view =loc})
 
 // A formal retains its parameter expression. An array retains the first
@@ -85,6 +89,10 @@ pkg base(b *Builder,origin,home uint,input bool) ?uint uses alloc:
 // A range carries its absolute endpoints in addition to the block-local view.
 // These are absent for an entire formal, which can be rebuilt in any block.
 pkg struct ViewAt: id,origin,lo,hi,home uint
+
+_whole(b *Builder,eid uint) ?ViewAt uses alloc:
+ id=formal(b,eid) else: return none
+ ViewAt{=id origin=eid lo=NO hi=NO}
 
 struct LocalView: block,lo,hi uint,view ViewAt
 
@@ -101,9 +109,9 @@ _find_local(b *Builder,eid uint) ?LocalView:
  for i in 0..b.view_locals.len/_LOCAL_VIEW_WORDS:
   row=i*_LOCAL_VIEW_WORDS
   if b.view_locals[row]!=ei.r1: continue
-  view=ViewAt{id=b.view_locals[row+4] origin=b.view_locals[row+5] lo=b.view_locals[row+6] hi=b.view_locals[row+7]}
-  view.home=b.view_locals[row+8]
-  return LocalView{block=b.view_locals[row+1] lo=b.view_locals[row+2] hi=b.view_locals[row+3] =view}
+  data=b.view_locals[row..row+_LOCAL_VIEW_WORDS]
+  view=ViewAt{id=data[4] origin=data[5] lo=data[6] hi=data[7] home=data[8]}
+  return LocalView{block=data[1] lo=data[2] hi=data[3] =view}
  none
 
 _replay(b *Builder,view ViewAt,lo,hi uint) ?ViewAt uses alloc mem:
@@ -114,18 +122,6 @@ _replay(b *Builder,view ViewAt,lo,hi uint) ?ViewAt uses alloc mem:
  d.hi=hi
  id=b.m.view(ir.VIEW_RANGE,d,inst.loc)
  ViewAt{=id origin=view.origin =lo =hi home=view.home}
-
-// Rebuild only the view of the fixed root. The bounds were evaluated at
-// the declaration and are live in each block where the local is visible.
-_read_local(b *Builder,binding LocalView,loc ir.SourceLoc) ?ViewAt uses alloc mem:
- view=binding.view
- if binding.block==b.block: return view
- if view.lo==NO:
-  id=formal(b,view.origin) else: return none
-  return ViewAt{=id origin=view.origin lo=NO hi=NO}
- lo=b.load_slot(binding.lo,loc)
- hi=b.load_slot(binding.hi,loc)
- _replay(b,view,lo,hi)
 
 pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  if eid==NO: return false
@@ -151,9 +147,15 @@ pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false) ?ViewAt us
  array=sm.tys[sm.einfo[eid].ty].kind==K_ARRAY
  if array&&!whole: return none
  if !array&&ex.kind!=EK_SLICE:
-  if binding=_find_local(b,eid): return _read_local(b,binding,loc)
-  id=formal(b,eid) else: return none
-  return ViewAt{=id origin=eid lo=NO hi=NO}
+  if binding=_find_local(b,eid):
+   view=binding.view
+   if binding.block==b.block: return view
+   if view.lo==NO: return _whole(b,view.origin)
+   // Keep the two absolute endpoints saved at the declaration.
+   lo=b.load_slot(binding.lo,loc)
+   hi=b.load_slot(binding.hi,loc)
+   return _replay(b,view,lo,hi)
+  return _whole(b,eid)
  if !array&&ex.flag: return none
  origin=if array: eid else: ex.a
  source=sm.einfo[origin].ty
@@ -181,7 +183,7 @@ pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false) ?ViewAt us
  if parent!=none:
   current=resume(b,saved) else: return none
   mirv2_bridge_logic.release(b,saved.top)
-  if open_end: hi=_length(b,current.id,loc)
+  if open_end: hi=view_length(b,current.id,loc)
   d=b.m.views[b.m.code[current.id].x]
   id=b.m.view(ir.VIEW_RANGE,ir.View{root=d.root =element base=current.id =lo =hi formal=d.formal read_only=true},site)
   // The relative check proves the additions fit and preserves the root window.
@@ -202,7 +204,7 @@ pkg slice_length(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
    hi=b.load_slot(binding.hi,loc)
    return b.m.add(ir.Inst{op=ir.SUB ty=types.U64 x=hi y=lo =loc})
  view=slice_view(b,eid,loc) else: return none
- _length(b,view.id,loc)
+ view_length(b,view.id,loc)
 
 // A later argument or index can split the block. Save only the scalar bounds.
 // Their original range check still precedes all subsequent source effects.
@@ -218,10 +220,8 @@ pkg hold(b *Builder,view ViewAt) Pending uses alloc:
 pkg resume(b *Builder,saved Pending) ?ViewAt uses alloc mem:
  view=saved.view
  if b.block==saved.block: return view
+ if view.lo==NO: return _whole(b,view.origin)
  loc=b.m.code[view.id].loc
- if view.lo==NO:
-  id=formal(b,view.origin) else: return none
-  return ViewAt{=id origin=view.origin lo=NO hi=NO}
  lo=mirv2_bridge_logic.read(b,saved.top,loc)
  hi=mirv2_bridge_logic.read(b,saved.top+1,loc)
  _replay(b,view,lo,hi)

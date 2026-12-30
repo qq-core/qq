@@ -2,7 +2,7 @@
 import ast: NO
 import tys: K_ARRAY,T_U64
 import mir2/ir
-import mir2/types: BOOL,U64,integer
+import mir2/types: BOOL,U64
 import mir2/storage: AGGREGATE_BASE
 import mirv2_bridge: Builder
 
@@ -13,13 +13,6 @@ struct Counted:
  offset ?uint
  formal bool
 
-_bound(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
- value=mirv2_bridge_expr.lower(b,eid) else: return none
- ty=b.m.code[value].ty
- if ty==U64: return value
- if !integer(ty): return none
- b.m.add(ir.Inst{op=ir.INT_CAST ty=U64 x=value =loc})
-
 pkg lower(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  st=b.sm.ctx.stmts[sid]
  si=b.sm.sinfo[sid]
@@ -27,10 +20,10 @@ pkg lower(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  lo,hi,first,count,inclusive,filter=(st.a,st.b,st.c,st.d,st.flag,st.filter)
  lid=si.var_id
  outer=b.initialized.len
- lower=_bound(b,lo,loc) else: return false
+ lower=mirv2_bridge_array.bound(b,lo,loc) else: return false
  if !b.bind(lid,U64,lower,loc): return false
  index=b.slots[lid]
- upper=_bound(b,hi,loc) else: return false
+ upper=mirv2_bridge_array.bound(b,hi,loc) else: return false
  plan=Counted{=index =upper =first =count =filter =inclusive source=NO}
  _counted(b,plan,outer,loc)
 
@@ -61,7 +54,7 @@ pkg iterate(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
   inst=b.m.code[view.id]
   data=b.m.views[inst.x]
   if data.element!=element: return false
-  upper=b.m.add(ir.Inst{op=ir.VIEW_LEN ty=U64 x=view.id =loc})
+  upper=mirv2_bridge_array.view_length(b,view.id,loc)
   formal=data.formal
   source=view.origin
   home=view.home
