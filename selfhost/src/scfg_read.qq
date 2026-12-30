@@ -60,6 +60,9 @@ _reads_only(sm *Sema,call,d uint,budget *uint,scope byte) bool:
  if f.par_n>=64||f.req_n!=0||f.ens_n!=0||f.body_n==0: return false
  // Only the inner calls can return a string or optional value.
  if !is_scalar_ty(sm,f.ret)&&(scope!=_CALLEE||f.ret!=T_STR)&&!_copied_option(sm,f.ret,scope,budget): return false
+ // The closure proof must also cover each helper and its implicit cleanup.
+ if scope==_CLOSURE:
+  if f.recv!=NO||f.erased_helper||sm.ctx.exprs[call].ival!=f.par_n||drop_plan.fn_has_drops(sm,fid): return false
  if scope==_OBSERVER:
   if f.recv!=NO||f.par_n==0: return false
   first=sm.fparams[f.par_s]
@@ -87,7 +90,7 @@ _read_expr(sm *Sema,id,d uint,budget *uint,scope byte) bool:
  e=sm.ctx.exprs[id];k=e.kind;n=d+1
  if k in EK_INT,EK_BOOL,EK_CHAR,EK_STR,EK_IDENT: return true
  if k==EK_NONE: return id<sm.einfo.len&&_copied_option(sm,sm.einfo[id].ty,scope,budget)
- if (scope in _OBSERVER,_CLOSURE)&&(k in EK_CALL,EK_CAST): return false
+ if scope==_OBSERVER&&(k in EK_CALL,EK_CAST)||scope==_CLOSURE&&k==EK_CAST: return false
  if scope==_CLOSURE&&k==EK_DEREF: return _read_expr(sm,e.a,n,budget,scope)
  if k==EK_CHAINED:
   for i..e.b: if !_read_expr(sm,sm.ctx.ids[e.a+i],n,budget,scope): return false

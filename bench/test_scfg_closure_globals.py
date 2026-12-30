@@ -33,6 +33,27 @@ read(flag bool) uint uses state:
     yield "copied_writer", prefix + " f=w\n w=r\n @f(local)\n"
     yield "reassigned_copy", prefix + " f=r\n f=w\n _=r(local)\n @f(local)\n"
     yield "forwarded", prefix + " f Fn(str) uint uses state=|x| w(x)\n @f(local)\n"
+    yield "helper", prefix + """ f Fn(str) uint uses state=|x| width(x)+bias
+ _=f(local)
+ @w(local)
+width(x str) uint: count(x)
+count(x str) uint: x.len
+"""
+    yield "helper_store", prefix + """ f Fn(str) uint uses state=|x| keep(x)+bias
+ @f(local)
+keep(x str) uint uses state:
+ saved=x
+ x.len
+"""
+    yield "helper_output", """mut count uint
+keep(p *str,x str) uint:
+ *p=x
+ x.len
+read(out *str) uint:
+ data byte[2]=[65,66]
+ f=|s str| keep(out,s)
+ @f(data as str)
+"""
     yield "conditional_target", prefix + " f=r\n if flag: f=w\n @f(local)\n"
     yield "loop_target", prefix + " f=r\n for _..2:\n  _=@f(local)\n  f=w\n 0\n"
     yield "conditional_store", start + """ f Fn(str) uint uses state=|x|:
