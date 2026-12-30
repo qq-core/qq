@@ -1,13 +1,21 @@
 import std/async
 import std/net
 
-struct _Rearm: w async.Waker,n uint
+// A waker may use a one-way pipe. These watches need one descriptor that can read and write.
+_socket() net.UdpSocket!net uses net: net.udp_bind("127.0.0.1",0)?
 
-_Rearm.poll(_ async.Turn<_Rearm>) async.Step uses io sync:
+_wake(s *net.UdpSocket) bool uses io net:
+ addr=s.local_addr() !_: return false
+ n=s.try_send_to("x",addr) !_: return false
+ n==1
+
+struct _Rearm: w net.UdpSocket,n uint
+
+_Rearm.poll(_ async.Turn<_Rearm>) async.Step uses io net:
  n++
  if n==1: return async.wait_read_until(w.fd(),0)
  if n==2:
-  woke=w.wake()
+  woke=_wake(&w)
   assert(woke)
   return async.wait_read(w.fd())
  if n==3: return async.wait_write(w.fd())
@@ -18,7 +26,7 @@ _Rearm.close() uses io:
  w.close()
 
 main() int uses alloc io net sync:
- old=async.waker()?
+ old=_socket()?
  use p=net.poller()
  fd=old.fd()
  p.add(fd,net.POLL_IN)
@@ -26,17 +34,17 @@ main() int uses alloc io net sync:
  if !p.set(0,fd,net.POLL_OUT)||p.wait(0)?!=1||p.revents(0)!=net.POLL_OUT: return 2
  if !p.set(0,-1,0): return 3
  old.close()
- use replacement=async.waker()?
+ use replacement=_socket()?
  if replacement.fd()!=fd: return 4
  // Reuse the number before the intervening deletion has reached the kernel.
  if !p.set(0,fd,net.POLL_IN)||p.wait(0)?!=0||p.revents(0)!=0: return 5
- if !replacement.wake()||p.wait(1000)?!=1||p.revents(0)!=net.POLL_IN: return 6
+ if !_wake(&replacement)||p.wait(1000)?!=1||p.revents(0)!=net.POLL_IN: return 6
  p.add(fd,net.POLL_IN)
  if !p.set(0,fd,net.POLL_OUT)||p.wait(0)?!=2: return 7
  if p.revents(0)!=net.POLL_OUT||p.revents(1)!=net.POLL_IN: return 8
  if !p.set(0,-1,0)||!p.set(1,-1,0)||p.wait(0)?!=0: return 9
  // Rearm after both a deadline and an I/O notification.
  use rt=async.runtime<_Rearm>()
- _=rt.spawn(_Rearm{w=async.waker()?})
+ _=rt.spawn(_Rearm{w=_socket()?})
  rt.run()?
  0
