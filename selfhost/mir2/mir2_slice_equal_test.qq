@@ -25,39 +25,88 @@ _read(m *Mir,root,first,index uint) uint uses alloc:
 _branch(m *Mir,b,value uint,yes,no Edge):
  m.finish(b,Term{kind=BRANCH =value =yes =no})
 
-_pair(change uint,neg bool) Mir uses alloc:
+_store(m *Mir,slot,id uint) uses alloc:
+ p=m.root(slot)
+ _=m.add(Inst{op=STORE x=p y=id})
+
+_guard(m *Mir,entry,change uint) uint uses alloc:
+ for i in 0..4:
+  slot=m.slot(U64)
+  _store(m,slot,i)
+ x=_load(m,if change==5: 0 else: 1)
+ y=_load(m,0)
+ d=m.add(Inst{op=SUB ty=U64 =x =y})
+ n=_load(m,if change==6: 2 else: 3)
+ if change==7: _store(m,0,2)
+ reverse=change==2
+ cond=if change==3: Inst{op=NE ty=BOOL x=n y=d} else: Inst{op=if reverse||change==8: EQ else: NE ty=BOOL x=d y=n}
+ check=m.add(cond)
+ stop=m.start([])
+ if change==9:
+  m.set_init(stop,[0,1,2,3])
+  onward=m.edge(stop+1,[])
+  m.finish(stop,Term{kind=JUMP yes=onward})
+ else:
+  fail_=m.add(Inst{op=LIT ty=BOOL})
+  m.finish(stop,Term{kind=RET value=fail_})
+ pass=m.start([])
+ m.set_init(pass,[0,1,2,3])
+ to=m.edge(stop,[])
+ through=m.edge(pass,[])
+ if reverse: _branch(m,entry,check,through,to)
+ else: _branch(m,entry,check,to,through)
+ if change!=1: return pass
+ next=m.start([])
+ m.set_init(next,[0,1,2,3])
+ go=m.edge(next,[])
+ m.finish(pass,Term{kind=JUMP yes=go})
+ next
+
+_pair(change uint,neg bool,guard uint=0) Mir uses alloc:
  m=Mir{result=BOOL}
  entry=m.start([U64,U64,U64,U64])
- left=_window(&m,0,0,1)
- right=_window(&m,1,2,3)
+ values=[0 as uint,1,2,3]
+ if guard!=0:
+  entry=_guard(&m,entry,guard)
+  if guard==10:
+   v=_load(&m,0)
+   _store(&m,1,v)
+  for i in 0..4: values[i]=_load(&m,i)
+  x=_load(&m,if guard==11: 1 else: 2)
+  y=values[3]
+  if guard==4: values[3]=m.add(Inst{op=ADD ty=U64 x=y y=x})
+  else: values[3]=m.add(Inst{op=if guard==12: SUB else: ADD ty=U64 =x =y})
+ left=_window(&m,0,values[0],values[1])
+ right=_window(&m,1,values[2],values[3])
  n=m.add(Inst{op=VIEW_LEN ty=U64 x=left})
  other=m.add(Inst{op=VIEW_LEN ty=U64 x=right})
  same=m.add(Inst{op=EQ ty=BOOL x=n y=if change==1: n else: other})
  zero=m.add(Inst{op=LIT ty=U64 x=(change==2) as uint})
+ saves uint[4]
  for i in 0..4:
-  slot=m.slot(U64)
-  ptr=m.root(slot)
-  _=m.add(Inst{op=STORE x=ptr y=if change==3&&i==3: 1 else: i})
- go=m.edge(1,[zero,n])
- miss=m.edge(3,[same])
+  saves[i]=m.slot(U64)
+  _store(&m,saves[i],if change==3&&i==3: 1 else: values[i])
+ base=entry+1
+ go=m.edge(base,[zero,n])
+ miss=m.edge(base+2,[same])
  _branch(&m,entry,same,go,miss)
  i=m.code.len
  header=m.start([U64,U64])
- m.set_init(header,[0,1,2,3])
+ m.set_init(header,saves[..])
  done_=m.add(Inst{op=if change==4: LT else: EQ ty=BOOL x=i y=i+1})
- hit=m.edge(3,[done_])
- step=m.edge(2,[i,i+1])
+ hit=m.edge(base+2,[done_])
+ step=m.edge(base+1,[i,i+1])
  _branch(&m,header,done_,hit,step)
  j=m.code.len
  body=m.start([U64,U64])
- m.set_init(body,[0,1,2,3])
- x=_read(&m,0,0,j)
- y=_read(&m,if change==5: 0 else: 1,if change==6: 0 else: 2,if change==7: j+1 else: j)
+ m.set_init(body,saves[..])
+ x=_read(&m,0,saves[0],j)
+ y=_read(&m,if change==5: 0 else: 1,if change==6: saves[0] else: saves[2],if change==7: j+1 else: j)
  eq=m.add(Inst{op=if change==8: NE else: EQ ty=BOOL =x =y})
  one=m.add(Inst{op=LIT ty=U64 x=if change==9: 2 else: 1})
  next=m.add(Inst{op=ADD ty=U64 x=j y=one})
- yes=m.edge(1,[next,if change==10: j else: j+1])
- no=m.edge(3,[eq])
+ yes=m.edge(base,[next,if change==10: j else: j+1])
+ no=m.edge(base+2,[eq])
  _branch(&m,body,eq,yes,no)
  value=m.code.len
  join=m.start([BOOL])
@@ -82,3 +131,17 @@ test "byte equality needs the checked roots, saved endpoints and exact induction
    assert(m.code[p.left].loc.line==7&&m.code[p.right].loc.line==8)
    m.blocks[2].term.value=m.code.len
    assert(mir2_slice_equal.plan(&m,&t,0,0)==none)
+
+test "reuse the exact width only on the equality edge with unchanged operands":
+ use t=signatures.new(1)
+ modes=[VIEW_SHARED,VIEW_SHARED,BY_VALUE,BY_VALUE,BY_VALUE,BY_VALUE]
+ assert(t.define_borrows(0,[U8,U8,U64,U64,U64,U64],modes[..],BOOL))
+ for change in 1..13:
+  use m=_pair(0,false,change)
+  assert(verify.check_body(&m,&t,0)==none)
+  p=mir2_slice_equal.plan(&m,&t,0,m.blocks.len-4) else: trap()
+  if change>4:
+   assert(p.width==none)
+   continue
+  id=p.width else: trap()
+  assert(m.code[id].op==LOAD&&m.places[m.code[m.code[id].x].x].root==3)

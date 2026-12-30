@@ -6,7 +6,9 @@ import signatures: Signatures,VIEW_SHARED
 import storage: Storage
 import verify
 
-struct Plan: left,right,join uint
+/// Width names the SSA byte count after both checked ranges succeed.
+/// Keep this value live. An endpoint save may overwrite its source slot.
+struct Plan: left,right,join uint,width ?uint
 
 _one(m const *Mir,e Edge,to,id uint) bool:
  e.target==to&&e.count==1&&m.args[e.first]==id
@@ -63,6 +65,69 @@ _step(m const *Mir,b Block,header,join uint) bool:
  if next.op!=ADD||next.x!=j||next.y!=j+19: return false
  b.term.yes.target==header&&_two(m,b.term.yes,j+20,j+1)&&_one(m,b.term.no,join,j+18)
 
+// Follow the unique incoming edge through an empty fallthrough block.
+// A second entry could reach the comparison without passing the guard.
+_incoming(m const *Mir,block uint) ?(uint,uint):
+ found=~0 as uint
+ arm=0
+ for i,b in m.blocks:
+  for j in 0..successor_count(b.term):
+   if m.successor(b.term,j).target!=block: continue
+   if found!=~0: return none
+   found=i
+   arm=j
+ if found==~0: return none
+ (found,arm)
+
+_slot(m const *Mir,id uint) ?uint:
+ v=m.code[id]
+ if v.op!=LOAD||v.ty!=U64: return none
+ addr=m.code[v.x]
+ if addr.op!=PLACE_ROOT: return none
+ m.places[addr.x].root
+
+_stable(m const *Mir,start,end uint) bool:
+ for i in start..end:
+  if !(m.code[i].op in PLACE_ROOT,LOAD,SUB,ADD,NE,EQ,VIEW_ARG,VIEW_RANGE,VIEW_LEN,LIT): return false
+ true
+
+// A successful check makes hi - lo exact, even if the subtraction in
+// the guard wrapped. Likewise (off + n) - off equals n after the second
+// check. Neither check can be skipped or moved before the guard.
+_width(m const *Mir,entry uint,left,right View) ?uint:
+ add=m.code[right.hi]
+ if add.op!=ADD||add.ty!=U64: return none
+ offset=_slot(m,right.lo) else: return none
+ width=add.y
+ if _slot(m,add.x)!=offset:
+  if _slot(m,add.y)!=offset: return none
+  width=add.x
+ n=_slot(m,width) else: return none
+ lo=_slot(m,left.lo) else: return none
+ hi=_slot(m,left.hi) else: return none
+ b=m.blocks[entry]
+ if !_stable(m,b.first,b.end-8): return none
+ edge=_incoming(m,entry) else: return none
+ pred=m.blocks[edge.0]
+ if pred.term.kind==JUMP&&pred.first==pred.end:
+  edge=_incoming(m,edge.0) else: return none
+  pred=m.blocks[edge.0]
+ if pred.term.kind!=BRANCH: return none
+ cond=m.code[pred.term.value]
+ if cond.op!=(if edge.1==0: EQ else: NE): return none
+ diff=m.code[cond.x]
+ length=cond.y
+ if diff.op!=SUB:
+  diff=m.code[cond.y]
+  length=cond.x
+ if diff.op!=SUB||diff.ty!=U64||_slot(m,length)!=n: return none
+ if _slot(m,diff.x)!=hi||_slot(m,diff.y)!=lo: return none
+ first=length
+ if diff.x<first: first=diff.x
+ if diff.y<first: first=diff.y
+ if !_stable(m,first,pred.end): return none
+ width
+
 /// Keep every instruction in the entry block, including the two range
 /// checks in source order. Replace only its outgoing branch with equality
 /// of the two descriptors and a jump to the original boolean join.
@@ -93,4 +158,6 @@ plan(m const *Mir,table const *Signatures,fid,entry uint,layouts ?const *Storage
  for id in [a.x,c.x]:
   root=m.views[m.code[id].x].root
   if table.param_modes[params.first+root]!=VIEW_SHARED: return none
- Plan{left=a.x right=c.x =join}
+ width ?uint=none
+ if entry!=0: width=_width(m,entry,m.views[m.code[a.x].x],m.views[m.code[c.x].x])
+ Plan{left=a.x right=c.x =join =width}
