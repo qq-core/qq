@@ -149,12 +149,18 @@ _delta(out *Buf,key str,a,b uint,as_json bool,comma bool=true) uses alloc:
   _signed(out,a,b,true)
   out.push_byte('\n')
 
-_share(out *Buf,key str,x,y uint,d _Change,na,nb uint) uses alloc:
- _delta(out,key,x,y,true)
+_share(out *Buf,key str,x,y,na,nb uint,as_json bool=true) uses alloc:
+ pp=_change(x,y,na,nb).pp(na,nb)
+ _delta(out,key,x,y,as_json)
  out.len--
- out.push(",\"delta_pp\":")
- out.push_f64(d.pp(na,nb))
- out.push_byte('}')
+ if as_json:
+  out.push(",\"delta_pp\":")
+  out.push_f64(pp)
+  out.push_byte('}')
+ else:
+  out.push("   ")
+  out.push_fixed(pp,3)
+  out.push(" pp\n")
 
 _event_deltas(out *Buf,a,b Counts,as_json bool,comma bool) uses alloc:
  for k..4: _delta(out,prof_events.field(k),a.get(k),b.get(k),as_json,comma||k!=0)
@@ -162,8 +168,6 @@ _event_deltas(out *Buf,a,b Counts,as_json bool,comma bool) uses alloc:
 _row(out *Buf,r const *_Row,na,nb uint,as_json bool) uses alloc:
  k=r.key
  a=r.values[0];b=r.values[1]
- own=_change(a.own,b.own,na,nb)
- inclusive=_change(a.inclusive,b.inclusive,na,nb)
  if as_json:
   out.push_byte('{')
   json.push_kv_str(out,true,"name",k.name)
@@ -174,8 +178,8 @@ _row(out *Buf,r const *_Row,na,nb uint,as_json bool) uses alloc:
   if k.id!="": json.push_kv_str(out,false,"id",k.id)
   if na==0: _event_deltas(out,a.events,b.events,true,true)
   else:
-   _share(out,"self",a.own,b.own,own,na,nb)
-   _share(out,"inclusive",a.inclusive,b.inclusive,inclusive,na,nb)
+   _share(out,"self",a.own,b.own,na,nb)
+   _share(out,"inclusive",a.inclusive,b.inclusive,na,nb)
   out.push_byte('}')
  else:
   if na==0:
@@ -183,9 +187,9 @@ _row(out *Buf,r const *_Row,na,nb uint,as_json bool) uses alloc:
     if i!=0: out.push("   ")
     _signed(out,a.events.get(i),b.events.get(i),true)
   else:
-   out.push_fixed(own.pp(na,nb),3)
+   out.push_fixed(_change(a.own,b.own,na,nb).pp(na,nb),3)
    out.push("   ")
-   out.push_fixed(inclusive.pp(na,nb),3)
+   out.push_fixed(_change(a.inclusive,b.inclusive,na,nb).pp(na,nb),3)
   out.push("   ")
   if !(k.image in "","?","qq-profiled"):
    pool.push_term_esc(out,k.image)
@@ -299,13 +303,14 @@ pkg render(p,q const *Profile,first,second const []Counts,top uint,focus str,as_
   out.push(f",\"before\":{p.build},\"after\":{q.build},\"stdout_sha256\":")
   out.push(json.obj_get(p.run,"stdout_sha256")??"null")
   if p.samples==0: out.push(",\"samples\":null")
-  else: _delta(out,"samples",p.samples,q.samples,true)
-  if p.samples!=0&&focus!="": _delta(out,"possible_shared_samples",a_shared,b_shared,true)
-  out.push(",\"run\":{")
- else:
-  out.push(f"{p.method}   after minus before\n")
-  if p.samples!=0: _delta(out,"samples",p.samples,q.samples,false)
-  if a_shared!=0||b_shared!=0: _delta(out,"possible_shared_samples",a_shared,b_shared,false)
+ else: out.push(f"{p.method}   after minus before\n")
+ na=p.samples;nb=q.samples
+ if na!=0:
+  _delta(out,"samples",na,nb,as_json)
+  _share(out,"source_samples",p.mapped,q.mapped,na,nb,as_json)
+  _share(out,"source_leaf_samples",p.mapped_leaves,q.mapped_leaves,na,nb,as_json)
+  if focus!=""&&(as_json||a_shared!=0||b_shared!=0): _delta(out,"possible_shared_samples",a_shared,b_shared,as_json)
+ if as_json: out.push(",\"run\":{")
  for i,key in ["elapsed_ns","user_ns","system_ns","max_rss_bytes","cpu_ns"]:
   _delta(out,key,_metric(p.run,key),_metric(q.run,key),as_json,i!=0)
  if as_json: out.push("},\"allocations\":")

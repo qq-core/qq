@@ -123,6 +123,18 @@ def check(compiler, root):
     for invalid in (dict(b, interval_ms=2), dict(b, run=dict(b["run"], stdout_sha256="0"*64)),
                     dict(b, build=dict(b["build"], flags=[])), dict(b, samples=21), dict(b, schema="qq.profile.v2")):
         diff(a, invalid, status=1)
+
+    # Unresolved counts use each stack's full weight once, even outside the focus.
+    frames = {k: dict(name=k, symbol=k, image="?") for k in ("[unmapped]", "[ambiguous]", "qqf_8", "other")}
+    stacks = [[["[unmapped]", "[unmapped]", "other"], 4], [["[ambiguous]"], 2],
+              [["qqf_8"], 1], [["other"], 3]]
+    for method, expected in (("linux.perf", 7), ("linux.sigprof", 7), ("macos.sample", 1)):
+        doc = capture(10, False) if method == "macos.sample" else elf_capture("walk", "a")
+        doc.update(method=method, requested_seconds=2, frames=frames, stacks=stacks, leaf_sites=[])
+        got = result("--report", write("gaps.json", doc), "--focus", "absent")["unresolved_samples"]
+        if got != expected:
+            raise AssertionError((method, got, expected))
+
     for field in ["bounds_proved", "verified_functions"]:
         bad = json.dumps(dict(b, build=dict(b["build"], **{field: 0}))).replace(f'"{field}": 0', f'"{field}": 1e309')
         result("--report", write("bad.json", bad), status=1)

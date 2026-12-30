@@ -3,11 +3,11 @@ import prof_data: Profile,Frame,Path,Location
 import pool
 import std/json
 
-struct _Count: own,inclusive,seen uint,selected,possible bool
+struct _Count: own,inclusive,seen uint,selected,possible,unresolved bool
 struct _Rank: id str,index,n,pc uint
 
 struct _Summary:
- matched,possible,leaves,unresolved,empty,shared,located,grouped uint
+ matched,possible,unresolved,empty,shared,located,grouped uint
  counts Vec<_Count>
  paths Vec<Path>
  sites Vec<_Rank>
@@ -20,9 +20,13 @@ _Summary.close() uses alloc:
 _select(p const *Profile,focus str) _Summary uses alloc:
  s=_Summary{counts=vec.filled<_Count>(p.frames.len,_Count{})}
  use hits=vec.zeros<byte>(p.paths.len)
+ direct=p.unit=="cpu_samples"
  for i,f in p.frames:
   chosen=focus==""||str.contains(f.id,focus)||str.contains(f.label,focus)
   if chosen: s.counts[i]=_Count{own=f.own inclusive=f.inclusive selected=true}
+  if f.line==0:
+   gap=direct&&(f.id in "[unmapped]","[ambiguous]")
+   s.counts[i].unresolved=gap||str.starts_with(f.id,"qqf_")
  if focus!="":
   for a in p.aliases:
    if str.contains(a.symbol,focus)||str.contains(a.name,focus)||str.contains(a.file,focus):
@@ -37,11 +41,10 @@ _select(p const *Profile,focus str) _Summary uses alloc:
   possible=false
   for idx in ids:
    f=p.frames[idx]
-   if f.line==0&&str.starts_with(f.id,"qqf_"): unresolved=true
+   if s.counts[idx].unresolved: unresolved=true
    if f.alias_count!=0: shared=true
    if s.counts[idx].selected: matched=true
    if s.counts[idx].possible: possible=true
-  if p.frames[leaf].line!=0: s.leaves+=n
   if p.frames[leaf].id=="[no stack]": s.empty+=n
   if unresolved: s.unresolved+=n
   if shared: s.shared+=n
@@ -237,7 +240,7 @@ _metadata(p const *Profile,s const *_Summary,focused bool,b *Buf) uses alloc:
  json.push_kv_u64(b,false,"matched_samples",s.matched)
  json.push_kv_u64(b,false,"shared_samples",s.shared)
  json.push_kv_u64(b,false,"source_samples",p.mapped)
- json.push_kv_u64(b,false,"source_leaf_samples",s.leaves)
+ json.push_kv_u64(b,false,"source_leaf_samples",p.mapped_leaves)
  json.push_kv_u64(b,false,"unresolved_samples",s.unresolved)
  json.push_kv_u64(b,false,"empty_samples",s.empty)
  if focused: json.push_kv_u64(b,false,"possible_shared_samples",s.possible)
@@ -263,7 +266,7 @@ _text(p const *Profile,s const *_Summary,b *Buf) uses alloc:
  suffix=if p.threads==1: "thread" else: "threads"
  b.push(f"{p.method}   {s.matched}/{p.samples} {unit}   {p.threads} sampled {suffix}   interval {p.interval_ms} ms\n")
  child_resources(p,b)
- b.push(f"All samples   QQ source {p.mapped}   QQ leaves {s.leaves}   unresolved QQ {s.unresolved}   empty {s.empty}\n")
+ b.push(f"All samples   QQ source {p.mapped}   QQ leaves {p.mapped_leaves}   unresolved QQ {s.unresolved}   empty {s.empty}\n")
  if p.allocations!="":
   calls=_number(p.allocations,"calls")
   requested=_number(p.allocations,"requested_bytes")

@@ -17,7 +17,7 @@ pkg struct Location: frame,pc,line uint,file str
 
 pkg struct Profile:
  build,run,allocations,records,method,unit,machine,warnings,instrument str
- interval_ms,requested_seconds,samples,threads,mapped uint
+ interval_ms,requested_seconds,samples,threads,mapped,mapped_leaves uint
  scoped bool
  header Vec<(str,str)>
  frames Vec<Frame>
@@ -310,6 +310,7 @@ _paths(sp *pool.Pool,p *Profile,keys const *map.StrMap,raw_data str)!format uses
   stack.ok()&&n>0&&(!empty||n==1) else format
   if mapped: p.mapped+=weight
   leaf=p.ids[p.ids.len-1]
+  if p.frames[leaf].line!=0: p.mapped_leaves+=weight
   p.frames[leaf].own+=weight
   p.paths.push(Path{off n weight})
  stacks.ok()&&total==p.samples else format

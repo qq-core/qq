@@ -71,6 +71,9 @@ def _row(key, **fields):
     return dict(name=name, file=file, line=line, column=column, image=image, **fields)
 
 
+_COVERAGE = ("source_samples", "source_leaf_samples")
+
+
 def _counts(profile, identities):
     keys, matched = identities
     own, inclusive = Counter(), Counter()
@@ -111,6 +114,7 @@ class OutputMismatch(ValueError):
 def compare(before, after, top, focus=""):
     warnings = ["One run per capture. Run-to-run variance is unknown."]
     possible = []
+    coverage = {k: [] for k in _COVERAGE}
     for side, p in (("before", before), ("after", after)):
         if p["method"] in events.ALLOCATION_METHODS:
             events.validate(p)
@@ -119,6 +123,8 @@ def compare(before, after, top, focus=""):
             build.validate(p)
             # Validate every weight and native site before matching identities.
             summary = report.rank(p, 1, focus, comparison=True)
+            for k in coverage:
+                coverage[k].append(summary[k])
             if focus:
                 possible.append(summary["possible_shared_samples"])
         warnings.extend(f"{side} {s}" for s in summary["warnings"])
@@ -176,6 +182,8 @@ def compare(before, after, top, focus=""):
     def change(x, y):
         return dict(_delta(x, y), delta_pp=100*(y*na-x*nb)/(na*nb))
 
+    for k, counts in coverage.items():
+        result[k] = change(*counts)
     rows = []
     for k in sorted((ia.keys() | ib.keys()) & (ma | mb), key=weight)[:top]:
         rows.append(_row(k, self=change(sa[k], sb[k]), inclusive=change(ia[k], ib[k])))
@@ -191,8 +199,11 @@ def display(result):
     shared = result.get("possible_shared_samples")
     if shared and (shared["before"] or shared["after"]):
         metrics["possible_shared_samples"] = shared
+    if samples:
+        metrics.update((k, result[k]) for k in _COVERAGE)
     for k, v in metrics.items():
-        print(f'{k:<20} {v["before"]} → {v["after"]}   {v["delta"]:+}')
+        pp = f'   {v["delta_pp"]:.3f} pp' if "delta_pp" in v else ""
+        print(f'{k:<20} {v["before"]} → {v["after"]}   {v["delta"]:+}{pp}')
     print("   self pp    incl pp   function" if samples else
           "       calls       alloc   realloc     delta bytes   function")
     for row in result["hotspots"]:

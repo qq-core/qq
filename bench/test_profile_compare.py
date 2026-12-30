@@ -67,6 +67,16 @@ class Compare(unittest.TestCase):
         self.assertIsNone(result["variance"])
         self.assertIsNone(result["allocations"])
 
+    def test_source_coverage_includes_runtime_under_recursion_and_ignores_focus(self):
+        for profile in (self.a, self.b):
+            profile["frames"]["copy"] = dict(image="libc", symbol="copy", name="copy")
+        self.a["stacks"] = [[["qqf_1", "qqf_1", "copy"], 3], [["qqf_2"], 6], [["copy"], 1]]
+        self.b["stacks"] = [[["qqf_3", "copy"], 12], [["qqf_2"], 4], [["copy"], 4]]
+        for focus in ("", "walk", "absent"):
+            result = compare.compare(self.a, self.b, 1, focus)
+            self.assertEqual(result["source_samples"], dict(before=9, after=16, delta=7, delta_pp=-10))
+            self.assertEqual(result["source_leaf_samples"], dict(before=6, after=4, delta=-2, delta_pp=-40))
+
     def test_direct_generic_number_is_local_to_one_build(self):
         name = "vec.Vec$u64.push"
         a, b = elf_capture(name + "$127", "a"), elf_capture(name + "$145", "b")
@@ -132,6 +142,8 @@ class AllocationComparison(unittest.TestCase):
                        ("qqf_1", "parse", 5, 7, 5, 16), ("qqf_4", "copy", 8, 1, 1, 16), digest="b")
         result = compare.compare(before, after, 4)
         self.assertIsNone(result["samples"])
+        self.assertNotIn("source_samples", result)
+        self.assertNotIn("source_leaf_samples", result)
         self.assertIsNone(result["variance"])
         self.assertEqual(result["allocations"]["requested_bytes"]["delta"], -1)
         self.assertEqual([(r["name"], r["column"], r["requested_bytes"]["delta"]) for r in result["hotspots"]],
