@@ -100,7 +100,7 @@ _blocks(m const *Mir,params const []uint=[],modes const []byte=[],
    elif !_instruction(m,b,v,k,table,layouts,id,initialized[..],modes,orders):
     return Failure{issue=Issue.instruction block=id at=k}
   if error=term(m,b,id,initialized[..],modes,table,layouts,orders,view_from,live): return error
- reachable(m)
+ reachable(m,&initialized)
 
 /// Check an immutable body immediately before code generation.
 check(m const *Mir,layouts ?const *Storage=none) ?Failure uses alloc:

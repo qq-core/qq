@@ -152,12 +152,11 @@ pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byt
   if remaining!=0: return Failure{issue=Issue.ownership block=id at=arm}
  none
 
-// Traversal only follows edges already checked above.
-pkg reachable(m const *Mir) ?Failure uses alloc:
+// Checked edges cannot target entry. Reuse the slot stamps as a stack seeded with block zero.
+pkg reachable(m const *Mir,todo *Vec<uint>) ?Failure uses alloc:
+ if m.blocks.len==1: return none
  use seen=vec.zeros<bool>(m.blocks.len)
- use todo=vec.new<uint>()
- todo.push(0)
- seen[0]=true
+ todo.reset_zeros(1)
  while id=todo.pop():
   t=m.blocks[id].term
   for arm in 0..successor_count(t):
@@ -165,6 +164,6 @@ pkg reachable(m const *Mir) ?Failure uses alloc:
    if !seen[dst]:
     seen[dst]=true
     todo.push(dst)
- for i,live in seen:
-  if !live: return Failure{issue=Issue.unreachable block=i}
+ for i in 1..seen.len:
+  if !seen[i]: return Failure{issue=Issue.unreachable block=i}
  none
