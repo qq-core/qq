@@ -1,0 +1,34 @@
+import mir2/ir
+import mir2/verify
+
+test "MirV2 keeps division in the selected arm across a pending call argument":
+ src=r"mix(a,b int) int: a+b
+pick(x,y int) int: mix(x+1,if y==0: 41 else: x/y)
+main() int: pick(0,0)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="pick.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ for fid,needed in live.fn_live:
+  if !needed||sm.fns[fid].name!="pick": continue
+  use body=ir.Mir{}
+  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
+  assert(verify.check_body(&body,&table,fid)==none)
+  t=body.blocks[0].term
+  assert(t.kind==ir.BRANCH)
+  yes=body.blocks[t.yes.target];no=body.blocks[t.no.target]
+  assert(yes.term.kind==ir.JUMP&&no.term.kind==ir.JUMP&&yes.term.yes.target==no.term.yes.target)
+  divisions=0
+  for i,inst in body.code:
+   if inst.op==ir.DIV:
+    assert(i>=no.first&&i<no.end)
+    divisions++
+  assert(divisions==1)
+  return
+ assert(false)

@@ -79,3 +79,28 @@ pkg arms(ctx const *Ctx,id uint) ?Arms:
  t=ctx.stmts[ctx.ids[d.th_s]];e=ctx.stmts[ctx.ids[d.eb_s]]
  if t.kind!=SK_EXPR||e.kind!=SK_EXPR: return none
  Arms{d.cond,t.a,e.a}
+
+/// Carry a scalar value out of exactly one evaluated arm.
+pkg select(b *Builder,id uint,ty byte,loc ir.SourceLoc) ?uint uses alloc mem:
+ d=arms(b.sm.ctx,id) else: return none
+ node=b.sm.ctx.ifs[id]
+ yes_id=b.sm.ctx.ids[node.th_s];no_id=b.sm.ctx.ids[node.eb_s]
+ if drop_plan.stmt_acts(b.sm,yes_id).1!=0||drop_plan.stmt_acts(b.sm,no_id).1!=0: return none
+ cond=b.condition(d.cond) else: return none
+ src=b.block
+ spill(b,loc)
+ before=b.initialized.len
+ yes=b.begin()
+ left=mirv2_bridge_expr.lower(b,d.yes) else: return none
+ yes_end=b.block
+ b.initialized.len=before
+ no=b.begin()
+ right=mirv2_bridge_expr.lower(b,d.no) else: return none
+ if b.m.code[left].ty!=ty||b.m.code[right].ty!=ty: return none
+ no_end=b.block
+ b.initialized.len=before
+ b.branch(src,cond,yes,no,loc)
+ join=b.begin([ty])
+ b.jump(yes_end,join,loc,[left])
+ b.jump(no_end,join,loc,[right])
+ b.m.blocks[join].first
