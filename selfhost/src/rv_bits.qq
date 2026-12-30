@@ -14,12 +14,14 @@ pkg signed_word(w, op, f3 uint) uint:
  if op == 0x37 || (op == 0x03 && (f3 in 0,1,2,4,5)): return w
  0
 
+pkg less_than(w,op,f3 uint) bool: (f3 in 2,3)&&(op==0x13||op==0x33&&w>>25==0)
+
 // A result of zero means no high bit is known to be zero.
 _zeros(w, op, f3, a, b uint) uint:
  if op == 0x03: return load_zeros(f3)
+ if less_than(w,op,f3): return 63
  if op == 0x13:
   if f3 == 0 && w >> 20 == 0: return a
-  if f3 == 2 || f3 == 3: return 63
   if (f3 == 1 || f3 == 5) && w >> 26 == 0:
    sh = w >> 20
    if f3 == 1: return if a > sh: a - sh else: 0
@@ -29,7 +31,6 @@ _zeros(w, op, f3, a, b uint) uint:
    if f3 == 7: return if a > z: a else: z
    return if a < z: a else: z
  if op == 0x33 && w >> 25 == 0:
-  if f3 == 2 || f3 == 3: return 63
   if f3 == 7: return if a > b: a else: b
   if f3 == 4 || f3 == 6: return if a < b: a else: b
   if f3 == 5: return a
