@@ -464,11 +464,16 @@ format_sigs_ast(ctx *Ctx, opts SigsOpts, linked ?const *find.ErrAliases=none) Bu
    push_loc_p(ctx,&sb,fd.file,m.file,fd.line,opts.lines,pref); sb.push_byte('\n')
  sb
 
-/// Counts public types and functions/methods in AST module `mid`.
-count_pub_ast(ctx *Ctx, mid uint, ntypes, nfns *uint):
- m = ctx.mods[mid]; nt = 0; nf = 0
+/// A module may export values or externs without contributing to either count.
+count_pub_ast(ctx const *Ctx,mid uint,ntypes,nfns *uint) bool:
+ m=ctx.mods[mid]
+ nt=0;nf=0;other=false
  for di..m.decl_n:
-  dc = ctx.decls[m.decl_s + di]
-  if (dc.kind in DK_STRUCT, DK_ENUM, DK_IFACE, DK_ERRALIAS) && pub_decl(dc): nt++
-  elif dc.kind == DK_FN && pub_fn(ctx,m,ctx.fndecls[dc.a]): nf++
- *ntypes = nt; *nfns = nf
+  dc=ctx.decls[m.decl_s+di]
+  if dc.kind==DK_FN:
+   if pub_fn(ctx,m,ctx.fndecls[dc.a]): nf++
+  elif dc.kind!=DK_TEST&&pub_decl(dc):
+   if dc.kind in DK_STRUCT,DK_ENUM,DK_IFACE,DK_ERRALIAS: nt++
+   else: other=true
+ *ntypes=nt;*nfns=nf
+ nt!=0||nf!=0||other
