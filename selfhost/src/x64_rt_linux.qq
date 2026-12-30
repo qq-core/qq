@@ -429,15 +429,18 @@ _emit_sleep_ns(a *Asm) uint:
 
 _emit_puts(a *Asm, fd, nl uint) uint:
  p = a.pos()
- a.mov_rr(RDX, RSI); a.mov_rr(RSI, RDI); a.mov_ri64(RDI, fd); sys(a, SYS_WRITE)
- a.mov_ri64(RDI, fd); lea_ro(a, RSI, nl); a.mov_ri64(RDX, 1); sys(a, SYS_WRITE)
+ x64_bt.write_all(a,fd,RDI,RSI)
+ lea_ro(a,RSI,nl)
+ a.mov_ri64(RDX,1)
+ x64_bt.write_all(a,fd,RSI,RDX)
  a.ret_()
  p
 
 _emit_print_int(a *Asm,fmt_pos uint,signed bool,frames *x64_heap_frames.Heap) uint uses alloc:
  p = prolog(a, 0, 0, 0, 0, 32)
  emit_print_int_prep(a, fmt_pos, 31, RDI, RSI, signed)
- a.add_i(RDX, 1); a.mov_rr(RSI, RAX); a.mov_ri64(RDI, 1); sys(a, SYS_WRITE)
+ a.add_i(RDX,1)
+ x64_bt.write_all(a,1,RAX,RDX)
  epilog(a, 0, 0, 0, 0)
  if a.symbols: frames.print(signed,p,a.pos())
  p

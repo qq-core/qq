@@ -144,13 +144,27 @@ _frames(g *AGen, id uint, b *Buf) uint uses alloc:
   i = loc.parent - 1
  put32(&g.ro, 0); off
 
+// A write replaces X0 with its result. Restore the descriptor on every retry.
+pkg write_all(a *Asm,fd,ptr,count uint) uses alloc:
+ a.mov_reg(2,count)
+ a.mov_reg(1,ptr)
+ p=a.pos()
+ a.movz(0,fd,0)
+ svc(a,SYS_WRITE)
+ a.adds_imm(31,0,4)
+ a.b_cc(CC_EQ,(p as int)-(a.pos() as int))
+ a.cmp_imm(0,0)
+ stop=a.reserve()
+ a.add(1,1,0)
+ a.sub(2,2,0)
+ a.cbnz(2,(p as int)-(a.pos() as int))
+ a.patch_cc_here(stop,CC_LE)
+
 _writer(a *Asm) uint uses alloc:
- p = a.pos()
- a.movz(0, 2, 0); svc(a, SYS_WRITE)
- a.adds_imm(31, 0, 4); a.b_cc(CC_EQ, (p as int) - (a.pos() as int))
- a.cmp_imm(0, 0); stop = a.reserve()
- a.add(1, 1, 0); a.sub(2, 2, 0); a.cbnz(2, (p as int) - (a.pos() as int))
- a.patch_cc_here(stop, CC_LE); a.ret(); p
+ p=a.pos()
+ write_all(a,2,1,2)
+ a.ret()
+ p
 
 // Binary search a table of four-word records by the byte offset of the call.
 _lookup(a *Asm, n uint) uint uses alloc:

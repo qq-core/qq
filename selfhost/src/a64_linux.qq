@@ -207,13 +207,17 @@ _emit_clock_ns(a *Asm,public_clock bool) uint:
 _emit_puts(a *Asm, nl, fd uint) uint:
  p = a.pos()
  j_empty = a.reserve()
- a.mov_reg(2, 1); a.mov_reg(1, 0); a.movz(0, fd, 0); svc(a, SYS_WRITE)
- a.patch_cbz_here(j_empty, 1)
- a.movz(0, fd, 0); emit_ro_addr(a, 1, nl); a.movz(2, 1, 0); svc(a, SYS_WRITE); a.ret()
+ a64_trap.write_all(a,fd,0,1)
+ a.patch_cbz_here(j_empty,1)
+ emit_ro_addr(a,1,nl)
+ a.movz(2,1,0)
+ a64_trap.write_all(a,fd,1,2)
+ a.ret()
  p
 
 _emit_print_int(a *Asm, fmt_pos uint, signed bool) uint:
- p = emit_print_int_prep(a, fmt_pos, signed); svc(a, SYS_WRITE)
+ p=emit_print_int_prep(a,fmt_pos,signed)
+ a64_trap.write_all(a,1,1,2)
  a.ldp_post(29,30,31,48);a.ret();a64_cfi.print_end(a,p,signed)
 
 // High two words of the 128 x 64 product. Scratch X16 and X17.
@@ -340,7 +344,11 @@ _emit_print_f(a *Asm, ro *Buf) uint:
  a.patch_b_here(j_zd); a.patch_b_here(j_scid); a.patch_b_here(j_negd); a.patch_b_here(j_intd)
  a.movz(16, '\n' as uint, 0); a.str_uoff(16, 10, 1, 0); a.add_imm(10, 10, 1)
  a.patch_b_here(j_nan); a.patch_b_here(j_infd)
- a.sub(2, 10, 9); a.mov_reg(1, 9); a.movz(0, 1, 0); svc(a, SYS_WRITE); a.add_imm(31, 31, 64); a.ret(); p
+ a.sub(2,10,9)
+ a64_trap.write_all(a,1,9,2)
+ a.add_imm(31,31,64)
+ a.ret()
+ p
 
 _copy_loop(a *Asm, bwd bool) uint:
  l8 = a.pos(); a.cmp_imm(16, 8); j1 = a.reserve()

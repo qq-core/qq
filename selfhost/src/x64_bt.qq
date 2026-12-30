@@ -94,20 +94,25 @@ _record(g *XGen, site Site, names, headers *Vec<uint>, b, rec *Buf) uint uses al
  g.ro.push(rec.as_str())
  off
 
-// Write RSI[0..RDX] to stderr, including short writes and interruptions.
-_writer(a *Asm) uint uses alloc:
- p = a.pos()
- a.mov_ri64(RDI, 2)
- retry = a.pos()
- sys(a, SYS_WRITE)
- a.cmp_i(RAX, -4)
- a.jcc_pos(CC_E, retry)
- a.test_(RAX, RAX)
- stop = a.jcc_rel32(CC_LE)
- a.add(RSI, RAX)
- a.sub(RDX, RAX)
- a.jcc_pos(CC_NE, retry)
+// Keep the remaining slice in RSI and RDX across interruptions and short writes.
+pkg write_all(a *Asm,fd,ptr,count uint) uses alloc:
+ a.mov_rr(RDX,count)
+ a.mov_rr(RSI,ptr)
+ a.mov_ri64(RDI,fd)
+ retry=a.pos()
+ sys(a,SYS_WRITE)
+ a.cmp_i(RAX,-4)
+ a.jcc_pos(CC_E,retry)
+ a.test_(RAX,RAX)
+ stop=a.jcc_rel32(CC_LE)
+ a.add(RSI,RAX)
+ a.sub(RDX,RAX)
+ a.jcc_pos(CC_NE,retry)
  a.patch_here(stop)
+
+_writer(a *Asm) uint uses alloc:
+ p=a.pos()
+ write_all(a,2,RSI,RDX)
  a.ret_()
  p
 

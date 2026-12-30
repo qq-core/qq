@@ -2,7 +2,12 @@
 
 import x64_asm.*; import x64_rt_linux.*
 
-_SYS_WRITE = 1; _SYS_MMAP = 9; _SYS_MPROTECT = 10; _SYS_MUNMAP = 11; _SYS_CLONE = 56; _SYS_EXIT = 60; _SYS_FUTEX = 202
+_SYS_MMAP=9
+_SYS_MPROTECT=10
+_SYS_MUNMAP=11
+_SYS_CLONE=56
+_SYS_EXIT=60
+_SYS_FUTEX=202
 // CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID
 _CLONE_FLAGS = 0x350f00
 _FUTEX_WAIT = 0; _FUTEX_WAIT_PRIV = 128; _FUTEX_WAKE_PRIV = 129
@@ -191,7 +196,7 @@ emit_print_f_linux(a *Asm, ro *Buf) uint uses alloc:
  fmt_f = emit_fmt_f64(a, ro, false)
  p = prolog(a, 0, 0, 0, 0, 48)
  a.mov_rr(RSI, RSP); a.call_pos(fmt_f)
- a.mov_rr(RDX, RAX); a.mov_rr(RSI, RSP); a.mov_ri64(RDI, 1); sys(a, _SYS_WRITE)
+ x64_bt.write_all(a,1,RSP,RAX)
  epilog(a, 0, 0, 0, 0)
  p
 
