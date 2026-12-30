@@ -35,9 +35,6 @@ _fp_used_mask(wp *word,tot,body uint) uint:
   if u==0xffffffff: break
  u
 
-_fp_cbr_tgt(w,k uint) int:
- if (w & 0xfc000000)==0x14000000: -1 else: a64_opt9.br_tgt9(k,w)
-
 _fp_sole_tgt(wp *word,tot,body,bi,t uint) bool:
  if t < bi+2||t > bi+10||t>=tot: return false
  trust:
@@ -49,8 +46,9 @@ _fp_sole_tgt(wp *word,tot,body,bi,t uint) bool:
    if k==bi: continue
    wk=wp[k] as uint
    if (wk & 0x1c000000)!=0x14000000: continue
-   bt=if (wk & 0x7c000000)==0x14000000: (k as int)+((((wk & 0x03ffffff) <<38) as int)>>38) else: _fp_cbr_tgt(wk,k)
-   if bt==(t as int): return false
+   // A call into this block also prevents forwarding across the branch.
+   if (wk&0xfc000000)==0x94000000: wk^=0x80000000
+   if a64_opt9.br_tgt9(k,wk)==(t as int): return false
   }
  true
 
@@ -137,8 +135,8 @@ pkg peep_fp_opt(wp *word,tp *uint,tot,body,fp_bad uint,has_jtab,ret_x1 bool) boo
     gm=0;dm=0;avail_d=pool_d
     if w==0xd503201f||w==0xd65f03c0||(w & 0x7c000000)==0x14000000||(w & 0xff9ffc1f)==0xd61f0000 {i++;continue}
    if w==0xd503201f {i++;continue}
-   if !has_jtab&&(gm|dm)!=0&&(w & 0x1c000000)==0x14000000:
-    bt=_fp_cbr_tgt(w,i)
+   if !has_jtab&&(gm|dm)!=0&&(w&0x1c000000)==0x14000000&&(w&0x7c000000)!=0x14000000:
+    bt=a64_opt9.br_tgt9(i,w)
     if bt > (i as int)&&_fp_sole_tgt(wp,tot,body,i,bt as uint) {
      sav_t=bt as uint
      sav_gm=gm
