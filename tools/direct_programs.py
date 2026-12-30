@@ -99,6 +99,8 @@ def exercise(source, target, command, folder):
         options["preexec_fn"] = limit_heap
     if name == "poll_file_fds" and target == "x86_64-windows":
         command = [*command, "windows"]
+    if name == "net_udp_packet_limits_linux" and canonical_target(target) == "aarch64":
+        command = [*command, "darwin"]
     timeout = 5 if name.startswith("reactor_") else 30
     p = subprocess.run(command, cwd=folder, capture_output=True, timeout=timeout, **options)
     expected = {

@@ -12,12 +12,6 @@ _check(host str,size uint)!net|deadline|wouldblock uses alloc io net:
  use received=vec.zeros<byte>(65_537)
  for i..size: data[i]=(i%251) as byte
 
- for invalid in [size+1,data.len]:
-  rejected=false
-  _=tx.try_send_to(data[..invalid],dst) !net {rejected=true;0} !wouldblock: fail wouldblock
-  assert(rejected)
- assert(rx.poll_events(net.POLL_IN,0)?==0)
-
  end=net.deadline_after(3000)?
  for capacity in [size-1,size]:
   received[0]=111;received[capacity+1]=222
@@ -31,6 +25,13 @@ _check(host str,size uint)!net|deadline|wouldblock uses alloc io net:
  empty=rx.receive_from(received[1..size+1],end)?
  assert(empty.n==0&&!empty.truncated&&empty.peer==src)
  assert(received[0]==111&&received[size+1]==222)
+
+ // Try the possible IPv6 jumbogram last. Darwin may accept it without guaranteeing delivery.
+ for n in [data.len,size+1]:
+  sent=tx.try_send_to(data[..n],dst) !net:
+   assert(rx.poll_events(net.POLL_IN,0)?==0)
+   continue
+  assert(dst.v6&&n==size+1&&arg(1)=="darwin"&&sent==n)
 
 main()!net|deadline|wouldblock uses alloc io net:
  _check("127.0.0.1",65_507)?
