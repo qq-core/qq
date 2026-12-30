@@ -270,8 +270,15 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
  if rt_bit(used, RT_PRINT_I): rpos[RT_PRINT_I] = _emit_print_int(a, fmt_pos, true)
  if rt_bit(used, RT_PRINT_F): rpos[RT_PRINT_F] = x64_rt_sys.emit_print_f_linux(a, ro)
  x64_rt_sys.emit_sync_linux(a, used, &rpos, alloc_pos, free_pos, mt_off, need_cv_wait_timeout, trap_pos)
- if rt_bit(used, RT_ARGS_LEN) { p = a.pos(); lea_glob(a, RAX, argc_off); a.load(RAX, RAX, 0, 8); a.ret_(); rpos[RT_ARGS_LEN] = p }
- if rt_bit(used, RT_ARG): rpos[RT_ARG] = _emit_arg(a, argc_off)
+ if rt_bit(used,RT_ARGS_LEN):
+  p=a.pos()
+  lea_glob(a,RAX,argc_off)
+  a.load(RAX,RAX,0,8)
+  a.ret_()
+  rpos[RT_ARGS_LEN]=if a.symbols: leaves.add(elf64.ARGS_LEN,p,a.pos(),1) else: p
+ if rt_bit(used,RT_ARG):
+  p=_emit_arg(a,argc_off)
+  rpos[RT_ARG]=if a.symbols: leaves.add(elf64.ARG,p,a.pos(),1) else: p
  if rt_bit(used, RT_SYS_RANDOM): rpos[RT_SYS_RANDOM] = _emit_sys_random(a)
  if need_sha: rpos[RT_SHA256_BLOCK] = x64_sha2.emit_sha256_block(a, ro, false, sha_off)
  x64_crc.emit_crc32_thunks(a, ro, used, &rpos, need_crc_str, false, crc_off)
