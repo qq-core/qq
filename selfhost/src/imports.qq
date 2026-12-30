@@ -119,6 +119,7 @@ reg_imports(sm *Sema) uses alloc mem:
  sm.glob_head.grow_fill(nm, NO); sm.has_imp.reset_zeros(nm)
  for ai..sm.ctx.package_aliases.len:
   a=sm.ctx.package_aliases[ai]
+  if a.name==sm.ctx.mods[a.target].name&&!pkg_route.locked_module(sm.ctx,a.target): continue
   sm.alias_map.set(key_mi(&sm.ctx.sp,a.from,a.name),a.target)
  for mi..nm:
   m = sm.ctx.mods[mi]
@@ -268,10 +269,21 @@ pkg type_repair_qualifier(sm const *Sema,from,owner uint,name str) ?str uses all
   alias=import_alias(imp)
   if chosen.len>0 && !str_lt(alias,chosen): continue
   if tok.source_identifier(alias) && sm.lookup_member_mod(from,alias,name)==owner: chosen=alias
- if chosen.len==0:
-  chosen=sm.ctx.mods[owner].name
-  if !tok.source_identifier(chosen) || sm.lookup_member_mod(from,chosen,name)!=owner: return none
- chosen
+ if chosen.len>0: return chosen
+ // A peer may have an internal name when two files share a stem.
+ for a in sm.ctx.package_aliases:
+  if a.from!=from||chosen.len>0&&!str_lt(a.name,chosen): continue
+  if tok.source_identifier(a.name)&&sm.lookup_member_mod(from,a.name,name)==owner: chosen=a.name
+ if chosen.len>0: return chosen
+ // A new prelude request can change which module owns an existing name.
+ bit=prs.prelude_bit(name)
+ if bit!=0&&(sm.ctx.files[m.file].prelude & bit)==0&&collect_prelude_refs(sm.ctx,m,bit)!=0: return none
+ pk=if has_sym(sm,owner,name,PK_GTYPE): PK_GTYPE else: PK_TYPE
+ if scalar_by_name(name)==NO&&!has_sym(sm,from,name,pk):
+  hit=imported(sm,from,name,pk)
+  if hit==owner||hit==NO&&resolve_prelude(sm,from,name,pk)==owner: return ""
+ // A new sibling prefix can change an existing module binding.
+ none
 
 // Only explicit nongeneric signatures use the suggested type for recovery.
 pkg missing_generic_module(sm *Sema, mi uint, nm str, arity, fi, ln, col uint, rep, recover bool) uint uses alloc mem io:

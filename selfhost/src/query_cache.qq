@@ -136,42 +136,48 @@ _append_raw<T>(a *Vec<T>,b const *Vec<T>) uses alloc mem: append_range(a,b,0,b.l
 Plan.reparse(ctx *Ctx) bool uses alloc mem io:
  if edges.len<2 || !fs.is_file(ctx.files[0].path): return false
  src=pkg_cache.read_src(ctx.files[0].path) !_: return false
- if !_replace(ctx,src) { pkg_cache.free_str(src); return false }
- pkg_cache.free_str(ctx.files[0].src)
- ctx.files[0].src=src
- true
+ if prelude=_replace(ctx,src):
+  pkg_cache.free_str(ctx.files[0].src)
+  ctx.files[0].src=src
+  ctx.files[0].prelude=prelude
+  return true
+ pkg_cache.free_str(src)
+ false
 
-Plan._replace(ctx *Ctx,src str) bool uses alloc mem io:
- if !str.is_utf8(src): return false
+// Equal import edges can hide a change to the unqualified types in the source.
+Plan._replace(ctx *Ctx,src str) ?byte uses alloc mem io:
+ if !str.is_utf8(src): return none
  toks=vec.new<tok.Tok>(); ind=vec.new<uint>(); psc=prs.scratch_new()
  root=ctx_new()
  root.quiet=true
  root.files.push(File{=src})
  lex.Lexer{ctx=&root out=&toks indents=&ind}.scan()
  _=prs.parse_module_with(&root,"",0,&toks,&psc)
- if root.errs!=0 || root.mods[0].has_pkg!=ctx.mods[0].has_pkg: return false
+ if root.errs!=0||root.mods[0].has_pkg!=ctx.mods[0].has_pkg: return none
  e=edges[0]
  old=e.end.errors
  cur=error_syntax(&root)
- if old.payload!=cur.payload||old.typed!=cur.typed||old.callable!=cur.callable: return false
+ if old.payload!=cur.payload||old.typed!=cur.typed||old.callable!=cur.callable: return none
  // A different import path needs resolution even when both file names have the same length.
- if root.imports.len!=e.end.counts.imports: return false
+ if root.imports.len!=e.end.counts.imports: return none
  for i..root.imports.len:
-  if root.imports[i].path!=ctx.imports[i].path: return false
+  if root.imports[i].path!=ctx.imports[i].path: return none
   root.imports[i].target=ctx.imports[i].target
  m=root.mods[0]; m.name=ctx.mods[0].name
- if imports.collect_prelude_refs(&root,m,psc.prelude)!=e.prelude: return false
- if !same_peers(&root,m,names[e.first..e.first+e.n]): return false
+ // Reshaping reuses the parser scratch for later files.
+ prelude=psc.prelude
+ if imports.collect_prelude_refs(&root,m,prelude)!=e.prelude: return none
+ if !same_peers(&root,m,names[e.first..e.first+e.n]): return none
  same=true
  for f in Counts.fields: if f.ptr(&root).len!=f.get(e.end.counts): same=false
  if same:
   for f in Counts.fields: _overwrite(f.ptr(ctx),f.ptr(&root))
- elif !_reshape(ctx,&root,toks,ind,&psc): return false
+ elif !_reshape(ctx,&root,toks,ind,&psc): return none
  // Release the previous edit only after overwriting its last parsed views.
  rewind_checked(&ctx.edited, PoolMark{})
  _append_raw(&ctx.edited.chunks,&root.sp.chunks)
  root.sp.chunks.clear()
- true
+ prelude
 
 // A changed table boundary renumbers later nodes. Parse the verified source
 // bytes in the same order, retaining only file identities and import edges.

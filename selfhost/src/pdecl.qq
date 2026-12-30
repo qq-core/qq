@@ -53,6 +53,7 @@ parse_mod(p *Parser,name str) uint uses alloc mem io:
   if p.pos==bef && !p.at(TK_EOF) { p.bump(); p.recover_line() }
  if p.depth_hit { p.ctx.decls.truncate(dm); has_pkg=false }
  mid=p.ctx.mods.len
+ if p.file<p.ctx.files.len: p.ctx.files[p.file].prelude=p.sc.prelude
  p.ctx.mods.push(Mod{=name file=p.file imp_s=im imp_n=p.ctx.imports.len-im decl_s=dm decl_n=p.ctx.decls.len-dm =has_pkg})
  mid
 

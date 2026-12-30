@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from query_client import session
+
 
 STD = Path(__file__).resolve().parents[1] / "std"
 DECL = "struct Row: n uint\n"
@@ -110,15 +112,90 @@ CASES = (
 )
 
 
+MAKER = {"dir/schema.qq": DECL, "dir/maker.qq": "import schema\nmake() schema.Row: schema.Row{1}\n"}
+CALL = "import dir/maker\nf() uint!gone: fail bad(maker.make())\n"
+SELFHOST = (
+    ("transitive", {**MAKER, "schema.qq": "struct Row: n bool\n"}, CALL, None),
+    ("visible", MAKER, "import dir/schema as data\n" + CALL, "|bad(data.Row)"),
+    (
+        "manifest_peer", {"qq.toml": 'entry="src/main.qq"\nsrc="src"\n', "left.qq": DECL},
+        "f() uint!gone: fail bad(left.Row{1})\n", "|bad(left.Row)",
+    ),
+    ("keyword_module", {"if.qq": DECL}, 'import "if.qq": Row\nf(x Row) uint!gone: fail bad(x)\n', "|bad(Row)"),
+    (
+        "ambiguous", {"if.qq": DECL + "make() Row: Row{1}\n", "else.qq": DECL},
+        'import "if.qq": Row, make\nimport "else.qq": Row\nf() uint!gone: fail bad(make())\n', None,
+    ),
+    (
+        "implicit_export", {"dir/left.qq": DECL, "api.qq": "pub import dir/left: Row\nrow() Row: Row{1}\n"},
+        "f() uint!gone: fail bad(api.row())\n", "|bad(api.Row)",
+    ),
+    (
+        "changed_binding",
+        {
+            "d/Left.qq": "other() uint: 1\n", "Left.qq": DECL,
+            "api.qq": "import Left as d\nrow() d.Row: d.Row{1}\n",
+        },
+        "import d/Left as rival\nimport api\ng() uint: Left.other()\nf() uint!gone: fail bad(api.row())\n", None,
+    ),
+    (
+        "prelude_order",
+        {
+            "project.qq": "import d/vec as first\nimport sub/d_vec as second\n",
+            "d/vec.qq": "struct Other: n uint\n",
+            "sub/d_vec.qq": "other() uint: 1\n",
+            "api.qq": "make() Vec<uint> uses alloc: vec.new<uint>()\n",
+        },
+        "import project\nimport api\ng() uint: d_vec.other()\nf() uint!gone uses alloc: fail bad(api.make())\n",
+        None,
+    ),
+    ("prelude", {}, "f(x Vec<uint>) uint!gone uses alloc: fail bad(x)\n", "|bad(Vec<uint>)"),
+)
+
+
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def check(compiler, source, status):
     result = subprocess.run(
         [compiler, "check", "--no-cache", "--json", source.name], cwd=source.parent,
         env=dict(os.environ, QQ_STD=str(STD)), capture_output=True, check=False, timeout=20,
     )
-    assert result.returncode == status and not result.stderr, (compiler, source, result)
+    require(result.returncode == status and not result.stderr, (compiler, source, result))
     report = json.loads(result.stdout)
-    assert report["ok"] is (status == 0), (compiler, source, report)
+    require(report["ok"] is (status == 0), (compiler, source, report))
     return report.get("errors", [])
+
+
+def replay(compiler, source, program, insertion):
+    original = program.encode()
+    source.write_bytes(original)
+    errors = check(compiler, source, 1)
+    require([error["code"] for error in errors] == ["E104"], (compiler, source, errors))
+    fix = errors[0].get("fix")
+    if insertion is None:
+        require(fix is None, (source, fix))
+        return
+    require(fix is not None and fix["new"] == insertion, (source, fix, insertion))
+    lo, hi = fix["p"]
+    require(original[lo:hi] == fix["old"].encode(), (source, fix))
+    source.write_bytes(original[:lo] + fix["new"].encode() + original[hi:])
+    require(not check(compiler, source, 0), (source, fix))
+
+
+def reparse(compiler, source):
+    # Keep imports flat so the editor can reparse after renaming the local Vec.
+    local = "struct Vec<T>: n T\nh(x Vec<uint>) uint: x.n\n"
+    with session(compiler, source.parent, source.name, std=STD) as request:
+        for declaration in (local, local.replace("Vec", "Box")):
+            text = "import api\n" + declaration + "f() uint!gone uses alloc: fail bad(api.make())\n"
+            source.write_text(text, encoding="utf-8")
+            fresh = check(compiler, source, 1)
+            live = request("c")
+            require(not live["ok"] and live["errors"] == fresh, (live, fresh))
+            require([e["code"] for e in fresh] == ["E104"] and "fix" not in fresh[0], fresh)
 
 
 def main():
@@ -128,29 +205,22 @@ def main():
     args = parser.parse_args()
     compilers = tuple(dict.fromkeys((args.qqc.resolve(), args.qq.resolve())))
     with tempfile.TemporaryDirectory(prefix="qq-payload-repair-") as directory:
-        for name, modules, program, insertion in CASES:
+        for case in CASES + SELFHOST:
+            name, modules, program, insertion = case
             root = Path(directory) / name
             root.mkdir()
             for filename, text in modules.items():
                 path = root / filename
                 path.parent.mkdir(exist_ok=True, parents=True)
                 path.write_text(text, encoding="utf-8")
-            source = root / "main.qq"
-            original = program.encode()
-            for compiler in compilers:
-                source.write_bytes(original)
-                errors = check(compiler, source, 1)
-                assert [error["code"] for error in errors] == ["E104"], (compiler, name, errors)
-                fix = errors[0].get("fix")
-                if insertion is None:
-                    assert fix is None, (compiler, name, fix)
-                    continue
-                assert fix is not None and fix["new"] == insertion, (compiler, name, fix)
-                lo, hi = fix["p"]
-                assert original[lo:hi] == fix["old"].encode(), (compiler, name, fix)
-                source.write_bytes(original[:lo] + fix["new"].encode() + original[hi:])
-                assert check(compiler, source, 0) == []
-    print(f"Checked {len(compilers)} compiler builds across {len(CASES)} cases. All E104 edits recheck cleanly.")
+            source = root / ("src/main.qq" if "qq.toml" in modules else "main.qq")
+            source.parent.mkdir(exist_ok=True)
+            tools = (args.qq.resolve(),) if case in SELFHOST else compilers
+            for compiler in tools:
+                replay(compiler, source, program, insertion)
+            if name == "prelude_order":
+                reparse(args.qq.resolve(), source)
+    print(f"PASS {len(CASES)} E104 cases on {len(compilers)} compilers and {len(SELFHOST)} selfhost binding cases")
 
 
 if __name__ == "__main__":

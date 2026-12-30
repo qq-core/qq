@@ -93,11 +93,15 @@ Retries._record_binding(sp *Pool,to *Vec<load.Binding>,ir load.ImpRes,
  elif from!=ast.NO&&ir.st==load.ST_OK:
   peers.push(Peer{=from selected=ir.selected path=ir.item.canon name=sp.dup(selector)})
 
+// Keep the selectors already used by the caller for typed error repairs.
+_keep_alias(ctx const *ast.Ctx,b Peer,target uint) bool:
+ target!=ast.NO&&(ctx.has_fail_payload||ctx.has_payload_type||locked_module(ctx,target)||ctx.mods[target].name!=b.name)
+
 pkg Retries.same_aliases(ctx const *ast.Ctx,seen const *map.StrMap) bool:
  i=0
  for b in peers:
   target=seen.get(b.path) ??ast.NO
-  if target!=ast.NO&&(locked_module(ctx,target)||ctx.mods[target].name!=b.name):
+  if _keep_alias(ctx,b,target):
    if i>=ctx.package_aliases.len: return false
    a=ctx.package_aliases[i]
    if a.from!=b.from||a.target!=target||a.name!=b.name: return false
@@ -137,7 +141,7 @@ Retries._bind_aliases(ctx *ast.Ctx,seen const *map.StrMap,plan *query_cache.Plan
  clear_aliases(ctx)
  for b in peers:
   target=seen.get(b.path) ??ast.NO
-  if target!=ast.NO&&(locked_module(ctx,target)||ctx.mods[target].name!=b.name):
+  if _keep_alias(ctx,b,target):
    ctx.package_aliases.push(Alias{from=b.from =target name=ctx.package_alias_pool.dup(b.name)})
  plan.changed=true
 
