@@ -200,7 +200,7 @@ pkg rv_move_sp(st *RvState,base,delta int,wide bool) str:
  st.sp=next;rv_forget_recent_store(st)
  ""
 
-pkg rv_join_kind(sp,floor int,k1 byte,l1,h1 int,k2 byte,l2,h2 int) (byte,int,int):
+pkg rv_join_kind(sp,floor int,k1 byte,l1,h1 int,k2 byte,l2,h2 int,widen bool=true) (byte,int,int):
  if k1==2||k2==2: return (2,0,0)
  if k1==0:
   if k2==0: return (0,0,0)
@@ -213,7 +213,7 @@ pkg rv_join_kind(sp,floor int,k1 byte,l1,h1 int,k2 byte,l2,h2 int) (byte,int,int
  lo=if l1 < l2: l1 else: l2
  hi=if h1 > h2: h1 else: h2
  if lo < RV_MIN_LO||hi>=0: return (2,0,0)
- if k1==3&&k2==3:
+ if widen&&k1==3&&k2==3:
   if lo < l1: lo=if lo>=sp: sp else: RV_MIN_LO
   if hi > h1:
    ceil=floor - 8
@@ -225,16 +225,33 @@ pkg rv_ovf_add(st *RvState,alo,ahi int,kind byte,lo,hi int):
  if kind==0: return
  if st.ovf_kind==0 {st.ovf_alo=alo;st.ovf_ahi=ahi}
  else {if alo < st.ovf_alo: st.ovf_alo=alo;if ahi > st.ovf_ahi: st.ovf_ahi=ahi}
- if st.ovf_kind==2: return
- if kind==2||lo < RV_MIN_LO||hi>=0 {st.ovf_kind=2;st.ovf_lo=0;st.ovf_hi=0;return}
- if st.ovf_kind==0 {st.ovf_kind=3;st.ovf_lo=lo;st.ovf_hi=hi;return}
- if lo < st.ovf_lo: st.ovf_lo=lo
- if hi > st.ovf_hi: st.ovf_hi=hi
+ k,l,h=rv_join_kind(0,0,st.ovf_kind,st.ovf_lo,st.ovf_hi,kind,lo,hi,false)
+ st.ovf_kind=k;st.ovf_lo=l;st.ovf_hi=h
+
+// A range of starts carries no stride. Only a single matching word is whole.
+pkg rv_spill_kind(k byte,lo,hi,slo,shi int,width int=8) byte:
+ if k==0||slo>=hi+8||lo>=shi+width: return 0
+ if width!=8||lo!=slo||hi!=slo||slo!=shi: return 2
+ k
+
+// Combine alternatives at the same address before widening across paths.
+pkg rv_spill_value(k byte,lo,hi int,ok byte,ol,oh int) (byte,int,int):
+ if ok==0: return (k,lo,hi)
+ rv_join_kind(0,0,k,lo,hi,ok,ol,oh,false)
+
+_ovf_store(st *RvState,slo,shi,width int,exact bool):
+ if st.ovf_kind==0: return
+ hit=rv_spill_kind(1,st.ovf_alo,st.ovf_ahi,slo,shi,width)
+ if hit==2||(exact&&hit==1):
+  st.ovf_kind=if hit==2: 2 as byte else: 0 as byte
+  st.ovf_lo=0;st.ovf_hi=0
 
 pkg rv_mem_store(st *RvState,addr,width int,kind byte,lo,hi int):
  // Only adjacent scalar stores from an aligned word boundary can replace a whole spill.
  start=if width<8&&kind==0&&addr==st.scalar_end: addr - (addr&7) else: addr
  st.scalar_end=if kind==0&&(start&7)==0&&addr+width<start+8: addr+width else: 0
+ _ovf_store(st,start,start,addr+width-start,true)
+ replaced=false
  i=0
  while i < st.mem_n:
   old=st.mem_addr[i]
@@ -245,26 +262,26 @@ pkg rv_mem_store(st *RvState,addr,width int,kind byte,lo,hi int):
      st.mem_addr[i]=st.mem_addr[st.mem_n];st.mem_kind[i]=st.mem_kind[st.mem_n]
      st.mem_lo[i]=st.mem_lo[st.mem_n];st.mem_hi[i]=st.mem_hi[st.mem_n]
      continue
-    else {st.mem_kind[i]=kind;st.mem_lo[i]=lo;st.mem_hi[i]=hi}
-    return
-   st.mem_kind[i]=2
+    st.mem_kind[i]=kind;st.mem_lo[i]=lo;st.mem_hi[i]=hi
+    replaced=true
+   else: st.mem_kind[i]=2
   i++
- if st.ovf_kind==3&&width < 8&&addr < st.ovf_ahi+8&&st.ovf_alo < addr+width:
-  st.ovf_kind=2;st.ovf_lo=0;st.ovf_hi=0
- if kind!=0:
-  if st.mem_n==RV_MEM_CAP {rv_ovf_add(st,addr,addr,kind,lo,hi);return}
-  st.mem_addr[st.mem_n]=addr;st.mem_lo[st.mem_n]=lo;st.mem_hi[st.mem_n]=hi;st.mem_kind[st.mem_n]=kind;st.mem_n++
+ if kind!=0&&!replaced:
+  k=if width==8: kind else: 2 as byte
+  if st.mem_n==RV_MEM_CAP {rv_ovf_add(st,addr,addr,k,lo,hi);return}
+  st.mem_addr[st.mem_n]=addr;st.mem_kind[st.mem_n]=k
+  st.mem_lo[st.mem_n]=lo;st.mem_hi[st.mem_n]=hi
+  st.mem_n++
 
 pkg rv_mem_store_bound(st *RvState,slo,shi,width int,kind byte,lo,hi int):
+ _ovf_store(st,slo,shi,width,false)
  for i..st.mem_n:
   old=st.mem_addr[i]
-  if slo < old+8&&old < shi+width:
-   if width==8:
-    nk,nl,nh=rv_join_kind(st.sp,rv_save_floor(st),st.mem_kind[i],st.mem_lo[i],st.mem_hi[i],kind,lo,hi)
-    st.mem_kind[i]=nk;st.mem_lo[i]=nl;st.mem_hi[i]=nh
-   else: st.mem_kind[i]=2
- if st.ovf_kind==3&&width < 8&&slo < st.ovf_ahi+8&&st.ovf_alo < shi+width:
-  st.ovf_kind=2;st.ovf_lo=0;st.ovf_hi=0
+  hit=rv_spill_kind(1,old,old,slo,shi,width)
+  if hit==2: st.mem_kind[i]=2
+  elif hit==1:
+   nk,nl,nh=rv_join_kind(st.sp,rv_save_floor(st),st.mem_kind[i],st.mem_lo[i],st.mem_hi[i],kind,lo,hi)
+   st.mem_kind[i]=nk;st.mem_lo[i]=nl;st.mem_hi[i]=nh
  if kind!=0:
   if width==8: rv_ovf_add(st,slo,shi,kind,lo,hi)
   else: rv_ovf_add(st,slo,shi,2,0,0)
@@ -297,30 +314,25 @@ pkg rv_amo_step(st *RvState,w uint):
  elif amo!=2&&st.sv!=0&&(k==2||st.addr_uncertain): st.sv|=0x80000000
 
 pkg rv_mem_load(st *RvState,addr,width int) (byte,int,int):
- for i..st.mem_n:
-  old=st.mem_addr[i]
-  if addr < old+8&&old < addr+width:
-   if addr==old&&width==8:
-    if st.mem_kind[i]==1: return (1,st.mem_lo[i],st.mem_hi[i])
-    if st.mem_kind[i]==3: return (3,st.mem_lo[i],st.mem_hi[i])
-   return (2,0,0)
- if st.ovf_kind!=0&&addr < st.ovf_ahi+8&&st.ovf_alo < addr+width:
-  if width==8&&st.ovf_kind!=2: return (3,st.ovf_lo,st.ovf_hi)
-  return (2,0,0)
- (0,0,0)
+ rv_mem_load_bound(st,addr,addr,width,true)
 
-pkg rv_mem_load_bound(st *RvState,slo,shi,width int) (byte,int,int):
- rk byte=0;rlo int=0;rhi int=0
+pkg rv_mem_load_bound(st *RvState,slo,shi,width int,exact bool=false) (byte,int,int):
+ ok=rv_spill_kind(st.ovf_kind,st.ovf_alo,st.ovf_ahi,slo,shi,width)
+ if ok==2: return (2,0,0)
+ found=st.mem_n
  for i..st.mem_n:
   old=st.mem_addr[i]
-  if slo < old+8&&old < shi+width:
-   mk=if width==8: st.mem_kind[i] else: 2 as byte
-   rk,rlo,rhi=rv_join_kind(st.sp,rv_save_floor(st),rk,rlo,rhi,mk,st.mem_lo[i],st.mem_hi[i])
- if st.ovf_kind!=0&&slo < st.ovf_ahi+8&&st.ovf_alo < shi+width:
-  ok=if width==8: st.ovf_kind else: 2 as byte
-  rk,rlo,rhi=rv_join_kind(st.sp,rv_save_floor(st),rk,rlo,rhi,ok,st.ovf_lo,st.ovf_hi)
- if rk==1: rk=3
- (rk,rlo,rhi)
+  hit=rv_spill_kind(st.mem_kind[i],old,old,slo,shi,width)
+  if hit==2: return (2,0,0)
+  if hit!=0: found=i
+ if found==st.mem_n:
+  if ok==0: return (0,0,0)
+  return (ok,st.ovf_lo,st.ovf_hi)
+ k=st.mem_kind[found]
+ lo=st.mem_lo[found]
+ hi=st.mem_hi[found]
+ if !exact&&ok==0: return rv_join_kind(st.sp,0,0,0,0,k,lo,hi)
+ rv_spill_value(k,lo,hi,ok,st.ovf_lo,st.ovf_hi)
 
 // A plain float spill cannot introduce a stack address. Require proof from every
 // input register or a clean local load. An incoming FP register starts unknown.

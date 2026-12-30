@@ -1,5 +1,5 @@
 import verify_mc_rv64_index: Index
-import verify_mc_rv64_state: RvState,RV_MEM_CAP,rv_save_floor,rv_join_kind,rv_ovf_add,rv_reg_info,rv_set_reg
+import verify_mc_rv64_state.*
 
 /// Joins incoming `st` into previously recorded `prev` at a merge point.
 /// Returns (0, "") when converged, (1, "") when widened, or (-1, err) on mismatch.
@@ -38,34 +38,42 @@ pkg rv_join_state(prev,st *RvState) (int,str):
  st.ovf_alo=joal
  st.ovf_ahi=joah
 
+ // One bit per incoming spill. A shifted word can overlap two different
+ // slots, so an exact match does not end the search.
  old_n=prev.mem_n
+ matched=0
+ partial=0
  for i..old_n:
   addr=prev.mem_addr[i]
   pk=prev.mem_kind[i]
   pl=prev.mem_lo[i]
   ph=prev.mem_hi[i]
-  ck byte=0;cl int=0;ch int=0
-  if iok!=0&&addr < ioah+8&&ioal < addr+8 {ck=iok;cl=iol;ch=ioh}
+  prior=rv_spill_kind(pok,poal,poah,addr,addr)
+  ak,al,ah=rv_spill_value(pk,pl,ph,prior,pol,poh)
+  ck=rv_spill_kind(iok,ioal,ioah,addr,addr)
+  cl=iol
+  ch=ioh
   for j..st.mem_n:
-   if st.mem_addr[j]==addr {
-    ck=st.mem_kind[j]
-    cl=st.mem_lo[j]
-    ch=st.mem_hi[j]
-    break
-   }
-  jk,jl,jh=rv_join_kind(st.sp,floor,pk,pl,ph,ck,cl,ch)
+   other=st.mem_addr[j]
+   if other==addr:
+    matched|=1<<j
+    ck,cl,ch=rv_spill_value(st.mem_kind[j],st.mem_lo[j],st.mem_hi[j],ck,cl,ch)
+   elif addr<other+8&&other<addr+8:
+    ck=2
+    partial|=1<<j
+  jk,jl,jh=rv_join_kind(st.sp,floor,ak,al,ah,ck,cl,ch)
   if jk!=pk||(jk!=0&&jk!=2&&(jl!=pl||jh!=ph)):
    prev.mem_kind[i]=jk
    prev.mem_lo[i]=jl
    prev.mem_hi[i]=jh
    alias_changed=true
  for j..st.mem_n:
-  found=false
-  for i..old_n:
-   if prev.mem_addr[i]==st.mem_addr[j] {found=true;break}
-  if !found:
-   p_ok=if pok!=0&&st.mem_addr[j] < poah+8&&poal < st.mem_addr[j]+8: pok else: 0 as byte
-   jk,jl,jh=rv_join_kind(st.sp,floor,p_ok,pol,poh,st.mem_kind[j],st.mem_lo[j],st.mem_hi[j])
+  if (matched&(1<<j))==0:
+   addr=st.mem_addr[j]
+   prior=if (partial&(1<<j))!=0: 2 as byte else: rv_spill_kind(pok,poal,poah,addr,addr)
+   incoming=rv_spill_kind(iok,ioal,ioah,addr,addr)
+   ck,cl,ch=rv_spill_value(st.mem_kind[j],st.mem_lo[j],st.mem_hi[j],incoming,iol,ioh)
+   jk,jl,jh=rv_join_kind(st.sp,floor,prior,pol,poh,ck,cl,ch)
    if old_n < RV_MEM_CAP:
     prev.mem_addr[old_n]=st.mem_addr[j];prev.mem_kind[old_n]=jk
     prev.mem_lo[old_n]=jl;prev.mem_hi[old_n]=jh

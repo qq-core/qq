@@ -1,0 +1,103 @@
+import verify_mc_rv64_state.*
+import verify_mc_rv64_join: rv_join_state
+
+test "RV64 joins preserve only whole spill words on both paths":
+ for gap..10:
+  for order..2:
+   a=RvState{sp=-128}
+   b=a
+   left=(-80) as int
+   right=left+gap as int
+   rv_mem_store(&a,left,8,1,-32,-32)
+   rv_mem_store(&b,right,8,1,-32,-32)
+   if order!=0 {tmp=a;a=b;b=tmp}
+   again=b
+   changed,_=rv_join_state(&a,&b)
+   if gap==0: assert(changed==0&&rv_mem_load(&a,left,8).0==1)
+   elif gap<8:
+    assert(changed==1)
+    assert(rv_mem_load(&a,left,8).0==2&&rv_mem_load(&a,right,8).0==2)
+    assert(rv_mem_load_bound(&a,left,left,8).0==2)
+   else: assert(rv_mem_load(&a,left,8).0==3&&rv_mem_load(&a,right,8).0==3)
+   changed,_=rv_join_state(&a,&again)
+   assert(changed==0)
+
+test "RV64 spill joins cover slot 64, both neighbours and overflow":
+ full=RvState{sp=-1024}
+ for i..RV_MEM_CAP:
+  rv_mem_store(&full,-1024+8*(i as int),8,1,-64,-64)
+ same=full
+ changed,_=rv_join_state(&full,&same)
+ assert(changed==0&&full.ovf_kind==0)
+ assert(rv_mem_load_bound(&full,-520,-520,8).0==3)
+ assert(rv_mem_load_bound(&full,-520,-519,8).0==2)
+ shifted=RvState{sp=-1024}
+ rv_mem_store(&shifted,-524,8,1,-64,-64)
+ again=shifted
+ changed,_=rv_join_state(&full,&shifted)
+ assert(changed==1&&full.mem_kind[62]==2&&full.mem_kind[63]==2&&full.ovf_kind==2)
+ assert(rv_mem_load(&full,-536,8).0==3)
+ changed,_=rv_join_state(&full,&again)
+ assert(changed==0)
+
+test "RV64 overflow retains only a matching whole word":
+ for order..2:
+  exact=RvState{sp=-128}
+  other=exact
+  rv_mem_store(&exact,-80,8,1,-40,-40)
+  rv_ovf_add(&other,-80,-80,1,-32,-32)
+  assert(rv_mem_load(&other,-80,8).0==3&&rv_mem_load(&other,-79,8).0==2)
+  if order!=0 {tmp=exact;exact=other;other=tmp}
+  changed,_=rv_join_state(&exact,&other)
+  k,lo,hi=rv_mem_load(&exact,-80,8)
+  assert(changed==1&&k==3&&lo==-40&&hi==-32)
+  wide=RvState{sp=-128}
+  rv_ovf_add(&wide,-80,-79,1,-32,-32)
+  changed,_=rv_join_state(&exact,&wide)
+  assert(changed==1&&rv_mem_load(&exact,-80,8).0==2)
+
+test "RV64 shifted stores invalidate tracked and overflow words":
+ for gap..17:
+  addr=(gap as int)-88
+  for bounded..2:
+   s=RvState{sp=-128}
+   rv_mem_store(&s,-80,8,1,-48,-48)
+   rv_ovf_add(&s,-80,-80,1,-32,-32)
+   if bounded==0: rv_mem_store(&s,addr,8,0,0,0)
+   else: rv_mem_store_bound(&s,addr,addr,8,0,0,0)
+   if gap==0||gap==16: assert(s.mem_kind[0]==1&&s.ovf_kind==3)
+   elif gap!=8: assert(s.mem_kind[0]==2&&s.ovf_kind==2)
+   elif bounded==0: assert(rv_mem_load(&s,-80,8).0==0)
+   else: assert(rv_mem_load(&s,-80,8).0==3)
+
+test "RV64 a bounded store needs a single matching start":
+ s=RvState{sp=-128}
+ rv_mem_store(&s,-80,8,1,-48,-48)
+ for side..2:
+  a=s
+  start=(-81)+side as int
+  rv_mem_store_bound(&a,start,start+1,8,0,0,0)
+  assert(a.mem_kind[0]==2)
+ rv_ovf_add(&s,-81,-80,1,-32,-32)
+ rv_mem_store(&s,-80,8,1,-56,-56)
+ assert(s.ovf_kind==2&&rv_mem_load(&s,-80,8).0==2)
+
+test "RV64 simultaneous overflow and tracked facts contribute both bounds":
+ for order..2:
+  a=RvState{sp=-128}
+  b=a
+  rv_mem_store(&a,-80,8,1,-48,-48)
+  rv_ovf_add(&a,-80,-80,1,-32,-32)
+  k,lo,hi=rv_mem_load(&a,-80,8)
+  assert(k==3&&lo==-48&&hi==-32)
+  k,lo,hi=rv_mem_load_bound(&a,-80,-80,8)
+  assert(k==3&&lo==-48&&hi==-32)
+  rv_mem_store(&b,-80,8,1,-40,-40)
+  if order!=0 {tmp=a;a=b;b=tmp}
+  again=b
+  changed,_=rv_join_state(&a,&b)
+  assert(changed==1&&a.mem_kind[0]==3&&a.mem_lo[0]==-48&&a.mem_hi[0]==-32)
+  k,lo,hi=rv_mem_load(&a,-80,8)
+  assert(k==3&&lo==-48&&hi==-32)
+  changed,_=rv_join_state(&a,&again)
+  assert(changed==0)
