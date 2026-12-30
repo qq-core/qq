@@ -126,7 +126,12 @@ _literal(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem
  if !_plain(b,eid)||b.sm.einfo[eid].ty!=source_ty: return none
  ex=b.sm.ctx.exprs[eid]
  if ex.kind==EK_ARRAY:
-  if !mirv2_bridge_array.fill(b,slot,eid,loc): return none
+  t=b.sm.tys[source_ty]
+  if t.kind!=K_ARRAY||ex.b!=t.b: return none
+  tag=storage_type(b,t.a) else: return none
+  for i in 0..ex.b:
+   expr=b.sm.ctx.ids[ex.a+i]
+   if !_init(b,slot,i,expr,t.a,tag,loc,array=true): return none
   return slot
  ei=b.sm.einfo[eid]
  if ex.kind!=EK_STRUCT||ei.ord_n!=ex.c: return none
@@ -137,13 +142,18 @@ _literal(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem
   field_ty=b.sm.sfields[info.f_s+field].ty
   tag=storage_type(b,field_ty) else: return none
   expr=b.sm.ctx.lfields[ex.b+i].val
-  aggregate=tag>=AGGREGATE_BASE
-  value=if aggregate: source(b,expr,field_ty) else: mirv2_bridge_expr.lower(b,expr) else: return none
-  if !aggregate&&b.m.code[value].ty!=tag: return none
-  base=b.m.root(slot)
-  dst=_field(b,base,field,tag,loc)
-  _=b.m.add(ir.Inst{op=if aggregate: ir.COPY else: ir.STORE x=dst y=value =loc})
+  if !_init(b,slot,field,expr,field_ty,tag,loc): return none
  slot
+
+// A fallible initializer can split the block before the destination is built.
+_init(b *Builder,slot,ordinal,expr,expected,tag uint,loc ir.SourceLoc,array bool=false) bool uses alloc mem:
+ aggregate=tag>=AGGREGATE_BASE
+ value=if aggregate: source(b,expr,expected) else: mirv2_bridge_calls.coerce(b,expr,expected,loc) else: return false
+ item=if array: b.m.add(ir.Inst{op=ir.LIT ty=types.U64 x=ordinal =loc}) else: ordinal
+ base=b.m.root(slot)
+ dst=if array: mirv2_bridge_array.index_place(b,base,tag,item,loc) else: _field(b,base,item,tag,loc)
+ _=b.m.add(ir.Inst{op=if aggregate: ir.COPY else: ir.STORE x=dst y=value =loc})
+ true
 
 pkg snapshot(b *Builder,eid,source_ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
  ty=storage_type(b,source_ty) else: return none

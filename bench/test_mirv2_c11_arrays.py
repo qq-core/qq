@@ -17,19 +17,19 @@ def array_cases():
     yield from nested_slices()
     yield from receivers()
     yield from nested_arrays()
-    yield "array_record_copy", """struct Box: cells i16[3], ready bool
+    yield "array_record_copy", """struct Box: cells i16[3], ready bool, weight f64
 
-pick(index i8) int:
- original=Box{cells=[2,4,8] ready=true}
+pick(index,value i8,weight f32) int:
+ original=Box{weight=weight cells=[2,value,8] ready=true}
  saved=original.cells
  original.cells[index]+=9
  other i16[3]
  other=original.cells
- assert(saved[index]==4&&original.ready)
+ assert(saved[index]== -4&&original.ready&&original.weight==0.5)
  (other[index] as int)+(saved[2] as int)
 
-main() int: pick(1)
-""", 21, 2, None, None
+main() int: pick(1,-4,0.5)
+""", 13, 2, None, None
     yield "array_lengths", """struct Box: items u16[4]
 
 sum(first u16) int:

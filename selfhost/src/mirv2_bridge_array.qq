@@ -3,7 +3,6 @@ import ast.*
 import tys.*
 import mir2/ir
 import mir2/types
-import mir2/storage: AGGREGATE_BASE
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: location,scalar
 import mirv2_bridge_logic
@@ -21,23 +20,6 @@ pkg index_place(b *Builder,base,element,index uint,loc ir.SourceLoc) uint uses a
   return b.m.place(ir.PLACE_INDEX,ir.Place{root=d.root ty=element =base item=index formal=d.formal read_only=true},loc)
  p=b.m.places[src.x]
  b.m.place(ir.PLACE_INDEX,ir.Place{root=p.root ty=element =base item=index},loc)
-
-pkg fill(b *Builder,slot,eid uint,loc ir.SourceLoc) bool uses alloc mem:
- ex=b.sm.ctx.exprs[eid]
- first,count=(ex.a,ex.b)
- t=b.sm.tys[b.sm.einfo[eid].ty]
- if t.kind!=K_ARRAY||count!=t.b: return false
- element=mirv2_bridge_record.storage_type(b,t.a) else: return false
- aggregate=element>=AGGREGATE_BASE
- for i in 0..count:
-  expr=b.sm.ctx.ids[first+i]
-  value=if aggregate: mirv2_bridge_record.source(b,expr,t.a) else: mirv2_bridge_expr.lower(b,expr) else: return false
-  if !aggregate&&b.m.code[value].ty!=element: return false
-  index=b.m.add(ir.Inst{op=ir.LIT ty=types.U64 x=i =loc})
-  base=b.m.root(slot)
-  dst=index_place(b,base,element,index,loc)
-  _=b.m.add(ir.Inst{op=if aggregate: ir.COPY else: ir.STORE x=dst y=value =loc})
- true
 
 pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
  sm=b.sm
