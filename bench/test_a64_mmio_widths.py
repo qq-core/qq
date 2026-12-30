@@ -54,8 +54,8 @@ def expected():
 
 
 def collect(work):
-    command = [*A64.machine, "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
-               "-kernel", "image.bin", "-singlestep", "-d", "exec,nochain", "-D", "trace",
+    command = [*A64.machine, "-display", "none", "-monitor", "none", "-serial", "stdio", "-nic", "none",
+               "-no-reboot", "-kernel", "image.bin", "-singlestep", "-d", "exec,nochain", "-D", "trace",
                "-trace", "enable=memory_region_ops_read", "-trace", "enable=memory_region_ops_write"]
     result = subprocess.run(command, cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
     if (result.returncode, result.stdout, result.stderr) != (0, b"+", b""):
