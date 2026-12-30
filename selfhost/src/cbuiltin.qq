@@ -215,7 +215,9 @@ check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
    if ex.ival==1: _check_cast_operand(fc,av,t,cty)
   return cty
  if bid in BI_LOAD,BI_STORE,BI_VOLATILE_LOAD,BI_VOLATILE_STORE,BI_MEMZERO,BI_MEMCPY: return _mem(fc,ex,bid)
- if bid==BI_ALLOC: return _fixed(fc,ex,sm.mk_ptr(false,T_U8),T_U64)
+ if bid==BI_ALLOC:
+  ptr=sm.mk_ptr(false,T_U8)
+  return _fixed(fc,ex,ptr,T_U64)
  if bid==BI_REALLOC || bid==BI_FREE: return _heap(fc,ex,bid==BI_REALLOC)
  if bid==BI_PUTS || bid==BI_EPUTS: return _fixed(fc,ex,T_VOID,T_STR,view=true)
  if bid==BI_PRINT_U || bid==BI_EXIT: return _fixed(fc,ex,T_VOID,T_U64)
@@ -226,11 +228,13 @@ check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
  if bid==BI_TRUNCATE_FD: return _fixed(fc,ex,T_I64,T_U64,T_U64)
  if bid==BI_FILE_SYNC: return _fixed(fc,ex,T_I64,T_U64,T_BOOL)
  if bid==BI_SEEK_FD: return _fixed(fc,ex,T_I64,T_U64,T_I64,T_I64)
- if bid==BI_PREAD_FD: return _fixed(fc,ex,T_I64,T_U64,sm.mk_ptr(false,T_U8),T_U64,T_U64)
- if bid==BI_PWRITE_FD: return _fixed(fc,ex,T_I64,T_U64,sm.mk_ptr(true,T_U8),T_U64,T_U64)
+ if bid in BI_PREAD_FD,BI_PWRITE_FD:
+  ptr=sm.mk_ptr(bid==BI_PWRITE_FD,T_U8)
+  return _fixed(fc,ex,T_I64,T_U64,ptr,T_U64,T_U64)
  if bid in BI_FILE_STAT,BI_PATH_STAT:
   arr=sm.mk_array(T_U64,3)
-  return _fixed(fc,ex,T_I64,if bid==BI_FILE_STAT: T_U64 else: T_STR,sm.mk_ptr(false,arr))
+  ptr=sm.mk_ptr(false,arr)
+  return _fixed(fc,ex,T_I64,if bid==BI_FILE_STAT: T_U64 else: T_STR,ptr)
  if bid==BI_FILE_EXISTS: return _fixed(fc,ex,T_BOOL,T_STR)
  if bid in BI_REMOVE_FILE,BI_MKDIR,BI_CHMOD_EXEC,BI_PATH_KIND,BI_REMOVE_DIR:
   return _fixed(fc,ex,T_I64,T_STR)
@@ -246,8 +250,9 @@ check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
   pu=sm.mk_ptr(false,T_U64)
   return _fixed(fc,ex,T_I64,pu,pu,T_U64)
  if bid in BI_GETENV,BI_READ_DIR,BI_REALPATH:
-  if bid==BI_READ_DIR && ex.ival==2: return _fixed(fc,ex,sm.mk_opt(T_STR),T_STR,T_I64)
-  return _fixed(fc,ex,sm.mk_opt(T_STR),T_STR)
+  ret=sm.mk_opt(T_STR)
+  if bid==BI_READ_DIR&&ex.ival==2: return _fixed(fc,ex,ret,T_STR,T_I64)
+  return _fixed(fc,ex,ret,T_STR)
  if BI_AT_LOAD<=bid<=BI_AT_CAS:
   pu=sm.mk_ptr(false,T_U64)
   ret=if bid==BI_AT_STORE: T_VOID else: T_U64
@@ -283,7 +288,9 @@ check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
  if bid in BI_POPCNT,BI_CLZ,BI_CTZ,BI_BSWAP64: return _fixed(fc,ex,T_U64,T_U64)
  if bid==BI_BSWAP32: return _fixed(fc,ex,T_U32,T_U32)
  if bid==BI_UMULH || bid==BI_ALIGN_UP: return _fixed(fc,ex,T_U64,T_U64,T_U64)
- if bid==BI_SYS_RANDOM: return _fixed(fc,ex,T_I64,sm.mk_ptr(false,T_U8),T_U64)
+ if bid==BI_SYS_RANDOM:
+  ptr=sm.mk_ptr(false,T_U8)
+  return _fixed(fc,ex,T_I64,ptr,T_U64)
  if bid==BI_ASSERT: return _fixed(fc,ex,T_VOID,T_BOOL)
  if bid==BI_TRAP: return _fixed(fc,ex,T_VOID)
  if bid==BI_COMPTIME_ERR:
