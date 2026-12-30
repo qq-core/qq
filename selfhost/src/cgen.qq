@@ -224,7 +224,7 @@ push_imp(g *CGen, lid uint, init_live bool) uses alloc mem:
  g.clean.push(Cleanup{is_use=true is_ptr=false s=0 n=0 lid=lid cfid=ld.cfid flag_lid=if ld.flag_lid != NO: ld.flag_lid + 1 else: 0})
 w_rep_slot(g *CGen, ra drop_plan.RepAct) uses alloc mem:
  if ra.target!=NO && g.sm.ty_size(g.sm.einfo[ra.target].ty)==0:
-  w(g,"*(("); w(g,cty(g,g.sm.einfo[ra.target].ty)); w(g,"*)((uint8_t*)&"); w_lv(g,ra.lid); wb(g,'+'); wu(g,ra.off); w(g,"))"); return
+  w(g,"*((");cgen_cty.write(g,g.sm.einfo[ra.target].ty);w(g,"*)((uint8_t*)&");w_lv(g,ra.lid);wb(g,'+');wu(g,ra.off);w(g,"))");return
  w_lv(g, ra.lid)
  if ra.target!=NO { w(g,".qqm_"); w(g,drop_plan.rep_member(g.sm,ra.target).name) }
 emit_rep_drop(g *CGen, ra drop_plan.RepAct) uses alloc mem:
@@ -400,7 +400,7 @@ _emit_runtime(g *CGen, library bool):
 _emit_globals(g *CGen, r *reach.Reach):
  cgen_rt.emit_const_arrs(g, r)
  for i..g.sm.globals.len:
-  if r.glob_live[i] { w(g, "static "); w(g, cty(g, g.sm.globals[i].ty)); w(g, " qqg_"); wu(g, i); w(g, ";\n") }
+  if r.glob_live[i] {w(g,"static ");cgen_cty.write(g,g.sm.globals[i].ty);w(g," qqg_");wu(g,i);w(g,";\n")}
 
 // Preserve the inlining opportunity of small source wrappers after callee expansion.
 _inline_wrapper(g *CGen, f FnInfo) bool:
@@ -417,7 +417,7 @@ _emit_fn_sig(g *CGen, fid uint):
  w(g, if g.usage.addressed[fid]: c_link.SINGLE_FN elif _inline_wrapper(g,f): "static inline " else: "static "); w_retty(g, f.fallible, f.ret); w(g, " qqf_"); wu(g, fid); wb(g, '(')
  any = false
  if f.recv != NO { rt_ = g.sm.recv_ty(f.recv); rts = cty(g, rt_); if fid < g.const_self.len && g.const_self[fid] != 0: w(g, "const "); w(g, rts); w(g, " *qqv_self"); any = true }
- for i..f.par_n { if any: w(g, ", "); w(g, cty(g, g.sm.fparams[f.par_s + i].ty)); wb(g, ' '); w_lv(g, i); any = true }
+ for i..f.par_n {if any: w(g,", ");cgen_cty.write(g,g.sm.fparams[f.par_s+i].ty);wb(g,' ');w_lv(g,i);any=true}
  if !any: w(g, "void")
  wb(g, ')')
 
