@@ -1,4 +1,4 @@
-/// Lower checked integer matches with a wildcard or an implicit miss.
+/// Lower checked integer and Boolean matches with a wildcard or an implicit miss.
 import ast: NO,PK_INT,PK_CHAR,PK_RANGE,PK_VAR,PK_WILD,SK_EXPR,MatchArm
 import mir2/ir
 import mir2/types
@@ -23,6 +23,11 @@ _patterns(b *Builder,ty byte,first,count uint,patterns *Vec<Pattern>) ?Dispatch 
    if arm.p_n==0: return none
    for pid in arm.p_s..arm.p_s+arm.p_n:
     p=sm.ctx.pats[pid]
+    if ty==types.BOOL:
+     if !p.is_bool||p.ival>1||patterns.len==2: return none
+     if patterns.len!=0&&patterns[0].bits==p.ival: return none
+     patterns.push(Pattern{bits=p.ival arm=i})
+     continue
     if p.kind==PK_RANGE:
      low,span,mode=p.range_bounds(types.signed(ty))
      patterns.push(Pattern{bits=low arm=i =span =mode})
@@ -35,6 +40,14 @@ _patterns(b *Builder,ty byte,first,count uint,patterns *Vec<Pattern>) ?Dispatch 
      extended=info.vid
     elif p.is_bool||!(p.kind in PK_INT,PK_CHAR): return none
     patterns.push(Pattern{bits=extended arm=i mode=1})
+ if ty==types.BOOL:
+  // The second distinct literal is the fallback. A single arm covering
+  // both values evaluates the subject just like a lone wildcard.
+  if patterns.len==2:
+   if !plan.partial: return none
+   plan.partial=false
+   if count==1: patterns.len=0
+  return plan
  if plan.ranged: return plan
  for i in 0..patterns.len:
   bits=types.integer_key(ty,patterns[i].bits) else: return none
@@ -95,7 +108,7 @@ _miss(b *Builder,tail bool,wanted byte,loc ir.SourceLoc) ?Target uses alloc:
 
 _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc,expected uint=NO) ?uint uses alloc mem:
  ty=mirv2_bridge_expr.scalar(b.sm.einfo[scrut].ty)
- if !types.integer(ty): return none
+ if !types.integer_or_bool(ty): return none
  use patterns=vec.with_cap<Pattern>(count)
  plan=_patterns(b,ty,first,count,&patterns) else: return none
  value=mirv2_bridge_expr.lower(b,scrut) else: return none
@@ -129,6 +142,10 @@ _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc,
    hit=targets[patterns[i].arm].entry
    if i+1==tests.len: b.branch(t.block,t.condition,hit,fallback,loc)
    else: b.branch(t.block,t.condition,hit,tests[i+1].block,loc,no_args=[t.subject])
+ elif ty==types.BOOL&&patterns.len!=0:
+  hit=targets[0].entry
+  if patterns[0].bits==1: b.branch(dispatch,value,hit,fallback,loc)
+  else: b.branch(dispatch,value,fallback,hit,loc)
  elif patterns.len!=0:
   use cases=vec.with_cap<ir.SwitchCase>(patterns.len)
   for p in patterns:

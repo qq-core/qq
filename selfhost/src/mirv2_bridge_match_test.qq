@@ -279,3 +279,23 @@ test "MirV2 continues after missing every exit and supplies a boolean on the nex
  zero=body.code[body.args[miss.yes.first]]
  assert(zero.op==ir.LIT&&zero.ty==types.BOOL&&zero.x==0)
  assert(body.blocks[miss.yes.target].term.kind==ir.BRANCH)
+
+test "MirV2 routes a Boolean call through a reversed match with a pending operand":
+ src=r"pick(x int) bool: x>0
+main() int:
+ n int=3
+ n+(match pick(n) { false => 5, true => 7 })
+"
+ use body=ir.Mir{}
+ assert(_lower(src,&body))
+ dispatch=body.blocks[0].term
+ assert(body.calls.len==1&&body.switch_cases.len==0)
+ assert(dispatch.kind==ir.BRANCH&&body.code[dispatch.value].op==ir.CALL)
+ yes=body.blocks[dispatch.yes.target].term.yes
+ no=body.blocks[dispatch.no.target].term.yes
+ assert(yes.target==no.target&&yes.count==1&&no.count==1)
+ assert(body.code[body.args[yes.first]].x==7&&body.code[body.args[no.first]].x==5)
+ join=body.blocks[yes.target]
+ assert(join.params==1&&join.term.kind==ir.RET)
+ sum=body.code[join.term.value]
+ assert(sum.op==ir.ADD&&sum.y==join.first&&body.code[sum.x].op==ir.LOAD)
