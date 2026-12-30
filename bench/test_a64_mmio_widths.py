@@ -92,22 +92,24 @@ def executed_accesses(code, base, trace):
 def verify(work, compiler, profile):
     work.mkdir()
     (work / "main.qq").write_text(SOURCE)
-    flags = ("build", "--freestanding", f"--{profile}", "--stack-limit", str(STACK_LIMIT))
-    build(work, compiler, A64, flags)
+    flags = ("build", "--freestanding", f"--{profile}")
+    build(work, compiler, A64, (*flags, "--stack-limit", str(STACK_LIMIT)))
     artifact = work / "raw.bin"
     report = json.loads((work / "receipt.json").read_bytes(), object_pairs_hook=unique_fields)
-    check_receipt_schema(report, artifact, A64.target, True)
+    check_receipt_schema(report, artifact, A64.target, True, stack_limit=STACK_LIMIT)
     if (report["release"] is not (profile == "release") or
-            report.get("machine_stack_limit_bytes", STACK_LIMIT) != STACK_LIMIT or
             any(report[key] for key in ("verified_syscalls", "verified_indirect_calls", "reachable_extern_count"))):
         raise AssertionError(report)
     raw = artifact.read_bytes()
     size = report["verified_instructions"] * 4
     if size > len(raw):
         raise AssertionError(f"Receipt instruction count exceeds the {len(raw)}-byte payload")
-    run(work, compiler, *flags, "-t", A64.target, "main.qq", "-o", "plain.bin")
-    if raw != (work / "plain.bin").read_bytes():
-        raise AssertionError("Verification changed the AArch64 payload")
+    run(work, compiler, *flags, "-t", A64.target, "main.qq", "-o", "plain.bin", "--receipt", "plain.json")
+    plain = work / "plain.bin"
+    baseline = json.loads((work / "plain.json").read_bytes(), object_pairs_hook=unique_fields)
+    check_receipt_schema(baseline, plain, A64.target, False)
+    if baseline["release"] != report["release"] or raw != plain.read_bytes():
+        raise AssertionError("Verification changed the AArch64 payload or profile")
     base = KERNEL + (work / "image.bin").stat().st_size - len(raw)
     actual = list(executed_accesses(raw[:size], base, collect(work)))
     want = list(expected())
@@ -117,8 +119,6 @@ def verify(work, compiler, profile):
 
 
 if __name__ == "__main__":
-    if not __debug__:
-        raise SystemExit("Receipt checks require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
