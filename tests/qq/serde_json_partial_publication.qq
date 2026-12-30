@@ -20,3 +20,19 @@ test "fresh partial JSON publishes one owner and cleans up a rejected result":
  trailing=false
  _=serde.from_json_partial<_Partial>("{\"id\":5,\"note\":\"staged\"}[]") !trailing {trailing=true} !_ {assert(false)}
  assert(trailing&&_closed==8)
+
+test "a JSON optional replaces its previous owner only after checking the suffix":
+ _closed=0
+ item ?_Partial=_Partial{1,str.buf_from("old"),true}
+ rejected=0
+ serde.from_json_into("{\"id\":2,\"note\":\"discard\"} []",&item) !trailing: rejected++
+ serde.from_json_into("null true",&item) !trailing: rejected++
+ assert(rejected==2&&_closed==2)
+ old=serde.to_json_buf(&item)
+ assert(old.as_str()=="{\"id\":1,\"note\":\"old\",\"enabled\":true}")
+ serde.from_json_into("{\"id\":4,\"note\":\"next\"}",&item)?
+ assert(_closed==3)
+ next=serde.to_json_buf(&item)
+ assert(next.as_str()=="{\"id\":4,\"note\":\"next\",\"enabled\":false}")
+ serde.from_json_into("null",&item)?
+ assert(item==none&&_closed==7)

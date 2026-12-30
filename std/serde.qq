@@ -180,9 +180,12 @@ to_json_checked_buf<T>(v const *T) str.Buf!SerdeErr uses alloc:
 _from_json_opt<U,P,C>(src str,pos *uint,dst *?U,policy P,remaining uint,codec C) !SerdeErr uses alloc:
  if (peek_json(src,pos) else badjson)=='n':
   if !json.null_at(src,pos): fail badjson
+  if P.type_id==_RootReplace.type_id&&peek_json(src,pos)!=none: fail trailing
   drop_val(dst);*dst=none
   return
- x U;decode_json_value(src,pos,&x,policy,remaining,codec)?
+ nested=if P.type_id==_RootReplace.type_id: false else: policy
+ x U;decode_json_value(src,pos,&x,nested,remaining,codec)?
+ if P.type_id==_RootReplace.type_id&&peek_json(src,pos)!=none: fail trailing
  drop_val(dst);*dst=x
 
 _from_json_object_or_vec<T,P,E,C>(
@@ -192,20 +195,20 @@ _from_json_object_or_vec<T,P,E,C>(
   if remaining==0: fail baddepth
   expect_json_char(src,pos,'[')?;*pos+=1
   staged=vec.new<E>()
+  nested=if P.type_id==_RootReplace.type_id: false else: policy
   if (peek_json(src,pos) else badjson)!=']':
    while true:
     item E
-    if P.type_id==_VectorUpdate.type_id: decode_json_value(src,pos,&item,false,remaining-1,codec)?
-    else: decode_json_value(src,pos,&item,policy,remaining-1,codec)?
+    decode_json_value(src,pos,&item,nested,remaining-1,codec)?
     staged.push(item)
     sep=peek_json(src,pos) else badjson
     if sep==']': break
     if sep!=',': fail badjson
     *pos+=1
   *pos+=1
-  if P.type_id==_VectorUpdate.type_id&&peek_json(src,pos)!=none: fail trailing
+  if P.type_id==_RootReplace.type_id&&peek_json(src,pos)!=none: fail trailing
   drop_val(dst);*dst=staged
- elif P.type_id==_VectorUpdate.type_id: _merge_record(src,dst,codec)?
+ elif P.type_id==_RootReplace.type_id: _merge_record(src,dst,codec)?
  else: codec.decode_struct(src,pos,dst,policy,remaining)?
 
 pkg decode_json_record<T,P,C>(src str,pos *uint,dst *T,policy P,remaining uint,codec C) !SerdeErr uses alloc:
@@ -252,7 +255,7 @@ pkg decode_json_value<T,P,C>(src str,pos *uint,dst *T,policy P,remaining uint,co
    if f.name=="ptr"&&f.type.is_pointer:
     shape ?f.type=none;witness=if p=shape: json_type_witness(p) else: none
     _from_json_object_or_vec(src,pos,dst,policy,remaining,witness,codec)?
-   elif P.type_id==_VectorUpdate.type_id: _merge_record(src,dst,codec)?
+   elif P.type_id==_RootReplace.type_id: _merge_record(src,dst,codec)?
    else: codec.decode_struct(src,pos,dst,policy,remaining)?
  elif T.kind=="struct":
   codec.decode_struct(src,pos,dst,policy,remaining)?
@@ -304,7 +307,7 @@ pkg decode_json_value<T,P,C>(src str,pos *uint,dst *T,policy P,remaining uint,co
    fail overflow
  else: fail badtype
 
-struct _VectorUpdate:
+struct _RootReplace:
 enum _RecordUpdate: partial
 _merge_record<T,C>(src str,dst *T,codec C) !SerdeErr uses alloc:
  staged T
@@ -316,25 +319,19 @@ pkg decode_json<T,P,C>(src str,dst *T,policy P,codec C) !SerdeErr uses alloc:
  else: decode_json_value(src,&pos,dst,policy,_MAX_DEPTH,codec)?
  if peek_json(src,&pos)!=none: fail trailing
 
-_replace_array<T,E,C>(src str,dst *T,element ?const *E,codec C) bool!SerdeErr uses alloc:
- if E.kind in "int","uint","float","bool","str"||E.is_plain_enum:
-  staged T
-  decode_json(src,&staged,false,codec)?
-  *dst=staged
-  return true
- false
+_scalar_element<E>(element const *E) bool: E.kind in "int","uint","float","bool","str"||E.is_plain_enum
 
 pkg update_json<T,C>(src str,dst *T,codec C) !SerdeErr uses alloc:
- if C.type_id==_PlainJsonCodec.type_id&&!T.has_close&&T.kind=="array"&&T.size>0:
-  if _replace_array(src,dst,json_type_witness(&(*dst)[0]),codec)?: return
- // Only the nominal vector match can replace every element without replay.
- if T.kind=="struct"&&T.has_close&&T.type_id!=str.Buf.type_id&&T.field_count==vec.Vec<byte>.field_count&&T.size==vec.Vec<byte>.size:
-  pos=0;decode_json_value(src,&pos,dst,_VectorUpdate{},_MAX_DEPTH,codec)?
+ // An optional or vector can check the suffix before publishing its staged payload.
+ if T.has_close&&(T.kind=="opt"||
+  (T.kind=="struct"&&T.type_id!=str.Buf.type_id&&T.field_count==vec.Vec<byte>.field_count&&T.size==vec.Vec<byte>.size)):
+  pos=0;decode_json_value(src,&pos,dst,_RootReplace{},_MAX_DEPTH,codec)?
  else:
   staged T
   decode_json(src,&staged,false,codec)?
-  if T.has_close||C.type_id!=_PlainJsonCodec.type_id||(T.kind in "struct","tuple","array"):
-   decode_json(src,dst,false,codec)?
+  if !T.has_close&&T.kind=="array"&&T.size>0:
+   if _scalar_element(&(*dst)[0]) { *dst=staged;return}
+  if T.kind in "struct","tuple","array": decode_json(src,dst,false,codec)?
   else: *dst=staged
 
 /// Decodes RFC 8259 JSON into `T` (all struct fields required, max depth 64).
