@@ -69,9 +69,8 @@ emit_csel_arm_pub(g *AGen,eid,tmp uint) uint uses alloc:
 /// True if `if_id` is a pure single-expr `if c: a else: b` eligible for branchless `csel`.
 is_csel_if(sm *Sema,if_id,rty uint) bool uses mem:
  if rty==T_VOID||!is_scalar(sm,rty): return false
- d=sm.ctx.ifs[if_id];if d.has_bind||d.el_n!=0||d.th_n!=1||d.eb_n!=1: return false
- ts=sm.ctx.stmts[sm.ctx.ids[d.th_s]];es=sm.ctx.stmts[sm.ctx.ids[d.eb_s]]
- if ts.kind!=SK_EXPR||es.kind!=SK_EXPR||!_can_csel_arm(sm,ts.a,rty)||!_can_csel_arm(sm,es.a,rty): return false
+ d=mirv2_bridge_logic.arms(sm.ctx,if_id) else: return false
+ if !_can_csel_arm(sm,d.yes,rty)||!_can_csel_arm(sm,d.no,rty): return false
  ce=sm.ctx.exprs[d.cond]
  if ce.kind==EK_BINARY&&is_cmp(ce.a) {
   lt=sm.einfo[ce.b].ty;rt=sm.einfo[ce.c].ty

@@ -268,15 +268,13 @@ _csneg(a *Asm, rd, pos, neg, cc uint):
 
 // Both arms read the tested value. Load it once and preserve narrow negation at the signed minimum.
 pkg try_sign_select12(g *AGen, if_id, ty, rd uint) bool uses alloc mem:
- sm = g.sm; d = sm.ctx.ifs[if_id]
- if !sm.is_signed(ty) || d.has_bind || d.el_n != 0 || d.th_n != 1 || d.eb_n != 1: return false
+ sm=g.sm;d=mirv2_bridge_logic.arms(sm.ctx,if_id) else: return false
+ if !sm.is_signed(ty): return false
  c = sm.ctx.exprs[d.cond]
  if c.kind != EK_BINARY || !(c.a in BO_LT,BO_GE,BO_GT,BO_LE) || a64_reg.small_imm(sm, c.c) != 0: return false
  if !sm.is_signed(sm.unify(sm.einfo[c.b].ty, sm.einfo[c.c].ty)) || !a64_reg.can_simple(sm, c.b, ty): return false
- t = sm.ctx.stmts[sm.ctx.ids[d.th_s]]; e = sm.ctx.stmts[sm.ctx.ids[d.eb_s]]
- if t.kind != SK_EXPR || e.kind != SK_EXPR: return false
- first = sm.ctx.exprs[t.a].kind == EK_UNARY
- neg = sm.ctx.exprs[if first: t.a else: e.a]; pos = if first: e.a else: t.a
+ first=sm.ctx.exprs[d.yes].kind==EK_UNARY
+ neg=sm.ctx.exprs[if first: d.yes else: d.no];pos=if first: d.no else: d.yes
  if neg.kind != EK_UNARY || neg.a != UO_NEG || !a64_opt15.if_drop_free(sm, g.cur_fn, if_id): return false
  a = sm.ctx.exprs[c.b]; v = sm.einfo[c.b]
  for id in [pos,neg.b]:

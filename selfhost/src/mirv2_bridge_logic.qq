@@ -69,3 +69,13 @@ pkg trap_stmt(b *Builder,eid uint) ?bool uses alloc mem:
  next=b.begin()
  b.branch(src,value,next,failure,loc)
  true
+
+/// Return both expression IDs without assuming either arm can be evaluated early.
+pkg struct Arms: cond,yes,no uint
+
+pkg arms(ctx const *Ctx,id uint) ?Arms:
+ d=ctx.ifs[id]
+ if d.has_bind||d.el_n!=0||d.th_n!=1||d.eb_n!=1: return none
+ t=ctx.stmts[ctx.ids[d.th_s]];e=ctx.stmts[ctx.ids[d.eb_s]]
+ if t.kind!=SK_EXPR||e.kind!=SK_EXPR: return none
+ Arms{d.cond,t.a,e.a}

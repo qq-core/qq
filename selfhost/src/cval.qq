@@ -278,11 +278,11 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
   if g.clean.len>cb: drop_array.finish(g.sm,eid,&g.clean,cb)
   emit_expr_acts(g,eid);ew_tm(g,tm);return
  if k==EK_IF&&ei.ty!=T_VOID&&g.coverage==none:
-  d = g.sm.ctx.ifs[ex.a]
-  if !d.has_bind && d.el_n == 0 && d.th_n == 1 && d.eb_n == 1 && _is_scalar_ty(g, ei.ty):
-   ts = g.sm.ctx.stmts[g.sm.ctx.ids[d.th_s]]; es = g.sm.ctx.stmts[g.sm.ctx.ids[d.eb_s]]
-   if ts.kind == SK_EXPR && es.kind == SK_EXPR && is_pure_expr(g, ts.a) && is_pure_expr(g, es.a):
-    ew(g, "(("); emit_truthy(g, d.cond); ew(g, ")?("); emit_coerce(g, ts.a, ei.ty); ew(g, "):("); emit_coerce(g, es.a, ei.ty); ew(g, "))"); return
+  if d=mirv2_bridge_logic.arms(g.sm.ctx,ex.a):
+   if _is_scalar_ty(g,ei.ty)&&is_pure_expr(g,d.yes)&&is_pure_expr(g,d.no):
+    ew(g,"((");emit_truthy(g,d.cond);ew(g,")?(")
+    emit_coerce(g,d.yes,ei.ty);ew(g,"):(");emit_coerce(g,d.no,ei.ty)
+    ew(g,"))");return
  if k in EK_IF, EK_MATCH, EK_TRUST:
   if ei.ty == T_VOID { cbody.emit_branch(g, eid, 0, 0, T_VOID); return }
   tm = next_tmp(g); cbody.emit_branch(g, eid, 2, tm, ei.ty); ew_tm(g, tm); return

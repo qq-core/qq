@@ -113,19 +113,16 @@ is_pure_cheap(g *WGen, eid uint) bool:
  false
 
 try_emit_if_scalar(g *WGen, if_id, ty uint) bool uses alloc mem:
- d = g.sm.ctx.ifs[if_id]
- if d.el_n != 0 || d.has_bind || d.th_n != 1 || d.eb_n != 1: return false
- ts = g.sm.ctx.stmts[g.sm.ctx.ids[d.th_s]]; es = g.sm.ctx.stmts[g.sm.ctx.ids[d.eb_s]]
- if ts.kind != SK_EXPR || es.kind != SK_EXPR: return false
- m = g.tcur; mw = g.wcur
+ d=mirv2_bridge_logic.arms(g.sm.ctx,if_id) else: return false
+ m=g.tcur;mw=g.wcur
  // Evaluate a condition with effects before reading either arm.
- if is_pure_cond(g,d.cond)&&wasm_tco.is_pure_select_arm(g,ts.a,0)&&wasm_tco.is_pure_select_arm(g,es.a,0):
-  wasm_expr.emit_coerce(g, ts.a, ty, NO); wasm_expr.emit_coerce(g, es.a, ty, NO)
-  emit_cond_i32(g, d.cond, false); wasm_enc.op(&g.b, SELECT)
-  reset_tmp(g, m); g.wcur = mw; return true
- emit_cond_i32(g, d.cond, false); begin_if(g, I64)
- wasm_expr.emit_coerce(g, ts.a, ty, NO); reset_tmp(g, m); g.wcur = mw
- wasm_enc.op(&g.b, ELSE); wasm_expr.emit_coerce(g, es.a, ty, NO)
+ if is_pure_cond(g,d.cond)&&wasm_tco.is_pure_select_arm(g,d.yes,0)&&wasm_tco.is_pure_select_arm(g,d.no,0):
+  wasm_expr.emit_coerce(g,d.yes,ty,NO);wasm_expr.emit_coerce(g,d.no,ty,NO)
+  emit_cond_i32(g,d.cond,false);wasm_enc.op(&g.b,SELECT)
+  reset_tmp(g,m);g.wcur=mw;return true
+ emit_cond_i32(g,d.cond,false);begin_if(g,I64)
+ wasm_expr.emit_coerce(g,d.yes,ty,NO);reset_tmp(g,m);g.wcur=mw
+ wasm_enc.op(&g.b,ELSE);wasm_expr.emit_coerce(g,d.no,ty,NO)
  end_blk(g); reset_tmp(g, m); g.wcur = mw; true
 
 /// Emits integer `/` or `%` with const power-of-2 strength reduction and verified/const div-by-zero elision.

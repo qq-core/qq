@@ -121,11 +121,10 @@ _loc_of(sm *tys.Sema,eid uint) uint:
 struct CmpIf: ok bool,op,la,lb,lt,lf uint
 _match_cmp_if(sm *tys.Sema,eid uint) CmpIf:
  ex=sm.ctx.exprs[eid];if ex.kind!=EK_IF: return CmpIf{}
- d=sm.ctx.ifs[ex.a];if d.has_bind||d.el_n!=0||d.th_n!=1||d.eb_n!=1: return CmpIf{}
- ts=sm.ctx.stmts[sm.ctx.ids[d.th_s]];es=sm.ctx.stmts[sm.ctx.ids[d.eb_s]]
- if ts.kind!=SK_EXPR||es.kind!=SK_EXPR: return CmpIf{}
+ d=mirv2_bridge_logic.arms(sm.ctx,ex.a) else: return CmpIf{}
  ce=sm.ctx.exprs[d.cond];if ce.kind!=EK_BINARY||!is_cmp(ce.a): return CmpIf{}
- la=_loc_of(sm,ce.b);lb=_loc_of(sm,ce.c);lt=_loc_of(sm,ts.a);lf=_loc_of(sm,es.a)
+ la,lb=(_loc_of(sm,ce.b),_loc_of(sm,ce.c))
+ lt,lf=(_loc_of(sm,d.yes),_loc_of(sm,d.no))
  if la==NO||lb==NO||lt==NO||lf==NO: return CmpIf{}
  CmpIf{ok=true op=ce.a la=la lb=lb lt=lt lf=lf}
 /// Fuses `t = if a <op> b: a else: b; b = if a <op> b: b else: a; a = t` into `cmp; csel; csel; mov`.
