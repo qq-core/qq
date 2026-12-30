@@ -184,6 +184,24 @@ class LoadContractTest(unittest.TestCase):
                 self.assertEqual(len(replay(result)), 1)
                 audit_spread.replay_csv(raw, result, tasks)
 
+            # Only one of the first five account updates reaches 100. Either reply 4
+            # or 5 can use it at 9 ms, but reply 6 cannot contribute until 10 ms.
+            connections = 4
+            job = (0, connections, 1, "qq")
+            burst = [*rows[:2], (4, 1, 7), (6, 1, 3), *rows[4:]]
+            reject(burst, swap(3, 4), swap(3, 5))
+
+            # At 56 ms the six widest replies among 52 updates can total at most 384 bytes.
+            # Swapping the last 64 with the 65 needs 385, though each size alone still fits.
+            connections = 8
+            job = (0, connections, 1, "qq")
+            mixed = [(i, int(i < connections), 8) for i in range(44)]
+            mixed += [(52, 0, 4)] * 6 + [(52, 0, 9)] * 2 + [(57, 0, 3), *rows[53:]]
+            valid = sequential[:44] + [64] * 6 + [63, 63, 65] + sequential[53:]
+            impossible = valid.copy()
+            impossible[49], impossible[52] = impossible[52], impossible[49]
+            reject(mixed, valid, impossible)
+
     def test_starts_on_dial_and_reply_boundaries_count_in_both_replays(self):
         tasks = workload("hot", 0)
         account, region, units = tasks[0]

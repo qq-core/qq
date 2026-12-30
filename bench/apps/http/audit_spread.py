@@ -2,7 +2,7 @@
 
 import csv
 import argparse
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, deque
 import gzip
 from hashlib import sha256
@@ -172,31 +172,43 @@ def verify_sizes(path, sizes, aligned, opposite, pairs):
 
 
 def verify_order(path, pairs, updates):
-    def width(pair, rank, *, reverse=False):
-        total = 0
-        for counts in pair:
-            left = min(rank, sum(counts.values()))
-            for length, count in sorted(counts.items(), reverse=reverse):
-                left -= count
-                if left <= 0:
-                    total += length
-                    break
-        return total
+    def widths(side, reverse):
+        # Collect the first rank for each possible width in the requested order.
+        choose = min if reverse else max
+        changes = {}
+        for pair in pairs:
+            rank = 0
+            for width, count in sorted(pair[side].items(), reverse=reverse):
+                changes[rank] = choose(changes.get(rank, width), width)
+                rank += count
+        value = changes[0]
+        for i in range(len(updates)):
+            value = choose(value, changes.get(i, value))
+            yield value
 
-    # An update can occur from the end of dialing through the first body byte.
-    earliest, latest = {}, {}
-    for size, start, end in updates:
-        if size not in earliest or end < earliest[size]:
-            earliest[size] = end
-        if size not in latest or start > latest[size]:
-            latest[size] = start
-    for size, finish in earliest.items():
-        before = sum(start <= finish for _, start, _ in updates)
-        after = sum(end >= latest[size] for _, _, end in updates)
-        # Count back from the final totals to bound the shortest possible reply.
-        low = min(width(pair, after, reverse=True) for pair in pairs)
-        high = max(width(pair, before) for pair in pairs)
-        require(low <= size <= high, (path, "impossible reply size for request times", size, low, high))
+    starts = sorted((start, size) for size, start, _ in updates)
+    ends = sorted((end, size) for size, _, end in updates)
+    for reverse in (False, True):
+        # At each change of width, bound the total excess bytes above that width.
+        # Negating lengths gives the matching shortfall check from the other end.
+        sign = -1 if reverse else 1
+        limits, cuts = [0], {}
+        for account, region in zip(widths(0, reverse), widths(1, reverse), strict=True):
+            width = sign * (account + region)
+            cuts.setdefault(width, len(limits) - 1)
+            limits.append(limits[-1] + width)
+        ready = [-end for end, _ in reversed(ends)] if reverse else [start for start, _ in starts]
+        replies = ((-start, size) for start, size in reversed(starts)) if reverse else ends
+        excess = Counter()
+        for time, size in replies:
+            available = bisect_right(ready, time)
+            for width, first in cuts.items():
+                if sign * size <= width:
+                    break
+                excess[width] += sign * size - width
+                start = min(first, available)
+                limit = limits[available] - limits[start] - width * (available - start)
+                require(excess[width] <= limit, (path, "impossible reply size for request times", size, width))
 
 
 def window_bounds(ms):
@@ -255,8 +267,8 @@ def replay_csv(path, row, tasks, *, window_ms=None):
     require(sha256(compressed).hexdigest() == row["raw_sha256"], (path, "gzip hash"))
     raw = gzip.decompress(compressed)
     require(sha256(raw).hexdigest() == row["csv_sha256"], (path, "CSV hash"))
-    lines = list(csv.reader(raw.decode("ascii").splitlines()))
-    require(len(lines) == row["requests"] + 1 and lines[0] == HEADER, (path, "CSV shape"))
+    lines = csv.reader(raw.decode("ascii").splitlines())
+    require(next(lines, None) == HEADER, (path, "CSV shape"))
     requests = []
     durations = []
     dials = []
@@ -264,7 +276,7 @@ def replay_csv(path, row, tasks, *, window_ms=None):
     last_dial_ns = 0
     end = 0.0
     start = math.inf
-    for values in lines[1:]:
+    for values in lines:
         require(len(values) == 7, (path, "CSV fields"))
         observed = list(map(float, values[:5]))
         require(all(0 <= v <= 120 for v in observed), (path, "request time outside the load timeout"))
@@ -291,6 +303,7 @@ def replay_csv(path, row, tasks, *, window_ms=None):
         if dial_ns:
             dials.append(dial)
             last_dial_ns = max(last_dial_ns, start_ns + dial_ns)
+    require(len(requests) == row["requests"], (path, "CSV shape"))
     require(total == expected == row["response_bytes"], (path, "body bytes"))
     verify_sizes(path, sizes, aligned, opposite, pairs)
     require(len(dials) == row["connections"], (path, "dials"))

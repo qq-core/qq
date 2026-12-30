@@ -1,11 +1,14 @@
 """The same wire and state checks for every qq-http implementation."""
 
-from bisect import bisect_left
+from array import array
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
+from heapq import merge
 from http.client import HTTPConnection, parse_headers
+from itertools import chain, repeat
 import json
 import re
 from socket import SHUT_WR, create_connection
@@ -369,16 +372,46 @@ class ReplySizes(NamedTuple):
     even: tuple[int, int] | None = None
     pairs: tuple[tuple[int, list[int], list[int]], ...] = ()
 
-    def check_order(self, size, started, unfinished):
-        low, high = self.maximum, self.minimum
+    def check_order(self, starts, replies, *, reverse=False):
+        # The r-th update on each side has pair-local rank at most r from that end.
+        # From the front take the widest possible counters, from the back the narrowest.
+        choose = min if reverse else max
+        left, right = {}, {}
         for fixed, account, region in self.pairs:
-            # Both counters lie between these ranks even if their updates interleave.
-            count = account[-1]
-            first = max(1, count - unfinished + 1)
-            last = min(count, started)
-            low = min(low, fixed + bisect_left(account, first) + bisect_left(region, first))
-            high = max(high, fixed + bisect_left(account, last) + bisect_left(region, last))
-        require(low <= size <= high, ("impossible reply size for request times", size, low, high))
+            for steps, prefix, extra in ((left, account, fixed), (right, region, 0)):
+                for width, (lo, hi) in enumerate(zip(prefix, prefix[1:]), 1):
+                    if lo < hi:
+                        rank = prefix[-1] - hi if reverse else lo
+                        value = width + extra
+                        steps[rank] = choose(steps.get(rank, value), value)
+        # Prefix sums of the byte limits at successive ranks.
+        ready = sorted(chain.from_iterable(starts))
+        a, b = left[0], right[0]
+        limits = array("Q", [0])
+        for rank in range(len(ready)):
+            a = choose(a, left.get(rank, a))
+            b = choose(b, right.get(rank, b))
+            limits.append(limits[-1] + a + b)
+        # Count the widest completed replies together. They need distinct updates
+        # on each side, even if the two counters advance in different orders.
+        streams = []
+        for size, times in enumerate(replies, self.minimum):
+            times.sort(reverse=reverse)
+            streams.append(zip(times, repeat(size)))
+        counts = Counter()
+        widths = sorted(range(self.minimum, self.maximum + 1), reverse=not reverse)
+        for t, size in merge(*streams, reverse=reverse):
+            # Equal timestamps allow either order. Count from the end for lower bounds.
+            n = len(ready) - bisect_left(ready, t) if reverse else bisect_right(ready, t)
+            counts[size] += 1
+            used = total = 0
+            for width in widths:
+                if counts[width]:
+                    used += counts[width]
+                    total += counts[width] * width
+                    bound = limits[n] - limits[n - used]
+                    valid = total >= bound if reverse else total <= bound
+                    require(valid, ("impossible reply size for request times", used, total, bound))
 
 
 def response_sizes(tasks, hits, count):

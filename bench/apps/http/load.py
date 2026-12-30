@@ -1,6 +1,6 @@
 """Run a closed-loop HTTP/1.1 batch, including connection establishment."""
 
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left
 from contextlib import contextmanager, nullcontext
 import gzip
 from hashlib import sha256
@@ -230,9 +230,8 @@ def metrics(data, connections, requests, expected, *, window_ms=None, after_firs
     end = max_dial = 0
     start = math.inf
     latencies, intervals, records = [], [], []
-    ready, first_bytes = [], []
-    earliest_byte, latest_ready = {}, {}
     sizes = [0] * (expected.maximum - expected.minimum + 1)
+    ready, first_bytes = [[] for _ in sizes], [[] for _ in sizes]
     window = EstablishedWindow(window_ms, connections, requests) if window_ms is not None else None
     for line in lines[1:]:
         t, dns, dial, delay, elapsed, size, status = line.split(b",")
@@ -250,10 +249,8 @@ def metrics(data, connections, requests, expected, *, window_ms=None, after_firs
         finish = start_ns + duration_ns
         # Both updates occur after connection setup and before oha receives the first body byte.
         can_send, received = start_ns + dial_ns, start_ns + delay_ns
-        ready.append(can_send)
-        first_bytes.append(received)
-        earliest_byte[size] = min(earliest_byte.get(size, received), received)
-        latest_ready[size] = max(latest_ready.get(size, 0), can_send)
+        ready[size - expected.minimum].append(can_send)
+        first_bytes[size - expected.minimum].append(received)
         intervals.append((start_ns, finish, bool(dial_ns)))
         total += size
         start = min(start, t)
@@ -266,6 +263,7 @@ def metrics(data, connections, requests, expected, *, window_ms=None, after_firs
         latencies.append(elapsed)
         if window is not None:
             window.add(start_ns, duration_ns, dial_ns)
+    del lines
     require(dials == connections, ("TCP dials", dials, connections))
     require(total == expected.total, ("response bytes", total, expected.total))
     if expected.even is not None:
@@ -283,15 +281,9 @@ def metrics(data, connections, requests, expected, *, window_ms=None, after_firs
         # The checks below sort both lists independently. Preserve the original pairs for the optional report.
         recorded = zip(intervals.copy(), latencies.copy(), strict=True)
     last = verify_connections(intervals, connections)
-    if expected.pairs and len(earliest_byte) > 1:
-        # Equal timestamps permit either update order. The earliest byte gives the
-        # tightest upper rank for a size, and the latest setup gives the tightest lower rank.
-        ready.sort()
-        first_bytes.sort()
-        for size, first in earliest_byte.items():
-            started = bisect_right(ready, first)
-            unfinished = requests - bisect_left(first_bytes, latest_ready[size])
-            expected.check_order(size, started, unfinished)
+    if expected.pairs and expected.minimum < expected.maximum:
+        expected.check_order(ready, first_bytes)
+        expected.check_order(first_bytes, ready, reverse=True)
     # Request starts are relative to the load client, including time before its first request.
     if wall_ns is not None:
         require(last <= wall_ns, "last reply exceeds the measured load time")
