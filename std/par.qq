@@ -455,8 +455,8 @@ test "par closes discarded owners once":
  gate=oneshot<uint>();assert(pool_submit(&p,|g OneShot<uint>| {_=g.recv()},gate.clone()))
  if true {_w=join(&p,_echo_share,s.clone(),_echo_share,a.clone())}
  gate.cancel();p.wait();assert(s.strong_count()==1&&a.strong_count()==1)
- st,ok=p.enter_state();assert(ok);trust {st.jobs.shutdown()};p.leave_state()
- assert(!pool_spawn(&p,_read_share(s.clone(),seen.clone())))
+ st,ok=p.enter_state();assert(ok);st.jobs.shutdown()
+ p.leave_state();assert(!pool_spawn(&p,_read_share(s.clone(),seen.clone())))
  assert(seen.get()==9&&seen.strong_count()==1&&s.strong_count()==1)
  if true {_k=join(&p,_echo_share,s.clone(),_echo_share,a.clone())}
  assert(s.strong_count()==1&&a.strong_count()==1)

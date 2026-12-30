@@ -76,7 +76,7 @@ test "Pool rejects new references and waits until both admitted callers leave":
  while !p.is_closing()&&start.elapsed().ns<1_000_000_000: time.sleep_ms(1)
  sealed=p.is_closing()
  rejected,entered=p.enter_state()
- null_result=(trust {rejected as uint})==0
+ null_result=(rejected as uint)==0
  if entered: p.leave_state()
  p.leave_state()
  start=time.now()
