@@ -291,7 +291,7 @@ _reg_val_fn(sm *Sema,mi,idx uint,kb []byte) uses alloc mem io:
     recv_params.n=_imported_recv_params(sm,mi,&fd,kb)
     imported_recv=recv_params.n!=NO
    is_gm=(recv_params.n!=NO&&recv_params.n!=0)||fd.tp_n > 0
-   _check_param_defaults(sm,mi,fi,is_gm||fd.rtp_n > 0)
+   _check_param_defaults(sm,mi,fi,is_gm||fd.rtp_n > 0,if fd.rtp_n>0: prs.Span{fd.rtp_s,fd.rtp_n} elif recv_params.n==NO: prs.Span{} else: recv_params)
    fd=sm.ctx.fndecls[fi]
    if recv_params.n==imports.IMP_AMBIG:
     msg=f"ambiguous receiver type '{fd.recv}'. Import it from one module"
@@ -369,7 +369,7 @@ _default_constant_error(ctx *Ctx,site uint,expr_site SourceLoc) uses alloc mem i
  at=if site==0: expr_site else: ctx.default_sites[site-1]
  err_code(ctx,"E108",at.file,at.line,at.col,"default parameter value must be a compile-time constant")
 
-_check_param_defaults(sm *Sema,mi,fi uint,is_gen bool) uses alloc mem io:
+_check_param_defaults(sm *Sema,mi,fi uint,is_gen bool,recv_params prs.Span=prs.Span{}) uses alloc mem io:
  fd=sm.ctx.fndecls[fi]
  seen_def = false
  for i..fd.par_n:
@@ -377,7 +377,7 @@ _check_param_defaults(sm *Sema,mi,fi uint,is_gen bool) uses alloc mem io:
   p=sm.ctx.params[pi]
   if p.def_e != NO:
    seen_def = true
-   if is_gen&&!default_value.template_constant(sm,mi,fi,pi):
+   if is_gen&&!default_value.template_constant(sm,mi,fi,pi,recv_params):
     de = sm.ctx.exprs[p.def_e]
     _default_constant_error(sm.ctx,p.default_site,SourceLoc{de.file de.line de.col})
   elif seen_def:

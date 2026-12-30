@@ -297,4 +297,46 @@ plain(x byte=-2) byte: x
                              r"out of range for 'byte'.*out of range for 'byte'"),
         selfhost_strict=True,
     ),
+    Case(
+        "implicit_generic_receiver_default_requires_const", "cap", "check", "err:E108",
+        """struct Box<T>: item T
+enum Choice<T>: item(T) empty
+compute() uint: 17
+Box.inspect(n uint=compute()) uint: n
+Choice.inspect(n uint=compute()) uint: n
+""",
+        min_count=2,
+        must_contain=(":4:20: error[E108]:", ":5:23: error[E108]:"),
+        selfhost_strict=True,
+    ),
+    Case(
+        "implicit_generic_receiver_default_shadows_type", "cap", "run", "pass",
+        """struct T: member (uint,uint)
+struct Leaf: n uint
+struct Config: member Leaf
+struct Box<T>: item T
+struct BoxOther<U>: item U
+enum Choice<T>: item(T) empty
+Box.inspect(value T=.{member=.{n=2}}) T: value
+BoxOther<T>.inspect(value T=.{member=.{n=4}}) T: value
+Choice.inspect(value T=.{member=.{n=3}}) T: value
+main():
+ assert(Box<Config>{}.inspect().member.n==2)
+ assert(BoxOther<Config>{}.inspect().member.n==4)
+ assert(Choice<Config>.empty.inspect().member.n==3)
+""",
+        profiles=ALL_RT_INTERP_PROFILES,
+        selfhost_strict=True,
+    ),
+    Case(
+        "implicit_generic_receiver_default_unknown_receiver", "cap", "check", "err:E100",
+        """struct Leaf: n uint
+struct Config: leaf Leaf
+Missing.inspect<U>(item U,c Config=.{leaf=.{n=7}}) Config: c
+main(): return
+""",
+        must_contain=(":3:1: error[E100]: unknown receiver type 'Missing'",),
+        must_not_contain_re=r"error\[E108\]",
+        selfhost_strict=True,
+    ),
 ]

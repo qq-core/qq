@@ -61,6 +61,14 @@ fn const_template(arena: &Arena, id: ExprId) -> bool {
 }
 
 impl Checker<'_> {
+    fn default_receiver_params<'a>(&'a self, mi: usize, f: &'a FnDecl) -> &'a [String] {
+        if !f.recv_type_params.is_empty() { return &f.recv_type_params; }
+        let Some(recv) = &f.recv else { return &[] };
+        self.generic_structs[mi].get(recv).map(|g| g.type_params.as_slice())
+            .or_else(|| self.generic_enums[mi].get(recv).map(|g| g.type_params.as_slice()))
+            .unwrap_or_default()
+    }
+
     // Concrete field types are available even when the function is generic.
     fn template_records(
         &mut self, arena: &Arena, (mi, f): (usize, &FnDecl), id: ExprId,
@@ -79,7 +87,7 @@ impl Checker<'_> {
         }
         if !fields.iter().any(|lf| default_record(arena, lf.value).is_some()) { return true; }
         let ty = match source {
-            Some(TypeExpr::Named(n)) if f.type_params.contains(n) || f.recv_type_params.contains(n) => self.types.error,
+            Some(TypeExpr::Named(n)) if f.type_params.contains(n) || self.default_receiver_params(mi, f).contains(n) => self.types.error,
             Some(te @ (TypeExpr::Named(_) | TypeExpr::Qual(..))) =>
                 self.resolve_type_impl(arena, mi, te, arena.get_expr(id).1, None, false),
             Some(_) => self.types.error,
@@ -103,15 +111,14 @@ impl Checker<'_> {
     }
 
     pub(super) fn validate_fn_decl_defaults(&mut self, arena: &Arena, mi: usize, f: &FnDecl) {
-        let template = !f.type_params.is_empty() || !f.recv_type_params.is_empty();
-        let mut seen_default = false;
-        for p in &f.params {
+        let Some(first) = f.params.iter().position(|p| p.default.is_some()) else { return };
+        let template = !f.type_params.is_empty() || !self.default_receiver_params(mi, f).is_empty();
+        for p in &f.params[first..] {
             if let Some(id) = p.default {
                 if template && !self.template_default(arena, mi, f, p, id) {
                     self.diags.error("E108", arena.get_expr(id).1, "default parameter value must be a compile-time constant");
                 }
-                seen_default = true;
-            } else if seen_default {
+            } else {
                 self.diags.error(
                     "E108",
                     p.span,
