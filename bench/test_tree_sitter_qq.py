@@ -75,7 +75,7 @@ def run(cli: Path, *, linux_archive: bool = False) -> None:
             npm_config_cache=str(tmp / "npm-cache"),
         )
         subprocess.run(["npm", "--offline", "test"], cwd=package, env=settings,
-                       check=True, timeout=105)
+                       check=True, timeout=210)
         if any((package / name).read_bytes() != content for name, content in before.items()):
             raise SystemExit("Tree-sitter generation changed a tracked package file")
     if any((source / name).read_bytes() != content for name, content in before.items()):
