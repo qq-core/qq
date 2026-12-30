@@ -208,56 +208,68 @@ pkg receiver_returned(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgS
  if re==NO || re>=sm.einfo.len: return false
  ty=sm.einfo[re].ty; key=place_key(cfg,op.place)
  if scfg_reach.element_reference_table(sm,cfg,st,op,re,key): _=st.add_dep(dst,key,0,op.span,SC_DEP_TABLE)
- // A rebound Vec or Buf still controls the lifetime of views of its backing.
- if op.origin_expr<sm.einfo.len && ty<sm.tys.len:
-  view=sm.einfo[op.origin_expr].ty
-  if view<sm.tys.len && sm.is_slice_like(view) && sm.vec_buf_elem(ty)==sm.elem_ty(view):
-   elem=sm.elem_ty(view)
-   if !sm.is_ptr(ty) && elem>=T_BOOL && elem<=T_F64 && _vector_field(sm,cfg,st,op,dst): return true
-   fk=compose_field_key(place_key(cfg,op.place),0)
-   // Borrowed storage can outlive a local copy of its handle.
-   if !sm.is_ptr(ty) || !key_is_local_or_temp(fk):
-    for di..st.deps.len:
-     d=st.deps[di]
-     if d.place==fk && dep_physical(d) { _=st.add_dep(dst,fk,0,op.span,0); break }
- if _is_owning_ty(sm,ty): scfg_reach.owner_view(sm,cfg,st,op,re,cs.ret_self_fmask)
- if cs.ret_self_fmask==0 || (cs.ret_self_fmask & (1<<63))!=0: return false
- if ty<sm.tys.len && sm.tys[ty].kind==K_PTR: ty=sm.tys[ty].a
- if ty>=sm.tys.len || sm.tys[ty].kind!=K_STRUCT: return false
- si=sm.structs[sm.tys[ty].a]
+ if ty>=sm.tys.len: return false
+ indirect=sm.is_ptr(ty)
+ if indirect: ty=sm.tys[ty].a
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ result=if op.origin_expr<sm.einfo.len: sm.einfo[op.origin_expr].ty else: NO
  owning=_is_owning_ty(sm,ty)
- // A raw pointer relies on the owner's extent. A sized view carries its own.
+ direct=owning&&!indirect
+ view=if direct&&result<sm.tys.len: sm.unwrap_opts(result) else: result
+ elem=if view<sm.tys.len&&(sm.is_slice_like(view)||direct&&sm.is_ptr(view)): sm.elem_ty(view) else: NO
+ vector=elem!=NO&&sm.vec_buf_elem(ty)==elem
+ if vector&&sm.is_slice_like(result):
+  if !indirect&&is_scalar_ty(sm,elem)&&_vector_field(sm,cfg,st,op,dst): return true
+  fk=compose_field_key(key,0)
+  // Borrowed storage can outlive a local copy of its handle.
+  if !indirect||!key_is_local_or_temp(fk):
+   for di..st.deps.len:
+    d=st.deps[di]
+    if d.place==fk&&dep_physical(d) {_=st.add_dep(dst,fk,0,op.span,0);break}
+ local=direct&&elem!=NO&&key_root_kind(key)==SC_ROOT_LOCAL&&!scfg_reach.has_ptr_base(sm,re)
+ if local&&vector&&key_field_tag(key)!=0: _=st.add_dep(dst,key,0,op.span,0)
+ mask=cs.ret_self_fmask
+ if mask==0||mask>>63!=0: return false
+ si=sm.structs[sm.tys[ty].a]
  metadata=cs.ret_self_anchor
- if owning && op.origin_expr<sm.einfo.len && sm.einfo[op.origin_expr].ty<sm.tys.len && sm.is_ptr(sm.einfo[op.origin_expr].ty):
-  for fi..63:
+ if owning:
+  // Raw pointers also need the owner's extent. Sized views carry their own.
+  cleanup=result<sm.tys.len&&sm.is_ptr(result)
+  project=local&&!vector
+  bits=mask
+  while bits!=0&&(cleanup||project):
+   fi=ctz(bits);bits&=bits-1
    if fi>=si.f_n: break
-   if (cs.ret_self_fmask & (1<<fi))==0: continue
    ft=sm.sfields[si.f_s+fi].ty
-   if ft<sm.tys.len && sm.is_ptr(ft):
+   if ft>=sm.tys.len: continue
+   if sm.is_ptr(ft):
+    if !cleanup: continue
     fid=drop_plan.known_close_fn(sm,ty)
     if fid<sum.fns.len: metadata|=sum.fns[fid].cleanup_reads
-    break
- if owning && metadata==0: return false
- use rks=vec.new<uint>(); receiver_keys(sm, cfg, st, op, &rks)
+    cleanup=false
+   elif project&&sm.vec_buf_elem(ft)==elem: _=st.add_dep(dst,compose_field_key(key,fi),0,op.span,0)
+  if metadata==0: return false
+  if metadata>>63!=0: metadata=~(1<<63)
+ use rks=vec.new<uint>();receiver_keys(sm,cfg,st,op,&rks)
  if owning:
-  for key in rks:
-   for fi..63:
+  for root in rks:
+   bits=metadata
+   while bits!=0:
+    fi=ctz(bits);bits&=bits-1
     if fi>=si.f_n: break
-    if (metadata & ((1<<fi)|(1<<63)))==0: continue
-    ft=sm.sfields[si.f_s+fi].ty
-    if ft>=T_BOOL && ft<=T_F64: _=st.add_dep(dst,compose_field_key(key,fi),0,op.span,0,4)
+    if is_scalar_ty(sm,sm.sfields[si.f_s+fi].ty): _=st.add_dep(dst,compose_field_key(root,fi),0,op.span,0,4)
   return false
  // Only a definite pointer into a tracked caller keeps the local slot as an epoch alone.
- handle=place_key(cfg,op.place); borrowed=false
- if cs.ret_self_anchor!=0 && key_root_kind(handle)==SC_ROOT_LOCAL && rks.len>1 && (handle & (1<<52))==0 && (sm.ctx.exprs[re].kind in EK_IDENT,EK_FIELD) && cfg.fn_id<sm.fns.len:
+ borrowed=false
+ if cs.ret_self_anchor!=0&&key_root_kind(key)==SC_ROOT_LOCAL&&rks.len>1&&(key & (1<<52))==0&&(sm.ctx.exprs[re].kind in EK_IDENT,EK_FIELD)&&cfg.fn_id<sm.fns.len:
   use keys=vec.new<uint>(); definite=false
-  first=scfg_assign.selection(sm,cfg,&st.deps,op.place,&keys,&definite,false,sm.is_ptr(sm.einfo[re].ty))
+  first=scfg_assign.selection(sm,cfg,&st.deps,op.place,&keys,&definite,false,indirect)
   if definite && first==1 && keys.len==2 && key_root_kind(keys[1])==SC_ROOT_PARAM && safety_util.has_u(&rks,keys[1]):
    slot=keys[1] & 0x00ffffff; f=sm.fns[cfg.fn_id]
    borrowed=if slot==0: f.recv!=NO else: slot<=f.par_n && sm.is_ptr(sm.fparams[f.par_s+slot-1].ty)
  use pend=vec.new<ScfgDep>()
  for root in rks:
-  fields=cs.ret_self_fmask
+  fields=mask
   while fields!=0:
    fi=ctz(fields);fields&=fields-1
    if fi>=si.f_n: break
@@ -267,7 +279,7 @@ pkg receiver_returned(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgS
    if pend.len==start:
     for d in st.deps:
      if d.place==root&&(d.flags & 1)==0&&d.target!=dst: pend.push(d)
-   lifetime=(cs.ret_self_anchor & (1<<fi))!=0&&!(borrowed&&root==handle)
+   lifetime=(cs.ret_self_anchor & (1<<fi))!=0&&!(borrowed&&root==key)
    pend.push(ScfgDep{target=fk origin=op.span flags=if lifetime: 0 as byte else: 4 as byte})
  for d in pend: _=st.add_dep(dst,d.target,d.gen,d.origin,d.kind,d.flags & (~1),d.storage_place,d.storage_tail)
  true
