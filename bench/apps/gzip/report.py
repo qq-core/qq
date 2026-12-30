@@ -107,7 +107,7 @@ def check_commands(report):
         valid_cohort = "python-zlib" in python_codecs
     require(valid_cohort, "invalid gzip codec cohort")
     if "atomic_inline" in report:
-        require(atomic_inline is True and report["schema"] == 2 and not (native or external_python),
+        require(atomic_inline is True and report["schema"] >= 2 and not (native or external_python),
                 "invalid inline publication settings")
     require("gzip" in programs and report["runner_fsync"] is False
             and report["atomic_gnu"] is (atomic_inline or native or external_python),
@@ -159,6 +159,11 @@ def check_commands(report):
         require(argv == expected, f"benchmark command mismatch for {name}")
     # Timings include publication and the runner records one output mount.
     require(len(output_dirs) == 1, "gzip output paths must share a directory")
+    if decode:
+        # Only the archive made in the fresh output directory has a known encoder level.
+        directory, = output_dirs
+        generated = directory / "reference.gz" == PurePosixPath(source)
+        require(generated == (level is not None), "gzip archive level does not match its source")
 
 
 def check_archive(encoded, decoded):
@@ -169,7 +174,7 @@ def check_archive(encoded, decoded):
 
 def replay(report, *, require_isolation=False):
     schema = report["schema"]
-    require(type(schema) is int and schema in (1, 2), "unknown report schema")
+    require(type(schema) is int and schema in (1, 2, 3), "unknown report schema")
     operation = report["operation"]
     require(operation in ("compress", "decompress"), "unknown operation")
     source, timed = report["input"], report["timed_input"]
@@ -206,7 +211,7 @@ def replay(report, *, require_isolation=False):
     count = len(programs)
     rounds = report["rounds"]
     kind = WILLIAMS if schema == 1 else schedule_kind(count)
-    if schema == 2:
+    if schema >= 2:
         require(report.get("schedule") == kind and is_sha256(hashes.get("measure")), "invalid schedule identity")
     block = balance_block(count, kind)
     require(bool(rounds) and type(report["block_size"]) is int and report["block_size"] == block
@@ -246,14 +251,19 @@ def replay(report, *, require_isolation=False):
     if verdict is None:
         require(isolation.VERDICT not in report, "unexpected gzip isolation verdict")
     else:
-        require(schema == 2 and identity_json(report.get(isolation.VERDICT)) == identity_json(verdict)
+        require(schema >= 2 and identity_json(report.get(isolation.VERDICT)) == identity_json(verdict)
                 and all(is_sha256(hashes.get(name)) for name in isolation.SOURCE_FILES),
                 "gzip isolation verdict or source identity differs")
+    issue = isolation.input_read_issue(report, schema)
+    if require_isolation and issue:
+        raise ValueError(issue)
     if require_isolation and not isolation.qualified(verdict):
         raise ValueError(f"Gzip failed the sibling CPU counter checks. {isolation.reason(verdict)}")
     # Earlier standalone reports can contain verified medians for an incomplete block.
     saved = report["summary"]
-    if verdict is None:
+    if issue:
+        present = False
+    elif verdict is None:
         present = ready or (saved is not None and len(rounds) >= MIN_COMPARISON_ROUNDS)
     else:
         present = ready and isolation.qualified(verdict)
@@ -261,6 +271,8 @@ def replay(report, *, require_isolation=False):
     require(identity_json(summary) == identity_json(saved), "summary differs from saved samples")
     result = dict(operation=operation, rounds=len(rounds), balanced=report["balanced"],
                   summary=summary if ready else None)
+    if issue:
+        result["diagnostic"] = issue
     if verdict is not None:
         result[isolation.VERDICT] = verdict
     if result["summary"] is not None and operation == "compress":

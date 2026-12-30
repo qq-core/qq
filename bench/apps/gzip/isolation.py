@@ -1,4 +1,4 @@
-"""Capture and replay sibling CPU observations for gzip timing."""
+"""Capture and replay sibling CPU and child input observations for gzip timing."""
 
 import mmap
 import os
@@ -11,6 +11,10 @@ from time import monotonic_ns
 from apps import sibling_snapshot
 from apps.rg import isolation as checks
 
+if sys.platform == "linux":
+    import resource
+
+REPORT_SCHEMA = 3 if sys.platform == "linux" else 2
 EVIDENCE = "sibling_counters"
 TOPOLOGY = "sibling_topology"
 VERDICT = "cpu_isolation"
@@ -77,8 +81,32 @@ def observed_snapshot(cpus):
         return None
 
 
+def child_blocks():
+    # The driver reaps one command at a time. Include executable and library reads.
+    return resource.getrusage(resource.RUSAGE_CHILDREN).ru_inblock
+
+
+def input_read_issue(results, schema):
+    if any("ru_inblock" in sample for sample in results["warmup"]):
+        raise ValueError("Unexpected input blocks in gzip memory samples")
+    issue = None
+    for index, row in enumerate(results["rounds"], 1):
+        for sample in row:
+            if schema < 3:
+                if "ru_inblock" in sample:
+                    raise ValueError("Unexpected input blocks in legacy gzip report")
+                continue
+            blocks = sample.get("ru_inblock")
+            if type(blocks) is not int or not 0 <= blocks < 1 << 63:
+                raise ValueError("Missing or invalid gzip input blocks")
+            if blocks and issue is None:
+                issue = f"Round {index} {sample['program']} recorded {blocks} input blocks. Timing is diagnostic."
+    return issue
+
+
 @contextmanager
 def timing(sample, cpus):
+    blocks = child_blocks() if REPORT_SCHEMA == 3 else None
     before = observed_snapshot(cpus) if cpus else None
     started = monotonic_ns()
     yield
@@ -87,6 +115,8 @@ def timing(sample, cpus):
     if cpus:
         after = observed_snapshot(cpus)
         sample[EVIDENCE] = sibling_snapshot.window(before, started, finished, after) if before and after else None
+    if blocks is not None:
+        sample["ru_inblock"] = child_blocks() - blocks
 
 
 def assess(results, host):

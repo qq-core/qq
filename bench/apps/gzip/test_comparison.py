@@ -35,6 +35,22 @@ class Comparison(unittest.TestCase):
                 self.assertEqual(output.getvalue(), "")
                 self.assertIn(str(path), errors.getvalue())
 
+    def test_only_archives_generated_for_the_run_have_a_level(self):
+        for path, generated in (("/reference.gz", True), ("/inputs/reference.gz", False), ("/archive", False)):
+            data = recorded(schema=2)
+            source = data["timed_input"]["path"]
+            data["timed_input"]["path"] = path
+            for job in data["programs"].values():
+                job["argv"][job["argv"].index(source)] = path
+            for level in (None, 1, 6, 9):
+                with self.subTest(path=path, level=level):
+                    data["level"] = level
+                    if generated == (level is not None):
+                        replay(data)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "archive level"):
+                            replay(data)
+
     def test_quiet_marker_before_publication_retains_artifacts_without_a_report(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -69,6 +85,9 @@ class Comparison(unittest.TestCase):
     def test_comparison_prints_medians_only_after_report_publication(self):
         fixture = recorded(operation="compress", schema=2)
         samples = {key: fixture[key] for key in ("warmup", "rounds")}
+        for row in samples["rounds"]:
+            for sample in row:
+                sample["ru_inblock"] = 0
         existing = b"previous report"
 
         def build(qq, binary, child_env):
@@ -76,6 +95,7 @@ class Comparison(unittest.TestCase):
             return dict(compiler_sha256=run.digest(qq), receipt=dict(artifact_sha256=run.digest(binary)))
 
         for failure, expected_error in (
+            ("reads", "input blocks"),
             ("duplicate", "flate2-rust-backend and zlib-ng-native use the same executable"),
             ("mount", "benchmark mounts changed"),
             ("runtime", "benchmark library dependencies changed"),
@@ -95,6 +115,7 @@ class Comparison(unittest.TestCase):
                 def compare(*args, **kwargs):
                     if failure == "path":
                         report.write_bytes(existing)
+                    samples["rounds"][-1][-1]["ru_inblock"] = 8 if failure == "reads" else 0
                     return samples
 
                 class Output(StringIO):
@@ -119,7 +140,9 @@ class Comparison(unittest.TestCase):
                 if failure is None:
                     self.assertEqual(status, 0, errors.getvalue())
                     self.assertEqual(len(medians), 3)
-                    self.assertEqual(json.loads(report.read_bytes())["rounds"], samples["rounds"])
+                    saved = json.loads(report.read_bytes())
+                    self.assertEqual(saved["schema"], 3)
+                    self.assertEqual(saved["rounds"], samples["rounds"])
                 else:
                     self.assertEqual(status, 1)
                     self.assertIn(expected_error, errors.getvalue())
@@ -129,6 +152,10 @@ class Comparison(unittest.TestCase):
                     self.assertEqual((scratch / "mixed.bin").read_bytes(), b"input")
                     if failure == "path":
                         self.assertEqual(report.read_bytes(), existing)
+                    elif failure == "reads":
+                        saved = json.loads(report.read_bytes())
+                        self.assertEqual(saved["rounds"], samples["rounds"])
+                        self.assertIsNone(saved["summary"])
                     else:
                         self.assertFalse(report.exists())
 
@@ -207,7 +234,7 @@ class Comparison(unittest.TestCase):
                 with (patch.object(run.tempfile, "mkdtemp", return_value=str(linked / scratch.name)),
                       patch.object(sys, "argv", args), patch.object(run, "build_qq", side_effect=build),
                       patch.object(run, "make_corpus", side_effect=make_corpus),
-                      patch.object(run, "compare", return_value={}) as compare,
+                      patch.object(run, "compare", return_value=dict(warmup=[], rounds=[])) as compare,
                       patch.object(run, "summary_rows", return_value={}) as summary_rows,
                       patch.object(run, "print_summary") as display, redirect_stdout(StringIO())):
                     self.assertEqual(run.main(), 0)

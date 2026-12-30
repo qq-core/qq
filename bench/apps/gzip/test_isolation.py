@@ -51,6 +51,43 @@ def fixture():
 
 
 class GzipIsolation(unittest.TestCase):
+    def test_input_blocks_apply_to_the_whole_series_and_only_to_timed_jobs(self):
+        for strict in (False, True):
+            data = fixture()
+            if strict:
+                attach(data)
+            wanted = replay(data)["summary"]
+            for row in data["rounds"]:
+                for sample in row:
+                    sample["ru_inblock"] = 0
+            with self.assertRaisesRegex(ValueError, "legacy"):
+                replay(data)
+            data["schema"] = 3
+            self.assertEqual(replay(data, require_isolation=strict)["summary"], wanted)
+            last = data["rounds"][-1][-1]
+            last["ru_inblock"] = 8
+            with self.assertRaisesRegex(ValueError, "summary"):
+                replay(data)
+            data["summary"] = None
+            result = replay(data)
+            self.assertIn(last["program"], result["diagnostic"])
+            self.assertIsNone(result["summary"])
+            with self.assertRaisesRegex(ValueError, "8 input blocks"):
+                replay(data, require_isolation=True)
+            # A dirty sample cannot hide invalid evidence elsewhere in the run.
+            data["rounds"][0][0]["ru_inblock"] = 8
+            for bad in (None, False, 0.0, -1, 1 << 63):
+                last["ru_inblock"] = bad
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "input blocks"):
+                    replay(data)
+            del last["ru_inblock"]
+            with self.assertRaisesRegex(ValueError, "input blocks"):
+                replay(data)
+            last["ru_inblock"] = 0
+            data["warmup"][0]["ru_inblock"] = 0
+            with self.assertRaisesRegex(ValueError, "memory samples"):
+                replay(data)
+
     def test_vmhwm_uses_the_measured_page_size(self):
         for page, peak in ((4096, 1), (16384, 4), (65536, 16), (0, 64), (3072, 12), (4096.0, 4)):
             with self.subTest(page=page, peak=peak):
@@ -199,14 +236,17 @@ class GzipIsolation(unittest.TestCase):
 
             job = (["gzip"], output, True)
             with (patch.object(measurements.subprocess, "run", side_effect=child),
+                  patch.object(isolation, "REPORT_SCHEMA", 3),
+                  patch.object(isolation, "child_blocks", side_effect=[32, 48]),
                   patch.object(isolation.sibling_snapshot, "snapshot", side_effect=snapshot),
                   patch.object(isolation, "monotonic_ns", side_effect=[5, 20])):
                 size, record, peak = measurements.run_job("gzip", job, {}, atomic_stdout=True, siblings=[28])
             self.assertEqual(seen, [False, True])
             self.assertEqual((size, peak), (len(b"sample bytes"), None))
-            self.assertEqual(record, dict(wall_ns=15, sibling_counters=dict(
+            self.assertEqual(record, dict(wall_ns=15, ru_inblock=16, sibling_counters=dict(
                 window_ns=[1, 2, 5, 20, 21, 22], counters={"28": [3, 4, 5, 6]})))
             with (patch.object(measurements.subprocess, "run", side_effect=child),
+                  patch.object(isolation, "REPORT_SCHEMA", 2),
                   patch.object(isolation.sibling_snapshot, "snapshot", side_effect=[(1, 2, {}), OSError()]),
                   patch.object(isolation, "monotonic_ns", side_effect=[5, 20])):
                 _, record, _ = measurements.run_job("gzip", job, {}, atomic_stdout=True, siblings=[28])
@@ -218,6 +258,10 @@ class GzipIsolation(unittest.TestCase):
         attach(donor, {(0, "qq"): (6, 0)})
         topology = donor["host"][isolation.TOPOLOGY]
         samples = {key: donor[key] for key in ("warmup", "rounds")}
+        if isolation.REPORT_SCHEMA == 3:
+            for row in samples["rounds"]:
+                for sample in row:
+                    sample["ru_inblock"] = 0
 
         def build(compiler, binary, child_env):
             binary.write_bytes(b"mock candidate")

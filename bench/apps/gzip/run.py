@@ -434,15 +434,18 @@ def main() -> int:
         verdict = isolation.assess(results, host) if topology is not None else None
         if topology is not None and (topology, siblings) != isolation.read_topology(isolation.affinity()):
             raise RuntimeError("CPU topology or affinity changed during the run")
-        eligible = verdict is None or isolation.qualified(verdict)
+        if isolation.REPORT_SCHEMA == 3:
+            print("Linux input blocks include program and library reads. Zero does not establish cache residency.")
+        issue = isolation.input_read_issue(results, isolation.REPORT_SCHEMA)
+        eligible = issue is None and (verdict is None or isolation.qualified(verdict))
         if verdict is not None:
             print(COUNTER_NOTE + " These counters do not verify exclusive CPU placement.")
         summary = summary_rows(results, jobs, expected_size) if ready and eligible else None
         if args.json:
             if storage != measurement_storage(corpus, source, temp):
                 raise RuntimeError("benchmark mounts changed during the run")
-            report = dict(schema=2, schedule=kind, base_revision=revision, operation=operation, profile=profile,
-                          level=None if args.decode_archive else args.level,
+            report = dict(schema=isolation.REPORT_SCHEMA, schedule=kind, base_revision=revision, operation=operation,
+                          profile=profile, level=None if args.decode_archive else args.level,
                           host=host, started_utc=started, finished_utc=finished,
                           block_size=block, balanced=runs % block == 0, runner_fsync=False,
                           atomic_gnu=True, storage=storage,
@@ -470,6 +473,8 @@ def main() -> int:
                   "for a comparison.")
         if args.json:
             print(f"report={args.json}")
+        if issue:
+            raise ValueError(issue)
         if not eligible:
             raise ValueError(f"Gzip failed the sibling CPU counter checks. {isolation.reason(verdict)}")
         if args.keep:
