@@ -41,23 +41,7 @@ main() word uses mem mmio:
 """
 
 # CMSDK APB UART0. A SYSRESETREQ ends QEMU with -no-reboot.
-MPS2 = """\
-const UART=0x40004000
-init() uses mem mmio:
- store((UART+16) as *word,16)
- store((UART+8) as *word,3)
-wait() uses mem mmio:
- while (load((UART+4) as const *word)&1)!=0 {}
-put(b byte) uses mem mmio:
- wait()
- store(UART as *word,b as word)
-get() byte uses mem mmio:
- while (load((UART+4) as const *word)&2)==0 {}
- load(UART as const *word) as byte
-done() uses mem mmio:
- wait()
- store(0xe000ed0c as *word,0x05fa0004)
-"""
+MPS2 = (ROOT / "bench" / "fixtures" / "board.qq").read_text()
 
 # NS16550A UART0 and the virt test finisher.
 VIRT = """\
