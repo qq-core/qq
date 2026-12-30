@@ -4,7 +4,9 @@ import tys: T_STR
 import mir2/ir
 import mir2/types
 import mirv2_bridge: Builder
-import mirv2_bridge_array: formal,index_place,slice_view,Pending,hold,resume
+import mirv2_bridge_array: formal,index_place,slice_view,view_length,Pending,hold,resume
+
+const _WIDTHS=17
 
 struct Key: size,lo,hi uint
 
@@ -12,7 +14,7 @@ struct Key: size,lo,hi uint
 _key(b *Builder,id uint) ?Key:
  ex=b.sm.ctx.exprs[id]
  ei=b.sm.einfo[id]
- if ex.kind!=EK_STR||ei.ty!=T_STR||ei.fallible||ex.s.len>16: return none
+ if ex.kind!=EK_STR||ei.ty!=T_STR||ei.fallible||ex.s.len>=_WIDTHS: return none
  if drop_plan.has_temp(b.sm,id)||drop_plan.expr_acts(b.sm,id).1!=0: return none
  n=ex.s.len
  lo=packed(ex.s,0,if n<8: n else: 8)
@@ -47,10 +49,9 @@ _cmp(b *Builder,x,bits uint,neg bool,loc ir.SourceLoc) uint uses alloc:
  y=_lit(b,bits,loc)
  b.m.add(ir.Inst{op=if neg: ir.NE else: ir.EQ ty=types.BOOL =x =y =loc})
 
-_group(b *Builder,subject uint,keys const []Key,neg bool,loc ir.SourceLoc) ?uint uses alloc:
+_group(b *Builder,view uint,keys const []Key,neg bool,loc ir.SourceLoc) uint uses alloc:
  n=keys[0].size
  if n==0: return b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=(!neg) as uint =loc})
- view=formal(b,subject) else: return none
  lo=_word(b,view,0,if n<8: n else: 8,loc)
  hi=if n>8: _word(b,view,8,n,loc) else: NO
  result=NO
@@ -77,8 +78,8 @@ _pair(b *Builder,left,right uint,neg bool,loc ir.SourceLoc) ?uint uses alloc mem
  c=slice_view(b,right,loc) else: return none
  rhs=hold(b,c)
  current=resume(b,lhs) else: return none
- n=b.m.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=current.id =loc})
- m=b.m.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=c.id =loc})
+ n=view_length(b,current.id,loc)
+ m=view_length(b,c.id,loc)
  same=b.m.add(ir.Inst{op=ir.EQ ty=types.BOOL x=n y=m =loc})
  zero=_lit(b,0,loc)
  entry=b.block
@@ -116,34 +117,70 @@ pkg lower(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
  subject=if member: ex.a elif reversed: ex.c else: ex.b
  if b.sm.einfo[subject].ty!=T_STR||b.sm.einfo[subject].fallible: return none
  if drop_plan.has_temp(b.sm,subject)||drop_plan.expr_acts(b.sm,subject).1!=0: return none
- count=if member: ex.c else: 1
+ if !member:
+  id=if reversed: ex.b else: ex.c
+  k=_key(b,id) else: return none
+  return _match(b,subject,[k],neg,loc)
+ count=ex.c
  use keys=vec.with_cap<Key>(count)
  for i in 0..count:
-  id=if member: b.sm.ctx.ids[ex.b+i] elif reversed: ex.b else: ex.c
+  id=b.sm.ctx.ids[ex.b+i]
   k=_key(b,id) else: return none
   keys.push(k)
- view=formal(b,subject) else: return none
- if count==0: return b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=0 =loc})
  keys.sort_by(|a,c|if a.size<c.size: -1 elif a.size>c.size: 1 elif a.lo<c.lo: -1 elif a.lo>c.lo: 1 elif a.hi<c.hi: -1 elif a.hi>c.hi: 1 else: 0)
- size=b.m.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=view =loc})
+ _match(b,subject,keys[..],false,loc)
+
+_match(b *Builder,subject uint,keys const []Key,neg bool,loc ir.SourceLoc) ?uint uses alloc mem:
+ count=keys.len
+ view=formal(b,subject)??NO
+ saved=Pending{}
+ if view==NO:
+  part=slice_view(b,subject,loc) else: return none
+  view=part.id
+  saved.view=part
+ if count==0: return b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=0 =loc})
+ size=view_length(b,view,loc)
  if keys[count-1].size==0: return _cmp(b,size,0,neg,loc)
+ // Evaluate the subject once and reuse its checked bounds in each length arm.
+ direct=b.m.code[view].op==ir.VIEW_ARG
+ if !direct: saved=hold(b,saved.view)
+ // Each distinct length reads its bytes once, with up to seven instructions per byte.
+ bytes=keys[0].size
+ groups=1 as uint
+ for j in 1..count:
+  if keys[j].size!=keys[j-1].size:
+   bytes+=keys[j].size
+   groups++
+ b.m.code.reserve(7*bytes+groups+2)
+ b.m.places.reserve(bytes)
+ b.m.blocks.reserve(groups+1)
+ b.m.views.reserve(groups)
  from=b.block
  miss=b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=neg as uint =loc})
  mirv2_bridge_logic.spill(b,loc)
- use cases=Vec<ir.SwitchCase>{}
- use results=Vec<uint>{}
+ // Keys of the same size share one switch case, including the empty key.
+ cases ir.SwitchCase[_WIDTHS]
+ results uint[_WIDTHS]
+ used=0 as uint
  i=0
  while i<count:
   end=i+1
   while end<count&&keys[end].size==keys[i].size: end++
   group=b.begin()
-  value=_group(b,subject,keys[i..end],neg,loc) else: return none
-  results.push(value)
-  cases.push(ir.SwitchCase{bits=keys[i].size edge=b.m.edge(group,[])})
+  current=if keys[i].size==0: NO elif direct:
+   data=b.m.views[b.m.code[view].x]
+   b.m.view(ir.VIEW_ARG,data)
+  else:
+   replay=resume(b,saved) else: return none
+   replay.id
+  results[used]=_group(b,current,keys[i..end],neg,loc)
+  cases[used]=ir.SwitchCase{bits=keys[i].size edge=b.m.edge(group,[])}
+  used++
   i=end
+ if !direct: mirv2_bridge_logic.release(b,saved.top)
  join=b.begin([types.BOOL])
- for j,c in cases: b.jump(c.edge.target,join,loc,[results[j]])
+ for j,c in cases[..used]: b.jump(c.edge.target,join,loc,[results[j]])
  fallback=b.m.edge(join,[miss])
- term=b.m.switch_term(size,cases[..],fallback,loc)
+ term=b.m.switch_term(size,cases[..used],fallback,loc)
  b.m.finish(from,term)
  b.m.blocks[join].first

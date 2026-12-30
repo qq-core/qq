@@ -73,3 +73,29 @@ main() int!bad: score(41,"abc","cd")?
 "#
  use body=_score(src)
  assert(body.calls.len==1&&body.blocks[0].term.kind==ir.INVOKE)
+
+test "MirV2 evaluates a fallible substring once before literal dispatch":
+ src=r#"end(n uint) uint!bad:
+ if n==0: fail bad
+ n
+score(k int,s str,n uint) int!bad:
+ k+((s[1..][..end(n)?] in ("","q","xy")) as int)
+main() int!bad: score(41,"!xy",2)?
+"#
+ use body=_score(src)
+ entry=body.blocks[0].term
+ assert(body.calls.len==1&&entry.kind==ir.INVOKE)
+ t=body.blocks[entry.yes.target].term
+ assert(t.kind==ir.SWITCH&&t.cases.count==3)
+ assert(body.code[t.value].op==ir.VIEW_LEN&&body.code[body.code[t.value].x].op==ir.VIEW_RANGE)
+ for i in 0..t.cases.count:
+  arm=body.switch_cases[t.cases.first+i]
+  block=body.blocks[arm.edge.target]
+  ranges=0
+  for j in block.first..block.end:
+   inst=body.code[j]
+   if inst.op!=ir.VIEW_RANGE: continue
+   view=body.views[inst.x]
+   assert(body.code[view.lo].op==ir.LOAD&&body.code[view.hi].op==ir.LOAD)
+   ranges++
+  assert(ranges==(arm.bits!=0) as uint)
