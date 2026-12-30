@@ -134,16 +134,16 @@ pkg Rules.load_dir(folder str,entries const *fs.DirList)!io uses io alloc sync:
  if git_base!=0: _load_file(&rules,folder,".gitignore",base,_GIT_IGNORE,git_ignore)?
  _prepend(rules,base)
 
-_ignore_pattern(s str,path_rule bool) ?_Pattern uses alloc:
- suffix=!path_rule&&s.len>0&&s[0]=='*'
+_ignore_pattern(s str,path_rule *bool) ?_Pattern uses alloc:
+ suffix=!*path_rule&&s.len>0&&s[0]=='*'
  wild=false
  for c in s[(suffix as uint)..]:
   // Only an unescaped slash after ** starts a recursive directory match.
-  if c in '[','{','}','\\': return _compile_ignore(s)
+  if c in '[','{','}','\\': return _compile_ignore(s,path_rule)
   if c in '*','?': wild=true
  if !wild:
   return if suffix: _Pattern.Suffix(str.buf_from(s[1..])) else: _Pattern.Literal(str.buf_from(s))
- if !path_rule: return _Pattern.Leaf(str.buf_from(s))
+ if !*path_rule: return _Pattern.Leaf(str.buf_from(s))
  pat=str.buf_from(s)
  // A terminal double star matches descendants of the directory.
  if str.ends_with(s,"/**"): pat.push("/*")
@@ -174,7 +174,7 @@ _load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
   path_rule=str.index_of_byte(line,'/')!=none
   if line.len!=0&&line[0]=='/': line=line[1..]
   if line.len!=0:
-   pattern=_ignore_pattern(line,path_rule) else continue
+   pattern=_ignore_pattern(line,&path_rule) else continue
    offset=if path_rule: base else: 0
    rules.push(Rule{=pattern base=offset priority dir allow})
 
@@ -322,7 +322,7 @@ struct _GroupStart: base,arm uint
 
 // Link each nonempty arm to the next one and its exit to the end of the
 // group. The stack holds only unfinished arms, even for nested groups.
-_compile_ignore(s str) ?_Pattern uses alloc:
+_compile_ignore(s str,path_rule *bool) ?_Pattern uses alloc:
  unclosed=false
  groups=vec.new<_GroupStart>()
  arms=vec.new<uint>()
@@ -338,6 +338,11 @@ _compile_ignore(s str) ?_Pattern uses alloc:
    if j==s.len: return none
    if (groups.len!=0&&(s[j] in ',','{')&&str.starts_with(s[j+1..],"**")
     &&j+3<s.len&&(s[j+3] in '/',',','}')):
+    // This arm introduced a separator in a rule that can start at any depth.
+    // Add the directory prefix once so every arm sees the same relative path.
+    if !*path_rule:
+     *path_rule=true
+     return _compile_ignore(f"**/{s}",path_rule)
     out.push(.Byte('/'))
     separator=true
    else:
