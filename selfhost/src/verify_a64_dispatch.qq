@@ -20,8 +20,10 @@ _copied(p const *byte,off,at,idx,src uint,entry,lit *Vec<uint>) bool uses mem:
    rd=w&31;rm=(w>>16)&31
    if rd==idx: return w>>31!=0&&rm==src
    if rd==src: return w>>31!=0&&rm==idx
-  // Unsigned-offset STR, offset STP, CMP and conditional branches have no GPR write.
-  elif (w&0xffc00000) in 0xf9000000,0xa9000000: continue
+  // Inline array zeroing uses MOVI, offset STP (X or Q) and unsigned-offset STR of any integer width.
+  // None writes a general register. Pre- and post-index stores can update their base.
+  elif (w&0xffffffe0)==0x4f00e400||(w&0x3fc00000)==0x39000000: continue
+  elif (w&0xffc00000) in 0xa9000000,0xad000000: continue
   elif (w&0xffc0001f)!=0xf100001f&&(w&0xff000010)!=0x54000000: return false
  false
 

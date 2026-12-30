@@ -49,6 +49,20 @@ test "AArch64 dense dispatch accepts a preserved full-width copy":
  _table(&a,8,1)
  assert(!_accept(&a))
 
+test "AArch64 dispatch preserves a copied index across array zeroing":
+ use a=asm_with_cap(16)
+ for width in [1,2,4,8]:
+  a.words.len=0;a.mov_reg(8,0);a.movi_16b_0(0)
+  a.stp_q_off(0,0,1,0);a.str_uoff(31,1,width,32)
+  _table(&a,8,1)
+  assert(_accept(&a))
+  a.words.len=3;a.ldr_uoff(8,1,width,32)
+  _table(&a,8,1)
+  assert(!_accept(&a))
+ a.words.len=2;a.stp_q_post(0,0,0,32)
+ _table(&a,8,1)
+ assert(!_accept(&a))
+
 test "AArch64 folded returns in dispatch slots keep the current frame":
  use a=asm_with_cap(12)
  a.sub_imm(SP,SP,16);_table(&a,0,1)
