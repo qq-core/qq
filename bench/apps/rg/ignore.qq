@@ -59,11 +59,13 @@ pkg Rules.visible(full,leaf str,dir,hidden bool) bool uses alloc:
   while i>0:
    i--
    r=&group.rules[i]
-   if r.priority<=best||r.dir&&!dir: continue
+   if r.priority<=best: break
+   if r.dir&&!dir: continue
    target=if r.base!=0: full[r.base..] else: leaf
    if r.pattern._matches(target):
     best=r.priority;show=r.allow
     if best==_RG_IGNORE: return show
+    break
   link=opt.as_ref(&group.parent)
  show
 
@@ -122,6 +124,8 @@ pkg Rules.load_dir(folder str,entries const *fs.DirList)!io uses io alloc sync:
  base=folder.len+1
  rules=vec.new<Rule>()
  git_ignore=fs.PK_MISSING
+ ignore=fs.PK_MISSING
+ rg_ignore=fs.PK_MISSING
  for name,kind in entries.iter():
   if name.len==0||name[0]!='.': continue
   if name==".git"||name==".jj":
@@ -130,11 +134,14 @@ pkg Rules.load_dir(folder str,entries const *fs.DirList)!io uses io alloc sync:
    git_base=base
    if name==".git": _load_exclude(&rules,folder,marker,meta.mode,base)?
   elif name==".gitignore": git_ignore=kind
-  elif name==".ignore": _load_file(&rules,folder,name,base,_IGNORE,kind)?
-  elif name==".rgignore": _load_file(&rules,folder,name,base,_RG_IGNORE,kind)?
+  elif name==".ignore": ignore=kind
+  elif name==".rgignore": rg_ignore=kind
  // An ancestor enables local Git rules without importing rules above the search root.
  if folder=="."&&git_base==0&&_has_parent_repo(): git_base=1
+ // Append in priority order so a reverse scan can stop at the first match.
  if git_base!=0: _load_file(&rules,folder,".gitignore",base,_GIT_IGNORE,git_ignore)?
+ _load_file(&rules,folder,".ignore",base,_IGNORE,ignore)?
+ _load_file(&rules,folder,".rgignore",base,_RG_IGNORE,rg_ignore)?
  _prepend(rules,base)
 
 _ignore_pattern(s str,path_rule *bool) ?_Pattern uses alloc:
