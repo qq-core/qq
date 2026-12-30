@@ -1,6 +1,6 @@
 /// Interprocedural `req`/`ens` contract verification, postcondition propagation, and proof-driven elision.
 import ast.*;import tys.*;import verify_smt.*;import verify_rel.*
-import verify_fields: is_sl_ty,scan_ex,scan_blk
+import verify_fields: is_sl_ty,is_len_field,scan_ex,scan_blk
 import bk_util: is_scalar
 import verify: Ver,ver_eval,ver_trunc,ver_pure,ver_rec,ver_refine
 import verify: ver_env_new,ver_env_put,ver_mut_ex,ver_mut_blk,ver_cmp_sg,ver_cmp_ev
@@ -69,7 +69,7 @@ pkg is_trapfree_pure(ctx *Ctx,sm *Sema,id uint) bool:
    ei=&sm.einfo[cur]
    // A fixed length still evaluates its resolved receiver.
    if ei.rk==RK_ARRAY_LEN {cur=ei.r2;continue}
-   if ei.rk==RK_SLICE_LEN||(ei.rk==RK_FIELD&&(ei.r3==0||(ex.s=="len"&&sm.vec_buf_elem(sm.einfo[ea].ty)!=NO))):
+   if (ei.rk==RK_FIELD&&ei.r3==0)||is_len_field(sm,ei,ea):
     cur=ea;continue
    return false
   if k==EK_BINARY:
@@ -146,7 +146,7 @@ _eval_callee(v *Ver,e *Env,id uint,arg_v []Val,arg_sl []uint,
  if erk==RK_ARRAY_LEN: return _ev_x(er1)
  if k==EK_FIELD:
   if erk==RK_SLICE_LEN&&er1!=NO: return _ev_x(er1)
-  if (erk==RK_SLICE_LEN&&er1==NO)||(erk==RK_FIELD&&ex.s=="len"&&v.sm.vec_buf_elem(v.sm.einfo[ea].ty)!=NO):
+  if is_len_field(v.sm,ei,ea):
    be=v.ctx.exprs[ea];bi=v.sm.einfo[ea]
    if be.kind==EK_IDENT&&bi.rk==RK_LOCAL&&bi.r1 < np:
     return Ev{v=len_v[bi.r1] slot=if all_pure: len_sl[bi.r1] else: NO}

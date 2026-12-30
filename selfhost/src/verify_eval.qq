@@ -6,7 +6,7 @@ import verify_smt_path: SmtFact,SMT_VALUE
 import verify_rel.*
 import verify_ip.*
 import verify_contract.*
-import verify_fields: find_fs
+import verify_fields: find_fs,is_len_field
 import verify_scan.*
 import verify_refine.*
 import verify_inv: assign_loc
@@ -126,14 +126,9 @@ pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none) Ev uses alloc:
    if sl!=NO: return Ev{v=v_meet(e.vals[sl],v_for_ty(v.sm,ety)) slot=sl}
  if erk==RK_ARRAY_LEN {_=eval_ex(v,e,er2);return ev_x(er1)}
  if k==EK_FIELD:
-  if erk==RK_SLICE_LEN:
-   if er1!=NO: return ev_x(er1)
-   _=eval_ex(v,e,ea)
-   return len_of(v,e,ea,v.sm.einfo[ea].ty)
-  if erk==RK_FIELD&&v.ctx.exprs[id].s=="len"&&v.sm.vec_buf_elem(v.sm.einfo[ea].ty)!=NO:
-   _=eval_ex(v,e,ea)
-   return len_of(v,e,ea,v.sm.einfo[ea].ty)
+  if erk==RK_SLICE_LEN&&er1!=NO: return ev_x(er1)
   _=eval_ex(v,e,ea)
+  if is_len_field(v.sm,&v.sm.einfo[id],ea): return len_of(v,e,ea,v.sm.einfo[ea].ty)
   sl=find_fs(v,e.nloc,id,false)
   if sl!=NO: return Ev{v=v_meet(e.vals[sl],v_for_ty(v.sm,ety)) slot=sl}
   return ev_v(v_for_ty(v.sm,ety))

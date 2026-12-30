@@ -63,6 +63,10 @@ _scan_add_fs(v *Ver,nloc,id uint,is_len bool) uses alloc:
  if kd in FK_SELF,FK_SELF_F: v.fs_self=true
  if is_len: v.fs_len=true
 
+// vec_buf_record checks that field 1 is the length of a standard Vec or Buf.
+pkg is_len_field(sm const *Sema,ei const *ExprInfo,base uint) bool:
+ ei.rk==RK_SLICE_LEN||(ei.rk==RK_FIELD&&ei.r2==1&&sm.vec_buf_elem(sm.einfo[base].ty)!=NO)
+
 pkg scan_ex(v *Ver,id uint,w *Walk,nloc uint) uses alloc:
  cur=id
  while cur!=NO:
@@ -86,10 +90,10 @@ pkg scan_ex(v *Ver,id uint,w *Walk,nloc uint) uses alloc:
    cur=ea;continue
   if k==EK_FIELD:
    if w.collect_fs&&v.fslots.len < MAX_FSLOTS:
-    ei=&v.sm.einfo[cur];erk=ei.rk;er1=ei.r1;ety=ei.ty;eslen=ex.s=="len"
-    if (erk==RK_SLICE_LEN&&er1==NO)||(erk==RK_FIELD&&eslen&&v.sm.vec_buf_elem(v.sm.einfo[ea].ty)!=NO):
-     _scan_add_fs(v,nloc,ea,true)
-    elif erk==RK_FIELD&&is_scalar(v.sm,ety):
+    ei=&v.sm.einfo[cur]
+    if is_len_field(v.sm,ei,ea):
+     if ei.rk!=RK_SLICE_LEN||ei.r1==NO: _scan_add_fs(v,nloc,ea,true)
+    elif ei.rk==RK_FIELD&&is_scalar(v.sm,ei.ty):
      _scan_add_fs(v,nloc,cur,false)
    cur=ea;continue
   if k==EK_BINARY:
