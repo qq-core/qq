@@ -359,23 +359,44 @@ def check_worker_fallback(work, bins, run_binary, modes):
 
 
 DEFAULT_VARIANTS = ("small", "large", "edge")
-# The Linux 6.12 search projection includes both ignore files.
-LINUX = dict(files=70553, input_bytes=1404213646, manifest_bytes=5958497,
-             manifest_sha256="28af7a28a8d64e288025fc2f926ae1167511bf646836ca0a43b5b09e38b4b1f9")
+EXPECTED = {
+    "small": dict(
+        files=20000, input_bytes=10240000, manifest_bytes=1400044,
+        content_sha256="fede0e36a19eb1d5ccb133d042a76aea8e8e11510daaf70b4b969d09947a290a",
+        manifest_sha256="0c07e414e448397c6b22bac41a995e11e3ca9810f9c47f2425c632c8c8505986",
+    ),
+    "large": dict(
+        files=8, input_bytes=1073741824, manifest_bytes=516,
+        content_sha256="5d52a18d6f02c5d65245b0bab57852cc61b059a946174cda6ed70c838ef5c372",
+        manifest_sha256="04cb36b909997c83081ce591ccc1e1c3a674c7214d5fee5f979ca3baf6a72374",
+    ),
+    "edge": dict(
+        files=11, input_bytes=262332, manifest_bytes=649,
+        content_sha256="6f23cb54a3262daab40ab76e2985291d580d52d934e524bd60f9361bd9e19fa8",
+        manifest_sha256="b99055ad56bd38daad1c4ec9303b7dfbe5954a8ce0aa00ab791276edf9b5ee3a",
+    ),
+    # The Linux 6.12 search projection includes both ignore files.
+    "linux": dict(
+        files=70553, input_bytes=1404213646, manifest_bytes=5958497,
+        content_sha256="41f91f41f0586e3ddb8415f9b1fcd98eeb8d16387bb33ea2e92c41bb9c6ccda2",
+        manifest_sha256="28af7a28a8d64e288025fc2f926ae1167511bf646836ca0a43b5b09e38b4b1f9",
+    ),
+}
 
 
 def prepared_fixture(fixtures, variant):
     fixture = fixtures.get(variant)
-    if variant == "linux" and (not isinstance(fixture, dict) or any(
-            type(fixture.get(k)) is not type(v) or fixture[k] != v for k, v in LINUX.items())):
-        raise ValueError("Expected the Linux 6.12 search tree. Prepare with --linux-archive")
-    if fixture is None:
-        raise ValueError(f"Missing prepared fixture {variant}")
+    expected = EXPECTED[variant]
+    if not isinstance(fixture, dict) or any(
+            type(fixture.get(k)) is not type(v) or fixture[k] != v for k, v in expected.items()):
+        if variant == "linux":
+            raise ValueError("Expected the Linux 6.12 search tree. Prepare with --linux-archive")
+        raise ValueError(f"Unexpected prepared fixture for {variant}. Run prepare again.")
     return fixture
 
 
 def prepare(work, variants=DEFAULT_VARIANTS, *, linux_archive=None):
-    from hash_report import tree_fingerprint
+    from hash_report import tree_metadata
     creators = dict(small=create_small, large=create_large, edge=create_edge)
     if linux_archive is not None:
         from apps.rg.fixtures import extract
@@ -395,8 +416,7 @@ def prepare(work, variants=DEFAULT_VARIANTS, *, linux_archive=None):
         expected.parent.mkdir(parents=True, exist_ok=True)
         expected.write_bytes(manifest)
         sha = hashlib.sha256(manifest).hexdigest()
-        result[variant] = dict(files=count, input_bytes=total, manifest_sha256=sha,
-                               manifest_bytes=len(manifest), tree_sha256=tree_fingerprint(root))
+        result[variant] = dict(tree_metadata(root), manifest_sha256=sha, manifest_bytes=len(manifest))
         prepared_fixture(result, variant)
         print(f"{variant} files={count} bytes={total} manifest_sha256={sha}", flush=True)
     return result

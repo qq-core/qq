@@ -31,14 +31,13 @@ class ReportTest(unittest.TestCase):
         self.entry = work / "tree/small/file"
         self.timer = work / "timer"
         ref = work / "reference/small.manifest"
-        for directory in (self.entry.parent, ref.parent, work / "bin"):
+        for directory in (self.entry.parent, ref.parent, work / "bin/stripped"):
             directory.mkdir(parents=True)
         self.entry.write_bytes(b"x")
         ref.write_bytes(b"manifest")
         self.timer.write_bytes(b"timer")
         binaries = {}
         stripped = work / "bin" / "stripped"
-        stripped.mkdir()
         for name in run.BIN_NAMES:
             binary = work / "bin" / name
             binary.write_bytes(elf_header(62) if name == "qq" else name.encode())
@@ -63,8 +62,9 @@ class ReportTest(unittest.TestCase):
         host = dict(cpu_model="test", system="test", os="Linux", machine="x86_64", runtime_settings_sha256="0" * 64,
                     tools={"go": {"name": "go", "sha256": "d" * 64}},
                     versions={"go": "go version go1.27.5 linux/amd64"})
-        fixture = dict(files=1, input_bytes=1, manifest_bytes=ref.stat().st_size, manifest_sha256=run.digest(ref),
-                       tree_sha256=run.tree_fingerprint(self.entry.parent))
+        fixture = run.hash_report.tree_metadata(self.entry.parent)
+        fixture.update(manifest_bytes=ref.stat().st_size, manifest_sha256=run.digest(ref))
+        stack.enter_context(patch.dict(run.EXPECTED, small={k: v for k, v in fixture.items() if k != "tree_sha256"}))
         self.info = dict(base="test", host=host, sources={}, binaries=binaries, timer_sha256=run.digest(self.timer),
                          qq_compiler=dict(version="qq test", sha256="test"), qq_safety=safety,
                          fixtures=dict(small=fixture), host_cpus=[0], prod_o200k={}, test_o200k=0,

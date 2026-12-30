@@ -32,6 +32,7 @@ def tree_fingerprint(root):
 
 def tree_metadata(root):
     h = hashlib.sha256(b"qq-hash-tree-v2\0")
+    content = hashlib.sha256()
     files = total = 0
     root_stat = os.lstat(root)
     if not stat.S_ISDIR(root_stat.st_mode):
@@ -40,21 +41,27 @@ def tree_metadata(root):
     entries = sorted(root.rglob("*"), key=lambda path: os.fsencode(path.relative_to(root)))
     for path in entries:
         name = os.fsencode(path.relative_to(root))
-        h.update(struct.pack("<I", len(name)) + name)
+        label = struct.pack("<I", len(name)) + name
+        h.update(label)
         info = os.lstat(path)
         h.update(struct.pack("<Iq", stat.S_IMODE(info.st_mode), info.st_mtime_ns))
         if stat.S_ISLNK(info.st_mode):
             target = os.fsencode(os.readlink(path))
-            h.update(b"L" + struct.pack("<I", len(target)) + target)
+            record = b"L" + struct.pack("<I", len(target)) + target
         elif stat.S_ISDIR(info.st_mode):
-            h.update(b"D")
+            record = b"D"
         elif stat.S_ISREG(info.st_mode):
             files += 1
             total += info.st_size
-            h.update(b"F" + struct.pack("<Q", info.st_size) + bytes.fromhex(digest(path)))
+            record = b"F" + struct.pack("<Q", info.st_size) + bytes.fromhex(digest(path))
+        elif stat.S_ISFIFO(info.st_mode):
+            record = b"P"
         else:
-            h.update(b"O")
-    return dict(tree_sha256=h.hexdigest(), files=files, input_bytes=total)
+            raise ValueError(f"Unexpected fixture entry {path}")
+        h.update(record)
+        # The reproducible digest omits mode and mtime. The local fingerprint checks both.
+        content.update(label + record)
+    return dict(tree_sha256=h.hexdigest(), content_sha256=content.hexdigest(), files=files, input_bytes=total)
 
 
 def open_results_dir(work, create=False):

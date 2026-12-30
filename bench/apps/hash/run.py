@@ -12,7 +12,7 @@ from pathlib import Path
 
 import hash_report
 import hash_isolation
-from fixtures import DEFAULT_VARIANTS, prepared_fixture
+from fixtures import EXPECTED, prepared_fixture
 from fixtures import MANIFEST_UMASK, check_release, check_worker_count, manifest_matches, seed_manifest
 from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execute, go_toolchain, host_info, online_cpus,
                         qq_command, runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
@@ -26,7 +26,7 @@ from apps.flagship import (check_compiler, check_qq, checkpoint, identity_json, 
 BIN_NAMES = GROUPS["full"]
 MODES = ("--no-fsync", "--durable")
 BLOCK = len(BIN_NAMES) * len(MODES)
-VARIANTS = (*DEFAULT_VARIANTS, "linux")
+VARIANTS = tuple(EXPECTED)
 
 
 def treatments(group):
@@ -188,7 +188,7 @@ def verified_binaries(work, info, *, live_runtime):
 def verified_reference(work, info, variant):
     fixture = prepared_fixture(info["fixtures"], variant)
     actual = hash_report.tree_metadata(work / "tree" / variant)
-    if actual["tree_sha256"] != fixture.get("tree_sha256"):
+    if any(actual[key] != fixture.get(key) for key in ("tree_sha256", "content_sha256")):
         raise ValueError(f"input tree changed after prepare: {variant}")
     expected = (work / "reference" / f"{variant}.manifest").read_bytes()
     if hashlib.sha256(expected).hexdigest() != fixture.get("manifest_sha256"):

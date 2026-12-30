@@ -47,20 +47,30 @@ class HashCheckTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 run.report(case.args)
 
-    def test_linux_rejects_a_consistent_substitute_tree(self):
-        with tempfile.TemporaryDirectory() as directory:
-            work = Path(directory)
-            root = work / "tree/linux"
-            root.mkdir(parents=True)
-            (root / "file").write_bytes(b"other input")
-            manifest, size, count = reference(root)
-            expected = work / "reference/linux.manifest"
-            expected.parent.mkdir()
-            expected.write_bytes(manifest)
-            alternate = dict(files=count, input_bytes=size, manifest_bytes=len(manifest),
-                             manifest_sha256=run.digest(expected), tree_sha256=run.tree_fingerprint(root))
-            with self.assertRaisesRegex(ValueError, "Linux 6.12"):
-                run.verified_reference(work, {"fixtures": {"linux": alternate}}, "linux")
+    def test_rejects_consistent_substitute_trees(self):
+        for variant in run.VARIANTS:
+            with self.subTest(variant=variant), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                root = work / "tree" / variant
+                root.mkdir(parents=True)
+                (root / "file").write_bytes(b"other input")
+                manifest, _, _ = reference(root)
+                expected = work / "reference" / f"{variant}.manifest"
+                expected.parent.mkdir()
+                expected.write_bytes(manifest)
+                alternate = dict(run.hash_report.tree_metadata(root), manifest_bytes=len(manifest),
+                                 manifest_sha256=run.digest(expected))
+                with self.assertRaisesRegex(ValueError, "Linux 6.12" if variant == "linux" else "fixture"):
+                    run.verified_reference(work, {"fixtures": {variant: alternate}}, variant)
+
+    def test_rejects_equal_length_substitution_with_the_saved_manifest(self):
+        case = test_report.ReportTest()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.entry.write_bytes(b"y")
+        case.info["fixtures"]["small"]["tree_sha256"] = run.tree_fingerprint(case.entry.parent)
+        with self.assertRaisesRegex(ValueError, "input tree changed"):
+            run.verified_reference(case.args.work, case.info, "small")
 
     def test_rejects_reused_manifest_before_seeding_the_next_launch(self):
         case = test_report.ReportTest()
