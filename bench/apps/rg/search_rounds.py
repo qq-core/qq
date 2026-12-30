@@ -1,6 +1,6 @@
 """Validate search sample metrics and the order of saved CPU observations."""
 
-from apps.flagship import digest, identity_json, order, parse_build_json
+from apps.flagship import digest, identity_json, order, parse_build_json, valid_rss
 import isolation
 
 
@@ -14,6 +14,12 @@ def valid_usage(value):
     return type(value) is int and 0 <= value < 1 << 63
 
 
+def validate_memory(memory, programs, host, path):
+    if (not isinstance(memory, dict) or memory.keys() != set(programs)
+            or any(not valid_rss(n, host.get("pagesize")) for n in memory.values())):
+        raise ValueError(f"Invalid isolated VmHWM readings at {path}")
+
+
 def validate_sample(data, mode, cache, cache_pages):
     if not isinstance(data, dict) or "peak_kib" not in data:
         raise ValueError("Missing timing, memory or page counts")
@@ -25,7 +31,7 @@ def validate_sample(data, mode, cache, cache_pages):
     if (any(not isolation.is_u64(data.get(k)) for k in metrics)
             or not valid_usage(data.get("involuntary_switches")) or not valid_usage(data.get("input_blocks"))
             or data["ns"] == 0 or pages == 0 or resident > pages
-            or peak is not None and (not valid_usage(peak) or peak == 0)):
+            or not valid_rss(peak, cache_pages.get("page_size"), limit=1 << 63)):
         raise ValueError("Invalid timing, memory or page counts")
     if pages != cache_pages["byte"]:
         raise ValueError(f"Unexpected full-tree page count, got {pages}, expected {cache_pages['byte']}")
@@ -71,10 +77,7 @@ def read_round(line, path, index, cohort, programs):
     if index >= limit:
         raise ValueError(f"Too many saved rounds in {path}. Expected at most {limit}.")
     if index == 0:
-        memory = row.get("vmhwm_kib")
-        if (not isinstance(memory, dict) or memory.keys() != set(programs)
-                or any(n is not None and (not isolation.is_u64(n) or n == 0) for n in memory.values())):
-            raise ValueError(f"Invalid isolated VmHWM readings at {path}")
+        validate_memory(row.get("vmhwm_kib"), programs, cohort["host"], path)
     elif "vmhwm_kib" in row:
         raise ValueError(f"Unexpected isolated VmHWM readings at {path} round {index}")
     return row

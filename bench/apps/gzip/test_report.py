@@ -118,6 +118,20 @@ class GzipReportTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     replay(report)
 
+    def test_replay_requires_distinct_files_for_decode(self):
+        for schema in (1, 2):
+            data = recorded(schema=schema)
+            archive = data["timed_input"]["path"]
+            for path in (archive, "/." + archive, "/" + archive, "original"):
+                data["input"]["path"] = path
+                with self.subTest(schema=schema, path=path), self.assertRaisesRegex(ValueError, "input path"):
+                    replay(data)
+            data = recorded(schema=schema)
+            for path in ("/." + archive, "/tmp/.." + archive, "/./qq.out", "/", "/result\0"):
+                data["programs"]["gzip"]["output"] = path
+                with self.subTest(schema=schema, path=path), self.assertRaisesRegex(ValueError, "output path"):
+                    replay(data)
+
     def test_command_paths_and_interpreter_identity(self):
         for schema in (1, 2):
             for operation in ("compress", "decompress"):

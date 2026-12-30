@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from apps.flagship import identity_json
+from apps.flagship import identity_json, valid_rss
 from direct_host import unique_fields
 
 
@@ -228,10 +228,8 @@ def read_reports(work):
         os.close(dir_fd)
 
 
-def validate_vmhwm(value, variant):
-    if value is None and variant == "edge":
-        return
-    if type(value) is not int or not 0 < value < 65_536:
+def validate_vmhwm(value, variant, page_size):
+    if not valid_rss(value, page_size, limit=65_536) or value is None and variant != "edge":
         raise ValueError("invalid VmHWM reading or 64 MiB limit exceeded")
 
 

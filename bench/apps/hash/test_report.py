@@ -97,7 +97,7 @@ class ReportTest(unittest.TestCase):
 
     def sample(self, work, binary, root, dst, workers, mode, timeout, env=None, *, siblings=()):
         self.publish(dst)
-        return 1, 65_535, 0, None
+        return 1, 65_532, 0, None
 
     def test_measure_records_mounts_and_preserves_results_on_remount(self):
         dev = self.entry.parent.stat().st_dev
@@ -164,7 +164,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(launches.call_count, run.BLOCK * self.args.rounds)
 
     def test_invalid_vmhwm_rejects_before_timing(self):
-        for peak in (None, 65_536):
+        for peak in (None, 1, 65_535, 65_536):
             with self.subTest(peak=peak):
                 def observe(*args, **kwargs):
                     done, _ = self.observe(*args, **kwargs)

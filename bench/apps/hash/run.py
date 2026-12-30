@@ -21,7 +21,7 @@ from hash_references import (GROUPS, REFERENCE_MANIFEST, binary_files, copy_refe
 from hash_report import digest, tree_fingerprint
 
 from apps.flagship import (check_compiler, check_qq, checkpoint, identity_json, mount_identity, source_revision,
-                           valid_mount_record, vmhwm)
+                           rss_page_size, valid_mount_record, valid_rss, vmhwm)
 
 BIN_NAMES = GROUPS["full"]
 MODES = ("--no-fsync", "--durable")
@@ -51,6 +51,19 @@ def run_binary(work, binary, root, dst, workers, mode, timeout=60, env=None, *, 
                                     env=env, umask=MANIFEST_UMASK)
 
 
+def check_bad_modes(work, binary, dst):
+    expected = b"invalid-mode-preserves-output"
+    dst.write_bytes(expected)
+    with dst.open("rb") as previous:
+        before = os.fstat(previous.fileno())
+        for mode in ("durable", "--sync", ""):
+            cmd = hash_command(work, binary, work / "tree/edge", dst, 1, mode)
+            failed = subprocess.run(cmd, cwd=work, capture_output=True, timeout=20, umask=MANIFEST_UMASK)
+            if (failed.returncode <= 0 or not os.path.samestat(before, dst.lstat()) or
+                    not manifest_matches(dst, expected) or list(dst.parent.iterdir()) != [dst]):
+                raise AssertionError((binary.name, mode, failed.returncode, "invalid mode rejection failed"))
+
+
 def check_all(work, programs):
     bins = {name: work / "bin" / name for name in programs}
     cases = (("edge", 1), ("edge", 2), ("small", 1), ("small", 2), ("large", 1))
@@ -69,13 +82,7 @@ def check_all(work, programs):
                     ns, rss, _, _ = run_binary(work, binary, root, dst, workers, mode, timeout)
                     if not manifest_matches(dst, expected, previous) or list(directory.iterdir()) != [dst]:
                         raise AssertionError((name, variant, workers, mode, ns, rss))
-            for bad_mode in ("durable", "--sync", ""):
-                dst.write_bytes(b"invalid-mode-preserves-output")
-                cmd = hash_command(work, binary, work / "tree" / "edge", dst, 1, bad_mode)
-                failed = subprocess.run(cmd, cwd=work, capture_output=True, timeout=20, umask=MANIFEST_UMASK)
-                if (failed.returncode == 0 or dst.read_bytes() != b"invalid-mode-preserves-output" or
-                        sorted(p.name for p in directory.iterdir()) != ["manifest"]):
-                    raise AssertionError((name, bad_mode, failed.returncode, "invalid mode was not rejected"))
+            check_bad_modes(work, binary, dst)
     from fixtures import check_path_controls, check_worker_fallback
     check_path_controls(work, bins, MODES, work / "tree" / "edge",
                         (work / "reference" / "edge.manifest").read_bytes())
@@ -298,7 +305,7 @@ def measure(args):
             if (done.returncode or done.stdout or done.stderr or not manifest_matches(dst, expected, previous) or
                     list(Path(td).iterdir()) != [dst]):
                 raise AssertionError((name, mode, "warmup failed", done.stderr))
-            hash_report.validate_vmhwm(peak, variant)
+            hash_report.validate_vmhwm(peak, variant, rss_page_size(measurement_host))
             report["vmhwm_kib"].setdefault(name, {})[mode] = peak
         for round_no, row in enumerate(rows):
             for position, index in enumerate(row):
@@ -341,8 +348,7 @@ def measure(args):
 
 
 def validate_sample_coverage(data):
-    rounds = data.get("rounds")
-    workers = data.get("workers")
+    rounds, workers = data.get("rounds"), data.get("workers")
     cpus = data.get("cpus")
     samples = data.get("samples")
     cases = treatments(data.get("group"))
@@ -359,6 +365,7 @@ def validate_sample_coverage(data):
         raise ValueError("missing measurement mounts")
     if not all(map(valid_mount_record, mounts.values())):
         raise ValueError("invalid measurement mount metadata")
+    page_size = rss_page_size(data.get("host", {}))
     memory = data.get("vmhwm_kib")
     if not isinstance(memory, dict) or set(memory) != set(GROUPS[data["group"]]):
         raise ValueError("missing VmHWM measurements")
@@ -366,7 +373,7 @@ def validate_sample_coverage(data):
         if not isinstance(readings, dict) or set(readings) != set(MODES):
             raise ValueError("missing VmHWM measurements")
         for value in readings.values():
-            hash_report.validate_vmhwm(value, data["variant"])
+            hash_report.validate_vmhwm(value, data["variant"], page_size)
     if (not isinstance(cpus, list) or len(cpus) != workers or
             any(type(cpu) is not int or cpu < 0 for cpu in cpus) or cpus != sorted(set(cpus))):
         raise ValueError("invalid CPU metadata")
@@ -395,7 +402,7 @@ def validate_sample_coverage(data):
         treatment_positions[treatment][position] += 1
         # The timer prints signed elapsed nanoseconds and signed getrusage counters.
         if (type(sample.get("ns")) is not int or not 0 < sample["ns"] < 1 << 63 or
-                type(sample.get("rss_kib")) is not int or sample["rss_kib"] <= 0 or
+                sample.get("rss_kib") is None or not valid_rss(sample["rss_kib"], page_size) or
                 type(sample.get("minor_faults")) is not int or not 0 <= sample["minor_faults"] < 1 << 63):
             raise ValueError("invalid sample measurement")
         if sample["rss_kib"] >= 65_536:

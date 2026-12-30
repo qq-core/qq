@@ -9,7 +9,8 @@ from pathlib import Path, PurePosixPath
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from apps.flagship import SAFETY_CHECKS, check_safety_counts, identity_json, parse_build_json, valid_mount_record
+from apps.flagship import (SAFETY_CHECKS, check_safety_counts, identity_json, parse_build_json, rss_page_size,
+                           valid_mount_record, valid_rss)
 from apps.gzip import isolation
 from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, check_executables, gnu_args,
                                 inline_stage, native_args, python_codec)
@@ -40,8 +41,10 @@ def valid_argv(argv):
 
 
 def canonical_path(value):
+    if not isinstance(value, str) or "\0" in value:
+        return None
     path = PurePosixPath(value)
-    if path.is_absolute() and ".." not in path.parts and "\0" not in value and str(path) == value:
+    if path.anchor == "/" and path.name and ".." not in path.parts and str(path) == value:
         return path
     return None
 
@@ -55,7 +58,7 @@ def check_release(report):
     built, source = map(canonical_path, argv[6:])
     require(source is not None and source.parts[-4:] == ("bench", "apps", "gzip", "main.qq"),
             "invalid qq release source path")
-    require(built is not None and built.name and argv[4] == str(built.with_suffix(".json")),
+    require(built is not None and argv[4] == str(built.with_suffix(".json")),
             "invalid qq release receipt path")
     # Older reports may time a byte-identical copy of the recorded release.
     if "commands" in hashes:
@@ -84,7 +87,8 @@ def check_commands(report):
     decode, level = report["operation"] == "decompress", report["level"]
     require((decode and level is None) or (type(level) is int and level in LEVELS), "invalid gzip level")
     original, source = report["input"]["path"], report["timed_input"]["path"]
-    require(all(isinstance(path, str) and path for path in (original, source)), "invalid input path")
+    require(canonical_path(original) and canonical_path(source), "invalid input path")
+    require(not decode or original != source, "archive reuses original input path")
     limit = report["input"]["bytes"] if decode else None
     external_python = "zlib-ng-cli" in hashes
     require(not external_python or (not decode and "python-zlib-ng" in programs
@@ -115,13 +119,14 @@ def check_commands(report):
     outputs = {original, source, *executables}
     if external_python:
         cli = programs["python-zlib-ng"]["argv"]
-        require(len(cli) == 6, "benchmark command mismatch for python-zlib-ng")
+        require(len(cli) == 6 and canonical_path(cli[2]), "benchmark command mismatch for python-zlib-ng")
         outputs.add(cli[2])
 
     # Both zlib bindings use the same decoder in each generation of the runner.
     decoders = ("bounded", "members") if atomic_inline else ("members", "single")
     for name, job in programs.items():
-        output, argv = job["output"], job["argv"][1:]
+        output, argv = job.get("output"), job["argv"][1:]
+        require(canonical_path(output), f"invalid output path for {name}")
         require(output not in outputs, f"reused output path for {name}")
         outputs.add(output)
         require(job["stdout"] is (name == "gzip"), f"output mode mismatch for {name}")
@@ -178,7 +183,7 @@ def replay(report, *, require_isolation=False):
             "invalid program set or digests")
     for name, job in programs.items():
         require(isinstance(job, dict) and valid_argv(job.get("argv")) and type(job.get("stdout")) is bool
-                and isinstance(job.get("output"), str) and job["output"] and is_sha256(hashes.get(name)),
+                and is_sha256(hashes.get(name)),
                 f"invalid program record for {name}")
     check_release(report)
     check_commands(report)
@@ -204,6 +209,7 @@ def replay(report, *, require_isolation=False):
     require(len(first) == count and set(first) == set(programs), "first round program mismatch")
     _, first_positions = schedule(tuple(range(count)), 1, kind)
     names = tuple(name for _, name in sorted(zip(first_positions, first)))
+    page_size = rss_page_size(report.get("host", {}))
     sizes = {}
     for number, (row, expected) in enumerate(zip([report["warmup"], *rounds], schedule(names, len(rounds), kind))):
         label = f"round {number}" if number else "warmup"
@@ -224,7 +230,8 @@ def replay(report, *, require_isolation=False):
                         f"{label} {name} invalid timing sample")
             else:
                 peak = sample["vmhwm_kib"]
-                require("wall_ns" not in sample and (peak is None or positive(peak)), f"{label} {name} invalid VmHWM")
+                require("wall_ns" not in sample and valid_rss(peak, page_size, limit=1 << 63),
+                        f"{label} {name} invalid VmHWM")
 
     ready = comparison_ready(len(rounds), block)
     verdict = isolation.assess(report, report.get("host"))

@@ -1,5 +1,6 @@
 """Capture and replay sibling CPU observations for gzip timing."""
 
+import mmap
 import os
 import platform
 import sys
@@ -44,7 +45,8 @@ def governors(cpus):
 
 
 def host_info(cpus):
-    return dict(platform=platform.platform(), cpu_model=cpu_model(), affinity=cpus, governors=governors(cpus))
+    return dict(platform=platform.platform(), cpu_model=cpu_model(), affinity=cpus, governors=governors(cpus),
+                pagesize=mmap.PAGESIZE)
 
 
 def read_topology(cpus):

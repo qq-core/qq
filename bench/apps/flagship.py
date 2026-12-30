@@ -331,6 +331,17 @@ def valid_mount_record(mount):
                  isinstance(fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", fingerprint) is not None))
 
 
+def valid_rss(kib, page_size, *, limit=1 << 64):
+    # Linux reports wait4 and VmHWM in whole pages, converted to KiB.
+    return (type(page_size) is int and 4096 <= page_size <= 65536 and page_size & (page_size - 1) == 0
+            and (kib is None or type(kib) is int and 0 < kib < limit and kib * 1024 % page_size == 0))
+
+
+def rss_page_size(host):
+    # Older gzip and hash reports can only establish the minimum alignment on supported Linux hosts.
+    return host.get("pagesize", 4096) if isinstance(host, dict) else None
+
+
 def _observe(pid, done):
     peak = 0
     try:

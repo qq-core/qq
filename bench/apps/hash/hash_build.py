@@ -1,5 +1,6 @@
 """Build the selected hash programs and record the inputs used by each one."""
 import json
+import mmap
 import os
 import platform
 import shlex
@@ -180,7 +181,7 @@ def host_info(programs, *, built=None, go=None):
     except (OSError, StopIteration):
         cpu_model = "unavailable"
     return {"system": platform.platform(), "os": platform.system(), "machine": platform.machine(),
-            "processor": platform.processor(), "cpu_model": cpu_model,
+            "processor": platform.processor(), "cpu_model": cpu_model, "pagesize": mmap.PAGESIZE,
             "versions": versions, "tools": tools, "runtime_settings_sha256": settings}
 
 

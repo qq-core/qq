@@ -11,7 +11,7 @@ CACHE_PAGES = dict(page_size=4096, byte=1000, repo=850)
 
 
 def sample(name, pages, resident):
-    return dict(name=name, ns=1, peak_kib=1, involuntary_switches=0,
+    return dict(name=name, ns=1, peak_kib=4, involuntary_switches=0,
                 input_blocks=0, resident=resident, pages=pages)
 
 
@@ -29,7 +29,7 @@ class CacheState(unittest.TestCase):
     def test_replay_rejects_wrong_full_tree_page_count(self):
         cohort = {"host": {"pagesize": 4096}, "rounds": {"repo": run.BLOCK}}
         row = dict(cohort=cohort, index=0, mode="repo", query="literal", cache="warm",
-                   vmhwm_kib={"qq": 1, "rg": 1},
+                   vmhwm_kib={"qq": 8, "rg": 4},
                    samples=[sample("qq", 1000, 1000), sample("rg", 1000, 1000)])
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "repo-literal-warm.jsonl"

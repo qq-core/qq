@@ -11,7 +11,7 @@ import tempfile
 import zlib
 from contextlib import contextmanager, nullcontext
 
-from apps.flagship import digest, order, pause_reason, vmhwm
+from apps.flagship import digest, order, pause_reason, rss_page_size, valid_rss, vmhwm
 from apps.gzip import isolation
 from apps.gzip.commands import inline_stage
 from measure import round_orders
@@ -183,6 +183,8 @@ def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_
                     raise RuntimeError(f"{name} output mode {mode:04o}, expected {OUTPUT_MODE:04o}")
                 sample["output_mode"] = f"{mode:04o}"
             if number == 0:
+                if not valid_rss(peak, rss_page_size(host), limit=1 << 63):
+                    raise ValueError(f"warmup {name} invalid VmHWM")
                 warmup.append(dict(**sample, vmhwm_kib=peak))
                 print(f"warmup {name} sampled_VmHWM_KiB={peak or 'unavailable'} verified=yes", flush=True)
             else:

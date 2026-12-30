@@ -52,14 +52,16 @@ class HashCheckTest(unittest.TestCase):
         run.measure(case.args)
         run.report(case.args)
         original = case.result.read_bytes()
-        for key in ("input_bytes", "base", "ns", "minor_faults"):
+        for key in ("input_bytes", "base", "ns", "minor_faults", "rss_kib", "vmhwm_kib"):
             data = json.loads(original)
             if key == "input_bytes":
                 data[key] = float(data[key])
             elif key == "base":
                 del data[key]
+            elif key == "vmhwm_kib":
+                data[key]["qq"]["--durable"] = 1
             else:
-                data["samples"][0][key] = 1 << 63
+                data["samples"][0][key] = 1 if key == "rss_kib" else 1 << 63
             run.hash_report.write_report(case.args.work, data)
             with self.subTest(key=key), self.assertRaises(ValueError):
                 run.report(case.args)
@@ -116,6 +118,26 @@ class HashCheckTest(unittest.TestCase):
                     self.assertEqual(reference.read_bytes(), b"manifest")
                     self.assertFalse(case.result.exists())
                     self.assertFalse(case.receipt.exists())
+
+    def test_invalid_mode_requires_clean_exit_and_original_manifest(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            binary, dst = work / "bin/qq", work / "manifest"
+            dst.touch(mode=0o600)
+
+            def replace(*args, **kwargs):
+                copy = dst.with_suffix(".tmp")
+                copy.write_bytes(dst.read_bytes())
+                copy.chmod(0o600)
+                copy.replace(dst)
+                return SimpleNamespace(returncode=2)
+
+            with patch.object(run.subprocess, "run", return_value=SimpleNamespace(returncode=2)):
+                run.check_bad_modes(work, binary, dst)
+            for fault in (replace, lambda *a, **kw: SimpleNamespace(returncode=-6)):
+                with (patch.object(run.subprocess, "run", side_effect=fault),
+                      self.assertRaisesRegex(AssertionError, "invalid mode")):
+                    run.check_bad_modes(work, binary, dst)
 
     def test_release_build_paths_use_physical_directory(self):
         with tempfile.TemporaryDirectory() as temp:

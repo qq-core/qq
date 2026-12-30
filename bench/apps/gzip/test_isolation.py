@@ -51,6 +51,21 @@ def fixture():
 
 
 class GzipIsolation(unittest.TestCase):
+    def test_vmhwm_uses_the_measured_page_size(self):
+        for page, peak in ((4096, 1), (16384, 4), (65536, 16), (0, 64), (3072, 12), (4096.0, 4)):
+            with self.subTest(page=page, peak=peak):
+                report = fixture()
+                report["warmup"][0]["vmhwm_kib"] = peak
+                attach(report)
+                report["host"]["pagesize"] = page
+                with self.assertRaisesRegex(ValueError, "VmHWM"):
+                    replay(report, require_isolation=True)
+        report = fixture()
+        report["warmup"][0]["vmhwm_kib"] = 16
+        attach(report)
+        report["host"]["pagesize"] = 16384
+        self.assertEqual(replay(report, require_isolation=True)["summary"], report["summary"])
+
     def test_exact_limits_and_actual_per_program_admission(self):
         report = fixture()
         activity = {(0, "qq"): (5, 50_000_000), **{(n, "qq"): (1, 10_000_000) for n in range(1, 8)}}

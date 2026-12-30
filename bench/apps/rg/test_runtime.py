@@ -19,13 +19,13 @@ from run import BLOCK, TIERS, order, read_rounds, report, runtime_identity, vali
 class RuntimeTest(unittest.TestCase):
     def test_saved_sample_metrics_match_the_launcher_range(self):
         maximum = (1 << 63) - 1
-        sample = dict(name="qq", ns=MAX_COUNTER, peak_kib=maximum, involuntary_switches=maximum,
+        sample = dict(name="qq", ns=MAX_COUNTER, peak_kib=maximum - 3, involuntary_switches=maximum,
                       input_blocks=maximum, pages=MAX_COUNTER, resident=MAX_COUNTER)
-        cache_pages = {"byte": MAX_COUNTER}
+        cache_pages = {"byte": MAX_COUNTER, "page_size": 4096}
         validate_sample(sample, "byte", "warm", cache_pages)
         for field, value in (("ns", MAX_COUNTER + 1), ("peak_kib", False), ("input_blocks", None),
-                             ("peak_kib", maximum + 1), ("involuntary_switches", maximum + 1),
-                             ("input_blocks", maximum + 1)):
+                             ("peak_kib", maximum), ("peak_kib", maximum + 1),
+                             ("involuntary_switches", maximum + 1), ("input_blocks", maximum + 1)):
             with self.subTest(field=field, value=value):
                 with self.assertRaisesRegex(ValueError, "Invalid timing, memory or page counts"):
                     validate_sample(dict(sample, **{field: value}), "byte", "warm", cache_pages)
@@ -58,10 +58,10 @@ class RuntimeTest(unittest.TestCase):
                 self.assertEqual(libs["rg"], [])
                 self.assertEqual(libs["sample"], [])
                 case = work / "byte-literal-warm.jsonl"
-                pages = {"byte": 100}
+                pages = {"byte": 100, "page_size": 4096}
                 samples = [dict(name=name, ns=1, peak_kib=None, involuntary_switches=0,
                                 input_blocks=0, pages=100, resident=100) for name in programs]
-                cohort = {"runtime": runtime, "rounds": {"byte": BLOCK}, "host": {"cpus": [12, 13]}}
+                cohort = {"runtime": runtime, "rounds": {"byte": BLOCK}, "host": {"cpus": [12, 13], "pagesize": 4096}}
                 row = dict(cohort=cohort, index=0, mode="byte", query="literal", cache="warm",
                            samples=samples, vmhwm_kib=dict.fromkeys(programs))
                 case.write_text(json.dumps(row) + "\n")
@@ -97,9 +97,11 @@ class RuntimeTest(unittest.TestCase):
                           host=dict(pagesize=4096, cpus=[12, 13], siblings=["12,28", "13,29"], clock_ticks=100),
                           rounds=dict.fromkeys(TIERS, BLOCK))
             rows = []
+            blocks = {("qq", 0): 16, ("qq", 1): 544}
             for index in range(BLOCK):
                 samples = [dict(name=name, ns=1000000, peak_kib=800, involuntary_switches=0,
-                                input_blocks=0, pages=100, resident=100) for name in order(programs, index)]
+                                input_blocks=blocks.get((name, index), 0), pages=100, resident=100)
+                           for name in order(programs, index)]
                 row = dict(cohort=cohort, index=index, mode="byte", query="literal", cache="warm", samples=samples)
                 if index == 0:
                     row["vmhwm_kib"] = dict.fromkeys(programs, 900)
@@ -116,6 +118,9 @@ class RuntimeTest(unittest.TestCase):
             summary_path = work / "summary-byte-literal-warm.json"
             summary = json.loads(summary_path.read_bytes())
             self.assertEqual(summary["cohort"]["runtime"], runtime)
+            self.assertEqual({r["name"]: (r["input_blocks_total"], r["samples_with_input_blocks"])
+                              for r in summary["results"]}, {"qq": (560, 2), "rg": (0, 0)})
+            self.assertIn(f"560 input blocks in 2/{BLOCK} runs", stdout.getvalue())
             self.assertEqual({row["name"]: row["median_ms"] for row in summary["results"]},
                              dict.fromkeys(programs, 1.0))
             self.assertEqual(summary["cpu_isolation"]["byte-literal-warm"]["status"], "diagnostic")
@@ -180,6 +185,16 @@ class RuntimeTest(unittest.TestCase):
                     self.assertEqual(stdout.getvalue(), "")
 
             first = observed[0]
+            for reading in (1, 899, 901):
+                bad = dict(first, vmhwm_kib=dict(first["vmhwm_kib"], qq=reading))
+                write_rows(samples, [bad, *observed[1:]])
+                with self.subTest(kib=reading), self.assertRaisesRegex(ValueError, "Invalid isolated VmHWM"):
+                    read_rounds(samples, cohort, programs, pages)
+            missing = dict(first, vmhwm_kib=dict(first["vmhwm_kib"], qq=None))
+            write_rows(samples, [missing, *observed[1:]])
+            with patch("run.verify"), redirect_stdout(io.StringIO()) as stdout:
+                report(args, require_isolation=True)
+            self.assertIn("separate VmHWM unavailable", stdout.getvalue())
             with patch("run.verify"):
                 for invalid in ([], dict(first, cohort=[]), dict(first, cohort=dict(cohort, host=[cohort["host"]]))):
                     write_rows(work / "runs/byte-literal-warm.jsonl", [invalid, *observed[1:]])

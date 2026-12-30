@@ -14,7 +14,7 @@ from pathlib import Path
 from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot, verify_executables
 from apps.flagship import checkpoint, identity_json, mount_identity, order, parse_build_json, verify_prepared_qq
 from apps.runtime import capture_runtime, validate_runtime
-from search_rounds import log_digests, ordered_rounds, read_rounds, validate_sample
+from search_rounds import log_digests, ordered_rounds, read_rounds, validate_memory, validate_sample
 import checks
 import fixtures
 import isolation
@@ -180,6 +180,7 @@ def record(work, info, cohort, mode, query, cache, saved, batch, *, check_batch)
                 memory[name] = checks.check_search(work / "linux", work / "bin" / name, name, mode, query,
                                                    fixtures.QUERIES[query], expected, len(cohort["host"]["cpus"]),
                                                    timeout=240, memory=True)
+            validate_memory(memory, programs, cohort["host"], dest)
             row["vmhwm_kib"] = memory
         pending.append(row)
         print(f"{mode} {query} {cache} {i + 1}/{rounds}", flush=True)
@@ -290,6 +291,10 @@ def measure(args):
             write_rows(dest, done + pending)
 
 
+def rss_text(kib):
+    return "unavailable" if kib is None else f"{kib} KiB"
+
+
 def report(args, *, require_isolation=False):
     work = args.work.resolve()
     prepared = work / "prepared.json"
@@ -340,12 +345,17 @@ def report(args, *, require_isolation=False):
             peak = max(rss, default=None)
             vmhwm = rows[0]["vmhwm_kib"][name]
             fractions = [s["resident"] / s["pages"] for s in data]
+            blocks = [s["input_blocks"] for s in data]
+            total = sum(blocks)
+            affected = sum(n > 0 for n in blocks)
             results.append(dict(tier=mode, query=k, cache=cache, name=name, diagnostic=diagnostic,
                                 median_ms=median, iqr_ms=q3 - q1, peak_kib=peak, rss_samples=len(rss),
+                                input_blocks_total=total, samples_with_input_blocks=affected,
                                 vmhwm_kib=vmhwm, min_resident=min(fractions), max_resident=max(fractions)))
             lines.append(f"{mode:4} {k:7} {cache} {name:10} {median:9.2f} ms  "
-                         f"IQR {q3-q1:7.2f}  wait4 {peak} KiB ({len(rss)}/{len(data)})  "
-                         f"separate VmHWM {vmhwm} KiB{marker}")
+                         f"IQR {q3-q1:7.2f}  wait4 {rss_text(peak)} ({len(rss)}/{len(data)})  "
+                         f"separate VmHWM {rss_text(vmhwm)}  "
+                         f"{total} input blocks in {affected}/{len(data)} runs{marker}")
     ordered_rounds(saved_cases, host)
     failed = [label for label, decision in cpu_isolation.items() if decision["status"] != "qualified"]
     if require_isolation and failed:
