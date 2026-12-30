@@ -129,7 +129,8 @@ pub(super) fn load_inputs(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Opt
     load_inputs_with_labels(files, lookup, timings, edits, labels, false)
 }
 
-fn load_inputs_for(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Option<&mut Timings>, edits: &[super::fix::Edit], json: bool, include_dev: bool) -> Result<Inputs, (SourceMap, DiagBag)> {
+fn load_inputs_for(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Option<&mut Timings>,
+                   edits: &[super::fix::Edit], json: bool, include_dev: bool) -> Result<Inputs, (SourceMap, DiagBag)> {
     let labels = LabelPolicy { capture: json, terminal_local: false };
     load_inputs_with_labels(files, lookup, timings, edits, labels, include_dev)
 }
