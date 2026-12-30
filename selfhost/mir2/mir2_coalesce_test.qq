@@ -212,10 +212,12 @@ test "the last read can keep a counter in place only with a free suffix":
   assert(repeat.count==(busy as uint))
 
 // The first result still needs a copy. The second can stay in the
-// right input only for a commutative word update with a free suffix.
-test "a dying right operand can keep a loop result in its own register":
- for op in [ADD,MUL,BIT_AND,BIT_OR,BIT_XOR,SUB]:
-  for busy in [false,true]:
+// second register for a commutative update or a shift of that word.
+test "a shift can reuse a dying word but cannot reverse the count and word":
+ for op in [ADD,MUL,BIT_AND,BIT_OR,BIT_XOR,SUB,SHL,SHR]:
+  for mode..4:
+   word_first=mode>=2
+   busy=mode&1!=0
    use m=Mir{result=U64}
    entry=m.start([U64,U64,U64])
    enter=m.edge(1,[0,1,2])
@@ -233,7 +235,7 @@ test "a dying right operand can keep a loop result in its own register":
    x=m.add(Inst{op=MUL ty=U64 x=b+1 y=seven})
    one=m.add(Inst{op=LIT ty=U64 x=1})
    left=m.add(Inst{op=SUB ty=U64 x=b+2 y=one})
-   y=m.add(Inst{=op ty=U64 x=b y=b+1})
+   y=m.add(Inst{=op ty=U64 x=if word_first: b+1 else: b y=if word_first: b else: b+1})
    if busy:
     k=m.add(Inst{op=LIT ty=U64 x=5})
     x=m.add(Inst{op=ADD ty=U64 =x y=k})
@@ -249,9 +251,43 @@ test "a dying right operand can keep a loop result in its own register":
    assert(p.valid(&m,file)&&p.words==0)
    use transfers=prepare(&p)
    repeat=transfers.edge(&m,&p,body,0) else: trap()
-   reuse=op!=SUB&&!busy
+   reuse=(word_first||!(op in SUB,SHL,SHR))&&!busy
    assert((p.home_at(y,y)==p.home_at(b+1,b+1))==reuse)
    if !busy: assert(repeat.count==(if reuse: 1 else: 2))
+
+// The jump duplicates the XOR result. If the shift claims its register
+// before the retry, the header needs two more copies on each iteration.
+test "a shift leaves the header free to align with both loop blocks":
+ use m=Mir{result=U64}
+ entry=m.start([U64,U64,U64])
+ enter=m.edge(1,[0,1,2])
+ m.finish(entry,Term{kind=JUMP yes=enter})
+ h=m.code.len
+ header=m.start([U64,U64,U64])
+ more=m.add(Inst{op=LT ty=BOOL x=h+1 y=h+2})
+ yes=m.edge(2,[h+2,h])
+ no=m.edge(4,[h+2])
+ m.finish(header,Term{kind=BRANCH value=more =yes =no})
+ b=m.code.len
+ body=m.start([U64,U64])
+ x=m.add(Inst{op=BIT_XOR ty=U64 x=b y=b+1})
+ next=m.edge(3,[x,b,b+1])
+ m.finish(body,Term{kind=JUMP yes=next})
+ k=m.code.len
+ latch=m.start([U64,U64,U64])
+ z=m.add(Inst{op=SHR ty=U64 x=k+2 y=k+1})
+ back=m.edge(header,[k,k,z])
+ m.finish(latch,Term{kind=JUMP yes=back})
+ exit=m.start([U64])
+ m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+ assert(verify.check(&m)==none)
+ file=RegisterFile{gp=Bank{regs=31}}
+ use p=scalar_homes(&m,file) else: trap()
+ assert(p.valid(&m,file)&&p.words==0)
+ use t=prepare(&p)
+ for src in [header,body,latch]:
+  span=t.edge(&m,&p,src,0) else: trap()
+  assert(span.count==((src==latch) as uint))
 
 // The duplicate entry column needs one copy. Joining the two middle
 // blocks may remove a transfer to the call at the cost of two others.

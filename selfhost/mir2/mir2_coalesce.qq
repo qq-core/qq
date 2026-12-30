@@ -1,5 +1,5 @@
 /// Align register homes across the edges of a closed SSA graph.
-import ir: Mir,Block,Edge,successor_count,INVOKE,OPT_BRANCH,JUMP,ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR
+import ir: Mir,Block,Edge,successor_count,INVOKE,OPT_BRANCH,JUMP,ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR
 import regalloc: Plan,Home
 import liveness: Lifetime
 import edge_transfer: prepare,Transfers,BANK_SIZE,STACK_BASE
@@ -161,8 +161,8 @@ Graph.improve(m const *Mir,p *Plan,id uint) bool uses alloc:
 
 // Reuse a dying operand only when its destination is free through
 // the jump. A commutative integer operation can also keep the right
-// input. Subtraction and floating operations keep their operand order.
-_updates(m const *Mir,p *Plan,life const []Lifetime) bool:
+// input. Shifts, subtraction and floating operations keep their order.
+_updates(m const *Mir,p *Plan,life const []Lifetime,final bool) bool:
  last uint[STACK_BASE]
  changed=false
  for b in m.blocks:
@@ -173,14 +173,16 @@ _updates(m const *Mir,p *Plan,life const []Lifetime) bool:
   for k in 0..e.count:
    id=m.args[e.first+k]
    v=m.code[id]
-   if !(v.op in ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR): continue
+   // A new match before the retry can change which neighbouring blocks
+   // move together. Keep shifts for the final register layout.
+   if !(v.op in ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR)&&!(final&&(v.op in SHL,SHR)): continue
    if life[id].first_call!=none: continue
    dst=p.assignments[first+k].initial
    src=p.assignments[id].initial
    if !(dst.kind in .gp,.fp)||src.kind!=dst.kind||src==dst: continue
    input=v.x
    if p.home_at(input,id)!=dst:
-    if v.op==SUB||dst.kind!=.gp||p.home_at(v.y,id)!=dst: continue
+    if (v.op in SUB,SHL,SHR)||dst.kind!=.gp||p.home_at(v.y,id)!=dst: continue
     input=v.y
    if life[input].last!=id: continue
    if !scanned:
@@ -239,8 +241,9 @@ pkg align(m const *Mir,p *Plan,life const []Lifetime) uses alloc:
  for pass in 0..2:
   for id in 1..m.blocks.len:
    if g.nodes[id].group==0&&g.nodes[id].head!=0&&g.improve(m,p,id): changed=true
-  if _updates(m,p,life): changed=true
-  if pass!=0||!g.retry: break
+  final=pass!=0||!g.retry
+  if _updates(m,p,life,final): changed=true
+  if final: break
   // An acyclic path can visit two different boundaries of the
   // enlarged group. Never add an entry or exit copy on this retry.
   g.second=true
