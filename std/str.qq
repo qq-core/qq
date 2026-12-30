@@ -210,7 +210,7 @@ parse_u64_strict(s str) uint!badint:
 parse_i64_strict(s str) int!badint:
  s.len>0 else badint;neg=s[0]=='-';u=parse_u64_strict(s[(neg as uint)..])?;_signed(u,neg)?
 /// Growable mutable byte/string builder.
-struct Buf: ptr *byte,len,cap uint
+@zero_valid struct Buf: ptr *byte,len,cap uint
 /// Creates an empty string buffer that allocates on demand.
 buf_new() Buf: Buf{}
 /// Creates an empty buffer with room for `cap` bytes.

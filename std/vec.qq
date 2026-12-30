@@ -9,7 +9,7 @@ const _UMAX=0xffff_ffff_ffff_ffff
 const _IMAX=0x7fff_ffff_ffff_ffff
 
 /// Generic dynamic array with bounds-checked access and deterministic element drops.
-struct Vec<T>: ptr *T,len,cap uint
+@zero_valid struct Vec<T>: ptr *T,len,cap uint
 
 // Use the allocator's out-of-memory trap for capacity overflows.
 pkg oom() uses alloc {p=trust {alloc(_UMAX)};assert((p as uint)==0x10)}

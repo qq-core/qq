@@ -1,0 +1,34 @@
+import std/map
+import std/str
+import std/vec
+
+const _item uint=7
+mut _drops uint
+
+struct _Item: tag const *uint
+_Item.close() uses state: _drops+=*tag
+
+struct _Unit {}
+_Unit.close() uses state: _drops+=1
+
+_fill_vectors() uses alloc state:
+ use values=map.new_fast<uint,vec.Vec<_Item>>()
+ use units=map.new_fast<uint,vec.Vec<_Unit>>()
+ v=values.entry(0)
+ u=units.entry(0)
+ assert(v.len==0&&u.len==0)
+ assert(v.pop()==none&&u.pop()==none)
+ values.entry(1).push(_Item{&_item})
+ units.entry(1).push(_Unit{})
+
+test "zero-initialized vectors drop only inserted elements":
+ _drops=0
+ _fill_vectors()
+ assert(_drops==8)
+
+test "a zero-initialized string buffer can grow":
+ use buffers=map.new_fast<uint,str.Buf>()
+ b=buffers.entry(0)
+ assert(b.as_str()=="")
+ b.push("text")
+ assert(b.as_str()=="text")
