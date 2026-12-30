@@ -387,7 +387,7 @@ lcm(a,b uint) uint {if a==0||b==0: return 0;g=gcd(a,b);if g==0: 0 else: (a/g)*b}
 checked_add_u64(a,b uint) ?uint {r=a+b;if r<a: none else: r}
 /// Returns the unsigned difference, or `none` on underflow.
 checked_sub_u64(a,b uint) ?uint: if a<b: none else: a-b
-/// Returns the high and low words of the unsigned product, in that order.
+/// Returns the 128-bit unsigned product as `(high, low)`, where `low` is the wrapping product modulo `2^64`.
 mul_u64_wide(a,b uint) (uint,uint): (umulh(a,b),a*b)
 /// Returns `(quotient,remainder)`, or `none` if `d` is zero or the quotient overflows.
 div_rem_u128_u64(hi,lo,d uint) ?(uint,uint): _math_wide.div_rem(hi,lo,d)
