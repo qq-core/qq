@@ -68,12 +68,35 @@ _ipv4(a *Asm) uint:
  a.mov_rr(RAX,R10); a.bswap32(RAX); a.ret_()
  p
 
-// A pending connect supplies its deadline in R9 and waits only for the socket.
+// A valid clock sample fills both registers, including when bit 63 is set.
+_sample(a *Asm,clock uint) uint:
+ a.call_pos(clock)
+ a.cmp(RAX,RCX)
+ a.jcc_rel32(CC_NE)
+
+_start(a *Asm,clock,reg uint,slot int) uint:
+ failed=_sample(a,clock)
+ a.store(RSP,slot,RAX,8)
+ a.imul_i(R9,reg,1_000_000)
+ failed
+
+_elapsed(a *Asm,clock uint,slot int) (uint,uint):
+ failed=_sample(a,clock)
+ a.load(R11,RSP,slot,8)
+ a.sub(RAX,R11)
+ (failed,a.jcc_rel32(CC_B))
+
+// A pending connect supplies its start in RDX and its duration in ns in R9.
 // Only connect waits retry an empty result. The caller needs p back in RDI.
 _wait(a *Asm,clock,signal_off uint,timed bool) uint:
- p=a.pos();space int=if timed: 24 else: 8
+ p=a.pos()
+ space int=if timed||signal_off!=NO: 24 else: 8
+ // Keep the start outside the signal count and the pending connect marker.
+ start=space-8
  a.sub_i(RSP,space)
- if timed: a.store(RSP,8,R9,8)
+ if timed:
+  a.store(RSP,8,R9,8)
+  a.store(RSP,start,RDX,8)
  a.mov_rr(R8,RDI); a.mov_rr(R10,RSI)
  if signal_off != NO:
   a.store(RSP,0,R10,8);a.test_(R9,R9);socket_only=a.jcc_rel32(CC_NE)
@@ -81,10 +104,12 @@ _wait(a *Asm,clock,signal_off uint,timed bool) uint:
   lea_glob(a,R11,signal_off+SIG_STATE_READ_FD); a.load(RAX,R11,0,8); a.store_idx(R8,R10,3,0,RAX,4); a.mov_ri64(RAX,1); a.store_idx(R8,R10,3,4,RAX,2); a.xor32(RAX,RAX); a.store_idx(R8,R10,3,6,RAX,2); a.add_i(R10,1); added=a.jmp_rel32()
   a.patch_here(inactive);a.mov_ri64(RAX,0xffffffff);a.store_idx(R8,R10,3,0,RAX,4);a.xor32(RAX,RAX);a.store_idx(R8,R10,3,4,RAX,4)
   a.patch_here(added);a.patch_here(socket_only)
- a.test_(R9,R9); pending=a.jcc_rel32(CC_NE)
+ pending=0
+ if timed:
+  a.test_(R9,R9)
+  pending=a.jcc_rel32(CC_NE)
  a.test_(RDX,RDX); plain=a.jcc_rel32(CC_LE)
- a.call_pos(clock); a.test_(RAX,RAX); failed=a.jcc_rel32(CC_S)
- a.imul_i(R9,RDX,1000000); a.add(R9,RAX)
+ failed=_start(a,clock,RDX,start)
  a.patch_here(plain); retry=a.pos()
  a.mov_rr(RDI,R8); a.mov_rr(RSI,R10); sys(a,_POLL)
  connect_empty=0
@@ -94,14 +119,23 @@ _wait(a *Asm,clock,signal_off uint,timed bool) uint:
   a.patch_here(returned)
  a.cmp_i(RAX,-4); done=a.jcc_rel32(CC_NE)
  a.test_(RDX,RDX); a.jcc_pos(CC_S,retry); zero=a.jcc_rel32(CC_E)
- a.patch_here(pending)
- if timed: a.patch_here(connect_empty)
- a.call_pos(clock); a.test_(RAX,RAX); error=a.jcc_rel32(CC_S)
+ if timed:
+  a.patch_here(pending)
+  a.patch_here(connect_empty)
+ error,backwards=_elapsed(a,clock,start)
  a.mov_rr(RCX,R9); a.sub(RCX,RAX); expired=a.jcc_rel32(CC_BE)
  a.lea(RAX,RCX,999999); a.xor32(RDX,RDX); a.mov_ri64(RCX,1000000)
  a.div(RCX); a.mov_rr(RDX,RAX); a.jmp_pos(retry)
- a.patch_here(zero); a.patch_here(expired); a.xor32(RAX,RAX)
- a.patch_here(failed); a.patch_here(error); a.mov_rr(RDI,R8)
+ a.patch_here(zero)
+ a.patch_here(expired)
+ a.xor32(RAX,RAX)
+ timeout=a.jmp_rel32()
+ a.patch_here(backwards)
+ a.mov_ri64(RAX,U64_MAX)
+ a.patch_here(timeout)
+ a.patch_here(failed)
+ a.patch_here(error)
+ a.mov_rr(RDI,R8)
  a.patch_here(done)
  if signal_off != NO:
   a.load(R11,RSP,0,8);a.cmp(R10,R11);no_signal=a.jcc_rel32(CC_E)
@@ -188,7 +222,10 @@ _finish_connect(a *Asm,wait uint):
  bad=a.pos(); a.mov_ri64(RAX,U64_MAX); done=a.jmp_rel32()
  a.patch_here(pending); a.patch_here(interrupted)
  a.store(RSP,0,R12,4); a.mov_ri64(RAX,4); a.store(RSP,4,RAX,4) // POLLOUT
- a.mov_rr(RDI,RSP); a.mov_ri64(RSI,1); a.call_pos(wait)
+ a.mov_rr(RDI,RSP)
+ a.mov_ri64(RSI,1)
+ a.load(RDX,RSP,32,8)
+ a.call_pos(wait)
  a.cmp_i(RAX,1); a.jcc_pos(CC_NE,bad)
  a.load(RAX,RSP,6,2); a.test32_i(RAX,4); a.jcc_pos(CC_E,bad)
  // SO_ERROR and socklen are adjacent 32-bit words. Require both 0 and 4.
@@ -234,8 +271,8 @@ _socket(a *Asm,parse uint,listener bool,wait uint=0,clock uint=0,parse6 uint=NO)
  clock_fail=0
  if timed:
   a.load(R9,RSP,32,4); a.test_(R9,R9); blocking=a.jcc_rel32(CC_E)
-  a.call_pos(clock); a.test_(RAX,RAX); clock_fail=a.jcc_rel32(CC_S)
-  a.imul_i(R9,R9,1000000); a.add(R9,RAX); a.patch_here(blocking)
+  clock_fail=_start(a,clock,R9,32)
+  a.patch_here(blocking)
  attempt=a.pos()
  if !listener: a.load(RDI,RSP,0,2)
  a.mov_ri64(RSI,1|_CLOEXEC)
@@ -264,15 +301,23 @@ _socket(a *Asm,parse uint,listener bool,wait uint=0,clock uint=0,parse6 uint=NO)
  if !listener:
   a.load(R12,RSP,linux_ipv6.SCOPE_OFFSET,4);a.test_(R12,R12);literal=a.jcc_rel32(CC_E)
   expired=0
+  error=0
+  backwards=0
   if timed:
    a.test_(R9,R9);plain=a.jcc_rel32(CC_E)
-   a.call_pos(clock);a.cmp(RAX,R9);expired=a.jcc_rel32(CC_AE);a.patch_here(plain)
+   error,backwards=_elapsed(a,clock,32)
+   a.cmp(RAX,R9)
+   expired=a.jcc_rel32(CC_AE)
+   a.patch_here(plain)
   // Rebuild ::1 with the original port. Zero scope also consumes the fallback.
   a.add_i(R12,linux_ipv6.AF_INET6-2);a.store(RSP,0,R12,8)
   a.xor32(RAX,RAX);a.store(RSP,8,RAX,8);a.store(RSP,linux_ipv6.SCOPE_OFFSET,RAX,4)
   a.mov_ri64(RAX,linux_ipv6.LOOPBACK_TAIL);a.store(RSP,16,RAX,8);a.jmp_pos(attempt)
   a.patch_here(literal)
-  if timed: a.patch_here(expired)
+  if timed:
+   a.patch_here(expired)
+   a.patch_here(error)
+   a.patch_here(backwards)
  if timed {a.patch_here(clock_fail);a.patch_here(limit)}
  a.patch_here(port);a.patch_here(invalid);a.mov_ri64(RAX,U64_MAX)
  a.patch_here(ok); epilog(a,1,R12,0,0)

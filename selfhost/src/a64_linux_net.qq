@@ -74,20 +74,35 @@ _ipv4(a *Asm) uint:
  a.patch_cc_here(done, CC_EQ); a.cmp_imm(3, 4); a.b_cc(CC_NE, (bad as int) - (a.pos() as int))
  a.rev32(0, 4); a.ret(); p
 
-// (pollfd*, n, ms, deadline_ns). A pending connect waits only for the socket.
-// Linux ppoll can overwrite the timespec. Rebuild it from the same deadline
+// A valid clock sample fills both registers, including when bit 63 is set.
+_sample(a *Asm,clock uint) uint:
+ a.bl_pos(clock)
+ a.cmp(0,1)
+ a.reserve()
+
+// X2 is the poll timeout in ms or the connect start if X3 carries a duration in ns.
+// Linux ppoll can overwrite the timespec. Rebuild it from the original duration
 // after EINTR or an early empty connect poll. Ordinary poll can return early.
 _wait(a *Asm,clock,signal_off uint,timed bool) uint:
  space=if signal_off!=NO||timed: 32 else: 16
  p=_save(a,space,2)
  if space==32: a.str_uoff(3,SP,8,16)
- a.mov_reg(19, 0); a.mov_reg(20, 1); a.mov_reg(21, 2); a.mov_reg(22, 3)
- pending = a.reserve()
+ a.mov_reg(19,0)
+ a.mov_reg(20,1)
+ pending=0
+ if timed:
+  a.mov_reg(21,3)
+  a.mov_reg(22,2)
+  pending=a.reserve()
+ a.mov_reg(21,2)
  a.mov_reg(2, 31); infinite = a.reserve()
  a.mov_reg(9, 31); immediate = a.reserve()
  a.mov_imm64(9, 0x7fff_ffff); a.cmp(21, 9); a.csel(21, 9, 21, CC_HI)
- a.bl_pos(clock); clock_fail = a.reserve()
- a.mov_imm64(9, 1_000_000); a.mul(9, 21, 9); a.add(22, 0, 9)
+ clock_fail=_sample(a,clock)
+ a.mov_reg(22,0)
+ a.mov_imm64(9,1_000_000)
+ a.mul(21,21,9)
+ a.mov_reg(9,21)
  convert = a.pos(); a.patch_cbz_here(immediate, 21)
  a.mov_imm64(10, 1_000_000_000); a.udiv(11, 9, 10); a.msub(12, 11, 10, 9)
  a.stp_off(11, 12, SP, 0); a.mov_sp(2, SP)
@@ -113,15 +128,23 @@ _wait(a *Asm,clock,signal_off uint,timed bool) uint:
  a.adds_imm(31, 0, 4); done = a.reserve()
  a.cmp_imm(21, 0); a.b_cc(CC_LT, (retry as int) - (a.pos() as int))
  zero = a.reserve()
- a.patch_cbnz_here(pending, 22)
- if timed: a.patch_cbnz_here(connect_empty,9)
- a.bl_pos(clock); retry_fail = a.reserve()
- a.subs(9, 22, 0); a.b_cc(CC_HI, (convert as int) - (a.pos() as int))
- a.patch_cbz_here(zero, 22); a.mov_reg(0, 31)
- a.patch_tbnz_here(clock_fail, 0, 63); a.patch_tbnz_here(retry_fail, 0, 63)
+ if timed:
+  a.patch_cbnz_here(pending,21)
+  a.patch_cbnz_here(connect_empty,9)
+ retry_fail=_sample(a,clock)
+ a.subs(9,0,22)
+ a.movn(0,0,0) // Return -1 if the sample precedes the start.
+ backwards=a.reserve()
+ a.subs(9,21,9)
+ a.b_cc(CC_HI,(convert as int)-(a.pos() as int))
+ a.patch_cbz_here(zero,21)
+ a.mov_reg(0,31)
+ a.patch_cc_here(backwards,CC_LO)
+ a.patch_cc_here(clock_fail,CC_NE)
+ a.patch_cc_here(retry_fail,CC_NE)
  a.patch_cc_here(done,CC_NE);norm_err(a);_restore(a,space,2);p
 
-// X19 is a fresh descriptor, X20 is the deadline or zero for blocking connect.
+// X19 is a fresh descriptor, X20 is the duration in ns or zero for blocking connect.
 // Never repeat connect. Writability alone does not imply success.
 _finish_connect(a *Asm, wait uint):
  blocking = a.reserve(); connected = a.reserve()
@@ -130,7 +153,11 @@ _finish_connect(a *Asm, wait uint):
  bad = a.pos(); a.movn(0, 0, 0); done = a.reserve()
  a.patch_cc_here(pending, CC_EQ); a.patch_cc_here(interrupted, CC_EQ)
  a.str_uoff(19, SP, 4, 0); a.movz(9, 4, 0); a.str_uoff(9, SP, 4, 4) // POLLOUT
- a.mov_sp(0, SP); a.movz(1, 1, 0); a.mov_reg(2, 31); a.mov_reg(3, 20); a.bl_pos(wait)
+ a.mov_sp(0,SP)
+ a.movz(1,1,0)
+ a.ldr_uoff(2,SP,8,32)
+ a.mov_reg(3,20)
+ a.bl_pos(wait)
  a.cmp_imm(0, 1); a.b_cc(CC_NE, (bad as int) - (a.pos() as int))
  a.ldr_uoff(9, SP, 2, 6); a.tbz(9, 2, (bad as int) - (a.pos() as int))
  // Require socklen == 4 and SO_ERROR == 0. Initialize SO_ERROR to -1.
@@ -146,7 +173,8 @@ _finish_connect(a *Asm, wait uint):
 // X0:X1 host, X2 port. Linux evaluates but ignores the X3 write-first hint.
 _socket(a *Asm, parse uint, listener bool, wait uint=NO, clock uint=NO, parse6 uint=NO) uint:
  timed = wait != NO
- p = _save(a, 32, 1)
+ space=if timed: 48 else: 32
+ p=_save(a,space,1)
  limit = 0
  if timed:
   a.lsr_imm(9, 4, 31); limit = a.reserve(); a.mov_reg(20, 4)
@@ -171,8 +199,10 @@ _socket(a *Asm, parse uint, listener bool, wait uint=NO, clock uint=NO, parse6 u
  clock_fail = 0
  if timed:
   plain = a.reserve()
-  a.bl_pos(clock); clock_fail = a.reserve()
-  a.mov_imm64(9, 1_000_000); a.madd(20, 20, 9, 0)
+  clock_fail=_sample(a,clock)
+  a.str_uoff(0,SP,8,32)
+  a.mov_imm64(9,1_000_000)
+  a.mul(20,20,9)
   a.patch_cbz_here(plain, 20)
  attempt=a.pos()
  if !listener: a.ldr_uoff(0,SP,2,0)
@@ -201,20 +231,36 @@ _socket(a *Asm, parse uint, listener bool, wait uint=NO, clock uint=NO, parse6 u
  if !listener:
   a.ldr_uoff(19,SP,4,linux_ipv6.SCOPE_OFFSET);literal=a.reserve()
   expired=0
+  error=0
+  backwards=0
   if timed:
-   plain=a.reserve();a.bl_pos(clock);a.cmp(0,20);expired=a.reserve()
+   plain=a.reserve()
+   error=_sample(a,clock)
+   a.ldr_uoff(9,SP,8,32)
+   a.subs(0,0,9)
+   backwards=a.reserve()
+   a.cmp(0,20)
+   expired=a.reserve()
    a.patch_cbz_here(plain,20)
   // Zero scope consumes the fallback before trying ::1 on a fresh socket.
   a.add_imm(19,19,linux_ipv6.AF_INET6-2);a.stp_off(19,31,SP,0)
   a.mov_imm64(9,linux_ipv6.LOOPBACK_TAIL);a.stp_off(9,31,SP,16)
   a.b((attempt as int)-(a.pos() as int))
   a.patch_cbz_here(literal,19)
-  if timed: a.patch_cc_here(expired,CC_HS)
- if timed {a.patch_tbnz_here(clock_fail,0,63);a.patch_cbnz_here(limit,9)}
+  if timed:
+   a.patch_cc_here(expired,CC_HS)
+   a.patch_cc_here(error,CC_NE)
+   a.patch_cc_here(backwards,CC_LO)
+ if timed:
+  a.patch_cc_here(clock_fail,CC_NE)
+  a.patch_cbnz_here(limit,9)
  a.patch_cbnz_here(port, 9)
  if listener: a.patch_tbnz_here(invalid, 0, 63)
  else: a.patch_cbz_here(invalid, 0)
- a.movn(0, 0, 0); a.patch_b_here(ok); _restore(a, 32, 1); p
+ a.movn(0,0,0)
+ a.patch_b_here(ok)
+ _restore(a,space,1)
+ p
 
 _port(a *Asm) uint:
  p = a.pos(); a.lsr_imm(9, 0, 31); a.cbz(9, 3); a.movn(0, 0, 0); a.ret()

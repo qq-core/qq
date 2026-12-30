@@ -34,22 +34,46 @@ pkg ipv4(a *Asm, ro *Buf) uint uses alloc:
  a.addi(A0, A0, 1); a.j_pos(start)
  a.patch_j_here(done); a.b_pos(BR_NE, T1, T3, bad); a.mv(A0, T0); a.ret(); p
 
-// Replace a bounded timeout in milliseconds with a monotonic deadline in nanoseconds.
-_deadline(a *Asm, clock, reg uint) uint:
- a.call_pos(clock); failed = a.b_fwd(BR_LT, A0, ZERO)
- a.li(T0, 1_000_000); a.mul(reg, reg, T0); a.add(reg, reg, A0); failed
+// A valid clock sample fills both registers, including when bit 63 is set.
+_sample(a *Asm,clock uint) uint:
+ a.call_pos(clock)
+ a.b_fwd(BR_NE,A0,A1)
 
-// A3 is the deadline for a socket-only connect wait, or zero for poll and accept.
+// Keep the start separate so a finite duration can never wrap to blocking.
+_start(a *Asm,clock,reg uint,slot int) uint:
+ failed=_sample(a,clock)
+ a.sd(A0,SP,slot)
+ a.li(T0,1_000_000)
+ a.mul(reg,reg,T0)
+ failed
+
+_elapsed(a *Asm,clock uint,slot int) (uint,uint):
+ failed=_sample(a,clock)
+ a.ld(T0,SP,slot)
+ backwards=a.b_fwd(BR_LTU,A0,T0)
+ a.sub(A0,A0,T0)
+ (failed,backwards)
+
+// A2 is the poll timeout in ms or the connect start if A3 carries a duration in ns.
 // Rebuild the timespec after EINTR or an early empty connect poll.
 pkg wait(a *Asm,clock,signal_off uint,timed bool) uses alloc:
  a.addi(SP,SP,-32)
  if signal_off!=NO||timed: a.sd(A3,SP,16)
- a.mv(S1,A0);a.mv(S2,A1);a.mv(S3,A3);pending=a.b_fwd(BR_NE,S3,ZERO)
+ a.mv(S1,A0)
+ a.mv(S2,A1)
+ pending=NO
+ if timed:
+  a.sd(A2,SP,24)
+  a.mv(S3,A3)
+  pending=a.b_fwd(BR_NE,S3,ZERO)
  a.mv(S3, A2); a.li(A2, 0); infinite = a.b_fwd(BR_LT, S3, ZERO)
- a.li(A0, 0); immediate = a.b_fwd(BR_EQ, S3, ZERO)
+ a.li(T1,0)
+ immediate=a.b_fwd(BR_EQ,S3,ZERO)
  a.li(T0, 0x7fff_ffff); a.bcc(BR_GE, T0, S3, 2); a.mv(S3, T0)
- failed = _deadline(a, clock, S3)
- remaining = a.pos(); a.patch_j_here(immediate); a.sub(T1, S3, A0)
+ failed=_start(a,clock,S3,24)
+ a.mv(T1,S3)
+ convert=a.pos()
+ a.patch_j_here(immediate)
  a.li(T0, 1_000_000_000); a.divu(T2, T1, T0); a.remu(T1, T1, T0)
  a.sd(T2, SP, 0); a.sd(T1, SP, 8); a.mv(A2, SP)
  retry = a.pos(); a.patch_j_here(infinite)
@@ -73,16 +97,24 @@ pkg wait(a *Asm,clock,signal_off uint,timed bool) uses alloc:
   no_revents = a.b_fwd(BR_EQ, T1, ZERO); no_ready = a.b_fwd(BR_GE, ZERO, A0)
   a.addi(A0,A0,-1);a.patch_j_here(no_revents);a.patch_j_here(no_ready);a.patch_j_here(no_signal)
  a.li(T0, -4 as uint); done = a.b_fwd(BR_NE, A0, T0)
- // A null timespec is unbounded. A finite deadline can use the sign bit.
  a.b_pos(BR_EQ,A2,ZERO,retry)
  zero=a.b_fwd(BR_EQ,S3,ZERO)
- a.patch_j_here(pending)
- if timed: a.patch_j_here(connect_empty)
- a.call_pos(clock)
- error=a.b_fwd(BR_LT,A0,ZERO)
- a.b_pos(BR_LTU, A0, S3, remaining)
- a.patch_j_here(zero); a.li(A0, 0)
- a.patch_j_here(failed); a.patch_j_here(error); a.patch_j_here(done); a.addi(SP, SP, 32)
+ if timed:
+  a.patch_j_here(pending)
+  a.patch_j_here(connect_empty)
+ error,backwards=_elapsed(a,clock,24)
+ a.sub(T1,S3,A0)
+ a.b_pos(BR_LTU,A0,S3,convert)
+ a.patch_j_here(zero)
+ a.li(A0,0)
+ empty=a.j_fwd()
+ a.patch_j_here(backwards)
+ a.li(A0,-1 as uint)
+ a.patch_j_here(empty)
+ a.patch_j_here(failed)
+ a.patch_j_here(error)
+ a.patch_j_here(done)
+ a.addi(SP,SP,32)
 
 // Timed sockets start nonblocking. Never repeat connect on EINTR.
 _finish_connect(a *Asm, wait_pos uint):
@@ -92,7 +124,11 @@ _finish_connect(a *Asm, wait_pos uint):
  bad = a.pos(); a.li(A0, -1 as uint); done = a.j_fwd()
  a.patch_j_here(pending); a.patch_j_here(interrupted)
  a.sw(S1, SP, 0); a.li(T0, 4); a.sw(T0, SP, 4) // POLLOUT
- a.mv(A0, SP); a.li(A1, 1); a.mv(A3, S2); a.call_pos(wait_pos)
+ a.mv(A0,SP)
+ a.li(A1,1)
+ a.ld(A2,SP,32)
+ a.mv(A3,S2)
+ a.call_pos(wait_pos)
  a.li(T0, 1); a.b_pos(BR_NE, A0, T0, bad)
  a.lhu(T0, SP, 6); a.andi(T0, T0, 4); a.b_pos(BR_EQ, T0, ZERO, bad)
  // SOL_SOCKET, SO_ERROR. Both the result and returned socklen must be valid.
@@ -129,7 +165,9 @@ pkg socket(a *Asm, parse uint, listener bool, wait_pos, clock uint, parse6 uint=
   a.sw(ZERO, SP, 4); a.sw(ZERO, SP, linux_ipv6.SCOPE_OFFSET)
   a.patch_j_here(ready_addr)
  if timed:
-  plain=a.b_fwd(BR_EQ,S2,ZERO);clock_fail=_deadline(a,clock,S2);a.patch_j_here(plain)
+  plain=a.b_fwd(BR_EQ,S2,ZERO)
+  clock_fail=_start(a,clock,S2,32)
+  a.patch_j_here(plain)
  attempt=a.pos()
  if !listener: a.lhu(A0,SP,0)
  a.li(A1, 1 | O_CLOEXEC); a.li(A2, 0)
@@ -157,14 +195,20 @@ pkg socket(a *Asm, parse uint, listener bool, wait_pos, clock uint, parse6 uint=
  if !listener:
   lwu(a,S1,SP,linux_ipv6.SCOPE_OFFSET);literal=a.b_fwd(BR_EQ,S1,ZERO)
   expired=NO
+  error=NO
+  backwards=NO
   if timed:
-   plain=a.b_fwd(BR_EQ,S2,ZERO);a.call_pos(clock)
+   plain=a.b_fwd(BR_EQ,S2,ZERO)
+   error,backwards=_elapsed(a,clock,32)
    expired=a.b_fwd(BR_GEU,A0,S2);a.patch_j_here(plain)
   // Zero scope consumes the fallback before trying ::1 on a fresh socket.
   a.addi(S1,S1,linux_ipv6.AF_INET6-2);a.sd(S1,SP,0);a.sd(ZERO,SP,8)
   a.li(T0,linux_ipv6.LOOPBACK_TAIL);a.sd(T0,SP,16);a.sw(ZERO,SP,linux_ipv6.SCOPE_OFFSET)
   a.j_pos(attempt);a.patch_j_here(literal)
-  if timed: a.patch_j_here(expired)
+  if timed:
+   a.patch_j_here(expired)
+   a.patch_j_here(error)
+   a.patch_j_here(backwards)
  if timed {a.patch_j_here(clock_fail);a.patch_j_here(limit)}
  a.patch_j_here(port_err);a.patch_j_here(invalid);a.li(S1,-1 as uint)
  a.patch_j_here(ok); a.mv(A0, S1)

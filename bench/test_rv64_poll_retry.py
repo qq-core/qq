@@ -125,7 +125,13 @@ def check(qq, std, work):
             image = work / f"{case}-{profile}"
             subprocess.run([qq, "build", "--verify-output", "-t", "riscv64-linux", *flags, "-o", image, path],
                            env=settings, check=True, timeout=60)
-            for label, start in (("ordinary", SECOND), ("signed boundary", SIGN_BIT - 500 * MS)):
+            starts = [("ordinary", SECOND), ("zero start", 0),
+                      ("signed boundary", SIGN_BIT - 500 * MS), ("retry across bit 63", SIGN_BIT - 100 * MS),
+                      ("last second", MASK - SECOND)]
+            if samples[-1] < 1000:
+                # Adding the duration would give zero, also the blocking-connect sentinel.
+                starts.append(("wrapped deadline", MASK + 1 - SECOND))
+            for label, start in starts:
                 durations = [value * MS if value is not None else None for value in waits]
                 expected = ([start + sample * MS for sample in samples], durations, sockets, [0])
                 seen = trace(image, start, case, samples)
