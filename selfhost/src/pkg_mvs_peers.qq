@@ -213,7 +213,7 @@ ParentOrder.solve_acyclic(plan const *pkg_mvs.Plan,direct uint,
 // and the remaining package names, regardless of how we got here.
 ParentOrder.walk(plan const *pkg_mvs.Plan,rejected const *owned_map.OwnedStrMap<bool>,assignment *str.Buf,
  memo const *Vec<pkg_resolve.Prepared>,roots const *Vec<Dep>,
- picked,done,needed uint,err *str,partial bool,changed bool=false) ?bool uses io alloc:
+ picked,blocked,needed uint,err *str,partial bool,changed bool=false) ?bool uses io alloc:
  if seen.has(picked): return false
  if partial: deferred=true
  if needed==0:
@@ -240,6 +240,7 @@ ParentOrder.walk(plan const *pkg_mvs.Plan,rejected const *owned_map.OwnedStrMap<
   if c.release==0:
    if remember(PROBE_INDEX,can_probe): probe.push(c)
    return false
+ covered=blocked
  for c in candidates:
   i=c.item
   s=&plan.items[items[i].item]
@@ -249,16 +250,24 @@ ParentOrder.walk(plan const *pkg_mvs.Plan,rejected const *owned_map.OwnedStrMap<
    if remember(PROBE_RELEASE,can_probe): probe.push(c)
    continue
   bit=1 <<i
-  children=releases[row].children
-  if children&(done|bit)!=0: continue
+  release=releases[row]
+  // No later parent can add a bound to an already picked name.
+  excluded=blocked|items[i].sources
+  if excluded&(1 <<row)!=0||(covered!=blocked&&covered&excluded==covered): continue
+  unchanged=c.release==s.selected&&release.active
   path.push(c)
   off=items[i].item*OFFER_CHOICE_BYTES
   if assignment.len>0: bytes.write_u64_le((*assignment)[..],off,c.release)
-  found=walk(plan,rejected,assignment,memo,roots,picked|(1 <<row),done|bit,(needed^bit)|children,err,
-   partial||releases[row].partial,changed||c.release!=s.selected||!releases[row].active) else return none
+  found=walk(plan,rejected,assignment,memo,roots,picked|(1 <<row),excluded|items[i].prepared,
+   (needed^bit)|release.children,err,partial||release.partial,changed||!unchanged) else return none
   if found: return true
   if assignment.len>0: bytes.write_u64_le((*assignment)[..],off,s.selected)
   _=path.pop()
+  // This leaf changes no offer or probe. Its branch already tried
+  // every choice that also rules out all its remaining parents.
+  if release.children==0&&unchanged&&!release.partial:
+   if excluded==blocked: return false
+   covered=excluded
  false
 
 ParentOrder.add_release(row const *pkg_resolve.Prepared,bounds const *ReleaseBounds,pos,slot uint,

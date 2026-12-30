@@ -311,16 +311,34 @@ def deferred_fixed_order(p, tools, url, alternate, write_snapshot, fetches):
     if not fetches.is_file() or fetches.read_text().splitlines() != [url]:
         raise AssertionError("expected one archive request for the exact conflicting order")
 
-    p.select("deferred-source-conflict", **roots)
-    p.config["PATH"] = str(tools)
-    fetches.unlink(missing_ok=True)
-    p.sync_checked(base=MID, bridge=V, carrier=V)
-    p.cmd("pkg-verify")
-    if not fetches.is_file() or fetches.read_text().splitlines() != [url, alternate]:
-        raise AssertionError("expected both origins to be prepared by ordinary resolution")
+    def replay(client, **extra):
+        p.select(client, **roots, **extra)
+        p.config["PATH"] = str(tools)
+        fetches.unlink(missing_ok=True)
+        p.sync_checked(base=MID, bridge=V, carrier=V, **dict.fromkeys(extra, V))
+        p.cmd("pkg-verify")
+        if not fetches.is_file() or fetches.read_text().splitlines() != [url, alternate]:
+            raise AssertionError("expected both origins to be prepared by ordinary resolution")
+
+    replay("deferred-source-conflict")
+    # These leaves sort before the disputed choices. Their subsets must
+    # not spend the search budget before the source conflict is retried.
+    leaves = dict.fromkeys((f"aleaf{i:02d}" for i in range(32)), "^1.0.0")
+    populate(p, dict.fromkeys(leaves, ({}, {})))
+    package(p.registry, "aowner0", carrier="^1.0.0", **leaves)
+    package(p.registry, "aowner1", carrier="^1.0.0", **dict(list(leaves.items())[1::2]))
+    replay("deferred-with-leaves", aowner0=V, aowner1=V, **leaves)
 
 
 def terminal_choices(p):
+    # Picking this leaf first still excludes beta's first release, even
+    # though its incoming bound would repeat the direct request.
+    req = "^1.0.0"
+    populate(p, {"aleaf": ({}, {}), "beta": ({"aleaf": req, "gamma": MID}, {}),
+                 "gamma": ({"beta": MID}, {})})
+    p.select("leaf-order", aleaf=req, beta=req, gamma=req)
+    p.sync_checked(aleaf=V, beta=MID, gamma=V)
+
     # A temporary chain upgrades left, closing a cycle through peer. The final chain needs neither upgrade.
     populate(p, {
         "left": ({"peer": MID}, {"peer": V}),
