@@ -44,6 +44,46 @@ pkg emit(g *AGen,scrut,a_s,a_n,rslot,rty uint) uses alloc mem:
   g.scr.len=eb;return
  _emit_other(g,scrut,sty,a_s,a_n,rslot,rty)
 
+// Test the tag without overwriting the result pointer. Only drop flags change before the payload is bound.
+pkg bind_if(g *AGen,cond,vid,vty,br_kind,br_id uint) uses alloc mem:
+ branched=a64_inl.try_inline_ropt(g,cond,true)||a64_scan.try_inline_idx_byte(g,cond)
+ reg=branched||a64_call.emit_reg_opt_call(g,cond)
+ info=g.sm.einfo[cond]
+ opt=!reg&&g.sm.is_opt(info.ty)
+ slot=NO
+ src=0
+ tag=if reg: 1 else: 0
+ if opt:
+  n=g.sm.ty_size(g.sm.unwrap_opt(info.ty))
+  local=g.sm.ctx.exprs[cond].kind==EK_IDENT&&info.rk==tys.RK_LOCAL
+  if local&&is_ptr_param(g,info.r1):
+   pl=g.sp_ptr[info.r1]
+   src=g.loc_reg[pl]
+   if src==0:
+    src=15
+    ld64_fp(g,src,g.loc_off[pl])
+  elif local&&!is_sp_param(g,info.r1)&&!is_sroa_loc(g,info.r1): slot=g.loc_off[info.r1]
+  else: emit_val(g,cond,0)
+  tag=14
+  if slot!=NO: ld_fp_scalar(g,tag,slot+n,tys.T_U8)
+  elif n<=4095: g.a.ldr_uoff(tag,src,1,n)
+  else:
+   g.a.add_sub_const(tag,src,n,16,false)
+   g.a.ldr_uoff(tag,tag,1,0)
+ elif !reg: emit_val(g,cond,0)
+ if !branched: g.brs.push((g.a.reserve()<<10)|(16<<5)|tag)
+ if br_kind!=NO: set_drop_flag(g,drop_plan.branch_act(g.sm,br_kind,br_id),0)
+ if vid==NO: return
+ if !opt: st_loc(g,0,vid,vty)
+ elif is_scalar(g.sm,vty):
+  dst=g.loc_reg[vid]
+  if slot!=NO: ld_fp_scalar(g,dst,slot,vty)
+  else: ld_scalar(g,dst,src,vty)
+  if dst==0: st_fp_scalar(g,0,g.loc_off[vid],vty)
+ elif slot!=NO: a64_opt4.emit_copy_fp_fp(g,g.loc_off[vid],slot,g.sm.ty_size(vty))
+ else: a64_opt4.emit_copy_fp_dst(g,g.loc_off[vid],src,g.sm.ty_size(vty))
+ push_imp(g,vid,true)
+
 pkg bind(g *AGen,sslot,sty uint,ar MatchArm) uses alloc mem:
  if ar.p_n==0: return
  pi0=g.sm.pinfo[ar.p_s]

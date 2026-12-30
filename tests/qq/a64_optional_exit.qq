@@ -23,3 +23,23 @@ test "optional exit loads the present value or returns with the previous destina
  assert(_small(false,-7)==91)
  assert(_use(true,9)==13)
  assert(_use(false,9)==17)
+
+_page(hit bool,calls *uint) ?byte[4096]:
+ *calls+=1
+ if !hit: return none
+ row byte[4096]
+ row[0]=0
+ row[4095]=97
+ row
+
+_read_page(opt ?byte[4096]) byte:
+ if row=opt: return row[4095]
+ 42
+
+test "a conditional binding reads the tag beyond the byte load offset limit":
+ calls=0
+ if first=_page(false,&calls): trap()
+ elif second=_page(true,&calls): assert(second[0]==0&&second[4095]==97)
+ else: trap()
+ assert(_read_page(_page(true,&calls))==97)
+ assert(_read_page(none)==42&&calls==3)

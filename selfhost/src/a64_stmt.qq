@@ -414,34 +414,9 @@ _emit_while(g *AGen,sid uint,st Stmt,si tys.StmtInfo):
 
 _emit_cond_jump_false(g *AGen,cond uint,has_bind bool,vid,vty uint,br_kind uint=NO,br_id uint=NO) uint:
  b0=g.brs.len
- if !has_bind {a64_opt2.emit_br_list(g,cond,false);return b0}
- ro_b=a64_inl.try_inline_ropt(g,cond,true)||a64_scan.try_inline_idx_byte(g,cond)
- if ro_b||a64_call.emit_reg_opt_call(g,cond):
-  if !ro_b: g.brs.push((g.a.reserve() <<10)|(16 <<5)|1)
-  if br_kind!=NO {fl=drop_plan.branch_act(g.sm,br_kind,br_id);if fl!=NO: set_drop_flag(g,fl,0)}
-  if vid!=NO {st_loc(g,0,vid,vty);push_imp(g,vid,true)};return b0
- ct=g.sm.einfo[cond].ty;ce=g.sm.ctx.exprs[cond];cei=g.sm.einfo[cond]
- if g.sm.is_opt(ct)&&ce.kind==EK_IDENT&&cei.rk==tys.RK_LOCAL&&is_ptr_param(g,cei.r1):
-  pl=g.sp_ptr[cei.r1];br=g.loc_reg[pl];if br==0 {ld64_fp(g,15,g.loc_off[pl]);br=15}
-  isz=g.sm.ty_size(g.sm.unwrap_opt(ct));if isz <=4095 {g.a.ldr_uoff(0,br,1,isz)} else {g.a.add_sub_const(16,br,isz,17,false);g.a.ldr_uoff(0,16,1,0)}
-  g.brs.push((g.a.reserve() <<10)|(16 <<5));if br_kind!=NO {fl=drop_plan.branch_act(g.sm,br_kind,br_id);if fl!=NO: set_drop_flag(g,fl,0)}
-  if vid!=NO:
-   if is_scalar(g.sm,vty) {vr=g.loc_reg[vid];if vr!=0 {ld_scalar(g,vr,br,vty)} else {ld_scalar(g,0,br,vty);st_fp_scalar(g,0,g.loc_off[vid],vty)}}
-   else {fp_addr(g,14,g.loc_off[vid]);emit_copy(g,14,br,g.sm.ty_size(vty))}
-   push_imp(g,vid,true)
-  return b0
- if g.sm.is_opt(ct)&&ce.kind==EK_IDENT&&cei.rk==tys.RK_LOCAL&&!is_sp_param(g,cei.r1)&&!is_ptr_param(g,cei.r1)&&!is_sroa_loc(g,cei.r1):
-  lo=g.loc_off[cei.r1];ld_fp_scalar(g,0,lo+g.sm.ty_size(g.sm.unwrap_opt(ct)),tys.T_U8);g.brs.push((g.a.reserve() <<10)|(16 <<5))
-  if br_kind!=NO {fl=drop_plan.branch_act(g.sm,br_kind,br_id);if fl!=NO: set_drop_flag(g,fl,0)}
-  if vid!=NO:
-   if is_scalar(g.sm,vty) {vr=g.loc_reg[vid];if vr!=0: ld_fp_scalar(g,vr,lo,vty) else {ld_fp_scalar(g,0,lo,vty);st_fp_scalar(g,0,g.loc_off[vid],vty)}}
-   else: a64_opt4.emit_copy_fp_fp(g,g.loc_off[vid],lo,g.sm.ty_size(vty))
-   push_imp(g,vid,true)
-  return b0
- emit_val(g,cond,0);cs=alloc_tmp(g,8);st64_fp(g,0,cs)
- _emit_truthy(g,ct);g.brs.push((g.a.reserve() <<10)|(16 <<5))
- if br_kind!=NO {fl=drop_plan.branch_act(g.sm,br_kind,br_id);if fl!=NO: set_drop_flag(g,fl,0)}
- _bind_cond(g,ct,vid,vty,cs);push_imp(g,vid,true);b0
+ if has_bind: a64_match.bind_if(g,cond,vid,vty,br_kind,br_id)
+ else: a64_opt2.emit_br_list(g,cond,false)
+ b0
 
 emit_if_rest(g *AGen,id,start_el,rslot,rty,tail_fid,m uint) uses alloc mem:
  d=g.sm.ctx.ifs[id];need_def=tail_fid==NO&&rty!=tys.T_VOID&&rslot==NO
