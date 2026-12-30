@@ -1,0 +1,103 @@
+import ir.*
+import types.*
+import signatures
+import mir2_opt_test: check,run
+
+// The second block rotates the comparison operands. Passing either
+// side of a branch to that block invalidates the corresponding fact.
+_chain(ty,first,second,want byte,join bool) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty])
+ lo=m.add(Inst{op=first ty=BOOL x=0 y=1})
+ next=m.edge(1,[1,2,0])
+ stop=if join: next else: m.edge(4,[0])
+ m.finish(entry,Term{kind=BRANCH value=lo yes=next no=stop})
+ middle=m.start([ty,ty,ty])
+ k=m.blocks[middle].first
+ hi=m.add(Inst{op=second ty=BOOL x=k y=k+1})
+ yes=m.edge(2,[k+2,k+1])
+ no=m.edge(4,[k])
+ m.finish(middle,Term{kind=BRANCH value=hi =yes =no})
+ last=m.start([ty,ty])
+ p=m.blocks[last].first
+ cmp=m.add(Inst{op=want ty=BOOL x=p y=p+1})
+ bad=m.edge(3,[])
+ ok=m.edge(4,[p+1])
+ m.finish(last,Term{kind=BRANCH value=cmp yes=bad no=ok})
+ fail_=m.start([])
+ m.finish(fail_,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=19 col=2}})
+ end=m.start([ty])
+ m.finish(end,Term{kind=RET value=m.blocks[end].first})
+ m
+
+test "a shared middle operand proves an ordered bound only on both selected edges":
+ for ty in [U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty],ty)
+  for i in 0..7:
+   a=[LT,LE,LE,EQ,NE,LT,LT][i]
+   b=[LE,LT,LE,LT,NE,GT,LE][i]
+   use m=_chain(ty,a,b,GE,i==6)
+   use before=_chain(ty,a,b,GE,i==6)
+   check(&m,&table)
+   traps=0
+   for block in m.blocks:
+    if block.term.kind==TRAP: traps++
+   assert(traps==(if i in 0,1,3: 0 else: 1))
+   for x in [0 as uint,1,~0,1<<63]:
+    for y in [0 as uint,1,~0,1<<63]:
+     for z in [0 as uint,1,~0,1<<63]:
+      args=[x,y,z]
+      assert(run(&m,args)==run(&before,args))
+
+// The two false edges constrain different visits to the pivot.
+// A smaller pivot at loop exit cannot relate the initial four to y.
+_moving() Mir uses alloc:
+ m=Mir{result=U64}
+ e=m.start([U64,U64])
+ four=m.add(Inst{op=LIT ty=U64 x=4})
+ small=m.add(Inst{op=GE ty=BOOL x=four y=0})
+ quit=m.edge(6,[0])
+ enter=m.edge(1,[0,1])
+ m.finish(e,Term{kind=BRANCH value=small yes=quit no=enter})
+ pre=m.start([U64,U64])
+ p=m.blocks[pre].first
+ init=m.edge(2,[p,p+1])
+ m.finish(pre,Term{kind=JUMP yes=init})
+ h=m.start([U64,U64])
+ k=m.blocks[h].first
+ more=m.add(Inst{op=LT ty=BOOL x=k+1 y=k})
+ step=m.edge(3,[k,k+1])
+ leave=m.edge(4,[k+1])
+ m.finish(h,Term{kind=BRANCH value=more yes=step no=leave})
+ b=m.start([U64,U64])
+ a=m.blocks[b].first
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ n=m.add(Inst{op=SUB ty=U64 x=a y=one})
+ back=m.edge(2,[n,a+1])
+ m.finish(b,Term{kind=JUMP yes=back})
+ last=m.start([U64])
+ y=m.blocks[last].first
+ bound=m.add(Inst{op=LIT ty=U64 x=4})
+ error=m.add(Inst{op=GE ty=BOOL x=bound y=y})
+ bad=m.edge(5,[])
+ ok=m.edge(6,[y])
+ m.finish(last,Term{kind=BRANCH value=error yes=bad no=ok})
+ fail_=m.start([])
+ m.finish(fail_,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=19 col=2}})
+ end=m.start([U64])
+ m.finish(end,Term{kind=RET value=m.blocks[end].first})
+ m
+
+test "a pivot changed by the backedge cannot prove a bound after the loop":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64],U64)
+ use m=_moving()
+ use before=_moving()
+ check(&m,&table)
+ for p in 3..8:
+  for y in 0..10:
+   args=[p,y]
+   prior=run(&before,args)
+   assert((prior.line==19)==(p>4&&y<=4))
+   assert(run(&m,args)==prior)

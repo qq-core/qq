@@ -1,0 +1,191 @@
+import ir.*
+import types: U64,I64,BOOL
+import signatures
+import mir2_opt_test: check,run
+
+// Each join passes its branch predicate on both arms. The other
+// columns swap or repeat, so a composed transfer must read in parallel.
+_chain(mode uint) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,U64,BOOL,BOOL])
+ yes=m.edge(1,[0,2,1,3])
+ no=m.edge(1,[1,2,0,3])
+ m.finish(entry,Term{kind=BRANCH value=2 =yes =no})
+ for i in 0..6:
+  k=m.code.len
+  id=m.start([U64,BOOL,U64,BOOL])
+  flag=k+1
+  if i==2:
+   if mode==1: flag=k+3
+   if mode==2: _=m.add(Inst{op=DIV ty=U64 x=k y=k+2 loc=SourceLoc{line=5 col=1}})
+   if mode==3: _=m.call(1,U64,[k,k+2],SourceLoc{line=6 col=1})
+  if i==5:
+   zero=m.add(Inst{op=LIT ty=BOOL})
+   inv=m.add(Inst{op=EQ ty=BOOL x=flag y=zero})
+   a=m.edge(id+1,[k+2,k])
+   b=m.edge(id+2,[k,k+2])
+   m.finish(id,Term{kind=BRANCH value=inv yes=a no=b})
+  else:
+   a=m.edge(id+1,[k+2,k+1,k,k+3])
+   b=m.edge(id+1,[k,k+1,k,k+3])
+   m.finish(id,Term{kind=BRANCH value=flag yes=a no=b})
+ for op in [ADD,SUB]:
+  j=m.code.len
+  last=m.start([U64,U64])
+  value=m.add(Inst{=op ty=U64 x=j y=j+1})
+  m.finish(last,Term{kind=RET =value})
+ m
+
+test "short circuit joins compose up to a different predicate, call or checked division":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64,BOOL,BOOL],U64)
+ table.define(1,[U64,U64],U64)
+ for mode in 0..4:
+  use m=_chain(mode)
+  use original=_chain(mode)
+  check(&m,&table)
+  branches=0
+  for b in m.blocks:
+   if b.term.kind==BRANCH: branches++
+  if mode==0: assert(branches==1)
+  for a in [0 as uint,1,13,~0]:
+   for b in [0 as uint,2,17,~0]:
+    for x in [0,1]:
+     for y in [0,1]:
+      args=[a,b,x,y]
+      before=run(&original,args)
+      assert(run(&m,args)==before)
+
+_cycle() Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,U64,BOOL])
+ zero=m.add(Inst{op=LIT ty=BOOL})
+ yes=m.edge(1,[0,1,2,zero])
+ no=m.edge(1,[0,1,2,zero])
+ m.finish(entry,Term{kind=BRANCH value=2 =yes =no})
+ f=m.code.len
+ through=m.start([U64,U64,BOOL,BOOL])
+ to=m.edge(2,[f,f+1,f+2,f+3])
+ m.finish(through,Term{kind=BRANCH value=f+2 yes=to no=to})
+ a=m.code.len
+ outer=m.start([U64,U64,BOOL,BOOL])
+ head=m.edge(3,[a+1,a,a+2,a+3])
+ done=m.edge(4,[a,a+1])
+ m.finish(outer,Term{kind=BRANCH value=a+2 yes=head no=done})
+ b=m.code.len
+ inner=m.start([U64,U64,BOOL,BOOL])
+ back=m.edge(2,[b,b+1,b+3,b+2])
+ bad=m.edge(5,[])
+ m.finish(inner,Term{kind=BRANCH value=b+2 yes=back no=bad})
+ k=m.code.len
+ out=m.start([U64,U64])
+ value=m.add(Inst{op=SUB ty=U64 x=k y=k+1})
+ m.finish(out,Term{kind=RET =value})
+ stop=m.start([])
+ m.finish(stop,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=9 col=1}})
+ m
+
+test "a repeated destination can exchange columns before its next test":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,BOOL],U64)
+ use m=_cycle()
+ use original=_cycle()
+ check(&m,&table)
+ for v in [0 as uint,1]:
+  args=[5,11,v]
+  r=run(&original,args)
+  assert(r.value==if v==0: ~5 else: 6)
+  assert(r==run(&m,args))
+
+// The middle branch tests a flag passed on both edges of the first.
+// The remaining two guards share an exit and the body advances by one.
+_guarded(ty byte=U64,up bool=true,mode uint=0) Mir uses alloc:
+ stop=if mode==0: 5 as uint else: 6 as uint
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty])
+ init=m.edge(1,[0,1,2])
+ m.finish(entry,Term{kind=JUMP yes=init})
+ h=m.code.len
+ head=m.start([ty,ty,ty])
+ cmp=if mode==2: NE elif up: LT else: GT
+ before=m.add(Inst{op=cmp ty=BOOL x=h y=h+1})
+ step=m.edge(2,[h,h+1,h+2,before])
+ m.finish(head,Term{kind=BRANCH value=before yes=step no=step})
+ f=m.code.len
+ join=m.start([ty,ty,ty,BOOL])
+ ok=m.edge(3,[f,f+1,f+2])
+ end=m.edge(stop,[if mode>=5: f+2 else: f])
+ m.finish(join,Term{kind=BRANCH value=f+3 yes=ok no=end})
+ a=m.code.len
+ guard=m.start([ty,ty,ty])
+ other=a+2
+ test_op=NE
+ if mode>=5:
+  other=m.add(Inst{op=LIT =ty x=1})
+  test_op=if up: GE else: LE
+ more=m.add(Inst{op=test_op ty=BOOL x=a y=other})
+ go=m.edge(4,[a,a+1,a+2])
+ done=m.edge(stop,[if mode>=5: a+2 else: a])
+ m.finish(guard,Term{kind=BRANCH value=more yes=go no=done})
+ if mode!=0:
+  k=m.code.len
+  test_block=m.start([ty,ty,ty])
+  lit=m.add(Inst{op=LIT =ty x=3})
+  if mode==4: _=m.add(Inst{op=DIV =ty x=lit y=k loc=SourceLoc{line=42 col=1}})
+  bound=if up: GE else: LE
+  valid=m.add(Inst{op=bound ty=BOOL x=k y=lit})
+  step2=m.edge(5,[k,k+1,k+2])
+  failed=m.edge(stop,[if mode==3||mode>=5: k+2 else: k])
+  m.finish(test_block,Term{kind=BRANCH value=valid yes=step2 no=failed})
+ b=m.code.len
+ body=m.start([ty,ty,ty])
+ one=m.add(Inst{op=LIT =ty x=1})
+ next=m.add(Inst{op=if up: ADD else: SUB, =ty x=b y=one})
+ result=b+2
+ if mode>=5:
+  update=if mode==5: BIT_XOR else: ADD
+  result=m.add(Inst{op=update =ty x=b+2 y=b+1})
+ back=m.edge(1,[next,b+1,result])
+ m.finish(body,Term{kind=JUMP yes=back})
+ k=m.code.len
+ last=m.start([ty])
+ m.finish(last,Term{kind=RET value=k})
+ m
+
+test "a guarded loop tests before entry and falls through from its body":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64],U64)
+ use m=_guarded()
+ use original=_guarded()
+ check(&m,&table)
+ assert(m.blocks.len==5)
+ assert(m.blocks[0].term.yes.target==2)
+ assert(m.blocks[1].term.yes.target==2)
+ assert(m.blocks[3].term.yes.target==1)
+ for start in [0 as uint,1,4,11,~2]:
+  for limit in [0 as uint,1,11,95]:
+   for stop in [0 as uint,2,47,99]:
+    args=[start,limit,stop]
+    assert(run(&m,args)==run(&original,args))
+
+// Vary the guard and exit independently. The final two modes carry a
+// seeded xor or sum past guards that hold for the rest of the loop.
+test "only stable guards with equivalent exits can leave the loop":
+ for ty in [U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty],ty)
+  for up in [true,false]:
+   for mode in 1..7:
+    use m=_guarded(ty,up,mode)
+    use original=_guarded(ty,up,mode)
+    check(&m,&table)
+    assert((m.blocks[0].term.kind==BRANCH)==(mode in 1,5,6))
+    if mode>=5:
+     for v in m.code: assert(v.op!=MUL)
+     assert(m.blocks[3].term.yes.target==3)
+    for x in [0 as uint,1,3,5,~2,(1 as uint)<<63]:
+     for d in [0 as uint,1,6]:
+      y=if up: x+d else: x-d
+      for z in [0 as uint,4,x,x+1,x-1,y]:
+       args=[x,y,z]
+       assert(run(&original,args)==run(&m,args))

@@ -20,14 +20,11 @@ _test(m const *Mir,b Block) ?(uint,bool):
  if arg>=k||(cmp.x!=k&&cmp.y!=k): return none
  (arg-b.first,(cmp.op==EQ)==(c.x!=0))
 
-_skip(m const *Mir,source,arm uint) ?Edge:
- t=m.blocks[source].term
- e=m.successor(t,arm)
- if e.target<=source: return none
+_arm(m const *Mir,t Term,arm uint,e Edge) ?uint:
  b=m.blocks[e.target]
  if t.kind==BRANCH&&b.term.kind==JUMP&&b.end==b.first+b.params:
   next=b.term.yes
-  if next.target>e.target&&next.count<=e.count: return next
+  if next.target>e.target&&next.count<=e.count: return 0
   return none
  col,sense=_test(m,b) else: return none
  id=m.args[e.first+col]
@@ -40,18 +37,65 @@ _skip(m const *Mir,source,arm uint) ?Edge:
  if next.target==e.target||next.count>e.count: return none
  for arg in m.args[next.first..next.first+next.count]:
   if arg>=b.first+b.params: return none
- next
+ if value==sense: 0 else: 1
 
-// Read the original parallel assignments. An argument can appear more
-// than once, and input spans may also be shared with calls.
-_forward(w *Writer,m const *Mir,out *Mir,blocks const []uint,e,next Edge) Edge uses alloc:
+// Process forward destinations first. Each changed edge has its own
+// arguments in the source block's numbering, even when inputs repeat.
+// Original spans may be shared with calls and are never changed.
+struct Plan:
+ terms Vec<Term>
+ args Vec<uint>
+
+Plan.compose(m const *Mir,e Edge,arm uint) Edge uses alloc:
+ b=m.blocks[e.target]
+ direct=m.successor(b.term,arm)
+ next=m.successor(terms[e.target],arm)
+ // Take a single step at a loop boundary. A changed edge must
+ // always have a different destination from its original edge.
+ if next.target<=e.target: next=direct
+ first=args.len
+ for j in next.first..next.first+next.count:
+  id=if next.target==direct.target: m.args[j] else: args[j]
+  args.push(m.args[e.first+(id-b.first)])
+ Edge{target=next.target =first count=next.count}
+
+Plan.forward(w *Writer,m const *Mir,out *Mir,blocks const []uint,e,next Edge) Edge uses alloc:
  target=blocks[next.target]
  if next.target==e.target: return w.transfer(m,out,e,target)
- first=m.blocks[e.target].first
  w.args.clear()
- for id in m.args[next.first..next.first+next.count]:
-  w.args.push(w.ids[m.args[e.first+(id-first)]])
+ for id in args[next.first..next.first+next.count]: w.args.push(w.ids[id])
  out.edge(target,w.args[..])
+
+// Place the latch before a run of tests with a common exit. Enter at
+// the first test. A successful final test then branches back to the
+// body and the body falls through, saving one jump on each trip.
+_rotate(terms const []Term,order []uint):
+ if order.len<5: return
+ for k in 2..order.len-1:
+  id=order[k]
+  back=terms[id]
+  if back.kind!=JUMP||back.yes.target>=id: continue
+  head=back.yes.target
+  exit=order[k+1]
+  first=k
+  count=0
+  while first>1:
+   prior=order[first-1]
+   t=terms[prior]
+   if !(t.kind in JUMP,BRANCH)||t.yes.target!=order[first]: break
+   if t.kind==BRANCH:
+    if t.no.target!=exit: break
+    count++
+   first--
+   if prior==head: break
+  if count<2||order[first]!=head: continue
+  entry=terms[order[first-1]]
+  if entry.kind!=JUMP||entry.yes.target!=head: continue
+  pos=k
+  while pos>first:
+   order[pos]=order[pos-1]
+   pos--
+  order[first]=id
 
 // An eliminated branch can otherwise leave both arms jumping over
 // one another. Place a sole forward destination next to its new source
@@ -66,24 +110,47 @@ _order(m const *Mir,terms const []Term,blocks []uint) Vec<uint> uses alloc:
    blocks[id]=0
    order.push(id)
    t=terms[id]
-   if m.calls.len!=0||t.kind!=JUMP||t.yes.target==m.blocks[id].term.yes.target: break
+   if m.calls.len!=0: break
+   if t.kind==BRANCH:
+    // Continue through a series of guards before laying out the returns.
+    // Keep the final pair together so pruning can merge either arm.
+    a=t.yes.target
+    b=t.no.target
+    if a<=id||b<=id||blocks[a]!=1||blocks[b]!=1||terms[a].kind!=RET: break
+    if terms[b].kind==BRANCH:
+     id=b
+     continue
+    if terms[b].kind==RET:
+     order.push(a)
+     order.push(b)
+     blocks[a]=0
+     blocks[b]=0
+    break
+   if t.kind!=JUMP||t.yes.target==m.blocks[id].term.yes.target: break
    if t.yes.target<=id||blocks[t.yes.target]!=1: break
    id=t.yes.target
+ if m.calls.len==0: _rotate(terms,order[..])
  for index,id in order: blocks[id]=index
  order
 
 pkg thread(m const *Mir,out *Mir) bool uses alloc:
- use terms=Vec<Term>{}
- for i,b in m.blocks:
-  for arm in 0..successor_count(b.term):
-   e=_skip(m,i,arm) else: continue
-   if terms.len==0:
-    for original in m.blocks: terms.push(original.term)
-   if arm==0: terms[i].yes=e
-   else: terms[i].no=e
- if terms.len==0: return false
- use blocks=incoming(m,terms[..])
- use order=_order(m,terms[..],blocks[..])
+ use p=Plan{}
+ pos=m.blocks.len
+ while pos!=0:
+  pos--
+  t=m.blocks[pos].term
+  for arm in 0..successor_count(t):
+   e=m.successor(t,arm)
+   if e.target<=pos: continue
+   side=_arm(m,t,arm,e) else: continue
+   if p.terms.len==0:
+    for original in m.blocks: p.terms.push(original.term)
+   next=p.compose(m,e,side)
+   if arm==0: p.terms[pos].yes=next
+   else: p.terms[pos].no=next
+ if p.terms.len==0: return false
+ use blocks=incoming(m,p.terms[..])
+ use order=_order(m,p.terms[..],blocks[..])
  use w=writer(m,out)
  for i in order:
   b=m.blocks[i]
@@ -92,9 +159,9 @@ pkg thread(m const *Mir,out *Mir) bool uses alloc:
   for id in b.first..b.end:
    value=w.emit(m,out,m.code[id])
    w.ids[id]=value
-  t=terms[i]
+  t=p.terms[i]
   if t.kind in RET,BRANCH: t.value=w.ids[t.value]
-  if t.kind in JUMP,BRANCH: t.yes=_forward(&w,m,out,blocks[..],b.term.yes,t.yes)
-  if t.kind==BRANCH: t.no=_forward(&w,m,out,blocks[..],b.term.no,t.no)
+  if t.kind in JUMP,BRANCH: t.yes=p.forward(&w,m,out,blocks[..],b.term.yes,t.yes)
+  if t.kind==BRANCH: t.no=p.forward(&w,m,out,blocks[..],b.term.no,t.no)
   out.finish(block,t)
  true

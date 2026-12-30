@@ -48,50 +48,148 @@ _range(m const *Mir,name const []uint,id uint) Range:
   return Range{lo=sign hi=sign+high}
  return Range{hi=high}
 
-_static(m const *Mir,name const []uint,v Inst) ?bool:
- if v.op==LIT: return v.x!=0
- want=_mask(v.op)
- if want==0: return none
- x=name[v.x]
- y=name[v.y]
- if x==y: return _known(2,want)
- ty=m.code[x].ty
- if !integer(ty)&&ty!=BOOL: return none
- a=_range(m,name,x)
- b=_range(m,name,y)
+struct Link: via,mask uint,left bool
+struct Test:
+ x,y,want uint
+ a,b Range
+ links Link[4]
+ count uint
+
+Test.known() ?bool:
  have=0
  if a.lo<b.hi: have|=1
  if a.lo<=b.hi&&b.lo<=a.hi: have|=2
  if a.hi>b.lo: have|=4
  _known(have,want)
 
-_from_guard(m const *Mir,name const []uint,prior,value uint,yes bool) ?bool:
- if prior==value: return yes
- old=m.code[prior]
- v=m.code[value]
+_reverse(mask uint) uint:
+ ((mask&1)<<2)|(mask&2)|(mask>>2)
+
+// Relate both operands to a common third value. Equality transfers
+// any relation. Otherwise both comparisons must point the same way.
+_through(a,b uint) uint:
+ if a==2: return b
+ if b==2: return a
+ if ((a|b)&4)==0: return 1|(a&b&2)
+ if ((a|b)&1)==0: return 4|(a&b&2)
+ 7
+
+Test.link(from,via,have uint) ?bool:
+ left=from==x
+ for p in links[..count]:
+  if p.via!=via||p.left==left: continue
+  rel=_through(have,_reverse(p.mask))
+  if !left: rel=_reverse(rel)
+  if answer=_known(rel,want): return answer
+ if count<links.len:
+  links[count]=Link{=via mask=have =left}
+  count++
+ none
+
+// Intersect in biased order. Excluding an interior point cannot shrink
+// an interval. Only trim excluded endpoints when a successor exists.
+Range.refine(have,k uint):
+ if (have&1)==0: lo max=k
+ if (have&4)==0: hi min=k
+ if (have&2)==0&&lo<hi:
+  if lo==k: lo++
+  elif hi==k: hi--
+
+// On the strict edge lo < hi, neither lo + 1 nor hi - 1 can wrap.
+// A unit step can reach the opposite endpoint, so equality stays live.
+_step(m const *Mir,name const []uint,lo,hi,x,y uint) uint:
+ if x!=lo&&x!=hi: return 0
+ v=m.code[y]
+ if !(v.op in ADD,SUB): return 0
+ base=name[v.x]
+ unit=name[v.y]
+ if v.op==ADD&&base!=lo:
+  unit=base
+  base=name[v.y]
+ k=m.code[unit]
+ if k.op!=LIT||k.x!=1: return 0
+ if v.op==ADD&&base==lo: return if x==lo: 1 else: 6
+ if v.op==SUB&&base==hi: return if x==lo: 3 else: 4
+ 0
+
+Test.guard(m const *Mir,name const []uint,old Inst,yes bool) ?bool:
  have=_mask(old.op)
- want=_mask(v.op)
  if have==0||want==0: return none
  if !yes: have^=7
- if name[v.x]==name[old.x]&&name[v.y]==name[old.y]: return _known(have,want)
- if name[v.x]==name[old.y]&&name[v.y]==name[old.x]:
-  return _known(((have&1)<<2)|(have&2)|(have>>2),want)
+ left=name[old.x]
+ right=name[old.y]
+ if x==left&&y==right: return _known(have,want)
+ if x==right&&y==left: return _known(_reverse(have),want)
+ if left==x||left==y:
+  if result=link(left,right,have): return result
+ elif right==x||right==y:
+  if result=link(right,left,_reverse(have)): return result
+ if have==1||have==4:
+  lo=if have==1: left else: right
+  hi=if have==1: right else: left
+  rel=_step(m,name,lo,hi,x,y)
+  if rel!=0: return _known(rel,want)
+  rel=_step(m,name,lo,hi,y,x)
+  if rel!=0: return _known(rel,_reverse(want))
+ if m.code[left].op==LIT:
+  swap=right
+  right=left
+  left=swap
+  have=_reverse(have)
+ if (left!=x&&left!=y)||m.code[right].op!=LIT: return none
+ k=_range(m,name,right).lo
+ if left==x: a.refine(have,k)
+ else: b.refine(have,k)
+ known()
+
+// A return to a loop header cannot enter it for the first time.
+// Exclude backedges only if the header dominates their sources.
+// Parallel arms from the parent still count as different entries.
+_arm(g const *Flow,dom const []uint,parent,child uint) ?bool:
+ incoming=g.predecessors(child)
+ if incoming.len>8: return none
+ found=false
+ yes=false
+ for link in incoming:
+  node=link.source
+  if node==parent:
+   if found: return none
+   yes=link.arm==0
+   found=true
+   continue
+  for _ in 0..8:
+   if g.rank[node]<=g.rank[child]: break
+   node=dom[node]
+  if node!=child: return none
+ if found: return yes
  none
 
 // A dominating branch alone says nothing about its outcome. The block
 // entered along the selected arm must also dominate the later test.
 _decide(m const *Mir,g const *Flow,name,dom const []uint,block uint) ?bool:
  value=name[m.blocks[block].term.value]
- if known=_static(m,name,m.code[value]): return known
+ v=m.code[value]
+ if v.op==LIT: return v.x!=0
+ cmp=Test{want=_mask(v.op)}
+ if cmp.want!=0:
+  cmp.x=name[v.x]
+  cmp.y=name[v.y]
+  if cmp.x==cmp.y: return _known(2,cmp.want)
+  ty=m.code[cmp.x].ty
+  if !integer(ty)&&ty!=BOOL: return none
+  cmp.a=_range(m,name,cmp.x)
+  cmp.b=_range(m,name,cmp.y)
+  if result=cmp.known(): return result
  child=block
  for _ in 0..64:
   if child==0: break
   parent=dom[child]
   t=m.blocks[parent].term
-  if t.kind==BRANCH&&g.incoming[child].count==1:
-   link=g.links[g.incoming[child].first]
-   if link.source==parent:
-    if known=_from_guard(m,name,name[t.value],value,link.arm==0): return known
+  if t.kind==BRANCH:
+   if yes=_arm(g,dom,parent,child):
+    prior=name[t.value]
+    if prior==value: return yes
+    if result=cmp.guard(m,name,m.code[prior],yes): return result
   child=parent
  none
 

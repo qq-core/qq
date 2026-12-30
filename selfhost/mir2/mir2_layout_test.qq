@@ -1,0 +1,44 @@
+import ir.*
+import types.*
+import signatures
+import mir2_opt_test: check,run
+
+// The range cursor, divisor and value take different parallel copies
+// through the two empty continuations. Only the middle exit can trap.
+_guards() Mir uses alloc:
+ m=Mir{result=U64}
+ args=[U64,U64,U64]
+ for i in 0..3:
+  id=m.start(args)
+  a=m.blocks[id].first
+  cmp=m.add(Inst{op=if i==0: GE elif i==1: GT else: EQ ty=BOOL x=a y=a+1})
+  yes=m.edge(id+1,[a+2,a])
+  no=m.edge(id+2,[a+1,a+2,a])
+  m.finish(id,Term{kind=BRANCH value=cmp =yes =no})
+  out=m.start([U64,U64])
+  j=m.blocks[out].first
+  result=m.add(Inst{op=if i==1: DIV else: SUB ty=U64 x=j+1 y=j loc=SourceLoc{line=9+i col=1}})
+  m.finish(out,Term{kind=RET value=result})
+  if i==2: break
+  bridge=m.start(args)
+  k=m.blocks[bridge].first
+  go=m.edge(bridge+1,[k,k+1,k+2])
+  m.finish(bridge,Term{kind=JUMP yes=go})
+ last=m.start(args)
+ m.finish(last,Term{kind=RET value=m.blocks[last].first})
+ m
+
+test "a threaded guard keeps the tests adjacent without speculating a division":
+ use t=signatures.new(1)
+ t.define(0,[U64,U64,U64],U64)
+ use m=_guards()
+ use original=_guards()
+ check(&m,&t)
+ assert(m.blocks[0].term.no.target==1&&m.blocks[1].term.kind==BRANCH)
+ for x in [0 as uint,1,2,~0]:
+  for y in [0 as uint,1,2,~0]:
+   for z in [0 as uint,1,2,~0]:
+    args=[x,y,z]
+    before=run(&original,args)
+    assert((before.line==10)==(x==0&&x<y&&y>z))
+    assert(run(&m,args)==before)

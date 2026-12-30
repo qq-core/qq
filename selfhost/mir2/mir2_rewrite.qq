@@ -1,6 +1,7 @@
 /// Rebuild closed scalar SSA. Call arguments and parallel transfers can
 /// share spans in the input, so write new spans instead of patching them.
 import ir.*
+import types: I64,U64
 import mir2_flow: Flow
 import mir2_gvn: Numbers
 import std/vec
@@ -17,7 +18,9 @@ pkg Writer.emit(m const *Mir,out *Mir,v Inst) uint uses alloc:
   c=m.calls[v.x]
   args.clear()
   for i in c.args.first..c.args.first+c.args.count: args.push(ids[m.args[i]])
-  return out.call(c.callee,v.ty,args[..],v.loc)
+  // Borrow ordinals index the call arguments directly.
+  order=m.args[c.borrows.first..c.borrows.first+c.borrows.count]
+  return out.call(c.callee,v.ty,args[..],v.loc,borrow_order=order)
  inst=v
  if !(v.op in LIT,PARAM):
   inst.x=ids[v.x]
@@ -34,15 +37,45 @@ pkg Writer.transfer(m const *Mir,out *Mir,e Edge,target uint,keep const []bool=[
  args.extend_slice(extra)
  out.edge(target,args[..])
 
+// Give the instruction selector a right-hand literal for either operand
+// order. Powers above two can use a shift, including the sign bit.
+// Keep the original literal intact for other reads in the same block.
+struct Product: base,factor uint,shift bool
+
+_product(m const *Mir,v Inst) ?Product:
+ if v.op!=MUL||!(v.ty in I64,U64): return none
+ base=v.x
+ factor=v.y
+ if m.code[v.x].op==LIT:
+  if m.code[v.y].op==LIT: return none
+  base=v.y
+  factor=v.x
+ elif m.code[v.y].op!=LIT: return none
+ k=m.code[factor].x
+ shift=k>2&&popcnt(k)==1
+ if !shift&&factor==v.y: return none
+ Product{=base =factor =shift}
+
+Product.emit(m const *Mir,w const *Writer,out *Mir,v Inst) uint uses alloc:
+ v.x=w.ids[base]
+ if shift:
+  lit=m.code[factor]
+  lit.x=ctz(lit.x)
+  v.op=SHL
+  v.y=out.add(lit)
+ else: v.y=w.ids[factor]
+ out.add(v)
+
 // Mark backwards from observable roots, including through block arguments.
 // A loop carrying a value only to itself must not keep the cycle alive.
 struct Mark:
- live Vec<bool>
+ live,zeros Vec<bool>
  pending,returns Vec<uint>
+ products bool
 
 Mark.need(n const *Numbers,id uint) uses alloc:
  k=n.local[id]
- if live[k]: return
+ if live[k]||zeros.len!=0&&zeros[k]: return
  live[k]=true
  pending.push(k)
 
@@ -65,7 +98,15 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
   v=m.code[id]
   match v.op:
    PARAM:
+    // Recreate a known zero at a return instead of carrying it
+    // through the guards. Keep shared loop inputs in one home.
     block=owners[id]
+    known=m.code[n.name[id]]
+    if terms[block].kind==RET&&known.op==LIT&&known.x==0:
+     if zeros.len==0: zeros.grow_zeros(m.code.len)
+     zeros[id]=true
+     live[id]=false
+     continue
     offset=id-m.blocks[block].first
     for link in g.predecessors(block):
      if blocks[link.source]==~0: continue
@@ -77,6 +118,11 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
     for arg in m.args[s.first..s.first+s.count]: need(n,arg)
    INT_CAST: need(n,v.x)
    _:
+    if p=_product(m,v):
+     products=true
+     need(n,p.base)
+     if !p.shift: need(n,p.factor)
+     continue
     need(n,v.x)
     need(n,v.y)
 
@@ -122,7 +168,7 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
  alias=n.local[..]
  use roots=Mark{live=vec.zeros<bool>(m.code.len)}
  roots.visit(m,g,n,terms,blocks[..])
- changed=false
+ changed=roots.products
  for i,b in m.blocks:
   if terms[i].kind!=b.term.kind||blocks[i]!=i: changed=true
  if !changed:
@@ -144,17 +190,29 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
    continue
   join=block<out.blocks.len
   if !join: _=out.start([])
+  end=b.first+b.params
+  for id in b.first..end:
+   if !roots.live[id]: continue
+   if join:
+    arg=terms[prior].yes.first+(id-b.first)
+    w.ids[id]=w.ids[m.args[arg]]
+   else:
+    out.blocks[block].params++
+    w.ids[id]=out.add(m.code[id])
+  // A duplicate column can refer to a rematerialized zero. Emit all
+  // parameters first, then resolve local aliases in definition order.
   for id in b.first..b.end:
-   if roots.live[id]:
-    if id<b.first+b.params:
-     if join:
-      arg=terms[prior].yes.first+(id-b.first)
-      w.ids[id]=w.ids[m.args[arg]]
+   if alias[id]!=id: w.ids[id]=w.ids[alias[id]]
+   elif id<end:
+    if roots.zeros.len!=0&&roots.zeros[id]: w.ids[id]=out.add(m.code[n.name[id]])
+   elif roots.live[id]:
+    v=m.code[id]
+    if roots.products:
+     if p=_product(m,v):
+      w.ids[id]=p.emit(m,&w,out,v)
       continue
-     out.blocks[block].params++
-    value=w.emit(m,out,m.code[id])
+    value=w.emit(m,out,v)
     w.ids[id]=value
-   elif alias[id]!=id: w.ids[id]=w.ids[alias[id]]
   prior=i
   t=terms[i]
   if t.kind==JUMP&&blocks[t.yes.target]==block&&t.yes.target>i: continue

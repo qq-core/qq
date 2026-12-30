@@ -81,3 +81,51 @@ test "signed masks must clear the sign bit to imply a nonnegative range":
    assert((m.blocks.len==1)==(mask==15))
    for bits in [0,15,16,17,1<<63,~0]:
     assert(run(&m,[bits])==run(&original,[bits]))
+
+struct Window: first,second byte,lo,hi uint,reverse,negate,uncertain bool
+
+_window(ty byte,bias uint,w Window) Mir uses alloc:
+ m=Mir{result=ty}
+ for j in 0..2:
+  start=m.code.len
+  b=m.start([ty])
+  limit=m.add(Inst{op=LIT =ty x=bias^(if j==0: w.lo else: w.hi)})
+  swap=j==0&&w.reverse
+  test_id=m.add(Inst{op=if j==0: w.first else: w.second ty=BOOL
+   x=if swap: limit else: start y=if swap: start else: limit})
+  if j!=0: _=m.call(1,ty,[start],SourceLoc{line=4 col=1})
+  next=m.edge(j+1,[start])
+  bad=m.edge(3+j,[])
+  flip=j==0&&w.negate
+  m.finish(b,Term{kind=BRANCH value=test_id yes=if flip: bad else: next no=if flip: next else: bad})
+ done=m.start([ty])
+ m.finish(done,Term{kind=RET value=m.blocks[done].first})
+ for line in [2,5]:
+  bad=m.start([])
+  m.finish(bad,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{=line col=1}})
+ m
+
+test "ordered guards refine signed and unsigned limits on the taken edge only":
+ for ty in [U8,I8,U64,I64]:
+  use table=signatures.new(2)
+  table.define(0,[ty],ty)
+  table.define(1,[ty],ty)
+  mask=(~(0 as uint))>>(64-width(ty))
+  bottom=if signed(ty): (1 as uint)<<(width(ty)-1) else: 0
+  for w in [
+   Window{first=LT lo=5 second=LE hi=4},
+   Window{first=GE lo=5 reverse=true negate=true second=GE hi=4},
+   Window{first=LE lo=5 reverse=true second=LT hi=4},
+   Window{first=NE lo=0 second=GE hi=1},
+   Window{first=NE lo=mask second=LE hi=mask-1},
+   Window{first=EQ lo=7 second=NE hi=6},
+   Window{first=LE lo=5 second=LT hi=5 uncertain=true},
+   Window{first=LT lo=5 second=LE hi=3 uncertain=true},
+   Window{first=NE lo=5 second=NE hi=3 uncertain=true}]:
+   use m=_window(ty,bottom,w)
+   use original=_window(ty,bottom,w)
+   check(&m,&table)
+   assert((m.blocks[1].term.kind==BRANCH)==w.uncertain)
+   for raw in [0,1,2,3,4,5,6,7,8,mask>>1,mask-1,mask]:
+    x=raw^bottom
+    assert(run(&m,[x])==run(&original,[x]))

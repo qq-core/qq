@@ -8,7 +8,8 @@ import mir2_view_loop
 import mir2_rewrite: Writer,writer,remap
 import std/vec
 
-// No borrowed calls, owner lifetimes or external ordering witnesses.
+// Borrowed operands keep their ABI ordinals. Exclude owner lifetimes
+// and calls requiring an external ordering witness.
 // A constructed optional can only feed a branch in this subset.
 _candidate(m const *Mir,layouts ?const *Storage,found bool) bool:
  if m.fallible||!integer_or_bool(scalar_type(m.result)): return false
@@ -17,7 +18,10 @@ _candidate(m const *Mir,layouts ?const *Storage,found bool) bool:
   if b.term.kind==OPT_BRANCH: found=true
   previous=false
   reading=false
+  written=false
   for v in m.code[b.first+b.params..b.end]:
+   if v.op==STORE: written=true
+   if written&&v.op==LOAD: found=true
    if v.op in PLACE_INDEX,VIEW_RANGE:
     if previous: found=true
     previous=true
@@ -38,12 +42,14 @@ _candidate(m const *Mir,layouts ?const *Storage,found bool) bool:
     table=layouts else: return false
     shape=table.lookup(v.x) else: return false
     if shape.element!=VOID&&!integer_or_bool(scalar_type(shape.element)): return false
+   CALL:
+    c=m.calls[v.x]
+    if !integer_or_bool(v.ty)||c.borrow_fact!=none: return false
+    for arg in m.args[c.args.first..c.args.first+c.args.count]:
+     a=m.code[arg]
+     if !integer_or_bool(a.ty)&&!(a.op in PLACE_ROOT,PLACE_ARG,PLACE_FIELD,PLACE_INDEX,VIEW_ARG,VIEW_RANGE): return false
    _:
     if !word(m,v): return false
-    if v.op==CALL:
-     s=m.calls[v.x].args
-     for arg in m.args[s.first..s.first+s.count]:
-      if !integer_or_bool(m.code[arg].ty): return false
  true
 
 // Compare complete descriptors including origin, mutability and the SSA
@@ -76,7 +82,7 @@ _view(m const *Mir,w const *Writer,out *Mir,start uint,v Inst) uint uses alloc:
 
 // A descriptor's extent is immutable. A projected scalar
 // can change through a different address. Stop at every possible write.
-// A scalar local has no subplaces and cannot escape in this subset.
+// A scalar local has no subplaces. A call with a borrow can change it.
 _read(out *Mir,start uint,v Inst) uint uses alloc:
  local=v.op==LOAD&&out.code[v.x].op==PLACE_ROOT
  i=out.code.len
@@ -92,7 +98,8 @@ _read(out *Mir,start uint,v Inst) uint uses alloc:
    if local&&out.code[old.x].op==PLACE_ROOT:
     same=out.places[out.code[old.x].x].root==out.places[out.code[v.x].x].root
    if same: return if old.op==STORE: old.y else: i
-  if !local&&(old.op in CALL,STORE,ZERO,ARG_COPY,COPY,INIT_BYTES): break
+  if old.op==CALL&&(!local||out.calls[old.x].borrows.count!=0): break
+  if !local&&(old.op in STORE,ZERO,ARG_COPY,COPY,INIT_BYTES): break
  out.add(v)
 
 _emit(m const *Mir,w *Writer,out *Mir,start uint,v Inst) uint uses alloc:

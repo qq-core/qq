@@ -44,6 +44,7 @@ struct Graph:
  arcs Vec<Arc>
  members,cuts Vec<uint>
  copies Transfers
+ retry,second bool
 
 Graph.link(id,source,arm uint) uses alloc:
  arcs.push(Arc{=source =arm next=nodes[id].head})
@@ -124,8 +125,13 @@ Graph.score(m const *Mir,p const *Plan,id uint,choices []Choice) ?Cost uses allo
   if choices.len!=0:
    arcs[k].cost=n
    outgoing=nodes[e.source].group==id
-   choices[outgoing as uint].offer(copies.pairs[..],outgoing,repeated,conditional,n)
-  elif repeated&&n>e.cost: return none
+   // On retry keep a separate proposal for entry and exit edges.
+   // A duplicated loop input can already cost the minimum one copy
+   // while several early returns still need the same rename.
+   index=outgoing as uint
+   if repeated&&second: index+=2
+   choices[index].offer(copies.pairs[..],outgoing,repeated,conditional,n)
+  elif (repeated||second)&&n>e.cost: return none
   sum.total+=n
   if repeated:
    sum.repeated+=n
@@ -135,11 +141,11 @@ Graph.score(m const *Mir,p const *Plan,id uint,choices []Choice) ?Cost uses allo
 Graph.improve(m const *Mir,p *Plan,id uint) bool uses alloc:
  collect(m,p,id)
  if cuts.len==0: return false
- choices Choice[2]
+ choices Choice[4]
  best=score(m,p,id,choices[..]) else: return false
  if best.total==0: return false
- selected=2
- for k in [1,0]:
+ selected=choices.len
+ for k in [3,2,1,0]:
   if choices[k].count==0: continue
   rename(m,p,choices[k].names.to[..])
   if next=score(m,p,id,[]):
@@ -148,7 +154,8 @@ Graph.improve(m const *Mir,p *Plan,id uint) bool uses alloc:
     best=next
     if best.total==0: return true
   rename(m,p,choices[k].names.from[..])
- if selected==2: return false
+ if selected==choices.len: return false
+ retry=true
  rename(m,p,choices[selected].names.to[..])
  true
 
@@ -226,7 +233,17 @@ pkg align(m const *Mir,p *Plan,life const []Lifetime) uses alloc:
    if source!=0: g.link(source,source,arm)
    g.link(e.target,source,arm)
  changed=false
- for id in 1..m.blocks.len:
-  if g.nodes[id].group==0&&g.nodes[id].head!=0&&g.improve(m,p,id): changed=true
- if _updates(m,p,life): changed=true
+ // A partial improvement can join neighbours that were separate
+ // during collection. Reconsider the joined group once, with dying
+ // operands already in place so no repeated edge can lose that saving.
+ for pass in 0..2:
+  for id in 1..m.blocks.len:
+   if g.nodes[id].group==0&&g.nodes[id].head!=0&&g.improve(m,p,id): changed=true
+  if _updates(m,p,life): changed=true
+  if pass!=0||!g.retry: break
+  // An acyclic path can visit two different boundaries of the
+  // enlarged group. Never add an entry or exit copy on this retry.
+  g.second=true
+  for id in 1..m.blocks.len:
+   if g.nodes[id].group!=~0: g.nodes[id].group=0
  if changed&&(p.saved_gp!=0||p.saved_fp!=0): _saved(p)

@@ -1,0 +1,178 @@
+import ir.*
+import types.*
+import signatures
+import mir2_opt_test: check,run
+
+// The header permutes a running sum, a limit, a step and a counter.
+// Only the guard sees the step before the next addition.
+_steps(ty byte,up bool,mode uint) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty,ty])
+ start=m.edge(1,[3,1,2,0])
+ m.finish(entry,Term{kind=JUMP yes=start})
+ h=m.code.len
+ header=m.start([ty,ty,ty,ty])
+ cmp=if mode==2: NE elif up: LT else: GT
+ before=m.add(Inst{op=cmp ty=BOOL x=h+3 y=h+1})
+ yes=m.edge(2,[h+3,h+1,h+2,h])
+ no=m.edge(4,[h,h+3])
+ m.finish(header,Term{kind=BRANCH value=before =yes =no})
+ f=m.code.len
+ guard=m.start([ty,ty,ty,ty])
+ x=f
+ y=f+2
+ op=if up: GE else: LE
+ if mode==1: x=f+1
+ if mode==3: op=if up: LT else: GT
+ if mode==4: y=f+3
+ if mode==5: _=m.add(Inst{op=DIV =ty x=f y=f+3 loc=SourceLoc{line=23 col=1}})
+ if mode==6:
+  y=f
+  x=f+2
+  op=if up: LT else: GT
+ ok=m.add(Inst{=op ty=BOOL =x =y})
+ go=m.edge(3,[f,f+1,f+2,f+3])
+ if mode==7:
+  m.args[go.first+2]=f+3
+  m.args[go.first+3]=f+2
+ done=m.edge(4,[f+3,f])
+ m.finish(guard,Term{kind=BRANCH value=ok yes=go no=done})
+ b=m.code.len
+ body=m.start([ty,ty,ty,ty])
+ sum=m.add(Inst{op=ADD =ty x=b+3 y=b+2})
+ one=m.add(Inst{op=LIT =ty x=1})
+ next=m.add(Inst{op=if up: ADD else: SUB, =ty x=b y=one})
+ back=m.edge(1,[sum,b+1,b+2,next])
+ m.finish(body,Term{kind=JUMP yes=back})
+ q=m.code.len
+ last=m.start([ty,ty])
+ result=m.add(Inst{op=BIT_XOR =ty x=q y=q+1})
+ m.finish(last,Term{kind=RET value=result})
+ m
+
+test "a strict unit step preserves a lower bound but a wrapped step can lose it":
+ sign=(1 as uint)<<63
+ for ty in [U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty,ty],ty)
+  for up in [true,false]:
+   for mode in 0..8:
+    use m=_steps(ty,up,mode)
+    use original=_steps(ty,up,mode)
+    check(&m,&table)
+    product=false
+    for v in m.code:
+     if v.op==MUL: product=true
+    assert(product==(mode in 0,1,6))
+    for x in [0 as uint,3,sign-3,sign,~2]:
+     for n in [0 as uint,1,2,11]:
+      limit=if up: x+n else: x-n
+      for step in [0 as uint,1,x,x+1,x-1,~0]:
+       for seed in [0 as uint,1,~1]:
+        args=[x,limit,step,seed]
+        assert(run(&original,args)==run(&m,args))
+
+// Both zero columns denote the same local value after numbering. Their
+// representative is emitted after the one remaining block parameter.
+test "a repeated zero is materialized before reading either alias":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,BOOL],U64)
+ use m=Mir{result=U64}
+ entry=m.start([U64,U64,BOOL])
+ zero=m.add(Inst{op=LIT ty=U64})
+ yes=m.edge(1,[zero,0,zero])
+ no=m.edge(1,[zero,1,zero])
+ m.finish(entry,Term{kind=BRANCH value=2 =yes =no})
+ k=m.code.len
+ join=m.start([U64,U64,U64])
+ value=m.add(Inst{op=SUB ty=U64 x=k+1 y=k+2})
+ m.finish(join,Term{kind=RET =value})
+ check(&m,&table)
+ assert(m.blocks[1].params==1)
+ assert(run(&m,[11,27,1]).value==11)
+ assert(run(&m,[11,27,0]).value==27)
+
+test "a stable guard keeps the full width of the iteration count":
+ for ty in [U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty,ty],ty)
+  lo=if ty==I64: (1 as uint)<<63 else: 0 as uint
+  hi=lo-1
+  for up in [false,true]:
+   use m=_steps(ty,up,1)
+   check(&m,&table)
+   start=if up: lo else: hi
+   end=if up: hi else: lo
+   // There are 2^64 - 1 additions of 11 to the seed.
+   assert(run(&m,[start,end,11,13]).value==(2^end))
+
+// The guards of two consecutive loops follow both latches in storage.
+// The first guard must still reach its own latch before the next loop.
+_latch(m *Mir,head uint) uses alloc:
+ x=m.code.len
+ b=m.start([U64])
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ step=m.add(Inst{op=ADD ty=U64 =x y=one})
+ back=m.edge(head,[step])
+ m.finish(b,Term{kind=JUMP yes=back})
+
+_branch(m *Mir,op byte,n,y,z uint) uses alloc:
+ x=m.code.len
+ b=m.start([U64])
+ a=m.add(Inst{op=LIT ty=U64 x=n})
+ test_id=m.add(Inst{=op ty=BOOL =x y=a})
+ yes=m.edge(y,[x])
+ no=m.edge(z,[x])
+ m.finish(b,Term{kind=BRANCH value=test_id =yes =no})
+
+_interleaved() Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ go=m.edge(2,[0])
+ m.finish(entry,Term{kind=JUMP yes=go})
+ _latch(&m,2)
+ _branch(&m,LT,3,5,4)
+ _latch(&m,4)
+ _branch(&m,LT,8,6,7)
+ _branch(&m,GE,1,1,4)
+ _branch(&m,GE,2,3,7)
+ exit=m.start([U64])
+ m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+ m
+
+test "interleaved guarded loops retain both increments":
+ use table=signatures.new(1)
+ table.define(0,[U64],U64)
+ use m=_interleaved()
+ use original=_interleaved()
+ check(&m,&table)
+ for x in 0..10:
+  before=run(&original,[x])
+  after=run(&m,[x])
+  assert(before==after)
+
+// A literal can be both a factor and a live input. Only the product
+// can see its exponent. Reversing the operands must not lose that fact.
+test "word products keep shared factors intact in either order":
+ for ty in [U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty],ty)
+  high=(1 as uint)<<63
+  for k in [2 as uint,3,4,8,9,16,high,high+1]:
+   for left in [false,true]:
+    use m=Mir{result=ty}
+    entry=m.start([ty])
+    factor=m.add(Inst{op=LIT =ty x=k})
+    x=if left: factor else: 0
+    y=if left: 0 else: factor
+    value=m.add(Inst{op=MUL =ty =x =y})
+    result=m.add(Inst{op=SUB =ty x=value y=factor})
+    m.finish(entry,Term{kind=RET value=result})
+    check(&m,&table)
+    op=m.code[m.code[m.blocks[0].term.value].x]
+    assert(op.x==0&&m.code[op.y].op==LIT)
+    if k in 4,8,16,high:
+     assert(op.op==SHL&&m.code[op.y].x==ctz(k))
+    else: assert(op.op==MUL&&m.code[op.y].x==k)
+    for arg in [0 as uint,1,3,high-1,high,~0]:
+     assert(run(&m,[arg]).value==arg*k-k)

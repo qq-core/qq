@@ -6,7 +6,10 @@ import mir2_flow: Flow
 import mir2_rewrite: Writer,writer
 import std/vec
 
-struct Loop: head,body Block,count,initial,limit uint,up,from_zero bool
+struct Loop:
+ head,body Block
+ latch_id,final_guard,lift,count,initial,limit uint
+ up,from_zero,zero_sum bool
 
 // An edge column belongs to one exact block. PARAM alone is insufficient.
 _parameter(m const *Mir,b Block,id uint) bool:
@@ -101,30 +104,108 @@ _zero(m const *Mir,g const *Flow,block,latch,column uint) bool:
  true
 
 // A second look after pruning only pays for a surviving loop shape.
-// Check the target before indexing the newly written block table.
-_shape(m const *Mir,i uint,t Term) bool:
- if t.kind!=BRANCH||t.yes.target==i||t.no.target==i||t.yes.target>=m.blocks.len: return false
- jump=m.blocks[t.yes.target].term
- jump.kind==JUMP&&jump.yes.target==i
+// Bound the scan on long chains. The retry sees newly written targets
+// before verification, so check each index before following its edge.
+_latch(m const *Mir,i uint,t Term) ?uint:
+ if t.kind!=BRANCH||t.no.target==i: return none
+ next=t.yes.target
+ for _ in 0..5:
+  if next==i||next>=m.blocks.len: return none
+  tail=m.blocks[next].term
+  if tail.kind==JUMP&&tail.yes.target==i: return next
+  if tail.kind!=BRANCH: return none
+  next=tail.yes.target
+ none
 
 pkg candidate(m const *Mir) bool:
  if m.blocks.len<4: return false
  for i,b in m.blocks:
-  if _shape(m,i,b.term): return true
+  if _latch(m,i,b.term)!=none: return true
  false
+
+// Keep the original tests on entry. Every intermediate block must pass
+// the same columns to the body. Then a guard parameter has the same
+// source as the corresponding body parameter, even after a header swap.
+_path(m const *Mir,g const *Flow,t Term,latch uint) bool:
+ node=t.yes.target
+ while node!=latch:
+  b=m.blocks[node]
+  if g.incoming[node].count!=1||!_pure(m,b): return false
+  e=b.term.yes
+  if e.count!=b.params: return false
+  for j in 0..e.count:
+   if m.args[e.first+j]!=b.first+j: return false
+  node=e.target
+ true
+
+// A strict unit step cannot wrap before reaching its bound. Once a
+// lower bound holds on entry it keeps holding as the counter increases.
+// Reverse the argument for a countdown. A != loop can cross the word
+// boundary, so only comparisons of invariant operands survive there.
+Loop.stable(m const *Mir,b Block,strict bool) bool:
+ if !earlier(b,b.term.value,b.end): return false
+ v=m.code[b.term.value]
+ if !(v.op in LT,LE,GT,GE,EQ,NE): return false
+ left=_parameter(m,b,v.x)
+ right=_parameter(m,b,v.y)
+ x=body.first+(v.x-b.first)
+ y=body.first+(v.y-b.first)
+ fixed_x=m.code[v.x].op==LIT||left&&invariant(m,x)
+ fixed_y=m.code[v.y].op==LIT||right&&invariant(m,y)
+ if fixed_x&&fixed_y: return true
+ if !strict: return false
+ if left&&fixed_y&&source(m,x)==initial: return if up: v.op in GT,GE else: v.op in LT,LE
+ if right&&fixed_x&&source(m,y)==initial: return if up: v.op in LT,LE else: v.op in GT,GE
+ false
+
+// Only rotate a contiguous chain. The latch and last guard can
+// enclose unrelated blocks, including another loop and its latch.
+Loop.contiguous(m const *Mir,i uint) bool:
+ if m.calls.len!=0||i<2||latch_id!=i-1||final_guard<=i||final_guard-i>4: return false
+ for k in i..final_guard+1:
+  target=if k==final_guard: latch_id else: k+1
+  if m.blocks[k].term.yes.target!=target: return false
+ true
+
+// A stable suffix may run just once after the initial header test.
+// Reordering those guards with the remaining tests requires identical
+// exits. Only the outside jump and the latch may reach the header.
+Loop.can_lift(m const *Mir,g const *Flow,i uint) bool:
+ if g.incoming[i].count!=2||!contiguous(m,i): return false
+ t=m.blocks[i-2].term
+ if t.kind!=JUMP||t.yes.target!=i: return false
+ leave=head.term.no
+ if head.term.yes.count!=head.params: return false
+ for j in 0..head.params:
+  if m.args[head.term.yes.first+j]!=head.first+j: return false
+ for k in i..final_guard+1:
+  b=m.blocks[k]
+  e=b.term.no
+  if e.target!=leave.target: return false
+  for j in 0..e.count:
+   id=m.args[leave.first+j]
+   if !_parameter(m,head,id)||m.args[e.first+j]!=b.first+(id-head.first): return false
+ true
+
+// Even without a closed form, a stable suffix can leave the back edge.
+_lift(m const *Mir,g const *Flow,i uint,loop Loop,suffix uint) ?Loop:
+ if suffix==0||!loop.can_lift(m,g,i): return none
+ loop.lift=suffix
+ loop
 
 _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
  head=m.blocks[i]
  t=head.term
- if !_shape(m,i,t)||g.incoming[t.yes.target].count!=1: return none
- body=m.blocks[t.yes.target]
+ latch_id=_latch(m,i,t) else: return none
+ if g.incoming[latch_id].count!=1||!_path(m,g,t,latch_id): return none
+ body=m.blocks[latch_id]
  if !earlier(head,t.value,head.end)||!_pure(m,head)||!_pure(m,body): return none
  test_id=m.code[t.value]
  if !(test_id.op in GT,LT,NE): return none
  initial=test_id.x
  bound=test_id.y
  if !_parameter(m,head,initial)||!(m.code[initial].ty in I64,U64): return none
- loop=Loop{=head =body =initial limit=~0}
+ loop=Loop{=head =body =latch_id =initial limit=~0}
  next=loop.latch(m,initial)
  if !earlier(body,next,body.end): return none
  loop.up=m.code[next].op==ADD
@@ -135,7 +216,20 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
   loop.limit=loop.latch(m,bound)
   if loop.source(m,loop.limit)!=bound: return none
  elif m.code[bound].op!=LIT: return none
- if loop.up: loop.from_zero=_zero(m,g,i,t.yes.target,initial-head.first)
+ node=t.yes.target
+ suffix=0
+ changing=false
+ while node!=latch_id:
+  guard=m.blocks[node]
+  loop.final_guard=node
+  node=guard.term.yes.target
+  if loop.stable(m,guard,test_id.op!=NE): suffix++
+  else:
+   if node==latch_id: return none
+   changing=true
+   suffix=0
+ if changing: return _lift(m,g,i,loop,suffix)
+ if loop.up: loop.from_zero=_zero(m,g,i,latch_id,initial-head.first)
  else: loop.from_zero=loop.limit==~0&&m.code[bound].x==0
  first=~0 as uint
  shared=false
@@ -143,7 +237,8 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
  for id in m.args[t.no.first..t.no.first+t.no.count]:
   if !_parameter(m,head,id): return none
   if id==initial||loop.source(m,loop.latch(m,id))==id: continue
-  step=loop.update(m,id) else: return none
+  step=loop.update(m,id) else: return _lift(m,g,i,loop,suffix)
+  if t.no.count==1&&step.op==ADD: loop.zero_sum=_zero(m,g,i,latch_id,id-head.first)
   if first==~0: first=id
   elif id!=first: shared=true
   if step.series: series=true
@@ -152,6 +247,12 @@ _match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
  // After pruning, keep a compact loop for a sum of counter values.
  // The two products of a scaled series can cost more than a short loop.
  if series&&(retry||!loop.from_zero&&!shared): return none
+ // For a guarded sum over a general interval, subtracting and then
+ // multiplying by a variable delays short dependent sums. Keep one
+ // addition per trip and test the stable guards only on entry.
+ if !series&&first!=~0&&!shared&&!loop.from_zero&&suffix!=0&&loop.can_lift(m,g,i):
+  step=loop.update(m,first) else: return none
+  if m.code[step.scale].op!=LIT: loop.lift=suffix
  loop
 
 // Sum n through 1 as ceil(n/2) times (n | 1), halving before
@@ -211,6 +312,9 @@ Loop.exit(m const *Mir,out *Mir,w *Writer) Term uses alloc:
     if d.op!=LIT||d.x!=1:
      scale=if d.op==LIT: out.add(d) else: w.ids[step.scale]
      delta=out.add(Inst{op=MUL =ty x=delta y=scale loc=step.loc})
+   if zero_sum:
+    w.args.push(delta)
+    continue
    w.args.push(out.add(Inst{op=step.op =ty x=w.ids[step.base] y=delta loc=step.loc}))
   else: w.args.push(w.ids[latch(m,id)])
  // Emit a literal endpoint only if the exit observes it.
@@ -218,35 +322,90 @@ Loop.exit(m const *Mir,out *Mir,w *Writer) Term uses alloc:
   if w.args[k]!=~0: continue
   if end==~0: end=out.add(bound)
   w.args[k]=end
+ last=m.blocks[edge.target]
+ if edge.count==1&&last.end==last.first+1&&last.term.kind==RET:
+  return Term{kind=RET value=w.args[0] loc=last.term.loc}
  Term{kind=JUMP yes=out.edge(edge.target,w.args[..]) loc=body.term.loc}
+
+// The threader put the latch immediately before the header. When
+// a loop folds, lay out the result after its guards. Otherwise keep
+// the initial header comparison at entry and the repeated one after
+// the body. Both successful paths fall through to the next test.
+struct Layout: order,rank,next Vec<uint>
+
+Layout.plan(m const *Mir,i uint,loop Loop) uses alloc:
+ first=loop.latch_id
+ last=loop.final_guard
+ if loop.lift==0&&!loop.contiguous(m,i): return
+ if order.len==0:
+  for j in 0..m.blocks.len:
+   order.push(j)
+   rank.push(j)
+   next.push(~0)
+ if loop.lift!=0:
+  start=last+1-loop.lift
+  next[i-2]=start
+  next[last]=if start==i+1: first else: i+1
+  next[start-1]=first
+  for k in 0..loop.lift: order[first+k]=start+k
+  for k in i+1..start: order[k+loop.lift-2]=k
+  order[last-1]=first
+  order[last]=i
+ else:
+  for k in first..last: order[k]=k+1
+  order[last]=first
+ for j in first..last+1: rank[order[j]]=j
+
+Layout.map(i uint,t Term) Term:
+ if rank.len==0: return t
+ r=t
+ if t.kind in JUMP,BRANCH:
+  target=if next[i]==~0: t.yes.target else: next[i]
+  r.yes.target=rank[target]
+ if t.kind==BRANCH: r.no.target=rank[t.no.target]
+ r
+
+_copy(m const *Mir,out *Mir,w *Writer,b Block) uses alloc:
+ for id in b.first+b.params..b.end:
+  value=w.emit(m,out,m.code[id])
+  w.ids[id]=value
 
 pkg shorten(m const *Mir,g const *Flow,out *Mir,retry bool=false) bool uses alloc:
  if m.blocks.len<3: return false
+ use layout=Layout{}
  use plans=vec.new<uint>()
  use loops=vec.new<Loop>()
  for i,b in m.blocks:
   if b.term.kind!=BRANCH: continue
   if loop=_match(m,g,i,retry):
    if plans.len==0: plans.grow_fill(m.blocks.len,~0)
-   plans[b.term.yes.target]=loops.len
+   layout.plan(m,i,loop)
+   target=if loop.lift!=0: i-2 else: loop.latch_id
+   plans[target]=loops.len
    loops.push(loop)
  if plans.len==0: return false
  use w=writer(m,out)
- for i,b in m.blocks:
+ for k in 0..m.blocks.len:
+  i=if layout.order.len!=0: layout.order[k] else: k
+  b=m.blocks[i]
   block=out.start([])
   for id in b.first..b.first+b.params: w.ids[id]=out.add(m.code[id])
   out.blocks[block].params=b.params
-  if plans[i]!=~0:
-   loop=loops[plans[i]]
-   term=loop.exit(m,out,&w)
-   out.finish(block,term)
+  if plans[i]!=~0&&loops[plans[i]].lift==0:
+   term=loops[plans[i]].exit(m,out,&w)
+   out.finish(block,layout.map(i,term))
    continue
-  for id in b.first+b.params..b.end:
-   value=w.emit(m,out,m.code[id])
-   w.ids[id]=value
+  _copy(m,out,&w,b)
   t=b.term
+  if plans[i]!=~0:
+   // Translate the original entry test through the outside jump.
+   // All of its inputs are still in the predecessor's numbering.
+   head=loops[plans[i]].head
+   for j in 0..head.params: w.ids[head.first+j]=w.ids[m.args[t.yes.first+j]]
+   _copy(m,out,&w,head)
+   t=head.term
   if t.kind in RET,BRANCH: t.value=w.ids[t.value]
   if t.kind in JUMP,BRANCH: t.yes=w.transfer(m,out,t.yes,t.yes.target)
   if t.kind==BRANCH: t.no=w.transfer(m,out,t.no,t.no.target)
-  out.finish(block,t)
+  out.finish(block,layout.map(i,t))
  true

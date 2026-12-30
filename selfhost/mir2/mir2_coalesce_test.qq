@@ -45,6 +45,47 @@ test "loop inputs change homes once at entry and stay put across calls":
  assert(start.count==3&&done.count==0&&!t.needs_temp)
  for i in 0..3: assert(p.home_at(i,i)==Home{kind=.gp index=i})
 
+// First the loop can align with the return. Moving that entire group
+// together then lets every earlier exit use the accumulator's first home.
+test "a shared return and a loop agree with the early zero exit":
+ use m=Mir{result=I64}
+ entry=m.start([I64,I64,I64])
+ zero=m.add(Inst{op=LIT ty=I64})
+ ready=m.add(Inst{op=LT ty=BOOL x=1 y=2})
+ yes=m.edge(1,[0,1,zero])
+ no=m.edge(4,[zero])
+ m.finish(entry,Term{kind=BRANCH value=ready =yes =no})
+ g=m.code.len
+ guard=m.start([I64,I64,I64])
+ valid=m.add(Inst{op=GE ty=BOOL x=g y=g+2})
+ go=m.edge(3,[g,g+1,g+2])
+ done=m.edge(4,[g+2])
+ m.finish(guard,Term{kind=BRANCH value=valid yes=go no=done})
+ b=m.code.len
+ body=m.start([I64,I64,I64])
+ sum=m.add(Inst{op=ADD ty=I64 x=b+2 y=b+1})
+ one=m.add(Inst{op=LIT ty=I64 x=1})
+ next=m.add(Inst{op=ADD ty=I64 x=b y=one})
+ back=m.edge(3,[next,b+1,sum])
+ m.finish(body,Term{kind=JUMP yes=back})
+ h=m.code.len
+ head=m.start([I64,I64,I64])
+ more=m.add(Inst{op=LT ty=BOOL x=h y=h+1})
+ run=m.edge(2,[h,h+1,h+2])
+ stop=m.edge(4,[h+2])
+ m.finish(head,Term{kind=BRANCH value=more yes=run no=stop})
+ exit=m.start([I64])
+ m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+ assert(verify.check(&m)==none)
+ file=RegisterFile{gp=Bank{regs=0x8000_0000_0010_0022}}
+ use p=scalar_homes(&m,file) else: trap()
+ assert(p.valid(&m,file)&&p.words==0)
+ use t=prepare(&p)
+ for i,q in m.blocks:
+  for arm in 0..successor_count(q.term):
+   span=t.edge(&m,&p,i,arm) else: trap()
+   assert(span.count==0)
+
 _location(h Home) uint:
  match h.kind:
   .gp: h.index
@@ -211,3 +252,86 @@ test "a dying right operand can keep a loop result in its own register":
    reuse=op!=SUB&&!busy
    assert((p.home_at(y,y)==p.home_at(b+1,b+1))==reuse)
    if !busy: assert(repeat.count==(if reuse: 1 else: 2))
+
+// The duplicate entry column needs one copy. Joining the two middle
+// blocks may remove a transfer to the call at the cost of two others.
+test "a second rename cannot move two copies to a shorter return path":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64,U64],U64)
+ table.define(1,[U64],U64)
+ use m=Mir{result=U64}
+ entry=m.start([U64,U64,U64])
+ first=m.add(Inst{op=LT ty=BOOL x=0 y=1})
+ enter=m.edge(1,[1,2,2])
+ early=m.edge(4,[0])
+ m.finish(entry,Term{kind=BRANCH value=first yes=enter no=early})
+ x=m.code.len
+ a=m.start([U64,U64,U64])
+ test_a=m.add(Inst{op=LT ty=BOOL =x y=x+2})
+ ab=m.edge(2,[x+1])
+ ac=m.edge(4,[x])
+ m.finish(a,Term{kind=BRANCH value=test_a yes=ab no=ac})
+ y=m.code.len
+ b=m.start([U64])
+ eight=m.add(Inst{op=LIT ty=U64 x=8})
+ test_b=m.add(Inst{op=LT ty=BOOL x=y y=eight})
+ bd=m.edge(3,[eight])
+ bc=m.edge(4,[y])
+ m.finish(b,Term{kind=BRANCH value=test_b yes=bd no=bc})
+ z=m.code.len
+ d=m.start([U64])
+ _=m.call(1,U64,[z],SourceLoc{line=1 col=1})
+ dc=m.edge(4,[z])
+ m.finish(d,Term{kind=JUMP yes=dc})
+ w=m.code.len
+ c=m.start([U64])
+ last=m.call(1,U64,[w],SourceLoc{line=1 col=1})
+ answer=m.add(Inst{op=ADD ty=U64 x=w y=last})
+ m.finish(c,Term{kind=RET value=answer})
+ assert(verify.check_body(&m,&table,0)==none)
+ for mask in [0 as uint,15]:
+  file=RegisterFile{gp=Bank{regs=15 preserved=mask}}
+  use p=scalar_homes(&m,file) else: trap()
+  assert(p.valid(&m,file))
+  use t=prepare(&p)
+  start=t.edge(&m,&p,entry,0) else: trap()
+  middle=t.edge(&m,&p,a,0) else: trap()
+  done=t.edge(&m,&p,b,1) else: trap()
+  assert(start.count+middle.count+done.count==1)
+
+// Two inputs agree on entry but separate in the loop. The unavoidable
+// duplicate belongs on the taken edge, not on every early return.
+test "guard exits keep the common seed while the counter advances":
+ use m=Mir{result=I64}
+ for i in 0..3:
+  k=m.code.len
+  b=m.start([I64,I64,I64])
+  x=if i==2: k+1 else: k
+  y=if i==2: k+2 else: k+1
+  if i==1: y=m.add(Inst{op=LIT ty=I64})
+  test_id=m.add(Inst{op=(if i==1: GE else: LT) ty=BOOL =x =y})
+  yes=if i==2: m.edge(3,[k,k+1,k+2,k]) else: m.edge(i+1,[k,k+1,k+2])
+  no=m.edge(4,[k+2,k])
+  m.finish(b,Term{kind=BRANCH value=test_id =yes =no})
+ k=m.code.len
+ body=m.start([I64,I64,I64,I64])
+ s=m.add(Inst{op=ADD ty=I64 x=k+3 y=k+2})
+ one=m.add(Inst{op=LIT ty=I64 x=1})
+ x=m.add(Inst{op=ADD ty=I64 x=k y=one})
+ before=m.add(Inst{op=LT ty=BOOL =x y=k+1})
+ yes=m.edge(body,[x,k+1,k+2,s])
+ no=m.edge(4,[k+2,s])
+ m.finish(body,Term{kind=BRANCH value=before =yes =no})
+ j=m.code.len
+ exit=m.start([I64,I64])
+ value=m.add(Inst{op=SUB ty=I64 x=j+1 y=j})
+ m.finish(exit,Term{kind=RET =value})
+ assert(verify.check(&m)==none)
+ file=RegisterFile{gp=Bank{regs=0xff}}
+ use p=scalar_homes(&m,file) else: trap()
+ assert(p.valid(&m,file)&&p.words==0)
+ use t=prepare(&p)
+ for i,b in m.blocks:
+  for arm in 0..successor_count(b.term):
+   edge=t.edge(&m,&p,i,arm) else: trap()
+   assert(edge.count==((i==2&&arm==0) as uint))

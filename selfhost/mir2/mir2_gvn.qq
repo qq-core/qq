@@ -43,13 +43,26 @@ _duplicate(m const *Mir,g const *Flow,name const []uint,b,id uint) uint:
   if equal: return name[id-k]
  id
 
-// A loop header cannot import the previous iteration's value numbers.
+// A latch can preserve a column through permutations or side exits.
+// Trace only parameters on a single path. A recomputation, a join or
+// a different column at the header cannot justify reusing the entry.
+_unchanged(m const *Mir,g const *Flow,b,id,source,arg uint) bool:
+ for _ in 0..8:
+  if source==b: break
+  if m.code[arg].op!=PARAM||g.incoming[source].count!=1: return false
+  link=g.links[g.incoming[source].first]
+  arg=m.args[link.edge.first+(arg-m.blocks[source].first)]
+  source=link.source
+ source==b&&arg==id
+
 // At a join all incoming edges must agree, including parallel branch arms.
 _input(m const *Mir,g const *Flow,name const []uint,b,id uint) uint:
  result=id
  for link in g.predecessors(b):
-  if g.rank[link.source]>=g.rank[b]: return _duplicate(m,g,name,b,id)
   arg=m.args[link.edge.first+(id-m.blocks[b].first)]
+  if g.rank[link.source]>=g.rank[b]:
+   if _unchanged(m,g,b,id,link.source,arg): continue
+   return _duplicate(m,g,name,b,id)
   if result==id: result=name[arg]
   elif result!=name[arg]: return _duplicate(m,g,name,b,id)
  result

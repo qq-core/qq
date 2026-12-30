@@ -1,0 +1,74 @@
+import ir.*
+import types: U64
+import signatures: new,BY_VALUE,SHARED,MUTABLE
+import verify
+import mir2_opt
+
+_count(m const *Mir,op byte) uint:
+ n=0
+ for v in m.code:
+  if v.op==op: n++
+ n
+
+test "one reload from an incoming word uses the stored value":
+ use table=new(1)
+ assert(table.define_borrows(0,[U64,U64],[MUTABLE,BY_VALUE],U64))
+ use m=Mir{result=U64}
+ b=m.start([U64])
+ p=m.arg_place(0,U64)
+ _=m.add(Inst{op=STORE x=p y=0})
+ v=m.add(Inst{op=LOAD ty=U64 x=p})
+ m.finish(b,Term{kind=RET value=v})
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(mir2_opt.optimize(&m,&table,0))
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(_count(&m,STORE)==1&&_count(&m,LOAD)==0&&m.blocks[0].term.value==0)
+
+test "a word call can separate a local store and a single read":
+ use table=new(2)
+ table.define(0,[U64],U64)
+ table.define(1,[U64],U64)
+ use m=Mir{result=U64}
+ b=m.start([U64])
+ s=m.slot(U64)
+ p=m.root(s)
+ _=m.add(Inst{op=STORE x=p y=0})
+ site=SourceLoc{line=9 col=1}
+ _=m.call(1,U64,[0],site)
+ q=m.root(s)
+ v=m.add(Inst{op=LOAD ty=U64 x=q})
+ m.finish(b,Term{kind=RET value=v})
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(mir2_opt.optimize(&m,&table,0))
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(m.blocks[0].term.value==0&&_count(&m,LOAD)==0)
+ assert(m.calls.len==1&&m.code[3].op==CALL&&m.code[3].loc==site)
+
+test "a borrowed call keeps ABI ordinals and invalidates local and incoming words":
+ use table=new(2)
+ assert(table.define_borrows(0,[U64,U64,U64],[MUTABLE,SHARED,BY_VALUE],U64))
+ assert(table.define_borrows(1,[U64,U64,U64,U64,U64],[SHARED,MUTABLE,BY_VALUE,MUTABLE,SHARED],U64))
+ use m=Mir{result=U64}
+ b=m.start([U64])
+ dst=m.arg_place(0,U64)
+ shared=m.arg_place(1,U64)
+ s=m.slot(U64)
+ local=m.root(s)
+ _=m.add(Inst{op=STORE x=dst y=0})
+ _=m.add(Inst{op=STORE x=local y=0})
+ a=m.add(Inst{op=LOAD ty=U64 x=local})
+ site=SourceLoc{line=7 col=1}
+ y=m.call(1,U64,[shared,dst,a,local,shared],site,borrow_order=[3,1,0,4])
+ v=m.add(Inst{op=LOAD ty=U64 x=local})
+ w=m.add(Inst{op=LOAD ty=U64 x=dst})
+ sum=m.add(Inst{op=ADD ty=U64 x=v y=w})
+ total=m.add(Inst{op=ADD ty=U64 x=sum y=y})
+ m.finish(b,Term{kind=RET value=total})
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(mir2_opt.optimize(&m,&table,0))
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(_count(&m,LOAD)==2&&_count(&m,STORE)==2)
+ assert(m.code[y-1].op==CALL&&m.code[y-1].loc==site)
+ c=m.calls[0]
+ assert(c.borrows.count==4&&c.args.count==5&&m.args[c.args.first+2]==0)
+ for i,ord in [3,1,0,4]: assert(m.args[c.borrows.first+i]==ord)
