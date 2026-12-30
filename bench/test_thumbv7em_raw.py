@@ -15,6 +15,7 @@ import tempfile
 from test_thumbv7em import APP, MPS2, ROOT, application, boot
 import test_volatile_mmio as mmio
 from thumb_fault_trace import handler_pc, wait_for_fault, wait_for_stack
+from thumb_shift_cases import check_shift_results
 
 
 MACHINE = ["qemu-system-arm", "-M", "mps2-an386", "-cpu", "cortex-m4"]
@@ -51,7 +52,10 @@ main() int uses mem mmio:
 """
 STACK_FIELDS = {"machine_stack_limit_bytes", "machine_stack_peak_bytes", "machine_stack_exception_frames_excluded"}
 STACK_RAM = 64 * 1024
-ALLOCATOR = (Path(__file__).parent / "fixtures" / "thumbv7em_allocator.qq").read_text()
+ALLOCATORS = (
+    ("bounded allocator", "thumbv7em_allocator.qq", tuple(enumerate((b"E\n", b"+\n", b"O\n", b"?\n")))),
+    ("record allocator recovery", "thumbv7em_allocator_recovery.qq", ((1, b"S"), (2, b"R"))),
+)
 TRAPS = (
     (0x05, """main() int uses mem:
  store(0x20000000 as *word,2)
@@ -289,6 +293,18 @@ def fault(work, raw, reason):
     require("Undefined Instruction" in log and "loading from element 3" in log, log)
 
 
+def wide_shifts(work, build, verified, release):
+    source = Path(__file__).parent / "fixtures" / "thumbv7em_wide_shift.qq"
+    (work / source.name).write_bytes(source.read_bytes())
+    image = work / "image.bin"
+    run(work, *build, source.name)
+    raw = image.read_bytes()
+    run(work, *verified, source.name)
+    require(image.read_bytes() == raw, "ordinary and verified images differ")
+    report(work, raw, release)
+    check_shift_results(work, MACHINE, release)
+
+
 def stack_budget(work, build, verified, release):
     image, receipt = work / "image.bin", work / "image.json"
     run(work, *build, "--receipt", receipt, "stack.qq")
@@ -318,8 +334,9 @@ def stack_budget(work, build, verified, release):
     print(f"PASS Cortex-M4 {'release' if release else 'debug'} stack: default and explicit limits, observed 32 bytes")
 
 
-def bounded_allocator(work, verified, release):
-    (work / "allocator.qq").write_text(ALLOCATOR)
+def bounded_allocator(work, verified, release, name, fixture, cases):
+    source = Path(__file__).parent / "fixtures" / fixture
+    (work / "allocator.qq").write_bytes(source.read_bytes())
     image, receipt = work / "image.bin", work / "image.json"
     run(work, *verified, "--stack-limit", "4096", "allocator.qq")
     raw, receipt_data = image.read_bytes(), receipt.read_bytes()
@@ -327,7 +344,7 @@ def bounded_allocator(work, verified, release):
     trace = work / "allocator.trace"
     args = [*MACHINE, "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
             "-kernel", image.name, "-singlestep", "-d", "cpu", "-dfilter", f"0+{len(raw)}", "-D", trace]
-    for value, expected in enumerate((b"E\n", b"+\n", b"O\n", b"?\n")):
+    for value, expected in cases:
         data = f"loader,addr=0x20001000,data={value},data-len=4"
         result = subprocess.run([*args, "-device", data], cwd=work, input=b"", capture_output=True, timeout=10)
         require((result.returncode, result.stdout) == (0, expected), result)
@@ -337,7 +354,7 @@ def bounded_allocator(work, verified, release):
         require(0 < thread[0] - min(thread) <= r["machine_stack_peak_bytes"], r)
     run(work, *verified, "--stack-limit", "1", "allocator.qq", status=1, diagnostic="error[E136]")
     require((image.read_bytes(), receipt.read_bytes()) == (raw, receipt_data), "rejection changed the image or receipt")
-    print(f"PASS Cortex-M4 {'release' if release else 'debug'} bounded allocator and verified stack")
+    print(f"PASS Cortex-M4 {'release' if release else 'debug'} {name} and verified stack")
 
 
 def mutated_link(work, clang):
@@ -390,7 +407,8 @@ def check(work, qq, clang):
     for release in (False, True):
         profile = ["--release" if release else "--debug"]
         stack_budget(work, [*build, *profile], [*verified, *profile], release)
-        bounded_allocator(work, [*verified, *profile], release)
+        for allocator in ALLOCATORS:
+            bounded_allocator(work, [*verified, *profile], release, *allocator)
         run(work, *build, *profile, "--stack-limit", "4096", "main.qq")
         clean = image.read_bytes()
         run(work, *verified, *profile, "--stack-limit", "4096", "main.qq")
@@ -410,6 +428,7 @@ def check(work, qq, clang):
             report(work, image.read_bytes(), release)
             boot_poison(work, image)
         print(f"PASS Cortex-M4 {'release' if release else 'debug'} aggregate layouts, pointer writes and resets")
+        wide_shifts(work, [*build, *profile], [*verified, *profile], release)
         run(work, *verified, *profile, "wrapping.qq")
         report(work, image.read_bytes(), release)
         boot(work, MACHINE, image.name)

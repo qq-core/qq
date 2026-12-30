@@ -153,3 +153,15 @@ test "Thumb long multiply forms validate both destinations":
  for pair in [[0xfba6,0x0008],[0xfba6,0xf108],[0xfbad,0x0108],[0xfba6,0x0168],
   [0xfbe6,0x0068],[0xfbe3,0x5561],[0xfb86,0x0d08],[0xfbc6,0x010f]]:
   assert(extended(pair[0],pair[1]).kind==TH_BAD)
+
+test "Thumb wide register shifts validate operands and track LR writes":
+ // LSL, LSR, ASR and ROR, each with and without flag updates.
+ for h in [0xfa01,0xfa11,0xfa21,0xfa31,0xfa41,0xfa51,0xfa61,0xfa71]:
+  op=extended(h,0xfc03)
+  assert(op.kind==TH_NEXT&&op.arg==0&&op.stack_bytes==0&&!op.lr_write)
+ assert(extended(0xfa0e,0xfc0e).kind==TH_NEXT&&!extended(0xfa0e,0xfc0e).lr_write)
+ assert(extended(0xfa41,0xfe03).lr_write)
+ assert(extended(0xfa0f,0xf081).kind==TH_NEXT) // SXTH without an add.
+ for pair in [[0xfa0d,0xfc03],[0xfa0f,0xfc03],[0xfa01,0xfd03],[0xfa01,0xff03],
+  [0xfa01,0xfc0d],[0xfa01,0xfc0f],[0xfa01,0xfc13]]:
+  assert(extended(pair[0],pair[1]).kind==TH_BAD)

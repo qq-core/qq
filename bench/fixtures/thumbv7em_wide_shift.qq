@@ -1,0 +1,15 @@
+import board
+
+const INPUT=0x20001000
+const OUTPUT=0x20001010
+
+main() word uses mem mmio:
+ value=load(INPUT as const *uint)
+ count=load((INPUT+8) as const *uint)
+ store(OUTPUT as *uint,value<<count)
+ store((OUTPUT+8) as *uint,value>>count)
+ store((OUTPUT+16) as *int,(value as int)>>count)
+ board.init()
+ for i..24: board.put(load((OUTPUT+i) as const *byte))
+ board.done()
+ 0

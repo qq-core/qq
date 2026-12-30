@@ -187,6 +187,10 @@ extended(h,k uint) ThumbOp:
   lsb=((k>>10) & 28)|((k>>6) & 3)
   if (k & 0x8020)!=0||!_gpr(rd)||!_gpr(rn)||lsb+(k & 31)>=32: return ThumbOp{}
   return if rd==14: _next_lr() else: _next()
+ // Register-controlled LSL, LSR, ASR and ROR.
+ if (h & 0xff80)==0xfa00&&(k & 0xf0f0)==0xf000:
+  if !_gpr(rd)||!_gpr(rn)||!_gpr(k & 15): return ThumbOp{}
+  return if rd==14: _next_lr() else: _next()
  if (h & 0xfff0) in 0xfa00,0xfa10,0xfa20,0xfa30,0xfa40,0xfa50:
   if (k & 0xf0c0)!=0xf080||rn==13||!_gpr(k & 15)||rd==13||rd==15: return ThumbOp{}
   return if rd==14: _next_lr() else: _next()
