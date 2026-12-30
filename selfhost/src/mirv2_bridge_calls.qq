@@ -30,12 +30,13 @@ pkg declare(sm *Sema,live const []bool,owners bool=false) signatures.Signatures 
   modes.clear()
   for i in 0..f.par_n:
    source=sm.fparams[f.par_s+i].ty
-   shared=sm.is_const_ptr(source)
+   pointer=sm.is_ptr(source)
    view=source==T_STR||sm.is_const_slice(source)
-   ty=scalar(if shared||view: sm.elem_ty(source) else: source)
+   ty=scalar(if pointer||view: sm.elem_ty(source) else: source)
    if ty==types.VOID: break
    params.push(ty)
-   mode=if view: signatures.VIEW_SHARED elif shared: signatures.SHARED else: signatures.BY_VALUE
+   mode=if view: signatures.VIEW_SHARED elif !pointer: signatures.BY_VALUE
+   elif sm.is_const_ptr(source): signatures.SHARED else: signatures.MUTABLE
    modes.push(mode)
   if params.len==f.par_n: _=table.define_borrows(fid,params[..],modes[..],ret,fallible=f.fallible)
  table
@@ -80,15 +81,16 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
   eid=b.sm.ctx.cargs[first+ai].val
   param=sig.params.first+pi
   ty=b.declarations.param_types[param]
-  match b.declarations.param_modes[param]:
+  mode=b.declarations.param_modes[param]
+  match mode:
    signatures.BY_VALUE:
     to=b.sm.fparams[b.sm.fns[fid].par_s+pi].ty
     arg=coerce(b,eid,to,loc) else: return none
     if arg==NO||b.m.code[arg].ty!=ty: return none
     order[pi]=b.held.len
     mirv2_bridge_logic.hold(b,arg)
-   signatures.SHARED:
-    root=mirv2_bridge_borrow.argument(b,eid,ty,pi) else return none
+   signatures.SHARED,signatures.MUTABLE:
+    root=mirv2_bridge_borrow.argument(b,eid,ty,pi,mode==signatures.MUTABLE) else return none
     // Check the address here and keep its indices across any later split.
     order[pi]=if id=root.projection: mirv2_bridge_record.retain(b,id) else: root.id
     roots.push(root)
@@ -111,7 +113,7 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
   if id=root.projection:
    place=mirv2_bridge_record.replay(b,id,order[pi]) else: return none
    order[pi]=place
-  elif b.declarations.param_modes[sig.params.first+pi]==signatures.SHARED:
+  elif b.declarations.param_modes[sig.params.first+pi] in signatures.SHARED,signatures.MUTABLE:
    ty=b.declarations.param_types[sig.params.first+pi]
    order[pi]=if root.formal: b.m.arg_place(root.id,ty) else: b.m.root(root.id)
   else:

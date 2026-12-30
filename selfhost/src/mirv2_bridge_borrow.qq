@@ -1,8 +1,8 @@
-/// Describe shared roots without carrying a place across an expression split.
+/// Describe borrowed roots without carrying a place across an expression split.
 import ast.*
 import tys.*
 import mir2/ir
-import mir2/signatures: SHARED
+import mir2/signatures: SHARED,MUTABLE
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: scalar
 
@@ -12,18 +12,25 @@ pkg struct Root:
  projection ?uint
  view mirv2_bridge_array.Pending
 
-_formal(b *Builder,eid,ty uint) ?uint:
+_formal(b *Builder,eid,ty uint,write bool=false) ?uint:
  ei=b.sm.einfo[eid]
  if b.sm.ctx.exprs[eid].kind!=EK_IDENT||ei.rk!=RK_LOCAL||ei.r1>=b.formals.count: return none
  param=b.formals.first+ei.r1
- if b.declarations.param_modes[param]!=SHARED||b.declarations.param_types[param]!=ty: return none
- if !b.sm.is_const_ptr(ei.ty)||scalar(b.sm.elem_ty(ei.ty))!=ty: return none
+ mode=b.declarations.param_modes[param]
+ if !(mode in SHARED,MUTABLE)||b.declarations.param_types[param]!=ty: return none
+ if !b.sm.is_ptr(ei.ty)||scalar(b.sm.elem_ty(ei.ty))!=ty: return none
+ if b.sm.is_const_ptr(ei.ty)!=(mode==SHARED)||(write&&mode!=MUTABLE): return none
  ei.r1
 
-pkg argument(b *Builder,eid,ty,ordinal uint) ?Root uses alloc mem:
+pkg place(b *Builder,eid,ty uint) ?uint uses alloc:
+ ordinal=_formal(b,eid,ty,true) else return none
+ b.m.arg_place(ordinal,ty)
+
+pkg argument(b *Builder,eid,ty,ordinal uint,write bool) ?Root uses alloc mem:
  sm=b.sm
  ei=sm.einfo[eid]
  if !sm.is_ptr(ei.ty)||scalar(sm.elem_ty(ei.ty))!=ty: return none
+ if write&&sm.is_const_ptr(ei.ty): return none
  if ei.fallible||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
  ex=sm.ctx.exprs[eid]
  if ex.kind==EK_ADDROF:
@@ -37,7 +44,7 @@ pkg argument(b *Builder,eid,ty,ordinal uint) ?Root uses alloc mem:
   slot=b.slots[place.r1]
   if slot==NO||b.m.slots[slot]!=ty: return none
   return Root{id=slot =ordinal}
- id=_formal(b,eid,ty) else return none
+ id=_formal(b,eid,ty,write) else return none
  Root{=id =ordinal formal=true}
 
 _before(a,b const *Root) bool:

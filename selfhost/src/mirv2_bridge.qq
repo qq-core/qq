@@ -187,6 +187,7 @@ Builder.local(si StmtInfo,eid uint,loc ir.SourceLoc,base uint) bool uses alloc m
 Builder.assignment_place(eid uint) ?uint uses alloc mem:
  kind=sm.ctx.exprs[eid].kind
  dst=sm.einfo[eid]
+ if kind==EK_DEREF: return mirv2_bridge_borrow.place(self,sm.ctx.exprs[eid].a,scalar(dst.ty))
  if (kind in EK_FIELD,EK_INDEX)||dst.rk==RK_SELF_FIELD: return mirv2_bridge_record.place(self,eid)
  if kind!=EK_IDENT||dst.rk!=RK_LOCAL||dst.r1>=slots.len: return none
  slot=slots[dst.r1]

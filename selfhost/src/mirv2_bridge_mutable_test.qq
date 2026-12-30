@@ -1,0 +1,69 @@
+import ast
+import chk
+import lex
+import prs
+import mir2/ir
+import mir2/signatures: MUTABLE,SHARED
+import mir2/storage: Storage
+import mir2/verify
+
+test "MirV2 replays mutable stores, forwarding and disjoint field borrows":
+ src=r"struct Pair: left,right int
+
+change(ok bool) int!missing:
+ if !ok: fail missing
+ 13
+
+add(dst *int,n int,src const *int) int:
+ *dst+=n
+ *dst+*src
+
+relay(dst *int,src const *int,ok bool) int!missing:
+ *dst=change(ok)?
+ add(src=src,n=match *src { 4 => 5, _ => 7 },dst=dst)
+
+forward(dst *int,src const *int,ok bool) int!missing:
+ relay(dst,src,ok)?
+
+main() int!missing:
+ p=Pair{left=2 right=4}
+ forward(&p.left,&p.right,true)?+p.left
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="mutable.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ checked=0 as uint
+ for fid,needed in live.fn_live:
+  if !needed: continue
+  use body=ir.Mir{}
+  use layouts=Storage{}
+  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body,&layouts))
+  assert(verify.check_body(&body,&table,fid,&layouts)==none)
+  checked++
+  p=table.entries[fid].params.first
+  name=sm.fns[fid].name
+  if name in "add","forward":
+   // Isolate a store from a reborrow through a fallible call.
+   assert(table.param_modes[p]==MUTABLE)
+   table.param_modes[p]=SHARED
+   assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+   use invalid=ir.Mir{}
+   assert(!mirv2_bridge.lower_body(&sm,fid,&table,&invalid,&layouts))
+   table.param_modes[p]=MUTABLE
+  elif name=="relay":
+   assert(table.param_modes[p]==MUTABLE&&table.param_modes[p+1]==SHARED)
+   assert(body.blocks[0].term.kind==ir.INVOKE&&body.calls.len==2)
+   call=body.calls[1]
+   assert(call.borrows.count==2)
+   assert(body.args[call.borrows.first]==0&&body.args[call.borrows.first+1]==2)
+  elif fid==sm.main_fn:
+   args=body.calls[0].args
+   body.args[args.first+1]=body.args[args.first]
+   assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+ assert(checked==5)
