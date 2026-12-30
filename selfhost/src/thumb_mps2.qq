@@ -75,12 +75,13 @@ __aeabi_memcpy:
  b
 
 _layout() Buf uses alloc:
+ // Fill gaps between text sections with little-endian Thumb NOPs.
  b=str.buf_with_cap(384)
  b.push(r"ENTRY(reset)
 PHDRS { image PT_LOAD FLAGS(5); }
 SECTIONS {
  .vectors 0 : { KEEP(*(.vectors)) } :image
- .text : { KEEP(*(.text.reset)) *(.text*) } :image
+ .text : { KEEP(*(.text.reset)) *(.text*) } :image =0x00bf00bf
  .rodata : { *(.rodata*) } :image
  .data : { *(.data*) *(.bss*) *(COMMON) } :image
 ")
@@ -108,9 +109,10 @@ pkg emit(sp *Pool,c11 thumb_c_runtime.Source) Result uses io alloc mem:
  use layout=_layout()
  fs.write_atomic(ld,layout.as_str()) !_: return Result{err="cannot stage Thumb linker script"}
  fs.write_atomic(app,c11.code) !_: return Result{err="cannot stage Thumb C source"}
+ // At -Oz Clang can replace repeated direct calls in one block with register calls.
  // Outlining can move stack writes into a helper that uses the caller's frame.
  rc=os.exec(["clang","--target=thumbv7em-none-eabi","-mcpu=cortex-m4","-mthumb","-mfloat-abi=soft",
-  "-std=c11","-Oz","-ffreestanding","-fno-stack-protector","-fno-jump-tables","-nostdinc","-nostdlib",
+  "-std=c11","-Os","-ffreestanding","-fno-stack-protector","-fno-jump-tables","-nostdinc","-nostdlib",
   "-mno-outline","-fuse-ld=lld","-Wl,--no-undefined,--gc-sections,--build-id=none",
   "-T",ld,start,app,"-o",elf])
  if rc!=0: return Result{err="Thumb link failed with Clang and LLD"}

@@ -22,6 +22,7 @@ main() word uses mem mmio:
  board.init()
  _emit(x&4095)
  _emit((x&0xffff_f00f)|((y<<4)&0xff0))
+ _emit(x>>12)
  board.done()
  0
 """
@@ -32,7 +33,7 @@ def boot(work, image, x, y):
             "-kernel", image.name, "-device", f"loader,addr=0x20001000,data={x:#x},data-len=4",
             "-device", f"loader,addr=0x20001004,data={y:#x},data-len=4"]
     result = subprocess.run(args, cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
-    expected = struct.pack("<II", x & 4095, (x & 0xfffff00f) | ((y << 4) & 0xff0))
+    expected = struct.pack("<III", x & 4095, (x & 0xfffff00f) | ((y << 4) & 0xff0), x >> 12)
     require((result.returncode, result.stdout, result.stderr) == (0, expected, b""), result)
 
 
