@@ -110,6 +110,12 @@ _permuted() uses alloc state panic:
  b=rand.rng(181)
  a.shuffle(v[1..6])
  b.shuffle(ids[1..6])
+ views=vec.with_cap<str>(7)
+ for i..7: views.push(v[i].text.as_str())
+ removed=views.swap_remove(3)
+ assert(views.len==6&&views[3]==names[ids[6]])
+ views.close()
+ assert(removed==names[ids[3]])
  for i..7:
   _check(&v[i],ids[i] as byte,names[ids[i]])
   assert(_closed[i]==0)
