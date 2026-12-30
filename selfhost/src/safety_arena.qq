@@ -56,16 +56,12 @@ init_fnptr_cache(sm *Sema) FnPtrCache uses alloc:
  if fp_tys.len == 0: return FnPtrCache{fp_tys=fp_tys taken=taken clos=clos in_fp=in_fp}
  nf = sm.fns.len
  in_fp.reset_zeros(nf)
- // Visit in expression order. A rolled-back edit can leave bits beyond the current table.
- for i..sm.callback_sites.len:
-  bits=sm.callback_sites[i]
-  while bits!=0:
-   id=(i<<6)+ctz(bits); bits&=bits-1
-   if id>=sm.einfo.len: break
-   e=&sm.einfo[id]; fid=e.r1
-   if fid>=nf: continue
-   if e.rk==RK_FNVAL && (in_fp[fid]&1)==0 { in_fp[fid]|=1; taken.push(fid) }
-   elif e.rk==RK_CLOSURE && (in_fp[fid]&2)==0 { in_fp[fid]|=2; clos.push(fid) }
+ sites=safety_flags.CallbackSites{}
+ while id=sites.next(sm):
+  e=&sm.einfo[id];fid=e.r1
+  if fid>=nf: continue
+  if e.rk==RK_FNVAL&&(in_fp[fid]&1)==0 {in_fp[fid]|=1;taken.push(fid)}
+  elif e.rk==RK_CLOSURE&&(in_fp[fid]&2)==0 {in_fp[fid]|=2;clos.push(fid)}
  FnPtrCache{fp_tys=fp_tys taken=taken clos=clos in_fp=in_fp}
 
 /// Closed-world union of `stores_global_mask` across all address-taken functions & closures matching each `FnPtr`/`Closure`.

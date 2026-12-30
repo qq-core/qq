@@ -240,11 +240,25 @@ pkg is_view_free_ty0(sm *Sema, ty uint) bool uses alloc:
  if k <= K_SLICE || k == K_IFACE || k == K_CLOSURE: return false
  use seen = vec.new<uint>(); is_view_free_ty(sm, ty, &seen)
 
+// Rechecking can change a callback or shorten the expression table.
+// Visit candidate sites in order and read each current resolution.
+pkg struct CallbackSites: word,bits uint
+
+pkg CallbackSites.next(sm const *Sema) ?uint:
+ while bits==0:
+  if word>=sm.callback_sites.len: return none
+  bits=sm.callback_sites[word]
+  word++
+ id=((word-1)<<6)+ctz(bits)
+ bits&=bits-1
+ if id>=sm.einfo.len: none else: id
+
 pkg fnptr_uses_state(sm *Sema, ty uint) bool:
  if sm.globals.len == 0 || ty >= sm.tys.len: return false
  t = &sm.tys[ty]
  if t.kind != K_FNPTR: return false
- for i..sm.einfo.len:
+ sites=CallbackSites{}
+ while i=sites.next(sm):
   ei = &sm.einfo[i]
   if ei.rk != RK_FNVAL: continue
   s = &sm.fns[borrowed_call.logical_target(sm,ei.r1)]
