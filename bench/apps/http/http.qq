@@ -185,6 +185,7 @@ Worker.start(group *par.Scope,count uint)!thread uses alloc io net sync:
  guard.as_mut().ready=true
 
 !main() uses io net alloc sync:
+ args_len()==2 else badargs
  workers=str.parse_u64_strict(arg(1))?
  1 <=workers <=256 else badint
  server=http.serve_listen("127.0.0.1",0)?
