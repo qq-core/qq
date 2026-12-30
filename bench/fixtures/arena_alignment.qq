@@ -1,0 +1,70 @@
+import std/alloc
+
+const PHASE=64
+const SPAN=138
+const ROW=96
+const REJECT=255
+
+_get(row,pos uint) byte uses mem: load((row+pos) as const *byte)
+_seed(i uint) byte: ((23+17*i)&127) as byte
+
+_apply(a *alloc.Arena,row,base uint) uint uses mem:
+ if _get(row,16)==1:
+  a.reset()
+  return 0
+ size=load(row as const *uint)
+ align=load((row+8) as const *uint)
+ start=_get(row,17) as uint
+ if block=a.try_alloc(size,align):
+  if start==REJECT: return 1
+  if block.len!=size: return 2
+  if (block.ptr as uint)!=base+start: return 3
+  tag=_get(row,19)
+  for j..block.len: block[j]=tag
+ elif start!=REJECT: return 1
+ 0
+
+_sequence(buf bytes,table,first,steps uint) uint uses mem:
+ base=buf.ptr as uint
+ cap=buf.len
+ a=alloc.arena(buf)
+ for i..steps:
+  row=table+i*ROW
+  id=(first+i+1)*16
+  fault=_apply(&a,row,base)
+  if fault!=0: return id+fault
+  if a.used!=_get(row,18) as uint: return id+4
+  if a.data.len!=cap||(a.data.ptr as uint)!=base: return id+5
+  for j..cap:
+   if a.data[j]!=_get(row,24+j): return id+6
+ 0
+
+_trial(header,first,steps uint) uint uses mem:
+ storage byte[PHASE+SPAN]
+ p=(&storage[0]) as uint
+ head=PHASE-p%PHASE
+ window=storage[head..head+SPAN]
+ origin=window.ptr as uint
+ // Match the model's low six address bits and exclude a reachable alignment of 2^32 or greater.
+ if origin%PHASE!=0||origin<0x10000||origin>=0xffff0000: return (first+1)*16+7
+ for j..SPAN: window[j]=_seed(j)
+ offset=_get(header,0) as uint
+ cap=_get(header,1) as uint
+ end=offset+cap
+ result=_sequence(window[offset..end],header+8,first,steps)
+ if result!=0: return result
+ for j..SPAN:
+  if (j<offset||j>=end)&&storage[head+j]!=_seed(j): return (first+steps)*16+8
+ 0
+
+run(table uint) uint uses mem:
+ trials=load(table as const *uint)
+ header=table+8
+ first=0
+ for _..trials:
+  steps=_get(header,2) as uint
+  result=_trial(header,first,steps)
+  if result!=0: return result
+  first+=steps
+  header+=8+steps*ROW
+ 0

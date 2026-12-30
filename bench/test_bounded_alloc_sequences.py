@@ -1,21 +1,11 @@
 #!/usr/bin/env python3
-"""Compare Fixed transitions and backing slots with a Python model under RV32 QEMU."""
+"""Compare Fixed transitions and backing slots with a Python model under QEMU."""
 
-import argparse
 from collections import Counter
-import json
-import os
-from pathlib import Path
 import random
-import shutil
 import struct
-from tempfile import TemporaryDirectory
 
-from direct_host import unique_fields
-from test_bounded_alloc_rv32 import boot
-from test_rv32_raw_entry import INPUT
-from test_thumbv7em import ROOT, VIRT, run
-from verify_receipts import check_receipt_schema
+from raw_qemu import run_suite, suite_args
 
 CAPS = (3, 0, 1, 2, 4)
 RESERVE, EXTEND, PUSH, POP, CLEAR = range(5)
@@ -23,6 +13,7 @@ OK, OOM, EMPTY = 252, 253, 254
 WIDTH = 13
 STEPS = 128
 REJECTED_EXTEND_STEP = 7
+TYPES = {"riscv32-raw": "<uint>", "thumbv7em-raw": "<fixture.Cell>", "aarch64-raw": "<fixture.Cell>"}
 
 
 def sequence(cap):
@@ -86,90 +77,32 @@ def tables():
                     result = EMPTY
             else:
                 live.clear()
-            assert backing[:len(live)] == live
+            if backing[:len(live)] != live:
+                raise ValueError(f"backing slots disagree with the model at capacity {cap}, row {step}")
             row = (op, arg, *items, *([0] * (5 - len(items))), result, len(live), *backing)
             data.extend(row)
             if step <= REJECTED_EXTEND_STEP:
                 checkpoint.extend(row)
-            if step == REJECTED_EXTEND_STEP:
-                assert op == EXTEND and result == OOM
-    assert all(coverage[key] for key in ("rejected with spare", "exact extend")), coverage
+            if step == REJECTED_EXTEND_STEP and (op, result) != (EXTEND, OOM):
+                raise ValueError(f"expected an extend rejection at capacity {cap}, row {step}")
+    if not all(coverage[key] for key in ("rejected with spare", "exact extend")):
+        raise ValueError(f"extend coverage is incomplete: {coverage}")
     count = len(CAPS) * STEPS
-    assert len(data) == 8 + count * WIDTH
+    if len(data) != 8 + count * WIDTH:
+        raise ValueError(f"incorrect model table size: {len(data)} bytes for {count} rows")
     trials = [(f"{count} Fixed transitions", data, 0), ("buffer guards after rejected extend", checkpoint, 0)]
     for row, slot in ((REJECTED_EXTEND_STEP, 2), (count, 0)):
         broken = data.copy()
         at = 8 + (row - 1) * WIDTH + 9 + slot
-        assert broken[at] > 1, (row, slot, broken[at])
+        if broken[at] <= 1:
+            raise ValueError(f"altered row {row} must target a checked backing slot, got {broken[at]} at slot {slot}")
         broken[at] ^= 1
         trials.append((f"wrong backing slot at row {row}", broken, row * 16 + 5))
     return trials
 
 
-TARGET = "riscv32-raw"
-DRIVER = f"""import bounded_alloc_sequence as fixture
-import board
-
-main() word uses mem mmio:
- result=fixture.run<uint>({INPUT:#x})
- board.init()
- for _..4:
-  board.put(result as byte)
-  result=result>>8
- board.done()
- 0
-"""
-
-
-def check(qq, emulator, work, profile, vectors):
-    work.mkdir()
-    name = "bounded_alloc_sequence.qq"
-    shutil.copyfile(Path(__file__).parent / "fixtures" / name, work / name)
-    (work / "board.qq").write_text(VIRT)
-    (work / "main.qq").write_text(DRIVER)
-    image, receipt = work / "raw.bin", work / "receipt.json"
-    flags = (qq, "build", "--freestanding", f"--{profile}", "--stack-limit", "4096", "-t", TARGET)
-    run(work, *flags, "--verify-output", "--receipt", receipt, "main.qq", "-o", image)
-    report = json.loads(receipt.read_text(), object_pairs_hook=unique_fields)
-    check_receipt_schema(report, image, TARGET, True)
-    if report["release"] is not (profile == "release") or any(
-            report[key] for key in ("reachable_extern_count", "verified_syscalls", "verified_indirect_calls")):
-        raise AssertionError(report)
-    plain = work / "plain.bin"
-    run(work, *flags, "main.qq", "-o", plain)
-    if plain.read_bytes() != image.read_bytes():
-        raise AssertionError(f"--verify-output changed the RV32 {profile} image")
-    if not emulator:
-        print(f"PASS RV32 {profile} verified build")
-        return
-    rows = work / "rows.bin"
-    loader = f"loader,file={rows.name},addr={INPUT:#x},force-raw=on"
-    for label, data, expected in vectors:
-        rows.write_bytes(data)
-        actual, stderr = boot(emulator, image, loader=loader)
-        if actual != (struct.pack("<I", expected), 0) or stderr:
-            raise AssertionError(f"RV32 {profile} {label} expected {expected}, QEMU returned {actual!r} {stderr!r}")
-    print(f"PASS QEMU RV32 {profile} bounded allocator, guard checkpoint and two wrong expectations")
-
-
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-    parser.add_argument("--require-qemu", action="store_true", help="require a full-system QEMU virt boot")
-    args = parser.parse_args()
-    if not __debug__:
-        parser.error("model and receipt checks require Python assertions")
-    emulator = shutil.which("qemu-system-riscv32")
-    if not emulator:
-        if args.require_qemu:
-            parser.error("qemu-system-riscv32 is required")
-        print("SKIP RV32 QEMU boot, qemu-system-riscv32 unavailable")
-    vectors = tables()
-    print(f"Checking {vectors[0][0]} per profile")
-    os.environ["QQ_STD"] = str(Path(os.environ.get("QQ_STD") or ROOT / "std").resolve())
-    with TemporaryDirectory(prefix="qq-bounded-alloc-sequences-") as temp:
-        for profile in ("debug", "release"):
-            check(args.qq.resolve(), emulator, Path(temp) / profile, profile, vectors)
+    run_suite(suite_args(__doc__), "bounded-alloc-sequences", tables(), "bounded_alloc_sequence.qq", TYPES)
 
 
 if __name__ == "__main__":
