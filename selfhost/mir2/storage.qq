@@ -49,7 +49,7 @@ Storage.field(ty,ordinal uint) ?uint:
  if !(l.kind in RECORD,RECEIVER,OWNER)||ordinal>=l.fields.count: return none
  _fields[l.fields.first+ordinal]
 
-pkg Storage.function_inputs(ty,result uint) ?const []uint:
+Storage.function_inputs(ty,result uint) ?const []uint:
  l=lookup(ty) else: return none
  if l.kind!=FUNCTION||l.element!=result: return none
  first=l.fields.first

@@ -1,0 +1,75 @@
+/// Lower immutable local references to checked scalar functions.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/storage
+import mir2/signatures
+import mirv2_bridge: Builder
+import mirv2_bridge_expr: scalar
+
+// A function layout belongs to its declaration and must outlive all its callers.
+pkg prepare(sm const *Sema,table *signatures.Signatures,layouts *storage.Storage) uses alloc:
+ sites=safety_flags.CallbackSites{}
+ while id=sites.next(sm):
+  ei=sm.einfo[id]
+  if ei.rk!=RK_FNVAL||ei.r1>=sm.fns.len: continue
+  sig=mirv2_bridge_calls.entry(table,ei.r1) else: continue
+  if sig.reference_type!=0||sig.fallible||sig.view_from!=none: continue
+  f=sm.fns[ei.r1]
+  if f.recv!=NO||f.cap_n!=0||f.fallible||f.err_n!=0||f.par_n!=sig.params.count: continue
+  first=sig.params.first
+  end=first+sig.params.count
+  valid=true
+  for mode in table.param_modes[first..end]:
+   if mode!=signatures.BY_VALUE:
+    valid=false
+    break
+  if !valid: continue
+  tag=layouts.function_type(table.param_types[first..end],sig.result) else: continue
+  table.entries[ei.r1].reference_type=tag
+
+pkg bind(b *Builder,eid,ty uint,loc ir.SourceLoc) ?uint uses alloc:
+ if eid==NO||b.sm.ctx.exprs[eid].kind!=EK_IDENT: return none
+ ei=b.sm.einfo[eid]
+ if ei.rk!=RK_FNVAL||ei.ty!=ty||ei.fallible||ei.r1>=b.sm.fns.len: return none
+ if drop_plan.has_temp(b.sm,eid)||drop_plan.expr_acts(b.sm,eid).1!=0: return none
+ sig=mirv2_bridge_calls.entry(b.declarations,ei.r1) else: return none
+ if sig.reference_type==0: return none
+ layouts=b.layouts else: return none
+ inputs=layouts.function_inputs(sig.reference_type,sig.result) else: return none
+ f=b.sm.fns[ei.r1]
+ t=b.sm.tys[ty]
+ if t.flag||inputs.len!=t.b||t.b!=f.par_n||t.c!=f.ret||scalar(t.c)!=sig.result: return none
+ for i in 0..t.b:
+  param=b.sm.tids[t.a+i]
+  if param!=b.sm.fparams[f.par_s+i].ty||scalar(param)!=inputs[i]: return none
+ ref=b.m.function_ref(sig.reference_type,ei.r1,loc)
+ mirv2_bridge_record.copy_slot(b,ref,sig.reference_type,loc)
+
+pkg call(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ sm=b.sm
+ ex=sm.ctx.exprs[eid]
+ ci=sm.einfo[ex.a]
+ if sm.ctx.exprs[ex.a].kind!=EK_IDENT||ci.r1>=b.slots.len||sm.einfo[eid].ord_n!=0: return none
+ fid=closure.known_callee(sm,ex.a,ex.ival)
+ sig=mirv2_bridge_calls.entry(b.declarations,fid) else: return none
+ slot=b.slots[ci.r1]
+ if slot==NO||sig.reference_type==0||b.m.slots[slot]!=sig.reference_type: return none
+ f=sm.fns[fid]
+ if sm.einfo[eid].ty!=f.ret: return none
+ // The checker retires this binding on any write, address or capture.
+ // Read it in the continuation so only scalars spill across argument splits.
+ top=b.held.len
+ for i in 0..ex.ival:
+  arg=b.sm.ctx.cargs[ex.d+i]
+  if arg.has_name: return none
+  to=b.sm.fparams[f.par_s+i].ty
+  value=mirv2_bridge_calls.coerce(b,arg.val,to,loc) else: return none
+  if value==NO||b.m.code[value].ty!=b.declarations.param_types[sig.params.first+i]: return none
+  mirv2_bridge_logic.hold(b,value)
+ use args=vec.with_cap<uint>(ex.ival)
+ for i in top..b.held.len: args.push(mirv2_bridge_logic.read(b,i,loc))
+ mirv2_bridge_logic.release(b,top)
+ root=b.m.root(slot)
+ callee=b.m.capture(root)
+ b.m.call_indirect(callee,scalar(f.ret),args[..],loc)

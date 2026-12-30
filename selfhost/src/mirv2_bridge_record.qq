@@ -208,7 +208,8 @@ pkg copy_slot(b *Builder,src,ty uint,loc ir.SourceLoc) uint uses alloc:
 pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  lid=si.var_id
  if lid>=b.slots.len||b.slots[lid]!=NO: return false
- slot=snapshot(b,eid,si.var_ty,loc) else: return false
+ fnptr=si.var_ty<b.sm.tys.len&&b.sm.tys[si.var_ty].kind==K_FNPTR
+ slot=if fnptr: mirv2_bridge_function.bind(b,eid,si.var_ty,loc) else: snapshot(b,eid,si.var_ty,loc) else: return false
  b.slots[lid]=slot
  true
 
