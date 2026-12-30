@@ -6,7 +6,6 @@ import std/bytes
 import std/gzip
 import std/_deflate_zlib as zlib
 import std/_gzip_verify as frame
-import std/_png_palette as palette_decode
 import std/str
 import std/vec
 
@@ -173,6 +172,27 @@ _unfilter(rb []byte,h,stride,bpp uint)!PngErr:
     if lx < stride: row[x]+=_paeth(row[lx],prev[x],prev[lx])
   else: fail badpng
 
+/// Expands packed PNG palette indices to RGBA8 after byte filtering.
+_expand_palette(raw const []byte,w,h,stride,depth uint,palette,alpha str) vec.Vec<byte>!badpng uses alloc:
+ entries=palette.len/3
+ colors word[256]
+ for i..entries:
+  p=i*3
+  a=if i<alpha.len: alpha[i] else: 255 as byte
+  colors[i]=(palette[p] as word)|((palette[p+1] as word)<<8)|((palette[p+2] as word)<<16)|((a as word)<<24)
+ output=vec.zeros<byte>(w*h*4)
+ out=output[..]
+ mask=(1<<depth)-1
+ for y..h:
+  start=y*(stride+1)+1
+  row=raw[start..start+stride]
+  for x..w:
+   bit=x*depth
+   index=((row[bit>>3] as uint)>>(8-depth-(bit&7)))&mask
+   if index>=entries: fail badpng
+   bytes.write_u32_le(out,(y*w+x)*4,colors[index] as uint)
+ output
+
 _expand_rgba<T>(rb const []byte,w,h,bpp uint,ctype byte,key T) vec.Vec<byte> uses alloc:
  stride=w * bpp;row_bytes=stride+1
  px=vec.with_cap<byte>(w * h * 4)
@@ -312,7 +332,7 @@ decode_limited(data const []byte,max_pixels uint) Image!PngErr uses alloc:
  if zlib.adler32(raw[..])!=(bytes.read_u32_be(z,z.len - 4) as word): fail crc
  idat.close()
  _unfilter(raw[..],h,stride,bpp)?
- px=(if ctype==3: palette_decode.expand(raw[..],w,h,stride,depth,palette,alpha)?
+ px=(if ctype==3: _expand_palette(raw[..],w,h,stride,depth,palette,alpha)?
   elif seen_trns: _expand_rgba(raw[..],w,h,bpp,ctype,key) else: _expand_rgba(raw[..],w,h,bpp,ctype,_Opaque{}))
  raw.close()
  Image{=w =h =px}
