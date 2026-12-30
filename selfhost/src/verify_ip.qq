@@ -275,8 +275,9 @@ pkg ip_seed_entry(v *Ver,e *Env,fid,nloc,np uint) uses alloc:
   sa=if (o.a & 1)==0: pa else: nloc+pa;sb=if (o.b & 1)==0: pb else: nloc+pb
   if sa < e.vals.len&&sb < e.vals.len: env_add_off(e,sa,o.k,sb,o.no_wrap)
 
-pkg ip_begin_ret(v *Ver,fid,np uint):
- f=v.sm.fns[fid];w=Walk{want_mut=true};ver_mut_blk(v,f.body_s,f.body_n,&w)
+pkg ip_begin_ret(v *Ver,f FnInfo,np uint):
+ w=Walk{want_mut=true}
+ ver_mut_blk(v,f.body_s,f.body_n,&w)
  for qi..f.req_n {ver_mut_ex(v,v.ctx.ids[f.req_s+qi],&w)};for ei..f.ens_n {ver_mut_ex(v,v.ctx.ids[f.ens_s+ei],&w)}
  iv=0;il=0;rm=umin(np,12)
  for i..rm:
@@ -322,6 +323,15 @@ pkg ip_on_ret(v *Ver,e *Env,rv Ev,rex uint) uses alloc:
   v.ip.acc_rel_n=w
 
 pkg ip_invalidate_ret(v *Ver) {v.ip.acc_has=true;v.ip.acc_val=v_top();v.ip.acc_rlen=v_top();v.ip.acc_rel_n=0}
+// Track whether the return value can affect a verifier decision. Only
+// the initial pass can grant this state. Every later use can revoke it.
+pkg const UNUSED_VALUE=2
+_plain_scalar(r IpRet) bool: r.has_ret&&r.rel_n==0&&!v_empty_p(r.val)
+
+pkg ip_same_scalar(a,b IpRet,unused bool) bool:
+ if !a.done||!b.done: return false
+ (unused&&_plain_scalar(a)&&_plain_scalar(b))||_ret_eq(a,b)
+
 pkg ip_finish_ret(v *Ver,fid uint):
  ri=v.ip.ret_idx[fid];if ri==NO: return
  rt=v.ip.rets[ri];rt.done=true
@@ -336,6 +346,9 @@ pkg ip_finish_ret(v *Ver,fid uint):
    rt.rel_n=v.ip.acc_rel_n
    for j..rt.rel_n: rt.rels[j]=v.ip.acc_rels[j]
    v.ip.flags[fid]|=IP_HAS_RET
+   if (v.ip.active_pass==1&&(v.ip.flags[fid]&(IP_DO_RET|IP_ELIG))==IP_DO_RET&&
+    f.ret==T_U64&&f.req_n==0&&f.ens_n==0&&_plain_scalar(rt)):
+    v.con.visited[fid]=UNUSED_VALUE
   else {rt.has_ret=false;v.ip.flags[fid]&=~IP_HAS_RET}
  v.ip.rets[ri]=rt;if v.sm.fns[fid].ens_n > 0 {con_extract_ens_ret(v,fid)}
 

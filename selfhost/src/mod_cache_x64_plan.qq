@@ -6,10 +6,13 @@ import pool.*
 pkg const LIMIT=32<<20
 _KIND="xparts"
 
+pkg struct Leaf: before,after,count uint
+
 pkg struct Plan:
  dirty,key,saved str
  calls impact.Calls
  requested,equal,ready,mir bool
+ leaf Leaf
  proof,candidate uint
  raw Buf
  file,expr_limit,stmt_limit,rows,eq_start,eq_end uint
@@ -30,11 +33,17 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  equal=mod_cache_x64_proof.equivalent(live)
  if live.fn_undo.len==0&&!equal: return
  target=0
+ leaf=Leaf{}
  if edit=edits:
-  if mod_cache_x64_proof.candidate(live,edit): target=live.fn_undo[0].fid+1
+  if mod_cache_x64_proof.candidate(live,edit):
+   row=live.fn_undo[0]
+   target=row.fid+1
+   if edit.scalar():
+    leaf=Leaf{row.old.body_s,sm.fns[row.fid].body_s,row.old.body_n}
  dirty=live.sm.ctx.sp.dup(changed[..] as str)
  parts=&live.sm.reach_state.parts
  parts.candidate=target
+ parts.leaf=leaf
  parts.equal=equal
  // If no checked body changed, the token and line comparison covers the entire file.
  parts.file=if live.fn_undo.len==0: ast.NO else: live.file

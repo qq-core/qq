@@ -281,6 +281,38 @@ pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal,
   prior=if g.gl==GL_BOUNDS&&v.reads.len > v.read_base: _prior_read(v,g.e1,g.e2) else: NO
   v.paths.push(SmtPath{live=v.smt_trail.live =prior});v.smt_q.push(g)
 
+// The first interprocedural pass can use different facts at a root.
+// Compare the old and new body in both contexts. Scalar leaves cannot
+// introduce calls, contracts or check sites for the later passes.
+_replay_body(v *Ver,fid,body uint) uses alloc:
+ f=v.sm.fns[fid]
+ f.body_s=body
+ _verify_fn(v,fid,f)
+
+_scalar_return(ctx *Ctx,sm *Sema,fid,body uint,flags byte) IpRet uses alloc:
+ use v=_ver_new(ctx,sm,VerOpts{brief=true},false,false)
+ v.tail_ok=false
+ v.ip.active_pass=1
+ v.ip.cur_ret_fid=fid
+ v.ip.flags.grow_fill(fid+1,0)
+ v.ip.flags[fid]=flags
+ v.ip.ret_idx.grow_fill(fid+1,0)
+ v.ip.rets.push(IpRet{val=v_top() rlen=v_top()})
+ v.con.visited.reset_zeros(fid+1)
+ _replay_body(&v,fid,body)
+ ip_finish_ret(&v,fid)
+ v.ip.rets[0]
+
+pkg same_scalar_return(ctx *Ctx,sm *Sema,fid,old_body uint,unused bool) bool uses alloc:
+ f=sm.fns[fid]
+ if f.ret==T_BOOL||f.nlocals>16||f.body_n>12: return false
+ for top..2:
+  flags=(IP_ACTIVE|IP_DO_RET|(top*IP_TOP)) as byte
+  a=_scalar_return(ctx,sm,fid,old_body,flags)
+  b=_scalar_return(ctx,sm,fid,f.body_s,flags)
+  if !ip_same_scalar(a,b,unused&&f.ret==T_U64): return false
+ true
+
 _verify_fn(v *Ver,fid uint,f FnInfo) uses alloc:
  // Return summaries can change a caller's proof before the elision pass.
  v.con.visited[fid]=1
@@ -317,7 +349,7 @@ _verify_fn(v *Ver,fid uint,f FnInfo) uses alloc:
  if f.nlocals > MAX_LOC: env.over=true
  for i..np {pt=v.sm.fparams[f.par_s+i].ty;env.vals[i]=v_for_ty(v.sm,pt)}
  if v.ip.active_pass>=2: ip_seed_entry(v,&env,fid,nloc,np)
- if v.ip.cur_ret_fid==fid: ip_begin_ret(v,fid,np)
+ if v.ip.cur_ret_fid==fid: ip_begin_ret(v,f,np)
  if f.ens_n > 0: con_begin_fn_ens(v,fid)
  for i..f.req_n:
   re=v.ctx.ids[f.req_s+i]

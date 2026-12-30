@@ -222,7 +222,9 @@ _eval_callee(v *Ver,e *Env,id uint,arg_v []Val,arg_sl []uint,
  if k==EK_CALL:
   ci=&v.sm.einfo[ea]
   if ci.rk==RK_FN&&ci.r1 < v.ip.flags.len&&(v.ip.flags[ci.r1] & (IP_HAS_RET|IP_TOP))==(IP_HAS_RET|IP_TOP):
-   rt=v.ip.rets[v.ip.ret_idx[ci.r1]]
+   fid=ci.r1
+   v.con.visited[fid]=1
+   rt=v.ip.rets[v.ip.ret_idx[fid]]
    if rt.has_ret&&(v.sm.is_int(ety)||ety==T_BOOL): return _ev_v(ver_trunc(v.sm,rt.val,ety))
  _ev_v(v_for_ty(v.sm,ety))
 

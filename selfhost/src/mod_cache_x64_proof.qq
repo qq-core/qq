@@ -146,16 +146,24 @@ _checked(live const *serve_inc.Live,edits ?const *mod_cache_scalar_edit.Edits=no
 
 // The scheduling scan sees the same operations for a scalar edit or a
 // changed string argument to the same direct call. The verifier can use
-// the new length only if it visits the caller. Keep synthesized bodies
-// out unless they implement type-derived equality.
-_unseen(g const *XGen,r const *reach.Reach,seen str) bool:
- p=&g.sm.reach_state.parts
- n=g.sm.reach_state.origin.functions
- if p.candidate==0||p.candidate>n||seen.len!=g.sm.fns.len||n>seen.len: return false
- if seen[p.candidate-1]!=0: return false
- for fid in n..seen.len:
+// the new length only if it visits the caller. A visited scalar leaf
+// must preserve every observed return fact. Keep synthesized bodies out unless
+// they implement type-derived equality.
+_preserved(g *XGen,r const *reach.Reach,total uint) bool uses alloc:
+ sm=g.sm
+ p=&sm.reach_state.parts
+ n=sm.reach_state.origin.functions
+ if p.candidate==0||p.candidate>n||n>total: return false
+ for fid in n..total:
   if r.fn_live[fid]&&(fid<p.eq_start||fid>=p.eq_end): return false
- true
+ id=p.candidate-1
+ observed=p.decisions()[4+id]
+ if observed==0: return true
+ // Only replay a visited scalar leaf if lowering left the checked body in place.
+ leaf=p.leaf
+ f=&sm.fns[id]
+ if leaf.count==0||f.body_s!=leaf.after||f.body_n!=leaf.count: return false
+ verify.same_scalar_return(g.sm.ctx,g.sm,id,leaf.before,observed==verify_ip.UNUSED_VALUE)
 
 pkg fresh(g *XGen,r *reach.Reach) uses alloc:
  if !g.unchecked&&(bk_util.has_seq_idx(g.sm)||(g.release&&verify_contract.has_any_con(g.sm,&r.fn_live))):
@@ -189,13 +197,26 @@ pkg encode(g const *XGen) Buf uses alloc:
   w.u32_le(site)
  w.into_buf()
 
+// After fresh verification the return-use marker has served its purpose.
+// Require identical visited functions, contract masks and elided sites.
+pkg same_checks(saved,current str) bool:
+ if saved==current: return true
+ if saved.len!=current.len||current.len<8: return false
+ n=bytes.read_u32_le(current,0)
+ if n>current.len-8||bytes.read_u32_le(saved,0)!=n: return false
+ for i..n:
+  a=saved[4+i];b=current[4+i]
+  if a!=b&&(a==0||b==0||a>verify_ip.UNUSED_VALUE||b>verify_ip.UNUSED_VALUE): return false
+ saved[4+n..]==current[4+n..]
+
 pkg restore(g *XGen,r const *reach.Reach) bool!short uses alloc:
- use cur=bytes.reader(g.sm.reach_state.parts.decisions())
- n=cur.u32_le()?
+ use head=bytes.reader(g.sm.reach_state.parts.decisions())
+ n=head.u32_le()?
  if n!=0&&n!=g.sm.fns.len: return false
- seen=cur.take_str(n)?
- for b in seen: if b>1: return false
- if g.sm.reach_state.origin.edited&&!g.sm.reach_state.parts.equal&&!_unseen(g,r,seen): return false
+ seen=head.take_str(n)?
+ for b in seen: if b>verify_ip.UNUSED_VALUE: return false
+ if g.sm.reach_state.origin.edited&&!g.sm.reach_state.parts.equal&&!_preserved(g,r,n): return false
+ use cur=bytes.reader(g.sm.reach_state.parts.decisions()[4+n..])
  nf=cur.u32_le()?
  // Skipped verification cannot supply either contract masks or elided sites.
  if n==0&&(nf!=0||cur.remaining()!=0): return false

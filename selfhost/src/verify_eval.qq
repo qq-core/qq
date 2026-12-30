@@ -39,7 +39,7 @@ _eval_branch_cond(v *Ver,e *Env,id uint) uses alloc:
  if v.ctx.exprs[other].kind!=EK_IDENT&&!is_const_ex(v,other): return
  if v.sm.is_int(v.sm.einfo[ix].ty)&&v.sm.is_int(v.sm.einfo[other].ty): refine_checked_slice_read(v,e,ix,record=false)
 
-_eval_call(v *Ver,e *Env,call_eid,ea,ed,eiv,eln,rty uint) Ev uses alloc:
+_eval_call(v *Ver,e *Env,call_eid,ea,ed,eiv,eln,rty uint,operand ?*uint) Ev uses alloc:
  ci=&v.sm.einfo[ea];crk=ci.rk;cr1=ci.r1
  if crk==RK_BUILTIN:
   if cr1==BI_CAST&&eiv>=1:
@@ -63,8 +63,14 @@ _eval_call(v *Ver,e *Env,call_eid,ea,ed,eiv,eln,rty uint) Ev uses alloc:
  if v.peek: return if crk==RK_IFACE_CALL: ev_top() else: ev_v(v_for_ty(v.sm,rty))
  is_dir=(crk in RK_FN,RK_METHOD)&&cr1 < v.ip.flags.len&&v.sm.einfo[call_eid].rk!=RK_PUSH_FSTR
  fl=if is_dir: v.ip.flags[cr1] else: 0
- if (v.ip.active_pass==2&&(fl & (IP_ELIG|IP_TOP))==IP_ELIG)||(
-  v.ip.active_pass>=1&&(fl & IP_HAS_RET)!=0)||(is_dir&&v.ip.active_pass>=2&&v.sm.fns[cr1].req_n > 0):
+ has_ret=v.ip.active_pass>=1&&(fl & IP_HAS_RET)!=0
+ if has_ret&&v.con.visited[cr1]==UNUSED_VALUE:
+  if slot=operand:
+   if rty==T_U64&&crk==RK_FN: *slot=cr1
+   else: v.con.visited[cr1]=1
+  else: v.con.visited[cr1]=1
+ if (has_ret||(v.ip.active_pass==2&&(fl & (IP_ELIG|IP_TOP))==IP_ELIG)||
+  (is_dir&&v.ip.active_pass>=2&&v.sm.fns[cr1].req_n > 0)):
   return ip_eval_call(v,e,call_eid,ea,ed,eiv,rty)
  v.ret_src_eid=NO;v.ret_rel_n=0
  if (crk==RK_METHOD||crk==RK_IFACE_CALL)&&v.ctx.exprs[ea].kind==EK_FIELD: _=eval_ex(v,e,v.ctx.exprs[ea].a)
@@ -73,7 +79,7 @@ _eval_call(v *Ver,e *Env,call_eid,ea,ed,eiv,eln,rty uint) Ev uses alloc:
  if !(crk==RK_FN&&fn_is_pure(v.ctx,v.sm,&v.fn_pure,cr1,0)): ver_havoc_mem(v,e)
  if crk==RK_IFACE_CALL: ev_top() else: ev_v(v_for_ty(v.sm,rty))
 
-pkg eval_ex(v *Ver,e *Env,id uint) Ev uses alloc:
+pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none) Ev uses alloc:
  if id==NO||e.dead: return ev_top()
  ex=&v.ctx.exprs[id];k=ex.kind;ea=ex.a;eb=ex.b;ec=ex.c;ed=ex.d;eln=ex.line;eiv=ex.ival;efl=ex.flag
  ei=&v.sm.einfo[id];ety=ei.ty;erk=ei.rk;er1=ei.r1;er2=ei.r2
@@ -122,7 +128,15 @@ pkg eval_ex(v *Ver,e *Env,id uint) Ev uses alloc:
     if !(rb.over==e.over&&rb.br==e.br&&expr_pure(v.ctx,eb)&&expr_pure(v.ctx,ec)): ver_env_join(e,&rb)
    ver_env_put(v,rb)
    return if ia&&be.v.hi==0: ev_x(0) elif !ia&&be.v.lo > 0: ev_x(1) else: ev_v(v_bool())
-  ae=eval_ex(v,e,eb);be=eval_ex(v,e,ec);ta=v.sm.einfo[eb].ty;tb=v.sm.einfo[ec].ty
+  // A slotless nonempty value compared for equality with an unconstrained
+  // integer cannot settle the comparison. Track only immediate operands.
+  eq=ea==BO_EQ||ea==BO_NE
+  lhs=NO;rhs=NO
+  ae=eval_ex(v,e,eb,if eq: &lhs else: none)
+  be=eval_ex(v,e,ec,if eq: &rhs else: none)
+  if lhs!=NO&&(lhs==rhs||!v_top_p(be.v)): v.con.visited[lhs]=1
+  if rhs!=NO&&!v_top_p(ae.v): v.con.visited[rhs]=1
+  ta=v.sm.einfo[eb].ty;tb=v.sm.einfo[ec].ty
   if BO_EQ <=ea <=BO_GE:
    cs=ver_cmp_sg(v.sm,ta,tb)
    if cs==2: return ev_v(v_bool())
@@ -165,7 +179,7 @@ pkg eval_ex(v *Ver,e *Env,id uint) Ev uses alloc:
    ver_env_put(v,missing)
   if ety==v.sm.einfo[ea].ty {if v.ret_src_eid==ea: v.ret_src_eid=id;return r}
  elif k in EK_ADDROF,EK_DEREF: _=eval_ex(v,e,ea)
- elif k==EK_CALL: return _eval_call(v,e,id,ea,ed,eiv,eln,ety)
+ elif k==EK_CALL: return _eval_call(v,e,id,ea,ed,eiv,eln,ety,operand)
  elif k==EK_IN {_=eval_ex(v,e,ea);for i..ec: _=eval_ex(v,e,v.ctx.ids[eb+i])}
  elif k==EK_STRUCT {for i..ec: _=eval_ex(v,e,v.ctx.lfields[eb+i].val)}
  elif k==EK_FSTR {for i..ec {pe=v.ctx.ids[ea+i];if pe!=NO: _=eval_ex(v,e,pe)}}

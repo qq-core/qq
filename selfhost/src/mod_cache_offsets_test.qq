@@ -109,14 +109,65 @@ test "resized call arguments require an unvisited caller":
  use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
  trial.restore("sink(s str): _=s\nmain() uint:\n sink(\"x\")\n 0\n")
 
-Trial.restore(edited str) uses io alloc mem:
+_scalar(before,after str,preserve bool,recheck bool=false) uses io alloc mem:
+ use ctx=ctx_new()
+ _parse(&ctx,before)
+ use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ trial.restore(after,preserve,recheck)
+
+test "an unknown comparison preserves only the immediate call":
+ use pool=pool_new()
+ a="width(n uint) uint: if n==32: "
+ b=" else: n*4\nmain() uint:\n a uint[1]=[63]\n s=\"a\"\n if width(32)==a[0]: return s[0] as uint\n 0\n"
+ _scalar(join3(&pool,a,"64",b),join3(&pool,a,"63",b),true)
+ b=" else: n*4\nmain() uint:\n a uint[1]=[63]\n s=\"a\"\n if width(32)==a[width(32)&3]: return s[0] as uint\n 0\n"
+ _scalar(join3(&pool,a,"64",b),join3(&pool,a,"63",b),false)
+ a="width() uint: "
+ b="\nmain() uint:\n a uint[1]=[63]\n s=\"a\"\n if width()==a[0]: return s[(width()!=63) as uint] as uint\n 0\n"
+ _scalar(join3(&pool,a,"64",b),join3(&pool,a,"63",b),false)
+
+test "the other operand can be an index inside the branch":
+ use pool=pool_new()
+ a="width() uint: "
+ b="\nmain() uint:\n a uint[1]=[1]\n x=a[0]\n s=\"a\"\n if x==width(): return s[x] as uint\n 0\n"
+ _scalar(join3(&pool,a,"0",b),join3(&pool,a,"1",b),true)
+
+test "fresh checks agree after a return range widens or narrows":
+ use pool=pool_new()
+ a="width(n uint) uint: if n==32: 64 else: n*"
+ b="\nmain() uint:\n a uint[1]=[63]\n s=\"a\"\n if width(32)==a[0]: return s[0] as uint\n 0\n"
+ narrow=join3(&pool,a,"4",b)
+ wide=join3(&pool,a,"1",b)
+ _scalar(narrow,wide,false,recheck=true)
+ _scalar(wide,narrow,false,recheck=true)
+
+test "visited scalar leaves preserve known bits and parameter relations":
+ use pool=pool_new()
+ a="width(n uint) uint: if n==32: "
+ b=" else: n*4\nmain() uint: \"a\"[width(32)&3] as uint\n"
+ src=join3(&pool,a,"64",b)
+ _scalar(src,join3(&pool,a,"60",b),true)
+ _scalar(src,join3(&pool,a,"63",b),false)
+ a="pick(x,y uint) uint: "
+ b="\nmain() uint: \"a\"[pick(0,1)] as uint\n"
+ _scalar(join3(&pool,a,"x",b),join3(&pool,a,"y",b),false)
+
+_decisions(sm *tys.Sema) Buf uses alloc mem:
+ use r=reach.compute(sm,sm.main_fn,false)
+ use g=x64_gen.XGen{=sm release=true ro_map=map.str_new() optimizer=mod_cache_x64_opt.empty()}
+ mod_cache_x64_proof.fresh(&g,&r)
+ mod_cache_x64_proof.encode(&g)
+
+Trial.restore(edited str,summary ?bool=none,recheck bool=false) uses io alloc mem:
  chk.check_into(&live.sm,false,false,false,0,base=&base)
  assert(live.sm.ctx.errs==0)
+ use saved=if summary!=none: _decisions(&live.sm) else: str.buf_new()
  live.capture(&base,1)
  use next=ctx_new()
  _parse(&next,edited)
  use edits=mod_cache_scalar_edit.Edits{}
- assert(mod_cache_restore.preflight(&next,0,live.sm.ctx.files[0].src,"",&edits)&&edits.resized())
+ assert(mod_cache_restore.preflight(&next,0,live.sm.ctx.files[0].src,"",&edits))
+ assert(if summary==none: edits.resized() else: edits.scalar())
  assert(live.apply_loaded(&base,0,edited))
  live.sm.reach_state.origin.functions=live.sm.fns.len
  live.sm.reach_state.origin.call_edges=1024
@@ -126,8 +177,14 @@ Trial.restore(edited str) uses io alloc mem:
  assert(mod_cache_verify_body.same(&live,&edits)&&!live.sm.reach_state.parts.equal)
  assert(live.fn_undo.len==1)
  id=live.fn_undo[0].fid
- assert(_restore(&live.sm,id,false))
- assert(!_restore(&live.sm,id,true))
+ if same=summary:
+  assert(saved.len>4+id&&saved.as_str()[4+id]!=0)
+  use current=_decisions(&live.sm)
+  assert(mod_cache_x64_proof.same_checks(saved.as_str(),current.as_str())==(same||recheck))
+  assert(_read(&live.sm,saved.as_str())==same)
+ else:
+  assert(_restore(&live.sm,id,false))
+  assert(!_restore(&live.sm,id,true))
  live.revert()
 
 _restore(sm *tys.Sema,id uint,visited bool) bool uses alloc:
@@ -135,9 +192,12 @@ _restore(sm *tys.Sema,id uint,visited bool) bool uses alloc:
  w.u32_le(sm.fns.len)
  for i..sm.fns.len: w.u8((visited&&id==i) as byte)
  w.u32_le(0)
- sm.reach_state.parts.rows=w.buf.len
+ _read(sm,w.buf.as_str())
+
+_read(sm *tys.Sema,data str) bool uses alloc:
+ sm.reach_state.parts.rows=data.len
  sm.reach_state.parts.raw.clear()
- sm.reach_state.parts.raw.push(w.buf.as_str())
+ sm.reach_state.parts.raw.push(data)
  use r=reach.Reach{}
  use g=x64_gen.XGen{=sm ro_map=map.str_new() optimizer=mod_cache_x64_opt.empty()}
  mod_cache_x64_proof.restore(&g,&r) !_: false
