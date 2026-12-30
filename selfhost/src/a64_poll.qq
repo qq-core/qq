@@ -131,3 +131,99 @@ pkg emit(a *Asm,imps *Vec<str>,trap_pos,wait,state uint) uint uses alloc:
  for i..5: a.ldp_off(19+2 * i,20+2 * i,SP,((i+1) * 16) as int)
  a.ldp_off(FP,LR,SP,0);a.add_imm(SP,SP,frame);a.ret()
  p
+
+// A blocking-only program needs neither a clock nor the general finite wait loop.
+_wait_socket(a *Asm,imps *Vec<str>,wait uint,timed bool) uses alloc:
+ retry=a.pos()
+ a.mov_sp(0,SP)
+ a.movz(1,1,0)
+ a.movn(2,0,0)
+ if wait!=0:
+  if timed:
+   a.cmp_imm(21,0)
+   a.add_imm(3,SP,16)
+   a.csel(3,3,31,CC_NE)
+   a.csel(2,21,2,CC_NE)
+  else: a.mov_reg(3,31)
+  a.bl_pos(wait)
+  return
+ a64_rt.call_imp(a,imps,"_poll")
+ a.cmp32(0,31)
+ returned=a.reserve()
+ a64_rt.cmp_eintr(a,imps)
+ a.b_cc(CC_EQ,(retry as int) - (a.pos() as int))
+ a.movn(0,0,0)
+ a.patch_cc_here(returned,CC_GE)
+
+// X22 is the fresh socket. Reuse the address as pollfd and SO_ERROR after connect.
+// Timed calls keep the duration in X21 and the start in the old resolver scratch.
+pkg connect(a *Asm,imps *Vec<str>,wait,nb,clock uint) uses alloc:
+ timed=nb!=0
+ clock_fail=0
+ nb_fail=0
+ if timed:
+  a.ldr_uoff(21,SP,4,76)
+  plain=a.reserve()
+  a.bl_pos(clock)
+  a.cmp(0,1)
+  clock_fail=a.reserve()
+  a.str_uoff(0,SP,8,16)
+  a.mov_reg(0,22)
+  a.movz(1,1,0)
+  a.bl_pos(nb)
+  nb_fail=a.reserve()
+  a.patch_cbz_here(plain,21)
+ a.mov_reg(0,22)
+ a.mov_sp(1,SP)
+ a.movz(2,16,0)
+ a64_rt.call_imp(a,imps,"_connect")
+ connected=a.reserve()
+ a64_rt.cmp_eintr(a,imps)
+ plain_error=0
+ if timed:
+  interrupted=a.reserve()
+  plain_error=a.reserve()
+  a.cmp_imm(0,36) // EINPROGRESS
+  a.patch_cc_here(interrupted,CC_EQ)
+ failed=a.reserve()
+ a.str_uoff(22,SP,4,0)
+ a.movz(9,4,0) // POLLOUT
+ a.str_uoff(9,SP,4,4)
+ _wait_socket(a,imps,wait,timed)
+ a.movz(9,1,0)
+ a.cmp32(0,9)
+ wait_failed=a.reserve()
+ a.ldr_uoff(9,SP,2,6)
+ not_ready=a.reserve()
+ a.mov_imm64(9,0xffff_ffff_0000_0004) // length 4, SO_ERROR unset
+ a.str_uoff(9,SP,8,8)
+ a.mov_reg(0,22)
+ a.movz(1,0xffff,0) // SOL_SOCKET
+ a.movz(2,0x1007,0) // SO_ERROR
+ a.add_imm(3,SP,12)
+ a.add_imm(4,SP,8)
+ a64_rt.call_imp(a,imps,"_getsockopt")
+ a.cmp32(0,31)
+ probe_fail=a.reserve()
+ a.ldr_uoff(9,SP,8,8)
+ a.cmp_imm(9,4)
+ error=a.reserve()
+ a.patch_cbz_w_here(connected,0)
+ if timed:
+  plain=a.reserve()
+  a.mov_reg(0,22)
+  a.mov_reg(1,31)
+  a.bl_pos(nb)
+  a.patch_cbz_here(plain,21)
+ done=a.reserve()
+ if timed:
+  a.patch_cc_here(clock_fail,CC_NE)
+  a.patch_cbnz_here(nb_fail,0)
+  a.patch_cbz_here(plain_error,21)
+ a.patch_cc_here(failed,CC_NE)
+ a.patch_cc_here(wait_failed,CC_NE)
+ a.patch_tbz_here(not_ready,9,2)
+ a.patch_cc_here(probe_fail,CC_NE)
+ a.patch_cc_here(error,CC_NE)
+ a.movn(0,0,0)
+ a.patch_b_here(done)

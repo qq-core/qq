@@ -138,10 +138,9 @@ emit_ext(a *Asm,used uint,need_fs_at,need_cv_wait_timeout bool,cstr_pos,trap_pos
  if timed||_has(used,RT_FD_NB): rpos[RT_FD_NB]=_emit_fd_set_nonblock(a,imps,gate)
  wait=if timed||_has(used,RT_POLL): _emit_wait(a,imps,rpos[RT_CLOCK_NS],timed) else: 0
  if timed:
-  dial=_emit_dial(a,imps,rpos[RT_FD_NB],wait,rpos[RT_CLOCK_NS])
   if _has(used,RT_TCP_CONN) { rpos[RT_TCP_CONN]=a.pos(); a.mov_reg(4,31) }
-  rpos[RT_TCP_TIMED]=_emit_tcp_connect(a,imps,cstr_pos,dial)
- elif _has(used,RT_TCP_CONN): rpos[RT_TCP_CONN]=_emit_tcp_connect(a,imps,cstr_pos,0)
+  rpos[RT_TCP_TIMED]=_emit_tcp_connect(a,imps,cstr_pos,wait,rpos[RT_FD_NB],rpos[RT_CLOCK_NS])
+ elif _has(used,RT_TCP_CONN): rpos[RT_TCP_CONN]=_emit_tcp_connect(a,imps,cstr_pos,wait,0,0)
  if _has(used,RT_POLL): rpos[RT_POLL]=a64_poll.emit(a,imps,trap_pos,wait,state)
  if _has(used, RT_SYS_RANDOM): rpos[RT_SYS_RANDOM] = _emit_sys_random(a, imps)
 
@@ -358,46 +357,14 @@ _emit_wait(a *Asm,imps *Vec<str>,clock uint,timed bool) uint:
  _rest3(a,64,0)
  p
 
-// X0 fd, X1 sockaddr_in, X2 milliseconds. The caller owns the descriptor on failure.
-_emit_dial(a *Asm,imps *Vec<str>,nb,wait,clock uint) uint:
- p=_save3(a,64,16)
- a.mov_reg(19,0); a.mov_reg(20,1); a.mov_reg(21,2)
- a.bl_pos(clock);a.cmp(0,1);start_fail=a.reserve()
- a.str_uoff(0,SP,8,8) // Reuse SO_ERROR scratch until poll returns.
- a.mov_reg(0,19); a.movz(1,1,0); a.bl_pos(nb); nb_fail=a.reserve()
- a.mov_reg(0,19); a.mov_reg(1,20); a.movz(2,16,0); call_imp(a,imps,"_connect")
- connected=a.reserve()
- cmp_eintr(a,imps); interrupted=a.reserve()
- a.cmp_imm(0,36); failed=a.reserve() // EINPROGRESS
- a.patch_cc_here(interrupted,CC_EQ)
- a.str_uoff(19,SP,4,0); a.movz(9,4,0); a.str_uoff(9,SP,4,4) // POLLOUT
- a.mov_sp(0,SP)
- a.movz(1,1,0)
- a.mov_reg(2,21)
- a.add_imm(3,SP,8)
- a.bl_pos(wait)
- a.cmp_imm(0,0); timed_out=a.reserve()
- a.ldr_uoff(9,SP,2,6); not_ready=a.reserve()
- a.mov_imm64(9,0xffff_ffff_0000_0004); a.str_uoff(9,SP,8,8) // length 4, SO_ERROR unset
- a.mov_reg(0,19); a.movz(1,0xffff,0); a.movz(2,0x1007,0) // SOL_SOCKET, SO_ERROR
- a.add_imm(3,SP,12); a.add_imm(4,SP,8); call_imp(a,imps,"_getsockopt")
- a.cmp32(0,31); probe_fail=a.reserve()
- a.ldr_uoff(9,SP,8,8); a.cmp_imm(9,4); err=a.reserve()
- a.patch_cbz_w_here(connected,0)
- a.mov_reg(0,19); a.mov_reg(1,31); a.bl_pos(nb); done=a.reserve()
- a.patch_cc_here(start_fail,CC_NE);a.patch_cbnz_here(nb_fail,0);a.patch_cc_here(failed,CC_NE)
- a.patch_cc_here(timed_out,CC_LE); a.patch_tbz_here(not_ready,9,2)
- a.patch_cc_here(probe_fail,CC_NE); a.patch_cc_here(err,CC_NE)
- a.movn(0,0,0); a.patch_b_here(done)
- _rest3(a,64,16)
- p
-
-
-_emit_tcp_connect(a *Asm, imps *Vec<str>, cstr_pos, dial uint) uint:
+_emit_tcp_connect(a *Asm,imps *Vec<str>,cstr_pos,wait,nb,clock uint) uint:
  p = _save3(a, 128, 80) // [0..16]=sa, [16..64]=hints/endpoints, [64]=res/one
  a.str_uoff(3,SP,1,72) // write_first
  invalid=0
- if dial!=0 { a.lsr_imm(9,4,31); invalid=a.reserve(); a.str_uoff(4,SP,4,76) }
+ if nb!=0:
+  a.lsr_imm(9,4,31)
+  invalid=a.reserve()
+  a.str_uoff(4,SP,4,76)
  a.movz(3, 0xffff, 0); a.cmp(2, 3); j_bad_port = a.reserve()
  a.mov_reg(21, 2); a.bl_pos(cstr_pos); a.mov_reg(19, 0)
  _init_sockaddr(a, 21)
@@ -428,15 +395,10 @@ _emit_tcp_connect(a *Asm, imps *Vec<str>, cstr_pos, dial uint) uint:
  for i..4: a.mov_reg(4+i,31)
  call_imp(a,imps,"_connectx"); checked=a.reserve()
  a.patch_cbz_here(eager,9)
- a.mov_sp(1,SP); after=0
- if dial!=0:
-  a.ldr_uoff(2,SP,4,76); blocking=a.reserve()
-  a.bl_pos(dial); after=a.reserve()
-  a.patch_cbz_here(blocking,2)
- a.movz(2,16,0); call_imp(a,imps,"_connect")
- if dial!=0: a.patch_b_here(after)
+ a64_poll.connect(a,imps,wait,nb,clock)
  a.patch_b_here(checked)
- a.sxtw(0, 0); a.cmp_imm(0, 0); j_bad_conn = a.reserve()
+ a.cmp32(0,31)
+ j_bad_conn=a.reserve()
  a.mov_reg(0, 22); j_done = a.reserve()
  a.patch_cc_here(j_bad_conn, CC_LT)
  a.mov_reg(0, 22); call_imp(a, imps, "_close")
@@ -446,7 +408,7 @@ _emit_tcp_connect(a *Asm, imps *Vec<str>, cstr_pos, dial uint) uint:
  a.mov_reg(0, 19); call_imp(a, imps, "_free")
  a.patch_cc_here(j_bad_sock, CC_LT)
  a.patch_cc_here(j_bad_port, CC_HI)
- if dial!=0: a.patch_cbnz_here(invalid,9)
+ if nb!=0: a.patch_cbnz_here(invalid,9)
  a.patch_b_here(j_ret_neg)
  a.movn(0, 0, 0)
  a.patch_b_here(j_done)
