@@ -240,8 +240,7 @@ _parse_test(p *Parser, ln, col uint) Decl:
 _parse_err_alias(p *Parser, ln, col uint) Decl:
  p.bump()
  nm = p.expect_id("error alias name")
- _=p.expect(TK_EQ, "`=`")
- e=err_syntax.parse_set(p)
+ e=err_syntax.parse_alias(p)
  Decl{kind=DK_ERRALIAS file=p.file line=ln =col name=nm a=e.add_s b=e.add_n c=e.sub_s d=e.sub_n ty=NO val=NO}
 
 _opt_decl_ty(p *Parser) uint:

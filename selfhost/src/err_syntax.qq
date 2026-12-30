@@ -34,6 +34,14 @@ _parse_payload_type(p *Parser,allowed bool) uint uses alloc mem io:
     err_code(p.ctx,"E010",p.file,name.line,name.col,msg)
  p.parse_ty()
 
+pkg parse_alias(p *Parser) CallableErrors uses alloc mem io:
+ if p.expect(TK_EQ,"`=`")&&!p.at_id()&&(p.at(TK_LPAREN)||p.starts_ty()):
+  t=p.cur()
+  err_code(p.ctx,"E011",p.file,t.line,t.col,"'type' only names error sets. Write the type inline or define a struct")
+  _=p.parse_ty()
+  return CallableErrors{}
+ parse_set(p)
+
 // Keep payload slots local until their tag span is committed. A nested
 // callable can commit its own tags while the parent payload is parsed.
 pkg parse_set(p *Parser,stop_before_closure_block bool=false) CallableErrors uses alloc mem io:

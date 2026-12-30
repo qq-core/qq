@@ -133,6 +133,16 @@ def bare_aliases(case, compilers):
     inspect(compilers[-1], private=True)
 
 
+def alias_recovery(case, compilers):
+    message = "'type' only names error sets. Write the type inline or define a struct"
+    case.write_text("type Pair = (uint, str.Buf)\ntype Good = data((uint, byte))\ntype Ptr = ?*Pair\n")
+    for compiler in compilers:
+        errors = json.loads(run(compiler, "check", "--json", case, status=1))["errors"]
+        rows = [(e["code"], e["line"], e["col"], e["msg"]) for e in errors]
+        if rows != [("E011", 1, 13, message), ("E011", 3, 12, message)]:
+            raise AssertionError((compiler, rows))
+
+
 def payload_binding_names(case, compilers):
     binding = "write only the payload type here. Bind the name in the catch arm"
     cases = (
@@ -305,6 +315,7 @@ def check(*compilers):
     with tempfile.TemporaryDirectory(prefix="qq_errors_") as root:
         case = Path(root) / "main.qq"
         bare_aliases(case, compilers)
+        alias_recovery(case, compilers)
         payload_binding_names(case, compilers)
         stack_edges(case, compilers)
         (case.parent / "dep.qq").write_text(DEP)

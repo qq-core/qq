@@ -218,8 +218,15 @@ impl Parser<'_> {
     fn parse_err_alias(&mut self, start: Span, doc: String) -> Decl {
         self.bump();
         let (name, _) = self.expect_ident("error alias name");
+        let has_eq = self.at(&TokKind::Eq);
         self.expect(&TokKind::Eq, "`=`");
-        let expr = self.parse_err_set();
+        let expr = if has_eq && !self.at_ident() && (self.at(&TokKind::LParen) || self.starts_explicit_type()) {
+            self.diags.error("E011", self.cur().span, "'type' only names error sets. Write the type inline or define a struct");
+            self.parse_type();
+            ErrSetExpr::default()
+        } else {
+            self.parse_err_set()
+        };
         Decl::ErrAlias { name, expr, doc, span: self.span_from(start) }
     }
 
