@@ -24,7 +24,7 @@ JoinWake._rendezvous(worker bool) uses alloc sync:
  registered=worker
  // Release the guard before either participant can drop the handles.
  if true:
-  p=trust {park.as_ptr()}
+  p=park.borrow_live()
   g=p.mu.guard()
   if worker: p.cv.signal()
   else:

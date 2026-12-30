@@ -27,12 +27,11 @@ _release(slot **_Waiter) uses alloc sync:
 _wait(state const *Atomic,cur uint) uses alloc sync:
  slot=raw.storage<mem.Uninit<_Waiter>>(1)
  slot.write(_Waiter{refs=atomic(2) mu=mutex() cv=cond()})
- // The initialized payload shares the slot layout. All further access is through w.
- w=trust {slot as *_Waiter}
- addr=w as uint
+ // Link the record before publishing its address. Keep it live through the final release.
+ w=slot.borrow_live()
  while cur!=_DONE:
   w.next=cur
-  got=state.cas(cur,addr)
+  got=state.cas(cur,w as uint)
   if got==cur:
    w.mu.acquire()
    while !w.ready: w.cv.park_locked(&w.mu)
