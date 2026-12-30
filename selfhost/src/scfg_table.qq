@@ -146,21 +146,19 @@ pkg field_storage(sm *Sema,cfg const *Scfg,st const *ScfgState,sid,owner uint,d 
  tag=key_field_tag(place)
  if ((place|owner) & (1<<52))!=0: return if tag!=0: EXTERNAL else: 0
  parent=key_field_tag(owner)
- while tag>parent:
-  child=tag
-  while parent_tag(child)>parent: child=parent_tag(child)
-  if parent_tag(child)!=parent: return 0
-  if sid>=sm.structs.len: return EXTERNAL
-  f=last_field(child);si=sm.structs[sid]
-  if f>=si.f_n: return EXTERNAL
-  ty=sm.sfields[si.f_s+f].ty
+ fields uint[8]
+ start=field_suffix(&tag,fields[..],parent)
+ if tag!=parent: return 0
+ for i in start..fields.len:
+  if sid>=sm.structs.len||fields[i]>=sm.structs[sid].f_n: return EXTERNAL
+  ty=sm.sfields[sm.structs[sid].f_s+fields[i]].ty
   if ty>=sm.tys.len: return EXTERNAL
-  if child==tag:
+  if i+1==fields.len:
    if sm.tys[ty].kind==K_PTR&&_text_param(sm,cfg,st,d): return STRINGS
    mask=if indirect||bytes_arg&&ty==T_STR||read: STRINGS|EXTERNAL else: EXTERNAL
    return _storage_type(sm,ty) & mask
   if sm.tys[ty].kind==K_PTR: indirect=true
-  sid=sm.struct_of(ty);parent=child
+  sid=sm.struct_of(ty)
  0
 
 pkg direct_slot_dep(sm *Sema,eid uint,d ScfgDep) bool:
