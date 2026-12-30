@@ -3,6 +3,7 @@
 import argparse
 import json
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from statistics import median, quantiles
 
@@ -26,11 +27,14 @@ def spread(values):
     return dict(n=len(available), median=median(available), q1=q1, q3=q3, low=min(available), high=max(available))
 
 
+def ratio_spread(ratios):
+    # Interpolate before converting to JSON numbers so a decimal tie stays on the correct side of rounding.
+    stats = spread(Fraction(n, d) for n, d in ratios)
+    return {k: v if k == "n" else float(v) for k, v in stats.items()}
+
+
 def time_spread(values, ns_per_unit):
-    # Keep replay equality with the saved floats. The verified oha times have whole nanoseconds.
-    # Interpolate on that grid before converting the median and quartiles to the displayed unit.
-    stats = spread(round(x * ns_per_unit) for x in values if x is not None)
-    return {k: v if k == "n" else v / ns_per_unit for k, v in stats.items()}
+    return ratio_spread((round(x * ns_per_unit), ns_per_unit) for x in values if x is not None)
 
 
 def complete_latency(values):
@@ -61,11 +65,18 @@ def summarize(manifest, cfg, rows, *, after_first_replies=False):
                 selected = [row for row in rows if row["id"][1:] == [c, n, name]]
                 require(len(selected) == cfg["rounds"], (n, c, name))
                 result = dict(name=name, workers=n, connections=c, binary_sha256=arm["binary_sha256"])
-                for k in (*RSS, "after_first_wave", "avg_inflight", "startup_fraction"):
-                    result[k] = spread([row[k] for row in selected])
-                result["rps"] = spread(row["requests"] * 1_000_000_000 / round(row["span_s"] * 1_000_000_000)
-                                       for row in selected)
-                result["span_s"] = time_spread((row["span_s"] for row in selected), 1_000_000_000)
+                for k in (*RSS, "after_first_wave"):
+                    result[k] = spread(row[k] for row in selected)
+                result["startup_fraction"] = ratio_spread(
+                    (row["requests"] - row["after_first_wave"], row["requests"]) for row in selected)
+                # Recover summed request time from the verified fsum ratio and its original span.
+                # At most 4,096 connections run for 120 seconds, below 2**49 active nanoseconds.
+                spans = [row["span_s"] * 1_000_000_000 for row in selected]
+                result["avg_inflight"] = ratio_spread((round(row["avg_inflight"] * span), round(span))
+                                                      for row, span in zip(selected, spans, strict=True))
+                result["rps"] = ratio_spread((row["requests"] * 1_000_000_000, round(span))
+                                             for row, span in zip(selected, spans, strict=True))
+                result["span_s"] = ratio_spread((round(span), 1_000_000_000) for span in spans)
                 for k in ("max_dial_ms", "first_wave_ms"):
                     result[k] = time_spread((row[k] for row in selected), 1_000_000)
                 result["rss_checks"] = rss_checks(selected)
@@ -73,15 +84,15 @@ def summarize(manifest, cfg, rows, *, after_first_replies=False):
                     result[p] = time_spread((row["latency_us"][p] for row in selected), 1_000)
                 if cfg.get("client_usage"):
                     usage = [row["client_usage"] for row in selected]
-                    result["client_wall_ms"] = spread([u["wall_ns"] / 1e6 for u in usage])
-                    result["client_cpu_percent"] = spread([
-                        (u["user_us"] + u["system_us"]) * 100_000 / (u["wall_ns"] * len(row["load_cpus"]))
-                        for u, row in zip(usage, selected, strict=True)
-                    ])
+                    result["client_wall_ms"] = ratio_spread((u["wall_ns"], 1_000_000) for u in usage)
+                    result["client_cpu_percent"] = ratio_spread(
+                        ((u["user_us"] + u["system_us"]) * 100_000, u["wall_ns"] * len(row["load_cpus"]))
+                        for u, row in zip(usage, selected, strict=True))
                 if "window_ms" in cfg:
                     windows = [row["established_window"] for row in selected]
-                    summary = {key: spread([window[key] for window in windows])
-                               for key in ("rps", "starts", "completions")}
+                    start, stop = cfg["window_ms"]
+                    summary = {key: spread(window[key] for window in windows) for key in ("starts", "completions")}
+                    summary["rps"] = ratio_spread((w["completions"] * 1_000, stop - start) for w in windows)
                     summary["p999_batches"], summary["p999_us"] = complete_latency([w["p999_us"] for w in windows])
                     result["established_window"] = summary
                 if after_first_replies:

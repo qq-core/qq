@@ -11,7 +11,7 @@ from unittest.mock import patch
 import audit_spread
 from check import response_sizes, workload
 import load
-from report import summarize
+from report import fmt, summarize
 import run
 
 
@@ -104,6 +104,28 @@ class ClientUsageTest(unittest.TestCase):
         self.assertEqual(events, ["usage", "clock", "run", "clock", "usage"])
         self.assertEqual(raw, b"original bytes")
         self.assertEqual(record, dict(wall_ns=500_000_000, user_us=350_000, system_us=150_000))
+
+    def test_client_and_startup_ties_round_after_interpolation(self):
+        cfg = dict(workers=[1], connections=[64], rounds=12, client_usage=True)
+        manifest = {"arms": {"qq": {"binary_sha256": "pinned"}}}
+        common = dict(requests=100_000, span_s=.75, avg_inflight=1.3499999999999999, after_first_wave=99_935,
+                      startup_fraction=1 - 99_935 / 100_000, first_wave_ms=.5, max_dial_ms=.1, load_cpus=[1],
+                      latency_us=dict.fromkeys(load.PERCENTILES, 10), **dict.fromkeys(load.RSS, 1024))
+
+        def result(wall, skew, cpu, step):
+            rows = []
+            for r in range(cfg["rounds"]):
+                sign = 1 if r % 2 else -1
+                usage = dict(wall_ns=wall + sign * skew, user_us=cpu + sign * step, system_us=100_000)
+                rows.append(dict(common, id=[r, 64, 1, "qq"], client_usage=usage))
+            return next(summarize(manifest, cfg, rows))
+
+        first = result(900_005_000, 21, 600_000, 0)
+        second = result(1_000_000_000, 0, 700_750, 10)
+        self.assertEqual(fmt(first, "client_wall_ms", 2), "900.00 [900.00–900.01]")
+        self.assertEqual(fmt(second, "client_cpu_percent", 2), "80.08 [80.07–80.08]")
+        self.assertEqual(fmt(first, "startup_fraction", 2, 100), "0.06 [0.06–0.06]")
+        self.assertEqual(fmt(first, "avg_inflight", 1), "1.4 [1.4–1.4]")
 
     def test_new_rows_reject_missing_or_impossible_usage_and_report_core_share(self):
         stats = dict(wall_ns=1_000_000_000, user_us=500_000, system_us=250_000)
