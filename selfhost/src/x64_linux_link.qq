@@ -30,8 +30,21 @@ pkg finish(g *XGen,entry uint,is_test bool,libs const []str,opt trap_table.Optio
   launch=prof_x64.entry(&g.a,&rt,main_pos,fd,size,&leaves)
  start_off=x64_elf_start.emit_start(&g.a,launch,rt.argc_off,g.rt_used,g.need_cap,
   g.has_trap||g.need_hs,start,threads.aux)
+ use sp=pool.pool_new()
+ items=rt.heap.items
+ use callbacks=if g.a.symbols: x64_linux_callback.symbols(g,&sp) else: vec.new<elf64.Sym>()
+ use syms=if g.a.symbols:
+  elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,1,g.init_pos,g.init_end,main_pos,main_end,start_off,g.a.pos(),
+   &leaves,items[..rt.heap.n],callbacks[..])
+ else: vec.new<elf64.Sym>()
+ use d=debug_elf.Build{debug_cwd=opt.debug_cwd dynamic=g.dyn.active()}
+ // Frame records extend read-only data before the linker places the import table.
+ if g.a.symbols: x64_cfi.collect(g,&syms,start_off,&d,&rt.heap)
  if g.dyn.active()&&!g.dyn.layout(elf64.PAGE_X64,g.a.pos(),g.ro.len):
   return _error("x86_64-linux ELF64 layout out of range")
- out=x64_bt.elf(g,main_pos,main_end,start_off,&rt,opt.debug_cwd,&leaves)
- if out.len==0: return _error("x86_64-linux rel32 fixup overflow")
+ if !x64_gen.patch_linux(g,&rt.rt_pos): return _error("x86_64-linux rel32 fixup overflow")
+ code=g.a.code.as_str()
+ ro=g.ro.as_str()
+ out=if g.dyn.active(): g.dyn.emit(elf64.EM_X86_64,elf64.PAGE_X64,start_off,code,ro,rt.data_sz,&syms,&d)
+ else: elf64.emit_elf64(elf64.EM_X86_64,elf64.BASE_VA,elf64.PAGE_X64,start_off,code,ro,"",rt.data_sz,&syms,&d)
  X64Out{ok=true err="" data=out}

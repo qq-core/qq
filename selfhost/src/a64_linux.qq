@@ -439,7 +439,7 @@ link_elf64(a *Asm,fn_pos *Vec<uint>,rt *RtOut,ro *Buf,entry_off uint,dyn *elf_dy
  if a.overflow: return _link_err("aarch64-linux fixup out of range")
  code = bytes.u32_le_view(a.words[..])
  bss_sz = if rt.data_sz < 16: 16 else: rt.data_sz
- out=if dyn.active(): dyn.emit(elf64.EM_AARCH64,elf64.PAGE_A64,entry_off,code,ro.as_str(),bss_sz,syms)
+ out=if dyn.active(): dyn.emit(elf64.EM_AARCH64,elf64.PAGE_A64,entry_off,code,ro.as_str(),bss_sz,syms,debug)
  else: elf64.emit_elf64(elf64.EM_AARCH64,elf64.BASE_VA,elf64.PAGE_A64,entry_off,code,ro.as_str(),"",bss_sz,syms,debug)
  LinkOut{ok=true err="" buf=out}
 

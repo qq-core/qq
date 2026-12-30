@@ -249,8 +249,8 @@ pkg elf(g *AGen,rt *a64_rt.RtOut,main,main_end,start uint,opt trap_table.Options
   elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,4,g.init_pos,g.init_end,main,main_end,start,g.a.pos()*4,
    &leaves,heap.items[..heap.n])
  else: vec.new<elf64.Sym>()
- use d=debug_elf.Build{debug_cwd=opt.debug_cwd}
- if debug&&!g.dyn.active(): a64_cfi.collect(g,&syms,main,start,&d)
+ use d=debug_elf.Build{debug_cwd=opt.debug_cwd dynamic=g.dyn.active()}
+ if debug: a64_cfi.collect(g,&syms,main,start,&d)
  a64_linux.link_elf64(&g.a,&g.fn_pos,rt,&g.ro,start*4,&g.dyn,&syms,&d)
 
 // Branches in the function target local stubs within the conditional range.

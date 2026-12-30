@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from direct_host import direct_runner
+from test_direct_pthread import runner_for
 
 ROOT = Path(__file__).resolve().parents[1]
 FRAMES = {"x86_64-linux": 6, "aarch64-linux": 29, "riscv64-linux": 8}
@@ -59,21 +60,26 @@ TYPES = {"incoming": "uint", "offset": "int", "enabled": "bool", "digit": "byte"
 
 def run(*args, cwd=None):
     result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=45, check=False)
-    assert result.returncode == 0, result
+    if result.returncode:
+        raise AssertionError(result)
     return result.stdout
 
 
-def inspect(exe, target, optimized):
-    sections = run("readelf", "-WS", exe).split()
-    assert ".debug_info" in sections, exe
+def inspect(exe, target, optimized, hosted):
+    sections = set(run("readelf", "-WS", exe).split())
+    required = {".debug_info", ".eh_frame", ".eh_frame_hdr"}
+    if (".interp" in sections) != hosted or (".debug_loc" in sections) == optimized or not required <= sections:
+        raise AssertionError((exe, sections))
+    if hosted and "GNU_EH_FRAME" not in run("readelf", "-Wl", exe):
+        raise AssertionError(exe)
     info = run("readelf", "--debug-dump=info", exe)
     if shutil.which("llvm-dwarfdump"):
         run("llvm-dwarfdump", "--verify", exe)
     if optimized:
-        assert ".debug_loc" not in sections, exe
         assert "DW_TAG_variable" not in info and "DW_TAG_formal_parameter" not in info, info
         return
-    assert ".debug_loc" in sections and f"DW_OP_reg{FRAMES[target]} " in info, info
+    if f"DW_OP_reg{FRAMES[target]} " not in info:
+        raise AssertionError(info)
     assert info.count("DW_TAG_formal_parameter") == 5 and info.count("DW_TAG_variable") == 2, info
     assert info.count("DW_TAG_lexical_block") == 2 and info.count("DW_TAG_typedef") == 5, info
     # Compare location-list boundaries to a separate source of function extents.
@@ -207,14 +213,17 @@ def check_lldb(exe, lldb):
     snapshots(re.findall(r"\(lldb\) frame variable\n(.*?)\(lldb\)", output, re.DOTALL), lldb=True)
 
 
-def check(qq, source, target, remote, lldb, inspect_only):
-    runner = None if inspect_only else direct_runner(target, ROOT)
-    debug = source.parent / target
+def check(qq, source, target, remote, lldb, inspect_only, hosted=False):
+    runner = None
+    if not inspect_only:
+        runner = runner_for(target, Path("/usr") / (target + "-gnu")) if hosted else direct_runner(target, ROOT)
+    flags = ("-l", "c") if hosted else ()
+    debug = source.parent / (target + ("-hosted" if hosted else ""))
     for mode, exe in (("-O0", debug), ("--release", debug.with_suffix(".release"))):
-        run(qq, "build", "-t", target, "-g", mode, "--verify-output", "-o", exe, source)
-        inspect(exe, target, mode == "--release")
-        if runner is not None:
-            assert run(*runner, exe) == "17\n", exe
+        run(qq, "build", "-t", target, "-g", mode, *flags, "--verify-output", "-o", exe, source)
+        inspect(exe, target, mode == "--release", hosted)
+        if runner is not None and run(*runner, exe) != "17\n":
+            raise AssertionError(exe)
     checks = ["DWARF"]
     if runner == ():
         check_gdb(debug, runner)
@@ -226,9 +235,9 @@ def check(qq, source, target, remote, lldb, inspect_only):
         assert runner and "qemu" in runner[0], f"QEMU unavailable for {target}"
         check_gdb(debug, runner)
         checks.append("GDB under QEMU")
-    if runner == () or remote:
+    if not hosted and (runner == () or remote):
         check_calls(qq, source, target, runner)
-    print("PASS", target, ", ".join(checks))
+    print("PASS", debug.name, ", ".join(checks))
 
 
 def main():
@@ -245,7 +254,8 @@ def main():
         source.write_text(SOURCE)
         lldb = args.lldb.absolute() if args.lldb else None
         for target in FRAMES:
-            check(args.qq.absolute(), source, target, args.qemu_gdb, lldb, args.inspect_only)
+            for hosted in (False,) if target == "riscv64-linux" else (False, True):
+                check(args.qq.absolute(), source, target, args.qemu_gdb, lldb, args.inspect_only, hosted)
 
 
 if __name__ == "__main__":
