@@ -160,8 +160,8 @@ def check_repairs(root):
     for name in expected:
         text = sync.read(root / name)
         sync.require(all(word in text for word in ("assert", "affirm", "attest")), f"Incomplete builtin list in {name}")
-    change(root, f"{tree}/grammar.js", "'packed'", "'other'")
-    expect_rejection(lambda: sync.drift(root, sync=True), "packed")
+    change(root, f"{tree}/grammar.js", "'iface'", "'other'")
+    expect_rejection(lambda: sync.drift(root, sync=True), "iface")
     # Change a slot in the active table, keeping the token declaration intact.
     for name in ("selfhost/src/lex.qq", "selfhost/src/tok.qq"):
         if ",TK_IMPORT," in sync.read(root / name):

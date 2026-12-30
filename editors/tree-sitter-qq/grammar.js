@@ -137,7 +137,7 @@ module.exports = grammar({
     identifier_word: _ => token(prec(-1, /[A-Za-z_][A-Za-z0-9_]*/)),
     _identifier: $ => choice(alias($.identifier_word, $.identifier), alias('move', $.identifier),
       alias('use', $.identifier), alias('with', $.identifier), alias('let', $.identifier),
-      alias('pkg', $.identifier), alias('Fn', $.identifier), alias('OwnedFn', $.identifier)),
+      alias('pkg', $.identifier), alias('packed', $.identifier), alias('Fn', $.identifier), alias('OwnedFn', $.identifier)),
     _member: $ => choice($._identifier, alias('type', $.identifier)),
     _declaration: $ => choice($.import_declaration, $.enum_declaration,
       alias($._intrinsic_function, $.function_declaration),
@@ -160,7 +160,7 @@ module.exports = grammar({
     global_declaration: $ => seq('mut', named($._identifier), optional($._annotation), optional(seq('=', bound($._expr)))),
     _annotation: $ => seq(optional(':'), typed($._type)),
     struct_declaration: $ => choice(
-      seq(choice('struct', seq('packed', optional('struct'))), named($._identifier),
+      seq(optional('packed'), 'struct', named($._identifier),
         optional($.type_parameters), fieldSuite($)),
       seq('extern', 'struct', named($._identifier))),
     fields: $ => repeat1(seq($._struct_field, optional(choice(',', ';')))),

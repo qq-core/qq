@@ -135,5 +135,18 @@ module.exports = function checkEditorQueries(parser, file) {
   assert.deepEqual(objects('conditional.inner', 'start').flat(), ['3', '4', '5', '7', '10'])
   assert.deepEqual(objects('block.inner').filter(group => group.length === 2), [['b=g()', 'b+3'], ['c=f(4)', 'c+5']])
 
+  // packed is only a keyword before struct, elsewhere it stays an identifier.
+  fs.writeFileSync(file, [
+    'packed struct Padded: packed uint',
+    'pkg packed(packed uint) uint: packed',
+    'call_packed(n uint) uint: packed(n)',
+  ].join('\n'))
+  output(parse(parser, [file]))
+  const packed = captures('highlights')
+  assert.deepEqual(packed('keyword'), ['packed', 'struct', 'pkg'])
+  assert.deepEqual(packed('property'), ['packed'])
+  assert.deepEqual(packed('function'), ['packed', 'call_packed', 'packed'])
+  assert.deepEqual(packed('function.call'), ['packed'])
+
   console.log('editor queries distinguish entry points, calls, names, operators and nested suites')
 }
