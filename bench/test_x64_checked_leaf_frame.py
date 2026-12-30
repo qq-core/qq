@@ -21,6 +21,7 @@ read_again(row const *Row,i uint) uint: row.words[i]+1
 divide(n,d uint) uint: n/d
 required(n,d uint) uint req n/d!=12: n+d
 add(n,d uint) uint: n+d
+call_required(n,d uint) uint: required(n,d)
 
 main() uses io:
  n=args_len() - 1
@@ -29,7 +30,7 @@ main() uses io:
   f=if n > 4: read_again else: read
   print_u(f(&row,if n==11: 0 else: n))
   return
- f=if n < 8: divide elif n < 10||n==12: required else: add
+ f=if n < 8: divide elif n < 10||n==12: call_required else: add
  print_u(f(24,if n==12: 0 else: n - 6))
 """
 SUCCESSES = {0: 4, 1: 7, 2: 11, 3: 13, 7: 24, 9: 27, 10: 28, 11: 5}
