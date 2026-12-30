@@ -4,6 +4,8 @@ import os
 import shlex
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -25,6 +27,21 @@ class SavedJsonTest(unittest.TestCase):
         result = self.work / "results" / file
         receipt = result.with_suffix(".receipt.json")
         return result, receipt
+
+    def test_equal_medians_and_spreads_print_identically(self):
+        # Two different series with median 100.0005 ms and IQR 0.1005 ms.
+        mode = "--no-fsync"
+        samples = []
+        for name, delta, low in (("qq", 1, 99_950_245), ("c", 2, 99_950_250)):
+            ns = [low] * 5 + [100_000_500 - delta, 100_000_500 + delta] * 2 + [low + 100_500] * 5
+            samples.extend(dict(binary=name, mode=mode, ns=t, rss_kib=800) for t in ns)
+        peaks = {name: {mode: 800} for name in ("qq", "c")}
+        hash_report.write_report(self.work, dict(variant="small", workers=1, samples=samples, vmhwm_kib=peaks))
+        [(_, data)] = hash_report.read_reports(self.work)
+        with redirect_stdout(StringIO()) as output:
+            hash_report.print_summary(data, peaks, [mode])
+        rows = [line.split()[:3] for line in output.getvalue().splitlines()[2:]]
+        self.assertEqual(rows, [[name, "100.000", "0.100"] for name in peaks])
 
     def test_replacement_keeps_an_existing_pair_in_view(self):
         result, receipt = self.saved_result()

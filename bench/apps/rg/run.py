@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import platform
-import statistics
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -12,7 +11,8 @@ from hashlib import sha256
 from pathlib import Path
 
 from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot, verify_executables
-from apps.flagship import checkpoint, identity_json, mount_identity, order, parse_build_json, verify_prepared_qq
+from apps.flagship import checkpoint, identity_json, median_iqr_ms, mount_identity, order, parse_build_json
+from apps.flagship import verify_prepared_qq
 from apps.runtime import capture_runtime, driver_scheduler, validate_runtime
 from search_rounds import log_digests, ordered_rounds, read_rounds, validate_memory, validate_sample
 import checks
@@ -347,8 +347,7 @@ def report(args, *, require_isolation=False):
         marker = "  diagnostic" if diagnostic else ""
         for name in programs:
             data = [s for r in rows for s in r["samples"] if s["name"] == name]
-            times = [s["ns"] / 1e6 for s in data]
-            q1, median, q3 = statistics.quantiles(times, n=4, method="inclusive")
+            median, iqr = median_iqr_ms(data)
             rss = [s["peak_kib"] for s in data if s["peak_kib"]]
             peak = max(rss, default=None)
             vmhwm = rows[0]["vmhwm_kib"][name]
@@ -357,11 +356,11 @@ def report(args, *, require_isolation=False):
             total = sum(blocks)
             affected = sum(n > 0 for n in blocks)
             results.append(dict(tier=mode, query=k, cache=cache, name=name, diagnostic=diagnostic,
-                                median_ms=median, iqr_ms=q3 - q1, peak_kib=peak, rss_samples=len(rss),
+                                median_ms=float(median), iqr_ms=float(iqr), peak_kib=peak, rss_samples=len(rss),
                                 input_blocks_total=total, samples_with_input_blocks=affected,
                                 vmhwm_kib=vmhwm, min_resident=min(fractions), max_resident=max(fractions)))
             lines.append(f"{mode:4} {k:7} {cache} {name:10} {median:9.2f} ms  "
-                         f"IQR {q3-q1:7.2f}  wait4 {rss_text(peak)} ({len(rss)}/{len(data)})  "
+                         f"IQR {iqr:7.2f}  wait4 {rss_text(peak)} ({len(rss)}/{len(data)})  "
                          f"separate VmHWM {rss_text(vmhwm)}  "
                          f"{total} input blocks in {affected}/{len(data)} runs{marker}")
     ordered_rounds(saved_cases, host)

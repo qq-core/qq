@@ -11,8 +11,10 @@ import threading
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from fnmatch import fnmatchcase
 from pathlib import Path
+from statistics import quantiles
 
 HERE = Path(__file__).resolve().parent
 if __name__ == "__main__":
@@ -116,6 +118,12 @@ def order(programs, index):
     offsets = [j // 2 if j % 2 == 0 else n - 1 - j // 2 for j in range(n)]
     row = [programs[(index + offset) % n] for offset in offsets]
     return row[::-1] if n % 2 and index // n % 2 else row
+
+
+def median_iqr_ms(samples):
+    # Keep quarter-nanosecond interpolation exact until the final display conversion.
+    q1, median, q3 = quantiles((Decimal(s["ns"]) for s in samples), method="inclusive")
+    return median / 1_000_000, (q3 - q1) / 1_000_000
 
 
 def _check_source_limits(path):

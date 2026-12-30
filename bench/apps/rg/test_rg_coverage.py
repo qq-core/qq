@@ -120,6 +120,25 @@ class CoverageTest(TestCase):
         runtime = dict(settings_sha256="a" * 64, libraries={name: [] for name in ("sample", *checks.REPO)})
         return dict(host=host, prepared_sha256=prepared_sha256, rounds=dict.fromkeys(TIERS, BLOCK), runtime=runtime)
 
+    def test_report_rounds_equal_spreads_only_for_display(self):
+        cohort = self.measured_cohort()
+        rows = self.saved_rounds(cohort, "repo", BLOCK)
+        # A two-nanosecond shift changes neither the median nor the interquartile range.
+        for i, row in enumerate(rows):
+            for sample in row["samples"]:
+                low = 99_952_500 if sample["name"] == "qq" else 99_952_498
+                sample["ns"] = low if i < 5 else 100_005_000 if i < 9 else low + 105_000
+        runs = self.work / "runs"
+        write_rows(runs / "repo-literal-warm.jsonl", rows)
+        coverage = {"repo": dict(programs=list(checks.REPO), workers=2)}
+        write_rows(runs / "coverage.json", [dict(cohort=cohort, tiers=coverage)])
+        with patch("run.verify"), redirect_stdout(StringIO()) as output:
+            report(Namespace(work=self.work, tier="repo", query="literal", cache="warm"))
+        summary = json.loads((self.work / "summary-repo-literal-warm.json").read_bytes())
+        pairs = [(row["median_ms"], row["iqr_ms"]) for row in summary["results"]]
+        self.assertEqual(pairs, [(100.005, 0.105)] * 2)
+        self.assertEqual(" ".join(output.getvalue().split()).count("100.00 ms IQR 0.10"), 2)
+
     def test_report_checks_cohort_types_in_every_round_and_coverage(self):
         cohort = self.measured_cohort()
         cohort["host"]["cpus"] = [0, 1]

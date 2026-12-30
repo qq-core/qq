@@ -4,13 +4,12 @@ import json
 import os
 import re
 import stat
-import statistics
 import struct
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from apps.flagship import identity_json, valid_rss
+from apps.flagship import identity_json, median_iqr_ms, valid_rss
 from direct_host import unique_fields
 
 
@@ -240,10 +239,10 @@ def print_summary(data, programs, modes):
         cells = []
         for mode in modes:
             samples = [s for s in data["samples"] if s["binary"] == name and s["mode"] == mode]
-            q1, med, q3 = statistics.quantiles([s["ns"] / 1e6 for s in samples], n=4, method="inclusive")
+            med, iqr = median_iqr_ms(samples)
             peak = max(s["rss_kib"] for s in samples)
             observed = data["vmhwm_kib"][name][mode]
-            cells.append(f"{med:12.3f}{q3-q1:12.3f}{peak:11}{observed or 'n/a':>13}")
+            cells.append(f"{med:12.3f}{iqr:12.3f}{peak:11}{observed or 'n/a':>13}")
         print(f"{name:8}  " + "  ".join(cells))
 
 
