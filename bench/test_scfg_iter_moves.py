@@ -61,6 +61,10 @@ ITERATION_SITES = {
         ((9, 5), (6, 9), (8, 3), False),
     ],
 }
+REBORROW_SITES = {
+    "read_in_loop_before_mutation": ((7, 11), (5, 4), (8, 3)),
+    "deferred_read_before_mutation": ((6, 18), (5, 4), (7, 2)),
+}
 
 
 def by_value():
@@ -167,6 +171,18 @@ main() uses alloc:
         ("move", "moved=values", "use of view after owner was moved"),
     ):
         yield f"stale_after_{reason}", view.format(invalidate=operation), [("E130", 7, 10, message)]
+    borrowed = """import std/vec
+main() uses alloc panic:
+ v=vec.new<uint>()
+ v.push(11)
+ p=v.ref(0)
+"""
+    for name, body in (
+        ("read_in_loop_before_mutation", " for i..3:\n  assert(*p==11)\n  v.push(i)\n"),
+        ("deferred_read_before_mutation", " defer { assert(*p==11) }\n v.push(2)\n"),
+    ):
+        primary, _, _ = REBORROW_SITES[name]
+        yield name, borrowed + body, [("E130", *primary, VIEW_MESSAGE)]
 
 
 def position(row):
@@ -209,8 +225,16 @@ def check(binary, path, expected):
         repair = ". Use the view before the mutation or borrow again afterward if the owner is still live."
         expected = [(code, line, col, msg + repair if (line, col) == repair_at else msg)
                     for code, line, col, msg in expected]
+    if reborrow := REBORROW_SITES.get(path.stem):
+        row, = local_rows
+        actual = (position(row), position(row["binding"]), position(row["mutation"]))
+        if actual != reborrow:
+            raise AssertionError((actual, reborrow))
+        repair = ". Borrow a fresh view at the point of use if the owner still holds the value you need."
+        expected = [(code, line, col, msg + repair) for code, line, col, msg in expected]
     local = [(r["code"], *position(r), r["msg"]) for r in local_rows]
-    assert sorted(local) == expected, (local, expected)
+    if sorted(local) != expected:
+        raise AssertionError((local, expected))
     return report
 
 

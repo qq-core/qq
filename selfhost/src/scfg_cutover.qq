@@ -167,8 +167,11 @@ _promote_diag(sm *Sema,d ScfgDiag,fallback SourceLoc,message str,body ?const *Sc
   read=d.primary
   write=d.invalidation
   view=d.origin
-  if view.file==write.file&&write.file==read.file&&view.start<write.start&&write.start<read.start:
-   text=pool.join2(&sm.ctx.sp,text,". Use the view before the mutation or borrow again afterward if the owner is still live.")
+  if view.file==write.file&&write.file==read.file&&view.start<write.start&&view.start<read.start:
+   if write.start<read.start:
+    text=pool.join2(&sm.ctx.sp,text,". Use the view before the mutation or borrow again afterward if the owner is still live.")
+   elif read.start<write.start:
+    text=pool.join2(&sm.ctx.sp,text,". Borrow a fresh view at the point of use if the owner still holds the value you need.")
  p=primary ??fallback
  code=diag_code(d.kind)
  if cfg=body:

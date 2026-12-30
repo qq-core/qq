@@ -135,9 +135,13 @@ fn promote_diag(sm: &SourceMap, diags: &mut DiagBag, d: &Diag, fallback: Span, m
     } else { diag_msg(d.kind).into() });
     if d.kind == super::solve::DIAG_VIEW_MUT && !d.iteration_read && message == diag_msg(d.kind)
         && let (Some(read), Some(write), Some(view)) = (primary, mutation, binding)
-        && view.file == write.file && write.file == read.file && view.start < write.start && write.start < read.start
+        && view.file == write.file && write.file == read.file && view.start < write.start && view.start < read.start
     {
-        message.push_str(". Use the view before the mutation or borrow again afterward if the owner is still live.");
+        if write.start < read.start {
+            message.push_str(". Use the view before the mutation or borrow again afterward if the owner is still live.");
+        } else if read.start < write.start {
+            message.push_str(". Borrow a fresh view at the point of use if the owner still holds the value you need.");
+        }
     }
     diags.error(diag_code(d.kind), primary.unwrap_or(fallback), message);
     if let Some(item) = diags.items.last_mut() {
