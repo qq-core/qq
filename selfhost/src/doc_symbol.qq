@@ -106,6 +106,9 @@ struct _DocHint:
 
 _symbol_score(want,name str) ?uint uses alloc:
  if score=cli_sdk_hint.score(want,name): return score
+ // Try the full compound name without a numeric type suffix after closer spellings.
+ if want.len>=name.len+3&&want[name.len]=='_'&&str.is_digit(want[want.len-1]):
+  if str.starts_with(want,name)&&str.contains(name,"_")&&tys.scalar_by_name(want[name.len+1..])!=NO: return NO-1
  if want.len==0||want.len>=name.len: return none
  for i..name.len-want.len+1:
   if i>0&&name[i-1]!='_': continue
@@ -136,6 +139,24 @@ _search_for_missing(modpath,name str) uses io alloc:
  cli_sdk_hint.append_search_hint(&hint,query.as_str())
  io.eprintln(hint.as_str())
 
+// Pair a type spelling with its public factory only when both come from the same module.
+_constructor(ctx const *Ctx,entries const []doc_exports.Entry,name,make str) bool:
+ owner=NO;factory=NO
+ for e in entries:
+  if e.recv.len>0: continue
+  dl=ctx.decls[e.decl]
+  if dl.kind==DK_STRUCT&&dl.name==name: owner=e.owner
+  if dl.name!=make: continue
+  if dl.kind!=DK_FN||factory!=NO: return false
+  fd=ctx.fndecls[dl.a]
+  if fd.ret==NO: return false
+  t=ctx.tys[fd.ret]
+  if t.kind==TE_NAMED&&t.s==name:
+   for i..fd.tp_n: if ctx.strs[fd.tp_s+i]==name: return false
+  elif t.kind!=TE_GENERIC||t.s.len>0||t.s2!=name: return false
+  factory=e.owner
+ owner!=NO&&owner==factory
+
 _report_missing(sm *tys.Sema,q Selector,arg str,mi uint) uses io alloc:
  io.eprintln(f"qq doc: public symbol not found: {arg}")
  if mi>=sm.ctx.mods.len: return
@@ -160,7 +181,14 @@ _report_missing(sm *tys.Sema,q Selector,arg str,mi uint) uses io alloc:
  modpath,_=str.split_once(arg,".") else return
  if hint.symbol.len>0&&!hint.tie:
   selector=if hint.recv.len==0: f"{modpath}.{hint.symbol}" else: f"{modpath}.{hint.recv}.{hint.symbol}"
-  if is_query(selector) {io.eprintln(f"Did you mean {selector}?");return}
+  if is_query(selector):
+   if hint.distance==0&&q.recv.len==0&&hint.recv.len==0:
+    make=f"{q.symbol}_new"
+    if _constructor(ctx,entries[..],hint.symbol,make):
+     io.eprintln(f"Did you mean {selector}, {modpath}.{make}?")
+     return
+   io.eprintln(f"Did you mean {selector}?")
+   return
  if q.recv.len==0: _search_for_missing(modpath,q.symbol)
 
 _DocHint._offer_owner(owner,name str):

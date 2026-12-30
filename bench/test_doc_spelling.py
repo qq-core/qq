@@ -27,6 +27,12 @@ def check(qq, std, root):
 
     miss('doc', 'std/fs.wrtie_atomic', hint='Did you mean std/fs.write_atomic?')
     miss('doc', 'std/http.listen', hint='Did you mean std/http.serve_listen?')
+    miss('doc', 'std/str.Buf.push_hex_u64', hint='Did you mean std/str.Buf.push_hex?')
+    miss('doc', 'std/str.Buf.push_hex_u128')
+    miss('doc', 'std/str.Buf.push_hex_tail')
+    miss('doc', 'std/sync.pool', hint='Did you mean std/sync.Pool, std/sync.pool_new?')
+    miss('doc', '--compact', 'std/collections.heap',
+         hint='Did you mean std/collections.Heap, std/collections.heap_new?')
     miss('doc', 'std/sync.Chan.sned', hint='Did you mean std/sync.Chan.send?')
     miss('doc', 'std/sync.Cahn.send', hint='Did you mean std/sync.Chan.send?')
     miss('doc', '--compact', 'std/regex.Match.strat', hint='Did you mean std/regex.Match.start?')
@@ -62,6 +68,11 @@ struct Device:
  _secret uint
 Device.read_file() uint: 5
 Device._hidden() uint: 6
+device_new() uint: 7
+struct Unit: value uint
+pkg unit_new() Unit: Unit{}
+struct Ring: size uint
+Ring.ring_new() Ring: Ring{}
 enum State: Ready, Busy
 iface Reader:
  write(n uint) bool
@@ -69,6 +80,9 @@ iface Reader:
 pkg struct PackageOwner: token uint
 struct _PrivateOwner: token uint
 ''', encoding='utf-8')
+    miss('doc', 'std/spelling.Device.read_file_u8', sdk=sdk, hint='Did you mean std/spelling.Device.read_file?')
+    for name in ('Device', 'Unit', 'Ring'):
+        miss('doc', 'std/spelling.' + name.lower(), sdk=sdk, hint=f'Did you mean std/spelling.{name}?')
     miss('doc', 'std/spelling.read_fily', sdk=sdk)
     miss('doc', 'std/spelling.read', sdk=sdk)
     miss('doc', 'std/spelling.ast', sdk=sdk)
