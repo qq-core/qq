@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux")
@@ -16,36 +16,30 @@ SAFE_NAME = "?" * 32 + ".qq"
 BACKSLASH_NAME = r"left\right.qq"
 
 
-def run(qq, command, cwd=ROOT):
-    env = dict(os.environ, QQ_STD=str(ROOT / "std"))
-    return subprocess.run([qq, *command], cwd=cwd, env=env, capture_output=True, text=True)
-
-
-def build(qq, source, exe, target):
-    result = run(
-        qq,
-        ["build", "--release", "-g", "-t", target, "--verify-output", "-o", str(exe), str(source)],
+def run_case(qq, runner, source, target, *, debug, baseline=False):
+    exe = source.parent / f"trap-{target}"
+    flags = ["-g"] if debug else []
+    if not baseline:
+        flags += ["--receipt", "-"]
+    result = subprocess.run(
+        [qq, "build", "--release", "-t", target, "--verify-output", *flags, "-o", exe, source],
+        cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")), stdout=subprocess.PIPE, check=True, timeout=60,
     )
-    assert result.returncode == 0, repr(result.stderr)
-
-
-def run_case(qq, runner, td, target, name):
-    source = td / name
-    exe = td / f"trap-{target}"
-    source.write_text("inner() int:\n assert(false)\nmain() int:\n inner()\n", encoding="utf-8")
-    build(qq, source, exe, target)
-    return subprocess.run([*runner, str(exe)], cwd=ROOT, capture_output=True, text=True)
+    if not baseline:
+        verified_artifact(result.stdout, exe, target, True)
+    return subprocess.run([*runner, exe], cwd=ROOT, capture_output=True, timeout=60)
 
 
 def check_labels(qq, runner, td, target):
     for name, label in ((SOURCE_NAME, SAFE_NAME), (BACKSLASH_NAME, BACKSLASH_NAME)):
-        result = run_case(qq, runner, td, target, name)
-        expected = (
-            f"qq trap 0x01 (assert)\n"
-            f"  in inner ({label}:2)\n"
-            f"  in main ({label}:4)\n"
-        )
-        assert (result.returncode, result.stdout, result.stderr) == (1, "", expected), (target, repr(result.stderr))
+        source = td / name
+        source.write_text("inner() int:\n assert(false)\nmain() int:\n inner()\n", encoding="utf-8")
+        compact = f"qq trap 0x01 (assert) at {label}:2\n"
+        detailed = f"qq trap 0x01 (assert)\n  in inner ({label}:2)\n  in main ({label}:4)\n"
+        for debug, expected in ((False, compact), (True, detailed)):
+            result = run_case(qq, runner, source, target, debug=debug)
+            if (result.returncode, result.stdout, result.stderr) != (1, b"", expected.encode()):
+                raise ValueError(f"{target} expected {expected!r}, got {result!r}")
 
 
 def main():
@@ -63,10 +57,11 @@ def main():
             if runner is None:
                 print(f"SKIP {target} trap labels require a direct runner")
                 continue
-            check_labels(str(args.qq.resolve()), runner, td, target)
+            check_labels(args.qq.resolve(), runner, td, target)
             if args.old_qq is not None and target == TARGETS[0]:
-                old = run_case(str(args.old_qq.resolve()), runner, td, target, SOURCE_NAME)
-                assert old.returncode == 1 and "\x01" in old.stderr, repr(old.stderr)
+                old = run_case(args.old_qq.resolve(), runner, td / SOURCE_NAME, target, debug=True, baseline=True)
+                if old.returncode != 1 or old.stdout or b"\x01" not in old.stderr:
+                    raise ValueError(f"expected the original control byte in the old diagnostic, got {old!r}")
             print(f"PASS {target} trap labels preserve POSIX basenames and sanitize C0 and DEL bytes")
 
 
