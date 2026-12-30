@@ -404,7 +404,7 @@ _emit_str_eq(a *Asm) uint:
 
 _patch_branch(a *Asm, idx, target uint, tail bool):
  d = (target as int) - (idx as int)
- a.words[idx] = if tail: encode_b(d) else: encode_bl(d)
+ a.patch_branch(idx,d,tail)
 
 _patch_raw_addr(a *Asm, idx, rd, target uint):
  pc = idx * 4
@@ -438,7 +438,6 @@ link_elf64(a *Asm,fn_pos *Vec<uint>,rt *RtOut,ro *Buf,entry_off uint,dyn *elf_dy
   elif fx.kind==a64_linux_callback.FX_TEXTADDR: a.patch_adrp_add(fx.idx,fx.b,pc,lay.text_va+fx.a*4)
   elif fx.kind==FX_EXT&&dyn.active():
    tgt=(dyn.target(fx.a)-lay.text_va)/4
-   a.chk26((tgt as int)-(fx.idx as int))
    _patch_branch(a,fx.idx,tgt,fx.tail)
   elif fx.kind in FX_EXT,FX_IMP: return _link_err("aarch64-linux missing import")
   else: return _link_err("aarch64-linux unknown fixup kind")
@@ -483,6 +482,7 @@ link_raw(a *Asm, fn_pos *Vec<uint>, ro *Buf, data_sz uint) LinkOut uses alloc me
   elif fx.kind == FX_GLOB: _patch_raw_addr(a, fx.idx, fx.b, glob_off + fx.a)
   elif fx.kind == FX_FNADDR: _patch_raw_addr(a, fx.idx, fx.b, fn_pos[fx.a] * 4)
   else: return _link_err("aarch64-raw unknown fixup kind")
+ if a.overflow: return _link_err("aarch64-raw fixup out of range")
  tot = glob_off + data_sz
  out = str.buf_with_cap(tot)
  out.push(bytes.u32_le_view(a.words[..]))
