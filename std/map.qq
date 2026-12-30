@@ -265,7 +265,8 @@ Map<K,V>._find(key K) uint:
  while true:
   w=trust {c[g]};em=swar_eq(w,tpat)
   while em!=0:
-   idx=(g<<3)+(ctz(em)>>3);akp=trust { (sl+idx*map_iter.Slot<K,V>.size).key.as_const_ptr()}
+   // A candidate has the live bit set. The tag alone cannot establish key equality.
+   idx=(g<<3)+(ctz(em)>>3);akp=trust {sl+idx*map_iter.Slot<K,V>.size}.key.view_live()
    if (if K.kind=="str": *akp==key else: scalar_eq<K>(*akp,key)): return idx
    em&=em-1
   if swar_empty(w)!=0: return U64_MAX
@@ -292,18 +293,18 @@ Map<K,V>._get_str_slow(kp const *byte,kl uint) ?V uses mem:
   while true:
    w=c[g];em=swar_eq(w,tpat)
    while em!=0:
-    sp=sl+((g<<3)+(ctz(em)>>3))*map_iter.Slot<K,V>.size;akp=sp.key.as_const_ptr()
+    sp=sl+((g<<3)+(ctz(em)>>3))*map_iter.Slot<K,V>.size;akp=sp.key.view_live()
     if (*akp).len==kl:
      ap=(*akp).ptr
-     if ap==kp||kl==0: return *sp.val.as_const_ptr()
+     if ap==kp||kl==0: return *sp.val.view_live()
      if kl>=8:
       if r_u64_le(ap,0)==r_u64_le(kp,0)&&r_u64_le(ap,kl-8)==r_u64_le(kp,kl-8):
        i=8
        while kl-i>8&&r_u64_le(ap,i)==r_u64_le(kp,i): i+=8
-       if kl-i<=8: return *sp.val.as_const_ptr()
+       if kl-i<=8: return *sp.val.view_live()
      elif (if kl>=4: r_u32_le(ap,0)==r_u32_le(kp,0)&&r_u32_le(ap,kl-4)==r_u32_le(kp,kl-4)
       else: ap[0]==kp[0]&&ap[kl>>1]==kp[kl>>1]&&ap[kl-1]==kp[kl-1]):
-      return *sp.val.as_const_ptr()
+      return *sp.val.view_live()
     em&=em-1
    if swar_empty(w)!=0: return none
    g=(g+1)&gmask
@@ -390,18 +391,18 @@ Map<K,V>.get(key K) ?V:
   while true:
    w=trust {c[g]};em=swar_eq(w,tpat)
    while em!=0:
-    sp=trust {sl+((g<<3)+(ctz(em)>>3))*map_iter.Slot<K,V>.size};akp=trust {sp.key.as_const_ptr()}
+    sp=trust {sl+((g<<3)+(ctz(em)>>3))*map_iter.Slot<K,V>.size};akp=sp.key.view_live()
     hit=if K.kind=="str": (*akp).len==key.len&&trust { (*akp).ptr==key.ptr||(
      r_u64_le((*akp).ptr,0)==r_u64_le(key.ptr,0)&&
       r_u64_le((*akp).ptr,key.len-8)==r_u64_le(key.ptr,key.len-8))} else: *akp==key
-    if hit: trust {return *sp.val.as_const_ptr()}
+    if hit: return *sp.val.view_live()
     em&=em-1
    if swar_empty(w)!=0: return none
    g=(g+1)&gmask
 /// Borrows the value for `key`, or returns `none` if absent.
-Map<K,V>.get_ref(key K) ?const *V {idx=_find(key);if idx==U64_MAX: none else: trust {slots[idx].val.as_const_ptr()}}
+Map<K,V>.get_ref(key K) ?const *V {idx=_find(key);if idx==U64_MAX: none else: trust {slots[idx].val.view_live()}}
 /// Mutably borrows the value for `key`, or returns `none` if absent.
-Map<K,V>.get_mut(key K) ?*V {idx=_find(key);if idx==U64_MAX: none else: trust {slots[idx].val.as_ptr()}}
+Map<K,V>.get_mut(key K) ?*V {idx=_find(key);if idx==U64_MAX: none else: trust {slots[idx].val.borrow_live()}}
 /// Returns `true` if `key` is present in the map.
 Map<K,V>.has(key K) bool: _find(key)!=U64_MAX
 /// Removes `key` if present, drops its value and returns whether the entry existed.

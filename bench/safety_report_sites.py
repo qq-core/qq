@@ -225,11 +225,23 @@ main() uses alloc:
     require({"_core_unsafe.empty", "_core_unsafe.dispose"} <= owning, owning)
     require(not ({"vec.Vec.close", "vec.Vec._elem_ptr"} & owning), owning)
     require(owning - plain == {"_core_unsafe._drop_at"}, (owning, plain))
-    # Only the table lookup and the initialized key read need trust for scalar keys.
+    # A scalar key lookup only trusts the table access.
     d = report("import std/map\nhas(m *map.Map<uint,uint>) bool: m.has(7)\n")
     require(d["root_unsafe_blocks"] == d["root_uses_mem"] == 0, d)
     sites = {r["fn"] for r in d["reachable_trust_sites"]}
-    require(sites == {"map.Map._find", "mem.Uninit.as_const_ptr"}, sites)
+    require(sites == {"map.Map._find"}, sites)
+    # Copying a value and borrowing it both require a matching live key.
+    d = report("""import std/map
+copy(m const *map.Map<uint,uint>) ?uint: m.get(7)
+read(m const *map.Map<uint,uint>) ?const *uint: m.get_ref(7)
+write(m *map.Map<uint,uint>) ?*uint: m.get_mut(7)
+""")
+    require(d["root_unsafe_blocks"] == d["root_uses_mem"] == 0, d)
+    sites = {r["fn"] for r in d["reachable_trust_sites"]}
+    require(sites == {"map.Map._find", "map.Map.get", "map.Map.get_ref", "map.Map.get_mut"}, sites)
+    d = report("import std/map\ncopy(m const *map.Map<str,uint>,k str) ?uint: m.get(k)\n")
+    sites = {r["fn"] for r in d["reachable_trust_sites"]}
+    require("mem.Uninit.as_const_ptr" not in sites, sites)
     # Borrowing cursors check the live bit before borrowing a key or a value.
     d = report("""import std/map_iter
 copy(it *map_iter.MapIter<uint,uint>) ?(uint,uint): it.next()
