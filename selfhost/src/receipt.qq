@@ -1,6 +1,6 @@
 /// Post-codegen verification dispatch (AArch64, x86-64, RV64, RV32, Wasm) and canonical JSON verification receipts.
 import ast.*; import cli_aux.*; import pool.*; import verify_mc_a64: McVerifyRes; import verify_mc_rv64; import verify_mc_rv32
-import verify_a64_raw
+import verify_a64_raw;import verify_a64_raw_stack;import verify_rv32_raw_stack
 
 _is_a64(t str) bool: t in "aarch64","aarch64-darwin","arm64","macho","fast"
 _is_x64_lin(t str) bool: t in "x86_64-linux","x64-linux"
@@ -36,15 +36,20 @@ pkg check_build_target(fl const *main.Flags,clib bool) bool uses io:
   return false
  true
 
-pkg thumb_output_ok(sp *Pool,out,rpath str,win,mac bool) bool uses io alloc mem:
+struct _StackReceipt: limit,peak uint
+
+pkg uses_raw_builder(fl const *main.Flags) bool:
+ fl.target=="thumbv7em-raw"||(fl.has_sl&&(fl.target=="aarch64-raw"||_is_rv32_raw(fl.target)))
+
+pkg raw_output_ok(sp *Pool,out,rpath str,win,mac bool) bool uses io alloc mem:
  if rpath.len==0||rpath=="-": return true
  a=clib_output_key(sp,out,win);b=clib_output_key(sp,rpath,win)
  if a!=b&&(!(win||mac)||!str.eq_ignore_ascii(a,b)): return true
  io.eprintln("qq build: artifact and receipt paths must be distinct")
  false
 
-pkg build_thumb(sp *Pool,sm *tys.Sema,fl const *main.Flags,out str,t0,t1,t2 uint) int uses io alloc mem:
- rc=_build_thumb(sp,sm,fl,out)
+pkg build_raw(sp *Pool,sm *tys.Sema,fl const *main.Flags,out str,t0,t1,t2 uint) int uses io alloc mem:
+ rc=if fl.target=="thumbv7em-raw": _build_thumb(sp,sm,fl,out) else: _build_raw_stack(sp,sm,fl,out)
  if fl.timings:
   t3=os.now_ns()
   print_timings(t1-t0,t2-t1,"emit",t3-t2,t3-t0)
@@ -53,10 +58,7 @@ pkg build_thumb(sp *Pool,sm *tys.Sema,fl const *main.Flags,out str,t0,t1,t2 uint
 _build_thumb(sp *Pool,sm *tys.Sema,fl const *main.Flags,out str) int uses io alloc mem:
  c11=thumb_c_runtime.emit(sm,fl.release,fl.unchecked,fl.debug.trace)
  use image=thumb_mps2.emit(sp,c11)
- if !image.ok:
-  io.eprint("qq: ")
-  io.eprintln(image.err)
-  return 1
+ if !image.ok: return _raw_error(image.err)
  verified=fl.verify_out||fl.has_sl
  cap=verify_mc_thumb.STACK_CAP
  budget=verify_mc_thumb.StackBudget{limit=if fl.has_sl&&fl.stack_limit<cap: fl.stack_limit else: cap}
@@ -71,13 +73,51 @@ _build_thumb(sp *Pool,sm *tys.Sema,fl const *main.Flags,out str) int uses io all
    else:
     io.eprintln(f"error[E136]: cannot verify Thumb machine stack at offset 0x{vres.err_off:x}: {vres.err}")
    return 1
- if !write_buf_out(out,true,"",&image.data,false): return 1
+ checked ?_StackReceipt=if verified: _StackReceipt{limit=budget.limit peak=budget.peak} else: none
+ _finish_raw(sp,sm,fl,out,&image.data,vres,checked)
+
+_raw_error(err str) int uses io:
+ io.eprint("qq: ")
+ io.eprintln(err)
+ 1
+
+_build_raw_stack(sp *Pool,sm *tys.Sema,fl const *main.Flags,out str) int uses io alloc mem:
+ if _is_rv32_raw(fl.target):
+  use image=rv32_gen.emit_raw_ex(sm,sm.main_fn,fl.release,fl.unchecked)
+  if !image.ok: return _raw_error(image.err)
+  return _finish_raw_stack(sp,sm,fl,out,&image.data,image.code_len,image.stack_opaque)
+ use image=a64_gen.emit_raw_ex(sm,sm.main_fn,fl.release,fl.unchecked)
+ if !image.ok: return _raw_error(image.err)
+ _finish_raw_stack(sp,sm,fl,out,&image.buf,image.code_len,image.stack_opaque)
+
+_finish_raw_stack(sp *Pool,sm *tys.Sema,fl const *main.Flags,out str,image const *Buf,
+ code_len uint,opaque bool) int uses io alloc mem:
+ rv32=_is_rv32_raw(fl.target)
+ name=if rv32: "RV32" else: "AArch64"
+ if opaque:
+  io.eprintln(f"error[E136]: {name} stack verification cannot account for these inline instructions")
+  return 1
+ data=image.as_str()
+ vres=verify_bytes(fl.target,data,code_len)
+ if !vres.ok {print_verify_err(vres);return 1}
+ bound=if rv32: verify_rv32_raw_stack.estimate(data,code_len) else: verify_a64_raw_stack.estimate(data,code_len)
+ if bound.err.len>0:
+  io.eprintln(f"error[E136]: cannot verify {name} machine stack at offset 0x{bound.off:x}: {bound.err}")
+  return 1
+ if bound.peak>fl.stack_limit:
+  io.eprint(f"error[E136]: {name} machine stack bound is {bound.peak} bytes, ")
+  io.eprintln(f"exceeding --stack-limit {fl.stack_limit}")
+  return 1
+ _finish_raw(sp,sm,fl,out,image,vres,_StackReceipt{limit=fl.stack_limit peak=bound.peak})
+
+_finish_raw(sp *Pool,sm *tys.Sema,fl const *main.Flags,out str,data const *Buf,vres McVerifyRes,
+ stack ?_StackReceipt) int uses io alloc mem:
+ if !write_buf_out(out,true,"",data,false): return 1
  if fl.receipt.len>0:
   use files=vec.with_cap<str>(fl.files.len)
   for f in fl.files: files.push(f)
-  checked ?const *verify_mc_thumb.StackBudget=if verified: &budget else: none
-  if !write_receipt(sp,sm,&files,fl.target,fl.release,verified,vres,
-   image.data.as_str(),fl.receipt,stack=checked): return 1
+  if !write_receipt(sp,sm,&files,fl.target,fl.release,stack!=none,vres,
+   data.as_str(),fl.receipt,stack=stack): return 1
  0
 
 canon_target(t str) str:
@@ -158,7 +198,7 @@ pkg bytes_sha256(sp *Pool, data str) str uses alloc:
 
 /// Writes canonical verification receipt JSON to `rpath` (or stdout when `rpath == "-"`).
 write_receipt(sp *Pool,sm *tys.Sema,files *Vec<str>,tgt str,release,verified bool,vres McVerifyRes,
- art str,rpath str,roots ?const *Vec<uint>=none,stack ?const *verify_mc_thumb.StackBudget=none) bool uses io alloc mem:
+ art str,rpath str,roots ?const *Vec<uint>=none,stack ?_StackReceipt=none) bool uses io alloc mem:
  src_hex = _source_sha256(sp, sm.ctx, files)
  art_hex = bytes_sha256(sp, art)
  use ax = safety_axioms.collect(sp, sm, files, roots)

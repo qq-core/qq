@@ -1,0 +1,60 @@
+/// Folds local SP depths and direct call-site depths from one raw entry.
+pkg struct Bound:
+ peak,off uint
+ err str
+
+pkg struct Frame:
+ pc,peak,first,end uint
+ visiting,done bool
+
+struct Call:
+ pc,callee,depth uint
+
+pkg struct Graph:
+ entries Vec<uint>
+ frames Vec<Frame>
+ calls Vec<Call>
+
+pkg init(words uint) Graph uses alloc:
+ Graph{entries=vec.zeros<uint>(words) frames=vec.with_cap<Frame>(32) calls=vec.with_cap<Call>(32)}
+
+pkg Graph.close() uses alloc:
+ entries.close();frames.close();calls.close()
+
+pkg error_at(pc uint,msg str) Bound: Bound{off=pc*4 err=msg}
+
+pkg Graph.root(pc uint) uint uses alloc:
+ if entries[pc]!=0: return entries[pc]-1
+ i=frames.len
+ frames.push(Frame{=pc});entries[pc]=i+1
+ i
+
+pkg Graph.begin(fi uint): frames[fi].first=calls.len
+pkg Graph.end(fi uint): frames[fi].end=calls.len
+pkg Graph.note(fi,depth uint):
+ if depth>frames[fi].peak: frames[fi].peak=depth
+
+pkg Graph.call(pc,target,depth uint) uses alloc:
+ c=root(target)
+ calls.push(Call{=pc callee=c =depth})
+
+struct Visit:
+ f,edge uint
+
+pkg Graph.peak(limit uint,cycle,overflow str) Bound uses alloc:
+ use work=vec.with_cap<Visit>(32)
+ work.push(Visit{edge=frames[0].first});frames[0].visiting=true
+ while work.len>0:
+  i=work.len-1;f=work[i].f;j=work[i].edge
+  if j==frames[f].end:
+   frames[f].visiting=false;frames[f].done=true;work.truncate(i)
+   continue
+  e=calls[j];c=e.callee
+  if frames[c].visiting: return error_at(e.pc,cycle)
+  if !frames[c].done:
+   frames[c].visiting=true;work.push(Visit{f=c edge=frames[c].first})
+   continue
+  if e.depth>limit||frames[c].peak>limit-e.depth: return error_at(e.pc,overflow)
+  note(f,e.depth+frames[c].peak)
+  work[i].edge++
+ Bound{peak=frames[0].peak}

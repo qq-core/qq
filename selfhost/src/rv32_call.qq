@@ -1,6 +1,6 @@
 /// RISC-V 32-bit (`RV32IM`) calls, freestanding MCU builtins, drop helpers, and on-demand RV32IM thunks.
 
-import tys.*;import ast.*;import rv_common.*;import rv32_asm.*;import rv_inline_copy
+import tys.*;import ast.*;import rv_common.*;import rv32_asm.*;import rv_inline_copy;import verify_rv32_raw_stack
 
 emit_call(g *RGen, eid uint, ex Expr, dst uint) uses alloc mem:
  cb = g.clean.len; ei = g.sm.einfo[eid]; ci = g.sm.einfo[ex.a]
@@ -124,7 +124,9 @@ _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
  if bid == BI_CTZ { _ev(g, ex, 0, T_U64); call_rt(g, RT_CTZ64); return }
  if bid == BI_BSWAP32 { _ev(g, ex, 0, T_U32); emit_bswap32(&g.a, A0, A0); return }
  if bid == BI_BSWAP64 { _ev(g, ex, 0, T_U64); emit_bswap32(&g.a, T3, A0); emit_bswap32(&g.a, A0, A1); g.a.mv(A1, T3); return }
- if bid == BI_ASM_U32 { g.a.emit(cty); return }
+ if bid==BI_ASM_U32:
+  if !verify_rv32_raw_stack.neutral(cty): g.stack_opaque=true
+  g.a.emit(cty);return
  if bid == BI_HASH_SEED { call_trap(g, 0x22); return }
  if bid == BI_RESET_CHILD_SIGNAL: return
  if bid == BI_DROP_VAL:

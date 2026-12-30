@@ -38,7 +38,7 @@ emit_raw_ex(sm *Sema,entry uint,release,unchecked bool) RvOut uses alloc mem:
  err=""
  out=_link_raw(&g,&err)
  if err.len > 0: return err_out(err)
- RvOut{ok=true err="" data=out code_len=g.a.words.len * 4}
+ RvOut{ok=true err="" data=out code_len=g.a.words.len * 4 stack_opaque=g.stack_opaque}
 
 /// Offset-0 entry sets the cold boot stack to 0x8010_0000 when sp is zero.
 /// A caller receives the original result. Cold boot halts on success and traps on an uncaught error.

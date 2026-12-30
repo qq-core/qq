@@ -1,0 +1,162 @@
+/// Bounds SP below the RV32 raw entry stack, including startup and global initialization.
+/// It excludes the caller's own stack, exception handlers and interrupt frames.
+import raw_stack_graph: Bound,Graph,error_at
+
+// The reset entry accepts a caller's SP or sets one on cold boot. Both paths start the frame at word 2.
+_RESET_BRANCH=0x00011463
+_RESET_STACK=0x80100137
+_MAX_DEPTH=0x7fff_fff0
+_RET=0x00008067
+_TRAP=0x00100073
+_WFI=0x10500073
+_ZERO=0
+_SP=2
+_FP=8
+_T6=31
+_REL=1
+_LIT=2
+
+// Only FP and the wide-frame scratch register can feed compiler-generated SP adjustments.
+struct Value:
+ offset int
+ kind uint
+
+struct Path:
+ pc,depth uint
+ fp,t6 Value
+
+struct Mark:
+ gen,depth uint
+ fp,t6 Value
+
+struct Walk:
+ graph Graph
+ marks Vec<Mark>
+ pending Vec<Path>
+
+Walk.close() uses alloc:
+ graph.close();marks.close();pending.close()
+
+_word(data str,pc uint) uint:
+ o=pc*4
+ (data[o] as uint)|((data[o+1] as uint)<<8)|((data[o+2] as uint)<<16)|((data[o+3] as uint)<<24)
+
+_signed(v,bits uint) int:
+ sign=1<<(bits-1)
+ ((v&(sign-1)) as int)-((v&sign) as int)
+
+_branch(w uint) int:
+ bits=((w>>31)<<12)|(((w>>7)&1)<<11)|(((w>>25)&63)<<5)|(((w>>8)&15)<<1)
+ _signed(bits,13)
+
+_jump(w uint) int:
+ bits=((w>>31)<<20)|(((w>>12)&255)<<12)|(((w>>20)&1)<<11)|(((w>>21)&1023)<<1)
+ _signed(bits,21)
+
+_target(pc,n uint,off int) ?uint:
+ pos=((pc*4) as int)+off
+ if pos<8||(pos&3)!=0||(pos as uint)>=n*4: none else: (pos as uint)/4
+
+pkg neutral(w uint) bool:
+ w==0x00000013||((w&0x000fffff)==0x0000000f&&((w>>28)==0||w==0x8330000f))
+
+_literal(v int) Value: Value{kind=_LIT offset=_signed(v as uint,32)}
+
+_relative(v int) Value:
+ if v< -0x8000_0000||v>0x7fff_ffff: Value{} else: Value{kind=_REL offset=v}
+
+_get(p const *Path,reg uint) Value:
+ match reg:
+  _ZERO: _literal(0)
+  _SP: _relative(0-(p.depth as int))
+  _FP: p.fp
+  _T6: p.t6
+  _: Value{}
+
+_add(a,b Value,sub bool) Value:
+ if a.kind==0||b.kind==0: return Value{}
+ n=if sub: a.offset-b.offset else: a.offset+b.offset
+ if a.kind==b.kind:
+  if a.kind==_LIT||sub: _literal(n) else: Value{}
+ elif a.kind==_REL||!sub: _relative(n)
+ else: Value{}
+
+_eq(a,b Value) bool: a.kind==b.kind&&a.offset==b.offset
+
+_adjust(p *Path,w uint) bool:
+ op=w&0x7f
+ if !(op in 0x03,0x13,0x17,0x33,0x37): return true
+ rd=(w>>7)&31
+ if !(rd in _SP,_FP,_T6): return true
+ rs1=(w>>15)&31
+ id=w&0xfe00707f
+ v=if (w&0x707f)==0x13: _add(_get(p,rs1),_literal(_signed(w>>20,12)),false)
+ elif id in 0x00000033,0x40000033: _add(_get(p,rs1),_get(p,(w>>20)&31),id==0x40000033)
+ elif op==0x37: _literal((w&0xfffff000) as int)
+ else: Value{}
+ if rd==_FP: p.fp=v
+ elif rd==_T6: p.t6=v
+ else:
+  if v.kind!=_REL||v.offset>0||v.offset<0-(_MAX_DEPTH as int)||(v.offset&15)!=0: return false
+  p.depth=(0-v.offset) as uint
+ true
+
+Walk.scan(data str,fi uint) Bound uses alloc:
+ n=marks.len;gen=fi+1
+ entry=graph.frames[fi].pc
+ graph.begin(fi)
+ pending.push(Path{pc=entry})
+ while pending.len>0:
+  p=pending[pending.len-1];pending.truncate(pending.len-1)
+  while true:
+   pc=p.pc
+   if pc>=n: return error_at(entry,"control flow leaves the RV32 code prefix")
+   w=_word(data,pc)
+   graph.note(fi,p.depth)
+   if w==_TRAP: break
+   if w==_RET:
+    if p.depth!=0: return error_at(pc,"unbalanced RV32 return")
+    break
+   m=marks[pc]
+   if m.gen==gen:
+    if p.depth!=m.depth: return error_at(pc,"inconsistent RV32 stack depth")
+    if !_eq(p.fp,m.fp): p.fp=Value{}
+    if !_eq(p.t6,m.t6): p.t6=Value{}
+    if _eq(p.fp,m.fp)&&_eq(p.t6,m.t6): break
+   marks[pc]=Mark{=gen depth=p.depth fp=p.fp t6=p.t6}
+   p.pc++
+   op=w&0x7f
+   if op==0x63:
+    if t=_target(pc,n,_branch(w)):
+     nx=p;nx.pc=t;pending.push(nx)
+    else: return error_at(pc,"conditional RV32 branch leaves the code prefix")
+   elif op==0x6f:
+    rd=(w>>7)&31
+    if t=_target(pc,n,_jump(w)):
+     if rd==0: p.pc=t
+     elif rd==1:
+      graph.call(pc,t,p.depth)
+      // All ordinary calls preserve FP. T6 is caller-saved.
+      p.t6=Value{}
+     else: return error_at(pc,"unsupported RV32 call link register")
+    else: return error_at(pc,"direct RV32 transfer leaves the code prefix")
+   elif op==0x67||(op==0x73&&w!=_WFI):
+    return error_at(pc,"unresolved RV32 control flow or system instruction")
+   elif !_adjust(&p,w): return error_at(pc,"unresolved or unbalanced RV32 stack adjustment")
+ graph.end(fi)
+ Bound{}
+
+/// Call after ordinary output verification and after checking for unsupported inline instructions.
+pkg estimate(data str,code_len uint) Bound uses alloc:
+ if code_len<12||(code_len&3)!=0||code_len>data.len: return error_at(0,"invalid RV32 code length")
+ if _word(data,0)!=_RESET_BRANCH||_word(data,1)!=_RESET_STACK:
+  return error_at(0,"unrecognized RV32 raw entry")
+ n=code_len/4
+ use w=Walk{graph=raw_stack_graph.init(n) marks=vec.filled<Mark>(n,Mark{}) pending=vec.with_cap<Path>(32)}
+ _=w.graph.root(2)
+ fi=0
+ while fi<w.graph.frames.len:
+  result=w.scan(data,fi)
+  if result.err.len>0: return result
+  fi++
+ w.graph.peak(_MAX_DEPTH,"RV32 stack reaches a direct call cycle","RV32 stack depth overflow")

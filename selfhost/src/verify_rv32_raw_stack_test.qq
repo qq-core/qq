@@ -1,0 +1,45 @@
+import std/bytes
+import raw_stack_graph: Bound
+import verify_rv32_raw_stack
+
+_ADD16=0x01010113
+_SUB16=0xff010113
+_SUB_SP_T6=0x41f10133
+_RET=0x00008067
+_TRAP=0x00100073
+_WFI=0x10500073
+
+_estimate(words const []uint) Bound uses alloc:
+ use b=str.buf_with_cap((words.len+2)*4)
+ bytes.push_u32_le(&b,0x00011463)
+ bytes.push_u32_le(&b,0x80100137)
+ for w in words: bytes.push_u32_le(&b,w)
+ verify_rv32_raw_stack.estimate(b.as_str(),b.len)
+
+test "raw RV32 stack includes the wide callee frame":
+ // Startup reserves 16 bytes. The callee builds a 2,320-byte frame in T6 and restores SP from FP.
+ r=_estimate([_SUB16,0x00c000ef,_ADD16,_RET,0x00001fb7,0x910f8f93,_SUB_SP_T6,0x01f10fb3,
+  0x000f8413,0x00040113,_RET])
+ assert(r.err.len==0&&r.peak==2336)
+
+test "raw RV32 stack follows both paths into wide stack adjustments":
+ // One branch skips building the T6 immediate.
+ r=_estimate([0x00050463,0x01000f93,_SUB_SP_T6,_TRAP])
+ assert(r.err=="unresolved or unbalanced RV32 stack adjustment"&&r.off==16)
+ // A callee is allowed to clobber T6 even when FP is preserved.
+ j=_estimate([0x01000f93,0x00c000ef,_SUB_SP_T6,_TRAP,_RET])
+ assert(j.err=="unresolved or unbalanced RV32 stack adjustment"&&j.off==16)
+
+test "raw RV32 stack rejects inconsistent joins but counts all trap depths":
+ r=_estimate([0x00050463,_SUB16,_TRAP])
+ assert(r.err.len==0&&r.peak==16)
+ j=_estimate([0x00050463,_SUB16,0x00000013,_TRAP])
+ assert(j.err=="inconsistent RV32 stack depth"&&j.off==16)
+
+test "raw RV32 stack follows WFI and rejects calls outside its direct graph":
+ r=_estimate([_WFI,_SUB16,_TRAP])
+ assert(r.err.len==0&&r.peak==16)
+ assert(_estimate([0x000000ef,_RET]).err=="RV32 stack reaches a direct call cycle")
+ assert(_estimate([0xff9ff06f]).err=="direct RV32 transfer leaves the code prefix")
+ assert(_estimate([0x000280e7]).err=="unresolved RV32 control flow or system instruction")
+ assert(_estimate([0x00000073]).err=="unresolved RV32 control flow or system instruction")

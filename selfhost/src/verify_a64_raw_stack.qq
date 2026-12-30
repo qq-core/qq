@@ -1,0 +1,162 @@
+/// Bounds SP below the caller's entry SP for compiler-generated raw AArch64 images.
+/// It starts at byte zero and excludes the loader and exception handlers.
+import raw_stack_graph: Bound,Graph,error_at
+
+struct Path:
+ pc,depth uint
+ x16 ?uint
+
+struct Mark:
+ gen,depth uint
+ x16 ?uint
+
+struct Walk:
+ marks Vec<Mark>
+ graph Graph
+ pending Vec<Path>
+
+Walk.close() uses alloc:
+ marks.close();graph.close();pending.close()
+
+_word(data str,pc uint) uint:
+ o=pc*4
+ (data[o] as uint)|((data[o+1] as uint)<<8)|((data[o+2] as uint)<<16)|((data[o+3] as uint)<<24)
+
+_signed(v,bits uint) int:
+ high=1<<(bits-1)
+ ((v&(high-1)) as int)-((v&high) as int)
+
+_target(pc uint,off int) uint: ((pc as int)+off) as uint
+
+_slide(depth,amount uint,down bool) ?uint:
+ if (amount&15)!=0: return none
+ if down:
+  if amount>0xffff_ffff_ffff_ffff-depth: return none
+  return depth+amount
+ if amount>depth: none else: depth-amount
+
+_writeback(depth uint,delta int) ?uint:
+ if delta<0: _slide(depth,(-delta) as uint,true) else: _slide(depth,delta as uint,false)
+
+/// A constant for a register SP adjustment must be built by consecutive move-wide instructions.
+_wide(w uint,old ?uint) ?uint:
+ sh=((w>>21)&3)*16
+ v=((w>>5)&0xffff)<<sh
+ match w&0xff80001f:
+  0xd2800010: v
+  0x92800010: ~v
+  0xf2800010:
+   if prev=old: (prev&~(0xffff<<sh))|v else: none
+  _: none
+
+_adjust(w,depth uint,x16 ?uint) ?uint:
+ if (w&0xff8003ff) in 0x910003ff,0xd10003ff:
+  imm=((w>>10)&0xfff)<<(if (w&0x00400000)!=0: 12 else: 0)
+  return _slide(depth,imm,(w&0x40000000)!=0)
+ if w in 0xcb3063ff,0x8b3063ff:
+  if v=x16: return _slide(depth,v,(w&0x40000000)!=0)
+  return none
+ op=(w>>25)&15
+ if op in 8,9:
+  if (w&31)!=31: return depth
+  imm_op=(w>>23)&7
+  if imm_op in 2,3&&(w&0x20000000)==0: return none
+  if imm_op==4&&((w>>29)&3)!=3: return none
+ elif op in 5,13:
+  if (w&0x3fe0001f)==0x0b20001f: return none
+ elif op in 4,6,12,14:
+  if ((w>>5)&31)!=31: return depth
+  if (w&0x3a000000)==0x28000000&&((w>>23)&1)!=0:
+   opc=w>>30
+   if opc==3: return none
+   scale=if (w&0x04000000)!=0: 2+opc elif opc==2: 3 else: 2
+   return _writeback(depth,_signed((w>>15)&127,7)<<scale)
+  if (w&0x3b200400)==0x38000400: return _writeback(depth,_signed((w>>12)&511,9))
+  if (w&0xbf800000) in 0x0c800000,0x0d800000: return none
+ depth
+
+// NOP through SEVL and the memory or instruction barriers preserve SP, LR and the PC sequence.
+pkg neutral(w uint) bool:
+ (((w&0xffffff1f)==0xd503201f&&((w>>5)&7)<=5)||
+  (w&0xfffff09f)==0xd503309f||(w&0xfffff0ff)==0xd503305f)
+
+// Read the whole guarded dispatch from the compare. Any other entry still has to resolve BR.
+Walk.table(data str,pc,w,depth uint) bool uses alloc:
+ if (w&0xffc0001f)!=0xf100001f: return false
+ r=(w>>5)&31
+ if r in 17,31: return false
+ slots=((w>>10)&0xfff)+1
+ n=marks.len
+ if n-pc<5+slots: return false
+ guard=_word(data,pc+1)
+ if (guard&0xff00001f)!=0x54000008: return false
+ if _word(data,pc+2)!=0x10000071||_word(data,pc+3)!=(0x8b000a31|(r<<16)): return false
+ if _word(data,pc+4)!=0xd61f0220: return false
+ fallback=_target(pc+1,_signed((guard>>5)&0x7ffff,19))
+ if fallback>=n: return false
+ start=pc+5
+ for i in start..(start+slots):
+  if (_word(data,i)&0xfc000000)!=0x14000000: return false
+ pending.push(Path{pc=fallback =depth})
+ for i in start..(start+slots): pending.push(Path{pc=i =depth})
+ true
+
+Walk.scan(data str,fi uint) Bound uses alloc:
+ n=marks.len
+ gen=fi+1
+ graph.begin(fi)
+ pending.push(Path{pc=graph.frames[fi].pc})
+ while pending.len>0:
+  p=pending[pending.len-1];pending.truncate(pending.len-1)
+  while true:
+   pc=p.pc
+   if pc>=n: return error_at(graph.frames[fi].pc,"control flow leaves the AArch64 code prefix")
+   w=_word(data,pc)
+   graph.note(fi,p.depth)
+   if (w&0xffe0001f)==0xd4200000: break
+   // The linker can replace a trap call after MOVZ X0 with BRK.
+   if (w&0xff80001f)==0xd2800000&&pc+1<n&&_word(data,pc+1)==0xd4200000: break
+   if (w&0xfffffc1f)==0xd65f0000:
+    if w!=0xd65f03c0||p.depth!=0: return error_at(pc,"unresolved or unbalanced AArch64 return")
+    break
+   if marks[pc].gen==gen:
+    if p.depth!=marks[pc].depth: return error_at(pc,"inconsistent AArch64 stack depth")
+    if old=marks[pc].x16:
+     if v=p.x16:
+      if v==old: break
+     p.x16=none
+    else: break
+   marks[pc]=Mark{=gen depth=p.depth x16=p.x16}
+   if table(data,pc,w,p.depth): break
+   p.pc++
+   if (w&0x7c000000)==0x14000000:
+    t=_target(pc,_signed(w&0x03ffffff,26))
+    if t>=n: return error_at(pc,"direct AArch64 transfer leaves the code prefix")
+    if (w&0x80000000)!=0:
+     graph.call(pc,t,p.depth)
+    else: p.pc=t
+   elif (w&0xff000010)==0x54000000||(w&0x7e000000) in 0x34000000,0x36000000:
+    bits=if (w&0x7e000000)==0x36000000: 14 else: 19
+    t=_target(pc,_signed((w>>5)&((1<<bits)-1),bits))
+    if t>=n: return error_at(pc,"conditional AArch64 branch leaves the code prefix")
+    pending.push(Path{pc=t depth=p.depth})
+   elif ((w>>25)&15) in 10,11&&!neutral(w):
+    return error_at(pc,"unresolved AArch64 control flow or system instruction")
+   if d=_adjust(w,p.depth,p.x16): p.depth=d
+   else: return error_at(pc,"unresolved or unbalanced AArch64 stack adjustment")
+   p.x16=_wide(w,p.x16)
+ graph.end(fi)
+ Bound{}
+
+/// Call only after the ordinary output verifier has checked instruction encodings.
+pkg estimate(data str,code_len uint) Bound uses alloc:
+ if code_len==0||(code_len&3)!=0||code_len>data.len: return error_at(0,"invalid AArch64 code length")
+ n=code_len/4
+ use w=Walk{marks=vec.filled<Mark>(n,Mark{}) graph=raw_stack_graph.init(n) pending=vec.with_cap<Path>(32)}
+ _=w.graph.root(0)
+ fi=0
+ while fi<w.graph.frames.len:
+  result=w.scan(data,fi)
+  if result.err.len>0: return result
+  fi++
+ w.graph.peak(0xffff_ffff_ffff_ffff,"AArch64 stack reaches a direct call cycle","AArch64 stack depth overflow")

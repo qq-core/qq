@@ -128,7 +128,7 @@ pkg resolve_inline(a *Asm):
  n=0
  for i..a.fixups.len:
   fx=a.fixups[i]
-  if fx.kind==FX_INLINE: a.words[fx.idx]=fx.a as word
+  if fx.kind==FX_INLINE: a.resolve_inline_word(fx.idx,fx.a)
   else:
    if n!=i: a.fixups[n]=fx
    n++

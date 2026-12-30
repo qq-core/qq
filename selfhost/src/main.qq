@@ -253,7 +253,7 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
   elif f.ret!=tys.T_VOID && !sm.is_int(f.ret): ast.err_code(sm.ctx,"E116",f.file,f.line,f.col,"main() must return void or an integer, use _=expr to discard a result")
   if sm.ctx.errs>0: return 1
  drop_emit.materialize_views(&sm)
- if cmd=="build"&&fl.target=="thumbv7em-raw": return receipt.build_thumb(paths,&sm,fl,out,t0,t1,t2)
+ if cmd=="build"&&receipt.uses_raw_builder(fl): return receipt.build_raw(paths,&sm,fl,out,t0,t1,t2)
  if cmd=="run" && fl.target=="interp":
   use args=vec.with_cap<str>(fl.pargs.len+1)
   args.push(fl.files[0])
@@ -323,7 +323,7 @@ _cmd_compile(cmd str,st,n uint) int:
  if cmd=="build":
   if !receipt.check_build_target(&fl,_is_clib(fl.target)): return 2
   out=if fl.has_out: fl.out else: _def_out(&paths,fl.target,fl.files[0])
-  if fl.target=="thumbv7em-raw"&&!receipt.thumb_output_ok(&paths,out,fl.receipt,_win_host(),_mac_host()): return 2
+  if receipt.uses_raw_builder(&fl)&&!receipt.raw_output_ok(&paths,out,fl.receipt,_win_host(),_mac_host()): return 2
   return _compile(&paths,&fl,cmd,out)
  if fl.target=="interp": return _compile(&paths,&fl,cmd,"")
  wasm=_is_wasm(fl.target)||_is_web(fl.target)

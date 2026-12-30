@@ -76,6 +76,36 @@ class ReceiptSchema(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     self.check(dict(self.verified, **{key: value}))
 
+    def test_machine_stack_fields(self):
+        raw = dict(self.verified, target="aarch64-raw")
+        capped = dict(raw, machine_stack_limit_bytes=128, machine_stack_peak_bytes=96,
+                      machine_stack_exception_frames_excluded=True)
+        for target in ("aarch64-raw", "riscv32-raw", "thumbv7em-raw"):
+            with self.subTest(target=target):
+                check_receipt_schema(dict(capped, target=target), self.artifact, target, True, stack_limit=128)
+        check_receipt_schema(raw, self.artifact, "aarch64-raw", True)
+        check_receipt_schema(dict(raw, target="riscv32-raw"), self.artifact, "riscv32-raw", True)
+        missing_peak = dict(capped)
+        del missing_peak["machine_stack_peak_bytes"]
+        for receipt, limit, message in (
+            (raw, 128, "missing machine stack fields"),
+            (missing_peak, 128, "incorrect receipt fields"),
+            (dict(capped, machine_stack_limit_bytes=128.0), 128, "invalid receipt machine_stack_limit_bytes"),
+            (dict(capped, machine_stack_peak_bytes=True), 128, "invalid receipt machine_stack_peak_bytes"),
+            (dict(capped, machine_stack_peak_bytes=129), 128, "machine stack peak exceeds its limit"),
+            (dict(capped, machine_stack_exception_frames_excluded=1), 128, "must exclude machine stack"),
+            (capped, 129, "does not match the requested limit"),
+        ):
+            with self.subTest(receipt=receipt, limit=limit):
+                with self.assertRaisesRegex(ValueError, message):
+                    check_receipt_schema(receipt, self.artifact, raw["target"], True, stack_limit=limit)
+        with self.assertRaisesRegex(ValueError, "missing machine stack fields"):
+            check_receipt_schema(dict(raw, target="thumbv7em-raw"), self.artifact, "thumbv7em-raw", True)
+        with self.assertRaisesRegex(ValueError, "require a verified bare-metal receipt"):
+            check_receipt_schema(dict(capped, target=self.target), self.artifact, self.target, True)
+        with self.assertRaisesRegex(ValueError, "require a verified bare-metal receipt"):
+            check_receipt_schema(dict(capped, backend_verified=False), self.artifact, raw["target"], False)
+
     def test_envelope_and_artifact(self):
         missing = dict(self.verified)
         del missing["verified_indirect_calls"]

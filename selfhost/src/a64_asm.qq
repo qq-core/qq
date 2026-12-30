@@ -18,7 +18,7 @@ struct Asm:
  words Vec<word>
  fixups Vec<Fixup>; runtime_imports Vec<str>
  no_retarget uint
- overflow,has_inline,hosted_linux bool
+ overflow,has_inline,hosted_linux,stack_opaque bool
  bt a64_trap.Debug
 
 asm_with_cap(wcap uint) Asm uses alloc:
@@ -39,6 +39,11 @@ Asm.reserve() uint uses alloc:
 Asm.reserve_pair() uint uses alloc:
  if words.len + 2 > words.cap: words.reserve(2)
  trust { n = words.len; words.ptr[n] = 0xd503201f; words.ptr[n + 1] = 0xd503201f; words.len = n + 2; n }
+// Classify the retained inline words after identical functions have been folded.
+Asm.resolve_inline_word(idx,bits uint):
+ words[idx]=bits as word
+ if !verify_a64_raw_stack.neutral(bits): stack_opaque=true
+
 Asm.add_fix(k, idx, a, b uint, tail bool) uses alloc:
  fixups.push(Fixup{kind=k idx=idx a=a b=b tail=tail})
  if !tail:

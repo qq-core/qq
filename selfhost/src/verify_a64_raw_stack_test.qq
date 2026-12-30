@@ -1,0 +1,61 @@
+import std/bytes
+import verify_a64_raw_stack
+import raw_stack_graph: Bound
+
+_estimate(words const []uint) Bound uses alloc:
+ use b=str.buf_with_cap(words.len*4)
+ for word_bits in words: bytes.push_u32_le(&b,word_bits)
+ verify_a64_raw_stack.estimate(b.as_str(),b.len)
+
+_RET=0xd65f03c0
+_BRK=0xd4200000
+_SUB16=0xd10043ff
+_ADD16=0x910043ff
+_NOP=0xd503201f
+
+test "raw AArch64 stack composes call depths and shares storage between siblings":
+ // Entry (16) calls a 32-byte leaf and a 32-byte caller of a 64-byte leaf.
+ r=_estimate([_SUB16,0x94000004,0x94000006,_ADD16,_RET,0xd10083ff,0x910083ff,_RET,
+  0xd10083ff,0x94000003,0x910083ff,_RET,0xd10103ff,0x910103ff,_RET])
+ assert(r.err.len==0&&r.peak==112)
+ // The same 32-byte leaf is called at depths 16 and 32. The caller alone reaches 48.
+ s=_estimate([_SUB16,0x94000006,_SUB16,0x94000004,_SUB16,0x9100c3ff,_RET,0xd10083ff,0x910083ff,_RET])
+ assert(s.err.len==0&&s.peak==64)
+
+test "raw AArch64 stack accepts distinct depths at a terminal trap":
+ r=_estimate([0xb4000060,_SUB16,0x14000001,_BRK])
+ assert(r.err.len==0&&r.peak==16)
+ t=_estimate([0xb4000060,_SUB16,0x14000001,0xd28000a0,_BRK])
+ assert(t.err.len==0&&t.peak==16)
+ j=_estimate([0xb4000060,_SUB16,0x14000001,_NOP,_BRK])
+ assert(j.err=="inconsistent AArch64 stack depth"&&j.off==12)
+
+test "raw AArch64 stack rejects transfers outside its model":
+ assert(_estimate([0x94000000,_RET]).err=="AArch64 stack reaches a direct call cycle")
+ assert(_estimate([0xd61f0000]).err=="unresolved AArch64 control flow or system instruction")
+ assert(_estimate([0xd4000001]).err=="unresolved AArch64 control flow or system instruction")
+ assert(_estimate([0xd65f0020]).err=="unresolved or unbalanced AArch64 return")
+ assert(_estimate([_NOP]).err=="control flow leaves the AArch64 code prefix")
+
+test "raw AArch64 stack discards conflicting values before adjusting SP":
+ // CBZ chooses either MOVZ x16,#16 or the alternate entry at SUB SP,SP,x16.
+ r=_estimate([0xb4000040,0xd2800210,0xcb3063ff,_BRK])
+ assert(r.err=="unresolved or unbalanced AArch64 stack adjustment"&&r.off==8)
+ assert(_estimate([0x9100001f,_RET]).err=="unresolved or unbalanced AArch64 stack adjustment")
+ // ADDG and SUBG also allow SP as the destination on newer cores.
+ assert(_estimate([0xd18103ff,_RET]).err=="unresolved or unbalanced AArch64 stack adjustment")
+
+test "raw AArch64 stack checks all guarded jump table paths":
+ // CMP x0,#1 / B.HI default / ADR x17,slots / ADD x17,x17,x0,LSL #2 / BR x17.
+ code uint[12]=[0xf100041f,0x54000128,0x10000071,0x8b000a31,0xd61f0220,
+  0x14000002,0x14000002,_RET,_SUB16,_BRK,_NOP,_BRK]
+ r=_estimate(code[..])
+ assert(r.err.len==0&&r.peak==16)
+ // Make the fallback deeper than either table slot.
+ code[10]=0xd10083ff
+ s=_estimate(code[..])
+ assert(s.err.len==0&&s.peak==32)
+ // A guard against a different register does not establish the jump index.
+ code[0]=0xf100043f
+ j=_estimate(code[..])
+ assert(j.err=="unresolved AArch64 control flow or system instruction"&&j.off==16)

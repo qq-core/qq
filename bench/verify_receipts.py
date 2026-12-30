@@ -40,13 +40,20 @@ NUMBERS = ("schema", "artifact_bytes", "bounds_proved", "bounds_retained",
 KEYS = {"compiler", "target", "release", "source_sha256", "artifact_sha256", "backend_verified", *NUMBERS}
 
 
-def check_receipt_schema(d: dict, art_path: Path, expected_target: str, expected_verified: bool):
+STACK_NUMBERS = ("machine_stack_limit_bytes", "machine_stack_peak_bytes")
+STACK_KEYS = {*STACK_NUMBERS, "machine_stack_exception_frames_excluded"}
+STACK_TARGETS = {"aarch64-raw", "riscv32-raw", "thumbv7em-raw"}
+
+
+def check_receipt_schema(d: dict, art_path: Path, expected_target: str, expected_verified: bool, *, stack_limit=None):
     if not isinstance(d, dict):
         raise ValueError("receipt must be a JSON object")
-    if d.keys() != KEYS:
-        raise ValueError(f"incorrect receipt fields {sorted(d.keys() ^ KEYS, key=repr)}")
+    has_stack = bool(d.keys() & STACK_KEYS)
+    keys = KEYS | STACK_KEYS if has_stack else KEYS
+    if d.keys() != keys:
+        raise ValueError(f"incorrect receipt fields {sorted(d.keys() ^ keys, key=repr)}")
     # JSON booleans and floats compare equal to integers in Python.
-    for key in NUMBERS:
+    for key in ((*NUMBERS, *STACK_NUMBERS) if has_stack else NUMBERS):
         value = d[key]
         if type(value) is not int or not 0 <= value < 1 << 64:
             raise ValueError(f"invalid receipt {key} {value!r}")
@@ -63,6 +70,17 @@ def check_receipt_schema(d: dict, art_path: Path, expected_target: str, expected
         raise ValueError("invalid receipt source digest")
     if type(d["backend_verified"]) is not bool or d["backend_verified"] is not expected_verified:
         raise ValueError(f"receipt verification flag {d['backend_verified']!r} does not match {expected_verified}")
+    if has_stack:
+        if not expected_verified or expected_target not in STACK_TARGETS:
+            raise ValueError("machine stack fields require a verified bare-metal receipt")
+        if d["machine_stack_peak_bytes"] > d["machine_stack_limit_bytes"]:
+            raise ValueError("receipt machine stack peak exceeds its limit")
+        if d["machine_stack_exception_frames_excluded"] is not True:
+            raise ValueError("receipt must exclude machine stack exception frames")
+    elif stack_limit is not None or (expected_verified and expected_target == "thumbv7em-raw"):
+        raise ValueError("receipt is missing machine stack fields")
+    if stack_limit is not None and d["machine_stack_limit_bytes"] != stack_limit:
+        raise ValueError("receipt machine stack limit does not match the requested limit")
     if expected_verified:
         if not (d["verified_functions"] and d["verified_instructions"]):
             raise ValueError("verified receipt has no functions or instructions")

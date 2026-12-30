@@ -8,7 +8,7 @@ _X8 = 8; _BRK0 word = 0xd4200000
 pkg const AT_FDCWD_INV = 99 // ~99 == -100 (AT_FDCWD)
 
 struct LinuxRtOut: ok bool, err str, rt RtOut
-struct LinkOut: ok bool,err str,buf Buf,code_len uint
+struct LinkOut: ok,stack_opaque bool,err str,buf Buf,code_len uint
 
 // Higher runtime IDs have separate flags. A shift by 65 would test RT_ALLOC.
 pkg has_rt(mask, id uint) bool: id < 64 && (mask & (1 << id)) != 0
@@ -490,4 +490,4 @@ link_raw(a *Asm, fn_pos *Vec<uint>, ro *Buf, data_sz uint) LinkOut uses alloc me
  if out.len < tot:
   memzero((out.ptr as uint + out.len) as *byte, tot - out.len)
   out.len = tot
- LinkOut{ok=true err="" buf=out code_len=code_len}
+ LinkOut{ok=true buf=out =code_len stack_opaque=a.stack_opaque}
