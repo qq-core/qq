@@ -9,7 +9,7 @@ import std/crypto
 // a/b/c: buf_new, buf_with_cap, buf_from. d/e/f/g: new, with_cap, zeros, from.
 // Recheck ownership transfer and empty cleanup before changing any pin.
 const _DECLARATIONS=r"
-abc str Buf - 84e5e8c354008aa70045607a4830790380e3d74f5daada607032a25bb9d1082a
+abc str Buf - ee7b9cf4a47c04613d863217770f3d771745b989d243e2a5d54f6d68f08ca525
 abc str Buf.take - 078872ee865c2528047949088b208710001c92190fe90f33a0fa6c791f8d0007
 abc str Buf.close - d32bd83b6fce9a10f70cfe6f792e8cd5826ecd082c6a1c1a31bc5df0ac31fc29
 abc str buf_new - b6920ab73e61e7a81021c26f7204e825fb293f310d013ee9879dc949f329ac2d
@@ -21,7 +21,7 @@ c str Buf._can_copy - fec7fcf35f3df762c61210ca72fee9f034df9357c60f80007d062656c6
 c str Buf._reserve_src - 3eb79ddeddfe1844547b87eeba91b8d55e17f047e8ac9e95a583394102f17d72
 c str Buf.reserve - fdd9c89fa6d91fafe267d2cf76ef0df17af08766ea233e334e00009d3bb2b3a4
 c str _U64_MAX - e4cfb4aedcebf2da8822e680ace30b43f3e3559869362eecacd6fc420a8ab93d
-defg vec Vec - 4f7af650d5bf4041327f0415693eb1cdc355aef3656ee1019251c44337d549fa
+defg vec Vec - 0d848f97825c8a103b8e24ea6260ed267b364d9e50f34a5d2603a5fba30c116d
 defg vec Vec.take - 624590634d764521d3ab1cb7ec45097f7d7750d16842df09688d5899dec581d8
 defg vec Vec.close - 5b14374ad2d156d1dd085c0493e2a85ff35237325f8078f6bdd85227e58155b8
 defg vec new - 7e7280b59fe2972f63a73aa409b7a9d0f6058e173de58ba907da66fdce4f2029
