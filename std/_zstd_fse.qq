@@ -88,7 +88,7 @@ _distribution(src str,log uint,freq []int) uint!badzstd:
    remaining-=count
  (input.pos+7)>>3
 
-pkg struct Table:
+@zero_valid pkg struct Table:
  rows vec.Vec<u32>
  log uint
  valid,standard bool

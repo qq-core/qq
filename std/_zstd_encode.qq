@@ -38,7 +38,7 @@ _common(s str,p,q uint) uint:
  while i<n&&s[p+i]==s[q+i]: i++
  i
 
-struct _Match:
+@zero_valid struct _Match:
  head vec.Vec<u32>
  codes seq.Sequences
  base,indexed uint
@@ -125,7 +125,7 @@ _Match.emit(s str,start uint,dst *str.Buf,last bool) uses alloc:
  h=(n<<3)|(kind<<1)|(last as uint)
  dst[pos]=h as byte;dst[pos+1]=(h>>8) as byte;dst[pos+2]=(h>>16) as byte
 
-pkg struct Writer:
+@zero_valid pkg struct Writer:
  _dict,_input str.Buf
  _id,_start uint
  _matcher _Match

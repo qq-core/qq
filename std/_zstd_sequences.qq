@@ -47,7 +47,7 @@ _Offsets.encode(distance,literals uint) uint:
  c=b;b=a;a=distance
  code
 
-pkg struct Sequences:
+@zero_valid pkg struct Sequences:
  _seq vec.Vec<uint>
  _lit str.Buf
  _fixed _Group<_Fixed>

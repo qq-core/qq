@@ -81,7 +81,7 @@ decompress(data const []byte,max_out uint,max_window uint=8388608) str.Buf!Decod
 compress(data const []byte) str.Buf uses alloc: enc.compress(data)
 
 /// Incremental Zstandard encoder. Keep one per stream and call `close()` on every exit.
-struct Encoder: _writer enc.Writer
+@zero_valid struct Encoder: _writer enc.Writer
 
 /// Starts a checksummed frame with a 128 KiB window.
 encoder() Encoder: Encoder{}

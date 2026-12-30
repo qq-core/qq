@@ -41,7 +41,7 @@ _weights(src str,w *_Weights) uint!badzstd:
   cache<<=n;left-=n
  fail badzstd
 
-pkg struct Tree:
+@zero_valid pkg struct Tree:
  _codes vec.Vec<half>
  _depth uint
 

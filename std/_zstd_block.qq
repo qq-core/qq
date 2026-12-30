@@ -13,7 +13,7 @@ struct _Seq:
  ll,of,ml fse.Table
  recent _Recent
 
-pkg struct Tables:
+@zero_valid pkg struct Tables:
  _seq _Seq
  _tree huff.Tree
  _literals vec.Vec<byte>
