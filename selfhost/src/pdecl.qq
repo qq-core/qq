@@ -80,9 +80,9 @@ _eat_pkg(p *Parser) bool:
  mark=p.save()
  p.bump()
  if p.peek_kind(0) in TK_STRUCT,TK_PACKED,TK_ENUM,TK_CONST,TK_BANG: return true
- if p.at(TK_FN) && p.peek_kind(1)!=TK_LPAREN: return true
- if p.at(TK_EXTERN) && p.peek_kind(1)==TK_STRUCT: return true
- if p.at_id() && _is_fn_decl(p): return true
+ if p.at(TK_FN)&&p.peek_kind(1)!=TK_LPAREN: return true
+ if p.at(TK_EXTERN)&&p.peek_kind(1)==TK_STRUCT: return true
+ if p.at_id()&&ptparams.fn_head(p).matched: return true
  p.restore(mark)
  false
 
@@ -173,63 +173,28 @@ _parse_decl(p *Parser) Decl:
  p.sc.reflect_sites = 0
  _=p.eat(TK_PUB)
  match p.peek_kind(0):
-  TK_TEST: return _parse_test(p, ln, col)
-  TK_ENUM: return _parse_enum(p, ln, col)
-  TK_IFACE: return _parse_iface(p, ln, col)
-  TK_TYPE: return _parse_err_alias(p, ln, col)
-  TK_PACKED { p.bump(); _=p.eat(TK_STRUCT); return _parse_struct(p, ln, col, true) }
-  TK_STRUCT { p.bump(); return _parse_struct(p, ln, col, false) }
-  TK_CONST { p.bump(); return _parse_const(p, ln, col) }
-  TK_MUT { p.bump(); return _parse_global(p, ln, col) }
-  TK_EXTERN { p.bump(); return _parse_extern(p, ln, col) }
-  TK_FN { p.bump(); return _parse_fn(p, ln, col, p.eat(TK_BANG)) }
-  TK_BANG { p.bump(); return _parse_fn(p, ln, col, true) }
+  TK_TEST: return _parse_test(p,ln,col)
+  TK_ENUM: return _parse_enum(p,ln,col)
+  TK_IFACE: return _parse_iface(p,ln,col)
+  TK_TYPE: return _parse_err_alias(p,ln,col)
+  TK_PACKED {p.bump();_=p.eat(TK_STRUCT);return _parse_struct(p,ln,col,true)}
+  TK_STRUCT {p.bump();return _parse_struct(p,ln,col,false)}
+  TK_CONST {p.bump();return _parse_const(p,ln,col)}
+  TK_MUT {p.bump();return _parse_global(p,ln,col)}
+  TK_EXTERN {p.bump();return _parse_extern(p,ln,col)}
+  TK_FN {p.bump();fall=p.eat(TK_BANG);return _parse_fn(p,ln,col,fall)}
+  TK_BANG {p.bump();return _parse_fn(p,ln,col,true)}
   TK_IDENT:
-   if _is_fn_decl(p): return _parse_fn(p, ln, col, false)
-   th = diag_hints.check_top_transfer_habit(p)
-   if th == 1: return Decl{file=p.file line=ln =col ty=NO val=NO}
-   if th == 2: return _parse_fn(p, ln, col, false)
-   return _parse_const(p, ln, col)
+   head=ptparams.fn_head(p)
+   if head.matched: return _parse_fn(p,ln,col,false,head)
+   th=diag_hints.check_top_transfer_habit(p)
+   if th==1: return Decl{file=p.file line=ln =col ty=NO val=NO}
+   if th==2: return _parse_fn(p,ln,col,false)
+   return _parse_const(p,ln,col)
   _:
    diag_hints.unexpected_token(p,"E012","at top level")
    _recover_decl(p)
    return Decl{file=p.file line=ln =col ty=NO val=NO}
-
-_skip_tparams(p *Parser):
- mk = p.save()
- if !p.eat(TK_LT): return
- cnt = 0
- while p.at_id():
-  p.bump()
-  cnt++
-  if !p.eat(TK_COMMA): break
- if cnt == 0 || !p.eat(TK_GT): p.restore(mk)
-
-_is_fn_decl(p *Parser) bool:
- mk = p.save()
- p.bump()
- _skip_tparams(p)
- ok = false
- if p.at(TK_LPAREN):
-  ok = true
- elif p.eat(TK_DOT) && p.at_member_id():
-  p.bump()
-  _skip_tparams(p)
-  ok = p.at(TK_LPAREN)
- p.restore(mk)
- ok
-
-_parse_tparams(p *Parser) Span:
- if !p.eat(TK_LT): return Span{}
- m = p.sc.strs.len
- while !p.at(TK_GT) && !p.at_stmt_end():
-  bef = p.pos
-  tp = p.expect_id("type parameter")
-  if tp.len > 0: p.sc.strs.push(tp)
-  _=p.eat(TK_COMMA)
-  if p.pos == bef: p.bump()
- _=p.expect(TK_GT, "`>`")
- p.commit_strs(m)
 
 _parse_test(p *Parser, ln, col uint) Decl:
  p.bump()
@@ -328,7 +293,7 @@ _parse_iface_method(p *Parser):
 
 _parse_struct(p *Parser, ln, col uint, is_packed bool) Decl:
  nm = p.expect_id("struct name")
- tps = _parse_tparams(p)
+ tps,_=ptparams.parse(p)
  fm = p.ctx.fields.len; fr = p.open_frame(0, "")
  while p.frame_next(&fr) { _parse_field_grp(p, false); p.frame_step(&fr) }
  p.close_frame(fr)
@@ -337,7 +302,7 @@ _parse_struct(p *Parser, ln, col uint, is_packed bool) Decl:
 _parse_enum(p *Parser, ln, col uint) Decl:
  p.bump()
  nm = p.expect_id("enum name")
- tps = _parse_tparams(p)
+ tps,_=ptparams.parse(p)
  vm = p.ctx.variants.len; fr = p.open_frame(0, "")
  while p.frame_next(&fr) { _parse_variant(p); p.frame_step(&fr) }
  p.close_frame(fr)
@@ -462,33 +427,34 @@ _prev_end(p *Parser) word:
  end=if p.type_tail!=0: p.cur().start else: p.toks[p.pos-1].start+p.toks[p.pos-1].len
  if end<=NO: end as word else: 0
 
-_parse_fn(p *Parser, ln, col uint, fall bool) Decl:
- first = p.expect_id("function name")
- ftp = _parse_tparams(p)
+_parse_fn(p *Parser,ln,col uint,fall bool,head ptparams.FnHead=ptparams.FnHead{}) Decl:
+ first=p.expect_id("function name")
+ ftp,complete=ptparams.parse(p,known_end=head.receiver_end)
  rcv = ""; rtp = Span{}; nm = first; tp = ftp
  if p.eat(TK_DOT):
   // An empty receiver denotes a free function, even during parser recovery.
   rcv=if first.len==0: "." else: first;rtp=ftp
   nm = p.expect_member_id("method name")
-  tp = _parse_tparams(p)
+  receiver_aliases=if complete: rtp else: Span{}
+  tp,_=ptparams.parse(p,receiver_aliases,head.method_end)
  ps = _parse_params(p, true)
  rt = p.parse_opt_ret()
  is_fall=fall; errors=err_syntax.CallableErrors{}
  if p.eat(TK_BANG):
   is_fall=true
-  if p.at_id() && !(p.cur().ws && (p.at_clause_kw("req",true) || p.at_clause_kw("ens",true))): errors=err_syntax.parse_set(p)
- err_at = _prev_end(p)
- ef = _parse_effects(p,allow_forward=true)
- eff_at = _prev_end(p)
- rm = p.sc.ids2.len; em = p.sc.ids3.len
- _parse_contracts(p, true)
- has_ret = rt != NO && p.ctx.tys[rt].kind != TE_VOID
- head=if rtp.n==0 && tp.n==0: phead.typed_body_start(p,rt,rcv) else: NO
- if head!=NO && phead.starts_local(p,head): phead.remove_block_colon(p)
- bd = if p.at(TK_MATCH) { ms = pstmt.parse_match(p, p.cur_line(), p.cur_col(), has_ret); p.one_id(ms) } else: pstmt.parse_fn_body(p,has_ret,head!=NO && p.at(TK_COLON))
- rq = commit<uint>(&p.ctx.ids, &p.sc.ids2, rm)
- en = commit<uint>(&p.ctx.ids, &p.sc.ids3, em)
- fid = p.ctx.fndecls.len
+  if p.at_id()&&!(p.cur().ws&&(p.at_clause_kw("req",true)||p.at_clause_kw("ens",true))): errors=err_syntax.parse_set(p)
+ err_at=_prev_end(p)
+ ef=_parse_effects(p,allow_forward=true)
+ eff_at=_prev_end(p)
+ rm=p.sc.ids2.len;em=p.sc.ids3.len
+ _parse_contracts(p,true)
+ has_ret=rt!=NO&&p.ctx.tys[rt].kind!=TE_VOID
+ body=if rtp.n==0&&tp.n==0: phead.typed_body_start(p,rt,rcv) else: NO
+ if body!=NO&&phead.starts_local(p,body): phead.remove_block_colon(p)
+ bd=if p.at(TK_MATCH) {ms=pstmt.parse_match(p,p.cur_line(),p.cur_col(),has_ret);p.one_id(ms)} else: pstmt.parse_fn_body(p,has_ret,body!=NO&&p.at(TK_COLON))
+ rq=commit<uint>(&p.ctx.ids,&p.sc.ids2,rm)
+ en=commit<uint>(&p.ctx.ids,&p.sc.ids3,em)
+ fid=p.ctx.fndecls.len
  p.ctx.fndecls.push(FnDecl{
   file=p.file line=ln =col name=nm recv=rcv
   rtp_s=rtp.s rtp_n=rtp.n tp_s=tp.s tp_n=tp.n par_s=ps.s par_n=ps.n

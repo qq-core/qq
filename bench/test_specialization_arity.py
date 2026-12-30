@@ -14,7 +14,7 @@ CONTROL = """struct Pair<A,B>: x A, y B
 enum Mark<T>: Empty, Value(T)
 keep<T>(x T) T: x
 Pair.get() B: y
-Mark.value_id<T>(x T) T: x
+Mark.value_id<U>(x U) U: x
 main() uint:
  p=Pair<byte,uint>{7,9}
  m Mark<uint>=.Value(5)

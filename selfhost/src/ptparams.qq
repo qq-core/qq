@@ -1,0 +1,135 @@
+/// Type parameter lists in declaration headers.
+
+import ast.*;import prs.*;import tok.*
+
+pkg struct FnHead: receiver_end,method_end uint,matched bool
+
+_list_end(toks const []Tok,start uint) uint:
+ if start>=toks.len||toks[start].kind!=TK_LT: return start
+ first=start+1
+ pos=first
+ while pos<toks.len&&toks[pos].kind==TK_IDENT:
+  pos++
+  if pos>=toks.len||toks[pos].kind!=TK_COMMA: break
+  pos++
+ if pos>first&&pos<toks.len&&toks[pos].kind==TK_GT: pos+1 else: start
+
+pkg fn_head(p const *Parser) FnHead:
+ if p.type_tail!=0: return FnHead{}
+ toks const []Tok=p.toks
+ first=p.pos+1
+ end=_list_end(toks,first)
+ if end>=toks.len: return FnHead{}
+ recv=if end==first: 0 else: end
+ if toks[end].kind==TK_LPAREN: return FnHead{receiver_end=recv matched=true}
+ if toks[end].kind!=TK_DOT||end+1>=toks.len||!(toks[end+1].kind in TK_IDENT,TK_TYPE): return FnHead{}
+ start=end+2
+ end=_list_end(toks,start)
+ if end>=toks.len||toks[end].kind!=TK_LPAREN: return FnHead{}
+ FnHead{receiver_end=recv method_end=if end==start: 0 else: end matched=true}
+
+_contains(names const []str,name str) bool:
+ for prev in names: if name==prev: return true
+ false
+
+_init_seen(names const []str,n uint) map.StrMap:
+ m=map.str_with_cap(n)
+ for name in names: m.set(name,1)
+ m
+
+_seen(m *map.StrMap,name str) bool:
+ n=m.len
+ m.set(name,1)
+ m.len==n
+
+_repeats(receiver,params const []str,out *Vec<uint>):
+ if receiver.len+params.len>16:
+  use seen=_init_seen(receiver,receiver.len+params.len)
+  for i..params.len:
+   if _seen(&seen,params[i]): out.push(i)
+ else:
+  for i..params.len:
+   name=params[i]
+   if _contains(receiver,name)||_contains(params[..i],name): out.push(i)
+
+_report_repeat(ctx *Ctx,file uint,at Tok):
+ err_code(ctx,"E118",file,at.line,at.col,pool.join3(&ctx.sp,"duplicate type parameter '",at.text,"'"))
+
+_check_names(p *Parser,receiver,params Span,first,last uint):
+ if params.n==0||params.n==1&&receiver.n==0: return
+ use repeats=vec.new<uint>()
+ _repeats(p.ctx.strs[receiver.s..receiver.s+receiver.n],p.ctx.strs[params.s..params.s+params.n],&repeats)
+ pos=first
+ next=0
+ for i in repeats:
+  // Recover the token position only for a repeated name.
+  while pos<last:
+   at=p.toks[pos]
+   pos++
+   if at.kind!=TK_IDENT: continue
+   next++
+   if next==i+1:
+    _report_repeat(p.ctx,p.file,at)
+    break
+
+_finish(p *Parser,receiver Span,start,first,last uint) Span:
+ params=Span{s=start n=p.ctx.strs.len-start}
+ _check_names(p,receiver,params,first,last)
+ params
+
+_parse_known_wide(ctx *Ctx,toks const []Tok,file,n uint):
+ use seen=map.str_with_cap(n)
+ for i..n:
+  at=&toks[i*2]
+  name=at.text
+  ctx.strs.push(name)
+  if _seen(&seen,name): _report_repeat(ctx,file,*at)
+
+pkg parse(p *Parser,receiver Span=Span{},known_end uint=0) (Span,bool):
+ if !p.eat(TK_LT): return (Span{},true)
+ first=p.pos
+ s=p.ctx.strs.len
+ if known_end>0:
+  // Declaration lookahead already checked the alternating names and commas.
+  n=(known_end-first)>>1
+  if receiver.n==0&&n>16:
+   _parse_known_wide(p.ctx,p.toks[first..known_end-1],p.file,n)
+   p.pos=known_end
+   return (Span{=s =n},true)
+  pos=first
+  while pos<known_end-1:
+   p.ctx.strs.push(p.toks[pos].text)
+   pos+=2
+  p.pos=known_end
+  return (_finish(p,receiver,s,first,known_end-1),true)
+ pos=first
+ while pos<p.toks.len&&p.toks[pos].kind==TK_IDENT:
+  name=p.toks[pos].text
+  if name.len==0: break
+  p.ctx.strs.push(name)
+  pos++
+  if pos<p.toks.len&&p.toks[pos].kind==TK_COMMA: pos++
+ p.pos=pos
+ malformed=false
+ while !p.at(TK_GT)&&!p.at_stmt_end():
+  bef=p.pos
+  name=p.expect_id("type parameter")
+  if name.len>0: p.ctx.strs.push(name)
+  else: malformed=true
+  _=p.eat(TK_COMMA)
+  if p.pos==bef: p.bump()
+ last=p.pos
+ complete=p.expect(TK_GT,"`>`")&&!malformed
+ if complete: return (_finish(p,receiver,s,first,last),true)
+ (Span{=s n=p.ctx.strs.len-s},false)
+
+pkg inherited_repeat(ctx const *Ctx,receiver,method Span) ?str:
+ if receiver.n==0||method.n==0: return none
+ names=ctx.strs[receiver.s..receiver.s+receiver.n]
+ methods=ctx.strs[method.s..method.s+method.n]
+ if receiver.n<=16||method.n<2:
+  for name in methods: if _contains(names,name): return name
+ else:
+  use seen=_init_seen(names,receiver.n)
+  for name in methods: if seen.has(name): return name
+ none

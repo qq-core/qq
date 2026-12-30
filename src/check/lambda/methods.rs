@@ -40,8 +40,8 @@ impl Checker<'_> {
             );
             return;
         }
-        let local_arity = if sid.is_some() || eid.is_some() { Some(0) }
-            else { gs.map(|g| g.type_params.len()).or_else(|| ge.map(|g| g.type_params.len())) };
+        let local_params = gs.map(|g| g.type_params.as_slice()).or_else(|| ge.map(|g| g.type_params.as_slice()));
+        let local_arity = if sid.is_some() || eid.is_some() { Some(0) } else { local_params.map(<[String]>::len) };
         let (recv_params, imported) = if local_arity.is_some() || f.recv_type_params.is_empty() {
             (local_arity, false)
         } else {
@@ -83,6 +83,13 @@ impl Checker<'_> {
                 f.span,
                 format!("receiver '{rn}' expects {want} type parameter{plural}, got {got}. {repair}"),
             );
+            return;
+        }
+        if got == 0 && let Some(params) = local_params
+            && let Some(name) = inherited_param_collision(params, &f.type_params)
+        {
+            self.diags.error("E118", f.span,
+                format!("type parameter '{name}' already belongs to the receiver. Rename the method type parameter"));
             return;
         }
         if want != 0 || !f.type_params.is_empty() {
@@ -238,4 +245,12 @@ impl Checker<'_> {
         }
         Some(self.finish_fn_call(ctx, fid, call))
     }
+}
+
+fn inherited_param_collision<'a>(receiver: &[String], method: &'a [String]) -> Option<&'a str> {
+    if receiver.len() <= 16 || method.len() < 2 {
+        return method.iter().find(|name| receiver.contains(name)).map(String::as_str);
+    }
+    let names: std::collections::HashSet<_> = receiver.iter().collect();
+    method.iter().find(|name| names.contains(name)).map(String::as_str)
 }

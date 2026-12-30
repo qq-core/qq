@@ -267,33 +267,33 @@ _reg_val_fn(sm *Sema,mi,idx uint,kb []byte) uses alloc mem io:
    key=key_mi_buf(kb,mi,fd.recv,&sm.ctx.sp)
    rid=NO
    conflict=""
-   recv_param_n=NO
+   recv_params=prs.Span{n=NO}
    imported_recv=false
    if sid=sm.struct_map.get(key):
     rid=sid
-    recv_param_n=0
+    recv_params.n=0
     if sm.field_idx(sid,fd.name)!=NO: conflict="field"
    elif eid=sm.enum_map.get(key):
     rid=RECV_ENUM|eid
-    recv_param_n=0
+    recv_params.n=0
     if sm.var_idx(eid,fd.name)!=NO: conflict="variant"
    elif gsi=sm.gstruct_map.get(key):
     gdl=sm.ctx.decls[sm.gstructs[gsi].decl_idx]
-    recv_param_n=gdl.b
+    recv_params=prs.Span{gdl.a,gdl.b}
     for fi..gdl.d:
      if sm.ctx.fields[gdl.c+fi].name==fd.name {conflict="field";break}
    elif gei=sm.genum_map.get(key):
     gdl=sm.ctx.decls[sm.genums[gei].decl_idx]
-    recv_param_n=gdl.b
+    recv_params=prs.Span{gdl.a,gdl.b}
     for vi..gdl.d:
      if sm.ctx.variants[gdl.c+vi].name==fd.name {conflict="variant";break}
    elif fd.rtp_n > 0:
-    recv_param_n=_imported_recv_params(sm,mi,&fd,kb)
-    imported_recv=recv_param_n!=NO
-   is_gm=(recv_param_n!=NO&&recv_param_n!=0)||fd.tp_n > 0
+    recv_params.n=_imported_recv_params(sm,mi,&fd,kb)
+    imported_recv=recv_params.n!=NO
+   is_gm=(recv_params.n!=NO&&recv_params.n!=0)||fd.tp_n > 0
    _check_param_defaults(sm,mi,fi,is_gm||fd.rtp_n > 0)
    fd=sm.ctx.fndecls[fi]
-   if recv_param_n==imports.IMP_AMBIG:
+   if recv_params.n==imports.IMP_AMBIG:
     msg=f"ambiguous receiver type '{fd.recv}'. Import it from one module"
     diag_buffer.emit(sm.ctx,"E118",fd.file,fd.line,fd.col,&msg)
     return
@@ -301,15 +301,19 @@ _reg_val_fn(sm *Sema,mi,idx uint,kb []byte) uses alloc mem io:
     msg=f"method '{fd.recv}.{fd.name}' conflicts with a {conflict}. Rename either declaration"
     diag_buffer.emit(sm.ctx,"E116",fd.file,fd.line,fd.col,&msg)
     return
-   if recv_param_n==NO:
+   if recv_params.n==NO:
     err_code(sm.ctx,"E100",fd.file,fd.line,fd.col,join3(&sm.ctx.sp,"unknown receiver type '",fd.recv,"'"))
     return
-   if fd.rtp_n!=0&&fd.rtp_n!=recv_param_n:
-    plural=if recv_param_n==1: "" else: "s"
+   if fd.rtp_n!=0&&fd.rtp_n!=recv_params.n:
+    plural=if recv_params.n==1: "" else: "s"
     repair="Match the type declaration or omit the list"
-    if imported_recv: repair=if recv_param_n==0: "Declare the method where the type is defined" else: "Match the type declaration"
-    msg=f"receiver '{fd.recv}' expects {recv_param_n} type parameter{plural}, got {fd.rtp_n}. {repair}"
+    if imported_recv: repair=if recv_params.n==0: "Declare the method where the type is defined" else: "Match the type declaration"
+    msg=f"receiver '{fd.recv}' expects {recv_params.n} type parameter{plural}, got {fd.rtp_n}. {repair}"
     diag_buffer.emit(sm.ctx,"E111",fd.file,fd.line,fd.col,&msg)
+    return
+   if name=(if fd.rtp_n==0: ptparams.inherited_repeat(sm.ctx,recv_params,prs.Span{fd.tp_s,fd.tp_n}) else: none):
+    msg=f"type parameter '{name}' already belongs to the receiver. Rename the method type parameter"
+    diag_buffer.emit(sm.ctx,"E118",fd.file,fd.line,fd.col,&msg)
     return
    if is_gm:
     gid=sm.gmethods.len

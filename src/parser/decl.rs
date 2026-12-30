@@ -8,6 +8,7 @@ use crate::span::Span;
 use super::{BLOCK_OPTS, FrameOpts, ITEMS_OPTS, Parser, VAL_BLOCK_OPTS};
 
 mod effects;
+mod type_params;
 
 fn default_uint() -> TypeExpr {
     TypeExpr::Named("uint".into())
@@ -107,31 +108,6 @@ impl Parser<'_> {
         };
         self.restore(mark);
         ok
-    }
-
-    fn skip_type_param_list(&mut self) {
-        let mark = self.save();
-        if !self.eat(&TokKind::Lt) {
-            return;
-        }
-        let mut count = 0usize;
-        while self.at_ident() {
-            self.bump();
-            count += 1;
-            if !self.eat(&TokKind::Comma) {
-                break;
-            }
-        }
-        if count == 0 || !self.eat(&TokKind::Gt) {
-            self.restore(mark);
-        }
-    }
-
-    fn parse_type_params(&mut self) -> Vec<String> {
-        if !self.eat(&TokKind::Lt) { return Vec::new(); }
-        let out = self.parse_csv(&TokKind::Gt, |p| { let (tp, _) = p.expect_ident("type parameter"); (!tp.is_empty()).then_some(tp) });
-        self.expect(&TokKind::Gt, "`>`");
-        out
     }
 
     fn parse_test(&mut self, start: Span) -> Decl {
@@ -369,10 +345,12 @@ impl Parser<'_> {
 
     fn parse_fn(&mut self, start: Span, mut fallible: bool, doc: String) -> FnDecl {
         let (first, _) = self.expect_ident("function name");
-        let first_tp = self.parse_type_params();
+        let (first_tp, complete) = self.parse_type_params_with_receiver(&[]);
         let (recv, recv_type_params, name, type_params) = if self.eat(&TokKind::Dot) {
             let (m, _) = self.expect_member_ident("method name");
-            (Some(first), first_tp, m, self.parse_type_params())
+            let receiver_aliases = if complete { first_tp.as_slice() } else { &[] };
+            let (method_tp, _) = self.parse_type_params_with_receiver(receiver_aliases);
+            (Some(first), first_tp, m, method_tp)
         } else {
             (None, Vec::new(), first, first_tp)
         };
