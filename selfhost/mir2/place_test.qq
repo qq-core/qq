@@ -179,3 +179,38 @@ test "a packed initializer must cover one exact local byte array":
  m.places[m.code[root].x].ty=bytes
  m.code[init]=Inst{op=LIT ty=U64}
  _reject(&m,&layout,Issue.uninitialized_load,b,capture)
+
+test "body layout reuse keeps declarations and rechecks the local field type":
+ use layouts=Storage{}
+ owner=layouts.owner([I8,U64],7) else:
+  assert(false)
+  return
+ callback=layouts.function_type([I16],BOOL) else:
+  assert(false)
+  return
+ old=I8 as uint
+ for ty in [U32 as uint,F64,U8]:
+  layouts.begin_body()
+  assert(layouts.lookup(callback+1)==none&&layouts.lookup(callback+2)==none)
+  assert(layouts.cleanup(owner)==7&&layouts.field(owner,1)==(U64 as uint))
+  inputs=layouts.function_inputs(callback,BOOL) else:
+   assert(false)
+   return
+  assert(inputs.len==1&&inputs[0]==I16)
+  record=layouts.record([ty]) else:
+   assert(false)
+   return
+  info=layouts.lookup(record) else:
+   assert(false)
+   return
+  assert(record==callback+1&&info.fields.first==3&&layouts.array(record,5)==record+1)
+  use m=Mir{}
+  slot=m.slot(record)
+  block=m.start([])
+  base=m.root(slot)
+  field=m.place(PLACE_FIELD,Place{root=slot =ty =base},SourceLoc{})
+  m.finish(block,Term{kind=RET})
+  assert(verify.check(&m,&layouts)==none)
+  m.places[m.code[field].x].ty=old
+  _reject(&m,&layouts,Issue.instruction,block,field)
+  old=ty

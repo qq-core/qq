@@ -14,11 +14,23 @@ const OWNER byte=7
 
 /// Fields describe members or function inputs. Element holds an array type, result or cleanup ID.
 struct Layout: kind byte,fields Span,element,length uint,zeroable,read_only bool
+pkg struct LayoutPrefix: layouts,fields uint
 struct Storage:
  _layouts Vec<Layout>
  _fields Vec<uint>
+ _prefix ?LayoutPrefix
+
+/// Call before each body, after registration and once the previous body is gone.
+/// Keep declaration layouts and reuse the remaining IDs and vector capacity.
+Storage.begin_body():
+ if prefix=_prefix:
+  _layouts.truncate(prefix.layouts)
+  _fields.truncate(prefix.fields)
+ else:
+  _prefix=LayoutPrefix{layouts=_layouts.len fields=_fields.len}
 
 Storage.close() uses alloc:
+ _prefix=none
  _layouts.close()
  _fields.close()
 
