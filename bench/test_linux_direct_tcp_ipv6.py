@@ -3,21 +3,16 @@
 
 import argparse
 from pathlib import Path
-import platform
 import select
-import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 
-from test_tcp_connect import MODES, ROOT, bind_loopback, exchange, exchange_localhost, ipv6_available, run
-
-TARGETS = {
-    "x86_64-linux": ("x86_64", "qemu-x86_64"),
-    "aarch64-linux": ("aarch64", "qemu-aarch64"),
-    "riscv64-linux": ("riscv64", "qemu-riscv64"),
-}
+from direct_host import direct_runner
+from direct_linux import TARGETS, fixture_receipt
+from test_tcp_connect import (MODES, ROOT, bind_loopback, exchange, exchange_localhost, expect_rejection,
+                              ipv6_available, run)
 
 CLIENT = """import std/str
 dial(h str,p uint,mode str) int uses net:
@@ -66,7 +61,8 @@ main() int uses io net:
 def build(qq, target, flags, path, program):
     source = path.with_suffix(".qq")
     source.write_text(program, encoding="utf-8")
-    run([qq, "build", "-t", target, *flags, "--verify-output", "-o", path, source])
+    built = run([qq, "build", "-t", target, *flags, "--verify-output", "--receipt", "-", "-o", path, source])
+    fixture_receipt(built.stdout, path, target, "--release" in flags)
 
 
 def exchange_half_close(command, listener, payload=b"CD"):
@@ -111,8 +107,7 @@ def check(target, prefix, qq, flags, directory, have_ipv6):
                 with bind_loopback(family, listen=True) as listener:
                     exchange(command, listener, host, mode)
             with bind_loopback(family) as refused:
-                result = run([*command, host, str(refused.getsockname()[1]), modes[-1]], check=False)
-                assert (result.returncode, result.stdout, result.stderr) == (42, b"", b""), result
+                expect_rejection(command, refused, host, modes[-1])
         if have_ipv6:
             for mode in modes:
                 exchange_localhost(command, mode)
@@ -132,12 +127,11 @@ def check(target, prefix, qq, flags, directory, have_ipv6):
                    "0:0:0:0:0:0:0::1", "::ffff:127.00.0.1")
         for family, host in families:
             with bind_loopback(family, listen=True) as listener:
-                port = str(listener.getsockname()[1])
                 rejected = [(s, "timed") for s in invalid] + [(host, "negative"), (host, "overflow")]
                 for address, mode in rejected:
-                    result = run([*command, address, port, mode], check=False)
-                    assert (result.returncode, result.stdout, result.stderr) == (42, b"", b""), result
-                    assert not select.select([listener], [], [], 0)[0], (target, address, mode)
+                    expect_rejection(command, listener, address, mode)
+                    if select.select([listener], [], [], 0)[0]:
+                        raise AssertionError((target, address, mode, "unexpected connection"))
     print(f"PASS {target} raw TCP loopback, refusal and literal controls", flush=True)
     if have_ipv6:
         path = directory / f"{target}-half-close"
@@ -162,16 +156,12 @@ def main():
     flags = {"dev": [], "release": ["--release"], "debug": ["--release", "-g"]}[args.profile]
     with tempfile.TemporaryDirectory(prefix="qq_direct_tcp_ipv6_") as temporary:
         for target in dict.fromkeys(args.target or TARGETS):
-            architecture, emulator = TARGETS[target]
-            prefix = []
-            if architecture != platform.machine().lower():
-                executable = shutil.which(emulator)
-                if executable is None:
-                    if args.target:
-                        parser.error(f"{target} requires {emulator}")
-                    print(f"SKIP {target} because {emulator} is unavailable")
-                    continue
-                prefix = [executable]
+            prefix = direct_runner(target, ROOT, test_driver=True)
+            if prefix is None:
+                if args.target:
+                    parser.error(f"no runner available for {target}")
+                print(f"SKIP {target} because no runner is available")
+                continue
             check(target, prefix, args.qq.resolve(), flags, Path(temporary), have_ipv6)
 
 

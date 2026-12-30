@@ -365,6 +365,12 @@ def local_dual_stack_name():
             and all(ipaddress.ip_address(entry[4][0]).is_loopback for entry in answers))
 
 
+def expect_rejection(command, sock, host, mode):
+    result = run([*command, host, str(sock.getsockname()[1]), mode, "Q"], check=False)
+    if (result.returncode, result.stdout, result.stderr) != (42, b"", b""):
+        raise AssertionError(result)
+
+
 def exchange_localhost(command, mode):
     # Resolution order varies. The only listening candidate is IPv6.
     attempts = 8
@@ -379,9 +385,7 @@ def exchange_localhost(command, mode):
                 continue
             with refusal:
                 # The literal and the name have the same length and the same IPv4 address.
-                result = run([*command, "127.0.0.1", str(listener.getsockname()[1]), mode, "Q"], check=False)
-                if (result.returncode, result.stdout, result.stderr) != (42, b"", b""):
-                    raise AssertionError(result)
+                expect_rejection(command, refusal, "127.0.0.1", mode)
                 exchange(command, listener, "LoCaLhOsT", mode)
             break
 
@@ -402,9 +406,7 @@ def test_client(command, have_ipv6, have_dual_stack_name):
                 else:
                     exchange(command, listener, host, mode)
         with bind_loopback(family) as refused:
-            result = run([*command, host, str(refused.getsockname()[1]), "timed", "Q"], check=False)
-            if (result.returncode, result.stdout, result.stderr) != (42, b"", b""):
-                raise AssertionError(result)
+            expect_rejection(command, refused, host, "timed")
     if have_dual_stack_name:
         exchange_localhost(command, "timed")
     print(f"PASS {command[0]} {command[1] if len(command) > 1 else 'generated C11'} TCP loopback", flush=True)
