@@ -1,4 +1,4 @@
-"""A search must not publish matches from a partially started worker group."""
+"""Check worker startup and search output across aliased paths."""
 import os
 from pathlib import Path
 import re
@@ -14,17 +14,39 @@ STRACE = shutil.which("strace")
 QQ = shutil.which(os.environ.get("QQ_BIN", str(ROOT / "bin/qq")))
 
 
-@unittest.skipUnless(sys.platform == "linux" and STRACE and QQ, "needs Linux, strace and qq")
-class WorkerStartupTest(unittest.TestCase):
+@unittest.skipUnless(sys.platform == "linux" and QQ, "needs Linux and qq")
+class WorkerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.exe = Path(cls.enterClassContext(TemporaryDirectory())).resolve() / "search"
+        subprocess.run([QQ, "build", "--release", "-o", cls.exe, HERE / "search.qq"], cwd=ROOT,
+                       env=dict(os.environ, QQ_STD=str(ROOT / "std")), timeout=60, check=True)
+
+    def test_skip_redirected_output_and_its_links(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = b"match\n"
+            output = root / "out"
+            (root / "input").write_bytes(data)
+            output.write_bytes(data)
+            os.link(output, root / "alias")
+            for workers in ("1", "4"):
+                cmd = [self.exe, workers, "fixed", "match"]
+                pipe = subprocess.run(cmd, cwd=root, capture_output=True, timeout=10, check=True)
+                self.assertCountEqual(pipe.stdout.splitlines(), [b"./input\0001", b"./out\0001", b"./alias\0001"])
+                with output.open("ab") as stream:
+                    subprocess.run(cmd, cwd=root, stdout=stream, timeout=10, check=True)
+                self.assertEqual(output.read_bytes(), data + b"./input\0001\n")
+                output.write_bytes(data)
+
+    @unittest.skipUnless(STRACE, "needs strace")
     def test_caller_searches_only_after_peers_start(self):
         with TemporaryDirectory() as directory:
             work = Path(directory).resolve()
             tree = work / "tree"
             tree.mkdir()
             (tree / "file").write_bytes(b"match\n")
-            exe, trace = work / "search", work / "trace"
-            subprocess.run([QQ, "build", "--release", "-o", exe, HERE / "search.qq"], cwd=ROOT,
-                           env=dict(os.environ, QQ_STD=str(ROOT / "std")), timeout=60, check=True)
+            exe, trace = self.exe, work / "trace"
             command = [exe, "4", "fixed", "match"]
             control = subprocess.run(command, cwd=tree, capture_output=True, check=True, timeout=10)
             self.assertEqual(control.stdout, b"./file\0001\n")
