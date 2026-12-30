@@ -20,7 +20,7 @@ preface() str: "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 struct Setting: id half,val word
 struct Prio: sid word,excl bool,dep word,weight byte
 /// Ordered HTTP/2 config. Missing ENABLE_PUSH is sent as zero because push is unsupported.
-struct H2Config:
+@zero_valid struct H2Config:
  settings vec.Vec<Setting>,conn_window_update word,pseudo_order byte[4],hdr_prio ?Prio
  priorities vec.Vec<Prio>,header_order str
 /// Returns an ergonomic HTTP/2 default config (`m,a,s,p` order, standard `SETTINGS`).
@@ -148,7 +148,7 @@ read_frame_deadline(c *net.TcpStream,max_frame,deadline_ns uint) Frame!net|eof|b
  ty,fl,sid,pay=rx.next(c,max_frame,deadline_ns)?
  Frame{ty fl sid pay}
 /// HTTP/2 response owning header storage and response body.
-struct H2Resp: status uint,hdr_buf str.Buf,hdrs vec.Vec<hpack.Hdr>,body str.Buf
+@zero_valid struct H2Resp: status uint,hdr_buf str.Buf,hdrs vec.Vec<hpack.Hdr>,body str.Buf
 /// Borrows the first matching header value, ignoring case in the name.
 H2Resp.header(name str) ?str:
  ps=hdr_buf.as_str()

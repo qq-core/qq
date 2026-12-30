@@ -11,7 +11,7 @@ import std/vec
 struct Hdr: noff,nlen,voff,vlen uint
 
 /// RFC 7541 FIFO dynamic table with bounded memory compaction.
-struct DynTable:
+@zero_valid struct DynTable:
  entries vec.Vec<Hdr>
  head uint
  pool str.Buf

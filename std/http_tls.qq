@@ -110,5 +110,5 @@ test "a connection address must be numeric before CA loading":
 test "unsupported IPvFuture literals fail before CA loading":
  use c=client("/dev/null")
  invalid=false
- _=c.request("GET","https://[v1.fe80:bar]/") !badurl { invalid=true; http.Resp{} } !_ { http.Resp{} }
+ _=c.request("GET","https://[v1.fe80:bar]/") !badurl: invalid=true
  assert(invalid&&c.idle()==0)

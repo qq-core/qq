@@ -55,12 +55,7 @@ test "TLS send_tls keep_alive accepts coalesced response and non-keep-alive reje
  port2=ln2.port()?
  srv2.write_all("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokEXTRA")?
  bad=false
- _=http.send_tls(&cli2,"GET","pq.local",port2,"/strict","","",64) !badhttp {
-  bad=true
-  http.Resp{}
- } !_ {
-  http.Resp{}
- }
+ _=http.send_tls(&cli2,"GET","pq.local",port2,"/strict","","",64) !badhttp {bad=true} !_ {}
  assert(bad)
  cli2.shutdown()
  srv2.shutdown()
