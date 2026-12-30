@@ -191,6 +191,11 @@ class LoadContractTest(unittest.TestCase):
             burst = [*rows[:2], (4, 1, 7), (6, 1, 3), *rows[4:]]
             reject(burst, swap(3, 4), swap(3, 5))
 
+            # Replies 3 and 4 overlap both short requests. Reply 5 still finishes before
+            # request 6 starts, so a single pair cannot return 63 bytes followed by 62.
+            span = [(0, 1, 2), (2, 1, 2), (4, 1, 12), (6, 1, 10), *rows[4:]]
+            reject(span, sequential, swap(3, 5))
+
             # At 56 ms the six widest replies among 52 updates can total at most 384 bytes.
             # Swapping the last 64 with the 65 needs 385, though each size alone still fits.
             connections = 8
@@ -201,6 +206,22 @@ class LoadContractTest(unittest.TestCase):
             impossible = valid.copy()
             impossible[49], impossible[52] = impossible[52], impossible[49]
             reject(mixed, valid, impossible)
+
+    def test_decrease_needs_enough_updates_on_two_pairs(self):
+        tasks = [(10, 10, 789), (11, 11, 464)]
+        expected = run.response_sizes(tasks, [3, 2], 5)
+        _, _, pairs = audit_spread.expected_sizes(tasks, [3, 2], 5)
+        rows = [(2 * i, int(i == 0), 1) for i in range(5)]
+
+        def audit(sizes):
+            updates = [(size, 2 * i, 2 * i + 1) for i, size in enumerate(sizes)]
+            audit_spread.verify_order("two pairs", pairs, updates)
+
+        # Each pair starts at 65 bytes. Both 67 and 66 need at least two updates.
+        for verify in (audit, lambda sizes: run.metrics(csv(rows, sizes), 1, 5, expected)):
+            verify([65, 67, 65, 66, 67])
+            with self.assertRaisesRegex(ValueError, "reply size decrease"):
+                verify([65, 67, 66, 65, 67])
 
     def test_starts_on_dial_and_reply_boundaries_count_in_both_replays(self):
         tasks = workload("hot", 0)

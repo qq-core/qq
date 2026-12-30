@@ -372,6 +372,28 @@ class ReplySizes(NamedTuple):
     even: tuple[int, int] | None = None
     pairs: tuple[tuple[int, list[int], list[int]], ...] = ()
 
+    def check_decreases(self, starts, replies, ready, ranks):
+        # Both counters grow. A reply that finishes before a shorter one can start
+        # needs a separate pair. Enough requests must have started to reach both sizes.
+        larger = []
+        for i in reversed(range(len(replies))):
+            if not replies[i]:
+                continue
+            size = self.minimum + i
+            needed = next(rank for width, rank in ranks.items() if width >= size)
+            first = min(replies[i])
+            latest = max(starts[i])
+            for earlier, count in larger:
+                if earlier >= latest:
+                    continue
+                total = needed + count
+                require(len(self.pairs) > 1 and total <= len(ready), ("impossible reply size decrease", size))
+                cutoff = ready[total - 1]
+                if first < cutoff:
+                    for start, end in zip(starts[i], replies[i], strict=True):
+                        require(start <= earlier or end >= cutoff, ("impossible reply size decrease", size))
+            larger.append((first, needed))
+
     def check_order(self, starts, replies, *, reverse=False):
         # The r-th update on each side has pair-local rank at most r from that end.
         # From the front take the widest possible counters, from the back the narrowest.
@@ -388,10 +410,14 @@ class ReplySizes(NamedTuple):
         ready = sorted(chain.from_iterable(starts))
         a, b = left[0], right[0]
         limits = array("Q", [0])
+        ranks = {}
         for rank in range(len(ready)):
             a = choose(a, left.get(rank, a))
             b = choose(b, right.get(rank, b))
             limits.append(limits[-1] + a + b)
+            ranks.setdefault(a + b, rank + 1)
+        if not reverse:
+            self.check_decreases(starts, replies, ready, ranks)
         # Count the widest completed replies together. They need distinct updates
         # on each side, even if the two counters advance in different orders.
         streams = []

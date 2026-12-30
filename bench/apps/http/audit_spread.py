@@ -198,6 +198,17 @@ def verify_order(path, pairs, updates):
             cuts.setdefault(width, len(limits) - 1)
             limits.append(limits[-1] + width)
         ready = [-end for end, _ in reversed(ends)] if reverse else [start for start, _ in starts]
+        if not reverse:
+            # A strictly earlier, larger reply must use a different pair of counters.
+            first = {}
+            for end, size in ends:
+                first.setdefault(size, end)
+            cost = {s: 1 + min(i for w, i in cuts.items() if w >= s) for s in first}
+            for size, start, end in updates:
+                other = max((cost[s] for s, t in first.items() if s > size and t < start), default=0)
+                if other:
+                    require(len(pairs) > 1 and cost[size] + other <= bisect_right(ready, end),
+                            (path, "impossible reply size decrease", size))
         replies = ((-start, size) for start, size in reversed(starts)) if reverse else ends
         excess = Counter()
         for time, size in replies:
