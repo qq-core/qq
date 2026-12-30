@@ -59,7 +59,7 @@ _alu(op byte) ?uint:
 // A variable shift reads CL. Keep a live RCX across the instruction,
 // including a possible view argument outside the allocated register set.
 // R11 also breaks the swap when the destination holds the count.
-_shift(a *Asm,v ir.Inst,dst,x,y uint,imm int,returns bool) uses alloc:
+_shift(a *Asm,v ir.Inst,dst,x,y uint,imm int,discard bool) uses alloc:
  if y==NO:
   a.mov_rr(dst,x)
   if v.op==ir.SHL: a.shl_i(dst,imm as uint)
@@ -67,7 +67,7 @@ _shift(a *Asm,v ir.Inst,dst,x,y uint,imm int,returns bool) uses alloc:
   else: a.shr_i(dst,imm as uint)
   return
  target=if dst==RCX: R11 else: dst
- save=!returns&&dst!=RCX&&y!=RCX
+ save=!discard&&dst!=RCX&&y!=RCX
  swap=target==y&&x==RCX
  if save||swap: a.mov_rr(R11,RCX)
  if target==y:
@@ -206,9 +206,20 @@ Code._forwarded(edge ir.Edge,value uint) bool:
   if m.args[i]==value: return true
  false
 
+// Closed blocks receive all live inputs as parameters. Reuse a shift
+// count only when no call or allocated value can overwrite RCX.
+Code._free_rcx(b ir.Block) bool:
+ for id in b.first..b.end:
+  if m.code[id].op==ir.CALL: return false
+  h=plan.home_at(id,id)
+  if h.kind==.gp&&_gp(h.index)==RCX: return false
+ true
+
 Code._block(i,next uint,b ir.Block) bool uses alloc:
  t=b.term
  direct=false
+ free=false
+ count=NO
  cc=NO
  for id in b.first+b.params..b.end:
   v=m.code[id]
@@ -235,7 +246,12 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
   else:
    reg=_read(v.y,id) else: return false
    y=reg
-  if v.op in ir.SHL,ir.SHR: _shift(&a,v,dst,x,y,imm,last&&t.kind==ir.RET)
+  if v.op in ir.SHL,ir.SHR:
+   if y!=NO:
+    if count==NO: free=_free_rcx(b)
+    elif free&&count==v.y: y=RCX
+    count=v.y
+   _shift(&a,v,dst,x,y,imm,free||last&&t.kind==ir.RET)
   elif cond=_condition(v.op,m.code[v.x].ty==types.I64):
    if last&&t.kind==ir.BRANCH&&!_forwarded(t.yes,id)&&!_forwarded(t.no,id):
     _compare(&a,x,y,imm)
