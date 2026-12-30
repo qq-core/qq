@@ -1,0 +1,73 @@
+import ir.*
+import types.*
+import signatures
+import storage: Storage
+import verify
+import mir2_bounds
+import mir2_opt
+
+_pair(x,y uint,write,other,bypass bool) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,U64])
+ one=m.slot(x)
+ two=m.slot(y)
+ left=m.root(one)
+ right=m.root(two)
+ _=m.add(Inst{op=ZERO x=left})
+ _=m.add(Inst{op=ZERO x=right})
+ a=m.place(PLACE_INDEX,Place{root=one ty=U64 base=left item=0},SourceLoc{line=8 col=2})
+ if !bypass:
+  if write: _=m.add(Inst{op=STORE x=a y=1})
+  else: _=m.add(Inst{op=LOAD ty=U64 x=a})
+ b=m.place(PLACE_INDEX,Place{root=two ty=U64 base=right item=other as uint},SourceLoc{line=9 col=2})
+ result=m.add(Inst{op=LOAD ty=U64 x=b})
+ m.finish(entry,Term{kind=RET value=result})
+ m
+
+// Replay checked address formation and the accesses reached before a trap.
+struct Trace: line,reads,writes uint
+
+_observe(m const *Mir,first,second,i,j uint,skip const []bool=[]) Trace:
+ seen=Trace{}
+ for id,v in m.code:
+  if v.op==PLACE_INDEX:
+   p=m.places[v.x]
+   n=if p.root==0: first else: second
+   k=if p.item==0: i else: j
+   if k>=n:
+    assert(skip.len==0||!skip[id])
+    seen.line=v.loc.line
+    return seen
+  elif v.op==LOAD: seen.reads+=1
+  elif v.op==STORE: seen.writes+=1
+ seen
+
+test "only an observed access to the same index and no larger extent dominates a later array check":
+ use s=signatures.new(1)
+ s.define(0,[U64,U64],U64)
+ for x in [3,8,33]:
+  for y in [2,8,65]:
+   use l=Storage{}
+   left=l.array(U64,x) else: trap()
+   right=l.array(U64,y) else: trap()
+   for write in [false,true]:
+    for other in [false,true]:
+     for bypass in [false,true]:
+      use m=_pair(left,right,write,other,bypass)
+      assert(verify.check_body(&m,&s,0,&l)==none)
+      use safe=mir2_bounds.proven(&m,&s,0,&l) else: trap()
+      for id,v in m.code:
+       if v.op!=PLACE_INDEX: continue
+       expected=v.loc.line==9&&!other&&!bypass&&x<=y
+       assert(safe[id]==expected)
+      for i in [0,1,x-1,x,y-1,y,~0]:
+       for j in [0,x,y,~0]:
+        assert(_observe(&m,x,y,i,j)==_observe(&m,x,y,i,j,safe[..]))
+      assert(mir2_opt.optimize(&m,&s,0,&l))
+      assert(verify.check_body(&m,&s,0,&l)==none)
+      use after=mir2_bounds.proven(&m,&s,0,&l) else: trap()
+      for i in [x-1,x,y-1,y,~0]:
+       for j in [0,~0]:
+        assert(_observe(&m,x,y,i,j)==_observe(&m,x,y,i,j,after[..]))
+      m.places[m.code[m.code.len-2].x].item=~0
+      assert(mir2_bounds.proven(&m,&s,0,&l)==none)
