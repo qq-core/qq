@@ -1,24 +1,40 @@
-/// Try independently replayed scalar leaves in the Linux x86-64 layout search.
+/// Try independently replayed word functions in the Linux x86-64 layout search.
 import tys: Sema
 import mir2/ir
 import mir2/signatures: Signatures
 import mir_bridge: Body
+import x64_asm: Fix,FX_FN
 
-// A leaf requires no relocation or hidden result. Share one declaration
-// table across the live bodies still eligible for this calling convention.
-pkg declare(sm *Sema,pos,ends,starts,stops const []uint) Signatures uses alloc mem:
+pkg struct Candidates:
+ table Signatures
+ pos Vec<uint>
+
+// Declarations cover live bodies. Keep the original starts until every
+// direct call fixup has been checked against the unmodified layout.
+pkg declare(sm *Sema,pos,ends,starts,stops const []uint) Candidates uses alloc mem:
  use live=vec.zeros<bool>(ends.len)
  for fid in 0..ends.len:
-  live[fid]=pos[fid]!=ends[fid]&&starts[fid]==stops[fid]
- mirv2_native_ssa.declare(sm,live[..])
+  live[fid]=pos[fid]!=ends[fid]&&stops[fid]-starts[fid]<=64
+ Candidates{pos=vec.from(pos) table=mirv2_native_ssa.declare(sm,live[..])}
 
-pkg select(sm *Sema,table const *Signatures,fid uint,text str,fixes const []x64_asm.Fix) ?Body uses alloc mem:
- if fixes.len!=0: return none
+_direct(text str,start uint,fixes const []Fix) bool:
+ for f in fixes:
+  if f.kind!=FX_FN||f.off<=start: return false
+  at=f.off-start
+  if at>text.len||text.len-at<4||text[at-1]!=0xe8: return false
+ true
+
+pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix) ?Body uses alloc mem:
+ if fixes.len>64||!_direct(text,c.pos[fid],fixes): return none
  use raw=ir.Mir{}
- if !mirv2_bridge.lower_body(sm,fid,table,&raw): return none
+ if !mirv2_bridge.lower_body(sm,fid,&c.table,&raw)||raw.calls.len!=fixes.len: return none
  use body=ir.Mir{}
- if !mirv2_native_ssa.promote(&raw,table,fid,&body): return none
- use code=mirv2_x64_emit.leaf(&body) else: return none
- if code.len>=text.len&&code.as_str()!=text: return none
- if !mir_bridge.scalar(text,code.as_str()): return none
- Body{=fid code=code.take()}
+ if !mirv2_native_ssa.promote(&raw,&c.table,fid,&body,calls=true): return none
+ use out=mirv2_x64_emit.emit(&body,fid) else: return none
+ if out.fixes.len!=fixes.len||!_direct(out.code.as_str(),0,out.fixes[..]): return none
+ for i,f in out.fixes:
+  if f.kind!=FX_FN||f.a!=fixes[i].a: return none
+ code=out.code.as_str()
+ if code.len>=text.len&&code!=text: return none
+ if !mir_bridge.scalar(text,code): return none
+ Body{=fid code=out.code.take() fixes=out.fixes.take()}

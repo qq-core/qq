@@ -72,3 +72,26 @@ test "MirV2 x86-64 checks slot initialization before eliminating a dead read":
  use out=ir.Mir{}
  assert(!mirv2_native_ssa.promote(&m,&table,0,&out))
  assert(out.blocks.len==0)
+
+test "MirV2 uses checked parallel copies before a call and preserves live inputs":
+ _choose(r"mix(a,b,c,d,e,f int) int: ((a-b)*c+d)^((e-a)*f+b)
+work(a,b,c,d,e,f int) int: mix(b,a,d,c,f,e)+7
+keep(a,b,c,d,e,f int) int: mix(b,c,d,e,f,a)+7+a+b+c+d+e
+main() uses io:
+ swap fn(int,int,int,int,int,int) int=work
+ saved fn(int,int,int,int,int,int) int=keep
+ x=arg(1).len as int
+ print_i(swap(x,13,23,-18,7,4))
+ print_i(saved(x,13,23,-18,7,4))
+",3)
+
+test "MirV2 emits a direct call whose result has no home":
+ _choose(r"log(a,b,c,d,e,f int) int uses io:
+ print_i(a+e)
+ a*b+c
+work(a,b,c,d,e,f int) int uses io:
+ _=log(b,a,d,c,f,e)
+ a-b
+main() uses io:
+ print_i(work(arg(1).len as int,13,23,-18,7,4))
+",1)

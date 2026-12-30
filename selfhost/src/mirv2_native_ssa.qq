@@ -111,6 +111,15 @@ Rename._block(b ir.Block) bool uses alloc:
      if slots[slot]==NO: return false
      values[i]=slots[slot]
     continue
+   ir.CALL:
+    call=source.calls[v.x]
+    args.clear()
+    for j in call.args.first..call.args.first+call.args.count:
+     args.push(values[source.args[j]])
+    out=dest
+    id=out.call(call.callee,v.ty,args[..],v.loc)
+    values[i]=id
+    continue
    ir.LIT: {}
    ir.ADD,ir.SUB,ir.MUL,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE:
     v.x=values[v.x]
@@ -129,10 +138,23 @@ Rename._block(b ir.Block) bool uses alloc:
  dest.finish(bid,term)
  true
 
+// A word call cannot change a promoted slot through an alias. Keep
+// external, borrowed and indirect targets on the ordinary path.
+_word_calls(m const *ir.Mir,table const *Signatures,max_args uint) bool:
+ for c in m.calls:
+  if c.callee>=table.entries.len||c.args.count>max_args||c.borrows.count!=0||c.borrow_fact!=none: return false
+  sig=table.entries[c.callee]
+  if !sig.present||sig.fallible||!word_type(sig.result): return false
+  for i in sig.params.first..sig.params.first+sig.params.count:
+   if table.param_modes[i]!=BY_VALUE||!word_type(table.param_types[i]): return false
+ true
+
 /// Only direct root loads and stores can disappear. No operation may
 /// make a slot's address observable or change it through an alias.
-pkg promote(m const *ir.Mir,table const *Signatures,fid uint,out *ir.Mir,max_args uint=6) bool uses alloc:
+pkg promote(m const *ir.Mir,table const *Signatures,fid uint,out *ir.Mir,max_args uint=6,
+ calls bool=false) bool uses alloc:
  if !word_type(m.result)||m.fallible||verify.check_body(m,table,fid)!=none: return false
+ if m.calls.len!=0&&(!calls||!_word_calls(m,table,max_args)): return false
  params=table.entries[fid].params
  if params.count>max_args: return false
  for i in params.first..params.first+params.count:
