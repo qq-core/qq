@@ -35,14 +35,27 @@ _plain(b *Builder,eid uint) bool:
 
 _field(b *Builder,base,ordinal,ty uint,loc ir.SourceLoc) uint uses alloc:
  p=b.m.places[b.m.code[base].x]
- b.m.place(ir.PLACE_FIELD,ir.Place{root=p.root =ty =base item=ordinal},loc)
+ b.m.place(ir.PLACE_FIELD,ir.Place{root=p.root formal=p.formal =ty =base item=ordinal},loc)
 
-// Writes require a local root. A read may also materialize a plain literal.
+// Writes require a local or the cleanup receiver. Reads can also use plain literals.
 pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
- if eid==NO||b.layouts==none||!_plain(b,eid): return none
+ if eid==NO||!_plain(b,eid): return none
  ex=b.sm.ctx.exprs[eid]
  ei=b.sm.einfo[eid]
+ if ex.kind==EK_IDENT&&ei.rk==RK_LOCAL&&ei.r1 < b.slots.len:
+  layouts=b.layouts else: return none
+  slot=b.slots[ei.r1]
+  if slot!=NO&&layouts.cleanup(b.m.slots[slot])!=none: return b.m.root(slot)
  ty=storage_type(b,ei.ty) else: return none
+ explicit=ex.kind==EK_FIELD&&ei.rk==RK_FIELD&&ei.r3==1&&b.sm.einfo[ex.a].rk==RK_SELF
+ if explicit||(ei.rk==RK_SELF_FIELD&&ex.kind==EK_IDENT):
+  if explicit&&!_plain(b,ex.a): return none
+  if b.formals.count!=1||b.sm.fns[b.fid].recv!=ei.r1: return none
+  layouts=b.layouts else: return none
+  tag=b.declarations.param_types[b.formals.first]
+  if layouts.cleanup(tag)!=b.fid: return none
+  base=b.m.arg_place(0,tag)
+  return _field(b,base,ei.r2,ty,location(ex.file,ex.line,ex.col))
  if read&&ex.kind in EK_STRUCT,EK_ARRAY:
   slot=_literal(b,eid,ei.ty,ty,location(ex.file,ex.line,ex.col)) else: return none
   return b.m.root(slot)
@@ -76,6 +89,9 @@ pkg replay(b *Builder,id,first uint,persistent bool=false) ?uint uses alloc:
  if id>=b.m.blocks[b.block].first: return id
  inst=b.m.code[id]
  if inst.op==ir.PLACE_ROOT: return b.m.root(b.m.places[inst.x].root)
+ if inst.op==ir.PLACE_ARG:
+  arg=b.m.places[inst.x]
+  return b.m.arg_place(arg.root,arg.ty)
  if !(inst.op in ir.PLACE_FIELD,ir.PLACE_INDEX): return none
  p=b.m.places[inst.x]
  next=first

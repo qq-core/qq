@@ -68,7 +68,9 @@ _tests(b *Builder,value uint,patterns const []Pattern,tests *Vec<Test>,loc ir.So
 
 _arm_value(b *Builder,arm MatchArm,ty byte) ?uint uses alloc mem:
  if arm.b_n==0: return none
- if !b.sequence(arm.b_s,arm.b_n-1,false): return none
+ depth=b.pending.len
+ defer b.leave(depth)
+ if !b.sequence(arm.b_s,arm.b_n-1,false,keep=true): return none
  if b.block==NO: return NO
  sid=b.sm.ctx.ids[arm.b_s+arm.b_n-1]
  st=b.sm.ctx.stmts[sid]

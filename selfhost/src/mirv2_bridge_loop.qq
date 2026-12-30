@@ -3,12 +3,12 @@ import ast: NO,GK_BREAK,GK_CONT,GK_RETURN,GK_FAIL
 import mir2/ir
 import mirv2_bridge: Builder
 
-pkg struct Scope: first uint,active,has_continue bool
+pkg struct Scope: first,depth uint,active,has_continue bool
 pkg struct Transfer: from uint,stop bool,loc ir.SourceLoc
 
 pkg enter(b *Builder) Scope:
  previous=b.loop_scope
- b.loop_scope=Scope{first=b.transfers.len active=true}
+ b.loop_scope=Scope{first=b.transfers.len depth=b.pending.len active=true}
  previous
 
 pkg leave(b *Builder,previous Scope,exit,latch uint) bool uses alloc:
@@ -24,6 +24,7 @@ pkg leave(b *Builder,previous Scope,exit,latch uint) bool uses alloc:
 
 pkg transfer(b *Builder,stop bool,loc ir.SourceLoc) bool uses alloc:
  if !b.loop_scope.active||b.block==NO: return false
+ mirv2_bridge_static_close.unwind(b,b.loop_scope.depth)
  b.transfers.push(Transfer{from=b.block =stop =loc})
  if !stop: b.loop_scope.has_continue=true
  b.block=NO

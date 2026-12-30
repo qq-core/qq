@@ -13,6 +13,8 @@ pkg struct NominalStorage: source,layout uint
 
 pkg struct Builder:
  sm *Sema
+ fid uint
+ pending Vec<mirv2_bridge_static_close.Pending>
  declarations const *signatures.Signatures
  m *ir.Mir
  layouts ?*Storage
@@ -26,6 +28,7 @@ pkg struct Builder:
  block uint
 
 Builder.close() uses alloc:
+ pending.close()
  storage_types.close()
  slots.close()
  initialized.close()
@@ -34,14 +37,14 @@ Builder.close() uses alloc:
  transfers.close()
 
 /// Lower a checked function into an empty body for independent replay.
-/// Pass a layout table to admit non-owning aggregates within the body.
+/// Local aggregates and registered cleanup receivers share the layout table.
 pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body *ir.Mir,
  layouts ?*Storage=none) bool uses alloc mem:
  sig=mirv2_bridge_calls.entry(declarations,fid) else return false
  f=sm.fns[fid]
  body.result=sig.result
  body.fallible=sig.fallible
- use b=Builder{=sm =declarations m=body =layouts slots=vec.filled<uint>(f.nlocals,NO)}
+ use b=Builder{=sm =fid =declarations m=body =layouts slots=vec.filled<uint>(f.nlocals,NO)}
  b.lower(f.body_s,f.body_n,sig.params,location(f.file,f.line,f.col))
 
 Builder.lower(first,count uint,inputs ir.Span,loc ir.SourceLoc) bool uses alloc mem:
@@ -93,8 +96,9 @@ Builder.bind(lid uint,ty byte,value uint,loc ir.SourceLoc) bool uses alloc:
  slots[lid]=slot
  true
 
-Builder.ret(value uint,loc ir.SourceLoc):
- m.finish(block,ir.Term{kind=ir.RET =value =loc})
+Builder.ret(value uint,loc ir.SourceLoc,kind byte=ir.RET) uses alloc:
+ mirv2_bridge_static_close.unwind(self,0)
+ m.finish(block,ir.Term{=kind =value =loc})
  block=NO
 
 Builder.jump(from,to uint,loc ir.SourceLoc,args const []uint=[]) uses alloc:
@@ -106,10 +110,16 @@ Builder.branch(from,value,yes,no uint,loc ir.SourceLoc,yes_args const []uint=[],
  n=m.edge(no,no_args)
  m.finish(from,ir.Term{kind=ir.BRANCH =value yes=y no=n =loc})
 
-Builder.sequence(first,count uint,tail bool) bool uses alloc mem:
+Builder.leave(first uint) uses alloc:
+ if block!=NO: mirv2_bridge_static_close.unwind(self,first)
+ pending.truncate(first)
+
+Builder.sequence(first,count uint,tail bool,keep bool=false) bool uses alloc mem:
+ depth=pending.len
  for i in 0..count:
   if block==NO: break
   if !statement(sm.ctx.ids[first+i],tail&&i+1==count): return false
+ if !keep: leave(depth)
  true
 
 Builder.return_expr(eid uint,loc ir.SourceLoc) bool uses alloc mem:
@@ -141,6 +151,9 @@ Builder.statement(sid uint,tail bool) bool uses alloc mem:
   SK_CONT: mirv2_bridge_loop.transfer(self,false,loc)
   SK_GUARD: mirv2_bridge_loop.guard(self,sid,loc)
   SK_FAIL: mirv2_bridge_error.failure(self,sid,loc)
+  SK_USE:
+   if si.flag||drop_plan.is_local_drop_active(sm,fid,si.var_id): return false
+   mirv2_bridge_static_close.bind(self,si,st.a,si.extra,loc)
   SK_DECL: local(si,st.b,loc)
   SK_ASSIGN:
    if si.is_new: return local(si,st.c,loc)
@@ -156,6 +169,10 @@ Builder.statement(sid uint,tail bool) bool uses alloc mem:
 Builder.local(si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  ty=scalar(si.var_ty)
  if ty==types.VOID:
+  if drop_plan.is_local_drop_active(sm,fid,si.var_id):
+   action=drop_plan.loc_drop(sm,fid,si.var_id)
+   if action.kind!=drop_plan.DROP_STATIC||action.ty!=si.var_ty: return false
+   return mirv2_bridge_static_close.bind(self,si,eid,action.cfid,loc)
   if sm.is_slice_like(si.var_ty): return mirv2_bridge_array.local(self,si,eid,loc)
   return mirv2_bridge_record.local(self,si,eid,loc)
  value=if eid==NO: m.add(ir.Inst{op=ir.LIT =ty =loc}) else: mirv2_bridge_expr.lower(self,eid) else return false
@@ -163,8 +180,8 @@ Builder.local(si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
 
 Builder.assignment_place(eid uint) ?uint uses alloc mem:
  kind=sm.ctx.exprs[eid].kind
- if kind in EK_FIELD,EK_INDEX: return mirv2_bridge_record.place(self,eid)
  dst=sm.einfo[eid]
+ if (kind in EK_FIELD,EK_INDEX)||dst.rk==RK_SELF_FIELD: return mirv2_bridge_record.place(self,eid)
  if kind!=EK_IDENT||dst.rk!=RK_LOCAL||dst.r1>=slots.len: return none
  slot=slots[dst.r1]
  if slot==NO||m.slots[slot]!=scalar(dst.ty): return none

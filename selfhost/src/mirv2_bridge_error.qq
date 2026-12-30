@@ -12,10 +12,6 @@ pkg tag_only(sm const *Sema,f FnInfo) bool:
   if err_payload.ty(sm,f.err_s+i)!=NO: return false
  true
 
-_return(b *Builder,tag uint,loc ir.SourceLoc):
- b.m.finish(b.block,ir.Term{kind=ir.RET_ERROR value=tag =loc})
- b.block=NO
-
 pkg failure(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc:
  st=b.sm.ctx.stmts[sid]
  payload=if st.kind==SK_FAIL: st.a else: st.c
@@ -23,7 +19,7 @@ pkg failure(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc:
  bits=pool.fnv1a_32(st.s)
  if bits==0: return false
  tag=b.m.add(ir.Inst{op=ir.LIT ty=types.ERROR_TAG x=bits =loc})
- _return(b,tag,loc)
+ b.ret(tag,loc,ir.RET_ERROR)
  true
 
 pkg propagate(b *Builder,eid,expected uint,loc ir.SourceLoc) ?uint uses alloc mem:
@@ -39,7 +35,7 @@ pkg propagate(b *Builder,eid,expected uint,loc ir.SourceLoc) ?uint uses alloc me
  mirv2_bridge_logic.spill(b,loc)
  source=b.block
  error=b.begin([types.ERROR_TAG])
- _return(b,b.m.blocks[error].first,loc)
+ b.ret(b.m.blocks[error].first,loc,ir.RET_ERROR)
  success=if result==types.VOID: b.begin() else: b.begin([result])
  yes=b.m.edge(success,[])
  no=b.m.edge(error,[])

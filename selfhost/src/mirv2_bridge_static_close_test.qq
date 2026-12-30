@@ -1,0 +1,135 @@
+import ast
+import lex
+import prs
+import chk
+import mir2/ir
+import mir2/verify
+import mir2/storage: Storage
+
+test "MirV2 commits a reordered owner only on success and closes earlier locals on either edge":
+ src=r"struct Mark: digit int
+Mark.close(): assert(digit>0)
+struct Pair: digit,other int
+Pair.close(): self.digit+=self.other
+step(n int) int!missing:
+ if n==0: fail missing
+ n
+main() int!missing:
+ first=Mark{3}
+ second=Pair{other=7 digit=step(5)?}
+ first.digit+second.digit+second.other
+"
+ _lower(src)
+
+test "valued match arms preserve outer owners on nested loop transfers":
+ _lower(r"struct Mark: digit int
+Mark.close(): assert(digit>0)
+main() int:
+ top=Mark{9}
+ total int=0
+ for i in 1..4:
+  outer=Mark{10+i as int}
+  for j in 1..4:
+   inner=Mark{outer.digit*10+j as int}
+   k int=match j {
+    1 {
+     m=Mark{33}
+     continue }
+    2 {
+     use m=Mark{44}
+     m.digit }
+    _ {
+     m=Mark{55}
+     break } }
+   total+=k+inner.digit
+  break
+ total+top.digit
+",loop=true)
+
+test "a conditional explicit close still needs a drop flag":
+ _lower(r"struct Mark: digit int
+Mark.close(): assert(digit>0)
+main() int:
+ m=Mark{9}
+ if m.digit>4: m.close()
+ 0
+",decline=true)
+
+_transfers(body const *ir.Mir) uses alloc:
+ use owners=Vec<uint>{}
+ counts=[0,0,0,0,0,0]
+ for v in body.code:
+  if v.op==ir.OWNER_INIT: owners.push(body.places[body.code[v.x].x].root)
+ assert(owners.len==counts.len)
+ pairs=0
+ for block in body.blocks:
+  prior=owners.len
+  for id in block.first..block.end:
+   v=body.code[id]
+   if v.op!=ir.OWNER_DROP: continue
+   slot=body.places[body.code[v.x].x].root
+   index=0
+   while index<owners.len&&owners[index]!=slot: index++
+   assert(index<prior)
+   if prior!=owners.len:
+    assert((prior==3||prior==5)&&index==2)
+    pairs++
+   prior=index
+   counts[index]++
+ assert(pairs==2)
+ for i,n in counts: assert(n==if i==2: 3 else: 1)
+
+_lower(src str,loop bool=false,decline bool=false) uses alloc mem:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="owned.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ _check(&sm,loop,decline)
+
+_check(sm *tys.Sema,loop,decline bool) uses alloc mem:
+ drop_emit.materialize_views(sm)
+ use live=reach.compute(sm,sm.main_fn,false)
+ use scalar=mirv2_bridge_calls.declare(sm,live.fn_live[..])
+ assert(mirv2_bridge_calls.entry(&scalar,sm.main_fn)==none)
+ use table=mirv2_bridge_calls.declare(sm,live.fn_live[..],owners=true)
+ use layouts=Storage{}
+ mirv2_bridge_static_close.declare(sm,live.fn_live[..],[],&table,&layouts)
+ if decline:
+  assert(mirv2_bridge_calls.entry(&table,sm.main_fn)==none)
+  return
+ use absent=ir.Mir{}
+ assert(!mirv2_bridge.lower_body(sm,sm.main_fn,&table,&absent))
+ for fid,needed in live.fn_live:
+  if !needed: continue
+  use body=ir.Mir{}
+  assert(mirv2_bridge.lower_body(sm,fid,&table,&body,&layouts))
+  assert(verify.check_body(&body,&table,fid,&layouts)==none)
+  if fid!=sm.main_fn: continue
+  if loop: _transfers(&body)
+  else: _invoke(&body)
+
+_invoke(body const *ir.Mir) uses alloc:
+ assert(body.blocks[0].term.kind==ir.INVOKE)
+ use owners=Vec<uint>{}
+ for v in body.code:
+  if v.op==ir.OWNER_INIT: owners.push(body.places[body.code[v.x].x].root)
+ assert(owners.len==2)
+ for arm in 0..2:
+  edge=body.successor(body.blocks[0].term,arm)
+  block=body.blocks[edge.target]
+  if arm==0:
+   fields=body.initializers[1]
+   assert(fields.count==2&&body.args[fields.first]==block.first)
+   assert(body.code[body.args[fields.first+1]].op==ir.LOAD)
+  count=if arm==0: 2 else: 1
+  assert(block.term.kind==if arm==0: ir.RET else: ir.RET_ERROR)
+  seen=0
+  for id in block.first..block.end:
+   drop=body.code[id]
+   if drop.op!=ir.OWNER_DROP: continue
+   assert(seen<count)
+   seen++
+   assert(body.places[body.code[drop.x].x].root==owners[count-seen])
+  assert(seen==count)

@@ -1,4 +1,4 @@
-/// Bind verified function IDs to C11 declarations and stage arguments in source order.
+/// Bind verified function IDs to checked declarations and stage arguments in source order.
 import ast.*
 import tys.*
 import mir2/ir
@@ -8,20 +8,21 @@ import mirv2_bridge: Builder
 import mirv2_bridge_expr: scalar
 import mirv2_bridge_borrow: Root
 
-_eligible(sm *Sema,fid uint) bool:
+pkg eligible(sm *Sema,fid uint,owners bool,method bool=false) bool:
  f=sm.fns[fid]
- if f.recv!=NO||f.req_n!=0||f.ens_n!=0||f.is_test: return false
+ if (f.recv!=NO)!=method||f.req_n!=0||f.ens_n!=0||f.is_test: return false
  if f.fallible&&!mirv2_bridge_error.tag_only(sm,f): return false
  if f.cap_n!=0||f.has_trust||f.has_arena_trust||f.intrinsic!=.ordinary: return false
- !drop_plan.fn_has_drops(sm,fid)&&!test_hooks.is_thread(&f)
+ if drop_plan.fn_has_drops(sm,fid)&&(!owners||!mirv2_bridge_static_close.eligible(sm,fid)): return false
+ !test_hooks.is_thread(&f)
 
-pkg declare(sm *Sema,live const []bool) signatures.Signatures uses alloc:
+pkg declare(sm *Sema,live const []bool,owners bool=false) signatures.Signatures uses alloc:
  table=signatures.new(sm.fns.len)
  use params=vec.new<uint>()
  use modes=vec.new<byte>()
  for fid,needed in live:
   if !needed: continue
-  if !_eligible(sm,fid): continue
+  if !eligible(sm,fid,owners): continue
   f=sm.fns[fid]
   ret=scalar(f.ret)
   if ret==types.VOID&&f.ret!=T_VOID: continue

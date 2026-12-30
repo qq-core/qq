@@ -1,0 +1,104 @@
+/// A static close borrows one complete local at each normal scope exit.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/signatures
+import mir2/storage: Storage
+import mir2/types: VOID
+import mirv2_bridge: Builder
+import mirv2_bridge_expr: scalar
+
+pkg struct Pending: slot,cleanup uint,loc ir.SourceLoc
+
+pkg eligible(sm *Sema,fid uint) bool:
+ first,count=drop_plan.fn_locs(sm,fid)
+ if drop_plan.fn_flags(sm,fid).1!=0||count!=sm.fns[fid].nlocals: return false
+ for i in first..first+count:
+  d=sm.drops.loc_drops[i]
+  if d.has_rep||d.has_field_rep||d.field_n!=0||d.flag_lid!=NO: return false
+  if d.kind==drop_plan.DROP_NONE:
+   if d.cfid!=NO||d.ty!=NO: return false
+   continue
+  if d.kind!=drop_plan.DROP_STATIC||d.cfid==NO: return false
+  if d.is_param||d.no_init||d.in_trust||d.scope_trusted: return false
+ true
+
+pkg receiver(sm *Sema,fid uint) ?uint uses alloc mem:
+ if fid>=sm.fns.len: return none
+ f=sm.fns[fid]
+ if f.recv>=sm.structs.len||f.name!="close"||f.par_n!=0||f.ret!=T_VOID||f.fallible||f.err_n!=0: return none
+ if !mirv2_bridge_calls.eligible(sm,fid,true,method=true)||drop_plan.is_helper(sm,fid): return none
+ info=sm.structs[f.recv]
+ if info.is_opaque||info.is_packed||info.f_n==0: return none
+ if info.f_s>sm.sfields.len||info.f_n>sm.sfields.len-info.f_s: return none
+ source=sm.recv_ty(f.recv)
+ if drop_plan.known_close_fn(sm,source)!=fid: return none
+ source
+
+pkg mode(readonly const []byte,fid uint) byte:
+ if fid < readonly.len&&readonly[fid]!=0: signatures.SHARED else: signatures.MUTABLE
+
+// Each concrete receiver and its cleanup share one layout for the program.
+pkg declare(sm *Sema,live const []bool,readonly const []byte,table *signatures.Signatures,
+ layouts *Storage) uses alloc mem:
+ use fields=Vec<uint>{}
+ for fid,needed in live:
+  if !needed||receiver(sm,fid)==none: continue
+  info=sm.structs[sm.fns[fid].recv]
+  fields.clear()
+  for i in info.f_s..info.f_s+info.f_n: fields.push(scalar(sm.sfields[i].ty))
+  tag=layouts.owner(fields[..],fid) else: continue
+  _=table.define_borrows(fid,[tag],[mode(readonly,fid)],VOID)
+
+_tag(b *Builder,source,cleanup uint) ?uint uses alloc mem:
+ nominal=receiver(b.sm,cleanup) else: return none
+ if nominal!=source: return none
+ sig=mirv2_bridge_calls.entry(b.declarations,cleanup) else: return none
+ if sig.params.count!=1||sig.fallible||sig.result!=VOID: return none
+ if sig.params.first>=b.declarations.param_types.len: return none
+ tag=b.declarations.param_types[sig.params.first]
+ layouts=b.layouts else: return none
+ if layouts.cleanup(tag)!=cleanup: return none
+ tag
+
+// Hold operands in evaluation order until the last expression succeeds.
+// Only then can an error path observe a new pending cleanup.
+pkg bind(b *Builder,si StmtInfo,eid,cleanup uint,loc ir.SourceLoc) bool uses alloc mem:
+ lid=si.var_id
+ if lid>=b.slots.len||b.slots[lid]!=NO||eid==NO: return false
+ ex=b.sm.ctx.exprs[eid]
+ ei=b.sm.einfo[eid]
+ if ex.kind!=EK_STRUCT||ei.ty!=si.var_ty||ei.fallible||ei.ord_n!=ex.c: return false
+ if drop_plan.has_temp(b.sm,eid)||drop_plan.expr_acts(b.sm,eid).1!=0: return false
+ tag=_tag(b,si.var_ty,cleanup) else: return false
+ info=b.sm.structs[b.sm.fns[cleanup].recv]
+ use fields=vec.filled<uint>(info.f_n,NO)
+ top=b.held.len
+ for i in 0..ex.c:
+  ordinal=b.sm.tids[ei.ord_s+i]
+  if ordinal>=fields.len||fields[ordinal]!=NO: return false
+  init=b.sm.ctx.lfields[ex.b+i].val
+  value=mirv2_bridge_expr.lower(b,init) else: return false
+  if b.m.code[value].ty!=scalar(b.sm.sfields[info.f_s+ordinal].ty): return false
+  fields[ordinal]=b.held.len
+  mirv2_bridge_logic.hold(b,value)
+ for i in 0..fields.len:
+  if fields[i]==NO:
+   ty=scalar(b.sm.sfields[info.f_s+i].ty)
+   fields[i]=b.m.add(ir.Inst{op=ir.LIT =ty =loc})
+  else: fields[i]=mirv2_bridge_logic.read(b,fields[i],loc)
+ mirv2_bridge_logic.release(b,top)
+ slot=b.m.slot(tag)
+ root=b.m.root(slot)
+ _=b.m.owner_init(root,fields[..],loc)
+ b.slots[lid]=slot
+ b.initialized.push(slot)
+ b.pending.push(Pending{=slot =cleanup =loc})
+ true
+
+// Exits do not pop the stack. Sibling branches still need the same prefix.
+pkg unwind(b *Builder,first uint) uses alloc:
+ for i in 0..b.pending.len-first:
+  item=b.pending[b.pending.len-1-i]
+  root=b.m.root(item.slot)
+  _=b.m.add(ir.Inst{op=ir.OWNER_DROP x=root y=item.cleanup loc=item.loc})

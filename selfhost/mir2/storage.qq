@@ -22,6 +22,10 @@ Storage.close() uses alloc:
  _layouts.close()
  _fields.close()
 
+Storage.cleanup(ty uint) ?uint:
+ layout=lookup(ty) else: return none
+ if layout.kind==OWNER: layout.element else: none
+
 Storage.lookup(ty uint) ?Layout:
  if ty < AGGREGATE_BASE: return none
  i=ty-AGGREGATE_BASE
