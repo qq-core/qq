@@ -1,4 +1,4 @@
-# `qq` Language Specification (v0.8.23)
+# `qq` Language Specification (v0.8.24)
 
 qq is a general-purpose programming language for coding agents. It uses static types. This specification follows the checkout. For a release, read the version that matches your compiler.
 
@@ -501,9 +501,7 @@ Root tests run by default. `--affected` also runs imported tests reached by `imp
 
 Run `qq test --coverage --json greeting.qq` on [the first example](#a-program-and-a-test). The test calls `twice` directly, so `coverage.uncovered` lists `main`. The test passes with 50% coverage. Add `--min-coverage 51` and the command fails.
 
-In this checkout, `--coverage` counts function entries, statements, branch outcomes, tagged error sites, match arms and generic instantiations. It uses the hosted C11 driver by default. Pass `-t interp` to use the interpreter. `--min-coverage N` sets a minimum percentage across all measured sites. Use an integer from 0 to 100. `--lcov path` writes function, branch and line hits.
-
-The 0.8.23 SDK measures only function entries and tagged error sites. It requires the hosted C11 driver.
+`--coverage` counts function entries, statements, branch outcomes, tagged error sites, match arms and generic instantiations. It uses the hosted C11 driver by default. Pass `-t interp` to use the interpreter. `--min-coverage N` sets a minimum percentage across all measured sites. Use an integer from 0 to 100. `--lcov path` writes function, branch and line hits.
 
 `--trace` instruments `interp` vs `native` or `wasm32` to report the first diverging `file:line`, function, event/value, and recent call context with zero overhead when off, and also runs standalone `main()` files when no tests are present.
 
