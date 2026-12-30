@@ -7,7 +7,7 @@ _taken_vec_slot(sm *Sema,fid uint) bool:
  f const *FnInfo=&sm.fns[fid]
  if f.recv>=sm.structs.len||f.par_n!=1||sm.fparams[f.par_s].ty!=T_U64: return false
  s const *SInfo=&sm.structs[f.recv]
- s.module==f.module&&s.is_mono&&s.orig_mod==f.module&&s.orig_name=="Vec"&&s.orig_n==1&&sm.tids[s.orig_s]==f.ret&&safety_util.std_short_name(sm.ctx,s.module)=="vec"
+ s.module==f.module&&s.is_mono&&s.orig_mod==f.module&&s.orig_n==1&&sm.tids[s.orig_s]==f.ret&&f.ret==sm.vec_buf_record(f.recv)
 
 _mutable_slot(sm *Sema,t,ty uint) bool:
  t<sm.tys.len&&sm.is_ptr(t)&&!sm.is_const_ptr(t)&&sm.tys[t].a==ty
@@ -56,12 +56,11 @@ pkg owned_slot_result(sm *Sema,fid uint,result ScfgFnSum) ScfgFnSum uses alloc:
  f const *FnInfo=&sm.fns[fid]
  ty=f.ret
  if ty==NO||ty==T_ERR||f.fallible||f.err_n!=0: return result
- independent=if f.name=="_take_slot": _taken_vec_slot(sm,fid)&&safety_util.is_send_ty0(sm,ty)
+ independent=if f.name in "_take_slot","swap_remove": _taken_vec_slot(sm,fid)&&safety_util.is_send_ty0(sm,ty)
  elif f.name=="replace":
   f.par_n==1&&sm.fparams[f.par_s].ty==ty&&safety_flags.cell_method_elem(sm,fid,"Cell","replace")==ty&&safety_util.is_send_ty0(sm,ty)
  else:
   moved=if f.name in "take","into_iter","next": safety_util.std_short_name(sm.ctx,f.module)=="vec"
-  elif f.name=="swap_remove": f.par_n==1&&sm.fparams[f.par_s].ty==T_U64
   else: f.name in "pop","clone","take_live"
   moved&&safety_flags.std_owned_transfer(sm,fid,true)
  if independent:
@@ -116,9 +115,8 @@ _extracted(sm *Sema,fid,load,slot,ty uint,boxed bool=false) bool uses alloc:
   if value.kind!=EK_CAST: return false
   zero=sm.ctx.exprs[value.b]
   return zero.kind==EK_INT&&zero.ival==0
- if f.par_n!=1||f.body_n<2||sm.fparams[f.par_s].ty!=T_U64: return false
  local=_local(sm,slot)
- if local==NO||!safety_flags.std_owned_transfer(sm,fid,false): return false
+ if local==NO||f.body_n<2||!_taken_vec_slot(sm,fid): return false
  dec=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-2]]
  if dec.kind!=SK_INCDEC||dec.flag||!_field(sm,dec.a,f.recv,1): return false
  p=sm.ctx.stmts[sm.ctx.ids[block.a]]
