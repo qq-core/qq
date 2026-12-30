@@ -7,14 +7,15 @@ import shutil
 import subprocess
 import tempfile
 
-if not __debug__:
-    raise SystemExit("module cache tests require Python assertions")
-
-
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = "import core\nimport side\nmain() uint: core.value()+side.extra()\n"
 CORE = "value() uint: 19\n"
 SIDE = "extra() uint: 23\n"
+
+
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
 
 
 def change(path, text):
@@ -66,17 +67,17 @@ class Trial:
         change(self.core, seed)
         self.compare()
         first = self.records("qmi")
-        assert len(first) == count + 2
+        require(len(first) == count + 2, "wrong number of checked module records")
         old = {p: p.read_bytes() for p in first}
         for value in range(2, 7):
             change(self.core, seed.replace("K=1", f"K={value}"))
             self.compare()
-            assert self.records("qmi").keys() == old.keys(), "checked rows grew across revisions"
+            require(self.records("qmi").keys() == old.keys(), "checked rows grew across revisions")
 
         # Simulate a reader finding a row from an earlier graph publication.
         current = {p: p.read_bytes() for p in first}
         changed = [p for p in current if current[p] != old[p]]
-        assert 0 < len(changed) < len(first), "all checked rows were rewritten"
+        require(0 < len(changed) < len(first), "all checked rows were rewritten")
         stale = changed[0]
         flipped = bytearray(current[stale])
         flipped[len(flipped) // 2] ^= 1
@@ -85,35 +86,37 @@ class Trial:
             for marker in self.records("ok"):
                 marker.unlink()
             self.compare()
-            assert stale.read_bytes() == current[stale], "a mismatched checked row was accepted"
+            require(stale.read_bytes() == current[stale], "a mismatched checked row was accepted")
 
     def overlays(self):
         pristine = self.compare()
         graph, rows = self.records("graph"), self.records("qmi")
-        assert len(rows) == 3 and len(graph) == 1, "expected one graph and three checked module records"
+        require(len(rows) == 3 and len(graph) == 1, "expected one graph and three checked module records")
         marker, = self.records("ok")
         os.utime(marker, ns=(0, 0))
-        assert self.check() == pristine and marker.stat().st_mtime_ns == 0
+        require(self.check() == pristine and marker.stat().st_mtime_ns == 0,
+                "cache hit changed the output or touched the clean marker")
 
         for body in ("25", "12+11"):
             change(self.core, f"value() uint: {body}\n")
-            assert self.compare() == pristine
-            assert self.records("graph") == graph and self.records("qmi") == rows
+            require(self.compare() == pristine, "an equivalent body changed check output")
+            require(self.records("graph") == graph and self.records("qmi") == rows,
+                    "an equivalent body changed the graph or checked module records")
 
         change(self.core, "value() uint: missing\n")
         self.compare(1)
-        assert self.records("graph") == graph
+        require(self.records("graph") == graph, "a failed name check changed the graph")
         change(self.core, 'value() str: "different"\n')
         self.compare(1)
-        assert self.records("graph") == graph
+        require(self.records("graph") == graph, "a failed signature check changed the graph")
 
         change(self.core, CORE)
         change(self.side, "extra() uint: 11\n")
         self.compare()
-        assert self.records("qmi") == rows
+        require(self.records("qmi") == rows, "a body-only change rewrote checked module records")
         change(self.core, "value() uint: 21\n")
         self.compare()
-        assert self.records("graph") != graph
+        require(self.records("graph") != graph, "a changed interface did not refresh the graph")
 
         with tempfile.TemporaryDirectory(prefix="qq_check_inferred_") as tmp:
             Trial(Path(tmp).resolve(), self.qq).inferred_body_preflight()
@@ -197,12 +200,13 @@ class Trial:
         change(self.main, source.format("if ready {} else {points=7}"))
         self.compare()
         before = tuple(self.records(ext) for ext in ("graph", "qmi", "ok"))
-        assert all(before), "expected checked records before editing the guard"
+        require(all(before), "expected checked records before editing the guard")
 
         change(self.main, source.format("ready else {points=7}"))
         error = self.compare(1)
-        assert b"E018" in error[1] + error[2], error
-        assert tuple(self.records(ext) for ext in ("graph", "qmi", "ok")) == before
+        require(b"E018" in error[1] + error[2], error)
+        require(tuple(self.records(ext) for ext in ("graph", "qmi", "ok")) == before,
+                "a failed guard change touched the checked cache")
 
         change(self.main, source.format("ready else {return 7}"))
         self.compare()
@@ -267,7 +271,8 @@ class Trial:
             b.write_bytes(damaged[1])
             graph.write_bytes(damaged[2])
             self.compare()
-            assert (a.read_bytes(), b.read_bytes(), graph.read_bytes()) == old
+            require((a.read_bytes(), b.read_bytes(), graph.read_bytes()) == old,
+                    "checking damaged records did not restore their original contents")
         with tempfile.TemporaryDirectory(prefix="qq_check_rows_") as tmp:
             Trial(Path(tmp).resolve(), self.qq).bounded_records()
 
@@ -283,8 +288,9 @@ class Trial:
             change(self.core, text)
             self.compare()
             after = self.records("qmi")
-            assert self.records("graph") != before[0]
-            assert after.keys() == before[1].keys() and after != before[1]
+            require(self.records("graph") != before[0], "an interface change did not refresh the graph")
+            require(after.keys() == before[1].keys() and after != before[1],
+                    "an interface change did not update checked rows in place")
         change(self.main, "import core\nmain() uint: core.id<byte>(7) as uint\n")
         self.compare()
         change(self.core, text.replace("id<T>(x T) T: x", "id<T>(x T) T: missing<T>(x)"))
@@ -301,7 +307,7 @@ class Trial:
             self.compare()
             change(self.main, seed.replace(old, new))
             error = self.compare(1)
-            assert b"E116" in error[1] + error[2], error
+            require(b"E116" in error[1] + error[2], error)
 
         seed = """pad() int:
  t=[1 as byte,17]
@@ -327,8 +333,8 @@ main() int: pad()+probe<uint[2]>()
         self.compare()
         absent = self.root / "bypass"
         opts = dict(self.settings, QQ_NO_CACHE="1", QQ_CACHE_DIR=str(absent))
-        assert self.check(settings=opts) == self.check("--no-cache")
-        assert not absent.exists()
+        require(self.check(settings=opts) == self.check("--no-cache"), "QQ_NO_CACHE changed check output")
+        require(not absent.exists(), "QQ_NO_CACHE created a cache directory")
 
     def diagnostics(self):
         # The fallback hint has to survive a failed speculative check.
@@ -345,10 +351,11 @@ main() int: pad()+probe<uint[2]>()
         change(ops, good)
         self.compare()
         previous = self.records("graph")
-        assert previous
+        require(previous, "expected a graph for the valid SDK")
         change(ops, good.replace("n+1", "m+1"))
         error = self.compare(1)
-        assert b"SDK fallback in use" in error[1] + error[2] and self.records("graph") == previous
+        require(b"SDK fallback in use" in error[1] + error[2] and self.records("graph") == previous,
+                "an invalid fallback SDK did not report the error and preserve the graph")
 
     def compiler_image(self):
         compiler = self.root / "qq"
@@ -358,13 +365,13 @@ main() int: pad()+probe<uint[2]>()
             stream.write(b"0")
         self.compare()
         baseline = self.records("graph"), self.records("qmi"), self.records("ok")
-        assert [len(records) for records in baseline] == [1, 3, 1]
+        require([len(records) for records in baseline] == [1, 3, 1],
+                "expected one graph, three checked rows and one clean marker")
         stamp = compiler.stat()
         os.utime(compiler, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 60_000_000_000))
         self.compare()
-        assert (self.records("graph"), self.records("qmi"), self.records("ok")) == baseline, (
-            "a compiler timestamp change replaced the checked records"
-        )
+        require((self.records("graph"), self.records("qmi"), self.records("ok")) == baseline,
+                "a compiler timestamp change replaced the checked records")
         original = compiler.stat()
         # The changed byte is outside the executable sections and leaves the build ID alone.
         with compiler.open("r+b") as stream:
@@ -373,7 +380,8 @@ main() int: pad()+probe<uint[2]>()
         os.utime(compiler, ns=(original.st_atime_ns, original.st_mtime_ns))
         self.compare()
         updated = self.records("graph")
-        assert len(updated) == 2 and baseline[0].items() <= updated.items()
+        require(len(updated) == 2 and baseline[0].items() <= updated.items(),
+                "changing the compiler bytes did not create a second graph")
 
     def source_labels(self):
         app = self.root / "app"
@@ -395,13 +403,13 @@ main() int: pad()+probe<uint[2]>()
             args = [self.qq, "build", "--release", "-t", "x86_64-linux", "-o", out, "app/main.qq"]
             result = subprocess.run(args, cwd=self.root, env=dict(self.settings, QQ_NO_CACHE="1"),
                                     capture_output=True, timeout=30)
-            assert result.returncode == 0, result
+            require(result.returncode == 0, result)
             result = subprocess.run([out], capture_output=True, timeout=30)
             expected = b"qq trap 0x01 (assert) at " + label + b":2\n"
-            assert (result.returncode, result.stdout, result.stderr) == (1, b"", expected), result
+            require((result.returncode, result.stdout, result.stderr) == (1, b"", expected), result)
             records.append(tuple({p.read_bytes() for p in self.records(ext)} for ext in ("ok", "graph")))
-        assert all(records[0]), "expected a clean marker and a checked graph"
-        assert all(after - before for before, after in zip(*records)), "source label change reused cache keys"
+        require(all(records[0]), "expected a clean marker and a checked graph")
+        require(all(after - before for before, after in zip(*records)), "source label change reused cache keys")
 
     def deterministic_and_concurrent(self):
         body = "\n".join(f"value{i}(x uint) uint: x+{i}" for i in range(80))
@@ -415,18 +423,20 @@ main() int: pad()+probe<uint[2]>()
                                  stderr=subprocess.PIPE) for _ in range(4)]
         for job in jobs:
             out, err = job.communicate(timeout=30)
-            assert (job.returncode, out, err) == expected
+            require((job.returncode, out, err) == expected, "a concurrent check differed from the original check")
         first, second = ({p.relative_to(d): p.read_bytes() for p in d.rglob("*") if p.is_file()}
                          for d in (self.cache, other))
-        assert any(path.suffix == ".graph" for path in first) and first == second
-        assert all(path.stat().st_mode & 0o077 == 0 for path in self.records("graph"))
+        require(any(path.suffix == ".graph" for path in first) and first == second,
+                "separate cold caches produced different records or no graph")
+        require(all(path.stat().st_mode & 0o077 == 0 for path in self.records("graph")),
+                "a cached graph is accessible to other users")
 
         before = self.records("qmi")
         self.cache.chmod(0o755)
         try:
             change(self.core, CORE)
             self.compare()
-            assert self.records("qmi") == before
+            require(self.records("qmi") == before, "a cache with unsafe directory permissions changed checked rows")
         finally:
             self.cache.chmod(0o700)
 
@@ -442,15 +452,14 @@ def check_without_running_image(trial):
     trial.compare()
     change(trial.core, "value() uint: missing()\n")
     error = trial.compare(1)
-    assert b"E108" in error[1] + error[2], error
+    require(b"E108" in error[1] + error[2], error)
     change(trial.core, CORE)
     trial.compare()
-    assert not any(trial.records(kind) for kind in ("ok", "graph", "qmi"))
+    require(not any(trial.records(kind) for kind in ("ok", "graph", "qmi")),
+            "checking without a running compiler image published cached records")
 
 
 def main():
-    if not __debug__:
-        raise SystemExit("this regression requires Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()

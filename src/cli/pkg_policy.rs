@@ -86,6 +86,8 @@ impl Rule {
         let mmio = |eff: &[String]| needs(MMIO) && eff.iter().any(|name| name == "mmio");
         for decl in &module.decls {
             let (bit, span, symbol) = match decl {
+                Decl::Struct { name, zero_valid: Some(at), .. } | Decl::Enum { name, zero_valid: Some(at), .. }
+                    if needs(TRUST) => (TRUST, *at, name.clone()),
                 Decl::ExternFn { name, span, .. } if needs(EXTERN) => (EXTERN, *span, name.clone()),
                 Decl::ExternFn { name, effects, span, .. } if mem(effects) => (MEM, *span, name.clone()),
                 Decl::ExternFn { name, effects, span, .. } if mmio(effects) => (MMIO, *span, name.clone()),

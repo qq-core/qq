@@ -304,8 +304,11 @@ _scan(sdk *_Sdk,ctx const *Ctx,md Mod,file str,allow uint,inputs ?pkg_forward.So
  externs=map.str_new()
  need_mem=(allow & CAP_MEM)==0
  need_mmio=(allow & CAP_MMIO)==0
+ need_trust=(allow & CAP_TRUST)==0
  for i..md.decl_n:
   d=ctx.decls[md.decl_s+i]
+  if need_trust&&d.zero_line!=0:
+   return Finding{cap=CAP_TRUST =file line=d.zero_line as uint col=d.zero_col as uint sym=d.name}
   if d.kind==DK_EXTERN:
    externs.set(d.name,(if need_mem: EFF_MEM else: 0)|_effects(ctx,d.c,d.d))
    if (allow & CAP_EXTERN)==0: return Finding{cap=CAP_EXTERN =file line=d.line col=d.col sym=d.name}
@@ -320,7 +323,7 @@ _scan(sdk *_Sdk,ctx const *Ctx,md Mod,file str,allow uint,inputs ?pkg_forward.So
     it=ctx.imethods[d.a+j]
     if need_mem && _mem(ctx,it.eff_s,it.eff_n): return Finding{cap=CAP_MEM =file line=it.line col=it.col sym=it.name recv=d.name}
     if need_mmio && (_effects(ctx,it.eff_s,it.eff_n)&EFF_MMIO)!=0: return Finding{cap=CAP_MMIO =file line=it.line col=it.col sym=it.name recv=d.name}
- if (allow & CAP_TRUST)==0:
+ if need_trust:
   for i in _start(&ctx.stmts,md.file)..ctx.stmts.len:
    st=ctx.stmts[i]
    if st.file!=md.file: break
@@ -330,7 +333,7 @@ _scan(sdk *_Sdk,ctx const *Ctx,md Mod,file str,allow uint,inputs ?pkg_forward.So
  sites=vec.new<byte>()
  for i in first..end:
   ex=ctx.exprs[i]
-  if ex.kind==EK_TRUST && (allow & CAP_TRUST)==0: return _owner(ctx,md,CAP_TRUST,file,ex.line,ex.col)
+  if ex.kind==EK_TRUST&&need_trust: return _owner(ctx,md,CAP_TRUST,file,ex.line,ex.col)
   if !need_mem && !need_mmio: continue
   if !(ex.kind in EK_INDEX,EK_SLICE,EK_CALL): continue
   if sites.len==0: sites=peer_refs.bindings(ctx,md,first,end-first)

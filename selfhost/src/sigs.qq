@@ -309,6 +309,7 @@ _fmt_decl_ex(sm *Sema,mi uint,dl Decl,opts SigsOpts,incl_gen,keep_uint bool,sb *
  elif k==DK_STRUCT&&dl.b==0:
   if sid=sm.struct_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
    si=sm.structs[sid]
+   if dl.zero_line!=0: sb.push("@zero_valid ")
    if si.is_packed: sb.push("packed ")
    sb.push("struct ");sb.push(si.name)
    if layout {sb.push_byte('(');sb.push_u64(si.size);sb.push_byte('/');sb.push_u64(si.align);sb.push_byte(')')}
@@ -336,6 +337,7 @@ _fmt_decl_ex(sm *Sema,mi uint,dl Decl,opts SigsOpts,incl_gen,keep_uint bool,sb *
  elif k==DK_ENUM&&dl.b>0&&incl_gen: return doc.fmt_ast_decl_to(sm.ctx,dl,only_pub,sb)
  elif k==DK_ENUM&&dl.b==0:
   if eid=sm.enum_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
+   if dl.zero_line!=0: sb.push("@zero_valid ")
    if dl.flag: sb.push("@non_exhaustive ")
    ei=sm.enums[eid];sb.push("enum ");sb.push(ei.name)
    if ei.is_tagged&&layout:
@@ -439,6 +441,7 @@ _next_field(ctx const *Ctx,dl Decl,i uint,only_pub bool) uint:
  i
 
 fmt_ast_struct(ctx const *Ctx,dl Decl,only_pub,keep_uint bool,sb *Buf,al ?const *find.ErrAliases=none) bool uses alloc:
+ if dl.zero_line!=0: sb.push("@zero_valid ")
  if dl.flag: sb.push("packed ")
  sb.push("struct ");sb.push(dl.name);push_targs(ctx,dl.a,dl.b,sb);sb.push(" {");first=true;grouped_field=false
  for i..dl.d:

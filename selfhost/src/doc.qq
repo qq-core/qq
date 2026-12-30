@@ -177,6 +177,7 @@ fmt_ast_decl_to(ctx const *Ctx,dl Decl,only_pub bool,sb *Buf,
   return true
  elif k == DK_STRUCT: return fmt_ast_struct(ctx, dl, only_pub, false, sb,al)
  elif k == DK_ENUM:
+  if dl.zero_line!=0: sb.push("@zero_valid ")
   if dl.flag: sb.push("@non_exhaustive ")
   sb.push("enum "); sb.push(dl.name); push_targs(ctx, dl.a, dl.b, sb); sb.push(": ")
   for i..dl.d:
@@ -268,6 +269,7 @@ j_payloads(ctx *Ctx, dl Decl, sb *Buf,al ?const *find.ErrAliases=none) uses allo
 
 j_enum(ctx *Ctx,dl Decl,opts SigsOpts,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
  sb.push("{\"name\":"); push_jstr(sb, dl.name)
+ if dl.zero_line!=0: sb.push(",\"zero_valid\":true")
  if dl.flag: sb.push(",\"non_exhaustive\":true")
  _j_params(ctx,sb,dl.a,dl.b)
  if dl.d > 0 { sb.push(",\"variants\":["); for i..dl.d { if i > 0: sb.push_byte(','); push_jstr(sb, ctx.variants[dl.c + i].name) }; sb.push_byte(']') }
@@ -276,6 +278,7 @@ j_enum(ctx *Ctx,dl Decl,opts SigsOpts,sb *Buf,al ?const *find.ErrAliases=none) u
 
 j_struct(ctx *Ctx,dl Decl,opts SigsOpts,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
  sb.push("{\"name\":"); push_jstr(sb, dl.name)
+ if dl.zero_line!=0: sb.push(",\"zero_valid\":true")
  _j_params(ctx,sb,dl.a,dl.b)
  if dl.flag: sb.push(",\"packed\":true")
  _j_fields(ctx,dl.c,dl.d,opts.only_pub,sb,al)

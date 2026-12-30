@@ -50,7 +50,31 @@ pkg Routes.finish(ctx const *Ctx,ps const *load.PkgState,q const *Vec<load.QMod>
   if overlap: break
  pkg_audit_global_routes.resolve(self,ctx,ps,q,seen,bindings,peers,groups)
 
-/// Collect one row for each reachable site and matching package alias.
+_append(sp *Pool,rows *Vec<Row>,grant const *pkg_policy.Grant,mount const *_Mount,cap,line uint,name str) uses alloc:
+ rows.push(Row{
+  package=sp.dup(grant.name.as_str())
+  capability=pkg_policy.cap_name(cap)
+  function=name
+  file=sp.dup(mount.file.as_str())
+  =line
+  granted=(grant.caps&cap)!=0
+ })
+
+// The declaration belongs to every package mount of its module.
+_declarations(sp *Pool,ctx const *Ctx,routes const *Routes,rows *Vec<Row>) uses alloc:
+ for mid..ctx.mods.len:
+  first=routes.first[mid];end=routes.first[mid+1]
+  if first==end: continue
+  m=ctx.mods[mid]
+  for i in m.decl_s..m.decl_s+m.decl_n:
+   d=&ctx.decls[i]
+   line=d.zero_line as uint
+   if line==0: continue
+   name=if m.name.len>0: join3(sp,m.name,".",d.name) else: sp.dup(d.name)
+   for j in first..end:
+    _append(sp,rows,&ctx.grants[j],&routes.mounts[j],pkg_policy.CAP_TRUST,line,name)
+
+/// Collect declaration contracts and reachable capability sites for each matching package alias.
 collect(sp *Pool,project str,rows *Vec<Row>,err *str) bool uses alloc mem io:
  rows.clear();*err=""
  mf=load.discover_manifest(sp,project,source_path.volume(project)!=0)
@@ -74,20 +98,14 @@ collect(sp *Pool,project str,rows *Vec<Row>,err *str) bool uses alloc mem io:
   *err=if ctx.diags.len>0: sp.dup(ctx.diags[0].msg) else: "audit_check"
   return false
  if routes.mounts.len==0: return true
+ _declarations(sp,&ctx,&routes,rows)
  pkg_audit_sites.collect(&sm,&files,&sites,&routes)
  first=&routes.first
  for i..sites.len:
   site=sites[i]
   if site.mid>=ctx.mods.len||site.fi!=ctx.mods[site.mid].file { *err="package_audit_site_file";return false}
+  name=sp.dup(site.function)
   for j in first[site.mid]..first[site.mid+1]:
-   grant=&ctx.grants[j]
-   if routes.mounts[j].group!=site.group: continue
-   rows.push(Row{
-    package=sp.dup(grant.name.as_str())
-    capability=pkg_policy.cap_name(site.cap)
-    function=sp.dup(site.function)
-    file=sp.dup(routes.mounts[j].file.as_str())
-    line=site.line
-    granted=(grant.caps&site.cap)!=0
-   })
+   mount=&routes.mounts[j]
+   if mount.group==site.group: _append(sp,rows,&ctx.grants[j],mount,site.cap,site.line,name)
  true

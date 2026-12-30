@@ -63,6 +63,7 @@ _j_decls(sm *Sema, mi uint, m Mod, opts SigsOpts, sb, tmp *Buf):
   if dl.b > 0 { j_open(sb, &se, "enums"); doc.j_enum(sm.ctx, dl, opts, sb); continue }
   if eid = sm.enum_map.get(key_mi(&sm.ctx.sp, mi, dl.name)):
    ei = sm.enums[eid]; j_open(sb, &se, "enums"); sb.push("{\"name\":"); push_jstr(sb, ei.name)
+   if dl.zero_line!=0: sb.push(",\"zero_valid\":true")
    if dl.flag: sb.push(",\"non_exhaustive\":true")
    if ei.is_tagged: sb.push(",\"tagged\":true")
    if opts.layout { sb.push(",\"size\":"); sb.push_u64(ei.size); sb.push(",\"align\":"); sb.push_u64(ei.align) }
@@ -78,6 +79,7 @@ _j_decls(sm *Sema, mi uint, m Mod, opts SigsOpts, sb, tmp *Buf):
   if dl.b > 0 { j_open(sb, &ss, "structs"); doc.j_struct(sm.ctx, dl, opts, sb); continue }
   if sid = sm.struct_map.get(key_mi(&sm.ctx.sp, mi, dl.name)):
    si = sm.structs[sid]; j_open(sb, &ss, "structs"); sb.push("{\"name\":"); push_jstr(sb, si.name)
+   if dl.zero_line!=0: sb.push(",\"zero_valid\":true")
    if si.is_packed: sb.push(",\"packed\":true")
    if opts.layout { sb.push(",\"size\":"); sb.push_u64(si.size); sb.push(",\"align\":"); sb.push_u64(si.align) }
    ff=false;omitted=false

@@ -124,6 +124,7 @@ pub enum Decl {
         type_params: Vec<String>,
         packed: bool,
         opaque: bool,
+        zero_valid: Option<Span>,
         fields: Vec<FieldDecl>,
         doc: String,
         span: Span,
@@ -131,6 +132,7 @@ pub enum Decl {
     Enum {
         is_pkg: bool,
         non_exhaustive: bool,
+        zero_valid: Option<Span>,
         name: String,
         type_params: Vec<String>,
         variants: Vec<EnumVariant>,

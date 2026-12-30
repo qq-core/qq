@@ -55,25 +55,16 @@ pub(crate) fn parse_module_with_source(
                 if !p.at_stmt_end() { p.recover_decl(); }
             }
         } else {
-            let attr = if p.at(&TokKind::At) && matches!(&p.peek(1).kind, TokKind::Ident(s) if s == "non_exhaustive") {
-                let at = p.bump().span;
-                p.bump();
-                while p.eat(&TokKind::Newline) {}
-                Some(at)
-            } else { None };
-            let intrinsic = if attr.is_none() && p.at(&TokKind::At) && matches!(&p.peek(1).kind, TokKind::Ident(s) if s == "intrinsic") {
+            let attrs = type_attrs::TypeAttrs::parse(&mut p);
+            let intrinsic = if attrs.is_empty() && p.at(&TokKind::At) && matches!(&p.peek(1).kind, TokKind::Ident(s) if s == "intrinsic") {
                 let Some(tag) = p.parse_intrinsic() else { p.recover_decl(); p.skip_nl(); continue; };
                 Some(tag)
             } else { None };
             let pkg = p.eat_pkg();
-            if let Some(at) = attr && !p.at(&TokKind::Enum) && !(p.at(&TokKind::Pub) && matches!(p.peek(1).kind, TokKind::Enum)) {
-                p.diags.error("E012", at, "'@non_exhaustive' must precede an enum declaration");
+            if !attrs.accepts(&mut p) {
                 p.recover_decl();
             } else if let Some(mut d) = p.parse_decl(doc) {
-                if let (Some(at), Decl::Enum { non_exhaustive, span, .. }) = (attr, &mut d) {
-                    *non_exhaustive = true;
-                    span.start = at.start;
-                }
+                attrs.bind(&mut d);
                 if let Some((at, tag)) = intrinsic {
                     if let Decl::Fn(f) = &mut d && f.recv.is_none() && f.type_params.is_empty() {
                         f.intrinsic = Some(tag);
@@ -177,7 +168,7 @@ impl Parser<'_> {
             self.diags.error("E010", self.cur().span, "extern struct needs only a name");
             self.recover_decl();
         }
-        Decl::Struct { is_pkg: false, name, type_params: Vec::new(), packed: false, opaque: true, fields: Vec::new(), doc, span }
+        Decl::Struct { is_pkg: false, name, type_params: Vec::new(), packed: false, opaque: true, zero_valid: None, fields: Vec::new(), doc, span }
     }
 
     // Keep pkg(...), pkg.method(...) and typed constants named pkg ordinary identifiers.
@@ -361,3 +352,5 @@ impl Parser<'_> {
         ImportDecl { path, alias, items, reexport, target: None, span: self.span_from(start) }
     }
 }
+
+mod type_attrs;

@@ -1,6 +1,6 @@
 /// Top-level declaration parsing (imports, structs, enums, fns, consts, globals, externs, tests).
 
-import ast.*; import prs.*; import tok.*
+import ast.*;import prs.*;import tok.*;import decl_attrs
 
 parse_mod(p *Parser,name str) uint uses alloc mem io:
  im=p.ctx.imports.len; dm=p.ctx.decls.len; has_pkg=false
@@ -27,29 +27,20 @@ parse_mod(p *Parser,name str) uint uses alloc mem io:
     if !p.at_stmt_end(): _recover_decl(p)
   else:
    at_pos=p.pos
-   attr=p.at(TK_AT) && p.peek_kind(1)==TK_IDENT && p.peek(1).text=="non_exhaustive"
-   if attr:
-    p.bump()
-    p.bump()
-    while p.eat(TK_NL): {}
+   attrs=decl_attrs.parse(p)
    tag=Intrinsic.ordinary
-   if !attr&&p.at(TK_AT)&&p.peek_kind(1)==TK_IDENT&&p.peek(1).text=="intrinsic":
+   if attrs.first==0&&p.at(TK_AT)&&p.peek_kind(1)==TK_IDENT&&p.peek(1).text=="intrinsic":
     tag=intrinsic.parse(p)
     if tag==.ordinary {_recover_decl(p);p.skip_nl();continue}
    pkg=_eat_pkg(p)
-   if attr && !p.at(TK_ENUM) && !(p.at(TK_PUB) && p.peek_kind(1)==TK_ENUM):
-    at=p.toks[at_pos]
-    err_code(p.ctx,"E012",p.file,at.line,at.col,"'@non_exhaustive' must precede an enum declaration")
+   if !attrs.accepts(p):
     _recover_decl(p)
     p.skip_nl()
     continue
    d=_parse_decl(p)
    if d.kind!=0:
     if tag!=.ordinary: intrinsic.bind(p,&d,tag,at_pos)
-    if attr:
-     d.flag=true
-     d.line=p.toks[at_pos].line
-     d.col=p.toks[at_pos].col
+    attrs.bind(p,&d)
     d.end_at=_decl_end(p,bef)
     if pkg:
      has_pkg=true

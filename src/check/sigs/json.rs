@@ -68,9 +68,10 @@ impl Checked {
                             aliases.push(self.json_item(mi, name, &parts.join(",")));
                         }
                     }
-                    Decl::Enum { name, type_params, variants, non_exhaustive, .. } => {
+                    Decl::Enum { name, type_params, variants, non_exhaustive, zero_valid, .. } => {
                         let vs = json_str_arr(variants.iter().map(|v| v.name.as_str()));
                         let mut parts = Vec::new();
+                        if zero_valid.is_some() { parts.push("\"zero_valid\":true".to_string()); }
                         if *non_exhaustive { parts.push("\"non_exhaustive\":true".to_string()); }
                         if type_params.is_empty() {
                             let Some(ei) = self.types.enums.iter().find(|e| e.module == mi && e.name == *name) else { continue };
@@ -86,8 +87,9 @@ impl Checked {
                         if !payloads.is_empty() { parts.push(format!("\"payloads\":[{}]", payloads.join(","))); }
                         enums.push(self.json_item(mi, name, &parts.join(",")));
                     }
-                    Decl::Struct { name, type_params, packed, fields, .. } => {
+                    Decl::Struct { name, type_params, packed, fields, zero_valid, .. } => {
                         let mut parts = Vec::new();
+                        if zero_valid.is_some() { parts.push("\"zero_valid\":true".to_string()); }
                         if *packed { parts.push("\"packed\":true".to_string()); }
                         let fs: Vec<_> = if type_params.is_empty() {
                             let Some(si) = self.types.structs.iter().find(|s| s.module == mi && s.name == *name) else { continue };

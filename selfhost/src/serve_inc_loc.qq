@@ -5,7 +5,10 @@ POS_IMPORT=0 as byte;POS_IMP_ITEM=1 as byte;POS_FIELD=2 as byte
 POS_PARAM=3 as byte;POS_VARIANT=4 as byte;POS_IMETHOD=5 as byte
 POS_ARM=6 as byte;POS_LFIELD=7 as byte;POS_LAM_PARAM=8 as byte
 
-struct DeclUndo: idx,end_at,line,col uint,name str
+struct DeclUndo:
+ idx,end_at,line,col uint
+ name str
+ zero_line,zero_col word
 struct FnDeclUndo: idx,line,col uint,err_at,eff_at word,name,recv str,body_s,body_n uint,reflect_sites byte
 struct TestBodyUndo: idx,a,b uint,test_reflection_free bool
 struct ExprLocUndo: idx,line,col uint,s str,end word
@@ -52,7 +55,10 @@ LocUndo.close() uses alloc:
 
 LocUndo.restore(ctx *Ctx,sm *Sema):
  i=decls.len
- while i > 0 {i--;u=decls[i];d=&ctx.decls[u.idx];d.end_at=u.end_at;d.line=u.line;d.col=u.col;d.name=u.name}
+ while i > 0:
+  i--;u=decls[i];d=&ctx.decls[u.idx]
+  d.end_at=u.end_at;d.line=u.line;d.col=u.col;d.name=u.name
+  d.zero_line=u.zero_line;d.zero_col=u.zero_col
  i=fndecls.len
  while i > 0:
   i--
@@ -269,8 +275,9 @@ _patch_fields(live *serve_inc.Live,sa,sb,n uint) uses alloc:
 
 _patch_decl_loc(live *serve_inc.Live,idx,fresh uint) uses alloc:
  old=live.sm.ctx.decls[idx];d=live.tmp.decls[fresh]
- live.loc_undo.decls.push(DeclUndo{=idx end_at=old.end_at line=old.line col=old.col name=old.name})
+ live.loc_undo.decls.push(DeclUndo{=idx end_at=old.end_at line=old.line col=old.col name=old.name zero_line=old.zero_line zero_col=old.zero_col})
  p=&live.sm.ctx.decls[idx];p.end_at=d.end_at;p.line=d.line;p.col=d.col;p.name=live.tmp.decls[fresh].name
+ p.zero_line=d.zero_line;p.zero_col=d.zero_col
 
 _patch_fndecl_loc(live *serve_inc.Live,idx,fresh uint) uses alloc:
  a=live.sm.ctx.fndecls[idx];b=live.tmp.fndecls[fresh]

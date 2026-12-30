@@ -93,11 +93,12 @@ impl Checked {
                 let set = self.err_aliases.get(&(mi, name.clone()))?;
                 Some(format!("type {name}={}", self.error_label(set)))
             }
-            Decl::Enum { name, type_params, variants, non_exhaustive, .. } => {
+            Decl::Enum { name, type_params, variants, non_exhaustive, zero_valid, .. } => {
+                let zero = if zero_valid.is_some() { "@zero_valid " } else { "" };
                 let attr = if *non_exhaustive { "@non_exhaustive " } else { "" };
                 if !type_params.is_empty() {
                     let vs: Vec<_> = variants.iter().map(|v| fmt_ast_variant(&self.program.arena, v)).collect();
-                    return Some(format!("{attr}enum {name}<{}>: {}", type_params.join(", "), vs.join(" ")));
+                    return Some(format!("{zero}{attr}enum {name}<{}>: {}", type_params.join(", "), vs.join(" ")));
                 }
                 let ei = self.types.enums.iter().find(|e| e.module == mi && e.name == *name && !e.name.contains('$'))?;
                 let vs: Vec<_> = ei.variants.iter().map(|v| {
@@ -106,23 +107,24 @@ impl Checked {
                         format!("{}({})", v.name, fs)
                     }
                 }).collect();
-                Some(if ei.is_tagged && opts.layout { format!("{attr}enum {name}({}/{}): {}", ei.layout.size, ei.layout.align, vs.join(" ")) }
-                    else { format!("{attr}enum {name}: {}", vs.join(" ")) })
+                Some(if ei.is_tagged && opts.layout { format!("{zero}{attr}enum {name}({}/{}): {}", ei.layout.size, ei.layout.align, vs.join(" ")) }
+                    else { format!("{zero}{attr}enum {name}: {}", vs.join(" ")) })
             }
-            Decl::Struct { name, type_params, packed, fields, .. } => {
+            Decl::Struct { name, type_params, packed, fields, zero_valid, .. } => {
+                let zero = if zero_valid.is_some() { "@zero_valid " } else { "" };
                 let pk = if *packed { "packed " } else { "" };
                 if !type_params.is_empty() {
                     let fs = fmt_names(fields.iter().filter(|f| !opts.only_pub || f.is_public()).map(|f| Named {
                         is_pkg: f.is_pkg, readonly: f.readonly, ..named(&f.name, fmt_type_expr(&self.program.arena, &f.ty))
                     }), opts.layout, false);
-                    return Some(format!("{pk}struct {name}<{}> {{{}}}", type_params.join(", "), fs));
+                    return Some(format!("{zero}{pk}struct {name}<{}> {{{}}}", type_params.join(", "), fs));
                 }
                 let si = self.types.structs.iter().find(|s| s.module == mi && s.name == *name && !s.name.contains('$'))?;
                 let fs = fmt_names(si.fields.iter().zip(fields).filter(|(_, d)| !opts.only_pub || d.is_public()).map(|(f, d)| Named {
                     is_pkg: d.is_pkg, readonly: d.readonly, offset: opts.layout.then_some(f.offset), ..named(&f.name, self.field_type(&d.ty, f.ty))
                 }), opts.layout, false);
-                Some(if opts.layout { format!("{pk}struct {name}({}/{}) {{{}}}", si.layout.size, si.layout.align, fs) }
-                    else { format!("{pk}struct {name} {{{}}}", fs) })
+                Some(if opts.layout { format!("{zero}{pk}struct {name}({}/{}) {{{}}}", si.layout.size, si.layout.align, fs) }
+                    else { format!("{zero}{pk}struct {name} {{{}}}", fs) })
             }
             Decl::Iface { name, .. } => {
                 let ii = self.types.ifaces.iter().find(|i| i.module == mi && i.name == *name)?;
