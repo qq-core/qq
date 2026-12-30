@@ -47,28 +47,22 @@ _entails(have,need Order) bool:
   return (same||reverse)&&(have.relation in Relation.ne,Relation.lt)
  same&&(have.relation==need.relation||(have.relation==Relation.lt&&need.relation==Relation.le))
 
-_invert(op byte) byte:
- match op:
-  LT: GE
-  LE: GT
-  GT: LE
-  GE: LT
-  EQ: NE
-  NE: EQ
-  _: 0
-
 _guard(m const *Mir,b Block,arm uint,need Order) bool:
  if b.term.kind!=BRANCH||!earlier(b,b.term.value,b.end): return false
  c=m.code[b.term.value]
  if prior_type(m,b,c.x,b.term.value)!=U64||prior_type(m,b,c.y,b.term.value)!=U64: return false
- op=if arm==0: c.op else: _invert(c.op)
- match op:
-  LT: _entails(Order{left=c.x right=c.y relation=Relation.lt},need)
-  LE: _entails(Order{left=c.x right=c.y relation=Relation.le},need)
-  GT: _entails(Order{left=c.y right=c.x relation=Relation.lt},need)
-  GE: _entails(Order{left=c.y right=c.x relation=Relation.le},need)
-  NE: _entails(Order{left=c.x right=c.y relation=Relation.ne},need)
-  EQ: need.relation==Relation.le&&((c.x==need.left&&c.y==need.right)||(c.x==need.right&&c.y==need.left))
+ same=c.x==need.left&&c.y==need.right
+ reverse=c.x==need.right&&c.y==need.left
+ if !same&&!reverse: return false
+ yes=arm==0
+ match c.op:
+  LT,LE,GT,GE:
+   strict=(c.op in LT,GT)==yes
+   if need.relation==Relation.ne: return strict
+   if need.relation==Relation.lt&&!strict: return false
+   if (c.op in LT,LE)==yes: same else: reverse
+  EQ,NE:
+   if (c.op==EQ)==yes: need.relation==Relation.le else: need.relation==Relation.ne
   _: false
 
 _shape(m const *Mir,c const *Orders) ?OrderFailure:

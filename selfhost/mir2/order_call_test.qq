@@ -110,11 +110,11 @@ _pair(fallible bool) uses alloc:
 test "same-array mutable borrow calls must cite the exact guarded indices": _pair(false)
 test "fallible same-array borrow calls check disjointness before either continuation": _pair(true)
 
-test "two checked subranges can leave a gap only with an ordered boundary witness":
+test "one boundary witness covers a gap on exactly one borrowed view":
  use layout=Storage{}
  use sigs=signatures.new(2)
- assert(sigs.define_borrows(0,[U64,U64,U64],[VIEW_MUTABLE,BY_VALUE,BY_VALUE],VOID))
- assert(sigs.define_borrows(1,[U64,U64],[VIEW_SHARED,VIEW_MUTABLE],VOID))
+ assert(sigs.define_borrows(0,[U64,U64,U64,U64],[VIEW_MUTABLE,VIEW_MUTABLE,BY_VALUE,BY_VALUE],VOID))
+ assert(sigs.define_borrows(1,[U64,U64,U64,U64],[VIEW_SHARED,VIEW_MUTABLE,VIEW_MUTABLE,VIEW_SHARED],VOID))
  use m=Mir{}
  entry=m.start([U64,U64])
  guard=m.add(Inst{op=LE ty=BOOL x=0 y=1})
@@ -130,7 +130,11 @@ test "two checked subranges can leave a gap only with an ordered boundary witnes
  limit=m.add(Inst{op=VIEW_LEN ty=U64 x=base})
  left=m.view(VIEW_RANGE,View{formal=true element=U64 =base lo=zero hi=i},_at())
  right=m.view(VIEW_RANGE,View{formal=true element=U64 =base lo=j hi=limit},_at())
- at=m.call(1,VOID,[right,left],_at(),borrow_order=[0,1],borrow_fact=0)
+ second=m.view(VIEW_ARG,View{formal=true root=1 element=U64})
+ end=m.add(Inst{op=VIEW_LEN ty=U64 x=second})
+ head=m.view(VIEW_RANGE,View{formal=true root=1 element=U64 base=second lo=zero hi=i},_at())
+ tail=m.view(VIEW_RANGE,View{formal=true root=1 element=U64 base=second lo=i hi=end},_at())
+ at=m.call(1,VOID,[right,left,head,tail],_at(),borrow_order=[0,1,2,3],borrow_fact=0)
  m.finish(body,Term{kind=RET})
  exit=m.start([])
  m.finish(exit,Term{kind=RET})
@@ -152,7 +156,12 @@ test "two checked subranges can leave a gap only with an ordered boundary witnes
  m.views[r].base=other
  _failure(&m,&sigs,&layout,&c,Issue.instruction,body,at)
  m.views[r].base=base
+ t=m.code[tail].x
+ m.views[t].lo=j
+ _failure(&m,&sigs,&layout,&c,Issue.instruction,body,at)
  m.views[r].lo=i
+ assert(verify.check_body(&m,&sigs,0,&layout,&c)==none)
+ m.views[t].lo=i
  m.views[m.code[left].x].hi=j
  _failure(&m,&sigs,&layout,&c,Issue.instruction,body,at)
  m.code[guard].op=NE
