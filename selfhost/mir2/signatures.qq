@@ -45,7 +45,8 @@ Signatures.global_type(id uint) byte:
 /// Register the types of a checked declaration. Other IDs remain absent.
 /// A nonzero reference type is the checked function type of an addressable declaration.
 Signatures.define(id uint,params const []uint,result uint,fallible bool=false,reference_type uint=0) uses alloc:
- _define(id,params,[],result,fallible,reference_type)
+ row=_record(params,[],result,fallible,reference_type)
+ entries[id]=row
 
 _view_source(types const []uint,modes const []byte,i uint) bool:
  i < types.len&&modes[i]==VIEW_SHARED&&numeric_or_bool_type(types[i])
@@ -58,8 +59,8 @@ Signatures.define_borrows(id uint,params const []uint,modes const []byte,
   if result!=VOID||fallible||!_view_source(params,modes,i): return false
  for mode in modes:
   if mode>VIEW_MUTABLE: return false
- _define(id,params,modes,result,fallible)
- entries[id].view_from=view_from
+ row=_record(params,modes,result,fallible,view_from=view_from)
+ entries[id]=row
  true
 
 /// Register a fixed-arity C extern at its checked declaration index.
@@ -83,19 +84,14 @@ Signatures.extern_id(callee uint) ?uint:
  id=callee-entries.len
  if id < extern_entries.len: id else: none
 
-Signatures._define(id uint,params const []uint,modes const []byte,result uint,fallible bool,
- reference_type uint=0) uses alloc:
- row=_record(params,modes,result,fallible)
- row.reference_type=reference_type
- entries[id]=row
-
-Signatures._record(params const []uint,modes const []byte,result uint,fallible bool) Signature uses alloc:
+Signatures._record(params const []uint,modes const []byte,result uint,fallible bool,
+ reference_type uint=0,view_from ?uint=none) Signature uses alloc:
  first=param_types.len
  param_types.extend_slice(params)
  if modes.len==0:
   for _ in params: param_modes.push(BY_VALUE)
  else: param_modes.extend_slice(modes)
- Signature{present=true =fallible =result params=Span{=first count=params.len}}
+ Signature{present=true =fallible =result =reference_type =view_from params=Span{=first count=params.len}}
 
 pkg Signatures.lookup(id uint) ?Signature:
  if id>=entries.len: return none
