@@ -1,4 +1,4 @@
-/// Darwin two-level imports for the runtime and system SQLite.
+/// Darwin two-level imports for the runtime, SQLite and zlib.
 /// Unqualified C names in sibling dylibs use dyld's flat lookup.
 
 import a64_asm.*;import a64_gen: AGen
@@ -16,7 +16,7 @@ _stub(a *Asm,idx,stubs uint,slot ?uint,tail bool):
 
 struct Dylibs:
  cmds Buf
- count,sibling uint
+ count,sibling,sqlite,zlib uint
  ordinals Vec<uint>
  err str
 
@@ -45,19 +45,49 @@ _stem(name str) str:
 
 _system(lib str) bool: lib in "c","m","dl","pthread","System","System.B"
 _sqlite(lib str) bool: lib in "sqlite3","sqlite3.0"
+_zlib(lib str) bool: lib in "z","z.1"
+pkg system_lib(lib str) bool: _system(lib)||_sqlite(lib)||_zlib(lib)
+
+// Match Apple's libz exports exactly. For example, deflateInit is a C macro
+// while deflateInit_ is the symbol dyld resolves.
+pkg zlib_api(name str) bool:
+ if name.len==0: return false
+ match name[0]:
+  'a': name in "adler32","adler32_combine","adler32_z"
+  'c':
+   if name in "compress","compress2","compressBound": return true
+   name in "crc32","crc32_combine","crc32_combine_gen","crc32_combine_op","crc32_z"
+  'd':
+   if !str.starts_with(name,"deflate"): return false
+   s=name[7..]
+   if s in "","Bound","Copy","End","GetDictionary","Init2_","Init_","Params","Pending": return true
+   s in "Prime","Reset","ResetKeep","SetDictionary","SetHeader","Tune"
+  'g':
+   if !str.starts_with(name,"gz"): return name=="get_crc_table"
+   s=name[2..]
+   if s in "buffer","clearerr","close","close_r","close_w","direct","dopen","eof","error","flush": return true
+   if s in "fread","fwrite","getc","getc_","gets","offset","open","printf","putc","puts","read": return true
+   s in "rewind","seek","setparams","tell","ungetc","vprintf","write"
+  'i':
+   if !str.starts_with(name,"inflate"): return false
+   s=name[7..]
+   if s in "","Back","BackEnd","BackInit_","CodesUsed","Copy","End","GetDictionary","GetHeader": return true
+   if s in "Init2_","Init_","Mark","Prime","Reset","Reset2","ResetKeep","SetDictionary": return true
+   s in "Sync","SyncPoint","Undermine","Validate"
+  'u': name in "uncompress","uncompress2"
+  'z': name in "zError","zlibCompileFlags","zlibVersion"
+  _: false
 
 // The implicit target can use system dylibs without bundle layout or C build inputs.
 pkg needs_c_driver(link const *pkg_link.Direct) bool:
  if link.blocked||link.search: return true
  for name in link.requested:
-  lib=_stem(name)
-  if !_system(lib)&&!_sqlite(lib): return true
+  if !system_lib(_stem(name)): return true
  for name in link.libs:
-  lib=_stem(name)
-  if !_system(lib)&&!_sqlite(lib): return true
+  if !system_lib(_stem(name)): return true
  false
 
-Dylibs._add(libs const []str,seen *map.StrMap,sqlite *uint):
+Dylibs._add(libs const []str,seen *map.StrMap):
  for i..libs.len:
   name=libs[i]
   lib=_stem(name)
@@ -66,9 +96,13 @@ Dylibs._add(libs const []str,seen *map.StrMap,sqlite *uint):
    return
   if _system(lib): continue
   if _sqlite(lib):
-   if *sqlite!=0: continue
+   if sqlite!=0: continue
    _load("/usr/lib/libsqlite3.dylib",false)
-   *sqlite=count
+   sqlite=count
+  elif _zlib(lib):
+   if zlib!=0: continue
+   _load("/usr/lib/libz.1.dylib",false)
+   zlib=count
   else:
    // Only lib<stem>.dylib has a short spelling. A stem ending in .dylib
    // already names a different file. Borrow the key from the input in both cases.
@@ -87,9 +121,8 @@ _plan(link ?const *pkg_link.Direct,runtime,symbols const []str,imports bool) Dyl
  requested=if imports||!inputs.mixed: inputs.requested[..] else: []
  if requested.len==0&&inputs.libs.len==0: return d
  use seen=map.str_new()
- sqlite=0
- d._add(requested,&seen,&sqlite)
- if d.err.len==0: d._add(inputs.libs[..],&seen,&sqlite)
+ d._add(requested,&seen)
+ if d.err.len==0: d._add(inputs.libs[..],&seen)
  if d.err.len!=0: return d
  siblings=d.sibling!=0
  if d.count==1: return d
@@ -98,13 +131,14 @@ _plan(link ?const *pkg_link.Direct,runtime,symbols const []str,imports bool) Dyl
  if siblings: for name in runtime: system.set(name,1)
  for name in symbols:
   api=name[1..]
-  if sqlite>0&&sqlite_imports.is_data(api):
+  if d.sqlite>0&&sqlite_imports.is_data(api):
    // Flat lookup can find SQLite's data before the sibling's function.
    if seen.len!=1:
     d.err="a SQLite data export needs one sibling dylib to supply the function"
     return d
    d.ordinals.push(d.sibling)
-  elif sqlite>0&&sqlite_imports.owns(api,siblings,darwin=true): d.ordinals.push(sqlite)
+  elif d.sqlite>0&&sqlite_imports.owns(api,siblings,darwin=true): d.ordinals.push(d.sqlite)
+  elif d.zlib>0&&zlib_api(api): d.ordinals.push(d.zlib)
   elif siblings&&!system.has(name): d.ordinals.push(_FLAT)
   else: d.ordinals.push(1)
  d

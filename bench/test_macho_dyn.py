@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check ARM64 import providers and execute SQLite on Apple Silicon."""
+"""Check ARM64 import providers and execute SQLite and zlib on Apple Silicon."""
 import argparse
 import hashlib
 import json
@@ -12,6 +12,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SYSTEM = "/usr/lib/libSystem.B.dylib"
 SQLITE = "/usr/lib/libsqlite3.dylib"
+ZLIB = "/usr/lib/libz.1.dylib"
+ZCLIENT = r"""extern zlibVersion() const *byte
+extern compressBound(n uint) uint
+extern adler32(seed uint,data const *byte,n u32) uint
+extern crc32(seed uint,data const *byte,n u32) uint
+
+main() int uses mem:
+ if *zlibVersion()==0||compressBound(64)<=64: return 1
+ input="123456789"
+ if adler32(1,input.ptr,9)!=0x091e01de: return 2
+ if crc32(0,input.ptr,9)!=0xcbf43926: return 3
+ 0
+"""
+
 CLIENT = r"""extern struct sqlite3
 extern struct sqlite3_changegroup
 extern sqlite3changegroup_new(out **sqlite3_changegroup) i32
@@ -187,6 +201,8 @@ def inspect(data):
         entry = row + i * (4 if fmt == 1 else 16)
         if name in ("_sqlite3_open", "_sqlite3changegroup_new"):
             corrupt[name + "-to-system"] = (entry, ordinal ^ 1)
+        if name == "_compressBound" and ZLIB in libs:
+            corrupt["zlib-to-system"] = (entry, ordinal ^ 1)
         if name == "_sqlite3_version" and SQLITE in libs:
             corrupt[name + "-to-sqlite"] = (entry, ordinal ^ (libs.index(SQLITE) + 1))
         if name in ("_sqlite3_spellfix_init", "_sqlite3_sibling_version"):
@@ -216,7 +232,6 @@ def check(qq, cwd):
     if not __debug__:
         raise SystemExit("Mach-O import checks require Python assertions")
     source = cwd / "main.qq"
-    source.write_text(CLIENT)
     exe, receipt = cwd / "app", cwd / "receipt.json"
 
     host = platform.system(), platform.machine().lower()
@@ -243,6 +258,26 @@ def check(qq, cwd):
 
     native = host == ("Darwin", "arm64")
     manifest = cwd / "qq.toml"
+    source.write_text(ZCLIENT)
+    for profile in ([], ["--release"]):
+        data = build(*profile, "-lz")
+        libs, imports, corrupt = inspect(data)
+        names = ("_zlibVersion", "_compressBound", "_adler32", "_crc32")
+        if libs != [SYSTEM, ZLIB] or any(imports[name] != 2 for name in names):
+            raise AssertionError((libs, imports))
+        controls(probe, cwd, data, corrupt)
+        if build(*profile, "-llibz.dylib", "-lz.1", "-llibz.1.dylib") != data:
+            raise AssertionError("zlib aliases changed the image")
+        manifest.write_text('name="z-client"\nversion="1.0.0"\n[link]\nlibs=["libz.1.dylib"]\n')
+        if build(*profile, verified=False) != data or build(*profile, "-lz") != data:
+            raise AssertionError("package and CLI zlib imports disagree")
+        if native:
+            if build(*profile, explicit=False) != data:
+                raise AssertionError("automatic target changed zlib imports")
+            subprocess.run([exe], check=True, timeout=30)
+            subprocess.run([qq, "run", *profile, source], cwd=cwd, env=tools, check=True, timeout=30)
+        manifest.unlink()
+    source.write_text(CLIENT)
     for profile in ([], ["--release"]):
         data = build(*profile, "-lm", "-lc", "-lSystem.B", "-lsqlite3.0", "-lsqlite3")
         libs, imports, corrupt = inspect(data)
@@ -272,9 +307,10 @@ def check(qq, cwd):
                                           cwd=cwd, env=tools, timeout=30)
             assert json.loads(out)["passed"] == 1
 
-    source.write_text('extern sqlite3_spellfix_init(db,err,api uint) i32\n'
-                      'extern sqlite3_sibling_version() i32\n'
-                      + CLIENT.replace('abs(-59)', 'abs(sqlite3_spellfix_init(0,0,0)+sqlite3_sibling_version())'))
+    extensions = ('extern sqlite3_spellfix_init(db,err,api uint) i32\n'
+                  'extern sqlite3_sibling_version() i32\n')
+    calls = "sqlite3_spellfix_init(0,0,0)+sqlite3_sibling_version()"
+    source.write_text(extensions + CLIENT.replace("abs(-59)", f"abs({calls})"))
     data = build("-lspellfix", "-lsqlite3", "-laux", "-lspellfix")
     libs, imports, corrupt = inspect(data)
     controls(probe, cwd, data, corrupt)
@@ -307,25 +343,38 @@ def check(qq, cwd):
                              cwd=cwd, env=tools, capture_output=True, timeout=30)
         if not res.returncode or exe.exists() or b"valid dylib stem" not in res.stderr:
             raise AssertionError((bad, res))
+    # A macro spelling, a longer name and a different case belong to the sibling.
+    extra = ("extern compressBound(n uint) uint\nextern zlibCompileFlags() uint\n"
+             "extern deflateInit() i32\nextern compressBounded() i32\nextern ZlibVersion() i32\n")
+    calls += "+(compressBound(1)+zlibCompileFlags()) as i32+deflateInit()+compressBounded()+ZlibVersion()"
+    source.write_text(extensions + extra + CLIENT.replace("abs(-59)", f"abs({calls})"))
     # Chained imports widen at ordinal 241. Nlists can describe ordinals through 253.
-    for ordinal, mode in ((241, []), (253, []), (254, []), (254, ["--profile"])):
-        data = build(*mode, *(f"-ll{i}" for i in range(ordinal - 2)), "-lsqlite3")
+    for ordinal, mode in ((240, []), (241, []), (253, []), (254, []), (254, ["--profile"])):
+        data = build(*mode, *(f"-ll{i}" for i in range(ordinal - 3)), "-lsqlite3", "-lz")
         libs, imports, corrupt = inspect(data)
         controls(probe, cwd, data, corrupt)
-        assert len(libs) == ordinal and libs[-1] == SQLITE and imports["_sqlite3_exec"] == ordinal
-        assert imports["_sqlite3_spellfix_init"] == imports["_sqlite3_sibling_version"] == 0xFFFE
+        if len(libs) != ordinal or libs[-2:] != [SQLITE, ZLIB]:
+            raise AssertionError((ordinal, libs))
+        expected = {"_compressBound": ordinal, "_zlibCompileFlags": ordinal,
+                    "_sqlite3_exec": ordinal - 1, "_write": 1}
+        for name in ("_sqlite3_spellfix_init", "_sqlite3_sibling_version", "_deflateInit",
+                     "_compressBounded", "_ZlibVersion"):
+            expected[name] = 0xFE if ordinal <= 240 else 0xFFFE
+        for name, want in expected.items():
+            if imports[name] != want:
+                raise AssertionError((name, imports[name], want))
     # A SQLite data export must use the sibling function regardless of load order.
     source.write_text('extern sqlite3_libversion_number() i32\nextern "sqlite3_version" companion_version() i32\n'
                       'main() int uses mem: (sqlite3_libversion_number()+companion_version()) as int\n')
     sibling = "@executable_path/libspellfix.dylib"
-    for flags in (["-lsqlite3", "-lspellfix"], ["-lspellfix", "-lsqlite3", "-llibspellfix.dylib"]):
+    for flags in (["-lsqlite3", "-lspellfix"], ["-lspellfix", "-lz", "-lsqlite3", "-llibspellfix.dylib"]):
         data = build(*flags)
         libs, imports, corrupt = inspect(data)
         assert imports["_sqlite3_version"] == libs.index(sibling) + 1, imports
         assert imports["_sqlite3_libversion_number"] == libs.index(SQLITE) + 1, imports
         controls(probe, cwd, data, corrupt)
     exe.unlink()
-    for flags in ([], ["-lspellfix", "-laux"]):
+    for flags in ([], ["-lz"], ["-lspellfix", "-laux"]):
         res = subprocess.run([qq, "build", "-t", "aarch64", "-lsqlite3", *flags, "-o", exe, source], cwd=cwd,
                              env=tools, capture_output=True, timeout=30)
         assert res.returncode and not exe.exists() and b"a SQLite data export needs one sibling dylib" in res.stderr
@@ -384,7 +433,7 @@ main() int uses mem: (apply(minus,1) as int)+1
                            cwd=cwd, env=tools, check=True, timeout=30)
             images.append(exe.read_bytes())
         assert images[0] == images[1], "unused extern changed raw indirect-call code"
-    print("Mach-O imports passed." + (" SQLite executed on arm64 macOS." if native else " Cross inspection only."))
+    print("Mach-O imports passed." + (" SQLite and zlib executed on arm64 macOS." if native else " Cross inspection only."))
 
 
 if __name__ == "__main__":
