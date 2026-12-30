@@ -216,3 +216,16 @@ _read(sm *tys.Sema,data str) bool uses alloc:
  use r=reach.Reach{}
  use g=x64_gen.XGen{=sm ro_map=map.str_new() optimizer=mod_cache_x64_opt.empty()}
  mod_cache_x64_proof.restore(&g,&r) !_: false
+
+test "only an unused return length can change without a fresh check":
+ use pool=pool_new()
+ a="name() str: \""
+ tail="\"\nmain() uint:\n _=\"x\"[0]\n name().len\n"
+ _proof(join3(&pool,a,"ab",tail),join3(&pool,a,"a",tail),true)
+ used="\"\nmain() uint:\n s=name()\n t=s\n t[1] as uint\n"
+ _proof(join3(&pool,a,"ab",used),join3(&pool,a,"a",used),false)
+ via="\"\nforward() str: name()\nmain() uint:\n s=forward()\n s[1] as uint\n"
+ _proof(join3(&pool,a,"ab",via),join3(&pool,a,"a",via),false)
+ a="sink(s str): _=s\nname() str:\n sink(\""
+ arg="\")\n \"fixed\"\nmain() uint:\n _=\"x\"[0]\n name().len\n"
+ _proof(join3(&pool,a,"ab",arg),join3(&pool,a,"a",arg),false,recheck=true)

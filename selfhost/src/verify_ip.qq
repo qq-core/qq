@@ -332,6 +332,12 @@ pkg ip_same_scalar(a,b IpRet,unused bool) bool:
  if !a.done||!b.done: return false
  (unused&&_plain_scalar(a)&&_plain_scalar(b))||_ret_eq(a,b)
 
+// A call that reads a string summary clears UNUSED_VALUE before transferring
+// its length. Require an existing summary so every such call was recorded.
+_plain_result(ty uint,r IpRet) bool:
+ if ty==T_U64: return _plain_scalar(r)
+ ty==T_STR&&r.is_sl&&r.has_ret&&r.rel_n==0&&!v_empty_p(r.rlen)&&!v_top_p(r.rlen)
+
 pkg ip_finish_ret(v *Ver,fid uint):
  ri=v.ip.ret_idx[fid];if ri==NO: return
  rt=v.ip.rets[ri];rt.done=true
@@ -347,7 +353,7 @@ pkg ip_finish_ret(v *Ver,fid uint):
    for j..rt.rel_n: rt.rels[j]=v.ip.acc_rels[j]
    v.ip.flags[fid]|=IP_HAS_RET
    if (v.ip.active_pass==1&&(v.ip.flags[fid]&(IP_DO_RET|IP_ELIG))==IP_DO_RET&&
-    f.ret==T_U64&&f.req_n==0&&f.ens_n==0&&_plain_scalar(rt)):
+    f.req_n==0&&f.ens_n==0&&_plain_result(f.ret,rt)):
     v.con.visited[fid]=UNUSED_VALUE
   else {rt.has_ret=false;v.ip.flags[fid]&=~IP_HAS_RET}
  v.ip.rets[ri]=rt;if v.sm.fns[fid].ens_n > 0 {con_extract_ens_ret(v,fid)}

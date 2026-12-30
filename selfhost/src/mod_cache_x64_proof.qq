@@ -40,7 +40,7 @@ _strings(live const *serve_inc.Live,x,y str,before,after const *Vec<tok.Tok>) bo
 
 // Follow the checked body so only the final expression of a returning
 // block can stand for a return. A loop body never inherits that position.
-_block(live const *serve_inc.Live,token ?const *tok.Tok,start,n uint,tail,returns bool) bool:
+_block(live const *serve_inc.Live,token ?const *tok.Tok,start,n uint,tail,returns bool,returned ?*bool) bool:
  sm=&live.sm
  ctx const *Ctx=sm.ctx
  for i..n:
@@ -51,14 +51,14 @@ _block(live const *serve_inc.Live,token ?const *tok.Tok,start,n uint,tail,return
   last=tail&&i+1==n
   if s.kind==SK_IF:
    d=&ctx.ifs[s.a]
-   if _block(live,token,d.th_s,d.th_n,last,returns): return true
-   if _block(live,token,d.eb_s,d.eb_n,last,returns): return true
+   if _block(live,token,d.th_s,d.th_n,last,returns,returned): return true
+   if _block(live,token,d.eb_s,d.eb_n,last,returns,returned): return true
    for j..d.el_n:
     el=&ctx.elifs[d.el_s+j]
-    if _block(live,token,el.b_s,el.b_n,last,returns): return true
+    if _block(live,token,el.b_s,el.b_n,last,returns,returned): return true
    continue
   if s.kind==SK_FOR_RANGE:
-   if _block(live,token,s.c,s.d,false,returns): return true
+   if _block(live,token,s.c,s.d,false,returns,returned): return true
    continue
   if !(s.kind in SK_RETURN,SK_EXPR)||s.a==NO: continue
   id=s.a
@@ -73,13 +73,16 @@ _block(live const *serve_inc.Live,token ?const *tok.Tok,start,n uint,tail,return
   ei=&sm.einfo[id]
   if ei.ty!=T_STR||ei.rk!=RK_NONE||ei.fallible: continue
   b=token else return true
-  if e.line==b.line&&e.col==b.col: return e.s==b.text
+  if e.line==b.line&&e.col==b.col:
+   if e.s!=b.text: return false
+   if direct=returned: *direct=id==s.a
+   return true
  false
 
 // Skip lexing bodies without a direct call argument or return literal.
-_site(live const *serve_inc.Live,token ?const *tok.Tok=none) bool:
+_site(live const *serve_inc.Live,token ?const *tok.Tok=none,returned ?*bool=none) bool:
  f=&live.sm.fns[live.fn_undo[0].fid]
- _block(live,token,f.body_s,f.body_n,true,_returns(f))
+ _block(live,token,f.body_s,f.body_n,true,_returns(f),returned)
 
 // The verifier observes the length of a returned string. Require one
 // change in the direct return and compare the surrounding source bytes.
@@ -106,7 +109,8 @@ pkg equivalent(live const *serve_inc.Live) bool uses alloc mem io:
 
 // Compare every byte outside the checked sites. Multiple changes must
 // be same-width integer tokens with distinct parser and checker matches.
-_token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+_token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.Edits,
+ returned ?*bool) bool uses alloc mem io:
  if changes==none&&x.len!=y.len: return false
  use pair=mod_cache_check.TokenPair{ctx=ctx_new()}
  if !pair.scan(x,y): return false
@@ -140,7 +144,7 @@ _token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.
     if a.kind!=tok.TK_STR||b.kind!=tok.TK_STR||a.len<2||b.len<2: return false
     if a.text.len==b.text.len||a.len==b.len||x[p]!='"'||y[p]!='"': return false
     if a.text!=edits.text.before.as_str()||b.text!=edits.text.after.as_str(): return false
-    return _site(live,b)
+    return _site(live,b,returned)
    if a.kind!=tok.TK_IDENT||b.kind!=tok.TK_IDENT||a.len!=b.len: return false
    return x[p..u]==edits.text.before.as_str()&&y[p..v]==edits.text.after.as_str()
   if edits.sites.len!=1: return false
@@ -153,26 +157,25 @@ _token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.
   return x[p..u]==binary_op(site.before)&&y[p..v]==binary_op(site.after)
  matched>0&&matched==edits.sites.len&&x[covered..]==y[covered..]
 
-pkg candidate(live const *serve_inc.Live,edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+pkg candidate(live const *serve_inc.Live,edits const *mod_cache_scalar_edit.Edits,returned *bool) bool uses alloc mem io:
  if live.fn_undo.len!=1: return false
  // A single checked name or literal must stand alone.
  if edits.text.noted:
   if !edits.text.seen||edits.matched!=0||edits.sites.len!=0: return false
   if !edits.resized()&&edits.text.before.len!=edits.text.after.len: return false
  elif edits.matched==0||edits.matched!=edits.sites.len: return false
- _checked(live,edits)
+ _checked(live,edits,returned)
 
-_checked(live const *serve_inc.Live,edits ?const *mod_cache_scalar_edit.Edits=none) bool uses alloc mem io:
+_checked(live const *serve_inc.Live,edits ?const *mod_cache_scalar_edit.Edits=none,
+ returned ?*bool=none) bool uses alloc mem io:
  sm=&live.sm
  f=&sm.fns[live.fn_undo[0].fid]
  if !_ordinary(sm,f,live.file): return false
- _token(live.saved_src,sm.ctx.files[live.file].src,live,edits)
+ _token(live.saved_src,sm.ctx.files[live.file].src,live,edits,returned)
 
 // The scheduling scan sees the same operations for a scalar edit or a
-// changed argument or return literal. Only an unvisited function can
-// restore checks after a length change. A visited scalar leaf
-// must preserve every observed return fact. Keep synthesized bodies out unless
-// they implement type-derived equality.
+// changed literal. A visited leaf must preserve every observed return fact.
+// Keep synthesized bodies out unless they implement type-derived equality.
 _preserved(g *XGen,r const *reach.Reach,total uint) bool uses alloc:
  sm=g.sm
  p=&sm.reach_state.parts
@@ -183,11 +186,13 @@ _preserved(g *XGen,r const *reach.Reach,total uint) bool uses alloc:
  id=p.candidate-1
  observed=p.decisions()[4+id]
  if observed==0: return true
- // Only replay a visited scalar leaf if lowering left the checked body in place.
+ // Only a scalar edit or a direct return has a checked body to compare.
  leaf=p.leaf
  f=&sm.fns[id]
  if leaf.count==0||f.body_s!=leaf.after||f.body_n!=leaf.count: return false
- verify.same_scalar_return(g.sm.ctx,g.sm,id,leaf.before,observed==verify_ip.UNUSED_VALUE)
+ unused=observed==verify_ip.UNUSED_VALUE
+ if f.ret==T_STR: return unused
+ verify.same_scalar_return(g.sm.ctx,g.sm,id,leaf.before,unused)
 
 pkg fresh(g *XGen,r *reach.Reach) uses alloc:
  if !g.unchecked&&(bk_util.has_seq_idx(g.sm)||(g.release&&verify_contract.has_any_con(g.sm,&r.fn_live))):
