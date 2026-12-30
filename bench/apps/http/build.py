@@ -18,7 +18,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
 from agent_cost.compare_langs import tokenize_batch
 from apps.flagship import cargo_release, cargo_release_env, check_qq as check_app
-from apps.flagship import identity_json, parse_build_json, source_revision
+from apps.flagship import identity_json, parse_build_json, source_revision, std_snapshot
 from apps.http.qq_release import build_host, release_args
 from apps.release import check_release_receipt
 
@@ -327,7 +327,7 @@ def main():
         tools["qq"] = tool(args.qq)
         tools["qq"]["revision"] = args.compiler_revision
         tools["qq"]["safety"] = check_qq(args.qq, args.seed)
-        tools["qq"]["std"] = fingerprints(sorted(p.name for p in (ROOT / "std").glob("*.qq")), ROOT / "std")
+        tools["qq"]["std"] = std_snapshot()
     go = None
     if fresh.intersection(GO):
         go, tools["go"] = go_toolchain(HERE / "go")
@@ -357,7 +357,7 @@ def main():
         require(receipt["schema"] == 1 and "qq " + receipt["compiler"] == tools["qq"]["version"], "qq version")
         tools["qq"]["source_sha256"] = receipt["source_sha256"]
         require(tools["qq"]["sha256"] == digest(args.qq), "qq compiler changed during build")
-        require(tools["qq"]["std"] == fingerprints(tools["qq"]["std"], ROOT / "std"), "SDK source changed")
+        require(tools["qq"]["std"] == std_snapshot(), "SDK source changed")
     commit = source_revision()
     files = fingerprints(["../flagship.py", "../release.py", "../runtime.py", "../../direct_host.py",
                           "../../verify_receipts.py", "check.py", "build.py", "measure.c", "load.py",

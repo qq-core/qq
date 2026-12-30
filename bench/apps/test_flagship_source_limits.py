@@ -1,4 +1,4 @@
-"""Check file limits for every application module selected by the flagship runner."""
+"""Check flagship application limits and standard library inputs."""
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -40,3 +40,11 @@ class SourceLimitsTest(TestCase):
                 with self.assertRaisesRegex(ValueError, "gzip.qq has 501 lines"):
                     flagship.check_qq(Path("qq"), source)
                 run.assert_not_called()
+
+    def test_snapshot_requires_a_standard_library_listing(self):
+        with TemporaryDirectory() as tmp, patch.object(flagship, "ROOT", Path(tmp)):
+            with self.assertRaises(FileNotFoundError):
+                flagship.source_snapshot(flagship.HERE / "rg", [], [], {})
+            (Path(tmp) / "std").mkdir()
+            with self.assertRaisesRegex(ValueError, "No standard library sources"):
+                flagship.source_snapshot(flagship.HERE / "rg", [], [], {})

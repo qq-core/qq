@@ -43,6 +43,19 @@ class QqReceiptTest(unittest.TestCase):
         verify(self.build, self.manifest)
         verify_qq_receipt(self.build, self.manifest)
 
+    def test_live_run_checks_the_whole_standard_library(self):
+        with patch("apps.flagship.ROOT", self.build):
+            std = self.build / "std"
+            std.mkdir()
+            module = std / "http.qq"
+            module.write_bytes(b"initial")
+            self.manifest["tools"]["qq"]["std"] = {module.name: digest(module)}
+            verify(self.build, self.manifest, live=True)
+            (std / "new.qq").write_bytes(b"extra")
+            with self.assertRaisesRegex(ValueError, "standard library changed"):
+                verify(self.build, self.manifest, live=True)
+            verify(self.build, self.manifest)
+
     def save_elf(self, machine, target="x86_64-linux"):
         unstripped = self.build / "qq.unstripped"
         image = bytearray(64)

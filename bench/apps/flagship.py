@@ -81,13 +81,21 @@ def source_revision():
     return git.stdout.strip() if git.returncode == 0 else None
 
 
+def std_snapshot():
+    # Unlike glob, iterdir propagates errors when the directory cannot be listed.
+    paths = sorted(p for p in (ROOT / "std").iterdir() if p.name.endswith(".qq"))
+    if not paths:
+        raise ValueError("No standard library sources found")
+    return {p.name: digest(p) for p in paths}
+
+
 def source_snapshot(here, driver, manifests, sources):
     validators = ["../release.py", "../../direct_host.py", "../../verify_receipts.py"]
     files = driver + validators + manifests + [f for paths in sources.values() for f in paths]
     hashes = {f: digest(here / f) for f in files}
     std = hashlib.sha256()
-    for f in sorted((ROOT / "std").glob("*.qq")):
-        std.update(f.name.encode() + b"\0" + bytes.fromhex(digest(f)))
+    for name, checksum in std_snapshot().items():
+        std.update(name.encode() + b"\0" + bytes.fromhex(checksum))
     hashes["std/*.qq"] = std.hexdigest()
     return hashes
 

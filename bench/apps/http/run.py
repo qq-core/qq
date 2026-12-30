@@ -15,8 +15,9 @@ import resource
 import shutil
 from tempfile import mkdtemp
 
-from build import LABEL, ROOT, digest, fingerprints, tool, verify_reference_receipts
-from apps.flagship import check_compiler, checkpoint, identity_json, order, parse_build_json, rss_page_size, valid_rss
+from build import LABEL, digest, fingerprints, tool, verify_reference_receipts
+from apps.flagship import (check_compiler, checkpoint, identity_json, order, parse_build_json, rss_page_size,
+                           std_snapshot, valid_rss)
 from apps.http import sibling_activity
 from apps.http.qq_release import verify_build_receipt
 from apps.runtime import capture_runtime
@@ -79,7 +80,10 @@ def verify(build, manifest, *, live=False):
     for name, row in manifest["arms"].items():
         require(name in LABEL and row["label"] == LABEL[name], (name, "server label"))
         if name == "qq":
-            verify_qq_release(build, row, manifest["tools"]["qq"], live=live)
+            compiler = manifest["tools"]["qq"]
+            verify_qq_release(build, row, compiler, live=live)
+            if live:
+                require(compiler.get("std") == std_snapshot(), "qq standard library changed since build")
         require(row["files"] == fingerprints(row["files"]), f"{name} source changed after build")
         binary = build / name
         require(binary.stat().st_size == row["stripped_bytes"] and digest(binary) == row["binary_sha256"],
@@ -319,9 +323,7 @@ def main():
     verify(build, manifest, live=True)
     if os.environ.get("QQ_BIN"):
         require("qq" in manifest["arms"], "the selected qq compiler requires a qq server in the build")
-        qq = manifest["tools"]["qq"]
-        check_compiler(qq["sha256"])
-        require(fingerprints(qq["std"], ROOT / "std") == qq["std"], "qq standard library changed since build")
+        check_compiler(manifest["tools"]["qq"]["sha256"])
     names = list(manifest["arms"])
     require(names, "expected at least one server")
     if args.comparison:
