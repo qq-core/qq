@@ -21,6 +21,7 @@ const _OUT=2
 const _ARMED=4
 const _WAKE_TAG=1
 const _FAIL=12
+const _STAGED=0xffff_ffff_ffff_ffff
 
 // All links are one-based. A registration joins the list for its descriptor.
 // Keep the two reference counts so removing one duplicate takes constant time.
@@ -42,7 +43,7 @@ pkg struct Queue:
  _links vec.Vec<_Link>
  _groups vec.Vec<_Group>
  _index map.U64Map
- _pending,_free,_count,_serial uint
+ _pending,_free,_count,_serial,_staged,_tail uint
  _handle,_signal_fd,_wake_fd int
  _reset,_fallback,_signal,_wake_registered,_wake_once,_interrupted,_woken bool
 
@@ -66,15 +67,19 @@ Queue._change(g uint):
  _groups[g].next=_pending
  _pending=g+1
 
-Queue._lookup(fd int) uint uses alloc:
- if _index.get(fd as uint) as g: return g
+// A new group is already dirty and has exactly one registration.
+Queue._insert(i uint,fd int,events uint) uses alloc:
+ // Allow one complete change of registrations before deferring new descriptors.
+ // An index this full already has pending removals, so even wait(0) will sync.
+ if _staged!=0||_index.len>=2*_fds.len {_stage(i);return}
+ group=_Group{=fd first=i+1 next=_pending dirty=true reads=events&_IN writes=(events&_OUT)>>1}
  id=_groups.len
  if _free!=0:
   id=_free-1;_free=_groups[id].next
-  _groups[id]=_Group{=fd}
- else: _groups.push(_Group{=fd})
+  _groups[id]=group
+ else: _groups.push(group)
  _index.set(fd as uint,id)
- id
+ _pending=id+1;_links[i]=_Link{group=id}
 
 pkg Queue.remove(i uint): _unlink(i,false)
 
@@ -86,22 +91,27 @@ Queue._unlink(i uint,may_rearm bool):
 
 Queue._detach(i uint,may_rearm bool):
  link=_links[i];g=link.group
- if link.prev==0:
+ if link.prev!=0: _links[link.prev-1].next=link.next
+ elif g==_STAGED: _staged=link.next
+ else:
   _groups[g].first=link.next
   // The caller can close the descriptor once its last registration is removed.
   if link.next==0&&!may_rearm: _groups[g].detached=true
- else: _links[link.prev-1].next=link.next
  if link.next!=0: _links[link.next-1].prev=link.prev
- _groups[g]._subtract(_masks[i])
+ elif g==_STAGED: _tail=link.prev
+ if g!=_STAGED:
+  _groups[g]._subtract(_masks[i])
+  _change(g)
  _fds[i]=-1;_masks[i]=0;_results[i]=0
- _change(g)
 
 pkg Queue.set(i uint,fd int,events uint) uses alloc:
  while _fds.len<=i:
   _fds.push(-1);_masks.push(0);_results.push(0);_ready.push(0);_links.push(_Link{})
+ // A zero mask still requests errors on a live descriptor.
+ if fd>=0&&((events&3)==0||fd>0x7fff_ffff): _fallback=true
  // Updating the head leaves the group order intact. Other duplicates move to the front.
  g uint
- if fd>=0&&_fds[i]==fd&&_links[i].prev==0:
+ if fd>=0&&_fds[i]==fd&&_links[i].prev==0&&_links[i].group!=_STAGED:
   _results[i]=0
   if _masks[i]==events: return
   g=_links[i].group
@@ -109,21 +119,32 @@ pkg Queue.set(i uint,fd int,events uint) uses alloc:
  else:
   if _fds[i]>=0: _detach(i,false)
   if fd<0: return
-  g=_lookup(fd)
+  _fds[i]=fd
+  if _index.get(fd as uint) as existing: g=existing
+  else:
+   _masks[i]=events
+   _insert(i,fd,events)
+   return
   h=_groups[g].first
-  _fds[i]=fd;_links[i]=_Link{next=h group=g}
+  _links[i]=_Link{next=h group=g}
   if h!=0: _links[h-1].prev=i+1
   _groups[g].first=i+1
  _masks[i]=events
  if (events&_IN)!=0: _groups[g].reads++
  if (events&_OUT)!=0: _groups[g].writes++
- // poll also supports zero masks and reports errors on non-pollable handles.
- if (events&3)==0||fd>0x7fff_ffff: _fallback=true
  _change(g)
+
+// Preserve update order when several slots move to the same descriptor.
+Queue._stage(i uint):
+ _links[i]=_Link{group=_STAGED prev=_tail}
+ if _tail==0: _staged=i+1
+ else: _links[_tail-1].next=i+1
+ _tail=i+1
 
 pkg Queue.clear():
  _fds.clear();_masks.clear();_results.clear();_ready.clear()
  _links.clear();_groups.clear();_index.clear()
+ _staged=0;_tail=0
  _pending=0;_free=0;_count=0;_serial=0;_signal_fd=-1;_interrupted=false;_woken=false;_reset=true;_fallback=false
 
 Queue._release() uses io:
@@ -134,6 +155,7 @@ pkg Queue.close() uses io alloc:
  _release()
  _fds.close();_masks.close();_results.close();_ready.close()
  _links.close();_groups.close();_index.close()
+ _staged=0;_tail=0
  _pending=0;_free=0;_count=0;_serial=0;_wake_fd=-1;_interrupted=false;_woken=false;_reset=false;_fallback=false
 
 // A duplicated descriptor can keep a kernel watch alive after close. If it fires,
@@ -154,6 +176,18 @@ pkg signal_wait_fd() int uses net: _control(_SIGNAL,-1,0,0)
 
 // If a kernel rejects a descriptor, keep poll semantics for the entire set.
 Queue._sync(need_poll bool) uses net io:
+ if _staged!=0:
+  // Retire empty groups before attaching replacements so they reuse those slots.
+  _flush(need_poll)
+  p=_staged
+  _staged=0;_tail=0
+  while p!=0:
+   i=p-1;p=_links[i].next
+   fd=_fds[i];_fds[i]=-1
+   set(i,fd,_masks[i])
+ _flush(need_poll)
+
+Queue._flush(need_poll bool) uses net io:
  if _serial+_groups.len>0x0fff_ffff: _repair()
  if _handle==0&&!_fallback: _open(need_poll)
  q=_handle-1
@@ -378,3 +412,21 @@ pkg drain_wake(fd int,once bool) uses io:
   if once||n <=0: return
   remaining-=n as uint
   if remaining==0: return
+
+test "pending replacements keep bounded groups and the last mask per slot":
+ use q=queue()
+ for i..3: q.set(i,10+i as int,_IN)
+ for i..128:
+  q.remove(1)
+  q.set(1,20+i as int,_IN)
+  q.set(2,200+i as int,_OUT)
+ assert(q._groups.len<=2*q.len())
+ q.set(0,500,0);q.set(1,500,_OUT)
+ q.set(2,500,_IN);q.disarm(2)
+ q.set(0,500,_IN)
+ q._sync(false)
+ assert(q._groups.len<=2*q.len())
+ assert(q._index.len==1&&q._index.has(500))
+ g=q._groups[q._links[0].group]
+ assert(g.first==1&&q._links[0].next==2&&q._links[1].next==0)
+ assert(g.reads==1&&g.writes==1)
