@@ -1,5 +1,5 @@
 /// Standard library listings and lexical search with optional session reuse.
-import cli_find_output: Hit,offer_builtin,render
+import find_rows: Hit,offer_builtin,render
 import ast.*;import cli_aux.*;import pool.*;import sigs.*
 import cli_find_term: Term,row_prefixes,search_term
 
@@ -187,7 +187,7 @@ _offer(r Row,terms const *Vec<Term>,hits *Vec<Hit>,total *uint,limit uint,sp *Po
  j=hits.len-1
  while j>0&&hits[j-1].score<score {hits[j]=hits[j-1];j--}
  hits[j]=Hit{score r.line sp.dup(mod) sp.dup(name) sp.dup(r.sig) sp.dup(r.errs)
-  cli_find_output.excerpt(r.docs,anchor,sp)}
+  find_rows.excerpt(r.docs,anchor,sp)}
 
 Index.search_to(terms const *Vec<Term>,sp *Pool,as_json bool,out *Buf,
  show_all bool=false,include_builtin bool=true) bool uses alloc:
