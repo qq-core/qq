@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 KIB = 1024
 GUARD = 64 * KIB
 STACK = 2048 * KIB
+STACK_WITH_ALT = STACK + 128 * KIB
 PROGRAM = """import std/sync
 import std/signal
 
@@ -134,12 +135,16 @@ def mappings(proc):
         yield lo, hi, perms
 
 
-def guarded_stacks(proc):
+def guarded_stacks(proc, size=STACK):
     guard_end = None
     for lo, hi, perms in mappings(proc):
-        if lo == guard_end and perms == "rw-p" and hi - lo >= STACK:
+        if lo == guard_end and perms == "rw-p" and hi - lo >= size:
             yield lo
         guard_end = hi if perms == "---p" and hi - lo >= GUARD else None
+
+
+def stack_released(regions, base, size=STACK):
+    return all(hi <= base - GUARD or lo >= base + size for lo, hi, _ in regions)
 
 
 def probed(proc, base):
@@ -172,8 +177,7 @@ def check(cmd):
             wait_for(child, b"j")
             # Check that both guard and stack were unmapped, even if a larger VMA split.
             after = list(mappings(proc))
-            gone = [base for base in active
-                    if all(hi <= base - GUARD or lo >= base + STACK for lo, hi, _ in after)]
+            gone = [base for base in active if stack_released(after, base)]
             if len(gone) != 1:
                 raise AssertionError(f"{cmd} expected one guarded stack released on join")
             base = gone[0]
@@ -233,10 +237,7 @@ def check_near_guard(cmd):
                 raise AssertionError(f"{cmd} touched {pages[0]} of {pages[1]} pages next to the guard")
             child.stdin.write(b"1")
             wait_tag(child, b"j")
-            after = list(mappings(proc))
-            gone = [base for base in active
-                    if all(hi <= base - GUARD or lo >= base + STACK for lo, hi, _ in after)]
-            if len(gone) != 1:
+            if not stack_released(mappings(proc), active[0]):
                 raise AssertionError(f"{cmd} expected the guarded stack released on join")
             child.stdin.write(b"2")
             if child.wait(timeout=10):
@@ -249,7 +250,7 @@ def check_near_guard(cmd):
 def signal_blocked_worker(child, proc):
     # QEMU also starts helper threads. Find the one reading stdin at the edge
     # of the guest's guarded mapping. Linux read is syscall 0 on x64, 63 on A64/RV64.
-    stacks = tuple(guarded_stacks(proc))
+    stacks = tuple(guarded_stacks(proc, STACK_WITH_ALT))
     deadline = time.monotonic() + 5
     while child.poll() is None and time.monotonic() < deadline:
         for task in (proc / "task").iterdir():
@@ -280,8 +281,7 @@ def check_signal_stack(cmd):
             base = signal_blocked_worker(child, proc)
             child.stdin.write(b"1")
             wait_tag(child, b"j")
-            # Include the first byte above the original mapping to catch a leaked alternate stack.
-            if any(hi > base - GUARD and lo <= base + STACK for lo, hi, _ in mappings(proc)):
+            if not stack_released(mappings(proc), base, STACK_WITH_ALT):
                 raise AssertionError(f"{cmd} retained a signal stack after join")
             child.stdin.write(b"2")
             if child.wait(timeout=5):
