@@ -3,7 +3,7 @@ import ast.*
 import tys.*
 import scfg_ir.*
 import scfg_state.*
-import scfg_sum_util.*
+import scfg_assign
 import scfg_alias
 import scfg_table
 
@@ -77,15 +77,12 @@ _saved_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint) uint uses 
   e=ctx.exprs[id]
   if e.kind==EK_CALL:
    if e.ival!=1||e.a>=sm.einfo.len||sm.einfo[e.a].rk!=RK_FN: return NO
-   fid=resolved_callee_fid(sm,id)
-   if fid>=sm.fns.len: return NO
+   fid=scfg_assign.identity_fn(sm,id)
+   if fid==NO: return NO
    f=sm.fns[fid];id=ctx.cargs[e.d].val
-   if f.recv!=NO||f.par_n!=1||f.req_n!=0||f.ens_n!=0||f.body_n!=1: return NO
-   if f.fallible||f.has_trust||f.has_arena_trust||(f.decl_eff|f.inf_eff)!=0: return NO
-   p=sm.fparams[f.par_s];ret=ctx.stmts[ctx.ids[f.body_s]]
-   if p.use_fields||p.ty!=f.ret||id>=sm.einfo.len||sm.einfo[id].ty!=p.ty: return NO
-   if !(ret.kind in SK_EXPR,SK_RETURN)||ret.a>=sm.einfo.len: return NO
-   if sm.einfo[ret.a].rk!=RK_LOCAL||sm.einfo[ret.a].r1!=0: return NO
+   if f.has_trust||f.has_arena_trust||(f.decl_eff|f.inf_eff)!=0: return NO
+   p=sm.fparams[f.par_s]
+   if p.use_fields||id>=sm.einfo.len||sm.einfo[id].ty!=p.ty: return NO
    continue
   break
  e=ctx.exprs[id]
