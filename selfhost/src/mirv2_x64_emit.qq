@@ -89,9 +89,17 @@ _shift(a *Asm,v ir.Inst,dst,x,y uint,imm int,discard bool) uses alloc:
  else: a.shr(target)
  if dst==RCX||save: a.mov_rr(RCX,R11)
 
+// A word times 1 + 2^k fits a single base plus scaled index,
+// including when a register add keeps the product separate.
+_product_scale(factor uint) ?uint:
+ if !(factor in 2,3,5,9): return none
+ ctz64(factor-1)
+
 _arithmetic(a *Asm,op byte,dst,x,y uint,imm int) bool uses alloc:
  if y==NO:
-  if op==ir.MUL: a.imul_i(dst,x,imm)
+  if op==ir.MUL:
+   if scale=_product_scale(imm as uint): a.lea_idx(dst,x,x,scale,0)
+   else: a.imul_i(dst,x,imm)
   elif op==ir.ADD&&dst!=x: a.lea(dst,x,imm)
   else:
    code=_alu(op) else: return false
@@ -244,12 +252,12 @@ Code._scaled(id,end uint) ?Scaled:
  index=_read(v.x,id) else: return none
  other=if sum.x==id: sum.y else: sum.x
  if fold[other].imm:
-  if !(factor in 2,3,5,9): return none
+  shift=_product_scale(factor) else: return none
   disp=m.code[other].x
   if sum.op==ir.SUB:
    disp=0-disp
    if !x64_opt.fits_i32(disp): return none
-  return Scaled{sum=next base=index =index shift=ctz64(factor-1) disp=disp as int}
+  return Scaled{sum=next base=index =index =shift disp=disp as int}
  if sum.op!=ir.ADD||!(factor in 2,4,8): return none
  base=_read(other,next) else: return none
  Scaled{sum=next =base =index shift=ctz64(factor)}

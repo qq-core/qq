@@ -8,6 +8,24 @@ import mir2/signatures
 import mir2/storage
 import mir2/verify
 
+test "MirV2 selects a single scaled address for a word product without a displacement":
+ use table=signatures.new(1)
+ table.define(0,[types.I64 as uint],types.I64)
+ for shift,k in [2 as uint,3,5,9]:
+  use m=ir.Mir{result=types.I64}
+  entry=m.start([types.I64])
+  factor=m.add(ir.Inst{op=ir.LIT ty=types.I64 x=k})
+  product=m.add(ir.Inst{op=ir.MUL ty=types.I64 x=0 y=factor})
+  m.finish(entry,ir.Term{kind=ir.RET value=product})
+  assert(verify.check_body(&m,&table,0)==none)
+  use out=mirv2_x64_emit.emit(&m,0) else:
+   assert(false)
+   return
+  use expected=x64_asm.Asm{}
+  expected.lea_idx(x64_asm.RAX,x64_asm.RDI,x64_asm.RDI,shift,0)
+  expected.ret_()
+  assert(out.code.as_str()==expected.code.as_str())
+
 test "MirV2 folds a scaled word with a displacement and preserves its live input":
  _choose(r"combine(a,b int) int:
  y=a*5+7
