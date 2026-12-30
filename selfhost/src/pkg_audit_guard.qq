@@ -1,0 +1,122 @@
+/// Keep the receiver origins for each result of a checked condition.
+import ast.*
+import tys.*
+import pkg_audit_flow: Walk,Paths
+import pkg_audit_origins: Join
+
+pkg struct Arms: taken,other bool
+
+struct _Comparison: early,current bool,truth ?bool
+
+_scalar(w *Walk,id uint) ?uint:
+ if r=w.sites: if value=scfg_lower_loop.range_bound(r.fc.sm,id): return value
+ if id>=w.sm.einfo.len: return none
+ info=w.sm.einfo[id]
+ if info.rk!=RK_LOCAL||info.ty!=T_U64: return none
+ index=w.control.index
+ while iter=index:
+  if iter.lid==info.r1: return iter.value
+  index=iter.outer
+ none
+
+pkg comparison(w *Walk,left,op,right uint,narrow bool=false) ?bool:
+ if r=w.sites: if known=scfg_ir.guard_comparison(r.fc.sm,left,op,right,narrow=narrow): return known
+ if w.control.index==none||op<BO_EQ||op>BO_GE: return none
+ a=_scalar(w,left) else return none
+ b=_scalar(w,right) else return none
+ match op:
+  BO_EQ: a==b
+  BO_NE: a!=b
+  BO_LT: a<b
+  BO_LE: a<=b
+  BO_GT: a>b
+  _: a>=b
+
+// Membership stops after a match and a chain stops after a failed comparison.
+// Only a path reaching the next operand can change the locals there.
+_scan(w *Walk,ex const *Expr,d uint,early *Join) _Comparison uses alloc mem io:
+ ctx const *Ctx=w.sm.ctx
+ member=ex.kind==EK_IN
+ left=if member: ex.a else: ctx.ids[ex.a]
+ result=_Comparison{}
+ if w.walk_expr(left,d+1).exits: return result
+ count=if member: ex.c else: ex.d
+ for i..count:
+  right=ctx.ids[if member: ex.b+i else: ex.a+i+1]
+  if w.walk_expr(right,d+1).exits: return result
+  if r=w.sites:
+   op=if member: BO_EQ else: ctx.ids[ex.c+i]
+   cmp=comparison(w,left,op,right,narrow=true)
+   if i+1==count||(cmp ??!member)==member:
+    result.current=true
+    result.truth=cmp
+    return result
+   if cmp==none:
+    early.include(r)
+    result.early=true
+  if !member: left=right
+ result.current=true
+ if w.sites!=none: result.truth=!member
+ result
+
+pkg compare(w *Walk,ex const *Expr,d uint) Paths uses alloc mem io:
+ use early=Join{}
+ result=_scan(w,ex,d,&early)
+ if r=w.sites: early.resume(r,!result.current)
+ if !result.early: return Paths{exits=!result.current truth=result.truth}
+ stop=ex.kind==EK_IN
+ if !result.current||(result.truth ??!stop)==stop: return Paths{truth=stop}
+ Paths{}
+
+_at(w *Walk,current bool,truth ?bool,want bool,other *Join) Arms uses alloc:
+ if !current: return Arms{}
+ arms=Arms{taken=(truth ??want)==want other=(truth ??!want)!=want}
+ if arms.other: if r=w.sites: other.include(r)
+ arms
+
+_compare_guard(w *Walk,r *pkg_audit_sites.Recorder,ex const *Expr,d uint,want bool,other *Join) Arms uses alloc mem io:
+ stop=ex.kind==EK_IN
+ if want!=stop:
+  result=_scan(w,ex,d,other)
+  arms=_at(w,result.current,result.truth,want,other)
+  arms.other=arms.other||result.early
+  return arms
+ use early=Join{}
+ result=_scan(w,ex,d,&early)
+ arms=_at(w,result.current,result.truth,want,other)
+ early.resume(r,!arms.taken)
+ arms.taken=arms.taken||result.early
+ arms
+
+// The bypassed operand and the evaluated right operand can reach
+// different successors. Evaluate each operand once on its live paths.
+_logic(w *Walk,r *pkg_audit_sites.Recorder,ex const *Expr,d uint,want bool,other *Join) Arms uses alloc mem io:
+ on=ex.a==BO_LAND
+ if want==on:
+  left=condition(w,ex.b,d+1,on,other)
+  if !left.taken: return left
+  right=condition(w,ex.c,d+1,on,other)
+  return Arms{taken=right.taken other=left.other||right.other}
+ use bypass=Join{}
+ left=condition(w,ex.b,d+1,on,&bypass)
+ if !left.taken:
+  bypass.finish(r)
+  return Arms{taken=left.other}
+ right=condition(w,ex.c,d+1,want,other)
+ bypass.resume(r,!right.taken)
+ Arms{taken=left.other||right.taken other=right.other}
+
+// Keep the requested successor in locals and save the opposite one.
+// The conservative safety walk visits every operand without these snapshots.
+pkg condition(w *Walk,id,d uint,want bool,other *Join) Arms uses alloc mem io:
+ if r=w.sites:
+  sm=w.sm
+  if r.locals.len!=0&&id<sm.einfo.len&&id<sm.ctx.exprs.len&&d<audit.WALK_DEPTH:
+   info=sm.einfo[id]
+   if info.rk!=RK_CONST&&info.ty==T_BOOL:
+    ex=&sm.ctx.exprs[id]
+    if ex.kind==EK_BINARY&&(ex.a in BO_LAND,BO_LOR): return _logic(w,r,ex,d,want,other)
+    if ex.kind==EK_UNARY&&ex.a==UO_NOT: return condition(w,ex.b,d+1,!want,other)
+    if ex.kind in EK_IN,EK_CHAINED: return _compare_guard(w,r,ex,d,want,other)
+ paths=w.walk_expr(id,d)
+ _at(w,!paths.exits,paths.truth,want,other)

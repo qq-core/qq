@@ -479,4 +479,7 @@ pkg resolve_dep_dir(sp *Pool,root,project,name str,pins const *Vec<LockedPkg>,li
  dir=selected_dir(sp,root,pins,li,live,err,routes)
  if dir.len==0: return none
  sd=pkg_cache.dir_src_dir(sp,dir,err)
- if sd.len==0: none else: sd
+ if sd.len==0: return none
+ // dir_src_dir preserves the selected directory as a prefix, even without a manifest.
+ routes[li].dir_len=dir.len
+ sd

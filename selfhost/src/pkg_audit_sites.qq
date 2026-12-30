@@ -2,7 +2,7 @@
 import ast.*;import tys.*;import pkg_policy.*
 
 pkg struct Site:
- mid,fi,line,cap uint
+ mid,fi,line,cap,group uint
  function str
 
 pkg struct Recorder:
@@ -11,11 +11,36 @@ pkg struct Recorder:
  label,name str
  labels *map.StrMap
  first const *Vec<uint>
- active bool
+ routes const *pkg_audit_rows.Routes
+ visited,results,captures *map.U64Map
+ tags,locals,frames,options,startup *Vec<uint>
+ drops *Vec<pkg_audit_cleanup.LocalDrop>
+ defers *Vec<pkg_audit_cleanup.Deferred>
+ projections *Vec<pkg_audit_lvalue.Step>
+ calls *pkg_audit_calls.Cache
+ failure_edges *Vec<pkg_audit_failures.Edge>
+ completed ?*pkg_audit_frames.Completion
+ base,local_first uint
+ group,returned,inputs,receiver,captured,call_depth,hidden uint
+ active,overlap,collect_return,provenance_only bool
 
 _qualified(sm *Sema,mid uint,name str) str uses alloc:
  mn=sm.ctx.mods[mid].name
  if mn.len > 0: pool.join3(&sm.ctx.sp,mn,".",name) else: name
+
+pkg Recorder.local_slot(lid uint) uint:
+ if lid<local_first||lid-local_first>=locals.len-base: return NO
+ base+(lid-local_first)
+
+pkg Recorder.has_local(lid uint) bool: local_slot(lid)!=NO
+
+pkg Recorder.local(lid uint) uint:
+ slot=local_slot(lid)
+ if slot==NO: 0 else: locals[slot]
+
+pkg Recorder.set_local(lid,value uint):
+ slot=local_slot(lid)
+ if slot!=NO: locals[slot]=value
 
 Recorder._function(fid uint) str uses alloc mem:
  sm=fc.sm
@@ -27,7 +52,7 @@ Recorder._emit(fi,line,cap uint) uses alloc mem:
  sm=fc.sm
  if label.len==0:
   label=if fc.fn_id!=NO: _function(fc.fn_id) else: _qualified(sm,fc.module,name)
- out.push(Site{fc.module,fi,line,cap,label})
+ out.push(Site{fc.module,fi,line,cap,group,label})
 
 Recorder._effects(fi,line,eff uint) uses alloc mem:
  if (eff & EFF_MEM)!=0: _emit(fi,line,CAP_MEM)
@@ -36,20 +61,69 @@ Recorder._effects(fi,line,eff uint) uses alloc mem:
 Recorder._package(mid uint) bool:
  mid < fc.sm.ctx.mods.len&&first[mid]<first[mid+1]
 
-// Local calls lead to their operation. An imported capability crosses a
-// package boundary at the call, where the caller needs its own grant.
-Recorder._boundary(mid uint) bool:
- if mid==fc.module||mid>=fc.sm.ctx.mods.len: return false
- if !_package(mid): return true
- grants=&fc.sm.ctx.grants
- grants[first[fc.module]].name.as_str()!=grants[first[mid]].name.as_str()
+pkg Recorder.group_for(mid,id uint,via uint=0) uint uses alloc:
+ if !_package(mid): return 0
+ start=first[mid];end=first[mid+1]
+ if !overlap||end==start+1: return routes.mounts[start].group
+ picked=via
+ if picked==0:
+  if id<fc.sm.ctx.exprs.len&&fc.sm.ctx.exprs[id].kind==EK_LAMBDA: picked=group
+  else: picked=pkg_audit_origins.expr(self,id,target=true)
+ picked=pkg_audit_lvalue.load(self,picked)
+ picked=pkg_audit_origins.record_group(self,picked)
+ if picked==0: picked=group
+ for i in start..end:
+  if pkg_audit_origins.includes(self,picked,routes.mounts[i].group): return picked
+ if routes.home[mid]!=0: return routes.home[mid]
+ routes.mounts[start].group
 
-// The reachability queue places globals after functions and externs after globals.
-pkg Recorder.begin(owner uint) uses alloc mem:
+Recorder._queue(wl *Vec<uint>,owner,g uint) uses alloc:
+ key=(owner<<32)|g
+ if visited.has(key): return
+ visited.set(key,1)
+ tags.grow_zeros(wl.len)
+ tags.push(g)
+ wl.push(owner)
+
+// Only overlapping mounts need a visited set per package. Queue indices
+// stay aligned with the ordinary reachability walk, including global roots.
+pkg Recorder.enqueue(wl *Vec<uint>,owner,mid,id uint,via uint=0,declaration bool=false) bool uses alloc:
+ if mid>=fc.sm.ctx.mods.len||first[mid+1]<=first[mid]+1: return false
+ g=if declaration&&overlap: pkg_audit_global_routes.group(self,mid) else: group_for(mid,id,via)
+ if g<NO: _queue(wl,owner,g)
+ else:
+  for i in first[mid]..first[mid+1]:
+   candidate=routes.mounts[i].group
+   if pkg_audit_origins.includes(self,g,candidate): _queue(wl,owner,candidate)
+ true
+
+Recorder._boundary(mid,id uint,via uint=0) bool uses alloc:
+ mid<fc.sm.ctx.mods.len&&group_for(mid,id,via)!=group
+
+// Apply the ordinary cross-package call rule at the owner's site.
+// A same-package close contributes its own reachable operations.
+pkg Recorder.cleanup(fid,file,line,id,via uint) uses alloc mem:
+ if !active: return
+ f=fc.sm.fns[fid]
+ eff=safety_util.fn_eff(f)
+ if (eff & (EFF_MEM|EFF_MMIO))!=0&&_boundary(f.module,id,via): _effects(file,line,eff)
+
+pkg Recorder.enter(owner,selected uint) uses alloc mem:
  sm=fc.sm
- active=false;label="";name="";fc.fn_id=NO
+ active=false
+ label=""
+ name=""
+ fc.fn_id=NO
+ group=selected
+ local_first=0
+ receiver=group
+ inputs=0
+ captured=0
+ call_depth=0
+ hidden=0
+ collect_return=false
+ base=0;completed=none
  if owner < sm.fns.len:
-  if sm.fns[owner].erased_helper||drop_plan.is_helper(sm,owner): return
   fc.fn_id=owner
   fc.module=sm.fns[owner].module
  elif owner < sm.fns.len+sm.globals.len:
@@ -58,15 +132,35 @@ pkg Recorder.begin(owner uint) uses alloc mem:
  else:
   xe=sm.externs[owner - sm.fns.len - sm.globals.len]
   fc.module=xe.module;name=xe.name
-  if _package(fc.module):
-   _emit(xe.file,xe.line,CAP_EXTERN)
-   _effects(xe.file,xe.line,xe.eff)
- active=_package(fc.module)
+ if provenance_only||group==0: return
+ if owner<sm.fns.len&&(sm.fns[owner].erased_helper||drop_plan.is_helper(sm,owner)): return
+ active=true
+ if owner>=sm.fns.len+sm.globals.len:
+  xe=sm.externs[owner - sm.fns.len - sm.globals.len]
+  _emit(xe.file,xe.line,CAP_EXTERN)
+  _effects(xe.file,xe.line,xe.eff)
+
+// The reachability queue places globals after functions and externs after globals.
+pkg Recorder.begin(owner,slot uint) uses alloc mem:
+ sm=fc.sm
+ nf=sm.fns.len;ng=sm.globals.len
+ mid=NO
+ if owner<nf: mid=sm.fns[owner].module
+ elif owner<nf+ng: mid=sm.globals[owner-nf].module
+ else: mid=sm.externs[owner-nf-ng].module
+ selected=0
+ if _package(mid):
+  selected=if slot<tags.len&&tags[slot]!=0: tags[slot] else: routes.mounts[first[mid]].group
+ enter(owner,selected)
+ if owner<nf&&sm.fns[owner].recv!=NO: receiver=NO
+ pkg_audit_globals.reset(self)
+ pkg_audit_origins.begin(self)
 
 _ptr(sm *Sema,id uint) bool:
  id < sm.einfo.len&&sm.einfo[id].ty < sm.tys.len&&sm.is_ptr(sm.einfo[id].ty)
 
-pkg Recorder.stmt(sid uint) uses alloc mem:
+pkg Recorder.stmt(sid,place uint=0) uses alloc mem:
+ pkg_audit_origins.bind(self,sid,place)
  if !active: return
  sm=fc.sm;st=sm.ctx.stmts[sid];k=st.kind
  if k==SK_TRUST: _emit(st.file,st.line,CAP_TRUST)
@@ -82,14 +176,20 @@ _cast(sm *Sema,id uint) bool:
 
 // Materialized defaults are checked in the callee. The only allowed effect
 // in a constant default is the null pointer cast accepted by validate_fn_defaults.
-pkg Recorder.default_arg(callee,id uint) uses alloc mem:
+pkg Recorder.default_arg(callee,id uint,via uint=0) uses alloc mem:
+ if provenance_only: return
  sm=fc.sm;ex=sm.ctx.exprs[id]
  if ex.kind!=EK_CAST||!_cast(sm,ex.b): return
  fid=sm.einfo[callee].r1;mid=sm.fns[fid].module
  if _package(mid):
-  out.push(Site{mid,ex.file,ex.line,CAP_MEM,_function(fid)})
+  g=group_for(mid,callee,via);symbol=_function(fid)
+  if g<NO: out.push(Site{mid,ex.file,ex.line,CAP_MEM,g,symbol})
+  else:
+   for i in first[mid]..first[mid+1]:
+    candidate=routes.mounts[i].group
+    if pkg_audit_origins.includes(self,g,candidate): out.push(Site{mid,ex.file,ex.line,CAP_MEM,candidate,symbol})
 
-Recorder._call(ex Expr) uint:
+Recorder._call(ex Expr,via uint) uint uses alloc:
  sm=fc.sm
  if ex.a>=sm.einfo.len: return 0
  ce=sm.einfo[ex.a];rk=ce.rk
@@ -100,7 +200,7 @@ Recorder._call(ex Expr) uint:
  if rk in RK_FN,RK_METHOD:
   f=sm.fns[ce.r1]
   if f.erased_helper&&owned.is_invoke(sm,ce.r1): return safety_util.fn_eff(f)
-  if _boundary(f.module):
+  if _boundary(f.module,ex.a,via):
    val=safety_flags.map_entry_val(sm,ce.r1)
    if val!=NO&&safety_chk.has_no_empty_std(sm,fc.module,val,0): return EFF_MEM
    return safety_util.fn_eff(f)
@@ -128,21 +228,39 @@ Recorder._memory(id uint,ex Expr) bool uses alloc mem io:
   if sid!=NO: safety_chk.check_foreign_struct_lit(fc,sid,ex)
  (fc.eff & EFF_MEM)!=0
 
-pkg Recorder.expr(id uint) uses alloc mem io:
+pkg Recorder.expr(id uint,via uint=0) uses alloc mem io:
  if !active: return
  ex=fc.sm.ctx.exprs[id]
  if ex.kind==EK_TRUST: _emit(ex.file,ex.line,CAP_TRUST)
- elif ex.kind==EK_CALL: _effects(ex.file,ex.line,_call(ex))
+ elif ex.kind==EK_CALL:
+  eff=_call(ex,via)
+  _effects(ex.file,ex.line,eff)
  elif fc.sm.einfo[id].rk==RK_FNVAL:
   f=fc.sm.fns[fc.sm.einfo[id].r1]
-  if _boundary(f.module):
+  if _boundary(f.module,id):
    _effects(ex.file,ex.line,safety_util.fn_eff(f))
  elif _memory(id,ex): _emit(ex.file,ex.line,CAP_MEM)
 
-pkg collect(sm *Sema,files *Vec<str>,out *Vec<Site>,first const *Vec<uint>) uses alloc mem io:
+pkg collect(sm *Sema,files *Vec<str>,out *Vec<Site>,routes const *pkg_audit_rows.Routes) uses alloc mem io:
  fc=chk.FnCtx{=sm report=false}
  use sp=pool.pool_new()
  use labels=map.str_new()
  cost.init_labels(sm.ctx,&sp,&labels)
- r=Recorder{fc=&fc =out =first labels=&labels}
+ use visited=map.u64_new()
+ use tags=vec.new<uint>()
+ use locals=vec.new<uint>()
+ use startup=vec.new<uint>()
+ use frames=vec.new<uint>()
+ use results=map.u64_new()
+ use captures=map.u64_new()
+ use options=vec.new<uint>()
+ use drops=vec.new<pkg_audit_cleanup.LocalDrop>()
+ use defers=vec.new<pkg_audit_cleanup.Deferred>()
+ use projections=vec.new<pkg_audit_lvalue.Step>()
+ use calls=pkg_audit_calls.init()
+ use failure_edges=vec.new<pkg_audit_failures.Edge>()
+ r=Recorder{fc=&fc =out first=&routes.first labels=&labels =routes visited=&visited tags=&tags
+  locals=&locals startup=&startup frames=&frames results=&results options=&options captures=&captures
+  drops=&drops defers=&defers projections=&projections calls=&calls
+  failure_edges=&failure_edges overlap=routes.overlap}
  use ax=safety_axioms.collect(&sp,sm,files,sites=&r)

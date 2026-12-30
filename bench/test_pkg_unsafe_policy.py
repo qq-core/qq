@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class Project:
     def __init__(self, base, qq, seed):
+        base = base.resolve()
         self.base, self.qq, self.seed = base, qq, seed
         self.app = base / "app"
         self.src = self.app / "src"

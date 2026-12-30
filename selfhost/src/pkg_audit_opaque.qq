@@ -1,0 +1,109 @@
+/// Forget routes that an unchecked call may replace through its operands.
+import ast.*
+import tys.*
+import pkg_audit_sites: Recorder
+import pkg_audit_origins as origins
+import pkg_audit_lvalue as places
+import pkg_audit_variants as variants
+
+struct _Value: value,ty uint,cell,readonly bool
+struct _Place: step uint,view,readonly bool
+struct _Seen: next,ty,mode uint
+
+pkg struct Writes:
+ values Vec<_Value>
+ places_seen Vec<_Place>
+ visited map.U64Map
+ keys Vec<_Seen>
+ raw_writes bool
+
+pkg init(raw_writes bool=false) Writes: Writes{visited=map.u64_new_fast() =raw_writes}
+
+Writes.close() uses alloc:
+ values.close()
+ places_seen.close()
+ visited.close()
+ keys.close()
+
+// Shape handles and projection indices occupy disjoint key ranges.
+Writes._seen(key,ty uint,projected,readonly bool) bool uses alloc:
+ mode=(projected as uint)|((readonly as uint)<<1)
+ head=visited.get(key) ??0
+ at=head
+ while at!=0:
+  e=keys[at-1]
+  if e.ty==ty&&e.mode==mode: return true
+  at=e.next
+ keys.push(_Seen{head ty mode});visited.set(key,keys.len)
+ false
+
+pkg Writes.add(r *Recorder,value,ty uint,cell bool=false,readonly bool=false) uses alloc:
+ tracked=places.is_ref(value)||origins.has_parts(value)||origins.record_id(r,value)!=NO
+ tracked=tracked||pkg_audit_calls.callable(value)||variants.is_variant(value)
+ if tracked&&!_seen(value,ty,cell,readonly): values.push(_Value{value ty cell readonly})
+
+pkg Writes.capture(r *Recorder,f FnInfo,captured uint) uses alloc:
+ if captured==0: return
+ sm=r.fc.sm
+ for i..f.cap_n:
+  c=sm.caps[f.cap_s+i]
+  value=origins.part(r,captured,i)
+  add(r,value,c.ty,!c.is_self,c.is_const&&!c.is_self)
+
+Writes._ref(r *Recorder,item _Value,ty uint) uses alloc:
+ sm=r.fc.sm
+ view=false;readonly=item.readonly
+ inner=ty
+ if !item.cell:
+  inner=NO
+  if ty<sm.tys.len:
+   t=sm.tys[ty]
+   if t.kind in K_PTR,K_SLICE:
+    view=t.kind==K_SLICE;readonly=t.flag;inner=t.a
+ // Checked raw-memory operations can write through a const view.
+ readonly=readonly&&!raw_writes
+ for i..places.ref_count(item.value):
+  step=places.ref_step(r,item.value,i)
+  if _seen(step,inner,view,readonly): continue
+  places_seen.push(_Place{step view readonly})
+  value=places.read_step(r,step)
+  if view&&origins.has_parts(value):
+   for j..origins.size(value): add(r,origins.part(r,value,j),inner)
+  else: add(r,value,inner)
+ add(r,places.ref_fallback(r,item.value),inner)
+
+Writes._visit(r *Recorder,item _Value) uses alloc:
+ sm=r.fc.sm;ty=item.ty;value=item.value
+ while ty<sm.tys.len&&sm.tys[ty].kind==K_OPT: ty=sm.tys[ty].a
+ if places.is_ref(value) {_ref(r,item,ty);return}
+ if pkg_audit_calls.callable(value) {pkg_audit_calls.writes(self,r,value);return}
+ if variants.is_variant(value):
+  en=sm.enums[variants.enum_id(r,value)]
+  for i..variants.count(value):
+   alt=variants.at(r,value,i);v=sm.evars[en.v_s+alt.tag]
+   for j..v.f_n: add(r,origins.part(r,alt.fields,j),sm.vfields[v.f_s+j].ty)
+  return
+ sid=origins.record_id(r,value)
+ if sid<sm.structs.len:
+  s=sm.structs[sid]
+  for i..s.f_n: add(r,origins.known_field(r,value,i),sm.sfields[s.f_s+i].ty)
+ elif origins.has_parts(value):
+  for i..origins.size(value):
+   inner=NO
+   if ty<sm.tys.len:
+    t=sm.tys[ty]
+    if t.kind in K_ARRAY,K_SLICE: inner=t.a
+    elif t.kind==K_STRUCT&&t.a<sm.structs.len:
+     s=sm.structs[t.a]
+     if i<s.f_n: inner=sm.sfields[s.f_s+i].ty
+   add(r,origins.part(r,value,i),inner)
+
+pkg Writes.finish(r *Recorder,stateful bool=false) uses alloc:
+ if stateful: pkg_audit_globals.collect_writes(r,self)
+ i=0
+ while i<values.len {item=values[i];_visit(r,item);i++}
+ // Discover every reachable pointer before weakening the places that hold them.
+ for j..places_seen.len:
+  p=places_seen[j]
+  if !p.readonly: places.clobber_step(r,p.step,p.view)
+ if stateful: pkg_audit_globals.clobber(r)

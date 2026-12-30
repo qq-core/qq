@@ -1,0 +1,156 @@
+/// Map a tracked byte address back to a checked field or array element.
+import ast.*
+import tys.*
+import pkg_audit_sites: Recorder
+import pkg_audit_lvalue: push_step
+
+INTEGER_TRANSFORM=NO-4
+BYTE_ADDRESS=NO-3
+INDEX_RANGE=NO-2
+_DEPTH=64
+
+struct Position: root,off,ty uint
+pkg struct Delta: n uint,negative bool
+
+pkg literal(sm *Sema,id uint) ?uint:
+ if id<sm.einfo.len:
+  e=sm.einfo[id]
+  if e.ty==T_U64&&e.rk==RK_CONST: return e.r1
+ scfg_lower_loop.range_bound(sm,id)
+
+pkg displacement(sm *Sema,id uint) ?Delta:
+ if n=literal(sm,id): return Delta{n false}
+ if id>=sm.einfo.len: return none
+ ei=sm.einfo[id]
+ if ei.ty!=T_I64: return none
+ e=sm.ctx.exprs[id]
+ if ei.rk==RK_CONST:
+  if ei.r1<=0x7fff_ffff_ffff_ffff: return Delta{ei.r1 false}
+  return Delta{~ei.r1+1 true}
+ if e.kind==EK_INT: return Delta{e.ival false}
+ if e.kind==EK_UNARY&&e.a==UO_NEG&&sm.ctx.exprs[e.b].kind==EK_INT:
+  return Delta{sm.ctx.exprs[e.b].ival true}
+ none
+
+pkg index_limit(sm *Sema,id uint) uint:
+ if id>=sm.einfo.len||sm.einfo[id].ty!=T_U64: return NO
+ e=sm.ctx.exprs[id]
+ if e.kind==EK_BINARY&&e.a==BO_REM:
+  if hi=literal(sm,e.c): if hi>0&&hi<NO: return hi
+ NO
+
+pkg address_carrier(sm *Sema,ty uint) bool:
+ if ty>=sm.tys.len: return false
+ t=sm.tys[ty]
+ while t.kind in K_OPT,K_ARRAY: t=sm.tys[t.a]
+ t.kind in K_PTR,K_SLICE,K_INT
+
+_add(a,b uint) uint: if a>=NO||b>=NO-a: NO else: a+b
+_scale(n,unit uint) uint: if unit==0: 0 elif n>(NO-1)/unit: NO else: n*unit
+
+_position(r *Recorder,p,depth uint) Position:
+ if depth>=_DEPTH||p>=r.projections.len: return Position{NO NO NO}
+ s=r.projections[p]
+ if s.parent==NO: return Position{p 0 s.ty}
+ if s.record==BYTE_ADDRESS: return Position{s.parent s.slot NO}
+ base=_position(r,s.parent,depth+1)
+ sm=r.fc.sm
+ if base.off==NO||base.ty>=sm.tys.len: return Position{base.root NO NO}
+ t=sm.tys[base.ty]
+ if t.kind==K_ARRAY&&s.record in NO,INDEX_RANGE:
+  off=if s.record==NO&&s.slot<=t.b: _add(base.off,_scale(s.slot,sm.ty_size(t.a))) else: NO
+  return Position{base.root off t.a}
+ if t.kind==K_STRUCT&&s.record==t.a&&s.slot<sm.structs[t.a].f_n:
+  field=sm.sfields[sm.structs[t.a].f_s+s.slot]
+  return Position{base.root _add(base.off,field.off) field.ty}
+ Position{base.root NO NO}
+
+_path(r *Recorder,base,ty,off,want,depth uint) ?uint uses alloc:
+ if depth>=_DEPTH||off==NO||want==NO||ty>=r.fc.sm.tys.len: return none
+ if off==0&&ty==want: return base
+ sm=r.fc.sm
+ t=sm.tys[ty]
+ if t.kind==K_ARRAY:
+  size=sm.ty_size(t.a)
+  if size==0||off/size>=t.b: return none
+  lane=push_step(r,base,off/size,NO)
+  return _path(r,lane,t.a,off%size,want,depth+1)
+ if t.kind==K_STRUCT:
+  ss=sm.structs[t.a]
+  if ss.invoke_plus_one!=0: return none
+  for i..ss.f_n:
+   f=sm.sfields[ss.f_s+i]
+   if off>=f.off&&off-f.off<sm.ty_size(f.ty):
+    field=push_step(r,base,i,t.a)
+    return _path(r,field,f.ty,off-f.off,want,depth+1)
+ none
+
+_array_range(r *Recorder,p uint,pos Position,amount ?uint,unit,ty,limit uint,subtract bool) ?uint uses alloc:
+ root=r.projections[pos.root];s=r.projections[p];sm=r.fc.sm
+ if root.ty>=sm.tys.len: return none
+ t=sm.tys[root.ty]
+ if t.kind!=K_ARRAY||t.a!=ty: return none
+ size=sm.ty_size(ty)
+ if size==0: return none
+ lo=0;hi=t.b
+ if pos.off!=NO:
+  if pos.off%size!=0||pos.off/size>=t.b: return none
+  lo=pos.off/size;hi=lo+1
+ elif s.parent==pos.root&&s.record==INDEX_RANGE:
+  lo=s.slot;hi=s.upper
+ elif s.parent!=pos.root||s.record!=NO||s.slot!=NO: return none
+ if n=amount:
+  delta=_scale(n,unit)
+  if delta==NO||delta%size!=0: return none
+  lanes=delta/size
+  if subtract:
+   if lanes>lo: return push_step(r,pos.root,NO,NO)
+   lo-=lanes;hi-=lanes
+  else:
+   lo=_add(lo,lanes);hi=_add(hi,lanes)
+ else:
+  if unit!=size: return none
+  if limit==NO||subtract: return push_step(r,pos.root,NO,NO)
+  hi=_add(hi,limit-1)
+ if hi>t.b||lo>=hi: return push_step(r,pos.root,NO,NO)
+ if hi==lo+1: return push_step(r,pos.root,lo,NO)
+ push_step(r,pos.root,lo,INDEX_RANGE,hi)
+
+pkg struct Cursor: parent,first,last,extent uint
+
+// A raw cursor points at an element. The slice itself must select from
+// the containing array, even when that array is a projected field.
+pkg slice_cursor(r *Recorder,p,element uint) ?Cursor:
+ step=r.projections[p]
+ if step.parent==NO||!(step.record in NO,INDEX_RANGE): return none
+ ty=_position(r,step.parent,0).ty
+ sm=r.fc.sm
+ if ty>=sm.tys.len: return none
+ array=sm.tys[ty]
+ if array.kind!=K_ARRAY||array.a!=element: return none
+ if step.record==INDEX_RANGE:
+  if step.slot>=step.upper||step.upper>array.b: return none
+  return Cursor{step.parent step.slot step.upper-1 array.b}
+ if step.slot==NO:
+  if array.b==0: return none
+  return Cursor{step.parent 0 array.b-1 array.b}
+ if step.slot>array.b: return none
+ Cursor{step.parent step.slot step.slot array.b}
+
+// An unrecognized byte address still names its backing local. A later cast
+// can recover a checked place if the byte offset is known.
+pkg shift(r *Recorder,p uint,amount ?uint,unit,ty,limit uint,subtract bool) uint uses alloc:
+ pos=_position(r,p,0)
+ if pos.root==NO: return NO
+ root=r.projections[pos.root]
+ if amount==0||unit==0:
+  if pos.ty==ty: return p
+  out=_path(r,pos.root,root.ty,pos.off,ty,0)
+  return out ??push_step(r,pos.root,pos.off,BYTE_ADDRESS)
+ if n=amount:
+  delta=_scale(n,unit)
+  off=if subtract: (if delta<=pos.off&&pos.off!=NO: pos.off-delta else: NO) else: _add(pos.off,delta)
+  if exact=_path(r,pos.root,root.ty,off,ty,0): return exact
+  if pos.off!=NO: return push_step(r,pos.root,off,BYTE_ADDRESS)
+ if lanes=_array_range(r,p,pos,amount,unit,ty,limit,subtract): return lanes
+ push_step(r,pos.root,NO,BYTE_ADDRESS)

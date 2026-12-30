@@ -84,14 +84,14 @@ _confirm(r *Retries,ps const *load.PkgState,selected uint) uses alloc:
   i=pkg_lock.find_pkg(&ps.pkgs,child)
   if i!=ast.NO&&ps.resolved[i].via!=ast.NO: r.ready[i]=true
 
-struct Peer: from uint,path,name str
+struct Peer: from,selected uint,path,name str
 pkg struct Alias: from,target uint,name str
 
 Retries._record_binding(sp *Pool,to *Vec<load.Binding>,ir load.ImpRes,
  selector str,slot,from uint) uses alloc mem:
- if slot!=ast.NO: to.push(load.Binding{=slot path=ir.item.canon})
+ if slot!=ast.NO: to.push(load.Binding{=slot selected=ir.selected path=ir.item.canon})
  elif from!=ast.NO&&ir.st==load.ST_OK:
-  peers.push(Peer{=from path=ir.item.canon name=sp.dup(selector)})
+  peers.push(Peer{=from selected=ir.selected path=ir.item.canon name=sp.dup(selector)})
 
 pkg Retries.same_aliases(ctx const *ast.Ctx,seen const *map.StrMap) bool:
  i=0

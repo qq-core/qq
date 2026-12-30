@@ -9,12 +9,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from test_pkg_audit import _require
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
 def _run(qq: Path, source: str, allow: str = "pure", check_first: bool = False, effect: str = ""):
     with tempfile.TemporaryDirectory(prefix="qq-pkg-audit-complete-") as td:
-        root = Path(td)
+        root = Path(td).resolve()
         app = root / "app"
         pkg = root / "fixture"
         app.mkdir()
@@ -30,16 +32,17 @@ def _run(qq: Path, source: str, allow: str = "pure", check_first: bool = False, 
         lib.write_text(source)
         env = dict(
             os.environ,
+            TMPDIR=str(root),
             QQ_HOME=str(root / "home"),
             QQ_CACHE=str(root / "cache"),
             QQ_STD=str((ROOT / "std").resolve()),
         )
         if check_first:
             chk = subprocess.run([qq, "check", str(lib)], env=env, text=True, capture_output=True, timeout=30)
-            assert chk.returncode == 0, (source, chk.stdout, chk.stderr)
+            _require(chk.returncode == 0, (source, chk.stdout, chk.stderr))
         args = [qq, "add", "fixture=path:../fixture", "--allow-effects", allow, "--json"]
         result = subprocess.run(args, cwd=app, env=env, text=True, capture_output=True, timeout=30)
-        assert not result.stderr, (args, result.stderr)
+        _require(not result.stderr, (args, result.stderr))
         return result.returncode, json.loads(result.stdout)
 
 
@@ -53,16 +56,16 @@ def _denied(
 ):
     if old is not None and old_missed:
         old_rc, old_data = _run(old, source)
-        assert old_rc == 0 and old_data["pkgs"][0]["uses"] == "pure", (source, old_rc, old_data)
+        _require(old_rc == 0 and old_data["pkgs"][0]["uses"] == "pure", (source, old_rc, old_data))
     new_rc, new_data = _run(new, source, check_first=compile_check, effect=effect)
-    assert new_rc == 1 and new_data["err"] == "fixture effect_denied:" + effect, (source, new_rc, new_data)
+    _require(new_rc == 1 and new_data["err"] == "fixture effect_denied:" + effect, (source, new_rc, new_data))
 
 
 def _pure(old: Path | None, new: Path, source: str, compile_check: bool = True):
     bins = (old, new) if old is not None else (new,)
     for idx, qq in enumerate(bins):
         rc, data = _run(qq, source, check_first=(compile_check and idx == len(bins) - 1))
-        assert rc == 0 and data["pkgs"][0]["uses"] == "pure", (qq, source, rc, data)
+        _require(rc == 0 and data["pkgs"][0]["uses"] == "pure", (qq, source, rc, data))
 
 
 def main() -> None:

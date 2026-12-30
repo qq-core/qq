@@ -122,12 +122,16 @@ _grant(ctx *Ctx,policy const *Policy,mi uint,name str,at *uint,plan *query_cache
 
 // Rebuild from all mounted names, including canonical duplicates that the
 // loader only parsed once. A path checkout belongs to its closest declared root.
-bind(ctx *Ctx,ps *load.PkgState,plan *query_cache.Plan,audit bool=false) uses alloc mem io:
+bind(ctx *Ctx,ps *load.PkgState,plan *query_cache.Plan,q const *Vec<load.QMod>,seen const *map.StrMap,
+ bindings const *Vec<load.Binding>,peers const *Vec<pkg_route.Peer>,routes ?*pkg_audit_rows.Routes) uses alloc mem io:
  if ps.deps.len==0 && ps.resolved.len==0:
   if ctx.grants.len>0 { ctx.grants.clear(); plan.changed=true }
   return
+ audit=routes!=none
  at=0
- local=vec.new<_Root>(); loaded=map.str_new()
+ local=vec.new<_Root>()
+ // The audit indexes mounted roots. The policy check indexes parsed files.
+ loaded=map.str_new()
  for di..ps.deps.len:
   d=ps.deps[di]
   if d.kind!=SPEC_PATH: continue
@@ -142,16 +146,21 @@ bind(ctx *Ctx,ps *load.PkgState,plan *query_cache.Plan,audit bool=false) uses al
   for i..ps.resolved.len:
    if pkg_cache.path_within(path,ps.resolved[i].src_canon):
     _grant(ctx,&ps.policy,mi,ps.pkgs[i].name,&at,plan,audit)
-  if at!=before { loaded.set(path,1); continue }
+    if r=routes: r.add(&loaded,ps.resolved[i].src_canon,path,ps.resolved[i])
+  if at!=before:
+   if !audit: loaded.set(path,1)
+   continue
   best=0
   for root in local:
    if root.path.len>best && pkg_cache.path_within(path,root.path): best=root.path.len
   if best>0:
    for root in local:
-    if root.path.len==best&&pkg_cache.path_within(path,root.path): _grant(ctx,&ps.policy,mi,root.name,&at,plan,audit)
+    if root.path.len==best&&pkg_cache.path_within(path,root.path):
+     _grant(ctx,&ps.policy,mi,root.name,&at,plan,audit)
+     if r=routes: r.add(&loaded,root.path,path,load.PkgInfo{})
  // A warm load can drop the last import or an alias of an earlier module.
  if at<ctx.grants.len { ctx.grants.truncate(at); plan.changed=true }
- if audit: return
+ if r=routes {r.finish(ctx,ps,q,seen,bindings,peers,&loaded);return}
  policy=_SourcePolicy{grants=&ps.policy inputs=pkg_forward.Sources{pins=&ps.pkgs project=ps}}
  sdk=_new_sdk(ps.pkgs.len)
  _check_ast(ctx,&sdk)
@@ -240,7 +249,7 @@ _member(sdk *_Sdk,ctx const *Ctx,im Import,nm str,inputs ?pkg_forward.Sources,im
  if idx==NO: return unresolved
  sdk.members[idx].get(nm) ?? _ABSENT
 
-_matches(ctx const *Ctx,im Import,owner,nm str) bool:
+pkg matches_import(ctx const *Ctx,im Import,owner,nm str) bool:
  if owner.len>0: return import_alias(im)==owner
  if im.kind==IK_ALL: return true
  for j..im.item_n: if ctx.imp_items[im.item_s+j].name==nm: return true
@@ -258,7 +267,7 @@ _call_effect(sdk *_Sdk,ctx const *Ctx,md Mod,ce Expr,externs const *map.StrMap,e
  mem_call=owner.len==0 && (pkg_audit.builtin_effects(builtin_id(nm)) & effect)!=0
  for i..md.imp_n:
   im=ctx.imports[md.imp_s+i]
-  if !_matches(ctx,im,owner,nm): continue
+  if !matches_import(ctx,im,owner,nm): continue
   kind=_member(sdk,ctx,im,nm,inputs)
   if kind==_ABSENT:
    if owner.len>0 || im.kind!=IK_ALL: return false

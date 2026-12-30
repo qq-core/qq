@@ -1,0 +1,59 @@
+/// Track receiver origins through a checked collection loop.
+import ast.*
+import tys.*
+import pkg_audit_flow: Walk,LoopExits
+import pkg_audit_origins as origins
+import pkg_audit_lvalue as places
+import pkg_audit_sites: Recorder
+
+pkg struct Index:
+ lid uint
+ value ?uint
+ outer ?*Index
+
+_count(r *Recorder,ty,value uint) ?uint:
+ sm=r.fc.sm
+ if ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY: return sm.tys[ty].b
+ places.length(r,value)
+
+pkg walk(w *Walk,r *Recorder,sid,d uint) bool uses alloc mem io:
+ st=w.sm.ctx.stmts[sid]
+ info=w.sm.sinfo[sid]
+ ty=w.sm.einfo[st.a].ty
+ // Arrays contribute a value snapshot. An indexed view keeps its original
+ // descriptor and reads from the backing places during each iteration.
+ value=origins.expr(r,st.a)
+ if w.sm.is_ptr(ty): value=places.load(r,value)
+ count=_count(r,ty,value)
+ if (count ??1)==0: return false
+ ordered=r.overlap||st.flag
+ use frame=pkg_audit_loops.Frame{}
+ frame.iteration(r,count,ordered,w.control.frame)
+ iter=Index{lid=info.var2_id value=count outer=w.control.index}
+ step=0
+ while true:
+  iter.value=if !frame.wide&&count!=none: step as ?uint else: none
+  inner=*w
+  inner.control=LoopExits{frame=&frame index=&iter scope=pkg_audit_cleanup.scope(r)}
+  if r.overlap&&r.has_local(info.var_id):
+   collection=places.load(r,value)
+   item=origins.iter_item(r,collection,iter.value)
+   r.set_local(info.var_id,item)
+  use skip=origins.Join{}
+  arms=if st.b==NO: pkg_audit_guard.Arms{taken=true} else: pkg_audit_guard.condition(&inner,st.b,d+1,true,&skip)
+  if arms.taken:
+   inner.invariants(&st,d)
+   body=inner.walk_block(st.c,st.d,d+1)
+   if !body.exits: frame.transfer(r,false)
+   if st.f!=0&&frame.back.live:
+    frame.back.finish(r)
+    check=*w
+    check.control=LoopExits{frame=&frame index=&iter scope=pkg_audit_cleanup.scope(r)}
+    check.invariants(&st,d)
+    frame.transfer(r,false)
+  if arms.other:
+   skip.finish(r)
+   frame.transfer(r,false)
+  if !frame.advance(r,true): break
+  step++
+ frame.finish(r,w.control.frame)

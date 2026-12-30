@@ -1,0 +1,81 @@
+/// Keep the package roots that reached a checked global declaration.
+import ast.*
+import pkg_audit_rows: Routes
+import pkg_audit_sites: Recorder
+
+struct Edge: target,next uint
+struct Mount: mid,group uint
+struct Work: heads Vec<uint>,edges Vec<Edge>,pending Vec<Mount>
+
+Work._edge(from,target uint) uses alloc:
+ if from>=heads.len||target>=heads.len: return
+ edges.push(Edge{target next=heads[from]})
+ heads[from]=edges.len-1
+
+Work._visit(routes *Routes,mid,group uint) uses alloc:
+ if mid>=heads.len||group==0: return
+ for i in routes.first[mid]..routes.first[mid+1]:
+  if routes.mounts[i].group!=group: continue
+  if routes.reached[i]: return
+  routes.reached[i]=true
+  pending.push(Mount{mid group})
+  return
+
+Work._seed(routes *Routes,mid,group uint) uses alloc:
+ if mid>=heads.len||group==0: return
+ if routes.home[mid]==0: routes.home[mid]=group
+ elif routes.home[mid]!=group: routes.home[mid]=NO
+ _visit(routes,mid,group)
+
+_mount(ps const *load.PkgState,groups const *map.StrMap,selected uint) uint:
+ if selected==0: return 0
+ groups.get(ps.resolved[selected-1].src_canon) ??0
+
+pkg resolve(routes *Routes,ctx const *Ctx,ps const *load.PkgState,q const *Vec<load.QMod>,
+ seen const *map.StrMap,bindings const *Vec<load.Binding>,peers const *Vec<pkg_route.Peer>,
+ groups const *map.StrMap) uses alloc:
+ routes.selected.grow_zeros(ctx.imports.len)
+ for b in *bindings: routes.selected[b.slot]=_mount(ps,groups,b.selected)
+ if !routes.overlap: return
+
+ work=Work{heads=vec.filled<uint>(ctx.mods.len,NO)}
+ routes.home.grow_zeros(ctx.mods.len)
+ routes.reached.grow_zeros(routes.mounts.len)
+ use named=vec.zeros<bool>(ctx.imports.len)
+ for item in *q:
+  if item.pkg_idx==NO: continue
+  mid=seen.get(item.canon) else continue
+  work._seed(routes,mid,groups.get(item.pkg_canon) ??0)
+ for b in *bindings:
+  if b.selected==0: continue
+  named[b.slot]=true
+  work._seed(routes,ctx.imports[b.slot].target,routes.selected[b.slot])
+ for mid..ctx.mods.len:
+  m=ctx.mods[mid]
+  for slot in m.imp_s..m.imp_s+m.imp_n:
+   if !named[slot]: work._edge(mid,ctx.imports[slot].target)
+ for p in *peers:
+  target=seen.get(p.path) else continue
+  if p.selected==0: work._edge(p.from,target)
+  else: work._visit(routes,target,_mount(ps,groups,p.selected))
+
+ // A relative edge inherits a root only while the checked target belongs to it.
+ while item=work.pending.pop():
+  edge=work.heads[item.mid]
+  while edge!=NO:
+   next=work.edges[edge]
+   work._visit(routes,next.target,item.group)
+   edge=next.next
+
+pkg group(r *Recorder,mid uint) uint uses alloc:
+ selected=0
+ start=r.options.len
+ for i in r.first[mid]..r.first[mid+1]:
+  if !r.routes.reached[i]: continue
+  root=r.routes.mounts[i].group
+  if selected==0 {selected=root;continue}
+  if start==r.options.len: r.options.push(selected)
+  r.options.push(root)
+ if selected==0: return NO
+ if start==r.options.len: return selected
+ ((r.options.len-start)<<32)|start

@@ -4,7 +4,7 @@ import ast.*; import pkg_cache.*; import pkg_load; import pkg_policy; import pkg
 struct Manifest: found bool, err,root, entry, src_dir, std_dir, text str
 _ST_NONE = 0; pkg const ST_OK = 1; pkg const ST_ERR = 2
 struct DirCache { idx map.StrMap, maps Vec<map.StrMap>, canons Vec<str>, canon_idx map.StrMap, canon_vals Vec<str>, dp Pool }
-struct PkgInfo: src_dir,src_canon str, via uint
+struct PkgInfo: src_dir,src_canon str,via,dir_len uint
 struct LiveImport: name,rest str
 struct PkgState:
  root,lock_root,err str
@@ -21,7 +21,7 @@ struct PkgState:
  pp Pool
 struct QMod: path str, canon str, forced str, pkg_root str, pkg_canon str, pkg_idx uint, in_std bool
 struct ImpRes: st,failed,selected uint, item QMod
-struct Binding: slot uint, path str
+struct Binding: slot,selected uint,path str
 struct AccRes: st uint, canon str
 struct ScopeCfg: dirs,roots const *Vec<str>, win bool
 struct Scope: err Buf, dc *DirCache, ps *PkgState, seen *map.StrMap, opened *load_overlay.Index
@@ -299,19 +299,19 @@ _check_fields(cfg ScopeCfg,sc *Scope,ra *query_cache.RefAcc,m Mod,first peer_ref
 
 struct Edit: path,before,after Buf
 Edit.close() uses alloc { path.close(); before.close(); after.close() }
-load_files(ctx *Ctx,files *Vec<str>,include_dev bool=false,audit bool=false) bool uses alloc mem io: load_edits(ctx,files,[],include_dev,audit=audit)
-load_edits(ctx *Ctx,files const *Vec<str>,edits const []Edit,include_dev bool=false,test_source ?str=none,audit bool=false) bool uses alloc mem io:
+load_files(ctx *Ctx,files *Vec<str>,include_dev bool=false,audit ?*pkg_audit_rows.Routes=none) bool uses alloc mem io:
+ load_edits(ctx,files,[],include_dev,audit=audit)
+load_edits(ctx *Ctx,files const *Vec<str>,edits const []Edit,include_dev bool=false,test_source ?str=none,
+ audit ?*pkg_audit_rows.Routes=none) bool uses alloc mem io:
  plan=query_cache.new(false)
  _load(ctx,files,edits,&plan,[],none,include_dev=include_dev,test_source=test_source,audit=audit)
 /// Replay the same path, package and trust checks. Reuse only identical module inputs.
 load_plan(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,fresh ?const *Manifest=none) bool uses alloc mem io:
  _load(ctx,files,edits,plan,[],none,fresh)
-
 editor(ctx *Ctx,files *Vec<str>,docs const []load_overlay.Source,peers ?*Vec<str>=none,plan ?*query_cache.Plan=none,snapshot ?*load_overlay.Snapshot=none) bool uses alloc mem io:
  local=query_cache.new(false)
  budget=load_overlay.editor_budget()
  _load(ctx,files,[],plan ??&local,docs,peers,none,&budget,snapshot=snapshot)
-
 pkg editor_same(ctx *Ctx,files *Vec<str>,docs const []load_overlay.Source,plan *query_cache.Plan,snap *load_overlay.Snapshot,peer_names const []str) bool uses io alloc mem:
  if plan.locked||plan.edges.len==0||plan.edges.len!=ctx.files.len||snap.paths.len!=ctx.files.len: return false
  budget=load_overlay.editor_budget()
@@ -321,10 +321,10 @@ pkg editor_same(ctx *Ctx,files *Vec<str>,docs const []load_overlay.Source,plan *
 _load_failure(ctx *Ctx,msg str,probe bool) bool uses alloc mem io:
  if probe: return false
  load_error(ctx,msg)
-
-_load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,docs const []load_overlay.Source,peers ?*Vec<str>,
- fresh ?const *Manifest=none,budget ?*load_overlay.Budget=none,include_dev bool=false,test_source ?str=none,
- snapshot ?*load_overlay.Snapshot=none,probe bool=false,peer_names ?const []str=none,audit bool=false) bool uses alloc mem io:
+_load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,docs const []load_overlay.Source,
+ peers ?*Vec<str>,fresh ?const *Manifest=none,budget ?*load_overlay.Budget=none,include_dev bool=false,
+ test_source ?str=none,snapshot ?*load_overlay.Snapshot=none,probe bool=false,peer_names ?const []str=none,
+ audit ?*pkg_audit_rows.Routes=none) bool uses alloc mem io:
  count=0
  if !probe { plan.changed=false; ctx.sdk_module_hint.clear() }
  lsp=pool_new();dc=_dc_new();win=source_path.windows(files)
@@ -485,7 +485,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
    if target==NO && str.starts_with(ctx.imports[slot].path,"std/"):
     plan.changed=true; if tstd.len>0: suggest.native_sdk_hint(ctx,slot,tstd_c)
  if ok && (ctx.errs==0 || docs.len>0): source_path.assign_origins(ctx,&lsp,&q,&seen_p,tstd_c,plan,test_source!=none)
- if ok&&ctx.errs==0: pkg_policy.bind(ctx,&ps,plan,audit)
+ if ok&&ctx.errs==0: pkg_policy.bind(ctx,&ps,plan,&q,&seen_p,&bindings,&rq.peers,audit)
  if docs.len>0 && ps.deps.len>0: pkg_resolve.editor_roots(ctx,&ps)
  if out=peers: opened.publish(&ctx.sp,out)
  plan.locked=ps.has_lock || ps.deps.len!=0

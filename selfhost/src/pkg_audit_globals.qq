@@ -1,0 +1,53 @@
+/// Track evaluated stores in the audit state by checked global ID.
+import ast.*
+import pkg_audit_sites: Recorder
+import pkg_audit_origins as origins
+
+// Each independent walk starts with the values established at startup.
+// Nested calls leave the global slots in the enclosing frame's snapshots.
+pkg reset(r *Recorder) uses alloc:
+ r.base=if r.overlap: r.fc.sm.globals.len else: 0
+ r.locals.reset_zeros(r.base)
+ for i..r.startup.len: r.locals[i]=r.startup[i]
+ r.frames.clear()
+
+pkg slot(r *Recorder,gid uint) uint:
+ if r.overlap&&gid<r.fc.sm.globals.len&&gid<r.locals.len: gid else: NO
+
+// Zero means no write has been modelled along the current path.
+pkg stored(r *Recorder,gid uint) uint:
+ at=slot(r,gid)
+ if at==NO: 0 else: r.locals[at]
+
+// Snapshot global values alongside call operands before weakening either.
+pkg collect_writes(r *Recorder,out *pkg_audit_opaque.Writes) uses alloc:
+ sm=r.fc.sm
+ for i..sm.globals.len: out.add(r,r.locals[i],sm.globals[i].ty)
+
+// A possible replacement can change the origin of a field. Keep any old
+// addresses that may still be stored there when the call returns.
+_weaken(r *Recorder,value,depth uint) uint uses alloc:
+ if depth>=64: return origins.either(r,value,NO)
+ if origins.has_parts(value):
+  n=origins.size(value)
+  out=origins.parts(r,n)
+  for i..n:
+   child=origins.part(r,value,i)
+   g=_weaken(r,child,depth+1)
+   r.options[(out&NO)+i]=g
+  return out
+ sid=origins.record_id(r,value)
+ if sid<r.fc.sm.structs.len:
+  out=origins.record(r,sid,NO)
+  for i..r.fc.sm.structs[sid].f_n:
+   child=origins.known_field(r,value,i)
+   g=_weaken(r,child,depth+1)
+   origins.store_field(r,out,i,g)
+  return out
+ origins.either(r,value,NO)
+
+pkg clobber(r *Recorder) uses alloc:
+ if !r.overlap: return
+ for i..r.fc.sm.globals.len:
+  value=_weaken(r,r.locals[i],0)
+  r.locals[i]=value

@@ -1,0 +1,86 @@
+/// Keep the caller state and payload attached to each reaching error tag.
+import ast.*
+import tys: ExprInfo
+import pkg_audit_sites: Recorder
+import pkg_audit_origins as origins
+
+// A zero tag is an unknown failure. A zero state in the call cache
+// means the function could not write to any caller slot.
+pkg struct Edge: tag,state,payload uint
+
+// The checker registers each runtime tag and rejects ambiguous spellings.
+pkg code(tag str) uint: pool.fnv1a_32(tag)+1
+
+pkg count(edges uint) uint: edges>>32
+
+pkg at(r const *Recorder,edges,i uint) Edge: r.failure_edges[(edges&NO)+i]
+
+pkg save(r *Recorder,edges const []Edge) uint uses alloc:
+ if edges.len==0: return 0
+ start=r.failure_edges.len
+ r.failure_edges.extend_slice(edges)
+ (edges.len<<32)|start
+
+pkg one(r *Recorder,edge Edge) uint uses alloc:
+ start=r.failure_edges.len
+ r.failure_edges.push(edge)
+ (1<<32)|start
+
+_states(r *Recorder,a,b uint) uint uses alloc:
+ if a==0: return b
+ if b==0: return a
+ origins.either(r,a,b)
+
+pkg merge(r *Recorder,current *Edge,edge Edge) uses alloc:
+ current.state=_states(r,current.state,edge.state)
+ current.payload=origins.either(r,current.payload,edge.payload)
+
+pkg add(r *Recorder,edges *Vec<Edge>,edge Edge) uses alloc:
+ for i..edges.len:
+  if edges[i].tag!=edge.tag: continue
+  merge(r,&edges[i],edge)
+  return
+ edges.push(edge)
+
+pkg either(r *Recorder,a,b uint) uint uses alloc:
+ if a==0: return b
+ if b==0||a==b: return a
+ use edges=vec.new<Edge>()
+ for i..count(a): edges.push(at(r,a,i))
+ for i..count(b):
+  edge=at(r,b,i)
+  add(r,&edges,edge)
+ save(r,edges[..])
+
+// A checked call with a finite error set can narrow an opaque body.
+pkg bounded(r *Recorder,edges uint,info ExprInfo) uint uses alloc:
+ if edges==0||info.err_n==0: return edges
+ first=0
+ while first<count(edges)&&at(r,edges,first).tag!=0: first++
+ if first==count(edges): return edges
+ use known=vec.new<Edge>()
+ for i..count(edges):
+  edge=at(r,edges,i)
+  if edge.tag!=0: add(r,&known,edge)
+  else:
+   for j..info.err_n:
+    slot=info.err_s+j
+    sm=r.fc.sm
+    tag=code(sm.strs[slot])
+    payload=pkg_audit_calls.unknown(sm,err_payload.ty(sm,slot))
+    add(r,&known,Edge{=tag state=edge.state =payload})
+ save(r,known[..])
+
+pkg with_caller(r *Recorder,edges uint) uint uses alloc:
+ if edges==0: return 0
+ state=pkg_audit_frames.capture(r)
+ start=r.failure_edges.len
+ for i..count(edges):
+  edge=at(r,edges,i)
+  edge.state=state
+  r.failure_edges.push(edge)
+ (count(edges)<<32)|start
+
+pkg unknown(r *Recorder) uint uses alloc:
+ state=pkg_audit_frames.capture(r)
+ one(r,Edge{=state})

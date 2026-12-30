@@ -1,0 +1,6 @@
+/// Local slots used by a checked global initializer.
+pkg struct Slots: first,count uint
+
+pkg record_locals(slots *Vec<Slots>,gid,first,end uint) uses alloc:
+ while slots.len<=gid: slots.push(Slots{})
+ slots[gid]=Slots{first count=end - first}

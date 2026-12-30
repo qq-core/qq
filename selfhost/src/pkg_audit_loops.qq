@@ -1,0 +1,77 @@
+/// Keep the origins reaching the next iteration separate from those leaving the loop.
+import ast.*
+import pkg_audit_sites: Recorder
+import pkg_audit_origins: Join
+
+pkg struct Frame:
+ back,done Join
+ head Vec<uint>
+ remaining,span,steps,fuel uint
+ exact,endless,wide,ordered bool
+
+Frame.close() uses alloc {back.close();done.close();head.close()}
+
+_count(r *Recorder,st const *Stmt) uint:
+ if st.kind!=SK_FOR_RANGE: return 0
+ lo=scfg_lower_loop.range_bound(r.fc.sm,st.a) else return 0
+ hi=scfg_lower_loop.range_bound(r.fc.sm,st.b) else return 0
+ hi-lo+(if st.flag: 1 else: 0)
+
+pkg Frame.start(r *Recorder,st const *Stmt,enters bool,parent ?*Frame) uses alloc:
+ _start(r,_count(r,st),enters,st.kind==SK_WHILE,parent)
+
+pkg Frame.iteration(r *Recorder,count ?uint,ordered bool,parent ?*Frame) uses alloc:
+ self.ordered=ordered
+ _start(r,count ??0,count!=none,false,parent)
+
+Frame._start(r *Recorder,count uint,enters,is_while bool,parent ?*Frame) uses alloc:
+ remaining=count
+ exact=enters&&remaining!=0
+ endless=enters&&is_while
+ if !enters: done.include(r)
+ span=1;fuel=128
+ if outer=parent {fuel=outer.fuel;wide=outer.wide}
+ if remaining==1: return
+ if wide: _widen(r)
+ else: head.extend_slice(r.locals[..])
+
+pkg Frame.transfer(r *Recorder,is_break bool) uses alloc:
+ if is_break: done.include(r)
+ else: back.include(r)
+
+// Compare sets rather than their storage offsets. Double the checkpoint
+// interval to detect cycles such as swapping two receivers on each pass.
+Frame._cycle(r *Recorder) bool uses alloc:
+ steps++
+ for i..head.len:
+  if !pkg_audit_origins.same(r,head[i],r.locals[i]):
+   if steps==span:
+    head.clear();head.extend_slice(r.locals[..])
+    steps=0;span*=2
+   return false
+ true
+
+// Nested loops share the replay budget. On exhaustion visit the body
+// once with unknown incoming bindings so later routes cannot disappear.
+_widen(r *Recorder):
+ for i..r.locals.len: r.locals[i]=NO
+
+pkg Frame.advance(r *Recorder,exits bool) bool uses alloc:
+ if !exits: back.include(r)
+ if !back.live: return false
+ back.finish(r);back.after.clear();back.live=false
+ last=remaining==1||wide
+ if remaining!=0: remaining--
+ if !last&&(!exact||!ordered)&&_cycle(r):
+  if exact: remaining%=steps
+  last=!exact||remaining==0
+ if !endless&&(!exact||last): done.include(r)
+ if last: return false
+ if fuel==0 {wide=true;_widen(r)}
+ else: fuel--
+ true
+
+pkg Frame.finish(r *Recorder,parent ?*Frame) bool uses alloc:
+ if outer=parent: outer.fuel=fuel
+ done.finish(r)
+ !done.live

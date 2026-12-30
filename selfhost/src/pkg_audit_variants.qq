@@ -1,0 +1,118 @@
+/// Preserve checked enum alternatives and their ordered payload origins.
+import ast.*
+import tys.*
+import pkg_audit_origins as origins
+import pkg_audit_sites: Recorder
+
+_ENUM=1<<60
+_TAG=15<<60
+_OPEN=1<<59
+
+pkg struct Alternative: tag,group,fields uint
+
+pkg is_variant(value uint) bool: (value&_TAG)==_ENUM
+
+pkg open(value uint) bool: !is_variant(value)||(value&_OPEN)!=0
+
+pkg count(value uint) uint: if is_variant(value): (value&~(_TAG|_OPEN))>>32 else: 0
+
+pkg enum_id(r *Recorder,value uint) uint: if is_variant(value): r.options[value&NO] else: NO
+
+pkg group(r *Recorder,value uint) uint: if is_variant(value): r.options[(value&NO)+1] else: value
+
+pkg at(r *Recorder,value,i uint) Alternative:
+ s=(value&NO)+2+3*i
+ Alternative{r.options[s] r.options[s+1] r.options[s+2]}
+
+_put(r *Recorder,value,i uint,alt Alternative):
+ s=(value&NO)+2+3*i
+ r.options[s]=alt.tag
+ r.options[s+1]=alt.group
+ r.options[s+2]=alt.fields
+
+_new(r *Recorder,eid,route,n uint) uint uses alloc:
+ s=r.options.len
+ r.options.grow_zeros(s+2+3*n)
+ r.options[s]=eid;r.options[s+1]=route
+ _ENUM|(n<<32)|s
+
+pkg single(r *Recorder,eid uint,alt Alternative) uint uses alloc:
+ out=_new(r,eid,alt.group,1)
+ _put(r,out,0,alt)
+ out
+
+_index(r *Recorder,value,tag uint) uint:
+ for i..count(value): if at(r,value,i).tag==tag: return i
+ NO
+
+pkg alternative(r *Recorder,value,tag uint) ?Alternative:
+ i=_index(r,value,tag)
+ if i!=NO: at(r,value,i) else: none
+
+pkg same(r *Recorder,a,b uint) bool:
+ if !is_variant(a)||!is_variant(b)||enum_id(r,a)!=enum_id(r,b)||open(a)!=open(b)||count(a)!=count(b): return false
+ if !origins.same(r,group(r,a),group(r,b)): return false
+ for i..count(a):
+  x=at(r,a,i);y=alternative(r,b,x.tag) else return false
+  if !origins.same(r,x.group,y.group)||!origins.same(r,x.fields,y.fields): return false
+ true
+
+pkg either(r *Recorder,a,b uint) uint uses alloc:
+ if !is_variant(a) {x=a;a=b;b=x}
+ if !is_variant(b):
+  eid=enum_id(r,a);g=group(r,a)
+  via=origins.either(r,g,b)
+  if open(a)&&origins.same(r,g,via): return a
+  out=_new(r,eid,via,count(a))|_OPEN
+  for i..count(a): _put(r,out,i,at(r,a,i))
+  return out
+ if enum_id(r,a)!=enum_id(r,b): return NO
+ eid=enum_id(r,a);ga=group(r,a);gb=group(r,b)
+ via=origins.either(r,ga,gb)
+ out=_new(r,eid,via,count(a)+count(b))
+ n=0
+ for i..count(a):
+  x=at(r,a,i)
+  if y=alternative(r,b,x.tag):
+   x.group=origins.either(r,x.group,y.group)
+   x.fields=origins.either(r,x.fields,y.fields)
+  _put(r,out,n,x);n++
+ for i..count(b):
+  y=at(r,b,i)
+  if _index(r,a,y.tag)==NO {_put(r,out,n,y);n++}
+ (out&NO)|_ENUM|((a|b)&_OPEN)|(n<<32)
+
+pkg freeze(r *Recorder,value,depth uint) uint uses alloc:
+ out=0
+ for i..count(value):
+  alt=at(r,value,i)
+  fields=pkg_audit_calls.freeze(r,alt.fields,depth+1)
+  if fields==alt.fields: continue
+  if out==0:
+   out=_new(r,enum_id(r,value),group(r,value),count(value))|(value&_OPEN)
+   for j..count(value): _put(r,out,j,at(r,value,j))
+  alt.fields=fields;_put(r,out,i,alt)
+ if out==0: value else: out
+
+pkg has_refs(r *Recorder,value,depth uint) bool:
+ for i..count(value):
+  if origins.has_refs(r,at(r,value,i).fields,depth+1): return true
+ false
+
+pkg tagged_id(sm *Sema,ty uint) uint:
+ if ty>=sm.tys.len||ty==T_ERR: return NO
+ eid=sm.enum_of(ty)
+ if eid<sm.enums.len&&sm.enums[eid].is_tagged: eid else: NO
+
+pkg constructor(r *Recorder,id uint,info ExprInfo,fields uint=0) uint uses alloc:
+ sm=r.fc.sm;ctx=sm.ctx;e=sm.enums[info.r1]
+ if !e.is_tagged: return 0
+ mid=if e.is_mono: e.orig_mod else: e.module
+ name=if e.is_mono: e.orig_name else: e.name
+ ex=ctx.exprs[id];prefix=""
+ if ex.kind==EK_FIELD:
+  owner=ctx.exprs[ex.a]
+  if owner.kind==EK_GENERIC_REF: owner=ctx.exprs[owner.a]
+  if owner.kind==EK_FIELD&&ctx.exprs[owner.a].kind==EK_IDENT: prefix=ctx.exprs[owner.a].s
+ g=origins.named_route(r,r.fc.module,r.group,mid,prefix,name)
+ single(r,info.r1,Alternative{info.r2 g fields})

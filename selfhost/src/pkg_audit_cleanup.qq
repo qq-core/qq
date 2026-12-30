@@ -1,0 +1,197 @@
+/// Attribute cleanup effects to the binding or expression that triggers them.
+import ast.*
+import tys.*
+import pkg_audit_sites: Recorder
+import pkg_audit_flow: Walk
+import pkg_audit_variants as variants
+
+struct _Visit: fid,via uint
+
+pkg struct Scope: locals,defers uint
+pkg struct Deferred: s,n,locals uint
+pkg struct LocalDrop: lid,use_sid uint
+
+pkg scope(r *Recorder) Scope: Scope{r.drops.len r.defers.len}
+
+pkg defer_block(r *Recorder,s,n uint) uses alloc:
+ r.defers.push(Deferred{s n r.drops.len})
+
+_close(w *Walk,r *Recorder,fid,file,line,id,via uint) uses alloc mem:
+ w.mark_fn(fid,id,via)
+ r.cleanup(fid,file,line,id,via)
+
+// A structural helper deduplicates its callees. Two fields can still
+// select different package roots for the same checked close method.
+_children(r *Recorder,hi,via uint,todo *Vec<_Visit>) uses alloc:
+ sm=r.fc.sm
+ t=sm.tys[sm.drops.h_tys[hi]]
+ if r.overlap&&t.kind==K_STRUCT:
+  si=sm.structs[t.a]
+  for i..si.f_n:
+   child=drop_plan.call_of(&sm.drops,sm.sfields[si.f_s+i].ty)
+   if child==NO: continue
+   g=pkg_audit_origins.field(r,t.a,i,via)
+   todo.push(_Visit{child if g!=0||si.module==NO: g else: via})
+  return
+ if r.overlap&&t.kind==K_ENUM&&variants.enum_id(r,via)==t.a:
+  en=sm.enums[t.a]
+  for i..variants.count(via):
+   alt=variants.at(r,via,i);v=sm.evars[en.v_s+alt.tag]
+   for j..v.f_n:
+    child=drop_plan.call_of(&sm.drops,sm.vfields[v.f_s+j].ty)
+    if child!=NO: todo.push(_Visit{child pkg_audit_origins.part(r,alt.fields,j)})
+  if !variants.open(via): return
+  via=variants.group(r,via)
+ if r.overlap&&t.kind==K_ARRAY: via=pkg_audit_origins.elements(r,via)
+ for i..sm.drops.h_cn[hi]: todo.push(_Visit{sm.drops.h_cp[sm.drops.h_cs[hi]+i] via})
+
+pkg mark(w *Walk,fid,file,line uint,id uint=NO,via uint=0) uses alloc mem:
+ if fid>=w.fn_live.len: return
+ r=w.sites else {w.mark_fn(fid,id);return}
+ sm=r.fc.sm
+ if r.overlap&&via==0: via=pkg_audit_origins.expr(r,id)
+ if !drop_plan.is_helper(sm,fid) {_close(w,r,fid,file,line,id,via);return}
+ use todo=vec.new<_Visit>()
+ use seen=map.u64_new_fast()
+ todo.push(_Visit{fid via})
+ while item=todo.pop():
+  f=item.fid;g=item.via
+  if prev=seen.get(f):
+   g=pkg_audit_origins.either(r,g,prev)
+   if pkg_audit_origins.same(r,g,prev): continue
+  seen.set(f,g)
+  hi=drop_plan.helper_idx(sm,f)
+  if hi==NO {_close(w,r,f,file,line,id,g);continue}
+  _children(r,hi,g,&todo)
+
+pkg params(w *Walk,r *Recorder) uses alloc mem:
+ sm=r.fc.sm;fid=r.fc.fn_id
+ if !drop_plan.fn_has_drops(sm,fid): return
+ base,n=drop_plan.fn_locs(sm,fid)
+ for lid..n: if sm.drops.loc_drops[base+lid].is_param: local(w,r,lid,later=true)
+
+// The assignment drops the previous value. Only the value still in the
+// slot when the scope exits can reach the binding's automatic cleanup.
+pkg local(w *Walk,r *Recorder,lid uint,id uint=NO,later bool=false,source uint=0) uses alloc mem:
+ sm=r.fc.sm;fid=r.fc.fn_id
+ ld=drop_plan.loc_drop(sm,fid,lid)
+ if ld.kind==drop_plan.DROP_NONE: return
+ if later&&r.has_local(lid)&&(ld.has_rep||ld.no_init||ld.kind==drop_plan.DROP_FLAG):
+  r.drops.push(LocalDrop{=lid use_sid=NO})
+  r.set_local(ld.flag_lid,if ld.no_init: 0 else: 1)
+  return
+ via=if id==NO&&r.has_local(lid): r.local(lid) else: source
+ if ld.is_param&&sm.fns[fid].decl!=0:
+  fd=sm.ctx.fndecls[(sm.fns[fid].decl as uint)-1]
+  if lid<fd.par_n:
+   p=sm.ctx.params[fd.par_s+lid]
+   mark(w,ld.cfid,fd.file,p.line,id,via)
+   return
+ mark(w,ld.cfid,ld.fi,ld.ln,id,via)
+
+_locals(w *Walk,r *Recorder,start,end,skip uint) uses alloc mem io:
+ sm=r.fc.sm;fid=r.fc.fn_id
+ while end>start:
+  end--
+  entry=r.drops[end]
+  if entry.use_sid!=NO:
+   pkg_audit_managed.run(w,r,entry.use_sid)
+   continue
+  lid=entry.lid
+  if lid==skip: continue
+  flag=drop_plan.loc_drop(sm,fid,lid).flag_lid
+  if r.has_local(flag)&&r.local(flag)==0: continue
+  local(w,r,lid)
+
+// A defer can see mutations made since its declaration. Run each group of
+// later drops first, then the defer. Its nested scopes own only new entries.
+pkg exit(w *Walk,d uint,start Scope=Scope{},ret uint=NO) bool uses alloc mem io:
+ r=w.sites else return false
+ n=r.defers.len
+ end=r.drops.len
+ if end==start.locals&&n==start.defers: return false
+ skip=drop_plan.ret_skip_lid(r.fc.sm,r.fc.fn_id,ret)
+ while n>start.defers:
+  n--
+  body=r.defers[n]
+  _locals(w,r,body.locals,end,skip)
+  end=body.locals
+  if w.walk_block(body.s,body.n,d+1).exits: return true
+ _locals(w,r,start.locals,end,skip)
+ false
+
+// Error propagation is one successor. The success successor keeps the
+// locals and cleanup flags it had before cleanup on the error path.
+pkg propagate(w *Walk,r *Recorder,d uint,failure uint=0,failed bool=true) uses alloc mem io:
+ if r.completed==none&&r.drops.len==0&&r.defers.len==0: return
+ use saved=pkg_audit_origins.Join{}
+ if r.defers.len!=0||failure!=0||(r.overlap&&r.drops.len!=0): saved.include(r)
+ if failure==0:
+  if !exit(w,d): pkg_audit_frames.complete(r,failed)
+  saved.finish(r)
+  return
+ for i..pkg_audit_failures.count(failure):
+  edge=pkg_audit_failures.at(r,failure,i)
+  pkg_audit_frames.restore(r,edge.state)
+  if !exit(w,d): pkg_audit_frames.complete(r,failed,edge.tag,edge.payload)
+  saved.finish(r)
+
+// Compiler-generated guard flags have dedicated local slots, so the
+// existing branch and loop joins can retain their possible values.
+_flags(r *Recorder,s,n uint):
+ for i..n:
+  action=r.fc.sm.drops.flag_acts[s+i]
+  r.set_local(action.flag_lid,action.val)
+
+pkg unpacked(w *Walk,r *Recorder,sid,id uint) uses alloc mem:
+ sm=r.fc.sm
+ start,n=drop_plan.unp_drops_of(sm,sid)
+ if n==0: return
+ values=if r.overlap: pkg_audit_origins.expr(r,id) else: 0
+ for i..n:
+  ud=sm.drops.unp_drops[start+i]
+  mark(w,ud.cfid,ud.fi,ud.ln,id,pkg_audit_origins.part(r,values,ud.idx))
+
+_replace(w *Walk,r *Recorder,sid,slot,place uint=0) uses alloc mem:
+ sm=r.fc.sm
+ act=drop_plan.rep_act(sm,sid,slot)
+ if act.cfid==NO||act.kind==drop_plan.REP_NONE: return
+ if act.kind==drop_plan.REP_FLAG&&r.has_local(act.flag_lid)&&r.local(act.flag_lid)==0: return
+ st=sm.ctx.stmts[sid]
+ id=if act.target!=NO: act.target elif st.kind==SK_ASSIGN: st.a else: NO
+ via=if act.target==NO: r.local(act.lid) else: pkg_audit_lvalue.load(r,place)
+ mark(w,act.cfid,st.file,st.line,id,via)
+
+// The function summary also includes cleanup in branches that a constant
+// guard excluded. Only visit actions at statements reached by the walk.
+pkg stmt(w *Walk,r *Recorder,sid,place uint=0) uses alloc mem:
+ sm=r.fc.sm
+ if !drop_plan.fn_has_drops(sm,r.fc.fn_id)||sid>=sm.sinfo.len: return
+ st=sm.ctx.stmts[sid];si=sm.sinfo[sid]
+ if st.kind==SK_UNPACK:
+  unpacked(w,r,sid,st.c)
+  if si.var_id!=NO:
+   values=if r.overlap: pkg_audit_origins.expr(r,st.c) else: 0
+   for j..si.extra:
+    if sm.unpack_new(si,j): local(w,r,sm.tids[si.var_id+j],st.c,true,pkg_audit_origins.part(r,values,j))
+    else: _replace(w,r,sid,j)
+ elif st.kind==SK_ASSIGN&&!si.is_new: _replace(w,r,sid,0,place)
+ elif st.kind in SK_DECL,SK_ASSIGN:
+  local(w,r,si.var_id,if st.kind==SK_DECL: st.b else: st.c,true)
+ if r.drops.len!=0:
+  s,n=drop_plan.stmt_acts(sm,sid)
+  _flags(r,s,n)
+
+pkg temporary(w *Walk,r *Recorder,id,d uint,failure uint) uses alloc mem io:
+ if r.drops.len!=0:
+  s,n=drop_plan.expr_acts(r.fc.sm,id)
+  _flags(r,s,n)
+ e=w.sm.ctx.exprs[id]
+ if e.kind==EK_TRY&&drop_live.try_can_exit(r.fc.sm,id,e.a):
+  failed=w.sm.einfo[e.a].fallible
+  if !failed||!r.overlap||failure!=0: propagate(w,r,d,failure,failed)
+ action=drop_plan.temp_action(r.fc.sm,id)
+ if (action & drop_plan.TEMP_NO_SKIP)!=0: return
+ cf=action & ~(drop_plan.TEMP_DISCARD|drop_plan.TEMP_GUARD|drop_plan.TEMP_INDEX)
+ ex=w.sm.ctx.exprs[id]
+ mark(w,cf,ex.file,ex.line,id)

@@ -1,0 +1,147 @@
+/// Visit matching arms with the origins of their checked payload slots.
+import ast.*
+import tys.*
+import pkg_audit_flow: Walk,Paths
+import pkg_audit_sites: Recorder
+import pkg_audit_origins as origins
+import pkg_audit_variants as variants
+
+// A known scalar selects its first matching arm, including no arm.
+_selected_arm(sm *Sema,scrut,start,n uint,truth ?bool) uint:
+ value=0
+ if b=truth: value=if b: 1 else: 0
+ elif bound=scfg_lower_loop.range_bound(sm,scrut): value=bound
+ else: return NO
+ for i..n:
+  arm=sm.ctx.arms[start+i]
+  for j..arm.p_n:
+   pid=arm.p_s+j
+   p=sm.ctx.pats[pid]
+   if p.kind==PK_WILD: return i
+   if p.kind in PK_INT,PK_CHAR:
+    if value==(if p.neg: 0-p.ival else: p.ival): return i
+   elif p.kind==PK_RANGE:
+    lo,width,mode=p.range_bounds(false)
+    if mode==2||(mode==1&&value-lo<=width): return i
+   elif p.kind==PK_VAR&&sm.pinfo[pid].is_const&&!sm.pinfo[pid].is_str:
+    if sm.pinfo[pid].vid==value: return i
+   else: return NO
+ n
+
+struct _Selection: arm,pat uint
+
+_selection(sm *Sema,tag,start,n uint) _Selection:
+ for i in start..start+n:
+  ar=sm.ctx.arms[i]
+  for pid in ar.p_s..ar.p_s+ar.p_n:
+   p=sm.ctx.pats[pid];pi=sm.pinfo[pid]
+   if p.kind==PK_WILD||(p.kind==PK_VAR&&!pi.is_const&&pi.vid==tag): return _Selection{i pid}
+ _Selection{arm=NO}
+
+_drops(w *Walk,r *Recorder,which _Selection,scrut,value uint,alt variants.Alternative) uses alloc mem:
+ sm=r.fc.sm
+ start,n=drop_plan.match_drops_of(sm,which.arm)
+ hit=sm.pinfo[which.pat].vid
+ for i..n:
+  ud=sm.drops.unp_drops[start+i]
+  if ud.idx!=NO&&ud.idx>>16!=hit: continue
+  via=if ud.idx==NO: value else: origins.part(r,alt.fields,ud.idx&0xffff)
+  pkg_audit_cleanup.mark(w,ud.cfid,ud.fi,ud.ln,scrut,via)
+
+_enum_arm(w *Walk,r *Recorder,which _Selection,scrut,value,d uint,alt variants.Alternative) Paths uses alloc mem io:
+ sm=r.fc.sm;ar=sm.ctx.arms[which.arm]
+ start=pkg_audit_cleanup.scope(r)
+ r.set_local(drop_plan.branch_act(sm,drop_plan.BR_MATCH,which.arm),0)
+ first=sm.pinfo[ar.p_s]
+ for i..first.b_n:
+  pb=sm.pbinds[first.b_s+i]
+  if pb.var_id==NO: continue
+  slot=patterns.bind_index(sm,ar.p_s,which.pat,i)
+  via=if slot!=NO: origins.part(r,alt.fields,slot) else: NO
+  if via==0: via=pkg_audit_calls.unknown(sm,pb.ty)
+  r.set_local(pb.var_id,via)
+  pkg_audit_cleanup.local(w,r,pb.var_id,later=true,source=via)
+ _drops(w,r,which,scrut,value,alt)
+ branch=w.walk_block(ar.b_s,ar.b_n,d+1)
+ if !branch.exits: branch.exits=pkg_audit_cleanup.exit(w,d,start)
+ r.drops.truncate(start.locals)
+ r.defers.truncate(start.defers)
+ branch
+
+_enum(w *Walk,r *Recorder,eid,scrut,a_s,a_n,d,input uint) Paths uses alloc mem io:
+ sm=r.fc.sm
+ if variants.is_variant(input)&&variants.enum_id(r,input)!=eid: input=0
+ open=variants.open(input)
+ known=variants.count(input)
+ if known==1&&!open:
+  alt=variants.at(r,input,0)
+  which=_selection(sm,alt.tag,a_s,a_n)
+  if which.arm==NO: return Paths{}
+  return _enum_arm(w,r,which,scrut,input,d,alt)
+ via=variants.group(r,input)
+ n=known+(if open: sm.enums[eid].v_n else: 0)
+ info=sm.einfo[scrut]
+ // Each tag chooses its first applicable pattern and its own binding order.
+ use join=origins.Join{}
+ join.start(r)
+ paths=Paths{exits=true};fallthrough=false
+ for i..n:
+  alt=if i<known: variants.at(r,input,i) else: variants.Alternative{i-known via NO}
+  which=_selection(sm,alt.tag,a_s,a_n)
+  value=variants.single(r,eid,alt)
+  if r.overlap&&info.rk==RK_LOCAL&&!sm.is_ptr(info.ty): r.set_local(info.r1,value)
+  if which.arm==NO:
+   fallthrough=true
+   join.arm(r,false)
+   continue
+  branch=_enum_arm(w,r,which,scrut,value,d,alt)
+  paths=pkg_audit_flow.merge(w,paths,branch)
+  join.arm(r,branch.exits)
+ join.finish(r)
+ if fallthrough: Paths{} else: paths
+
+_enum_value(r *Recorder,eid,scrut uint) uint uses alloc:
+ sm=r.fc.sm
+ if r.overlap:
+  value=origins.expr(r,scrut)
+  return pkg_audit_lvalue.load(r,value)
+ ex=sm.ctx.exprs[scrut]
+ info=sm.einfo[if ex.kind==EK_CALL: ex.a else: scrut]
+ if info.rk==RK_ENUM_VAL&&info.r1==eid:
+  return variants.single(r,eid,variants.Alternative{info.r2 0 NO})
+ 0
+
+pkg walk(w *Walk,scrut,a_s,a_n,d uint) Paths uses alloc mem io:
+ sm=w.sm
+ value=w.walk_expr(scrut,d+1)
+ if value.exits: return value
+ selected=NO
+ use join=origins.Join{}
+ if r=w.sites:
+  ty=sm.einfo[scrut].ty
+  eid=variants.tagged_id(r.fc.sm,ty)
+  if eid!=NO:
+   input=_enum_value(r,eid,scrut)
+   if r.overlap||input!=0: return _enum(w,r,eid,scrut,a_s,a_n,d,input)
+  selected=_selected_arm(r.fc.sm,scrut,a_s,a_n,value.truth)
+  if selected==NO: join.start(r)
+ paths=Paths{exits=true}
+ for i..a_n:
+  if selected!=NO&&i!=selected: continue
+  ar=sm.ctx.arms[a_s+i]
+  if r=w.sites:
+   pkg_audit_cleanup.unpacked(w,r,drop_plan.MATCH_UNP_TAG|(a_s+i),scrut)
+   for j..ar.p_n:
+    pi=sm.pinfo[ar.p_s+j]
+    for k..pi.b_n: pkg_audit_cleanup.local(w,r,sm.pbinds[pi.b_s+k].var_id,scrut)
+  branch=w.walk_block(ar.b_s,ar.b_n,d+1)
+  if selected!=NO: return branch
+  if r=w.sites: join.arm(r,branch.exits)
+  paths=pkg_audit_flow.merge(w,paths,branch)
+ if selected==NO:
+  if r=w.sites:
+   ty=sm.einfo[scrut].ty
+   full=ty!=NO&&ty!=T_ERR&&return_flow.exhaustive(r.fc.sm,ty,a_s,a_n)
+   join.finish(r,!full)
+   if full: return paths
+ Paths{}

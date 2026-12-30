@@ -1,0 +1,53 @@
+/// Local slots shared by nested audit calls and joined at each completed call path.
+import ast.*
+import pkg_audit_sites: Recorder
+import pkg_audit_origins as origins
+import pkg_audit_failures as failures
+
+// A frame identity prevents an expired reference from naming the next call's locals.
+pkg extend(r *Recorder,count uint) uses alloc:
+ end=r.base+count
+ r.locals.grow_zeros(end)
+ if !r.overlap||count==0: return
+ token=r.options.len
+ r.options.push(0)
+ r.frames.grow_zeros(end)
+ for i in r.base..end: r.frames[i]=token
+
+pkg struct Completion:
+ success Vec<uint>
+ errors Vec<failures.Edge>
+ track,succeeded bool
+Completion.close() uses alloc {success.close();errors.close()}
+
+pkg complete(r *Recorder,failed bool=false,tag uint=0,payload uint=0) uses alloc:
+ done=r.completed else return
+ if failed:
+  state=if done.track: _capture(r,r.base) else: 0
+  failures.add(r,&done.errors,failures.Edge{=tag =state =payload})
+  return
+ done.succeeded=true
+ if !done.track: return
+ if done.success.len==0: done.success.extend_slice(r.locals[..r.base])
+ else:
+  for i..r.base: done.success[i]=origins.either(r,done.success[i],r.locals[i])
+
+pkg Completion.resume(r *Recorder,start uint):
+ r.locals.truncate(start)
+ r.frames.truncate(start)
+ for i..success.len: r.locals[i]=success[i]
+
+// Save only the slots visible to the enclosing frame.
+_capture(r *Recorder,n uint) uint uses alloc:
+ g=origins.parts(r,n)
+ for i..n: r.options[(g&NO)+i]=r.locals[i]
+ g
+
+pkg capture(r *Recorder) uint uses alloc: _capture(r,r.locals.len)
+
+pkg restore(r *Recorder,state uint):
+ for i..origins.size(state):
+  value=origins.part(r,state,i)
+  r.locals[i]=value
+
+pkg struct Outcome: value,failure uint,only_failure bool

@@ -1,0 +1,79 @@
+/// Keep startup values in checked declaration order before walking entry points.
+import ast.*
+import pkg_audit_flow: Walk
+import pkg_audit_sites: Recorder
+import pkg_audit_origins as origins
+
+_evaluate(w Walk,gid,group,unknown uint,report bool) uses alloc mem io:
+ parent=w.sites else return
+ sm=parent.fc.sm
+ g=sm.globals[gid]
+ fc=chk.FnCtx{=sm report=false}
+ use results=map.u64_new_fast()
+ use captures=map.u64_new_fast()
+ use pending=vec.new<audit.Pending>()
+ use drops=vec.new<pkg_audit_cleanup.LocalDrop>()
+ use defers=vec.new<pkg_audit_cleanup.Deferred>()
+ use quiet=pkg_audit_calls.init()
+ child=*parent
+ child.fc=&fc
+ child.results=&results
+ child.drops=&drops
+ child.defers=&defers
+ child.provenance_only=!report
+ if !report {child.calls=&quiet;child.captures=&captures}
+ child.enter(sm.fns.len+gid,group)
+ slots=if gid<parent.routes.init_slots.len: parent.routes.init_slots[gid] else: chk_global.Slots{}
+ child.base=sm.globals.len;child.local_first=slots.first
+ pkg_audit_frames.extend(&child,slots.count)
+ inner=w
+ inner.sites=&child;inner.pending=&pending
+ paths=inner.walk_expr(g.val,0)
+ complete=!paths.exits&&inner.pending.len==0
+ inner.drain_pending()
+ result=inner.sites else return
+ value=if complete: origins.expr(result,g.val) else: 0
+ result.locals[gid]=if value!=0: value else: unknown
+ result.locals.truncate(result.base)
+ result.frames.clear()
+
+_initial(w Walk,gi uint) uses alloc mem io:
+ r=w.sites else return
+ sm=r.fc.sm
+ g=sm.globals[gi]
+ if g.val==NO: return
+ report=reach.startup(sm,gi)
+ unknown=pkg_audit_calls.unknown(sm,g.ty)
+ if !report&&unknown==0&&!pkg_audit_layout.address_carrier(sm,g.ty): return
+ first=r.first[g.module];end=r.first[g.module+1]
+ if first==end:
+  _evaluate(w,gi,0,unknown,report)
+  return
+ group=pkg_audit_global_routes.group(r,g.module)
+ if group<NO||end==first+1:
+  fallback=r.routes.mounts[first].group
+  _evaluate(w,gi,if group<NO: group else: fallback,unknown,report)
+  return
+ // Each checked route sees the same state before this declaration.
+ use joined=origins.Join{}
+ joined.start(r)
+ for i in first..end:
+  before=w.sites else return
+  candidate=before.routes.mounts[i].group
+  if !origins.includes(before,group,candidate): continue
+  _evaluate(w,gi,candidate,unknown,report)
+  after=w.sites else return
+  joined.arm(after,false)
+ after=w.sites else return
+ joined.finish(after)
+
+pkg prepare(w Walk) uses alloc mem io:
+ r=w.sites else return
+ ng=r.fc.sm.globals.len
+ if !r.overlap||ng==0: return
+ pkg_audit_globals.reset(r)
+ for gi..ng: _initial(w,gi)
+ after=w.sites else return
+ for i..ng:
+  value=after.locals[i]
+  after.startup.push(value)

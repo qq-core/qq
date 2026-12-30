@@ -91,7 +91,8 @@ FnCtx._reset(fid, mi, rv, ss, sn uint, rep bool):
 check(ctx *Ctx) Sema uses alloc mem io: check_ex(ctx,false,false,false,0)
 check_ex(ctx *Ctx, warn_leaks, freestanding, has_sl bool, stack_limit uint, safety_cfg_cutover bool=false, library_mode bool=false) Sema uses alloc mem io { sm=sema_new(ctx); sm.library_mode=library_mode; check_into(&sm,warn_leaks,freestanding,has_sl,stack_limit,safety_cfg_cutover=safety_cfg_cutover); sm }
 
-check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?*ownership.Flows = none,base ?*Baseline = none,safety_cfg_cutover bool=false) uses alloc mem io:
+check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?*ownership.Flows=none,
+ base ?*Baseline=none,safety_cfg_cutover bool=false,audit_init_slots ?*Vec<chk_global.Slots>=none) uses alloc mem io:
  sm.freestanding=freestanding
  coll.reg_mods(sm); dup = coll.reg_shells(sm)
  aliases=err_alias.prepare(sm)
@@ -113,8 +114,8 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
   settled=fc.sm.fns.len
   for gi..fc.sm.globals.len:
    if fc.sm.globals[gi].val != NO:
-    _=_check_global(&fc, gi, true)
-    if err_global.frame(&fc,gi): _=_check_global(&fc,gi,true)
+    _=_check_global(&fc,gi,true,audit_init_slots)
+    if err_global.frame(&fc,gi): _=_check_global(&fc,gi,true,audit_init_slots)
     if freestanding: check_glob_fs(fc.sm, gi, fc.eff, fc.called_extern)
   callback_diag.snapshot(&fc)
   _check_externs(&fc, true)
@@ -287,14 +288,16 @@ check_loop(fc *FnCtx,inv_s,inv_n,bs,bn uint) bool uses alloc mem io:
  outer = fc.loop_break; fc.loop_break = false
  fc.loop_d++; _=check_block(fc, bs, bn, NO); fc.loop_d--; fc.pop_scope()
  hit = fc.loop_break; fc.loop_break = outer; hit
-_check_global(fc *FnCtx, gi uint, rep bool) uint:
+_check_global(fc *FnCtx,gi uint,rep bool,audit_init_slots ?*Vec<chk_global.Slots>=none) uint:
  sm = fc.sm; g = sm.globals[gi]
  if sm.einfo.len < sm.ctx.exprs.len || sm.sinfo.len < sm.ctx.stmts.len: sm.sync_tables()
  if gi <= fc.last_glob { fc.glob_lid = 0 }; fc.last_glob = gi
  fc._reset(NO, g.module, NO, 0, 0, rep); fc.next_lid = fc.glob_lid
  if rep: global_effects.begin(fc,gi)
  fc.sm.drops.in_global_init=rep;t=cexpr.check_expr(fc,g.val,if g.ty_inf: NO else: g.ty)
- drop_global_projection.finish(fc);fc.glob_lid=fc.next_lid
+ drop_global_projection.finish(fc)
+ if slots=audit_init_slots: chk_global.record_locals(slots,gi,fc.glob_lid,fc.next_lid)
+ fc.glob_lid=fc.next_lid
  if !g.ty_inf: _=ccall.check_iface_box(fc, g.val, t, g.ty, g.file, g.line, g.col)
  elif rep && infer.contains_void(sm,t): _=infer.value_error(fc,g.val)
  fc.track_global_effects=false

@@ -1,0 +1,376 @@
+/// Track checked places used to read or replace a package-routed value.
+import ast.*
+import tys.*
+import pkg_audit_sites: Recorder
+import pkg_audit_origins as origins
+import pkg_audit_layout: BYTE_ADDRESS,INDEX_RANGE,INTEGER_TRANSFORM
+
+_REF=1<<62
+_TAG=3<<62
+_DEPTH=64
+_SLICE=NO-1
+
+pkg struct Step:
+ parent,slot,record,owner,upper,ty uint
+ variable,is_global bool
+
+// A root names a checked storage slot. Each child selects a field or array element.
+
+pkg is_ref(value uint) bool: (value&_TAG)==_REF
+
+_count(value uint) uint: (value&~_TAG)>>32
+_at(r *Recorder,value,index uint) uint: r.options[(value&NO)+2+index]
+_fallback(r *Recorder,value uint) uint: if is_ref(value): r.options[value&NO] else: value
+
+pkg length(r *Recorder,value uint) ?uint:
+ if is_ref(value):
+  count=r.options[(value&NO)+1]
+  if count!=NO: return count
+ none
+
+_ref(r *Recorder,steps const []uint,other uint=0,count uint=NO) uint uses alloc:
+ start=r.options.len
+ r.options.push(other);r.options.push(count)
+ r.options.extend_slice(steps)
+ _REF|(steps.len<<32)|start
+
+pkg push_step(r *Recorder,parent,slot,record,upper uint=NO,variable bool=false) uint uses alloc:
+ next=r.projections.len
+ r.projections.push(Step{parent slot record owner=0 upper ty=NO variable})
+ next
+
+_same_place(r *Recorder,a,b uint) bool:
+ while a!=b:
+  if a>=r.projections.len||b>=r.projections.len: return false
+  x=r.projections[a];y=r.projections[b]
+  if x.slot!=y.slot||x.record!=y.record||x.owner!=y.owner||x.upper!=y.upper: return false
+  if x.ty!=y.ty||x.variable!=y.variable||x.is_global!=y.is_global: return false
+  a=x.parent;b=y.parent
+ true
+
+_has(r *Recorder,value,p uint) bool:
+ for i.._count(value): if _same_place(r,p,_at(r,value,i)): return true
+ false
+
+pkg same(r *Recorder,a,b uint) bool:
+ if !is_ref(a)||!is_ref(b)||_count(a)!=_count(b)||!origins.same(r,_fallback(r,a),_fallback(r,b)):
+  return false
+ if length(r,a)!=length(r,b): return false
+ for i.._count(a): if !_has(r,b,_at(r,a,i)): return false
+ true
+
+// A join can preserve known addresses even when one path is indirect.
+pkg merge(r *Recorder,a,b uint) uint uses alloc:
+ ar=is_ref(a);br=is_ref(b)
+ x=_fallback(r,a);y=_fallback(r,b)
+ if !ar&&x==0: x=NO
+ if !br&&y==0: y=NO
+ other=if x==0: y elif y==0: x else: origins.either(r,x,y)
+ use paths=vec.new<uint>()
+ if ar: for i.._count(a): paths.push(_at(r,a,i))
+ if br:
+  for i.._count(b):
+   path=_at(r,b,i)
+   if !ar||!_has(r,a,path): paths.push(path)
+ count=length(r,a)
+ if count!=length(r,b): count=none
+ _ref(r,paths[..],other,count ??NO)
+
+_select(r *Recorder,value,slot,record,upper uint,variable bool) uint uses alloc:
+ if record in BYTE_ADDRESS,INTEGER_TRANSFORM: return NO
+ if record==_SLICE: return origins.slice(r,value,slot,upper,variable)
+ if record==INDEX_RANGE: return origins.elements(r,value,slot,upper)
+ if record!=NO: return origins.field(r,record,slot,value)
+ if slot!=NO: return origins.part(r,value,slot)
+ origins.elements(r,value)
+
+_add(a,b uint) uint: if a>=NO||b>=NO||a>=NO-b: NO else: a+b
+
+// Resolve displacement in byte units without losing the backing storage.
+_offset(r *Recorder,base uint,amount ?uint,unit,ty uint,subtract bool=false,limit uint=NO) uint uses alloc:
+ if !is_ref(base): return if amount==0: base else: NO
+ use paths=vec.new<uint>()
+ other=_fallback(r,base)
+ if other!=0&&amount!=0: other=NO
+ for i.._count(base):
+  p=pkg_audit_layout.shift(r,_at(r,base,i),amount,unit,ty,limit,subtract)
+  if p==NO: other=NO
+  else: paths.push(p)
+ _ref(r,paths[..],other)
+
+pkg retype(r *Recorder,base,ty uint) uint uses alloc: _offset(r,base,0,1,ty)
+
+pkg unknown_address(r *Recorder,base uint) uint uses alloc: _offset(r,base,none,1,NO)
+
+_displace(r *Recorder,base,id,unit,ty uint,subtract bool,limit uint=NO) uint uses alloc:
+ if d=pkg_audit_layout.displacement(r.fc.sm,id):
+  if d.n==0: return base
+  return _offset(r,base,d.n,unit,ty,subtract!=d.negative)
+ _offset(r,base,none,unit,ty,subtract,limit)
+
+pkg pointer_index(r *Recorder,base,id,ty uint) uint uses alloc:
+ sm=r.fc.sm
+ _displace(r,base,id,sm.ty_size(ty),ty,false,pkg_audit_layout.index_limit(sm,id))
+
+// Binary pointer arithmetic counts bytes. Indexing counts pointees.
+pkg byte_offset(r *Recorder,ex Expr,depth uint) uint uses alloc:
+ sm=r.fc.sm
+ left=sm.einfo[ex.b].ty
+ right=sm.einfo[ex.c].ty
+ from_left=sm.is_ptr(left)
+ ty=if from_left: left else: right
+ if !sm.is_ptr(ty)||(!from_left&&ex.a==BO_SUB): return NO
+ ptr=if from_left: ex.b else: ex.c
+ delta=if from_left: ex.c else: ex.b
+ base=origins.expr(r,ptr,depth=depth)
+ _displace(r,base,delta,1,sm.tys[ty].a,ex.a==BO_SUB)
+
+_integer_op(r *Recorder,a,b,aid,bid,ty uint,add,sub bool) uint uses alloc:
+ ar=is_ref(a);br=is_ref(b)
+ if !ar&&!br: return 0
+ if r.fc.sm.ty_size(ty)==8:
+  if ar&&!br&&(add||sub): return _displace(r,a,bid,1,NO,sub)
+  if br&&!ar&&add: return _displace(r,b,aid,1,NO,false)
+ if !ar: return unknown_address(r,b)
+ if !br: return unknown_address(r,a)
+ left=unknown_address(r,a)
+ right=unknown_address(r,b)
+ merge(r,left,right)
+
+pkg integer_address(r *Recorder,ex Expr,ty,depth uint) uint uses alloc:
+ a=origins.expr(r,ex.b,depth=depth);b=origins.expr(r,ex.c,depth=depth)
+ _integer_op(r,a,b,ex.b,ex.c,ty,ex.a==BO_ADD,ex.a==BO_SUB)
+
+// Complement and integer negation are their own inverse at address width.
+// Until reversed, retain the backing local without selecting its old place.
+pkg unary_address(r *Recorder,base,ty,op uint) uint uses alloc:
+ if !is_ref(base): return 0
+ if r.fc.sm.ty_size(ty)!=8: return unknown_address(r,base)
+ use paths=vec.new<uint>()
+ for i.._count(base):
+  p=_at(r,base,i);step=r.projections[p]
+  if step.record==INTEGER_TRANSFORM&&step.slot==op: paths.push(step.parent)
+  else: paths.push(push_step(r,p,op,INTEGER_TRANSFORM))
+ other=if _fallback(r,base)==0: 0 else: NO
+ _ref(r,paths[..],other)
+
+pkg compound_address(r *Recorder,base,id,ty,op uint) uint uses alloc:
+ sm=r.fc.sm
+ if sm.is_ptr(ty): return _displace(r,base,id,1,sm.tys[ty].a,op==AO_SUB)
+ if sm.tys[ty].kind!=K_INT: return base
+ value=origins.expr(r,id)
+ _integer_op(r,base,value,NO,id,ty,op==AO_ADD,op==AO_SUB)
+
+pkg increment_address(r *Recorder,base,ty uint,up bool) uint uses alloc:
+ if !is_ref(base): return base
+ sm=r.fc.sm
+ if sm.is_ptr(ty): return _offset(r,base,1,1,sm.tys[ty].a,!up)
+ if sm.ty_size(ty)==8: return _offset(r,base,1,1,NO,!up)
+ unknown_address(r,base)
+
+// Indexing an aliased slice selects the corresponding backing element.
+// A runtime bound keeps only the backing indices that could be reached.
+_append(r *Recorder,parent,slot,record,upper uint,variable bool) uint uses alloc:
+ step=r.projections[parent]
+ if step.parent==NO||step.record!=_SLICE: return push_step(r,parent,slot,record,upper,variable)
+ if record==_SLICE:
+  end=step.upper
+  if !step.variable:
+   hi=_add(step.slot,upper)
+   if hi<end: end=hi
+  // An empty subview still has the cursor allowed by the containing view.
+  return push_step(r,step.parent,_add(step.slot,slot),_SLICE,end,step.variable||variable)
+ if record==INDEX_RANGE:
+  end=step.upper
+  if !step.variable:
+   hi=_add(step.slot,upper)
+   if hi<end: end=hi
+  return push_step(r,step.parent,_add(step.slot,slot),INDEX_RANGE,end)
+ if record!=NO: return push_step(r,parent,slot,record,upper,variable)
+ start=if slot==NO: step.slot else: _add(step.slot,slot)
+ if slot==NO||step.variable||start>=step.upper:
+  return push_step(r,step.parent,start,INDEX_RANGE,step.upper)
+ push_step(r,step.parent,start,NO)
+
+_project(r *Recorder,base,slot,record,upper uint=NO,variable bool=false,count uint=NO) uint uses alloc:
+ if !is_ref(base): return 0
+ use paths=vec.new<uint>()
+ for i.._count(base): paths.push(_append(r,_at(r,base,i),slot,record,upper,variable))
+ other=_fallback(r,base)
+ if other!=0: other=_select(r,other,slot,record,upper,variable)
+ _ref(r,paths[..],other,count)
+
+_raw_slice(r *Recorder,base,element,start,end,count uint,variable bool) uint uses alloc:
+ if !is_ref(base): return _ref(r,[],NO,count)
+ use paths=vec.new<uint>()
+ other=if _fallback(r,base)==0: 0 else: NO
+ for i.._count(base):
+  at=_at(r,base,i)
+  if cursor=pkg_audit_layout.slice_cursor(r,at,element):
+   lo=_add(cursor.first,start);hi=_add(cursor.last,end)
+   if lo<=hi&&hi<=cursor.extent:
+    paths.push(push_step(r,cursor.parent,lo,_SLICE,hi,variable||cursor.first!=cursor.last))
+    continue
+  // Keep the backing storage for writes through an unknown raw view.
+  other=NO
+  unknown=pkg_audit_layout.shift(r,at,none,1,NO,NO,false)
+  if unknown!=NO: paths.push(unknown)
+ _ref(r,paths[..],other,count)
+
+pkg slice_expr(r *Recorder,ex Expr,depth uint) uint uses alloc:
+ sm=r.fc.sm
+ start=if ex.b==NO: 0 else: scfg_lower_loop.range_bound(sm,ex.b) ??NO
+ end=scfg_lower_loop.range_bound(sm,ex.c) ??NO
+ variable=start==NO
+ if variable: start=0
+ value=origins.expr(r,ex.a,depth=depth)
+ ty=sm.einfo[ex.a].ty
+ base=if ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY: address(r,ex.a,depth) else: value
+ // A successfully constructed view with fixed endpoints has a fixed size.
+ count=NO
+ if !variable:
+  hi=end
+  if ex.c==NO:
+   if ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY: hi=sm.tys[ty].b
+   else: hi=length(r,value) ??NO
+  if hi!=NO&&hi>=start: count=hi-start
+ if sm.is_ptr(ty): return _raw_slice(r,base,sm.tys[ty].a,start,end,count,variable)
+ if is_ref(base): return _project(r,base,start,_SLICE,end,variable,count)
+ out=origins.slice(r,value,start,end,variable)
+ if count==NO: out else: _ref(r,[],out,count)
+
+// Raw pointers keep the cursor in the backing array, even for an empty view.
+pkg slice_pointer(r *Recorder,id,depth uint) uint uses alloc:
+ sm=r.fc.sm;ty=sm.einfo[id].ty
+ if ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY:
+  base=address(r,id,depth)
+  if is_ref(base): return _project(r,base,0,NO)
+ value=origins.expr(r,id,depth=depth)
+ if !is_ref(value): return origins.part(r,value,0)
+ use paths=vec.new<uint>()
+ for i.._count(value):
+  at=_at(r,value,i);step=r.projections[at]
+  if step.record!=_SLICE: paths.push(_append(r,at,0,NO,NO,false))
+  elif !step.variable: paths.push(push_step(r,step.parent,step.slot,NO))
+  else: paths.push(push_step(r,step.parent,step.slot,INDEX_RANGE,_add(step.upper,1)))
+ other=_fallback(r,value)
+ if other!=0: other=origins.part(r,other,0)
+ _ref(r,paths[..],other)
+
+pkg local_ref(r *Recorder,lid uint,ty uint=NO) uint uses alloc:
+ slot=r.local_slot(lid)
+ if slot==NO: return 0
+ root=r.projections.len
+ r.projections.push(Step{parent=NO slot record=NO owner=r.frames[slot] upper=NO ty})
+ _ref(r,[root])
+
+pkg address(r *Recorder,id uint,depth uint=0) uint uses alloc:
+ sm=r.fc.sm
+ if depth>=_DEPTH||id>=sm.einfo.len: return 0
+ e=sm.ctx.exprs[id];ei=sm.einfo[id]
+ if ei.rk==RK_LOCAL: return local_ref(r,ei.r1,ei.ty)
+ if ei.rk==RK_GLOBAL:
+  if pkg_audit_globals.slot(r,ei.r1)==NO: return 0
+  root=r.projections.len
+  r.projections.push(Step{parent=NO slot=ei.r1 record=NO upper=NO ty=ei.ty is_global=true})
+  return _ref(r,[root])
+ if ei.rk==RK_CAPTURE: return origins.capture_ref(r,ei.r1)
+ if ei.rk==RK_SELF: return r.receiver
+ if ei.rk==RK_SELF_FIELD: return _project(r,r.receiver,ei.r2,ei.r1)
+ if e.kind==EK_DEREF: return origins.expr(r,e.a,depth=depth+1)
+ if e.kind==EK_INDEX||(e.kind==EK_FIELD&&ei.rk==RK_FIELD):
+  ty=sm.einfo[e.a].ty
+  ptr=sm.is_ptr(ty)
+  view=ty<sm.tys.len&&sm.tys[ty].kind==K_SLICE
+  base=if ptr||view: origins.expr(r,e.a,depth=depth+1) else: address(r,e.a,depth+1)
+  if e.kind==EK_FIELD: return _project(r,base,ei.r2,ei.r1)
+  if ptr: return pointer_index(r,base,e.b,ei.ty)
+  index=scfg_lower_loop.range_bound(sm,e.b)
+  if index==none:
+   hi=pkg_audit_layout.index_limit(sm,e.b)
+   if hi!=NO: return _project(r,base,0,INDEX_RANGE,hi)
+  return _project(r,base,index ??NO,NO)
+ 0
+
+_root_slot(r *Recorder,step Step) uint:
+ if step.is_global: return pkg_audit_globals.slot(r,step.slot)
+ if step.slot<r.frames.len&&r.frames[step.slot]==step.owner: return step.slot
+ NO
+
+_read(r *Recorder,place,depth uint) uint uses alloc:
+ if depth>=_DEPTH||place>=r.projections.len: return NO
+ step=r.projections[place]
+ if step.parent==NO:
+  at=_root_slot(r,step)
+  if at==NO: return NO
+  value=r.locals[at]
+  return if step.is_global&&value==0: NO else: value
+ base=_read(r,step.parent,depth+1)
+ _select(r,base,step.slot,step.record,step.upper,step.variable)
+
+pkg load(r *Recorder,value uint) uint uses alloc:
+ if !is_ref(value): return value
+ if length(r,value)==0: return origins.parts(r,0)
+ g=_fallback(r,value)
+ for i.._count(value):
+  found=_read(r,_at(r,value,i),0)
+  g=if i==0&&g==0: found else: origins.either(r,g,found)
+ g
+
+_update(r *Recorder,value,source uint,path const []uint,n uint,weak bool) uint uses alloc:
+ if n==0: return if weak: origins.either(r,value,source) else: source
+ step=r.projections[path[n-1]]
+ if step.record in BYTE_ADDRESS,INTEGER_TRANSFORM: return NO
+ if step.record<r.fc.sm.structs.len&&r.fc.sm.structs[step.record].module!=NO:
+  out=origins.record(r,step.record,origins.record_group(r,value))
+  for i..r.fc.sm.structs[step.record].f_n:
+   old=origins.field(r,step.record,i,value)
+   v=if i==step.slot: _update(r,old,source,path,n-1,weak) else: old
+   origins.store_field(r,out,i,v)
+  return out
+ if !origins.has_parts(value):
+  v=_update(r,value,source,path,n-1,weak)
+  return origins.either(r,value,v)
+ out=origins.parts(r,origins.size(value))
+ for i..origins.size(value):
+  old=origins.part(r,value,i)
+  touched=if step.record==INDEX_RANGE: i>=step.slot&&i<step.upper else: step.slot==NO||i==step.slot
+  v=if touched: _update(r,old,source,path,n-1,weak||step.slot==NO||step.record==INDEX_RANGE) else: old
+  r.options[(out&NO)+i]=v
+ out
+
+_write(r *Recorder,p,source uint,weak bool) uses alloc:
+ path uint[_DEPTH];n=0
+ while p<r.projections.len:
+  step=r.projections[p]
+  if step.parent==NO:
+   at=_root_slot(r,step)
+   if at!=NO:
+    before=r.locals[at]
+    if step.is_global&&before==0: before=NO
+    value=_update(r,before,source,path[..n],n,weak)
+    r.locals[at]=if step.is_global&&value==0: NO else: value
+   return
+  if n>=_DEPTH: return
+  path[n]=p;n++
+  p=step.parent
+
+pkg ref_count(value uint) uint: if is_ref(value): _count(value) else: 0
+pkg ref_step(r *Recorder,value,i uint) uint: _at(r,value,i)
+pkg ref_fallback(r *Recorder,value uint) uint: _fallback(r,value)
+pkg read_step(r *Recorder,step uint) uint uses alloc: _read(r,step,0)
+
+pkg clobber_step(r *Recorder,step uint,view bool=false) uses alloc:
+ at=if view: _append(r,step,NO,NO,NO,false) else: step
+ _write(r,at,NO,true)
+
+pkg clobber_backing(r *Recorder,value uint) uses alloc:
+ for i..ref_count(value):
+  step=_at(r,value,i)
+  while r.projections[step].parent!=NO: step=r.projections[step].parent
+  clobber_step(r,step)
+
+pkg store(r *Recorder,place,value uint) uses alloc:
+ if !is_ref(place): return
+ weak=_count(place)!=1||_fallback(r,place)!=0
+ for i.._count(place): _write(r,_at(r,place,i),value,weak)
