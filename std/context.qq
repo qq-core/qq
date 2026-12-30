@@ -13,10 +13,13 @@ struct _WatchSlot:
  ready ?par.Shared<sync.Chan<byte>>
  next,prev uint
 
+// Each parked waiter owns one signal handle, so the count fits below the top bit.
+const _NOTIFIED=0x8000_0000_0000_0000
+
 // A branch represents a cancellation token with an active waiter or watch below it.
 struct _WatchBranch:
  signal ?par.SharedLock<bool>
- first_watch,first_child,parent,next,prev,waiters uint
+ first_watch,first_child,parent,next,prev,state uint
 
 struct _WaitHub:
  watches vec.Vec<_WatchSlot>
@@ -144,7 +147,7 @@ _WaitHub._prune(id uint,chain0 const *?par.Shared<_CancelLink>) uses alloc sync:
  chain=opt.as_ref(chain0)
  while b!=0:
   entry=branches.ref(b - 1)
-  if entry.first_watch!=0||entry.first_child!=0||entry.waiters!=0: return
+  if entry.first_watch!=0||entry.first_child!=0||(entry.state & ~_NOTIFIED)!=0: return
   let link=chain else: break
   token=link.as_ref()
   token.branch.store(0)
@@ -207,7 +210,7 @@ _WaitHub._join_branch(chain const *?par.Shared<_CancelLink>) (uint,par.SharedLoc
  id=_branch(chain)
  if id==0: return (0,par.shared_lock(false))
  b=branches.ref_mut(id - 1)
- b.waiters++
+ b.state++
  if waiting=opt.as_ref(&b.signal): return (id,waiting.clone())
  signal=par.shared_lock(false)
  _old=opt.replace<par.SharedLock<bool>>(&b.signal,signal.clone())
@@ -223,28 +226,42 @@ _unregister_waiter(hub const *par.SharedLock<_WaitHub>,chain const *?par.Shared<
  g.as_mut()._leave_branch(id,chain)
 
 _WaitHub._leave_branch(id uint,chain const *?par.Shared<_CancelLink>) uses alloc sync:
- branches.ref_mut(id - 1).waiters--
+ branches.ref_mut(id - 1).state--
  _prune(id,chain)
+
+_WaitHub._signal_watches(head uint) uses sync:
+ watch=head
+ while watch!=0:
+  entry=watches.ref(watch - 1)
+  watch=entry.next
+  if q=opt.as_ref(&entry.ready): _=q.as_ref().try_send(1)
 
 _WaitHub._notify(root uint) uses sync:
  if root==0: return
- id=root
- while id!=0:
+ id,pending=(root,0)
+ while true:
   b=branches.ref_mut(id - 1)
-  child,head=(b.first_child,b.first_watch)
-  if b.waiters!=0: if signal=opt.as_mut(&b.signal): signal.set(true)
-  watch=head
-  while watch!=0:
-   entry=watches.ref(watch - 1)
-   watch=entry.next
-   if q=opt.as_ref(&entry.ready): _=q.as_ref().try_send(1)
-  if child!=0:
-   id=child
-   continue
-  // Walk back to the next sibling, stopping at the canceled branch.
-  while id!=root&&branches.ref(id - 1).next==0: id=branches.ref(id - 1).parent
-  if id==root: return
-  id=branches.ref(id - 1).next
+  parent=b.parent
+  next=if id==root: 0 else: b.next
+  // Cancellation is permanent. A later registration rechecks the chain before waiting.
+  state=b.state
+  if state<_NOTIFIED:
+   b.state=state|_NOTIFIED
+   child,watch=(b.first_child,b.first_watch)
+   if state!=0: if signal=opt.as_mut(&b.signal): signal.set(true)
+   if watch!=0: _signal_watches(watch)
+   if child!=0:
+    if next!=0: pending++
+    id=child
+    continue
+  // Backtrack only if an ancestor still has a sibling to visit.
+  if next==0:
+   if pending==0: return
+   pending--
+   while next==0:
+    up=branches.ref(parent - 1)
+    next,parent=(up.next,up.parent)
+  id=next
 
 _wake_cancel(s const *_ContextState,node const *_CancelLink) uses sync:
  // A waiter that registers later rechecks the cancellation flag before parking.
@@ -433,13 +450,26 @@ test "cancel only notifies descendants":
  use other_scope=par.shared(sync.chan<byte>(1))
  stale=watch_cancel(&removed,in_scope.clone())
  stale.close()
- use local_watch=watch_cancel(&child,in_scope.clone())
  use peer_watch=watch_cancel(&leaf,other_scope.clone())
+ use local_watch=watch_cancel(&child,in_scope.clone())
+ use nested=with_cancel(&first)
+ use extra=par.shared(sync.chan<byte>(1))
+ nested_watch=watch_cancel(&nested,extra.clone())
  removed.cancel()
  assert(in_scope.as_ref().try_recv()==none&&other_scope.as_ref().try_recv()==none)
  first.cancel()
  assert(child.is_canceled()&&!leaf.is_canceled())
  assert(in_scope.as_ref().try_recv()==1)
  assert(other_scope.as_ref().try_recv()==none)
+ assert(extra.as_ref().try_recv()==1)
+ nested_watch.close()
+ // Reuse the notified slot in a live branch with a different parent.
+ use fresh=with_cancel(&root)
+ use fresh_watch=watch_cancel(&fresh,extra.clone())
  root.cancel()
+ assert(extra.as_ref().try_recv()==1)
  assert(leaf.is_canceled()&&other_scope.as_ref().try_recv()==1)
+ // A descendant and its ancestor can be canceled in either order.
+ assert(in_scope.as_ref().try_recv()==none)
+ leaf.cancel()
+ assert(other_scope.as_ref().try_recv()==none)
