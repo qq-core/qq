@@ -48,7 +48,38 @@ class Case:
     origin: tuple[int, int] | None = None
 
 
+def nested_moves():
+    # Taking an owner conflicts with an earlier borrow even if the callee never writes to it.
+    part = "struct Part: n uint\nPart.close() {}\n"
+    body = part + """struct Bundle: part Part
+take(p Part) uint: 1
+bundle(b Bundle) uint: 1
+pair(p (Part,uint)) uint: 1
+items(a Part[1]) uint: 1
+group(p const *Part,n uint) {}
+main():
+ x=Part{1}
+"""
+    for kind, value in (("call", "take(x)"), ("record", "bundle(Bundle{x})"),
+                        ("tuple", "pair((x,1))"), ("array", "items([x])")):
+        yield Case(f"nested_move_{kind}", body + f" group(&x,{value})\n", "x", (11, 11), (11, 8))
+    yield Case("nested_move_distinct", body + " y=Part{2}\n group(&x,take(y))\n")
+
+    named = part + """struct View: data const []Part
+which(a Part[1],b const []Part) uint: b.len
+wrapped(w View) uint: w.data.len
+pair(a const []Part,n uint) {}
+main():
+ x=[Part{1}]
+ y=[Part{2}]
+"""
+    yield Case("nested_named_move", named + " pair(x,which(b=y,a=x))\n", "x", (10, 9), (10, 7))
+    yield Case("nested_named_view", named + " pair(x,which(b=x,a=y))\n")
+    yield Case("nested_record_view", named + " pair(x,wrapped(View{x}))\n")
+
+
 CASES = (
+    *nested_moves(),
     Case("positional", SWAP + " swap(\n  &x,\n  &x)\n", "x", (9, 3), (8, 3)),
     Case("reordered_named", SWAP + " swap(\n  b=&x,\n  a=&x)\n", "x", (9, 5), (8, 5)),
     Case("later_named_pair", SET3 + " set(\n  c=&y,\n  b=&x,\n  a=&x)\n", "x", (11, 5), (10, 5)),

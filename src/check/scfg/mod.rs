@@ -391,3 +391,5 @@ impl Walker<'_> {
 pub(super) fn lower_fn(c: &Checked, sm: &SourceMap, facts: &Facts, sig: &FnSig, body: &[StmtId]) -> Scfg {
     Walker::function(c, sm, facts, sig, body, None)
 }
+
+pub(super) fn reserved_call_message() -> &'static str { solve::diag_msg(solve::DIAG_RESERVED_CALL) }

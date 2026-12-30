@@ -28,6 +28,7 @@ impl Access {
 enum AliasPair {
     Direct(usize, usize),
     IndexedRead(usize, usize),
+    ReservedCall,
 }
 
 #[derive(Default)]
@@ -391,9 +392,14 @@ impl Checker<'_> {
                         b.conflicts(r, p, Access::Shared).then_some(name.as_str()));
                 }
                 if hit.is_none() && !a.call_global {
-                    hit = b.mutations.iter().find_map(|(r, name, p, _)| {
+                    hit = b.mutations.iter().find_map(|(r, name, p, access)| {
                         let borrowed = a.conflicts(r, p, Access::Exclusive)
                             && !call.is_some_and(|ctx| self.can_reserve(ctx, sc, id, i, j));
+                        if borrowed && i == 0 && *access == Access::Transfer
+                            && matches!(self.expr_res.get(&id), Some(ExprRes::MethodCall { func, .. }) if self.is_owned_invoke(*func))
+                        {
+                            pair = Some(AliasPair::ReservedCall);
+                        }
                         let overlaps = |(root, _, path): &PlaceKey|
                             super::safety::globals::root_matches(root, r) && alias_overlap(path, p);
                         if !borrowed && a.reads.iter().any(overlaps) {

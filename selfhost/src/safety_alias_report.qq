@@ -14,6 +14,13 @@ struct Hit:
 DIRECT = 0
 ARENA = 1
 NESTED = 2
+RESERVED=3
+
+_owned_call(sm const *Sema,id uint) bool:
+ ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_CALL: return false
+ cal=sm.einfo[ex.a]
+ cal.rk==RK_METHOD&&owned.is_invoke(sm,cal.r1)
 
 _before(first,second,i,j uint) bool:
  first<i || (first==i && second<j)
@@ -98,7 +105,9 @@ pkg aliasing(sc *SCtx, st *State, id, gm, mm, rm, am, amask uint, arena_slot *Ve
     a=sc.al_grps[j]
     if m.grp!=a.grp && !a.call_global && safety_glob.rk_matches(m.rk,a.rk) && _ap_overlap(sc,m.pid,a.pid) && !reserve.allows(sc,st,id,a.grp,m.grp):
      owner=if m.rk==safety_glob.RK_GLOB_ANY: a.rk else: m.rk
-     if _consider(&best,rank,owner,a.grp,m.grp,NESTED): break
+     if _consider(&best,rank,owner,a.grp,m.grp,NESTED):
+      if m.transfer&&a.grp==0&&_owned_call(sc.sm,id): best.kind=RESERVED
+      break
    if best.owner!=NO && !rank: break
    for j in rm..rn:
     r=sc.al_reads[j]
@@ -118,4 +127,4 @@ pkg aliasing(sc *SCtx, st *State, id, gm, mm, rm, am, amask uint, arena_slot *Ve
  if best.owner!=NO:
   indexed=best.indexed && an==am && (rank || !_could_be_direct(sc,gm,gn,best)) && _indexed_pair(sc,id,gm,gn,mm,mn,rm,rn,best)
   if best.indexed && !indexed { best.first=NO; best.second=NO }
-  safety_alias_loc.emit(sc,st,id,gm,SourceLoc{fi ln col},best.owner,best.first,best.second,mn==mm && an==am,indexed)
+  safety_alias_loc.emit(sc,st,id,gm,SourceLoc{fi ln col},best.owner,best.first,best.second,mn==mm&&an==am,indexed,best.kind==RESERVED)

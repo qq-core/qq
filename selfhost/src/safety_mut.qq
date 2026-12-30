@@ -1,6 +1,14 @@
 /// Collect nested mutations and indexed reads for one E132 operand group.
 import ast.*; import safety_state.*; import tys.*
 
+// A nested operand can transfer a place even when its callee never writes it.
+_value(sc *SCtx,grp,id,dst uint,st *State) uses alloc:
+ if sc.sum.is_move_expr(sc.sm,id)&&!view_coerce.borrow_view(sc.sm,id,dst):
+  start=sc.al_muts.len
+  safety_alias.push_keys(sc,grp,id,true,st,true)
+  for i in start..sc.al_muts.len: sc.al_muts[i].transfer=true
+ expr(sc,grp,id,st)
+
 expr(sc *SCtx, grp, id uint, st *State) uses alloc:
  sm=sc.sm; ctx=sm.ctx
  while id!=NO:
@@ -64,18 +72,25 @@ expr(sc *SCtx, grp, id uint, st *State) uses alloc:
      for j in start..sc.al_muts.len:
       if sc.al_muts[j].is_mut { sc.al_muts[w]=sc.al_muts[j]; w++ }
      sc.al_muts.truncate(w)
-    expr(sc,grp,av,st)
+    dst=view_coerce.view_param_type(sc.sm,av,callee,pi)
+    _value(sc,grp,av,dst,st)
   elif k==EK_FSTR:
    s=ex.a
    for i..ex.c:
     part=ctx.ids[s+i]
     if part!=NO: expr(sc,grp,part,st)
-  elif k in EK_ARRAY,EK_CHAINED:
+  elif k==EK_CHAINED:
    s=ex.a
    for i..ex.b: expr(sc,grp,ctx.ids[s+i],st)
+  elif k==EK_ARRAY:
+   s=ex.a;dst=safety_projection.literal_type(sc.sm,id,0)
+   for i..ex.b: _value(sc,grp,sc.sm.ctx.ids[s+i],dst,st)
   elif k==EK_STRUCT:
    s=ex.b
-   for i..ex.c: expr(sc,grp,ctx.lfields[s+i].val,st)
+   for i..ex.c:
+    v=sc.sm.ctx.lfields[s+i].val
+    dst=safety_projection.literal_type(sc.sm,id,i)
+    _value(sc,grp,v,dst,st)
   elif k==EK_IN:
    s=ex.b; n=ex.c
    expr(sc,grp,ex.a,st)

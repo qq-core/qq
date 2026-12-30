@@ -18,6 +18,17 @@ struct MutationWalk<'a, 'ctx> {
 }
 
 impl MutationWalk<'_, '_> {
+    // A nested operand can transfer a place even when its callee never writes it.
+    fn value(&mut self, id: ExprId, dest: TyId) {
+        let Self { ck, arena, sum, sc, st, .. } = *self;
+        if sum.is_move_expr(&ck.types, &ck.expr_ty, id) && !ck.borrow_view(id, dest) {
+            let start = self.out.mutations.len();
+            ck.push_keys(arena, id, true, sc, st, &mut self.out.mutations);
+            for row in &mut self.out.mutations[start..] { row.3 = Access::Transfer; }
+        }
+        self.expr(id);
+    }
+
     fn expr(&mut self, id: ExprId) {
         let Self { ck, arena, sum, sc, st, .. } = *self;
         match arena.get_expr(id).0 {
@@ -69,7 +80,7 @@ impl MutationWalk<'_, '_> {
                         _ => (false, true),
                     };
                     if fn_muts { ck.push_arg_mutations((arena, sum, st), sc, a.value, (*callee, res, pi), arena_arg, &mut self.out.mutations); }
-                    self.expr(a.value);
+                    self.value(a.value, ck.view_param_type(a.value, *callee, res, pi));
                 }
             }
             Expr::Index { base, idx, .. } => {
@@ -85,8 +96,14 @@ impl MutationWalk<'_, '_> {
                 self.expr(*x),
             Expr::Binary { lhs, rhs, .. } | Expr::Coalesce { lhs, rhs } => { self.expr(*lhs); self.expr(*rhs); }
             Expr::FStr(ps) => for p in ps { if let FPart::Expr(e, _) = p { self.expr(*e); } },
-            Expr::ArrayLit(es) | Expr::ChainedCmp { vals: es, .. } => for &e in es { self.expr(e); },
-            Expr::StructLit { fields, .. } => for f in fields { self.expr(f.value); },
+            Expr::ChainedCmp { vals, .. } => for &e in vals { self.expr(e); },
+            Expr::ArrayLit(es) => {
+                let dest = ck.array_element_type(id);
+                for &e in es { self.value(e, dest); }
+            }
+            Expr::StructLit { fields, .. } => for (i, f) in fields.iter().enumerate() {
+                self.value(f.value, ck.view_field_type(arena, id, i, f));
+            },
             Expr::InList { val, items } => { self.expr(*val); for &e in items { self.expr(e); } }
             Expr::IfExpr { cond, then_body, elifs, else_body, .. } => self.branches(*cond, then_body, elifs, else_body),
             Expr::MatchExpr { scrut, arms } => { self.expr(*scrut); for a in arms { self.block(&a.body); } }

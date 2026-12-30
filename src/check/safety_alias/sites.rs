@@ -12,7 +12,9 @@ impl Checker<'_> {
             indexed.or_else(|| self.operand_sites(arena, id, groups, span, direct, sc))
         });
         let name = sites.and(call).and_then(|(ctx, _)| self.stored_pointer_owner(ctx, id, sc, groups, direct?)).unwrap_or(owner);
-        let msg = format!("cannot borrow '{name}' as mutable while also borrowed in the same call");
+        let msg = if matches!(call, Some((_, Some(AliasPair::ReservedCall)))) {
+            scfg::reserved_call_message().into()
+        } else { format!("cannot borrow '{name}' as mutable while also borrowed in the same call") };
         let next = self.diags.items.len();
         self.emit_e132(sc, id.0, sites.map_or(span, |(_, second)| second), msg);
         if let Some((first, _)) = sites && let Some(diag) = self.diags.items.get_mut(next) {
