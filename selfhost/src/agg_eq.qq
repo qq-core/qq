@@ -178,6 +178,7 @@ _ensure_helper(sm *Sema,helpers *map.U64Map,ty uint) uint uses alloc mem:
    ea=sm.add_typed_expr(Expr{kind=EK_INDEX a=la b=ia flag=false},ExprInfo{ty=inn rk=RK_NONE iface_impl=NO})
    lb=typed.local(sm,1,ty,"b");ib=typed.local(sm,2,T_U64,"i")
    eb=sm.add_typed_expr(Expr{kind=EK_INDEX a=lb b=ib flag=false},ExprInfo{ty=inn rk=RK_NONE iface_impl=NO})
+   sm.reach_state.array_indices(fid,ea,eb)
    econd=_neq_expr(sm,helpers,ea,eb,inn)
    wb.push(_s_if_ret_false(sm,econd))
    inc_i=typed.local(sm,2,T_U64,"i")

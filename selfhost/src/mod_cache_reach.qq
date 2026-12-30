@@ -15,10 +15,24 @@ pkg struct Origin:
  edited bool
 
 // The mask belongs to a single emission and is never serialized with Sema.
-pkg struct State: origin Origin,mask reach.Reach,parts mod_cache_x64_plan.Plan
+pkg struct State:
+ origin Origin
+ mask reach.Reach
+ parts mod_cache_x64_plan.Plan
+ indices Vec<Index>
+
+// Array equality emits two indexed reads before lowering the element type.
+// The function ID and operand side survive movement of the expression arena.
+pkg struct Index: expr,key uint
+
+pkg State.array_indices(fid,left,right uint) uses alloc:
+ if !origin.stamp.valid: return
+ indices.push(Index{expr=left key=fid*2})
+ indices.push(Index{expr=right key=fid*2+1})
 
 pkg State.clear() uses alloc:
  origin=Origin{}
+ indices.clear()
  mask.fn_live.clear()
  mask.glob_live.clear()
  mask.ca_live.clear()

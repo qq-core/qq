@@ -4,6 +4,8 @@ import tys.*
 import x64_gen: XGen
 import std/bytes
 
+_ARRAY=1<<31
+
 _literal(sm const *Sema,f const *FnInfo,file uint) ?uint:
  if f.file!=file||f.module!=file||f.decl==0||f.ret!=T_STR||f.body_n!=1||f.nlocals!=0: return none
  if f.recv!=NO||f.par_n!=0||f.cap_n!=0||f.sub_n!=0||f.req_n!=0||f.ens_n!=0: return none
@@ -122,7 +124,7 @@ pkg fresh(g *XGen,r *reach.Reach) uses alloc:
 // Aggregate counts can match even when a retained check changes functions.
 pkg encode(g const *XGen) Buf uses alloc:
  seen=g.con.visited[..]
- if g.elid.len>0xffffffff||g.con.req.len!=g.con.ens.len: return str.buf_new()
+ if g.elid.len>_ARRAY||g.con.req.len!=g.con.ens.len: return str.buf_new()
  if seen.len>mod_cache_x64_plan.LIMIT-8: return str.buf_new()
  if g.con.req.len>(mod_cache_x64_plan.LIMIT-8-seen.len)/16: return str.buf_new()
  use w=bytes.writer_with_cap(1024)
@@ -132,11 +134,18 @@ pkg encode(g const *XGen) Buf uses alloc:
  for fid,req in g.con.req:
   w.u64_le(req)
   w.u64_le(g.con.ens[fid])
+ indices=g.sm.reach_state.indices[..]
+ i=0
  for eid,on in g.elid:
   if !on: continue
-  if g.sm.reach_state.origin.edited&&eid>=g.sm.reach_state.parts.expr_limit: return str.buf_new()
+  while i<indices.len&&indices[i].expr<eid: i++
+  site=eid
+  if i<indices.len&&indices[i].expr==eid:
+   if indices[i].key>=_ARRAY: return str.buf_new()
+   site=_ARRAY|indices[i].key
+  elif g.sm.reach_state.origin.edited&&eid>=g.sm.reach_state.parts.expr_limit: return str.buf_new()
   if w.buf.len>mod_cache_x64_plan.LIMIT-4: return str.buf_new()
-  w.u32_le(eid)
+  w.u32_le(site)
  w.into_buf()
 
 pkg restore(g *XGen,r const *reach.Reach) bool!short uses alloc:
@@ -160,16 +169,29 @@ pkg restore(g *XGen,r const *reach.Reach) bool!short uses alloc:
   if (f.req_n<64&&a>>f.req_n!=0)||(f.ens_n<64&&b>>f.ens_n!=0): return false
   req.push(a)
   ens.push(b)
- // New expression IDs after a checked edit can occupy a generated
- // expression's old slot. Accept only proofs from the checked prefix.
+ // Rebind only the two reads recorded when each array helper was built.
+ // The prefix digest binds the ordered helper IDs and parameter types.
+ // Ordinary IDs must still belong to the original checked expressions.
  total=g.sm.ctx.exprs.len
  bound=if g.sm.reach_state.origin.edited: g.sm.reach_state.parts.expr_limit else: total
- if bound>total||cur.remaining()/4>bound: return false
+ if bound>total||total>_ARRAY||cur.remaining()/4>total: return false
+ i=0
  use sites=vec.zeros<bool>(if cur.remaining()!=0: total else: 0)
  next=0
  while cur.remaining()!=0:
   eid=cur.u32_le()?
-  if eid<next||eid>=bound: return false
+  if eid>=_ARRAY:
+   key=eid-_ARRAY
+   fid=key>>1
+   visited=g.sm.reach_state.parts.decisions()[4..4+n]
+   if fid>=n||!r.fn_live[fid]||visited[fid]==0: return false
+   indices=g.sm.reach_state.indices[..]
+   while i<indices.len&&indices[i].key<key: i++
+   if i>=indices.len||indices[i].key!=key: return false
+   eid=indices[i].expr
+   if g.sm.reach_state.origin.edited&&eid<bound: return false
+  elif eid>=bound: return false
+  if eid<next||eid>=total: return false
   sites[eid]=true
   next=eid+1
  use old_req=mem.replace(&g.con.req,req.take())

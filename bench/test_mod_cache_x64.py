@@ -196,6 +196,47 @@ check() uint uses io:
     require(watched(trial, record, True) == before, "restored scalar bodies changed the image")
 
 
+def array_proofs(trial):
+    # Two generated equality loops move when the rechecked leaf is appended.
+    change(trial.main, """import core
+struct Pair: a byte[4],b uint[2]
+check() uint uses io:
+ x=Pair{}
+ y=Pair{}
+ a uint[2]=[3,4]
+ if core.flip(os.argc()): x.a[2]=1
+ if x==y: return a[core.offset()]
+ 7
+""")
+    source = "flip(n uint) bool: n>1\noffset() uint: 1\n"
+    change(trial.core, source)
+    record, before = baseline(trial)
+    require(before[2] == (4, b"", b""), before[2])
+    seed = trial.records(pin=True)
+    # Reading the file alone cannot distinguish restored decisions from
+    # full emission. Check both operand identities for each array helper.
+    data = record.read_bytes()
+
+    def num(pos):
+        return int.from_bytes(data[pos:pos + 4], "little")
+
+    pos = 36
+    for _ in range(num(32)):
+        pos += 4 + 4 * num(pos)
+    end = pos + 4 + num(pos)
+    pos += 8 + num(pos + 4)
+    pos += 4 + 16 * num(pos)
+    sites = [num(i) for i in range(pos, end, 4) if num(i) >= 1 << 31]
+    require(len(sites) == 4 and sites[0] < sites[2] and all(sites[i] ^ 1 == sites[i + 1] for i in (0, 2)),
+            "array helper proofs retained expression IDs")
+    change(trial.core, source.replace("n>1", "n>0"))
+    leaf = compare(trial, record, before)
+    require(leaf[2] == (7, b"", b"") and trial.records() == seed, "array comparison lost the scalar edit")
+    change(trial.core, source.replace(": 1", ": 2"))
+    summary = compare(trial, record, before)
+    require(b"main.qq:8" in summary[2][2] and trial.records() == seed, "array proof displaced a caller check")
+
+
 def pools(trial):
     # The caller inlines through an intermediate module. An independent
     # formatted append still needs the original string and aligned floats.
@@ -393,7 +434,7 @@ def main():
     if platform.system() != "Linux" or platform.machine() not in ("x86_64", "amd64"):
         print("SKIP native x86-64 Linux required")
         return
-    for case in (proof_sites, adjacent_comments, closure_calls, signal_closure, scalar_returns, pools,
+    for case in (proof_sites, adjacent_comments, closure_calls, signal_closure, scalar_returns, array_proofs, pools,
                  decoded_length, contract, interfaces, mir_choices, mir_sites):
         with tempfile.TemporaryDirectory() as tmp:
             trial = BuildTrial(Path(tmp).resolve(), args.qq.resolve())
