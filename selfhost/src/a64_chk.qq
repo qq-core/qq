@@ -222,30 +222,44 @@ _bound_reg(g *AGen, id uint) uint:
 
 struct _View: id, ptr, len, off, lo, hi, width uint
 
-// Decide eligibility without emitting anything. A second argument can still decline.
-_plan(g *AGen, id uint, ex Expr, esp uint) ?_View uses mem:
+// Plan without emitting. Only a direct slice has the right trap location for new field loads.
+_plan(g *AGen,id uint,ex Expr,esp uint,at_slice bool=false) ?_View uses mem:
  sm = g.sm
  if !(ex.kind in EK_IDENT, EK_SLICE): return none
  root = if ex.kind == EK_IDENT: id else: ex.a
  base = sm.einfo[root]
- if sm.ctx.exprs[root].kind != EK_IDENT || base.rk != tys.RK_LOCAL: return none
- if !sm.is_slice_like(base.ty) && (sm.tys[base.ty].kind != tys.K_STRUCT || sm.vec_buf_elem(base.ty) == NO): return none
- lid = base.r1; ptr = 14; len = 16; off = g.loc_off[lid]
- split = is_sp_param(g, lid)
- if split:
-  ptr = g.loc_reg[g.sp_ptr[lid]]; len = g.loc_reg[g.sp_len[lid]]
-  if ptr == 0 && g.loc_off[g.sp_ptr[lid]] == 0 || len == 0 && g.loc_off[g.sp_len[lid]] == 0: return none
- elif off == 0 || off > 504 || (off & 7) != 0 || is_ptr_param(g, lid) || is_sroa_loc(g, lid) || g.loc_reg[lid] != 0: return none
- if split: off = 0
- if ex.kind == EK_IDENT: return _View{id,ptr,len,off,31,31,0}
+ field=sm.ctx.exprs[root].kind!=EK_IDENT||base.rk!=tys.RK_LOCAL
+ lid=if field: NO else: base.r1
+ v=_View{=id ptr=14 len=16 lo=31 hi=31}
+ if field:
+  if !at_slice||ex.kind!=EK_SLICE||!g.release||g.is_raw||!sm.is_slice_like(base.ty): return none
+  fc=a64_opt4.fold_field(sm,root)
+  if fc.kind==2: lid=fc.base
+  elif fc.kind==1&&g.self_reg==0&&(g.self_off>>62)==2:
+   v.off=g.self_off&((1<<62)-1)
+   if v.off==0: return none
+  else: return none
+  if drop_plan.expr_acts(sm,root).1!=0||!a64_opt.is_call_free(sm,g.cur_fn,root): return none
+  v.off+=fc.off
+ elif !sm.is_slice_like(base.ty)&&(sm.tys[base.ty].kind!=tys.K_STRUCT||sm.vec_buf_elem(base.ty)==NO): return none
+ if !field&&is_sp_param(g,lid):
+  v.ptr=g.loc_reg[g.sp_ptr[lid]]
+  v.len=g.loc_reg[g.sp_len[lid]]
+  if v.ptr==0&&g.loc_off[g.sp_ptr[lid]]==0||v.len==0&&g.loc_off[g.sp_len[lid]]==0: return none
+ else:
+  if lid!=NO:
+   if is_sp_param(g,lid)||is_ptr_param(g,lid)||is_sroa_loc(g,lid)||g.loc_reg[lid]!=0||g.loc_off[lid]==0: return none
+   v.off+=g.loc_off[lid]
+  if v.off>504||(v.off&7)!=0: return none
+ if ex.kind==EK_IDENT: return v
  if !_read_only_bound(sm, ex.b) || !_read_only_bound(sm, ex.c): return none
- lo = _bound_reg(g, ex.b); hi = _bound_reg(g, ex.c)
- width = 0
- if lo != 0 && lo != 31 && hi == 0:
+ v.lo=_bound_reg(g,ex.b)
+ v.hi=_bound_reg(g,ex.c)
+ if v.lo!=0&&v.lo!=31&&v.hi==0:
   delta = bk_util.slice_addend(sm, ex)
-  if delta != NO: width = _bound_reg(g, delta)
- if lo == 0 && hi == 0 && esp >= g.esp_lim: return none
- _View{id,ptr,len,off,lo,hi,width}
+  if delta!=NO: v.width=_bound_reg(g,delta)
+ if v.lo==0&&v.hi==0&&esp>=g.esp_lim: return none
+ v
 
 _emit(g *AGen, v _View, esz ?uint, addr uint) (uint,uint) uses alloc mem:
  eid = v.id; ex = g.sm.ctx.exprs[eid]
@@ -287,9 +301,9 @@ _emit(g *AGen, v _View, esz ?uint, addr uint) (uint,uint) uses alloc mem:
  (ptr, count)
 
 /// Return the registers for a local subview. With no element size, emit only the checks.
-pkg local_slice_pair(g *AGen, eid uint, ex Expr, esz ?uint) ?(uint,uint) uses alloc mem:
+pkg local_slice_pair(g *AGen,eid uint,ex Expr,esz ?uint,at_slice bool=false) ?(uint,uint) uses alloc mem:
  if g.a.bt.active && ex.kind == EK_SLICE: return none
- plan = _plan(g, eid, ex, g.esp) else return none
+ plan=_plan(g,eid,ex,g.esp,at_slice) else return none
  _emit(g, plan, esz, 14)
 
 // Evaluate both views in source order. X9 and X10 become the vector cursors.
@@ -318,7 +332,9 @@ emit_slice(g *AGen, eid uint, ex Expr, ty, dst uint) uses alloc mem:
  sm = g.sm; bt = sm.einfo[ex.a].ty; bty = sm.tys[bt]; is_vb = sm.vec_buf_elem(bt) != NO; raw = bty.kind == tys.K_PTR && !is_vb
  esz = sm.ty_size(sm.elem_ty(ty))
  if raw && a64_opt3.try_raw_slice(g, ex, esz, d, dst): return
- if pair = local_slice_pair(g, eid, ex, esz) { store_slice(g, d, dst, pair.0, pair.1); return }
+ if pair=local_slice_pair(g,eid,ex,esz,at_slice=true):
+  store_slice(g,d,dst,pair.0,pair.1)
+  return
  // Fast path for unchecked raw-pointer `ptr[0..len]` (e.g. `_sstr`): zero stack spills.
  if raw && (ex.b == NO || a64_reg.small_imm(sm, ex.b) == 0) && ex.c != NO && g.esp < g.esp_lim && a64_opt.is_call_free(sm, g.cur_fn, ex.c):
   pr = a64_reg.pinned_read(g, ex.a)

@@ -313,3 +313,21 @@ test "fn to Fn coercion: sort_by, generics, slice variance, and branches":
  assert(cl(4) == 5)
  cl2 Fn(uint) uint = if false: _inc_u else: |x| x + k
  assert(cl2(4) == 14)
+
+struct _Pages: before uint,page ViewPair,after uint
+
+_window_sum(lo,hi uint) uint:
+ values uint[4]=[2,3,5,7]
+ p=_Pages{before=11 page=ViewPair{text="abcd" nums=values[..]} after=13}
+ text=p.page.text[lo..hi]
+ part=p.page.nums[lo..hi]
+ assert(text=="abcd"[lo..hi]&&part.len==text.len)
+ n=p.before+p.after
+ for v in part: n+=v
+ n
+
+test "nested string and numeric slice fields use the same half-open range":
+ assert(_window_sum(0,0)==24)
+ assert(_window_sum(1,3)==32)
+ assert(_window_sum(0,4)==41)
+ assert(_window_sum(4,4)==24)
