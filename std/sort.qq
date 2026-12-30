@@ -120,8 +120,16 @@ _float_bound<T>(s const []T,key T,upper bool) uint:
 
 /// Stable insertion sort for short or nearly sorted samples. Floats use IEEE 754 total order. Worst case O(n²).
 insertion<T>(s []T): sort_core.insertion(s)
-/// In-place worst-case O(n log n) generic introsort (branchless BlockQuicksort + insertion + heapsort).
-sort_by<T>(s []T,cmp fn(T,T) int): sort_core.sort_by(s,cmp)
+/// Sorts in place in O(n log n) worst-case time. The comparator takes elements by value.
+/// Use `sort_by_ref` when elements own their data.
+sort_by<T>(s []T,cmp fn(T,T) int):
+ if T.has_close: comptime_error("sort_by takes values. Use sort_by_ref with two const *T parameters for owning elements")
+ sort_core.sort_by(s,cmp)
+
+/// Sorts in place without allocating. The comparator borrows both elements.
+/// Return a negative value for a before b, zero for a tie and a positive value for a after b.
+sort_by_ref<T>(s []T,cmp Fn(const *T,const *T) int):
+ if s.len>1&&T.size!=0: sort_core.sort_refs<T,const *T>(s,|p|p,cmp)
 /// Compares bytes lexicographically, returning -1, 0 or 1.
 cmp_str(a,b str) int: sort_core.cmp_str(a,b)
 

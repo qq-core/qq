@@ -1,0 +1,22 @@
+import std/sort
+import std/str
+import std/vec
+
+struct Row: name str.Buf,id uint
+
+_compare(a,b const *Row) int: str.cmp(a.name.as_str(),b.name.as_str())
+
+test "a comparator borrows owning records while an interior slice moves":
+ rows=vec.new<Row>()
+ for i..259:
+  id=i*73%259
+  rows.push(Row{str.buf_from(f"key-{id}"),id})
+ sort.sort_by_ref(rows.as_slice()[1..258],_compare)
+ assert(rows.ref(0).id==0&&rows.ref(258).id==186)
+ for i in 2..258: assert(_compare(rows.ref(i-1),rows.ref(i))<0)
+ descending=true
+ sort.sort_by_ref(rows.as_slice(),|a,b|if descending: _compare(b,a) else: _compare(a,b))
+ for i in 1..rows.len: assert(_compare(rows.ref(i-1),rows.ref(i))>0)
+ for i..rows.len:
+  row=rows.ref(i)
+  assert(row.name.as_str()==f"key-{row.id}")
