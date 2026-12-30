@@ -1,0 +1,60 @@
+import bytes: read_u32_le,write_u32_le
+
+_image(imports,constants bool) Buf uses io alloc mem:
+ use sp=pool.pool_new()
+ use sm=tys.Sema{}
+ g=a64_gen.AGen{sm=&sm}
+ g.a.ret()
+ if constants: g.ro.push("read only")
+ rt=a64_rt.RtOut{data_sz=17}
+ use names=vec.new<str>()
+ if imports: names.push("_exit")
+ linked=macho_dyn.link_image(&g,&rt,&names,0,macho_dyn.Link{sp=&sp},[])
+ linked.buf.take()
+
+_reject(b *Buf,at,v uint) bool uses alloc mem:
+ old=read_u32_le(b[..],at)
+ write_u32_le(b[..],at,v)
+ r=verify_mc_a64.verify_macho(b.as_str())
+ write_u32_le(b[..],at,old)
+ !r.ok
+
+_TEXT=32+72
+_CODE=_TEXT+72
+
+test "Mach-O writer places optional stubs and constants after code":
+ for imports in [false,true]:
+  for constants in [false,true]:
+   use b=_image(imports,constants)
+   assert(verify_mc_a64.verify_macho(b.as_str()).ok)
+
+test "Mach-O maps the code section at its file offset in executable text":
+ use b=_image(false,false)
+ assert(_reject(&b,_CODE+32,read_u32_le(b[..],_CODE+32)+4))
+ assert(_reject(&b,_CODE+52,1))
+ assert(_reject(&b,_CODE+64,0))
+ assert(_reject(&b,_TEXT+48,0))
+
+test "Mach-O segments retain their distinct permissions and sizes":
+ use b=_image(true,true)
+ dc=_TEXT+read_u32_le(b[..],_TEXT+4)
+ data=dc+152
+ link=data+152
+ assert(_reject(&b,24,0))
+ assert(_reject(&b,_TEXT+56,7))
+ assert(_reject(&b,dc+68,0))
+ assert(_reject(&b,data+32,0))
+ assert(_reject(&b,link+60,5))
+
+test "Mach-O distinguishes code, stubs and constant ranges":
+ use b=_image(true,true)
+ ro=_CODE+160
+ assert(_reject(&b,ro+48,read_u32_le(b[..],_CODE+48)))
+ assert(_reject(&b,ro+64,a64_macho.S_ATTR_CODE))
+ assert(_reject(&b,_CODE+80+52,0))
+
+test "Mach-O requires a single main entry command":
+ use b=_image(false,false)
+ p=32
+ while read_u32_le(b[..],p)!=a64_macho.LC_UUID: p+=read_u32_le(b[..],p+4)
+ assert(_reject(&b,p,a64_macho.LC_MAIN))

@@ -1,0 +1,40 @@
+// A function reuses a sparse set of states at branch destinations. Each
+// alternative keeps the live save locations and frame-building registers.
+pkg struct Frame:
+ pc,previous uint
+ sp,fp int
+ fp_ok,x16_ok bool
+ sv,dirty,x16 uint
+ slots int[20]
+
+_same(a,b const *Frame) bool:
+ if a.sp!=b.sp||a.sv!=b.sv||a.dirty!=b.dirty: return false
+ if a.fp_ok!=b.fp_ok||(a.fp_ok&&a.fp!=b.fp): return false
+ live=a.sv
+ while live!=0:
+  r=ctz(live)
+  live&=live-1
+  if a.slots[r]!=b.slots[r]: return false
+ true
+
+// Keep up to four distinct incoming frames per destination. A stale index
+// from a previous function cannot identify a state at the current PC.
+pkg visit(head *Vec<uint>,states *Vec<Frame>,pc uint,st *Frame) int uses alloc mem:
+ i=head[pc]
+ count=0
+ while i<states.len&&states[i].pc==pc:
+  if _same(&states[i],st):
+   // Recheck with an unknown scratch value as soon as two paths differ.
+   // A later stack adjustment must first establish a fresh constant.
+   if !states[i].x16_ok||(st.x16_ok&&states[i].x16==st.x16): return 0
+   states[i].x16_ok=false
+   st.x16_ok=false
+   return 1
+  count++
+  i=states[i].previous
+ if count>=4: return -1
+ st.pc=pc
+ st.previous=if count==0: 0xffffffffffffffff else: head[pc]
+ head[pc]=states.len
+ states.push(*st)
+ 1

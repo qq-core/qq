@@ -1,0 +1,143 @@
+import a64_asm.*
+import std/bytes
+import verify_a64_raw
+import verify_mc_a64
+
+_result(a const *Asm) verify_mc_a64.McVerifyRes uses alloc mem:
+ data=bytes.u32_le_view(a.words[..])
+ verify_a64_raw.verify(data,data.len)
+
+test "AArch64 checks fallthrough only along reachable paths":
+ use a=asm_with_cap(3)
+ a.ret();a.nop()
+ assert(_result(&a).ok)
+ a.words[0]=encode_cbz(0,0)
+ r=_result(&a)
+ assert(!r.ok&&r.err_off==4)
+ a.words.len--;a.brk(0)
+ assert(_result(&a).ok)
+ a.words.len=0;a.b(0)
+ assert(_result(&a).ok)
+
+test "AArch64 checks the destination of a thread register read":
+ use a=asm_with_cap(5)
+ for rd..32:
+  a.words.len=0
+  a.emit(0xd53bd060|rd);a.ret()
+  assert(_result(&a).ok==(rd<19||rd==31))
+ a.words.len=0
+ a.stp_pre(19,20,SP,-16);a.emit(0xd53bd060|19)
+ a.ldp_post(19,20,SP,16);a.ret()
+ assert(_result(&a).ok)
+
+test "AArch64 frame calculations require the current register value":
+ use a=asm_with_cap(6)
+ a.stp_pre(FP,LR,SP,-16);a.mov_sp(FP,SP)
+ a.nop();a.mov_sp(SP,FP)
+ a.ldp_post(FP,LR,SP,16);a.ret()
+ assert(_result(&a).ok)
+ a.words[2]=(0xd53bd060|FP) as word
+ assert(!_result(&a).ok)
+ a.words[2]=(0x91000000|FP) as word
+ assert(!_result(&a).ok)
+
+test "AArch64 recognizes only supported system operations":
+ use a=asm_with_cap(2)
+ a.nop();a.ret()
+ for w in [0xd503203f,0xd503207f,0xd5033f5f,0xd5033f9f,0xd5033bbf,0xd5033fdf]:
+  a.words[0]=w as word
+  assert(_result(&a).ok)
+ for w in [0xd51bd060,0xd53bd080,0xd50330df,0xd50330bf,0xd503211f]:
+  a.words[0]=w as word
+  assert(!_result(&a).ok)
+
+test "both paths must supply a usable frame pointer":
+ use a=asm_with_cap(11)
+ a.stp_pre(FP,LR,SP,-16)
+ a.mov_sp(FP,SP)
+ a.cbz(0,2)
+ a.b(2)
+ a.mov_sp(FP,SP)
+ a.mov_sp(SP,FP)
+ a.ldp_post(FP,LR,SP,16)
+ a.ret()
+ assert(_result(&a).ok)
+ a.words[4]=0xd53bd060|FP as word
+ assert(!_result(&a).ok)
+ a.words.len=2
+ a.cbz(0,2)
+ a.b(4)
+ a.sub_imm(SP,SP,16)
+ a.mov_sp(FP,SP)
+ a.add_imm(SP,SP,16)
+ a.mov_sp(SP,FP)
+ a.ldp_post(FP,LR,SP,16)
+ a.ret()
+ assert(!_result(&a).ok)
+
+test "stack adjustments require the same known size on each path":
+ use a=asm_with_cap(8)
+ a.sub_imm(SP,SP,16)
+ a.movz(16,16,0)
+ a.cbz(0,2)
+ a.b(2)
+ a.movz(16,16,0)
+ a.emit(0x8b3063ff) // add sp, sp, x16
+ a.ret()
+ assert(_result(&a).ok)
+ a.words[4]=0xd53bd060|16
+ assert(!_result(&a).ok)
+ a.words.len=4
+ a.movz(16,32,0)
+ a.emit(0x8b3063ff)
+ a.ret()
+ assert(!_result(&a).ok)
+
+test "both paths restore from their own register save locations":
+ use a=asm_with_cap(8)
+ a.sub_imm(SP,SP,32)
+ a.cbz(0,3)
+ a.stp_off(19,20,SP,0)
+ a.b(2)
+ a.stp_off(19,20,SP,0)
+ a.ldp_off(19,20,SP,0)
+ a.add_imm(SP,SP,32)
+ a.ret()
+ assert(_result(&a).ok)
+ a.words.len=4
+ a.stp_off(19,20,SP,16)
+ a.ldp_off(19,20,SP,0)
+ a.add_imm(SP,SP,32)
+ a.ret()
+ assert(!_result(&a).ok)
+
+test "exclusive loads write both destinations":
+ use a=asm_with_cap(3)
+ for acquire..2:
+  for second in [2,19,29]:
+   a.words.len=0
+   a.emit(0xc87f0000|(acquire<<15)|(second<<10)|(1<<5))
+   a.ret()
+   assert(_result(&a).ok==(second==2))
+
+test "a tail branch can return to the end of the text":
+ use a=asm_with_cap(7)
+ a.bl(4)
+ a.b(5)
+ a.cbz(0,3)
+ a.brk(0)
+ a.ret()
+ a.brk(0)
+ a.bl(-4)
+ assert(_result(&a).ok)
+ a.words[3]=encode_b(1)
+ assert(!_result(&a).ok)
+
+test "a shared return allows different unused scratch values":
+ use a=asm_with_cap(12)
+ for i..5:
+  a.movz(16,i,0)
+  a.cbz(i,10-2*(i as int))
+ a.movz(16,5,0)
+ a.ret()
+ assert(_result(&a).ok)

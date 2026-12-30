@@ -3,6 +3,7 @@
 
 import std/bytes
 import verify_a64_dispatch as dispatch
+import verify_mc_a64_state: Frame,visit
 
 struct McVerifyRes:
  ok bool
@@ -15,15 +16,7 @@ _fail(msg str,off uint) McVerifyRes: McVerifyRes{ok=false err=msg err_off=off}
 _u32(p const *byte,o uint) uint {
  trust { (p[o] as uint)|((p[o+1] as uint) <<8)|((p[o+2] as uint) <<16)|((p[o+3] as uint) <<24)}
 }
-_u64(p const *byte,o uint) uint {_u32(p,o)|(_u32(p,o+4) <<32)}
 _sext(v,bits uint) int {sh=64 - bits;((v <<sh) as int)>>sh}
-
-_eq_cstr(p const *byte,o,cap uint,want str) bool:
- if want.len > cap: return false
- trust:
-  for i..want.len:
-   if p[o+i]!=want[i]: return false
-  want.len==cap||p[o+want.len]==0
 
 _bget(bs *Vec<uint>,i uint) bool: (bs[i>>6] & (1 <<(i & 63)))!=0
 _bset(bs *Vec<uint>,i uint): bs[i>>6]|=1 <<(i & 63)
@@ -31,40 +24,35 @@ _bset(bs *Vec<uint>,i uint): bs[i>>6]|=1 <<(i & 63)
 _cs_gpr_idx(r uint) uint: if r>=19&&r <=30: r - 19 else: 32
 _cs_fp_idx(r uint) uint: if r>=8&&r <=15: 12+(r - 8) else: 32
 
-struct _ASt:
- pc uint
- sp,fp int
- fp_ok,x16_ok bool
- sv,dirty,x16 uint
- slots i32[20]
-
-_save_reg(st *_ASt,idx uint,addr int):
+_save_reg(st *Frame,idx uint,addr int):
  if idx>=20: return
  bit=1 <<idx
- if (st.sv & bit)==0&&(st.dirty & bit)==0 {st.sv|=bit;st.slots[idx]=addr as i32}
+ if (st.sv & bit)==0&&(st.dirty & bit)==0 {st.sv|=bit;st.slots[idx]=addr}
 
-_rest_reg(st *_ASt,idx uint,addr int):
+_rest_reg(st *Frame,idx uint,addr int):
  if idx>=20: return
  bit=1 <<idx
- if (st.sv & bit)!=0&&(st.slots[idx] as int)==addr:
+ if idx==10: st.fp_ok=false
+ if (st.sv & bit)!=0&&(st.slots[idx])==addr:
   st.sv&=~bit
-  if idx==10: st.fp_ok=false
  elif (st.sv & bit)==0:
   st.dirty|=bit
 
-_write_gpr(st *_ASt,rd uint):
+_write_gpr(st *Frame,rd uint):
  if rd==16: st.x16_ok=false
+ if rd==29: st.fp_ok=false
  idx=_cs_gpr_idx(rd)
  if idx < 12&&(st.sv & (1 <<idx))==0: st.dirty|=1 <<idx
 
-_write_fp(st *_ASt,rd uint):
+_write_fp(st *Frame,rd uint):
  idx=_cs_fp_idx(rd)
  if idx < 20&&(st.sv & (1 <<idx))==0: st.dirty|=1 <<idx
 
 /// Marks callee-saved register writes for instructions not handled as frame save/restore.
 /// Returns `false` if the instruction performs an untracked write to SP (`r31`).
-_track_other_writes(st *_ASt,w uint) bool:
+_track_other_writes(st *Frame,w uint) bool:
  op0=(w>>25) & 15
+ if verify_a64_decode.system_read(w) {_write_gpr(st,w&31);return true}
  if op0==8||op0==9:
   op1=(w>>23) & 7
   // ADDS/SUBS/ANDS with rd==31 write XZR; non-S ADD/SUB/AND/ORR/EOR imm with rd==31 write SP!
@@ -98,12 +86,21 @@ _track_other_writes(st *_ASt,w uint) bool:
    if opc!=0:
     if ((w>>26) & 1)!=0: _write_fp(st,w & 31) else: _write_gpr(st,w & 31)
    return true
-  if (w & 0x3f200c00)==0x38200000||(w & 0x3f000000)==0x08000000:
-   rt=w & 31
-   if rt < 31: _write_gpr(st,rt)
-   if (w & 0x3f000000)==0x08000000&&((w>>22) & 1)==0:
-    rs=(w>>16) & 31
-    if rs < 31: _write_gpr(st,rs)
+  if w&0x3f00_0000==0x0800_0000:
+   pair=w&(1<<21)!=0
+   ordered=w&(1<<23)!=0
+   rs=(w>>16)&31
+   if pair&&(ordered||w>>30<2):
+    // Compare-and-swap writes the expected value register or pair.
+    _write_gpr(st,rs)
+    if !ordered: _write_gpr(st,rs+1)
+   elif w&(1<<22)!=0:
+    _write_gpr(st,w&31)
+    if pair: _write_gpr(st,(w>>10)&31)
+   elif !ordered: _write_gpr(st,rs)
+   return true
+  if w&0x3f20_0c00==0x3820_0000:
+   _write_gpr(st,w&31)
    return true
   if (w & 0xbf800000)==0x0c800000||(w & 0xbf800000)==0x0d800000:
    rn=(w>>5) & 31;if rn==31 {return false};_write_gpr(st,rn)
@@ -126,10 +123,10 @@ _track_other_writes(st *_ASt,w uint) bool:
 
 /// Checks frame/SP/callee-saved invariants for one discovered function entry.
 _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,
- is_fn,is_nr,lit *Vec<uint>,vgen,vcnt,vsv,vdr *Vec<uint>,
- vsp *Vec<int>,gen uint,wl *Vec<_ASt>) (bool,str,uint) uses alloc mem:
+ is_fn,is_nr,lit,targets,head *Vec<uint>,states,wl *Vec<Frame>) (bool,str,uint) uses alloc mem:
+ states.clear()
  wl.clear()
- init=_ASt{pc=f_entry}
+ init=Frame{pc=f_entry}
  wl.push(init)
  while wl.len > 0:
   st=wl[wl.len - 1];wl.len--
@@ -147,17 +144,10 @@ _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,
      if bt < n&&_bget(is_nr,bt):
       if (st.sp & 15)!=0: return (false,"misaligned SP at trap call",text_off+(pc+1) * 4)
       break
-   if vgen[pc]==gen:
-    if vsp[pc]==st.sp&&vsv[pc]==st.sv {if (st.dirty & ~vdr[pc])==0 {break};vdr[pc]|=st.dirty}
-    else {
-     if vcnt[pc]>=4 {return (false,"inconsistent stack frame depth at control-flow merge",text_off+pc * 4)}
-     vcnt[pc]+=1;vsp[pc]=st.sp
-     vsv[pc]=st.sv;vdr[pc]|=st.dirty
-    }
-   else {
-    vgen[pc]=gen;vcnt[pc]=1
-    vsp[pc]=st.sp;vsv[pc]=st.sv;vdr[pc]=st.dirty
-   }
+   if targets[pc]!=0:
+    action=visit(head,states,pc,&st)
+    if action==0: break
+    if action<0: return (false,"inconsistent stack frame depth at control-flow merge",text_off+pc*4)
    // RET
    if (w & 0xfffffc1f)==0xd65f0000:
     if st.sp!=0: return (false,"unbalanced stack pointer at ret",text_off+pc * 4)
@@ -208,9 +198,6 @@ _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,
     if (st.sv & (1 <<10))==0: st.dirty|=1 <<10
     st.fp=st.sp;st.fp_ok=true
     pc++;continue
-   if w==0x910003bf: // mov sp, x29
-    if !st.fp_ok: return (false,"mov sp, x29 without active frame pointer",text_off+pc * 4)
-    st.sp=st.fp;pc++;continue
    if (w & 0xff8003ff)==0x910003bf||(w & 0xff8003ff)==0xd10003bf:
     if !st.fp_ok: return (false,"sp adjusted from x29 without active frame pointer",text_off+pc * 4)
     imm=(((w>>10) & 0xfff) <<(if ((w>>22) & 1)!=0: 12 else: 0)) as int
@@ -277,6 +264,7 @@ _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,
    if !_track_other_writes(&st,w): return (false,"untracked SP modification",text_off+pc * 4)
    pc++
    if pc < n&&pc!=f_entry&&_bget(is_fn,pc)&&st.sp==0&&st.sv==0&&st.dirty==0: break
+  if pc>=n: return (false,"AArch64 control flow falls past the end of text",text_off+(n - 1)*4)
  (true,"",0)
 
 /// Independently identifies noreturn functions (reach BRK and never reach RET).
@@ -295,14 +283,15 @@ _is_noreturn_fn(p const *byte,text_off,n,f_entry uint,is_fn,lit *Vec<uint>,
    if (w & 0xfc000000)==0x14000000:
     t=((pc as int)+_sext(w & 0x03ffffff,26)) as uint
     if t>=n: return false
-    if t!=f_entry&&_bget(is_fn,t): break
+    if t!=f_entry&&_bget(is_fn,t): return false
     pc=t;continue
    if (w & 0xff000010)==0x54000000||(w & 0x7e000000)==0x34000000||(w & 0x7e000000)==0x36000000:
     off=if (w & 0x7e000000)==0x36000000: _sext((w>>5) & 0x3fff,14) else: _sext((w>>5) & 0x7ffff,19)
     q.push(((pc as int)+off) as uint)
    elif (w & 0xfffffc1f)==0xd61f0000: return false
    pc++
-   if pc < n&&pc!=f_entry&&_bget(is_fn,pc): break
+   if pc < n&&pc!=f_entry&&_bget(is_fn,pc): return false
+  if pc>=n: return false
  has_brk
 
 _verify_text(p const *byte,text_off,text_sz,text_va,
@@ -313,7 +302,7 @@ _verify_text(p const *byte,text_off,text_sz,text_va,
  is_fn=vec.zeros<uint>(bw)
  fn_list=vec.with_cap<uint>(256)
  // Reuse the frame visit counts and the no-return worklist until their first reset.
- vcnt=vec.zeros<uint>(n);nq=vec.with_cap<uint>(32)
+ targets=vec.zeros<uint>(n);nq=vec.with_cap<uint>(32)
  // Pass 1: mark PC-relative 64-bit FP literal pools (`LDR Dt, #rel` = 0x5c000000).
  for i..n:
   if _bget(&lit,i): continue
@@ -337,7 +326,7 @@ _verify_text(p const *byte,text_off,text_sz,text_va,
    in_stub=t>=(stubs_s as int)&&t<(stubs_e as int)&&((t as uint)-stubs_s)%stub_words==0
    if !in_text&&!in_stub: return _fail("direct branch target out of bounds",text_off+i * 4)
    if in_text&&_bget(&lit,t as uint): return _fail("branch target lands in literal pool",text_off+i * 4)
-   if in_text: vcnt[t as uint]=1
+   if in_text: targets[t as uint]=1
    branches++
    if in_text&&(w & 0xfc000000)==0x94000000&&!_bget(&is_fn,t as uint):
     _bset(&is_fn,t as uint);fn_list.push(t as uint)
@@ -346,7 +335,7 @@ _verify_text(p const *byte,text_off,text_sz,text_va,
    t=(i as int)+off
    if t < 0||(t as uint)>=n: return _fail("conditional branch target out of bounds",text_off+i * 4)
    if _bget(&lit,t as uint): return _fail("conditional branch target lands in literal pool",text_off+i * 4)
-   vcnt[t as uint]=1;branches++
+   targets[t as uint]=1;branches++
   elif w==0xd61f0220&&dispatch.table(p,text_off,i): nq.push(i)
   elif (w & 0xfffffc1f)==0xd63f0000: indirect_calls++
   elif (w & 0xffe0001f)==0xd4000001: syscalls++
@@ -373,18 +362,17 @@ _verify_text(p const *byte,text_off,text_sz,text_va,
      if !_bget(&lit,tw)&&!_bget(&is_fn,tw) {_bset(&is_fn,tw);fn_list.push(tw)}
  // Pass 3: discover noreturn functions, then verify abstract SP/FP & callee-saved frames.
  if nq.len!=0:
-  for pc in fn_list: vcnt[pc]=1
+  for pc in fn_list: targets[pc]=1
   for pc in nq:
-   if !dispatch.valid(p,text_off,n,pc,&vcnt,&lit): return _fail("invalid AArch64 jump table",text_off+pc*4)
+   if !dispatch.valid(p,text_off,n,pc,&targets,&lit): return _fail("invalid AArch64 jump table",text_off+pc*4)
  vgen=vec.zeros<uint>(n);is_nr=vec.zeros<uint>(bw)
  for fi..fn_list.len:
   if _is_noreturn_fn(p,text_off,n,fn_list[fi],&is_fn,&lit,&vgen,fi+1,&nq): _bset(&is_nr,fn_list[fi])
- base_g=fn_list.len+2
- vsv=vec.zeros<uint>(n);vdr=vec.zeros<uint>(n);vsp=vec.zeros<int>(n)
- wl=vec.with_cap<_ASt>(64)
+ states=vec.with_cap<Frame>(64)
+ wl=vec.with_cap<Frame>(64)
  for fi..fn_list.len:
   ok,msg,eoff=_check_fn(p,text_off,n,fn_list[fi],stubs_s,stubs_e,
-   &is_fn,&is_nr,&lit,&vgen,&vcnt,&vsv,&vdr,&vsp,base_g+fi,&wl)
+   &is_fn,&is_nr,&lit,&targets,&vgen,&states,&wl)
   if !ok: return _fail(msg,eoff)
  McVerifyRes{ok=true fns=fn_list.len insns=insns
   branches=branches indirect_calls=indirect_calls syscalls=syscalls traps=traps}
@@ -395,44 +383,18 @@ verify_macho(data str) McVerifyRes uses alloc mem:
  p=data.ptr
  if _u32(p,0)!=0xfeedfacf: return _fail("invalid Mach-O 64 magic",0)
  if _u32(p,4)!=0x0100000c: return _fail("Mach-O cputype is not ARM64",4)
- ncmds=_u32(p,16);szcmds=_u32(p,20)
- if 32+szcmds > data.len: return _fail("Mach-O load commands exceed file size",20)
- text_off=0;text_sz=0
- text_va=0;has_text=false
- stubs_off=0;stubs_sz=0
- stubs_va=0;has_stubs=false
- entry_off=0;has_entry=false
- off=32;end=32+szcmds
- for _ci..ncmds:
-  if off+8 > end: return _fail("Mach-O load command truncated",off)
-  cmd=_u32(p,off);csz=_u32(p,off+4)
-  if csz < 8||off+csz > end: return _fail("invalid Mach-O load command size",off)
-  if cmd==0x19: // LC_SEGMENT_64
-   if csz < 72: return _fail("LC_SEGMENT_64 truncated",off)
-   nsects=_u32(p,off+64)
-   if 72+nsects * 80 > csz: return _fail("LC_SEGMENT_64 sections exceed cmdsize",off)
-   for si..nsects:
-    so=off+72+si * 80
-    if _eq_cstr(p,so,16,"__text")&&_eq_cstr(p,so+16,16,"__TEXT"):
-     text_va=_u64(p,so+32);text_sz=_u64(p,so+40)
-     text_off=_u32(p,so+48);has_text=true
-    elif _eq_cstr(p,so,16,"__stubs")&&_eq_cstr(p,so+16,16,"__TEXT"):
-     stubs_va=_u64(p,so+32);stubs_sz=_u64(p,so+40)
-     stubs_off=_u32(p,so+48);has_stubs=true
-  elif cmd==0x80000028: // LC_MAIN
-   if csz < 24: return _fail("LC_MAIN truncated",off)
-   entry_off=_u64(p,off+8);has_entry=true
-  off+=csz
- if !has_text||text_sz==0||(text_sz & 3)!=0||(text_off & 3)!=0||text_off > data.len||text_sz > data.len - text_off:
-  return _fail("invalid or missing Mach-O __TEXT,__text section",text_off)
- if !has_entry||entry_off < text_off||entry_off - text_off>=text_sz||((entry_off - text_off) & 3)!=0:
-  return _fail("Mach-O LC_MAIN entry outside __text",entry_off)
+ if _u32(p,8)!=0||_u32(p,12)!=2: return _fail("expected a Mach-O arm64 executable",8)
+ l=verify_macho_dyn.Layout{}
+ layout=verify_macho_dyn.read(data,&l)
+ if !layout.ok: return layout
+ text_off=l.text_off;text_sz=l.text_sz;text_va=a64_macho.TEXT_VMADDR+text_off
+ entry_off=l.entry
+ if entry_off<text_off||entry_off-text_off>=text_sz||((entry_off-text_off)&3)!=0:
+  return _fail("Mach-O LC_MAIN entry outside __text",l.main+8)
  stubs_s=0;stubs_e=0
- if has_stubs&&stubs_sz > 0:
-  if ((stubs_sz%12)!=0||stubs_off > data.len||stubs_sz > data.len - stubs_off||
-   stubs_va < text_va||stubs_va - text_va < text_sz||((stubs_va - text_va) & 3)!=0||
-   stubs_sz > 0xffffffffffffffff - stubs_va):
-   return _fail("invalid Mach-O __TEXT,__stubs section",stubs_off)
+ if l.stubs_sz!=0:
+  stubs_off=l.stubs_off;stubs_sz=l.stubs_sz
+  stubs_va=a64_macho.TEXT_VMADDR+stubs_off
   nst=stubs_sz/12
   for k..nst:
    so=stubs_off+k * 12
@@ -440,7 +402,7 @@ verify_macho(data str) McVerifyRes uses alloc mem:
    if (w0 & 0x9f00001f)!=0x90000010||(w1 & 0xffc003ff)!=0xf9400210||w2!=0xd61f0200:
     return _fail("invalid Mach-O ARM64 stub sequence",so)
   stubs_s=(stubs_va - text_va)/4;stubs_e=(stubs_va+stubs_sz - text_va)/4
- dyn=verify_macho_dyn.check(data,stubs_off,stubs_sz,stubs_va)
+ dyn=verify_macho_dyn.check(data,&l)
  if !dyn.ok: return dyn
  _verify_text(p,text_off,text_sz,text_va,(entry_off - text_off)/4,stubs_s,stubs_e,3)
 
