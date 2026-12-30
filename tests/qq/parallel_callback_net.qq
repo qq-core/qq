@@ -1,0 +1,35 @@
+import std/net
+import std/par
+import std/sync
+
+_port() uint uses io net:
+ s=net.udp_bind("127.0.0.1",0) !net: return 0
+ a=s.local_addr() !net: return 0
+ a.port
+
+_net_job(reply par.OneShot<uint>) uses alloc io net sync:
+ assert(reply.send(_port()))
+
+submit_net(p const *sync.Pool,reply par.OneShot<uint>) bool uses alloc io net sync:
+ par.pool_submit(p,_net_job,reply)
+
+spawn_net(p const *sync.Pool,reply par.OneShot<uint>) bool uses alloc io net sync:
+ par.pool_spawn(p,move|| {_net_job(reply.clone())})
+
+update_net(lock *par.SharedLock<uint>) uint uses io net sync:
+ lock.with_mut(|value| { *value=_port();*value})
+
+test "pool callbacks bind loopback sockets":
+ pool=sync.pool_new(1)?
+ submitted=par.oneshot<uint>()
+ spawned=par.oneshot<uint>()
+ assert(submit_net(&pool,submitted.clone()))
+ assert(spawn_net(&pool,spawned.clone()))
+ pool.wait()
+ assert((submitted.try_recv() ??0)>0)
+ assert((spawned.try_recv() ??0)>0)
+
+test "shared lock stores and returns the callback port":
+ lock=par.shared_lock<uint>(0)
+ port=update_net(&lock)
+ assert(port>0&&lock.get()==port)
