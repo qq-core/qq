@@ -13,7 +13,7 @@ from pathlib import Path
 
 from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot, verify_executables
 from apps.flagship import checkpoint, identity_json, mount_identity, order, parse_build_json, verify_prepared_qq
-from apps.runtime import capture_runtime, validate_runtime
+from apps.runtime import capture_runtime, driver_scheduler, validate_runtime
 from search_rounds import log_digests, ordered_rounds, read_rounds, validate_memory, validate_sample
 import checks
 import fixtures
@@ -243,11 +243,14 @@ def measure(args):
         raise ValueError(f"Choose 1 to {isolation.MAX_MEASURED_CPUS} distinct CPUs in the process affinity mask")
     # Keep the output reader in the same CPU budget as the timed process.
     os.sched_setaffinity(0, cpus)
+    scheduler = driver_scheduler()
 
     def check_batch():
         checkpoint(pause)
         if os.sched_getaffinity(0) != set(cpus):
             raise ValueError("Driver CPU affinity changed during measurement")
+        if driver_scheduler() != scheduler:
+            raise ValueError("Driver scheduling changed during measurement")
 
     check_batch()
     if args.blocks < 1 or args.batch <= 0:

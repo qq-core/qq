@@ -22,11 +22,21 @@ def settings_fingerprint(*, extra_variables=(), env=None):
     return sha256(json.dumps(settings).encode()).hexdigest()
 
 
-def capture_runtime(programs, *, cwd=None, extra_variables=(), env=None):
+def driver_scheduler():
+    """Record the Linux launcher's policy, static priority and nice value."""
+    return dict(policy=os.sched_getscheduler(0), priority=os.sched_getparam(0).sched_priority,
+                nice=os.getpriority(os.PRIO_PROCESS, 0))
+
+
+def capture_runtime(programs, *, cwd=None, extra_variables=(), env=None, include_scheduler=True):
     """Record Linux dependencies resolved by ldd and selected runtime settings."""
     launch = os.environ if env is None else env
     libraries = {name: linked_libraries(binary, cwd=cwd, env=launch) for name, binary in programs.items()}
-    return dict(libraries=libraries, settings_sha256=settings_fingerprint(extra_variables=extra_variables, env=launch))
+    settings = settings_fingerprint(extra_variables=extra_variables, env=launch)
+    runtime = dict(libraries=libraries, settings_sha256=settings)
+    if include_scheduler:
+        runtime["driver_scheduler"] = driver_scheduler()
+    return runtime
 
 
 def validate_runtime(runtime, programs):
@@ -44,4 +54,12 @@ def validate_runtime(runtime, programs):
             or not is_sha256(runtime.get("settings_sha256"))
             or any(not isinstance(group, list) or not all(map(is_library, group)) for group in libraries.values())):
         raise ValueError("Invalid recorded runtime libraries or loader settings")
+    # Older reports can still be read, but cannot be continued with a new runtime record.
+    if "driver_scheduler" in runtime:
+        scheduler = runtime["driver_scheduler"]
+        if (not isinstance(scheduler, dict)
+                or any(type(scheduler.get(k)) is not int for k in ("policy", "priority", "nice"))
+                or scheduler["policy"] < 0 or not 0 <= scheduler["priority"] <= 99
+                or not -20 <= scheduler["nice"] <= 19):
+            raise ValueError("Invalid recorded driver scheduling settings")
     return libraries

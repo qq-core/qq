@@ -221,20 +221,24 @@ class QuietWindowTest(unittest.TestCase):
                 self.assertEqual(self.coverage.exists(), stage == "memory")
                 self.assertFalse(self.dest.exists())
 
-    def test_widened_mask_aborts_resume_before_next_sample(self):
+    def test_placement_change_aborts_resume_before_next_sample(self):
         run.measure(self.args)
         saved, coverage = self.dest.read_bytes(), self.coverage.read_bytes()
 
-        def sample(*args, **kwargs):
-            run.os.sched_getaffinity.return_value = {12, 13}
-            return self.sample(*args, **kwargs)
+        for api, change, message in (("sched_getaffinity", {12, 13}, "CPU affinity"),
+                                     ("getpriority", 10, "Driver scheduling")):
+            with self.subTest(api=api), patch.object(os, "getpriority", return_value=0):
+                def sample(*args, **kwargs):
+                    getattr(os, api).return_value = change
+                    return self.sample(*args, **kwargs)
 
-        with patch.object(run, "sample", side_effect=sample) as timed:
-            with self.assertRaisesRegex(ValueError, "CPU affinity"):
-                run.measure(self.args)
-        timed.assert_called_once()
-        self.assertEqual(self.dest.read_bytes(), saved)
-        self.assertEqual(self.coverage.read_bytes(), coverage)
+                run.os.sched_getaffinity.return_value = {12}
+                with patch.object(run, "sample", side_effect=sample) as timed:
+                    with self.assertRaisesRegex(ValueError, message):
+                        run.measure(self.args)
+                timed.assert_called_once()
+                self.assertEqual(self.dest.read_bytes(), saved)
+                self.assertEqual(self.coverage.read_bytes(), coverage)
 
     def test_late_marker_preserves_the_saved_batch_and_resume_order(self):
         run.measure(self.args)

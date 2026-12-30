@@ -76,6 +76,13 @@ class RuntimeTest(unittest.TestCase):
                         self.assertEqual(tuned["libraries"], libs)
                         with self.assertRaisesRegex(ValueError, "Inconsistent measurement"):
                             read_rounds(case, dict(cohort, runtime=tuned), programs, pages)
+                for api, value in (("sched_getscheduler", os.sched_getscheduler(0) ^ 1),
+                                   ("sched_getparam", os.sched_param(os.sched_getparam(0).sched_priority ^ 1)),
+                                   ("getpriority", os.getpriority(os.PRIO_PROCESS, 0) ^ 1)):
+                    with self.subTest(api=api), patch.object(os, api, return_value=value):
+                        changed = runtime_identity(work, info)
+                        with self.assertRaisesRegex(ValueError, "Inconsistent measurement"):
+                            read_rounds(case, dict(cohort, runtime=changed), programs, pages)
                 library.write_bytes(b"replaced")
                 changed = runtime_identity(work, info)
                 self.assertEqual(changed["settings_sha256"], runtime["settings_sha256"])

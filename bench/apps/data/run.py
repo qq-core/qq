@@ -58,7 +58,8 @@ def inputs(work):
 
 def runtime_identity(work):
     programs = {"sample": work / "sample", **{name: work / "bin" / name for name in PROGRAMS}}
-    return capture_runtime(programs, extra_variables=RUNTIME_VARIABLES)
+    # Preparation and measurement can run with different scheduling priorities.
+    return capture_runtime(programs, extra_variables=RUNTIME_VARIABLES, include_scheduler=False)
 
 
 def prepare(args, qq):
