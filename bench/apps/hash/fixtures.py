@@ -39,11 +39,23 @@ def require_directory(path):
     return path
 
 
+def tree_entries(root):
+    """Visit entries without following links or suppressing directory read errors."""
+    pending = [root]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                path = Path(entry.path)
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(path)
+                yield os.fsencode(path.relative_to(root).as_posix()), path, info
+
+
 def reference(root):
     """Return manifest, total input bytes, and file count using one bounded buffer."""
     require_directory(root)
-    entries = sorted((os.fsencode(path.relative_to(root).as_posix()), path)
-                     for path in root.rglob("*") if not path.is_symlink() and path.is_file())
+    entries = sorted((name, path) for name, path, info in tree_entries(root) if stat.S_ISREG(info.st_mode))
     body = bytearray(b"QHASH001" + struct.pack("<I", len(entries)))
     total = 0
     block = bytearray(BLOCK)

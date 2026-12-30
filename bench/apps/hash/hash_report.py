@@ -30,6 +30,7 @@ def tree_fingerprint(root):
 
 
 def tree_metadata(root):
+    from apps.hash.fixtures import tree_entries
     h = hashlib.sha256(b"qq-hash-tree-v2\0")
     content = hashlib.sha256()
     files = total = 0
@@ -37,12 +38,9 @@ def tree_metadata(root):
     if not stat.S_ISDIR(root_stat.st_mode):
         raise ValueError("fixture root must be a real directory")
     h.update(struct.pack("<Iq", stat.S_IMODE(root_stat.st_mode), root_stat.st_mtime_ns))
-    entries = sorted(root.rglob("*"), key=lambda path: os.fsencode(path.relative_to(root)))
-    for path in entries:
-        name = os.fsencode(path.relative_to(root))
+    for name, path, info in sorted(tree_entries(root)):
         label = struct.pack("<I", len(name)) + name
         h.update(label)
-        info = os.lstat(path)
         h.update(struct.pack("<Iq", stat.S_IMODE(info.st_mode), info.st_mtime_ns))
         if stat.S_ISLNK(info.st_mode):
             target = os.fsencode(os.readlink(path))

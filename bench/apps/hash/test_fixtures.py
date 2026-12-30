@@ -181,6 +181,29 @@ class ReferenceTest(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaises((OSError, ValueError)):
                     reference(root / name)
 
+    def test_unreadable_subtree_cannot_produce_a_partial_manifest_or_fingerprint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nested = root / "nested"
+            nested.mkdir()
+            (nested / "data").write_bytes(b"omitted")
+            (root / "visible").touch()
+            scan = os.scandir
+
+            def denied(path):
+                if Path(path) == nested:
+                    raise PermissionError(path)
+                return scan(path)
+
+            with patch("os.scandir", denied):
+                for read in (reference, run.hash_report.tree_metadata):
+                    with self.subTest(read=read.__name__), self.assertRaises(PermissionError):
+                        read(root)
+
+    def test_source_snapshot_requires_standard_library_listing(self):
+        with patch("os.scandir", side_effect=PermissionError), self.assertRaises(PermissionError):
+            run.source_snapshot()
+
     def test_reference_raw_paths(self):
         files = ((b"\x80/leaf", b"x"), (b"\xc3\xa9", b"yz"))
         with tempfile.TemporaryDirectory() as tmp:
