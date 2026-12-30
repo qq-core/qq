@@ -171,10 +171,12 @@ _module(w *AW,m Mod) uses alloc:
     _effects(w,fi,method.line,method.col,method.eff_s,method.eff_n)
   elif dl.kind==DK_EXTERN:
    ext=dl.val
+   eff_s=dl.c;eff_n=dl.d
    fi=dl.file
    ln=dl.line
    col=dl.col
    w.owner=dl.name
+   _effects(w,fi,ln,col,eff_s,eff_n)
    if ext<w.ctx.ext_clauses.len:
     ec=w.ctx.ext_clauses[ext]
     _aw_ids(w,ec.req_s,ec.req_n,0); _aw_ids(w,ec.ens_s,ec.ens_n,0); _drain(w)
