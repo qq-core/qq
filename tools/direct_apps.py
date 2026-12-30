@@ -188,19 +188,32 @@ def _http_server(command, folder):
             raise ValueError(f"unexpected HTTP stdout {out[:160]!r}, stderr {err[:160]!r}")
 
 
-def _gzip(command, folder):
+def _gzip(command, folder, *, windows=False):
     initial = set(folder.iterdir())
+
+    def mode(path):
+        return None if windows else path.stat().st_mode
 
     def run(*args, output=None, stdout=b"", **checks):
         files = set(folder.iterdir())
-        keep = {p: p.read_bytes() for p in files - initial if p != output}
+        keep = {p: (mode(p), p.read_bytes()) for p in files - initial if p != output}
+        # A replacement must keep mode zero even though the staging file starts writable.
+        check_mode = not windows and output is not None and output in files
+        if check_mode:
+            output.chmod(0)
         if _run(command, folder, *args, **checks) != stdout:
             raise ValueError(f"gzip {args!r} produced unexpected stdout")
         if output is not None:
             files.add(output)
+        if check_mode:
+            if output.stat().st_mode & 0o777:
+                raise ValueError(f"gzip {args!r} changed output permissions")
+            output.chmod(0o600)
         if set(folder.iterdir()) != files:
             raise ValueError(f"gzip {args!r} changed the wrong files")
-        for path, data in keep.items():
+        for path, (before, data) in keep.items():
+            if mode(path) != before:
+                raise ValueError(f"gzip {args!r} changed permissions on {path.name}")
             if path.read_bytes() != data:
                 raise ValueError(f"gzip {args!r} changed {path.name}")
 
@@ -209,6 +222,8 @@ def _gzip(command, folder):
     content = b"".join(i.to_bytes(2, "little") + chunk for i in range(513)) + b"last"
     (folder / "input").write_bytes(content)
     limit = b"qq-gzip: decoded byte limit exceeded\n"
+    if not windows:
+        (folder / "level-6.gz").write_bytes(b"original")
     for level in ("1", "6", "9"):
         archive = folder / f"level-{level}.gz"
         run("input", archive.name, level, output=archive)
@@ -277,6 +292,6 @@ APPS = {
 
 def for_target(name, target):
     file, oracle = APPS[name]
-    if target == "x86_64-windows" and name in ("hash", "rg"):
+    if target == "x86_64-windows" and name in ("hash", "rg", "gzip"):
         oracle = partial(oracle, windows=True)
     return file, oracle
