@@ -146,7 +146,7 @@ Rename._block(b ir.Block) bool uses alloc:
     values[i]=id
     continue
    ir.LIT: {}
-   ir.ADD,ir.SUB,ir.MUL,ir.SHL,ir.SHR,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE:
+   ir.ADD,ir.SUB,ir.MUL,ir.UMULH,ir.SHL,ir.SHR,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE:
     v.x=values[v.x]
     v.y=values[v.y]
    _: return false
