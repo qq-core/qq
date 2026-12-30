@@ -167,7 +167,7 @@ _DocHint._offer_owner(owner,name str):
  if symbol.len>0&&recv!=owner: tie=true
  else {recv=owner;symbol=name}
 
-_symbol_owner(sm *tys.Sema,mi uint,recv,symbol str) uint:
+_symbol_owner(sm const *tys.Sema,mi uint,recv,symbol str) uint:
  sm.exports.owner(mi,if recv.len>0: recv else: symbol)
 
 _select(sm *tys.Sema,q Selector,arg str,mi uint) ?Selected uses io alloc:
