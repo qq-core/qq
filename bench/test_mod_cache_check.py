@@ -145,22 +145,28 @@ class Trial:
                 raise RuntimeError("cache replay replaced the checked records after a default location edit")
 
     def copied_defaults(self):
-        # Only pick omits an argument. Moving find alone leaves its copy intact.
-        # Removing the header puts an equal literal at the old site of pick.
+        # The calls omit only pick's argument. Test a literal and a name
+        # rebound to identical bytes when the loader swaps the source.
+        for value in ("false", "FLAG"):
+            self._copied_default(value)
+
+    def _copied_default(self, value):
         change(self.main, "import core\nmain() uint: core.pick()+core.find(false)+core.run()\n")
-        source = ("// header\npick(x bool=false) uint: if x: 1 else: 0\n"
-                  "find(x bool=false) uint: if x: 1 else: 0\nrun() uint: 1\n")
+        source = ("const FLAG=false\nrun() uint: 1\n// header\n"
+                  f"pick(x bool={value}) uint: if x: 1 else: 0\n"
+                  f"find(x bool={value}) uint: if x: 1 else: run()\n")
         change(self.core, source)
         self.compare()
         graph = self.records("graph")
         if len(graph) != 1:
             raise RuntimeError("missing checked graph for omitted argument")
-        edited = source.replace("run() uint: 1", "run() uint: 2")
+        edited = source.replace("run() uint: 1", "run() uint: 12")
         change(self.core, edited.replace("find(x", "find( x"))
         self.compare()
         if self.records("graph") != graph:
             raise RuntimeError("moving an unused default replaced the checked graph")
-        change(self.core, edited.removeprefix("// header\n"))
+        # Moving find to pick's old site must invalidate even an identical default.
+        change(self.core, edited.replace("// header\n", ""))
         self.compare()
         if self.records("graph") == graph:
             raise RuntimeError("a different default at the same position kept the checked graph")

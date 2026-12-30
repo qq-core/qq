@@ -395,6 +395,8 @@ patch_mod_locs(live *serve_inc.Live,fi uint,changed_decl const *Vec<byte>) bool 
 // Source nodes have a partner in the fresh parse. Specializations,
 // reflection expansions and materialized defaults have separate IDs
 // and keep the old source spans, even in another module's caller.
+ExprLocUndo.moved(e const *Expr) bool: e.line!=line||e.col!=col||e.end!=end
+
 _moved(live const *serve_inc.Live) bool:
  u=&live.loc_undo
  if u.pos.changed()||u.stmts.len|u.arg_next.len|u.fn_pos.len|u.glob_pos.len!=0: return true
@@ -403,11 +405,10 @@ _moved(live const *serve_inc.Live) bool:
   d=&ctx.decls[old.idx]
   if d.line!=old.line||d.col!=old.col: return true
  for old in u.exprs:
-  e=&ctx.exprs[old.idx]
-  if e.line!=old.line||e.col!=old.col||e.end!=old.end: return true
+  if old.moved(&ctx.exprs[old.idx]): return true
  false
 
-// Omitted arguments can copy a literal from another module. Index the
+// Omitted arguments can copy a default from another module. Index the
 // parsed parameter defaults once, even if many callers use the same one.
 _defaults(live const *serve_inc.Live,limit uint,sites *map.U64Map) uses alloc:
  ctx const *Ctx=live.sm.ctx
@@ -422,10 +423,10 @@ _defaults(live const *serve_inc.Live,limit uint,sites *map.U64Map) uses alloc:
    e=&ctx.exprs[id]
    if e.line<=NO&&e.col<=NO: sites.set((e.line<<32)|e.col,id)
  // A different default may have moved into a copy's old position.
- // Exclude every patched site before comparing the full expression.
+ // Rebinding equal text to the new source also creates an undo entry.
  for old in live.loc_undo.exprs:
   e=&ctx.exprs[old.idx]
-  _=sites.remove((e.line<<32)|e.col)
+  if old.moved(e)||e.s!=old.s: _=sites.remove((e.line<<32)|e.col)
 
 // Only the previous graph's generated suffix can contain stale copies.
 // Recheck other nodes in a moved file, including source-bearing helpers
@@ -438,7 +439,8 @@ pkg stable_copies(live const *serve_inc.Live,parsed query_cache.Counts) bool use
  for i in parsed.exprs..live.counts.exprs:
   e=&ctx.exprs[i]
   if e.file!=live.file||e.line==0: continue
-  if e.end!=0||e.col==0||!(e.kind in EK_BOOL,EK_INT): return false
+  // Only literals and names have no child indices to relocate.
+  if e.end!=0||e.col==0||e.kind<EK_INT||e.kind>EK_DOTIDENT: return false
   if sites.len==0: _defaults(live,parsed.exprs,&sites)
   id=sites.get((e.line<<32)|e.col) ??NO
   if id==NO||!serde.eq(&ctx.exprs[id],e): return false
