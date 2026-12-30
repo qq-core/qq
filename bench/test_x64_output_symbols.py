@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check ELF and unwind ranges of reachable x86-64 Linux print thunks."""
+"""Check ELF and unwind ranges of x86-64 Linux print helpers and callbacks."""
 
 import argparse
 import os
@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-linux"
 PRINTS = {"u": ("print_u(19)", b"19\n"), "i": ("print_i(-17)", b"-17\n")}
 NAME = "__qq_rt$print_"
+CALLBACK = "__qq_callback$"
 SECTION = r"\s+PROGBITS\s+([\da-f]+)\s+([\da-f]+)\s+([\da-f]+)\b"
 TEXT = re.compile(r"(?m)^\s*\[\s*(\d+)\]\s+\.text" + SECTION)
 FDE = re.compile(r"(?m)^([\da-f]+)\s+[\da-f]+\s+[\da-f]+ FDE .*pc=([\da-f]+)\.\.([\da-f]+)\n")
@@ -32,33 +33,36 @@ def checked(*args):
     return run(args, capture_output=True, check=True, timeout=45).stdout
 
 
-def symbols(exe, expected, sections):
+def symbols(exe, expected, callback, sections):
     text = TEXT.search(sections)
     require(text is not None, sections)
     section, addr, offset, size = text.groups()
     base, start, length = (int(x, 16) for x in (addr, offset, size))
     code = exe.read_bytes()[start:start + length]
     found = {}
-    starts = []
+    previous = base
     for line in checked("readelf", "-Ws", exe).decode().splitlines():
         row = line.split()
         if len(row) != 8 or row[3] != "FUNC":
             continue
         pc = int(row[1], 16)
-        starts.append(pc)
-        if not row[-1].startswith(NAME):
-            continue
-        label = row[-1].removeprefix(NAME)
         size = int(row[2])
+        name = row[-1]
+        require(previous <= pc < pc + size <= base + length, (exe.name, line))
+        previous = pc + size
+        if not name.startswith((NAME, CALLBACK)):
+            continue
         lo, hi = pc - base, pc - base + size
-        require(label not in found and row[3:7] == ["FUNC", "GLOBAL", "DEFAULT", section], line)
-        require(0 <= lo <= hi - 6 < hi <= length, line)
-        require(code[lo:lo + 4] == b"\x55\x48\x89\xe5" and code[hi - 2:hi] == b"\x5d\xc3", line)
-        found[label] = (pc, pc + size)
-    require(set(found) == set(expected), (exe.name, "print function symbols", sorted(found), expected))
-    require(starts == sorted(set(starts)), (exe.name, "symbol order", starts))
-    if len(found) == 2:
-        require(found["u"][1] <= found["i"][0], found)
+        require(name not in found and row[3:7] == ["FUNC", "GLOBAL", "DEFAULT", section], line)
+        is_callback = name.startswith(CALLBACK)
+        if is_callback:
+            require(name == f"{CALLBACK}{lo}", line)
+        epilogue = b"\xc9\xc3" if is_callback else b"\x5d\xc3"
+        require(size >= 6 and code[lo:lo + 4] == b"\x55\x48\x89\xe5" and code[hi - 2:hi] == epilogue, line)
+        found[name] = (pc, pc + size)
+    prints = {s for s in found if s.startswith(NAME)}
+    require(prints == {NAME + k for k in expected}, (exe.name, "print symbols", found, expected))
+    require(len(found) - len(prints) == int(callback), (exe.name, "callback symbols", found))
     return found
 
 
@@ -69,7 +73,7 @@ def frames(exe, sections, expected):
     require(starts == sorted(set(starts)), (exe.name, starts))
     for start, end in expected.values():
         matches = [m for m in entries if (int(m[2], 16), int(m[3], 16)) == (start, end)]
-        require(len(matches) == 1, (exe.name, "print unwind extent", hex(start), hex(end)))
+        require(len(matches) == 1, (exe.name, "helper unwind extent", hex(start), hex(end)))
         rows = table[matches[0].end():].split("\n\n", 1)[0].splitlines()
         require(rows and rows[0].split() == ["LOC", "CFA", "rbp", "ra"], rows)
         actual = [(int(row[0], 16), *row[1:]) for line in rows[1:] if (row := line.split())]
@@ -99,35 +103,41 @@ def dwarf(exe, expected):
     for block in SUBPROGRAM.split(info)[1:]:
         attrs = dict(ATTRIBUTE.findall(block))
         name = attrs.get("DW_AT_name", "")
-        if not name.startswith(NAME):
+        if not name.startswith((NAME, CALLBACK)):
             continue
-        key = name.removeprefix(NAME)
-        require(key not in actual and "DW_AT_decl_line" not in attrs and "DW_AT_decl_file" not in attrs, block)
+        require(name not in actual and "DW_AT_decl_line" not in attrs and "DW_AT_decl_file" not in attrs, block)
         start = int(attrs["DW_AT_low_pc"], 16)
-        actual[key] = (start, start + int(attrs["DW_AT_high_pc"], 16))
-    require(actual == expected, (exe.name, "print DWARF ranges", actual, expected))
+        actual[name] = (start, start + int(attrs["DW_AT_high_pc"], 16))
+    require(actual == expected, (exe.name, "helper DWARF ranges", actual, expected))
 
 
 def check(qq, folder):
     runner = direct_runner(TARGET, ROOT)
     source = folder / "main.qq"
-    for selected in ("", "u", "i", "ui"):
+    # A declaration enables the C callback ABI without importing any dynamic symbols.
+    for selected, callback in (("", False), ("u", False), ("i", False), ("ui", False), ("", True), ("ui", True)):
+        prefix = "extern abs(n i32) i32\n" if callback or selected == "i" else ""
         calls = [f" {PRINTS[k][0]}" for k in selected]
-        source.write_text(f"main(){' uses io' if calls else ''}:\n" + "\n".join(calls or [" _=0"]) + "\n")
+        if callback:
+            prefix += "small(x f32,y i8) f32: x+(y as f32)\n"
+            calls[:0] = [" cb=small", " if cb(4.5,-6)!=-1.5: return 1"]
+        prefix += f"main() int{' uses io' if selected else ''}:\n"
+        source.write_text(prefix + "\n".join([*calls, " 0"]) + "\n")
         output = b"".join(PRINTS[k][1] for k in selected)
         modes = (("release", ("--release",)), ("checked", ("-g",)), ("optimized", ("--release", "-g")),
                  ("profile", ("--profile",)), ("profile-stripped", ("--profile", "--strip-traps")))
         for mode, flags in modes:
-            exe = folder / f"{selected or 'none'}-{mode}"
+            exe = folder / f"{selected or 'none'}{'-callback' if callback else ''}-{mode}"
             receipt = checked(qq, "build", "-t", TARGET, *flags, "--verify-output", "--receipt", "-", "-o", exe, source)
             verified_artifact(receipt, exe, TARGET, mode != "checked")
             sections = checked("readelf", "-WS", exe).decode()
-            locations = symbols(exe, "" if mode == "release" else selected, sections)
+            debug = mode != "release"
+            locations = symbols(exe, selected if debug else "", callback and debug, sections)
             frames(exe, sections, locations)
             dwarf(exe, locations)
             if runner is not None:
                 require(checked(*runner, exe) == output, (exe.name, output))
-    print(f"PASS x86-64 Linux print symbols and unwind ({'live' if runner is not None else 'ELF only'})")
+    print(f"PASS x86-64 Linux print and callback symbols and unwind ({'live' if runner is not None else 'ELF only'})")
 
 
 def main():

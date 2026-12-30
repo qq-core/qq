@@ -1,11 +1,14 @@
 /// Stack states shared by the Linux x86-64 unwinder and the CPU sampler.
 import x64_asm.*
 
+pkg const PRINT_U="__qq_rt$print_u"
+pkg const PRINT_I="__qq_rt$print_i"
+
 // Bytes above interrupted RSP to the return slot. NO means to walk RBP.
 pkg struct Row: pc,skip uint
 pkg struct Heap:
- // Lock, three heap operations, five path helpers and up to three clocks.
- items elf64.Sym[12]
+ // Lock, three heap operations, five path helpers, up to three clocks and two integer printers.
+ items elf64.Sym[14]
  n,prologue,restored,open_frame,cstr_ret uint
  rows Vec<Row>
 
@@ -21,10 +24,18 @@ Heap._begin(name str,start,end uint) uses alloc:
  n++
  _step(start,0)
 
-// Open checks its mode before the frame. These helpers end in pop rbp and ret.
+pkg Heap.print(signed bool,start,end uint) uses alloc:
+ _begin(if signed: PRINT_I else: PRINT_U,start,end)
+ _frame(start,end)
+
+// Open checks its mode before the frame.
 pkg Heap.path(name str,start,end,frame uint) uses alloc:
  _begin(name,start,end)
  if name==elf64.OPEN: open_frame=frame
+ _frame(frame,end)
+
+// Both the path and integer output helpers end in pop rbp and ret.
+Heap._frame(frame,end uint) uses alloc:
  _step(frame+1,8)
  _step(frame+4,ast.NO)
  _step(end-1,0)

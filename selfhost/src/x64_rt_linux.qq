@@ -265,8 +265,8 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
   nl = ro_add(ro, "\n")
   if rt_bit(used, RT_PUTS): rpos[RT_PUTS] = _emit_puts(a, 1, nl)
   if rt_bit(used, RT_EPUTS): rpos[RT_EPUTS] = _emit_puts(a, 2, nl)
- if rt_bit(used, RT_PRINT_U): rpos[RT_PRINT_U] = _emit_print_int(a, fmt_pos, false)
- if rt_bit(used, RT_PRINT_I): rpos[RT_PRINT_I] = _emit_print_int(a, fmt_pos, true)
+ if rt_bit(used,RT_PRINT_U): rpos[RT_PRINT_U]=_emit_print_int(a,fmt_pos,false,&heap)
+ if rt_bit(used,RT_PRINT_I): rpos[RT_PRINT_I]=_emit_print_int(a,fmt_pos,true,&heap)
  if rt_bit(used, RT_PRINT_F): rpos[RT_PRINT_F] = x64_rt_sys.emit_print_f_linux(a, ro)
  x64_rt_sys.emit_sync_linux(a, used, &rpos, alloc_pos, free_pos, mt_off, need_cv_wait_timeout, trap_pos)
  if rt_bit(used,RT_ARGS_LEN):
@@ -434,12 +434,12 @@ _emit_puts(a *Asm, fd, nl uint) uint:
  a.ret_()
  p
 
-_emit_print_int(a *Asm, fmt_pos uint, signed bool) uint:
+_emit_print_int(a *Asm,fmt_pos uint,signed bool,frames *x64_heap_frames.Heap) uint uses alloc:
  p = prolog(a, 0, 0, 0, 0, 32)
  emit_print_int_prep(a, fmt_pos, 31, RDI, RSI, signed)
  a.add_i(RDX, 1); a.mov_rr(RSI, RAX); a.mov_ri64(RDI, 1); sys(a, SYS_WRITE)
  epilog(a, 0, 0, 0, 0)
- if a.symbols: a.add_fix(if signed: x64_cfi.PRINT_I_END else: x64_cfi.PRINT_U_END,a.pos(),p)
+ if a.symbols: frames.print(signed,p,a.pos())
  p
 
 /// Returns `(RAX = ptr, RDX = len)` for `argv[RDI]`, or `(0, 0)` if out of bounds.
