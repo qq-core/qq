@@ -250,3 +250,31 @@ test "x64 probe accumulator classification uses the full register value":
  for i,code in ["\x66\xb8\x00\x10","\x41\xb8\x00\x10\x00\x00"]:
   p=decode(code.ptr,0,code.len,true)
   assert(p.ok&&p.len==code.len&&p.kind==XK_OTHER&&p.wmask==(1<<(i*8)))
+
+_masks(code str,xmm uint,gpr uint=0):
+ d=decode(code.ptr,0,code.len,true)
+ assert(d.ok&&d.len==code.len&&d.xmask==xmm&&d.wmask==gpr&&!d.mem_write)
+
+test "x64 vector writes follow the destination register and mandatory prefix":
+ // The same ModRM byte names different destinations for load and store encodings.
+ for op in ["\xf3\x0f\x6f\xf1","\x0f\x15\xf1","\xf3\x0f\xd6\xf1","\xf2\x0f\xf0\x31",
+  "\xf2\x0f\xe6\xf1","\xf3\x0f\xe6\xf1","\x66\x0f\xe6\xf1","\x66\x0f\x38\x20\xf1",
+  "\x66\x0f\x38\x3f\xf1","\x66\x0f\x3a\x09\xf1\x00","\x66\x0f\x3a\x22\xf1\x00"]:
+  _masks(op,1<<6)
+ for op in ["\xf3\x0f\x7f\xf1","\x66\x0f\x7f\xf1","\x66\x0f\xd6\xf1"]: _masks(op,1<<1)
+ _masks("\xf3\x44\x0f\x6f\xf9",1<<15)
+ _masks("\x66\x41\x0f\x7f\xcf",1<<15)
+ // MMX destinations and PTEST leave both tracked register files untouched.
+ for op in ["\x0f\x6f\xf1","\x0f\x7f\xf1","\xf2\x0f\xd6\xf1","\x0f\x2c\xf1","\x66\x0f\x2d\xf1",
+  "\x0f\x70\xf1\x00","\x0f\xc4\xf1\x00","\x0f\x3a\x0f\xf1\x00","\x66\x0f\x38\x17\xf1"]:
+  _masks(op,0)
+ _masks("\xf2\x0f\x2c\xf1",0,1<<6)
+ _masks("\xf3\x0f\x2d\xf1",0,1<<6)
+ _masks("\x0f\x7e\xf1",0,1<<1)
+ _masks("\x66\x0f\x7e\xf1",0,1<<1)
+ _masks("\xf3\x0f\x7e\xf1",1<<6)
+
+test "x64 state restores may replace every XMM register while fences preserve them":
+ _masks("\x0f\xae\x09",0xffff)
+ _masks("\x48\x0f\xae\x29",0xffff)
+ _masks("\x0f\xae\xe8",0)

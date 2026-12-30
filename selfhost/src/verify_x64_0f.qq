@@ -50,3 +50,17 @@ pkg valid_form(op,pfx uint,md byte,reg,rm uint) bool:
  if (op==0xbc||op==0xbd)&&pfx==0xf2: return false
  if op==0x6f||op==0x7f: return pfx==0||pfx==0x66||pfx==0xf3
  true
+
+// Non-immediate forms after handling the directional moves and memory stores.
+pkg xmm_mask(op,pfx uint,md byte,reg uint) uint:
+ if op==0xae:
+  // FXRSTOR and XRSTOR may replace every XMM register. The latter's component mask is dynamic.
+  return if md!=3&&((reg&7) in 1,5): 0xffff else: 0
+ if op in 0x12,0x14,0x15,0x16,0x2a: return 1<<reg
+ if op>=0x51&&op<=0x5f: return 1<<reg
+ if pfx==0x66:
+  if (op>=0x60&&op<=0x6e)||(op>=0x74&&op<=0x76): return 1<<reg
+  if op>=0xd1&&op<=0xfe&&!(op in 0xd7,0xe7,0xf7): return 1<<reg
+ if pfx==0xf3&&(op in 0x7e,0xd6,0xe6): return 1<<reg
+ if pfx==0xf2&&(op in 0xe6,0xf0): return 1<<reg
+ 0

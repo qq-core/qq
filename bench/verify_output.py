@@ -1347,8 +1347,16 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
     valid_lock = bytes.fromhex("f0 48 0f b1 0b c3")
     elf("lock_cmpxchg_memory", valid_lock)
 
-    clobber_xmm6 = bytes.fromhex("0f 10 f0 c3")
-    pe("unsaved_xmm6_clobber", clobber_xmm6, "clobbered unsaved XMM")
+    for name, op in (
+        ("movups", "0f 10 f0"), ("movdqu", "f3 0f 6f f0"), ("movdqa_reverse", "66 0f 7f c6"),
+        ("cvtdq2pd", "f3 0f e6 f0"), ("fxrstor", "0f ae 09"), ("xrstor", "0f ae 29"),
+    ):
+        pe(f"unsaved_xmm_{name}", bytes.fromhex(op + " c3"), "clobbered unsaved XMM")
+    pe("volatile_xmm5_from_xmm6", bytes.fromhex("f3 0f 6f ee c3"))
+    elf("sysv_volatile_xmm6", bytes.fromhex("f3 0f 6f f0 c3"))
+    pe("saved_xmm6_write_restore", bytes.fromhex(
+        "48 83 ec 28 f3 0f 7f 34 24 f3 0f 6f f0 f3 0f 6f 34 24 48 83 c4 28 c3"
+    ))
     saved_xmm6 = bytes.fromhex(
         "48 83 ec 28 f3 0f 7f 34 24 f3 0f 6f 34 24 48 83 c4 28 c3"
     )
