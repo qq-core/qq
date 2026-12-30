@@ -52,19 +52,20 @@ def _hash(command, folder, *, windows=False):
             raise ValueError(f"wrong manifest or leftover file for {root} {workers} {mode}")
 
     expected = hashes.reference(tree)[0]
-    for mode in (("--no-fsync",) if windows else ("--no-fsync", "--durable")):
+    modes = ("--no-fsync",) if windows else ("--no-fsync", "--durable")
+    for mode in modes:
         for workers in ("1", "4"):
             publish("tree", workers, mode, expected)
     for sparse in ("empty-dir", "a"):
         publish("tree/" + sparse, "4", "--no-fsync", hashes.reference(tree / sparse)[0])
     publish("tree", "1", "--sync", b"original", status=2)
-    rejected = b"could not publish manifest\n"
     if windows:
         # Without a pinned directory sync handle, durable publication must fail before staging.
-        publish("tree", "4", "--durable", b"original", status=1, stderr=rejected)
+        publish("tree", "4", "--durable", b"original", status=1, stderr=hashes.PUBLISH_ERROR)
     else:
         (folder / "root-link").symlink_to("tree", target_is_directory=True)
-        publish("root-link///", "1", "--no-fsync", b"original", status=1, stderr=rejected)
+        publish("root-link///", "1", "--no-fsync", b"original", status=1, stderr=hashes.PUBLISH_ERROR)
+        hashes.check_batch_publication(folder, command, modes, mismatch=OutputMismatch)
 
 
 def _windows_search(folder):

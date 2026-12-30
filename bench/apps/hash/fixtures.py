@@ -18,6 +18,7 @@ LARGE_FILES = 8
 LARGE_FILE_BYTES = 128 * 1024 * 1024
 MANIFEST_UMASK = 0o077
 MANIFEST_MODE = 0o600
+PUBLISH_ERROR = b"could not publish manifest\n"
 
 
 def seed_manifest(path, data):
@@ -109,7 +110,8 @@ def create_edge(root):
     os.mkfifo(root / "pipe")
 
 
-def _check_batch_publication(work, binary, modes):
+def check_batch_publication(work, command, modes, *, mismatch=AssertionError):
+    """Check that a short final write preserves the previous manifest and a retry replaces it."""
     import resource
     import signal
 
@@ -132,25 +134,29 @@ def _check_batch_publication(work, binary, modes):
     for workers in (1, 2):
         for mode in modes:
             def run(limit=None):
-                return subprocess.run([binary, root, target, str(workers), mode], capture_output=True,
-                                      timeout=20, umask=MANIFEST_UMASK, preexec_fn=limit)
+                args = [*command, root.name, target.relative_to(work), str(workers), mode]
+                done = subprocess.run(args, cwd=work, capture_output=True, timeout=20,
+                                      umask=MANIFEST_UMASK, preexec_fn=limit)
+                status, error = (1, PUBLISH_ERROR) if limit else (0, b"")
+                if (done.returncode, done.stdout, done.stderr) != (status, b"", error):
+                    label = f"hash batch {workers} {mode} expected exit {status} and stderr {error!r}"
+                    raise mismatch(label, done.returncode, done.stdout, done.stderr)
 
             target.write_bytes(b"previous-manifest")
             with target.open("rb") as previous:
                 before = os.fstat(previous.fileno())
-                failed = run(limit_output)
-                if (failed.returncode != 1 or not os.path.samestat(before, target.lstat()) or
-                        target.read_bytes() != b"previous-manifest" or list(directory.iterdir()) != [target]):
-                    raise AssertionError((workers, mode, "short write", failed.returncode, failed.stderr))
-                done = run()
-                if (done.returncode or done.stdout or done.stderr or os.path.samestat(before, target.lstat()) or
-                        not manifest_matches(target, expected) or list(directory.iterdir()) != [target]):
-                    raise AssertionError((workers, mode, "batch publication", done.returncode, done.stderr))
+                run(limit_output)
+                if (not os.path.samestat(before, target.lstat()) or target.read_bytes() != b"previous-manifest"
+                        or list(directory.iterdir()) != [target]):
+                    raise AssertionError((workers, mode, "short write"))
+                run()
+                if not manifest_matches(target, expected, before) or list(directory.iterdir()) != [target]:
+                    raise AssertionError((workers, mode, "batch publication"))
 
 
 def check_release(work, binary, modes):
     """Check raw filename ordering and publication without preparing a comparison."""
-    _check_batch_publication(work, binary, modes)
+    check_batch_publication(work, [binary], modes)
     root = work / "tree" / "edge"
     root.mkdir(parents=True)
     create_edge(root)
