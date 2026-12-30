@@ -18,13 +18,17 @@ from run import BLOCK, TIERS, order, read_rounds, report, runtime_identity, vali
 
 class RuntimeTest(unittest.TestCase):
     def test_saved_sample_metrics_match_the_launcher_range(self):
-        sample = dict(name="qq", ns=MAX_COUNTER, peak_kib=1, involuntary_switches=0,
-                      input_blocks=0, pages=100, resident=100)
-        validate_sample(sample, "byte", "warm", {"byte": 100})
-        for field, value in (("ns", MAX_COUNTER + 1), ("peak_kib", False), ("input_blocks", None)):
+        maximum = (1 << 63) - 1
+        sample = dict(name="qq", ns=MAX_COUNTER, peak_kib=maximum, involuntary_switches=maximum,
+                      input_blocks=maximum, pages=MAX_COUNTER, resident=MAX_COUNTER)
+        cache_pages = {"byte": MAX_COUNTER}
+        validate_sample(sample, "byte", "warm", cache_pages)
+        for field, value in (("ns", MAX_COUNTER + 1), ("peak_kib", False), ("input_blocks", None),
+                             ("peak_kib", maximum + 1), ("involuntary_switches", maximum + 1),
+                             ("input_blocks", maximum + 1)):
             with self.subTest(field=field, value=value):
                 with self.assertRaisesRegex(ValueError, "Invalid timing, memory or page counts"):
-                    validate_sample(dict(sample, **{field: value}), "byte", "warm", {"byte": 100})
+                    validate_sample(dict(sample, **{field: value}), "byte", "warm", cache_pages)
 
     def test_resume_rejects_changed_library_and_runtime_settings(self):
         with tempfile.TemporaryDirectory() as temp:

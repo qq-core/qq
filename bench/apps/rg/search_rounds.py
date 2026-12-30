@@ -9,17 +9,23 @@ def log_digests(directory):
     return {path: digest(path) for path in directory.iterdir() if path.name.endswith(".jsonl")}
 
 
+def valid_usage(value):
+    # Linux x86-64 wait4 returns each rusage counter as a signed long.
+    return type(value) is int and 0 <= value < 1 << 63
+
+
 def validate_sample(data, mode, cache, cache_pages):
     if not isinstance(data, dict) or "peak_kib" not in data:
         raise ValueError("Missing timing, memory or page counts")
     if "vmhwm_kib" in data:
         raise ValueError("Timed samples cannot contain isolated VmHWM readings")
     resident, pages = data.get("resident"), data.get("pages")
-    metrics = ("ns", "pages", "resident", "involuntary_switches", "input_blocks")
+    metrics = ("ns", "pages", "resident")
     peak = data["peak_kib"]
     if (any(not isolation.is_u64(data.get(k)) for k in metrics)
+            or not valid_usage(data.get("involuntary_switches")) or not valid_usage(data.get("input_blocks"))
             or data["ns"] == 0 or pages == 0 or resident > pages
-            or peak is not None and (not isolation.is_u64(peak) or peak == 0)):
+            or peak is not None and (not valid_usage(peak) or peak == 0)):
         raise ValueError("Invalid timing, memory or page counts")
     if pages != cache_pages["byte"]:
         raise ValueError(f"Unexpected full-tree page count, got {pages}, expected {cache_pages['byte']}")
