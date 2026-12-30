@@ -99,18 +99,28 @@ def _rg(command, folder, *, windows=False):
     _run(command, folder, "0", "fixed", "spin_lock", status=2)
     for args, diagnostic in search.regex_rejections("qq"):
         _run(command, folder, *args, status=2, stderr=diagnostic)
-    queries = dict(search.QUERIES, coverage=search.COVERAGE_QUERY)
-    for mode in ("byte", "repo"):
+
+    def check(root, files, queries, mode="byte"):
         flags = ["repo"] if mode == "repo" else []
         for name, args in queries.items():
             expected = search.canonical({
                 p.encode(): search.line_count(blob, *args)
-                for p, blob in sample.items() if mode == "byte" or search.included(p)
+                for p, blob in files.items() if mode == "byte" or search.included(p)
             })
             for workers in ("1", "4"):
-                actual = _run(command, folder, workers, *args, *flags)
+                actual = _run(command, root, workers, *args, *flags)
                 if search.normalize(actual) != expected:
                     raise ValueError(f"wrong {name} matches in {mode} mode with workers={workers}")
+
+    queries = dict(search.QUERIES, coverage=search.COVERAGE_QUERY)
+    for mode in ("byte", "repo"):
+        check(folder, sample, queries, mode)
+
+    # With one worker, 512 records of 128 bytes fill one batch. The extra match tests the final flush.
+    batches = folder / "batches"
+    files = {f"{i // 128}/{i:0121d}": b"edge\nplus\n" if i < 512 else b"plus\n" for i in range(513)}
+    _write_files(batches, files)
+    check(batches, files, {word: ("fixed", word) for word in ("edge", "plus", "absent")})
 
 
 def _http(command, folder):
