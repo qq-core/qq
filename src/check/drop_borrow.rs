@@ -63,10 +63,14 @@ impl Checker<'_> {
     }
 
     // A borrowed field can have an independent lexical cleanup in this scope.
-    pub(super) fn check_live_borrow(&mut self, sc: &mut SCtx, st: &State, id: ExprId, span: Span, mut owners: impl Iterator<Item = VarId>) {
-        if let Some(v) = owners.find(|v| st.live.get(v).is_some_and(|flags| flags & LIVE != 0)) {
-            self.emit_e123(sc, id, span, borrowed_cleanup_msg(sc.name_of(v)));
-        }
+    pub(super) fn check_live_borrow(&mut self, sc: &mut SCtx, st: &State, id: ExprId, span: Span, owners: impl Iterator<Item = VarId>) {
+        let mut live = owners.filter(|v| st.live.get(v).is_some_and(|flags| flags & LIVE != 0));
+        let Some(v) = live.next() else { return };
+        // The borrow set does not say which field cleanup closes.
+        let msg = if live.any(|other| other != v) {
+            "cleanup may also close a borrowed owner (close only owned fields or take ownership)".into()
+        } else { borrowed_cleanup_msg(sc.name_of(v)) };
+        self.emit_e123(sc, id, span, msg);
     }
 
     // A may-alias set does not identify which owner actually lost its cleanup.

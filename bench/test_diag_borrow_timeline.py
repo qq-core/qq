@@ -20,7 +20,34 @@ cursor() uses alloc:
 """
 
 
+def borrowed_cleanup(binary, wd):
+    # Only the second field is closed. A set of live owners has no field order.
+    for fields, statement, line, col, owner in (
+        ("&l,&r", "x=R{%s}\n x.close()", 9, 2, "r"),
+        ("&r,&l", "_=R{%s}", 8, 4, "l"),
+        ("&l,&l", "x=R{%s}\n _=x.a.n", 8, 2, "l"),
+    ):
+        (wd / NAME).write_text(f"""struct H: n uint
+H.close(): _=n
+struct R: a,b *H
+R.close(): b.close()
+probe():
+ l=H{{1}}
+ r=H{{2}}
+ {statement % fields}
+main(): probe()
+""", encoding="utf-8")
+        for flags in ((), (CUTOVER,)):
+            rows = json.loads(run(binary, wd, NAME, "--json", *flags).stdout)["errors"]
+            row, = [r for r in rows if r["code"] == "E123"]
+            who = f"borrowed owner '{owner}'" if flags or fields == "&l,&l" else "a borrowed owner"
+            require(row["code"] == "E123" and row["msg"].startswith(f"cleanup may also close {who} ("), binary, row)
+            require(row["timeline"] == events((OWNER, 6 if owner == "l" else 7, 2), (CONFLICT, line, col)), binary, row)
+            require(row["msg"].encode() in run(binary, wd, NAME, *flags).stderr, binary, row)
+
+
 def check(binary, wd):
+    borrowed_cleanup(binary, wd)
     (wd / NAME).write_text(SOURCE, encoding="utf-8")
     expected = events((OWNER, 4, 2), (BORROW, 5, 5), (MOVE, 6, 12), (CONFLICT, 7, 4))
     for flags, col in (((), 12), ((CUTOVER,), 2)):

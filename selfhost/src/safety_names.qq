@@ -4,6 +4,23 @@ import ast.*; import safety_state.*; import tys.*
 pkg borrowed_cleanup_msg(sp *pool.Pool,name str) str uses alloc mem:
  pool.join3(sp,"cleanup may also close borrowed owner '",name,"' (close only owned fields or take ownership)")
 
+// The borrow set does not say which field cleanup closes.
+pkg struct Borrowed: first uint,several bool
+
+pkg Borrowed.add_live(st const *State,v uint) bool:
+ if v>=st.live.len||(st.live[v]&drop_live.LV_LIVE)==0: return false
+ if first==NO: first=v
+ several=first!=v
+ several
+
+pkg Borrowed.report(sc *SCtx,cid,fi,ln,col uint) uses alloc mem io:
+ if first==NO: return
+ msg="cleanup may also close a borrowed owner (close only owned fields or take ownership)"
+ if !several:
+  name=lname(sc,first)
+  msg=borrowed_cleanup_msg(&sc.sm.ctx.sp,name)
+ emit_e123(sc,cid,fi,ln,col,msg)
+
 _bind(labels *Vec<LocalName>,id uint,name str,site ?SourceLoc=none):
  if id<labels.len&&labels[id].name.len==0:
   labels[id]=LocalName{name,site ??SourceLoc{}}
