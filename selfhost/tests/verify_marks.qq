@@ -143,6 +143,73 @@ _field_defer_marks(sm *tys.Sema) uses alloc mem io:
   ex=sm.ctx.exprs[i]
   assert(marks[i]==(ex.kind==ast.EK_BINARY&&ex.a==ast.BO_DIV&&(ex.line in 7,8)))
 
+test "compound assignments cover both operand orders": check_compound_marks()
+
+check_compound_marks() uses alloc mem io:
+ body=r"pick(far bool) uint:
+ a=[10,20,30]
+ i=0
+ i+=(if far {i=3;0} else {0})
+ _=a[i]
+ i=4
+ i*=(if far {i=0;1} else {i=1;1})
+ _=a[i]
+ i=1
+ i min= (if far {i=0;2} else {2})
+ _=12/i
+ i=0
+ i+=(if far {i=3;0} else {i=4;0})
+ _=12/i
+ i=4
+ i+=(if far {i=0;1} else {i=1;1})
+ _=a[i]
+ i=1
+ i-=(if far {i=3;1} else {i=4;1})
+ _=12/i
+ i=0
+ i+=(if far {i=1;0} else {0})
+ _=a[i]
+ i=2
+ i-=(if far {i=3;1} else {1})
+ 12/i
+"
+ for prefix in ["struct Cursor: i uint\nCursor.","\n"]:
+  src=f"{prefix}{body}"
+  _check_compound(src.as_str())
+ // Only a stable destination keeps its relation to the length.
+ _check_stable_slice_marks(r"pick(s []uint,cap uint,far bool) uint:
+ if s.len==0: return 0
+ i=s.len
+ i min= (if true {i=s.len-1;s.len} else {s.len})
+ _=s[i]
+ i=s.len
+ i-=(if far {1} else {1})
+ _=s[i]
+ i=s.len-1
+ i min= cap
+ s[i]
+",[8,11])
+
+_check_compound(src str) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="cursor.qq" src=src})
+ toks=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"cursor",0,toks)
+ sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ _compound_marks(&sm)
+
+_compound_marks(sm *tys.Sema) uses alloc mem io:
+ r=verify.run_verify(sm,verify.VerOpts{counts_only=true})
+ assert(r.proved==2&&r.unknown==6&&r.disproved==0)
+ use live=vec.new<bool>()
+ use marks=_elid_live(sm,&live,false,false)
+ assert(marks.len==sm.ctx.exprs.len)
+ for i..marks.len:
+  ex=sm.ctx.exprs[i]
+  safe=(ex.kind==ast.EK_INDEX&&ex.line==24)||(ex.kind==ast.EK_BINARY&&ex.a==ast.BO_DIV&&ex.line==27)
+  assert(marks[i]==safe)
+
 test "an index with no surviving if or match arm retains both division checks": check_exiting_index_arms()
 
 check_exiting_index_arms() uses alloc mem io:

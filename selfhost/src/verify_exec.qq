@@ -36,59 +36,69 @@ pkg refine_checked_slice_read(v *Ver,e *Env,id uint,record bool=true) uses alloc
  _=env_add_rel(e,il,R_LTU,e.nloc+bl)
  if record&&v.has_smt&&!e.dead: ver_push_read(v,ba,ix,(1<<bl)|(1<<il))
 
+// Only stable destinations can carry their post-RHS relations through a step or min/max.
+_rhs_stable(v *Ver,e *Env,sl,rhs uint) bool:
+ if expr_pure(v.ctx,rhs): return true
+ w=Walk{want_mut=true};mut_ex(v,rhs,&w,false)
+ !slot_mut(v,sl,e.nloc,w,v.addr_mask)
+
 _exec_assign(v *Ver,e *Env,sa,sb,sc,sln uint,is_new bool) uses alloc:
  lk=v.ctx.exprs[sa].kind;lei=&v.sm.einfo[sa];lrk=lei.rk;lr1=lei.r1;lr2=lei.r2;lty=lei.ty
- if lk==EK_IDENT&&lrk==RK_LOCAL&&lr1 < e.nloc:
-  lid=lr1
-  if lid < 64: v.par_mut_mask|=1 <<lid
-  ty=v.sm.tys[lty]
-  if sb==AO_SET:
-   if !v.peek&&v.ctx.exprs[sc].kind==EK_IF {_exec_if_assign(v,e,v.ctx.exprs[sc].a,lid,lty);return}
-   rv=eval_ex(v,e,sc)
+ local=lk==EK_IDENT&&lrk==RK_LOCAL&&lr1 < e.nloc
+ field=lk==EK_IDENT&&lrk==RK_SELF_FIELD
+ if local&&lr1 < 64: v.par_mut_mask|=1 <<lr1
+ if sb==AO_SET&&(local||field):
+  if local&&!v.peek&&v.ctx.exprs[sc].kind==EK_IF {_exec_if_assign(v,e,v.ctx.exprs[sc].a,lr1,lty);return}
+  rv=eval_ex(v,e,sc)
+  if local:
    if is_new: refine_checked_slice_read(v,e,sc)
-   assign_loc(v,e,lid,lty,sc,rv)
+   assign_loc(v,e,lr1,lty,sc,rv)
   else:
-   le=eval_ex(v,e,sa);rv=eval_ex(v,e,sc);lv=v_join(le.v,e.vals[lid]);bo=ao_to_bo(sb)
-   if sb==AO_DIV||sb==AO_REM: check_div(v,e,NO,lv,rv.v,sc,sb==AO_REM,lty,sln)
-   if sb==AO_ADD&&ty.kind==K_INT&&!ty.flag&&ty.a==64&&rv.v.lo==1&&rv.v.hi==1 {step_iv(e,lid,v);return}
-   if sb==AO_SUB&&ty.kind==K_INT&&!ty.flag&&ty.a==64&&rv.v.lo>=1&&lv.lo>=rv.v.hi:
-    step_dec(e,lid,rv.v.lo,rv.v.hi,v);return
-   nv=(if bo!=0&&ty.kind==K_INT: v_bin(bo,lv,rv.v,ty.flag,ty.a)
-    elif (sb==AO_MIN||sb==AO_MAX)&&ty.kind==K_INT: v_minmax(lv,rv.v,sb==AO_MAX,ty.flag)
-    else: v_for_ty(v.sm,lty))
-   if (sb==AO_MIN||sb==AO_MAX)&&ty.kind==K_INT:
-    assign_minmax(e,lid,rv,sb==AO_MAX,ty.flag,nv,v)
-    if sb==AO_MIN&&lty==T_U64:
-     // min preserves the upper bounds of a difference. Only re-read a stable limit.
-     rhs=&v.ctx.exprs[sc]
-     if rhs.kind==EK_BINARY&&rhs.a==BO_SUB&&v.ctx.exprs[rhs.c].kind==EK_INT&&expr_pure(v.ctx,rhs.b):
-      assign_bin_rels(v,e,lid,sc)
-   else {ver_forget_loc_fs(v,e,lid,false);env_assign(e,lid,nv);if v.has_smt: ver_smt_kill(v,1 <<lid)}
- elif lk==EK_IDENT&&lrk==RK_SELF_FIELD:
-  le=if sb!=AO_SET: eval_ex(v,e,sa) else: ev_top();rv=eval_ex(v,e,sc);ty=v.sm.tys[lty]
-  if sb==AO_DIV||sb==AO_REM: check_div(v,e,NO,le.v,rv.v,sc,sb==AO_REM,lty,sln)
-  sl=find_fs(v,e.nloc,sa,false)
-  if lr2>=64 {ver_havoc_mem(v,e);return}
-  if sb==AO_ADD&&sl!=NO&&ty.kind==K_INT&&!ty.flag&&ty.a==64&&rv.v.lo==1&&rv.v.hi==1:
-   ver_havoc_other_mem(v,e);step_iv(e,sl,v);return
-  if sb==AO_SUB&&sl!=NO&&ty.kind==K_INT&&!ty.flag&&ty.a==64&&rv.v.lo>=1&&e.vals[sl].lo>=rv.v.hi:
-   ver_havoc_other_mem(v,e);step_dec(e,sl,rv.v.lo,rv.v.hi,v);return
-  ver_havoc_self(v,e,1 <<lr2)
-  if sl!=NO:
-   if sb==AO_SET: assign_loc(v,e,sl,lty,sc,rv)
-   else:
-    bo=ao_to_bo(sb)
-    nv=(if bo!=0&&ty.kind==K_INT: v_bin(bo,le.v,rv.v,ty.flag,ty.a)
-     elif (sb==AO_MIN||sb==AO_MAX)&&ty.kind==K_INT: v_minmax(le.v,rv.v,sb==AO_MAX,ty.flag)
-     else: v_for_ty(v.sm,lty))
-    env_assign(e,sl,nv)
- else:
-  le=eval_ex(v,e,sa);rv=eval_ex(v,e,sc)
-  if sb==AO_DIV||sb==AO_REM: check_div(v,e,NO,le.v,rv.v,sc,sb==AO_REM,lty,sln)
+   if lr2>=64 {ver_havoc_mem(v,e);return}
+   sl=find_fs(v,e.nloc,sa,false)
+   ver_havoc_self(v,e,1 <<lr2)
+   if sl!=NO: assign_loc(v,e,sl,lty,sc,rv)
+  return
+ // Evaluate the address once. Different backends can read its value on either side of the RHS.
+ le=eval_ex(v,e,sa);rv=eval_ex(v,e,sc)
+ sl=le.slot;lv=le.v
+ if sb!=AO_SET&&sl!=NO:
+  after=if local: e.vals[sl] else: v_meet(e.vals[sl],v_for_ty(v.sm,lty))
+  lv=v_join(lv,after)
+ if sb==AO_DIV||sb==AO_REM: check_div(v,e,NO,lv,rv.v,sc,sb==AO_REM,lty,sln)
+ if !local&&!field:
   rl=root_loc(v.ctx,v.sm,sa)
   if rl < e.nloc: ver_kill_loc(v,e,rl,lk==EK_INDEX)
   if lhs_mem(v.ctx,v.sm,sa)||root_self(v.ctx,v.sm,sa)!=NO: ver_havoc_mem(v,e)
   else: e.over=true
+  return
+ if field&&lr2>=64 {ver_havoc_mem(v,e);return}
+ if sl==NO {if field: ver_havoc_self(v,e,1 <<lr2);return}
+ ty=v.sm.tys[lty];bo=ao_to_bo(sb)
+ if ty.kind==K_INT&&!ty.flag&&ty.a==64:
+  inc=sb==AO_ADD&&rv.v.lo==1&&rv.v.hi==1
+  dec=sb==AO_SUB&&rv.v.lo>=1&&lv.lo>=rv.v.hi
+  if (inc||dec)&&_rhs_stable(v,e,sl,sc):
+   if field: ver_havoc_other_mem(v,e)
+   if inc: step_iv(e,sl,v) else: step_dec(e,sl,rv.v.lo,rv.v.hi,v)
+   return
+ minmax=(sb==AO_MIN||sb==AO_MAX)&&ty.kind==K_INT
+ nv=(if bo!=0&&ty.kind==K_INT: v_bin(bo,lv,rv.v,ty.flag,ty.a)
+  elif minmax: v_minmax(lv,rv.v,sb==AO_MAX,ty.flag)
+  else: v_for_ty(v.sm,lty))
+ if field: ver_havoc_self(v,e,1 <<lr2)
+ elif minmax&&_rhs_stable(v,e,sl,sc):
+  assign_minmax(e,sl,rv,sb==AO_MAX,ty.flag,nv,v)
+  if sb==AO_MIN&&lty==T_U64:
+   // min preserves the upper bounds of a difference. Only re-read a stable limit.
+   rhs=&v.ctx.exprs[sc]
+   if rhs.kind==EK_BINARY&&rhs.a==BO_SUB&&v.ctx.exprs[rhs.c].kind==EK_INT&&expr_pure(v.ctx,rhs.b):
+    assign_bin_rels(v,e,sl,sc)
+  return
+ else:
+  ver_forget_loc_fs(v,e,sl,false)
+  if v.has_smt: ver_smt_kill(v,1 <<sl)
+ env_assign(e,sl,nv)
 
 _exec_while(v *Ver,e *Env,tail bool,sa,sb,sc,se,sf,svid,svty uint,sfl bool) uses alloc:
  iw=inv_writes(v,se,sf)
