@@ -242,7 +242,8 @@ pkg con_check_call_req(v *Ver,e *Env,call_eid,ea,callee uint,arg_v []Val,arg_sl 
  for qi..f.req_n:
   re=v.ctx.ids[f.req_s+qi]
   cv=_eval_callee(v,e,re,arg_v,arg_sl,len_v,len_sl,np,all_pure,recv_lid,0)
-  st=if cv.v.lo > 0: ST_PROVED elif cv.v.hi==0: ST_DISPROVED else: ST_UNKNOWN
+  // A known result range says nothing about whether its operands finish evaluating.
+  st=if cv.v.lo > 0&&is_trapfree_pure(v.ctx,v.sm,re): ST_PROVED elif cv.v.hi==0: ST_DISPROVED else: ST_UNKNOWN
   if v.ip.active_pass==2&&qi < 64&&callee < v.con.req_seen.len:
    v.con.req_seen[callee]|=1 <<qi
    if st!=ST_PROVED: v.con.req_bad[callee]|=1 <<qi

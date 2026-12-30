@@ -116,6 +116,40 @@ main() uint: _positive(1)
     if safety['ok'] is not False or safety['disproved'] != 3 or report['disproved'] != 3:
         raise AssertionError((safety, report))
 
+    # A comparison can hold over the entire result type even when evaluating
+    # an operand fails. Keep the operand location and the caller's uncertainty.
+    (project / 'clauses.qq').write_text("""first(s str,i uint) uint req (s[i] as uint)<256: 1
+ordered(d uint) uint req d==0 req 9/d>0: 1
+guarded(s str,i,d uint) uint req i<s.len&&s[i]!=0 req d==0||8/d>0: 1
+maybe(d uint) uint req 12/d>0: 1
+narrow(x uint) uint req (((10/x) as u8) as uint)<256: 1
+widen(x u8) uint req (x as uint)<256: 1
+main() uint:
+ a=first("",0)
+ b=narrow(0)
+ a+b+widen(1)
+""")
+    report = json.loads(run('verify', '--json', 'clauses.qq', code=1))
+    rows = [normalize(r) for r in report['obligations']]
+    checks = Counter((r['fn'], r['line'], r['kind'], r['status']) for r in rows if r['status'] != 'assumed')
+    expected = [
+        ('first', 1, 'bounds', 'disproved'),
+        ('ordered', 2, 'div', 'disproved'),
+        ('guarded', 3, 'bounds', 'proved'),
+        ('guarded', 3, 'div', 'proved'),
+        ('maybe', 4, 'div', 'unknown'),
+        ('narrow', 5, 'div', 'disproved'),
+        ('widen', 6, 'req', 'proved'),
+        ('main', 8, 'req', 'unknown'),
+        ('main', 9, 'req', 'unknown'),
+        ('main', 10, 'req', 'proved'),
+    ]
+    if checks != Counter(expected) or report['assumed'] != 7 or any(r['file'] != 'clauses.qq' for r in rows):
+        raise AssertionError(report)
+    safety = json.loads(run('safety', '--json', 'clauses.qq', code=1))
+    if safety['ok'] is not False or safety['disproved'] != 3 or safety['unresolved_obligations'] != 3:
+        raise AssertionError(safety)
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

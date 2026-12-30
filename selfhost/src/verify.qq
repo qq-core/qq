@@ -12,7 +12,7 @@ import verify_contract.*
 import verify_fields: is_sl_ty,scan_ex,scan_blk
 import verify_scan.*
 import verify_refine.*
-import verify_eval: eval_ex
+import verify_eval: eval_ex,eval_cond
 import verify_exec: exec_blk
 
 struct VerOpts:
@@ -357,6 +357,8 @@ _verify_fn(v *Ver,fid uint,f FnInfo) uses alloc:
   req_ok=con_req_is_proved(v,fid,i)
   ver_rec(v,&env,OK_REQ,v.ctx.exprs[re].line,if req_ok: ST_PROVED else: ST_ASSUMED,
    "",if req_ok: 1 else: NO,ver_mk_goal(GL_BOOL,re))
+  // Only earlier clauses hold while this one evaluates its own checks.
+  if v.assume_req: eval_cond(v,&env,re)
   if v.assume_req||req_ok {refine(v,&env,re,true);if v.has_smt: ver_smt_assume(v,re,false)}
   elif !expr_pure(v.ctx,re) {mw=Walk{want_mut=true};mut_ex(v,re,&mw,false);ver_havoc_mut(v,&env,mw)}
  eon=ens_on(v)
