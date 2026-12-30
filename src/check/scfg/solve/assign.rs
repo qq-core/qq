@@ -47,13 +47,8 @@ pub(super) fn invalidate_store(c: &Checked, cfg: &Scfg, st: &mut State, op: Scfg
         return;
     }
     row::store(c, cfg, st, op, target);
-    let indexed = field_pointer::indexed_pointers(c, cfg, st, op, target);
-    let (except, saved) = match indexed.as_slice() {
-        [] => (u64::MAX, field_pointer::rebound_field(c, cfg, st, op, target)),
-        [key] => (*key, indexed),
-        _ => (u64::MAX, indexed),
-    };
-    st.inval_preserving(target, except, u64::MAX, op.span, false, &saved);
+    let saved = field_pointer::store_copies(c, cfg, st, op, target);
+    st.inval_preserving(target, u64::MAX, u64::MAX, op.span, false, &saved);
 }
 
 // Clearing a receiver pointer leaves the value just copied out of that slot

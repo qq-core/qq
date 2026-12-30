@@ -1,13 +1,6 @@
 //! Exact copies of pointers loaded from incoming fields.
 use super::*;
 
-pub(super) fn rebound_field(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, target: u64) -> Vec<u64> {
-    let Some(p) = cfg.places.get(op.dst as usize).filter(|p| p.projection_len == 1) else { return Vec::new() };
-    let Some(field) = cfg.projections.get(p.projection_start as usize) else { return Vec::new() };
-    if field.kind != SC_PROJ_FIELD || !incoming_field(c, cfg, st, field.origin_expr, target) { return Vec::new(); }
-    expr_ty(c, field.origin_expr).map_or_else(Vec::new, |ty| copied_field_pointers(c, cfg, st, target, ty, false))
-}
-
 fn direct_field_base(c: &Checked, cfg: &Scfg, expr: u32, key: u64) -> Option<ExprId> {
     let id = ExprId(expr);
     let (Expr::Field { base, .. }, _) = c.program.arena.exprs.get(expr as usize)? else { return None };
@@ -21,25 +14,26 @@ fn incoming_field(c: &Checked, cfg: &Scfg, st: &State, expr: u32, key: u64) -> b
         && direct_field_base(c, cfg, expr, key).is_some_and(|base| copy::incoming_parameter(c, cfg, st, base, root_only(key)))
 }
 
-pub(super) fn indexed_pointers(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, target: u64) -> Vec<u64> {
-    if root_only(target) != (SC_ROOT_PARAM as u64) << 56 || target & (1 << 52) != 0 { return Vec::new(); }
-    let Some(p) = cfg.places.get(op.dst as usize).filter(|p| p.projection_len == 3) else { return Vec::new() };
+// A store can change the pointer slot or a table entry without changing a saved pointer.
+pub(super) fn store_copies(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, target: u64) -> Vec<u64> {
+    let Some(p) = cfg.places.get(op.dst as usize) else { return Vec::new() };
     let start = p.projection_start as usize;
-    let Some([field, index, tail]) = cfg.projections.get(start..start + 3) else { return Vec::new() };
-    if (field.kind, index.kind, tail.kind) != (SC_PROJ_FIELD, SC_PROJ_INDEX, SC_PROJ_FIELD) { return Vec::new(); }
-    let Some(ty) = expr_ty(c, field.origin_expr) else { return Vec::new() };
-    let mut saved = Vec::new();
-    find(c, cfg, st, target, ty, &mut saved, Load::Indexed);
-    saved
+    let path = cfg.projections.get(start..).and_then(|tail| tail.get(..p.projection_len as usize));
+    let Some([field, rest @ ..]) = path else { return Vec::new() };
+    let mode = match (field.kind, rest) {
+        (SC_PROJ_FIELD, []) if incoming_field(c, cfg, st, field.origin_expr, target) => Load::Exact,
+        (SC_PROJ_FIELD, [index, tail]) if index.kind == SC_PROJ_INDEX && tail.kind == SC_PROJ_FIELD
+            && root_only(target) == (SC_ROOT_PARAM as u64) << 56 && target & (1 << 52) == 0 => Load::Indexed,
+        _ => return Vec::new(),
+    };
+    expr_ty(c, field.origin_expr).map_or_else(Vec::new, |ty| find(c, cfg, st, target, ty, mode))
 }
 
 // A load of a pointer has different effects from borrowing its slot or backing.
 pub(in crate::check::scfg::solve) fn copied_field_pointers(
     c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId, projected: bool,
 ) -> Vec<u64> {
-    let mut saved = Vec::new();
-    find(c, cfg, st, target, ty, &mut saved, if projected { Load::Projected } else { Load::Exact });
-    saved
+    find(c, cfg, st, target, ty, if projected { Load::Projected } else { Load::Exact })
 }
 
 // Mutating a Vec can expire a backing loan while its header stays in place.
@@ -138,8 +132,7 @@ fn sibling_record(c: &Checked, cfg: &Scfg, op: ScfgOp, d: Dep) -> Option<crate::
 pub(super) fn scalar_siblings(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, d: Dep) -> Option<Vec<u64>> {
     if st.saturated || st.is_addressed(d.place) { return None; }
     let ty = sibling_record(c, cfg, op, d)?;
-    let mut saved = Vec::new();
-    find(c, cfg, st, d.target, ty, &mut saved, Load::Sibling);
+    let saved = find(c, cfg, st, d.target, ty, Load::Sibling);
     (!saved.is_empty()).then_some(saved)
 }
 
@@ -160,9 +153,9 @@ pub(in crate::check::scfg::solve) fn descendant_pointer_copies(
 }
 
 // Indexed writes preserve each proven table-pointer copy and may follow a cast.
-fn find(c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId,
-        saved: &mut Vec<u64>, mode: Load) {
-    if st.saturated || !matches!(c.types.get(ty), Ty::Ptr { .. }) { return; }
+fn find(c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId, mode: Load) -> Vec<u64> {
+    if st.saturated || !matches!(c.types.get(ty), Ty::Ptr { .. }) { return Vec::new(); }
+    let mut saved = Vec::new();
     let indexed = matches!(mode, Load::Indexed);
     'candidate: for (n, d) in st.deps.iter().enumerate() {
         let key = d.place;
@@ -213,4 +206,5 @@ fn find(c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId
         }
         saved.push(key);
     }
+    saved
 }
