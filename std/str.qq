@@ -190,7 +190,7 @@ parse_i64(s str) int!badint:
 /// Parses a strict unsigned decimal integer (digits `0-9` only, rejecting `_`, `+`, whitespace, and overflow).
 parse_u64_strict(s str) uint!badint:
  n=s.len;n>0 else badint;if n<8:
-  v=(s[0] as uint)-'0';v<=9 else badint;if n==1: return v
+  v=(s[0] as uint)-'0';v<=9 else badint
   for i in 1..n {d=(s[i] as uint)-'0';d<=9 else badint;v=v*10+d}
   return v
  top=0;i=0

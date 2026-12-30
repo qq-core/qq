@@ -227,6 +227,7 @@ test "decimal groups on unaligned slices and separators near the limit":
  for i in 1..s.len:
   value=value*10+((s[i]-'0') as uint)
   assert(parse_u64(s[1..i+1])?==value)
+  assert(parse_u64_strict(s[1..i+1])?==value)
  assert((read_digits8(s,1)??0)==18446744&&(read_digits8(s,13)??0)==9_551_615)
  assert(read_digits8(s,14)==none&&read_digits8("1234_678",0)==none)
  assert(parse_u64("9999_000000000000000")?==9_999_000_000_000_000_000)
@@ -292,6 +293,10 @@ test "validate every byte of a decimal field including overlaps":
   for i in 1..n+1:
    b[i]=':'
    assert((parse_u64(b[1..n+1] as str) !badint: 0)==0)
+   for bad in [':','/','_',0xff]:
+    b[i]=bad as byte
+    _=parse_u64_strict(b[1..n+1] as str) !badint: continue
+    trap()
    b[i]='1'
 
 test "UTF-8 across word boundaries, truncation and invalid scalars":
