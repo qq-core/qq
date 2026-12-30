@@ -26,6 +26,26 @@ shift_skip(a []uint, in_j, key uint) uint:
   j--
  return j
 
+read4(s str,i uint) uint:
+ (s[i] as uint)|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)
+
+sum4(s str,start uint) uint:
+ total=0
+ if s.len>=4:
+  i=start
+  while i<=s.len-4:
+   total+=read4(s,i)
+   i+=4
+ total
+
+last4(s str,start uint) uint:
+ last=0
+ i=start
+ while i<=s.len-4:
+  last=read4(s,i)
+  i+=4
+ last
+
 main() uses io:
  a uint[4]
  a[0]=1
@@ -37,6 +57,9 @@ main() uses io:
  key=2
  if args_len()>1:
   mode=arg(1)
+  if mode.len>0&&(mode[0]=='+'||mode[0]=='?'):
+   print_u(if mode[0]=='+': sum4(mode,1) else: last4(mode,1))
+   return
   if mode=="src": j=5
   if mode=="dst": j=4
   if mode=="skip" { j=4; key=99 }
@@ -57,6 +80,14 @@ CASES = {
     "guard": (0, b"5\n" + START, b""),
     "zero": (0, b"0\n" + START, b""),
     "alternate": TRAP,
+    "+": (0, b"0\n", b""),
+    "+abc": (0, b"0\n", b""),
+    "+abcd": (0, b"1684234849\n", b""),
+    "+ABCDabcd!": (0, b"2829493410\n", b""),
+    "?": TRAP,
+    "?abc": (0, b"0\n", b""),
+    "?abcd": (0, b"1684234849\n", b""),
+    "?ABCDabcd!": (0, b"1684234849\n", b""),
 }
 
 
@@ -81,6 +112,17 @@ def check_loop(objdump, binary, reload):
     asm = subprocess.check_output([objdump, "-d", binary], text=True)
     words = {int(pc, 16): int(w, 16) for pc, w in re.findall(
         r"(?m)^\s*([0-9a-f]+):\s+([0-9a-f]{8})\s+", asm)}
+    # Only the loop with a separate minimum-length guard can drop the borrow check.
+    heads = [target(pc, w) for pc, w in words.items() if w & 0xFF00001F == 0x54000009 and target(pc, w) < pc]
+
+    def read4(pc):
+        return words.get(pc, 0) & 0xFFE0FC00 == 0xB8606800
+
+    if not any(read4(h) for h in heads):
+        raise AssertionError("missing guarded four-byte read on the loop backedge")
+    if not any(words.get(h, 0) & 0xFFFFFC1F == 0xF1001010
+               and words.get(h + 4, 0) & 0xFF00001F == 0x54000003 and read4(h + 8) for h in heads):
+        raise AssertionError("expected only the borrow check before the second four-byte read")
     for pc, w in words.items():
         if (w & 0xFF00001F) != 0x54000008:
             continue

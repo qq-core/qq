@@ -196,6 +196,8 @@ _compact(words *Vec<word>,fixups *Vec<Fixup>,ts *Vec<uint>,pb *Vec<byte>,pmp *Ve
       if ((tw >> 5) & 31) >= 16: fp_bad |= 1 << (tw & 31)
   d0 = if (flags & 4) != 0: a64_fp_peep.peep_fp_opt(wp, tp, tot, body, fp_bad, (flags & 2) != 0, ret_x1) else: false
   if d0 && repair_tp(wp, tp, tot, nw): flags |= _re_mark(wp, tp, fixups, trap_brs, sw, tot, nw, sf, st_tr)
+  if (flags&18)==16&&!active&&(in_arg_m&PEEP_RAW_MEM)==0&&trap_brs.len>=st_tr+2:
+   if a64_checked_read.peep_guarded_end(wp,tp,(*trap_brs)[st_tr..],sw,body,tot): flags|=1
   d1f = peep_p1(wp, tp, pb.ptr, fixups.ptr, trap_brs.ptr, sw | (sf << 32), body | (if ret_x1: 1 << 63 else: 0), tot | (fixups.len << 32), st_tr | (trap_brs.len << 32), &mn_esc, (flags & 2) != 0)
   d1 = (d1f & 1) != 0
   if d1 && repair_tp(wp, tp, tot, nw): flags |= _re_mark(wp, tp, fixups, trap_brs, sw, tot, nw, sf, st_tr)

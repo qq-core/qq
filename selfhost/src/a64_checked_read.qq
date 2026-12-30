@@ -1,5 +1,5 @@
 /// Reuse a checked scalar load at a loop body reached by the predicate that loaded it.
-import a64_asm: CC_HI, CC_HS, CC_LS
+import a64_asm: CC_HI,CC_HS,CC_LS,CC_LO
 import a64_chk: TRAP_BOUNDS
 import a64_opt7: peep_mark_multi
 import a64_opt9: br_tgt9, cls9
@@ -34,6 +34,63 @@ _bounds(tr *uint, n, wi uint) bool:
 _clear(tp *uint, first, end uint) bool:
  trust { for k in first..end { if (tp[k >> 6] & (1 << (k & 63))) != 0: return false } }
  true
+
+// A separate minimum-length guard can cover a straight-line loop body.
+_min_width(wp *word,tp *uint,first,begin,hi,back,tot,limit uint) bool:
+ b=_prev(wp,begin)
+ g=_prev(wp,b)
+ if g==MISSING||g<first||_w(wp,g)!=(limit|0x2000001f): return false
+ if (_w(wp,b)&0xff00001f)!=(0x54000000|CC_LO)||!_clear(tp,g+1,begin+1): return false
+ if back==tot: return true
+ n=(limit>>5)&31
+ if n==16||back-hi>128||!_clear(tp,hi+1,back+1): return false
+ for k in hi+1..back:
+  w=_w(wp,k)
+  if w==0: continue
+  if w==NOP||((w&0x1c000000)==0x14000000&&!_cond(w)): return false
+  u,d,_,_,_=cls9(w,0,false)
+  if u==MISSING||(d&(1<<n))!=0: return false
+ true
+
+// On fallthrough from q > n - width, the same unsigned comparison cannot trap.
+// The subtraction can still borrow unless a separate guard excludes it.
+peep_guarded_end(wp *word,tp *uint,tr const []uint,sw,first,tot uint) bool uses mem:
+ changed=false
+ for i in 1..tr.len:
+  if (tr[i]&0xffff)!=((TRAP_BOUNDS<<10)|(CC_HI<<5)): continue
+  if (tr[i-1]&0xffff)!=((TRAP_BOUNDS<<10)|(CC_LO<<5)): continue
+  hi=(tr[i]>>16)-sw
+  lo=(tr[i-1]>>16)-sw
+  if hi>=tot||lo>=hi||lo<=first||wp[hi]!=NOP||wp[lo]!=NOP: continue
+  check=_prev(wp,hi)
+  if _prev(wp,check)!=lo: continue
+  sub=_prev(wp,lo)
+  b=_prev(wp,sub)
+  cmp=_prev(wp,b)
+  begin=_prev(wp,cmp)
+  if begin==MISSING||begin<first||(_w(wp,b)&0xff00001f)!=(0x54000000|CC_HI): continue
+  limit=_w(wp,begin)
+  r=limit&31
+  n=(limit>>5)&31
+  if (limit&0xffc00000)!=0xd1000000||r>=31||n>=31||n==r: continue
+  if _w(wp,sub)!=((limit&~31)|0x20000010): continue
+  pred=_w(wp,cmp)
+  q=(pred>>5)&31
+  if !_cmp(pred)||((pred>>16)&31)!=r||q>=31||q==16||q==r: continue
+  if _w(wp,check)!=((pred&~0x1f0000)|(16<<16)): continue
+  back=tot
+  if !_clear(tp,begin+1,hi+1):
+   // A rotated loop must repeat the same limit and comparison on its only backedge.
+   if tot>1024||!_clear(tp,begin+1,sub)||!_clear(tp,sub+1,hi+1): continue
+   back=_incoming(wp,tot,begin,sub,hi)
+   if back>=tot||(_w(wp,back)&0xff00001f)!=(0x54000000|CC_LS): continue
+   test_at=_prev(wp,back)
+   calc=_prev(wp,test_at)
+   if calc<=hi||_w(wp,test_at)!=pred||_w(wp,calc)!=limit||!_clear(tp,calc+1,back+1): continue
+  if _min_width(wp,tp,first,begin,hi,back,tot,limit): wp[lo]=0
+  wp[hi]=0
+  changed=true
+ changed
 
 // Returns the first instruction of the checked load before the predicate branch.
 _pred(wp *word, tr *uint, sw, n, branch, sub, cmp, load uint) uint:
