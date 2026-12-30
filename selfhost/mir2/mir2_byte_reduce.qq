@@ -4,6 +4,7 @@ import ir.*
 import types: I64,U64,U8
 import signatures: Signatures,BY_VALUE,VIEW_SHARED
 import mir2_bounds
+import mir2_walk
 
 /// The view and seed use declaration ordinals. When seed is ~0 the
 /// initial word is literal. An empty view always returns that word.
@@ -12,18 +13,26 @@ import mir2_bounds
 /// right. Only a plain sum may have a scale other than one.
 struct Reduction: op byte,view,seed,literal,scale,multiplier uint,ordered bool
 
+/// Offset and count are declaration ordinals. Check count against the
+/// available suffix before reading any byte. Report a failure at site.
+struct Window: offset,count uint,site SourceLoc
+
 // Every checked address must read the same byte in the same iteration.
 // No other operation can trap, change memory or observe evaluation order.
-_index(m const *Mir,safe const []bool,scaled bool) ?uint:
+_index(m const *Mir,safe const []bool,scaled bool,place uint=~0) ?uint:
  result=~0 as uint
  loaded=false
  for id,v in m.code:
   match v.op:
    PARAM,LIT,VIEW_ARG,VIEW_LEN,INT_CAST,ADD,SUB,BIT_XOR,LT,GT,NE: {}
+   LE,GE:
+    if place==~0: return none
    MUL,SHL:
     if !scaled: return none
    PLACE_INDEX:
-    if !safe[id]: return none
+    if place==~0:
+     if !safe[id]: return none
+    elif id!=place: return none
     p=m.places[v.x]
     if m.code[p.base].op!=VIEW_ARG||!p.read_only||!p.formal: return none
     if result!=~0:
@@ -32,6 +41,7 @@ _index(m const *Mir,safe const []bool,scaled bool) ?uint:
     result=id
    LOAD:
     if v.ty!=U8||m.code[v.x].op!=PLACE_INDEX: return none
+    if place!=~0&&(loaded||v.x!=place): return none
     loaded=true
    _: return none
  if !loaded: return none
@@ -129,7 +139,7 @@ Loop.linear(m const *Mir,id,acc,depth uint) ?Linear:
 
 // Trace the returned parameter back through the exit arm. Only the
 // accumulator itself and a widened byte may contribute to the update.
-Loop.recurrence(m const *Mir,index uint,scaled,ordered bool) ?Reduction:
+Loop.recurrence(m const *Mir,view uint,scaled,ordered bool) ?Reduction:
  exit=m.blocks[done.target]
  value=_word(m,exit.term.value)
  acc=_arg(m,done,value) else: return none
@@ -168,35 +178,43 @@ Loop.recurrence(m const *Mir,index uint,scaled,ordered bool) ?Reduction:
    part=left
   cast=m.code[part]
   if cast.op!=INT_CAST||m.code[cast.x].op!=LOAD: return none
- p=m.places[m.code[index].x]
- if !traverses(m,p): return none
  init=_word(m,init)
  first=m.code[init]
- result=Reduction{=op view=p.root seed=~0 =scale =ordered multiplier=factor}
+ result=Reduction{=op =view seed=~0 =scale =ordered multiplier=factor}
  if first.op==LIT: result.literal=first.x
  elif first.op==PARAM:
-  entry_block=m.blocks[0]
-  if !earlier(entry_block,init,entry_block.first+entry_block.params): return none
-  k=init-entry_block.first
-  result.seed=if k<p.root: k else: k+1
+  result.seed=_input(m,init,view) else: return none
  else: return none
  result
 
-/// Replay the declaration and checked addresses before offering the body
-/// to a backend. The backend must respect the view extent even in a tail.
-plan(m const *Mir,table const *Signatures,fid uint,scaled bool=false,ordered bool=false) ?Reduction uses alloc:
- if m.blocks.len!=4||m.slots.len!=0||m.fallible||!(m.result in I64,U64): return none
- if m.places.len==0||m.calls.len!=0: return none
- use safe=mir2_bounds.proven(m,table,fid,descending=true) else: return none
- index=_index(m,safe[..],scaled||ordered) else: return none
- p=m.places[m.code[index].x]
+// A shared view has a declaration slot but no scalar entry column.
+_input(m const *Mir,id,view uint) ?uint:
+ b=m.blocks[0]
+ if !earlier(b,id,b.first+b.params): return none
+ k=id-b.first
+ if k<view: k else: k+1
+
+_shape(m const *Mir) bool:
+ m.blocks.len==4&&m.slots.len==0&&!m.fallible&&(m.result in I64,U64)&&m.places.len!=0&&m.calls.len==0
+
+_parameters(table const *Signatures,fid,view uint) bool:
  s=table.entries[fid].params
  for k in 0..s.count:
   mode=table.param_modes[s.first+k]
   ty=table.param_types[s.first+k]
-  if k==p.root:
-   if mode!=VIEW_SHARED||ty!=U8: return none
-  elif mode!=BY_VALUE||!(ty in I64,U64): return none
+  if k==view:
+   if mode!=VIEW_SHARED||ty!=U8: return false
+  elif mode!=BY_VALUE||!(ty in I64,U64): return false
+ true
+
+/// Replay the declaration and checked addresses before offering the body
+/// to a backend. The backend must respect the view extent even in a tail.
+plan(m const *Mir,table const *Signatures,fid uint,scaled bool=false,ordered bool=false) ?Reduction uses alloc:
+ if !_shape(m): return none
+ use safe=mir2_bounds.proven(m,table,fid,descending=true) else: return none
+ index=_index(m,safe[..],scaled||ordered) else: return none
+ p=m.places[m.code[index].x]
+ if !_parameters(table,fid,p.root): return none
  start=m.blocks[0].term
  if start.kind!=JUMP: return none
  h=m.blocks[start.yes.target].term
@@ -204,4 +222,29 @@ plan(m const *Mir,table const *Signatures,fid uint,scaled bool=false,ordered boo
  latch=m.blocks[h.yes.target].term
  if latch.kind!=JUMP||latch.yes.target!=start.yes.target||m.blocks[h.no.target].term.kind!=RET: return none
  loop=Loop{entry=start.yes taken=h.yes back=latch.yes done=h.no}
- loop.recurrence(m,index,scaled,ordered)
+ if !loop.traverses(m,p): return none
+ loop.recurrence(m,p.root,scaled,ordered)
+
+/// A window may be too long. The walk proves the first invalid index,
+/// and the sole checked read must execute on every trip. Only then can
+/// its trap move ahead of the pure word updates, including on an odd tail.
+window(m const *Mir,table const *Signatures,fid uint) ?(Reduction,Window) uses alloc:
+ if !_shape(m): return none
+ start=m.blocks[0].term
+ if start.kind!=JUMP: return none
+ w=mir2_walk.plan(m,table,fid,start.yes.target) else: return none
+ if w.entry!=0||w.element!=U8||!_parameters(table,fid,w.view): return none
+ if _index(m,[],true,w.place)==none: return none
+ h=m.blocks[w.header].term
+ enter=h.yes.target==w.body
+ taken=if enter: h.yes else: h.no
+ done=if enter: h.no else: h.yes
+ latch=m.blocks[w.body].term
+ if latch.kind!=JUMP||m.blocks[done.target].term.kind!=RET: return none
+ loop=Loop{entry=start.yes =taken back=latch.yes =done}
+ r=loop.recurrence(m,w.view,true,false) else: return none
+ // A zero coefficient still demands the checked read.
+ if r.scale==0: return none
+ offset=_input(m,_word(m,w.offset),w.view) else: return none
+ count=_input(m,_word(m,w.count),w.view) else: return none
+ (r,Window{=offset =count site=w.site})

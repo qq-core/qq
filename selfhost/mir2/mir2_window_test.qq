@@ -1,0 +1,106 @@
+import ir.*
+import types.*
+import signatures: VIEW_SHARED,BY_VALUE
+import verify
+import mir2_byte_reduce
+import mir2_bounds_test: observe
+
+struct Shape: root uint,cmp,op byte,literal bool
+
+// Entry takes count, seed, offset. Header and body permute the same
+// four columns differently. The exit returns through a word cast.
+_loop(s Shape,change uint=0) Mir uses alloc:
+ m=Mir{result=U64}
+ e=m.start([U64,U64,U64])
+ zero=m.add(Inst{op=LIT ty=U64})
+ seed=if s.literal: m.add(Inst{op=LIT ty=U64 x=~3}) else: 1
+ if change==1: seed=m.add(Inst{op=ADD ty=U64 x=seed y=2})
+ start=m.edge(1,[seed,if change==2: zero else: 2,zero,if change==3: zero else: 0])
+ m.finish(e,Term{kind=JUMP yes=start})
+ h=m.code.len
+ header=m.start([U64,U64,U64,U64])
+ rev=s.cmp in GT,LE
+ cond=m.add(Inst{op=s.cmp ty=BOOL x=if rev: h+3 else: h+2 y=if rev: h+2 else: h+3})
+ more=m.edge(2,[h+3,h+2,h,h+1])
+ done=m.edge(3,[if change==4: h+2 else: h])
+ leave=s.cmp in GE,LE
+ m.finish(header,Term{kind=BRANCH value=cond yes=if leave: done else: more no=if leave: more else: done})
+ b=m.code.len
+ body=m.start([U64,U64,U64,U64])
+ base=m.view(VIEW_ARG,View{root=s.root element=U8 formal=true read_only=true})
+ i=m.add(Inst{op=ADD ty=U64 x=b+3 y=b+1})
+ p=Place{root=s.root =base item=i ty=U8 formal=true read_only=true}
+ checked=m.place(PLACE_INDEX,p,SourceLoc{line=47 col=9})
+ byte_id=m.add(Inst{op=LOAD ty=U8 x=checked})
+ if change==5: _=m.place(PLACE_INDEX,p,SourceLoc{line=48 col=7})
+ if change==6: _=m.add(Inst{op=DIV ty=U64 x=b y=b+1 loc=SourceLoc{line=49 col=4}})
+ if change==7: byte_id=m.add(Inst{op=INT_CAST ty=I8 x=byte_id})
+ byte_word=m.add(Inst{op=INT_CAST ty=U64 x=byte_id})
+ if s.op==MUL||change==8:
+  scale=m.add(Inst{op=LIT ty=U64 x=if change==8: 0 else: 0x8000_0000_0000_0011})
+  byte_word=m.add(Inst{op=MUL ty=U64 x=scale y=byte_word})
+ if change==15: byte_word=m.add(Inst{op=SUB ty=U64 x=byte_word y=byte_word})
+ old=if change==9: b else: b+2
+ flip=change==10||s.op==BIT_XOR
+ update=m.add(Inst{op=if s.op==MUL: ADD else: s.op ty=U64 x=if flip: byte_word else: old y=if flip: old else: byte_word})
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ next=m.add(Inst{op=ADD ty=U64 x=b+1 y=one})
+ back=m.edge(1,[update,if change==11: next else: b+3,next,if change==12: next else: b])
+ if change==13:
+  stop=m.add(Inst{op=EQ ty=BOOL x=next y=one})
+  early=m.edge(3,[update])
+  m.finish(body,Term{kind=BRANCH value=stop yes=early no=back})
+ else: m.finish(body,Term{kind=JUMP yes=back})
+ j=m.code.len
+ exit=m.start([U64])
+ cast=m.add(Inst{op=INT_CAST ty=if change==14: U8 else: I64 x=j})
+ result=m.add(Inst{op=INT_CAST ty=U64 x=cast})
+ m.finish(exit,Term{kind=RET value=result})
+ m
+
+test "word reductions check only the demanded suffix, even past the end or across wrap":
+ data=[255 as byte,0,131,197,17,1,7,0,254]
+ for root in 0..4:
+  use table=signatures.new(1)
+  params=[U64 as uint,U64,U64,U64]
+  modes=[BY_VALUE,BY_VALUE,BY_VALUE,BY_VALUE]
+  params[root]=U8
+  modes[root]=VIEW_SHARED
+  assert(table.define_borrows(0,params[..],modes[..],U64))
+  for cmp in [LT,GT,LE,GE]:
+   for op in [ADD,SUB,BIT_XOR,MUL]:
+    literal=cmp in GT,GE
+    use m=_loop(Shape{=root =cmp =op =literal})
+    assert(verify.check_body(&m,&table,0)==none)
+    assert(mir2_byte_reduce.plan(&m,&table,0,scaled=true)==none)
+    r,w=mir2_byte_reduce.window(&m,&table,0) else: trap()
+    assert(!r.ordered&&r.view==root&&r.op==(if op==BIT_XOR: BIT_XOR else: ADD))
+    assert(w.site==SourceLoc{line=47 col=9})
+    for start in [0,1,4,8,9,10,~0-1,~0]:
+     for n in [0,1,2,3,5,8,9,10,~0]:
+      inputs=[n,~17 as uint,start]
+      args uint[4]
+      for k,v in inputs: args[if k<root: k else: k+1]=v
+      assert(w.offset!=root&&w.count!=root&&args[w.offset]==start&&args[w.count]==n)
+      got=observe(&m,n,data[..],data.len,more=inputs[1..])
+      available=if start<data.len: data.len-start else: 0
+      if n>available:
+       assert(got.trap==TRAP_BOUNDS&&got.line==w.site.line)
+       continue
+      value=if r.seed==~0: r.literal else: args[r.seed]
+      for i in 0..n:
+       x=data[start+i]
+       if r.op==ADD: value+=r.scale*x
+       else: value^=x
+      assert(got.trap==0&&got.value==value)
+
+test "a second check, changed input, early exit or discarded byte keeps the checked loop":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8,U64,U64,U64],[VIEW_SHARED,BY_VALUE,BY_VALUE,BY_VALUE],U64))
+ for change in 1..16:
+  use m=_loop(Shape{op=SUB cmp=LT},change)
+  assert(verify.check_body(&m,&table,0)==none)
+  assert(mir2_byte_reduce.window(&m,&table,0)==none)
+ use bad=_loop(Shape{op=ADD cmp=LT})
+ bad.places[0].item=bad.code.len
+ assert(mir2_byte_reduce.window(&bad,&table,0)==none)

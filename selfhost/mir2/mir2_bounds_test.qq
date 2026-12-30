@@ -49,9 +49,10 @@ _loop(op byte,swapped,other,advance bool) Mir uses alloc:
 
 // Execute the chosen edge and checked load independently of the proof.
 // Record every byte before returning or trapping, including the first site.
-pkg observe(m const *Mir,start uint,data const []byte,other uint,skip const []bool=[]) Observed uses alloc panic:
+pkg observe(m const *Mir,start uint,data const []byte,other uint,skip const []bool=[],more const []uint=[]) Observed uses alloc panic:
  use values=vec.zeros<uint>(m.code.len)
  use inputs=vec.from([start])
+ for x in more: inputs.push(x)
  block=0
  result=Observed{}
  for _ in 0..32+2*data.len:
