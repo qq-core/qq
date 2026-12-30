@@ -3,7 +3,7 @@ import mir2/verify
 
 test "MirV2 keeps division in the selected arm across a pending call argument":
  src=r"mix(a,b int) int: a+b
-pick(x,y int) int: mix(x+1,if y==0: 41 else: x/y)
+pick(x,y int) int: mix(x+1,if y==0: 41 elif y<0: 0 else: x/y)
 main() int: pick(0,0)
 "
  use ctx=ast.ctx_new()
@@ -22,8 +22,13 @@ main() int: pick(0,0)
   assert(verify.check_body(&body,&table,fid)==none)
   t=body.blocks[0].term
   assert(t.kind==ir.BRANCH)
-  yes=body.blocks[t.yes.target];no=body.blocks[t.no.target]
-  assert(yes.term.kind==ir.JUMP&&no.term.kind==ir.JUMP&&yes.term.yes.target==no.term.yes.target)
+  first=body.blocks[t.yes.target].term
+  next=body.blocks[t.no.target].term
+  assert(first.kind==ir.JUMP&&next.kind==ir.BRANCH)
+  second=body.blocks[next.yes.target].term
+  no=body.blocks[next.no.target]
+  assert(second.kind==ir.JUMP&&no.term.kind==ir.JUMP)
+  assert(first.yes.target==second.yes.target&&first.yes.target==no.term.yes.target)
   divisions=0
   for i,inst in body.code:
    if inst.op==ir.DIV:
