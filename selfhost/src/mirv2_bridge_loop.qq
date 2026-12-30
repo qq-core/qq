@@ -30,17 +30,16 @@ pkg transfer(b *Builder,stop bool,loc ir.SourceLoc) bool uses alloc:
  b.block=NO
  true
 
-pkg guard(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
+pkg guard(b *Builder,sid uint,loc ir.SourceLoc,rest ir.Span) bool uses alloc mem:
  st=b.sm.ctx.stmts[sid]
  eid,kind,result=(st.a,st.b,st.c)
- value=b.condition(eid) else: return false
- src=b.block
- taken=b.begin()
+ split=mirv2_bridge_option.condition(b,eid,false,loc) else: return false
+ taken=mirv2_bridge_order.arm(b,split.guard,positive=false,expr=if kind==GK_RETURN: result else: NO)
  match kind:
   GK_RETURN: if !b.return_expr(result,loc): return false
   GK_FAIL: if !mirv2_bridge_error.failure(b,sid,loc): return false
   GK_BREAK,GK_CONT: if !transfer(b,kind==GK_BREAK,loc): return false
   _: return false
- next=b.begin()
- b.branch(src,value,next,taken,loc)
+ next=mirv2_bridge_order.arm(b,split.guard,rest)
+ mirv2_bridge_option.finish(b,split,next,taken,loc)
  true

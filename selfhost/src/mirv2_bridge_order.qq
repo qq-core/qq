@@ -1,0 +1,175 @@
+/// Carry unsigned comparisons to each guarded block and cite disjoint indices or ranges.
+import ast
+import mirv2_bridge: Builder
+import mir2/ir.*
+import mir2/signatures: Signatures,MUTABLE,VIEW_MUTABLE
+import mir2/types: U64
+import mir2/verify_order: Orders,Order,Relation,Evidence,Step
+
+pkg struct Guard: block,left,right uint,op byte
+
+_slot(m const *Mir,b Block,value,limit uint) ?uint:
+ if value<b.first||value>=limit: return none
+ v=m.code[value]
+ if v.op!=LOAD||v.ty!=U64||v.x<b.first||v.x>=value: return none
+ src=m.code[v.x]
+ if src.op!=PLACE_ROOT: return none
+ m.places[src.x].root
+
+_read(op byte) bool: op in PLACE_ROOT,PLACE_INDEX,PLACE_FIELD,PLACE_ARG,VIEW_ARG,VIEW_RANGE,VIEW_LEN,LOAD,LIT
+
+// A direct writable base must already exist on entry to a guarded block.
+_writable(b *Builder) bool:
+ if b.storage_types.len!=0: return true
+ for i in b.formals.first..b.formals.first+b.formals.count:
+  if b.declarations.param_modes[i]==VIEW_MUTABLE: return true
+ false
+
+// A call with fewer than two arguments can still contain a borrowed call.
+_candidate(ctx const *ast.Ctx,id uint) bool:
+ if id==ast.NO: return false
+ e=ctx.exprs[id]
+ if e.kind!=ast.EK_CALL: return reach.has_call(ctx,id)
+ e.ival>=2||(e.ival==1&&reach.has_call(ctx,ctx.cargs[e.d].val))
+
+// A discarded read can precede the first call. Leave other statement forms
+// to the block check, which stops at the first effect or control transfer.
+_may_call(ctx const *ast.Ctx,first,count uint) bool:
+ for i in first..first+count:
+  st=ctx.stmts[ctx.ids[i]]
+  match st.kind:
+   ast.SK_RETURN,ast.SK_INCDEC: return _candidate(ctx,st.a)
+   ast.SK_IF: return _candidate(ctx,ctx.ifs[st.a].cond)
+   ast.SK_EXPR:
+    if _candidate(ctx,st.a): return true
+   ast.SK_ASSIGN:
+    if _candidate(ctx,st.a)||_candidate(ctx,st.c): return true
+   ast.SK_DECL:
+    if _candidate(ctx,st.b): return true
+   ast.SK_BREAK,ast.SK_CONT,ast.SK_FAIL,ast.SK_WHILE: return false
+   _: return true
+ false
+
+// Carry the values of two local slots only when neither can have changed.
+pkg guard(b *Builder,value uint) ?Guard:
+ m=b.m
+ block=m.blocks[b.block]
+ if value<block.first||value+1!=block.end: return none
+ c=m.code[value]
+ if !(c.op in LT,GT,LE,GE,EQ,NE): return none
+ x=_slot(m,block,c.x,value) else: return none
+ y=_slot(m,block,c.y,value) else: return none
+ if x==y||!_writable(b): return none
+ start=if c.x<c.y: c.x else: c.y
+ for i in start..value:
+  if !_read(m.code[i].op): return none
+ Guard{left=x right=y op=c.op}
+
+_opposite(op byte) byte:
+ match op:
+  LT: GE
+  LE: GT
+  GT: LE
+  GE: LT
+  EQ: NE
+  _: EQ
+
+// Keep the original operands in source order on both edges.
+pkg arm(b *Builder,guarded ?Guard,body Span=Span{},positive bool=true,expr uint=ast.NO) uint uses alloc:
+ g=guarded else: return b.begin()
+ if !_candidate(b.sm.ctx,expr)&&!_may_call(b.sm.ctx,body.first,body.count): return b.begin()
+ if !positive: g.op=_opposite(g.op)
+ g.block=b.begin([U64,U64])
+ rows=b.guards else: return g.block
+ rows.push(g)
+ g.block
+
+_first(m const *Mir,b Block) ?uint:
+ for i in b.first+b.params..b.end:
+  v=m.code[i]
+  if v.op==CALL: return v.x
+  if !_read(v.op): return none
+ if b.term.kind==INVOKE: return b.term.value
+ none
+
+// Only direct roots can share a base without a proof of a common offset.
+_base(m const *Mir,b Block,id uint) ?uint:
+ if id<b.first||id>=b.end: return none
+ v=m.code[id]
+ if !(v.op in PLACE_INDEX,VIEW_RANGE): return none
+ base=if v.op==PLACE_INDEX: m.places[v.x].base else: m.views[v.x].base
+ if base<b.first||base>=id||!(m.code[base].op in PLACE_ROOT,VIEW_ARG): return none
+ base
+
+_indices(m *Mir,b Block,g Guard,a,z,base uint) ?Order:
+ if !(g.op in LT,GT,NE): return none
+ x,y=(m.code[a].x,m.code[z].x)
+ left=m.places[x]
+ right=m.places[y]
+ if left.root!=right.root: return none
+ i=_slot(m,b,left.item,a) else: return none
+ j=_slot(m,b,right.item,z) else: return none
+ if !((i==g.left&&j==g.right)||(i==g.right&&j==g.left)): return none
+ m.places[x].base=base
+ m.places[y].base=base
+ m.places[x].item=if i==g.left: b.first else: b.first+1
+ m.places[y].item=if j==g.left: b.first else: b.first+1
+ Order{left=0 right=1 relation=Relation.ne}
+
+_ranges(m *Mir,b Block,g Guard,a,z,base uint) ?Order:
+ if g.op==NE: return none
+ x,y=(m.code[a].x,m.code[z].x)
+ left=m.views[x]
+ right=m.views[y]
+ if left.root!=right.root||left.hi==right.lo||right.hi==left.lo: return none
+ i=_slot(m,b,left.hi,a) else: return none
+ j=_slot(m,b,right.lo,z) else: return none
+ // Equal endpoints justify either range order, never distinct indices.
+ reverse=(g.op in GT,GE)||(g.op==EQ&&i==g.right)
+ if i!=(if reverse: g.right else: g.left)||j!=(if reverse: g.left else: g.right): return none
+ first=if reverse: 1 as uint else: 0
+ m.views[x].base=base
+ m.views[y].base=base
+ m.views[x].hi=b.first+first
+ m.views[y].lo=b.first+1-first
+ Order{left=first right=1-first relation=Relation.le}
+
+_cite(m *Mir,table const *Signatures,g Guard) ?Order:
+ b=m.blocks[g.block]
+ id=_first(m,b) else: return none
+ c=m.calls[id]
+ if c.borrows.count!=2: return none
+ p=table.entries[c.callee].params.first
+ i=c.borrows.first
+ x,y=(m.args[i],m.args[i+1])
+ if !(table.param_modes[p+x] in MUTABLE,VIEW_MUTABLE)&&!(table.param_modes[p+y] in MUTABLE,VIEW_MUTABLE): return none
+ a,z=(m.args[c.args.first+x],m.args[c.args.first+y])
+ left=_base(m,b,a) else: return none
+ right=_base(m,b,z) else: return none
+ if m.code[a].op!=m.code[z].op||m.code[left].op!=m.code[right].op: return none
+ // Keep both checked projections at their original source sites.
+ base=if left<right: left else: right
+ fact ?Order=none
+ if m.code[a].op==PLACE_INDEX: fact=_indices(m,b,g,a,z,base)
+ else:
+  fact=_ranges(m,b,g,a,z,base)
+  if fact==none: fact=_ranges(m,b,g,z,a,base)
+ if fact!=none: m.calls[id].borrow_fact=0
+ fact
+
+pkg emit(m *Mir,table const *Signatures,guards const []Guard,orders *Orders) uses alloc:
+ next=0 as uint
+ for id in 0..m.blocks.len:
+  count=successor_count(m.blocks[id].term)
+  if next<guards.len&&guards[next].block==id:
+   cited=_cite(m,table,guards[next])
+   next++
+   if fact=cited:
+    orders.add_block([fact],count)
+    continue
+  orders.add_block([],count)
+ for id,b in m.blocks:
+  for arm in 0..successor_count(b.term):
+   target=m.successor(b.term,arm).target
+   if orders.blocks[target].facts.count!=0: orders.add_edge(id,arm,[Step{evidence=Evidence.guard}])
+   else: orders.add_edge(id,arm,[])

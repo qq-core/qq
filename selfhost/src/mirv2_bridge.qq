@@ -2,6 +2,8 @@
 import ast.*
 import tys.*
 import mir2/ir
+import mir2/verify_order: Orders
+import mirv2_bridge_order: Guard
 import mir2/types
 import mir2/signatures
 import mir2/storage: Storage
@@ -25,6 +27,7 @@ pkg struct Builder:
  loop_scope Scope
  transfers Vec<Transfer>
  formals ir.Span
+ guards ?*Vec<Guard>
  block uint
 
 Builder.close() uses alloc:
@@ -38,14 +41,19 @@ Builder.close() uses alloc:
 
 /// Lower a checked function into an empty body for independent replay.
 /// Local aggregates and registered cleanup receivers share the layout table.
+/// Supply an empty order table to carry index comparisons and replay it with the body.
 pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body *ir.Mir,
- layouts ?*Storage=none) bool uses alloc mem:
+ layouts ?*Storage=none,orders ?*Orders=none) bool uses alloc mem:
  sig=mirv2_bridge_calls.entry(declarations,fid) else return false
  f=sm.fns[fid]
  body.result=scalar(f.ret)
  body.fallible=f.fallible
+ use guards=Vec<Guard>{}
  use b=Builder{=sm =fid result_type=f.ret =declarations m=body =layouts slots=vec.filled<uint>(f.nlocals,NO)}
- b.lower(f.body_s,f.body_n,sig.params,location(f.file,f.line,f.col))
+ if orders!=none: b.guards=&guards
+ if !b.lower(f.body_s,f.body_n,sig.params,location(f.file,f.line,f.col)): return false
+ if rows=orders: mirv2_bridge_order.emit(body,declarations,guards[..],rows)
+ true
 
 Builder.lower(first,count uint,inputs ir.Span,loc ir.SourceLoc) bool uses alloc mem:
  formals=inputs
@@ -116,7 +124,8 @@ Builder.sequence(first,count uint,tail bool,keep bool=false) bool uses alloc mem
  base=initialized.len
  for i in 0..count:
   if block==NO: break
-  if !statement(sm.ctx.ids[first+i],tail&&i+1==count,base): return false
+  rest=ir.Span{first=first+i+1 count=count-i-1}
+  if !statement(sm.ctx.ids[first+i],tail&&rest.count==0,base,rest): return false
  if !keep: leave(depth)
  true
 
@@ -129,7 +138,7 @@ Builder.return_expr(eid uint,loc ir.SourceLoc) bool uses alloc mem:
  ret(if ty==types.VOID: 0 else: value,loc)
  true
 
-Builder.statement(sid uint,tail bool,base uint=NO) bool uses alloc mem:
+Builder.statement(sid uint,tail bool,base uint=NO,rest ir.Span=ir.Span{}) bool uses alloc mem:
  st=sm.ctx.stmts[sid]
  si=sm.sinfo[sid]
  loc=location(st.file,st.line,st.col)
@@ -145,7 +154,7 @@ Builder.statement(sid uint,tail bool,base uint=NO) bool uses alloc mem:
   SK_RETURN: return_expr(st.a,loc)
   SK_BREAK: mirv2_bridge_loop.transfer(self,true,loc)
   SK_CONT: mirv2_bridge_loop.transfer(self,false,loc)
-  SK_GUARD: mirv2_bridge_loop.guard(self,sid,loc)
+  SK_GUARD: mirv2_bridge_loop.guard(self,sid,loc,rest)
   SK_FAIL: mirv2_bridge_error.failure(self,sid,loc)
   SK_USE:
    if si.flag||si.extra==NO||drop_plan.is_local_drop_active(sm,fid,si.var_id): return false
@@ -165,7 +174,7 @@ Builder.statement(sid uint,tail bool,base uint=NO) bool uses alloc mem:
    if sm.ctx.exprs[st.a].kind==EK_IDENT&&sm.ctx.exprs[st.a].s=="_":
     return mirv2_bridge_expr.lower(self,st.c,allow_void=true)!=none
    assign(sid,loc)
-  SK_IF: conditional(st.a,0,tail,loc)
+  SK_IF: conditional(st.a,0,tail,loc,rest)
   SK_WHILE:
    if st.f!=0: return false
    loop(sid,loc)
@@ -216,7 +225,7 @@ Builder.condition(eid uint) ?uint uses alloc mem:
  value=mirv2_bridge_expr.lower(self,eid) else return none
  if m.code[value].ty==types.BOOL: value else: none
 
-Builder.conditional(if_id,index uint,tail bool,loc ir.SourceLoc) bool uses alloc mem:
+Builder.conditional(if_id,index uint,tail bool,loc ir.SourceLoc,rest ir.Span) bool uses alloc mem:
  d=sm.ctx.ifs[if_id]
  elif_count,else_first,else_count=(d.el_n,d.eb_s,d.eb_n)
  cond,first,count,binds=if index==0: (d.cond,d.th_s,d.th_n,d.has_bind) else:
@@ -225,18 +234,22 @@ Builder.conditional(if_id,index uint,tail bool,loc ir.SourceLoc) bool uses alloc
  split=mirv2_bridge_option.condition(self,cond,binds,loc) else: return false
  lid=if !binds: NO elif index==0: sm.if_var[if_id] else: sm.elif_var[d.el_s+index-1]
  before=initialized.len
- yes=mirv2_bridge_option.bind(self,split,lid,loc) else: return false
+ yes=mirv2_bridge_option.bind(self,split,lid,loc,ir.Span{=first =count}) else: return false
  if !sequence(first,count,tail): return false
  yes_end=block
  initialized.len=before
- no=begin()
+ // Only a terminating true arm leaves the following statements on one edge.
+ sole=index==0&&elif_count==0&&else_count==0&&yes_end==NO
+ other=if sole: rest elif index==elif_count: ir.Span{first=else_first count=else_count} else: ir.Span{}
+ no=mirv2_bridge_order.arm(self,split.guard,other,false)
  if index < elif_count:
-  if !conditional(if_id,index+1,tail,loc): return false
+  if !conditional(if_id,index+1,tail,loc,ir.Span{}): return false
  elif !sequence(else_first,else_count,tail): return false
  no_end=block
  initialized.len=before
  mirv2_bridge_option.finish(self,split,yes,no,loc)
  if yes_end==NO&&no_end==NO: return true
+ if sole&&m.blocks[no].params!=0: return true
  join=begin()
  if yes_end!=NO: jump(yes_end,join,loc)
  if no_end!=NO: jump(no_end,join,loc)
@@ -250,7 +263,7 @@ Builder.loop(sid uint,loc ir.SourceLoc) bool uses alloc mem:
  split=mirv2_bridge_option.condition(self,st.a,st.flag,loc) else: return false
  before=initialized.len
  previous=mirv2_bridge_loop.enter(self)
- body=mirv2_bridge_option.bind(self,split,sm.sinfo[sid].var_id,loc) else: return false
+ body=mirv2_bridge_option.bind(self,split,sm.sinfo[sid].var_id,loc,ir.Span{first=st.b count=st.c}) else: return false
  if !sequence(st.b,st.c,false): return false
  if block!=NO: jump(block,header,loc)
  initialized.len=before

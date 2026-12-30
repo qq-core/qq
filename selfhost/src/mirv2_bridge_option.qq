@@ -13,7 +13,7 @@ pkg wrap(b *Builder,eid,ty,tag uint,loc ir.SourceLoc) ?uint uses alloc mem:
  payload=mirv2_bridge_calls.coerce(b,eid,b.sm.unwrap_opt(ty),loc) else: return none
  b.m.add(ir.Inst{op=ir.OPT_SOME x=tag y=payload =loc})
 
-pkg struct Split: source,value uint,ty byte
+pkg struct Split: source,value uint,ty byte,guard ?mirv2_bridge_order.Guard
 
 _split(b *Builder,eid uint,loc ir.SourceLoc) ?Split uses alloc mem:
  ty=b.sm.einfo[eid].ty
@@ -27,21 +27,26 @@ _split(b *Builder,eid uint,loc ir.SourceLoc) ?Split uses alloc mem:
  b.initialized.len=live
  Split{source=b.block =value ty=inner}
 
-// A plain boolean condition has no parameter on the taken edge.
 pkg condition(b *Builder,eid uint,binds bool,loc ir.SourceLoc) ?Split uses alloc mem:
  if binds: return _split(b,eid,loc)
  value=b.condition(eid) else: return none
- Split{source=b.block =value ty=types.VOID}
+ s=Split{source=b.block =value ty=types.VOID}
+ if b.guards!=none: s.guard=mirv2_bridge_order.guard(b,value)
+ s
 
-pkg bind(b *Builder,s Split,lid uint,loc ir.SourceLoc) ?uint uses alloc:
- if s.ty==types.VOID: return b.begin()
+pkg bind(b *Builder,s Split,lid uint,loc ir.SourceLoc,body ir.Span) ?uint uses alloc:
+ if s.ty==types.VOID: return mirv2_bridge_order.arm(b,s.guard,body)
  present=b.begin([s.ty])
  if !b.bind(lid,s.ty,b.m.blocks[present].first,loc): return none
  present
 
 pkg finish(b *Builder,s Split,yes,no uint,loc ir.SourceLoc) uses alloc:
  if s.ty==types.VOID:
-  b.branch(s.source,s.value,yes,no,loc)
+  if s.guard!=none:
+   cmp=b.m.code[s.value]
+   args uint[2]=[cmp.x,cmp.y]
+   b.branch(s.source,s.value,yes,no,loc,args[..b.m.blocks[yes].params],args[..b.m.blocks[no].params])
+  else: b.branch(s.source,s.value,yes,no,loc)
   return
  present=b.m.edge(yes,[])
  empty=b.m.edge(no,[])
