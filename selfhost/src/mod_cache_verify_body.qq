@@ -5,6 +5,14 @@ import std/serde
 
 _scalar(ty uint) bool: T_BOOL<=ty&&ty<=T_I64
 
+// Primitive values and plain enums compare directly. Other types may
+// require helpers whose order depends on the checked body.
+_direct(sm const *Sema,ty uint) bool:
+ if ty<=T_BYTES: return true
+ if ty>=sm.tys.len: return false
+ t=sm.tys[ty]
+ t.kind==K_ENUM&&!sm.enums[t.a].is_tagged
+
 _narrow(edits ?*mod_cache_scalar_edit.Edits) bool:
  if e=edits: return e.scalar()
  false
@@ -53,13 +61,13 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
     edit=edits else return false
     if !edit.consume(*x,*y): return false
    if x.a in BO_EQ,BO_NE:
-    if sm.einfo[x.b].ty>T_BYTES||sm.einfo[x.c].ty>T_BYTES: return false
+    if !_direct(sm,sm.einfo[x.b].ty)||!_direct(sm,sm.einfo[x.c].ty): return false
    _expr(sm,x.b,y.b,edits)&&_expr(sm,x.c,y.c,edits)
   EK_IN:
-   if x.c!=y.c||sm.einfo[x.a].ty>T_BYTES||!_expr(sm,x.a,y.a,edits): return false
+   if x.c!=y.c||!_direct(sm,sm.einfo[x.a].ty)||!_expr(sm,x.a,y.a,edits): return false
    for i..x.c:
     u=ctx.ids[x.b+i]
-    if sm.einfo[u].ty>T_BYTES||!_expr(sm,u,ctx.ids[y.b+i],edits): return false
+    if !_direct(sm,sm.einfo[u].ty)||!_expr(sm,u,ctx.ids[y.b+i],edits): return false
    true
   EK_CALL:
    if x.c!=0||y.c!=0||sm.einfo[a].ord_s!=0||!_expr(sm,x.a,y.a,edits): return false
@@ -74,8 +82,7 @@ _if(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits) bool:
  x=&sm.ctx.ifs[a]
  y=&sm.ctx.ifs[b]
  if x.el_n!=y.el_n||x.has_bind!=y.has_bind||x.bind!=y.bind: return false
- if x.el_n!=0&&!_narrow(edits): return false
- if x.has_bind&&(_narrow(edits)||sm.if_var[a]!=sm.if_var[b]||sm.if_ty[a]!=sm.if_ty[b]): return false
+ if x.has_bind&&(x.el_n!=0||_narrow(edits)||sm.if_var[a]!=sm.if_var[b]||sm.if_ty[a]!=sm.if_ty[b]): return false
  if !_expr(sm,x.cond,y.cond,edits)||!_block(sm,x.th_s,x.th_n,y.th_s,y.th_n,edits): return false
  for i..x.el_n:
   u=&sm.ctx.elifs[x.el_s+i]

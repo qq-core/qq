@@ -143,6 +143,50 @@ main() uint:
         require(self.build(False, "--verify-output") == result,
                 "verified program differs after moving a source position")
 
+    def branches(self):
+        change(self.main, """import core
+main() uint:
+ a uint[4]=[7,11,13,17]
+ a[core.name(.green).len]
+""")
+        source = """enum Color: red,green,blue
+name(c Color) str:
+ if c==.red: "r"
+ elif c in .green,.blue: "ok"
+ else: ""
+"""
+        change(self.core, source)
+        self.compare(exit_code=13)
+        seed = self.records(pin=True)
+        require(len(seed) == 3, "missing checked records")
+        for text, code, trap in (("go", 13, None), ("", 7, None), ("green", 1, b"qq trap 0x05 (bounds) at main.qq:4"),
+                                 ("ok", 13, None)):
+            change(self.core, source.replace('"ok"', f'"{text}"'))
+            cached = self.compare(exit_code=code, trap=trap)
+            require(self.build(False, "--verify-output") == cached, "verified branch result differs")
+            require(self.records() == seed, "changed branch literal replaced the checked graph")
+
+        # Aggregate equality can allocate a helper during lowering.
+        change(self.main, """import core
+main() uint:
+ p=core.Pair{lo=3 hi=5}
+ core.name(.green,p,p).len
+""")
+        aggregate = """struct Pair: lo,hi uint
+enum Color: red,green
+name(c Color,a,b Pair) str:
+ if c==.red: ""
+ elif a==b: "ok"
+ else: "x"
+"""
+        change(self.core, aggregate)
+        self.compare(exit_code=2)
+        seed = self.records(pin=True)
+        change(self.core, aggregate.replace('"ok"', '"go"'))
+        cached = self.compare(exit_code=2)
+        require(self.build(False, "--verify-output") == cached, "aggregate branch result differs")
+        require(self.records() != seed, "aggregate comparison reused the checked graph")
+
     def resized_locations(self):
         change(self.main, "import core\nmain() uint: core.locations()+core.label().len\n")
         source = """label() str: "ab"
@@ -307,7 +351,7 @@ def main():
         print("SKIP direct build cache test requires x86-64 Linux")
         return
     for case in ("replay", "fallback", "literal_width", "resized_locations", "location_undo", "source_sites",
-                 "aggregate_helper_order",
+                 "branches", "aggregate_helper_order",
                  "implicit_callers",
                  "interfaces", "damaged", "image_and_flags"):
         with tempfile.TemporaryDirectory(prefix="qq_build_modules_") as directory:
