@@ -75,12 +75,24 @@ Transfers.edge(m const *Mir,p const *Plan,block,arm uint,incoming ?Home=none) ?S
    if pair.src==from: return none
  finish()
 
-/// Append the pending call or edge copies. Straight-line code and empty
-/// transfers need no workspace. Later schedules reuse the same cleared rows.
+// Strict order proves distinct targets without a workspace. Other orders use the scheduler.
+_ordered_identities(pairs const []Move,temp uint) bool:
+ next=0
+ for p in pairs:
+  if p.src!=p.dst||p.dst<next||p.dst>=temp: return false
+  next=p.dst+1
+ true
+
+/// Append the pending call or edge copies. Later schedules reuse the cleared rows.
 Transfers.finish() ?Span uses alloc:
  first=moves.len
  if pairs.len==0: return Span{=first}
- if work.len==0: work.grow_zeros(2*(STACK_BASE+words))
- scratch=schedule(&moves,work[..],STACK_BASE+words,pairs[..]) else: return none
+ // Both scheduler rows must fit in one vector.
+ if words>0x7fff_ffff_ffff_ffff/(2*uint.size)-STACK_BASE: return none
+ temp=STACK_BASE+words
+ if work.len==0:
+  if _ordered_identities(pairs[..],temp): return Span{=first}
+  work.grow_zeros(2*temp)
+ scratch=schedule(&moves,work[..],temp,pairs[..]) else: return none
  if scratch: needs_temp=true
  Span{=first count=moves.len-first}

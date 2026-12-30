@@ -266,6 +266,28 @@ test "an omitted invoke result keeps explicit fanout and rejects an occupied res
   assert(machine.get(plan.home_at(start+1,start+1))==19)
   assert(machine.get(plan.home_at(start+2,start+2))==19)
 
+test "ordered identity copies need no workspace and still check each destination":
+ use copies=Transfers{}
+ copies.pairs.push(Move{})
+ copies.pairs.push(Move{src=3 dst=3})
+ empty=copies.finish() else: trap()
+ assert(empty.count==0&&copies.work.cap==0&&!copies.needs_temp)
+ copies.pairs[1].src=0
+ fanout=copies.finish() else: trap()
+ assert(fanout.count==1&&copies.moves[fanout.first]==copies.pairs[1])
+ copies.pairs.truncate(1)
+ copies.work[0]=1
+ assert(copies.finish()==none&&copies.moves.len==1&&copies.work[0]==0)
+ for id in [0 as uint,~0]:
+  use bad=Transfers{}
+  bad.pairs.push(Move{})
+  bad.pairs.push(Move{src=id dst=id})
+  assert(bad.finish()==none&&bad.moves.len==0)
+ use huge=Transfers{words=1<<59}
+ huge.moves.push(Move{src=1})
+ huge.pairs.push(Move{dst=1})
+ assert(huge.finish()==none&&huge.moves.len==1&&huge.work.cap==0)
+
 test "edge replay catches a late cycle snapshot and a missing scratch read":
  pairs=[Move{src=1 dst=0},Move{src=0 dst=1}]
  steps=[Move{src=0 dst=2},Move{src=1 dst=0},Move{src=2 dst=1}]

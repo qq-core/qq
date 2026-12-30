@@ -45,6 +45,11 @@ rotate(out *Vec<Move>,work []uint,temp,start uint) uses alloc:
   dst=src
 
 _order(out *Vec<Move>,work []uint,temp uint,pairs const []Move) bool uses alloc:
+ if pairs.len==1:
+  p=pairs[0]
+  work[p.dst]=0
+  if p.src!=p.dst: out.push(p)
+  return false
  first=out.len
  count=0
  for p in pairs:
