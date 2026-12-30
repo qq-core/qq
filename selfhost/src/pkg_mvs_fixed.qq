@@ -125,7 +125,7 @@ pkg separable_releases(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const
 
 // An unread manifest can add bounds. Remove a parent only when its
 // known permanent requirements leave no other release to select.
-_single_choice(s const *pkg_mvs.Selection,reqs const *Vec<str>,work *uint) bool uses alloc:
+_single_choice(s const *pkg_mvs.Selection,reqs const *Vec<str>,work *uint,terminal bool) bool uses alloc:
  if !s.accepts(reqs): return false
  if s.selected!=1&&s.pin_matches(reqs): return false
  for req in *reqs: if pkg_lock.valid_semver(req): return true
@@ -133,7 +133,19 @@ _single_choice(s const *pkg_mvs.Selection,reqs const *Vec<str>,work *uint) bool 
  cost=s.vers.len*reqs.len
  if cost> *work: return false
  *work-=cost
- !s.has_index_alternative(reqs)
+ if !s.has_index_alternative(reqs): return true
+ // A terminal archive owner cannot affect another registry choice.
+ // Keep the ordinary choice only after all its bounds have settled.
+ if !terminal||s.pin.len!=0||s.failed.len!=0||s.selected<2: return false
+ if s.checked==0||s.checked!=s.reqs.len||s.checked>reqs.len: return false
+ cost=s.vers.len*(s.checked+1)
+ if cost> *work: return false
+ *work-=cost
+ // The ordinary bounds are deduplicated, including repeated latest requests.
+ if s.best(&s.reqs)!=s.selected-2: return false
+ for i..s.vers.len:
+  if i!=s.selected-2&&pkg_semver.cmp(s.vers[i].num,s.version())==0: return false
+ true
 
 pkg struct SettledPrefix: omitted Vec<bool>,rows Vec<uint>
 
@@ -235,7 +247,9 @@ SettledPrefix.reduce(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *
    cost=bounds[i].len
    if cost>proof.work: continue
    proof.work-=cost
-  if !_single_choice(s,&bounds[i],&work):
+  terminal=(archives&&incoming[i]==0&&heads[i]==row+1&&next[row]==0&&
+   memo[row].children.len!=0&&projected[row].edges.len==0)
+  if !_single_choice(s,&bounds[i],&work,terminal):
    if !archives||disputed[i]||s.pin!=memo[row].ver||!s.accepts(&bounds[i]): continue
   if incoming[i]!=0:
    if compatible&&!proof.accepts(i,s.version(),&omitted,memo,roots): continue

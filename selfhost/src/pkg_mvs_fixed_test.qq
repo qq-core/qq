@@ -116,7 +116,25 @@ test "archive leaves require a fixed prepared owner and no competing name":
  plan.items[0].pin=""
  assert(_separable(&plan,&roots,&memo,&active))
  plan.items[0].vers.push(pkg_lock.IdxVer{num="1.0.0+other"})
+ plan.items[0].reqs.push(roots[0].val)
+ plan.items[0].checked=1
  assert(!_separable(&plan,&roots,&memo,&active))
+ // The best unpinned terminal has a unique precedence and no pending edges.
+ roots[0].val="^1.0.0"
+ plan.items[0].reqs[0]=roots[0].val
+ plan.items[0].vers[1].num="1.1.0"
+ assert(_separable(&plan,&roots,&memo,&active))
+ plan.items[0].checked=0
+ assert(!_separable(&plan,&roots,&memo,&active))
+ plan.items[0].checked=1
+ memo.push(pkg_resolve.Prepared{it={name="addon" kind=SPEC_VER} ver="1.1.0"})
+ assert(!_separable(&plan,&roots,&memo,&active))
+ _=memo.pop()
+ plan.items[0].vers[1].num="1.0.0"
+ assert(!_separable(&plan,&roots,&memo,&active))
+ plan.items[0].reqs.clear()
+ plan.items[0].checked=0
+ roots[0].val="=1.0.0"
  plan.items[0].vers.clear()
  plan.items[0].selected=1
  plan.items[0].pin=ver

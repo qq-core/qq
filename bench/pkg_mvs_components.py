@@ -110,6 +110,9 @@ def private_archive_leaves(parent, graph, want):
         owner_versions = dict.fromkeys(owners, V)
         requirements = roots | owner_versions
         if client == "split":
+            # Only the minimum of two compatible releases requires the backup.
+            package(p.registry, "zz_second", MID)
+            requirements["zz_second"] = "^1.0.0"
             requirements = dict(reversed(requirements.items()))
         p.select(client, **requirements)
         sources.attach(p)
