@@ -1,0 +1,103 @@
+/// Bind imports to application dylibs found in the requested target directories.
+import std/fs
+import macho_dylib: Install
+
+pkg struct Choice: ord uint,data,reexport,weak,ambiguous bool
+
+pkg struct Search:
+ umbrella bool
+ dirs const []link_search.Directory
+ names const []str
+ choices Vec<Choice>
+ installed map.StrMap
+ images Vec<Install>
+ err str
+
+Search.close() uses alloc {choices.close();installed.close();images.close()}
+
+// A bundle supplies its own siblings. Never put the build directory in the image.
+pkg valid_path(path str) bool:
+ if path.len==0||path.len>=1024||!str.ends_with(path,".dylib"): return false
+ start=0
+ if str.starts_with(path,"@executable_path/"): start=17
+ elif path[0]=='/':
+  start=1
+  for i in 1..path.len:
+   if path[i]=='/':
+    if i==start||path[start..i] in ".","..": return false
+    start=i+1
+   elif path[i]<32||path[i]==127: return false
+ else: return false
+ if start+6>=path.len: return false
+ stem=path[start..path.len-6]
+ if str.starts_with(stem,"lib"): stem=stem[3..]
+ c_link.valid_link_lib(stem)&&!macho_dyn.system_lib(stem)
+
+_install(sp *pool.Pool,name str,pinned bool) str uses alloc:
+ if str.starts_with(name,"@rpath/"): return pool.join2(sp,"@executable_path/",name[7..])
+ if str.starts_with(name,"@loader_path/"): return pool.join2(sp,"@executable_path/",name[13..])
+ if pinned&&str.starts_with(name,"/"): return ""
+ if c_link.valid_link_lib(name): return pool.join2(sp,"@executable_path/",name)
+ name
+
+Search._scan(sp *pool.Pool,f const *fs.File,path str,pinned bool,
+ ordinal uint) Install!bad_dylib|other_machine|bad_name|conflict uses io alloc:
+ use reader=macho_dylib.Reader{}
+ id=reader.load(sp,f)?
+ id.path=_install(sp,id.path,pinned)
+ valid_path(id.path) else bad_name
+ // Two library spellings may resolve to the same file even without LC_UUID.
+ if (id.uuid0|id.uuid1)==0:
+  use resolved=fs.real_path(path) !_: fail bad_dylib
+  id.origin=sp.dup(resolved.as_str())
+ if idx=installed.get(id.path):
+  old=images[idx]
+  id.uuid0==old.uuid0&&id.uuid1==old.uuid1&&id.origin==old.origin else conflict
+  id.current==old.current&&id.compat==old.compat else conflict
+  return Install{}
+ installed.set(id.path,images.len)
+ images.push(id)
+ if reader.reexports: umbrella=true
+ for i..names.len:
+  kind=reader.kind(f,names[i])?
+  match kind:
+   .missing: {}
+   .weak: choices[i].weak=true
+   .data: choices[i].data=true
+   .reexport: choices[i].reexport=true
+   .code:
+    if choices[i].ord!=0: choices[i].ambiguous=true
+    else: choices[i].ord=ordinal
+ id
+
+pkg Search.resolve(sp *pool.Pool,key str,ordinal uint) Install uses io alloc mem:
+ leaf=if str.ends_with(key,".dylib"): key else: pool.join3(sp,"lib",key,".dylib")
+ wrong=""
+ for d in dirs:
+  path=pkg_cache.join_raw(sp,d.path,leaf)
+  use file=d.open(path,leaf) !missing {continue} !bad_directory|bad_file {
+   err=pool.join2(sp,path,": expected a readable regular dylib");return Install{}
+  }
+  id=_scan(sp,&file,path,d.pinned,ordinal) !other_machine {
+   wrong=path;continue
+  } !conflict {
+   err=pool.join2(sp,path,": conflicting macOS dylib install name");return Install{}
+  } !bad_name {
+   err=pool.join2(sp,path,": invalid macOS dylib install name");return Install{}
+  } !bad_dylib {
+   err=pool.join2(sp,path,": invalid macOS dylib or export trie");return Install{}
+  }
+  return id
+ if wrong.len!=0: err=pool.join2(sp,wrong,": expected an arm64 macOS dylib")
+ else: err=pool.join2(sp,"dylib not found in link search directories: ",leaf)
+ Install{}
+
+pkg Choice.issue(sp *pool.Pool,api str,system,umbrella bool) str uses alloc:
+ if ambiguous: return pool.join3(sp,"macOS symbol '",api,"' has more than one searched dylib provider")
+ if ord!=0: return ""
+ if weak: return pool.join3(sp,"macOS weak definition '",api,"' is unsupported in dylib search")
+ if data: return pool.join3(sp,"macOS data export '",api,"' is not callable")
+ if reexport: return pool.join3(sp,"macOS reexport '",api,"' is unsupported in dylib search")
+ if umbrella: return "macOS umbrella reexports require linking the providing dylib directly"
+ if !system: return pool.join3(sp,"macOS symbol '",api,"' is missing from the searched dylibs. Use -lc for libSystem")
+ ""

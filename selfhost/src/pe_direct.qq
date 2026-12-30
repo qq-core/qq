@@ -1,10 +1,9 @@
 /// Bind application imports against named exports in ordered Win64 DLL search directories.
 import std/fs
 
-pkg struct Directory: path str,pinned bool
 pkg struct Binding: name str,slot,dll uint,data,forwarded,ambiguous bool
 
-enum Match: missing,wrong_machine,found,bad_file,bad_directory,bad_image
+enum Match: wrong_machine,found,bad_image
 
 _scan(f const *fs.File,id uint,bindings []Binding) Match uses io alloc:
  use reader=pe_dll_exports.Reader{}
@@ -20,43 +19,23 @@ _scan(f const *fs.File,id uint,bindings []Binding) Match uses io alloc:
    .missing: {}
  .found
 
-Directory.probe(pathname,leaf str,id uint,bindings []Binding) Match uses io alloc:
- if pinned&&fs.dir_ops_supported():
-  if fs.path_kind(path)==fs.PK_MISSING: return .missing
-  use root=fs.open_dir(path) !_: return .bad_directory
-  kind=root.kind(leaf) !_: return .bad_file
-  if kind==fs.PK_MISSING: return .missing
-  if kind!=fs.PK_FILE: return .bad_file
-  use file=root.open_read(leaf) !_: return .bad_file
-  return _scan(&file,id,bindings)
- kind=fs.path_kind(pathname)
- if kind==fs.PK_MISSING: return .missing
- if pinned&&kind!=fs.PK_FILE: return .bad_file
- _=fs.size(pathname) !_: return .bad_file
- use file=fs.open(pathname) !_: return .bad_file
- _scan(&file,id,bindings)
-
 _leaf(sp *pool.Pool,lib str) str uses alloc:
  if lib.len>=4&&str.eq_ignore_ascii(lib[lib.len-4..],".dll"): return lib
  pool.join2(sp,lib,".dll")
 
 // Search by DLL filename. The PE image carries the base name, independently of this build-time path.
-pkg bind(sp *pool.Pool,dirs const []Directory,lib str,id uint,bindings []Binding) str uses io alloc mem:
+pkg bind(sp *pool.Pool,dirs const []link_search.Directory,lib str,id uint,bindings []Binding) str uses io alloc mem:
  leaf=_leaf(sp,lib)
  wrong=""
  for dir in dirs:
   path=pkg_cache.join_raw(sp,dir.path,leaf)
-  result=dir.probe(path,leaf,id,bindings)
+  use file=dir.open(path,leaf) !missing {continue} !bad_directory {
+   return pool.join2(sp,path,": cannot open package DLL directory")
+  } !bad_file: return pool.join2(sp,path,": expected a readable regular DLL file")
+  result=_scan(&file,id,bindings)
   if result==.found: return ""
-  if result==.missing: continue
-  if result==.wrong_machine:
-   if wrong.len==0: wrong=path
-   continue
-  msg=match result:
-   .bad_directory: "cannot open package DLL directory"
-   .bad_file: "expected a readable regular DLL file"
-   _: "expected a valid Win64 DLL export table"
-  return pool.join3(sp,path,": ",msg)
+  if result==.bad_image: return pool.join2(sp,path,": expected a valid Win64 DLL export table")
+  if wrong.len==0: wrong=path
  if wrong.len>0: return pool.join2(sp,wrong,": DLL machine does not match x86_64-windows")
  pool.join2(sp,"DLL not found in link search directories: ",leaf)
 

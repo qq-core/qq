@@ -112,7 +112,7 @@ Plan._bind(a *Asm,sm *tys.Sema,p Providers,slots *Vec<Slot>,link ?const *pkg_lin
   for i..dlls[d].names.len:
    if id=seen.get(dlls[d].names[i]): slots[id]=Slot{d,i}
  if inputs=link:
-  if inputs.dll_dirs.len>0&&p.custom!=ast.NO: _bind_searched(sm,p,slots,inputs.dll_dirs[..])
+  if inputs.dirs.len>0&&p.custom!=ast.NO: _bind_searched(sm,p,slots,inputs.dirs[..])
   if err.len>0: return
  for i..slots.len:
   if slots[i].dll!=ast.NO: continue
@@ -131,7 +131,7 @@ Plan._bind(a *Asm,sm *tys.Sema,p Providers,slots *Vec<Slot>,link ?const *pkg_lin
   dlls[d].names.push(n)
 
 // File search applies only to emitted calls that need an application DLL.
-Plan._bind_searched(sm *tys.Sema,p Providers,slots *Vec<Slot>,dirs const []pe_direct.Directory) uses io alloc mem:
+Plan._bind_searched(sm *tys.Sema,p Providers,slots *Vec<Slot>,dirs const []link_search.Directory) uses io alloc mem:
  use calls=vec.new<pe_direct.Binding>()
  for i..slots.len:
   if slots[i].dll!=ast.NO: continue

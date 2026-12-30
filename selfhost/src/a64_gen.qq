@@ -119,16 +119,16 @@ _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux boo
  g
 
 emit_macho_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,
- link ?const *pkg_link.Direct,frames bool=false) LinkOut uses alloc mem:
+ inputs ?const *pkg_link.Direct,frames bool=false) LinkOut uses io alloc mem:
  use g=_emit_body(sm,entry,release,is_test,false,unchecked,false,frames)
  if g.has_err||g.a.overflow: return LinkOut{err="aarch64: frame/branch out of range"}
  use adapters=vec.new<uint>()
  if !macho_dyn.callbacks(&g,&adapters): return LinkOut{err=macho_dyn.CALLBACK_ERROR}
- use imps=g.a.runtime_imports.take()
- need_fmt=is_test||(entry!=NO&&sm.fns[entry].fallible)
+ use imps=g.a.runtime_imports.take();need_fmt=is_test||(entry!=NO&&sm.fns[entry].fallible)
  use rt=a64_rt.emit_runtime(&g.a,g.glob_sz,g.rt_used,g.hwc_off,g.has_trap,need_fmt,g.need_cap,g.need_run_stderr,g.need_fs_at,
   g.need_signal,g.need_reactor,g.need_cv_wait_timeout,&imps,&g.ro)
  main_pos=a64_entry.emit_main(&g,entry,is_test,rt.argc_off,rt.fmt_pos,rt.init_hwc_pos,&imps)
+ link=macho_dyn.Link{sp=&sm.ctx.sp =inputs}
  macho_dyn.link_image(&g,&rt,&imps,main_pos,link,adapters[..])
 
 emit_linux_elf_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,opt trap_table.Options,

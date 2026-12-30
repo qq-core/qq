@@ -1,0 +1,20 @@
+/// Ordered library search for direct executable targets.
+import std/fs
+
+/// A dependency directory is pinned to its regular files. Application
+/// directories can use the conventional symlinks to versioned libraries.
+pkg struct Directory: path str,pinned bool
+
+pkg Directory.open(pathname,leaf str) fs.File!missing|bad_directory|bad_file uses io:
+ if pinned&&fs.dir_ops_supported():
+  if fs.path_kind(path)==fs.PK_MISSING: fail missing
+  use root=fs.open_dir(path) !_: fail bad_directory
+  kind=root.kind(leaf) !_: fail bad_file
+  if kind==fs.PK_MISSING: fail missing
+  kind==fs.PK_FILE else bad_file
+  return root.open_read(leaf) !_: fail bad_file
+ kind=fs.path_kind(pathname)
+ if kind==fs.PK_MISSING: fail missing
+ if pinned: kind==fs.PK_FILE else bad_file
+ _=fs.size(pathname) !_: fail bad_file
+ fs.open(pathname) !_: fail bad_file

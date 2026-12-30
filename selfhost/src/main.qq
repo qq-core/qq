@@ -59,7 +59,7 @@ _def_out(sp *Pool, t, src str) str:
  else: "a.out"
 
 _check_link_flags(sub,t str,f const *Flags) bool uses io:
- _is_clink(t)||_is_x64_win(t)||elf_direct.check_flags(sub,t,f.link_dirs.len,f.link_libs.len,receipt.has_direct_link(t))
+ _is_clink(t)||receipt.has_direct_link(t)||elf_direct.check_flags(sub,t,f.link_dirs.len,f.link_libs.len,false)
 
 _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
  fl = Flags{target=default_build_target(), link_groups=vec.new<SourceGroup>()}

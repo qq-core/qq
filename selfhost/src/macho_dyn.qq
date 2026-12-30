@@ -1,5 +1,5 @@
-/// Darwin two-level imports for the runtime, SQLite and zlib.
-/// Unqualified C names in sibling dylibs use dyld's flat lookup.
+/// Darwin two-level imports for system and searched libraries.
+/// Sibling dylibs without a search directory use dyld's flat lookup.
 
 import a64_asm.*;import a64_gen: AGen
 
@@ -17,6 +17,7 @@ _stub(a *Asm,idx,stubs uint,slot ?uint,tail bool):
 struct Dylibs:
  cmds Buf
  count,sibling,sqlite,zlib uint
+ explicit_system bool
  ordinals Vec<uint>
  err str
 
@@ -24,14 +25,16 @@ Dylibs.close() uses alloc {cmds.close();ordinals.close()}
 
 pkg Dylibs.ordinal(i uint) uint: if ordinals.len==0: 1 else: ordinals[i]
 
-Dylibs._load(name str,sibling bool):
+Dylibs._load(name str,sibling bool,id ?macho_dylib.Install=none):
  short=sibling&&!str.ends_with(name,".dylib")
  prefix=if short: "@executable_path/lib" elif sibling: "@executable_path/" else: ""
  suffix=if short: ".dylib" else: ""
  size=align_up(24+prefix.len+name.len+suffix.len+1,8)
  version=if sibling: 0 else: 0x10000
  put32(&cmds,_LOAD_DYLIB);put32(&cmds,size)
- put32(&cmds,24);put32(&cmds,2);put32(&cmds,version);put32(&cmds,version)
+ put32(&cmds,24);put32(&cmds,2)
+ if item=id {put32(&cmds,item.current);put32(&cmds,item.compat)}
+ else {put32(&cmds,version);put32(&cmds,version)}
  cmds.push(prefix);cmds.push(name);cmds.push(suffix);cmds.push_byte(0);pad_to(&cmds,8)
  count++
 
@@ -78,23 +81,24 @@ pkg zlib_api(name str) bool:
   'z': name in "zError","zlibCompileFlags","zlibVersion"
   _: false
 
-// The implicit target can use system dylibs without bundle layout or C build inputs.
+// The implicit target uses the C driver for unresolved names and C build inputs.
 pkg needs_c_driver(link const *pkg_link.Direct) bool:
  if link.blocked||link.search: return true
+ if link.dirs.len>0: return false
  for name in link.requested:
   if !system_lib(_stem(name)): return true
  for name in link.libs:
   if !system_lib(_stem(name)): return true
  false
 
-Dylibs._add(libs const []str,seen *map.StrMap):
+Dylibs._add(sp *pool.Pool,libs const []str,seen *map.StrMap,search *macho_search.Search) uses io alloc mem:
  for i..libs.len:
   name=libs[i]
   lib=_stem(name)
   if lib.len==0||lib[0]=='-':
    err="macOS library name needs a valid dylib stem"
    return
-  if _system(lib): continue
+  if _system(lib) {explicit_system=true;continue}
   if _sqlite(lib):
    if sqlite!=0: continue
    _load("/usr/lib/libsqlite3.dylib",false)
@@ -108,11 +112,16 @@ Dylibs._add(libs const []str,seen *map.StrMap):
    // already names a different file. Borrow the key from the input in both cases.
    key=if str.starts_with(name,"lib")&&!str.ends_with(lib,".dylib"): lib else: name
    if seen.has(key): continue
-   _load(key,true)
+   if search.dirs.len==0: _load(key,true)
+   else:
+    id=search.resolve(sp,key,count+1)
+    if search.err.len>0 {err=sp.dup(search.err);return}
+    if id.path.len==0: continue
+    _load(id.path,false,id)
    sibling=count
    seen.set(key,1)
 
-_plan(link ?const *pkg_link.Direct,runtime,symbols const []str,imports bool) Dylibs uses alloc:
+_plan(sp *pool.Pool,link ?const *pkg_link.Direct,runtime,symbols const []str,imports bool) Dylibs uses io alloc mem:
  d=Dylibs{cmds=str.buf_with_cap(64) ordinals=vec.new<uint>()}
  d._load("/usr/lib/libSystem.B.dylib",false)
  inputs=link else: return d
@@ -121,24 +130,35 @@ _plan(link ?const *pkg_link.Direct,runtime,symbols const []str,imports bool) Dyl
  requested=if imports||!inputs.mixed: inputs.requested[..] else: []
  if requested.len==0&&inputs.libs.len==0: return d
  use seen=map.str_new()
- d._add(requested,&seen)
- if d.err.len==0: d._add(inputs.libs[..],&seen)
+ searched=inputs.dirs.len!=0
+ use search=macho_search.Search{dirs=inputs.dirs[..] names=symbols installed=map.str_new()}
+ if searched: search.choices.grow_fill(symbols.len,macho_search.Choice{})
+ d._add(sp,requested,&seen,&search)
+ if d.err.len==0: d._add(sp,inputs.libs[..],&seen,&search)
  if d.err.len!=0: return d
  siblings=d.sibling!=0
  if d.count==1: return d
  // Never allow an unqualified external symbol to change a runtime binding.
  use system=map.str_new()
  if siblings: for name in runtime: system.set(name,1)
- for name in symbols:
+ for i..symbols.len:
+  name=symbols[i]
   api=name[1..]
-  if d.sqlite>0&&sqlite_imports.is_data(api):
+  data=d.sqlite>0&&sqlite_imports.is_data(api)
+  if data&&!searched:
    // Flat lookup can find SQLite's data before the sibling's function.
    if seen.len!=1:
     d.err="a SQLite data export needs one sibling dylib to supply the function"
     return d
    d.ordinals.push(d.sibling)
-  elif d.sqlite>0&&sqlite_imports.owns(api,siblings,darwin=true): d.ordinals.push(d.sqlite)
+  elif d.sqlite>0&&!data&&sqlite_imports.owns(api,siblings,darwin=true): d.ordinals.push(d.sqlite)
   elif d.zlib>0&&zlib_api(api): d.ordinals.push(d.zlib)
+  elif (data||(siblings&&!system.has(name)))&&searched:
+   choice=search.choices[i]
+   issue=choice.issue(sp,api,d.explicit_system&&!data&&!str.starts_with(api,"sqlite3"),search.umbrella)
+   if issue.len!=0 {d.err=sp.dup(issue);return d}
+   // An explicit -lc can supply C names outside the application libraries.
+   d.ordinals.push(if choice.ord!=0: choice.ord else: 1)
   elif siblings&&!system.has(name): d.ordinals.push(_FLAT)
   else: d.ordinals.push(1)
  d
@@ -213,8 +233,10 @@ _symbol(sm *tys.Sema,xid uint) str:
  // Keep the Mach-O prefix consistent with the C11 QQ_SYM declaration.
  trust {pool.join2(&sm.ctx.sp,"_",sm.externs[xid].link)}
 
+pkg struct Link: sp *pool.Pool,inputs ?const *pkg_link.Direct
+
 pkg link_image(g *AGen,rt *a64_rt.RtOut,imps *Vec<str>,entry uint,
- link ?const *pkg_link.Direct,adapters const []uint) a64_linux.LinkOut uses alloc mem:
+ link Link,adapters const []uint) a64_linux.LinkOut uses io alloc mem:
  use names=vec.filled<str>(g.sm.externs.len,"")
  imports=false
  for i..g.a.fixups.len:
@@ -222,9 +244,9 @@ pkg link_image(g *AGen,rt *a64_rt.RtOut,imps *Vec<str>,entry uint,
   if fx.kind!=FX_EXT||names[fx.a].len!=0: continue
   names[fx.a]=_symbol(g.sm,fx.a);imports=true
  use sorted=macho_symbols.sorted_imports(imps[..],names[..])
- dylibs=_plan(link,imps[..],sorted[..],imports)
+ dylibs=_plan(link.sp,link.inputs,imps[..],sorted[..],imports)
  if dylibs.err.len>0:
-  err=dylibs.err
+  err=link.sp.dup(dylibs.err)
   dylibs.close()
   return a64_linux.LinkOut{=err}
  code_len=g.a.words.len*4

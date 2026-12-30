@@ -1,0 +1,127 @@
+"""Direct arm64 dylib search with host-independent target fixtures."""
+from struct import pack, pack_into
+import subprocess
+
+from direct_host import verified_artifact
+
+ARM = 0x0100000C
+SYSTEM = "/usr/lib/libSystem.B.dylib"
+CLIENT = """extern orchard_score() i32
+extern ledger_score() i32
+extern abs(x i32) i32
+extern sqlite3_libversion_number() i32
+
+main() int uses mem:
+ if sqlite3_libversion_number()<3000000: return 1
+ (abs(orchard_score())+ledger_score()!=42) as int
+"""
+
+
+def dylib(path, symbol, install, *, old=False, cpu=ARM, code=True, fat=False, identity=1,
+          weak=False, umbrella=False):
+    """Build a directory with one trie edge and separate instruction and export ranges."""
+    text = 0x4000
+    start = 0x400
+    name = install.encode() + b"\0"
+    size = (24 + len(name) + 7) & ~7
+    commands = [
+        pack("<6I", 13, size, 24, 0, 0x30201, 0x20000) + name.ljust(size - 24, b"\0"),
+        pack("<IIQQ", 27, 24, identity, 1),
+        pack("<6I", 50, 24, 1, 0xB0000, 0xB0000, 0),
+        pack("<II16s4Q4I", 25, 152, b"__TEXT", 0, text, 0, text, 5, 5, 1, 0)
+        + pack("<16s16sQQ8I", b"__text", b"__TEXT", start, 4, start, 2, 0, 0, 0x80000400, 0, 0, 0),
+    ]
+    if umbrella:
+        commands.append(pack("<6I24s", 0x8000001F, 48, 24, 0, 0, 0, b"@rpath/libleaf.dylib"))
+    edge = b"_" + symbol.encode() + b"\0"
+    address = start if code else start + 4
+    trie = b"\0\1" + edge + bytes([len(edge) + 3, 3, 4 if weak else 0, 128 | (address & 127), address >> 7, 0])
+    commands.append(pack("<II16s4Q4I", 25, 72, b"__LINKEDIT", text, text, text, len(trie), 1, 1, 0, 0))
+    if old:
+        commands.append(pack("<12I", 0x80000022, 48, *([0] * 8), text, len(trie)))
+    else:
+        commands.append(pack("<4I", 0x80000033, 16, text, len(trie)))
+    table = b"".join(commands)
+    image = bytearray(text + len(trie))
+    pack_into("<8I", image, 0, 0xFEEDFACF, cpu, 0, 6, len(commands), len(table), 0x85, 0)
+    image[32:32 + len(table)] = table
+    pack_into("<I", image, start, 0xD65F03C0)
+    image[text:] = trie
+    if fat:
+        header = pack(">6IQ", 0xCAFEBABF, 1, cpu, 0, 0, text, len(image)) + pack(">II", 14, 0)
+        image = header.ljust(text, b"\0") + image
+    path.write_bytes(image)
+
+
+def check_search(qq, work, tools, inspect):
+    early, later = work / "early", work / "dylibs"
+    for directory in (early, later):
+        directory.mkdir(parents=True)
+    source = work / "main.qq"
+    source.write_text(CLIENT)
+    first, second = early / "liborchard.dylib", later / "libledger.dylib"
+    orchard, ledger = "@rpath/liborchard.3.dylib", "/opt/ledger/libledger.2.dylib"
+    dylib(first, "orchard_score", orchard, cpu=0x01000007)
+    dylib(later / first.name, "orchard_score", orchard, old=True, fat=True)
+    dylib(second, "ledger_score", ledger)
+    libs = ["-lorchard", "-lsqlite3", "-lledger", "-lc"]
+    options = ["-L", early, f"-L{later}", *libs]
+    paths = [SYSTEM, "@executable_path/liborchard.3.dylib", "/usr/lib/libsqlite3.dylib", ledger]
+    slots = {"_orchard_score": 2, "_sqlite3_libversion_number": 3, "_ledger_score": 4, "_abs": 1}
+
+    def build(label, flags, *, error=None, release=False):
+        image = work / label
+        receipt = work / (label + ".json")
+        args = [qq, "build", "-t", "aarch64", "--strict-borrows", "--verify-output",
+                "--receipt", receipt, "-o", image, source, *flags]
+        if release:
+            args.append("--release")
+        run = subprocess.run(args, cwd=work, env=tools, capture_output=True, timeout=30)
+        if error:
+            if not run.returncode or error.encode() not in run.stderr or image.exists() or receipt.exists():
+                raise RuntimeError((label, run.returncode, run.stderr))
+            return
+        if run.returncode:
+            raise RuntimeError((label, run.stderr))
+        verified_artifact(receipt.read_bytes(), image, "aarch64", release)
+        data = image.read_bytes()
+        actual, imports, _ = inspect(data)
+        if actual != paths or any(imports.get(name) != ordinal for name, ordinal in slots.items()):
+            raise RuntimeError((label, actual, imports))
+        return data
+
+    build("thin-and-fat", options)
+    direct = build("explicit", options + ["-lliborchard.dylib"], release=True)
+    manifest = work / "qq.toml"
+    manifest.write_text('name="direct"\nversion="1.0.0"\n[link]\nsearch=["early","dylibs"]\n'
+                        'libs=["orchard","sqlite3","ledger","c"]\n')
+    if direct != build("manifest", [], release=True):
+        raise RuntimeError("CLI and package dylib resolution differ")
+    manifest.unlink()
+    build("wrong-arch", ["-L", early, *libs], error="expected an arm64 macOS dylib")
+    build("missing", [*options, "-lunknown"], error="dylib not found")
+    dylib(second, "ledger_score", ledger, code=False)
+    build("data", options, error="data export 'ledger_score'")
+    dylib(second, "ledger_score", ledger, weak=True)
+    build("weak", options, error="weak definition 'ledger_score'")
+    dylib(second, "ledger_private", ledger, umbrella=True)
+    build("umbrella", options, error="umbrella reexports")
+    dylib(second, "orchard_score", ledger)
+    build("ambiguous", options, error="more than one searched dylib provider")
+    dylib(second, "ledger_score", orchard, identity=2)
+    build("conflict", options, error="conflicting macOS dylib install name")
+    dylib(second, "ledger_score", "@rpath/../libledger.dylib")
+    build("path", options, error="invalid macOS dylib install name")
+    dylib(second, "ledger_score", ledger)
+    # Search can select a callable SQLite companion with several siblings.
+    source.write_text('extern "sqlite3_version" sibling() i32\nmain() int uses mem: sibling() as int\n')
+    dylib(first, "sqlite3_version", orchard)
+    slots = {"_sqlite3_version": 2}
+    build("sqlite-companion", options)
+    dylib(first, "orchard_score_extra", orchard)
+    build("missing-companion", options, error="symbol 'sqlite3_version' is missing")
+    source.write_text("extern orchard_score() i32\nmain() int uses mem: orchard_score() as int\n")
+    build("missing-symbol", options[:-1], error="symbol 'orchard_score' is missing")
+    # The first matching architecture must supply a complete, mapped export trie.
+    first.write_bytes(first.read_bytes()[:-1])
+    build("truncated", options, error="invalid macOS dylib")

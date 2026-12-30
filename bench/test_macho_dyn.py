@@ -433,6 +433,8 @@ main() int uses mem: (apply(minus,1) as int)+1
                            cwd=cwd, env=tools, check=True, timeout=30)
             images.append(exe.read_bytes())
         assert images[0] == images[1], "unused extern changed raw indirect-call code"
+    from test_macho_search import check_search
+    check_search(qq, cwd / "search", tools, inspect)
     print("Mach-O imports passed." + (" SQLite and zlib executed on arm64 macOS." if native else " Cross inspection only."))
 
 
