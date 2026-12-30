@@ -19,7 +19,7 @@ impl PropSite {
 
 pub(crate) fn is_any_type_prop(prop: &str) -> bool {
     matches!(prop, "name" | "kind" | "field_count" | "variant_count" | "is_plain_enum" | "is_signed" | "is_pointer" |
-        "is_int" | "is_float" | "size" | "align" | "has_close" | "type_id")
+        "is_int" | "is_float" | "size" | "align" | "has_close" | "type_id" | "origin_id")
 }
 
 #[derive(Clone, Copy)]
@@ -272,6 +272,15 @@ impl Checker<'_> {
         if matches!(prop, "size" | "align" | "field_count") && !self.require_value_layout(ty, span, report) { return Err(()); }
         Ok(Some(match prop {
             "type_id" => (self.types.u64_, ConstVal::Int(i128::from(ty.0))),
+            "origin_id" => {
+                let decl = match *self.types.get(ty) {
+                    Ty::Struct(s) if self.types.structs[s.0 as usize].generic_origin.is_some() => Some(self.struct_spans[s.0 as usize]),
+                    Ty::Enum(e) if self.types.enums[e.0 as usize].generic_origin.is_some() => Some(self.enum_spans[e.0 as usize]),
+                    _ => None,
+                };
+                let id = decl.map_or(u64::from(ty.0), |d| ((u64::from(d.file.0) + 1) << 32) | u64::from(d.start));
+                (self.types.u64_, ConstVal::Int(i128::from(id)))
+            }
             "size" => (self.types.u64_, ConstVal::Int(self.types.layout(ty).size as i128)),
             "align" => (self.types.u64_, ConstVal::Int(self.types.layout(ty).align as i128)),
             "has_close" if !matches!(site, PropSite::Const) => (self.types.bool_, ConstVal::Int(i128::from(self.has_close(ty)))),

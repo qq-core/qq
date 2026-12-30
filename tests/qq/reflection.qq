@@ -1,5 +1,6 @@
 import std/str
 import std/serde
+import std/vec
 
 const GREET str = HELLO
 const HELLO = "hello"
@@ -172,3 +173,17 @@ test "type identity distinguishes modules, specializations and shadowing":
       *f.ptr(&b) = 43
     else: comptime_error("expected uint")
   assert(b.type_id == 43)
+
+struct Vec<T>: origin_id T
+enum Tag: origin_id,other
+
+origin<T>() uint: T.origin_id
+
+test "generic origin follows the declaration across specializations":
+ assert(origin<Vec<int>>()==Vec<uint>.origin_id&&Vec<int>.type_id!=Vec<uint>.type_id)
+ assert(Vec<byte>.origin_id!=vec.Vec<byte>.origin_id&&Vec<byte>{7}.origin_id==7)
+ assert(origin<Edit<str>>()==Edit<uint>.origin_id&&Edit<uint>.origin_id!=Vec<uint>.origin_id)
+ assert(Tag.origin_id!=Tag.other&&origin<Tag>()==Tag.type_id)
+ assert(origin<*int>()!=origin<const *int>()&&uint.origin_id==u64.type_id)
+ for f in Changes.fields if f.name=="value":
+  assert(f.type.origin_id==Edit<byte>.origin_id)

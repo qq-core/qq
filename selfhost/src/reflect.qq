@@ -98,7 +98,7 @@ is_any_ty_prop(prop str) bool:
   6: prop == "is_int"
   7: prop == "type_id"
   8: prop == "is_float"
-  9: prop in "has_close", "is_signed"
+  9: prop in "has_close","is_signed","origin_id"
   10: prop == "is_pointer"
   11: prop == "field_count"
   13: prop in "variant_count", "is_plain_enum"
@@ -120,11 +120,18 @@ pkg type_prop_layout(sm *Sema,ty uint,prop str,where Expr,report bool) bool uses
 _close_prop(sm *Sema,ty uint) consts.CVal uses alloc mem io:
  consts.CVal{ok=true ty=T_BOOL val=if drop_plan.type_has_close(sm,ty): 1 else: 0}
 
+// Template declarations occupy a separate range from concrete type IDs.
+_origin_id(sm const *Sema,ty uint,t Ty) uint:
+ if t.kind==K_STRUCT&&sm.structs[t.a].is_mono: return (1<<32)+sm.structs[t.a].decl_idx
+ if t.kind==K_ENUM&&sm.enums[t.a].is_mono: return (1<<32)+sm.enums[t.a].decl_idx
+ ty
+
 eval_ty_prop_const(sm *Sema,ty uint,prop str,reflected bool=false) consts.CVal uses alloc mem io:
  if ty==NO||ty==T_ERR||ty>=sm.tys.len: return consts.CVal{}
  t=sm.tys[ty]
  if !reflected&&t.kind==K_ENUM&&sm.var_idx(t.a,prop)!=NO: return consts.CVal{}
  if prop=="type_id": return consts.CVal{ok=true ty=T_U64 val=ty}
+ if prop=="origin_id": return consts.CVal{ok=true ty=T_U64 val=_origin_id(sm,ty,t)}
  if prop=="size": return consts.CVal{ok=true ty=T_U64 val=sm.ty_size(ty)}
  elif prop=="align": return consts.CVal{ok=true ty=T_U64 val=sm.ty_align(ty)}
  elif prop=="name": return consts.CVal{ok=true ty=T_STR val=NO ftxt=sm.fmt_ty(ty)}
