@@ -2,7 +2,6 @@
 /// with compile-time reflected `Ui.edit<T>(target *T)` struct editing.
 
 import std/gfx
-import std/_ui_text as text
 import std/mem
 import std/str
 
@@ -15,6 +14,42 @@ _fnv_mix(h word,s str) word:
  r
 
 _clamp_f64(x,lo,hi f64) f64: if !(x > lo): lo elif x > hi: hi else: x
+
+_round_px(v f32) f32:
+ if !(v==v): return 0
+ if v>=2147483647.0: return 2147483647.0
+ if v <=-2147483647.0: return -2147483647.0
+ if v>=0: ((v+0.5) as int) as f32 else: ((v - 0.5) as int) as f32
+
+_line_y(y,h,sc f32) f32: _round_px(y+(h-7*sc)*0.5)
+
+_push_f2(b *str.Buf,v f64) uses alloc:
+ if !(v==v)||!(v - v==0.0)||v>=1e16||v <=-1e16 {b.push_f64(v);return}
+ if v < 0 {b.push_byte('-');v=-v}
+ scaled=(v * 100.0+0.5) as uint
+ b.push_u64(scaled/100);b.push_byte('.')
+ frac=scaled%100
+ b.push_byte(('0' as uint+frac/10) as byte)
+ b.push_byte(('0' as uint+frac%10) as byte)
+
+_centered(dl *gfx.DrawList,s str,x,bw,y f32,col word,sc f32) uses alloc:
+ tx=_round_px(x+(bw - gfx.measure_text(s,sc)) * 0.5)
+ dl.text(tx,y,s,col,sc)
+
+// The built-in font advances six pixels per byte with no trailing space.
+_fit(s str,width,sc f32) str:
+ if gfx.measure_text(s,sc) <=width: return s
+ n=(width/sc+1)/6
+ if !(n > 0): return ""
+ if n < s.len as f32: s[..n as uint] else: s
+
+_pair(dl *gfx.DrawList,k,v str,x,right,y,sc f32,text,muted word) uses alloc:
+ if !(sc>0)||!(right>x): return
+ vx=_round_px(right-gfx.measure_text(v,sc))
+ if vx>=x&&v.len>0:
+  dl.text(vx,y,v,text,sc)
+  right=vx-4
+ if right>x: dl.text(x,y,_fit(k,right-x,sc),muted,sc)
 
 /// Per-frame pointer and keyboard input snapshot.
 struct Input:
@@ -212,13 +247,13 @@ Ui.label(s str) uses alloc:
  rh=7 * sc+4
  req_w=if sp > 0&&frames[sp - 1].row: gfx.measure_text(s,sc)+4 else: 0
  rx,ry,_,lh=_alloc(req_w,rh)
- dl.text(rx,text.line_y(ry,lh,sc),s,theme.text,sc)
+ dl.text(rx,_line_y(ry,lh,sc),s,theme.text,sc)
 
 /// Right-aligns the value if it fits and trims the key to the remaining width.
 Ui.label_kv(k,v str) uses alloc:
  rx,ry,rw,rh=_alloc(0,theme.row_h)
- ty=text.line_y(ry,rh,theme.font_scale)
- text.pair(&dl,k,v,rx+2,rx+rw-2,ty,theme.font_scale,theme.text,theme.muted)
+ ty=_line_y(ry,rh,theme.font_scale)
+ _pair(&dl,k,v,rx+2,rx+rw-2,ty,theme.font_scale,theme.text,theme.muted)
 
 Ui._click_box(id word,x,y,rw,rh f32) (bool,bool):
  hov=_hit(x,y,rw,rh)
@@ -240,8 +275,7 @@ Ui.button(s str) bool uses alloc:
  bg=if is_act: theme.btn_act elif hov: theme.btn_hot else: theme.btn
  bdr=if hov||is_act: theme.accent else: theme.border
  dl.rrect(rx,ry,rw,rh,theme.radius,bg,bdr,1)
- tx=text.round_px(rx+(rw - tw) * 0.5)
- ty=text.line_y(ry,rh,sc)
+ tx=_round_px(rx+(rw - tw) * 0.5);ty=_line_y(ry,rh,sc)
  dl.text(tx,ty,s,theme.text,sc)
  clicked
 /// Toggles `*v` on click and returns true when toggled.
@@ -252,13 +286,13 @@ Ui.checkbox(s str,v *bool) bool uses alloc:
  hov,clicked=_click_box(id,rx,ry,rw,rh)
  if clicked: *v=!(*v)
  box f32=12
- bx=rx+2;by=text.round_px(ry+(rh - box) * 0.5)
+ bx=rx+2;by=_round_px(ry+(rh - box) * 0.5)
  on=*v
  bg=if on: theme.accent elif hov: theme.btn_hot else: theme.btn
  bdr=if hov||on: theme.accent else: theme.border
  dl.rrect(bx,by,box,box,3,bg,bdr,1)
  if on: dl.rrect(bx+3,by+3,6,6,1.5,theme.text,0,0)
- ty=text.line_y(ry,rh,sc)
+ ty=_line_y(ry,rh,sc)
  dl.text(bx+box+6,ty,s,theme.text,sc)
  clicked
 /// Reports changes during a drag, including the final release position clamped to `lo` and `hi`.
@@ -266,7 +300,7 @@ Ui.slider_f64(s str,v *f64,lo,hi f64) bool uses alloc:
  sc=theme.font_scale
  id=_widget_id(s,3)
  rx,ry,rw,rh=_alloc(0,theme.row_h)
- split=text.round_px(rw * 0.42)
+ split=_round_px(rw * 0.42)
  tx=rx+split;tw=rw - split
  ty=ry+2;th=rh - 4
  if tw < 24: tw=24
@@ -278,18 +312,18 @@ Ui.slider_f64(s str,v *f64,lo,hi f64) bool uses alloc:
   nv=if nt==1: hi elif lo < 0&&hi > 0: lo * (1 - nt)+hi * nt else: lo+nt * (hi - lo)
   if nv!=*v { *v=nv;changed=true}
  if active==id&&!input.down: active=0
- ly=text.line_y(ry,rh,sc)
+ ly=_line_y(ry,rh,sc)
  bdr=if hov||active==id: theme.accent else: theme.border
  dl.rrect(tx,ty,tw,th,theme.radius,theme.btn,bdr,1)
  value=*v
  if hi - lo > 1.7976931348623157e308 {value*=0.5;lo*=0.5;hi*=0.5}
  tf=(if hi > lo: _clamp_f64((value - lo)/(hi - lo),0,1) else: 0) as f32
- fw=text.round_px((tw - 2) * tf)
+ fw=_round_px((tw - 2) * tf)
  if fw>=2: dl.rrect(tx+1,ty+1,fw,th - 2,3,theme.accent,0,0)
- kx=tx+text.round_px((tw - 6) * tf)
+ kx=tx+_round_px((tw - 6) * tf)
  dl.rrect(kx,ty+1,6,th - 2,2,theme.text,0,0)
- scratch.clear();text.push_f2(&scratch,*v)
- text.pair(&dl,s,scratch.as_str(),rx+2,tx-theme.pad,ly,sc,theme.text,theme.muted)
+ scratch.clear();_push_f2(&scratch,*v)
+ _pair(&dl,s,scratch.as_str(),rx+2,tx-theme.pad,ly,sc,theme.text,theme.muted)
  changed
 /// Reports changes before rounding the dragged value back to f32.
 Ui.slider_f32(s str,v *f32,lo,hi f32) bool uses alloc:
@@ -302,20 +336,20 @@ Ui._stepper_draw(s str,tag word) (bool,bool,f32,f32,f32) uses alloc:
  id_m=_widget_id(s,tag);id_p=_widget_id(s,tag+1)
  rx,ry,rw,rh=_alloc(0,theme.row_h)
  sc=theme.font_scale
- split=text.round_px(rw * 0.42)
+ split=_round_px(rw * 0.42)
  cx=rx+split;cw=rw - split;bw f32=18
- ly=text.line_y(ry,rh,sc)
+ ly=_line_y(ry,rh,sc)
  dl.text(rx+2,ly,s,theme.muted,sc)
  hm,cm=_click_box(id_m,cx,ry,bw,rh)
  bg_m=if active==id_m: theme.btn_act elif hm: theme.btn_hot else: theme.btn
  dl.rrect(cx,ry,bw,rh,theme.radius,bg_m,if hm: theme.accent else: theme.border,1)
  dx=(bw-5*sc)*0.5
- dl.text(text.round_px(cx+dx),ly,"-",theme.text,sc)
+ dl.text(_round_px(cx+dx),ly,"-",theme.text,sc)
  px=cx+cw - bw
  hp,cp=_click_box(id_p,px,ry,bw,rh)
  bg_p=if active==id_p: theme.btn_act elif hp: theme.btn_hot else: theme.btn
  dl.rrect(px,ry,bw,rh,theme.radius,bg_p,if hp: theme.accent else: theme.border,1)
- dl.text(text.round_px(px+dx),ly,"+",theme.text,sc)
+ dl.text(_round_px(px+dx),ly,"+",theme.text,sc)
  vx=cx+bw+2;vw=cw - bw * 2 - 4
  if vw > 4: dl.rrect(vx,ry,vw,rh,3,theme.panel,theme.border,1)
  (cm,cp,vx,vw,ly)
@@ -331,7 +365,7 @@ Ui._stepper<T>(s str,v *T,lo,hi,step T,tag word) bool uses alloc:
   scratch.clear()
   if T.kind=="int": scratch.push_i64(*v)
   else: scratch.push_u64(*v)
-  text.centered(&dl,scratch.as_str(),x,width,y,theme.text,theme.font_scale)
+  _centered(&dl,scratch.as_str(),x,width,y,theme.text,theme.font_scale)
  *v!=old
 /// Moves by a positive step toward either bound and reports changes.
 Ui.stepper_int(s str,v *int,lo,hi,step int) bool uses alloc:
@@ -352,7 +386,7 @@ Ui._enum<T>(s str,v *T) bool uses alloc:
   if choice.value!=old: *v=choice.value
  if width > 4:
   sc=theme.font_scale
-  text.centered(&dl,text.fit(name,width,sc),x,width,y,theme.text,sc)
+  _centered(&dl,_fit(name,width,sc),x,width,y,theme.text,sc)
  *v!=old
 
 /// Generates field editors at compile time. Plain, non-owning enums step in declaration order.
@@ -403,7 +437,7 @@ test "slider text stays clear of the track":
    _=u.slider_f64("long_parameter_name",&val,0,1)
    u.end_frame()
    x,_,width,_=u.last_rect()
-   track=x+text.round_px(width*0.42)
+   track=x+_round_px(width*0.42)
    digits=0
    for r in u.dl.as_rects():
     if r.flags!=gfx.FLAG_GLYPH: continue
@@ -445,7 +479,7 @@ test "wide finite sliders draw the midpoint and reach the upper bound":
  assert(u.slider_f64("wide",&v,-1e308,1e308)&&v==0)
  u.end_frame()
  r=u.dl.as_rects()
- assert(r[3].x==r[1].x+text.round_px((r[1].w-r[3].w)*0.5))
+ assert(r[3].x==r[1].x+_round_px((r[1].w-r[3].w)*0.5))
  u.begin_frame(Input{mx=320 my=10 down=true},320,40)
  assert(u.slider_f64("wide",&v,-1e308,-1)&&v==-1)
  u.end_frame()
