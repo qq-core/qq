@@ -167,7 +167,13 @@ Vec<T>.replace(i uint,val T) T:
 /// Views in the element still depend on their original storage.
 Vec<T>.swap_remove(i uint) T:
  assert(i<len);len--
- trust {pi=ptr+i*T.size;val=load(pi);if i<len: *pi=load(ptr+len*T.size);val}
+ trust {
+  pi=ptr+i*T.size;val=load(pi)
+  // A zero-sized element still transfers ownership. No bytes need to move from the tail.
+  if T.size==0: return val
+  if i<len: *pi=load(ptr+len*T.size)
+  val
+ }
 
 /// Swap elements `i` and `j` in place without allocating or dropping either one.
 /// Traps if either index is out of bounds.
