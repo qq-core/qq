@@ -1,11 +1,11 @@
-/// Stage a complete didChange batch before replacing the checked snapshot.
-import ast.*; import std/bytes; import std/sort
+/// Synchronize editor snapshots with text edits and watched file changes.
+import ast.*;import std/bytes;import std/sort
 
 pkg position(r,key str) ?uint:
  pos=json.obj_get(r,key) else return none
  ln=lsp.get_u64(pos,"line")
  ch=lsp.get_u64(pos,"character")
- if ln>0x7fffffff || ch>0x7fffffff: return none
+ if ln>0x7fffffff||ch>0x7fffffff: return none
  (ln<<32)|ch
 
 // The compiler accepts LF and CRLF. Preserve the original bytes when a lone
@@ -13,13 +13,13 @@ pkg position(r,key str) ?uint:
 pkg normalize(raw,original *Buf) uses alloc:
  first=str.index_of_byte(raw.as_str(),'\r') else return
  for i in first..raw.len:
-  if raw[i]!='\r' || (i+1<raw.len && raw[i+1]=='\n'): continue
+  if raw[i]!='\r'||(i+1<raw.len&&raw[i+1]=='\n'): continue
   if original.len==0: original.push_buf(raw)
   raw[i]='\n'
 
 _has_lone_cr(s str) bool:
  for i in 0..s.len:
-  if s[i]=='\r' && (i+1>=s.len || s[i+1]!='\n'): return true
+  if s[i]=='\r'&&(i+1>=s.len||s[i+1]!='\n'): return true
  false
 
 _offset(text str,li const *sigs.LineIdx,point uint) ?uint:
@@ -35,7 +35,7 @@ _span(text,r,change str,li const *sigs.LineIdx) ?(uint,uint):
  if b<a: return none
  lo=_offset(text,li,a)?
  hi=if a==b: lo else: _offset(text,li,b)?
- if json.obj_get(change,"rangeLength")!=none && lsp.get_u64(change,"rangeLength")!=lsp.utf16(text[lo..hi]):
+ if json.obj_get(change,"rangeLength")!=none&&lsp.get_u64(change,"rangeLength")!=lsp.utf16(text[lo..hi]):
   return none
  (lo,hi)
 
@@ -48,7 +48,7 @@ _reindex(li *sigs.LineIdx,lo,hi uint,inserted,out str) uses alloc:
  for c in inserted: if c=='\n': has_break=true
  // A same-line edit has no line starts to insert or remove. Shift the suffix
  // in place and keep the common fast path independent of document size.
- if !has_break && after==keep:
+ if !has_break&&after==keep:
   delta=(inserted.len as int)-((hi-lo) as int)
   if delta>=0:
    shift=delta as uint
@@ -84,7 +84,7 @@ pkg changes(arr str,d *lsp_workspace.Document,active const *sigs.LineIdx,current
    lines=if first: lsp_workspace.lines_for(src,current,active,&work) else: &work
    lo,hi=_span(src,r,change,lines) else return false
    suffix=""
-   if first || saved.len>0:
+   if first||saved.len>0:
     base=if first: (if d.original.len>0: d.original.as_str() else: d.text) else: saved.as_str()
     out.clear()
     out.push(base[..lo])
@@ -113,4 +113,62 @@ pkg changes(arr str,d *lsp_workspace.Document,active const *sigs.LineIdx,current
     lone_cr=_has_lone_cr(out.as_str())
     if !lone_cr: sigs.build_lines_into(out.as_str(),&work)
   first=false
- !first && it.ok()
+ !first&&it.ok()
+
+pkg watch_supported(params str) bool:
+ caps=json.obj_get(params,"capabilities") else return false
+ workspace=json.obj_get(caps,"workspace") else return false
+ watched=json.obj_get(workspace,"didChangeWatchedFiles") else return false
+ (json.obj_get(watched,"dynamicRegistration") ??"")=="true"
+
+pkg struct Changes:
+ paths map.StrMap
+ projects Vec<str>
+ names pool.Pool
+
+Changes.close() uses alloc:
+ paths.close()
+ projects.close()
+ names.close()
+
+Changes._add(path str,project,win bool) uses io alloc mem:
+ if paths.has(path): return
+ paths.set(path,1)
+ if project: projects.push(source_path.parent(path,win))
+ alias=load_overlay.phys_path(&names,path,win)
+ if alias.len==0||paths.has(alias): return
+ paths.set(alias,1)
+ if project: projects.push(source_path.parent(alias,win))
+
+pkg watched_changes() Changes uses alloc: Changes{paths=map.str_new() names=pool.pool_new()}
+
+pkg Changes.read(params str,win bool) uses io alloc mem:
+ raw=json.obj_get(params,"changes") else return
+ it=json.arr_iter(raw)
+ use uri=Buf{}
+ use decoded=Buf{}
+ while it.next() as event:
+  kind=json.obj_get(event,"type") else continue
+  if !(kind in "1","2","3"): continue
+  raw_uri=json.obj_get(event,"uri") else continue
+  uri.clear()
+  if !json.parser(raw_uri).parse_str(&uri)||!lsp_uri.decode(uri.as_str(),&decoded,win): continue
+  path=source_path.logical(&names,decoded.as_str(),win)
+  base=pool.path_base(path)
+  project=base in "qq.toml","qq.lock"
+  if project||str.ends_with(base,".qq"): _add(path,project,win)
+
+Changes._affects_path(path str) bool:
+ if paths.has(path): return true
+ for project in projects:
+  if pkg_cache.path_within(path,project): return true
+ false
+
+pkg Changes.affects(d const *lsp_workspace.Document) bool:
+ if d.path.len==0: return false
+ if _affects_path(d.path): return true
+ for path in d.deps:
+  if _affects_path(path): return true
+ for path in d.physical:
+  if _affects_path(path): return true
+ false

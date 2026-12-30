@@ -193,7 +193,7 @@ Docs.publish(i uint) uses io alloc mem:
 
 Docs._watch(params str) uses io alloc mem:
  if entries.len==0: return
- use changes=lsp_watch.changes()
+ use changes=lsp_sync.watched_changes()
  changes.read(params,win)
  for i..entries.len:
   if !changes.affects(&entries[i]): continue
@@ -425,7 +425,7 @@ run_lsp() int uses io alloc mem:
     docs.related_info=lsp_actions.supports_related(params)
     fixes=lsp_actions.supported(params)
     renames=lsp_rename.supported(params)
-    watch=lsp_watch.supported(params)
+    watch=lsp_sync.watch_supported(params)
     if renames: tb.push(",\"renameProvider\":{\"prepareProvider\":true}")
     if fixes: tb.push(",\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]}")
     tb.push("},\"serverInfo\":{\"name\":\"qqc-lsp\",\"version\":\"")
