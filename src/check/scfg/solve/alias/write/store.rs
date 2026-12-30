@@ -84,21 +84,15 @@ fn store_at(c: &Checked, facts: &Facts, call: ExprId, pi: Option<usize>, depth: 
     if id != fid || !req.is_empty() || !ens.is_empty() || !(1..=2).contains(&body.len()) { return false; }
     let mut budget = 384;
     let first = arena.get_stmt(body[0]).0;
+    let scalar_tail = |tail, budget: &mut usize| {
+        if !is_scalar_ty(c, sig.ret) { return false; }
+        let (Stmt::Expr(out) | Stmt::Return(Some(out))) = *arena.get_stmt(tail).0 else { return false };
+        is_scalar_ty(c, c.ty_of(out)) && read::expr(c, facts, out, 0, budget, true)
+    };
     if let Stmt::Expr(next) | Stmt::Return(Some(next)) = *first {
-        if sig.ret != c.types.void && !is_scalar_ty(c, sig.ret) {
-            return false;
-        }
         if let Some(&tail) = body.get(1) {
-            if !matches!(first, Stmt::Expr(_)) || !is_scalar_ty(c, sig.ret) {
-                return false;
-            }
-            let (Stmt::Expr(out) | Stmt::Return(Some(out))) = *arena.get_stmt(tail).0 else {
-                return false;
-            };
-            if !is_scalar_ty(c, c.ty_of(out)) || !read::expr(c, facts, out, 0, &mut budget, true) {
-                return false;
-            }
-        }
+            if !matches!(first, Stmt::Expr(_)) || !scalar_tail(tail, &mut budget) { return false; }
+        } else if sig.ret != c.types.void && !is_scalar_ty(c, sig.ret) { return false; }
         return forwarded_record_slot(c, sig, pi, next)
             .is_some_and(|param| store_at(c, facts, next, param, depth + 1));
     }
@@ -106,10 +100,8 @@ fn store_at(c: &Checked, facts: &Facts, call: ExprId, pi: Option<usize>, depth: 
     let load = matches!(*arena.get_expr(value).0, Expr::Deref(src)
         if matches!(c.expr_res.get(&src), Some(ExprRes::Local(_))));
     let scalar = is_scalar_ty(c, c.ty_of(target)) && (load || read::expr(c, facts, value, 0, &mut budget, true));
-    if body.len() == 2 {
-        if !scalar || !is_scalar_ty(c, sig.ret) { return false; }
-        let (Stmt::Expr(out) | Stmt::Return(Some(out))) = *arena.get_stmt(body[1]).0 else { return false };
-        if !is_scalar_ty(c, c.ty_of(out)) || !read::expr(c, facts, out, 0, &mut budget, true) { return false; }
+    if let Some(&tail) = body.get(1) {
+        if !scalar || !scalar_tail(tail, &mut budget) { return false; }
     } else if sig.ret != c.types.void { return false; }
     // Copying a shared scalar slice from a formal only replaces its descriptor.
     let ty = c.ty_of(target);

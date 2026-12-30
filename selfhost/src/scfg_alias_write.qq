@@ -184,37 +184,43 @@ _forwarded_input(sm const *Sema,f FnInfo,id uint) (bool,uint):
  if info.rk!=RK_LOCAL||info.r1>=f.par_n: return (false,NO)
  (info.ty==sm.fparams[f.par_s+info.r1].ty,info.r1)
 
-// Find the same destination in a statically checked forwarding call.
-forwarded_record_slot(sm const *Sema,f FnInfo,pi,call uint) (bool,uint):
- if call>=sm.ctx.exprs.len||call>=sm.einfo.len: return (false,NO)
+// NO selects the receiver. No result means there was no unique destination.
+_forwarded_slot(sm const *Sema,f FnInfo,pi,call uint) ?uint:
+ if call>=sm.ctx.exprs.len||call>=sm.einfo.len: return none
  e=sm.ctx.exprs[call]
- if e.kind!=EK_CALL||e.a>=sm.einfo.len: return (false,NO)
+ if e.kind!=EK_CALL||e.a>=sm.einfo.len: return none
  cei=sm.einfo[e.a]
- if !(cei.rk in RK_FN,RK_METHOD): return (false,NO)
- fid=cei.r1
- if fid>=sm.fns.len: return (false,NO)
- g=sm.fns[fid];found=false;next=NO
- if g.par_n!=e.ival||is_close_fn(g): return (false,NO)
- if g.recv==NO&&cei.rk!=RK_FN: return (false,NO)
- if g.recv!=NO:
-  if g.recv>=sm.structs.len: return (false,NO)
+ if !(cei.rk in RK_FN,RK_METHOD)||cei.r1>=sm.fns.len: return none
+ g=sm.fns[cei.r1]
+ if g.par_n!=e.ival||is_close_fn(g): return none
+ next ?uint=none
+ if g.recv==NO:
+  if cei.rk!=RK_FN: return none
+ else:
+  if g.recv>=sm.structs.len: return none
   cal=sm.ctx.exprs[e.a]
   if cal.kind==EK_FIELD:
-   if cei.rk!=RK_METHOD: return (false,NO)
+   if cei.rk!=RK_METHOD: return none
    ok,source=_forwarded_input(sm,f,cal.a)
-   if !ok||source!=pi: return (false,NO)
-  elif cal.kind!=EK_IDENT||pi!=NO||f.recv!=g.recv: return (false,NO)
-  found=true
+   if !ok||source!=pi: return none
+  elif cal.kind!=EK_IDENT||pi!=NO||f.recv!=g.recv: return none
+  next=NO
  info=sm.einfo[call]
  for i..e.ival:
   id=sm.ctx.cargs[e.d+i].val
   ok,source=_forwarded_input(sm,f,id)
   j=sm.arg_slot(info.ord_s,info.ord_n,i)
-  if !ok||j>=g.par_n||sm.einfo[id].ty!=sm.fparams[g.par_s+j].ty: return (false,NO)
+  if !ok||j>=g.par_n||sm.einfo[id].ty!=sm.fparams[g.par_s+j].ty: return none
   if source==pi:
-   if found: return (false,NO)
-   next=j;found=true
- (found,next)
+   if next!=none: return none
+   next=j
+ next
+
+_scalar_tail(sm *Sema,ret,body_s uint,budget *uint) bool:
+ if !is_scalar_ty(sm,ret): return false
+ tail=sm.ctx.stmts[sm.ctx.ids[body_s+1]]
+ if !(tail.kind in SK_EXPR,SK_RETURN)||tail.a>=sm.einfo.len: return false
+ is_scalar_ty(sm,sm.einfo[tail.a].ty)&&scfg_table.read_expr(sm,tail.a,0,budget,true)
 
 // A scalar effect can be a write through another pointer inside the record.
 pkg record_store(sm *Sema,call,pi uint,depth uint=0) bool uses alloc:
@@ -232,25 +238,20 @@ pkg record_store(sm *Sema,call,pi uint,depth uint=0) bool uses alloc:
   p=sm.fparams[f.par_s+i]
   if p.has_def||p.use_fields||is_owns_ty(sm,p.ty)||is_move_ty(sm,p.ty): return false
  st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
+ budget=384
  if st.kind in SK_EXPR,SK_RETURN:
-  if f.ret!=T_VOID&&!is_scalar_ty(sm,f.ret): return false
   if f.body_n==2:
-   if st.kind!=SK_EXPR||!is_scalar_ty(sm,f.ret): return false
-   tail=sm.ctx.stmts[sm.ctx.ids[f.body_s+1]];budget=384
-   if !(tail.kind in SK_EXPR,SK_RETURN)||tail.a>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[tail.a].ty): return false
-   if !scfg_table.read_expr(sm,tail.a,0,&budget,true): return false
-  found,next=forwarded_record_slot(sm,f,pi,st.a)
-  return found&&record_store(sm,st.a,next,depth+1)
+   if st.kind!=SK_EXPR||!_scalar_tail(sm,f.ret,f.body_s,&budget): return false
+  elif f.ret!=T_VOID&&!is_scalar_ty(sm,f.ret): return false
+  next=_forwarded_slot(sm,f,pi,st.a) else return false
+  return record_store(sm,st.a,next,depth+1)
  if st.kind!=SK_ASSIGN||st.b!=AO_SET||st.a>=sm.einfo.len||st.c>=sm.einfo.len: return false
  lhs=sm.ctx.exprs[st.a];base=lhs.a;rhs=sm.ctx.exprs[st.c]
  load=rhs.kind==EK_DEREF&&rhs.a<sm.einfo.len&&sm.einfo[rhs.a].rk==RK_LOCAL
- budget=384;field=sm.einfo[st.a].rk
+ field=sm.einfo[st.a].rk
  scalar=is_scalar_ty(sm,sm.einfo[st.a].ty)&&(load||scfg_table.read_expr(sm,st.c,0,&budget,true))
  if f.body_n==2:
-  if !scalar||!is_scalar_ty(sm,f.ret): return false
-  tail=sm.ctx.stmts[sm.ctx.ids[f.body_s+1]]
-  if !(tail.kind in SK_EXPR,SK_RETURN)||tail.a>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[tail.a].ty): return false
-  if !scfg_table.read_expr(sm,tail.a,0,&budget,true): return false
+  if !scalar||!_scalar_tail(sm,f.ret,f.body_s,&budget): return false
  elif f.ret!=T_VOID: return false
  // A shared scalar slice replaces a descriptor without writing through it.
  ty=sm.einfo[st.a].ty;v=sm.einfo[st.c];slice=false
