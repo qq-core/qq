@@ -37,6 +37,17 @@ test "Thumb Clang arithmetic and aggregate stores stop at UDF":
   result=verify_raw(bad.as_str(),bad.len)
   assert(!result.ok&&result.err_off==0x4c)
 
+test "Thumb bitfield insert and clear validate operands and track link writes":
+ for pair in [[0xf36f,0x301f],[0xf361,0x3212],[0xf36e,0x001f]]:
+  op=extended(pair[0],pair[1])
+  assert(op.kind==TH_NEXT&&op.arg==0&&op.stack_bytes==0&&!op.lr_write)
+ assert(extended(0xf361,0x7edf).lr_write)
+ for pair in [[0xf361,0x320b],[0xf361,0x3232],[0xf36d,0x3212],[0xf361,0x3d12],[0xf361,0x3f12]]:
+  assert(extended(pair[0],pair[1]).kind==TH_BAD)
+ use clobber=_image([0xf36f,0x0e1f,0x4770])
+ result=verify_raw(clobber.as_str(),clobber.len)
+ assert(!result.ok&&result.err=="Thumb return has no known entry link")
+
 test "Thumb final predicated returns can fall through to a trap":
  use image=_image([0xb081,0xf04f,0x5000,0x2102,0x6001,0x2109,0xf88d,0x1003,0x2107,0xf88d,0x1002,0x6800,
   0x2802,0xbf3f,0xf10d,0x0102,0x5c08,0xb001,0x4770,0x2105,0x4608,0xde00])

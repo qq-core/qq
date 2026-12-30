@@ -183,9 +183,14 @@ extended(h,k uint) ThumbOp:
  if (h & 0xfbf0) in 0xf240,0xf2c0:
   if (k & 0x8000)!=0||!_gpr(rd): return ThumbOp{}
   return if rd==14: _next_lr() else: _next()
- if (h & 0xfff0) in 0xf340,0xf3c0:
+ field=h & 0xfff0
+ if field in 0xf340,0xf360,0xf3c0:
   lsb=((k>>10) & 28)|((k>>6) & 3)
-  if (k & 0x8020)!=0||!_gpr(rd)||!_gpr(rn)||lsb+(k & 31)>=32: return ThumbOp{}
+  high=k & 31
+  if (k & 0x8020)!=0||!_gpr(rd)||rn==13: return ThumbOp{}
+  if field==0xf360:
+   if high<lsb: return ThumbOp{} // BFI uses an inclusive end bit. Rn=15 selects BFC.
+  elif rn==15||lsb+high>=32: return ThumbOp{}
   return if rd==14: _next_lr() else: _next()
  // Register-controlled LSL, LSR, ASR and ROR.
  if (h & 0xff80)==0xfa00&&(k & 0xf0f0)==0xf000:
