@@ -125,5 +125,6 @@ pkg lookup(nm str) uint:
     14: if nm=="tcp_local_port": BI_TCP_PORT else: 0
     _: 0
   'u': if nm=="umulh": BI_UMULH else: 0
+  'v': if nm=="volatile_load": BI_VOLATILE_LOAD elif nm=="volatile_store": BI_VOLATILE_STORE else: 0
   'w': if nm=="write_fd": BI_WRITE_FD else: 0
   _: 0

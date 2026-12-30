@@ -99,6 +99,8 @@ info(bid uint,cast str="") Info:
   BI_BSWAP64: Info{"bswap64" "x uint" "uint" "Reverse the eight bytes of a 64-bit integer."}
   BI_SYS_RANDOM: Info{"sys_random" "buf *byte, n uint" "int" "Fill n bytes from the system random source. A negative result signals failure."}
   BI_ASM_U32: Info{"asm_u32" "instruction word" "" "Emit one compile-time instruction word on a supported target."}
+  BI_VOLATILE_LOAD: Info{"volatile_load" "ptr const *T" "T" "Read one integer register through a pointer."}
+  BI_VOLATILE_STORE: Info{"volatile_store" "ptr *T, value T" "" "Write one integer register through a pointer."}
   BI_SHA256_BLOCK: Info{"sha256_block" "state *word, block const *byte" "" "Update eight SHA-256 state words with one 64-byte block."}
   BI_DROP_VAL: Info{"drop_val" "ptr *T" "" "Run cleanup for the pointed-to value before replacing it."}
   BI_UMULH: Info{"umulh" "a uint, b uint" "uint" "High 64 bits of the unsigned 128-bit product."}

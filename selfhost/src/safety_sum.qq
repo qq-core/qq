@@ -407,7 +407,7 @@ expr_flow(fl *FlowCtx,eid uint,place bool=false,ad bool=false,track bool=true) u
    if rk == RK_METHOD: return _call_flow(fl, id, if cei.r2 == 1: NO else: ctx.exprs[ea].a, cei.r1, ed, eival)
    if rk == RK_BUILTIN:
     bid = cei.r1
-    if bid == BI_STORE && eival == 2:
+    if (bid in BI_STORE,BI_VOLATILE_STORE)&&eival==2:
      a0 = ctx.cargs[ed].val; a1 = ctx.cargs[ed + 1].val
      dmb = expr_flow(fl, a0); dma = fl.last_a; vmb = expr_flow(fl, a1); vma = fl.last_a
      if safety_store.is_global_flow(fl, a0): fl.glob |= vmb | vma
@@ -419,7 +419,7 @@ expr_flow(fl *FlowCtx,eid uint,place bool=false,ad bool=false,track bool=true) u
      av = ctx.cargs[ed].val; mb = expr_flow(fl, av); ma = fl.last_a
      fl.mut_p |= mb | ma; if !fl.in_arena_trust && safety_close.is_ar_bi(sm, &fl.sum.is_ar, &fl.sum.has_ar, av) { fl.ar_m |= mb }; fl.close |= direct_mask(fl, av); fl.last_a = 0; return 0
     if bid == BI_DROP_VAL && eival == 1 && cei.r2 != NO: return _call_flow(fl, id, ctx.cargs[ed].val, cei.r2, ed, 0)
-    if bid == BI_LOAD || bid == BI_CAST:
+    if bid in BI_LOAD,BI_VOLATILE_LOAD,BI_CAST:
      if eival > 0 { mb = expr_flow(fl, ctx.cargs[ed].val); ma = fl.last_a; if (mb | ma) != 0 && contains_mut_ptr0(sm, sm.einfo[id].ty) { fl.mut_slots |= mb | ma }; fl.last_a = ma; return mb }
      fl.last_a = 0; return 0
     outputs=if bid==BI_REALLOC||safety_close.is_mut_bi0(bid): 1 else: io_outputs(bid)

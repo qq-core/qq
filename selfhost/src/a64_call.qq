@@ -1,7 +1,7 @@
 /// AArch64 call (direct, method, indirect, extern, tagged enum) and builtin emission.
 
 import a64_ext_call; import a64_gen.*; import a64_opt15; import a64_opt16; import a64_rt.*; import tys.*
-import a64_lock_range
+import a64_lock_range;import a64_mmio
 emit_fstr(g *AGen, ex ast.Expr, ei ExprInfo, dst uint) uses alloc mem:
  stk = ei.r3 == fstr.FSTR_STACK; guard = ei.r2 != ast.NO
  d = if stk: alloc_tmp(g, 288) elif dst != 0 && fstr_push.can_write_into(g.sm, g.cur_fn, dst, &g.loc_off, ei): dst else: alloc_tmp_ty(g, g.sm.fns[ei.r1].ret)
@@ -331,6 +331,7 @@ _ev(g *AGen, ex ast.Expr, i, to uint) { a64_expr.emit_coerce(g, g.sm.ctx.cargs[e
 _ev_slot(g *AGen, ex ast.Expr, i, to uint) uint { _ev(g, ex, i, to); s = alloc_tmp(g, 8); st64_fp(g, 0, s); s }
 _emit_bi(g *AGen, ex ast.Expr, rty, bid, cty, dst uint):
  if bid == BI_CAST { a64_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d].val, cty, dst); return }
+ if bid in BI_VOLATILE_LOAD,BI_VOLATILE_STORE {a64_mmio.emit(g,ex,bid);return}
  if bid == BI_LOAD { g.raw_mem = true; _ev(g, ex, 0, ast.NO); if is_scalar(g.sm, rty) { ld_scalar(g, 0, 0, rty) } elif dst != 0 { fp_addr(g, 14, dst); emit_copy(g, 14, 0, g.sm.ty_size(rty)) }; return }
  if bid == BI_STORE:
   if a64_opt15.try_bi_store_sp(g, ex): return

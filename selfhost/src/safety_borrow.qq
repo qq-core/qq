@@ -282,7 +282,7 @@ _all_owners(sc *SCtx, id uint, st *State, out *OwnPair) uses alloc:
   cei = sm.einfo[ex.a]; rk = cei.rk
   if rk == RK_BUILTIN:
    bid = cei.r1
-   if (bid == BI_LOAD || bid == BI_CAST) && ex.ival > 0: collect_owners(sc, ctx.cargs[ex.d].val, st, out)
+   if (bid in BI_LOAD,BI_VOLATILE_LOAD,BI_CAST)&&ex.ival > 0: collect_owners(sc,ctx.cargs[ex.d].val,st,out)
    return
   if rk == RK_ENUM_VAL:
    for ai..ex.ival:

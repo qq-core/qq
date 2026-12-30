@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD = ["build", "--release", "--freestanding", "--stack-limit", "4096"]
+BUILD = ("build", "--release", "--freestanding", "--stack-limit", "4096")
 
 # CRC-16/MODBUS of one byte supplied by the host after the UART is ready.
 APP = r"""import board
@@ -98,16 +98,21 @@ fault:
 """
 
 # No CRT, copy-down or zero-fill code. Refuse images needing static RAM.
-LAYOUT = """\
+# The C entry writes its argument globals before use. The raw boot has no CRT
+# to copy initialized data or prepare other static state.
+BSS_LIMIT = 8
+LAYOUT = f"""\
 ENTRY(reset)
-PHDRS { image PT_LOAD FLAGS(5); }
-SECTIONS {
- .vectors 0 : { KEEP(*(.vectors)) } :image
- .text : { *(.text*) *(.rodata*) } :image
- .data : { *(.data*) *(.bss*) *(COMMON) } :image
- ASSERT(SIZEOF(.data)==0, "no initialized or zeroed RAM in this boot harness")
- /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) }
-}
+PHDRS {{ image PT_LOAD FLAGS(5); }}
+SECTIONS {{
+ .vectors 0 : {{ KEEP(*(.vectors)) }} :image
+ .text : {{ *(.text*) *(.rodata*) }} :image
+ .data : {{ *(.data*) }} :image
+ .bss (NOLOAD) : {{ *(.bss*) *(COMMON) }} :image
+ ASSERT(SIZEOF(.data)==0, "initialized data is unsupported by this boot harness")
+ ASSERT(SIZEOF(.bss)<={BSS_LIMIT}, "unexpected static zero-fill in this boot harness")
+ /DISCARD/ : {{ *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) }}
+}}
 """
 
 
@@ -130,8 +135,10 @@ def thumb_image(elf: bytes) -> tuple[int, bytes]:
     if (ehsize, entsize, count) != (52, 32, 1) or not 52 <= ph <= len(elf) - 32:
         raise ValueError("unexpected program header table")
     tag, offset, vaddr, paddr, size, mem, perm, _ = struct.unpack_from("<8I", elf, ph)
-    if (tag, vaddr, paddr, perm) != (1, 0, 0, 5) or mem != size or not 66 <= size <= 4 << 20:
+    if (tag, vaddr, paddr, perm) != (1, 0, 0, 5) or not 66 <= size <= 4 << 20:
         raise ValueError("unexpected MPS2 load segment")
+    if not 0 <= mem - size <= BSS_LIMIT:
+        raise ValueError("unexpected MPS2 zero-fill extent")
     if offset < ph + 32 or offset + size > len(elf):
         raise ValueError("truncated or overlapping segment")
     image = elf[offset:offset + size]
@@ -166,14 +173,10 @@ def application(tmp: Path, board: str):
     (tmp / "board.qq").write_text(board)
 
 
-def thumb(tmp: Path, compiler: Path):
-    application(tmp, MPS2)
-    (tmp / "heap.qq").write_text("main() uses alloc mem: _=alloc(1)\n")
-    run(tmp, compiler, "check", "--no-cache", "--freestanding", "heap.qq", reject="E135")
-    run(tmp, compiler, "check", "--no-cache", "--freestanding", "--stack-limit", "1", "main.qq", reject="E136")
-    (tmp / "start.S").write_text(START)
+def build_thumb(tmp: Path, compiler: Path, flags=BUILD, *, start=START):
+    (tmp / "start.S").write_text(start)
     (tmp / "layout.ld").write_text(LAYOUT)
-    run(tmp, compiler, *BUILD, "-t", "c11", "main.qq", "-o", "app.c")
+    run(tmp, compiler, *flags, "-t", "c11", "main.qq", "-o", "app.c")
     run(tmp, "clang", "--target=thumbv7em-none-eabi", "-mcpu=cortex-m4", "-mthumb", "-mfloat-abi=soft",
         "-Oz", "-ffreestanding", "-nostdinc", "-nostdlib", "-fuse-ld=lld",
         "-Wl,--no-undefined,--gc-sections,-T,layout.ld", "start.S", "app.c", "-o", "image.elf")
@@ -187,23 +190,49 @@ def thumb(tmp: Path, compiler: Path):
         except ValueError:
             continue
         raise AssertionError(f"accepted incorrect machine or vector at byte {index}")
+    memsz = struct.unpack_from("<I", elf, 28)[0] + 20
+    for invalid in (len(image) - 1, len(image) + BSS_LIMIT + 1):
+        damaged = bytearray(elf)
+        struct.pack_into("<I", damaged, memsz, invalid)
+        try:
+            thumb_image(damaged)
+        except ValueError as error:
+            if str(error) == "unexpected MPS2 zero-fill extent":
+                continue
+            raise
+        raise AssertionError("accepted an invalid MPS2 zero-fill extent")
     (tmp / "image.bin").write_bytes(image)
+    return len(image)
+
+
+def thumb(tmp: Path, compiler: Path):
+    application(tmp, MPS2)
+    (tmp / "heap.qq").write_text("main() uses alloc mem: _=alloc(1)\n")
+    run(tmp, compiler, "check", "--no-cache", "--freestanding", "heap.qq", reject="E135")
+    run(tmp, compiler, "check", "--no-cache", "--freestanding", "--stack-limit", "1", "main.qq", reject="E136")
+    size = build_thumb(tmp, compiler)
     boot(tmp, ["qemu-system-arm", "-M", "mps2-an386"], "image.bin")
-    print(f"PASS {compiler.name} C11 to Thumbv7E-M, {len(image)} bytes, ELF, vectors and UART")
+    print(f"PASS {compiler.name} C11 to Thumbv7E-M, {size} bytes, ELF, vectors and UART")
 
 
-def rv32(tmp: Path, compiler: Path):
-    application(tmp, VIRT)
-    run(tmp, compiler, *BUILD, "-t", "riscv32-raw", "--verify-output", "--receipt", "rv.json",
-        "main.qq", "-o", "rv.bin")
-    raw = (tmp / "rv.bin").read_bytes()
-    report = json.loads((tmp / "rv.json").read_text())
-    if (report["target"] != "riscv32-raw" or report["backend_verified"] is not True
+def build_raw(tmp: Path, compiler: Path, target: str, flags=BUILD):
+    run(tmp, compiler, *flags, "-t", target, "--verify-output", "--receipt", "receipt.json",
+        "main.qq", "-o", "raw.bin")
+    raw = (tmp / "raw.bin").read_bytes()
+    report = json.loads((tmp / "receipt.json").read_text())
+    if (report["target"] != target or report["backend_verified"] is not True
+            or report["release"] is not ("--release" in flags) or report["verified_instructions"] <= 0
             or report["reachable_extern_count"] != 0 or report["verified_syscalls"] != 0
             or report["artifact_bytes"] != len(raw)
             or report["artifact_sha256"] != hashlib.sha256(raw).hexdigest()):
         raise AssertionError(report)
-    boot(tmp, ["qemu-system-riscv32", "-M", "virt", "-bios", "none"], "rv.bin")
+    return raw
+
+
+def rv32(tmp: Path, compiler: Path):
+    application(tmp, VIRT)
+    raw = build_raw(tmp, compiler, "riscv32-raw")
+    boot(tmp, ["qemu-system-riscv32", "-M", "virt", "-bios", "none"], "raw.bin")
     print(f"PASS riscv32-raw control, {len(raw)} bytes, --verify-output and UART")
 
 

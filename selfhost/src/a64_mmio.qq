@@ -1,0 +1,37 @@
+/// Emits one aligned device access between full-system barriers.
+import a64_asm.*
+import a64_expr
+import a64_gen.*
+import ast.*
+import tys.*
+
+const _DSB_SY=0xd5033f9f
+
+_before(g *AGen,addr,width uint):
+ if width > 1:
+  g.a.tst_imm(addr,encode_logical_imm(width - 1))
+  ok=g.a.reserve()
+  g.a.brk(4)
+  g.a.patch_cc_here(ok,CC_EQ)
+ g.a.emit(_DSB_SY)
+
+emit(g *AGen,ex Expr,bid uint) uses alloc mem:
+ g.raw_mem=true
+ pe=g.sm.ctx.cargs[ex.d].val
+ pt=g.sm.tys[g.sm.einfo[pe].ty].a
+ width=g.sm.ty_size(pt)
+ a64_expr.emit_coerce(g,pe,NO,0)
+ if bid==BI_VOLATILE_LOAD:
+  _before(g,0,width)
+  if width<8&&g.sm.is_signed(pt):
+   // LDRSB, LDRSH and LDRSW sign-extend without a second instruction.
+   g.a.emit(if width==1: 0x39800000 elif width==2: 0x79800000 else: 0xb9800000)
+  else: g.a.ldr_uoff(0,0,width,0)
+ else:
+  ps=alloc_tmp(g,8)
+  st64_fp(g,0,ps)
+  a64_expr.emit_coerce(g,g.sm.ctx.cargs[ex.d+1].val,pt,0)
+  ld64_fp(g,14,ps)
+  _before(g,14,width)
+  st_scalar(g,0,14,pt)
+ g.a.emit(_DSB_SY)

@@ -64,7 +64,7 @@ pkg direct_mask_ext(fl *safety_sum.FlowCtx, id uint, wrap bool, d uint) uint:
    acc = 0
    for i..ex.ival: acc |= direct_mask_ext(fl, ctx.cargs[ex.d + i].val, true, d + 1)
    return acc
-  if rk == RK_BUILTIN && (cei.r1 == BI_CAST || cei.r1 == BI_LOAD) && ex.ival > 0:
+  if rk==RK_BUILTIN&&(cei.r1 in BI_CAST,BI_LOAD,BI_VOLATILE_LOAD)&&ex.ival > 0:
    return direct_mask_ext(fl, ctx.cargs[ex.d].val, wrap, d + 1)
   if (rk in RK_FN,RK_METHOD,RK_LOCAL,RK_FIELD) && (wrap || sm.is_ptr(ei.ty)):
    if rk == RK_METHOD:
@@ -97,7 +97,7 @@ _is_direct_drop(fl *safety_sum.FlowCtx, id uint) bool:
 
 pkg is_mut_bi0(bid uint) bool:
  match bid:
-  BI_STORE | BI_MEMZERO | BI_MEMCPY | BI_FREE | BI_REALLOC | BI_SYS_RANDOM | BI_SHA256_BLOCK: true
+  BI_STORE|BI_VOLATILE_STORE|BI_MEMZERO|BI_MEMCPY|BI_FREE|BI_REALLOC|BI_SYS_RANDOM|BI_SHA256_BLOCK: true
   BI_AT_STORE | BI_AT_ADD | BI_AT_SUB | BI_AT_XCHG | BI_AT_CAS: true
   _: false
 

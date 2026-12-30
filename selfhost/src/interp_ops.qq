@@ -439,7 +439,8 @@ pkg eval_bi(vm *Vm, ex const *Expr, rty, bid, cty, dst uint) uint uses alloc mem
   pe = sm.ctx.cargs[ex.d].val; pt = sm.tys[sm.einfo[pe].ty].a
   p = eval_val(vm, pe, NO); pp = vm.last_prov; if vm.flow != FL_NONE: return 0
   eval_into(vm, sm.ctx.cargs[ex.d + 1].val, pt, p, pp); return 0
- if bid == BI_ASM_U32 { interp_rt.trap(vm, TRAP_UNSUP); return 0 }
+ if bid in BI_ASM_U32,BI_VOLATILE_LOAD,BI_VOLATILE_STORE:
+  interp_rt.trap(vm,TRAP_UNSUP);return 0
  // A later argument can call another builtin before dispatch. Keep each tag with its operand.
  a0 = 0; a1 = if bid == BI_READ_DIR: 0xffffffffffffffff else: 0; a2 = 0; a3 = 0; a4 = 0; p0 = 0; p1 = 0; p2 = 0; p3 = 0
  t0 = if bid == BI_FS_AT: T_I64 elif bid == BI_PRINT_F: T_F64 elif view_coerce.is_str_builtin_arg(bid, 0): T_STR else: NO

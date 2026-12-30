@@ -312,7 +312,9 @@ pkg call_param_ty(sm *Sema, call_eid, pi uint) uint:
  if efid!=NO && efid<sm.fns.len:
   return if pi<sm.fns[efid].par_n: sm.fparams[sm.fns[efid].par_s+pi].ty else: NO
  cei=sm.einfo[ex.a]
- if cei.rk==RK_BUILTIN && cei.r1==BI_STORE && pi==1 && ex.ival==2 { pt=sm.einfo[sm.ctx.cargs[ex.d].val].ty; return if pt<sm.tys.len && sm.tys[pt].kind==K_PTR && !sm.tys[pt].flag: sm.tys[pt].a else: NO }
+ if cei.rk==RK_BUILTIN&&(cei.r1 in BI_STORE,BI_VOLATILE_STORE)&&pi==1&&ex.ival==2:
+  pt=sm.einfo[sm.ctx.cargs[ex.d].val].ty
+  return if pt<sm.tys.len&&sm.tys[pt].kind==K_PTR&&!sm.tys[pt].flag: sm.tys[pt].a else: NO
  if cei.rk==RK_IFACE_CALL && cei.r1<sm.ifaces.len:
   im=sm.imethods[sm.ifaces[cei.r1].im_s+cei.r2]
   return if pi<im.par_n: sm.fparams[im.par_s+pi].ty else: NO
@@ -357,15 +359,15 @@ call_summary(sm *Sema, sum const *ScfgSum, call_eid uint) ScfgFnSum:
   if bid==BI_DROP_VAL:
    r2=if cei.r2!=NO: cei.r2 elif call_eid<sm.einfo.len && sm.einfo[call_eid].rk==RK_BUILTIN && sm.einfo[call_eid].r1==BI_DROP_VAL: sm.einfo[call_eid].r2 else: NO
    return if r2<sum.fns.len: sum.fns[r2] else: ScfgFnSum{}
-  if bid in BI_STORE,BI_MEMZERO,BI_MEMCPY,BI_REALLOC,BI_SYS_RANDOM,BI_SHA256_BLOCK:
+  if bid in BI_STORE,BI_VOLATILE_STORE,BI_MEMZERO,BI_MEMCPY,BI_REALLOC,BI_SYS_RANDOM,BI_SHA256_BLOCK:
    return ScfgFnSum{mut_p=2}
   outputs=io_outputs(bid)
   if outputs!=0: return ScfgFnSum{mut_p=outputs<<1}
   // A view-free value copied out of a slot is independent of the slot.
-  if bid==BI_LOAD && call_eid<sm.einfo.len:
+  if (bid in BI_LOAD,BI_VOLATILE_LOAD)&&call_eid<sm.einfo.len:
    ty=sm.einfo[call_eid].ty
    if ty!=T_ERR && ty<sm.ty_flags.len && !is_view_ty(sm,ty): return ScfgFnSum{}
-  if bid==BI_LOAD || bid==BI_CAST: return ScfgFnSum{ret_b=2}
+  if bid in BI_LOAD,BI_VOLATILE_LOAD,BI_CAST: return ScfgFnSum{ret_b=2}
   return ScfgFnSum{}
  if cei.rk==RK_ENUM_VAL: return ScfgFnSum{ret_b=~0}
  if cei.rk==RK_EXTERN:

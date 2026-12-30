@@ -44,7 +44,31 @@ _ev(g *RGen, ex Expr, i, to uint): rv32_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d 
 _ev_slot32(g *RGen, ex Expr, i, to uint) uint { _ev(g, ex, i, to); s = alloc_tmp(g, 4, 4); st_w_fp(g, A0, s); s }
 _ev_slot64(g *RGen, ex Expr, i uint) uint { _ev(g, ex, i, T_U64); s = alloc_tmp(g, 8, 8); st64_fp(g, A0, A1, s); s }
 
+const _FENCE_IORW=0x0ff0000f
+
+_mmio_before(g *RGen,addr,width uint):
+ if width > 1:
+  g.a.andi(T1,addr,(width - 1) as int)
+  g.a.bcc(BR_EQ,T1,ZERO,2)
+  g.a.ebreak()
+ g.a.emit(_FENCE_IORW)
+
+_mmio(g *RGen,ex Expr,bid uint):
+ pe=g.sm.ctx.cargs[ex.d].val
+ pt=g.sm.tys[g.sm.einfo[pe].ty].a
+ width=g.sm.ty_size(pt)
+ if width > 4:
+  set_err(g,"riscv32-raw requires an 8, 16 or 32-bit volatile register")
+  return
+ if bid==BI_VOLATILE_LOAD:
+  _ev(g,ex,0,NO);_mmio_before(g,A0,width);ld_val_addr(g,A0,pt)
+ else:
+  ps=_ev_slot32(g,ex,0,NO);_ev(g,ex,1,pt);ld_w_fp(g,T0,ps)
+  _mmio_before(g,T0,width);st_val_addr(g,T0,pt)
+ g.a.emit(_FENCE_IORW)
+
 _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
+ if bid in BI_VOLATILE_LOAD,BI_VOLATILE_STORE {_mmio(g,ex,bid);return}
  if bid == BI_CAST { rv32_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d].val, cty, dst); return }
  if bid == BI_LOAD:
   _ev(g, ex, 0, NO)

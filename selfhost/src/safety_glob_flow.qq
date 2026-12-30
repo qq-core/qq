@@ -130,8 +130,9 @@ _call(w *_Walk, id uint) uint uses alloc mem:
  elif rk == RK_BUILTIN:
   b = cei.r1
   if b == BI_DROP_VAL && cei.r2 != NO: w.mut_g |= w.gs.fn_mut_mask(cei.r2) | (if n > 0: (*w.ags)[ab] else: 0)
-  elif b in BI_FREE, BI_REALLOC, BI_SHA256_BLOCK, BI_STORE, BI_MEMZERO, BI_MEMCPY { if n > 0: w.mut_g |= (*w.ags)[ab] }
-  elif b == BI_LOAD || b == BI_CAST: ret = if n > 0: (*w.ags)[ab] else: 0
+  elif b in BI_FREE,BI_REALLOC,BI_SHA256_BLOCK,BI_STORE,BI_VOLATILE_STORE,BI_MEMZERO,BI_MEMCPY:
+   if n > 0: w.mut_g|=(*w.ags)[ab]
+  elif b in BI_LOAD,BI_VOLATILE_LOAD,BI_CAST: ret=if n > 0: (*w.ags)[ab] else: 0
  elif rk == RK_ENUM_VAL:
   for ai..n: ret |= (*w.ags)[ab + ai]
  else:

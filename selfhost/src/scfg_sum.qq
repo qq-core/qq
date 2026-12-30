@@ -120,11 +120,11 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  invoked=if indirect: _expr_masks(w,ce_id) else: SumMask{}
  if indirect: mark_effect(w, invoked, SLOT_INVOKE)
  inherited_n=call_invoke_n(sm,w.sum,eid)
- if cei0.rk==RK_BUILTIN && (cei0.r1==BI_STORE || cei0.r1==BI_MEMCPY) && ex.ival>=2:
+ if cei0.rk==RK_BUILTIN&&(cei0.r1 in BI_STORE,BI_VOLATILE_STORE,BI_MEMCPY)&&ex.ival>=2:
   a0=sm.ctx.cargs[ex.d].val; a1=sm.ctx.cargs[ex.d+1].val
   dm=_expr_masks(w, a0); sm0=_expr_masks(w, a1)
   for i in 2..ex.ival: _=_expr_masks(w,sm.ctx.cargs[ex.d+i].val)
-  if cei0.r1==BI_STORE:
+  if cei0.r1 in BI_STORE,BI_VOLATILE_STORE:
    g=global_root_bit(sm, a0); w.cur.glob_mut|=g
    if g!=0: mark_effect(w, sm0, SLOT_GLOBAL)
    if is_view_ty(sm, sm.einfo[a1].ty): add_store_edges(w, dm, sm0, NO, NO, NO, NO, false)

@@ -76,7 +76,9 @@ _fixed(fc *chk.FnCtx,ex *Expr,ret uint,a uint=NO,b uint=NO,c uint=NO,d uint=NO,v
 
 _mem(fc *chk.FnCtx,ex *Expr,bid uint) uint:
  sm=fc.sm; ctx=sm.ctx; name=ctx.exprs[ex.a].s
- n=if bid==BI_LOAD: 1 elif bid==BI_MEMCPY: 3 else: 2
+ rd=bid in BI_LOAD,BI_VOLATILE_LOAD;wr=bid in BI_STORE,BI_VOLATILE_STORE
+ mmio=bid in BI_VOLATILE_LOAD,BI_VOLATILE_STORE
+ n=if rd: 1 elif bid==BI_MEMCPY: 3 else: 2
  _arity(fc,ex,n)
  inner=NO
  for i..ex.ival:
@@ -88,10 +90,17 @@ _mem(fc *chk.FnCtx,ex *Expr,bid uint) uint:
     if fc.report:
      msg=f"'{name}' expects a pointer, got '{owned.diagnostic_type(sm,t)}'"
      err_code(ctx,"E116",a.file,a.line,a.col,ctx.sp.take(&msg))
-   elif bid!=BI_LOAD && sm.is_const_ptr(t) && fc.report:
+   elif mmio&&!sm.is_int(sm.tys[t].a):
+    inner=T_ERR
+    if fc.report&&sm.tys[t].a!=T_ERR:
+     msg=f"'{name}' expects a pointer to an integer register"
+     err_code(ctx,"E116",a.file,a.line,a.col,ctx.sp.take(&msg))
+   elif !rd&&sm.is_const_ptr(t)&&fc.report:
     err_code(ctx,"E114",a.file,a.line,a.col,pool.join3(&ctx.sp,"'",name,"' cannot write through 'const' pointer"))
-   else: inner=if bid in BI_LOAD,BI_STORE: ffi_ty.value_type(sm,sm.tys[t].a,a.file,a.line,a.col,fc.report) else: sm.tys[t].a
-  elif bid==BI_STORE && i==1:
+   else:
+    inner=if rd||wr: ffi_ty.value_type(sm,sm.tys[t].a,a.file,a.line,a.col,fc.report) else: sm.tys[t].a
+    if mmio&&fc.report: _mmio_alignment(fc,a,inner)
+  elif wr&&i==1:
    vt=check_expr(fc,id,inner)
    if inner!=NO && vt!=inner:
     a=ctx.exprs[id]
@@ -107,7 +116,7 @@ _mem(fc *chk.FnCtx,ex *Expr,bid uint) uint:
     _type_error_buf(ctx,a.file,a.line,a.col,&msg)
   elif i<n: _=_arg(fc,ex,i,T_U64)
   else: _=check_expr(fc,id,T_U64)
- if bid!=BI_LOAD: T_VOID elif inner!=NO: inner else: T_U64
+ if !rd: T_VOID elif inner!=NO: inner else: T_U64
 
 _heap(fc *chk.FnCtx,ex *Expr,resize bool) uint:
  sm=fc.sm; ctx=sm.ctx
@@ -171,6 +180,16 @@ _is_const_scope(fc *chk.FnCtx, eid uint) bool:
   return true
  true
 
+_mmio_alignment(fc *chk.FnCtx,ptr Expr,ty uint):
+ sm=fc.sm
+ if ptr.kind!=EK_CAST||!sm.is_int(sm.einfo[ptr.b].ty)||!_is_const_scope(fc,ptr.b): return
+ width=sm.ty_size(ty)
+ if width <=1: return
+ cv=consts.eval_const(sm,fc.module,ptr.b,false,sm.einfo[ptr.b].ty,fc.sub_s,fc.sub_n)
+ if cv.ok&&!cv.ovf&&(cv.val & (width - 1))!=0:
+  msg=f"volatile register address must be {width}-byte aligned"
+  err_code(sm.ctx,"E116",ptr.file,ptr.line,ptr.col,sm.ctx.sp.take(&msg))
+
 check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
  sm=fc.sm; ctx=sm.ctx
  fc.eff|=pkg_audit.builtin_effects(bid)
@@ -195,7 +214,7 @@ check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
    t=check_expr(fc,av,NO)
    if ex.ival==1: _check_cast_operand(fc,av,t,cty)
   return cty
- if bid in BI_LOAD,BI_STORE,BI_MEMZERO,BI_MEMCPY: return _mem(fc,ex,bid)
+ if bid in BI_LOAD,BI_STORE,BI_VOLATILE_LOAD,BI_VOLATILE_STORE,BI_MEMZERO,BI_MEMCPY: return _mem(fc,ex,bid)
  if bid==BI_ALLOC: return _fixed(fc,ex,sm.mk_ptr(false,T_U8),T_U64)
  if bid==BI_REALLOC || bid==BI_FREE: return _heap(fc,ex,bid==BI_REALLOC)
  if bid==BI_PUTS || bid==BI_EPUTS: return _fixed(fc,ex,T_VOID,T_STR,view=true)

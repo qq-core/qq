@@ -1,0 +1,39 @@
+/// Lowers volatile register operations after sequencing their operands.
+import ast.*
+import cgen.*
+import tys.*
+
+emit(g *CGen,ex Expr,bid uint) uses alloc mem:
+ pe=g.sm.ctx.cargs[ex.d].val
+ pt=g.sm.tys[g.sm.einfo[pe].ty].a
+ sz=g.sm.ty_size(pt)
+ m=g.eb.len
+ cval.emit_coerce(g,pe,NO)
+ if bid==BI_VOLATILE_LOAD:
+  t=next_tmp(g);ts=cty(g,pt)
+  w(g,ts)
+  wb(g,' ')
+  w_tm(g,t)
+  w(g,"=(")
+  w(g,ts)
+  w(g,")qq_mld")
+  wu(g,sz)
+  w(g,"((const void*)(")
+  eb_flush(g,m)
+  w(g,"));\n")
+  ew_tm(g,t)
+ else:
+  p=next_tmp(g)
+  w(g,"void *")
+  w_tm(g,p)
+  w(g,"=(void*)(")
+  eb_flush(g,m)
+  w(g,");\n")
+  cval.emit_coerce(g,g.sm.ctx.cargs[ex.d+1].val,pt)
+  w(g,"qq_mst")
+  wu(g,sz)
+  wb(g,'(')
+  w_tm(g,p)
+  w(g,",(uint64_t)(")
+  eb_flush(g,m)
+  w(g,"));\n")
