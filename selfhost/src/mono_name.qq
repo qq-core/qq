@@ -48,23 +48,155 @@ _mangle_ty(sm const *Sema,id uint,out *str.Buf):
   for i..t.b { _mangle_ty(sm,sm.tids[t.a+i],out); _push(out,"_") }
   _mangle_ty(sm,clos_ret(t),out)
 
-_hash_num(h *crypto.Sha256,v uint):
+struct _Hash:
+ sum crypto.Sha256
+ sites ?*map.U64Map
+
+_hash_num(h *_Hash,v uint):
  b byte[8]
  for i..8: b[i]=((v>>(i*8))&255) as byte
- h.update_bytes(b[..])
+ h.sum.update_bytes(b[..])
 
-_hash_str(h *crypto.Sha256,s str):
+_hash_str(h *_Hash,s str):
  _hash_num(h,s.len)
- if s.len>0: h.update_str(s)
+ if s.len>0: h.sum.update_str(s)
 
-_hash_tag(h *crypto.Sha256,v byte):
+_hash_tag(h *_Hash,v byte):
  b byte[1]=[v]
- h.update_bytes(b[..])
+ h.sum.update_bytes(b[..])
 
-_hash_module(sm const *Sema,h *crypto.Sha256,mi uint):
- _hash_str(h,if mi<sm.ctx.mods.len: sm.ctx.mods[mi].name else: "")
+// Loader names depend on import order. Keep source qualifiers relative to
+// the project or SDK so the same specialization survives a directory move.
+_profile_path(ctx const *Ctx,sp *Pool,i uint,dependency,root str) str uses alloc:
+ m=ctx.mods[i]
+ if m.file>=ctx.files.len: return m.name
+ f=&ctx.files[m.file]
+ if str.starts_with(f.sdk_name,"std/"): return str.strip_suffix(f.sdk_name,".qq")
+ if f.trap_path.len==0: return m.name
+ name=str.strip_suffix(f.trap_path,".qq")
+ if dependency!="":
+  // Never expand a source label beyond the loader's relative path.
+  if root!=""&&str.starts_with(f.path,root):
+   rel=f.path[root.len..]
+   if rel!=""&&str.ends_with(f.trap_path,rel): name=str.strip_suffix(rel,".qq")
+  b=f"@{dependency}/{name}"
+  return sp.take(&b)
+ if !str.starts_with(name,"std/")&&!str.starts_with(name,"@"): return name
+ b=f"./{name}"
+ sp.take(&b)
 
-_hash_ty(sm const *Sema,id uint,h *crypto.Sha256):
+// A dependency and a project path can reach one file. Recover the mount
+// from an explicit import so relative imports inside it use the same root.
+_profile_mounts(ctx const *Ctx,sp *Pool,mounts *map.StrMap,dirs *Vec<str>) uses alloc:
+ if ctx.grants.len==0: return
+ use first=vec.zeros<uint>(ctx.mods.len+1)
+ pkg_policy.grant_offsets(ctx,&first)
+ for im in ctx.imports:
+  i=im.target
+  if i>=ctx.mods.len||first[i]==first[i+1]: continue
+  slash=str.index_of_byte(im.path,'/')??im.path.len
+  for j in first[i]..first[i+1]:
+   alias=ctx.grants[j].name.as_str()
+   if im.path[..slash]!=alias: continue
+   file=str.strip_suffix(ctx.files[ctx.mods[i].file].path,".qq")
+   rel=if slash<im.path.len: str.strip_suffix(im.path[slash+1..],".qq") else: path_base(file)
+   if !str.ends_with(file,rel): continue
+   root=file[..file.len-rel.len]
+   if root.len!=0&&root[root.len-1]!='/': continue
+   if prev=mounts.get(alias): if str.cmp(dirs[prev],root)<=0: break
+   mounts.set(sp.dup(alias),dirs.len)
+   dirs.push(sp.dup(root))
+   break
+
+pkg profile_modules(ctx const *Ctx,sp *Pool) Vec<str> uses alloc:
+ names=vec.with_cap<str>(ctx.mods.len)
+ use mounts=map.str_new()
+ use dirs=vec.new<str>()
+ _profile_mounts(ctx,sp,&mounts,&dirs)
+ use seen=map.str_with_cap(ctx.mods.len)
+ grant=0
+ for i..ctx.mods.len:
+  // Grants are grouped by module. Choose the same alias in either import order.
+  dependency="";root=""
+  while grant<ctx.grants.len&&ctx.grants[grant].mid==i:
+   alias=ctx.grants[grant].name.as_str()
+   if dependency==""||str.cmp(alias,dependency)<0:
+    if at=mounts.get(alias) {dependency=alias;root=dirs[at]}
+    elif pkg_route.locked_module(ctx,i) {dependency=alias;root=""}
+   grant++
+  name=_profile_path(ctx,sp,i,dependency,root)
+  names.push(name)
+  seen.set(name,seen.has(name) as uint)
+ // Separate explicit roots can have the same relative name.
+ for i..names.len:
+  if (seen.get(names[i])??0)==0: continue
+  b=f"{names[i]}@{ctx.mods[i].name}"
+  label=sp.take(&b)
+  while seen.has(label):
+   alt=f"@{label}"
+   label=sp.take(&alt)
+  names[i]=label
+  seen.set(label,0)
+ names
+
+// A move closure and the generated OwnedFn bridge both use __invoke$.
+pkg profile_lambda(f const *FnInfo) bool:
+ if f.decl!=0||f.erased_helper: return false
+ f.name=="__invoke$"||str.starts_with(f.name,"__lam_")||str.starts_with(f.name,"__clos_")
+
+// A concrete adapter belongs to its target. Dispatch, cleanup and result
+// readers shared by a signature have no single source declaration.
+pkg profile_source(sm const *Sema,fid uint,targets *Vec<uint>) uint uses alloc:
+ if !sm.fns[fid].erased_helper: return fid
+ if targets.len==0:
+  targets.grow_fill(sm.fns.len,NO)
+  for a in sm.erased.adapters:
+   (*targets)[a.invoke]=a.target
+   (*targets)[a.destroy]=a.target
+   (*targets)[a.pack]=a.target
+  for t in sm.erased.fn_thunks: (*targets)[t.thunk]=t.target
+ (*targets)[fid]
+
+pkg plain_name(sm const *Sema,f const *FnInfo,out *str.Buf) uses alloc:
+ if f.recv!=NO:
+  out.push(sm.recv_name(f.recv))
+  out.push_byte('.')
+ out.push(f.name)
+
+_module(sm const *Sema,mi uint,modules ?const *Vec<str>) str:
+ if mi>=sm.ctx.mods.len: return ""
+ if names=modules: return (*names)[mi]
+ sm.ctx.mods[mi].name
+
+_file(sm const *Sema,f const *FnInfo) str:
+ source_path.trap_basename(sm.ctx.files[f.file].path,sm.ctx.source_windows)
+
+// Concrete move closures use expression numbers within one build. In a
+// profile, identify the site and enclosing substitutions. Number sites in
+// visit order so repeated type arguments expand each closure only once.
+_site(sm const *Sema,fid uint,h *_Hash,modules ?const *Vec<str>) bool uses alloc:
+ sites=h.sites else return false
+ if old=sites.get(fid):
+  _hash_tag(h,22)
+  _hash_num(h,old)
+  return true
+ sites.set(fid,sites.len)
+ f=&sm.fns[fid]
+ _hash_tag(h,if f.decl==0: 21 else: 23)
+ _hash_str(h,_module(sm,f.module,modules))
+ if f.decl==0:
+  _hash_str(h,_file(sm,f))
+  _hash_num(h,f.line)
+  _hash_num(h,f.col)
+ else:
+  fd=&sm.ctx.fndecls[(f.decl as uint)-1]
+  _hash_str(h,fd.recv)
+  _hash_str(h,fd.name)
+ _hash_num(h,f.sub_n)
+ for i..f.sub_n: _hash_ty(sm,sm.substs[f.sub_s+i].ty,h,modules)
+ true
+
+_hash_ty(sm const *Sema,id uint,h *_Hash,modules ?const *Vec<str>) uses alloc:
  if id==T_ERR { _hash_tag(h,0); return }
  if id==T_VOID { _hash_tag(h,1); return }
  if id==T_BOOL { _hash_tag(h,2); return }
@@ -76,76 +208,178 @@ _hash_ty(sm const *Sema,id uint,h *crypto.Sha256):
  if t.kind==K_PTR||t.kind==K_SLICE:
   _hash_tag(h,if t.kind==K_PTR: 7 else: 8)
   _hash_tag(h,t.flag as byte)
-  _hash_ty(sm,t.a,h)
+  _hash_ty(sm,t.a,h,modules)
   return
- if t.kind==K_ARRAY { _hash_tag(h,9); _hash_num(h,t.b); _hash_ty(sm,t.a,h); return }
- if t.kind==K_OPT { _hash_tag(h,10); _hash_ty(sm,t.a,h); return }
+ if t.kind in K_ARRAY,K_OPT:
+  _hash_tag(h,if t.kind==K_ARRAY: 9 else: 10)
+  if t.kind==K_ARRAY: _hash_num(h,t.b)
+  _hash_ty(sm,t.a,h,modules)
+  return
  if t.kind==K_STRUCT:
   si=sm.structs[t.a]
   sig=signature(sm,id)
   if sig!=NO:
    ec=erased.contract(sm,id)
-   _hash_tag(h,if ec!=none: 18 else: 17); _hash_ty(sm,sig,h)
-   if c=ec: _hash_callable_errors(sm,c,h)
+   _hash_tag(h,if ec!=none: 18 else: 17)
+   _hash_ty(sm,sig,h,modules)
+   if c=ec: _hash_callable_errors(sm,c,h,modules)
+  elif si.invoke_plus_one!=0&&_site(sm,si.invoke_plus_one-1,h,modules): return
   elif str.starts_with(si.name,"__tup$"):
    _hash_tag(h,16)
    _hash_num(h,si.f_n)
-   for i..si.f_n: _hash_ty(sm,sm.sfields[si.f_s+i].ty,h)
+   for i..si.f_n: _hash_ty(sm,sm.sfields[si.f_s+i].ty,h,modules)
   else:
    _hash_tag(h,11)
    _hash_tag(h,si.is_mono as byte)
-   _hash_module(sm,h,if si.is_mono: si.orig_mod else: si.module)
+   _hash_str(h,_module(sm,if si.is_mono: si.orig_mod else: si.module,modules))
    _hash_str(h,if si.is_mono: si.orig_name else: si.name)
    _hash_num(h,if si.is_mono: si.orig_n else: 0)
-   if si.is_mono { for i..si.orig_n: _hash_ty(sm,sm.tids[si.orig_s+i],h) }
+   if si.is_mono: for i..si.orig_n: _hash_ty(sm,sm.tids[si.orig_s+i],h,modules)
   return
  if t.kind==K_ENUM:
   ei=sm.enums[t.a]
   _hash_tag(h,12)
   _hash_tag(h,ei.is_mono as byte)
-  _hash_module(sm,h,if ei.is_mono: ei.orig_mod else: ei.module)
+  _hash_str(h,_module(sm,if ei.is_mono: ei.orig_mod else: ei.module,modules))
   _hash_str(h,if ei.is_mono: ei.orig_name else: ei.name)
   _hash_num(h,if ei.is_mono: ei.orig_n else: 0)
-  if ei.is_mono { for i..ei.orig_n: _hash_ty(sm,sm.tids[ei.orig_s+i],h) }
+  if ei.is_mono: for i..ei.orig_n: _hash_ty(sm,sm.tids[ei.orig_s+i],h,modules)
   return
  if t.kind==K_IFACE:
   ii=sm.ifaces[t.a]
   _hash_tag(h,13)
-  _hash_module(sm,h,ii.module)
+  _hash_str(h,_module(sm,ii.module,modules))
   _hash_str(h,ii.name)
   return
- if t.kind==K_FNPTR:
-  if ec=borrowed_call.contract(sm,id) { _hash_tag(h,20); _hash_callable_errors(sm,ec,h) } else: _hash_tag(h,14)
+ if t.kind in K_FNPTR,K_CLOSURE:
+  closure=t.kind==K_CLOSURE
+  if ec=borrowed_call.contract(sm,id):
+   _hash_tag(h,if closure: 19 else: 20)
+   _hash_callable_errors(sm,ec,h,modules)
+  else: _hash_tag(h,if closure: 15 else: 14)
+  if closure: _hash_num(h,clos_eff(t))
   _hash_num(h,t.b)
-  for i..t.b: _hash_ty(sm,sm.tids[t.a+i],h)
-  _hash_ty(sm,t.c,h)
-  return
- if t.kind==K_CLOSURE:
-  if ec=borrowed_call.contract(sm,id) { _hash_tag(h,19); _hash_callable_errors(sm,ec,h) } else: _hash_tag(h,15)
-  _hash_num(h,clos_eff(t))
-  _hash_num(h,t.b)
-  for i..t.b: _hash_ty(sm,sm.tids[t.a+i],h)
-  _hash_ty(sm,clos_ret(t),h)
+  for i..t.b: _hash_ty(sm,sm.tids[t.a+i],h,modules)
+  _hash_ty(sm,if closure: clos_ret(t) else: t.c,h,modules)
 
-_hash_callable_errors(sm const *Sema,ec erased.Contract,h *crypto.Sha256):
+_hash_callable_errors(sm const *Sema,ec erased.Contract,h *_Hash,modules ?const *Vec<str>) uses alloc:
  if !ec.closed { _hash_tag(h,0); return }
  _hash_tag(h,1); _hash_num(h,ec.n)
  for i..ec.n:
   slot=ec.start+i; ty=err_payload.ty(sm,slot)
   _hash_str(h,sm.strs[slot]); _hash_tag(h,if ty==NO: 0 else: 1)
-  if ty!=NO: _hash_ty(sm,ty,h)
+  if ty!=NO: _hash_ty(sm,ty,h,modules)
 
-compact(sm const *Sema,base str,args const []uint) str uses alloc mem:
- h=crypto.sha256_init()
- h.update_str("qq-mono-name-v1")
+_identity(sm const *Sema,base str,args const []uint,out *str.Buf,sites ?*map.U64Map=none,
+ modules ?const *Vec<str>=none,target uint=NO) uses alloc:
+ h=_Hash{sum=crypto.sha256_init() =sites}
+ h.sum.update_str("qq-mono-name-v1")
  _hash_str(&h,base)
  _hash_num(&h,args.len)
- for arg in args: _hash_ty(sm,arg,&h)
- dig=h.finish_bytes()
- out=str.buf_with_cap(70)
- out.push(_compact_prefix(sm,base)); out.push("$h")
+ if target!=NO: _=_site(sm,target,&h,modules)
+ for arg in args: _hash_ty(sm,arg,&h,modules)
+ dig=h.sum.finish_bytes()
+ out.push("$h")
  hex="0123456789abcdef"
- for b in dig { out.push_byte(hex[(b>>4) as uint]); out.push_byte(hex[(b&15) as uint]) }
+ for b in dig:
+  out.push_byte(hex[(b>>4) as uint])
+  out.push_byte(hex[(b&15) as uint])
+
+// Include the declaring module even if the build uses only one Item.
+// Composites can contain local tuple numbers. Use their structural identity.
+_symbol_ty(sm const *Sema,id uint,out *str.Buf,modules ?const *Vec<str>=none) bool uses alloc:
+ if id<=T_BYTES:
+  _mangle_ty(sm,id,out)
+  return true
+ t=sm.tys[id]
+ mi=NO
+ if t.kind==K_STRUCT:
+  s=&sm.structs[t.a]
+  if s.is_mono||str.starts_with(s.name,"__tup$")||signature(sm,id)!=NO: return false
+  if s.invoke_plus_one!=0:
+   f=&sm.fns[s.invoke_plus_one-1]
+   if f.sub_n!=0||f.module>=sm.ctx.mods.len: return false
+   file=_file(sm,f)
+   for c in file: if c<=32||c>=127: return false
+   out.push("move@")
+   trap_table.append_clean(out,_module(sm,f.module,modules))
+   out.push_byte('/')
+   out.push(file)
+   out.push(f":{f.line}:{f.col}")
+   return true
+  mi=s.module
+ elif t.kind==K_ENUM:
+  if sm.enums[t.a].is_mono: return false
+  mi=sm.enums[t.a].module
+ elif t.kind==K_IFACE: mi=sm.ifaces[t.a].module
+ if mi>=sm.ctx.mods.len: return false
+ trap_table.append_clean(out,_module(sm,mi,modules))
+ out.push_byte('.')
+ _mangle_ty(sm,id,out)
+ true
+
+_profile_hash(sm const *Sema,base str,args const []uint,out *str.Buf,modules ?const *Vec<str>=none,
+ target uint=NO) uses alloc:
+ use sites=map.u64_new_fast()
+ _identity(sm,base,args,out,&sites,modules,target)
+
+// The backend numbers bridges by signature or function index. Share one
+// source-based key per group of helpers in both symbols and counters.
+pkg profile_helpers(sm const *Sema,sp *Pool,modules const *Vec<str>) Vec<str> uses alloc:
+ e=&sm.erased
+ names=vec.new<str>()
+ if e.types.len+e.adapters.len+e.fn_thunks.len+e.borrowed.readers.len==0: return names
+ names.grow_fill(sm.fns.len,"")
+ use b=str.buf_with_cap(80)
+ for t in e.types:
+  b.clear()
+  _profile_hash(sm,"erased",[t.ty],&b,modules)
+  key=b.as_str()
+  call=f"__erased{key}.__invoke$"
+  drop=f"__erased{key}.close"
+  names[t.invoke]=sp.take(&call)
+  names[t.close]=sp.take(&drop)
+ for a in e.adapters:
+  b.clear()
+  _profile_hash(sm,"adapter",[a.src,a.dst],&b,modules)
+  key=b.as_str()
+  call=f"__call{key}"
+  drop=f"__free{key}"
+  pack=f"__pack{key}"
+  names[a.invoke]=sp.take(&call)
+  names[a.destroy]=sp.take(&drop)
+  names[a.pack]=sp.take(&pack)
+ for t in e.fn_thunks:
+  b.clear()
+  b.push(if str.starts_with(sm.fns[t.thunk].name,"__callback_"): "__callback" else: "__fnclos")
+  _profile_hash(sm,"thunk",[t.sig_key],&b,modules,t.target)
+  names[t.thunk]=sp.dup(b.as_str())
+ for r in e.borrowed.readers:
+  b.clear()
+  b.push("__read_callback")
+  _profile_hash(sm,"reader",[r.ty],&b,modules)
+  names[r.read]=sp.dup(b.as_str())
+ names
+
+pkg move_label(sm const *Sema,id uint,out *str.Buf) uses alloc:
+ if _symbol_ty(sm,id,out): return
+ out.push("move")
+ _profile_hash(sm,"move",[id],out)
+
+pkg symbol(sm const *Sema,base str,args const []uint,out *str.Buf,modules const *Vec<str>) uses alloc:
+ out.push(base)
+ start=out.len
+ for arg in args:
+  out.push_byte('$')
+  if !_symbol_ty(sm,arg,out,modules)||out.len>4096:
+   out.truncate(start)
+   _profile_hash(sm,base,args,out,modules)
+   return
+
+compact(sm const *Sema,base str,args const []uint) str uses alloc mem:
+ out=str.buf_with_cap(78)
+ out.push(_compact_prefix(sm,base))
+ _identity(sm,base,args,&out)
  sm.ctx.sp.take(&out)
 
 _compact_prefix(sm const *Sema,base str) str uses alloc mem:
@@ -158,13 +392,22 @@ _compact_prefix(sm const *Sema,base str) str uses alloc mem:
  if out.len==0: out.push_byte('q')
  sm.ctx.sp.take(&out)
 
-is_compact_name(name str) bool:
- if name.len<67||name.len>78: return false
- i=name.len-66
- if name[i..i+2]!="$h": return false
- for b in name[i+2..]:
-  if !((('0'<=b<='9')||('a'<=b<='f'))): return false
+_digest(s str) bool:
+ if s.len!=66||!str.starts_with(s,"$h"): return false
+ for b in s[2..]: if !(('0'<=b<='9')||('a'<=b<='f')): return false
  true
+
+is_compact_name(name str) bool:
+ 67<=name.len<=78&&_digest(name[name.len-66..])
+
+// Only full, compiler-generated signature keys can stand alone across builds.
+pkg profile_bridge(name str) bool:
+ reader="__read_callback"
+ if str.starts_with(name,reader): return _digest(name[reader.len..])
+ prefix="__erased"
+ if !str.starts_with(name,prefix): return false
+ dot=str.index_of_byte(name,'.') else return false
+ (name[dot..] in ".__invoke$",".close")&&_digest(name[prefix.len..dot])
 
 try_mangle(sm const *Sema,base str,args const []uint) str uses alloc mem:
  if base.len>4096: return compact(sm,base,args)

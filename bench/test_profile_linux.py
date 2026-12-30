@@ -2,6 +2,7 @@
 import argparse
 import errno
 import hashlib
+import json
 import os
 import platform
 import shutil
@@ -13,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from qq_profile import build, linux, report, run, sampling
+from qq_profile import build, compare, linux, report, run, sampling
 
 QQ = None
 HOST = platform.machine()
@@ -155,6 +156,272 @@ main() int uses io alloc sync panic:
  print_u(recurse(3)+worker.join())
  0
 """
+
+
+class Symbols(unittest.TestCase):
+    counters = sys.platform == "linux" and HOST in linux.ARCH
+
+    def setUp(self):
+        if not QQ:
+            self.skipTest("pass --qq for direct ELF integration")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def build(self, src, capture=None):
+        exe = self.root / "app"
+        cmd = [QQ, "build", "--profile", "--verify-output", "-t", "x86_64-linux", "-o", exe, src]
+        subprocess.run(cmd, check=True, timeout=30)
+        _, _, ranges = linux._elf(exe)
+        if capture and self.counters:
+            subprocess.check_output([QQ, "profile", "--allocations", "--save", self.root / capture, src], timeout=30)
+        names = {name for i in range(len(ranges.starts)) for name in ranges.labels(i)}
+        # Discard only the build-local ordinal, as the profile comparison does.
+        return {n.rsplit("$", 1)[0] if "$" in n and n.rsplit("$", 1)[1].isdigit() else n for n in names}
+
+    def compare(self, focus):
+        cmd = [QQ, "profile", "--compare", self.root / "before", self.root / "after", "--focus", focus, "--json"]
+        return json.loads(subprocess.check_output(cmd, timeout=30))["hotspots"]
+
+    def test_generic_symbol_identity(self):
+        self.check_identity(self.root, "")
+
+    def sync(self, project):
+        paths = patch.dict(os.environ, QQ_HOME=str(self.root / "home"), QQ_CACHE=str(self.root / "cache"))
+        paths.start()
+        self.addCleanup(paths.stop)
+        qq = shutil.which(QQ) or QQ
+        subprocess.check_output([Path(qq).resolve(), "sync", "--json"], cwd=project, timeout=30)
+
+    def test_dependency_symbol_identity(self):
+        project = self.root / "project"
+        project.mkdir()
+        (project / "qq.toml").write_text('name="app"\n[deps]\nleft={path="../left"}\nright={path="../right"}\n')
+        self.check_identity(project, "@")
+
+    def check_identity(self, project, prefix):
+        # Both builds call the same functions with an Item from a different model.qq.
+        src = project / "value.qq"
+        for side in ("left", "right"):
+            folder = self.root / side
+            folder.mkdir()
+            (folder / "model.qq").write_text("struct Item: n uint\nid<T>(x T) T: x\n")
+            if prefix:
+                (folder / "qq.toml").write_text(f'name="{side}"\nversion="1.0.0"\n')
+                (folder / "lib.qq").write_text("id(n uint) uint: n\n")
+        if prefix:
+            self.sync(project)
+        nested = set()
+        expected = []
+        for side, capture, delta in (("left", "before", -1), ("right", "after", 1)):
+            src.write_text(f"""import {side}/model as item
+struct Box<T>: val T
+Box<T>.get() T: val
+size<T>(x T) uint uses alloc:
+ trust {{ free(alloc(20)) }}
+ x.n
+size_box<T>(x T) uint uses alloc:
+ trust {{ free(alloc(30)) }}
+ x.val.n
+main() uses io alloc:
+ b=Box<item.Item>{{item.Item{{item.id(args_len())}}}}
+ print_u(size(b.get())+size_box(b))
+""")
+            labels = self.build(src, capture)
+            module = f"{prefix}{side}/model"
+            for name in (f"size${module}.Item", f"Box${module}.Item.get", f"{module}.id$u64"):
+                self.assertIn(name, labels)
+            digest, = [s for s in labels if s.startswith("size_box$h")]
+            nested.add(digest)
+            expected.extend([(f"value.size<{module}.Item>", delta, 20 * delta),
+                             (f"value.size_box<value.Box<{module}.Item>>", delta, 30 * delta)])
+        self.assertEqual(len(nested), 2)
+        if self.counters:
+            rows = self.compare("size")
+            actual = [(r["name"], r["calls"]["delta"], r["requested_bytes"]["delta"]) for r in rows]
+            self.assertCountEqual(actual, expected)
+
+    def test_dependency_alias_order(self):
+        # The direct import and its re-export must both keep the same dependency root.
+        pkg = self.root / "vendor"
+        pkg.mkdir()
+        (pkg / "qq.toml").write_text('name="lib"\nversion="1.0.0"\n')
+        (pkg / "lib.qq").write_text("id(x uint) uint: x\n")
+        (pkg / "model.qq").write_text('pub import "./inner": Item\nplain(x uint) uint: x\n')
+        (pkg / "inner.qq").write_text("struct Item: n uint\n")
+        (self.root / "qq.toml").write_text('name="app"\n[deps]\nlib={path="vendor"}\n')
+        src = self.root / "app.qq"
+        imports = ["import lib/model as a\n", 'import "./vendor/model" as b\n']
+        self.sync(self.root)
+        for capture in ("before", "after"):
+            src.write_text("".join(imports) + """size<T>(x T) uint uses alloc:
+ trust { free(alloc(20)) }
+ x.n
+main() uses io alloc: print_u(size(a.Item{b.plain(args_len())}))
+""")
+            names = self.build(src, capture)
+            self.assertIn("@lib/model.plain", names)
+            self.assertIn("size$@lib/inner.Item", names)
+            imports.reverse()
+        if self.counters:
+            row, = self.compare("size")
+            self.assertEqual(row["name"], "app.size<@lib/inner.Item>")
+            self.assertEqual(row["requested_bytes"], dict(before=20, after=20, delta=0))
+
+    def test_named_callback(self):
+        # The same named target can move. A different target can take its old line.
+        src = self.root / "app.qq"
+        targets = []
+        for name, prefix in (("inc", ""), ("inc", "skip(x uint) uint: x\n"), ("add", "")):
+            src.write_text(prefix + f"""{name}(x uint) uint: x+1
+apply(f Fn(uint) uint) uint: f(3)
+main() uses io: print_u(apply({name}))
+""")
+            target, = [n for n in self.build(src) if n.startswith("__fnclos")]
+            targets.append(target)
+        self.assertEqual(targets[0], targets[1])
+        self.assertNotEqual(targets[0], targets[2])
+
+    def test_erased_allocations(self):
+        # Adding a function renumbers both adapters at this one move expression.
+        nested = self.root / "nested"
+        nested.mkdir()
+        (nested / "model.qq").write_text("""apply(f OwnedFn(uint) uint) uint uses alloc: f(3)
+work<T>(n T) uint uses alloc: apply(move |x| { x+(n as uint) })
+""")
+        src = self.root / "app.qq"
+        groups = []
+        for capture, extra in (("before", ""), ("after", "skip(x uint) uint: x\n")):
+            src.write_text("import nested/model as m\n" + extra + """main() uses io alloc:
+ print_u(m.work(args_len())+m.work(args_len() as u32))
+""")
+            names = self.build(src, capture)
+            helpers = {n for n in names if n.startswith(("nested/model.__", "__erased$h"))}
+            self.assertEqual(sum(n.endswith(".__invoke$") for n in helpers), 1, names)
+            self.assertEqual(sum(".__pack$" in n for n in helpers), 2, helpers)
+            groups.append(helpers)
+            if self.counters:
+                records = json.loads((self.root / capture).read_bytes())["records"].values()
+                self.assertFalse(any("<lambda@1:" in r["name"] for r in records))
+                self.assertTrue(helpers.issubset(r["name"] for r in records), helpers)
+        self.assertEqual(*groups)
+        if self.counters:
+            rows = self.compare("__pack")
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                self.assertIn(row["name"], groups[0])
+                self.assertEqual(row["calls"], dict(before=1, after=1, delta=0))
+                self.assertEqual(row["requested_bytes"]["delta"], 0)
+
+    def test_shared_bridges(self):
+        # Only the import order changes. The first use of a signature owns neither bridge.
+        (self.root / "target.qq").write_text("inc(n uint) uint!bad(uint): fail bad(n)\n")
+        for side in ("left", "right"):
+            (self.root / f"{side}.qq").write_text("""import target
+apply(f OwnedFn(uint) uint) uint uses alloc: f(3)
+recover(cb Fn(uint) uint!bad(uint),n uint) uint: cb(n) catch { bad(v): v }
+work<T>(n T) uint uses alloc: apply(move |x| { x+(n as uint) })+recover(target.inc,n as uint)
+""")
+        src = self.root / "app.qq"
+        groups, profiles = [], []
+        for capture, a, b in (("before", "left", "right"), ("after", "right", "left")):
+            src.write_text(f"""import {a}
+import {b}
+main() uses io alloc: print_u(left.work(4)+right.work(5))
+""")
+            names = self.build(src, capture)
+            shared = {n for n in names if n.startswith(("__erased$h", "__read_callback$h"))}
+            self.assertEqual(len(shared), 3, names)
+            thunk, = [n for n in names if n.startswith("target.__callback$h")]
+            groups.append((shared, thunk))
+            if self.counters:
+                profile = json.loads((self.root / capture).read_bytes())
+                profiles.append(profile)
+                records = {r["name"]: r for r in profile["records"].values()}
+                for name in shared:
+                    r = records[name]
+                    self.assertEqual((r["file"], r["line"], r["column"]), (None, 0, 0))
+                self.assertEqual((records[thunk]["file"], records[thunk]["line"]), ("target.qq", 1))
+        self.assertEqual(*groups)
+        if self.counters:
+            for focus, count in (("__erased", 2), ("__read_callback", 1), ("target.__callback", 1)):
+                rows = self.compare(focus)
+                self.assertEqual(rows, compare.compare(*profiles, 5, focus)["hotspots"])
+                self.assertEqual(len(rows), count)
+                for row in rows:
+                    self.assertIn(row["name"], shared | {thunk})
+                    self.assertEqual(row["calls"], dict(before=2, after=2, delta=0))
+
+    def test_bridge_keys(self):
+        from test_profile_compare import direct, elf_capture, events_capture
+
+        def check(pair, expected):
+            for path, data in zip(("before", "after"), pair):
+                (self.root / path).write_text(json.dumps(data))
+            rows = self.compare("__")
+            self.assertEqual(rows, compare.compare(*pair, 5, "__")["hotspots"])
+            self.assertEqual([r["name"] for r in rows], [expected])
+
+        unknown = "[unresolved or shared]"
+        invoke = "__erased$h" + "a"*64 + ".__invoke$"
+        reader = "__read_callback$h" + "b"*64
+        for name in (invoke, reader, invoke+"$1", "left."+invoke, reader[:-1], reader[:-1]+"F"):
+            expected = name if name in (invoke, reader) else unknown
+            pair = [elf_capture(name, d) for d in "ab"]
+            for data in pair:
+                frame, = data["frames"].values()
+                del frame["file"], frame["line"]
+            check(pair, expected)
+            check([direct(("qqf_1", name, 0, 0, 2, 0), digest=d) for d in "ab"], expected)
+            if expected != unknown:
+                for data in pair:
+                    key, = data["frames"]
+                    data["frames"][key]["alias_count"] = 2
+                    data["shared_symbols"] = {key: [dict(symbol=name), dict(symbol="other")]}
+                check(pair, unknown)
+                for data in pair:
+                    frame, = data["frames"].values()
+                    del frame["alias_count"], frame["image_start"], frame["image_end"]
+                    del data["shared_symbols"], data["leaf_sites"]
+                check(pair, unknown)
+        pair = [events_capture(False) for _ in range(2)]
+        for data, d in zip(pair, "ab"):
+            data["build"]["artifact_sha256"] = d*64
+            data["records"]["qqf_2"]["name"] = invoke
+        check(pair, unknown)
+
+    def test_move_specializations(self):
+        # Two sites on one line and two instantiations of one site, nested in Box<F>.
+        # Adding an unrelated expression changes every local closure number.
+        program = """bias() uint: 2
+struct Box<F>: f F
+apply<T>(x T,n uint) uint uses alloc:
+ acc=n
+ for i..n:
+  trust { free(alloc(20)) }
+  acc+=x.f(i)
+ acc
+box<F>(f F) uint uses alloc: apply(Box<F>{f},500)
+via<T>(t T) uint uses alloc: box(move |x uint| { x+(t as uint) })
+main() uses io alloc:
+ t=args_len()+bias()
+ print_u(box(move |x uint| { x+t })+box(move |x uint| { t+x }))
+ print_u(via(t)+via(t as u32))
+"""
+        src = self.root / "move.qq"
+        labels = []
+        for suffix, value in (("before", "2"), ("after", "1+1")):
+            src.write_text(program.replace("uint: 2", "uint: " + value))
+            sites = {s for s in self.build(src, suffix) if s.startswith(("apply$", "box$"))}
+            self.assertEqual(len(sites), 8, sites)
+            labels.append(sites)
+        self.assertEqual(*labels)
+        if self.counters:
+            rows = self.compare("apply")
+            self.assertEqual(len(rows), 4)
+            for row in rows:
+                self.assertEqual(row["calls"], dict(before=1, after=1, delta=0))
+                self.assertEqual(row["requested_bytes"]["delta"], 0)
 
 
 class Direct(unittest.TestCase):

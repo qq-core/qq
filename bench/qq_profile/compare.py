@@ -1,4 +1,5 @@
 """Compare full captures before ranking drops records or stacks."""
+import re
 from collections import Counter
 
 if __package__:
@@ -15,6 +16,9 @@ _RUNTIME = {"__qq_rt_memmove", "__qq_rt_memzero", "__qq_rt_memset", "__qq_rt_str
             "__qq_rt_realpath_walk", "__qq_rt_cstr", "__qq_rt_fmt_u64",
             "__qq_rt_close", "__qq_rt_open", "__qq_rt_path_kind", "__qq_rt_realpath",
             "__qq_rt_read", "__qq_rt_write", "__qq_rt_alloc", "__qq_rt_free", "__qq_rt_realloc", "__qq_rt_heap_lock"}
+
+
+_BRIDGE = re.compile(r"__erased\$h[0-9a-f]{64}\.(?:__invoke\$|close)|__read_callback\$h[0-9a-f]{64}")
 
 
 def _delta(before, after):
@@ -41,9 +45,11 @@ def _identities(profile, duplicates, same_binary, focus, local):
     counters = profile["method"] in events.ALLOCATION_METHODS
     frames = profile["records" if counters else "frames"]
     elf = profile["unit"] == "cpu_samples"
+    direct = profile["method"] == build.DIRECT_ALLOCATIONS
     keys = {}
     for key, frame in frames.items():
         file, name = _source(frame, same_binary)
+        bridge = not file and (elf or direct) and _BRIDGE.fullmatch(name)
         if local is not None and (counters or file):
             # Several generated helpers can share a source location. Keep the ID for the same binary.
             symbol = key if counters else frame["symbol"]
@@ -53,10 +59,11 @@ def _identities(profile, duplicates, same_binary, focus, local):
             line = frame.get("line", 0) if (file, name) in duplicates else 0
             col = frame.get("column", 0) if line else 0
             keys[key] = file, name, line, col, ""
-        elif (elf and frame.get("image_start") and not frame.get("alias_count") and
-              name == frame.get("symbol") and name in _RUNTIME):
+        elif (direct and bridge or
+              elf and frame.get("image_start") and not frame.get("alias_count") and
+              name == frame.get("symbol") and (name in _RUNTIME or bridge)):
             keys[key] = "", name, 0, 0, frame.get("image", "")
-        elif not same_binary and (key.startswith("qqf_") or "image_start" in frame or "alias_count" in frame):
+        elif not same_binary and (bridge or key.startswith("qqf_") or "image_start" in frame or "alias_count" in frame):
             keys[key] = "", "[unresolved or shared]", 0, 0, ""
         else:
             keys[key] = "", name, 0, 0, frame.get("image", "")

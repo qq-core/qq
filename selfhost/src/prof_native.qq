@@ -7,21 +7,41 @@ pkg counter_offset(fid,n uint) uint: (if fid<n: fid else: n)*32
 pkg write_labels(sp *pool.Pool,sm *tys.Sema,exe str) bool uses io alloc mem:
  use buf=str.buf_new()
  out=&buf
- use names=map.str_new()
- cost.init_labels(sm.ctx,sp,&names)
  use files=dwarf_line.source_labels(sm,sp)
+ // Qualify nested type arguments with the same relative paths as ELF symbols.
+ ctx=sm.ctx
+ use labels=pool.pool_new()
+ use names=mono_name.profile_modules(ctx,&labels)
+ use helpers=mono_name.profile_helpers(sm,&labels,&names)
+ use saved=vec.with_cap<str>(ctx.mods.len)
+ for m in ctx.mods: saved.push(sp.dup(m.name))
+ defer: for i,name in saved: sm.ctx.mods[i].name=name
+ for i,name in names:
+  label=ctx.sp.dup(name)
+  ctx.mods[i].name=label
+ use targets=vec.new<uint>()
  use text=str.buf_new()
  for fid..sm.fns.len:
-  f=sm.fns[fid]
+  f=&sm.fns[fid]
+  src=mono_name.profile_source(sm,fid,&targets)
   text.clear()
-  if f.module<sm.ctx.mods.len: cost.fn_name(sm,fid,&text,&names)
+  if f.erased_helper:
+   owner=if src==ast.NO: ast.NO else: sm.fns[src].module
+   if owner<names.len:
+    text.push(names[owner])
+    text.push_byte('.')
+   text.push(helpers[fid])
+  elif f.module<sm.ctx.mods.len:
+   cost.fn_name(sm,fid,&text,qualified=true)
   else: text.push(f.name)
   out.push("{\"name\":")
   json.push_str(out,text.as_str())
   out.push(",\"file\":")
-  if f.file>=files.len||files[f.file]=="":
+  file=if src==ast.NO: ast.NO else: sm.fns[src].file
+  if file>=files.len||files[file]=="":
    out.push("null,\"line\":0,\"column\":0}\n")
   else:
-   json.push_str(out,files[f.file])
-   out.push(f",\"line\":{f.line},\"column\":{f.col}}}\n")
+   decl=&sm.fns[src]
+   json.push_str(out,files[file])
+   out.push(f",\"line\":{decl.line},\"column\":{decl.col}}}\n")
  cli_aux.write_file_out(pkg_cache.join_raw(sp,str.path_dir(exe),"labels"),buf.as_str(),false)

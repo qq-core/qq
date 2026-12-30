@@ -141,6 +141,10 @@ collect_fn_syms(sm const *tys.Sema,sp *pool.Pool,fn_pos,fn_end const *Vec<uint>,
  count+=callbacks.len
  out=vec.with_cap<Sym>(sm.fns.len+4+count)
  use tmp = str.buf_with_cap(64)
+ use args=vec.new<uint>()
+ use modules=mono_name.profile_modules(sm.ctx,sp)
+ use helpers=mono_name.profile_helpers(sm,sp,&modules)
+ use targets=vec.new<uint>()
  // A method and a module function can share a display name. Reserve
  // generated names first and resolve remaining ties in function order.
  use used=map.str_with_cap(sm.fns.len+3+count)
@@ -156,10 +160,29 @@ collect_fn_syms(sm const *tys.Sema,sp *pool.Pool,fn_pos,fn_end const *Vec<uint>,
   tmp.clear()
   if f.is_test {tmp.push("test.");trap_table.append_clean(&tmp,f.name)}
   else:
-   if f.module>0&&f.module<sm.ctx.mods.len:
-    trap_table.append_clean(&tmp,sm.ctx.mods[f.module].name);tmp.push_byte('.')
-   if f.recv != ast.NO { tmp.push(sm.recv_name(f.recv)); tmp.push_byte('.') }
-   tmp.push(f.name)
+   // Anonymous function numbers change when another closure is inserted in the same file.
+   callback=mono_name.profile_lambda(f)
+   specialized=callback||f.is_mono&&f.decl!=0
+   src=mono_name.profile_source(sm,fid,&targets)
+   owner=if src==ast.NO: ast.NO else: sm.fns[src].module
+   if owner>0&&owner<modules.len:
+    trap_table.append_clean(&tmp,modules[owner])
+    tmp.push_byte('.')
+   if f.erased_helper: tmp.push(helpers[fid])
+   elif specialized:
+    args.clear()
+    for i..f.sub_n: args.push(sm.substs[f.sub_s+i].ty)
+    if callback:
+     label=f"<lambda@{f.line}:{f.col}>"
+     mono_name.symbol(sm,label,args[..],&tmp,&modules)
+    else:
+     fd=&sm.ctx.fndecls[(f.decl as uint)-1]
+     n=f.sub_n-fd.tp_n
+     if fd.recv.len!=0:
+      mono_name.symbol(sm,fd.recv,args[..n],&tmp,&modules)
+      tmp.push_byte('.')
+     mono_name.symbol(sm,fd.name,args[n..],&tmp,&modules)
+   else: mono_name.plain_name(sm,f,&tmp)
    // Generic receivers from different modules may share the same display name.
    if f.is_mono {tmp.push_byte('$');tmp.push_u64(fid)}
   while used.has(tmp.as_str()) {tmp.push_byte('$');tmp.push_u64(fid)}

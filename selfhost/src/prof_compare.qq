@@ -65,7 +65,7 @@ _duplicates(sp *pool.Pool,p const *Profile,dup *map.StrMap,same bool) uses alloc
   if local.has(b.as_str()): dup.set(sp.dup(b.as_str()),1)
   else: local.set(sp.dup(b.as_str()),1)
 
-_key(f Frame,dup const *map.StrMap,same,elf bool,b *Buf) _Key uses alloc:
+_key(f Frame,dup const *map.StrMap,same,elf,direct bool,b *Buf) _Key uses alloc:
  // Direct symbols can themselves be named qqf_*. In C11 the same prefix can be a generated id.
  if f.file!=""&&(elf||f.name!=f.symbol||!str.starts_with(f.name,"qqf_")):
   name=_name(f,same)
@@ -73,11 +73,13 @@ _key(f Frame,dup const *map.StrMap,same,elf bool,b *Buf) _Key uses alloc:
   k=_Key{file=f.file =name}
   if dup.has(b.as_str()) {k.line=f.line;k.column=f.column}
   return k
- // The ELF writer reserves these names for exact runtime ranges without source rows.
- if elf&&f.start!=0&&f.alias_count==0&&f.name==f.symbol&&elf64.runtime(f.name):
+ // Signature bridges have no declaration. Keep only exact generated names.
+ symbol=elf&&f.start!=0&&f.alias_count==0&&f.name==f.symbol
+ bridge=(elf||direct)&&mono_name.profile_bridge(f.name)
+ if symbol&&(elf64.runtime(f.name)||bridge)||direct&&bridge:
   return _Key{name=f.name image=f.image}
  // An offset or a compiler-generated number identifies only one artifact.
- if !same&&(str.starts_with(f.id,"qqf_")||f.start!=0||f.alias_count!=0):
+ if !same&&(str.starts_with(f.id,"qqf_")||f.start!=0||f.alias_count!=0||bridge):
   return _Key{name="[unresolved or shared]"}
  _Key{name=f.name image=f.image}
 
@@ -104,7 +106,7 @@ _merge(sp *pool.Pool,left,right const *Profile,first,second const []Counts,focus
    token=id
    if id!="": key=_Key{file=f.file name=f.name line=f.line column=f.column =id}
    else:
-    key=_key(f,&dup,same,p.unit=="cpu_samples",&b)
+    key=_key(f,&dup,same,p.unit=="cpu_samples",p.method=="direct.allocations",&b)
     _source(&b,key.file,key.name)
     b.push(f":{key.line}:{key.column}:{key.image}")
     token=b.as_str()

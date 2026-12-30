@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from direct_host import direct_runner, verified_artifact
+from profile_elf_labels import check_lambda_labels
 
 ROOT = Path(__file__).resolve().parents[1]
 # The RISC-V frame pointer points above the saved pair. The others point at it.
@@ -383,6 +384,7 @@ main() int uses io alloc:
 
 
 def check(qq, src, target, remote):
+    check_lambda_labels(qq, src.parent, target, run)
     runner = direct_runner(target, ROOT)
     use_gdb = shutil.which("gdb") if runner == () else remote and runner and "qemu" in runner[0]
     if target in ("x86_64-linux", "aarch64-linux"):
@@ -439,17 +441,16 @@ main() uses io:
 """)
     external = root / "external"
     external.mkdir()
-    names = ("worker.walk", "second_worker.walk")
     cases = (
-        ("relative", ["src/main.qq"], root, root, names),
-        ("absolute", [entry], root, root, names),
-        ("mixed", [entry, "src/second/worker.qq"], root, root, ("first_worker.walk", "worker.walk")),
-        ("external", [entry], external, src, names),
-        ("external-mixed", [entry, "../src/second/worker.qq"], external, external,
-         ("first_worker.walk", "worker.walk")),
+        ("relative", ["src/main.qq"], root, root),
+        ("absolute", [entry], root, root),
+        ("mixed", [entry, "src/second/worker.qq"], root, root),
+        ("external", [entry], external, src),
+        ("external-mixed", [entry, "../src/second/worker.qq"], external, external),
     )
+    symbols = ("first/worker.walk", "second/worker.walk")
     for target in FRAMES:
-        for mode, inputs, cwd, source_dir, symbols in cases:
+        for mode, inputs, cwd, source_dir in cases:
             if mode != "absolute" and target != "x86_64-linux":
                 continue
             exe = root / f"{target}-{mode}-paths"

@@ -90,8 +90,14 @@ def main():
             if flags == ["--release"]:
                 assert not found, found
                 continue
-            for label in ("_vec.Vec$Row.push", "_Worker.build", "___qq_entry", "___qq_init"):
-                assert sum(n == label or n.startswith(label + "$") for n in found) == 2, (label, found)
+            expected = {
+                "_std/vec.Vec$first.Row.push": 1, "_std/vec.Vec$other.Row.push": 1,
+                "_Worker.build": 2, "___qq_entry": 2, "___qq_init": 2,
+            }
+            for label, copies in expected.items():
+                count = sum(n == label or n.startswith(label + "$") for n in found)
+                if count != copies:
+                    raise AssertionError((label, copies, count, found))
             for name in ("_walk", "_main"):
                 # The function address precedes allocation, the x29/x30 save and mov x29,sp.
                 start = found[name]

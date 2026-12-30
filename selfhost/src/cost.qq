@@ -9,29 +9,40 @@ pkg init_labels(ctx const *Ctx, lp *pool.Pool, labels *map.StrMap) uses alloc:
   if d.kind in DK_STRUCT,DK_ENUM,DK_IFACE:
    labels.set(lp.dup(d.name), labels.has(d.name) as uint)
 
-_types(sm *Sema, start, n uint, out *Buf, labels *map.StrMap):
+_types(sm *Sema,start,n uint,out *Buf,labels *map.StrMap,qualified bool):
  if n == 0: return
  out.push_byte('<')
  for j..n:
   if j > 0: out.push_byte(',')
-  out.push(sm.fmt_ty(sm.substs[start + j].ty,labels))
+  id=sm.substs[start+j].ty
+  concrete=false
+  label=ty_text.format(sm,id,labels,if qualified: &concrete else: none,qualified)
+  if concrete: mono_name.move_label(sm,id,out)
+  else: out.push(label)
  out.push_byte('>')
 
-_name(sm *Sema, f const *FnInfo, out *Buf, labels *map.StrMap):
+_name(sm *Sema,f const *FnInfo,out *Buf,labels *map.StrMap,qualified bool=false):
  if f.is_test { out.push(f.name); return }
  out.push(sm.ctx.mods[f.module].name); out.push_byte('.')
  if f.decl == 0:
-  out.push(f"<lambda@{f.line}:{f.col}>"); _types(sm, f.sub_s, f.sub_n, out,labels)
+  if qualified&&!mono_name.profile_lambda(f):
+   mono_name.plain_name(sm,f,out)
+   return
+  out.push(f"<lambda@{f.line}:{f.col}>")
+  _types(sm,f.sub_s,f.sub_n,out,labels,qualified)
   return
  fd = sm.ctx.fndecls[(f.decl as uint) - 1]
  rn = f.sub_n - fd.tp_n
  if fd.recv.len > 0:
-  out.push(fd.recv); _types(sm, f.sub_s, rn, out,labels); out.push_byte('.')
- out.push(fd.name); _types(sm, f.sub_s + rn, fd.tp_n, out,labels)
+  out.push(fd.recv)
+  _types(sm,f.sub_s,rn,out,labels,qualified)
+  out.push_byte('.')
+ out.push(fd.name)
+ _types(sm,f.sub_s+rn,fd.tp_n,out,labels,qualified)
 
-pkg fn_name(sm *Sema,fid uint,out *Buf,index ?*map.StrMap=none) uses alloc mem:
+pkg fn_name(sm *Sema,fid uint,out *Buf,index ?*map.StrMap=none,qualified bool=false) uses alloc mem:
  f=sm.fns[fid];labels=map.str_new()
- _name(sm,&f,out,index??&labels)
+ _name(sm,&f,out,index??&labels,qualified)
 
 // Match the label we actually emitted. A short type name can denote distinct
 // checked types in different modules, so reject duplicate spellings.
