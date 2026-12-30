@@ -1,0 +1,203 @@
+/// Index successive editor changes by line and UTF-16 column. Leaves refer to
+/// byte offsets in the append-only edit buffer, so growth never moves a view.
+import ast.*
+import std/bytes: read_u64_le
+
+const CHUNK=512
+
+struct Size:
+ n,lines,column,units uint
+ lf,cr bool
+
+struct Node:
+ size Size
+ left,right,height,start uint
+
+pkg struct Tree:
+ nodes Vec<Node>
+ root,tail,tail_end uint
+
+Tree.close() uses alloc: nodes.close()
+
+Size._point() uint: (lines<<32)|column
+
+// CRLF counts once even when the two bytes came from separate changes.
+_sum(a,b Size) Size:
+ if a.n==0: return b
+ if b.n==0: return a
+ rows=a.lines+b.lines
+ if a.cr&&b.lf: rows--
+ col=if b.lines==0: a.column+b.column else: b.column
+ Size{a.n+b.n rows col a.units+b.units a.lf b.cr}
+
+_measure(s str) Size:
+ // Skip groups of single-unit ASCII characters without a line break.
+ i=0
+ while s.len-i>=8:
+  w=read_u64_le(s,i)
+  if (w|(w-0x2020_2020_2020_2020))&0x8080_8080_8080_8080!=0: break
+  i+=8
+ lines=0;last=0
+ for at in i..s.len:
+  if s[at] in '\r','\n':
+   if s[at]=='\r'||at==0||s[at-1]!='\r': lines++
+   last=at+1
+ col=if last==0: i+lsp.utf16(s[i..]) else: lsp.utf16(s[last..])
+ units=if last==0: col else: i+lsp.utf16(s[i..last])+col
+ Size{s.len lines col units s[0]=='\n' s[s.len-1]=='\r'}
+
+Tree._put(id uint,v Node) uint uses alloc:
+ if id!=0 {nodes[id]=v;return id}
+ nodes.push(v)
+ nodes.len-1
+
+Tree._branch(id,a,b uint) uint uses alloc:
+ x=nodes[a];y=nodes[b]
+ h=if x.height>y.height: x.height else: y.height
+ _put(id,Node{size=_sum(x.size,y.size) left=a right=b height=h+1})
+
+// Joining AVL subtrees can increase the height of one child by one.
+Tree._balance(id,a,b uint) uint uses alloc:
+ x=nodes[a];y=nodes[b]
+ if x.height>y.height+1:
+  m=nodes[x.right]
+  if nodes[x.left].height>=m.height:
+   _=_branch(id,x.right,b)
+   return _branch(a,x.left,id)
+  _=_branch(a,x.left,m.left)
+  _=_branch(id,m.right,b)
+  return _branch(x.right,a,id)
+ if y.height>x.height+1:
+  m=nodes[y.left]
+  if nodes[y.right].height>=m.height:
+   _=_branch(id,a,y.left)
+   return _branch(b,id,y.right)
+  _=_branch(id,a,m.left)
+  _=_branch(b,m.right,y.right)
+  return _branch(y.left,id,b)
+ _branch(id,a,b)
+
+Tree._join(a,b uint,id uint=0) uint uses alloc:
+ if a==0: return b
+ if b==0: return a
+ x=nodes[a];y=nodes[b]
+ if x.height>y.height+1:
+  r=_join(x.right,b,id)
+  return _balance(a,x.left,r)
+ if y.height>x.height+1:
+  l=_join(a,y.left,id)
+  return _balance(b,l,y.right)
+ _branch(id,a,b)
+
+Tree._piece(data str,start,end uint,id uint=0) uint uses alloc:
+ _put(id,Node{size=_measure(data[start..end]) height=1 =start})
+
+// A leaf owns the full character straddling a split, even at the end of the buffer.
+_boundary(data str,at,end uint) uint:
+ if at>=end: return end
+ while at<end&&data[at]&192==128: at++
+ at
+
+Tree._build(data str,start,end uint) uint uses alloc:
+ if start==end: return 0
+ if end-start<=CHUNK: return _piece(data,start,end)
+ mid=_boundary(data,(start+end)/2,end)
+ a=_build(data,start,mid)
+ b=_build(data,mid,end)
+ _join(a,b)
+
+pkg Tree.reset(n uint) uses alloc:
+ nodes.clear()
+ nodes.push(Node{})
+ root=0;tail=0;tail_end=n
+
+// Leave the untouched suffix contiguous. Read past an equal boundary so a
+// CR at the end of the prefix can still join an LF at the start of the tail.
+Tree._extend(data str,point uint) uses alloc:
+ while tail<tail_end&&nodes[root].size._point()<=point:
+  next=_boundary(data,tail+CHUNK,tail_end)
+  part=_piece(data,tail,next)
+  joined=_join(root,part)
+  root=joined
+  tail=next
+
+// Reuse the split path for the two resulting trees. Only the leaf at the
+// boundary needs new byte and column counts.
+Tree._split(data str,id,at uint) (uint,uint) uses alloc:
+ if at==0: return (0,id)
+ n=nodes[id]
+ if at==n.size.n: return (id,0)
+ if n.height==1:
+  mid=n.start+at
+  _=_piece(data,n.start,mid,id)
+  return (id,_piece(data,mid,n.start+n.size.n))
+ left=nodes[n.left].size.n
+ if at==left: return (n.left,n.right)
+ if at<left:
+  first,last=_split(data,n.left,at)
+  return (first,_join(last,n.right,id))
+ first,last=_split(data,n.right,at-left)
+ (_join(n.left,first,id),last)
+
+struct Offset: at,units uint
+
+// At a line boundary prefer the right subtree. If the previous leaf ended
+// with CR, skip a joining LF before looking up the first character.
+Tree._locate(data str,point uint) ?Offset:
+ prefix=Size{}
+ id=root
+ while nodes[id].height>1:
+  n=nodes[id]
+  next=_sum(prefix,nodes[n.left].size)
+  if next._point()<=point {prefix=next;id=n.right}
+  else: id=n.left
+ leaf=nodes[id]
+ s=data[leaf.start..leaf.start+leaf.size.n]
+ row=point>>32;col=point&NO
+ if leaf.size.lines==0&&leaf.size.units==s.len:
+  if row!=prefix.lines||col<prefix.column||col-prefix.column>s.len: return none
+  offset=col-prefix.column
+  return Offset{prefix.n+offset prefix.units+offset}
+ i=if prefix.cr&&leaf.size.lf: 1 else: 0
+ while prefix.lines<row:
+  while i<s.len&&!(s[i] in '\r','\n'): i++
+  if i==s.len: return none
+  i++
+  if s[i-1]=='\r'&&i<s.len&&s[i]=='\n': i++
+  prefix.lines++
+  prefix.column=0
+ end=i
+ while end<s.len&&!(s[end] in '\r','\n'): end++
+ if col<prefix.column: return none
+ width=lsp.cursor(s[i..end],col-prefix.column)
+ if width==NO: return none
+ Offset{prefix.n+i+width prefix.units+lsp.utf16(s[..i+width])}
+
+pkg Tree.edit(data str,start,a,b uint,length ?uint) bool uses alloc:
+ _extend(data,b)
+ lo=_locate(data,a) else return false
+ hi=lo
+ if a!=b: hi=_locate(data,b) else return false
+ if n=length: if n!=hi.units-lo.units: return false
+ size=nodes[root].size.n-(hi.at-lo.at)+(data.len-start)+(tail_end-tail)
+ if size>load_overlay.EDITOR_MAX_FILE_BYTES: return false
+ before,rest=_split(data,root,lo.at)
+ _,after=_split(data,rest,hi.at-lo.at)
+ added=_build(data,start,data.len)
+ first=_join(before,added)
+ joined=_join(first,after)
+ root=joined
+ true
+
+Tree._write(data str,id uint,out *Buf) uses alloc:
+ if id==0: return
+ n=nodes[id]
+ if n.height==1 {out.push(data[n.start..n.start+n.size.n]);return}
+ _write(data,n.left,out)
+ _write(data,n.right,out)
+
+pkg Tree.write(data str,out *Buf) uses alloc:
+ out.clear()
+ out.reserve(nodes[root].size.n+tail_end-tail)
+ _write(data,root,out)
+ out.push(data[tail..tail_end])

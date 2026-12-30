@@ -2,6 +2,7 @@
 /// Share the active checked source snapshot across editor requests.
 
 import ast.*
+import std/bytes: read_u64_le
 pub import lsp_actions: begin_diag,diag_range
 
 struct Docs:
@@ -274,7 +275,9 @@ Docs._identifier(ln,off,width uint) bool uses alloc mem io:
 
 // Return the byte offset at a UTF-16 boundary, including the end of a line.
 cursor(src str,col uint) uint:
- i=0;units=0
+ i=0
+ while col-i>=8&&src.len-i>=8&&read_u64_le(src,i)&0x8080_8080_8080_8080==0: i+=8
+ units=i
  while i<src.len&&(units<col||(src[i]&192)==128):
   units+=_units(src[i]);i++
  if units==col: i else: NO

@@ -1,5 +1,5 @@
 /// Synchronize editor snapshots with text edits and watched file changes.
-import ast.*;import std/bytes;import std/sort
+import ast.*
 
 pkg position(r,key str) ?uint:
  pos=json.obj_get(r,key) else return none
@@ -16,11 +16,6 @@ pkg normalize(raw,original *Buf) uses alloc:
   if raw[i]!='\r'||(i+1<raw.len&&raw[i+1]=='\n'): continue
   if original.len==0: original.push_buf(raw)
   raw[i]='\n'
-
-_has_lone_cr(s str) bool:
- for i in 0..s.len:
-  if s[i]=='\r'&&(i+1>=s.len||s[i+1]!='\n'): return true
- false
 
 _offset(text str,li const *sigs.LineIdx,point uint) ?uint:
  row=point>>32
@@ -39,81 +34,55 @@ _span(text,r,change str,li const *sigs.LineIdx) ?(uint,uint):
   return none
  (lo,hi)
 
-// Keep one scratch index for the intermediate versions in a batch. A CR and
-// LF on opposite sides of either boundary can form a single line ending.
-_reindex(li *sigs.LineIdx,lo,hi uint,inserted,out str) uses alloc:
- keep=sort.upper_bound(li.offs[..],lo)
- after=sort.upper_bound(li.offs[..],hi)
- has_break=false
- for c in inserted: if c=='\n': has_break=true
- // A same-line edit has no line starts to insert or remove. Shift the suffix
- // in place and keep the common fast path independent of document size.
- if !has_break&&after==keep:
-  delta=(inserted.len as int)-((hi-lo) as int)
-  if delta>=0:
-   shift=delta as uint
-   for i in keep..li.offs.len: li.offs[i]+=shift
-  else:
-   shift=(0-delta) as uint
-   for i in keep..li.offs.len: li.offs[i]-=shift
-  li.nlines=if out.len==0: 0 elif out[out.len-1]=='\n': li.offs.len-1 else: li.offs.len
-  return
- // Cross-line edits are uncommon and a rebuild keeps every CRLF boundary exact.
- sigs.build_lines_into(out,li)
+// The usual single change can reuse the active document's line index.
+_first(change str,d const *lsp_workspace.Document,active const *sigs.LineIdx,current bool,out *Buf) bool uses alloc:
+ raw,r=json.obj_get_pair(change,"text","range") else return false
+ if raw.len==0: return false
+ parser=json.parser(raw)
+ out.clear()
+ if r.len==0:
+  if json.obj_get(change,"rangeLength")!=none: return false
+  return parser.parse_str(out)&&out.len<=load_overlay.EDITOR_MAX_FILE_BYTES
+ work=sigs.empty_lines()
+ lines=lsp_workspace.lines_for(d.text,current,active,&work)
+ lo,hi=_span(d.text,r,change,lines) else return false
+ base=if d.original.len>0: d.original.as_str() else: d.text
+ if base.len-(hi-lo)>load_overlay.EDITOR_MAX_FILE_BYTES: return false
+ out.push(base[..lo])
+ if !parser.parse_str(out)||out.len+base.len-hi>load_overlay.EDITOR_MAX_FILE_BYTES: return false
+ out.push(base[hi..])
+ true
 
 pkg changes(arr str,d *lsp_workspace.Document,active const *sigs.LineIdx,current bool,out *Buf) bool uses alloc:
  it=json.arr_iter(arr)
+ first=it.next() else return false
+ if !_first(first,d,active,current,out): return false
  pending=it.next()
- first=true
- work=sigs.empty_lines()
- saved=Buf{}
- tail=Buf{}
- lone_cr=false
+ if pending==none: return it.ok()
+ use data=out.take()
+ use tree=lsp_batch.Tree{}
+ tree.reset(data.len)
  while pending as change:
-  pending=it.next()
   raw,r=json.obj_get_pair(change,"text","range") else return false
   if raw.len==0: return false
   parser=json.parser(raw)
-  if r.len>0:
-   if lone_cr:
-    normalize(out,&saved)
-    // A prior edit may have joined CRLF and left an extra line start.
-    // Rebuild even when normalization found no lone CR to save.
-    sigs.build_lines_into(out.as_str(),&work)
-   src=if first: d.text else: out.as_str()
-   lines=if first: lsp_workspace.lines_for(src,current,active,&work) else: &work
-   lo,hi=_span(src,r,change,lines) else return false
-   suffix=""
-   if first||saved.len>0:
-    base=if first: (if d.original.len>0: d.original.as_str() else: d.text) else: saved.as_str()
-    out.clear()
-    out.push(base[..lo])
-    suffix=base[hi..]
-   else:
-    tail.clear()
-    tail.push(out.as_str()[hi..])
-    out.truncate(lo)
-    suffix=tail.as_str()
-   if !parser.parse_str(out)||out.len+suffix.len>lsp_wire.MAX_BODY: return false
-   end=out.len
-   out.push(suffix)
-   // Only an intermediate edit needs an updated line index.
-   if pending!=none:
-    inserted=out.as_str()[lo..end]
-    lone_cr=(first&&d.original.len>0)||saved.len>0||_has_lone_cr(inserted)
-    if !lone_cr:
-     if first&&current: work=sigs.LineIdx{offs=vec.from(active.offs[..]) nlines=active.nlines}
-     _reindex(&work,lo,hi,inserted,out.as_str())
-   saved.clear()
-  else:
+  if r.len==0:
    if json.obj_get(change,"rangeLength")!=none: return false
-   out.clear()
-   if !parser.parse_str(out): return false
-   if pending!=none:
-    lone_cr=_has_lone_cr(out.as_str())
-    if !lone_cr: sigs.build_lines_into(out.as_str(),&work)
-  first=false
- !first&&it.ok()
+   data.clear()
+   if !parser.parse_str(&data)||data.len>load_overlay.EDITOR_MAX_FILE_BYTES: return false
+   tree.reset(data.len)
+  else:
+   a=position(r,"start") else return false
+   b=position(r,"end") else return false
+   if b<a: return false
+   length ?uint=none
+   if json.obj_get(change,"rangeLength")!=none: length=lsp.get_u64(change,"rangeLength")
+   start=data.len
+   if !parser.parse_str(&data)||!tree.edit(data.as_str(),start,a,b,length): return false
+  pending=it.next()
+ if !it.ok(): return false
+ tree.write(data.as_str(),out)
+ true
 
 pkg watch_supported(params str) bool:
  caps=json.obj_get(params,"capabilities") else return false

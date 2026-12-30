@@ -293,6 +293,32 @@ def check_analysis_limits(c):
 
         expect_limit("large_open", "//" + "x" * 1_048_576)
 
+        uri = (root / "edits.qq").as_uri()
+        source = "first() uint: 1\n//".ljust(1_048_574, "a")
+        _edit_clean(c, "Open", source, 1, uri)
+        doc = {"uri": uri, "version": 2}
+        grow = {"range": span(1, 2, 2), "text": "雪"}
+        rename = {"range": span(0, 0, 5), "text": "other"}
+        # Exceeding the byte limit at any step must leave both text and version intact.
+        large = {"text": source + "雪"}
+        for edits in ([grow], [rename, grow], [large], [rename, large], [rename, grow, {"text": ""}]):
+            c.send("textDocument/didChange", {"textDocument": doc, "contentChanges": edits})
+            require("first() uint" in (c.hover(0, 0, uri) or ""), c.published[uri])
+            require(c.published[uri]["version"] == 1, c.published[uri])
+        # Delete a character that crosses the last chunk boundary, with no appended text.
+        edits = [{"range": span(1, 2, 2), "text": "é"}, {"text": "//".ljust(511, "a") + "é"},
+                 {"range": span(0, 511, 512), "rangeLength": 1, "text": ""}]
+        # Join CR and LF from separate edits, then address the next line after many insertions.
+        edits.extend([{"range": span(0, 0, 511), "text": "//\rfinal() uint: 7"},
+                      {"range": span(1, 0, 0), "text": "\n"}])
+        edits.extend({"range": span(0, 2, 2), "text": "🦘"} for _ in range(1024))
+        edits.extend([{"range": span(0, 2, 2050), "rangeLength": 2048, "text": "ok"},
+                      {"range": span(1, 0, 5), "text": "last"}])
+        c.send("textDocument/didChange", {"textDocument": doc, "contentChanges": edits})
+        require("last() uint" in (c.hover(1, 0, uri) or ""), c.published[uri])
+        require(c.published[uri]["version"] == 2 and not c.published[uri]["diagnostics"], c.published[uri])
+        _edit_clean(c, "Close", uri=uri)
+
         (root / "huge.qq").write_text("//" + "x" * 1_048_576, encoding="utf-8")
         expect_limit("large_root", "import huge\nmain(): _=0\n")
 
