@@ -146,7 +146,11 @@ bind(ctx *Ctx,ps *load.PkgState,plan *query_cache.Plan,q const *Vec<load.QMod>,s
   for i..ps.resolved.len:
    if pkg_cache.path_within(path,ps.resolved[i].src_canon):
     _grant(ctx,&ps.policy,mi,ps.pkgs[i].name,&at,plan,audit)
-    if r=routes: r.add(&loaded,ps.resolved[i].src_canon,path,ps.resolved[i])
+    if r=routes:
+     route=ps.resolved[i]
+     group=loaded.get(route.src_canon) ??(loaded.len+1)
+     if group>loaded.len: loaded.set(route.src_canon,group)
+     r.add(group,path[route.src_canon.len..],route)
   if at!=before:
    if !audit: loaded.set(path,1)
    continue
@@ -157,7 +161,10 @@ bind(ctx *Ctx,ps *load.PkgState,plan *query_cache.Plan,q const *Vec<load.QMod>,s
    for root in local:
     if root.path.len==best&&pkg_cache.path_within(path,root.path):
      _grant(ctx,&ps.policy,mi,root.name,&at,plan,audit)
-     if r=routes: r.add(&loaded,root.path,path,load.PkgInfo{})
+     if r=routes:
+      group=loaded.get(root.path) ??(loaded.len+1)
+      if group>loaded.len: loaded.set(root.path,group)
+      r.add(group,path[root.path.len..])
  // A warm load can drop the last import or an alias of an earlier module.
  if at<ctx.grants.len { ctx.grants.truncate(at); plan.changed=true }
  if r=routes {r.finish(ctx,ps,q,seen,bindings,peers,&loaded);return}
@@ -448,7 +455,10 @@ check_sema(sm *Sema) uses alloc mem io:
   for i in first[f.module]..first[f.module+1]:
    g=&ctx.grants[i]
    if g.audit: continue
-   cap=if (f.has_trust||f.has_arena_trust) && (g.caps&CAP_TRUST)==0: CAP_TRUST elif (f.inf_eff&EFF_MEM)!=0 && (g.caps&CAP_MEM)==0: CAP_MEM elif (f.inf_eff&EFF_MMIO)!=0 && (g.caps&CAP_MMIO)==0: CAP_MMIO else: 0
+   cap=0
+   if (f.has_trust||f.has_arena_trust)&&(g.caps&CAP_TRUST)==0: cap=CAP_TRUST
+   elif (f.inf_eff&EFF_MEM)!=0&&(g.caps&CAP_MEM)==0: cap=CAP_MEM
+   elif (f.inf_eff&EFF_MMIO)!=0&&(g.caps&CAP_MMIO)==0: cap=CAP_MMIO
    if cap==0: continue
    hit=Finding{=cap file=path_base(ctx.files[f.file].path) line=f.line col=f.col sym=safety_util.fn_disp(sm,f)}
    use sp=pool_new(); msg=_fmt_violation(&sp,g.name.as_str(),g.caps,hit)

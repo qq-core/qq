@@ -114,5 +114,6 @@ pkg constructor(r *Recorder,id uint,info ExprInfo,fields uint=0) uint uses alloc
   owner=ctx.exprs[ex.a]
   if owner.kind==EK_GENERIC_REF: owner=ctx.exprs[owner.a]
   if owner.kind==EK_FIELD&&ctx.exprs[owner.a].kind==EK_IDENT: prefix=ctx.exprs[owner.a].s
- g=origins.named_route(r,r.fc.module,r.group,mid,prefix,name)
+ use selected=pkg_audit_global_routes.named(r,r.fc.module,r.group,mid,prefix,name)
+ g=selected.finish(r)
  single(r,info.r1,Alternative{info.r2 g fields})

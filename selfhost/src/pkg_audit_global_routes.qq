@@ -79,3 +79,52 @@ pkg group(r *Recorder,mid uint) uint uses alloc:
  if selected==0: return NO
  if start==r.options.len: return selected
  ((r.options.len-start)<<32)|start
+
+// Resolve names while the import table is borrowed. Record only the extra
+// candidates when re-exports reach the same declaration from several roots.
+pkg struct Selection: first uint,more Vec<uint>
+
+pkg Selection.close() uses alloc: more.close()
+
+pkg Selection.finish(r *Recorder) uint uses alloc:
+ value=first
+ for g in more: value=pkg_audit_origins.either(r,value,g)
+ value
+
+// Follow re-exports to the declaring module. Relative imports inherit
+// their caller's mount, while a named package selects its own root.
+pkg named(r const *Recorder,from,group,mid uint,prefix,nm str) Selection uses alloc:
+ sm const *tys.Sema=r.fc.sm;ctx const *Ctx=sm.ctx
+ if mid==from&&prefix.len==0: return Selection{first=group}
+ use pending=vec.new<uint>()
+ use seen=map.u64_new_fast()
+ current=from
+ route=0
+ picked=Selection{}
+ depth=0
+ while current<ctx.mods.len:
+  m=ctx.mods[current];next=NO
+  for i in m.imp_s..m.imp_s+m.imp_n:
+   im=ctx.imports[i]
+   if im.target>=ctx.mods.len||sm.exports.owner(im.target,nm)!=mid: continue
+   if depth!=0&&!im.reexport: continue
+   if !pkg_policy.matches_import(ctx,im,if depth==0: prefix else: "",nm): continue
+   selected=r.routes.selected[i]
+   if selected==0: selected=route
+   if im.target==mid:
+    g=if selected==0: group else: selected
+    if picked.first==0: picked.first=g
+    elif g!=0&&g!=picked.first: picked.more.push(g)
+    continue
+   key=(selected<<32)|im.target
+   if next==NO: next=key
+   elif next!=key: pending.push(key)
+  if next==NO: next=pending.pop() ??NO
+  depth++
+  // A single chain needs no storage. After a fork, visit each module
+  // once per inherited root, even if several facades re-export it.
+  if pending.len!=0||seen.len!=0||depth>=ctx.mods.len:
+   while next!=NO&&seen.has(next): next=pending.pop() ??NO
+   if next!=NO: seen.set(next,1)
+  current=next&NO;route=next>>32
+ picked

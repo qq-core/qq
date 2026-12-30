@@ -13,48 +13,51 @@ _enter(r *pkg_audit_sites.Recorder,arm *failures.Edge,edge failures.Edge) uses a
 
 // An unbound payload is dropped before its handler runs. Use the checked
 // tag's type and value before joining edges that share the handler.
-_discard(w *Walk,r *pkg_audit_sites.Recorder,ex Expr,ai uint,edge failures.Edge) uses alloc mem:
+_discard(w *Walk,id,ai uint,edge failures.Edge) uses alloc mem:
+ ex=w.sm.ctx.exprs[id]
+ r=w.sites else return
  sm=r.fc.sm
  if sm.err_schema.len==0||sm.ctx.carms[ai].is_payload: return
  info=sm.einfo[ex.a]
  for i..info.err_n:
-  slot=info.err_s+i;tag=sm.strs[slot]
+  slot=info.err_s+i;tag=w.sm.strs[slot]
   if edge.tag!=0:
    if edge.tag!=failures.code(tag): continue
-  elif !err_cleanup.matches(sm.ctx,ex.b,ai,tag): continue
-  t=err_payload.ty(sm,slot)
+  elif !err_cleanup.matches(w.sm.ctx,ex.b,ai,tag): continue
+  current=w.sites else return
+  t=err_payload.ty(current.fc.sm,slot)
   if t!=NO:
-   cf=drop_plan.call_of(&sm.drops,t)
+   cf=drop_plan.call_of(&current.fc.sm.drops,t)
    if cf!=NO: pkg_audit_cleanup.mark(w,cf,ex.file,ex.line,via=edge.payload)
   if edge.tag!=0: return
 
-_route(w *Walk,r *pkg_audit_sites.Recorder,ex Expr,edge failures.Edge,arms,rest *Vec<failures.Edge>) uses alloc mem:
- ctx=r.fc.sm.ctx
+_route(w *Walk,id uint,edge failures.Edge,arms,rest *Vec<failures.Edge>) uses alloc mem:
+ ex=w.sm.ctx.exprs[id]
  if edge.tag==0:
   for i..arms.len:
-   _discard(w,r,ex,ex.b+i,edge)
-   _enter(r,&arms[i],edge)
-   if ctx.carms[ex.b+i].tag_n==0: return
+   _discard(w,id,ex.b+i,edge)
+   if r=w.sites: _enter(r,&arms[i],edge)
+   if w.sm.ctx.carms[ex.b+i].tag_n==0: return
  else:
   for i..arms.len:
-   if ctx.catch_matches(ctx.carms[ex.b+i],edge.tag-1):
-    _discard(w,r,ex,ex.b+i,edge)
-    _enter(r,&arms[i],edge)
+   if w.sm.ctx.catch_matches(w.sm.ctx.carms[ex.b+i],edge.tag-1):
+    _discard(w,id,ex.b+i,edge)
+    if r=w.sites: _enter(r,&arms[i],edge)
     return
- failures.add(r,rest,edge)
+ if r=w.sites: failures.add(r,rest,edge)
 
 pkg caught(w *Walk,id,d uint) Paths uses alloc mem io:
- sm=w.sm;ctx=sm.ctx;ex=ctx.exprs[id]
+ ex=w.sm.ctx.exprs[id]
  inner=w.walk_expr(ex.a,d+1)
  if inner.exits: return inner
  r=w.sites else:
   for i..ex.c:
-   ca=ctx.carms[ex.b+i]
+   ca=w.sm.ctx.carms[ex.b+i]
    _=w.walk_block(ca.b_s,ca.b_n,d+1)
   return Paths{}
  route=if r.overlap: origins.expr(r,ex.a) else: 0
  result=Paths{exits=inner.only_failure =route}
- info=sm.einfo[ex.a]
+ info=w.sm.einfo[ex.a]
  if !info.fallible||(r.overlap&&inner.failure==0): return result
  failure=inner.failure
  if !r.overlap:
@@ -63,25 +66,30 @@ pkg caught(w *Walk,id,d uint) Paths uses alloc mem io:
  use arms=vec.filled(ex.c,failures.Edge{})
  use rest=vec.new<failures.Edge>()
  for i..failures.count(failure):
-  edge=failures.at(r,failure,i)
-  _route(w,r,ex,edge,&arms,&rest)
+  current=w.sites else return result
+  edge=failures.at(current,failure,i)
+  _route(w,id,edge,&arms,&rest)
  residual=0
- if sm.einfo[id].r3!=0||sm.einfo[id].fallible: residual=failures.save(r,rest[..])
- if sm.einfo[id].r3!=0&&residual!=0: pkg_audit_cleanup.propagate(w,r,d,residual)
+ outer=w.sm.einfo[id]
+ if outer.r3!=0||outer.fallible:
+  if current=w.sites: residual=failures.save(current,rest[..])
+ if outer.r3!=0&&residual!=0: pkg_audit_cleanup.propagate(w,d,residual)
  use joined=origins.Join{}
- if !inner.only_failure: joined.include(r)
- joined.start(r)
+ if current=w.sites:
+  if !inner.only_failure: joined.include(current)
+  joined.start(current)
  for i..ex.c:
   edge=arms[i]
   if edge.state==0: continue
-  frames.restore(r,edge.state)
-  ai=ex.b+i;ca=ctx.carms[ai];lid=sm.carm_var[ai]
-  if r.overlap: r.set_local(lid,if ca.is_payload: edge.payload else: 0)
+  before=w.sites else return result
+  frames.restore(before,edge.state)
+  ai=ex.b+i;ca=w.sm.ctx.carms[ai];lid=w.sm.carm_var[ai]
+  if before.overlap: before.set_local(lid,if ca.is_payload: edge.payload else: 0)
   branch=w.walk_block(ca.b_s,ca.b_n,d+1,if ca.is_payload: lid else: NO)
   result=merge(w,result,branch)
-  joined.arm(r,branch.exits)
- joined.finish(r)
- if sm.einfo[id].fallible:
+  if after=w.sites: joined.arm(after,branch.exits)
+ if current=w.sites: joined.finish(current)
+ if outer.fallible:
   result.failure=residual
   result.only_failure=result.exits
   result.exits=false

@@ -55,4 +55,5 @@ validate_map_entries(sm *Sema) uses alloc mem io:
   if idx=sm.fn_inst.get(fid):
    if idx>0: loc=sm.inst_locs[idx-1]
   msg=f"Map.entry cannot zero-initialize '{sm.fmt_ty(ty)}'. {reason} Use Map.get_or_put or Map.set with a value."
-  err_code(sm.ctx,"E133",loc.file,loc.line,loc.col,sm.ctx.sp.take(&msg))
+  text=sm.ctx.sp.take(&msg)
+  err_code(sm.ctx,"E133",loc.file,loc.line,loc.col,text)

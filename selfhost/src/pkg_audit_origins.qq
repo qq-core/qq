@@ -196,44 +196,6 @@ pkg Join.resume(r *Recorder,exits bool) uses alloc:
  if !exits: include(r)
  finish(r)
 
-// Follow re-exports to the declaring module. Relative imports inherit
-// their caller's mount, while a named package selects its own root.
-pkg named_route(r *Recorder,from,group,mid uint,prefix,nm str) uint uses alloc:
- sm=r.fc.sm;ctx=sm.ctx
- if mid==from&&prefix.len==0: return group
- use pending=vec.new<uint>()
- use seen=map.u64_new_fast()
- current=from
- route=0
- picked=0
- depth=0
- while current<ctx.mods.len:
-  m=ctx.mods[current];next=NO
-  for i in m.imp_s..m.imp_s+m.imp_n:
-   im=ctx.imports[i]
-   if im.target>=ctx.mods.len||sm.exports.owner(im.target,nm)!=mid: continue
-   if depth!=0&&!im.reexport: continue
-   if !pkg_policy.matches_import(ctx,im,if depth==0: prefix else: "",nm): continue
-   selected=r.routes.selected[i]
-   if selected==0: selected=route
-   if im.target==mid:
-    g=if selected==0: group else: selected
-    if picked==0: picked=g
-    elif g!=0: picked=either(r,picked,g)
-    continue
-   key=(selected<<32)|im.target
-   if next==NO: next=key
-   elif next!=key: pending.push(key)
-  if next==NO: next=pending.pop() ??NO
-  depth++
-  // A single chain needs no storage. After a fork, visit each module
-  // once per inherited root, even if several facades re-export it.
-  if pending.len!=0||seen.len!=0||depth>=ctx.mods.len:
-   while next!=NO&&seen.has(next): next=pending.pop() ??NO
-   if next!=NO: seen.set(next,1)
-  current=next&NO;route=next>>32
- picked
-
 _type(r *Recorder,from,group,ty,te uint,depth uint=0) uint uses alloc:
  if depth>=audit.WALK_DEPTH: return NO
  sm=r.fc.sm;ctx=sm.ctx
@@ -247,7 +209,7 @@ _type(r *Recorder,from,group,ty,te uint,depth uint=0) uint uses alloc:
    if ast_ty.b!=si.f_n: return 0
    out=parts(r,si.f_n)
    for i..si.f_n:
-    g=_type(r,from,group,sm.sfields[si.f_s+i].ty,ctx.ids[ast_ty.a+i],depth+1)
+    g=_type(r,from,group,r.fc.sm.sfields[si.f_s+i].ty,r.fc.sm.ctx.ids[ast_ty.a+i],depth+1)
     r.options[(out&NO)+i]=g
    return out
   elif (ast_ty.kind in TE_FNPTR,TE_CLOSURE)&&(t.kind in K_FNPTR,K_CLOSURE):
@@ -261,8 +223,11 @@ _type(r *Recorder,from,group,ty,te uint,depth uint=0) uint uses alloc:
  while te<ctx.tys.len:
   t=ctx.tys[te]
   if t.kind==TE_PTR {te=t.a;continue}
-  if t.kind==TE_NAMED: return named_route(r,from,group,mid,"",t.s)
-  if t.kind in TE_QUAL,TE_GENERIC: return named_route(r,from,group,mid,t.s,t.s2)
+  if t.kind in TE_NAMED,TE_QUAL,TE_GENERIC:
+   prefix=if t.kind==TE_NAMED: "" else: t.s
+   name=if t.kind==TE_NAMED: t.s else: t.s2
+   use selected=pkg_audit_global_routes.named(r,from,group,mid,prefix,name)
+   return selected.finish(r)
   break
  0
 
@@ -283,7 +248,7 @@ pkg capture(r *Recorder,fid uint) uint uses alloc:
  // A loop may still construct the same closure from different receivers.
  for i..f.cap_n:
   slot=f.cap_s+i
-  c=sm.caps[slot]
+  c=r.fc.sm.caps[slot]
   g=0
   if c.outer_cap!=NO: g=_slot(r,r.fc.fn_id,c.outer_cap)
   elif c.is_self: g=r.receiver
@@ -311,7 +276,7 @@ pkg begin(r *Recorder) uses alloc:
   if !r.has_local(i): break
   g=0
   if i>=r.hidden&&i-r.hidden<size(r.inputs): g=part(r,r.inputs,i-r.hidden)
-  else: g=pkg_audit_calls.unknown(sm,sm.fparams[f.par_s+i].ty)
+  else: g=pkg_audit_calls.unknown(r.fc.sm,r.fc.sm.fparams[f.par_s+i].ty)
   r.set_local(i,g)
 
 // An explicit field type can select another package even when the
@@ -337,7 +302,7 @@ pkg aggregate(r *Recorder,id uint) uint uses alloc:
  if ex.flag: return parts(r,ex.c)
  ty=sm.einfo[id].ty
  g=_type(r,r.fc.module,r.group,ty,ex.a)
- sid=sm.source_record(ty)
+ sid=r.fc.sm.source_record(ty)
  if sid==NO||ex.c==0: return g
  record(r,sid,g)
 
@@ -352,10 +317,11 @@ pkg aggregate_body(r *Recorder,id,value,i,field_id uint) uses alloc:
 
 // Constant defaults can be read without a preceding walk.
 _aggregate_constant(r *Recorder,id uint) uint uses alloc:
- ctx=r.fc.sm.ctx;ex=ctx.exprs[id]
+ ex=r.fc.sm.ctx.exprs[id]
  value=aggregate(r,id)
  array=ex.kind==EK_ARRAY
  for i..(if array: ex.b else: ex.c):
+  ctx=r.fc.sm.ctx
   field_id=if array: ctx.ids[ex.a+i] else: ctx.lfields[ex.b+i].val
   aggregate_body(r,id,value,i,field_id)
  value
@@ -364,9 +330,9 @@ _aggregate_constant(r *Recorder,id uint) uint uses alloc:
 // the checked receiver, including a local or a call returning a record.
 pkg expr(r *Recorder,id uint,target bool=false,depth uint=0) uint uses alloc:
  if depth>=audit.WALK_DEPTH: return NO
- sm=r.fc.sm;ctx=sm.ctx
  fid=r.fc.fn_id
- while id<ctx.exprs.len&&id<sm.einfo.len:
+ while id<r.fc.sm.ctx.exprs.len&&id<r.fc.sm.einfo.len:
+  sm=r.fc.sm;ctx=sm.ctx
   ex=ctx.exprs[id];ei=sm.einfo[id]
   if ex.kind==EK_NONE: return _ABSENT
   if ex.kind==EK_LAMBDA: return r.results.get(id) ??0
@@ -381,27 +347,28 @@ pkg expr(r *Recorder,id uint,target bool=false,depth uint=0) uint uses alloc:
    return pkg_audit_lvalue.unary_address(r,value,ei.ty,ex.a)
   if ex.kind==EK_INDEX:
    value=expr(r,ex.a,depth=depth+1)
-   if sm.is_ptr(sm.einfo[ex.a].ty):
+   if r.fc.sm.is_ptr(r.fc.sm.einfo[ex.a].ty):
     ref=pkg_audit_lvalue.pointer_index(r,value,ex.b,ei.ty)
     return pkg_audit_lvalue.load(r,ref)
    base=pkg_audit_lvalue.load(r,value)
-   if i=scfg_lower_loop.range_bound(sm,ex.b): return part(r,base,i)
-   return elements(r,base,end=pkg_audit_layout.index_limit(sm,ex.b))
+   if i=scfg_lower_loop.range_bound(r.fc.sm,ex.b): return part(r,base,i)
+   return elements(r,base,end=pkg_audit_layout.index_limit(r.fc.sm,ex.b))
   if ex.kind==EK_SLICE: return pkg_audit_lvalue.slice_expr(r,ex,depth+1)
   if ei.rk==RK_SLICE_PTR: return pkg_audit_lvalue.slice_pointer(r,ex.a,depth+1)
   if ex.kind==EK_ADDROF:
    ref=pkg_audit_lvalue.address(r,ex.a,depth+1)
    if ref!=0: return ref
+   id=ex.a;continue
   if ex.kind==EK_DEREF:
    value=expr(r,ex.a,depth=depth+1)
    return pkg_audit_lvalue.load(r,value)
-  if ex.kind in EK_TRY,EK_ADDROF {id=ex.a;continue}
+  if ex.kind==EK_TRY {id=ex.a;continue}
   if ex.kind==EK_CAST:
    from=sm.einfo[ex.b].ty
    if sm.is_ptr(ei.ty):
     if !sm.is_ptr(from)||sm.tys[from].a!=sm.tys[ei.ty].a:
      base=expr(r,ex.b,depth=depth+1)
-     return pkg_audit_lvalue.retype(r,base,sm.tys[ei.ty].a)
+     return pkg_audit_lvalue.retype(r,base,r.fc.sm.tys[ei.ty].a)
    elif ei.ty<sm.tys.len&&sm.tys[ei.ty].kind==K_INT&&sm.ty_size(ei.ty)<8:
     base=expr(r,ex.b,depth=depth+1)
     if pkg_audit_lvalue.is_ref(base): return pkg_audit_lvalue.unknown_address(r,base)
@@ -440,7 +407,8 @@ pkg expr(r *Recorder,id uint,target bool=false,depth uint=0) uint uses alloc:
   elif ei.rk==RK_GLOBAL: mid=sm.globals[ei.r1].module
   elif ei.rk==RK_EXTERN: mid=sm.externs[ei.r1].module
   if mid!=NO:
-   g=named_route(r,r.fc.module,r.group,mid,prefix,ex.s)
+   use selected=pkg_audit_global_routes.named(r,r.fc.module,r.group,mid,prefix,ex.s)
+   g=selected.finish(r)
    if ei.rk==RK_FNVAL&&!target: return pkg_audit_calls.literal(r,ei.r1,g)
    return g
   break
@@ -459,7 +427,7 @@ pkg bind(r *Recorder,sid,place uint) uses alloc:
   // Evaluate the entire right side before a swap updates either binding.
   values=expr(r,st.c)
   for i..si.extra:
-   local=sm.tids[si.var_id+i]
+   local=r.fc.sm.tids[si.var_id+i]
    g=part(r,values,i)
    r.set_local(local,g)
   return

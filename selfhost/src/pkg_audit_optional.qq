@@ -1,24 +1,25 @@
 /// Keep the paths that supply optional payloads and execute optional writes.
 import ast.*
 import pkg_audit_flow: Walk,Paths
-import pkg_audit_sites: Recorder
 
-_value(w *Walk,r *Recorder,id,d uint) Paths uses alloc mem io:
+_value(w *Walk,id,d uint) Paths uses alloc mem io:
  paths=w.walk_expr(id,d)
- if r.overlap&&!paths.exits: paths.route=pkg_audit_origins.expr(r,id)
+ if r=w.sites: if r.overlap&&!paths.exits: paths.route=pkg_audit_origins.expr(r,id)
  paths
 
 // The left operand has already executed. Save its origin before the fallback
 // can modify the same local.
-pkg fallback(w *Walk,r *Recorder,ex const *Expr,d uint) Paths uses alloc mem io:
- if w.sm.ctx.exprs[ex.a].kind==EK_NONE: return _value(w,r,ex.b,d)
- left=if r.overlap: pkg_audit_origins.expr(r,ex.a) else: 0
+pkg fallback(w *Walk,a,b,d uint) Paths uses alloc mem io:
+ if w.sm.ctx.exprs[a].kind==EK_NONE: return _value(w,b,d)
+ r=w.sites else return _value(w,b,d)
+ left=if r.overlap: pkg_audit_origins.expr(r,a) else: 0
  use join=pkg_audit_origins.Join{}
  join.include(r)
- right=_value(w,r,ex.b,d)
- join.resume(r,right.exits)
+ right=_value(w,b,d)
+ after=w.sites else return right
+ join.resume(after,right.exits)
  if right.exits: return Paths{route=left}
- Paths{route=pkg_audit_origins.either(r,left,right.route)}
+ Paths{route=pkg_audit_origins.either(after,left,right.route)}
 
 // Evaluate the address first. A completing fallback is the only path
 // that writes the target or updates its cleanup flags.
@@ -34,7 +35,8 @@ pkg assignment(w *Walk,sid,d uint) bool uses alloc mem io:
    if ei.rk!=tys.RK_LOCAL: place=pkg_audit_lvalue.address(r,st.a)
   if optional: join.include(r)
  rhs=w.walk_expr(st.c,d)
- if r=w.sites:
-  if !rhs.exits {pkg_audit_cleanup.stmt(w,r,sid,place);r.stmt(sid,place)}
-  if optional: join.resume(r,rhs.exits)
+ if !rhs.exits:
+  pkg_audit_cleanup.stmt(w,sid,place)
+  if r=w.sites: r.stmt(sid,place)
+ if optional: if r=w.sites: join.resume(r,rhs.exits)
  !optional&&rhs.exits

@@ -30,13 +30,11 @@ Routes.close() uses alloc:
 
 // Store one package-relative file per grant while the resolver still owns
 // the paths. Names for the same source root share a group.
-pkg Routes.add(groups *map.StrMap,root,path str,route load.PkgInfo) uses alloc:
- group=groups.get(root) ??0
- if group==0 {group=groups.len+1;groups.set(root,group)}
+pkg Routes.add(group uint,path str,route load.PkgInfo=load.PkgInfo{}) uses alloc:
  file=str.buf_new()
  dir=str.strip_prefix(route.src_dir[route.dir_len..],"/")
  if dir.len>0 {file.push(dir);file.push_byte('/')}
- file.push(str.strip_prefix(path[root.len..],"/"))
+ file.push(str.strip_prefix(path,"/"))
  mounts.push(_Mount{group file})
 
 pkg Routes.finish(ctx const *Ctx,ps const *load.PkgState,q const *Vec<load.QMod>,seen const *map.StrMap,

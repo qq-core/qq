@@ -123,7 +123,7 @@ pkg byte_offset(r *Recorder,ex Expr,depth uint) uint uses alloc:
  ptr=if from_left: ex.b else: ex.c
  delta=if from_left: ex.c else: ex.b
  base=origins.expr(r,ptr,depth=depth)
- _displace(r,base,delta,1,sm.tys[ty].a,ex.a==BO_SUB)
+ _displace(r,base,delta,1,r.fc.sm.tys[ty].a,ex.a==BO_SUB)
 
 _integer_op(r *Recorder,a,b,aid,bid,ty uint,add,sub bool) uint uses alloc:
  ar=is_ref(a);br=is_ref(b)
@@ -223,18 +223,19 @@ pkg slice_expr(r *Recorder,ex Expr,depth uint) uint uses alloc:
  end=scfg_lower_loop.range_bound(sm,ex.c) ??NO
  variable=start==NO
  if variable: start=0
- value=origins.expr(r,ex.a,depth=depth)
  ty=sm.einfo[ex.a].ty
- base=if ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY: address(r,ex.a,depth) else: value
+ array=ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY
+ value=origins.expr(r,ex.a,depth=depth)
+ base=if array: address(r,ex.a,depth) else: value
  // A successfully constructed view with fixed endpoints has a fixed size.
  count=NO
  if !variable:
   hi=end
   if ex.c==NO:
-   if ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY: hi=sm.tys[ty].b
+   if array: hi=r.fc.sm.tys[ty].b
    else: hi=length(r,value) ??NO
   if hi!=NO&&hi>=start: count=hi-start
- if sm.is_ptr(ty): return _raw_slice(r,base,sm.tys[ty].a,start,end,count,variable)
+ if r.fc.sm.is_ptr(ty): return _raw_slice(r,base,r.fc.sm.tys[ty].a,start,end,count,variable)
  if is_ref(base): return _project(r,base,start,_SLICE,end,variable,count)
  out=origins.slice(r,value,start,end,variable)
  if count==NO: out else: _ref(r,[],out,count)
@@ -285,9 +286,9 @@ pkg address(r *Recorder,id uint,depth uint=0) uint uses alloc:
   base=if ptr||view: origins.expr(r,e.a,depth=depth+1) else: address(r,e.a,depth+1)
   if e.kind==EK_FIELD: return _project(r,base,ei.r2,ei.r1)
   if ptr: return pointer_index(r,base,e.b,ei.ty)
-  index=scfg_lower_loop.range_bound(sm,e.b)
+  index=scfg_lower_loop.range_bound(r.fc.sm,e.b)
   if index==none:
-   hi=pkg_audit_layout.index_limit(sm,e.b)
+   hi=pkg_audit_layout.index_limit(r.fc.sm,e.b)
    if hi!=NO: return _project(r,base,0,INDEX_RANGE,hi)
   return _project(r,base,index ??NO,NO)
  0

@@ -2,7 +2,6 @@
 import ast.*
 import tys.*
 import pkg_audit_flow: Walk
-import pkg_audit_sites: Recorder
 
 pkg schedule(w *Walk,sid uint) uses alloc mem:
  st=w.sm.ctx.stmts[sid];si=w.sm.sinfo[sid]
@@ -16,7 +15,8 @@ pkg schedule(w *Walk,sid uint) uses alloc mem:
   return
  pkg_audit_cleanup.mark(w,fid,st.file,st.line,st.a)
 
-pkg run(w *Walk,r *Recorder,sid uint) uses alloc mem io:
+pkg run(w *Walk,sid uint) uses alloc mem io:
+ r=w.sites else return
  sm=r.fc.sm
  st=sm.ctx.stmts[sid];si=sm.sinfo[sid]
  fid=si.extra;f=sm.fns[fid]
@@ -24,4 +24,4 @@ pkg run(w *Walk,r *Recorder,sid uint) uses alloc mem io:
  recv=if si.flag: value else: pkg_audit_lvalue.local_ref(r,si.var_id,si.var_ty)
  group=r.group_for(f.module,st.a,value)
  r.cleanup(fid,st.file,st.line,st.a,value)
- _=pkg_audit_calls.resolved(w,r,fid,group,0,recv)
+ _=pkg_audit_calls.resolved(w,fid,group,0,recv)

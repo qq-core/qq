@@ -152,7 +152,7 @@ pkg Recorder.begin(owner,slot uint) uses alloc mem:
  if _package(mid):
   selected=if slot<tags.len&&tags[slot]!=0: tags[slot] else: routes.mounts[first[mid]].group
  enter(owner,selected)
- if owner<nf&&sm.fns[owner].recv!=NO: receiver=NO
+ if owner<nf&&fc.sm.fns[owner].recv!=NO: receiver=NO
  pkg_audit_globals.reset(self)
  pkg_audit_origins.begin(self)
 
@@ -189,8 +189,8 @@ pkg Recorder.default_arg(callee,id uint,via uint=0) uses alloc mem:
     candidate=routes.mounts[i].group
     if pkg_audit_origins.includes(self,g,candidate): out.push(Site{mid,ex.file,ex.line,CAP_MEM,candidate,symbol})
 
-Recorder._call(ex Expr,via uint) uint uses alloc:
- sm=fc.sm
+Recorder._call(id,via uint) uint uses alloc:
+ sm=fc.sm;ex=sm.ctx.exprs[id]
  if ex.a>=sm.einfo.len: return 0
  ce=sm.einfo[ex.a];rk=ce.rk
  if rk==RK_EXTERN: return EFF_MEM|sm.externs[ce.r1].eff
@@ -199,8 +199,8 @@ Recorder._call(ex Expr,via uint) uint uses alloc:
   return pkg_audit.builtin_effects(ce.r1)
  if rk in RK_FN,RK_METHOD:
   f=sm.fns[ce.r1]
-  if f.erased_helper&&owned.is_invoke(sm,ce.r1): return safety_util.fn_eff(f)
-  if _boundary(f.module,ex.a,via): return safety_util.fn_eff(f)
+  if (f.erased_helper&&owned.is_invoke(sm,ce.r1))||_boundary(f.module,ex.a,via):
+   return safety_util.fn_eff(fc.sm.fns[ce.r1])
   return 0
  if rk==RK_IFACE_CALL: return sm.imethods[sm.ifaces[ce.r1].im_s+ce.r2].eff
  if ce.ty < sm.tys.len&&sm.tys[ce.ty].kind==K_CLOSURE: return clos_eff(sm.tys[ce.ty])
@@ -230,12 +230,12 @@ pkg Recorder.expr(id uint,via uint=0) uses alloc mem io:
  ex=fc.sm.ctx.exprs[id]
  if ex.kind==EK_TRUST: _emit(ex.file,ex.line,CAP_TRUST)
  elif ex.kind==EK_CALL:
-  eff=_call(ex,via)
+  eff=_call(id,via)
   _effects(ex.file,ex.line,eff)
  elif fc.sm.einfo[id].rk==RK_FNVAL:
-  f=fc.sm.fns[fc.sm.einfo[id].r1]
-  if _boundary(f.module,id):
-   _effects(ex.file,ex.line,safety_util.fn_eff(f))
+  fid=fc.sm.einfo[id].r1
+  if _boundary(fc.sm.fns[fid].module,id):
+   _effects(ex.file,ex.line,safety_util.fn_eff(fc.sm.fns[fid]))
  elif _memory(id,ex): _emit(ex.file,ex.line,CAP_MEM)
 
 pkg collect(sm *Sema,files *Vec<str>,out *Vec<Site>,routes const *pkg_audit_rows.Routes) uses alloc mem io:

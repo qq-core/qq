@@ -1,5 +1,6 @@
 /// Local slots shared by nested audit calls and joined at each completed call path.
 import ast.*
+import std/mem
 import pkg_audit_sites: Recorder
 import pkg_audit_origins as origins
 import pkg_audit_failures as failures
@@ -23,14 +24,19 @@ Completion.close() uses alloc {success.close();errors.close()}
 pkg complete(r *Recorder,failed bool=false,tag uint=0,payload uint=0) uses alloc:
  done=r.completed else return
  if failed:
-  state=if done.track: _capture(r,r.base) else: 0
-  failures.add(r,&done.errors,failures.Edge{=tag =state =payload})
+  track=done.track
+  errors=done.errors.take()
+  state=if track: _capture(r,r.base) else: 0
+  failures.add(r,&errors,failures.Edge{=tag =state =payload})
+  if target=r.completed: _=mem.replace(&target.errors,errors)
   return
  done.succeeded=true
  if !done.track: return
  if done.success.len==0: done.success.extend_slice(r.locals[..r.base])
  else:
-  for i..r.base: done.success[i]=origins.either(r,done.success[i],r.locals[i])
+  success=done.success.take()
+  for i..r.base: success[i]=origins.either(r,success[i],r.locals[i])
+  if target=r.completed: _=mem.replace(&target.success,success)
 
 pkg Completion.resume(r *Recorder,start uint):
  r.locals.truncate(start)

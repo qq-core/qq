@@ -42,9 +42,9 @@ pkg Writes.add(r *Recorder,value,ty uint,cell bool=false,readonly bool=false) us
  tracked=tracked||pkg_audit_calls.callable(value)||variants.is_variant(value)
  if tracked&&!_seen(value,ty,cell,readonly): values.push(_Value{value ty cell readonly})
 
-pkg Writes.capture(r *Recorder,f FnInfo,captured uint) uses alloc:
+pkg Writes.capture(r *Recorder,fid uint,captured uint) uses alloc:
  if captured==0: return
- sm=r.fc.sm
+ sm=r.fc.sm;f=sm.fns[fid]
  for i..f.cap_n:
   c=sm.caps[f.cap_s+i]
   value=origins.part(r,captured,i)

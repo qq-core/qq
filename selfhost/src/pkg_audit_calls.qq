@@ -73,7 +73,7 @@ pkg literal(r *Recorder,fid,group uint,captured uint=0,hidden uint=0) uint uses 
 pkg writes(out *pkg_audit_opaque.Writes,r *Recorder,value uint) uses alloc:
  for i.._count(value):
   t=_at(r,value,i)
-  out.capture(r,r.fc.sm.fns[t.fid],t.captured)
+  out.capture(r,t.fid,t.captured)
 
 // Snapshot reachable values before they leave their tracked frame.
 pkg freeze(r *Recorder,value uint,depth uint=0) uint uses alloc:
@@ -141,7 +141,7 @@ pkg Arguments.save(r *Recorder,id,i uint) uses alloc:
  g=0
  if ca.is_def: g=_default(r,sm.einfo[ex.a].r1,selected,ca.val)
  else: g=origins.expr(r,ca.val)
- if g==0: g=unknown(sm,sm.einfo[ca.val].ty)
+ if g==0: g=unknown(r.fc.sm,r.fc.sm.einfo[ca.val].ty)
  r.options[(slots&NO)+pi]=g
 
 // Recognize direct parameter returns with no contracts or cleanup.
@@ -157,7 +157,8 @@ _forwarded_arg(sm *Sema,fid uint) uint:
 
 // The ordinary worklist still covers unmodelled roots and recursive calls.
 // Calls that can read or write caller storage cannot reuse an outcome.
-_invoke(w *Walk,r *Recorder,t _Target,args,receiver,depth uint) pkg_audit_frames.Outcome uses alloc mem io:
+_invoke(w *Walk,t _Target,args,receiver uint) pkg_audit_frames.Outcome uses alloc mem io:
+ r=w.sites else return pkg_audit_frames.Outcome{}
  sm=r.fc.sm;f=sm.fns[t.fid]
  miss=unknown(sm,f.ret)
  references=origins.has_refs(r,args)||origins.has_refs(r,receiver)||origins.has_refs(r,t.captured)
@@ -167,7 +168,7 @@ _invoke(w *Walk,r *Recorder,t _Target,args,receiver,depth uint) pkg_audit_frames
  cache=r.calls
  key=(t.fid<<32)|t.group
  head=NO
- at_limit=depth>=_DEPTH||f.module>=sm.ctx.mods.len||sm.ctx.mods[f.module].is_std
+ at_limit=r.call_depth>=_DEPTH||f.module>=sm.ctx.mods.len||sm.ctx.mods[f.module].is_std
  at_limit=at_limit||f.erased_helper||drop_plan.is_helper(sm,t.fid)
  if !at_limit:
   for i..cache.active.len:
@@ -189,10 +190,12 @@ _invoke(w *Walk,r *Recorder,t _Target,args,receiver,depth uint) pkg_audit_frames
     return pkg_audit_frames.Outcome{value=if value!=0: value else: miss}
  if at_limit:
   w.mark_fn(t.fid,via=t.group)
-  if tracks_state: _opaque_invoke(r,t,args,receiver,effects,stateful)
-  return _unknown_outcome(r,miss,f.fallible)
- cache.active.push(key)
- fc=chk.FnCtx{=sm fn_id=t.fid module=f.module report=false}
+  current=w.sites else return pkg_audit_frames.Outcome{}
+  if tracks_state: _opaque_invoke(current,t,args,receiver,effects,stateful)
+  return _unknown_outcome(current,miss,f.fallible)
+ r.calls.active.push(key)
+ collect=miss!=0||(tracks_state&&pkg_audit_layout.address_carrier(r.fc.sm,f.ret))
+ fc=chk.FnCtx{sm=r.fc.sm fn_id=t.fid module=f.module report=false}
  use done=pkg_audit_frames.Completion{}
  use results=map.u64_new_fast()
  use drops=vec.new<pkg_audit_cleanup.LocalDrop>()
@@ -208,8 +211,8 @@ _invoke(w *Walk,r *Recorder,t _Target,args,receiver,depth uint) pkg_audit_frames
  child.base=base
  done.track=tracks_state
  if tracks_state||f.fallible: child.completed=&done
- child.receiver=receiver;child.captured=t.captured;child.call_depth=depth+1
- child.collect_return=miss!=0||(tracks_state&&pkg_audit_layout.address_carrier(sm,f.ret))
+ child.receiver=receiver;child.captured=t.captured;child.call_depth=r.call_depth+1
+ child.collect_return=collect
  child.returned=0
  child.inputs=args;child.hidden=t.hidden
  origins.begin(&child)
@@ -219,19 +222,20 @@ _invoke(w *Walk,r *Recorder,t _Target,args,receiver,depth uint) pkg_audit_frames
  incomplete=inner.pending.len!=0
  if result==0||incomplete: result=miss
  inner.drain_pending()
- done.resume(r,base)
- if incomplete&&tracks_state: _opaque_invoke(r,t,args,receiver,effects,stateful)
- cache.active.truncate(cache.active.len-1)
+ parent=w.sites else return pkg_audit_frames.Outcome{}
+ done.resume(parent,base)
+ if incomplete&&tracks_state: _opaque_invoke(parent,t,args,receiver,effects,stateful)
+ parent.calls.active.truncate(parent.calls.active.len-1)
  if incomplete&&f.fallible:
-  state=if tracks_state: pkg_audit_frames.capture(r) else: 0
-  failures.add(r,&done.errors,failures.Edge{=state})
- failure=failures.save(r,done.errors[..])
+  state=if tracks_state: pkg_audit_frames.capture(parent) else: 0
+  failures.add(parent,&done.errors,failures.Edge{=state})
+ failure=failures.save(parent,done.errors[..])
  only_failure=failure!=0&&!done.succeeded&&!incomplete
  if !tracks_state:
-  at=cache.items.len
-  cache.items.push(_Invocation{head args receiver t.captured result failure only_failure})
-  cache.head.set(key,at)
-  failure=failures.with_caller(r,failure)
+  at=parent.calls.items.len
+  parent.calls.items.push(_Invocation{head args receiver t.captured result failure only_failure})
+  parent.calls.head.set(key,at)
+  failure=failures.with_caller(parent,failure)
  pkg_audit_frames.Outcome{value=result =only_failure =failure}
 
 _opaque_invoke(r *Recorder,t _Target,args,receiver,effects uint,stateful bool) uses alloc mem:
@@ -239,10 +243,12 @@ _opaque_invoke(r *Recorder,t _Target,args,receiver,effects uint,stateful bool) u
  use out=pkg_audit_opaque.init((effects&EFF_MEM)!=0)
  for i..origins.size(args):
   p=i+t.hidden
-  ty=if p<f.par_n: sm.fparams[f.par_s+p].ty else: NO
+  ty=if p<f.par_n: r.fc.sm.fparams[f.par_s+p].ty else: NO
   out.add(r,origins.part(r,args,i),ty)
- if receiver!=0&&f.recv!=NO: out.add(r,receiver,sm.recv_ty(f.recv),cell=true)
- out.capture(r,f,t.captured)
+ if receiver!=0&&f.recv!=NO:
+  ty=r.fc.sm.recv_ty(f.recv)
+  out.add(r,receiver,ty,cell=true)
+ out.capture(r,t.fid,t.captured)
  out.finish(r,stateful)
 
 _opaque_effects(r *Recorder,id uint) uint:
@@ -296,25 +302,29 @@ _merge(r *Recorder,out *pkg_audit_frames.Outcome,found pkg_audit_frames.Outcome)
  out.only_failure=false
  out.value=if out.value==0: found.value else: origins.either(r,out.value,found.value)
 
-pkg resolved(w *Walk,r *Recorder,fid,selected,args,receiver uint) pkg_audit_frames.Outcome uses alloc mem io:
- if selected<NO: return _invoke(w,r,_Target{=fid group=selected},args,receiver,r.call_depth)
+pkg resolved(w *Walk,fid,selected,args,receiver uint) pkg_audit_frames.Outcome uses alloc mem io:
+ r=w.sites else return pkg_audit_frames.Outcome{}
+ if selected<NO: return _invoke(w,_Target{=fid group=selected},args,receiver)
  f=r.fc.sm.fns[fid]
  use join=origins.Join{}
  join.start(r)
  result=pkg_audit_frames.Outcome{only_failure=true}
  for i in r.first[f.module]..r.first[f.module+1]:
-  g=r.routes.mounts[i].group
-  if !origins.includes(r,selected,g): continue
-  found=_invoke(w,r,_Target{=fid group=g},args,receiver,r.call_depth)
-  _merge(r,&result,found)
-  join.arm(r,found.only_failure)
- join.finish(r)
+  before=w.sites else break
+  g=before.routes.mounts[i].group
+  if !origins.includes(before,selected,g): continue
+  found=_invoke(w,_Target{=fid group=g},args,receiver)
+  after=w.sites else break
+  _merge(after,&result,found)
+  join.arm(after,found.only_failure)
+ if current=w.sites: join.finish(current)
  result
 
-pkg Arguments.finish(w *Walk,r *Recorder,id uint) pkg_audit_frames.Outcome uses alloc mem io:
+pkg Arguments.finish(w *Walk,id uint) pkg_audit_frames.Outcome uses alloc mem io:
+ r=w.sites else return pkg_audit_frames.Outcome{}
  sm=r.fc.sm;ex=sm.ctx.exprs[id];ce=sm.einfo[ex.a]
  result=pkg_audit_frames.Outcome{}
- if ce.rk in RK_FN,RK_METHOD: result=resolved(w,r,ce.r1,selected,slots,receiver)
+ if ce.rk in RK_FN,RK_METHOD: result=resolved(w,ce.r1,selected,slots,receiver)
  elif ce.rk==RK_ENUM_VAL:
   result.value=pkg_audit_variants.constructor(r,ex.a,ce,slots)
  elif ce.rk==RK_BUILTIN&&_memory_builtin(ce.r1):
@@ -326,21 +336,26 @@ pkg Arguments.finish(w *Walk,r *Recorder,id uint) pkg_audit_frames.Outcome uses 
   if multiple: join.start(r)
   result.only_failure=true
   for i.._count(target):
-   t=_at(r,target,i)
-   found=_invoke(w,r,t,slots,0,r.call_depth)
-   _merge(r,&result,found)
-   if multiple: join.arm(r,found.only_failure)
+   before=w.sites else break
+   t=_at(before,target,i)
+   found=_invoke(w,t,slots,0)
+   after=w.sites else break
+   _merge(after,&result,found)
+   if multiple: join.arm(after,found.only_failure)
+  current=w.sites else return result
   if open:
-   _opaque_call(r,id,slots,receiver)
-   found=_unknown_outcome(r,unknown(sm,sm.einfo[id].ty),sm.einfo[id].fallible)
-   _merge(r,&result,found)
-   join.arm(r,false)
-  if multiple: join.finish(r)
+   _opaque_call(current,id,slots,receiver)
+   info=w.sm.einfo[id]
+   found=_unknown_outcome(current,unknown(current.fc.sm,info.ty),info.fallible)
+   _merge(current,&result,found)
+   join.arm(current,false)
+  if multiple: join.finish(current)
  else:
   _opaque_call(r,id,slots,receiver)
-  if sm.einfo[id].fallible: result=_unknown_outcome(r,0,true)
- info=sm.einfo[id]
- result.failure=failures.bounded(r,result.failure,info)
- if result.value==0: result.value=unknown(sm,info.ty)
- r.results.set(id,result.value)
+  if w.sm.einfo[id].fallible: result=_unknown_outcome(r,0,true)
+ record=w.sites else return result
+ info=w.sm.einfo[id]
+ result.failure=failures.bounded(record,result.failure,info)
+ if result.value==0: result.value=unknown(record.fc.sm,info.ty)
+ record.results.set(id,result.value)
  result
