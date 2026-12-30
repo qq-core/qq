@@ -164,7 +164,27 @@ Region.take(n uint = PAGE_SIZE) uint!memory:
 
 ### Typed errors and effects
 
-- **Structural error tags** use a deterministic non-zero 32-bit FNV-1a hash. `0` means success. Prefix `!fn()` for inferred error set, suffix `!a|b` or `!Alias` for explicit, `A - b` for subtraction. An explicit `!` still requires handling when the inferred set is empty. On a fallible optional, the first `?` propagates errors and leaves the optional intact. Unhandled fallible calls are rejected (`E112`) unless handled with `?`, `catch`, inline `!tag:`, or discarded via `_ = ...`. Group tags in one handler with `!open|read: fallback`, `!open|read: { ... }`, or `catch { open|read: fallback }`. Grouped and nested inline handlers require the colon so that `pick(1 !a|b {3})` remains a three-argument call. Enclose a nested handler in parentheses or a block, as in `fetch() !open: (retry() !timeout: 0)`. An inline fallback without delimiters ends at the next sibling handler. The first matching arm runs once. Inline handlers propagate unmatched errors automatically. Write a list of handlers inside `catch { ... }` or put them on indented lines after `catch:`. Use braces for the list inside parentheses. A tagged or wildcard handler can have its own indented body after its colon. A partial catch remains fallible until handled or propagated with `?`. A wildcard (`_`) must stand alone. Unbraced `catch a|b` keeps its bitwise-OR fallback meaning. Consumed `catch` arms must yield a compatible type or diverge.
+A function’s error set tells you how it can fail. Its effects tell you what it can do. Save this as `count.qq`.
+
+```qq
+!read_count() uint: str.parse_u64("many")?
+
+main() uses io:
+ count=read_count() !badint: 0
+ print_u(count)
+```
+
+Run `qq run -t interp count.qq`. It prints `0`. Replace `"many"` with `"12"` and run it again. It prints `12`.
+
+`str.parse_u64` returns `uint!badint`, a `uint` or the error `badint`. The `?` passes the error to the caller of `read_count`. The `!` before the function name asks qq to infer the error set. You can also write `read_count() uint!badint` to name the error yourself.
+
+Remove `!badint: 0` and run `qq check count.qq`. Even with `"12"`, qq reports `E112` because the call can fail. Put the handler back to use zero on failure. Now remove `uses io` and check again. You get `E105` because `print_u` needs `io`.
+
+- **Error sets.** List the errors after the return type with `!a|b` or name an error set with `!Alias`. Use `A - b` to remove `b` from `A`. An explicit `!` still requires handling when the inferred set is empty.
+- **Fallible calls.** Handle the error with `catch` or an inline handler such as `!tag:`, propagate it with `?`, or discard the result with `_ = ...`. On a fallible optional, the first `?` propagates errors and leaves the optional intact.
+- **Inline handlers.** Group tags in one handler with `!open|read: fallback`, `!open|read: { ... }`, or `catch { open|read: fallback }`. Grouped and nested inline handlers require the colon so that `pick(1 !a|b {3})` remains a three-argument call. Enclose a nested handler in parentheses or a block, as in `fetch() !open: (retry() !timeout: 0)`. An inline fallback without delimiters ends at the next sibling handler. The first matching arm runs once. Inline handlers propagate unmatched errors automatically.
+- **Catch blocks.** Write a list of handlers inside `catch { ... }` or put them on indented lines after `catch:`. Use braces for the list inside parentheses. A tagged or wildcard handler can have its own indented body after its colon. A partial catch remains fallible until handled or propagated with `?`. A wildcard (`_`) must stand alone. Unbraced `catch a|b` keeps its bitwise-OR fallback meaning. Consumed `catch` arms must yield a compatible type or diverge.
+- **Structural error tags** use a deterministic non-zero 32-bit FNV-1a hash. `0` means success.
 - **Typed error payloads.** In `type Read=eof|bad(uint)`, only `bad` carries a value. Raise it with `fail bad(3)`. In `read() catch {bad(n): n,eof: 0}`, `n` is a `uint`. A grouped handler can bind a value if every tag in the group carries the same type. `?` forwards the tag and its value together. See [payload ownership and examples](STABILITY.md#typed-error-payloads-evolving).
 - **Effects (`uses ...`):** Unified bitmask: `mem`, `alloc`, `io`, `net`, `mmio`, `panic`, `sync`, `state` (enforced on public functions and `iface` methods), plus `div` (tracked informatively). File-private and `pkg` functions infer effects. Public callers declare the effects they use. `test` blocks infer their effects. Reading, replacing or taking the address of a `mut` global requires `state`. A direct call to `load`, `store`, `add`, `sub`, `xchg`, `cas`, `inc` or `dec` on a file-private `sync.Atomic` in its declaring file requires only `sync` for the receiver. Direct reassignment (`_g = ...`) and address-of (`&_g`) on a file-private `sync.Atomic` global are rejected (`E114`) so callers always update it atomically. For example, [`std/log`](std/log.qq) uses `_min_lvl.load()` to check the log level. `const` globals remain pure, and `trust` masks only `mem`. `state` is a contextual identifier outside `uses` lists, and `std/par` workers reject unsynchronized `uses state` callbacks and owned closures with `E134` (use `par.SharedLock` for cross-thread shared mutation). Function pointers `fn(...)` charge callee effects at capture site.
 
