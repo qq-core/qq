@@ -9,7 +9,7 @@ struct Shape: op byte,view uint,reverse,literal bool
 
 // Vary the declaration order independently of the transfer order. Both
 // the limit and the accumulator cross the latch in different columns.
-_build(s Shape,change uint=0) Mir uses alloc:
+_build(s Shape,change uint=0,product ?uint=none) Mir uses alloc:
  m=Mir{result=U64}
  entry=m.start([U64])
  view=View{root=s.view formal=true read_only=true element=U8}
@@ -21,7 +21,8 @@ _build(s Shape,change uint=0) Mir uses alloc:
   base_seed=m.add(Inst{op=INT_CAST ty=if change==17: U32 else: I64 x=seed})
   seed=m.add(Inst{op=INT_CAST ty=U64 x=base_seed})
  lifted=change in 14,15
- factor=m.add(Inst{op=LIT ty=U64 x=0x8000_0000_0000_0005})
+ coefficient=if k=product: k else: 0x8000_0000_0000_0005
+ factor=m.add(Inst{op=LIT ty=U64 x=coefficient})
  start=if s.reverse: n else: lo
  begin=if lifted: m.edge(1,[n,seed,start,factor]) else: m.edge(1,[n,seed,start])
  m.finish(entry,Term{kind=JUMP yes=begin})
@@ -60,9 +61,12 @@ _build(s Shape,change uint=0) Mir uses alloc:
  if change in 10,11,12:
   k=m.add(Inst{op=LIT ty=U64 x=if change==11: 63 else: 17})
   wide=m.add(Inst{op=if change==11: SHL else: MUL ty=U64 x=wide y=if change==12: old else: k})
- if lifted: wide=m.add(Inst{op=MUL ty=U64 x=p+3 y=wide})
+ if lifted&&product==none: wide=m.add(Inst{op=MUL ty=U64 x=p+3 y=wide})
  if change==13: old=m.add(Inst{op=ADD ty=U64 x=old y=old})
  sum=m.add(Inst{op=s.op ty=U64 x=if s.reverse: wide else: old y=if s.reverse: old else: wide})
+ if k=product:
+  c=if lifted: p+3 else: m.add(Inst{op=LIT ty=U64 x=k})
+  sum=m.add(Inst{op=MUL ty=U64 x=if s.literal: c else: sum y=if s.literal: sum else: c})
  if change>=16:
   cast=m.add(Inst{op=INT_CAST ty=if change==20: BOOL else: I64 x=sum})
   sum=m.add(Inst{op=INT_CAST ty=U64 x=cast})
@@ -151,3 +155,45 @@ test "only word casts preserve every accumulator and byte across the whole trave
       if n<data.len:
        if op==ADD: expected+=data[n]
        else: expected^=data[n]
+
+// A pair of additions contributes two different powers. An XOR fold
+// keeps the scalar order even when the loop consumes two bytes per trip.
+_group(p mir2_byte_reduce.Reduction,data const []byte,seed uint) uint:
+ k=p.multiplier
+ h=if p.seed==~0: p.literal else: seed
+ i=0
+ while i+1<data.len:
+  x=data[i] as uint
+  y=data[i+1] as uint
+  if p.op==ADD: h=h*(k*k)+(x*(k*k)+y*k)
+  else: h=(((h^x)*k)^y)*k
+  i+=2
+ if i<data.len:
+  b=data[i] as uint
+  h=(if p.op==ADD: h+b else: h^b)*k
+ h
+
+test "a product after every byte needs an invariant word factor and forward order":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U64,U8],[BY_VALUE,VIEW_SHARED],U64))
+ data byte[65]
+ for i in 0..data.len: data[i]=(i*73+191) as byte
+ for op in [ADD,BIT_XOR]:
+  for literal in [false,true]:
+   s=Shape{=op view=1 =literal}
+   for change in [0,14,16]:
+    for k in [0 as uint,1,257,1<<32,0x8000_0000_0000_0005,~0]:
+     use m=_build(s,change,k)
+     assert(verify.check_body(&m,&table,0)==none)
+     assert(mir2_byte_reduce.plan(&m,&table,0,scaled=true)==none)
+     p=mir2_byte_reduce.plan(&m,&table,0,ordered=true) else: trap()
+     assert(p.ordered&&p.op==op&&p.multiplier==k&&p.scale==1&&p.view==1)
+     assert(p.seed==(if literal: ~0 else: 0))
+     for n in [0,1,2,3,4,7,8,31,32,33,64,65]:
+      got=observe(&m,~21,data[..n],n)
+      assert(got.trap==0&&got.value==_group(p,data[..n],~21))
+   for change in [0,1,2,3,4,5,6,8,9,12,13,15,17,18,19,20]:
+    s.reverse=change==0
+    use m=_build(s,change,257)
+    assert(verify.check_body(&m,&table,0)==none)
+    assert(mir2_byte_reduce.plan(&m,&table,0,scaled=true,ordered=true)==none)

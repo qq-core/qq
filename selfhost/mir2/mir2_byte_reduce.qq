@@ -7,9 +7,10 @@ import mir2_bounds
 
 /// The view and seed use declaration ordinals. When seed is ~0 the
 /// initial word is literal. An empty view always returns that word.
-/// ADD returns seed + scale * sum(view) modulo the word width.
-/// BIT_XOR always has scale one.
-struct Reduction: op byte,view,seed,literal,scale uint
+/// A plain ADD returns seed + scale * sum(view) modulo the word width.
+/// An ordered fold computes (word op byte) * multiplier from left to
+/// right. Only a plain sum may have a scale other than one.
+struct Reduction: op byte,view,seed,literal,scale,multiplier uint,ordered bool
 
 // Every checked address must read the same byte in the same iteration.
 // No other operation can trap, change memory or observe evaluation order.
@@ -128,7 +129,7 @@ Loop.linear(m const *Mir,id,acc,depth uint) ?Linear:
 
 // Trace the returned parameter back through the exit arm. Only the
 // accumulator itself and a widened byte may contribute to the update.
-Loop.recurrence(m const *Mir,index uint,scaled bool) ?Reduction:
+Loop.recurrence(m const *Mir,index uint,scaled,ordered bool) ?Reduction:
  exit=m.blocks[done.target]
  value=_word(m,exit.term.value)
  acc=_arg(m,done,value) else: return none
@@ -138,8 +139,22 @@ Loop.recurrence(m const *Mir,index uint,scaled bool) ?Reduction:
  update=m.code[next]
  if !(update.ty in I64,U64): return none
  op=update.op
+ // Multiplying after each update makes the traversal order observable.
+ ordered=ordered&&op==MUL
+ factor=1 as uint
+ if ordered:
+  if m.code[m.blocks[entry.target].term.value].op!=LT: return none
+  lhs=update.x
+  n=constant(m,update.y)
+  if n==none:
+   lhs=update.y
+   n=constant(m,update.x)
+  factor=n else: return none
+  update=m.code[_word(m,lhs)]
+  if !(update.ty in I64,U64): return none
+  op=update.op
  scale=1 as uint
- if scaled&&(op in ADD,SUB):
+ if !ordered&&scaled&&(op in ADD,SUB):
   coefficients=linear(m,next,acc,7) else: return none
   if coefficients.prior!=1: return none
   op=ADD
@@ -157,7 +172,7 @@ Loop.recurrence(m const *Mir,index uint,scaled bool) ?Reduction:
  if !traverses(m,p): return none
  init=_word(m,init)
  first=m.code[init]
- result=Reduction{=op view=p.root seed=~0 =scale}
+ result=Reduction{=op view=p.root seed=~0 =scale =ordered multiplier=factor}
  if first.op==LIT: result.literal=first.x
  elif first.op==PARAM:
   entry_block=m.blocks[0]
@@ -169,11 +184,11 @@ Loop.recurrence(m const *Mir,index uint,scaled bool) ?Reduction:
 
 /// Replay the declaration and checked addresses before offering the body
 /// to a backend. The backend must respect the view extent even in a tail.
-plan(m const *Mir,table const *Signatures,fid uint,scaled bool=false) ?Reduction uses alloc:
+plan(m const *Mir,table const *Signatures,fid uint,scaled bool=false,ordered bool=false) ?Reduction uses alloc:
  if m.blocks.len!=4||m.slots.len!=0||m.fallible||!(m.result in I64,U64): return none
  if m.places.len==0||m.calls.len!=0: return none
  use safe=mir2_bounds.proven(m,table,fid,descending=true) else: return none
- index=_index(m,safe[..],scaled) else: return none
+ index=_index(m,safe[..],scaled||ordered) else: return none
  p=m.places[m.code[index].x]
  s=table.entries[fid].params
  for k in 0..s.count:
@@ -189,4 +204,4 @@ plan(m const *Mir,table const *Signatures,fid uint,scaled bool=false) ?Reduction
  latch=m.blocks[h.yes.target].term
  if latch.kind!=JUMP||latch.yes.target!=start.yes.target||m.blocks[h.no.target].term.kind!=RET: return none
  loop=Loop{entry=start.yes taken=h.yes back=latch.yes done=h.no}
- loop.recurrence(m,index,scaled)
+ loop.recurrence(m,index,scaled,ordered)
