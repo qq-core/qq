@@ -10,9 +10,11 @@ pkg local_addr(g *RGen,eid uint) uint:
 
 _clear_sret_tmp(g *RGen,off,ty uint) uses alloc:
  if !g.a.rv64: return
- n=pool.align_u(g.sm.ty_size(ty),8)
- if n <=inline_bytes(g): emit_zero_fp(g,off,n)
+ n=g.sm.ty_size(ty)
+ if n<=inline_bytes(g): emit_zero_fp(g,off,pool.align_u(n,8))
  elif n <=64 {fp_addr(g,T3,off);o=0;while o < n {g.a.sd(ZERO,T3,o as int);o+=8}}
+ // Only a private slot owns the padding in its final word.
+ elif (n&7)!=0: st_w_fp(g,ZERO,off - (n&~7))
 
 pkg result_slot(g *RGen,dst,ty uint) uint uses alloc:
  if dst!=0: return dst

@@ -53,6 +53,49 @@ main() uses io state:
 """
 
 
+# The second record reuses the pointer word for a bool and padding.
+# For packed rows the tail padding belongs to the argument slot.
+# The array puts both record temporaries beyond a signed 12-bit frame offset.
+WIDE_RECORD = """\
+struct Ref: tag uint,space uint[{count}],p const *uint
+{layout}struct Row: gap uint[{count}],value uint,flag bool
+read(r Ref) uint: r.tag+*r.p
+accept(r Row) bool: r.flag&&r.value==42&&r.gap[0]==0
+fill(dst *str):
+ pad uint[512]
+ pad[0]=40
+ pad[511]=17
+ n=read(Ref{{tag=2 p=&pad[0]}})
+ if accept(Row{{value=n flag=n==42}})&&pad[511]==17: *dst="ok"
+main() uses io:
+ out=""
+ fill(&out)
+ print_u(out.len)
+"""
+
+# The middle word replaces a pointer in reverse field order. The outer bytes must survive.
+SPLIT_WORD = """\
+packed struct Inner: left byte[7],a byte,b byte,c u16,d u32,right byte[7]
+packed struct Row: head byte,part Inner,tail byte
+struct Ref: tag uint,p const *uint,rest uint
+read(r Ref) uint: r.tag+*r.p
+accept(r Row) bool:
+ p=r.part
+ r.head==37&&r.tail==41&&p.a==42&&p.b==5&&p.c==6&&p.d==7&&p.left[6]==0&&p.right[0]==0
+fill(dst *str):
+ pad uint[512]
+ pad[0]=40
+ pad[511]=17
+ side byte[7]
+ n=read(Ref{tag=2 p=&pad[0]})
+ if accept(Row{tail=41 head=37 part=Inner{right=side d=7 c=6 b=5 a=n as byte left=side}})&&pad[511]==17: *dst="ok"
+main() uses io:
+ out=""
+ fill(&out)
+ print_u(out.len)
+"""
+
+
 # The 9-byte copy splits a local pointer across two words. The call can
 # make its result uncertain without changing the original output address.
 PACKED = """\
@@ -152,6 +195,12 @@ def cases():
         for count in (2, far_count):
             for mode in (None, "--release"):
                 yield SPILLS.format(ty=ty, count=count), mode, b"4\n3\n1\n", (size_code, count == far_count)
+    for mode in (None, "--release"):
+        yield SPLIT_WORD, mode, b"2\n", None
+    for count, layout in ((8, ""), (15, ""), (63, "packed ")):
+        source = WIDE_RECORD.format(count=count, layout=layout)
+        for mode in (None, "--release"):
+            yield source, mode, b"2\n", None
     for ty, read, body in (
         ("", "*item.p==5", "item=Record{p=&b}\n value=read(item)"),
         ("", "*item.p==5", "value=read(Record{p=&b})"),

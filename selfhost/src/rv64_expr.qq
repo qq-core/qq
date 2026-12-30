@@ -140,22 +140,54 @@ _emit_val(g *RGen, eid, dst uint):
   return
  if k==EK_COALESCE {rv_packed_opt.emit_coalesce(g,ex,ei.ty,dst);return}
 
-// Clear whole words before writing narrow fields so padding stays zero.
-// Six frame stores fit in the space of a memset setup and call.
-pkg zero_gaps(g *RGen,si const *SInfo,d,order,n uint) bool uses alloc:
- if d>2048 || ((si.size|d)&7)!=0 || si.size>=512: return false
- words=(1<<(si.size>>3))-1
+// A partial store into a reused spill can leave its address uncertain.
+// Give each split word a complete store, even for out-of-order initializers.
+// Nested records may share either boundary word with a sibling.
+_zero_edges(g *RGen,first,size,d,order,n uint,covered bool) uses alloc:
+ lo=0;hi=size;last=NO
+ if !covered: fp_addr(g,A0,d)
  for i..n:
   fi=g.sm.tids[order+i]
   if fi==NO: continue
-  f=g.sm.sfields[si.f_s+fi]
-  if (f.off&7)==0 && is_scalar(g.sm,f.ty) && g.sm.ty_size(f.ty)==8: words&=~(1<<(f.off>>3))
- // Reused temporaries need stores that replace the full spill words.
- if popcnt(words) > 6&&(d <=g.tpin||si.size > 128): return false
- while words!=0:
-  st_w_fp(g,ZERO,d-(ctz(words)<<3))
-  words&=words-1
- true
+  f=g.sm.sfields[first+fi];width=g.sm.ty_size(f.ty)
+  if width==0||(((d - f.off)|width)&7)==0: continue
+  for edge in [f.off,f.off+width]:
+   rem=(d - edge)&7
+   end=edge+rem
+   if rem==0||end<lo+8||end>hi: continue
+   word=end-8
+   if word==last: continue
+   if covered: st_w_fp(g,ZERO,d - word)
+   else: g.a.store_sz(ZERO,A0,word as int,8)
+   last=word
+   if word==lo: lo+=8
+   elif end==hi&&word>inline_bytes(g): hi=word
+ if covered: return
+ // Skip the cleared prefix and suffix when calling memset.
+ if lo!=0: g.a.add_imm(A0,A0,lo as int)
+ emit_zero(g,A0,hi-lo,d-lo)
+
+// Clear whole words before writing narrow fields so padding stays zero.
+// Six frame stores fit in the space of a memset setup and call.
+pkg zero_gaps(g *RGen,first,size,d,order,n uint,covered bool) uses alloc:
+ if d<size {set_err(g,"riscv frame offset overflow");return}
+ if covered:
+  if d>g.tpin&&size>=8: _zero_edges(g,first,size,d,order,n,true)
+  return
+ if ((size|d)&7)==0&&size<512:
+  words=(1<<(size>>3))-1
+  for i..n:
+   fi=g.sm.tids[order+i]
+   if fi==NO: continue
+   f=g.sm.sfields[first+fi]
+   if (f.off&7)==0&&is_scalar(g.sm,f.ty)&&g.sm.ty_size(f.ty)==8: words&=~(1<<(f.off>>3))
+  if popcnt(words)<=6||(d>g.tpin&&size<=128):
+   while words!=0:
+    st_w_fp(g,ZERO,d-(ctz(words)<<3))
+    words&=words-1
+   return
+ if d>g.tpin&&size>inline_bytes(g): _zero_edges(g,first,size,d,order,n,false)
+ else: emit_zero_fp(g,d,size)
 
 /// Inputs: lhs in `A0`, rhs in `T0`. Output: `A0`.
 emit_bin_op(g *RGen, op, ty uint) uses alloc:

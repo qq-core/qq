@@ -66,23 +66,25 @@ _fill<G,F>(g *G,ex const *Expr,d uint,zeroed bool,fields F) uses alloc mem:
 
 pkg record<G>(g *G,ex const *Expr,ei const *ExprInfo,dst uint) uses alloc mem:
  si=g.sm.structs[g.sm.tys[ei.ty].a]
- d,copy=_slot(g,ei.ty,dst,ex.c,si.size);zeroed=false
- if G.type_id==x64_gen.XGen.type_id: x64_gen.emit_zero_fp(g,d,si.size)
+ first=si.f_s;size=si.size;count=si.f_n
+ d,copy=_slot(g,ei.ty,dst,ex.c,size);zeroed=false
+ if G.type_id==x64_gen.XGen.type_id: x64_gen.emit_zero_fp(g,d,size)
  elif G.type_id==a64_gen.AGen.type_id:
   n=0
   for i..ex.c {if g.sm.tids[ei.ord_s+i]!=NO: n++}
-  zeroed=n < si.f_n
-  if zeroed: a64_opt4.emit_zero_fp(g,d,si.size)
+  zeroed=n < count
+  if zeroed: a64_opt4.emit_zero_fp(g,d,size)
  else:
   cov=0
-  if ex.c==si.f_n {for k..si.f_n: cov+=g.sm.ty_size(g.sm.sfields[si.f_s+k].ty)}
-  if cov!=si.size&&(!g.a.rv64||!rv64_expr.zero_gaps(g,&si,d,ei.ord_s,ex.c)): rv_common.emit_zero_fp(g,d,si.size)
+  if ex.c==count {for k..count: cov+=g.sm.ty_size(g.sm.sfields[first+k].ty)}
+  if g.a.rv64: rv64_expr.zero_gaps(g,first,size,d,ei.ord_s,ex.c,cov==size)
+  elif cov!=size: rv_common.emit_zero_fp(g,d,size)
  cb=g.clean.len;paired=false
- if ex.c==2&&si.f_n==2:
+ if ex.c==2&&count==2:
   if G.type_id==x64_gen.XGen.type_id: paired=x64_arith_pair.try_emit(g,*ex,*ei,d)
   elif G.type_id==a64_gen.AGen.type_id: paired=a64_div_pair.try_emit(g,*ex,*ei,d)
- if !paired: _fill(g,ex,d,zeroed,Members{ei.ord_s si.f_s})
- g.clean.len=cb;_finish(g,d,dst,si.size,copy)
+ if !paired: _fill(g,ex,d,zeroed,Members{ei.ord_s first})
+ g.clean.len=cb;_finish(g,d,dst,size,copy)
 
 pkg array<G>(g *G,eid uint,ex const *Expr,ty,dst uint) uses alloc mem:
  a=g.sm.tys[ty];stride=g.sm.ty_size(a.a);size=stride * a.b
