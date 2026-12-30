@@ -94,8 +94,8 @@ Cursor._direct_decls(sm *Sema,mi uint,recv_id,via uint,exporter uint=NO,names ?*
  text=ctx.files[m.file].src
  scratch=sigs.LineIdx{}
  tmp=Buf{}
- for i..m.decl_n:
-  d=ctx.decls[m.decl_s+i]
+ for di in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[di]
   if (mi!=root&&pool.is_priv(d.name))||(external&&d.is_pkg): continue
   if !str.starts_with(d.name,prefix): continue
   if exporter!=NO&&sm.exports.owner(exporter,d.name)!=mi: continue
@@ -114,7 +114,7 @@ Cursor._direct_decls(sm *Sema,mi uint,recv_id,via uint,exporter uint=NO,names ?*
   if !_begin_item(d.name,k): continue
   if d.kind in DK_FN,DK_EXTERN:
    tmp.clear()
-   lsp_hover.fmt_decl(sm,d,NO,&tmp,mi)
+   lsp_hover.fmt_decl(sm,di,NO,&tmp,mi)
    out.push(",\"detail\":");json.push_str(out,tmp.as_str())
   // Index an imported file once, only after a visible declaration matches.
   if mi!=root&&scratch.offs.len==0: sigs.build_lines_into(text,&scratch)

@@ -5,11 +5,11 @@ from pathlib import Path
 import tempfile
 
 if __package__:
-    from .lsp_harness import RENAME_CAPABILITIES, _apply_rename_plan, _rename, span, units
-    from .test_lsp_incremental import ROOT, server
+    from .lsp_harness import RENAME_CAPABILITIES, ROOT, _apply_rename_plan, _rename, require, span, units
+    from .lsp_test_server import server
 else:
-    from lsp_harness import RENAME_CAPABILITIES, _apply_rename_plan, _rename, span, units
-    from test_lsp_incremental import ROOT, server
+    from lsp_harness import RENAME_CAPABILITIES, ROOT, _apply_rename_plan, _rename, require, span, units
+    from lsp_test_server import server
 
 
 SYMBOLS = "Row, Slot, N, MARK, Read, count, choose, len, size"
@@ -135,14 +135,14 @@ main() uint: DEFAULT+REFLECTED
         assert found is None or found["uri"] != leaf, (spelling, found)
 
 
-def _field_hover(client, uri, source, row, fragment, field, signature=None, doc=None):
+def _member_hover(client, uri, source, row, fragment, member, signature=None, doc=None):
     line = source.splitlines()[row]
-    at = col(line, fragment) + fragment.index(field)
+    at = col(line, fragment) + fragment.index(member)
     expected = f"```qq\n{signature}\n```" if signature else None
     if doc:
         expected += "\n\n" + doc
     found = client.hover(row, at, uri)
-    assert found == expected, (row, fragment, found, expected)
+    require(found == expected, (row, fragment, found, expected))
 
 
 def field_hover(qq, root):
@@ -167,6 +167,12 @@ instantiate() { _=_read(Local{1}); _=_read(Other{2}) }
  low, high uint
 struct _Result: value uint
 make() _Result: _Result{7}
+enum Selection<T>:
+ /// Choose a value.
+ Pick(value T), Empty
+iface Reader:
+ /// Read one value.
+ read(x uint) uint uses io
 """
     source = """import nested/records
 read(m records.Meter<uint>) uint { _="é🙂"; m.reading }
@@ -174,6 +180,13 @@ package_read(m records.Meter<uint>) uint: m.detail
 grouped(m records.Meter<uint>) uint: m.low+m.high
 through_factory() uint: records.make().value
 through_use(use m records.Meter<uint>) uint: reading
+one() records.Selection<uint>: records.Selection<uint>.Pick(1)
+two() records.Selection<uint>: records.Selection<uint>.Empty
+call(r records.Reader) uint uses io: r.read(1)
+unwrap(x records.Selection<uint>) uint:
+ match x:
+  Pick(v): v
+  .Empty: 0
 """
     main = root / "src/main.qq"
     records = root / "src/nested/records.qq"
@@ -183,7 +196,8 @@ through_use(use m records.Meter<uint>) uint: reading
     records.write_text(peer, encoding="utf-8")
     uri, local_uri = main.as_uri(), (main.parent / "local.qq").as_uri()
     with server(qq, root, rootUri=root.as_uri()) as client:
-        assert not client.edit("Open", local, 1, local_uri)
+        errors = client.edit("Open", local, 1, local_uri)
+        require(not errors, errors)
         for row, fragment, signature, doc in (
             (2, "count", "Local.count uint", "The local count."),
             (6, "count", "Other.count uint", "The other count."),
@@ -192,8 +206,9 @@ through_use(use m records.Meter<uint>) uint: reading
             (8, "=count", None, None),
             (9, "=count", None, None),
         ):
-            _field_hover(client, local_uri, local, row, fragment, "count", signature, doc)
-        assert not client.edit("Open", source, 1, uri)
+            _member_hover(client, local_uri, local, row, fragment, "count", signature, doc)
+        errors = client.edit("Open", source, 1, uri)
+        require(not errors, errors)
         for row, field, signature, doc in (
             (1, "reading", "readonly Meter<T>.reading T", "The measured value."),
             (2, "detail", "pkg readonly Meter<T>.detail uint", "Shared by this package."),
@@ -202,16 +217,30 @@ through_use(use m records.Meter<uint>) uint: reading
             (4, "value", "_Result.value uint", None),
             (5, "reading", "readonly Meter<T>.reading T", "The measured value."),
         ):
-            _field_hover(client, uri, source, row, field, field, signature, doc)
+            _member_hover(client, uri, source, row, field, field, signature, doc)
+        members = (
+            ((6, 11), 11, "Pick", "Selection<T>.Pick(value T)", "Choose a value."),
+            ((7, 12), 11, "Empty", "Selection<T>.Empty", None),
+            ((8,), 14, "read", "Reader.read(x uint) uint uses io", "Read one value."),
+        )
+        for rows, _, name, signature, doc in members:
+            for row in rows:
+                _member_hover(client, uri, source, row, name, name, signature, doc)
         manifest = records.parent / "qq.toml"
         manifest.write_text('name="nested"\nsrc="."\n', encoding="utf-8")
         diagnostic, = client.edit("Save", v=1, uri=uri)
-        assert diagnostic["code"] == "E113", diagnostic
-        _field_hover(client, uri, source, 2, "m.detail", "detail")
-        _field_hover(client, uri, source, 4, ".value", "value", "_Result.value uint")
+        require(diagnostic["code"] == "E113", diagnostic)
+        _member_hover(client, uri, source, 2, "m.detail", "detail")
+        _member_hover(client, uri, source, 4, ".value", "value", "_Result.value uint")
+        errors = client.edit("Open", peer, 1, records.as_uri())
+        require(not errors, errors)
+        for _, declaration, name, signature, doc in members:
+            _member_hover(client, records.as_uri(), peer, declaration, name, name, signature, doc)
 
 
 def check(qq, root):
+    if not __debug__:
+        raise SystemExit("LSP tests require Python assertions")
     texts = {
         "leaf": LEAF,
         "left": f"pub import leaf: {SYMBOLS}\n",

@@ -124,6 +124,7 @@ _signature(sm *Sema,root,off uint,site _Site,lines const *sigs.LineIdx,
  label=Buf{};params=Buf{};note=Buf{}
  n=0;ps=NO
  ci=if call.a<sm.einfo.len: sm.einfo[call.a] else: ExprInfo{}
+ width=cal.s.len
  bid=lsp_builtins.resolve(sm,root,call.a)
  if bid!=0:
   info=lsp_builtins.info(bid,cal.s)
@@ -136,13 +137,13 @@ _signature(sm *Sema,root,off uint,site _Site,lines const *sigs.LineIdx,
    if stop==rest.len: break
    rest=str.trim_left(rest[stop+1..])
  elif ci.rk in RK_NONE,RK_FN,RK_METHOD,RK_EXTERN,RK_FNVAL:
-  fid=NO;di=lsp_hover.target(sm,root,site.name_at,cal.s,&fid)
+  fid=NO;di=lsp_hover.target(sm,root,site.name_at,width,&fid)
   if di==NO: return false
   d=ctx.decls[di]
   if !(d.kind in DK_FN,DK_EXTERN): return false
   ps=d.a;n=d.b
   if d.kind==DK_FN {fd=ctx.fndecls[d.a];ps=fd.par_s;n=fd.par_n}
-  lsp_hover.fmt_decl(sm,d,fid,&label)
+  lsp_hover.fmt_decl(sm,di,fid,&label)
   for i..n:
    note.clear()
    sigs.fmt_ast_params_ex(ctx,ps+i,1,true,true,true,", ","void",&note)

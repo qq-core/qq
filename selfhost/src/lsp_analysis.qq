@@ -37,7 +37,8 @@ _format(record str,out *Buf) uses alloc:
  if raw=json.obj_get(record,"return_type"): _row(out,"Checked return type",raw)
 
 // A declaration without a checked specialization has no single set of facts.
-_function(sm *Sema,dl Decl,fid uint) uint uses alloc mem:
+_function(sm const *Sema,di,fid uint) uint:
+ dl=sm.ctx.decls[di]
  if dl.kind!=DK_FN: return NO
  if fid<sm.fns.len:
   f=sm.fns[fid]
@@ -49,9 +50,9 @@ _function(sm *Sema,dl Decl,fid uint) uint uses alloc mem:
   if f.decl as uint==dl.a+1&&!f.is_mono&&f.par_n<=63: return i
  NO
 
-Cache.append(sm *Sema,dl Decl,fid uint,out *Buf) uses io alloc mem:
+Cache.append(sm *Sema,di,fid uint,out *Buf) uses io alloc mem:
  if sm.ctx.errs>0||flows.items.len==0: return
- id=_function(sm,dl,fid)
+ id=_function(sm,di,fid)
  if id==NO||id>=flows.items.len: return
  while text.len<=id: text.push(Buf{})
  if text[id].len==0:

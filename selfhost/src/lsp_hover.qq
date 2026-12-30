@@ -9,8 +9,9 @@ _inferred(sm *tys.Sema, ty uint, sb *Buf) uses alloc mem:
  if result=owned.result_label(sm,ty) { sb.push_byte(' '); owned.result_to(sb,result) }
  sm.ctx.sp.rewind(mark)
 
-fmt_decl(sm *tys.Sema, dl Decl, fid uint, sb *Buf, mi uint=NO) uses alloc mem:
+fmt_decl(sm *tys.Sema,di,fid uint,sb *Buf,mi uint=NO) uses alloc mem:
  ctx=sm.ctx
+ dl=ctx.decls[di]
  k = dl.kind
  if k in DK_CONST, DK_GLOBAL:
   pfx = if k == DK_CONST: "const" else: "mut"
@@ -102,8 +103,7 @@ _fallback(sm const *tys.Sema,root uint,word str) uint uses alloc mem:
  if lsp_complete.shadowed(sm,root,key,word): return NO
  found
 
-target(sm *tys.Sema,root,off uint,word str,fid *uint,field ?*uint=none) uint uses alloc mem io:
- width=word.len
+target(sm *tys.Sema,root,off,width uint,fid *uint,member ?*uint=none) uint uses alloc mem io:
  if root>=sm.ctx.mods.len||width==0: return NO
  resolved=lsp_def.resolve(sm,root,off)
  ctx const *Ctx=sm.ctx
@@ -113,12 +113,16 @@ target(sm *tys.Sema,root,off uint,word str,fid *uint,field ?*uint=none) uint use
   for i in m.decl_s..m.decl_s+m.decl_n:
    d=&ctx.decls[i]
    if d.kind!=DK_TEST&&d.name.ptr==name.ptr { *fid=loc.fid;return i}
-   if d.kind!=DK_STRUCT: continue
-   if index=field:
-    for j in d.c..d.c+d.d:
-     f=ctx.fields[j]
-     if f.name.ptr!=name.ptr: continue
-     if root!=loc.file&&(pool.is_priv(f.name)||f.is_pkg&&imports.outside(ctx,root,loc.file)): return NO
+   if index=member:
+    first,count=doc_members.span(*d)
+    for j in first..first+count:
+     if d.kind==DK_STRUCT:
+      f=ctx.fields[j]
+      if f.name.ptr!=name.ptr: continue
+      if root!=loc.file&&(pool.is_priv(f.name)||f.is_pkg&&imports.outside(ctx,root,loc.file)): return NO
+     elif d.kind==DK_ENUM:
+      if ctx.variants[j].name.ptr!=name.ptr: continue
+     elif ctx.imethods[j].name.ptr!=name.ptr: continue
      *index=j
      return i
   // Locals and type parameters have no top-level documentation.
@@ -137,36 +141,50 @@ _field_doc_col(src str,li const *sigs.LineIdx,f Field) uint:
   prefix=str.trim_left(prefix[3..])
  if prefix=="readonly": 1 else: f.col
 
+_builtin(sm const *tys.Sema,root uint,word str,md *Buf) bool uses alloc mem:
+ bid=lsp_builtins.at(sm,root,word)
+ if bid==0: return false
+ info=lsp_builtins.info(bid,word)
+ info.label(bid,md)
+ md.push("\n```\n\n");md.push(info.summary)
+ true
+
 render(sm *tys.Sema,root,off,len uint,lines const *sigs.LineIdx,analysis *lsp_analysis.Cache) Buf uses alloc mem io:
- ctx=sm.ctx
- word=ctx.files[ctx.mods[root].file].src[off..off+len]
+ word=sm.ctx.files[sm.ctx.mods[root].file].src[off..off+len]
  out=str.buf_new()
  md=str.buf_new()
  md.push("```qq\n")
- bid=lsp_builtins.at(sm,root,word)
- if bid!=0:
-  info=lsp_builtins.info(bid,word)
-  info.label(bid,&md)
-  md.push("\n```\n\n");md.push(info.summary)
- else:
-  fid=NO;field=NO;di=target(sm,root,off,word,&fid,&field)
+ if !_builtin(sm,root,word,&md):
+  fid=NO;member=NO;di=target(sm,root,off,len,&fid,&member)
   if di==NO {out.push("null");return out}
+  if member==NO: fmt_decl(sm,di,fid,&md)
+  ctx const *Ctx=sm.ctx
   d=ctx.decls[di]
   text=ctx.files[d.file].src
   scratch=sigs.LineIdx{}
   li=lsp_workspace.lines_for(text,d.file==ctx.mods[root].file,lines,&scratch)
   line=d.line;col=d.col
-  if field==NO: fmt_decl(sm,d,fid,&md)
-  else:
-   f=ctx.fields[field]
-   if f.is_pkg: md.push("pkg ")
-   if f.readonly: md.push("readonly ")
-   doc_members.field_to(ctx,d,f,&md)
-   line=f.line;col=_field_doc_col(text,li,f)
+  if member!=NO:
+   if d.kind==DK_ENUM:
+    v=ctx.variants[member]
+    md.push(d.name);sigs.push_targs(ctx,d.a,d.b,&md);md.push_byte('.')
+    doc_members.variant_to(ctx,v,&md)
+    line=v.line;col=v.col
+   elif d.kind==DK_IFACE:
+    im=ctx.imethods[member]
+    md.push(d.name);md.push_byte('.')
+    doc_members.iface_method_to(ctx,im,true,&md)
+    line=im.line;col=im.col
+   else:
+    f=ctx.fields[member]
+    if f.is_pkg: md.push("pkg ")
+    if f.readonly: md.push("readonly ")
+    doc_members.field_to(ctx,d,f,&md)
+    line=f.line;col=_field_doc_col(text,li,f)
   md.push("\n```\n\n")
   if doc.emit_doc_above(text,li,analysis.comments.at(d.file),line,col,&md): md.truncate(md.len-1)
   else: md.truncate(md.len-2)
-  if field==NO: analysis.append(sm,d,fid,&md)
+  if member==NO: analysis.append(sm,di,fid,&md)
  out.reserve(md.len+48)
  out.push("{\"contents\":{\"kind\":\"markdown\",\"value\":")
  json.push_str(&out,md.as_str())
