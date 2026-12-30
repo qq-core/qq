@@ -8,22 +8,29 @@ pkg struct Arms: taken,other bool
 
 struct _Comparison: early,current bool,truth ?bool
 
-pkg scalar(w *Walk,id uint) ?uint:
- if r=w.sites: if value=scfg_lower_loop.range_bound(r.fc.sm,id): return value
+pkg scalar(w *Walk,id uint,narrow bool=false) ?uint:
  if id>=w.sm.einfo.len: return none
  info=w.sm.einfo[id]
+ if r=w.sites:
+  if value=scfg_lower_loop.range_bound(r.fc.sm,id): return value
+  // A comparison chain can give the literal beside a uint index a smaller unsigned type.
+  if narrow&&T_U8<=info.ty<T_U64:
+   value=bk_util.const_u64(r.fc.sm,id)
+   if value.ok: return value.v
  if info.rk!=RK_LOCAL||info.ty!=T_U64: return none
  index=w.control.index
  while iter=index:
-  if iter.lid==info.r1: return iter.value
+  if iter.lid==info.r1:
+   iter.observed=true
+   return iter.value
   index=iter.outer
  none
 
 pkg comparison(w *Walk,left,op,right uint,narrow bool=false) ?bool:
  if r=w.sites: if known=scfg_ir.guard_comparison(r.fc.sm,left,op,right,narrow=narrow): return known
  if w.control.index==none||op<BO_EQ||op>BO_GE: return none
- a=scalar(w,left) else return none
- b=scalar(w,right) else return none
+ a=scalar(w,left,narrow) else return none
+ b=scalar(w,right,narrow) else return none
  match op:
   BO_EQ: a==b
   BO_NE: a!=b

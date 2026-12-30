@@ -1,4 +1,4 @@
-/// Track receiver origins through a checked collection loop.
+/// Track receiver origins through checked ranges and collection loops.
 import ast.*
 import tys.*
 import pkg_audit_flow: Walk,LoopExits
@@ -10,50 +10,72 @@ pkg struct Index:
  lid uint
  value ?uint
  outer ?*Index
+ observed bool
 
 _count(r *Recorder,ty,value uint) ?uint:
  sm=r.fc.sm
  if ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY: return sm.tys[ty].b
  places.length(r,value)
 
-pkg walk(w *Walk,r *Recorder,sid,d uint) bool uses alloc mem io:
+_range(w *Walk,a,b uint,inclusive bool) (uint,?uint):
+ lo=pkg_audit_guard.scalar(w,a) else: return (0,none)
+ hi=pkg_audit_guard.scalar(w,b) else: return (0,none)
+ if lo>hi: return (lo,0)
+ // The full inclusive uint domain has no representable iteration count.
+ if inclusive&&hi-lo==0xffff_ffff_ffff_ffff: return (lo,none)
+ (lo,hi-lo+(if inclusive: 1 else: 0))
+
+pkg walk(w *Walk,sid,d uint) bool uses alloc mem io:
+ r=w.sites else return false
  st=w.sm.ctx.stmts[sid]
  info=w.sm.sinfo[sid]
- ty=w.sm.einfo[st.a].ty
- // Arrays contribute a value snapshot. An indexed view keeps its original
- // descriptor and reads from the backing places during each iteration.
- value=origins.expr(r,st.a)
- if w.sm.is_ptr(ty): value=places.load(r,value)
- count=_count(r,ty,value)
+ numeric=st.kind==SK_FOR_RANGE
+ step=0;value=0;count ?uint=none
+ lid=info.var_id;filter=st.filter as uint
+ boundary=numeric&&!st.flag&&filter==NO
+ if numeric:
+  step,count=_range(w,st.a,st.b,st.flag)
+ else:
+  // Arrays snapshot the value. A view reads its backing places at each step.
+  ty=w.sm.einfo[st.a].ty
+  value=origins.expr(r,st.a)
+  if w.sm.is_ptr(ty): value=places.load(r,value)
+  count=_count(r,ty,value)
+  lid=info.var2_id;filter=st.b
+ iter=Index{=lid outer=w.control.index}
+ // An unfiltered exclusive range checks the boundary even on zero trips.
+ if boundary&&st.f!=0:
+  if count!=none: iter.value=step
+  check=*w
+  check.control=LoopExits{frame=w.control.frame target=w.control.target index=&iter scope=w.control.scope}
+  check.invariants(st.e,st.f,d)
  if (count ??1)==0: return false
- ordered=r.overlap||st.flag
  use frame=pkg_audit_loops.Frame{}
- frame.iteration(r,count,ordered,w.control.frame)
- iter=Index{lid=info.var2_id value=count outer=w.control.index}
- step=0
+ if r=w.sites: frame.iteration(r,count,!numeric&&(r.overlap||st.flag),w.control.frame)
  while true:
   iter.value=if !frame.wide&&count!=none: step as ?uint else: none
-  inner=*w
-  inner.control=LoopExits{frame=&frame index=&iter scope=pkg_audit_cleanup.scope(r)}
-  if r.overlap&&r.has_local(info.var_id):
-   collection=places.load(r,value)
-   item=origins.iter_item(r,collection,iter.value)
-   r.set_local(info.var_id,item)
+  if !numeric: if r=w.sites:
+   if r.overlap&&r.has_local(info.var_id):
+    collection=places.load(r,value)
+    item=origins.iter_item(r,collection,iter.value)
+    r.set_local(info.var_id,item)
+  header=*w
+  header.control=LoopExits{frame=&frame target=w.control.target index=&iter scope=w.control.scope}
   use skip=origins.Join{}
-  arms=if st.b==NO: pkg_audit_guard.Arms{taken=true} else: pkg_audit_guard.condition(&inner,st.b,d+1,true,&skip)
+  arms=if filter==NO: pkg_audit_guard.Arms{taken=true} else: pkg_audit_guard.condition(&header,filter,d+1,true,&skip)
   if arms.taken:
-   inner.invariants(&st,d)
-   body=inner.walk_block(st.c,st.d,d+1)
-   if !body.exits: frame.transfer(r,false)
-   if st.f!=0&&frame.back.live:
-    frame.back.finish(r)
+   if !boundary: header.invariants(st.e,st.f,d)
+   header.loop_body(st.c,st.d,d)
+   if st.f!=0:
+    if boundary&&iter.value!=none: iter.value=step+1
     check=*w
-    check.control=LoopExits{frame=&frame index=&iter scope=pkg_audit_cleanup.scope(r)}
-    check.invariants(&st,d)
-    frame.transfer(r,false)
+    check.control=LoopExits{frame=&frame target=w.control.target index=&iter scope=w.control.scope}
+    check.postcheck(st.e,st.f,d)
+  r=w.sites else return false
   if arms.other:
    skip.finish(r)
    frame.transfer(r,false)
-  if !frame.advance(r,true): break
+  // Receiver origins alone cannot prove a cycle after a guard observes the counter.
+  if iter.observed: frame.ordered=true
+  if !frame.advance(r): return frame.finish(r,w.control.frame)
   step++
- frame.finish(r,w.control.frame)

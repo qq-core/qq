@@ -70,12 +70,42 @@ nested() uint:
  for i,x in w if i==1:
   for j,y in w[..1]: return match i { 1: trust { x+y }, _: _dead() }
  0
+const WORD="go"
+selected() uint:
+ for i in 2..=4 if 2<i<5:
+  if i==3: continue
+  return match i { 4: match "go" { WORD: trust { 6 }, _: _dead() }, _: _dead() }
+ _dead()
+dynamic(WORD str) uint:
+ match WORD {
+  "go": trust { 7 }
+  _: trust { 8 }
+ }
+late() uint:
+ for i..257 if i==256: return trust { 9 }
+ 0
+leave() uint:
+ for i..1:
+  for j..2 if (if j==1: break else: false): return _dead()
+  return _dead()
+ trust { 10 }
+skip() uint:
+ for i..2:
+  for j,x in [1,2] if (if j==i: continue else: false): return _dead()
+  return _dead()
+ trust { 11 }
 """)
-    (p.src / "main.qq").write_text("import calc\nentry(n byte) uint: calc.choose()+calc.either(n)+calc.nested()\n")
+    (p.src / "main.qq").write_text("""import calc
+entry(n byte,key str) uint:
+ a=calc.choose()+calc.either(n)+calc.nested()
+ a+calc.selected()+calc.dynamic(key)+calc.late()+calc.leave()+calc.skip()
+""")
     p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
     p.run("sync")
     p.both()
-    sites = ((4, "_high"), (5, "_low"), (6, "_cast"), (14, "either"), (15, "either"), (20, "nested"))
+    sites = ((4, "_high"), (5, "_low"), (6, "_cast"), (14, "either"), (15, "either"), (20, "nested"),
+             (26, "selected"), (30, "dynamic"), (31, "dynamic"), (34, "late"),
+             (40, "leave"), (45, "skip"))
     _report(p, [_expect("calc", "trust", *sites)], "granted")
 
 

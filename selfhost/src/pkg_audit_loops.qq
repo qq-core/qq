@@ -7,28 +7,23 @@ pkg struct Frame:
  back,done Join
  head Vec<uint>
  remaining,span,steps,fuel uint
- exact,endless,wide,ordered bool
+ exact,guarded,wide,ordered bool
 
 Frame.close() uses alloc {back.close();done.close();head.close()}
 
-_count(r *Recorder,st const *Stmt) uint:
- if st.kind!=SK_FOR_RANGE: return 0
- lo=scfg_lower_loop.range_bound(r.fc.sm,st.a) else return 0
- hi=scfg_lower_loop.range_bound(r.fc.sm,st.b) else return 0
- hi-lo+(if st.flag: 1 else: 0)
-
-pkg Frame.start(r *Recorder,st const *Stmt,enters bool,parent ?*Frame) uses alloc:
- _start(r,_count(r,st),enters,st.kind==SK_WHILE,parent)
+// A while condition records its own exit paths at each evaluation.
+pkg Frame.start(r *Recorder,parent ?*Frame) uses alloc:
+ guarded=true
+ _start(r,parent)
 
 pkg Frame.iteration(r *Recorder,count ?uint,ordered bool,parent ?*Frame) uses alloc:
  self.ordered=ordered
- _start(r,count ??0,count!=none,false,parent)
+ remaining=count ??0
+ exact=count!=none
+ if !exact: done.include(r)
+ _start(r,parent)
 
-Frame._start(r *Recorder,count uint,enters,is_while bool,parent ?*Frame) uses alloc:
- remaining=count
- exact=enters&&remaining!=0
- endless=enters&&is_while
- if !enters: done.include(r)
+Frame._start(r *Recorder,parent ?*Frame) uses alloc:
  span=1;fuel=128
  if outer=parent {fuel=outer.fuel;wide=outer.wide}
  if remaining==1: return
@@ -56,8 +51,7 @@ Frame._cycle(r *Recorder) bool uses alloc:
 _widen(r *Recorder):
  for i..r.locals.len: r.locals[i]=NO
 
-pkg Frame.advance(r *Recorder,exits bool) bool uses alloc:
- if !exits: back.include(r)
+pkg Frame.advance(r *Recorder) bool uses alloc:
  if !back.live: return false
  back.finish(r);back.after.clear();back.live=false
  last=remaining==1||wide
@@ -65,7 +59,7 @@ pkg Frame.advance(r *Recorder,exits bool) bool uses alloc:
  if !last&&(!exact||!ordered)&&_cycle(r):
   if exact: remaining%=steps
   last=!exact||remaining==0
- if !endless&&(!exact||last): done.include(r)
+ if !guarded&&(!exact||last): done.include(r)
  if last: return false
  if fuel==0 {wide=true;_widen(r)}
  else: fuel--

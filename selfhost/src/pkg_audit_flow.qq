@@ -14,17 +14,15 @@ pkg merge(w *Walk,a,b Paths) Paths uses alloc:
  if a.route!=b.route: if r=w.sites: out.route=pkg_audit_origins.either(r,a.route,b.route)
  out
 
-// A break can leave any loop. A continue can exhaust a finite range.
+// A filter or invariant uses the current loop's budget and index.
+// Its jumps still target the enclosing body and clean up to that scope.
 pkg struct LoopExits:
- breaks,continues bool
- frame ?*pkg_audit_loops.Frame
+ frame,target ?*pkg_audit_loops.Frame
  index ?*pkg_audit_iter.Index
  scope pkg_audit_cleanup.Scope
 
 Walk._transfer(is_break bool) uses alloc:
- if is_break: control.breaks=true
- else: control.continues=true
- if loop=control.frame: if r=sites: loop.transfer(r,is_break)
+ if loop=control.target: if r=sites: loop.transfer(r,is_break)
 
 pkg struct Walk:
  sm const *Sema
@@ -96,49 +94,67 @@ _walk_if(w *Walk,id,d uint) Paths uses alloc mem io:
  if r=w.sites: join.resume(r,branch.exits)
  merge(w,paths,branch)
 
-// Invariants may run at the loop boundary or inside the iteration.
-// Retain transfers at both depths. Release builds can skip the checks.
-pkg Walk.invariants(st const *Stmt,d uint) uses alloc mem io:
- for q..st.f: _walk_e(self,sm.ctx.ids[st.e+q],d+1)
+// Invariants can transfer control to the enclosing loop.
+// Keep the path without the check because release builds can skip it.
+pkg Walk.invariants(s,n,d uint) uses alloc mem io:
+ if n==0: return
+ use skipped=pkg_audit_origins.Join{}
+ if r=sites: skipped.include(r)
+ for q..n:
+  if _walk_e(self,sm.ctx.ids[s+q],d+1).exits:
+   if r=sites: skipped.finish(r)
+   return
+ if r=sites: skipped.resume(r,false)
 
-_repeat(w *Walk,r *pkg_audit_sites.Recorder,st const *Stmt,d uint,enters bool,lid uint) bool uses alloc mem io:
+// Only the body introduces a new target for break and continue.
+pkg Walk.loop_body(s,n,d uint) uses alloc mem io:
+ inner=*self
+ if r=sites:
+  inner.control=LoopExits{frame=control.frame target=control.frame index=control.index scope=pkg_audit_cleanup.scope(r)}
+ if !_walk_ss(&inner,s,n,d+1).exits: inner._transfer(false)
+
+// Fallthrough and continue both check the old binding before rebinding it.
+pkg Walk.postcheck(s,n,d uint) uses alloc mem io:
+ if loop=control.frame:
+  if !loop.back.live: return
+  if r=sites: loop.back.finish(r)
+ invariants(s,n,d)
+ if loop=control.frame: if r=sites: loop.transfer(r,false)
+
+_next_condition(w *Walk,sid,d uint,first bool) bool uses alloc mem io:
+ st=w.sm.ctx.stmts[sid]
+ if !st.flag: w.invariants(st.e,st.f,d)
+ cond=_walk_e(w,st.a,d+1)
+ if cond.exits: return false
+ // Re-evaluate both successors after each change to the incoming origins.
+ if !(cond.truth??false):
+  if loop=w.control.frame: if r=w.sites: loop.transfer(r,true)
+ if cond.truth??true:
+  if st.flag:
+   lid=if sid<w.sm.sinfo.len: w.sm.sinfo[sid].var_id else: NO
+   if first:
+    if lid!=NO: if r=w.sites: _condition(w,r,lid,st.a)
+   elif lid!=NO: if r=w.sites: pkg_audit_origins.payload(r,lid,st.a)
+   w.invariants(st.e,st.f,d)
+  return true
+ false
+
+_repeat(w *Walk,sid,d uint) bool uses alloc mem io:
+ st=w.sm.ctx.stmts[sid]
  use loop=pkg_audit_loops.Frame{}
- loop.start(r,st,enters,w.control.frame)
- if w.control.breaks: loop.transfer(r,true)
- if w.control.continues: loop.transfer(r,false)
- again=false
- endless=st.kind==SK_WHILE
- loop_cond=if endless: st.a elif st.kind==SK_FOR_RANGE: st.filter as uint else: st.b
+ if r=w.sites: loop.start(r,w.control.frame)
+ first=true
  while true:
-  inner=*w;inner.control=LoopExits{frame=&loop index=w.control.index scope=pkg_audit_cleanup.scope(r)}
-  if again:
-   if endless&&!st.flag: inner.invariants(st,d)
-   if loop_cond!=NO: _walk_e(&inner,loop_cond,d+1)
-   if lid!=NO: pkg_audit_origins.payload(r,lid,st.a)
-   if !endless||st.flag: inner.invariants(st,d)
-  body=if endless: _walk_ss(&inner,st.b,st.c,d+1) else: _walk_ss(&inner,st.c,st.d,d+1)
-  if !loop.advance(r,body.exits): break
-  again=true
+  header=*w
+  header.control=LoopExits{frame=&loop target=w.control.target index=w.control.index scope=w.control.scope}
+  if !_next_condition(&header,sid,d,first): break
+  header.loop_body(st.b,st.c,d)
+  if st.flag&&st.f!=0: header.postcheck(st.e,st.f,d)
+  r=w.sites else return false
+  if !loop.advance(r): break
+  first=false
+ r=w.sites else return false
  loop.finish(r,w.control.frame)
-
-_loop_body(w *Walk,st const *Stmt,d uint,enters bool,lid uint=NO) bool uses alloc mem io:
- outer=w.control
- w.control=LoopExits{frame=outer.frame index=outer.index}
- endless=st.kind==SK_WHILE
- if st.f!=0&&(!endless||st.flag):
-  w.invariants(st,d)
-  outer.breaks=outer.breaks||w.control.breaks
-  outer.continues=outer.continues||w.control.continues
- if r=w.sites:
-  w.control.scope=pkg_audit_cleanup.scope(r)
-  if r.locals.len!=0:
-   exits=_repeat(w,r,st,d,enters,lid)
-   w.control=outer
-   return exits
- body=if endless: _walk_ss(w,st.b,st.c,d+1) else: _walk_ss(w,st.c,st.d,d+1)
- exits=enters&&!w.control.breaks&&(endless||(body.exits&&!w.control.continues))
- w.control=outer
- exits
 
 // A deferred subtree has unknown flow until it is revisited.
 _pending(w *Walk,id,n uint) uses alloc:
@@ -208,36 +224,22 @@ _block(w *Walk,s,n,d uint) Paths uses alloc mem io:
    if r=w.sites: other.finish(r)
   elif k==SK_IF: paths=_walk_if(w,st.a,d+1)
   elif k==SK_WHILE:
-   if !st.flag: w.invariants(st,d)
-   cond=_walk_e(w,st.a,d+1)
-   if cond.exits: return cond
-   if cond.truth??true:
-    lid=if st.flag&&sid<sm.sinfo.len: sm.sinfo[sid].var_id else: NO
-    if lid!=NO: if r=w.sites: _condition(w,r,lid,st.a)
-    paths.exits=_loop_body(w,st,d,cond.truth??false,lid)
+   if w.sites!=none: paths.exits=_repeat(w,sid,d)
+   else:
+    if !st.flag: w.invariants(st.e,st.f,d)
+    if _walk_e(w,st.a,d+1).exits: return Paths{exits=true}
+    if st.flag: w.invariants(st.e,st.f,d)
+    _walk_ss(w,st.b,st.c,d+1)
   elif k in SK_FOR_RANGE,SK_FOR_ITER:
    if _walk_e(w,st.a,d+1).exits: return Paths{exits=true}
-   if k==SK_FOR_ITER:
-    if r=w.sites:
-     if pkg_audit_iter.walk(w,r,sid,d): return Paths{exits=true}
-     continue
-   enters=false
-   if k==SK_FOR_RANGE:
-    if _walk_e(w,st.b,d+1).exits: return Paths{exits=true}
-    if r=w.sites: if empty=scfg_lower_loop.empty_range(r.fc.sm,sid):
-     if empty:
-      if !st.flag&&st.filter==NO: w.invariants(st,d)
-      continue
-     enters=true
+   if k==SK_FOR_RANGE&&_walk_e(w,st.b,d+1).exits: return Paths{exits=true}
+   if w.sites!=none:
+    if pkg_audit_iter.walk(w,sid,d): return Paths{exits=true}
+    continue
    filter=if k==SK_FOR_RANGE: st.filter as uint else: st.b
-   if filter!=NO:
-    guard=_walk_e(w,filter,d+1)
-    if guard.exits:
-     if enters: return guard
-     continue
-    if !(guard.truth??true): continue
-    enters=enters&&(guard.truth??false)
-   paths.exits=_loop_body(w,st,d,enters)
+   if filter!=NO: _walk_e(w,filter,d+1)
+   w.invariants(st.e,st.f,d)
+   _walk_ss(w,st.c,st.d,d+1)
   elif k==SK_MATCH: paths=pkg_audit_match.walk(w,st.a,st.b,st.c,d+1)
   elif k==SK_DEFER:
    if r=w.sites: pkg_audit_cleanup.defer_block(r,st.a,st.b)

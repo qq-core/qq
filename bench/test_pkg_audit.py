@@ -328,8 +328,8 @@ finite(x bool,p *uint) bool uses mem:
 nested(x bool,p *uint) bool uses mem:
  for j..1:
   for i..=0 inv (if x: break else: true): return false
-  return leaf.header(p)
- false
+  return leaf.dead(p)
+ leaf.header(p)
 exit(x bool,p *uint) bool uses mem:
  _=x&&(if true: return true else: false)
  (if true: return false else: true)&&leaf.dead(p)
@@ -361,7 +361,7 @@ entry(x bool,p *uint) uses alloc mem:
     p.run("check")
     # An existing optional can skip the return, and a cast can leave all named variants unmatched.
     _report(p, [_expect("calc", "mem", (6, "choose"), (11, "partial"), (17, "escape"),
-                        (23, "finite"), (27, "nested"), (36, "resume")),
+                        (23, "finite"), (28, "nested"), (36, "resume")),
                 _expect("calc", "trust", (2, "_left")),
                 _expect("leaf", "mem", (2, "branch"), (3, "partial"), (4, "escape"),
                         (5, "finite"), (6, "header"), (7, "resume"))], "granted")
