@@ -242,6 +242,21 @@ write(m *map.Map<uint,uint>) ?*uint: m.get_mut(7)
     d = report("import std/map\ncopy(m const *map.Map<str,uint>,k str) ?uint: m.get(k)\n")
     sites = {r["fn"] for r in d["reachable_trust_sites"]}
     require("mem.Uninit.as_const_ptr" not in sites, sites)
+    # Insertion only reads keys in live slots. Cloning also checks that both fields are copyable.
+    d = report("""import std/map
+insert(m *map.Map<uint,uint>,key,v uint) uses alloc: m.set(key,v)
+add(m *map.Map<str,uint>,key str) *uint uses alloc: m.entry(key)
+defaulted(m *map.Map<uint,uint>,key,v uint) *uint uses alloc: m.get_or_put(key,v)
+copy(m *map.Map<str,uint>) map.Map<str,uint> uses alloc: m.clone()
+""")
+    require(d["root_unsafe_blocks"] == d["root_uses_mem"] == 0, d)
+    sites = {r["fn"] for r in d["reachable_trust_sites"]}
+    require("mem.Uninit.as_const_ptr" not in sites, sites)
+    d = report("""import std/map
+import std/cell
+copy(m *map.Map<uint,cell.Cell<uint>>) map.Map<uint,cell.Cell<uint>> uses alloc: m.clone()
+""", 1)
+    require(d["ownership_errors"] == 1 and d["errors"][0]["code"] == "E123", d)
     # Borrowing cursors check the live bit before borrowing a key or a value.
     d = report("""import std/map_iter
 copy(it *map_iter.MapIter<uint,uint>) ?(uint,uint): it.next()

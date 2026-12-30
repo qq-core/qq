@@ -129,7 +129,7 @@ pkg insert<M,K,V>(m *M,key K) uint uses alloc mem:
  while true:
   w=c[g];em=swar_eq(w,tpat)
   while em!=0:
-   idx=(g<<3)+(ctz(em)>>3);akp=(m.slots+idx*map_iter.Slot<K,V>.size).key.as_const_ptr()
+   idx=(g<<3)+(ctz(em)>>3);akp=(m.slots+idx*map_iter.Slot<K,V>.size).key.view_live()
    if K.kind=="str":
     if (*akp).len==key.len:
      item=(*akp).ptr
