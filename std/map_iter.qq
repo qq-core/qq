@@ -58,13 +58,14 @@ MapIter<K,V>.next() ?(K,V):
  if K.has_close||V.has_close:
   comptime_error("MapIter.next cannot copy owning key or value types, use iter_ref or into_iter")
  else:
-  trust:
-   while mask==0:
-    if gi>=ng: return none
+  sp=trust {
+   while mask==0 {
+    if gi>=ng {return none}
     mask=ctrl[gi]&map_hash.SWAR_HIGH;gi++
+   }
    os=ctz(mask)>>3;mask&=mask-1
-   sp=slots+(((gi-1)<<3)+os)*Slot<K,V>.size
-   (*sp.key.as_const_ptr(),*sp.val.as_const_ptr())
+   slots+(((gi-1)<<3)+os)*Slot<K,V>.size
+  };(*sp.key.view_live(),*sp.val.view_live())
 
 /// Zero-alloc borrowing iterator over `(K, const *V)` pairs (supports owning `V`).
 struct MapRefIter<K,V>:
@@ -76,13 +77,14 @@ struct MapRefIter<K,V>:
 MapRefIter<K,V>.next() ?(K,const *V):
  if K.has_close: comptime_error("MapRefIter.next requires non-owning key type, use into_iter")
  else:
-  trust:
-   while mask==0:
-    if gi>=ng: return none
+  sp=trust {
+   while mask==0 {
+    if gi>=ng {return none}
     mask=ctrl[gi]&map_hash.SWAR_HIGH;gi++
+   }
    os=ctz(mask)>>3;mask&=mask-1
-   sp=slots+(((gi-1)<<3)+os)*Slot<K,V>.size
-   (*sp.key.as_const_ptr(),sp.val.as_const_ptr())
+   slots+(((gi-1)<<3)+os)*Slot<K,V>.size
+  };(*sp.key.view_live(),sp.val.view_live())
 
 /// Owning draining iterator over `(K, V)` pairs. Closes any unconsumed entries on drop.
 struct MapIntoIter<K,V>:

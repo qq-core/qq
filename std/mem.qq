@@ -171,6 +171,7 @@ pkg Uninit<T>.drop_live(): if T.has_close: drop_val(&_val)
 // The owner initializes the slot before lending it and keeps it live until the last use.
 // Synchronize shared access and end every borrow before moving, overwriting or dropping the value.
 pkg Uninit<T>.borrow_live() *T: &_val
+pkg Uninit<T>.view_live() const *T: &_val
 
 /// Mutable pointer to the underlying `T` storage. Requires `uses mem`.
 Uninit<T>.as_ptr() *T uses mem: &_val

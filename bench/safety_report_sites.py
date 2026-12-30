@@ -230,3 +230,12 @@ main() uses alloc:
     require(d["root_unsafe_blocks"] == d["root_uses_mem"] == 0, d)
     sites = {r["fn"] for r in d["reachable_trust_sites"]}
     require(sites == {"map.Map._find", "mem.Uninit.as_const_ptr"}, sites)
+    # Borrowing cursors check the live bit before borrowing a key or a value.
+    d = report("""import std/map_iter
+copy(it *map_iter.MapIter<uint,uint>) ?(uint,uint): it.next()
+read(it *map_iter.MapRefIter<uint,uint>) uint:
+ p=it.next() else return 0
+ p.0+*p.1
+""")
+    sites = {r["fn"] for r in d["reachable_trust_sites"]}
+    require(sites == {"map_iter.MapIter.next", "map_iter.MapRefIter.next"}, sites)
