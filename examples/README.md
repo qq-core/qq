@@ -126,7 +126,9 @@ qq run -t interp examples/upload.qq
 qq test -t interp examples/upload.qq
 ```
 
-Use the streaming [encoder](../std/gzip_enc.qq) for chunks. If you already have the whole string, use `gzip_enc.compress_str_level(s,level)` with 1, 6 or 9. `compress_str(s)` uses level 6. For inputs up to 65,535 bytes the encoder can choose a dynamic Huffman block when it saves space. Larger inputs use fixed Huffman or stored blocks.
+Use the [streaming encoder](../std/gzip_enc.qq) as the chunks arrive. Call `enc.write(part.data,&out)` for each chunk and `enc.finish(&out)` once for the whole upload.
+
+If you already have the whole string, `gzip_enc.compress_str(s)` uses level 6. Choose 1, 6 or 9 with `gzip_enc.compress_str_level(s,level)`. For strings over 65,535 bytes, the encoder uses dynamic Huffman or stored blocks. A match can reach back 32 KiB across a block boundary.
 
 [qq-gzip](../bench/apps/gzip/main.qq) compresses a file one read at a time. Check the result with `gzip` and `cmp`.
 
