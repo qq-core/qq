@@ -116,9 +116,10 @@ Builder.leave(first uint) uses alloc:
 
 Builder.sequence(first,count uint,tail bool,keep bool=false) bool uses alloc mem:
  depth=pending.len
+ base=initialized.len
  for i in 0..count:
   if block==NO: break
-  if !statement(sm.ctx.ids[first+i],tail&&i+1==count): return false
+  if !statement(sm.ctx.ids[first+i],tail&&i+1==count,base): return false
  if !keep: leave(depth)
  true
 
@@ -133,7 +134,7 @@ Builder.return_expr(eid uint,loc ir.SourceLoc) bool uses alloc mem:
   ret(if ty==types.VOID: 0 else: value,loc)
  true
 
-Builder.statement(sid uint,tail bool) bool uses alloc mem:
+Builder.statement(sid uint,tail bool,base uint=NO) bool uses alloc mem:
  st=sm.ctx.stmts[sid]
  si=sm.sinfo[sid]
  loc=location(st.file,st.line,st.col)
@@ -152,11 +153,11 @@ Builder.statement(sid uint,tail bool) bool uses alloc mem:
   SK_GUARD: mirv2_bridge_loop.guard(self,sid,loc)
   SK_FAIL: mirv2_bridge_error.failure(self,sid,loc)
   SK_USE:
-   if si.flag||drop_plan.is_local_drop_active(sm,fid,si.var_id): return false
+   if si.flag||si.extra==NO||drop_plan.is_local_drop_active(sm,fid,si.var_id): return false
    mirv2_bridge_static_close.bind(self,si,st.a,si.extra,loc)
-  SK_DECL: local(si,st.b,loc)
+  SK_DECL: local(si,st.b,loc,base)
   SK_ASSIGN:
-   if si.is_new: return local(si,st.c,loc)
+   if si.is_new: return local(si,st.c,loc,base)
    if sm.ctx.exprs[st.a].kind==EK_IDENT&&sm.ctx.exprs[st.a].s=="_":
     return mirv2_bridge_expr.lower(self,st.c,allow_void=true)!=none
    assign(sid,loc)
@@ -166,13 +167,14 @@ Builder.statement(sid uint,tail bool) bool uses alloc mem:
    loop(st.a,st.b,st.c,loc)
   _: false
 
-Builder.local(si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
+Builder.local(si StmtInfo,eid uint,loc ir.SourceLoc,base uint) bool uses alloc mem:
  ty=scalar(si.var_ty)
  if ty==types.VOID:
-  if drop_plan.is_local_drop_active(sm,fid,si.var_id):
-   action=drop_plan.loc_drop(sm,fid,si.var_id)
-   if action.kind!=drop_plan.DROP_STATIC||action.ty!=si.var_ty: return false
-   return mirv2_bridge_static_close.bind(self,si,eid,action.cfid,loc)
+  action=drop_plan.loc_drop(sm,fid,si.var_id)
+  if action.ty!=NO:
+   if action.ty!=si.var_ty||!(action.kind in drop_plan.DROP_STATIC,drop_plan.DROP_NONE): return false
+   if (action.kind==drop_plan.DROP_NONE)!=(action.cfid==NO): return false
+   return mirv2_bridge_static_close.bind(self,si,eid,action.cfid,loc,base)
   if sm.is_slice_like(si.var_ty): return mirv2_bridge_array.local(self,si,eid,loc)
   return mirv2_bridge_record.local(self,si,eid,loc)
  value=if eid==NO: m.add(ir.Inst{op=ir.LIT =ty =loc}) else: mirv2_bridge_expr.lower(self,eid) else return false

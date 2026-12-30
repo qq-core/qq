@@ -17,10 +17,10 @@ pkg eligible(sm *Sema,fid uint) bool:
   d=sm.drops.loc_drops[i]
   if d.has_rep||d.has_field_rep||d.field_n!=0||d.flag_lid!=NO: return false
   if d.kind==drop_plan.DROP_NONE:
-   if d.cfid!=NO||d.ty!=NO: return false
-   continue
-  if d.kind!=drop_plan.DROP_STATIC||d.cfid==NO: return false
-  if d.is_param||d.no_init||d.in_trust||d.scope_trusted: return false
+   if d.cfid!=NO: return false
+   if d.ty==NO: continue
+  elif d.kind!=drop_plan.DROP_STATIC||d.cfid==NO||d.in_trust: return false
+  if d.is_param||d.no_init||d.scope_trusted: return false
  true
 
 pkg receiver(sm *Sema,fid uint) ?uint uses alloc mem:
@@ -61,25 +61,57 @@ _tag(b *Builder,source,cleanup uint) ?uint uses alloc mem:
  if layouts.cleanup(tag)!=cleanup: return none
  tag
 
-// Hold operands in evaluation order until the last expression succeeds.
-// Only then can an error path observe a new pending cleanup.
-pkg bind(b *Builder,si StmtInfo,eid,cleanup uint,loc ir.SourceLoc) bool uses alloc mem:
+// A moved local has a type but no exit action. Its destination takes a fresh
+// slot. Only this sequence can retire the source from its sorted witnesses.
+_move(b *Builder,eid,tag,base uint,loc ir.SourceLoc) ?uint uses alloc:
+ ei=b.sm.einfo[eid]
+ if ei.rk!=RK_LOCAL||ei.r1>=b.slots.len: return none
+ source=drop_plan.loc_drop(b.sm,b.fid,ei.r1)
+ if source.kind!=drop_plan.DROP_NONE||source.ty!=ei.ty: return none
+ src=b.slots[ei.r1]
+ if src==NO||b.m.slots[src]!=tag: return none
+ next=b.initialized.len
+ while next>base&&b.initialized[next-1]!=src: next--
+ if next<=base: return none
+ for i in next..b.initialized.len: b.initialized[i-1]=b.initialized[i]
+ b.initialized.len--
+ b.slots[ei.r1]=NO
+ slot=b.m.slot(tag)
+ dst=b.m.root(slot)
+ old=b.m.root(src)
+ _=b.m.add(ir.Inst{op=ir.OWNER_MOVE x=dst y=old =loc})
+ slot
+
+pkg bind(b *Builder,si StmtInfo,eid,action uint,loc ir.SourceLoc,base uint=NO) bool uses alloc mem:
  lid=si.var_id
  if lid>=b.slots.len||b.slots[lid]!=NO||eid==NO: return false
  ex=b.sm.ctx.exprs[eid]
  ei=b.sm.einfo[eid]
- if ex.kind!=EK_STRUCT||ei.ty!=si.var_ty||ei.fallible||ei.ord_n!=ex.c: return false
+ if ei.ty!=si.var_ty||ei.fallible: return false
  if drop_plan.has_temp(b.sm,eid)||drop_plan.expr_acts(b.sm,eid).1!=0: return false
+ cleanup=if action==NO: drop_plan.known_close_fn(b.sm,si.var_ty) else: action
  tag=_tag(b,si.var_ty,cleanup) else: return false
+ slot=if ex.kind==EK_IDENT: _move(b,eid,tag,base,loc) else: _literal(b,eid,tag,cleanup,loc) else: return false
+ b.slots[lid]=slot
+ b.initialized.push(slot)
+ if action!=NO: b.pending.push(Pending{=slot =cleanup =loc})
+ true
+
+// Hold operands in evaluation order until the last expression succeeds.
+// Only then can an error path observe a new pending cleanup.
+_literal(b *Builder,eid,tag,cleanup uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ ex=b.sm.ctx.exprs[eid]
+ ei=b.sm.einfo[eid]
+ if ex.kind!=EK_STRUCT||ei.ord_n!=ex.c: return none
  info=b.sm.structs[b.sm.fns[cleanup].recv]
  use fields=vec.filled<uint>(info.f_n,NO)
  top=b.held.len
  for i in 0..ex.c:
   ordinal=b.sm.tids[ei.ord_s+i]
-  if ordinal>=fields.len||fields[ordinal]!=NO: return false
+  if ordinal>=fields.len||fields[ordinal]!=NO: return none
   init=b.sm.ctx.lfields[ex.b+i].val
-  value=mirv2_bridge_expr.lower(b,init) else: return false
-  if b.m.code[value].ty!=scalar(b.sm.sfields[info.f_s+ordinal].ty): return false
+  value=mirv2_bridge_expr.lower(b,init) else: return none
+  if b.m.code[value].ty!=scalar(b.sm.sfields[info.f_s+ordinal].ty): return none
   fields[ordinal]=b.held.len
   mirv2_bridge_logic.hold(b,value)
  for i in 0..fields.len:
@@ -91,10 +123,7 @@ pkg bind(b *Builder,si StmtInfo,eid,cleanup uint,loc ir.SourceLoc) bool uses all
  slot=b.m.slot(tag)
  root=b.m.root(slot)
  _=b.m.owner_init(root,fields[..],loc)
- b.slots[lid]=slot
- b.initialized.push(slot)
- b.pending.push(Pending{=slot =cleanup =loc})
- true
+ slot
 
 // Exits do not pop the stack. Sibling branches still need the same prefix.
 pkg unwind(b *Builder,first uint) uses alloc:

@@ -6,6 +6,8 @@ import mir2/ir
 import mir2/verify
 import mir2/storage: Storage
 
+enum Case: fields,transfers,flags,moves,outer
+
 test "MirV2 commits a reordered owner only on success and closes earlier locals on either edge":
  src=r"struct Mark: digit int
 Mark.close(): assert(digit>0)
@@ -19,7 +21,7 @@ main() int!missing:
  second=Pair{other=7 digit=step(5)?}
  first.digit+second.digit+second.other
 "
- _lower(src)
+ _lower(src,.fields)
 
 test "valued match arms preserve outer owners on nested loop transfers":
  _lower(r"struct Mark: digit int
@@ -44,7 +46,44 @@ main() int:
    total+=k+inner.digit
   break
  total+top.digit
-",loop=true)
+",.transfers)
+
+test "only the final binding of a moved owner closes on both invoke edges":
+ _lower(r"struct Mark: digit int
+Mark.close(): assert(digit>0)
+step(n int) int!missing:
+ if n==0: fail missing
+ n
+main() int!missing:
+ first=Mark{9}
+ other=Mark{7}
+ middle=first
+ if middle.digit>0: middle.digit+=1
+ last Mark=middle
+ step(last.digit)?+other.digit
+",.moves)
+
+test "a nested move must preserve the outer binding for the other branch":
+ _lower(r"struct Mark: digit int
+Mark.close(): assert(digit>0)
+main() int:
+ a=Mark{9}
+ if a.digit==1:
+  b=a
+  return b.digit
+ c=a
+ c.digit
+",.outer)
+
+test "an exit before a move still needs a drop flag":
+ _lower(r"struct Mark: digit int
+Mark.close(): assert(digit>0)
+main() int:
+ a=Mark{9}
+ if a.digit==1: return 5
+ b=a
+ b.digit
+",.flags)
 
 test "a conditional explicit close still needs a drop flag":
  _lower(r"struct Mark: digit int
@@ -53,7 +92,7 @@ main() int:
  m=Mark{9}
  if m.digit>4: m.close()
  0
-",decline=true)
+",.flags)
 
 _transfers(body const *ir.Mir) uses alloc:
  use owners=Vec<uint>{}
@@ -79,16 +118,16 @@ _transfers(body const *ir.Mir) uses alloc:
  assert(pairs==2)
  for i,n in counts: assert(n==if i==2: 3 else: 1)
 
-_lower(src str,loop bool=false,decline bool=false) uses alloc mem:
+_lower(src str,expect Case) uses alloc mem:
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="owned.qq" =src})
  tokens=lex.lex_vec(&ctx,0,src)
  _=prs.parse_module(&ctx,"app",0,tokens)
  use sm=chk.check(&ctx)
  assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- _check(&sm,loop,decline)
+ _check(&sm,expect)
 
-_check(sm *tys.Sema,loop,decline bool) uses alloc mem:
+_check(sm *tys.Sema,expect Case) uses alloc mem:
  drop_emit.materialize_views(sm)
  use live=reach.compute(sm,sm.main_fn,false)
  use scalar=mirv2_bridge_calls.declare(sm,live.fn_live[..])
@@ -96,8 +135,16 @@ _check(sm *tys.Sema,loop,decline bool) uses alloc mem:
  use table=mirv2_bridge_calls.declare(sm,live.fn_live[..],owners=true)
  use layouts=Storage{}
  mirv2_bridge_static_close.declare(sm,live.fn_live[..],[],&table,&layouts)
- if decline:
+ if expect==.flags:
+  assert(drop_plan.fn_flags(sm,sm.main_fn).1>0)
   assert(mirv2_bridge_calls.entry(&table,sm.main_fn)==none)
+  return
+ assert(mirv2_bridge_calls.entry(&table,sm.main_fn)!=none)
+ if expect==.outer:
+  assert(drop_plan.fn_flags(sm,sm.main_fn).1==0)
+  use partial=ir.Mir{}
+  assert(!mirv2_bridge.lower_body(sm,sm.main_fn,&table,&partial,&layouts))
+  for v in partial.code: assert(v.op!=ir.OWNER_MOVE)
   return
  use absent=ir.Mir{}
  assert(!mirv2_bridge.lower_body(sm,sm.main_fn,&table,&absent))
@@ -107,23 +154,36 @@ _check(sm *tys.Sema,loop,decline bool) uses alloc mem:
   assert(mirv2_bridge.lower_body(sm,fid,&table,&body,&layouts))
   assert(verify.check_body(&body,&table,fid,&layouts)==none)
   if fid!=sm.main_fn: continue
-  if loop: _transfers(&body)
-  else: _invoke(&body)
+  if expect==.transfers: _transfers(&body)
+  else: _invoke(&body,expect==.moves)
 
-_invoke(body const *ir.Mir) uses alloc:
- assert(body.blocks[0].term.kind==ir.INVOKE)
+_invoke(body const *ir.Mir,moves bool) uses alloc:
+ invoke=ast.NO
+ for i,block in body.blocks:
+  if block.term.kind==ir.INVOKE:
+   assert(invoke==ast.NO)
+   invoke=i
+ assert(invoke!=ast.NO&&(moves||invoke==0))
+ moved=0
  use owners=Vec<uint>{}
  for v in body.code:
   if v.op==ir.OWNER_INIT: owners.push(body.places[body.code[v.x].x].root)
- assert(owners.len==2)
+  if v.op==ir.OWNER_MOVE:
+   assert(moves&&owners.len==2)
+   assert(body.places[body.code[v.y].x].root==owners[0])
+   slot=body.places[body.code[v.x].x].root
+   assert(slot>owners[0]&&slot>owners[1])
+   owners[0]=slot
+   moved++
+ assert(owners.len==2&&moved==if moves: 2 else: 0)
  for arm in 0..2:
-  edge=body.successor(body.blocks[0].term,arm)
+  edge=body.successor(body.blocks[invoke].term,arm)
   block=body.blocks[edge.target]
-  if arm==0:
+  if !moves&&arm==0:
    fields=body.initializers[1]
    assert(fields.count==2&&body.args[fields.first]==block.first)
    assert(body.code[body.args[fields.first+1]].op==ir.LOAD)
-  count=if arm==0: 2 else: 1
+  count=if moves||arm==0: 2 else: 1
   assert(block.term.kind==if arm==0: ir.RET else: ir.RET_ERROR)
   seen=0
   for id in block.first..block.end:
@@ -131,5 +191,5 @@ _invoke(body const *ir.Mir) uses alloc:
    if drop.op!=ir.OWNER_DROP: continue
    assert(seen<count)
    seen++
-   assert(body.places[body.code[drop.x].x].root==owners[count-seen])
+   assert(body.places[body.code[drop.x].x].root==owners[if moves: seen-1 else: count-seen])
   assert(seen==count)
