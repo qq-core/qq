@@ -158,6 +158,22 @@ def interp_wake_pair(compiler):
     print(f"PASS {compiler.name} POSIX interpreter wake pair")
 
 
+def _static_elf(binary):
+    # LD_PRELOAD needs a program interpreter. Keep unknown formats on the strict path.
+    with binary.open("rb") as stream:
+        header = stream.read(64)
+        if len(header) != 64 or header[:7] != b"\x7fELF\x02\x01\x01":
+            return False
+        size = int.from_bytes(header[54:56], "little")
+        count = int.from_bytes(header[56:58], "little")
+        if size != 56 or count in (0, 0xffff):
+            return False
+        stream.seek(int.from_bytes(header[32:40], "little"))
+        table = stream.read(size * count)
+    kinds = {int.from_bytes(table[i:i + 4], "little") for i in range(0, len(table), size)}
+    return len(table) == size * count and 1 in kinds and 3 not in kinds  # PT_LOAD without PT_INTERP
+
+
 def fallback_wait(compiler, directory):
     fixture = ROOT / "bench" / "fixtures" / "reactor_fallback_wait.qq"
     preload = directory / "reactor-fallback.so"
@@ -175,10 +191,18 @@ def fallback_wait(compiler, directory):
         ([compiler, "run", "--release", "-t", "interp", fixture, "--"], 10000, 10000),
         ([binary], 15000, -1),
     ):
-        for mode, windows in (("expired", (first, 5000)), ("ready", (first, 5000)),
-                              ("wake", (indefinite, indefinite))):
-            settings = dict(os.environ, **sdk, LD_PRELOAD=str(preload), QQ_REACTOR_FALLBACK_CASE=mode)
-            result = subprocess.run([*command, mode], cwd=ROOT, env=settings,
+        static = _static_elf(command[0])
+        if static:
+            print(f"{command[0].name} uses real poll deadlines without LD_PRELOAD")
+        for mode, windows in (("ready", (first, 5000)), ("wake", (indefinite, indefinite)),
+                              ("short" if static else "expired", (first, 5000))):
+            settings = dict(os.environ, **sdk)
+            if static:
+                windows = ()
+            else:
+                # The loader splits paths containing spaces or colons.
+                settings.update(LD_PRELOAD=f"./{preload.name}", QQ_REACTOR_FALLBACK_CASE=mode)
+            result = subprocess.run([*command, mode], cwd=directory, env=settings,
                                     capture_output=True, timeout=10)
             expected = "".join(f"reactor fallback poll {ms}\n" for ms in windows).encode()
             if (result.returncode, result.stdout, result.stderr) != (0, b"", expected):
