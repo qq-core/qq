@@ -196,17 +196,23 @@ _emit_catch_bind(g *WGen,ai,eloc uint):
 emit_catch(g *WGen,ex Expr,ei tys.ExprInfo,dst uint) uses alloc mem:
  ii=g.sm.einfo[ex.a]
  if !ii.fallible {wasm_expr.emit_val(g,ex.a,dst);return}
- rty=ii.ty;sc=is_scalar(g.sm,rty)
- vs=if rty==tys.T_VOID: NO elif sc: wasm_reg.WLOC_TAG|wasm_reg.alloc_i64(g) elif dst!=NO: dst else: alloc_tmp_ty(g,rty)
+ rty=ii.ty;join=bk_util.catch_join_type(g.sm,rty,ei);reg_result=is_scalar(g.sm,rty)&&join==rty
+ vs=if rty==tys.T_VOID: NO elif reg_result: wasm_reg.WLOC_TAG|wasm_reg.alloc_i64(g) else:
+  if dst!=NO: dst else: alloc_tmp_ty(g,join)
  if vs!=NO:
   if (vs & wasm_reg.WLOC_TAG)!=0 {i64c(&g.b,0);lset(&g.b,vs & wasm_reg.WLOC_MASK)}
-  else: emit_zero_fp(g,vs,g.sm.ty_size(rty))
+  else: emit_zero_fp(g,vs,g.sm.ty_size(join))
  eloc=wasm_reg.alloc_i64(g)
  if rty==tys.T_VOID: wasm_expr.emit_val(g,ex.a,NO) else: wasm_reg.emit_into_slot(g,ex.a,rty,vs)
  gget(&g.b,GLOB_ERR);wasm_enc.op(&g.b,I64_ZEXT32);lset(&g.b,eloc)
  begin_blk(g,VOID)
- gget(&g.b,GLOB_ERR);wasm_enc.op(&g.b,I32_EQZ);br_if(&g.b,0)
- has_w=false;avs=if ei.r4==0: vs else: NO;arty=if ei.r4==0: rty else: tys.T_VOID
+ gget(&g.b,GLOB_ERR);wasm_enc.op(&g.b,I32_EQZ)
+ if join!=rty:
+  begin_if(g,VOID)
+  lget(&g.b,g.fp_loc);i64c(&g.b,1);mem_op(&g.b,I64_ST8,0,vs+g.sm.ty_size(rty))
+  br(&g.b,1);end_blk(g)
+ else: br_if(&g.b,0)
+ has_w=false;avs=if ei.r4==0: vs else: NO;arty=if ei.r4==0: join else: tys.T_VOID
  for i..ex.c:
   ai=ex.b+i;ca=g.sm.ctx.carms[ai]
   if ca.tag_n==0:
@@ -222,7 +228,7 @@ emit_catch(g *WGen,ex Expr,ei tys.ExprInfo,dst uint) uses alloc mem:
    lget(&g.b,eloc);wasm_enc.op(&g.b,I32_WRAP);wasm_stmt.emit_fail_i32(g)
   elif !ei.fallible: call_trap(g,TRAP_UNHANDLED)
  end_blk(g)
- if rty!=tys.T_VOID {if sc: lget(&g.b,vs & wasm_reg.WLOC_MASK) else: fp_addr(g,vs)}
+ if rty!=tys.T_VOID {if reg_result: lget(&g.b,vs & wasm_reg.WLOC_MASK) else: fp_addr(g,vs)}
  if ei.fallible&&!ex.flag {lget(&g.b,eloc);wasm_enc.op(&g.b,I32_WRAP);gset(&g.b,GLOB_ERR)}
 
 _clear_err(g *WGen,eloc uint) {i32c(&g.b,0);gset(&g.b,GLOB_ERR);i64c(&g.b,0);lset(&g.b,eloc)}

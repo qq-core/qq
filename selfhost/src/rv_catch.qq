@@ -1,5 +1,5 @@
 /// Shared RISC-V catch dispatch. RV64 returns errors in A1 and RV32 in A2.
-import ast.*; import tys.*; import rv_common.*
+import ast.*;import tys.*;import rv_common.*;import rv_packed_opt.*
 
 _emit_bind(g *RGen, ai, es uint) uses alloc mem:
  if g.sm.ctx.carms[ai].bind.len == 0 || ai >= g.sm.carm_var.len || g.sm.carm_var[ai] == NO: return
@@ -17,9 +17,10 @@ _emit_bind(g *RGen, ai, es uint) uses alloc mem:
  for dn in ends: g.a.patch_j_here(dn)
 
 emit(g *RGen, ex Expr, ei ExprInfo, dst uint) uses alloc mem:
- rty = g.sm.einfo[ex.a].ty; sc = is_scalar(g.sm, rty)
- vs = if rty == T_VOID: 0 elif !sc && dst != 0: dst else: alloc_tmp_ty(g, rty)
- if vs != 0: emit_zero_fp(g, vs, g.sm.ty_size(rty))
+ rty=g.sm.einfo[ex.a].ty;join=bk_util.catch_join_type(g.sm,rty,ei);lift=join!=rty
+ sc=is_scalar(g.sm,rty);scalar_result=sc&&!lift
+ vs=if rty==T_VOID: 0 elif !scalar_result&&dst!=0: dst else: alloc_tmp_ty(g,join)
+ if vs!=0: emit_zero_fp(g,vs,g.sm.ty_size(join))
  out = if sc: 0 else: vs
  er = if g.a.rv64: A1 else: A2
  if g.a.rv64:
@@ -27,9 +28,9 @@ emit(g *RGen, ex Expr, ei ExprInfo, dst uint) uses alloc mem:
   g.a.slli(A1, A1, 32); g.a.srli(A1, A1, 32)
  else: rv32_expr.emit_val(g, ex.a, out)
  es = alloc_w(g); st_w_fp(g, er, es)
- if rty != T_VOID && sc: st_val_fp(g, vs, rty)
+ if rty!=T_VOID&&scalar_result: st_val_fp(g,vs,rty)
  j_ok = g.a.b_fwd(BR_EQ, er, ZERO); dones = vec.new<uint>(); has_w = false
- avs = if ei.r4 == 0: vs else: 0; arty = if ei.r4 == 0: rty else: T_VOID
+ avs=if ei.r4==0: vs else: 0;arty=if ei.r4==0: join else: T_VOID
  for i..ex.c:
   ai = ex.b + i; ca = g.sm.ctx.carms[ai]; has_w = ca.tag_n == 0; j_nx = NO
   if !has_w:
@@ -51,6 +52,10 @@ emit(g *RGen, ex Expr, ei ExprInfo, dst uint) uses alloc mem:
    ld_w_fp(g, er, es)
    if g.a.rv64: rv64_stmt.emit_fail_a1(g) else: rv32_stmt.emit_fail_a2(g)
   elif !ei.fallible: call_trap(g, 0x11)
- g.a.patch_j_here(j_ok); for dn in dones: g.a.patch_j_here(dn)
- if rty != T_VOID { if sc: ld_val_fp(g, vs, rty) else: fp_addr(g, A0, vs) }
+ g.a.patch_j_here(j_ok)
+ if lift:
+  if sc: st_opt_val_fp(g,vs,rty)
+  g.a.li(T0,1);fp_addr(g,A0,vs);st_opt_tag(g,A0,T0,g.sm.ty_size(rty),vs)
+ for dn in dones: g.a.patch_j_here(dn)
+ if rty!=T_VOID {if scalar_result: ld_val_fp(g,vs,rty) else: fp_addr(g,A0,vs)}
  if ei.fallible && !ex.flag: ld_w_fp(g, er, es)

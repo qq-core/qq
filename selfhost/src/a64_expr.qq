@@ -372,18 +372,25 @@ _emit_catch_bind(g *AGen, ai uint):
  for j in eb..g.scr.len: g.a.patch_b_here(g.scr[j])
  g.scr.len = eb
 
+// The scan needs the same result layout as catch emission.
+pkg catch_buffer_type(g const *AGen,id uint) uint:
+ ii=g.sm.einfo[g.sm.ctx.exprs[id].a]
+ if !ii.fallible: return T_VOID
+ bk_util.catch_join_type(g.sm,ii.ty,g.sm.einfo[id])
+
 _emit_catch(g *AGen, ex Expr, ei ExprInfo, dst uint):
  ii = g.sm.einfo[ex.a]
  if !ii.fallible { emit_val(g, ex.a, dst); return }
  if a64_inl.try_inline_catch(g, ex, ei): return
- rty = ii.ty; sc = is_scalar(g.sm, rty)
+ rty=ii.ty;join=bk_util.catch_join_type(g.sm,rty,ei);lift=join!=rty
+ sc=is_scalar(g.sm,rty);reg_result=sc&&!lift
  // Scalar arms return in x0. emit_block_val preserves it across any cleanups.
- vs = if rty == T_VOID: 0 elif sc: NO elif dst != 0: dst else: alloc_tmp_ty(g, rty)
- if vs != 0 && vs != NO { fp_addr(g, 14, vs); emit_zero(g, 14, g.sm.ty_size(rty)) }
+ vs=if rty==T_VOID: 0 elif reg_result: NO elif dst!=0: dst else: alloc_tmp_ty(g,join)
+ if vs!=0&&vs!=NO {fp_addr(g,14,vs);emit_zero(g,14,g.sm.ty_size(join))}
  emit_val(g, ex.a, if sc: 0 else: vs)
  j_ok = g.a.reserve(); db = g.scr.len
  keep_err = ei.fallible && !ex.flag
- has_w = false; avs = if ei.r4 == 0: vs else: 0; arty = if ei.r4 == 0: rty else: T_VOID
+ has_w=false;avs=if ei.r4==0: vs else: 0;arty=if ei.r4==0: join else: T_VOID
  for i..ex.c:
   ai = ex.b + i; ca = g.sm.ctx.carms[ai]; has_w = ca.tag_n == 0; j_nx = NO
   if !has_w:
@@ -397,15 +404,20 @@ _emit_catch(g *AGen, ex Expr, ei ExprInfo, dst uint):
   _emit_catch_bind(g, ai)
   a64_stmt.emit_block_val(g, ca.b_s, ca.b_n, avs, arty)
   if keep_err: g.a.movz(1, 0, 0)
+  if !has_w||lift: g.scr.push(g.a.reserve())
   if has_w: break
-  g.scr.push(g.a.reserve()); g.a.patch_cc_here(j_nx, a64_asm.CC_NE)
+  g.a.patch_cc_here(j_nx,a64_asm.CC_NE)
  if !has_w:
   if ex.flag && g.cur_fn != NO && g.sm.fns[g.cur_fn].fallible: a64_stmt.emit_fail_x1(g)
   elif !ei.fallible: call_trap(g, 0x11)
- g.a.patch_cbz_w_here(j_ok, 1)
+ g.a.patch_cbz_w_here(j_ok,1)
+ if lift:
+  if sc: st_fp_scalar(g,0,vs,rty)
+  fp_addr(g,14,vs);g.a.add_sub_const(15,14,g.sm.ty_size(rty),16,false)
+  g.a.movz(16,1,0);g.a.str_uoff(16,15,1,0)
  for i in db..g.scr.len: g.a.patch_b_here(g.scr[i])
  g.scr.len = db
- if !sc && rty != T_VOID && dst == 0: fp_addr(g, 0, vs)
+ if !reg_result&&rty!=T_VOID&&dst==0: fp_addr(g,0,vs)
  if keep_err: g.a.mov32(1, 1)
 
 _emit_coalesce(g *AGen, ex Expr, ty, dst uint):

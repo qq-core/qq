@@ -204,13 +204,15 @@ pkg try_emit_fresh_catch(g *XGen,eid,lid uint) bool uses alloc mem:
 pkg emit_catch(g *XGen,ex Expr,ei tys.ExprInfo,dst uint,preclear bool=true) uses alloc mem:
  ii=g.sm.einfo[ex.a];if !ii.fallible {x64_expr.emit_val(g,ex.a,dst);return}
  if x64_inl.try_inline_catch(g,ex,ei): return
- rty=ii.ty;sc=is_scalar(g.sm,rty)
- vs=if rty==tys.T_VOID: 0 elif sc: VAL_RAX elif dst!=0: dst else: alloc_tmp_ty(g,rty)
- if preclear&&!sc&&vs!=0: emit_zero_fp(g,vs,g.sm.ty_size(rty))
+ rty=ii.ty;join=bk_util.catch_join_type(g.sm,rty,ei);lift=join!=rty
+ sc=is_scalar(g.sm,rty);reg_result=sc&&!lift
+ vs=if rty==tys.T_VOID: 0 elif reg_result: VAL_RAX elif dst!=0: dst else: alloc_tmp_ty(g,join)
+ if preclear&&!reg_result&&vs!=0: emit_zero_fp(g,vs,g.sm.ty_size(join))
  x64_expr.emit_val(g,ex.a,if sc: 0 else: vs);g.a.mov_rr32(RDX,RDX)
  // Dispatch preserves the tag in EDX until an arm matches. Clear it after the arm and its cleanups.
  g.a.test_(RDX,RDX);j_ok=g.a.jcc_rel32(CC_E)
- dones=vec.new<uint>();has_w=false;avs=if ei.r4==0: vs else: 0;arty=if ei.r4==0: rty else: tys.T_VOID
+ dones=vec.new<uint>();has_w=false
+ avs=if ei.r4==0: vs else: 0;arty=if ei.r4==0: join else: tys.T_VOID
  for i..ex.c:
   ai=ex.b+i;ca=g.sm.ctx.carms[ai];has_w=ca.tag_n==0;j_nx=NO
   if !has_w:
@@ -222,13 +224,19 @@ pkg emit_catch(g *XGen,ex Expr,ei tys.ExprInfo,dst uint,preclear bool=true) uses
   _emit_catch_bind(g,ai)
   x64_stmt.emit_block_val(g,ca.b_s,ca.b_n,avs,arty)
   if ei.fallible&&!ex.flag: g.a.mov_ri64(RDX,0)
+  if !has_w||lift: dones.push(g.a.jmp_rel32())
   if has_w: break
-  dones.push(g.a.jmp_rel32());g.a.patch_here(j_nx)
+  g.a.patch_here(j_nx)
  if !has_w:
   if ex.flag&&g.cur_fn!=NO&&g.sm.fns[g.cur_fn].fallible: x64_stmt.emit_fail_rdx(g)
   elif !ei.fallible: call_trap(g,0x11)
- g.a.patch_here(j_ok);for i..dones.len {g.a.patch_here(dones[i])};dones.close()
- if rty!=tys.T_VOID&&!sc: fp_addr(g,RAX,vs)
+ g.a.patch_here(j_ok)
+ if lift:
+  if sc: st_fp_scalar(g,RAX,vs,rty)
+  g.a.mov_ri64(RCX,1);st_fp_scalar(g,RCX,vs-g.sm.ty_size(rty),tys.T_U8)
+ for i..dones.len: g.a.patch_here(dones[i])
+ dones.close()
+ if rty!=tys.T_VOID&&!reg_result: fp_addr(g,RAX,vs)
 
 pkg emit_coalesce(g *XGen,ex Expr,ty,dst uint) uses alloc mem:
  if !g.sm.is_opt(g.sm.einfo[ex.a].ty) {x64_expr.emit_val(g,ex.a,dst);return}
