@@ -65,3 +65,39 @@ test "MirV2 closes a terminal literal assertion trap":
  assert(body.blocks.len==1&&body.blocks[0].term.kind==ir.TRAP)
  assert(body.blocks[0].term.value==ir.TRAP_ASSERT)
  assert(verify.check_body(&body,&table,sm.main_fn)==none)
+
+test "MirV2 short circuits a membership list across a fallible item":
+ src=r"const PICK byte=2
+key(n byte) byte: n
+later() int!missing: fail missing
+accept(n byte) bool!missing: true==(key(n) in PICK,300,PICK,later()?,n)
+main() int!missing:
+ if accept(2)?: return 42
+ 0
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="member.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ checked=false
+ for fid,needed in live.fn_live:
+  if !needed||sm.fns[fid].name!="accept": continue
+  use body=ir.Mir{}
+  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
+  assert(verify.check_body(&body,&table,fid)==none)
+  assert(body.calls.len==2&&sm.fns[body.calls[0].callee].name=="key")
+  first=body.blocks[0].term
+  assert(first.kind==ir.BRANCH&&body.code[first.value].op==ir.BIT_OR)
+  miss=body.blocks[first.no.target]
+  assert(miss.params==1&&body.code[miss.first].ty==types.U8)
+  assert(miss.term.kind==ir.INVOKE&&miss.term.value==1)
+  next=body.blocks[miss.term.yes.target].term
+  assert(next.kind==ir.BRANCH&&next.yes.target==first.yes.target)
+  assert(body.blocks[next.no.target].term.kind==ir.JUMP)
+  checked=true
+ assert(checked)

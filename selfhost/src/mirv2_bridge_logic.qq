@@ -29,6 +29,16 @@ pkg spill(b *Builder,loc ir.SourceLoc) uses alloc:
   slot=b.save_slot(saved.value,loc)
   b.held[i].slot=slot
 
+// The right operand can split control flow. Read the left in the
+// continuation before releasing its temporary slot.
+pkg operands(b *Builder,first,right uint,loc ir.SourceLoc) ?(uint,uint) uses alloc mem:
+ top=b.held.len
+ hold(b,first)
+ y=mirv2_bridge_expr.lower(b,right) else return none
+ x=read(b,top,loc)
+ release(b,top)
+ (x,y)
+
 pkg short_circuit(b *Builder,op,left,right uint,loc ir.SourceLoc) ?uint uses alloc mem:
  lhs=b.condition(left) else return none
  src=b.block

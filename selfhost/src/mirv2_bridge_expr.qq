@@ -91,6 +91,42 @@ _literal(b *Builder,ty byte,x uint,loc ir.SourceLoc) uint uses alloc:
  bits=if width==64: x else: x&((1<<width)-1)
  b.m.add(ir.Inst{op=ir.LIT =ty x=bits =loc})
 
+struct Miss: src,hit,next,key uint
+
+// Literal comparisons can share a block. Each later expression that
+// could have effects receives the original subject only on a miss.
+_member(b *Builder,subject,items,count uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ left=b.sm.einfo[subject].ty
+ ty=scalar(left)
+ if !types.integer_or_bool(ty): return none
+ key=lower(b,subject) else return none
+ if count==0: return _literal(b,types.BOOL,0,loc)
+ use misses=Vec<Miss>{}
+ hit=NO
+ for i in 0..count:
+  item=b.sm.ctx.ids[items+i]
+  info=b.sm.einfo[item]
+  if !types.integer_or_bool(scalar(info.ty)): return none
+  literal=info.rk==RK_CONST||(info.rk==RK_NONE&&b.sm.ctx.exprs[item].kind in EK_INT,EK_CHAR,EK_BOOL)
+  if hit!=NO&&!literal:
+   mirv2_bridge_logic.spill(b,loc)
+   src=b.block
+   next=b.begin([ty])
+   misses.push(Miss{=src =hit =next =key})
+   key=b.m.blocks[next].first
+   hit=NO
+  x,y=mirv2_bridge_logic.operands(b,key,item,loc) else return none
+  key=x
+  equal=_pair(b,BO_EQ,types.BOOL,key,y,left,info.ty,loc) else return none
+  if hit==NO: hit=equal
+  else: hit=b.m.add(ir.Inst{op=ir.BIT_OR ty=types.BOOL x=hit y=equal =loc})
+ if misses.len==0: return hit
+ end=b.block
+ join=b.begin([types.BOOL])
+ for m in misses: b.branch(m.src,m.hit,join,m.next,loc,[m.hit],[m.key])
+ b.jump(end,join,loc,[hit])
+ b.m.blocks[join].first
+
 /// Return NO on successful void propagation when explicitly allowed.
 pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
  live,first=(b.initialized.len,b.m.slots.len)
@@ -144,6 +180,7 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
   EK_INT: if types.integer(ty): _literal(b,ty,ex.ival,loc) else: none
   EK_CHAR: if ty==types.U8: _literal(b,ty,ex.ival,loc) else: none
   EK_BOOL: if ty==types.BOOL: _literal(b,ty,ex.flag as uint,loc) else: none
+  EK_IN: if ty==types.BOOL: _member(b,ex.a,ex.b,ex.c,loc) else: none
   EK_DEREF: mirv2_bridge_borrow.read(b,ex.a,ty,loc)
   EK_FLOAT:
    if !types.floating(ty): return none
@@ -157,11 +194,7 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
    if op in BO_LAND,BO_LOR: return mirv2_bridge_logic.short_circuit(b,op,left,right,loc)
    lt,rt=(sm.einfo[left].ty,sm.einfo[right].ty)
    first=lower(b,left) else return none
-   top=b.held.len
-   mirv2_bridge_logic.hold(b,first)
-   y=lower(b,right) else return none
-   x=mirv2_bridge_logic.read(b,top,loc)
-   mirv2_bridge_logic.release(b,top)
+   x,y=mirv2_bridge_logic.operands(b,first,right,loc) else return none
    _pair(b,op,ty,x,y,lt,rt,loc)
   EK_INDEX:
    at=mirv2_bridge_array.read_place(b,eid) else return none
