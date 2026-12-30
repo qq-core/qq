@@ -429,23 +429,15 @@ jobs:
       - name: Check generated editor assets
         run: python3 -B bench/test_editor_drift.py
 
-      - name: Provision the verified Tree-sitter CLI
-        timeout-minutes: 3
-        run: |
-          set -euo pipefail
-          tools="$RUNNER_TEMP/qq-tree-sitter"
-          mkdir -p "$tools"
-          curl --disable --fail --silent --show-error --location --max-time 35 --retry 4 --retry-delay 3 --retry-connrefused \
-            --proto '=https' --proto-redir '=https' \
-            https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.3/tree-sitter-linux-x64.gz \
-            --output "$tools/tree-sitter.gz"
-          printf '%s  %s\n' 7e2749220beb2aa6cfdde777b71539bd6dfbbcaf6ad5ecf5c2fe19eeeabb2c6e "$tools/tree-sitter.gz" | sha256sum --check
-          gzip --decompress --stdout "$tools/tree-sitter.gz" > "$tools/tree-sitter"
-          chmod 0755 "$tools/tree-sitter"
+      - name: Cache the pinned Tree-sitter archive
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/tree-sitter-linux-x64.gz
+          key: tree-sitter-0.27.3-linux-x64-7e274922
 
-      - name: Test the Tree-sitter grammar offline
-        timeout-minutes: 2
-        run: python3 -B bench/test_tree_sitter_qq.py "$RUNNER_TEMP/qq-tree-sitter/tree-sitter"
+      - name: Verify Tree-sitter and test the grammar offline
+        timeout-minutes: 5
+        run: python3 -B bench/test_tree_sitter_qq.py --linux-x64-archive "$RUNNER_TEMP/tree-sitter-linux-x64.gz"
 
       - name: Check the generated web worker in Chromium
         timeout-minutes: 3

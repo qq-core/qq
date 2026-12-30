@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Run the Tree-sitter tests with a preinstalled CLI in a temporary checkout."""
+"""Run the Tree-sitter tests with a local CLI or the pinned Linux archive in a temporary checkout."""
 
 import argparse
+import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,14 +15,30 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = Path("editors/tree-sitter-qq")
 
 
-def run(cli: Path) -> None:
+def install_linux_cli(archive: Path, binary: Path) -> None:
+    # Cache compressed bytes only. Check the pin again on every restore before decompressing.
+    digest = "7e2749220beb2aa6cfdde777b71539bd6dfbbcaf6ad5ecf5c2fe19eeeabb2c6e"
+    url = "https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.3/tree-sitter-linux-x64.gz"
+    cached = archive.is_file()
+    if not cached:
+        subprocess.run([
+            "curl", "--disable", "--fail", "--silent", "--show-error", "--location", "--max-time", "35",
+            "--retry", "4", "--retry-delay", "3", "--retry-connrefused", "--proto", "=https", "--proto-redir", "=https",
+            url, "--output", binary,
+        ], check=True)
+    data = (archive if cached else binary).read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SystemExit("Tree-sitter archive checksum mismatch")
+    if not cached:
+        archive.write_bytes(data)
+    binary.write_bytes(gzip.decompress(data))
+    binary.chmod(0o755)
+
+
+def run(cli: Path, *, linux_archive: bool = False) -> None:
     source = ROOT / PACKAGE
     lock = json.loads((source / "package-lock.json").read_bytes())
     expected = lock["packages"]["node_modules/tree-sitter-cli"]["version"]
-    version = subprocess.check_output([cli, "--version"], text=True, timeout=5).split()
-    if version[:2] != ["tree-sitter", expected]:
-        raise SystemExit(f"Expected tree-sitter {expected}, got {' '.join(version)}")
-
     output = subprocess.check_output(["git", "ls-files", "-z", "--", PACKAGE], cwd=ROOT)
     files = [Path(os.fsdecode(name)).relative_to(PACKAGE) for name in output.split(b"\0") if name]
     if not files or any((source / name).is_symlink() for name in files):
@@ -38,7 +56,14 @@ def run(cli: Path) -> None:
         tools = tmp / "tools"
         tools.mkdir()
         binary = tools / ("tree-sitter.exe" if os.name == "nt" else "tree-sitter")
-        shutil.copy2(cli, binary)
+        if linux_archive:
+            install_linux_cli(cli, binary)
+        else:
+            shutil.copy2(cli, binary)
+        version = subprocess.check_output([binary, "--version"], text=True, timeout=5).split()
+        if version[:2] != ["tree-sitter", expected]:
+            raise SystemExit(f"Expected tree-sitter {expected}, got {' '.join(version)}")
+
         settings = dict(
             os.environ,
             PATH=str(tools) + os.pathsep + os.environ.get("PATH", os.defpath),
@@ -60,5 +85,7 @@ def run(cli: Path) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cli", type=Path, help="path to the verified Tree-sitter CLI")
-    run(parser.parse_args().cli.resolve(strict=True))
+    parser.add_argument("cli", type=Path, help="path to the local CLI or its archive")
+    parser.add_argument("--linux-x64-archive", action="store_true", help="use or fetch the pinned Linux x64 archive")
+    args = parser.parse_args()
+    run(args.cli.resolve(strict=not args.linux_x64_archive), linux_archive=args.linux_x64_archive)

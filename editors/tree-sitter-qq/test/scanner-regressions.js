@@ -47,7 +47,7 @@ function checkSources(parser) {
   // The CLI can report success for a recovered tree with nested errors.
   const errors = path.join(path.dirname(parser.library), 'errors.scm')
   fs.writeFileSync(errors, '[(ERROR) (MISSING)] @error\n')
-  for (const folder of ['selfhost/src', 'std']) {
+  for (const folder of ['selfhost/src', 'selfhost/mir', 'selfhost/mir2', 'std']) {
     const dir = path.join(repo, folder)
     const files = fs.readdirSync(dir, { withFileTypes: true })
       .filter(entry => entry.isFile() && entry.name.endsWith('.qq'))
