@@ -161,6 +161,16 @@ def reports(work):
         if not (original in gap["detail"] and isolated in gap["detail"] and len(gap["detail"]) <= 800):
             raise AssertionError(gap)
 
+    # A repeated title may be missing. Swapped names must never move a failure to another test.
+    source.write_bytes(b'test "one": assert(true)\ntest "one": assert(true)\ntest "two": assert(false)\n')
+    report = tracker.Report("qq", work, {"riscv64-linux": ()})
+    for prefix in ([], [one]):
+        counts = dict(total=2 + len(prefix), passed=1 + len(prefix), failed=1)
+        submit(1, dict(counts, cases=[*prefix, one, two]))
+        submit(1, dict(counts, cases=[*prefix, dict(one, name="two"), dict(two, name="one")]))
+    if report.result()["clusters"] != {"test failure": 2, "incomplete test report": 1, "invalid test report": 6}:
+        raise AssertionError(report.result())
+
     source.write_text(r'test "one \"\x74wo\" \01\v\f": assert(f"{"test"}"=="test")' + "\n"
                       'test "byte": assert(f"{\\"\x01\\"}"=="\x01")\n'
                       'test "nested": assert(f"{f"{"{"}"}"=="{")\n'

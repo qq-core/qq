@@ -135,29 +135,28 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
         stderr = raw.strip()
         try:
             cases, verified, entry = parse_tests(p, path, target, report.release)
-            # The compiler can fail before selecting cases. Such a row names the
-            # failing phase, so charge the original diagnostic to each affected test.
+            # A phase failure before case selection affects every declared test.
             if not verified and len(cases) == 1 and cases[0]["name"] in ("<parse>", "<check>", "<compile>", "<link>"):
                 detail = cases[0].get("detail") or stderr
                 driver_error(report, target, suite, label, expected, detail, classify(detail, cases[0]["name"][1:-1]))
                 continue
-            actual = Counter(case["name"] for case in cases)
-            extra = actual - expected
-            if extra:
-                raise ValueError(f"unexpected or duplicate test results: {dict(extra)}")
+            # Each match consumes a declaration. Missing cases and repeated titles are allowed.
+            remaining = (name for name, _ in titles)
+            for case in cases:
+                if case["name"] not in remaining:
+                    raise ValueError(f"unexpected or out-of-order test result: {case['name']!r}")
         except (KeyError, TypeError, ValueError) as e:
             detail = f"exit {p.returncode}, {e}\n{stderr}"
             error = stderr if p.returncode and not p.stdout.strip() else ""
             cluster = classify(error, "invalid test report")
             driver_error(report, target, suite, label, expected, detail, cluster)
             continue
-        # Only reuse a complete result from the compiler that will build the program.
-        # A checked source with no inline cases can still have an entry point.
-        if (suite == "tests" and not wine_driver and entry is not None
-                and actual == expected and all(c["ok"] for c in cases)):
+        if len(cases) != len(titles):
+            missing = expected - Counter(case["name"] for case in cases)
+            for name in missing.elements():
+                report.record(target, suite, label + " / " + name, "incomplete test report", stderr)
+        elif suite == "tests" and not wine_driver and entry is not None and all(c["ok"] for c in cases):
             entries[source] = entry
-        for missing in (expected - actual).elements():
-            report.record(target, suite, label + " / " + missing, "incomplete test report", stderr)
         for case in cases:
             name = label + " / " + case["name"]
             if case.get("skipped"):
