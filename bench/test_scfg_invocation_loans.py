@@ -247,6 +247,36 @@ f() uses alloc:
         (" _inner(b.as_str(), cb)", " _inner(b.as_str(), |s| s.len > 0)"),
         (' saved = ""\n _outer(|s| { saved = s; true })\n assert(saved.len == 5)', " _outer()"),
     ]), None
+    yield from closure_outputs(nested)
+
+
+def closure_outputs(template):
+    # The closure writes one field through an explicit pointer. A sibling keeps its value.
+    for name, signature, params, store, call, read, changed in (
+        ("address", "*str", "o", "*o", "&v.left", "v.left", True),
+        ("alias", "*str", "o", "*o", "p", "v.left", True),
+        ("field", "*Pair", "o", "o.left", "&v", "v.left", True),
+        ("sibling", "*Pair", "o", "o.left", "&v", "v.right", False),
+        ("second", "*str,*str", "x,o", "*o", "&v.right,p", "v.left", True),
+        ("first", "*str,*str", "x,o", "*o", "&v.right,p", "v.right", False),
+    ):
+        setup = f"""import std/str
+struct Pair: left,right str
+f() uint uses alloc:
+ use b=str.buf_from("a")
+ v=Pair{{}}
+ p=&v.left
+ cb Fn({signature})=|{params}| {{ {store}=b.as_str() }}
+ cb({call})
+"""
+        code = setup + f' b.push("b")\n {read}.len\n'
+        case = replace(template, name="output_" + name, code=code, expected="err:E130" if changed else "pass")
+        yield case, ((10, 2), (8, 2), (9, 2)) if changed else None
+        if name == "alias":
+            before = setup + ' n=v.left.len\n b.push("b")\n n\n'
+            replaced = setup + ' v.left="new"\n b.push("b")\n v.left.len\n'
+            yield replace(case, name="output_before", code=before, expected="pass"), None
+            yield replace(case, name="output_replaced", code=replaced, expected="pass"), None
 
 
 def inspect(binary, folder, case):

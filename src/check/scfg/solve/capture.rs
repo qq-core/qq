@@ -386,7 +386,11 @@ impl Call<'_> {
         if self.emit && dst >= base && local_temp(d) && self.external_store(edge, d) {
             self.forward(u64::MAX, source, edge.arena_src, false);
         }
-        self.forward(project(d, edge.dst_path), source, edge.arena_src, false);
+        // Resolve explicit output pointers before projecting the field being stored.
+        let mut outputs = Vec::new();
+        if dst < base { reach::follow(&self.st.deps, &mut outputs, d, reach::Edges::Pointee); }
+        let outputs = if outputs.is_empty() { std::slice::from_ref(&d) } else { &outputs };
+        for &key in outputs { self.forward(project(key, edge.dst_path), source, edge.arena_src, false); }
     }
 
     // A copied output pointer can still write into its caller. Rebinding

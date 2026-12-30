@@ -409,7 +409,12 @@ _Call.apply(returned *Returned,active uint,indirect bool,callback_args const *Ve
    source=_project(s,edge.src_path)
    if emit&&edge.dst_slot>=base&&key_is_local_or_temp(d)&&external_store(edge,d):
     forward(NO,source,edge.arena_src,false)
-   forward(_project(d,edge.dst_path),source,edge.arena_src,false)
+   use outputs=vec.new<uint>()
+   if edge.dst_slot<base: scfg_reach.follow(&st.deps,&outputs,d,scfg_reach.POINTEE)
+   count=if outputs.len==0: 1 else: outputs.len
+   for i..count:
+    key=if outputs.len==0: d else: outputs[i]
+    forward(_project(key,edge.dst_path),source,edge.arena_src,false)
   if !indirect&&!nested: install_return(returned,fid,&keys)
   // Only refresh the closure's own handles. A captured view may still be stale.
   use handles=vec.new<uint>()
