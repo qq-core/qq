@@ -2,38 +2,36 @@
 name: qq
 description: Write, review, debug and test qq programs.
 ---
-
-# Working in qq
-
-Use the project SDK (`qq --version`). Start at the task file or `qq.toml`. Add `test "..."`. Split apps over 600 lines by task. `import parse` loads a sibling.
+Write `const LIMIT:uint=8` at file scope and `n uint=LIMIT` in functions. Use the project SDK (`qq --version`). Start at the task file or `qq.toml`. Add `test "..."`. Split apps over 600 lines. `import parse` loads a sibling.
 
 ## Syntax
 
-- Line comments use `//`. `import std/fs` at file scope. `use f=fs.open(path)?` closes on scope exit. Functions start with their name. With `struct Pt: x int`, write `Pt.get() int: x` at column zero. Effects follow results. Use `rc int=0` for signed exits.
-- Unsigned `byte half word uint`, signed `int`. `u as byte` truncates. `seen bool[64]` is a zeroed array. `[]T` is a writable slice, `const []T` read-only. `str` and `const []byte` coerce both ways. `bytes` is writable. Byte literals include `'a'`, `'\\'` and `'\n'`.
-- After `:` write one statement or indent one space. Inside braces, nest blocks like `if ok { ... }`. Write `pat { ... }` in `match` and `tag: { ... }` in `catch { ... }`. `if true:` limits scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Fields omit `pub`. Use record literals `Pt{1,2}` or `p Pt=.{1,2}`. Index with `for i in 0..n:`. Indent after `move ||:`. Brace multiline closure arguments.
-- Chain branches with `elif`. Use `pub import parse: decode` to re-export a public name. At statement start, `use name = value` declares an ownership binding.
-- File-scope constants use `const X:uint=1`. Local types follow the name. `rbuf byte[16384]` is a zeroed array. List each array element.
-- `opt ?? v` uses `v` on `none`. Exit with `return v`, `fail tag`, `break` or `continue` after `??`. Run setup before the exit in `opt ?? { ... }`.
-- `enum E: a b(uint)`. Match payloads. Same-type fieldless enums support `==`/`!=`. `a|b` needs identical bindings. `_: {}` is an empty statement arm. `opt==none` avoids moving. Unwrap `?T` with `if x=opt:` or `opt?`.
-- `type E=a|b`, `R!E`, `fail tag`. Propagate with `f()?` even when sets match. `!_: ...` catches any tag. E112 means unhandled. For `bad(uint)`, raise `fail bad(3)` and bind with `!bad(n): n`. Raising moves owner payloads. Handlers own bound payloads. Convert errors to `none` in `maybe() ?uint: read() catch return none`. Fallible callbacks need tags (`Fn() uint!E`). Catch expected tags with `continue` in loops.
-- Compare `str` with `==`. Use string or byte range patterns in `match`. Raw strings can span lines. Use `r#"{"x":1}"#` for JSON. `f"{x:08x}"` makes a `Buf` and needs `uses alloc`. See `return_from` in `qq ownership NAME --json FILE`.
+- Use `//` for comments. `import std/fs` at file scope. `use f=fs.open(path)?` closes on exit. For `struct Pt: x int`, write `Pt.get() int: x` at column zero. Effects follow results. Use `rc int=0` for signed exits.
+- Unsigned `byte half word uint`, signed `int`. `u as byte` truncates. Slices `[]T` and `bytes` are writable, `const []T` read-only. `str` and `const []byte` coerce both ways. Bytes include `'a'` and `'\n'`.
+- After `:` write one statement or indent one space. Inside braces, nest `if ok { ... }`, `match` arms `pat { ... }` or `catch` arms `tag: { ... }`. `if true:` limits scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Fields omit `pub`. Use record literals `Pt{1,2}` or `p Pt=.{1,2}`. Index with `for i..n:`. Indent after `move ||:`. Brace multiline closure arguments.
+- Chain with `elif`. Re-export with `pub import parse: decode`.
+- `rbuf byte[16384]` starts zeroed. List each array element.
+- `opt ?? v` defaults to `v`. After `??` use `return v`, `fail tag`, `break`, `continue` or `{ ... }` ending in an exit.
+- `enum E: a b(uint)`. Fieldless enums support `==` and `!=`. `a|b` needs identical bindings. `opt==none` avoids moving. For `p const *Row`, `if x=p.item:` borrows the payload. Call `encode(&x)` for `encode(v const *T)`.
+- `type E=a|b`, `R!E`, `fail tag`. Propagate with `f()?` even for matching sets. `!_: ...` catches all. E112 means unhandled. `fail bad(3)` raises `bad(uint)`. `!bad(n): n` binds it. Owner payloads move to handlers. `maybe() ?uint: read() catch return none` converts errors to `none`. Fallible callbacks need tags (`Fn() uint!E`).
+- Compare `str` with `==`. Match strings or byte ranges. Raw strings span lines. Use `r#"{"x":1}"#` for JSON. `f"{x:08x}"` creates a `Buf` with `uses alloc`.
 
 ## Ownership and effects
 
-- `s str=buf` borrows a `Buf`, `s=buf` moves it. Passing an owner by value moves it even on error. Finish using views before changing their owner. A method's view can borrow the whole record. `close()` replaces field cleanup.
-- Plain bindings can close, reassign or move early. For E123, import `std/mem`. `mem.swap(&p.a,&p.b)` swaps distinct fields. `old=mem.replace(&p.field,v)` returns the old value. Neither needs `uses mem`. Use `.take()` to transfer storage.
-- E130 and E132 describe borrow conflicts. Run `qq ownership NAME --full --json FILE` for their binding details.
-- Public callers declare effects such as `uses io alloc`. Raw pointer arithmetic and loads need `mem` or `trust`. `trust` masks only `mem`.
-- Use `Send` across threads. `par.shared` also needs `Sync` (E134). Share `Chan<T>` via `par.shared(sync.chan<T>(cap))`. Clone per worker and use `.as_ref()`. `SharedLock.mutate` updates. `.with_mut()` needs a `Send` result. End `.as_mut()` borrows before `.close()` on a named `.lock()` guard.
-- `group.go(run_job, .{title=title body=body})?` moves a job to a worker. In the worker, `job.title.take()` transfers a `Buf`. `use group=par.scope()` joins on scope exit.
+- `s str=buf` borrows, `s=buf` moves. By-value calls move even on error. Finish views before mutation. Methods can borrow the whole record. `close()` replaces field cleanup.
+- Plain bindings allow early close, reassignment or moves. For E123 with `*T`, import `std/mem`. `mem.swap(&p.a,&p.b)` swaps distinct fields. `old=mem.replace(&p.field,v)` returns the old value. Neither needs `uses mem`.
+- For E130 or E132, run `qq ownership NAME --full --json FILE`.
+- Public callers declare effects like `uses io alloc`. Raw loads and pointer arithmetic need `mem` or `trust`. `trust` masks only `mem`.
+- Threads need `Send`. `par.shared` also needs `Sync` (E134). Clone the shared `Chan` handle per worker. `.with_mut()` needs a `Send` result. End `.as_mut()` borrows before `.close()` on a named `.lock()` guard.
+- `group.go(run_job,job)?` moves `job`. `job.title.take()` transfers a `Buf`.
 - `url.decode(s)?` (`std/url`) decodes percent escapes and keeps `+`. `str.is_utf8(s)` checks UTF-8. `json.obj_iter` yields raw keys. `fs.DirList` names borrow the list.
 
 ## Standard library
 
 - `qq doc --compact std/fs`, `qq guide std json`, `qq find "read line"`, `qq explain E123`.
+- `json.push_str(&buf,s)` quotes UTF-8, keeps `<>&/` and non-ASCII text, escapes quotes and backslashes, and uses short escapes or lowercase `\u00xx` for controls. With `p=json.parser(s)`, `p.parse_u64()` reads `12` from `12x`. For whole input call `p.skip_ws()` after success and require `p.pos==s.len`.
 - For JSON Lines (`std/json_pull`), start `p=json_pull.pull(line)` for each line from `str.lines(s)`. Read one complete value and check `p.finish()`.
-- In POSIX executables (`std/signal`, `net.Poller`), check `signal.install()` before `n=p.wait(-1)?`. Stop on `p.interrupted()` even with ready sockets. Windows console events have no wake descriptor.
+- On POSIX, check `signal.install()` before `n=p.wait(-1)?`. Stop each `net.Poller` loop on `p.interrupted()` even with ready sockets. Only one caller gets the number from `signal.take()`. Pollers stay interrupted. Windows console events cannot wake them.
 - `Vec` and `str` use `.len`. `OwnedStrMap`, `OwnedStrSet`, `StrSet`, `DirList` and `csv.Row` use `.len()`. `v.get(i)` copies or traps. `v?[i]` optionally copies, `v.at(i)` optionally borrows. `v.as_const_slice()` borrows.
 - Start at `i=0`. `unicode.next_grapheme(s,&i)?` borrows one cluster.
 
@@ -62,7 +60,7 @@ std/net  listen(host str, port uint) TcpListener!net uses net  connect(host str,
 std/http  serve_listen(host str, port uint) Server!net uses net  Server.accept_conn() Conn!net uses net  Conn.read_req(max_body uint, idle_timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS, read_timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS, raw_query bool = false, ready uint = 0, max_head uint = _http_head.MAX_BYTES, head_on_limit ?*bool = none) Req!badhttp|eof|limit|net|timeout uses alloc io net  Conn.write_resp(status uint, ct, body str, keep bool, timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net  Req.path() str  Req.body() str
 ```
 
-## Curated examples
+## Examples
 
 ```qq
 import std/json
@@ -98,20 +96,29 @@ test "invalid suffix":
  assert(false)
 ```
 
+Start workers once. Defer shutdown after binding the scope so workers drain the queue before joining.
+
 ```qq
 import std/par
+import std/sync
 
-total() uint!thread uses alloc sync:
- locked=par.shared_lock<uint>(0)
- scope=par.scope()
- for _..4:
-  shared=locked.clone()
-  scope.spawn(move|| {shared.mutate(|v| { *v+=1})})?
- scope.wait()
- locked.get()
+count() uint!thread uses alloc sync panic:
+ q=par.shared(sync.chan<uint>(2))
+ total=par.shared_lock<uint>(0)
+ if true:
+  use group=par.scope()
+  defer: q.as_ref().shutdown()
+  for _..2:
+   jobs=q.clone()
+   acc=total.clone()
+   group.spawn(move|| {
+    while n=jobs.as_ref().recv() { acc.mutate(|v| { *v+=n }) }
+   })?
+  for i..10: assert(q.as_ref().send(i))
+ total.get()
 
-test "each worker increments once":
- assert(total()? ==4)
+test "drain queued work":
+ assert(count()? == 45)
 ```
 
 ## Verify
