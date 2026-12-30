@@ -25,12 +25,12 @@ from direct_host import MissingDependency, direct_runner, verified_artifact, win
 import safety_matrix as matrix
 if __package__:
     from .direct_apps import APPS, for_target
-    from .direct_discovery import declared_tests, has_main, inventory
+    from .direct_discovery import declared_tests, has_main, inventory, isolation_filter
     from .direct_report import LOADER, Report, excerpt, parse_tests, runtime_diagnostic, runtime_failure
     from . import direct_programs, direct_qemu
 else:
     from direct_apps import APPS, for_target
-    from direct_discovery import declared_tests, has_main, inventory
+    from direct_discovery import declared_tests, has_main, inventory, isolation_filter
     from direct_report import LOADER, Report, excerpt, parse_tests, runtime_diagnostic, runtime_failure
     import direct_programs, direct_qemu
 
@@ -69,14 +69,14 @@ def case_failure(detail, verified):
     return runtime_diagnostic(detail, "test failure") if verified else classify(detail, "build")
 
 
-def isolate(run_driver, cmd, path, name, cluster, detail, target, release, verified):
+def isolate(run_driver, cmd, path, name, needle, cluster, detail, target, release, verified):
     def together(kind, outcome):
         # A failed build ran no tests. An isolated result cannot replace that evidence.
         failure = kind if verified and kind else "shared driver/" + cluster
         return failure, f"{excerpt(detail, 190)}\nIn isolation: {excerpt(outcome, 190)}"
 
     try:
-        p = run_driver([*cmd, "-k", name])
+        p = run_driver([*cmd, "-k", needle])
         if p.returncode and not p.stdout.strip():
             error = p.stderr.decode(errors="replace").strip()
             return together(classify(error, "isolation failed"), f"exit {p.returncode}: {error}")
@@ -117,7 +117,8 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
         except ValueError:  # The standard library may be on another Windows volume.
             label = source.as_posix()
         path = "Z:" + str(source) if wine_driver else label
-        expected = declared_tests(source)
+        titles = []
+        expected = declared_tests(source, titles=titles)
         if report.targets[target] is None or (target == WINDOWS and report.drive and not wine_driver):
             reason = "missing runner" if report.targets[target] is None else "test compiler build failed"
             for name in expected.elements():
@@ -166,11 +167,11 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
                 cluster = case_failure(case.get("detail") or raw, verified)
                 # A file can contain several distinct traps. Replay when it has no per-case detail.
                 if len(cases) > 1 and not case.get("detail") and stderr:
-                    # Different byte titles can have the same JSON spelling.
-                    if expected[case["name"]] > 1:
+                    needle = isolation_filter(titles, case["name"], os.name == "nt" or bool(wine_driver))
+                    if needle is None:
                         cluster = "ambiguous test output" if verified else "shared driver/" + cluster
                     else:
-                        cluster, detail = isolate(run_driver, cmd, path, case["name"], cluster, detail,
+                        cluster, detail = isolate(run_driver, cmd, path, case["name"], needle, cluster, detail,
                                                   target, report.release, verified)
                 report.record(target, suite, name, cluster, detail)
             else:

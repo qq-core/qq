@@ -187,7 +187,7 @@ def _after_format(text, i):
     return i
 
 
-def declared_tests(source):
+def declared_tests(source, *, titles=None):
     # qq strings encode individual bytes. In particular \0 never consumes a following digit.
     escapes = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v", b"f": b"\f", b"0": b"\0"}
 
@@ -208,5 +208,28 @@ def declared_tests(source):
                 title = re.sub(rb"\\(x[\da-fA-F]{2}|.)", unescape, match["name"])
             # sigs.push_jstr keeps UTF-8 spans and escapes each invalid byte as \u00xx.
             name = title.decode("utf-8", "surrogateescape")
-            names[re.sub("[\udc80-\udcff]", lambda m: chr(ord(m[0]) - 0xdc00), name)] += 1
+            label = re.sub("[\udc80-\udcff]", lambda m: chr(ord(m[0]) - 0xdc00), name)
+            names[label] += 1
+            if titles is not None:
+                titles.append((label, title))
     return names
+
+
+def isolation_filter(titles, label, windows):
+    # The compiler compares bytes. A JSON name can lose that spelling.
+    matches = [raw for name, raw in titles if name == label]
+    if len(matches) != 1:
+        return None
+    title = matches[0]
+    if windows and not title.isascii():
+        text = title.decode("utf-8", "surrogateescape")
+        parts = [part.encode() for part in re.split("[\0\udc80-\udcff]", text)]
+        # The Windows driver converts arguments to the active code page. Prefer portable bytes.
+        parts.extend(re.split(rb"[\0\x80-\xff]+", title))
+    else:
+        parts = title.split(b"\0")
+    # NUL cannot be passed in an argument. A longer fragment may also occur in a sibling.
+    for part in sorted(parts, key=lambda p: (windows and p.isascii(), len(p)), reverse=True):
+        if part and all(part not in other for name, other in titles if name != label):
+            return part.decode() if windows else os.fsdecode(part)
+    return None

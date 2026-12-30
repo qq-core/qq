@@ -378,6 +378,12 @@ def ambiguous_titles(root, qq):
         raise AssertionError(report.result())
     if not qq:
         return
+    # Two siblings share a JSON label. The first contains the longest candidate, leaving only "z" unique.
+    source.write_bytes(source.read_bytes() + (
+        b'test "a\\x80\\0z": assert(false)\ntest "a\\x80b": assert(true)\ntest "a\\xc2\\x80b": assert(true)\n'
+        b'test "\\xff sample":\n x=args_len()\n print_u(1/(x-x))\n'
+        b'test "sh\\0ared": assert(false)\ntest "shared": assert(true)\n'
+    ))
     args = Namespace(bin=qq.resolve(), wine=None, std=tracker.ROOT / "std", dev=False,
                      target=[target], suite=["tests"], filter=[])
     previous = Path.cwd()
@@ -387,10 +393,14 @@ def ambiguous_titles(root, qq):
             result = tracker.analyze(args)
     finally:
         os.chdir(previous)
-    if (result["counts"] != {target + "/tests": {"total": 2, "passed": 1}}
-            or result["clusters"] != {"ambiguous test output": 1}
-            or "In isolation:" in result["gaps"][0]["detail"]):
+    ambiguous = "ambiguous test output"
+    if (result["counts"] != {target + "/tests": {"total": 8, "passed": 4}}
+            or [g["cluster"] for g in result["gaps"]] != [ambiguous, "trap/0x01", "trap/0x10", ambiguous]
+            or any("In isolation:" in g["detail"] for g in result["gaps"])):
         raise AssertionError(result)
+    title = "café!"
+    if tracker.isolation_filter([(title, title.encode()), ("live", b"live")], title, True) != "caf":
+        raise AssertionError("should prefer a filter independent of the Windows code page")
 
 
 def main():
