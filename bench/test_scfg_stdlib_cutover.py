@@ -226,11 +226,11 @@ def check_imports(binaries, sdk):
         ),
         "wasm": (
             "abi", "bind", "cond", "enc", "entry", "f32", "fold", "interval", "isa", "loop", "modopt", "node",
-            "opt", "outline", "peep", "scalar", "trace", "wasi_args", "wasi_io", "web", "web_actions",
-            "web_events", "web_features", "web_gl", "web_gpu", "web_media", "web_surface", "web_worker",
+            "opt", "outline", "peep", "scalar", "trace", "wasi", "wasi_io", "web", "web_actions",
+            "web_events", "web_features", "web_gl", "web_gpu", "web_media", "web_worker",
             "webaudio", "webgl",
         ),
-        "drop": ("compare", "emit", "fresh", "global_projection", "must", "scalar", "snapshot"),
+        "drop": ("compare", "emit", "fresh", "global_projection", "must", "snapshot"),
         "err": ("runtime", "syntax"),
         "record": ("loop", "storage"),
         "safety": (

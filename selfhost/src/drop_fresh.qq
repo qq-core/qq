@@ -83,6 +83,51 @@ pkg fresh_buf_method(sm *Sema,facts const *Facts,id uint) bool:
   return true
  false
 
+// Prove the operands separately. The producer must still return fresh storage.
+_constructor_args(sm *Sema,id uint) bool:
+ ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_CALL||sm.ctx.exprs[ex.a].kind!=EK_IDENT: return false
+ ci=sm.einfo[ex.a]
+ if ci.rk!=RK_FN||ci.r1>=sm.fns.len: return false
+ f=&sm.fns[ci.r1]
+ if f.recv!=NO||f.body_n==0||f.req_n!=0||f.ens_n!=0||f.has_trust||f.has_arena_trust||f.calls_extern: return false
+ if ((f.decl_eff|f.inf_eff)&EFF_MEM)!=0||ex.ival!=f.par_n: return false
+ start=f.par_s
+ for i..ex.ival:
+  p=sm.fparams[start+i];a=sm.ctx.cargs[ex.d+i]
+  if p.use_fields||p.has_def||p.ty==NO||!(sm.tys[p.ty].kind in K_INT,K_BOOL,K_FLOAT): return false
+  if a.is_def||!_setup_value(sm,a.val,true): return false
+ true
+
+_constructor_call(sm *Sema,id uint) bool: safety_field.simple_call(sm,id)||_constructor_args(sm,id)
+
+// A scalar argument can propagate failure without returning a different owner.
+_setup_value(sm *Sema,id uint,calls bool=false) bool:
+ if !safety_cursor.number(sm,id): return false
+ e=sm.ctx.exprs[id]
+ if e.kind in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR: return true
+ if e.kind in EK_IDENT,EK_FIELD: return sm.einfo[id].rk in RK_LOCAL,RK_GLOBAL,RK_CONST
+ if e.kind==EK_CALL:
+  ci=sm.einfo[e.a]
+  if ci.rk==RK_BUILTIN&&(ci.r1 in BI_SIZEOF,BI_ALIGNOF)&&sm.einfo[id].rk==RK_CONST: return true
+  if ci.rk==RK_BUILTIN&&ci.r1==BI_CAST&&e.ival==1: return _setup_value(sm,sm.ctx.cargs[e.d].val,calls)
+  return calls&&_constructor_args(sm,id)
+ if calls&&e.kind==EK_TRY:
+  info=sm.einfo[e.a]
+  return info.fallible&&info.ty==sm.einfo[id].ty&&sm.einfo[id].rk!=RK_OPT_TRY&&_constructor_args(sm,e.a)
+ if e.kind in EK_UNARY,EK_CAST: return _setup_value(sm,e.b,calls)
+ e.kind==EK_BINARY&&_setup_value(sm,e.b,calls)&&_setup_value(sm,e.c,calls)
+
+_scalar_setup(sm *Sema,sid uint) bool:
+ s=sm.ctx.stmts[sid]
+ if s.kind==SK_DECL:
+  ty=sm.sinfo[sid].var_ty
+  return ty!=NO&&(sm.tys[ty].kind in K_INT,K_BOOL,K_FLOAT)&&(s.b==NO||_setup_value(sm,s.b))
+ if s.kind==SK_ASSIGN:
+  if !_setup_value(sm,s.c): return false
+ elif s.kind!=SK_INCDEC: return false
+ return sm.ctx.exprs[s.a].kind==EK_IDENT&&(sm.einfo[s.a].rk in RK_LOCAL,RK_GLOBAL)&&safety_cursor.number(sm,s.a)
+
 // A direct getter transfers an owning parameter or its sole owning field.
 _returns_owner(sm *Sema,facts const *Facts,fid,id uint) bool uses alloc mem:
  if id==NO||!owns_expr(sm,facts,id): return false
@@ -91,7 +136,8 @@ _returns_owner(sm *Sema,facts const *Facts,fid,id uint) bool uses alloc mem:
  ei.rk==RK_LOCAL&&ei.r1<sm.fns[fid].par_n
 
 // Aggregate construction consumes owners, while pointer loads may copy handles.
-_fresh_constructor(sm *Sema,facts const *Facts,id uint,depth uint=0,owner_fid uint=NO,args_fresh bool=true) bool uses alloc mem:
+_fresh_constructor(sm *Sema,facts const *Facts,id uint,depth uint=0,owner_fid uint=NO,
+ args_fresh bool=true) bool uses alloc mem:
  if depth>=8: return false
  ex=sm.ctx.exprs[id];value=sm.einfo[id].ty
  if sm.einfo[id].rk==RK_LOCAL&&owns_ty(sm,facts,value):
@@ -107,7 +153,7 @@ _fresh_constructor(sm *Sema,facts const *Facts,id uint,depth uint=0,owner_fid ui
   return true
  if ex.kind==EK_CALL:
   ci=sm.einfo[ex.a];ty=sm.einfo[id].ty
-  if ci.rk!=RK_FN||sm.fns[ci.r1].recv!=NO||!drop_scalar.constructor_call(sm,id): return false
+  if ci.rk!=RK_FN||sm.fns[ci.r1].recv!=NO||!_constructor_call(sm,id): return false
   if drop_snapshot.independent_scalar(sm,value)||drop_snapshot.copy_record_with(sm,facts,id): return true
   if owned.is_closure(sm,value): return true
   if safety_field.scalar_storage(sm,ty):
@@ -118,7 +164,8 @@ _fresh_constructor(sm *Sema,facts const *Facts,id uint,depth uint=0,owner_fid ui
   for ai..ex.ival:
    av=sm.ctx.cargs[ex.d+ai].val
    if owns_expr(sm,facts,av)&&!_fresh_constructor(sm,facts,av,depth+1,owner_fid,args_fresh) {af=false;break}
-  return (_returns_owner(sm,facts,ci.r1,gv)&&af)||(owns_ty(sm,facts,value)&&_fresh_constructor(sm,facts,gv,depth+1,ci.r1,af))
+  if _returns_owner(sm,facts,ci.r1,gv)&&af: return true
+  return owns_ty(sm,facts,value)&&_fresh_constructor(sm,facts,gv,depth+1,ci.r1,af)
  if ex.kind==EK_NONE: return true
  if ex.kind==EK_STR: return sm.einfo[id].ty==T_STR
  if sm.einfo[id].ty==T_STR:
@@ -222,7 +269,8 @@ _fresh_storage_fn(sm *Sema,facts const *Facts,fid uint,seen *Vec<uint>) uint use
   for ci..f.cap_n:
    ct=sm.caps[f.cap_s+ci].ty
    use cseen=vec.new<uint>();use pseen=vec.new<uint>()
-   if ct==NO||owns_ty(sm,facts,ct)||record_storage.contains_callable(sm,ct,&cseen)||record_storage.protected_field(sm,ct,&pseen): return 0
+   if ct==NO||owns_ty(sm,facts,ct): return 0
+   if record_storage.contains_callable(sm,ct,&cseen)||record_storage.protected_field(sm,ct,&pseen): return 0
  for pi..f.par_n:
   if pi==0&&is_thunk: continue
   pt=sm.fparams[f.par_s+pi].ty
@@ -287,14 +335,11 @@ _fresh_match(sm *Sema,facts const *Facts,s,n uint,storage,length bool,bound ?con
 
 _fresh_owning_args(sm *Sema,facts const *Facts,id uint,storage,length bool,bound ?const *Payload) bool uses alloc mem:
  ex=sm.ctx.exprs[id]
- if ex.kind!=EK_CALL: return true
  for ai..ex.ival:
-  av=sm.ctx.cargs[ex.d+ai].val
-  if owns_expr(sm,facts,av)&&!safety_util.is_local_expr(sm,av)&&!fresh_base(sm,facts,av,storage,length,bound): return false
+  a=sm.ctx.cargs[ex.d+ai].val
+  if owns_expr(sm,facts,a)&&!safety_util.is_local_expr(sm,a)&&!fresh_base(sm,facts,a,storage,length,bound): return false
  true
 
-_fresh_std_owner(sm *Sema,fi uint) bool uses alloc:
- safety_flags.std_owned_transfer(sm,fi,false)
 pkg fresh_base(sm *Sema,facts const *Facts,base uint,storage bool,length bool=false,
  bound ?const *Payload=none) bool uses alloc mem:
  id=base;forwards=0
@@ -333,19 +378,19 @@ pkg fresh_base(sm *Sema,facts const *Facts,base uint,storage bool,length bool=fa
   if kind in EK_STRUCT,EK_ARRAY: return length||_fresh_constructor(sm,facts,id)
   if kind!=EK_CALL: return false
   ck=sm.einfo[ea].rk;cr1=sm.einfo[ea].r1;cr2=sm.einfo[ea].r2
-  if ((ck==RK_METHOD&&cr2==0)||(ck==RK_FN&&sm.fns[cr1].recv==NO))&&_fresh_std_owner(sm,cr1): return true
+  direct=(ck==RK_METHOD&&cr2==0)||(ck==RK_FN&&sm.fns[cr1].recv==NO)
+  if direct&&safety_flags.std_owned_transfer(sm,cr1,false): return true
   if storage:
    callee=NO
-   if (ck==RK_METHOD&&cr2==0)||(ck==RK_FN&&sm.fns[cr1].recv==NO): callee=cr1
+   if direct: callee=cr1
    else:
     callee=closure.exact_callee(sm,ea,sm.ctx.exprs[id].ival)
     if callee==NO: callee=safety_glob.closure_target(sm,ea)
    if callee!=NO:
     use seen=vec.new<uint>()
     if _fresh_storage_fn(sm,facts,callee,&seen)==2&&_fresh_owning_args(sm,facts,id,storage,length,bound): return true
-  if ck!=RK_FN: return false
+  if ck!=RK_FN||!direct: return false
   f=&sm.fns[cr1]
-  if f.recv!=NO: return false
   n=f.body_n;start=f.body_s;fid=cr1
   if storage:
    base_ty=_unwrap_opt(sm,sm.einfo[base].ty)
@@ -357,7 +402,7 @@ pkg fresh_base(sm *Sema,facts const *Facts,base uint,storage bool,length bool=fa
   // A direct fallible forwarder preserves the successful producer.
   if sm.fns[fid].fallible&&forwards<8&&v!=NO&&sm.ctx.exprs[v].kind==EK_TRY:
    inner=sm.ctx.exprs[v].a
-   if sm.einfo[inner].ty==sm.einfo[base].ty&&drop_scalar.constructor_call(sm,inner):
+   if sm.einfo[inner].ty==sm.einfo[base].ty&&_constructor_call(sm,inner):
     id=inner
     forwards++
     continue
@@ -365,12 +410,12 @@ pkg fresh_base(sm *Sema,facts const *Facts,base uint,storage bool,length bool=fa
   if v==NO&&n>=2:
    last=sm.ctx.stmts[sm.ctx.ids[start+n-1]]
    if (last.kind in SK_EXPR,SK_RETURN)&&last.a!=NO:
-    aggregate=(sm.ctx.exprs[last.a].kind in EK_STRUCT,EK_ARRAY)||drop_scalar.constructor_args(sm,last.a)
+    aggregate=(sm.ctx.exprs[last.a].kind in EK_STRUCT,EK_ARRAY)||_constructor_args(sm,last.a)
     aggregate=aggregate&&sm.fns[fid].req_n==0&&sm.fns[fid].ens_n==0
     for j in start..start+n-1:
      sid=sm.ctx.ids[j]
      if drop_snapshot.failure_guard(sm,sm.ctx.stmts[sid]): continue
-     if !aggregate||!drop_scalar.scalar_setup(sm,sid): return false
+     if !aggregate||!_scalar_setup(sm,sid): return false
     v=last.a
   if v==NO: return false
   af=_fresh_owning_args(sm,facts,id,storage,length,bound)

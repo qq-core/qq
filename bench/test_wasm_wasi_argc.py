@@ -16,6 +16,11 @@ from verify_receipts import build_probe
 
 ROOT = Path(__file__).resolve().parents[1]
 WASI = "wasm32-wasi"
+EMPTY = """
+import std/os
+main() uses io:
+ for _..2: assert(arg(0)==""&&os.env("A")==none)
+"""
 COUNT = """
 main() int uses io:
  n=args_len()
@@ -41,44 +46,47 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { WASI } = require('node:wasi');
 
-const [countPath, mixedPath, ...tail] = process.argv.slice(1);
+const [countPath, mixedPath, emptyPath, ...tail] = process.argv.slice(1);
 const args = ['guest', ...tail];
 function check(path, args, fault = '') {
   const mod = new WebAssembly.Module(readFileSync(path));
   const names = WebAssembly.Module.imports(mod).map(i => i.name);
-  const mixed = path === mixedPath;
-  assert.deepEqual(names.sort(), ['args_sizes_get', 'fd_write', 'proc_exit', ...(mixed ? ['args_get'] : [])].sort());
-  const wasi = new WASI({version: 'preview1', args, returnOnExit: true});
+  const inputs = ['args_sizes_get'];
+  if (path !== countPath) inputs.push('args_get');
+  if (path === emptyPath) inputs.push('environ_sizes_get', 'environ_get');
+  assert.deepEqual(names.sort(), [...inputs, 'fd_write', 'proc_exit'].sort());
+  const wasi = new WASI({version: 'preview1', args, env: {}, returnOnExit: true});
   const host = wasi.wasiImport;
-  const { args_sizes_get: sizes, args_get: copy } = host;
-  let calls = 0, copies = 0, inst;
-  host.args_sizes_get = (n, bytes) => {
-    calls++;
-    if (fault === 'sizes') return 29;
-    const rc = sizes(n, bytes);
-    const view = new DataView(inst.exports.memory.buffer);
-    if (fault === 'count') view.setUint32(n, 0x1ffffff1, true);
-    if (fault === 'bytes') view.setUint32(bytes, 0x7fffffdf, true);
-    return rc;
-  };
-  host.args_get = (...values) => {
-    copies++;
-    return fault === 'copy' ? 29 : copy(...values);
-  };
-  inst = new WebAssembly.Instance(mod, {wasi_snapshot_preview1: host});
+  const calls = [];
+  for (const name of inputs) {
+    const get = host[name];
+    host[name] = (a, b) => {
+      calls.push(name);
+      if (fault === name) return 29;
+      const rc = get(a, b);
+      const view = new DataView(inst.exports.memory.buffer);
+      if (fault === 'count') view.setUint32(a, 0x1ffffff1, true);
+      if (fault === 'bytes') view.setUint32(b, 0x7fffffdf, true);
+      return rc;
+    };
+  }
+  const inst = new WebAssembly.Instance(mod, {wasi_snapshot_preview1: host});
   const initial = inst.exports.memory.buffer.byteLength;
   if (fault) assert.throws(() => wasi.start(inst), WebAssembly.RuntimeError);
   else assert.equal(wasi.start(inst), 0);
-  assert.equal(calls, 1);
-  assert.equal(copies, Number(mixed && (!fault || fault === 'copy')));
-  if (!mixed) assert.equal(inst.exports.memory.buffer.byteLength, initial);
+  const reads = ['args_sizes_get'];
+  if (path === mixedPath && fault !== 'args_sizes_get') reads.push('args_get');
+  if (path === emptyPath) reads.push('environ_sizes_get');
+  assert.deepEqual(calls, reads);
+  if (path !== mixedPath) assert.equal(inst.exports.memory.buffer.byteLength, initial);
 }
 
+check(emptyPath, []);
 check(countPath, []);
 check(countPath, Array(32).fill('x'.repeat(16 * 1024)));
-for (const fault of ['sizes', 'count', 'bytes']) check(countPath, args, fault);
+for (const fault of ['args_sizes_get', 'count', 'bytes']) check(countPath, args, fault);
 check(mixedPath, args);
-for (const fault of ['sizes', 'copy']) check(mixedPath, args, fault);
+for (const fault of ['args_sizes_get', 'args_get']) check(mixedPath, args, fault);
 """
 
 
@@ -130,22 +138,23 @@ def main():
     os.environ.update(QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
     with tempfile.TemporaryDirectory(prefix="qq_wasi_argv_") as tmp:
         root = Path(tmp)
-        count_source, mixed_source = root / "count.qq", root / "mixed.qq"
-        count_source.write_text(COUNT, encoding="utf-8")
-        mixed_source.write_text(MIXED, encoding="utf-8")
+        for stem, source in (("count", COUNT), ("mixed", MIXED), ("empty", EMPTY)):
+            (root / f"{stem}.qq").write_text(source, encoding="utf-8")
         probe = build_probe(qq, ROOT, root, os.environ, direct=direct_runner("x86_64-linux", ROOT) == ())
         for profile, release in (("dev", False), ("release", True)):
             folder = root / profile
             folder.mkdir()
-            mixed = check_argv(qq, qqc, clang, mixed_source, probe, folder, release)
-            count = folder / "count.wasm"
-            verify(qq, count_source, WASI, output=count, probe=probe, release=release)
-            run("Node WASI", node, "--no-warnings", "-e", PROBE, count, mixed, *ARGS, expected=b"0\n32\n" + OUTPUT)
+            mixed = check_argv(qq, qqc, clang, root / "mixed.qq", probe, folder, release)
+            count, empty = folder / "count.wasm", folder / "empty.wasm"
+            for output in (count, empty):
+                verify(qq, root / f"{output.stem}.qq", WASI, output=output, probe=probe, release=release)
+            run("Node WASI", node, "--no-warnings", "-e", PROBE, count, mixed, empty, *ARGS,
+                expected=b"0\n32\n" + OUTPUT)
             if args.wasmtime:
                 run("Wasmtime count-only", args.wasmtime, "run", count, *ARGS, expected=b"4\n")
                 run("Wasmtime mixed", args.wasmtime, "run", mixed, *ARGS, expected=OUTPUT)
             hosts = "Node and Wasmtime" if args.wasmtime else "Node"
-            print(f"PASS {profile} argument parity, six receipt replays, and WASI execution under {hosts}",
+            print(f"PASS {profile} argument parity, seven receipt replays, and WASI execution under {hosts}",
                   flush=True)
 
 

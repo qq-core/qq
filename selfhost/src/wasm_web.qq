@@ -96,7 +96,12 @@ _push_web_env(sb *Buf,is_node bool,features *wasm_web_features.Features,worker b
  const regCtx=(c)=>{if(!c)return 0;const old=ctxIds.get(c);if(old!==undefined)return old;")
  sb.push("const id=ctxs.length;ctxs.push(c);ctxIds.set(c,id);return id;};\n")
  if features.surface:
-  wasm_web_surface.push_helpers(sb)
+  // Managed render containers keep one event target around two owned canvases.
+  sb.push(" const surfaces=new WeakMap(),surfaceContexts=new WeakMap(),deadSurfaces=new WeakSet();\n")
+  sb.push(" const resizeSurface=(e,s,w,h)=>{if(e.style.width===e.width+'px')e.style.width=w+'px';")
+  sb.push("if(e.style.height===e.height+'px')e.style.height=h+'px';e.width=w;e.height=h;")
+  sb.push("if(s.cpu.width!==w)s.cpu.width=w;if(s.cpu.height!==h)s.cpu.height=h;};\n")
+  sb.push(" const showCpu=(s)=>{s.gpu.style.visibility='hidden';s.cpu.style.visibility='visible';};\n")
   sb.push(" const getCtx=(id)=>{const c=ctxs[id>>>0]||null,s=c&&surfaceContexts.get(c);if(s)showCpu(s);return c;};\n")
  else: sb.push(" const getCtx=(id)=>ctxs[id>>>0]||null;\n")
  sb.push(" const callCb=(ci,...args)=>{const E=state.exports,t=E&&E.__qq_tbl;")
@@ -172,7 +177,12 @@ _push_web_env(sb *Buf,is_node bool,features *wasm_web_features.Features,worker b
  const argBytes=k=>{let b=argBytesCache.get(k);if(!b){b=enc.encode(state.args[k]);argBytesCache.set(k,b);}return b;};
 ")
  if features.gpu: wasm_web_gpu.push_canvas(sb,features.surface)
- if features.surface: wasm_web_surface.push_lifecycle(sb,features.gpu)
+ if features.surface:
+  sb.push(" const dropSurface=(id,e)=>{const s=surfaces.get(e);if(!s)return;")
+  if features.gpu: sb.push("const c=gpuCvs.get(id>>>0);if(c)dropGpuCanvas(id>>>0,c);")
+  sb.push("if(s.ctx){const ci=ctxIds.get(s.ctx);surfaceContexts.delete(s.ctx);ctxIds.delete(s.ctx);")
+  sb.push("if(ci!==undefined)ctxs[ci]=null;}s.ctx=null;s.gpu=null;s.cpu=null;")
+  sb.push("surfaces.delete(e);deadSurfaces.add(e);};\n")
  sb.push(" return{env:{\n  trap(c){throw{qqTrap:c>>>0};},\n  exit(c){throw{qqExit:BigInt.asUintN(64,c)};},\n")
  if is_node: sb.push(wasm_node.NODE_PRINT)
  else:
@@ -237,12 +247,9 @@ _push_web_env(sb *Buf,is_node bool,features *wasm_web_features.Features,worker b
   sb.push("  web_remove(id){const e=getEl(id);if(e){if(e.remove)e.remove();")
   sb.push("else if(e.parentNode)e.parentNode.removeChild(e);}},\n")
  if wasm_web_features.has(features,"web_clear"):
-  if features.surface:
-   sb.push("  web_clear(id){const key=id>>>0,e=getEl(key);if(e){dropSurface(key,e);")
-   sb.push("if(e.replaceChildren)e.replaceChildren();else e.textContent='';}},\n")
-  else:
-   sb.push("  web_clear(id){const e=getEl(id);")
-   sb.push("if(e){if(e.replaceChildren)e.replaceChildren();else e.textContent='';}},\n")
+  if features.surface: sb.push("  web_clear(id){const key=id>>>0,e=getEl(key);if(e){dropSurface(key,e);")
+  else: sb.push("  web_clear(id){const e=getEl(id);if(e){")
+  sb.push("if(e.replaceChildren)e.replaceChildren();else e.textContent='';}},\n")
  if wasm_web_features.has(features,"web_on_click"):
   sb.push("  web_on_click(id,cb){const e=getEl(id),ci=cb>>>0;if(e)e.addEventListener('click',()=>callCb(ci));},\n")
  if on_text: sb.push("  web_on_text:onInput,\n")
@@ -272,11 +279,14 @@ _push_web_env(sb *Buf,is_node bool,features *wasm_web_features.Features,worker b
   sb.push("  web_dispatch_click(id){const e=getEl(id);if(e){if(e.dispatchEvent)e.dispatchEvent(")
   sb.push("typeof Event==='function'?new Event('click'):{type:'click'});else if(e.click)e.click();}},\n")
  if wasm_web_features.has(features,"web_canvas_ctx"):
-  if features.surface: wasm_web_surface.push_canvas(sb)
-  else:
-   sb.push("  web_canvas_ctx(id,w,h){const e=getEl(id);if(!e)return 0;")
-   sb.push("const c=e.getContext?e.getContext('2d'):null;if(!c)return 0;const ww=w>>>0,hh=h>>>0;")
-   sb.push("if(e.width!==ww)e.width=ww;if(e.height!==hh)e.height=hh;return regCtx(c);},\n")
+  sb.push("  web_canvas_ctx(id,w,h){const ")
+  if features.surface: sb.push("root=getEl(id);if(!root)return 0;const s=surfaces.get(root),e=s?s.cpu:root,")
+  else: sb.push("e=getEl(id);if(!e)return 0;const ")
+  sb.push("c=e.getContext?e.getContext('2d'):null;if(!c)return 0;const ww=w>>>0,hh=h>>>0;")
+  if features.surface:
+   sb.push("\n   if(s){resizeSurface(root,s,ww,hh);surfaceContexts.set(c,s);s.ctx=c;showCpu(s);}else{")
+  sb.push("if(e.width!==ww)e.width=ww;if(e.height!==hh)e.height=hh;")
+  sb.push(if features.surface: "}const ci=regCtx(c);return ci;\n  },\n" else: "return regCtx(c);},\n")
  if wasm_web_features.has(features,"web_clear_rect"):
   sb.push("  web_clear_rect(cid,x,y,w,h){const c=getCtx(cid);if(c)c.clearRect(x,y,w,h);},\n")
  if wasm_web_features.has(features,"web_fill_rect"):
@@ -294,7 +304,18 @@ _push_web_env(sb *Buf,is_node bool,features *wasm_web_features.Features,worker b
  if features.gpu: wasm_web_gpu.push_imports(sb,features.surface)
  wasm_web_gl.push_imports(sb,features,blitter)
  wasm_web_media.push_imports(sb,features)
- if features.surface: wasm_web_surface.push_imports(sb)
+ if features.surface:
+  sb.push("  web_surface(parent,w,h){const p=getEl(parent),ww=w>>>0,hh=h>>>0;if(!p||!ww||!hh)return 0;\n")
+  sb.push("   const e=doc.createElement('div'),box=doc.createElement('div'),")
+  sb.push("gpu=doc.createElement('canvas'),cpu=doc.createElement('canvas');\n")
+  sb.push("   e.style.cssText='position:relative;display:block;overflow:hidden;width:'+ww+'px;height:'+hh+'px';")
+  sb.push("e.style.width=ww+'px';e.style.height=hh+'px';e.width=ww;e.height=hh;\n")
+  sb.push("   box.style.cssText='position:relative;display:block;width:100%;height:100%;")
+  sb.push("border:0;padding:0;margin:0;pointer-events:none';e.appendChild(box);\n")
+  sb.push("   for(const child of [gpu,cpu]){child.width=ww;child.height=hh;")
+  sb.push("child.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none;")
+  sb.push("visibility:hidden;border:0;border-radius:0;padding:0;margin:0';box.appendChild(child);}\n")
+  sb.push("   surfaces.set(e,{gpu,cpu,ctx:null});p.appendChild(e);return regEl(e);\n  },\n")
  wasm_web_actions.push_imports(sb,features)
  if features.calls.len > 0: sb.push(features.calls.as_str())
  if wasm_web_features.has(features,"web_log"):
