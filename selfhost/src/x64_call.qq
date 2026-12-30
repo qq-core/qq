@@ -307,6 +307,7 @@ _emit_bi(g *XGen, ex ast.Expr, rty, bid, cty, dst uint):
   g.a.load(x64_rt_linux.arg_reg(w, 2), R11, 0, 8); g.a.load(x64_rt_linux.arg_reg(w, 3), R11, 8, 8)
   call_rt(g, RT_RENAME); g.a.mark_call(4, w); return
  if bid == BI_FS_AT:
+  if p=bk_util.literal_platform(g.sm.ctx,ex.d,g.is_raw,w) {g.a.mov_ri64(RAX,p);return}
   use slots=vec.with_cap<uint>(6); slots.push(_ev_slot(g,ex,0,T_I64)); slots.push(_ev_slot(g,ex,1,T_U64))
   for i in 2..4:
    ss=_ev_slot(g,ex,i,T_STR); ld64_fp(g,R10,ss); g.a.load(RAX,R10,0,8); ps=alloc_tmp(g,8,8); st64_fp(g,RAX,ps); slots.push(ps); g.a.load(RAX,R10,8,8); ns=alloc_tmp(g,8,8); st64_fp(g,RAX,ns); slots.push(ns)

@@ -2,6 +2,7 @@
 
 import std/_core_unsafe as raw
 import std/_owned_buf as owned
+import std/fs_at
 import std/io
 import std/str
 import std/vec
@@ -42,8 +43,10 @@ args_all() vec.Vec<str> uses io alloc:
 cwd() str.Buf!io uses io alloc:
  owned.adopt(0,sys_realpath(".") else io)
 
-/// Returns true when running on Windows (`OS == "Windows_NT"`).
-is_windows() bool uses io: env_or("OS","")=="Windows_NT"
+/// Returns true on Windows. Runtimes without a platform probe check whether `OS` equals `Windows_NT`.
+is_windows() bool uses io:
+ p=fs_at.platform()
+ p==2||p<0&&env_or("OS","")=="Windows_NT"
 
 /// Returns the current user's home directory, or `none` if unset or empty.
 home_dir() ?str uses io:

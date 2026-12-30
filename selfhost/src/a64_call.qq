@@ -410,7 +410,13 @@ _emit_bi(g *AGen, ex ast.Expr, rty, bid, cty, dst uint):
  if bid == BI_RENAME:
   os = _ev_slot(g, ex, 0, T_STR); _ev(g, ex, 1, T_STR); g.a.ldp_off(2, 3, 0, 0)
   ld64_fp(g, 14, os); g.a.ldp_off(0, 1, 14, 0); call_rt(g, RT_RENAME); return
- if bid == BI_FS_AT { fd = _ev_slot(g,ex,0,T_I64); op = _ev_slot(g,ex,1,T_U64); nm = _ev_slot(g,ex,2,T_STR); other = _ev_slot(g,ex,3,T_STR); ld64_fp(g,0,fd); ld64_fp(g,1,op); ld64_fp(g,14,nm); g.a.ldp_off(2,3,14,0); ld64_fp(g,14,other); g.a.ldp_off(4,5,14,0); call_rt(g,RT_FS_AT); return }
+ if bid==BI_FS_AT:
+  if p=bk_util.literal_platform(g.sm.ctx,ex.d,g.is_raw) {g.a.movz(0,p,0);return}
+  fd=_ev_slot(g,ex,0,T_I64);op=_ev_slot(g,ex,1,T_U64)
+  nm=_ev_slot(g,ex,2,T_STR);_ev(g,ex,3,T_STR);g.a.ldp_off(4,5,0,0)
+  ld64_fp(g,14,nm);g.a.ldp_off(2,3,14,0)
+  ld64_fp(g,0,fd);ld64_fp(g,1,op)
+  call_rt(g,RT_FS_AT);return
  if try_emit_isa_to(g, ex, bid, cty, 0): return
  _emit_v3_bi(g, ex, bid)
 _isa_arg0(g *AGen, ex ast.Expr, t0 uint) uint { e0 = g.sm.ctx.cargs[ex.d].val; p0 = if g.sm.einfo[e0].ty == t0: a64_reg.pinned_of(g, e0) else: 0; if p0 != 0: return p0; _ev(g, ex, 0, t0); 0 }

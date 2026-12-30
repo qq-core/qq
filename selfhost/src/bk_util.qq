@@ -2,6 +2,19 @@
 
 import ast.*; import tys.*
 
+// Only fold the hosted sys_fs_at(-1,0,"","") probe. Other calls must evaluate every operand.
+pkg literal_platform(ctx const *Ctx,args uint,raw bool,win bool=false) ?uint:
+ if raw: return none
+ fd=&ctx.exprs[ctx.cargs[args].val]
+ if fd.kind!=EK_UNARY||fd.a!=UO_NEG: return none
+ one=&ctx.exprs[fd.b]
+ op=&ctx.exprs[ctx.cargs[args+1].val]
+ if one.kind!=EK_INT||one.ival!=1||op.kind!=EK_INT||op.ival!=0: return none
+ for i in 2..4:
+  arg=&ctx.exprs[ctx.cargs[args+i].val]
+  if arg.kind!=EK_STR||arg.s.len!=0: return none
+ if win: 2 else: 0
+
 // Both stat forms share a slot. The last file slot wraps to bit zero in x64's 64-bit mask.
 pkg file_rt(bid, base uint) uint: (base + (if bid == BI_PATH_STAT: BI_FILE_STAT else: bid) - BI_FILE_SYNC) & 63
 

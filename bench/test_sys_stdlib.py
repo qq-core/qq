@@ -27,7 +27,17 @@ import std/io
 import std/os
 import std/str
 
+report_os() str uses io:
+ io.println(os.env_or("OS",""))
+ ""
+
 main() int uses io alloc:
+ if os.argv(1)=="dirs":
+  if sys_fs_at(-1,0,"",report_os())!=sys_fs_at(-1,0,"",""): return 1
+  io.println(if os.is_windows(): "windows" else: "posix")
+  io.println(os.home_dir() ?? "")
+  io.println(os.temp_dir())
+  return 0
  if h = os.home_dir():
   if h.len == 0: return 1
  td = fs.temp_dir_new("qq_sys_e2e_") !_ { return 2 }
@@ -424,6 +434,15 @@ def main() -> None:
         def check_run(cmd: list[str], label: str) -> None:
             p = run(cmd, tmp, run_env)
             assert p.stdout == b"SYS_STDLIB_OK\n", (label, p.stdout)
+            if label != "wasm32":
+                win = label == "x86_64-windows" or (label in ("native", "interp") and os.name == "nt")
+                stale = "Unix" if win else "Windows_NT"
+                settings = dict(env, OS=stale, HOME="home", USERPROFILE="profile", TMPDIR="", TMP="tmp", TEMP="temp")
+                args = [*cmd, "--", "dirs"] if label == "interp" else [*cmd, "dirs"]
+                seen = run(args, tmp, settings).stdout.decode().splitlines()
+                want = ["windows", "profile", "tmp"] if win else ["posix", "home", "/tmp"]
+                if seen != [stale, *want]:
+                    raise AssertionError((label, seen))
             leftovers = list(priv_tmp.iterdir())
             assert not leftovers, (label, leftovers)
 

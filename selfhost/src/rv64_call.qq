@@ -154,6 +154,7 @@ _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
   s0 = _ev_slot(g, ex, 0, T_STR); s1 = _ev_slot(g, ex, 1, T_STR); ld_w_fp(g, T0, s0); ld_w_fp(g, T1, s1)
   ld_fat_pair(&g.a, A0, A1, T0); ld_fat_pair(&g.a, A2, A3, T1); call_rt(g, RT_RENAME); return
  if bid == BI_FS_AT:
+  if p=bk_util.literal_platform(g.sm.ctx,ex.d,g.is_raw) {g.a.li(A0,p);return}
   fd = _ev_slot(g,ex,0,T_I64); op = _ev_slot(g,ex,1,T_U64); nm = _ev_slot(g,ex,2,T_STR); other = _ev_slot(g,ex,3,T_STR)
   ld_w_fp(g,A0,fd); ld_w_fp(g,A1,op); ld_w_fp(g,T0,nm); ld_fat_pair(&g.a,A2,A3,T0)
   ld_w_fp(g,T0,other); ld_fat_pair(&g.a,A4,A5,T0); g.need_fs_at = true; emit_call_fix(&g.a,FX_RT,RT_FS_AT,false); return
