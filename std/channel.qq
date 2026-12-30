@@ -3,6 +3,7 @@
 import std/context
 import std/par
 import std/sync
+import std/time
 import std/vec
 
 // Each side has one reference count shared by its clones. The two sides keep
@@ -128,7 +129,7 @@ Selector<T>.recv_cancel(ctx const *context.Context) ?Selected<T>!canceled uses a
  live=false
  if item=_scan(&live): return item
  if !live: return none
- use watch=context.watch_cancel(ctx,_ready.clone())
+ use watch=context.watch_cancel(ctx,&_ready)
  // A channel change since the first scan leaves a token in the queue.
  !ctx.is_canceled() else canceled
  while true:
@@ -187,26 +188,24 @@ test "selector rotates across ready queues and drains after all senders leave":
   assert(item.index==i%2&&item.value==i/2+10*(i%2))
  if item=set.recv(): trap()
 
-struct _Handshake: tx Sender<uint>, ack Receiver<uint>
+_wait_for_selector(tx const *Sender<uint>,head uint) bool uses io sync:
+ if ready=tx._end.as_ref().ready: return _wait_for_ready(ready.as_ref(),head,true)
+ false
 
-_wait_for_selector(tx const *Sender<uint>) uses sync:
- if ready=tx._end.as_ref().ready:
-  while ready.as_ref().wait_empty.load()==0: _=0
-
-_wake_twice(job _Handshake) uses alloc sync:
- _wait_for_selector(&job.tx)
- assert(job.tx.send(42))
- assert(job.ack.recv()==42)
- _wait_for_selector(&job.tx)
+_wake_twice(tx Sender<uint>) bool uses alloc io sync:
+ // The second wait must follow consumption of the first notification.
+ _wait_for_selector(&tx,0)&&tx.send(42)&&_wait_for_selector(&tx,1)
 
 test "blocked selector wakes on a value and again when the last sender closes":
- set=selector<uint>()
- reply,ack=bounded<uint>(1)
- th=par.go_void(_wake_twice,_Handshake{tx=set.add(1) =ack})?
- item=set.recv() else trap()
- assert(item.index==0&&reply.send(item.value))
- if extra=set.recv(): trap()
- _=th.join()
+ for deadline in [false,true]:
+  use set=selector<uint>()
+  use expired=context.with_deadline(none,time.Instant{ns=0})
+  worker=par.go(_wake_twice,set.add(1))?
+  got=if !deadline: set.recv() else: set.recv_cancel(&expired) !canceled: none
+  closed=set.recv()==none
+  assert(worker.join()&&closed&&set._ready.strong_count()==1)
+  item=got else trap()
+  assert(item.index==0&&item.value==42)
 
 test "a canceled selector leaves buffered values for the next receive":
  use sel=selector<uint>()
@@ -243,17 +242,19 @@ _wait_for_ready(q const *sync.Chan<byte>,head uint,parked bool) bool uses io syn
  true
 
 test "sibling cancellation leaves a selector parked until its ancestor cancels":
- use root=context.with_cancel(none)
- use child=context.with_cancel(&root)
- use sibling=context.with_cancel(&root)
- sel=selector<uint>()
- use sender=sel.add(1)
- use ready=sel._ready.clone()
- worker=par.go(_await_cancel,_CancelSelect{=sel ctx=child.clone()})?
- parked=_wait_for_ready(ready.as_ref(),0,true)
- sibling.cancel()
- quiet=ready.as_ref().tail.load()==0
- root.cancel()
- root_wake=parked&&_wait_for_ready(ready.as_ref(),1,false)
- if !root_wake: _=sender.try_send(99)
- assert(worker.join()&&quiet&&root_wake&&ready.strong_count()==2)
+ for deadline in [false,true]:
+  use root=context.with_cancel(none)
+  use child=context.with_cancel(&root)
+  use sibling=context.with_cancel(&root)
+  sel=selector<uint>()
+  sender=sel.add(1)
+  use ready=sel._ready.clone()
+  ctx=if deadline: context.with_deadline(&child,time.Instant{ns=0}) else: child.clone()
+  worker=par.go(_await_cancel,_CancelSelect{=sel =ctx})?
+  parked=_wait_for_ready(ready.as_ref(),0,true)
+  sibling.cancel()
+  quiet=ready.as_ref().tail.load()==0
+  root.cancel()
+  root_wake=parked&&_wait_for_ready(ready.as_ref(),1,false)
+  sender.close()
+  assert(worker.join()&&quiet&&root_wake&&ready.strong_count()==1)

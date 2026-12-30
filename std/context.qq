@@ -156,7 +156,6 @@ _WaitHub._prune(id uint,chain0 const *?par.Shared<_CancelLink>) uses alloc sync:
 
 _WaitHub._insert(ready par.Shared<sync.Chan<byte>>,chain const *?par.Shared<_CancelLink>) uint uses alloc sync:
  parent=_branch(chain)
- if parent==0: return 0
  head=branches.ref(parent - 1).first_watch
  entry=_WatchSlot{=ready next=head}
  id=free_watch
@@ -175,11 +174,10 @@ _register_watch(hub const *par.SharedLock<_WaitHub>,chain const *?par.Shared<_Ca
  g.as_mut()._insert(ready,chain)
 
 // Recheck cancellation after registering and after each notification.
-pkg watch_cancel(ctx const *Context,ready par.Shared<sync.Chan<byte>>) CancelWatch uses alloc sync:
- owner=ctx._state.clone()
- state=owner.as_ref()
- id=_register_watch(&state.hub,&state.chain,ready)
- CancelWatch{_owner=owner _slot=id}
+pkg watch_cancel(ctx const *Context,ready const *par.Shared<sync.Chan<byte>>) CancelWatch uses alloc sync:
+ state=ctx._state.as_ref()
+ id=if state.chain==none: 0 else: _register_watch(&state.hub,&state.chain,ready.clone())
+ CancelWatch{_owner=ctx._state.clone() _slot=id}
 
 _WaitHub._remove(id uint,chain const *?par.Shared<_CancelLink>) _WatchSlot uses alloc sync:
  let link=opt.as_ref(chain) else: return _WatchSlot{}
@@ -388,7 +386,7 @@ test "deep context chains retain cancellation ancestors":
  root=with_cancel(none)
  ctx=_deep_context(&root,256)
  use ready=par.shared(sync.chan<byte>(1))
- use watch=watch_cancel(&ctx,ready.clone())
+ use watch=watch_cancel(&ctx,&ready)
  root.cancel()
  assert(ctx.is_canceled()&&ready.as_ref().try_recv()==1)
 
@@ -421,12 +419,12 @@ test "cancellation notifies only live watch slots after reuse":
  use middle=par.shared(sync.chan<byte>(1))
  use last=par.shared(sync.chan<byte>(1))
  use reused=par.shared(sync.chan<byte>(1))
- w1=watch_cancel(&child,first.clone())
- w2=watch_cancel(&child,middle.clone())
- w3=watch_cancel(&child,last.clone())
+ w1=watch_cancel(&child,&first)
+ w2=watch_cancel(&child,&middle)
+ w3=watch_cancel(&child,&last)
  w2.close()
  assert(middle.strong_count()==1)
- w4=watch_cancel(&child,reused.clone())
+ w4=watch_cancel(&child,&reused)
  sibling.cancel()
  assert(first.as_ref().try_recv()==none&&last.as_ref().try_recv()==none&&reused.as_ref().try_recv()==none)
  assert(middle.as_ref().try_recv()==none&&!child.is_canceled())
@@ -448,13 +446,13 @@ test "cancel only notifies descendants":
  use leaf=with_cancel(&peer)
  use in_scope=par.shared(sync.chan<byte>(1))
  use other_scope=par.shared(sync.chan<byte>(1))
- stale=watch_cancel(&removed,in_scope.clone())
+ stale=watch_cancel(&removed,&in_scope)
  stale.close()
- use peer_watch=watch_cancel(&leaf,other_scope.clone())
- use local_watch=watch_cancel(&child,in_scope.clone())
+ use peer_watch=watch_cancel(&leaf,&other_scope)
+ use local_watch=watch_cancel(&child,&in_scope)
  use nested=with_cancel(&first)
  use extra=par.shared(sync.chan<byte>(1))
- nested_watch=watch_cancel(&nested,extra.clone())
+ nested_watch=watch_cancel(&nested,&extra)
  removed.cancel()
  assert(in_scope.as_ref().try_recv()==none&&other_scope.as_ref().try_recv()==none)
  first.cancel()
@@ -465,7 +463,7 @@ test "cancel only notifies descendants":
  nested_watch.close()
  // Reuse the notified slot in a live branch with a different parent.
  use fresh=with_cancel(&root)
- use fresh_watch=watch_cancel(&fresh,extra.clone())
+ use fresh_watch=watch_cancel(&fresh,&extra)
  root.cancel()
  assert(extra.as_ref().try_recv()==1)
  assert(leaf.is_canceled()&&other_scope.as_ref().try_recv()==1)

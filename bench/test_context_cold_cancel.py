@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Check that a cancellation without subscribers skips the tree mutex."""
+"""Check that cold cancellation and watches without a cancellation source skip the tree mutex."""
 
 import argparse
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SOURCE = """import std/context
 import std/par
+import std/sync
 
 extern probe_watch() uses io
 extern probe_wait_parked() uses io
@@ -23,18 +25,24 @@ wait(ctx context.Context) uses io alloc sync:
  ctx.wait_cancelled()
 
 main() int uses io alloc sync:
- use root=context.with_cancel(none)
+ use bg=context.background()
+ use root=context.with_cancel(&bg)
+ use ready=par.shared(sync.chan<byte>(1))
  use cold=context.with_cancel(&root)
  use live=context.with_cancel(&root)
  worker=par.go_void(wait,live.clone()) !_: return 2
  trust {probe_wait_parked()}
  trust {probe_start()}
  cold.cancel()
+ watch=context.watch_cancel(&bg,&ready)
+ refs=ready.strong_count()
+ watch.close()
  locks=trust {probe_count()}
  trust {probe_start()}
  live.cancel()
  live_locks=trust {probe_count()}
  worker.join()
+ if refs!=1: return 4
  if live_locks==0||!cold.is_canceled()||!live.is_canceled()||root.is_canceled(): return 3
  print_u(locks as uint)
  0
@@ -81,11 +89,14 @@ unsigned probe_count(void) { recording = 0; return locks; }
 
 def check(compiler, cc, std):
     with tempfile.TemporaryDirectory(prefix="qq_context_cold_") as work:
+        # Put the probe in the same package as watch_cancel.
         folder = Path(work)
+        for module in std.glob("*.qq"):
+            shutil.copyfile(module, folder / module.name)
         source, c_file, shim, binary = (folder / name for name in ("main.qq", "main.c", "shim.c", "probe"))
         source.write_text(SOURCE, encoding="utf-8")
         shim.write_text(SHIM, encoding="utf-8")
-        settings = dict(os.environ, QQ_STD=str(std))
+        settings = dict(os.environ, QQ_STD=str(folder))
         subprocess.run([compiler, "build", "--release", "-t", "c11", "-o", c_file, source],
                        env=settings, cwd=folder, check=True, timeout=60)
         subprocess.run([cc, "-std=c11", "-O2", "-pthread", c_file, shim,
@@ -93,9 +104,9 @@ def check(compiler, cc, std):
                        cwd=folder, check=True, timeout=60)
         run = subprocess.run([binary], capture_output=True, text=True, timeout=20)
         if run.returncode or run.stdout != "0\n" or run.stderr:
-            raise ValueError(f"{compiler.name} cold cancel exited {run.returncode}, "
+            raise ValueError(f"{compiler.name} cold cancel or watch exited {run.returncode}, "
                              f"lock count {run.stdout.strip()!r}, stderr {run.stderr!r}")
-        print(f"PASS {compiler.name} cold cancel skips the tree mutex")
+        print(f"PASS {compiler.name} cold cancel and background watch skip the tree mutex")
 
 
 def main():
