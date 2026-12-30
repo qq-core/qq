@@ -36,6 +36,15 @@ _zeros(w, op, f3, a, b uint) uint:
   if f3 == 0 && a != 0 && b != 0: return (if a < b: a else: b) - 1
  0
 
+// The caller has already identified SLLI. A target or fixup ends the pair.
+pkg remove_extend(ws *word,is_tgt,is_fix const *byte,n,i,w,rd,rs,zeros uint) bool uses mem:
+ if w>>26!=0||w>>20>zeros: return false
+ j=next_local(ws,is_tgt,is_fix,n,i)
+ if j==n||ws[j]!=enc_i(0x13,rd,5,rd,(w>>20) as int) as word: return false
+ ws[i]=if rd==rs: PDEAD else: enc_i(0x13,rd,0,rs,0) as word
+ ws[j]=PDEAD
+ true
+
 pkg optimize(ws *word, is_tgt, is_fix const *byte, n uint) uses mem:
  zeros uint[32]; zeros[0] = 64; known = 1
  for i..n:
@@ -51,9 +60,5 @@ pkg optimize(ws *word, is_tgt, is_fix const *byte, n uint) uses mem:
   a = if (known & (1 << rs)) != 0: zeros[rs] else: 0
   b = if (known & (1 << rs2)) != 0: zeros[rs2] else: 0
   z = _zeros(w, op, f3, a, b)
-  if op == 0x13 && f3 == 1 && w >> 26 == 0 && a >= w >> 20:
-   j=next_local(ws,is_tgt,is_fix,n,i)
-   if j<n&&ws[j]==enc_i(0x13,rd,5,rd,(w>>20) as int) as word:
-    ws[i] = if rd == rs: PDEAD else: enc_i(0x13, rd, 0, rs, 0) as word
-    ws[j] = PDEAD; z = a
+  if op==0x13&&f3==1&&remove_extend(ws,is_tgt,is_fix,n,i,w,rd,rs,a): z=a
   zeros[rd] = z; known |= 1 << rd

@@ -85,28 +85,22 @@ _local_peep(ws *word,tgt const *uint,is_tgt,is_fix const *byte,n uint,rv64 bool)
    if sw!=0&&(rd==rdj||((rd==A0||is_tmp(rd))&&reg_dead_after(ws,tgt,is_fix,n,next_live(ws,n,j),rd,0))):
     ws[i]=((sw & ~(31 <<7))|(rdj <<7)) as word;ws[j]=PDEAD;chg=true;continue
   // 1. Redundant norm_reg elimination after narrow loads, andi, srli, or boolean ops
-  if op==0x03&&rd==rdj&&rd==rs1j:
-   if f3==4&&opj==0x13&&f3j==7&&imm_i(wj)==0xff {ws[j]=PDEAD;chg=true;continue}
-   if rv64&&opj==0x13&&f3j==1&&wj>>26==0&&(wj>>20) <=rv_bits.load_zeros(f3):
-    k=next_local(ws,is_tgt,is_fix,n,j)
-    if k<n&&ws[k]==enc_i(0x13,rd,5,rd,(wj>>20) as int) as word:
-     ws[j]=PDEAD;ws[k]=PDEAD;chg=true;continue
-  if op==0x13&&rd==rdj&&rd==rs1j:
-   if f3==7&&opj==0x13&&f3j==7:
+  if op==0x03&&opj==0x13&&rd==rdj&&rd==rs1j:
+   if f3==4&&f3j==7&&imm_i(wj)==0xff {ws[j]=PDEAD;chg=true;continue}
+   if rv64&&f3j==1&&rv_bits.remove_extend(ws,is_tgt,is_fix,n,j,wj,rd,rd,rv_bits.load_zeros(f3)):
+    chg=true;continue
+  if op==0x13&&opj==0x13&&rd==rdj&&rd==rs1j:
+   if f3==7&&f3j==7:
     m1=imm_i(w);m2=imm_i(wj)
     if m1>=0&&m2>=0 {if (m1 & m2)!=m1: ws[i]=enc_i(0x13,rd,7,rs1,m1 & m2) as word;ws[j]=PDEAD;chg=true;continue}
-   if f3==5&&(w>>30)==0&&opj==0x13:
-    sh1=(w>>20) & (wbits - 1)
-    if f3j==7&&imm_i(wj)==0xff&&sh1>=wbits - 8 {ws[j]=PDEAD;chg=true;continue}
-    if f3j==5&&(wj>>30)==0:
-     sh2=(wj>>20) & (wbits - 1)
-     if sh1+sh2 < wbits:
-      ws[i]=enc_i(0x13,rd,5,rs1,(sh1+sh2) as int) as word
-      ws[j]=PDEAD;chg=true;continue
-   if f3==1&&opj==0x13&&f3j==1:
-    sh1=(w>>20) & (wbits - 1);sh2=(wj>>20) & (wbits - 1)
-    if sh1+sh2 < wbits {ws[i]=enc_i(0x13,rd,1,rs1,(sh1+sh2) as int) as word;ws[j]=PDEAD;chg=true;continue}
-   if f3==0&&opj==0x13&&f3j==0:
+   if (f3 in 1,5)&&w>>20<wbits:
+    sh=w>>20
+    if f3==5&&f3j==7&&imm_i(wj)==0xff&&sh>=wbits-8 {ws[j]=PDEAD;chg=true;continue}
+    sum=sh+(wj>>20)
+    if f3j==f3&&sum<wbits:
+     ws[i]=enc_i(0x13,rd,f3,rs1,sum as int) as word
+     ws[j]=PDEAD;chg=true;continue
+   if f3==0&&f3j==0:
     sum=imm_i(w)+imm_i(wj)
     if fits12(sum) {ws[i]=enc_i(0x13,rd,0,rs1,sum) as word;ws[j]=PDEAD;chg=true;continue}
   // 1b. Dead narrow truncation before narrow store (sb/sh/sw) when value reg is dead after store
