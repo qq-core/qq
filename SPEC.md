@@ -18,7 +18,7 @@ test "twice four":
  assert(twice(4)==8)
 ```
 
-Run `qq run greeting.qq` to print `42`. Run `qq test greeting.qq` to test `twice` with a different input. The `uint` after the parameter list is the return type. `main` declares `io` for printing.
+`qq run -t interp greeting.qq` prints `42`. `qq test -t interp greeting.qq` checks that `twice(4)` returns `8`. Both commands use the built-in interpreter. The `uint` after the parameter list is the return type. `main` declares `io` for printing.
 
 ### Lexical syntax
 
