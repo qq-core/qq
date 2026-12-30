@@ -50,8 +50,19 @@ pinned_read(g *AGen, eid uint) uint:
    if sm.einfo[av].ty==sm.fparams[f.par_s].ty&&a64_inl.is_bitcast_fn(sm,ci.r1): return pinned_read(g,av)
  0
 
-_fld_ok(sm *Sema, et, off uint) bool { sz = sm.ty_size(et); (sz == 1 || sz == 2 || sz == 4 || sz == 8) && off <= sz * 4095 && (off & (sz - 1)) == 0 }
-_ld_base_fld(g *AGen, base_r, off, et, rd uint) { sz = g.sm.ty_size(et); g.a.ldr_uoff(rd, base_r, sz, off); if g.sm.is_signed(et) { if sz == 1: g.a.sxtb(rd, rd) elif sz == 2: g.a.sxth(rd, rd) elif sz == 4: g.a.sxtw(rd, rd) } }
+_fld_ok(sz,off uint) bool:
+ sz in 1,2,4,8&&off<=sz*4095&&(off&(sz-1))==0
+
+_ld_base_fld(g *AGen,base_r,off,et,rd,sz uint) uses alloc:
+ signed=g.sm.is_signed(et)
+ // Keep extension separate until release copy propagation has seen the base.
+ if !g.release&&signed: g.a.ldr_signed(rd,base_r,sz,off)
+ else:
+  g.a.ldr_uoff(rd,base_r,sz,off)
+  if signed:
+   if sz==1: g.a.sxtb(rd,rd)
+   elif sz==2: g.a.sxth(rd,rd)
+   elif sz==4: g.a.sxtw(rd,rd)
 
 /// Returns `true` if `eid` matches `pt` without coercion and `try_emit_simple` can emit it using only `rd` and `X16`.
 can_simple(sm *Sema, eid, pt uint) bool:
@@ -61,12 +72,13 @@ can_simple(sm *Sema, eid, pt uint) bool:
  if k == EK_CAST && is_noop_cast(sm, sm.einfo[sm.ctx.exprs[eid].b].ty, et): return can_simple(sm, sm.ctx.exprs[eid].b, sm.einfo[sm.ctx.exprs[eid].b].ty)
  rk = sm.einfo[eid].rk
  if (rk == RK_CONST && sm.einfo[eid].r2 == 0) || (rk == RK_ENUM_VAL && !sm.enums[sm.einfo[eid].r1].is_tagged) || (k in EK_INT,EK_CHAR,EK_BOOL) || (k == EK_IDENT && (rk == RK_LOCAL || rk == RK_SELF)): return true
- if k == EK_IDENT && rk == RK_SELF_FIELD: return _fld_ok(sm, et, sm.sfields[sm.structs[sm.einfo[eid].r1].f_s + sm.einfo[eid].r2].off)
+ if k==EK_IDENT&&rk==RK_SELF_FIELD: return _fld_ok(sm.ty_size(et),sm.sfields[sm.structs[sm.einfo[eid].r1].f_s+sm.einfo[eid].r2].off)
  if k == EK_FIELD:
   ea = sm.ctx.exprs[eid].a
   if rk == RK_SLICE_LEN && sm.einfo[eid].r1 != NO: return true
   if ((rk == RK_SLICE_PTR && sm.einfo[eid].r1 == 0) || (rk == RK_SLICE_LEN && sm.einfo[eid].r1 == NO)) && sm.ctx.exprs[ea].kind == EK_IDENT && sm.einfo[ea].rk == RK_LOCAL: return true
-  if rk == RK_FIELD && sm.ctx.exprs[ea].kind == EK_IDENT && sm.einfo[ea].rk == RK_LOCAL: return sm.einfo[eid].r3 == 0 || _fld_ok(sm, et, sm.sfields[sm.structs[sm.einfo[eid].r1].f_s + sm.einfo[eid].r2].off)
+  if rk==RK_FIELD&&sm.ctx.exprs[ea].kind==EK_IDENT&&sm.einfo[ea].rk==RK_LOCAL:
+   return sm.einfo[eid].r3==0||_fld_ok(sm.ty_size(et),sm.sfields[sm.structs[sm.einfo[eid].r1].f_s+sm.einfo[eid].r2].off)
  false
 
 /// Emits a simple non-float scalar directly into `rd` using only `rd` and scratch `X16`; returns `true` if handled.
@@ -82,7 +94,13 @@ try_emit_simple(g *AGen, eid, rd uint) bool uses alloc:
  if k == EK_BOOL { g.a.movz(rd, if sm.ctx.exprs[eid].flag: 1 else: 0, 0); return true }
  if k == EK_IDENT && rk == RK_LOCAL { ld_loc(g, rd, sm.einfo[eid].r1, et); return true }
  if k == EK_IDENT && rk == RK_SELF { ld_self(g, rd); return true }
- if k == EK_IDENT && rk == RK_SELF_FIELD { off = sm.sfields[sm.structs[sm.einfo[eid].r1].f_s + sm.einfo[eid].r2].off; if _fld_ok(sm, et, off) { br = self_base(g, 16); _ld_base_fld(g, br, off, et, rd); return true } }
+ if k==EK_IDENT&&rk==RK_SELF_FIELD:
+  off=sm.sfields[sm.structs[sm.einfo[eid].r1].f_s+sm.einfo[eid].r2].off
+  sz=ty_size_c(g,et)
+  if !_fld_ok(sz,off): return false
+  br=self_base(g,16)
+  _ld_base_fld(g,br,off,et,rd,sz)
+  return true
  if k == EK_FIELD:
   ea = sm.ctx.exprs[eid].a
   if rk == RK_SLICE_LEN && sm.einfo[eid].r1 != NO { g.a.mov_imm64(rd, sm.einfo[eid].r1); return true }
@@ -97,11 +115,12 @@ try_emit_simple(g *AGen, eid, rd uint) bool uses alloc:
     if is_sroa_loc(g, lid) { fl = a64_sroa.field_local(g, lid, sm.einfo[eid].r2); if fl != NO { ld_loc(g, rd, fl, et); return true } }
     if !is_ptr_param(g,lid) {ld_fp_scalar(g,rd,g.loc_off[lid]+off,et);return true}
     lid=g.sp_ptr[lid]
-   elif !_fld_ok(sm,et,off): return false
+   sz=ty_size_c(g,et)
+   if sm.einfo[eid].r3!=0&&!_fld_ok(sz,off): return false
    br=g.loc_reg[lid]
    if br==0 {ld64_fp(g,16,g.loc_off[lid]);br=16}
-   base,delta=a64_opt4.field_base(g,br,off,sm.ty_size(et))
-   _ld_base_fld(g,base,delta,et,rd);return true
+   base,delta=a64_opt4.field_base(g,br,off,sz)
+   _ld_base_fld(g,base,delta,et,rd,sz);return true
  false
 
 pinned_bic_operand(g *AGen,eid,width uint) (uint,uint):

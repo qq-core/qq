@@ -23,9 +23,7 @@ emit(g *AGen,ex Expr,bid uint) uses alloc mem:
  a64_expr.emit_coerce(g,pe,NO,0)
  if bid==BI_VOLATILE_LOAD:
   _before(g,0,width)
-  if width<8&&g.sm.is_signed(pt):
-   // LDRSB, LDRSH and LDRSW sign-extend without a second instruction.
-   g.a.emit(if width==1: 0x39800000 elif width==2: 0x79800000 else: 0xb9800000)
+  if g.sm.is_signed(pt): g.a.ldr_signed(0,0,width,0)
   else: g.a.ldr_uoff(0,0,width,0)
  else:
   ps=alloc_tmp(g,8)
