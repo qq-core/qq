@@ -53,6 +53,8 @@ _soname(sp *pool.Pool,lib str) str uses alloc:
   "rt": "librt.so.1"
   "util": "libutil.so.1"
   "sqlite3": "libsqlite3.so.0"
+  "ssl": "libssl.so.3"
+  "crypto": "libcrypto.so.3"
   "z": "libz.so.1"
   "stdc++": "libstdc++.so.6"
   _: if literal_dso_name(lib): lib else: pool.join3(sp,"lib",lib,".so")

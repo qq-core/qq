@@ -2,6 +2,7 @@
 """Link, verify and run x86-64, AArch64 and RV64 ELF images with C imports."""
 
 import argparse
+import ctypes
 from pathlib import Path
 import shutil
 import struct
@@ -9,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, require_output, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +21,25 @@ LOADERS = {
 }
 TARGETS = tuple(LOADERS)
 VERSION_LIBRARY = "libqq_elf_versions.so.1"
+SYSTEM_CLIENT = r'''extern struct ssl_method_st
+extern struct ssl_ctx_st
+extern TLS_method() const *ssl_method_st uses io mem
+extern SSL_CTX_new(method const *ssl_method_st) *ssl_ctx_st uses io mem
+extern SSL_CTX_free(context *ssl_ctx_st) uses io mem
+extern OPENSSL_version_major() u32
+extern sqlite3_libversion_number() i32
+extern "abs" magnitude(x i32) i32
+extern "puts" buffered(s const *byte) i32 uses io mem
+
+main() int uses io mem:
+ if OPENSSL_version_major()!=3: return 1
+ ctx=SSL_CTX_new(TLS_method())
+ if ctx==0 as *ssl_ctx_st: return 2
+ defer: SSL_CTX_free(ctx)
+ if sqlite3_libversion_number()<3000000||magnitude(-42)!=42: return 3
+ if buffered("direct libraries ok\0".ptr)<0: return 4
+ 0
+'''
 
 
 def _require(condition, detail):
@@ -68,12 +88,44 @@ def _section_offset(data, section):
     return struct.unpack_from("<Q", data, _section_header(data, section) + 24)[0]
 
 
+def _needed(report):
+    return [row.split("[", 1)[1].split("]", 1)[0] for row in report.splitlines() if "(NEEDED)" in row]
+
+
+def _system_imports(qq, host, work, settings):
+    """Short library names must work without the development symlinks."""
+    source, exe, receipt = work / "main.qq", work / "client", work / "receipt.json"
+    source.write_text(SYSTEM_CLIENT, encoding="ascii")
+    names = ["libssl.so.3", "libcrypto.so.3", "libsqlite3.so.0"]
+    live = Path(LOADERS[host]).is_file()
+    try:
+        for name in names:
+            ctypes.CDLL(name)
+    except OSError:
+        live = False
+    for flags in ([], ["--release"]):
+        build = [qq, "build", "-t", host, *flags, "-o", exe]
+        _run([*build, *(f"-l{name}" for name in names), source], settings)
+        exact = exe.read_bytes()
+        _run([*build, "--verify-output", "--receipt", receipt, "-lssl", "-lcrypto", "-lsqlite3", source], settings)
+        verified_artifact(receipt.read_bytes(), exe, host, bool(flags))
+        _require(exe.read_bytes() == exact, (host, flags, "short names differ from explicit runtime names"))
+        if readelf := shutil.which("readelf"):
+            needed = _needed(_run([readelf, "-Wd", exe], settings).decode())
+            _require(needed == [*names, "libm.so.6", "libc.so.6"], (host, needed))
+        if live:
+            run = subprocess.run([exe], env=settings, capture_output=True, timeout=30)
+            require_output(host, run.returncode, run.stdout, run.stderr, b"direct libraries ok\n")
+    status = "live calls" if live else "SKIP execution without the host loader and runtime libraries"
+    print(f"PASS {host} OpenSSL 3, SQLite and libc import names in both profiles, {status}")
+
+
 def _inspect(exe, target, settings, environment=False, versioned=False):
     if readelf := shutil.which("readelf"):
         report = _run([readelf, "-W", "-l", "-d", "-r", "-s", "-S", "-V", exe], settings).decode()
         for name in ("GNU_RELRO", "BIND_NOW", ".dynsym", ".dynstr", ".hash", ".rela.plt", ".got.plt"):
             _require(name in report, (target, name, report))
-        needed = [row.split("[", 1)[1].split("]", 1)[0] for row in report.splitlines() if "(NEEDED)" in row]
+        needed = _needed(report)
         libraries = ["libc.so.6", "libm.so.6", "libsqlite3.so.0"]
         if versioned:
             libraries.append(VERSION_LIBRARY)
@@ -244,6 +296,8 @@ def main():
         empty = work / "empty"
         empty.mkdir()
         settings = {"PATH": str(empty), "QQ_STD": str(ROOT / "std"), "QQ_NO_CACHE": "1", "LC_ALL": "C"}
+        if host != "riscv64-linux":
+            _system_imports(args.qq.resolve(), host, work, settings)
         generator = work / "emit-elf"
         flags = ("build", "--release", "-t", host, "--verify-output")
         _run([args.qq.resolve(), *flags, "-o", generator, fixture], settings)
