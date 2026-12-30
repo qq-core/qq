@@ -13,7 +13,7 @@ pkg float_key<T>(v T) int:
  else: _flip(bitcast<T,int>(v))
 
 // Equal nonzero numbers have the same bits. Leave zero ties and NaNs to the full comparator.
-_float_run<T,K>(s const []T,key Fn(const *T) K) int:
+_float_run<T,K>(s const []T,key Fn(const *T) K uses io net) int uses ..key:
  if s.len<2: return 1
  prev=key(&s[0]);desc=prev>key(&s[s.len-1])
  for i in 1..s.len:
@@ -172,7 +172,7 @@ pkg cmp_str(a,b str) int:
     if n==3 {ca=ap[2];cb=bp[2];if ca!=cb: return if ca<cb: -1 else: 1}
  if al<bl: -1 elif al>bl: 1 else: 0
 
-_cmp<T,K>(s const []T,i,j uint,key Fn(const *T) K,cmp Fn(K,K) int) int:
+_cmp<T,K>(s const []T,i,j uint,key Fn(const *T) K uses io net,cmp Fn(K,K) int uses io net) int uses ..key ..cmp:
  if K.kind=="ptr"||K.kind=="str":
   a=&s[i];b=&s[j]
   if K.kind=="ptr": cmp(a,b)
@@ -181,13 +181,13 @@ _cmp<T,K>(s const []T,i,j uint,key Fn(const *T) K,cmp Fn(K,K) int) int:
   x=key(&s[i]);y=key(&s[j])
   cmp(x,y)
 
-_median<T,K>(s const []T,i,j,k uint,key Fn(const *T) K,cmp Fn(K,K) int) uint:
+_median<T,K>(s const []T,i,j,k uint,key Fn(const *T) K uses io net,cmp Fn(K,K) int uses io net) uint uses ..key ..cmp:
  lt=_cmp<T,K>(s,i,j,key,cmp)<0
  if (_cmp<T,K>(s,j,k,key,cmp)<0)==lt: j
  elif (_cmp<T,K>(s,i,k,key,cmp)<0)==lt: k
  else: i
 
-_block_masks<T>(pivot const *T,lt,rt const []T,cmp Fn(const *T,const *T) int) (uint,uint):
+_block_masks<T>(pivot const *T,lt,rt const []T,cmp Fn(const *T,const *T) int uses io net) (uint,uint) uses ..cmp:
  left=0;right=0
  for k..lt.len: left|=((cmp(&lt[k],pivot)>=0) as uint)<<k
  n=rt.len
@@ -196,7 +196,7 @@ _block_masks<T>(pivot const *T,lt,rt const []T,cmp Fn(const *T,const *T) int) (u
   right|=((cmp(&rt[n],pivot)<=0) as uint)<<(rt.len-1-n)
  (left,right)
 
-_masks<T,K>(section const []T,l,r,ln,rn uint,key Fn(const *T) K,cmp Fn(K,K) int) (uint,uint):
+_masks<T,K>(section const []T,l,r,ln,rn uint,key Fn(const *T) K uses io net,cmp Fn(K,K) int uses io net) (uint,uint) uses ..key ..cmp:
  if K.kind=="ptr": _block_masks<T>(&section[0],section[l..l+ln],section[r-rn..r],cmp)
  else:
   left=0;right=0
@@ -221,7 +221,7 @@ _masks<T,K>(section const []T,l,r,ln,rn uint,key Fn(const *T) K,cmp Fn(K,K) int)
    right|=(bad as uint)<<k
   (left,right)
 
-_insertion_index<T,K>(s const []T,i uint,key Fn(const *T) K,cmp Fn(K,K) int) uint:
+_insertion_index<T,K>(s const []T,i uint,key Fn(const *T) K uses io net,cmp Fn(K,K) int uses io net) uint uses ..key ..cmp:
  pk=if K.kind=="ptr": 0 else: key(&s[i])
  j=i
  while j>0:
@@ -233,7 +233,7 @@ _insertion_index<T,K>(s const []T,i uint,key Fn(const *T) K,cmp Fn(K,K) int) uin
   j--
  j
 
-pkg bool_keys<T>(s []T,key Fn(const *T) bool):
+pkg bool_keys<T>(s []T,key Fn(const *T) bool uses io net) uses ..key:
  i=0;j=s.len
  while i<j:
   while i<j&&!key(&s[i]): i++
@@ -241,7 +241,7 @@ pkg bool_keys<T>(s []T,key Fn(const *T) bool):
   if i<j {j--;slot.swap_at(s,i,j);i++}
 
 // A pointer key means compare the elements directly. Scalar keys cache each pivot.
-pkg sort_refs<T,K>(s []T,key Fn(const *T) K,cmp Fn(K,K) int):
+pkg sort_refs<T,K>(s []T,key Fn(const *T) K uses io net,cmp Fn(K,K) int uses io net) uses ..key ..cmp:
  if s.len>20:
   if K.is_float:
    run=_float_run(s,key)

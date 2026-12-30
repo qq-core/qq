@@ -263,7 +263,7 @@ Vec<T>.retain(pred Fn(const *T) bool):
  len=w;slot.drop_range(ptr,w,n)
 
 /// In-place O(n log n) branchless block-introsort (zero allocation).
-Vec<T>.sort_by(cmp Fn(const *T,const *T) int):
+Vec<T>.sort_by(cmp Fn(const *T,const *T) int uses io net) uses ..cmp:
  if len<=1||T.size==0: return
  if len==2:
   if cmp(&self[0] as const *T,&self[1] as const *T)>0: slot.swap_at(self[..],0,1)
@@ -287,7 +287,7 @@ Vec<T>.sort():
 
 /// Sorts by string, integer, float or boolean keys in the same order as `Vec.sort`.
 /// String keys are compared before moving elements, including keys borrowed from inline fields.
-Vec<T>.sort_by_key<K>(key Fn(const *T) K):
+Vec<T>.sort_by_key<K>(key Fn(const *T) K uses io net) uses ..key:
  if !(K.kind=="str"||K.is_int||K.is_float||K.kind=="bool"):
   comptime_error("Vec.sort_by_key requires a str, integer, float, or bool key type")
  if len<=1||T.size==0: return
