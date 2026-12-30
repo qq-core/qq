@@ -82,7 +82,8 @@ def exercise(source, target, command, folder):
         if status != 0:
             raise ValueError(f"sleep exited {status}")
         return
-    if name in REACTOR_SIGNALS or (name == "reactor_update_linux" and target.endswith("-linux")):
+    if (name in REACTOR_SIGNALS
+            or target.endswith("-linux") and name in ("reactor_batches_linux", "reactor_update_linux")):
         import test_reactor
         return test_reactor.exercise(command, name, cwd=folder)
     if name == "net_udp_cancel_linux":
