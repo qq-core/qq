@@ -93,9 +93,15 @@ _private(a *Asm, imps *Vec<str>, mac bool, mode uint):
 
 _set_private(a *Asm, imps *Vec<str>, mac bool, mode, copy uint):
  a.add_imm(1, SP, _NAME); a.bl_pos(copy)
- a.cmp_imm(10, 0); bad_name = a.reserve()
+ // Once X0 holds the directory, keep the result in X19 across close.
+ a.mov_reg(0,19)
+ a.movn(19,1,0)
+ a.cmp_imm(10,0)
+ bad_name=a.reserve()
  flags = if mac: 0x1100100 else: O_CLOEXEC | 0x8000 | 0x4000
- a.mov_reg(0, 19); a.add_imm(1, SP, _NAME); a.mov_imm64(2, flags); a.movz(3, 0, 0)
+ a.add_imm(1,SP,_NAME)
+ a.mov_imm64(2,flags)
+ a.movz(3,0,0)
  if mac: a.str_uoff(31, SP, 8, 0)
  _call(a, imps, mac, SYS_OPENAT, "_openat"); a.cmp_imm(0, 0); bad_open = a.reserve()
  a.str_uoff(0, SP, 8, _OTHER); _sp(a, 1, _NAME)
@@ -105,13 +111,16 @@ _set_private(a *Asm, imps *Vec<str>, mac bool, mode, copy uint):
  a.ldr_uoff(9, SP, 2, _NAME + mode); a.movz(10, 0xf000, 0); a.and_(9, 9, 10)
  a.movz(10, 0x4000, 0); a.cmp(9, 10); bad_type = a.reserve()
  a.ldr_uoff(0, SP, 8, _OTHER); a.movz(1, 0o700, 0); _call(a, imps, mac, 52, "_fchmod")
- a.str_uoff(0, SP, 8, _OTHER + 8); a.ldr_uoff(0, SP, 8, _OTHER); _call(a, imps, mac, SYS_CLOSE, "_close")
- a.ldr_uoff(0, SP, 8, _OTHER + 8); done = a.reserve()
- a.patch_cc_here(bad_name, CC_NE); a.movn(0, 1, 0); name_done = a.reserve()
- a.patch_cc_here(bad_open, CC_LT); a.movn(0, 1, 0); open_done = a.reserve()
- a.patch_cc_here(bad_stat, CC_NE); a.patch_cc_here(bad_owner, CC_NE); a.patch_cc_here(bad_type, CC_NE)
- a.ldr_uoff(0, SP, 8, _OTHER); _call(a, imps, mac, SYS_CLOSE, "_close"); a.movn(0, 1, 0); stat_done = a.reserve()
- a.patch_b_here(done); a.patch_b_here(name_done); a.patch_b_here(open_done); a.patch_b_here(stat_done)
+ a.cmp_imm(0,0)
+ a.csel(19,31,19,CC_EQ)
+ a.patch_cc_here(bad_stat,CC_NE)
+ a.patch_cc_here(bad_owner,CC_NE)
+ a.patch_cc_here(bad_type,CC_NE)
+ a.ldr_uoff(0,SP,8,_OTHER)
+ _call(a,imps,mac,SYS_CLOSE,"_close")
+ a.patch_cc_here(bad_name,CC_NE)
+ a.patch_cc_here(bad_open,CC_LT)
+ a.mov_reg(0,19)
 
 _set_mode(a *Asm,imps *Vec<str>,mac bool):
  a.orr(9,3,5);bad_name=a.reserve()

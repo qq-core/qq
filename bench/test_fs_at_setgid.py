@@ -36,6 +36,9 @@ main() int uses io alloc:
  fd = sys_fs_at(-1, 1, target, "")
  if fd < 0: return 3
  defer _ = close_fd(fd as uint)
+ if args_len() == 2:
+  print_i(sys_fs_at(fd, 11, "child", ""))
+  return 0
  if sys_fs_at(fd, 10, "", "") != 0:
   eputs("UNEXPECTED_PRIVATE_DIR_TRUE\\n")
   return 12
@@ -63,8 +66,30 @@ def run_cmd(cmd, cwd, env, expect=0):
 def verify_exec(cmd, cwd, env_sgid, sgid_dir, label):
     p = run_cmd(cmd, cwd, env_sgid)
     out = p.stdout.decode("utf-8", "replace").strip()
-    assert out.startswith(str(sgid_dir)), (label, out, str(sgid_dir))
-    assert not list(sgid_dir.iterdir()), (label, list(sgid_dir.iterdir()))
+    if not out.startswith(str(sgid_dir)) or any(sgid_dir.iterdir()):
+        raise AssertionError((label, out, sgid_dir, list(sgid_dir.iterdir())))
+
+
+def check_private_mode(cmd, tmp, base, target, trace):
+    parent = tmp / target
+    child = parent / "child"
+    child.mkdir(parents=True)
+    settings = dict(base, QQ_CHECK_DIR=parent.name)
+    command = [*cmd, "set"]
+    child.chmod(0o750)
+    ok = run_cmd(command, tmp, settings)
+    if ok.stdout != b"0\n" or stat.S_IMODE(child.stat().st_mode) != 0o700:
+        raise AssertionError((target, "set private mode", ok))
+    if not trace:
+        return
+    child.chmod(0o750)
+    # Only lookup operations may report a missing entry as -1.
+    log = parent / "fchmod.trace"
+    fault = [trace, "-qq", "-o", log, "-e", "trace=fchmod", "-e", "inject=fchmod:error=EPERM:when=1"]
+    err = run_cmd([*fault, *command], tmp, settings)
+    calls = log.read_text()
+    if "(INJECTED)" not in calls or err.stdout != b"-2\n" or stat.S_IMODE(child.stat().st_mode) != 0o750:
+        raise AssertionError((target, "failed private mode", err, calls))
 
 
 def main() -> None:
@@ -128,6 +153,13 @@ def main() -> None:
             elif emu := shutil.which("qemu-" + qemu):
                 targets.append((arch + "-linux", [emu]))
 
+        trace = shutil.which("strace")
+        if trace and run_cmd([trace, "-qq", "-o", os.devnull, "-e", "inject=fchmod:error=EPERM:when=1",
+                              "true"], tmp, env_base, expect=None).returncode:
+            trace = None
+        if not trace:
+            print("SKIP fchmod failure injection requires strace support")
+
         tested = ["interp"]
         for target, prefix in targets:
             t_bin = tmp / f"temp_{target}"
@@ -138,6 +170,7 @@ def main() -> None:
             t_bin.chmod(0o755)
             p_bin.chmod(0o755)
             run_both([*prefix, t_bin], [*prefix, p_bin], target)
+            check_private_mode([*prefix, p_bin], tmp, env_base, target, trace)
             tested.append(target)
 
         # Verify macOS AArch64 direct backend machine code also passes output verification.
@@ -160,6 +193,7 @@ def main() -> None:
             s0_t.chmod(0o755)
             s0_p.chmod(0o755)
             run_both([s0_t], [s0_p], "stage0-native")
+            check_private_mode([s0_p], tmp, env_base, "stage0-native", trace)
             tested.append("stage0-native")
 
     print("PASS test_fs_at_setgid:", ", ".join(tested))
