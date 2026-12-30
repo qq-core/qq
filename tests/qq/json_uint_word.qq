@@ -74,3 +74,17 @@ test "JSON fallback keeps compact key offsets and validates the following separa
  for bad in ["{\"abcdefgh\":\"12345678\",}","{\"abcdefgh\":[0]}x","{\"abcdefgh\":01}"]:
   it=json.obj_iter(bad)
   assert(it.next_span_with_u64()==none&&it.next()==none&&!it.ok())
+
+test "JSON compact keys retain exact spans across word boundaries":
+ letters="0123456789abcdef0123456789abcdef"
+ for n..33:
+  key=letters[..n]
+  src=f"{{\"{key}\":7}}"
+  it=json.obj_iter(src)
+  ks,ke,vs,ve,num=it.next_span_with_u64() else trap()
+  assert(ks==2&&ke==ks+n&&vs==ke+2&&ve==vs+1&&num==7)
+  assert(it.next()==none&&it.ok())
+ for bad in ["{\"0123456789abcdef","{\"0123456789abcdefxyz","{\"0123456789abcde\"",
+  "{\"0123456789abcdef\n\":7}","{\"0123456789abcdef\\\":7}"]:
+  it=json.obj_iter(bad)
+  assert(it.next_span_with_u64()==none&&!it.ok())

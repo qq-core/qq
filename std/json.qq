@@ -203,28 +203,19 @@ ObjIter._next_span<R>() R:
  s=_src;p=_pos;n=s.len
  if p>=n||s[p]!='"' {_fail();return if R.kind=="bool": false else: none}
  start=p+1;e=0
- if n>=8&&n-start>=3:
-  w=if start<=n-8: scan.u64_at(s,start) else: jx.pair_window(s,start)
-  m=jx.ascii_marks(w)
-  shift=ctz(m|0x8000_0000_0000_0000)&56
-  if ((w>>shift)&0xffff)==0x3a22:
-   e=start+(shift>>3)
-  elif shift==56&&(w>>56)==0x22&&start+8<n&&s[start+8]==':':
-   e=start+7
-  elif m==0:
-   i=start+8
-   while n-i>=3:
-    w=jx.pair_window(s,i)
-    m=jx.ascii_marks(w)
-    if m==0:
-     if n-i>=8 {i+=8;continue}
-     break
+ if n>=8:
+  i=start
+  while i<=n-3:
+   w=if i<=n-8: scan.u64_at(s,i) else: jx.pair_window(s,i)
+   m=jx.ascii_marks(w)
+   if m!=0:
     shift=ctz(m)&56
     if ((w>>shift)&0xffff)==0x3a22:
      e=i+(shift>>3)
     elif shift==56&&(w>>56)==0x22&&i+8<n&&s[i+8]==':':
      e=i+7
     break
+   i+=8
   if e!=0:
    v=e+2
    if v<n:
