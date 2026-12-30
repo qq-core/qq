@@ -20,6 +20,7 @@ APP = pathlib.Path(__file__).resolve().with_name("main.qq")
 STREAM_ADDRESS_SPACE = 32 << 20
 
 sys.path.insert(0, str(ROOT / "bench"))
+from apps.gzip.pipe_checks import check_open_pipe, write_fragments
 from verify_receipts import build_probe, replay_receipt, verified_wasm
 
 
@@ -67,20 +68,6 @@ def check_descriptor_input(binary, root, env):
                     raise AssertionError(f"regular file descriptor alias accepted: {args}")
 
 
-def write_fragments(pipe, fragments):
-    import select
-
-    # A one-page Linux pipe has a single slot. Wait for the reader to
-    # consume each fragment before sending the next one.
-    writable = select.poll()
-    writable.register(pipe, select.POLLOUT)
-    for part in fragments:
-        if writable.poll(30_000) != [(pipe.fileno(), select.POLLOUT)]:
-            raise AssertionError("gzip input pipe closed or did not drain")
-        if pipe.write(part) != len(part):
-            raise AssertionError("gzip input fragment was not written in full")
-
-
 def check_short_reads(binary, root, env):
     boundary = 65535
     plain = (bytes(range(256)) * 257)[:boundary + 2]
@@ -105,28 +92,6 @@ def check_short_reads(binary, root, env):
         encoded, error = output.read(), diagnostics.read()
     if status or error or named.stderr or encoded != named.stdout or decode_single_member(encoded) != plain:
         raise AssertionError(f"fragmented stdin compression failed: {status} {error!r} {named.stderr!r}")
-
-
-def check_open_pipe(binary, env):
-    import select
-
-    with subprocess.Popen([binary, "-d", "-", "-"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, env=env, pipesize=1, bufsize=0) as child:
-        try:
-            readable = select.poll()
-            readable.register(child.stdout, select.POLLIN)
-            with child.stdin as pipe:
-                for plain in (b"one", b"two"):
-                    member = gzip.compress(plain, mtime=0)
-                    write_fragments(pipe, (member[:1], member[1:-7], member[-7:-1], member[-1:]))
-                    # The producer waits for the verified reply before sending another member or EOF.
-                    if not readable.poll(30_000) or child.stdout.read(len(plain)) != plain:
-                        raise AssertionError("gzip did not return the completed member on an open pipe")
-            if child.wait(timeout=30) or child.stdout.read() or child.stderr.read():
-                raise AssertionError("unexpected gzip output or status after the last member")
-        except BaseException:
-            child.kill()
-            raise
 
 
 def set_stream_address_space_limit():
@@ -477,7 +442,7 @@ def main() -> int:
         if sys.platform == "linux":
             check_descriptor_input(binary, root, child_env)
             check_short_reads(binary, root, child_env)
-            check_open_pipe(binary, child_env)
+            check_open_pipe(binary, root, child_env)
             check_bounded_compression(binary, root, child_env)
             check_streaming(binary, joined, original, child_env)
         bad = run(binary, source, root / "bad-level.gz", child_env, "2")
