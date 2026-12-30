@@ -387,6 +387,17 @@ impl Checker<'_> {
             }
             return None;
         }
+        // Constants determine layout before the method tables are populated.
+        let en = &self.types.enums[eid.0 as usize];
+        if self.modules[en.module].decls.iter().any(|d| matches!(d,
+            Decl::Fn(f) if f.name == "close" && f.params.is_empty() && f.recv.as_ref() == Some(&en.name)
+        )) {
+            if report {
+                let msg = format!("owning enum '{}' cannot be used in a constant expression because it has 'close()'", en.name);
+                self.diags.error("E116", span, msg);
+            }
+            return None;
+        }
         Some((ConstVal::Int(idx as i128), self.types.intern(Ty::Enum(eid)), None, false))
     }
 

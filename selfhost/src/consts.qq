@@ -136,6 +136,17 @@ _eval_const_field(sm *Sema,mi uint,ex Expr,rep bool,ss uint=0,sn uint=0) CVal us
     if rep: err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,
      join3(&sm.ctx.sp,"payload enum variant '",ex.s,"' cannot be used in a constant expression"))
     return _cbad()
+   // Constants determine layout before the method tables are populated.
+   en=sm.enums[enid]
+   md=sm.ctx.mods[en.module]
+   for di..md.decl_n:
+    dl=sm.ctx.decls[md.decl_s+di]
+    if dl.kind!=DK_FN: continue
+    fd=sm.ctx.fndecls[dl.a]
+    if fd.name=="close"&&fd.par_n==0&&fd.recv==en.name:
+     if rep: err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,
+      join3(&sm.ctx.sp,"owning enum '",en.name,"' cannot be used in a constant expression because it has 'close()'"))
+     return _cbad()
    return CVal{ok=true ty=sm.mk_enum(enid) val=vi ftxt="" is_fl=false}
  if be.kind==EK_IDENT:
   tmi=sm.lookup_member_mod(mi,be.s,ex.s)

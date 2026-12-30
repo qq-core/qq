@@ -487,6 +487,14 @@ def _const_enum_casts():
                  must_contain=hint)
     yield _const_enum_cast_case("enum_cast_round_trip", prefix + "const X=(1 as Axis) as uint", "err:E116",
                  must_contain=hint)
+    owning = ("owning enum 'Token'", "close()")
+    yield _const_enum_cast_case("owning_enum", """enum Token: Ready, Busy
+const T = Token.Ready
+const N = Token.Busy as uint
+Token.close(): _ = 0""", "err:E116", min_count=2, must_contain=owning)
+    yield _const_enum_cast_case("owning_enum_import", """import token
+const ARR uint[1] = [token.Token.Busy as uint]""", "err:E116", must_contain=owning,
+        extra_files=(("token.qq", "enum Token: Ready, Busy\nToken.close(): _ = 0\n"),))
     yield Case("const_enum_cast_observation", "arith", "run", "pass", prefix + """const X=Axis.Right
 const SAME=X as Axis
 const N=SAME as uint
