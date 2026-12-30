@@ -20,6 +20,7 @@ pkg contract(g *CGen, post bool) uses alloc mem:
 pkg enter(g *CGen, fid uint) uses alloc mem:
  if !g.need_trap: return
  file=g.sm.fns[fid].file; line=g.sm.fns[fid].line
+ if g.bare {emit_line_dir(g,file,line);return}
  use name=str.buf_new()
  diff_trace.push_fn_name(g.sm,fid,&name)
  emit_line_dir(g,file,line)
@@ -29,7 +30,7 @@ pkg initializer(g *CGen,eid uint) uses alloc mem:
  ex=g.sm.ctx.exprs[eid]
  if g.debug&&g.need_trap:
   wb(g,'{')
-  _enter(g,"<init>",ex.file,ex.line)
+  if !g.bare: _enter(g,"<init>",ex.file,ex.line)
  emit_line_dir(g,ex.file,ex.line)
 
 _enter(g *CGen,label str,file,line uint):
@@ -92,11 +93,11 @@ pkg division(g *CGen,sg bool,op uint,tc,ic str,file,line uint,delayed bool) uses
  bf_b(b,'(');bf_w(b,ic);bf_w(b,")(")
 
 pkg leave(g *CGen) uses alloc mem:
- if g.need_trap: w(g,"qq_top=qq_here.prev;\n")
+ if g.need_trap&&!g.bare: w(g,"qq_top=qq_here.prev;\n")
 
 pkg note(g *CGen,line uint) uses alloc mem:
- // Global initializers own a frame too.
- if g.need_trap&&line!=0:
+ // Global initializers own a hosted frame too.
+ if g.need_trap&&!g.bare&&line!=0:
   w(g,"qq_here.line="); wu(g,line); wb(g,';')
 
 pkg mark(g *CGen,file,line uint) uses alloc mem:
@@ -120,9 +121,11 @@ _report(g *CGen):
 
 pkg emit(g *CGen) uses alloc mem:
  if !g.need_trap: return
- w(g,"static ")
- cgen_release_traps.declare(g,"trap")
- if g.debug: _report(g)
+ if !g.bare:
+  w(g,"static ")
+  cgen_release_traps.declare(g,"trap")
+ if g.bare: thumb_c_runtime.trap(g)
+ elif g.debug: _report(g)
  else:
   w(g,"QQ_COLD static _Noreturn void qq_trap(uint32_t c){")
   if g.trace: w(g,"qq_tr_ev(4u,qq_tr_fn,qq_tr_line,(uint64_t)c);qq_tr_close();")
@@ -134,13 +137,13 @@ pkg emit(g *CGen) uses alloc mem:
  if g.need_idx:
   _helper(g,"uint64_t qq_idx(")
   w(g,"uint64_t i,uint64_t n){if(QQ_UNLIKELY(i>=n))")
-  if g.debug: w(g,"qq_report(5,\"index\",i,\">= len\",n)")
+  if g.debug&&!g.bare: w(g,"qq_report(5,\"index\",i,\">= len\",n)")
   else: w(g,if g.traps.on: "qq_fail(id)" else: "qq_trap(5)")
   w(g,";return i;}\n")
  if g.need_slice:
   _helper(g,"uint64_t qq_sl_len(")
   w(g,"uint64_t lo,uint64_t hi,uint64_t n){")
-  if g.debug:
+  if g.debug&&!g.bare:
    w(g,"if(QQ_UNLIKELY(lo>hi))qq_report(5,\"lo\",lo,\"> hi\",hi);")
    w(g,"if(QQ_UNLIKELY(hi>n))qq_report(5,\"hi\",hi,\"> len\",n);")
   else:
@@ -148,6 +151,7 @@ pkg emit(g *CGen) uses alloc mem:
    w(g,if g.traps.on: "qq_fail(id);" else: "qq_trap(5);")
   w(g,"return hi-lo;}\n")
  if g.need_div:
+  if g.bare: thumb_c_runtime.division(g)
   for i..4: _division(g,i>=2,(i&1)!=0)
 
 _helper(g *CGen,sig str):
@@ -164,10 +168,13 @@ _division(g *CGen,sgn,rem bool):
  else: _helper(g,if rem: "uint64_t qq_urem(" else: "uint64_t qq_udiv(")
  if g.debug: w(g,"unsigned line,")
  w(g,ty); w(g," a,"); w(g,ty); w(g," b){if(QQ_UNLIKELY(!b))")
- if g.debug: w(g,"{if(qq_top&&line)qq_top->line=line;qq_trap(0x10);}")
+ if g.debug&&!g.bare: w(g,"{if(qq_top&&line)qq_top->line=line;qq_trap(0x10);}")
  else: w(g,if g.traps.on: "qq_fail(id);" else: "qq_trap(0x10);")
  w(g,"return ")
  if sgn:
   w(g,"QQ_UNLIKELY(a==INT64_MIN&&b==-1)?")
   w(g,if rem: "0:" else: "INT64_MIN:")
- w(g,if rem: "a%b;}\n" else: "a/b;}\n")
+ if g.bare:
+  w(g,if sgn: "qq_sdivrem(a,b," else: "qq_udivrem(a,b,")
+  w(g,if rem: "true);}\n" else: "false);}\n")
+ else: w(g,if rem: "a%b;}\n" else: "a/b;}\n")

@@ -1,6 +1,16 @@
 /// C11 expression emission, lvalues, casts, coercions, and binary ops (zero-alloc direct to g.eb / g.out).
 
 import ast.*; import cgen.*; import tys.*
+import cval_cast;import cgen_str_slot;import cval_slots
+
+pkg is_slot_pointer(g *CGen,tid uint) bool:
+ g.bare&&(g.sm.tys[tid].kind in K_PTR,K_FNPTR)
+
+pkg emit_slot_value(g *CGen,eid,tid uint) uses alloc mem:
+ ew(g,"(uint64_t)(uintptr_t)(")
+ emit_coerce(g,eid,tid)
+ ew(g,")")
+
 emit_truthy(g *CGen, eid uint) uses alloc mem:
  if g.sm.is_opt(g.sm.einfo[eid].ty) { ewb(g, '('); emit_expr(g, eid); ew(g, ").ok") }
  else: emit_expr(g, eid)
@@ -22,7 +32,12 @@ emit_base(g *CGen, eid uint, keep bool, pin bool=false) uses alloc mem:
  elif keep && drop_plan.pending_cf(g.sm,eid)==NO: cframe.backing(g,eid,false)
  else: emit_expr(g,eid)
 
-emit_lval(g *CGen, eid uint, keep bool=false, pin bool=false) uses alloc mem:
+_emit_field_member(g *CGen,sid,fi uint,ptr,slot bool) uses alloc mem:
+ ew(g,if ptr: "->" else: ".")
+ if slot {ew(g,"_slot");ewu(g,fi)}
+ else {ew(g,"qqm_");bf_w_sfield(&g.eb,g.sm,g.sm.structs[sid].f_s+fi)}
+
+emit_lval(g *CGen,eid uint,keep bool=false,pin bool=false,slot bool=false) uses alloc mem:
  rk = trust { g.sm.einfo.ptr[eid].rk }
  if rk == RK_LOCAL { if trust { g.sm.einfo.ptr[eid].ty } != T_VOID: ew_lv(g, trust { g.sm.einfo.ptr[eid].r1 }); return }
  if rk == RK_SELF { ew(g, "qqv_self"); return }
@@ -38,12 +53,11 @@ emit_lval(g *CGen, eid uint, keep bool=false, pin bool=false) uses alloc mem:
   ewu(g, ei.r1); ew(g, "])"); return
  if rk == RK_SELF_FIELD:
   if g.sm.ty_size(ei.ty) == 0 { ew(g, "(("); ew(g, cty(g, ei.ty)); ew(g, "){0})"); return }
-  ew(g,"qqv_self->qqm_");bf_w_sfield(&g.eb,g.sm,g.sm.structs[ei.r1].f_s+ei.r2);return
+  ew(g,"qqv_self");_emit_field_member(g,ei.r1,ei.r2,true,slot);return
  if rk == RK_WITH_FIELD:
   if g.sm.ty_size(ei.ty) == 0 { ew(g, "(("); ew(g, cty(g, ei.ty)); ew(g, "){0})"); return }
   ew_lv(g, ei.r1)
-  ew(g, if ei.r3 != 0: "->qqm_" else: ".qqm_")
-  bf_w_sfield(&g.eb,g.sm,g.sm.structs[ei.r4].f_s+ei.r2);return
+  _emit_field_member(g,ei.r4,ei.r2,ei.r3!=0,slot);return
  if ex.kind == EK_DEREF:
   if g.sm.ty_size(ei.ty) == 0:
    if !is_pure_expr(g, ex.a): emit_discard(g, ex.a)
@@ -54,11 +68,10 @@ emit_lval(g *CGen, eid uint, keep bool=false, pin bool=false) uses alloc mem:
   if g.sm.ty_size(ei.ty) == 0:
    if !is_pure_expr(g, ex.a) { m = g.eb.len; emit_expr(g, ex.a); w(g, "(void)("); eb_flush(g, m); w(g, ");\n") }
    ew(g, "(("); ew(g, cty(g, ei.ty)); ew(g, "){0})"); return
-  fnm = g.sm.sfields[g.sm.structs[ei.r1].f_s + ei.r2].name
   ewb(g, '(')
-  if ei.r3 != 0 { cframe.emit_operand(g,ex.a,pin); ew(g, ")->qqm_") }
-  else { emit_base(g,ex.a,keep,pin); ew(g, ").qqm_") }
-  ew(g, fnm); return
+  if ei.r3!=0: cframe.emit_operand(g,ex.a,pin)
+  else: emit_base(g,ex.a,keep,pin)
+  ewb(g,')');_emit_field_member(g,ei.r1,ei.r2,ei.r3!=0,slot);return
  if ex.kind == EK_CAST && ei.ty == g.sm.einfo[ex.b].ty { emit_lval(g, ex.b, keep, pin); return }
  if ex.kind == EK_INDEX && !ex.flag { cgen_rt.emit_index(g, eid, ex, keep, pin); return }
  emit_expr(g, eid)
@@ -68,35 +81,15 @@ emit_coerce(g *CGen, eid uint, to uint) uses alloc mem:
  if to == NO || to == T_ERR || to == T_VOID || fr == T_ERR || fr == to || (fr == T_VOID && g.sm.unwrap_opts(to) != T_VOID) { emit_expr(g, eid); return }
  a = g.sm.tys[fr]; b = g.sm.tys[to]
  if b.kind == K_OPT:
-  if g.sm.ty_size(b.a) == 0:
-   m = g.eb.len; emit_coerce(g, eid, b.a)
-   if g.eb.len > m { w(g, "(void)("); eb_flush(g, m); w(g, ");\n") }
-   ew(g, "(("); ew(g, cty(g, to)); ew(g, "){.ok=1})"); return
-  ew(g, "(("); ew(g, cty(g, to)); ew(g, "){.v="); emit_coerce(g, eid, b.a); ew(g, ",.ok=1})"); return
+  cval_slots.emit_optional(g,eid,to,b.a);return
  if b.kind == K_IFACE && a.kind != K_IFACE:
   ii = g.sm.einfo[eid].iface_impl
-  if ii != NO { ew(g, "((qqi_fat){(void*)("); emit_expr(g, eid); ew(g, "),qqiv_"); ewu(g, ii); ew(g, "})"); return }
+  if ii!=NO {cval_slots.emit_interface(g,eid,ii);return}
  if g.sm.vec_buf_elem(fr) != NO && (b.kind == K_SLICE || b.kind == K_STR || b.kind == K_BYTES) { cframe.owner_view(g, eid, fr, to); return }
  if a.kind == K_ARRAY && (b.kind == K_SLICE || b.kind == K_STR || b.kind == K_BYTES):
-  ew(g, "(("); ew(g, cty(g, to)); ew(g, "){("); ew(g, cty(g, a.a)); ew(g, "*)")
-  cframe.array_data(g,eid); ewb(g, ','); ewu(g, a.b); ew(g, "ULL})"); return
+  cval_slots.emit_array_slice(g,eid,to,a.a,a.b);return
  if g.sm.same_view(fr,to) || (a.kind == K_CLOSURE && b.kind == K_CLOSURE) { emit_expr(g, eid); return }
- emit_cast_expr(g, eid, fr, to)
-
-emit_cast_expr(g *CGen, eid uint, fr uint, to uint) uses alloc mem:
- if fr == to || to == T_ERR || to == T_VOID || g.sm.same_view(fr,to) { emit_expr(g, eid); return }
- a = g.sm.tys[fr]; b = g.sm.tys[to]
- if a.kind == K_CLOSURE && b.kind == K_CLOSURE { emit_expr(g, eid); return }
- if a.kind == K_OPT && b.kind == K_BOOL { ewb(g, '('); emit_expr(g, eid); ew(g, ").ok!=0"); return }
- tc = cty(g, to)
- if a.kind == K_FLOAT && b.kind == K_INT:
-  ew(g, "(("); ew(g, tc); ewb(g, ')'); cgen.from_float(g, b.flag)
-  emit_expr(g, eid); ew(g, ")))"); return
- if a.kind == K_PTR && b.kind == K_INT:
-  ew(g, "(("); ew(g, tc); ew(g, ")(uintptr_t)("); emit_expr(g, eid); ew(g, "))"); return
- if a.kind == K_INT && b.kind == K_PTR:
-  ew(g, "(("); ew(g, tc); ew(g, ")(uintptr_t)(uint64_t)("); emit_expr(g, eid); ew(g, "))"); return
- ew(g, "(("); ew(g, tc); ew(g, ")("); emit_expr(g, eid); ew(g, "))")
+ cval_cast.emit_cast_expr(g,eid,fr,to)
 
 _unsigned_cty(bits uint) str: if bits <= 32: "uint32_t" else: "uint64_t"
 _uwidth_cty(bits uint) str: if bits == 8: "uint8_t" elif bits == 16: "uint16_t" elif bits == 32: "uint32_t" else: "uint64_t"
@@ -206,8 +199,8 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
   if ei.ty == T_F64: ew(g, ex.s) else { ew(g, "((float)("); ew(g, ex.s); ew(g, "))") }
   return
  if k == EK_STR || rk == RK_CONST_STR:
-  tm = next_tmp(g); ss = if rk == RK_CONST_STR: g.sm.strs[ei.r1] else: ex.s
-  w(g, "qqt_str "); w_tm(g, tm); w(g, "={(uint8_t*)"); w_cstr(g, ss); wb(g, ','); wu(g, ss.len); w(g, "ULL};\n")
+  tm=next_tmp(g)
+  cgen_str_slot.expr(&g.out,g.bare,g.sm,tm,eid)
   ew_tm(g, tm); return
  if k == EK_FSTR { cbi.emit_fstr(g, ex, ei); return }
  if k == EK_NONE { ew(g, "(("); ew(g, cty(g, ei.ty)); ew(g, "){0})"); return }
@@ -223,6 +216,7 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
  if k == EK_IN { _emit_in(g, ex); return }
  if k == EK_CAST { emit_coerce(g, ex.b, ei.ty); emit_expr_acts(g, eid); return }
  if k == EK_ADDROF:
+  if g.bare: _=cty(g,ei.ty)
   aex = g.sm.ctx.exprs[ex.a]; aei = g.sm.einfo[ex.a]
   if aex.kind == EK_DEREF { emit_expr(g, aex.a); return }
   if (aei.rk == RK_FIELD || aei.rk == RK_SELF_FIELD || aei.rk == RK_WITH_FIELD) && g.sm.ty_size(aei.ty) == 0:
@@ -259,15 +253,12 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
  if k == EK_STRUCT:
   cb = g.clean.len; sid = g.sm.tys[ei.ty].a; tm = next_tmp(g)
   w(g, cty(g, ei.ty)); wb(g, ' '); w_tm(g, tm); w(g, "={0};\n")
-  si = g.sm.structs[sid]
+  first=g.sm.structs[sid].f_s
   for i..ex.c:
    fi = g.sm.tids[ei.ord_s + i]
    if fi == NO: continue
-   sf = g.sm.sfields[si.f_s + fi]
-   m = g.eb.len; emit_coerce(g, g.sm.ctx.lfields[ex.b + i].val, sf.ty)
-   if g.sm.ty_size(sf.ty) == 0:
-    if g.eb.len > m { w(g, "(void)("); eb_flush(g, m); w(g, ");\n") }
-   else { w_tm(g, tm); w(g, ".qqm_"); w(g, sf.name); wb(g, '='); eb_flush(g, m); w(g, ";\n") }
+   val=g.sm.ctx.lfields[ex.b+i].val
+   cval_slots.emit_struct(g,tm,fi,first+fi,val)
   g.clean.len = cb; emit_expr_acts(g, eid); ew_tm(g, tm); return
  if k == EK_ARRAY:
   cb = g.clean.len; aty = g.sm.tys[ei.ty]; tm = next_tmp(g)
@@ -306,13 +297,19 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
  if k == EK_COALESCE { cgen_opt.emit_coalesce(g, ex.a, ex.b, ei.ty); return }
  ewb(g, '0')
 
+_inline_divisor(g *CGen,eid,bits uint) uint:
+ k=const_u64(g.sm,eid,bits)
+ if k!=0&&g.bare&&bits==64&&(k & (k - 1))!=0: 0 else: k
+
 _is_pure_rhs(g *CGen, eid uint) bool:
  if is_pure_expr(g, eid): return true
  ex = g.sm.ctx.exprs[eid]
  if ex.kind == EK_BINARY:
   op = ex.a; bt = g.sm.tys[g.sm.einfo[eid].ty]
-  if (op == BO_DIV || op == BO_REM) && bt.kind == K_INT && !bt.flag && const_u64(g.sm, ex.c, bt.a) != 0: return _is_pure_rhs(g, ex.b)
-  if op != BO_LAND && op != BO_LOR && op != BO_DIV && op != BO_REM && !((op == BO_EQ || op == BO_NE) && g.sm.is_str_like(g.sm.einfo[ex.b].ty)): return _is_pure_rhs(g, ex.b) && _is_pure_rhs(g, ex.c)
+  if op in BO_DIV,BO_REM:
+   return bt.kind==K_INT&&!bt.flag&&_inline_divisor(g,ex.c,bt.a)!=0&&_is_pure_rhs(g,ex.b)
+  if (op in BO_LAND,BO_LOR)||((op in BO_EQ,BO_NE)&&g.sm.is_str_like(g.sm.einfo[ex.b].ty)): return false
+  return _is_pure_rhs(g,ex.b)&&_is_pure_rhs(g,ex.c)
  false
 
 _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
@@ -352,7 +349,7 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
   ewb(g, '('); ew(g, uc); ew(g, ")("); emit_expr(g, ec); ew(g, ")))"); return
  if t.kind != K_FLOAT && (op == BO_DIV || op == BO_REM):
   if t.kind == K_INT && !t.flag:
-   k = const_u64(g.sm, ec, t.a)
+   k=_inline_divisor(g,ec,t.a)
    if k != 0:
     wt = _unsigned_cty(t.a)
     sfx = if t.a == 64: "ULL))" else: "U))"
@@ -363,7 +360,7 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
     else { ew(g, if op == BO_DIV: "/" else: "%"); ewu(g, k); ew(g, sfx) }
     return
   sg = t.kind == K_INT && t.flag; ic = if sg: "int64_t" else: "uint64_t"
-  if t.kind == K_INT && is_elid(g, eid):
+  if t.kind==K_INT&&is_elid(g,eid)&&!(g.bare&&t.a==64):
    ew(g, "(("); ew(g, cty(g, op_ty)); ew(g, ")((("); ew(g, ic); ew(g, ")("); _emit_lhs(g, ltm, eb)
    ew(g, if op == BO_DIV: "))/((" else: "))%(("); ew(g, ic); ew(g, ")("); emit_expr(g, ec); ew(g, "))))"); return
   ex=g.sm.ctx.exprs[eid];m=g.eb.len
@@ -474,7 +471,7 @@ reassoc_scan(g *CGen, eid, lid, d uint) uint:
  if k == EK_BINARY:
   op = ex.a; bt = g.sm.tys[ei.ty]
   if bt.kind != K_INT: return 0
-  if op == BO_DIV || op == BO_REM { if bt.flag || const_u64(g.sm, ex.c, bt.a) == 0: return 0 }
+  if op in BO_DIV,BO_REM {if bt.flag||_inline_divisor(g,ex.c,bt.a)==0: return 0}
   elif op != BO_ADD && op != BO_SUB && op != BO_MUL && op != BO_AND && op != BO_OR && op != BO_XOR && op != BO_SHL && op != BO_SHR: return 0
   lb = reassoc_scan(g, ex.b, lid, d + 1); if lb == 0: return 0
   rc = reassoc_scan(g, ex.c, lid, d + 1); if rc == 0: return 0

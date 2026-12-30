@@ -1,0 +1,31 @@
+/// C11 scalar and closure cast emission.
+
+import ast.*;import cgen.*;import tys.*;import cval.*
+
+pkg emit_cast_expr(g *CGen,eid,fr,to uint) uses alloc mem:
+ if fr==to||to==T_ERR||to==T_VOID||g.sm.same_view(fr,to):
+  emit_expr(g,eid)
+  return
+ a=g.sm.tys[fr]
+ b=g.sm.tys[to]
+ if a.kind==K_CLOSURE&&b.kind==K_CLOSURE:
+  emit_expr(g,eid)
+  return
+ if a.kind==K_OPT&&b.kind==K_BOOL:
+  ewb(g,'(')
+  emit_expr(g,eid)
+  ew(g,").ok!=0")
+  return
+ ew(g,"((")
+ cgen_cty.write_expr(g,to)
+ if a.kind==K_FLOAT&&b.kind==K_INT:
+  ewb(g,')')
+  cgen.from_float(g,b.flag)
+  emit_expr(g,eid)
+  ew(g,")))")
+  return
+ if a.kind==K_PTR&&b.kind==K_INT: ew(g,")(uintptr_t)(")
+ elif a.kind==K_INT&&b.kind==K_PTR: ew(g,")(uintptr_t)(uint64_t)(")
+ else: ew(g,")(")
+ emit_expr(g,eid)
+ ew(g,"))")

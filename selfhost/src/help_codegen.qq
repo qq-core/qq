@@ -6,9 +6,12 @@ pkg const BUILD=r"usage: qq build [-t target] [-g|--debug] [--profile] [--strip-
 Build a program, C source, a web bundle or a library.
 Targets
   aarch64, aarch64-linux, aarch64-raw, x86_64-linux, x86_64-windows, x86_64-raw,
-  riscv64-linux, riscv64-raw, riscv32-raw, wasm32, wasm32-wasi, web, c11, native, dylib, so, dll, staticlib
+  riscv64-linux, riscv64-raw, riscv32-raw, thumbv7em-raw, wasm32, wasm32-wasi, web,
+  c11, native, dylib, so, dll, staticlib
 -L dir and -l lib pass linker search paths and libraries on native, dylib, so and dll targets.
 --verify-output checks supported machine code or Wasm before writing. --receipt - writes JSON to stdout.
+thumbv7em-raw requires --freestanding and Clang with LLD.
+Its --stack-limit checks thread-mode stack use and excludes hardware exception frames.
 With --release, --wasm-simd permits SIMD128 instructions. Repeat --export Name for wasm32, wasm32-wasi or web.
 wasm32-wasi emits a Preview1 command with stdio, integers, arguments, environment, fd I/O and clocks.
 Unsupported runtime operations are compile errors. Run the resulting file with wasmtime.

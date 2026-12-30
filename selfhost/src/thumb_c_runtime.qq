@@ -1,0 +1,34 @@
+/// C11 trap and integer division for the Cortex-M4.
+import cgen.*
+
+pkg trap(g *CGen):
+ // The exception frame records the reason in r0 and points at the UDF instruction.
+ w(g,"QQ_COLD static _Noreturn void qq_trap(uint32_t c){\n")
+ w(g," __asm__ volatile(\"mov r0, %0\\n\\tudf #0\" : : \"r\"(c) : \"r0\", \"memory\");\n")
+ w(g," __builtin_unreachable();\n}\n")
+
+pkg division(g *CGen):
+ // Thumb v7E-M has native 32-bit division. Wider operands need a local implementation.
+ w(g,r"static inline uint64_t qq_udivrem(uint64_t a, uint64_t b, bool rem) {
+ if (((a|b)>>32)==0) {
+  uint32_t x=(uint32_t)a, y=(uint32_t)b;
+  return rem ? x%y : x/y;
+ }
+ uint64_t q=0, bit=1;
+ while (b<=(a>>1)) {b<<=1;bit<<=1;}
+ do {
+  if (a>=b) {a-=b;q|=bit;}
+  b>>=1;bit>>=1;
+ } while (bit);
+ return rem ? a : q;
+}
+static inline int64_t qq_sdivrem(int64_t a, int64_t b, bool rem) {
+ uint64_t x=(uint64_t)a, y=(uint64_t)b;
+ uint64_t z=qq_udivrem(a<0 ? 0-x : x, b<0 ? 0-y : y, rem);
+ return (int64_t)((rem ? a<0 : ((a<0)!=(b<0))) ? 0-z : z);
+}
+")
+
+pkg emit(sm *tys.Sema,release,unchecked,debug bool) str uses alloc mem:
+ abi=cgen_extern.records(sm)
+ cgen.emit_with_abi(sm,abi,sm.main_fn,release,false,unchecked,debug=debug,bare=true)

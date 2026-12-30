@@ -15,6 +15,7 @@ import tempfile
 from typing import NamedTuple
 
 from test_thumbv7em import BUILD, ROOT, START, build_raw, build_thumb, run
+from thumb_fault_trace import handler_pc, wait_for_fault
 
 
 class Board(NamedTuple):
@@ -156,7 +157,18 @@ main() word uses mem mmio:
 """
 
 
-def build(tmp: Path, compiler: Path, board: Board, flags, *, fault=False):
+def build(tmp: Path, compiler: Path, board: Board, flags, *, fault=False, verified_thumb=False):
+    if verified_thumb:
+        if board != M4:
+            raise ValueError("Thumb verification requires the Cortex-M4 board")
+        raw = build_raw(tmp, compiler, "thumbv7em-raw", flags)
+        receipt = json.loads((tmp / "receipt.json").read_text())
+        limit = int(flags[flags.index("--stack-limit") + 1])
+        if (receipt["verified_indirect_calls"] != 0 or receipt["machine_stack_limit_bytes"] != limit
+                or not 0 <= receipt["machine_stack_peak_bytes"] <= limit):
+            raise AssertionError(receipt)
+        (tmp / "image.bin").write_bytes(raw)
+        return
     if board == M4:
         build_thumb(tmp, compiler, flags, start=THUMB_FAULT_ENTRY if fault else START)
         return
@@ -176,13 +188,18 @@ def device_register(board: Board, addr: int):
     return board.tx <= addr < board.tx + 0x1000 or (board == A64 and 0x8000000 <= addr < 0x8010000)
 
 
-def boot_with_trace(tmp: Path, board: Board):
+def boot_with_trace(tmp: Path, board: Board, *, expect_halt=False):
     steps = ["-singlestep", "-d", "int,exec,nochain"] if board == M4 else ["-d", "int"]
     command = [*board.machine, "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
                "-kernel", "image.bin", *steps, "-trace", "enable=memory_region_ops_read",
                "-trace", "enable=memory_region_ops_write", "-D", "trace"]
-    result = subprocess.run(command, cwd=tmp, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
-    trace = (tmp / "trace").read_text()
+    trace_path = tmp / "trace"
+    if expect_halt:
+        handler = handler_pc((tmp / "image.bin").read_bytes())
+        result = wait_for_fault(tmp, command, trace_path, handler)
+    else:
+        result = subprocess.run(command, cwd=tmp, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+    trace = trace_path.read_text()
     events = [(op, int(addr, 16), int(value, 16), int(size)) for op, addr, value, size in ACCESS.findall(trace)
               if device_register(board, int(addr, 16))]
     return result, trace, events
@@ -196,12 +213,12 @@ def check_thumb_barriers(image: bytes, trace: str, count: int):
             pc = int(step[1], 16)
             barriers += image[pc:pc + 4] == THUMB_DSB_SY
         elif (access := ACCESS.search(line)) and device_register(M4, int(access[2], 16)):
-            if not (barriers >= (2 if accesses else 1)):
+            if barriers < (2 if accesses else 1):
                 raise AssertionError(f"Missing DSB around MMIO access: {line}")
             barriers = 0
             accesses += 1
-    if not (accesses == count > 0 and barriers):
-        raise AssertionError((accesses, count, barriers))
+    if accesses != count or count <= 0 or not barriers:
+        raise AssertionError(f"Expected {count} MMIO accesses, saw {accesses} with {barriers} trailing DSBs")
 
 
 def check_raw_barriers(tmp: Path, board: Board):
@@ -210,18 +227,18 @@ def check_raw_barriers(tmp: Path, board: Board):
     words = [word for word, in struct.iter_unpack("<I", code)]
     fence = 0xd5033f9f if board == A64 else 0x0ff0000f
     barriers = [i for i, word in enumerate(words) if word == fence]
-    if not (len(barriers) >= 4 and len(barriers) % 2 == 0):
-        raise AssertionError((tmp, barriers))
+    if len(barriers) < 4 or len(barriers) % 2:
+        raise AssertionError(f"{tmp}: expected at least two barrier pairs, found {barriers}")
     for pre, post in zip(barriers[::2], barriers[1::2]):
-        if not (post == pre + 2):
-            raise AssertionError((tmp, pre, post))
+        if post != pre + 2:
+            raise AssertionError(f"{tmp}: barriers at {pre} and {post} do not surround one instruction")
         word = words[pre + 1]
         if board == A64:
-            if not ((word & 0x3b000000) == 0x39000000):
-                raise AssertionError(hex(word))
+            access = (word & 0x3b000000) == 0x39000000
         else:
-            if not ((word & 0x7f) in (0x03, 0x23)):
-                raise AssertionError(hex(word))
+            access = (word & 0x7f) in (0x03, 0x23)
+        if not access:
+            raise AssertionError(f"{tmp}: expected a memory access between barriers, found {word:#010x}")
 
 
 def check(tmp: Path, board: Board, width: int, control: str):
@@ -259,9 +276,10 @@ def reject_build(tmp: Path, compiler: Path, target: str, flags, source: str, rea
                 path.write_bytes(sentinel)
         run(tmp, compiler, *flags, "-t", target, "--verify-output", "--receipt", paths[1].name,
             src.name, "-o", paths[0].name, reject=reason)
+        expected = sentinel if existing else None
         for path in paths:
-            if not ((path.read_bytes() if path.exists() else None) == (sentinel if existing else None)):
-                raise AssertionError(path)
+            if (path.read_bytes() if path.exists() else None) != expected:
+                raise AssertionError(f"Rejected build changed {path}")
     for path in paths:
         path.unlink()
 
@@ -279,12 +297,15 @@ def reject_unsupported(tmp: Path, compiler: Path):
                                  f"{reason} {name}" if reason == "unsupported builtin" else reason)
 
 
-def reject_access(root: Path, compiler: Path, board: Board, width: int, misaligned: bool):
+def reject_access(root: Path, compiler: Path, board: Board, width: int, misaligned: bool, *,
+                  verified_thumb=False):
     for mode in ("default", "release"):
         for op in ("load", "store"):
             tmp = root / f"{board.target}-{width}-{mode}-{op}"
             tmp.mkdir(parents=True)
             flags = tuple(f for f in BUILD if f != "--release" or mode == "release")
+            if verified_thumb and mode == "default":
+                flags += ("--debug",)
             t = {2: "half", 4: "word", 8: "uint"}[width]
             # A local shadows this constant in _ptr. The frontend must leave the check to codegen.
             addr = board.tx + int(misaligned)
@@ -294,25 +315,30 @@ _ptr(addr uint) *{t} uses mem: addr as *{t}
 main() uses mem mmio:
  {expr}
 """)
-            build(tmp, compiler, board, flags, fault=True)
-            result, trace, events = boot_with_trace(tmp, board)
+            build(tmp, compiler, board, flags, fault=True, verified_thumb=verified_thumb)
+            result, trace, events = boot_with_trace(tmp, board, expect_halt=verified_thumb)
             trap = "Undefined Instruction" if board == M4 else "breakpoint" if board == RV else "Breakpoint"
-            if result.returncode or result.stdout or events or trap not in trace:
+            exited = not verified_thumb and result.returncode != 0
+            if exited or result.stdout or events or trap not in trace:
                 raise AssertionError(f"{tmp}: {result} {events}\n{trace[-2000:]}")
 
 
-def suite(root: Path, compiler: Path, board: Board, width: int):
+def suite(root: Path, compiler: Path, board: Board, width: int, *, verified_thumb=False):
+    target = "thumbv7em-raw" if verified_thumb else board.target
     for mode in ("default", "release", "merge", "drop", "repeat"):
-        tmp = root / f"{compiler.name}-{board.target}-{width}-{mode}"
+        tmp = root / f"{compiler.name}-{target}-{width}-{mode}"
         tmp.mkdir(parents=True)
         (tmp / "main.qq").write_text(program(board, width, mode))
         flags = [f for f in BUILD if f != "--release" or mode != "default"]
-        build(tmp, compiler, board, flags)
+        if verified_thumb and mode == "default":
+            flags.append("--debug")
+        build(tmp, compiler, board, flags, verified_thumb=verified_thumb)
         check(tmp, board, width, mode)
         if board != M4:
             check_raw_barriers(tmp, board)
     extra = ", 64-bit GIC" if board == A64 else ", 64-bit rejected" if board == RV else ""
-    print(f"PASS {compiler.name} {board.target} {8 * width}-bit UART{extra}, default, release and three controls")
+    profile = "debug" if verified_thumb else "default"
+    print(f"PASS {compiler.name} {target} {8 * width}-bit UART{extra}, {profile}, release and three controls")
 
 
 if __name__ == "__main__":

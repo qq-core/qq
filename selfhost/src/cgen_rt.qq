@@ -75,7 +75,7 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
   if has(g, BI_REALLOC): w(g, "extern void *realloc(void *, size_t);\n")
   if has(g, BI_FREE) || g.need_cstr: w(g, "extern void free(void *);\n")
   if has(g, BI_GETENV): w(g, "extern char *getenv(const char *);\n")
-  if g.need_trap || has(g, BI_EXIT): w(g, "extern _Noreturn void exit(int);\n")
+  if (g.need_trap&&!g.bare)||has(g,BI_EXIT): w(g,"extern _Noreturn void exit(int);\n")
   if is_test: w(g, "extern int atoi(const char *);\n")
   if !g.need_stdio && (has(g, BI_PRINT_U) || has(g, BI_PRINT_I) || has(g, BI_PRINT_F)): w(g, "extern int printf(const char *, ...);\n")
   w(g, "#else\n#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <string.h>\n#include <stdio.h>\n#include <stdlib.h>\n#endif\n")
@@ -86,9 +86,16 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
  elif !library && (g.need_stdio || has(g, BI_WRITE_FD) || has(g, BI_PRINT_U) || has(g, BI_PRINT_I) || has(g, BI_PRINT_F)):
   w(g, "#if (__STDC_HOSTED__ || defined(_POSIX_VERSION)) && !defined(_WIN32)\n#include <signal.h>\n#endif\n")
  w(g, "#if defined(__GNUC__) || defined(__clang__)\n#define QQ_PACKED __attribute__((packed))\n#define QQ_COLD __attribute__((cold))\n#define QQ_MALLOC __attribute__((malloc))\n#define QQ_UNLIKELY(x) __builtin_expect(!!(x), 0)\n#else\n#define QQ_PACKED\n#define QQ_COLD\n#define QQ_MALLOC\n#define QQ_UNLIKELY(x) (x)\n#endif\n")
- w(g, "typedef struct { uint8_t *ptr; uint64_t len; } qqt_str;\n")
+ if g.bare: w(g,"typedef struct { union { uint64_t _slot0; uint8_t *ptr; }; uint64_t len; } qqt_str;\n")
+ else: w(g,"typedef struct { uint8_t *ptr; uint64_t len; } qqt_str;\n")
  w(g, "#if defined(__APPLE__)\n#define QQ_SYM(s) __asm__(\"_\" s)\n#else\n#define QQ_SYM(s) __asm__(s)\n#endif\n")
  if !library && has(g, BI_READ_FD): cgen_stdin.emit(g)
+
+pkg emit_args(g *CGen) uses alloc mem:
+ w(g,"static int qq_argc; static char **qq_argv;\n")
+ if has(g,BI_ARG):
+  w(g,"static qqt_str qq_arg(uint64_t i){if(i>=(uint64_t)qq_argc)return(qqt_str){0,0};")
+  w(g,"return(qqt_str){(uint8_t*)qq_argv[i],(uint64_t)strlen(qq_argv[i])};}\n")
 
 _streams(g *CGen) bool: has(g,BI_TCP_LISTEN)||has(g,BI_TCP_ACCEPT)||has(g,BI_TCP_CONN)
 _winsock(g *CGen) bool: has(g,BI_UDP)||has(g,BI_TCP_PORT)||has(g,BI_FD_NB)||_streams(g)
@@ -373,10 +380,14 @@ emit_slice(g *CGen, eid uint, ex ast.Expr, ty uint) uses alloc mem:
   bkind = 5
  // Array projections and pointers can still refer to locals that a bound changes.
  et = g.sm.elem_ty(ty); if et == ast.NO: et = T_U8
- etc = cty(g, et)
  if (bkind == 2 || bkind == 3) && ((ex.b != ast.NO && !is_pure_expr(g, ex.b)) || (ex.c != ast.NO && !is_pure_expr(g, ex.c))):
   ptr = next_tmp(g)
-  w(g, etc); w(g, " *"); w_tm(g, ptr); w(g, "=("); w(g, etc); w(g, "*)(")
+  cgen_cty.write(g,et)
+  w(g," *")
+  w_tm(g,ptr)
+  w(g,"=(")
+  cgen_cty.write(g,et)
+  w(g,"*)(")
   eb_flush(g, mbp); w(g, ");\n"); ew_tm(g, ptr)
  nbp = g.eb.len - mbp
  ms = g.eb.len; if ex.b != ast.NO: emit_coerce(g, ex.b, T_U64)
@@ -403,18 +414,35 @@ emit_slice(g *CGen, eid uint, ex ast.Expr, ty uint) uses alloc mem:
   elif bkind == 3 { wu(g, alen); w(g, "ULL") }
   else { w_tm(g, pt); w(g, ".len") }
   w(g, ");\n")
- w(g, cty(g, ty)); wb(g, ' '); w_tm(g, rtm); w(g, "={("); w(g, etc); w(g, "*)(")
+ cgen_cty.write(g,ty)
+ wb(g,' ')
+ w_tm(g,rtm)
+ if g.bare:
+  w(g,"={0};")
+  w_tm(g,rtm)
+  w(g,"._slot0=(uint64_t)(uintptr_t)((")
+ else: w(g,"={(")
+ cgen_cty.write(g,et)
+ w(g,"*)(")
  if g.sm.ty_size(et) == 0:
   if bkind == 1: w_tm(g, pt)
   elif bkind == 2 || bkind == 3: eb_span_w(g, mbp, nbp)
   else { w_tm(g, pt); w(g, ".ptr") }
  elif bkind == 1 { w_tm(g, stm); wb(g, '?'); w_tm(g, pt); wb(g, '+'); w_tm(g, stm); wb(g, ':'); w_tm(g, pt) }
- elif bkind == 2 { w(g, "(uintptr_t)("); eb_span_w(g, mbp, nbp); w(g, ")+(uintptr_t)"); w_tm(g, stm); w(g, "*sizeof("); w(g, etc); wb(g, ')') }
+ elif bkind==2:
+  w(g,"(uintptr_t)(")
+  eb_span_w(g,mbp,nbp)
+  w(g,")+(uintptr_t)")
+  w_tm(g,stm)
+  w(g,"*sizeof(")
+  cgen_cty.write(g,et)
+  wb(g,')')
  elif bkind == 3 { eb_span_w(g, mbp, nbp); wb(g, '+'); w_tm(g, stm) }
  else { w_tm(g, stm); wb(g, '?'); w_tm(g, pt); w(g, ".ptr+"); w_tm(g, stm); wb(g, ':'); w_tm(g, pt); w(g, ".ptr") }
- w(g, "),")
+ if g.bare {w(g,"));");w_tm(g,rtm);w(g,".len=")}
+ else: w(g,"),")
  if ltm != ast.NO: w_tm(g, ltm) else { w_tm(g, etm); wb(g, '-'); w_tm(g, stm) }
- w(g, "};\n")
+ w(g,if g.bare: ";\n" else: "};\n")
  g.eb.len = mbp
  ew_tm(g, rtm)
 

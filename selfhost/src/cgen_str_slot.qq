@@ -1,0 +1,47 @@
+/// C11 string values with pointer slots that match the selected ABI.
+
+import cgen.*
+import tys.*
+
+pkg literal(out *Buf,bare bool,s str,init bool=false) uses alloc mem:
+ if bare: bf_w(out,"qqt_str_slot((uint64_t)(uintptr_t)(uint8_t*)")
+ else: bf_w(out,if init: "{(uint8_t*)" else: "(qqt_str){(uint8_t*)")
+ bf_cstr(out,s)
+ bf_b(out,',')
+ bf_u(out,s.len)
+ bf_w(out,if bare: "ULL)" else: "ULL}")
+
+pkg name(out *Buf,bare bool,sm const *Sema,id uint) uses alloc mem:
+ literal(out,bare,sm.strs[id])
+
+pkg part(out *Buf,bare bool,sm const *Sema,tm,id uint) uses alloc mem:
+ _literal_temp(out,bare,tm,sm.ctx.strs[id])
+
+pkg expr(out *Buf,bare bool,sm const *Sema,tm,eid uint) uses alloc mem:
+ ei=sm.einfo[eid]
+ s=if ei.rk==RK_CONST_STR: sm.strs[ei.r1] else: sm.ctx.exprs[eid].s
+ _literal_temp(out,bare,tm,s)
+
+_literal_temp(out *Buf,bare bool,tm uint,s str) uses alloc mem:
+ bf_w(out,"qqt_str ")
+ bf_tm(out,tm)
+ bf_b(out,'=')
+ literal(out,bare,s,true)
+ bf_w(out,";\n")
+
+pkg temps(g *CGen,ptr,len uint) uses alloc mem:
+ if g.bare: w(g,"qqt_str_slot((uint64_t)(uintptr_t)(uint8_t*)")
+ else: w(g,"(qqt_str){(uint8_t*)")
+ w_tm(g,ptr)
+ w(g,",")
+ w_tm(g,len)
+ w(g,if g.bare: ")" else: "}")
+
+pkg view(g *CGen,tm uint) uses alloc mem:
+ if g.bare: ew(g,"qqt_str_slot((uint64_t)(uintptr_t)(")
+ else: ew(g,"(qqt_str){")
+ ew_tm(g,tm)
+ ew(g,if g.bare: ".qqm_ptr)," else: ".qqm_ptr,")
+ ew_tm(g,tm)
+ ew(g,".qqm_len")
+ ew(g,if g.bare: ")" else: "}")

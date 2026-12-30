@@ -1,6 +1,7 @@
 /// C11 call and builtin emission (zero-alloc direct to g.out / g.eb).
 
 import cgen.*; import tys.*
+import cbi_slot;import cgen_str_slot;import cval_cast
 emit_call(g *CGen, eid uint, ex ast.Expr) uses alloc mem:
  cb = g.clean.len; m = g.eb.len; _emit_call(g, eid, ex)
  if g.clean.len > cb: drop_temp.c_finish_call(g, eid, ex, cb, m)
@@ -35,10 +36,8 @@ _emit_call(g *CGen, eid uint, ex ast.Expr):
   for i..ex.ival:
    if i >= v.f_n: break
    fi = g.sm.arg_slot(ei.ord_s, ei.ord_n, i); ft = g.sm.vfields[v.f_s + fi].ty
-   m = g.eb.len; cval.emit_coerce(g, g.sm.ctx.cargs[ex.d + i].val, ft)
-   if g.sm.ty_size(ft) == 0:
-    if g.eb.len > m { w(g, "(void)("); eb_flush(g, m); w(g, ");\n") }
-   else { w_tm(g, tm); w(g, ".v"); wu(g, ci.r2); w(g, ".f"); wu(g, fi); wb(g, '='); eb_flush(g, m); w(g, ";\n") }
+   av=g.sm.ctx.cargs[ex.d+i].val
+   cbi_slot.emit_variant_field(g,tm,ci.r2,fi,ft,av)
   ew_tm(g, tm); return
  // Indirect call via fn pointer or closure
  eb_m = g.eb.len; cval.emit_expr(g, ex.a)
@@ -214,7 +213,9 @@ _eb_call2(g *CGen, pre str, ex ast.Expr, t0 uint, mid str, t1 uint, suf str):
  ew(g, pre); _a_eb(g, ex, 0, t0); ew(g, mid); _a_eb(g, ex, 1, t1); ew(g, suf)
 
 _emit_bi(g *CGen, ex ast.Expr, rty, bid, cty_ uint):
- if bid==BI_CAST { _a_eb(g,ex,0,cty_); return }
+ if bid==BI_CAST:
+  eid0=g.sm.ctx.cargs[ex.d].val
+  cval_cast.emit_cast_expr(g,eid0,g.sm.einfo[eid0].ty,cty_);return
  if bid in BI_VOLATILE_LOAD,BI_VOLATILE_STORE {cgen_mmio.emit(g,ex,bid);return}
  if bid == BI_LOAD:
   m = g.eb.len; _a_eb(g, ex, 0, ast.NO); ts = cgen.cty(g, rty)
@@ -396,8 +397,8 @@ emit_fstr(g *CGen, ex ast.Expr, ei ExprInfo) uses alloc mem:
   pfid = g.sm.tids[ei.ord_s + i]; pe = g.sm.ctx.ids[ex.a + i]
   m = g.eb.len
   if pe == ast.NO:
-   ls = g.sm.ctx.strs[ex.b + i]; st = next_tmp(g)
-   w(g, "qqt_str "); w_tm(g, st); w(g, "={(uint8_t*)"); w_cstr(g, ls); wb(g, ','); wu(g, ls.len); w(g, "ULL};\n")
+   st=next_tmp(g)
+   cgen_str_slot.part(&g.out,g.bare,g.sm,st,ex.b+i)
    ew_tm(g, st)
   else:
    pt = g.sm.fparams[g.sm.fns[pfid].par_s].ty
@@ -416,7 +417,7 @@ emit_fstr(g *CGen, ex ast.Expr, ei ExprInfo) uses alloc mem:
   w(g, ");\n")
   if g.clean.len > cb { cbody.emit_cleanups(g, cb); g.clean.len = cb }
  if ei.r2 != ast.NO && ei.r3 == 0: g.clean.len--
- if fstr.is_format_view_ty(g.sm, ei.ty) { ew(g, "(qqt_str){"); ew_tm(g, tm); ew(g, ".qqm_ptr,"); ew_tm(g, tm); ew(g, ".qqm_len}") }
+ if fstr.is_format_view_ty(g.sm,ei.ty): cgen_str_slot.view(g,tm)
  else: ew_tm(g, tm)
 
 _emit_push_fstr(g *CGen, ex ast.Expr, ei, ci ExprInfo):
@@ -460,7 +461,9 @@ _emit_push_fstr(g *CGen, ex ast.Expr, ei, ci ExprInfo):
   w(g, bts); wb(g, ' '); w_tm(g, tb_tm); w(g, "={0};"); w(g, bts); w(g, " *"); w_tm(g, tgt); wb(g, '='); w_tm(g, rp_tm); w(g, ";if("); w_tm(g, al_tm); w(g, "){"); w_tm(g, tb_tm); w(g, "=qqf_"); wu(g, fei.r1); wb(g, '('); wu(g, est); w(g, "ULL);"); w_tm(g, tgt); w(g, "=&"); w_tm(g, tb_tm); w(g, ";}\n")
  for i..fex.c:
   pfid = g.sm.tids[fei.ord_s + i]; pe = g.sm.ctx.ids[fex.a + i]; av = vals[i]
-  if pe == ast.NO { ls = g.sm.ctx.strs[fex.b + i]; av = next_tmp(g); w(g, "qqt_str "); w_tm(g, av); w(g, "={(uint8_t*)"); w_cstr(g, ls); wb(g, ','); wu(g, ls.len); w(g, "ULL};\n") }
+  if pe==ast.NO:
+   av=next_tmp(g)
+   cgen_str_slot.part(&g.out,g.bare,g.sm,av,fex.b+i)
   w(g, "qqf_"); wu(g, pfid); wb(g, '('); w_tm(g, tgt); wb(g, ','); w_tm(g, av)
   if pe != ast.NO { code = fstr.parse_fspec(g.sm.ctx.strs[fex.b + i]); if (code & 0x10000) != 0 { wb(g, ','); wu(g, fstr.fspec_arg(code)); w(g, "ULL") } }
   w(g, ");\n")
@@ -480,21 +483,11 @@ _emit_opt_str(g *CGen, ex ast.Expr, rty uint, fn_ str):
   w(g,"uint64_t ");w_tm(g,lt);w(g,"=0;const char *");w_tm(g,pt);wb(g,'=');w(g,fn_);wb(g,'(')
   eb_flush(g,m);w(g,",&");w_tm(g,lt);w(g,");\n")
  w(g, cgen.cty(g, rty)); wb(g, ' '); w_tm(g, ot); w(g, "={0};if("); w_tm(g, pt)
- w(g, "){"); w_tm(g, ot); w(g, ".v.ptr=(uint8_t*)"); w_tm(g, pt); wb(g, ';')
- w_tm(g, ot); w(g, ".v.len="); w_tm(g, lt); wb(g, ';'); w_tm(g, ot); w(g, ".ok=1;}\n")
+ w(g,"){");w_tm(g,ot)
+ w(g,".v=")
+ cgen_str_slot.temps(g,pt,lt)
+ wb(g,';')
+ w_tm(g,ot);w(g,".ok=1;}\n")
  ew_tm(g, ot)
 
-emit_closure(g *CGen, ei ExprInfo) uses alloc mem:
- if ei.r4 == 0 { ew(g, "((qqt_clos){(uint64_t)(uintptr_t)&qqf_"); ewu(g, ei.r1); ew(g, ",NULL})"); return }
- if ei.r2 != ast.NO:
-  seen = false; j = 0
-  while j < g.clos_lids.len { if g.clos_lids[j] == ei.r2 { seen = true; break }; j += 2 }
-  if !seen { g.clos_lids.push(ei.r2); g.clos_lids.push(ei.r4) }
- for ci..ei.r4:
-  cp = g.sm.caps[ei.r3 + ci]
-  w_lv(g, ei.r2); wb(g, '['); wu(g, ci); w(g, "]=")
-  if cp.ty == T_VOID { w(g, "0;\n") }
-  elif cp.outer_cap != ast.NO { w(g, "((uint64_t*)qqv_0)["); wu(g, cp.outer_cap); w(g, "];\n") }
-  elif cp.is_self { w(g, "(uint64_t)(uintptr_t)qqv_self;\n") }
-  else { w(g, "(uint64_t)(uintptr_t)&"); w_lv(g, cp.outer_lid); w(g, ";\n") }
- ew(g, "((qqt_clos){(uint64_t)(uintptr_t)&qqf_"); ewu(g, ei.r1); ew(g, ",(uint8_t*)"); ew_lv(g, ei.r2); ew(g, "})")
+emit_closure(g *CGen,ei ExprInfo) uses alloc mem: cbi_slot.emit_closure(g,ei)

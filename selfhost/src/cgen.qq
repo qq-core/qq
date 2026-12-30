@@ -13,6 +13,7 @@ struct CGen:
  tmp, cur_fn uint
  jumps cloop.Targets; frame cframe.Storage
  usage reach.Usage
+ bare bool
  release,unchecked,trace,debug,need_div,need_idx,need_slice,need_trap,need_stdio,need_cstr,need_capture bool
  need_eq, need_shrs, need_f2i, need_f2u, load32, load64, load_crc bool
  crc_operand uint
@@ -88,8 +89,8 @@ _runtime_needs(g *CGen, is_test bool):
  nc=nc||has(g,BI_CHMOD_EXEC)||has(g,BI_RUN_PROC)||has(g,BI_GETENV)||has(g,BI_PATH_KIND)||has(g,BI_READ_DIR)
  nc=nc||has(g,BI_RENAME)||has(g,BI_REMOVE_DIR)||has(g,BI_REALPATH)||has(g,BI_TCP_CONN)
  nt = g.need_div || g.need_idx || g.need_slice || hc || (!(g.release && g.unchecked) && hcon) || nc || has(g, BI_ALLOC) || has(g, BI_REALLOC) || has(g, BI_ASSERT) || has(g, BI_TRAP) || has(g, BI_MU_NEW) || has(g, BI_CV_NEW) || has(g, BI_CV_WAIT_TIMEOUT) || has(g, BI_HASH_SEED)
- g.need_cstr = nc; g.need_trap = nt || g.trace
- g.need_stdio = nt || hf || g.trace || has(g, BI_PUTS) || has(g, BI_EPUTS)
+ g.need_cstr=nc;g.need_trap=nt||g.trace||(g.bare&&hf)
+ g.need_stdio=!g.bare&&(nt||hf||g.trace||has(g,BI_PUTS)||has(g,BI_EPUTS))
 
 emit_c_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
  trace bool=false,debug bool=false,strip_traps bool=false,profile bool=false,mir ?*uint=none,coverage ?const *cli_cov.Plan=none) str uses alloc mem:
@@ -99,7 +100,8 @@ emit_c_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
 pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchecked bool,
  strict_mir ?*uint=none,
  trace bool=false,debug bool=false,library ?str=none,strip_traps bool=false,profile bool=false,
- exports ?const *Vec<uint>=none,mir ?*uint=none,coverage ?const *cli_cov.Plan=none) str uses alloc mem:
+ exports ?const *Vec<uint>=none,mir ?*uint=none,coverage ?const *cli_cov.Plan=none,
+ bare bool=false) str uses alloc mem:
  cap = sm.ctx.stmts.len * 104
  if strict_mir!=none&&(is_test||library!=none||profile||coverage!=none): return ""
  if cap < 8192: cap = 8192
@@ -112,10 +114,10 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  need_capture,need_run_stderr=cgen_proc.runtime_needs(sm,&r)
  if need_run_stderr: usage.builtins[BI_RUN_PROC]=true
  g = CGen{=sm =abi =usage out=str.buf_with_cap(cap) eb=str.buf_with_cap(65536) cur_fn=NO crc_operand=NO
-  =release =unchecked =trace =debug =coverage =need_capture =need_run_stderr
+  =release =unchecked =trace =debug =coverage =bare =need_capture =need_run_stderr
   clean=vec.new<Cleanup>() =ctys =callbacks elid=vec.new<bool>() con=verify_contract.con_elid_new()
   =const_self aoff=vec.with_cap<uint>(32) alen=vec.with_cap<uint>(32) clos_lids=vec.new<uint>()}
- g.traps.on=release&&!debug&&!trace&&!strip_traps
+ g.traps.on=release&&!debug&&!trace&&!strip_traps&&!bare
  // Profiling uses source directives without the debug trap stack.
  if debug||profile: g.debug_paths=cgen_rt.debug_paths(sm.ctx)
  if debug:
@@ -205,7 +207,8 @@ ew(g *CGen, s str) uses alloc mem: bf_w(&g.eb, s)
 ewb(g *CGen, b byte) uses alloc mem: bf_b(&g.eb, b)
 ewu(g *CGen, n uint) uses alloc mem: bf_u(&g.eb, n)
 w_lv(g *CGen, lid uint) uses alloc mem: _bf_q4(&g.out, 'v', lid)
-w_tm(g *CGen, tid uint) uses alloc mem: _bf_q4(&g.out, 't', tid)
+bf_tm(out *Buf,tid uint) uses alloc mem: _bf_q4(out,'t',tid)
+w_tm(g *CGen,tid uint) uses alloc mem: bf_tm(&g.out,tid)
 ew_lv(g *CGen, lid uint) uses alloc mem: _bf_q4(&g.eb, 'v', lid)
 ew_tm(g *CGen, tid uint) uses alloc mem: _bf_q4(&g.eb, 't', tid)
 bf_decl(b *Buf, name str, kind byte, id uint) uses alloc mem:
@@ -388,8 +391,7 @@ _emit_runtime(g *CGen, library bool):
  if has(g, BI_REMOVE_DIR): w(g, "static int64_t qq_rmdir(qqt_str s){char *r=qq_cstr(s);int rc=rmdir(r);free(r);return(int64_t)rc;}\n")
  if has(g, BI_REALPATH): w(g, "static const char *qq_realpath(qqt_str s,uint64_t *ol){char *r=qq_cstr(s);char *v=realpath(r,NULL);free(r);*ol=v?(uint64_t)strlen(v):0;return v;}\n")
  if has(g, BI_GETPID): w(g, "static uint64_t qq_getpid(void){return(uint64_t)(int64_t)getpid();}\n")
- w(g, "static int qq_argc; static char **qq_argv;\n")
- if has(g, BI_ARG): w(g, "static qqt_str qq_arg(uint64_t i){if(i>=(uint64_t)qq_argc)return(qqt_str){0,0};return(qqt_str){(uint8_t*)qq_argv[i],(uint64_t)strlen(qq_argv[i])};}\n")
+ if !g.bare: cgen_rt.emit_args(g)
  if has(g,BI_RUN_PROC)||g.need_capture: cgen_launch.emit(g)
  if has(g,BI_RUN_PROC): cgen_proc.emit_run_proc(g)
  if g.need_capture: cgen_proc.emit_capture_proc(g)

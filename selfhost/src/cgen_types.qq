@@ -1,5 +1,6 @@
 /// Emit referenced C types and their transitive dependencies in stable declaration order.
 import ast.*; import cgen.*; import tys.*
+import std/mem
 
 struct Names: types, records, enums Vec<bool>
 
@@ -27,6 +28,103 @@ Names.mark(sm const *Sema, id uint):
    v = sm.evars[en.v_s + i]
    for j..v.f_n: mark(sm, sm.vfields[v.f_s + j].ty)
 
+_is_pointer(sm const *Sema,tid uint) bool: sm.tys[tid].kind in K_PTR,K_FNPTR
+
+_bare_type_problem(sm const *Sema,tid uint) str:
+ if tid>=sm.tys.len: return ""
+ t=sm.tys[tid]
+ if !(t.kind in K_PTR,K_ARRAY,K_SLICE)||!_is_pointer(sm,t.a): return ""
+ match t.kind:
+  K_PTR: "Thumb C11 does not support pointers to pointer values"
+  K_ARRAY: "Thumb C11 does not support arrays with pointer elements"
+  _: "Thumb C11 does not support slices with pointer elements"
+
+// A positional zero initializer clears the first member of a C union.
+_field_start(g *CGen,tid,index uint,is_packed bool=false) bool:
+ slot=g.bare&&_is_pointer(g.sm,tid)
+ if slot:
+  w(g,if is_packed: "union QQ_PACKED { " else: "union { ")
+  w(g,"uint64_t _slot");wu(g,index);w(g,"; ")
+ cgen_cty.write(g,tid)
+ slot
+
+_field_name(g *CGen,idx uint):
+ sm=g.sm
+ b=&g.out
+ bf_w_sfield(b,sm,idx)
+
+_field_end(g *CGen,slot bool):
+ if slot: w(g," };")
+
+// Stream numbered names directly. The same tag occurs in every field check.
+struct _Tag: prefix str,id uint
+
+_tag(b *Buf,tag _Tag) uses alloc mem:
+ bf_w(b,tag.prefix)
+ if tag.id!=NO: bf_u(b,tag.id)
+
+_layout(b *Buf,tag _Tag,size,align uint) uses alloc mem:
+ if size==0: return
+ bf_w(b,"_Static_assert(sizeof(")
+ _tag(b,tag)
+ bf_w(b,")==")
+ bf_u(b,size)
+ bf_w(b," && _Alignof(")
+ _tag(b,tag)
+ bf_w(b,")==")
+ bf_u(b,align)
+ bf_w(b,",\"Thumb C11 type layout\");\n")
+
+_begin_offset(b *Buf,tag _Tag) uses alloc mem:
+ bf_w(b,"_Static_assert(__builtin_offsetof(")
+ _tag(b,tag)
+ bf_b(b,',')
+
+_end_offset(b *Buf,off uint):
+ bf_w(b,")==")
+ bf_u(b,off)
+ bf_w(b,",\"Thumb C11 field offset\");\n")
+
+_offset(b *Buf,tag _Tag,member str,off uint) uses alloc mem:
+ _begin_offset(b,tag)
+ bf_w(b,member)
+ _end_offset(b,off)
+
+_emit_slice_slot(g *CGen,tid uint):
+ tag=_Tag{prefix="qqt_str" id=NO}
+ if tid!=T_STR: tag=_Tag{prefix="qqsl_" id=g.sm.tys[tid].a}
+ size=g.sm.ty_size(tid)
+ align=g.sm.ty_align(tid)
+ b=&g.out
+ bf_w(b,"static inline ")
+ _tag(b,tag)
+ bf_b(b,' ')
+ _tag(b,tag)
+ bf_w(b,"_slot(uint64_t p,uint64_t n){return(")
+ _tag(b,tag)
+ bf_w(b,"){._slot0=p,.len=n};}\n")
+ _layout(b,tag,size,align)
+ _offset(b,tag,"ptr",0)
+ _offset(b,tag,"len",8)
+
+// Looking up an ABI type can grow the name pool. Write to a separate buffer while borrowing each spelling.
+_fnptr(g *CGen,tid,start,count uint) uses alloc mem:
+ result=borrowed_call.pointer_result(g.sm,tid)
+ out=Buf{}
+ mem.swap(&out,&g.out)
+ bf_w(&out,"typedef ")
+ out.push(cgen_extern.ty(g,result))
+ bf_w(&out," (*qqfn_")
+ bf_u(&out,tid)
+ bf_w(&out,")(")
+ if count==0: bf_w(&out,"void")
+ for i..count:
+  if i>0: bf_w(&out,", ")
+  arg=g.sm.tids[start+i]
+  out.push(cgen_extern.ty(g,arg))
+ bf_w(&out,");\n")
+ mem.swap(&out,&g.out)
+
 pkg emit(g *CGen, live const *Vec<bool>, library bool) uses alloc mem:
  sm = g.sm
  // By-value adapters need complete layouts. Pointer aliases use forward declarations.
@@ -35,52 +133,88 @@ pkg emit(g *CGen, live const *Vec<bool>, library bool) uses alloc mem:
  if !all:
   for tid..g.ctys.len: if g.ctys[tid].len != 0: names.mark(sm, tid)
   for fid..sm.fns.len: if (*live)[fid] && sm.fns[fid].fallible: names.mark(sm, sm.fns[fid].ret)
- if sm.ifaces.len > 0: w(g, "typedef void (*qqi_slot)(void);\ntypedef struct { void *d; const qqi_slot *v; } qqi_fat;\n")
+ if g.bare:
+  for tid..sm.tys.len:
+   if !names.types[tid]: continue
+   problem=_bare_type_problem(sm,tid)
+   if problem.len > 0:
+    w(g,"#error \"")
+    w(g,problem)
+    w(g,"\"\n")
+    break
+  _emit_slice_slot(g,T_STR)
+ if g.sm.ifaces.len > 0:
+  w(g,"typedef void (*qqi_slot)(void);\n")
+  if g.bare:
+   w(g,"typedef struct { union { uint64_t _slot0; void *d; }; ")
+   w(g,"union { uint64_t _slot1; const qqi_slot *v; }; } qqi_fat;\n")
+   tag=_Tag{prefix="qqi_fat" id=NO}
+   _layout(&g.out,tag,16,8)
+   _offset(&g.out,tag,"d",0)
+   _offset(&g.out,tag,"v",8)
+  else: w(g,"typedef struct { void *d; const qqi_slot *v; } qqi_fat;\n")
  // Slice qualifiers share a C tag per element type. Clear these marks as definitions are emitted.
- tvis = vec.zeros<byte>(sm.tys.len)
+ tvis=vec.zeros<byte>(names.types.len)
  has_cl = false
- for tid..sm.tys.len { if sm.tys[tid].kind == K_CLOSURE { has_cl = true; break } }
- if has_cl: w(g, "typedef struct { uint64_t code; uint8_t *env; } qqt_clos;\n")
- for sid..sm.structs.len:
+ for tid..names.types.len:
+  if g.sm.tys[tid].kind==K_CLOSURE:
+   has_cl=true
+   break
+ if has_cl:
+  if g.bare: w(g,"typedef struct { uint64_t code; union { uint64_t _slot1; uint8_t *env; }; } qqt_clos;\n")
+  else: w(g,"typedef struct { uint64_t code; uint8_t *env; } qqt_clos;\n")
+  if g.bare:
+   tag=_Tag{prefix="qqt_clos" id=NO}
+   _layout(&g.out,tag,16,8)
+   _offset(&g.out,tag,"code",0)
+   _offset(&g.out,tag,"env",8)
+ for sid..names.records.len:
   if !names.records[sid]: continue
-  if sm.structs[sid].is_opaque: cgen_extern.declare_opaque(g,sid)
+  if g.sm.structs[sid].is_opaque: cgen_extern.declare_opaque(g,sid)
   else { w(g, "typedef struct qqs_"); wu(g, sid); w(g, " qqs_"); wu(g, sid); w(g, ";\n") }
- for eid..sm.enums.len:
+ for eid..names.enums.len:
   if g.debug&&names.enums[eid]: dap_enum.declare(g,eid)
-  if names.enums[eid] && sm.enums[eid].is_tagged { w(g, "typedef union qqe_"); wu(g, eid); w(g, " qqe_"); wu(g, eid); w(g, ";\n") }
- for tid..sm.tys.len:
+  if names.enums[eid]&&g.sm.enums[eid].is_tagged:
+   w(g,"typedef union qqe_")
+   wu(g,eid)
+   w(g," qqe_")
+   wu(g,eid)
+   w(g,";\n")
+ for tid..names.types.len:
   if !names.types[tid]: continue
-  t = sm.tys[tid]
+  t=g.sm.tys[tid]
   if t.kind == K_SLICE && t.a != T_U8 && tvis[t.a] == 0:
    tvis[t.a] = 1
    w(g, "typedef struct qqsl_"); wu(g, t.a); w(g, " qqsl_"); wu(g, t.a); w(g, ";\n")
   elif t.kind == K_ARRAY { w(g, "typedef struct qqa_"); wu(g, tid); w(g, " qqa_"); wu(g, tid); w(g, ";\n") }
   elif t.kind == K_OPT { w(g, "typedef struct qqo_"); wu(g, tid); w(g, " qqo_"); wu(g, tid); w(g, ";\n") }
  cgen_extern.declare(g)
- for tid..sm.tys.len:
+ for tid..names.types.len:
   if !names.types[tid]: continue
-  t = sm.tys[tid]
-  if t.kind == K_FNPTR:
-   w(g, "typedef "); w(g, cgen_extern.ty(g, borrowed_call.pointer_result(sm,tid))); w(g, " (*qqfn_"); wu(g, tid); w(g, ")(")
-   if t.b == 0: w(g, "void")
-   else:
-    for i..t.b { if i > 0: w(g, ", "); w(g, cgen_extern.ty(g, sm.tids[t.a + i])) }
-   w(g, ");\n")
- for tid..sm.tys.len:
+  t=g.sm.tys[tid]
+  if t.kind==K_FNPTR: _fnptr(g,tid,t.a,t.b)
+ for tid..names.types.len:
   if !names.types[tid]: continue
-  t = sm.tys[tid]
+  t=g.sm.tys[tid]
   if t.kind == K_SLICE && tvis[t.a] != 0:
    tvis[t.a] = 0
-   w(g, "struct qqsl_"); wu(g, t.a); w(g, " { "); w(g, cty(g, t.a)); w(g, " *ptr; uint64_t len; };\n")
- svis = vec.zeros<byte>(sm.structs.len)
- evis = vec.zeros<byte>(sm.enums.len)
- for sid..sm.structs.len: if names.records[sid]: _dfs_struct(g, sid, &svis, &evis, &tvis)
- for eid..sm.enums.len: if names.enums[eid]: _dfs_enum(g, eid, &svis, &evis, &tvis)
- for tid..sm.tys.len: if names.types[tid]: _dfs_ty(g, tid, &svis, &evis, &tvis)
+   w(g,"struct qqsl_");wu(g,t.a);w(g," { ")
+   if g.bare: w(g,"union { uint64_t _slot0; ")
+   cgen_cty.write(g,t.a)
+   w(g," *ptr;")
+   if g.bare: w(g," };")
+   w(g," uint64_t len; };\n")
+   if g.bare: _emit_slice_slot(g,tid)
+ svis=vec.zeros<byte>(names.records.len)
+ evis=vec.zeros<byte>(names.enums.len)
+ for sid..names.records.len: if names.records[sid]: _dfs_struct(g,sid,&svis,&evis,&tvis)
+ for eid..names.enums.len: if names.enums[eid]: _dfs_enum(g,eid,&svis,&evis,&tvis)
+ for tid..names.types.len: if names.types[tid]: _dfs_ty(g,tid,&svis,&evis,&tvis)
  svis.close(); evis.close(); tvis.close()
  w(g, "typedef struct { uint32_t e; } qqr_"); wu(g, T_VOID); w(g, ";\n")
- rvis = vec.zeros<byte>(sm.tys.len)
- for fi..sm.fns.len:
+ rvis=vec.zeros<byte>(names.types.len)
+ for fi..g.sm.fns.len:
+  sm=g.sm
   f = sm.fns[fi]
   if (*live)[fi] && f.fallible && f.ret != T_VOID && f.ret != T_ERR && rvis[f.ret] == 0:
    rvis[f.ret] = 1
@@ -101,14 +235,26 @@ _dfs_ty(g *CGen, tid uint, svis, evis, tvis *Vec<byte>):
   if t.a in T_VOID,T_ERR: w(g, "uint8_t _e;")
   else { w(g, cty(g, t.a)); w(g, " d["); wu(g, if t.b == 0: 1 else: t.b); w(g, "];") }
   w(g, " };\n")
+  if g.bare:
+   tag=_Tag{prefix="qqa_" id=tid}
+   _layout(&g.out,tag,g.sm.ty_size(tid),g.sm.ty_align(tid))
  else:
   isz = g.sm.ty_size(t.a); osz = g.sm.ty_size(tid); oal = g.sm.ty_align(tid)
   w(g, "struct qqo_"); wu(g, tid); w(g, " { _Alignas("); wu(g, oal); w(g, ") ")
-  if t.a != T_VOID && isz > 0 { w(g, cty(g, t.a)); w(g, " v; uint8_t ok;") }
+  if t.a!=T_VOID&&isz > 0:
+   slot=_field_start(g,t.a,0)
+   w(g," v;")
+   _field_end(g,slot)
+   w(g," uint8_t ok;")
   else { w(g, "uint8_t ok;") }
   pad = if osz > isz + 1: osz - isz - 1 else: 0
   if pad > 0 { w(g, " uint8_t _p["); wu(g, pad); w(g, "];") }
   w(g, " };\n")
+  if g.bare:
+   tag=_Tag{prefix="qqo_" id=tid}
+   _layout(&g.out,tag,osz,oal)
+   if isz > 0: _offset(&g.out,tag,"v",0)
+   _offset(&g.out,tag,"ok",isz)
  tvis[tid] = 2
 
 _dfs_struct(g *CGen, sid uint, svis, evis, tvis *Vec<byte>):
@@ -132,13 +278,28 @@ _dfs_struct(g *CGen, sid uint, svis, evis, tvis *Vec<byte>):
    if fal < 1: fal = 1
    if f.off > pool.align_u(cur, fal) { w(g, "uint8_t _p"); wu(g, i); wb(g, '['); wu(g, f.off - cur); w(g, "]; "); cur = f.off }
    if !any && !si.is_packed && sal > fal { w(g, "_Alignas("); wu(g, sal); w(g, ") ") }
-   w(g, cty(g, f.ty)); w(g, " qqm_"); w(g, f.name); w(g, "; ")
+   slot=_field_start(g,f.ty,i,si.is_packed)
+   w(g," qqm_")
+   _field_name(g,si.f_s+i)
+   wb(g,';')
+   _field_end(g,slot)
+   wb(g,' ')
    cur = f.off + fsz; any = true
   if !any:
    if !si.is_packed && sal > 1 { w(g, "_Alignas("); wu(g, sal); w(g, ") ") }
    w(g, "uint8_t _pe["); wu(g, si.size); w(g, "];")
   elif pool.align_u(cur, sal) < si.size { w(g, "uint8_t _pe["); wu(g, si.size - cur); w(g, "]; ") }
  w(g, "};\n")
+ if g.bare:
+  tag=_Tag{prefix="qqs_" id=sid}
+  _layout(&g.out,tag,si.size,si.align)
+  for i..si.f_n:
+   f=g.sm.sfields[si.f_s+i]
+   if g.sm.ty_size(f.ty)==0: continue
+   _begin_offset(&g.out,tag)
+   w(g,"qqm_")
+   _field_name(g,si.f_s+i)
+   _end_offset(&g.out,f.off)
  cgen_extern.define(g,sid)
  svis[sid] = 2
 
@@ -167,7 +328,28 @@ _dfs_enum(g *CGen, eid uint, svis, evis, tvis *Vec<byte>):
    if fsz == 0: continue
    fal = g.sm.ty_align(vf.ty); if fal < 1: fal = 1
    if vf.off > pool.align_u(cur, fal) { w(g, "uint8_t _p"); wu(g, j); wb(g, '['); wu(g, vf.off - cur); w(g, "]; "); cur = vf.off }
-   w(g, cty(g, vf.ty)); w(g, " f"); wu(g, j); w(g, "; "); cur = vf.off + fsz
+   slot=_field_start(g,vf.ty,j)
+   w(g," f")
+   wu(g,j)
+   wb(g,';')
+   _field_end(g,slot)
+   wb(g,' ')
+   cur=vf.off+fsz
   w(g, "} v"); wu(g, i); w(g, "; ")
  w(g, "};\n")
+ if g.bare:
+  tag=_Tag{prefix="qqe_" id=eid}
+  _layout(&g.out,tag,ei.size,ei.align)
+  _offset(&g.out,tag,"tag",0)
+  for i..ei.v_n:
+   v=g.sm.evars[ei.v_s+i]
+   for j..v.f_n:
+    vf=g.sm.vfields[v.f_s+j]
+    if g.sm.ty_size(vf.ty)==0: continue
+    _begin_offset(&g.out,tag)
+    wb(g,'v')
+    wu(g,i)
+    w(g,".f")
+    wu(g,j)
+    _end_offset(&g.out,vf.off)
  evis[eid] = 2

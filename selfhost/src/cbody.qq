@@ -156,6 +156,12 @@ _emit_local(g *CGen, eid, lid, ty uint, implicit bool=true):
   cframe.bind(g, lid, ty); eb_flush(g, m); w(g, ";\n")
  if implicit: push_imp(g, lid, eid != NO)
 
+_emit_failure(g *CGen,sid uint) uses alloc mem:
+ hash=pool.fnv1a_32(g.sm.ctx.stmts[sid].s)
+ if plan=g.coverage:
+  if sid<plan.failures.len: cov_emit.hit(g,plan.failures[sid])
+ emit_fail_u(g,hash)
+
 emit_stmt(g *CGen, sid uint) uses alloc mem:
  st = g.sm.ctx.stmts[sid]; si = g.sm.sinfo[sid]; k = st.kind
  if g.has_lines()&&g.cur_fn!=NO: cgen_trap.mark(g,g.sm.fns[g.cur_fn].file,st.line)
@@ -166,22 +172,18 @@ emit_stmt(g *CGen, sid uint) uses alloc mem:
  if k == SK_ASSIGN { _emit_assign(g, sid, st, si); return }
  if k == SK_INCDEC:
   tt = g.sm.einfo[st.a].ty; t = g.sm.tys[tt]
-  ml = g.eb.len; _pin_lval_eb(g, st.a, tt); nl = g.eb.len - ml
+  ml=g.eb.len;cval_slots.pin_lvalue(g,st.a,tt,NO,false);nl=g.eb.len - ml
   if t.kind == tys.K_INT && !t.flag && t.a >= 32:
    eb_span_w(g, ml, nl); w(g, if st.flag: "++;\n" else: "--;\n"); g.eb.len = ml; emit_stmt_acts(g, sid); return
   mr = g.eb.len; ewb(g, '1'); op = if st.flag: BO_ADD else: BO_SUB
   eb_span_w(g, ml, nl); wb(g, '='); w_bin_spans(g, op, tt, ml, nl, mr, 1); w(g, ";\n")
   g.eb.len = ml; emit_stmt_acts(g, sid); return
  if k == SK_RETURN { _emit_return(g, st.a); return }
- if k==SK_FAIL:
-  if plan=g.coverage: cov_emit.probe(g,plan.failures[..],sid)
-  emit_fail_u(g,pool.fnv1a_32(st.s));return
+ if k==SK_FAIL {_emit_failure(g,sid);return}
  if k == SK_GUARD:
   m = g.eb.len; emit_truthy(g, st.a)
   w(g,"if(!(");cov_emit.flush(g,st.a,m);w(g,")){\n")
-  if st.b==GK_FAIL:
-   if plan=g.coverage: cov_emit.probe(g,plan.failures[..],sid)
-   emit_fail_u(g,pool.fnv1a_32(st.s))
+  if st.b==GK_FAIL: _emit_failure(g,sid)
   elif st.b == GK_RETURN: _emit_return(g, st.c)
   elif st.b == GK_BREAK || st.b == GK_CONT: cloop.jump(g, st.b == GK_BREAK)
   w(g, "}\n"); return
@@ -224,7 +226,11 @@ _unpack_field(g *CGen, tm uint, sf tys.SField, to uint):
  if sf.ty != to && g.sm.is_opt(to):
   inner = g.sm.unwrap_opt(to)
   wb(g, '('); w(g, cty(g, to)); w(g, "){.ok=1")
-  if g.sm.ty_size(inner) > 0 { w(g, ",.v="); _unpack_field(g, tm, sf, inner) }
+  if g.sm.ty_size(inner) > 0:
+   slot=cval.is_slot_pointer(g,inner)
+   w(g,if slot: ",._slot0=(uint64_t)(uintptr_t)(" else: ",.v=")
+   _unpack_field(g,tm,sf,inner)
+   if slot: wb(g,')')
   wb(g, '}')
  else:
   if sf.ty != to && g.sm.is_ptr(to) { wb(g, '('); w(g, cty(g, to)); wb(g, ')') }
@@ -266,19 +272,6 @@ _emit_return(g *CGen, eid uint):
   if f.fallible { w(g, "return ("); w_retty(g, f.fallible, f.ret); w(g, "){0};\n") } else { w(g, "return;\n") }
   if g.trace: w(g, "}\n")
 
-_is_packed_lv(g *CGen, eid uint) bool { cur = eid; d = 0; while cur != NO && d < 32 { ex = &g.sm.ctx.exprs[cur]; ei = &g.sm.einfo[cur]; if ei.rk == tys.RK_SELF_FIELD || ei.rk == tys.RK_FIELD { if g.sm.structs[ei.r1].is_packed { return true } } elif ei.rk == tys.RK_WITH_FIELD { if g.sm.structs[ei.r4].is_packed { return true } }; if ex.kind == EK_FIELD || ex.kind == EK_INDEX { cur = ex.a } else { return false }; d++ }; false }
-
-_pin_lval_eb(g *CGen, eid, tt uint, rhs uint=NO):
- ex = g.sm.ctx.exprs[eid]; ei = g.sm.einfo[eid]
- local = ex.kind == EK_IDENT && ei.rk == tys.RK_LOCAL
- unaligned = !local && _is_packed_lv(g, eid)
- pin = unaligned && rhs != NO && !is_pure_expr(g, rhs)
- m = g.eb.len; emit_lval(g, eid, pin=pin)
- if local || unaligned || !is_addr(g, eid) || eb_is_deref_tmp(g, m): return
- lp = next_tmp(g)
- w(g, cty(g, tt)); w(g, " *"); w_tm(g, lp); w(g, "=&("); eb_flush(g, m); w(g, ");\n")
- ew(g, "(*"); ew_tm(g, lp); ewb(g, ')')
-
 _emit_assign(g *CGen, sid uint, st Stmt, si tys.StmtInfo):
  te = g.sm.ctx.exprs[st.a]
  if te.kind == EK_IDENT && te.s == "_" { emit_discard(g, st.c); return }
@@ -313,16 +306,26 @@ _emit_assign(g *CGen, sid uint, st Stmt, si tys.StmtInfo):
    if re.kind == EK_BINARY && re.a == BO_ADD:
     if g.sm.ctx.exprs[re.b].kind == EK_IDENT && g.sm.einfo[re.b].rk == tys.RK_LOCAL && g.sm.einfo[re.b].r1 == ei.r1 && _try_reassoc_add(g, ei.r1, tt, re.c): return
     if g.sm.ctx.exprs[re.c].kind == EK_IDENT && g.sm.einfo[re.c].rk == tys.RK_LOCAL && g.sm.einfo[re.c].r1 == ei.r1 && _try_reassoc_add(g, ei.r1, tt, re.b): return
- ml = g.eb.len; _pin_lval_eb(g, st.a, tt, st.c); nl = g.eb.len - ml
+ slot=cval.is_slot_pointer(g,tt)&&(ei.rk in tys.RK_FIELD,tys.RK_SELF_FIELD,tys.RK_WITH_FIELD)
+ ml=g.eb.len;cval_slots.pin_lvalue(g,st.a,tt,st.c,slot);nl=g.eb.len - ml
  if st.b == AO_SET:
-  mr = g.eb.len; emit_coerce(g, st.c, tt); nr = g.eb.len - mr
-  eb_span_w(g, ml, nl); wb(g, '='); eb_span_w(g, mr, nr); w(g, ";\n"); g.eb.len = ml; emit_stmt_acts(g, sid); return
+  mr=g.eb.len
+  if slot: cval.emit_slot_value(g,st.c,tt)
+  else: emit_coerce(g,st.c,tt)
+  eb_span_w(g,ml,nl)
+  wb(g,'=')
+  eb_span_w(g,mr,g.eb.len - mr)
+  w(g,";\n")
+  g.eb.len=ml;emit_stmt_acts(g,sid);return
  if st.b == AO_QQ:
   w(g,"if(!");cov_emit.present(g,st.a,ml,nl);w(g,"){\n")
   ut = g.sm.unwrap_opt(tt); mr = g.eb.len; emit_coerce(g, st.c, ut); nr = g.eb.len - mr
   if g.sm.ty_size(ut) == 0:
    if nr > 0 { w(g, "(void)("); eb_span_w(g, mr, nr); w(g, ");") }
    wb(g, '(')
+  elif cval.is_slot_pointer(g,ut):
+   wb(g,'(');eb_span_w(g,ml,nl);w(g,")._slot0=(uint64_t)(uintptr_t)(")
+   eb_span_w(g,mr,nr);w(g,");(")
   else { wb(g, '('); eb_span_w(g, ml, nl); w(g, ").v="); eb_span_w(g, mr, nr); w(g, ";(") }
   eb_span_w(g, ml, nl); w(g, ").ok=1;\n}\n"); g.eb.len = ml; emit_stmt_acts(g, sid); return
  if st.b == AO_MAX || st.b == AO_MIN:
@@ -332,8 +335,10 @@ _emit_assign(g *CGen, sid uint, st Stmt, si tys.StmtInfo):
   g.eb.len = ml; emit_stmt_acts(g, sid); return
  bop = ao_to_bo(st.b); if bop == 0: bop = BO_ADD
  mr = g.eb.len; emit_expr(g, st.c); nr = g.eb.len - mr
- eb_span_w(g,ml,nl);wb(g,'=');w_bin_spans(g,bop,tt,ml,nl,mr,nr,st.file,st.line)
- w(g,";\n");g.eb.len=ml;emit_stmt_acts(g,sid)
+ eb_span_w(g,ml,nl);wb(g,'=')
+ if slot: w(g,"(uint64_t)(uintptr_t)(")
+ w_bin_spans(g,bop,tt,ml,nl,mr,nr,st.file,st.line)
+ w(g,if slot: ");\n" else: ";\n");g.eb.len=ml;emit_stmt_acts(g,sid)
 
 emit_if_val(g *CGen, id uint, rk, rid uint, rty uint) uses alloc mem:
  d = g.sm.ctx.ifs[id]; w(g, "{\n"); ct = g.sm.einfo[d.cond].ty; b0 = g.clean.len
@@ -441,7 +446,10 @@ _emit_pat_cond(g *CGen, st, sty, pid uint):
   if pt.neg { w(g, "(0ULL-"); wu(g, pt.ival); w(g, "ULL)") } else { wu(g, pt.ival); w(g, "ULL") }
   return
  if k == PK_CHAR { _w_scrut_u64(g, st, sty); w(g, "=="); wu(g, pt.ival); w(g, "ULL"); return }
- ps = ""; if bk_util.pat_str(g.sm, pid, &ps) { cgen.string_eq(g, false); w_tm(g, st); w(g, ",(qqt_str){(uint8_t*)"); w_cstr(g, ps); wb(g, ','); wu(g, ps.len); w(g, "ULL})"); return }
+ ps=""
+ if bk_util.pat_str(g.sm,pid,&ps):
+  cgen.string_eq(g,false);w_tm(g,st);wb(g,',')
+  cgen_str_slot.literal(&g.out,g.bare,ps);wb(g,')');return
  pi = g.sm.pinfo[pid]
  if !pi.is_const && pi.vid == NO { wb(g, '0'); return }
  if bk_util.is_tagged_pat(g.sm, sty, pi) { w_tm(g, st); w(g, ".tag=="); wu(g, pi.vid); wb(g, 'U') }

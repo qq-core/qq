@@ -1,0 +1,96 @@
+/// Links the Cortex-M4 MPS2 image using Clang and LLD, with no hosted runtime.
+import pool.*
+
+_start() Buf uses alloc:
+ b=str.buf_with_cap(256)
+ b.push(".syntax unified\n.cpu cortex-m4\n.thumb\n")
+ b.push(".section .vectors, \"a\", %progbits\n.word 0x20010000\n.word reset\n.rept 14\n.word fault\n.endr\n")
+ b.push(".section .text.reset, \"ax\", %progbits\n.global reset\n.thumb_func\nreset:\n")
+ b.push(" movs r0,#0\n movs r1,#0\n bl main\n.thumb_func\nfault:\n wfi\n b fault\n")
+ // Clang may lower even local zero initialization to an EABI call.
+ b.push(".section .text.qq_memclr, \"ax\", %progbits\n")
+ b.push(r".global __aeabi_memclr,__aeabi_memclr4,__aeabi_memclr8
+.thumb_func
+__aeabi_memclr:
+ cbz r1,2f
+ movs r2,#0
+1:
+ subs r1,#1
+ strb r2,[r0,r1]
+ bne 1b
+2:
+ bx lr
+.thumb_set __aeabi_memclr4,__aeabi_memclr
+.thumb_set __aeabi_memclr8,__aeabi_memclr
+")
+ b.push(".section .text.qq_memcpy, \"ax\", %progbits\n")
+ b.push(r".global __aeabi_memcpy,__aeabi_memcpy4,__aeabi_memcpy8
+.thumb_func
+__aeabi_memcpy:
+ mov r12,r0
+ cbz r2,2f
+1:
+ ldrb r3,[r1]
+ strb r3,[r0]
+ adds r1,#1
+ adds r0,#1
+ subs r2,#1
+ bne 1b
+2:
+ mov r0,r12
+ bx lr
+.thumb_set __aeabi_memcpy4,__aeabi_memcpy
+.thumb_set __aeabi_memcpy8,__aeabi_memcpy
+")
+ b
+
+_layout() Buf uses alloc:
+ b=str.buf_with_cap(384)
+ b.push(r"ENTRY(reset)
+PHDRS { image PT_LOAD FLAGS(5); }
+SECTIONS {
+ .vectors 0 : { KEEP(*(.vectors)) } :image
+ .text : { KEEP(*(.text.reset)) *(.text*) } :image
+ .rodata : { *(.rodata*) } :image
+ .data : { *(.data*) *(.bss*) *(COMMON) } :image
+")
+ b.push(" ASSERT(SIZEOF(.data)==0, \"no initialized or zeroed RAM in this image\")\n")
+ b.push(" /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) }\n}\n")
+ b
+
+pkg struct Result:
+ ok bool
+ data Buf
+ code_len uint
+ err str
+
+pkg Result.close() uses alloc: data.close()
+
+pkg emit(sp *Pool,c11 str) Result uses io alloc mem:
+ use stage=fs.temp_dir_new("qq_thumb_") !io: return Result{err="cannot create temporary directory for Thumb build"}
+ dir=stage.as_str()
+ defer _=fs.remove_all(dir)
+ start=join2(sp,dir,"/start.S");ld=join2(sp,dir,"/layout.ld")
+ app=join2(sp,dir,"/app.c");elf=join2(sp,dir,"/image.elf")
+ use startup=_start()
+ fs.write_atomic(start,startup.as_str()) !_: return Result{err="cannot stage Thumb startup"}
+ use layout=_layout()
+ fs.write_atomic(ld,layout.as_str()) !_: return Result{err="cannot stage Thumb linker script"}
+ fs.write_atomic(app,c11) !_: return Result{err="cannot stage Thumb C source"}
+ // Outlining can move stack writes into a helper that uses the caller's frame.
+ rc=os.exec(["clang","--target=thumbv7em-none-eabi","-mcpu=cortex-m4","-mthumb","-mfloat-abi=soft",
+  "-std=c11","-Oz","-ffreestanding","-fno-stack-protector","-fno-jump-tables","-nostdinc","-nostdlib",
+  "-mno-outline","-fuse-ld=lld","-Wl,--no-undefined,--gc-sections,--build-id=none",
+  "-T",ld,start,app,"-o",elf])
+ if rc!=0: return Result{err="Thumb link failed with Clang and LLD"}
+ size=fs.size(elf) !io: return Result{err="cannot read Thumb ELF size"}
+ if size>8*1024*1024: return Result{err="Thumb ELF exceeds 8 MiB"}
+ use obj=fs.read_all(elf) !_: return Result{err="cannot read Thumb ELF"}
+ bytes=obj.as_str()
+ im=thumb_elf.extract(bytes)
+ if im.err.len!=0:
+  msg=f"invalid Thumb ELF at offset 0x{im.err_off:x}: {im.err}"
+  return Result{err=sp.dup(msg.as_str())}
+ data=str.buf_with_cap(im.size)
+ data.push(bytes[im.offset..im.offset+im.size])
+ Result{ok=true =data code_len=im.code_len}

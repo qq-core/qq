@@ -1,6 +1,7 @@
 /// Evaluate each fallible operand once before catch dispatch or propagation.
 import ast.*
 import cgen.*
+import cgen_str_slot
 import tys.*
 
 pkg result(g *CGen,eid,inner,ty uint) uint uses alloc mem:
@@ -22,12 +23,20 @@ emit_catch_bind(g *CGen,rt,ai uint) uses alloc mem:
  if g.sm.ctx.carms[ai].bind.len==0||ai>=g.sm.carm_var.len||g.sm.carm_var[ai]==NO: return
  vid=g.sm.carm_var[ai];es=g.sm.carm_es[ai];en=g.sm.carm_en[ai]
  cframe.bind(g,vid,tys.T_STR)
- if en==1 {s=g.sm.strs[es];w(g,"(qqt_str){(uint8_t*)");w_cstr(g,s);wb(g,',');wu(g,s.len);w(g,"ULL};\n");return}
- w(g,"(qqt_str){(uint8_t*)\"unknown\",7ULL};\n")
+ if en==1:
+  cgen_str_slot.name(&g.out,g.bare,g.sm,es);w(g,";\n");return
+ cgen_str_slot.literal(&g.out,g.bare,"unknown");w(g,";\n")
  for j..en:
-  s=g.sm.strs[es+j]
+  hash=pool.fnv1a_32(g.sm.strs[es+j])
   if j > 0: w(g,"else ")
-  w(g,"if(");w_tm(g,rt);w(g,".e==");wu(g,pool.fnv1a_32(s));w(g,"U)");w_lv(g,vid);w(g,"=(qqt_str){(uint8_t*)");w_cstr(g,s);wb(g,',');wu(g,s.len);w(g,"ULL};\n")
+  w(g,"if(")
+  w_tm(g,rt)
+  w(g,".e==")
+  wu(g,hash)
+  w(g,"U)")
+  w_lv(g,vid)
+  wb(g,'=')
+  cgen_str_slot.name(&g.out,g.bare,g.sm,es+j);w(g,";\n")
 
 pkg emit(g *CGen,eid uint,ex Expr,ei ExprInfo) uses alloc mem:
  ii=g.sm.einfo[ex.a]
