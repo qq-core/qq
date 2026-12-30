@@ -61,9 +61,8 @@ _place(g *XGen,args const *Vec<Arg>,hidden,tmp uint) uint:
 
 _result(g *XGen,ty,dst,tmp,size,hidden uint):
  if g.sm.is_float(ty): g.a.mov_rx(ty==T_F64,RAX,0)
- elif ty==T_BOOL: g.a.movzx8(RAX,RAX)
  elif g.sm.tys[ty].kind==K_ENUM: g.a.mov_rr32(RAX,RAX)
- elif tmp==0: norm_reg(g,RAX,ty)
+ elif tmp==0: x64_ext_call.move_scalar(g,RAX,RAX,ty)
  else:
   if hidden==0: st64_fp(g,RAX,tmp)
   if dst!=0: emit_copy_fp(g,dst,tmp,size)
@@ -78,11 +77,10 @@ pkg callback(g *XGen,fid uint) uint uses alloc:
  for i..regs:
   ty=g.sm.fparams[f.par_s+i].ty
   rd=x64_rt_linux.arg_reg(true,i)
-  if ty==T_BOOL: g.a.movzx8(rd,rd)
+  if ty==T_BOOL: x64_ext_call.move_scalar(g,rd,rd,ty)
   elif g.sm.is_float(ty): g.a.mov_rx(ty==T_F64,rd,i)
  fp=g.sm.is_float(f.ret)
- // Stack arguments already have the right offsets. Only Booleans need
- // their upper bytes cleared before the internal function reads them.
+ // Stack arguments already have the right offsets. Only Booleans need normalization.
  tail=!fp
  if tail:
   for i in 4..f.par_n:
@@ -96,6 +94,7 @@ pkg callback(g *XGen,fid uint) uint uses alloc:
  for i in 4..f.par_n:
   ty=g.sm.fparams[f.par_s+i].ty
   g.a.load(R11,RBP,(16+i*8) as int,g.sm.ty_size(ty))
+  if ty==T_BOOL: norm_reg(g,R11,ty)
   g.a.store(RSP,(i*8) as int,R11,8)
  call_fn(g,fid)
  if fp: g.a.mov_xr(f.ret==T_F64,0,RAX)

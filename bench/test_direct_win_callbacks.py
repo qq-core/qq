@@ -22,12 +22,15 @@ TARGET = "x86_64-windows"
 DLL = "qq_callbacks.dll"
 BOOL_CASES, BOOL_PROVIDER = hosted_cases(TARGET)
 
-# Only the low byte of the fifth argument belongs to the C Boolean.
+# Pass whole words so C does not convert the low byte to zero or one.
 PROVIDER = FLOAT_PROVIDER + BOOL_PROVIDER + r'''
 __asm__(".text\n.globl qq_stack_bool\nqq_stack_bool:\n"
-        "mov %rcx,%rax\nsub $40,%rsp\nmovq $256,32(%rsp)\n"
-        "mov $1,%ecx\nmov $2,%edx\nmov $3,%r8d\nmov $4,%r9d\n"
+        "mov %rcx,%rax\nsub $40,%rsp\nmov %rdx,32(%rsp)\n"
+        "mov $1,%ecx\nxor $255,%rdx\nmov $3,%r8d\nmov $4,%r9d\n"
         "call *%rax\nadd $40,%rsp\nret\n");
+
+__asm__(".text\n.globl qq_bool_word\nqq_bool_word:\nmov %rdx,%rax\nret\n"
+        ".globl qq_bool_get\nqq_bool_get:\nlea qq_bool_word(%rip),%rax\nret\n");
 
 typedef void (*write_cb)(double *, int, float, double, double);
 
@@ -38,11 +41,29 @@ double qq_write(write_cb f) {
 }
 '''
 
-STACK_BOOL = """extern qq_stack_bool(cb *byte) i32 uses mem
+# Take both addresses so register allocation cannot hide an unnormalized argument.
+STACK_BOOL = """extern qq_stack_bool(cb *byte,bits uint) uint uses mem
+extern qq_bool_word(x f32,bits uint) bool
+extern qq_bool_get() fn(f32,uint) bool
 
-score(a,b,c,d int,active bool) i32: if a+b+c+d==10&&!active: 73 else: 2
+score(a int,b bool,c,d int,e bool) uint uses mem:
+ if a+c+d!=8: return 0xffff
+ p=&b
+ q=&e
+ (*p as uint)|((*q as uint)<<8)
 
-main() int uses mem: if qq_stack_bool(score as *byte)==73: 0 else: 78
+main() int uses mem:
+ call=qq_bool_get()
+ failure int=0
+ for low..256:
+  bits=low|0x8000000000000000
+  expected=(low!=0) as uint
+  if (qq_bool_word(2.5,bits) as uint)!=expected: failure|=1
+  if (call(2.5,bits) as uint)!=expected: failure|=2
+  pair=qq_stack_bool(score as *byte,bits)
+  if (pair&255)!=((low!=255) as uint): failure|=4
+  if (pair>>8)!=expected: failure|=8
+ failure
 """
 
 WRITE = """extern qq_write(cb fn(*f64,i32,f32,f64,f64)) f64 uses mem
@@ -83,6 +104,8 @@ def expected_imports(name):
         return ["qq_float_foreign", "qq_float_identity", "qq_float_remember", "qq_float_same", "qq_float_wide"]
     if name == "erased":
         return ["qq_float_erased"]
+    if name == "stack_bool":
+        return ["qq_bool_get", "qq_bool_word", "qq_stack_bool"]
     return [] if name == "local" else [f"qq_{name}"]
 
 
