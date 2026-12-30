@@ -174,33 +174,26 @@ pass_spec_locals(ins *Vec<WInsn>,np uint,lvt,flg *Vec<byte>) bool uses alloc mem
  for i..n:
   op=trust {ip[i].op as uint};x=trust {ip[i].a}
   if x < np||x>=nloc||flg[x]==0: continue
-  if op==LGET:
-   m=8 as uint
-   if i+1 < n&&trust {ip[i+1].op}==(F64_REINT_I64 as byte): m|=1
-   if i+2 < n&&trust {ip[i+1].op}==(I32_WRAP as byte)&&trust {ip[i+2].op}==(F32_REINT_I32 as byte): m|=2
-   if i+1 < n&&trust {ip[i+1].op}==(I32_WRAP as byte): m|=4
-   flg[x]=((flg[x] as uint) & (m|16)) as byte|8
-  elif op==LSET:
+  // A tee must satisfy both its consumer and its producer.
+  if op in LGET,LTEE:
    m=16 as uint
-   if i > 0:
-    po=trust {ip[i - 1].op as uint};pa=trust {ip[i - 1].a}
-    if po==I64_REINT_F64||po==I64_CONST||po==I64_LD: m|=1
-    if ((i > 1&&trust {ip[i - 2].op}==(I32_REINT_F32 as byte)&&po==I64_ZEXT32)||
-     (po==I64_CONST&&(pa>>32)==0)||po==I64_LD32_U): m|=2
-    if po==I64_ZEXT32||po==I64_SEXT32||po==I64_CONST||((po==I64_LD32_U||po==I64_LD32_S)&&pa <=2)||po==I64_LD8_U: m|=4
-   flg[x]=((flg[x] as uint) & (m|8)) as byte|16
-  elif op==LTEE:
-   m=24 as uint
-   if (i > 0&&(trust {ip[i - 1].op}==(I64_REINT_F64 as byte)||trust {ip[i - 1].op}==(I64_LD as byte))&&
-    i+1 < n&&trust {ip[i+1].op}==(F64_REINT_I64 as byte)): m|=1
-   if (i > 0&&((i > 1&&trust {ip[i - 2].op}==(I32_REINT_F32 as byte)&&
-    trust {ip[i - 1].op}==(I64_ZEXT32 as byte))||trust {ip[i - 1].op}==(I64_LD32_U as byte))&&
-    i+2 < n&&trust {ip[i+1].op}==(I32_WRAP as byte)&&trust {ip[i+2].op}==(F32_REINT_I32 as byte)): m|=2
-   if (i > 0&&(trust {ip[i - 1].op}==(I64_ZEXT32 as byte)||trust {ip[i - 1].op}==(I64_SEXT32 as byte)||
-    ((trust {ip[i - 1].op}==(I64_LD32_U as byte)||trust {ip[i - 1].op}==(I64_LD32_S as byte))&&
-    trust {ip[i - 1].a} <=2)||trust {ip[i - 1].op}==(I64_LD8_U as byte))&&
-    i+1 < n&&trust {ip[i+1].op}==(I32_WRAP as byte)): m|=4
-   flg[x]=((flg[x] as uint) & m) as byte|24
+   if i+1<n:
+    next=trust {ip[i+1].op as uint}
+    if next==F64_REINT_I64: m|=1
+    if next==I32_WRAP:
+     m|=4
+     if i+2<n&&trust {ip[i+2].op}==(F32_REINT_I32 as byte): m|=2
+   flg[x]=(flg[x]&(m as byte))|8
+  if op in LSET,LTEE:
+   m=8 as uint
+   if i>0:
+    po=trust {ip[i-1].op as uint}
+    pa=trust {ip[i-1].a}
+    if po==I64_CONST&&op==LSET: m|=if pa>>32==0: 7 else: 5
+    if po in I64_REINT_F64,I64_LD: m|=1
+    if po==I64_LD32_U||(po==I64_ZEXT32&&i>1&&trust {ip[i-2].op}==(I32_REINT_F32 as byte)): m|=2
+    if (po in I64_ZEXT32,I64_SEXT32,I64_LD8_U)||((po in I64_LD32_U,I64_LD32_S)&&pa<=2): m|=4
+   flg[x]=(flg[x]&(m as byte))|16
  any=false
  for x in np..nloc:
   f=flg[x] as uint
