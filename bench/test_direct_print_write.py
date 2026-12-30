@@ -21,8 +21,10 @@ SOURCE = """main() uses io:
  print_i(-321)
  print_u(654)
  print_f(9.25)
+ puts("")
+ eputs("")
 """
-EXPECTED = (b'first\n-321\n654\n9.25\n', b'second\n')
+EXPECTED = (b'first\n-321\n654\n9.25\n\n', b'second\n\n')
 
 
 def check(strace, qq, probe, source, target, release):
@@ -58,6 +60,8 @@ def check(strace, qq, probe, source, target, release):
         if not match:
             continue
         call, fd, n = match[1], int(match[2]), int(match[3])
+        if n == 0:
+            raise RuntimeError((target, release, 'empty write before newline', row))
         inject(i, call, EXPECTED)
         if n > 1:
             # An injected success suppresses the write. Only its suffix reaches the pipe.

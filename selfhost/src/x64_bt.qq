@@ -95,15 +95,28 @@ _record(g *XGen,site Site,names,headers *Vec<uint>,b,rec *Buf) uint uses alloc:
  g.ro.push(rec.as_str())
  off
 
+_retry_write(a *Asm) uses alloc:
+ p=a.pos()
+ sys(a,SYS_WRITE)
+ a.cmp_i(RAX,-4)
+ a.jcc_pos(CC_E,p)
+
+// The string arrives in RDI and RSI. Only EINTR can warrant retrying a one-byte newline.
+pkg write_line(a *Asm,fd,nl uint) uses alloc:
+ a.test_(RSI,RSI);empty=a.jcc_rel32(CC_E)
+ write_all(a,fd,RDI,RSI)
+ a.patch_here(empty)
+ lea_ro(a,RSI,nl)
+ a.mov_ri64(RDI,fd);a.mov_ri64(RDX,1)
+ _retry_write(a)
+
 // Keep the remaining slice in RSI and RDX across interruptions and short writes.
 pkg write_all(a *Asm,fd,ptr,count uint) uses alloc:
  a.mov_rr(RDX,count)
  a.mov_rr(RSI,ptr)
  a.mov_ri64(RDI,fd)
  retry=a.pos()
- sys(a,SYS_WRITE)
- a.cmp_i(RAX,-4)
- a.jcc_pos(CC_E,retry)
+ _retry_write(a)
  a.test_(RAX,RAX)
  stop=a.jcc_rel32(CC_LE)
  a.add(RSI,RAX)

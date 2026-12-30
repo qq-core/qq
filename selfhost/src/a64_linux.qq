@@ -211,7 +211,7 @@ _emit_puts(a *Asm, nl, fd uint) uint:
  a.patch_cbz_here(j_empty,1)
  emit_ro_addr(a,1,nl)
  a.movz(2,1,0)
- a64_trap.write_all(a,fd,1,2)
+ a64_trap.retry_write(a,fd)
  a.ret()
  p
 
