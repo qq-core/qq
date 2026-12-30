@@ -14,7 +14,7 @@ sum(n int) int:
  tally int=0
  while k>0:
   if k%2==0: tally+=mix(b='\xff',a=tally)
-  else: tally+=k
+  else: tally+=((1 as uint)<<(64-k)) as int
   k-=1
  tally
 main() int: sum(4)
@@ -31,6 +31,7 @@ main() int: sum(4)
  count=0
  backedge=false
  byte_arg=false
+ shifted=false
  calls=0
  for i,needed in live.fn_live:
   if !needed: continue
@@ -41,8 +42,15 @@ main() int: sum(4)
    if block.term.kind==ir.JUMP&&block.term.yes.target < bid: backedge=true
   for v in body.code:
    if v.op==ir.LIT&&v.ty==types.U8&&v.x==255: byte_arg=true
+   if v.op==ir.SHL:
+    count_op=body.code[v.y]
+    assert(count_op.op==ir.SUB&&count_op.ty==types.U64)
+    rhs=body.code[count_op.y]
+    assert(rhs.op==ir.INT_CAST&&rhs.ty==types.U64&&body.code[rhs.x].ty==types.I64)
+    shifted=true
   calls+=body.calls.len
   count++
+ assert(shifted)
  assert(count==3&&calls==2&&backedge&&byte_arg)
  // A different signature must not discard the implicit result of sum.
  table.entries[sm.main_fn].result=types.VOID

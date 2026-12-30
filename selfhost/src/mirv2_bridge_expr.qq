@@ -57,7 +57,11 @@ _pair(b *Builder,op uint,ty byte,x,y,left,right uint,loc ir.SourceLoc) ?uint use
  if left==right||op in BO_SHL,BO_SHR: return binary(b,op,ty,x,y,loc)
  common=b.sm.unify(left,right)
  target=scalar(common)
- if !types.number(target)||!b.sm.can_widen(left,common)||!b.sm.can_widen(right,common): return none
+ if !types.number(target): return none
+ if !b.sm.can_widen(right,common):
+  // Wrapping arithmetic needs only the result bits. A divisor must keep its full value.
+  if ty!=target||!types.integer(target)||!types.integer(scalar(right)): return none
+  if op in BO_DIV,BO_REM&&types.width(target)<64: return none
  if left!=common:
   a=cast(b,x,target,loc) else: return none
   return binary(b,op,ty,a,y,loc)
