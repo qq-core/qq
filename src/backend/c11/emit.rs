@@ -2,7 +2,7 @@ mod memory;
 
 use memory::{emit_addr, emit_load, emit_memop, emit_store, write_ptr_off};
 use super::extern_abi::extern_repr;
-use super::analyze::{FnInfo, LK, analyze_fn, bin_result_kind, branch_layout, is_self_recursive, un_result_kind};
+use super::analyze::{FnInfo, LK, LoopOp, analyze_fn, bin_result_kind, branch_layout, is_self_recursive, un_result_kind};
 use super::{Intrinsic, push_u64, u64_params};
 use crate::mir::{ExternTy, Inst, Local, MBinOp, MUnOp, MirFn, MirProgram, RuntimeFn, Term};
 
@@ -227,8 +227,26 @@ fn emit_inst(s: &mut String, ctx: &mut Ctx<'_>, prog: &MirProgram, ptr_params: &
         }),
         Inst::Bin { dst, op, a, b } => {
             if !ctx.info.is_emitted(*dst) { return; }
-            let rk = bin_result_kind(*op, ctx.kind_of(*a).is_ptr(), ctx.kind_of(*b).is_ptr());
-            ctx.emit_def(s, *dst, rk, |c, out| write_bin(c, out, *op, *a, *b));
+            if let Some(&Some(plan)) = ctx.info.loop_ops.get(dst.0 as usize) {
+                match plan {
+                    LoopOp::Product => {}
+                    LoopOp::ScaledSum { acc, x, shift } => ctx.emit_def(s, *dst, LK::Int, |c, out| {
+                        out.push_str("qq_add_scaled(");
+                        c.write_val(out, LK::Int, acc);
+                        out.push(',');
+                        c.write_val(out, LK::Int, x);
+                        out.push(',');
+                        push_u64(out, u64::from(shift));
+                        out.push(')');
+                    }),
+                    LoopOp::Offset(w) => ctx.emit_def(s, *dst, LK::Ptr, |c, out| memory::allocation_offset(c, out, *a, *b, w)),
+                }
+            } else if ctx.info.kind[dst.0 as usize].is_ptr() {
+                debug_assert!(matches!(op, MBinOp::Add | MBinOp::Sub));
+                ctx.emit_def(s, *dst, LK::Ptr, |c, out| write_ptr_off(c, out, *a, *b, *op == MBinOp::Sub));
+            } else {
+                ctx.emit_def(s, *dst, bin_result_kind(*op), |c, out| write_bin(c, out, *op, *a, *b));
+            }
         }
         Inst::Un { dst, op, a } => {
             if !ctx.info.is_emitted(*dst) { return; }
@@ -319,11 +337,6 @@ fn write_int_args(c: &mut Ctx<'_>, out: &mut String, args: &[Local]) {
 fn write_bin(c: &mut Ctx<'_>, out: &mut String, op: MBinOp, a: Local, b: Local) {
     use MBinOp as O;
     let (ka, kb) = (c.kind_of(a), c.kind_of(b));
-    if op == O::Add && ka.is_ptr() ^ kb.is_ptr() {
-        let (p, o) = if ka.is_ptr() { (a, b) } else { (b, a) };
-        write_ptr_off(c, out, p, o, false); return;
-    }
-    if op == O::Sub && ka.is_ptr() && !kb.is_ptr() { write_ptr_off(c, out, a, b, true); return; }
     if matches!(op, O::Eq | O::Ne)
         && ((ka.is_ptr() && (kb.is_ptr() || c.is_zero(b))) || (kb.is_ptr() && c.is_zero(a)))
     {
@@ -332,6 +345,13 @@ fn write_bin(c: &mut Ctx<'_>, out: &mut String, op: MBinOp, a: Local, b: Local) 
         c.write_val(out, LK::Ptr, b); out.push_str("))"); return;
     }
     let infix = |c: &mut Ctx<'_>, out: &mut String, k: LK, sym: &str| {
+        // An inlined operation loses its assignment, which normally rounds
+        // the result to its declared precision on extended-precision targets.
+        match k {
+            LK::F32 => out.push_str("(float)"),
+            LK::F64 => out.push_str("(double)"),
+            _ => {}
+        }
         out.push('('); c.write_val(out, k, a); out.push_str(sym); c.write_val(out, k, b); out.push(')');
     };
     let cmp = |c: &mut Ctx<'_>, out: &mut String, k: LK, pre: &str, sym: &str| {

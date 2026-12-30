@@ -86,6 +86,23 @@ pub(super) use super::rt_proc::emit_entry_error;
 
 pub(crate) fn emit_rt_helpers(s: &mut String, u: &Used, report_mode: bool, library: bool) {
     use RuntimeFn::*;
+    if u.floats {
+        // An x87 intermediate can round twice even with a cast. Use the
+        // declared precision when GCC's target already includes SSE2.
+        s.push_str("#if defined(__GNUC__) && !defined(__clang__) && defined(__SSE2__) && __FLT_EVAL_METHOD__ == 2\n\
+                    #pragma GCC target(\"fpmath=sse\")\n#endif\n");
+    }
+    if u.mem {
+        // Type 2 gives the minimum remaining extent and zero for unknown sizes.
+        // Other compilers always use the integer path.
+        s.push_str("#if defined(__has_builtin)\n#if __has_builtin(__builtin_dynamic_object_size)\n\
+                    #define QQ_EXTENT(p) ((uint64_t)__builtin_dynamic_object_size(p,2))\n#endif\n#endif\n\
+                    #ifndef QQ_EXTENT\nstatic inline uint64_t qq_unknown_extent(const void *p) { (void)p; return 0; }\n\
+                    #define QQ_EXTENT(p) qq_unknown_extent(p)\n#endif\n\
+                    static inline uint64_t qq_add_scaled(uint64_t a,uint64_t x,unsigned k){\n\
+                    #if defined(__GNUC__) && !defined(__clang__)\n\
+                    return (a+x)+(x<<k);\n#else\nreturn a+x*((1ULL<<k)+1);\n#endif\n}\n");
+    }
     let write_fd = u.has(WriteFd);
     let exit_code = if report_mode {
         "QQ_COLD static _Noreturn void qq_exit(uint64_t c) { fflush(stdout); fprintf(stderr, \"\\x1eQQ_RET %llu 0\\n\", (unsigned long long)c); exit(0); }\n"

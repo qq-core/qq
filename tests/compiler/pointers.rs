@@ -109,6 +109,59 @@ fn arithmetic_and_slice_aliases() {
     );
 }
 
+#[test]
+fn heap_address_word() {
+    // Numeric keys can outlive the object. Checking only the returned bits
+    // would miss a conversion that happens after the pointer becomes invalid.
+    let src = "main() uint uses alloc mem:
+ p = alloc(8)
+ first = p as uint
+ q = realloc(p, 64)
+ second = q as uint
+ free(q)
+ first ^ second
+";
+    let (_, _, prog) = compile_src(src).unwrap();
+    let c = qq::backend::c11::emit_c(&prog, prog.main_fn, true);
+    assert!(c.contains("(uintptr_t)(qq_alloc("));
+    assert!(c.contains("(uintptr_t)(qq_realloc("));
+}
+
+#[test]
+fn wide_word_after_float_copy() {
+    use qq::mir::{BasicBlock, BlockId, Inst, Local, MBinOp, MUnOp, Term};
+
+    // Feed a full word into a local that initially holds f32 bits. With copies
+    // in reverse definition order, four forward scans miss the final width.
+    let (_, _, mut prog) = compile_src("main() uint: 0\n").unwrap();
+    let f = &mut prog.fns[prog.main_fn.unwrap().0 as usize];
+    let [x, a, b, c, d, one, bits, i, end, more] = std::array::from_fn(|n| Local(n as u32));
+    f.locals = 10;
+    f.blocks = vec![
+        BasicBlock {
+            id: BlockId(0),
+            insts: vec![
+                Inst::Const(one, 1), Inst::Const(bits, 32), Inst::Const(end, 5), Inst::Const(i, 0),
+                Inst::Un { dst: x, op: MUnOp::U64ToF32, a: one },
+                Inst::Const(a, 0), Inst::Const(b, 0), Inst::Const(c, 0), Inst::Const(d, 0),
+            ],
+            term: Term::Jump(BlockId(1)),
+        },
+        BasicBlock {
+            id: BlockId(1),
+            insts: vec![
+                Inst::Copy(x, a), Inst::Copy(a, b), Inst::Copy(b, c), Inst::Copy(c, d),
+                Inst::Bin { dst: d, op: MBinOp::Shl, a: one, b: bits },
+                Inst::Bin { dst: i, op: MBinOp::Add, a: i, b: one },
+                Inst::Bin { dst: more, op: MBinOp::LtU, a: i, b: end },
+            ],
+            term: Term::Branch { cond: more, then_bb: BlockId(1), else_bb: BlockId(2) },
+        },
+        BasicBlock { id: BlockId(2), insts: vec![], term: Term::Return { val: Some(x), err: None } },
+    ];
+    run_all_backends("wide_word_after_float_copy", &prog, 1 << 32, None);
+}
+
 fn stack_guard_preserved(unknown_address: bool, call: bool) -> bool {
     use qq::mir::{BasicBlock, BlockId, Inst, Local, MBinOp, TRAP_ASSERT, Term};
 

@@ -115,3 +115,44 @@ pub(super) fn write_ptr_off(c: &mut Ctx<'_>, out: &mut String, base: Local, off:
     c.write_val(out, LK::Int, off);
     out.push(')');
 }
+
+pub(super) fn allocation_offset(
+    c: &mut Ctx<'_>, out: &mut String, base: Local, off: Local, w: super::super::ptr_params::Window,
+) {
+    let extent = |c: &mut Ctx<'_>, s: &mut String| {
+        s.push_str("(QQ_EXTENT(");
+        c.write_val(s, LK::Ptr, base);
+        s.push_str(")>>");
+        push_u64(s, w.shift);
+        s.push(')');
+    };
+    // Unknown extents fold to zero. With a known size, the usual
+    // access stays inside the allocation.
+    out.push_str("(!QQ_UNLIKELY(!(");
+    c.write_val(out, LK::Int, w.index);
+    out.push('<');
+    if let Some((row, limit)) = w.row {
+        c.write_val(out, LK::Int, limit);
+        out.push_str("&&");
+        c.write_val(out, LK::Int, limit);
+        out.push_str("<=");
+        extent(c, out);
+        out.push_str("&&");
+        c.write_val(out, LK::Int, row);
+        out.push_str("<=");
+        extent(c, out);
+        out.push('-');
+        c.write_val(out, LK::Int, limit);
+    } else {
+        extent(c, out);
+    }
+    out.push_str("))?");
+    c.write_val(out, LK::Ptr, base);
+    out.push('+');
+    c.write_val(out, LK::Int, off);
+    out.push_str(":(uint8_t*)(uintptr_t)(");
+    c.write_val(out, LK::Int, base);
+    out.push('+');
+    c.write_val(out, LK::Int, off);
+    out.push_str("))");
+}

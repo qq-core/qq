@@ -168,7 +168,7 @@ def c11_clock_retry(compiler, directory):
         cwd=ROOT, check=True, timeout=30,
     )
     subprocess.run(
-        ["cc", "-std=c11", "-O2", source, ROOT / "bench/fixtures/reactor_clock_retry.c",
+        ["cc", "-std=c11", "-O2", "-Werror", source, ROOT / "bench/fixtures/reactor_clock_retry.c",
          "-Wl,--wrap=clock_gettime,--wrap=epoll_wait", "-pthread", "-lm", "-o", binary],
         cwd=ROOT, check=True, timeout=30,
     )

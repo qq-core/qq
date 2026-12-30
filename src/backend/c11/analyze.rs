@@ -18,29 +18,6 @@ impl LK {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Lat {
-    Top,
-    Int,
-    Ptr,
-    F32,
-    F64,
-}
-
-impl Lat {
-    fn from_lk(k: LK) -> Self {
-        match k { LK::Int => Self::Int, LK::Ptr => Self::Ptr, LK::F32 => Self::F32, LK::F64 => Self::F64 }
-    }
-
-    fn join(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Top, x) | (x, Self::Top) => x,
-            (x, y) if x == y => x,
-            _ => Self::Int,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Hint {
     Top,
     F32,
@@ -58,6 +35,13 @@ impl Hint {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum LoopOp {
+    Offset(super::ptr_params::Window),
+    Product,
+    ScaledSum { acc: Local, x: Local, shift: u32 },
+}
+
 pub(crate) struct FnInfo {
     pub is_param: Vec<bool>,
     pub uses: Vec<u32>,
@@ -65,6 +49,7 @@ pub(crate) struct FnInfo {
     pub inlined: Vec<bool>,
     pub kind: Vec<LK>,
     pub label_used: Vec<bool>,
+    pub(super) loop_ops: Vec<Option<LoopOp>>,
 }
 
 impl FnInfo {
@@ -149,22 +134,11 @@ fn compute_hints(f: &MirFn) -> Vec<Hint> {
     h
 }
 
-fn join_lat(lat: &mut [Lat], changed: &mut bool, d: Local, v: Lat) {
-    let i = d.0 as usize;
-    let n = lat[i].join(v);
-    if n != lat[i] {
-        lat[i] = n;
-        *changed = true;
-    }
-}
-
-pub(crate) fn bin_result_kind(op: MBinOp, a_ptr: bool, b_ptr: bool) -> LK {
+pub(crate) fn bin_result_kind(op: MBinOp) -> LK {
     use MBinOp as O;
     match op {
         O::FAdd32 | O::FSub32 | O::FMul32 | O::FDiv32 => LK::F32,
         O::FAdd64 | O::FSub64 | O::FMul64 | O::FDiv64 => LK::F64,
-        O::Add if a_ptr ^ b_ptr => LK::Ptr,
-        O::Sub if a_ptr && !b_ptr => LK::Ptr,
         _ => LK::Int,
     }
 }
@@ -178,59 +152,39 @@ pub(crate) fn un_result_kind(op: MUnOp) -> LK {
     }
 }
 
-fn compute_kinds(f: &MirFn, f_ptr_params: &[bool], hints: &[Hint]) -> Vec<LK> {
-    let mut lat = vec![Lat::Top; f.locals as usize];
-    for (pi, &p) in f.params.iter().enumerate() {
-        lat[p.0 as usize] = if f_ptr_params[pi] { Lat::Ptr } else { Lat::Int };
-    }
-    for _ in 0..4 {
-        let mut ch = false;
-        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            match inst {
-                Inst::Const(..) => {}
-                Inst::GlobalAddr(d, _) | Inst::GlobalDataAddr(d, _) | Inst::StackAddr(d, _) => {
-                    join_lat(&mut lat, &mut ch, *d, Lat::Ptr);
-                }
-                Inst::Runtime { dst: Some(d), func: RuntimeFn::Alloc | RuntimeFn::Realloc, .. } => {
-                    join_lat(&mut lat, &mut ch, *d, Lat::Ptr);
-                }
-                Inst::Copy(d, a) => {
-                    let av = lat[a.0 as usize];
-                    join_lat(&mut lat, &mut ch, *d, av);
-                }
-                Inst::Bin { dst, op, a, b } => {
-                    let (la, lb) = (lat[a.0 as usize], lat[b.0 as usize]);
-                    let v = if *op == MBinOp::Add && la == Lat::Top && lb == Lat::Top {
-                        Lat::Top
-                    } else {
-                        Lat::from_lk(bin_result_kind(*op, la == Lat::Ptr, lb == Lat::Ptr))
-                    };
-                    join_lat(&mut lat, &mut ch, *dst, v);
-                }
-                Inst::Un { dst, op, .. } => {
-                    join_lat(&mut lat, &mut ch, *dst, Lat::from_lk(un_result_kind(*op)));
-                }
-                Inst::Load { dst, bytes, volatile: false, .. } => {
-                    let v = match (*bytes, hints[dst.0 as usize]) {
-                        (8, Hint::F64) => Lat::F64,
-                        (4, Hint::F32) => Lat::F32,
-                        _ => Lat::Int,
-                    };
-                    join_lat(&mut lat, &mut ch, *dst, v);
-                }
-                _ => for_each_def(inst, |d| join_lat(&mut lat, &mut ch, d, Lat::Int)),
+fn compute_kinds(f: &MirFn, hints: &[Hint], defs: &[u32], constants: &[Option<u64>]) -> Vec<LK> {
+    let mut kinds = vec![Hint::Top; f.locals as usize];
+    for &p in &f.params { kinds[p.0 as usize] = Hint::Other; }
+    let hint = |k| match k {
+        LK::F32 => Hint::F32, LK::F64 => Hint::F64, _ => Hint::Other,
+    };
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        let value = match *inst {
+            Inst::Const(_, 0) => continue,
+            Inst::Copy(_, a) => {
+                // A loop can carry a wider value through any number of copies.
+                // Trust a source kind only after seeing its sole definition.
+                let i = a.0 as usize;
+                if constants[i] == Some(0) { continue; }
+                if defs[i] == 1 && kinds[i] != Hint::Top { kinds[i] } else { Hint::Other }
             }
-        }
-        if !ch { break; }
+            Inst::Bin { op, .. } => hint(bin_result_kind(op)),
+            Inst::Un { op, .. } => hint(un_result_kind(op)),
+            Inst::Load { dst, bytes, volatile: false, .. } => match (bytes, hints[dst.0 as usize]) {
+                (8, Hint::F64) => Hint::F64,
+                (4, Hint::F32) => Hint::F32,
+                _ => Hint::Other,
+            },
+            _ => Hint::Other,
+        };
+        for_each_def(inst, |d| {
+            let k = &mut kinds[d.0 as usize];
+            *k = k.join(value);
+        });
     }
-    lat.into_iter()
-        .map(|l| match l {
-            Lat::Top | Lat::Int => LK::Int,
-            Lat::Ptr => LK::Ptr,
-            Lat::F32 => LK::F32,
-            Lat::F64 => LK::F64,
-        })
-        .collect()
+    kinds.into_iter().map(|k| match k {
+        Hint::F32 => LK::F32, Hint::F64 => LK::F64, _ => LK::Int,
+    }).collect()
 }
 
 fn is_skipped_inst(inst: &Inst, uses: &[u32], const_val: &[Option<u64>]) -> bool {
@@ -329,6 +283,40 @@ fn compute_inline(
     inlined
 }
 
+// A vector multiply by 2^k + 1 can cost more than a shift and two adds.
+// Only fold a product that the existing inliner proved can move to the sum.
+fn scaled_sums(f: &MirFn, defs: &[u32], info: &mut FnInfo) {
+    if info.loop_ops.is_empty() { return; }
+    for bb in &f.blocks {
+        if !matches!(bb.term, Term::Branch { then_bb, .. } if then_bb == bb.id) { continue; }
+        if !bb.insts.iter().any(|inst| matches!(
+            inst, Inst::Bin { dst, .. } if matches!(info.loop_ops[dst.0 as usize], Some(LoopOp::Offset(_)))
+        )) { continue; }
+        let mut product = None;
+        for inst in &bb.insts {
+            let Inst::Bin { dst, op, a, b } = *inst else { continue };
+            let i = dst.0 as usize;
+            if op == MBinOp::Mul && info.inlined[i] {
+                let (x, m) = match (info.const_val[a.0 as usize], info.const_val[b.0 as usize]) {
+                    (Some(m), None) => (b, m),
+                    (None, Some(m)) => (a, m),
+                    _ => continue,
+                };
+                if m > 2 && (m - 1).is_power_of_two() {
+                    product = Some((dst, x, (m - 1).trailing_zeros()));
+                }
+            } else if op == MBinOp::Add && defs[i] == 1 && info.kind[i] == LK::Int
+                && let Some((p, x, shift)) = product && (a == p || b == p)
+            {
+                let acc = if a == p { b } else { a };
+                info.loop_ops[p.0 as usize] = Some(LoopOp::Product);
+                info.loop_ops[i] = Some(LoopOp::ScaledSum { acc, x, shift });
+                product = None;
+            }
+        }
+    }
+}
+
 pub(crate) fn analyze_fn(f: &MirFn, f_ptr_params: &[bool]) -> FnInfo {
     let n = f.locals as usize;
     let (mut is_param, mut defs, mut uses) = (vec![false; n], Vec::new(), vec![0u32; n]);
@@ -352,16 +340,15 @@ pub(crate) fn analyze_fn(f: &MirFn, f_ptr_params: &[bool]) -> FnInfo {
             _ => {}
         }
     }
-    let mut const_val = vec![None; n];
-    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-        if let Inst::Const(d, v) = *inst && !is_param[d.0 as usize] && defs[d.0 as usize] == 1 {
-            const_val[d.0 as usize] = Some(v);
-        }
-    }
+    let const_val = super::ptr_params::constants(f, &defs);
     let hints = compute_hints(f);
-    let kind = compute_kinds(f, f_ptr_params, &hints);
+    let mut kind = compute_kinds(f, &hints, &defs, &const_val);
+    super::ptr_params::object_offsets(f, f_ptr_params, &defs, &const_val, &mut kind);
+    let loop_ops = super::ptr_params::allocation_extents(f, &defs, &const_val, &mut uses, &mut kind);
     let inlined = compute_inline(f, &is_param, &defs, &uses, &const_val);
-    FnInfo { is_param, uses, const_val, inlined, kind, label_used }
+    let mut info = FnInfo { is_param, uses, const_val, inlined, kind, label_used, loop_ops };
+    scaled_sums(f, &defs, &mut info);
+    info
 }
 
 pub(crate) fn is_self_recursive(f: &MirFn) -> bool {
