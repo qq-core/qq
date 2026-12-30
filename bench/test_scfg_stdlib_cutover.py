@@ -180,10 +180,10 @@ def check_imports(binaries, sdk):
         "bk": ("arith_pair", "ret_place", "rotate", "scan", "util"),
         "cli": (
             "atomic", "bench", "check_report", "child_signal_emit", "coverage_flags", "coverage_lcov", "dap",
-            "doc_test", "doctor", "find_output", "find_term", "fmt", "profile", "sdk_hint", "test_cases",
+            "doc_test", "doctor", "find_term", "fmt", "profile", "sdk_hint", "test_cases",
             "test_output", "test_paths", "update", "verify", "view",
         ),
-        "lsp": ("actions", "analysis", "builtins", "lookup", "symbols", "sync", "uri", "watch", "wire"),
+        "lsp": ("actions", "analysis", "builtins", "lookup", "symbols", "sync", "uri", "wire"),
         "interp": ("float", "mt_ctx", "mt_wait", "races", "shadow", "word"),
         "pkg": (
             "audit_rows", "cache_paths", "fetch", "lock", "lock_audit", "mvs", "mvs_peers", "paths", "publish", "semver",
