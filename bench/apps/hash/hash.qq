@@ -24,6 +24,7 @@ read(name str,chunk bytes) Entry!open|read uses io:
   sha.update_bytes(data)
   crc=bytes.crc32_bytes(data,crc)
   size+=n
+ f.close_checked() !write: fail read
  Entry{size digest=sha.finish_bytes() crc}
 
 // walk_dir bounds the file indices to one million and the joined names to 16 MiB.
