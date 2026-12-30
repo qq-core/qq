@@ -3,7 +3,7 @@ struct Section:
  name,off,size,align uint
 
 pkg struct Layout:
- sections Section[6]
+ sections Section[7]
  count,mapped,ro_size,dwarf_size uint
 
 Layout._section(names *Buf,name str,off,size,align uint) uses alloc:
@@ -29,6 +29,9 @@ pkg layout(names *Buf,ro_off,ro_len uint,debug ?const *debug_elf.Build) Layout u
    aranges=abbrev+d.abbrev.len
    out._section(names,".debug_aranges",aranges,dwarf_line.ARANGES_SIZE,1)
    out.dwarf_size=aranges+dwarf_line.ARANGES_SIZE
+   if d.vars.loc.len!=0:
+    out._section(names,".debug_loc",out.dwarf_size,d.vars.loc.len,1)
+    out.dwarf_size+=d.vars.loc.len
  out
 
 // Hosted ELF reserves this slot even without unwind data.
@@ -44,6 +47,7 @@ pkg dwarf_payload(out *Buf,d const *debug_elf.Build,text_va,text_len uint) uses 
  out.push(d.info.as_str())
  out.push(d.abbrev.as_str())
  dwarf_line.aranges(out,text_va,text_len)
+ if d.vars.loc.len!=0: out.push(d.vars.loc.as_str())
 
 pkg Layout.headers(out *Buf,base,dwarf_off uint) uses alloc:
  for i..count:

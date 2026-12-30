@@ -210,36 +210,10 @@ emit_elf64(machine,base_va,page_sz,entry_off uint,text,ro,data str,bss_sz uint,
  shnum=if has_syms: 8 else: 6
  // Only unwind records belong in the mapped image. Debug sections follow
  // the symbol tables and never move a writable segment or change its size.
- frames=0
- header=0
- frame_name=shstr.len
- header_name=0
- line_name=0
- info_name=0
- abbrev_name=0
- ranges_name=0
- loc_name=0
- extra=0
- if d=debug:
-  frames=d.frames
-  if frames!=0:
-   header=d.header
-   shstr.push(".eh_frame\0")
-   header_name=shstr.len
-   shstr.push(".eh_frame_hdr\0")
-   shnum+=2
-  if d.line.len!=0:
-   line_name=shstr.len;shstr.push(".debug_line\0")
-   info_name=shstr.len;shstr.push(".debug_info\0")
-   abbrev_name=shstr.len;shstr.push(".debug_abbrev\0")
-   ranges_name=shstr.len;shstr.push(".debug_aranges\0")
-   extra=d.line.len+d.info.len+d.abbrev.len+dwarf_line.ARANGES_SIZE
-   shnum+=4
-   if d.vars.loc.len!=0:
-    loc_name=shstr.len;shstr.push(".debug_loc\0")
-    extra+=d.vars.loc.len;shnum++
+ unwind=elf_debug_sections.layout(&shstr,l.ro_off,ro.len,debug)
+ shnum+=unwind.count
  debug_off=str_off+shstr.len
- shoff=align_up(debug_off+extra,8)
+ shoff=align_up(debug_off+unwind.dwarf_size,8)
  bss_end = (l.bss_va - l.data_va) + bss_sz
  rw_msz = align_up(if bss_end < 16: 16 else: bss_end, pg)
 
@@ -276,40 +250,20 @@ emit_elf64(machine,base_va,page_sz,entry_off uint,text,ro,data str,bss_sz uint,
   _pad_off(&b, symstr_off); b.push(strtab.as_str())
  _pad_off(&b, str_off)
  b.push(shstr.as_str())
- if d=debug:
-  b.push(d.line.as_str())
-  b.push(d.info.as_str())
-  b.push(d.abbrev.as_str())
-  if d.line.len!=0: dwarf_line.aranges(&b,l.text_va,text.len)
-  if loc_name!=0: b.push(d.vars.loc.as_str())
+ if d=debug: elf_debug_sections.dwarf_payload(&b,d,l.text_va,text.len)
  _pad_off(&b, shoff)
 
  // Section headers: 0=NULL, 1=.text, 2=.rodata, 3=.data, 4=.bss, 5=.shstrtab[, 6=.symtab, 7=.strtab]
  d_shoff = if data.len > 0: l.data_off else: rx_end
  _put_shdr(&b, 0, 0, 0, 0, 0, 0, 0)
  _put_shdr(&b, 1, _SHT_PROGBITS, _SHF_ALLOC | _SHF_EXEC, l.text_va, l.text_off, text.len, 16)
- ro_size=ro.len-frames-header
- _put_shdr(&b,7,_SHT_PROGBITS,_SHF_ALLOC,l.ro_va,l.ro_off,ro_size,16)
+ _put_shdr(&b,7,_SHT_PROGBITS,_SHF_ALLOC,l.ro_va,l.ro_off,unwind.ro_size,16)
  _put_shdr(&b, 15, _SHT_PROGBITS, _SHF_ALLOC | _SHF_WRITE, l.data_va, d_shoff, data.len, 16)
  _put_shdr(&b, 21, _SHT_NOBITS, _SHF_ALLOC | _SHF_WRITE, l.bss_va, data_end, bss_sz, 16)
  _put_shdr(&b, 26, _SHT_STRTAB, 0, 0, str_off, shstr.len, 1)
  if has_syms:
   _put_shdr_ex(&b, 36, _SHT_SYMTAB, 0, 0, sym_off, symtab.len, 7, 1, 8, _SYM_SZ)
   _put_shdr_ex(&b, 44, _SHT_STRTAB, 0, 0, symstr_off, strtab.len, 0, 0, 1, 0)
- if frames!=0:
-  _put_shdr(&b,frame_name,_SHT_PROGBITS,_SHF_ALLOC,l.ro_va+ro_size,l.ro_off+ro_size,frames,8)
-  h=ro_size+frames
-  _put_shdr(&b,header_name,_SHT_PROGBITS,_SHF_ALLOC,l.ro_va+h,l.ro_off+h,header,4)
- if d=debug:
-  if d.line.len!=0:
-   off=debug_off
-   _put_shdr(&b,line_name,_SHT_PROGBITS,0,0,off,d.line.len,1)
-   off+=d.line.len
-   _put_shdr(&b,info_name,_SHT_PROGBITS,0,0,off,d.info.len,1)
-   off+=d.info.len
-   _put_shdr(&b,abbrev_name,_SHT_PROGBITS,0,0,off,d.abbrev.len,1)
-   off+=d.abbrev.len
-   _put_shdr(&b,ranges_name,_SHT_PROGBITS,0,0,off,dwarf_line.ARANGES_SIZE,1)
-   if loc_name!=0: _put_shdr(&b,loc_name,_SHT_PROGBITS,0,0,off+dwarf_line.ARANGES_SIZE,d.vars.loc.len,1)
+ unwind.headers(&b,base_va,debug_off)
  shstr.close()
  b
