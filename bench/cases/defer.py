@@ -23,6 +23,40 @@ def _vec_e123(name, body):
 
 
 CASES = [
+    Case(
+        "postcondition_tail_cleanup", "temporal", "run", "pass",
+        """struct Pair: a,b uint
+struct Guard: out *uint
+Guard.close(): _=stamp(out,7)
+stamp(out *uint,digit uint) bool:
+ *out=*out*10+digit
+ true
+delayed(out *uint) uint ens *out==4 && stamp(out,5):
+ defer: _=stamp(out,3)
+ trust:
+  defer: _=stamp(out,4)
+  6
+guarded(out *uint) uint ens *out==7 && stamp(out,5):
+ defer: _=stamp(out,3)
+ trust:
+  use guard=Guard{out}
+  6
+choose(out *uint,first bool) Pair:
+ if first:
+  defer: _=stamp(out,4)
+  Pair{1,2}
+ else:
+  Pair{7,9}
+main() uses panic:
+ order uint=0
+ assert(delayed(&order)==6 && order==453)
+ order=0
+ assert(guarded(&order)==6 && order==753)
+ order=0
+ assert(choose(&order,false)==Pair{7,9} && order==0)
+ assert(choose(&order,true)==Pair{1,2} && order==4)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
     Case("contract_exit_cleanup", "temporal", "run", "pass", _TRACE + """reject() bool!bad: fail bad
 missing() ?bool: none
 pre(a,b Leaf) bool!bad uses state req reject()?: true

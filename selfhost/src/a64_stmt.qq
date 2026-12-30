@@ -36,7 +36,7 @@ _emit_void_tail(g *AGen,s,n uint) uses alloc mem:
  emit_stmt(g,lsid);emit_default_ret(g);g.clean.len=base
 emit_fn_tail(g *AGen,fid,bs0,bn0 uint) uses alloc mem:
  a64_cfi.scope(g,true);defer a64_cfi.scope(g,false)
- f=g.sm.fns[fid]
+ f=g.sm.fns[fid];base=g.clean.len;defer: g.clean.len=base
  if f.ret==tys.T_VOID {_emit_void_tail(g,bs0,bn0);return}
  if bn0 > 0:
   bs=bs0;bn=bn0
@@ -45,7 +45,7 @@ emit_fn_tail(g *AGen,fid,bs0,bn0 uint) uses alloc mem:
    if !(lst.kind in SK_TRUST,SK_EXPR,SK_IF,SK_MATCH) {_emit_stmts(g,bs,bn);emit_default_ret(g);return}
    _emit_stmts(g,bs,bn - 1,1)
    if g.a.bt.locations()||g.a.bt.symbols: a64_trap.statement(g,lst)
-   if lst.kind==SK_TRUST&&lst.b > 0 {bs=lst.a;bn=lst.b;continue}
+   if lst.kind==SK_TRUST&&lst.b > 0&&(lst.b==1||f.ens_n==0) {bs=lst.a;bn=lst.b;continue}
    if lst.kind==SK_EXPR||lst.kind==SK_IF||lst.kind==SK_MATCH||lst.kind==SK_TRUST:
     if lst.kind==SK_EXPR&&_emit_fast_ret(g,lst.a): return
     if lst.kind==SK_IF&&!g.con.has_ens(fid,f.ens_n,g.release,g.unchecked)&&g.clean.len==0&&g.tco_acc_reg==0:
