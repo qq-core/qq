@@ -215,7 +215,7 @@
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:tcp_local_port|umulh|write_fd)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:tcp_local_port|umulh|volatile_load|volatile_store|write_fd)(?=\\s*(?:<[^>]*>)?\\s*\\()"
         }
       ]
     },

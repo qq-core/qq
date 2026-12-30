@@ -117,7 +117,8 @@
     "seek_fd" "sys_udp" "sleep_ns" "sys_fs_at" "sys_rmdir" "sys_getpid" "sys_random" "sys_rename" "signal_take"
     "sys_reactor" "sys_unix_ms" "sys_clock_ms" "sha256_block" "sys_read_dir" "sys_realpath" "sys_path_kind"
     "sys_hash_seed" "signal_install" "sys_fs_lock_range" "sys_reset_child_signal" "trap" "tcp_accept"
-    "tcp_listen" "tcp_connect" "thread_join" "truncate_fd" "thread_spawn" "tcp_local_port" "umulh" "write_fd"))
+    "tcp_listen" "tcp_connect" "thread_join" "truncate_fd" "thread_spawn" "tcp_local_port" "umulh"
+    "volatile_load" "volatile_store" "write_fd"))
 
 ([
   (named_type . name: (identifier) @type.builtin)
