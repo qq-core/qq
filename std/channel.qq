@@ -159,6 +159,24 @@ test "the last sender leaves queued owners for the receiver and a failed send dr
  if extra=rx.recv(): trap()
  assert(value.strong_count()==1)
 
+test "last receiver drops unread handles across the end of a partially filled queue":
+ for capacity in [3,4]:
+  held=par.shared(1);left=par.shared(2);right=par.shared(3)
+  tx,rx=bounded<par.Shared<uint>>(capacity)
+  for _..capacity-2:
+   assert(tx.try_send(right.clone()))
+   item=rx.try_recv() else trap()
+   assert(item.get()==3)
+  assert(tx.try_send(held.clone())&&tx.try_send(left.clone())&&tx.try_send(right.clone()))
+  first=rx.try_recv() else trap()
+  assert(first.get()==1&&held.strong_count()==2&&left.strong_count()==2&&right.strong_count()==2)
+  // Leave two unread handles across the wrap while the caller keeps the first.
+  rx.close()
+  assert(tx.is_closed())
+  assert(held.strong_count()==2&&left.strong_count()==1&&right.strong_count()==1)
+  first.close()
+  assert(held.strong_count()==1)
+
 struct _Pending: tx Sender<par.Shared<sync.Atomic>>, value par.Shared<sync.Atomic>
 
 _blocked(job _Pending) bool uses alloc sync: job.tx.send(job.value.clone())
