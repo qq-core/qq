@@ -73,6 +73,8 @@ pkg observe(m const *Mir,start uint,data const []byte,other uint,skip const []bo
     BIT_XOR: values[id]=values[v.x]^values[v.y]
     ADD: values[id]=values[v.x]+values[v.y]
     SUB: values[id]=values[v.x]-values[v.y]
+    MUL: values[id]=values[v.x]*values[v.y]
+    SHL: values[id]=values[v.x]<<values[v.y]
     PLACE_INDEX:
      index=values[m.places[v.x].item]
      if (skip.len==0||!skip[id])&&index>=data.len:

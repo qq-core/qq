@@ -7,22 +7,33 @@ import mir2_bounds
 
 /// The view and seed use declaration ordinals. When seed is ~0 the
 /// initial word is literal. An empty view always returns that word.
-struct Reduction: op byte,view,seed,literal uint
+/// ADD returns seed + scale * sum(view) modulo the word width.
+/// BIT_XOR always has scale one.
+struct Reduction: op byte,view,seed,literal,scale uint
 
-// Only a single checked byte address may occur in the whole body.
+// Every checked address must read the same byte in the same iteration.
 // No other operation can trap, change memory or observe evaluation order.
-_index(m const *Mir,safe const []bool) ?uint:
+_index(m const *Mir,safe const []bool,scaled bool) ?uint:
  result=~0 as uint
+ loaded=false
  for id,v in m.code:
   match v.op:
    PARAM,LIT,VIEW_ARG,VIEW_LEN,INT_CAST,ADD,SUB,BIT_XOR,LT,GT,NE: {}
+   MUL,SHL:
+    if !scaled: return none
    PLACE_INDEX:
-    if !safe[id]||result!=~0: return none
+    if !safe[id]: return none
+    p=m.places[v.x]
+    if m.code[p.base].op!=VIEW_ARG||!p.read_only||!p.formal: return none
+    if result!=~0:
+     first=m.places[m.code[result].x]
+     if !scaled||first.root!=p.root||first.item!=p.item: return none
     result=id
    LOAD:
-    if v.ty!=U8||v.x!=result: return none
+    if v.ty!=U8||m.code[v.x].op!=PLACE_INDEX: return none
+    loaded=true
    _: return none
- if result==~0: return none
+ if !loaded: return none
  result
 
 _arg(m const *Mir,e Edge,id uint) ?uint:
@@ -42,13 +53,25 @@ _literal(m const *Mir,id,n uint) bool:
 
 struct Loop: entry,taken,back,done Edge
 
-// A saved length must pass through both transfers unchanged.
+// Resolve a header parameter only if the latch returns the same column.
+// A saved length or hoisted coefficient then has its entry value on every trip.
+Loop.invariant(m const *Mir,id uint) ?uint:
+ initial=_arg(m,entry,id) else: return none
+ out=_arg(m,back,id) else: return none
+ if _arg(m,taken,out)!=id: return none
+ initial
+
 Loop.limit(m const *Mir,id,view uint) bool:
  if _length(m,id,view): return true
- initial=_arg(m,entry,id) else: return false
- if !_length(m,initial,view): return false
- out=_arg(m,back,id) else: return false
- _arg(m,taken,out)==id
+ initial=invariant(m,id) else: return false
+ _length(m,initial,view)
+
+Loop.constant(m const *Mir,id uint) ?uint:
+ if m.code[id].op==LIT: return m.code[id].x
+ column=_arg(m,taken,id) else: return none
+ initial=invariant(m,column) else: return none
+ if m.code[initial].op!=LIT: return none
+ m.code[initial].x
 
 Loop.traverses(m const *Mir,place Place) bool:
  header=m.blocks[entry.target]
@@ -64,9 +87,38 @@ Loop.traverses(m const *Mir,place Place) bool:
   return step.op==ADD&&place.item==step.x&&_literal(m,initial,0)&&limit(m,cond.y,place.root)
  step.op==SUB&&place.item==next&&_literal(m,cond.y,0)&&_length(m,initial,place.root)
 
+// Coefficients of the old accumulator and the one byte read this trip.
+// Stop before any narrow operation could wrap or a large DAG could expand.
+struct Linear: prior,scale uint
+
+Loop.linear(m const *Mir,id,acc,depth uint) ?Linear:
+ v=m.code[id]
+ if depth==0||!(v.ty in I64,U64): return none
+ if v.op==PARAM:
+  if _arg(m,taken,id)!=acc: return none
+  return Linear{prior=1}
+ if v.op==INT_CAST&&m.code[v.x].op==LOAD: return Linear{scale=1}
+ if v.op in ADD,SUB:
+  a=linear(m,v.x,acc,depth-1) else: return none
+  b=linear(m,v.y,acc,depth-1) else: return none
+  if v.op==ADD: return Linear{prior=a.prior+b.prior scale=a.scale+b.scale}
+  return Linear{prior=a.prior-b.prior scale=a.scale-b.scale}
+ if !(v.op in MUL,SHL): return none
+ term=v.x
+ factor=constant(m,v.y)
+ if v.op==MUL&&factor==none:
+  term=v.y
+  factor=constant(m,v.x)
+ n=factor else: return none
+ if v.op==SHL:
+  if n>=64: return none
+  n=(1 as uint)<<n
+ part=linear(m,term,acc,depth-1) else: return none
+ Linear{prior=n*part.prior scale=n*part.scale}
+
 // Trace the returned parameter back through the exit arm. Only the
 // accumulator itself and a widened byte may contribute to the update.
-Loop.recurrence(m const *Mir,index uint) ?Reduction:
+Loop.recurrence(m const *Mir,index uint,scaled bool) ?Reduction:
  exit=m.blocks[done.target]
  value=exit.term.value
  ret=m.code[value]
@@ -75,19 +127,26 @@ Loop.recurrence(m const *Mir,index uint) ?Reduction:
  init=_arg(m,entry,acc) else: return none
  next=_arg(m,back,acc) else: return none
  update=m.code[next]
- if !(update.op in ADD,BIT_XOR)||!(update.ty in I64,U64): return none
- part=update.y
- if _arg(m,taken,update.x)!=acc:
-  if _arg(m,taken,update.y)!=acc: return none
-  part=update.x
- cast=m.code[part]
- if cast.op!=INT_CAST: return none
- read=m.code[cast.x]
- if read.op!=LOAD||read.x!=index: return none
+ if !(update.ty in I64,U64): return none
+ op=update.op
+ scale=1 as uint
+ if scaled&&(op in ADD,SUB):
+  coefficients=linear(m,next,acc,7) else: return none
+  if coefficients.prior!=1: return none
+  op=ADD
+  scale=coefficients.scale
+ else:
+  if !(op in ADD,BIT_XOR): return none
+  part=update.y
+  if _arg(m,taken,update.x)!=acc:
+   if _arg(m,taken,update.y)!=acc: return none
+   part=update.x
+  cast=m.code[part]
+  if cast.op!=INT_CAST||m.code[cast.x].op!=LOAD: return none
  p=m.places[m.code[index].x]
  if !traverses(m,p): return none
  first=m.code[init]
- result=Reduction{op=update.op view=p.root seed=~0}
+ result=Reduction{=op view=p.root seed=~0 =scale}
  if first.op==LIT: result.literal=first.x
  elif first.op==PARAM:
   k=init-m.blocks[0].first
@@ -97,13 +156,12 @@ Loop.recurrence(m const *Mir,index uint) ?Reduction:
 
 /// Replay the declaration and checked addresses before offering the body
 /// to a backend. The backend must respect the view extent even in a tail.
-plan(m const *Mir,table const *Signatures,fid uint) ?Reduction uses alloc:
+plan(m const *Mir,table const *Signatures,fid uint,scaled bool=false) ?Reduction uses alloc:
  if m.blocks.len!=4||m.slots.len!=0||m.fallible||!(m.result in I64,U64): return none
  if m.places.len==0||m.calls.len!=0: return none
  use safe=mir2_bounds.proven(m,table,fid,descending=true) else: return none
- index=_index(m,safe[..]) else: return none
+ index=_index(m,safe[..],scaled) else: return none
  p=m.places[m.code[index].x]
- if m.code[p.base].op!=VIEW_ARG||!p.read_only||!p.formal: return none
  s=table.entries[fid].params
  for k in 0..s.count:
   mode=table.param_modes[s.first+k]
@@ -118,4 +176,4 @@ plan(m const *Mir,table const *Signatures,fid uint) ?Reduction uses alloc:
  latch=m.blocks[h.yes.target].term
  if latch.kind!=JUMP||latch.yes.target!=start.yes.target||m.blocks[h.no.target].term.kind!=RET: return none
  loop=Loop{entry=start.yes taken=h.yes back=latch.yes done=h.no}
- loop.recurrence(m,index)
+ loop.recurrence(m,index,scaled)

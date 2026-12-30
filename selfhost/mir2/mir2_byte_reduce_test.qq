@@ -17,17 +17,20 @@ _build(s Shape,change uint=0) Mir uses alloc:
  n=m.add(Inst{op=VIEW_LEN ty=U64 x=base})
  lo=m.add(Inst{op=LIT ty=U64 x=(change==1) as uint})
  seed=if s.literal: m.add(Inst{op=LIT ty=U64 x=~0}) else: 0
- begin=m.edge(1,[n,seed,if s.reverse: n else: lo])
+ lifted=change in 14,15
+ factor=m.add(Inst{op=LIT ty=U64 x=0x8000_0000_0000_0005})
+ start=if s.reverse: n else: lo
+ begin=if lifted: m.edge(1,[n,seed,start,factor]) else: m.edge(1,[n,seed,start])
  m.finish(entry,Term{kind=JUMP yes=begin})
  h=m.code.len
- header=m.start([U64,U64,U64])
+ header=if lifted: m.start([U64,U64,U64,U64]) else: m.start([U64,U64,U64])
  zero=m.add(Inst{op=LIT ty=U64})
  cond=m.add(Inst{op=if s.reverse: GT else: LT ty=BOOL x=h+2 y=if s.reverse: zero else: h})
- more=m.edge(2,[h+2,h,h+1])
+ more=if lifted: m.edge(2,[h+2,h,h+1,h+3]) else: m.edge(2,[h+2,h,h+1])
  done=m.edge(3,[if change==2: h else: h+1])
  m.finish(header,Term{kind=BRANCH value=cond yes=more no=done})
  p=m.code.len
- body=m.start([U64,U64,U64])
+ body=if lifted: m.start([U64,U64,U64,U64]) else: m.start([U64,U64,U64])
  one=m.add(Inst{op=LIT ty=U64 x=if change==3: 2 else: 1})
  next=m.add(Inst{op=if s.reverse: SUB else: ADD ty=U64 x=p y=one})
  src=m.view(VIEW_ARG,view)
@@ -36,9 +39,25 @@ _build(s Shape,change uint=0) Mir uses alloc:
  b=m.add(Inst{op=LOAD ty=U8 x=sub})
  wide=m.add(Inst{op=INT_CAST ty=U64 x=b})
  old=if change==4: p else: p+2
+ if change in 7,8:
+  fresh=m.view(VIEW_ARG,view)
+  item=if change==7: at else: next
+  again=m.place(PLACE_INDEX,Place{root=s.view base=fresh =item ty=U8 formal=true read_only=true},SourceLoc{line=10 col=3})
+  second=m.add(Inst{op=LOAD ty=U8 x=again})
+  other=m.add(Inst{op=INT_CAST ty=U64 x=second})
+  wide=m.add(Inst{op=ADD ty=U64 x=other y=wide})
+ if change==9:
+  double=m.add(Inst{op=ADD ty=U8 x=b y=b})
+  wide=m.add(Inst{op=INT_CAST ty=U64 x=double})
+ if change in 10,11,12:
+  k=m.add(Inst{op=LIT ty=U64 x=if change==11: 63 else: 17})
+  wide=m.add(Inst{op=if change==11: SHL else: MUL ty=U64 x=wide y=if change==12: old else: k})
+ if lifted: wide=m.add(Inst{op=MUL ty=U64 x=p+3 y=wide})
+ if change==13: old=m.add(Inst{op=ADD ty=U64 x=old y=old})
  sum=m.add(Inst{op=s.op ty=U64 x=if s.reverse: wide else: old y=if s.reverse: old else: wide})
  if change==5: _=m.add(Inst{op=DIV ty=U64 x=p y=p loc=SourceLoc{line=10 col=4}})
- latch=m.edge(1,[if change==6: next else: p+1,sum,next])
+ latch=if lifted: m.edge(1,[p+1,sum,next,if change==15: p else: p+3])
+ else: m.edge(1,[if change==6: next else: p+1,sum,next])
  m.finish(body,Term{kind=JUMP yes=latch})
  exit=m.start([U64])
  m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
@@ -57,7 +76,7 @@ test "replay a complete byte reduction with a literal or reordered argument seed
      use m=_build(Shape{=op view=root =reverse =literal})
      assert(verify.check_body(&m,&table,0)==none)
      r=mir2_byte_reduce.plan(&m,&table,0) else: trap()
-     assert(r.op==op&&r.view==root)
+     assert(r.op==op&&r.view==root&&r.scale==1)
      assert(r.seed==(if literal: ~0 else: 1-root))
      for n in [0,1,7,8,15,16,17,31,32,33,63,64,65]:
       expected=if r.seed==~0: r.literal else: ~17 as uint
@@ -77,3 +96,24 @@ test "decline a partial traversal, different output, changed step, unrelated upd
  use bad=_build(Shape{op=ADD})
  bad.places[0].item=bad.code.len
  assert(mir2_byte_reduce.plan(&bad,&table,0)==none)
+
+test "scale only a complete word sum over one repeated checked byte":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U64))
+ data=[255 as byte,0,128,47,1,7,251,255,9]
+ for reverse in [false,true]:
+  for change in [7,10,11,14]:
+   use m=_build(Shape{op=ADD =reverse},change)
+   assert(verify.check_body(&m,&table,0)==none)
+   assert(mir2_byte_reduce.plan(&m,&table,0)==none)
+   r=mir2_byte_reduce.plan(&m,&table,0,scaled=true) else: trap()
+   assert(r.op==ADD&&r.scale==(if change==7: 2 elif change==10: 17 elif change==11: 1<<63 else: 0x8000_0000_0000_0005))
+   for n in 0..=data.len:
+    sum=0 as uint
+    for x in data[..n]: sum+=x
+    got=observe(&m,~19,data[..n],n)
+    assert(got.trap==0&&got.value==(~19 as uint)+sum*r.scale)
+ for change in [1,2,3,4,5,6,8,9,12,13,15]:
+  use m=_build(Shape{op=ADD},change)
+  assert(verify.check_body(&m,&table,0)==none)
+  assert(mir2_byte_reduce.plan(&m,&table,0,scaled=true)==none)
