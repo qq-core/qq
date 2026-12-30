@@ -6,6 +6,7 @@ struct _Pipe:
 _Pipe.target() str: "-"
 
 _Pipe.publish(src *cli.Input,source,dst str,t const *cli.Transfer) int!read|write|badgzip|bomb|crc uses io alloc:
+ if dst=="-": return t.stdout(src)?
  cli.error("qq-gzip: use - for output in stream mode",2)
 
 main() int uses io alloc: cli.run(_Pipe{})

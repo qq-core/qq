@@ -206,6 +206,41 @@ def check_output_modes(binary, root, env):
                 raise AssertionError("permission handling left a staged file")
 
 
+def check_stdout_aliases(binary, root, env):
+    # A named output replaces a hard link. Appending to stdout writes the original file.
+    archive, link = root / "redirect.gz", root / "redirect-link.gz"
+    prefix = gzip.compress(b"skip", mtime=0)
+    plain = b"redirected input"
+    original = prefix + gzip.compress(plain, mtime=0)
+    archive.write_bytes(original)
+    os.link(archive, link)
+    with archive.open("rb") as source, archive.open("ab") as output:
+        for name in (link, "-"):
+            if name == "-":
+                # Only the open descriptors identify the input after both names disappear.
+                archive.unlink()
+                link.unlink()
+                source.seek(len(prefix))
+            for args in ([name, "-"], ["-d", name, "-"]):
+                offset = source.tell()
+                stdin = source if name == "-" else subprocess.DEVNULL
+                done = subprocess.run([binary, *args], stdin=stdin, stdout=output, stderr=subprocess.PIPE,
+                                      env=env, timeout=30)
+                if done.returncode != 1 or b"output aliases input" not in done.stderr or source.tell() != offset:
+                    raise AssertionError(f"stdout alias accepted: {args}")
+        source.seek(0)
+        if source.read() != original:
+            raise AssertionError("stdout alias changed the input")
+        # A distinct output must succeed from the caller's current offset.
+        source.seek(len(prefix))
+        with (root / "independent").open("w+b") as target:
+            done = subprocess.run([binary, "-d", "-", "-"], stdin=source, stdout=target, stderr=subprocess.PIPE,
+                                  env=env, timeout=30)
+            target.seek(0)
+            if done.returncode or done.stderr or target.read() != plain:
+                raise AssertionError(f"redirected extraction failed: {done.stderr}")
+
+
 def check_linked_output(binary, root, env):
     physical = root / "physical"
     nested = physical / "nested"
@@ -221,7 +256,8 @@ def check_linked_output(binary, root, env):
         raise AssertionError(f"compression through a linked parent failed: {done.stderr}")
 
     output = nested / "output"
-    output.write_bytes(b"previous output")
+    previous = b"previous output"
+    output.write_bytes(previous)
     done = subprocess.run([binary, "-d", archive, link / output.name], capture_output=True, env=env, timeout=20)
     if done.returncode or done.stdout or done.stderr or output.read_bytes() != plain:
         raise AssertionError(f"extraction through a linked parent failed: {done.stderr!r}")
@@ -236,9 +272,10 @@ def check_linked_output(binary, root, env):
             or final_link.read_bytes() != plain):
         raise AssertionError("the final symlink or its referent changed")
 
+    output.write_bytes(previous)
     archive.write_bytes(archive.read_bytes()[:-3])
     done = subprocess.run([binary, "-d", archive, link / output.name], capture_output=True, env=env, timeout=20)
-    if done.returncode != 1 or done.stdout or not done.stderr or output.read_bytes() != plain:
+    if done.returncode != 1 or done.stdout or not done.stderr or output.read_bytes() != previous:
         raise AssertionError(f"failed extraction changed the published file: {done.stderr!r}")
     if set(root.iterdir()) != {physical, link} or set(physical.iterdir()) != {nested, source, archive}:
         raise AssertionError("compression through a linked parent wrote to the wrong directory")
@@ -313,6 +350,7 @@ def main() -> int:
         check_output_modes(binary, root / "modes", child_env)
         if sys.platform in ("linux", "darwin"):
             check_linked_output(binary, root / "links", child_env)
+            check_stdout_aliases(binary, root, child_env)
         source = root / "input.bin"
         original = b"qq-gzip alias protection regression\n" * 5000
         source.write_bytes(original)

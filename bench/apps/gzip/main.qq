@@ -47,6 +47,12 @@ struct _Files:
 _Files.target() str: "OUTPUT|-"
 
 _Files.publish(src *cli.Input,source,dst str,t const *cli.Transfer) int!read|write|badgzip|bomb|crc uses io alloc:
+ if dst=="-":
+  // Compare the open files before a write can extend the input through a hard link.
+  fd=if file=src.file: file.fd else: 0
+  same=fs.same_regular_file(fd,1) !unsupported: false !io: fail write
+  if same: return cli.error("qq-gzip: output aliases input")
+  return t.stdout(src)?
  // On Linux redirected stdin can name the output file. Pipes need no canonical path.
  stdin=source=="-"
  if stdin&&!fs.dir_ops_supported(): return _output(src,none,dst,t)?

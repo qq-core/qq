@@ -38,13 +38,15 @@ pkg Transfer.write_to<W>(src *Input,dst *W)!read|write|badgzip|bomb|crc uses io 
  if decode: _=gzip.decompress_to(src,dst,limit)?
  else: _compress(src,dst,level)?
 
+// A read or checksum error can leave a decoded prefix on stdout.
+pkg Transfer.stdout(src *Input) int!read|write|badgzip|bomb|crc uses io alloc:
+ out _Stdout
+ write_to(src,&out)?
+ 0
+
 Transfer.process<P>(src *Input,source str,target ?str,output P) int!read|write|badgzip|bomb|crc uses io alloc:
- if dst=target:
-  if dst!="-": return output.publish(src,source,dst,self)?
-  // A read or checksum error can leave a decoded prefix on stdout.
-  out _Stdout
-  write_to(src,&out)?
- else: _=gzip.verify(src,limit)?
+ if dst=target: return output.publish(src,source,dst,self)?
+ _=gzip.verify(src,limit)?
  0
 
 _usage(target str) int uses io:
