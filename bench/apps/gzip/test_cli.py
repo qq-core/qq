@@ -48,12 +48,15 @@ def check_descriptor_input(binary, root, env):
     piped = subprocess.run(command, input=plain, capture_output=True, env=env, timeout=30)
     if piped.returncode or piped.stdout or piped.stderr or decode_single_member(output.read_bytes()) != plain:
         raise AssertionError(f"pipe descriptor input failed: {piped.stderr!r}")
-    # The same descriptor path can refer to the destination itself.
+    # Both spellings can refer to the destination itself after shell redirection.
     before = output.read_bytes()
-    with output.open("rb") as regular:
-        alias = subprocess.run(command, stdin=regular, capture_output=True, env=env, timeout=30)
-    if alias.returncode != 1 or b"output aliases input" not in alias.stderr or output.read_bytes() != before:
-        raise AssertionError("regular file descriptor alias was not rejected safely")
+    for name in (source, "-"):
+        for args in ([name, output], ["-d", name, output]):
+            with output.open("rb") as regular:
+                alias = subprocess.run([binary, *args], stdin=regular, capture_output=True, env=env, timeout=30)
+                if (alias.returncode != 1 or b"output aliases input" not in alias.stderr
+                        or regular.tell() or output.read_bytes() != before):
+                    raise AssertionError(f"regular file descriptor alias accepted: {args}")
 
 
 def check_short_reads(binary, root, env):

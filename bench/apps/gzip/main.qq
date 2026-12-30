@@ -47,9 +47,11 @@ struct _Files:
 _Files.target() str: "OUTPUT|-"
 
 _Files.publish(src *cli.Input,source,dst str,t const *cli.Transfer) int!read|write|badgzip|bomb|crc uses io alloc:
- if source=="-": return _output(src,none,dst,t)?
- real=fs.real_path(source) !io:
-  if _pipe(src): return _output(src,none,dst,t)?
+ // On Linux redirected stdin can name the output file. Pipes need no canonical path.
+ stdin=source=="-"
+ if stdin&&!fs.dir_ops_supported(): return _output(src,none,dst,t)?
+ real=fs.real_path(if stdin: "/proc/self/fd/0" else: source) !io:
+  if stdin||_pipe(src): return _output(src,none,dst,t)?
   return cli.error("qq-gzip: cannot resolve input path")
  _output(src,real.as_str(),dst,t)?
 
