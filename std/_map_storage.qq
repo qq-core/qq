@@ -25,14 +25,14 @@ _rehash<M>(m *M) uses alloc mem:
 pkg str_slot<M>(m *M,key str) uint uses alloc mem:
  kp=key.ptr;kl=key.len;if m.cap==0: m.rebuild(16)
  h=if m.keyed: sip13_raw(m.seed,m.k1,kp,kl) else: hash_bytes(kp,kl,m.seed)
- gmask=(m.cap>>3)-1;c=m.ctrl;e=m.ents as *uint
+ gmask=(m.cap>>3)-1;c=m.ctrl;e=m.ents
  tag=0x80|(h>>57);tpat=tag*SWAR_ONES
  g=h&gmask;ft=U64_MAX
  while true:
   w=c[g];em=swar_eq(w,tpat)
   while em!=0:
-   os=ctz(em)>>3;idx=(g<<3)+os;ep=((e as uint)+(idx<<5)) as *uint
-   if ep[3]==h&&ep[1]==kl&&memeq(ep[0] as const *byte,kp,kl): return idx<<1
+   os=ctz(em)>>3;idx=(g<<3)+os;ep=e+idx*map_iter.StrSlot.size
+   if ep.hash==h&&ep.key.len==kl&&memeq(ep.key.ptr,kp,kl): return idx<<1
    em&=em-1
   em=swar_empty(w)
   if em!=0:
