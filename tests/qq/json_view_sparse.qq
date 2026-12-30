@@ -75,8 +75,9 @@ test "aliases check every field of visited records and allow scoped name swaps":
  assert(failed==5&&out.as_str()=="keep")
 
 struct Tree: sub vec.Vec<Tree>
+struct Envelope: item ?Tree
 
-test "recursive sparse updates count both records and vectors toward the limit":
+test "patch and sparse updates count both records and vectors toward the limit":
  tree Tree
  for _..31:
   parent Tree
@@ -84,9 +85,10 @@ test "recursive sparse updates count both records and vectors toward the limit":
   tree=parent
  out=str.buf_new()
  sv.encode_sparse(&tree,&out)?
- start=out.len
- root Tree
- root.sub.push(tree)
- failed=false
- sv.encode_sparse(&root,&out) !badtype: failed=true
- assert(failed&&out.len==start)
+ patch=sv.encode_patch_buf(&tree)?
+ assert(patch.as_str()==out.as_str())
+ root=Envelope{tree}
+ failed=0
+ sv.encode_patch(&root,&out) !badtype: failed++
+ sv.encode_sparse(&root,&out) !badtype: failed++
+ assert(failed==2&&out.as_str()==patch.as_str())

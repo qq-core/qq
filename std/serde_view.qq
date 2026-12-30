@@ -1,5 +1,6 @@
 /// Decode selected JSON fields and encode sparse updates. Use `json_view.read` once for the enclosing object.
 import std/json
+import std/json_ext as jx
 import std/json_view as view
 import std/serde
 import std/str
@@ -36,17 +37,11 @@ patch<T>(field view.Field,dst *T) !serde.SerdeErr uses alloc:
  drop_val(dst)
  *dst=staged
 
-// Only an absent inner optional can request a clear. Serde also encodes non-finite floats as null.
-_explicit_null<T>(v const *T) bool:
- if T.kind=="opt":
-  if x=*v: return _explicit_null(&x)
-  return true
- false
-
 /// Appends a sparse JSON object. Absent top-level optionals are omitted. Use a present outer optional
 /// with an absent inner value to write null. Nested records use ordinary serde encoding.
 /// Pass `keys=["type","name"]` to supply one nonempty, distinct UTF-8 name per field in declaration order.
-/// Invalid keys, malformed UTF-8 and unintentional top-level nulls fail with `badtype`, preserving the output prefix.
+/// Invalid keys, malformed UTF-8, unsupported values, nonfinite numbers or more than 64 nested containers
+/// fail with `badtype` and leave the output prefix unchanged.
 encode_patch<T>(v const *T,out *str.Buf,keys ?const []str=none) !badtype uses alloc:
  if T.kind!="struct": comptime_error("encode_patch requires a record")
  if names=keys:
@@ -58,36 +53,43 @@ encode_patch<T>(v const *T,out *str.Buf,keys ?const []str=none) !badtype uses al
  else: _append<T,bool>(v,out,false)?
 
 _append<T,K>(v const *T,out *str.Buf,keys K) !badtype uses alloc:
- if K.type_id==_Sparse.type_id: _validate<T>(keys.aliases)?
  start=out.len
+ if !_record(v,out,keys,_MAX_DEPTH)||!str.is_utf8(out.as_str()[start..]):
+  out.truncate(start)
+  fail badtype
+
+_record<T,K>(v const *T,out *str.Buf,keys K,remaining uint) bool uses alloc:
+ if remaining==0: return false
+ if K.type_id==_Sparse.type_id:
+  _validate<T>(keys.aliases) !badtype: return false
+ child=if K.type_id==_Sparse.type_id: keys else: _Nested{}
  out.push_byte('{')
  first=true
  for i,f in T.fields:
-  if f.type.kind=="opt":
+  if K.type_id!=_Nested.type_id&&f.type.kind=="opt":
    if *f.ptr(v)==none: continue
-  if !first: out.push_byte(',')
-  first=false
   name=if K.kind=="slice": keys[i]
   elif K.type_id==_Sparse.type_id: _alias(T.type_id,f.name,keys.aliases)??f.name
   else: f.name
-  json.push_str(out,name)
-  out.push_byte(':')
-  if K.type_id==_Sparse.type_id:
-   _write(f.ptr(v),out,_Sparse{keys.aliases,keys.remaining-1}) !badtype:
-    out.truncate(start)
-    fail badtype
+  if f.type.kind=="uint": json.push_kv_u64(out,first,name,*f.ptr(v) as uint)
+  elif f.type.kind=="int": json.push_kv_i64(out,first,name,*f.ptr(v) as int)
+  elif f.type.kind=="bool": json.push_kv_bool(out,first,name,*f.ptr(v))
+  elif f.type.kind=="str": jx.push_kv_str(out,first,name,*f.ptr(v))
+  elif f.type.type_id==str.Buf.type_id: jx.push_kv_str(out,first,name,f.ptr(v).as_str())
   else:
-   pos=out.len
-   serde.to_json(f.ptr(v),out)
-   if out.as_str()[pos..]=="null"&&!_explicit_null(f.ptr(v)):
-    out.truncate(start)
-    fail badtype
+   if !first: out.push_byte(',')
+   jx.push_str(out,name)
+   if f.type.kind=="opt":
+    if x=*f.ptr(v):
+     out.push_byte(':')
+     if !_write(&x,out,child,remaining-1): return false
+    else: out.push(":null")
+   else:
+    out.push_byte(':')
+    if !_write(f.ptr(v),out,child,remaining-1): return false
+  first=false
  out.push_byte('}')
- if K.type_id==_Sparse.type_id:
-  if keys.remaining!=_MAX_DEPTH: return
- if !str.is_utf8(out.as_str()[start..]):
-  out.truncate(start)
-  fail badtype
+ true
 
 /// Encodes a sparse JSON object into a new owning buffer. Keys follow the same rules as `encode_patch`.
 encode_patch_buf<T>(v const *T,keys ?const []str=none) str.Buf!badtype uses alloc:
@@ -98,7 +100,9 @@ encode_patch_buf<T>(v const *T,keys ?const []str=none) str.Buf!badtype uses allo
 /// Maps a field of one record type to a JSON key, for example `Alias{Button.type_id,"type_","type"}`.
 struct Alias: record uint,field,key str
 
-struct _Sparse: aliases const []Alias,remaining uint
+// Nested patch records include absent fields as null and use their declared names.
+struct _Nested:
+struct _Sparse: aliases const []Alias
 const _MAX_DEPTH uint=64
 
 /// Appends a record, omitting absent fields recursively. A present optional containing `none` writes null.
@@ -113,7 +117,8 @@ encode_sparse<T>(v const *T,out *str.Buf,aliases const []Alias=[]) !badtype uses
   for j..i:
    b=aliases[j]
    if a.record==b.record&&(a.field==b.field||a.key==b.key): fail badtype
- _write(v,out,_Sparse{aliases,_MAX_DEPTH})?
+ if T.origin_id==vec.Vec<byte>.origin_id: fail badtype
+ _append(v,out,_Sparse{aliases})?
 
 /// Encodes a record into a new buffer with the same rules as `encode_sparse`.
 encode_sparse_buf<T>(v const *T,aliases const []Alias=[]) str.Buf!badtype uses alloc:
@@ -136,36 +141,34 @@ _validate<T>(aliases const []Alias) !badtype:
    elif a.key==f.name&&_alias(T.type_id,f.name,aliases)==none: fail badtype
   if !found: fail badtype
 
-_sequence<T>(v const *T,out *str.Buf,keys _Sparse) !badtype uses alloc:
- if keys.remaining==0: fail badtype
- child=_Sparse{keys.aliases,keys.remaining-1}
+_sequence<T,K>(v const *T,out *str.Buf,keys K,remaining uint) bool uses alloc:
+ if remaining==0: return false
  out.push_byte('[')
  if T.kind=="tuple":
   for i,f in T.fields:
    if i>0: out.push_byte(',')
-   _write(f.ptr(v),out,child)?
+   if !_write(f.ptr(v),out,keys,remaining-1): return false
  else:
   for i..(*v).len:
    if i>0: out.push_byte(',')
-   if T.kind=="struct": _write(v.ref(i),out,child)?
-   else: _write(&(*v)[i],out,child)?
+   item=if T.kind=="struct": v.ref(i) else: &(*v)[i]
+   if !_write(item,out,keys,remaining-1): return false
  out.push_byte(']')
+ true
 
-_write<T>(v const *T,out *str.Buf,keys _Sparse) !badtype uses alloc:
+_write<T,K>(v const *T,out *str.Buf,keys K,remaining uint) bool uses alloc:
  if T.kind=="opt":
-  if x=*v: _write(&x,out,keys)?
-  else: out.push("null")
- elif T.origin_id==vec.Vec<byte>.origin_id:
-  if keys.remaining==_MAX_DEPTH: fail badtype
-  _sequence(v,out,keys)?
+  if x=*v: return _write(&x,out,keys,remaining)
+  out.push("null")
+ elif T.origin_id==vec.Vec<byte>.origin_id||T.kind in "tuple","array"||(K.type_id==_Sparse.type_id&&T.kind=="slice"):
+  return _sequence(v,out,keys,remaining)
  elif T.kind=="struct"&&T.type_id!=str.Buf.type_id:
-  if keys.remaining==0: fail badtype
-  _append(v,out,keys)?
- elif T.kind=="tuple"||T.kind=="array"||T.kind=="slice":
-  _sequence(v,out,keys)?
- else:
-  start=out.len
-  serde.to_json(v,out)
-  // Only a missing optional may write null. Serde uses it for nonfinite and unsupported values too.
-  if T.kind!="uint"&&T.kind!="int"&&T.kind!="bool"&&T.kind!="str"&&T.type_id!=str.Buf.type_id:
-   if out.as_str()[start..]=="null": fail badtype
+  return _record(v,out,keys,remaining)
+ elif T.kind=="uint": out.push_u64(*v as uint)
+ elif T.kind=="int": out.push_i64(*v as int)
+ elif T.kind=="bool": out.push_bool(*v)
+ elif T.kind=="str": jx.push_str(out,*v)
+ elif T.type_id==str.Buf.type_id: jx.push_str(out,v.as_str())
+ elif T.kind=="float": return json.push_f64(out,*v as f64)
+ else: serde.to_json_checked(v,out) !_: return false
+ true

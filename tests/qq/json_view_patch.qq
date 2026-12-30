@@ -59,3 +59,26 @@ test "invalid aliases and late encoding errors leave the output prefix unchanged
  change.extra=Details{text="\xed\xa0\x80"}
  sv.encode_patch(&change,&out) !badtype: failed++
  assert(failed==8&&out.as_str()=="keep")
+
+struct Limits: low,high ?f64
+struct Settings: id uint,limits Limits
+
+test "patch distinguishes nested nulls from nonfinite values":
+ out=str.buf_from("\x80prefix")
+ edit=Settings{id=7}
+ sv.encode_patch(&edit,&out)?
+ want="\x80prefix{\"id\":7,\"limits\":{\"low\":null,\"high\":null}}"
+ assert(out.as_str()==want)
+ edit.limits.high=math.inf()
+ bad=false
+ sv.encode_patch(&edit,&out,keys=["id","options"]) !badtype: bad=true
+ assert(bad&&out.as_str()==want)
+
+enum Operation: add(uint)
+struct Actions: ops Operation[1]
+
+test "patch buffer rejects unsupported array elements":
+ edit=Actions{[Operation.add(1)]}
+ bad=false
+ _=sv.encode_patch_buf(&edit) !badtype: bad=true
+ assert(bad)
