@@ -4,6 +4,15 @@ from collections import Counter
 SCHEMA = "qq.profile.v1"
 
 
+# The ELF writer reserves these names for exact runtime ranges without source rows.
+RUNTIME = {"__qq_rt_memmove", "__qq_rt_memzero", "__qq_rt_memset", "__qq_rt_str_eq",
+           "__qq_rt_arg", "__qq_rt_args_len", "__qq_rt$print_u", "__qq_rt$print_i",
+           "__qq_rt_clock_ns", "__qq_rt_clock_ms", "__qq_rt_deadline",
+           "__qq_rt_realpath_walk", "__qq_rt_cstr", "__qq_rt_fmt_u64",
+           "__qq_rt_close", "__qq_rt_open", "__qq_rt_path_kind", "__qq_rt_realpath",
+           "__qq_rt_read", "__qq_rt_write", "__qq_rt_alloc", "__qq_rt_free", "__qq_rt_realloc", "__qq_rt_heap_lock"}
+
+
 def _u64(value):
     return type(value) is int and 0 <= value < 2**64
 
@@ -40,10 +49,16 @@ def _labels(frames, direct):
             if not isinstance(path, str) or not path or not valid:
                 raise ValueError("source assigned to an unrecognized frame")
         if "image_start" in frame or "image_end" in frame:
-            lo, hi = frame["image_start"], frame["image_end"]
+            lo, hi = frame.get("image_start"), frame.get("image_end")
             if not _u64(lo) or not _u64(hi) or not 0 < lo < hi:
                 raise ValueError("invalid native address range")
             ranges.append((lo, hi))
+        if "runtime" in frame:
+            name = frame["name"]
+            if (frame["runtime"] is not True or not direct or path is not None or "alias_count" in frame
+                    or name != frame["symbol"] or name not in RUNTIME or "image_start" not in frame
+                    or key != f'{name}@0x{frame["image_start"]:x}'):
+                raise ValueError("invalid runtime frame")
         if path is not None or "image_start" in frame:
             images.add(frame["image"])
         names[key] = label(frame)

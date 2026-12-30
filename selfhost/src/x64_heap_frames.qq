@@ -1,9 +1,6 @@
 /// Stack states shared by the Linux x86-64 unwinder and the CPU sampler.
 import x64_asm.*
 
-pkg const PRINT_U="__qq_rt$print_u"
-pkg const PRINT_I="__qq_rt$print_i"
-
 // Bytes above interrupted RSP to the return slot. NO means to walk RBP.
 pkg struct Row: pc,skip uint
 pkg struct Heap:
@@ -25,7 +22,7 @@ Heap._begin(name str,start,end uint) uses alloc:
  _step(start,0)
 
 pkg Heap.print(signed bool,start,end uint) uses alloc:
- _begin(if signed: PRINT_I else: PRINT_U,start,end)
+ _begin(if signed: elf64.PRINT_I else: elf64.PRINT_U,start,end)
  _frame(start,end)
 
 // Open checks its mode before the frame.

@@ -8,6 +8,7 @@ pkg const LINUX_RSS="Linux peak RSS is approximate. Small runs can report zero o
 pkg struct Frame:
  id,file,name,image,symbol,label,raw str
  line,column,own,inclusive,start,end,alias_count uint
+ runtime bool
 
 pkg struct Path: off,len,weight uint
 pkg struct Alias: frame uint,symbol,name,file str
@@ -194,14 +195,16 @@ pkg label(sp *pool.Pool,f Frame) str uses alloc mem:
  if f.image in "","?","qq-profiled": return f.name
  pool.join3(sp,f.image,"!",f.name)
 
+_elf_id(f *Frame) bool uses alloc:
+ if f.start==0: return false
+ use key=Buf{}
+ key.push(f.symbol)
+ key.push("@0x")
+ key.push_hex(f.start)
+ f.id==key.as_str()
+
 _source(f *Frame,linux bool) bool uses alloc:
- if linux:
-  if f.start==0||f.line==0: return false
-  use key=Buf{}
-  key.push(f.symbol)
-  key.push("@0x")
-  key.push_hex(f.start)
-  return f.id==key.as_str()
+ if linux: return f.line!=0&&_elf_id(f)
  if !str.starts_with(f.symbol,"qqf_")||f.symbol.len<=4: return false
  for c in f.symbol[4..]: if c<'0'||c>'9': return false
  str.starts_with(f.id,f.symbol)&&(f.symbol.len==f.id.len||f.id[f.symbol.len]=='@')
@@ -240,6 +243,10 @@ _frames(sp *pool.Pool,linux bool,raw_data str) (Vec<Frame>,map.StrMap)!format us
   if raw=value(pair.1,f.get("alias_count")):
    row.alias_count=pos(raw)?
    row.alias_count>=2&&row.line==0 else format
+  if marker=value(pair.1,f.get("runtime")):
+   marker=="true"&&linux&&row.file==""&&row.alias_count==0 else format
+   row.name==row.symbol&&elf64.runtime(row.name)&&_elf_id(&row) else format
+   row.runtime=true
   row.label=label(sp,row)
   keys.set(k,frames.len)
   frames.push(row)

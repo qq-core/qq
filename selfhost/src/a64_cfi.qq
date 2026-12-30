@@ -220,13 +220,10 @@ pkg print_end(a *Asm,start uint,signed bool) uint:
   p.n++
  start
 
-_PRINT_U="__qq_rt$print_u"
-_PRINT_I="__qq_rt$print_i"
-
 _print_symbols(p const *PrintRanges,syms *Vec<elf64.Sym>) uses alloc mem:
  for k..p.n:
   r=p.items[k]
-  name=if r.signed: _PRINT_I else: _PRINT_U
+  name=if r.signed: elf64.PRINT_I else: elf64.PRINT_U
   syms.push(elf64.Sym{=name off=r.start size=r.end-r.start})
   i=syms.len-1
   while i>0&&syms[i].off<syms[i-1].off:
@@ -250,7 +247,7 @@ pkg collect(g *AGen,syms *Vec<elf64.Sym>,main,start uint,d *debug_elf.Build) use
   d.begin(g.sm,g.fn_end[..],4,elf64.EM_AARCH64,s)
   if s.off==start*4: d.w.root(LR)
   elif s.off==main*4: _entry(&d.w,s.off,end)
-  elif s.name in _PRINT_U,_PRINT_I: _print_frame(&d.w,s.off,end)
+  elif s.name in elf64.PRINT_U,elf64.PRINT_I: _print_frame(&d.w,s.off,end)
   elif h<g.a.bt.heap.n&&s.off==g.a.bt.heap.items[h].off:
    _heap(&d.w,g.a.bt.heap.frames[h])
    h++

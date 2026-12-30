@@ -138,17 +138,58 @@ def check(compiler, root):
     require(generic["self"]["delta_pp"] == 0 and generic["name"] == "vec.Vec$u64.push")
     first, second = elf_capture("qqf_work", "a"), elf_capture("qqf_work", "b")
     require(diff(first, second)["hotspots"][0]["name"] == "qqf_work")
-    # Only reserved helpers can match across builds without a source row.
-    for label in ["__qq_rt_memmove", "__qq_rt_realloc", "__qq_rt_read", "__qq_rt_write",
-                  "__qq_rt_clock_ns", "__qq_rt_clock_ms", "__qq_rt_deadline", "__qq_rt_other"]:
-        expected = "[unresolved or shared]" if label == "__qq_rt_other" else label
-        first, second = elf_capture(label, "a"), elf_capture(label, "b")
-        for r in (first, second):
-            frame, = r["frames"].values()
-            del frame["file"], frame["line"]
-        changes = diff(first, second)
-        if changes != compare.compare(first, second, 5) or changes["hotspots"][0]["name"] != expected:
-            raise AssertionError((label, expected, changes))
+    # An earlier linker could give a user function the name of an absent runtime helper.
+    def check_rows(a, b, expected):
+        changes = diff(a, b)
+        require(changes == compare.compare(a, b, 5), changes)
+        rows = {r["name"]: (r["self"]["before"], r["self"]["after"]) for r in changes["hotspots"]}
+        require(rows == expected and len(rows) == len(changes["hotspots"]), (rows, expected))
+
+    def symbol_capture(name, digest, marked=False):
+        saved = elf_capture(name, digest)
+        frame, = saved["frames"].values()
+        del frame["file"], frame["line"]
+        if marked:
+            frame["runtime"] = True
+        return saved
+
+    unknown = "[unresolved or shared]"
+    for label in ("__qq_rt_memmove", "__qq_rt_realloc", "__qq_rt_read", "__qq_rt_write",
+                  "__qq_rt_clock_ns", "__qq_rt_clock_ms", "__qq_rt_deadline", "__qq_rt_arg",
+                  "__qq_rt_args_len", "__qq_rt$print_u", "__qq_rt$print_i"):
+        old = symbol_capture(label, "a")
+        marked = symbol_capture(label, "b", True)
+        check_rows(old, symbol_capture(label, "b"), {unknown: (10, 10)})
+        check_rows(old, marked, {unknown: (10, 0), label: (0, 10)})
+        check_rows(symbol_capture(label, "a", True), marked, {label: (10, 10)})
+    helper = "__qq_rt_arg"
+    first = symbol_capture(helper, "a")
+    check_rows(first, symbol_capture(helper, "a", True), {helper: (10, 10)})
+    second = elf_capture(helper, "b")
+    check_rows(first, second, {unknown: (10, 0), helper: (0, 10)})
+
+    def reject(bad):
+        diff(first, bad, status=1)
+        try:
+            compare.compare(first, bad, 5)
+        except ValueError:
+            return
+        raise AssertionError(bad)
+
+    for name in ("__qq_rt_other", "__qq_rt_arg$7", "__qq_rt$print_f"):
+        reject(symbol_capture(name, "b", True))
+    for change in (dict(runtime=1), dict(alias_count=2), dict(symbol="other"), dict(image_start=63),
+                   dict(file="user.qq", line=1)):
+        bad = symbol_capture(helper, "b", True)
+        frame, = bad["frames"].values()
+        frame.update(change)
+        reject(bad)
+    incomplete = symbol_capture(helper, "b")
+    row, = incomplete["frames"].values()
+    del row["image_start"], row["image_end"], incomplete["leaf_sites"]
+    check_rows(first, incomplete, {unknown: (10, 10)})
+    row["runtime"] = True
+    reject(incomplete)
     inclusive = events_capture(False)
     text = run("--report", write("events.json", inclusive)).stdout
     require(b"inclusive bytes" in text and b"2   0   0   0   16" in text, text)
@@ -283,7 +324,7 @@ main() uses io: print_u(__qq_rt_memmove(8192))
         leaf = frames[-1]
         if leaf["name"] != "__qq_rt_memmove":
             continue
-        if "file" in leaf or frames[-2]["name"] != "copy":
+        if leaf.get("runtime") is not True or "file" in leaf or frames[-2]["name"] != "copy":
             raise AssertionError(frames)
         if not frames[-3]["name"].startswith("__qq_rt_memmove$") or frames[-3]["file"] != "buffers.qq":
             raise AssertionError(frames)

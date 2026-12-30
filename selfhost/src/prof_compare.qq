@@ -76,10 +76,11 @@ _key(f Frame,dup const *map.StrMap,same,elf,direct bool,b *Buf) _Key uses alloc:
  // Signature bridges have no declaration. Keep only exact generated names.
  symbol=elf&&f.start!=0&&f.alias_count==0&&f.name==f.symbol
  bridge=(elf||direct)&&mono_name.profile_bridge(f.name)
- if symbol&&(elf64.runtime(f.name)||bridge)||direct&&bridge:
+ // Older ELF builds could give a user function the exact name of an unused helper.
+ if f.runtime||bridge&&(symbol||direct):
   return _Key{name=f.name image=f.image}
  // An offset or a compiler-generated number identifies only one artifact.
- if !same&&(str.starts_with(f.id,"qqf_")||f.start!=0||f.alias_count!=0||bridge):
+ if !same&&(str.starts_with(f.id,"qqf_")||f.start!=0||f.alias_count!=0||bridge||elf&&elf64.runtime(f.name)):
   return _Key{name="[unresolved or shared]"}
  _Key{name=f.name image=f.image}
 

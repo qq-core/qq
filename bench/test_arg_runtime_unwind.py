@@ -7,7 +7,7 @@ import re
 import shutil
 import tempfile
 
-from direct_host import direct_runner, require_output
+from direct_host import direct_runner, require_output, verified_artifact
 from test_profile_elf import ROOT, check_index, debugger, run
 from validate_bins import _objdump_cmd
 
@@ -16,9 +16,9 @@ ARG = ("__qq_rt_arg", "print_u(arg(n).len)", 2)
 NAMES = {COUNT[0], ARG[0]}
 CASES = {
     "both": ((COUNT, ARG), "2\n5\n2\n0\n21\n"),
-    "count": ((COUNT,), "2\n2\n"),
-    "arg": ((ARG,), "5\n0\n"),
-    "environment": ((), "0\n0\n"),
+    "count": ((COUNT,), "2\n2\n21\n"),
+    "arg": ((ARG,), "5\n0\n21\n"),
+    "environment": ((), "0\n0\n21\n"),
 }
 X64 = "x86_64-linux"
 SYMBOL_MODES = (("--profile",), ("--release", "-g", "--strip-traps"))
@@ -35,9 +35,8 @@ def fixture(readers):
     if not readers:
         source += ' if value=getenv("QQ_ARG_UNWIND_ABSENT"): print_u(value.len) else: print_u(0)\n'
     source += "\nmain() uses io:\n sample(1)\n sample(9)\n"
-    if len(readers) == 2:
-        source += " print_u(__qq_rt_arg(4))\n\n__qq_rt_arg(n uint) uint: n+17\n"
-    return source
+    # The user's function also needs a suffix in builds that omit the reader.
+    return source + " print_u(__qq_rt_arg(4))\n\n__qq_rt_arg(n uint) uint: n+17\n"
 
 
 def instructions(exe, *opts):
@@ -85,13 +84,14 @@ def inspect_symbols(exe, wanted):
     named = [(row[-1], int(row[1], 16), int(row[1], 16) + int(row[2])) for row in funcs if row[-1] in NAMES]
     expected = [(name, *span) for name, span in wanted.items()]
     aliases = [row[-1] for row in funcs if row[-1].startswith(f"{ARG[0]}$")]
-    if sorted(named) != sorted(expected) or (len(wanted) == 2 and len(aliases) != 1):
+    if sorted(named) != sorted(expected) or len(aliases) != 1:
         raise AssertionError((exe, named, expected, aliases))
 
 
 def inspect(exe, target, wanted):
-    if target == X64:
-        inspect_symbols(exe, wanted)
+    # Both sampling targets reserve reader names. Only x64 currently emits the reader symbols.
+    if target in (X64, "aarch64-linux"):
+        inspect_symbols(exe, wanted if target == X64 else {})
     frames = run("readelf", "--debug-dump=frames", exe)
     if frames.stderr or "Contents of the .eh_frame section:" not in frames.stdout:
         raise AssertionError(frames)
@@ -132,7 +132,10 @@ def check(qq, work, target):
         src.write_text(fixture(readers), encoding="utf-8")
         for i, flags in enumerate(SYMBOL_MODES):
             exe = src.with_name(f"{target}-{i}")
-            run(qq, "build", *flags, "--verify-output", "-t", target, "-o", exe, src.name, cwd=src.parent)
+            receipt = exe.with_suffix(".json")
+            run(qq, "build", *flags, "--verify-output", "--receipt", receipt, "-t", target, "-o", exe,
+                src.name, cwd=src.parent)
+            verified_artifact(receipt.read_bytes(), exe, target, True)
             wanted = ranges(exe, target, readers)
             inspect(exe, target, wanted)
             if runner is not None:

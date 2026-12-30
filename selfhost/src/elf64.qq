@@ -117,9 +117,12 @@ pkg const DEADLINE="__qq_rt_deadline"
 pkg const HEAP_LOCK="__qq_rt_heap_lock"
 pkg const ARGS_LEN="__qq_rt_args_len"
 pkg const ARG="__qq_rt_arg"
+pkg const PRINT_U="__qq_rt$print_u"
+pkg const PRINT_I="__qq_rt$print_i"
 
 pkg runtime(name str) bool:
- if name in READ,WRITE,CLOSE,OPEN,PATH_KIND,REALPATH,WALK,CSTR,FMT_U64,ARGS_LEN,ARG: return true
+ if !str.starts_with(name,"__qq_rt"): return false
+ if name in READ,WRITE,CLOSE,OPEN,PATH_KIND,REALPATH,WALK,CSTR,FMT_U64,ARGS_LEN,ARG,PRINT_U,PRINT_I: return true
  name in MOVE,ZERO,FILL,EQUAL,ALLOC,FREE,REALLOC,HEAP_LOCK,CLOCK_NS,CLOCK_MS,DEADLINE
 
 // Stackless memory, file descriptor, decimal and argument helpers.
@@ -187,7 +190,11 @@ collect_fn_syms(sm const *tys.Sema,sp *pool.Pool,fn_pos,fn_end const *Vec<uint>,
    else: mono_name.plain_name(sm,f,&tmp)
    // Generic receivers from different modules may share the same display name.
    if f.is_mono {tmp.push_byte('$');tmp.push_u64(fid)}
-  while used.has(tmp.as_str()) {tmp.push_byte('$');tmp.push_u64(fid)}
+  // A different build can emit a helper that is unused here. Without source
+  // rows the profiler can distinguish user symbols only by the suffix.
+  while used.has(tmp.as_str())||(leaves!=none&&runtime(tmp.as_str())):
+   tmp.push_byte('$')
+   tmp.push_u64(fid)
   name=sp.dup(tmp.as_str())
   used.set(name,0)
   out.push(Sym{name=name off=fn_pos[fid]*scale size=(fn_end[fid]-fn_pos[fid])*scale})

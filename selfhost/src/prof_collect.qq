@@ -57,6 +57,7 @@ _frame(out *Buf,s Site,base uint,id str) uses alloc:
    out.push(",\"file\":")
    json.push_str(out,s.file)
    out.push(f",\"line\":{s.line}")
+  elif elf64.runtime(s.symbol): out.push(",\"runtime\":true")
  out.push_byte('}')
 
 _frames(sp *pool.Pool,t const *Table,out *Buf,ids *Vec<str>) uses alloc mem:

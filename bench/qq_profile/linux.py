@@ -17,10 +17,10 @@ from io import BytesIO
 
 if __package__:
     from . import sampling
-    from .report import UNMAPPED
+    from .report import RUNTIME, UNMAPPED
 else:
     import sampling
-    from report import UNMAPPED
+    from report import RUNTIME, UNMAPPED
 
 
 # ELF e_machine, Linux syscall number.
@@ -41,6 +41,10 @@ class _Symbols:
             raise ValueError("incomplete ELF symbol data")
         # Sort compact offsets instead of retaining a Python object per record.
         order = sorted(range(0, len(table), symbol.size), key=lambda i: struct.unpack_from("<Q", table, i + 8)[0])
+        # In both static Linux backends all user functions precede the generated initializer.
+        # Older compilers could leave a user function with the spelling of an unused helper.
+        init = strings.find(b"\0__qq_init\0") + 1
+        self.runtime_start = None
         for i in order:
             offset, info, _, index, lo, size = symbol.unpack_from(table, i)
             if index != text or info & 15 != 2 or not size:
@@ -53,6 +57,8 @@ class _Symbols:
             self.starts.append(lo)
             self.ends.append(hi)
             self.names.append(offset)
+            if init and offset == init:
+                self.runtime_start = hi
         if not self.starts:
             raise ValueError("missing ELF function symbols")
 
@@ -157,6 +163,8 @@ def _paths(binary, base, ranges, samples):
     for key, addr in entries.items():
         if addr in lines:
             frames[key]["file"], frames[key]["line"] = lines[addr]
+        elif ranges.runtime_start is not None and addr >= ranges.runtime_start and frames[key]["name"] in RUNTIME:
+            frames[key]["runtime"] = True
     paths = {p: i for i, p in enumerate(sorted(stacks))}
     return dict(frames=frames, shared_symbols=owners, stacks=[[list(p), stacks[p]] for p in paths],
                 leaf_sites=sorted([paths[p], offset, n] for (p, offset), n in sites.items()),

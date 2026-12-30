@@ -183,6 +183,35 @@ class Symbols(unittest.TestCase):
         cmd = [QQ, "profile", "--compare", self.root / "before", self.root / "after", "--focus", focus, "--json"]
         return json.loads(subprocess.check_output(cmd, timeout=30))["hotspots"]
 
+    def test_runtime_frames(self):
+        # A historical user symbol can lack source rows. Require a known boundary.
+        for boundary in ("other", "__qq_init"):
+            table = symbols(("__qq_rt_arg", 16, 8), (boundary, 24, 8), ("__qq_rt_args_len", 32, 8))
+            with patch.object(linux, "_lines", return_value={}):
+                frames = linux._paths(Path("p"), 0x1000, table, {(0x1010, 0x1020): 1})["frames"]
+            self.assertNotIn("runtime", frames["__qq_rt_arg@0x10"])
+            self.assertEqual("runtime" in frames["__qq_rt_args_len@0x20"], boundary == "__qq_init")
+
+        src = self.root / "same.qq"
+        src.write_text("""__qq_rt_arg(n uint) uint: n+1
+main() uses io:
+ print_u(__qq_rt_arg(args_len()))
+ print_i(-1)
+""")
+        exe = self.root / "app"
+        for target in ("x86_64-linux", "aarch64-linux"):
+            subprocess.run([QQ, "build", "--profile", "--verify-output", "-t", target, "-o", exe, src],
+                           check=True, timeout=30)
+            _, base, table = linux._elf(exe)
+            samples = {(addr,): 1 for addr in table.starts}
+            frames = linux._paths(exe, base, table, samples)["frames"].values()
+            helpers = {f["name"] for f in frames if f.get("runtime")}
+            self.assertIn("__qq_rt$print_i", helpers)
+            self.assertIn("__qq_rt$print_u", helpers)
+            self.assertNotIn("__qq_rt_arg", helpers)
+            user, = (f for f in frames if f["name"].startswith("__qq_rt_arg$"))
+            self.assertEqual(user["line"], 1)
+
     def test_generic_symbol_identity(self):
         self.check_identity(self.root, "")
 

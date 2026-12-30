@@ -10,14 +10,6 @@ else:
     import report
 
 
-# The ELF writer reserves these names for exact runtime ranges without source rows.
-_RUNTIME = {"__qq_rt_memmove", "__qq_rt_memzero", "__qq_rt_memset", "__qq_rt_str_eq",
-            "__qq_rt_clock_ns", "__qq_rt_clock_ms", "__qq_rt_deadline",
-            "__qq_rt_realpath_walk", "__qq_rt_cstr", "__qq_rt_fmt_u64",
-            "__qq_rt_close", "__qq_rt_open", "__qq_rt_path_kind", "__qq_rt_realpath",
-            "__qq_rt_read", "__qq_rt_write", "__qq_rt_alloc", "__qq_rt_free", "__qq_rt_realloc", "__qq_rt_heap_lock"}
-
-
 _BRIDGE = re.compile(r"__erased\$h[0-9a-f]{64}\.(?:__invoke\$|close)|__read_callback\$h[0-9a-f]{64}")
 
 
@@ -59,11 +51,12 @@ def _identities(profile, duplicates, same_binary, focus, local):
             line = frame.get("line", 0) if (file, name) in duplicates else 0
             col = frame.get("column", 0) if line else 0
             keys[key] = file, name, line, col, ""
-        elif (direct and bridge or
-              elf and frame.get("image_start") and not frame.get("alias_count") and
-              name == frame.get("symbol") and (name in _RUNTIME or bridge)):
+        elif (elf and frame.get("runtime") or direct and bridge or
+              elf and bridge and frame.get("image_start") and not frame.get("alias_count") and
+              name == frame.get("symbol")):
             keys[key] = "", name, 0, 0, frame.get("image", "")
-        elif not same_binary and (bridge or key.startswith("qqf_") or "image_start" in frame or "alias_count" in frame):
+        elif not same_binary and (bridge or key.startswith("qqf_") or elf and name in report.RUNTIME or
+                                  "image_start" in frame or "alias_count" in frame):
             keys[key] = "", "[unresolved or shared]", 0, 0, ""
         else:
             keys[key] = "", name, 0, 0, frame.get("image", "")
