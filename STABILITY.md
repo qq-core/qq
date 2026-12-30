@@ -103,6 +103,10 @@ These codes cover the stable command surface. [Package commands](#package-manage
 - `2` — Invocation or CLI error: unknown flags, missing required arguments, invalid integer limits (for example `--stack-limit` overflow or missing value), or incompatible flag combinations (for example `--atomic` without `--fix`, or `--atomic --dry-run --fix`). When `--json` is passed to `check`/`c`, `safety`, `cost`, `sigs`/`s`, `map`/`m`, or `verify`/`v`, exit `2` emits `{"ok":false,"errors":[{"code":"E001","file":"<input>","line":1,"col":1,"msg":"..."}]}` on `stdout` with empty `stderr`.
 - On success, structured `qq` commands with `--json` emit one JSON value on `stdout`. Timings and child test logs go to `stderr`, which stays empty for clean checks without timings and the exit-2 errors above. On failure, consult the command’s error format before decoding.
 
+With `qq run`, an integer returned by `main` sets the program’s exit status. A status of `2` alone doesn’t tell you whether the command line was wrong.
+
+Save `main() int: 2` as `status.qq` and run `qq run -t interp status.qq`. The program prints nothing and exits with status `2`. Replace the line with `main() uses io: print_u(2)` and run it again. This time it prints `2` and exits with status `0`.
+
 ## CLI JSON Envelopes
 
 The schemas below apply to `qq` unless they explicitly name Stage 0. For example, `qqc sigs --json` labels function effects `effects` where `qq` uses `uses`, and `qqc test --jsonl` retains the Stage 0 stream of one object per case followed by a summary.
@@ -211,7 +215,7 @@ The audit counts source declarations and calls, including unused code. Its JSON 
 
 ### Typed error payloads (`Evolving`)
 
-An error can carry the byte offset where parsing stopped. Save this as `offset.qq` and run `qq run offset.qq`.
+An error can carry the byte offset where parsing stopped. Save this as `offset.qq` and run `qq run -t interp offset.qq`. The assertion passes without printing anything.
 
 ```qq
 type Read=eof|bad(uint)
