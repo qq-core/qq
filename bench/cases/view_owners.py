@@ -14,6 +14,40 @@ struct Holder: p *Table
 
 CASES = [
     *[
+        Case("owner_pointer_retained_" + name + suffix, "temporal", "check", expected,
+             """import std/vec
+keep(p const *Vec<str>,out *Vec<str>) uses alloc: out.push(p.get(0))
+add(a const []str,out *Vec<str>) uses alloc: out.push(a[0])
+touch(out *Vec<str>) uses alloc: out.push("word")
+run(p const *Vec<str>,out *Vec<str>) uses alloc:
+ a=p.as_const_slice()
+ out.push(p.get(0))
+ """ + store + "\n " + use + "\n", selfhost_strict=True)
+        for name, use, code in (
+            ("same_call", "add(p.as_const_slice(),out)", "err:E132"),
+            ("later_read", "touch(out)\n _=a[0]", "err:E130"),
+        )
+        for suffix, store, expected in (
+            ("_after_view", "keep(p,out)", code),
+            ("_views_only", "out.push(p.get(1))", "pass"),
+        )
+    ],
+    *[
+        Case("owner_pointer_retained_field_" + name, "temporal", "check", expected,
+             """import std/str
+struct Pair: a,b str.Buf
+save(p const *Pair,s *str): *s=p.b.as_str()
+run(p *Pair) uses alloc:
+ s=p.a.as_str()
+""" + action + """ p.b.push("word")
+ _=s.len
+""", selfhost_strict=True)
+        for name, action, expected in (
+            ("updated", " save(p,&s)\n", "err:E130"),
+            ("unchanged", "", "pass"),
+        )
+    ],
+    *[
         Case("owner_pointer_field_" + name, "temporal", "check", expected,
              _TABLE + """struct Pair: a,b *Table
 wrap(t *Table) Holder: Holder{t}

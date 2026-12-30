@@ -242,6 +242,9 @@ impl Checker<'_> {
             && owner != v
         {
             st.independent.remove(&v);
+            // The retained pointer supersedes an earlier view of the same owner.
+            st.inherited.remove(&(v, owner));
+            st.fields.remove(&(v, owner));
             st.borrows.entry(v).or_default().insert(owner);
         }
     }
