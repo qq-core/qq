@@ -2,12 +2,13 @@
 /// SSA crosses a block boundary only via an explicit parallel transfer.
 import ir.*
 import mir2_factor
+import mir2_affine
 import mir2_flow: Flow,Link
 import mir2_rewrite: Writer,writer
 import std/vec
 
 struct Recipe: id uint,v Inst
-struct Route: setup Span,count,next,first uint
+struct Route: setup Span,count,next,first,form uint
 struct Motion:
  routes Vec<Route>
  recipes Vec<Recipe>
@@ -42,7 +43,8 @@ Motion.seed(m const *Mir,g const *Flow,path const []uint,entry,back Edge):
   id=head.first+i
   origin[id]=if origin[m.args[back.first+i]]==id: m.args[entry.first+i] else: ~0
 
-Motion.plan(factors *mir2_factor.Factors,m const *Mir,g const *Flow,path const []uint,entry,back Link) uses alloc:
+Motion.plan(factors *mir2_factor.Factors,affine *mir2_affine.Plans,m const *Mir,g const *Flow,
+ path const []uint,entry,back Link) uses alloc:
  if m.blocks[entry.source].term.kind!=JUMP||routes[entry.source].count!=0: return
  for node in path:
   if routes[node].count!=0: return
@@ -82,17 +84,21 @@ Motion.plan(factors *mir2_factor.Factors,m const *Mir,g const *Flow,path const [
     tags.push(v.ty)
     count++
     position[id]=count
+ form=0
+ if count==0&&recipes.len>start:
+  form=affine.scan(m,origin[..],path)
+  if form!=0: count=affine.register(form,&tags)
  if count==0:
   recipes.truncate(start)
   return
  header=entry.edge.target
- routes[entry.source]=Route{setup=Span{first=start count=recipes.len-start} =count next=header}
+ routes[entry.source]=Route{setup=Span{first=start count=recipes.len-start} =count next=header =form}
  next=header
  for node in path:
   routes[node]=Route{=count =next first=tags.len-count}
   next=node
 
-Motion.discover(factors *mir2_factor.Factors,m const *Mir,g const *Flow) uses alloc:
+Motion.discover(factors *mir2_factor.Factors,affine *mir2_affine.Plans,m const *Mir,g const *Flow) uses alloc:
  use path=vec.new<uint>()
  for header in g.order:
   links=g.predecessors(header)
@@ -102,13 +108,13 @@ Motion.discover(factors *mir2_factor.Factors,m const *Mir,g const *Flow) uses al
   back=links[1-first]
   if g.rank[entry.source]>=g.rank[header]||g.rank[back.source]<g.rank[header]: continue
   if !_chain(g,header,back.source,&path): continue
-  plan(factors,m,g,path[..],entry,back)
+  plan(factors,affine,m,g,path[..],entry,back)
 
 _edge(m const *Mir,out *Mir,w *Writer,e Edge,route Route,extra const []uint) Edge uses alloc:
  if route.count!=0&&route.next==e.target: return w.transfer(m,out,e,e.target,extra=extra)
  w.transfer(m,out,e,e.target)
 
-Motion.rebuild(factors const *mir2_factor.Factors,m const *Mir,out *Mir) uses alloc:
+Motion.rebuild(factors const *mir2_factor.Factors,affine const *mir2_affine.Plans,m const *Mir,out *Mir) uses alloc:
  use w=writer(m,out)
  use extra=vec.new<uint>()
  for i,b in m.blocks:
@@ -129,6 +135,8 @@ Motion.rebuild(factors const *mir2_factor.Factors,m const *Mir,out *Mir) uses al
      v=m.code[id]
      value=out.add(Inst{op=MUL ty=v.ty x=w.ids[factors.operand(id)] y=value loc=v.loc})
     w.ids[id]=value
+   elif update=affine.update(id,m.code[id],out,w.ids[..],extra[..]):
+    w.ids[id]=update
    else:
     value=w.emit(m,out,m.code[id])
     w.ids[id]=value
@@ -136,6 +144,7 @@ Motion.rebuild(factors const *mir2_factor.Factors,m const *Mir,out *Mir) uses al
    value=w.emit(m,out,r.v)
    w.ids[r.id]=value
    if position[r.id]!=0: extra.push(value)
+  if route.form!=0: affine.prepare(route.form,out,w.ids[..],&extra,b.term.loc)
   t=b.term
   if t.kind in RET,BRANCH: t.value=w.ids[t.value]
   if t.kind in JUMP,BRANCH: t.yes=_edge(m,out,&w,t.yes,route,extra[..])
@@ -146,7 +155,8 @@ pkg lift(m const *Mir,g const *Flow,out *Mir) bool uses alloc:
  use motion=Motion{routes=vec.filled(m.blocks.len,Route{}) origin=vec.filled<uint>(m.code.len,~0)
   position=vec.zeros<uint>(m.code.len)}
  use factors=mir2_factor.Factors{}
- motion.discover(&factors,m,g)
+ use affine=mir2_affine.Plans{}
+ motion.discover(&factors,&affine,m,g)
  if motion.recipes.len==0: return false
- motion.rebuild(&factors,m,out)
+ motion.rebuild(&factors,&affine,m,out)
  true

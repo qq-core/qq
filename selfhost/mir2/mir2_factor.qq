@@ -2,7 +2,7 @@
 /// Fixed-width integer addition, subtraction and multiplication all wrap
 /// at the same width. Division, casts and shifts are never reassociated.
 import ir.*
-import mir2_flow: Flow
+import mir2_flow: Flow,binary,word,supported
 import mir2_gvn
 import std/vec
 import std/mem
@@ -24,27 +24,36 @@ _candidate(m const *Mir,b Block) bool:
   if (v.op in ADD,SUB)&&m.code[v.x].op==MUL&&m.code[v.y].op==MUL: return true
  false
 
-Factors.count(m const *Mir,b Block):
+// Count only verified word operands. Callers must discard the block
+// on failure since the reader table can then be incomplete.
+pkg count(m const *Mir,b Block,readers []uint) bool:
  for i in b.first+b.params..b.end:
   v=m.code[i]
+  if binary(v.op):
+   readers[v.x]++
+   readers[v.y]++
+   continue
   match v.op:
    LIT: {}
    CALL:
+    if !word(m,v): return false
     s=m.calls[v.x].args
     for j in s.first..s.first+s.count: readers[m.args[j]]++
    INT_CAST: readers[v.x]++
-   _:
-    readers[v.x]++
-    readers[v.y]++
+   _: return false
  t=b.term
+ if !(t.kind in RET,BRANCH,JUMP,TRAP)||t.kind==RET&&m.result==0: return false
  if t.kind in RET,BRANCH: readers[t.value]++
  for arm in 0..successor_count(t):
   e=m.successor(t,arm)
   for j in e.first..e.first+e.count: readers[m.args[j]]++
+ true
 
 pkg scan(f *Factors,m const *Mir,g const *Flow,b Block,origin const []uint) bool uses alloc:
  if !_candidate(m,b): return false
  if f.products.len==0:
+  // Equal operands can require value numbering over the entire body.
+  if !supported(m): return false
   use next=Factors{products=vec.filled(m.code.len,Product{varying=~0})
    readers=vec.zeros<uint>(m.code.len)}
   mem.swap(f,&next)
@@ -60,7 +69,7 @@ Factors.same(m const *Mir,g const *Flow,x,y uint) bool uses alloc:
  numbers.local[x]==numbers.local[y]
 
 Factors.collect(m const *Mir,g const *Flow,b Block,origin const []uint) bool uses alloc:
- count(m,b)
+ if !count(m,b,readers[..]): return false
  found=false
  for i in b.first+b.params..b.end:
   v=m.code[i]

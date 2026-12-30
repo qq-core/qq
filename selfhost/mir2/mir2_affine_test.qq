@@ -1,0 +1,120 @@
+import ir.*
+import types.*
+import signatures
+import verify
+import mir2_flow
+import mir2_licm
+import mir2_factor
+import mir2_affine
+import std/vec
+import mir2_opt_test: check,run
+
+struct Shape: shared,changing,scale_only,late_trap bool
+
+_chain(m *Mir,ty byte,x,k uint,s Shape) uint uses alloc:
+ nine=m.add(Inst{op=LIT =ty x=9})
+ if s.scale_only:
+  scaled=m.add(Inst{op=MUL =ty x=nine y=x})
+  return m.add(Inst{op=MUL =ty x=scaled y=k})
+ seven=m.add(Inst{op=LIT =ty x=7})
+ delta=m.add(Inst{op=SUB =ty =x y=seven})
+ product=m.add(Inst{op=MUL =ty x=k y=delta})
+ if s.shared: _=m.call(1,ty,[product],SourceLoc{line=19 col=3})
+ scaled=m.add(Inst{op=MUL =ty x=nine y=product})
+ m.add(Inst{op=SUB =ty x=scaled y=seven})
+
+// Carry (n,k,x) to the body as (x,n,k). The header uses the same
+// expression on exit. Keep the observation before a final division.
+_loop(ty byte,s Shape) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty])
+ initial=m.edge(1,[0,1,2])
+ m.finish(entry,Term{kind=JUMP yes=initial})
+ h=m.code.len
+ head=m.start([ty,ty,ty])
+ value=_chain(&m,ty,h+2,h+1,s)
+ zero=m.add(Inst{op=LIT =ty})
+ more=m.add(Inst{op=NE ty=BOOL x=h y=zero})
+ yes=m.edge(2,[h+2,h,h+1])
+ no=m.edge(3,[value])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=m.start([ty,ty,ty])
+ result=_chain(&m,ty,p,p+2,s)
+ one=m.add(Inst{op=LIT =ty x=1})
+ next=m.add(Inst{op=SUB =ty x=p+1 y=one})
+ if s.late_trap: _=m.call(1,ty,[result],SourceLoc{line=26 col=3})
+ x=if s.late_trap: m.add(Inst{op=DIV =ty x=result y=next loc=SourceLoc{line=27 col=6}}) else: result
+ back=m.edge(1,[next,if s.changing: p else: p+2,x])
+ m.finish(body,Term{kind=JUMP yes=back})
+ end=m.start([ty])
+ m.finish(end,Term{kind=RET value=m.blocks[end].first})
+ m
+
+_products(m const *Mir) uint:
+ count=0
+ for b in m.blocks[1..]:
+  for v in m.code[b.first..b.end]:
+   if v.op==MUL: count++
+ count
+
+_exercise(ty byte,s Shape,expect uint) uses alloc panic:
+ use table=signatures.new(2)
+ table.define(0,[ty,ty,ty],ty)
+ table.define(1,[ty],ty)
+ use original=_loop(ty,s)
+ assert(verify.check_body(&original,&table,0)==none)
+ use flow=mir2_flow.analyze(&original)
+ use lifted=Mir{}
+ assert(mir2_licm.lift(&original,&flow,&lifted)==(expect!=0))
+ if expect!=0:
+  assert(verify.check_body(&lifted,&table,0)==none)
+  assert(lifted.blocks[0].term.yes.count==3+expect)
+ use m=_loop(ty,s)
+ check(&m,&table)
+ if expect!=0: assert(_products(&original)==4&&_products(&m)==2)
+ for n in [0,1,2,11]:
+  for k in [0,1,~0,1<<63]:
+   for x in [0,7,~0,(1<<63)-1]:
+    args=[n,k,x]
+    observed=run(&original,args[..])
+    if expect!=0: assert(run(&lifted,args[..])==observed)
+    assert(run(&m,args[..])==observed)
+
+test "reuse wrapping scale and bias across permuted inputs and keep the final trap":
+ for ty in [I64,U64]:
+  _exercise(ty,Shape{},2)
+  _exercise(ty,Shape{scale_only=true},1)
+  _exercise(ty,Shape{late_trap=true},2)
+
+test "preserve changing coefficients, shared products and narrower words":
+ _exercise(U64,Shape{changing=true},0)
+ _exercise(I64,Shape{shared=true},0)
+ _exercise(I32,Shape{},0)
+
+test "product readers decline global IDs even outside the scalar pipeline":
+ use table=signatures.new(1,global_count=98)
+ table.define(0,[U64,U64],U64)
+ assert(table.define_global(97,U64))
+ for store in [false,true]:
+  for pair in [false,true]:
+   use m=Mir{result=U64}
+   b=m.start([U64,U64])
+   nine=m.add(Inst{op=LIT ty=U64 x=9})
+   first=m.add(Inst{op=MUL ty=U64 x=0 y=1})
+   second=m.add(Inst{op=MUL ty=U64 x=if pair: 0 else: first y=nine})
+   value=if pair: m.add(Inst{op=ADD ty=U64 x=first y=second}) else: second
+   if store: _=m.add(Inst{op=GLOBAL_STORE x=97 y=0})
+   else: _=m.add(Inst{op=GLOBAL_LOAD ty=U64 x=97})
+   m.finish(b,Term{kind=RET =value})
+   assert(verify.check_body(&m,&table,0)==none&&!mir2_flow.supported(&m))
+   use readers=vec.zeros<uint>(m.code.len)
+   assert(!mir2_factor.count(&m,m.blocks[b],readers[..]))
+   use origins=vec.filled<uint>(m.code.len,~0)
+   origins[1]=1
+   origins[nine]=nine
+   use flow=mir2_flow.analyze(&m)
+   use factors=mir2_factor.Factors{}
+   assert(!mir2_factor.scan(&factors,&m,&flow,m.blocks[b],origins[..]))
+   use plans=mir2_affine.Plans{}
+   assert(plans.scan(&m,origins[..],[b])==0)

@@ -1,0 +1,105 @@
+/// Collapse a chain of word products and offsets to x * scale + bias.
+/// Only one multiplier may come from an invariant loop input.
+import ir.*
+import types: I64,U64
+import mir2_factor
+import std/vec
+
+struct Form: ty byte,factor,scale,linear,constant uint
+pkg struct Plans: forms Vec<Form>,sources,readers Vec<uint>
+
+// Walk towards the varying parameter. Before encountering k the
+// remaining expression is scale * v + constant. After k it is
+// (scale * v + linear) * k + constant. All operations wrap at 64 bits.
+_chain(m const *Mir,origin,readers const []uint,root uint) ?(Form,uint):
+ id=root
+ ty=m.code[id].ty
+ if !(ty in I64,U64): return none
+ form=Form{=ty factor=~0 scale=1}
+ products=0
+ for _ in 0..12:
+  v=m.code[id]
+  if v.op==PARAM:
+   if origin[id]!=~0||products<2||form.factor==~0: return none
+   return (form,id)
+  // An interior value with another reader would keep the original
+  // product alive. Include calls and outgoing edges in that count.
+  if id!=root&&readers[id]!=1: return none
+  if !(v.op in MUL,ADD,SUB): return none
+  arg=v.y
+  id=v.x
+  if origin[arg]==~0:
+   if v.op==SUB||origin[id]==~0: return none
+   id=v.y
+   arg=v.x
+  value=m.code[arg]
+  if v.op==MUL:
+   products++
+   if value.op==LIT: form.scale*=value.x
+   elif value.op==PARAM&&form.factor==~0: form.factor=origin[arg]
+   else: return none
+  else:
+   if value.op!=LIT: return none
+   delta=form.scale*value.x
+   if v.op==SUB: delta=0-delta
+   if form.factor==~0: form.constant+=delta
+   else: form.linear+=delta
+ none
+
+// Reuse one pair of preheader values across the guard and latch.
+// Select the outermost compatible chain in each block.
+pkg Plans.scan(m const *Mir,origin,path const []uint) uint uses alloc:
+ found=0
+ for node in path:
+  b=m.blocks[node]
+  products=0
+  for v in m.code[b.first+b.params..b.end]:
+   if v.op==MUL: products++
+  if products<2: continue
+  if readers.len==0: readers.grow_zeros(m.code.len)
+  if !mir2_factor.count(m,b,readers[..]): continue
+  id=b.end
+  while id>b.first+b.params:
+   id--
+   if !(m.code[id].op in ADD,SUB,MUL): continue
+   if match_pair=_chain(m,origin,readers[..],id):
+    form,x=match_pair
+    if found==0:
+     forms.push(form)
+     found=forms.len
+     if sources.len==0: sources.grow_zeros(m.code.len)
+    elif forms[found-1]!=form: continue
+    sources[id]=x+1
+    break
+ found
+
+pkg Plans.register(index uint,tags *Vec<byte>) uint uses alloc:
+ f=forms[index-1]
+ tags.push(f.ty)
+ if f.linear==0&&f.constant==0: return 1
+ tags.push(f.ty)
+ 2
+
+pkg Plans.prepare(index uint,out *Mir,ids const []uint,extra *Vec<uint>,loc SourceLoc) uses alloc:
+ f=forms[index-1]
+ ty=f.ty
+ input=ids[f.factor]
+ scale=out.add(Inst{op=LIT =ty x=f.scale =loc})
+ k=out.add(Inst{op=MUL =ty x=input y=scale =loc})
+ extra.push(k)
+ if f.linear==0&&f.constant==0: return
+ b=out.add(Inst{op=LIT =ty x=f.constant =loc})
+ if f.linear!=0:
+  product=k
+  if f.linear!=f.scale:
+   a=out.add(Inst{op=LIT =ty x=f.linear =loc})
+   product=out.add(Inst{op=MUL =ty x=input y=a =loc})
+  b=out.add(Inst{op=ADD =ty x=product y=b =loc})
+ extra.push(b)
+
+pkg Plans.update(id uint,v Inst,out *Mir,ids,extra const []uint) ?uint uses alloc:
+ if sources.len==0||sources[id]==0: return none
+ x=ids[sources[id]-1]
+ product=out.add(Inst{op=MUL ty=v.ty =x y=extra[0] loc=v.loc})
+ if extra.len==1: return product
+ out.add(Inst{op=ADD ty=v.ty x=product y=extra[1] loc=v.loc})

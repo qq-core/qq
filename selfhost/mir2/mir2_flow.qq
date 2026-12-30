@@ -23,14 +23,16 @@ pkg supported(m const *Mir) bool:
   if !word(m,v): return false
  true
 
+pkg binary(op byte) bool: op in ADD,SUB,MUL,DIV,REM,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR
+
 pkg word(m const *Mir,v Inst) bool:
  if !integer_or_bool(v.ty): return false
  match v.op:
-  PARAM,LIT,ADD,SUB,MUL,DIV,REM,INT_CAST,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR: true
+  PARAM,LIT,INT_CAST: true
   CALL:
    c=m.calls[v.x]
    c.borrows.count==0&&c.borrow_fact==none
-  _: false
+  _: binary(v.op)
 
 struct Visit: block,arm uint
 
