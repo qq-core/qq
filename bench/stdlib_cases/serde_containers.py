@@ -175,8 +175,7 @@ ZstProbe.close() uses state:
  g_zst_drops++
 
 main() uses alloc io state:
- // For zero-sized owning types (T.size == 0), Vec.ptr stays NULL (std/vec.qq:13,73-77)
- // and Vec.close() skips the entire drop loop when (ptr as uint) == 0 -> SILENT LEAK!
+ // Each pushed owner needs a close even though its slot takes no bytes.
  v = vec.new<ZstProbe>()
  v.push(ZstProbe{})
  v.push(ZstProbe{})

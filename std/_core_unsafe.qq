@@ -140,7 +140,10 @@ pkg opt_payload<T,P,R>(slot P) R:
 // count, initializes slots and retires all live values before release.
 // Zero-sized slots have no backing allocation, even when they have destructors.
 pkg storage<T>(n uint) *T uses alloc:
- if T.size==0: return empty<T>()
+ if T.size==0:
+  // The alignment gives every zero-sized slot a stable non-null address, even after a move.
+  if n==0: return empty<T>()
+  return trust {T.align as *T}
  assert(n<=~0/T.size)
  trust {if n==0: 0 as *T else: alloc(n*T.size) as *T}
 
@@ -161,14 +164,16 @@ pkg drop_range<T>(p *T,start,end uint):
   for i in start..end: _drop_at<T,T>(p,i)
 
 // The caller clears its descriptor first and passes a writable local snapshot.
-// Its pointer is null or the allocation base. A zero-sized T has no allocation.
+// Its pointer is null, an allocation base or the alignment of a zero-sized T.
 // Only [start, end) holds live values, each exclusively owned.
 // Destructors run with their declared effects before the allocation is freed.
 pkg retire<T>(s **T,start,end uint) uses alloc:
  assert(start<=end)
  if T.has_close: drop_range(*s,start,end)
  if T.size!=0: dispose(s)
- else: assert((*s as uint)==0)
+ else:
+  assert((*s as uint)==T.align||(end==0&&(*s as uint)==0))
+  clear(s)
 
 const _PROCESS_STACK_ARGC=24
 

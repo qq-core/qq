@@ -125,7 +125,7 @@ main() uses mem panic alloc state:
  n=nondet_uint()%8; start=nondet_uint()%8
  if start>n: return
  p=slot.storage<Owner>(n)
- assert((p as uint)==0)
+ assert((p as uint)==(if n==0: 0 else: Owner.align))
  slot.retire(&p,start,n)
  assert((p as uint)==0&&retired==3+n-start)
  slot.retire(&p,0,0)

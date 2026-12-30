@@ -75,7 +75,7 @@ main() uses io alloc mem panic state sync:
  slot.rotate_right(z)
  slot.reverse(z)
  unbacked=slot.storage<EmptyOwner>(7)
- assert((unbacked as uint)==0)
+ assert((unbacked as uint)==EmptyOwner.align)
  slot.retire(&unbacked,2,7)
  assert(retired==5&&(unbacked as uint)==0)
  assert(Owner.size==33&&Zero.size==0)

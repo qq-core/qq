@@ -1,12 +1,18 @@
 import std/vec
 
-struct Marker:
-mut drops uint = 0
+struct Marker: _align uint[0]
+Marker.address() uint: self as uint
+mut drops uint=0
 struct Owner:
-Owner.close() uses state { drops++ }
+Owner.close() uses state {drops++}
 
 check_read_borrows<T>(v const *vec.Vec<T>):
  assert(T.size==0&&v.len==2)
+ p=&v[1]
+ assert((p as uint)!=0&&(p as uint)%T.align==0)
+ assert(p==v.ref(1))
+ s=v.as_const_slice()
+ assert(&s[1]==p)
  if p=v.at(0): assert((p as uint)!=0)
  else: assert(false)
  assert(v.at(v.len)==none)
@@ -18,6 +24,8 @@ check_read_borrows<T>(v const *vec.Vec<T>):
 
 check_borrows<T>(v *vec.Vec<T>):
  check_read_borrows(v)
+ s=v.as_slice()
+ assert((&s[1] as uint)!=0&&(&s[1] as uint)%T.align==0)
  if p=v.at_mut(1): assert((p as uint)!=0)
  else: assert(false)
  assert(v.at_mut(v.len)==none)
@@ -25,12 +33,25 @@ check_borrows<T>(v *vec.Vec<T>):
 test "in-bounds zero-sized vector elements have non-null optional borrows":
  v=vec.with_cap<Marker>(2)
  assert(v.iter_ref().next()==none)
- v.push(Marker{}); v.push(Marker{})
+ v.push(Marker{});v.push(Marker{})
  check_borrows(&v)
  drops=0
  if true:
   owners=vec.with_cap<Owner>(2)
-  owners.push(Owner{}); owners.push(Owner{})
+  owners.push(Owner{});owners.push(Owner{})
   check_borrows(&owners)
   assert(drops==0)
  assert(drops==2)
+
+test "zero-sized element addresses survive growth and vector moves":
+ v=vec.new<Marker>()
+ v.push(Marker{})
+ v.reserve(32)
+ v.push(Marker{})
+ moved=v.take()
+ assert(moved[1].address()!=0)
+ tail=moved[1..]
+ assert(tail[0].address()%Marker.align==0&&tail[0].address()!=0)
+ check_borrows(&moved)
+ v.grow_fill(2,Marker{})
+ check_borrows(&v)

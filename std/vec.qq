@@ -27,8 +27,8 @@ from<T>(s const []T) Vec<T> uses alloc:
 /// Create an empty vector with room for `cap` elements. Zero-sized elements need no allocation.
 with_cap<T>(cap uint) Vec<T> uses alloc:
  if cap==0: return new<T>()
- if T.size==0: return Vec<T>{=cap}
- if cap>(_IMAX/T.size): oom()
+ if T.size!=0:
+  if cap>(_IMAX/T.size): oom()
  Vec<T>{ptr=slot.storage<T>(cap) =cap}
 
 /// Create n zeros for integers, floats or bool. Use `vec.filled(n, value)` for copyable records.
@@ -84,7 +84,7 @@ Vec<T>.grow_fill(n uint,val T) uses alloc:
 Vec<T>._grow(need uint) uses alloc:
  nc=if cap<8: 8 elif cap>_IMAX: need else: cap*2
  if nc<need: nc=if need<=(1<<62): 1<<(64-clz(need-1)) else: need
- if T.size==0 {cap=nc;return}
+ if T.size==0 {ptr=slot.storage<T>(nc);cap=nc;return}
  if nc>(_IMAX/T.size) {if need>(_IMAX/T.size): oom();nc=need}
  ptr=trust {realloc(ptr as *byte,nc*T.size) as *T};cap=nc
 
@@ -96,7 +96,7 @@ Vec<T>.reserve(extra uint) uses alloc:
 // The ring tracks which slots are live. Vec owns the allocation and has no live prefix.
 pkg Vec<T>.ring_slot(i uint) *mem.Uninit<T>:
  assert(len==0&&i<cap)
- trust {if T.size==0: &len as *mem.Uninit<T> else: (ptr+i*T.size) as *mem.Uninit<T>}
+ trust {(ptr+i*T.size) as *mem.Uninit<T>}
 
 // A full ring starts at head. Move its wrapped prefix so that the old head stays valid.
 pkg Vec<T>.grow_ring(n,head uint) uses alloc:
@@ -127,17 +127,14 @@ Vec<T>.last() ?T:
  self[len-1]
 /// Borrow element `i` for reading, or return `none` if out of bounds.
 /// Finish reading before mutating the vector. For optional owners, `if x=*p` borrows the payload.
-Vec<T>.at(i uint) ?const *T: if i<len: (if T.size==0: ref(i) else: &self[i]) else: none
+Vec<T>.at(i uint) ?const *T: if i<len: &self[i] else: none
 /// Borrow element `i` for mutation, or return `none` if out of bounds.
 /// Keep the vector unchanged while using the pointer.
-Vec<T>.at_mut(i uint) ?*T: if i<len: (if T.size==0: ref_mut(i) else: &self[i]) else: none
+Vec<T>.at_mut(i uint) ?*T: if i<len: &self[i] else: none
 /// Borrow element `i` for reading. Traps if `i>=len`.
 Vec<T>.ref(i uint) const *T: ref_mut(i)
 /// Borrow element `i` for mutation. Traps if `i>=len`.
-Vec<T>.ref_mut(i uint) *T:
- // A zero-sized element needs no allocation. Borrow an aligned address inside the vector.
- if T.size==0&&i<len: return trust { &len as *T}
- &self[i]
+Vec<T>.ref_mut(i uint) *T: &self[i]
 /// Copy non-owning element `i`, asserting `i<len`. Use `at(i)` to borrow an owner.
 /// For non-owning elements, optional indexing with `v?[i]` returns a copy or `none` if `i` is out of bounds.
 Vec<T>.get(i uint) T:
@@ -198,12 +195,7 @@ Vec<T>.as_slice() []T: self[..]
 Vec<T>.as_const_slice() const []T: self[..]
 /// Borrow elements, including owners, as read-only pointers.
 /// Keep the vector unchanged while using the iterator or its pointers.
-Vec<T>.iter_ref() iter.Refs<T>:
- if T.size==0&&len>0:
-  // The slice spans no bytes and uses the same address as ref.
-  p=ref(0);src=trust {p[..len]}
-  return iter.refs<T>(src)
- iter.refs<T>(self[..])
+Vec<T>.iter_ref() iter.Refs<T>: iter.refs<T>(self[..])
 /// Appends `s` for non-owning `T`. Self-aliasing is safe across reallocation.
 Vec<T>.extend_slice(s const []T) uses alloc:
  if T.has_close: comptime_error("Vec.extend_slice requires a non-owning element type")
