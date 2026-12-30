@@ -182,6 +182,14 @@ impl Checker<'_> {
                 return self.types.error;
             }
             if ctx.report && ty != self.types.error {
+                if declared.is_none() && ctx.fn_id.is_some_and(|id| self.fns[id.0 as usize].errs_explicit.is_some())
+                    && ctx.lookup(tag).is_none() && ctx.lookup_capture(tag).is_none()
+                {
+                    let mi = ctx.module;
+                    let owner = if self.has_callable(mi, tag) { Some(mi) }
+                        else { self.find_imported_mod_ro(mi, tag, Self::has_callable).ok().flatten() };
+                    ctx.ambiguous_fail |= owner.is_some_and(|m| !self.global_map[m].contains_key(tag));
+                }
                 let (expr, site) = arena.get_expr(e);
                 let literal = ty == self.types.str_ && (matches!(expr, Expr::Str(_)) || matches!(self.expr_res.get(&e), Some(ExprRes::ConstStr(_))));
                 if !literal && !self.is_send_expr_ty(e) {
@@ -221,6 +229,10 @@ impl Checker<'_> {
             if self.excluded.get(&fid).is_some_and(|set| set.contains(tag)) { may_fix = false; }
         }
         if tags.is_empty() { return; }
+        if ctx.ambiguous_fail {
+            may_fix = false;
+            tags.push_str(". 'fail name(x)' raises the tag 'name'. Call a helper with 'fail tag(helper(x))'");
+        }
         let msg = format!("function '{}' raises undeclared error(s): {tags}", f.display_name(&self.types));
         if may_fix {
             let at = self.header_ends.get(fi).map_or(0, |h| h.0);

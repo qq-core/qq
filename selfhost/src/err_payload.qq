@@ -326,6 +326,12 @@ _fail_registered(fc *FnCtx,tag str,id uint,loc SourceLoc) uses alloc mem io:
   // Remember cleanup even when every handler binds the value.
   _=drop_plan.has_close(fc,t)
   sm=fc.sm
+  undeclared=slot==NO&&fc.fn_id!=NO&&sm.fns[fc.fn_id].has_err_exp
+  if !fc.in_fp&&undeclared&&fc.lookup(tag)==NO&&closure.lookup_capture(fc,tag)==NO:
+   pk=imports.PK_CALLABLE
+   owner=if imports.has_sym(sm,fc.module,tag,pk): fc.module else: imports.imported(sm,fc.module,tag,pk,false)
+   if owner!=NO&&!imports.has_sym(sm,owner,tag,imports.PK_GLOBAL)&&!imports.rejected_const(sm,owner,tag):
+    fc.ambiguous_fail=true
   e=sm.ctx.exprs[id]
   literal=t==T_STR&&(e.kind==EK_STR||sm.einfo[id].rk==RK_CONST_STR)
   if !literal&&!safety_util.is_send_ty0(sm,t):
@@ -341,6 +347,7 @@ pkg fail_value(fc *FnCtx,st Stmt) uses alloc mem io:
 
 // Reserve the destination parameters before assigning local variable IDs.
 pkg begin(fc *FnCtx,f FnInfo):
+ fc.ambiguous_fail=false
  if fc.fn_id<fc.error_closes.len: fc.error_closes[fc.fn_id].clear()
  fc.next_lid+=err_runtime.reserved(fc.sm,f)
 

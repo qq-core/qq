@@ -56,6 +56,9 @@ pkg missing(fc *FnCtx,fid uint) bool uses alloc mem io:
   if bad_type: may_fix=false
   write_member(&sb,tg,if bad_type: "" else: label)
  if sb.len==0: return false
+ if fc.ambiguous_fail:
+  may_fix=false
+  sb.push(". 'fail name(x)' raises the tag 'name'. Call a helper with 'fail tag(helper(x))'")
  ms=sm.ctx.sp.take(&sb)
  prefix=pool.join3(&sm.ctx.sp,"function '",safety_util.fn_disp(sm,f),"' raises undeclared error(s): ")
  msg=pool.join2(&sm.ctx.sp,prefix,ms)

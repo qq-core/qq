@@ -67,6 +67,16 @@ CASES = (
     ),
     ("bare", {}, "f() uint!gone: fail stop\n", "|stop"),
     ("bare_alias", {}, "type stop=other\nf() uint!gone: fail stop\n", None),
+    (
+        "helper_tag", {},
+        "detail(x uint) uint: x\nf() uint!gone: fail detail(1)\n",
+        None,
+    ),
+    (
+        "propagated_tag", {"src.qq": "read() uint!detail(uint): fail detail(1)\n"},
+        "import src\ndetail(x uint) uint: x\nf() uint!gone: src.read()?\n",
+        "|detail(uint)",
+    ),
     ("typed_alias", {}, "type stop=other\nf() uint!gone: fail stop(1)\n", "|stop(uint)"),
     (
         "callback_alias",
