@@ -290,6 +290,7 @@ main() uses alloc io mem sync panic:
 '''
 
 WIN_SYNC_QQ = r'''
+import std/mem
 import std/sync
 
 struct _WinSyncCtx:
@@ -342,6 +343,8 @@ main() uses alloc io mem sync panic:
  while ch.recv() as v: tot += v
  assert(tp.join() == 0)
  assert(tot == 528)
+ // The forgotten guard leaves the mutex held when ctx is dropped.
+ _ = mem.init(ctx.mu.guard())
  puts("WIN64_SYNC_OK")
 '''
 
@@ -971,6 +974,10 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
             allocs.pop(a2, None)
             set_ret(uc, new_addr)
         elif fn == "HeapFree":
+            if a2 in lock_owner:
+                state["err"] = f"HeapFree of held SRW lock {a2:#x}"
+                uc.emu_stop()
+                return
             allocs.pop(a2, None)
             set_ret(uc, 1)
         elif fn == "QueryPerformanceFrequency":
@@ -1042,12 +1049,16 @@ def run_pe64(binary: Path) -> tuple[int, bytes, bytes]:
                     return
                 th["closed"] = True
             set_ret(uc, 1)
-        elif fn == "AcquireSRWLockExclusive":
+        elif fn in ("AcquireSRWLockExclusive", "TryAcquireSRWLockExclusive"):
             if a0 == 0:
-                state["err"] = "AcquireSRWLockExclusive(NULL)"
+                state["err"] = f"{fn}(NULL)"
                 uc.emu_stop()
                 return
             owner = lock_owner.get(a0)
+            if fn == "TryAcquireSRWLockExclusive":
+                set_ret(uc, int(owner is None))
+                if owner is not None:
+                    return
             if owner is None:
                 lock_owner[a0] = ch
                 uc.mem_write(a0, struct.pack("<Q", ch))
@@ -1794,7 +1805,7 @@ def main() -> int:
             sync_k32 = set(_pe_imports(b_win_sync).get("kernel32.dll", []))
             want_sync = {
                 "CreateThread", "WaitForSingleObject", "CloseHandle",
-                "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
+                "AcquireSRWLockExclusive", "TryAcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
                 "SleepConditionVariableSRW", "WakeConditionVariable", "WakeAllConditionVariable",
                 "GetActiveProcessorCount", "GetProcessHeap", "HeapAlloc", "HeapFree",
             }
