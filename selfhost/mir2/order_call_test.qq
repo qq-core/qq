@@ -40,6 +40,8 @@ _pair(fallible bool) uses alloc:
  i=m.blocks[body].first
  one=m.add(Inst{op=LIT ty=U64 x=1})
  adjusted=m.add(Inst{op=ADD ty=U64 x=i y=one})
+ other_one=m.add(Inst{op=LIT ty=U64 x=1})
+ shifted=m.add(Inst{op=ADD ty=U64 x=other_one y=i+1})
  base=m.root(slot)
  alternate=m.root(slot)
  extra=m.root(other)
@@ -82,7 +84,26 @@ _pair(fallible bool) uses alloc:
  m.code[cond].op=LE
  _failure(&m,&sigs,&layout,&c,Issue.order,entry,0)
  m.code[cond].op=LT
+ // Repeat the guarded comparison under equal translations only.
+ p_place=m.code[p].x
  q_place=m.code[q].x
+ m.places[p_place].item=adjusted
+ m.places[q_place].item=shifted
+ assert(verify.check_body(&m,&sigs,0,&layout,&c)==none)
+ m.code[shifted].y=i
+ _failure(&m,&sigs,&layout,&c,issue,body,at)
+ m.code[shifted].y=i+1
+ m.code[other_one].x=2
+ _failure(&m,&sigs,&layout,&c,issue,body,at)
+ m.code[other_one].x=~0
+ m.code[shifted].op=SUB
+ _failure(&m,&sigs,&layout,&c,issue,body,at)
+ m.code[shifted].x=i+1
+ m.code[shifted].y=other_one
+ assert(verify.check_body(&m,&sigs,0,&layout,&c)==none)
+ m.code[shifted].y=i
+ _failure(&m,&sigs,&layout,&c,issue,body,at)
+ m.places[p_place].item=i
  m.places[q_place].item=adjusted
  _failure(&m,&sigs,&layout,&c,issue,body,at)
  m.places[q_place].item=i

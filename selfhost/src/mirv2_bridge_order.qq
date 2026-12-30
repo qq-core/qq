@@ -4,7 +4,7 @@ import mirv2_bridge: Builder
 import mir2/ir.*
 import mir2/signatures: Signatures,MUTABLE,VIEW_MUTABLE
 import mir2/types: U64
-import mir2/verify_order: Orders,Order,Relation,Evidence,Step
+import mir2/verify_order: Orders,Order,Relation,Evidence,Step,index_offset
 
 pkg struct Guard: block,left,right uint,op byte
 
@@ -16,7 +16,7 @@ _slot(m const *Mir,b Block,value,limit uint) ?uint:
  if src.op!=PLACE_ROOT: return none
  m.places[src.x].root
 
-_read(op byte) bool: op in PLACE_ROOT,PLACE_INDEX,PLACE_FIELD,PLACE_ARG,VIEW_ARG,VIEW_RANGE,VIEW_LEN,LOAD,LIT
+_read(op byte) bool: op in PLACE_ROOT,PLACE_INDEX,PLACE_FIELD,PLACE_ARG,VIEW_ARG,VIEW_RANGE,VIEW_LEN,LOAD,LIT,ADD,SUB
 
 // A direct writable base must already exist on entry to a guarded block.
 _writable(b *Builder) bool:
@@ -101,19 +101,29 @@ _base(m const *Mir,b Block,id uint) ?uint:
  if base<b.first||base>=id||!(m.code[base].op in PLACE_ROOT,VIEW_ARG): return none
  base
 
+// Keep the arithmetic and the checked place at their original sites.
+_rebase(m *Mir,place,source,param uint):
+ item=m.places[place].item
+ if item==source: m.places[place].item=param
+ elif m.code[item].x==source: m.code[item].x=param
+ else: m.code[item].y=param
+
 _indices(m *Mir,b Block,g Guard,a,z,base uint) ?Order:
  if !(g.op in LT,GT,NE): return none
  x,y=(m.code[a].x,m.code[z].x)
  left=m.places[x]
  right=m.places[y]
  if left.root!=right.root: return none
- i=_slot(m,b,left.item,a) else: return none
- j=_slot(m,b,right.item,z) else: return none
+ u,dx=index_offset(m,left.item)
+ v,dy=index_offset(m,right.item)
+ if dx!=dy: return none
+ i=_slot(m,b,u,a) else: return none
+ j=_slot(m,b,v,z) else: return none
  if !((i==g.left&&j==g.right)||(i==g.right&&j==g.left)): return none
  m.places[x].base=base
  m.places[y].base=base
- m.places[x].item=if i==g.left: b.first else: b.first+1
- m.places[y].item=if j==g.left: b.first else: b.first+1
+ _rebase(m,x,u,if i==g.left: b.first else: b.first+1)
+ _rebase(m,y,v,if j==g.left: b.first else: b.first+1)
  Order{left=0 right=1 relation=Relation.ne}
 
 _ranges(m *Mir,b Block,g Guard,a,z,base uint) ?Order:

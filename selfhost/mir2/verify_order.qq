@@ -121,6 +121,17 @@ pkg Orders.replay(m const *Mir) ?OrderFailure:
  if next!=steps.len: return OrderFailure{issue=OrderIssue.layout block=~0}
  none
 
+/// Separate one constant displacement from a checked U64 index.
+/// Unsigned translation preserves distinctness even on wrap, but not order.
+index_offset(m const *Mir,id uint) (uint,uint):
+ v=&m.code[id]
+ if v.ty==U64&&(v.op in ADD,SUB):
+  if m.code[v.y].op==LIT:
+   n=m.code[v.y].x
+   return (v.x,if v.op==ADD: n else: 0 - n)
+  if v.op==ADD&&m.code[v.x].op==LIT: return (v.y,m.code[v.x].x)
+ (id,0)
+
 /// Match the cited row against exact SSA operands. Only replay establishes the row.
 pkg Orders.matches_fact(m const *Mir,block,fact uint,need Order) bool:
  if block>=blocks.len||block>=m.blocks.len: return false

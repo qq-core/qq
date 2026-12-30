@@ -3,7 +3,7 @@ import ir.*
 import types: VOID,PTR
 import signatures: Signatures,Signature,BY_VALUE,SHARED,MUTABLE,view_mode,can_write
 import storage: Storage,known_type
-import verify_order: Orders,Order,Relation
+import verify_order: Orders,Order,Relation,index_offset
 
 _cite(m const *Mir,block uint,orders ?const *Orders,fact *?uint,need Order) bool:
  proof=orders else: return false
@@ -27,7 +27,10 @@ _split(m const *Mir,block,a,b uint,orders ?const *Orders,fact *?uint) bool:
  if x.op!=PLACE_INDEX: return false
  left=&m.places[x.x]
  right=&m.places[y.x]
- left.base==right.base&&_cite(m,block,orders,fact,Order{left=left.item right=right.item relation=Relation.ne})
+ if left.base!=right.base: return false
+ i,dx=index_offset(m,left.item)
+ j,dy=index_offset(m,right.item)
+ dx==dy&&_cite(m,block,orders,fact,Order{left=i right=j relation=Relation.ne})
 
 // Paths run from the leaf to the root. A checked range stays inside its backing field.
 _path(m const *Mir,id uint,path []uint) uint:
