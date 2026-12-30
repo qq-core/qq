@@ -9,6 +9,7 @@ from threading import Timer
 from apps.gzip.test_cli import decode_single_member
 from apps.hash import fixtures as hashes
 from apps.http.check import contract
+from apps.rg import checks as search_checks
 from apps.rg import fixtures as search
 from direct_host import MissingDependency, OutputMismatch, early_status
 
@@ -109,8 +110,7 @@ def _rg(command, folder, *, windows=False):
             })
             for workers in ("1", "4"):
                 actual = _run(command, root, workers, *args, *flags)
-                if search.normalize(actual) != expected:
-                    raise ValueError(f"wrong {name} matches in {mode} mode with workers={workers}")
+                search_checks.compare(actual, expected, f"{mode}/{name} workers={workers}")
 
     queries = dict(search.QUERIES, coverage=search.COVERAGE_QUERY)
     for mode in ("byte", "repo"):

@@ -1,13 +1,14 @@
 """CLI and differential checks shared by six local builds and upstream ripgrep."""
 import os
-import resource
 import signal
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
-import fixtures
-from apps.flagship import vmhwm
+if __package__:
+    from . import fixtures
+else:
+    import fixtures
 
 BYTE = ("qq", "c", "rust", "go", "zig", "blood", "rg")
 REPO = ("qq", "rg")
@@ -81,6 +82,8 @@ def check_search(folder, exe, program, mode, case, query, expected, workers, tim
     child = dict(os.environ, GOMAXPROCS=str(workers), BLOOD_THREADS=str(workers))
     peak = None
     if memory:
+        from apps.flagship import vmhwm
+
         p, peak = vmhwm(cmd, cwd=folder, timeout=timeout, env=child)
     else:
         p = subprocess.run(cmd, cwd=folder, capture_output=True, timeout=timeout, env=child)
@@ -316,6 +319,8 @@ def check_hidden_rules(folder, programs):
 
 
 def check_output_batches(folder, exe):
+    import resource
+
     # More than 64 KiB per worker on average. A newline in a path is not a record boundary.
     with TemporaryDirectory(dir=folder) as scratch:
         root = Path(scratch)
