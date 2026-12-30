@@ -77,23 +77,29 @@ def check_install(compiler, trace_tool, work, target, release):
 
     # Before any handler is live the pipe can be closed. Later failures must preserve a concurrent wake.
     previous = [('SIGINT', 'SIG_DFL'), ('SIGTERM', 'SIG_IGN')]
-    restore = re.compile(r'rt_sigaction\((SIGINT|SIGTERM), \{sa_handler=(SIG_DFL|SIG_IGN),.* = 0')
+    handlers = [(name, '0x') for name in names]
     for offset, (name, position) in enumerate(positions):
-        mode = 'rollback' if offset else 'retry'
-        delivery = ':signal=SIGINT' if offset else ''
-        rows = trace((mode,), ('-e', f'inject=rt_sigaction:error=EIO{delivery}:when={position}'))
-        injected = [row for row in rows if '(INJECTED)' in row]
-        failed = install.match(injected[0]) if len(injected) == 1 else None
-        if not failed or failed[1] != name or '-1 EIO' not in injected[0]:
-            raise RuntimeError(f'{target} expected a failure registering {name}: {injected}')
-        after = rows[rows.index(injected[0]) + 1:]
-        changes = [row for row in after if install.match(row) or restore.fullmatch(row)]
-        restored = [m.groups() for row in changes[:offset] if (m := restore.fullmatch(row))]
-        if sorted(restored) != previous[:offset]:
-            raise RuntimeError(f'{target} restored {restored} after {name} failed')
-        retry = [m[1] for row in changes[offset:] if (m := install.match(row)) and row.endswith('= 0')]
-        if len(changes) != offset + len(names) or tuple(retry) != names:
-            raise RuntimeError(f'{target} did not reinstall handlers after {name} failed: {retry}')
+        undo = previous[:offset][::-1]
+        # Fail the registration alone, then fail each restoration in turn.
+        for step in range(offset + 1):
+            when = f'{position}..{position + step}+{step}' if step else position
+            # Deliver only while SIGINT is live, never during restoration of SIGINT itself.
+            wake = step < offset
+            delivery = ':signal=SIGINT' if wake else ''
+            mode = 'rollback' if wake else 'retry'
+            if step:
+                mode = 'partial-wake' if wake else 'partial'
+            rows = trace((mode,), ('-e', f'inject=rt_sigaction:error=EIO{delivery}:when={when}'))
+            changes = [row for row in rows if row.startswith('rt_sigaction(')][positions[0][1] - 1:]
+            # Finish restoring earlier handlers. Only a complete rollback permits another installation.
+            expected = handlers[:offset + 1] + undo + ([] if step else handlers)
+            if len(changes) != len(expected):
+                raise RuntimeError(f'{target} unexpected signal changes when {name} failed: {changes}')
+            for i, (row, (sig, handler)) in enumerate(zip(changes, expected)):
+                failed = '-1 EIO' in row and '(INJECTED)' in row
+                ok = failed if i in (offset, offset + step) else row.endswith('= 0')
+                if not ok or not row.startswith(f'rt_sigaction({sig}, {{sa_handler={handler}'):
+                    raise RuntimeError(f'{target} expected {sig} {handler} at step {i} for {when}: {row}')
     print(f'PASS {target} {"release" if release else "dev"} signal setup rollback and wake retry')
 
 
