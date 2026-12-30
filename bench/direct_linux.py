@@ -1,28 +1,15 @@
 """Build direct Linux fixtures and wait for their signal handlers."""
 from contextlib import contextmanager
-import json
 from pathlib import Path
 import select
 import subprocess
 import time
 
-from direct_host import (OutputMismatch, canonical_target, direct_runner, early_status, matches_target,
-                         source_facts, unique_fields)
-from verify_receipts import check_receipt_schema
+from direct_host import (OutputMismatch, canonical_target, direct_runner, early_status, source_facts,
+                         verified_artifact as fixture_receipt)
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux")
-
-
-def fixture_receipt(raw, binary, target, release):
-    proof = json.loads(raw, object_pairs_hook=unique_fields)
-    check_receipt_schema(proof, binary, target, True)
-    if proof["release"] is not release:
-        raise ValueError(f"{binary}: wrong receipt profile")
-    # The raw RV32 division fixture has no executable header.
-    if target != "riscv32-raw" and not matches_target(binary.read_bytes(), target):
-        raise ValueError(f"{binary}: wrong executable format or CPU for {target}")
-    return proof
 
 
 def check_release(raw, binary, target, source, references):

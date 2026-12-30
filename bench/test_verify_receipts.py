@@ -12,9 +12,21 @@ from unittest.mock import patch
 
 from ci_registry import Registry, Variant
 from ci_registry.backends import suites as backend_suites
+from direct_host import verified_artifact
 from verify_hosted_compiler import check_linux_compiler, run_child
 from verify_output import run_probe
 from verify_receipts import check_receipt_schema, replay_counts
+
+
+def verified_receipt(data, target, release):
+    return dict(
+        schema=1, compiler="qq test", target=target, release=release,
+        source_sha256="0123456789abcdef" * 4, artifact_sha256=hashlib.sha256(data).hexdigest(),
+        artifact_bytes=len(data), bounds_proved=0, bounds_retained=2,
+        reachable_trust_count=0, reachable_extern_count=0, backend_verified=True,
+        verified_functions=2, verified_instructions=9, verified_branches=0,
+        verified_syscalls=0, verified_indirect_calls=0,
+    )
 
 
 class ReceiptSchema(unittest.TestCase):
@@ -22,18 +34,13 @@ class ReceiptSchema(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.artifact = Path(folder.name) / "image"
-        data = b"sample image\n"
+        data = bytearray(64)
+        data[:7] = b"\x7fELF\x02\x01\x01"
+        data[18:20] = b"\x3e\0"
         self.artifact.write_bytes(data)
         self.target = "x86_64-linux"
-        self.ordinary = dict(
-            schema=1, compiler="qq test", target=self.target, release=True,
-            source_sha256="0123456789abcdef" * 4, artifact_sha256=hashlib.sha256(data).hexdigest(),
-            artifact_bytes=len(data), bounds_proved=0, bounds_retained=2,
-            reachable_trust_count=0, reachable_extern_count=0, backend_verified=False,
-            verified_functions=0, verified_instructions=0, verified_branches=0,
-            verified_syscalls=0, verified_indirect_calls=0,
-        )
-        self.verified = dict(self.ordinary, backend_verified=True, verified_functions=2, verified_instructions=9)
+        self.verified = verified_receipt(data, self.target, True)
+        self.ordinary = dict(self.verified, backend_verified=False, verified_functions=0, verified_instructions=0)
 
     def check(self, receipt, verified=True):
         check_receipt_schema(receipt, self.artifact, self.target, verified)
@@ -100,20 +107,44 @@ class ReceiptSchema(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     replay_counts(probe, "riscv32-raw", self.artifact, self.verified, raw_data=suffix)
 
+    def test_direct_driver_receipt(self):
+        def check(row, target=self.target, release=True):
+            return verified_artifact(json.dumps(row), self.artifact, target, release)
+
+        check(self.verified)
+        missing = dict(self.verified)
+        del missing["verified_branches"]
+        for row, field in ((missing, "incorrect receipt fields"),
+                           (dict(self.verified, verified_syscalls=False), "verified_syscalls"),
+                           (dict(self.verified, verified_indirect_calls=1 << 64), "verified_indirect_calls"),
+                           (dict(self.verified, source_sha256=""), "source digest")):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                check(row)
+        with self.assertRaises(ValueError):
+            check(self.verified, release=False)
+        with self.assertRaisesRegex(ValueError, "CPU"):
+            check(dict(self.verified, target="aarch64-linux"), "aarch64-linux")
+
+    def test_direct_wasi_counts(self):
+        # One empty function with only the final end instruction.
+        module = bytes.fromhex("0061736d 01000000 010401600000 03020100 0a040102000b")
+        self.artifact.write_bytes(module)
+        target = "wasm32-wasi"
+        proof = dict(verified_receipt(module, target, True), verified_functions=1, verified_instructions=1)
+        verified_artifact(json.dumps(proof), self.artifact, target, True)
+        proof["verified_instructions"] += 1
+        with self.assertRaisesRegex(ValueError, "module counts"):
+            verified_artifact(json.dumps(proof), self.artifact, target, True)
 
     def test_hosted_child_receipt_and_bytes_must_agree(self):
         root = self.artifact.parent
         compiler = root / "compiler"
-        elf = bytearray(64)
-        elf[:7] = b"\x7fELF\x02\x01\x01"
-        elf[18:20] = b"\x3e\0"
-        compiler.write_bytes(elf)
-        data = bytes(elf)
+        data = self.artifact.read_bytes()
+        compiler.write_bytes(data)
         compiler.with_suffix(".child").write_bytes(data)
         reference = compiler.with_suffix(".reference")
         args = (root / "qq", root / "probe", root, self.target, compiler, {}, True)
-        expected = dict(self.verified, artifact_bytes=len(data),
-                        artifact_sha256=hashlib.sha256(data).hexdigest())
+        expected = self.verified
         wrong_counts = dict(expected, verified_instructions=10)
         for receipt, reference_data, stderr, diagnostic in (
             (wrong_counts, data, b"", "fixture receipt differs"),

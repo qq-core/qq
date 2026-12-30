@@ -6,11 +6,17 @@ import re
 import subprocess
 
 if __package__:
-    from .direct_host import unique_fields
     from .wasm_sections import receipt_counts
 else:
-    from direct_host import unique_fields
     from wasm_sections import receipt_counts
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return fields
+
 
 PROBE_QQ = """\
 import receipt
@@ -67,6 +73,8 @@ def check_receipt_schema(d: dict, art_path: Path, expected_target: str, expected
         raise ValueError("receipt artifact size does not match the file")
     if d["artifact_sha256"] != hashlib.sha256(art).hexdigest():
         raise ValueError("receipt artifact digest does not match the file")
+    return art
+
 
 def build_probe(qq, root, tmp, env, *, direct=False, target="x86_64-linux"):
     source = tmp / "probe.qq"
@@ -111,10 +119,10 @@ def check_wasm_counts(data, checked):
 
 def verified_wasm(raw, output, target, release):
     proof = json.loads(raw, object_pairs_hook=unique_fields)
-    check_receipt_schema(proof, output, target, True)
+    data = check_receipt_schema(proof, output, target, True)
     if proof["release"] is not release:
         raise ValueError(f"{target} {output} receipt has the wrong profile")
-    check_wasm_counts(output.read_bytes(), proof)
+    check_wasm_counts(data, proof)
     return proof
 
 

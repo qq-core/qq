@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +9,11 @@ import platform
 import shutil
 import subprocess
 import tempfile
+
+if __package__:
+    from .verify_receipts import check_receipt_schema, unique_fields, verified_wasm
+else:
+    from verify_receipts import check_receipt_schema, unique_fields, verified_wasm
 
 SOURCE_FACTS = ("source_sha256", "bounds_proved", "bounds_retained", "reachable_trust_count", "reachable_extern_count")
 
@@ -79,25 +83,17 @@ def source_facts(proof, reference, source, target):
     return facts
 
 
-def unique_fields(pairs):
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("duplicate JSON field")
-    return fields
-
-
-def verified_artifact(raw: str | bytes, binary: Path, target: str, release: bool) -> None:
-    receipt = json.loads(raw, object_pairs_hook=unique_fields)
-    data = binary.read_bytes()
-    if not matches_target(data, target):
-        raise ValueError(f"wrong artifact format or CPU for {target}")
-    if (not isinstance(receipt, dict) or receipt.get("target") != target
-            or receipt.get("backend_verified") is not True or receipt.get("release") is not release
-            or type(receipt.get("artifact_bytes")) is not int or receipt["artifact_bytes"] != len(data)
-            or receipt.get("artifact_sha256") != hashlib.sha256(data).hexdigest()
-            or any(type(receipt.get(key)) is not int or receipt[key] <= 0
-                   for key in ("verified_functions", "verified_instructions"))):
-        raise ValueError("receipt does not match the requested build or artifact")
+def verified_artifact(raw: str | bytes, binary: Path, target: str, release: bool) -> dict:
+    if target == "wasm32-wasi":
+        return verified_wasm(raw, binary, target, release)
+    proof = json.loads(raw, object_pairs_hook=unique_fields)
+    data = check_receipt_schema(proof, binary, target, True)
+    if proof["release"] is not release:
+        raise ValueError(f"{binary}: wrong receipt profile")
+    # The raw RV32 division fixture has no executable header.
+    if target != "riscv32-raw" and not matches_target(data, target):
+        raise ValueError(f"{binary}: wrong artifact format or CPU for {target}")
+    return proof
 
 
 class OutputMismatch(RuntimeError):

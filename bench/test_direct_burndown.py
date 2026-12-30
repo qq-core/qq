@@ -2,7 +2,6 @@
 """Keep incomplete runs, unchecked artifacts and host substitutions out of the pass count."""
 import argparse
 from functools import partial
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import direct_burndown as tracker
+from test_verify_receipts import verified_receipt
 
 
 def reports(work):
@@ -165,9 +165,8 @@ def artifacts(work):
     target = "x86_64-linux"
     report = tracker.Report("qq", work, {target: ()})
     payload = b"\x7fELF\x02\x01\x01".ljust(18, b"\0") + b"\x3e\0" + bytes(44)
-    receipt = dict(target=target, backend_verified=True, release=True, artifact_bytes=len(payload),
-                   verified_functions=1, verified_instructions=1,
-                   artifact_sha256=hashlib.sha256(payload).hexdigest())
+    receipt = verified_receipt(payload, target, True)
+
     def rejected(requested, **changes):
         def compile_driver(cmd, **kwargs):
             Path(cmd[cmd.index("-o") + 1]).write_bytes(payload)
@@ -205,8 +204,7 @@ def profiles(work):
                   else b"\x7fELF\2\1\1".ljust(18, b"\0") + b"\xf3\0")
         data = header.ljust(64, b"\0")
         Path(cmd[-2]).write_bytes(data)
-        receipt = dict(target=target, backend_verified=True, release="--release" in cmd, artifact_bytes=len(data),
-                       artifact_sha256=hashlib.sha256(data).hexdigest(), verified_functions=1, verified_instructions=2)
+        receipt = verified_receipt(data, target, "--release" in cmd)
         return CompletedProcess(cmd, 0, json.dumps(receipt), "")
 
     with patch("safety_matrix_eval._run_cmd", side_effect=compile_or_run) as run:
