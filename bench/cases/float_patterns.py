@@ -26,7 +26,8 @@ integer(x uint) uint:
   values.FRACTION: 1
   _: 0
 """, extra_files=(("values.qq", "const FRACTION f64 = 1.5\n"),),
-         min_count=4, must_contain=(_REPAIR,), selfhost_strict=True),
+         # DOUBLE and INTEGER share the source position of their match arm.
+         min_count=4, repeat_error_at="13:3", must_contain=(_REPAIR,), selfhost_strict=True),
     Case("match_float_literal_values", "arith", "check", "err:E116", """pick(x f64) uint:
  match x:
   -1: 1

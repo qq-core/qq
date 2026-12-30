@@ -1,6 +1,7 @@
 """Evaluate one safety fixture with the selected compiler and runtime profiles."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, replace
 import os
 from pathlib import Path
@@ -116,7 +117,13 @@ def _eval_check_once(qq_bin: str, case: Case, flags: tuple[str, ...], src: str, 
         want = case.expected.split(":", 1)[1]
         has = want in codes
         extra = [c for c in codes if c != want and c not in case.allow_extra]
-        cnt = sum(1 for ln in out.splitlines() if "error" in ln.lower() and want in ln)
+        # Skip quoted source lines. Different messages can share one location.
+        pattern = rf"^(?! *\d+ \| )(.+:\d+:\d+): error\[{want}\]: (.+)$"
+        headers = Counter(re.findall(pattern, out, re.MULTILINE))
+        cnt = len(headers)
+        if case.repeat_error_at:
+            site = f"{src}:{case.repeat_error_at}"
+            cnt += any(pos == site and n > 1 for (pos, _), n in headers.items())
         sub_ok = all(s in out for s in case.must_contain)
         neg_ok = True
         if case.must_not_contain_re:

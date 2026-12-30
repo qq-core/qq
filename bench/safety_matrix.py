@@ -127,7 +127,9 @@ def run_check_batch(
             want = c.expected.split(":", 1)[1]
             codes = sorted({e.get("code", "") for e in errs if e.get("code")})
             extra = [x for x in codes if x != want and x not in c.allow_extra]
-            cnt = sum(1 for e in errs if e.get("code") == want)
+            cnt = len({(e["line"], e["col"], e["msg"]) for e in errs if e.get("code") == want
+                       and type(e.get("line")) is int and type(e.get("col")) is int
+                       and isinstance(e.get("msg"), str)})
             blob = "\n".join(
                 f"error[{e.get('code', '')}]: {e.get('msg', '')}" for e in errs
             )

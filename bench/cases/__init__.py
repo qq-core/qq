@@ -46,6 +46,7 @@ class Case:
     selfhost_strict: bool = False
     requires_extern: bool = False
     expected_file: str | None = None
+    repeat_error_at: str | None = None
 
 
 def build_cases() -> list[Case]:

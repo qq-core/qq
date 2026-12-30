@@ -278,6 +278,18 @@ def profiles(work):
     }:
         raise AssertionError(report.result())
 
+    # Repeating or quoting one error must not cover a missing second diagnostic.
+    code = "f(a,b,c uint) uint: a+b+c\nmain(): _=f(c=1)\n"
+    first = "main.qq:2:11: error[E111]: missing required argument 'a'\n"
+    second = first.replace("'a'", "'b'")
+    result = tracker.Report("qq", work, {"x86_64-linux": ()})
+    for name, other in (("same", first), ("quoted", "   2 | " + second), ("different", second)):
+        case = tracker.matrix.Case(name, "cap", "check", "err:E111", code, min_count=2)
+        with patch("safety_matrix_eval._run_cmd", return_value=CompletedProcess([], 1, "", first + other)):
+            tracker.run_matrix(result, [case], {}, str(work))
+    if [(g["name"], g["cluster"]) for g in result.gaps] != [("same", "diagnostic/E111"), ("quoted", "diagnostic/E111")]:
+        raise AssertionError(result.result())
+
 
 def unavailable(work):
     source = work / "blocked.qq"
