@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import json
 import os
+import platform
 import queue
 import signal
 import subprocess
@@ -146,12 +147,21 @@ class Client:
         )
         self.request("configurationDone")
         self.response(seq)
+        return self.stopped_at("breakpoint", source, line)
+
+    def stopped_at(self, reason, source, line):
         stop = self.event("stopped")
-        require(stop["reason"] == "breakpoint", stop)
+        require(stop["reason"] == reason, stop)
         thread = stop["threadId"]
         top = self.request("stackTrace", threadId=thread)["stackFrames"][0]
-        require(Path(top["source"]["path"]).samefile(source) and top["line"] == line, top)
+        path = top.get("source", {}).get("path")
+        require(path and Path(path).samefile(source) and top["line"] == line, (source, line, top))
         return thread, top
+
+    def step_to(self, thread, source, line):
+        self.request("next", threadId=thread)
+        stopped, _ = self.stopped_at("step", source, line)
+        require(stopped == thread, (thread, stopped))
 
     def watch(self, frame, expression):
         return self.request(
@@ -251,11 +261,7 @@ def debug(opts, src, *, configure_first=False, **selection):
         require(expected in values.get("text", ""), values)
         value = client.watch(frames[0], "doubled + n")
         require(value == "18", ("doubled + n", value))
-        client.request("next", threadId=thread)
-        step = client.event("stopped")
-        require(step["reason"] == "step", step)
-        after = client.request("stackTrace", threadId=thread)["stackFrames"][0]
-        require(after["line"] == BREAK + 1, after)
+        client.step_to(thread, src, BREAK + 1)
         client.finish(thread)
 
 
@@ -268,15 +274,23 @@ def startup(opts, src):
     with session(opts, src.parent) as client:
         thread, top = client.stop_at(str(src), src, 4)
         require("main" in top["name"], top)
-        client.request("next", threadId=thread)
-        client.event("stopped")
-        now = client.request("stackTrace", threadId=thread)["stackFrames"][0]
-        require(now["line"] == 5, now)
+        client.step_to(thread, src, 5)
         client.request("next", threadId=thread)
         client.event("stopped")
         end = client.request("stackTrace", threadId=thread)["stackFrames"][0]
         path = end.get("source", {}).get("path", "")
         require(path != str(src) or end["line"] == 5, end)
+        client.finish(thread)
+
+
+def runtime_output_stepping(opts, src):
+    # Each print goes through a different runtime helper. Both steps must
+    # return to the calling source, including the step onto the return value.
+    src.write_text("main() int uses io:\n print_u(42)\n print_i(-43)\n 0\n", encoding="utf-8")
+    with session(opts, src.parent) as client:
+        thread, _ = client.stop_at(str(src), src, 2, direct=True)
+        client.step_to(thread, src, 3)
+        client.step_to(thread, src, 4)
         client.finish(thread)
 
 
@@ -425,6 +439,8 @@ def main():
             debug(opts, src, configure_first=True)
         invalid_launch(opts, src)
         startup(opts, src)
+        if platform.system() == "Linux" and platform.machine() == "x86_64":
+            runtime_output_stepping(opts, src)
         collisions(opts, src)
         src.write_text("main(): missing()\n", encoding="utf-8")
         bad_launch(opts, src)
