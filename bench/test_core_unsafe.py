@@ -24,7 +24,7 @@ Owner.close() uses state: drops[id]++
 struct Zero:
 enum Phase: Seed,Branch
 mut retired=0
-struct EmptyOwner:
+struct EmptyOwner: _align uint[0]
 EmptyOwner.close() uses state: retired++
 
 mark(i,j uint) byte: (i*37+j*13+11) as byte
@@ -74,11 +74,11 @@ main() uses io alloc mem panic state sync:
  slot.swap_at(z,0,2)
  slot.rotate_right(z)
  slot.reverse(z)
+ assert(Owner.size==33&&Zero.size==0&&EmptyOwner.size==0&&EmptyOwner.align==uint.align)
  unbacked=slot.storage<EmptyOwner>(7)
- assert((unbacked as uint)==EmptyOwner.align)
+ assert((slot.storage<EmptyOwner>(0) as uint)==0&&(unbacked as uint)==EmptyOwner.align)
  slot.retire(&unbacked,2,7)
  assert(retired==5&&(unbacked as uint)==0)
- assert(Owner.size==33&&Zero.size==0)
  v=vec.with_cap<Owner>(WIDTH)
  for i..WIDTH:
   x=Owner{id=i as byte}
