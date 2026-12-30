@@ -19,21 +19,40 @@ _subject(der str,complete bool) ?str:
   field=_tls_der.read_tlv(der,p,limit)?
   p=field.end
  subject=_tls_der.read_tlv(der,p,limit)?
- if !_tls_name.valid_name(der,subject,true): return none
+ if subject.tag!=0x30: return none
  der[p..subject.end]
 
-_matches(subject str,chain []_tls_x509.Certificate,below []uint) bool uses alloc:
+_matches(subject str,chain []_tls_x509.Certificate,below []uint) bool:
  for i..chain.len:
-  if below[i]<chain.len&&_tls_name.equal_parsed(chain[i].issuer,subject): return true
+  if below[i]<chain.len&&_tls_name.may_match_issuer(chain[i].issuer,subject): return true
  false
 
-pkg matches_issuer(der str,chain []_tls_x509.Certificate,below []uint) bool uses alloc:
+pkg matches_issuer(der str,chain []_tls_x509.Certificate,below []uint) bool:
  subject=_subject(der,true) else return false
  _matches(subject,chain,below)
 
-pkg unrelated(prefix str,chain []_tls_x509.Certificate,below []uint) bool uses alloc:
+pkg unrelated(prefix str,chain []_tls_x509.Certificate,below []uint) bool:
  subject=_subject(prefix,false) else return false
  // Keep any prefix that could belong to an eligible transmitted anchor.
  for i in 1..chain.len:
   if below[i]<chain.len&&str.starts_with(chain[i].der,prefix): return false
  !_matches(subject,chain,below)
+
+import std/_tls_trust_fixtures as fixtures
+
+test "issuer filtering keeps incomplete subjects and reachable transmitted anchors":
+ raw=fixtures.p384_chain_cross_signed()?
+ der=raw.as_str()
+ cert=_tls_x509.parse_cert(der)?
+ start=str.find(der,cert.subject)?
+ end=start+cert.subject.len
+ assert(!_tls_name.equal_parsed(cert.issuer,cert.subject))
+ use prefix=str.buf_from(der[..end])
+ leaf_raw=fixtures.p384_chain_leaf()?
+ leaf=_tls_x509.parse_cert(leaf_raw.as_str())?
+ chain _tls_x509.Certificate[2]=[leaf,cert]
+ below uint[2]=[0,2]
+ assert(!unrelated(prefix.as_str()[..end-1],chain[..],below[..]))
+ assert(unrelated(prefix.as_str(),chain[..],below[..]))
+ below[1]=1
+ assert(!unrelated(prefix.as_str(),chain[..],below[..]))
