@@ -7,7 +7,7 @@ from hashlib import sha256
 from http.client import HTTPConnection, parse_headers
 import json
 import re
-from socket import create_connection
+from socket import SHUT_WR, create_connection
 import threading
 from typing import NamedTuple
 
@@ -101,20 +101,13 @@ def check_head(port):
     prefix = f" /usage HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: "
     closing = f"{prefix}close\r\n\r\n"
     keep = f"{prefix}keep-alive\r\n\r\n"
-    cases = [(f"HEAD{closing}", ("close",), b""), (f"HEAD{keep}GET{closing}", ("keep-alive", "close"), b"{}")]
-    data = " " * 1025
-    bodies = (f"Content-Length: {len(data)}\r\n\r\n{data}",
-              f"Transfer-Encoding: chunked\r\n\r\n{len(data):x}\r\n{data}\r\n0\r\n\r\n")
-    for body in bodies:
-        limit = f"{prefix}keep-alive\r\n{body}"
-        cases.append((f"HEAD{limit}", ("close",), b""))
-        cases.append((f"HEAD{keep}POST{limit}", ("keep-alive", "close"), b"{}"))
-        # Leave part of the oversized body beyond the first read and queue more than one turn of replies.
-        cases.append((f"HEAD{keep}" * 17 + f"POST{limit}", ("keep-alive",) * 17 + ("close",), b"{}"))
-    for requests, states, expected in cases:
+
+    def check(last, expected, *, heads=0, late=""):
+        requests = f"HEAD{keep}" * heads + last
         with create_connection((host, port), timeout=10) as conn, conn.makefile("rb") as reader:
             conn.sendall(requests.encode("ascii"))
-            for state in states:
+            for i in range(heads + 1):
+                state = "close" if i == heads else "keep-alive"
                 line = reader.readline(1024)
                 require(line.startswith(b"HTTP/1.1 400 "), ("rejection status", line))
                 headers = parse_headers(reader)
@@ -123,6 +116,25 @@ def check_head(port):
                 require(headers.get("Connection") == state, (state, headers.items()))
             actual = reader.read(3)
             require(actual == expected, ("rejection payload", actual, expected))
+            if late:
+                # EOF on the response must leave the upload side open for a delayed body.
+                conn.sendall(late[:1].encode("ascii"))
+                conn.sendall(late[1:].encode("ascii"))
+                conn.shutdown(SHUT_WR)
+
+    check(f"HEAD{closing}", b"")
+    check(f"GET{closing}", b"{}", heads=1)
+    data = " " * 1025
+    bodies = ((f"Content-Length: {len(data)}\r\n\r\n", data),
+              (f"Transfer-Encoding: chunked\r\n\r\n{len(data):x}\r\n", f"{data}\r\n0\r\n\r\n"))
+    for header, body in bodies:
+        limit = f"{prefix}keep-alive\r\n{header}"
+        check(f"HEAD{limit}{body}", b"")
+        check(f"POST{limit}{body}", b"{}", heads=1)
+        # Cross a worker turn with either a partially buffered body or a wholly delayed upload.
+        check(f"POST{limit}{body}", b"{}", heads=17)
+        check(f"HEAD{limit}", b"", heads=17, late=body)
+        check(f"POST{limit}", b"{}", heads=17, late=body)
 
 
 def check_progress(port):

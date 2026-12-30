@@ -56,9 +56,11 @@ Client.deadline() ?uint: if close_at!=0: close_at else: reader.deadline()
 
 // Closing with unread input can reset TCP and lose earlier replies.
 // Allow a delayed upload after a size rejection. Read at most one block per poll under a fixed deadline.
-Client.finish() Turn uses io:
+Client.finish() Turn uses io net:
  if remaining==0: return .close
- if close_at==0: close_at=net.deadline_after(500) !net: return .close
+ if close_at==0:
+  close_at=net.deadline_after(500) !net: return .close
+  reader.shutdown_write() !net: {}
  elif clock_ns()>=close_at: return .close
  buf byte[4096]
  want=remaining
