@@ -41,6 +41,12 @@ _read_text(name str,limit uint,stats *RunStats) ?str.Buf uses io alloc:
  if str.index_of_byte(data,0)!=none {stats.skipped_binary++;return none}
  data
 
+_finish_file(out *str.Buf,stats *RunStats,label str,hits uint,count,files_mode bool) uses alloc:
+ stats.files++
+ stats.matches+=hits
+ if count&&!files_mode: out.push(f"{label}:{hits}\n")
+ if files_mode&&hits>0: out.push(f"{label}\n")
+
 _scan_literal(name,label,needle str,fold,count,files_mode bool,limit uint,out *str.Buf,stats *RunStats) uses io alloc:
  raw=_read_text(name,limit,stats) else return
  file_hits uint=0
@@ -54,75 +60,32 @@ _scan_literal(name,label,needle str,fold,count,files_mode bool,limit uint,out *s
    if !stripped_cr&&!same_line: file_hits++
    prev=hit;has_prev=true;search=hit+1
  else:
-  line_no=1;start=0
-  while str.index_of_byte(raw[start..],'\n') as off:
-   end=start+off
-   line=if off>0&&raw[end-1]=='\r': raw[start..end-1] else: raw[start..end]
-   col=_literal_column(line,needle,fold)
-   if col as hit:
+  line_no=0
+  for line in str.lines(raw):
+   line_no++
+   if hit=_literal_column(line,needle,fold):
     file_hits++
     _emit_line(out,label,line_no,hit+1,line,count,files_mode)
-   line_no++;start=end+1
-  if start<raw.len:
-   line=raw[start..]
-   col=_literal_column(line,needle,fold)
-   if col as hit:
-    file_hits++
-    _emit_line(out,label,line_no,hit+1,line,count,files_mode)
- stats.matches+=file_hits
- if count&&!files_mode: out.push(f"{label}:{file_hits}\n")
- if files_mode&&file_hits>0: out.push(f"{label}\n")
- stats.files++
+ _finish_file(out,stats,label,file_hits,count,files_mode)
 
 _scan_regex(name,label str,rx *regex.Regex,count,files_mode bool,limit uint,out *str.Buf,stats *RunStats) uses io alloc:
  raw=_read_text(name,limit,stats) else return
  file_hits uint=0
- line_no=1;start=0
- while str.index_of_byte(raw[start..],'\n') as off:
-  end=start+off
-  line=if off>0&&raw[end-1]=='\r': raw[start..end-1] else: raw[start..end]
-  m=rx.find(line)
-  if m as hit:
+ line_no=0
+ for line in str.lines(raw):
+  line_no++
+  if hit=rx.find(line):
    file_hits++
-   stats.matches++
    _emit_line(out,label,line_no,hit.start+1,line,count,files_mode)
-  line_no++;start=end+1
- if start<raw.len:
-  line=raw[start..]
-  m=rx.find(line)
-  if m as hit:
-   file_hits++
-   stats.matches++
-   _emit_line(out,label,line_no,hit.start+1,line,count,files_mode)
- if count&&!files_mode: out.push(f"{label}:{file_hits}\n")
- if files_mode&&file_hits>0: out.push(f"{label}\n")
- stats.files++
+ _finish_file(out,stats,label,file_hits,count,files_mode)
 
-_run_literal(root,needle str,fold,count,files_mode bool,limit uint,out *str.Buf,stats *RunStats)!io uses io alloc:
+_search(root str,scan Fn(str,str) void uses io alloc)!io uses io alloc:
  if fs.is_file(root):
-  _scan_literal(root,root,needle,fold,count,files_mode,limit,out,stats)
+  scan(root,root)
   return
- if !fs.is_dir(root) {stats.errors++;return}
- base=path.clean(root)
- entries=fs.walk_dir(base)?
- defer: entries.close()
- for full,kind in entries:
-  if kind!=fs.PK_FILE: continue
-  rel=if base=="/": full[1..] else: full[base.len+1..]
-  _scan_literal(full,rel,needle,fold,count,files_mode,limit,out,stats)
-
-_run_regex(root str,rx *regex.Regex,count,files_mode bool,limit uint,out *str.Buf,stats *RunStats)!io uses io alloc:
- if fs.is_file(root):
-  _scan_regex(root,root,rx,count,files_mode,limit,out,stats)
-  return
- if !fs.is_dir(root) {stats.errors++;return}
- base=path.clean(root)
- entries=fs.walk_dir(base)?
- defer: entries.close()
- for full,kind in entries:
-  if kind!=fs.PK_FILE: continue
-  rel=if base=="/": full[1..] else: full[base.len+1..]
-  _scan_regex(full,rel,rx,count,files_mode,limit,out,stats)
+ entries=fs.walk_dir(root)?
+ for i..entries.len():
+  if entries.kind(i)==fs.PK_FILE: scan(entries.name(i),entries.relative(i))
 
 main() int uses io alloc:
  if args_len()<2 {usage();return 2}
@@ -152,11 +115,13 @@ main() int uses io alloc:
  if regex_mode:
   pat_buf=if fold: str.buf_from(f"(?i){pattern}") else: str.buf_from(pattern)
   rx=regex.compile(pat_buf) !badregex: {eputs("flexgrep: invalid regular expression");return 2}
-  for root in paths: _run_regex(root,&rx,count,files_mode,limit,&out,&stats) !_: {stats.errors++}
+  for root in paths:
+   _search(root,|file,rel|_scan_regex(file,rel,&rx,count,files_mode,limit,&out,&stats)) !io: stats.errors++
  else:
   lower=if fold: str.to_lower(pattern) else: str.buf_new()
   needle=if fold: lower.as_str() else: pattern
-  for root in paths: _run_literal(root,needle,fold,count,files_mode,limit,&out,&stats) !_: {stats.errors++}
+  for root in paths:
+   _search(root,|file,rel|_scan_literal(file,rel,needle,fold,count,files_mode,limit,&out,&stats)) !io: stats.errors++
  if out.len>0: puts(str.strip_suffix(out,"\n"))
  files=stats.files;hits=stats.matches;binary=stats.skipped_binary;large=stats.skipped_large;errors=stats.errors
  eputs(f"flexgrep: files={files} matches={hits} skipped_binary={binary} skipped_large={large} errors={errors}")
@@ -213,7 +178,7 @@ test "directory search paths stay relative after redundant components":
  defer: _=fs.remove_all(root)
  weird=f"{nested}/../"
  out=str.buf_new();st=RunStats{}
- _run_literal(weird,"needle",false,false,false,DEFAULT_MAX_BYTES,&out,&st)?
+ _search(weird,|file,rel|_scan_literal(file,rel,"needle",false,false,false,DEFAULT_MAX_BYTES,&out,&st))?
  assert(st.matches==1&&out=="sample.txt:1:1:needle\n")
 
 test "blank lines preserve record numbers around terminal newlines":
