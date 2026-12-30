@@ -150,14 +150,14 @@ def reports(work):
         if not (original in gap["detail"] and isolated in gap["detail"] and len(gap["detail"]) <= 800):
             raise AssertionError(gap)
 
-    source.write_text(r'test "one \"\x74wo\" \01": assert(true)' + "\n", encoding="utf-8")
-    if tracker.declared_tests(source) != {'one "two" \x001': 1}:
-        raise AssertionError
-
-    source.write_text('test "actual": assert(f"{"test"}"=="test")\n'
+    source.write_text(r'test "one \"\x74wo\" \01\v\f": assert(f"{"test"}"=="test")' + "\n"
                       'test "byte": assert(f"{\\"\x01\\"}"=="\x01")\n'
+                      'test "nested": assert(f"{f"{"{"}"}"=="{")\n'
+                      r'test "raw": assert(f"{r"end\"}"=="end\\")' + "\n"
+                      'test "note": assert(f"{1 // }" test "phantom"\n }"=="1")\n'
                       '// test "comment"\ntest r"two\nraw": assert(true)\n', encoding="utf-8")
-    if tracker.declared_tests(source) != {"actual": 1, "byte": 1, "two\nraw": 1}:
+    expected = ('one "two" \x001\v\f', "byte", "nested", "raw", "note", "two\nraw")
+    if tracker.declared_tests(source) != dict.fromkeys(expected, 1):
         raise AssertionError
 
 

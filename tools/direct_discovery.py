@@ -158,40 +158,38 @@ _TOKEN = re.compile(
 )
 
 
+# Only an unpaired opening brace starts an expression in format text. Inside
+# the expression, ignore braces in comments and literals as in lex_source.qq.
+_FORMAT = re.compile(rb'\\.|\{\{?|["\r\n]', re.S)
+_INTERPOLATION = re.compile(
+    rb'//[^\n]*|(?<!\w)r(?P<raw>\\?").*?(?P=raw)|(?<!\w)f(?P<fmt>\\?")'
+    rb'''|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\\"(?:[^\\]|\\[^"])*\\"|[{}]''',
+    re.S,
+)
+
+
 def _after_format(text, i):
-    depth = quote = 0
-    while i < len(text):
-        c = text[i]
-        i += 1
-        if c == ord("\\") and (not depth or quote):
-            if quote == 1 and text[i:i + 1] == b'"':
-                quote = 0
-            i += 1
-        elif quote:
-            # As in the lexer, 1 denotes an escaped delimiter. Only \" closes it.
-            if quote != 1 and c == quote:
-                quote = 0
-        elif not depth:
-            if c in b'"\r\n':
-                break
-            if c == ord("{"):
-                if text[i:i + 1] == b"{":
-                    i += 1
-                else:
-                    depth = 1
-        elif c in b"\"'":
-            quote = c
-        elif c == ord("\\") and text[i:i + 1] == b'"':
-            quote = 1
-            i += 1
-        elif c in b"{}":
-            depth += 1 if c == ord("{") else -1
+    # Each level ends with its own quote delimiter or a matching closing brace.
+    ends = [b'"']
+    while ends:
+        end = ends[-1]
+        pattern = _INTERPOLATION if end == b"}" else _FORMAT
+        match = pattern.search(text, i)
+        if not match:
+            return len(text)
+        i = match.end()
+        if match[0] == b"{":
+            ends.append(b"}")
+        elif match[0] in (end, b"\r", b"\n"):
+            ends.pop()
+        elif end == b"}" and match["fmt"]:
+            ends.append(match["fmt"])
     return i
 
 
 def declared_tests(source):
     # qq strings encode individual bytes. In particular \0 never consumes a following digit.
-    escapes = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"0": b"\0"}
+    escapes = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v", b"f": b"\f", b"0": b"\0"}
 
     def unescape(match):
         code = match[1]
