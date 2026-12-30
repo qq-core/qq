@@ -283,7 +283,7 @@ def main():
     parser.add_argument("--rounds", type=int, help="default to complete balanced blocks of at least nine rounds")
     parser.add_argument("--smoke", action="store_true", help="one short validation round")
     parser.add_argument("--comparison", action="store_true",
-                        help="require qq and a reference server for a full comparison")
+                        help="require qq and a reference server and record sibling counters for new runs")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--pause-file", type=Path, help="yield between samples if this file is present")
     args = parser.parse_args()
@@ -293,7 +293,10 @@ def main():
     active_window = out / "window-active.json"
     require(not active_window.exists(), "interrupted measurement window, keep this run and start a new cohort")
     saved = read_settings(out) if args.resume else None
-    record_siblings = args.record_sibling_counters or (saved is not None and sibling_activity.CLOCK_TICKS in saved)
+    # A resumed cohort must keep the observation policy used for its first sample.
+    record_siblings = args.record_sibling_counters or (
+        args.comparison if saved is None else sibling_activity.CLOCK_TICKS in saved
+    )
     window_ms = args.window_ms if args.window_ms is not None or saved is None else saved.get("window_ms")
     window_args = {}
     if window_ms is not None:

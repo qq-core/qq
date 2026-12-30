@@ -171,8 +171,8 @@ class ScheduleTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "rps"):
                 run.verify_rows(out, cfg, manifest, jobs, full=False)
 
-    def test_dispatcher_requires_a_reference_before_http_comparison(self):
-        http_args = ["build", "out", "--server-cpus", "0", "--load-cpus", "1", "--connections", "64"]
+    def test_dispatcher_requires_a_reference_and_records_sibling_counters(self):
+        http_args = ["--server-cpus", "0", "--load-cpus", "1", "--connections", "64"]
         manifest = {"arms": {"qq": {}}, "tools": {"qq": {"sha256": "pinned", "std": {}}}}
         counts = dict.fromkeys(("root_unsafe_blocks", "root_uses_mem", "root_extern", "reachable_trust_count"), 0)
 
@@ -182,17 +182,37 @@ class ScheduleTest(unittest.TestCase):
                   patch.dict(os.environ, {"QQ_BIN": env["QQ_BIN"]})):
                 return run.main()
 
-        dispatcher = ["flagship.py", "--qq", "selected-qq", "http", "--compare", *http_args]
-        with (patch.object(flagship, "check_qq", return_value=counts), patch.object(sys, "argv", dispatcher),
-              patch.object(flagship.subprocess, "call", side_effect=call_runner),
-              patch.object(run, "read", return_value=manifest), patch.object(run, "verify"),
+        hardware = dict(server_cpus=[0], load_cpus=[1], siblings=["0,2", "1,3"])
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(flagship, "check_qq", return_value=counts),
+              patch.object(flagship.subprocess, "call", side_effect=call_runner), patch.object(run, "verify"),
               patch.object(run, "check_compiler"), patch.object(run, "fingerprints", return_value={}),
-              patch.object(run, "capture_runtime", side_effect=RuntimeError("workload setup reached"))):
-            with self.assertRaisesRegex(ValueError, "at least one reference server"):
+              patch.object(run, "capture_runtime", return_value={}), patch.object(run, "tool", return_value={}),
+              patch.object(run, "hardware", return_value=hardware),
+              patch.object(os, "sched_setaffinity", create=True) as pin,
+              patch.object(run, "verify_rows", side_effect=RuntimeError("before controls"))):
+            build, out = Path(tmp), Path(tmp) / "out"
+            args = ["flagship.py", "--qq", "selected-qq", "http", "--compare", str(build), str(out), *http_args]
+            run.save(build / "build.json", manifest)
+            with patch.object(sys, "argv", args), self.assertRaisesRegex(ValueError, "at least one reference server"):
                 flagship.main()
             manifest["arms"]["hyper"] = {}
-            with self.assertRaisesRegex(RuntimeError, "workload setup reached"):
+            run.save(build / "build.json", manifest)
+            with patch.object(sys, "argv", args), self.assertRaisesRegex(RuntimeError, "before controls"):
                 flagship.main()
+            cfg = run.read_settings(out)
+            self.assertIn(run.sibling_activity.CLOCK_TICKS, cfg)
+            pin.assert_called_once_with(0, {0, 1})
+            args.append("--resume")
+            with patch.object(sys, "argv", args), self.assertRaisesRegex(RuntimeError, "before controls"):
+                flagship.main()
+            self.assertEqual(pin.call_count, 2)
+            # Resume an older pilot without changing its recorded settings.
+            del cfg[run.sibling_activity.CLOCK_TICKS]
+            run.save(out / "settings.json", cfg)
+            pin.reset_mock()
+            with patch.object(sys, "argv", args), self.assertRaisesRegex(RuntimeError, "before controls"):
+                flagship.main()
+            pin.assert_not_called()
 
     def test_default_balances_positions_and_predecessors_per_configuration(self):
         connections, workers = audit_spread.CONNECTIONS, [1, 2]
