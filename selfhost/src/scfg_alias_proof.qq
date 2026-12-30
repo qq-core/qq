@@ -7,6 +7,7 @@ import scfg_state.*
 import scfg_sum_util.*
 import scfg_ops
 import scfg_table
+import scfg_read
 import scfg_alias_slot
 import safety_util
 import reserve
@@ -373,12 +374,34 @@ pkg const_ptr_only_arg(sm *Sema,pt uint) bool:
  if pt==NO||pt>=sm.tys.len: return false
  sm.tys[pt].kind==K_STR||((sm.tys[pt].kind in K_PTR,K_SLICE)&&sm.tys[pt].flag)
 
+// Extending a split to computed arguments requires one destination.
+// The remaining inputs can only observe their slices or copy scalars.
+_scalar_inputs(sm *Sema,f FnInfo,n uint) bool:
+ if f.par_n!=n||f.has_trust||f.has_arena_trust||f.req_n!=0||f.ens_n!=0: return false
+ dst=false;src=false
+ for i..n:
+  p=sm.fparams[f.par_s+i];ty=p.ty
+  if p.has_def||ty>=sm.tys.len: return false
+  if is_scalar_ty(sm,ty): continue
+  if sm.is_const_slice(ty): src=true
+  elif !dst&&sm.is_mut_slice(ty): dst=true
+  else: return false
+ dst&&src
+
 pkg dynamic_split_ok(sm *Sema,ex Expr,cei ExprInfo,impl_self bool) bool:
- fid=cei.r1
+ fid=cei.r1;budget=64;computed=false
  for i..ex.ival:
   av=sm.ctx.cargs[ex.d+i].val;aex=sm.ctx.exprs[av]
-  if aex.kind<=EK_NONE||aex.kind==EK_IDENT||aex.kind==EK_SLICE||aex.kind==EK_CAST||reserve.scalar_leaf(sm,av): continue
-  return false
+  if aex.kind<=EK_NONE||aex.kind==EK_IDENT||reserve.scalar_leaf(sm,av): continue
+  // A cast or a sibling window can hide a write between the split points.
+  if aex.kind in EK_SLICE,EK_CAST:
+   if !sm.drops.cutover: continue
+  else:
+   if !sm.drops.cutover||av>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[av].ty): return false
+   if !computed:
+    if !_scalar_inputs(sm,sm.fns[fid],ex.ival): return false
+    computed=true
+  if !scfg_read.scalar_operand(sm,av,&budget): return false
  if cei.rk==RK_METHOD:
   if impl_self||sm.ctx.exprs[ex.a].kind!=EK_FIELD: return false
   recv=sm.ctx.exprs[ex.a].a
