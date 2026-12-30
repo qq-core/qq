@@ -20,7 +20,7 @@ pkg result_slot(g *RGen,dst,ty uint) uint uses alloc:
  _clear_sret_tmp(g,slot,ty)
  slot
 
-pkg descriptor(g *RGen,av,pt uint) uint:
+pkg descriptor(g const *RGen,av,pt uint) uint:
  ei=g.sm.einfo[av]
  if g.sm.ctx.exprs[av].kind!=EK_IDENT||ei.rk!=RK_LOCAL: return 0
  ptr=g.sm.is_ptr(pt)&&g.sm.is_ptr(ei.ty)
@@ -31,7 +31,7 @@ pkg descriptor(g *RGen,av,pt uint) uint:
  off=g.loc_off[ei.r1]
  if ptr||off==0: off else: SLOT_ADDR|off
 
-pkg descriptor_suffix(g *RGen,ex Expr,ei ExprInfo,f FnInfo) uint:
+pkg descriptor_suffix(g const *RGen,ex Expr,ei ExprInfo,f FnInfo) uint:
  i=ex.ival
  if g.is_raw: return i
  // Delay pointer loads and descriptor copies only across pure arguments.

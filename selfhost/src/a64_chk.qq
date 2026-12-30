@@ -8,7 +8,7 @@ TRAP_INV = 6
 rval_root(sm *tys.Sema, eid uint) uint: bk_util.rval_root(sm, eid)
 
 /// True when an unchecked-syntax `EK_INDEX` (`!ex.flag`) still requires a runtime bounds check.
-idx_needs_chk(g *AGen, eid uint, ex Expr) bool uses mem:
+idx_needs_chk(g const *AGen,eid uint,ex Expr) bool uses mem:
  !g.unchecked&&!is_elid(g,eid)&&bk_util.seq_check(g.sm,EK_INDEX,ex.a,ex.b)
 
 /// Queues a cold branch at word `wi` (`cc < 16`: `b.cc`, `16`: `cbz`, `17`: `cbnz`) to a shared per-fn trap stub.

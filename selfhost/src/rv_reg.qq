@@ -370,23 +370,24 @@ pinned_read(g *RGen, eid uint) uint:
   if ei.rk==RK_SELF: return g.self_reg
  0
 
-can_simple(g *RGen, eid, pt uint) bool:
- sm = g.sm
- if drop_plan.expr_acts(sm, eid).1 > 0 || drop_plan.has_temp(sm, eid): return false
- et = sm.einfo[eid].ty
- if et != pt || !is_scalar(sm, et) || (!g.a.rv64 && (is_i64(sm, et) || sm.is_float(et))): return false
- ex = sm.ctx.exprs[eid]; k = ex.kind
- if k == EK_CAST && is_noop_cast(sm, sm.einfo[ex.b].ty, et, g.a.rv64): return can_simple(g, ex.b, sm.einfo[ex.b].ty)
- rk = sm.einfo[eid].rk
- if rk == RK_CONST || (rk == RK_ENUM_VAL && !sm.enums[sm.einfo[eid].r1].is_tagged): return true
+can_simple(g const *RGen,eid,pt uint) bool:
+ if drop_plan.expr_acts(g.sm,eid).1 > 0||drop_plan.has_temp(g.sm,eid): return false
+ et=g.sm.einfo[eid].ty
+ if et!=pt||!is_scalar(g.sm,et)||(!g.a.rv64&&(is_i64(g.sm,et)||g.sm.is_float(et))): return false
+ ex=g.sm.ctx.exprs[eid];k=ex.kind
+ if k==EK_CAST&&is_noop_cast(g.sm,g.sm.einfo[ex.b].ty,et,g.a.rv64): return can_simple(g,ex.b,g.sm.einfo[ex.b].ty)
+ rk=g.sm.einfo[eid].rk;r1=g.sm.einfo[eid].r1
+ if rk==RK_CONST||(rk==RK_ENUM_VAL&&!g.sm.enums[r1].is_tagged): return true
  if k in EK_INT,EK_CHAR,EK_BOOL: return true
  if g.a.rv64 && k == EK_FLOAT: return true
  if k == EK_IDENT && (rk in RK_LOCAL,RK_SELF,RK_SELF_FIELD,RK_WITH_FIELD): return true
  if k == EK_FIELD:
   ea = ex.a
-  if rk == RK_SLICE_LEN && sm.einfo[eid].r1 != NO: return true
-  if ((rk == RK_SLICE_PTR && sm.einfo[eid].r1 == 0) || (rk == RK_SLICE_LEN && sm.einfo[eid].r1 == NO)) && sm.ctx.exprs[ea].kind == EK_IDENT && sm.einfo[ea].rk == RK_LOCAL: return true
-  if rk == RK_FIELD && sm.ctx.exprs[ea].kind == EK_IDENT && sm.einfo[ea].rk == RK_LOCAL && drop_plan.pending_cf(sm, ea) == NO: return true
+  if rk==RK_SLICE_LEN&&r1!=NO: return true
+  if (((rk==RK_SLICE_PTR&&r1==0)||(rk==RK_SLICE_LEN&&r1==NO))&&
+   g.sm.ctx.exprs[ea].kind==EK_IDENT&&g.sm.einfo[ea].rk==RK_LOCAL): return true
+  if (rk==RK_FIELD&&g.sm.ctx.exprs[ea].kind==EK_IDENT&&g.sm.einfo[ea].rk==RK_LOCAL&&
+   drop_plan.pending_cf(g.sm,ea)==NO): return true
  false
 
 try_emit_simple(g *RGen, eid, rd uint) bool uses alloc mem:

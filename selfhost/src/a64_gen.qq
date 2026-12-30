@@ -30,7 +30,7 @@ struct AGen:
  threads linux_pthread.Plan
  guard_src Vec<uint>
 
-is_elid(g *AGen, eid uint) bool: eid < g.elid.len && g.elid[eid]
+is_elid(g const *AGen,eid uint) bool: eid < g.elid.len&&g.elid[eid]
 is_scalar(sm *tys.Sema, ty uint) bool: bk_util.is_scalar(sm, ty)
 
 is_reg_opt(sm *tys.Sema, ty uint) bool:

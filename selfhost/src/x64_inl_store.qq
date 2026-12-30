@@ -119,10 +119,10 @@ pkg scratch_free(sm *Sema,f FnInfo) bool:
  true
 
 // A nested, single record store can consume its caller's private parameter copy directly.
-pkg forward(g *XGen,f FnInfo) bool:
+pkg forward(g const *XGen,f FnInfo) bool:
  if g.inl_depth==0||f.body_n!=1: return false
- sm=g.sm;sid=_one(sm,sm.ctx.ids[f.body_s]);st=sm.ctx.stmts[sid]
- st.kind==SK_ASSIGN&&record(sm,sm.einfo[st.c].ty)
+ sid=_one(g.sm,g.sm.ctx.ids[f.body_s]);st=g.sm.ctx.stmts[sid]
+ st.kind==SK_ASSIGN&&record(g.sm,g.sm.einfo[st.c].ty)
 
 // A pinned value survives address evaluation. Keep the normal index checks in the address emitter.
 pkg emit(g *XGen,id uint) uses alloc mem:
