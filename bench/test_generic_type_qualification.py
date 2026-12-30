@@ -89,7 +89,9 @@ def check(work, compilers):
     sdk(SDK.replace('r.key, 1', 'missing, 1'), extra=('E108',), fixed=('E108',))
     sdk(SDK.replace('r.key, 1', 'r.key, "bad"'), extra=('E116',), fixed=('E116',))
     nested = SDK.replace('r.key, 1', 'r.key, consume(r.key)') + 'consume(key str.Buf) uint uses alloc: key.len\n'
-    sdk(nested, extra=('E123',), fixed=('E123',))
+    # The inner call moves the owner borrowed by the first argument.
+    nested_codes = ('E132', 'E123')
+    sdk(nested, extra=nested_codes, fixed=nested_codes)
     expect('import variants\nf(x *Variant<uint>) uint: 0\n', ('E102',), (2, 3, hint('Variant', 'variants')))
     expect('import variants\nf(x *variants.Variant<uint>) uint: 0\n')
     expect('import left\nf(x *Boxed<Missing>) uint: 0\n', ('E102', 'E102'),
