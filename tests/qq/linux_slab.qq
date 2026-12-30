@@ -67,14 +67,14 @@ struct _Refill:
 // The parent still has spare slots when its child returns the live ones.
 _return_borrowed(raw uint) uses alloc mem panic:
  job=raw as *_Refill
- _fill_slots(&job.cold[1],65536,5,5001)
+ _fill_slots(&job.cold[2],65536,4,5002)
  slots=&job.warm[0]
  _free_slot(slots,1024,62,1000)
  for i..2: _free_slot(&slots[63],1024,i,2000)
 
 _borrow(raw uint) uses alloc mem sync panic:
  job=raw as *_Refill
- _fill_slots(&job.cold[0],65536,1,5000)
+ _fill_slots(&job.cold[0],65536,2,5000)
  slots=&job.warm[0]
  // Fill the worker cache and spill a batch before borrowing from it.
  _fill_slots(&slots[63],1024,6,1500)
@@ -85,7 +85,7 @@ _borrow(raw uint) uses alloc mem sync panic:
  _fill_slots(&slots[63],1024,2,3000)
  for i..2: _free_slot(&slots[63],1024,i,3000)
 
-_worker_refill() uses alloc mem sync panic:
+_worker_refill(check_reuse bool) uses alloc mem sync panic:
  job=_Refill{}
  // The first slab holds 62 one-KiB buffers. Leave one live on the next slab.
  _fill_slots(&job.warm[0],1024,63,1000)
@@ -95,7 +95,14 @@ _worker_refill() uses alloc mem sync panic:
  for i..6: _free_slot(&large[0],65536,8+i,4000)
  t=sync.spawn(_borrow,(&job) as uint) !thread: trap()
  assert(t.join()==0)
- // Check all six results after both workers have released their caches.
+ // The direct slab allocators can serve both workers from the six free slots.
+ // If the parent keeps even one spare, the child needs a third slab.
+ if check_reuse:
+  for i..6:
+   found=false
+   for j..6:
+    if job.cold[i]==large[8+j]: found=true
+   assert(found)
  for i..6: _free_slot(&job.cold[0],65536,i,5000)
  for i..8: _free_slot(&large[0],65536,i,4000)
  for i..62: _free_slot(&job.warm[0],1024,i,1000)
@@ -135,7 +142,7 @@ _nested(raw uint) uses alloc mem sync panic:
 
 main() uses alloc mem sync panic io:
  _cache_groups()
- _worker_refill()
+ _worker_refill(args_len()==2&&arg(1)=="--check-reuse")
  for i..13: _batch(_size(i),4096>>i)
  // Each batch fits the address limit independently. Retaining the peak for
  // all three classes at once exceeds it.

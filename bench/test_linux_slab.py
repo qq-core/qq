@@ -28,10 +28,11 @@ def check(qq, target, out, references):
     if runner is None:
         print(f"{target} compiled, no runner")
         return
+    args = ["--check-reuse"] if target in ("x86_64-linux", "aarch64-linux") else []
     # The host address limit applies to a native process. QEMU also maps its
     # executable, translation cache and guest address space into that limit.
     result = subprocess.run(
-        [*runner, out], cwd=ROOT, capture_output=True, timeout=30,
+        [*runner, out, *args], cwd=ROOT, capture_output=True, timeout=30,
         preexec_fn=limit_heap if not runner else None,
     )
     require_output(target, result.returncode, result.stdout, result.stderr, b"ok\n")
