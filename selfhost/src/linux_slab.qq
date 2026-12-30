@@ -41,4 +41,6 @@ pkg const WORKER_STACK = linux_abi.THREAD_MAP - linux_abi.THREAD_GUARD - 64
 // This caps the number of otherwise empty slabs pinned by a live worker.
 pkg const CACHE_DEPTH = 4
 pkg const PRIMARY_DEPTH = 128
+// A group may contain only retained slots. Keep this in 2..=PRIMARY_DEPTH-CACHE_DEPTH.
+pkg const CACHE_BATCH=32
 pkg const HEAP = BINS + 64 + CACHE_MASK + CACHE_BYTES

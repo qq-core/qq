@@ -14,8 +14,6 @@ _CACHE_CHUNK=CACHE_BYTES <<CACHE_SHIFT
 _CACHE_RETIRED=1
 _CACHE_TABLE=64
 _INITIAL_TOP_OFF=8
-// Keep this between 2 and PRIMARY_DEPTH - CACHE_DEPTH, inclusive.
-_CACHE_BATCH=32
 
 _pause(a *Asm) uses alloc { a.u8(0xf3); a.u8(0x90) }
 _rep_movsq(a *Asm) uses alloc { a.u8(0xf3); a.u8(0x48); a.u8(0xa5) }
@@ -89,7 +87,7 @@ pkg cache_leave(a *Asm, mt_off, free_pos uint) uses alloc:
 // Keep the new slot locally and return the prefix head in RDI and tail in R10.
 _spill_hot(a *Asm) uses alloc:
  a.mov_rr(R11,RAX)
- a.mov_ri64(RDX,_CACHE_BATCH - 1)
+ a.mov_ri64(RDX,CACHE_BATCH - 1)
  scan=a.pos()
  a.load(R11,R11,0,8)
  a.store(R11,8,RDX,8)
@@ -97,7 +95,7 @@ _spill_hot(a *Asm) uses alloc:
  a.jcc_pos(CC_NE,scan)
  a.load(RDX,R11,0,8)
  a.store(RDI,0,RDX,8)
- a.mov_ri64(RDX,PRIMARY_DEPTH - _CACHE_BATCH+1)
+ a.mov_ri64(RDX,PRIMARY_DEPTH - CACHE_BATCH+1)
  a.store(RDI,8,RDX,8)
  a.store_idx(R10,RCX,3,8,RDI,8)
  a.mov_rr(RDI,RAX)
