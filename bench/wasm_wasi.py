@@ -18,34 +18,10 @@ else:
     from wasm_test_support import ROOT, build_wasi as build, build_wasm, execute_wasi as execute, require, run
 
 
-def execute_node_files(node, wasm, directory, *, limit_resize=False):
-    source = """
-const assert = require('node:assert/strict')
-const { readFileSync } = require('node:fs')
-const { WASI } = require('node:wasi')
-const [file, folder, limitResize] = process.argv.slice(1)
-const wasi = new WASI({ version: 'preview1', preopens: { '/': folder }, returnOnExit: true })
-const host = wasi.wasiImport
-const pathOpen = host.path_open
-let guest, limited = false
-if (limitResize === '1') host.path_open = (...args) => {
-  if (!limited && args[7] === 1) {
-    // Leave the directory's rights intact and remove resize from newly opened handles.
-    const fd = args[0], info = 96
-    assert.equal(host.fd_fdstat_get(fd, info), 0)
-    const view = new DataView(guest.exports.memory.buffer)
-    const base = view.getBigUint64(info + 8, true)
-    const inherited = view.getBigUint64(info + 16, true)
-    assert.equal(host.fd_fdstat_set_rights(fd, base, inherited & ~0x400000n), 0)
-    limited = true
-  }
-  return pathOpen(...args)
-}
-const module = new WebAssembly.Module(readFileSync(file))
-guest = new WebAssembly.Instance(module, { wasi_snapshot_preview1: host })
-process.exitCode = wasi.start(guest)
-"""
-    result = run([node, "--no-warnings", "-e", source, str(wasm), str(directory), str(int(limit_resize))])
+def execute_node_files(node, wasm, directory, *, limit_resize=False, limit_tell=False):
+    script = ROOT / "bench/wasm_wasi_files.cjs"
+    result = run([node, "--no-warnings", str(script), str(wasm), str(directory),
+                  str(int(limit_resize)), str(int(limit_tell))])
     expected = (35, b"", b"") if limit_resize else (0, b"WASI_FILE_OK\n", b"")
     require((result.returncode, result.stdout, result.stderr) == expected, result)
 
@@ -318,11 +294,12 @@ main() int uses io:
  puts("WASI_FILE_OK")
  0
 ''', release)
-    # Node enforces the descriptor's requested rights on resize.
-    for engine, runner in (("wasmtime", wasmtime), ("node", node), ("node-limited", node)):
+    # Check independent restrictions on cursor queries and resizing.
+    for engine in ("wasmtime", "node", "no-tell", "no-resize", "neither"):
+        runner = wasmtime if engine == "wasmtime" else node
         if runner is None:
             continue
-        limited = engine == "node-limited"
+        limited = engine in ("no-resize", "neither")
         directory = root / engine
         directory.mkdir()
         (directory / "sample.bin").write_bytes(b"abcdef")
@@ -330,7 +307,8 @@ main() int uses io:
         if engine == "wasmtime":
             execute(runner, files, directory=directory, stdout=b"WASI_FILE_OK\n")
         else:
-            execute_node_files(runner, files, directory, limit_resize=limited)
+            execute_node_files(runner, files, directory, limit_resize=limited,
+                               limit_tell=engine in ("no-tell", "neither"))
         require((directory / "sample.bin").read_bytes() == b"abXdef", (engine, "wrong sample bytes"))
         require((directory / "truncate.bin").stat().st_size == 0, (engine, "wrong truncated size"))
         require((directory / "append.bin").read_bytes() == (b"olda" if limited else b""),
