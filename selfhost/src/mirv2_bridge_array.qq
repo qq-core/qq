@@ -1,4 +1,4 @@
-/// Lower fixed arrays and shared scalar slices.
+/// Lower fixed arrays and scalar slices.
 import ast.*
 import tys.*
 import mir2/ir
@@ -12,7 +12,7 @@ pkg index_place(b *Builder,base,element,index uint,loc ir.SourceLoc) uint uses a
  src=b.m.code[base]
  if src.op in ir.VIEW_ARG,ir.VIEW_RANGE:
   d=b.m.views[src.x]
-  return b.m.place(ir.PLACE_INDEX,ir.Place{root=d.root ty=element =base item=index formal=d.formal read_only=true},loc)
+  return b.m.place(ir.PLACE_INDEX,ir.Place{root=d.root ty=element =base item=index formal=d.formal read_only=d.read_only},loc)
  p=b.m.places[src.x]
  b.m.place(ir.PLACE_INDEX,ir.Place{root=p.root ty=element =base item=index},loc)
 
@@ -24,6 +24,7 @@ pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
  if drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
  source=sm.einfo[ex.a].ty
  if source>=sm.tys.len: return none
+ if sm.is_slice_like(source): return read_place(b,eid,write=!read)
  array=sm.tys[source]
  if array.kind!=K_ARRAY||array.a!=ei.ty: return none
  element=mirv2_bridge_record.storage_type(b,ei.ty) else: return none
@@ -50,10 +51,11 @@ pkg formal(b *Builder,eid uint) ?uint uses alloc:
  ei=b.sm.einfo[eid]
  if b.sm.ctx.exprs[eid].kind!=EK_IDENT||ei.rk!=RK_LOCAL||ei.r1>=b.formals.count: return none
  param=b.formals.first+ei.r1
- if b.declarations.param_modes[param]!=VIEW_SHARED: return none
+ mode=b.declarations.param_modes[param]
+ if !b.sm.is_slice_like(ei.ty)||mode!=mirv2_bridge_calls.view_mode(b.sm,ei.ty): return none
  element=b.declarations.param_types[param]
  if scalar(b.sm.elem_ty(ei.ty))!=element: return none
- b.m.view(ir.VIEW_ARG,ir.View{root=ei.r1 =element formal=true read_only=true})
+ b.m.view(ir.VIEW_ARG,ir.View{root=ei.r1 =element formal=true read_only=mode==VIEW_SHARED})
 
 pkg view_length(b *Builder,view uint,loc ir.SourceLoc) uint uses alloc:
  b.m.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=view =loc})
@@ -80,10 +82,13 @@ _find_local(b *Builder,eid uint) ?uint:
   if b.view_locals[i].lid==ei.r1: return i
  none
 
-_replay(b *Builder,view ViewAt,lo,hi uint) ?ViewAt uses alloc mem:
+_replay(b *Builder,view ViewAt,lo,hi uint,write bool) ?ViewAt uses alloc mem:
  inst=b.m.code[view.id]
  d=b.m.views[inst.x]
  d.base=base(b,view.origin,view.home,d.formal) else: return none
+ // A cached view can change access without changing an earlier projection.
+ if write&&d.formal&&b.m.views[b.m.code[d.base].x].read_only: return none
+ d.read_only=!write
  d.lo=lo
  d.hi=hi
  id=b.m.view(ir.VIEW_RANGE,d,inst.loc)
@@ -106,22 +111,27 @@ pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  b.view_locals.push(binding)
  true
 
-pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false) ?ViewAt uses alloc mem:
+pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false,write bool=false) ?ViewAt uses alloc mem:
  sm=b.sm
  ex=sm.ctx.exprs[eid]
  if sm.einfo[eid].fallible||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
  array=sm.tys[sm.einfo[eid].ty].kind==K_ARRAY
  if array&&!whole: return none
+ if write&&!array&&!sm.is_mut_slice(sm.einfo[eid].ty): return none
  if !array&&ex.kind!=EK_SLICE:
   if row=_find_local(b,eid):
    binding=b.view_locals[row]
    view=binding.view
-   if binding.block==b.block: return view
-   if view.lo==NO: return _whole(b,view.origin)
-   // Keep the two absolute endpoints saved at the declaration.
-   lo=b.load_slot(binding.lo,loc)
-   hi=b.load_slot(binding.hi,loc)
-   current=_replay(b,view,lo,hi) else: return none
+   if view.lo==NO:
+    if binding.block==b.block: return view
+    return _whole(b,view.origin)
+   lo,hi=(view.lo,view.hi)
+   if binding.block!=b.block:
+    // Keep the two absolute endpoints saved at the declaration.
+    lo=b.load_slot(binding.lo,loc)
+    hi=b.load_slot(binding.hi,loc)
+   elif b.m.views[b.m.code[view.id].x].read_only==!write: return view
+   current=_replay(b,view,lo,hi,write) else: return none
    b.view_locals[row].block=b.block
    b.view_locals[row].view=current
    return current
@@ -135,7 +145,7 @@ pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false) ?ViewAt us
  if element==types.VOID: return none
  // The receiver of a subrange can itself check bounds or transfer control.
  // Capture it before evaluating either bound of the new range.
- parent=if input: slice_view(b,origin,loc) else: none
+ parent=if input: slice_view(b,origin,loc,write=write) else: none
  if input&&parent==none: return none
  home=NO
  if !input:
@@ -155,7 +165,8 @@ pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false) ?ViewAt us
   mirv2_bridge_logic.release(b,saved.top)
   if open_end: hi=view_length(b,current.id,loc)
   d=b.m.views[b.m.code[current.id].x]
-  id=b.m.view(ir.VIEW_RANGE,ir.View{root=d.root =element base=current.id =lo =hi formal=d.formal read_only=true},site)
+  if write&&d.read_only: return none
+  id=b.m.view(ir.VIEW_RANGE,ir.View{root=d.root =element base=current.id =lo =hi formal=d.formal read_only=!write},site)
   // The relative check proves the additions fit and preserves the root window.
   if current.lo!=NO:
    lo=b.m.add(ir.Inst{op=ir.ADD ty=types.U64 x=current.lo y=lo =loc})
@@ -163,7 +174,7 @@ pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false) ?ViewAt us
   return ViewAt{=id origin=current.origin =lo =hi home=current.home}
  base=mirv2_bridge_record.replay(b,origin,home,persistent=true) else: return none
  root=b.m.places[b.m.code[base].x].root
- id=b.m.view(ir.VIEW_RANGE,ir.View{=root =element =base =lo =hi read_only=true},site)
+ id=b.m.view(ir.VIEW_RANGE,ir.View{=root =element =base =lo =hi read_only=!write},site)
  ViewAt{=id =origin =lo =hi =home}
 
 pkg slice_length(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
@@ -195,17 +206,19 @@ pkg resume(b *Builder,saved Pending) ?ViewAt uses alloc mem:
  loc=b.m.code[view.id].loc
  lo=mirv2_bridge_logic.read(b,saved.top,loc)
  hi=mirv2_bridge_logic.read(b,saved.top+1,loc)
- _replay(b,view,lo,hi)
+ write=!b.m.views[b.m.code[view.id].x].read_only
+ _replay(b,view,lo,hi,write)
 
-pkg read_place(b *Builder,eid uint) ?uint uses alloc mem:
+pkg read_place(b *Builder,eid uint,write bool=false) ?uint uses alloc mem:
  sm=b.sm
  ex=sm.ctx.exprs[eid]
  if !sm.is_slice_like(sm.einfo[ex.a].ty): return place(b,eid,read=true)
  if ex.flag: return none
  loc=location(ex.file,ex.line,ex.col)
  element=scalar(sm.einfo[eid].ty)
- view=slice_view(b,ex.a,loc) else: return none
- if b.m.views[b.m.code[view.id].x].element!=element: return none
+ view=slice_view(b,ex.a,loc,write=write) else: return none
+ d=b.m.views[b.m.code[view.id].x]
+ if d.element!=element||(write&&d.read_only): return none
  saved=hold(b,view)
  index=_bound(b,ex.b,0,loc) else: return none
  current=resume(b,saved) else: return none

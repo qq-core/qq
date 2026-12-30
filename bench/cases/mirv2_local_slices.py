@@ -69,6 +69,26 @@ main() int:
 main() int: read(5)
 """, 16, 2, None, None
 
+    yield "written_slice", """main() int:
+ a int[3]=[5,7,11]
+ window=a[1..]
+ window[0]=13
+ window[0]+a[1]
+""", 26, 1, None, None
+
+    written = """write(i,lo,j uint) int:
+ a int[4][2]=[[2,3,5,7],[11,13,17,19]]
+ window=a[i][lo..][1..]
+ i=0
+ lo=0
+ if i==lo: window[j]+=6
+ a[1][2]*2+a[0][1]
+
+main() int: write(1,1,{index})
+"""
+    yield "written_nested_slice", written.format(index=0), 49, 2, None, None
+    yield "written_slice_end", written.format(index=2), 1, 2, None, 5
+
     indexed = """bound(n i8,ok bool) i8!no_bound:
  if !ok: fail no_bound
  n
@@ -128,12 +148,6 @@ LOCAL_DECLINES = {
  window const []int=a[0..1]
  window=a[1..3]
  window[1]
-""",
-    "written_slice": """main() int:
- a int[3]=[5,7,11]
- window=a[1..]
- window[0]=13
- window[0]
 """,
     "escaping_local": """keep(a const []int) const []int:
  window=a

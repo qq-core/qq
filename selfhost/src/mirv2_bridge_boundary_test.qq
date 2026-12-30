@@ -1,0 +1,183 @@
+import ast
+import chk
+import lex
+import prs
+import mir2/ir
+import mir2/signatures: VIEW_MUTABLE,VIEW_SHARED
+import mir2/storage: Storage
+import mir2/verify
+
+test "MirV2 reuses a checked slice boundary across a later argument and both invoke edges":
+ src=r"merge(left []int,right const []int,n int) int:
+ if left.len==0||right.len==0: return 0
+ left[0]+=right[0]+n
+ left[0]
+
+swap(left,right []int) int!empty:
+ if left.len==0||right.len==0: fail empty
+ v=left[0]
+ left[0]=right[0]
+ right[0]=v
+ right[0]
+
+first(mid uint,ok bool) int:
+ x int[4]=[4,8,16,32]
+ merge(right=x[mid..],left=x[..mid],n=(ok&&mid==1) as int)
+
+second(x []int,mid uint) int!empty:
+ swap(x[..mid],x[mid..])?
+
+pick(n int) int!empty:
+ if n==0: fail empty
+ n+3
+
+row(index uint) uint: index
+
+step(i,j uint,n int) int!empty:
+ x int[4][2]
+ x[row(i)][1..4][j]+=pick(n)?
+ x[i][j+1]
+
+literal() int:
+ x []int=[4,8,16,32]
+ x[2]=x[0]
+ x[2]
+
+saved(mid uint) int!empty:
+ x int[4]=[4,8,16,32]
+ a=x[..mid]
+ b=x[mid..]
+ swap(a,b)?
+
+combine(a []int,t const []int,b const []int) int:
+ if a.len==0||b.len==0||t.len==0: return 0
+ a[0]=t[0]+b[0]
+ a[0]
+
+group(data []int,mid uint) int:
+ other int[1]=[3]
+ combine(b=data[mid..],t=other[..],a=data[..mid])
+
+main() int!empty:
+ x int[4]=[4,8,16,32]
+ group(x[..],2)+first(1,true)+second(x[..],2)?+step(1,2,3)?+saved(1)?+literal()
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="boundary.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check_ex(&ctx,false,false,false,0,safety_cfg_cutover=true)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ checked=0 as uint
+ for fid,needed in live.fn_live:
+  if !needed: continue
+  use body=ir.Mir{}
+  use layouts=Storage{}
+  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body,&layouts))
+  assert(verify.check_body(&body,&table,fid,&layouts)==none)
+  checked++
+  name=sm.fns[fid].name
+  if name=="step":
+   _nested(&body)
+   continue
+  if name in "merge","swap":
+   p=table.entries[fid].params.first
+   assert(table.param_modes[p]==VIEW_MUTABLE)
+   assert(table.param_modes[p+1]==(if name=="merge": VIEW_SHARED else: VIEW_MUTABLE))
+   table.param_modes[p]=VIEW_SHARED
+   assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+   use invalid=ir.Mir{}
+   assert(!mirv2_bridge.lower_body(&sm,fid,&table,&invalid,&layouts))
+   table.param_modes[p]=VIEW_MUTABLE
+   continue
+  if name=="group":
+   call=body.calls[0]
+   assert(call.borrows.count==3&&call.borrow_fact==none)
+   i=call.args.first
+   left=body.views[body.code[body.args[i]].x]
+   extra=body.views[body.code[body.args[i+1]].x]
+   right=body.code[body.args[i+2]].x
+   assert(left.formal&&!extra.formal&&left.base!=extra.base)
+   assert(left.base==body.views[right].base&&left.hi==body.views[right].lo)
+   body.views[right].lo=left.lo
+   assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+   continue
+  if !(name in "first","second"): continue
+  assert(body.calls.len==1)
+  call=body.calls[0]
+  assert(call.borrows.count==2&&call.borrow_fact==none)
+  a=body.args[call.args.first]
+  b=body.args[call.args.first+1]
+  x=body.code[a].x
+  y=body.code[b].x
+  left=body.views[x]
+  right=body.views[y]
+  assert(left.base==right.base&&left.hi==right.lo)
+  assert(!left.read_only&&right.read_only==(name=="first"))
+  entry=body.blocks[0]
+  if name=="first":
+   // Both checks run in source order before the scalar argument splits.
+   assert(entry.term.kind==ir.BRANCH&&a>=entry.end&&b>=entry.end)
+   assert(body.code[left.base].op==ir.PLACE_ROOT)
+   prior=0 as uint
+   for id in entry.first..entry.end:
+    if body.code[id].op!=ir.VIEW_RANGE: continue
+    site=if prior==0: body.code[b].loc else: body.code[a].loc
+    assert(site.line==body.code[id].loc.line&&site.col==body.code[id].loc.col)
+    prior++
+   assert(prior==2)
+  else:
+   assert(entry.term.kind==ir.INVOKE&&a<b)
+   assert(body.code[left.base].op==ir.VIEW_ARG)
+  body.views[y].lo=left.lo
+  assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+  body.views[y].lo=right.lo
+  body.views[x].read_only=true
+  assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+  body.views[x].read_only=false
+  assert(verify.check_body(&body,&table,fid,&layouts)==none)
+ assert(checked==12)
+
+// Walk a scalar place through the slice and into the selected array row.
+_path(m const *ir.Mir,id uint) uint[4]:
+ assert(m.code[id].op==ir.PLACE_INDEX)
+ outer=m.places[m.code[id].x]
+ assert(m.code[outer.base].op==ir.VIEW_RANGE&&!outer.read_only)
+ range=m.views[m.code[outer.base].x]
+ assert(m.code[range.base].op==ir.PLACE_INDEX&&!range.read_only)
+ row=m.places[m.code[range.base].x]
+ assert(m.code[row.base].op==ir.PLACE_ROOT&&row.root==outer.root)
+ [row.item,range.lo,range.hi,outer.item]
+
+_nested(m const *ir.Mir):
+ entry=m.blocks[0]
+ assert(m.calls.len==2&&entry.term.kind==ir.INVOKE&&entry.term.value==1)
+ failed=m.blocks[entry.term.no.target]
+ assert(failed.term.kind==ir.RET_ERROR&&failed.end==failed.first+failed.params)
+ success=m.blocks[entry.term.yes.target]
+ dst=ast.NO
+ for i in entry.first..entry.end:
+  if m.code[i].op==ir.PLACE_INDEX: dst=i
+ assert(dst!=ast.NO)
+ original=_path(m,dst)
+ assert(m.code[original[0]].op==ir.CALL)
+ for i in success.first..success.end:
+  store=m.code[i]
+  if store.op!=ir.STORE||m.code[store.x].op!=ir.PLACE_INDEX: continue
+  restored=_path(m,store.x)
+  for dim,value in restored:
+   load=m.code[value]
+   assert(load.op==ir.LOAD&&m.code[load.x].op==ir.PLACE_ROOT)
+   slot=m.places[m.code[load.x].x].root
+   found=false
+   for j in dst+1..entry.end:
+    save=m.code[j]
+    if save.op!=ir.STORE||m.places[m.code[save.x].x].root!=slot: continue
+    assert(!found&&save.y==original[dim])
+    found=true
+   assert(found)
+  return
+ assert(false)

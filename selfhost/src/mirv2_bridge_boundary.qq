@@ -1,0 +1,83 @@
+/// Reuse a checked boundary for two adjacent call arguments.
+import mir2/ir.*
+import mir2/types: U64
+import mirv2_bridge_borrow: Root
+
+_read(op byte) bool: op in PLACE_ROOT,LOAD,LIT,VIEW_ARG,VIEW_RANGE,VIEW_LEN
+
+// A saved view writes its endpoints to separate slots. Those stores do
+// not change the local read by either bound.
+_same(m const *Mir,a,b uint,suffix *uint) bool:
+ if a==b: return true
+ x=&m.code[a]
+ y=&m.code[b]
+ if x.op!=y.op||x.ty!=U64||y.ty!=U64: return false
+ if x.op==LIT: return x.x==y.x
+ if x.op!=LOAD: return false
+ left=&m.code[x.x]
+ right=&m.code[y.x]
+ if left.op!=PLACE_ROOT||right.op!=PLACE_ROOT||m.places[left.x].root!=m.places[right.x].root: return false
+ start=if a<b: a else: b
+ end=if a<b: b else: a
+ // Grow the read-only suffix by at most one interval. An unrelated
+ // trailing argument should not force a scan of the entire call.
+ first=*suffix
+ stop=start+1
+ if first>end: stop+=first-end
+ while first>stop&&_read(m.code[first-1].op): first--
+ *suffix=first
+ if start+1>=first: return true
+ if end>first: end=first
+ for i in start+1..end:
+  inst=&m.code[i]
+  if _read(inst.op): continue
+  if inst.op!=STORE: return false
+  dst=&m.code[inst.x]
+  if dst.op!=PLACE_ROOT||m.places[dst.x].root==m.places[left.x].root: return false
+ true
+
+_direct(m const *Mir,id uint) ?uint:
+ inst=&m.code[id]
+ if inst.op!=VIEW_RANGE: return none
+ v=&m.views[inst.x]
+ if !(m.code[v.base].op in PLACE_ROOT,VIEW_ARG): return none
+ inst.x
+
+// Borrow order keeps each root contiguous. A shared boundary applies
+// to a pair on that root even when other arguments use separate storage.
+pkg share(m *Mir,roots const []Root,order const []uint):
+ suffix=m.code.len
+ first=0 as uint
+ while first+1<roots.len:
+  a=&roots[first]
+  end=first+1
+  while end<roots.len&&a.id==roots[end].id&&a.formal==roots[end].formal: end++
+  if end==first+2: _pair(m,a,&roots[first+1],order,&suffix)
+  first=end
+
+_pair(m *Mir,a,b const *Root,order const []uint,suffix *uint):
+ if a.view.block!=b.view.block: return
+ first=order[a.ordinal]
+ second=order[b.ordinal]
+ if m.code[first].op!=VIEW_RANGE||m.code[second].op!=VIEW_RANGE: return
+ ix=_direct(m,a.view.view.id) else: return
+ iy=_direct(m,b.view.view.id) else: return
+ x=&m.views[ix]
+ y=&m.views[iy]
+ if x.read_only&&y.read_only: return
+ // Test the original endpoints before any spills. Only the equivalent
+ // block-local values used by the call can be shared after a later split.
+ forward=_same(m,x.hi,y.lo,suffix)
+ if !forward&&!_same(m,x.lo,y.hi,suffix): return
+ i=m.code[first].x
+ j=m.code[second].x
+ left=m.views[i]
+ right=m.views[j]
+ base=if left.base<right.base: left.base else: right.base
+ m.views[i].base=base
+ m.views[j].base=base
+ if forward:
+  if left.hi<right.lo: m.views[j].lo=left.hi
+  else: m.views[i].hi=right.lo
+ elif left.lo<right.hi: m.views[j].hi=left.lo
+ else: m.views[i].lo=right.hi

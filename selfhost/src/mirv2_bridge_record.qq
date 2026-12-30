@@ -88,8 +88,15 @@ pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
 pkg retain(b *Builder,id uint,persistent bool=false) uint uses alloc:
  first=if persistent: b.m.slots.len else: b.held.len
  cur=id
- while b.m.code[cur].op in ir.PLACE_FIELD,ir.PLACE_INDEX:
+ while true:
   inst=b.m.code[cur]
+  if !persistent&&inst.op==ir.VIEW_RANGE:
+   d=b.m.views[inst.x]
+   mirv2_bridge_logic.hold(b,d.lo)
+   mirv2_bridge_logic.hold(b,d.hi)
+   cur=d.base
+   continue
+  if !(inst.op in ir.PLACE_FIELD,ir.PLACE_INDEX): break
   p=b.m.places[inst.x]
   if inst.op==ir.PLACE_INDEX:
    if persistent: _=b.save_slot(p.item,inst.loc)
@@ -106,6 +113,13 @@ pkg replay(b *Builder,id,first uint,persistent bool=false) ?uint uses alloc:
  if inst.op==ir.PLACE_ARG:
   arg=b.m.places[inst.x]
   return b.m.arg_place(arg.root,arg.ty)
+ if inst.op==ir.VIEW_ARG: return b.m.view(inst.op,b.m.views[inst.x],inst.loc)
+ if !persistent&&inst.op==ir.VIEW_RANGE:
+  d=b.m.views[inst.x]
+  d.lo=mirv2_bridge_logic.read(b,first,inst.loc)
+  d.hi=mirv2_bridge_logic.read(b,first+1,inst.loc)
+  d.base=replay(b,d.base,first+2) else: return none
+  return b.m.view(inst.op,d,inst.loc)
  if !(inst.op in ir.PLACE_FIELD,ir.PLACE_INDEX): return none
  p=b.m.places[inst.x]
  next=first

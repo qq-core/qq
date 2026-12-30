@@ -31,15 +31,18 @@ pkg declare(sm *Sema,live const []bool,owners bool=false) signatures.Signatures 
   for i in 0..f.par_n:
    source=sm.fparams[f.par_s+i].ty
    pointer=sm.is_ptr(source)
-   view=source==T_STR||sm.is_const_slice(source)
+   view=sm.is_slice_like(source)
    ty=scalar(if pointer||view: sm.elem_ty(source) else: source)
    if ty==types.VOID: break
    params.push(ty)
-   mode=if view: signatures.VIEW_SHARED elif !pointer: signatures.BY_VALUE
+   mode=if view: view_mode(sm,source) elif !pointer: signatures.BY_VALUE
    elif sm.is_const_ptr(source): signatures.SHARED else: signatures.MUTABLE
    modes.push(mode)
   if params.len==f.par_n: _=table.define_borrows(fid,params[..],modes[..],ret,fallible=f.fallible)
  table
+
+pkg view_mode(sm *Sema,source uint) byte:
+ if sm.is_mut_slice(source): signatures.VIEW_MUTABLE else: signatures.VIEW_SHARED
 
 // This table is built from checked declarations by declare. The emitter
 // hands the whole table to the independent replay before using its entries.
@@ -94,10 +97,11 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
     // Check the address here and keep its indices across any later split.
     order[pi]=if id=root.projection: mirv2_bridge_record.retain(b,id) else: root.id
     roots.push(root)
-   signatures.VIEW_SHARED:
-    view=mirv2_bridge_array.slice_view(b,eid,loc,whole=true) else: return none
+   signatures.VIEW_SHARED,signatures.VIEW_MUTABLE:
+    write=mode==signatures.VIEW_MUTABLE
+    view=mirv2_bridge_array.slice_view(b,eid,loc,whole=true,write=write) else: return none
     data=b.m.views[b.m.code[view.id].x]
-    if data.element!=ty: return none
+    if data.element!=ty||(write&&data.read_only): return none
     order[pi]=data.root
     saved=mirv2_bridge_array.hold(b,view)
     roots.push(Root{id=data.root ordinal=pi formal=data.formal view=saved})
@@ -120,6 +124,7 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
    view=mirv2_bridge_array.resume(b,root.view) else: return none
    order[pi]=view.id
   witness.push(pi)
+ mirv2_bridge_boundary.share(b.m,roots[..],order[..])
  mirv2_bridge_logic.release(b,top)
  fid
 
