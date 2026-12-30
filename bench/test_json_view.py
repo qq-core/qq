@@ -34,10 +34,12 @@ EXPECTED = Counter({
     (SOURCES[2], "sparse updates round-trip omission, null and owned text with wire names"): 1,
     (SOURCES[2], "omission applies only to root fields and explicit empty mappings check the field count"): 1,
     (SOURCES[2], "invalid aliases and late encoding errors leave the output prefix unchanged"): 1,
+    (SOURCES[2], "patch distinguishes nested nulls from nonfinite values"): 1,
+    (SOURCES[2], "patch buffer rejects unsupported array elements"): 1,
     (SOURCES[3], "recursive updates distinguish empty slices, omitted fields and explicit nulls"): 1,
     (SOURCES[3], "sparse containers preserve positions and roll back late value errors"): 1,
     (SOURCES[3], "aliases check every field of visited records and allow scoped name swaps"): 1,
-    (SOURCES[3], "recursive sparse updates count both records and vectors toward the limit"): 1,
+    (SOURCES[3], "patch and sparse updates count both records and vectors toward the limit"): 1,
 })
 
 PROGRAM = r"""import std/json_view: Field,read,read_as,required,optional,raw
