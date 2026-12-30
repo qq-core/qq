@@ -49,12 +49,12 @@ _loop(op byte,swapped,other,advance bool) Mir uses alloc:
 
 // Execute the chosen edge and checked load independently of the proof.
 // Record every byte before returning or trapping, including the first site.
-_observe(m const *Mir,start uint,data const []byte,other uint,skip const []bool=[]) Observed uses alloc panic:
+pkg observe(m const *Mir,start uint,data const []byte,other uint,skip const []bool=[]) Observed uses alloc panic:
  use values=vec.zeros<uint>(m.code.len)
  use inputs=vec.from([start])
  block=0
  result=Observed{}
- for _ in 0..32:
+ for _ in 0..32+2*data.len:
   b=m.blocks[block]
   for k,x in inputs: values[b.first+k]=x
   for id in b.first+b.params..b.end:
@@ -67,7 +67,12 @@ _observe(m const *Mir,start uint,data const []byte,other uint,skip const []bool=
     LE: values[id]=(values[v.x]<=values[v.y]) as uint
     GT: values[id]=(values[v.x]>values[v.y]) as uint
     GE: values[id]=(values[v.x]>=values[v.y]) as uint
+    EQ: values[id]=(values[v.x]==values[v.y]) as uint
+    NE: values[id]=(values[v.x]!=values[v.y]) as uint
+    INT_CAST: values[id]=values[v.x]
+    BIT_XOR: values[id]=values[v.x]^values[v.y]
     ADD: values[id]=values[v.x]+values[v.y]
+    SUB: values[id]=values[v.x]-values[v.y]
     PLACE_INDEX:
      index=values[m.places[v.x].item]
      if (skip.len==0||!skip[id])&&index>=data.len:
@@ -80,7 +85,9 @@ _observe(m const *Mir,start uint,data const []byte,other uint,skip const []bool=
      result.value=result.value*31+values[id]
     _: trap()
   t=b.term
-  if t.kind==RET: return result
+  if t.kind==RET:
+   if m.result!=U8: result.value=values[t.value]
+   return result
   edge=if t.kind==BRANCH&&values[t.value]==0: t.no else: t.yes
   block=edge.target
   inputs.clear()
@@ -103,8 +110,8 @@ test "only a strict arm for the same byte view and current induction value cover
      for n in [0,1,4]:
       for i in [0,1,3,4,~0]:
        for end in [0,7]:
-        original=_observe(&m,i,data[..n],end)
-        assert(original==_observe(&m,i,data[..n],end,flags[..]))
+        original=observe(&m,i,data[..n],end)
+        assert(original==observe(&m,i,data[..n],end,flags[..]))
      m.places[0].item=m.code.len
      use bad=mir2_bounds.proven(&m,&table,0) else: continue
      trap()
@@ -177,3 +184,49 @@ test "the declared array extent excludes the first invalid constant index":
  use flags=mir2_bounds.proven(&m,&table,0,&layouts) else: trap()
  for id,v in m.code:
   if v.op==PLACE_INDEX: assert(flags[id]==(m.code[m.places[v.x].item].x==7))
+
+// A countdown starts at the length. The guard may be complemented or
+// use the reversed operand order. The index must also feed the backedge.
+_reverse(op byte,swapped,invert bool,which uint) Mir uses alloc:
+ m=Mir{result=U8}
+ entry=m.start([U64])
+ v=_view(&m,if which==1: 1 else: 0)
+ end=m.add(Inst{op=VIEW_LEN ty=U64 x=v})
+ initial=m.edge(1,[end,0])
+ m.finish(entry,Term{kind=JUMP yes=initial})
+ h=m.code.len
+ head=m.start([U64,U64])
+ zero=m.add(Inst{op=LIT ty=U64})
+ cmp=m.add(Inst{=op ty=BOOL x=if swapped: zero else: h y=if swapped: h else: zero})
+ pass=m.edge(2,[h+1,h])
+ done=m.edge(3,[])
+ m.finish(head,Term{kind=BRANCH value=cmp yes=if invert: done else: pass no=if invert: pass else: done})
+ p=m.code.len
+ body=m.start([U64,U64])
+ one=m.add(Inst{op=LIT ty=U64 x=if which==2: 2 else: 1})
+ next=m.add(Inst{op=SUB ty=U64 x=p+1 y=one})
+ _=_byte(&m,0,if which==3: p+1 else: next)
+ back=m.edge(1,[if which==4: p else: next,p])
+ m.finish(body,Term{kind=JUMP yes=back})
+ exit=m.start([])
+ value=m.add(Inst{op=LIT ty=U8})
+ m.finish(exit,Term{kind=RET =value})
+ m
+
+test "a descending load needs a positive counter, exact initial length and the same unit decrement on the latch":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8,U8,U64],[VIEW_SHARED,VIEW_SHARED,BY_VALUE],U8))
+ data=[11 as byte,19,31,47]
+ for op in [GT,LT,EQ,NE,LE,GE]:
+  for swapped in [true,false]:
+   for invert in [true,false]:
+    positive=if invert: op==EQ||op==(if swapped: GE else: LE)
+    else: op==NE||op==(if swapped: LT else: GT)
+    for which in 0..5:
+     use m=_reverse(op,swapped,invert,which)
+     assert(verify.check_body(&m,&table,0)==none)
+     use flags=mir2_bounds.proven(&m,&table,0,descending=true) else: trap()
+     for id,v in m.code: assert(flags[id]==(v.op==PLACE_INDEX&&positive&&which==0))
+     for n in [0,1,4]:
+      expected=observe(&m,~0,data[..n],7)
+      assert(observe(&m,~0,data[..n],7,flags[..])==expected)

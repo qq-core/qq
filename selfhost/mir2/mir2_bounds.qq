@@ -126,6 +126,42 @@ _guarded(m const *Mir,g const *Flow,names const []uint,limits const []Limit,bloc
    if names[v.y]==key&&limits[v.x]==bound: return true
  false
 
+_positive(m const *Mir,names const []uint,cond Inst,arm,key uint) bool:
+ if !(cond.op in EQ,NE,LT,LE,GT,GE): return false
+ left=names[cond.x]==key
+ if !left&&names[cond.y]!=key: return false
+ other=m.code[if left: cond.y else: cond.x]
+ if other.op!=LIT||other.ty!=U64||other.x!=0: return false
+ if arm==0: return cond.op==NE||cond.op==(if left: GT else: LT)
+ cond.op==EQ||cond.op==(if left: LE else: GE)
+
+// At the header, 0 <= i <= length. The only path to the latch proves
+// i > 0 and sends i-1 back. Thus the decrement cannot wrap and its
+// result is a valid subscript even on the first and last iteration.
+_descending(m const *Mir,g const *Flow,names const []uint,limits const []Limit,block,index uint,bound Limit) bool:
+ item=names[index]
+ if item>=m.code.len: return false
+ step=m.code[item]
+ if step.op!=SUB||step.ty!=U64: return false
+ one=m.code[step.y]
+ if one.op!=LIT||one.x!=1: return false
+ incoming=g.predecessors(block)
+ if incoming.len!=1: return false
+ gate=incoming[0]
+ h=m.blocks[gate.source]
+ if h.term.kind!=BRANCH: return false
+ key=_translate(m,names,names[step.x],h,gate.edge) else: return false
+ if !_positive(m,names,m.code[h.term.value],gate.arm,key): return false
+ links=g.predecessors(gate.source)
+ if links.len!=2: return false
+ latch=if links[0].source==block: 0 else: 1
+ if links[latch].source!=block||links[1-latch].source==block: return false
+ entry=links[1-latch]
+ initial=_translate(m,names,key,m.blocks[entry.source],entry.edge) else: return false
+ if initial>=limits.len||limits[initial]!=bound: return false
+ next=_translate(m,names,key,m.blocks[block],links[latch].edge) else: return false
+ next==item
+
 _bound(m const *Mir,base uint,layouts ?const *Storage) ?Limit:
  v=m.code[base]
  if v.op==VIEW_ARG: return _length(m,base)
@@ -137,7 +173,8 @@ _bound(m const *Mir,base uint,layouts ?const *Storage) ?Limit:
 
 /// One flag per instruction. Only a true PLACE_INDEX flag permits eliding
 /// that index check. The result belongs to this exact immutable body.
-proven(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage=none) ?Vec<bool> uses alloc:
+/// Consumers with a countdown lowering can request descending induction.
+proven(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage=none,descending bool=false) ?Vec<bool> uses alloc:
  if verify.check_body(m,table,fid,layouts)!=none: return none
  use safe=vec.zeros<bool>(m.code.len)
  if !_candidate(m): return safe.take()
@@ -154,5 +191,7 @@ proven(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage=non
    bound=_bound(m,p.base,layouts) else: continue
    n=limits[p.item]
    if bound.kind==LIT&&n.kind==LIT: safe[id]=n.value<bound.value
-   else: safe[id]=_guarded(m,&g,names[..],limits[..],i,p.item,bound)
+   else:
+    safe[id]=(_guarded(m,&g,names[..],limits[..],i,p.item,bound)||
+     descending&&_descending(m,&g,names[..],limits[..],i,p.item,bound))
  safe.take()

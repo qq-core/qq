@@ -1,0 +1,121 @@
+/// A complete, effect-free traversal of a shared byte view. The result
+/// combines each zero-extended byte with a word seed under ADD or BIT_XOR.
+import ir.*
+import types: I64,U64,U8
+import signatures: Signatures,BY_VALUE,VIEW_SHARED
+import mir2_bounds
+
+/// The view and seed use declaration ordinals. When seed is ~0 the
+/// initial word is literal. An empty view always returns that word.
+struct Reduction: op byte,view,seed,literal uint
+
+// Only a single checked byte address may occur in the whole body.
+// No other operation can trap, change memory or observe evaluation order.
+_index(m const *Mir,safe const []bool) ?uint:
+ result=~0 as uint
+ for id,v in m.code:
+  match v.op:
+   PARAM,LIT,VIEW_ARG,VIEW_LEN,INT_CAST,ADD,SUB,BIT_XOR,LT,GT,NE: {}
+   PLACE_INDEX:
+    if !safe[id]||result!=~0: return none
+    result=id
+   LOAD:
+    if v.ty!=U8||v.x!=result: return none
+   _: return none
+ if result==~0: return none
+ result
+
+_arg(m const *Mir,e Edge,id uint) ?uint:
+ b=m.blocks[e.target]
+ if id<b.first||id>=b.first+b.params: return none
+ m.args[e.first+(id-b.first)]
+
+_length(m const *Mir,id,view uint) bool:
+ v=m.code[id]
+ if v.op!=VIEW_LEN: return false
+ d=m.code[v.x]
+ d.op==VIEW_ARG&&m.views[d.x].root==view
+
+_literal(m const *Mir,id,n uint) bool:
+ v=m.code[id]
+ v.op==LIT&&v.ty==U64&&v.x==n
+
+struct Loop: entry,taken,back,done Edge
+
+// A saved length must pass through both transfers unchanged.
+Loop.limit(m const *Mir,id,view uint) bool:
+ if _length(m,id,view): return true
+ initial=_arg(m,entry,id) else: return false
+ if !_length(m,initial,view): return false
+ out=_arg(m,back,id) else: return false
+ _arg(m,taken,out)==id
+
+Loop.traverses(m const *Mir,place Place) bool:
+ header=m.blocks[entry.target]
+ cond=m.code[header.term.value]
+ if !(cond.op in LT,GT,NE): return false
+ i=cond.x
+ initial=_arg(m,entry,i) else: return false
+ next=_arg(m,back,i) else: return false
+ step=m.code[next]
+ if !(step.op in ADD,SUB)||step.ty!=U64||!_literal(m,step.y,1): return false
+ if _arg(m,taken,step.x)!=i: return false
+ if cond.op==LT:
+  return step.op==ADD&&place.item==step.x&&_literal(m,initial,0)&&limit(m,cond.y,place.root)
+ step.op==SUB&&place.item==next&&_literal(m,cond.y,0)&&_length(m,initial,place.root)
+
+// Trace the returned parameter back through the exit arm. Only the
+// accumulator itself and a widened byte may contribute to the update.
+Loop.recurrence(m const *Mir,index uint) ?Reduction:
+ exit=m.blocks[done.target]
+ value=exit.term.value
+ ret=m.code[value]
+ if ret.op==INT_CAST&&(m.code[ret.x].ty in I64,U64): value=ret.x
+ acc=_arg(m,done,value) else: return none
+ init=_arg(m,entry,acc) else: return none
+ next=_arg(m,back,acc) else: return none
+ update=m.code[next]
+ if !(update.op in ADD,BIT_XOR)||!(update.ty in I64,U64): return none
+ part=update.y
+ if _arg(m,taken,update.x)!=acc:
+  if _arg(m,taken,update.y)!=acc: return none
+  part=update.x
+ cast=m.code[part]
+ if cast.op!=INT_CAST: return none
+ read=m.code[cast.x]
+ if read.op!=LOAD||read.x!=index: return none
+ p=m.places[m.code[index].x]
+ if !traverses(m,p): return none
+ first=m.code[init]
+ result=Reduction{op=update.op view=p.root seed=~0}
+ if first.op==LIT: result.literal=first.x
+ elif first.op==PARAM:
+  k=init-m.blocks[0].first
+  result.seed=if k<p.root: k else: k+1
+ else: return none
+ result
+
+/// Replay the declaration and checked addresses before offering the body
+/// to a backend. The backend must respect the view extent even in a tail.
+plan(m const *Mir,table const *Signatures,fid uint) ?Reduction uses alloc:
+ if m.blocks.len!=4||m.slots.len!=0||m.fallible||!(m.result in I64,U64): return none
+ if m.places.len==0||m.calls.len!=0: return none
+ use safe=mir2_bounds.proven(m,table,fid,descending=true) else: return none
+ index=_index(m,safe[..]) else: return none
+ p=m.places[m.code[index].x]
+ if m.code[p.base].op!=VIEW_ARG||!p.read_only||!p.formal: return none
+ s=table.entries[fid].params
+ for k in 0..s.count:
+  mode=table.param_modes[s.first+k]
+  ty=table.param_types[s.first+k]
+  if k==p.root:
+   if mode!=VIEW_SHARED||ty!=U8: return none
+  elif mode!=BY_VALUE||!(ty in I64,U64): return none
+ start=m.blocks[0].term
+ if start.kind!=JUMP: return none
+ h=m.blocks[start.yes.target].term
+ if h.kind!=BRANCH: return none
+ latch=m.blocks[h.yes.target].term
+ if latch.kind!=JUMP||latch.yes.target!=start.yes.target||m.blocks[h.no.target].term.kind!=RET: return none
+ loop=Loop{entry=start.yes taken=h.yes back=latch.yes done=h.no}
+ loop.recurrence(m,index)

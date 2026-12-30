@@ -1,0 +1,79 @@
+import ir.*
+import types.*
+import signatures: VIEW_SHARED,BY_VALUE
+import verify
+import mir2_byte_reduce
+import mir2_bounds_test: observe
+
+struct Shape: op byte,view uint,reverse,literal bool
+
+// Vary the declaration order independently of the transfer order. Both
+// the limit and the accumulator cross the latch in different columns.
+_build(s Shape,change uint=0) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ view=View{root=s.view formal=true read_only=true element=U8}
+ base=m.view(VIEW_ARG,view)
+ n=m.add(Inst{op=VIEW_LEN ty=U64 x=base})
+ lo=m.add(Inst{op=LIT ty=U64 x=(change==1) as uint})
+ seed=if s.literal: m.add(Inst{op=LIT ty=U64 x=~0}) else: 0
+ begin=m.edge(1,[n,seed,if s.reverse: n else: lo])
+ m.finish(entry,Term{kind=JUMP yes=begin})
+ h=m.code.len
+ header=m.start([U64,U64,U64])
+ zero=m.add(Inst{op=LIT ty=U64})
+ cond=m.add(Inst{op=if s.reverse: GT else: LT ty=BOOL x=h+2 y=if s.reverse: zero else: h})
+ more=m.edge(2,[h+2,h,h+1])
+ done=m.edge(3,[if change==2: h else: h+1])
+ m.finish(header,Term{kind=BRANCH value=cond yes=more no=done})
+ p=m.code.len
+ body=m.start([U64,U64,U64])
+ one=m.add(Inst{op=LIT ty=U64 x=if change==3: 2 else: 1})
+ next=m.add(Inst{op=if s.reverse: SUB else: ADD ty=U64 x=p y=one})
+ src=m.view(VIEW_ARG,view)
+ at=if s.reverse: next else: p
+ sub=m.place(PLACE_INDEX,Place{root=s.view base=src item=at ty=U8 formal=true read_only=true},SourceLoc{line=9 col=4})
+ b=m.add(Inst{op=LOAD ty=U8 x=sub})
+ wide=m.add(Inst{op=INT_CAST ty=U64 x=b})
+ old=if change==4: p else: p+2
+ sum=m.add(Inst{op=s.op ty=U64 x=if s.reverse: wide else: old y=if s.reverse: old else: wide})
+ if change==5: _=m.add(Inst{op=DIV ty=U64 x=p y=p loc=SourceLoc{line=10 col=4}})
+ latch=m.edge(1,[if change==6: next else: p+1,sum,next])
+ m.finish(body,Term{kind=JUMP yes=latch})
+ exit=m.start([U64])
+ m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+ m
+
+test "replay a complete byte reduction with a literal or reordered argument seed":
+ data byte[65]
+ for i in 0..data.len: data[i]=(i*43+221) as byte
+ for root in 0..2:
+  use table=signatures.new(1)
+  if root==0: assert(table.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U64))
+  else: assert(table.define_borrows(0,[U64,U8],[BY_VALUE,VIEW_SHARED],U64))
+  for op in [ADD,BIT_XOR]:
+   for reverse in [false,true]:
+    for literal in [false,true]:
+     use m=_build(Shape{=op view=root =reverse =literal})
+     assert(verify.check_body(&m,&table,0)==none)
+     r=mir2_byte_reduce.plan(&m,&table,0) else: trap()
+     assert(r.op==op&&r.view==root)
+     assert(r.seed==(if literal: ~0 else: 1-root))
+     for n in [0,1,7,8,15,16,17,31,32,33,63,64,65]:
+      expected=if r.seed==~0: r.literal else: ~17 as uint
+      for b in data[..n]:
+       if r.op==ADD: expected+=b
+       else: expected^=b
+      got=observe(&m,~17,data[..n],n)
+      assert(got.trap==0&&got.value==expected)
+
+test "decline a partial traversal, different output, changed step, unrelated update, trap or changing length":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U64))
+ for i in 1..7:
+  use m=_build(Shape{op=ADD},i)
+  assert(verify.check_body(&m,&table,0)==none)
+  assert(mir2_byte_reduce.plan(&m,&table,0)==none)
+ use bad=_build(Shape{op=ADD})
+ bad.places[0].item=bad.code.len
+ assert(mir2_byte_reduce.plan(&bad,&table,0)==none)
