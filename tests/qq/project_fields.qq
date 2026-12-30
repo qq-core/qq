@@ -1,0 +1,29 @@
+struct Quad: x,y,z,w uint
+
+Quad.rotate() Quad: Quad{x=z y=w z=x w=y}
+
+test "return snapshots field pairs before assigning back to the receiver":
+ v=Quad{11,22,33,44}
+ v=v.rotate()
+ assert(v.x==33&&v.y==44&&v.z==11&&v.w==22)
+
+Quad.parts(t uint) ?(uint,uint,?uint):
+ if t==0: return none
+ n ?uint=none
+ if t==1: n=w
+ (y,z,n)
+
+test "optional record keeps the inner and outer tags separate":
+ v=Quad{11,22,33,44}
+ assert(v.parts(0)==none)
+ a=v.parts(1) else trap()
+ assert(a.0==22&&a.1==33&&(a.2??0)==44)
+ b=v.parts(2) else trap()
+ assert(b.0==22&&b.1==33&&b.2==none)
+
+Quad.gaps() ?(uint,uint,uint,uint): (x,w,y,z)
+
+test "a projected pair skips intervening fields":
+ v=Quad{11,22,33,44}
+ q=v.gaps() else trap()
+ assert(q.0==11&&q.1==44&&q.2==22&&q.3==33)
