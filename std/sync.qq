@@ -28,9 +28,9 @@ Atomic.xchg(x uint) uint uses sync: raw.word_xchg(&_v,x)
 /// Atomically compares against `exp` and stores `des` on equality. Always returns the old value.
 Atomic.cas(exp,des uint) uint uses sync: raw.word_cas(&_v,exp,des)
 /// Atomically increments the counter and returns its previous value.
-Atomic.inc() uint uses sync: add(1)
+Atomic.inc() uint uses sync: raw.word_add(&_v,1)
 /// Atomically decrements the counter and returns its previous value.
-Atomic.dec() uint uses sync: sub(1)
+Atomic.dec() uint uses sync: raw.word_add(&_v,~0)
 struct SpinLock: state Atomic
 /// Creates an unlocked spin lock.
 spinlock() SpinLock: SpinLock{state=atomic(0)}
