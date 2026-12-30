@@ -214,7 +214,9 @@ _emit_cast(e *Smt,expr,ty uint):
 
 _emit_store(e *Smt,lid,ty,version,expr uint):
  e.out.push("(assert (= ");_decl_at(e,lid,ty,version,false);e.out.push_byte(' ')
- _emit_cast(e,expr,ty);e.out.push("))\n")
+ // An implicit zero has no source expression.
+ if expr==NO: _bv64(&e.out,0) else: _emit_cast(e,expr,ty)
+ e.out.push("))\n")
 
 _emit_fact(e *Smt,f SmtFact):
  e.point=e.trail.point(f.source)
@@ -252,7 +254,7 @@ smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,trail const *SmtTrail,at uint,facts const [
  i=facts.len
  while i > 0 {i--;_emit_fact(&em,facts[i])}
  em.point=trail.point(at)
- if g.ret_lid < MAX_LOC&&smt_scalar(sm,sm.fns[g.fid].ret)&&_supported(&em,g.ret_expr):
+ if g.ret_lid < MAX_LOC&&smt_scalar(sm,sm.fns[g.fid].ret)&&g.ret_expr!=NO&&_supported(&em,g.ret_expr):
   version=trail.version(&em.point,g.ret_lid)
   _emit_store(&em,g.ret_lid,sm.fns[g.fid].ret,version,g.ret_expr)
  if prior=earlier:

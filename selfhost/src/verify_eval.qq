@@ -2,6 +2,7 @@
 import ast.*
 import tys.*
 import verify_smt.*
+import verify_smt_path: SmtFact,SMT_VALUE
 import verify_rel.*
 import verify_ip.*
 import verify_contract.*
@@ -349,6 +350,21 @@ pkg exec_match(v *Ver,e *Env,scrut uint,a_s uint,a_n uint,rm uint) uses alloc:
   if v.has_smt: ver_smt_restore(v,spv)
   _bind_pat_arm(v,&ae,ar)
   exec_blk(v,&ae,ar.b_s,ar.b_n,irm);_join_br(v,&ja,ae)
+ // A missed statement continues with the state after the scrutinee.
+ // A missed result returns the zero-initialized value instead.
+ ty=v.sm.einfo[scrut].ty
+ if ty==NO||ty==T_ERR||!return_flow.exhaustive(v.sm,ty,a_s,a_n):
+  ver_smt_restore(v,spv)
+  if a_n!=0: e.br=true
+  if irm!=0:
+   rt=v.sm.fns[v.fid].ret;lid=v.sm.fns[v.fid].ret_lid
+   if v.has_smt&&!v.in_ind&&lid < e.nloc&&verify_smt_emit.smt_scalar(v.sm,rt):
+    v.smt_trail.add(SmtFact{kind=SMT_VALUE lid=lid ty=rt expr=NO},1<<lid)
+   ret_val(v,e,if is_scalar(v.sm,rt): ev_x(0) else: ev_top(),NO)
+  elif ja.live:
+   if v.has_smt: ja.pv=ver_smt_common(v,ja.pv)
+   ver_env_join(&acc,e)
+  else {ver_env_put(v,acc);return}
  if v.has_smt: ver_smt_restore(v,if ja.live: ja.pv else: spv)
  if ja.live: ver_env_take(v,e,acc)
  else {e.dead=true;ver_env_put(v,acc)}
