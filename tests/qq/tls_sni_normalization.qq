@@ -4,22 +4,30 @@ import std/testing
 import std/tls
 import std/tls13
 
-_check_sni(host,want str,webpki bool) !badtls uses alloc:
- cfg=_tls_client.client_hello_config(host,tls13.GROUP_X25519,webpki)
- random byte[32];sid byte[32];share byte[32]
- wire=tls.encode_client_hello(&cfg,random[..],sid[..],share[..])?
- hello=tls.parse_client_hello(wire.as_str()[5..])?
+_check_wire(wire,want str) !badtls uses alloc:
+ use hello=tls.parse_client_hello(wire)?
  testing.eq_str(hello.sni_name(),want,"ClientHello HostName")
+ found=false
  for id in hello.ext_order:
-  if id==tls.EXT_SNI: assert(want.len>0)
+  if id==tls.EXT_SNI: found=true
+ assert(found==(want.len>0))
+
+_check_sni(host,want str) !badtls|badstate|badlen|rand uses alloc io:
+ group=tls13.GROUP_X25519
+ random byte[32];sid byte[32];share byte[32]
+ for webpki in [false,true]:
+  use cfg=_tls_client.client_hello_config(host,group,webpki)
+  use wire=tls.encode_client_hello(&cfg,random[..],sid[..],share[..])?
+  _check_wire(wire.as_str(),want)?
+ use client=tls13.client_new(host,group)
+ use record=client.start()?
+ _check_wire(record.as_str(),want)?
 
 test "native TLS omits IP literals from ClientHello SNI":
- for webpki in [false,true]:
-  for host in ["127.0.0.1.","127.0.0.1","2001:db8::1"]: _check_sni(host,"",webpki)?
+ for host in ["127.0.0.1.","127.0.0.1","2001:db8::1"]: _check_sni(host,"")?
 
 test "native TLS keeps DNS identity independent of SNI normalization":
  cert=_tls_x509.Certificate{has_san=true san="\x30\x0b\x82\x09127.0.0.1"}
  assert(cert.matches("127.0.0.1.")&&!cert.matches("127.0.0.1"))
- for webpki in [false,true]:
-  _check_sni("service.example.test.","service.example.test",webpki)?
-  _check_sni("123.456.789.012.","123.456.789.012",webpki)?
+ _check_sni("service.example.test.","service.example.test")?
+ _check_sni("123.456.789.012.","123.456.789.012")?

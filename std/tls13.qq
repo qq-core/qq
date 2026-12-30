@@ -224,7 +224,7 @@ ClientHand.start() str.Buf!badtls|badstate|badlen|rand uses alloc io:
  started=false; defer { if !started: crypto.ct_zero_slice(dk[..]) }
  if group!=GROUP_X25519_MLKEM768&&group!=GROUP_X25519: fail badtls
  rnd byte[32]; rand.fill_random(rnd[..])?; rand.fill_random(sid[..])?; sid_len=32
- cfg=tls.default_config(sni)
+ cfg=tls.client_config(sni)
  vs half[1]=[tls.VER_13]; cs half[1]=[CS_CHACHA20_POLY1305_SHA256]; gs half[1]=[group]
  es half[5]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_SIG_ALGS,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE]
  cfg.set_versions(vs[..]); cfg.set_ciphers(cs[..]); cfg.set_groups(gs[..]); cfg.set_key_shares(gs[..]); cfg.set_ext_order(es[..])

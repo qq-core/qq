@@ -3,6 +3,7 @@
 /// See `std/tls13` for pure-`.qq` TLS 1.3 key schedule, encrypted records, and X25519/X25519MLKEM768 handshake.
 /// Pure safe `.qq`: zero `trust`, zero `uses mem`.
 import std/bytes: push_u16_be, push_u24_be, read_u16_be
+import std/_ip
 import std/_tls_handshake_records as records
 import std/crypto; import std/sort; import std/str; import std/tls_hs; import std/vec
 
@@ -41,6 +42,13 @@ default_config(sni str) TlsConfig uses alloc:
  sa half[8] = [0x0403,0x0804,0x0401,0x0503,0x0805,0x0501,0x0806,0x0601]; c.set_sig_algs(sa[..])
  ks half[1] = [29]; c.set_key_shares(ks[..])
  c.ec_formats.push(0); c.psk_modes.push(1); c.alpn.push("h2"); c.alpn.push("http/1.1"); c
+
+// RFC 6066 §3 excludes IP literals and the final root dot from HostName.
+pkg client_config(host str) TlsConfig uses alloc:
+ name=str.strip_suffix(host,".")
+ ip byte[16]
+ default_config(if _ip.parse(name,&ip)!=0: "" else: name)
+
 _set_h(v *vec.Vec<half>,s []half) uses alloc { v.clear(); v.extend_slice(s) }
 /// Copies the cipher suite IDs in ClientHello preference order.
 TlsConfig.set_ciphers(s []half) uses alloc: _set_h(&ciphers,s)

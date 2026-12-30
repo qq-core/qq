@@ -32,9 +32,7 @@ const _SECP256R1 half=0x0017
 
 /// Builds the bounded TLS 1.3 ClientHello profile used by the native client.
 client_hello_config(sni str,group half,webpki bool=false) tls.TlsConfig uses alloc:
- // RFC 6066 §3 omits a final root dot and excludes IP literals.
- name=str.strip_suffix(sni,".")
- cfg=tls.default_config(if _tls_x509.is_ip_host(name): "" else: name)
+ cfg=tls.client_config(sni)
  // The native HTTP client speaks HTTP/1.1 and does not negotiate ALPN.
  cfg.clear_alpn()
  vs half[1]=[tls.VER_13]
