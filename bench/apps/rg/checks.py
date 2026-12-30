@@ -18,6 +18,7 @@ PATTERNS = {
     "anchored": ("regex", "^abc$"),
     "cr_literal": ("regex", r"^abc\r$"),
     "empty_line": ("regex", "^$"),
+    "non_boundary": ("regex", r"^(\B|\\B)$"),
     "alternation": ("regex", "spin_lock|start_kernel"),
     "distinct_pairs": ("regex", "spin_lock|EXPORT_SYMBOL_GPL|literal[.]"),
     "four_pairs": ("regex", "a[?@]x|bZy|c_z"),

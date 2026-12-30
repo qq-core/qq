@@ -132,6 +132,9 @@ def line_count(data, kind, pattern):
     expr = pattern.encode()
     if kind == "fixed":
         expr = re.escape(expr)
+    elif rb"\B" in expr:
+        # Before Python 3.14, \B missed empty lines. Match whole escapes to preserve literal backslashes.
+        expr = re.sub(rb"\\.", lambda m: rb"(?!\b)" if m[0] == rb"\B" else m[0], expr)
     search = re.compile(expr, re.ASCII).search
     return sum(search(line) is not None for line in data.removesuffix(b"\n").split(b"\n"))
 
@@ -227,6 +230,7 @@ def controls(folder):
         "declaration-near-misses.h": b"struct forward;\nunion 9invalid {\n// enum state {\nstruct page_state extra {\n",
         "utf8/\u03bb": "caf\u00e9 spin_lock\n".encode(),
         "empty": b"",
+        "boundaries": b"\n\\B\nB\n\\\n",
         "shortened": b"spin_loc\nEXPORT_SYMBOL(7bad)\n",
         "repetition": b"a" * 65536 + b"c\n",
         "edge/tab\tline\nraw": b"spin_lock\n",
