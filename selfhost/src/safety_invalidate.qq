@@ -1,0 +1,144 @@
+/// Track which borrows a write invalidates.
+import ast.*;import safety_state.*;import safety_util.*;import tys.*
+
+invalidate_owner(sc *SCtx,st *State,own,skip,key,fi,ln,col uint,implicit bool=false,
+ index ?safety_index.WriteIndex=none,slice_id uint=NO,field uint=0,via uint=NO) uses alloc mem io:
+ if st.intra_e.len > 0&&skip!=NO&&skip!=own: safety_intra.invalidate_off(st,own,NO,0,NO,false,SourceLoc{fi ln col})
+ _invalidate_field(sc,st,own,skip,key,fi,ln,col,field,implicit,index,via=via,slice_id=slice_id)
+
+_invalidate_field(sc *SCtx,st *State,own,skip,key,fi,ln,col,field uint,implicit bool=false,
+ index ?safety_index.WriteIndex=none,via uint=NO,guard_vid uint=NO,slice_id uint=NO) uses alloc mem io:
+ safety_field.forget_storage(st,own)
+ safety_split.invalidate_records(sc,st,own,skip,field)
+ for i..sc.match_own.len:
+  p=sc.match_own[i]
+  if p.vid!=own: continue
+  if p.readonly&&sc.sm.seen_e114.has(key & ~(1<<30)): return
+  msg=if p.readonly: "cannot move or mutate a borrowed owning payload"
+  else: "cannot move or mutate an owning payload through an enum pointer"
+  emit_e123(sc,key,fi,ln,col,msg);return
+ if sc.iter_own.len>0: safety_index.check_iter_write(sc,own,index ??safety_index.WriteIndex{},via,key,fi,ln,col)
+ if sc.idx_own.len>sc.idx_base&&reserve.conflict(sc,own,if w=index: w.field else: 0,key,fi,ln,col): return
+ sp=(own & SLICE_PARAM)!=0
+ if sp&&safety_index.copied_ptr(sc.sm,via): return
+ raw=own & (~(SLICE_PARAM|ROW_TABLE))
+ chain=NO
+ names ?safety_names.GuardWriter=none
+ for i..st.borrows.len:
+  e=st.borrows[i]
+  if e.src==own||e.src==raw||e.src==skip||e.src==guard_vid||e.own!=own||(sp&&
+   !safety_index.reads_const_view(sc,e.src,own)): continue
+  if via!=NO&&safety_field.scalar_slice_write(sc,via,e.src): continue
+  if field!=0&&e.field!=0&&safety_rows.survives(sc,st,field,e): continue
+  if safety_field.separate_storage(st,skip,e.src,true)||safety_split.separate_writer(
+   sc,st,skip,slice_id,e.src,key,via,&chain): continue
+  inv=if implicit: invalidated(own) else: invalidated(own,fi,ln,col)
+  if names==none: names=safety_names.guard_writer(sc,st,skip,guard_vid,own)
+  if current=names: inv.reported=safety_names.view_writer(sc,st,e,current)
+  _=state_set_inv(st,e.src,inv,true)
+
+invalidate_arena_owner(st *State,own uint,fi uint=0,ln uint=0,col uint=0,skip uint=NO) uses alloc:
+ for i..st.arena.len:
+  e=st.arena[i]
+  if e.src!=own&&e.src!=skip&&e.own==own: _=state_set_inv(st,e.src,invalidated(own,fi,ln,col),true)
+
+invalidate_vid_deep(sc *SCtx,st *State,v uint,expand bool,key,fi,ln,col uint,via uint=NO,
+ field uint=0,index ?safety_index.WriteIndex=none,guard_vid uint=NO,
+ view_slot bool=false,field_owner uint=NO) uses alloc mem io:
+ if st.param_roots!=0&&(expand||(v<st.flags.len&&(st.flags[v]&(FL_PAL|FL_STORED))!=0)):
+  safety_rows.invalidate(sc,st,v,fi,ln,col,key)
+ if expand&&st.borrows.len > 0&&v < st.flags.len&&(st.flags[v] & FL_EDGED)!=0:
+  m=sc.tmp_u.len
+  for e in st.borrows {if e.src==v&&!(view_slot&&e.inherited): sc.tmp_u.push(e.own)}
+  for i in m..sc.tmp_u.len:
+   o=sc.tmp_u[i]
+   if st.intra_e.len > 0&&o!=v: safety_intra.invalidate_off(st,o,NO,0,NO,false,SourceLoc{fi ln col})
+   _invalidate_field(sc,st,o,v,key,fi,ln,col,
+    if field_owner==o&&safety_shared_view.tagged(field): field else: 0,via=via,guard_vid=guard_vid)
+  sc.tmp_u.truncate(m)
+ _invalidate_field(sc,st,v,NO,key,fi,ln,col,if field_owner==NO||field_owner==v: field else: 0,index=index)
+
+invalidate_target(sc *SCtx,st *State,target,key,fi,ln,col uint,via uint=NO,view_slot bool=false) uses alloc mem io:
+ sm=sc.sm;store=key==(target|(1<<30))
+ if store&&sm.einfo[target].rk==RK_LOCAL: safety_split.forget_views(sc,st,sm.einfo[target].r1)
+ if store&&st.dpaths.len>0: safety_defer.check_defer_write(sc,st,target,fi,ln,col)
+ if !store&&(sm.einfo[target].rk==RK_FIELD||safety_pointer.pointer_alias(sc,st,target)):
+  safety_pointee.affect_pointers(sc,st,target,key,fi,ln,col,"")
+ if st.arena.len>0&&safety_field.mutates_storage(sm,target): invalidate_target_arena(sc,st,target,fi,ln,col)
+ if (st.intra_e.len>0&&
+  !safety_sum.in_ar_place(sm,&sc.sum.is_ar,target)&&!safety_sum.ty_has_ar_expr(sm,&sc.sum.has_ar,target)):
+  safety_intra.invalidate_target(sc,target,false,st,fi,ln,col)
+ if (!sc.splits.string_input&&sc.idx_own.len==0&&sc.iter_own.len==0&&sc.match_own.len==0&&
+  st.borrows.len==0&&st.intra_e.len==0&&sc.dl.string_records.len==0&&sc.dl.pointer_slots.len==0): return
+ cur=target;derefed=false;via_idx=false
+ index=safety_index.WriteIndex{}
+ if sc.idx_own.len>sc.idx_base||sc.iter_own.len>0: index,via=safety_index.reserved_slot(sc,st,target,via,key,fi,ln,col)
+ root,field=safety_rows.write_slot(sc,st,target,key)
+ if field!=0 {_invalidate_field(sc,st,root,NO,key,fi,ln,col,field,index=index);return}
+ projection=safety_cursor.write(sc,target,key)
+ while cur!=NO&&cur < sm.ctx.exprs.len:
+  ei=&sm.einfo[cur];rk=ei.rk
+  if rk==RK_GLOBAL {
+   safety_rows.invalidate(sc,st,NO,fi,ln,col)
+   safety_glob.invalidate_globals(sc,st,safety_glob.global_bit(ei.r1),NO,key,fi,ln,col)
+   return
+  }
+  if rk==RK_SELF_FIELD||rk==RK_SELF:
+   safety_rows.invalidate(sc,st,NO,fi,ln,col)
+   if sc.self_vid!=NO: _invalidate_field(sc,st,sc.self_vid,NO,key,fi,ln,col,projection,index=index)
+   return
+  if rk==RK_WITH_FIELD {
+   safety_rows.invalidate(sc,st,NO,fi,ln,col)
+   v=with_vid(sc,ei.r1)
+   invalidate_vid_deep(sc,st,v,derefed,key,fi,ln,col)
+   return
+  }
+  if rk==RK_CAPTURE {
+   v=safety_arena.cap_vid(sc,ei.r1)
+   if v!=NO {invalidate_vid_deep(sc,st,v,derefed||via_idx,key,fi,ln,col)}
+   return
+  }
+  ex=&sm.ctx.exprs[cur];k=ex.kind
+  if k==EK_IDENT:
+   if rk==RK_LOCAL:
+    r1=ei.r1;ty=ei.ty;keep=if derefed: safety_field.storage_info(st,r1) else: Storage{}
+    expand=(derefed||via_idx||
+     sm.is_ptr(ty)||(r1<st.flags.len&&(st.flags[r1]&FL_EDGED)!=0&&safety_arena.has_ext_mut_ptr0(sm,ty)))
+    keep_guard=if sc.dl.guard_ptrs.len>0: safety_pointee.write_guard(sc,st,target,r1,key,derefed) else: NO
+    if (derefed&&expand&&st.borrows.len>0&&(safety_split.row_storage(sc,ty)||
+     safety_pointer.shared_view_slice(sc,ty)))||(ty!=NO&&sm.tys[ty].kind==K_CLOSURE): view_slot=true
+    owner,field=if projection!=0: (r1,projection) else: safety_shared_view.write_slot(sc,st,target,key)
+    invalidate_vid_deep(sc,st,r1,expand,key,fi,ln,col,via,field,index,keep_guard,view_slot,field_owner=owner)
+    if keep.isolated: st.independent.push(keep)
+   elif ex.s!="_": safety_rows.invalidate(sc,st,NO,fi,ln,col)
+   return
+  if k==EK_DEREF||(k==EK_SLICE&&view_slot) {derefed=true;cur=ex.a}
+  elif k==EK_FIELD {if sm.is_ptr(sm.einfo[ex.a].ty) {derefed=true};cur=ex.a}
+  elif k==EK_INDEX:
+   bt=sm.einfo[ex.a].ty;bk=sm.tys[bt].kind
+   if bk==K_PTR||bk==K_SLICE||bk==K_BYTES: derefed=true
+   cur=ex.a
+   if !store||!safety_pointer.shared_views(sc,ei.ty): via_idx=true
+  elif k==EK_CAST: cur=ex.b
+  elif k==EK_ADDROF: cur=ex.a
+  elif k in EK_STRUCT,EK_ARRAY:
+   start,n=if k==EK_STRUCT: (ex.b,ex.c) else: (ex.a,ex.b)
+   for i..n:
+    item=if k==EK_STRUCT: sm.ctx.lfields[start+i].val else: sm.ctx.ids[start+i]
+    if contains_mut_ptr0(sm,sm.einfo[item].ty): invalidate_target(sc,st,item,key,fi,ln,col)
+   return
+  else:
+   safety_pointee.invalidate_computed(sc,st,cur,target,key,via,store,fi,ln,col)
+   return
+
+invalidate_target_arena(sc *SCtx,st *State,target,fi,ln,col uint) uses alloc:
+ if lambda.invalidate_closure_arena(sc,target,fi,ln,col,st): return
+ if st.intra_e.len > 0: safety_intra.invalidate_target(sc,target,true,st,fi,ln,col)
+ if st.arena.len==0: return
+ safety_borrow.scratch_owners(sc,target,st);ow=sc.tmp_own
+ // Use the spare arena list to keep place roots first in diagnostics.
+ roots=&ow.a;roots.clear()
+ safety_borrow.collect_place_owners(sc,target,st,roots)
+ for i..ow.b.len: push_u_uniq(roots,ow.b[i])
+ skip=safety_split.stored_root(sc,target)
+ for i..roots.len: invalidate_arena_owner(st,roots[i],fi,ln,col,skip)
