@@ -1,5 +1,14 @@
-/// C11 trap and integer division for the Cortex-M4.
+/// C11 runtime helpers for the Cortex-M4.
 import cgen.*
+
+// Clang lowers dynamic overlapping copies to one of three Arm EABI names.
+pkg move(g *CGen):
+ w(g,"__asm__(\".pushsection .text.qq_memmove, \\\"ax\\\", %progbits\\n.thumb\\n\"\n")
+ w(g,"\".global __aeabi_memmove,__aeabi_memmove4,__aeabi_memmove8\\n.thumb_func\\n\"\n")
+ w(g,"\"__aeabi_memmove:\\n cbz r2,2f\\n cmp r0,r1\\n beq 2f\\n bhi 1f\\n b.w __aeabi_memcpy\\n\"\n")
+ w(g,"\"1:\\n subs r2,#1\\n ldrb r3,[r1,r2]\\n strb r3,[r0,r2]\\n bne 1b\\n\"\n")
+ w(g,"\"2:\\n bx lr\\n .p2align 2\\n.thumb_set __aeabi_memmove4,__aeabi_memmove\\n\"\n")
+ w(g,"\".thumb_set __aeabi_memmove8,__aeabi_memmove\\n.popsection\");\n")
 
 pkg trap(g *CGen):
  // The exception frame records the reason in r0 and points at the UDF instruction.

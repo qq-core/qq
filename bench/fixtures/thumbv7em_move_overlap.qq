@@ -1,0 +1,18 @@
+import board
+
+_check(dst,src,n uint) bool uses mem:
+ data byte[96]
+ for i..data.len: data[i]=(i as byte)^0xa5
+ trust {memcpy(&data[dst],&data[src],n)}
+ for i..data.len:
+  origin=if i>=dst&&i-dst<n: src+(i-dst) else: i
+  if data[i]!=((origin as byte)^0xa5): return false
+ true
+
+main() word uses mem mmio:
+ n=(load(0x20001000 as const *word) as uint)&63
+ ok=_check(11,3,n)&&_check(3,11,n)&&_check(2,2,n)
+ board.init()
+ board.put(if ok: '+' else: '!')
+ board.done()
+ if ok: 0 else: 1

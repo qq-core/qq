@@ -5,6 +5,7 @@ import cgen_random;import cgen_atomic
 import cgen_winsock;import cgen_tcp_socket;import cgen_tcp_port;import cgen_tcp_listen;import cgen_set_nb
 
 emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
+ if g.bare&&has(g,BI_MEMCPY): thumb_c_runtime.move(g)
  n_ndb = has(g, BI_TCP_CONN)
  n_signal = !library && has(g, BI_SIGNAL_INSTALL)
  n_wake = n_signal && has(g, BI_TCP_ACCEPT)
