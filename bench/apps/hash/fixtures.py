@@ -358,28 +358,51 @@ def check_worker_fallback(work, bins, run_binary, modes):
                     check_manifest(dst, b"previous-manifest", "qq worker failure", mode)
 
 
-def prepare(work, variants=("small", "large", "edge")):
-    work.mkdir(parents=True, exist_ok=True)
+DEFAULT_VARIANTS = ("small", "large", "edge")
+# The Linux 6.12 search projection includes both ignore files.
+LINUX = dict(files=70553, input_bytes=1404213646, manifest_bytes=5958497,
+             manifest_sha256="28af7a28a8d64e288025fc2f926ae1167511bf646836ca0a43b5b09e38b4b1f9")
+
+
+def prepared_fixture(fixtures, variant):
+    fixture = fixtures.get(variant)
+    if variant == "linux" and (not isinstance(fixture, dict) or any(
+            type(fixture.get(k)) is not type(v) or fixture[k] != v for k, v in LINUX.items())):
+        raise ValueError("Expected the Linux 6.12 search tree. Prepare with --linux-archive")
+    if fixture is None:
+        raise ValueError(f"Missing prepared fixture {variant}")
+    return fixture
+
+
+def prepare(work, variants=DEFAULT_VARIANTS, *, linux_archive=None):
+    from hash_report import tree_fingerprint
+    creators = dict(small=create_small, large=create_large, edge=create_edge)
+    if linux_archive is not None:
+        from apps.rg.fixtures import extract
+        (work / "tree").mkdir(parents=True, exist_ok=True)
+        extract(work / "tree", linux_archive)
+        variants = ("linux", *variants)
+    result = {}
     for variant in variants:
         root = work / "tree" / variant
-        root.mkdir(parents=True, exist_ok=False)
-        if variant == "small":
-            create_small(root)
-        elif variant == "large":
-            create_large(root)
-        elif variant == "edge":
-            create_edge(root)
-        else:
+        if variant in creators:
+            root.mkdir(parents=True)
+            creators[variant](root)
+        elif variant != "linux" or linux_archive is None:
             raise ValueError("unknown fixture variant " + variant)
         manifest, total, count = reference(root)
         expected = work / "reference" / f"{variant}.manifest"
         expected.parent.mkdir(parents=True, exist_ok=True)
         expected.write_bytes(manifest)
         sha = hashlib.sha256(manifest).hexdigest()
+        result[variant] = dict(files=count, input_bytes=total, manifest_sha256=sha,
+                               manifest_bytes=len(manifest), tree_sha256=tree_fingerprint(root))
+        prepared_fixture(result, variant)
         print(f"{variant} files={count} bytes={total} manifest_sha256={sha}", flush=True)
+    return result
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit("usage: fixtures.py WORK [small large edge ...]")
-    prepare(Path(sys.argv[1]).resolve(), sys.argv[2:] or ("small", "large", "edge"))
+    prepare(Path(sys.argv[1]).resolve(), sys.argv[2:] or DEFAULT_VARIANTS)

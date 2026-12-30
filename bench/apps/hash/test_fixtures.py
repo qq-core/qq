@@ -12,6 +12,21 @@ from fixtures import reference
 
 
 class HashCheckTest(unittest.TestCase):
+    def test_linux_rejects_a_consistent_substitute_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            root = work / "tree/linux"
+            root.mkdir(parents=True)
+            (root / "file").write_bytes(b"other input")
+            manifest, size, count = reference(root)
+            expected = work / "reference/linux.manifest"
+            expected.parent.mkdir()
+            expected.write_bytes(manifest)
+            alternate = dict(files=count, input_bytes=size, manifest_bytes=len(manifest),
+                             manifest_sha256=run.digest(expected), tree_sha256=run.tree_fingerprint(root))
+            with self.assertRaisesRegex(ValueError, "Linux 6.12"):
+                run.verified_reference(work, {"fixtures": {"linux": alternate}}, "linux")
+
     def test_rejects_reused_manifest_before_seeding_the_next_launch(self):
         case = test_report.ReportTest()
         self.addCleanup(case.doCleanups)

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import hash_report
 import hash_isolation
+from fixtures import DEFAULT_VARIANTS, prepared_fixture
 from fixtures import MANIFEST_UMASK, check_release, check_worker_count, manifest_matches, seed_manifest
 from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execute, go_toolchain, host_info, online_cpus,
                         qq_command, runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
@@ -25,7 +26,7 @@ from apps.flagship import (check_compiler, check_qq, checkpoint, mount_identity,
 BIN_NAMES = GROUPS["full"]
 MODES = ("--no-fsync", "--durable")
 BLOCK = len(BIN_NAMES) * len(MODES)
-VARIANTS = ("small", "large", "edge")
+VARIANTS = (*DEFAULT_VARIANTS, "linux")
 
 
 def treatments(group):
@@ -53,6 +54,8 @@ def run_binary(work, binary, root, dst, workers, mode, timeout=60, env=None, *, 
 def check_all(work, programs):
     bins = {name: work / "bin" / name for name in programs}
     cases = (("edge", 1), ("edge", 2), ("small", 1), ("small", 2), ("large", 1))
+    if (work / "reference/linux.manifest").is_file():
+        cases += (("linux", 2),)
     with tempfile.TemporaryDirectory(dir=work) as td:
         directory = Path(td)
         dst = directory / "manifest"
@@ -77,7 +80,7 @@ def check_all(work, programs):
     check_path_controls(work, bins, MODES, work / "tree" / "edge",
                         (work / "reference" / "edge.manifest").read_bytes())
     check_worker_fallback(work, bins, run_binary, MODES)
-    print(f"{len(bins)} binaries match edge, 20,000-file and 1 GiB references and pass path controls in both modes",
+    print(f"{len(bins)} binaries match the prepared references and pass path controls in both modes",
           flush=True)
 
 
@@ -139,16 +142,8 @@ def prepare(args):
     if donor:
         verified_binaries(work, info, live_runtime=True)
     from fixtures import prepare as make_fixtures
-    make_fixtures(work)
+    info["fixtures"] = make_fixtures(work, linux_archive=args.linux_archive)
     info.update(source_tokens(qq, programs))
-    for variant in VARIANTS:
-        path = work / "reference" / f"{variant}.manifest"
-        files = [p for p in (work / "tree" / variant).rglob("*") if p.is_file() and not p.is_symlink()]
-        info["fixtures"][variant] = {"manifest_sha256": digest(path),
-                                     "manifest_bytes": path.stat().st_size,
-                                     "files": len(files),
-                                     "input_bytes": sum(p.stat().st_size for p in files),
-                                     "tree_sha256": tree_fingerprint(work / "tree" / variant)}
     check_all(work, programs)
     if compiler != digest(qq):
         raise ValueError("qq changed during preparation")
@@ -198,7 +193,7 @@ def verified_binaries(work, info, *, live_runtime):
 
 
 def verified_reference(work, info, variant):
-    fixture = info["fixtures"][variant]
+    fixture = prepared_fixture(info["fixtures"], variant)
     if tree_fingerprint(work / "tree" / variant) != fixture["tree_sha256"]:
         raise ValueError(f"input tree changed after prepare: {variant}")
     expected = (work / "reference" / f"{variant}.manifest").read_bytes()
@@ -259,7 +254,8 @@ def measure(args):
     size = len(cases)
     rounds = args.rounds if args.rounds is not None else ((9 + size - 1) // size) * size
     check_rounds(rounds, size)
-    check_worker_count(args.workers, info["fixtures"][variant].get("files"))
+    fixture = prepared_fixture(info["fixtures"], variant)
+    check_worker_count(args.workers, fixture.get("files"))
     if (effective_cpus != sorted(args.cpus) or
             not set(effective_cpus) <= set(info.get("host_cpus", []))):
         raise ValueError("effective CPUs disagree with prepared host")
@@ -274,8 +270,8 @@ def measure(args):
     seed = schedule_seed(variant, args.workers, rounds)
     report = {**state, "variant": variant, "workers": args.workers, "cpus": effective_cpus,
               "rounds": rounds, "schedule": f"Williams-{size}", "seed": seed, "host": measurement_host,
-              "reference_sha256": info["fixtures"][variant]["manifest_sha256"],
-              "input_bytes": info["fixtures"][variant]["input_bytes"], "samples": [], "vmhwm_kib": {}}
+              "reference_sha256": fixture["manifest_sha256"],
+              "input_bytes": fixture["input_bytes"], "samples": [], "vmhwm_kib": {}}
     topology = hash_isolation.read_topology(effective_cpus)
     siblings = hash_isolation.sibling_cpus(effective_cpus, topology)
 
@@ -425,7 +421,7 @@ def report(args):
         for key, value in state.items():
             if data.get(key) != value:
                 raise ValueError(f"{key} mismatch in {name}")
-        fixture = prepared["fixtures"][variant]
+        fixture = prepared_fixture(prepared["fixtures"], variant)
         if (data.get("reference_sha256") != fixture["manifest_sha256"] or
                 data.get("input_bytes") != fixture["input_bytes"]):
             raise ValueError(f"fixture metadata mismatch in {name}")
@@ -463,6 +459,7 @@ def main():
     p.add_argument("work", type=Path)
     p.add_argument("--group", choices=GROUPS, default="full",
                    help="openssl uses OpenSSL and zlib. rust adds Rust. rust-go adds Go")
+    p.add_argument("--linux-archive", type=Path, help="add the Linux 6.12 search tree from linux-6.12.tar.xz")
     p.add_argument("--reuse-references", type=Path, metavar="PREPARED",
                    help="reuse reference executables from a trusted local preparation")
     p.add_argument("--build-reference", action="append", choices=GROUPS["full"][1:], default=[],

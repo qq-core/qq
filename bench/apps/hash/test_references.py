@@ -261,7 +261,7 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
         go_host = dict(self.host, tools={"go": {"name": "go", "sha256": driver.sha256}},
                        versions={"go": driver.version})
         args = SimpleNamespace(work=self.copy, qq=Path(__file__), group="rust-go",
-                               reuse_references=self.donor, build_reference=["go"])
+                               reuse_references=self.donor, build_reference=["go"], linux_archive=None)
 
         def build(work, qq, programs, *, go):
             self.assertIs(go, driver)
@@ -272,15 +272,6 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
             rows["go"].update(reference_environment("go", {}, go=driver.path)[1])
             return rows
 
-        def make_fixtures(work):
-            reference = work / "reference"
-            reference.mkdir()
-            for variant in run.VARIANTS:
-                tree = work / "tree" / variant
-                tree.mkdir(parents=True)
-                (tree / "input").write_bytes(b"fixture")
-                (reference / f"{variant}.manifest").write_bytes(b"reference")
-
         with (patch.object(run, "source_snapshot", return_value=sources),
               patch.object(run, "go_toolchain", return_value=driver) as select,
               patch.object(run, "host_info", return_value=go_host) as host,
@@ -289,7 +280,7 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
               patch.object(run, "execute", return_value="qq 0.8.21"),
               patch.object(run, "check_qq", return_value=dict.fromkeys(run.ROOT_CHECKS + run.GRAPH_COUNTS, 0)),
               patch.object(run, "verify_qq_build"), patch.object(run, "runtime_libraries", return_value={}),
-              patch.object(run, "check_all") as parity, patch("fixtures.prepare", side_effect=make_fixtures)):
+              patch.object(run, "check_all") as parity, patch("fixtures.prepare", return_value={})):
             run.prepare(args)
         programs = ("qq", "c", "go", "rust")
         select.assert_called_once_with()
