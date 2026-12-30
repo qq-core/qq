@@ -17,14 +17,9 @@ _drops_field(sm *Sema,ty,path uint) bool uses alloc mem:
  if (path & (1<<52))!=0: return true
  tag=key_field_tag(path)
  fields uint[6]
- n=0
- while tag!=0:
-  if n==fields.len: return true
-  fields[n]=last_field(tag)
-  tag=parent_tag(tag)
-  n++
- while n>0:
-  n--
+ start=field_suffix(&tag,fields[..])
+ if tag!=0: return true
+ for n in start..fields.len:
   t=sm.tys[ty]
   if t.kind!=K_STRUCT: return is_owns_ty(sm,ty)
   if drop_plan.explicit_close(sm,ty): return true

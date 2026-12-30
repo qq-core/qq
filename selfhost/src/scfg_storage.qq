@@ -63,15 +63,12 @@ pkg slice_window(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,dst,src 
  if backing==prev&&key==backing&&scfg_ops.incoming_parameter(sm,cfg,st,item,key): return src
  NO
 
-_is_ptr_expr(sm *Sema, eid uint) bool:
- eid!=NO && eid<sm.einfo.len && sm.einfo[eid].ty<sm.tys.len && sm.tys[sm.einfo[eid].ty].kind==K_PTR
-
 _append_fields(sm *Sema, cfg const *Scfg, st_pl, st_tail, ps_s, ps_n uint, out_tail *uint) bool:
  tail=st_tail
  for i in ps_s..ps_s+ps_n:
   p=cfg.projections[i]
   if p.kind==SC_PROJ_DEREF: continue
-  if p.kind==SC_PROJ_FIELD && p.value<31 && !_is_ptr_expr(sm, p.origin_expr):
+  if p.kind==SC_PROJ_FIELD&&p.value<31&&!pointer_expr(sm,p.origin_expr):
    nxt=(tail * 31) + p.value + 1
    if nxt>0x0fffffff: return false
    tail=nxt
@@ -113,7 +110,7 @@ pkg storage_references(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint,
      if ex.kind in EK_FIELD,EK_INDEX,EK_DEREF: expr=ex.a
      else: break
    if expr==NO: expr=_root_expr(cfg, root)
-  is_ptr=_is_ptr_expr(sm, expr)
+  is_ptr=pointer_expr(sm,expr)
   if is_ptr:
    use matches=vec.new<StorageHit>()
    for di..st.deps.len:
@@ -139,10 +136,10 @@ pkg storage_references(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint,
  for i in ps_s..ps_s+ps_n:
   p=cfg.projections[i]
   if p.kind==SC_PROJ_INDEX { idx_cnt++; idx_pos=i }
-  elif p.kind==SC_PROJ_DEREF || (p.kind==SC_PROJ_FIELD && _is_ptr_expr(sm, p.origin_expr)): return
+  elif p.kind==SC_PROJ_DEREF||(p.kind==SC_PROJ_FIELD&&pointer_expr(sm,p.origin_expr)): return
  if idx_cnt!=1 || idx_pos==NO: return
  ie=cfg.projections[idx_pos].origin_expr
- if ie==NO || ie>=sm.ctx.exprs.len || sm.ctx.exprs[ie].kind!=EK_INDEX || _is_ptr_expr(sm, ie): return
+ if ie==NO||ie>=sm.ctx.exprs.len||sm.ctx.exprs[ie].kind!=EK_INDEX||pointer_expr(sm,ie): return
  base=sm.ctx.exprs[ie].a
  if base>=sm.einfo.len: return
  ty=sm.einfo[base].ty
@@ -170,10 +167,9 @@ _storage_path(sm *Sema, cfg const *Scfg, st_pl, st_tail uint, out *Vec<uint>) us
    iv=pr.value
    if iv<sm.ctx.exprs.len && sm.ctx.exprs[iv].kind==EK_INT: out.push(sm.ctx.exprs[iv].ival + 1)
    else: out.push(0)
- sfx uint[8]; slen=0; tag=st_tail
- while tag!=0 && slen<8 { sfx[slen]=(tag - 1) % 31; tag=(tag - 1) / 31; slen++ }
- k=slen
- while k>0 { k--; out.push(_STEP_FIELD | sfx[k]) }
+ sfx uint[8]
+ start=field_suffix(&st_tail,sfx[..])
+ for i in start..sfx.len: out.push(_STEP_FIELD|sfx[i])
 
 _step_match(a, b uint) bool:
  af=(a & _STEP_FIELD)!=0; bf=(b & _STEP_FIELD)!=0
@@ -181,21 +177,19 @@ _step_match(a, b uint) bool:
  if !af && !bf: return a==0 || b==0 || a==b
  false
 
-_path_prefix_vecs(a const *Vec<uint>, a_s, a_n uint, b const *Vec<uint>, b_s, b_n uint) bool:
- if a_n>b_n: return false
- for i..a_n { if !_step_match(a[a_s+i], b[b_s+i]): return false }
+_path_prefix(a,b const []uint) bool:
+ if a.len>b.len: return false
+ for i..a.len {if !_step_match(a[i],b[i]): return false}
  true
 
-pkg storage_closed_target(st const *ScfgState, key uint, out_sp *ScfgSpan) bool uses alloc:
+pkg storage_closed_target(st const *ScfgState,key uint,out_sp *ScfgSpan) bool:
  if key==NO || st.partial_closed.len==0: return false
- use fields=vec.new<uint>()
- tag=key_field_tag(key); tmp uint[8]; n=0
- while tag!=0&&n<8 {tmp[n]=last_field(tag);tag=parent_tag(tag);n++}
- while n>0 { n--; fields.push(_STEP_FIELD | tmp[n]) }
+ fields uint[8];tag=key_field_tag(key)
+ start=field_suffix(&tag,fields[..])
+ for i in start..fields.len: fields[i]|=_STEP_FIELD
  ro=key_root_only(key); wild=(key & (1 << 52))!=0
- for i..st.partial_closed.len:
-  e=st.partial_closed[i]
-  if e.owner==ro && (wild || _path_prefix_vecs(&fields, 0, fields.len, &st.pc_steps, e.path_s, e.path_n)):
+ for e in st.partial_closed:
+  if e.owner==ro&&(wild||_path_prefix(fields[start..],st.pc_steps[e.path_s..e.path_s+e.path_n])):
    *out_sp=e.span; return true
  false
 
@@ -238,9 +232,10 @@ pkg storage_close(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, emit bool
     continue
   _storage_path(sm, cfg, h.st_place, h.st_tail, &path)
   if emit && st.trust_depth==0:
-   for ei..st.partial_closed.len:
-    e=st.partial_closed[ei]
-    if e.owner==h.owner && (_path_prefix_vecs(&st.pc_steps, e.path_s, e.path_n, &path, 0, path.len) || _path_prefix_vecs(&path, 0, path.len, &st.pc_steps, e.path_s, e.path_n)):
+   for e in st.partial_closed:
+    if e.owner!=h.owner: continue
+    closed=st.pc_steps[e.path_s..e.path_s+e.path_n]
+    if _path_prefix(closed,path)||_path_prefix(path,closed):
      emit_diag(out, SC_DIAG_DBL_CLOSE as byte, cfg.fn_id, h.owner, op.span, ScfgSpan{}, e.span); break
   dup=false
   for ei..st.partial_closed.len:

@@ -144,12 +144,19 @@ pkg place_key(c const *Scfg, pid uint) uint:
  p=c.places[pid]
  base=((p.root_kind as uint) << 56) | (p.root & 0x00ffffff)
  if p.projection_n==0: return base
- for i in p.projection_s..p.projection_s+p.projection_n:
+ project_key(c,base,p.projection_s,p.projection_n,true)
+
+// A place stops at indexed storage. A pointer prefix includes later fields.
+pkg project_key(c const *Scfg,base,start,count uint,stop_at_index bool) uint:
+ for i in start..start+count:
   pr=c.projections[i]
   if pr.kind==SC_PROJ_FIELD: base=compose_field_key(base,pr.value)
   elif pr.kind==SC_PROJ_DEREF: base|=1 << 52
-  elif pr.kind==SC_PROJ_INDEX: break
+  elif stop_at_index&&pr.kind==SC_PROJ_INDEX: break
  base
+
+pkg pointer_expr(sm *Sema,eid uint) bool:
+ eid<sm.einfo.len&&sm.einfo[eid].ty<sm.tys.len&&sm.is_ptr(sm.einfo[eid].ty)
 
 /// Root slot key stripping all field/index/deref projections.
 pkg root_key(c const *Scfg, pid uint) uint:
@@ -203,6 +210,16 @@ pkg last_field(tag uint) uint:
   digits>>=7
   field=(field <<6)|(digits & 63)
  field
+
+// Fill from the end so fields[start..] is in source order. The remaining
+// tag tells callers whether the prefix was reached within their depth limit.
+pkg field_suffix(tag *uint,fields []uint,prefix uint=0) uint:
+ start=fields.len
+ while *tag>prefix&&start!=0:
+  start--
+  fields[start]=last_field(*tag)
+  *tag=parent_tag(*tag)
+ start
 
 pkg first_field_bit(key uint) uint:
  tag=key_field_tag(key)
@@ -282,15 +299,12 @@ pkg copy_dep_place(place, dst, src uint) uint:
  if ((place | src) & (1 << 52))!=0: return dst | (1 << 52)
  pt=key_field_tag(place)
  // Keep the same suffix-copy bound as Stage 0.
- sfx uint[6];slen=0
- while pt>st0:
-  if slen==6: return dst|(1 <<52)
-  sfx[slen]=last_field(pt)
-  pt=parent_tag(pt)
-  slen++
+ sfx uint[6]
+ start=field_suffix(&pt,sfx[..],st0)
+ if pt>st0: return dst|(1 <<52)
  if pt!=st0: return NO
- cur=dst; k=slen
- while k>0 { k--; cur=compose_field_key(cur, sfx[k]) }
+ cur=dst
+ for i in start..sfx.len: cur=compose_field_key(cur,sfx[i])
  cur
 
 Scfg.cover_expr(kind uint) uses alloc:

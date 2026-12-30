@@ -83,14 +83,10 @@ pkg writes(st *ScfgState, mask uint):
 
 // Follow the first cleanup invoked at each structural boundary.
 _generated_field(sm *Sema,ty,tag uint) bool:
- fields uint[6];n=0
- while tag!=0:
-  if n==fields.len: return false
-  fields[n]=last_field(tag)
-  tag=parent_tag(tag)
-  n++
- while n>0:
-  n--
+ fields uint[6]
+ start=field_suffix(&tag,fields[..])
+ if tag!=0: return false
+ for n in start..fields.len:
   t=sm.tys[ty]
   if t.kind!=K_STRUCT||!drop_plan.structural(sm,ty): return false
   s=sm.structs[t.a]
