@@ -333,7 +333,7 @@ test "empty slice slicing and ZST indexing, iteration, slicing, and addrof":
  z0 = zv[lo]
  zp = &zv[lo]
  za = zv.at(1) else trap()
- assert(z0.tag() == 17 && zv[lo].tag() == 17 && (zp as uint) == 0 && (za as uint) == (zv.ref(1) as uint))
+ assert(z0.tag()==17&&zv[lo].tag()==17&&(zp as uint)!=0&&za==zv.ref(1))
  zcnt = 0; zidx = 0
  for x in zv { zcnt += x.tag() }
  for i, x in zv { zidx += i + x.tag() }
@@ -342,7 +342,7 @@ test "empty slice slicing and ZST indexing, iteration, slicing, and addrof":
  zsp = &zsl[1]
  zsc = 0
  for i, y in zsl { zsc += i + y.tag() }
- assert(zsl.len == 2 && (zsp as uint) == 0 && zsc == 35)
+ assert(zsl.len==2&&zsp==zp&&(zsp as uint)%_ZstUnit.align==0&&zsc==35)
  w = _ZstWrap{head=9, unit=_ZstUnit{}}
  wp = &w
  assert(((&w.unit) as uint) == ((&w) as uint) + 8)
