@@ -135,6 +135,15 @@ fn vector_field(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, dst: u64) -
     true
 }
 
+fn selected_fields(mut bits: u64, count: usize) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        let i = bits.trailing_zeros() as usize;
+        if bits == 0 || i >= count { return None; }
+        bits &= bits - 1;
+        Some(i)
+    })
+}
+
 // Keep a view tied to the selected owner even when siblings carry external loans.
 fn owner_view(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, expression: ExprId, fields: u64) {
     let ty = c.ty_of(expression);
@@ -157,12 +166,8 @@ fn owner_view(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, expression: E
     }
     if fields >> 63 != 0 { return; }
     let record = &c.types.structs[sid.0 as usize];
-    let mut bits = fields;
-    while bits != 0 {
-        let i = bits.trailing_zeros() as usize;
-        let Some(field) = record.fields.get(i) else { break };
-        if owns(field.ty) { borrow(compose_field(owner, i as u64)); }
-        bits &= bits - 1;
+    for i in selected_fields(fields, record.fields.len()) {
+        if owns(record.fields[i].ty) { borrow(compose_field(owner, i as u64)); }
     }
 }
 
@@ -228,8 +233,7 @@ pub(super) fn returned(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, s
         // when it comes from the owner's pointer, keeping sized views independent.
         let mut metadata = summary.ret_self_anchor;
         if expr_ty(c, op.origin_expr).is_some_and(|t| matches!(c.types.get(t), Ty::Ptr { .. }))
-            && fields.iter().take(63).enumerate().any(|(i, field)| summary.ret_self_fmask & (1 << i) != 0
-                && matches!(c.types.get(field.ty), Ty::Ptr { .. }))
+            && selected_fields(summary.ret_self_fmask, fields.len()).any(|i| matches!(c.types.get(fields[i].ty), Ty::Ptr { .. }))
             && let Some(fid) = facts.cleanup.method(c, ty) {
             metadata |= sum.fns[fid.0 as usize].cleanup_reads;
         }
@@ -262,21 +266,16 @@ pub(super) fn returned(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, s
                 })
             });
     let mut pending = Vec::new();
+    let inherit = |d: &Dep| Dep { place: dst, address: false, ..*d };
     for root in roots {
-        for i in 0..63 {
-            if summary.ret_self_fmask & (1 << i) == 0 || i >= fields.len() { continue; }
+        for i in selected_fields(summary.ret_self_fmask, fields.len()) {
             let key = compose_field(root, i as u64);
-            let mut copied = false;
-            for d in &st.deps {
-                if copy_dep_place(d.place, dst, key).is_some() && d.target != dst {
-                    pending.push(Dep { place: dst, address: false, ..*d });
-                    copied = true;
-                }
-            }
-            if !copied {
+            let start = pending.len();
+            pending.extend(st.deps.iter()
+                .filter(|d| d.target != dst && copy_dep_place(d.place, dst, key).is_some()).map(inherit));
+            if start == pending.len() {
                 // Root summaries provide conservative content when field paths are unavailable.
-                pending.extend(st.deps.iter().copied().filter(|d| d.place == root && !d.address && d.target != dst)
-                    .map(|d| Dep { place: dst, address: false, ..d }));
+                pending.extend(st.deps.iter().filter(|d| d.place == root && !d.address && d.target != dst).map(inherit));
             }
             let lifetime = summary.ret_self_anchor & (1 << i) != 0 && !(borrowed && root == handle);
             pending.push(Dep { place: dst, target: key, origin: op.span, epoch: !lifetime, ..Dep::default() });
