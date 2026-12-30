@@ -140,12 +140,14 @@ Worker.needs_work() bool uses sync:
  w=guard.as_mut()
  w.pending<w.stacks.len*2
 
-Worker.visit(task Job,block bytes,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
+struct Traversal: path str.Buf,children vec.Vec<Job>
+
+Traversal.visit(w *Worker,task Job,block bytes,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
  match task:
-  .Directory(folder): directory(folder,block,wide,q)?
+  .Directory(folder): directory(w,folder,block,wide,q)?
   .Files(paths):
    for path in str.split_by(paths.as_str(),0):
-    if path.len!=0: scan(path,block,wide,q)?
+    if path.len!=0: w.scan(path,block,wide,q)?
 
 // Aim for two batches per worker when a directory is the main source of work.
 Worker.batch_size(entries uint) uint uses sync:
@@ -157,33 +159,33 @@ Worker.batch_size(entries uint) uint uses sync:
  if entries>=32*workers: return 16
  1+(entries-1)/(2*workers)
 
-Worker.directory(folder Folder,block bytes,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
+Traversal.directory(w *Worker,folder Folder,block bytes,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
  entries=fs.list_dir(folder.name)?
- path=str.buf_from(folder.name)
+ path.clear()
+ path.push(folder.name)
  path.push_byte('/')
  base=path.len
- if repo: folder.rules.load_dir(folder.name,&entries)?
- children=vec.new<Job>()
- batch=batch_size(entries.len())
+ if w.repo: folder.rules.load_dir(folder.name,&entries)?
+ batch=w.batch_size(entries.len())
  share=false
  files=str.buf_new()
  left=0
  for name,kind in entries:
   if name.len==0: continue
   hidden=name[0]=='.'
-  if hidden&&!repo: continue
+  if hidden&&!w.repo: continue
   path.truncate(base)
   path.push(name)
   k=if kind==fs.PK_OTHER: fs.path_kind(path) else: kind
-  if repo&&!folder.rules.visible(path,name,k==fs.PK_DIR,hidden): continue
+  if w.repo&&!folder.rules.visible(path,name,k==fs.PK_DIR,hidden): continue
   if k==fs.PK_DIR:
    children.push(Job.Directory(Folder{name=str.buf_from(path) rules=folder.rules.clone()}))
-   if children.len>=8: publish(&children)
+   if children.len>=8: w.publish(&children)
   elif k==fs.PK_FILE:
    if batch!=0:
     if left==0:
      left=batch
-     share=needs_work()
+     share=w.needs_work()
     left--
     if share:
      // Pack a batch in one buffer. A path cannot contain NUL.
@@ -192,19 +194,20 @@ Worker.directory(folder Folder,block bytes,wide *lines.Matcher,q const *Query)!i
      files.push_byte(0)
      if left==0:
       children.push(Job.Files(files.take()))
-      publish(&children)
+      w.publish(&children)
      continue
-   scan(path,block,wide,q)?
+   w.scan(path,block,wide,q)?
   elif k==fs.PK_MISSING: fail io
  if files.len!=0: children.push(Job.Files(files.take()))
- publish(&children)
+ w.publish(&children)
 
 run(input (Worker,par.Shared<Query>)) bool uses io alloc sync:
  job,query=input
  q=query.as_ref();block=vec.zeros<byte>(65536)
  wide=lines.matcher(&q.pattern)
+ walk Traversal
  while job.next() as task:
-  job.visit(task,block.as_slice(),&wide,q) !io:
+  walk.visit(&job,task,block.as_slice(),&wide,q) !io:
    guard=job.work.lock()
    w=guard.as_mut()
    w.failed=true
