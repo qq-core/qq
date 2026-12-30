@@ -30,7 +30,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DIAGNOSTIC = re.compile(r"^(.*\.qq):(\d+):(\d+): (error|warning)\[(E\d{3})\]: (.*)$", re.MULTILINE)
 
 
-COMPARISON_FRAMES = (
+CUTOVER_PREFIXES = (
+    "validation_nonnull_map_",
     "array_projection_compare_",
     "validation_frame_saved_left_",
     "validation_frame_scoped_getter_comparison_",
@@ -123,14 +124,16 @@ def cases():
     values = ", ".join(f"p{i}=n" for i in range(32))
     result.append(check_case("nonnull_struct_64_low_half", f"struct S: {fields}\nf(n const *uint):\n _=S{{{values}}}",
                              "err:E133", detail=("omits non-null field 'p63'",)))
-    for label, elem, effect, call in (
-        ("optional", "?*uint", "", '_=m.entry("k")'),
-        ("set", "*uint", "", 'n=1\n m.set("k",&n)'),
-        ("trust", "*uint", "", 'trust { _=m.entry("k") }'),
-        ("mem", "*uint", " mem", '_=m.entry("k")'),
+    reason = ("Map.entry cannot zero-initialize '*uint'", "A non-null value requires an initializer.", "Map.get_or_put or Map.set")
+    for label, elem, effect, call, expected in (
+        ("optional", "?*uint", "", '_=m.entry("k")', "pass"),
+        ("set", "*uint", "", 'n=1\n m.set("k",&n)', "pass"),
+        ("get_or_put", "*uint", "", 'n=1\n _=m.get_or_put("k",&n)', "pass"),
+        ("trust", "*uint", "", 'trust { _=m.entry("k") }', "err:E133"),
+        ("mem", "*uint", " mem", '_=m.entry("k")', "err:E133"),
     ):
         source = f"import std/map\nf() uses alloc{effect}:\n m=map.new<str,{elem}>()\n {call}"
-        result.append(check_case("nonnull_map_" + label, source))
+        result.append(check_case("nonnull_map_" + label, source, expected, detail=reason if expected == "err:E133" else ()))
 
     result.extend([
         check_case("empty_default_mem", "enum Empty {}\nf() uses mem:\n e Empty\n _=e", "err:E133"),
@@ -457,7 +460,7 @@ def main(argv=None):
                 except (OSError, subprocess.SubprocessError) as error:
                     row = dict(case=case.name, compiler=name, expected=case.expected,
                                ok=False, summary=type(error).__name__, detail=str(error), diagnostics=[])
-                if case.name in CUTOVER_VALIDATION_CASES or case.name.startswith(COMPARISON_FRAMES):
+                if case.name in CUTOVER_VALIDATION_CASES or case.name.startswith(CUTOVER_PREFIXES):
                     check = check_cutover_parity(binary, case, source, root, row["diagnostics"])
                     row["cutover"] = check
                     if not check["ok"]:
