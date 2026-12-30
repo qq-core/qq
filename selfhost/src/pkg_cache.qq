@@ -55,14 +55,14 @@ pkg collect_qq(sp *Pool,dir str,out *Vec<str>,err *str,depth uint=0) bool uses i
  if depth==0: sort_strs(out)
  true
 
-// Package imports can only enter directories included in the package tree.
-pkg ignored_parent(rel str) bool:
+// Imports check the parent directories. Package outputs also check the final name.
+pkg ignored_parent(rel str,include_leaf bool=false) bool:
  start=0
  for i..rel.len:
   if rel[i]!='/': continue
   if is_ignored(rel[start..i]): return true
   start=i+1
- false
+ include_leaf&&is_ignored(rel[start..])
 
 join_raw(sp *Pool,a str,b str) str uses alloc mem:
  if a.len==0||a==".": return sp.dup(b)
@@ -353,7 +353,7 @@ store_dir(sp *Pool,src str,expected_sha str,err *str,replace str="",after str=""
  if expected_sha.len > 0&&!is_valid_sha256(expected_sha) { *err="bad_expected_sha";return ""}
  base=check_cache_parents(sp,true,err)
  if base.len==0: return ""
- if pkg_tree_output.affects_source(sp,src,base) { *err="cache_inside_source";return ""}
+ if pkg_cache_paths.affects_source(sp,src,base) { *err="cache_inside_source";return ""}
  // For a manifest edit validate the original pin against the staged copy.
  editing=replace.len>0
  hex=if editing&&expected_sha.len>0: expected_sha else: hash_dir(sp,src,err)

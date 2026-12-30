@@ -64,6 +64,34 @@ _lldb(out *Buf,printer,source_root,sdk str):
  _sources(out,sdk,source_root)
  out.push_byte(']')
 
+/// Compile in a child so compiler diagnostics can never enter the DAP stream.
+_build(path,bin,selector str,direct bool,issue *Buf,build_dir str) ?uint:
+ target=if direct: source_path.native_target() else: "native"
+ if direct&&!dap_test.direct_target(target):
+  issue.push("Direct debugging requires Linux on x86-64, AArch64 or RISC-V 64.")
+  return none
+ use sp=pool_new()
+ exe=cli_dap.compiler_path(&sp)
+ use args=vec.new<str>()
+ if build_dir.len>0:
+  args.extend_slice(["/bin/sh","-c","cd \"$1\" && shift && exec \"$@\"","qq-dap-build",build_dir])
+ if selector.len==0: args.extend_slice([exe,"build","-g","-O0","-t",target,"-o",bin,path])
+ else: args.extend_slice([exe,"dap","--build-test",bin,path,selector,target])
+ result=os.capture(args[..]) !_ {
+  issue.push("Could not run the qq compiler.")
+  return none
+ }
+ if result.ok()&&fs.is_file(bin):
+  if selector.len==0||direct: return ast.NO
+  return str.parse_u64_strict(str.trim(result.stdout.as_str())) !_ {
+   _=fs.remove(bin)
+   issue.push("Could not read the selected test ID.")
+   return none
+  }
+ issue.push("The qq debug build failed.")
+ if result.stderr.len>0 {issue.push("\n");issue.push(str.trim_right(result.stderr.as_str()))}
+ none
+
 pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str,entry *dap_entry.Start) bool:
  path=json.obj_get_str(args,"program") else return _fail(issue,"Set program to a .qq source file.")
  if !_valid_path(path.as_str())||!str.ends_with(path.as_str(),".qq"):
@@ -121,7 +149,7 @@ pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str,entry *dap_entr
  out.push(",\"cwd\":");json.push_str(out,cwd)
  if !_push_args(out,json.obj_get(args,"args") ??"[]",selector.len>0):
   return _fail(issue,"Expected an array of strings for args.")
- fid=dap_build.build(src,bin,selector,direct=="true",issue,build_dir) else return false
+ fid=_build(src,bin,selector,direct=="true",issue,build_dir) else return false
  if backend=="lldb": _lldb(out,printer,source_root,load.find_trusted_std_dir(&sp))
  if stop=="true"&&!entry.prepare(out,pkg_cache.canon(&sp,src),selector,backend=="lldb",direct=="true",fid):
   _=fs.remove(bin)

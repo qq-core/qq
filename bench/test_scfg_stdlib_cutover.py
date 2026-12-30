@@ -179,7 +179,7 @@ def check_imports(binaries, sdk):
         "interp": ("float", "mt_ctx", "mt_wait", "races", "shadow", "word"),
         "pkg": (
             "audit_rows", "cache_paths", "fetch", "lock", "lock_audit", "mvs", "mvs_peers", "paths", "publish", "semver",
-            "source", "spec", "tree_output", "unpack", "vendor",
+            "source", "spec", "unpack", "vendor",
         ),
         "prof": ("a64", "capture", "collect", "elf", "events", "native", "x64"),
         "cgen": (
@@ -266,7 +266,7 @@ def check_imports(binaries, sdk):
     clean += tuple(source.parent / "mir" / f"mir_{name}.qq" for name in mir)
     tooling = (
         "lsp",
-        "autofix", "cli_refactor", "cov_emit", "dap_build", "dap_dwarf", "dap_entry", "dap_io", "dap_launch",
+        "autofix", "cli_refactor", "cov_emit", "dap_dwarf", "dap_entry", "dap_io", "dap_launch",
         "dap_slots", "dap_test", "dap_values", "explain", "find_rows", "help", "help_commands", "init",
         "load_dirs", "lsp_rename_graph",
         "mod_cache",

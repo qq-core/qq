@@ -39,6 +39,8 @@ _select(sm *tys.Sema,selector str) ?uint:
  if found==ast.NO: return none
  found
 
+pkg direct_target(target str) bool: target in "x86_64-linux","aarch64-linux","riscv64-linux"
+
 pkg build(out,path,selector,target str) int:
  if fs.path_kind(out)!=fs.PK_MISSING: return 1
  ctx=ast.ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
@@ -59,7 +61,7 @@ pkg build(out,path,selector,target str) int:
  plan=pkg_link.Plan{}
  if !plan.read(&sp,path,true,ctx.grants[..]): return 1
  if target!="native":
-  if !(target in "x86_64-linux","aarch64-linux","riscv64-linux"): return 1
+  if !direct_target(target): return 1
   use link=pkg_link.Direct{}
   plan.direct(&sp,[],&link,false,false)
   if !receipt.has_direct_link(target)&&(link.blocked||link.libs.len>0):
