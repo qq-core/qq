@@ -123,7 +123,7 @@ can_store_escape(sm *Sema, ty uint) bool uses alloc:
  t = sm.tys[ty]; inn = ty
  if t.kind in K_PTR,K_SLICE { if t.flag { if !safety_flags.has_interior_mut(sm, t.a) { return false }; inn = t.a } elif t.kind == K_PTR { inn = t.a } }
  vb = sm.vec_buf_elem(inn); if vb == NO: vb = safety_flags.box_elem(sm, inn)
- if vb != NO: return is_escape_ty0(sm, vb)
+ if vb!=NO: return sm.is_ptr(inn)||is_escape_ty0(sm,vb)
  if lambda.is_send_container(sm, inn): return lambda.send_container_escape(sm, inn)
  is_escape_ty0(sm, inn)
 

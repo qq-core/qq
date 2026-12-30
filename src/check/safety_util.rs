@@ -45,8 +45,9 @@ pub(super) fn can_store_escape(types: &TypeArena, m: ModMeta<'_>, ty: TyId, seen
         Ty::Ptr { inner, .. } => inner,
         _ => ty,
     };
-    if let Some((_, _, et)) = vec_buf_elem_with(types, inner, |i| &m[i].name, |i| m[i].is_std) {
-        return is_escape_ty(types, et, seen);
+    // A second pointer stores an address, even when its pointee stores only scalars.
+    if let Some((_, ptr, et)) = vec_buf_elem_with(types, inner, |i| &m[i].name, |i| m[i].is_std) {
+        return ptr || is_escape_ty(types, et, seen);
     }
     if let Some(et) = sdk_types::box_elem(types, m, inner) { return is_escape_ty(types, et, seen); }
     if let Some(et) = chan_elem_ty(types, m, inner) { return is_escape_ty(types, et, seen); }

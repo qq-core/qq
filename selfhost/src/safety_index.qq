@@ -382,6 +382,12 @@ can_receive_escape(sm *Sema, ty uint) bool uses alloc:
 
 taint_escape_arg(sc *SCtx, st *State, target, fi, ln, col uint) uses alloc mem io:
  sm = sc.sm; ctx = sm.ctx; ex = &ctx.exprs[target]; k = ex.kind
+ // A write to &slot updates the local. Follow the old pointer only if its pointee can retain a borrow.
+ if k==EK_ADDROF:
+  e=sm.einfo[ex.a]
+  if e.rk==RK_LOCAL&&e.ty!=NO&&sm.is_ptr(e.ty)&&!safety_util.can_store_escape(sm,e.ty):
+   if e.r1<st.flags.len: st.flags[e.r1]|=FL_ALIAS
+   return
  if k == EK_ADDROF || k == EK_TRY { taint_escape_arg(sc, st, ex.a, fi, ln, col); return }
  if k == EK_CAST { taint_escape_arg(sc, st, ex.b, fi, ln, col); return }
  if k == EK_STRUCT:

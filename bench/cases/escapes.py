@@ -893,3 +893,40 @@ vec_str_elem_ok(d *Dst, v vec.Vec<str>) str uses alloc:
  s
 """, selfhost_strict=True),
 ])
+
+# A store through a pointer slot retains the new pointee even if its elements are scalars.
+_VEC_SLOT = """import std/vec
+put(out **vec.Vec<int>,value *vec.Vec<int>):
+ *out=value
+"""
+
+CASES.extend([
+    Case("slot_vec_out", "temporal", "check", "err:E122", _VEC_SLOT + """probe(slot **vec.Vec<int>) uses alloc:
+ b=vec.new<int>()
+ put(value=&b,out=slot)
+""", selfhost_strict=True),
+    Case("slot_vec_local", "temporal", "check", "pass", _VEC_SLOT + """probe(a *vec.Vec<int>) uint uses alloc:
+ b=vec.new<int>()
+ slot=a
+ put(value=&b,out=&slot)
+ slot.len
+""", selfhost_strict=True),
+    Case("slot_vec_return", "temporal", "check", "err:E122", _VEC_SLOT + """probe(a *vec.Vec<int>) *vec.Vec<int> uses alloc:
+ b=vec.new<int>()
+ slot=a
+ put(value=&b,out=&slot)
+ return slot
+""", must_contain=("slot_vec_return.qq:8:",), selfhost_strict=True),
+    Case("slot_buf_defer", "temporal", "check", "err:E130", """import std/str
+put(out **str.Buf,value *str.Buf):
+ *out=value
+probe() uses alloc:
+ use a=str.buf_new()
+ b=str.buf_new()
+ slot=&a
+ fp fn(**str.Buf,*str.Buf)=put
+ fp(&slot,&b)
+ defer: _=slot.len
+ b.close()
+""", selfhost_strict=True),
+])

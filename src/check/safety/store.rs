@@ -328,6 +328,12 @@ impl Checker<'_> {
         &mut self, arena: &Arena, target: ExprId, span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State,
     ) {
         match arena.get_expr(target).0 {
+            // A write to &slot updates the local. Follow the old pointer only if its pointee can retain a borrow.
+            Expr::AddrOf(p) if self.is_local_expr(*p) && self.is_ty(*p, |t| matches!(t, Ty::Ptr { .. }))
+                && !can_store_escape(&self.types, self.mod_meta(), self.expr_ty[p.0 as usize], &mut Vec::new()) =>
+            {
+                if let Some(v) = self.local_root_vid(arena, *p, sc) { st.alias.insert(v); }
+            }
             Expr::AddrOf(p) | Expr::Cast { inner: p, .. } | Expr::Try(p) =>
                 self.taint_escape_arg(arena, *p, span, sum, sc, st),
             Expr::StructLit { fields, .. } => for f in fields {

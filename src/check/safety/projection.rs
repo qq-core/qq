@@ -297,13 +297,14 @@ impl Checker<'_> {
             if direct {
                 let pl = if let Expr::AddrOf(p) = arena.get_expr(a.value).0 { *p } else { a.value };
                 let pl = if matches!(self.types.get(pt), Ty::Slice { .. }) { Self::store_base(arena, pl) } else { pl };
+                let dst = if matches!(self.types.get(pt), Ty::Ptr { .. }) { a.value } else { pl };
                 let pvid = self.local_root_vid(arena, pl, sc);
                 let through = self.store_pointees(arena, a.value, pvid, sum, sc, st);
                 let wrap_pl = self.is_wrapper_target(self.expr_ty[pl.0 as usize])
                     || matches!(self.types.get(pt), Ty::Ptr { inner, .. } | Ty::Slice { inner, .. }
                         if self.is_writable_field(*inner));
                 if let Some((rv, rv_esc)) = recv && sum.stores_into(func, pi + 1, 0) {
-                    if rv_esc { self.taint_retaining_arg(arena, pl, rv, span, sum, sc, st); }
+                    if rv_esc { self.taint_retaining_arg(arena, dst, rv, span, sum, sc, st); }
                     let own = sum.stored_owners(func, pi + 1, 0, &arg_owns[args.len()]);
                     self.retain_through(arena, id, (pl, pvid, &through), (rv, &own, None), sum, sc, st);
                     if wrap_pl { self.retain_wrapper(arena, pl, &own, sum, sc, st); }
@@ -313,7 +314,7 @@ impl Checker<'_> {
                     if j != ai && sum.stores_into(func, pi + 1, pj + 1) {
                         if e && !(self.view_setter(arena, func, pi, pj, false)
                             && self.view_store(arena, sum, st, sc, a.value, args[j].value)) {
-                            self.taint_retaining_arg(arena, pl, args[j].value, span, sum, sc, st);
+                            self.taint_retaining_arg(arena, dst, args[j].value, span, sum, sc, st);
                         }
                         // A descriptor copy drops just the address added by &local.
                         let src = args[j].value;
