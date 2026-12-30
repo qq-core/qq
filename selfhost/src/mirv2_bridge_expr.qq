@@ -148,8 +148,12 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
   EK_FLOAT:
    if !types.floating(ty): return none
    _literal(b,ty,consts.float_literal_bits(ex.s,ty==types.F32),loc)
+  EK_COALESCE: mirv2_bridge_option.coalesce(b,ex.a,ex.b,ty,loc)
   EK_BINARY:
    op,left,right=(ex.a,ex.b,ex.c)
+   if op in BO_EQ,BO_NE:
+    if sm.ctx.exprs[right].kind==EK_NONE: return mirv2_bridge_option.presence(b,left,loc,op==BO_EQ)
+    if sm.ctx.exprs[left].kind==EK_NONE: return mirv2_bridge_option.presence(b,right,loc,op==BO_EQ)
    if op in BO_LAND,BO_LOR: return mirv2_bridge_logic.short_circuit(b,op,left,right,loc)
    lt,rt=(sm.einfo[left].ty,sm.einfo[right].ty)
    first=lower(b,left) else return none

@@ -12,10 +12,16 @@ pkg storage_type(b *Builder,ty uint) ?uint uses alloc mem:
  if code!=types.VOID: return code as uint
  if b.layouts==none||ty>=b.sm.tys.len: return none
  t=b.sm.tys[ty]
- if !(t.kind in K_STRUCT,K_ARRAY): return none
+ if !(t.kind in K_STRUCT,K_ARRAY,K_OPT): return none
  for seen in b.storage_types:
   if seen.source==ty: return seen.layout
- tag=if t.kind==K_ARRAY: mirv2_bridge_array.layout(b,t) else: _record(b,ty,t.a) else: return none
+ tag uint
+ if t.kind==K_OPT:
+  inner=scalar(t.a)
+  if inner==types.VOID: return none
+  layouts=b.layouts else: return none
+  tag=layouts.optional(inner) else: return none
+ else: tag=if t.kind==K_ARRAY: mirv2_bridge_array.layout(b,t) else: _record(b,ty,t.a) else: return none
  b.storage_types.push(NominalStorage{source=ty layout=tag})
  tag
 
@@ -102,7 +108,13 @@ pkg replay(b *Builder,id,first uint,persistent bool=false) ?uint uses alloc:
  b.m.place(inst.op,p,inst.loc)
 
 pkg source(b *Builder,eid,source_ty uint) ?uint uses alloc mem:
- if eid==NO||b.sm.einfo[eid].ty!=source_ty: return none
+ if eid==NO: return none
+ ex=b.sm.ctx.exprs[eid]
+ if b.sm.is_opt(source_ty)&&(ex.kind==EK_NONE||b.sm.einfo[eid].ty!=source_ty):
+  if !_plain(b,eid): return none
+  tag=storage_type(b,source_ty) else: return none
+  return mirv2_bridge_option.wrap(b,eid,source_ty,tag,location(ex.file,ex.line,ex.col))
+ if b.sm.einfo[eid].ty!=source_ty: return none
  place(b,eid,read=true)
 
 _literal(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:

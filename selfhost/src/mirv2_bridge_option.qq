@@ -1,0 +1,72 @@
+/// Evaluate a local option once. Only its present edge carries a payload.
+import ast: EK_NONE
+import tys: RK_OPT_NONE
+import mir2/ir
+import mir2/types
+import mirv2_bridge: Builder
+import mirv2_bridge_expr: scalar
+
+pkg wrap(b *Builder,eid,ty,tag uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ if b.sm.ctx.exprs[eid].kind==EK_NONE:
+  if b.sm.einfo[eid].rk!=RK_OPT_NONE: return none
+  return b.m.add(ir.Inst{op=ir.OPT_NONE x=tag =loc})
+ payload=mirv2_bridge_calls.coerce(b,eid,b.sm.unwrap_opt(ty),loc) else: return none
+ b.m.add(ir.Inst{op=ir.OPT_SOME x=tag y=payload =loc})
+
+pkg struct Split: source,value uint,ty byte
+
+_split(b *Builder,eid uint,loc ir.SourceLoc) ?Split uses alloc mem:
+ ty=b.sm.einfo[eid].ty
+ if !b.sm.is_opt(ty): return none
+ inner=scalar(b.sm.unwrap_opt(ty))
+ if inner==types.VOID: return none
+ mirv2_bridge_logic.spill(b,loc)
+ live=b.initialized.len
+ src=mirv2_bridge_record.place(b,eid,read=true) else: return none
+ value=b.m.capture(src)
+ b.initialized.len=live
+ Split{source=b.block =value ty=inner}
+
+// A plain boolean condition has no parameter on the taken edge.
+pkg condition(b *Builder,eid uint,binds bool,loc ir.SourceLoc) ?Split uses alloc mem:
+ if binds: return _split(b,eid,loc)
+ value=b.condition(eid) else: return none
+ Split{source=b.block =value ty=types.VOID}
+
+pkg bind(b *Builder,s Split,lid uint,loc ir.SourceLoc) ?uint uses alloc:
+ if s.ty==types.VOID: return b.begin()
+ present=b.begin([s.ty])
+ if !b.bind(lid,s.ty,b.m.blocks[present].first,loc): return none
+ present
+
+pkg finish(b *Builder,s Split,yes,no uint,loc ir.SourceLoc) uses alloc:
+ if s.ty==types.VOID:
+  b.branch(s.source,s.value,yes,no,loc)
+  return
+ present=b.m.edge(yes,[])
+ empty=b.m.edge(no,[])
+ b.m.finish(s.source,b.m.option_branch(s.value,present,empty,loc))
+
+pkg coalesce(b *Builder,left,right uint,ty byte,loc ir.SourceLoc) ?uint uses alloc mem:
+ s=_split(b,left,loc) else: return none
+ if s.ty!=ty: return none
+ other=b.begin()
+ inner=b.sm.unwrap_opt(b.sm.einfo[left].ty)
+ fallback=mirv2_bridge_calls.coerce(b,right,inner,loc) else: return none
+ end=b.block
+ join=b.begin([s.ty])
+ finish(b,s,join,other,loc)
+ b.jump(end,join,loc,[fallback])
+ b.m.blocks[join].first
+
+pkg presence(b *Builder,eid uint,loc ir.SourceLoc,negate bool) ?uint uses alloc mem:
+ s=_split(b,eid,loc) else: return none
+ present=b.begin([s.ty])
+ yes=b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=(!negate) as uint =loc})
+ empty=b.begin()
+ no=b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=negate as uint =loc})
+ finish(b,s,present,empty,loc)
+ join=b.begin([types.BOOL])
+ b.jump(present,join,loc,[yes])
+ b.jump(empty,join,loc,[no])
+ b.m.blocks[join].first

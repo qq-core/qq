@@ -163,8 +163,8 @@ Builder.statement(sid uint,tail bool,base uint=NO) bool uses alloc mem:
    assign(sid,loc)
   SK_IF: conditional(st.a,0,tail,loc)
   SK_WHILE:
-   if st.flag||st.f!=0: return false
-   loop(st.a,st.b,st.c,loc)
+   if st.f!=0: return false
+   loop(sid,loc)
   _: false
 
 Builder.local(si StmtInfo,eid uint,loc ir.SourceLoc,base uint) bool uses alloc mem:
@@ -217,11 +217,10 @@ Builder.conditional(if_id,index uint,tail bool,loc ir.SourceLoc) bool uses alloc
  cond,first,count,binds=if index==0: (d.cond,d.th_s,d.th_n,d.has_bind) else:
   el=sm.ctx.elifs[d.el_s+index - 1]
   (el.cond,el.b_s,el.b_n,el.has_bind)
- if binds: return false
- value=condition(cond) else return false
- src=block
+ split=mirv2_bridge_option.condition(self,cond,binds,loc) else: return false
+ lid=if !binds: NO elif index==0: sm.if_var[if_id] else: sm.elif_var[d.el_s+index-1]
  before=initialized.len
- yes=begin()
+ yes=mirv2_bridge_option.bind(self,split,lid,loc) else: return false
  if !sequence(first,count,tail): return false
  yes_end=block
  initialized.len=before
@@ -231,25 +230,25 @@ Builder.conditional(if_id,index uint,tail bool,loc ir.SourceLoc) bool uses alloc
  elif !sequence(else_first,else_count,tail): return false
  no_end=block
  initialized.len=before
- branch(src,value,yes,no,loc)
+ mirv2_bridge_option.finish(self,split,yes,no,loc)
  if yes_end==NO&&no_end==NO: return true
  join=begin()
  if yes_end!=NO: jump(yes_end,join,loc)
  if no_end!=NO: jump(no_end,join,loc)
  true
 
-Builder.loop(cond,first,count uint,loc ir.SourceLoc) bool uses alloc mem:
+Builder.loop(sid uint,loc ir.SourceLoc) bool uses alloc mem:
+ st=sm.ctx.stmts[sid]
  entry=block
  header=begin()
  jump(entry,header,loc)
- value=condition(cond) else return false
- cond_block=block
+ split=mirv2_bridge_option.condition(self,st.a,st.flag,loc) else: return false
  before=initialized.len
  previous=mirv2_bridge_loop.enter(self)
- body=begin()
- if !sequence(first,count,false): return false
+ body=mirv2_bridge_option.bind(self,split,sm.sinfo[sid].var_id,loc) else: return false
+ if !sequence(st.b,st.c,false): return false
  if block!=NO: jump(block,header,loc)
  initialized.len=before
  exit=begin()
- branch(cond_block,value,body,exit,loc)
+ mirv2_bridge_option.finish(self,split,body,exit,loc)
  mirv2_bridge_loop.leave(self,previous,exit,header)

@@ -49,7 +49,7 @@ pkg entry(table const *signatures.Signatures,fid uint) ?signatures.Signature:
 
 // Convert each argument before saving it across later control flow.
 // Named arguments use their parameter's type in source evaluation order.
-_value(b *Builder,eid,to uint,loc ir.SourceLoc) ?uint uses alloc mem:
+pkg coerce(b *Builder,eid,to uint,loc ir.SourceLoc) ?uint uses alloc mem:
  from=b.sm.einfo[eid].ty
  value=mirv2_bridge_expr.lower(b,eid) else: return none
  if from==to: return value
@@ -84,7 +84,7 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
   match b.declarations.param_modes[param]:
    signatures.BY_VALUE:
     to=b.sm.fparams[b.sm.fns[fid].par_s+pi].ty
-    arg=_value(b,eid,to,loc) else: return none
+    arg=coerce(b,eid,to,loc) else: return none
     if arg==NO||b.m.code[arg].ty!=ty: return none
     order[pi]=b.held.len
     mirv2_bridge_logic.hold(b,arg)

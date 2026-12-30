@@ -1,0 +1,62 @@
+import ast
+import chk
+import lex
+import prs
+import mir2/ir
+import mir2/storage
+import mir2/types
+import mir2/verify
+
+test "MirV2 evaluates an optional fallback only on the empty edge":
+ _check(r"other() int!missing: fail missing
+main() int!missing:
+ n ?int=19
+ left int=7
+ left+(n??other()?)
+",false)
+
+test "MirV2 binds a fresh option payload on each loop iteration":
+ _check(r"main() int:
+ n ?int=19
+ while v=n:
+  if v>20: break
+  n=v+1
+  continue
+ if x=n: return x
+ 0
+",true)
+
+_check(src str,looped bool) uses alloc mem:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="optional.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ use layouts=storage.Storage{}
+ use body=ir.Mir{}
+ assert(mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&body,&layouts))
+ assert(verify.check_body(&body,&table,sm.main_fn,&layouts)==none)
+ header=if looped: body.blocks[0].term.yes.target else: 0
+ term=body.blocks[header].term
+ assert(term.kind==ir.OPT_BRANCH&&body.code[term.value].op==ir.CAPTURE)
+ yes=body.blocks[term.yes.target]
+ no=body.blocks[term.no.target]
+ assert(yes.params==1&&body.code[yes.first].ty==types.I64&&no.params==0)
+ if looped:
+  assert(no.term.kind==ir.OPT_BRANCH&&no.term.value!=term.value)
+  assert(yes.term.kind==ir.BRANCH)
+  back=false
+  for i in header+1..body.blocks.len:
+   end=body.blocks[i].term
+   if end.kind==ir.JUMP&&end.yes.target==header: back=true
+  assert(back)
+ else:
+  assert(no.term.kind==ir.INVOKE&&yes.term.kind==ir.RET)
+  resume=body.blocks[no.term.yes.target]
+  assert(resume.term.kind==ir.JUMP&&resume.term.yes.target==term.yes.target)
+ body.blocks[header].term.no=term.yes
+ assert(verify.check_body(&body,&table,sm.main_fn,&layouts)!=none)
