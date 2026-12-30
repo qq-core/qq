@@ -32,6 +32,10 @@ main():
 main():
  fail_ty<str>()
 """, must_contain=("str", ".qq:4:2:")),
+    _check("comptime_error_value_property_e116", "err:E116", """main():
+ comptime_error(int.name)
+ _ = missing_after_error
+""", must_contain=("int", ".qq:2:2:"), must_not_contain_re="missing_after_error|E108"),
     _check("comptime_error_if_expr_diverge_e116", "err:E116", """import std/str
 pick<T>(v T) T:
  out = if T.has_close: comptime_error("no owning pick") else: v

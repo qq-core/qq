@@ -1,7 +1,7 @@
 /// Skip AST expansion in functions without reflection.
 import ast.*; import tys.*
 
-struct _RfScan: sm *Sema, mi, ss, sn uint
+struct _RfScan: sm *Sema,mi,ss,sn uint,saw_comptime,value_props bool
 
 // Bit 1 marks lowercase names that could be type parameters or user types.
 // Bit 0 keeps every other candidate for resolution in the instantiated body.
@@ -46,7 +46,7 @@ _RfScan._base(id uint) bool:
 
 // Only conditions and match scrutinees can prune otherwise ill-typed branches.
 _RfScan._cond(id uint, bind bool = false) bool:
- if bind: return _expr(id)
+ if bind||value_props: return _expr(id)
  ctx = sm.ctx
  while id < ctx.exprs.len:
   e = &ctx.exprs[id]
@@ -92,7 +92,7 @@ _RfScan._expr(id uint) bool:
   e = &ctx.exprs[id]
   if e.kind <= EK_DOTIDENT: return false
   match e.kind:
-   EK_FIELD | EK_ADDROF | EK_DEREF | EK_TRY | EK_GENERIC_REF: id = e.a
+   EK_ADDROF|EK_DEREF|EK_TRY|EK_GENERIC_REF: id=e.a
    EK_UNARY | EK_CAST: id = e.b
    EK_BINARY:
     if _expr(e.b): return true
@@ -103,6 +103,9 @@ _RfScan._expr(id uint) bool:
    EK_CALL:
     for i..e.ival: if _expr(ctx.cargs[e.d + i].val): return true
     id = e.a
+   EK_FIELD:
+    id=e.a
+    if value_props&&(reflect.is_any_ty_prop(e.s)||reflect.is_member_list(e.s))&&_base(id): return true
    EK_IF: return _if(e.a)
    EK_MATCH: return _match(e.a, e.b, e.c)
    EK_TRUST: return _block(e.a, e.b)
@@ -139,7 +142,11 @@ _RfScan._block(start, n uint) bool:
   match st.kind:
    SK_ASSIGN: if _expr(st.a) || _expr(st.c): return true
    SK_DECL: if _expr(st.b): return true
-   SK_EXPR | SK_RETURN | SK_INCDEC | SK_WITH | SK_USE: if _expr(st.a): return true
+   SK_EXPR:
+    id=st.a
+    if !saw_comptime&&reflect_control.comptime_call(sm.ctx,id): saw_comptime=true
+    if _expr(id): return true
+   SK_RETURN|SK_FAIL|SK_INCDEC|SK_WITH|SK_USE: if _expr(st.a): return true
    SK_IF: if _if(st.a): return true
    SK_MATCH: if _match(st.a, st.b, st.c): return true
    SK_WHILE: if _expr(st.a) || _block(st.b, st.c): return true
@@ -148,7 +155,7 @@ _RfScan._block(start, n uint) bool:
     if _expr(st.a) || _expr(st.b): return true
     if st.kind == SK_FOR_RANGE && _expr(st.filter): return true
     if _block(st.c, st.d): return true
-   SK_GUARD: if _expr(st.a) || (st.b == GK_RETURN && _expr(st.c)): return true
+   SK_GUARD: if _expr(st.a)||((st.b in GK_RETURN,GK_FAIL)&&_expr(st.c)): return true
    SK_DEFER | SK_TRUST: if _block(st.a, st.b): return true
    SK_UNPACK: if _expr(st.c): return true
    _: _ = 0
@@ -157,4 +164,8 @@ _RfScan._block(start, n uint) bool:
 stmts_need_reflect(sm *Sema, mi, ss, sn, s, n uint) bool uses alloc mem io:
  if n == 0: return false
  q = _RfScan{=sm mi ss sn}
+ if q._block(s,n): return true
+ // A reflected value also enables pruning after a comptime_error statement.
+ if !q.saw_comptime: return false
+ q.value_props=true
  q._block(s, n)
