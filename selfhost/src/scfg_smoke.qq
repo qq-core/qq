@@ -189,6 +189,7 @@ shadow_run(sm *Sema,roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
  use inputs=scfg_inputs.inputs()
  rep.summaries_converged=sum.converged
  if !sum.converged: rep.ok=false
+ else: sum.field_writes.copies.copy_paths(sm)
  has_grp=vec.zeros<byte>(4)
  for fid in 0..sm.fns.len:
   f=sm.fns[fid]

@@ -14,6 +14,181 @@ else:
 
 
 def cases():
+    for owner, expected in (("first", (("E130", 11, 4),)), ("second", ())):
+        yield "replaced_" + owner, f"""import std/str
+struct Pair: a,b str
+Pair.copy(): b=a
+read() uses alloc:
+ first=str.buf_from("one")
+ second=str.buf_from("two")
+ q=Pair{{first.as_str(),second.as_str()}}
+ q.copy()
+ t=q.b
+ {owner}.clear()
+ _=t.len
+""", expected
+    for owner in ("first", "second"):
+        yield "conditional_" + owner, f"""import std/vec
+struct Pair: a,b []uint
+copy(p *Pair,flag bool):
+ if flag: p.b=p.a
+read(flag bool) uses alloc mem:
+ use first=vec.zeros<uint>(2)
+ use second=vec.zeros<uint>(2)
+ q=Pair{{first.as_slice(),second.as_slice()}}
+ copy(&q,flag)
+ t=q.b
+ {owner}.push(1)
+ _=t.len
+""", (("E130", 12, 4),)
+    yield "copy_after_join", """import std/str
+struct Row: a,b,c str
+set(p *Row,flag bool):
+ tmp=p.a
+ if flag: tmp=p.c
+ p.b=tmp
+read(flag bool) uses alloc:
+ first=str.buf_from("one")
+ last=str.buf_from("two")
+ q=Row{first.as_str(),"old",last.as_str()}
+ set(&q,flag)
+ t=q.b
+ last.clear()
+ _=t.len
+""", (("E130", 14, 4),)
+    yield "enclosing_record", """import std/str
+struct Pair: a,b str
+struct Box: pair Pair
+make(x str) Box: Box{Pair{x,"old"}}
+copy(p *Pair): p.b=p.a
+read() uses alloc:
+ first=str.buf_from("one")
+ second=str.buf_from("two")
+ q=make(first.as_str())
+ q.pair.b=second.as_str()
+ copy(&q.pair)
+ t=q.pair.b
+ first.clear()
+ _=t.len
+""", (("E130", 14, 4),)
+    yield "redirected_record_pointer", """import std/str
+struct Pair: a,b str
+struct Links: x,y *Pair
+id(p *Pair) *Pair: p
+redirect(l *Links): l.x=id(l.y)
+copy(p *Pair): p.b=p.a
+read() uses alloc:
+ first=str.buf_from("one")
+ second=str.buf_from("two")
+ q=Pair{"old",second.as_str()}
+ u=Pair{"left","right"}
+ links=Links{&q,&u}
+ redirect(&links)
+ q.a=first.as_str()
+ copy(links.x)
+ t=q.b
+ second.clear()
+ _=t.len
+""", (("E130", 18, 4),)
+    yield "possible_target_with_inherited_loan", """import std/str
+struct Pair: a,b str
+make(s str) Pair: Pair{"old",s}
+copy(p *Pair): p.b=p.a
+read(flag bool) uses alloc:
+ first=str.buf_from("one")
+ second=str.buf_from("two")
+ q=make(second.as_str())
+ u=Pair{"left","right"}
+ v=&q
+ if flag: v=&u
+ q.a=first.as_str()
+ copy(v)
+ t=q.b
+ second.clear()
+ _=t.len
+""", (("E130", 16, 4),)
+    for owner, expected in (("first", (("E130", 14, 4),)), ("last", ())):
+        yield "reused_pointer_" + owner, f"""import std/str
+struct Row: a,b,c str
+left(p *Row): p.b=p.a
+right(p *Row): p.c=p.b
+read() uses alloc:
+ first=str.buf_from("one")
+ last=str.buf_from("two")
+ q=Row{{first.as_str(),"old",last.as_str()}}
+ p=&q
+ left(p)
+ right(p)
+ t=q.c
+ {owner}.clear()
+ _=t.len
+""", expected
+    for owner in ("first", "last"):
+        yield "copy_or_replace_" + owner, f"""import std/str
+struct Pair: a,b str
+make(s str) Pair: Pair{{"old",s}}
+copy(p *Pair): p.b=p.a
+read(flag bool) uses alloc:
+ first=str.buf_from("one")
+ last=str.buf_from("two")
+ q=make("old")
+ if flag:
+  q.a=first.as_str()
+  copy(&q)
+ else:
+  q=make(last.as_str())
+ t=q.b
+ {owner}.clear()
+ _=t.len
+""", (("E130", 16, 4),)
+    for owner in ("first", "last"):
+        yield "conditional_record_" + owner, f"""import std/str
+struct Pair: a,b str
+make(x str) Pair: Pair{{"old",x}}
+Pair.copy(): b=a
+read(flag bool) uses alloc:
+ first=str.buf_from("one")
+ last=str.buf_from("two")
+ u=make(last.as_str())
+ if flag:
+  q=Pair{{first.as_str(),"old"}}
+  q.copy()
+  u=q
+ t=u.b
+ {owner}.clear()
+ _=t.len
+""", (("E130", 15, 4),)
+    yield "conditional_literal", """import std/str
+struct Pair: a,b str
+make(s str) Pair: Pair{"old",s}
+Pair.copy(): b=a
+read(flag bool) uses alloc:
+ owner=str.buf_from("one")
+ q=make(owner.as_str())
+ if flag:
+  q.a="fixed"
+  q.copy()
+ t=q.b
+ owner.clear()
+ _=t.len
+""", (("E130", 13, 4),)
+    yield "copied_inline_pointer", """import std/str
+struct Item: text str
+struct Links: x,y *Item
+struct Box: item Item,links Links
+copy(p *Links): p.y=p.x
+read() uses alloc:
+ owner=str.buf_from("one")
+ other=Item{"other"}
+ spare=Item{"spare"}
+ box=Box{Item{"old"},Links{&other,&spare}}
+ box.links.x=&box.item
+ copy(&box.links)
+ box.links.y.text=owner.as_str()
+ t=box.item.text
+ owner.clear()
+ _=t.len
+""", (("E130", 16, 4),)
     yield "method_wrapper", """struct Dst: s const []byte
 Dst.put(v const []byte): s=v
 Dst.save(x,y const []byte): put(x)

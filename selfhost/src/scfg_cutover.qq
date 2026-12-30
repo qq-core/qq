@@ -315,6 +315,7 @@ run(sm *Sema) CutoverReport uses alloc mem io:
  use bodies=_count_declarations(&rep,sm.ctx,&templates)
  // Global initializers can seed the captured inputs of a function body.
  use sources=scfg_global.GlobalLines{}
+ sum.field_writes.copies.copy_paths(sm)
  for gi..sm.globals.len:
   g=sm.globals[gi]
   fallback=SourceLoc{g.file g.line g.col}

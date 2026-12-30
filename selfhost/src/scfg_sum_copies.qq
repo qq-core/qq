@@ -1,0 +1,176 @@
+/// Descriptor copies between inline fields of a single mutable formal.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_lower
+import std/vec
+
+// Each mask names the incoming fields a result can hold. The destination's
+// own bit also survives when a path to a return bypasses the assignment.
+pkg struct FieldCopies:
+ slot,sid,n,written,weak,optional uint
+ paths uint[8]
+ masks uint[8]
+
+pkg struct CopyTable:
+ index Vec<uint>
+ rows Vec<FieldCopies>
+
+pkg CopyTable.close() uses alloc {index.close();rows.close()}
+
+pkg CopyTable.candidate(fid,n uint) uses alloc:
+ if index.len==0: index.grow_fill(n,0)
+ index[fid]=NO
+
+// A constant has no dynamic owner. Unknown results still need a weak update.
+_UNKNOWN=256
+_STATIC=512
+struct _Step: block,dst,src uint
+struct _Cells: value uint[64]
+struct _Plan:
+ copies FieldCopies
+ locals uint[56]
+ n uint
+
+_formal(sm *Sema,fid,slot uint) uint:
+ f=sm.fns[fid]
+ if slot==0: return f.recv
+ if slot>f.par_n: return NO
+ ty=sm.fparams[f.par_s+slot-1].ty
+ if !sm.is_ptr(ty)||sm.tys[ty].flag: return NO
+ ty=sm.tys[ty].a
+ if ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT: sm.tys[ty].a else: NO
+
+_field(sm *Sema,cfg const *Scfg,p ScfgPlace,sid uint) uint:
+ path=0
+ for i..p.projection_n:
+  pr=cfg.projections[p.projection_s+i]
+  if i==0&&p.root!=0&&pr.kind==SC_PROJ_DEREF: continue
+  if pr.kind!=SC_PROJ_FIELD||sid>=sm.structs.len: return NO
+  si=sm.structs[sid]
+  if pr.value>=si.f_n: return NO
+  ty=sm.sfields[si.f_s+pr.value].ty
+  path=compose_field_key(path,pr.value)
+  if ty>=sm.tys.len||saturated_path(path): return NO
+  if i+1==p.projection_n:
+   if sm.tys[ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR: return path
+   return NO
+  if sm.tys[ty].kind!=K_STRUCT: return NO
+  sid=sm.tys[ty].a
+ NO
+
+// Cells 0..8 name incoming fields. The rest hold evaluated temporaries
+// and locals so a later reassignment cannot change an earlier copy.
+_Plan.cell(sm *Sema,cfg const *Scfg,pid uint) uint:
+ if pid>=cfg.places.len: return NO
+ p=cfg.places[pid]
+ if p.root_kind==SC_ROOT_PARAM&&p.root==copies.slot:
+  path=_field(sm,cfg,p,copies.sid)
+  if path==NO: return NO
+  for i..copies.n: if copies.paths[i]==path: return i
+  if copies.n==copies.paths.len: return NO
+  copies.paths[copies.n]=path
+  copies.n++
+  return copies.n-1
+ if !(p.root_kind in SC_ROOT_LOCAL,SC_ROOT_TEMP)||p.projection_n!=0: return NO
+ key=root_key(cfg,pid)
+ for i..n: if locals[i]==key: return copies.paths.len+i
+ if n==locals.len: return NO
+ locals[n]=key
+ n++
+ copies.paths.len+n-1
+
+_slot(cfg const *Scfg) uint:
+ slot=NO
+ for op in cfg.ops:
+  if op.kind in SC_CHECK_SEND,SC_EXIT: continue
+  if !(op.kind in SC_ASSIGN,SC_COPY): return NO
+  if op.dst==NO: continue
+  p=cfg.places[op.dst]
+  if p.projection_n==0: continue
+  if p.root_kind!=SC_ROOT_PARAM||op.kind!=SC_ASSIGN: return NO
+  if op.flags!=0||op.subkind!=AO_SET||op.dst!=op.place: return NO
+  if slot!=NO&&slot!=p.root: return NO
+  slot=p.root
+ slot
+
+_Plan.build(sm *Sema,cfg const *Scfg,steps *Vec<_Step>) bool uses alloc:
+ slot=_slot(cfg)
+ if slot==NO: return false
+ copies.slot=slot
+ copies.sid=_formal(sm,cfg.fn_id,slot)
+ if copies.sid==NO: return false
+ for op in cfg.ops:
+  if op.kind in SC_CHECK_SEND,SC_EXIT: continue
+  if op.dst==NO: continue
+  p=cfg.places[op.dst]
+  if p.root_kind==SC_ROOT_PARAM&&p.root!=slot&&p.projection_n==0: continue
+  dst=cell(sm,cfg,op.dst)
+  if dst==NO: return false
+  if dst<copies.paths.len: copies.written|=1<<dst
+  src=NO
+  if op.kind==SC_COPY&&op.flags==0:
+   // A projected copy reads place. Its src can be the entire base record.
+   src=cell(sm,cfg,if op.place!=NO: op.place else: op.src)
+  elif op.flags==0&&op.subkind==AO_SET&&op.dst==op.place:
+   src=cell(sm,cfg,op.src)
+  elif op.kind==SC_ASSIGN&&op.subkind==0&&op.flags==0&&op.src==NO&&op.place==NO&&p.root_kind==SC_ROOT_TEMP:
+   if op.origin_expr<sm.einfo.len&&sm.einfo[op.origin_expr].ty==T_STR: src=_STATIC
+  steps.push(_Step{op.block dst src})
+ copies.written!=0
+
+_Cells.merge(rhs const *_Cells,n uint) bool:
+ changed=false
+ for i..n:
+  next=value[i]|rhs.value[i]
+  if value[i]!=next:
+   value[i]=next
+   changed=true
+ changed
+
+_Plan.solve(cfg const *Scfg,steps const *Vec<_Step>) bool uses alloc:
+ nb=cfg.blocks.len
+ width=copies.paths.len+n
+ use entries=vec.filled<_Cells>(nb,_Cells{})
+ for i..width:
+  entries[cfg.entry].value[i]=if i<copies.n: 1<<i else: _UNKNOWN
+ pending=1<<cfg.entry
+ exits=_Cells{}
+ while pending!=0:
+  b=ctz(pending)
+  pending&=pending-1
+  state=entries[b]
+  for step in *steps:
+   if step.block!=b: continue
+   state.value[step.dst]=if step.src==NO: _UNKNOWN elif step.src==_STATIC: _STATIC else: state.value[step.src]
+  term=cfg.blocks[b].terminator_op
+  if term>=cfg.ops.len: return false
+  op=cfg.ops[term]
+  if op.subkind==SC_RETURN: _=exits.merge(&state,copies.n)
+  elif op.subkind==SC_BRANCH:
+   if op.target<nb&&entries[op.target].merge(&state,width): pending|=1<<op.target
+   if op.target2<nb&&op.target2!=op.target&&entries[op.target2].merge(&state,width): pending|=1<<op.target2
+  else: return false
+ for i..copies.n:
+  if (copies.written & (1<<i))==0: continue
+  mask=exits.value[i]
+  if mask==0: return false
+  if (mask & _UNKNOWN)!=0: copies.weak|=1<<i
+  if (mask & _STATIC)!=0: copies.optional|=1<<i
+  copies.masks[i]=mask & ~(_UNKNOWN|_STATIC)
+ true
+
+// Lower only candidate bodies, once after the ordinary summaries converge.
+pkg CopyTable.copy_paths(sm *Sema) uses alloc mem io:
+ for fid..index.len:
+  if index[fid]!=NO: continue
+  index[fid]=0
+  f=sm.fns[fid]
+  if f.has_trust||f.has_arena_trust||f.erased_helper: continue
+  use cfg=scfg_lower.lower_fn(sm,fid)
+  if cfg.failed||cfg.blocks.len>64||cfg.ops.len>256: continue
+  plan=_Plan{}
+  use steps=vec.new<_Step>()
+  if !plan.build(sm,&cfg,&steps)||!plan.solve(&cfg,&steps): continue
+  rows.push(plan.copies)
+  index[fid]=rows.len

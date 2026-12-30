@@ -1,5 +1,6 @@
 /// May-write paths relative to the inline storage of an explicit pointer parameter.
 import ast.*;import tys.*;import scfg_ir.*;import std/vec
+import scfg_sum_copies: CopyTable
 import scfg_slots.*;import scfg_sum_util.*;import scfg_sum_path.*;import scfg_sum_stability
 
 pkg struct FieldWrites:
@@ -16,10 +17,11 @@ struct FieldWriteRow:
  writes FieldWrites
 
 pkg struct FieldWriteTable:
+ copies CopyTable
  heads Vec<uint>
  rows Vec<FieldWriteRow>
 
-pkg FieldWriteTable.close() uses alloc {heads.close();rows.close()}
+pkg FieldWriteTable.close() uses alloc {heads.close();rows.close();copies.close()}
 
 _row(t const *FieldWriteTable,fid,slot uint) uint:
  i=t.heads[fid]
@@ -28,7 +30,9 @@ _row(t const *FieldWriteTable,fid,slot uint) uint:
   i=t.rows[i-1].next
  i
 
-pkg FieldWriteTable.clear() {rows.clear();heads.clear()}
+pkg FieldWriteTable.clear():
+ rows.clear();heads.clear()
+ copies.index.clear();copies.rows.clear()
 
 _record(t *FieldWriteTable,fid,slot,i uint,paths FieldWrites) bool uses alloc:
  if i==0:

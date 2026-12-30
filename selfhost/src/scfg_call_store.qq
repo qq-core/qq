@@ -99,6 +99,214 @@ pkg store_source(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,src_pid,expr,p
  for i..nd.len: out.deps.push(nd[i])
  out.selected=true;out
 
+import scfg_sum_copies
+import scfg_call_util
+
+struct _FieldCall: row,pid,expr uint
+
+_field_call(sm *Sema,cfg const *Scfg,sum const *ScfgSum,op ScfgOp) ?_FieldCall:
+ eid=op.origin_expr
+ if eid>=sm.ctx.exprs.len: return none
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return none
+ ce=sm.einfo[ex.a]
+ if !(ce.rk in RK_FN,RK_METHOD)||ce.r1>=sum.field_writes.copies.index.len: return none
+ idx=sum.field_writes.copies.index[ce.r1]
+ if idx==0||sum.store_n[ce.r1]!=0||sum.fns[ce.r1].has_defer: return none
+ row=&sum.field_writes.copies.rows[idx-1]
+ pid=op.place
+ expr=scfg_call_util.call_receiver_expr(sm,op)
+ if row.slot!=0:
+  ai=scfg_call_loans.argument_index(sm,eid,op.target,row.slot) else return none
+  if op.aux+ai>=cfg.values.len||ai>=ex.ival: return none
+  pid=cfg.values[op.aux+ai]
+  expr=sm.ctx.cargs[ex.d+ai].val
+ if pid==NO||expr>=sm.einfo.len: return none
+ _FieldCall{idx-1 pid expr}
+
+// A field projection through a pointer can update another local. Only
+// cross writes whose destination is known inline storage.
+_inline_storage(sm *Sema,cfg const *Scfg,pid uint) bool:
+ if pid>=cfg.places.len: return false
+ p=cfg.places[pid]
+ if !(p.root_kind in SC_ROOT_LOCAL,SC_ROOT_TEMP): return false
+ for i..p.projection_n:
+  pr=cfg.projections[p.projection_s+i]
+  if pr.kind!=SC_PROJ_FIELD: return false
+  if p.root_kind==SC_ROOT_LOCAL:
+   if pr.origin_expr>=sm.einfo.len||sm.einfo[pr.origin_expr].rk!=RK_FIELD: return false
+   base=sm.ctx.exprs[pr.origin_expr].a
+   if base>=sm.einfo.len||sm.is_ptr(sm.einfo[base].ty): return false
+ true
+
+// A zero-argument method need not return a view of its receiver.
+_owner_view(sm *Sema,o ScfgOp) bool:
+ if o.target!=0||o.origin_expr>=sm.einfo.len: return false
+ re=scfg_call_util.call_receiver_expr(sm,o)
+ if re>=sm.einfo.len: return false
+ ty=sm.einfo[re].ty
+ view=sm.einfo[o.origin_expr].ty
+ ty<sm.tys.len&&!sm.is_ptr(ty)&&view<sm.tys.len&&sm.is_slice_like(view)&&sm.vec_buf_elem(ty)==sm.elem_ty(view)
+
+// Follow a value to its definition within this block. An exact outgoing
+// address and a known source are separate conditions for a replacement.
+_direct_source(sm *Sema,cfg const *Scfg,sum const *ScfgSum,at,key uint,address bool) uint:
+ if at>=cfg.ops.len: return NO
+ block=cfg.ops[at].block
+ stop=if at>256: at-256 else: 0
+ while at>stop:
+  at--
+  o=cfg.ops[at]
+  if o.block!=block: return NO
+  dst=place_key(cfg,o.dst)
+  if key_root_kind(key)==SC_ROOT_LOCAL:
+   if o.kind in SC_BORROW,SC_CHECK_SEND: continue
+   if o.kind==SC_CALL:
+    // A copy between inline fields cannot rebind a standalone local
+    // pointer. An address stored in a field may itself be overwritten.
+    arg=_field_call(sm,cfg,sum,o) else return NO
+    if address:
+     if key!=key_root_only(key): return NO
+     continue
+    row=&sum.field_writes.copies.rows[arg.row]
+    ei=sm.einfo[arg.expr]
+    base=place_key(cfg,arg.pid)
+    if sm.is_ptr(ei.ty): base=_direct_source(sm,cfg,sum,at,base,true)
+    elif ei.rk!=RK_LOCAL||local_root_key(sm,cfg.fn_id,ei.r1)!=base: return NO
+    if base==NO||saturated_path(base): return NO
+    for j..row.n:
+     if (row.written & (1<<j))==0: continue
+     dst0=project_write(base,row.paths[j])
+     if !keys_overlap(dst0,key): continue
+     m=row.masks[j]
+     if dst0!=key||m==0||(m & (m-1))!=0||((row.weak|row.optional) & (1<<j))!=0: return NO
+     key=project_write(base,row.paths[ctz(m)])
+     if saturated_path(key): return NO
+     break
+    continue
+   if !(o.kind in SC_COPY,SC_ASSIGN): return NO
+   if dst==NO: continue
+   if !_inline_storage(sm,cfg,o.dst): return NO
+  if dst==NO||!keys_overlap(dst,key): continue
+  if key_root_kind(key)==SC_ROOT_TEMP:
+   if o.kind==SC_BORROW||(o.kind==SC_CALL&&!address&&_owner_view(sm,o)):
+    owner=place_key(cfg,o.place)
+    if dst!=key||key_root_kind(owner)!=SC_ROOT_LOCAL: return NO
+    if address:
+     if !_inline_storage(sm,cfg,o.place): return NO
+    elif owner!=key_root_only(owner): return NO
+    return owner
+   if o.kind==SC_ASSIGN&&o.subkind==0&&o.flags==0&&o.src==NO&&o.place==NO:
+    if key_field_tag(dst)<key_field_tag(key): continue
+    if !address&&dst==key&&o.origin_expr<sm.einfo.len&&sm.einfo[o.origin_expr].ty==T_STR: return 0
+  if !(o.kind in SC_ASSIGN,SC_COPY)||o.flags!=0: return NO
+  if o.kind==SC_ASSIGN&&(o.subkind!=AO_SET||o.dst!=o.place): return NO
+  src=if o.kind==SC_COPY&&o.place!=NO: o.place else: o.src
+  if !_inline_storage(sm,cfg,src): return NO
+  key=copy_dep_place(key,place_key(cfg,src),dst)
+  if key==NO||(key & (1<<52))!=0: return NO
+ NO
+
+// Resolve all sources together. A synthetic binding between siblings
+// is distinct from an incoming loan on the storage behind a descriptor.
+_copy_fields(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp,root uint,unique bool,
+ row const *scfg_sum_copies.FieldCopies) uses alloc:
+ if key_root_kind(root)!=SC_ROOT_LOCAL||(root & (1<<52))!=0: return
+ fields uint[8]
+ owners uint[8]
+ known=0
+ fixed=0
+ for i..row.n:
+  fields[i]=project_write(root,row.paths[i])
+  if saturated_path(fields[i]): return
+  owners[i]=_direct_source(sm,cfg,sum,st.current_op-1,fields[i],false)
+  if owners[i]==0: fixed|=1<<i
+ use old=vec.new<ScfgDep>()
+ fresh=true
+ for d in st.deps:
+  if key_root_only(d.place)!=key_root_only(root): continue
+  if d.place==root||d.place==key_root_only(root):
+   old.push(d)
+   continue
+  for i..row.n:
+   if !keys_overlap(d.place,fields[i]): continue
+   if d.place!=fields[i]:
+    if (d.place & (1<<52))!=0||key_field_tag(d.place)>key_field_tag(fields[i]): fresh=false
+    old.push(d)
+    break
+   if key_root_only(d.target)==key_root_only(root):
+    if d.origin==op.span&&d.kind==0: continue
+    fresh=false
+   old.push(d)
+   if !dep_physical(d)||(d.flags & (4|SC_FLAG_CARRIED))!=0: fresh=false
+   elif (d.flags & 2)==0&&owners[i]==d.target: known|=1<<i
+ for i..row.n:
+  mask=row.masks[i]
+  if (row.written & (1<<i))==0: continue
+  _=st.mark_copy(fields[i])
+  dynamic=mask & ~fixed
+  precise=fresh&&(mask & ~(known|fixed))==0&&(row.weak & (1<<i))==0
+  replace=unique&&precise
+  // A new exact dependency hides ancestor loans. Preserve the previous
+  // destination as well if its owner may live only on an ancestor.
+  fallback=if precise: 0 else: dynamic
+  if !replace&&(known & (1<<i))==0: fallback|=1<<i
+  if !replace&&mask==1<<i&&(row.weak & (1<<i))==0: continue
+  if dynamic==0: continue
+  if replace: st.clear_deps_of(fields[i])
+  many=!replace||(mask & fixed)!=0||(mask & (mask-1))!=0||(row.optional & (1<<i))!=0
+  for d in old:
+   if d.place==root||d.place==key_root_only(root):
+    if fallback==0: continue
+   else:
+    present=false
+    for j..row.n:
+     if (dynamic & (1<<j))!=0&&d.place==fields[j]: present=true
+     if (fallback & (1<<j))!=0&&keys_overlap(d.place,fields[j]): present=true
+    if !present: continue
+   flags=if many: d.flags|2 else: d.flags
+   _=st.add_dep(fields[i],d.target,d.gen,d.origin,d.kind,flags,d.storage_place,d.storage_tail)
+
+pkg install_field_copies(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp) uses alloc:
+ if st.saturated||st.current_op==0: return
+ input=_field_call(sm,cfg,sum,op) else return
+ row=&sum.field_writes.copies.rows[input.row]
+ pid=input.pid
+ expr=input.expr
+ use keys=vec.new<uint>()
+ ty=NO
+ exact=false
+ if !_store_targets(sm,cfg,&st.deps,pid,expr,0,&keys,&ty,&exact): return
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||sm.tys[ty].a!=row.sid: return
+ arg=sm.einfo[expr]
+ for root in keys:
+  direct=row.slot==0&&arg.ty==ty&&arg.rk==RK_LOCAL&&local_root_key(sm,cfg.fn_id,arg.r1)==root
+  addr=exact&&_direct_source(sm,cfg,sum,st.current_op-1,place_key(cfg,pid),true)==root
+  _copy_fields(sm,cfg,st,sum,op,root,addr||direct,row)
+
+// An exact field can hide an inherited loan on the other path. Process
+// each copied destination once, reading only the original dependency prefix.
+pkg join_field_copies(st *ScfgState,other const *ScfgState) bool uses alloc:
+ if !st.reached||!other.reached: return st.join_from(other)
+ changed=false
+ for key in other.copied_fields: if st.mark_copy(key): changed=true
+ n=st.deps.len
+ for i..st.copied_fields.len:
+  key=st.copied_fields[i]
+  if key_root_kind(key)!=SC_ROOT_LOCAL: continue
+  left=false
+  right=false
+  for j..n: if st.deps[j].place==key {left=true;break}
+  for d in other.deps: if d.place==key {right=true;break}
+  if left==right: continue
+  count=if left: other.deps.len else: n
+  for j..count:
+   d=if left: other.deps[j] else: st.deps[j]
+   if key_field_tag(d.place)>=key_field_tag(key)||!keys_overlap(d.place,key): continue
+   if st.add_dep(key,d.target,d.gen,d.origin,d.kind,d.flags|2,d.storage_place,d.storage_tail): changed=true
+   if st.saturated: return true
+ st.join_from(other)||changed
+
 pkg store_sibling(sm *Sema,cfg const *Scfg,st *ScfgState,edge ScfgStoreEdge,op ScfgOp,slot_pid,expr uint) uses alloc:
  use dests=vec.new<uint>();dty=NO;ddef=false
  if !_store_targets(sm,cfg,&st.deps,slot_pid,expr,edge.dst_path,&dests,&dty,&ddef): return

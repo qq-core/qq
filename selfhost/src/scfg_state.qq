@@ -128,6 +128,7 @@ struct ScfgState:
  addressed Vec<uint>
  partial_closed Vec<ScfgPartialClose>
  pc_steps Vec<uint>
+ copied_fields Vec<uint>
 
 state_new() ScfgState uses alloc:
  ScfgState{moved=vec.new<ScfgEvent>() closed=vec.new<ScfgEvent>() vacant=vec.new<uint>() uninit_tracked=vec.new<uint>() uninit_init=vec.new<uint>() deps=vec.new<ScfgDep>() inval_spans=vec.new<ScfgEvent>() splits=vec.new<ScfgSplit>() split_pairs=vec.new<ScfgSplitPair>() addressed=vec.new<uint>() partial_closed=vec.new<ScfgPartialClose>() pc_steps=vec.new<uint>()}
@@ -135,11 +136,13 @@ state_new() ScfgState uses alloc:
 ScfgState.close() uses alloc:
  moved.close(); closed.close(); vacant.close(); uninit_tracked.close(); uninit_init.close(); deps.close(); inval_spans.close()
  splits.close(); split_pairs.close(); addressed.close(); partial_closed.close(); pc_steps.close()
+ copied_fields.close()
 
 ScfgState.clone() ScfgState uses alloc:
  out=state_new(); out._copy_from(self); out
 
 ScfgState._copy_from(src const *ScfgState) uses alloc:
+ for key in src.copied_fields: copied_fields.push(key)
  reached=src.reached; trust_depth=src.trust_depth; saturated=src.saturated
  for i..src.moved.len { moved.push(src.moved[i]) }; for i..src.closed.len { closed.push(src.closed[i]) }
  for k in src.vacant { vacant.push(k) }
@@ -338,6 +341,10 @@ ScfgState._join_deps(other const *ScfgState) bool uses alloc:
  chg
 
 pkg ScfgState.collect_copied(dst, src uint, strip_self bool, out *Vec<ScfgDep>) uses alloc:
+ n=copied_fields.len
+ for i..n:
+  key=copy_dep_place(copied_fields[i],dst,src)
+  if key!=NO: _=mark_copy(key)
  for i..deps.len:
   d=deps[i]
   if strip_self && d.target==dst: continue
@@ -350,6 +357,12 @@ pkg ScfgState.collect_copied(dst, src uint, strip_self bool, out *Vec<ScfgDep>) 
    if (p & (1 << 52))!=0 { d.place=key_root_only(p); if d.kind==0 && (d.flags & 4)==0: d.kind=1 }
    else: d.place=p
    out.push(d)
+
+pkg ScfgState.mark_copy(key uint) bool uses alloc:
+ if key==NO||key_field_tag(key)==0||(key & (1<<52))!=0||_find_uint(&copied_fields,key)!=NO: return false
+ if copied_fields.len>=4096 {saturated=true;return false}
+ copied_fields.push(key)
+ true
 
 ScfgState.copy_deps(dst, src uint) uses alloc:
  if dst==NO || src==NO || dst==src: return

@@ -1,4 +1,5 @@
 /// Forward monotone worklist dataflow solver for the 12-op Safety CFG IR.
+import scfg_call_store: install_field_copies,join_field_copies
 import scfg_liveness;import scfg_close_effects;import scfg_capture;import scfg_drop_mut;import scfg_inputs
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_partial;import scfg_temps;import scfg_alias.*;import scfg_split.*;import scfg_storage.*
@@ -284,6 +285,7 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
    if emit&&st.trust_depth==0&&scfg_temp_receiver.unplanned(sm,sum,op):
     emit_diag(out,SC_DIAG_TEMP_RECEIVER as byte,cfg.fn_id,place_key(cfg,op.place),op.span,op.span,op.span)
    transfer_call(sm,cfg,st,sum,returned,op,emit,out)
+   if sum.field_writes.copies.rows.len!=0: install_field_copies(sm,cfg,st,sum,op)
    if sum.return_globals.len!=0: scfg_return_globals.install(sm,cfg,st,sum,op)
   SC_CLOSE:
    mask=scfg_drop_mut.explicit(sm,cfg,st,sum,op)
@@ -421,11 +423,11 @@ pkg solve_with_inputs(sm *Sema,cfg const *Scfg,sum const *ScfgSum,
    if top.kind==SC_EXIT&&top.subkind==SC_BRANCH:
     scfg_temps.release_temps(cfg,&st,&temps,base,b,&live)
     if top.target<nb:
-     changed=entries[top.target].join_from(&st)
+     changed=join_field_copies(&entries[top.target],&st)
      if entries[top.target].saturated: res.saturated=true
      if changed&&in_q[top.target]==0 {pending++;in_q[top.target]=1}
     if top.target2<nb&&top.target2!=top.target:
-     changed=entries[top.target2].join_from(&st)
+     changed=join_field_copies(&entries[top.target2],&st)
      if entries[top.target2].saturated: res.saturated=true
      if changed&&in_q[top.target2]==0 {pending++;in_q[top.target2]=1}
   st.close()

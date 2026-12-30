@@ -47,6 +47,7 @@ _record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool) uses alloc:
  lu=l.b|l.a
  is_fld=ex.kind==EK_FIELD||ei.rk==RK_SELF_FIELD
  is_vf=is_fld&&ei.ty<sm.tys.len&&(sm.tys[ei.ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR)
+ if is_vf&&!w.const_validation&&(lu & (r.a|r.b))!=0: w.sum.field_writes.copies.candidate(w.fid,w.sum.fns.len)
  non_own=false
  if is_vf:
   if ex.kind==EK_FIELD&&ex.a<sm.einfo.len:
