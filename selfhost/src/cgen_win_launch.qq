@@ -1,0 +1,194 @@
+import cgen.*
+
+/// Win64 command quoting and standard streams shared by both C11 emitters.
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef _WIN32
+#include <windows.h>
+#if _WIN32_WINNT >= 0x0600
+#define QQ_WIN_LAUNCH 1
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { QQ_WIN_QUOTE = 34, QQ_WIN_LINE_UNITS = 32767, QQ_WIN_LINE_BYTES = 3 * (QQ_WIN_LINE_UNITS - 1) + 1 };
+
+static int qq_win_command_put(char **at, const char *end, int byte, size_t count) {
+    if ((size_t)(end - *at) < count) return 0;
+    memset(*at, byte, count);
+    *at += count;
+    return 1;
+}
+
+static int qq_win_command_arg(char **at, const char *end, const char *arg,
+                              size_t n, int first, UINT cp) {
+    if (!n && first) return 0;
+    if (n && (!arg || memchr(arg, 0, n))) return 0;
+    int quote = !n;
+    for (size_t i = 0; i < n; i++) {
+        char c = arg[i];
+        if (c == QQ_WIN_QUOTE && first) return 0;
+        if (c == ' ' || c == '\t' || c == QQ_WIN_QUOTE) quote = 1;
+    }
+
+    if (!quote) {
+        if ((size_t)(end - *at) < n) return 0;
+        memcpy(*at, arg, n);
+        *at += n;
+        return 1;
+    }
+    if (!qq_win_command_put(at, end, QQ_WIN_QUOTE, 1)) return 0;
+    if (first) {
+        if ((size_t)(end - *at) < n) return 0;
+        memcpy(*at, arg, n);
+        *at += n;
+    } else {
+        size_t slashes = 0;
+        for (size_t i = 0; i < n; i++) {
+            unsigned char c = (unsigned char)arg[i];
+            if (c == '\\') {
+                slashes++;
+                continue;
+            }
+            if (c == QQ_WIN_QUOTE) slashes = 2 * slashes + 1;
+            if (slashes && !qq_win_command_put(at, end, '\\', slashes)) return 0;
+            if (!qq_win_command_put(at, end, c, 1)) return 0;
+            // A double-byte trail can be 0x5c. Only a standalone backslash escapes a quote.
+            if (cp != CP_UTF8 && c >= 128 && i + 1 < n && IsDBCSLeadByteEx(cp, c)) {
+                if (!qq_win_command_put(at, end, (unsigned char)arg[++i], 1)) return 0;
+            }
+            slashes = 0;
+        }
+        if (slashes && !qq_win_command_put(at, end, '\\', 2 * slashes)) return 0;
+    }
+    return qq_win_command_put(at, end, QQ_WIN_QUOTE, 1);
+}
+
+static uint64_t qq_win_word(const void *base, size_t i) {
+    uint64_t word;
+    memcpy(&word, (const unsigned char *)base + i * sizeof(word), sizeof(word));
+    return word;
+}
+
+static inline int qq_win_command(const void *ptrs, const void *lens, uint64_t argc,
+                                 UINT cp, wchar_t **command) {
+    if (!ptrs || !lens || !argc || argc > QQ_WIN_LINE_UNITS / 2) return -1;
+    size_t bytes = (size_t)argc * 3;
+    for (size_t i = 0; i < argc; i++) {
+        uint64_t n = qq_win_word(lens, i), ptr = qq_win_word(ptrs, i);
+        if (n >= QQ_WIN_LINE_BYTES || (n && (uintptr_t)ptr != ptr)) return -1;
+        bytes += 2 * (size_t)n;
+        if (bytes > QQ_WIN_LINE_BYTES) bytes = QQ_WIN_LINE_BYTES;
+    }
+    int units = bytes < QQ_WIN_LINE_UNITS ? (int)bytes : QQ_WIN_LINE_UNITS;
+    wchar_t *wide = malloc((size_t)units * sizeof(*wide) + bytes);
+    if (!wide) return -3;
+
+    char *line = (char *)(wide + units), *at = line;
+    const char *end = line + bytes;
+    for (size_t i = 0; i < argc; i++) {
+        if (i && !qq_win_command_put(&at, end, ' ', 1)) goto fail;
+        const char *arg = (const char *)(uintptr_t)qq_win_word(ptrs, i);
+        size_t n = (size_t)qq_win_word(lens, i);
+        if (!qq_win_command_arg(&at, end, arg, n, !i, cp)) goto fail;
+    }
+    if (!qq_win_command_put(&at, end, 0, 1)) goto fail;
+    if (!MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, line, -1, wide, units)) goto fail;
+    *command = wide;
+    return 0;
+
+fail:
+    free(wide);
+    return -1;
+}
+
+// All entries are private copies or fresh pipe ends. The caller closes them after launch.
+static inline int qq_win_start(const wchar_t *exe, wchar_t *cmd, const wchar_t *cwd,
+                                HANDLE streams[3], HANDLE *process) {
+    STARTUPINFOEXW startup = {0};
+    PROCESS_INFORMATION info = {0};
+    HANDLE handles[3];
+    size_t count = 0;
+    for (int i = 0; i < 3; i++) {
+        if (streams[i]) handles[count++] = streams[i];
+    }
+    startup.StartupInfo.cb = sizeof(STARTUPINFOW);
+    BOOL initialized = FALSE;
+    int rc = -3;
+    if (count) {
+        SIZE_T bytes = 0;
+        if (InitializeProcThreadAttributeList(NULL, 1, 0, &bytes)
+            || GetLastError() != ERROR_INSUFFICIENT_BUFFER || !bytes) return -3;
+        startup.lpAttributeList = malloc(bytes);
+        if (!startup.lpAttributeList) return -3;
+        initialized = InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &bytes);
+        if (!initialized) goto done;
+        for (size_t i = 0; i < count; i++) {
+            if (!SetHandleInformation(handles[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) goto done;
+        }
+        if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                       handles, count * sizeof(HANDLE), NULL, NULL)) goto done;
+        startup.StartupInfo.cb = sizeof(startup);
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.hStdInput = streams[0];
+        startup.StartupInfo.hStdOutput = streams[1];
+        startup.StartupInfo.hStdError = streams[2];
+    }
+    if (!CreateProcessW(exe, cmd, NULL, NULL, count != 0, count ? EXTENDED_STARTUPINFO_PRESENT : 0,
+                        NULL, cwd, &startup.StartupInfo, &info)) {
+        rc = -1;
+        goto done;
+    }
+    *process = info.hProcess;
+    CloseHandle(info.hThread);
+    rc = 0;
+
+done:
+    if (initialized) DeleteProcThreadAttributeList(startup.lpAttributeList);
+    free(startup.lpAttributeList);
+    return rc;
+}
+
+static inline int qq_win_dup_std(DWORD id, HANDLE *copy) {
+    HANDLE source = GetStdHandle(id);
+    if (!source || source == INVALID_HANDLE_VALUE) return 1;
+    HANDLE self = GetCurrentProcess(), h;
+    if (!DuplicateHandle(self, source, self, &h, 0, FALSE, DUPLICATE_SAME_ACCESS)) return 0;
+    *copy = h;
+    return 1;
+}
+
+static inline void qq_win_close_streams(HANDLE streams[3]) {
+    for (int i = 0; i < 3; i++) {
+        if (streams[i]) CloseHandle(streams[i]);
+    }
+}
+
+static inline int64_t qq_win_finish(HANDLE process) {
+    DWORD code;
+    int64_t rc = -1;
+    if (WaitForSingleObject(process, INFINITE) == WAIT_OBJECT_0) {
+        if (GetExitCodeProcess(process, &code)) rc = (int64_t)code;
+    } else if (TerminateProcess(process, 1)) {
+        WaitForSingleObject(process, INFINITE);
+    }
+    CloseHandle(process);
+    return rc;
+}
+
+static inline int64_t qq_win_run(const void *ptrs, const void *lens, uint64_t argc, int redirect) {
+    wchar_t *cmd;
+    if (qq_win_command(ptrs, lens, argc, CP_ACP, &cmd)) return -1;
+    HANDLE streams[3] = {0}, process = NULL;
+    if (qq_win_dup_std(STD_INPUT_HANDLE, &streams[0]) &&
+        qq_win_dup_std(redirect ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE, &streams[1]) &&
+        qq_win_dup_std(STD_ERROR_HANDLE, &streams[2])) {
+        qq_win_start(NULL, cmd, NULL, streams, &process);
+    }
+    free(cmd);
+    qq_win_close_streams(streams);
+    if (!process) return -1;
+    return qq_win_finish(process);
+}
+#endif
+#endif
+")

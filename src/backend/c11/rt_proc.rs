@@ -89,9 +89,9 @@ pub(crate) fn emit_capture_body(s: &mut String, f: &MirFn, fpp: &[bool]) {
 pub(super) fn emit_std_proc_guard(s: &mut String, f: &MirFn, fpp: &[bool]) {
     match f.std_proc {
         Some(StdProc::RunStderr) => {
-            s.push_str("#ifdef __APPLE__\n return (uint64_t)qq_run_proc_to(");
+            s.push_str("#if defined(__APPLE__) || defined(QQ_WIN_LAUNCH)\n return (uint64_t)qq_run_proc_to(");
             emit_proc_args(s, f, fpp);
-            s.push_str(",STDERR_FILENO);\n#endif\n");
+            s.push_str(",2);\n#endif\n");
         }
         Some(StdProc::WinChild(op)) => emit_win_child_guard(s, f, op),
         Some(StdProc::Capture) | None => {}
@@ -196,11 +196,13 @@ static int64_t qq_chmod_exec(uint64_t p, uint64_t n) {
 }
 ";
 
-/// Adapt integer guest addresses to the shared POSIX runner.
+/// Adapt integer guest addresses to the shared process helpers.
 pub(super) fn emit_process_runtime(s: &mut String, run: bool, capture: bool) {
     if run {
         s.push_str(r"static uint64_t qq_run_proc_to(uint64_t ptrs, uint64_t lens, uint64_t argc, int out) {
-#ifdef _WIN32
+#ifdef QQ_WIN_LAUNCH
+ return (uint64_t)qq_win_run((const void*)(uintptr_t)ptrs, (const void*)(uintptr_t)lens, argc, out >= 0);
+#elif defined(_WIN32)
  (void)ptrs; (void)lens; (void)argc; (void)out;
  return UINT64_MAX;
 #else
@@ -223,12 +225,16 @@ pub(super) fn emit_process_runtime(s: &mut String, run: bool, capture: bool) {
     }
     if !capture { return; }
     s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_capture.qq")));
+    s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_capture.qq")));
     s.push_str("\
 static int64_t qq_capture_proc(uint64_t ptrs, uint64_t lens, uint64_t argc, uint64_t max_b, uint64_t out_p) {
  uint64_t res[5] = {0, 0, 0, 0, 0};
  if (!out_p) return -1;
  memcpy((void*)(uintptr_t)out_p, res, sizeof(res));
-#ifdef _WIN32
+#ifdef QQ_WIN_LAUNCH
+ return qq_win_capture((const void*)(uintptr_t)ptrs, (const void*)(uintptr_t)lens,
+                       argc, max_b, (void*)(uintptr_t)out_p);
+#elif defined(_WIN32)
  (void)ptrs; (void)lens; (void)argc; (void)max_b;
  return -3;
 #else

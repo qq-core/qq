@@ -58,6 +58,7 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
   if n_poll: w(g, "#ifndef _WIN32\n#include <poll.h>\n#endif\n")
   if n_signal: w(g, "#include <stdatomic.h>\n#include <signal.h>\n")
   if has(g, BI_WRITE_FD) && !n_sock: w(g, "#if !defined(__APPLE__) && !defined(_WIN32)\n#include <sys/socket.h>\n#endif\n")
+  if n_sp||g.need_capture||g.need_win_child: cgen_win_launch.emit(g)
   if g.need_win_child: cgen_win_child.emit(g)
   if n_rand:
    w(g,"#if defined(__APPLE__)\n#include <sys/random.h>\n#elif !defined(_WIN32)\n#include <unistd.h>\n#endif\n")

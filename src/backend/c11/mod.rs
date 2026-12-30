@@ -210,6 +210,8 @@ fn winsock(u: &Used) -> bool {
 
 fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool, driver: Driver) {
     use RuntimeFn::*;
+    let launch = u.has_win_child || u.has_capture || u.has(RunProc);
+    let launch_runtime = launch.then(|| embedded_runtime(include_str!("../../../selfhost/src/cgen_win_launch.qq")));
     let child_runtime = u.has_win_child.then(rt_proc::win_child_runtime);
     let signals = driver != Driver::Library && u.has(SignalInstall);
     let need_pthread = u.any(&[
@@ -244,6 +246,7 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
         (u.has(WriteFd) && !u.any(&[TcpListen, TcpLocalPort, TcpAccept, TcpConnect]), "#if !defined(__APPLE__) && !defined(_WIN32)\n#include <sys/socket.h>\n#endif\n"),
         (u.any(&[SysRandom, HashSeed]), "#if defined(__APPLE__)\n#include <sys/random.h>\n#elif !defined(_WIN32)\n#include <unistd.h>\n#endif\n"),
         (signals, "#include <signal.h>\n#include <stdatomic.h>\n"),
+        (launch, launch_runtime.unwrap_or_default()),
         (u.has_win_child, child_runtime.unwrap_or_default()),
     ];
     let need_posix = u.has(Udp) || posix.iter().any(|&(c, _)| c);

@@ -2,8 +2,7 @@ import cgen.*
 
 /// Drain stdout and stderr concurrently and wait for the launched child.
 pkg emit(g *CGen) uses alloc mem:
- w(g,r"#ifndef _WIN32
-#include <poll.h>
+ w(g,r"#if !defined(_WIN32) || defined(QQ_WIN_LAUNCH)
 static int qq_cap_grow(uint8_t **buf, uint64_t *cap, uint64_t need) {
  if (need <= *cap) return 0;
  if (need > ((uint64_t)((size_t)-1) >> 1)) return -1;
@@ -13,6 +12,9 @@ static int qq_cap_grow(uint8_t **buf, uint64_t *cap, uint64_t need) {
  if (!q) return -1;
  *buf = q; *cap = nc; return 0;
 }
+#endif
+#ifndef _WIN32
+#include <poll.h>
 static int64_t qq_capture_argv(char **av, uint64_t argc, uint64_t max_b, void *out_p) {
  uint64_t res[5];
  int op[2] = {-1, -1}, ep[2] = {-1, -1};
