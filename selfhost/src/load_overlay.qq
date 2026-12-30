@@ -59,9 +59,12 @@ Index.live(ps const *load.PkgState,pi uint) bool:
 Index.accept(path str,win bool) bool uses alloc mem io:
  if !active: return false
  if names.has(path): return true
- if physical.len>0:
-  scratch=pool_new()
-  if physical.has(phys_path(&scratch,path,win)): return true
+ if physical.len>0||watch:
+  use scratch=pool_new()
+  alias=phys_path(&scratch,path,win)
+  if physical.has(alias): return true
+  // A watcher or editor may report the new file through its physical parent.
+  if watch&&alias.len>0&&alias!=path: missed.push(paths.dup(alias))
  if watch: missed.push(paths.dup(path))
  false
 

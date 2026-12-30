@@ -9,9 +9,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 if __package__:
-    from .lsp_harness import Client, ROOT, span, stdio_process
+    from .lsp_harness import Client, ROOT, require, span, stdio_process
 else:
-    from lsp_harness import Client, ROOT, span, stdio_process
+    from lsp_harness import Client, ROOT, require, span, stdio_process
 
 
 @contextmanager
@@ -35,7 +35,7 @@ def _server(qq, root, watch=None):
             assert sorted(w["globPattern"] for w in watchers) == ["**/*.qq", "**/qq.lock", "**/qq.toml"], watchers
             c.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": None}).encode())
         yield c, sync
-        assert c.call("shutdown", None) is None
+        require(c.call("shutdown", None) is None, "shutdown")
         c.send("exit", None)
 
 
@@ -281,6 +281,39 @@ def _expect_republished_type_error(c, uri, active):
     assert [d["code"] for d in diagnostics] == ["E116"], diagnostics
 
 
+def _missing_alias(qq):
+    with TemporaryDirectory(prefix="qq-lsp-missing-alias-") as temp:
+        root = Path(temp).resolve()
+        real, link = root / "real", root / "link"
+        real.mkdir()
+        if not _directory_alias(link, real):
+            return
+        main, peer = link / "main.qq", real / "late_peer.qq"
+        uri = main.as_uri()
+        source = "import late_peer\nrun() uint: late_peer.num()\n"
+        main.write_text(source, encoding="utf-8")
+        decl = "num() uint: 7\n"
+        with _server(qq, root) as (c, _):
+            errors = c.edit("Open", source, 4, uri)
+            require({d["code"] for d in errors} == {"E108"}, errors)
+            unrelated = root / peer.name
+            reports = _watch(c, unrelated, (unrelated, 1))
+            require(not reports, reports)
+            clean = {"uri": uri, "version": 4, "diagnostics": []}
+            peer.write_text(decl, encoding="utf-8")
+            reports = _watch(c, unrelated, (peer, 1))
+            require(reports == [clean], reports)
+            peer.unlink()
+            reports = _watch(c, unrelated, (peer, 3))
+            require(reports == [{**clean, "diagnostics": errors}], reports)
+            opened = c.edit("Open", decl, 1, peer.as_uri())
+            require(not opened, opened)
+            report = c.receive(uri, 4)["params"]
+            require(report == clean, report)
+            target = c.definition(1, len("run() uint: late_peer."), uri)
+            require(target == {"uri": peer.as_uri(), "range": span(0, 0, 3)}, target)
+
+
 def _newly_missing_peer(qq):
     with TemporaryDirectory(prefix="qq-lsp-save-peer-") as temp:
         root = Path(temp).resolve()
@@ -377,6 +410,7 @@ def check_save(qq):
     _changed_binding(qq)
     _changed_package_origin(qq)
     _newly_missing_peer(qq)
+    _missing_alias(qq)
     _save_refreshes_dependents(qq)
 
 
