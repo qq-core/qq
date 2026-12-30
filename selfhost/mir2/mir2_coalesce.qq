@@ -152,10 +152,9 @@ Graph.improve(m const *Mir,p *Plan,id uint) bool uses alloc:
  rename(m,p,choices[selected].names.to[..])
  true
 
-// An update may reuse the dying left input when its destination parameter
-// already has that register. A later definition there rules out reuse even
-// if the register happens to be free again at the jump. With one successor,
-// the new identity cannot add a cycle or disturb another transfer.
+// Reuse a dying operand only when its destination is free through
+// the jump. A commutative integer operation can also keep the right
+// input. Subtraction and floating operations keep their operand order.
 _updates(m const *Mir,p *Plan,life const []Lifetime) bool:
  last uint[STACK_BASE]
  changed=false
@@ -168,16 +167,21 @@ _updates(m const *Mir,p *Plan,life const []Lifetime) bool:
    id=m.args[e.first+k]
    v=m.code[id]
    if !(v.op in ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR): continue
-   if life[id].first_call!=none||life[v.x].last!=id: continue
+   if life[id].first_call!=none: continue
    dst=p.assignments[first+k].initial
    src=p.assignments[id].initial
-   if !(dst.kind in .gp,.fp)||src.kind!=dst.kind||src==dst||p.home_at(v.x,id)!=dst: continue
+   if !(dst.kind in .gp,.fp)||src.kind!=dst.kind||src==dst: continue
+   input=v.x
+   if p.home_at(input,id)!=dst:
+    if v.op==SUB||dst.kind!=.gp||p.home_at(v.y,id)!=dst: continue
+    input=v.y
+   if life[input].last!=id: continue
    if !scanned:
     for j in b.first..b.end:
      h=p.assignments[j].initial
      if h.kind in .gp,.fp: last[_bank(h)+h.index]=j
     scanned=true
-   if last[_bank(dst)+dst.index]!=v.x: continue
+   if last[_bank(dst)+dst.index]!=input: continue
    p.assignments[id].initial=dst
    changed=true
  changed

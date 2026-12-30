@@ -169,3 +169,45 @@ test "the last read can keep a counter in place only with a free suffix":
   repeat=t.edge(&m,&p,body,0) else: trap()
   assert((p.home_at(step,step)==p.home_at(b,b))!=busy)
   assert(repeat.count==(busy as uint))
+
+// The first result still needs a copy. The second can stay in the
+// right input only for a commutative word update with a free suffix.
+test "a dying right operand can keep a loop result in its own register":
+ for op in [ADD,MUL,BIT_AND,BIT_OR,BIT_XOR,SUB]:
+  for busy in [false,true]:
+   use m=Mir{result=U64}
+   entry=m.start([U64,U64,U64])
+   enter=m.edge(1,[0,1,2])
+   m.finish(entry,Term{kind=JUMP yes=enter})
+   header=m.start([U64,U64,U64])
+   h=m.blocks[header].first
+   zero=m.add(Inst{op=LIT ty=U64})
+   guard=m.add(Inst{op=GT ty=BOOL x=h+2 y=zero})
+   yes=m.edge(2,[h,h+1,h+2])
+   no=m.edge(3,[h,h+1])
+   m.finish(header,Term{kind=BRANCH value=guard =yes =no})
+   body=m.start([U64,U64,U64])
+   b=m.blocks[body].first
+   seven=m.add(Inst{op=LIT ty=U64 x=7})
+   x=m.add(Inst{op=MUL ty=U64 x=b+1 y=seven})
+   one=m.add(Inst{op=LIT ty=U64 x=1})
+   left=m.add(Inst{op=SUB ty=U64 x=b+2 y=one})
+   y=m.add(Inst{=op ty=U64 x=b y=b+1})
+   if busy:
+    k=m.add(Inst{op=LIT ty=U64 x=5})
+    x=m.add(Inst{op=ADD ty=U64 =x y=k})
+   again=m.edge(header,[x,y,left])
+   m.finish(body,Term{kind=JUMP yes=again})
+   exit=m.start([U64,U64])
+   i=m.blocks[exit].first
+   result=m.add(Inst{op=SUB ty=U64 x=i y=i+1})
+   m.finish(exit,Term{kind=RET value=result})
+   assert(verify.check(&m)==none)
+   file=RegisterFile{gp=Bank{regs=0x8000_0000_0000_00aa}}
+   use p=scalar_homes(&m,file) else: trap()
+   assert(p.valid(&m,file)&&p.words==0)
+   use transfers=prepare(&p)
+   repeat=transfers.edge(&m,&p,body,0) else: trap()
+   reuse=op!=SUB&&!busy
+   assert((p.home_at(y,y)==p.home_at(b+1,b+1))==reuse)
+   if !busy: assert(repeat.count==(if reuse: 1 else: 2))
