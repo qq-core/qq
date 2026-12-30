@@ -173,6 +173,7 @@ serve(input (Worker,par.OneShot<Peer>)) uses alloc io net sync:
  inbox=par.shared_lock(Inbox{})
  if !ready.send(Peer{inbox.clone() wake}): return
  body=str.buf_with_cap(96)
+ spare=vec.new<http.Conn>()
  while true:
   // The listener closes the only other inbox handle before waking us. Bound the wait in case the wake fails.
   _=pool.wait(1000) !net: break
@@ -180,8 +181,12 @@ serve(input (Worker,par.OneShot<Peer>)) uses alloc io net sync:
   if pool.poll.woken():
    guard=inbox.lock()
    batch=guard.as_mut().pending.take()
+   guard.set(Inbox{pending=spare.take()})
    guard.close()
-   for c in batch.into_iter(): pool.add(c)
+   // Pop in arrival order and keep the empty storage for the next handoff.
+   batch.reverse()
+   while c=batch.pop(): pool.add(c)
+   spare=batch
   pool.run(&w,&body)
  inbox.set(Inbox{stop=true})
 
