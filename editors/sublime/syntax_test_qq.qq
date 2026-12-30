@@ -71,6 +71,14 @@ main() uint uses alloc io:
 //           ^^^^^^ string.quoted.double.raw.qq - comment
 end\n"
 // ^^ string.quoted.double.raw.qq - constant.character.escape
+ size=r##"a"b"# // text
+//           ^^^^^^^^^^ string.quoted.double.raw.qq - comment
+end\n"##.len
+// ^^ string.quoted.double.raw.qq - constant.character.escape
+//   ^^^ punctuation.definition.string.end.qq
+//       ^^^ variable.other.member.qq - string
+ assert(size>0&&"\v\f"[0]=='\v')
+//               ^^^^ constant.character.escape.qq
  v=Value{n=0x2a}
 //         ^^^^ constant.numeric.hex.qq
  (assert)(v.n==0x2a)

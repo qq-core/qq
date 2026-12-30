@@ -54,6 +54,13 @@ contexts:
         1: punctuation.definition.comment.qq
 
   strings:
+    - match: '(?<!\.)\br(#+)"'
+      scope: punctuation.definition.string.begin.qq
+      push:
+        - meta_scope: string.quoted.double.raw.qq
+        - match: '"\1'
+          scope: punctuation.definition.string.end.qq
+          pop: true
     # Format fields can spell their quote delimiters as \".
     - match: '\br(\\?")'
       scope: punctuation.definition.string.begin.qq
@@ -93,7 +100,7 @@ contexts:
     - include: escapes
 
   escapes:
-    - match: '\\(?:x[0-9a-fA-F]{2}|[nrt0"''\\])'
+    - match: '\\(?:x[0-9a-fA-F]{2}|[nrtvf0"''\\])'
       scope: constant.character.escape.qq
     - match: '\\.'
       scope: invalid.illegal.escape.qq

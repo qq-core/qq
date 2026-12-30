@@ -40,10 +40,11 @@
     },
     "escape": {
       "name": "constant.character.escape.qq",
-      "match": "\\\\([nrt0\\\\\"']|x[0-9a-fA-F]{2})"
+      "match": "\\\\([nrtvf0\\\\\"']|x[0-9a-fA-F]{2})"
     },
     "strings": {
       "patterns": [
+        { "name": "string.quoted.double.raw.qq", "begin": "(?<!\\.)\\br(#+)\"", "end": "\"\\1" },
         { "name": "string.quoted.double.raw.qq", "begin": "\\br(\\\\?\")", "end": "\\1" },
         {
           "name": "string.quoted.double.interpolated.qq",
@@ -75,7 +76,7 @@
         },
         {
           "name": "string.quoted.single.qq",
-          "match": "'(\\\\([nrt0\\\\\"']|x[0-9a-fA-F]{2})|[^'\\\\])'"
+          "match": "'(\\\\([nrtvf0\\\\\"']|x[0-9a-fA-F]{2})|[^'\\\\])'"
         }
       ]
     },

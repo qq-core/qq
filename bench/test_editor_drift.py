@@ -38,26 +38,48 @@ def check_launch_options(package):
 
 def check_syntax():
     repo = json.loads(sync.read(ROOT / sync.TM))["repository"]
-    # In f"{str.eq(\"}\",\"}\")}", the first closing brace is part of a quoted string.
+    sublime = sync.read(ROOT / sync.SUBLIME)
     strings = repo["strings"]["patterns"]
+
+    def quote_rule(opener):
+        return next((s for s in strings if "begin" in s and re.match(s["begin"], opener)), {})
+
+    # In f"{str.eq(\"}\",\"}\")}", the first closing brace is part of a quoted string.
     for prefix, kind in (("", ""), ("r", ".raw"), ("f", ".interpolated")):
         for delim in ('"', r'\"'):
             opener = prefix + delim
-            rule = next((s for s in strings if "begin" in s and re.match(s["begin"], opener)), {})
+            rule = quote_rule(opener)
             match = re.fullmatch(rule.get("begin", ""), opener)
             end = r"\1" if prefix == "r" else r"\1|$"
             sync.require(rule.get("name") == f"string.quoted.double{kind}.qq" and rule.get("end") == end
                          and not rule.get("applyEndPatternLast") and match and match.groups() == (delim,),
                          f"Check the matching quote delimiter for {opener}")
+
+    raw = quote_rule('r#"')
+    sync.require(raw.get("name") == "string.quoted.double.raw.qq" and raw.get("end") == r'"\1'
+                 and not raw.get("patterns"), "Check hash-delimited raw string highlighting")
+    begin = re.compile(raw["begin"])
+    for hashes in ("#", "##", "####"):
+        opener = f'r{hashes}"'
+        match = begin.fullmatch(opener)
+        sync.require(match and match.groups() == (hashes,) and not begin.search("obj." + opener)
+                     and not begin.search("other" + opener), f"Check the raw string prefix for {opener}")
+    sync.require(all(f"- match: '{raw[key]}'\n" in sublime for key in ("begin", "end")),
+                 "Raw string delimiters differ between TextMate and Sublime")
+    char = next((s["match"] for s in strings if s.get("name") == "string.quoted.single.qq"), "")
+    escapes = re.search(r"^  escapes:\n    - match: '(.+)'$", sublime, re.M)
+    for escape in (r"\v", r"\f"):
+        sync.require(re.fullmatch(repo["escape"]["match"], escape) and re.fullmatch(char, f"'{escape}'")
+                     and escapes and re.fullmatch(escapes[1].replace("''", "'"), escape),
+                     f"Missing string or character escape {escape}")
+
     formats = [p["match"] for s in strings for field in s.get("patterns", []) for p in field.get("patterns", [])
                if p.get("name") == "constant.other.format.qq"]
-    spec = re.search(r"^    - match: '([^']+)'\n      scope: constant\.other\.format\.qq$",
-                     sync.read(ROOT / sync.SUBLIME), re.M)
+    spec = re.search(r"^    - match: '([^']+)'\n      scope: constant\.other\.format\.qq$", sublime, re.M)
     sync.require(spec and formats == [spec[1]] and re.match(spec[1], ":.1f}"), "Check format suffix highlighting")
 
     # pkg starts a declaration in pkg get(), but names the constant in pkg uint=8.
     package = [rule["match"] for rule in repo["visibility"]["patterns"]]
-    sublime = sync.read(ROOT / sync.SUBLIME)
     sync.require(package and all(f"    - match: '{pattern}'\n" in sublime for pattern in package),
                  "Package visibility differs between TextMate and Sublime")
     for text, expected in (("pkg uint=8", False), ("pkg fn(uint) uint", False), ("pkg const []uint", False),
