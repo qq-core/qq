@@ -6,6 +6,7 @@ import tempfile
 
 from cases import Case
 from safety_cfg_cutover import GateError, ROOT, invoke
+from scfg_cutover_report import SCFG_CODES
 from scfg_test_args import parse_compilers
 
 
@@ -102,7 +103,7 @@ probe(src str,dst *Row) uint uses alloc:
   touch(f.ptr(dst))
  old.len+src.len
 '''
-    yield "projected_record_deferred", [('E130', 6, 8)], r'''struct Reader: src str,pos uint
+    deferred = r'''struct Reader: src str,pos uint
 struct Row: src str
 Reader.next(out *Row) bool { if pos>=src.len: return false; out.src=src; pos++; true }
 read(src str,f Fn(const *Row) void):
@@ -116,6 +117,10 @@ check() uint:
  read("abc",|row| { if row.width()!=0: seen+=row.value().len })
  seen
 '''
+    # A deferred write makes width a mutating method, even through replace.
+    yield "projected_record_const", [("E114", 12, 24)], deferred
+    mutable = deferred.replace("Fn(const *Row)", "Fn(*Row)").replace("&row as const *Row", "&row")
+    yield "projected_record_deferred", [("E130", 6, 8)], mutable
 
 
 def main():
@@ -127,6 +132,7 @@ def main():
             total += 1
             case = Case(name, "temporal", "check", "pass", code)
             (Path(folder) / case.src_rel).write_text(code, encoding="utf-8")
+            frontend_ok = all(tag in SCFG_CODES for tag, _, _ in expected)
             ok = True
             for binary in binaries:
                 try:
@@ -134,7 +140,7 @@ def main():
                                                   require_solver_work=True)
                     actual = sorted((r["code"], r["line"], r["col"]) for r in rows
                                     if r["level"] == "error" and r["file"] == case.src_rel)
-                    if (not marker["frontend_ok"] or status != int(bool(expected))
+                    if (marker["frontend_ok"] != frontend_ok or status != int(bool(expected))
                             or actual != expected or len(rows) != len(expected)):
                         raise GateError(f"expected {expected}, got {rows}")
                 except GateError as error:
