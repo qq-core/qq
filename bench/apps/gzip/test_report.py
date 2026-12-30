@@ -116,6 +116,33 @@ class GzipReportTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     replay(report)
 
+    def test_command_paths_and_interpreter_identity(self):
+        for schema in (1, 2):
+            for operation in ("compress", "decompress"):
+                data = recorded(operation, schema=schema, arms=NATIVE_AND_FLATE2)
+                jobs = data["programs"]
+                jobs["flate2-rust-backend"]["argv"][0] = jobs["zlib-ng-native"]["argv"][0]
+                with self.subTest(schema=schema, op=operation), self.assertRaisesRegex(ValueError, "executable"):
+                    replay(data)
+                data = recorded(operation, schema=schema)
+                jobs = data["programs"]
+                jobs["gzip"]["output"] = jobs["qq"]["argv"][0]
+                with self.subTest(schema=schema, op=operation), self.assertRaisesRegex(ValueError, "output path"):
+                    replay(data)
+        data = recorded("compress", schema=2, arms=("python-zlib-ng",), external_python=True)
+        data["programs"]["gzip"]["output"] = data["programs"]["python-zlib-ng"]["argv"][2]
+        with self.subTest(script=True), self.assertRaisesRegex(ValueError, "output path"):
+            replay(data)
+
+        for other_path in (False, True):
+            data = recorded(schema=2, arms=("python-zlib", "python-zlib-ng"))
+            if other_path:
+                data["programs"]["python-zlib-ng"]["argv"][0] = "/other/python"
+            else:
+                data["sha256"]["python-zlib-ng"] = "9" * 64
+            with self.subTest(other_path=other_path), self.assertRaisesRegex(ValueError, "interpreter"):
+                replay(data)
+
     def test_four_arm_transition_schedule_replays_one_complete_cycle(self):
         legacy = recorded(arms=NATIVE_AND_FLATE2)
         self.assertTrue(replay(legacy)["balanced"])

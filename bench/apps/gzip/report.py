@@ -106,7 +106,18 @@ def check_commands(report):
     require("gzip" in programs and report["runner_fsync"] is False
             and report["atomic_gnu"] is (atomic_inline or native or external_python),
             "gzip publication settings mismatch")
-    outputs = {original, source}
+    # Inline codecs share one interpreter. Each other program needs its own executable path.
+    interpreters = {(programs[name]["argv"][0], hashes[name]) for name in python_codecs}
+    require(len(interpreters) <= 1, "inconsistent gzip Python interpreter")
+    executables = {job["argv"][0] for job in programs.values()}
+    require(len(executables) == len(programs.keys() - python_codecs) + len(interpreters), "reused executable path")
+    # The runner removes old outputs before launch. Neither an output nor its stage may replace a command.
+    outputs = {original, source, *executables}
+    if external_python:
+        cli = programs["python-zlib-ng"]["argv"]
+        require(len(cli) == 6, "benchmark command mismatch for python-zlib-ng")
+        outputs.add(cli[2])
+
     # Both zlib bindings use the same decoder in each generation of the runner.
     decoders = ("bounded", "members") if atomic_inline else ("members", "single")
     for name, job in programs.items():
@@ -120,8 +131,7 @@ def check_commands(report):
         elif name in NATIVE_PROGRAMS and (not decode or name in NATIVE_DECODERS):
             expected = native_args(source, output, level, decoded_size=limit)
         elif name == "python-zlib-ng" and external_python:
-            if len(argv) == 5:
-                expected = ["-BI", argv[1], *native_args(source, output, level)]
+            expected = ["-BI", argv[1], *native_args(source, output, level)]
         elif name.startswith("python-") and (codec := name.removeprefix("python-")) in INLINE_CODECS:
             target = str(inline_stage(Path(output))) if atomic_inline else output
             if atomic_inline:
