@@ -319,10 +319,10 @@ Vec<T>.into_iter() VecIntoIter<T>:
 
 /// Moves out the next element, or returns `none` when exhausted.
 VecIntoIter<T>.next() ?T:
+ // Advancing idx moves one element. For a zero-byte load the iterator itself supplies an aligned address.
  if idx>=len: return none
  i=idx;idx++
- trust:
-  if T.size==0 {z uint=0;load(&z as *T)} else: load(ptr+i*T.size)
+ trust {load(if T.size==0: self as *T else: ptr+i*T.size)}
 
 /// Drops remaining unconsumed elements and frees storage.
 VecIntoIter<T>.close() uses alloc:

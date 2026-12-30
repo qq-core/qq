@@ -170,12 +170,13 @@ struct _ProtectedZero: _align uint[0]
 _ProtectedZero.close() uses sync:
  assert(((self as uint)&(_ProtectedZero.align-1))==0)
  _=_protected_drops.inc()
-struct _ProtectedRecord: val cell.SyncCell<_ProtectedZero>
+// A zero-length array contains no views into the iterator.
+struct _ProtectedRecord: val cell.SyncCell<_ProtectedZero>,views str[0]
 
 _protected_zero() cell.SyncCell<_ProtectedZero>: trust {cell.sync_cell(_ProtectedZero{})}
 _protected_record() _ProtectedRecord: _ProtectedRecord{val=_protected_zero()}
 
-_protected_retirement<T>(make fn() T) uses alloc sync:
+_protected_retirement<T>(make fn() T) uses alloc sync panic:
  assert(T.size==0&&T.has_close)
  _protected_drops.store(0)
  v=vec.with_cap<T>(3)
@@ -196,7 +197,11 @@ _protected_retirement<T>(make fn() T) uses alloc sync:
  tail=vec.with_cap<T>(2)
  for i..2: tail.push(make())
  it=tail.into_iter()
+ first=it.next() else trap()
+ assert(_protected_drops.load()==4)
  it.close()
+ assert(_protected_drops.load()==5)
+ _=first
  assert(_protected_drops.load()==6)
 
 // Grow with the head at the last slot. The wrapped prefix contains both empty and owning optionals.
