@@ -139,6 +139,25 @@ main(): work()
             raise AssertionError(plain)
 
 
+def callback_declaration(binary, wd):
+    source = """import std/par
+import std/str
+work() uses alloc sync panic:
+ lk=par.shared_lock(str.buf_from("hello"))
+ saved="lit"
+ cb Fn(*str.Buf) uses alloc = |b| { saved=b.as_str() }
+ lk.mutate(cb)
+ _=saved.len
+"""
+    (wd / NAME).write_text(source, encoding="utf-8")
+    reason = "Callback declared here. Read the value or make an owned copy inside it."
+    row, = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
+    require((row["code"], row["line"], row["col"]) == ("E130", 7, 2), row)
+    require(row["origin"] == dict(file=NAME, line=6, col=2, reason=reason, chain=[]), row)
+    text = run(binary, wd, NAME).stderr
+    require(text.splitlines().count(f"{NAME}:6:2: note: {reason}".encode()) == 1, text)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -153,4 +172,5 @@ if __name__ == "__main__":
             check(binary, Path(folder))
             deferred_invalidation(binary, Path(folder), sources)
             mixed_post_safety(binary, Path(folder))
+            callback_declaration(binary, Path(folder))
     print("PASS ordinary E123 and E130 ownership timelines and cutover E130 evidence in both compilers")

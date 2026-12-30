@@ -467,9 +467,14 @@ impl Checker<'_> {
         };
         if escapes && sc.seen_e130.insert(id.0) {
             self.diags.error("E130", arena.get_expr(id).1, "cannot escape reference borrowed from SharedLock callback");
+            let (span, reason) = if let Some(ExprRes::Local(n)) = self.expr_res.get(&cb)
+                && let Some(site) = sc.lookup(n).and_then(|v| self.view_site(arena, sc, v))
+            {
+                (site, "Callback declared here. Read the value or make an owned copy inside it.")
+            } else { (arena.get_expr(cb).1, "Read the value or make an owned copy inside this callback.") };
             self.diags.items.last_mut().unwrap().origin = Some(crate::span::EffectOrigin {
-                span: arena.get_expr(cb).1,
-                reason: "Read the value or make an owned copy inside this callback.".into(),
+                span,
+                reason: reason.into(),
                 chain: Vec::new(),
             });
         }
