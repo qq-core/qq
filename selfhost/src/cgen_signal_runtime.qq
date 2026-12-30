@@ -16,6 +16,9 @@ pkg emit(g *CGen) uses alloc mem:
 #ifdef QQ_SIGNAL_ACCEPT
 #include <pthread.h>
 #include <poll.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
 #endif
 #include <unistd.h>
 #endif
@@ -49,9 +52,25 @@ static size_t qq_signal_accept_bucket(uint64_t a,uint64_t b,uint64_t kind) {
  return (size_t)(x&(QQ_SIGNAL_ACCEPT_BUCKETS-1));
 }
 static int qq_signal_accept_identity(int fd,uint64_t *a,uint64_t *b) {
+#ifdef __APPLE__
+ // Darwin socket stat fields do not identify the underlying socket.
+ struct socket_fdinfo info;
+ pid_t pid=getpid();
+ int len;
+ do {
+  // A zero result can leave errno unchanged.
+  errno=0;
+  len=proc_pidfdinfo(pid,fd,PROC_PIDFDSOCKETINFO,&info,(int)sizeof(info));
+ } while(len<=0&&errno==EINTR);
+ if(len!=(int)sizeof(info)||!info.psi.soi_so)return 0;
+ *a=info.psi.soi_so;
+ *b=0;
+ return 1;
+#else
  struct stat st;
  if(fstat(fd,&st)!=0)return 0;
  *a=(uint64_t)st.st_dev;*b=(uint64_t)st.st_ino;return 1;
+#endif
 }
 static void qq_signal_accept_discard(qq_signal_accept_gate_node *n) {
  if(n){(void)pthread_mutex_destroy(&n->gate);free(n);}

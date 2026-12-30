@@ -12,9 +12,16 @@ int main(void) {
     int fds[PEAK];
     qq_signal_accept_gate_node *gates[PEAK];
     for (int i = 0; i < PEAK; i++) {
-        char path[] = "accept-gate-XXXXXX";
-        fds[i] = mkstemp(path);
-        if (fds[i] < 0 || unlink(path) != 0) return 1;
+        fds[i] = socket(AF_INET, SOCK_STREAM, 0);
+        if (fds[i] < 0) return 1;
+    }
+    int alias = dup(fds[0]);
+    uint64_t a, b, da, db, oa, ob;
+    if (alias < 0 || !qq_signal_accept_identity(fds[0], &a, &b) ||
+        !qq_signal_accept_identity(alias, &da, &db) || a != da || b != db) return 8;
+    close(alias);
+    if (!qq_signal_accept_identity(fds[1], &oa, &ob) || (a == oa && b == ob)) return 9;
+    for (int i = 0; i < PEAK; i++) {
         if (!qq_signal_accept_gate_acquire(fds[i], &gates[i])) return 2;
     }
     for (int i = 0; i < PEAK; i++) {

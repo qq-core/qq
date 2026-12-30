@@ -150,6 +150,19 @@ def check_full_pipe_handler_errno(compiler: Path, temp: Path, cc: str) -> None:
     print("PASS CGen full-pipe signal handler preserves errno")
 
 
+def check_accept_identity(temp: Path, cc: str) -> None:
+    # Exercise the Darwin lookup in isolation, including on hosts without libproc.
+    emitted = (temp / "signal_cgen_accept.c").read_text()
+    start = emitted.index("static int qq_signal_accept_identity(")
+    end = emitted.index("\n}", start) + 2
+    (temp / "signal_accept_identity.h").write_text(emitted[start:end] + "\n")
+    fixture = ROOT / "bench/fixtures/signal_accept_identity.c"
+    binary = temp / "signal_accept_identity"
+    subprocess.run([cc, "-std=c11", "-O2", "-I", temp, fixture, "-o", binary], check=True, timeout=60)
+    subprocess.run([binary], check=True, timeout=10)
+    print("PASS CGen Darwin accept identity retries only fresh interruptions")
+
+
 def check_accept_gate_cache(temp: Path, cc: str) -> None:
     harness = temp / "signal_accept_gate_cache.c"
     binary = harness.with_suffix("")
@@ -264,6 +277,7 @@ def main() -> int:
             if subprocess.run([str(binary)], cwd=ROOT, check=False).returncode != 0:
                 raise RuntimeError(f"{binary.name} partial signal fixture failed")
         print("PASS CGen install-only and take-only -Werror fixtures")
+        check_accept_identity(temp, cc)
         check_accept_gate_cache(temp, cc)
         check_library(compiler, temp)
         if subprocess.run([str(binaries[0])], cwd=ROOT, check=False).returncode != 0:
