@@ -99,33 +99,45 @@ _to_mont(a *uint[128],k *RsaKey):
 _mont_mul(a *uint[128],b *uint[128],k *RsaKey) uint[128]:
  t uint[129];n=k.limbs
  for i..n:
-  carry=0
-  for j..n:
-   z=(*a)[j]*(*b)[i]+t[j]+carry
-   t[j]=z&_MASK32;carry=z>>32
-  t[n]+=carry;m=(t[0]*k.n0inv)&_MASK32
-  z=t[0]+m*k.n[0];carry=z>>32
+  // Consume each product digit as it becomes available. Keep the product
+  // and reduction carries separate so each multiply-add fits in 64 bits.
+  bi=(*b)[i]
+  product=(*a)[0]*bi+t[0]
+  digit=product&_MASK32
+  high=product>>32
+  m=(digit*k.n0inv)&_MASK32
+  carry=(digit+m*k.n[0])>>32
   for j in 1..n:
-   z=t[j]+m*k.n[j]+carry
+   product=(*a)[j]*bi+t[j]+high
+   high=product>>32
+   z=(product&_MASK32)+m*k.n[j]+carry
    t[j-1]=z&_MASK32;carry=z>>32
-  z=t[n]+carry;t[n-1]=z&_MASK32;t[n]=z>>32
+  z=t[n]+high+carry
+  t[n-1]=z&_MASK32
+  t[n]=z>>32
  out uint[128]
  for i..n: out[i]=t[i]
  if t[n]>0||_ge(&out,&k.n,n): _sub(&out,&k.n,n)
  out
 
 _modpow(base *uint[128],key *RsaKey) uint[128]:
- // The exponent is a public odd integer >= 3. Start at its leading one.
- _to_mont(base,key);acc=*base;p=31
+ // The public exponent is odd and at least three. Its last bit always
+ // multiplies by the original base, which also converts the result back.
+ mont=*base
+ _to_mont(&mont,key)
+ acc=mont
+ p=31
  while p>0&&((key.exp>>p)&1)==0: p-=1
  while p>0:
   p-=1
   prev=acc
   copy=acc
   acc=_mont_mul(&prev,&copy,key)
-  if ((key.exp>>p)&1)!=0 {prev=acc;acc=_mont_mul(&prev,base,key)}
- ordinary uint[128];ordinary[0]=1
- _mont_mul(&acc,&ordinary,key)
+  if ((key.exp>>p)&1)!=0:
+   prev=acc
+   if p==0: acc=_mont_mul(&prev,base,key)
+   else: acc=_mont_mul(&prev,&mont,key)
+ acc
 
 _public_key(spki str,mode algs.KeyUse=algs.KeyUse.rsae,size uint=0) ?RsaKey:
  root=_tls_der.read_tlv(spki,0,spki.len)?
@@ -302,3 +314,15 @@ test "RSA radix conversion covers clamp and add-back at the modulus limit":
  _to_mont(&truncated,&key)
  assert(truncated[0]==1&&truncated[127]==0x7fff_ffff)
  for i in 1..127: assert(truncated[i]==0)
+
+test "RSA public verification keeps an interior exponent bit at the modulus limit":
+ // For n = 2^4095 + 1, (n - 2)^7 reduces to n - 128.
+ key=RsaKey{limbs=128 bits=4096 exp=7 n0inv=_MASK32}
+ key.n[0]=1
+ key.n[127]=0x8000_0000
+ input uint[128]
+ for i..127: input[i]=_MASK32
+ input[127]=0x7fff_ffff
+ result=_modpow(&input,&key)
+ assert(result[0]==0xffff_ff81&&result[127]==0x7fff_ffff)
+ for i in 1..127: assert(result[i]==_MASK32)
