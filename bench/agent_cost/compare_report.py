@@ -51,6 +51,8 @@ def render_markdown(report):
         f"We timed {m['exec_runs']} runs per program after {m['warmup']} warm-up "
         f"{'run' if m['warmup'] == 1 else 'runs'}."
     )
+    if m.get("programs_sha256"):
+        lines.append(f"SHA-256 of the task paths and source text is `{m['programs_sha256']}`.")
     lines.append("")
     lines.append(
         "Tables 1 and 2 count full `.qq` files and code excluding top-level `test` blocks. "
@@ -236,11 +238,19 @@ def render_markdown(report):
         "The `04_kv_json` task uses `std/json` in qq, the Go and Python standard JSON decoders, "
         "and task-specific scanners in Rust and C that extract only `ok` and `cost` from this fixed fixture."
     )
-    lines.append("")
-    lines.append(
-        "The `05_crc32` task uses bundled `std/bytes.crc32`. Rust and C update a 256-entry table one byte at a time, "
-        "while Go and Python use their standard-library CRC-32 helpers."
-    )
+    for task in report["tasks"]:
+        if task["task"] != "05_crc32":
+            continue
+        lines.append("")
+        note = "The `05_crc32` task uses bundled `std/bytes.crc32`."
+        note += " Go and Python use their standard-library CRC-32 helpers."
+        linked = [label for key, label in (("c", "C"), ("rust", "Rust"))
+                  if "-lz" in task["langs"].get(key, {}).get("link_flags", [])]
+        if linked:
+            verb = "call" if len(linked) == 2 else "calls"
+            note += f" {' and '.join(linked)} {verb} system zlib (`-lz`) on the same 1,024 blocks of 4,096 bytes."
+            note += " Executable sizes exclude shared libraries."
+        lines.append(note)
     lines.append("")
     lines.append(
         "For `06_cli_filter`, qq, Rust, Go and Python use their string search routines. "

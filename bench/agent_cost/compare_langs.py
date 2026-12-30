@@ -25,6 +25,9 @@ TASK_ARGS = {
     "06_cli_filter": ["WARN", "25000"],
 }
 
+# Shared linker flags for the C and Rust reference programs.
+REFERENCE_LIBS = {"05_crc32": ["-lz"]}
+
 TOT_LANGS = [("qq", "qq"), ("py", "Python"), ("rs", "Rust"), ("go", "Go"), ("c", "C")]
 
 
@@ -224,22 +227,37 @@ def check_qq_task(qq_bin, src_path, env):
     return safe
 
 
+def build_reference(command, output):
+    output.unlink(missing_ok=True)
+    try:
+        subprocess.run([*command, "-o", str(output)], capture_output=True, check=True, timeout=60)
+    except subprocess.CalledProcessError as error:
+        if "-lz" in command:
+            detail = error.stderr.decode(errors="replace").strip()
+            msg = f"{command[0]} failed on 05_crc32. Check the zlib development files."
+            raise RuntimeError(f"{msg}\n{detail}") from error
+        raise
+    return output
+
+
 def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     tasks = sorted(p.name for p in TASKS_DIR.iterdir() if p.is_dir() and (p / "prog.qq").is_file())
-    has_clang = bool(shutil.which("clang"))
-    has_rustc = bool(shutil.which("rustc"))
+    refs = [("c", "c", "clang", "-O3"), ("rust", "rs", "rustc", "-O")]
+    refs = [ref for ref in refs if shutil.which(ref[2])]
     has_go = bool(shutil.which("go"))
     has_py = bool(shutil.which("python3"))
 
     # Collect all sources for single-pass tokenization
     tok_inputs = {}
+    programs = hashlib.sha256()
     lang_exts = [("qq", "prog.qq"), ("c", "prog.c"), ("rs", "prog.rs"), ("go", "prog.go"), ("py", "prog.py")]
     for t in tasks:
         for lang, fname in lang_exts:
             p = TASKS_DIR / t / fname
             if p.is_file():
                 text = p.read_text(encoding="utf-8")
+                programs.update(f"{t}/{fname}\0{text}\0".encode("utf-8"))
                 tok_inputs[f"{t}:{lang}"] = text
                 if lang == "qq":
                     for key, part in qq_sources(qq_bin, p, text, env).items():
@@ -321,33 +339,15 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
             rms, stdout = timed_run([str(exe), *args], runs=exec_runs, warmup=warmup)
             record("qq", "qq", cms, rms, bsz, stdout, exe)
 
-            # 3. C (clang -O3)
-            if has_clang:
-                out_c = tmp_dir / f"{t}_c"
-                def build_c():
-                    if out_c.exists():
-                        out_c.unlink()
-                    subprocess.run(["clang", "-O3", str(tdir / "prog.c"), "-o", str(out_c)],
-                                   capture_output=True, check=True, timeout=60)
-                    return out_c
-                cms, bsz, exe = timed_compile(build_c, runs=compile_runs)
+            flags = REFERENCE_LIBS.get(t, [])
+            for key, ext, compiler, opt in refs:
+                output = tmp_dir / f"{t}_{ext}"
+                cmd = [compiler, opt, str(tdir / f"prog.{ext}"), *flags]
+                cms, bsz, exe = timed_compile(lambda: build_reference(cmd, output), runs=compile_runs)
                 rms, stdout = timed_run([str(exe), *args], runs=exec_runs, warmup=warmup)
-                record("c", "c", cms, rms, bsz, stdout, exe)
+                record(key, ext, cms, rms, bsz, stdout, exe)
+                row["langs"][key]["link_flags"] = flags
 
-            # 4. Rust (rustc -O)
-            if has_rustc:
-                out_rs = tmp_dir / f"{t}_rs"
-                def build_rs():
-                    if out_rs.exists():
-                        out_rs.unlink()
-                    subprocess.run(["rustc", "-O", str(tdir / "prog.rs"), "-o", str(out_rs)],
-                                   capture_output=True, check=True, timeout=60)
-                    return out_rs
-                cms, bsz, exe = timed_compile(build_rs, runs=compile_runs)
-                rms, stdout = timed_run([str(exe), *args], runs=exec_runs, warmup=warmup)
-                record("rust", "rs", cms, rms, bsz, stdout, exe)
-
-            # 5. Go (go build)
             if has_go:
                 out_go = tmp_dir / f"{t}_go"
                 def build_go():
@@ -360,7 +360,6 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
                 rms, stdout = timed_run([str(exe), *args], runs=exec_runs, warmup=warmup)
                 record("go", "go", cms, rms, bsz, stdout, exe)
 
-            # 6. Python 3
             if has_py:
                 rms, stdout = timed_run(["python3", str(tdir / "prog.py"), *args], runs=exec_runs, warmup=warmup)
                 record("python", "py", None, rms, None, stdout)
@@ -381,6 +380,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
         "cpu_affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
         "qq": tool_version([str(qq_bin), "--version"]),
         "suite_source_revision": source_revision(),
+        "programs_sha256": programs.hexdigest(),
         "qq_sha256": file_sha256(qq_bin),
         "qq_build": "qq build --release",
         "clang": tool_version(["clang", "--version"]),
@@ -398,7 +398,8 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 epilog="The C and Rust CRC-32 programs require the zlib development files (-lz).")
     ap.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     ap.add_argument("--compile-runs", type=int, default=3)
     ap.add_argument("--runs", type=int, default=5)

@@ -1,26 +1,19 @@
-fn make_table() -> [u32; 256] {
-    let mut t = [0u32; 256];
-    for i in 0..256 {
-        let mut c = i as u32;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
-        }
-        t[i] = c;
-    }
-    t
+use std::ffi::{c_uint, c_ulong};
+
+unsafe extern "C" {
+    fn crc32(crc: c_ulong, buf: *const u8, len: c_uint) -> c_ulong;
 }
 
 fn main() {
-    let table = make_table();
     let mut buf = [0u8; 4096];
-    for i in 0..4096 {
-        buf[i] = ((i * 37 + 17) & 255) as u8;
+    for (i, byte) in buf.iter_mut().enumerate() {
+        *byte = (i * 37 + 17) as u8;
     }
-    let mut c = 0xffff_ffffu32;
+
+    let mut crc = 0;
     for _ in 0..1024 {
-        for &b in &buf {
-            c = table[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8);
-        }
+        // The array stays live and zlib only reads the supplied bytes.
+        crc = unsafe { crc32(crc, buf.as_ptr(), buf.len() as c_uint) };
     }
-    println!("{}", c ^ 0xffff_ffff);
+    println!("{crc}");
 }

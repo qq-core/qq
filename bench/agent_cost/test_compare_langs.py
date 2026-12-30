@@ -86,26 +86,47 @@ class ReportTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "stdout changed across runs"):
                 timed_run(["fixture"], runs=2 - warmup, warmup=warmup)
 
-    def test_cross_language_stdout_before_display(self):
+    def run_with_tools(self, tools, python_stdout=b"42\n"):
+        builds = {}
+
         def invoke(cmd, **kwargs):
             if cmd[:3] == ["qq", "fmt", "--pretty"]:
                 return subprocess.CompletedProcess(cmd, 0, Path(cmd[3]).read_text(encoding="utf-8"))
-            if cmd[0] == "qq":
-                Path(cmd[cmd.index("-o") + 1]).write_bytes(b"executable")
+            if "-o" in cmd:
+                dest = Path(cmd[cmd.index("-o") + 1])
+                builds[dest.name] = cmd
+                dest.write_bytes(b"executable")
                 return subprocess.CompletedProcess(cmd, 0, b"")
-            if cmd[0] == "python3":
-                return subprocess.CompletedProcess(cmd, 0, b"42\r\n")
-            return subprocess.CompletedProcess(cmd, 0, b"42\n")
+            if kwargs.get("text"):
+                return subprocess.CompletedProcess(cmd, 0, "fixture")
+            stdout = python_stdout if cmd[0] == "python3" else b"42\n"
+            return subprocess.CompletedProcess(cmd, 0, stdout)
 
         safety = report()["tasks"][0]["qq_safety"]
         with patch.object(compare, "check_qq_task", return_value=safety), \
                 patch.object(compare, "tokenize_batch", return_value=None), \
                 patch.object(compare, "qq_build_receipt", return_value={}), \
                 patch.object(compare, "file_sha256", return_value="fixture"), \
-                patch("shutil.which", side_effect=lambda name: name if name == "python3" else None), \
-                patch("subprocess.run", side_effect=invoke), \
-                self.assertRaisesRegex(ValueError, r"01_tot python printed .* expected"):
-            compare.run_suite("qq", compile_runs=1, exec_runs=1, warmup=0)
+                patch("shutil.which", side_effect=lambda name: name if name in tools else None), \
+                patch("subprocess.run", side_effect=invoke):
+            return compare.run_suite("qq", compile_runs=1, exec_runs=1, warmup=0), builds
+
+    def test_cross_language_stdout_before_display(self):
+        with self.assertRaisesRegex(ValueError, r"01_tot python printed .* expected"):
+            self.run_with_tools(["python3"], b"42\r\n")
+
+    def test_reference_commands_match_recorded_flags(self):
+        data, builds = self.run_with_tools(["clang", "rustc"])
+        self.assertIn("05_crc32", [row["task"] for row in data["tasks"]])
+        for row in data["tasks"]:
+            task = row["task"]
+            flags = ["-lz"] if task == "05_crc32" else []
+            for key, ext, compiler, opt in (("c", "c", "clang", "-O3"), ("rust", "rs", "rustc", "-O")):
+                source = compare.TASKS_DIR / task / f"prog.{ext}"
+                cmd = builds[f"{task}_{ext}"]
+                self.assertEqual(cmd[:-2], [compiler, opt, str(source), *flags])
+                self.assertEqual(row["langs"][key].get("link_flags", []), flags)
+            self.assertNotIn("-lz", builds[f"{task}_qq"])
 
     def test_required_counts(self):
         for diff, error in (('{"total":0,"passed":0,"failed":0}', "qq d"),
@@ -257,6 +278,7 @@ class ReportTests(unittest.TestCase):
     def test_task_scope_caveats(self):
         data = report()
         data["meta"]["platform"] = "Linux x86_64"
+        data["tasks"][0]["task"] = "05_crc32"
         text = render_markdown(data)
         self.assertIn("`04_kv_json` task uses `std/json`", text)
         self.assertIn("task-specific scanners in Rust and C", text)
@@ -266,8 +288,18 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Build receipts are missing", text)
         self.assertNotIn("Clang `-O3`", text)
         self.assertNotIn("PCLMULQDQ", text)
-        self.assertIn("Rust and C update a 256-entry table one byte at a time", text)
+        self.assertNotIn("system zlib", text)
         self.assertIn("Go and Python use their standard-library CRC-32 helpers", text)
+
+    def test_crc_links_follow_the_measured_languages(self):
+        data = report(tools=[("c", "clang"), ("rust", "rustc")])
+        task = data["tasks"][0]
+        task["task"] = "05_crc32"
+        self.assertNotIn("system zlib", render_markdown(data))
+        task["langs"]["rust"]["link_flags"] = ["-lz"]
+        self.assertIn("Rust calls system zlib", render_markdown(data))
+        task["langs"]["c"]["link_flags"] = ["-lz"]
+        self.assertIn("C and Rust call system zlib (`-lz`)", render_markdown(data))
 
     def test_render_reports_recorded_routes(self):
         data = report()
