@@ -73,7 +73,7 @@ _layout(b *Buf,tag _Tag,size,align uint) uses alloc mem:
  _tag(b,tag)
  bf_w(b,")==")
  bf_u(b,align)
- bf_w(b,",\"Thumb C11 type layout\");\n")
+ bf_w(b,",\"C11 type layout\");\n")
 
 _begin_offset(b *Buf,tag _Tag) uses alloc mem:
  bf_w(b,"_Static_assert(__builtin_offsetof(")
@@ -83,7 +83,7 @@ _begin_offset(b *Buf,tag _Tag) uses alloc mem:
 _end_offset(b *Buf,off uint):
  bf_w(b,")==")
  bf_u(b,off)
- bf_w(b,",\"Thumb C11 field offset\");\n")
+ bf_w(b,",\"C11 field offset\");\n")
 
 _offset(b *Buf,tag _Tag,member str,off uint) uses alloc mem:
  _begin_offset(b,tag)
@@ -221,6 +221,27 @@ pkg emit(g *CGen, live const *Vec<bool>, library bool) uses alloc mem:
    w(g,"typedef struct { ");cgen_cty.write(g,f.ret);w(g," v; uint32_t e; } qqr_");wu(g,f.ret);w(g,";\n")
  rvis.close()
 
+// Under the Microsoft ABI explicit alignment survives a surrounding pack(1).
+// An integer array gives a union its natural size and alignment without
+// forcing either on a packed parent.
+_storage(g *CGen,size,align uint):
+ w(g,"uint")
+ wu(g,align*8)
+ w(g,"_t _raw[")
+ wu(g,size/align)
+ w(g,"]; ")
+
+// Leave fields directly visible to debug printers outside the Microsoft ABI.
+_begin_storage(g *CGen,align uint):
+ w(g,"\n#ifdef _MSC_VER\nunion { struct {\n#else\n_Alignas(")
+ wu(g,align)
+ w(g,")\n#endif\n")
+
+_end_storage(g *CGen,size,align uint):
+ w(g,"\n#ifdef _MSC_VER\n}; ")
+ _storage(g,size,align)
+ w(g,"};\n#endif\n")
+
 _dfs_ty(g *CGen, tid uint, svis, evis, tvis *Vec<byte>):
  if tid >= g.sm.tys.len: return
  t = g.sm.tys[tid]
@@ -240,16 +261,19 @@ _dfs_ty(g *CGen, tid uint, svis, evis, tvis *Vec<byte>):
    _layout(&g.out,tag,g.sm.ty_size(tid),g.sm.ty_align(tid))
  else:
   isz = g.sm.ty_size(t.a); osz = g.sm.ty_size(tid); oal = g.sm.ty_align(tid)
-  w(g, "struct qqo_"); wu(g, tid); w(g, " { _Alignas("); wu(g, oal); w(g, ") ")
+  w(g,"struct qqo_");wu(g,tid);w(g," { ")
+  storage=isz>=oal&&g.sm.ty_align(t.a) < oal
+  if storage: _begin_storage(g,oal)
   if t.a!=T_VOID&&isz > 0:
    slot=_field_start(g,t.a,0)
    w(g," v;")
    _field_end(g,slot)
    w(g," uint8_t ok;")
   else { w(g, "uint8_t ok;") }
-  pad = if osz > isz + 1: osz - isz - 1 else: 0
-  if pad > 0 { w(g, " uint8_t _p["); wu(g, pad); w(g, "];") }
-  w(g, " };\n")
+  // Small optionals have room for a naturally aligned word after the flag.
+  if isz < oal: w(g," uint64_t _p;")
+  elif storage: _end_storage(g,osz,oal)
+  w(g,"};\n")
   if g.bare:
    tag=_Tag{prefix="qqo_" id=tid}
    _layout(&g.out,tag,osz,oal)
@@ -261,36 +285,39 @@ _dfs_struct(g *CGen, sid uint, svis, evis, tvis *Vec<byte>):
  if svis[sid] != 0 || g.sm.structs[sid].is_opaque: return
  svis[sid] = 1
  si = g.sm.structs[sid]
- for i..si.f_n: _dfs_ty(g, g.sm.sfields[si.f_s + i].ty, svis, evis, tvis)
+ // A zero-sized field can supply alignment even though C omits the field.
+ sal=if si.is_packed||si.align < 1: 1 else: si.align
+ storage=sal>1
+ for i..si.f_n:
+  ty=g.sm.sfields[si.f_s+i].ty
+  _dfs_ty(g,ty,svis,evis,tvis)
+  if storage&&g.sm.ty_align(ty)==sal&&g.sm.ty_size(ty)>0: storage=false
  // The private record and its C ABI twin share one packing scope.
  if si.is_packed: w(g,c_hdr_guard.PACK_PUSH)
  w(g, if si.is_packed: "struct QQ_PACKED qqs_" else: "struct qqs_")
  wu(g, sid); w(g, " { ")
  if si.size == 0:
-  if !si.is_packed && si.align > 1 { w(g, "_Alignas("); wu(g, si.align); w(g, ") ") }
-  w(g, "uint8_t _e;")
+  w(g,"uint");wu(g,sal*8);w(g,"_t _e;")
  else:
-  cur = 0; any = false; sal = if si.is_packed || si.align < 1: 1 else: si.align
+  if storage: _begin_storage(g,sal)
+  cur=0
   for i..si.f_n:
    f = g.sm.sfields[si.f_s + i]; fsz = g.sm.ty_size(f.ty)
    if fsz == 0: continue
    fal = if si.is_packed: 1 else: g.sm.ty_align(f.ty)
    if fal < 1: fal = 1
    if f.off > pool.align_u(cur, fal) { w(g, "uint8_t _p"); wu(g, i); wb(g, '['); wu(g, f.off - cur); w(g, "]; "); cur = f.off }
-   if !any && !si.is_packed && sal > fal { w(g, "_Alignas("); wu(g, sal); w(g, ") ") }
    slot=_field_start(g,f.ty,i,si.is_packed)
    w(g," qqm_")
    _field_name(g,si.f_s+i)
    wb(g,';')
    _field_end(g,slot)
    wb(g,' ')
-   cur = f.off + fsz; any = true
-  if !any:
-   if !si.is_packed && sal > 1 { w(g, "_Alignas("); wu(g, sal); w(g, ") ") }
-   w(g, "uint8_t _pe["); wu(g, si.size); w(g, "];")
-  elif pool.align_u(cur, sal) < si.size { w(g, "uint8_t _pe["); wu(g, si.size - cur); w(g, "]; ") }
+   cur=f.off+fsz
+  if pool.align_u(cur,sal) < si.size {w(g,"uint8_t _pe[");wu(g,si.size - cur);w(g,"]; ")}
+  if storage: _end_storage(g,si.size,sal)
  w(g, "};\n")
- if g.bare:
+ if g.bare||si.is_packed:
   tag=_Tag{prefix="qqs_" id=sid}
   _layout(&g.out,tag,si.size,si.align)
   for i..si.f_n:
@@ -315,8 +342,8 @@ _dfs_enum(g *CGen, eid uint, svis, evis, tvis *Vec<byte>):
  tsz=ei.tag_size();tct=if g.debug: dap_enum.storage(g,eid) else: cty(g,ei.tag_ty())
  al = if ei.align < tsz: tsz else: ei.align
  w(g, "union qqe_"); wu(g, eid); w(g, " { ")
- if al > 1 { w(g, "_Alignas("); wu(g, al); w(g, ") ") }
- w(g, "uint8_t _raw["); wu(g, ei.size); w(g, "]; struct { "); w(g, tct); w(g, " tag; }; ")
+ _storage(g,ei.size,al)
+ w(g,"struct { ");w(g,tct);w(g," tag; }; ")
  for i..ei.v_n:
   v = g.sm.evars[ei.v_s + i]
   has_nz = false

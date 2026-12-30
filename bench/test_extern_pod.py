@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -167,20 +168,82 @@ _Static_assert(sizeof(struct AfterPack) == 8 && _Alignof(struct AfterPack) == 4 
 """
 
 
+def private_record(c, member):
+    decl = re.search(rf"(?m)^struct (?:QQ_PACKED )?(qqs_\d+)\s*\{{[^}}]*\bqqm_{member};", c)
+    if decl is None:
+        raise AssertionError(f"missing private record with field {member}")
+    return decl[1]
+
+
 def check_msvc_packing(tmp, output, c_compile, selfhost):
     source = MSVC_PACKING
     if selfhost:
         c = output.read_text(encoding="utf-8")
         for member, size, align, offset in (("buf", 8, 1, 5), ("y", 16, 8, 8)):
-            decl = re.search(rf"(?m)^struct (?:QQ_PACKED )?(qqs_\d+)\s*\{{[^}}]*\bqqm_{member};", c)
-            if decl is None:
-                raise AssertionError(f"missing private record with field {member}")
-            tag = decl[1]
+            tag = private_record(c, member)
             source += (f'_Static_assert(sizeof({tag}) == {size} && _Alignof({tag}) == {align} && '
                        f'offsetof({tag}, qqm_{member}) == {offset}, "private record {member} layout");\n')
     probe = tmp / "packing.c"
     probe.write_text(source, encoding="utf-8")
     subprocess.run([*c_compile, "-fsyntax-only", probe], check=True, timeout=60)
+
+
+# Use a real Microsoft target. A host pragma alone misses the precedence of
+# explicitly aligned fields inside a packed parent.
+NESTED = """struct Inner: lead byte, amount uint
+packed struct Outer: prefix byte, inner Inner, tail half
+"""
+LOCAL = """enum Value:
+ Null
+ Count(uint)
+packed struct Internal: pre byte, maybe ?uint, code Value, narrow ?byte, end half
+struct Payload: data byte[9]
+packed struct Envelope: pre byte, wide ?Payload, tail half
+struct Stamp: item byte, alignment uint[0]
+packed struct Stamped: pre byte, value Stamp, tail half
+extern through(item Outer) Outer
+main() i32 uses mem:
+ result=through(Outer{prefix=1 inner=Inner{lead=2 amount=333} tail=4})
+ state=Internal{pre=42 maybe=7 code=Value.Count(2) narrow=5 end=8}
+ env=Envelope{pre=5 wide=none tail=7}
+ stamp=Stamped{pre=3 value=Stamp{item=2} tail=6}
+ if result.inner.amount!=333||state.pre+stamp.pre+env.pre!=50: return 1
+ 0
+"""
+
+
+def check_nested_packing(tmp, compilers, build_env, clang):
+    def probe(include, checks, cxx=False):
+        source = tmp / ("layout.cpp" if cxx else "layout.c")
+        text = f'#include "{include}"\n' + checks
+        if cxx:
+            text = text.replace("_Static_assert", "static_assert").replace("_Alignof", "alignof")
+        source.write_text(text, encoding="utf-8")
+        subprocess.run([clang, "--target=x86_64-pc-windows-msvc", "-ffreestanding", "-fsyntax-only",
+                        "-std=c++11" if cxx else "-std=c11", source], check=True, timeout=60)
+
+    def layout(tag, size, member, offset):
+        return (f'_Static_assert(sizeof({tag}) == {size} && _Alignof({tag}) == 1 && '
+                f'__builtin_offsetof({tag}, {member}) == {offset}, "{member} packed layout");\n')
+
+    source = tmp / "nested.qq"
+    output = source.with_suffix(".c")
+    public = layout("struct Outer", 19, "inner", 1) + layout("struct Outer", 19, "tail", 17)
+    source.write_text(NESTED + "echo_outer(x Outer) Outer: x\n", encoding="utf-8")
+    subprocess.run([compilers[0], "build", "-t", "dll", "--emit-header", "-o", output, source],
+                   env=build_env, check=True, timeout=60)
+    for cxx in (False, True):
+        probe("nested.h", public, cxx)
+    source.write_text(NESTED + LOCAL, encoding="utf-8")
+    for compiler in compilers:
+        subprocess.run([compiler, "build", "-t", "c11", "-o", output, source], env=build_env, check=True, timeout=60)
+        checks = public
+        if compiler == compilers[0]:
+            c = output.read_text(encoding="utf-8")
+            for member, size, offset in (("inner", 19, 1), ("maybe", 51, 1), ("code", 51, 17),
+                                         ("narrow", 51, 33), ("end", 51, 49), ("wide", 19, 1), ("value", 11, 1)):
+                checks += layout(private_record(c, member), size, "qqm_" + member, offset)
+        probe(output.name, checks)
 
 
 def emit_callback_provider(tmp, qq, build_env):
@@ -245,6 +308,8 @@ def main():
         checked.write_text(CHECKED)
         source.write_text(PROGRAM)
         oracle.write_text(NATIVE)
+        if clang := shutil.which("clang"):
+            check_nested_packing(tmp, compilers, build_env, clang)
         c_sources = emit_callback_provider(tmp, compilers[0], build_env)
         for i, compiler in enumerate(compilers):
             for flags in ([], ["--release"]):

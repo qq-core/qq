@@ -6,7 +6,7 @@ struct AbiPlan:
  fids, sids, sl_elems Vec<uint>
  s_names Vec<str>
  used_sn map.StrMap
- need_str, need_bytes, need_packed, need_alignas bool
+ need_str,need_bytes,need_packed bool
 
 AbiPlan.close() uses alloc:
  fids.close(); sids.close(); sl_elems.close(); s_names.close(); used_sn.close()
@@ -18,7 +18,7 @@ struct _PlanCtx:
  used_sn *map.StrMap
  sl_seen *map.U64Map
  fids, sids, sl_elems *Vec<uint>
- need_str, need_bytes, need_packed, need_alignas bool
+ need_str,need_bytes,need_packed bool
 
 path_base(p str, win bool=false) str:
  s = if i = str.last_index_of_byte(p, '/'): i + 1 else: 0
@@ -145,12 +145,6 @@ _mark_struct(c *_PlanCtx, sid uint) uses alloc mem:
  _assign_sname(c, sid)
  si = c.sm.structs[sid]
  if si.is_packed: c.need_packed = true
- else:
-  sal = if si.align < 1: 1 else: si.align
-  if si.f_n > 0:
-   fal = c.sm.ty_align(c.sm.sfields[si.f_s].ty)
-   if fal < 1: fal = 1
-   if sal > fal: c.need_alignas = true
  for i..si.f_n: _mark_ty(c, c.sm.sfields[si.f_s + i].ty)
 
 _topo_val_ty(c *_PlanCtx, tid uint) uses alloc:
@@ -199,7 +193,7 @@ build_plan(sm *Sema) AbiPlan uses alloc mem:
  for sid..ns: if s_need[sid] != 0: _topo_struct(&c, sid)
  for sid in opaque { st = sm.structs[sid]; c.used_sn.set(st.name,0) }
  for sid..ns: if s_need[sid] != 0: _finish_sname(&c, sid)
- AbiPlan{=fids sids sl_elems s_names used_sn need_str=c.need_str need_bytes=c.need_bytes need_packed=c.need_packed need_alignas=c.need_alignas}
+ AbiPlan{=fids sids sl_elems s_names used_sn need_str=c.need_str need_bytes=c.need_bytes need_packed=c.need_packed}
 
 _push_scalar_c(t Ty, b *str.Buf) uses alloc:
  match t.kind:
@@ -282,8 +276,6 @@ _emit_abi_types(p const *AbiPlan, sm const *Sema, b *str.Buf, header bool=false)
  use field_nm = str.buf_with_cap(32)
  if p.need_packed:
   b.push("#ifndef QQ_ABI_PACKED\n#if defined(__GNUC__) || defined(__clang__)\n#define QQ_ABI_PACKED __attribute__((packed))\n#else\n#define QQ_ABI_PACKED\n#endif\n#endif\n\n")
- if p.need_alignas:
-  b.push("#ifndef QQ_ABI_ALIGNAS\n#ifdef __cplusplus\n#define QQ_ABI_ALIGNAS(n) alignas(n)\n#elif defined(_MSC_VER) && !defined(__clang__)\n#define QQ_ABI_ALIGNAS(n) __declspec(align(n))\n#else\n#define QQ_ABI_ALIGNAS(n) _Alignas(n)\n#endif\n#endif\n\n")
  if p.need_str:
   c_hdr_slice.text(b)
   if header: _push_cxx_alias(b, "", "qq_str")
@@ -302,7 +294,7 @@ _emit_abi_types(p const *AbiPlan, sm const *Sema, b *str.Buf, header bool=false)
   if si.is_packed: b.push(c_hdr_guard.PACK_PUSH)
   b.push(if si.is_packed: "struct QQ_ABI_PACKED " else: "struct ")
   b.push(p.s_names[sid]); b.push(" {\n")
-  cur = 0; any = false; sal = if si.is_packed || si.align < 1: 1 else: si.align
+  cur=0;sal=if si.is_packed||si.align < 1: 1 else: si.align
   for fi..si.f_n:
    f = sm.sfields[si.f_s + fi]; fsz = sm.ty_size(f.ty)
    fal = if si.is_packed: 1 else: sm.ty_align(f.ty)
@@ -314,9 +306,8 @@ _emit_abi_types(p const *AbiPlan, sm const *Sema, b *str.Buf, header bool=false)
    if field_nm.as_str() != f.name:
     b.push("    /* qq field "); b.push(f.name); b.push(" */\n")
    b.push("    ")
-   if !any && !si.is_packed && sal > fal { b.push("QQ_ABI_ALIGNAS("); b.push_u64(sal); b.push(") ") }
    _push_decl(p, sm, f.ty, field_nm.as_str(), b, header); b.push(";\n")
-   cur = f.off + fsz; any = true
+   cur=f.off+fsz
   if align_u(cur, sal) < si.size:
    b.push("    uint8_t _qq_pad_end["); b.push_u64(si.size - cur); b.push("];\n")
   b.push("};\n")
