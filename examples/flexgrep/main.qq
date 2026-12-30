@@ -47,18 +47,28 @@ _finish_file(out *str.Buf,stats *RunStats,label str,hits uint,count,files_mode b
  if count&&!files_mode: out.push(f"{label}:{hits}\n")
  if files_mode&&hits>0: out.push(f"{label}\n")
 
+_count_literal(raw,needle str,fold bool) uint:
+ if str.index_of_byte(needle,'\n')!=none: return 0
+ hits=0
+ if fold:
+  for line in str.lines(raw):
+   if str.contains_ignore_ascii(line,needle): hits++
+  return hits
+ // No other occurrence on the same line can add a hit. A CR in CRLF is part of the delimiter.
+ cr=str.ends_with(needle,"\r")
+ start=0
+ while str.find(raw[start..],needle) as off:
+  end=start+off+needle.len
+  if !cr||end==raw.len||raw[end]!='\n': hits++
+  next=str.index_of_byte(raw[end..],'\n') else break
+  start=end+next+1
+ hits
+
 _scan_literal(name,label,needle str,fold,count,files_mode bool,limit uint,out *str.Buf,stats *RunStats) uses io alloc:
  raw=_read_text(name,limit,stats) else return
  file_hits uint=0
- if (count||files_mode)&&!fold&&str.index_of_byte(needle,'\n')==none:
-  search=0;prev=0;has_prev=false
-  while str.find(raw[search..],needle) as off:
-   hit=search+off
-   tail=hit+needle.len-1
-   stripped_cr=raw[tail]=='\r'&&tail+1<raw.len&&raw[tail+1]=='\n'
-   same_line=if has_prev: str.index_of_byte(raw[prev..hit],'\n')==none else: false
-   if !stripped_cr&&!same_line: file_hits++
-   prev=hit;has_prev=true;search=hit+1
+ if count||files_mode:
+  file_hits=_count_literal(raw,needle,fold)
  else:
   line_no=0
   for line in str.lines(raw):
