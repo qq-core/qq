@@ -171,6 +171,34 @@ def verify_sizes(path, sizes, aligned, opposite, pairs):
                 (path, "impossible reply size totals", cutoff))
 
 
+def verify_order(path, pairs, updates):
+    def width(pair, rank, *, reverse=False):
+        total = 0
+        for counts in pair:
+            left = min(rank, sum(counts.values()))
+            for length, count in sorted(counts.items(), reverse=reverse):
+                left -= count
+                if left <= 0:
+                    total += length
+                    break
+        return total
+
+    # An update can occur from the end of dialing through the first body byte.
+    earliest, latest = {}, {}
+    for size, start, end in updates:
+        if size not in earliest or end < earliest[size]:
+            earliest[size] = end
+        if size not in latest or start > latest[size]:
+            latest[size] = start
+    for size, finish in earliest.items():
+        before = sum(start <= finish for _, start, _ in updates)
+        after = sum(end >= latest[size] for _, _, end in updates)
+        # Count back from the final totals to bound the shortest possible reply.
+        low = min(width(pair, after, reverse=True) for pair in pairs)
+        high = max(width(pair, before) for pair in pairs)
+        require(low <= size <= high, (path, "impossible reply size for request times", size, low, high))
+
+
 def window_bounds(ms):
     require(isinstance(ms, list) and len(ms) == 2 and all(type(x) is int for x in ms)
             and 0 < ms[0] < ms[1], "invalid established window bounds")
@@ -180,7 +208,8 @@ def window_bounds(ms):
 def verify_connections(path, times, connections):
     replies = sorted(end for _, end, _ in times)
     opened = finished = 0
-    for started, (start, _, connected) in enumerate(sorted(times, key=itemgetter(0)), 1):
+    times.sort(key=itemgetter(0))
+    for started, (start, _, connected) in enumerate(times, 1):
         # A reply at this timestamp frees its connection before any new start.
         while finished < started and replies[finished] <= start:
             finished += 1
@@ -221,7 +250,7 @@ def replay_csv(path, row, tasks, *, window_ms=None):
     minimum, maximum = min(aligned), max(aligned)
     expected = sum(size * n for size, n in aligned.items())
     sizes = Counter()
-    times = []
+    updates, times = [], []
     compressed = path.read_bytes()
     require(sha256(compressed).hexdigest() == row["raw_sha256"], (path, "gzip hash"))
     raw = gzip.decompress(compressed)
@@ -252,6 +281,7 @@ def replay_csv(path, row, tasks, *, window_ms=None):
         require(minimum <= size <= maximum, (path, "impossible reply length", size, minimum, maximum))
         require(start_ns + duration_ns <= 120_000_000_000, (path, "request time exceeds the load timeout"))
         requests.append(pack(">5dQ", *seconds, size))
+        updates.append((size, start_ns + dial_ns, start_ns + delay_ns))
         times.append((start_ns, start_ns + duration_ns, bool(dial_ns)))
         durations.append(elapsed)
         total += size
@@ -265,6 +295,7 @@ def replay_csv(path, row, tasks, *, window_ms=None):
     verify_sizes(path, sizes, aligned, opposite, pairs)
     require(len(dials) == row["connections"], (path, "dials"))
     replies = verify_connections(path, times, row["connections"])
+    verify_order(path, pairs, updates)
     span = end - start
     if "client_usage" in row:
         usage = row["client_usage"]

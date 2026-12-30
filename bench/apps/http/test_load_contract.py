@@ -16,9 +16,11 @@ from load import HEADER, sample
 import run
 
 
-def csv(rows, sizes):
-    lines = [f"{t / 1000},0,{dial / 1000},{dial / 1000},{duration / 1000},{size},200".encode("ascii")
-             for (t, dial, duration), size in zip(rows, sizes, strict=True)]
+def csv(rows, sizes, *, first_delay=None):
+    lines = []
+    for (t, dial, duration), size in zip(rows, sizes, strict=True):
+        delay = first_delay if first_delay is not None and not lines else duration
+        lines.append(f"{t / 1000},0,{dial / 1000},{delay / 1000},{duration / 1000},{size},200".encode("ascii"))
     return b"\n".join([HEADER, *lines]) + b"\n"
 
 
@@ -96,7 +98,13 @@ class LoadContractTest(unittest.TestCase):
                 (out / "samples.ndjson").write_text(json.dumps(row) + "\n")
                 return run.verify_rows(out, cfg, manifest, [job], full=True)
 
-            for valid in (sequential, interleaved):
+            def swap(i, j):
+                changed = sequential[:]
+                changed[i], changed[j] = changed[j], changed[i]
+                return changed
+
+            # The long first request can update after the fifth one.
+            for valid in (sequential, interleaved, swap(0, 4)):
                 result = capture(csv(rows, valid))
                 self.assertEqual(result["response_bytes"], sum(sequential))
                 self.assertEqual(len(replay(result)), 1)
@@ -141,10 +149,15 @@ class LoadContractTest(unittest.TestCase):
             # 522 accounts and 526 regions have odd widths, so 4 to 952 replies must be even.
             few = [62] + [63] * 3 + [65] * 565 + [66] + [67] * 430
             many = [62] + [64] * 94 + [65] + [66] * 859 + [67] * 45
-            for impossible in (transfer(4), transfer(47), excess, few, many):
+
+            def reject(trace, valid, impossible, **options):
+                result = capture(csv(trace, valid, **options))
+                self.assertEqual(len(replay(result)), 1)
+                audit_spread.replay_csv(raw, result, tasks)
+                result.pop("trace_sha256")  # Replay also checks older captures with just the file hashes.
                 self.assertEqual(sum(impossible), sum(sequential))
                 self.assertEqual((min(impossible), max(impossible)), (min(sequential), max(sequential)))
-                changed = csv(rows, impossible)
+                changed = csv(trace, impossible, **options)
                 compressed = gzip.compress(changed, mtime=0)
                 raw.write_bytes(compressed)
                 result.update(csv_sha256=sha256(changed).hexdigest(), raw_sha256=sha256(compressed).hexdigest())
@@ -155,6 +168,21 @@ class LoadContractTest(unittest.TestCase):
                     replay(result)
                 with self.subTest(counts=counts, phase="capture"), self.assertRaisesRegex(ValueError, "reply size"):
                     capture(changed)
+
+            # Neither swap changes the histogram. Request 2 finishes before five updates can
+            # start, and request 6 starts after four replies have finished.
+            for impossible in (transfer(4), transfer(47), excess, few, many, swap(1, 4), swap(0, 5)):
+                reject(rows, sequential, impossible)
+            # The first request cannot update before dialing or after receiving the first byte.
+            # At exactly 8 ms, either it or request 5 can update first.
+            late = [(0, 90, 97), *rows[1:]]
+            reject(late, [sequential[45], *sequential[:45], *sequential[46:]], sequential)
+            reject(rows, sequential, swap(0, 4), first_delay=2)
+            tied = [(0, 8, 97), *rows[1:]]
+            for valid in (sequential, swap(0, 4)):
+                result = capture(csv(tied, valid, first_delay=8))
+                self.assertEqual(len(replay(result)), 1)
+                audit_spread.replay_csv(raw, result, tasks)
 
     def test_starts_on_dial_and_reply_boundaries_count_in_both_replays(self):
         tasks = workload("hot", 0)

@@ -1,5 +1,6 @@
 """The same wire and state checks for every qq-http implementation."""
 
+from bisect import bisect_left
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -366,6 +367,18 @@ class ReplySizes(NamedTuple):
     maximum: int
     cumulative: tuple[tuple[int, int, int, int], ...] = ()
     even: tuple[int, int] | None = None
+    pairs: tuple[tuple[int, list[int], list[int]], ...] = ()
+
+    def check_order(self, size, started, unfinished):
+        low, high = self.maximum, self.minimum
+        for fixed, account, region in self.pairs:
+            # Both counters lie between these ranks even if their updates interleave.
+            count = account[-1]
+            first = max(1, count - unfinished + 1)
+            last = min(count, started)
+            low = min(low, fixed + bisect_left(account, first) + bisect_left(region, first))
+            high = max(high, fixed + bisect_left(account, last) + bisect_left(region, last))
+        require(low <= size <= high, ("impossible reply size for request times", size, low, high))
 
 
 def response_sizes(tasks, hits, count):
@@ -395,4 +408,4 @@ def response_sizes(tasks, hits, count):
     for size in range(minimum, maximum):
         bounds = [reply_bounds(account, region, size - fixed) for fixed, account, region in pairs]
         cumulative.append(tuple(map(sum, zip(*bounds, strict=True))))
-    return ReplySizes(total, minimum, maximum, tuple(cumulative), (fewest_even, most_even))
+    return ReplySizes(total, minimum, maximum, tuple(cumulative), (fewest_even, most_even), tuple(pairs))
