@@ -96,8 +96,8 @@ _apply_store_edge(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,edge
   if emit&&st.trust_depth==0&&edge.dst_slot==0: scfg_capture.hidden_store(sm,cfg,st,edge,op,src_pid,src_e,out)
   return
  dk=place_key(cfg,dst_pid);sk=place_key(cfg,src_pid)
- if edge.src_slot==0&&edge.dst_slot==1&&!edge.arena_src&&!edge.borrow_src:
-  if scfg_byte_sink.isolated(sm,cfg,st,op,edge.fid,dst_e,dk): return
+ if edge.dst_slot!=0&&!edge.arena_src&&!edge.borrow_src:
+  if scfg_byte_sink.isolated(sm,cfg,st,op,edge,dst_e,dk): return
  if edge.dst_slot==0&&edge.src_slot==1&&!edge.arena_src&&!edge.borrow_src:
   if scfg_byte_sink.local_receiver(sm,cfg,st,op,edge.fid,dk): return
  loc_st=edge.dst_slot==0&&local_vector_storage(sm,cfg,st,op,dst_e)
