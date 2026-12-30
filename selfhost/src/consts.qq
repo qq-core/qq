@@ -132,12 +132,12 @@ _eval_const_field(sm *Sema,mi uint,ex Expr,rep bool,ss uint=0,sn uint=0) CVal us
  if enid!=NO:
   vi=sm.var_idx(enid,ex.s)
   if vi!=NO:
-   if sm.evars[sm.enums[enid].v_s+vi].f_n > 0:
+   en=sm.enums[enid]
+   if en.is_tagged:
     if rep: err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,
-     join3(&sm.ctx.sp,"payload enum variant '",ex.s,"' cannot be used in a constant expression"))
+     join3(&sm.ctx.sp,"constant expressions require a fieldless enum, but '",en.name,"' has payload variants"))
     return _cbad()
    // Constants determine layout before the method tables are populated.
-   en=sm.enums[enid]
    md=sm.ctx.mods[en.module]
    for di..md.decl_n:
     dl=sm.ctx.decls[md.decl_s+di]
@@ -265,9 +265,10 @@ eval_const(sm *Sema,mi,eid uint,rep bool,want uint=NO,ss uint=0,sn uint=0) CVal 
   goal=if !cmp&&!logical&&(want==T_F32||want==T_F64): want else: NO
   left=eval_const(sm,mi,ex.b,rep,goal,ss,sn)
   lv=numeric.operand(left)
+  if !lv.ok: return _cbad()
   right=eval_const(sm,mi,ex.c,rep,goal,ss,sn)
   rv=numeric.operand(right)
-  if !lv.ok||!rv.ok: return _cbad()
+  if !rv.ok: return _cbad()
   lt,rt=(lv.ty,rv.ty)
   if lt==T_STR||rt==T_STR:
    if lt==T_STR&&rt==T_STR&&(op in BO_EQ,BO_NE):

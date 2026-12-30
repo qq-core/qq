@@ -378,18 +378,18 @@ impl Checker<'_> {
             }
             _ => return None,
         };
-        if !self.types.enums[eid.0 as usize].variants[idx].fields.is_empty() {
+        let en = &self.types.enums[eid.0 as usize];
+        if en.is_tagged {
             if report {
                 self.diags.error(
                     "E116",
                     span,
-                    format!("payload enum variant '{name}' cannot be used in a constant expression"),
+                    format!("constant expressions require a fieldless enum, but '{}' has payload variants", en.name),
                 );
             }
             return None;
         }
         // Constants determine layout before the method tables are populated.
-        let en = &self.types.enums[eid.0 as usize];
         if self.modules[en.module].decls.iter().any(|d| matches!(d,
             Decl::Fn(f) if f.name == "close" && f.params.is_empty() && f.recv.as_ref() == Some(&en.name)
         )) {

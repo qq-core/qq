@@ -528,6 +528,14 @@ def _const_enum_casts():
                  must_contain=hint)
     yield _const_enum_cast_case("enum_cast_round_trip", prefix + "const X=(1 as Axis) as uint", "err:E116",
                  must_contain=hint)
+    tagged = ("fieldless enum", "'Token' has payload variants")
+    yield _const_enum_cast_case("tagged_enum_cast", """import std/str
+enum Token: Empty, Text(str.Buf)
+const N = Token.Empty as uint""", "err:E116", must_contain=tagged)
+    yield _const_enum_cast_case("tagged_enum_compare", """import token
+const SAME = token.Token.Empty == token.Token.Empty""", "err:E116", must_contain=tagged,
+        must_not_contain_re=r"(?s)E116.*E116",
+        extra_files=(("token.qq", "enum Token: Number(uint), Empty\n"),))
     owning = ("owning enum 'Token'", "close()")
     yield _const_enum_cast_case("owning_enum", """enum Token: Ready, Busy
 const T = Token.Ready
