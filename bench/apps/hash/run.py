@@ -383,6 +383,10 @@ def validate_sample_coverage(data):
     by_round = {round_no: set() for round_no in range(rounds)}
     treatment_positions = {(name, mode): [0] * size for name, mode in cases}
     for sample in samples:
+        if not isinstance(sample, dict):
+            raise ValueError("invalid timing sample")
+        if "vmhwm_kib" in sample:
+            raise ValueError("VmHWM must be measured separately from timed samples")
         round_no, position = sample.get("round"), sample.get("position")
         treatment = (sample.get("binary"), sample.get("mode"))
         if (type(round_no) is not int or round_no not in by_round or type(position) is not int or

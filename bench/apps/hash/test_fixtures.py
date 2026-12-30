@@ -66,6 +66,16 @@ class HashCheckTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 run.report(case.args)
 
+        data = json.loads(original)
+        sample = data["samples"][-1]
+        peak = data["vmhwm_kib"][sample["binary"]][sample["mode"]]
+        for replacement, reason in ((None, "invalid timing sample"), (dict(sample, vmhwm_kib=None), "VmHWM"),
+                                    (dict(sample, vmhwm_kib=peak), "VmHWM")):
+            data["samples"][-1] = replacement
+            run.hash_report.write_report(case.args.work, data)
+            with self.subTest(sample=replacement), self.assertRaisesRegex(ValueError, reason):
+                run.report(case.args)
+
     def test_rejects_consistent_substitute_trees(self):
         for variant in run.VARIANTS:
             with self.subTest(variant=variant), tempfile.TemporaryDirectory() as directory:
