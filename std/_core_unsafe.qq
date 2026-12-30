@@ -15,7 +15,7 @@ pkg swap_at<T>(s []T,i,j uint):
  else:
   a=&s[i];b=&s[j]
   if i==j||T.size==0: return
-  trust {v=load(a);store(a,load(b));store(b,v)}
+  trust {v=load(a);store(a,load(b));*b=v}
 
 // The caller supplies an initialized, writable T. Uninit<T> has the same layout.
 // No destructor or callback can run between moving the old value and writing the new one.

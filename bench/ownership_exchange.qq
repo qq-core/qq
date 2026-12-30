@@ -2,6 +2,7 @@ import std/cell
 import std/collections
 import std/mem
 import std/opt
+import std/rand
 import std/str
 import std/sync
 import std/vec
@@ -97,6 +98,21 @@ _reinserted(i,j uint) uses alloc state panic:
  for k..4: _closed[k]=0
  held=_reinsert(i,j)
  for k..4: assert(_closed[k]==(if k==held.id as uint: 0 else: 1))
+
+// The scalar permutation checks the owning path and the untouched ends of a subslice.
+_permuted() uses alloc state panic:
+ names=["zero","one","two","three","four","five","six"]
+ v=vec.with_cap<_Owner>(7)
+ for i..7: v.push(_owner(i as byte,names[i]))
+ v.swap(0,6)
+ ids=[6,1,2,3,4,5,0]
+ a=rand.rng(181)
+ b=rand.rng(181)
+ a.shuffle(v[1..6])
+ b.shuffle(ids[1..6])
+ for i..7:
+  _check(&v[i],ids[i] as byte,names[ids[i]])
+  assert(_closed[i]==0)
 
 struct _State: entries vec.Vec<str.Buf>
 
@@ -227,6 +243,8 @@ _wrapped() uses alloc state panic:
  for i..7: assert(_closed[i]==(if i==0||i==6: 0 else: 1))
 
 check() uses alloc state panic sync:
+ _permuted()
+ for i..7 {assert(_closed[i]==1);_closed[i]=0}
  _wrapped()
  for i..7 {assert(_closed[i]==1);_closed[i]=0}
  assert(_ProtectedZero.align==uint.align)
