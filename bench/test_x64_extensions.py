@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from pathlib import Path
 from random import Random
@@ -11,7 +10,7 @@ import re
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,7 +95,8 @@ def fixture() -> tuple[str, str]:
 
 def output(argv, **kwargs) -> str:
     result = subprocess.run(argv, capture_output=True, text=True, timeout=60, **kwargs)
-    assert result.returncode == 0, (argv, result.returncode, result.stdout, result.stderr)
+    if result.returncode:
+        raise AssertionError(result)
     return result.stdout
 
 
@@ -129,9 +129,9 @@ def main() -> None:
             exe, receipt = scratch / mode, scratch / f"{mode}.json"
             output([args.qq.resolve(), "build", source, "-t", TARGET, "--verify-output", "-g",
                     "--receipt", receipt, "-o", exe, *flags], env=build_vars)
+            verified_artifact(receipt.read_bytes(), exe, TARGET, mode == "release")
             got = output([*runner, exe])
             assert got == expected, (mode, "x64 output disagrees with oracle")
-            assert json.loads(receipt.read_text(encoding="utf-8"))["backend_verified"], mode
             if flags:
                 check_shape(output([args.objdump, "-d", "-M", "intel", exe]))
     print(f"PASS x64 integer extensions ({len(expected.splitlines())} outputs per execution mode)")

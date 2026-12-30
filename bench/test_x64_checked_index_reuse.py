@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Check x86-64 reuse of a checked read on the fallthrough into a loop body."""
 import argparse
-from hashlib import sha256
-import json
 from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,9 +83,7 @@ def verify(qq, stage0, source, target_dir, runner, objdump):
         receipt = exe.with_suffix(".json")
         subprocess.run([qq, "build", *(["--release"] if release else []), "-t", TARGET,
                         "--verify-output", "--receipt", receipt, "-o", exe, source], check=True, timeout=30)
-        attestation = json.loads(receipt.read_text())
-        assert (attestation["target"], attestation["release"], attestation["backend_verified"],
-                attestation["artifact_sha256"]) == (TARGET, release, True, sha256(exe.read_bytes()).hexdigest())
+        verified_artifact(receipt.read_bytes(), exe, TARGET, release)
         for arg, expected in VALUES.items():
             result = subprocess.run([*runner, exe, *([arg] if arg else [])], capture_output=True, timeout=10)
             assert (result.returncode, result.stdout, result.stderr) == (0, expected, b""), (mode, arg, result)

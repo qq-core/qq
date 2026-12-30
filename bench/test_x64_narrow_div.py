@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Check unsigned narrow constant division and remainder on direct x86-64."""
 import argparse
-import json
 import os
 from pathlib import Path
 from random import Random
@@ -9,7 +8,7 @@ import re
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,7 +91,8 @@ def run(command, **kwargs):
 
 def success(command, **kwargs):
     proc = run(command, **kwargs)
-    assert proc.returncode == 0, (command, proc.stdout, proc.stderr)
+    if proc.returncode:
+        raise AssertionError(proc)
     return proc.stdout
 
 
@@ -127,7 +127,7 @@ def main():
             receipt = td / f"{mode}.json"
             success([compiler, "build", str(src), "-t", TARGET, "--verify-output", "-g",
                      "--receipt", str(receipt), "-o", str(exe), *flags], env=settings)
-            assert json.loads(receipt.read_text(encoding="utf-8"))["backend_verified"], mode
+            verified_artifact(receipt.read_bytes(), exe, TARGET, mode == "release")
             found = success([*runner, str(exe)])
             actual, want = found.splitlines(), expected.splitlines()
             assert len(actual) == len(want), (mode, len(actual), len(want))

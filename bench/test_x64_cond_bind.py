@@ -2,14 +2,13 @@
 """Check x86-64 conditional bindings across calls, branches and cleanup."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-linux"
@@ -185,8 +184,7 @@ def main():
                             ("symbols", ["--release", "-O3", "-g"])):
             run([args.qq.resolve(), "build", "-t", TARGET, *flags, "--verify-output", "--receipt",
                  receipt, "-o", exe, source], cwd=ROOT, env=child)
-            proof = json.loads(receipt.read_text())
-            assert proof["backend_verified"], proof
+            verified_artifact(receipt.read_bytes(), exe, TARGET, "--release" in flags)
             assert run([*runner, exe], cwd=ROOT) == "bindings ok\n", name
             print(f"PASS {name} conditional binding behavior and verified output", flush=True)
             if name == "symbols":

@@ -2,14 +2,13 @@
 """Check fixed literal iteration, eager evaluation and checked body accesses."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,7 +88,8 @@ def run(argv, **kwargs):
 
 def output(argv, **kwargs):
     result = run(argv, **kwargs)
-    assert (result.returncode, result.stderr) == (0, ""), (argv, result)
+    if result.returncode or result.stderr:
+        raise AssertionError(result)
     return result.stdout
 
 
@@ -119,7 +119,7 @@ def main():
         for flags in ([], ["--release"]):
             output([qq, "build", "-t", TARGET, "--verify-output", "-g", "--receipt", receipt,
                     "-o", exe, *flags, source], env=settings)
-            assert json.loads(receipt.read_text(encoding="utf-8"))["backend_verified"]
+            verified_artifact(receipt.read_bytes(), exe, TARGET, "--release" in flags)
             assert output([*runner, exe]) == expected
             trap = run([*runner, exe, "trap"])
             assert (trap.returncode, trap.stdout) == (1, ""), trap

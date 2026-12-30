@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Check x86-64 scaled addressing for narrow multiply and add."""
 import argparse
-import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,9 +90,9 @@ def main():
             subprocess.run([args.qq.resolve(), "build", "-t", TARGET, "--verify-output", "-g",
                             "--receipt", receipt, "-o", exe, *flags, source],
                            check=True, env=settings, timeout=60)
+            verified_artifact(receipt.read_bytes(), exe, TARGET, "--release" in flags)
             run = subprocess.run([*runner, exe], check=True, capture_output=True, text=True, timeout=60)
             assert (run.stdout, run.stderr) == (expected, ""), (flags, run.stdout, run.stderr, expected)
-            assert json.loads(receipt.read_text(encoding="utf-8"))["backend_verified"], flags
         check_shape(subprocess.check_output([args.objdump, "-d", "-M", "intel", exe], text=True, timeout=60))
     print("PASS x86-64 scaled multiply-add, wrapping arithmetic and effectful fallback")
 

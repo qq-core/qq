@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
+if __package__:
+    from .direct_host import verified_artifact
+else:
+    from direct_host import verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_COMPILER = ROOT / "bin" / "qq"
@@ -100,15 +104,13 @@ def main() -> None:
             ],
             env,
         )
+        verified_artifact(receipt.read_bytes(), executable, "x86_64-linux", True)
         actual = run([str(executable)], env).stdout
         if actual != EXPECTED:
             raise AssertionError(f"output mismatch: got {actual!r}, expected {EXPECTED!r}")
         miss = subprocess.run([executable, "miss"], env=env, capture_output=True, timeout=10)
         if (miss.returncode, miss.stdout, miss.stderr) != (1, b"", b"qq trap 0x10\n"):
             raise AssertionError(f"unexpected division result {miss}")
-        proof = json.loads(receipt.read_text(encoding="utf-8"))
-        if not proof.get("backend_verified"):
-            raise AssertionError("direct output was not verified")
         assembly = run(
             ["objdump", "-d", "-C", "--disassemble=check_u", str(executable)], env
         ).stdout

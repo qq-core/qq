@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Verify mixed x86-64 parameter homes and overflow arguments."""
 import argparse
-from hashlib import sha256
-import json
 import os
 from pathlib import Path
 import platform
@@ -10,7 +8,7 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,15 +90,15 @@ def main():
                 opts = ["--release"] if release else []
                 subprocess.run([compiler, "build", *opts, "-t", target, "--verify-output", "--receipt",
                                 receipt, "-o", exe, SOURCE], check=True, timeout=30)
-                data = json.loads(receipt.read_text())
-                assert (data["target"], data["release"], data["backend_verified"],
-                        data["artifact_sha256"]) == (target, release, True, sha256(exe.read_bytes()).hexdigest()), data
-                assert data["bounds_retained"] > 0, data
+                data = verified_artifact(receipt.read_bytes(), exe, target, release)
+                if not data["bounds_retained"]:
+                    raise AssertionError(data)
                 if runner is not None:
                     check_run(runner, exe, target, release)
         exe = work / "mixed-debug"
         subprocess.run([compiler, "build", "-g", "-O3", "-t", LINUX, "--verify-output",
-                        "-o", exe, SOURCE], check=True, timeout=30)
+                        "--receipt", receipt, "-o", exe, SOURCE], check=True, timeout=30)
+        verified_artifact(receipt.read_bytes(), exe, LINUX, False)
         check_shape(args.objdump, exe)
     print("PASS x86-64 mixed parameter homes and overflow bounds")
 

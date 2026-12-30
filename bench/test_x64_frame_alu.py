@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Check direct x86-64 arithmetic with one frame operand."""
 import argparse
-import json
 import operator
 import os
 from pathlib import Path
@@ -9,7 +8,7 @@ import re
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,7 +101,8 @@ sub_distinct_destination(seed, start, n uint) uint:
 
 def output(argv):
     result = subprocess.run(argv, capture_output=True, text=True, timeout=45)
-    assert result.returncode == 0, (argv, result.stdout, result.stderr)
+    if result.returncode:
+        raise AssertionError(result)
     return result.stdout
 
 
@@ -144,7 +144,7 @@ def main():
             exe, receipt = td / mode, td / f"{mode}.json"
             output([compiler, "build", str(src), "-t", TARGET, "--verify-output",
                     "--receipt", str(receipt), "-o", str(exe), *flags])
-            assert json.loads(receipt.read_text(encoding="utf-8"))["backend_verified"], mode
+            verified_artifact(receipt.read_bytes(), exe, TARGET, "--release" in flags or "--profile" in flags)
             assert output([*runner, str(exe)]) == expected, mode
             if mode in ("release-debug", "profile"):
                 check_shape(output([args.objdump, "-d", "-M", "intel", str(exe)]))

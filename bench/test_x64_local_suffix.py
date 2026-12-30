@@ -2,7 +2,6 @@
 """Check x86-64 byte suffix lowering with the original unsigned bounds check."""
 
 import argparse
-import json
 import os
 import re
 import shutil
@@ -10,7 +9,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-linux"
@@ -55,9 +54,10 @@ def build(compiler, source, output, *flags):
     receipt_args = ["--receipt", receipt] if verify else []
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     result = run([compiler, "build", *flags, *receipt_args, "-o", output, source], env=env)
-    assert result.returncode == 0, result.stderr
+    if result.returncode:
+        raise AssertionError(result.stderr)
     if verify:
-        assert json.loads(receipt.read_text())["backend_verified"]
+        verified_artifact(receipt.read_bytes(), output, TARGET, "--release" in flags)
 
 
 def shape(dump, exe):

@@ -2,7 +2,6 @@
 """Verify release x64 conditional moves for disjoint counters and gzip bounds."""
 import argparse
 import gzip
-import hashlib
 import json
 import os
 import random
@@ -11,7 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from verify_output import PROBE_QQ, elf64_test_image, pe64_text_image, run_probe
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -152,9 +151,7 @@ def main():
     def verify(src, exe):
         receipt = exe.with_suffix(".json")
         checked(*build, "--verify-output", "--receipt", receipt, "-o", exe, src)
-        meta = json.loads(receipt.read_text(encoding="utf-8"))
-        assert meta["backend_verified"] is True and meta["verified_instructions"] > 0, meta
-        assert meta["artifact_sha256"] == hashlib.sha256(exe.read_bytes()).hexdigest(), meta
+        verified_artifact(receipt.read_bytes(), exe, "x86_64-linux", True)
 
     with tempfile.TemporaryDirectory(prefix="qq_x64_verify_cmov_") as tmp:
         work = Path(tmp)
@@ -200,7 +197,7 @@ def main():
     decoder = json.loads(checked(qq, "test", "-t", "x86_64-linux", "--release", "--verify-output",
                                  "--no-cache", "--json", "selfhost/src/verify_x64_decode_test.qq"))
     if not (decoder["total"] > 0 and decoder["passed"] == decoder["total"] and decoder["failed"] == 0
-            and decoder["verified_drivers"] == 1 and decoder["backend_verified"]):
+            and decoder["verified_drivers"] == 1 and decoder["backend_verified"] is True):
         raise RuntimeError(f"incomplete x64 decoder verification: {decoder}")
     print("PASS x64 decoder, debug frame bounds, conditional moves and verified gzip output")
 

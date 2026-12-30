@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from pathlib import Path
 import re
@@ -11,7 +10,7 @@ from random import Random
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -177,10 +176,10 @@ def main() -> None:
             flags = ["--release"] if release else []
             run([compiler, "build", str(source), "-t", TARGET, "--verify-output", "-g",
                  "--receipt", str(receipt), "-o", str(exe), *flags], env=build_vars)
+            verified_artifact(receipt.read_bytes(), exe, TARGET, release)
             actual = run([*runner, str(exe)])
             if actual != expected:
                 raise AssertionError(f"{mode} output mismatch\nexpected:\n{expected}\nactual:\n{actual}")
-            assert json.loads(receipt.read_text(encoding="utf-8"))["backend_verified"], mode
             if release:
                 check_shape(run([args.objdump, "-d", "-M", "intel", str(exe)]))
     print(f"PASS direct x64 narrow bitwise operations and array indices ({len(expected.splitlines())} outputs each in dev and release)")

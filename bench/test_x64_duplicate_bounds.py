@@ -9,7 +9,7 @@ import re
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,8 +61,9 @@ def main():
         receipt = exe.with_suffix(".json")
         built = run([args.qq.resolve(), "build", "--release", "--verify-output", "-t", TARGET,
                      "--receipt", receipt, "-o", exe, SOURCE], env=settings)
-        assert built.returncode == 0, built.stderr
-        assert json.loads(receipt.read_text(encoding="utf-8"))["backend_verified"]
+        if built.returncode:
+            raise AssertionError(built.stderr)
+        verified_artifact(receipt.read_bytes(), exe, TARGET, True)
         normal = run([*runner, exe])
         assert (normal.returncode, normal.stdout, normal.stderr) == (0, "24\n55\n10\n16\n7\n13\n1\n0\n0\n", ""), normal
         for mode, site in (("first", 4), ("index", 14), ("length", 21), ("join", 26),

@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 """Exercise nested integer expressions in direct x64 code generation."""
 import argparse
-from hashlib import sha256
-import json
 import os
 from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,8 +85,7 @@ def main():
             flag = ['--release'] if mode == 'release' else []
             subprocess.run([args.qq.resolve(), 'build', '-t', target, '--verify-output', *flag,
                             '--receipt', receipt, '-o', out, source], check=True, env=child_env)
-            data = json.loads(receipt.read_text())
-            assert data['backend_verified'] and data['artifact_sha256'] == sha256(out.read_bytes()).hexdigest(), data
+            verified_artifact(receipt.read_bytes(), out, target, mode == 'release')
             assert subprocess.check_output([*runner, out]) == expected(), mode
             if mode == 'release':
                 check_registers(out, args.objdump)

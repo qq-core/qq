@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """mut trace uint = 0
@@ -113,6 +111,7 @@ def check(qq: Path, root: Path) -> None:
     subprocess.run([str(qq), "build", "--release", "--verify-output", "-t", "x86_64-linux",
                     "--receipt", str(receipt), "-o", str(exe), str(source)],
                    env=env, check=True, timeout=60)
+    verified = verified_artifact(receipt.read_bytes(), exe, "x86_64-linux", True)
     result = subprocess.run([*runner, str(exe)], env=env, capture_output=True, timeout=10)
     if result.returncode or result.stdout != EXPECTED or result.stderr:
         raise AssertionError((result.returncode, result.stdout, result.stderr))
@@ -121,9 +120,6 @@ def check(qq: Path, root: Path) -> None:
         raise AssertionError((bounds.returncode, bounds.stdout, bounds.stderr))
     if b"qq trap 0x05" not in bounds.stderr:
         raise AssertionError(bounds.stderr)
-    verified = json.loads(receipt.read_text(encoding="utf-8"))
-    if not verified.get("backend_verified") or verified.get("artifact_sha256") != hashlib.sha256(exe.read_bytes()).hexdigest():
-        raise AssertionError(verified)
     print(f"PASS x64 slice forwarding verified {verified['verified_instructions']} instructions")
 
 

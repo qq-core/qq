@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from pathlib import Path
 import platform
@@ -12,6 +11,11 @@ import re
 import shutil
 import subprocess
 import tempfile
+
+if __package__:
+    from .direct_host import verified_artifact
+else:
+    from direct_host import verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = r'''
@@ -169,8 +173,7 @@ def main() -> int:
             subprocess.run([args.qq.resolve(), "build", "-t", "x86_64-linux", "-g",
                             "--strict-borrows", "--verify-output", "--receipt", receipt,
                             *flags, "-o", exe, src], cwd=ROOT, env=env, check=True, timeout=60)
-            if not json.loads(receipt.read_text())["backend_verified"]:
-                raise AssertionError("missing verified-output result")
+            verified_artifact(receipt.read_bytes(), exe, "x86_64-linux", "--release" in flags)
             output = subprocess.check_output([exe], timeout=10)
             if output != EXPECTED:
                 raise AssertionError(output)

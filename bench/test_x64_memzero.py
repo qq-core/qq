@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import platform
 import re
 import subprocess
 import tempfile
 from pathlib import Path
+
+if __package__:
+    from .direct_host import verified_artifact
+else:
+    from direct_host import verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 WIDTHS = range(66)
@@ -76,8 +80,7 @@ def main() -> int:
         subprocess.run([qq, "build", "--release", "-g", "-O3", "-t", "x86_64-linux",
                         "--verify-output", "--receipt", receipt, "-o", exe, src], cwd=ROOT,
                        env={**os.environ, "QQ_STD": str(ROOT / "std")}, check=True, timeout=60)
-        if not json.loads(receipt.read_text())["backend_verified"]:
-            raise AssertionError("output verifier did not run")
+        verified_artifact(receipt.read_bytes(), exe, "x86_64-linux", True)
         subprocess.run([exe], check=True, timeout=10)
         print("PASS all 66 widths, unaligned canaries and argument effects", flush=True)
         asm = subprocess.check_output(["objdump", "-d", exe], text=True, timeout=10)
