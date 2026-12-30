@@ -426,3 +426,12 @@ const DEFAULT_PRETTY_MAX_BYTES uint=jx.DEFAULT_PRETTY_MAX_BYTES
 pretty(json str,indent uint,max_bytes uint=0) str.Buf!badjson|limit uses alloc:
  if !validate(json) {fail badjson}
  jx.pretty_valid_bounded(json,indent,max_bytes)?
+
+test "unescape_str restores the prefix on a split UTF-8 tail after an escape":
+ out=str.buf_from("day ")
+ raw="weather\\t雪"
+ bad=false
+ unescape_str(raw[..raw.len-1],&out) !badjson: bad=true
+ assert(bad&&out.as_str()=="day ")
+ unescape_str(raw,&out) !badjson: assert(false)
+ assert(out.as_str()=="day weather\t雪")
