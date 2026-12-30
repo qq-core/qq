@@ -66,7 +66,7 @@ _tests(b *Builder,value uint,patterns const []Pattern,tests *Vec<Test>,loc ir.So
   condition=_contains(b,p,key,loc)
   tests.push(Test{block=b.block subject=key =condition})
 
-_arm_value(b *Builder,arm MatchArm,ty byte) ?uint uses alloc mem:
+_arm_value(b *Builder,arm MatchArm,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
  if arm.b_n==0: return none
  depth=b.pending.len
  defer b.leave(depth)
@@ -81,9 +81,7 @@ _arm_value(b *Builder,arm MatchArm,ty byte) ?uint uses alloc mem:
  if handled=mirv2_bridge_logic.trap_stmt(b,st.a):
   if !handled||b.block!=NO: return none
   return NO
- result=mirv2_bridge_expr.lower(b,st.a) else: return none
- if b.m.code[result].ty!=ty: return none
- result
+ mirv2_bridge_calls.coerce(b,st.a,ty,loc)
 
 // A match with no selected arm leaves its scalar result zero-initialized.
 // A statement simply continues, while a function tail returns the zero.
@@ -95,7 +93,7 @@ _miss(b *Builder,tail bool,wanted byte,loc ir.SourceLoc) ?Target uses alloc:
  if tail: b.ret(result,loc)
  Target{=entry end=b.block =result}
 
-_lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc) ?uint uses alloc mem:
+_lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc,expected uint=NO) ?uint uses alloc mem:
  ty=mirv2_bridge_expr.scalar(b.sm.einfo[scrut].ty)
  if !types.integer(ty): return none
  use patterns=vec.with_cap<Pattern>(count)
@@ -115,7 +113,7 @@ _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc)
   entry=if patterns.len==0: dispatch else: b.begin()
   result=NO
   if valued:
-   result=_arm_value(b,arm,wanted) else: return none
+   result=_arm_value(b,arm,expected,loc) else: return none
   else:
    if !b.sequence(arm.b_s,arm.b_n,tail): return none
    if tail&&b.block!=NO: return none
@@ -152,5 +150,5 @@ pkg lower(b *Builder,sid uint,tail bool,loc ir.SourceLoc) bool uses alloc mem:
 
 pkg value(b *Builder,eid uint,ty byte,loc ir.SourceLoc) ?uint uses alloc mem:
  ex=b.sm.ctx.exprs[eid]
- value=_lower(b,ex.a,ex.b,ex.c,false,ty,loc) else: return none
+ value=_lower(b,ex.a,ex.b,ex.c,false,ty,loc,b.sm.einfo[eid].ty) else: return none
  if value!=NO: value else: none

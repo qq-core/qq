@@ -28,7 +28,7 @@ main() int:
 """, 39, 4),
     "compound_update": ("""struct Cell: value int
 
-change(which int) int:
+change(which int,delta i8) int:
  n int=3
  c=Cell{5}
  row int[2]=[7,9]
@@ -42,7 +42,7 @@ change(which int) int:
   1 {
    c.value=29
    n }
-  _: 4 }
+  _: delta }
  row[i]*=match which {
   1 {
    i=1
@@ -50,8 +50,8 @@ change(which int) int:
   _: 2 }
  n+2*c.value+row[0]+row[1]+(i as int)
 
-main() int: change(1)+change(0)
-""", 124, 2),
+main() int: change(1,2)+change(0,-2)
+""", 136, 2),
     "trap_order": ("""stop(n int) int uses panic:
  if n == 0: trap()
  n
