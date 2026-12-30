@@ -1,0 +1,44 @@
+import mir2/ir
+import mir2/signatures
+import mir2/storage
+import mir2/types
+import mir2/verify
+
+test "MirV2 checks a copied index at its load before removing an unused projection":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint],types.U64)
+ use layouts=storage.Storage{}
+ array=layouts.array(types.U64,2) else:
+  assert(false)
+  return
+ use m=ir.Mir{result=types.U64}
+ entry=m.start([types.U64])
+ slot=m.slot(array)
+ other=m.slot(array)
+ base=m.root(slot)
+ src=m.root(other)
+ _=m.add(ir.Inst{op=ir.ZERO x=base})
+ _=m.add(ir.Inst{op=ir.ZERO x=src})
+ zero=m.add(ir.Inst{op=ir.LIT ty=types.U64})
+ one=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=1})
+ loc=ir.SourceLoc{file=1 line=4 col=7}
+ p=m.place(ir.PLACE_INDEX,ir.Place{root=other ty=types.U64 base=src item=zero},loc)
+ store=m.add(ir.Inst{op=ir.STORE x=p y=one})
+ _=m.add(ir.Inst{op=ir.COPY x=base y=src})
+ q=m.place(ir.PLACE_INDEX,ir.Place{root=slot ty=types.U64 =base item=zero},loc)
+ value=m.add(ir.Inst{op=ir.LOAD ty=types.U64 x=q})
+ _=m.add(ir.Inst{op=ir.STORE x=q y=0})
+ _=m.place(ir.PLACE_INDEX,ir.Place{root=slot ty=types.U64 =base item=value},loc)
+ m.finish(entry,ir.Term{kind=ir.RET value=one})
+ // The later unknown store cannot invalidate the load's snapshot.
+ use accepted=ir.Mir{}
+ assert(mirv2_native_ssa.promote(&m,&table,0,&accepted,layouts=&layouts))
+ // An unknown or out-of-bounds source must replace the old zero.
+ for dynamic in [true,false]:
+  if dynamic: m.code[store].y=0
+  else:
+   m.code[store].y=one
+   m.code[one].x=2
+  assert(verify.check_body(&m,&table,0,&layouts)==none)
+  use rejected=ir.Mir{}
+  assert(!mirv2_native_ssa.promote(&m,&table,0,&rejected,layouts=&layouts))
