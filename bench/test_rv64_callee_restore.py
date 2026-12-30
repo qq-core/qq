@@ -85,6 +85,26 @@ main() uses io mem:
 """
 
 
+# Unwrapping the string spills a frame address into the next boolean catch slot.
+CATCH = """\
+struct Stats: total,bad uint
+accept(n uint) bool!zero:
+ if n==0: fail zero
+ true
+Stats.count(row ?str):
+ text=row else return
+ total++
+ ok=accept(text.len) !_: false
+ if !ok: bad+=total
+main() uses io:
+ s=Stats{}
+ s.count("")
+ s.count("x")
+ print_u(s.total)
+ print_u(s.bad)
+"""
+
+
 # A loop backedge joins two cursor states before the checked frame access.
 HISTOGRAM = """\
 main() uses io:
@@ -120,6 +140,8 @@ def computed_float_slots(image, size_code):
 
 def cases():
     yield SOURCE, "--release", b"931\n", None
+    for mode in (None, "--release"):
+        yield CATCH, mode, b"2\n1\n", None
     for ty, key, n in (("byte", "byte", 5), ("uint", "u16", 65535)):
         yield HISTOGRAM.format(ty=ty, key=key, n=n, last=n - 1), "--release", b"4\n", None
     base = "((p as uint)+8)"

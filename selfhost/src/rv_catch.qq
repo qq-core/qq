@@ -20,7 +20,10 @@ emit(g *RGen, ex Expr, ei ExprInfo, dst uint) uses alloc mem:
  rty=g.sm.einfo[ex.a].ty;join=bk_util.catch_join_type(g.sm,rty,ei);lift=join!=rty
  sc=is_scalar(g.sm,rty);scalar_result=sc&&!lift
  vs=if rty==T_VOID: 0 elif !scalar_result&&dst!=0: dst else: alloc_tmp_ty(g,join)
- if vs!=0: emit_zero_fp(g,vs,g.sm.ty_size(join))
+ // An RV64 scalar owns a full temporary word. Clear any previous pointer spill before the call.
+ if vs!=0:
+  if g.a.rv64&&scalar_result: st_w_fp(g,ZERO,vs)
+  else: emit_zero_fp(g,vs,g.sm.ty_size(join))
  out = if sc: 0 else: vs
  er = if g.a.rv64: A1 else: A2
  if g.a.rv64:
