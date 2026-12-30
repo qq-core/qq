@@ -218,6 +218,45 @@ probe<T>() uint:
 main():
  assert(probe<int>() == 7)
 """),
+    _run("comptime_error_with_field", """struct Hooks: comptime_error fn(str) uint
+size(s str) uint: s.len
+probe<T>(h Hooks) uint:
+ n = if T.is_int:
+  with h
+  comptime_error("value")
+ else: 0
+ if T.is_int:
+  with h
+  comptime_error("call")
+  n += 2
+ n
+check<T>(use h Hooks) uint:
+ if T.is_int: comptime_error("call")
+ 7
+main():
+ h = Hooks{size}
+ assert(probe<int>(h) == 7)
+ assert(check<int>(h) == 7)
+"""),
+    _check("comptime_error_with_scope", "err:E116", """struct Hooks: comptime_error fn(str) uint
+struct Data: n uint
+size(s str) uint: s.len
+main():
+ if int.is_int:
+  with Hooks{size}
+  comptime_error("local")
+ with Data{1}
+ comptime_error("outside")
+ _ = missing_after_error
+""", must_contain=("outside", ".qq:9:2:"), must_not_contain_re="missing_after_error|E108"),
+    _check("comptime_error_with_tail", "err:E116", """struct Data: n uint
+main():
+ with Data{1}
+ x uint=if int.is_int:
+  comptime_error("outside")
+ else: 0
+ _=missing_after_error
+""", must_contain=("outside", ".qq:5:3:"), must_not_contain_re="must produce a value|missing_after_error|E108"),
     _check("comptime_error_after_shadow", "err:E116", """show(s str): _ = s.len
 main():
  if int.is_int:

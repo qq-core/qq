@@ -23,13 +23,32 @@ pkg diverges(ctx *Ctx,s,n uint) bool:
  k=ctx.stmts[ctx.ids[s+n - 1]].kind
  k==SK_BREAK||k==SK_CONT||k==SK_RETURN||k==SK_FAIL
 
+pkg comptime_call(ctx *Ctx,id uint) bool:
+ ex=ctx.exprs[id]
+ return ex.kind==EK_CALL&&ex.c==0&&ctx.exprs[ex.a].kind==EK_IDENT&&ctx.exprs[ex.a].s=="comptime_error"
+
+// Select a deferred callee or the body of a single wildcard arm. Never cross a runtime choice.
+pkg deferred_comptime(ctx *Ctx,sid uint) (uint,uint,uint):
+ st=ctx.stmts[sid];arms=st.b
+ value=if st.kind in SK_EXPR,SK_USE: st.a
+ elif st.kind==SK_DECL: st.b
+ elif st.kind==SK_UNPACK||(st.kind==SK_ASSIGN&&st.b==AO_SET): st.c
+ else: NO
+ if value!=NO:
+  ex=ctx.exprs[value]
+  if ex.kind==EK_CALL&&ex.flag: return (ex.a,0,0)
+  if ex.kind!=EK_MATCH||ex.c!=1: return (NO,0,0)
+  arms=ex.b
+ elif st.kind!=SK_MATCH||st.c!=1: return (NO,0,0)
+ ar=ctx.arms[arms]
+ if ar.p_n!=1||ctx.pats[ar.p_s].kind!=PK_WILD: return (NO,0,0)
+ (NO,ar.b_s,ar.b_n)
+
 pkg is_comptime_err_stmt(ec *reflect.ExpCtx,sid uint) bool:
  if ec.ce_shadowed||ec.in_scope("comptime_error"): return false
  if ec.find_field("comptime_error")!=NO||ec.find_idx("comptime_error")!=NO: return false
  ctx=ec.fc.sm.ctx;st=ctx.stmts[sid]
- if st.kind==SK_EXPR:
-  ex=ctx.exprs[st.a]
-  return ex.kind==EK_CALL&&ex.c==0&&ctx.exprs[ex.a].kind==EK_IDENT&&ctx.exprs[ex.a].s=="comptime_error"
+ if st.kind==SK_EXPR: return comptime_call(ctx,st.a)
  if st.kind==SK_MATCH&&st.c==1:
   ar=ctx.arms[st.b]
   if ar.p_n==1&&ctx.pats[ar.p_s].kind==PK_WILD:
@@ -42,6 +61,7 @@ pkg stops_comptime(ec *reflect.ExpCtx,s,n uint) bool:
  // The caller sees only the enclosing scope, both before and after branch expansion.
  for i..(n - 1):
   st=ctx.stmts[ctx.ids[s+i]]
+  if st.kind==SK_WITH: return false
   if st.kind==SK_ASSIGN&&st.b==AO_SET:
    t=ctx.exprs[st.a]
    if t.kind==EK_IDENT&&t.s=="comptime_error": return false

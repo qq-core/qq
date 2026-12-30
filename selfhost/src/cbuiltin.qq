@@ -319,7 +319,8 @@ check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
      if fc.sm.cur_inst_line != 0: err_code(fc.sm.ctx, "E116", fc.sm.cur_inst_file, fc.sm.cur_inst_line, fc.sm.cur_inst_col, msg)
      else: err_code(fc.sm.ctx, "E116", ex.file, ex.line, ex.col, msg)
     else: err_code(fc.sm.ctx, "E124", aex.file, aex.line, aex.col, "comptime_error argument must be a compile-time constant 'str'")
-  return T_VOID
+  // A deferred branch tail already has its own diagnostic.
+  return if ex.flag: T_ERR else: T_VOID
  if bid==BI_DROP_VAL: return tuple_chk.check_drop_val(fc,id,*ex)
  if bid == BI_ASM_U32:
   _arity(fc, ex, 1)

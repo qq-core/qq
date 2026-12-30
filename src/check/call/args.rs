@@ -207,7 +207,8 @@ impl Checker<'_> {
                 }
             }
         }
-        self.types.void
+        // A selected branch can reduce to this call before the enclosing binding is checked.
+        if call.arena.deferred_comptime.contains(&call.id) { self.types.error } else { self.types.void }
     }
 
     pub(in crate::check) fn check_asm_u32_call(&mut self, ctx: &mut FnCtx, call: &CallSite<'_>) -> TyId {

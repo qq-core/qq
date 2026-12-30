@@ -365,7 +365,11 @@ check_block(fc *FnCtx, s uint, n uint, tail_exp uint) uint uses alloc mem io:
  for i..n:
   it=i+1==n;fc.in_inf_ret_tail=si&&it;sid=fc.sm.ctx.ids[s+i];prior=fc.eff
   fc.tail_mode = if !it: 0 elif tail_exp==NO: saved | cexpr.MODE_PEER else: saved
+  errors=fc.sm.ctx.errs
   last=check_stmt(fc,sid,if it: tail_exp else: NO,s,i)
+  if fc.sm.ctx.errs > errors&&reflect_exp.resolved_comptime_error(fc.sm,sid):
+   last=T_ERR
+   break
   if fc.in_trust&&((fc.in_fp&&i==0)||((fc.eff&EFF_MEM)!=0&&(prior&EFF_MEM)==0)): pkg_policy.trusted_mem(fc,sid)
   if it&&(si||tail_exp!=NO||fc.discard_tail)&&fc.sm.tys[last].kind==K_CLOSURE: closure.save_tail(fc,sid,last,tail_exp==NO)
  fc.in_inf_ret_tail = si; fc.tail_mode = saved; fc.withs.len = sw; last

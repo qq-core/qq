@@ -29,6 +29,11 @@ fn block_diverges(arena: &Arena, body: &[StmtId]) -> bool {
         .is_some_and(|&s| matches!(arena.get_stmt(s).0, Stmt::Break | Stmt::Continue | Stmt::Return(_) | Stmt::Fail(_)))
 }
 
+fn comptime_call(arena: &Arena, id: ExprId) -> bool {
+    let Expr::Call { callee, type_args, .. } = arena.get_expr(id).0 else { return false };
+    type_args.is_empty() && matches!(arena.get_expr(*callee).0, Expr::Ident(n) if n == "comptime_error")
+}
+
 fn is_comptime_err_stmt(arena: &Arena, sid: StmtId, ec: &ExpCtx) -> bool {
     if ec.ce_shadowed
         || ec.in_scope("comptime_error")
@@ -38,10 +43,7 @@ fn is_comptime_err_stmt(arena: &Arena, sid: StmtId, ec: &ExpCtx) -> bool {
         return false;
     }
     match arena.get_stmt(sid).0 {
-        Stmt::Expr(e) => {
-            let Expr::Call { callee, type_args, .. } = arena.get_expr(*e).0 else { return false };
-            type_args.is_empty() && matches!(arena.get_expr(*callee).0, Expr::Ident(n) if n == "comptime_error")
-        }
+        Stmt::Expr(e) => comptime_call(arena, *e),
         Stmt::Match { arms, .. } if arms.len() == 1 && matches!(arms[0].pat, Pattern::Wild) =>
             block_stops_comptime(arena, &arms[0].body, ec),
         _ => false,
@@ -57,11 +59,30 @@ fn block_stops_comptime(arena: &Arena, body: &[StmtId], ec: &ExpCtx) -> bool {
             matches!(arena.get_expr(*target).0, Expr::Ident(n) if n == "comptime_error"),
         Stmt::DeclVar { name, .. } | Stmt::UseBind { name, .. } => name == "comptime_error",
         Stmt::Unpack { names, .. } => names.iter().any(|n| n == "comptime_error"),
+        Stmt::With(_) => true,
         _ => false,
     })
 }
 
 impl Checker<'_> {
+    // A selected branch can be wrapped in a single wildcard arm. Never cross a runtime choice.
+    pub(super) fn resolved_comptime_error(&self, arena: &Arena, sid: StmtId) -> bool {
+        if arena.deferred_comptime.is_empty() { return false; }
+        let arms = match arena.get_stmt(sid).0 {
+            Stmt::Expr(e) | Stmt::Assign { op: AssignOp::Set, value: e, .. }
+            | Stmt::DeclVar { value: Some(e), .. } | Stmt::UseBind { value: e, .. }
+            | Stmt::Unpack { value: e, .. } => match arena.get_expr(*e).0 {
+                Expr::MatchExpr { arms, .. } => arms,
+                _ => return arena.deferred_comptime.contains(e)
+                    && matches!(self.expr_res.get(e), Some(ExprRes::Builtin(Builtin::ComptimeError))),
+            },
+            Stmt::Match { arms, .. } => arms,
+            _ => return false,
+        };
+        arms.len() == 1 && matches!(arms[0].pat, Pattern::Wild)
+            && arms[0].body.iter().any(|&s| self.resolved_comptime_error(arena, s))
+    }
+
     fn rf_tick(&mut self, lim: &mut RfLim, span: Span) -> bool {
         if lim.hit { return false; }
         if lim.left == 0 {
@@ -86,7 +107,9 @@ impl Checker<'_> {
         if self.fns[fid.0 as usize].recv.is_some() || self.fns[fid.0 as usize].recv_enum.is_some() {
             scope.push("self".into());
         }
-        for (pn, _, _) in &self.fns[fid.0 as usize].params {
+        let mut ce_shadowed = self.comptime_err_shadowed(fid, mi, &subst);
+        for (pn, _, use_fields) in &self.fns[fid.0 as usize].params {
+            ce_shadowed |= *use_fields;
             scope.push(pn.clone());
         }
         if let Some(cs) = self.fn_captures.get(&fid) {
@@ -94,7 +117,6 @@ impl Checker<'_> {
                 scope.push(cn.to_string());
             }
         }
-        let ce_shadowed = self.comptime_err_shadowed(fid, mi, &subst);
         let mut ec = ExpCtx { mi, subst: &subst, scope, fenv: Vec::new(), brk_flag: None, gen_id: 0, ce_shadowed };
         let mut lim = RfLim { left: MAX_RF_NODES, hit: false };
         let expanded = self.rf_expand_stmts(arena, &body, &mut ec, &mut lim);
@@ -114,11 +136,13 @@ impl Checker<'_> {
             return Vec::new();
         }
         let mark = ec.scope.len();
+        let saved_ce = ec.ce_shadowed;
         let mut out = Vec::with_capacity(stmts.len());
         for &sid in stmts {
             if lim.hit || self.rf_expand_stmt(arena, sid, ec, lim, &mut out) { break; }
         }
         ec.scope.truncate(mark);
+        ec.ce_shadowed = saved_ce;
         out
     }
 
@@ -352,6 +376,7 @@ impl Checker<'_> {
                 let nsid = arena.stmt(Stmt::Expr(e2), span);
                 out.push(nsid);
                 if is_comptime_err_stmt(arena, nsid, ec) { return true; }
+                if ec.ce_shadowed && comptime_call(arena, e2) { arena.deferred_comptime.insert(e2); }
             }
             Stmt::Return(v) => {
                 let v2 = v.map(|e| self.rf_expand_expr(arena, e, ec, lim));
@@ -411,6 +436,8 @@ impl Checker<'_> {
             }
             Stmt::With(e) => {
                 let e2 = self.rf_expand_expr(arena, e, ec, lim);
+                // Only the checker can tell whether this record supplies a callable field.
+                ec.ce_shadowed = true;
                 out.push(arena.stmt(Stmt::With(e2), span));
             }
             Stmt::UseBind { name, value } => {

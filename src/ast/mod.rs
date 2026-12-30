@@ -22,6 +22,7 @@ pub struct Arena {
     pub has_payload_type: bool,
     pub callable_sites: Vec<(Span, Option<Arc<ErrSetExpr>>)>,
     pub fail_payloads: std::collections::HashMap<StmtId, ExprId>,
+    pub(crate) deferred_comptime: std::collections::HashSet<ExprId>,
     pub(crate) guard_exits: std::collections::HashMap<StmtId, Span>,
     pub(crate) closure_brace_probe: bool,
     // Source keys preserve the separator through expression cloning.

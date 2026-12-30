@@ -25,6 +25,13 @@ _rf_err(ec *reflect.ExpCtx,code str,fi,ln,col uint,msg str) uses alloc mem io:
  err_code(sm.ctx,code,fi,ln,col,msg)
  sm.ctx.silent=os
 
+pkg resolved_comptime_error(sm *Sema,sid uint) bool:
+ id,s,n=reflect_control.deferred_comptime(sm.ctx,sid)
+ if id!=NO {ci=sm.einfo[id];return ci.rk==RK_BUILTIN&&ci.r1==BI_COMPTIME_ERR}
+ for i..n:
+  if resolved_comptime_error(sm,sm.ctx.ids[s+i]): return true
+ false
+
 maybe_expand_fn(fc *chk.FnCtx,fid uint) uses alloc mem io:
  sm=fc.sm
  if sm.fns[fid].rf_done: return
@@ -34,9 +41,11 @@ maybe_expand_fn(fc *chk.FnCtx,fid uint) uses alloc mem io:
  if f.body_n==0||!reflect_scan.stmts_need_reflect(sm,f.module,f.sub_s,f.sub_n,f.body_s,f.body_n): return
  sc=vec.with_cap<str>(f.par_n+f.cap_n+4)
  if f.recv!=NO: sc.push("self")
- for i..f.par_n: sc.push(sm.fparams[f.par_s+i].name)
+ use_fields=false
+ for i..f.par_n {p=sm.fparams[f.par_s+i];sc.push(p.name);use_fields=use_fields||p.use_fields}
  for i..f.cap_n: sc.push(sm.caps[f.cap_s+i].name)
  ce_sh=reflect.comptime_err_shadowed(sm,fid)
+ if use_fields: ce_sh=true
  use ec=reflect.ExpCtx{fc=fc mi=f.module sub_s=f.sub_s sub_n=f.sub_n scope=sc
   fenv=vec.new<reflect.FieldBind>() ce_shadowed=ce_sh}
  use lim=_RfLim{left=MAX_RF_NODES}
@@ -47,12 +56,12 @@ maybe_expand_fn(fc *chk.FnCtx,fid uint) uses alloc mem io:
 
 _expand_stmts(ec *reflect.ExpCtx,lim *_RfLim,s,n uint) (uint,uint) uses alloc mem io:
  if n==0||lim.hit: return (0,0)
- mark=ec.scope.len;base=lim.out.len
+ mark=ec.scope.len;base=lim.out.len;saved_ce=ec.ce_shadowed
  for i..n:
   if lim.hit: break
   sid=ec.fc.sm.ctx.ids[s+i]
   if _expand_stmt(ec,lim,sid): break
- ec.scope.truncate(mark)
+ ec.scope.truncate(mark);ec.ce_shadowed=saved_ce
  if lim.out.len==base: return (0,0)
  span=lim.commit(ec.fc.sm.ctx,base)
  (span.s,span.n)
@@ -337,9 +346,13 @@ _expand_stmt(ec *reflect.ExpCtx,lim *_RfLim,sid uint) bool uses alloc mem io:
   dv,ds,dn=_try_diverge_expr(ec,lim,st.a)
   if dv {lim.out.push(wrap_scope(ec.fc.sm.ctx,ds,dn,fi,ln,col));return true}
   ns=st;ns.a=_expand_expr(ec,lim,st.a);nsid=_emit_stmt_copy(ec.fc.sm.ctx,ns)
+  // Remember this statement call if lookup must wait for the field type.
+  if ec.ce_shadowed&&reflect_control.comptime_call(ec.fc.sm.ctx,ns.a): ec.fc.sm.ctx.exprs[ns.a].flag=true
   lim.out.push(nsid);return is_comptime_err_stmt(ec,nsid)
  ns=st
- if k in SK_INCDEC,SK_WITH: ns.a=_expand_expr(ec,lim,st.a)
+ if k in SK_INCDEC,SK_WITH:
+  ns.a=_expand_expr(ec,lim,st.a)
+  if k==SK_WITH: ec.ce_shadowed=true
  elif k==SK_USE {ns.a=_expand_expr(ec,lim,st.a);ec.scope.push(ec.fc.sm.ctx.stmts[sid].s)}
  elif k in SK_RETURN,SK_FAIL: ns.a=if st.a==NO: NO else: _expand_expr(ec,lim,st.a)
  elif k==SK_GUARD:
