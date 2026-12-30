@@ -34,12 +34,6 @@ pkg expr_depth(op,depth uint) uint:
 
 pkg is_bool_op(op uint) bool: op>=0x45&&op <=0x66
 
-pkg inv_icmp(op uint) uint:
- if op==0x46: 0x47 elif op==0x47: 0x46 elif op==0x48: 0x4e elif op==0x4e: 0x48 elif op==0x49: 0x4f elif op==0x4f: 0x49
- elif op==0x4a: 0x4c elif op==0x4c: 0x4a elif op==0x4b: 0x4d elif op==0x4d: 0x4b
- elif op==0x51: 0x52 elif op==0x52: 0x51 elif op==0x53: 0x59 elif op==0x59: 0x53 elif op==0x54: 0x5a elif op==0x5a: 0x54
- elif op==0x55: 0x57 elif op==0x57: 0x55 elif op==0x56: 0x58 elif op==0x58: 0x56 else: 0
-
 compact_insns(ins *Vec<WInsn>) uses mem:
  w=0;ip=ins.ptr;n=ins.len
  trust {for r..n {if ip[r].op!=DEL {if w!=r {ip[w]=ip[r]};w++}}}
@@ -78,11 +72,10 @@ pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>,stk *Vec<byte>) bool uses alloc mem:
    if (op==I64_ZEXT32||op==I64_SEXT32||op==I32_WRAP)&&op2==DROP {ip[i].op=DEL;ch=true;i+=2;continue}
    if op==I64_ZEXT32&&op2==I64_CONST&&ip[i+1].a <=0xffffffff&&i+2 < n:
     o3=ip[i+2].op as uint
-    no3=if o3==I64_EQ: I32_EQ elif o3==I64_NE: I32_NE elif o3==I64_LT_U: I32_LT_U
-    elif o3==I64_LE_U: 0x4d elif o3==I64_GT_U: I32_GT_U elif o3==I64_GE_U: I32_GE_U else: 0
-    if no3!=0:
+    if o3 in I64_EQ,I64_NE,I64_LT_U,I64_LE_U,I64_GT_U,I64_GE_U:
      ip[i].op=DEL;ip[i+1].op=I32_CONST as byte;ip[i+1].a=((ip[i+1].a as i32) as int) as uint
-     ip[i+2].op=no3 as byte;ch=true;i+=3;continue
+     ip[i+2].op=(o3-(I64_EQ-I32_EQ)) as byte
+     ch=true;i+=3;continue
    if ((op==I64_REINT_F64&&op2==F64_REINT_I64)||(op==F64_REINT_I64&&op2==I64_REINT_F64)||
     (op==I32_REINT_F32&&op2==F32_REINT_I32)||(op==F32_REINT_I32&&op2==I32_REINT_F32)):
     ip[i].op=DEL;ip[i+1].op=DEL;ch=true;i+=2;continue
@@ -95,10 +88,9 @@ pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>,stk *Vec<byte>) bool uses alloc mem:
    // Keep access width unchanged so memory-boundary traps survive narrowing.
    if (op==I64_LD32_U||op==I64_LD32_S)&&ip[i].a <=2&&op2==I32_WRAP:
     ip[i].op=I32_LD as byte;ip[i+1].op=DEL;ch=true;i+=2;continue
-   if op==I64_LD8_U&&op2==I32_WRAP {ip[i].op=I32_LD8_U as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}
-   if op==0x30&&op2==I32_WRAP {ip[i].op=0x2c as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}
-   if op==0x33&&op2==I32_WRAP {ip[i].op=0x2f as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}
-   if op==0x32&&op2==I32_WRAP {ip[i].op=0x2e as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}
+   if I64_LD8_S<=op<=I64_LD16_U&&op2==I32_WRAP:
+    ip[i].op=(op-(I64_LD8_U-I32_LD8_U)) as byte;ip[i+1].op=DEL
+    ch=true;i+=2;continue
    if op==I64_LD8_U&&op2==I64_EQZ:
     if i+3 < n&&ip[i+2].op==(I32_EQZ as byte)&&(ip[i+3].op==(IF as byte)||ip[i+3].op==(BR_IF as byte)):
      ip[i].op=I32_LD8_U as byte;ip[i+1].op=DEL;ip[i+2].op=DEL;ch=true;i+=3;continue
@@ -110,10 +102,12 @@ pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>,stk *Vec<byte>) bool uses alloc mem:
    if (op==I32_EQZ&&op2==I32_EQZ&&i+2 < n&&
     (ip[i+2].op==(IF as byte)||ip[i+2].op==(BR_IF as byte)||ip[i+2].op==(SELECT as byte))):
     ip[i].op=DEL;ip[i+1].op=DEL;ch=true;i+=2;continue
-   ic=inv_icmp(op)
-   if ic!=0&&op2==I32_EQZ {ip[i].op=ic as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}
-   if ic!=0&&op2==I64_ZEXT32&&i+2 < n&&ip[i+2].op==(I64_EQZ as byte):
-    ip[i].op=ic as byte;ip[i+1].op=DEL;ip[i+2].op=DEL;ch=true;i+=3;continue
+   if op2==I32_EQZ||(op2==I64_ZEXT32&&i+2<n&&ip[i+2].op==I64_EQZ as byte):
+    ic=wasm_fold.inv_icmp(op)
+    if ic!=0:
+     ip[i].op=ic as byte;ip[i+1].op=DEL;ch=true
+     if op2==I64_ZEXT32 {ip[i+2].op=DEL;i++}
+     i+=2;continue
    if op==I32_EQZ&&op2==IF&&_swap_if_else(ip,i+1,tmp) {ip[i].op=DEL;ch=true;i++;continue}
    if op==LGET&&op2==LSET&&ip[i].a==ip[i+1].a {ip[i].op=DEL;ip[i+1].op=DEL;ch=true;i+=2;continue}
    if op==LSET&&op2==LGET&&ip[i].a==ip[i+1].a {ip[i].op=LTEE as byte;ip[i+1].op=DEL;ch=true;i+=2;continue}

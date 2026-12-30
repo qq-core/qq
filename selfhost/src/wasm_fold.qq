@@ -1,37 +1,32 @@
 // Integer constant folding for the Wasm peephole pass.
 import wasm_enc.*
-import wasm_peep: DEL,WInsn,is_bool_op,inv_icmp,expr_depth
+import ast.*
+import wasm_peep: DEL,WInsn,is_bool_op,expr_depth
+
+// Each width has the same comparison order, with signed before unsigned.
+const _CMP byte[10]=[BO_EQ,BO_NE,BO_LT,BO_LT,BO_GT,BO_GT,BO_LE,BO_LE,BO_GE,BO_GE]
+const _BITS byte[6]=[BO_AND,BO_OR,BO_XOR,BO_SHL,BO_SHR,BO_SHR]
+
+_signed(op uint) bool: op in I64_LT_S,I64_GT_S,I64_LE_S,I64_GE_S,I64_SHR_S
+
+pkg inv_icmp(op uint) uint:
+ delta=if I32_EQ<=op<=I32_GE_U: I64_EQ-I32_EQ else: 0
+ if delta==0&&!(I64_EQ<=op<=I64_GE_U): return 0
+ code=op+delta
+ wasm_scalar.i64_opcode(bk_util.inv_cmp(_CMP[code-I64_EQ]),_signed(code))-delta
 
 _fold_bin(op,a,b uint,is64 bool) ?uint:
  if !is64:
-  // The two widths use the same opcode order within each group.
-  if I32_EQ <=op <=I32_GE_U: op+=I64_EQ - I32_EQ
-  elif I32_ADD <=op <=I32_MUL||I32_AND <=op <=I32_SHR_U: op+=I64_ADD - I32_ADD
+  if I32_EQ<=op<=I32_GE_U: op+=I64_EQ-I32_EQ
+  elif I32_ADD<=op<=I32_MUL||I32_AND<=op<=I32_SHR_U: op+=I64_ADD-I32_ADD
   else: return none
-  signed=op in I64_LT_S,I64_GT_S,I64_LE_S,I64_GE_S,I64_SHR_S
-  a=if signed: ((a as i32) as int) as uint else: a & 0xffffffff
-  b=if op>=I64_SHL: b & 31 elif signed: ((b as i32) as int) as uint else: b & 0xffffffff
- as_=a as int;bs=b as int;sh=b & 63
- if op==I64_ADD: return a+b
- if op==I64_SUB: return a - b
- if op==I64_MUL: return a * b
- if op==I64_AND: return a & b
- if op==I64_OR: return a|b
- if op==I64_XOR: return a^b
- if op==I64_SHL: return a <<sh
- if op==I64_SHR_S: return (as_>>(sh as int)) as uint
- if op==I64_SHR_U: return a>>sh
- if op==I64_EQ: return if a==b: 1 else: 0
- if op==I64_NE: return if a!=b: 1 else: 0
- if op==I64_LT_S: return if as_ < bs: 1 else: 0
- if op==I64_LT_U: return if a < b: 1 else: 0
- if op==I64_GT_S: return if as_ > bs: 1 else: 0
- if op==I64_GT_U: return if a > b: 1 else: 0
- if op==I64_LE_S: return if as_ <=bs: 1 else: 0
- if op==I64_LE_U: return if a <=b: 1 else: 0
- if op==I64_GE_S: return if as_>=bs: 1 else: 0
- if op==I64_GE_U: return if a>=b: 1 else: 0
- none
+ signed=_signed(op)
+ if !is64:
+  a=if signed: ((a as i32) as int) as uint else: a&0xffffffff
+  b=if op>=I64_SHL: b&31 elif signed: ((b as i32) as int) as uint else: b&0xffffffff
+ if I64_EQ<=op<=I64_GE_U: return int_eval.word(_CMP[op-I64_EQ],a,b,signed)
+ if I64_ADD<=op<=I64_MUL: return int_eval.word(BO_ADD+(op-I64_ADD),a,b,false)
+ if I64_AND<=op<=I64_SHR_U: int_eval.word(_BITS[op-I64_AND],a,b,signed) else: none
 
 _try_fold_select01(ip []WInsn,i uint,is64 bool) bool:
  v0=ip[i].a;v1=ip[i+1].a
