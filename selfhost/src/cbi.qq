@@ -158,7 +158,8 @@ _emit_iface_call(g *CGen, ex ast.Expr, ei, ci ExprInfo):
 
 _emit_fn_call(g *CGen, ex ast.Expr, ei, ci ExprInfo):
  fid = ci.r1; f = g.sm.fns[fid]
- if !g.trace&&ci.rk==RK_FN&&ex.ival==1&&intrinsic.is_sqrt(f.intrinsic):
+ if (!g.trace&&ci.rk==RK_FN&&ex.ival==1&&intrinsic.is_sqrt(f.intrinsic)&&
+  !(if plan=g.coverage: fid<plan.functions.len&&plan.functions[fid]!=ast.NO else: false)):
   eb_m=g.eb.len;cval.emit_coerce(g,g.sm.ctx.cargs[ex.d].val,f.ret);av_n=g.eb.len - eb_m
   tm=next_tmp(g);qm=next_tmp(g);dbl=f.ret==T_F64
   w(g,if dbl: "double " else: "float ");w_tm(g,tm)
