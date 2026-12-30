@@ -179,8 +179,26 @@ def split_qq_tests(src):
     return "".join(out), "".join(tests)
 
 
-def strip_qq_tests(src):
-    return split_qq_tests(src)[0]
+def qq_sources(qq_bin, path, source, env):
+    code, tests = split_qq_tests(source)
+    pretty = subprocess.run([str(qq_bin), "fmt", "--pretty", str(path)], cwd=ROOT, env=env,
+                            capture_output=True, text=True, check=True, timeout=30).stdout
+    formatted, formatted_tests = split_qq_tests(pretty)
+    if not formatted.strip() or bool(tests) != bool(formatted_tests):
+        raise ValueError(f"qq fmt --pretty did not preserve the benchmark layout in {path}")
+    return {"qq_code": code, "qq_tests": tests, "qq_pretty": formatted}
+
+
+def cpu_model():
+    try:
+        with Path("/proc/cpuinfo").open(encoding="utf-8") as info:
+            for line in info:
+                key, _, value = line.partition(":")
+                if key.strip() == "model name":
+                    return value.strip()
+    except OSError:
+        pass
+    return None
 
 
 def check_qq_task(qq_bin, src_path, env):
@@ -216,20 +234,16 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
 
     # Collect all sources for single-pass tokenization
     tok_inputs = {}
-    src_stats = {}
     lang_exts = [("qq", "prog.qq"), ("c", "prog.c"), ("rs", "prog.rs"), ("go", "prog.go"), ("py", "prog.py")]
     for t in tasks:
-        src_stats[t] = {}
         for lang, fname in lang_exts:
             p = TASKS_DIR / t / fname
             if p.is_file():
                 text = p.read_text(encoding="utf-8")
                 tok_inputs[f"{t}:{lang}"] = text
-                src_stats[t][lang] = {"chars": len(text), "loc": len(text.splitlines())}
                 if lang == "qq":
-                    code_only = strip_qq_tests(text)
-                    tok_inputs[f"{t}:qq_code"] = code_only
-                    src_stats[t]["qq_code"] = {"chars": len(code_only), "loc": len(code_only.splitlines())}
+                    for key, part in qq_sources(qq_bin, p, text, env).items():
+                        tok_inputs[f"{t}:{key}"] = part
 
     snippets = [(label, tot_source(tok_inputs[f"01_tot:{lang}"])) for lang, label in TOT_LANGS]
     ilo_tot = (TASKS_DIR / "01_tot" / "ilo_calibration.txt").read_text(encoding="utf-8").strip()
@@ -238,14 +252,17 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
     for label, snippet in snippets:
         key = f"cal:{label}"
         tok_inputs[key] = snippet
-        cal_rows.append({"label": label, "source": snippet, "chars": len(snippet), "key": key})
+        cal_rows.append({"label": label, "source": snippet, "key": key})
 
     toks = tokenize_batch(tok_inputs)
+
+    def counts(key):
+        text = tok_inputs[key]
+        tokens = toks[key] if toks else {"o200k": None, "cl100k": None}
+        return dict(tokens, chars=len(text), loc=len(text.splitlines()))
+
     for row in cal_rows:
-        tinfo = toks[row["key"]] if toks else {"o200k": None, "cl100k": None}
-        row["o200k"] = tinfo["o200k"]
-        row["cl100k"] = tinfo["cl100k"]
-        del row["key"]
+        row.update(counts(row.pop("key")))
 
     results = []
     receipt_builds = []
@@ -269,12 +286,9 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
                     "possible_leaks": safe["possible_leaks"],
                     "proved": safe["proved"],
                 },
-                "qq_code": {
-                    "o200k": toks[f"{t}:qq_code"]["o200k"] if toks else None,
-                    "cl100k": toks[f"{t}:qq_code"]["cl100k"] if toks else None,
-                    "chars": src_stats[t]["qq_code"]["chars"],
-                    "loc": src_stats[t]["qq_code"]["loc"],
-                },
+                "qq_code": counts(f"{t}:qq_code"),
+                "qq_tests": counts(f"{t}:qq_tests"),
+                "qq_pretty": counts(f"{t}:qq_pretty"),
                 "langs": {},
             }
             expected_out = None
@@ -285,13 +299,8 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
                     expected_out = stdout
                 elif stdout != expected_out:
                     raise ValueError(f"{t} {key} printed {stdout!r}, expected {expected_out!r}")
-                st = src_stats[t][src_lang]
-                tk = toks[f"{t}:{src_lang}"] if toks else {"o200k": None, "cl100k": None}
                 lang = {
-                    "o200k": tk["o200k"],
-                    "cl100k": tk["cl100k"],
-                    "chars": st["chars"],
-                    "loc": st["loc"],
+                    **counts(f"{t}:{src_lang}"),
                     "compile_ms": round(compile_ms, 2) if compile_ms is not None else None,
                     "run_ms": round(run_ms, 2),
                     "bin_bytes": bin_bytes,
@@ -368,6 +377,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
 
     meta = {
         "platform": f"{platform.system()} {platform.machine()}",
+        "cpu_model": cpu_model(),
         "cpu_affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
         "qq": tool_version([str(qq_bin), "--version"]),
         "suite_source_revision": source_revision(),

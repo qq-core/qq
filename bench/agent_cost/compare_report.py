@@ -18,6 +18,19 @@ def _size_table(rows, langs, size_key):
         yield f"| `{row['task']}` | " + " | ".join(cells) + " |"
 
 
+def _token_pair(counts):
+    return f"{fmt_num(counts['o200k'])} / {fmt_num(counts['cl100k'])}"
+
+
+def _totals(parts):
+    parts = list(parts)
+    totals = {}
+    for key in ("o200k", "cl100k", "chars", "loc"):
+        values = [part.get(key) for part in parts]
+        totals[key] = sum(values) if None not in values else None
+    return totals
+
+
 def render_markdown(report):
     m = report["meta"]
     lines = []
@@ -25,14 +38,18 @@ def render_markdown(report):
     lines.append(f"# Shared-task source and runtime (`qq v{ver}`)")
     lines.append("")
     tools = ", ".join(f"`{m[k]}`" for k in ("qq", "clang", "rustc", "go", "python3") if m[k])
+    hardware = f", `{m['cpu_model']}`" if m.get("cpu_model") else ""
     affinity = m.get("cpu_affinity")
-    cpu_text = f" CPUs `{','.join(map(str, affinity))}`." if affinity else ""
+    if affinity:
+        label = "CPU" if len(affinity) == 1 else "CPUs"
+        hardware += f", {label} `{','.join(map(str, affinity))}`"
     lines.append(
-        f"Measured on `{m['platform']}` with {tools}.{cpu_text} "
+        f"Measured on `{m['platform']}`{hardware} with {tools}. "
         f"Benchmark checkout HEAD is `{m.get('suite_source_revision') or 'unavailable'}`. "
         f"The qq binary SHA-256 is `{m['qq_sha256']}`. Tokenizer `{m['tokenizer']}`. "
-        f"Each task uses {m['compile_runs']} compile samples and {m['exec_runs']} timed samples "
-        f"after a {m['warmup']}-run warm-up."
+        f"We timed {m['compile_runs']} builds per compiled program. "
+        f"We timed {m['exec_runs']} runs per program after {m['warmup']} warm-up "
+        f"{'run' if m['warmup'] == 1 else 'runs'}."
     )
     lines.append("")
     lines.append(
@@ -67,33 +84,10 @@ def render_markdown(report):
         "`o200k` vs `qq` (code-only) |"
     )
     lines.append("| --- | ---: | ---: | ---: | ---: | ---: |")
-    totals = {}
-    totals["qq_code"] = {
-        "o200k": (
-            sum(r["qq_code"]["o200k"] for r in report["tasks"])
-            if report["tasks"][0]["qq_code"]["o200k"] is not None else None
-        ),
-        "cl100k": (
-            sum(r["qq_code"]["cl100k"] for r in report["tasks"])
-            if report["tasks"][0]["qq_code"]["cl100k"] is not None else None
-        ),
-        "chars": sum(r["qq_code"]["chars"] for r in report["tasks"]),
-        "loc": sum(r["qq_code"]["loc"] for r in report["tasks"]),
-    }
+    totals = {"qq_code": _totals(row["qq_code"] for row in report["tasks"])}
     for k, _ in langs_src:
-        if all(k in r["langs"] for r in report["tasks"]):
-            totals[k] = {
-                "o200k": (
-                    sum(r["langs"][k]["o200k"] for r in report["tasks"])
-                    if report["tasks"][0]["langs"][k]["o200k"] is not None else None
-                ),
-                "cl100k": (
-                    sum(r["langs"][k]["cl100k"] for r in report["tasks"])
-                    if report["tasks"][0]["langs"][k]["cl100k"] is not None else None
-                ),
-                "chars": sum(r["langs"][k]["chars"] for r in report["tasks"]),
-                "loc": sum(r["langs"][k]["loc"] for r in report["tasks"]),
-            }
+        if all(k in row["langs"] for row in report["tasks"]):
+            totals[k] = _totals(row["langs"][k] for row in report["tasks"])
     qq_code_o = totals["qq_code"]["o200k"]
     qq_o = totals["qq"]["o200k"]
     ordered_rows = [("qq_code", "`qq` (code-only, excl. `test`)"), *langs_src]
@@ -120,13 +114,32 @@ def render_markdown(report):
     )
     lines.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |")
     for r in report["tasks"]:
-        qc = r["qq_code"]
-        cells = [f"{fmt_num(qc['o200k'])} / {fmt_num(qc['cl100k'])}"]
+        cells = [_token_pair(r["qq_code"])]
         for k, _ in langs_src:
-            d = r["langs"].get(k)
-            cells.append(f"{fmt_num(d['o200k'])} / {fmt_num(d['cl100k'])}" if d else "—")
+            cells.append(_token_pair(r["langs"][k]) if k in r["langs"] else "—")
         lines.append(f"| `{r['task']}` | " + " | ".join(cells) + f" | `{r['stdout']}` |")
     lines.append("")
+
+    if all("qq_pretty" in row and "qq_tests" in row for row in report["tasks"]):
+        lines.append("### Formatting and inline tests (`o200k_base` / `cl100k_base`)")
+        lines.append("")
+        lines.append(
+            "We count qq production code as written and after `qq fmt --pretty`. "
+            "We count the original test blocks separately. Tokens can span block boundaries, "
+            "so adding the two parts can give a different count from the whole file. "
+            "All builds use the checked-in files."
+        )
+        lines.append("")
+        lines.append("| Task | Production as written | Production formatted | Tests only |")
+        lines.append("| --- | ---: | ---: | ---: |")
+        keys = ("qq_code", "qq_pretty", "qq_tests")
+        for row in report["tasks"]:
+            cells = [_token_pair(row[key]) for key in keys]
+            lines.append(f"| `{row['task']}` | " + " | ".join(cells) + " |")
+        cells = [_token_pair(totals["qq_code"])]
+        cells.extend(_token_pair(_totals(row[key] for row in report["tasks"])) for key in keys[1:])
+        lines.append("| **Total** | " + " | ".join(cells) + " |")
+        lines.append("")
 
     # Table 3: Compile latency (ms)
     langs_cmp = [("qq", "`qq build --release`"), ("c", "`clang -O3`"), ("rust", "`rustc -O`"), ("go", "`go build`")]
@@ -227,6 +240,11 @@ def render_markdown(report):
     lines.append(
         "The `05_crc32` task uses bundled `std/bytes.crc32`. Rust and C update a 256-entry table one byte at a time, "
         "while Go and Python use their standard-library CRC-32 helpers."
+    )
+    lines.append("")
+    lines.append(
+        "For `06_cli_filter`, qq, Rust, Go and Python use their string search routines. "
+        "C uses `memchr` and `memcmp` to find and check candidates."
     )
     if qq_code_o is not None and qq_o is not None:
         lines.append("")

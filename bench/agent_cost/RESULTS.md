@@ -1,8 +1,9 @@
-# Shared-task source and runtime (`qq v0.8.19`)
+# Shared-task source and runtime (`qq v0.8.23`)
 
-Measured on `Linux x86_64` with `qq 0.8.19`, `Ubuntu clang version 18.1.3 (1ubuntu1)`, `rustc 1.100.1 (20ddd0171 2026-11-25)`, `go version go1.22.2 linux/amd64`, `Python 3.12.3`. CPUs `12,13,14,15`. The qq source revision is `a2e1f49a96958580e41931507dd87d3d37bd0f01` and binary SHA-256 is `41c8f6a0c5a0ffc973230be316e8648c53ce57dc12081baf0a06d89f87206f6c`. Tokenizer `js-tiktoken (o200k_base, cl100k_base)`. Each task uses 3 compile samples and 5 timed samples after a 1-run warm-up.
+Measured on `Linux x86_64`, `Intel(R) Core(TM) i9-14900K`, CPU `14` with `qq 0.8.23`, `Ubuntu clang version 18.1.3 (1ubuntu1)`, `rustc 1.100.1 (20ddd0171 2026-11-25)`, `go version go1.22.2 linux/amd64`, `Python 3.12.3`. Benchmark checkout HEAD is `725d317e15bfea853d9ecf19518989b6a415817e`. The qq binary SHA-256 is `b9f8fbf6972e892bc0d5e2e043ca8fc46b4dde9afe47122d7d0bf1c47f5565c7`. Tokenizer `js-tiktoken (o200k_base, cl100k_base)`. We timed 3 builds per compiled program. We timed 5 runs per program after 1 warm-up run.
 
-Tables 1 and 2 count both full `.qq` files and code excluding top-level `test` blocks. The benchmark uses `qq build --release` and the default target and optimisation settings. On Linux x86-64 that selects `native` with Clang `-O3`. Each build writes a fresh binary. Compiler caches remain enabled where configured. The benchmark compares decoded stdout after trimming surrounding whitespace.
+Tables 1 and 2 count full `.qq` files and code excluding top-level `test` blocks. The benchmark uses `qq build --release` with the default target and optimisation settings. Each build writes a fresh binary. Compiler caches remain enabled where configured. Stdout must match byte for byte across runs and languages. The table trims surrounding whitespace for display.
+All qq executables used `native`. Untimed build receipts match their artifact digests.
 
 ## 1. Source Token & Size Totals Across 7 Tasks
 
@@ -13,7 +14,7 @@ Tables 1 and 2 count both full `.qq` files and code excluding top-level `test` b
 | `Python 3` | 1,375 | 1,371 | 3,918 | 145 | +1.7% |
 | `Rust` | 2,275 | 2,271 | 6,530 | 219 | +68.3% |
 | `Go` | 1,785 | 1,786 | 4,825 | 252 | +32.0% |
-| `C` | 3,125 | 3,120 | 8,985 | 313 | +131.1% |
+| `C` | 3,200 | 3,194 | 9,292 | 319 | +136.7% |
 
 ## 2. Per-Task Token Counts (`o200k_base` / `cl100k_base`)
 
@@ -24,60 +25,89 @@ Tables 1 and 2 count both full `.qq` files and code excluding top-level `test` b
 | `03_csv_sum` | 245 / 244 | 269 / 268 | 208 / 206 | 293 / 292 | 313 / 312 | 672 / 670 | `144000240000` |
 | `04_kv_json` | 279 / 279 | 303 / 303 | 261 / 261 | 662 / 662 | 330 / 330 | 791 / 788 | `57600240000` |
 | `05_crc32` | 85 / 85 | 108 / 108 | 60 / 58 | 237 / 237 | 100 / 98 | 296 / 296 | `1331417882` |
-| `06_cli_filter` | 285 / 285 | 313 / 313 | 277 / 277 | 358 / 358 | 404 / 404 | 582 / 582 | `7502375000` |
+| `06_cli_filter` | 285 / 285 | 313 / 313 | 277 / 277 | 358 / 358 | 404 / 404 | 657 / 656 | `7502375000` |
 | `07_ringbuf` | 231 / 231 | 273 / 273 | 315 / 315 | 394 / 391 | 324 / 326 | 401 / 401 | `1376490270136280511` |
+
+### Formatting and inline tests (`o200k_base` / `cl100k_base`)
+
+We count qq production code as written and after `qq fmt --pretty`. We count the original test blocks separately. Tokens can span block boundaries, so adding the two parts can give a different count from the whole file. All builds use the checked-in files.
+
+| Task | Production as written | Production formatted | Tests only |
+| --- | ---: | ---: | ---: |
+| `01_tot` | 113 / 113 | 120 / 120 | 38 / 38 |
+| `02_fib_dp` | 114 / 114 | 120 / 120 | 16 / 16 |
+| `03_csv_sum` | 245 / 244 | 251 / 250 | 24 / 24 |
+| `04_kv_json` | 279 / 279 | 288 / 288 | 24 / 24 |
+| `05_crc32` | 85 / 85 | 91 / 91 | 23 / 23 |
+| `06_cli_filter` | 285 / 285 | 293 / 293 | 28 / 28 |
+| `07_ringbuf` | 231 / 231 | 247 / 247 | 42 / 42 |
+| **Total** | 1,352 / 1,351 | 1,410 / 1,409 | 195 / 195 |
 
 ## 3. Compile Latency (Median ms)
 
 | Task | `qq build --release` | `clang -O3` | `rustc -O` | `go build` |
 | --- | ---: | ---: | ---: | ---: |
-| `01_tot` | 56.1 | 51.1 | 53.5 | 76.4 |
-| `02_fib_dp` | 68.5 | 60.4 | 79.3 | 103.9 |
-| `03_csv_sum` | 227.9 | 77.3 | 110.6 | 90.7 |
-| `04_kv_json` | 499.6 | 77.7 | 115.8 | 171.8 |
-| `05_crc32` | 113.1 | 59.7 | 69.8 | 99.4 |
-| `06_cli_filter` | 217.2 | 64.5 | 238.2 | 97.7 |
-| `07_ringbuf` | 72.0 | 60.5 | 74.2 | 107.4 |
-| **Median** | **113.1** | **60.5** | **79.3** | **99.4** |
+| `01_tot` | 66.8 | 50.6 | 56.8 | 102.3 |
+| `02_fib_dp` | 74.5 | 58.4 | 62.5 | 103.9 |
+| `03_csv_sum` | 166.9 | 61.2 | 99.4 | 101.2 |
+| `04_kv_json` | 423.2 | 65.5 | 87.1 | 128.9 |
+| `05_crc32` | 107.5 | 54.0 | 61.5 | 105.6 |
+| `06_cli_filter` | 224.2 | 58.1 | 190.8 | 102.5 |
+| `07_ringbuf` | 70.7 | 49.5 | 58.9 | 96.8 |
+| **Median** | **107.5** | **58.1** | **62.5** | **102.5** |
 
 ## 4. Runtime Latency (Median ms, Includes Process Startup)
 
 | Task | `qq build --release` | `clang -O3` | `rustc -O` | `go build` | `Python 3` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `01_tot` | 3.56 | 3.45 | 3.11 | 4.70 | 198.16 |
-| `02_fib_dp` | 7.85 | 8.00 | 10.73 | 10.51 | 686.13 |
-| `03_csv_sum` | 5.68 | 5.80 | 8.72 | 27.02 | 101.39 |
-| `04_kv_json` | 11.31 | 18.97 | 16.91 | 270.36 | 439.56 |
-| `05_crc32` | 0.53 | 8.43 | 8.86 | 0.99 | 10.74 |
-| `06_cli_filter` | 2.69 | 17.00 | 3.79 | 3.17 | 29.67 |
-| `07_ringbuf` | 2.31 | 1.27 | 1.62 | 4.76 | 350.80 |
+| `01_tot` | 4.48 | 3.52 | 3.09 | 5.55 | 184.47 |
+| `02_fib_dp` | 9.17 | 8.87 | 8.85 | 10.06 | 639.13 |
+| `03_csv_sum` | 4.66 | 6.55 | 9.45 | 24.94 | 85.56 |
+| `04_kv_json` | 7.42 | 15.78 | 11.89 | 224.04 | 351.03 |
+| `05_crc32` | 0.46 | 9.00 | 8.95 | 1.75 | 10.57 |
+| `06_cli_filter` | 2.36 | 1.75 | 3.52 | 2.68 | 24.97 |
+| `07_ringbuf` | 1.38 | 1.03 | 1.32 | 4.18 | 232.07 |
 
-## 5. Output Binary Size (Bytes)
+## 5. Executable File Sizes as Built (Bytes)
+
+These sizes include any symbols and debug sections left by the build. Shared libraries and external runtime files are outside these totals.
 
 | Task | `qq build --release` | `clang -O3` | `rustc -O` | `go build` |
 | --- | ---: | ---: | ---: | ---: |
-| `01_tot` | 16,096 | 16,008 | 4,492,632 | 1,894,157 |
-| `02_fib_dp` | 16,096 | 16,008 | 4,493,624 | 1,894,281 |
-| `03_csv_sum` | 16,440 | 16,040 | 4,493,944 | 1,918,583 |
-| `04_kv_json` | 24,760 | 16,040 | 4,493,960 | 2,425,096 |
-| `05_crc32` | 24,504 | 16,040 | 4,494,040 | 1,905,459 |
-| `06_cli_filter` | 20,584 | 16,192 | 4,501,752 | 1,916,649 |
-| `07_ringbuf` | 16,400 | 16,064 | 4,492,840 | 1,898,390 |
+| `01_tot` | 16,096 | 16,008 | 4,492,632 | 1,894,173 |
+| `02_fib_dp` | 16,096 | 16,008 | 4,493,624 | 1,894,297 |
+| `03_csv_sum` | 20,640 | 16,040 | 4,493,944 | 1,918,599 |
+| `04_kv_json` | 24,896 | 16,040 | 4,493,960 | 2,425,104 |
+| `05_crc32` | 24,504 | 16,040 | 4,494,040 | 1,905,483 |
+| `06_cli_filter` | 20,688 | 16,240 | 4,501,752 | 1,916,681 |
+| `07_ringbuf` | 16,520 | 16,064 | 4,492,856 | 1,898,414 |
 
-## 6. Introductory `tot` Function Calibration (Source-Token-Only for `ilo`)
+### Stripped Copies (Bytes)
 
-The `ilo` spelling comes from the `ilo-lang/ilo` README. This calibration compares source text only.
+Scratch copies made with `llvm-strip --strip-all` (`llvm-strip, compatible with GNU strip Ubuntu LLVM version 18.1.3`). Each copy matched the timed executable's stdout byte for byte. These sizes still include any statically linked runtime code.
+
+| Task | `qq build --release` | `clang -O3` | `rustc -O` | `go build` |
+| --- | ---: | ---: | ---: | ---: |
+| `01_tot` | 14,376 | 14,368 | 337,256 | 1,231,944 |
+| `02_fib_dp` | 14,376 | 14,368 | 338,248 | 1,231,944 |
+| `03_csv_sum` | 18,504 | 14,368 | 338,568 | 1,248,392 |
+| `04_kv_json` | 22,600 | 14,368 | 338,584 | 1,594,920 |
+| `05_crc32` | 22,576 | 14,368 | 338,664 | 1,240,168 |
+| `06_cli_filter` | 18,512 | 14,400 | 344,960 | 1,248,392 |
+| `07_ringbuf` | 14,408 | 14,376 | 337,480 | 1,236,040 |
+
+## 6. Introductory `tot` Function Calibration
+
+This table counts source text only. The five benchmark rows use the checked-in task programs. The `ilo` row uses its README sample for reference.
 
 | Source | Characters | `o200k_base` | `cl100k_base` |
 | --- | ---: | ---: | ---: |
-| qq (inferred ret) | 31 | 16 | 16 |
-| qq (explicit ret) | 35 | 18 | 18 |
-| ilo (README verbatim, src-only) | 36 | 20 | 20 |
-| Python (short names) | 37 | 16 | 16 |
-| Python (typed) | 92 | 36 | 36 |
-| Rust | 77 | 39 | 39 |
-| Go | 74 | 30 | 30 |
-| C | 94 | 32 | 32 |
+| qq | 46 | 24 | 24 |
+| Python | 92 | 36 | 36 |
+| Rust | 89 | 43 | 43 |
+| Go | 75 | 31 | 31 |
+| C | 113 | 36 | 36 |
+| ilo (README sample) | 36 | 20 | 20 |
 
 ## 7. `qq` Safety & Differential Verification Summary
 
@@ -85,20 +115,20 @@ The `ilo` spelling comes from the `ilo-lang/ilo` README. This calibration compar
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `01_tot` | PASS | `true` | 0 | 0 | 0 | 0 | 0 | 2 |
 | `02_fib_dp` | PASS | `true` | 0 | 0 | 0 | 0 | 0 | 1 |
-| `03_csv_sum` | PASS | `true` | 0 | 0 | 128 | 0 | 0 | 149 |
-| `04_kv_json` | PASS | `true` | 0 | 0 | 139 | 0 | 0 | 243 |
-| `05_crc32` | PASS | `true` | 0 | 0 | 132 | 0 | 0 | 271 |
-| `06_cli_filter` | PASS | `true` | 0 | 0 | 128 | 0 | 0 | 149 |
+| `03_csv_sum` | PASS | `true` | 0 | 0 | 70 | 0 | 0 | 194 |
+| `04_kv_json` | PASS | `true` | 0 | 0 | 77 | 0 | 0 | 332 |
+| `05_crc32` | PASS | `true` | 0 | 0 | 72 | 0 | 0 | 336 |
+| `06_cli_filter` | PASS | `true` | 0 | 0 | 70 | 0 | 0 | 194 |
 | `07_ringbuf` | PASS | `true` | 0 | 0 | 0 | 0 | 0 | 0 |
 
 ## 8. qq Summary
 
-Across tasks, `qq build --release` median compile time was `113.1 ms` and median binary size was `16,440 B`.
+Across tasks, `qq build --release` median compile time was `107.5 ms` and median executable size as built was `20,640 B`.
 
 The `04_kv_json` task uses `std/json` in qq, the Go and Python standard JSON decoders, and task-specific scanners in Rust and C that extract only `ok` and `cost` from this fixed fixture.
 
 The `05_crc32` task uses bundled `std/bytes.crc32`. Rust and C update a 256-entry table one byte at a time, while Go and Python use their standard-library CRC-32 helpers.
 
-On Linux x86-64, the default qq C11 runtime includes a CPUID-gated PCLMULQDQ/SSE4.1 path for inputs of 64 bytes or more and a slicing-by-8 fallback.
+For `06_cli_filter`, qq, Rust, Go and Python use their string search routines. C uses `memchr` and `memcmp` to find and check candidates.
 
 qq source totaled `1,352` `o200k_base` tokens for code alone and `1,547` including tests.

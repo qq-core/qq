@@ -49,6 +49,36 @@ class ReportTests(unittest.TestCase):
             with self.subTest(source=source), self.assertRaisesRegex(ValueError, "complete top-level tot"):
                 compare.tot_source(source)
 
+    def test_source_counts_preserve_raw_and_separate_tests(self):
+        original = 'start():\n x=1\n\ntest "first":\n assert(true)\n\nend(): 2\n'
+        pretty = 'start():\n    x = 1\n\ntest "first":\n    assert(true)\n\nend(): 2\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "prog.qq"
+            path.write_text(original, encoding="utf-8")
+            with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, pretty)) as fmt:
+                parts = compare.qq_sources("measured-qq", path, original, {})
+            self.assertEqual(fmt.call_args.args[0], ["measured-qq", "fmt", "--pretty", str(path)])
+            self.assertTrue(fmt.call_args.kwargs["check"])
+            self.assertEqual(path.read_text(encoding="utf-8"), original)
+            self.assertEqual(parts["qq_code"], "start():\n x=1\n\nend(): 2\n")
+            self.assertEqual(parts["qq_tests"], 'test "first":\n assert(true)\n\n')
+            self.assertEqual(parts["qq_pretty"], "start():\n    x = 1\n\nend(): 2\n")
+            with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, "")), \
+                    self.assertRaisesRegex(ValueError, "fmt"):
+                compare.qq_sources("measured-qq", path, original, {})
+
+    def test_format_counts_keep_independent_totals(self):
+        data = report()
+        first = data["tasks"][0]
+        first.update(qq_tests=dict(o200k=6, cl100k=7), qq_pretty=dict(o200k=9, cl100k=11))
+        data["tasks"].append(dict(first, task="second", qq_tests=dict(o200k=1, cl100k=2)))
+        text = render_markdown(data)
+        self.assertIn("| `fixture` | 8 / 14 | 9 / 11 | 6 / 7 |", text)
+        self.assertIn("| **Total** | 16 / 28 | 18 / 22 | 7 / 9 |", text)
+        self.assertIn("qq fmt --pretty", text)
+        data["tasks"][1]["qq_pretty"] = dict(o200k=None, cl100k=11)
+        self.assertIn("| **Total** | 16 / 28 | — / 22 | 7 / 9 |", render_markdown(data))
+
     def test_inconsistent_output(self):
         for outputs, warmup in (((b"1", b"2"), 0), ((b"42\n", b" 42\t"), 0), ((b"42\n", b"42\r\n"), 1)):
             runs = [subprocess.CompletedProcess([], 0, out) for out in outputs]
@@ -58,6 +88,8 @@ class ReportTests(unittest.TestCase):
 
     def test_cross_language_stdout_before_display(self):
         def invoke(cmd, **kwargs):
+            if cmd[:3] == ["qq", "fmt", "--pretty"]:
+                return subprocess.CompletedProcess(cmd, 0, Path(cmd[3]).read_text(encoding="utf-8"))
             if cmd[0] == "qq":
                 Path(cmd[cmd.index("-o") + 1]).write_bytes(b"executable")
                 return subprocess.CompletedProcess(cmd, 0, b"")
@@ -94,6 +126,8 @@ class ReportTests(unittest.TestCase):
         def invoke(cmd, **kwargs):
             if cmd[0] == "git":
                 return subprocess.CompletedProcess(cmd, 0, "a" * 40)
+            if cmd[:3] == ["qq", "fmt", "--pretty"]:
+                return subprocess.CompletedProcess(cmd, 0, Path(cmd[3]).read_text(encoding="utf-8"))
             if cmd[0] == "qq":
                 self.assertEqual(cmd[:3], ["qq", "build", "--release"])
                 path = Path(cmd[cmd.index("-o") + 1])
@@ -132,13 +166,18 @@ class ReportTests(unittest.TestCase):
                 self.assertTrue(data["tasks"])
                 self.assertEqual(data["meta"]["suite_source_revision"], "a" * 40)
                 count = len(data["tasks"])
-                self.assertEqual(runner.call_count, 3 * count + 1)
+                self.assertEqual(runner.call_count, 4 * count + 1)
                 self.assertEqual(builds[count:], [cmd + ["--receipt", "-"] for cmd in builds[:count]])
                 expected = ["build", "run"] * count + ["receipt"] * count
                 self.assertEqual(events, expected + (["strip"] * count if tool else []))
                 self.assertEqual(data["meta"].get("strip_tool"), tool)
                 for task in data["tasks"]:
                     self.assertEqual(list(task["langs"]), ["qq"])
+                    full = task["langs"]["qq"]
+                    for key in ("chars", "loc"):
+                        self.assertEqual(full[key], task["qq_code"][key] + task["qq_tests"][key])
+                    self.assertEqual(task["qq_pretty"], task["qq_code"])
+                    self.assertIsNone(task["qq_tests"]["o200k"])
                     self.assertEqual(task["langs"]["qq"]["bin_bytes"], len(b"executable"))
                     self.assertEqual(task["langs"]["qq"].get("stripped_bin_bytes"), 3 if tool else None)
                     self.assertEqual(task["qq_build_receipt"]["target"], "x86_64-linux")
@@ -222,6 +261,8 @@ class ReportTests(unittest.TestCase):
         self.assertIn("`04_kv_json` task uses `std/json`", text)
         self.assertIn("task-specific scanners in Rust and C", text)
         self.assertIn("`05_crc32` task uses bundled `std/bytes.crc32`", text)
+        self.assertIn("`06_cli_filter`", text)
+        self.assertIn("`memchr` and `memcmp`", text)
         self.assertIn("Build receipts are missing", text)
         self.assertNotIn("Clang `-O3`", text)
         self.assertNotIn("PCLMULQDQ", text)
