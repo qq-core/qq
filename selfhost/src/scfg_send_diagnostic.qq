@@ -1,6 +1,6 @@
-/// Attribute a structural Send failure to a field at a written SDK call.
+/// Attribute a Send or Sync failure to a field at a written SDK call.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_solve.*
-import safety_thread; import safety_util; import std/str
+import safety_thread;import safety_util;import scfg_split;import std/str;import std/vec
 
 pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  span=d.primary
@@ -43,6 +43,13 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  if ty==NO || ty==T_ERR: return ""
  if module=="par" && name=="go_void": return safety_thread.send_field_message(sm,ty,"'par.go_void' requires a Send type argument, got '","'")
  if module=="sync" && name=="chan": return safety_thread.send_field_message(sm,ty,"'Chan<",">' requires a Send element type")
- if module=="par" && name=="shared": return safety_thread.send_field_message(sm,ty,"'Shared<",">' requires a Send element type")
+ if module=="par"&&name=="shared":
+  if !safety_util.is_send_ty0(sm,ty):
+   return safety_thread.send_field_message(sm,ty,"'Shared<",">' requires a Send element type")
+  // A lock helps only when the entire payload can cross threads.
+  use seen=vec.new<uint>()
+  if scfg_split.check_send_ty(sm,ty,2,&seen)!=0: return ""
+  prefix=safety_thread.lock_qualifier(sm,span.file,ex.a,f.module)
+  return safety_thread.shared_message(sm,ty,prefix)
  if module=="par" && name=="shared_lock": return safety_thread.send_field_message(sm,ty,"'SharedLock<",">' requires a Send element type")
  ""

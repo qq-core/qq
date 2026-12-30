@@ -26,6 +26,10 @@ ThreadIssue.at_field(field uint) bool uses alloc:
   if field==NO: fields.clear() else: fields.push(field)
  true
 
+ThreadIssue.at_element() bool uses alloc:
+ if trace&&shared: fields.push(NO)
+ true
+
 _source_record(sm *Sema, ty uint) bool:
  sid=sm.source_record(ty)
  if sid==NO: return false
@@ -36,7 +40,20 @@ _typed_message(sm *Sema, ty uint, prefix, suffix str) str uses alloc mem:
  if ty==NO: return sm.ctx.sp.dup(suffix)
  trust { pool.join3(&sm.ctx.sp,prefix,owned.diagnostic_type(sm,ty),suffix) }
 
-ThreadIssue.message(sm *Sema) str uses alloc mem:
+_append_field_path(sm *Sema,b *Buf,fields const *Vec<uint>,prefix str) uses alloc mem:
+ n=fields.len
+ while n>0&&fields[n-1]==NO: n-=1
+ if n==0: return
+ b.push(prefix)
+ for i..n:
+  field=fields[n-1-i]
+  if field==NO: b.push("[]")
+  else:
+   if i>0: b.push_byte('.')
+   b.push(sm.sfields[field].name)
+ b.push("'")
+
+ThreadIssue.message(sm *Sema,lock ?uint) str uses alloc mem:
  if container!=NO:
   name=sm.structs[container].orig_name
   prefix=trust { pool.join3(&sm.ctx.sp,"'",name,"<") }
@@ -47,13 +64,15 @@ ThreadIssue.message(sm *Sema) str uses alloc mem:
  use b=str.buf_from("'")
  b.push(owned.diagnostic_type(sm,ty))
  b.push("'")
- if fields.len>0:
-  b.push(" in field '")
-  for i..fields.len:
-   if i>0: b.push_byte('.')
-   b.push(sm.sfields[fields[fields.len-1-i]].name)
-  b.push("'")
+ _append_field_path(sm,&b,&fields," in field '")
  b.push(" does not support shared reads (requires Sync)")
+ if qualifier=lock:
+  b.push(" (use ")
+  if qualifier==NO: b.push("shared_lock from std/par")
+  else:
+   b.push(sm.ctx.exprs[qualifier].s)
+   b.push(".shared_lock")
+  b.push(" and read via .with)")
  sm.ctx.sp.dup(b.as_str())
 
 _fresh(sc *safety_state.SCtx, fi, ln, col uint) bool uses alloc mem:
@@ -61,6 +80,20 @@ _fresh(sc *safety_state.SCtx, fi, ln, col uint) bool uses alloc mem:
 
 pkg emit_typed(sc *safety_state.SCtx, ty, fi, ln, col uint, prefix, suffix str) bool uses alloc mem io:
  if _fresh(sc,fi,ln,col): err_code(sc.sm.ctx,"E134",fi,ln,col,_typed_message(sc.sm,ty,prefix,suffix))
+ true
+
+// A speculative close can introduce thread checks in helpers that no live owner calls.
+// Inspect only new thread containers and cells. Actual drops still resolve on demand.
+pkg can_pre_close(sm *Sema,start uint) bool uses alloc mem:
+ use seen=vec.new<uint>()
+ use issue=ThreadIssue{container=NO fields=vec.new<uint>()}
+ for ty in start..sm.tys.len:
+  t=sm.tys[ty]
+  if t.kind!=K_STRUCT||!sm.structs[t.a].is_mono: continue
+  if !lambda.is_send_container(sm,ty)&&!safety_flags.is_cell_struct(sm,t.a): continue
+  // Reuse successful (type, mode) checks across roots, but bound the linear lookup.
+  if seen.len>=128: seen.clear()
+  if _thread_type(sm,ty,0,&seen,&issue): return false
  true
 
 // The same payload can occur behind a lock and in a directly shared field.
@@ -87,8 +120,10 @@ _thread_type(sm *Sema, ty, mode uint, seen *Vec<uint>, issue *ThreadIssue) bool 
    if _thread_type(sm,et,next,seen,issue): return true
   return false
  if k == K_STRUCT:
-  vb = sm.vec_buf_elem(ty); if vb == NO: vb = safety_flags.box_elem(sm, ty)
-  if vb != NO: return _thread_type(sm,vb,mode,seen,issue)
+  vb=sm.vec_buf_elem(ty)
+  if vb!=NO: return _thread_type(sm,vb,mode,seen,issue)&&issue.at_element()
+  elem=safety_flags.box_elem(sm,ty)
+  if elem!=NO: return _thread_type(sm,elem,mode,seen,issue)
   ce = safety_flags.cell_generic_elem(sm, t.a, "Cell")
   if ce != NO:
    if !safety_flags.is_view_free_ty0(sm, ce): return issue.typed(ce,"'Cell<",">' requires a view-free element type (cannot hold borrowed views or pointers)")
@@ -107,11 +142,12 @@ _thread_type(sm *Sema, ty, mode uint, seen *Vec<uint>, issue *ThreadIssue) bool 
     result=err_payload.slot_type(sm,c.start+i)
     if _thread_type(sm,result,2,seen,issue): return issue.at_field(NO)
   return false
- if k in K_PTR,K_OPT,K_SLICE,K_ARRAY: return _thread_type(sm,t.a,mode,seen,issue)
+ if k in K_ARRAY,K_SLICE: return _thread_type(sm,t.a,mode,seen,issue)&&issue.at_element()
+ if k in K_PTR,K_OPT: return _thread_type(sm,t.a,mode,seen,issue)
  if k == K_STRUCT:
   inv = owned.invoke(sm, t.a)
   if mode > 0 && inv != NO && (safety_util.fn_eff(sm.fns[inv]) & EFF_STATE) != 0:
-   return issue.typed(NO,"","owned closure with 'uses state' cannot run across threads (use par.SharedLock)")
+   return issue.typed(NO,"","owned closure with 'uses state' cannot run across threads")
   si = sm.structs[t.a]
   for i..si.f_n:
    field=si.f_s+i
@@ -127,13 +163,31 @@ _thread_type(sm *Sema, ty, mode uint, seen *Vec<uint>, issue *ThreadIssue) bool 
     if _thread_type(sm,ft,mode,seen,issue): return issue.at_field(NO)
  false
 
+// Return the written module expression, or NO when a reexport omits shared_lock.
+pkg lock_qualifier(sm *Sema,from,callee,owner uint) uint uses alloc mem:
+ if from>=sm.ctx.mods.len||sm.ctx.mods[from].file!=from||callee>=sm.ctx.exprs.len: return NO
+ cal=sm.ctx.exprs[callee]
+ if cal.kind!=EK_FIELD||cal.a>=sm.ctx.exprs.len: return NO
+ base=sm.ctx.exprs[cal.a]
+ if base.kind==EK_IDENT&&sm.lookup_member_mod(from,base.s,"shared_lock")==owner: return cal.a
+ NO
+
+pkg shared_message(sm *Sema,ty,lock uint) str uses alloc mem:
+ use seen=vec.new<uint>()
+ use issue=ThreadIssue{container=NO trace=true fields=vec.new<uint>()}
+ if !_thread_type(sm,ty,3,&seen,&issue)||!issue.shared: return ""
+ issue.message(sm,lock)
+
 pkg check_type(sc *safety_state.SCtx, ty, fi, ln, col, mode, callee uint) bool uses alloc mem io:
  use seen=vec.new<uint>()
  use issue=ThreadIssue{container=NO trace=fi!=NO fields=vec.new<uint>()}
  if !_thread_type(sc.sm,ty,mode,&seen,&issue): return false
  if !_fresh(sc,fi,ln,col): return true
- msg=issue.message(sc.sm)
- if callee!=NO && safety_borrow.can_lock_shared_payload(sc,callee): msg=trust { pool.join2(&sc.sm.ctx.sp,msg," (use par.shared_lock and read via .with)") }
+ lock ?uint=none
+ if callee!=NO&&issue.shared:
+  fid=sc.sm.einfo[callee].r1
+  if safety_borrow.can_lock_shared_payload(sc,fid): lock=lock_qualifier(sc.sm,fi,callee,sc.sm.fns[fid].module)
+ msg=issue.message(sc.sm,lock)
  sm=sc.sm; ctx=sm.ctx; at=SourceLoc{fi,ln,col}
  // Later implicit cleanup specializations can have different origins across stages.
  if sm.legacy_safety_runs==1 && sc.fid!=NO && fi<ctx.files.len && str.starts_with(ctx.files[fi].sdk_name,"std/"):
@@ -177,14 +231,8 @@ pkg send_field_message(sm *Sema, ty uint, prefix, suffix str) str uses alloc mem
  use b=str.buf_from(prefix)
  b.push(owned.diagnostic_type(sm,ty))
  b.push(suffix)
- b.push(". Field '")
- for i..fields.len:
-  field=fields[fields.len-1-i]
-  if field==NO: b.push("[]")
-  else:
-   if i>0: b.push_byte('.')
-   b.push(sm.sfields[field].name)
- b.push("' has type '")
+ _append_field_path(sm,&b,&fields,". Field '")
+ b.push(" has type '")
  b.push(owned.diagnostic_type(sm,leaf))
  b.push("'.")
  sm.ctx.sp.dup(b.as_str())

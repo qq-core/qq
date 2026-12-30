@@ -33,6 +33,9 @@ SHARE_BOX = " use b=par.shared(Box{inner=s})\n _=b.strong_count()\n"
 CASES = {
     "bindings": (MAIN + f" a={SHARED}\n use b={SHARED}\n _=a.as_ref().idx.get()+b.as_ref().idx.get()\n 0\n",
                  [(6, 4, MAP_ERROR + LOCK_HINT), (7, 8, MAP_ERROR + LOCK_HINT)]),
+    "stateful_closure": ("mut observed uint=0\nsend(n uint) uses alloc sync:\n f=move || { observed+n }\n"
+                         " s=par.shared_lock(f)\n _=s\n",
+                         [(8, 4, "owned closure with 'uses state' cannot run across threads")]),
     "typed_optional": (MAIN + f" s ?par.Shared<Zone> = {SHARED}\n _=s\n 0\n", [(6, 24, MAP_ERROR + LOCK_HINT)]),
     "record": ("struct Box: s par.Shared<Zone>\n"
                "read(s par.Shared<Zone>) uint uses alloc sync:\n"
@@ -52,7 +55,13 @@ CASES = {
                        [(7, 4, sync_error("Cell<uint>", "options.idx") + LOCK_HINT)]),
     "vector_field": ("struct Box: rows Vec<Zone>\n" + MAIN
                      + " s=par.shared(Box{rows=vec.new<Zone>()})\n _=s\n 0\n",
-                     [(7, 4, sync_error("Cell<uint>", "rows.idx") + LOCK_HINT)]),
+                     [(7, 4, sync_error("Cell<uint>", "rows[].idx") + LOCK_HINT)]),
+    "array_field": ("struct Item: len cell.Cell<uint>\nstruct Grid: rows Vec<Item[2]>\n"
+                    "share(grid Grid) uses alloc sync:\n use s=par.shared(grid)\n _=s.strong_count()\n",
+                    [(8, 8, sync_error("Cell<uint>", "rows[][].len") + LOCK_HINT)]),
+    "slice_field": ("struct Item: len cell.Cell<uint>\nstruct Grid: rows []par.Shared<Item[2]>\n"
+                    "read(grid Grid): _=grid.rows.len\n",
+                    [(7, 1, sync_error("Cell<uint>", "rows[][].len"))]),
     "tuple_field": (MAIN + " s=par.shared((1, Zone{idx=cell.new<uint>(0)}))\n _=s\n 0\n",
                     [(6, 4, sync_error("Cell<uint>") + LOCK_HINT)]),
     "cell_field": ("struct Options: counter cell.Cell<uint>\nstruct Box: options Options\n" + MAIN
@@ -117,6 +126,15 @@ main() int uses alloc sync panic:
 }
 
 
+# Keep the seed's exact wording until it can render collection elements.
+SEED_SITES = {
+    "stateful_closure": [(8, 4, "owned closure with 'uses state' cannot run across threads (use par.SharedLock)")],
+    "vector_field": [(7, 4, sync_error("Cell<uint>", "rows.idx") + LOCK_HINT)],
+    "array_field": [(8, 8, sync_error("Cell<uint>", "rows.len") + LOCK_HINT)],
+    "slice_field": [(7, 1, sync_error("Cell<uint>", "rows.len"))],
+}
+
+
 def run(stage0: Path, selfhost: Path) -> None:
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     with tempfile.TemporaryDirectory(prefix="qq-e134-") as tmp:
@@ -124,10 +142,10 @@ def run(stage0: Path, selfhost: Path) -> None:
             return subprocess.run([cli, "check", "--no-cache", *flags, file.name], cwd=tmp, env=env,
                                   capture_output=True, text=True, timeout=15)
 
-        for name, (src, sites) in CASES.items():
+        for name, (src, expected_sites) in CASES.items():
             file = Path(tmp) / (name + ".qq")
             file.write_text(ZONE + src, encoding="utf-8")
-            for cli in (stage0, selfhost):
+            for cli, sites in ((stage0, SEED_SITES.get(name, expected_sites)), (selfhost, expected_sites)):
                 cp = check(cli, file, "--json")
                 report = json.loads(cp.stdout)
                 rows = [(e["code"], e["file"], e["line"], e["col"], e["msg"]) for e in report["errors"]]

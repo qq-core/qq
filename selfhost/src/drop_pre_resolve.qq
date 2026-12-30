@@ -38,9 +38,12 @@ _can_pre_close(sm *Sema,ty,depth uint) bool uses alloc mem:
 // Instantiate concrete std generic `close()` methods before the first safety pass
 // so implicit drops do not force a second whole-program summary fixed point.
 pkg std_closes(fc *chk.FnCtx) uses alloc mem io:
- sm=fc.sm
- if sm.ctx.errs!=0||sm.gmethod_map.len==0: return
- while true:
+ if fc.sm.gmethod_map.len==0: return
+ start=0
+ while fc.sm.ctx.errs==0:
+  sm=fc.sm
+  if !safety_thread.can_pre_close(sm,start): return
+  start=sm.tys.len
   from=sm.fns.len;n_st=sm.structs.len;n_en=sm.enums.len
   for sid..n_st:
    s=sm.structs[sid]
@@ -59,4 +62,4 @@ pkg std_closes(fc *chk.FnCtx) uses alloc mem io:
    for i..e.orig_n {if !_can_pre_close(sm,sm.substs[e.sub_s+i].ty,0) {ok=false;break}}
    if ok: _=mono.lookup_method(sm,RECV_ENUM|eid,"close",vec.new<uint>(),0,0,0,false)
   if sm.fns.len==from: return
-  if !chk.infer_new_suffix(fc,from)||sm.ctx.errs!=0: return
+  if !chk.infer_new_suffix(fc,from): return

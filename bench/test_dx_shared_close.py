@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep Stage 0 and Selfhost aligned for enum close methods."""
+"""Check thread diagnostics for close methods and transferred owners."""
 import argparse
 import json
 import os
@@ -107,18 +107,51 @@ def invoke(tool: Path, work: Path, name: str, source: str):
     return result, report, rows
 
 
+def check_transfers(qqc: Path, qq: Path, work: Path) -> None:
+    # Neither a type declaration nor a transfer should instantiate an unused close.
+    cell = "Vec<cell.Cell<str>>"
+    nested = "par.Shared<par.Shared<cell.Cell<uint>>>"
+    imports = "import std/cell\nimport std/par\nimport std/vec\n"
+    for name, decl in (
+        ("unused", f"struct Packet: contents {cell}"),
+        ("transfer", f"forward(v {cell}) {cell} uses mem: v"),
+        ("nested", f"forward(v {nested}) {nested} uses mem: v"),
+    ):
+        source = imports + decl + "\n"
+        for tool in (qqc, qq):
+            result, report, rows = invoke(tool, work, name, source)
+            if result.returncode != 0 or not report["ok"] or rows:
+                raise AssertionError((tool, name, report))
+
+        # A separate live owner must still be checked, including one of the same type.
+        live = source + f"finish(v {cell}) uses alloc mem: _=v.len\n"
+        expected = None
+        for tool in (qqc, qq):
+            result, report, rows = invoke(tool, work, name, live)
+            if result.returncode != 1 or report["ok"] or not rows:
+                raise AssertionError((tool, name, report))
+            if any(code != "E134" or "'Cell<str>'" not in msg for code, _, _, _, msg in rows):
+                raise AssertionError((tool, name, rows))
+            if expected is not None and rows != expected:
+                raise AssertionError((name, rows, expected))
+            expected = rows
+
+
 def check(qqc: Path, qq: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="qq-shared-close-") as tmp:
         work = Path(tmp)
+        check_transfers(qqc, qq, work)
         for name, (source, line, msg) in CASES.items():
             expected = [("E134", name + ".qq", line, 4, msg)]
             for tool in (qqc, qq):
                 result, report, rows = invoke(tool, work, name, source)
-                assert result.returncode == 1 and report["ok"] is False and rows == expected, (tool, report, expected)
+                if result.returncode != 1 or report["ok"] or rows != expected:
+                    raise AssertionError((tool, report, expected))
         for name, source in CONTROLS.items():
             for tool in (qqc, qq):
                 result, report, rows = invoke(tool, work, name, source)
-                assert result.returncode == 0 and report["ok"] is True and not rows, (tool, report)
+                if result.returncode != 0 or not report["ok"] or rows:
+                    raise AssertionError((tool, report))
 
 
 if __name__ == "__main__":
@@ -127,4 +160,4 @@ if __name__ == "__main__":
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
     check(args.qqc.resolve(), args.qq.resolve())
-    print("PASS three enum-close diagnostic pairs and five Sync controls")
+    print("PASS thread diagnostics for enum close, owner transfer and live cleanup")
