@@ -163,12 +163,6 @@ struct Inbox: pending vec.Vec<http.Conn>,stop bool
 struct Peer: inbox par.SharedLock<Inbox>,wake net.PollWaker
 struct Team: peers vec.Vec<Peer>,next uint
 
-drain(inbox *par.SharedLock<Inbox>) ?vec.Vec<http.Conn> uses sync:
- guard=inbox.lock()
- q=guard.as_mut()
- if q.stop: return none
- q.pending.take()
-
 // Each poller stays on its own thread. A wakeup covers the whole batch.
 serve(input (Worker,par.OneShot<Peer>)) uses alloc io net sync:
  w,ready=input
@@ -180,11 +174,14 @@ serve(input (Worker,par.OneShot<Peer>)) uses alloc io net sync:
  if !ready.send(Peer{inbox.clone() wake}): return
  body=str.buf_with_cap(96)
  while true:
-  // Bound the wait so a failed wake cannot strand a connection or block shutdown.
+  // The listener closes the only other inbox handle before waking us. Bound the wait in case the wake fails.
   _=pool.wait(1000) !net: break
-  if pool.poll.interrupted(): break
-  batch=drain(&inbox) else break
-  for c in batch.into_iter(): pool.add(c)
+  if pool.poll.interrupted()||inbox.strong_count()==1: break
+  if pool.poll.woken():
+   guard=inbox.lock()
+   batch=guard.as_mut().pending.take()
+   guard.close()
+   for c in batch.into_iter(): pool.add(c)
   pool.run(&w,&body)
  inbox.set(Inbox{stop=true})
 
@@ -198,7 +195,7 @@ Team.start(group *par.Scope,w *Worker,count uint) bool uses alloc io net sync:
 
 Team.stop() uses alloc io sync:
  for i..peers.len:
-  peers[i].inbox.set(Inbox{stop=true})
+  _=peers[i].inbox.take_last()
   _=peers[i].wake.wake()
 
 // Rotate new sockets across workers. Serve locally if a peer falls behind.
