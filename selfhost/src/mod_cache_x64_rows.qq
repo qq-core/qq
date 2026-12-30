@@ -98,29 +98,28 @@ Pool._text(value str,off uint) bool uses alloc:
  end+=value.len+1
  true
 
-Pool._events(data str,seen *map.U64Map) bool!short uses alloc:
- seen.clear()
+// Every request has at least a tag, an offset and a length. A row
+// that fits in the spare capacity cannot grow the map. Its function
+// ID distinguishes the offsets it requested from older entries.
+Pool._events(data str,seen *map.U64Map,fid uint) bool uses alloc:
+ if data.len/mod_cache_x64_state.MIN_EVENT>seen.spare(): seen.clear()
  pos=0
  while pos<data.len:
-  use cur=bytes.reader_at(data,pos)
-  n=cur.u8()?
-  off=cur.u32_le()?
+  stop=mod_cache_x64_state.event_end(data,pos)
+  if stop==0: return false
+  n=data[pos]
+  off=bytes.read_u32_le(data,pos+1)
   if n==0:
-   size=cur.u32_le()?
-   start=cur.pos
-   _=cur.take(size)?
-   pos=cur.pos
-   if !_text(data[start..pos],off): return false
-  elif n in 4,8:
-   bits=cur.u64_le()?
-   pos=cur.pos
+   if !_text(data[pos+mod_cache_x64_state.MIN_EVENT..stop],off): return false
+  else:
+   bits=bytes.read_u64_le(data,pos+5)
    next=if n==4: _number(bits,4,&singles,&end) else: _number(bits,8,&doubles,&end)
    if next!=off: return false
-  else: return false
-  seen.set(off,1)
+  seen.set(off,fid)
+  pos=stop
  true
 
-Row._targets(g const *XGen,r const *reach.Reach,seen *map.U64Map) bool!short:
+Row._targets(g const *XGen,r const *reach.Reach,seen *map.U64Map,fid uint) bool!short:
  if text.len==0||patched>1||flags>=1<<11: return false
  if ending!=0&&(ending<7||text.len<256): return false
  use cur=bytes.reader(fixes)
@@ -135,7 +134,10 @@ Row._targets(g const *XGen,r const *reach.Reach,seen *map.U64Map) bool!short:
    FX_FN,FX_FNADDR: if target>=r.fn_live.len||!r.fn_live[target]: return false
    FX_RT: if target>=RT_COUNT+2: return false
    FX_TRAP: if target>255&&(!g.compact||target>>32==0||((target>>8)&0xffffff)>=g.sm.ctx.files.len): return false
-   FX_RO: if target>=g.ro.len&&!seen.has(target): return false
+   FX_RO:
+    if target>=g.ro.len:
+     owner=seen.get(target) else return false
+     if owner!=fid: return false
    FX_GLOB: if target>g.glob_sz: return false
    _: return false
  true
@@ -152,8 +154,8 @@ pkg valid(g const *XGen,r const *reach.Reach,raw str) bool uses alloc:
   row=read(raw,pos,fid,g.mir_checks) !_: return false
   pos=row.end
   if rt&row.rt!=rt||flags&row.flags!=flags: return false
-  if !(ro._events(row.events,&seen) !_: false): return false
-  if !(row._targets(g,r,&seen) !_: false): return false
+  if !ro._events(row.events,&seen,fid): return false
+  if !(row._targets(g,r,&seen,fid) !_: false): return false
   if row.sites.len!=0&&!g.sm.reach_state.origin.edited&&!row.locations(g.sm): return false
   rt=row.rt
   flags=row.flags

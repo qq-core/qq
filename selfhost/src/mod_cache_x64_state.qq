@@ -2,6 +2,9 @@
 import x64_gen.*
 import std/bytes
 
+pkg const MIN_EVENT=9
+_NUMBER=13
+
 pkg struct Events: active bool,remaining uint,log bytes.Writer
 
 pkg Events.close() uses alloc: log.close()
@@ -23,32 +26,42 @@ Events._reserve(n uint) bool:
 // Record requests, including repeats and abandoned frame attempts. Pooling
 // and alignment depend on the order of requests in the current program.
 pkg Events.text(off uint,s str) uses alloc:
- if !_reserve(9+s.len): return
+ if !_reserve(MIN_EVENT+s.len): return
  log.u8(0)
  log.u32_le(off)
  log.u32_le(s.len)
  log.str(s)
 
 pkg Events.number(off,bits,n uint) uses alloc:
- if !_reserve(13): return
+ if !_reserve(_NUMBER): return
  log.u8(n as byte)
  log.u32_le(off)
  log.u64_le(bits)
 
+// Preflight and replay must agree on every frame. Zero means an incomplete or unknown request.
+pkg event_end(data str,pos uint) uint:
+ if pos>data.len||data.len-pos<MIN_EVENT: return 0
+ if data[pos]==0:
+  stop=pos+MIN_EVENT+bytes.read_u32_le(data,pos+5)
+  return if stop<=data.len: stop else: 0
+ if !(data[pos] in 4,8)||data.len-pos<_NUMBER: return 0
+ pos+_NUMBER
+
 pkg replay(g *XGen,events str,slots *map.U64Map) bool!short uses alloc mem:
- use r=bytes.reader(events)
  slots.clear()
- while r.remaining()>0:
-  n=r.u8()?
-  off=r.u32_le()?
+ pos=0
+ while pos<events.len:
+  stop=event_end(events,pos)
+  stop!=0 else short
+  off=bytes.read_u32_le(events,pos+1)
+  n=events[pos]
   if n==0:
-   size=r.u32_le()?
-   s=r.take_str(size)?
-   value=g.sm.ctx.sp.dup(s)
+   value=g.sm.ctx.sp.dup(events[pos+MIN_EVENT..stop])
    slots.set(off,intern_ro(g,value))
-  elif n in 4,8:
-   slots.set(off,x64_fp.intern_ro_fp(g,r.u64_le()?,n as uint))
-  else: return false
+  else:
+   bits=bytes.read_u64_le(events,pos+5)
+   slots.set(off,x64_fp.intern_ro_fp(g,bits,n as uint))
+  pos=stop
  true
 
 pkg flags(g const *XGen) uint:
