@@ -91,6 +91,16 @@ measure<T>(data {length}) {length}: data
     text_lengths.write_text(f"const DATA {escaped} = [1,2,3,4,5]\nmut cell {escaped}\n",
                             encoding="utf-8")
 
+    scalars = sdk / "scalars.qq"
+    scalars.write_text("const N uint=2\nconst K=3\nmut g uint=trust { 1 }\nmut h\nmut n=1\nmut flag=true\n", encoding="utf-8")
+
+    def check_globals(mod, parsed):
+        types = [(row["name"], row["ty"]) for row in mod["globals"]]
+        expected = [("g", "uint"), ("h", "uint"),
+                    ("n", "<inferred>" if parsed else "uint"), ("flag", "<inferred>" if parsed else "bool")]
+        if types != expected:
+            raise AssertionError((types, expected))
+
     def check_reflection(mod, include_enum):
         [row] = mod["fns"]
         fields = [mod["structs"][0]["fields"][0]["ty"], row["params"][0]["ty"], row["ret"]]
@@ -105,18 +115,30 @@ measure<T>(data {length}) {length}: data
             raise AssertionError((mod, expected))
 
     for compiler in (qqc, qq):
+        for flags in ((), ("--no-deps",), ("--no-deps", "--layout")):
+            parsed = compiler == qq and flags == ("--no-deps",)
+            expected = ["const N:uint=2", "const K=3" if parsed else "const K:uint=3",
+                        "mut g uint", "mut h uint", "mut n" if parsed else "mut n uint",
+                        "mut flag" if parsed else "mut flag bool"]
+            lines = run(compiler, root, scalars, *flags).splitlines()[1:]
+            if lines != expected:
+                raise AssertionError((compiler, flags, lines, expected))
+            [mod] = json.loads(run(compiler, root, scalars, "--json", *flags))["modules"]
+            check_globals(mod, parsed)
+
         [mod] = json.loads(run(compiler, root, reflection, "--no-deps", "--json"))["modules"]
         check_reflection(mod, include_enum=True)
         [mod] = json.loads(run(compiler, root, text_lengths, "--no-deps", "--json"))["modules"]
         check_lengths(mod, "byte[5]" if compiler == qqc else escaped)
 
     for flags in ((), ("--all",)):
-        proc = subprocess.run([qq, "std", "--json", *flags, "reflection", "text_lengths"],
+        proc = subprocess.run([qq, "std", "--json", *flags, "reflection", "text_lengths", "scalars"],
                               env=dict(os.environ, QQ_STD=str(sdk)), cwd=root,
                               capture_output=True, text=True, timeout=20)
         if proc.returncode != 0 or proc.stderr:
             raise AssertionError((flags, proc))
-        reflected, strings = json.loads(proc.stdout)["modules"]
+        reflected, strings, globals_mod = json.loads(proc.stdout)["modules"]
+        check_globals(globals_mod, parsed=True)
         check_reflection(reflected, include_enum=bool(flags))
         check_lengths(strings, escaped)
     print("PASS quoted and escaped type expressions in signature JSON and SDK summaries")

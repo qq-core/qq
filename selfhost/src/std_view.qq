@@ -291,8 +291,7 @@ _fmt_std_json(ctx *Ctx, show_all bool, sb *Buf) uses alloc mem io:
   for di..m.decl_n:
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_GLOBAL || (!show_all && !pub_decl(dl)): continue
-   j_open(sb, &sg, "globals"); sb.push("{\"name\":"); push_jstr(sb, dl.name); sb.push(",\"ty\":")
-   if dl.ty!=NO {j_type(ctx,dl.ty,sb,&tmp)} else: sb.push("\"uint\"")
+   j_global(ctx,dl,&sg,sb,&tmp)
    _push_jdoc(src, &li, &comments, dl.line, dl.col, &dtmp, sb)
    jline(sb, dl.line, true); sb.push_byte('}')
   if sg: sb.push_byte(']')

@@ -149,17 +149,20 @@ _is_simple_val(ctx const *Ctx, id uint) bool:
  if id == NO || id >= ctx.exprs.len: return false
  ctx.exprs[id].kind in EK_INT, EK_FLOAT, EK_BOOL, EK_CHAR, EK_STR, EK_UNARY, EK_IDENT, EK_BINARY, EK_CAST
 
-fmt_ast_decl_to(ctx const *Ctx, dl Decl, only_pub bool, sb *Buf,al ?const *find.ErrAliases=none) bool uses alloc:
- k = dl.kind
- if k == DK_CONST:
-  sb.push("const "); sb.push(dl.name)
-  if dl.ty != NO && ctx.tys[dl.ty].kind == TE_ARRAY { sb.push_byte(' '); fmt_te_to(ctx, dl.ty, sb,al); return true }
-  if dl.ty != NO && !is_uint_te(ctx, dl.ty) { sb.push_byte(':'); fmt_te_to(ctx, dl.ty, sb,al) }
-  if _is_simple_val(ctx, dl.val) { sb.push_byte('='); doc_expr.write(ctx, dl.val, 0, sb) }
-  return true
- elif k == DK_GLOBAL:
-  sb.push("mut "); sb.push(dl.name)
-  if dl.ty != NO && !is_uint_te(ctx, dl.ty) { sb.push_byte(' '); fmt_te_to(ctx, dl.ty, sb,al) }
+fmt_ast_decl_to(ctx const *Ctx,dl Decl,only_pub bool,sb *Buf,
+ al ?const *find.ErrAliases=none,keep_uint bool=false) bool uses alloc:
+ k=dl.kind
+ if k in DK_CONST,DK_GLOBAL:
+  constant=k==DK_CONST
+  sb.push(if constant: "const " else: "mut ")
+  sb.push(dl.name)
+  if dl.ty!=NO&&(keep_uint||!is_uint_te(ctx,dl.ty)):
+   array=ctx.tys[dl.ty].kind==TE_ARRAY
+   sb.push_byte(if constant&&!array: ':' else: ' ')
+   fmt_te_to(ctx,dl.ty,sb,al)
+   if array: return true
+  elif keep_uint&&dl.ty==NO&&dl.val==NO: sb.push(" uint")
+  if constant&&_is_simple_val(ctx,dl.val) {sb.push_byte('=');doc_expr.write(ctx,dl.val,0,sb)}
   return true
  elif k == DK_ERRALIAS:
   sb.push("type "); sb.push(dl.name); sb.push_byte('=')
@@ -201,6 +204,12 @@ pkg j_type(ctx *Ctx,tid uint,sb,tmp *Buf,al ?const *find.ErrAliases=none):
  tmp.clear()
  fmt_te_to(ctx,tid,tmp,al)
  push_jstr(sb,tmp.as_str())
+
+pkg j_global(ctx *Ctx,dl Decl,opened *bool,sb,tmp *Buf,al ?const *find.ErrAliases=none):
+ j_open(sb,opened,"globals")
+ sb.push("{\"name\":");push_jstr(sb,dl.name);sb.push(",\"ty\":")
+ if dl.ty!=NO: j_type(ctx,dl.ty,sb,tmp,al)
+ else: push_jstr(sb,if dl.val==NO: "uint" else: "<inferred>")
 
 _j_expr(ctx *Ctx,id uint,sb,tmp *Buf):
  tmp.clear()
@@ -390,8 +399,7 @@ _fmt_ast_json(ctx *Ctx, opts SigsOpts, sb *Buf, linked ?const *find.ErrAliases):
   for di..m.decl_n:
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_GLOBAL || (opts.only_pub && !pub_decl(dl)): continue
-   j_open(sb, &sg, "globals"); sb.push("{\"name\":"); push_jstr(sb, dl.name); sb.push(",\"ty\":")
-   if dl.ty!=NO: j_type(ctx,dl.ty,sb,&tmp,aliases) else: sb.push("\"uint\"")
+   j_global(ctx,dl,&sg,sb,&tmp,aliases)
    jline(sb, dl.line, opts.lines); sb.push_byte('}')
   if sg: sb.push_byte(']')
   find.push_aliases_json(ctx,aliases,mi,opts,sb)
@@ -444,7 +452,7 @@ format_sigs_ast(ctx *Ctx, opts SigsOpts, linked ?const *find.ErrAliases=none) Bu
    if dl.kind == DK_FN || dl.kind == DK_TEST || (opts.only_pub && !pub_decl(dl)): continue
    if dl.is_pkg: sb.push("pkg ")
    generic=(dl.kind in DK_STRUCT,DK_ENUM) && dl.b>0
-   if fmt_ast_decl_to(ctx,dl,opts.only_pub,&sb,if generic: none else: aliases):
+   if fmt_ast_decl_to(ctx,dl,opts.only_pub,&sb,if generic: none else: aliases,true):
     push_loc_p(ctx,&sb,dl.file,m.file,dl.line,opts.lines,pref); sb.push_byte('\n')
   for di..m.decl_n:
    dl = ctx.decls[m.decl_s + di]

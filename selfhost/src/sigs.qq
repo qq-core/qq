@@ -137,7 +137,7 @@ format_sigs_opts(sm *Sema,opts SigsOpts) Buf uses alloc mem:
   for di..m.decl_n:
    dl=sm.ctx.decls[m.decl_s+di]
    if dl.kind==DK_FN||dl.kind==DK_TEST||!doc.pub_decl(dl): continue
-   if _fmt_decl_ex(sm,mi,dl,opts.layout,true,opts.only_pub,&sb):
+   if _fmt_decl_ex(sm,mi,dl,opts,true,true,&sb):
     push_loc_p(sm.ctx,&sb,dl.file,m.file,dl.line,opts.lines,pref);sb.push_byte('\n')
   for di..m.decl_n:
    dl=sm.ctx.decls[m.decl_s+di]
@@ -226,7 +226,7 @@ pkg push_cval(sm *Sema,ci ConstInfo,sb *Buf) uses alloc:
  else: sb.push_u64(ci.val)
 
 fmt_decl_sig_to(sm *Sema,mi uint,dl Decl,layout,incl_gen bool,sb *Buf) bool uses alloc mem:
- _fmt_decl_ex(sm,mi,dl,layout,incl_gen,false,sb)
+ _fmt_decl_ex(sm,mi,dl,SigsOpts{=layout},incl_gen,false,sb)
 
 // A bare effect name after a callback's `uses` extends its effect list.
 _bare_effect(sb *Buf,name str) bool:
@@ -278,19 +278,20 @@ pkg field_type(sm *Sema,id,ty uint) str uses alloc mem:
  fmt_te_to(sm.ctx,id,&b)
  sm.ctx.sp.take(&b)
 
-_fmt_decl_ex(sm *Sema,mi uint,dl Decl,layout,incl_gen,only_pub bool,sb *Buf) bool uses alloc mem:
+_fmt_decl_ex(sm *Sema,mi uint,dl Decl,opts SigsOpts,incl_gen,keep_uint bool,sb *Buf) bool uses alloc mem:
+ layout=opts.layout;only_pub=opts.only_pub
  k=dl.kind
  if k==DK_CONST:
   if cid=sm.const_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
    ci=sm.consts[cid];sb.push("const ");sb.push(dl.name)
-   if ci.ty!=T_U64 {sb.push_byte(':');sb.push(sm.fmt_ty(ci.ty))}
+   if keep_uint||ci.ty!=T_U64 {sb.push_byte(':');sb.push(sm.fmt_ty(ci.ty))}
    sb.push_byte('=');push_cval(sm,ci,sb);return true
   if caid=sm.const_arr_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
    sb.push("const ");sb.push(dl.name);sb.push_byte(' ');sb.push(sm.fmt_ty(sm.const_arrs[caid].ty));return true
  elif k==DK_GLOBAL:
   if gid=sm.glob_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
    gt=sm.globals[gid].ty;sb.push("mut ");sb.push(dl.name)
-   if layout||gt!=T_U64 {sb.push_byte(' ');sb.push(owned.fmt_result(sm,gt))}
+   if keep_uint||layout||gt!=T_U64 {sb.push_byte(' ');sb.push(owned.fmt_result(sm,gt))}
    return true
  elif k==DK_ERRALIAS:
   if aid=sm.ealias_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
