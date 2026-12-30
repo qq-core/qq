@@ -12,7 +12,7 @@ from pathlib import Path
 
 import hash_report
 import hash_isolation
-from fixtures import EXPECTED, prepared_fixture
+from fixtures import EXPECTED, prepared_fixture, require_directory
 from fixtures import MANIFEST_UMASK, check_release, check_worker_count, manifest_matches, seed_manifest
 from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execute, go_toolchain, host_info, online_cpus,
                         qq_command, runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
@@ -187,7 +187,8 @@ def verified_binaries(work, info, *, live_runtime):
 
 def verified_reference(work, info, variant):
     fixture = prepared_fixture(info["fixtures"], variant)
-    actual = hash_report.tree_metadata(work / "tree" / variant)
+    tree = require_directory(work / "tree")
+    actual = hash_report.tree_metadata(tree / variant)
     if any(actual[key] != fixture.get(key) for key in ("tree_sha256", "content_sha256")):
         raise ValueError(f"input tree changed after prepare: {variant}")
     expected = (work / "reference" / f"{variant}.manifest").read_bytes()

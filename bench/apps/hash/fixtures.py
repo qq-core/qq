@@ -32,8 +32,15 @@ def manifest_matches(path, expected, previous=None):
             and path.read_bytes() == expected)
 
 
+def require_directory(path):
+    if not stat.S_ISDIR(path.lstat().st_mode):
+        raise ValueError(f"expected a real directory at {path}")
+    return path
+
+
 def reference(root):
     """Return manifest, total input bytes, and file count using one bounded buffer."""
+    require_directory(root)
     entries = sorted((os.fsencode(path.relative_to(root).as_posix()), path)
                      for path in root.rglob("*") if not path.is_symlink() and path.is_file())
     body = bytearray(b"QHASH001" + struct.pack("<I", len(entries)))
@@ -398,16 +405,18 @@ def prepared_fixture(fixtures, variant):
 def prepare(work, variants=DEFAULT_VARIANTS, *, linux_archive=None):
     from hash_report import tree_metadata
     creators = dict(small=create_small, large=create_large, edge=create_edge)
+    tree = work / "tree"
+    tree.mkdir(parents=True, exist_ok=True)
+    require_directory(tree)
     if linux_archive is not None:
         from apps.rg.fixtures import extract
-        (work / "tree").mkdir(parents=True, exist_ok=True)
-        extract(work / "tree", linux_archive)
+        extract(tree, linux_archive)
         variants = ("linux", *variants)
     result = {}
     for variant in variants:
-        root = work / "tree" / variant
+        root = tree / variant
         if variant in creators:
-            root.mkdir(parents=True)
+            root.mkdir()
             creators[variant](root)
         elif variant != "linux" or linux_archive is None:
             raise ValueError("unknown fixture variant " + variant)

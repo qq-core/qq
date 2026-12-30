@@ -9,10 +9,27 @@ from pathlib import Path
 
 import run
 import test_report
-from fixtures import reference
+from fixtures import prepare, reference
 
 
 class HashCheckTest(unittest.TestCase):
+    def test_linked_tree_preserves_metadata_but_changes_the_command_path(self):
+        case = test_report.ReportTest()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        run.measure(case.args)
+        work = case.args.work
+        tree = work / "tree"
+        saved = tree.rename(work / "saved")
+        tree.symlink_to(saved.name)
+        with patch.object(run, "vmhwm", side_effect=AssertionError("warmup started")):
+            for action in (run.measure, run.report):
+                with self.subTest(action=action.__name__), self.assertRaisesRegex(ValueError, "real directory"):
+                    action(case.args)
+        with self.assertRaisesRegex(ValueError, "real directory"):
+            prepare(work, ("edge",))
+        self.assertFalse((saved / "edge").exists())
+
     def test_prepared_counts_match_regular_files_before_warmup(self):
         case = test_report.ReportTest()
         self.addCleanup(case.doCleanups)
@@ -120,6 +137,18 @@ class HashCheckTest(unittest.TestCase):
 
 
 class ReferenceTest(unittest.TestCase):
+    def test_reference_rejects_invalid_roots_but_accepts_empty_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            empty = root / "empty"
+            empty.mkdir()
+            (root / "alias").symlink_to(empty.name)
+            (root / "file").touch()
+            self.assertEqual(reference(empty)[1:], (0, 0))
+            for name in ("missing", "alias", "file"):
+                with self.subTest(name=name), self.assertRaises((OSError, ValueError)):
+                    reference(root / name)
+
     def test_reference_raw_paths(self):
         files = ((b"\x80/leaf", b"x"), (b"\xc3\xa9", b"yz"))
         with tempfile.TemporaryDirectory() as tmp:
