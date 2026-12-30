@@ -17,6 +17,9 @@ _build(s Shape,change uint=0) Mir uses alloc:
  n=m.add(Inst{op=VIEW_LEN ty=U64 x=base})
  lo=m.add(Inst{op=LIT ty=U64 x=(change==1) as uint})
  seed=if s.literal: m.add(Inst{op=LIT ty=U64 x=~0}) else: 0
+ if change>=16:
+  base_seed=m.add(Inst{op=INT_CAST ty=if change==17: U32 else: I64 x=seed})
+  seed=m.add(Inst{op=INT_CAST ty=U64 x=base_seed})
  lifted=change in 14,15
  factor=m.add(Inst{op=LIT ty=U64 x=0x8000_0000_0000_0005})
  start=if s.reverse: n else: lo
@@ -39,6 +42,11 @@ _build(s Shape,change uint=0) Mir uses alloc:
  b=m.add(Inst{op=LOAD ty=U8 x=sub})
  wide=m.add(Inst{op=INT_CAST ty=U64 x=b})
  old=if change==4: p else: p+2
+ if change>=16:
+  part=m.add(Inst{op=INT_CAST ty=if change==18: I8 else: I64 x=b})
+  wide=m.add(Inst{op=INT_CAST ty=U64 x=part})
+  prior=m.add(Inst{op=INT_CAST ty=if change==19: U8 else: I64 x=old})
+  old=m.add(Inst{op=INT_CAST ty=U64 x=prior})
  if change in 7,8:
   fresh=m.view(VIEW_ARG,view)
   item=if change==7: at else: next
@@ -55,6 +63,9 @@ _build(s Shape,change uint=0) Mir uses alloc:
  if lifted: wide=m.add(Inst{op=MUL ty=U64 x=p+3 y=wide})
  if change==13: old=m.add(Inst{op=ADD ty=U64 x=old y=old})
  sum=m.add(Inst{op=s.op ty=U64 x=if s.reverse: wide else: old y=if s.reverse: old else: wide})
+ if change>=16:
+  cast=m.add(Inst{op=INT_CAST ty=if change==20: BOOL else: I64 x=sum})
+  sum=m.add(Inst{op=INT_CAST ty=U64 x=cast})
  if change==5: _=m.add(Inst{op=DIV ty=U64 x=p y=p loc=SourceLoc{line=10 col=4}})
  latch=if lifted: m.edge(1,[p+1,sum,next,if change==15: p else: p+3])
  else: m.edge(1,[if change==6: next else: p+1,sum,next])
@@ -117,3 +128,26 @@ test "scale only a complete word sum over one repeated checked byte":
   use m=_build(Shape{op=ADD},change)
   assert(verify.check_body(&m,&table,0)==none)
   assert(mir2_byte_reduce.plan(&m,&table,0,scaled=true)==none)
+
+test "only word casts preserve every accumulator and byte across the whole traversal":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U64))
+ data=[255 as byte,0,128,17,7]
+ for op in [ADD,BIT_XOR]:
+  for reverse in [false,true]:
+   for change in 16..21:
+    use m=_build(Shape{=op =reverse},change)
+    assert(verify.check_body(&m,&table,0)==none)
+    for scaled in [false,true]:
+     plan=mir2_byte_reduce.plan(&m,&table,0,scaled=scaled)
+     if change!=16:
+      assert(plan==none)
+      continue
+     r=plan else: trap()
+     assert(r.op==op&&r.seed==1&&r.scale==1)
+     expected=~7 as uint
+     for n in 0..=data.len:
+      assert(observe(&m,~7,data[..n],n).value==expected)
+      if n<data.len:
+       if op==ADD: expected+=data[n]
+       else: expected^=data[n]

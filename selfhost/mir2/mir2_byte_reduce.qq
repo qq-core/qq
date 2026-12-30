@@ -51,6 +51,15 @@ _literal(m const *Mir,id,n uint) bool:
  v=m.code[id]
  v.op==LIT&&v.ty==U64&&v.x==n
 
+// Ignore only a change of signedness at full width. The cast that
+// zero-extends a byte remains explicit, as does any narrowing conversion.
+_word(m const *Mir,id uint) uint:
+ while m.code[id].op==INT_CAST:
+  v=m.code[id]
+  if !(v.ty in I64,U64)||!(m.code[v.x].ty in I64,U64): break
+  id=v.x
+ id
+
 struct Loop: entry,taken,back,done Edge
 
 // Resolve a header parameter only if the latch returns the same column.
@@ -92,6 +101,7 @@ Loop.traverses(m const *Mir,place Place) bool:
 struct Linear: prior,scale uint
 
 Loop.linear(m const *Mir,id,acc,depth uint) ?Linear:
+ id=_word(m,id)
  v=m.code[id]
  if depth==0||!(v.ty in I64,U64): return none
  if v.op==PARAM:
@@ -120,12 +130,11 @@ Loop.linear(m const *Mir,id,acc,depth uint) ?Linear:
 // accumulator itself and a widened byte may contribute to the update.
 Loop.recurrence(m const *Mir,index uint,scaled bool) ?Reduction:
  exit=m.blocks[done.target]
- value=exit.term.value
- ret=m.code[value]
- if ret.op==INT_CAST&&(m.code[ret.x].ty in I64,U64): value=ret.x
+ value=_word(m,exit.term.value)
  acc=_arg(m,done,value) else: return none
  init=_arg(m,entry,acc) else: return none
  next=_arg(m,back,acc) else: return none
+ next=_word(m,next)
  update=m.code[next]
  if !(update.ty in I64,U64): return none
  op=update.op
@@ -137,19 +146,23 @@ Loop.recurrence(m const *Mir,index uint,scaled bool) ?Reduction:
   scale=coefficients.scale
  else:
   if !(op in ADD,BIT_XOR): return none
-  part=update.y
-  if _arg(m,taken,update.x)!=acc:
-   if _arg(m,taken,update.y)!=acc: return none
-   part=update.x
+  part=_word(m,update.y)
+  left=_word(m,update.x)
+  if _arg(m,taken,left)!=acc:
+   if _arg(m,taken,part)!=acc: return none
+   part=left
   cast=m.code[part]
   if cast.op!=INT_CAST||m.code[cast.x].op!=LOAD: return none
  p=m.places[m.code[index].x]
  if !traverses(m,p): return none
+ init=_word(m,init)
  first=m.code[init]
  result=Reduction{=op view=p.root seed=~0 =scale}
  if first.op==LIT: result.literal=first.x
  elif first.op==PARAM:
-  k=init-m.blocks[0].first
+  entry_block=m.blocks[0]
+  if !earlier(entry_block,init,entry_block.first+entry_block.params): return none
+  k=init-entry_block.first
   result.seed=if k<p.root: k else: k+1
  else: return none
  result
