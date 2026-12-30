@@ -1,0 +1,96 @@
+/// Bypass a byte equality loop after both checked ranges have been evaluated.
+/// The join receives equality even when its first operation negates the result.
+import ir.*
+import types: U8,U64
+import signatures: Signatures,VIEW_SHARED
+import storage: Storage
+import verify
+
+struct Plan: left,right,join uint
+
+_one(m const *Mir,e Edge,to,id uint) bool:
+ e.target==to&&e.count==1&&m.args[e.first]==id
+
+_two(m const *Mir,e Edge,x,y uint) bool:
+ e.count==2&&m.args[e.first]==x&&m.args[e.first+1]==y
+
+// The four endpoint saves immediately precede the branch. A later store
+// to the same slot would change the range replayed by the loop.
+_endpoint(m const *Mir,k,save,value uint) ?uint:
+ slot=m.code[k]
+ load=m.code[k+1]
+ target=m.code[save]
+ store=m.code[save+1]
+ if slot.op!=PLACE_ROOT||load.op!=LOAD||load.x!=k: return none
+ if target.op!=PLACE_ROOT||store.op!=STORE||store.x!=save||store.y!=value: return none
+ root=m.places[slot.x].root
+ if m.places[target.x].root!=root: return none
+ root
+
+// Compare the exact root and both saved endpoints. A matching length
+// alone cannot identify the bytes, or prove that a replay cannot trap.
+_read(m const *Mir,k,index,save,id uint) ?(uint,uint):
+ v=m.code[id]
+ if v.op!=VIEW_RANGE: return none
+ d=m.views[v.x]
+ if d.element!=U8||!d.read_only||m.code[d.base].op!=VIEW_ARG: return none
+ lo=_endpoint(m,k,save,d.lo) else: return none
+ hi=_endpoint(m,k+2,save+2,d.hi) else: return none
+ base=m.code[k+4]
+ range=m.code[k+5]
+ addr=m.code[k+6]
+ load=m.code[k+7]
+ if base.op!=VIEW_ARG||m.views[base.x].root!=d.root||range.op!=VIEW_RANGE: return none
+ view=m.views[range.x]
+ if view.base!=k+4||view.lo!=k+1||view.hi!=k+3||addr.op!=PLACE_INDEX: return none
+ p=m.places[addr.x]
+ if p.base!=k+5||p.item!=index||load.op!=LOAD||load.x!=k+6: return none
+ (lo,hi)
+
+_header(m const *Mir,h Block,join uint) bool:
+ k=h.first
+ if h.params!=2||h.end!=k+3||h.term.kind!=BRANCH||h.term.value!=k+2: return false
+ test_=m.code[k+2]
+ test_.op==EQ&&test_.x==k&&test_.y==k+1&&_one(m,h.term.yes,join,k+2)&&_two(m,h.term.no,k,k+1)
+
+_step(m const *Mir,b Block,header,join uint) bool:
+ j=b.first
+ if b.params!=2||b.end!=j+21||b.term.kind!=BRANCH||b.term.value!=j+18: return false
+ equal=m.code[j+18]
+ one=m.code[j+19]
+ next=m.code[j+20]
+ if equal.op!=EQ||equal.x!=j+9||equal.y!=j+17||one.op!=LIT||one.x!=1: return false
+ if next.op!=ADD||next.x!=j||next.y!=j+19: return false
+ b.term.yes.target==header&&_two(m,b.term.yes,j+20,j+1)&&_one(m,b.term.no,join,j+18)
+
+/// Keep every instruction in the entry block, including the two range
+/// checks in source order. Replace only its outgoing branch with equality
+/// of the two descriptors and a jump to the original boolean join.
+plan(m const *Mir,table const *Signatures,fid,entry uint,layouts ?const *Storage=none) ?Plan uses alloc:
+ if entry>=m.blocks.len||m.blocks.len<4: return none
+ b=m.blocks[entry]
+ t=b.term
+ if t.kind!=BRANCH||b.end-b.first<12||verify.check_body(m,table,fid,layouts)!=none: return none
+ join=t.no.target
+ header=t.yes.target
+ h=m.blocks[header]
+ if !_header(m,h,join)||!_one(m,t.no,join,t.value): return none
+ body=m.blocks[h.term.no.target]
+ if !_step(m,body,header,join): return none
+ save=b.end-8
+ if t.value!=save-2||!_two(m,t.yes,save-1,save-4): return none
+ a=m.code[save-4]
+ c=m.code[save-3]
+ same=m.code[save-2]
+ zero=m.code[save-1]
+ if a.op!=VIEW_LEN||c.op!=VIEW_LEN||same.op!=EQ||same.x!=save-4||same.y!=save-3: return none
+ if zero.op!=LIT||zero.ty!=U64||zero.x!=0: return none
+ j=body.first
+ l=_read(m,j+2,j,save,a.x) else: return none
+ r=_read(m,j+10,j,save+4,c.x) else: return none
+ if l.0==l.1||r.0==r.1||l.0==r.0||l.0==r.1||l.1==r.0||l.1==r.1: return none
+ params=table.entries[fid].params
+ for id in [a.x,c.x]:
+  root=m.views[m.code[id].x].root
+  if table.param_modes[params.first+root]!=VIEW_SHARED: return none
+ Plan{left=a.x right=c.x =join}

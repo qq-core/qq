@@ -1,0 +1,84 @@
+import ir.*
+import types: BOOL,U64,U8
+import signatures: VIEW_SHARED,BY_VALUE
+import verify
+import mir2_slice_equal
+
+_window(m *Mir,root,lo,hi uint) uint uses alloc:
+ d=View{=root element=U8 formal=true read_only=true}
+ d.base=m.view(VIEW_ARG,d)
+ d.lo=lo
+ d.hi=hi
+ m.view(VIEW_RANGE,d,SourceLoc{line=7+root col=1})
+
+_load(m *Mir,slot uint) uint uses alloc:
+ p=m.root(slot)
+ m.add(Inst{op=LOAD ty=U64 x=p})
+
+_read(m *Mir,root,first,index uint) uint uses alloc:
+ lo=_load(m,first)
+ hi=_load(m,first+1)
+ base=_window(m,root,lo,hi)
+ p=m.place(PLACE_INDEX,Place{=base =root ty=U8 item=index formal=true read_only=true},SourceLoc{line=11 col=4})
+ m.add(Inst{op=LOAD ty=U8 x=p})
+
+_branch(m *Mir,b,value uint,yes,no Edge):
+ m.finish(b,Term{kind=BRANCH =value =yes =no})
+
+_pair(change uint,neg bool) Mir uses alloc:
+ m=Mir{result=BOOL}
+ entry=m.start([U64,U64,U64,U64])
+ left=_window(&m,0,0,1)
+ right=_window(&m,1,2,3)
+ n=m.add(Inst{op=VIEW_LEN ty=U64 x=left})
+ other=m.add(Inst{op=VIEW_LEN ty=U64 x=right})
+ same=m.add(Inst{op=EQ ty=BOOL x=n y=if change==1: n else: other})
+ zero=m.add(Inst{op=LIT ty=U64 x=(change==2) as uint})
+ for i in 0..4:
+  slot=m.slot(U64)
+  ptr=m.root(slot)
+  _=m.add(Inst{op=STORE x=ptr y=if change==3&&i==3: 1 else: i})
+ go=m.edge(1,[zero,n])
+ miss=m.edge(3,[same])
+ _branch(&m,entry,same,go,miss)
+ i=m.code.len
+ header=m.start([U64,U64])
+ m.set_init(header,[0,1,2,3])
+ done_=m.add(Inst{op=if change==4: LT else: EQ ty=BOOL x=i y=i+1})
+ hit=m.edge(3,[done_])
+ step=m.edge(2,[i,i+1])
+ _branch(&m,header,done_,hit,step)
+ j=m.code.len
+ body=m.start([U64,U64])
+ m.set_init(body,[0,1,2,3])
+ x=_read(&m,0,0,j)
+ y=_read(&m,if change==5: 0 else: 1,if change==6: 0 else: 2,if change==7: j+1 else: j)
+ eq=m.add(Inst{op=if change==8: NE else: EQ ty=BOOL =x =y})
+ one=m.add(Inst{op=LIT ty=U64 x=if change==9: 2 else: 1})
+ next=m.add(Inst{op=ADD ty=U64 x=j y=one})
+ yes=m.edge(1,[next,if change==10: j else: j+1])
+ no=m.edge(3,[eq])
+ _branch(&m,body,eq,yes,no)
+ value=m.code.len
+ join=m.start([BOOL])
+ if neg:
+  f=m.add(Inst{op=LIT ty=BOOL})
+  value=m.add(Inst{op=EQ ty=BOOL x=value y=f})
+ m.finish(join,Term{kind=RET =value})
+ m
+
+test "byte equality needs the checked roots, saved endpoints and exact induction":
+ use t=signatures.new(1)
+ modes=[VIEW_SHARED,VIEW_SHARED,BY_VALUE,BY_VALUE,BY_VALUE,BY_VALUE]
+ assert(t.define_borrows(0,[U8,U8,U64,U64,U64,U64],modes[..],BOOL))
+ for neg in [false,true]:
+  for change in 0..11:
+   use m=_pair(change,neg)
+   assert(verify.check_body(&m,&t,0)==none)
+   p=mir2_slice_equal.plan(&m,&t,0,0) else:
+    assert(change!=0)
+    continue
+   assert(change==0&&p.left==5&&p.right==7&&p.join==3)
+   assert(m.code[p.left].loc.line==7&&m.code[p.right].loc.line==8)
+   m.blocks[2].term.value=m.code.len
+   assert(mir2_slice_equal.plan(&m,&t,0,0)==none)
