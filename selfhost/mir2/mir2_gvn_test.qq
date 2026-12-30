@@ -81,3 +81,99 @@ test "a guarded product needs one transfer and the same factors on every incomin
      assert(count==(if changed||join||effect: 2 else: 1))
     for x in [0,1,7,13,1<<63,~0]:
      for y in [1,4,~0]: assert(run(&m,[x,y])==run(&original,[x,y]))
+
+_inverse(ty,inner,outer byte,side uint,reverse bool) Mir uses alloc:
+ m=Mir{result=ty}
+ b=m.start([ty,ty])
+ a=m.add(Inst{op=inner =ty y=1})
+ k=m.add(Inst{op=INT_CAST =ty x=side})
+ value=if reverse: m.add(Inst{op=outer =ty x=k y=a}) else: m.add(Inst{op=outer =ty x=a y=k})
+ m.finish(b,Term{kind=RET =value})
+ m
+
+test "word inverses respect subtraction order even at the sign boundary":
+ for ty in [I8,U8,I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty],ty)
+  mask=(~(0 as uint))>>(64-width(ty))
+  for inner in [ADD,SUB,BIT_XOR]:
+   for outer in [ADD,SUB,BIT_XOR]:
+    for side in 0..2:
+     for reverse in [false,true]:
+      use m=_inverse(ty,inner,outer,side,reverse)
+      use old=_inverse(ty,inner,outer,side,reverse)
+      check(&m,&table)
+      undo=(inner==BIT_XOR&&outer==BIT_XOR||inner==ADD&&outer==SUB&&!reverse||
+       inner==SUB&&(outer==ADD&&side==1||outer==SUB&&reverse&&side==0))
+      assert((m.code.len==2)==undo)
+      for x in [0,1,mask>>1,mask]:
+       for y in [1,mask,mask^(mask>>1)]: assert(run(&m,[x,y])==run(&old,[x,y]))
+
+_packed(change,carry bool) Mir uses alloc:
+ m=Mir{result=U64}
+ b=m.start([U64,U64,U64,BOOL])
+ yes=m.edge(1,[0,1,2])
+ no=m.edge(2,[1,0,2])
+ m.finish(b,Term{kind=BRANCH value=3 =yes =no})
+ for i in 0..2:
+  p=m.code.len
+  arm=m.start([U64,U64,U64])
+  bits=m.add(Inst{op=BIT_XOR ty=U64 x=p y=if change&&i==1: p+2 else: p+1})
+  next=m.edge(3,[bits,p+1-i,if carry: p+i else: p+2])
+  m.finish(arm,Term{kind=JUMP yes=next})
+ p=m.code.len
+ join=m.start([U64,U64,U64])
+ x=m.add(Inst{op=BIT_XOR ty=U64 x=p y=p+1})
+ value=m.add(Inst{op=ADD ty=U64 =x y=p+2})
+ m.finish(join,Term{kind=RET =value})
+ m
+
+test "an unpacked word needs a local copy on both paths through a join":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64,BOOL],U64)
+ for change in [false,true]:
+  for carry in [false,true]:
+   use m=_packed(change,carry)
+   use old=_packed(change,carry)
+   check(&m,&table)
+   assert(m.blocks[3].params==(if carry&&!change: 1 else: 3))
+   for side in [0,1]:
+    args=[~0 as uint,13,91,side]
+    assert(run(&m,args[..])==run(&old,args[..]))
+
+test "a zero from a repeated result preserves the calls and their intervening trap":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64],U64)
+ table.define(1,[U64],U64)
+ for op in [DIV,REM]:
+  use m=Mir{result=U64}
+  b=m.start([U64,U64])
+  a=m.call(1,U64,[0],SourceLoc{line=3 col=2})
+  q=m.add(Inst{=op ty=U64 x=a y=1 loc=SourceLoc{line=4 col=2}})
+  c=m.call(1,U64,[0],SourceLoc{line=5 col=2})
+  z=m.add(Inst{op=SUB ty=U64 x=q y=q})
+  x=m.add(Inst{op=BIT_XOR ty=U64 x=z y=a})
+  value=m.add(Inst{op=BIT_XOR ty=U64 =x y=c})
+  m.finish(b,Term{kind=RET =value})
+  good=run(&m,[3,7])
+  bad=run(&m,[3,0])
+  check(&m,&table)
+  assert(m.code.len==6&&m.calls.len==2&&good.value!=0&&bad.line==4)
+  assert(run(&m,[3,7])==good&&run(&m,[3,0])==bad)
+
+test "a missing local constant keeps its literal instead of rebuilding it":
+ use table=signatures.new(1)
+ table.define(0,[U64],U64)
+ use m=Mir{result=U64}
+ b=m.start([U64])
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ p=m.add(Inst{op=ADD ty=U64 y=one})
+ link=m.edge(1,[0,p])
+ m.finish(b,Term{kind=JUMP yes=link})
+ i=m.code.len
+ last=m.start([U64,U64])
+ _=m.add(Inst{op=SUB ty=U64 x=i+1 y=i})
+ value=m.add(Inst{op=LIT ty=U64 x=1})
+ m.finish(last,Term{kind=RET =value})
+ check(&m,&table)
+ assert(m.code.len==2&&m.code[1].op==LIT&&m.code[1].x==1)

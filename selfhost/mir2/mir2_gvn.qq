@@ -67,12 +67,50 @@ _input(m const *Mir,g const *Flow,name const []uint,b,id uint) uint:
   elif result!=name[arg]: return _duplicate(m,g,name,b,id)
  result
 
+// A canonical operand may have been computed in another block. Return
+// only its number. The local table still decides whether it can be used.
+_zero(v Inst,name const []uint) bool:
+ v.op==LIT&&v.x==0||(v.op in BIT_XOR,SUB)&&name[v.x]==name[v.y]
+
+_other(v Inst,name const []uint,key uint) ?uint:
+ if name[v.x]==key: return name[v.y]
+ if name[v.y]==key: return name[v.x]
+ none
+
+// Addition and subtraction wrap at the operand width. No reassociation
+// through a cast or across a checked operation is needed.
+_residual(m const *Mir,name const []uint,v Inst) ?uint:
+ x=name[v.x]
+ y=name[v.y]
+ a=m.code[x]
+ b=m.code[y]
+ if _zero(b,name): return x
+ if v.op!=SUB&&_zero(a,name): return y
+ match v.op:
+  BIT_XOR:
+   if a.op==BIT_XOR:
+    if key=_other(a,name,y): return key
+   if b.op==BIT_XOR: return _other(b,name,x)
+  ADD:
+   if a.op==SUB&&name[a.y]==y: return name[a.x]
+   if b.op==SUB&&name[b.y]==x: return name[b.x]
+  SUB:
+   if b.op==SUB&&name[b.x]==x: return name[b.y]
+   if a.op==ADD: return _other(a,name,y)
+  _: {}
+ none
+
 // A full probe budget simply misses an optimization. Hash equality alone
 // never identifies two expressions.
-_intern(m const *Mir,name const []uint,slots []uint,id uint) uint:
+_intern(m const *Mir,name,latest const []uint,slots []uint,b Block,id uint) uint:
  v=m.code[id]
  if v.op in CALL,DIV,REM: return id
  if v.op==INT_CAST&&v.ty==m.code[v.x].ty: return name[v.x]
+ if v.op in ADD,SUB,BIT_XOR:
+  if key=_residual(m,name,v):
+   // A missing operand must not turn a dead computation into the
+   // preferred source of a later literal or a cheaper expression.
+   if earlier(b,latest[key],id): return key
  k=_key(v,name)
  h=((k.x*0x9e3779b1+k.y)*0x85ebca77+k.op)*257+k.ty
  for i in 0..16:
@@ -93,10 +131,10 @@ pkg number(m const *Mir,g const *Flow) Numbers uses alloc:
   b=m.blocks[block]
   for id in b.first..b.end:
    key=if id<b.first+b.params: _input(m,g,r.name[..],block,id)
-   else: _intern(m,r.name[..],slots[..],id)
+   else: _intern(m,r.name[..],latest[..],slots[..],b,id)
    r.name[id]=key
    prior=latest[key]
-   if prior>=b.first&&prior<id: r.local[id]=prior
+   if earlier(b,prior,id): r.local[id]=prior
    else:
     latest[key]=id
     r.local[id]=id
