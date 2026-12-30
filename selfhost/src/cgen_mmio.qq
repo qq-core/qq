@@ -11,12 +11,12 @@ emit(g *CGen,ex Expr,bid uint) uses alloc mem:
  m=g.eb.len
  cval.emit_coerce(g,pe,NO)
  if bid==BI_VOLATILE_LOAD:
-  t=next_tmp(g);ts=cty(g,pt)
-  w(g,ts)
+  t=next_tmp(g)
+  cgen_cty.write(g,pt)
   wb(g,' ')
   w_tm(g,t)
   w(g,"=(")
-  w(g,ts)
+  cgen_cty.write(g,pt)
   w(g,")qq_mld")
   wu(g,sz)
   w(g,"((const void*)(")
