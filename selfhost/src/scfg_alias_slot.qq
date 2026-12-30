@@ -67,14 +67,13 @@ pkg binding(sm *Sema,cfg const *Scfg,st const *ScfgState,id,local uint,pointer b
 // An element address survives unchanged pointer copies and pure identity calls.
 _saved_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint) uint uses alloc:
  ctx=sm.ctx
- if st.saturated||key_root_kind(key)!=SC_ROOT_PARAM||key!=key_root_only(key)||id>=sm.einfo.len: return NO
- for depth..8:
-  if ctx.exprs[id].kind==EK_IDENT:
-   local=ident_key(sm,cfg.fn_id,id)
-   id=binding(sm,cfg,st,id,local)
+ if id>=sm.einfo.len: return NO
+ for _..8:
+  e=&ctx.exprs[id]
+  if e.kind==EK_IDENT:
+   id=binding(sm,cfg,st,id,ident_key(sm,cfg.fn_id,id))
    if id==NO: return NO
    continue
-  e=ctx.exprs[id]
   if e.kind==EK_CALL:
    if e.ival!=1||e.a>=sm.einfo.len||sm.einfo[e.a].rk!=RK_FN: return NO
    fid=scfg_assign.identity_fn(sm,id)
@@ -92,18 +91,16 @@ _saved_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint) uint uses 
  if ident_key(sm,cfg.fn_id,base)!=key: return NO
  ty=sm.einfo[base].ty
  if ty>=sm.tys.len||!(sm.tys[ty].kind in K_ARRAY,K_SLICE): return NO
- if !scfg_table.inline_address(sm,id)||!scfg_table.stable_input(sm,cfg,key): return NO
- id
+ if scfg_table.inline_address(sm,id): id else: NO
 
 pkg distinct_slots(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b,akey,bkey uint) bool uses alloc:
  x=scfg_table.indexed_slot(sm,a);y=scfg_table.indexed_slot(sm,b)
- if akey==bkey:
-  if !x.valid:
-   saved=_saved_slot(sm,cfg,st,a,akey)
-   x=scfg_table.indexed_slot(sm,saved)
-  if !y.valid:
-   saved=_saved_slot(sm,cfg,st,b,bkey)
-   y=scfg_table.indexed_slot(sm,saved)
+ saved=!x.valid||!y.valid
+ if saved:
+  if akey!=bkey||st.saturated||key_root_kind(akey)!=SC_ROOT_PARAM||akey!=key_root_only(akey): return false
+  if !x.valid: x=scfg_table.indexed_slot(sm,_saved_slot(sm,cfg,st,a,akey))
+  if !y.valid: y=scfg_table.indexed_slot(sm,_saved_slot(sm,cfg,st,b,akey))
  if !x.valid||!y.valid||x.index==y.index: return false
+ if saved&&!scfg_table.stable_input(sm,cfg,akey): return false
  key=scfg_alias.expr_place_key(sm,cfg.fn_id,x.base)
  (key & (1<<52))==0&&key==scfg_alias.expr_place_key(sm,cfg.fn_id,y.base)
