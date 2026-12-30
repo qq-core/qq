@@ -1,5 +1,15 @@
+import std/par
+import std/str
 import std/sync
 import std/time
+
+struct _RejectedJob: data str.Buf,drops par.Shared<sync.Atomic>
+_RejectedJob.close() uses alloc sync:
+ assert(data.as_str()=="worker")
+ _=drops.as_ref().inc()
+ data.close()
+ drops.close()
+_must_not_run(job _RejectedJob) uses alloc sync panic: trap()
 
 struct _PoolBlockArg: started,gate *sync.Atomic
 struct _PoolSubmitArg: p *sync.Pool,result *sync.Atomic
@@ -93,6 +103,10 @@ test "Pool rejects new references and waits until both admitted callers leave":
  waited=!closed_on_lost_ref
  p.leave_state();_=ct.join()
  assert(sealed&&!entered&&null_result&&waited&&closed.load()==1)
+ drops=par.shared(sync.atomic(0))
+ job=_RejectedJob{str.buf_from("worker"),drops.clone()}
+ assert(!par.pool_submit(&p,_must_not_run,job))
+ assert(drops.as_ref().load()==1&&drops.strong_count()==1)
 
 struct _PoolWaitArg: p *sync.Pool,done *sync.Atomic
 _pool_close_probe_wait(raw uint) uses mem sync:
