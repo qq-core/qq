@@ -69,13 +69,23 @@ def wait_ready(pipe, marker=b"READY\n"):
             raise RuntimeError(f"unexpected readiness output {seen!r}")
 
 
+class _FixtureProcess(subprocess.Popen):
+    def early_exit(self, reason):
+        out, err = self.communicate(timeout=1)
+        return OutputMismatch(f"{reason} for {self.args}", self.returncode, out, err or b"")
+
+    def send_signal(self, sig):
+        import signal
+
+        # Popen can reap an exited child and silently skip the signal. Only cleanup can skip it.
+        super().send_signal(sig)
+        if self.returncode is not None and sig != getattr(signal, "SIGKILL", None):
+            raise self.early_exit(f"process exited before {signal.Signals(sig).name}")
+
+
 @contextmanager
 def started(command, *, marker=b"READY\n", **options):
-    with subprocess.Popen(command, stdout=subprocess.PIPE, **options) as proc:
-        def early_exit(reason):
-            out, err = proc.communicate(timeout=1)
-            return OutputMismatch(f"{reason} for {command}", proc.returncode, out, err or b"")
-
+    with _FixtureProcess(command, stdout=subprocess.PIPE, **options) as proc:
         try:
             try:
                 wait_ready(proc.stdout, marker)
@@ -84,9 +94,9 @@ def started(command, *, marker=b"READY\n", **options):
             except RuntimeError as error:
                 if early_status(proc) is None:
                     raise RuntimeError(f"{error} (process still running) for {command}") from error
-                raise early_exit(error) from error
+                raise proc.early_exit(error) from error
             if proc.poll() is not None:
-                raise early_exit("process exited after READY")
+                raise proc.early_exit("process exited after READY")
             yield proc
         finally:
             if proc.poll() is None:

@@ -6,7 +6,8 @@ import json
 import ntpath
 import os
 from pathlib import Path
-from subprocess import CompletedProcess, run
+from signal import SIGINT
+from subprocess import PIPE, CompletedProcess, run
 import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -104,6 +105,20 @@ def signal_inputs(root, qq):
             counts = {f"{target}/test program {key}": {"total": 2, "passed": 2} for key in ("builds", "runs")}
             if result["gaps"] or result["blocked"] or result["build_only"] or result["counts"] != counts:
                 raise AssertionError(result)
+        # A clean exit after READY can make Popen silently skip the signal.
+        early = 'import sys\nprint("READY", flush=True)\nsys.stdin.buffer.read(1)'
+        with programs.signals.started([sys.executable, "-c", early], stdin=PIPE, stderr=PIPE) as proc:
+            proc.stdin.write(b"x")
+            proc.stdin.flush()
+            proc.wait(timeout=5)
+            try:
+                proc.send_signal(SIGINT)
+            except programs.signals.OutputMismatch as error:
+                if error.status != 0 or "before SIGINT" not in str(error):
+                    raise
+            else:
+                raise AssertionError("accepted a clean exit before SIGINT")
+
         # Even a zero exit must keep both report streams clean.
         noise = 'import sys\nprint("extra-out")\nprint("extra-err", file=sys.stderr)'
         try:
