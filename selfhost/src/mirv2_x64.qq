@@ -2,6 +2,7 @@
 import ast: NO
 import tys: Sema
 import mir2/ir
+import mir2/types: BOOL,U8
 import mir2/storage: Storage
 import mir2/signatures: Signatures
 import mir_bridge: Body
@@ -56,6 +57,8 @@ pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix) ?Bo
  use raw=ir.Mir{}
  use layouts=Storage{}
  if !mirv2_bridge.lower_body(sm,fid,&c.table,&raw,&layouts): return none
+ if view==0&&fixes.len==0&&(raw.result in BOOL,U8):
+  return mirv2_x64_text.emit(&raw,&c.table,fid,text)
  if view==NO&&raw.calls.len!=fixes.len: return none
  use body=ir.Mir{}
  use previous=ir.Mir{}

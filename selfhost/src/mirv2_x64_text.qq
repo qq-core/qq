@@ -1,0 +1,65 @@
+/// Share a checked string length and one packed word across short keys.
+import mir2/ir
+import mir2/signatures: Signatures
+import mir2/mir2_text
+import mir_bridge: Body
+import x64_asm.*
+
+// The length branch dominates both loads. Seven bytes need two
+// overlapping words. Their common byte occupies the same bits.
+_load(a *Asm,n uint) uses alloc:
+ width=1<<(63-clz(n))
+ a.load(RAX,RDI,0,width)
+ if width==n: return
+ rest=n-width
+ tail=if rest==3: 4 else: rest
+ off=n-tail
+ a.load(RDX,RDI,off as int,tail)
+ a.shl_i(RDX,off*8)
+ a.or_(RAX,RDX)
+
+_compare(a *Asm,bits uint) uses alloc:
+ if bits==0: a.test_(RAX,RAX)
+ elif x64_rt_linux.x64_i32(bits as int): a.cmp_i(RAX,bits as int)
+ else:
+  a.mov_ri64(RDX,bits)
+  a.cmp(RAX,RDX)
+
+// The plan groups equal lengths and retains the first result for each
+// distinct key. Branches with the same result share a single return.
+pkg emit(m const *ir.Mir,t const *Signatures,fid uint,text str) ?Body uses alloc:
+ use plan=mir2_text.plan(m,t,fid) else: return none
+ if plan.keys.len<2||plan.keys.len>24: return none
+ use a=Asm{}
+ a.begin_fl()
+ a.load(RCX,RDI,8,8)
+ a.load(RDI,RDI,0,8)
+ hits uint[24]
+ i=0
+ while i<plan.keys.len:
+  size=plan.keys[i].size
+  if size>8: return none
+  a.cmp_i(RCX,size as int)
+  if size==0:
+   hits[i]=a.jcc_rel32(CC_E)
+   i++
+   continue
+  next=a.jcc_rel32(CC_NE)
+  _load(&a,size)
+  while i<plan.keys.len&&plan.keys[i].size==size:
+   _compare(&a,plan.keys[i].bits)
+   hits[i]=a.jcc_rel32(CC_E)
+   i++
+  a.patch_here(next)
+ for j in 0..plan.keys.len+1:
+  if j>0&&hits[j-1]==0: continue
+  value=if j==0: plan.miss else: plan.keys[j-1].result
+  for k,key in plan.keys:
+   if hits[k]!=0&&key.result==value:
+    a.patch_here(hits[k])
+    hits[k]=0
+  a.mov_ri64(RAX,value)
+  a.ret_()
+ x64_icf.opt_fn(&a,0)
+ if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
+ Body{=fid code=a.code.take() fixes=a.fixes.take()}

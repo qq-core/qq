@@ -1,0 +1,51 @@
+import ast
+import lex
+import prs
+import chk
+
+_layout(src str,expected uint) uint uses alloc mem io:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="keys.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"keys",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ count=0
+ use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,true,false,false,mc=&count)
+ assert(out.ok&&count==expected&&receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+ str.hash(out.data.as_str())
+
+_code(first,last str) uint uses alloc mem io:
+ use src=str.buf_new()
+ src.push(r#"code(s str) byte:
+ if s=="A\0B\xffCDE": return "#)
+ src.push(first)
+ src.push(r#"
+ if s in ("","A\0B\xfeCDE","tail","max","AB"): return 255
+ if "A\0B\xffCDE"==s: return "#)
+ src.push(last)
+ src.push(r"
+ 33
+main() uses io:
+ f fn(str) byte=code
+ print_u(f(arg(1)) as uint)
+")
+ _layout(src.as_str(),1)
+
+test "MirV2 keeps the first result when short string groups repeat a key":
+ a=_code("9","17")
+ assert(a==_code("9","18"))
+ assert(a!=_code("10","17"))
+
+test "MirV2 shares checked membership loads and keeps longer alternatives intact":
+ _=_layout(r#"member(s str) bool: s in ("","Q","A\0B\xffCDE","A\0B\xfeCDE","12345678")
+main() uses io:
+ f fn(str) bool=member
+ print_u(f(arg(1)) as uint)
+"#,1)
+ _=_layout(r#"member(s str) bool: s in ("","Q","A\0B\xffCDE","A\0B\xfeCDE","123456789")
+main() uses io:
+ f fn(str) bool=member
+ print_u(f(arg(1)) as uint)
+"#,0)
