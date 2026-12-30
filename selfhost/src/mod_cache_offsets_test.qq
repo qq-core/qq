@@ -1,5 +1,6 @@
 import ast.*
 import pool.*
+import std/bytes
 
 const _SOURCE=r"
 enum Choice: first second
@@ -76,3 +77,67 @@ _check(prefix str) uses io alloc mem:
 test "moved pattern and catch tokens keep exact source offsets and revert":
  _check("// abcdef\n")
  _check("// \n")
+
+_argument(text str,accepted bool,control str="2") uses io alloc mem:
+ use pool=pool_new()
+ head="sink(s str): _=s\nshow():\n if "
+ tail=">1: sink(\""
+ start=join3(&pool,head,"2",tail)
+ stop="\")\n"
+ use ctx=ctx_new()
+ _parse(&ctx,join3(&pool,start,"ab",stop))
+ use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ next=join3(&pool,head,control,tail)
+ trial.argument(join3(&pool,next,text,stop),accepted)
+
+Trial.argument(edited str,accepted bool) uses io alloc mem:
+ chk.check_into(&live.sm,false,false,false,0,base=&base)
+ assert(live.sm.ctx.errs==0)
+ live.capture(&base,1)
+ assert(live.apply_loaded(&base,0,edited))
+ assert(mod_cache_x64_proof.equivalent(&live)==accepted)
+ live.revert()
+
+test "call arguments preserve proof facts only at the same decoded length":
+ _argument("cd",true)
+ _argument("\\n",false)
+ _argument("cd",false,"1")
+
+test "resized call arguments require an unvisited caller":
+ use ctx=ctx_new()
+ _parse(&ctx,"sink(s str): _=s\nmain() uint:\n sink(\"long\")\n 0\n")
+ use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ trial.restore("sink(s str): _=s\nmain() uint:\n sink(\"x\")\n 0\n")
+
+Trial.restore(edited str) uses io alloc mem:
+ chk.check_into(&live.sm,false,false,false,0,base=&base)
+ assert(live.sm.ctx.errs==0)
+ live.capture(&base,1)
+ use next=ctx_new()
+ _parse(&next,edited)
+ use edits=mod_cache_scalar_edit.Edits{}
+ assert(mod_cache_restore.preflight(&next,0,live.sm.ctx.files[0].src,"",&edits)&&edits.resized())
+ assert(live.apply_loaded(&base,0,edited))
+ live.sm.reach_state.origin.functions=live.sm.fns.len
+ live.sm.reach_state.origin.call_edges=1024
+ live.sm.reach_state.origin.stamp.valid=true
+ live.sm.reach_state.origin.edited=true
+ live.sm.reach_state.parts.requested=true
+ assert(mod_cache_verify_body.same(&live,&edits)&&!live.sm.reach_state.parts.equal)
+ assert(live.fn_undo.len==1)
+ id=live.fn_undo[0].fid
+ assert(_restore(&live.sm,id,false))
+ assert(!_restore(&live.sm,id,true))
+ live.revert()
+
+_restore(sm *tys.Sema,id uint,visited bool) bool uses alloc:
+ use w=bytes.writer_with_cap(64)
+ w.u32_le(sm.fns.len)
+ for i..sm.fns.len: w.u8((visited&&id==i) as byte)
+ w.u32_le(0)
+ sm.reach_state.parts.rows=w.buf.len
+ sm.reach_state.parts.raw.clear()
+ sm.reach_state.parts.raw.push(w.buf.as_str())
+ use r=reach.Reach{}
+ use g=x64_gen.XGen{=sm ro_map=map.str_new() optimizer=mod_cache_x64_opt.empty()}
+ mod_cache_x64_proof.restore(&g,&r) !_: false

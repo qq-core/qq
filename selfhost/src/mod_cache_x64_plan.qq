@@ -10,7 +10,7 @@ pkg struct Plan:
  dirty,key,saved str
  calls impact.Calls
  requested,equal,ready,mir bool
- proof,scalar uint
+ proof,candidate uint
  raw Buf
  file,expr_limit,stmt_limit,rows,eq_start,eq_end uint
 
@@ -30,11 +30,11 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  equal=mod_cache_x64_proof.equivalent(live)
  if live.fn_undo.len==0&&!equal: return
  target=0
- if scalar=edits:
-  if mod_cache_x64_proof.scalar(live,scalar): target=live.fn_undo[0].fid+1
+ if edit=edits:
+  if mod_cache_x64_proof.candidate(live,edit): target=live.fn_undo[0].fid+1
  dirty=live.sm.ctx.sp.dup(changed[..] as str)
  parts=&live.sm.reach_state.parts
- parts.scalar=target
+ parts.candidate=target
  parts.equal=equal
  // If no checked body changed, the token and line comparison covers the entire file.
  parts.file=if live.fn_undo.len==0: ast.NO else: live.file

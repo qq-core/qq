@@ -20,6 +20,41 @@ _literal(sm const *Sema,f const *FnInfo,file uint) ?uint:
  if e.kind!=EK_STR||e.file!=file||ei.ty!=T_STR||ei.rk!=RK_NONE||ei.fallible: return none
  st.a
 
+// The typed comparison excludes index and division sites in the edited
+// body. For a direct call the verifier transfers a literal's decoded
+// length to the callee. Require the same length and no other source edit.
+_strings(live const *serve_inc.Live,x,y str,before,after const *Vec<tok.Tok>) bool:
+ for i,a in *before:
+  b=&(*after)[i]
+  if a.kind!=b.kind||a.start!=b.start||a.len!=b.len||a.line!=b.line||a.col!=b.col: return false
+  if a.kind!=tok.TK_STR||a.text==b.text: continue
+  p=a.start
+  q=p+a.len
+  if b.line==0||b.col==0||q>x.len||p>=q||x[p]!='"'||y[p]!='"': return false
+  if a.text.len!=b.text.len||x[..p]!=y[..p]||x[q..]!=y[q..]: return false
+  return _site(live,*b)
+ false
+
+// Skip lexing scalar bodies. Only inspect the tokens when a direct call
+// qualifies, then match the changed token to its checked argument.
+_site(live const *serve_inc.Live,token ?tok.Tok=none) bool:
+ sm=&live.sm
+ file=live.file
+ for j in live.counts.stmts..sm.ctx.stmts.len:
+  s=&sm.ctx.stmts[j]
+  if s.kind!=SK_EXPR||s.file!=file||s.a==NO: continue
+  c=&sm.ctx.exprs[s.a]
+  if c.kind!=EK_CALL||c.ival!=1||sm.einfo[s.a].ty!=T_VOID: continue
+  if sm.einfo[c.a].rk!=RK_FN: continue
+  id=sm.ctx.cargs[c.d].val
+  e=&sm.ctx.exprs[id]
+  if e.kind!=EK_STR||e.file!=file: continue
+  ei=&sm.einfo[id]
+  if ei.ty!=T_STR||ei.rk!=RK_NONE||ei.fallible: continue
+  b=token else return true
+  if e.line==b.line&&e.col==b.col: return e.s==b.text
+ false
+
 // The verifier observes the length of a returned string. Require one
 // change in the direct return and compare the surrounding source bytes.
 pkg equivalent(live const *serve_inc.Live) bool uses alloc mem io:
@@ -28,7 +63,7 @@ pkg equivalent(live const *serve_inc.Live) bool uses alloc mem io:
  sm=&live.sm
  file=live.file
  u=&live.fn_undo[0]
- old=_literal(sm,&u.old,file) else return false
+ old=_literal(sm,&u.old,file) else return _site(live)&&_checked(live)
  new=_literal(sm,&sm.fns[u.fid],file) else return false
  a=&sm.ctx.exprs[old]
  b=&sm.ctx.exprs[new]
@@ -45,9 +80,11 @@ pkg equivalent(live const *serve_inc.Live) bool uses alloc mem io:
 
 // Compare every byte outside the checked sites. Multiple changes must
 // be same-width integer tokens with distinct parser and checker matches.
-_token(x,y str,edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+_token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+ if changes==none&&x.len!=y.len: return false
  use pair=mod_cache_check.TokenPair{ctx=ctx_new()}
  if !pair.scan(x,y): return false
+ edits=changes else return _strings(live,x,y,&pair.before,&pair.after)
  left,covered,matched=(0,0,0)
  for i,a in pair.before:
   b=&pair.after[i]
@@ -72,7 +109,13 @@ _token(x,y str,edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
    continue
   if x[u..]!=y[v..]: return false
   if edits.text.noted:
-   if a.kind!=tok.TK_IDENT||b.kind!=tok.TK_IDENT||a.len!=b.len||pos!=edits.text.pos: return false
+   if pos!=edits.text.pos: return false
+   if edits.resized():
+    if a.kind!=tok.TK_STR||b.kind!=tok.TK_STR||a.len<2||b.len<2: return false
+    if a.text.len==b.text.len||a.len==b.len||x[p]!='"'||y[p]!='"': return false
+    if a.text!=edits.text.before.as_str()||b.text!=edits.text.after.as_str(): return false
+    return _site(live,*b)
+   if a.kind!=tok.TK_IDENT||b.kind!=tok.TK_IDENT||a.len!=b.len: return false
    return x[p..u]==edits.text.before.as_str()&&y[p..v]==edits.text.after.as_str()
   if edits.sites.len!=1: return false
   site=&edits.sites[0]
@@ -84,29 +127,32 @@ _token(x,y str,edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
   return x[p..u]==binary_op(site.before)&&y[p..v]==binary_op(site.after)
  matched>0&&matched==edits.sites.len&&x[covered..]==y[covered..]
 
-pkg scalar(live const *serve_inc.Live,edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+pkg candidate(live const *serve_inc.Live,edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
  if live.fn_undo.len!=1: return false
- // A checked name change must stand alone. Resized string literals
- // cannot qualify, even if the changed text resembles an identifier.
+ // A single checked name or literal must stand alone.
  if edits.text.noted:
   if !edits.text.seen||edits.matched!=0||edits.sites.len!=0: return false
-  if edits.text.before.as_str().len!=edits.text.after.as_str().len: return false
+  if !edits.resized()&&edits.text.before.len!=edits.text.after.len: return false
  elif edits.matched==0||edits.matched!=edits.sites.len: return false
+ _checked(live,edits)
+
+_checked(live const *serve_inc.Live,edits ?const *mod_cache_scalar_edit.Edits=none) bool uses alloc mem io:
  sm=&live.sm
  f=&sm.fns[live.fn_undo[0].fid]
  if f.file!=live.file||f.module!=live.file||f.decl==0||f.intrinsic!=.ordinary: return false
  d=&sm.ctx.fndecls[(f.decl as uint)-1]
  if d.file!=live.file||d.tp_n!=0||d.rtp_n!=0||d.reflect_sites!=0: return false
- _token(live.saved_src,sm.ctx.files[live.file].src,edits)
+ _token(live.saved_src,sm.ctx.files[live.file].src,live,edits)
 
-// The typed scalar comparison excludes calls, contracts, sequence accesses,
-// division and remainder. The verifier's scheduling scan therefore cannot
-// observe a change. Exclude synthesized bodies other than type-derived equality.
+// The scheduling scan sees the same operations for a scalar edit or a
+// changed string argument to the same direct call. The verifier can use
+// the new length only if it visits the caller. Keep synthesized bodies
+// out unless they implement type-derived equality.
 _unseen(g const *XGen,r const *reach.Reach,seen str) bool:
  p=&g.sm.reach_state.parts
  n=g.sm.reach_state.origin.functions
- if p.scalar==0||p.scalar>n||seen.len!=g.sm.fns.len||n>seen.len: return false
- if seen[p.scalar-1]!=0: return false
+ if p.candidate==0||p.candidate>n||seen.len!=g.sm.fns.len||n>seen.len: return false
+ if seen[p.candidate-1]!=0: return false
  for fid in n..seen.len:
   if r.fn_live[fid]&&(fid<p.eq_start||fid>=p.eq_end): return false
  true
