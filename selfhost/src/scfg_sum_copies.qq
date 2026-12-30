@@ -32,22 +32,21 @@ struct _Plan:
  locals uint[56]
  n uint
 
-_formal(sm *Sema,fid,slot uint) uint:
- f=sm.fns[fid]
- if slot==0: return f.recv
- if slot>f.par_n: return NO
+pkg mutable_record_param(sm *Sema,fid,slot uint) uint:
+ f=&sm.fns[fid]
+ if slot==0||slot>f.par_n: return NO
  ty=sm.fparams[f.par_s+slot-1].ty
- if !sm.is_ptr(ty)||sm.tys[ty].flag: return NO
- ty=sm.tys[ty].a
- if ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT: sm.tys[ty].a else: NO
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR||sm.tys[ty].flag: return NO
+ inner=sm.tys[ty].a
+ if inner<sm.tys.len&&sm.tys[inner].kind==K_STRUCT: ty else: NO
 
-_field(sm *Sema,cfg const *Scfg,p ScfgPlace,sid uint) uint:
+_field(sm *Sema,cfg const *Scfg,p const *ScfgPlace,sid uint) uint:
  path=0
  for i..p.projection_n:
-  pr=cfg.projections[p.projection_s+i]
+  pr=&cfg.projections[p.projection_s+i]
   if i==0&&p.root!=0&&pr.kind==SC_PROJ_DEREF: continue
   if pr.kind!=SC_PROJ_FIELD||sid>=sm.structs.len: return NO
-  si=sm.structs[sid]
+  si=&sm.structs[sid]
   if pr.value>=si.f_n: return NO
   ty=sm.sfields[si.f_s+pr.value].ty
   path=compose_field_key(path,pr.value)
@@ -63,7 +62,7 @@ _field(sm *Sema,cfg const *Scfg,p ScfgPlace,sid uint) uint:
 // and locals so a later reassignment cannot change an earlier copy.
 _Plan.cell(sm *Sema,cfg const *Scfg,pid uint) uint:
  if pid>=cfg.places.len: return NO
- p=cfg.places[pid]
+ p=&cfg.places[pid]
  if p.root_kind==SC_ROOT_PARAM&&p.root==copies.slot:
   path=_field(sm,cfg,p,copies.sid)
   if path==NO: return NO
@@ -80,31 +79,34 @@ _Plan.cell(sm *Sema,cfg const *Scfg,pid uint) uint:
  n++
  copies.paths.len+n-1
 
-_slot(cfg const *Scfg) uint:
- slot=NO
- for op in cfg.ops:
-  if op.kind in SC_CHECK_SEND,SC_EXIT: continue
-  if !(op.kind in SC_ASSIGN,SC_COPY): return NO
-  if op.dst==NO: continue
-  p=cfg.places[op.dst]
-  if p.projection_n==0: continue
-  if p.root_kind!=SC_ROOT_PARAM||op.kind!=SC_ASSIGN: return NO
-  if op.flags!=0||op.subkind!=AO_SET||op.dst!=op.place: return NO
-  if slot!=NO&&slot!=p.root: return NO
-  slot=p.root
- slot
+_assigned(op const *ScfgOp) bool:
+ op.kind==SC_ASSIGN&&op.flags==0&&op.subkind==AO_SET&&op.dst==op.place
 
 _Plan.build(sm *Sema,cfg const *Scfg,steps *Vec<_Step>) bool uses alloc:
- slot=_slot(cfg)
+ // Reject mixed destinations before allocating steps or mapping earlier reads.
+ slot=NO
+ for i..cfg.ops.len:
+  op=&cfg.ops[i]
+  if op.kind in SC_CHECK_SEND,SC_EXIT: continue
+  if !(op.kind in SC_ASSIGN,SC_COPY): return false
+  if op.dst==NO: continue
+  p=&cfg.places[op.dst]
+  if p.projection_n==0: continue
+  if p.root_kind!=SC_ROOT_PARAM||!_assigned(op): return false
+  if slot!=NO&&slot!=p.root: return false
+  slot=p.root
  if slot==NO: return false
  copies.slot=slot
- copies.sid=_formal(sm,cfg.fn_id,slot)
+ if slot==0: copies.sid=sm.fns[cfg.fn_id].recv
+ else:
+  ty=mutable_record_param(sm,cfg.fn_id,slot)
+  if ty==NO: return false
+  copies.sid=sm.struct_of(ty)
  if copies.sid==NO: return false
  for op in cfg.ops:
-  if op.kind in SC_CHECK_SEND,SC_EXIT: continue
-  if op.dst==NO: continue
-  p=cfg.places[op.dst]
-  if p.root_kind==SC_ROOT_PARAM&&p.root!=slot&&p.projection_n==0: continue
+  if op.kind in SC_CHECK_SEND,SC_EXIT||op.dst==NO: continue
+  p=&cfg.places[op.dst]
+  if p.root_kind==SC_ROOT_PARAM&&p.root!=slot: continue
   dst=cell(sm,cfg,op.dst)
   if dst==NO: return false
   if dst<copies.paths.len: copies.written|=1<<dst
@@ -112,7 +114,7 @@ _Plan.build(sm *Sema,cfg const *Scfg,steps *Vec<_Step>) bool uses alloc:
   if op.kind==SC_COPY&&op.flags==0:
    // A projected copy reads place. Its src can be the entire base record.
    src=cell(sm,cfg,if op.place!=NO: op.place else: op.src)
-  elif op.flags==0&&op.subkind==AO_SET&&op.dst==op.place:
+  elif _assigned(&op):
    src=cell(sm,cfg,op.src)
   elif op.kind==SC_ASSIGN&&op.subkind==0&&op.flags==0&&op.src==NO&&op.place==NO&&p.root_kind==SC_ROOT_TEMP:
    if op.origin_expr<sm.einfo.len&&sm.einfo[op.origin_expr].ty==T_STR: src=_STATIC

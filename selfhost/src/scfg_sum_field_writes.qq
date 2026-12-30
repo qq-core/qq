@@ -1,6 +1,6 @@
 /// May-write paths relative to the inline storage of an explicit pointer parameter.
 import ast.*;import tys.*;import scfg_ir.*;import std/vec
-import scfg_sum_copies: CopyTable
+import scfg_sum_copies: CopyTable,mutable_record_param
 import scfg_slots.*;import scfg_sum_util.*;import scfg_sum_path.*;import scfg_sum_stability
 
 pkg struct FieldWrites:
@@ -62,14 +62,6 @@ pkg call_field_writes(sm *Sema,sum const *ScfgSum,call,slot uint) FieldWrites:
  i=_row(&sum.field_writes,fid,slot)
  if i==0: FieldWrites{} else: sum.field_writes.rows[i-1].writes
 
-_param_type(sm *Sema,fid,slot uint) uint:
- f=sm.fns[fid]
- if slot==0||slot>f.par_n: return NO
- ty=sm.fparams[f.par_s+slot-1].ty
- if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR||sm.tys[ty].flag: return NO
- inner=sm.tys[ty].a
- if inner<sm.tys.len&&sm.tys[inner].kind==K_STRUCT: ty else: NO
-
 _incoming(sm *Sema,eid,slot,ty uint) bool:
  eid<sm.einfo.len&&sm.ctx.exprs[eid].kind==EK_IDENT&&sm.einfo[eid].rk==RK_LOCAL&&sm.einfo[eid].r1==slot-1&&sm.einfo[eid].ty==ty
 
@@ -115,7 +107,7 @@ pkg record(w *SumWalk,m SumMask,expr uint,store bool,call,callee_slot uint) uses
  callee=call_field_writes(w.sm,w.sum,call,callee_slot)
  it=slot_iter(m.b,m.a,m.high)
  while origin=it.next(&w.origins):
-  ty=_param_type(w.sm,w.fid,origin.slot)
+  ty=mutable_record_param(w.sm,w.fid,origin.slot)
   if ty==NO: continue
   i=_row(&w.sum.field_writes,w.fid,origin.slot)
   if i!=0&&w.sum.field_writes.rows[i-1].writes.len==0: continue
