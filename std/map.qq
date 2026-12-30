@@ -83,6 +83,7 @@ StrMap.inc(key str,delta uint) uint uses alloc:
  trust:
   r=table.str_slot(self,key);nb=(r>>1)<<2
   nv=if (r&1)!=0: delta else: (ents as *uint)[nb+2]+delta;(ents as *uint)[nb+2]=nv;nv
+const _STR_BYTES_PER_BIT=map_iter.StrSlot.size/8 // Eight control bits span one slot.
 /// Returns the value for `key`, or `none` if absent.
 StrMap.get(key str) ?uint:
  if len==0: return none
@@ -90,13 +91,13 @@ StrMap.get(key str) ?uint:
   kp=key.ptr;kl=key.len
   h=if keyed: sip13_raw(seed,k1,kp,kl) elif kl>=8&&kl<=16 {ha=r_u64_le(kp,0)^seed^kl
    hb=r_u64_le(kp,kl-8)^WY_K1;umulh(ha,hb)^(ha*hb)} else: hash_bytes(kp,kl,seed)
-  gmask=(cap>>3)-1;c=ctrl;e=ents as *uint
+  gmask=(cap>>3)-1;c=ctrl;e=ents
   tpat=(0x80|(h>>57))*SWAR_ONES;g=h&gmask
   while true:
    w=c[g];em=swar_eq(w,tpat)
    while em!=0:
-    ep=((e as uint)+(g<<8)+((ctz(em)&56)<<2)) as *uint
-    if ep[3]==h&&ep[1]==kl&&memeq(ep[0] as const *byte,kp,kl): return ep[2]
+    ep=e+((g<<6)+(ctz(em)&56))*_STR_BYTES_PER_BIT
+    if ep.hash==h&&ep.key.len==kl&&memeq(ep.key.ptr,kp,kl): return ep.val
     em&=em-1
    if swar_empty(w)!=0: return none
    g=(g+1)&gmask
@@ -108,13 +109,13 @@ StrMap.remove(key str) bool:
  trust:
   kp=key.ptr;kl=key.len
   h=if keyed: sip13_raw(seed,k1,kp,kl) else: hash_bytes(kp,kl,seed)
-  gmask=(cap>>3)-1;c=ctrl;e=ents as *uint
+  gmask=(cap>>3)-1;c=ctrl;e=ents
   tpat=(0x80|(h>>57))*SWAR_ONES;g=h&gmask
   while true:
    w=c[g];em=swar_eq(w,tpat)
    while em!=0:
-    sh=ctz(em)&56;ep=((e as uint)+(g<<8)+(sh<<2)) as *uint
-    if ep[3]==h&&ep[1]==kl&&memeq(ep[0] as const *byte,kp,kl):
+    sh=ctz(em)&56;ep=e+((g<<6)+sh)*_STR_BYTES_PER_BIT
+    if ep.hash==h&&ep.key.len==kl&&memeq(ep.key.ptr,kp,kl):
      if swar_empty(w)!=0 {c[g]=w&(~(0xff<<sh));fill--} else: c[g]=(w&(~(0xff<<sh)))|(1<<sh)
      len--;return true
     em&=em-1
