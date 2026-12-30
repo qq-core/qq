@@ -1,6 +1,7 @@
 /// Statement and scope traversal for Safety CFG summaries.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util.*;import scfg_sum_path.*
 import scfg_sum.*;import scfg_sum_close.*;import scfg_slots.*;import scfg_nested;import scfg_sum_match
+import return_flow;import scfg_lower_loop
 
 _inline_write_mask(w *SumWalk,lhs uint,value SumMask) SumMask:
  if (value.b|value.a)==0&&value.high.end==0: return value
@@ -123,7 +124,9 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
   elif k in SK_FOR_RANGE,SK_FOR_ITER:
    _=expr_masks(w,st.a)
    if k==SK_FOR_RANGE: _=expr_masks(w,st.b)
-   _=stmts_scan(w,st.c,st.d,NO,if k==SK_FOR_RANGE: st.filter else: st.b)
+   // Evaluate an empty array's source but skip its filter and body.
+   if !w.sm.drops.cutover||!scfg_lower_loop.empty_array(w.sm,sid):
+    _=stmts_scan(w,st.c,st.d,NO,if k==SK_FOR_RANGE: st.filter else: st.b)
   elif k==SK_MATCH:
    last=scfg_sum_match.scan(w,st.a,st.b,st.c,if is_t: res_ty else: NO,if i>0: sm.ctx.ids[s+i-1] else: NO)
   elif k==SK_DEFER: w.cur.has_defer=true
@@ -138,5 +141,6 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
    if ui.var_id!=NO:
     for j..ui.extra {lid=sm.tids[ui.var_id+j];scfg_nested.bind_mask(w,lid,m)}
   close_branch(w,st,before)
+  if i+1<n&&w.sm.drops.cutover&&return_flow.function_result_exits(w.sm,s+i,1): break
  w.depth--
  last

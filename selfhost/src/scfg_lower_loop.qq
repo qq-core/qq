@@ -28,12 +28,16 @@ pkg empty_range(sm *Sema,sid uint) ?bool:
  hi=range_bound(sm,st.b) else return none
  lo>hi||(lo==hi&&!st.flag)
 
+pkg empty_array(sm const *Sema,sid uint) bool:
+ st=sm.ctx.stmts[sid]
+ ty=if st.kind==SK_FOR_ITER&&st.a<sm.einfo.len: sm.einfo[st.a].ty else: NO
+ ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY&&sm.tys[ty].b==0
+
 pkg enter_iteration(w *LowerWalk,sid,body,done uint,cond Lowered,seed,range_hi uint) uses alloc:
  st=w.sm.ctx.stmts[sid]
  if st.kind==SK_WHILE: test_branch(w,sid,st.a,cond,body,done,stmt=true)
  else:
-  ty=if st.kind==SK_FOR_ITER&&st.a<w.sm.einfo.len: w.sm.einfo[st.a].ty else: NO
-  empty=ty<w.sm.tys.len&&w.sm.tys[ty].kind==K_ARRAY&&w.sm.tys[ty].b==0
+  empty=empty_array(w.sm,sid)
   if empty:
    // Finish source cleanup before lowering the unreachable item step and body.
    flush_temp_drops(w,st.file,st.line,st.col)
