@@ -241,6 +241,70 @@ main() uint: f(2)
  r=verify.run_verify(&sm,verify.VerOpts{counts_only=true})
  assert(r.proved==2&&r.unknown==0&&r.disproved==0)
 
+test "chained comparisons and membership join only evaluated operands": check_comparison_exits()
+
+check_comparison_exits() uses alloc mem io:
+ src=r"chain() uint:
+ a uint[1]=[7]
+ i=1
+ ok=3 < 2 < (if true {i=0;4} else {5})
+ a[i]+(ok as uint)
+member() uint:
+ a uint[1]=[7]
+ i=0
+ ok=1 in 1,(if true {i=1;4} else {5})
+ a[i]+(ok as uint)
+maybe(x uint) uint:
+ a uint[1]=[7]
+ i=1
+ ok=x < 2 < (if true {i=0;4} else {5})
+ a[i]+(ok as uint)
+middle(x,y uint) uint:
+ a uint[1]=[7]
+ i=0
+ ok=x in 1,(if true {i=1;y} else {3}),(if true {i=0;5} else {6})
+ a[i]+(ok as uint)
+captured(x uint) uint:
+ a uint[1]=[7]
+ i=0
+ ok=x in 0,(if true {x=2;1} else {3}),x,(if true {i=1;4} else {5})
+ a[i]+(ok as uint)
+live() uint:
+ a uint[1]=[7]
+ i=1
+ ok=1 < (if true {i--;2} else {3}) < 4
+ a[i]+(ok as uint)
+"
+ _check_stable_slice_marks(src,[10,30],bad=5)
+
+test "a conditional division leaves the earlier comparison exit live": check_comparison_traps()
+
+check_comparison_traps() uses alloc mem io:
+ src=r"f(x uint) uint:
+ z=0
+ first=2 in 1,2,6/z
+ second=x < 1 < 6/z
+ assert(first&&!second)
+ 8/(z+1)
+g(i uint) uint:
+ n=1
+ z=0
+ j=2
+ a uint[1]=[7]
+ assert((n in 1,6/z,a[j]))
+ a[i]
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="exits.qq" src=src})
+ toks=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"exits",0,toks)
+ sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ r=verify.run_verify(&sm,verify.VerOpts{})
+ assert(r.proved==3&&r.unknown==2&&r.disproved==0)
+ assert(str.contains(r.text,"[unknown] exits.qq:4 f div"))
+ assert(str.contains(r.text,"[unknown] exits.qq:13 g bounds"))
+
 test "checked slice declarations refine only stable integer indices": check_stable_slice_reads()
 
 check_stable_slice_reads() uses alloc mem io:

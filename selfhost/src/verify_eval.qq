@@ -79,6 +79,37 @@ _eval_call(v *Ver,e *Env,call_eid,ea,ed,eiv,eln,rty uint,operand ?*uint) Ev uses
  if !(crk==RK_FN&&fn_is_pure(v.ctx,v.sm,&v.fn_pure,cr1,0)): ver_havoc_mem(v,e)
  if crk==RK_IFACE_CALL: ev_top() else: ev_v(v_for_ty(v.sm,rty))
 
+// Keep the continuing path separate from earlier exits. Delay saving an
+// exit until an operand can change its environment or add an obligation.
+_eval_comparisons(v *Ver,e *Env,first,start,n,ops uint,member bool) Ev uses alloc:
+ lhs=eval_ex(v,e,first);lt=v.sm.einfo[first].ty
+ stop=if member: CM_TRUE else: CM_FALSE
+ exits=empty_env();saved=false;pending=false
+ pv=0;done=false
+ for i..n:
+  if e.dead: break
+  id=v.ctx.ids[start+i]
+  if pending&&!no_obs_ex(v,e.nloc,id):
+   if !v.peek: e.br=true
+   if !saved {exits=ver_env_clone(v,e);pv=ver_smt_head(v);saved=true}
+   else {ver_env_join(&exits,e);if v.has_smt: pv=ver_smt_common(v,pv)}
+   pending=false
+  // The left value was captured before the right operand ran.
+  if lhs.slot!=NO&&!expr_pure(v.ctx,id): lhs.slot=NO
+  rhs=eval_ex(v,e,id);rt=v.sm.einfo[id].ty
+  op=if member: BO_EQ else: v.ctx.ids[ops+i]
+  cs=ver_cmp_sg(v.sm,lt,rt)
+  cm=if cs==2: CM_UNK else: cmp_ev(e,op,lhs,rhs,cs==1)
+  if cm==stop {done=true;break}
+  if cm==CM_UNK: pending=true
+  if !member {lhs=rhs;lt=rt}
+ if saved:
+  if e.dead {done=true;ver_smt_restore(v,pv);ver_env_take(v,e,exits)}
+  else {ver_smt_merge(v,pv);ver_env_join(e,&exits);ver_env_put(v,exits)}
+ if done: return ev_x(member as uint)
+ if pending||saved: return ev_v(v_bool())
+ ev_x((!member) as uint)
+
 pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none) Ev uses alloc:
  if id==NO||e.dead: return ev_top()
  ex=&v.ctx.exprs[id];k=ex.kind;ea=ex.a;eb=ex.b;ec=ex.c;ed=ex.d;eln=ex.line;eiv=ex.ival;efl=ex.flag
@@ -142,19 +173,12 @@ pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none) Ev uses alloc:
    if cs==2: return ev_v(v_bool())
    cm=cmp_ev(e,ea,ae,be,cs==1)
    return ev_v(if cm==CM_TRUE: v_exact(1) elif cm==CM_FALSE: v_exact(0) else: v_bool())
-  if ea in BO_DIV,BO_REM: check_div(v,e,id,ae.v,be.v,ec,ea==BO_REM,ety,eln)
+  // Refinement may inspect a skipped operand. Only execution can end the path.
+  if !v.peek&&(ea in BO_DIV,BO_REM): check_div(v,e,id,ae.v,be.v,ec,ea==BO_REM,ety,eln)
   ty=v.sm.tys[ety]
   return if ty.kind==K_INT: ev_v(v_bin(ea,ae.v,be.v,ty.flag,ty.a)) else: ev_top()
- if k==EK_CHAINED&&ed > 0&&eb > ed:
-  all_t=true;any_f=false;pv0=v.ctx.ids[ea];pe=eval_ex(v,e,pv0);pt=v.sm.einfo[pv0].ty
-  for i..ed:
-   nv0=v.ctx.ids[ea+i+1];ne=eval_ex(v,e,nv0);nt=v.sm.einfo[nv0].ty
-   cs=ver_cmp_sg(v.sm,pt,nt)
-   cm=if cs==2: CM_UNK else: cmp_ev(e,v.ctx.ids[ec+i],pe,ne,cs==1)
-   if cm==CM_FALSE: any_f=true
-   elif cm!=CM_TRUE: all_t=false
-   pe=ne;pt=nt
-  return ev_v(if any_f: v_exact(0) elif all_t: v_exact(1) else: v_bool())
+ if k==EK_CHAINED&&ed > 0&&eb > ed: return _eval_comparisons(v,e,v.ctx.ids[ea],ea+1,ed,ec,false)
+ if k==EK_IN: return _eval_comparisons(v,e,ea,eb,ec,NO,true)
  if k==EK_CAST:
   a=eval_ex(v,e,eb);ty=v.sm.tys[ety];st=v.sm.einfo[eb].ty
   if ty.kind==K_INT:
@@ -162,7 +186,7 @@ pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none) Ev uses alloc:
    return Ev{v=nv slot=if (v.sm.is_int(st)||st==T_BOOL)&&v_eq(nv,a.v): a.slot else: NO}
  elif k==EK_INDEX:
   _=eval_ex(v,e,ea);ie=eval_ex(v,e,eb)
-  if !efl: check_bounds(v,e,id,ea,v.sm.einfo[ea].ty,eb,ie,eln)
+  if !efl&&!v.peek: check_bounds(v,e,id,ea,v.sm.einfo[ea].ty,eb,ie,eln)
  elif k==EK_SLICE:
   _=eval_ex(v,e,ea)
   check=!v.peek&&!e.dead&&((v.track_elid&&!v.div_only)||(v.want_obs&&checked_slice(v,ea,eb,ec)))
@@ -180,7 +204,6 @@ pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none) Ev uses alloc:
   if ety==v.sm.einfo[ea].ty {if v.ret_src_eid==ea: v.ret_src_eid=id;return r}
  elif k in EK_ADDROF,EK_DEREF: _=eval_ex(v,e,ea)
  elif k==EK_CALL: return _eval_call(v,e,id,ea,ed,eiv,eln,ety,operand)
- elif k==EK_IN {_=eval_ex(v,e,ea);for i..ec: _=eval_ex(v,e,v.ctx.ids[eb+i])}
  elif k==EK_STRUCT {for i..ec: _=eval_ex(v,e,v.ctx.lfields[eb+i].val)}
  elif k==EK_FSTR {for i..ec {pe=v.ctx.ids[ea+i];if pe!=NO: _=eval_ex(v,e,pe)}}
  elif k==EK_ARRAY {for i..eb: _=eval_ex(v,e,v.ctx.ids[ea+i])}
