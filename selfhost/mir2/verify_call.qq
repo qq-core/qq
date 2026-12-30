@@ -2,7 +2,7 @@
 import ir.*
 import types: VOID,PTR
 import signatures: Signatures,Signature,BY_VALUE,SHARED,MUTABLE,view_mode,can_write
-import storage: Storage,known_type,FUNCTION
+import storage: Storage,known_type
 import verify_order: Orders,Order,Relation
 
 _cite(m const *Mir,block uint,orders ?const *Orders,fact *?uint,need Order) bool:
@@ -179,13 +179,11 @@ pkg reference(v Inst,table ?const *Signatures,layouts ?const *Storage) bool:
  if v.ty!=VOID: return false
  declarations=table else: return false
  types=layouts else: return false
- shape=types.lookup(v.x) else: return false
- if shape.kind!=FUNCTION: return false
  s=declarations.lookup(v.y) else: return false
- if s.reference_type!=v.x||s.fallible||s.result!=shape.element: return false
- if s.params.count!=shape.fields.count: return false
- for i in 0..s.params.count:
-  ty=types.function_param(v.x,i) else: return false
+ if s.reference_type!=v.x||s.fallible: return false
+ inputs=types.function_inputs(v.x,s.result) else: return false
+ if s.params.count!=inputs.len: return false
+ for i,ty in inputs:
   formal=s.params.first+i
   if declarations.param_modes[formal]!=BY_VALUE||declarations.param_types[formal]!=ty: return false
  true
@@ -196,11 +194,9 @@ pkg indirect(m const *Mir,b Block,v Inst,id uint,layouts ?const *Storage) bool:
  if c.borrow_fact!=none||c.borrows.count!=0||c.borrows.first>m.args.len: return false
  types=layouts else: return false
  callee=prior_abi_type(m,b,c.callee,id)
- shape=types.lookup(callee) else: return false
- if shape.kind!=FUNCTION||shape.element!=v.ty: return false
+ inputs=types.function_inputs(callee,v.ty) else: return false
  a=c.args
- if a.count!=shape.fields.count||!span_within(a.first,a.count,m.args.len): return false
- for i in 0..a.count:
-  ty=types.function_param(callee,i) else: return false
+ if a.count!=inputs.len||!span_within(a.first,a.count,m.args.len): return false
+ for i,ty in inputs:
   if prior_abi_type(m,b,m.args[a.first+i],id)!=ty: return false
  true

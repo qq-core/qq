@@ -17,7 +17,7 @@ test "opaque pointees retain source identities even when they coincide with MIR 
    return
   assert(info.kind==POINTER&&info.read_only&&info.element==VOID)
   assert(l.opaque_pointee(p)==key&&l.opaque_pointee(owner)==none)
-  assert(l.field(p,0)==none&&l.function_param(p,0)==none)
+  assert(l.field(p,0)==none&&l.function_inputs(p,VOID)==none)
   assert(l.pointer_member(p)==none&&l.array(p,1)==none&&l.optional(p)==none)
   layout=l.lookup(owner) else:
    assert(false)
