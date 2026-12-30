@@ -412,7 +412,7 @@ jobs:
           dist="wasmtime-${version}-x86_64-linux"
           work="$(mktemp -d "${RUNNER_TEMP}/qq-wasmtime.XXXXXX")"
           trap 'rm -rf "$work"' EXIT
-          curl --disable --fail --silent --show-error --location --max-time 35 --retry 2 --proto '=https' --proto-redir '=https' \
+          curl --disable --fail --silent --show-error --location --max-time 35 --retry 4 --retry-delay 3 --retry-connrefused --proto '=https' --proto-redir '=https' \
             --output "$work/wasmtime.tar.xz" \
             "https://github.com/bytecodealliance/wasmtime/releases/download/$version/$dist.tar.xz"
           printf '%s  %s\n' '40b9eea23f28010d0de957433dd90bb55e00f985a130b96eb4c4255c8328dab7' \
@@ -430,12 +430,12 @@ jobs:
         run: python3 -B bench/test_editor_drift.py
 
       - name: Provision the verified Tree-sitter CLI
-        timeout-minutes: 2
+        timeout-minutes: 3
         run: |
           set -euo pipefail
           tools="$RUNNER_TEMP/qq-tree-sitter"
           mkdir -p "$tools"
-          curl --disable --fail --silent --show-error --location --max-time 90 \
+          curl --disable --fail --silent --show-error --location --max-time 35 --retry 4 --retry-delay 3 --retry-connrefused \
             --proto '=https' --proto-redir '=https' \
             https://github.com/tree-sitter/tree-sitter/releases/download/v0.27.3/tree-sitter-linux-x64.gz \
             --output "$tools/tree-sitter.gz"
