@@ -8,10 +8,14 @@ import pkg_audit_variants as variants
 
 // A known scalar selects its first matching arm, including no arm.
 _selected_arm(sm *Sema,scrut,start,n uint,truth ?bool) uint:
- value=0
+ value=0;ty=sm.einfo[scrut].ty
  if b=truth: value=if b: 1 else: 0
  elif bound=scfg_lower_loop.range_bound(sm,scrut): value=bound
- else: return NO
+ else:
+  if ty>=sm.tys.len||!sm.is_int(ty): return NO
+  scalar=bk_util.const_u64(sm,scrut)
+  if !scalar.ok: return NO
+  value=scalar.v
  for i..n:
   arm=sm.ctx.arms[start+i]
   for j..arm.p_n:
@@ -21,7 +25,7 @@ _selected_arm(sm *Sema,scrut,start,n uint,truth ?bool) uint:
    if p.kind in PK_INT,PK_CHAR:
     if value==(if p.neg: 0-p.ival else: p.ival): return i
    elif p.kind==PK_RANGE:
-    lo,width,mode=p.range_bounds(false)
+    lo,width,mode=p.range_bounds(sm.is_signed(ty))
     if mode==2||(mode==1&&value-lo<=width): return i
    elif p.kind==PK_VAR&&sm.pinfo[pid].is_const&&!sm.pinfo[pid].is_str:
     if sm.pinfo[pid].vid==value: return i

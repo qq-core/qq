@@ -47,14 +47,42 @@ count(p *uint,LIMIT uint) uint uses mem:
         _require(reachable == {"main", "late"}, (test, reachable))
 
 
+def _match(p):
+    # The parameter shadows HIGH. Both of its arms can run.
+    p.package("calc", """const HIGH byte=255
+const LOW i8= -128
+_dead() uint: trust { 0 }
+_high() uint: trust { 1 }
+_low() uint: trust { 2 }
+_cast() uint: trust { 3 }
+choose() uint:
+ a=match HIGH { 0..255: _dead(), HIGH: _high(), _: _dead() }
+ b=match LOW { -128..0: _low(), _: _dead() }
+ c=match (257 as byte) { 1: _cast(), _: _dead() }
+ a+b+c
+either(HIGH byte) uint:
+ match HIGH {
+  255: trust { 4 }
+  _: trust { 5 }
+ }
+""")
+    (p.src / "main.qq").write_text("import calc\nentry(n byte) uint: calc.choose()+calc.either(n)\n")
+    p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
+    p.run("sync")
+    p.both()
+    sites = ((4, "_high"), (5, "_low"), (6, "_cast"), (14, "either"), (15, "either"))
+    _report(p, [_expect("calc", "trust", *sites)], "granted")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        _guards(Project(Path(tmp) / "guards", args.qq.resolve(), args.qqc.resolve()))
-    print("PASS resolved comparison effects and conservative safety reporting")
+        for case in (_guards, _match):
+            case(Project(Path(tmp) / case.__name__, args.qq.resolve(), args.qqc.resolve()))
+    print("PASS resolved comparison and match effects and conservative safety reporting")
 
 
 if __name__ == "__main__":
