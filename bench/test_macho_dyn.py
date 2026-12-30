@@ -111,7 +111,14 @@ def inspect_indirect(data, commands, sections, libs, imports, corrupt):
     assert struct.unpack_from("<4I", data, got + 64) == (0 if fallback else 6, count, 0, 0)
     assert ranges == (0, local, local, 0, local, count)
     assert total == local + count and entries == 2 * count
+    fixups, span = struct.unpack_from("<2I", data, commands[0x80000034] + 8)
+    if span % 16 or start != fixups + span:
+        raise AssertionError(("symbol table after chained fixups", start, fixups, span))
     assert strings + size <= signature
+    if total == 0:
+        if start != signature or strings != signature or size:
+            raise AssertionError(("empty symbol table", start, strings, size, signature))
+        corrupt.update({"empty-symbol-offset": (sym + 8, 16), "empty-string-offset": (sym + 16, 16)})
     corrupt.update({"nlist-flag": (27, 4), "stub-stride": (stub + 72, 4), "got-symbol-start": (got + 68, 1),
                     "undefined-range": (dysym + 24, 1), "indirect-count": (dysym + 60, 1),
                     "classic-relocations": (dysym + 68, 1), "signature-span": (commands[0x1D] + 15, 128)})

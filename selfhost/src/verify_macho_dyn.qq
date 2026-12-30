@@ -204,17 +204,13 @@ _import_symbols(d str,l const *Layout,n,linkedit,after_fixups uint,out *_ImportS
  indirect=read_u32_le(d,l.dysym+56)
  sig=read_u32_le(d,l.sig+8)
  sig_end=sig+read_u32_le(d,l.sig+12)
- aligned=align_up(after_fixups,16)
- if (count!=locals+n||sig<aligned||sig_end<=sig||sig_end!=d.len||
+ if (count!=locals+n||sig<after_fixups||sig_end<=sig||sig_end!=d.len||
   sig_end-linkedit>read_u64_le(d,l.le+48)):
   return _bad("invalid Mach-O symbol table bounds",l.sym)
- if count==0:
-  if start!=0||names!=0||size!=0||indirect!=0||sig!=aligned: return _bad("unexpected Mach-O symbol data",l.sym)
-  return McVerifyRes{ok=true}
  next=start+16*count
  end=names+size
- if (start!=aligned||indirect!=(if n>0: next else: 0)||names!=next+8*n||
-  size==0||end>sig||align_up(end,16)!=sig||d[names]!=0):
+ if (start!=after_fixups||indirect!=(if n>0: next else: 0)||names!=next+8*n||
+  end>sig||align_up(end,16)!=sig||(size==0)!=(count==0)||(size!=0&&d[names]!=0)):
   return _bad("invalid Mach-O import symbol layout",l.sym)
  *out=_ImportSymbols{first=start+16*locals =locals =indirect strings=names limit=end}
  McVerifyRes{ok=true}
@@ -297,7 +293,7 @@ _chains(d str,stubs,got,pages,n,f,sz uint,l const *Layout,m const *_ImportSymbol
    return _bad("Mach-O import symbol disagrees with chained binding",row)
   last=sym
   cursor+=len+1
- if align_up(cursor-pool,8)!=f+sz-pool: return _bad("invalid Mach-O import pool length",cursor)
+ if align_up(cursor,16)!=f+sz: return _bad("invalid Mach-O import pool length",cursor)
  for b in d[cursor..f+sz]:
   if b!=0: return _bad("invalid Mach-O import padding",cursor)
  McVerifyRes{ok=true}

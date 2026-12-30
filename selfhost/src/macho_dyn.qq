@@ -190,23 +190,23 @@ pkg fixups(n_pages,seg_off uint,imps const []str,libs const *Dylibs) Buf uses al
  names=1
  for name in imps: names+=name.len+1
  wide=names>1<<23||libs.count>0xf0
- use spool=str.buf_with_cap(names+7)
- spool.push_byte(0)
- use itab=str.buf_with_cap(imps.len*(if wide: 16 else: 4))
- for i..imps.len:
-  off=spool.len
-  spool.push(imps[i]);spool.push_byte(0)
-  ordinal=libs.ordinal(i)
-  if wide:
-   put64(&itab,ordinal|(off<<32));put64(&itab,0)
-  else: put32(&itab,(ordinal&255)|(off<<9))
  imp_off=0x20+sii.len
- sym_off=imp_off+itab.len
- pad_to(&spool,8)
- out=str.buf_with_cap(sym_off+spool.len)
+ sym_off=imp_off+imps.len*(if wide: 16 else: 4)
+ out=str.buf_with_cap(align_up(sym_off+names,16))
  put32(&out,0);put32(&out,0x20);put32(&out,imp_off);put32(&out,sym_off)
  put32(&out,imps.len);put32(&out,if wide: 3 else: 1);put32(&out,0);put32(&out,0)
- out.push(sii.as_str());out.push(itab.as_str());out.push(spool.as_str())
+ out.push(sii.as_str())
+ off=1
+ for i..imps.len:
+  ordinal=libs.ordinal(i)
+  if wide:
+   put64(&out,ordinal|(off<<32));put64(&out,0)
+  else: put32(&out,(ordinal&255)|(off<<9))
+  off+=imps[i].len+1
+ out.push_byte(0)
+ for name in imps {out.push(name);out.push_byte(0)}
+ // Include the padding in LC_DYLD_CHAINED_FIXUPS so the nlist follows it directly.
+ pad_to(&out,16)
  out
 
 pkg const CALLBACK_ERROR="aarch64 extern callbacks require scalar bool, integer, pointer or floating-point slots"

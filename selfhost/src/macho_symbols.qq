@@ -32,8 +32,9 @@ pkg append(b *Buf,l *a64_macho.MachoLayout,imps const []str,syms const []elf64.S
  // Legacy readers can interpret the flat lookup ordinal as dylib 254.
  // Keep all bindings in the chained table when the nlist ordinals could be ambiguous.
  n=if l.dylibs.count<=MAX_LIBRARY_ORDINAL: imps.len else: 0
- if syms.len+n==0: return Table{}
  p=l.le_fileoff+b.len
+ // Empty tables still need file offsets inside __LINKEDIT.
+ if syms.len+n==0: return Table{symoff=p stroff=p}
  base=a64_macho.TEXT_VMADDR+l.code_off
  use names=str.buf_new()
  names.push_byte(0)
