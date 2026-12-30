@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the discovery metadata that registries read from a packaged extension."""
 
+import binascii
 import json
 from pathlib import PurePosixPath
 import struct
@@ -61,9 +62,8 @@ def check_icons(archive: ZipFile, pkg: dict, manifest: ET.Element) -> list[str]:
     ]
     if assets != [(icon, "true")]:
         problems.append("VSIX must advertise the extension icon as its default icon asset")
-    header = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 256, 256)
-    if icon not in archive.namelist() or not archive.read(icon).startswith(header):
-        problems.append("VSIX lacks a 256 by 256 PNG extension icon")
+    if icon not in archive.namelist() or not complete_icon_png(archive.read(icon)):
+        problems.append("VSIX lacks a complete 256 by 256 PNG extension icon")
 
     contributes = pkg["contributes"]
     languages = {lang["id"]: lang.get("icon") for lang in contributes["languages"]}
@@ -78,7 +78,7 @@ def check_icons(archive: ZipFile, pkg: dict, manifest: ET.Element) -> list[str]:
     theme = json.loads(archive.read(str(theme_path)))
     for mode, icon_path in icons.items():
         expected = PurePosixPath("extension", icon_path)
-        if str(expected) not in archive.namelist() or ET.fromstring(archive.read(str(expected))).find("{*}path") is None:
+        if str(expected) not in archive.namelist() or not svg_has_path(archive.read(str(expected))):
             problems.append(f"VSIX lacks the {mode} qq mark")
         mappings = theme if mode == "dark" else theme.get("light", {})
         for key, name in (("fileExtensions", "qq"), ("fileNames", "qq.toml")):
@@ -126,6 +126,30 @@ def check_manifest(archive: ZipFile, pkg: dict, manifest: ET.Element) -> list[st
     if "extension/test_package_vsix.py" in archive.namelist():
         problems.append("VSIX includes the archive regression test")
     return problems
+
+
+def complete_icon_png(data: bytes) -> bool:
+    header = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 256, 256)
+    if not data.startswith(header):
+        return False
+    offset = 8
+    has_data = False
+    while offset + 12 <= len(data):
+        size, kind = struct.unpack_from(">I4s", data, offset)
+        end = offset + 8 + size
+        if end + 4 > len(data) or binascii.crc32(data[offset + 4:end]) != struct.unpack_from(">I", data, end)[0]:
+            return False
+        if kind == b"IEND":
+            return size == 0 and has_data
+        has_data |= kind == b"IDAT" and size > 0
+        offset = end + 4
+    return False
+
+
+def svg_has_path(data: bytes) -> bool:
+    svg = ET.fromstring(data)
+    ns = "{http://www.w3.org/2000/svg}"
+    return svg.tag == ns + "svg" and any(path.get("d", "").strip() for path in svg.iter(ns + "path"))
 
 
 def check_listing(archive_path: str) -> list[str]:
