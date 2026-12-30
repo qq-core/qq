@@ -29,6 +29,7 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
    n=g.sm.reach_state.origin.functions
    parts.saving=mod_cache_x64_choices.save(&parts.output,bodies[..],starts[..],stops[..],n)
  n=ends.len;site=0
+ use native=mirv2_x64.declare(g.sm,g.fn_pos[..],ends[..],starts[..],stops[..])
  for i..n:
   start=g.fn_pos[i]
   if start==ends[i]: continue
@@ -42,6 +43,8 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
   elif t=mir_x64_transfer.select(g.sm,i,text.len,fixes): bodies.push(t)
   elif b=mir_bridge_cfg.select(g.sm,i,text,start,starts[i],fixes,g.compact,g.mir_sites[first..site],&g.elid):
    if mir_bridge.scalar(text,b.code.as_str()): bodies.push(b)
+  elif b=mirv2_x64.select(g.sm,&native,i,text,fixes):
+   bodies.push(b)
  if bodies.len==0: return false
 
  use a=Asm{code=str.buf_with_cap(g.a.pos()) fixes=vec.with_cap<Fix>(g.a.fixes.len)}

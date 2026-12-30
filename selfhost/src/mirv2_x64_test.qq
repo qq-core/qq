@@ -1,0 +1,74 @@
+import ast
+import lex
+import prs
+import chk
+import mir2/ir
+import mir2/types
+import mir2/signatures
+
+// Keep these functions address-taken. A signed word result cannot enter
+// the older unsigned path, so falling back would change the body count.
+test "MirV2 x86-64 selects signed branches, six inputs and a loop with a swap":
+ src=r"distance(a,b int) int:
+ if a<b: return b-a
+ a-b
+score(x,y,p,q,r,s int) int: ((x-y)*p+q)^((r-x)*s+y)
+rotate(a,b,n int) int:
+ x=a
+ y=b
+ count=n
+ while count>0:
+  tmp=x
+  x=y
+  y=tmp
+  count-=1
+ x-y
+main() uses io:
+ f fn(int,int) int=distance
+ h fn(int,int,int,int,int,int) int=score
+ k fn(int,int,int) int=rotate
+ for i..9:
+  a=(i as int)-4
+  b=(i as int)*3-8
+  print_i(f(a,b))
+  print_i(h(a,b,23,-18,7,4))
+  print_i(k(a,b,i as int))
+"
+ _choose(src,3)
+
+test "MirV2 keeps both word sums eligible for identical code folding":
+ _choose(r"u(a,b,c,d,e uint) uint: a+b+c+d+e
+s(a,b,c,d,e int) int: a+b+c+d+e
+main() int: (u(1,2,3,4,5) as int)+s(1,2,3,4,5)
+",2)
+
+_choose(src str,expected uint) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="signed.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ for release in [false,true]:
+  count=0
+  use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
+  assert(direct.ok)
+  size=direct.data.len
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&count==expected)
+  assert(out.data.len<=size)
+  assert(receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+
+test "MirV2 x86-64 checks slot initialization before eliminating a dead read":
+ use table=signatures.new(1)
+ table.define(0,[types.I64 as uint],types.I64)
+ use m=ir.Mir{result=types.I64}
+ entry=m.start([types.I64])
+ slot=m.slot(types.I64)
+ root=m.root(slot)
+ _=m.add(ir.Inst{op=ir.LOAD ty=types.I64 x=root})
+ m.finish(entry,ir.Term{kind=ir.RET value=0})
+ use out=ir.Mir{}
+ assert(!mirv2_native_ssa.promote(&m,&table,0,&out))
+ assert(out.blocks.len==0)

@@ -1,0 +1,24 @@
+/// Try independently replayed scalar leaves in the Linux x86-64 layout search.
+import tys: Sema
+import mir2/ir
+import mir2/signatures: Signatures
+import mir_bridge: Body
+
+// A leaf requires no relocation or hidden result. Share one declaration
+// table across the live bodies still eligible for this calling convention.
+pkg declare(sm *Sema,pos,ends,starts,stops const []uint) Signatures uses alloc mem:
+ use live=vec.zeros<bool>(ends.len)
+ for fid in 0..ends.len:
+  live[fid]=pos[fid]!=ends[fid]&&starts[fid]==stops[fid]
+ mirv2_native_ssa.declare(sm,live[..])
+
+pkg select(sm *Sema,table const *Signatures,fid uint,text str,fixes const []x64_asm.Fix) ?Body uses alloc mem:
+ if fixes.len!=0: return none
+ use raw=ir.Mir{}
+ if !mirv2_bridge.lower_body(sm,fid,table,&raw): return none
+ use body=ir.Mir{}
+ if !mirv2_native_ssa.promote(&raw,table,fid,&body): return none
+ use code=mirv2_x64_emit.leaf(&body) else: return none
+ if code.len>=text.len&&code.as_str()!=text: return none
+ if !mir_bridge.scalar(text,code.as_str()): return none
+ Body{=fid code=code.take()}

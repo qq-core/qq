@@ -137,7 +137,7 @@ test "eliminating the last division check also removes its startup code":
 
 test "a smaller body can prevent folding with an unchanged sibling":
  _check(r"u(a,b,c,d,e uint) uint: a+b+c+d+e
-s(a,b,c,d,e int) int: a+b+c+d+e
+s(a,b,c,d,e int) int: (a+b+c+d+e) as int
 main() int: (u(1,2,3,4,5) as int)+s(1,2,3,4,5)
 ",0)
 
@@ -299,7 +299,7 @@ main() int uses io:
 main() int uses io:
  lt fn(int,int) bool=cmp_lt
  lt(0-(arg(1).len as int),arg(2).len as int) as int
-",0)
+",1)
 
 test "MIR keeps incoming registers through a short-circuit comparison chain":
  _check(r"absent(v,a,b,c,d uint) bool: v==~0||(v!=a&&v!=b&&v!=c&&v!=d)

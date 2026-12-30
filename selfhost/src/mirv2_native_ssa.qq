@@ -1,0 +1,148 @@
+/// Eliminate scalar local slots in a verified body. Each destination's
+/// initialization witness orders the extra inputs on every incoming edge.
+import ast: NO
+import tys: Sema
+import mir2/ir
+import mir2/types
+import mir2/signatures: Signatures,BY_VALUE
+import mir2/verify
+
+pkg word_type(ty uint) bool: ty in types.I64,types.U64,types.BOOL
+
+_eligible(sm *Sema,fid,max_args uint) bool:
+ f=sm.fns[fid]
+ if f.decl==0||f.body_n==0||f.fallible||f.par_n>max_args||f.nlocals>128: return false
+ if !word_type(mirv2_bridge_expr.scalar(f.ret)): return false
+ for i in f.par_s..f.par_s+f.par_n:
+  if !word_type(mirv2_bridge_expr.scalar(sm.fparams[i].ty)): return false
+ true
+
+/// Narrow the backend's candidate mask to word signatures without hidden results.
+pkg declare(sm *Sema,live []bool,max_args uint=6) Signatures uses alloc:
+ for fid in 0..live.len:
+  if live[fid]&&!_eligible(sm,fid,max_args): live[fid]=false
+ mirv2_bridge_calls.declare(sm,live)
+
+// A loop can carry a slot through every iteration without reading it.
+// Solve live-in sets before adding parameters to avoid such cycles.
+struct Live: input,written uint[2]
+
+Live.reads(slot uint) bool: (input[slot>>6]&((1 as uint)<<(slot&63)))!=0
+
+Live.observe(slot uint,store bool):
+ k=slot>>6
+ bit=(1 as uint)<<(slot&63)
+ if store: written[k]|=bit
+ elif (written[k]&bit)==0: input[k]|=bit
+
+_live(m const *ir.Mir) ?Vec<Live> uses alloc:
+ if m.slots.len>128: return none
+ use sets=vec.filled(m.blocks.len,Live{})
+ for i,b in m.blocks:
+  if !(b.term.kind in ir.RET,ir.JUMP,ir.BRANCH): return none
+  for j in b.first+b.params..b.end:
+   v=m.code[j]
+   if !(v.op in ir.LOAD,ir.STORE): continue
+   root=m.code[v.x]
+   if root.op!=ir.PLACE_ROOT: return none
+   sets[i].observe(m.places[root.x].root,v.op==ir.STORE)
+ changed=true
+ while changed:
+  changed=false
+  i=m.blocks.len
+  while i>0:
+   i-=1
+   t=m.blocks[i].term
+   for arm in 0..ir.successor_count(t):
+    target=m.successor(t,arm).target
+    for k in 0..2:
+     add=sets[target].input[k]&~(sets[i].written[k]|sets[i].input[k])
+     if add!=0:
+      sets[i].input[k]|=add
+      changed=true
+ sets.take()
+
+struct Rename:
+ source const *ir.Mir
+ dest *ir.Mir
+ live const []Live
+ values,slots,args Vec<uint>
+
+Rename.close() uses alloc:
+ values.close()
+ slots.close()
+ args.close()
+
+Rename._edge(e ir.Edge) ?ir.Edge uses alloc:
+ args.clear()
+ for i in e.first..e.first+e.count: args.push(values[source.args[i]])
+ init=source.blocks[e.target].init
+ for i in init.first..init.first+init.count:
+  slot=source.init_slots[i]
+  if !live[e.target].reads(slot): continue
+  value=slots[slot]
+  if value==NO: return none
+  args.push(value)
+ out=dest
+ out.edge(e.target,args[..])
+
+Rename._block(b ir.Block) bool uses alloc:
+ use inputs=vec.with_cap<byte>(b.params+b.init.count)
+ for i in b.first..b.first+b.params:
+  if !word_type(source.code[i].ty): return false
+  values[i]=dest.code.len+inputs.len
+  inputs.push(source.code[i].ty)
+ for i in 0..slots.len: slots[i]=NO
+ for i in b.init.first..b.init.first+b.init.count:
+  slot=source.init_slots[i]
+  if !live[dest.blocks.len].reads(slot): continue
+  slots[slot]=dest.code.len+inputs.len
+  inputs.push(source.slots[slot] as byte)
+ bid=dest.start(inputs[..])
+ for i in b.first+b.params..b.end:
+  v=source.code[i]
+  if v.ty!=types.VOID&&!word_type(v.ty): return false
+  match v.op:
+   ir.PLACE_ROOT: continue
+   ir.STORE,ir.LOAD:
+    slot=source.places[source.code[v.x].x].root
+    if v.op==ir.STORE: slots[slot]=values[v.y]
+    else:
+     if slots[slot]==NO: return false
+     values[i]=slots[slot]
+    continue
+   ir.LIT: {}
+   ir.ADD,ir.SUB,ir.MUL,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE:
+    v.x=values[v.x]
+    v.y=values[v.y]
+   _: return false
+  id=dest.add(v)
+  values[i]=id
+ term=b.term
+ if term.kind!=ir.JUMP: term.value=values[term.value]
+ if term.kind!=ir.RET:
+  yes=_edge(term.yes) else: return false
+  term.yes=yes
+ if term.kind==ir.BRANCH:
+  no=_edge(term.no) else: return false
+  term.no=no
+ dest.finish(bid,term)
+ true
+
+/// Only direct root loads and stores can disappear. No operation may
+/// make a slot's address observable or change it through an alias.
+pkg promote(m const *ir.Mir,table const *Signatures,fid uint,out *ir.Mir,max_args uint=6) bool uses alloc:
+ if !word_type(m.result)||m.fallible||verify.check_body(m,table,fid)!=none: return false
+ params=table.entries[fid].params
+ if params.count>max_args: return false
+ for i in params.first..params.first+params.count:
+  if table.param_modes[i]!=BY_VALUE: return false
+ for ty in m.slots:
+  if !word_type(ty): return false
+ out.result=m.result
+ use live=_live(m) else: return false
+ use r=Rename{source=m dest=out live=live[..]
+  values=vec.zeros<uint>(m.code.len) slots=vec.zeros<uint>(m.slots.len)}
+ for b in m.blocks:
+  if !r._block(b): return false
+ verify.check_body(out,table,fid)==none
