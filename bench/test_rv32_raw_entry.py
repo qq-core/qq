@@ -2,7 +2,6 @@
 """Check RV32 raw results at reset and at a normal call boundary."""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,7 +12,11 @@ import subprocess
 import tempfile
 import time
 
+from direct_host import unique_fields
+from verify_receipts import check_receipt_schema
+
 ROOT = Path(__file__).resolve().parents[1]
+TARGET = "riscv32-raw"
 LOAD = 0x80000000
 CALLEE = LOAD + 0x1000
 INPUT = 0x80401000
@@ -124,20 +127,36 @@ def observe(emulator, image, work, value, called):
     return address, sites[address], regs
 
 
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
+def build_checked(cmd, image, receipt, profile):
+    plain = image.with_suffix(".plain.bin")
+    subprocess.run([*cmd, "--verify-output", "--receipt", receipt, "-o", image], check=True, timeout=30)
+    subprocess.run([*cmd, "-o", plain], check=True, timeout=30)
+    raw, report_data = image.read_bytes(), receipt.read_bytes()
+    require(plain.read_bytes() == raw, f"{profile}: verification changed {image.name}")
+    report = json.loads(report_data, object_pairs_hook=unique_fields)
+    check_receipt_schema(report, image, TARGET, True)
+    require(report["release"] is (profile == "release"), report)
+    require(report["reachable_extern_count"] == report["verified_syscalls"] == report["verified_indirect_calls"] == 0,
+            report)
+    return raw, report_data
+
+
 def check_initializer(compiler, emulator, work, profile):
-    source, image = work / "initializer.qq", work / "initializer.bin"
-    plain = work / "initializer-plain.bin"
-    build = [compiler, "build", f"--{profile}", "--freestanding", "-t", "riscv32-raw", source]
+    source, image, receipt = work / "initializer.qq", work / "initializer.bin", work / "initializer.json"
+    build = [compiler, "build", f"--{profile}", "--freestanding", "-t", TARGET, source]
     for value, expected in ((41, (WFI, 42)), (0, (WFI, 7)), (MAX, (EBREAK, 0x11))):
         source.write_text(CHECKED_ADD + "\n" + STARTUP.format(value=value))
-        subprocess.run([*build, "--verify-output", "-o", image], check=True, timeout=30)
-        subprocess.run([*build, "-o", plain], check=True, timeout=30)
-        assert plain.read_bytes() == image.read_bytes()
+        build_checked(build, image, receipt, profile)
         if emulator:
             _, op, regs = observe(emulator, image, work, 0, False)
-            assert (op, regs["a0"]) == expected, (hex(value), hex(op), regs)
+            require((op, regs["a0"]) == expected, (hex(value), hex(op), regs))
             if value == MAX:
-                assert regs["a2"] == OVERFLOW, regs
+                require(regs["a2"] == OVERFLOW, regs)
     if emulator:
         print(f"PASS {profile} QEMU initializer success, caught outer error and argument overflow trap 0x11")
 
@@ -145,38 +164,32 @@ def check_initializer(compiler, emulator, work, profile):
 def check(compiler, emulator, work):
     source, image, receipt = work / "checked.qq", work / "image.bin", work / "image.json"
     source.write_text(PROGRAM)
-    verified = [compiler, "build", "--freestanding", "--verify-output", "--receipt", receipt,
-                "-t", "riscv32-raw", "-o", image, source]
+    build = [compiler, "build", "--freestanding", "-t", TARGET, source]
     for profile in ("debug", "release"):
-        cmd = [*verified, f"--{profile}"]
-        subprocess.run([*cmd, "--stack-limit", "4096"], check=True, timeout=30)
-        raw, report_data = image.read_bytes(), receipt.read_bytes()
-        report = json.loads(report_data)
-        assert report["backend_verified"] and report["target"] == "riscv32-raw"
-        assert report["release"] == (profile == "release")
-        assert report["artifact_bytes"] == len(raw) and report["artifact_sha256"] == hashlib.sha256(raw).hexdigest()
-        assert report["reachable_extern_count"] == report["verified_syscalls"] == report["verified_indirect_calls"] == 0
+        cmd = [*build, f"--{profile}"]
+        raw, report_data = build_checked([*cmd, "--stack-limit", "4096"], image, receipt, profile)
         check_initializer(compiler, emulator, work, profile)
         if emulator:
             for value, expected in ((41, 42), (0, 7)):
                 _, opcode, regs = observe(emulator, image, work, value, False)
-                assert (opcode, regs["a0"], regs["a1"], regs["a2"]) == (WFI, expected, 0, 0), regs
+                require((opcode, regs["a0"], regs["a1"], regs["a2"]) == (WFI, expected, 0, 0),
+                        f"{profile} reset input {value}: expected {expected}, got opcode {opcode:#x} and {regs}")
             _, opcode, regs = observe(emulator, image, work, MAX, False)
-            assert (opcode, regs["a0"], regs["a2"]) == (EBREAK, 0x11, OVERFLOW), (hex(opcode), regs)
+            require((opcode, regs["a0"], regs["a2"]) == (EBREAK, 0x11, OVERFLOW), (hex(opcode), regs))
             address, opcode, regs = observe(emulator, image, work, MAX, True)
-            assert (address, opcode, regs["a2"], regs["sp"], regs["ra"]) == (
-                LOAD + 12, WFI, OVERFLOW, 0x80100000, LOAD + 12), regs
+            require((address, opcode, regs["a2"], regs["sp"], regs["ra"]) ==
+                    (LOAD + 12, WFI, OVERFLOW, 0x80100000, LOAD + 12), regs)
             _, opcode, regs = observe(emulator, image, work, WIDTH_PROBE, False)
-            if opcode != WFI or regs["a2"] != 0:
-                raise AssertionError(f"unexpected RV32 terminal opcode {opcode:#x} and registers {regs}")
-            if (regs["a1"] << 32 | regs["a0"]) != WIDTH_EXPECTED:
-                raise AssertionError(regs)
+            require(opcode == WFI and regs["a2"] == 0 and (regs["a1"] << 32 | regs["a0"]) == WIDTH_EXPECTED,
+                    (hex(opcode), regs))
             print(f"PASS {profile} QEMU integer pattern widths")
             print(f"PASS {profile} QEMU reset success, caught overflow, trap 0x11 and caller error return")
-        assert struct.pack("<2I", 0x01100513, EBREAK) in raw, "missing trap 0x11"
-        rejected = subprocess.run([*cmd, "--stack-limit", "1"], capture_output=True, timeout=30)
-        assert rejected.returncode == 1 and b"error[E136]" in rejected.stderr, rejected
-        assert (image.read_bytes(), receipt.read_bytes()) == (raw, report_data)
+        require(struct.pack("<2I", 0x01100513, EBREAK) in raw, "missing trap 0x11")
+        rejected = subprocess.run([*cmd, "--verify-output", "--receipt", receipt, "-o", image, "--stack-limit", "1"],
+                                  capture_output=True, timeout=30)
+        require(rejected.returncode == 1 and b"error[E136]" in rejected.stderr, rejected)
+        require((image.read_bytes(), receipt.read_bytes()) == (raw, report_data),
+                f"{profile}: rejected build changed the image or receipt")
         print(f"PASS {profile} verified {len(raw)} bytes and preserved outputs on stack rejection")
 
 
@@ -194,8 +207,6 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
     parser.add_argument("--require-emu", action="store_true")
     args = parser.parse_args()
-    if not __debug__:
-        parser.error("RV32 raw entry checks require Python assertions")
     emulator = raw_emulator(parser, args.require_emu)
     os.environ["QQ_STD"] = str(ROOT / "std")
     with tempfile.TemporaryDirectory(prefix="qq-rv32-raw-entry-") as work:
