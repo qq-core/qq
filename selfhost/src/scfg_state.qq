@@ -300,8 +300,9 @@ ScfgState._merge_dep(i, gen uint, flags byte) bool:
  if (d.flags & 2)==0 && (flags & 2)!=0 { deps[i].flags|=2; chg=true }
  chg
 
+SC_DEP_LIMIT=4096
 ScfgState._push_dep(d ScfgDep) bool uses alloc:
- if deps.len>=4096 { saturated=true; return false }
+ if deps.len>=SC_DEP_LIMIT {saturated=true;return false}
  deps.push(d); true
 
 ScfgState.add_dep(place, target, gen uint, origin ScfgSpan, kind byte, flags byte = 0, st_pl uint = 0, st_tail uint = 0) bool uses alloc:

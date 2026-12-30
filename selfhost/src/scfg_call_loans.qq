@@ -387,9 +387,11 @@ _empty_record(sm *Sema,eid uint) bool:
  id=_literal(sm,eid)
  id!=NO&&sm.fns[sm.einfo[sm.ctx.exprs[eid].a].r1].par_n==0&&sm.ctx.exprs[id].c==0
 
-struct RecordInput: src,field uint
+import tuple_chk
+import scfg_typed_path: typed_expr_place
 
-// A view in another field may depend on the same argument. Validate all fields before adding loans.
+// Validate every field before publishing either the result or a projection.
+// Unpacked descriptors keep backing loans without retaining the address of the slot.
 pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *ScfgFnSum,dst uint) bool uses alloc:
  if cs.ret_b==0||cs.ret_all||cs.wide!=0||cs.glob_all||st.saturated||st.trust_depth!=0: return false
  if (cs.ret_a|cs.mut_p|cs.scalar_mut|cs.close_p|cs.close_borrow|cs.reset_p|cs.invoke_p|cs.glob_p|cs.glob_mut)!=0:
@@ -400,39 +402,51 @@ pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *S
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
  id=_literal(sm,eid)
  if id==NO: return false
- f=sm.fns[sm.einfo[sm.ctx.exprs[eid].a].r1]
+ fid=sm.einfo[sm.ctx.exprs[eid].a].r1;f=sm.fns[fid]
  if f.ret!=ty||f.par_n>62: return false
  record=sm.ctx.exprs[id];mask=0
- use inputs=vec.new<RecordInput>();use deps=vec.new<ScfgDep>()
+ unpack=tuple_chk.tuple_sid(sm,ty)!=NO
+ use inputs=vec.new<ScfgDep>();use deps=vec.new<ScfgDep>()
  for i..record.c:
   field=sm.ctx.lfields[record.b+i]
   slot=literal_field(sm,ty,field,i);ft=slot.ty
-  if ft>=sm.tys.len: return false
-  if !sm.is_ptr(ft):
+  if ft>=sm.tys.len||field.val>=sm.einfo.len: return false
+  view=unpack&&sm.is_slice_like(ft)
+  if !view&&!sm.is_ptr(ft):
    if !is_view_ty(sm,ft)&&!is_owns_ty(sm,ft)&&_inert(sm,field.val): continue
    if sm.einfo[field.val].ty==ft&&_empty_record(sm,field.val): continue
    return false
-  k=slot.index;v=sm.einfo[field.val];pi=v.r1
-  if k>=31||v.ty!=ft||sm.ctx.exprs[field.val].kind!=EK_IDENT||v.rk!=RK_LOCAL||pi>=f.par_n: return false
-  p=sm.fparams[f.par_s+pi]
+  if ft==T_STR&&sm.ctx.exprs[field.val].kind==EK_STR: continue
+  pos=typed_expr_place(sm,fid,field.val)
+  if pos.slot==0||pos.slot>f.par_n||pos.path.unknown||pos.path.len!=0||pos.address: return false
+  if slot.index>=31||sm.einfo[field.val].ty!=ft: return false
+  p=sm.fparams[f.par_s+pos.slot-1]
   if p.ty!=ft||p.has_def: return false
-  ai=argument_index(sm,eid,op.target,pi+1) else return false
+  ai=argument_index(sm,eid,op.target,pos.slot) else return false
   if op.aux+ai>=cfg.values.len: return false
   src=cfg.values[op.aux+ai];arg=sm.ctx.cargs[sm.ctx.exprs[eid].d+ai].val
-  if src==NO||sm.einfo[arg].ty!=ft||!(sm.ctx.exprs[arg].kind in EK_IDENT,EK_ADDROF): return false
-  key=place_key(cfg,src)
-  // The ordinary transfer also follows backing retained by a slot or a table.
-  if scfg_assign.view_slot(sm,st,key,arg)!=NO||vector_payload(sm,ft,ty,true): return false
+  if src>=cfg.places.len||arg>=sm.einfo.len||sm.einfo[arg].ty!=ft: return false
+  key=place_key(cfg,src);target=compose_field_key(dst,slot.index)
+  if key==NO||saturated_path(target): return false
+  if !view:
+   if !(sm.ctx.exprs[arg].kind in EK_IDENT,EK_ADDROF): return false
+   if scfg_assign.view_slot(sm,st,key,arg)!=NO||vector_payload(sm,ft,ty,true): return false
   collect_source_deps(&st.deps,key,&deps)
-  if deps.len!=1: return false
-  d=deps[0]
-  if (d.flags&3)!=1||d.gen!=0||d.storage_place!=0||!dep_physical(d)||(d.target&(1<<52))!=0: return false
-  mask|=1<<(pi+1)
-  inputs.push(RecordInput{src k})
+  if deps.len==0||!view&&deps.len!=1||st.deps.len+2*(inputs.len+deps.len)>SC_DEP_LIMIT: return false
+  for source in deps:
+   d=source
+   if d.gen!=0||!dep_physical(d)||saturated_path(d.target)||d.target==dst||d.target==target: return false
+   if view:
+    if d.kind>1||key_root_kind(d.target)==SC_ROOT_TEMP: return false
+    d.flags&=~1
+   elif (d.flags&3)!=1||d.storage_place!=0: return false
+   d.place=target
+   inputs.push(d)
+  mask|=1<<pos.slot
  if mask!=cs.ret_b: return false
- for input in inputs:
-  prop_slot_to_dst(cfg,st,dst,input.src,op.span,0,false,true)
-  prop_slot_to_dst(cfg,st,compose_field_key(dst,input.field),input.src,op.span,0,false,true)
+ for d in inputs:
+  _=st.add_dep(dst,d.target,0,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
+  _=st.add_dep(d.place,d.target,0,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
  true
 
 // Replacing the contents of a cell also replaces the backing loans.
