@@ -237,6 +237,14 @@ class RSSRunTest(unittest.TestCase):
         pause.unlink()
         self.assertEqual(rss_report.replay(self.build, self.out, pause=pause), self.expected)
 
+    def test_replay_distinguishes_counts_from_equal_booleans_and_floats(self):
+        stats = self.summary["programs"]["qq"]
+        for field, value in (("runs", True), ("median_sampled_max_kib", float(stats["median_sampled_max_kib"]))):
+            with self.subTest(field=field), patch.dict(stats, {field: value}):
+                run.save(self.out / "rss-summary.json", self.summary)
+                with self.assertRaisesRegex(ValueError, "RSS run summary changed"):
+                    rss_report.replay(self.build, self.out)
+
     def test_replay_checks_the_saved_round_and_recalculates_results(self):
         self.assertEqual(rss_report.replay(self.build, self.out), self.expected)
         self.verify.assert_called_once_with(self.build, run.read(self.build / "build.json"))

@@ -8,6 +8,7 @@ from statistics import median
 
 import load
 import run
+from apps.flagship import identity_json
 from apps.runtime import validate_runtime
 from check import bodies, is_sha256, require, response_sizes, workload
 from rss import (RSS_SCHEMA, SAMPLER_SOURCE, check_inputs, observer_shares_core, print_summary, summarize,
@@ -117,7 +118,7 @@ def replay(build, out, *, sampler=None, pause=None):
     check_inputs(out, recorded)
     if has_digests:
         summary["input_sha256"] = recorded
-    require(summary == saved, "RSS run summary changed")
+    require(identity_json(summary) == identity_json(saved), "RSS run summary changed")
     if not has_digests:
         summary["note"] += " This run lacks input digests. Its VmHWM readings cannot support a peak RSS ranking."
     for name, rows in results.items():
