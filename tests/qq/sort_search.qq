@@ -27,3 +27,14 @@ test "comparator search on zero-sized rows":
  rows=vec.with_cap<_Unit>(3)
  for _..3: rows.push(_Unit{})
  assert(sort.bsearch_by(rows.as_const_slice(),|p| {_=*p;0}) ??3 < 3)
+
+compare_three(p const *uint) int uses io net:
+ if *p<3: -1 elif *p>3: 1 else: 0
+
+find_three(s const []uint) ?uint uses io net:
+ sort.bsearch_by(s,compare_three)
+
+test "comparator search forwards declared effects":
+ values uint[5]=[1,2,3,5,7]
+ assert(find_three(values[..])==2)
+ assert(find_three(values[..2])==none)
