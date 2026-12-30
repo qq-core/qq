@@ -63,11 +63,11 @@ _call_finish(vm *Vm,fid,self_v,sret,rs,ocb,op,osa uint,is_tail bool,f const *tys
  if vm.flow==FL_NONE&&f.ens_n!=0: interp_ops.eval_postconditions(vm,f)
  if vm.flow==FL_FAIL:
   rline=vm.cur_line
-  interp_cleanup.unwind(vm,ocb,NO)
+  _unwind(vm,ocb)
   if vm.flow==FL_FAIL {vm.tr_trap_fn=fid;vm.tr_trap_line=rline}
   if vm.trace!=0&&vm.flow==FL_FAIL: diff_trace.vm_fail(vm,fid,rline,vm.err_tag)
  elif vm.flow==FL_NONE||vm.flow==FL_RET:
-  vm.flow=FL_NONE;interp_cleanup.unwind(vm,ocb,vm.ret_skip_lid)
+  vm.flow=FL_NONE;_unwind(vm,ocb,vm.ret_skip_lid)
   if vm.flow==FL_NONE&&f.ret!=tys.T_VOID:
    if vm.trace!=0: diff_trace.vm_ret_slot(vm,fid,rline,f.ret,rs)
    if is_scalar(vm.sm,f.ret) {vm.ret_val=rd_scalar(vm,rs,f.ret);vm.ret_prov=vm.last_prov}
@@ -183,7 +183,7 @@ pkg exec_rep_drop(vm *Vm,ra drop_plan.RepAct) uses alloc mem io sync net:
 exec_block(vm *Vm,s,n uint,bbase uint=NO) uses alloc mem io sync net:
  base=if bbase!=NO: bbase else: vm.clean.len;bsp=vm.sp
  for i..n {exec_stmt(vm,vm.sm.ctx.ids[s+i]);if vm.flow!=FL_NONE: break}
- interp_cleanup.finish_block(vm,base,bsp)
+ _finish_block(vm,base,bsp)
 
 exec_block_val(vm *Vm,s,n,rslot,rty uint,bbase uint=NO,tail bool=false) uses alloc mem io sync net:
  sm=vm.sm;base=if bbase!=NO: bbase else: vm.clean.len
@@ -199,7 +199,7 @@ exec_block_val(vm *Vm,s,n,rslot,rty uint,bbase uint=NO,tail bool=false) uses all
    elif tk&&(lst.kind in SK_EXPR,SK_IF,SK_MATCH,SK_TRUST) {_=_exec_tail_stmt(vm,lsid,lst,NO,tys.T_VOID,true,false)}
    else: exec_stmt(vm,lsid)
    vm.sp=msp
- interp_cleanup.finish_block(vm,base,bsp,sk)
+ _finish_block(vm,base,bsp,sk)
 
 _finish_explicit_return(vm *Vm,f const *tys.FnInfo):
  if vm.flow!=FL_NONE: return
@@ -277,12 +277,12 @@ exec_stmt(vm *Vm,sid uint) uses alloc mem io sync net:
    if !enter||vm.flow!=FL_NONE {vm.sp=lsp;break}
    if st.flag {apply_stmt_acts(vm,sid);_bind_cond(vm,ct,si.var_id,si.var_ty,cv,cp);push_imp(vm,si.var_id,true)}
    vm.sp=lsp;if vm.flow==FL_NONE&&st.flag&&st.f > 0: _exec_invs(vm,st)
-   if vm.flow!=FL_NONE {interp_cleanup.unwind(vm,wb);break}
+   if vm.flow!=FL_NONE {_unwind(vm,wb);break}
    exec_block(vm,st.b,st.c)
    // Break and continue from the invariant belong to the enclosing loop.
    done=loop_done(vm)
    if !done&&st.flag&&st.f > 0: _exec_invs(vm,st)
-   if vm.clean.len > wb: interp_cleanup.unwind(vm,wb)
+   if vm.clean.len > wb: _unwind(vm,wb)
    if done||vm.flow!=FL_NONE: break
  elif k==SK_FOR_RANGE:
   la=loc_addr(vm,si.var_id)
@@ -320,7 +320,7 @@ exec_stmt(vm *Vm,sid uint) uses alloc mem io sync net:
    apply_stmt_acts(vm,sid)
    vm.clean.push(Cleanup{is_use=true is_ptr=si.flag s=0 n=0 off=la-vm.fp cfid=si.extra})
  elif k==SK_UNPACK: interp_ops.exec_unpack(vm,sid,st,si)
- interp_cleanup.finish_stmt(vm,ocb,msp)
+ _finish_stmt(vm,ocb,msp)
 
 _exec_for_iter(vm *Vm,sid uint,st const *Stmt,si const *tys.StmtInfo):
  sm=vm.sm;it_ty=sm.einfo[st.a].ty;ity=&sm.tys[it_ty]
@@ -436,12 +436,47 @@ exec_match_val(vm *Vm,scrut,a_s,a_n,rslot,rty uint,tail bool=false) uses alloc m
  // An unmatched value expression leaves its zero-initialized result in place.
  if rslot!=NO: interp_mem.poison_uninit_ty(vm,rslot,rty)
 
+_unwind(vm *Vm,base uint,skip_lid uint=NO):
+ sf=vm.flow;setag=vm.err_tag
+ if sf==FL_TRAP||sf==FL_EXIT||sf==FL_TAIL {vm.clean.len=base;return}
+ sk=if skip_lid!=NO: skip_lid elif sf==FL_RET: vm.ret_skip_lid else: NO
+ vm.flow=FL_NONE;vm.err_tag=0;i=vm.clean.len
+ while i > base:
+  i--;cl=vm.clean[i]
+  if cl.is_use:
+   if cl.lid!=0&&(cl.lid - 1)==sk: continue
+   if cl.flag_lid!=0&&rd_u8(vm,loc_addr(vm,cl.flag_lid - 1))==0: continue
+   if cl.is_stack&&(rd_u64(vm,cl.s) & 1)!=0: continue
+   if cl.cfid!=NO:
+    rv=if cl.s!=0: cl.s elif cl.is_ptr: rd_u64(vm,vm.fp+cl.off) else: (vm.fp+cl.off)
+    rvp=if cl.is_ptr&&cl.s==0: vm.last_prov else: 0
+    call_drop(vm,cl.cfid,rv,rvp)
+  else:
+   // Only earlier entries are still pending. The deferred block can reuse this slot.
+   vm.clean.len=i
+   line=vm.cur_line
+   exec_block(vm,cl.s,cl.n)
+   if vm.flow==FL_NONE: vm.cur_line=line
+  if vm.flow==FL_TRAP||vm.flow==FL_EXIT {vm.clean.len=base;return}
+ vm.clean.len=base
+ if vm.flow==FL_NONE {vm.flow=sf;vm.err_tag=setag}
+
+_finish_stmt(vm *Vm,base,saved uint):
+ if vm.clean.len>base:
+  for i in base..vm.clean.len:
+   if vm.clean[i].is_use&&vm.clean[i].s!=0: return
+ vm.sp=saved
+
+_finish_block(vm *Vm,base,saved uint,skip_lid uint=NO):
+ _unwind(vm,base,skip_lid)
+ vm.sp=saved
+
 // While argument evaluation can still exit, synthetic use entries hold the
 // temporary's address. Once evaluation succeeds the caller relinquishes them.
 finish_args(vm *Vm,base uint) uses alloc mem io sync net:
  if vm.flow==FL_NONE {vm.clean.len=base;return}
  ret=vm.ret_val
- interp_cleanup.unwind(vm,base)
+ _unwind(vm,base)
  vm.ret_val=ret
 
 compact_guards(vm *Vm,cb uint) bool: drop_temp.compact_guards(&vm.clean,cb)
@@ -449,6 +484,6 @@ compact_guards(vm *Vm,cb uint) bool: drop_temp.compact_guards(&vm.clean,cb)
 finish_projection(vm *Vm,cb,value uint) uint uses alloc mem io sync net:
  if vm.clean.len > cb:
   pv=vm.last_prov
-  if vm.flow==FL_NONE: interp_cleanup.unwind(vm,cb) else: finish_args(vm,cb)
+  if vm.flow==FL_NONE: _unwind(vm,cb) else: finish_args(vm,cb)
   vm.last_prov=pv
  value
