@@ -4,93 +4,94 @@ import x64_asm.*
 import x64_rt_linux.*
 import x64_gen: XGen
 
-INDEX = 1
-LO = 2
-HI = 3
-struct Site: fid, file, line, code, detail, parent uint
+INDEX=1
+LO=2
+HI=3
+SYS_WRITEV=20
+struct Site: fid,file,line,code,detail,parent uint
 
 /// Inline calls keep their source frame without materializing a stack frame.
-pkg enter(g *XGen, ex const *ast.Expr) uses alloc:
- g.sites.push(Site{g.cur_fn, ex.file, ex.line, 0, 0, g.inline_parent})
- g.inline_parent = g.sites.len
+pkg enter(g *XGen,ex const *ast.Expr) uses alloc:
+ g.sites.push(Site{g.cur_fn,ex.file,ex.line,0,0,g.inline_parent})
+ g.inline_parent=g.sites.len
 
 /// Calls mark their last byte so the optimizer relocates the return PC with
 /// the call even when it deletes the instruction immediately after it.
-pkg note(g *XGen, off uint, code uint = 0, detail uint = 0, eid uint = ast.NO, callee uint = ast.NO) uses alloc:
- loc = g.here
- if eid != ast.NO:
-  ex = g.sm.ctx.exprs[eid]
-  loc = ast.SourceLoc{ex.file, ex.line, ex.col}
- if detail != 0 && g.a.in_fn:
+pkg note(g *XGen,off uint,code uint=0,detail uint=0,eid uint=ast.NO,callee uint=ast.NO) uses alloc:
+ loc=g.here
+ if eid!=ast.NO:
+  ex=g.sm.ctx.exprs[eid]
+  loc=ast.SourceLoc{ex.file,ex.line,ex.col}
+ if detail!=0&&g.a.in_fn:
   // Both halves of the failed comparison must survive load folding.
-  mask = (1 << RAX) | (1 << (if detail == LO: RCX else: R8))
-  g.a.ins[g.a.ins.len - 1].aux = mask as int
- fid = g.cur_fn
- parent = g.inline_parent
+  mask=(1 <<RAX)|(1 <<(if detail==LO: RCX else: R8))
+  g.a.ins[g.a.ins.len - 1].aux=mask as int
+ fid=g.cur_fn
+ parent=g.inline_parent
  // The fast paths for Vec.get and Vec.set lower their leading assert
  // directly. Record the method only after evaluating its arguments.
- if callee != ast.NO:
-  g.sites.push(Site{fid, loc.file, loc.line, 0, 0, parent})
-  parent = g.sites.len
-  fid = callee
-  f = g.sm.fns[fid]
-  loc = ast.SourceLoc{f.file, f.line, f.col}
-  if f.body_n != 0:
-   st = g.sm.ctx.stmts[g.sm.ctx.ids[f.body_s]]
-   loc = ast.SourceLoc{st.file, st.line, st.col}
- g.a.add_fix(FX_SITE, off, g.sites.len)
- g.sites.push(Site{fid, loc.file, loc.line, code, detail, parent})
+ if callee!=ast.NO:
+  g.sites.push(Site{fid,loc.file,loc.line,0,0,parent})
+  parent=g.sites.len
+  fid=callee
+  f=g.sm.fns[fid]
+  loc=ast.SourceLoc{f.file,f.line,f.col}
+  if f.body_n!=0:
+   st=g.sm.ctx.stmts[g.sm.ctx.ids[f.body_s]]
+   loc=ast.SourceLoc{st.file,st.line,st.col}
+ g.a.add_fix(FX_SITE,off,g.sites.len)
+ g.sites.push(Site{fid,loc.file,loc.line,code,detail,parent})
 
-_text(ro *Buf, b const *Buf) uint uses alloc:
- off = ro.len
- a64_asm.put32(ro, b.len)
+_text(ro *Buf,b const *Buf) uint uses alloc:
+ off=ro.len
+ a64_asm.put32(ro,b.len)
  ro.push(b.as_str())
  off
 
-_prefix(g *XGen, s Site, names *Vec<uint>, b *Buf) uint uses alloc:
- sm = g.sm
- cache = s.fid < sm.fns.len && sm.fns[s.fid].file == s.file
- if cache && names[s.fid] != 0: return names[s.fid]
+_prefix(g *XGen,s Site,names *Vec<uint>,b *Buf) uint uses alloc:
+ sm=g.sm
+ cache=s.fid < sm.fns.len&&sm.fns[s.fid].file==s.file
+ if cache&&names[s.fid]!=0: return names[s.fid]
  b.clear()
  b.push("  in ")
- if s.fid == ast.NO: b.push("<init>")
- else: diff_trace.push_fn_name(sm, s.fid, b)
+ if s.fid==ast.NO: b.push("<init>")
+ else: diff_trace.push_fn_name(sm,s.fid,b)
  b.push(" (")
  if s.file < sm.ctx.files.len:
-  if s.file < sm.ctx.mods.len && sm.ctx.mods[s.file].is_std: b.push("std/")
+  if s.file < sm.ctx.mods.len&&sm.ctx.mods[s.file].is_std: b.push("std/")
   b.push(source_path.trap_basename(sm.ctx.files[s.file].path,sm.ctx.source_windows))
  else: b.push("<unknown>")
- for i..b.len: if b[i] < 32 || b[i] == 127: b[i] = '?'
+ for i..b.len: if b[i] < 32||b[i]==127: b[i]='?'
  b.push_byte(':')
- off = _text(&g.ro, b)
- if cache: names[s.fid] = off
+ off=_text(&g.ro,b)
+ if cache: names[s.fid]=off
  off
 
-_header(s Site, b, ro *Buf) uint uses alloc:
+_header(s Site,b,ro *Buf) uint uses alloc:
  b.clear()
  b.push(f"qq trap 0x{s.code:02x} ({diff_trace.trap_name(s.code)})\n")
- if s.detail == INDEX: b.push("  index ")
- elif s.detail == LO: b.push("  lo ")
- elif s.detail == HI: b.push("  hi ")
- _text(ro, b)
+ if s.detail==INDEX: b.push("  index ")
+ elif s.detail==LO: b.push("  lo ")
+ elif s.detail==HI: b.push("  hi ")
+ _text(ro,b)
 
 // Each record begins with a reason for traps only, then its innermost
 // frame and any inlined callers. Share names and reasons across sites.
-_record(g *XGen, site Site, names, headers *Vec<uint>, b, rec *Buf) uint uses alloc:
+_record(g *XGen,site Site,names,headers *Vec<uint>,b,rec *Buf) uint uses alloc:
  rec.clear()
- s = site
- if s.code != 0:
-  key = s.code * 4 + s.detail
-  if headers[key] == 0: headers[key] = _header(s, b, &g.ro)
+ s=site
+ if s.code!=0:
+  key=s.code * 4+s.detail
+  if headers[key]==0: headers[key]=_header(s,b,&g.ro)
   rec.push_byte(s.detail as byte)
-  a64_asm.put32(rec, headers[key])
+  a64_asm.put32(rec,headers[key])
  while true:
-  rec.push_byte(if s.parent != 0: 1 else: 0)
-  a64_asm.put32(rec, _prefix(g, s, names, b))
-  a64_asm.put32(rec, s.line)
-  if s.parent == 0: break
-  s = g.sites[s.parent - 1]
- off = g.ro.len
+  rec.push_byte(if s.parent!=0: 1 else: 0)
+  a64_asm.put32(rec,_prefix(g,s,names,b))
+  a64_asm.put32(rec,s.line)
+  if s.parent==0: break
+  s=g.sites[s.parent - 1]
+ off=g.ro.len
  g.ro.push(rec.as_str())
  off
 
@@ -116,159 +117,202 @@ _writer(a *Asm) uint uses alloc:
  a.ret_()
  p
 
-_literal(a *Asm, ro *Buf, writer uint, s str) uses alloc:
- lea_ro(a, RSI, ro.len)
+// Write both spans together so a pipe can preserve the entire diagnostic.
+// RSP points to two iovec entries. Retry interruptions and advance past the bytes written.
+_write_pair(a *Asm,writer uint) uses alloc:
+ a.mov_ri64(RDI,2)
+ a.mov_rr(RSI,RSP)
+ a.mov_ri64(RDX,2)
+ retry=a.pos()
+ sys(a,SYS_WRITEV)
+ a.cmp_i(RAX,-4)
+ a.jcc_pos(CC_E,retry)
+ a.test_(RAX,RAX)
+ stop=a.jcc_rel32(CC_E)
+ fallback=a.jcc_rel32(CC_L)
+ consume=a.pos()
+ a.load(R8,RSI,8,8)
+ a.cmp(RAX,R8)
+ partial=a.jcc_rel32(CC_B)
+ a.sub(RAX,R8)
+ a.add_i(RSI,16)
+ a.sub_i(RDX,1)
+ a.jcc_pos(CC_NE,consume)
+ done=a.jmp_rel32()
+ a.patch_here(partial)
+ a.load(R9,RSI,0,8)
+ a.add(R9,RAX)
+ a.sub(R8,RAX)
+ a.store(RSI,0,R9,8)
+ a.store(RSI,8,R8,8)
+ a.jmp_pos(retry)
+ a.patch_here(fallback)
+ // The existing writer still works when a platform rejects writev.
+ a.mov_rr(R8,RSI)
+ a.mov_rr(R9,RDX)
+ next=a.pos()
+ a.load(RSI,R8,0,8)
+ a.load(RDX,R8,8,8)
+ a.call_pos(writer)
+ a.add_i(R8,16)
+ a.sub_i(R9,1)
+ a.jcc_pos(CC_NE,next)
+ a.patch_here(done)
+ a.patch_here(stop)
+
+_literal(a *Asm,ro *Buf,writer uint,s str) uses alloc:
+ lea_ro(a,RSI,ro.len)
  ro.push(s)
- a.mov_ri64(RDX, s.len)
+ a.mov_ri64(RDX,s.len)
  a.call_pos(writer)
 
-_number(a *Asm, fmt, writer, reg uint) uses alloc:
- a.mov_rr(RDI, reg)
- a.lea(RSI, RSP, 32)
+_number(a *Asm,fmt,writer,reg uint) uses alloc:
+ a.mov_rr(RDI,reg)
+ a.lea(RSI,RSP,32)
  a.call_pos(fmt)
- a.mov_rr(RSI, RAX)
+ a.mov_rr(RSI,RAX)
  a.call_pos(writer)
 
-_bounds(a *Asm, ro *Buf, fmt, writer uint) uses alloc:
- a.test_(R15, R15)
- skip = a.jcc_rel32(CC_E)
- _number(a, fmt, writer, R12)
- a.cmp_i(R15, INDEX)
- slice = a.jcc_rel32(CC_NE)
- _literal(a, ro, writer, " >= len ")
- done = a.jmp_rel32()
+_bounds(a *Asm,ro *Buf,fmt,writer uint) uses alloc:
+ a.test_(R15,R15)
+ skip=a.jcc_rel32(CC_E)
+ _number(a,fmt,writer,R12)
+ a.cmp_i(R15,INDEX)
+ slice=a.jcc_rel32(CC_NE)
+ _literal(a,ro,writer," >= len ")
+ done=a.jmp_rel32()
  a.patch_here(slice)
- a.cmp_i(R15, LO)
- hi = a.jcc_rel32(CC_NE)
- _literal(a, ro, writer, " > hi ")
- end = a.jmp_rel32()
+ a.cmp_i(R15,LO)
+ hi=a.jcc_rel32(CC_NE)
+ _literal(a,ro,writer," > hi ")
+ end=a.jmp_rel32()
  a.patch_here(hi)
- _literal(a, ro, writer, " > len ")
+ _literal(a,ro,writer," > len ")
  a.patch_here(done)
  a.patch_here(end)
- _number(a, fmt, writer, R13)
- _literal(a, ro, writer, "\n")
+ _number(a,fmt,writer,R13)
+ _literal(a,ro,writer,"\n")
  a.patch_here(skip)
 
 // Both reason and frame records carry a byte of flags and a text offset.
-_write_text(a *Asm, writer uint) uses alloc:
- a.load(RSI, R14, 1, 4)
- lea_ro(a, R10, 0)
- a.add(RSI, R10)
- a.load(RDX, RSI, 0, 4)
- a.add_i(RSI, 4)
+_write_text(a *Asm,writer uint) uses alloc:
+ a.load(RSI,R14,1,4)
+ lea_ro(a,R10,0)
+ a.add(RSI,R10)
+ a.load(RDX,RSI,0,4)
+ a.add_i(RSI,4)
  a.call_pos(writer)
 
-_oom_stub(a *Asm, ro *Buf) uint uses alloc:
- lea_ro(a, RSI, ro.len)
- msg = "qq trap 0x12 (oom)\n"
- a64_asm.put32(ro, msg.len)
+_oom_stub(a *Asm,ro *Buf) uint uses alloc:
+ lea_ro(a,RSI,ro.len)
+ msg="qq trap 0x12 (oom)\n"
+ a64_asm.put32(ro,msg.len)
  ro.push(msg)
  a.jmp_rel32()
 
 _handler(a *Asm,ro *Buf,table,count,fmt,writer uint,bounds,bridges bool,oom_jmp uint) uint uses alloc:
- oom_lookup = 0
- if oom_jmp != 0:
+ oom_lookup=0
+ if oom_jmp!=0:
   a.patch_here(oom_jmp)
-  a.load(R8, RSP, 0, 8)
-  a.and_i(RSP, -16)
-  a.sub_i(RSP, 32)
-  a.mov_rr(RBX, RBP)
-  a.mov_rr(R13, RSI)
-  a.mov_ri64(R12, 1)
-  a.mov_ri64(R15, interp_rt.BT_MAX)
-  oom_lookup = a.jmp_rel32()
- p = a.pos()
+  a.load(R8,RSP,0,8)
+  a.and_i(RSP,-16)
+  a.sub_i(RSP,32)
+  a.mov_rr(RBX,RBP)
+  a.mov_rr(R13,RSI)
+  a.mov_ri64(R12,1)
+  a.mov_ri64(R15,interp_rt.BT_MAX)
+  oom_lookup=a.jmp_rel32()
+ p=a.pos()
  // A failed check reaches this code by CALL or Jcc. No return is possible.
- a.and_i(RSP, -16)
- a.sub_i(RSP, 32)
- a.mov_rr(R14, RSI)
+ a.and_i(RSP,-16)
+ a.sub_i(RSP,32)
+ a.mov_rr(R14,RSI)
  if bounds:
-  a.load(R15, R14, 0, 1)
-  a.mov_rr(R12, RAX)
-  a.mov_rr(R13, R8)
-  a.cmp_i(R15, LO)
-  a.cmovcc(CC_E, R12, RCX)
-  a.cmovcc(CC_E, R13, RAX)
- _write_text(a, writer)
- a.add_i(R14, 5)
- if bounds: _bounds(a, ro, fmt, writer)
- if oom_jmp != 0: a.mov_ri64(R13, 0)
- a.mov_rr(RBX, RBP)
- a.mov_ri64(R15, interp_rt.BT_MAX)
- frame = a.pos()
- _write_text(a, writer)
- a.load(R12, R14, 5, 4)
- _number(a, fmt, writer, R12)
- _literal(a, ro, writer, ")\n")
- a.sub_i(R15, 1)
- a.load(R12, R14, 0, 1)
- a.add_i(R14, 9)
- a.test_(R12, R12)
- parent = a.jcc_rel32(CC_NE)
+  a.load(R15,R14,0,1)
+  a.mov_rr(R12,RAX)
+  a.mov_rr(R13,R8)
+  a.cmp_i(R15,LO)
+  a.cmovcc(CC_E,R12,RCX)
+  a.cmovcc(CC_E,R13,RAX)
+ _write_text(a,writer)
+ a.add_i(R14,5)
+ if bounds: _bounds(a,ro,fmt,writer)
+ if oom_jmp!=0: a.mov_ri64(R13,0)
+ a.mov_rr(RBX,RBP)
+ a.mov_ri64(R15,interp_rt.BT_MAX)
+ frame=a.pos()
+ _write_text(a,writer)
+ a.load(R12,R14,5,4)
+ _number(a,fmt,writer,R12)
+ _literal(a,ro,writer,")\n")
+ a.sub_i(R15,1)
+ a.load(R12,R14,0,1)
+ a.add_i(R14,9)
+ a.test_(R12,R12)
+ parent=a.jcc_rel32(CC_NE)
 
  // The cursor points to the caller frame belonging to the return PC.
- advance = a.pos()
- a.test_(RBX, RBX)
- invalid_base = a.jcc_rel32(CC_E)
- a.load(R11, RBX, 0, 8)
- a.cmp(R11, RBX)
- invalid = a.jcc_rel32(CC_BE)
- a.test_i(R11, 15)
- unaligned = a.jcc_rel32(CC_NE)
- a.load(R8, RBX, 8, 8)
- a.mov_rr(RBX, R11)
- if oom_lookup != 0: a.patch_here(oom_lookup)
- lea_ro(a, R9, table)
- a.mov_ri64(R10, 0)
- a.mov_ri64(R11, count)
- search = a.pos()
- a.cmp(R10, R11)
- stop = a.jcc_rel32(CC_AE)
- a.lea_idx(RAX, R10, R11, 0, 0)
- a.shr_i(RAX, 1)
- a.load_idx(RDX, R9, RAX, 3, 0, 4)
- a.cmp(R8, RDX)
- found = a.jcc_rel32(CC_E)
- above = a.jcc_rel32(CC_A)
- a.mov_rr(R11, RAX)
+ advance=a.pos()
+ a.test_(RBX,RBX)
+ invalid_base=a.jcc_rel32(CC_E)
+ a.load(R11,RBX,0,8)
+ a.cmp(R11,RBX)
+ invalid=a.jcc_rel32(CC_BE)
+ a.test_i(R11,15)
+ unaligned=a.jcc_rel32(CC_NE)
+ a.load(R8,RBX,8,8)
+ a.mov_rr(RBX,R11)
+ if oom_lookup!=0: a.patch_here(oom_lookup)
+ lea_ro(a,R9,table)
+ a.mov_ri64(R10,0)
+ a.mov_ri64(R11,count)
+ search=a.pos()
+ a.cmp(R10,R11)
+ stop=a.jcc_rel32(CC_AE)
+ a.lea_idx(RAX,R10,R11,0,0)
+ a.shr_i(RAX,1)
+ a.load_idx(RDX,R9,RAX,3,0,4)
+ a.cmp(R8,RDX)
+ found=a.jcc_rel32(CC_E)
+ above=a.jcc_rel32(CC_A)
+ a.mov_rr(R11,RAX)
  a.jmp_pos(search)
  a.patch_here(above)
- a.lea(R10, RAX, 1)
+ a.lea(R10,RAX,1)
  a.jmp_pos(search)
  a.patch_here(found)
- a.load_idx(R14, R9, RAX, 3, 4, 4)
+ a.load_idx(R14,R9,RAX,3,4,4)
  if bridges:
   a.mov_ri64(R10,x64_linux_callback.TRACE_SKIP)
   a.cmp(R14,R10)
   a.jcc_pos(CC_E,advance)
- skip_runtime = 0
- if oom_jmp != 0:
-  a.test_(R14, R14)
-  skip_runtime = a.jcc_rel32(CC_E)
-  a.test_(R13, R13)
-  printed = a.jcc_rel32(CC_E)
-  a.mov_rr(RSI, R13)
-  a.load(RDX, RSI, 0, 4)
-  a.add_i(RSI, 4)
+ skip_runtime=0
+ if oom_jmp!=0:
+  a.test_(R14,R14)
+  skip_runtime=a.jcc_rel32(CC_E)
+  a.test_(R13,R13)
+  printed=a.jcc_rel32(CC_E)
+  a.mov_rr(RSI,R13)
+  a.load(RDX,RSI,0,4)
+  a.add_i(RSI,4)
   a.call_pos(writer)
-  a.mov_ri64(R13, 0)
+  a.mov_ri64(R13,0)
   a.patch_here(printed)
- lea_ro(a, R10, 0)
- a.add(R14, R10)
+ lea_ro(a,R10,0)
+ a.add(R14,R10)
  a.patch_here(parent)
- a.test_(R15, R15)
- a.jcc_pos(CC_NE, frame)
- _literal(a, ro, writer, "  ... (stack truncated)\n")
- if oom_jmp != 0:
-  done = a.jmp_rel32()
+ a.test_(R15,R15)
+ a.jcc_pos(CC_NE,frame)
+ _literal(a,ro,writer,"  ... (stack truncated)\n")
+ if oom_jmp!=0:
+  done=a.jmp_rel32()
   a.patch_here(skip_runtime)
   // Only a framed realloc immediately below alloc can be transparent.
-  a.test_(R13, R13)
-  finished = a.jcc_rel32(CC_E)
-  a.test_(R12, R12)
-  repeated = a.jcc_rel32(CC_E)
-  a.mov_ri64(R12, 0)
+  a.test_(R13,R13)
+  finished=a.jcc_rel32(CC_E)
+  a.test_(R12,R12)
+  repeated=a.jcc_rel32(CC_E)
+  a.mov_ri64(R12,0)
   a.jmp_pos(advance)
   a.patch_here(finished)
   a.patch_here(repeated)
@@ -277,78 +321,77 @@ _handler(a *Asm,ro *Buf,table,count,fmt,writer uint,bounds,bridges bool,oom_jmp 
  a.patch_here(invalid_base)
  a.patch_here(invalid)
  a.patch_here(unaligned)
- if oom_jmp != 0:
-  a.test_(R13, R13)
-  printed = a.jcc_rel32(CC_E)
-  _literal(a, ro, writer, "qq trap 0x12\n")
+ if oom_jmp!=0:
+  a.test_(R13,R13)
+  printed=a.jcc_rel32(CC_E)
+  _literal(a,ro,writer,"qq trap 0x12\n")
   a.patch_here(printed)
- a.mov_ri64(RDI, 1)
- sys(a, SYS_EXIT_GROUP)
+ a.mov_ri64(RDI,1)
+ sys(a,SYS_EXIT_GROUP)
  a.ud2()
  p
 
 /// The ELF text base is independent of section lengths. Runtime calls are
 /// recorded after their machine code has been emitted.
-_emit(g *XGen, fmt, oom_jmp uint) uses alloc mem:
+_emit(g *XGen,fmt,oom_jmp uint) uses alloc mem:
  text_va=elf_direct.text_va(elf64.PAGE_X64,g.dyn.active())
- use b = str.buf_new()
- use rec = str.buf_new()
- use callers = str.buf_new()
- use names = vec.zeros<uint>(g.sm.fns.len)
- use headers = vec.zeros<uint>(256 * 4)
- bounds = false
+ use b=str.buf_new()
+ use rec=str.buf_new()
+ use callers=str.buf_new()
+ use names=vec.zeros<uint>(g.sm.fns.len)
+ use headers=vec.zeros<uint>(256 * 4)
+ bounds=false
  bridges=false
- n = g.a.fixes.len
- last = 0
+ n=g.a.fixes.len
+ last=0
  for i..n:
-  fx = g.a.fixes[i]
+  fx=g.a.fixes[i]
   if !(fx.kind in FX_SITE,x64_linux_callback.FX_CALLBACK_FRAME): continue
   off=0
   if fx.kind==x64_linux_callback.FX_CALLBACK_FRAME:
    bridges=true
    off=x64_linux_callback.TRACE_SKIP
   elif fx.a!=ast.NO:
-   s = g.sites[fx.a]
-   if s.detail != 0: bounds = true
-   if s.code != 0: continue
-   off = _record(g, s, &names, &headers, &b, &rec)
+   s=g.sites[fx.a]
+   if s.detail!=0: bounds=true
+   if s.code!=0: continue
+   off=_record(g,s,&names,&headers,&b,&rec)
   pc=text_va+fx.off+1
-  if pc <= last || pc > 0xffffffff: g.a.overflow = true
-  last = pc
-  a64_asm.put32(&callers, pc)
-  a64_asm.put32(&callers, off)
- table = g.ro.len
+  if pc <=last||pc > 0xffffffff: g.a.overflow=true
+  last=pc
+  a64_asm.put32(&callers,pc)
+  a64_asm.put32(&callers,off)
+ table=g.ro.len
  g.ro.push(callers.as_str())
- writer = _writer(&g.a)
+ writer=_writer(&g.a)
  handler=_handler(&g.a,&g.ro,table,callers.len/8,fmt,writer,bounds,bridges,oom_jmp)
  for i..n:
-  fx = g.a.fixes[i]
-  if fx.kind != FX_SITE || fx.a == ast.NO: continue
-  s = g.sites[fx.a]
-  if s.code == 0: continue
-  off = _record(g, s, &names, &headers, &b, &rec)
+  fx=g.a.fixes[i]
+  if fx.kind!=FX_SITE||fx.a==ast.NO: continue
+  s=g.sites[fx.a]
+  if s.code==0: continue
+  off=_record(g,s,&names,&headers,&b,&rec)
   g.a.patch_here(fx.off)
-  lea_ro(&g.a, RSI, off)
+  lea_ro(&g.a,RSI,off)
   g.a.jmp_pos(handler)
- if g.ro.len > 0xffffffff: g.a.overflow = true
+ if g.ro.len > 0xffffffff: g.a.overflow=true
 
 pkg emit_linux_runtime(g *XGen) RtOut uses alloc mem:
- trace_oom = g.debug && (rt_bit(g.rt_used, RT_ALLOC) || rt_bit(g.rt_used, RT_REALLOC))
- has_bt = g.debug && (g.has_trap || trace_oom)
+ trace_oom=g.debug&&(rt_bit(g.rt_used,RT_ALLOC)||rt_bit(g.rt_used,RT_REALLOC))
+ has_bt=g.debug&&(g.has_trap||trace_oom)
  fmt=if has_bt: emit_fmt_u64(&g.a,RDI,RSI) else: 0
  fmt_end=g.a.pos()
- oom_pos = if trace_oom: g.a.pos() else: 0
- oom_jmp = if trace_oom: _oom_stub(&g.a, &g.ro) else: 0
+ oom_pos=if trace_oom: g.a.pos() else: 0
+ oom_jmp=if trace_oom: _oom_stub(&g.a,&g.ro) else: 0
  bare=if g.compact: g.bare_trap else: g.has_trap&&!g.debug
  rt=emit_runtime(&g.a,g.glob_sz,g.rt_used & (~x64_vec.FAST_RT_MASK),bare,g.need_hs,g.need_cap,g.need_crc_str,
   &g.ro,fmt,g.a.need_cv_wait_timeout,oom_pos,g.dyn.active())
  if has_bt&&g.a.symbols: _=rt.leaves.add(elf64.FMT_U64,fmt,fmt_end,1)
  if g.compact&&g.has_trap: _compact(&g.a,g.sm,&g.ro)
- if has_bt: _emit(g, fmt, oom_jmp)
+ if has_bt: _emit(g,fmt,oom_jmp)
  rt
 
-// Reuse the short-write loop from the frame walker. A passed check only
-// branches. All record addressing and both writes live in cold code.
+// A passing check only branches. The cold path reuses the frame writer if writev fails.
 _compact(a *Asm,sm *tys.Sema,ro *Buf) uses alloc:
  use table=trap_table.table()
  handler=0
@@ -390,7 +433,7 @@ _compact(a *Asm,sm *tys.Sema,ro *Buf) uses alloc:
     a.lea(RSI,R14,5)
    a.store(RSP,16,RSI,8)
    a.store(RSP,24,RDX,8)
-   x64_trap_write.emit(a,wr)
+   _write_pair(a,wr)
    a.mov_ri64(RDI,1)
    sys(a,SYS_EXIT_GROUP)
    a.ud2()
