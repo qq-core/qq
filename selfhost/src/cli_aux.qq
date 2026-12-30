@@ -443,6 +443,9 @@ cmd_doc(st,n uint) int uses io alloc mem:
  if compact:
   if bad_card.len>0: return err_flag("doc",bad_card)
   return doc_compact.run(&fsp,&files,show_all)
+ if bad_page=="--all":
+  io.eprintln("qq doc: --all requires --compact. Use qq doc --compact --all <mod...>")
+  return 2
  if bad_page=="-o": return err_arg("doc",bad_page)
  if bad_page.len>0: return err_flag("doc",bad_page)
  if out_p==none&&root_only==none&&!as_html&&!no_std:

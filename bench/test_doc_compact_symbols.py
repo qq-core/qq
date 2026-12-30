@@ -238,13 +238,17 @@ def check_option_delimiter(compiler, sdk, cwd):
     if report != (0, '', '') or (cwd / '--').read_text(encoding='utf-8') != call('--html', './-entry.qq')[1]:
         raise AssertionError(report)
     for args, bad in (
-        (('--json', '--', '--json'), '--json'),
-        (('--all', '--', '--help'), '--all'),
+        (('--json', '--all', '--', '--json'), '--json'),
+        (('--all', 'std/fs'), '--all'),
+        (('std/fs', '--all', '--json'), '--all'),
+        (('--all', '--', '--compact'), '--all'),
         (('--compact', '--compact', '--', names[0]), '--compact'),
         (('--all', '--html', '--compact', '--', names[0]), '--html'),
     ):
         result = call(*args)
-        if result != (2, '', f'qq doc: unknown flag {bad}\n'):
+        reason = ('--all requires --compact. Use qq doc --compact --all <mod...>'
+                  if bad == '--all' else f'unknown flag {bad}')
+        if result != (2, '', f'qq doc: {reason}\n'):
             raise AssertionError(result)
 
 

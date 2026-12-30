@@ -315,7 +315,8 @@ _selector(body *Buf,module,selector str) uses alloc:
  body.push(selector)
 
 _lookup_hint(ctx const *Ctx,body *Buf,module str,plain,method _Example) uses alloc:
- body.push("--all or qq doc ")
+ _expand_hint(body,module)
+ body.push(" or qq doc ")
  if method.cost==0:
   _selector(body,module,if plain.cost>0: ctx.decls[plain.decl].name else: LOOKUP_TEMPLATE)
  else:
@@ -334,9 +335,12 @@ _lookup_footer(body *Buf,module,selector str,is_std bool) uses alloc:
   body.push("qq doc ")
   _selector(body,module,selector)
   body.push(" or ")
+ _expand_hint(body,module)
+ body.push_byte('\n')
+
+_expand_hint(body *Buf,module str) uses alloc:
  body.push("qq doc --compact --all ")
  body.push(module)
- body.push_byte('\n')
 
 pkg card(sm *Sema,mi uint,show_all bool,out *Buf,
  facts ?const *validate_facts.ValidationFacts=none) uses alloc mem:

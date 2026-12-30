@@ -22,7 +22,7 @@ RECEIVER_NOTES = (
 
 
 def overflow_rows(module, lines):
-    prefix = "More names. --all or qq doc "
+    prefix = f"More names. qq doc --compact --all {module} or qq doc "
     split, = (i for i, row in enumerate(lines) if row.startswith(prefix))
     examples = lines[split][len(prefix):].split()
     rows = lines[split + 1:]

@@ -205,7 +205,7 @@ def check(qq, qqc, root):
             raise AssertionError()
         if wide_card.splitlines() != [
             "std/wide", "  ping() uint",
-            "More names. --all or qq doc std/wide.<name|Type.method> ...", "+3 more.",
+            "More names. qq doc --compact --all std/wide or qq doc std/wide.<name|Type.method> ...", "+3 more.",
         ]:
             raise AssertionError(wide_card)
         wide_full = checked(exe, "doc", "--compact", "--all", "std/wide")
