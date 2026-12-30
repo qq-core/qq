@@ -51,8 +51,9 @@ def cases():
     yield "store", example(update="store(o.entry,Entry{})"), [("E130", 10, 2)]
     yield "store_alias", example(update="q=o.entry\n store(q,Entry{})"), [("E130", 11, 2)]
     yield "close_alias", example(update="o.entry.values.push(2)\n q=o.entry\n q.values.close()"), [("E130", 12, 2)]
+    # The push invalidates the copied view and the deferred close also expires its owner.
     yield "deferred_close", example(update="o.entry.values.push(2)\n defer { o.entry.values.close() }"), [
-        ("E130", 11, 2)]
+        ("E130", 11, 2), ("E130", 11, 2)]
     yield "indirect", example(before="go=advance\n ", call="go(o)"), [("E130", 11, 2)]
     yield "cast", example(helper="address(p *Entry) uint uses mem: p as uint\n"), [("E130", 11, 2)]
     yield "open", example().split("main()")[0], [("E130", 10, 2)]
