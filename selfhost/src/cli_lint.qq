@@ -94,7 +94,7 @@ run(st,n uint) int uses alloc mem io:
   elif a=="--json": as_json=true
   elif a=="--fix": fix=true
   elif a=="--export":
-   name=export_arg(i,n) else return check_usage(st,n,"qq lint: missing value for --export")
+   name=named_arg(i,n) else return check_usage(st,n,"qq lint: missing value for --export")
    exports.push(name)
    i++
   else: return check_usage(st,n,join2(&sp,"qq lint: unknown flag ",a))

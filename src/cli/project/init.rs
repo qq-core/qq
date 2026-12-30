@@ -1,7 +1,7 @@
 use crate::cli::{Output, init_fs::Root, pkg_lock};
+use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use std::{env, fs};
+use std::path::Path;
 
 fn init_error(stdout: &mut Output, as_json: bool, code: i32, message: std::fmt::Arguments<'_>) -> i32 {
     if as_json {
@@ -15,45 +15,28 @@ fn init_error(stdout: &mut Output, as_json: bool, code: i32, message: std::fmt::
 pub(in crate::cli) fn cmd_init(args: &[String], stdout: &mut Output) -> i32 {
     let as_json = args.iter().any(|arg| arg == "--json");
     let mut positional = args.iter().filter(|arg| *arg != "--json");
-    let (dir, lib) = match (positional.next(), positional.next(), positional.next()) {
-        (Some(dir), None, None) if !dir.is_empty() && !dir.starts_with('-') => (PathBuf::from(dir), false),
-        (Some(a), Some(b), None) if a == "--lib" || b == "--lib" => {
-            let name = if a == "--lib" { b } else { a };
-            if !pkg_lock::valid_name(name) {
-                return init_error(stdout, as_json, 2, format_args!("qqc init: bad name: {name}"));
-            }
-            (PathBuf::from(name), true)
-        }
-        _ => {
-            let usage = "usage: qqc init <dir> [--json] | qqc init --lib <name> [--json]";
-            return init_error(stdout, as_json, 2, format_args!("{usage}"));
-        }
+    let (name, lib) = match (positional.next(), positional.next(), positional.next()) {
+        (Some(name), None, None) if !name.starts_with('-') => (name, false),
+        (Some(a), Some(b), None) if a == "--lib" || b == "--lib" => (if a == "--lib" { b } else { a }, true),
+        _ => return init_error(stdout, as_json, 2, format_args!("usage: qqc init [--lib] <name> [--json]")),
     };
-    let name = dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .filter(|s| !s.is_empty() && *s != ".")
-        .map(String::from)
-        .or_else(|| {
-            env::current_dir()
-                .ok()
-                .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(String::from))
-        })
-        .unwrap_or_else(|| "app".into());
-
-    if let Err(e) = create_project(&dir, &name, lib) {
+    let valid = if lib { pkg_lock::valid_name(name) } else { pkg_lock::project_name(name) };
+    if !valid {
+        return init_error(stdout, as_json, 2, format_args!("qqc init: bad name: {name}"));
+    }
+    if let Err(e) = create_project(name, lib) {
         return init_error(stdout, as_json, 1, format_args!("qqc init: {e}"));
     }
     if as_json {
-        let path = crate::span::json_esc(&dir.to_string_lossy());
-        stdout.print(format_args!("{{\"ok\":true,\"dir\":\"{}\",\"lib\":{lib}}}\n", path));
+        stdout.print(format_args!("{{\"ok\":true,\"dir\":\"{name}\",\"lib\":{lib}}}\n"));
     } else {
-        stdout.print(format_args!("initialized qq project '{name}' in {}\n", dir.display()));
+        stdout.print(format_args!("initialized qq project '{name}' in {name}\n"));
     }
     0
 }
 
-fn create_project(dir: &Path, name: &str, lib: bool) -> io::Result<()> {
+fn create_project(name: &str, lib: bool) -> io::Result<()> {
+    let dir = Path::new(name);
     fs::create_dir_all(dir)?;
     let root = Root::open(dir)?;
     let has_manifest = root.entry_exists("qq.toml")?;
@@ -66,8 +49,6 @@ fn create_project(dir: &Path, name: &str, lib: bool) -> io::Result<()> {
         io::Error::other(format!("{}: {e}", dir.join(format!("src/{source}")).display()))
     })?;
     if !has_manifest {
-        // TOML basic strings also require DEL to be escaped.
-        let name = crate::span::json_esc(name).replace('\x7f', "\\u007f");
         let toml = format!("name = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/{source}\"\nsrc = \"src\"\n");
         match root.create_file("qq.toml") {
             Ok(mut file) => file.write_all(toml.as_bytes())?,

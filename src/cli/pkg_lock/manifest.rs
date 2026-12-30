@@ -54,7 +54,7 @@ fn spec(value: &str) -> Option<String> {
 }
 
 // The root and [package] share these two metadata fields.
-fn project_name(s: &str) -> bool {
+pub(in crate::cli) fn project_name(s: &str) -> bool {
     s.len() <= 64 && s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }

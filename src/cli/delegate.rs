@@ -130,15 +130,58 @@ fn selfhost_exe_from(exe: &Path) -> Option<PathBuf> {
     None
 }
 
+// Help flags are options only before -- and outside option values.
+pub(super) fn native_help(args: &[String]) -> Option<&str> {
+    let (first, rest) = args.split_first()?;
+    let topic = first == "help";
+    let cmd = if topic { rest.first()? } else { first }.as_str();
+    if !matches!(cmd, "init" | "check" | "sigs" | "ir" | "build" | "run" | "test") {
+        return None;
+    }
+    if topic {
+        return Some(cmd);
+    }
+    // The seed reports invalid init arguments as JSON even for help flags.
+    if cmd == "init" && rest.iter().any(|arg| arg == "--json") {
+        return None;
+    }
+    let mut flags = rest.iter().map(String::as_str);
+    while let Some(arg) = flags.next() {
+        match (cmd, arg) {
+            (_, "--") => break,
+            (_, "-h" | "--help") => return Some(cmd),
+            // Leave missing names and invalid sizes to the command's diagnostic renderer.
+            ("build" | "run" | "test", "-t" | "--target" | "-L" | "-l")
+            | ("build" | "check", "--export")
+            | ("test", "--affected" | "--min-coverage" | "--lcov") => {
+                flags.next().filter(|s| super::named_arg(s))?;
+            }
+            ("build" | "run" | "check", "--stack-limit") => {
+                flags.next()?.parse::<u64>().ok()?;
+            }
+            ("build", "-o" | "--header" | "--receipt") | ("test", "-k" | "--filter") => {
+                flags.next()?;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+pub(super) fn try_delegate_selfhost(args: &[String]) -> Option<i32> {
+    let cand = selfhost_exe_from(&env::current_exe().ok()?)?;
+    Some(Command::new(&cand).args(args).status().map_or_else(
+        |e| {
+            eprintln!("qq (stage0 seed): failed to exec {}: {e}", cand.display());
+            1
+        },
+        |st| st.code().unwrap_or(1),
+    ))
+}
+
 pub(super) fn delegate_selfhost(args: &[String]) -> i32 {
-    if let Some(cand) = env::current_exe().ok().and_then(|exe| selfhost_exe_from(&exe)) {
-        return Command::new(&cand).args(args).status().map_or_else(
-            |e| {
-                eprintln!("qq (stage0 seed): failed to exec {}: {e}", cand.display());
-                1
-            },
-            |st| st.code().unwrap_or(1),
-        );
+    if let Some(status) = try_delegate_selfhost(args) {
+        return status;
     }
     let cmd = args.first().map_or("", String::as_str);
     eprintln!(

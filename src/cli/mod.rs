@@ -58,6 +58,16 @@ pub fn main() -> i32 {
 }
 fn dispatch(stdout: &mut Output) -> i32 {
     let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(cmd) = delegate::native_help(&args) {
+        // The IR dump is seed-only. A standalone seed retains its own usage.
+        if cmd != "ir"
+            && let Some(status) = delegate::try_delegate_selfhost(&["help".into(), cmd.into()])
+        {
+            return status;
+        }
+        print_usage(Some(stdout));
+        return 0;
+    }
     let api_hint = "Use qq doc --compact <module...>.";
     match args.first().map_or("-h", String::as_str) {
         "help" if args.get(1).is_some_and(|topic| topic == "api") => {
@@ -67,7 +77,7 @@ fn dispatch(stdout: &mut Output) -> i32 {
         "help"
             if matches!(
                 args.get(1).map(String::as_str),
-                Some("doc" | "guide" | "verify" | "v" | "lint" | "doctor" | "bench" | "profile" | "pkg-audit")
+                Some("dap" | "doc" | "guide" | "verify" | "v" | "lint" | "doctor" | "bench" | "profile" | "pkg-audit")
             ) =>
         {
             delegate_selfhost(&[args[1].clone(), "--help".into()])
@@ -95,7 +105,7 @@ fn dispatch(stdout: &mut Output) -> i32 {
         "test" => test::cmd_test(&args[1..], stdout),
         "c" | "d" | "m" | "s" | "t" | "v" | "x" | "serve" | "explain" | "find" | "guide" | "ownership" | "get"
         | "add" | "rm" | "sync" | "tidy" | "list" | "pkg-verify" | "pkg-audit" | "cache" | "info" | "vendor"
-        | "why" | "doctor" | "bench" | "profile" | "fmt" | "lint" | "doc" | "lsp" | "refactor" | "update" | "view"
+        | "why" | "doctor" | "bench" | "profile" | "fmt" | "lint" | "doc" | "dap" | "lsp" | "refactor" | "update" | "view"
         | "sym" | "map" | "context" | "verify" | "std" | "refs" | "impact" | "audit" | "safety" | "cost" => {
             delegate_selfhost(&args)
         }
@@ -113,7 +123,7 @@ fn print_usage(stdout: Option<&mut Output>) {
         env!("CARGO_PKG_VERSION"),
         ")\n\n\
          Usage:\n  \
-           qq init <dir> [--json] | qq init --lib <name> [--json]\n  \
+           qq init [--lib] <name> [--json]\n  \
            qq c|d|m|s|t|v|x|serve [...] | qq doctor [--json] | qq bench [...] (via bin/qq)\n  \
            qq view [--style python|js|go] [--diff [OLD]] FILE | qq view --flow NAME FILE (via bin/qq)\n  \
            qq update [--check | --version X.Y.Z] [--json] (via bin/qq)\n  \
@@ -154,6 +164,7 @@ fn print_usage(stdout: Option<&mut Output>) {
            [paths...]\n  \
            qq test --affected Name [...] (via bin/qq)\n  \
            qq get|add|rm|sync|tidy|list|pkg-verify|pkg-audit|cache|info|vendor|why [...]\n  \
+           qq dap [--adapter auto|lldb|gdb] [--formatters DIR] (via bin/qq)\n  \
            qq help <cmd> | qq lsp | qq version"
     );
     if let Some(out) = stdout {
@@ -182,6 +193,10 @@ struct BuildFlags {
     _link_stages: Vec<link_args::BundleStage>,
     files: Vec<PathBuf>,
     prog_args: Vec<String>,
+}
+
+fn named_arg(value: &str) -> bool {
+    !value.is_empty() && !value.starts_with('-')
 }
 
 fn parse_stack_limit(args: &[String], i: &mut usize, cmd: &str) -> Result<u64, String> {

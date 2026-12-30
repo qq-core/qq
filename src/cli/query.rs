@@ -63,7 +63,7 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
             "--atomic" => batch.atomic = true,
             "--dead" => dead = true,
             "--export" => {
-                let Some(name) = args.get(i + 1).filter(|s| !s.is_empty() && !s.starts_with('-')) else {
+                let Some(name) = args.get(i + 1).filter(|s| super::named_arg(s)) else {
                     return usage("qq check: missing value for --export");
                 };
                 export_names.push(name.as_str());

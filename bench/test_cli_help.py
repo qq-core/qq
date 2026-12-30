@@ -127,9 +127,14 @@ def check_help_values(run, pages):
     """Consume option values before interpreting a help flag or separator."""
     for args in (("check", "--stack-limit", "--help"), ("c", "--export", "-h"),
                  ("build", "-o", "--help", "--bad"), ("run", "--target", "-h"),
-                 ("dap", "--adapter", "--help"), ("dap", "--formatters", "-h", "--adapter", "bad")):
-        run(*args, status=2)
-    for args in (("build", "-o", "--", "--help"), ("dap", "--adapter", "gdb", "-h")):
+                 ("dap", "--adapter", "--help"), ("dap", "--formatters", "-h", "--adapter", "bad"),
+                 ("test", "--affected", "--", "--help"), ("lint", "--export", "-h"),
+                 ("build", "--export", "--", "-h"), ("run", "-L", "--", "--help")):
+        result = run(*args, status=2)
+        if result.returncode != 2 or not result.stderr or result.stdout:
+            raise AssertionError(result)
+    for args in (("build", "-o", "--", "--help"), ("dap", "--adapter", "gdb", "-h"),
+                 ("test", "-k", "--", "--help"), ("check", "--stack-limit", "+8", "-h")):
         if run(*args).stdout != pages[args[0]]:
             raise AssertionError(args)
 
@@ -198,21 +203,86 @@ def check_stage0_topics(qq, qqc, root):
         forwarded = run(seed, "help", topic)
         assert forwarded == direct, (topic, forwarded)
 
+    if b"qq dap " not in run(seed, "--help")[1]:
+        raise AssertionError("missing dap in seed usage")
+    for cmd in ("dap", "check", "sigs", "init", "test", "build", "run"):
+        page = run(pure, "help", cmd)
+        if page[0] or page[2] or not page[1].startswith(f"usage: qq {cmd} ".encode()):
+            raise AssertionError((cmd, page))
+        for args in (("help", cmd), (cmd, "-h"), (cmd, "--help")):
+            actual = run(seed, *args)
+            if actual != page:
+                raise AssertionError((args, actual))
+
+    invalid = ("dap", "--adapter", "unknown")
+    bad = run(pure, *invalid)
+    if bad[0] != 2 or run(seed, *invalid) != bad:
+        raise AssertionError((invalid, bad))
     for cmd in ("build", "run"):
         page = run(pure, "help", cmd)
         for target in ("rv64-linux", "x86_64-windows"):
             assert run(seed, cmd, "-t", target, "--help") == page, (cmd, target)
 
+    def init_usage():
+        for flags in (("--help", "--json"), ("--json", "-h")):
+            code, out, err = run(seed, "init", *flags)
+            if code != 2 or err:
+                raise AssertionError((flags, code, out, err))
+            row = json.loads(out)
+            if row["ok"] is not False or not row["err"].startswith("usage: qqc init "):
+                raise AssertionError((flags, row))
+
+    def check_operands(driver):
+        # An option missing its value must keep the command's machine-readable error.
+        for flag, value, msg in (("--export", "--", "missing value for --export"),
+                                 ("--export", "", "missing value for --export"),
+                                 ("--export", "-h", "missing value for --export"),
+                                 ("--stack-limit", "--", "invalid --stack-limit '--' (expected unsigned bytes)")):
+            for mode in (("--json", "--jsonl") if driver == seed else ("--json",)):
+                args = ("check", mode, flag, value, "--help")
+                code, out, err = run(driver, *args)
+                if code != 2 or err:
+                    raise AssertionError((args, code, out, err))
+                row = json.loads(out)
+                if mode == "--json":
+                    if row["ok"] is not False:
+                        raise AssertionError(row)
+                    row, = row["errors"]
+                if row["code"] != "E001" or row["msg"] != "qq check: " + msg:
+                    raise AssertionError((args, row))
+        for args in (("build", "-o", "--", "--help"), ("test", "-k", "--", "-h"),
+                     ("check", "--dead", "--export", "name", "--help")):
+            if run(driver, *args) != run(driver, "help", args[0]):
+                raise AssertionError(args)
+
+    init_usage()
+    check_operands(pure)
+    check_operands(seed)
     check_tooling_forwarding(pure, seed, root, run)
     pure.unlink()
+    init_usage()
+    check_operands(seed)
     native = run(seed, "help", "check")
     assert native[0] == 0 and not native[2] and native[1] == run(seed, "--help")[1], native
     assert b"--safety-cfg-" not in native[1], native
-    for args, command in ((("help", "doc"), "doc"), (("doctor", "--json"), "doctor"),
+    for args in (("check", "-h"), ("ir", "--help"), ("build", "-t", "native", "--help")):
+        if run(seed, *args) != native:
+            raise AssertionError(args)
+    source = root / "args.qq"
+    source.write_text('main() int uses io: if arg(1)=="--help": 31 else: 32\n', encoding="utf-8")
+    actual = run(seed, "run", "-t", "interp", source, "--", "--help")
+    if actual != (31, b"", b""):
+        raise AssertionError(actual)
+    for args in (("test", "-k", "--help"), ("build", "-o", "--help")):
+        actual = run(seed, *args)
+        if not actual[0] or actual[1] == native[1]:
+            raise AssertionError((args, actual))
+    for args, command in ((("help", "dap"), "dap"), (("dap", "-h"), "dap"),
+                          (("help", "doc"), "doc"), (("doctor", "--json"), "doctor"),
                           (("bench", "--help"), "bench")):
         missing = run(seed, *args)
-        assert missing[0] == 2 and not missing[1], missing
-        assert f"'{command}' is implemented in pure qq".encode() in missing[2], missing
+        if missing[0] != 2 or missing[1] or f"'{command}' is implemented in pure qq".encode() not in missing[2]:
+            raise AssertionError((args, missing))
 
 
 def check_help_pair(qq, qqc, root):

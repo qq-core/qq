@@ -154,12 +154,12 @@ file_same(path,src str,scratch bytes) bool uses io:
 
 cmd_fmt(st,n uint) int uses io alloc mem: cli_fmt.run(st,n)
 
-_stack_bytes(s str) ?uint:
+pkg stack_bytes(s str) ?uint:
  if str.contains(s,"_"): return none
  str.parse_u64(s[(str.starts_with(s,"+") as uint)..]) !_ { return none }
 
 parse_stack_limit(sub,s str,out *uint) bool uses io:
- n=_stack_bytes(s) else {
+ n=stack_bytes(s) else {
   io.eprint("qq "); io.eprint(sub); io.eprint(": invalid --stack-limit '"); io.eprint(s); io.eprintln("' (expected unsigned bytes)")
   return false
  }
@@ -183,7 +183,7 @@ pkg check_usage(st,n uint,msg str) int uses io alloc mem:
  io.eprintln(msg)
  2
 
-pkg export_arg(i,n uint) ?str uses io:
+pkg named_arg(i,n uint) ?str uses io:
  if i+1>=n: return none
  arg=os.argv(i+1)
  if arg.len==0||str.starts_with(arg,"-"): none else: arg
@@ -203,7 +203,7 @@ cmd_check(st,n uint,compact bool) int uses io alloc mem:
   elif a == "--dry-run": dry_run = true
   elif a == "--dead": dead = true
   elif a=="--export":
-   name=export_arg(i,n) else return check_usage(st,n,"qq check: missing value for --export")
+   name=named_arg(i,n) else return check_usage(st,n,"qq check: missing value for --export")
    exports.push(name)
    i++
   elif a == "--safety-cfg-shadow": cfg_shadow = true
@@ -217,7 +217,9 @@ cmd_check(st,n uint,compact bool) int uses io alloc mem:
   elif a == "--stack-limit":
    if i+1>=n: return check_usage(st,n,"qq check: missing value for --stack-limit")
    i++; s=os.argv(i)
-   stack_limit=_stack_bytes(s) else return check_usage(st,n,join3(&fsp,"qq check: invalid --stack-limit '",s,"' (expected unsigned bytes)"))
+   stack_limit=stack_bytes(s) else {
+    return check_usage(st,n,join3(&fsp,"qq check: invalid --stack-limit '",s,"' (expected unsigned bytes)"))
+   }
    has_sl=true
   elif str.starts_with(a,"-"): return check_usage(st,n,join2(&fsp,"qq check: unknown flag ",a))
   else { files.push(a); given.push(a) }

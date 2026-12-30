@@ -7,7 +7,7 @@ mod scope;
 mod strings;
 pub(super) use link::link_inputs;
 use manifest::parse_tables;
-pub(super) use manifest::{child_deps, component, tables, value};
+pub(super) use manifest::{child_deps, component, project_name, tables, value};
 use strings::outside_strings;
 pub(super) use strings::{fields, manifest_field, quoted_key_hint, quoted_tail, toml_fields};
 

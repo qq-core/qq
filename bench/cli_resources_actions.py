@@ -243,7 +243,7 @@ def check_init(run, tmp):
     variants = (("--json",), ("--json", "--lib"), ("--lib", "--json"),
                 ("--lib",), ("--json", "--lib", "--json"))
     for i, flags in enumerate(variants):
-        name = f"sample{i}"
+        name = "_App-" + "A" * 59 if i == 0 else f"sample{i}"
         lib = "--lib" in flags
         args = (*flags, name) if i != 3 else (name, "--lib", "--json")
         row = json.loads(run("init", *args, cwd=base))
@@ -257,7 +257,8 @@ def check_init(run, tmp):
             err = json.loads(run("init", name, "--json", "--lib", cwd=base, code=1))
             assert err["ok"] is False and err["err"]
             assert (project / "qq.toml").read_bytes() == manifest and source.read_bytes() == text
-    for flags in (("--lib",), ("--lib", "--lib"), ("--lib", "Upper"),
+    for flags in ((".",), ("..",), ("../outside",), ("123app",), ("bad name",), ("a" * 65,),
+                  ("--lib",), ("--lib", "--lib"), ("--lib", "Upper"),
                   ("--lib", 'bad"\n'), ("--bad",), ("one", "two"), ("--lib", "one", "two")):
         before = sorted(base.rglob("*"))
         row = json.loads(run("init", *flags, "--json", cwd=base, code=2))

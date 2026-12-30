@@ -123,17 +123,21 @@ test \"t\": assert(live_fn() == 1 && test_helper() == 7)
 }
 
 #[test]
-#[cfg(unix)]
-fn init_quotes_the_manifest_name() {
+fn init_validates_app_names_before_creating_files() {
     let dir = TempDir::new("init_name");
-    let name = "山 \"#\"\\n\t\n\x1f\x7f";
-    let result = Command::new(env!("CARGO_BIN_EXE_qqc"))
-        .current_dir(&dir.0).args(["init", "--json", name]).output().unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-    assert!(result.stderr.is_empty(), "{:?}", result.stderr);
-    assert_eq!(String::from_utf8(result.stdout).unwrap(), format!("{{\"ok\":true,\"dir\":\"{}\",\"lib\":false}}\n", qq::span::json_esc(name)));
-    let text = std::fs::read_to_string(dir.0.join(name).join("qq.toml")).unwrap();
-    assert!(text.starts_with("name = \"山 \\\"#\\\"\\\\n\\t\\n\\u001f\\u007f\"\n"), "{text}");
+    let cwd = dir.0.join("work");
+    std::fs::create_dir(&cwd).unwrap();
+    let long = "a".repeat(65);
+    for name in [".", "..", "../outside", "a/b", "a\\b", "bad name", "123app", "山 \"#\"\\n\t\n\x1f\x7f", &long] {
+        let result = Command::new(env!("CARGO_BIN_EXE_qqc"))
+            .current_dir(&cwd).args(["init", "--json", name]).output().unwrap();
+        assert_eq!(result.status.code(), Some(2), "{name:?}");
+        assert!(result.stderr.is_empty(), "{:?}", result.stderr);
+        let error = qq::span::json_esc(&format!("qqc init: bad name: {name}"));
+        assert_eq!(String::from_utf8(result.stdout).unwrap(), format!("{{\"ok\":false,\"err\":\"{error}\"}}\n"));
+    }
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&cwd).unwrap().count(), 0);
 }
 
 #[test]
@@ -202,11 +206,6 @@ fn init_rejects_linked_root_directories() {
             assert!(!outside.0.join("src").exists(), "created src through symlinked root '{arg}'");
         }
     }
-    let dir = TempDir::new("init_real_dot");
-    let ok = Command::new(env!("CARGO_BIN_EXE_qqc"))
-        .current_dir(&dir.0).args(["init", "."]).output().unwrap();
-    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
-    assert!(dir.0.join("qq.toml").is_file() && dir.0.join("src/main.qq").is_file());
 }
 
 #[test]
