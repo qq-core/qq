@@ -131,9 +131,16 @@ test "A rejected upload can drain late bytes without reading a new request":
  limited=false
  _=r.try_read() !limit {limited=true;http.Req{}}
  assert(limited&&!r.conn().is_open())
+ fd=r.conn().fd()
+ early=false
+ r.shutdown_write() !net: early=true
+ assert(early)
  r.try_write_resp(413,"","",false,2000)?
+ r.shutdown_write()?
+ r.shutdown_write()?
+ assert(r.conn().fd()==fd)
  res=cli.read_resp(0,false,2000)?
- assert(res.status==413&&!res.should_keep_alive())
+ assert(res.status==413&&!res.should_keep_alive()&&cli.read_raw(buf[..],2000)?==0)
  blocked=false
  _=r.try_discard(buf[..]) !wouldblock {blocked=true;0}
  assert(blocked)

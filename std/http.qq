@@ -188,7 +188,7 @@ read_req_keepalive(c *Conn,max_body uint,idle_timeout_ms int=net.DEFAULT_IO_TIME
  raw_query bool=false,ready uint=0,
  max_head uint=_http_head.MAX_BYTES,head_on_limit ?*bool=none) Req!net|badhttp|limit|eof|timeout uses alloc io net:
  c.read_req(max_body,idle_timeout_ms,read_timeout_ms,raw_query,ready,max_head,head_on_limit)?
-
+pkg Conn.shutdown_write_step()!net uses net: stream.shutdown_write()?
 pkg Conn.discard_step(buf bytes) uint!net|wouldblock uses io: stream.try_read_into(buf)?
 
 pkg Conn.write_step(data str,dl uint,keep bool,ready uint) uint!net|timeout uses io:

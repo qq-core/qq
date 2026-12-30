@@ -24,7 +24,7 @@ pkg send(stream *net.TcpStream,keep_alive *bool,method,host str,port uint,path,e
  n=stream.write_str_deadline(req,dl) !net {*keep_alive=false;fail net}
  (n,dl)
 
-enum _Reply: ready,closing,failed
+enum _Reply: ready,closing,draining,failed
 
 /// Reads HTTP/1.1 requests and sends final responses without waiting for socket readiness.
 /// Read requests only through `try_read`. Drain buffered requests before waiting for more input.
@@ -136,10 +136,18 @@ ReqReader.try_flush(ready uint=0)!net|timeout|wouldblock uses alloc io:
   mem.swap(&_reply,&tail)
   fail wouldblock
 
+/// Sends TCP EOF after the last byte of a closing response. Repeated calls after success do nothing.
+/// The peer can still send data. Bound the bytes and time spent in `try_discard` before closing.
+ReqReader.shutdown_write()!net uses net:
+ if _phase==.draining: return
+ _phase==.closing&&_reply.len==0 else net
+ _conn.shutdown_write_step()?
+ _phase=.draining
+
 /// Discard at most `buf.len` more socket bytes after sending a closing response.
 /// After a 413, unread uploads can cause a reset on close. This skips already buffered bytes.
 /// Pass a nonempty buffer. Zero means EOF. A peer can still send data until the connection closes.
 /// On `wouldblock` wait for readable events. Bound the total bytes and time before dropping the reader.
 ReqReader.try_discard(buf bytes) uint!net|wouldblock uses io:
- _phase==.closing&&_reply.len==0&&buf.len!=0 else net
+ (_phase==.closing||_phase==.draining)&&_reply.len==0&&buf.len!=0 else net
  _conn.discard_step(buf)?
