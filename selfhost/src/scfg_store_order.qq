@@ -1,7 +1,7 @@
 /// A view may be acquired after the writes to its buffer. Keep that fact per store.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util.*
 import scfg_state.*;import scfg_alias;import view_coerce;import std/str;import scfg_sum_stability;import safety_util
-import reach
+import reach;import scfg_temp_view
 
 const _FINAL=1
 const _SUCCESS=2
@@ -40,7 +40,7 @@ _buffer_view(sm *Sema,id,slot uint) bool:
  f=sm.fns[fid]
  f.recv==sid&&f.module==sm.structs[sid].module&&f.name=="as_str"&&f.par_n==0&&!f.fallible&&f.ret==T_STR
 
-_frame(sm *Sema,fid,src,dst uint) bool:
+_frame(sm *Sema,fid,src,dst,target uint) bool:
  f=sm.fns[fid]
  if f.recv!=NO||f.has_trust||f.has_arena_trust||f.body_n>64: return false
  if ((f.decl_eff|f.inf_eff)& ~(EFF_ALLOC|EFF_PANIC|EFF_DIV))!=0: return false
@@ -52,7 +52,7 @@ _frame(sm *Sema,fid,src,dst uint) bool:
   if st.kind==SK_ASSIGN||st.kind==SK_DECL:
    ty=if st.kind==SK_ASSIGN: sm.einfo[st.a].ty else: sm.sinfo[sid].var_ty
    if ty>=sm.tys.len||(is_move_ty(sm,ty)&&!_storage(sm,ty)): return false
- true
+ scfg_sum_stability.stable(sm,fid,src)&&scfg_sum_stability.stable_at(sm,fid,dst,target)
 
 // A false result cannot have reached the store followed by a literal true.
 _tail(sm *Sema,fid,id,src,s,order uint) uint:
@@ -77,8 +77,7 @@ pkg direct_order(sm *Sema,fid,d,s,dst,src uint) uint:
  if ex.kind!=EK_DEREF||!_param(sm,ex.a,d)||!_buffer_view(sm,src,s): return 0
  st=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]
  if st.kind!=SK_ASSIGN||st.b!=AO_SET||st.a!=dst||st.c!=src: return 0
- if !_frame(sm,fid,s,d)||!scfg_sum_stability.stable(sm,fid,s)||!scfg_sum_stability.stable_at(sm,fid,d,ex.a): return 0
- _FINAL
+ if _frame(sm,fid,s,d,ex.a): _FINAL else: 0
 
 pkg store_order(sm *Sema,fid,call uint,parent ScfgStoreEdge,d,s,dst,src uint) uint:
  if call==NO||d==0||s==0||s==d||src>=sm.einfo.len||!_param(sm,dst,d): return 0
@@ -110,8 +109,7 @@ pkg store_order(sm *Sema,fid,call uint,parent ScfgStoreEdge,d,s,dst,src uint) ui
    elem=sm.vec_buf_elem(ty)
    if !is_view_ty(sm,elem)&&plain_value(sm,elem,3): continue
   return 0
- if !_frame(sm,fid,s,d)||!scfg_sum_stability.stable(sm,fid,s)||!scfg_sum_stability.stable_at(sm,fid,d,dst): return 0
- order
+ if _frame(sm,fid,s,d,dst): order else: 0
 
 // Reading a length or capacity copies an integer. Check all other uses in the statement.
 _scalar_field(sm *Sema,lid,id uint) bool:
@@ -251,11 +249,8 @@ _fresh_buffer(sm *Sema,cfg const *Scfg,sum const *ScfgSum,call,addr,src,dst uint
   elif st.kind==SK_DECL&&sm.sinfo[sid].var_id==lid: init=st.b
   if init!=NO:
    if fresh||sm.einfo[init].ty!=ty||sm.ctx.exprs[init].kind!=EK_CALL: return false
-   ex=sm.ctx.exprs[init];id=resolved_callee_fid(sm,init)
-   if id>=sm.fns.len: return false
-   g=sm.fns[id]
-   if g.recv!=NO||safety_util.std_short_name(sm.ctx,g.module)!="str": return false
-   if !(g.name in "buf_new","buf_from","buf_with_cap"): return false
+   if !scfg_temp_view.buffer_constructor(sm,resolved_callee_fid(sm,init),true): return false
+   ex=sm.ctx.exprs[init]
    for j..ex.ival:
     if !(sm.ctx.exprs[sm.ctx.cargs[ex.d+j].val].kind in EK_STR,EK_INT): return false
    fresh=true;continue
