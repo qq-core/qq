@@ -11,8 +11,9 @@ struct Bindings:
 
 struct Query:
  path Buf
- start,target_id uint
- win,structural,incomplete bool
+ start,target_id,active_id uint
+ sdk_before ?str
+ win,structural,incomplete,bounded,sdk_root bool
  scope Scope
  visited,aliases,conflicts map.U64Map
  ids map.StrMap
@@ -39,6 +40,11 @@ Query._identity(path str) uint uses alloc mem io:
  if key!=disk: ids.set(disk,id)
  identities.push(names.dup(disk))
  id
+
+// Imports are needed for type checking. Only the active document and the
+// selected physical folders contribute locations to a bounded request.
+Query._visible(id uint) bool:
+ !bounded||id==active_id||lsp_rename_graph.containing(identities[id],folders[..])!=none
 
 // A rename analyzes one buffer per physical file. Prefer the active URI for
 // that file and the last open overlay for other files.
@@ -163,6 +169,7 @@ Query._graph(sm *tys.Sema,target uint,word str,entries const *Vec<lsp_workspace.
   if mi!=0&&(m.is_std||m.sdk_fallback): continue
   f=ctx.files[m.file]
   key=if mi==target: target_id else: _identity(f.path)
+  if !_visible(key): continue
   if _alias_conflict(key,edits): return
   has_instantiation=instantiated[mi]!=0
   state=visited.get(key) ??0
@@ -224,7 +231,9 @@ Query._root(p str,word str,entries const *Vec<lsp_workspace.Document>,
  if p.len==0: return
  if e=edits: if e.problem.len>0: return
  root_id=_identity(p)
- if visited.has(root_id)||(variant==NO&&conflicts.has(root_id)): return
+ // A conflicting open overlay can still invalidate a plan. Check its imports
+ // without treating it as a source of edits outside the selected folders.
+ if visited.has(root_id)||(variant==NO&&(!_visible(root_id)||conflicts.has(root_id))): return
  ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
  ctx.quiet=true
  slot=if variant==NO: aliases.get(root_id) ??NO else: variant
@@ -242,6 +251,12 @@ Query._root(p str,word str,entries const *Vec<lsp_workspace.Document>,
    id=_identity(selected.as_str())
    if id!=target_id: continue
   if _alias_conflict(root_id,edits): return
+  // SDK imports use the installed text, including when checking a proposed
+  // edit. Their declaration offsets must agree with the original snapshot.
+  if p=edits:
+   if open=aliases.get(id):
+    expected=sdk_before ??entries[open].text
+    if f.src!=expected {p.problem="an import uses a different version of the renamed source";return}
   if start>f.src.len||!str.starts_with(f.src[start..],word): return
   sm=chk.check(&ctx)
   if ctx.errs!=0&&edits!=none:
@@ -293,7 +308,7 @@ Query.more(sm *tys.Sema,loc lsp_def.Location,word str,entries const *Vec<lsp_wor
   if d.packages.len==0: continue
   for dir in d.packages:
    if pkg_cache.path_within(physical,pkg_cache.canon(&names,dir)) {_root(d.path,word,entries,edits);break}
- if sm.ctx.mods[0].is_std: return
+ if sdk_root: return
  if discover:
   scan=lsp_rename_graph.Scan{references=edits==none}
   // A closed generic caller can instantiate a template without spelling the
@@ -311,6 +326,7 @@ Query.more(sm *tys.Sema,loc lsp_def.Location,word str,entries const *Vec<lsp_wor
   for fi..paths.len:
    _root(paths[fi].path.as_str(),word,entries,edits)
    if p=edits: if p.problem.len>0: return
+ if bounded: return
  dir=source_path.parent(sm.ctx.files[0].path,win)
  mf=load.discover_manifest(&names,dir,win)
  if mf.err.len!=0: return
@@ -335,7 +351,8 @@ _declare(use docs const *lsp.Docs,loc lsp_def.Location,path str,out *Buf,edits ?
  lsp_workspace.push_location(out,uri.as_str(),text,lines,loc.start,loc.end)
  if p=edits: p.add(path,uri.as_str(),text,loc.start,loc.end)
 
-render(use docs *lsp.Docs,loc lsp_def.Location,params str,local bool,out *Buf,edits ?*refactor.Plan=none,issue ?*bool=none) uses io alloc mem:
+render(use docs *lsp.Docs,loc lsp_def.Location,params str,local bool,out *Buf,edits ?*refactor.Plan=none,issue ?*bool=none,
+ sdk_before ?str=none) uses io alloc mem:
  f=sm.ctx.files[loc.file]
  context=json.obj_get(params,"context") ??""
  declare=!local&&(json.obj_get(context,"includeDeclaration") ??"")=="true"
@@ -358,17 +375,30 @@ render(use docs *lsp.Docs,loc lsp_def.Location,params str,local bool,out *Buf,ed
   q=Query{start=loc.start =win =scope =structural visited=map.u64_new() ids=map.str_new()
    emitted=map.u64_new() sources=vec.new<Saved>() =bindings names=pool.pool_new()}
   problem=""
-  discover=!sm.ctx.mods[0].is_std&&(edits!=none||roots.len>0)
-  if !sm.ctx.mods[0].is_std:
-   _=lsp_rename_graph.discovery_roots(sm.ctx.files[0].path,&roots,win,&q.folders,&problem)
+  active=q._identity(entries[current].path)
+  q.active_id=active
+  // Unsaved SDK files lose compiler privileges, but imports still read them
+  // from disk. Keep the same editor scope for the proposed snapshot.
+  sdk=sm.ctx.mods[0].is_std||sm.ctx.mods[0].sdk_fallback
+  if !sdk:
+   dir=load.find_trusted_std_dir(&q.names)
+   sdk=pkg_cache.path_within(q.identities[active],pkg_cache.canon(&q.names,dir))
+  q.sdk_root=sdk
+  if sdk: q.sdk_before=sdk_before
+  q.bounded=(folders_explicit||roots.len>0)&&!(sdk&&edits!=none)
+  discover=!sdk&&(edits!=none||roots.len>0)
+  if q.bounded||!sdk:
+   _=lsp_rename_graph.discovery_roots(sm.ctx.files[0].path,&roots,win,&q.folders,&problem,infer=!q.bounded)
   if edits!=none: q._open_aliases(&entries,current)
   target,id=q._path(sm.ctx,loc.file,&entries,current)
   q.target_id=id
   q.path=target
   q.out.push_byte('[')
-  if declare: _declare(docs,loc,q.path.as_str(),&q.out,edits)
+  if declare&&q._visible(id): _declare(docs,loc,q.path.as_str(),&q.out,edits)
   q.more(&sm,loc,word.as_str(),&entries,current,edits,discover,problem)
   mem.swap(out,&q.out)
   _flush(out,&q,word.len,edits)
+  if p=edits:
+   if sdk&&p.files.len>1&&p.problem.len==0: p.problem="cannot validate a rename across SDK imports"
   if flag=issue: *flag=q.incomplete
  out.push_byte(']')

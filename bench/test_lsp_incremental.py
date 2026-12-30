@@ -396,10 +396,8 @@ def check_workspace_folders(qq, root):
         symbols(c)
         assert c.call("textDocument/references", origin) == []
         plan = c.call("textDocument/rename", {**origin, "newName": "replacement_a"})
-        assert {change["textDocument"]["uri"]: change["textDocument"]["version"]
-                for change in plan["documentChanges"]} == {
-            paths["a"].as_uri(): 1, peer.as_uri(): None,
-        }, plan
+        changed, = plan["documentChanges"]
+        require(changed["textDocument"] == {"uri": paths["a"].as_uri(), "version": 1}, plan)
         assert "folder_probe_b_overlay() uint" in c.hover(0, 4, uri)
         assert c.published[uri] is publication
         update(c, added=[folders["b"]])

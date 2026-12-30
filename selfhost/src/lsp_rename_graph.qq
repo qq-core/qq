@@ -74,7 +74,7 @@ _add_root(out *Vec<Root>,path str,problem *str) bool uses alloc mem io:
  true
 
 pkg discovery_roots(active str,workspace const *Vec<Buf>,win bool,
- out *Vec<Root>,problem *str) bool uses alloc mem io:
+ out *Vec<Root>,problem *str,infer bool=true) bool uses alloc mem io:
  if workspace.len>0:
   if workspace.len>MAX_DISCOVERY_PATHS:
    *problem="workspace discovery exceeds the editor analysis limit";return false
@@ -87,17 +87,21 @@ pkg discovery_roots(active str,workspace const *Vec<Buf>,win bool,
    i=workspace.len-1-k
    if i!=first&&!_add_root(out,workspace[i].as_str(),problem): return false
   return true
- if active.len==0: return true
+ if !infer||active.len==0: return true
  dir=source_path.parent(active,win)
  names=pool.pool_new()
  mf=load.discover_manifest(&names,dir,win)
  if mf.err.len>0 { *problem="cannot discover the project source directory";return false}
  _add_root(out,if mf.found: mf.src_dir else: dir,problem)
 
-pkg present(path,disk str,folders const []Root) Buf uses alloc:
+pkg containing(disk str,folders const []Root) ?uint:
  for i..folders.len:
+  if pkg_cache.path_within(disk,folders[i].physical.as_str()): return i
+ none
+
+pkg present(path,disk str,folders const []Root) Buf uses alloc:
+ if i=containing(disk,folders):
   f=&folders[i]
-  if !pkg_cache.path_within(disk,f.physical.as_str()): continue
   if f.path.as_str()==f.physical.as_str(): return str.buf_from(disk)
   at=f.physical.len
   if at<disk.len&&disk[at]=='/': at++

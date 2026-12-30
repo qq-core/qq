@@ -20,6 +20,12 @@ _readonly(use docs *lsp.Docs,loc lsp_def.Location) bool:
  if loc.file!=0&&(sm.ctx.mods[loc.file].is_std||sm.ctx.mods[loc.file].sdk_fallback): return true
  sp=pool.pool_new()
  source=lsp_workspace.source_name(&sp,sm.ctx,loc.file,&entries)
+ if loc.file!=0&&(folders_explicit||roots.len>0):
+  use selected=vec.new<lsp_rename_graph.Root>()
+  problem=""
+  if !lsp_rename_graph.discovery_roots(entries[current].path,&roots,win,&selected,&problem,infer=false): return true
+  disk=load_overlay.phys_path(&sp,source,win)
+  if lsp_rename_graph.containing(disk,selected[..])==none: return true
  for r in sm.ctx.editor_roots:
   local=pkg_cache.canon(&sp,r.local)
   if pkg_cache.path_within(source,r.cached)||(local.len>0&&pkg_cache.path_within(source,local)): return true
@@ -60,6 +66,7 @@ _match_open(plan const *refactor.Plan,entries const *Vec<lsp_workspace.Document>
  true
 
 pkg snapshot(use docs *lsp.Docs,plan const *refactor.Plan,out *lsp.Docs,linked const []uint=[]) uses alloc mem:
+ out.folders_explicit=folders_explicit
  for i..roots.len: out.roots.push(str.buf_from(roots[i].as_str()))
  di=0
  while di<entries.len:
@@ -137,7 +144,8 @@ validate(use docs *lsp.Docs,at uint,plan *refactor.Plan,linked const []uint,path
  found=refactor.Plan{}
  found.replacement.push(plan.replacement.as_str())
  scratch=Buf{}
- lsp_refs.render(&next,target,"{\"context\":{\"includeDeclaration\":true}}",false,&scratch,&found)
+ lsp_refs.render(&next,target,"{\"context\":{\"includeDeclaration\":true}}",false,&scratch,&found,
+  sdk_before=sm.ctx.files[0].src)
  if found.problem.len>0:
   plan.problem=found.problem
   plan.problem_path.push(found.problem_path.as_str())

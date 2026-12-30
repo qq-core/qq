@@ -5,6 +5,7 @@ import argparse
 import os
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from lsp_harness import (
     RENAME_CAPABILITIES, ROOT, _apply_rename_plan, _rename, _rename_session, _rename_workspace, require, span,
@@ -46,6 +47,110 @@ def _references(client, uri):
         "position": {"line": 0, "character": 0},
         "context": {"includeDeclaration": False},
     })
+
+
+def check_folder_scope(qq, project):
+    source = project / "src"
+    selected = source / "inner"
+    selected.mkdir(parents=True)
+    (project / "qq.toml").write_text('name="example"\nentry="src/main.qq"\n', encoding="utf-8")
+    declaration = "lookup() uint: 4\n"
+    caller = "import inner/helper\nread() uint: helper.lookup()\n"
+    entry = caller.replace("read()", "main()")
+    texts = {selected / "helper.qq": declaration, selected / "caller.qq": caller, source / "main.qq": entry}
+    for path, text in texts.items():
+        path.write_text(text, encoding="utf-8")
+    target, peer, outside = (p.as_uri() for p in texts)
+    folder = {"name": selected.name, "uri": selected.as_uri()}
+    base = {"capabilities": RENAME_CAPABILITIES, "rootUri": selected.as_uri()}
+
+    def check_scope(client, expected, references=None):
+        locations = expected if references is None else references
+        refs = _references(client, target)
+        hits = refs.get("result")
+        require(isinstance(hits, list) and sorted(hit["uri"] for hit in hits) == sorted(locations), refs)
+        reply = _rename(client, declaration, "lookup", "fresh", target)
+        sources = {target: declaration, **expected}
+        versions = dict.fromkeys(sources)
+        versions[target] = 7
+        changed = _apply_rename_plan(reply, sources, versions)
+        require(changed == {uri: text.replace("lookup", "fresh") for uri, text in sources.items()}, reply)
+
+    for options, expected in (
+        ({"workspaceFolders": [folder]}, {peer: caller}),
+        ({}, {peer: caller}),
+        ({"workspaceFolders": []}, {}),
+    ):
+        with _rename_session(qq, project / "cache", {**base, **options}, b"", cwd=project) as client:
+            require(not client.edit("Open", declaration, 7, target), target)
+            check_scope(client, expected)
+            require(not client.edit("Open", entry, 11, outside), outside)
+            refs = _references(client, target)
+            require(sorted(hit["uri"] for hit in refs["result"]) == sorted(expected), refs)
+            reply = _rename(client, declaration, "lookup", "fresh", target)
+            require(reply.get("error", {}).get("code") == -32803, reply)
+            client.send("textDocument/didClose", {"textDocument": {"uri": outside}})
+            if options.get("workspaceFolders") == []:
+                require(not client.edit("Open", caller, 9, peer), peer)
+                origin = {"textDocument": {"uri": peer}, "position": {"line": 1, "character": 21}}
+                require(client.call("textDocument/prepareRename", origin) is None, origin)
+                reply = _rename(client, caller, "lookup", "fresh", peer)
+                require(reply.get("error", {}).get("code") == -32803, reply)
+
+    with _rename_session(qq, project / "cache", {"capabilities": RENAME_CAPABILITIES}, b"", cwd=project) as client:
+        require(not client.edit("Open", declaration, 7, target), target)
+        check_scope(client, {peer: caller, outside: entry}, [outside])
+    require(all(p.read_bytes() == text.encode() for p, text in texts.items()), "rename wrote source files")
+
+
+def check_sdk_callers(qq, project):
+    sdk = project / "std"
+    folder = project / "app"
+    sdk.mkdir(parents=True)
+    folder.mkdir()
+    source = "lookup() uint: 4\nother() uint: 7\n"
+    caller = "import std/helper\nread() uint: helper.lookup()\n"
+    idle = caller.replace("lookup", "other")
+    target = sdk / "helper.qq"
+    target.write_text(source, encoding="utf-8")
+    paths = [folder / "user.qq", project / "outside.qq", folder / "closed.qq"]
+    for path in paths:
+        path.write_text(caller, encoding="utf-8")
+    uri = target.as_uri()
+    inside, outside, _ = (p.as_uri() for p in paths)
+    root = folder.as_uri()
+    selected = {"name": folder.name, "uri": root}
+    col = caller.splitlines()[1].index("lookup")
+    for settings, visible in (
+        ({"workspaceFolders": [selected], "rootUri": project.as_uri()}, [inside]),
+        ({"rootUri": root}, [inside]),
+        ({"workspaceFolders": [], "rootUri": root}, []),
+        ({}, [inside, outside]),
+    ):
+        params = {"capabilities": RENAME_CAPABILITIES, **settings}
+        with patch("lsp_harness.ROOT", project), _rename_session(
+            qq, project / "cache", params, b"", cwd=folder,
+        ) as client:
+            for version, path in enumerate((inside, outside), 8):
+                require(not client.edit("Open", caller, version, path), path)
+            require(not client.edit("Open", source, 7, uri), uri)
+            hits = _references(client, uri)
+            expected = [{"uri": path, "range": span(1, col, col + len("lookup"))} for path in sorted(visible)]
+            require(sorted(hits["result"], key=lambda hit: hit["uri"]) == expected, hits)
+            # An SDK import reads the original file even during speculative validation.
+            shifted = "// draft\n" + source
+            require(not client.edit("Change", shifted, 8, uri), uri)
+            reply = _rename(client, shifted, "lookup", "fresh", uri)
+            require("result" not in reply and reply.get("error", {}).get("code") == -32803, reply)
+            require(not client.edit("Change", source, 9, uri), uri)
+            for path in (inside, outside):
+                reply = _rename(client, source, "lookup", "fresh", uri)
+                require("result" not in reply and reply.get("error", {}).get("code") == -32803, reply)
+                require(not client.edit("Change", idle, 10, path), path)
+            reply = _rename(client, source, "lookup", "fresh", uri)
+            changed = _apply_rename_plan(reply, {uri: source}, {uri: 9})
+            require(changed == {uri: source.replace("lookup", "fresh")}, reply)
+    require(target.read_bytes() == source.encode() and all(p.read_bytes() == caller.encode() for p in paths), paths)
 
 
 def check_linked_roots(qq, temp):
@@ -340,6 +445,8 @@ def check_rootless_linked_roots(qq, temp):
             params["workspaceFolders"] = []
         files = {(directory / name).as_uri(): text for name, text in sources.items()}
         target = (directory / "helper.qq").as_uri()
+        if empty:
+            files = {target: files[target]}
         versions = dict.fromkeys(files)
         versions[target] = 7
         expected = {uri: text.replace("lookup", "replacement") for uri, text in files.items()}
@@ -359,6 +466,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq_lsp_rename_discovery_") as temp:
         root = Path(temp).resolve()
         check(qq, root / "cache")
+        check_folder_scope(qq, root / "folders")
+        check_sdk_callers(qq, root / "sdk")
         check_linked_roots(qq, root)
         check_alias_rename(qq, root / "aliases")
         check_rootless_linked_roots(qq, root / "rootless")
