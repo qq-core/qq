@@ -236,3 +236,66 @@ _unsettled_failure() uses io alloc:
  assert(g.plan.items[2].selected==3&&err=="missing")
 
 test "an inactive failed pin still blocks probes if its floor can change": _unsettled_failure()
+
+test "a direct fixed source already supplies the same child ranges as required releases":
+ use names=pool.pool_new()
+ use g=_graph()
+ use label=str.buf_new()
+ g.roots.push(_fixed("snapshot",ONE))
+ g.memo.push(pkg_resolve.Prepared{it={name="snapshot" kind=SPEC_URL val=ONE direct=true}})
+ g.active.set("snapshot",0)
+ for j..63:
+  label.clear()
+  label.push("wide")
+  label.push_u64(j)
+  name=names.dup(label.as_str())
+  g.plan.ids.set(name,j)
+  g.plan.items.push(pkg_mvs.Selection{=name selected=2 checked=0})
+  g.plan.items[j].vers.push(pkg_lock.IdxVer{num=V})
+  g.memo.push(pkg_resolve.Prepared{it={=name kind=SPEC_VER} ver=V})
+  g.active.set(name,j+1)
+  g.plan.items[j].reqs.push(RANGE)
+  if j<60: g.memo[0].children.push(_version(name,RANGE))
+  else:
+   g.roots.push(_version(name,RANGE))
+   for k..60:
+    if k%3<j-60: continue
+    label.clear()
+    label.push("wide")
+    label.push_u64(k)
+    child=names.dup(label.as_str())
+    g.memo[j+1].children.push(_version(child,RANGE))
+ // The 64th version row belongs to the same root, but cannot be required.
+ g.plan.items[60].vers.push(pkg_lock.IdxVer{num=MID})
+ g.memo.push(pkg_resolve.Prepared{it={name="wide60" kind=SPEC_VER} ver=MID})
+ g.memo[64].children.push(_version("wide0",RANGE))
+ use peers=pkg_mvs_peers.PeerSearch{}
+ err=""
+ assert(g.offer(&peers,&err) ??false)
+ err="conflict:snapshot"
+ rejected=peers.take_conflict(&g.plan,err)
+ assert(rejected)
+ assert(g.offer(&peers,&err,rejected)==none)
+ assert(peers.visits>0)
+
+test "a new root dependency can suppress an earlier release probe":
+ use g=_graph()
+ for i,name in ["anchor","transitive","later"]:
+  g.plan.ids.set(name,i)
+  g.plan.items.push(pkg_mvs.Selection{=name})
+  g.plan.items[i].reqs.push(RANGE)
+  if name=="transitive": continue
+  g.plan.items[i].vers.push(pkg_lock.IdxVer{num=V})
+  if name=="later": g.plan.items[i].vers.push(pkg_lock.IdxVer{num=MID})
+  g.plan.items[i].selected=if name=="anchor": 2 else: 3
+  g.roots.push(_version(name,if name=="anchor": V else: RANGE))
+  at=g.memo.len
+  g.active.set(name,at)
+  g.memo.push(pkg_resolve.Prepared{it={=name kind=SPEC_VER} ver=if name=="anchor": V else: MID})
+ g.memo[0].children.push(_version("transitive",RANGE))
+ g.memo[0].children.push(_version("later",RANGE))
+ use peers=pkg_mvs_peers.PeerSearch{}
+ err=""
+ assert(g.offer(&peers,&err) ??false)
+ assert(g.plan.items[2].selected==2)
+ assert(!g.plan.pending_first)

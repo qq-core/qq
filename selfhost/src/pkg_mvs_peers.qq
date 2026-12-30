@@ -95,7 +95,7 @@ struct ParentOrder:
  releases Vec<ParentRelease>
  seen map.U64Map
  path,probe Vec<VersionMove>
- visits,work,probe_rank uint
+ visits,work,probe_rank,required uint
  deferred bool
 
 ParentOrder.close() uses alloc:
@@ -208,6 +208,32 @@ ParentOrder.solve_acyclic(plan const *pkg_mvs.Plan,direct uint,
  _=mem.replace(&path,moves)
  true
 
+// An active root with no incoming edges keeps its initial selection.
+// Keep only rows whose children already have the same unconditional
+// requirements. Moving such a row earlier changes no choice or probe.
+ParentOrder.required_roots(plan const *pkg_mvs.Plan,candidates const *Vec<VersionMove>,
+ memo const *Vec<pkg_resolve.Prepared>,roots const *Vec<Dep>) uint:
+ eligible=0
+ for c in *candidates:
+  i=c.item
+  if items[i].sources!=0: continue
+  s=&plan.items[items[i].item]
+  if c.release!=s.selected||s.failure(c.release)!=ast.NO: continue
+  row=prepared_row(i,c.release,s,memo)
+  if row==ast.NO: continue
+  r=releases[row]
+  if r.active&&!r.partial&&r.children!=0: eligible|=1 <<row
+ if eligible==0: return 0
+ // The seed adds unconditional bounds before any prepared row.
+ for child in items.iter_ref():
+  if child.sources&eligible==0: continue
+  first=child.bounds[0]
+  if first.source!=0 {eligible&=~child.sources;continue}
+  req=str.trim(first.edge.value(memo,roots))
+  for b in child.bounds:
+   if b.source&eligible!=0&&str.trim(b.edge.value(memo,roots))!=req: eligible&=~b.source
+ eligible
+
 // Some reachable package must come next with every parent already fixed.
 // Its minimum is final. The set of prepared parents determines all bounds
 // and the remaining package names, regardless of how we got here.
@@ -240,6 +266,10 @@ ParentOrder.walk(plan const *pkg_mvs.Plan,rejected const *owned_map.OwnedStrMap<
   if c.release==0:
    if remember(PROBE_INDEX,can_probe): probe.push(c)
    return false
+ if picked==0:
+  initial=required_roots(plan,&candidates,memo,roots)
+  required=initial
+ incomplete=blocked&required&~picked!=0
  covered=blocked
  for c in candidates:
   i=c.item
@@ -253,8 +283,21 @@ ParentOrder.walk(plan const *pkg_mvs.Plan,rejected const *owned_map.OwnedStrMap<
   release=releases[row]
   // No later parent can add a bound to an already picked name.
   excluded=blocked|items[i].sources
+  // Blocking one required row prevents completion. The others add
+  // no constraints to the search for an unread release.
+  if excluded&required&~picked!=0:
+   if probe_rank>=PROBE_RELEASE: continue
+   excluded|=required
   if excluded&(1 <<row)!=0||(covered!=blocked&&covered&excluded==covered): continue
   unchanged=c.release==s.selected&&release.active
+  silent=release.children==0&&unchanged&&!release.partial
+  // This branch can only improve a probe. Fold an unchanged leaf
+  // into the visited set so other orders see the same remaining work.
+  if incomplete&&silent&&excluded==blocked:
+   picked|=1 <<row;blocked|=items[i].prepared;needed^=bit
+   if seen.has(picked): return false
+   covered=blocked
+   continue
   path.push(c)
   off=items[i].item*OFFER_CHOICE_BYTES
   if assignment.len>0: bytes.write_u64_le((*assignment)[..],off,c.release)
@@ -263,9 +306,10 @@ ParentOrder.walk(plan const *pkg_mvs.Plan,rejected const *owned_map.OwnedStrMap<
   if found: return true
   if assignment.len>0: bytes.write_u64_le((*assignment)[..],off,s.selected)
   _=path.pop()
+  if required&(1 <<row)!=0: return false
   // This leaf changes no offer or probe. Its branch already tried
   // every choice that also rules out all its remaining parents.
-  if release.children==0&&unchanged&&!release.partial:
+  if silent:
    if excluded==blocked: return false
    covered=excluded
  false

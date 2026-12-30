@@ -328,6 +328,15 @@ def deferred_fixed_order(p, tools, url, alternate, write_snapshot, fetches):
     package(p.registry, "aowner0", carrier="^1.0.0", **leaves)
     package(p.registry, "aowner1", carrier="^1.0.0", **dict(list(leaves.items())[1::2]))
     replay("deferred-with-leaves", aowner0=V, aowner1=V, **leaves)
+    # A ring gives each leaf a different pair of required parents.
+    # Unconditional ranges must still leave room for the alternative origin.
+    names = list(leaves)[:7]
+    owners = {}
+    for i, name in enumerate(names):
+        owner = f"zparent{i}"
+        package(p.registry, owner, carrier="^1.0.0", **{n: leaves[n] for n in (name, names[i - 1])})
+        owners[owner] = V
+    replay("deferred-with-ring", **owners, **{n: leaves[n] for n in names})
 
 
 def terminal_choices(p):
@@ -338,6 +347,19 @@ def terminal_choices(p):
                  "gamma": ({"beta": MID}, {})})
     p.select("leaf-order", aleaf=req, beta=req, gamma=req)
     p.sync_checked(aleaf=V, beta=MID, gamma=V)
+
+    # The first proxy release raises a and c before q retires it.
+    # Omitting the unchanged b from the visited set repeats the search.
+    leaves = dict.fromkeys("defghi", ({}, {}))
+    graph = {
+        "a": ({}, {"b": req, **dict.fromkeys("cdefghi", MID)}),
+        "b": ({},), "c": ({}, {"a": MID}), **leaves,
+        "k": ({"a": req},), "p": ({"a": MID, "c": MID}, {}), "q": ({"p": MID},),
+    }
+    populate(p, graph)
+    p.select("retired-cycle", **dict.fromkeys(graph, req))
+    p.sync_checked(**(dict.fromkeys(graph, V) | {"p": MID}))
+    p.cmd("pkg-verify")
 
     # A temporary chain upgrades left, closing a cycle through peer. The final chain needs neither upgrade.
     populate(p, {

@@ -13,7 +13,7 @@ def scoped_source_replay(p):
     fixture = ROOT / "selfhost/src/pkg_mvs_peer_replay_test.qq"
     result = subprocess.run([str(p.qq), "test", "-t", "interp", "--json", str(fixture)],
                             cwd=ROOT / "selfhost", text=True, capture_output=True, timeout=60, check=False)
-    if result.returncode or result.stderr or json.loads(result.stdout)["passed"] != 8:
+    if result.returncode or result.stderr or json.loads(result.stdout)["passed"] != 10:
         raise AssertionError((result.stdout, result.stderr))
     if os.name != "posix":
         return
