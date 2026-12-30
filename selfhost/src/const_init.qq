@@ -1,0 +1,81 @@
+/// Declared constant types and fixed array initializers.
+import ast.*;import pool.*;import tys.*
+
+_push_le(out *Vec<byte>,v uint,nbytes uint) uses alloc:
+ for i..nbytes: out.push(((v>>(i * 8)) & 0xff) as byte)
+
+pkg check_target(sm *Sema,name str,cv consts.CVal,cty,fi,ln,col uint) bool uses alloc mem io:
+ t=sm.tys[cty]
+ if t.kind==K_INT:
+  if cv.is_fl||!sm.is_int(cv.ty): return suggest.const_mismatch(sm,name,cv,cty,fi,ln,col)
+  if cv.untyped&&!cv.is_fl:
+   if !consts.exact_fits(cv.mag,cv.is_neg,cv.ovf,t.a,t.flag):
+    return suggest.const_mismatch(sm,name,cv,cty,fi,ln,col,true)
+  elif !sm.can_widen(cv.ty,cty): return suggest.const_mismatch(sm,name,cv,cty,fi,ln,col)
+  return true
+ if t.kind==K_FLOAT&&cv.untyped&&!cv.is_fl&&!cv.ovf&&numeric.fits_float(cv.mag,cty): return true
+ if t.kind==K_FLOAT&&(!cv.is_fl||(!cv.untyped&&!sm.can_widen(cv.ty,cty))):
+  return suggest.const_mismatch(sm,name,cv,cty,fi,ln,col)
+ if t.kind==K_BOOL&&cv.ty!=T_BOOL: return suggest.const_mismatch(sm,name,cv,cty,fi,ln,col)
+ if t.kind==K_STR&&cv.ty!=T_STR: return suggest.const_mismatch(sm,name,cv,cty,fi,ln,col)
+ if t.kind==K_ENUM&&cv.ty!=cty: return suggest.const_mismatch(sm,name,cv,cty,fi,ln,col)
+ true
+
+pkg step_array(sm *Sema,mi uint,dl Decl,mk str,rep bool) bool uses alloc mem io:
+ if !rep&&sm.const_arr_map.has(mk): return false
+ ctx=sm.ctx;te=ctx.tys[dl.ty]
+ et=mono.resolve_ty(sm,mi,te.a,0,0,dl.file,dl.line,dl.col,rep)
+ if et==T_ERR: return false
+ ety=sm.tys[et];ek=ety.kind
+ if ek!=K_INT&&ek!=K_FLOAT&&ek!=K_BOOL:
+  if rep:
+   tn=sm.fmt_ty(et);msg=f"const array element type must be a scalar, got '{tn}'"
+   diag_buffer.emit(ctx,"E116",dl.file,dl.line,dl.col,&msg)
+  return false
+ vex=ctx.exprs[dl.val]
+ if vex.kind!=EK_ARRAY:
+  if rep: err_code(ctx,"E124",vex.file,vex.line,vex.col,
+   join3(&ctx.sp,"const array '",dl.name,"' initializer must be an array literal"))
+  return false
+ want=te.b
+ if te.flag:
+  if te.s=="_"&&te.s2.len==0: want=vex.b
+  else: want=layout.array_len(sm,mi,&te,0,0,dl.file,dl.line,dl.col,rep) else return false
+ if vex.b!=want:
+  if rep:
+   msg=f"const array '{dl.name}' length mismatch: expected {want}, got {vex.b}"
+   diag_buffer.emit(ctx,"E116",dl.file,dl.line,dl.col,&msg)
+  return false
+ // Inference needs the length. Delay emitting bytes until types and
+ // constants have settled, but don't publish a self-dependent table.
+ esz=sm.ty_size(et);bs=sm.const_bytes.len
+ if rep: sm.const_bytes.reserve(want * esz)
+ ok=true
+ for i..want:
+  el_id=ctx.ids[vex.a+i];elex=ctx.exprs[el_id]
+  if !rep&&(elex.kind==EK_INT||elex.kind==EK_FLOAT||elex.kind==EK_BOOL||elex.kind==EK_CHAR): continue
+  ep=ctx.errs
+  cv=consts.eval_const(sm,mi,el_id,rep,et)
+  if !cv.ok:
+   if rep&&ctx.errs==ep:
+    err_code(ctx,"E124",elex.file,elex.line,elex.col,"const array element must be a compile-time constant")
+   ok=false;break
+  if !rep: continue
+  if !check_target(sm,"",cv,et,elex.file,elex.line,elex.col) {ok=false;break}
+  if ek==K_BOOL: sm.const_bytes.push(if cv.val!=0: 1 else: 0)
+  elif ek==K_FLOAT:
+   bits=if cv.untyped&&!cv.is_fl: numeric.float_bits(sm,cv.mag,cv.is_neg,et) else: interp_expr.eval_cast_scalar(
+    sm,cv.val,cv.ty,et)
+   _push_le(&sm.const_bytes,bits,esz)
+  else: _push_le(&sm.const_bytes,cv.val,esz)
+ if !ok {sm.const_bytes.truncate(bs);return false}
+ bn=sm.const_bytes.len - bs
+ if id=sm.const_arr_map.get(mk):
+  sm.const_arrs[id].byte_s=bs;sm.const_arrs[id].byte_n=bn
+  return false
+ id=sm.const_arrs.len
+ aty=sm.mk_array(et,want)
+ sm.const_arrs.push(ConstArrInfo{module=mi name=dl.name ty=aty elem_ty=et len=want align=sm.ty_align(et)
+  byte_s=bs byte_n=bn is_priv=pool.is_priv(dl.name)})
+ sm.const_arr_map.set(mk,id);imports.record_sym(sm,mi,mk,imports.SYM_CONST_ARR)
+ true
