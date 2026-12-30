@@ -18,6 +18,7 @@ _binary(m const *Mir,b Block,v Inst,id uint) bool:
  if left!=right: return false
  match v.op:
   ADD,SUB,MUL,DIV: number(left)&&v.ty==left
+  UMULH: left==U64&&v.ty==U64
   REM: integer(left)&&v.ty==left
   BIT_AND,BIT_OR,BIT_XOR: integer_or_bool(left)&&v.ty==left
   EQ,NE: (number(left)||left==BOOL)&&v.ty==BOOL

@@ -1,0 +1,20 @@
+import ir.*
+import types: U32,I64,U64,F64,BOOL
+import verify
+import liveness
+
+test "an upper product reads both complete unsigned words":
+ for left in [U32,I64,U64,F64,BOOL]:
+  for right in [U32,I64,U64,F64,BOOL]:
+   for out in [U32,I64,U64,F64,BOOL]:
+    use m=Mir{result=out}
+    b=m.start([left,right])
+    product=m.add(Inst{op=UMULH ty=out x=1 y=0})
+    m.finish(b,Term{kind=RET value=product})
+    valid=left==U64&&right==U64&&out==U64
+    assert((verify.check_for(&m,[left as uint,right as uint],out)==none)==valid)
+    if !valid: continue
+    use life=liveness.measure(&m) else: trap()
+    assert(life[0].last==product&&life[1].last==product)
+    m.code[product].y=product
+    assert(verify.check(&m)!=none)

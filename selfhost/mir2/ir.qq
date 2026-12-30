@@ -7,6 +7,8 @@ const LIT byte=2
 const ADD byte=3
 const SUB byte=4
 const MUL byte=5
+/// Upper 64 bits of the exact product of two unsigned 64-bit words.
+const UMULH byte=49
 const EQ byte=6
 const NE byte=7
 const LT byte=8
