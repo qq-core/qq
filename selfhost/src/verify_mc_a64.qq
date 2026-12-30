@@ -125,7 +125,7 @@ _track_other_writes(st *_ASt,w uint) bool:
  true
 
 /// Checks frame/SP/callee-saved invariants for one discovered function entry.
-_check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,has_stubs bool,
+_check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,
  is_fn,is_nr,lit *Vec<uint>,vgen,vcnt,vsv,vdr *Vec<uint>,
  vsp *Vec<int>,gen uint,wl *Vec<_ASt>) (bool,str,uint) uses alloc mem:
  wl.clear()
@@ -177,7 +177,7 @@ _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,has_stubs bool,
    if (w & 0xfc000000)==0x14000000:
     t=(pc as int)+_sext(w & 0x03ffffff,26)
     tu=t as uint
-    if has_stubs&&tu>=stubs_s&&tu < stubs_e:
+    if tu>=stubs_s&&tu<stubs_e:
      if st.sp!=0: return (false,"unbalanced SP at tail call to stub",text_off+pc * 4)
      if st.sv!=0||st.dirty!=0: return (false,"unrestored callee-saved register at tail call",text_off+pc * 4)
      break
@@ -315,7 +315,7 @@ _is_noreturn_fn(p const *byte,text_off,n,f_entry uint,is_fn,lit *Vec<uint>,
  has_brk
 
 _verify_text(p const *byte,text_off,text_sz,text_va,
- entry_w,stubs_s,stubs_e uint,has_stubs bool) McVerifyRes uses alloc mem:
+ entry_w,stubs_s,stubs_e,stub_words uint) McVerifyRes uses alloc mem:
  n=text_sz/4
  bw=(n+63)/64
  lit=vec.zeros<uint>(bw)
@@ -341,7 +341,7 @@ _verify_text(p const *byte,text_off,text_sz,text_va,
   if (w & 0x7c000000)==0x14000000: // B / BL
    t=(i as int)+_sext(w & 0x03ffffff,26)
    in_text=t>=0&&(t as uint) < n
-   in_stub=has_stubs&&t>=(stubs_s as int)&&t < (stubs_e as int)&&(((t as uint) - stubs_s)%3)==0
+   in_stub=t>=(stubs_s as int)&&t<(stubs_e as int)&&((t as uint)-stubs_s)%stub_words==0
    if !in_text&&!in_stub: return _fail("direct branch target out of bounds",text_off+i * 4)
    if in_text&&_bget(&lit,t as uint): return _fail("branch target lands in literal pool",text_off+i * 4)
    branches++
@@ -388,7 +388,7 @@ _verify_text(p const *byte,text_off,text_sz,text_va,
  vsv=vec.zeros<uint>(n);vdr=vec.zeros<uint>(n);vsp=vec.zeros<int>(n)
  wl=vec.with_cap<_ASt>(64)
  for fi..fn_list.len:
-  ok,msg,eoff=_check_fn(p,text_off,n,fn_list[fi],stubs_s,stubs_e,has_stubs,
+  ok,msg,eoff=_check_fn(p,text_off,n,fn_list[fi],stubs_s,stubs_e,
    &is_fn,&is_nr,&lit,&vgen,&vcnt,&vsv,&vdr,&vsp,base_g+fi,&wl)
   if !ok: return _fail(msg,eoff)
  McVerifyRes{ok=true fns=fn_list.len insns=insns
@@ -447,7 +447,7 @@ verify_macho(data str) McVerifyRes uses alloc mem:
   stubs_s=(stubs_va - text_va)/4;stubs_e=(stubs_va+stubs_sz - text_va)/4
  dyn=verify_macho_dyn.check(data,stubs_off,stubs_sz,stubs_va)
  if !dyn.ok: return dyn
- _verify_text(p,text_off,text_sz,text_va,(entry_off - text_off)/4,stubs_s,stubs_e,has_stubs&&stubs_sz > 0)
+ _verify_text(p,text_off,text_sz,text_va,(entry_off - text_off)/4,stubs_s,stubs_e,3)
 
 /// Independently verifies an ELF64 AArch64 (`aarch64-linux`) binary from raw artifact bytes.
 verify_elf64(data str) McVerifyRes uses alloc mem:
@@ -474,13 +474,13 @@ verify_elf64(data str) McVerifyRes uses alloc mem:
    if (flags & 6)!=6: return _fail("ELF64 .text missing ALLOC|EXEC flags",sh)
    text_va=_u64(p,sh+16);text_off=_u64(p,sh+24)
    text_sz=_u64(p,sh+32);has_text=true;break
- if !has_text||text_sz==0||(text_sz & 3)!=0||text_off > data.len||text_sz > data.len - text_off:
+ if !has_text||text_sz==0||((text_va|text_sz)&3)!=0||text_off>data.len||text_sz>data.len-text_off:
   return _fail("invalid or missing ELF64 .text section",text_off)
  if e_entry < text_va||e_entry - text_va>=text_sz||((e_entry - text_va) & 3)!=0:
   return _fail("ELF64 entry point outside .text",24)
  plt=verify_elf_dyn.check(data,183,text_off,text_sz,text_va)
  if plt.err.len!=0: return _fail(plt.err,plt.off)
- _verify_text(p,text_off,text_sz,text_va,(e_entry-text_va)/4,plt.start/4,plt.end/4,plt.end!=0)
+ _verify_text(p,text_off,text_sz,text_va,(e_entry-text_va)/4,plt.start/4,plt.end/4,4)
 
 test "shared AArch64 traps may terminate paths with different frame depths":
  // Four branches and the fallthrough reach the last pair at depths 0, 16, 32, 48 and 64.
@@ -493,7 +493,7 @@ test "shared AArch64 traps may terminate paths with different frame depths":
    bytes.push_u32_le(&b,0xd10043ff)
   bytes.push_u32_le(&b,head)
   bytes.push_u32_le(&b,if i==2: 0xd65f03c0 else: trap)
-  r=_verify_text(b.as_str().ptr,0,b.len,0,0,0,0,false)
+  r=_verify_text(b.as_str().ptr,0,b.len,0,0,0,0,4)
   if i<2: assert(r.ok)
   elif i==2: assert(!r.ok&&r.err=="unbalanced stack pointer at ret"&&r.err_off==36)
   else: assert(!r.ok&&r.err=="inconsistent stack frame depth at control-flow merge"&&r.err_off==32)

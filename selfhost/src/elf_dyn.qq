@@ -86,7 +86,7 @@ pkg Image.finish(seen *map.StrMap,libs const []str,arch uint) uint uses alloc:
   EM_AARCH64: "/lib/ld-linux-aarch64.so.1"
   rv64_rt.EM_RISCV: "/lib/ld-linux-riscv64-lp64d.so.1"
   _: "/lib64/ld-linux-x86-64.so.2"
- stride=if machine==elf64.EM_X86_64: 8 else: 12
+ stride=if machine==elf64.EM_X86_64: 8 elif machine==EM_AARCH64: 16 else: 12
  start
 
 Image._needed_index(library str) ?uint:
@@ -107,6 +107,9 @@ pkg Image.layout(page,code,ro uint) bool:
  n=symbols.len
  plt=align_up(core.ro_off+ro,16)
  path=plt+stride*n
+ header=_plt_header()
+ plt+=header
+ path+=header
  sym=align_up(path+interp.len+1,8)
  strings=sym+24*(hashes.len+1)
  hash=align_up(strings+names.len,4)
@@ -138,6 +141,10 @@ pkg Image.programs(out *Buf,page,bss uint) uses alloc:
  put_phdr(out,0x6474e552,4,rw,BASE_VA+rw,file_end-rw,sealed,1)
  put_phdr(out,0x6474e551,6,0,0,0,0,16)
 
+// GNU tools locate AArch64 PLT entries after a 32-byte resolver header.
+// Eager binding leaves that space unused, filled with UDF #0.
+Image._plt_header() uint: if machine==EM_AARCH64: 32 else: 0
+
 Image._stubs(out *Buf) uses alloc:
  pad_off(out,plt)
  for i..symbols.len:
@@ -159,6 +166,7 @@ Image._stubs(out *Buf) uses alloc:
    put32(out,a64_asm.encode_adrp(16,pages as int) as uint)
    put32(out,0xf9400210|(((slot&4095)>>3)<<10))
    put32(out,0xd61f0200)
+   put32(out,0xd503201f) // nop after br keeps each entry 16-byte aligned
 
 Image._hash_size() uint: 4*(3+2*hashes.len)
 
@@ -232,7 +240,8 @@ pkg Image.sections(b *Buf,name,first uint) uses alloc:
  sy=first+2
  st=first+3
  put_shdr_ex(b,name,1,2,BASE_VA+path,path,interp.len+1,0,0,1,0)
- put_shdr_ex(b,name+8,1,6,BASE_VA+plt,plt,path-plt,0,0,16,stride)
+ start=plt-_plt_header()
+ put_shdr_ex(b,name+8,1,6,BASE_VA+start,start,path-start,0,0,16,stride)
  put_shdr_ex(b,name+13,11,2,BASE_VA+sym,sym,strings-sym,st,1,8,24)
  put_shdr_ex(b,name+21,3,2,BASE_VA+strings,strings,names.len,0,0,1,0)
  put_shdr_ex(b,name+29,5,2,BASE_VA+hash,hash,_hash_size(),sy,0,4,4)

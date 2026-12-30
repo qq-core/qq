@@ -222,6 +222,27 @@ def _version_cases(generator, target, work, settings, runner):
     print(f"PASS {target} default symbol version and eleven verifier rejection cases")
 
 
+def _arm_plt(data, reject):
+    # GNU debuggers derive each label from the relocation index, even with eager binding.
+    header = _section_header(data, b".plt")
+    plt, size = struct.unpack_from("<QQ", data, header + 24)
+    text, length = struct.unpack_from("<QQ", data, _section_header(data, b".text") + 24)
+    calls = []
+    for pc in range(text, text + length, 4):
+        word, = struct.unpack_from("<I", data, pc)
+        if word & 0xfc000000 == 0x94000000:
+            calls.append((pc, word))
+    targets = [pc + (word & 0x3ffffff) * 4 for pc, word in calls]
+    _require(targets == [plt + 32, plt + 48, plt + 64], ("AArch64 PLT entries", plt, targets))
+    reject(header + 48, 16 ^ 4, b"misaligned")
+    reject(plt, 1, b"PLT header")
+    reject(plt + 44, 1, b"PLT stub")
+    pc, original = calls[0]
+    for dest in (plt, plt + 44, plt + size):
+        for op in (0x14000000, 0x94000000):
+            reject(pc, original ^ (op | ((dest - pc) // 4)), b"direct branch target out of bounds")
+
+
 def _exercise(generator, target, args, work, settings):
     exe = work / target
     _run([generator, target, exe], settings)
@@ -232,13 +253,16 @@ def _exercise(generator, target, args, work, settings):
 
     def reject(offset, mask, reason, image=data):
         changed = bytearray(image)
-        changed[offset] ^= mask
+        word, = struct.unpack_from("<I", image, offset)
+        struct.pack_into("<I", changed, offset, word ^ mask)
         malformed.write_bytes(changed)
         result = subprocess.run([generator, target, malformed, "verify"], env=settings, capture_output=True, timeout=20)
         _require(result.returncode == 1 and reason in result.stderr, (target, offset, result))
 
     slot = _section_offset(data, b".rela.plt")
     reject(slot, 8, b"jump slot relocation")
+    if target == "aarch64-linux":
+        _arm_plt(data, reject)
     with_env = None
     if target == "riscv64-linux":
         _require(struct.unpack_from("<I", data, 48)[0] == 4, "ELF flags differ from EF_RISCV_FLOAT_ABI_DOUBLE")
