@@ -1,0 +1,76 @@
+import ir.*
+import types.*
+import verify
+import mir2_view_loop
+import signatures: VIEW_SHARED,BY_VALUE
+import mir2_opt_test: check
+import mir2_bounds_test: observe
+
+// The guard passes (sum, index) and the latch passes (index, sum).
+// Reading the next byte instead of the current one traps on the last trip.
+_loop(salt uint,advance bool,outer bool=false) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ zero=m.add(Inst{op=LIT ty=U64})
+ seed=0
+ if outer:
+  key=m.add(Inst{op=LIT ty=U64 x=salt})
+  seed=m.add(Inst{op=BIT_XOR ty=U64 x=0 y=key})
+ initial=m.edge(1,[zero,seed])
+ m.finish(entry,Term{kind=JUMP yes=initial})
+ h=m.code.len
+ header=m.start([U64,U64])
+ d=View{element=U8 formal=true read_only=true}
+ view=m.view(VIEW_ARG,d)
+ n=m.add(Inst{op=VIEW_LEN ty=U64 x=view})
+ test_id=m.add(Inst{op=LT ty=BOOL x=h y=n})
+ yes=m.edge(2,[h+1,h])
+ no=m.edge(3,[h+1])
+ m.finish(header,Term{kind=BRANCH value=test_id =yes =no})
+ b=m.code.len
+ body=m.start([U64,U64])
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ next=m.add(Inst{op=ADD ty=U64 x=b+1 y=one})
+ base=m.view(VIEW_ARG,d)
+ p=Place{ty=U8 =base item=if advance: next else: b+1 formal=true read_only=true}
+ addr=m.place(PLACE_INDEX,p,SourceLoc{line=11 col=4})
+ x=m.add(Inst{op=LOAD ty=U8 x=addr})
+ word=m.add(Inst{op=INT_CAST ty=U64 x=x})
+ key=m.add(Inst{op=LIT ty=U64 x=salt})
+ mixed=m.add(Inst{op=BIT_XOR ty=U64 x=word y=key})
+ sum=m.add(Inst{op=ADD ty=U64 x=b y=mixed})
+ back=m.edge(1,[next,sum])
+ m.finish(body,Term{kind=JUMP yes=back})
+ exit=m.start([U64])
+ m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+ m
+
+test "only a wide literal moves across a guarded loop and every checked read stays in place":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U64))
+ data=[19 as byte,255,0,1]
+ for k,salt in [0x7fff_ffff as uint,0xffff_ffff_8000_0000,0x8000_0000,0xffff_ffff_7fff_ffff,0x8000_0000_0000_0000]:
+  for advance in [false,true]:
+   use old=_loop(salt,advance)
+   use m=_loop(salt,advance)
+   check(&m,&table)
+   wide=k>=2
+   assert(m.blocks[1].params==2+(wide as uint)&&m.blocks[2].params==m.blocks[1].params)
+   for id,v in m.code:
+    if v.op==LIT&&v.x==salt: assert((id<m.blocks[0].end)==wide)
+   for n in [0,1,4]:
+    before=observe(&old,~7,data[..n],0)
+    assert(observe(&m,~7,data[..n],0)==before)
+    if n==0: assert(before.value==~7&&before.trap==0)
+    if n!=0&&advance: assert(before.trap==TRAP_BOUNDS&&before.line==11)
+
+test "a literal from the entry cannot be a body recipe and the entry cannot be a latch":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U64))
+ for back in [false,true]:
+  use m=_loop(1<<40,false,true)
+  assert(verify.check_body(&m,&table,0)==none)
+  if back: m.blocks[1].term.yes.target=0
+  else: m.code[m.blocks[2].end-2].y=m.blocks[0].end-2
+  assert(verify.check_body(&m,&table,0)!=none)
+  assert(!mir2_view_loop.plan(&m).active())

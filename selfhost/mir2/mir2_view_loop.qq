@@ -1,0 +1,38 @@
+/// Keep one wide integer literal outside a promoted view loop. The
+/// incoming edge and the backedge carry it in a new SSA column.
+import ir.*
+import types: I64,U64
+
+pkg struct Lift: header,body,id uint
+
+pkg Lift.active() bool: header!=0
+
+pkg Lift.inside(block uint) bool: active()&&(block==header||block==body)
+
+pkg plan(m const *Mir) Lift:
+ if m.blocks.len!=4||m.slots.len!=0||m.views.len==0||m.calls.len!=0: return Lift{}
+ first=m.blocks[0].term
+ if first.kind!=JUMP: return Lift{}
+ h=first.yes.target
+ if h==0||h>=m.blocks.len: return Lift{}
+ guard=m.blocks[h].term
+ if guard.kind!=BRANCH: return Lift{}
+ end=guard.no.target
+ if end==0||end>=m.blocks.len||m.blocks[end].term.kind!=RET: return Lift{}
+ b=guard.yes.target
+ if b==0||b>=m.blocks.len||b==h||b==end: return Lift{}
+ back=m.blocks[b].term
+ if back.kind!=JUMP||back.yes.target!=h: return Lift{}
+ if m.blocks[h].params>4||m.blocks[b].params>4: return Lift{}
+ // Only lift a literal used by a word operation. Small constants already
+ // fit the signed immediate operand and need no extra register.
+ region=m.blocks[b]
+ for use_id in region.first+region.params..region.end:
+  v=m.code[use_id]
+  if !(v.op in ADD,SUB,MUL,BIT_XOR,BIT_OR,BIT_AND): continue
+  for id in [v.x,v.y]:
+   if !earlier(region,id,use_id): continue
+   d=m.code[id]
+   if d.op!=LIT||!(d.ty in I64,U64): continue
+   if d.x>0x7fff_ffff&&d.x<0xffff_ffff_8000_0000: return Lift{header=h body=b =id}
+ Lift{}

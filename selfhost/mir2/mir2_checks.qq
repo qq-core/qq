@@ -4,14 +4,14 @@ import ir.*
 import storage: Storage
 import types: VOID,integer_or_bool,scalar_type
 import mir2_flow: word
+import mir2_view_loop
 import mir2_rewrite: Writer,writer,remap
 import std/vec
 
 // No borrowed calls, owner lifetimes or external ordering witnesses.
 // A constructed optional can only feed a branch in this subset.
-_candidate(m const *Mir,layouts ?const *Storage) bool:
+_candidate(m const *Mir,layouts ?const *Storage,found bool) bool:
  if m.fallible||!integer_or_bool(scalar_type(m.result)): return false
- found=false
  for b in m.blocks:
   if !(b.term.kind in RET,JUMP,BRANCH,TRAP,OPT_BRANCH): return false
   if b.term.kind==OPT_BRANCH: found=true
@@ -124,7 +124,8 @@ _emit(m const *Mir,w *Writer,out *Mir,start uint,v Inst) uint uses alloc:
 // Only the taken arm is reachable, but its operands are still evaluated
 // in their original order, including unused calls and trapping operations.
 pkg simplify(m const *Mir,layouts ?const *Storage,out *Mir) bool uses alloc:
- if !_candidate(m,layouts): return false
+ motion=mir2_view_loop.plan(m)
+ if !_candidate(m,layouts,motion.active()): return false
  use terms=vec.with_cap<Term>(m.blocks.len)
  for b in m.blocks:
   t=b.term
@@ -141,7 +142,15 @@ pkg simplify(m const *Mir,layouts ?const *Storage,out *Mir) bool uses alloc:
   block=out.start([])
   out.set_init(block,m.init_slots[b.init.first..b.init.first+b.init.count])
   out.blocks[block].params=b.params
-  for id in b.first..b.end:
+  for id in b.first..b.first+b.params: w.ids[id]=out.add(m.code[id])
+  extra=~0 as uint
+  if motion.inside(i):
+   extra=out.add(Inst{op=PARAM ty=m.code[motion.id].ty})
+   out.blocks[block].params++
+  for id in b.first+b.params..b.end:
+   if motion.active()&&id==motion.id:
+    w.ids[id]=extra
+    continue
    v=m.code[id]
    if v.op in OPT_NONE,OPT_SOME: continue
    value=_emit(m,&w,out,start,v)
@@ -151,7 +160,10 @@ pkg simplify(m const *Mir,layouts ?const *Storage,out *Mir) bool uses alloc:
   if b.term.kind==OPT_BRANCH&&m.blocks[t.yes.target].params>t.yes.count:
    payload=w.ids[m.code[b.term.value].y]
   if t.kind in RET,BRANCH: t.value=w.ids[t.value]
-  if t.kind in JUMP,BRANCH: t.yes=w.transfer(m,out,t.yes,blocks[t.yes.target],first=payload)
+  if t.kind in JUMP,BRANCH:
+   if motion.active()&&i==0: extra=out.add(m.code[motion.id])
+   if extra!=~0: t.yes=w.transfer(m,out,t.yes,blocks[t.yes.target],extra=[extra])
+   else: t.yes=w.transfer(m,out,t.yes,blocks[t.yes.target],first=payload)
   if t.kind==BRANCH: t.no=w.transfer(m,out,t.no,blocks[t.no.target])
   out.finish(block,t)
- out.code.len<m.code.len
+ motion.active()||out.code.len<m.code.len
