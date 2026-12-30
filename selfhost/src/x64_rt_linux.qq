@@ -202,7 +202,7 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
  alloc_pos=if need_alloc:
   x64_linux_alloc.emit_alloc(a,heap_off,alloc_trap,lock_slow,threading,main_cache,oom_stub!=0)
  else: 0
- free_pos=if need_free: x64_linux_alloc.emit_free(a,heap_off,lock_slow,threading,main_cache) else: 0
+ free_pos,drain_pos=if need_free: x64_linux_alloc.emit_free(a,heap_off,lock_slow,threading,main_cache) else: (0,0)
  heap_end=a.pos()
  cstr_pos=if need_cstr: emit_cstr(a,RDI,RSI,alloc_pos,trap_pos,0) else: 0
  cstr_end=a.pos()
@@ -271,7 +271,7 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
  if rt_bit(used,RT_PRINT_U): rpos[RT_PRINT_U]=_emit_print_int(a,fmt_pos,false,&heap)
  if rt_bit(used,RT_PRINT_I): rpos[RT_PRINT_I]=_emit_print_int(a,fmt_pos,true,&heap)
  if rt_bit(used, RT_PRINT_F): rpos[RT_PRINT_F] = x64_rt_sys.emit_print_f_linux(a, ro)
- x64_rt_sys.emit_sync_linux(a, used, &rpos, alloc_pos, free_pos, mt_off, need_cv_wait_timeout, trap_pos)
+ x64_rt_sys.emit_sync_linux(a,used,&rpos,alloc_pos,free_pos,drain_pos,mt_off,need_cv_wait_timeout,trap_pos)
  if rt_bit(used,RT_ARGS_LEN):
   p=a.pos()
   lea_glob(a,RAX,argc_off)

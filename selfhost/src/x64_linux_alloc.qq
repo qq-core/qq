@@ -69,17 +69,31 @@ pkg cache_enter(a *Asm, mt_off uint) uses alloc:
  _cache_addr(a, mt_off, RBX)
  a.xor32(RAX, RAX); a.lock_cmpxchg(R10, RBX)
 
-// The child has returned, RSP is back at the top of its stack. Reserve the
-// entry with a non-stack tag while free() returns its slots to the shared bins.
-pkg cache_leave(a *Asm, mt_off, free_pos uint) uses alloc:
+// Follow RDX links and set each interior depth relative to the new tail.
+_group_tail(a *Asm,tail uint) uses alloc:
+ scan=a.pos()
+ a.load(tail,tail,0,8)
+ a.store(tail,8,RDX,8)
+ a.sub_i(RDX,1)
+ a.jcc_pos(CC_NE,scan)
+
+// Reserve the entry until the worker has emptied every class. Only the
+// bottom CACHE_DEPTH slots may need individual slab accounting.
+pkg cache_leave(a *Asm,mt_off,drain_pos uint) uses alloc:
  _cache_addr(a, mt_off, RSP)
  a.load(RAX, R10, 0, 8); a.cmp(RAX, RSP); miss = a.jcc_rel32(CC_NE)
  a.mov_ri64(RAX,_CACHE_RETIRED);a.store(R10,0,RAX,8)
  a.mov_rr(RBX, R10); a.mov_ri64(R12, CLASSES)
  scan = a.pos()
  a.load_idx(RDI, RBX, R12, 3, 0, 8); a.test_(RDI, RDI); empty = a.jcc_rel32(CC_E)
- a.load(R13, RDI, 0, 8); a.store_idx(RBX, R12, 3, 0, R13, 8)
- a.call_pos(free_pos); a.jmp_pos(scan)
+ a.mov_rr(R10,RDI);a.load(RDX,RDI,8,8)
+ a.sub_i(RDX,CACHE_DEPTH+1);single=a.jcc_rel32(CC_BE)
+ a.mov_ri64(RAX,CACHE_BATCH - 1);a.cmp(RDX,RAX);a.cmovcc(CC_A,RDX,RAX)
+ _group_tail(a,R10)
+ a.patch_here(single)
+ a.load(RAX,R10,0,8);a.store_idx(RBX,R12,3,0,RAX,8)
+ a.lea(RCX,R12,-1)
+ a.call_pos(drain_pos);a.jmp_pos(scan)
  a.patch_here(empty); a.sub_i(R12, 1); a.jcc_pos(CC_NE, scan)
  a.store(RBX, 0, R12, 8); a.patch_here(miss)
 
@@ -88,11 +102,7 @@ pkg cache_leave(a *Asm, mt_off, free_pos uint) uses alloc:
 _spill_hot(a *Asm) uses alloc:
  a.mov_rr(R11,RAX)
  a.mov_ri64(RDX,CACHE_BATCH - 1)
- scan=a.pos()
- a.load(R11,R11,0,8)
- a.store(R11,8,RDX,8)
- a.sub_i(RDX,1)
- a.jcc_pos(CC_NE,scan)
+ _group_tail(a,R11)
  a.load(RDX,R11,0,8)
  a.store(RDI,0,RDX,8)
  a.mov_ri64(RDX,PRIMARY_DEPTH - CACHE_BATCH+1)
@@ -188,13 +198,12 @@ _initial_free(a *Asm,shared uint) uses alloc:
 
 // R8 is the class bin. Only standalone worker mode uses R9 as the thread flag
 // and R10 as the owned cache on allocation or the list tail on free.
-_bin(a *Asm,heap_off,lock_slow uint,take bool,threading Threading,initial_cache bool) (uint,uint) uses alloc:
- miss,shared=if threading==.workers: _cache(a,heap_off,take,initial_cache) else: (ast.NO,a.pos())
+_bin(a *Asm,heap_off,lock_slow uint,take bool,threading Threading) uses alloc:
  lea_glob(a, R8, heap_off)
  if take: a.mov_rr(RAX, RCX)
  r = if take: RAX else: RCX
  a.shl_i(r, 6); a.add(R8, r)
- if threading==.single: return (miss,shared)
+ if threading==.single: return
  single=if threading==.workers {
   lea_glob(a,R9,heap_off+MT_OFF_REL);a.load(R9,R9,0,4)
   a.test_(R9,R9);a.jcc_rel32(CC_E)
@@ -209,7 +218,6 @@ _bin(a *Asm,heap_off,lock_slow uint,take bool,threading Threading,initial_cache 
  if threading==.workers: a.mov_ri64(R9,1)
  a.patch_here(fast)
  if single!=ast.NO: a.patch_here(single)
- (miss,shared)
 
 _unlock(a *Asm,threading Threading) uses alloc:
  if threading!=.single:
@@ -279,7 +287,8 @@ emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,initial_c
  a.cmp_i(RDI, _MAX_SMALL); j_large = a.jcc_rel32(CC_A)
  a.mov_ri64(RAX, 16); a.cmp(RDI, RAX); a.cmovcc(CC_A, RAX, RDI)
  a.sub_i(RAX, 1); a.bsr(RCX, RAX); a.sub_i(RCX, 3)
- _,_=_bin(a,heap_off,lock_slow,true,threading,initial_cache)
+ if threading==.workers: _,_=_cache(a,heap_off,true,initial_cache)
+ _bin(a,heap_off,lock_slow,true,threading)
  a.load(RAX, R8, HOT, 8); a.test_(RAX, RAX); j_slab = a.jcc_rel32(CC_E)
  a.load(RDX,RAX,0,8)
  if threading==.workers: _take_hot(a)
@@ -360,11 +369,14 @@ emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,initial_c
 
 /// Keep retained slabs hot and return other blocks to their own slab.
 /// Hold the class lock through reclamation and list updates.
-emit_free(a *Asm,heap_off,lock_slow uint,threading Threading,initial_cache bool) uint uses alloc:
+/// Worker exit enters at the lock with RDI as head, R10 as tail and RCX as class.
+emit_free(a *Asm,heap_off,lock_slow uint,threading Threading,initial_cache bool) (uint,uint) uses alloc:
  p = a.pos()
  a.test_(RDI, RDI); j_null = a.jcc_rel32(CC_E)
  a.load(RCX, RDI, -16, 8); a.cmp_i(RCX, CLASSES); j_large = a.jcc_rel32(CC_AE)
- miss,shared=_bin(a,heap_off,lock_slow,false,threading,initial_cache)
+ miss,shared=if threading==.workers: _cache(a,heap_off,false,initial_cache) else: (ast.NO,ast.NO)
+ drain=if threading==.workers: a.pos() else: 0
+ _bin(a,heap_off,lock_slow,false,threading)
  a.load(RSI, RDI, -8, 8); a.test_(RSI, RSI); j_slab = a.jcc_rel32(CC_NE)
  tail=if threading==.workers: R10 else: RDI
  if threading==.workers: a.store(RDI,8,tail,8)
@@ -390,7 +402,7 @@ emit_free(a *Asm,heap_off,lock_slow uint,threading Threading,initial_cache bool)
  a.sub_i(RDI, 16); a.mov_rr(RSI, RCX); sys(a, _SYS_MUNMAP); a.ret_()
  if miss!=ast.NO:
   a.patch_here(miss);_initial_free(a,shared)
- p
+ (p,drain)
 
 /// `realloc(RDI=ptr, RSI=size) -> RAX`: leaf in-place fast path for small fits, slab grow/shrink, `mremap` for large.
 emit_realloc(a *Asm, alloc_pos, free_pos, trap_pos uint, trace_oom bool) uint uses alloc:
