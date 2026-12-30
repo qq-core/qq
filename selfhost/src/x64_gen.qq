@@ -492,6 +492,8 @@ push_imp(g *XGen, lid uint, init bool) uses alloc:
  if fl != 0: set_drop_flag(g, ld.flag_lid, if init: 1 else: 0)
  g.clean.push(Cleanup{is_use=true is_ptr=false s=0 n=0 lid=lid cfid=ld.cfid flag_lid=fl})
 
-pkg gen_cached_linux(sm *Sema,entry uint,unchecked bool,memo mod_cache_x64_opt.Memo) XGen:
- g=_init_gen(sm,true,false,false,unchecked);g.compact=true;g.optimizer=memo
- _emit_reach_fns(&g,entry,false);g
+pkg gen_cached_linux(sm *Sema,unchecked bool) XGen: _init_gen(sm,true,false,false,unchecked)
+
+pkg emit_cached_linux(g *XGen,entry uint):
+ g.compact=true
+ _emit_reach_fns(g,entry,false)

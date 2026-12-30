@@ -99,10 +99,10 @@ _rel32(kind uint) bool:
 pkg Memo.replay(a *Asm,request str) bool uses alloc:
  if request.len!=32||a.fn_sf>a.fixes.len||a.fn_p>0xffffffff: return false
  pos=index.get(bytes.read_u64_le(request,0)) else return false
- r=bytes.reader(bank.as_str()[pos..])
- if (r.take_str(32) !_: return false)!=request: return false
- length=r.u32_le() !_: return false
- row=r.take_str(length) !_: return false
+ outer=bytes.reader(bank.as_str()[pos..])
+ if (outer.take_str(32) !_: return false)!=request: return false
+ length=outer.u32_le() !_: return false
+ row=outer.take_str(length) !_: return false
  r=bytes.reader(row)
  n=r.u32_le() !_: return false
  end=r.u32_le() !_: return false
@@ -170,8 +170,10 @@ pkg emit(sm *tys.Sema,entry uint,unchecked bool,opts trap_table.Options,
  key=_key(&sp,sm,entry,unchecked)
  if key.len==0: return x64_gen.emit_linux_ex(sm,entry,true,false,unchecked,opts,libs=libs)
  use directory=check_cache.directory(&sp)
- use g=x64_gen.gen_cached_linux(sm,entry,unchecked,open(&sp,key,&directory))
+ use g=x64_gen.gen_cached_linux(sm,unchecked)
+ g.optimizer=open(&sp,key,&directory)
+ x64_gen.emit_cached_linux(&g,entry)
  if g.err.len>0: return x64_gen.X64Out{ok=false err=g.err data=str.buf_new()}
- use out=x64_linux_link.finish(&g,entry,false,libs,opts)
+ out=x64_linux_link.finish(&g,entry,false,libs,opts)
  if out.ok: publish(&sp,key,&directory,&g.optimizer)
- x64_gen.X64Out{ok=out.ok err=out.err data=out.data.take()}
+ out
