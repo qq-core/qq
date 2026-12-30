@@ -6,13 +6,15 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "src/backend/c11/signal_runtime.c"
-OUTPUT = ROOT / "selfhost/src/cgen_signal_runtime.qq"
+RUNTIMES = (
+    ("src/backend/c11/signal_runtime.c", "selfhost/src/cgen_signal_runtime.qq"),
+    ("src/backend/c11/signal_accept.c", "selfhost/src/cgen_signal_accept.qq"),
+)
 
 
-def render(source: str) -> str:
+def render(source: str, relative_path: str) -> str:
     lines = [
-        "/// Generated from src/backend/c11/signal_runtime.c by scripts/gen_c11_signal.py.\n",
+        f"/// Generated from {relative_path} by scripts/gen_c11_signal.py.\n",
         "import cgen.*\n\n",
         "pkg emit(g *CGen) uses alloc mem:\n",
     ]
@@ -28,12 +30,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    expected = render(SOURCE.read_text(encoding="utf-8")).encode("utf-8")
-    if args.check:
-        if not OUTPUT.is_file() or OUTPUT.read_bytes() != expected:
-            raise SystemExit("Run python3 scripts/gen_c11_signal.py to update the selfhost signal emitter.")
-    else:
-        OUTPUT.write_bytes(expected)
+    for relative_path, target_path in RUNTIMES:
+        source = (ROOT / relative_path).read_text(encoding="utf-8")
+        output = ROOT / target_path
+        expected = render(source, relative_path).encode("utf-8")
+        if args.check:
+            if not output.is_file() or output.read_bytes() != expected:
+                raise SystemExit(f"Run python3 scripts/gen_c11_signal.py to update {target_path}.")
+        else:
+            output.write_bytes(expected)
 
 
 if __name__ == "__main__":

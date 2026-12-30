@@ -37,11 +37,26 @@ from signal_c11_fixtures import (
     ROLLBACK_MAIN,
 )
 
+def standalone_signal_runtime() -> str:
+    stack = (ROOT / "selfhost/src/cgen_signal_stack.qq").read_text().split('r"', 1)[1].rsplit('")', 1)[0]
+    startup = """
+static int qq_fixture_start_signal_stack(void) {
+#ifdef __linux__
+ qq_prepare_main_signal_stack();
+ return atomic_load_explicit(&qq_signal_stack_ready,memory_order_acquire);
+#else
+ return 1;
+#endif
+}
+"""
+    return stack + startup + (ROOT / "src/backend/c11/signal_runtime.c").read_text()
+
+
 def check_install_rollback(temp: str, cc: str) -> None:
     helper_source = Path(temp) / "signal_rollback.c"
     helper_source.write_text(
         "#define _GNU_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#define QQ_SIGNAL_WAKE 1\n#define QQ_SIGNAL_TAKE_USED 1\n#include <errno.h>\n#include <poll.h>\n#include <stdint.h>\n"
-        + (ROOT / "src/backend/c11/signal_runtime.c").read_text()
+        + standalone_signal_runtime()
         + ROLLBACK_MAIN
     )
     binary = Path(temp) / "signal_rollback"
@@ -68,7 +83,7 @@ def check_active_rollback(temp: str, cc: str) -> None:
         "#include <errno.h>\n#include <pthread.h>\n#include <sched.h>\n"
         "#include <signal.h>\n#include <stdatomic.h>\n#include <stdint.h>\n"
         "#include <time.h>\n#include <unistd.h>\n"
-        + (ROOT / "src/backend/c11/signal_runtime.c").read_text()
+        + standalone_signal_runtime()
         + ACTIVE_ROLLBACK_MAIN
     )
     binary = Path(temp) / "signal_active_rollback"
@@ -95,7 +110,7 @@ def check_poll_wakers(temp: str, cc: str) -> None:
         "#include <errno.h>\n#include <poll.h>\n#include <pthread.h>\n"
         "#include <sched.h>\n#include <stdint.h>\n#include <stdatomic.h>\n"
         "#include <stdlib.h>\n#include <string.h>\n#include <time.h>\n"
-        + (ROOT / "src/backend/c11/signal_runtime.c").read_text()
+        + standalone_signal_runtime()
         + "static int qq_wait_ms(struct pollfd *p,nfds_t n,int ms,uint64_t end) "
           "{ (void)end; return poll(p,n,ms); }\n"
         + "#define QQ_POLL_SIGNAL 1\n"
@@ -123,7 +138,7 @@ def check_accept_race(temp: str, cc: str) -> None:
     helper_source.write_text(
         "#define QQ_SIGNAL_WAKE 1\n"
         + ACCEPT_RACE
-        + (ROOT / "src/backend/c11/signal_runtime.c").read_text()
+        + standalone_signal_runtime()
         + (ROOT / "src/backend/c11/signal_accept.c").read_text()
         + ACCEPT_RACE_MAIN
     )
@@ -148,7 +163,7 @@ def check_accept_aliases(temp: str, cc: str) -> None:
     helper_source.write_text(
         "#define QQ_SIGNAL_WAKE 1\n"
         + ACCEPT_RACE
-        + (ROOT / "src/backend/c11/signal_runtime.c").read_text()
+        + standalone_signal_runtime()
         + (ROOT / "src/backend/c11/signal_accept.c").read_text()
         + ALIAS_ACCEPT_MAIN
     )
@@ -173,7 +188,7 @@ def check_preinstall_accept(temp: str, cc: str) -> None:
     helper_source.write_text(
         "#define QQ_SIGNAL_WAKE 1\n"
         + ACCEPT_RACE
-        + (ROOT / "src/backend/c11/signal_runtime.c").read_text()
+        + standalone_signal_runtime()
         + (ROOT / "src/backend/c11/signal_accept.c").read_text()
         + PREINSTALL_ACCEPT_MAIN
     )
@@ -243,7 +258,8 @@ def main() -> int:
     parser.add_argument("--selfhost-qq", type=Path)
     args = parser.parse_args()
     compiler = args.qqc.resolve()
-    with tempfile.TemporaryDirectory(prefix="qq-signal-") as temp:
+    with tempfile.TemporaryDirectory(prefix="qq-signal-") as root:
+        temp = str(Path(root).resolve())
         cc = shutil.which("cc")
         if not cc:
             raise RuntimeError("C11 signal test requires cc")

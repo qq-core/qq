@@ -79,7 +79,7 @@ def check_accept_platform_headers(temp: Path) -> None:
     for header in ("pthread.h", "poll.h"):
         if f"#ifndef _WIN32\n#include <{header}>\n#endif\n" not in source:
             raise RuntimeError(f"CGen {header} include is not guarded on Windows")
-    if "#define QQ_WINSOCK 1" not in source or "#ifndef _WIN32\nstatic int64_t qq_tcp_accept" not in source:
+    if "#define QQ_WINSOCK 1" not in source or "#ifndef _WIN32\n#include <sys/ioctl.h>\n" not in source:
         raise RuntimeError("CGen signal accept must leave Windows sockets to the shared Winsock helper")
     if mingw := shutil.which("x86_64-w64-mingw32-gcc"):
         subprocess.run(
@@ -90,11 +90,12 @@ def check_accept_platform_headers(temp: Path) -> None:
 
 
 def check_shared_runtime_source(temp: Path) -> None:
-    source = ROOT / "src/backend/c11/signal_runtime.c"
-    emitted = temp / "signal_cgen_accept.c"
-    if source.read_bytes() not in emitted.read_bytes():
-        raise RuntimeError("Selfhost C11 signal runtime differs from the shared source")
-    print("PASS Selfhost emits the shared C11 signal runtime")
+    emitted = (temp / "signal_cgen_accept.c").read_bytes()
+    for name in ("signal_runtime.c", "signal_accept.c"):
+        source = ROOT / "src/backend/c11" / name
+        if source.read_bytes() not in emitted:
+            raise RuntimeError(f"Selfhost C11 output differs from {name}")
+    print("PASS Selfhost emits the shared C11 signal runtime and accept helper")
 
 
 def check_full_pipe_handler_errno(compiler: Path, temp: Path, cc: str) -> None:

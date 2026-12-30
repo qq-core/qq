@@ -43,6 +43,7 @@ static void pause_ms(long ms) {
  while(nanosleep(&t,&t)<0&&errno==EINTR){}
 }
 int main(void) {
+ if(!qq_fixture_start_signal_stack())return 90;
  if(!qq_signal_install())return 1;
  listener=socket(AF_INET,SOCK_STREAM,0);
  if(listener<0)return 2;
@@ -75,6 +76,7 @@ static void *wait_accept(void *raw) {
  return NULL;
 }
 int main(void) {
+ if(!qq_fixture_start_signal_stack())return 90;
  listener=socket(AF_INET,SOCK_STREAM,0);if(listener<0)return 1;
  struct sockaddr_in a={0};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
  if(bind(listener,(struct sockaddr*)&a,sizeof(a))||listen(listener,8))return 2;
@@ -108,6 +110,7 @@ static int connect_client(struct sockaddr_in *a) {
  return fd<0||connect(fd,(struct sockaddr*)a,sizeof(*a))<0?-1:fd;
 }
 int main(void) {
+ if(!qq_fixture_start_signal_stack())return 90;
  if(!qq_signal_install())return 1;
  listener=socket(AF_INET,SOCK_STREAM,0);if(listener<0)return 2;
  struct sockaddr_in a={0};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
@@ -146,6 +149,7 @@ int __wrap_sigaction(int sig, const struct sigaction *act, struct sigaction *old
  return __real_sigaction(sig,act,old);
 }
 int main(int argc, char **argv) {
+ if(!qq_fixture_start_signal_stack())return 90;
  mode=argc>1?argv[1][0]-'0':0;
  if(qq_signal_install())return 1;
  if(mode==2) {
@@ -183,6 +187,7 @@ static void *wait_signal(void *raw) {
  return NULL;
 }
 int main(void) {
+ if(!qq_fixture_start_signal_stack())return 90;
  if(!qq_signal_install())return 1;
  pthread_t threads[2];
  if(pthread_create(&threads[0],NULL,wait_signal,(void*)(uintptr_t)0)||
@@ -238,6 +243,7 @@ static void *target_main(void *unused) {
 }
 static void *install_main(void *unused) {(void)unused;return (void*)(uintptr_t)qq_signal_install();}
 int main(void) {
+ if(!qq_fixture_start_signal_stack())return 90;
  pthread_t installer;void *result=NULL;
  if(pthread_create(&target_thread,NULL,target_main,NULL))return 1;
  while(!atomic_load_explicit(&target_ready,memory_order_acquire))sched_yield();

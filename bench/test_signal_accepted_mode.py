@@ -41,6 +41,14 @@ def build_c(compiler: Path, source: Path, temp: Path, cc: str) -> Path:
     return binary
 
 
+def check_listener_flags(temp: Path, cc: str) -> None:
+    binary = temp / "listener_flags"
+    source = ROOT / "bench/fixtures/signal_listener_flags.c"
+    subprocess.run([cc, "-std=c11", "-O2", "-I", str(temp), str(source), "-lm", "-pthread",
+                    "-o", str(binary)], cwd=temp, check=True, timeout=60)
+    run([str(binary)], temp)
+
+
 def check_identity_after_eintr(compiler: Path, label: str, temp: Path, cc: str) -> None:
     generated = temp / f"{label}_signal_identity.c"
     result = subprocess.run(
@@ -102,7 +110,7 @@ def main() -> int:
         raise RuntimeError("accepted socket mode check requires cc")
     qqc, selfhost = args.qqc.resolve(), args.selfhost.resolve()
     with tempfile.TemporaryDirectory(prefix="qq-signal-accepted-mode-") as raw:
-        temp = Path(raw)
+        temp = Path(raw).resolve()
         for source in (SOURCE, COLLISION_SOURCE):
             label = "accepted socket blocking mode" if source == SOURCE else "colliding listener descriptors"
             repetitions = 3 if source == COLLISION_SOURCE else 1
@@ -110,6 +118,10 @@ def main() -> int:
                 binary = str(build_c(compiler, source, temp, cc))
                 for _ in range(repetitions):
                     run([binary], ROOT)
+                if source == SOURCE and sys.platform.startswith("linux"):
+                    check_listener_flags(temp, cc)
+            if source == SOURCE and sys.platform.startswith("linux"):
+                print("PASS C11 and CGen preserve listener alias flags across accept")
             print(f"PASS C11 and CGen {label} ({repetitions} run{'s' if repetitions != 1 else ''})")
             native = build_direct(selfhost, source, "x86_64-linux", temp)
             for _ in range(repetitions):
