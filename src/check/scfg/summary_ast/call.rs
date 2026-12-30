@@ -100,12 +100,10 @@ impl Walk<'_> {
                     .is_some_and(|(_, _, elem)| !self.facts.escape(elem)),
                 Expr::Ident(_) => {
                     let Some(ExprRes::SelfField(sid, 0)) = self.c.expr_res.get(&id) else { return false };
-                    let record = &self.c.types.structs[sid.0 as usize];
-                    let standard = super::super::super::safety_util::std_short_name(&self.c.program.modules, record.module);
-                    let container = standard == Some("str") && record.name == "Buf"
-                        || standard == Some("vec") && record.generic_origin.as_ref().is_some_and(|(_, name, args)| name == "Vec" && args.len() == 1);
-                    return container && matches!(self.c.types.get(self.c.ty_of(id)), Ty::Ptr { inner, .. }
-                        if !self.facts.escape(*inner));
+                    let modules = &self.c.program.modules;
+                    let elem = crate::check::vec_buf_record(&self.c.types, *sid, |i| &modules[i].name, |i| modules[i].is_std);
+                    return matches!(self.c.types.get(self.c.ty_of(id)), Ty::Ptr { inner, .. }
+                        if Some(*inner) == elem && !self.facts.escape(*inner));
                 }
                 _ => return false,
             }

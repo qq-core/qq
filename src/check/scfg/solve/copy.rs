@@ -98,11 +98,13 @@ pub(super) fn copied_slot(c: &Checked, cfg: &Scfg, st: &State, eid: u32, src: u3
         && matches!(arena.get_expr(*idx).0, Expr::Int(_)) && table_anchor(c, cfg, st, place_key(cfg, src), arg)
 }
 
-fn inline_storage(c: &Checked, ty: crate::types::TyId, depth: u8) -> bool {
-    if depth >= 8 { return false; }
+// Receiver paths may reach arrays through a pointer. A copied value only includes inline fields.
+pub(super) fn inline_storage(c: &Checked, ty: crate::types::TyId, depth: u8, pointers: bool) -> bool {
+    if depth >= 8 { return pointers; }
+    let ty = match *c.types.get(ty) { Ty::Ptr { inner, .. } if pointers => inner, _ => ty };
     match *c.types.get(ty) {
         Ty::Array { .. } => true,
-        Ty::Struct(s) => c.types.structs[s.0 as usize].fields.iter().any(|f| inline_storage(c, f.ty, depth + 1)),
+        Ty::Struct(s) => c.types.structs[s.0 as usize].fields.iter().any(|f| inline_storage(c, f.ty, depth + 1, pointers)),
         _ => false,
     }
 }
@@ -111,7 +113,7 @@ fn anchor(c: &Checked, facts: &Facts, expr: u32, key: u64) -> bool {
     match root_kind(key) {
         SC_ROOT_PARAM | SC_ROOT_GLOBAL => true,
         SC_ROOT_LOCAL => expr_ty(c, expr).is_some_and(|ty|
-            !facts.owns(ty) && !is_view_ty(c, ty) && inline_storage(c, ty, 0)),
+            !facts.owns(ty) && !is_view_ty(c, ty) && inline_storage(c, ty, 0, false)),
         _ => false,
     }
 }

@@ -129,7 +129,7 @@ pub(super) fn receiver(c: &Checked, op: ScfgOp) -> Option<ExprId> {
 
 fn non_owning_record(c: &Checked, facts: &Facts, id: ExprId) -> bool {
     let ty = match *c.types.get(c.ty_of(id)) { Ty::Ptr { inner, .. } => inner, _ => c.ty_of(id) };
-    matches!(c.types.get(ty), Ty::Struct(_)) && !facts.owns(ty) && !receiver::inline_storage(c, ty, 0)
+    matches!(c.types.get(ty), Ty::Struct(_)) && !facts.owns(ty) && !super::copy::inline_storage(c, ty, 0, true)
 }
 
 fn materialized_receiver(c: &Checked, mut id: ExprId) -> bool {

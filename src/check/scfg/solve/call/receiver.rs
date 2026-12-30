@@ -286,16 +286,6 @@ pub(super) fn returned(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, s
     true
 }
 
-pub(super) fn inline_storage(c: &Checked, ty: crate::types::TyId, depth: u8) -> bool {
-    if depth >= 8 { return true; }
-    let ty = match *c.types.get(ty) { Ty::Ptr { inner, .. } => inner, _ => ty };
-    match *c.types.get(ty) {
-        Ty::Array { .. } => true,
-        Ty::Struct(s) => c.types.structs[s.0 as usize].fields.iter().any(|f| inline_storage(c, f.ty, depth + 1)),
-        _ => false,
-    }
-}
-
 // The receiver itself is borrowed. An explicit by-value argument has its own
 // storage in this frame, whereas self and incoming pointers refer to the caller.
 fn frame_storage(c: &Checked, cfg: &Scfg, key: u64) -> bool {

@@ -28,7 +28,7 @@ pub(super) fn std_vec_payload(types: &TypeArena, modules: ModMeta<'_>, sig: &FnS
     }
     let exact = match (name.as_str(), sig.name.as_str(), sig.params.as_slice()) {
         ("Vec", "pop", []) | ("VecIntoIter", "next", []) => types.get(sig.ret) == &Ty::Opt(*elem),
-        ("Vec", "swap_remove", [(_, ty, _)]) => *ty == types.u64_ && sig.ret == *elem,
+        ("Vec", "swap_remove" | "_take_slot", [(_, ty, _)]) => *ty == types.u64_ && sig.ret == *elem,
         ("Vec", "take", []) => types.get(sig.ret) == &Ty::Struct(sid),
         ("Vec", "into_iter", []) => {
             let Ty::Struct(it) = *types.get(sig.ret) else { return None };
