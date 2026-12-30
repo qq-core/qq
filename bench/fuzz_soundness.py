@@ -12,7 +12,7 @@ Dual-oracle pipeline:
           and Selfhost (`bin/qq check --json`). Record any accept/reject or
           diagnostic-code parity mismatch or compiler crash.
   Step B: For every program accepted by either compiler (0 `trust`), run it under:
-            1. `bin/qq run -t interp --strict-borrows` (catches Tree-Borrows
+            1. `bin/qq run -t interp --strict-borrows` (catches runtime
                aliasing/provenance/UAF traps `0x20`/`0x27`/`0x28`, etc.)
             2. Clang C11 with `-fsanitize=address,undefined -fno-sanitize-recover=all`
                and `ASAN_OPTIONS=detect_leaks=1:detect_stack_use_after_return=1:...`
@@ -82,7 +82,7 @@ SOUNDNESS_TRAP_CODES = {
     0x20,  # TRAP_MEM (UAF / OOB / invalid memory / double-free)
     0x23,  # TRAP_CALL (bad indirect call / vtable corruption)
     0x25,  # TRAP_RACE
-    0x27,  # TRAP_ALIAS (strict-borrows Tree-Borrows violation)
+    0x27,  # TRAP_ALIAS (strict-borrows aliasing or provenance violation)
     0x28,  # TRAP_UNINIT (uninitialized read)
 }
 # Benign traps (e.g. TRAP_ASSERT=1, TRAP_BOUNDS=5, TRAP_DIV0=16, TRAP_UNHANDLED=17) can still
