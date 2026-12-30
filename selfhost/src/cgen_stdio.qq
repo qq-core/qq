@@ -1,0 +1,44 @@
+import cgen.*
+import tys.*
+
+_numeric_output(g *CGen) bool:
+ has(g,BI_PRINT_U)||has(g,BI_PRINT_I)||has(g,BI_PRINT_F)
+
+pkg writes_output(g *CGen) bool: g.need_stdio||has(g,BI_WRITE_FD)||_numeric_output(g)
+
+pkg needed(g *CGen) bool: has(g,BI_READ_FD)||writes_output(g)
+
+pkg emit_printf_decl(g *CGen,library bool) uses alloc mem:
+ if g.need_stdio||!_numeric_output(g): return
+ // The hosted executable preamble includes the Windows CRT declaration.
+ if !library&&!g.bare: w(g,"#ifndef _WIN32\n")
+ w(g,"extern int printf(const char *, ...);\n")
+ if !library&&!g.bare: w(g,"#endif\n")
+
+pkg startup_output(g *CGen) uses alloc mem:
+ if writes_output(g): w(g,"#ifdef _WIN32\nqq_enable_binary_output();\n#endif\n")
+
+/// Preserve redirected bytes and leave console streams in their existing mode.
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <stdio.h>
+#include <windows.h>
+static inline void qq_enable_binary_stream(DWORD id, int fd) {
+ if (fd < 0) return;
+ HANDLE handle = GetStdHandle(id);
+ if (!handle || handle == INVALID_HANDLE_VALUE) return;
+ DWORD type = GetFileType(handle);
+ if (type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE)
+  (void)_setmode(fd, _O_BINARY);
+}
+static inline void qq_enable_binary_stdin(void) {
+ qq_enable_binary_stream(STD_INPUT_HANDLE, _fileno(stdin));
+}
+static inline void qq_enable_binary_output(void) {
+ qq_enable_binary_stream(STD_OUTPUT_HANDLE, _fileno(stdout));
+ qq_enable_binary_stream(STD_ERROR_HANDLE, _fileno(stderr));
+}
+#endif
+")

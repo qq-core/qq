@@ -56,6 +56,10 @@ pub(crate) struct Used {
 impl Used {
     pub(crate) fn has(&self, rf: RuntimeFn) -> bool { self.rt.contains(&rf) }
     pub(crate) fn any(&self, rfs: &[RuntimeFn]) -> bool { rfs.iter().any(|rf| self.rt.contains(rf)) }
+    fn writes_stdio(&self) -> bool {
+        use RuntimeFn::*;
+        self.has_trap || self.fallible || self.any(&[WriteFd, PrintStr, EprintStr, PrintU, PrintI, PrintF])
+    }
     pub(crate) fn need_args(&self) -> bool { self.any(&[RuntimeFn::ArgsLen, RuntimeFn::ArgPtr, RuntimeFn::ArgLen]) }
     pub(crate) fn need_cstr(&self) -> bool {
         use RuntimeFn::*;
@@ -151,7 +155,7 @@ fn emit_unit(prog: &MirProgram, live: &[bool], report_mode: bool, driver: Driver
     (s, used)
 }
 
-fn emit_main_start(s: &mut String, u: &Used, args: bool) {
+fn emit_main_start(s: &mut String, u: &Used, args: bool, report_mode: bool) {
     let proc = u.has_capture || u.has(RuntimeFn::RunProc);
     // A caught disposition resets on exec. An inherited SIG_IGN must stay ignored.
     s.push_str(if args { "int main(int argc, char **argv) {\n" } else { "int main(void) {\n" });
@@ -163,6 +167,9 @@ fn emit_main_start(s: &mut String, u: &Used, args: bool) {
     }
     s.push_str("#endif\n");
     if u.has(RuntimeFn::ReadFd) { s.push_str("#ifdef _WIN32\n qq_enable_binary_stdin();\n#endif\n"); }
+    if !report_mode && u.writes_stdio() {
+        s.push_str("#ifdef _WIN32\n qq_enable_binary_output();\n#endif\n");
+    }
 }
 
 pub fn emit_c(prog: &MirProgram, entry: Option<FnId>, report_mode: bool) -> String {
@@ -170,7 +177,7 @@ pub fn emit_c(prog: &MirProgram, entry: Option<FnId>, report_mode: bool) -> Stri
     let driver = if entry.is_some() { Driver::Program } else { Driver::Library };
     let (mut s, used) = emit_unit(prog, &live, report_mode, driver);
     if let Some(eid) = entry {
-        emit_main_start(&mut s, &used, used.need_args());
+        emit_main_start(&mut s, &used, used.need_args(), report_mode);
         if used.need_args() { s.push_str(" qq_argc = argc; qq_argv = argv;\n"); }
         if report_mode { s.push_str(rt::REPORT_STDIO); }
         emit_entry_call(&mut s, prog, eid, report_mode, " ");
@@ -182,7 +189,7 @@ pub fn emit_c(prog: &MirProgram, entry: Option<FnId>, report_mode: bool) -> Stri
 /// Emit a single C11 test-runner executable dispatching `argv[1]` (test index) for `qqc test --diff`.
 pub fn emit_test_driver_c(prog: &MirProgram, entries: &[FnId]) -> String {
     let (mut s, used) = emit_unit(prog, &reachable_fns(prog, entries), true, Driver::Test);
-    emit_main_start(&mut s, &used, true);
+    emit_main_start(&mut s, &used, true, true);
     s.push_str(" if (argc < 2) return 2;\n int idx = atoi(argv[1]);\n");
     s.push_str(rt::REPORT_STDIO);
     if used.need_args() { s.push_str(" qq_argc = argc - 2; qq_argv = argv + 2;\n"); }
@@ -261,6 +268,11 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
         // Header-free fast preamble under GCC/Clang avoids parsing ~2,000 stdlib header lines.
         let need_stdio = u.has_trap || u.has(PrintStr) || u.has(EprintStr) || report_mode || u.fallible;
         let need_cstr = u.need_cstr();
+        let printf_decl = if driver != Driver::Library {
+            "#ifndef _WIN32\nextern int printf(const char *, ...);\n#endif\n"
+        } else {
+            "extern int printf(const char *, ...);\n"
+        };
         s.push_str("#if defined(__GNUC__) || defined(__clang__)\n");
         if need_stdio { s.push_str("#include <stdio.h>\n"); }
         s.push_str(
@@ -280,7 +292,7 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
             (u.has(ArgLen) || u.has(Getenv), "#define strlen __builtin_strlen\n"),
             (u.has_trap || u.has(Exit), "extern _Noreturn void exit(int);\n"),
             (driver == Driver::Test, "extern int atoi(const char *);\n"),
-            (!need_stdio && u.any(&[PrintU, PrintI, PrintF]), "extern int printf(const char *, ...);\n"),
+            (!need_stdio && u.any(&[PrintU, PrintI, PrintF]), printf_decl),
         ];
         for (cond, d) in decls {
             if cond { s.push_str(d); }
@@ -288,6 +300,9 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
         s.push_str("#else\n#include <stdint.h>\n#include <string.h>\n#include <stdio.h>\n#include <stdlib.h>\n#endif\n");
     }
 
+    if driver != Driver::Library && (u.has(ReadFd) || (!report_mode && u.writes_stdio())) {
+        s.push_str(embedded_runtime(include_str!("../../../selfhost/src/cgen_stdio.qq")));
+    }
     if u.has(Sha256Block) {
         s.push_str("#if defined(__ARM_FEATURE_SHA2)\n#include <arm_neon.h>\n#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && !defined(QQ_SHA256_SCALAR)\n#if !defined(_WIN32)\n#define QQ_X64_SHANI 1\n#elif defined(__has_include)\n#if __has_include(<malloc.h>)\n#define QQ_X64_SHANI 1\n#endif\n#endif\n#endif\n");
     }
@@ -297,7 +312,7 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
     if u.has_capture || u.has(RunProc) {
         // Split builds share the preamble. Only the first unit contains main.
         s.push_str("#include <signal.h>\n#ifdef SIGPIPE\nstatic inline void qq_pipe(int sig) { (void)sig; }\n#endif\n");
-    } else if u.has_trap || u.fallible || report_mode || u.any(&[WriteFd, PrintStr, EprintStr, PrintU, PrintI, PrintF]) {
+    } else if report_mode || u.writes_stdio() {
         s.push_str("#if (__STDC_HOSTED__ || defined(_POSIX_VERSION)) && !defined(_WIN32)\n#include <signal.h>\n#endif\n");
     }
     s.push_str("#if defined(__GNUC__) || defined(__clang__)\n#define QQ_COLD __attribute__((cold))\n#define QQ_MALLOC __attribute__((malloc))\n#define QQ_UNLIKELY(x) __builtin_expect(!!(x), 0)\n");
@@ -347,9 +362,6 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
     }
     if prog.globals_size > 0 && u.globals {
         let _ = writeln!(s, "static _Alignas(16) uint8_t qq_globals[{}];", prog.globals_size);
-    }
-    if driver != Driver::Library && u.has(ReadFd) {
-        s.push_str(embedded_runtime(include_str!("../../../selfhost/src/cgen_stdin.qq")));
     }
     extern_abi::emit(s, prog, u);
 }

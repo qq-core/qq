@@ -78,19 +78,19 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
   if has(g, BI_GETENV): w(g, "extern char *getenv(const char *);\n")
   if (g.need_trap&&!g.bare)||has(g,BI_EXIT): w(g,"extern _Noreturn void exit(int);\n")
   if is_test: w(g, "extern int atoi(const char *);\n")
-  if !g.need_stdio && (has(g, BI_PRINT_U) || has(g, BI_PRINT_I) || has(g, BI_PRINT_F)): w(g, "extern int printf(const char *, ...);\n")
+  cgen_stdio.emit_printf_decl(g,library)
   w(g, "#else\n#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <string.h>\n#include <stdio.h>\n#include <stdlib.h>\n#endif\n")
  if has(g,BI_VOLATILE_LOAD)||has(g,BI_VOLATILE_STORE): cgen_mmio_rt.emit(g)
  if n_sha: w(g, "#if defined(__ARM_FEATURE_SHA2)\n#include <arm_neon.h>\n#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && !defined(QQ_SHA256_SCALAR)\n#if !defined(_WIN32)\n#define QQ_X64_SHANI 1\n#elif defined(__has_include)\n#if __has_include(<malloc.h>)\n#define QQ_X64_SHANI 1\n#endif\n#endif\n#endif\n")
  if n_crc: w(g, "#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && !defined(QQ_CRC32_SCALAR)\n#if !defined(_WIN32)\n#define QQ_X64_PCLMUL 1\n#elif defined(__has_include)\n#if __has_include(<malloc.h>)\n#define QQ_X64_PCLMUL 1\n#endif\n#endif\n#endif\n")
  if g.need_capture || (n_sp && !library): w(g, "#include <signal.h>\n")
- elif !library && (g.need_stdio || has(g, BI_WRITE_FD) || has(g, BI_PRINT_U) || has(g, BI_PRINT_I) || has(g, BI_PRINT_F)):
+ elif !library&&cgen_stdio.writes_output(g):
   w(g, "#if (__STDC_HOSTED__ || defined(_POSIX_VERSION)) && !defined(_WIN32)\n#include <signal.h>\n#endif\n")
  w(g, "#if defined(__GNUC__) || defined(__clang__)\n#define QQ_PACKED __attribute__((packed))\n#define QQ_COLD __attribute__((cold))\n#define QQ_MALLOC __attribute__((malloc))\n#define QQ_UNLIKELY(x) __builtin_expect(!!(x), 0)\n#else\n#define QQ_PACKED\n#define QQ_COLD\n#define QQ_MALLOC\n#define QQ_UNLIKELY(x) (x)\n#endif\n")
  if g.bare: w(g,"typedef struct { union { uint64_t _slot0; uint8_t *ptr; }; uint64_t len; } qqt_str;\n")
  else: w(g,"typedef struct { uint8_t *ptr; uint64_t len; } qqt_str;\n")
  w(g, "#if defined(__APPLE__)\n#define QQ_SYM(s) __asm__(\"_\" s)\n#else\n#define QQ_SYM(s) __asm__(s)\n#endif\n")
- if !library && has(g, BI_READ_FD): cgen_stdin.emit(g)
+ if !library&&!g.bare&&cgen_stdio.needed(g): cgen_stdio.emit(g)
 
 pkg emit_args(g *CGen) uses alloc mem:
  w(g,"static int qq_argc; static char **qq_argv;\n")

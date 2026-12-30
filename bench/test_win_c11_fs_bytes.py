@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Check raw Windows C11 file and redirected stdin bytes on both compilers."""
+"""Check Windows C11 bytes for files and redirected standard streams."""
 from __future__ import annotations
 
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +18,11 @@ import std/io
 const PAYLOAD = "A\r\nB\x1aC\x00D"
 main() int!open|read|write uses io alloc:
  mode=arg(1)
+ if mode=="copy":
+  use data=io.read_stdin()?
+  io.write_stdout(data.as_str())?
+  io.eprint(data.as_str())
+  return 0
  if mode=="stdin"||mode=="stdin-eof":
   use data=io.read_stdin() !read: return 8
   want=if mode=="stdin-eof": "" else: PAYLOAD
@@ -33,10 +39,41 @@ main() int!open|read|write uses io alloc:
 '''
 
 
+OUTPUT_ONLY = r'''import std/io
+
+main()!write uses io:
+ io.write_stdout("out\n\x00\x1a\r\n")?
+ io.eprint("err\n\x00\x1a\r\n")
+'''
+
+
+STDOUT_ONLY = r'''import std/io
+
+main() uses io:
+ io.println("out\r\n\x00\x1a")
+'''
+STDERR_ONLY = STDOUT_ONLY.replace("println", "eprintln")
+MIXED_OUTPUT = STDOUT_ONLY + ' if arg(1)=="write": io.print("extra")\n'
+TRAP_MESSAGE = re.compile(rb"qq trap [^\r\n]+\n(?:[^\r\n]*\n)*")
+OUTPUT_PROBES = (
+    ("raw", OUTPUT_ONLY, (b"out\n\x00\x1a\r\n", b"err\n\x00\x1a\r\n"), 0),
+    ("println", STDOUT_ONLY, (b"out\r\n\x00\x1a\n", b""), 0),
+    ("eprintln", STDERR_ONLY, (b"", b"out\r\n\x00\x1a\n"), 0),
+    ("println with unrelated write", MIXED_OUTPUT, (b"out\r\n\x00\x1a\n", b""), 0),
+    ("print_u", "main() uses io:\n print_u(18446744073709551615)\n", (b"18446744073709551615\n", b""), 0),
+    ("print_i", "main() uses io:\n print_i(-42)\n", (b"-42\n", b""), 0),
+    ("print_f", "main() uses io:\n print_f(-0.5)\n", (b"-0.5\n", b""), 0),
+    ("error", "main()!oops:\n fail oops\n", (b"", b"qq error: oops\n"), 1),
+    ("trap", "main():\n assert(false)\n", (b"", TRAP_MESSAGE), 1),
+)
+
+
 def run(argv, tmp, settings, **streams):
     if "input" not in streams:
         streams.setdefault("stdin", subprocess.DEVNULL)
-    return subprocess.run(argv, cwd=tmp, env=settings, capture_output=True, timeout=60, **streams)
+    streams.setdefault("stdout", subprocess.PIPE)
+    streams.setdefault("stderr", subprocess.PIPE)
+    return subprocess.run(argv, cwd=tmp, env=settings, timeout=60, **streams)
 
 
 def build(argv, tmp, settings):
@@ -80,6 +117,26 @@ def check_stdin(argv, tmp, settings):
     return failures
 
 
+def check_output(label, argv, tmp, settings, expected, status=0, **streams):
+    failures = []
+
+    def check(mode, rc, output):
+        matches = all(
+            bool(want.fullmatch(got)) if isinstance(want, re.Pattern) else want == got
+            for want, got in zip(expected, output)
+        )
+        if rc != status or not matches:
+            failures.append((label, mode, rc, [data[:96].hex() for data in output]))
+
+    pipes = run(argv, tmp, settings, **streams)
+    check("pipes", pipes.returncode, (pipes.stdout, pipes.stderr))
+    stdout, stderr = tmp / "stdout.bin", tmp / "stderr.bin"
+    with stdout.open("wb") as out, stderr.open("wb") as err:
+        files = run(argv, tmp, settings, stdout=out, stderr=err, **streams)
+    check("files", files.returncode, (stdout.read_bytes(), stderr.read_bytes()))
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
@@ -104,16 +161,25 @@ def main():
             env.update(WINEDEBUG="-all", WINEARCH="win64")
             env.setdefault("WINEPREFIX", str(tmp / "wine"))
         source, generated, binary = tmp / "fixture.qq", tmp / "fixture.c", tmp / "fixture.exe"
-        source.write_text(PROGRAM, encoding="ascii")
         failures = {}
+        data = bytes(range(256)) * 4
+        argv = [*runner, binary]
         for name, compiler in (("Stage 0", args.stage0), ("Selfhost", args.selfhost)):
-            build([compiler.resolve(), "build", "--release", "-t", "c11", "-o", generated, source], tmp, env)
-            build([cc, "-std=c11", "-O2", generated, "-o", binary], tmp, env)
-            argv = [*runner, binary]
-            if problems := check_binary(argv, tmp, env) + check_stdin(argv, tmp, env):
+            def compile_probe(program):
+                source.write_text(program, encoding="ascii")
+                build([compiler.resolve(), "build", "--release", "-t", "c11", "-o", generated, source], tmp, env)
+                build([cc, "-std=c11", "-O2", generated, "-o", binary], tmp, env)
+
+            compile_probe(PROGRAM)
+            problems = check_binary(argv, tmp, env) + check_stdin(argv, tmp, env)
+            problems += check_output("copy", [*argv, "copy"], tmp, env, (data, data), input=data)
+            for label, probe, expected, status in OUTPUT_PROBES:
+                compile_probe(probe)
+                problems += check_output(label, argv, tmp, env, expected, status)
+            if problems:
                 failures[name] = problems
             else:
-                print(f"PASS {name} C11 files and redirected stdin preserve bytes")
+                print(f"PASS {name} C11 files and redirected standard streams preserve bytes")
         if failures:
             raise AssertionError(failures)
 

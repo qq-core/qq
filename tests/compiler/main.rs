@@ -3,6 +3,7 @@ mod arenas;
 mod audit_soundness;
 mod borrows;
 mod builtins;
+mod c11_stdio;
 mod cell;
 mod condition_tuple_binding;
 mod common;
