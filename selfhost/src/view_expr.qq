@@ -47,7 +47,8 @@ struct View:
 View.qualify(name str,value bool=false):
  for i..modules.len:
   if modules[i].name==name:
-   if modules[i].first_use==0&&(!value||(!modules[i].shadowed&&!known(name)&&!field(name))): modules[i].first_use=out.len+1
+   if modules[i].first_use==0&&(!value||(!modules[i].shadowed&&!known(name)&&!field(name))):
+    modules[i].first_use=out.len+1
    return
 
 View.py_name(name str) uses alloc:
@@ -103,7 +104,8 @@ View.before(ln uint) uses alloc:
   if comments[seen-1]!=NO:
    line(seen)
    _comment(str.trim_right(sigs.get_line(src,&idx,seen)[comments[seen-1]..]),true)
-  elif lines.len>0&&out.len>0&&out[out.len-1]!='\n'&&str.trim_right(sigs.get_line(src,&idx,seen)).len==0: line(seen,true)
+  elif lines.len>0&&out.len>0&&out[out.len-1]!='\n'&&str.trim_right(sigs.get_line(src,&idx,seen)).len==0:
+   line(seen,true)
  seen=ln
 
 View.begin() uses alloc:
@@ -132,7 +134,8 @@ View.ty(id uint) uses alloc:
   if actual!=id {callback_types=view_specialize.Args{};ty(actual);callback_types=saved;return}
  if t.kind in TE_QUAL,TE_GENERIC||(t.kind==TE_ARRAY&&t.c==0&&t.s2.len>0&&t.s2!="len"): qualify(t.s)
  if t.kind==TE_NAMED:
-  if lang==JS&&t.s in "bool","str","byte","half","word","uint","int","u8","u16","u32","u64","i8","i16","i32","i64","f32","f64":
+  if lang==JS&&(t.s in "bool","str","byte","half","word","uint","int",
+   "u8","u16","u32","u64","i8","i16","i32","i64","f32","f64"):
    put(if t.s=="bool": "boolean" elif t.s=="str": "string" else: "number")
   elif lang==JS&&t.s=="void": put("void")
   elif lang==JS&&t.s=="bytes": put("Uint8Array")
@@ -152,7 +155,8 @@ View.ty(id uint) uses alloc:
   if lang==JS&&tys[t.a].kind in TE_FNPTR,TE_CLOSURE {put("(");ty(t.a);put(") | null");return}
   if lang==GO: put("Optional[")
   ty(t.a);put(style(" | None"," | null","]"))
- elif lang==JS&&(t.kind==TE_SLICE||(t.kind==TE_ARRAY&&t.flag&&t.s=="_"))&&(tys[t.a].kind in TE_FNPTR,TE_CLOSURE,TE_OPT,TE_SLICE):
+ elif lang==JS&&(t.kind==TE_SLICE||(t.kind==TE_ARRAY&&t.flag&&t.s=="_"))&&(
+  tys[t.a].kind in TE_FNPTR,TE_CLOSURE,TE_OPT,TE_SLICE):
   put(if t.flag&&t.kind==TE_SLICE: "ReadonlyArray<" else: "Array<");ty(t.a);put(">")
  elif t.kind==TE_SLICE:
   if t.flag: put(style("ReadOnly","readonly ","/* readonly */ "))
@@ -174,8 +178,6 @@ View.typed(name str,id uint,width uint=0,member bool=false) uses alloc:
  put(if lang==GO: " " else: ": ");align(name.len,width)
  ty(id)
 
-_JS_PREC byte[_]=[0,1,2,6,6,7,7,7,7,3,4,5,8,8,9,9,10,10,10]
-_PY_PREC byte[_]=[0,1,2,3,3,3,3,3,3,4,5,6,7,7,8,8,9,9,9]
 // A bare literal can take its type from its other operand. Preserve ambiguous qq division.
 const _LITERAL=1;const _UINT=2;const _INT=3;const _FLOAT=4
 
@@ -238,20 +240,12 @@ View.integer_pair(e Expr) bool: _both(e) in _LITERAL,_UINT,_INT
 View.unsigned_pair(e Expr) bool: _both(e) in _LITERAL,_UINT
 View.signed_value(id uint) bool: _num_kind(id)==_INT
 View.unsigned_value(id uint) bool: _num_kind(id)==_UINT
-// Mixed and/or conditions are easier to scan with the tighter pair grouped.
-View._operand_prec(op,id,prec uint) uint:
- if lang==GO||!(op in BO_LAND,BO_LOR): return prec
- e=tree.exprs[id]
- if op==BO_LOR&&e.kind==EK_BINARY&&e.a==BO_LAND: return 3
- if lang==PY&&e.kind==EK_UNARY&&e.a==UO_NOT: return 2
- prec
 
 View.binary(e Expr,outer uint,tight bool=false,layout byte=0) uses alloc:
  with tree
  if e.a==BO_LAND&&exprs[e.b].kind==EK_BOOL&&!exprs[e.b].flag {put(style("False","false","false"));return}
  if e.a==BO_LOR&&exprs[e.b].kind==EK_BOOL&&exprs[e.b].flag {put(style("True","true","true"));return}
- p=if lang==PY: _PY_PREC[e.a] elif lang==JS: _JS_PREC[e.a] else: view_go.PREC[e.a]
- prec=p as uint
+ prec=view_operators.precedence(lang,e.a)
  division=lang!=GO&&e.a==BO_DIV
  rem=lang==PY&&e.a==BO_REM
  num=if division||rem: _both(e) else: 0
@@ -272,14 +266,17 @@ View.binary(e Expr,outer uint,tight bool=false,layout byte=0) uses alloc:
  rhs=if view_names.dot(tree,exprs[e.c]): view_names.expr_type(self,e.b) else: NO
  rows=layout==view_bin_rows.ACTIVE||split!=0
  child=if rows: view_bin_rows.ACTIVE else: view_bin_rows.NESTED
- expr(e.b,_operand_prec(e.a,e.b,left),lang==GO&&(tight||view_go.tighter(tree,e.b,prec)),lhs,child)
+ logic=lang!=GO&&(e.a in BO_LAND,BO_LOR)
+ if logic: left=view_operators.operand(self,e.a,e.b,left)
+ expr(e.b,left,lang==GO&&(tight||view_operators.tighter(tree,e.b,prec)),lhs,child)
  if lang==PY&&(e.a in BO_EQ,BO_NE)&&exprs[e.c].kind==EK_NONE:
   put(if e.a==BO_EQ: " is " else: " is not ")
  elif lang==PY&&division&&num!=_FLOAT: put(" // ")
  else:
   row=if rows: exprs[e.c].line else: 0
-  view_bin_rows.operator(self,e.a,tight&&prec>=4&&!view_go.clash(tree,e),row)
- expr(e.c,_operand_prec(e.a,e.c,prec+1),lang==GO&&(tight||view_go.tighter(tree,e.c,prec)),rhs,child)
+  view_bin_rows.operator(self,e.a,tight&&prec>=4&&!view_operators.clash(tree,e),row)
+ right=if logic: view_operators.operand(self,e.a,e.c,prec+1) else: prec+1
+ expr(e.c,right,lang==GO&&(tight||view_operators.tighter(tree,e.c,prec)),rhs,child)
  if split!=0: view_bin_rows.finish(self,split)
  if whole||wrap: put(")")
 View.binding(name str) ?Binding:
@@ -296,7 +293,8 @@ block_declared(ctx const *Ctx,start,count uint,name str) bool:
  for i..count:
   st=ctx.stmts[ctx.ids[start+i]]
   if st.kind==SK_DECL&&st.s==name: return true
-  if st.kind==SK_ASSIGN&&st.b==AO_SET&&ctx.exprs[st.a].kind==EK_IDENT&&ctx.exprs[st.a].s==name&&ctx.exprs[st.c].kind==EK_LAMBDA: return true
+  if (st.kind==SK_ASSIGN&&st.b==AO_SET&&ctx.exprs[st.a].kind==EK_IDENT&&
+   ctx.exprs[st.a].s==name&&ctx.exprs[st.c].kind==EK_LAMBDA): return true
   if st.kind==SK_IF:
    b=ctx.ifs[st.a]
    if block_declared(ctx,b.th_s,b.th_n,name)||block_declared(ctx,b.eb_s,b.eb_n,name): return true
@@ -437,17 +435,7 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO,layout byte=0) 
   elif lang==GO: view_go.selector(self,e)
   else {expr(e.a,11);put(".");put(e.s,true)}
  elif k==EK_INDEX: view_array.index(self,id,e)
- elif k==EK_SLICE:
-  if lang==JS:
-   put("view(");expr(e.a)
-   if e.b!=NO||e.c!=NO {put(", ");if e.b==NO: put("0") else: expr(e.b)}
-   if e.c!=NO {put(", ");expr(e.c)}
-   put(")")
-  elif lang==GO: view_go.slice(self,e,tight)
-  else:
-   expr(e.a,11);put("[");expr(e.b)
-   put(view_py.slice_colon(self,e))
-   expr(e.c);put("]")
+ elif k==EK_SLICE: view_operators.slice(self,e,tight)
  elif k==EK_UNARY:
   if lang==PY&&e.a==UO_NOT&&view_py.negated(self,e.b,outer): return
   if e.a==UO_BNOT&&lang!=GO {put("bitnot(");expr(e.b);put(")")}
@@ -476,7 +464,8 @@ View.expr(id uint,outer uint=0,tight bool=false,expected uint=NO,layout byte=0) 
  elif k==EK_STRUCT: view_lit.record(self,e,outer)
  elif k==EK_ARRAY: view_lit.array(self,e,expected)
  elif k==EK_LAMBDA&&e.flag: view_lit.moved(self,id,e)
- elif k==EK_LAMBDA&&lang==JS&&(e.d!=1||stmts[ids[e.c]].kind!=SK_EXPR||exprs[stmts[ids[e.c]].a].kind==EK_IF): view_lit.callback(self,e)
+ elif k==EK_LAMBDA&&lang==JS&&(e.d!=1||stmts[ids[e.c]].kind!=SK_EXPR||exprs[stmts[ids[e.c]].a].kind==EK_IF):
+  view_lit.callback(self,e)
  elif k==EK_LAMBDA: view_lit.selector(self,id,e,outer)
  elif k==EK_IF:
   wrap=outer>0&&lang!=GO&&!(lang==PY&&ifs[e.a].bind=="$v")

@@ -1,0 +1,44 @@
+/// Operator precedence and spacing for the Python, JavaScript and Go views.
+import ast.*
+import view_expr.*
+
+_JS_PREC byte[_]=[0,1,2,6,6,7,7,7,7,3,4,5,8,8,9,9,10,10,10]
+_PY_PREC byte[_]=[0,1,2,3,3,3,3,3,3,4,5,6,7,7,8,8,9,9,9]
+_GO_PREC byte[_]=[0,1,2,3,3,3,3,3,3,4,4,5,5,5,4,4,5,5,5]
+
+pkg precedence(lang,op uint) uint:
+ p=if lang==PY: _PY_PREC[op] elif lang==JS: _JS_PREC[op] else: _GO_PREC[op]
+ p as uint
+
+// Mixed and/or conditions are easier to scan with the tighter pair grouped.
+pkg operand(use v *View,op,id,prec uint) uint:
+ e=tree.exprs[id]
+ if op==BO_LOR&&e.kind==EK_BINARY&&e.a==BO_LAND: return 3
+ if lang==PY&&e.kind==EK_UNARY&&e.a==UO_NOT: return 2
+ prec
+
+// Go keeps logical and comparison operators spaced even in compact contexts.
+pkg tighter(ctx const *Ctx,id,parent uint) bool:
+ e=ctx.exprs[id]
+ e.kind!=EK_BINARY||_GO_PREC[e.a]>parent
+
+// Preserve a token boundary before unary minus, address, dereference and complement.
+pkg clash(ctx const *Ctx,e Expr) bool:
+ if !(e.a in BO_SUB,BO_DIV,BO_AND): return false
+ rhs=ctx.exprs[e.c]
+ if rhs.kind==EK_BINARY&&_GO_PREC[rhs.a]<=_GO_PREC[e.a]: return false
+ while rhs.kind==EK_BINARY: rhs=ctx.exprs[rhs.b]
+ rhs.kind in EK_UNARY,EK_ADDROF,EK_DEREF
+
+pkg slice(use v *View,e Expr,tight bool) uses alloc:
+ if lang==JS:
+  v.put("view(");v.expr(e.a)
+  if e.b!=NO||e.c!=NO {v.put(", ");if e.b==NO: v.put("0") else: v.expr(e.b)}
+  if e.c!=NO {v.put(", ");v.expr(e.c)}
+  v.put(")");return
+ with tree
+ gap=lang==GO&&!tight&&e.b!=NO&&e.c!=NO&&(exprs[e.b].kind==EK_BINARY||exprs[e.c].kind==EK_BINARY)
+ v.expr(e.a,11);v.put("[");v.expr(e.b,0,lang==GO)
+ if lang==GO: v.put(if gap: " : " else: ":")
+ else: v.put(view_py.slice_colon(v,e))
+ v.expr(e.c,0,lang==GO);v.put("]")

@@ -478,22 +478,3 @@ typed_choice(use v *View,name str,e Expr,target uint=NO) bool uses alloc:
 immediate(ctx const *Ctx,id uint) bool:
  e=ctx.exprs[id]
  view_lit.constant(ctx,id)||(e.kind==EK_STRUCT&&e.a!=NO&&e.c==0)
-
-// Go keeps logical and comparison operators spaced even in compact contexts.
-PREC byte[_]=[0,1,2,3,3,3,3,3,3,4,4,5,5,5,4,4,5,5,5]
-tighter(ctx const *Ctx,id,parent uint) bool:
- e=ctx.exprs[id]
- e.kind!=EK_BINARY||PREC[e.a]>parent
-
-// Preserve a token boundary before unary minus, address, dereference and complement.
-clash(ctx const *Ctx,e Expr) bool:
- if !(e.a in BO_SUB,BO_DIV,BO_AND): return false
- rhs=ctx.exprs[e.c]
- if rhs.kind==EK_BINARY&&PREC[rhs.a]<=PREC[e.a]: return false
- while rhs.kind==EK_BINARY: rhs=ctx.exprs[rhs.b]
- rhs.kind in EK_UNARY,EK_ADDROF,EK_DEREF
-
-slice(use v *View,e Expr,tight bool) uses alloc:
- with tree
- gap=!tight&&e.b!=NO&&e.c!=NO&&(exprs[e.b].kind==EK_BINARY||exprs[e.c].kind==EK_BINARY)
- v.expr(e.a,11);v.put("[");v.expr(e.b,0,true);v.put(if gap: " : " else: ":");v.expr(e.c,0,true);v.put("]")
