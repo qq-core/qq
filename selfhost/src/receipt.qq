@@ -56,22 +56,12 @@ pkg reject_verify_target() int uses io:
 // --- Canonical zero-path-leak source & artifact SHA-256 hashing ---
 struct _SrcKey: key str, idx uint
 
-_is_abs(p str) bool: p.len > 0 && (p[0] == '/' || (p.len >= 3 && p[1] == ':' && (p[2] == '/' || p[2] == '\\')))
-
-_norm_key(sp *Pool, raw, root_dir str) str uses alloc:
- // Replace backslashes with `/` and strip any absolute host directory prefix.
- use tmp = str.buf_with_cap(raw.len)
- for i..raw.len { c = raw[i]; tmp.push_byte(if c == '\\': '/' as byte else: c) }
- s = sp.dup(tmp.as_str())
- if idx = str.find(s, "/std/"): return s[idx + 1..]
- if str.starts_with(s, "std/"): return s
- if root_dir.len > 0 && str.starts_with(s, root_dir):
-  rest = s[root_dir.len..]
-  if rest.len > 0 && rest[0] == '/': return rest[1..]
-  if rest.len > 0: return rest
- while str.starts_with(s, "./"): s = s[2..]
- if _is_abs(s): return path_base(s)
- s
+_source_key(sp *Pool,f const *File,win bool) str uses alloc:
+ if str.starts_with(f.sdk_name,"std/"): return f.sdk_name
+ key=if f.trap_path.len>0: f.trap_path else: source_path.trap_basename(f.path,win)
+ // Keep a local std directory separate from the SDK namespace.
+ if str.starts_with(key,"std/"): return join2(sp,"./",key)
+ key
 
 _hash_u64_le(h *crypto.Sha256, v uint):
  b byte[8]
@@ -86,15 +76,10 @@ _finish_hex(sp *Pool, h *crypto.Sha256) str uses alloc:
  sp.dup(hb.as_str())
 
 _source_sha256(sp *Pool, ctx const *Ctx, files *Vec<str>) str uses alloc:
- win = source_path.windows(files)
- rd_raw = if files.len > 0: source_path.directory(sp, files[0], win) else: ""
- use rd_b = str.buf_with_cap(rd_raw.len)
- for i..rd_raw.len { c = rd_raw[i]; rd_b.push_byte(if c == '\\': '/' as byte else: c) }
- rd = sp.dup(rd_b.as_str())
- root_dir = if _is_abs(rd): rd else: ""
+ win=source_path.windows(files)
  use keys = vec.with_cap<_SrcKey>(ctx.files.len)
  for i..ctx.files.len:
-  k = _norm_key(sp, ctx.files[i].path, root_dir)
+  k=_source_key(sp,&ctx.files[i],win)
   keys.push(_SrcKey{key=k idx=i})
  if keys.len > 1:
   keys.sort_by(|a, b| { c = str.cmp(a.key, b.key); if c != 0: c else: str.cmp(ctx.files[a.idx].src, ctx.files[b.idx].src) })
