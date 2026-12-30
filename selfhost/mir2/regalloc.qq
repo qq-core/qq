@@ -205,7 +205,7 @@ Plan._replay(m const *Mir,file RegisterFile,layouts ?const *Storage,life const [
  cursor==saves.len&&splits==cursor&&high==words&&gp.saved==saved_gp&&fp.saved==saved_fp
 
 /// Replay an allocation against the same verified body and storage.
-pkg Plan.valid(m const *Mir,file RegisterFile,layouts ?const *Storage=none) bool uses alloc:
+Plan.valid(m const *Mir,file RegisterFile,layouts ?const *Storage=none) bool uses alloc:
  use life=measure(m,layouts) else: return false
  use stack=vec.new<uint>()
  _replay(m,file,layouts,life[..],&stack)
