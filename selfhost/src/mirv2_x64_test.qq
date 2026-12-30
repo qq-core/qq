@@ -183,3 +183,43 @@ main() uses io:
  print_i(x(i,-1,2,3,4,5))
  print_i(y(i,-1,2,3,4,5))
 ",2)
+
+_mask_choice(sm *tys.Sema,fid uint,text str) uint uses alloc mem:
+ n=sm.fns.len
+ g=x64_gen.XGen{=sm fn_pos=vec.zeros<uint>(n)}
+ g.a.code.push(text)
+ use ends=vec.zeros<uint>(n)
+ use starts=vec.zeros<uint>(n)
+ use stops=vec.zeros<uint>(n)
+ use tails=vec.zeros<byte>(n)
+ use parts=mod_cache_x64_chunks.Parts{}
+ for i in fid..n:
+  ends[i]=text.len
+  if i!=fid: g.fn_pos[i]=text.len
+ count=0
+ _=mir_bridge_layout.choose(&g,&ends,&starts,&stops,tails[..],&count,&parts)
+ count
+
+test "MirV2 keeps vector masks with integer destinations across local clears":
+ src=r"pick(x int) int: x+7
+main() int: pick(5)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="mask.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ for i in 0..sm.fns.len:
+  if sm.fns[i].name!="pick": continue
+  for clear in ["","\x0f\x57\xc0\x41\x0f\x11\x02"]:
+   for op in ["\xb8\x66\x0f\xd7\xc0","\x66\x0f\xd7\xc0","\x66\x45\x0f\xd7\xc1","\x0f\x50\xc0","\x66\x44\x0f\x50\xc0"]:
+    use body=str.buf_new()
+    body.push(clear)
+    body.push("\xf3\x0f\x6f\x01")
+    body.push(op)
+    body.push("\xc3")
+    // Bytes in an integer immediate leave the scalar replacement eligible.
+    assert(_mask_choice(&sm,i,body.as_str())==((op[0]==0xb8) as uint))
+  return
+ assert(false)

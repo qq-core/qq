@@ -7,6 +7,22 @@ import mir_bridge: Body
 import x64_asm: Fix,FX_FN,R10
 import verify_x64_decode: XK_MUL,XK_XMM_LOAD,XK_XMM_STORE,XK_JMP
 
+// PMOVMSKB and MOVMSKPS/PD write integer registers, so the vector
+// write mask alone cannot distinguish them from scalar instructions.
+pkg vector_mask(text str) bool:
+ if !str.contains(text,"\x0f\xd7")&&!str.contains(text,"\x0f\x50"): return false
+ off=0
+ while off<text.len:
+  d=verify_x64_decode.decode(text.ptr,off,text.len)
+  if !d.ok||d.len==0: return true
+  end=off+d.len
+  if d.wmask!=0&&d.len>=3&&d.len<=5:
+   if text[off]==0x66: off+=1
+   if (text[off]&0xf0)==0x40: off+=1
+   if off+3==end&&text[off]==0x0f&&(text[off+1] in 0x50,0xd7)&&text[off+2]>=0xc0: return true
+  off=end
+ false
+
 pkg struct Candidates:
  table Signatures
  pos Vec<uint>
