@@ -54,6 +54,15 @@ impl Checker<'_> {
 }
 
 impl BlameScan<'_, '_> {
+    pub(super) fn raw_pointee(&self, id: ExprId) -> Option<TyId> {
+        let t = self.ck.expr_ty[id.0 as usize];
+        if t == NO_TY { return None; }
+        match *self.ck.types.get(t) {
+            Ty::Ptr { inner, .. } if self.ck.vec_buf_elem(t).is_none() => Some(inner),
+            _ => None,
+        }
+    }
+
     // Trace inferred effects into private bodies before blaming the reference.
     fn trace_inferred(&self, fid: FnId) -> bool {
         let f = &self.ck.fns[fid.0 as usize];

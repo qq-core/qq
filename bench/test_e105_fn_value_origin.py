@@ -48,6 +48,12 @@ GLOBAL = """_worker(n uint): print_u(n)
 mut callback = _worker
 main() uses state: _ = callback
 """
+ARRAY_POINTER = """call(f fn(*uint[6]), p *uint[6]): f(p)
+_read(p *uint[6]): _ = p[0]
+main():
+ a uint[6] = [0, 0, 0, 0, 0, 0]
+ call(_read, &a)
+"""
 FILE = "main.qq"
 CAST = "unsafe cast requires mem"
 
@@ -71,6 +77,12 @@ CASES = (
         missing("main", 16, 16, 28, "calling 'run_server' requires mem", "main"),
     ]),
     (REPAIRED, []),
+    (ARRAY_POINTER, [missing("main", 3, 2, 24,
+                             "raw pointer indexing requires mem. Here 'p[i]' selects a whole array. Use '(*p)[i]' for one element",
+                             "main", "_read")]),
+    (ARRAY_POINTER.replace("p[0]", "(*p)[0]"), []),
+    (ARRAY_POINTER.replace("*uint[6]", "*uint").replace("&a)", "&a[0])"),
+     [missing("main", 3, 2, 21, "raw pointer indexing requires mem", "main", "_read")]),
     (RECURSIVE, [missing("main", 6, 4, 6, CAST, "main", "_worker", "_convert")]),
     (DECLARED, [missing("main", 3, 3, 14, "taking '_worker' as a function pointer requires mem", "main")]),
     (SIBLING, [missing("main", 3, 5, 6, CAST, "main")]),

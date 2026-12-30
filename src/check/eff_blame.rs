@@ -335,11 +335,16 @@ impl BlameScan<'_, '_> {
                 self.expr(*inner, in_trust)
             }
             Expr::Index { base, idx, .. } => {
-                if self.bit == Effects::MEM && !in_trust && self.is_raw_ptr(*base) { return Some((span, "raw pointer indexing requires mem".into())); }
+                if self.bit == Effects::MEM && !in_trust && let Some(inner) = self.raw_pointee(*base) {
+                    let reason = if matches!(self.ck.types.get(inner), Ty::Array { .. }) {
+                        "raw pointer indexing requires mem. Here 'p[i]' selects a whole array. Use '(*p)[i]' for one element"
+                    } else { "raw pointer indexing requires mem" };
+                    return Some((span, reason.into()));
+                }
                 self.expr(*base, in_trust).or_else(|| self.expr(*idx, in_trust))
             }
             Expr::Slice { base, start, end } => {
-                if self.bit == Effects::MEM && !in_trust && self.is_raw_ptr(*base) { return Some((span, "raw pointer slicing requires mem".into())); }
+                if self.bit == Effects::MEM && !in_trust && self.raw_pointee(*base).is_some() { return Some((span, "raw pointer slicing requires mem".into())); }
                 self.expr(*base, in_trust).or_else(|| start.and_then(|s| self.expr(s, in_trust))).or_else(|| end.and_then(|s| self.expr(s, in_trust)))
             }
             Expr::Binary { op, lhs, rhs } => {
@@ -402,11 +407,6 @@ impl BlameScan<'_, '_> {
     fn is_ptr(&self, id: ExprId) -> bool {
         let t = self.ck.expr_ty[id.0 as usize];
         t != NO_TY && matches!(self.ck.types.get(t), Ty::Ptr { .. })
-    }
-
-    fn is_raw_ptr(&self, id: ExprId) -> bool {
-        let t = self.ck.expr_ty[id.0 as usize];
-        t != NO_TY && self.ck.vec_buf_elem(t).is_none() && matches!(self.ck.types.get(t), Ty::Ptr { .. })
     }
 
     fn call_expr(&self, id: ExprId, callee: ExprId, args: &[CallArg], span: Span, in_trust: bool) -> Option<(Span, String)> {

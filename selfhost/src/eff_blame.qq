@@ -230,13 +230,16 @@ _scan_expr(sc _Scan, id uint, in_trust bool) _Hit uses alloc mem:
  if k == EK_CAST:
   if sc.bit == EFF_MEM && !in_trust && (sm.einfo[ex.b].mem_ops & MEM_CAST) != 0: return _Hit{true, loc, "unsafe cast requires mem"}
   return _scan_expr(sc, ex.b, in_trust)
- if k == EK_INDEX:
-  if sc.bit == EFF_MEM && !in_trust { bt = sm.einfo[ex.a].ty; if bt != NO && sm.vec_buf_elem(bt) == NO && sm.is_ptr(bt): return _Hit{true, loc, "raw pointer indexing requires mem"} }
-  h = _scan_expr(sc, ex.a, in_trust); if h.ok: return h
-  return _scan_expr(sc, ex.b, in_trust)
- if k == EK_SLICE:
-  if sc.bit == EFF_MEM && !in_trust { bt = sm.einfo[ex.a].ty; if bt != NO && sm.vec_buf_elem(bt) == NO && sm.is_ptr(bt): return _Hit{true, loc, "raw pointer slicing requires mem"} }
-  h = _scan_expr(sc, ex.a, in_trust); if h.ok: return h
+ if k in EK_INDEX,EK_SLICE:
+  if sc.bit==EFF_MEM&&!in_trust:
+   bt=sm.einfo[ex.a].ty
+   if bt!=NO&&sm.is_ptr(bt)&&sm.vec_buf_elem(bt)==NO:
+    if k==EK_SLICE: return _Hit{true,loc,"raw pointer slicing requires mem"}
+    if sm.tys[sm.elem_ty(bt)].kind==K_ARRAY:
+     return _Hit{true,loc,"raw pointer indexing requires mem. Here 'p[i]' selects a whole array. Use '(*p)[i]' for one element"}
+    return _Hit{true,loc,"raw pointer indexing requires mem"}
+  h=_scan_expr(sc,ex.a,in_trust);if h.ok: return h
+  if k==EK_INDEX: return _scan_expr(sc,ex.b,in_trust)
   if ex.b != NO { h = _scan_expr(sc, ex.b, in_trust); if h.ok: return h }
   return if ex.c != NO: _scan_expr(sc, ex.c, in_trust) else: _Hit{}
  if k == EK_BINARY:
