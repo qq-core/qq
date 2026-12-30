@@ -144,7 +144,31 @@ class RuntimeTest(unittest.TestCase):
                     points = [offset + t for t in (0, 1, 2, 1_000_002, 1_000_003, 1_000_004)]
                     entry["sibling_counters"] = dict(window_ns=points,
                                                      counters=dict.fromkeys(("28", "29"), [100, 200, 100, 200]))
-            write_rows(work / "runs/byte-literal-warm.jsonl", observed)
+            samples = work / "runs/byte-literal-warm.jsonl"
+            write_rows(samples, observed)
+            saved_summary = summary_path.read_bytes()
+            with patch("run.verify"), redirect_stdout(io.StringIO()) as stdout:
+                with self.assertRaisesRegex(ValueError, "input blocks for byte-literal-warm"):
+                    report(args, require_isolation=True)
+                self.assertEqual(summary_path.read_bytes(), saved_summary)
+                self.assertEqual(stdout.getvalue(), "")
+                report(args)
+            summary = json.loads(summary_path.read_bytes())
+            self.assertEqual(summary["cpu_isolation"]["byte-literal-warm"]["status"], "qualified")
+            self.assertTrue(all(row["diagnostic"] for row in summary["results"]))
+            self.assertIn("Warm searches recorded input blocks", stdout.getvalue())
+
+            cold = [dict(row, cache="cold", samples=[dict(s, resident=0) for s in row["samples"]]) for row in observed]
+            write_rows(samples.with_name("byte-literal-cold.jsonl"), cold)
+            with patch("run.verify"), redirect_stdout(io.StringIO()) as stdout:
+                report(SimpleNamespace(work=work, tier="byte", query="literal", cache="cold"), require_isolation=True)
+            self.assertIn("560 input blocks", stdout.getvalue())
+            self.assertNotIn("diagnostic", stdout.getvalue())
+
+            for row in observed:
+                for entry in row["samples"]:
+                    entry["input_blocks"] = 0
+            write_rows(samples, observed)
             with patch("run.verify"), redirect_stdout(io.StringIO()) as stdout:
                 report(args, require_isolation=True)
             self.assertIn("Passed the sibling CPU counter checks", stdout.getvalue())
@@ -153,7 +177,6 @@ class RuntimeTest(unittest.TestCase):
             self.assertEqual(stdout.getvalue().count("  diagnostic\n"), 0)
             self.assertEqual([row["diagnostic"] for row in summary["results"]], [False] * len(programs))
 
-            samples = work / "runs/byte-literal-warm.jsonl"
             end_of_first = observed[0]["samples"][-1]["sibling_counters"]
             start_of_second = observed[1]["samples"][0]["sibling_counters"]
             first_points = start_of_second["window_ns"]

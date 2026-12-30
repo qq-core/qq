@@ -326,6 +326,7 @@ def report(args, *, require_isolation=False):
     results = []
     lines = []
     cpu_isolation = {}
+    warm_reads = []
     saved_cases = []
     for mode, k, cache in selected:
         programs = tiers(info)[mode]
@@ -336,6 +337,10 @@ def report(args, *, require_isolation=False):
         saved_cases.append(rows)
         cpu_isolation[path.stem] = isolation.assess(rows, cohort["host"])
         diagnostic = programs != checks.REPO or cpu_isolation[path.stem]["status"] != "qualified"
+        # Pages can leave the cache between the residency check and the search.
+        if cache == "warm" and any(s["input_blocks"] for row in rows for s in row["samples"]):
+            warm_reads.append(path.stem)
+            diagnostic = True
         marker = "  diagnostic" if diagnostic else ""
         for name in programs:
             data = [s for r in rows for s in r["samples"] if s["name"] == name]
@@ -360,6 +365,8 @@ def report(args, *, require_isolation=False):
     failed = [label for label, decision in cpu_isolation.items() if decision["status"] != "qualified"]
     if require_isolation and failed:
         raise ValueError(f"Sibling CPU counter checks failed for {', '.join(failed)}")
+    if require_isolation and warm_reads:
+        raise ValueError(f"Warm searches recorded input blocks for {', '.join(warm_reads)}")
     labels = ["-".join(case) for case in selected]
     comparisons = {mode: "ripgrep" if names == checks.REPO else "local-references"
                    for mode, names in tiers(info).items() if mode in selected_tiers}
@@ -380,6 +387,8 @@ def report(args, *, require_isolation=False):
             print(f"{label}  Passed the sibling CPU counter checks.")
     if "local-references" in comparisons.values():
         print("The byte tier is diagnostic. The local implementations use different regex prefilters.")
+    if warm_reads:
+        print(f"Diagnostic timing. Warm searches recorded input blocks for {', '.join(warm_reads)}.")
     print("\n".join(lines))
 
 
@@ -417,7 +426,7 @@ def main():
                            help="exit 75 between verified jobs and keep previously saved rounds")
         if action == "report":
             p.add_argument("--require-isolation", action="store_true",
-                           help="Write a summary only if every selected case passes the sibling CPU counter checks")
+                           help="Require sibling CPU checks to pass and warm searches to record zero input blocks")
     args = parser.parse_args()
     if args.action == "check":
         with tempfile.TemporaryDirectory() as tmp:
