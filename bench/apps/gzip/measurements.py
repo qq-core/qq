@@ -11,7 +11,7 @@ import tempfile
 import zlib
 from contextlib import contextmanager, nullcontext
 
-from apps.flagship import digest, order, pause_reason, rss_page_size, valid_rss, vmhwm
+from apps.flagship import digest, order, pause_reason, rss_page_size, valid_mount_records, valid_rss, vmhwm
 from apps.gzip import isolation
 from apps.gzip.commands import inline_stage
 from measure import round_orders
@@ -26,6 +26,20 @@ MIN_COMPARISON_ROUNDS = 9
 WILLIAMS = "williams"
 ROUND_TRANSITIONS = "round-transitions"
 _TRANSITION_CYCLES = {3: 6, 4: 12}
+
+
+def check_storage(mounts, *, same_input, generated_input, generated_archive):
+    if (not isinstance(mounts, dict) or set(mounts) != {"input", "timed_input", "output"}
+            or not valid_mount_records(m for m in mounts.values() if m is not None)):
+        raise ValueError("invalid gzip mount metadata")
+    # Generated files share the fresh output directory. Compression reads the original input directly.
+    original, timed, output = mounts["input"], mounts["timed_input"], mounts["output"]
+    if same_input:
+        shared = [original, timed, output if generated_input else None]
+    else:
+        shared = [output, original if generated_input else None, timed if generated_archive else None]
+    if len({mount["mount_id"] for mount in shared if mount is not None}) > 1:
+        raise ValueError("inconsistent mounts for gzip files")
 
 
 def check_corpus(profile, size):

@@ -10,13 +10,13 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from apps.flagship import (SAFETY_CHECKS, check_safety_counts, identity_json, parse_build_json, rss_page_size,
-                           valid_mount_record, valid_rss)
+                           valid_rss)
 from apps.gzip import isolation
 from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, check_executables, gnu_args,
                                 inline_stage, native_args, python_codec)
 from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, OUTPUT_UMASK, WILLIAMS, balance_block,
-                                    check_corpus, comparison_ready, compression_size_comparison, schedule,
-                                    schedule_kind, summary_rows)
+                                    check_corpus, check_storage, comparison_ready, compression_size_comparison,
+                                    schedule, schedule_kind, summary_rows)
 from apps.release import RELEASE_TARGETS
 from apps.runtime import validate_runtime
 from verify_receipts import COUNTERS, KEYS, NUMBERS
@@ -186,10 +186,9 @@ def replay(report, *, require_isolation=False):
     else:
         check_archive(timed["bytes"], source["bytes"])
     if "storage" in report:
-        mounts = report["storage"]
-        require(isinstance(mounts, dict) and set(mounts) == {"input", "timed_input", "output"}
-                and all(value is None or valid_mount_record(value) for value in mounts.values()),
-                "invalid gzip mount metadata")
+        check_storage(report["storage"], same_input=operation == "compress",
+                      generated_input=report["profile"] != "file",
+                      generated_archive=operation == "decompress" and report["level"] is not None)
 
     programs, hashes = report["programs"], report["sha256"]
     require(isinstance(programs, dict) and isinstance(hashes, dict) and len(programs) >= 2 and "qq" in programs,

@@ -333,10 +333,25 @@ def valid_mount_record(mount):
     mount_id, device, fs_type, options = (mount.get(key) for key in ("mount_id", "device", "filesystem", "vfs_options"))
     fingerprint = mount.get("super_options_sha256")
     return (type(mount_id) is int and mount_id > 0 and isinstance(device, str)
+            and re.fullmatch(r"[0-9]+:[0-9]+", device) is not None
             and isinstance(fs_type, str) and bool(fs_type)
-            and isinstance(options, list) and bool(options) and all(isinstance(option, str) for option in options)
+            and isinstance(options, list) and bool(options)
+            and all(isinstance(option, str) and option for option in options)
             and ("super_options_sha256" not in mount or
                  isinstance(fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", fingerprint) is not None))
+
+
+def valid_mount_records(records):
+    # The same mount can serve several paths. Legacy reports may omit the options digest.
+    seen = {}
+    for mount in records:
+        if not valid_mount_record(mount):
+            return False
+        known = seen.setdefault(mount["mount_id"], {})
+        for field in ("device", "filesystem", "vfs_options", "super_options_sha256"):
+            if field in mount and known.setdefault(field, mount[field]) != mount[field]:
+                return False
+    return True
 
 
 def valid_rss(kib, page_size, *, limit=1 << 64):

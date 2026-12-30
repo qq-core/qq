@@ -26,7 +26,7 @@ from apps.gzip import isolation
 from apps.gzip.commands import (LEVELS, REFERENCE_ENCODERS, check_executables, gnu_args, inline_stage,
                                 native_args, python_codec)
 from apps.gzip.measurements import (CHUNK, MIB, MIN_COMPARISON_ROUNDS, MIN_CORPUS_MIB, OUTPUT_MODE, PROFILES,
-                                    ROUND_TRANSITIONS, MeasurementPaused, check_corpus,
+                                    ROUND_TRANSITIONS, MeasurementPaused, check_corpus, check_storage,
                                     balance_block, checkpoint, compare, comparison_ready, print_summary,
                                     schedule_kind, summary_rows, verify, write_report)
 from apps.release import check_release_receipt
@@ -213,6 +213,8 @@ def measurement_storage(corpus, source, output):
             except (OSError, ValueError):
                 pass
         storage[name] = mount
+    check_storage(storage, same_input=corpus == source, generated_input=corpus == output / "mixed.bin",
+                  generated_archive=source == output / "reference.gz")
     return storage
 
 

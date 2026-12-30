@@ -21,7 +21,7 @@ from hash_references import (GROUPS, REFERENCE_MANIFEST, binary_files, copy_refe
 from hash_report import digest, tree_fingerprint
 
 from apps.flagship import (check_compiler, check_qq, checkpoint, identity_json, mount_identity, source_revision,
-                           rss_page_size, valid_mount_record, valid_rss, vmhwm)
+                           rss_page_size, valid_mount_records, valid_rss, vmhwm)
 
 BIN_NAMES = GROUPS["full"]
 MODES = ("--no-fsync", "--durable")
@@ -359,7 +359,7 @@ def validate_sample_coverage(data):
     mounts = data.get("storage")
     if not isinstance(mounts, dict) or set(mounts) != {"input_root", "output"}:
         raise ValueError("missing measurement mounts")
-    if not all(map(valid_mount_record, mounts.values())):
+    if not valid_mount_records(mounts.values()):
         raise ValueError("invalid measurement mount metadata")
     page_size = rss_page_size(data.get("host", {}))
     memory = data.get("vmhwm_kib")

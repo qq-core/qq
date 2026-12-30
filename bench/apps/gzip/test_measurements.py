@@ -20,10 +20,54 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from apps.gzip import measurements
 from apps.gzip.measurements import compare, run_job, summary_rows, write_report
+from apps.gzip.report import replay
 from apps.gzip.run import measurement_storage, python_codec, python_jobs
+from apps.gzip.test_report import recorded
 
 
 class Measurements(unittest.TestCase):
+    def test_compression_cannot_time_the_same_path_on_two_mounts(self):
+        mount = dict(mount_id=41, device="8:1", filesystem="ext4", vfs_options=["rw"])
+        other = dict(mount, mount_id=42)
+        storage = dict(input=mount, timed_input=other, output=mount)
+        with (patch("apps.gzip.run.sys.platform", "linux"),
+              patch("apps.gzip.run.mount_identity", side_effect=storage.values())):
+            with self.assertRaisesRegex(ValueError, "inconsistent mounts"):
+                measurement_storage(Path("plain"), Path("plain"), Path("out"))
+        report = recorded("compress", schema=2)
+        with self.assertRaisesRegex(ValueError, "inconsistent mounts"):
+            replay(dict(report, storage=storage))
+        decoded = recorded(schema=2)
+        self.assertEqual(replay(dict(decoded, storage=storage)), replay(decoded))
+
+    def test_generated_inputs_share_the_output_mount(self):
+        mount = dict(mount_id=41, device="8:1", filesystem="ext4", vfs_options=["rw"])
+        other = dict(mount, mount_id=42)
+        report = recorded(schema=2)
+        report["profile"] = "mixed"
+        report["input"]["path"] = "/mixed.bin"
+        report["storage"] = dict(input=other, timed_input=None, output=mount)
+        with self.assertRaisesRegex(ValueError, "inconsistent mounts"):
+            replay(report)
+        report["storage"]["input"] = None
+        report["storage"]["timed_input"] = other
+        replay(report)
+        report["level"] = 6
+        archive = report["timed_input"]
+        for job in report["programs"].values():
+            argv = job["argv"]
+            argv[argv.index(archive["path"])] = "/reference.gz"
+        archive["path"] = "/reference.gz"
+        with self.assertRaisesRegex(ValueError, "inconsistent mounts"):
+            replay(report)
+
+    def test_mount_options_match_even_if_the_first_observation_has_no_digest(self):
+        mount = dict(mount_id=41, device="8:1", filesystem="ext4", vfs_options=["rw"])
+        timed = dict(mount, super_options_sha256="a" * 64)
+        storage = dict(input=mount, timed_input=timed, output=dict(timed, super_options_sha256="b" * 64))
+        with self.assertRaisesRegex(ValueError, "invalid gzip mount"):
+            replay(dict(recorded("compress", schema=2), storage=storage))
+
     def test_report_contains_verified_rounds_and_distinct_memory_samples(self):
         names = ("qq", "gzip", "zlib-ng", "flate2")
         plain = b"sample\n" * 40
