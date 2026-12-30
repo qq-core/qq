@@ -64,6 +64,22 @@ class SavedJsonTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
             hash_report.read_reports(self.work)
 
+    def test_receipt_preserves_types_even_when_python_values_compare_equal(self):
+        report = dict(variant="small", workers=1, cpus=[0], samples=[])
+        file = hash_report.write_report(self.work, report)
+        receipt = (self.work / "results" / file).with_suffix(".receipt.json")
+        proof = json.loads(receipt.read_bytes())
+        identity = dict(reversed(proof["identity"].items()))
+        proof["identity"] = identity
+        receipt.write_text(json.dumps(proof))
+        self.assertEqual(hash_report.read_reports(self.work), [(file, report)])
+        for change in (dict(workers=True), dict(workers=1.0), dict(cpus=[False])):
+            with self.subTest(change=change):
+                proof["identity"] = identity | change
+                receipt.write_text(json.dumps(proof))
+                with self.assertRaisesRegex(ValueError, "result identity mismatch"):
+                    hash_report.read_reports(self.work)
+
     def test_prepared_host_is_unambiguous(self):
         prepared = self.work / "prepared.json"
         data = dict(host_cpus=[0], host={"runtime_settings_sha256": "0" * 64},

@@ -175,6 +175,11 @@ def write_report(work, report):
     return result_name
 
 
+def identity_json(identity):
+    # Python equality treats 1, 1.0 and True as equal even inside nested lists and objects.
+    return json.dumps(identity, sort_keys=True, allow_nan=False)
+
+
 def read_reports(work):
     dir_fd = open_results_dir(work)
     try:
@@ -205,7 +210,7 @@ def read_reports(work):
             if not isinstance(data, dict):
                 raise ValueError(f"invalid result record in {name}")
             identity = {key: value for key, value in data.items() if key != "samples"}
-            if receipt.get("identity") != identity:
+            if identity_json(receipt["identity"]) != identity_json(identity):
                 raise ValueError(f"result identity mismatch in {name}")
             records.append((name, data))
         return records
