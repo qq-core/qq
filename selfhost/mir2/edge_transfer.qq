@@ -14,9 +14,7 @@ struct Transfers:
  pairs,moves Vec<Move>
  needs_temp bool
 
-prepare(p const *Plan) Transfers uses alloc:
- n=STACK_BASE+p.words
- Transfers{words=p.words work=vec.zeros<uint>(2*n)}
+prepare(p const *Plan) Transfers: Transfers{words=p.words}
 
 _id(h Home,words uint,fp bool) ?uint:
  match h.kind:
@@ -75,7 +73,14 @@ Transfers.edge(m const *Mir,p const *Plan,block,arm uint,incoming ?Home=none) ?S
  if from=occupied:
   for pair in pairs[explicit..]:
    if pair.src==from: return none
+ finish()
+
+/// Append the pending call or edge copies. Straight-line code and empty
+/// transfers need no workspace. Later schedules reuse the same cleared rows.
+Transfers.finish() ?Span uses alloc:
  first=moves.len
+ if pairs.len==0: return Span{=first}
+ if work.len==0: work.grow_zeros(2*(STACK_BASE+words))
  scratch=schedule(&moves,work[..],STACK_BASE+words,pairs[..]) else: return none
  if scratch: needs_temp=true
  Span{=first count=moves.len-first}

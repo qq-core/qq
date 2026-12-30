@@ -4,7 +4,7 @@ import mir2/ir
 import mir2/types
 import mir2/regalloc
 import mir2/edge_transfer
-import mir2/copy_schedule: Move,schedule
+import mir2/copy_schedule: Move
 import mir_bridge: Body
 import x64_asm.*
 
@@ -138,10 +138,8 @@ Code._call(id uint,call ir.Call) bool uses alloc:
   h=plan.home_at(m.args[call.args.first+k],id)
   if h.kind!=.gp||h.index>=_REGS: return false
   copies.pairs.push(Move{src=h.index dst=k})
- first=copies.moves.len
- c=&copies
- _=schedule(&c.moves,c.work[..],edge_transfer.STACK_BASE,c.pairs[..]) else: return false
- if !_moves(ir.Span{=first count=copies.moves.len-first}): return false
+ span=copies.finish() else: return false
+ if !_moves(span): return false
  pos=a.call_rel32()
  a.add_fix(FX_FN,pos,call.callee)
  true
