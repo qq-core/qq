@@ -1310,6 +1310,7 @@ main() int uses io alloc:
 def run_elf_rv64(
     binary: Path, argv: list[bytes] | None = None, *, env: tuple[bytes, ...] = (),
     fd_step: Callable | None = None, fs_step: Callable | None = None,
+    map_step: Callable | None = None,
     affinity: bytes | None = None, slice_insns: int = 1500,
     aligned_reads: bool = False, aligned_writes: bool = False,
 ) -> tuple[int, bytes, bytes]:
@@ -1367,6 +1368,11 @@ def run_elf_rv64(
         a1 = uc.reg_read(rvc.UC_RISCV_REG_A1)
         a2 = uc.reg_read(rvc.UC_RISCV_REG_A2)
         a4 = uc.reg_read(rvc.UC_RISCV_REG_A4)
+        if map_step and nr in (215, 216, 222):
+            error = map_step(uc, nr, a0, a1, a2)
+            if error:
+                uc.reg_write(rvc.UC_RISCV_REG_A0, -error & 0xFFFF_FFFF_FFFF_FFFF)
+                return
         if fs_step and nr in (17, 56, 57, 61, 78):
             uc.reg_write(rvc.UC_RISCV_REG_A0, fs_step(uc, nr, a0, a1, a2))
             return

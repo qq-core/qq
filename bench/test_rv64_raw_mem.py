@@ -2,6 +2,7 @@
 """Check overlap, bounds, and access alignment of raw and Linux RV64 byte primitives."""
 
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -105,6 +106,48 @@ def check_raw_byte_lanes(qq, directory, profile, flags):
     print(f"PASS riscv64-raw {profile} byte-lane reads on all eight address residues")
 
 
+REALLOC = """
+main() uses alloc mem panic:
+ // The header and first payload exactly fill seventeen pages.
+ n = 17 * 4096 - 16
+ p = alloc(n)
+ for i..n: p[i] = (i * 71 + i / 257) as byte
+ q = realloc(p, n + 1)
+ for i..n: assert(q[i] == (i * 71 + i / 257) as byte)
+ q[n] = 23
+ q[n - 1] = q[n]
+ r = realloc(q, n)
+ assert(r[n - 1] == 23)
+ free(r)
+"""
+
+
+def check_realloc(qq, directory, profile, flags):
+    source = directory / "realloc.qq"
+    image = directory / f"realloc-{profile}"
+    source.write_text(REALLOC, encoding="utf-8")
+    subprocess.run([qq, "build", *flags, "--verify-output", "-t", "riscv64-linux", "-o", image, source],
+                   check=True, timeout=40, env=dict(os.environ, QQ_STD=str(ROOT / "std")))
+    attempts, releases = [], []
+
+    def remap_error(uc, nr, base, length, size):
+        if nr == 216:
+            attempts.append((base, length, size))
+            return errno.ENOMEM
+        if nr == 215:
+            releases.append((base, length))
+            uc.mem_unmap(base, length)
+
+    result = run_elf_rv64(image, map_step=remap_error, aligned_reads=True, aligned_writes=True)
+    # A failed grow must move the payload. A failed shrink keeps the full mapping.
+    small, large = 17 * 4096, 18 * 4096
+    sizes = [(old, new) for _, old, new in attempts]
+    if (result != (0, b"", b"") or sizes != [(small, large), (large, small)]
+            or attempts[0][0] == attempts[1][0]
+            or releases != [(base, length) for base, length, _ in attempts]):
+        raise AssertionError((image.name, result, attempts, releases))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -121,6 +164,8 @@ def main():
                 receipt = image.with_suffix(".json")
                 flags = ["--release"] if profile == "release" else []
                 hosted = target == "riscv64-linux"
+                if hosted:
+                    check_realloc(args.qq.resolve(), directory, profile, flags)
                 flags += ["--verify-output", "--receipt", receipt] if hosted else [
                     "--freestanding", "--stack-limit", "4096"
                 ]
