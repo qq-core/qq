@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 import time
 
+from direct_host import unique_fields
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-raw"
 EXPECTED = b"qq-os: hello PL011\r\n"
@@ -37,6 +39,35 @@ _add_one(n uint) uint!overflow:
 mut value uint=_add_one({value})?
 
 main() uint uses state: value
+"""
+
+ALLOCATOR_GRANTS = f"""import std/alloc
+
+struct Grant: data bytes,denied bool
+
+Grant.try_alloc(size,align uint) ?bytes:
+ if align!=1||denied: return none
+ data
+
+_fill(g *Grant,n uint) byte:
+ b=alloc.buffer(g,n) !oom: return 'S'
+ if b.data.len!=n||b.len!=0: return 'b'
+ if n!=0: b.try_extend("qq") !oom: return 'e'
+ b.try_push('!') !oom:
+  if b.len==n&&(n==0||b.slice()=="qq"): return '+'
+ 'f'
+
+main() uint uses mem:
+ n=load({INPUT:#x} as const *uint)
+ zero=load(({INPUT:#x}+8) as const *word)!=0
+ if n>3: return '?'
+ storage byte[3]=['a','b','c']
+ g=Grant{{data=storage[..n] denied=zero&&n==1}}
+ result=_fill(&g,if zero: 0 else: 2)
+ if zero||n==1:
+  if storage[..]!="abc": return 'w'
+ elif storage[..]!="qqc": return 'w'
+ result as uint
 """
 
 # Report a normal return or an EL1 breakpoint from the verified payload over PL011.
@@ -101,6 +132,11 @@ payload_end:
 """
 
 
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def machine(emulator):
     return [emulator, "-M", "virt", "-cpu", "cortex-a53", "-display", "none", "-monitor", "none",
             "-serial", "stdio", "-nic", "none"]
@@ -126,8 +162,7 @@ def boot(emulator, image):
                     data.extend(block)
                     if not EXPECTED.startswith(data):
                         break
-            if not (data == EXPECTED):
-                raise AssertionError((bytes(data), EXPECTED))
+            require(data == EXPECTED, (bytes(data), EXPECTED))
         finally:
             proc.terminate()
             try:
@@ -136,35 +171,34 @@ def boot(emulator, image):
                 proc.kill()
 
 
-def verified(image, receipt, profile):
+def verified(image, receipt, profile, *, indirect_calls=0):
     raw = image.read_bytes()
-    report = json.loads(receipt.read_text())
-    if not (report["target"] == TARGET and report["release"] == bool(profile) and report["backend_verified"]):
-        raise AssertionError()
-    if not (report["artifact_bytes"] == len(raw)):
-        raise AssertionError()
-    if not (report["artifact_sha256"] == hashlib.sha256(raw).hexdigest()):
-        raise AssertionError()
-    if not (report["verified_functions"] > 1 and 0 < report["verified_instructions"] * 4 < len(raw)):
-        raise AssertionError()
-    if not (report["verified_syscalls"] == report["verified_indirect_calls"] == report["reachable_extern_count"] == 0):
-        raise AssertionError()
+    report = json.loads(receipt.read_bytes(), object_pairs_hook=unique_fields)
+    require(isinstance(report, dict), report)
+    require(report.get("target") == TARGET and report.get("release") is bool(profile)
+            and report.get("backend_verified") is True, report)
+    require(report.get("artifact_sha256") == hashlib.sha256(raw).hexdigest(), report)
+    counts = {"artifact_bytes": len(raw), "verified_syscalls": 0, "reachable_extern_count": 0,
+              "verified_indirect_calls": indirect_calls}
+    require(all(type(report.get(key)) is int and report[key] == value for key, value in counts.items()), report)
+    functions, instructions = report.get("verified_functions"), report.get("verified_instructions")
+    require(type(functions) is int and functions > 1, report)
+    require(type(instructions) is int and 0 < instructions * 4 < len(raw), report)
     return report
 
 
-def trap_image(qq, work, profile, name, program):
+def build_payload(qq, work, profile, name, program, *, indirect_calls=0):
     source, image, receipt = (work / f"{name}.{ext}" for ext in ("qq", "bin", "json"))
     source.write_text(program)
     subprocess.run([qq, "build", "--freestanding", "--verify-output", "--receipt", receipt,
                     "-t", TARGET, *profile, "-o", image, source], check=True, timeout=30)
-    report = verified(image, receipt, profile)
+    report = verified(image, receipt, profile, indirect_calls=indirect_calls)
     shim, boot_image = image.with_suffix(".S"), image.with_suffix(".boot")
     shim.write_text(TRAP_SHIM.format(image=image))
     subprocess.run(["clang", "--target=aarch64-none-elf", "-nostdlib", "-fuse-ld=lld",
                     "-Wl,--oformat=binary,-Ttext=0x40080000,-e,_start", shim, "-o", boot_image],
                    check=True, timeout=30)
-    if not (boot_image.read_bytes().endswith(image.read_bytes())):
-        raise AssertionError()
+    require(boot_image.read_bytes().endswith(image.read_bytes()), "payload changed by boot shim")
     return boot_image, report
 
 
@@ -175,14 +209,12 @@ def observe(emulator, image, label, operands, outcome):
                f"loader,file={data},addr={INPUT:#x},force-raw=on"]
     result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=10)
     expected = struct.pack("<cQ", *outcome)
-    if not (result.stdout == expected):
-        raise AssertionError((label, result.stdout.hex(), expected.hex(), result.stderr))
+    require(result.stdout == expected, (label, result.stdout.hex(), expected.hex(), result.stderr))
 
 
 def check_traps(qq, work, profile, emulator):
-    image, report = trap_image(qq, work, profile, "bounds-and-division", RAM_CHECKS)
-    if not (report["bounds_retained"] == 1):
-        raise AssertionError(report)
+    image, report = build_payload(qq, work, profile, "bounds-and-division", RAM_CHECKS)
+    require(type(report.get("bounds_retained")) is int and report["bounds_retained"] == 1, report)
     for label, operands, outcome in (
         ("in bounds", (2, 0), (b"R", 0x8899AABBCCDDEEFF)),
         ("at bounds", (3, 0), (b"T", 0x05)),
@@ -194,8 +226,21 @@ def check_traps(qq, work, profile, emulator):
         observe(emulator, image, label, operands, outcome)
     for value, outcome in ((41, (b"R", 42)), (0xFFFFFFFFFFFFFFFF, (b"T", 0x11))):
         label = f"checked initializer {value}"
-        image, _ = trap_image(qq, work, profile, f"init-{value}", CHECKED_INIT.format(value=value))
+        image, _ = build_payload(qq, work, profile, f"init-{value}", CHECKED_INIT.format(value=value))
         observe(emulator, image, label, (0, 0), outcome)
+
+
+def check_allocator_grants(qq, work, profile, emulator):
+    image, _ = build_payload(qq, work, profile, "allocator-grants", ALLOCATOR_GRANTS, indirect_calls=1)
+    for label, operands, expected in (
+        ("short grant", (1, 0), "S"),
+        ("exact grant", (2, 0), "+"),
+        ("oversized grant", (3, 0), "+"),
+        ("denied empty request", (1, 1), "S"),
+        ("present empty grant", (0, 1), "+"),
+        ("oversized empty grant", (3, 1), "+"),
+    ):
+        observe(emulator, image, label, operands, (b"R", ord(expected)))
 
 
 def check(qq, work, emulator):
@@ -209,12 +254,12 @@ def check(qq, work, emulator):
         plain = image.read_bytes()
         image.unlink()
         subprocess.run([*cmd, *verify], check=True, timeout=30)
-        if not (image.read_bytes() == plain):
-            raise AssertionError()
+        require(image.read_bytes() == plain, "verification changed the image")
         verified(image, receipt, profile)
         if emulator:
             boot(emulator, image)
             check_traps(qq, work, profile, emulator)
+            check_allocator_grants(qq, work, profile, emulator)
 
     previous = image.read_bytes(), receipt.read_bytes()
     invalid = work / "invalid.qq"
@@ -230,16 +275,12 @@ def check(qq, work, emulator):
         ):
             invalid.write_text(program)
             result = subprocess.run([*build, *verify, *profile, invalid], capture_output=True, text=True, timeout=30)
-            if not (result.returncode == 1 and error in result.stderr):
-                raise AssertionError(result)
-            if not (previous == (image.read_bytes(), receipt.read_bytes())):
-                raise AssertionError()
+            require(result.returncode == 1 and error in result.stderr, result)
+            require(previous == (image.read_bytes(), receipt.read_bytes()), "build rejection changed the outputs")
         small_cmd = [*build, *verify, *profile, "--stack-limit", "1", source]
         small = subprocess.run(small_cmd, capture_output=True, timeout=30)
-        if not (small.returncode == 1 and b"error[E136]" in small.stderr):
-            raise AssertionError(small)
-        if not (previous == (image.read_bytes(), receipt.read_bytes())):
-            raise AssertionError()
+        require(small.returncode == 1 and b"error[E136]" in small.stderr, small)
+        require(previous == (image.read_bytes(), receipt.read_bytes()), "stack rejection changed the outputs")
 
 
 def main():
@@ -257,6 +298,7 @@ def main():
         check(args.qq.resolve(), Path(work), emulator)
     if emulator:
         print("PASS QEMU Cortex-A53 PL011 UART and traps 0x05, 0x10 and 0x11 in debug and release")
+        print("PASS QEMU Cortex-A53 allocator grants, including zero-capacity requests, in debug and release")
     print("PASS AArch64 raw receipts and rejected opcode, host I/O and stack below the required limit")
 
 
