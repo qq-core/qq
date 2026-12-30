@@ -206,9 +206,9 @@ impl Checker<'_> {
             self.invalidate_target(arena, sum, sc, st, recv, key, span);
             self.invalidate_target_arena(arena, sum, sc, st, recv, span);
         }
-        if any_esc {
-            self.taint_escape_target(arena, recv, span, sum, sc, st);
-        }
+        let first = self.diags.items.len();
+        if any_esc { self.taint_escape_target(arena, recv, span, sum, sc, st); }
+        let receiver = first..self.diags.items.len();
         for (ai, a) in args.iter().enumerate() {
             let pi = ord.and_then(|o| o.get(ai).copied()).unwrap_or(ai);
             let av = if let Expr::AddrOf(p) = arena.get_expr(a.value).0 { *p } else { a.value };
@@ -243,7 +243,12 @@ impl Checker<'_> {
                 self.taint_escape_arg(arena, a.value, span, sum, sc, st);
             }
             if global && !temp_global {
-                self.global_escape(sc, span, arena.get_expr(a.value).1, ai, "interface method", 0..0);
+                // An unknown name can fall back to its position. Only the first binding owns the slot.
+                let params = &self.types.ifaces[iface.0 as usize].methods[method].params;
+                let reports = if pi < 63 && params.get(pi).is_some_and(|(n, _)| {
+                    args.iter().enumerate().position(|(i, a)| a.name.as_ref().map_or(i == pi, |s| s == n)) == Some(ai)
+                }) { receiver.clone() } else { 0..0 };
+                self.global_escape(sc, span, arena.get_expr(a.value).1, ai, "interface method", reports);
             }
         }
         self.invalidate_globals(sc, st, sum.globals.iface_mut_mask(iface, method), None, key, span);

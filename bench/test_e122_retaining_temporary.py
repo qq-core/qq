@@ -47,7 +47,7 @@ def sites(marked):
     return "\n".join(source) + "\n", found["@"], found["~"]
 
 
-def check(driver, source, *, selfhost):
+def check(driver, source):
     def run(marked, *flags, msg=None, note=None, prior=None):
         text, primaries, origins = sites(marked)
         source.write_text(text, encoding="utf-8")
@@ -97,8 +97,6 @@ def check(driver, source, *, selfhost):
             + f' for i..n: saved[i]=s[i]\nok() uses alloc state: save({TEMP})\n', *flags)
         run(IMPORT + f'read(s str) uint: s.len\nok() uint uses alloc: read({TEMP})\n', *flags)
 
-    if not selfhost:
-        return
     iface = "iface Sink: put(tag uint,p *uint) uses state\nf(s Sink) uses state:\n n=1\n"
     hint = "interface method may store a local reference in a global (pass a value or borrow global data)"
     first = "argument 1 borrows local data"
@@ -116,6 +114,8 @@ def check(driver, source, *, selfhost):
     stable = iface.replace("s Sink", "s Sink,stable *uint")
     run(stable + " @s.put(p=stable,p=&n)\n", msg=via_param, prior="E121")
     run(stable + " @s.put(tag=1,p=stable,&n)\n", msg=via_param, prior="E111")
+    run(stable.replace("tag uint", "tag *uint") + " @s.put(bad=stable,tag=~&n)\n",
+        msg=hint, note="argument 2 borrows local data", prior="E121")
     # A slot outside the effect mask gives no evidence of a global store.
     names = [f"a{i}" for i in range(63)]
     wide = iface.replace(" uses state", "").replace("tag uint", ",".join(names) + " uint")
@@ -135,9 +135,9 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-retaining-temporary-") as tmp:
         source = Path(tmp) / "main.qq"
-        check(args.qqc.resolve(), source, selfhost=False)
-        check(args.qq.resolve(), source, selfhost=True)
-    print("PASS paired E122 temporary views and selfhost interface argument origins")
+        for driver in (args.qqc, args.qq):
+            check(driver.resolve(), source)
+    print("PASS paired E122 temporary views and interface argument origins")
 
 
 if __name__ == "__main__":
