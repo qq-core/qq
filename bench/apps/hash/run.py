@@ -255,9 +255,10 @@ def measure(args):
     check_rounds(rounds, size)
     fixture = prepared_fixture(info["fixtures"], variant)
     check_worker_count(args.workers, fixture.get("files"))
-    if (effective_cpus != sorted(args.cpus) or
-            not set(effective_cpus) <= set(info.get("host_cpus", []))):
-        raise ValueError("effective CPUs disagree with prepared host")
+    if effective_cpus != sorted(args.cpus):
+        raise ValueError("effective CPUs disagree with requested affinity")
+    topology = hash_isolation.read_topology(effective_cpus)
+    siblings = hash_isolation.sibling_cpus(effective_cpus, topology, info["host_cpus"])
     programs = GROUPS[state["group"]]
     built = tuple(name for name in programs if "reference_build" not in info["binaries"][name])
     measurement_host = host_info(programs, built=built)
@@ -271,8 +272,6 @@ def measure(args):
               "rounds": rounds, "schedule": f"Williams-{size}", "seed": seed, "host": measurement_host,
               "reference_sha256": fixture["manifest_sha256"],
               "input_bytes": fixture["input_bytes"], "samples": [], "vmhwm_kib": {}}
-    topology = hash_isolation.read_topology(effective_cpus)
-    siblings = hash_isolation.sibling_cpus(effective_cpus, topology)
 
     def check_placement():
         if sorted(os.sched_getaffinity(0)) != effective_cpus:
@@ -429,11 +428,8 @@ def report(args):
         for key, value in expected.items():
             if key not in data or identity_json(data[key]) != identity_json(value):
                 raise ValueError(f"{key} mismatch in {name}")
-        host_cpus = prepared.get("host_cpus")
-        if (not isinstance(host_cpus, list) or
-                not set(data["cpus"]) <= set(host_cpus)):
-            raise ValueError(f"CPU metadata mismatch in {name}")
         validate_sample_coverage(data)
+        hash_isolation.sibling_cpus(data["cpus"], data.get("cpu_topology"), prepared["host_cpus"])
         check_worker_count(data["workers"], fixture.get("files"))
         if variant not in checked:
             verified_reference(work, prepared, variant)

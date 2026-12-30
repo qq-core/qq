@@ -49,6 +49,8 @@ class CountersTest(unittest.TestCase):
                 self.assertEqual(verdict["status"], "diagnostic")
                 self.assertEqual(verdict["samples_over_limit"], [])
                 self.assertEqual(verdict["programs_over_limit"], {"qq --durable": [16]})
+                with self.assertRaisesRegex(ValueError, r"above 1% overall for qq --durable on sibling CPU 16"):
+                    ISOLATION.require_qualified(verdict, "hash")
         self.assertEqual(self.verdict(self.make_rows())["status"], "qualified")
 
     def test_saved_counter_windows_cannot_overlap_or_restart_between_rounds(self):
@@ -67,8 +69,12 @@ class CountersTest(unittest.TestCase):
         verdict = self.verdict(rows)
         self.assertEqual(verdict["samples_over_limit"], [dict(round=6, program="qq --durable", cpus=[16])])
         self.assertEqual(verdict["programs_over_limit"], {})
+        with self.assertRaisesRegex(ValueError, r"1 sample above 5%.*round 6 for qq --durable on sibling CPU 16"):
+            ISOLATION.require_qualified(verdict, "hash")
         rows[-1]["sibling_counters"] = None
         self.assertEqual(self.verdict(rows)["unavailable_samples"], [dict(round=6, program="qq --durable")])
+        with self.assertRaisesRegex(ValueError, r"missing.*round 6 for qq --durable"):
+            ISOLATION.require_qualified(self.verdict(rows), "hash")
         with self.assertRaisesRegex(ValueError, "Unexpected counters"):
             self.verdict(rows, dict(TOPOLOGY, siblings=["0"]))
 
@@ -78,6 +84,8 @@ class ReplayTest(unittest.TestCase):
         self.fixture = test_report.ReportTest()
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
+        self.fixture.info["host_cpus"] = [0, 16]
+        self.fixture.meta.write_text(json.dumps(self.fixture.info))
 
     def measure(self, busy=0):
         serial = 0
@@ -94,6 +102,23 @@ class ReplayTest(unittest.TestCase):
               patch.object(run, "run_binary", side_effect=sample)):
             run.measure(self.fixture.args)
         return serial
+
+    def test_sibling_outside_prepared_host(self):
+        fixture = self.fixture
+        fixture.args.require_isolation = True
+        self.measure()
+        saved = json.loads(fixture.result.read_bytes())
+        saved["cpu_topology"]["siblings"] = ["0,17"]
+        for sample in saved["samples"]:
+            counters = sample["sibling_counters"]["counters"]
+            counters["17"] = counters.pop("16")
+        run.hash_report.write_report(fixture.args.work, saved)
+        with self.assertRaisesRegex(ValueError, "CPU metadata"):
+            run.report(fixture.args)
+        with (patch.object(ISOLATION, "read_topology", return_value=saved["cpu_topology"]),
+              patch.object(run, "run_binary", side_effect=AssertionError("warmup started")),
+              self.assertRaisesRegex(ValueError, "CPU metadata")):
+            run.measure(fixture.args)
 
     def test_measure_and_strict_replay_use_the_same_raw_evidence(self):
         fixture = self.fixture
@@ -125,6 +150,9 @@ class ReplayTest(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()) as output:
                     run.report(fixture.args)
                 self.assertIn("Timing is diagnostic.", output.getvalue())
+                if variant == "contended":
+                    self.assertIn(f"round {row['round'] + 1} for {row['binary']} {row['mode']} on sibling CPU 16",
+                                  output.getvalue())
                 self.assertNotIn("median ms", output.getvalue())
                 fixture.args.require_isolation = True
                 with (contextlib.redirect_stdout(io.StringIO()) as output,

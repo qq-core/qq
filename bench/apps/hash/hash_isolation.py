@@ -21,8 +21,11 @@ def read_topology(cpus):
     return dict(siblings=groups, clock_ticks=os.sysconf("SC_CLK_TCK"))
 
 
-def sibling_cpus(cpus, topology):
-    return isolation.siblings(dict(topology, cpus=cpus)) if isinstance(topology, dict) else None
+def sibling_cpus(cpus, topology, host_cpus):
+    siblings = isolation.siblings(dict(topology, cpus=cpus)) if isinstance(topology, dict) else None
+    if not set(cpus).union(siblings or ()) <= set(host_cpus):
+        raise ValueError("CPU metadata mismatch with prepared host")
+    return siblings
 
 
 def run_timer(argv, *, siblings, timeout, env, umask):
@@ -54,9 +57,30 @@ def assess(data):
     return isolation.assess(rows, host)
 
 
+def _reason(verdict):
+    def where(row):
+        return f"round {row['round']} for {row['program']}"
+
+    def cpus(ids):
+        return ("sibling CPU " if len(ids) == 1 else "sibling CPUs ") + ", ".join(map(str, ids))
+
+    details = []
+    if missing := verdict.get("unavailable_samples"):
+        details.append(f"Sibling counters missing from {where(missing[0])}")
+    if samples := verdict.get("samples_over_limit"):
+        first = samples[0]
+        noun = "sample" if len(samples) == 1 else "samples"
+        details.append(f"{len(samples)} {noun} above {verdict['sample_percent']}%, "
+                       f"first in {where(first)} on {cpus(first['cpus'])}")
+    if groups := verdict.get("programs_over_limit"):
+        names = ", ".join(f"{name} on {cpus(ids)}" for name, ids in groups.items())
+        details.append(f"Activity above {verdict['program_percent']}% overall for {names}")
+    return ". ".join(details) or verdict["reason"]
+
+
 def require_qualified(verdict, label):
     if verdict["status"] != "qualified":
-        raise ValueError(f"{label} failed the sibling CPU counter checks. {verdict['reason']}")
+        raise ValueError(f"{label} failed the sibling CPU counter checks. {_reason(verdict)}")
 
 
 def save_diagnostic(work, report, error):
@@ -82,5 +106,5 @@ def announce(verdict):
     if verdict["status"] == "qualified":
         print("Passed the sibling CPU counter checks.")
         return True
-    print(f"Timing is diagnostic. {verdict['reason']}")
+    print(f"Timing is diagnostic. {_reason(verdict)}")
     return False

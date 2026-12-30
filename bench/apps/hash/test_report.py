@@ -20,9 +20,7 @@ from test_references import release_settings
 
 class ReportTest(unittest.TestCase):
     def setUp(self):
-        stack = contextlib.ExitStack()
-        self.addCleanup(stack.close)
-        work = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        work = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.args = SimpleNamespace(work=work, variant="small", workers=1, cpus=[0],
                                     rounds=run.BLOCK, require_isolation=False)
         self.meta = work / "prepared.json"
@@ -64,22 +62,24 @@ class ReportTest(unittest.TestCase):
                     versions={"go": "go version go1.27.5 linux/amd64"})
         fixture = run.hash_report.tree_metadata(self.entry.parent)
         fixture.update(manifest_bytes=ref.stat().st_size, manifest_sha256=run.digest(ref))
-        stack.enter_context(patch.dict(run.EXPECTED, small={k: v for k, v in fixture.items() if k != "tree_sha256"}))
+        self.enterContext(patch.dict(run.EXPECTED, small={k: v for k, v in fixture.items() if k != "tree_sha256"}))
         self.info = dict(base="test", host=host, sources={}, binaries=binaries, timer_sha256=run.digest(self.timer),
                          qq_compiler=dict(version="qq test", sha256="test"), qq_safety=safety,
                          fixtures=dict(small=fixture), host_cpus=[0], prod_o200k={}, test_o200k=0,
                          qq_pretty_prod_o200k=0, tokenizer_version="test")
         self.meta.write_text(json.dumps(self.info))
-        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-        stack.enter_context(patch.object(run.os, "sched_getaffinity", return_value={0}))
-        stack.enter_context(patch.object(run.os, "sched_setaffinity"))
-        stack.enter_context(patch.object(run, "runtime_libraries", return_value={}))
-        stack.enter_context(patch.object(run, "host_info", return_value=host))
-        stack.enter_context(patch.object(run, "source_snapshot", return_value={}))
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(patch.object(run.os, "sched_getaffinity", return_value={0}))
+        self.enterContext(patch.object(run.os, "sched_setaffinity"))
+        self.enterContext(patch.object(run.hash_isolation, "read_topology",
+                                       lambda cpus: dict(siblings=[None] * len(cpus), clock_ticks=100)))
+        self.enterContext(patch.object(run, "runtime_libraries", return_value={}))
+        self.enterContext(patch.object(run, "host_info", return_value=host))
+        self.enterContext(patch.object(run, "source_snapshot", return_value={}))
         self.run_binary = run.run_binary
-        stack.enter_context(patch.object(run, "run_binary", self.sample))
-        stack.enter_context(patch.object(run, "vmhwm", self.observe))
-        stack.enter_context(patch.dict(os.environ, QQ_BIN=""))
+        self.enterContext(patch.object(run, "run_binary", self.sample))
+        self.enterContext(patch.object(run, "vmhwm", self.observe))
+        self.enterContext(patch.dict(os.environ, QQ_BIN=""))
 
     def publish(self, dst):
         staged = dst.with_suffix(".tmp")
