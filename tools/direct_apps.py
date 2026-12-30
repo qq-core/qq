@@ -14,8 +14,8 @@ from apps.rg import fixtures as search
 from direct_host import MissingDependency, OutputMismatch, early_status
 
 
-def _run(command, folder, *args, status=0, stderr=b"", quiet=False):
-    p = subprocess.run([*command, *args], cwd=folder, capture_output=True, timeout=30)
+def _run(command, folder, *args, stdin=None, status=0, stderr=b"", quiet=False):
+    p = subprocess.run([*command, *args], cwd=folder, input=stdin, capture_output=True, timeout=30)
     if (p.returncode, p.stderr) != (status, stderr):
         message = f"{args!r} expected exit {status} and stderr {stderr!r}"
         raise OutputMismatch(message, p.returncode, p.stdout, p.stderr)
@@ -170,10 +170,11 @@ def _http_server(command, folder):
 def _gzip(command, folder):
     initial = set(folder.iterdir())
 
-    def run(*args, output=None, **checks):
+    def run(*args, output=None, stdout=b"", **checks):
         files = set(folder.iterdir())
         keep = {p: p.read_bytes() for p in files - initial if p != output}
-        _run(command, folder, *args, quiet=True, **checks)
+        if _run(command, folder, *args, **checks) != stdout:
+            raise ValueError(f"gzip {args!r} produced unexpected stdout")
         if output is not None:
             files.add(output)
         if set(folder.iterdir()) != files:
@@ -182,8 +183,9 @@ def _gzip(command, folder):
             if path.read_bytes() != data:
                 raise ValueError(f"gzip {args!r} changed {path.name}")
 
-    # Cross two input blocks and include a tail that does not fill a word.
-    content = bytes(range(256)) * 513 + b"last"
+    # Number the chunks so that repeating a block changes the decoded bytes.
+    chunk = bytes(range(254))
+    content = b"".join(i.to_bytes(2, "little") + chunk for i in range(513)) + b"last"
     (folder / "input").write_bytes(content)
     limit = b"qq-gzip: decoded byte limit exceeded\n"
     for level in ("1", "6", "9"):
@@ -194,6 +196,7 @@ def _gzip(command, folder):
         run("-t", archive.name, str(len(content)))
         run("-t", archive.name, str(len(content) - 1), status=1, stderr=limit)
 
+    run("-", "-", "6", stdin=content, stdout=(folder / "level-6.gz").read_bytes())
     output = folder / "plain"
     run("-d", "level-6.gz", output.name, str(len(content)), output=output)
     if output.read_bytes() != content:
@@ -201,6 +204,9 @@ def _gzip(command, folder):
 
     # A stored member spans a read. Both members share the same decoded byte limit.
     joined = gzip.compress(content[:65536], compresslevel=0, mtime=0) + gzip.compress(content[65536:], mtime=0)
+    run("-d", "-", "-", str(len(content)), stdin=joined, stdout=content)
+    run("-t", "-", str(len(content)), stdin=joined)
+    run("-t", "-", str(len(content) - 1), stdin=joined, status=1, stderr=limit)
     source = folder / "joined.gz"
     output.write_bytes(b"original")
     args = ("-d", source.name, output.name)
