@@ -230,48 +230,6 @@ impl Parser<'_> {
         sid
     }
 
-    // A nested if consumes its own else. Keep the parsed initializer for prefix recovery.
-    pub(super) fn try_let_else(&mut self, start: Span) -> Result<StmtId, (ExprId, Span)> {
-        self.bump();
-        let mut names = Vec::new();
-        while self.peek(1).kind == TokKind::Comma {
-            names.push(self.expect_ident("variable name").0);
-            self.bump();
-        }
-        let name = self.expect_ident("variable name").0;
-        self.bump();
-        let cond = self.parse_expr();
-        let init = self.arena.get_expr(cond).1;
-        if !self.at(&TokKind::Else) { return Err((cond, init)); }
-        let has_block = matches!(self.peek(1).kind, TokKind::Colon | TokKind::LBrace);
-        if has_block && !names.is_empty() {
-            names.push(name);
-            let value = self.finish_bound_else(cond, init, true);
-            return Ok(self.stmt(Stmt::Unpack { names, value, shadow: true }, start));
-        }
-        if !has_block {
-            if self.in_inline_if() && self.peek(1).kind == TokKind::If && !self.peek(1).nl_before {
-                return Err((cond, init));
-            }
-            self.diags.error("E010", self.cur().span, "optional 'let' bindings require 'else:' or 'else { ... }'");
-            self.bump();
-            if self.at(&TokKind::Newline) && self.peek(1).kind == TokKind::Indent {
-                self.bump(); self.bump(); self.recover_indent();
-            } else if !self.at_stmt_end() {
-                // Read one statement to keep adjacent statements outside recovery.
-                let errors = self.diags.items.len();
-                self.parse_stmt();
-                let limit = self.diags.items.drain(errors..).find(|d| d.code == "E020");
-                self.diags.items.extend(limit);
-            }
-            return Ok(self.stmt(Stmt::Expr(cond), start));
-        }
-        let value = self.finish_bound_else(cond, init, true);
-        // Keep an owning wildcard live for cleanup without introducing a readable name.
-        let name = if name == "_" { "$discard".into() } else { name };
-        Ok(self.stmt(Stmt::DeclVar { name, ty: None, value: Some(value) }, start))
-    }
-
     pub(super) fn parse_same_line_annotation(&mut self, allow_expr_literals: bool) -> Option<TypeExpr> {
         let end = self.pos + self.tokens.iter().skip(self.pos).take(64).take_while(|t| {
             !t.nl_before && !matches!(t.kind, TokKind::Newline | TokKind::Semi)
@@ -402,31 +360,29 @@ impl Parser<'_> {
         Some((op, value))
     }
 
-    /// Braced blocks have newlines but no indentation tokens.
     pub(super) fn parse_assigned_value(&mut self) -> ExprId {
-        if !self.eat(&TokKind::Newline) { return self.parse_bound_value(); }
+        self.assigned_value(Self::parse_bound_value).unwrap_or_else(|| self.expr(Expr::Int(0), self.prev_span))
+    }
+
+    /// Keep the initializer and any fallback in the same indentation frame.
+    pub(super) fn assigned_value<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        if !self.eat(&TokKind::Newline) { return Some(read(self)); }
         let braced = self.brace_depth > 0;
         let missing = if braced {
             self.at_stmt_end() || matches!(self.cur().kind, TokKind::Comma | TokKind::Else | TokKind::Elif)
         } else { !self.eat(&TokKind::Indent) };
         if missing {
             self.diags.error("E016", self.prev_span, "expected indented expression after assignment");
-            return self.expr(Expr::Int(0), self.prev_span);
+            return None;
         }
-        let value = self.with_delim(false, false, |p| p.with_spaced_record(!braced, Self::parse_bound_value));
-        if braced { return value; }
-        self.skip_nl();
-        if !self.eat(&TokKind::Dedent) && !self.at(&TokKind::Eof) {
-            self.diags.error("E016", self.cur().span, "expected only one indented expression");
-            let mut depth = 1;
-            while depth > 0 && !self.at(&TokKind::Eof) {
-                match self.bump().kind {
-                    TokKind::Indent => depth += 1,
-                    TokKind::Dedent => depth -= 1,
-                    _ => {}
-                }
+        let value = self.with_delim(false, false, |p| p.with_spaced_record(!braced, read));
+        if !braced {
+            self.skip_nl();
+            if !self.eat(&TokKind::Dedent) && !self.at(&TokKind::Eof) {
+                self.diags.error("E016", self.cur().span, "expected only one indented expression");
+                self.recover_indent();
             }
         }
-        value
+        Some(value)
     }
 }

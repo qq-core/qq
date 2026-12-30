@@ -1,4 +1,4 @@
-use crate::ast::{Expr, Stmt, StmtId};
+use crate::ast::{Expr, ExprId, Stmt, StmtId};
 use crate::lexer::TokKind;
 use crate::span::{Fix, Span};
 
@@ -11,14 +11,16 @@ impl Parser<'_> {
             || (self.peek(off + 1).ws_before && self.starts_type_at(self.pos + off + 1))
     }
 
-    fn let_guard_eq(&self) -> bool {
-        let mut off = 1;
-        while matches!(self.peek(off).kind, TokKind::Ident(_)) && self.peek(off + 1).kind == TokKind::Comma {
-            off += 2;
+    // A prefix can be wrong even when the following binding is well formed.
+    fn binding_op(&self, mut off: usize) -> Option<usize> {
+        while matches!(self.peek(off).kind, TokKind::Ident(_)) {
+            match self.peek(off + 1).kind {
+                TokKind::Comma => off += 2,
+                TokKind::Eq | TokKind::ColonEq => return Some(off + 1),
+                _ => break,
+            }
         }
-        matches!(self.peek(off).kind, TokKind::Ident(_)) && self.peek(off + 1).kind == TokKind::Eq
-            && !matches!(self.peek(off + 2).kind,
-                TokKind::Newline | TokKind::Semi | TokKind::Dedent | TokKind::RBrace | TokKind::Eof)
+        None
     }
 
     /// Accept an optional binding or recover a misplaced local prefix.
@@ -34,57 +36,54 @@ impl Parser<'_> {
             *start = self.cur().span;
             return None;
         }
-        let guard = matches!(&self.cur().kind, TokKind::Ident(s) if s == "let") && self.let_guard_eq();
-        let tuple_guard = guard && self.peek(2).kind == TokKind::Comma;
-        let (is_let, has_mut, next_off) = match &self.cur().kind {
-            TokKind::Mut if self.starts_local_binding(1) => (false, true, 1usize),
-            TokKind::Ident(s) if s == "let" => {
-                if self.peek(1).kind == TokKind::Mut && self.starts_local_binding(2) {
-                    (true, true, 2)
-                } else if guard || self.starts_local_binding(1) {
-                    (true, false, 1)
-                } else {
-                    return None;
-                }
-            }
+        let (is_let, has_mut) = match &self.cur().kind {
+            TokKind::Mut => (false, true),
+            TokKind::Ident(s) if s == "let" => (true, self.peek(1).kind == TokKind::Mut),
             _ => return None,
         };
+        let off = if is_let && has_mut { 2 } else { 1 };
+        let op = self.binding_op(off);
+        if op.is_none() && !self.starts_local_binding(off) { return None; }
         let sp = self.cur().span;
-        let next = self.peek(next_off).span;
-        let has_colon = self.peek(next_off + 1).kind == TokKind::Colon;
-        let prev_end = self.peek(next_off - 1).span.end;
-        let mut plain = None;
-        if guard {
-            match self.try_let_else(sp) { Ok(sid) => return Some(sid), Err(rhs) => plain = Some(rhs) }
-        }
-        let msg = if is_let {
+        let prev = self.peek(off - 1).span;
+        let next = self.peek(off).span;
+        let has_colon = self.peek(off + 1).kind == TokKind::Colon;
+        let tuple = self.peek(off + 1).kind == TokKind::Comma;
+        let first = self.arena.exprs.len();
+        let errors = self.diags.items.len();
+        let plain = if let Some(op) = op
+            && !matches!(self.peek(op + 1).kind, TokKind::Semi | TokKind::Dedent | TokKind::RBrace | TokKind::Eof)
+        {
+            let canonical = is_let && !has_mut && self.peek(op).kind == TokKind::Eq;
+            match self.try_let_else(sp, off, canonical) {
+                Ok(id) => return Some(id),
+                Err(value) => Some(value),
+            }
+        } else { None };
+        // A final inline arm can consume a guard that looks like the binding's fallback.
+        let guarded = self.arena.exprs[first..].iter().any(|(e, _)|
+            matches!(e, Expr::IfExpr { cond_bind: Some(name), .. } if name == "$v"));
+        let msg = if guarded {
+            "write 'x = ...' for a local or 'let x = (value) else: ...' for an optional binding"
+        } else if is_let {
             "ordinary locals do not use 'let' or 'mut'. Write 'x = ...'"
         } else {
             "locals in qq are mutable by default: write 'x = ...'"
         };
-        let mut old = String::new();
-        if is_let { old.push_str("let"); }
-        if is_let && has_mut {
-            let gap = self.peek(1).span.start.saturating_sub(sp.end) as usize;
-            for _ in 0..gap { old.push(' '); }
-            old.push_str("mut");
-        } else if !is_let {
-            old.push_str("mut");
-        }
-        let tail = next.start.saturating_sub(prev_end) as usize;
-        for _ in 0..tail { old.push(' '); }
-        // Only attach an automatic fix when tokens sit on one line with plain ASCII spaces.
-        if next.start > sp.start && old.len() == (next.start - sp.start) as usize
-            && !has_colon && !self.in_inline_if() && !tuple_guard
-        {
-            self.diags.error_fix("E010", sp, msg, Fix { line: 0, at: sp.start as usize, old, new: String::new() });
+        // Only replace the actual prefix and plain spaces, never an intervening comment.
+        let old = self.source.and_then(|src| {
+            let spaces = |a: u32, b: u32| src.src.get(a as usize..b as usize)
+                .is_some_and(|gap| gap.bytes().all(|c| c == b' '));
+            if !spaces(prev.end, next.start) || off == 2 && !spaces(sp.end, prev.start) { return None; }
+            src.src.get(sp.start as usize..next.start as usize)
+        });
+        let complete = (op.is_none() || plain.is_some()) && errors == self.diags.items.len();
+        if complete && !guarded && !has_colon && !self.in_inline_if() && !tuple && let Some(old) = old {
+            self.diags.error_fix("E010", sp, msg, Fix { line: 0, at: sp.start as usize, old: old.into(), new: String::new() });
         } else {
             self.diags.error("E010", sp, msg);
         }
-        if let Some((cond, init)) = plain {
-            let value = self.finish_bound_else(cond, init, false);
-            return Some(self.stmt(Stmt::Expr(value), sp));
-        }
+        if let Some(value) = plain { return Some(self.stmt(Stmt::Expr(value), sp)); }
         self.bump();
         if is_let && has_mut { self.bump(); }
         if has_colon {
@@ -94,5 +93,65 @@ impl Parser<'_> {
         }
         *start = self.cur().span;
         None
+    }
+
+    // Err carries the already parsed ordinary initializer for the prefix diagnostic.
+    fn try_let_else(&mut self, start: Span, off: usize, canonical: bool) -> Result<StmtId, ExprId> {
+        for _ in 0..off { self.bump(); }
+        let mut names = Vec::new();
+        while self.peek(1).kind == TokKind::Comma {
+            names.push(self.expect_ident("variable name").0);
+            self.bump();
+        }
+        let name = self.expect_ident("variable name").0;
+        self.bump();
+        let inline = self.in_inline_if() && (!self.at(&TokKind::Newline) || self.brace_depth > 0);
+        self.assigned_value(|p| {
+            // Nested if expressions consume their own else first.
+            let cond = p.parse_expr();
+            p.set_in_inline_if(inline);
+            let next = p.peek(1);
+            let block = matches!(next.kind, TokKind::Colon | TokKind::LBrace);
+            let outer_else = inline && (next.kind == TokKind::If && !next.nl_before || !canonical && block);
+            if !p.at(&TokKind::Else) || outer_else {
+                p.check_stmt_trailing_habit();
+                return Err(cond);
+            }
+            if !canonical || !block {
+                if canonical {
+                    p.diags.error("E010", p.cur().span, "optional 'let' bindings require 'else:' or 'else { ... }'");
+                } else {
+                    p.diags.error("E010", start, "write 'let name = value else: ...' or 'let name = value else { ... }' for an optional binding");
+                }
+                p.recover_let_else(block);
+                return Ok(p.stmt(Stmt::Expr(cond), start));
+            }
+            let value = p.finish_bound_else(cond, p.arena.get_expr(cond).1, true);
+            if !names.is_empty() {
+                names.push(name);
+                return Ok(p.stmt(Stmt::Unpack { names, value, shadow: true }, start));
+            }
+            // Keep an owning wildcard live for cleanup without introducing a readable name.
+            let name = if name == "_" { "$discard".into() } else { name };
+            Ok(p.stmt(Stmt::DeclVar { name, ty: None, value: Some(value) }, start))
+        }).unwrap_or_else(|| {
+            let bad = self.expr(Expr::Int(0), self.prev_span);
+            Ok(self.stmt(Stmt::Expr(bad), start))
+        })
+    }
+
+    fn recover_let_else(&mut self, block: bool) {
+        self.bump();
+        if self.at(&TokKind::Newline) && self.peek(1).kind == TokKind::Indent {
+            self.bump();
+            self.bump();
+            self.recover_indent();
+        } else if !self.at_stmt_end() {
+            // Ignore fixes inside this fallback and keep depth errors and the next statement.
+            let errors = self.diags.items.len();
+            if block { self.parse_block(); } else { self.parse_stmt(); }
+            let limit = self.diags.items.drain(errors..).find(|d| d.code == "E020");
+            self.diags.items.extend(limit);
+        }
     }
 }

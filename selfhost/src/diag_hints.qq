@@ -47,7 +47,7 @@ check_top_transfer_habit(p *Parser) uint uses alloc mem io:
   next=p.peek(1)
   msg="functions in qq omit 'func': write 'name(...):'"
   ok_fix=(next.start > t.start&&p.file < p.ctx.files.len&&
-   _plain_spaces(p.ctx.files[p.file].src,t.start+t.len,next.start))
+   plain_spaces(p.ctx.files[p.file].src,t.start+t.len,next.start))
   if ok_fix: err_fix_at(p.ctx,"E010",p.file,t.line,t.col,msg,FX_REPLACE,t.start,"",next.start)
   else: err_code(p.ctx,"E010",p.file,t.line,t.col,msg)
   p.bump()
@@ -63,68 +63,10 @@ eat_pipe_effect_sep(p *Parser,allow_forward bool) bool uses alloc mem io:
   FX_REPLACE,t.start," ",t.start+1)
  true
 
-_starts_local_binding(p *Parser,off uint) bool:
- if p.peek_kind(off)!=TK_IDENT: return false
- k1=p.peek_kind(off+1)
- (k1 in TK_EQ,TK_COLONEQ,TK_COLON)||(p.peek(off+1).ws&&p.starts_ty_at(p.pos+off+1))
-
-_plain_spaces(raw str,a,b uint) bool:
+pkg plain_spaces(raw str,a,b uint) bool:
  if b < a||b > raw.len: return false
  for i in a..b: if raw[i]!=' ': return false
  true
-
-// Return a completed statement, or NO to resume after any misplaced prefix.
-strip_local_binding_prefix(p *Parser) uint uses alloc mem io:
- if p.type_tail!=0||p.pos>=p.toks.len: return NO
- t0=p.cur();k0=t0.kind;is_let_tok=k0==TK_IDENT&&t0.text=="let"
- t0_line=t0.line;t0_col=t0.col;t0_start=t0.start;t0_len=t0.len
- guard=is_let_tok&&plet.guard_eq(p)
- tuple_guard=guard&&p.peek_kind(2)==TK_COMMA
- if k0==TK_CONST&&p.peek(1).line==t0_line&&_starts_local_binding(p,1)&&!(p.peek_kind(2) in TK_COLON,TK_COLONEQ):
-  p.pos++
-  err_code(p.ctx,"E010",p.file,t0_line,t0_col,
-   "declare constants at module scope or write 'name Type = value' for a local binding")
-  return NO
- is_let=false;has_mut=false;next_off=0
- if k0==TK_MUT&&_starts_local_binding(p,1):
-  has_mut=true;next_off=1
- elif is_let_tok:
-  if p.peek_kind(1)==TK_MUT&&_starts_local_binding(p,2):
-   is_let=true;has_mut=true;next_off=2
-  elif guard||_starts_local_binding(p,1):
-   is_let=true;next_off=1
-  else: return NO
- else: return NO
- next=p.peek(next_off);next_start=next.start
- has_colon=p.peek_kind(next_off+1)==TK_COLON
- prev=p.peek(next_off - 1)
- prev_start=prev.start;prev_end=prev.start+prev.len
- plain=NO
- if guard:
-  id,cond=pstmt.try_let_else(p,t0_line,t0_col)
-  if id!=NO: return id
-  plain=cond
- msg=if is_let: "ordinary locals do not use 'let' or 'mut'. Write 'x = ...'"
- else: "locals in qq are mutable by default: write 'x = ...'"
- ok_fix=false
- if !has_colon&&!p.in_inline_if&&!tuple_guard&&next_start > t0_start&&p.file < p.ctx.files.len:
-  raw=p.ctx.files[p.file].src
-  ok_fix=_plain_spaces(raw,prev_end,next_start)
-  if ok_fix&&is_let&&has_mut: ok_fix=_plain_spaces(raw,t0_start+t0_len,prev_start)
- if ok_fix: err_fix_at(p.ctx,"E010",p.file,t0_line,t0_col,msg,FX_REPLACE,t0_start,"",next_start)
- else: err_code(p.ctx,"E010",p.file,t0_line,t0_col,msg)
- if plain!=NO:
-  if p.at(TK_ELSE): plain=pstmt.finish_bound_else(p,plain)
-  else: check_stmt_trailing_habit(p)
-  st=mk_s(SK_EXPR,p.file,t0_line,t0_col);st.a=plain
-  return add_s(p.ctx,st)
- p.bump()
- if is_let&&has_mut: p.bump()
- if has_colon:
-  p.recover_line()
-  st=mk_s(SK_EXPR,p.file,t0_line,t0_col);st.a=p.bad_e()
-  return add_s(p.ctx,st)
- NO
 
 _unpack_comma(p *Parser,before uint) bool uses alloc mem io:
  ctx=p.ctx

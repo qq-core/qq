@@ -1,18 +1,104 @@
-/// Parse optional let bindings and recover a missing fallback delimiter.
+/// Parse optional bindings with the same initializer layout as ordinary assignments.
 
 import ast.*;import prs.*;import tok.*
 
-pkg guard_eq(p *Parser) bool:
- i=1
- while p.peek_kind(i)==TK_IDENT:
-  k=p.peek_kind(i+1)
-  if k==TK_EQ: return !(p.peek_kind(i+2) in TK_NL,TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF)
-  if k!=TK_COMMA: return false
-  i+=2
- false
+_starts_local_binding(p *Parser,off uint) bool:
+ if p.peek_kind(off)!=TK_IDENT: return false
+ k1=p.peek_kind(off+1)
+ (k1 in TK_EQ,TK_COLONEQ,TK_COLON)||(p.peek(off+1).ws&&p.starts_ty_at(p.pos+off+1))
 
-pkg parse(p *Parser,ln,col uint) (uint,uint) uses alloc mem io:
+_binding_op(p *Parser,off uint) uint:
+ while p.peek_kind(off)==TK_IDENT:
+  k=p.peek_kind(off+1)
+  if k in TK_EQ,TK_COLONEQ: return off+1
+  if k!=TK_COMMA: break
+  off+=2
+ NO
+
+// Return a completed statement, or NO to resume after any misplaced prefix.
+pkg parse(p *Parser) uint uses alloc mem io:
+ if p.type_tail!=0||p.pos>=p.toks.len: return NO
+ t0=p.cur();k0=t0.kind;is_let=k0==TK_IDENT&&t0.text=="let"
+ if !is_let&&k0!=TK_MUT&&k0!=TK_CONST: return NO
+ t0_line=t0.line;t0_col=t0.col
+ t0_start=t0.start;t0_len=t0.len
+ if k0==TK_CONST:
+  if p.peek(1).line!=t0_line||!_starts_local_binding(p,1)||(p.peek_kind(2) in TK_COLON,TK_COLONEQ): return NO
+  p.pos++
+  err_code(p.ctx,"E010",p.file,t0_line,t0_col,
+   "declare constants at module scope or write 'name Type = value' for a local binding")
+  return NO
+ has_mut=if is_let: p.peek_kind(1)==TK_MUT else: k0==TK_MUT
+ off=if is_let&&has_mut: 2 else: 1
+ op=_binding_op(p,off)
+ if op==NO&&!_starts_local_binding(p,off): return NO
+ next=p.peek(off);next_start=next.start
+ has_colon=p.peek_kind(off+1)==TK_COLON
+ tuple=p.peek_kind(off+1)==TK_COMMA
+ prev=p.peek(off - 1)
+ prev_start=prev.start;prev_end=prev.start+prev.len
+ first=p.ctx.ifs.len;errors=p.ctx.errs
+ plain=NO
+ if op!=NO&&!(p.peek_kind(op+1) in TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF):
+  canonical=is_let&&!has_mut&&p.peek_kind(op)==TK_EQ
+  id,cond=_parse_binding(p,t0_line,t0_col,off,canonical)
+  if id!=NO: return id
+  plain=cond
+ // A final inline arm can consume a guard that looks like the binding's fallback.
+ guarded=false
+ for i in first..p.ctx.ifs.len:
+  if p.ctx.ifs[i].bind=="$v":
+   guarded=true
+   break
+ msg=if guarded: "write 'x = ...' for a local or 'let x = (value) else: ...' for an optional binding"
+ elif is_let: "ordinary locals do not use 'let' or 'mut'. Write 'x = ...'"
+ else: "locals in qq are mutable by default: write 'x = ...'"
+ ok_fix=false
+ complete=(op==NO||plain!=NO)&&errors==p.ctx.errs
+ if complete&&!guarded&&!has_colon&&!p.in_inline_if&&!tuple&&next_start > t0_start&&p.file < p.ctx.files.len:
+  raw=p.ctx.files[p.file].src
+  ok_fix=diag_hints.plain_spaces(raw,prev_end,next_start)
+  if ok_fix&&is_let&&has_mut: ok_fix=diag_hints.plain_spaces(raw,t0_start+t0_len,prev_start)
+ if ok_fix: err_fix_at(p.ctx,"E010",p.file,t0_line,t0_col,msg,FX_REPLACE,t0_start,"",next_start)
+ else: err_code(p.ctx,"E010",p.file,t0_line,t0_col,msg)
+ if plain!=NO:
+  st=mk_s(SK_EXPR,p.file,t0_line,t0_col);st.a=plain
+  return add_s(p.ctx,st)
  p.bump()
+ if is_let&&has_mut: p.bump()
+ if has_colon:
+  p.recover_line()
+  st=mk_s(SK_EXPR,p.file,t0_line,t0_col);st.a=p.bad_e()
+  return add_s(p.ctx,st)
+ NO
+
+struct RhsFrame: saved SubFlags,braced bool,bad uint
+
+_open_wrapped_rhs(p *Parser) RhsFrame uses alloc mem io:
+ nl=p.bump();braced=p.brace_depth>0
+ missing=if braced: p.at_stmt_end()||(p.peek_kind(0) in TK_COMMA,TK_ELSE,TK_ELIF) else: !p.eat(TK_INDENT)
+ if missing:
+  err_code(p.ctx,"E016",p.file,nl.line,nl.col,"expected indented expression after assignment")
+  return RhsFrame{bad=add_e(p.ctx,mk_e(EK_INT,p.file,nl.line,nl.col))}
+ RhsFrame{saved=p.enter_sub(false,!braced) =braced bad=NO}
+
+_close_wrapped_rhs(p *Parser,f RhsFrame) uses alloc mem io:
+ p.leave_sub(f.saved)
+ if f.braced: return
+ p.skip_nl()
+ if !p.eat(TK_DEDENT)&&!p.at(TK_EOF):
+  err_code(p.ctx,"E016",p.file,p.cur_line(),p.cur_col(),"expected only one indented expression")
+  p.recover_indent()
+
+pkg assigned_wrapped_value(p *Parser) uint uses alloc mem io:
+ frame=_open_wrapped_rhs(p)
+ if frame.bad!=NO: return frame.bad
+ value=pstmt.parse_bound_value(p)
+ _close_wrapped_rhs(p,frame)
+ value
+
+_parse_binding(p *Parser,ln,col,off uint,canonical bool) (uint,uint) uses alloc mem io:
+ p.pos+=off
  name=p.bump_str()
  names=Span{0 0}
  if p.at(TK_COMMA):
@@ -23,28 +109,29 @@ pkg parse(p *Parser,ln,col uint) (uint,uint) uses alloc mem io:
    p.ctx.strs.push(part)
   names=Span{start p.ctx.strs.len-start}
  p.bump()
- // A nested if takes its own else. Keep the initializer for prefix recovery.
+ if !p.at(TK_NL): return _binding_stmt(p,ln,col,name,names,canonical,p.in_inline_if)
+ frame=_open_wrapped_rhs(p)
+ if frame.bad!=NO:
+  return (add_s(p.ctx,Stmt{kind=SK_EXPR file=p.file line=ln =col a=frame.bad}),NO)
+ st,value=_binding_stmt(p,ln,col,name,names,canonical,frame.braced&&frame.saved.in_inline_if)
+ _close_wrapped_rhs(p,frame)
+ (st,value)
+
+_binding_stmt(p *Parser,ln,col uint,name str,names Span,canonical,inline_if bool) (uint,uint) uses alloc mem io:
+ // Nested if expressions consume their own else first.
  cond=pexpr.parse_expr(p)
- if !p.at(TK_ELSE): return (NO,cond)
- if !(p.peek_kind(1) in TK_COLON,TK_LBRACE):
-  // The kind check establishes the next token exists. Read only its line.
-  if p.in_inline_if&&p.peek_kind(1)==TK_IF&&p.cur_line()==p.toks[p.pos+1].line: return (NO,cond)
-  p.perr("optional 'let' bindings require 'else:' or 'else { ... }'","E010")
-  p.bump()
-  if p.at(TK_NL)&&p.peek_kind(1)==TK_INDENT:
-   p.pos+=2
-   p.recover_indent()
-  elif !p.at_stmt_end():
-   // Read one statement to keep adjacent statements outside recovery and retain depth errors.
-   recovering=p.ctx.recovering_stmt
-   errors=p.ctx.errs;first=p.ctx.diags.len
-   p.ctx.recovering_stmt=true
-   _=pstmt.parse_stmt(p)
-   p.ctx.recovering_stmt=recovering
-   p.ctx.errs=errors+(p.ctx.diags.len-first)
-  st=mk_s(SK_EXPR,p.file,ln,col)
-  st.a=cond
-  return (add_s(p.ctx,st),NO)
+ p.in_inline_if=inline_if
+ next=p.peek_kind(1)
+ block=next in TK_COLON,TK_LBRACE
+ outer_else=inline_if&&((next==TK_IF&&p.cur_line()==p.toks[p.pos+1].line)||(!canonical&&block))
+ if !p.at(TK_ELSE)||outer_else:
+  diag_hints.check_stmt_trailing_habit(p)
+  return (NO,cond)
+ if !canonical||!block:
+  if canonical: p.perr("optional 'let' bindings require 'else:' or 'else { ... }'","E010")
+  else: err_code(p.ctx,"E010",p.file,ln,col,"write 'let name = value else: ...' or 'let name = value else { ... }' for an optional binding")
+  _recover_else(p,block)
+  return (add_s(p.ctx,Stmt{kind=SK_EXPR file=p.file line=ln =col a=cond}),NO)
  value=pstmt.finish_bound_else(p,cond,true)
  if names.n!=0:
   st=mk_s(SK_UNPACK,p.file,ln,col)
@@ -59,3 +146,18 @@ pkg parse(p *Parser,ln,col uint) (uint,uint) uses alloc mem io:
  // Keep an owning wildcard live for cleanup without introducing a readable name.
  st.s=if name=="_": "$discard" else: name
  (add_s(p.ctx,st),NO)
+
+_recover_else(p *Parser,delimited bool) uses alloc mem io:
+ p.bump()
+ if p.at(TK_NL)&&p.peek_kind(1)==TK_INDENT:
+  p.pos+=2
+  p.recover_indent()
+ elif !p.at_stmt_end():
+  // Ignore fixes inside this fallback and keep depth errors and the next statement.
+  recovering=p.ctx.recovering_stmt
+  errors=p.ctx.errs;first=p.ctx.diags.len
+  p.ctx.recovering_stmt=true
+  if delimited: _=pstmt.parse_block(p)
+  else: _=pstmt.parse_stmt(p)
+  p.ctx.recovering_stmt=recovering
+  p.ctx.errs=errors+(p.ctx.diags.len-first)

@@ -213,8 +213,6 @@ finish_bound_else(p *Parser, cond uint, binding bool=false) uint uses alloc mem 
   else: exit = phead.failure(p)
  eb=p.one_id(exit);wrap_opt_else(p,cond,eb,marker)
 
-pkg try_let_else(p *Parser,ln,col uint) (uint,uint): plet.parse(p,ln,col)
-
 parse_bound_value(p *Parser) uint uses alloc mem io:
  cond = pexpr.parse_expr(p)
  if p.at(TK_ELSE): return finish_bound_else(p,cond)
@@ -223,23 +221,12 @@ parse_bound_value(p *Parser) uint uses alloc mem io:
 
 _assigned_value(p *Parser) uint uses alloc mem io:
  if !p.at(TK_NL): return parse_bound_value(p)
- nl = p.bump(); braced = p.brace_depth>0
- missing = if braced: p.at_stmt_end() || (p.peek_kind(0) in TK_COMMA,TK_ELSE,TK_ELIF) else: !p.eat(TK_INDENT)
- if missing:
-  err_code(p.ctx, "E016", p.file, nl.line, nl.col, "expected indented expression after assignment")
-  return add_e(p.ctx, mk_e(EK_INT, p.file, nl.line, nl.col))
- sf=p.enter_sub(false,!braced);v=parse_bound_value(p);p.leave_sub(sf)
- if braced: return v
- p.skip_nl()
- if !p.eat(TK_DEDENT) && !p.at(TK_EOF):
-  err_code(p.ctx, "E016", p.file, p.cur_line(), p.cur_col(), "expected only one indented expression")
-  p.recover_indent()
- v
+ plet.assigned_wrapped_value(p)
 
 _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
  if !scoped:
   before = p.pos
-  sid = diag_hints.strip_local_binding_prefix(p)
+  sid=plet.parse(p)
   if sid != NO: return sid
   if p.pos != before { ln = p.cur_line(); col = p.cur_col() }
   if p.at(TK_LPAREN) { up = _try_unpack(p, ln, col, parens=true); if up != NO: return up }

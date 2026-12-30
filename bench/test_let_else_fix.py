@@ -18,6 +18,7 @@ SHADOW = b"""pick(o ?uint) uint:
 main() uint: pick(3)
 """
 MESSAGE = "optional 'let' bindings require 'else:' or 'else { ... }'"
+SPELLING = "write 'let name = value else: ...' or 'let name = value else { ... }' for an optional binding"
 TUPLE = """mut trace=0
 struct Mark: digit uint
 Mark.close() uses state: trace=trace*10+digit
@@ -89,7 +90,7 @@ def check(exe, path, status, *flags):
     return row
 
 
-def check_missing_block(exe, path, source):
+def check_no_fix(exe, path, source, message=MESSAGE):
     parts = source.split(b"@")
     raw = b"".join(parts)
     path.write_bytes(raw)
@@ -98,8 +99,8 @@ def check_missing_block(exe, path, source):
     for part in parts[:-1]:
         before += part
         line, col = 1 + before.count(b"\n"), len(before.rsplit(b"\n", 1)[-1]) + 1
-        expected.append(("E010", line, col, MESSAGE))
-    for flags in ((), ("--fix", "--dry-run"), ("--fix",)):
+        expected.append(("E010", line, col, message))
+    for flags in ((), ("--fix", "--dry-run"), ("--fix",), ("--fix", "--atomic")):
         row = check(exe, path, 1, *flags)
         errors = [(e["code"], e["line"], e["col"], e["msg"]) for e in row["errors"]]
         require(errors == expected, row)
@@ -107,10 +108,59 @@ def check_missing_block(exe, path, source):
         require(not row.get("edits") and path.read_bytes() == raw, row)
 
 
+def check_binding_prefixes(exe, path):
+    for binding in (
+        b"@let mut x=o else return 0",
+        b"@let x:=o else: return 0",
+        b"@mut x=o else { return 0 }",
+        b"@mut x:=o else:\n   return 0",
+        b"@let mut x=if true: o else: none else: return 0",
+        b"@let mut x=\n   o else: return 0",
+    ):
+        check_no_fix(exe, path, SHADOW.replace(b"let x=o @else return 0", binding), SPELLING)
+    for source in (
+        b"f(p ?(uint,uint)) uint { @let a,b:=p else: return 0; a+b }\n",
+        b"f(p ?(uint,uint)) uint:\n @mut a,b=\n  p else { return 0 }\n a+b\n",
+        b"f(o ?uint) uint { @let x:=\n o else { let y=0; return y }; x }\n",
+    ):
+        check_no_fix(exe, path, source, SPELLING)
+
+    # The last arm owns the guard. Deleting the prefix could write the outer x.
+    nested = "write 'x = ...' for a local or 'let x = (value) else: ...' for an optional binding"
+    for binding in (
+        b"@let x=if false: 6 else: o else return 8",
+        b"@mut x=\n   if false: 6 else: o else { return 8 }",
+    ):
+        check_no_fix(exe, path, SHADOW.replace(b"let x=o @else return 0", binding), nested)
+
+    # Recovery ends at the fallback. Only the following local can be repaired.
+    source = b"f(o ?uint) uint { let mut x=o else { let z=0; return z }; let y=4; y }\n"
+    path.write_bytes(source)
+    row = check(exe, path, 1, "--fix", "--dry-run")
+    edit, = row["edits"]
+    lo, hi = edit["p"]
+    require(lo == source.index(b"let y=") and source[lo:hi] == b"let " and edit["s"] == "", row)
+    require(len(row["errors"]) == 2 and row["errors"][0]["msg"] == SPELLING, row)
+    require(path.read_bytes() == source, row)
+
+    # An initializer's own else does not turn an ordinary local into a guard.
+    for source, old in (
+        (b"f(b bool) uint { let x=if b: 3 else: 9; x }\n", b"let "),
+        (b"f(b bool) uint { let mut x=if b: 3 else: 9; x }\n", b"let mut "),
+        (b"f(b bool) uint { let x=if b { 3 } else { 9 }; x }\n", b"let "),
+        (b"f(b bool) uint:\n mut x=\n  if b: 3 else: 9\n x\n", b"mut "),
+        (SHADOW.replace(b"let x=o @else", b"let mut x uint=o else:"), b"let mut "),
+    ):
+        path.write_bytes(source)
+        edit, = check(exe, path, 1, "--fix", "--dry-run")["edits"]
+        lo, hi = edit["p"]
+        require(source[lo:hi] == old and edit["s"] == "", edit)
+
+
 def check_depth_limit(exe, path):
     prefix = b"pick(o ?uint) uint { let x=o @else return "
     suffix = b"; x }\nother(o ?uint) uint { let z=o @else return 1; z }\n"
-    check_missing_block(exe, path, prefix + b"(" * 168 + b"0" + b")" * 168 + suffix)
+    check_no_fix(exe, path, prefix + b"(" * 168 + b"0" + b")" * 168 + suffix)
     raw = (prefix + b"(" * 169 + b"0" + b")" * 169 + suffix).replace(b"@", b"")
     path.write_bytes(raw)
     row = check(exe, path, 1, "--fix")
@@ -226,7 +276,7 @@ main() uint: read()
     require((result.returncode, result.stdout, result.stderr) == (6, b"", b""), (exe, result))
     if views:
         check_guard_views(exe, path)
-    check_missing_block(exe, path, b"f(p ?(uint,uint)) uint { let a,b=p @else return 0; a+b }\n")
+    check_no_fix(exe, path, b"f(p ?(uint,uint)) uint { let a,b=p @else return 0; a+b }\n")
     invalid = (
         ("?(uint,uint,uint)", "let a,b=p else: return 0", "E116", "tuple has 3 values but 2 bindings"),
         ("(uint,uint)", "let a,b=p else: return 0", "E116", "binding with 'else' requires an optional"),
@@ -249,34 +299,62 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq-let-else-fix-") as raw:
         path = Path(raw) / "main.qq"
         for exe, views in ((args.qqc.resolve(), False), (args.qq.resolve(), True)):
-            check_missing_block(exe, path, SHADOW)
-            check_missing_block(exe, path, b"f(o ?uint) uint uses io { let x=o @else exit(7); x }\n")
-            check_missing_block(exe, path, b"f(o ?uint,b bool) uint uses io:\n if b: let x=o @else exit(7)\n 1\n")
-            check_missing_block(exe, path, b"f(o ?uint) uint!bad { let x=o @else bad(7); x }\n")
-            check_missing_block(exe, path, b"f(o ?uint) uint { let x=o @else return 0 let y=o @else return 1; x+y }\n")
+            check_no_fix(exe, path, SHADOW)
+            check_no_fix(exe, path, b"f(o ?uint) uint uses io { let x=o @else exit(7); x }\n")
+            check_no_fix(exe, path, b"f(o ?uint,b bool) uint uses io:\n if b: let x=o @else exit(7)\n 1\n")
+            check_no_fix(exe, path, b"f(o ?uint) uint!bad { let x=o @else bad(7); x }\n")
+            check_no_fix(exe, path, b"f(o ?uint) uint { let x=o @else return 0 let y=o @else return 1; x+y }\n")
             indented = SHADOW.replace(b"@else return 0", b"@else\n   return 0")
             crlf = indented.replace(b"x=9", b"x=9\n // \xf0\x9f\x8c\xbf").replace(b"\n", b"\r\n")
-            check_missing_block(exe, path, crlf)
+            check_no_fix(exe, path, crlf)
             check_depth_limit(exe, path)
             check_tuple_bindings(exe, path, views)
+            check_binding_prefixes(exe, path)
+            wrapped = SHADOW.replace(b"x=o @else", b"x=\n   o @else")
+            check_no_fix(exe, path, wrapped)
+            fallible = b"""fetch(n uint,calls *uint) ?uint!bad:
+ *calls+=1
+ if n==0: fail bad
+ if n==1: return none
+ 4
+pick(n uint,calls *uint) uint!bad:
+ x=17
+ if true:
+  let x=
+   fetch(n,calls)? else: return x+1
+  if x!=4: return 0
+ x
+main():
+ calls=0
+ assert((pick(0,&calls) !_: 19)==19&&calls==1)
+ assert((pick(1,&calls) !_: 0)==18&&calls==2)
+ assert((pick(2,&calls) !_: 0)==17&&calls==3)
+"""
+            inline_else = b"""pick(o ?uint,b bool) uint {
+ x=9
+ if b: let x=
+  o else: return 6 else: x=4
+ x
+}
+main() uint: if pick(3,true)==9 && pick(3,false)==4 && pick(none,true)==6: 0 else: 1
+"""
 
             for source, status in (
                 (SHADOW.replace(b"@else", b"else:"), 9),
                 (SHADOW.replace(b"@else return 0", b"else { return 0 }"), 9),
                 (SHADOW.replace(b"let x=o @else", b"x=o else"), 3),
+                (wrapped.replace(b"@else", b"else:"), 9),
+                (wrapped.replace(b"@else return 0", b"else:\n    return 0"), 9),
+                (wrapped.replace(b"o @else return 0", b"(if true: o else: none) else { return 0 }"), 9),
+                (fallible, 0),
+                (inline_else, 0),
+                (TUPLE.replace("x,y=pair(ready)", "x,y=\n   pair(ready)").encode(), 0),
             ):
                 path.write_bytes(source)
                 row = check(exe, path, 0)
                 require(row == {"ok": True}, (exe, row))
                 result = invoke(exe, path, "run", "-t", "interp")
                 require((result.returncode, result.stdout, result.stderr) == (status, b"", b""), (exe, result))
-
-            # An initializer's own else does not turn an ordinary local into a guard.
-            ordinary = b"f(b bool) uint { let x=if b: 3 else: 9; x }\n"
-            path.write_bytes(ordinary)
-            edit, = check(exe, path, 1, "--fix", "--dry-run")["edits"]
-            lo, hi = edit["p"]
-            require(ordinary[lo:hi] == b"let " and edit["s"] == "", edit)
 
     print("PASS optional binding diagnostics and edit safety in both compilers")
 
