@@ -50,7 +50,7 @@ impl Checker<'_> {
         t
     }
 
-    fn check_int_lit_range(&mut self, v: u64, neg: bool, ty: TyId, span: Span) {
+    pub(super) fn check_int_lit_range(&mut self, v: u64, neg: bool, ty: TyId, span: Span) {
         let Ty::Int { bits, signed } = *self.types.get(ty) else { return };
         let lit = ExactInt { mag: v, neg, ovf: false };
         if !lit.fits(bits, signed) {

@@ -235,6 +235,9 @@ _define_pattern_binding(fc *chk.FnCtx,index,ty uint) uint uses alloc:
  if name=="_": return NO
  fc.define(name,ty)
 
+_accepts_string_pattern(sm *Sema,st uint) bool:
+ sm.is_str_like(st)||(sm.tys[st].kind==K_ARRAY&&sm.tys[st].a==T_U8)
+
 _check(fc *chk.FnCtx,st uint,pid,fi,ln,col uint,bind bool) uses alloc mem io:
  if st==NO||st==T_ERR: return
  pt=fc.sm.ctx.pats[pid]
@@ -250,8 +253,15 @@ _check(fc *chk.FnCtx,st uint,pid,fi,ln,col uint,bind bool) uses alloc mem io:
  if kind!=PK_VAR:
   if !fc.report||kind==PK_WILD: return
   if tk==K_FLOAT: err_code(fc.sm.ctx,"E116",fi,ln,col,_FLOAT_PATTERN_ERROR)
-  elif tk==K_ENUM&&(kind==PK_STR||fc.sm.enums[ta].is_tagged):
-   err_code(fc.sm.ctx,"E116",fi,ln,col,"literal pattern cannot match this enum")
+  elif tk==K_ENUM:
+   if kind==PK_STR||fc.sm.enums[ta].is_tagged:
+    err_code(fc.sm.ctx,"E116",fi,ln,col,"literal pattern cannot match this enum")
+  elif kind==PK_STR:
+   if !_accepts_string_pattern(fc.sm,st):
+    err_code(fc.sm.ctx,"E116",fi,ln,col,"string pattern requires str, bytes, or a byte array or slice")
+  elif kind==PK_INT||kind==PK_CHAR:
+   if tk!=K_INT: err_code(fc.sm.ctx,"E116",fi,ln,col,"integer pattern requires integer or byte scrutinee")
+   else: safety_util.check_int_lit_range(fc.sm,pt.ival,pt.neg,st,fi,ln,col,true)
   return
  if tk==K_ENUM:
   vi=variant(fc.sm,ta,fc.sm.ctx.pats[pid].s)
@@ -304,9 +314,16 @@ _check(fc *chk.FnCtx,st uint,pid,fi,ln,col uint,bind bool) uses alloc mem io:
    elif tk==K_FLOAT||fc.sm.is_float(c.ty):
     if fc.report: err_code(fc.sm.ctx,"E116",fi,ln,col,_FLOAT_PATTERN_ERROR)
     return
+   elif fc.report&&tk==K_INT&&fc.sm.is_int(c.ty):
+    neg=if c.untyped: c.is_neg else: fc.sm.is_signed(c.ty)&&(c.val as int)<0
+    mag=if c.untyped: c.mag elif neg: 0-c.val else: c.val
+    if !consts.exact_fits(mag,neg,c.ovf,ta,sty.flag):
+     val=if c.ovf: "overflow" else: pool.join_u(&fc.sm.ctx.sp,if neg: "-" else: "",mag)
+     msg=f"integer constant '{fc.sm.ctx.pats[pid].s}' ({val}) out of range for '{fc.sm.fmt_ty(st)}'"
+     text=fc.sm.ctx.sp.take(&msg)
+     err_code(fc.sm.ctx,"E116",fi,ln,col,text)
    elif c.ty==T_STR:
-    ok=tk==K_STR||tk==K_BYTES||((tk==K_SLICE||tk==K_ARRAY)&&ta==T_U8)
-    if fc.report&&!ok:
+    if fc.report&&!_accepts_string_pattern(fc.sm,st):
      msg=f"string constant '{fc.sm.ctx.pats[pid].s}' cannot match '{fc.sm.fmt_ty(st)}'"
      text=fc.sm.ctx.sp.take(&msg)
      err_code(fc.sm.ctx,"E116",fi,ln,col,text)
@@ -317,6 +334,10 @@ _check(fc *chk.FnCtx,st uint,pid,fi,ln,col uint,bind bool) uses alloc mem io:
      msg=f"non-string constant '{fc.sm.ctx.pats[pid].s}' cannot match '{fc.sm.fmt_ty(st)}'"
      text=fc.sm.ctx.sp.take(&msg)
      err_code(fc.sm.ctx,"E116",fi,ln,col,text)
+   elif fc.report&&c.ty!=T_ERR&&(c.ty!=T_BOOL||st!=T_BOOL):
+    msg=f"constant '{fc.sm.ctx.pats[pid].s}' cannot match '{fc.sm.fmt_ty(st)}'"
+    text=fc.sm.ctx.sp.take(&msg)
+    err_code(fc.sm.ctx,"E116",fi,ln,col,text)
    fc.sm.pinfo[pid].vid=c.val;fc.sm.pinfo[pid].is_const=true;fc.sm.pinfo[pid].is_str=false
    return
  if fc.report:

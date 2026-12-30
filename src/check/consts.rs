@@ -38,7 +38,7 @@ impl ExactInt {
             (!self.neg || self.mag == 0) && (bits >= 64 || self.mag < (1u64 << bits))
         }
     }
-    fn from_i64(v: i64, ovf: bool) -> Self {
+    pub(super) fn from_i64(v: i64, ovf: bool) -> Self {
         if v < 0 {
             Self { mag: 0u64.wrapping_sub(v as u64), neg: true, ovf }
         } else {

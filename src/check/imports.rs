@@ -326,10 +326,11 @@ impl Checker<'_> {
         Ok(None)
     }
 
-    pub(super) fn lookup_const_val(&mut self, mi: usize, name: &str, span: Span, report: bool) -> Result<Option<(TyId, u64, bool)>, ()> {
-        if let Some(&v) = self.consts[mi].get(name) { return Ok(Some(v)); }
+    // The defining module also owns the exact value of an untyped constant.
+    pub(super) fn lookup_const_val(&mut self, mi: usize, name: &str, span: Span, report: bool) -> Result<Option<(TyId, u64, usize)>, ()> {
+        if let Some(&(ty, raw, _)) = self.consts[mi].get(name) { return Ok(Some((ty, raw, mi))); }
         if let Some(tmi) = self.resolve_imported_mod(mi, name, span, report, Self::has_const)? {
-            return Ok(self.consts[tmi].get(name).copied());
+            return Ok(self.consts[tmi].get(name).map(|&(ty, raw, _)| (ty, raw, tmi)));
         }
         Ok(None)
     }

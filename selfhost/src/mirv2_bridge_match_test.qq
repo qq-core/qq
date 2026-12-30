@@ -112,7 +112,7 @@ main() int:
 test "MirV2 declines points whose source comparison cannot use a unique switch key":
  for src in [r"main() int:
  n i8=-1
- match n { 255: 1, -1: 2, _: 3 }
+ match n { 0x7f: 1, 127: 2, _: 3 }
 ",r"main() int:
  n i8=-1
  match n { -1: 1, -1: 2, _: 3 }
@@ -186,10 +186,10 @@ main() int:
  assert(body.switch_cases.len==4)
  assert(body.switch_cases[0].bits==0&&body.switch_cases[1].bits==128)
  assert(body.switch_cases[2].bits==0xffffffff&&body.switch_cases[3].bits==0xffffffffffffffff)
- for rejected in [r"const HIGH uint=255
+ for rejected in [r"const HIGH uint=127
 main() int:
  n i8=-1
- match n { HIGH: 1, _: 2 }
+ match n { HIGH: 1, 127: 2, _: 3 }
 ",r"const LOW int=-1
 main() int:
  n i8=-1

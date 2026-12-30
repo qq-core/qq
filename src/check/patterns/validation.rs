@@ -1,22 +1,28 @@
 use super::*;
+use crate::check::consts::ExactInt;
 
 const FLOAT_PATTERN_ERROR: &str =
     "match patterns do not support float values. Use 'if value == other:' to compare floats";
 
 impl Checker<'_> {
+    fn accepts_string_pattern(&self, ty: TyId) -> bool {
+        matches!(*self.types.get(ty), Ty::Str | Ty::Bytes)
+            || matches!(*self.types.get(ty), Ty::Slice { inner, .. } | Ty::Array { inner, .. } if inner == self.types.u8_)
+    }
+
     // Only a plain constant can stand in for a missing variant. A leading dot
     // or payload binding is always an explicit variant pattern.
     fn pattern_const(&mut self, ctx: &FnCtx, st: TyId, name: &str, span: Span) -> bool {
-        let ty = if let Some((prefix, nm)) = name.split_once('.') {
+        let (ty, raw, mi, key) = if let Some((prefix, nm)) = name.split_once('.') {
             let Some(mi) = self.lookup_member_mod(ctx.module, prefix, nm) else { return false };
-            let Some(&(ty, _, _)) = self.consts[mi].get(nm) else { return false };
+            let Some(&(ty, raw, _)) = self.consts[mi].get(nm) else { return false };
             if !self.check_privacy(ctx.module, mi, nm, span, ctx.report) {
                 return true;
             }
-            ty
+            (ty, raw, mi, nm)
         } else {
             match self.lookup_const_val(ctx.module, name, span, ctx.report) {
-                Ok(Some((ty, _, _))) => ty,
+                Ok(Some((ty, raw, mi))) => (ty, raw, mi, name),
                 Ok(None) => return false,
                 Err(()) => return true, // Already diagnosed ambiguity.
             }
@@ -27,13 +33,13 @@ impl Checker<'_> {
             }
         } else if self.types.is_float(st) || self.types.is_float(ty) {
             self.diags.error("E116", span, FLOAT_PATTERN_ERROR);
+        } else if self.types.is_int(st) && self.types.is_int(ty) {
+            let value = self.const_untyped[mi].get(key).copied().unwrap_or_else(|| {
+                if self.types.is_signed(ty) { ExactInt::from_i64(raw as i64, false) } else { ExactInt::u64(raw) }
+            });
+            self.resolve_exact_int(ctx, value, ty, (Some(st), 0), span, name);
         } else if ty == self.types.str_ {
-            let ok = matches!(*self.types.get(st), Ty::Str | Ty::Bytes)
-                || matches!(
-                    *self.types.get(st),
-                    Ty::Slice { inner: e, .. } | Ty::Array { inner: e, .. } if e == self.types.u8_
-                );
-            if !ok {
+            if !self.accepts_string_pattern(st) {
                 self.diags.error(
                     "E116",
                     span,
@@ -46,6 +52,8 @@ impl Checker<'_> {
                 span,
                 format!("non-string constant '{name}' cannot match '{}'", self.types.display(st)),
             );
+        } else if ty != self.types.error && (ty != self.types.bool_ || st != self.types.bool_) {
+            self.diags.error("E116", span, format!("constant '{name}' cannot match '{}'", self.types.display(st)));
         }
         true
     }
@@ -152,15 +160,25 @@ impl Checker<'_> {
                 }
             }
             Pattern::Int(_) | Pattern::Char(_) | Pattern::Str(_) => {
-                if !ctx.report {
+                if !ctx.report || scrut_ty == self.types.error {
                     return;
                 }
                 if self.types.is_float(scrut_ty) {
                     self.diags.error("E116", span, FLOAT_PATTERN_ERROR);
-                } else if let Ty::Enum(eid) = *self.types.get(scrut_ty)
-                    && (matches!(pat, Pattern::Str(_)) || self.types.enums[eid.0 as usize].is_tagged)
-                {
-                    self.diags.error("E116", span, "literal pattern cannot match this enum");
+                } else if let Ty::Enum(eid) = *self.types.get(scrut_ty) {
+                    if matches!(pat, Pattern::Str(_)) || self.types.enums[eid.0 as usize].is_tagged {
+                        self.diags.error("E116", span, "literal pattern cannot match this enum");
+                    }
+                } else if matches!(pat, Pattern::Str(_)) {
+                    if !self.accepts_string_pattern(scrut_ty) {
+                        self.diags.error("E116", span, "string pattern requires str, bytes, or a byte array or slice");
+                    }
+                } else if !self.types.is_int(scrut_ty) {
+                    self.diags.error("E116", span, "integer pattern requires integer or byte scrutinee");
+                } else if let Pattern::Int(v) = *pat {
+                    self.check_int_lit_range(v.unsigned_abs() as u64, v < 0, scrut_ty, span);
+                } else if let Pattern::Char(c) = *pat {
+                    self.check_int_lit_range(u64::from(c), false, scrut_ty, span);
                 }
             }
             Pattern::Wild => {}
