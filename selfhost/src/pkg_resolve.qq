@@ -385,9 +385,9 @@ _pass(sp *Pool,root,registry str,deps const *Vec<Dep>,pins const *Vec<LockedPkg>
   idx=_lookup(memo[..previous],it,ver)
   if idx==ast.NO&&(si==ast.NO||!plan.preparation_failed(si)):
    if memo.len>=MAX_RESOLVE_EDGES { *err="resolve_limit_edges";return false}
-   p=Prepared{=it deps=vec.new<str>() index_deps=vec.new<str>() children=vec.new<Dep>()}
+   p=Prepared{deps=vec.new<str>() index_deps=vec.new<str>() children=vec.new<Dep>()}
    if _prepare(sp,root,registry,plan,si,pins,pi,use_cache,strict,locked,it,&p,err,edit):
-    idx=memo.len;memo.push(p)
+    p.it=it;idx=memo.len;memo.push(p)
    elif si==ast.NO||!plan.defer_preparation(sp,si,err): return false
    elif p.index_known&&!p.cached:
     plan.keep_failed_edges(sp,si,registry,if pi==ast.NO: none else: &pins[pi])
