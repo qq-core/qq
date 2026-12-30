@@ -17,11 +17,6 @@ pkg uses_c_abi(g const *AGen,t Ty) bool:
 
 struct Incoming: ty,loc uint,spill bool
 
-_normalize_arg(g *AGen,rd,ty uint):
- // C bool occupies one byte. Upper register bits need not carry the value.
- if ty==T_BOOL: g.a.uxtb(rd,rd)
- else: norm_reg(g,rd,ty)
-
 _receive(g *AGen,rd uint,arg Incoming):
  if arg.spill:
   size=g.sm.ty_size(arg.ty)
@@ -32,7 +27,7 @@ _receive(g *AGen,rd uint,arg Incoming):
    g.a.ldr_uoff(rd,X16,size,0)
  elif g.sm.is_float(arg.ty): g.a.fmov_from(arg.ty==T_F64,rd,arg.loc)
  elif rd!=arg.loc: g.a.mov_reg(rd,arg.loc)
- _normalize_arg(g,rd,arg.ty)
+ a64_ext_call.norm_scalar(g,rd,arg.ty)
 
 _bridge_entry(g *AGen,fid uint,trace bool) uint:
  f=g.sm.fns[fid]
@@ -78,7 +73,7 @@ _int_entry(g *AGen,fid uint) uint:
   ty=g.sm.fparams[f.par_s+i].ty
   t=g.sm.tys[ty]
   if ty!=T_BOOL&&(t.kind!=K_INT||t.a>=64): continue
-  if i<8: _normalize_arg(g,i,ty)
+  if i<8: a64_ext_call.norm_scalar(g,i,ty)
   else:
    off=(i-8)*8
    base=SP
@@ -88,7 +83,7 @@ _int_entry(g *AGen,fid uint) uint:
     off=0
    // AAPCS64 permits the callee to update its incoming stack arguments.
    g.a.ldr_uoff(X16,base,8,off)
-   _normalize_arg(g,X16,ty)
+   a64_ext_call.norm_scalar(g,X16,ty)
    g.a.str_uoff(X16,base,8,off)
  if g.a.pos()==at: return body
  g.a.b((body as int)-(g.a.pos() as int))

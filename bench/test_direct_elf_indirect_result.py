@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check scalar results from indirect Linux C calls on x86-64 and AArch64."""
+"""Check scalar results and callback parameters across Linux C calls."""
 
 import argparse
 from pathlib import Path
@@ -47,6 +47,20 @@ qq_ffi_false:
     ret
 .size qq_ffi_false, .-qq_ffi_false
 
+.global qq_ffi_byte
+.type qq_ffi_byte,%function
+qq_ffi_byte:
+    ret
+.size qq_ffi_byte, .-qq_ffi_byte
+
+.global qq_ffi_apply
+.type qq_ffi_apply,%function
+qq_ffi_apply:
+    mov x9, x0
+    mov x0, x1
+    br x9
+.size qq_ffi_apply, .-qq_ffi_apply
+
 .section .note.GNU-stack,"",%progbits
 '''
 
@@ -66,6 +80,22 @@ RESULT qq_ffi_signed, 0x11223344fffffff9
 RESULT qq_ffi_unsigned, 0x8877665580008001
 RESULT qq_ffi_small, 0x123456789abcdef9
 RESULT qq_ffi_false, 0x8000000000000000
+
+.global qq_ffi_byte
+.type qq_ffi_byte,@function
+qq_ffi_byte:
+    mov %rdi, %rax
+    ret
+.size qq_ffi_byte, .-qq_ffi_byte
+
+.global qq_ffi_apply
+.type qq_ffi_apply,@function
+qq_ffi_apply:
+    mov %rdi, %rax
+    mov %rsi, %rdi
+    jmp *%rax
+.size qq_ffi_apply, .-qq_ffi_apply
+
 .section .note.GNU-stack,"",@progbits
 '''
 
@@ -75,6 +105,22 @@ extern qq_ffi_signed() i32
 extern qq_ffi_unsigned() u32
 extern qq_ffi_small() i8
 extern qq_ffi_false() bool
+extern qq_ffi_byte(bits uint) bool
+extern qq_ffi_apply(cb fn(bool) uint,bits uint) uint uses mem
+
+bit(value bool) uint: value as uint
+
+// Assembly passes the full word through the ABI without a C bool conversion.
+check_bytes(addr *byte) int uses mem:
+ callee=addr as fn(uint) bool
+ failure int=0
+ for low..256:
+  raw=low|0x8000000000000000
+  expected=(low!=0) as uint
+  if (qq_ffi_byte(raw) as uint)!=expected: failure|=1
+  if (callee(raw) as uint)!=expected: failure|=2
+  if qq_ffi_apply(bit,raw)!=expected: failure|=4
+ failure
 
 struct ResultFns:
  signed fn() i32
@@ -111,6 +157,10 @@ main() int uses io mem:
  np=dlsym(0 as *byte,"qq_ffi_small\0".ptr)
  bp=dlsym(0 as *byte,"qq_ffi_false\0".ptr)
  if sp==0 as *byte||up==0 as *byte||np==0 as *byte||bp==0 as *byte: return 69
+ addr=dlsym(0 as *byte,"qq_ffi_byte\0".ptr)
+ if addr==0 as *byte: return 70
+ errors=check_bytes(addr)
+ if errors!=0: return 80+errors
  fast_calls(sp,up,np,bp)|general_calls(sp,up,np,bp)
 '''
 
@@ -122,7 +172,7 @@ def run(command, *, cwd, settings):
 
 
 def exercise(qq, target, aarch64_sysroot, *, arm_assembly=A64_ASSEMBLY, source=SOURCE,
-             description="indirect signed, unsigned and boolean results"):
+             description="scalar results and boolean callbacks"):
     runner = direct_runner(target, ROOT)
     arm = target == "aarch64-linux"
     if runner is None or (not arm and runner):

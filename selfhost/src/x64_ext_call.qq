@@ -80,19 +80,22 @@ pkg load_regs(g *XGen,arg Arg):
    ld64_fp(g,x64_rt_linux.arg_reg(false,gp),slot)
    gp++
 
-_norm_int_result(g *XGen,ty uint) uses alloc:
- if ty==T_BOOL: g.a.movzx8(RAX,RAX)
- else: norm_reg(g,RAX,ty)
+// Only the low byte of an incoming C bool contributes to its truth value.
+pkg move_scalar(g *XGen,rd,src,ty uint) uses alloc:
+ if ty==T_BOOL:
+  g.a.movzx8(rd,src)
+  norm_reg(g,rd,ty)
+ else: mov_norm(g,rd,src,ty)
 
 // A C callee may leave the bits above a narrow result unspecified.
 pkg finish_indirect(g *XGen,kind,ty uint,hidden bool,dst uint) uses alloc:
  if hidden: fp_addr(g,RAX,dst)
- elif !g.is_raw&&kind==K_FNPTR&&g.sm.externs.len!=0: _norm_int_result(g,ty)
+ elif !g.is_raw&&kind==K_FNPTR&&g.sm.externs.len!=0: move_scalar(g,RAX,RAX,ty)
 
 _result(g *XGen,ty,dst,tmp uint,shape Shape):
  if g.sm.is_float(ty): g.a.mov_rx(ty==T_F64,RAX,0)
  elif g.sm.tys[ty].kind==K_ENUM: g.a.mov_rr32(RAX,RAX)
- elif is_scalar(g.sm,ty): _norm_int_result(g,ty)
+ elif is_scalar(g.sm,ty): move_scalar(g,RAX,RAX,ty)
  else:
   gp=RAX;fp=0
   for i..shape.parts:
