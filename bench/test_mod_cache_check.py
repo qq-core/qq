@@ -195,6 +195,25 @@ class Trial:
         if self.records("graph") == records[0] or self.records("qmi") == records[1]:
             raise RuntimeError("editing the inferred signature body reused checked records")
 
+    def self_store(self):
+        from query_client import session
+
+        # The receiver still stores into itself, but a different field supplies the text.
+        source = ("import str\nstruct Cell: text str\nstruct Copier: dst,a,b *Cell\n"
+                  "Copier.copy() uint:\n trust arena:\n  dst.text=a.text\n 1\n"
+                  'main() uses alloc:\n use buf=str.buf_from("hello")\n dst=Cell{}\n'
+                  ' a=Cell{"fixed"}\n b=Cell{buf.as_str()}\n c=Copier{&dst,&a,&b}\n'
+                  " _=c.copy()\n buf.reserve(64)\n _=dst.text.len\n")
+        with session(self.qq, self.root, self.main.name, raw=True) as query:
+            for field in ("a", "b", "b", "a"):
+                change(self.main, source.replace("=a.text", f"={field}.text"))
+                result = self.compare(1 if field == "b" else 0)
+                live = query("c")
+                if live != result[1] or (field == "b" and b"E130" not in live):
+                    raise AssertionError((field, live, result))
+                if len(self.records("ok")) != 1 or not self.records("graph"):
+                    raise AssertionError("expected only the original clean check and its graph")
+
     def guard_form(self):
         source = "score(ready bool) uint:\n points=0\n {}\n points\nmain() uint: score(true)\n"
         change(self.main, source.format("if ready {} else {points=7}"))
@@ -468,7 +487,7 @@ def main():
             check_without_running_image(Trial(Path(tmp).resolve(), args.qq.resolve()))
         print("PASS fresh checks without a running compiler image handle", flush=True)
         return
-    for group in ("overlays", "guard_form", "sdk_record_source", "damage", "interfaces", "cycles_and_types",
+    for group in ("overlays", "guard_form", "self_store", "sdk_record_source", "damage", "interfaces", "cycles_and_types",
                   "resolution", "diagnostics", "compiler_image", "source_labels",
                   "copied_defaults", "deterministic_and_concurrent"):
         with tempfile.TemporaryDirectory(prefix="qq_check_modules_") as tmp:

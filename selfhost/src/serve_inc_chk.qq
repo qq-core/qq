@@ -175,7 +175,11 @@ _check_fn_sum(sm *Sema, sum *safety_sum.SafetySum, any_m *Vec<uint>, indirect_cl
   if ok:
    merged uint[64]; aonly uint[64]
    mn = if sn > san: sn else: san
-   for k..mn: merged[k] = (if k < sn: st0[k] else: 0) | (if k < san: sta[k] else: 0)
+   for k..mn:
+    merged[k]=(if k < sn: st0[k] else: 0)|(if k < san: sta[k] else: 0)
+    // A store within one slot can change the fields seen by callers
+    // even if the slot masks match and the old self_stores row was empty.
+    if (merged[k] & (1 <<k))!=0: return false
    while mn > 0 && merged[mn - 1] == 0: mn--
    if !_same_store_row(&sum.stores, fid, merged[..], mn): ok = false
    if ok:
