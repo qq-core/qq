@@ -253,7 +253,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
      imm=if add_off: delta else: rv_sext(w>>20,12)
      k,lo,hi=rv_reg_info(&st,rs1)
      if rd==2:
-      if k!=1||(add_off&&!wide_sp): return _fail("untracked RV64 stack pointer modification",off+pc * 4)
+      if k!=1: return _fail("untracked RV64 stack pointer modification",off+pc * 4)
       err=rv_move_sp(&st,lo,imm,wide_sp)
       if err.len!=0: return _fail(err,off+pc * 4)
      else:
