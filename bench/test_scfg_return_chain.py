@@ -14,21 +14,24 @@ else:
 
 
 def cases():
-    for binding, origin in (("v,_", "b"), ("_,v", "a")):
-        for owner in "ab":
-            code = f"""import std/str
+    for name, body in (
+        ("tuple", "saved=y\n p=swap(y=saved,x=x)\n p"),
+        ("fields", "p=Views{right=y left=x}\n first=p.right\n pair(y=p.left,x=first)"),
+    ):
+        for binding, origin in (("v,_", "b"), ("_,v", "a")):
+            for owner in "ab":
+                code = f"""import std/str
+struct Views: left,right str
 pair<T>(x,y T) (T,T): (x,y)
 swap(x,y str) (str,str): pair(y=x,x=y)
 copy(x,y str) (str,str):
- saved=y
- p=swap(y=saved,x=x)
- p
+ {body}
 run(a,b *str.Buf) uint uses alloc:
  {binding}=copy(y=b.as_str(),x=a.as_str())
  {owner}.push("more")
  v.len
 """
-            yield f"tuple_{binding.index('v')}_{owner}", code, "E130" if owner == origin else None
+                yield f"{name}_{binding.index('v')}_{owner}", code, "E130" if owner == origin else None
 
     for mode, update, origins in (
         ("sibling", "r.pair.right=&c", "b"),
@@ -36,10 +39,15 @@ run(a,b *str.Buf) uint uses alloc:
         ("replace", "r.pair.left=&c", "c"),
     ):
         for owner in "abc":
-            code = f"""struct Pair: left,right *uint
+            for prefix, body in (
+                ("", " Outer{pair(y=x,x=y)}"),
+                ("nested_", "\n box=Boxed{0,pair(y=x,x=y)}\n Outer{box.inner}"),
+            ):
+                code = f"""struct Pair: left,right *uint
+struct Boxed: n uint,inner Pair
 struct Outer: pair Pair
 pair(x,y *uint) Pair: Pair{{left=x right=y}}
-wrap(x,y *uint) Outer: Outer{{pair(y=x,x=y)}}
+wrap(x,y *uint) Outer:{body}
 run(flag bool) uint:
  a=1 as uint
  b=2 as uint
@@ -49,7 +57,7 @@ run(flag bool) uint:
  apply Fn(const *uint) uint = |p| {{ *r.pair.left=4; *p }}
  apply(&{owner})
 """
-            yield f"{mode}_{owner}", code, "E132" if owner in origins else None
+                yield f"{prefix}{mode}_{owner}", code, "E132" if owner in origins else None
 
 
 def main():

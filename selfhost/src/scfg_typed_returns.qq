@@ -52,12 +52,20 @@ _value(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals const *Vec<Binding>,out
  if e.kind==EK_STR: return ty==T_STR
  if e.kind==EK_CALL: return _forward(sm,fid,id,ty,path,locals,out)
  pos=typed_expr_place(sm,fid,id)
- if pos.path.unknown||pos.path.len!=0||pos.address: return false
+ if pos.path.unknown||pos.address||pos.path.loads!=0: return false
+ if pos.path.len!=0&&(!sm.drops.cutover||pos.slot!=NO): return false
  if pos.slot==NO:
   for b in *locals:
    if b.local!=pos.local: continue
    for i in b.start..b.end:
-    r=out.rows[i];r.path=typed_path_append(path,r.path)
+    r=out.rows[i]
+    if pos.path.len==0: r.path=typed_path_append(path,r.path)
+    else:
+     // Copy only this field's descendants, relative to the new destination.
+     key=copy_dep_place(r.path.key,path.key,pos.path.key)
+     if key==NO: continue
+     if (key & (1<<52))!=0: return false
+     r.path=ScfgTypedPath{=key len=path.len+r.path.len-pos.path.len}
     if r.path.unknown||out.rows.len>=64: return false
     out.rows.push(r)
    return true
