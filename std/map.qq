@@ -278,6 +278,7 @@ Map<K,V>.spare() uint: cap-(cap>>3)-fill
 /// Ensures space for at least `extra` additional entries without rehashing.
 Map<K,V>.reserve(extra uint) uses alloc: if extra>spare(): table.reserve(self,extra,3)
 Map<K,V>._find(key K) uint:
+ if K.has_close: comptime_error("Map lookup requires a non-owning key type")
  if len==0: return U64_MAX
  c=ctrl;sl=slots;gmask=(cap>>3)-1
  h=if K.kind=="str": trust {if keyed: sip13_raw(seed,k1,key.ptr,key.len) else: hash_bytes(key.ptr,key.len,seed)}
@@ -395,7 +396,8 @@ Map<K,V>.set(key K,val V) uses alloc:
  _set_slow(key,val)
 /// Returns a copy of `key`'s value for non-owning `V`, or `none` if absent. Use `get_ref` or `get_mut` for owners.
 Map<K,V>.get(key K) ?V:
- if V.has_close: comptime_error("Map.get cannot copy owning value type, use get_ref or get_mut")
+ if K.has_close: comptime_error("Map lookup requires a non-owning key type")
+ elif V.has_close: comptime_error("Map.get cannot copy owning value type, use get_ref or get_mut")
  else:
   if len==0: return none
   if K.kind=="str":

@@ -68,6 +68,7 @@ main() uses alloc:
  {call}
 """, must_contain=(message, "non-owning key", f".qq:6:{col}:"), must_not_contain_re="E123")
         for op, call, message, col in (
+            *((op, f"_ = m.{op}(Key.A)", "Map lookup", 6) for op in ("get", "get_ref", "get_mut", "has")),
             ("remove", "_ = m.remove(Key.A)", "Map.remove", 6),
             ("reserve", "m.reserve(16)", "Map growth", 2),
             ("insert", "m.set(Key.A,42)", "Map insertion", 2),
