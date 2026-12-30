@@ -242,6 +242,7 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  fl.debug.x64_opt_reuse=cache
  use checked=mod_cache_check.checked(&ctx,cache)
  t1=mod_cache_build.prepare(paths,fl,&checked,cache,_is_clib(fl.target)) else return 1
+ if checked.executable.len>0: return mod_cache_build.write(&checked.executable,out,fl.timings,t0,t1)
  with &checked.live
  t2=os.now_ns()
  if !_can_emit(&sm): return 1

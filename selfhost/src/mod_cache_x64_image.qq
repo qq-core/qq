@@ -20,46 +20,61 @@ _running_build() bool uses io:
  head[..a.len] as str==a&&head[a.len..n] as str=="\x00build\x00"
 
 // The checked origin binds the compiler image, flags, resolved graph and
-// every module's original bytes. Overlay builds also bind the current text.
-_tag(sm const *tys.Sema,entry uint,unchecked bool) byte[32]:
- origin=&sm.reach_state.origin
+// every original source. The overlay binds each changed module and its new digest.
+_tag(origin const *mod_cache_reach.Origin,unchecked bool) byte[32]:
  h=crypto.sha256_init()
- disk.field(&h,"qq-x64-static-image-v1")
+ disk.field(&h,"qq-x64-static-main-v2")
  h.update_bytes(origin.stamp.digest[..])
- disk.num(&h,entry)
  disk.num(&h,unchecked as uint)
  disk.num(&h,origin.edited as uint)
- if origin.edited:
-  for f in sm.ctx.files: disk.field(&h,f.src)
+ if origin.edited: h.update_bytes(origin.overlay[..])
  h.finish_bytes()
 
 _graph(sm const *tys.Sema,entry uint,names const []str) str uses io:
  origin=&sm.reach_state.origin
- if !origin.stamp.valid||names.len!=0||sm.externs.len!=0||entry>=sm.fns.len: return ""
+ if !origin.stamp.valid||names.len!=0||sm.externs.len!=0||entry!=sm.main_fn||entry>=sm.fns.len: return ""
  if origin.call_edges<_MIN_CALL_EDGES&&sm.fns[entry].body_n<_MIN_ENTRY_STMTS: return ""
  if _running_build(): origin.stamp.key else: ""
+
+_kind(edited bool) str: if edited: "x64edit" else: "x64image"
+
+_read(sp *pool.Pool,dir const *check_cache.Entry,key str,edited bool,tag byte[32]) Buf uses io alloc mem:
+ suffix=if edited: tag[..] as str else: ""
+ use data=disk.read(sp,key,_kind(edited),_LIMIT+_TAG_LEN,dir,suffix=suffix)
+ if data.len>_TAG_LEN:
+  n=data.len-_TAG_LEN
+  if data.as_str()[n..]==tag[..] as str:
+   data.truncate(n)
+   return data.take()
+ str.buf_new()
+
+// Only an ordinary release build can publish an image for its own main.
+// The loader and checked graph have already matched the current source.
+pkg lookup(sp *pool.Pool,dir const *check_cache.Entry,origin *mod_cache_reach.Origin,
+ fl const *main.Flags) Buf uses io alloc mem:
+ if !origin.stamp.valid||receipt.canon_target(fl.target)!="x86_64-linux": return str.buf_new()
+ if fl.mir||fl.debug.record!=0: return str.buf_new()
+ if fl.link_libs.len!=0||fl.link_dirs.len!=0||!_running_build(): return str.buf_new()
+ use data=_read(sp,dir,origin.stamp.key,origin.edited,_tag(origin,fl.unchecked))
+ origin.image_miss=data.len==0
+ data.take()
 
 pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
  opts trap_table.Options,names ?const []str) X64Out uses io alloc mem:
  use graph=str.buf_from(_graph(sm,entry,names ?? []))
  use dir=if graph.len==0: check_cache.Entry{} else: check_cache.directory(sp)
- kind=if sm.reach_state.origin.edited: "x64edit" else: "x64image"
+ edited=sm.reach_state.origin.edited
  tag byte[32]
  if dir.name.len!=0:
-  tag=_tag(sm,entry,unchecked)
-  suffix=if sm.reach_state.origin.edited: tag[..] as str else: ""
-  data=disk.read(sp,graph.as_str(),kind,_LIMIT+_TAG_LEN,&dir,suffix=suffix)
-  if data.len>_TAG_LEN:
-   n=data.len-_TAG_LEN
-   if data.as_str()[n..]==tag[..] as str:
-    data.truncate(n)
-    return X64Out{ok=true =data}
-  data.close()
+  tag=_tag(&sm.reach_state.origin,unchecked)
+  if !sm.reach_state.origin.image_miss:
+   use data=_read(sp,&dir,graph.as_str(),edited,tag)
+   if data.len!=0: return X64Out{ok=true data=data.take()}
  mod_cache_reach.prepare(sp,sm,entry)
  use out=mir_bridge_layout.emit_linux(sm,entry,true,false,unchecked,opts,libs=names)
  if dir.name.len!=0&&out.ok&&out.data.len<=_LIMIT:
   n=out.data.len
   out.data.push(tag[..] as str)
-  disk.write(sp,graph.as_str(),kind,out.data.as_str(),&dir)
+  disk.write(sp,graph.as_str(),_kind(edited),out.data.as_str(),&dir)
   out.data.truncate(n)
  X64Out{ok=out.ok err=out.err data=out.data.take()}

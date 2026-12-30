@@ -10,6 +10,7 @@ import tempfile
 
 from test_mod_cache_build import Build, change
 from test_mod_cache_bundle import ROOT, require
+from test_mod_cache_reach import watched
 
 
 ENTRY = (
@@ -119,6 +120,47 @@ def replay(trial):
             'a verified, instrumented or hosted build used the static image cache')
 
 
+def live_inputs(trial):
+    change(trial.main, ENTRY + "// old\n")
+    change(trial.core, CORE)
+    manifest = trial.root / 'qq.toml'
+    plain = 'name="simple"\nversion="0.1.0"\n'
+    change(manifest, plain)
+    base = same(trial, 128)
+    image, = images(trial)
+    saved = stamp(image)
+    module = next(trial.cache.rglob('*.qmi'))
+    payload = module.read_bytes()
+    damage(module)
+    require(trial.build(True) == base and module.read_bytes() == payload,
+            'a static image hit left a damaged module in the current graph')
+
+    change(trial.core, CORE.replace('"ab"', '"cd"'))
+    edited = same(trial, 130)
+    overlay, = images(trial, 'x64edit')
+    before = stamp(overlay)
+    # A bad link setting on a matching image can stop before loading module bodies.
+    change(manifest, plain + '[link]\nlibs="m"\n')
+    error = trial.build(False)
+    require(error[0][0] == 1 and b'link_bad_libs' in error[0][2], error[0])
+    require(watched(trial, module, False) == error, 'cached build missed a changed link setting')
+    change(trial.root / 'value.c', '/* current link input */\n')
+    change(manifest, plain + '[link]\nc_sources=["value.c"]\n')
+    trial.compare(status=1)
+    change(manifest, plain + '[link]\nlibs=["m"]\n')
+    linked = trial.compare(exit_code=130)
+    require(linked[1] != edited[1], 'linked output reused the static image')
+    change(manifest, plain)
+    require(trial.build(True) == edited and stamp(image) == saved and stamp(overlay) == before,
+            'restoring an empty link plan did not preserve the static images')
+
+    original = overlay.read_bytes()[-64:-32]
+    records = trial.records(pin=True)
+    change(trial.main, ENTRY + "// new\n")
+    require(same(trial, 130) == edited and overlay.read_bytes()[-64:-32] != original and trial.records() == records,
+            'the image tag omitted a second module with a comment edit')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
@@ -128,6 +170,8 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix='qq_static_image_') as directory:
         replay(Build(Path(directory).resolve(), args.qq.resolve()))
+    with tempfile.TemporaryDirectory(prefix='qq_image_inputs_') as directory:
+        live_inputs(Build(Path(directory).resolve(), args.qq.resolve()))
     print('PASS static image replay, bounded variants and invalidation')
 
 

@@ -17,5 +17,13 @@ pkg prepare(sp *Pool,fl const *main.Flags,checked *mod_cache_check.Checked,cache
  stamp=os.now_ns()
  checked.live.sm.reach_state.parts.requested=receipt.canon_target(fl.target)=="x86_64-linux"
  checked.check(sp,&plan,fl.target,fl.opt,fl.release,fl.unchecked,fl.debug.symbols(),fl.warn_leaks,
-  fl.freestanding,fl.has_sl,fl.stack_limit,lib,native=true)
+  fl.freestanding,fl.has_sl,fl.stack_limit,lib,native=true,request=if cache: fl else: none)
+ if checked.link_error: return none
  stamp
+
+pkg write(image const *Buf,out str,timings bool,t0,t1 uint) int uses io alloc mem:
+ t2=os.now_ns()
+ ok=cli_aux.write_buf_out(out,true,"",image,true)
+ t3=os.now_ns()
+ if timings: cli_aux.print_timings(t1-t0,t2-t1,"emit",t3-t2,t3-t0)
+ if ok: 0 else: 1

@@ -11,8 +11,9 @@ _MIN_ENTRY_STMTS=512
 pkg struct Origin:
  compiler str
  stamp disk.Stamp
+ overlay byte[32]
  functions,call_edges uint
- edited bool
+ edited,image_miss bool
 
 // The mask belongs to a single emission and is never serialized with Sema.
 pkg struct State:
