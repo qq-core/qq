@@ -344,21 +344,20 @@ Chan<T>.shutdown() uses sync:
  if !raw.enter(&ops._v): return
  defer: gate.leave(&ops,&mu,&not_full)
  raw.seal(&tail._v);mu.acquire();not_empty.broadcast();not_full.broadcast();mu.release()
-/// Waits for active operations to drain, drops unread values, and frees storage.
+/// The teardown owner drains operations and drops unread values. Other close calls can return during value cleanup.
 Chan<T>.close() uses alloc sync:
  if !_begin_close(&closing,&mu): return
  raw.seal(&ops._v);raw.seal(&tail._v)
  mu.acquire();not_empty.broadcast();not_full.broadcast()
  gate.drain(&ops,&mu,&not_full)
+ slab,first,last,capacity,ring_mask=if T.has_close: (slots,head.load(),tail.load()&(~_CLOSED_BIT),cap,mask) else: (slots,uint(0),uint(0),uint(0),uint(0))
+ raw.clear(&slots)
+ not_empty.close();gate.finish_locked(&closing,&mu,&not_full)
  if T.has_close:
-  h=head.load();ft=tail.load()&(~_CLOSED_BIT)
-  while h<ft:
-   sl=trust { &slots[if mask!=_NO_MASK: h&mask elif cap>0: h%cap else: 0]}
-   if sl.seq.load()==(h<<1)+1: sl.val.drop_live()
-   h++
- raw.dispose(&slots)
- mu.release();not_empty.close();not_full.close()
- mu.close();gate.finish(&closing)
+  for i in first..last:
+   sl=trust { &slab[if ring_mask!=_NO_MASK: i&ring_mask elif capacity>0: i%capacity else: 0]}
+   if sl.seq.load()==(i<<1)+1: sl.val.drop_live()
+ raw.dispose(&slab)
 struct Job: f fn(uint),arg uint
 /// Pool calls share a stable close gate. Keep the handle alive during calls.
 struct Pool: _state *PoolState,_life,_park,_wait_exits,_close Atomic,_workers uint

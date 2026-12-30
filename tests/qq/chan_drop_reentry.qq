@@ -1,0 +1,20 @@
+import std/sync
+
+struct _DropBack: target,drops uint
+
+_DropBack.close() uses alloc mem sync:
+ ch=trust {target as *sync.Chan<_DropBack>}
+ counter=trust {drops as *sync.Atomic}
+ assert(ch.is_closed()&&ch.try_recv()==none)
+ ch.shutdown()
+ ch.close()
+ _=counter.inc()
+
+test "Chan publishes teardown before running unread value cleanup":
+ drops=sync.atomic(0)
+ ch=sync.chan<_DropBack>(3)
+ target=(&ch) as uint
+ counter=(&drops) as uint
+ for _..3: assert(ch.try_send(_DropBack{target=target drops=counter}))
+ ch.close()
+ assert(drops.load()==3)
