@@ -47,53 +47,54 @@ Names.relative(walked const *fs.DirList,i,file uint) str:
  k=keys.get(i)
  data.as_str()[k.lo..k.hi]
 
+const WINDOW=32768
 struct Pending: index uint,entry Entry
 struct Input: walked fs.DirList,files vec.Vec<word>,next sync.Atomic
 
 Input.stop() uses sync: next.store(files.len)
 
-publish(entries const *par.SharedLock<vec.Vec<Entry>>,batch const []Pending) uses sync:
- guard=entries.lock()
- out=guard.as_mut()
- for result in batch: out.set(result.index,result.entry)
+struct Window: entries vec.Vec<Entry>,end,pending uint,stop,failed bool
 
-scan(job (par.Shared<Input>,par.SharedLock<vec.Vec<Entry>>)) bool uses alloc io sync:
- shared,entries=job
- // Wait for the full worker group before opening an input file.
- start=entries.lock()
- start.close()
- input=shared.as_ref()
- files=input.files[..]
- // Keep the read buffer off the interpreter's worker stack.
- chunk=vec.zeros<byte>(CHUNK)
+publish(window const *par.SharedLock<Window>,batch const []Pending) uses sync:
+ guard=window.lock()
+ out=guard.as_mut()
+ for result in batch: out.entries.set(result.index,result.entry)
+
+scan(input const *Input,window const *par.SharedLock<Window>,first,end uint,chunk bytes) bool uses alloc io sync:
+ files=input.files[first..end]
  batch Pending[32]
  count=0
  while true:
   i=input.next.add(1)
   if i>=files.len: break
-  entry=read(input.walked.name(files[i]),chunk[..]) !_:
+  entry=read(input.walked.name(files[i]),chunk) !_:
    input.stop()
    return false
   batch[count]=Pending{i entry}
   count++
-  if count==batch.len {publish(&entries,batch[..]);count=0}
- if count>0: publish(&entries,batch[..count])
+  if count==batch.len {publish(window,batch[..]);count=0}
+ if count>0: publish(window,batch[..count])
  true
 
-parallel(input par.Shared<Input>,workers uint) vec.Vec<Entry>!io|thread uses alloc io sync:
- entries=par.shared_lock(vec.filled(input.as_ref().files.len,Entry{}))
- tasks=vec.with_cap<par.Future<bool>>(workers-1)
- start=entries.lock()
- for _ in 1..workers:
-  task=par.go(scan,(input.clone(),entries.clone())) !thread:
-   input.as_ref().stop()
-   start.close()
-   fail thread
-  tasks.push(task)
- start.close()
- scan((input,entries.clone())) else io
- for i..tasks.len: tasks[i].join() else io
- entries.take_last() else io
+reader(job (par.Shared<Input>,par.SharedLock<Window>)) uses alloc io sync:
+ shared,window=job
+ input=shared.as_ref()
+ chunk=vec.zeros<byte>(CHUNK)
+ first=0
+ while first<input.files.len:
+  window.wait_while(|w|!w.stop&&w.end==first)
+  end=window.with(|w|if w.stop: 0 else: w.end)
+  if end==0: return
+  ok=scan(input,&window,first,end,chunk[..])
+  // Only the last reader needs to wake the caller.
+  guard=window.lock()
+  w=guard.as_mut()
+  if !ok: w.failed=true
+  w.pending--
+  last=w.pending==0
+  guard.close()
+  if last: window.wake_all()
+  first=end
 
 const BATCH=65536
 struct Manifest: dst fs.AtomicFile,mac crypto.HmacSha256
@@ -156,15 +157,34 @@ manifest(root,out str,requested uint,durable bool)!io|open|read|write|thread use
    read(walked.name(file),chunk[..])?.append_to(&block)
   writer
  else:
-  // Workers claim files independently. Only the fixed-size results need a shared slot.
+  // Readers reuse their buffers across windows. Only the caller writes, always in path order.
   shared=par.shared(Input{walked files next=sync.atomic(0)})
-  results=parallel(shared.clone(),workers)?
   input=shared.as_ref()
+  width=n
+  width min=WINDOW
+  window=par.shared_lock(Window{entries=vec.filled(width,Entry{})})
+  use group=par.scope()
+  // Wake waiting readers before joining, including on partial startup and publication errors.
+  defer: window.mutate(|w|{w.stop=true})
+  for _ in 1..workers: group.go(reader,(shared.clone(),window.clone()))?
   writer=begin(out)?
-  for i..n:
-   name=names.relative(&input.walked,i,input.files[i])
-   writer.start_record(&block,name)?
-   results[i].append_to(&block)
+  chunk byte[CHUNK]
+  first=0
+  while first<n:
+   end=first+width
+   end min=n
+   input.next.store(0)
+   window.mutate(|w|{w.end=end;w.pending=workers-1})
+   scan(input,&window,first,end,chunk[..]) else io
+   window.wait_while(|w|w.pending!=0)
+   guard=window.lock()
+   done=guard.as_mut()
+   !done.failed else io
+   for i in first..end:
+    name=names.relative(&input.walked,i,input.files[i])
+    writer.start_record(&block,name)?
+    done.entries[i-first].append_to(&block)
+   first=end
   writer
  output.flush(&block)?
  if durable: output.dst.commit_durable()?
