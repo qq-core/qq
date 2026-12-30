@@ -3,9 +3,8 @@ import json
 import re
 import subprocess
 
-from direct_host import unique_fields
-from test_shared_mir import run
-from verify_receipts import check_receipt_schema
+from mir_driver import run
+from verify_receipts import unique_fields, verified_wasm
 from wasm_parity import HOST, quoted, run_wast
 from wasm_sections import export_kinds, imports, name, receipt_counts, sections
 
@@ -110,7 +109,7 @@ def check(tmp, qq, driver, verify, wasmtime):
         cli, ordinary, mir = (tmp / f"exports-{mode}-{kind}.wasm" for kind in ("cli", "ordinary", "mir"))
         receipt = run(qq, "build", "--release", "--verify-output", "--receipt", "-", "-t", target,
                       *flags, "-o", cli, fixture)
-        check_receipt_schema(json.loads(receipt), cli, target, True)
+        verified_wasm(receipt, cli, target, release=True)
         direct_count = run(driver, fixture, mode, "direct", ordinary, *EXPORTS)
         mir_count = run(driver, fixture, mode, "mir", mir, *EXPORTS)
         if (direct_count, mir_count) != ("0\n", "1\n"):

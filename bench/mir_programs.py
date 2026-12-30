@@ -4,9 +4,9 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from mir_driver import ROOT, build_host_driver, run
 from test_backend_parity import (FALLIBLE_MOVE, SOURCE, TYPED_OPTIONAL, Outcome, fallible_move_cases,
                                  outcomes, typed_optional_cases)
-from test_shared_mir import ROOT, run
 
 # Use a fresh checked program per emission. As in the CLI, lower errors and
 # materialize temporary owners before either emitter sees the program.
@@ -92,7 +92,7 @@ def build_driver(qq, tmp):
     for name, src in (("helper", HELPER), ("main", MAIN), ("fallback", FALLBACK)):
         (tmp / f"{name}.qq").write_text(src, encoding="utf-8")
     exe = tmp / "emit"
-    run(qq, "build", "--release", "--verify-output", "-t", "x86_64-linux", "-o", exe, driver)
+    build_host_driver(qq, exe, driver)
     return exe
 
 

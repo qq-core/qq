@@ -8,7 +8,8 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner
-from test_shared_mir import DATA, ROOT, SOURCE, expected, run
+from mir_driver import ROOT, build_host_driver, run
+from test_shared_mir import DATA, SOURCE, expected
 
 HOST = """
 const fs = require('fs')
@@ -66,8 +67,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq_mir_wasm_") as td:
         tmp = Path(td)
         driver = tmp / "driver"
-        run(args.qq.resolve(), "build", "--release", "--verify-output", "-t", "x86_64-linux",
-            "-o", driver, "selfhost/mir/mir_wasm.qq")
+        build_host_driver(args.qq.resolve(), driver, "selfhost/mir/mir_wasm.qq")
         execute(driver, tmp)
 
 

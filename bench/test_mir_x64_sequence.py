@@ -2,12 +2,11 @@
 """Run x86-64 MIR call sequences across the nonvolatile register limit."""
 import argparse
 from pathlib import Path
-import re
 import tempfile
 
-from direct_host import direct_runner, verified_artifact
-from test_shared_mir import ROOT, run
-from torture_output import diff_lines, run_cmd
+from direct_host import direct_runner
+from mir_driver import ROOT, build_x64, run
+from torture_output import diff_lines
 
 TARGET = "x86_64-linux"
 MASK = (1 << 64) - 1
@@ -203,27 +202,14 @@ def check(qq, runner, folder, source, expected, selected, release):
     folder.mkdir()
     src = folder / "chain.qq"
     src.write_text(source, encoding="utf-8")
-    flags = ["--release"] if release else []
-    outputs, receipts = [], []
-    for label in ("direct", "mir"):
-        exe = folder / label
-        receipt = folder / f"{label}.json"
-        preview = ["--mir", "--timings"] if label == "mir" else []
-        cmd = [qq, "build", *flags, "-t", TARGET, "--verify-output", "--receipt", receipt, *preview, "-o", exe, src]
-        rc, out, err, expired = run_cmd(list(map(str, cmd)), 90, ROOT)
-        if rc or expired or out:
-            raise ValueError(f"{folder.name} {label} exit={rc} timeout={expired}\n{out}{err}")
-        count = [str(selected)] if preview else []
-        if re.findall(r"^mir: (\d+) functions?$", err, re.M) != count:
-            raise ValueError(f"{folder.name} {label} expected selections {count}\n{err}")
-        outputs.append(exe.read_bytes())
-        receipts.append(receipt.read_bytes())
-        verified_artifact(receipts[-1], exe, TARGET, release)
+    direct, mir = folder / "direct", folder / "mir"
+    _, actual = build_x64(qq, src, direct, mir, release=release)
+    if actual != selected:
+        raise ValueError(f"{folder.name} expected {selected} MIR bodies, got {actual}")
+    for exe in (direct, mir):
         got = run(*runner, exe)
         if got != expected:
-            raise ValueError("\n".join(diff_lines(folder.name, expected, label, got)))
-    if not selected and (outputs[0] != outputs[1] or receipts[0] != receipts[1]):
-        raise ValueError(f"{folder.name} changed the direct fallback")
+            raise ValueError("\n".join(diff_lines(folder.name, expected, exe.name, got)))
 
 
 def main():

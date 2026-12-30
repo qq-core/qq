@@ -10,11 +10,12 @@ import tempfile
 
 from direct_host import direct_runner
 from elf64_text import text_entry_range
+from mir_driver import ROOT, build_host_driver, run
 from mir_programs import build_driver, exercise, programs
 from mir_wasm_exports import check as check_wasm_exports
-from test_shared_mir import DATA, MASK, ROOT, SOURCE, expected, run
+from test_shared_mir import DATA, MASK, SOURCE, expected
 from test_verify_programs import source_facts, verify as verify_program
-from verify_receipts import PROBE_QQ
+from verify_receipts import PROBE_QQ, check_wasm_counts
 from wasm_parity import HOST, HOST_START, hosted, quoted, run_wast
 from wasm_sections import imports, receipt_counts
 
@@ -397,8 +398,7 @@ def complete(tmp, qq, verifier, wasmtime, driver, mode, facts):
         ordinary = plain.read_bytes()
         if ordinary != paths[0].read_bytes():
             raise ValueError(f"{source} ordinary {target} emission differs from the CLI")
-        if receipt_counts(ordinary)[0] != proof["verified_functions"]:
-            raise ValueError(f"{source} incorrect verified function count")
+        check_wasm_counts(ordinary, proof)
         required = imports(ordinary, namespace)
         for path in paths:
             body = path.read_bytes()
@@ -429,12 +429,12 @@ def main():
             check_wast_counts(tmp, args.wasmtime)
         verifier, driver = tmp / "verify", tmp / "check_mir.qq"
         driver.write_text(PROBE_QQ)
-        build = (args.qq.resolve(), "build", "--release", "--verify-output", "-t", "x86_64-linux")
-        run(*build, "-o", verifier, "selfhost/src/receipt.qq", driver)
+        qq = args.qq.resolve()
+        build_host_driver(qq, verifier, "selfhost/src/receipt.qq", driver)
         probe, src = tmp / "probe", tmp / "typed.qq"
         src.write_text(SOURCE + EXTRA)
         rows = list(cases())
-        run(*build, "-o", probe, "selfhost/mir/mir_abi_probe.qq")
+        build_host_driver(qq, probe, "selfhost/mir/mir_abi_probe.qq")
         for arch, target, regs, caller, flags in (
             ("a64", "aarch64-linux", 15, ARM, ()),
             ("rv64", "riscv64-linux", 12, RV, ("-march=rv64im", "-mabi=lp64")),
@@ -446,11 +446,11 @@ def main():
         if args.native_only:
             return
         wasm(tmp, verifier, probe, src, rows, args.wasmtime)
-        driver = build_driver(args.qq.resolve(), tmp)
+        driver = build_driver(qq, tmp)
         facts = {}
         for mode in ("wasi", "wasm"):
-            complete(tmp, args.qq.resolve(), verifier, args.wasmtime, driver, mode, facts)
-        check_wasm_exports(tmp, args.qq.resolve(), driver,
+            complete(tmp, qq, verifier, args.wasmtime, driver, mode, facts)
+        check_wasm_exports(tmp, qq, driver,
                            lambda target, path, count: verify(verifier, target, path, count), args.wasmtime)
 
 

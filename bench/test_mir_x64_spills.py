@@ -5,13 +5,12 @@ import argparse
 import operator
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 
-from direct_host import direct_runner, verified_artifact
+from direct_host import direct_runner
+from mir_driver import ROOT, build_x64
 
-ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-linux"
 MASK = (1 << 64) - 1
 OPS = {
@@ -71,34 +70,17 @@ def run(cmd, timeout=90):
                           text=True, capture_output=True, timeout=timeout, check=False)
 
 
-def build(qq, source, exe, release, mir):
-    receipt = exe.with_suffix(".json")
-    flags = ["--release"] if release else []
-    result = run([qq, "build", "-t", TARGET, "--verify-output", "--timings", "--receipt", receipt,
-                  *flags, *(["--mir"] if mir else []), "-o", exe, source])
-    selected = re.findall(r"^mir: (\d+) functions?$", result.stderr, re.M)
-    allowed = (["0"], ["1"]) if mir and release else ((["1"],) if mir else ([],))
-    if result.returncode or selected not in allowed:
-        raise ValueError(f"{exe.name} expected {allowed} MIR reports\n{result.stdout}{result.stderr}")
-    verified_artifact(receipt.read_text(encoding="utf-8"), exe, TARGET, release)
-    return bool(selected and selected[0] == "1"), receipt.read_bytes()
-
-
 def check(qq, runner, folder, words, name, release):
     profile = "release" if release else "checked"
     label = f"{name}_{words}_{profile}"
     src = folder / f"{label}.qq"
     src.write_text(program(words, name), encoding="utf-8")
     reference = expected(words, name)
-    direct_image = None
-    for mir in (False, True):
-        exe = folder / f"{label}_{'mir' if mir else 'direct'}"
-        selected, receipt = build(qq, src, exe, release, mir)
-        image = (exe.read_bytes(), receipt)
-        if not mir:
-            direct_image = image
-        elif not selected and image != direct_image:
-            raise ValueError(f"{label} changed a declined MIR image or receipt")
+    direct, mir = folder / f"{label}_direct", folder / f"{label}_mir"
+    _, selected = build_x64(qq, src, direct, mir, release=release)
+    if selected != 1 and not (release and selected == 0):
+        raise ValueError(f"{mir.name} unexpected MIR count {selected}")
+    for exe in (direct, mir):
         result = run([*runner, exe], timeout=10)
         address, _, rows = result.stdout.partition("\n")
         if result.returncode or result.stderr or not address.isdecimal() or address == "0" or rows != reference:

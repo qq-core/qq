@@ -7,7 +7,7 @@ import re
 import tempfile
 
 from direct_host import direct_runner
-from test_shared_mir import ROOT, run
+from mir_driver import ROOT, build_host_driver, run
 
 
 SOURCE = "sub_pair(a,b,c,d uint) uint: (c-a)^(d-b)\n"
@@ -37,8 +37,7 @@ def main() -> None:
         source = tmp / "sub-pair.qq"
         source.write_text(SOURCE)
         driver = tmp / "mir-x64"
-        run(args.qq.resolve(), "build", "--release", "--verify-output", "-t", "x86_64-linux",
-            "-o", driver, ROOT / "selfhost/mir/mir_x64.qq")
+        build_host_driver(args.qq.resolve(), driver, ROOT / "selfhost/mir/mir_x64.qq")
         check_body(tmp, run(driver, source, 4))
     print("x86-64 MIR reused both dying subtraction operands")
 

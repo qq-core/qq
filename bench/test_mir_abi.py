@@ -6,7 +6,8 @@ import shutil
 import tempfile
 
 from direct_host import direct_runner
-from test_shared_mir import ROOT, SOURCE, harness, run, vectors
+from mir_driver import ROOT, build_host_driver, run
+from test_shared_mir import SOURCE, harness, vectors
 
 # The cross-target harness needs only a Linux exit call. No target libc or
 # sysroot is needed. The ABI passes the return status to exit in x0 or a0.
@@ -55,8 +56,7 @@ def check_repeated_operand(driver, src, name):
 def check(compiler, tmp, src, c, count, functions, name, arch, limit, slots, entry, flags, runner):
     driver, asm, exe, oracle = (tmp / (name + suffix)
                                 for suffix in ("-driver", ".s", "-test", "-oracle.o"))
-    run(compiler, "build", "--release", "--verify-output", "-t", "x86_64-linux",
-        "-o", driver, f"selfhost/mir/mir_{name}.qq")
+    build_host_driver(compiler, driver, f"selfhost/mir/mir_{name}.qq")
     check_frame(driver, tmp / "pressure.qq", slots)
     check_repeated_operand(driver, tmp / "multiply.qq", name)
     if run(driver, src, limit + 1, status=2):

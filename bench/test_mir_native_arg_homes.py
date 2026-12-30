@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 
 from direct_host import direct_runner
-from test_shared_mir import ROOT, run
+from mir_driver import ROOT, build_host_driver, run
 
 
 # The first two instructions load the uint arguments from the ABI argument
@@ -35,8 +35,7 @@ def main():
         source.write_text("f(a,b uint) uint: a+b\n", encoding="utf-8")
         for arch, directive, prefix in LOADS:
             driver = tmp / arch
-            run(args.qq.resolve(), "build", "--release", "--verify-output", "-t", "x86_64-linux",
-                "-o", driver, ROOT / f"selfhost/mir/mir_{arch}.qq")
+            build_host_driver(args.qq.resolve(), driver, ROOT / f"selfhost/mir/mir_{arch}.qq")
             actual = encoded(run(driver, source, 2), directive)[:len(prefix)]
             if actual != prefix:
                 raise ValueError(f"{arch} expected consecutive argument loads {prefix!r}, got {actual!r}")

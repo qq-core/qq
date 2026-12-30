@@ -2,12 +2,11 @@
 """Check stack argument permutations in verified x86-64 terminal calls."""
 import argparse
 from pathlib import Path
-import re
 import tempfile
 
-from direct_host import direct_runner, verified_artifact
-from test_shared_mir import ROOT, run
-from torture_output import diff_lines, run_cmd
+from direct_host import direct_runner
+from mir_driver import ROOT, build_x64, run
+from torture_output import diff_lines
 
 TARGET = "x86_64-linux"
 MASK = (1 << 64) - 1
@@ -94,21 +93,11 @@ def check(qq, runner, folder, name, source, values, selected, release=True):
     src = folder / f"{name}.qq"
     src.write_text(source, encoding="utf-8")
     profile = ("--release",) if release else ()
-    build = ("build", *profile, "-t", TARGET, "--verify-output")
     mir, direct, native = (folder / f"{name}-{route}" for route in ("mir", "direct", "native"))
-    receipt = mir.with_suffix(".json")
-    rc, out, err, expired = run_cmd([qq, *build, "--mir", "--timings", "--receipt", receipt,
-                                    "-o", mir, src], 90, ROOT)
-    picked = re.findall(r"^mir: (\d+) functions?$", err, re.M)
-    if rc or expired or out or picked != [str(selected)]:
-        raise ValueError(f"{src.name} expected {selected} MIR bodies, exit={rc} timeout={expired}\n{out}{err}")
-    verified_artifact(receipt.read_bytes(), mir, TARGET, release)
-    receipt = direct.with_suffix(".json")
-    run(qq, *build, "--receipt", receipt, "-o", direct, src)
-    verified_artifact(receipt.read_bytes(), direct, TARGET, release)
+    _, actual = build_x64(qq, src, direct, mir, release=release)
+    if actual != selected:
+        raise ValueError(f"{src.name} expected {selected} MIR bodies, got {actual}")
     run(qq, "build", *profile, "-t", "native", "-o", native, src)
-    if not selected and mir.read_bytes() != direct.read_bytes():
-        raise ValueError(f"{src.name} fallback changed the direct image")
     if selected and mir.stat().st_size > direct.stat().st_size:
         raise ValueError(f"{src.name} expanded the verified image")
     reference = "".join(f"{value}\n" for value in values)

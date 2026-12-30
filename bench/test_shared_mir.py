@@ -11,8 +11,8 @@ import tempfile
 import mir_byte_view_cases
 import mir_inline_cases
 import mir_test_labels
+from mir_driver import build_host_driver, run
 from seed_fixture import ROOT, seed_copy
-from torture_output import run_cmd
 
 PILOT = "selfhost/mir"
 TESTS = [f"{PILOT}/mir_test.qq"]
@@ -183,13 +183,6 @@ exit_nested(s str,i,d uint,skip bool) uint:
 exit_caller(s str,i,d uint,skip bool) uint:
  (s[0] as uint)+exit_nested(s,i,if i==2: 60/d else: d,skip)
 """ + mir_inline_cases.SOURCE + mir_byte_view_cases.SOURCE
-
-
-def run(*cmd, status=0):
-    rc, out, err, expired = run_cmd([str(x) for x in cmd], 90, ROOT)
-    if expired or rc != status or err:
-        raise ValueError(f"{cmd} exit={rc} expired={expired}\n{out}{err}")
-    return out
 
 
 def case_names(path):
@@ -458,8 +451,7 @@ def main():
         if args.tests_only:
             return
         driver, src, c, exe = (tmp / name for name in ("driver", "sample.qq", "out.c", "out"))
-        run(args.qq.resolve(), "build", "--release", "--verify-output", "-t", "x86_64-linux",
-            "-o", driver, f"{PILOT}/mir_c11.qq")
+        build_host_driver(args.qq.resolve(), driver, f"{PILOT}/mir_c11.qq")
         unsupported = (
             "unsupported(x int) int: x\n",
             "signed_chain(x uint) bool: -7<(x as int)<7\n",

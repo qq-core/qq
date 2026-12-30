@@ -2,16 +2,14 @@
 """Exercise checked x86-64 MIR with compact and stripped trap diagnostics."""
 
 import argparse
-import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 
-from direct_host import direct_runner, verified_artifact
+from direct_host import direct_runner
+from mir_driver import ROOT, build_x64
 
-ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-linux"
 
 CALLER_CALLEE = """import leaf: read
@@ -202,36 +200,19 @@ def expect(actual, expected, context):
         raise ValueError(f"{context} expected {expected!r}, got {actual!r}")
 
 
-def build(qq, src, name, flags):
-    out = src.with_name(name)
-    receipt = out.with_suffix(".json")
-    cmd = [qq, "build", "-t", TARGET, "--release", "--verify-output", "--timings",
-           "--receipt", receipt, "-o", out, src, *flags]
-    built = subprocess.run(cmd, capture_output=True, timeout=45)
-    if built.returncode != 0:
-        raise ValueError(f"{src.parent.name} {name} build exited {built.returncode}\n{built.stderr!r}")
-    verified_artifact(receipt.read_bytes(), out, TARGET, release=True)
-    selected = re.search(rb"(?m)^mir: (\d+) functions?", built.stderr)
-    return out, int(selected[1]) if selected else 0
-
-
-def check(qq, base, name, source, runner, cases, trap=("05", "bounds"), imports=()):
+def check(qq, base, name, source, runner, cases, trap=("05", "bounds"), imports=(), indirect=0):
     folder = base / name
     folder.mkdir()
     src = folder / "main.qq"
     src.write_text(source)
     for filename, text in imports:
         (folder / filename).write_text(text)
-    counts = []
-    for mode, flags in (
-        ("direct", ()),
-        ("mir", ("--mir",)),
-        ("stripped", ("--mir", "--strip-traps")),
-    ):
-        exe, count = build(qq, src, mode, flags)
-        counts.append(count)
-        if runner is None:
-            continue
+    modes = ("direct", "mir", "stripped")
+    outputs = [folder / mode for mode in modes]
+    counts = build_x64(qq, src, *outputs, indirect=indirect)
+    if runner is None:
+        return counts
+    for mode, exe in zip(modes, outputs, strict=True):
         for argv, result in cases:
             p = subprocess.run([*runner, exe, *argv], capture_output=True, timeout=15)
             if isinstance(result, int):
@@ -257,17 +238,13 @@ def check_vtable(qq, base, runner):
     counts = check(qq, base, "vtable", VTABLE, runner, [
         ((), "".join(reference).encode()),
         (("oob",), "main.qq:16"),
-    ])
+    ], indirect=2)
     expect(counts[0], 0, "vtable direct selection count")
     if min(counts[1:]) == 0:
         raise ValueError(f"vtable MIR selection missing in {counts}")
     folder = base / "vtable"
     if (folder / "direct").read_bytes() == (folder / "mir").read_bytes():
         raise ValueError("vtable MIR build did not change the direct image")
-    for mode in ("direct", "mir", "stripped"):
-        receipt = json.loads((folder / f"{mode}.json").read_text())
-        if receipt["verified_indirect_calls"] < 2:
-            raise ValueError(f"vtable {mode} did not verify both indirect calls")
 
 
 def main():
@@ -314,11 +291,13 @@ def main():
         control = control.replace("deep(s,i,j)+offset(s,i,j)", "deep(s,i,j)+offset(s,k,j)")
         control = control.replace("fn(str,uint,uint)", "fn(str,uint,uint,uint)")
         control = control.replace("arg(3).len))", "arg(3).len,arg(4).len))")
-        check(qq, base, "different-index", control, runner, [
+        different = check(qq, base, "different-index", control, runner, [
             (("", "", "", ""), "main.qq:3"),
             (("ab", "", "", "c"), "main.qq:3"),
             (("abc", "", "", "c"), 197),
         ])
+        if not different[1] or different[2] != different[1]:
+            raise ValueError(f"different-index expected equal positive MIR counts, got {different}")
         proved = check(qq, base, "proved", PROVED, runner, [(("", "", ""), 0), (("abc", "", "c"), 2 * (3 + 99))])
         expect(proved, [0, 1, 1], "proved selection counts")
         elided = check(qq, base, "elided-loop", PROVED_LOOP, runner, [
@@ -327,13 +306,6 @@ def main():
             (("a", "12", "", ""), 0),
         ])
         expect(elided, [0, 0, 0], "elided-loop selection counts")
-        loop = base / "elided-loop"
-        direct_stripped, selected = build(qq, loop / "main.qq", "direct-stripped", ("--strip-traps",))
-        expect(selected, 0, "elided-loop direct stripped selection count")
-        if (loop / "direct").read_bytes() != (loop / "mir").read_bytes():
-            raise ValueError("elided-loop MIR fallback changed the direct image")
-        if direct_stripped.read_bytes() != (loop / "stripped").read_bytes():
-            raise ValueError("elided-loop MIR fallback changed the stripped direct image")
         division_proof = check(qq, base, "division-proof", DIVISION_PROOF, runner, [
             (("a", "dddd"), 217),
             (("", "ddd"), 0),

@@ -2,11 +2,10 @@
 """Execute the same record projection on both sides of the x86-64 register argument limit."""
 import argparse
 from pathlib import Path
-import re
 import tempfile
 
 from direct_host import direct_runner
-from test_shared_mir import ROOT, run
+from mir_driver import ROOT, build_x64, run
 from torture_output import diff_lines, run_cmd
 
 TARGET = "x86_64-linux"
@@ -43,16 +42,12 @@ def check(qq, runner, folder, slot):
     src = folder / f"slot{slot}.qq"
     src.write_text(program(slot), encoding="utf-8")
     reference = "".join(f"{expected(i)}\n" for i in range(16))
-    flags = ("build", "--release", "-t", TARGET, "--verify-output")
-    mir = folder / f"mir{slot}"
-    cmd = [str(qq), *flags, "--mir", "--timings", "-o", str(mir), str(src)]
-    rc, out, err, expired = run_cmd(cmd, 90, ROOT)
-    # Correct output from a silent fallback would leave the bridge untested.
-    if rc or expired or out or re.findall(r"^mir: (\d+) functions?$", err, re.M) != ["1"]:
-        raise ValueError(f"{src.name} expected one MIR body, exit={rc} timeout={expired}\n{out}{err}")
     direct = folder / f"direct{slot}"
+    mir = folder / f"mir{slot}"
     native = folder / f"native{slot}"
-    run(qq, *flags, "-o", direct, src)
+    _, selected = build_x64(qq, src, direct, mir)
+    if selected != 1:
+        raise ValueError(f"{src.name} expected one MIR body, got {selected}")
     run(qq, "build", "--release", "-t", "native", "-o", native, src)
     for label, cmd in (("mir", (*runner, mir)), ("direct", (*runner, direct)), ("native", (native,))):
         actual = run(*cmd)
@@ -82,15 +77,12 @@ main() uses io:
         x = 0 if i == 64 else 1 << i
         reference.extend((i * 130 + x + 17, 83 + i * 129, 8215 + 2 * i + (x >> (x & 63)), i))
     expected = "".join(f"{n}\n" for n in reference)
-    flags = ("build", "--release", "-t", TARGET, "--verify-output")
-    for mode, opts in (("direct", ()), ("mir", ("--mir",)), ("stripped", ("--mir", "--strip-traps"))):
-        exe = folder / f"ctz-{mode}"
-        args = [str(qq), *flags, *opts, "--timings", "-o", str(exe), str(src)]
-        rc, out, err, expired = run_cmd(args, 90, ROOT)
-        count = 2 if opts else 0
-        selected = [str(count)] if opts else []
-        if rc or expired or out or re.findall(r"^mir: (\d+) functions?$", err, re.M) != selected:
-            raise ValueError(f"{exe.name} expected {count} MIR bodies, exit={rc} timeout={expired}\n{out}{err}")
+    modes = ("direct", "mir", "stripped")
+    outputs = [folder / f"ctz-{mode}" for mode in modes]
+    counts = build_x64(qq, src, *outputs)
+    if counts != [0, 2, 2]:
+        raise ValueError(f"{src.name} expected two MIR bodies in each MIR build, got {counts}")
+    for mode, exe in zip(modes, outputs, strict=True):
         actual = run(*runner, exe)
         if actual != expected:
             raise ValueError("\n".join(diff_lines(src.name, expected, mode, actual)))
