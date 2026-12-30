@@ -448,15 +448,15 @@ Ctx.close() uses alloc:
  saved_exprs.close(); saved_stmts.close(); sp.close(); edited.close()
  default_sites.close()
 
+pkg sdk_fallback_file(ctx const *Ctx,name str) uint:
+ for m in ctx.mods: if m.sdk_fallback&&ctx.files[m.file].sdk_name==name: return m.file
+ NO
 // A missing prelude can precede thousands of errors in the SDK itself.
 _fallback_error(ctx const *Ctx,d Diag) bool:
  if d.file<ctx.mods.len && ctx.mods[d.file].sdk_fallback: return d.code!="E001"
  if d.code!="E102": return false
- if d.msg=="unknown generic type 'Vec'":
-  for m in ctx.mods: if m.sdk_fallback && ctx.files[m.file].sdk_name=="std/vec.qq": return true
- elif d.msg=="unknown type 'Buf'":
-  for m in ctx.mods: if m.sdk_fallback && ctx.files[m.file].sdk_name=="std/str.qq": return true
- false
+ if str.starts_with(d.msg,"unknown generic type 'Vec'"): return sdk_fallback_file(ctx,"std/vec.qq")!=NO
+ d.msg=="unknown type 'Buf'"&&sdk_fallback_file(ctx,"std/str.qq")!=NO
 
 err_fix_at(ctx *Ctx, code str, fi, ln, col uint, msg str, fix_kind, fix_at uint, fix_arg str, suggest_end uint=0, mutation ?SourceLoc=none, binding ?SourceLoc=none, origin ?SourceLoc=none, origin_reason str="", origin_cs uint=0, origin_cn uint=0) uses alloc mem io:
  ctx.errs++

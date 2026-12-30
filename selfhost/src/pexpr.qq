@@ -440,9 +440,11 @@ _try_paren_cast(p *Parser, ln, col uint) uint:
  if p.pos + 1 >= p.toks.len: return NO
  t1 = &p.toks.ptr[p.pos + 1]; k1 = t1.kind
  starts = k1 in TK_CONST, TK_LBRACK, TK_QUESTION, TK_QLBRACK, TK_FN
+ head=NO
  if !starts && k1 == TK_STAR:
   if p.pos + 2 < p.toks.len:
    t2 = &p.toks.ptr[p.pos + 2]; k2 = t2.kind
+   if k2==TK_IDENT&&p.peek_kind(3)==TK_LT: head=p.pos+2
    starts = (k2 in TK_CONST, TK_STAR, TK_LBRACK, TK_QUESTION, TK_FN) || (k2 == TK_IDENT && (pool.is_scalar_name(t2.text) || pool.is_upper(t2.text)))
  if !starts && k1 == TK_IDENT: starts = pool.is_scalar_name(t1.text)
  if !starts: return NO
@@ -453,7 +455,9 @@ _try_paren_cast(p *Parser, ln, col uint) uint:
  if p.ctx.errs != mk.errs || !p.at(TK_RPAREN) || !fol { p.restore(mk); return NO }
  p.ctx.silent = mk.silent; p.pos++
  inn = _parse_unary(p)
- _mk_e3(p, EK_CAST, ln, col, ty, inn, 0)
+ // A qualifier before this token must also start a pointer cast.
+ name=if head==NO: "" else: p.toks.ptr[head].text
+ add_e(p.ctx,Expr{kind=EK_CAST file=p.file line=ln =col a=ty b=inn s=name})
 
 _parse_arr_lit(p *Parser, ln, col uint) uint:
  p.bump(); sf = p.enter_sub(true); im = p.sc.ids.len

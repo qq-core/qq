@@ -6,9 +6,6 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-if not __debug__:
-    raise SystemExit('generic type qualification checks require Python assertions')
-
 ROOT = Path(__file__).resolve().parents[1]
 SDK = '''import std/owned_map
 import std/str
@@ -18,6 +15,9 @@ add(m *OwnedStrMap<uint>, r const *Rec) uses alloc:
 main() uint: 0
 '''
 MODULES = {
+    'bridge.qq': 'pub import left: Boxed\n',
+    'relay.qq': 'pub import bridge: Boxed\n',
+    'enums.qq': 'pub import variants: Variant\n',
     'left.qq': 'struct Boxed<T>: value T\n',
     'right.qq': 'struct Boxed<T>: data T\n',
     'pair.qq': 'struct Boxed<T,U>: a T, b U\n',
@@ -26,6 +26,11 @@ MODULES = {
     'variants.qq': 'enum Variant<T>: one(v T)\n',
     'private.qq': 'struct _Private<T>: v T\n',
 }
+
+
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
 
 
 def check(work, compilers):
@@ -43,22 +48,24 @@ def check(work, compilers):
         twin = None
         for tool in compilers:
             got = run(tool, '--json')
-            assert got.returncode == bool(codes) and not got.stderr, (tool, src, got)
+            require(got.returncode == bool(codes) and not got.stderr, (tool, src, got))
             report = json.loads(got.stdout)
-            assert report['ok'] == (not codes), (tool, src, report)
+            require(report['ok'] == (not codes), (tool, src, report))
             rows = report.get('errors', [])
             for row in rows:
                 row.pop('level', None)
-            assert tuple(r['code'] for r in rows) == codes, (tool, src, rows, codes)
+            require(tuple(r['code'] for r in rows) == codes, (tool, src, rows, codes))
             if messages is not None:
-                assert tuple(r['msg'] for r in rows) == messages, (tool, src, rows)
+                require(tuple(r['msg'] for r in rows) == messages, (tool, src, rows))
             if primary:
                 line, col, message = primary
-                assert rows[0] == dict(code=codes[0], file=path.name, line=line, col=col, msg=message), (tool, rows)
+                expected = dict(code=codes[0], file=path.name, line=line, col=col, msg=message)
+                require(rows[0] == expected, (tool, rows))
                 plain = run(tool)
-                assert plain.returncode == 1 and f'{path.name}:{line}:{col}: error[{codes[0]}]: {message}' in plain.stderr, plain
+                header = f'{path.name}:{line}:{col}: error[{codes[0]}]: {message}'
+                require(plain.returncode == 1 and header in plain.stderr, plain)
             if twin is not None:
-                assert twin == rows, (tool, src, twin, rows)
+                require(twin == rows, (tool, src, twin, rows))
             twin = rows
 
     def hint(name, module):
@@ -125,6 +132,52 @@ def check(work, compilers):
     expect('import left: Boxed\nimport right: Boxed\nf(x *Boxed<uint>) uint: 0\n', ('E118',),
            (3, 3, "ambiguous symbol 'Boxed', qualify as 'left.Boxed' or 'right.Boxed'"))
 
+    # The declaration can be visible through several public imports.
+    compilers = compilers[:1]
+    for head, name, alias in (
+        ('import bridge as api', 'Boxed', 'api'),
+        ('import left as z\nimport relay as a', 'Boxed', 'a'),
+        ('import enums', 'Variant', 'enums'),
+        ('import pair as same\nimport bridge as same', 'Boxed', 'same'),
+    ):
+        src = head + f'\nf(x *{name}<uint>) uint: 0\n'
+        expect(src, ('E102',), (head.count('\n') + 2, 3, hint(name, alias)))
+        expect(src.replace('*', f'*{alias}.'))
+    for head, args in (
+        ('import bridge\nimport right', 'uint'),
+        ('import bridge as same\nimport pair as same', 'uint'),
+        ('import bridge', 'uint,bool'),
+    ):
+        src = head + f'\nf(x *Boxed<{args}>) uint: 0\n'
+        expect(src, ('E102',), (head.count('\n') + 2, 3, "unknown generic type 'Boxed'"))
+
+    # Only a direct pointer cast depends on the first type token after the star.
+    for owner in ('left', 'bridge'):
+        src = f'import {owner} as api\nf(p *api.Boxed<uint>) *api.Boxed<uint> uses mem: (*Boxed<uint>)p\n'
+        tail = "type mismatch: expected '*Boxed<uint>', got '*<err>'"
+        expect(src, ('E102', 'E116'), messages=("unknown generic type 'Boxed'", tail))
+        upper = src.replace('api', 'Api')
+        expect(upper, ('E102', 'E116'), messages=(hint('Boxed', 'Api'), tail))
+        expect(upper.replace('(*Boxed', '(*Api.Boxed'))
+        nested = src.replace('*', '**')
+        expect(nested, ('E102', 'E116'), messages=(hint('Boxed', 'api'), tail.replace('*', '**')))
+        expect(nested.replace('(**Boxed', '(**api.Boxed'))
+
+    configs.pop('QQ_STD')
+    (work / 'qq.toml').write_text('entry="main.qq"\nsrc="."\nstd="sdk"\n', encoding='utf-8')
+    (work / 'sdk').mkdir()
+    (work / 'sdk/vec.qq').write_text('struct Vec<T>: n uint\n', encoding='utf-8')
+    suffix = ' (SDK fallback in use. Set QQ_STD to the std directory of a trusted matching qq SDK.)'
+    src = 'import std/vec as v\nf(x *Vec<uint>) uint: x.n\n'
+    expect(src, ('E102',), (2, 3, hint('Vec', 'v') + suffix))
+    expect(src.replace('*Vec', '*v.Vec'))
+    (work / 'leaf.qq').write_text('struct Vec<T>: value T\n', encoding='utf-8')
+    (work / 'api.qq').write_text('pub import leaf: Vec\n', encoding='utf-8')
+    src = 'import api\nf(x *Vec<uint>) uint: 0\n'
+    expect(src, ('E102',), (2, 3, "unknown generic type 'Vec'" + suffix))
+    configs['QQ_STD'] = str(work / 'sdk')
+    expect(src.replace(': 0', ': x.n'))
+
 
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
@@ -134,4 +187,4 @@ if __name__ == '__main__':
     tools = [str(p.resolve()) for p in (args.qq, args.qqc) if p]
     with tempfile.TemporaryDirectory(prefix='qq-generic-qual-') as td:
         check(Path(td), tools)
-    print(f'Generic type qualification checks passed on {len(tools)} compiler(s)')
+    print(f'PASS generic qualification on {len(tools)} compiler(s) and selfhost public imports')

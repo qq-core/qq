@@ -30,12 +30,15 @@ const _SYM_MASK uint[15] = [NO, NO, SYM_GLOBAL|SYM_CONST|SYM_CONST_ARR|SYM_FN|SY
 struct SymbolIndex:
  mods Vec<map.StrMap>
  first Vec<half>
+ cast_heads map.U64Map
+ scanned uint
 
 // Retain table storage across editor revisions, including modules no longer loaded.
+pkg SymbolIndex.clear_casts() {cast_heads.clear();scanned=0}
 SymbolIndex.clear():
- first.clear()
+ first.clear();clear_casts()
  for i..mods.len: mods[i].clear()
-SymbolIndex.close() uses alloc { first.close(); mods.close() }
+SymbolIndex.close() uses alloc {first.close();mods.close();cast_heads.close()}
 SymbolIndex.prepare(n uint) uses alloc:
  while mods.len < n: mods.push(map.str_new())
  first.grow_zeros(n * 64)
@@ -297,13 +300,28 @@ pkg missing_generic_module(sm *Sema, mi uint, nm str, arity, fi, ln, col uint, r
  err_code(sm.ctx, "E102", fi, ln, col, join3(&sm.ctx.sp, "unknown generic type '", nm, "'"))
  NO
 
+// Index only on a missing type. Nested arguments share the cast location
+// but only the token immediately after the first star controls parsing.
+SymbolIndex._cast_head(ctx const *Ctx,name str) bool uses alloc mem:
+ for i in scanned..ctx.exprs.len:
+  e=ctx.exprs[i]
+  if e.kind==EK_CAST&&e.s.len>0: cast_heads.set(e.s.ptr as uint,1)
+ scanned=ctx.exprs.len
+ cast_heads.has(name.ptr as uint)
+
 _generic_qualifier(sm *Sema, mi uint, nm str, arity uint) (str, uint) uses alloc mem:
+ if sm.ctx.mods[mi].imp_n==0: return ("",NO)
+ // Finish populating the index before borrowing any import aliases.
+ cast=sm.import_syms._cast_head(sm.ctx,nm)
  m = sm.ctx.mods[mi]
  hit = NO; chosen = ""; kb byte[128]
  for i in m.imp_s..m.imp_s+m.imp_n:
   imp = sm.ctx.imports[i]
-  tmi = resolve_imp_mod(sm, imp)
-  if tmi == NO || tmi == mi || hidden(sm.ctx, mi, tmi, nm): continue
+  target=resolve_imp_mod(sm,imp)
+  if target==NO: continue
+  // A public import names the exporting module. Check arity at the declaration.
+  tmi=sm.exports.owner(target,nm)
+  if tmi==mi||hidden(sm.ctx,mi,tmi,nm): continue
   k = key_mi_buf(kb, tmi, nm, &sm.ctx.sp)
   decl = NO
   if sid = sm.gstruct_map.get(k): decl = sm.gstructs[sid].decl_idx
@@ -312,9 +330,15 @@ _generic_qualifier(sm *Sema, mi uint, nm str, arity uint) (str, uint) uses alloc
   if hit != NO && hit != tmi: return ("", NO)
   hit = tmi
   alias = import_alias(imp)
-  if sm.lookup_mod(mi, alias) != tmi || sm.lookup_member_mod(mi, alias, nm) != tmi: continue
-  if (chosen.len == 0 || str_lt(alias, chosen)) && tok.source_identifier(alias): chosen = alias
+  if sm.lookup_mod(mi,alias)!=target||sm.lookup_member_mod(mi,alias,nm)!=tmi: continue
+  if chosen.len>0&&!str_lt(alias,chosen)||!tok.source_identifier(alias): continue
+  if cast&&!is_upper(alias)&&!is_scalar_name(alias): continue
+  chosen=alias
  if chosen.len == 0: return ("", NO)
+ // A matching SDK could resolve Vec to a different declaration.
+ if nm=="Vec"&&arity==1:
+  sdk=sdk_fallback_file(sm.ctx,"std/vec.qq")
+  if sdk!=NO&&sm.ctx.mods[hit].file!=sdk: return ("",NO)
  (chosen, hit)
 
 /// Resolves an unqualified non-generic user type (local -> imports -> prelude).

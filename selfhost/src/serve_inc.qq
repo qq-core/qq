@@ -52,6 +52,7 @@ pkg prepare(sm *Sema,base *chk.Baseline) uses alloc:
 Live.revert() uses alloc mem:
  if !active: return
  ctx = sm.ctx
+ sm.import_syms.clear_casts()
  if !borrowed: pkg_cache.free_str(ctx.files[file].src)
  ctx.files[file].src = saved_src
  saved_src = ""; active = false
