@@ -2,6 +2,7 @@
 import ast.*
 import tys.*
 import sigs
+import scfg_sum_util: is_scalar_ty
 
 pkg stmt_origin(sm *Sema,sid uint) uint:
  st=sm.ctx.stmts[sid];origin=NO
@@ -44,3 +45,28 @@ pkg span_offset(sm *Sema,source_file uint,lines const *sigs.LineIdx,file,line,co
  if file==source_file: return if line<=lines.offs.len: lines.offs[line-1]+col-1 else: 0
  use other=sigs.build_lines(sm.ctx.files[file].src)
  if line<=other.offs.len: other.offs[line-1]+col-1 else: 0
+
+// Keep relation facts for a chain of plain unsigned reads.
+// Calls, dereferences and computed lengths use short-circuit edges.
+pkg plain_scalar_chain(sm *Sema,start,count uint) bool:
+ if start>sm.ctx.ids.len||count>sm.ctx.ids.len - start: return false
+ for i..count:
+  id=sm.ctx.ids[start+i]
+  if id>=sm.einfo.len||id>=sm.ctx.exprs.len: return false
+  info=sm.einfo[id];e=sm.ctx.exprs[id]
+  if info.ty!=T_U64: return false
+  if e.kind==EK_INT&&info.rk==RK_NONE: continue
+  if e.kind==EK_IDENT&&(info.rk in RK_LOCAL,RK_CONST): continue
+  if e.kind!=EK_FIELD||info.rk!=RK_SLICE_LEN||e.a>=sm.einfo.len||e.a>=sm.ctx.exprs.len: return false
+  base=sm.einfo[e.a]
+  if base.rk!=RK_LOCAL||sm.ctx.exprs[e.a].kind!=EK_IDENT||!sm.is_slice_like(base.ty): return false
+ true
+
+// Shadow replay uses the shared linear comparison layout.
+pkg scalar_comparisons(sm *Sema,start,count,head uint) bool:
+ if !sm.drops.cutover||count==0||start>sm.ctx.ids.len||count>sm.ctx.ids.len - start: return false
+ if head!=NO&&(head>=sm.einfo.len||head>=sm.ctx.exprs.len||!is_scalar_ty(sm,sm.einfo[head].ty)): return false
+ for i..count:
+  id=sm.ctx.ids[start+i]
+  if id>=sm.einfo.len||id>=sm.ctx.exprs.len||!is_scalar_ty(sm,sm.einfo[id].ty): return false
+ true

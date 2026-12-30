@@ -21,22 +21,22 @@ REPORT_KEYS = {
     "globals_total", "globals_lowered", "globals_failed", "globals_solved", "globals_converged", "globals_widened",
 }
 FINDING_KEYS = {"code", "fn_id", "primary", "origin", "invalidation", "msg"}
+SWAP_PREFIX = '''swap(a,b *int):
+ t=*a
+ *a=*b
+ *b=t
+f():
+ x int=1
+'''
+
 CASES = {
-    "named_swap_alias": ('''swap(a,b *int):
- t=*a
- *a=*b
- *b=t
-f():
- x int=1
- swap(&x,&x)
+    "comparison_operands": ('''f(x uint) bool: x in 1,2
+n(x uint) uint: x+1
+g(x uint) bool: 1<n(x)<3
+''', True, ()),
+    "named_swap_alias": (SWAP_PREFIX + ''' swap(&x,&x)
 ''', False, ("E132",)),
-    "named_swap_distinct": ('''swap(a,b *int):
- t=*a
- *a=*b
- *b=t
-f():
- x int=1
- y int=2
+    "named_swap_distinct": (SWAP_PREFIX + ''' y int=2
  swap(&x,&y)
 ''', True, ()),
     "match_payload_shadow": ('''import std/str

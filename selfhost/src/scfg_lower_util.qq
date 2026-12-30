@@ -4,7 +4,7 @@ import std/vec;import owned;import scfg_sum_util;import scfg_lower_place as acce
 import scfg_lower_ast.*
 
 pkg struct DeferEntry: s,n,stmt,start,locals uint
-pkg struct LoopEntry: brk,cont,defer_mark,local_mark,cont_locals uint
+pkg struct LoopEntry: brk,cont,defer_mark,local_mark,cont_locals,temp_mark uint
 struct Payload: local uint,kind byte
 pkg struct LocalEntry: place,ty,stmt uint,managed bool
 
@@ -36,20 +36,36 @@ pkg new_walk(sm *Sema,cfg *Scfg,ret_ty uint,source ScfgSpan,
 pkg LowerWalk.close() uses alloc:
  defers.close();loops.close();locals.close();borrowed_payloads.close();generations.close();temp_drops.close()
 
+// Cutover tracks exits inside an operand before emitting the enclosing operation.
+pkg operand_exited(w *LowerWalk) bool: w.sm.drops.cutover&&w.cfg.blocks[w.block].closed
+
 pkg add_temp_drop(w *LowerWalk,eid,val uint) uses alloc:
+ if operand_exited(w): return
  if val!=NO&&eid<w.sm.einfo.len&&is_owns_ty(w.sm,w.sm.einfo[eid].ty): w.temp_drops.push(TempDrop{eid val})
 
-pkg flush_temp_drops(w *LowerWalk,file,line,col uint,keep uint=NO) uses alloc:
- pending_drops(w,file,line,col,keep)
+pkg flush_temp_drops(w *LowerWalk,file,line,col uint,keep uint=NO,exiting bool=false) uses alloc:
+ pending_drops(w,file,line,col,keep,if exiting: 0 else: w.temp_base)
  w.temp_drops.truncate(w.temp_base)
 
-// A failed sibling skips its own result. Completed operands still need cleanup.
-pkg pending_drops(w *LowerWalk,file,line,col,keep uint) uses alloc:
- base=w.temp_base
+// Drop the suffix crossed by this exit. Other edges still need the entries.
+pkg pending_drops(w *LowerWalk,file,line,col,keep uint,first uint=0) uses alloc:
+ base=if w.sm.drops.cutover: first else: w.temp_base
  i=w.temp_drops.len
  while i>base:
   i--;d=w.temp_drops[i]
   if d.place!=keep: record_op(w,SC_DROP,2,NO,file,line,col,0,NO,NO,d.place,d.expr,w.sm.einfo[d.expr].ty,0,0)
+
+// A copied scalar ends its own inline owner before the next operand.
+// An address or an indirect field still needs the original storage.
+pkg finish_scalar_field(w *LowerWalk,eid uint) uses alloc:
+ n=w.temp_drops.len
+ if !w.sm.drops.cutover||n<=w.temp_base||operand_exited(w)||eid>=w.sm.einfo.len: return
+ info=w.sm.einfo[eid]
+ if info.rk!=RK_FIELD||info.ty>=w.sm.tys.len||!drop_snapshot.independent_scalar(w.sm,info.ty): return
+ if w.temp_drops[n-1].expr!=view_coerce.field_root(w.sm,eid): return
+ ex=w.sm.ctx.exprs[eid]
+ pending_drops(w,ex.file,ex.line,ex.col,NO,n-1)
+ w.temp_drops.truncate(n-1)
 
 pkg discard_field(w *LowerWalk,sid,base,ty,index,eid uint) uses alloc:
  if ty==NO||index>=w.sm.structs[ty].f_n: return
@@ -123,6 +139,7 @@ pkg mk_span(w *LowerWalk,file,line,col,end uint) ScfgSpan uses alloc:
 
 pkg record_op(w *LowerWalk,kind byte,sub,origin,file,line,col,end uint,
  dst,src,place,aux,target,target2 uint,flags byte) uses alloc:
+ if operand_exited(w): return
  orig=if w.in_helper: NO else: origin
  if kind==SC_EXIT&&sub==SC_BRANCH: w.cfg.blocks[w.block].in_expression=w.depth!=0
  w.cfg.record(ScfgOp{=kind subkind=sub block=w.block origin_expr=orig span=mk_span(w,file,line,col,end)
@@ -265,17 +282,19 @@ pkg copy_projection(w *LowerWalk,eid,dst,src,place uint,take,returning bool) use
 // Check the selected slot. Only increment and decrement consume the read.
 pkg scalar_target(w *LowerWalk,eid uint,step bool) (uint,uint) uses alloc:
  if eid>=w.sm.ctx.exprs.len||w.sm.ctx.exprs[eid].kind!=EK_FIELD: return (NO,NO)
- p=scalar_field_place(w,eid)
+ p=scalar_field_place(w,eid,false)
  if p==NO: return (NO,NO)
  w.cfg.cover_expr(EK_FIELD)
  read=if step: mk_temp(w) else: NO
  expr_op(w,SC_COPY,1,eid,read,p,p,0,0,0,0)
  (p,read)
 
-pkg scalar_field_place(w *LowerWalk,eid uint) uint uses alloc:
- if !access.scalar_local(w.sm,w.cfg.fn_id,eid,w.depth): return NO
+pkg scalar_field_place(w *LowerWalk,eid uint,value_read bool=true) uint uses alloc:
+ owning=access.scalar_local(w.sm,w.cfg.fn_id,eid,w.depth,value_read) else return NO
+ p=lower_place(w,eid)
+ if owning&&(p==NO||borrowed_payload(w,p)!=0||saturated_path(place_key(w.cfg,p))): return NO
  w.cfg.cover_expr(EK_IDENT)
- lower_place(w,eid)
+ p
 
 // Only inline projections retain the evaluated aggregate's cleanup root.
 pkg projected_owner(w *LowerWalk,eid,sp,val uint) uint uses alloc:
