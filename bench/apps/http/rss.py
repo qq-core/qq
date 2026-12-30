@@ -146,7 +146,7 @@ def capture(args):
     manifest_path = build / "build.json"
     raw_manifest = manifest_path.read_bytes()
     manifest = run.parse_build_json(raw_manifest)
-    run.verify(build, manifest)
+    run.verify(build, manifest, live=True)
     names = list(manifest["arms"])
     require(names, "expected at least one server")
     oha = Path(shutil.which(args.oha) or args.oha).resolve(strict=True)
@@ -219,7 +219,7 @@ def capture(args):
             observations.update(entry)
     recorded["rss-observations.ndjson"] = observations.hexdigest()
     run.checkpoint(args.pause_file)
-    run.verify(build, manifest)
+    run.verify(build, manifest, live=True)
     require(run.digest(manifest_path) == settings["build_sha256"]
             and all(run.digest(path) == settings["sampler_sha256"] for path in (Path(__file__), out / SAMPLER_SOURCE)),
             "memory run sources changed")

@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from check import bodies, response_sizes, totals, workload
 from load import HEADER
@@ -187,6 +187,8 @@ class RSSRunTest(unittest.TestCase):
         args, _, _ = self.mock_capture()
         with patch("rss.print_summary"):
             capture(args)
+        live = call(self.build, run.read(self.build / "build.json"), live=True)
+        self.assertEqual(self.verify.call_args_list, [live, live])
         out = args.out
         replay = rss_report.replay(self.build, out)
         self.assertEqual(replay["programs"], self.expected["programs"])
