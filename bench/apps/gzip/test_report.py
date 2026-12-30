@@ -127,7 +127,7 @@ class GzipReportTest(unittest.TestCase):
                 with self.subTest(schema=schema, path=path), self.assertRaisesRegex(ValueError, "input path"):
                     replay(data)
             data = recorded(schema=schema)
-            for path in ("/." + archive, "/tmp/.." + archive, "/./qq.out", "/", "/result\0"):
+            for path in ("/." + archive, "/tmp/.." + archive, "/./qq.out", "/", "/result\0", "/dev/shm/gnu.out"):
                 data["programs"]["gzip"]["output"] = path
                 with self.subTest(schema=schema, path=path), self.assertRaisesRegex(ValueError, "output path"):
                     replay(data)

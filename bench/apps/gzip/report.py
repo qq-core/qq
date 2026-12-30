@@ -117,6 +117,7 @@ def check_commands(report):
     require(len(executables) == len(programs.keys() - python_codecs) + len(interpreters), "reused executable path")
     # The runner removes old outputs before launch. Neither an output nor its stage may replace a command.
     outputs = {original, source, *executables}
+    output_dirs = set()
     if external_python:
         cli = programs["python-zlib-ng"]["argv"]
         require(len(cli) == 6 and canonical_path(cli[2]), "benchmark command mismatch for python-zlib-ng")
@@ -126,7 +127,9 @@ def check_commands(report):
     decoders = ("bounded", "members") if atomic_inline else ("members", "single")
     for name, job in programs.items():
         output, argv = job.get("output"), job["argv"][1:]
-        require(canonical_path(output), f"invalid output path for {name}")
+        path = canonical_path(output)
+        require(path, f"invalid output path for {name}")
+        output_dirs.add(path.parent)
         require(output not in outputs, f"reused output path for {name}")
         outputs.add(output)
         require(job["stdout"] is (name == "gzip"), f"output mode mismatch for {name}")
@@ -151,6 +154,8 @@ def check_commands(report):
             else:
                 expected = ["-B", "-c", python_codec(codec, level, decode), source, target]
         require(argv == expected, f"benchmark command mismatch for {name}")
+    # Timings include publication and the runner records one output mount.
+    require(len(output_dirs) == 1, "gzip output paths must share a directory")
 
 
 def check_archive(encoded, decoded):
