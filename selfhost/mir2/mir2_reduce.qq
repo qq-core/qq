@@ -100,13 +100,24 @@ _zero(m const *Mir,g const *Flow,block,latch,column uint) bool:
   if m.code[id].op!=LIT||m.code[id].x!=0: return false
  true
 
-_match(m const *Mir,g const *Flow,i uint) ?Loop:
+// A second look after pruning only pays for a surviving loop shape.
+// Check the target before indexing the newly written block table.
+_shape(m const *Mir,i uint,t Term) bool:
+ if t.kind!=BRANCH||t.yes.target==i||t.no.target==i||t.yes.target>=m.blocks.len: return false
+ jump=m.blocks[t.yes.target].term
+ jump.kind==JUMP&&jump.yes.target==i
+
+pkg candidate(m const *Mir) bool:
+ if m.blocks.len<4: return false
+ for i,b in m.blocks:
+  if _shape(m,i,b.term): return true
+ false
+
+_match(m const *Mir,g const *Flow,i uint,retry bool) ?Loop:
  head=m.blocks[i]
  t=head.term
- if t.kind!=BRANCH||t.yes.target==i||t.no.target==i: return none
- if g.incoming[t.yes.target].count!=1: return none
+ if !_shape(m,i,t)||g.incoming[t.yes.target].count!=1: return none
  body=m.blocks[t.yes.target]
- if body.term.kind!=JUMP||body.term.yes.target!=i: return none
  if !earlier(head,t.value,head.end)||!_pure(m,head)||!_pure(m,body): return none
  test_id=m.code[t.value]
  if !(test_id.op in GT,LT,NE): return none
@@ -138,7 +149,9 @@ _match(m const *Mir,g const *Flow,i uint) ?Loop:
   if step.series: series=true
  // A general interval needs an extra product by its lower endpoint.
  // Share that setup across updates or keep the shorter scalar loop.
- if series&&!loop.from_zero&&!shared: return none
+ // After pruning, keep a compact loop for a sum of counter values.
+ // The two products of a scaled series can cost more than a short loop.
+ if series&&(retry||!loop.from_zero&&!shared): return none
  loop
 
 // Sum n through 1 as ceil(n/2) times (n | 1), halving before
@@ -207,13 +220,13 @@ Loop.exit(m const *Mir,out *Mir,w *Writer) Term uses alloc:
   w.args[k]=end
  Term{kind=JUMP yes=out.edge(edge.target,w.args[..]) loc=body.term.loc}
 
-pkg shorten(m const *Mir,g const *Flow,out *Mir) bool uses alloc:
+pkg shorten(m const *Mir,g const *Flow,out *Mir,retry bool=false) bool uses alloc:
  if m.blocks.len<3: return false
  use plans=vec.new<uint>()
  use loops=vec.new<Loop>()
  for i,b in m.blocks:
   if b.term.kind!=BRANCH: continue
-  if loop=_match(m,g,i):
+  if loop=_match(m,g,i,retry):
    if plans.len==0: plans.grow_fill(m.blocks.len,~0)
    plans[b.term.yes.target]=loops.len
    loops.push(loop)

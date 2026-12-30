@@ -41,3 +41,43 @@ test "a translated product crosses a diamond only when both arms agree":
   for x in [0,7,~0]:
    for side in [0,1]:
     assert(run(&m,[x,13,side])==run(&original,[x,13,side]))
+
+_product(change,join,fold,effect bool) Mir uses alloc:
+ m=Mir{result=I64}
+ entry=m.start([I64,I64])
+ product=m.add(Inst{op=MUL ty=I64 y=1})
+ limit=m.add(Inst{op=LIT ty=I64 x=17})
+ test_id=m.add(Inst{op=LT ty=BOOL x=product y=limit})
+ yes=m.edge(1,[1,if change: limit else: 0])
+ no=if join: m.edge(1,[1,limit]) else: m.edge(2,[limit])
+ cond=if fold: m.add(Inst{op=LIT ty=BOOL x=1}) else: test_id
+ m.finish(entry,Term{kind=BRANCH value=cond =yes =no})
+ p=m.code.len
+ arm=m.start([I64,I64])
+ value=m.add(Inst{op=MUL ty=I64 x=p y=p+1})
+ if effect: _=m.add(Inst{op=DIV ty=I64 x=p y=p+1 loc=SourceLoc{line=6 col=2}})
+ m.finish(arm,Term{kind=RET =value})
+ if !join:
+  other=m.start([I64])
+  m.finish(other,Term{kind=RET value=m.blocks[other].first})
+ m
+
+test "a guarded product needs one transfer and the same factors on every incoming arm":
+ use table=signatures.new(1)
+ table.define(0,[I64,I64],I64)
+ for changed in [false,true]:
+  for join in [false,true]:
+   for mode in 0..3:
+    fold=mode==1
+    effect=mode==2
+    use m=_product(changed,join,fold,effect)
+    use original=_product(changed,join,fold,effect)
+    check(&m,&table)
+    if !fold:
+     assert(m.blocks[1].params==(if changed||join||effect: 2 else: 1))
+     count=0
+     for v in m.code:
+      if v.op==MUL: count++
+     assert(count==(if changed||join||effect: 2 else: 1))
+    for x in [0,1,7,13,1<<63,~0]:
+     for y in [1,4,~0]: assert(run(&m,[x,y])==run(&original,[x,y]))

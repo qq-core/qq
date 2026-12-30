@@ -2,6 +2,7 @@
 /// share spans in the input, so write new spans instead of patching them.
 import ir.*
 import mir2_flow: Flow
+import mir2_gvn: Numbers
 import std/vec
 
 pkg struct Writer:
@@ -23,7 +24,8 @@ pkg Writer.emit(m const *Mir,out *Mir,v Inst) uint uses alloc:
   if v.op!=INT_CAST: inst.y=ids[v.y]
  out.add(inst)
 
-pkg Writer.transfer(m const *Mir,out *Mir,e Edge,target uint,keep const []bool=[],extra const []uint=[],first ?uint=none) Edge uses alloc:
+pkg Writer.transfer(m const *Mir,out *Mir,e Edge,target uint,keep const []bool=[],
+ extra const []uint=[],first ?uint=none) Edge uses alloc:
  args.clear()
  if value=first: args.push(value)
  base=m.blocks[e.target].first
@@ -35,26 +37,30 @@ pkg Writer.transfer(m const *Mir,out *Mir,e Edge,target uint,keep const []bool=[
 // Mark backwards from observable roots, including through block arguments.
 // A loop carrying a value only to itself must not keep the cycle alive.
 struct Mark:
- alias const []uint
  live Vec<bool>
- pending Vec<uint>
+ pending,returns Vec<uint>
 
-Mark.need(id uint) uses alloc:
- k=alias[id]
+Mark.need(n const *Numbers,id uint) uses alloc:
+ k=n.local[id]
  if live[k]: return
  live[k]=true
  pending.push(k)
 
-Mark.visit(m const *Mir,g const *Flow,terms const []Term,blocks const []uint) uses alloc:
+Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks const []uint) uses alloc:
  use owners=vec.zeros<uint>(m.code.len)
  for i,b in m.blocks:
   if blocks[i]==~0: continue
+  if source=mir2_gvn.returned(m,g,n,terms,i):
+   if returns.len==0: returns.grow_zeros(m.blocks.len)
+   returns[i]=source+1
+   need(n,source)
+   continue
   for id in b.first..b.first+b.params:
    owners[id]=i
-   if i==0: need(id)
+   if i==0: need(n,id)
   for id in b.first+b.params..b.end:
-   if m.code[id].op in CALL,DIV,REM: need(id)
-  if terms[i].kind in RET,BRANCH: need(terms[i].value)
+   if m.code[id].op in CALL,DIV,REM: need(n,id)
+  if terms[i].kind in RET,BRANCH: need(n,terms[i].value)
  while pending.pop() as id:
   v=m.code[id]
   match v.op:
@@ -64,48 +70,58 @@ Mark.visit(m const *Mir,g const *Flow,terms const []Term,blocks const []uint) us
     for link in g.predecessors(block):
      if blocks[link.source]==~0: continue
      if terms[link.source].kind==JUMP&&terms[link.source].yes!=link.edge: continue
-     need(m.args[link.edge.first+offset])
+     need(n,m.args[link.edge.first+offset])
    LIT: {}
    CALL:
     s=m.calls[v.x].args
-    for arg in m.args[s.first..s.first+s.count]: need(arg)
-   INT_CAST: need(v.x)
+    for arg in m.args[s.first..s.first+s.count]: need(n,arg)
+   INT_CAST: need(n,v.x)
    _:
-    need(v.x)
-    need(v.y)
+    need(n,v.x)
+    need(n,v.y)
 
-pkg remap(m const *Mir,terms const []Term,merge bool=true) Vec<uint> uses alloc:
- blocks=vec.filled<uint>(terms.len,~0)
+// Count only edges from reachable sources. A synthetic input keeps
+// the entry live. No verified edge targets it.
+pkg incoming(m const *Mir,terms const []Term) Vec<uint> uses alloc:
+ counts=vec.zeros<uint>(terms.len)
  use work=vec.new<uint>()
- blocks[0]=0
+ counts[0]=1
  work.push(0)
  while work.pop() as i:
   t=terms[i]
   for arm in 0..successor_count(t):
    target=m.successor(t,arm).target
-   if blocks[target]==~0:
-    work.push(target)
-    blocks[target]=0
+   if counts[target]==0: work.push(target)
+   counts[target]++
+ counts
+
+pkg remap(m const *Mir,terms const []Term,merge bool=true) Vec<uint> uses alloc:
  // Join consecutive blocks with a single surviving incoming jump.
  // Keep the remaining layout stable, including the order of calls.
- use incoming=vec.zeros<uint>(terms.len)
- for i,t in terms:
-  if blocks[i]==~0: continue
-  for arm in 0..successor_count(t): incoming[m.successor(t,arm).target]++
+ blocks=incoming(m,terms)
+ blocks[0]=0
  prior=0
  next=0
  for i in 1..blocks.len:
-  if blocks[i]==~0: continue
+  if blocks[i]==0:
+   blocks[i]=~0
+   continue
   t=terms[prior]
-  if !merge||incoming[i]!=1||t.kind!=JUMP||t.yes.target!=i: next++
+  if !merge||blocks[i]!=1||t.kind!=JUMP||t.yes.target!=i: next++
   blocks[i]=next
   prior=i
  blocks
 
-pkg prune(m const *Mir,g const *Flow,alias const []uint,terms const []Term,out *Mir) bool uses alloc:
+Mark.transfer(m const *Mir,w *Writer,out *Mir,e Edge,blocks const []uint) Edge uses alloc:
+ if returns.len!=0&&returns[e.target]!=0:
+  return out.edge(blocks[e.target],[w.ids[returns[e.target]-1]])
+ w.transfer(m,out,e,blocks[e.target],live[..])
+
+pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mir) bool uses alloc:
  use blocks=remap(m,terms)
- use roots=Mark{=alias live=vec.zeros<bool>(m.code.len)}
- roots.visit(m,g,terms,blocks[..])
+ alias=n.local[..]
+ use roots=Mark{live=vec.zeros<bool>(m.code.len)}
+ roots.visit(m,g,n,terms,blocks[..])
  changed=false
  for i,b in m.blocks:
   if terms[i].kind!=b.term.kind||blocks[i]!=i: changed=true
@@ -119,6 +135,13 @@ pkg prune(m const *Mir,g const *Flow,alias const []uint,terms const []Term,out *
   b=m.blocks[i]
   if blocks[i]==~0: continue
   block=blocks[i]
+  if roots.returns.len!=0&&roots.returns[i]!=0:
+   t=terms[i]
+   t.value=out.code.len
+   _=out.start([m.code[terms[i].value].ty])
+   out.finish(block,t)
+   prior=i
+   continue
   join=block<out.blocks.len
   if !join: _=out.start([])
   for id in b.first..b.end:
@@ -136,7 +159,7 @@ pkg prune(m const *Mir,g const *Flow,alias const []uint,terms const []Term,out *
   t=terms[i]
   if t.kind==JUMP&&blocks[t.yes.target]==block&&t.yes.target>i: continue
   if t.kind in RET,BRANCH: t.value=w.ids[t.value]
-  if t.kind in BRANCH,JUMP: t.yes=w.transfer(m,out,t.yes,blocks[t.yes.target],roots.live[..])
-  if t.kind==BRANCH: t.no=w.transfer(m,out,t.no,blocks[t.no.target],roots.live[..])
+  if t.kind in BRANCH,JUMP: t.yes=roots.transfer(m,&w,out,t.yes,blocks[..])
+  if t.kind==BRANCH: t.no=roots.transfer(m,&w,out,t.no,blocks[..])
   out.finish(block,t)
  true

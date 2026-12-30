@@ -1,0 +1,183 @@
+import ir.*
+import types: BOOL,U64
+import signatures
+import mir2_opt_test: check,run
+
+// The dispatcher either consumes a literal flag or the predicate that
+// selected its incoming edge. Both arms deliberately reorder arguments.
+_diamond(mode uint) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,U64])
+ cond=m.add(Inst{op=LT ty=BOOL x=0 y=1})
+ yes=m.edge(1,[0,1,cond])
+ no=m.edge(1,[1,0,cond])
+ m.finish(entry,Term{kind=BRANCH value=cond =yes =no})
+ k=m.code.len
+ join=m.start([U64,U64,BOOL])
+ flag=k+2
+ if mode==1||mode==2:
+  zero=m.add(Inst{op=LIT ty=BOOL})
+  flag=m.add(Inst{op=if mode==1: EQ else: NE ty=BOOL x=zero y=k+2})
+ if mode==3: _=m.add(Inst{op=DIV ty=U64 x=k y=k+1 loc=SourceLoc{line=7 col=1}})
+ if mode==4: _=m.call(1,U64,[k],SourceLoc{line=8 col=1})
+ take=m.edge(2,[k+1,k])
+ skip=m.edge(3,[k,k+1])
+ m.finish(join,Term{kind=BRANCH value=flag yes=take no=skip})
+ for op in [ADD,SUB]:
+  a=m.code.len
+  exit=m.start([U64,U64])
+  value=m.add(Inst{=op ty=U64 x=a y=a+1})
+  m.finish(exit,Term{kind=RET =value})
+ m
+
+test "a repeated predicate uses the incoming arm and keeps every intervening effect":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64],U64)
+ table.define(1,[U64],U64)
+ for mode in 0..5:
+  use m=_diamond(mode)
+  use original=_diamond(mode)
+  check(&m,&table)
+  branches=0
+  for b in m.blocks:
+   if b.term.kind==BRANCH: branches+=1
+  assert(branches==if mode<3: 1 else: 2)
+  for x in [0,1,17,1<<63,~0]:
+   for y in [0,1,17,1<<63,~0]:
+    assert(run(&m,[x,y])==run(&original,[x,y]))
+
+// Replacing the forward transfer creates a direct self-edge. The two
+// carried values trade places, and the call must still see each of them.
+_countdown(literal bool) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,U64,U64,BOOL])
+ start=m.edge(1,[0,1,2,3])
+ m.finish(entry,Term{kind=JUMP yes=start})
+ h=m.code.len
+ loop=m.start([U64,U64,U64,BOOL])
+ _=m.call(1,U64,[h+1],SourceLoc{line=2 col=1})
+ zero=m.add(Inst{op=LIT ty=U64})
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ pred=m.add(Inst{op=SUB ty=U64 x=h y=one})
+ go=m.add(Inst{op=NE ty=BOOL x=h y=zero})
+ ok=if literal: m.add(Inst{op=LIT ty=BOOL x=1}) else: h+3
+ yes=m.edge(2,[pred,h+1,h+2,ok])
+ no=m.edge(3,[h+1])
+ m.finish(loop,Term{kind=BRANCH value=go =yes =no})
+ k=m.code.len
+ join=m.start([U64,U64,U64,BOOL])
+ again=m.edge(1,[k,k+2,k+1,k+3])
+ bad=m.edge(4,[])
+ m.finish(join,Term{kind=BRANCH value=k+3 yes=again no=bad})
+ last=m.code.len
+ done=m.start([U64])
+ m.finish(done,Term{kind=RET value=last})
+ stop=m.start([])
+ m.finish(stop,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=6 col=3}})
+ m
+
+test "a literal backedge swaps carried values while a dynamic flag keeps its trap":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64,U64,BOOL],U64)
+ table.define(1,[U64],U64)
+ for literal in [true,false]:
+  use m=_countdown(literal)
+  use original=_countdown(literal)
+  check(&m,&table)
+  assert((m.blocks[1].term.yes.target==1)==literal)
+  for n in [0,1,2,3,38,117]:
+   for bit in [0,1]:
+    input=[n,7,19,bit]
+    before=run(&original,input[..])
+    assert((before.line==6)==(!literal&&n!=0&&bit==0))
+    assert(run(&m,input[..])==before)
+
+// On the first arm the flag is known. The second arm can either
+// supply the opposite flag or leave the choice to a dynamic input.
+_split(dynamic bool,calls bool=false) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,U64,BOOL])
+ cond=m.add(Inst{op=LT ty=BOOL x=0 y=1})
+ yes=m.edge(1,[0,1,2])
+ no=m.edge(2,[1,0,2])
+ m.finish(entry,Term{kind=BRANCH value=cond =yes =no})
+ for side in 0..2:
+  p=m.code.len
+  arm=m.start([U64,U64,BOOL])
+  if calls&&side==1: _=m.call(1,U64,[p],SourceLoc{line=6 col=1})
+  flag=if dynamic&&side!=0: p+2 else: m.add(Inst{op=LIT ty=BOOL x=1-side})
+  next=m.edge(3,[p,flag,p+1])
+  m.finish(arm,Term{kind=JUMP yes=next})
+ k=m.code.len
+ join=m.start([U64,BOOL,U64])
+ hit=m.edge(4,[k+2,k+2])
+ miss=m.edge(5,[k+2,k])
+ m.finish(join,Term{kind=BRANCH value=k+1 yes=hit no=miss})
+ for op in [ADD,SUB]:
+  a=m.code.len
+  exit=m.start([U64,U64])
+  if calls&&op==ADD: _=m.call(2,U64,[a],SourceLoc{line=8 col=1})
+  value=m.add(Inst{=op ty=U64 x=a y=a+1})
+  m.finish(exit,Term{kind=RET =value})
+ m
+
+test "forwarded arms merge with their own destinations and preserve duplicate arguments":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,BOOL],U64)
+ for dynamic in [false,true]:
+  use m=_split(dynamic)
+  use original=_split(dynamic)
+  check(&m,&table)
+  if !dynamic:
+   assert(m.blocks.len==3)
+   for b in m.blocks: assert(b.term.kind!=JUMP)
+  for a in [0,1,~0]:
+   for b in [0,1,~0]:
+    for bit in [0,1]:
+     assert(run(&m,[a,b,bit])==run(&original,[a,b,bit]))
+
+// Both calls survive in the original layout order. Reordering
+// only the first exit would put the second call before the first.
+test "threading keeps direct call records in layout order":
+ use table=signatures.new(3)
+ table.define(0,[U64,U64,BOOL],U64)
+ table.define(1,[U64],U64)
+ table.define(2,[U64],U64)
+ use m=_split(false,true)
+ use original=_split(false,true)
+ check(&m,&table)
+ assert(m.calls.len==2&&m.calls[0].callee==1&&m.calls[1].callee==2)
+ for b in m.blocks[1..]: assert(b.term.kind!=BRANCH)
+ for a in [0,1,~0]:
+  for b in [0,1,~0]:
+   assert(run(&m,[a,b,0])==run(&original,[a,b,0]))
+
+_exit(trapping bool) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,U64,BOOL])
+ yes=m.edge(1,[0,1])
+ no=m.edge(2,[0,1])
+ m.finish(entry,Term{kind=BRANCH value=2 =yes =no})
+ k=m.code.len
+ bridge=m.start([U64,U64])
+ if trapping: _=m.add(Inst{op=REM ty=U64 x=k y=k+1 loc=SourceLoc{line=9 col=2}})
+ end=m.edge(2,[k+1,k])
+ m.finish(bridge,Term{kind=JUMP yes=end})
+ a=m.code.len
+ exit=m.start([U64,U64])
+ result=m.add(Inst{op=SUB ty=U64 x=a y=a+1})
+ m.finish(exit,Term{kind=RET value=result})
+ m
+
+test "an empty exit forwards parallel copies but a checked remainder stays on its arm":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,BOOL],U64)
+ for trapping in [false,true]:
+  use m=_exit(trapping)
+  use original=_exit(trapping)
+  check(&m,&table)
+  assert(m.blocks.len==if trapping: 3 else: 2)
+  for a in [0,9,~0]:
+   for b in [0,5,~0]:
+    for bit in [0,1]:
+     assert(run(&m,[a,b,bit])==run(&original,[a,b,bit]))

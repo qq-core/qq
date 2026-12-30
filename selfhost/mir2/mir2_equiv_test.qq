@@ -1,0 +1,103 @@
+import ir.*
+import types.*
+import signatures
+import mir2_opt_test: check,run
+
+// The two columns can agree without using the same SSA names on a latch.
+// A second arm of the same branch may carry a different column.
+_pair(change uint) Mir uses alloc:
+ m=Mir{result=U64}
+ e=m.start([U64,U64,U64,BOOL])
+ first=m.edge(1,[0,1,if change==1: 2 else: 1,3])
+ m.finish(e,Term{kind=JUMP yes=first})
+ args=[U64,U64,U64,BOOL]
+ h=m.start(args)
+ a=m.blocks[h].first
+ z=m.add(Inst{op=LIT ty=U64})
+ more=m.add(Inst{op=NE ty=BOOL x=a y=z})
+ enter=m.edge(2,[a,a+2,a+1,a+3])
+ exit=m.edge(3,[a+1,a+2])
+ m.finish(h,Term{kind=BRANCH value=more yes=enter no=exit})
+ b=m.start(args)
+ k=m.blocks[b].first
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ n=m.add(Inst{op=SUB ty=U64 x=k y=one})
+ x=m.add(Inst{op=MUL ty=U64 x=k+1 y=k})
+ y=m.add(Inst{op=if change==2: ADD else: MUL ty=U64 x=k y=k+2})
+ left=m.edge(1,[n,x,y,k+3])
+ right=m.edge(1,[n,y,if change==3: n else: x,k+3])
+ m.finish(b,Term{kind=BRANCH value=k+3 yes=left no=right})
+ end=m.start([U64,U64])
+ p=m.blocks[end].first
+ result=m.add(Inst{op=ADD ty=U64 x=p y=p+1})
+ m.finish(end,Term{kind=RET value=result})
+ m
+
+test "merging a recurrence requires its initial values and both parallel arms to agree":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64,BOOL],U64)
+ for change in 0..4:
+  use m=_pair(change)
+  use original=_pair(change)
+  check(&m,&table)
+  count=0
+  for v in m.code:
+   if v.op==MUL: count++
+  assert(count==(if change in 0,2: 1 else: 2))
+  for n in [0 as uint,1,2,7,21]:
+   for x in [0 as uint,1,19,~0]:
+    for side in [0 as uint,1]:
+     args=[n,x,~x,side]
+     assert(run(&m,args)==run(&original,args))
+
+// Each latch takes one trip. Only the second calls the same callee twice.
+// The trap observes two independent results even with identical operands.
+_calls() Mir uses alloc:
+ m=Mir{result=U64}
+ e=m.start([U64,BOOL])
+ initial=m.add(Inst{op=LIT ty=BOOL x=1})
+ go=m.edge(1,[0,0,initial,1])
+ m.finish(e,Term{kind=JUMP yes=go})
+ h=m.start([U64,U64,BOOL,BOOL])
+ k=m.blocks[h].first
+ diff=m.add(Inst{op=NE ty=BOOL x=k y=k+1})
+ fail_=m.edge(7,[])
+ ok=m.edge(2,[k,k+2,k+3])
+ m.finish(h,Term{kind=BRANCH value=diff yes=fail_ no=ok})
+ next=m.start([U64,BOOL,BOOL])
+ a=m.blocks[next].first
+ more=m.edge(3,[a,a+2])
+ finish=m.edge(6,[a])
+ m.finish(next,Term{kind=BRANCH value=a+1 yes=more no=finish})
+ split=m.start([U64,BOOL])
+ r=m.blocks[split].first
+ left=m.edge(4,[r,r+1])
+ right=m.edge(5,[r,r+1])
+ m.finish(split,Term{kind=BRANCH value=r+1 yes=right no=left})
+ for i in 0..2:
+  b=m.start([U64,BOOL])
+  x=m.blocks[b].first
+  v=m.call(1,U64,[x],SourceLoc{line=8 col=2})
+  w=v
+  if i==1: w=m.call(1,U64,[x],SourceLoc{line=9 col=2})
+  stop=m.add(Inst{op=LIT ty=BOOL})
+  back=m.edge(1,[v,w,stop,x+1])
+  m.finish(b,Term{kind=JUMP yes=back})
+ end=m.start([U64])
+ m.finish(end,Term{kind=RET value=m.blocks[end].first})
+ bad=m.start([])
+ m.finish(bad,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=17 col=1}})
+ m
+
+test "an equal latch cannot hide a different call or its trap on the other latch":
+ use table=signatures.new(2)
+ table.define(0,[U64,BOOL],U64)
+ table.define(1,[U64],U64)
+ use m=_calls()
+ use original=_calls()
+ check(&m,&table)
+ for side in [0 as uint,1]:
+  args=[3 as uint,side]
+  before=run(&original,args)
+  assert(before.line==17*side)
+  assert(run(&m,args)==before)

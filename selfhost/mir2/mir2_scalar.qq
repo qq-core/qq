@@ -4,6 +4,7 @@ import signatures: Signatures
 import verify
 import storage: Storage
 import mir2_flow
+import mir2_thread
 import mir2_licm
 import mir2_reduce
 import mir2_gvn
@@ -14,19 +15,27 @@ import std/mem
 _simplify(m const *Mir,g const *mir2_flow.Flow,out *Mir) bool uses alloc:
  use numbers=mir2_gvn.number(m,g)
  use terms=mir2_bce.branches(m,g,numbers.name[..])
- mir2_rewrite.prune(m,g,numbers.local[..],terms[..],out)
+ mir2_rewrite.prune(m,g,&numbers,terms[..],out)
 
-_finish(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,layouts ?const *Storage,out *Mir) bool uses alloc:
+_finish(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
+ layouts ?const *Storage,out *Mir) bool uses alloc:
  use reduced=Mir{}
- if mir2_reduce.shorten(m,g,&reduced):
-  if verify.check_body(&reduced,table,fid,layouts)!=none: return false
-  use updated=mir2_flow.analyze(&reduced)
-  if !_simplify(&reduced,&updated,out): mem.swap(out,&reduced)
- else: _=_simplify(m,g,out)
+ if !mir2_reduce.shorten(m,g,&reduced):
+  // Pruning a proven side exit can expose an additive recurrence.
+  // Reanalyze at most once and only if a smaller loop remains.
+  if !_simplify(m,g,out)||out.blocks.len>=m.blocks.len||!mir2_reduce.candidate(out): return true
+  if verify.check_body(out,table,fid,layouts)!=none: return false
+  use smaller=mir2_flow.analyze(out)
+  if !mir2_reduce.shorten(out,&smaller,&reduced,retry=true): return true
+ if verify.check_body(&reduced,table,fid,layouts)!=none: return false
+ use updated=mir2_flow.analyze(&reduced)
+ use clean=Mir{}
+ if _simplify(&reduced,&updated,&clean): mem.swap(out,&clean)
+ else: mem.swap(out,&reduced)
  true
 
-/// Keep the input intact. An empty output means no pass changed the body.
-pkg rewrite(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage,out *Mir) bool uses alloc:
+_loops(m const *Mir,table const *Signatures,fid uint,
+ layouts ?const *Storage,out *Mir) bool uses alloc:
  use g=mir2_flow.analyze(m)
  use lifted=Mir{}
  if !mir2_licm.lift(m,&g,&lifted): return _finish(m,&g,table,fid,layouts,out)
@@ -34,4 +43,14 @@ pkg rewrite(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storag
  use updated=mir2_flow.analyze(&lifted)
  if !_finish(&lifted,&updated,table,fid,layouts,out): return false
  if out.blocks.len==0: mem.swap(out,&lifted)
+ true
+
+/// Keep the input intact. An empty output means no pass changed the body.
+pkg rewrite(m const *Mir,table const *Signatures,fid uint,
+ layouts ?const *Storage,out *Mir) bool uses alloc:
+ use threaded=Mir{}
+ if !mir2_thread.thread(m,&threaded): return _loops(m,table,fid,layouts,out)
+ if verify.check_body(&threaded,table,fid,layouts)!=none: return false
+ if !_loops(&threaded,table,fid,layouts,out): return false
+ if out.blocks.len==0: mem.swap(out,&threaded)
  true

@@ -2,6 +2,7 @@
 /// also be available in the current closed block.
 import ir.*
 import mir2_flow: Flow
+import mir2_equiv
 import std/vec
 
 pkg struct Numbers:
@@ -32,7 +33,11 @@ _duplicate(m const *Mir,g const *Flow,name const []uint,b,id uint) uint:
    p=link.edge.first+offset
    left=m.args[p]
    right=m.args[p-k]
-   if left!=right&&(g.rank[link.source]>=g.rank[b]||name[left]!=name[right]):
+   if left==right: continue
+   if g.rank[link.source]>=g.rank[b]:
+    equal=mir2_equiv.carried(m,g,b,id-k,id)
+    break
+   if name[left]!=name[right]:
     equal=false
     break
   if equal: return name[id-k]
@@ -83,3 +88,24 @@ pkg number(m const *Mir,g const *Flow) Numbers uses alloc:
     latest[key]=id
     r.local[id]=id
  r
+
+// Pass the actual compared operand to a pure return arm. Its global
+// number may name a sibling and need not be available at this branch.
+pkg returned(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,block uint) ?uint:
+ b=m.blocks[block]
+ t=terms[block]
+ if t.kind!=RET||g.incoming[block].count!=1||t.value<b.first+b.params: return none
+ // Reserve an extra transfer only to remove a multiply. Cheaper
+ // arithmetic can already fold into a target address calculation.
+ if m.code[t.value].op!=MUL: return none
+ parent=g.links[g.incoming[block].first].source
+ branch=terms[parent]
+ if branch.kind!=BRANCH||g.rank[parent]>=g.rank[block]: return none
+ cmp=m.code[branch.value]
+ if !(cmp.op in EQ,NE,LT,LE,GT,GE): return none
+ for source in [cmp.x,cmp.y]:
+  if n.name[source]!=n.name[t.value]: continue
+  for v in m.code[b.first+b.params..b.end]:
+   if v.op in CALL,DIV,REM: return none
+  return source
+ none

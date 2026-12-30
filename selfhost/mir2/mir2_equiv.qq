@@ -1,0 +1,54 @@
+/// Prove equality within each visit to a closed SSA block. A first
+/// disagreement would need an earlier one in the same block or on
+/// the edge that entered it. Check all such pairs, including cycles.
+import ir.*
+import mir2_flow: Flow
+
+struct Pair: block,x,y uint
+struct Proof: todo Pair[12],count uint
+
+Proof.add(block,x,y uint) bool:
+ if x==y: return true
+ if x>y:
+  a=x
+  x=y
+  y=a
+ for p in todo[..count]:
+  if p.x==x&&p.y==y: return true
+ if count==todo.len: return false
+ todo[count]=Pair{=block =x =y}
+ count++
+ true
+
+Proof.inputs(m const *Mir,g const *Flow,p Pair) bool:
+ if p.block==0||g.incoming[p.block].count>8: return false
+ start=m.blocks[p.block].first
+ for link in g.predecessors(p.block):
+  i=link.edge.first+(p.x-start)
+  if !add(link.source,m.args[i],m.args[i+(p.y-p.x)]): return false
+ true
+
+Proof.step(m const *Mir,g const *Flow,p Pair) bool:
+ a=m.code[p.x]
+ b=m.code[p.y]
+ if a.ty!=b.ty||a.op!=b.op: return false
+ block=p.block
+ match a.op:
+  PARAM: return inputs(m,g,p)
+  LIT: return a.x==b.x
+  INT_CAST: return add(block,a.x,b.x)
+  ADD,MUL,BIT_AND,BIT_OR,BIT_XOR,EQ,NE:
+   if a.x==b.y||a.y==b.x: return add(block,a.x,b.y)&&add(block,a.y,b.x)
+  SUB,SHL,SHR,GT,GE,LT,LE: {}
+  _: return false
+ add(block,a.x,b.x)&&add(block,a.y,b.y)
+
+pkg carried(m const *Mir,g const *Flow,block,x,y uint) bool:
+ proof=Proof{}
+ if !proof.add(block,x,y): return false
+ i=0
+ while i<proof.count:
+  p=proof.todo[i]
+  if !proof.step(m,g,p): return false
+  i++
+ true

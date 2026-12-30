@@ -1,0 +1,63 @@
+import ir.*
+import types.*
+import signatures
+import mir2_opt_test: check,run
+
+// The header bounds the counter. A second branch guards a side exit
+// before the update. Any live exit, call or division must keep the loop.
+_guarded(ty byte,mode uint) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty])
+ z=m.add(Inst{op=LIT =ty})
+ go=m.edge(1,[z,0,1])
+ m.finish(entry,Term{kind=JUMP yes=go})
+ h=m.code.len
+ header=m.start([ty,ty,ty])
+ more=m.add(Inst{op=LT ty=BOOL x=h y=h+1})
+ yes=m.edge(2,[h+1,h,h+2])
+ no=m.edge(4,[h+2,h])
+ m.finish(header,Term{kind=BRANCH value=more =yes =no})
+ a=m.code.len
+ guard=m.start([ty,ty,ty])
+ value=if mode==1: m.add(Inst{op=LIT =ty x=3}) else: a
+ check_id=m.add(Inst{op=if mode==1: EQ else: LE ty=BOOL x=value y=a+1})
+ bail=m.edge(5,[])
+ body=m.edge(3,[a+2,a+1,a])
+ m.finish(guard,Term{kind=BRANCH value=check_id yes=bail no=body})
+ c=m.code.len
+ step=m.start([ty,ty,ty])
+ one=m.add(Inst{op=LIT =ty x=1})
+ next=m.add(Inst{op=ADD =ty x=c+1 y=one})
+ sum=m.add(Inst{op=ADD =ty x=c y=if mode==4: c+1 else: c+2})
+ if mode==2: _=m.call(1,ty,[sum],SourceLoc{line=2 col=1})
+ if mode==3:
+  three=m.add(Inst{op=LIT =ty x=3})
+  divisor=m.add(Inst{op=SUB =ty x=c+1 y=three})
+  _=m.add(Inst{op=DIV =ty x=sum y=divisor loc=SourceLoc{line=9 col=2}})
+ again=m.edge(1,[next,c+2,sum])
+ m.finish(step,Term{kind=JUMP yes=again})
+ end=m.code.len
+ stop=m.start([ty,ty])
+ result=m.add(Inst{op=BIT_XOR =ty x=end y=end+1})
+ m.finish(stop,Term{kind=RET value=result})
+ bad=m.start([])
+ m.finish(bad,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=5 col=2}})
+ m
+
+test "a pruned guard exposes an invariant increment without discarding reachable calls or traps":
+ for ty in [I64,U64]:
+  use table=signatures.new(2)
+  table.define(0,[ty,ty],ty)
+  table.define(1,[ty],ty)
+  for mode in 0..5:
+   use m=_guarded(ty,mode)
+   use original=_guarded(ty,mode)
+   check(&m,&table)
+   back=false
+   for i,b in m.blocks:
+    if b.term.kind==JUMP&&b.term.yes.target<=i: back=true
+   assert(back==(mode!=0))
+   for n in [0,1,2,3,27,51,97,1<<63,~0]:
+    if ty==U64&&n>=1<<63: continue
+    for start in [0,1,~0,1<<63]:
+     assert(run(&m,[n,start])==run(&original,[n,start]))

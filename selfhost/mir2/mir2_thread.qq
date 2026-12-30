@@ -1,0 +1,100 @@
+/// Forward a branch through an empty exit or a boolean test whose
+/// answer is known on this edge. Neither arm may lose any effects.
+import ir.*
+import types: BOOL
+import mir2_rewrite: Writer,writer,incoming
+import std/vec
+
+// A bare parameter or a comparison with a boolean literal. Even an
+// unused instruction in this block could call or trap, so match it all.
+_test(m const *Mir,b Block) ?(uint,bool):
+ k=b.first+b.params
+ t=b.term
+ if t.kind!=BRANCH||b.params==0: return none
+ if b.end==k: return (t.value-b.first,true)
+ if b.end!=k+2||t.value!=k+1: return none
+ c=m.code[k]
+ cmp=m.code[k+1]
+ if c.op!=LIT||c.ty!=BOOL||!(cmp.op in EQ,NE): return none
+ arg=if cmp.y==k: cmp.x else: cmp.y
+ if arg>=k||(cmp.x!=k&&cmp.y!=k): return none
+ (arg-b.first,(cmp.op==EQ)==(c.x!=0))
+
+_skip(m const *Mir,source,arm uint) ?Edge:
+ t=m.blocks[source].term
+ e=m.successor(t,arm)
+ if e.target<=source: return none
+ b=m.blocks[e.target]
+ if t.kind==BRANCH&&b.term.kind==JUMP&&b.end==b.first+b.params:
+  next=b.term.yes
+  if next.target>e.target&&next.count<=e.count: return next
+  return none
+ col,sense=_test(m,b) else: return none
+ id=m.args[e.first+col]
+ v=m.code[id]
+ value=false
+ if v.op==LIT: value=v.x!=0
+ elif t.kind==BRANCH&&t.value==id: value=arm==0
+ else: return none
+ next=if value==sense: b.term.yes else: b.term.no
+ if next.target==e.target||next.count>e.count: return none
+ for arg in m.args[next.first..next.first+next.count]:
+  if arg>=b.first+b.params: return none
+ next
+
+// Read the original parallel assignments. An argument can appear more
+// than once, and input spans may also be shared with calls.
+_forward(w *Writer,m const *Mir,out *Mir,blocks const []uint,e,next Edge) Edge uses alloc:
+ target=blocks[next.target]
+ if next.target==e.target: return w.transfer(m,out,e,target)
+ first=m.blocks[e.target].first
+ w.args.clear()
+ for id in m.args[next.first..next.first+next.count]:
+  w.args.push(w.ids[m.args[e.first+(id-first)]])
+ out.edge(target,w.args[..])
+
+// An eliminated branch can otherwise leave both arms jumping over
+// one another. Place a sole forward destination next to its new source
+// so pruning can merge them. Preserve call order for direct fixups.
+_order(m const *Mir,terms const []Term,blocks []uint) Vec<uint> uses alloc:
+ // Consume each incoming count once, then reuse the table for new ids.
+ order=vec.with_cap<uint>(terms.len)
+ for i in 0..terms.len:
+  if blocks[i]==0: continue
+  id=i
+  while true:
+   blocks[id]=0
+   order.push(id)
+   t=terms[id]
+   if m.calls.len!=0||t.kind!=JUMP||t.yes.target==m.blocks[id].term.yes.target: break
+   if t.yes.target<=id||blocks[t.yes.target]!=1: break
+   id=t.yes.target
+ for index,id in order: blocks[id]=index
+ order
+
+pkg thread(m const *Mir,out *Mir) bool uses alloc:
+ use terms=Vec<Term>{}
+ for i,b in m.blocks:
+  for arm in 0..successor_count(b.term):
+   e=_skip(m,i,arm) else: continue
+   if terms.len==0:
+    for original in m.blocks: terms.push(original.term)
+   if arm==0: terms[i].yes=e
+   else: terms[i].no=e
+ if terms.len==0: return false
+ use blocks=incoming(m,terms[..])
+ use order=_order(m,terms[..],blocks[..])
+ use w=writer(m,out)
+ for i in order:
+  b=m.blocks[i]
+  block=out.start([])
+  out.blocks[block].params=b.params
+  for id in b.first..b.end:
+   value=w.emit(m,out,m.code[id])
+   w.ids[id]=value
+  t=terms[i]
+  if t.kind in RET,BRANCH: t.value=w.ids[t.value]
+  if t.kind in JUMP,BRANCH: t.yes=_forward(&w,m,out,blocks[..],b.term.yes,t.yes)
+  if t.kind==BRANCH: t.no=_forward(&w,m,out,blocks[..],b.term.no,t.no)
+  out.finish(block,t)
+ true
