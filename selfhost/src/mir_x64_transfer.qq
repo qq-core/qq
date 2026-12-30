@@ -1,4 +1,4 @@
-/// System V terminal transfers reuse the incoming argument homes.
+/// System V terminal transfers treat incoming stack words as read-only.
 /// Calls with continuations preserve their nonvolatile homes.
 import mir/mir_transfer;import x64_asm.*;import mir_bridge: Body
 
@@ -10,7 +10,7 @@ import mir/mir_ir: ABSENT,LIT,Mir
 
 struct Out:
  core mir_x64.Emit
- kept,site,applied uint
+ kept,site,applied,frame,written uint
  offsets const []mir_bridge_tail.ReceiverOffset
 Out.close() uses alloc: core.close()
 _saved(i uint) uint: [RBX,R12,R13,R14,R15][i]
@@ -76,28 +76,46 @@ Out.finish(fid,size uint) ?Body uses alloc:
  if core.a.overflow||core.a.code.len>size: return none
  Body{=fid code=core.a.code.take() fixes=core.a.fixes.take()}
 
-_stack_off(i uint) int: ((i-5)*8) as int
 _stack_reg(i uint) uint: if i<6: x64_rt_linux.arg_reg(false,i) else: R11
 
-// A literal can reuse an incoming home after its argument is dead.
-Out.stack_literal(dst,n uint) uses alloc:
- if dst<6 {core.literal(_stack_reg(dst),n);return}
- core.literal(R10,n)
- core.a.store(RSP,_stack_off(dst),R10,8)
+// Only changed stack homes need a call frame. Include the entry return
+// address in the alignment calculation and leave room for literal homes.
+Out.reserve(n uint) uses alloc:
+ if frame==0:
+  frame=((n-6)|1)*8
+  core.a.sub_i(RSP,frame as int)
+
+Out.write(i,r uint) uses alloc:
+ core.a.store(RSP,((i-6)*8) as int,r,8)
+ written|=1<<i
+
+// A parallel copy reads the incoming word until its first definition.
+// All later uses, including moves from a literal home, see the private slot.
+Out.read(i,r uint) uses alloc:
+ off=(i-6)*8
+ if (written&(1<<i))==0: off+=frame+8
+ core.a.load(r,RSP,off as int,8)
 
 // R11 holds the allocator's cycle cell. Stack-to-stack moves use R10.
 Out.stack_copy(mv mir_alloc.Move,incoming uint) uses alloc:
  from_stack=mv.src>=6&&mv.src<incoming
  to_stack=mv.dst>=6&&mv.dst<incoming
- if from_stack:
-  r=if to_stack: R10 else: _stack_reg(mv.dst)
-  core.a.load(r,RSP,_stack_off(mv.src),8)
-  if to_stack: core.a.store(RSP,_stack_off(mv.dst),r,8)
- elif to_stack: core.a.store(RSP,_stack_off(mv.dst),_stack_reg(mv.src),8)
+ if to_stack:
+  reserve(incoming)
+  if from_stack {read(mv.src,R10);write(mv.dst,R10)}
+  else: write(mv.dst,_stack_reg(mv.src))
+ elif from_stack: read(mv.src,_stack_reg(mv.dst))
  else: core.copy(_stack_reg(mv.dst),_stack_reg(mv.src))
 
-// The callee must fit above the original return address. Emit only
-// literal assignments and the copies planned for the single edge.
+// The verifier permits stack writes only inside the current frame.
+Out.complete(target,count uint) uses alloc:
+ if frame==0 {transfer(target);return}
+ for i in 6..count:
+  if (written&(1<<i))==0 {read(i,R10);write(i,R10)}
+ call(target)
+ core.a.add_i(RSP,frame as int)
+ core.a.ret_()
+
 _stack(sm const *tys.Sema,fid,size,target uint) ?Body uses alloc:
  use m=mir_bridge_tail.lower(sm,fid,target,64) else return none
  if m.blocks[0].params<=6||!mir_bridge_tail.matches(sm,&m,target,fid): return none
@@ -111,7 +129,13 @@ _literals(m const *Mir,fid,size,target uint,receiver ?mir_bridge_tail.ReceiverOf
  if (stack&&p.regs!=n)||p.slots!=0||!mir_locations.valid(m,&p,transfer=true): return none
  use out=Out{core={a={last_patch=0}}}
  if stack:
-  for i in n..b.end: out.stack_literal(p.steps[i].dst,m.code[i].x)
+  for i in n..b.end:
+   dst=p.steps[i].dst
+   if dst<6: out.literal(dst,m.code[i].x)
+   else:
+    out.reserve(n)
+    out.core.literal(R10,m.code[i].x)
+    out.write(dst,R10)
   for mv in p.moves: out.stack_copy(mv,n)
  else:
   for i in n..b.end: out.literal(p.steps[i].dst,m.code[i].x)
@@ -121,7 +145,7 @@ _literals(m const *Mir,fid,size,target uint,receiver ?mir_bridge_tail.ReceiverOf
   if r.arg>=next.params||r.arg>=6||r.off==0||r.off>0x7fffffff: return none
   if m.args[b.term.yes.first+r.arg]!=r.src||p.steps[next.first+r.arg].dst!=r.arg: return none
   out.project(r)
- out.transfer(target)
+ out.complete(target,m.blocks[1].params)
  out.finish(fid,size)
 
 _projected(sm const *tys.Sema,fid,size,target uint) ?Body uses alloc:
