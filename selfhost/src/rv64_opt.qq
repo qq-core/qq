@@ -2,7 +2,7 @@
 /// const mul & magic-number div/rem, direct compare-and-branch, and direct-to-reg assignments.
 
 import ast.*; import tys.*; import rv_common.*; import rv64_asm.*; import rv_reg.*; import rv64_mem.*
-import rv_int: cmp_br_f3,emit_int_rr,imm_code,emit_imm
+import rv_int: cmp_br_f3,emit_int_rr,shift_imm,try_imm
 
 is_trap_free(sm *Sema, id uint) bool: bk_util.is_trap_free(sm, id)
 
@@ -68,7 +68,7 @@ _emit_bin_imm(g *RGen, op, lhs, v, cty, rd uint) bool uses alloc mem:
  ct = g.sm.tys[cty]; sg = ct.kind == K_INT && ct.flag; sv = v as int
  if op == BO_SHL || op == BO_SHR:
   lr = _lhs_reg(g, lhs); sh = v & 63
-  if sh == 0: g.a.mv(rd, lr) elif op == BO_SHL: g.a.slli(rd, lr, sh) elif sg: g.a.srai(rd, lr, sh) else: g.a.srli(rd, lr, sh)
+  shift_imm(&g.a,op,rd,lr,sh,sg)
   same_width_shr = op == BO_SHR && g.sm.einfo[lhs].ty == cty && ct.kind == K_INT && (sg || ct.a < 32)
   if !(same_width_shr || (op == BO_SHR && !sg && sh != 0 && ((ct.a == 8 && sh >= 56) || (ct.a == 16 && sh >= 48) || (ct.a == 32 && sh >= 32)))): norm_reg(g, rd, cty)
   return true
@@ -125,21 +125,11 @@ _can_t0(g *RGen, eid, ty, d uint) bool:
  false
 
 _emit_imm_scratch(g *RGen, op, cty, rd, lr, v, itmp uint) uses alloc:
- ct = g.sm.tys[cty]; sg = ct.kind == K_INT && ct.flag; sv = v as int
- if op == BO_SHL || op == BO_SHR:
-  sh = v & 63
-  if sh == 0: g.a.mv(rd, lr) elif op == BO_SHL: g.a.slli(rd, lr, sh) elif sg: g.a.srai(rd, lr, sh) else: g.a.srli(rd, lr, sh)
+ if op in BO_SHL,BO_SHR:
+  ct=g.sm.tys[cty]
+  shift_imm(&g.a,op,rd,lr,v&63,ct.kind==K_INT&&ct.flag)
   norm_reg(g, rd, cty); return
- code=imm_code(op,v)
- if code!=NO:
-  if v==0&&op!=BO_AND: g.a.mv(rd,lr)
-  else: emit_imm(&g.a,code,rd,lr)
-  if op!=BO_AND||sg||sv<0||(ct.a<16&&sv>255): norm_reg(g,rd,cty)
-  return
- if op == BO_MUL:
-  g.a.mul_imm(rd, lr, v, itmp)
-  if v != 0: norm_reg(g, rd, cty)
-  return
+ if try_imm(g,op,cty,rd,lr,v,itmp): return
  g.a.li(itmp, v); emit_int_rr(g, op, cty, rd, lr, itmp)
 
 _emit_t0(g *RGen, eid, rd, tmp uint) uses alloc mem:

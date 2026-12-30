@@ -81,8 +81,7 @@ try_emit_to(g *AGen,eid,pr,tt uint) bool uses alloc mem:
   if is_w&&imm <=0xfff&&(op in BO_ADD,BO_SUB):
    code=a64_scalar.add_sub_code(op,imm <<10) & 0x7fffffff
    g.a.alu_imm(code,pr,pa,0);return true
-  if !is_w&&(op==BO_SHL||op==BO_SHR)&&imm < 64 {if op==BO_SHL: g.a.lsl_imm(pr,pa,imm) elif tf: g.a.asr_imm(pr,pa,
-   imm) else: g.a.lsr_imm(pr,pa,imm);return true}
+  if !is_w&&imm<64&&(op in BO_SHL,BO_SHR) {a64_scalar.shift_imm(&g.a,op,pr,pa,imm,tf);return true}
   if op==BO_MUL {c=a64_opt.const_u64(sm,ec);if c.ok&&try_mul_const(g,pr,pa,c.v,tt): return true;
    if !is_w&&c.ok {hr=find_hoisted(g,c.v);if hr!=0 {g.a.mul(pr,pa,hr);return true}}}
   if op in BO_AND,BO_OR,BO_XOR:

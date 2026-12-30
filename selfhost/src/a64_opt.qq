@@ -146,12 +146,10 @@ try_bin_opt(g *AGen,op,lhs,rhs,cty uint) bool uses alloc mem:
  imm=small_imm(g.sm,rhs)
  if imm <=0xfff:
   if op==BO_ADD||op==BO_SUB {lr=lhs_reg(g,lhs);_emit_add_sub_imm(g,0,lr,op,cty,imm <<10);return true}
-  if op==BO_SHL:
-   lr=lhs_reg(g,lhs);g.a.lsl_imm(0,lr,imm)
-   norm_reg(g,0,cty);return true
-  if op==BO_SHR:
+  if op in BO_SHL,BO_SHR:
    lr=lhs_reg(g,lhs)
-   if sg {g.a.asr_imm(0,lr,imm);norm_reg(g,0,cty)} else: g.a.lsr_imm(0,lr,imm)
+   a64_scalar.shift_imm(&g.a,op,0,lr,imm,sg)
+   if op==BO_SHL||sg: norm_reg(g,0,cty)
    return true
   if is_cmp(op):
    lr=lhs_reg(g,lhs);g.a.cmp_imm(lr,imm)
@@ -469,7 +467,5 @@ try_pinned_ao(g *AGen,pr,ao,rhs,tt uint) bool uses alloc mem:
   if try_emit_simple(g,rhs,17) {if is_w {g.a.rrr(0x1b007c00,pr,pr,17)} else {g.a.mul(pr,pr,17)};return true}
  if (ao==AO_SHL||ao==AO_SHR)&&!is_w:
   imm=small_imm(g.sm,rhs)
-  if imm<64:
-   if ao==AO_SHL: g.a.lsl_imm(pr,pr,imm) elif t.flag: g.a.asr_imm(pr,pr,imm) else: g.a.lsr_imm(pr,pr,imm)
-   return true
+  if imm<64 {a64_scalar.shift_imm(&g.a,ao_to_bo(ao),pr,pr,imm,t.flag);return true}
  false

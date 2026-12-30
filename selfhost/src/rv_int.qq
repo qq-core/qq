@@ -10,6 +10,9 @@ cmp_br_f3(op uint,sg,on_true bool) (uint,bool):
   else: (if sg: BR_GE else: BR_GEU)
  (if on_true: f3 else: f3 ^ 1, sw)
 
+pkg shift_imm(a *Asm,op,d,x,sh uint,sg bool) uses alloc:
+ if sh==0: a.mv(d,x) elif op==BO_SHL: a.slli(d,x,sh) elif sg: a.srai(d,x,sh) else: a.srli(d,x,sh)
+
 // For RV32 counts 32..63 only an arithmetic right shift retains the sign.
 pkg shift_high32(g *RGen, op, rd, lr uint, sg bool) uses alloc:
  if op == BO_SHR && sg: g.a.srai(rd, lr, 31) else: g.a.addi(rd, ZERO, 0)
@@ -45,6 +48,21 @@ imm_code(op,n uint) uint:
  if f3!=NO&&fits12(v): enc_i(0x13,0,f3,0,v) else: NO
 
 emit_imm(a *Asm,code,rd,src uint) uses alloc: a.emit(code|((rd&31)<<7)|((src&31)<<15))
+
+// Keep the original multiplier and sign-extend only for I-type immediates.
+pkg try_imm(g *RGen,op,ty,d,x,v,tmp uint) bool uses alloc:
+ if op==BO_MUL:
+  g.a.mul_imm(d,x,v,tmp)
+  if v!=0: norm_reg(g,d,ty)
+  return true
+ n=rv64_asm.pnorm(v,g.a.rv64)
+ code=imm_code(op,n)
+ if code==NO: return false
+ if n==0&&op!=BO_AND: g.a.mv(d,x) else: emit_imm(&g.a,code,d,x)
+ ct=g.sm.tys[ty]
+ keep=if g.a.rv64: !(ct.kind==tys.K_INT&&ct.flag)&&(ct.a>=16||n<=255) else: ty==tys.T_U8&&n<=255
+ if op!=BO_AND||!keep||n as int<0: norm_reg(g,d,ty)
+ true
 
 pkg emit_int_rr(g *RGen, op, ty, rd, lr, rr uint) uses alloc:
  sg = g.sm.is_signed(ty)

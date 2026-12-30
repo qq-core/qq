@@ -1,6 +1,9 @@
 /// Scalar condition codes and integer register operations.
 import ast.*;import a64_asm.*
 
+pkg shift_imm(a *Asm,op,d,x,k uint,sg bool) uses alloc:
+ if op==BO_SHL: a.lsl_imm(d,x,k) elif sg: a.asr_imm(d,x,k) else: a.lsr_imm(d,x,k)
+
 int_cc(op uint,sg bool) uint:
  if op==BO_EQ: CC_EQ
  elif op==BO_NE: CC_NE
