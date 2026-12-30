@@ -97,6 +97,8 @@ def exercise(source, target, command, folder):
     if name == "linux_slab" and len(command) == 1 and sys.platform == "linux":
         from test_linux_slab import limit_heap
         options["preexec_fn"] = limit_heap
+    if name == "poll_file_fds" and target == "x86_64-windows":
+        command = [*command, "windows"]
     timeout = 5 if name.startswith("reactor_") else 30
     p = subprocess.run(command, cwd=folder, capture_output=True, timeout=timeout, **options)
     expected = {

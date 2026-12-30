@@ -22,10 +22,19 @@ def native_target():
 def platform_inputs(qq):
     fixture = Path("tests/qq/net_udp_darwin_abi.qq")
     nested = fixture.parent / "nested" / fixture.name
+    poll = Path("tests/qq/poll_file_fds.qq")
     for target in tracker.TARGETS:
         if (tracker.direct_programs.runnable(fixture, target) != (target == "aarch64")
                 or not tracker.direct_programs.runnable(nested, target)):
             raise AssertionError((fixture, target))
+        command = ["runner", "program"]
+        result = CompletedProcess(command, 0, b"", b"")
+        with patch.object(tracker.direct_programs.subprocess, "run", return_value=result) as invoke:
+            for case in (poll, poll.parent / "nested" / poll.name):
+                tracker.direct_programs.exercise(case, target, command, tracker.ROOT)
+        expected = [*command, "windows"] if target == tracker.WINDOWS else command
+        if [call.args[0] for call in invoke.call_args_list] != [expected, command]:
+            raise AssertionError((target, invoke.call_args_list))
     if not qq:
         return
     # Both builds can be checked without a host runner. The scripted image must
