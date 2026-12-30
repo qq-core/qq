@@ -1,4 +1,4 @@
-/// Independent named-import checks for direct Win64 images.
+/// Independent section layout and named-import checks for direct Win64 images.
 import verify_mc_a64: McVerifyRes
 import verify_x64_decode: read_u16,read_u32,read_u64
 
@@ -21,28 +21,75 @@ _next(data str,start,end uint,dll bool) uint:
   i++
  i
 
-// The caller has bounded the optional header and section table.
-pkg check(data str,opt,opt_sz,nsect,iat,sz uint,iat_off *uint) McVerifyRes:
+pkg struct Layout: text_off,text_sz,text_rva,iat_rva,iat_sz,iat_off uint
+
+// The caller has bounded the optional header and section table. Direct images place
+// each payload at the next file and section alignment, with no raw data for .bss.
+pkg check(data str,opt,opt_sz,nsect uint,l *Layout) McVerifyRes:
  p=data.ptr
- n=read_u32(p,opt+108)
- if n>(opt_sz-112)/8: return _fail("PE data directories exceed optional header",opt+108)
- dir=if n>1: read_u32(p,opt+120) else: 0
- size=if n>1: read_u32(p,opt+124) else: 0
- sh=0
+ if opt<64+24: return _fail("PE header overlaps DOS header",60)
+ if read_u16(p,opt-2)!=0x0023: return _fail("invalid PE executable flags",opt-2)
+ if opt_sz!=240||read_u32(p,opt+108)!=16: return _fail("invalid PE data directory count",opt+108)
+ if read_u16(p,opt+68)!=3||read_u16(p,opt+70)!=pe.DLL_NX_COMPAT: return _fail("invalid PE console image flags",opt+68)
+ // The fixed-base linker emits only the import directory and the IAT.
+ for i..16:
+  if i==1||i==12: continue
+  at=opt+112+8*i
+  if read_u64(p,at)!=0: return _fail("unexpected PE data directory",at)
+ if read_u64(p,opt+24)!=pe.IMAGE_BASE: return _fail("invalid PE image base",opt+24)
+ if read_u32(p,opt+32)!=pe.SECT_ALIGN||read_u32(p,opt+36)!=pe.FILE_ALIGN: return _fail("invalid PE alignment",opt+32)
+ table=opt+opt_sz
+ off=pe.align32(table+40*nsect,pe.FILE_ALIGN) !_: return _fail("PE header size overflow",opt+60)
+ if read_u32(p,opt+60)!=off: return _fail("invalid PE header size",opt+60)
+ rva=pe.align32(off,pe.SECT_ALIGN) !_: return _fail("PE header mapping overflow",opt+60)
+ last=0
+ idata=0
+ init=0
+ bss=0
  for i..nsect:
-  s=opt+opt_sz+40*i
-  if data[s..s+8]!=".idata\x00\x00": continue
-  if sh!=0: return _fail("duplicate PE .idata section",s)
-  sh=s
+  sh=table+40*i
+  kind,flags=match data[sh..sh+8]:
+   ".text\x00\x00\x00": (1,0x60000020)
+   ".rdata\x00\x00": (2,0x40000040)
+   ".data\x00\x00\x00": (3,0xc0000040)
+   ".idata\x00\x00": (4,0xc0000040)
+   ".bss\x00\x00\x00\x00": (5,0xc0000080)
+   _: (0,0)
+  if kind<=last||(i==0&&kind!=1): return _fail("invalid PE section order or name",sh)
+  last=kind
+  if read_u32(p,sh+36)!=flags: return _fail("invalid PE section permissions",sh+36)
+  vsz=read_u32(p,sh+8);rsz=read_u32(p,sh+16);raw=read_u32(p,sh+20)
+  if vsz==0||read_u32(p,sh+12)!=rva: return _fail("invalid PE section mapping",sh+8)
+  if kind==5:
+   if (vsz&15)!=0||rsz!=0||raw!=0: return _fail("invalid PE .bss section",sh)
+   bss=vsz
+  else:
+   expect=pe.align32(vsz,pe.FILE_ALIGN) !_: return _fail("PE section size overflow",sh+8)
+   if rsz!=expect||raw!=off||off+rsz>data.len: return _fail("invalid PE file mapping",sh+16)
+   for pad in off+vsz..off+rsz:
+    if data[pad]!=0: return _fail("nonzero PE section padding",pad)
+   if kind==1:
+    if read_u32(p,opt+4)!=rsz||read_u32(p,opt+20)!=rva: return _fail("invalid PE code size or base",opt+4)
+    l.text_off=off;l.text_sz=vsz;l.text_rva=rva
+   else:
+    init+=rsz
+    if kind==4: idata=sh
+   off+=rsz
+  rva=pe.align32(rva+vsz,pe.SECT_ALIGN) !_: return _fail("PE section mapping overflow",sh+8)
+ if nsect==0: return _fail("missing PE .text section",table)
+ if read_u32(p,opt+8)!=init||read_u32(p,opt+12)!=bss: return _fail("invalid PE data sizes",opt+8)
+ if read_u32(p,opt+56)!=rva||off!=data.len: return _fail("invalid PE image or file size",opt+56)
+ _imports(data,opt,idata,l)
+
+_imports(data str,opt,sh uint,l *Layout) McVerifyRes:
+ p=data.ptr
+ dir=read_u32(p,opt+120);size=read_u32(p,opt+124)
+ iat=read_u32(p,opt+208);sz=read_u32(p,opt+212)
  if sh==0:
   if (dir|size|iat|sz)!=0: return _fail("missing PE .idata section",opt+120)
   return McVerifyRes{ok=true}
  vsz=read_u32(p,sh+8);base=read_u32(p,sh+12)
- rsz=read_u32(p,sh+16);off=read_u32(p,sh+20)
- flags=read_u32(p,sh+36)
- if off<opt+opt_sz+40*nsect||vsz>rsz||off+rsz>data.len||base+vsz>read_u32(p,opt+56):
-  return _fail("PE .idata section out of bounds",sh)
- if (flags&0xe0000040)!=0xc0000040||base==0||((base|off)&7)!=0: return _fail("invalid PE .idata section",sh)
+ off=read_u32(p,sh+20)
  if dir!=base||size<40||size%20!=0||size>vsz: return _fail("invalid PE import directory",opt+120)
  if ((iat|sz)&7)!=0||sz==0||iat<dir+size+sz||iat+sz>base+vsz:
   return _fail("invalid PE import address table",opt+208)
@@ -73,5 +120,5 @@ pkg check(data str,opt,opt_sz,nsect,iat,sz uint,iat_off *uint) McVerifyRes:
   if start==slot: return _fail("empty PE import table",first+slot)
   slot+=8;d+=20
  if slot!=sz||name!=end: return _fail("inconsistent PE import table sizes",first+slot)
- *iat_off=first
+ l.iat_off=first;l.iat_rva=iat;l.iat_sz=sz
  McVerifyRes{ok=true}

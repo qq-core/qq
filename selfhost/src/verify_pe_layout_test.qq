@@ -1,0 +1,88 @@
+import bytes: read_u32_le,write_u32_le
+
+_image() Buf uses alloc mem:
+ use a=x64_asm.asm_new()
+ a.ret_()
+ use im=pe_iat.Plan{}
+ lay=pe.compute_layout(a.pos(),1,1,17,&im) !_: return Buf{}
+ pe.emit_pe(&lay,0,a.code.as_str(),"a","b",17,&im) !_: Buf{}
+
+_opt(b const *Buf) uint: read_u32_le(b[..],60)+24
+
+_reject(b *Buf,at,v uint) bool uses alloc mem:
+ old=read_u32_le(b[..],at)
+ write_u32_le(b[..],at,v)
+ r=verify_mc_x64.verify_pe(b.as_str())
+ write_u32_le(b[..],at,old)
+ !r.ok
+
+test "PE layout accepts initialized and zero-filled sections":
+ use b=_image()
+ assert(verify_mc_x64.verify_pe(b.as_str()).ok)
+
+test "PE alignments and declared image extents agree with the section table":
+ use b=_image()
+ opt=_opt(&b)
+ assert(_reject(&b,opt+32,0))
+ assert(_reject(&b,opt+36,0))
+ assert(_reject(&b,opt+60,0))
+ assert(_reject(&b,opt+56,read_u32_le(b[..],opt+56)-pe.SECT_ALIGN))
+
+test "PE file and virtual mappings advance independently":
+ use b=_image()
+ text=_opt(&b)+240
+ ro=text+40
+ assert(_reject(&b,ro+12,read_u32_le(b[..],text+12)))
+ assert(_reject(&b,ro+20,read_u32_le(b[..],text+20)))
+ assert(_reject(&b,text+16,pe.FILE_ALIGN-1))
+ assert(_reject(&b,text+8,pe.FILE_ALIGN+1))
+ assert(_reject(&b,ro+20,b.len))
+ assert(_reject(&b,ro+12,read_u32_le(b[..],ro+12)+1))
+
+test "PE text has one section and one executable mapping":
+ use b=_image()
+ text=_opt(&b)+240
+ ro=text+40
+ flags=read_u32_le(b[..],text+36)
+ assert(_reject(&b,ro+36,flags))
+ for i..8: b[ro+i]=b[text+i]
+ write_u32_le(b[..],ro+36,flags)
+ assert(!verify_mc_x64.verify_pe(b.as_str()).ok)
+
+test "PE section permissions match code and data roles":
+ use b=_image()
+ text=_opt(&b)+240
+ assert(_reject(&b,text+36,0xe0000020))
+ assert(_reject(&b,text+36,0x40000020))
+ assert(_reject(&b,text+40+36,0xc0000040))
+ assert(_reject(&b,text+120+36,0x40000080))
+
+test "PE directories describe only the import tables":
+ use b=_image()
+ opt=_opt(&b)
+ for i..16:
+  if i==1||i==12: continue
+  assert(_reject(&b,opt+112+i*8,pe.SECT_ALIGN))
+  assert(_reject(&b,opt+116+i*8,1))
+ assert(_reject(&b,opt+108,1))
+
+test "PE direct output is a fixed-base console executable":
+ use b=_image()
+ opt=_opt(&b)
+ assert(_reject(&b,opt-4,read_u32_le(b[..],opt-4)^0x20000000))
+ assert(_reject(&b,opt+68,read_u32_le(b[..],opt+68)^0x00400000))
+ assert(_reject(&b,opt+68,read_u32_le(b[..],opt+68)^1))
+
+test "PE raw section rounding adds only zero bytes":
+ use b=_image()
+ text=_opt(&b)+240
+ raw=read_u32_le(b[..],text+20)
+ size=read_u32_le(b[..],text+8)
+ assert(_reject(&b,raw+size,1))
+ assert(_reject(&b,raw+pe.FILE_ALIGN-4,1<<24))
+
+test "PE signature follows the complete DOS header":
+ use b=_image()
+ for i in 64..pe.FILE_ALIGN: b[i-16]=b[i]
+ write_u32_le(b[..],60,48)
+ assert(!verify_mc_x64.verify_pe(b.as_str()).ok)
