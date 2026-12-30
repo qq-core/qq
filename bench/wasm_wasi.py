@@ -9,11 +9,13 @@ import tempfile
 import time
 
 if __package__:
+    from .torture_output import compiler_env
     from .wasm_sections import imports, leb, name, sections
-    from .wasm_test_support import ROOT, build_wasi as build, execute_wasi as execute, require, run
+    from .wasm_test_support import ROOT, build_wasi as build, build_wasm, execute_wasi as execute, require, run
 else:
+    from torture_output import compiler_env
     from wasm_sections import imports, leb, name, sections
-    from wasm_test_support import ROOT, build_wasi as build, execute_wasi as execute, require, run
+    from wasm_test_support import ROOT, build_wasi as build, build_wasm, execute_wasi as execute, require, run
 
 
 def execute_node_files(node, wasm, directory, *, limit_resize=False):
@@ -159,12 +161,18 @@ main() int uses net state:
 
 def check(qq, wasmtime, root, release, node):
     plain, command = build(qq, root, "empty", "main() {}\n", release)
-    actual = imports(plain.read_bytes())
+    receipt = plain.with_suffix(".json")
+    original, proof = plain.read_bytes(), receipt.read_bytes()
+    actual = imports(original)
     require(actual == {"proc_exit"}, (plain.name, actual))
     execute(wasmtime, plain, stdout=b"")
-    original = plain.read_bytes()
+    # Require fresh copies of both the module and its validated receipt.
+    plain.unlink()
+    receipt.unlink()
     repeated = run(command)
-    require(repeated.returncode == 0 and plain.read_bytes() == original, (plain.name, repeated))
+    require(repeated.returncode == 0, (plain.name, repeated))
+    require(plain.read_bytes() == original, (plain.name, "module changed on rebuild"))
+    require(receipt.read_bytes() == proof, (receipt.name, "receipt changed on rebuild"))
 
     hello, _ = build(qq, root, "hello", '''
 main() uses io:
@@ -425,10 +433,7 @@ recover() uint uses net state:
 main() {}
 ''')
     image = source.with_suffix(".wasm")
-    flags = ["--release"] if release else []
-    result = run([qq, "build", "-t", "wasm32", "--verify-output", *flags,
-                  "--export", "probe", "--export", "seen", "--export", "recover", "-o", image, source])
-    require(result.returncode == 0, (source.name, result.stderr))
+    build_wasm(qq, source, image, release, ("probe", "seen", "recover"), target="wasm32", env=compiler_env())
     script = r'''
 const assert = require('node:assert/strict')
 const mod = new WebAssembly.Module(require('node:fs').readFileSync(process.argv[1]))
