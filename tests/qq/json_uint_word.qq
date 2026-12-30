@@ -31,14 +31,16 @@ test "JSON unsigned member word scan keeps tails, separators, and overflow":
 test "JSON spaces keep precise spans and validate the next key":
  for val in ["0","1234567890123456","18446744073709551615","18446744073709551616","-0","1.5","123e-2",
   "true","\"x\"","\"a\\n\"","[42]"]:
-  src=f"{{\"a\":  {val},   \"b\": 7}}"
-  check(src)
-  it=json.obj_iter(src)
-  ks,ke,vs,ve,n=it.next_span_with_u64() else trap()
-  assert(ks==2&&ke==3&&vs==7&&ve==vs+val.len&&n==strict_uint(val))
-  b=it.next() else trap()
-  assert(b.0=="b"&&b.1=="7"&&it.next_span_with_u64()==none&&it.ok())
- for bad in ["01}","1e+}","7.}","123x}","42,   }","42,  ","42,  false}","42, \x0b\"b\":0}"]:
+  for pad in [""," \t\r\n"]:
+   src=f"{{\"a\":  {val}{pad},   \"b\": 7{pad}}}"
+   check(src)
+   it=json.obj_iter(src)
+   ks,ke,vs,ve,n=it.next_span_with_u64() else trap()
+   assert(ks==2&&ke==3&&vs==7&&ve==vs+val.len&&n==strict_uint(val))
+   b=it.next() else trap()
+   assert(b.0=="b"&&b.1=="7"&&it.next_span_with_u64()==none&&it.ok())
+ for bad in ["01}","1e+}","7.}","123x}","42,   }","42,  ","42,  false}","42, \x0b\"b\":0}",
+  "1 .5}","2 e3}","3\x0b}","\"a\" false}"]:
   src=f"{{\"a\":  {bad}"
   it=json.obj_iter(src)
   assert(it.next_span_with_u64()==none&&!it.ok()&&it.next()==none)
@@ -99,7 +101,7 @@ test "JSON never treats the opening quote and a leading colon as an empty member
   assert(json.obj_get_pair(doc,"","b")==none)
 
 test "JSON fallback keeps compact key offsets and validates the following separator":
- for key in ["","abcdefg","abcdefgh","abcdefghijklmno","abcdefghijklmnop"]:
+ for key in ["","abcdefg","abcdefgh","abcdefghijklmno","abcdefghijklmnop","abcdefgh\\u0061","abc中"]:
   src=f"{{\"{key}\": [1,true] ,\"\\u0062\":2,\"c\": 42 }}"
   it=json.obj_iter(src)
   ks,ke,vs,ve,num=it.next_span_with_u64() else trap()

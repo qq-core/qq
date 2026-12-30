@@ -47,7 +47,7 @@ pkg raw_str_at(src str,pos *uint) ?str:
     if ptr[p]<0x80: return none
     break
    p+=8
-  p=scan_inner(ptr,n,p,true)
+  p=scan_inner(src,p,true)
   if p>=n||ptr[p]!='"'||!str.is_utf8(src[start..p]): return none
   *pos=p+1;src[start..p]
 /// Strictly parses a JSON string and appends its unescaped UTF-8 bytes to `out` (restores both on failure).
@@ -207,7 +207,7 @@ ObjIter._next_span<R>() R:
  s=_src;p=_pos;n=s.len
  if p>=n||s[p]!='"' {_fail();return if R.kind=="bool": false else: none}
  start=p+1;e=0
- q=0
+ first=0
  if n>=8:
   i=start
   while i<=n-3:
@@ -219,6 +219,7 @@ ObjIter._next_span<R>() R:
      e=i+(shift>>3)
     elif shift==56&&(w>>56)==0x22&&i+8<n&&s[i+8]==':':
      e=i+7
+    else: first=i+(shift>>3)
     break
    i+=8
   if e!=0:
@@ -240,6 +241,11 @@ ObjIter._next_span<R>() R:
       // The shifted final word has a zero stop at EOF.
       elif q<n: q+=ctz(jx.ascii_marks(jx.pair_window(s,q)))>>3
       if q<n&&s[q]=='"': end=q+1
+      else:
+       end=_finish_quote(s,q)
+       if end==0:
+        _fail()
+        return if R.kind=="bool": false else: none
      elif c==' ':
       v++
       continue
@@ -284,9 +290,13 @@ ObjIter._next_span<R>() R:
      if s[end]=='}'&&end==n-1:
       _ks=start;_ke=e;_vs=v;_ve=end;_special=false;_pos=n;_done=true
       return if R.kind=="bool": true else: number
+     // A fraction or exponent can extend a scanned integer prefix.
+     ok=_next_span_slow(e,end)
+     if R.kind=="bool": return ok
+     else: return if ok&&_ve==end: number else: none
     break
- if R.kind=="bool": _next_span_slow(e,q)
- else: if _next_span_slow(e,q)&&s[_vs]-'0'<=9: jx.strict_uint(s[_vs.._ve]) else: none
+ if R.kind=="bool": _next_span_slow(e,0,first)
+ else: if _next_span_slow(e,0,first)&&s[_vs]-'0'<=9: jx.strict_uint(s[_vs.._ve]) else: none
 _finish_quote(s str,stop uint) uint:
  if stop>=s.len: return 0
  c=s[stop]
@@ -295,41 +305,42 @@ _finish_quote(s str,stop uint) uint:
  end=skip_str_tail(s,stop)
  if end==0||!str.is_utf8(s[stop..end]): return 0
  end
-ObjIter._next_span_slow(plain_end,stop uint) bool:
- n=_src.len;kstart=_pos+1;kend=plain_end
- special=false;vstart=0;ve=0
+// first is the first flagged key byte when the compact scan could not confirm a colon.
+ObjIter._next_span_slow(plain_end,end uint,first uint=0) bool:
+ s=_src
+ n=s.len
+ kstart=_pos+1
+ kend=plain_end
+ special=false
  // A plain key ends at a quote immediately followed by a colon.
  p=plain_end+2
- trust:
-  ptr=_src.ptr as const *byte
-  if plain_end==0:
-   q=scan_inner(ptr,n,kstart,false)
-   p=_finish_quote(_src,q)
-   if p==0: return _fail()
-   kend=p-1
-   special=kend!=q
-   if p>=n: return _fail()
-   if ptr[p]!=':':
-    p=_ws(_src,p)
-    if p>=n||ptr[p]!=':': return _fail()
-   p++
-  if p<n&&ptr[p]<=0x20: p=_ws(_src,p)
-  vstart=p
-  if stop!=0:
-   p=_finish_quote(_src,stop)
-   if p==0: return _fail()
-  else: p=skip_at(_src,p,MAX_DEPTH-1) !_: return _fail()
-  ve=p
-  if n-p>=2&&ptr[p]==','&&ptr[p+1]=='"': p++
-  else:
-   if p<n&&ptr[p]<=0x20: p=_ws(_src,p)
-   if p>=n: return _fail()
-   sep=ptr[p];p++
-   if sep==',':
-    p=_ws(_src,p)
-    if p>=n||ptr[p]!='"': return _fail()
-   elif sep=='}'&&(p==n||_ws(_src,p)==n) {p=n;_done=true}
-   else: return _fail()
+ if plain_end==0:
+  q=if first!=0: first else: scan_inner(s,kstart,false)
+  p=_finish_quote(s,q)
+  if p==0: return _fail()
+  kend=p-1
+  special=kend!=q
+  if p>=n: return _fail()
+  if s[p]!=':':
+   p=_ws(s,p)
+   if p>=n||s[p]!=':': return _fail()
+  p++
+ if p<n&&s[p]<=0x20: p=_ws(s,p)
+ vstart=p
+ if end!=0&&end<n&&(s[end]<=0x20||s[end] in ',','}'): p=end
+ else: p=skip_at(s,p,MAX_DEPTH-1) !_: return _fail()
+ ve=p
+ if p<n&&s[p]<=0x20: p=_ws(s,p)
+ if p>=n: return _fail()
+ sep=s[p]
+ p++
+ if sep==',':
+  p=_ws(s,p)
+  if p>=n||s[p]!='"': return _fail()
+ elif sep=='}'&&(p==n||_ws(s,p)==n):
+  p=n
+  _done=true
+ else: return _fail()
  _pos=p;_ks=kstart;_ke=kend;_vs=vstart;_ve=ve;_special=special
  true
 /// Advances to the next `(key, val)` pair, or returns `none` at end or on malformed JSON.
