@@ -296,8 +296,20 @@ pkg decode_json<T,P,C>(src str,dst *T,policy P,codec C) !SerdeErr uses alloc:
 _scalar_element<E>(element const *E) bool: E.kind in "int","uint","float","bool","str"||E.is_plain_enum
 
 pkg update_json<T,C>(src str,dst *T,codec C) !SerdeErr uses alloc:
- // An optional or vector can check the suffix before publishing its staged payload.
- if (T.has_close&&T.kind=="opt")||T.origin_id==vec.Vec<byte>.origin_id:
+ // Only publish a replacement once the entire input has been validated.
+ if T.type_id==str.Buf.type_id:
+  // Unescaping never grows the input. In spare space we can roll back by restoring the length.
+  pos=0;n=dst.len
+  if src.len<=dst.cap-n:
+   expect_json_char(src,&pos,'"')?
+   if !json.str_at(src,&pos,dst): fail badjson
+   if peek_json(src,&pos)!=none {dst.truncate(n);fail trailing}
+   dst.drain_prefix(n);return
+  escaped=str.buf_new()
+  text=json.raw_str_at(src,&pos) else {_parse_buf_str(src,&pos,&escaped)?;escaped.as_str()}
+  if peek_json(src,&pos)!=none: fail trailing
+  dst.clear();dst.push(text)
+ elif (T.has_close&&T.kind=="opt")||T.origin_id==vec.Vec<byte>.origin_id:
   pos=0;decode_json_value(src,&pos,dst,_RootReplace{},_MAX_DEPTH,codec)?
  else:
   staged T

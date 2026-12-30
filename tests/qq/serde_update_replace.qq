@@ -58,3 +58,19 @@ test "a partial update merges repeated nested records after a scalar field":
  row=_Member{1,_Child{"keep","old"}}
  serde.from_json_into("{\"id\":4,\"child\":{\"updated\":\"new\"},\"child\":{}}",&row)?
  assert(row.id==4&&row.child.kept=="keep"&&row.child.updated=="new")
+
+test "JSON string updates preserve the old buffer on late failure and reuse its storage":
+ // The escaped string with trailing input needs eight spare bytes for the in-place path.
+ for cap in [5,11,12,256]:
+  value=str.buf_with_cap(cap)
+  value.push("kept")
+  rejected=0
+  serde.from_json_into("\"plain\" []",&value) !trailing {rejected++} !_ {trap()}
+  serde.from_json_into("\"bad\\ud800\"",&value) !badjson {rejected++} !_ {trap()}
+  serde.from_json_into("\"x\\ny\" 0",&value) !trailing {rejected++} !_ {trap()}
+  serde.from_json_into("null",&value) !badtype {rejected++} !_ {trap()}
+  assert(rejected==4&&value.as_str()=="kept"&&value.cap==cap)
+  serde.from_json_into(" \"café\" ",&value)?
+  assert(value.as_str()=="café"&&value.cap==cap)
+  serde.from_json_into("\"a\\u0000b\"",&value)?
+  assert(value.as_str()=="a\0b"&&value.cap==cap)
