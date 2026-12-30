@@ -67,8 +67,35 @@ pkg try_cmp(g *RGen,op,lhs,rhs uint,on_true bool,brs *Vec<uint>) bool uses alloc
  sg=g.sm.is_signed(ut)
  try_emit(g,op,lhs,rhs,rc,sg,on_true,brs)
 
-// A short-circuit edge either joins the caller's list or skips just the RHS.
 pkg emit(g *RGen,cond,ct uint,on_true bool,brs *Vec<uint>) uses alloc mem:
+ _=_emit_edge(g,cond,ct,on_true,brs)
+
+pkg emit_logic_value(g *RGen,op,lhs,rhs uint) uses alloc mem:
+ use brs=vec.new<uint>()
+ short=op==BO_LOR
+ always=_logic_edges(g,op,lhs,rhs,short,&brs)
+ if brs.len==0 {g.a.li(A0,if short: 0 else: 1);return}
+ if always:
+  for j in brs: g.a.patch_j_here(j)
+  g.a.li(A0,if short: 1 else: 0);return
+ g.a.li(A0,if short: 0 else: 1);end=g.a.j_fwd()
+ for j in brs: g.a.patch_j_here(j)
+ g.a.li(A0,if short: 1 else: 0);g.a.patch_j_here(end)
+
+// A short-circuit edge either joins the caller's list or skips just the RHS.
+_logic_edges(g *RGen,op,lhs,rhs uint,on_true bool,brs *Vec<uint>) bool uses alloc mem:
+ lt=g.sm.einfo[lhs].ty;rt=g.sm.einfo[rhs].ty
+ if (op==BO_LOR)==on_true:
+  if _emit_edge(g,lhs,lt,on_true,brs): return true
+  return _emit_edge(g,rhs,rt,on_true,brs)
+ use skip=vec.with_cap<uint>(4)
+ stops=_emit_edge(g,lhs,lt,!on_true,&skip)
+ always=if stops: false else: _emit_edge(g,rhs,rt,on_true,brs)
+ for j in skip: g.a.patch_j_here(j)
+ always&&skip.len==0
+
+// True means every path leaves through one of the recorded edges.
+_emit_edge(g *RGen,cond,ct uint,on_true bool,brs *Vec<uint>) bool uses alloc mem:
  sm=g.sm;r=A0
  if sm.is_opt(ct):
   _=_value(g,cond)
@@ -78,22 +105,21 @@ pkg emit(g *RGen,cond,ct uint,on_true bool,brs *Vec<uint>) uses alloc mem:
   rv64_expr.emit_val(g,cond,0);rv64_expr.emit_truth(g,ct)
  else:
   ex=sm.ctx.exprs[cond];k=ex.kind
-  if k==EK_BOOL {if ex.flag==on_true: brs.push(g.a.j_fwd());return}
-  if k==EK_UNARY&&ex.a==UO_NOT {emit(g,ex.b,sm.einfo[ex.b].ty,!on_true,brs);return}
+  if k==EK_BOOL:
+   if ex.flag!=on_true: return false
+   brs.push(g.a.j_fwd());return true
+  if k==EK_UNARY&&ex.a==UO_NOT: return _emit_edge(g,ex.b,sm.einfo[ex.b].ty,!on_true,brs)
   if k==EK_BINARY&&(ex.a in BO_LAND,BO_LOR):
-   if g.a.rv64&&ex.a==BO_LAND&&rv64_opt.try_and_range(g,ex.b,ex.c,on_true,brs): return
-   lt=sm.einfo[ex.b].ty;rt=sm.einfo[ex.c].ty
-   if (ex.a==BO_LOR)==on_true {emit(g,ex.b,lt,on_true,brs);emit(g,ex.c,rt,on_true,brs);return}
-   use skip=vec.with_cap<uint>(4);emit(g,ex.b,lt,!on_true,&skip);emit(g,ex.c,rt,on_true,brs)
-   for j in skip: g.a.patch_j_here(j)
-   return
-  if k==EK_BINARY&&is_cmp(ex.a)&&try_cmp(g,ex.a,ex.b,ex.c,on_true,brs): return
-  if g.a.rv64&&k==EK_CHAINED&&ex.d==2&&rv64_opt.try_chained(g,ex.a,ex.c,on_true,brs): return
+   if g.a.rv64&&ex.a==BO_LAND&&rv64_opt.try_and_range(g,ex.b,ex.c,on_true,brs): return false
+   return _logic_edges(g,ex.a,ex.b,ex.c,on_true,brs)
+  if k==EK_BINARY&&is_cmp(ex.a)&&try_cmp(g,ex.a,ex.b,ex.c,on_true,brs): return false
+  if g.a.rv64&&k==EK_CHAINED&&ex.d==2&&rv64_opt.try_chained(g,ex.a,ex.c,on_true,brs): return false
   r=pinned_read(g,cond)
   if r==0:
    r=_value(g,cond)
    if is_pair(g,ct): g.a.or_(A0,A0,A1)
  brs.push(g.a.b_fwd(if on_true: BR_NE else: BR_EQ,r,ZERO))
+ false
 
 _if_block(g *RGen,s,n,rslot,rty,base uint) uses alloc mem:
  if g.a.rv64: rv64_stmt.emit_block_val(g,s,n,rslot,rty,base)

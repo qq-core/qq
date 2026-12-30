@@ -2,8 +2,6 @@
 """Check RV64 conditional bindings, fallback paths and optional argument slots."""
 
 import argparse
-import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -11,7 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -160,9 +158,35 @@ main() uses io:
 """
 
 
+SHORT_CIRCUIT = """\
+extern getpid() i32
+
+mut route_trace uint = 0
+
+_touch(value bool,digit uint) bool uses state:
+ route_trace=10*route_trace+digit
+ value
+
+_branches(left,right bool) uint uses state panic:
+ route_trace=0
+ a=!(left&&!_touch(right,1))||_touch(false,2)
+ b=(right||_touch(false,3))&&_touch(left,4)
+ c=((_touch(left,5)||true)||getpid()>0)&&(true||getpid()>0)
+ if ((_touch(right,6)&&false)&&getpid()>0)||(false&&getpid()>0): trap()
+ if !(true||getpid()>0): trap()
+ 10*route_trace+4*(a as uint)+2*(b as uint)+(c as uint)
+
+main() uses io mem state panic:
+ print_u(_branches(false,false))
+ print_u(_branches(false,true))
+ print_u(_branches(true,false))
+ print_u(_branches(true,true))
+"""
+
 def run(args, **kwargs):
     result = subprocess.run(args, capture_output=True, text=True, timeout=40, **kwargs)
-    assert result.returncode == 0, (args, result.returncode, result.stdout, result.stderr)
+    if result.returncode:
+        raise RuntimeError((args, result.returncode, result.stdout, result.stderr))
     return result
 
 
@@ -180,7 +204,8 @@ def check_shape(exe):
             if re.fullmatch(r"lh\s+a0,\s*(?:0x)?0\(a0\)", payload.strip()):
                 loads.append(i)
                 break
-    assert len(loads) >= 2, "if and elif must load the tag and signed payload without spilling the address"
+    if len(loads) < 2:
+        raise RuntimeError("if and elif must load the tag and signed payload without spilling the address")
 
 
 def main():
@@ -193,19 +218,17 @@ def main():
         return
     child = dict(os.environ, QQ_STD=str(ROOT / "std"))
     with tempfile.TemporaryDirectory(prefix="qq_rv64_bind_") as path:
-        folder = Path(path)
+        folder = Path(path).resolve()
 
         def check(name, program, flags, expected):
             source, exe, receipt = (folder / f"{name}{suffix}" for suffix in (".qq", "", ".json"))
             source.write_text(program, encoding="utf-8")
             run([args.qq, "build", *flags, "-t", TARGET, "--verify-output",
                  "--receipt", receipt, "-o", exe, source], env=child)
-            proof = json.loads(receipt.read_bytes())
-            assert proof["backend_verified"] and proof["target"] == TARGET
-            assert proof["release"] == ("--release" in flags)
-            assert proof["artifact_sha256"] == hashlib.sha256(exe.read_bytes()).hexdigest()
+            verified_artifact(receipt.read_bytes(), exe, TARGET, "--release" in flags)
             behavior = run([*runner, exe])
-            assert behavior.stdout == expected and not behavior.stderr, behavior
+            if behavior.stdout != expected or behavior.stderr:
+                raise RuntimeError((name, behavior.stdout, behavior.stderr))
             return exe
 
         release = ("--release", "-O3")
@@ -216,6 +239,9 @@ def main():
         for mode, flags in (("release", release), ("debug", ("--debug",))):
             check(mode, OPTIONAL_ARGUMENTS, flags, "19\n10\n13\n41\n")
         print("PASS RV64 narrow optional arguments reuse outgoing pointer slots")
+        for mode, flags in (("development", ()), ("release", ("--release",))):
+            check(f"short-circuit-{mode}", SHORT_CIRCUIT, flags, "3565\n4565\n123561\n14567\n")
+        print("PASS verified RV64 short-circuit branches omit dead imports and retain evaluation order")
 
 
 if __name__ == "__main__":
