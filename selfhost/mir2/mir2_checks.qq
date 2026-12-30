@@ -16,10 +16,14 @@ _candidate(m const *Mir,layouts ?const *Storage) bool:
   if !(b.term.kind in RET,JUMP,BRANCH,TRAP,OPT_BRANCH): return false
   if b.term.kind==OPT_BRANCH: found=true
   previous=false
+  reading=false
   for v in m.code[b.first+b.params..b.end]:
    if v.op in PLACE_INDEX,VIEW_RANGE:
     if previous: found=true
     previous=true
+   if v.op==VIEW_LEN||(v.op==LOAD&&m.code[v.x].op!=PLACE_ROOT):
+    if reading: found=true
+    reading=true
  if !found: return false
  for v in m.code:
   match v.op:
@@ -70,6 +74,27 @@ _view(m const *Mir,w const *Writer,out *Mir,start uint,v Inst) uint uses alloc:
   if v.op==old.op&&out.views[old.x]==d: return i
  out.view(v.op,d,v.loc)
 
+// A descriptor's extent is immutable. A projected scalar
+// can change through a different address. Stop at every possible write.
+// A scalar local has no subplaces and cannot escape in this subset.
+_read(out *Mir,start uint,v Inst) uint uses alloc:
+ local=v.op==LOAD&&out.code[v.x].op==PLACE_ROOT
+ i=out.code.len
+ for _ in 0..24:
+  if i==start: break
+  i--
+  old=out.code[i]
+  if v.op==VIEW_LEN:
+   if old.op==VIEW_LEN&&old.x==v.x: return i
+   continue
+  if old.op in LOAD,STORE:
+   same=old.x==v.x
+   if local&&out.code[old.x].op==PLACE_ROOT:
+    same=out.places[out.code[old.x].x].root==out.places[out.code[v.x].x].root
+   if same: return if old.op==STORE: old.y else: i
+  if !local&&(old.op in CALL,STORE,ZERO,ARG_COPY,COPY,INIT_BYTES): break
+ out.add(v)
+
 _emit(m const *Mir,w *Writer,out *Mir,start uint,v Inst) uint uses alloc:
  match v.op:
   PLACE_ROOT,PLACE_ARG,PLACE_INDEX,PLACE_FIELD: return _place(m,w,out,start,v)
@@ -77,29 +102,21 @@ _emit(m const *Mir,w *Writer,out *Mir,start uint,v Inst) uint uses alloc:
   INIT_BYTES:
    s=m.byte_spans[v.y]
    return out.init_bytes(w.ids[v.x],m.byte_data[s.first..s.first+s.count],v.loc)
-  LIT:
+  LIT,INT_CAST:
+   inst=v
+   if v.op==INT_CAST: inst.x=w.ids[v.x]
    i=out.code.len
    for _ in 0..24:
     if i==start: break
     i--
     old=out.code[i]
-    if old.op==LIT&&old.ty==v.ty&&old.x==v.x: return i
-   return out.add(v)
+    if old.op==v.op&&old.ty==v.ty&&old.x==inst.x: return i
+   return out.add(inst)
   LOAD,VIEW_LEN,ZERO,ARG_COPY,COPY,STORE:
    inst=v
    inst.x=w.ids[v.x]
+   if v.op in LOAD,VIEW_LEN: return _read(out,start,inst)
    if v.op in STORE,COPY: inst.y=w.ids[v.y]
-   // A scalar local has no subplaces. It cannot be passed by reference
-   // in this subset, so only a store to this root can change its value.
-   if v.op==LOAD&&out.code[inst.x].op==PLACE_ROOT:
-    i=out.code.len
-    for _ in 0..24:
-     if i==start: break
-     i--
-     old=out.code[i]
-     if !(old.op in LOAD,STORE)||out.code[old.x].op!=PLACE_ROOT: continue
-     if out.places[out.code[old.x].x].root!=out.places[out.code[inst.x].x].root: continue
-     return if old.op==STORE: old.y else: i
    return out.add(inst)
   _: return w.emit(m,out,v)
 

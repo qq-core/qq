@@ -1,0 +1,99 @@
+import ir.*
+import types.*
+import signatures: VIEW_SHARED,VIEW_MUTABLE,BY_VALUE
+import storage: Storage
+import verify
+import mir2_opt
+import mir2_opt_test: Observed
+import std/vec
+
+// Index a record view without losing its root or the original check site.
+_field(m *Mir,root,ty,index,member,line uint,shared bool) (uint,uint) uses alloc:
+ loc=SourceLoc{=line col=2}
+ view=m.view(VIEW_ARG,View{=root formal=true read_only=shared element=ty})
+ size=m.add(Inst{op=VIEW_LEN ty=U64 x=view})
+ record=m.place(PLACE_INDEX,Place{=root formal=true read_only=shared =ty base=view item=index},loc)
+ field=m.place(PLACE_FIELD,Place{=root formal=true read_only=shared ty=U8 base=record item=member},loc)
+ (size,field)
+
+_record(ty,change uint) Mir uses alloc:
+ m=Mir{result=U64}
+ block=m.start([U64,U64])
+ shared=change<5
+ n,p=_field(&m,0,ty,0,0,4,shared)
+ first=m.add(Inst{op=LOAD ty=U8 x=p})
+ a=m.add(Inst{op=INT_CAST ty=U64 x=first})
+ if change==4: _=m.call(1,U64,[a],SourceLoc{line=6 col=2})
+ if !shared:
+  _,dst=_field(&m,0,ty,if change==5: 1 else: 0,0,7,false)
+  byte_value=m.add(Inst{op=INT_CAST ty=U8 x=1})
+  _=m.add(Inst{op=STORE x=dst y=byte_value})
+ k,q=_field(&m,(change==1) as uint,ty,(change==2) as uint,(change==3) as uint,9,shared)
+ second=m.add(Inst{op=LOAD ty=U8 x=q})
+ b=m.add(Inst{op=INT_CAST ty=U64 x=second})
+ truth=m.add(Inst{op=INT_CAST ty=BOOL x=second})
+ bit=m.add(Inst{op=INT_CAST ty=U64 x=truth})
+ diff=m.add(Inst{op=SUB ty=U64 x=a y=b})
+ lengths=m.add(Inst{op=SUB ty=U64 x=n y=k})
+ mixed=m.add(Inst{op=BIT_XOR ty=U64 x=diff y=lengths})
+ answer=m.add(Inst{op=BIT_XOR ty=U64 x=mixed y=bit})
+ m.finish(block,Term{kind=RET value=answer})
+ m
+
+// Both parameters can name the same element at run time. Execute the
+// first checked projection, every write and every call in source order.
+_observe(m const *Mir,x,y uint) Observed uses alloc:
+ use values=vec.zeros<uint>(m.code.len)
+ values[0]=x
+ values[1]=y
+ cells=[13 as uint,17,19,23,29,31]
+ result=Observed{}
+ for id,v in m.code:
+  match v.op:
+   PARAM: {}
+   VIEW_ARG: values[id]=m.views[v.x].root
+   VIEW_LEN: values[id]=2-values[v.x]
+   PLACE_INDEX:
+    p=m.places[v.x]
+    root=values[p.base]
+    if values[p.item]>=2-root: return Observed{trap=TRAP_BOUNDS line=v.loc.line calls=result.calls}
+    values[id]=root*4+values[p.item]*2
+   PLACE_FIELD:
+    p=m.places[v.x]
+    values[id]=values[p.base]+p.item
+   LOAD: values[id]=cells[values[v.x]]
+   STORE: cells[values[v.x]]=values[v.y]
+   CALL: result.calls++
+   INT_CAST: values[id]=if v.ty==BOOL: (values[v.x]!=0) as uint elif v.ty==U8: values[v.x]&255 else: values[v.x]
+   SUB: values[id]=values[v.x]-values[v.y]
+   BIT_XOR: values[id]=values[v.x]^values[v.y]
+   _: trap()
+ result.value=values[m.blocks[0].term.value]
+ result
+
+test "only equal checked record projections share a read across a region without writes":
+ use layouts=Storage{}
+ ty=layouts.record([U8,U8]) else: trap()
+ for change in 0..7:
+  use table=signatures.new(2)
+  access=if change<5: VIEW_SHARED else: VIEW_MUTABLE
+  assert(table.define_borrows(0,[ty,ty,U64,U64],[access,VIEW_SHARED,BY_VALUE,BY_VALUE],U64))
+  table.define(1,[U64],U64)
+  use m=_record(ty,change)
+  use original=_record(ty,change)
+  assert(verify.check_body(&m,&table,0,&layouts)==none)
+  assert(mir2_opt.optimize(&m,&table,0,&layouts))
+  assert(verify.check_body(&m,&table,0,&layouts)==none)
+  loads=0
+  lengths=0
+  widened=0
+  for v in m.code:
+   if v.op==LOAD: loads++
+   if v.op==VIEW_LEN: lengths++
+   if v.op==INT_CAST&&v.ty==U64: widened++
+  assert(loads==(if change==0||change==6: 1 else: 2))
+  assert(lengths==1+(change==1) as uint)
+  assert(widened==(if change==0: 2 else: 3))
+  for x in [0,1,2,~0]:
+   for y in [0,1,2,~0]:
+    assert(_observe(&m,x,y)==_observe(&original,x,y))
