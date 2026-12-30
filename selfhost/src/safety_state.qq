@@ -166,6 +166,11 @@ state_edge_union(dst *State, has *bool, src *State) uses alloc:
 _binding_flags(fl byte,esc,pa bool) byte:
  (fl & (~(FL_FLOW | FL_EDGED))) | (if esc: FL_ALIAS else: 0) | (if pa: FL_PAL else: 0)
 
+_clear_closed_paths(st *State,vid uint):
+ w=0
+ for i..st.cpaths.len {if st.cpaths[i].vid!=vid {st.cpaths[w]=st.cpaths[i];w++}}
+ st.cpaths.truncate(w)
+
 state_bind_ref(st *State, vid uint, is_esc, is_pa bool, o *OwnPair) uses alloc:
  if vid >= st.flags.len: return
  safety_field.forget_storage(st,vid)
@@ -173,10 +178,7 @@ state_bind_ref(st *State, vid uint, is_esc, is_pa bool, o *OwnPair) uses alloc:
  nf = _binding_flags(fl,is_esc,is_pa)
  if o.b.len > 0 || o.a.len > 0: nf = nf | FL_EDGED
  st.flags[vid] = nf
- if st.cpaths.len > 0:
-  w = 0
-  for i..st.cpaths.len { if st.cpaths[i].vid != vid { st.cpaths[w] = st.cpaths[i]; w++ } }
-  st.cpaths.truncate(w)
+ if st.cpaths.len > 0: _clear_closed_paths(st,vid)
  if vid < st.inv_own.len: st.inv_own[vid].own = NO
  safety_intra.clear_vid(st, vid)
  if had_e { state_clear_edges(&st.borrows, vid); state_clear_edges(&st.arena, vid); state_clear_edges(&st.glob_alias, vid) }
@@ -258,11 +260,7 @@ state_revive_path(sc *SCtx, st *State, vid uint, path str):
  if vid >= st.flags.len: return
  if path.len == 0:
   st.flags[vid] = st.flags[vid] & (~FL_CLOSED)
-  if st.cpaths.len > 0:
-   w = 0
-   for i..st.cpaths.len:
-    if st.cpaths[i].vid != vid { st.cpaths[w] = st.cpaths[i]; w++ }
-   st.cpaths.truncate(w)
+  if st.cpaths.len > 0: _clear_closed_paths(st,vid)
  elif st.cpaths.len > 0:
   w = 0
   for i..st.cpaths.len:
