@@ -156,6 +156,50 @@ def failed_children(root):
         failed_child("fs_link_count", "", "timeout")
 
 
+def reactor_inputs(root):
+    import test_reactor
+
+    if not test_reactor.reactor_tracer():
+        return
+    # A successful MOD elsewhere must not hide replacement of a live watch on either queue.
+    child = root / "rearm"
+    for replace in ("none", "poller", "runtime"):
+        child.write_text(f"""#!{sys.executable}
+import os
+import select
+def modify(queue, mask, name):
+    if name == "{replace}":
+        queue.unregister(fd)
+        queue.register(fd, mask)
+    else:
+        queue.modify(fd, mask)
+
+fd, writer = os.pipe()
+poller = select.epoll()
+poller.register(fd, select.EPOLLIN)
+modify(poller, select.EPOLLOUT, "poller")
+os.close(fd)
+fd, writer = os.pipe()
+poller.register(fd, select.EPOLLIN)
+poller.modify(fd, select.EPOLLIN | select.EPOLLOUT)
+poller.unregister(fd)
+fd, writer = os.pipe()
+runtime = select.epoll()
+runtime.register(fd, select.EPOLLIN)
+modify(runtime, select.EPOLLIN, "runtime")
+runtime.modify(fd, select.EPOLLOUT)
+""")
+        child.chmod(0o700)
+        try:
+            tracker.direct_programs.exercise(Path("tests/qq/reactor_update_linux.qq"), native_target(), [child], root)
+        except AssertionError as error:
+            if replace == "none" or "EPOLL_CTL_MOD" not in str(error):
+                raise
+        else:
+            if replace != "none":
+                raise AssertionError(f"{replace} replaced a live watch")
+
+
 def entry_inputs(root, qq):
     target = native_target()
     fixtures = root / "tests" / "qq"
@@ -343,6 +387,7 @@ def main():
         signal_inputs(Path(tmp), args.qq)
         if sys.platform == "linux":
             failed_children(Path(tmp))
+            reactor_inputs(Path(tmp))
         platform_inputs(args.qq)
         compiler_inputs(Path(tmp))
         ambiguous_titles(Path(tmp) / "same names", args.qq)

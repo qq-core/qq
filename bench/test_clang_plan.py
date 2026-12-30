@@ -9,6 +9,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+if __package__:
+    from .direct_host import strace_can_trace
+else:
+    from direct_host import strace_can_trace
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -131,18 +136,6 @@ def check(qq, tmp, require_plan):
     assert (tmp / "calls.log").read_text() == "called\n"
 
 
-def _strace_can_trace(tool):
-    try:
-        with tempfile.TemporaryDirectory(prefix="qq-strace-probe-") as root:
-            trace = Path(root) / "execve.log"
-            p = subprocess.run([tool, "-f", "-e", "execve", "-s", "128", "-o", str(trace), "/bin/true"],
-                               env={"PATH": "/usr/bin:/bin"}, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=5)
-            return p.returncode == 0 and trace.is_file() and 'execve("/bin/true"' in trace.read_text()
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -156,7 +149,7 @@ def main():
         return
     enough_cpus = not hasattr(os, "sched_getaffinity") or len(os.sched_getaffinity(0)) >= 2
     trace_tool = shutil.which("strace", path="/usr/bin:/bin")
-    trace_works = bool(trace_tool and _strace_can_trace(trace_tool))
+    trace_works = bool(trace_tool and strace_can_trace(trace_tool))
     trace_plan = bool(trace_tool and enough_cpus and trace_works)
     if args.require_plan and not enough_cpus:
         parser.error("--require-plan needs at least two available CPUs")

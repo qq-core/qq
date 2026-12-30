@@ -115,6 +115,18 @@ def require_output(name, status, stdout, stderr, expected=b"", *, expected_statu
         raise OutputMismatch(name, status, stdout, stderr)
 
 
+def strace_can_trace(tool):
+    try:
+        with tempfile.TemporaryDirectory(prefix="qq-strace-probe-") as root:
+            trace = Path(root) / "execve.log"
+            p = subprocess.run([tool, "-f", "-e", "execve", "-s", "128", "-o", str(trace), "/bin/true"],
+                               env={"PATH": "/usr/bin:/bin"}, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=5)
+            return p.returncode == 0 and trace.is_file() and 'execve("/bin/true"' in trace.read_text()
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def early_status(proc):
     # A closed pipe can become readable just before the child's status is available.
     try:

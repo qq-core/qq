@@ -5,12 +5,13 @@ import argparse
 import os
 import platform
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
 import tempfile
 
-from direct_host import require_output
+from direct_host import require_output, strace_can_trace
 from direct_linux import ROOT, TARGETS, programs, started
 
 SIGNALS = (
@@ -19,7 +20,6 @@ SIGNALS = (
     "reactor_timer_cancel_signal",
 )
 TIMER_HEAP = "reactor_timer_cancel_heap"
-TERMINATION_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 DESCRIPTORS = (
     "poll_fd_width_linux",
     "reactor_del_linux",
@@ -37,22 +37,59 @@ def interrupt(command, signum):
         require_output(proc.args, proc.returncode, stdout, stderr, expected_stdout)
 
 
-def exercise(command, case):
+def reactor_tracer():
+    if tool := shutil.which("strace"):
+        tool = os.path.abspath(tool)
+        if strace_can_trace(tool):
+            return tool
+
+
+def check_updates(command, trace):
+    # Closing the first waker drops its watch. The replacement reuses its descriptor.
+    # The runtime then rearms a separate waker after a deadline and a notification.
+    calls = []
+    for line in trace.splitlines():
+        if line.startswith(b"epoll_ctl("):
+            call = re.fullmatch(rb"epoll_ctl\((\d+), EPOLL_CTL_(\w+), (\d+), "
+                                rb"(?:NULL|0x[0-9a-f]+|\{events=([^,]+), .*\})\)\s+= 0", line)
+            if not call:
+                raise AssertionError((command, trace))
+            calls.append(call.groups())
+    if len(calls) != 8:
+        raise AssertionError((command, trace))
+    poller, _, fd, _ = calls[0]
+    runtime, _, waker, _ = calls[5]
+    if len({poller, fd, runtime, waker}) != 4 or calls != [
+        (poller, b"ADD", fd, b"EPOLLIN"),
+        (poller, b"MOD", fd, b"EPOLLOUT"),
+        (poller, b"ADD", fd, b"EPOLLIN"),
+        (poller, b"MOD", fd, b"EPOLLIN|EPOLLOUT"),
+        (poller, b"DEL", fd, None),
+        (runtime, b"ADD", waker, b"EPOLLIN"),
+        (runtime, b"MOD", waker, b"EPOLLIN"),
+        (runtime, b"MOD", waker, b"EPOLLOUT"),
+    ]:
+        raise AssertionError((command, trace))
+
+
+def exercise(command, case, *, cwd=ROOT):
+    def run(args):
+        result = subprocess.run(args, cwd=cwd, capture_output=True, timeout=5)
+        require_output(case, result.returncode, result.stdout, result.stderr)
+
     if case == "reactor_timer_cancel_signal":
-        for signum in TERMINATION_SIGNALS:
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             interrupt(command, signum)
     elif case in SIGNALS:
         interrupt(command, signal.SIGINT)
-    elif case == "reactor_update_linux" and len(command) == 1 and (tracer := shutil.which("strace")):
-        # A live watch changes in place. Closing the last reference removes the old watch.
-        result = subprocess.run(
-            [tracer, "-qq", "-e", "trace=epoll_ctl", *command],
-            cwd=ROOT, capture_output=True, timeout=5, check=True,
-        )
-        if b"EPOLL_CTL_MOD" not in result.stderr or b"= -1 " in result.stderr:
-            raise AssertionError((command, result.stderr))
+    elif case == "reactor_update_linux" and len(command) == 1 and (tracer := reactor_tracer()):
+        # Keep the trace separate from the program's own output.
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "epoll"
+            run([tracer, "-qq", "-X", "abbrev", "-e", "trace=epoll_ctl", "-o", trace, *command])
+            check_updates(command, trace.read_bytes())
     else:
-        subprocess.run(command, cwd=ROOT, check=True, timeout=5)
+        run(command)
 
 
 def interp_reactor_batch(compiler):
@@ -97,9 +134,9 @@ def native_clock_retry(compiler, directory, targets):
     if platform.system() != "Linux" or target not in targets:
         return
     wait_syscall = "epoll_wait" if machine == "x86_64" else "epoll_pwait"
-    strace = shutil.which("strace")
+    strace = reactor_tracer()
     if strace is None:
-        print("SKIP direct reactor clock faults without strace")
+        print("SKIP direct reactor clock faults without working strace")
         return
     directory.mkdir()
     command, = programs(compiler, directory, ("reactor_clock_retry_linux",), (target,))
