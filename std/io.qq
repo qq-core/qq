@@ -2,6 +2,9 @@
 
 import std/str
 
+// read_fd and write_fd use the same would-block result on socket backends.
+pkg const FD_WOULD_BLOCK=-11
+
 // Keep the pointer and length together. A zero-length write flushes the stream.
 pkg write_span(fd uint,data str) int uses io: trust {write_fd(fd,data.ptr,data.len)}
 

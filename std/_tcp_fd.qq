@@ -1,8 +1,5 @@
 import std/io
 
-// read_fd and write_fd use the same would-block result on socket backends.
-const _FD_WOULD_BLOCK=-11
-
 _has_nul(s str) bool:
  for c in s: if c==0: return true
  false
@@ -24,7 +21,7 @@ pkg set_nonblock(fd int,open,nb bool)!net uses net:
  fd_set_nonblock(fd,nb)>=0 else net
 
 _count(r int,limit uint) uint!net|wouldblock:
- if r==_FD_WOULD_BLOCK: fail wouldblock
+ if r==io.FD_WOULD_BLOCK: fail wouldblock
  r>=0&&(r as uint)<=limit else net
  r as uint
 

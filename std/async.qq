@@ -55,7 +55,6 @@ Waker.wake() bool uses io sync:
  if !rx.open: return false
  writer=if tx.open: tx.fd else: rx.fd
  reactor.write_wake(writer,!tx.open)
- true
 
 /// Discard pending wakeups without blocking.
 Waker.drain() uses io sync:

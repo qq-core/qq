@@ -2,14 +2,32 @@ import std/async
 import std/net
 import std/vec
 
+// Fail the first write of each pair. The next request must still reach the waiter.
+_wake_write() int!net uses alloc io net sync:
+ use a=async.waker()?
+ p,w=net.poller_with_waker()?
+ defer p.close()
+ defer w.close()
+ for external in [true,false]:
+  sent=if external: w.wake() else: p.wake()
+  if sent||p.wait(0)?!=0||p.woken(): return 1
+  if !p.wake()||p.wait(0)?!=0||!p.woken(): return 2
+ p.add(a.fd(),net.POLL_IN)
+ if a.wake()||p.wait(0)?!=0||!a.wake()||p.wait(0)?!=1: return 3
+ 0
+
 // One more event than a single kernel batch. Repeated notifications count once.
 main() int uses alloc io mem net sync:
+ if arg(1)=="wake-write": return _wake_write()?
  seen bool[65]
  fd int[1];ev uint[1]=[net.POLL_IN];rev uint[1]
  use w=vec.with_cap<async.Waker>(seen.len)
  use p=net.poller()
  for i..seen.len:
   w.push(async.waker()?)
+  // A full Linux eventfd coalesces the next wake. Split handles use a stream.
+  if i==0&&!w[i].tx.open:
+   if w[i].rx.try_write_some("\xfe\xff\xff\xff\xff\xff\xff\xff")?!=8||w[i].rx.poll_events(net.POLL_OUT,0)?!=0: return 7
   fd[0]=w[i].fd()
   p.add(fd[0],net.POLL_IN)
   // The TCP fallback may become readable after the write returns.

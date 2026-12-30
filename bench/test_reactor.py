@@ -90,6 +90,11 @@ def exercise(command, case, *, cwd=ROOT):
             check_updates(command, trace.read_bytes())
     else:
         run(command)
+        if case == "reactor_batches_linux" and len(command) == 1 and (tracer := reactor_tracer()):
+            # Interrupt each write once, then fail alternate writes to test recovery.
+            for fault, args in (("error=EINTR", []), ("error=EIO", ["wake-write"]), ("retval=1", ["wake-write"])):
+                run([tracer, "-qq", "-o", os.devnull, "-e", "trace=write", "-e",
+                     f"inject=write:{fault}:when=1+2", *command, *args])
 
 
 def interp_reactor_batch(compiler):
