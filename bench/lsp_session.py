@@ -142,6 +142,13 @@ def check_fixes(c):
     manual = c.edit("Change", 'send()!busy { _="retry".ptr; fail closed }\n', 10, other)
     assert {d["code"] for d in manual} == {"E104", "E105"} and fixes(other, 10, manual) == [[("|closed", at)]], manual
 
+    header = '  if "π🙂".len>0:'
+    branch = "read() uint!bad: fail bad\r\nchoose() uint:\r\n read() !bad: {\r\n" + header + "\r\n   return 7\r\n  0\r\n }\r\n"
+    errors = c.edit("Change", branch, 11, other)
+    join = {"start": {"line": 3, "character": units(header)}, "end": {"line": 4, "character": 3}}
+    require([d["code"] for d in errors] == ["E016"] and fixes(other, 11, errors) == [[(" ", join)]], errors)
+    require(not c.edit("Change", branch.replace(":\r\n   return", ": return"), 12, other), errors)
+
     for version, (code, source, typo, name) in enumerate((
         ("E115", 'struct R: label str, count uint\r\nf() R: R{label="é中🙂" coutn=3}', "coutn", "count"),
         ("E115", 'struct R: label str, count uint\r\nf() R: R{label="🙂π🙂e\u0301😀" coun=3}', "coun", "count"),

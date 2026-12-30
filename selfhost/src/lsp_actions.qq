@@ -7,17 +7,23 @@ supports_related(params str) bool:
  publish=json.obj_get(doc,"publishDiagnostics") else return false
  (json.obj_get(publish,"relatedInformation") ??"")=="true"
 
-push_range(sb *Buf,row,col,end uint) uses alloc:
+// Each byte offset counts UTF-16 units from the beginning of its own line.
+pkg rows(lines const *sigs.LineIdx,lo,hi uint) (uint,uint,uint,uint):
+ a=sort.upper_bound(lines.offs[..],lo)-1
+ b=if a+1>=lines.offs.len||hi<lines.offs[a+1]: a else: sort.upper_bound(lines.offs[..],hi)-1
+ (a,lines.offs[a],b,lines.offs[b])
+
+push_range(sb *Buf,row,col,last,end uint) uses alloc:
  sb.push("{\"start\":{\"line\":");sb.push_u64(row)
  sb.push(",\"character\":");sb.push_u64(col)
- sb.push("},\"end\":{\"line\":");sb.push_u64(row)
+ sb.push("},\"end\":{\"line\":");sb.push_u64(last)
  sb.push(",\"character\":");sb.push_u64(end);sb.push("}}")
 
 begin_diag(sb *Buf,cnt *uint,ln,ch,ech uint,code str,msg str) uses alloc:
  if *cnt > 0: sb.push_byte(',')
  *cnt+=1
  sb.push("{\"range\":")
- push_range(sb,ln,ch,ech)
+ push_range(sb,ln,ch,ln,ech)
  sb.push(",\"severity\":1,\"code\":")
  json.push_str(sb,code)
  sb.push(",\"source\":\"qqc\",\"message\":");json.push_str(sb,msg)
@@ -48,7 +54,7 @@ _note(sb *Buf,uri,text str,li const *sigs.LineIdx,m SourceLoc,msg str,cols *lsp.
  sb.push("{\"location\":{\"uri\":")
  json.push_str(sb,uri)
  sb.push(",\"range\":")
- push_range(sb,row,col,end)
+ push_range(sb,row,col,row,end)
  sb.push("},\"message\":")
  json.push_str(sb,msg)
  sb.push_byte('}')
@@ -171,9 +177,9 @@ _title(sb *Buf,d const *Diag):
  else: sb.push("Declare effects ")
  sb.push(d.fix_arg)
 
-_edit(sb *Buf,row,col,end uint,text str):
+_edit(sb *Buf,row,col,last,end uint,text str):
  sb.push("{\"range\":")
- push_range(sb,row,col,end)
+ push_range(sb,row,col,last,end)
  sb.push(",\"newText\":")
  json.push_str(sb,text);sb.push_byte('}')
 
@@ -209,13 +215,13 @@ render(sb *Buf,docs const *lsp.Docs,params str) uses io alloc mem:
   sb.push("}],\"edit\":{\"documentChanges\":[{\"textDocument\":{\"uri\":")
   json.push_str(sb,uri)
   sb.push(f",\"version\":{version}}},\"edits\":[")
-  if is_suggest: _edit(sb,ln,ch,end,d.fix_arg)
+  if is_suggest: _edit(sb,ln,ch,ln,end,d.fix_arg)
   for j,m in marks:
    if j>0: sb.push_byte(',')
-   row=sort.upper_bound(li.offs[..],m.at)-1
-   col=edits.at(src[li.offs[row]..],row,m.at-li.offs[row])
+   row,x,last,y=rows(li,m.at,m.end())
+   col=edits.at(src[x..],row,m.at-x)
+   stop=if m.end()==m.at: col else: edits.at(src[y..],last,m.end()-y)
    tmp.clear();autofix.append_group(&tmp,ctx,marks.as_slice()[j..j+1])
-   last=if m.end()==m.at: col else: edits.at(src[li.offs[row]..],row,m.end()-li.offs[row])
-   _edit(sb,row,col,last,tmp.as_str())
+   _edit(sb,row,col,last,stop,tmp.as_str())
   sb.push("]}]}}")
  sb.push_byte(']')

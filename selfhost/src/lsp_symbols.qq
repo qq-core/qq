@@ -54,14 +54,11 @@ Source.begin(d Decl) uint:
  str.strip_suffix(str.trim_right(text[..at]),"pkg").len
 
 Source.range(out *Buf,lo,hi uint,sel bool) uses alloc:
- a=sort.upper_bound(lines.offs[..],lo)-1
- b=if a+1>=lines.offs.len||hi<lines.offs[a+1]: a else: sort.upper_bound(lines.offs[..],hi)-1
- x=lines.offs[a];y=lines.offs[b]
+ a,x,b,y=lsp_actions.rows(lines,lo,hi)
  cols=if sel: &names else: &spans
  start=cols.at(text[x..],a,lo-x)
  end=cols.at(text[y..],b,hi-y)
- if a==b {lsp_actions.push_range(out,a,start,end);return}
- out.push(f"{{\"start\":{{\"line\":{a},\"character\":{start}}},\"end\":{{\"line\":{b},\"character\":{end}}}}}")
+ lsp_actions.push_range(out,a,start,b,end)
 
 // Trim comments after the last token. A multiline string may itself contain a line starting with //.
 Source.end(lo,limit,end_at uint) uint:
