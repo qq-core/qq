@@ -84,7 +84,7 @@ _separable(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_re
  use projected=vec.new<ReleaseBounds>()
  use prefix=SettledPrefix{}
  if !project_bounds(memo,roots,&plan.ids,&direct,&projected): return false
- separable_releases(plan,roots,memo,&projected,active,&prefix)
+ separable_releases(plan,roots,memo,&direct,&projected,active,&prefix)
 
 test "archive leaves require a fixed prepared owner and no competing name":
  use plan=pkg_mvs.new_plan()
@@ -153,3 +153,59 @@ test "archive leaves require a fixed prepared owner and no competing name":
  memo[4].children.push(Dep{name="archive" kind=SPEC_VER val=ver})
  assert(!plan.ids.has("archive"))
  assert(!_separable(&plan,&roots,&memo,&active))
+
+test "a transitive archive owner needs a permanent path through prepared releases":
+ use plan=pkg_mvs.new_plan()
+ plan.ids.set("parent",0)
+ plan.ids.set("addon",1)
+ ver="1.0.0"
+ next="1.1.0"
+ for name in ["parent","addon"]:
+  plan.items.push(pkg_mvs.Selection{=name selected=2})
+  plan.items[plan.items.len-1].vers.push(pkg_lock.IdxVer{num=ver})
+ plan.items[0].vers.push(pkg_lock.IdxVer{num=next})
+ use active=map.str_new()
+ active.set("parent",0)
+ active.set("addon",2)
+ active.set("archive",3)
+ use memo=vec.new<pkg_resolve.Prepared>()
+ url="https://fixture.invalid/archive.tar.gz"
+ memo.push(pkg_resolve.Prepared{it={name="parent" kind=SPEC_VER} =ver})
+ memo[0].children.push(Dep{name="addon" kind=SPEC_VER val="^1.0.0"})
+ memo.push(pkg_resolve.Prepared{it={name="parent" kind=SPEC_VER} ver=next})
+ memo.push(pkg_resolve.Prepared{it={name="addon" kind=SPEC_VER} =ver})
+ memo[2].children.push(Dep{name="archive" kind=SPEC_URL val=url})
+ memo.push(pkg_resolve.Prepared{it={name="archive" kind=SPEC_URL val=url}})
+ use roots=vec.from<Dep>([Dep{name="parent" kind=SPEC_VER val="^1.0.0"}])
+ assert(!_separable(&plan,&roots,&memo,&active))
+ roots[0].val=ver
+ assert(_separable(&plan,&roots,&memo,&active))
+ active.set("parent",1)
+ assert(!_separable(&plan,&roots,&memo,&active))
+ active.set("parent",0)
+ memo[2].children.push(Dep{name="parent" kind=SPEC_VER val=ver})
+ assert(!_separable(&plan,&roots,&memo,&active))
+ _=memo[2].children.pop()
+ // Even a bound discovered after the owner must agree with its release.
+ plan.ids.set("sibling",2)
+ plan.items.push(pkg_mvs.Selection{name="sibling" selected=2})
+ plan.items[2].vers.push(pkg_lock.IdxVer{num=ver})
+ memo.push(pkg_resolve.Prepared{it={name="sibling" kind=SPEC_VER} =ver})
+ memo[4].children.push(Dep{name="addon" kind=SPEC_VER val=next})
+ active.set("sibling",4)
+ roots.push(Dep{name="addon" kind=SPEC_VER val=ver})
+ roots.push(Dep{name="sibling" kind=SPEC_VER val=ver})
+ assert(!_separable(&plan,&roots,&memo,&active))
+ _=roots.pop()
+ _=roots.pop()
+ _=memo[4].children.pop()
+ // A discarded parent release can disagree with a fixed choice. A pin
+ // without an index needs every prepared incoming edge to accept it.
+ memo[1].children.push(Dep{name="addon" kind=SPEC_VER val=next})
+ assert(_separable(&plan,&roots,&memo,&active))
+ plan.items[1].selected=1
+ plan.items[1].pin=ver
+ plan.items[1].vers.clear()
+ assert(!_separable(&plan,&roots,&memo,&active))
+ _=memo[1].children.pop()
+ assert(_separable(&plan,&roots,&memo,&active))

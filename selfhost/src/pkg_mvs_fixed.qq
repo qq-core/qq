@@ -75,33 +75,11 @@ pkg project_bounds(memo const *Vec<pkg_resolve.Prepared>,roots const *Vec<Dep>,i
   releases.push(bounds)
  true
 
-enum OwnerChoice: changing,single,pinned
-
-// All root constraints together must keep the same prepared owner. A pinned
-// owner can also stay fixed without its index if every known edge accepts it.
-_root_owner(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,row const *pkg_resolve.Prepared,
- work *uint) OwnerChoice uses alloc:
- item=plan.ids.get(row.it.name) else return .changing
- sel=&plan.items[item]
- if sel.version()!=row.ver: return .changing
- i=pkg_lock.find_pkg(roots,row.it.name)
- if i==ast.NO: return .changing
- while i>0&&roots[i-1].name==row.it.name: i--
- use bounds=vec.new<str>()
- while i<roots.len&&roots[i].name==row.it.name:
-  root=&roots[i];i++
-  if root.kind!=SPEC_VER: return .changing
-  bounds.push(str.trim(root.val))
- if _single_choice(sel,&bounds,work): return .single
- if sel.pin!=row.ver||!sel.accepts(&bounds): return .changing
- .pinned
-
 // A private archive leaf has one owner and no competing name or source.
 _private_leaves(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
- projected const *Vec<ReleaseBounds>,active const *map.StrMap) bool uses alloc:
+ direct const *ReleaseBounds,projected const *Vec<ReleaseBounds>,active const *map.StrMap) bool uses alloc:
  use leaves=map.str_new()
- use pinned=map.str_new()
- work=MAX_RESOLVE_EDGES*8
+ use stable=SettledPrefix{}
  for i..memo.len:
   row=&memo[i]
   if row.it.kind!=SPEC_VER:
@@ -112,11 +90,12 @@ _private_leaves(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<p
    if d.kind==SPEC_VER: continue
    if d.kind!=SPEC_URL||leaves.has(d.name): return false
    if !certified:
-    if projected[i].partial||(active.get(row.it.name) ??ast.NO)!=i: return false
-    match _root_owner(plan,roots,row,&work):
-     .changing: return false
-     .pinned: pinned.set(row.it.name,i)
-     .single: {}
+    // Search may fit without reduction. Prove permanent parents once,
+    // leaving the search prefix and component order unchanged.
+    if stable.omitted.len==0:
+     if !stable.reduce(plan,roots,memo,direct,projected,active,archives=true): return false
+    item=plan.ids.get(row.it.name) else return false
+    if !stable.has(item)||(active.get(row.it.name) ??ast.NO)!=i: return false
     certified=true
    at=active.get(d.name) else return false
    if at==ast.NO||memo[at].children.len!=0: return false
@@ -129,8 +108,6 @@ _private_leaves(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<p
   row=&memo[i]
   if at=leaves.get(row.it.name): if i!=at: return false
   for d in row.children:
-   if owner=pinned.get(d.name):
-    if d.kind!=SPEC_VER||!pkg_semver.matches_valid(memo[owner].ver,str.trim(d.val)): return false
    // Only the registry archive edges certified above can name these leaves.
    if row.it.kind==SPEC_VER&&d.kind==SPEC_URL: continue
    if leaves.has(d.name): return false
@@ -139,11 +116,12 @@ _private_leaves(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<p
 // Fixed roots supply permanent bounds. Other fixed sources can couple groups
 // by name. Only a settled release makes earlier preparation failures irrelevant.
 pkg separable_releases(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
- projected const *Vec<ReleaseBounds>,active const *map.StrMap,prefix const *SettledPrefix) bool uses alloc:
+ direct const *ReleaseBounds,projected const *Vec<ReleaseBounds>,active const *map.StrMap,
+ prefix const *SettledPrefix) bool uses alloc:
  for i..plan.items.len:
   s=&plan.items[i]
   if s.failed.len!=0&&(!prefix.has(i)||s.failure()!=ast.NO): return false
- _private_leaves(plan,roots,memo,projected,active)
+ _private_leaves(plan,roots,memo,direct,projected,active)
 
 // An unread manifest can add bounds. Remove a parent only when its
 // known permanent requirements leave no other release to select.
@@ -214,17 +192,26 @@ PrefixProof.acyclic(item uint,omit const *Vec<bool>,heads,next const *Vec<uint>,
 // Relax the incoming-edge rule only if the first reduction still overflows.
 SettledPrefix.reduce(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
  direct const *ReleaseBounds,projected const *Vec<ReleaseBounds>,active const *map.StrMap,
- compatible bool=false) bool uses alloc:
+ compatible bool=false,archives bool=false) bool uses alloc:
  if direct.partial: return false
  n=plan.items.len
  omitted.clear();omitted.grow_fill(n,false);rows.clear()
  incoming=vec.zeros<uint>(n);heads=vec.zeros<uint>(n);next=vec.zeros<uint>(memo.len)
  proof=PrefixProof{work=MAX_RESOLVE_EDGES*8}
- if compatible:
-  proof.marks=vec.zeros<uint>(n)
-  for _..n: proof.incoming.push(vec.new<PrefixBound>())
+ eager=compatible||archives
+ if eager: proof.marks=vec.zeros<uint>(n)
+ if compatible: for _..n: proof.incoming.push(vec.new<PrefixBound>())
+ // A pin can supply a permanent bound only when every prepared edge
+ // accepts it. Other pins remain available to the ordinary search.
+ disputed=vec.new<bool>()
+ if archives: disputed.grow_fill(n,false)
  for pos..memo.len:
   row=&memo[pos]
+  if archives:
+   for d in row.children:
+    i=plan.ids.get(d.name) else continue
+    pin=plan.items[i].pin
+    if pin.len!=0&&(d.kind!=SPEC_VER||!pkg_semver.matches_valid(pin,str.trim(d.val))): disputed[i]=true
   if row.it.kind!=SPEC_VER: continue
   i=plan.ids.get(row.it.name) else return false
   next[pos]=heads[i];heads[i]=pos+1
@@ -236,7 +223,7 @@ SettledPrefix.reduce(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *
  for _..n: bounds.push(vec.new<str>())
  _add_bounds(&bounds,direct,memo,roots)
  for i..n:
-  if incoming[i]==0||(compatible&&bounds[i].len!=0) {queued[i]=true;pending.push(i)}
+  if incoming[i]==0||(eager&&bounds[i].len!=0) {queued[i]=true;pending.push(i)}
  work=MAX_RESOLVE_EDGES*8;head=0
  while head<pending.len:
   i=pending[head];head++;queued[i]=false
@@ -244,13 +231,15 @@ SettledPrefix.reduce(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *
   s=&plan.items[i]
   row=active.get(s.name) ??ast.NO
   if row==ast.NO||memo[row].it.kind!=SPEC_VER||projected[row].partial||memo[row].ver!=s.version(): continue
-  if compatible:
+  if eager:
    cost=bounds[i].len
    if cost>proof.work: continue
    proof.work-=cost
-  if !_single_choice(s,&bounds[i],&work): continue
-  if incoming[i]!=0&&(!proof.accepts(i,s.version(),&omitted,memo,roots)||
-   !proof.acyclic(i,&omitted,&heads,&next,projected)): continue
+  if !_single_choice(s,&bounds[i],&work):
+   if !archives||disputed[i]||s.pin!=memo[row].ver||!s.accepts(&bounds[i]): continue
+  if incoming[i]!=0:
+   if compatible&&!proof.accepts(i,s.version(),&omitted,memo,roots): continue
+   if !proof.acyclic(i,&omitted,&heads,&next,projected): continue
   omitted[i]=true;rows.push(row)
   _add_bounds(&bounds,&projected[row],memo,roots)
   at=heads[i]
@@ -258,9 +247,13 @@ SettledPrefix.reduce(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *
    for d in projected[at-1].edges:
     j=d.item
     incoming[j]--
-    if !omitted[j]&&!queued[j]&&(incoming[j]==0||(compatible&&bounds[j].len!=0)):
+    if !omitted[j]&&!queued[j]&&(incoming[j]==0||(eager&&bounds[j].len!=0)):
      queued[j]=true;pending.push(j)
    at=next[at-1]
+ // Archive owners stay in the search. A discarded release can disagree
+ // with them, but all permanent bounds must agree, even those added later.
+ if archives:
+  for i..n: if omitted[i]&&!plan.items[i].accepts(&bounds[i]): return false
  rows.len!=0
 
 pkg struct PeerComponent: items,rows Vec<uint>

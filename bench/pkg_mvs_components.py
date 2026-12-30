@@ -134,6 +134,27 @@ def private_archive_leaves(parent, graph, want):
     p.sync(**expected)
     sources.expect("archive", "second")
     lock = p.lock.read_bytes()
+    # A live path and a registry parent contribute the same permanent bounds.
+    package(p.registry, "relay", **requests)
+    local = p.base / "local"
+    local.mkdir()
+    (local / "qq.toml").write_text(manifest("local", V, {"relay": "^1.0.0"}))
+    (local / "lib.qq").write_text("value() int: 1\n")
+    # A disputed lock pin in a separate group cannot change this route.
+    p.select("cached-proxy", group00_proxy=HIGH)
+    p.sync(group00_proxy=HIGH)
+    for client in ("transitive", "cached-proxy"):
+        p.select(client, **roots)
+        with p.doc.open("a") as doc:
+            doc.write('local = { path = "../local" }\n')
+        sources.attach(p)
+        p.sync(local=V, relay=V, **expected)
+        p.cmd("pkg-verify")
+        sources.expect("archive", "second")
+        route = p.query("why", "snapshot")["path"]
+        if route != ["local", "relay", "aa_shared", "snapshot"]:
+            raise AssertionError(route)
+
     p.select("pinned", **requests)
     sources.attach(p)
     p.sync(aa_shared=V, sibling=MID, snapshot=V, backup=V)
