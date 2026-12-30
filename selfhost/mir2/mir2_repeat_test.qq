@@ -1,0 +1,200 @@
+import ir.*
+import types: U8,U64,BOOL
+import signatures: BY_VALUE,VIEW_SHARED
+import mir2_repeat
+import verify
+import storage: Storage
+
+_block(m *Mir,params const []byte=[]) uint uses alloc:
+ b=m.start(params)
+ slots uint[6]=[0,1,2,3,4,5]
+ m.set_init(b,slots[..m.slots.len])
+ b
+
+_next(m *Mir,b,to uint) uses alloc:
+ yes=m.edge(to,[])
+ m.finish(b,Term{kind=JUMP =yes})
+
+_read(m *Mir,slot uint) uint uses alloc:
+ place=m.root(slot)
+ m.add(Inst{op=LOAD ty=U64 x=place})
+
+_write(m *Mir,slot,id uint) uses alloc:
+ p=m.root(slot)
+ _=m.add(Inst{op=STORE x=p y=id})
+
+_view(m *Mir,root uint) uint uses alloc:
+ m.view(VIEW_ARG,View{=root element=U8 formal=true read_only=true})
+
+_guard(m *Mir,b,otherwise uint,change uint) uses alloc:
+ k=_read(m,if change==13: 1 else: 0)
+ v=_view(m,0)
+ n=m.add(Inst{op=VIEW_LEN ty=U64 x=v})
+ value=m.add(Inst{op=if change==4: LE else: LT ty=BOOL x=k y=n})
+ yes=m.edge(b+1,[])
+ no=if otherwise==b+2: m.edge(otherwise,[value])
+ elif change==12: m.edge(otherwise,[k])
+ else: m.edge(otherwise,[])
+ m.finish(b,Term{kind=BRANCH =value =yes =no})
+
+_test(m *Mir,b,change uint,final bool) uses alloc:
+ _guard(m,b,b+2,if final: change else: 0)
+ byte_=_block(m)
+ v=_view(m,(change==1) as uint)
+ pos=_read(m,(change==3) as uint)
+ addr=m.place(PLACE_INDEX,Place{root=(change==1) as uint formal=true read_only=true ty=U8 base=v item=pos},SourceLoc{line=7 col=1})
+ x=m.add(Inst{op=LOAD ty=U8 x=addr})
+ y=m.add(Inst{op=LIT ty=U8 x=if final&&change==6: 0 else: 255})
+ cmp=m.add(Inst{op=if final||change==2: EQ else: NE ty=BOOL =x =y})
+ go=m.edge(b+2,[cmp])
+ m.finish(byte_,Term{kind=JUMP yes=go})
+ join=_block(m,[BOOL])
+ value=m.blocks[join].first
+ yes=m.edge(b+3,[])
+ no=if !final&&change==11: m.edge(b+4,[value]) else: m.edge(b+4,[])
+ m.finish(join,Term{kind=BRANCH =value =yes =no})
+ step=_block(m)
+ place=m.root(0)
+ one=m.add(Inst{op=LIT ty=U64 x=if !final&&change==5: 2 else: 1})
+ i=m.add(Inst{op=LOAD ty=U64 x=place})
+ next=m.add(Inst{op=if final&&change==10: SUB else: ADD ty=U64 x=i y=one})
+ _=m.add(Inst{op=STORE x=place y=next})
+ _next(m,step,if final: b+5 else: b)
+
+_loop(change uint) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ for _ in 0..2:
+  slot=m.slot(U64)
+  _write(&m,slot,0)
+ if change==8:
+  c=m.add(Inst{op=LIT ty=BOOL})
+  yes=m.edge(1,[])
+  no=m.edge(7,[])
+  m.finish(entry,Term{kind=BRANCH value=c =yes =no})
+ else: _next(&m,entry,1)
+ first=_block(&m)
+ _guard(&m,first,13,change)
+ save=_block(&m)
+ v=_read(&m,0)
+ _write(&m,if change==9: 0 else: 1,v)
+ _next(&m,save,3)
+ inner=_block(&m)
+ _test(&m,inner,change,false)
+ body=if change==11: _block(&m,[BOOL]) else: _block(&m)
+ x=_read(&m,0)
+ y=_read(&m,1)
+ value=if change==14: m.call(1,U64,[x],SourceLoc{line=9 col=1})
+ else: m.add(Inst{op=DIV ty=U64 =x =y loc=SourceLoc{line=11 col=1}})
+ _write(&m,if change==7: 0 else: 1,value)
+ _test(&m,body,change,true)
+ skip=_block(&m)
+ _next(&m,skip,12)
+ back=_block(&m)
+ _next(&m,back,1)
+ end=if change==12: _block(&m,[U64]) else: _block(&m)
+ result=if change==12: m.blocks[end].first else: _read(&m,1)
+ m.finish(end,Term{kind=RET value=result})
+ m
+
+test "repeat only unchanged guarded scans and keep the checked payload":
+ use t=signatures.new(2)
+ assert(t.define_borrows(0,[U8,U8,U64],[VIEW_SHARED,VIEW_SHARED,BY_VALUE],U64))
+ t.define(1,[U64],U64)
+ for change in 0..15:
+  use m=_loop(change)
+  assert(verify.check_body(&m,&t,0)==none)
+  p=mir2_repeat.plan(&m,&t,0,1) else:
+   assert(change!=0)
+   continue
+  assert(change==0&&p.cursor==0&&p.saved==1&&p.view==0&&p.needle==255)
+  assert(p.body==7&&p.last==7&&p.exit==13)
+  assert(m.code[p.cut-3].op==DIV&&m.code[p.cut-3].loc.line==11)
+  m.blocks[7].term.value=m.code.len
+  assert(mir2_repeat.plan(&m,&t,0,1)==none)
+
+_pair(m *Mir,root,slot,src uint) uses alloc:
+ base=m.root(root)
+ i=_read(m,slot)
+ addr=m.place(PLACE_INDEX,Place{=root =base item=i ty=U64},SourceLoc{line=14 col=2})
+ value=_read(m,src)
+ _=m.add(Inst{op=STORE x=addr y=value})
+
+_spans(layouts *Storage,change uint) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ for i..4:
+  slot=m.slot(U64)
+  _write(&m,slot,0)
+ for n in [8 as uint,if change==1: 6 else: 7]:
+  ty=layouts.array(U64,n) else: trap()
+  slot=m.slot(ty)
+  root=m.root(slot)
+  _=m.add(Inst{op=ZERO x=root})
+ _next(&m,entry,1)
+ h=_block(&m)
+ _guard(&m,h,19,0)
+ save=_block(&m)
+ start=_read(&m,0)
+ _write(&m,1,start)
+ _next(&m,save,3)
+ inner=_block(&m)
+ _test(&m,inner,0,false)
+ body=_block(&m)
+ high=_read(&m,0)
+ _write(&m,2,high)
+ x=_read(&m,2)
+ y=_read(&m,1)
+ eq=m.add(Inst{op=if change==2: NE else: EQ ty=BOOL =x =y})
+ invalid=m.edge(8,[])
+ ok=m.edge(9,[])
+ m.finish(body,Term{kind=BRANCH value=eq yes=invalid no=ok})
+ reject=_block(&m)
+ seen=_read(&m,3)
+ m.finish(reject,Term{kind=RET value=seen})
+ keep=_block(&m)
+ _next(&m,keep,10)
+ gate=_block(&m)
+ count=_read(&m,3)
+ limit=m.add(Inst{op=LIT ty=U64 x=7})
+ cmp=m.add(Inst{op=if change==3: LE else: LT ty=BOOL x=count y=limit})
+ yes=m.edge(if change==4: 12 else: 11,[])
+ no=m.edge(if change==4: 11 else: 12,[])
+ m.finish(gate,Term{kind=BRANCH value=cmp =yes =no})
+ writes=_block(&m)
+ _pair(&m,4,3,1)
+ _pair(&m,if change==5: 4 else: 5,if change==6: 2 else: 3,if change==7: 1 else: 2)
+ _next(&m,writes,13)
+ skip=_block(&m)
+ _next(&m,skip,13)
+ bump=_block(&m)
+ place=m.root(if change==8: 1 else: 3)
+ one=m.add(Inst{op=LIT ty=U64 x=if change==9: 2 else: 1})
+ i=m.add(Inst{op=LOAD ty=U64 x=place})
+ next=m.add(Inst{op=ADD ty=U64 x=i y=one})
+ _=m.add(Inst{op=STORE x=place y=next})
+ _test(&m,bump,0,true)
+ miss=_block(&m)
+ _next(&m,miss,18)
+ back=_block(&m)
+ _next(&m,back,1)
+ end=_block(&m)
+ result=_read(&m,3)
+ m.finish(end,Term{kind=RET value=result})
+ m
+
+test "one count guard must cover both endpoint writes and the exact unit step":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8,U8,U64],[VIEW_SHARED,VIEW_SHARED,BY_VALUE],U64))
+ for change in 0..10:
+  use layouts=Storage{}
+  use m=_spans(&layouts,change)
+  assert(verify.check_body(&m,&table,0,&layouts)==none)
+  assert(mir2_repeat.plan(&m,&table,0,1,&layouts)!=none)
+  w=mir2_repeat.writes(&m,&table,0,1,&layouts) else:
+   assert(change!=0)
+   continue
+  assert(change==0&&w.search.cursor==0&&w.search.saved==1&&w.high==2)
+  assert(w.count==3&&w.limit==7&&w.starts==4&&w.ends==5&&w.reject==8)
+  m.blocks[w.reject].term.value=m.code.len
+  assert(mir2_repeat.writes(&m,&table,0,1,&layouts)==none)

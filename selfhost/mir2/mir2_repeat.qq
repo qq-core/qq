@@ -1,0 +1,216 @@
+/// Keep unconsumed byte matches across a loop body. Only the two
+/// searches and their steps may change. Replay the body once per span,
+/// including its local writes, checked operations and early returns.
+import ir.*
+import types: U8,U64
+import signatures: Signatures,VIEW_SHARED
+import storage: Storage,ARRAY
+import verify
+
+/// Save the starting cursor in saved, then store the first match or
+/// length in cursor. Run blocks body through last, stopping before cut.
+/// Advance past a match, or exit at length. A start at or past length
+/// exits without writing either slot. Reload mask state after any entry.
+struct Repeat: view,cursor,saved,needle,body,last,cut,exit uint
+
+_root(m const *Mir,id uint) ?uint:
+ v=m.code[id]
+ if v.op!=PLACE_ROOT: return none
+ m.places[v.x].root
+
+_position(m const *Mir,k uint) ?uint:
+ v=m.code[k+1]
+ if v.op!=LOAD||v.ty!=U64||v.x!=k: return none
+ _root(m,k)
+
+_limit(m const *Mir,b Block) ?(uint,uint):
+ if b.term.kind!=BRANCH||b.end-b.first<5: return none
+ k=b.end-5
+ pos=_position(m,k) else: return none
+ view=m.code[k+2]
+ n=m.code[k+3]
+ cmp=m.code[k+4]
+ if view.op!=VIEW_ARG||n.op!=VIEW_LEN||n.x!=k+2: return none
+ if cmp.op!=LT||cmp.x!=k+1||cmp.y!=k+3||b.term.value!=k+4: return none
+ (pos,m.views[view.x].root)
+
+_save(m const *Mir,b Block,cursor,to uint) ?uint:
+ k=b.first
+ if b.end!=k+4||b.term.kind!=JUMP||b.term.yes.target!=to: return none
+ if _position(m,k)!=cursor: return none
+ other=_root(m,k+2) else: return none
+ v=m.code[k+3]
+ if other==cursor||v.op!=STORE||v.x!=k+2||v.y!=k+1: return none
+ other
+
+_step(m const *Mir,b Block,cursor,to uint) bool:
+ k=b.first
+ if b.end!=k+5||b.term.kind!=JUMP||b.term.yes.target!=to: return false
+ _increment(m,k,cursor)
+
+_increment(m const *Mir,k,cursor uint) bool:
+ if _root(m,k)!=cursor: return false
+ one=m.code[k+1]
+ read=m.code[k+2]
+ inc=m.code[k+3]
+ store=m.code[k+4]
+ if one.op!=LIT||one.x!=1||read.op!=LOAD||read.x!=k: return false
+ if inc.op!=ADD||inc.x!=k+2||inc.y!=k+1: return false
+ store.op==STORE&&store.x==k&&store.y==k+3
+
+_one(m const *Mir,e Edge,to,id uint) bool:
+ e.target==to&&e.count==1&&m.args[e.first]==id
+
+// A short-circuit test reaches the byte only on the strict length edge.
+// Its other edge sends false directly to the branch on the joined value.
+_byte(m const *Mir,test_id,cursor,view uint,op byte) ?uint:
+ test_=m.blocks[test_id]
+ if _limit(m,test_)!=(cursor,view): return none
+ t=test_.term
+ if t.yes.target!=test_id+1||!_one(m,t.no,test_id+2,t.value): return none
+ b=m.blocks[test_id+1]
+ k=b.first
+ if b.end!=k+7||b.term.kind!=JUMP||!_one(m,b.term.yes,test_id+2,k+6): return none
+ d=m.code[k]
+ if d.op!=VIEW_ARG||m.views[d.x].root!=view||_position(m,k+1)!=cursor: return none
+ addr=m.code[k+3]
+ if addr.op!=PLACE_INDEX: return none
+ p=m.places[addr.x]
+ read=m.code[k+4]
+ lit=m.code[k+5]
+ cmp=m.code[k+6]
+ if p.base!=k||p.item!=k+2||read.op!=LOAD||read.x!=k+3: return none
+ if lit.op!=LIT||lit.ty!=U8||cmp.op!=op||cmp.x!=k+4||cmp.y!=k+5: return none
+ join=m.blocks[test_id+2]
+ if join.params!=1||join.end!=join.first+1: return none
+ branch=join.term
+ if branch.kind!=BRANCH||branch.value!=join.first: return none
+ if branch.yes.target!=test_id+3||branch.no.target!=test_id+4: return none
+ lit.x
+
+// Local aggregate stores are disjoint from the shared input. Preserve
+// all their checks. Exclude calls and any write through another root.
+_body(m const *Mir,plan Repeat) bool:
+ for i in plan.body..plan.last+1:
+  b=m.blocks[i]
+  end=if i==plan.last: plan.cut else: b.end
+  for v in m.code[b.first..end]:
+   match v.op:
+    PARAM,LIT,LOAD,CAPTURE,ADD,SUB,MUL,DIV,REM,INT_CAST,SHL,SHR,BIT_AND,BIT_OR,BIT_XOR,EQ,NE,LT,LE,GT,GE: {}
+    PLACE_ROOT,PLACE_FIELD,PLACE_INDEX:
+     if m.places[v.x].formal: return false
+    STORE,ZERO:
+     if m.places[m.code[v.x].x].root==plan.cursor: return false
+    _: return false
+  if i==plan.last: continue
+  if !(b.term.kind in JUMP,BRANCH,TRAP,RET): return false
+  for arm in 0..successor_count(b.term):
+   target=m.successor(b.term,arm).target
+   if target<=i||target>plan.last: return false
+ true
+
+_empty(b Block,to uint) bool:
+ b.first==b.end&&b.term.kind==JUMP&&b.term.yes.target==to
+
+/// The first search stops at length or at a matching byte. The body
+/// cannot change the view or the cursor. Therefore the second test can
+/// advance exactly once whenever the cursor is below length.
+plan(m const *Mir,t const *Signatures,fid,header uint,layouts ?const *Storage=none) ?Repeat uses alloc:
+ if header>=m.blocks.len||m.fallible||verify.check_body(m,t,fid,layouts)!=none: return none
+ h=m.blocks[header]
+ if h.end-h.first!=5||h.term.yes.target!=header+1: return none
+ cursor,view=_limit(m,h) else: return none
+ param=t.entries[fid].params.first+view
+ if t.param_modes[param]!=VIEW_SHARED||t.param_types[param]!=U8: return none
+ exit=h.term.no.target
+ body=header+6
+ if exit<body+6: return none
+ // No SSA value may be lost when entering the body or leaving the loop.
+ if m.blocks[body].params!=0||m.blocks[exit].params!=0: return none
+ // Only the header may be entered with no saved search state.
+ for i,b in m.blocks:
+  if i>=header&&i<exit: continue
+  for arm in 0..successor_count(b.term):
+   target=m.successor(b.term,arm).target
+   if target>header&&target<exit: return none
+ inner=header+2
+ saved=_save(m,m.blocks[header+1],cursor,inner) else: return none
+ if m.blocks[inner].end-m.blocks[inner].first!=5: return none
+ needle=_byte(m,inner,cursor,view,NE) else: return none
+ if !_step(m,m.blocks[inner+3],cursor,inner): return none
+ last=exit-6
+ if _byte(m,last,cursor,view,EQ)!=needle: return none
+ if !_step(m,m.blocks[last+3],cursor,last+5): return none
+ if !_empty(m.blocks[last+4],last+5)||!_empty(m.blocks[last+5],header): return none
+ p=Repeat{=view =cursor =saved =needle =body =last cut=m.blocks[last].end-5 =exit}
+ if !_body(m,p): return none
+ p
+
+/// On an empty span, restore the three positions and count before
+/// executing the original reject block. Otherwise write both endpoints
+/// when count < limit and increment count modulo the word width.
+/// Restore all four slots on exit. An empty search changes no slots.
+struct Writes:
+ search Repeat
+ high,count,limit,starts,ends,reject uint
+
+// Both places are rooted in local arrays. Neither write can change
+// the checked index, the other array or the shared search input.
+_array(m const *Mir,layouts const *Storage,k,count,limit,src uint) ?uint:
+ root=_root(m,k) else: return none
+ shape=layouts.lookup(m.slots[root]) else: return none
+ if shape.kind!=ARRAY||shape.element!=U64||shape.length<limit: return none
+ if _position(m,k+1)!=count||m.code[k+3].op!=PLACE_INDEX: return none
+ place=m.places[m.code[k+3].x]
+ if place.base!=k||place.item!=k+2||_position(m,k+4)!=src: return none
+ store=m.code[k+6]
+ if store.op!=STORE||store.x!=k+3||store.y!=k+5: return none
+ root
+
+// high = cursor, followed by an equality branch to an original return.
+_capture(m const *Mir,p Repeat) ?uint:
+ b=m.blocks[p.body]
+ k=b.first
+ if b.end-k!=9||b.term.kind!=BRANCH||b.term.value!=k+8: return none
+ if b.term.yes.target!=p.body+1||b.term.no.target!=p.body+2: return none
+ if _position(m,k)!=p.cursor: return none
+ high=_root(m,k+2) else: return none
+ if high==p.saved||high==p.cursor: return none
+ store=m.code[k+3]
+ if store.op!=STORE||store.x!=k+2||store.y!=k+1: return none
+ if _position(m,k+4)!=high||_position(m,k+6)!=p.saved: return none
+ eq=m.code[k+8]
+ if eq.op!=EQ||eq.x!=k+5||eq.y!=k+7: return none
+ high
+
+/// Coalesce the three endpoint slots and the counter when one strict
+/// guard covers both stores and the empty span arm returns immediately.
+writes(m const *Mir,t const *Signatures,fid,header uint,layouts const *Storage) ?Writes uses alloc:
+ p=plan(m,t,fid,header,layouts) else: return none
+ if p.last!=p.body+6: return none
+ for b in m.blocks[p.body..p.last+1]:
+  if b.params!=0: return none
+ high=_capture(m,p) else: return none
+ reject=p.body+1
+ if m.blocks[reject].term.kind!=RET: return none
+ for i in [p.body+2,p.body+5]:
+  b=m.blocks[i]
+  if !_empty(b,i+1): return none
+ gate=m.blocks[p.body+3]
+ k=gate.first
+ if gate.end-k!=4||gate.term.kind!=BRANCH||gate.term.value!=k+3: return none
+ if gate.term.yes.target!=p.body+4||gate.term.no.target!=p.body+5: return none
+ count=_position(m,k) else: return none
+ if count==p.cursor||count==p.saved||count==high: return none
+ lit=m.code[k+2]
+ cmp=m.code[k+3]
+ if lit.op!=LIT||cmp.op!=LT||cmp.x!=k+1||cmp.y!=k+2: return none
+ limit=lit.x
+ b=m.blocks[p.body+4]
+ if b.end-b.first!=14||b.term.kind!=JUMP||b.term.yes.target!=p.last: return none
+ step=m.blocks[p.last].first
+ if p.cut!=step+5||!_increment(m,step,count): return none
+ starts=_array(m,layouts,b.first,count,limit,p.saved) else: return none
+ ends=_array(m,layouts,b.first+7,count,limit,high) else: return none
+ if starts==ends: return none
+ Writes{search=p =high =count =limit =starts =ends =reject}
