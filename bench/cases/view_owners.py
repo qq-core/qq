@@ -204,4 +204,28 @@ inspect(top *Many,t,u *Table,b bool,links *Links)!bad uses alloc panic:
             ("named_shared", "err:E132", "l=&links.a; r=&links.b; read_link(l,r)"),
         )
     ],
+    # Distinct receivers keep the nested pointer chain valid at every depth.
+    Case("owner_pointer_iface_nested", "temporal", "check", "pass",
+         """struct Leaf: n uint
+struct Select: id uint
+Select.pick(p const *Leaf) const *Leaf: p
+iface Pick: pick(p const *Leaf) const *Leaf
+read(""" + ",".join(f"r{i}" for i in range(32)) + " Pick,p const *Leaf) uint: "
+         + "".join(f"r{i}.pick(" for i in range(32)) + "p" + " as const *Leaf)" * 32 + ".n\n"),
+    # A local result keeps its receiver alive through the last read.
+    Case("owner_pointer_receiver_nested", "temporal", "check", "err:E130",
+         """struct Leaf: n uint, link *Leaf
+Leaf.next() *Leaf: link
+read(p,q *Leaf) uint:
+ r=p""" + ".next()" * 32 + """
+ p.link=q
+ r.n
+""", selfhost_strict=True),
+    Case("owner_pointer_receiver_nested_try", "temporal", "check", "pass",
+         """struct Leaf: n uint, link *Leaf
+Leaf.next() *Leaf!bad: link
+read(p *Leaf) uint!bad:
+ r=p""" + ".link.next()?" * 24 + """
+ r.n
+"""),
 ]

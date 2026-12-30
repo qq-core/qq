@@ -33,6 +33,7 @@ struct Projection: off,pid uint
 struct Pointer: src,own,field uint,via Projection
 struct CPath: vid,pid uint,maybe bool,pin uint
 struct OwnPair: b,a Vec<uint>
+struct OwnerWalk: seen uint,pairs map.Map<uint,OwnPair>
 struct OwnedItem: lid,fi,ln,col uint
 struct Cleanup: kind,cid,bind_vid,fi,ln,col,sid,p_s,p_n,v_s,v_n uint,in_trust bool
 struct RetSnap: has bool,fi,ln,col,eid,field uint,own OwnPair,vids Vec<uint>
@@ -91,6 +92,7 @@ struct SCtx:
  c_bp,c_ap,c_obs,c_obn,c_oas,c_oan,tmp_u Vec<uint>
  c_segs Vec<str>
  tmp_own *OwnPair
+ owner_walk OwnerWalk
  born,view_seen,var_ty Vec<uint>
  const_views,view_types Vec<byte>
  lseq,cloop uint
@@ -344,6 +346,7 @@ has_any_rd(st *State) bool {
 new_sctx(fc *chk.FnCtx,sum *safety_sum.SafetySum,sp *pool.Pool,tmp_own *OwnPair) SCtx uses alloc mem:
  SCtx{sm=fc.sm =fc sum sp tmp_own dl=drop_live.live_new()
   self_vid=NO fid=NO skip_ret_vid=NO arm_view_ty=NO skip_send=true
+  owner_walk=OwnerWalk{pairs=map.new_fast<uint,OwnPair>()}
   cp_map=map.str_new() seen_e122=map.u64_new() seen_e123=map.u64_new()
   seen_e130=map.u64_new() seen_e131=map.u64_new() seen_e132=map.u64_new() seen_e134=map.u64_new()}
 

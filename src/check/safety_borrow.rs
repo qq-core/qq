@@ -20,8 +20,15 @@ impl Checker<'_> {
     }
 
     pub(super) fn expr_owners(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State) -> OwnerPair {
+        if !self.is_escape_expr_ty(id) { return OwnerPair::default(); }
+        // Nested queries share one immutable state until the outer query returns.
+        let (active, pairs) = &sc.auto.owner_walk;
+        let outer = !active.replace(true);
+        if !outer && let Some(pair) = pairs.borrow().get(&id) { return pair.clone(); }
         let mut out = (FxSet::default(), FxSet::default());
-        if self.is_escape_expr_ty(id) { self.collect_owners(arena, id, sum, sc, st, &mut out); }
+        self.collect_owners(arena, id, sum, sc, st, &mut out);
+        if outer { active.set(false); pairs.borrow_mut().clear(); }
+        else { pairs.borrow_mut().insert(id, out.clone()); }
         out
     }
 
@@ -112,7 +119,7 @@ impl Checker<'_> {
     }
 
     fn collect_vid_arena(&self, v: VarId, sc: &SCtx, st: &State, out: &mut FxSet<VarId>, seen: &mut FxSet<VarId>) {
-        if !seen.insert(v) { return; }
+        if st.arena_borrows.is_empty() || !seen.insert(v) { return; }
         if let Some(bs) = st.arena_borrows.get(&v) { out.extend(bs.iter().copied()); }
         let vt = sc.var_ty(v);
         if vt == NO_TY || !matches!(self.types.get(vt), Ty::Ptr { .. }) { return; }
@@ -256,24 +263,16 @@ impl Checker<'_> {
                         super::safety::globals::push_global_owners(sum.globals.fnptr_ret_mask(self.expr_ty[callee.0 as usize]), &mut out.0);
                     }
                     for (i, a) in args.iter().enumerate() {
-                        self.collect_owners_any(arena, a.value, sum, sc, st, &mut out.0);
+                        let (roots, arenas) = self.expr_owners(arena, a.value, sum, sc, st);
+                        out.0.extend(roots.into_iter().chain(arenas));
                         let pi = self.call_arg_order.get(&id).and_then(|o| o.get(i).copied()).unwrap_or(i);
-                        if self.named_array_arg(a.value, *callee, res, pi) {
+                        if self.named_array_arg(a.value, *callee, res, pi) || self.is_ty(a.value, |t| matches!(t, Ty::Ptr { .. })) {
                             self.collect_place_owners(arena, a.value, sum, sc, st, &mut out.0);
                         }
                     }
                 }
             },
             _ => {}
-        }
-    }
-
-    fn collect_owners_any(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State, out: &mut FxSet<VarId>) {
-        if self.is_escape_expr_ty(id) {
-            let mut tmp = (FxSet::default(), FxSet::default());
-            self.collect_owners(arena, id, sum, sc, st, &mut tmp);
-            out.extend(tmp.0); out.extend(tmp.1);
-            if self.is_ty(id, |t| matches!(t, Ty::Ptr { .. })) { self.collect_place_owners(arena, id, sum, sc, st, out); }
         }
     }
 
@@ -285,8 +284,7 @@ impl Checker<'_> {
                 out.0.extend(b.iter().copied());
                 out.1.extend(a.iter().copied());
             } else {
-                self.collect_owners(arena, *e, sum, sc, st, out);
-                if self.borrow_view(*e, dest) { self.collect_place_owners(arena, *e, sum, sc, st, &mut out.0); }
+                self.stored_owners(arena, (*e, dest), sum, sc, st, out);
             },
             Stmt::Trust { body: b, .. } => self.collect_tail_owners(arena, b, dest, sum, sc, st, out),
             Stmt::If { then_body, elifs, else_body, .. } => {
@@ -326,8 +324,14 @@ impl Checker<'_> {
         for (ai, a) in args.iter().enumerate() {
             let pi = self.call_arg_order.get(&id).and_then(|o| o.get(ai).copied()).unwrap_or(ai);
             let bit = 1u64 << (pi.min(62) + 1);
+            if fa & bit != 0 {
+                let mut tmp = OwnerPair::default();
+                self.collect_owners(arena, a.value, sum, sc, st, &mut tmp);
+                if fm & bit != 0 { out.0.extend(&tmp.0); }
+                out.1.extend(tmp.0.into_iter().chain(tmp.1));
+            }
             if fm & bit != 0 {
-                self.collect_owners(arena, a.value, sum, sc, st, out);
+                if fa & bit == 0 { self.collect_owners(arena, a.value, sum, sc, st, out); }
                 let params = &self.fns[func.0 as usize].params;
                 let pt = params.get(pi).map_or(NO_TY, |p| p.1);
                 self.returned_pointer((arena, sum, st), sc, id, a.value, pi, &mut out.0);
@@ -341,11 +345,6 @@ impl Checker<'_> {
                     && sc.is_ref_param(p) && !st.alias.contains(&p) && !st.param_alias.contains(&p)
                 { out.0.insert(SLICE_PARAM | p); }
                 if self.returned_view(id, a.value) { self.collect_place_owners(arena, a.value, sum, sc, st, &mut out.1); }
-            }
-            if fa & bit != 0 {
-                let mut tmp = (FxSet::default(), FxSet::default());
-                self.collect_owners(arena, a.value, sum, sc, st, &mut tmp);
-                out.1.extend(tmp.0); out.1.extend(tmp.1);
             }
         }
     }

@@ -139,6 +139,7 @@ pub(super) struct Locals {
     pub string_records: FxMap<VarId, VarId>,
     pub wrapper_slots: FxMap<VarId, (usize, VarId)>,
     pub proof_uses: usize,
+    pub owner_walk: (std::cell::Cell<bool>, std::cell::RefCell<FxMap<ExprId, OwnerPair>>),
     pub born: Vec<u32>,
     pub lseq: u32,
     pub cloop: u32,
