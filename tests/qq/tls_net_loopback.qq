@@ -13,6 +13,7 @@ test "tls_net loopback TCP X25519 authentication, badcert rejection, and EOF":
  ch1=client_start_timeout(&c1,"x25519.local",tls13.GROUP_X25519,5000)?
  sh1=server_start_timeout(&s1,seed[..] as str,pk[..] as str,tls13.GROUP_X25519,5000)?
  cli1=client_finish_timeout(c1,&ch1,pk[..] as str,5000)?;srv1=server_finish_timeout(s1,&sh1,5000)?
+ assert(!cli1.conn.nonblock&&!srv1.conn.nonblock)
  assert(cli1.group==tls13.GROUP_X25519&&srv1.group==tls13.GROUP_X25519)
  cli1.write_all_timeout("x25519 ping",5000)?;rb=str.buf_new();assert(srv1.read_record_timeout(&rb,5000)?==11&&rb.as_str()=="x25519 ping")
  // Silent peer during accept_timeout must expire promptly with `net`.
@@ -37,7 +38,10 @@ test "tls_net loopback TCP X25519 authentication, badcert rejection, and EOF":
  c4=net.connect("127.0.0.1",port)?;s4=ln.accept()?
  ch4=client_start(&c4,"eof.local",tls13.GROUP_X25519)?
  sh4=server_start(&s4,seed[..] as str,pk[..] as str,0)?
+ c4.set_nonblock(true)?
+ s4.set_nonblock(true)?
  cli4=client_finish(c4,&ch4,pk[..] as str)?;srv4=server_finish(s4,&sh4)?
+ assert(cli4.conn.nonblock&&srv4.conn.nonblock)
  srv4.write_all("abrupt EOF")?;ub=str.buf_new()
  assert(cli4.read_record(&ub)?==10&&ub.as_str()=="abrupt EOF")
  srv4.close();got_eof=false

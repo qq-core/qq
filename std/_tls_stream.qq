@@ -16,8 +16,12 @@ const _HS_NEW_SESSION_TICKET byte=4;const _HS_KEY_UPDATE byte=24
 pkg const COMPAT_CCS=tls13.COMPAT_CCS
 
 // Reads one exact TLS record (5-byte header + payload <= `max_len`) under one absolute deadline.
-read_rec_buf(conn *net.TcpStream,max_len uint,out *str.Buf,dl uint) (byte,uint)!net|eof|badrec uses io alloc net:
- hdr byte[5];conn.read_exact_deadline(hdr[..],dl)?
+read_rec_buf(conn *net.TcpStream,max_len uint,out *str.Buf,dl uint,
+ after_record bool=false) (byte,uint)!net|eof|badrec uses io alloc net:
+ // The next header may already be queued. A short read or would-block waits under the same deadline.
+ hdr byte[5]
+ ready=if after_record: net.POLL_IN else: 0
+ conn.read_after_poll(hdr[..],dl,ready,true)?==hdr.len else eof
  header=hdr[..] as str
  ct=header[0]
  if ct<tls13.CT_CHANGE_CIPHER||ct>tls13.CT_APP_DATA: fail badrec
@@ -53,7 +57,7 @@ _read_plain_hs(conn *net.TcpStream,htype byte,out *str.Buf,
  out.clear();rec=str.buf_new();skips=0;recs=0
  while true:
   rec.clear()
-  ct,rl=read_rec_buf(conn,tls13.MAX_PLAINTEXT,&rec,dl)?
+  ct,rl=read_rec_buf(conn,tls13.MAX_PLAINTEXT,&rec,dl,recs!=0||skips!=0)?
   if ct!=tls13.CT_HANDSHAKE:
    skips=_skip_plain_hs_record(ct,rec.as_str(),out.len,allow_ccs,skips)?
    continue

@@ -171,6 +171,9 @@ _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,flight _tls_cl
  defer crypto.ct_zero_slice(hs.dk[..])
  if flight.webpki&&!flight.roots.valid(): fail badlen
  if sid_len==0||sid_len>32: fail badtls
+ // Finish owns the socket. Keep one mode across all records and restore it on handoff.
+ restore_blocking=!conn.nonblock
+ if restore_blocking: conn.set_nonblock(true)?
  sh_buf=str.buf_new();sid_copy byte[32]
  for i..sid_len: sid_copy[i]=hs.sid[i]
  cipher,group,retried=_tls_client.read_server_hello(&conn,&sh_buf,&hs.tr,dl,hs.group,
@@ -187,7 +190,7 @@ _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,flight _tls_cl
  while !flight.complete():
   recs+=1;if recs>32 {fail badrec}
   rec.clear()
-  rct,rl=_tls_stream.read_rec_buf(&conn,tls13.MAX_CIPHERTEXT,&rec,dl)?
+  rct,rl=_tls_stream.read_rec_buf(&conn,tls13.MAX_CIPHERTEXT,&rec,dl,true)?
   if rct==tls13.CT_CHANGE_CIPHER {_tls_stream.discard_compat_ccs(rec.as_str(),hs_buf.len())?;continue}
   if rct!=tls13.CT_APP_DATA: fail badrec
   defer _tls_flight_buf.clear_record_scratch(pt[..],rl,tls13.TAG_BYTES,tls13.MAX_CIPHERTEXT)
@@ -206,6 +209,7 @@ _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,flight _tls_cl
  suite.derive_master(tr_sf[..hash_len] as str)?
  app_r,app_w=suite.application_traffic_states()?;defer {app_r.clear();app_w.clear()}
  _tls_client.finish(&conn,&suite,&hs_w,&hs.tr,tr_sf[..hash_len],flight.requested,!retried,dl)?
+ if restore_blocking: conn.set_nonblock(false)?
  TlsStream{=conn tx=app_w.clone() rx=app_r.clone() rbuf=str.buf_new() roff=0 =group closed=false peer_eof=false}
 /// Authenticates the server with a 32-byte Ed25519 pin under the default 10-second handshake-phase deadline.
 client_finish(conn net.TcpStream,hs *ClientHandshake,
@@ -285,6 +289,8 @@ server_start_timeout(conn *net.TcpStream,server_seed,server_pk str,want_group ha
 _server_finish_deadline(conn net.TcpStream,hs *ServerHandshake,
  dl uint) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf uses io alloc net:
  defer {hs.hs_r.clear();hs.ks.clear();hs.app_w.clear();hs.app_r.clear()}
+ restore_blocking=!conn.nonblock
+ if restore_blocking: conn.set_nonblock(true)?
  rec=str.buf_new()
  use hs_buf=_tls_flight_buf.with_cap(0)
  recs=0
@@ -292,7 +298,7 @@ _server_finish_deadline(conn net.TcpStream,hs *ServerHandshake,
  while true:
   recs+=1;if recs>32 {fail badrec}
   rec.clear()
-  rct,rl=_tls_stream.read_rec_buf(&conn,tls13.MAX_CIPHERTEXT,&rec,dl)?
+  rct,rl=_tls_stream.read_rec_buf(&conn,tls13.MAX_CIPHERTEXT,&rec,dl,recs>1)?
   if rct==tls13.CT_CHANGE_CIPHER {_tls_stream.discard_compat_ccs(rec.as_str(),hs_buf.len())?;continue}
   if rct!=tls13.CT_APP_DATA: fail badrec
   defer _tls_flight_buf.clear_record_scratch(pt[..],rl,tls13.TAG_BYTES,tls13.MAX_CIPHERTEXT)
@@ -312,6 +318,7 @@ _server_finish_deadline(conn net.TcpStream,hs *ServerHandshake,
   if !crypto.ct_eq_str(exp_cf[..] as str,cf[4..36]): fail badfin
   hs.tr.update(cf)
   break
+ if restore_blocking: conn.set_nonblock(false)?
  tx=hs.app_w.clone();rx=hs.app_r.clone()
  TlsStream{=conn =tx =rx rbuf=str.buf_new() roff=0 group=hs.group closed=false peer_eof=false}
 /// Completes the server handshake under the default 10-second handshake-phase deadline.
