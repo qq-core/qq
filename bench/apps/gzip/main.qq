@@ -36,13 +36,21 @@ _output(src *cli.Input,source ?str,target str,t const *cli.Transfer) int!read|wr
   return _output_at(src,source,resolved.as_str(),t) !open: return cli.error(_CREATE_ERROR)
  }
 
+// A descriptor path can name an open pipe without a canonical filesystem path.
+_pipe(src *cli.Input) bool uses io:
+ file=src.file else return false
+ info=file.stat() !io: return false
+ (info.mode&0o170000)==0o010000
+
 struct _Files:
 
 _Files.target() str: "OUTPUT|-"
 
 _Files.publish(src *cli.Input,source,dst str,t const *cli.Transfer) int!read|write|badgzip|bomb|crc uses io alloc:
  if source=="-": return _output(src,none,dst,t)?
- real=fs.real_path(source) !io: return cli.error("qq-gzip: cannot resolve input path")
+ real=fs.real_path(source) !io:
+  if _pipe(src): return _output(src,none,dst,t)?
+  return cli.error("qq-gzip: cannot resolve input path")
  _output(src,real.as_str(),dst,t)?
 
 main() int uses io alloc: cli.run(_Files{})

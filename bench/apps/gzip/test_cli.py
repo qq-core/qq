@@ -38,6 +38,24 @@ def decode_single_member(data: bytes) -> bytes:
     return decoded
 
 
+def check_descriptor_input(binary, root, env):
+    source = "/proc/self/fd/0"
+    if not pathlib.Path("/proc/self/fd").is_dir():
+        return
+    output = root / "fd.gz"
+    plain = b"from a pipe\n" * 8192
+    command = [binary, source, output]
+    piped = subprocess.run(command, input=plain, capture_output=True, env=env, timeout=30)
+    if piped.returncode or piped.stdout or piped.stderr or decode_single_member(output.read_bytes()) != plain:
+        raise AssertionError(f"pipe descriptor input failed: {piped.stderr!r}")
+    # The same descriptor path can refer to the destination itself.
+    before = output.read_bytes()
+    with output.open("rb") as regular:
+        alias = subprocess.run(command, stdin=regular, capture_output=True, env=env, timeout=30)
+    if alias.returncode != 1 or b"output aliases input" not in alias.stderr or output.read_bytes() != before:
+        raise AssertionError("regular file descriptor alias was not rejected safely")
+
+
 def check_short_reads(binary, root, env):
     import select
 
@@ -381,6 +399,7 @@ def main() -> int:
         joined.write_bytes(gzip.compress(b"", mtime=0))
         extract(0, "0")
         if sys.platform == "linux":
+            check_descriptor_input(binary, root, child_env)
             check_short_reads(binary, root, child_env)
             check_bounded_compression(binary, root, child_env)
             check_streaming(binary, joined, original, child_env)
