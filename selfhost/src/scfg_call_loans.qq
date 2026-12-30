@@ -366,7 +366,7 @@ import scfg_typed_returns
 import tuple_chk
 
 // Validate every field before publishing either the result or a projection.
-// Unpacked descriptors keep backing loans without retaining the address of the slot.
+// A copied descriptor retains its backing storage, without borrowing the slot itself.
 pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *ScfgFnSum,dst uint) bool uses alloc:
  if cs.ret_b==0||cs.ret_all||cs.wide!=0||cs.glob_all||st.saturated||st.trust_depth!=0: return false
  if (cs.ret_a|cs.mut_p|cs.scalar_mut|cs.close_p|cs.close_borrow|cs.reset_p|cs.invoke_p|cs.glob_p|cs.glob_mut)!=0:
@@ -381,7 +381,6 @@ pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *S
  use inputs=vec.new<ScfgDep>();use deps=vec.new<ScfgDep>()
  for i in record.start..record.rows.len:
   pos=record.rows[i];ft=pos.ty;view=sm.is_slice_like(ft)
-  if view&&!unpack: return false
   ai=argument_index(sm,eid,op.target,pos.slot) else return false
   if op.aux+ai>=cfg.values.len: return false
   src=cfg.values[op.aux+ai];arg=sm.ctx.cargs[sm.ctx.exprs[eid].d+ai].val
@@ -398,6 +397,8 @@ pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *S
    if d.gen!=0||!dep_physical(d)||saturated_path(d.target)||d.target==dst||d.target==target: return false
    if view:
     if d.kind>1||key_root_kind(d.target)==SC_ROOT_TEMP: return false
+    // Keep the aggregate loan for named views with projected or external storage.
+    if !unpack&&(key_root_kind(d.target)!=SC_ROOT_LOCAL||d.target!=key_root_only(d.target)): return false
     d.flags&=~1
    elif (d.flags&3)!=1||d.storage_place!=0: return false
    d.place=target
