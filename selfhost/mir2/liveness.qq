@@ -55,7 +55,7 @@ _reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint) bool:
 _reads_term(m const *Mir,b Block,life []Lifetime) bool:
  t=b.term
  if t.kind==INVOKE: _reads_call(m,t.value,life,b.end)
- elif t.kind in BRANCH,SWITCH,RET_ERROR,RET_VIEW,OPT_BRANCH||(t.kind==RET&&m.result!=VOID):
+ elif t.kind in BRANCH,SWITCH,RET_ERROR,RET_VIEW,RET_ELEMENT,OPT_BRANCH||(t.kind==RET&&m.result!=VOID):
   life[t.value].last=b.end
  elif !(t.kind in JUMP,TRAP,RET): return false
  for arm in 0..successor_count(t):

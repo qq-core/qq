@@ -1,0 +1,69 @@
+import ir.*
+import signatures: BY_VALUE,VIEW_SHARED,VIEW_MUTABLE
+import types: U64,U8,VOID
+import storage: Storage
+import verify
+import liveness
+import mir2_index_leaf
+
+_body(element,root uint,shift bool=false) Mir uses alloc:
+ m=Mir{}
+ b=m.start([U64])
+ src=m.view(VIEW_ARG,View{=root =element formal=true read_only=true})
+ k=0
+ if shift:
+  one=m.add(Inst{op=LIT ty=U64 x=1})
+  k=m.add(Inst{op=ADD ty=U64 x=0 y=one})
+ dest=Place{=root ty=element base=src item=k formal=true read_only=true}
+ p=m.place(PLACE_INDEX,dest,SourceLoc{file=2 line=17 col=3})
+ m.finish(b,Term{kind=RET_ELEMENT value=p})
+ m
+
+test "return only a checked element of the declared shared view":
+ use l=Storage{}
+ record=l.record([U64,U8,U64]) else: trap()
+ for element in [U8 as uint,record]:
+  for root in 0..2:
+   use s=signatures.new(1)
+   types=[U64 as uint,U64]
+   types[root]=element
+   modes=[BY_VALUE,BY_VALUE]
+   modes[root]=VIEW_SHARED
+   assert(s.define_borrows(0,types[..],modes[..],VOID,element_from=root))
+   use m=_body(element,root)
+   assert(verify.check_body(&m,&s,0,&l)==none)
+   plan=mir2_index_leaf.select(&m,&s,0,&l) else: trap()
+   assert(plan.view==root&&plan.index==1-root&&plan.element==element&&plan.loc==m.code[2].loc)
+   use life=liveness.measure(&m,&l) else: trap()
+   assert(life[2].last==3)
+   use shifted=_body(element,root,true)
+   assert(verify.check_body(&shifted,&s,0,&l)==none)
+   assert(mir2_index_leaf.select(&shifted,&s,0,&l)==none)
+   s.entries[0].element_from=1-root
+   assert(verify.check_body(&m,&s,0,&l)!=none)
+   s.entries[0].element_from=root
+   m.blocks[0].term=Term{kind=RET_VIEW value=1}
+   assert(verify.check_body(&m,&s,0,&l)!=none)
+   m.blocks[0].term=Term{kind=RET}
+   assert(verify.check_body(&m,&s,0,&l)!=none)
+
+test "a returned place cannot be consumed by the ordinary void or slice ABI":
+ use s=signatures.new(2)
+ assert(!s.define_borrows(1,[U8,U64],[VIEW_MUTABLE,BY_VALUE],VOID,element_from=0))
+ assert(!s.define_borrows(1,[U8,U64],[VIEW_SHARED,BY_VALUE],VOID,view_from=0,element_from=0))
+ assert(s.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],VOID))
+ assert(s.define_borrows(1,[U8,U64],[VIEW_SHARED,BY_VALUE],VOID,element_from=0))
+ use leaf=_body(U8,0)
+ assert(verify.check_body(&leaf,&s,0)!=none)
+ assert(verify.check_body(&leaf,&s,1)==none)
+ use m=Mir{}
+ b=m.start([U64])
+ d=View{element=U8 formal=true read_only=true}
+ src=m.view(VIEW_ARG,d)
+ _=m.call(1,VOID,[src,0],SourceLoc{line=7 col=1},borrow_order=[0])
+ m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&s,0)!=none)
+ s.entries[1].element_from=none
+ assert(verify.check_body(&m,&s,0)==none)
+ s.entries[1].view_from=0
+ assert(verify.check_body(&m,&s,0)!=none)

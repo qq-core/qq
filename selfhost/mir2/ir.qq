@@ -82,6 +82,8 @@ const INVOKE byte=6
 const RET_ERROR byte=7
 const OPT_BRANCH byte=8
 const RET_VIEW byte=9
+/// Return the checked place of one element of a shared input view.
+const RET_ELEMENT byte=10
 
 const TRAP_ASSERT uint=0x01
 const TRAP_EXPLICIT uint=0x04

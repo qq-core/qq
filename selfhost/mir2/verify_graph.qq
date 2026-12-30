@@ -45,12 +45,17 @@ pkg shape(m const *Mir,layouts ?const *Storage,table ?const *Signatures=none) ?F
 
 _empty(e Edge) bool: e.target==0&&e.first==0&&e.count==0
 
-_term_fields(m const *Mir,b Block,view_from ?uint) bool:
+_term_fields(m const *Mir,b Block,view_from,element_from ?uint) bool:
  t=b.term
  if t.kind!=SWITCH&&(t.cases.first!=0||t.cases.count!=0): return false
  match t.kind:
-  RET,RET_VIEW:
+  RET,RET_VIEW,RET_ELEMENT:
    if !_empty(t.yes)||!_empty(t.no): return false
+   if source=element_from:
+    if t.kind!=RET_ELEMENT: return false
+    p=prior_place(m,b,t.value,b.end) else: return false
+    return m.code[t.value].op==PLACE_INDEX&&m.code[p.base].op==VIEW_ARG&&p.formal&&p.read_only&&p.root==source
+   if t.kind==RET_ELEMENT: return false
    if source=view_from:
     d=prior_view(m,b,t.value,b.end) else: return false
     return t.kind==RET_VIEW&&d.formal&&d.read_only&&d.root==source
@@ -116,11 +121,11 @@ _success_type(m const *Mir,b Block,table ?const *Signatures,layouts ?const *Stor
  VOID
 
 pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byte,
- table ?const *Signatures,layouts ?const *Storage,orders ?const *Orders,view_from ?uint,live uint) ?Failure:
+ table ?const *Signatures,layouts ?const *Storage,orders ?const *Orders,view_from ?uint,live uint,element_from ?uint) ?Failure:
  t=b.term
  if !location_valid(t.loc)||((t.kind in TRAP,INVOKE)&&t.loc.line==0):
   return Failure{issue=Issue.location block=id at=b.end}
- if !_term_fields(m,b,view_from): return Failure{issue=Issue.terminator block=id}
+ if !_term_fields(m,b,view_from,element_from): return Failure{issue=Issue.terminator block=id}
  if t.kind==SWITCH:
   if error=_switch_cases(m,b,id): return error
  result=_success_type(m,b,table,layouts,initialized,modes,id,orders) else:
@@ -132,7 +137,7 @@ pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byt
    return Failure{issue=Issue.terminator block=id}
   result_slot=slot
  elif result>=AGGREGATE_BASE: return Failure{issue=Issue.terminator block=id}
- if (t.kind in RET,RET_ERROR,RET_VIEW)&&live!=0: return Failure{issue=Issue.ownership block=id at=b.end}
+ if (t.kind in RET,RET_ERROR,RET_VIEW,RET_ELEMENT)&&live!=0: return Failure{issue=Issue.ownership block=id at=b.end}
  for arm in 0..successor_count(t):
   e=m.successor(t,arm)
   binding=if arm==0: bound elif t.kind==INVOKE: ERROR_TAG else: VOID

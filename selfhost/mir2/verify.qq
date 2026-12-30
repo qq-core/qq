@@ -72,7 +72,7 @@ _needs_location(v Inst) bool:
 // Entry starts with no initialized slots. Stores extend the facts and every
 // edge justifies the target's witnesses. Replay needs no fixed point.
 _blocks(m const *Mir,params const []uint=[],modes const []byte=[],
- table ?const *Signatures=none,layouts ?const *Storage=none,orders ?const *Orders=none,view_from ?uint=none) ?Failure uses alloc:
+ table ?const *Signatures=none,layouts ?const *Storage=none,orders ?const *Orders=none,view_from ?uint=none,element_from ?uint=none) ?Failure uses alloc:
  use initialized=vec.zeros<uint>(m.slots.len)
  for id,b in m.blocks:
   stamp=id+1
@@ -98,7 +98,7 @@ _blocks(m const *Mir,params const []uint=[],modes const []byte=[],
     live=after
    elif !_instruction(m,b,v,k,table,layouts,id,initialized[..],modes,orders):
     return Failure{issue=Issue.instruction block=id at=k}
-  if error=term(m,b,id,initialized[..],modes,table,layouts,orders,view_from,live): return error
+  if error=term(m,b,id,initialized[..],modes,table,layouts,orders,view_from,live,element_from): return error
  reachable(m,&initialized)
 
 /// Check an immutable body immediately before code generation.
@@ -145,7 +145,9 @@ check_body(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage
  params=table.param_types[a..a+decl.params.count]
  modes=table.param_modes[a..a+decl.params.count]
  if error=_declaration(m,params,decl.result,layouts,decl.fallible,modes,fid,table): return error
- _replay(m,params,modes,table,layouts,orders,decl.view_from)
+ if i=decl.element_from:
+  if is_owner(params[i],layouts): return Failure{issue=Issue.signature block=0 at=i}
+ _replay(m,params,modes,table,layouts,orders,decl.view_from,decl.element_from)
 
 /// Check initialization code with a void, nonfallible ABI and no formals.
 check_startup(m const *Mir,table const *Signatures,layouts ?const *Storage=none,
@@ -155,9 +157,9 @@ check_startup(m const *Mir,table const *Signatures,layouts ?const *Storage=none,
  _replay(m,[],[],table,layouts,orders,none)
 
 _replay(m const *Mir,params const []uint,modes const []byte,table const *Signatures,
- layouts ?const *Storage,orders ?const *Orders,view_from ?uint) ?Failure uses alloc:
+ layouts ?const *Storage,orders ?const *Orders,view_from ?uint,element_from ?uint=none) ?Failure uses alloc:
  // Call checks match exact indices to cited rows. Accept only after replaying those rows on every edge.
- if failure=_blocks(m,params,modes,table,layouts,orders,view_from): return failure
+ if failure=_blocks(m,params,modes,table,layouts,orders,view_from,element_from): return failure
  if proof=orders:
   if failure=proof.replay(m):
    at=if failure.issue in OrderIssue.edge,OrderIssue.step: failure.arm else: failure.fact

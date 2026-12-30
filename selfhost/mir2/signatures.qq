@@ -12,7 +12,7 @@ const VIEW_MUTABLE byte=4
 pkg view_mode(mode byte) bool: mode in VIEW_SHARED,VIEW_MUTABLE
 pkg can_write(mode byte) bool: mode in MUTABLE,VIEW_MUTABLE
 
-struct Signature: present,fallible bool,result,reference_type uint,params Span,view_from ?uint
+struct Signature: present,fallible bool,result,reference_type uint,params Span,view_from,element_from ?uint
 
 struct Signatures:
  entries Vec<Signature>
@@ -53,13 +53,15 @@ _view_source(types const []uint,modes const []byte,i uint) bool:
 
 /// A shared result names the ABI ordinal of its source view and has no ordinary value.
 Signatures.define_borrows(id uint,params const []uint,modes const []byte,
- result uint,fallible bool=false,view_from ?uint=none) bool uses alloc:
+ result uint,fallible bool=false,view_from ?uint=none,element_from ?uint=none) bool uses alloc:
  if modes.len!=params.len: return false
  if i=view_from:
   if result!=VOID||fallible||!_view_source(params,modes,i): return false
+ if i=element_from:
+  if result!=VOID||fallible||view_from!=none||i>=modes.len||modes[i]!=VIEW_SHARED: return false
  for mode in modes:
   if mode>VIEW_MUTABLE: return false
- row=_record(params,modes,result,fallible,view_from=view_from)
+ row=_record(params,modes,result,fallible,view_from=view_from,element_from=element_from)
  entries[id]=row
  true
 
@@ -85,13 +87,13 @@ Signatures.extern_id(callee uint) ?uint:
  if id < extern_entries.len: id else: none
 
 Signatures._record(params const []uint,modes const []byte,result uint,fallible bool,
- reference_type uint=0,view_from ?uint=none) Signature uses alloc:
+ reference_type uint=0,view_from ?uint=none,element_from ?uint=none) Signature uses alloc:
  first=param_types.len
  param_types.extend_slice(params)
  if modes.len==0:
   for _ in params: param_modes.push(BY_VALUE)
  else: param_modes.extend_slice(modes)
- Signature{present=true =fallible =result =reference_type =view_from params=Span{=first count=params.len}}
+ Signature{present=true =fallible =result =reference_type =view_from =element_from params=Span{=first count=params.len}}
 
 pkg Signatures.lookup(id uint) ?Signature:
  if id>=entries.len: return none
@@ -105,11 +107,17 @@ pkg Signatures.lookup_call(callee uint) ?Signature:
   for i in first..first+s.params.count:
    if param_modes[i]!=BY_VALUE||!numeric_or_bool_type(param_types[i]): return none
   return s
- lookup(callee)
+ // A returned place cannot be consumed as a value or a void call.
+ s=lookup(callee) else: return none
+ if s.element_from!=none: return none
+ s
 
 Signatures._checked(s Signature) ?Signature:
  if !s.present: return none
  if param_modes.len!=param_types.len||!span_within(s.params.first,s.params.count,param_types.len): return none
+ if i=s.element_from:
+  if s.fallible||s.result!=VOID||s.reference_type!=0||s.view_from!=none: return none
+  if i>=s.params.count||param_modes[s.params.first+i]!=VIEW_SHARED: return none
  if i=s.view_from:
   if s.fallible||s.result!=VOID||s.reference_type!=0: return none
   a=s.params.first;b=a+s.params.count

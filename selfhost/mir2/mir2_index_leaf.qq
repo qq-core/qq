@@ -1,0 +1,31 @@
+/// A shared element address needs the original unsigned bounds check
+/// at the index site. The selected body has no call or local storage.
+import ir.*
+import types: U64
+import signatures: Signatures,BY_VALUE
+import storage: Storage
+import verify
+
+struct Plan:
+ view,index,element uint
+ loc SourceLoc
+
+/// Accept either order of the two ABI arguments. The view has no scalar
+/// parameter in the entry block. Its ordinal stays with the declaration.
+select(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage=none) ?Plan uses alloc:
+ if m.blocks.len!=1||m.code.len!=3||m.slots.len!=0||m.calls.len!=0: return none
+ if verify.check_body(m,table,fid,layouts)!=none: return none
+ sig=table.entries[fid]
+ if sig.params.count!=2: return none
+ view=sig.element_from else: return none
+ index=1-view
+ formal=sig.params.first+index
+ if table.param_modes[formal]!=BY_VALUE||table.param_types[formal]!=U64: return none
+ term=m.blocks[0].term
+ if term.kind!=RET_ELEMENT||term.value!=2: return none
+ v=m.code[term.value]
+ p=m.places[v.x]
+ // Keep the first possible trap. A computed index or a range needs
+ // its own instructions before selecting a checked element.
+ if v.loc.line==0||p.item!=0||p.base!=1: return none
+ Plan{=view =index element=p.ty loc=v.loc}
