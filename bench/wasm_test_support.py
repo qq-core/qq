@@ -26,6 +26,27 @@ def run(command, **kwargs):
     return subprocess.run(command, cwd=ROOT, capture_output=True, timeout=60, **kwargs)
 
 
+def build_wasm(qq, source, output, release, exports=(), *, target="web", verify=True, strict=False,
+               simd=False, env=None, timeout=60):
+    command = [str(qq), "build", "-t", target]
+    if release:
+        command.append("--release")
+    if strict:
+        command.append("--strict-borrows")
+    if simd:
+        command.append("--wasm-simd")
+    if verify:
+        command += ["--verify-output", "--receipt", "-"]
+    for name in exports:
+        command += ["--export", name]
+    command += ["-o", str(output), str(source)]
+    result = subprocess.run(command, cwd=ROOT, env=env, check=True, timeout=timeout,
+                            stdout=subprocess.PIPE if verify else None)
+    if verify:
+        module = output / "app.wasm" if target == "web" else output
+        return verified_wasm(result.stdout, module, target, release)
+
+
 def build_wasi(qq, root, stem, source, release, exports=()):
     path = root / f"{stem}.qq"
     path.write_text(source)

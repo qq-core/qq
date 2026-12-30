@@ -10,13 +10,11 @@ import subprocess
 import tempfile
 
 if __package__:
-    from .verify_receipts import verified_wasm
     from .wasm_abi_bindings import DOC_SOURCE, check_binding_docs, typescript_check
-    from .wasm_test_support import require
+    from .wasm_test_support import build_wasm, require
 else:
-    from verify_receipts import verified_wasm
     from wasm_abi_bindings import DOC_SOURCE, check_binding_docs, typescript_check
-    from wasm_test_support import require
+    from wasm_test_support import build_wasm, require
 
 ROOT = Path(__file__).resolve().parents[1]
 SCALARS = (("flag", "bool"), ("byte", "byte"), ("signed_byte", "i8"),
@@ -41,20 +39,7 @@ EXPORTS = [f"as_{name}" for name, _ in SCALARS] + ["resize", "release_block", "s
 
 
 def build(qq: Path, target: str, release: bool, out: Path, source: Path, exports=EXPORTS, verify=False, simd=False):
-    command = [str(qq), "build", "-t", target]
-    if release:
-        command.append("--release")
-    if verify:
-        command += ["--verify-output", "--receipt", "-"]
-    if simd:
-        command.append("--wasm-simd")
-    for name in exports:
-        command += ["--export", name]
-    command += ["-o", str(out), str(source)]
-    if verify:
-        raw = subprocess.check_output(command, cwd=ROOT, timeout=60)
-        return verified_wasm(raw, out / "app.wasm" if target == "web" else out, target, release)
-    subprocess.run(command, cwd=ROOT, check=True, timeout=60)
+    return build_wasm(qq, source, out, release, exports, target=target, verify=verify, simd=simd)
 
 
 def check_receipt(qq: Path, node: str, target: str):

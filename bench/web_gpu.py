@@ -11,7 +11,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+if __package__:
+    from .wasm_test_support import ROOT, build_wasm
+else:
+    from wasm_test_support import ROOT, build_wasm
+
 PROBE = """import std/web
 import std/gfx
 mut cv web.El
@@ -99,13 +103,11 @@ def main() -> None:
             mode = "release" if release else "dev"
             output = work / mode
             output.mkdir()
-            flags = ["--release"] if release else []
-            run([str(qq), "build", "-t", "web", *flags, "--verify-output", "-o", str(output / "ui"), "examples/web_ui.qq"])
+            build_wasm(qq, "examples/web_ui.qq", output / "ui", release, timeout=120)
             probe = output / "probe.qq"
             probe.write_text(PROBE)
             names = ["probe_started_gpu", "probe_clicks", "probe_ready", "probe_other_ready", "probe_init", "probe_other_init", "probe_context", "probe_present", "probe_other_present", "probe_raw", "probe_glyphs", "probe_fallback", "probe_other_fallback"]
-            exports = [arg for name in names for arg in ("--export", name)]
-            run([str(qq), "build", "-t", "web", *flags, "--verify-output", *exports, "-o", str(output / "probe"), str(probe)])
+            build_wasm(qq, probe, output / "probe", release, names, timeout=120)
             source = (output / "ui/qq_web.js").read_text()
             match = re.search(r"const SDF_WGSL=`\n(.*?)\n`;", source, re.S)
             if match is None:

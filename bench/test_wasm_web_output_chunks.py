@@ -7,7 +7,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
+if __package__:
+    from .wasm_test_support import ROOT, build_wasm
+else:
+    from wasm_test_support import ROOT, build_wasm
+
 EXPORTS = ("emit_start", "emit_finish", "emit_flush", "emit_lines", "emit_bom", "emit_log", "emit_tail")
 SOURCE = r'''
 import std/io
@@ -173,10 +177,7 @@ def main() -> None:
         browser = work / "test.cjs"
         browser.write_text(BROWSER, encoding="utf-8")
         out = work / "web"
-        exports = [arg for name in EXPORTS for arg in ("--export", name)]
-        subprocess.run([str(args.qq.resolve()), "build", "-t", "web", "--release", "--strict-borrows",
-                        "--verify-output", *exports, "-o", str(out), str(src)],
-                       cwd=ROOT, env=env, check=True, timeout=90)
+        build_wasm(args.qq.resolve(), src, out, release=True, exports=EXPORTS, strict=True, env=env, timeout=90)
         subprocess.run(["node", str(browser), str(out), args.playwright_module, args.browser],
                        cwd=ROOT, check=True, timeout=60)
 

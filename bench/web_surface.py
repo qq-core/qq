@@ -8,7 +8,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+if __package__:
+    from .wasm_test_support import ROOT, build_wasm
+else:
+    from wasm_test_support import ROOT, build_wasm
+
 PROBE = """import std/web
 import std/gfx
 
@@ -93,7 +97,7 @@ def check_pruning(qq: str, work: Path, env: dict[str, str]) -> None:
     for name, (body, surface, gpu) in cases.items():
         source, output = work / f"prune_{name}.qq", work / f"prune_{name}"
         source.write_text(f"import std/web\nmain() uses io {{ {body} }}\n")
-        run([qq, "build", "-t", "web", "--release", "--verify-output", "-o", str(output), str(source)], env)
+        build_wasm(qq, source, output, release=True, env=env, timeout=180)
         runtime = (output / "qq_web.js").read_text()
         assert ("const surfaces=" in runtime) == surface, name
         assert ("const SDF_WGSL=" in runtime) == gpu, name
@@ -105,10 +109,9 @@ def check_pruning(qq: str, work: Path, env: dict[str, str]) -> None:
 def check(qq: str, work: Path, args: argparse.Namespace, env: dict[str, str]) -> None:
     source = work / "surface.qq"
     source.write_text(PROBE)
-    exports = [arg for name in EXPORTS for arg in ("--export", name)]
     for release in (False, True):
         output = work / ("release" if release else "dev")
-        run([qq, "build", "-t", "web", *(["--release"] if release else []), "--verify-output", *exports, "-o", str(output), str(source)], env)
+        build_wasm(qq, source, output, release, EXPORTS, env=env, timeout=180)
     run([args.node, str(ROOT / "bench/web_surface.cjs"), str(work), args.playwright, str(args.chromium.resolve(strict=True))], env)
     check_pruning(qq, work, env)
 

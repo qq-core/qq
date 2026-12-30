@@ -6,7 +6,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
+if __package__:
+    from .wasm_test_support import ROOT, build_wasm
+else:
+    from wasm_test_support import ROOT, build_wasm
+
 SOURCE = """import std/web
 import std/webgl
 extern sin(x f64) f64
@@ -38,8 +42,7 @@ def main() -> None:
         src = Path(tmp) / "worker_probe.qq"
         out = Path(tmp) / "web"
         src.write_text(SOURCE)
-        subprocess.run([args.qq, "build", "-t", "web", "--release", "--strict-borrows", "--verify-output", "-o", str(out), str(src)],
-                       cwd=ROOT, env=env, check=True, timeout=60)
+        build_wasm(args.qq, src, out, release=True, strict=True, env=env)
         # The worker only needs the four scalar imports above.
         assert "Math.sinh" not in (out / "qq_web.js").read_text()
         subprocess.run(["node", str(ROOT / "bench/web_worker.cjs"), str(out), args.playwright],

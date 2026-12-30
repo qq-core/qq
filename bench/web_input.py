@@ -7,7 +7,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
+if __package__:
+    from .wasm_test_support import ROOT, build_wasm
+else:
+    from wasm_test_support import ROOT, build_wasm
+
 SOURCE = r'''import std/web
 
 mut pad web.GamepadState
@@ -57,13 +61,7 @@ def check(qq: Path) -> None:
         source = td / "input.qq"
         source.write_text(SOURCE)
         out = td / "web"
-        subprocess.run(
-            [str(qq), "build", "-t", "web", "--release", "--strict-borrows", "--verify-output", "-o", str(out), str(source)],
-            cwd=ROOT,
-            env=env,
-            check=True,
-            timeout=60,
-        )
+        build_wasm(qq, source, out, release=True, strict=True, env=env)
         runtime = (out / "qq_web.js").read_text()
         subprocess.run(["node", ROOT / "bench/web_input.cjs", out / "qq_web.js"], check=True, timeout=30)
         assert "web_gamepad_count" in runtime and "web_gamepad(index,p)" in runtime
@@ -74,13 +72,7 @@ def check(qq: Path) -> None:
         lean = td / "lean.qq"
         lean.write_text("import std/web\nmain() uses io: web.log(\"lean\")\n")
         lean_out = td / "lean-web"
-        subprocess.run(
-            [str(qq), "build", "-t", "web", "--release", "--strict-borrows", "--verify-output", "-o", str(lean_out), str(lean)],
-            cwd=ROOT,
-            env=env,
-            check=True,
-            timeout=60,
-        )
+        build_wasm(qq, lean, lean_out, release=True, strict=True, env=env)
         lean_runtime = (lean_out / "qq_web.js").read_text()
         assert "web_key_held" not in lean_runtime
         assert "web_gamepad_count" not in lean_runtime

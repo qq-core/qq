@@ -8,7 +8,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
+if __package__:
+    from .wasm_test_support import ROOT, build_wasm
+else:
+    from wasm_test_support import ROOT, build_wasm
+
 SOURCE = """import std/webaudio
 main() uses io:
  b = webaudio.Context{}.create_buffer(1, 4, 22050.0)
@@ -89,9 +93,7 @@ def main() -> None:
         source.write_text(SOURCE)
         for release in (False, True):
             output = work / ("release" if release else "dev")
-            flags = ["--release"] if release else []
-            run([str(qq), "build", "-t", "web", *flags,
-                 "--verify-output", "-o", str(output), str(source)], env)
+            build_wasm(qq, source, output, release, env=env, timeout=120)
             run([args.node, "--input-type=module", "-e", NODE, str(output / "qq_web.js")], env)
             print("release" if release else "dev", "channel copy ranges passed")
 

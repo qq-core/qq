@@ -8,9 +8,13 @@ import re
 import subprocess
 import tempfile
 
-import web_input
+if __package__:
+    from . import web_input
+    from .wasm_test_support import ROOT, build_wasm, require
+else:
+    import web_input
+    from wasm_test_support import ROOT, build_wasm, require
 
-ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """import std/web
 import std/rand
 mut cv web.El
@@ -141,7 +145,7 @@ def check_pruning(qq: Path, root: Path, env: dict) -> None:
         source = root / f"{feature}.qq"
         source.write_text(f"import std/web\nimport std/webgl\nimport std/webaudio\nmain() uses io {{ {body} }}\n")
         output = root / feature
-        subprocess.run([qq, "build", "-t", "web", "--release", "-o", output, source], cwd=ROOT, env=env, check=True, timeout=60)
+        build_wasm(qq, source, output, release=True, env=env)
         runtime = (output / "qq_web.js").read_text()
         for other, (_, token) in hosts.items():
             assert (token in runtime) == (other == feature), (feature, other)
@@ -447,35 +451,30 @@ def main() -> None:
         source.write_text(SOURCE)
         capture = td / "capture.qq"
         capture.write_text('import std/os\nmain() int uses io alloc:\n _ = os.capture(["node", "--version"]) !exec { return 0 } !_ { return 1 }\n 2\n')
-        exports = [arg for name in EXPORTS for arg in ("--export", name)]
         for release in (False, True):
             mode = ["--strict-borrows"] + (["--release"] if release else [])
             subprocess.run([qq, "run", "-t", "web", *mode, capture], cwd=ROOT, env=env, check=True, timeout=60)
             plain, checked = td / "plain", td / "checked"
-            for out, extra in ((plain, []), (checked, ["--verify-output", "--receipt", str(td / "receipt.json")])):
-                subprocess.run([qq, "build", "-t", "web", *mode, *exports, *extra, "-o", out, source], cwd=ROOT, env=env, check=True, timeout=60)
+            build_wasm(qq, source, plain, release, EXPORTS, strict=True, verify=False, env=env)
+            build_wasm(qq, source, checked, release, EXPORTS, strict=True, env=env)
             for name in ("app.wasm", "qq_web.js", "index.html"):
-                assert (plain / name).read_bytes() == (checked / name).read_bytes(), name
+                require((plain / name).read_bytes() == (checked / name).read_bytes(), name)
             runtime = (plain / "qq_web.js").read_text()
             assert "web_gl_blit_rgba(" in runtime and "web_tone(" in runtime and "SDF_WGSL" not in runtime
             for name in ("graphics", "sound"):
                 probe = ROOT / f"bench/web_{name}.qq"
-                lifecycle = ["--export", "abandon", "--export", "offsets", "--export", "region", "--export", "layer"] if name == "graphics" else []
-                subprocess.run([qq, "build", "-t", "web", *mode, "--verify-output", "--export", "finished",
-                                *lifecycle, "-o", plain / name, probe], cwd=ROOT, env=env, check=True, timeout=60)
+                lifecycle = ("abandon", "offsets", "region", "layer") if name == "graphics" else ()
+                build_wasm(qq, probe, plain / name, release, ("finished", *lifecycle), strict=True, env=env)
                 result = subprocess.check_output([qq, "run", "-t", "web", *mode, probe], cwd=ROOT, env=env, timeout=60)
                 assert result.strip() == b"UNAVAILABLE", result
             check_random(plain / "qq_web.js")
             check_worker_failure(plain / "graphics/qq_web.js")
             check_gl_views(plain / "graphics/qq_web.js")
             check_pcm_views(plain / "sound/qq_web.js")
-            simd = ["--wasm-simd"] if release else []
-            subprocess.run([qq, "build", "-t", "wasm32", *mode, *simd, "--verify-output", "--export", "prepare",
-                            "--export", "mix", "-o", plain / "mix.wasm", ROOT / "bench/web_mixer.qq"],
-                           cwd=ROOT, env=env, check=True, timeout=60)
+            build_wasm(qq, ROOT / "bench/web_mixer.qq", plain / "mix.wasm", release, ("prepare", "mix"),
+                       target="wasm32", strict=True, simd=release, env=env)
             check_mixer(plain / "mix.wasm")
-            subprocess.run([qq, "build", "-t", "web", *mode, "--verify-output", "-o", plain / "wave",
-                            ROOT / "examples/web_wave.qq"], cwd=ROOT, env=env, check=True, timeout=60)
+            build_wasm(qq, ROOT / "examples/web_wave.qq", plain / "wave", release, strict=True, env=env)
             if args.node_only:
                 continue
             browsers = ["--firefox"] if args.firefox else []
@@ -485,7 +484,7 @@ def main() -> None:
                             args.playwright_module, args.browser], check=True, timeout=60)
             print("release" if release else "dev", "browser host lifecycle passed")
         lean = td / "lean"
-        subprocess.run([qq, "build", "-t", "web", "-o", lean, ROOT / "examples/web_counter.qq"], cwd=ROOT, env=env, check=True, timeout=60)
+        build_wasm(qq, ROOT / "examples/web_counter.qq", lean, release=False, env=env)
         runtime = (lean / "qq_web.js").read_text()
         for name in ("web_gl_blit_rgba(", "web_gl_blit_rgba_rect:", "web_tone(", "webgl_", "webaudio_", "web_copy_text(", "web_download(", "web_pointer_lock(", "const ptrPos=", "const onPointer=", "const onPointerMulti=", "boot_worker", "SDF_WGSL"):
             assert name not in runtime, name
