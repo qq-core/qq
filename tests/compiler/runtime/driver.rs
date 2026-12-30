@@ -141,8 +141,23 @@ _worker() uses net mem sync:
  _poll()
  _=thread_join(thread_spawn(_work,0))
 
+iface Work:
+ run() uses net mem sync
+ value() uint
+struct Worker: n uint
+Worker.run() uses net mem sync: _worker()
+Worker.value() uint: n
+
 test "poll": _poll()
+test "value":
+ w=Worker{5}
+ d Work=&w
+ assert(d.value()==5)
 test "worker": _worker()
+test "dispatch":
+ w=Worker{}
+ d Work=&w
+ d.run()
 "#);
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_qqc"))
         .current_dir(&dir.0)
@@ -150,6 +165,11 @@ test "worker": _worker()
         .output().unwrap();
     assert!(result.status.success(), "{result:?}");
     let out = String::from_utf8(result.stdout).unwrap();
-    assert!(out.contains(r#""name":"poll","ok":true"#), "{out}");
-    assert!(out.contains(r#""name":"worker","ok":false,"detail":"requires native","skipped":true"#), "{out}");
+    for name in ["poll", "value"] {
+        assert!(out.contains(&format!(r#""name":"{name}","ok":true"#)), "{out}");
+    }
+    for name in ["worker", "dispatch"] {
+        let expected = format!(r#""name":"{name}","ok":false,"detail":"requires native","skipped":true"#);
+        assert!(out.contains(&expected), "{out}");
+    }
 }

@@ -4,7 +4,7 @@ use crate::cli::loader::{CompileOpts, compile_mir, err_tag_name};
 use crate::interp;
 use crate::mir::{self, Inst, MirProgram};
 use crate::span::json_esc;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -93,13 +93,21 @@ fn native_mask(mir: &MirProgram, live: &[bool], target: Option<backend::Target>)
     if force { return native; }
     // Keep automatic and differential runs on C11 for network tests.
     let interp_net = target == Some(backend::Target::Interp) && cfg!(any(unix, windows));
-    let mut callers = vec![Vec::new(); mir.fns.len()];
+    // Startup installs vtables and global function pointers. Only a compatible
+    // indirect call can invoke a stored target, even during startup itself.
+    let mut stored = HashSet::new();
+    let mut indirect = HashMap::<_, Vec<usize>>::new();
+    let mut callers = vec![Vec::new(); native.len()];
     let mut pending = Vec::new();
     for (i, f) in mir.fns.iter().enumerate() {
         if !live[i] { continue; }
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            if let Some(c) = inst.referenced_fn().and_then(|j| callers.get_mut(j)) {
+            if mir.init_fn == Some(f.id) && let Inst::FnAddr(_, id) = inst {
+                stored.insert(id.0 as usize);
+            } else if let Some(c) = inst.referenced_fn().and_then(|j| callers.get_mut(j)) {
                 c.push(i);
+            } else if let Inst::CallIndirect { sig, .. } = inst {
+                indirect.entry(mir::CallSig { fn_ptr: None, ..*sig }).or_default().push(i);
             } else if matches!(inst, Inst::ExternCall { .. })
                 || matches!(inst, Inst::Runtime { func, .. }
                     if func.uses_threads_or_net() && !(interp_net && func.is_net()))
@@ -111,6 +119,15 @@ fn native_mask(mir: &MirProgram, live: &[bool], target: Option<backend::Target>)
         }
     }
     while let Some(j) = pending.pop() {
+        if stored.contains(&j) {
+            let f = &mir.fns[j];
+            let sig = mir::CallSig {
+                fn_ptr: None, params: f.params.len() as u32, returns_val: f.returns_val,
+                has_sret: f.has_sret, sret_size: f.sret_size,
+            };
+            // Each signature propagates at most once, regardless of the number of targets.
+            if let Some(sites) = indirect.remove(&sig) { callers[j].extend(sites); }
+        }
         for &i in &callers[j] {
             if !native[i] { native[i] = true; pending.push(i); }
         }
