@@ -108,6 +108,32 @@ test "json ArrIter and ObjIter pull iteration with alloc, live views, and error 
  d129=str.buf_new(); for _..129 { d129.push_byte('[') }; for _..129 { d129.push_byte(']') }
  i129=arr_iter(d129.as_str()); assert(i129.next()==none&&!i129.ok())
 
+test "JSON string parsing and validation agree on every single-byte escape and word tail":
+ selectors="\"\\/bfnrt"
+ decoded="\"\\/\x08\x0c\n\r\t"
+ wire byte[4]=['"','\\',0,'"']
+ use out=str.buf_from("keep")
+ for c in 0..256:
+  wire[2]=c as byte
+  src=wire[..] as str
+  p=parser(src)
+  if i=str.index_of_byte(selectors,wire[2]):
+   assert(validate(src)&&p.parse_str(&out)&&p.pos==4&&out.len==5&&out.as_str()[4]==decoded[i])
+   out.truncate(4)
+  else:
+   assert(!validate(src)&&!p.parse_str(&out)&&p.pos==0&&out.as_str()=="keep")
+ for n in 0..8:
+  tail=str.repeat("z",n)
+  src=f"\"abcdefgh\\n{tail}\""
+  p=parser(src)
+  want=f"keepabcdefgh\n{tail}"
+  assert(validate(src)&&p.parse_str(&out)&&p.pos==src.len&&out.as_str()==want)
+  out.truncate(4)
+  assert(!validate(src[..src.len-1]))
+  invalid=f"\"abcdefgh\\n{tail}\x80\""
+  bad=parser(invalid)
+  assert(!bad.parse_str(&out)&&bad.pos==0&&out.as_str()=="keep")
+
 test "json raw strings stop at the first flagged byte in each word":
  for i..16:
   pre=str.repeat("a",i)
