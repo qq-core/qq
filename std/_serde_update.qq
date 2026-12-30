@@ -1,0 +1,32 @@
+// Only a record reached through fixed positions can retain omitted fields.
+// Inspect just one element of a fixed array. Empty values have no fields to save.
+pkg has_record<T>(v const *T) bool:
+ if T.size==0: return false
+ if T.kind=="struct": return true
+ elif T.kind=="tuple":
+  for f in T.fields if f.type.kind in "struct","tuple","array"&&has_record(f.ptr(v)): return true
+ elif T.kind=="array"&&T.size>0: return has_record(&(*v)[0])
+ false
+
+// A record without a destructor can still contain move-only fields.
+// Limit staging to small records with scalar fields.
+pkg copy_fields<T>(staged *T,old const *T) bool:
+ if T.field_count>8||T.size>64: return false
+ for f in T.fields:
+  if f.type.kind in "int","uint","float","bool","str"||f.type.is_plain_enum: *f.ptr(staged)=*f.ptr(old)
+  else: return false
+ true
+
+// Build a small value before parsing so a late error leaves the caller untouched.
+// Optionals replace their payload and start with an empty value.
+pkg initial<T>(old const *T) ?T:
+ next T
+ if T.kind=="struct":
+  if !copy_fields(&next,old): return none
+ elif T.kind=="tuple":
+  for f in T.fields if f.type.size>0&&f.type.kind in "struct","tuple","array":
+   if f.type.kind=="array"&&!has_record(f.ptr(old)): continue
+   *f.ptr(&next)=initial(f.ptr(old))?
+ elif T.kind=="array":
+  for i..(*old).len: next[i]=initial(&(*old)[i])?
+ next

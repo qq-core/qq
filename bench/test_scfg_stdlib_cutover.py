@@ -29,6 +29,14 @@ populate() uses alloc:
  *p+=1
 """,
     ),
+    "_serde_update": (
+        """import std/serde
+struct Row: id uint,enabled bool
+read(src str) uses alloc:
+ rows Row[2]
+ serde.from_json_into(src,&rows) !_ {return}
+""",
+    ),
     "opt": (
         """import std/opt
 write() uses panic:

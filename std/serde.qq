@@ -14,6 +14,7 @@ import std/json
 import std/_json_scan: is_ws,skip_at
 import std/math
 import std/vec
+import std/_serde_update as update
 
 type SerdeErr=badjson|badtype|badnum|overflow|missing|trailing|badbin|eof|baddepth
 
@@ -285,15 +286,11 @@ pkg decode_json_value<T,P,C>(src str,pos *uint,dst *T,policy P,remaining uint,co
  else: fail badtype
 
 struct _RootReplace:
-enum _RecordUpdate: partial
 
 pkg decode_json<T,P,C>(src str,dst *T,policy P,codec C) !SerdeErr uses alloc:
  pos=0
- if P.type_id==_RecordUpdate.type_id: decode_json_record(src,&pos,dst,false,_MAX_DEPTH,codec)?
- else: decode_json_value(src,&pos,dst,policy,_MAX_DEPTH,codec)?
+ decode_json_value(src,&pos,dst,policy,_MAX_DEPTH,codec)?
  if peek_json(src,&pos)!=none: fail trailing
-
-_scalar_element<E>(element const *E) bool: E.kind in "int","uint","float","bool","str"||E.is_plain_enum
 
 pkg update_json<T,C>(src str,dst *T,codec C) !SerdeErr uses alloc:
  // Only publish a replacement once the entire input has been validated.
@@ -313,11 +310,17 @@ pkg update_json<T,C>(src str,dst *T,codec C) !SerdeErr uses alloc:
   pos=0;decode_json_value(src,&pos,dst,_RootReplace{},_MAX_DEPTH,codec)?
  else:
   staged T
-  decode_json(src,&staged,false,codec)?
-  if !T.has_close&&T.kind=="array"&&T.size>0:
-   if _scalar_element(&(*dst)[0]) { *dst=staged;return}
-  if T.kind in "struct","tuple","array": decode_json(src,dst,false,codec)?
-  else: *dst=staged
+  if !T.has_close:
+   replay=false
+   if T.kind=="struct": replay=!update.copy_fields(&staged,dst)
+   elif T.kind in "tuple","array":
+    replay=if T.kind=="array"&&T.size>0: update.has_record(&(*dst)[0]) else: update.has_record(dst)
+    if T.size<=64&&replay:
+     if initial=update.initial(dst) {staged=initial;replay=false}
+   decode_json(src,&staged,false,codec)?
+   if !replay { *dst=staged;return}
+  else: decode_json(src,&staged,false,codec)?
+  decode_json(src,dst,false,codec)?
 
 /// Decodes RFC 8259 JSON into `T` (all struct fields required, max depth 64).
 /// Unknown keys are skipped. Repeated keys update the same field in input order.
@@ -336,16 +339,15 @@ from_json_exact<T>(src str) T!SerdeErr uses alloc:
 /// Decodes RFC 8259 JSON into existing `*dst`, updating only present struct fields.
 /// A parse error leaves `*dst` unchanged.
 from_json_into<T>(src str,dst *T) !SerdeErr uses alloc:
- // Bound code size and the cost of copying fields before validation.
- // A record without a destructor can still contain move-only fields.
  if T.kind=="struct"&&!T.has_close&&T.field_count<=8&&T.size<=64:
   staged T
-  replay=false
-  for f in T.fields:
-   if f.type.kind in "int","uint","float","bool","str"||f.type.is_plain_enum: *f.ptr(&staged)=*f.ptr(dst)
-   else {replay=true;break}
-  decode_json(src,&staged,_RecordUpdate.partial,_PlainJsonCodec{})?
-  if replay: decode_json(src,dst,_RecordUpdate.partial,_PlainJsonCodec{})?
+  replay=!update.copy_fields(&staged,dst)
+  pos=0
+  decode_json_record(src,&pos,&staged,false,_MAX_DEPTH,_PlainJsonCodec{})?
+  if peek_json(src,&pos)!=none: fail trailing
+  if replay:
+   pos=0
+   decode_json_record(src,&pos,dst,false,_MAX_DEPTH,_PlainJsonCodec{})?
   else: *dst=staged
  else: update_json(src,dst,_PlainJsonCodec{})?
 

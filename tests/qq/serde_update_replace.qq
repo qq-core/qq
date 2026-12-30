@@ -74,3 +74,11 @@ test "JSON string updates preserve the old buffer on late failure and reuse its 
   assert(value.as_str()=="café"&&value.cap==cap)
   serde.from_json_into("\"a\\u0000b\"",&value)?
   assert(value.as_str()=="a\0b"&&value.cap==cap)
+
+test "a late tuple error rolls back a partial record with repeated keys":
+ pair=(_Child{"keep","old"},2 as byte)
+ failed=false
+ serde.from_json_into("[{\"kept\":\"lost\",\"updated\":\"bad\"},256]",&pair) !overflow: failed=true
+ assert(failed&&pair.0.kept=="keep"&&pair.0.updated=="old"&&pair.1==2)
+ serde.from_json_into("[{\"updated\":\"first\",\"u\\u0070dated\":\"last\"},4]",&pair)?
+ assert(pair.0.kept=="keep"&&pair.0.updated=="last"&&pair.1==4)
