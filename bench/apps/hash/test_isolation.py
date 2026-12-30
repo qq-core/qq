@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 import run
 import test_report
+from apps import flagship
 
 ISOLATION = run.hash_isolation
 NS = 1_000_000_000
@@ -87,7 +88,7 @@ class ReplayTest(unittest.TestCase):
         self.fixture.info["host_cpus"] = [0, 16]
         self.fixture.meta.write_text(json.dumps(self.fixture.info))
 
-    def measure(self, busy=0, input_blocks=0):
+    def measure(self, busy=0, input_blocks=0, *, launch=None):
         serial = 0
 
         def sample(*args, siblings, **kwargs):
@@ -102,8 +103,30 @@ class ReplayTest(unittest.TestCase):
 
         with (patch.object(ISOLATION, "read_topology", return_value=TOPOLOGY),
               patch.object(run, "run_binary", side_effect=sample)):
-            run.measure(self.fixture.args)
+            if launch is None:
+                run.measure(self.fixture.args)
+            else:
+                launch()
         return serial
+
+    def test_flagship_comparison_keeps_rejected_samples_out_of_results(self):
+        def dispatch(argv, *, env):
+            with patch.object(sys, "argv", argv[2:]):
+                return run.main()
+
+        fixture = self.fixture
+        args = ["flagship.py", "hash", "--compare", str(fixture.args.work), "small", "--cpus", "0"]
+        with (patch.object(sys, "platform", "linux"), patch.object(sys, "argv", args),
+              patch.object(flagship, "check_qq", return_value=fixture.info["qq_safety"]),
+              patch.object(flagship.subprocess, "call", side_effect=dispatch)):
+            self.measure(launch=flagship.main)
+            saved = fixture.result.read_bytes(), fixture.receipt.read_bytes()
+            with self.assertRaisesRegex(ValueError, "8 blocks"):
+                self.measure(input_blocks=8, launch=flagship.main)
+            self.assertEqual((fixture.result.read_bytes(), fixture.receipt.read_bytes()), saved)
+            rejected, = fixture.args.work.glob("diagnostic-*")
+            result = json.loads((rejected / "results" / fixture.result.name).read_bytes())
+            self.assertEqual(result["samples"][1]["input_blocks"], 8)
 
     def test_sibling_outside_prepared_host(self):
         fixture = self.fixture
