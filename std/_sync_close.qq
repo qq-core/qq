@@ -1,4 +1,4 @@
-import std/sync: Atomic,Mutex,Cond,mutex,cond
+import std/sync: Atomic,Mutex,Cond,atomic,mutex,cond
 import std/_core_unsafe as raw
 import std/mem
 
@@ -6,7 +6,7 @@ const _CLOSING=1
 const _DONE=2
 
 struct _Waiter:
- refs uint
+ refs Atomic
  next uint
  ready bool
  mu Mutex
@@ -19,20 +19,17 @@ pkg begin(state const *Atomic) bool uses alloc sync:
  if cur!=_DONE: _wait(state,cur)
  false
 
-_destroy(addr uint) uses alloc sync:
- w=trust {addr as *_Waiter}
- raw.retire(&w,0,1)
-
-// Each enrolled record has one reference per caller. No borrow spans the decrement.
-_release(addr uint) uses alloc sync:
- prev=trust {w=addr as *_Waiter;atomic_sub(&w.refs,1)}
- if prev==1: _destroy(addr)
+// The follower and the teardown owner each hold a reference after publication.
+// Borrow only the local pointer slot so the final caller can retire the record.
+_release(slot **_Waiter) uses alloc sync:
+ if (*slot).refs.dec()==1: raw.retire(slot,0,1)
 
 _wait(state const *Atomic,cur uint) uses alloc sync:
  slot=raw.storage<mem.Uninit<_Waiter>>(1)
- slot.write(_Waiter{refs=2 mu=mutex() cv=cond()})
+ slot.write(_Waiter{refs=atomic(2) mu=mutex() cv=cond()})
+ // The initialized payload shares the slot layout. All further access is through w.
  w=trust {slot as *_Waiter}
- addr=trust {w as uint}
+ addr=w as uint
  while cur!=_DONE:
   w.next=cur
   got=state.cas(cur,addr)
@@ -40,13 +37,14 @@ _wait(state const *Atomic,cur uint) uses alloc sync:
    w.mu.acquire()
    while !w.ready: w.cv.park_locked(&w.mu)
    w.mu.release()
-   _release(addr)
+   _release(&w)
    return
   cur=got
  // Failed registration never shared the record.
- _destroy(addr)
+ raw.retire(&w,0,1)
 
 // Exchange seals registration and transfers the chain to the teardown owner.
+// Each saved address names an initialized waiter with an outstanding owner reference.
 pkg finish(state const *Atomic) uses alloc sync:
  addr=state.xchg(_DONE)
  while addr!=_CLOSING:
@@ -57,7 +55,7 @@ pkg finish(state const *Atomic) uses alloc sync:
   w.cv.signal()
   w.mu.release()
   // Keep the handles live until both sides have finished their runtime calls.
-  _release(addr)
+  _release(&w)
   addr=next
 
 pkg leave_locked(g const *Atomic,cv *Cond) uses sync:
