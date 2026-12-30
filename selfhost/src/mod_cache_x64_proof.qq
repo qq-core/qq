@@ -46,16 +46,11 @@ pkg equivalent(live const *serve_inc.Live) bool uses alloc mem io:
 // Compare every byte outside the checked sites. Multiple changes must
 // be same-width integer tokens with distinct parser and checker matches.
 _token(x,y str,edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
- use ctx=ctx_new()
- ctx.quiet=true
- ctx.files.push(File{src=x})
- ctx.files.push(File{src=y})
- use before=lex.lex_vec(&ctx,0,x)
- use after=lex.lex_vec(&ctx,1,y)
- if ctx.errs!=0||before.len!=after.len: return false
+ use pair=mod_cache_check.TokenPair{ctx=ctx_new()}
+ if !pair.scan(x,y): return false
  left,covered,matched=(0,0,0)
- for i,a in before:
-  b=&after[i]
+ for i,a in pair.before:
+  b=&pair.after[i]
   if a.start!=b.start||a.line!=b.line||a.col!=b.col: return false
   p=a.start
   u,v=(p+a.len,p+b.len)

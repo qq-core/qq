@@ -29,14 +29,18 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
   changed[row.fid]=1
  equal=mod_cache_x64_proof.equivalent(live)
  if live.fn_undo.len==0&&!equal: return
+ target=0
  if scalar=edits:
-  if mod_cache_x64_proof.scalar(live,scalar): sm.reach_state.parts.scalar=live.fn_undo[0].fid+1
- sm.reach_state.parts.equal=equal
+  if mod_cache_x64_proof.scalar(live,scalar): target=live.fn_undo[0].fid+1
+ dirty=live.sm.ctx.sp.dup(changed[..] as str)
+ parts=&live.sm.reach_state.parts
+ parts.scalar=target
+ parts.equal=equal
  // If no checked body changed, the token and line comparison covers the entire file.
- sm.reach_state.parts.file=if live.fn_undo.len==0: ast.NO else: live.file
- sm.reach_state.parts.expr_limit=live.counts.exprs
- sm.reach_state.parts.stmt_limit=live.counts.stmts
- sm.reach_state.parts.dirty=sm.ctx.sp.dup(changed[..] as str)
+ parts.file=if live.fn_undo.len==0: ast.NO else: live.file
+ parts.expr_limit=live.counts.exprs
+ parts.stmt_limit=live.counts.stmts
+ parts.dirty=dirty
 
 pkg prepare(sp *Pool,sm *tys.Sema,entry uint,mir bool) uses io alloc mem:
  state=&sm.reach_state

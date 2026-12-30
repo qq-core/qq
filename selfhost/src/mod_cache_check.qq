@@ -32,19 +32,28 @@ _trivia(sp *Pool,ctx const *ast.Ctx,row Row,i uint,key str,dir const *check_cach
  x=r.take_str(n) !_: return false
  same_tokens(x,ctx.files[i].src)
 
+// Keep both token streams in one source context and reuse the indent stack.
+pkg struct TokenPair:
+ ctx ast.Ctx
+ before,after Vec<tok.Tok>
+
+pkg TokenPair.scan(x,y str) bool uses io alloc mem:
+ ctx.quiet=true
+ ctx.files.push(ast.File{src=x})
+ ctx.files.push(ast.File{src=y})
+ use ind=vec.new<uint>()
+ lex.Lexer{ctx=&ctx file=0 out=&before indents=&ind}.scan()
+ lex.Lexer{ctx=&ctx file=1 out=&after indents=&ind}.scan()
+ ctx.errs==0&&before.len==after.len
+
 pkg same_tokens(x,y str) bool uses io alloc mem:
  if x.len!=y.len: return false
  for j,c in x:
   if c!=y[j]&&((c in '\r','\n')||(y[j] in '\r','\n')): return false
- use scan=ast.ctx_new()
- scan.quiet=true
- scan.files.push(ast.File{src=x})
- scan.files.push(ast.File{src=y})
- use a=lex.lex_vec(&scan,0,x)
- use b=lex.lex_vec(&scan,1,y)
- if scan.errs!=0||a.len!=b.len: return false
- for j,t in a:
-  if !serde.eq(&t,&b[j]): return false
+ use pair=TokenPair{ctx=ast.ctx_new()}
+ if !pair.scan(x,y): return false
+ for j,t in pair.before:
+  if !serde.eq(&t,&pair.after[j]): return false
   end=t.start+t.len
   if end>x.len||x[t.start..end]!=y[t.start..end]: return false
  true

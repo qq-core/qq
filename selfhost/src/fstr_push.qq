@@ -62,6 +62,9 @@ _append_push_literal(ro *Buf,ctx const *ast.Ctx,text uint) uses alloc mem:
 _register_push_literal(offsets *map.StrMap,ctx const *ast.Ctx,text,off uint) uses alloc:
  offsets.set(ctx.strs[text],off)
 
+_record_push_literal(events *mod_cache_x64_state.Events,ctx const *ast.Ctx,text,off uint) uses alloc:
+ events.text(off,ctx.strs[text])
+
 // Literal bytes remain in the semantic context during emission.
 _lit_offset<G>(g *G,text,length uint) uint uses alloc mem:
  if length==0:
@@ -69,11 +72,13 @@ _lit_offset<G>(g *G,text,length uint) uint uses alloc mem:
    if g.empty_ro==ast.NO {g.empty_ro=g.ro.len;g.ro.push_byte(0)}
    return g.empty_ro
   else: return 0
- if G.type_id==XGen.type_id: return x64_gen.intern_ro(g,g.sm.ctx.strs[text])
- if off=g.ro_map.get(g.sm.ctx.strs[text]): return off
  off=g.ro.len
- _append_push_literal(&g.ro,g.sm.ctx,text)
- _register_push_literal(&g.ro_map,g.sm.ctx,text,off)
+ if known=g.ro_map.get(g.sm.ctx.strs[text]): off=known
+ else:
+  _append_push_literal(&g.ro,g.sm.ctx,text)
+  _register_push_literal(&g.ro_map,g.sm.ctx,text,off)
+ if G.type_id==XGen.type_id:
+  if g.interns.active: _record_push_literal(&g.interns,g.sm.ctx,text,off)
  off
 
 pkg emit_push<G>(g *G,callee uint,ei,ci const *ExprInfo) uses alloc mem:
