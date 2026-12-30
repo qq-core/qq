@@ -1,5 +1,6 @@
 /// Linux RV64 TCP and ppoll thunks. Frames and saved registers are set up by rv64_rt.
 import rv_common.*
+import rv64_linux_alloc
 import rv64_asm: fence,lr_d,sc_d,amoswap_d,lwu
 import ast: NO
 import rv64_rt: syscall, retry
@@ -241,7 +242,7 @@ pkg socket(a *Asm, parse uint, listener bool, wait_pos, clock uint, parse6 uint=
  a.patch_j_here(port_err);a.patch_j_here(invalid);a.li(S1,-1 as uint)
  a.patch_j_here(ok); a.mv(A0, S1)
 
-pkg gate_acquire(a *Asm, state uint) uint uses alloc:
+pkg gate_acquire(a *Asm,state,page uint) uint uses alloc:
  p = a.pos(); a.addi(SP, SP, -256); a.sd(RA, SP, 248); a.sd(S1, SP, 240); a.sd(S2, SP, 232); a.sd(S3, SP, 224); a.sd(S4, SP, 216); a.sd(S5, SP, 208)
  a.mv(S1, A0); a.mv(A0, S1); a.addi(A1, SP, 64); syscall(a, SYS_FSTAT)
  stat_bad = a.b_fwd(BR_LT, A0, ZERO); a.ld(T0, SP, 64); a.sd(T0, SP, 16); a.ld(T0, SP, 72); a.sd(T0, SP, 24); a.li(T0, 1); a.sd(T0, SP, 32); stat_ready = a.j_fwd()
@@ -255,7 +256,7 @@ pkg gate_acquire(a *Asm, state uint) uint uses alloc:
  a.patch_j_here(miss_a); a.patch_j_here(miss_b); a.ld(S4, S4, SIG_NODE_NEXT); a.j_pos(find)
  a.patch_j_here(equal); a.ld(T0, S4, SIG_NODE_REFS); a.addi(T0, T0, 1); a.sd(T0, S4, SIG_NODE_REFS); found_done = a.j_fwd()
  a.patch_j_here(missing); emit_glob_addr(a, T0, state + SIG_STATE_FREE_HEAD); a.ld(S4, T0, 0); have_node = a.b_fwd(BR_NE, S4, ZERO)
- a.li(A0, 0); a.li(A1, SIG_SLAB_SIZE); a.li(A2, 3); a.li(A3, 0x22); a.li(A4, -1 as uint); a.li(A5, 0); syscall(a, SYS_MMAP)
+ a.li(A1,SIG_SLAB_SIZE);rv64_linux_alloc.map_anon(a,page)
  map_bad = a.b_fwd(BR_LT, A0, ZERO); map_zero = a.b_fwd(BR_EQ, A0, ZERO); a.mv(S4, A0); a.mv(T0, A0); a.li(T1, SIG_SLAB_NODES - 1)
  slab_loop = a.pos(); a.addi(T2, T0, SIG_NODE_SIZE); a.sd(T2, T0, SIG_NODE_NEXT); a.mv(T0, T2); a.addi(T1, T1, -1); a.b_pos(BR_NE, T1, ZERO, slab_loop)
  a.sd(ZERO, T0, SIG_NODE_NEXT); emit_glob_addr(a, T0, state + SIG_STATE_FREE_HEAD); a.sd(S4, T0, 0); skip_map_error = a.j_fwd()

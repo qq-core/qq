@@ -246,7 +246,7 @@ is_addr(g *RGen, eid uint) bool { ex = g.sm.ctx.exprs[eid]; k = ex.kind; ei = g.
 
 layout_module(g *RGen, r *reach.Reach) bool uses alloc:
  bk_packed.collect(g.sm,&g.packed_refs)
- goff = 0; need_init = false
+ goff=if g.a.rv64&&!g.is_raw: 8 else: 0;need_init=false // RV64 Linux reserves the first word for page reuse.
  for gi..g.sm.globals.len:
   if !r.glob_live[gi] { g.glob_off.push(0); continue }
   gl = g.sm.globals[gi]; if gl.val != NO { need_init = true }; al = g.sm.ty_align(gl.ty); if al < 1 { al = 1 }

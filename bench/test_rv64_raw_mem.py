@@ -108,9 +108,14 @@ def check_raw_byte_lanes(qq, directory, profile, flags):
 
 REALLOC = """
 main() uses alloc mem panic:
+ // The header-only and full-page requests can share one mapping.
+ free(alloc(0))
+ free(alloc(4080))
  // The header and first payload exactly fill seventeen pages.
  n = 17 * 4096 - 16
  p = alloc(n)
+ // Repopulate the spare after the first mapping retry.
+ free(alloc(16))
  for i..n: p[i] = (i * 71 + i / 257) as byte
  q = realloc(p, n + 1)
  for i..n: assert(q[i] == (i * 71 + i / 257) as byte)
@@ -128,9 +133,14 @@ def check_realloc(qq, directory, profile, flags):
     source.write_text(REALLOC, encoding="utf-8")
     subprocess.run([qq, "build", *flags, "--verify-output", "-t", "riscv64-linux", "-o", image, source],
                    check=True, timeout=40, env=dict(os.environ, QQ_STD=str(ROOT / "std")))
-    attempts, releases = [], []
+    small, large = 17 * 4096, 18 * 4096
+    mappings, attempts, releases = [], [], []
 
-    def remap_error(uc, nr, base, length, size):
+    def pressure(uc, nr, base, length, size):
+        if nr == 222:
+            mappings.append(length)
+            if length == small and mappings.count(small) == 1:
+                return errno.ENOMEM
         if nr == 216:
             attempts.append((base, length, size))
             return errno.ENOMEM
@@ -138,14 +148,16 @@ def check_realloc(qq, directory, profile, flags):
             releases.append((base, length))
             uc.mem_unmap(base, length)
 
-    result = run_elf_rv64(image, map_step=remap_error, aligned_reads=True, aligned_writes=True)
-    # A failed grow must move the payload. A failed shrink keeps the full mapping.
-    small, large = 17 * 4096, 18 * 4096
+    result = run_elf_rv64(image, map_step=pressure, aligned_reads=True, aligned_writes=True)
+    # Mapping and growing each release a spare and retry once before the copy.
+    # A failed shrink keeps the full mapping.
     sizes = [(old, new) for _, old, new in attempts]
-    if (result != (0, b"", b"") or sizes != [(small, large), (large, small)]
-            or attempts[0][0] == attempts[1][0]
-            or releases != [(base, length) for base, length, _ in attempts]):
-        raise AssertionError((image.name, result, attempts, releases))
+    if (result != (0, b"", b"") or mappings != [4096, small, small, 4096, large]
+            or sizes != [(small, large), (small, large), (large, small)]
+            or attempts[0] != attempts[1] or attempts[1][0] == attempts[2][0]
+            or [size for _, size in releases[:2]] != [4096, 4096]
+            or releases[2:] != [(base, length) for base, length, _ in attempts[1:]]):
+        raise AssertionError((image.name, result, mappings, attempts, releases))
 
 
 def main():

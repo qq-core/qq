@@ -1,9 +1,10 @@
 /// Zero-libc static Linux RISC-V 64 (`ecall`) OS threads (`clone`) and RV64A + `futex` sync.
 
 import rv_common.*; import rv64_asm.*
+import rv64_linux_alloc
 
 // Linux asm-generic RISC-V 64 syscall numbers (a7).
-_SYS_EXIT = 93; _SYS_FUTEX = 98; _SYS_NANOSLEEP = 101; _SYS_MUNMAP = 215; _SYS_CLONE = 220; _SYS_MMAP = 222
+_SYS_EXIT=93;_SYS_FUTEX=98;_SYS_NANOSLEEP=101;_SYS_MUNMAP=215;_SYS_CLONE=220
 
 // CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM
 // | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID
@@ -114,14 +115,13 @@ _Sync.wake(cnt uint) uint uses alloc:
 
 /// `thread_spawn(fn_ptr, arg) -> handle`: maps a guarded 2 MiB stack with 64B TCB `{ctid u32, pad u32, base u64, len u64, fn u64, arg u64}`,
 /// calls RISC-V Linux `SYS_clone(flags, stack, ptid, tls=0, ctid)`, runs `fn_ptr(arg)` in child, and exits thread via `SYS_exit`.
-_emit_th_spawn(a *Asm,signals bool) uint uses alloc:
+_emit_th_spawn(a *Asm,signals bool,page uint) uint uses alloc:
  map_len=linux_abi.thread_map(signals)
  p = a.pos()
  j_fn0 = a.b_fwd(BR_EQ, A0, ZERO)
  a.addi(SP, SP, -32); a.sd(RA, SP, 24); a.sd(S1, SP, 16); a.sd(S2, SP, 8); a.sd(S3, SP, 0)
  a.mv(S1, A0); a.mv(S2, A1)
- a.li(A0,0);a.li(A1,map_len);a.li(A2,3);a.li(A3,0x22);a.li(A4,-1 as uint);a.li(A5,0)
- _ecall(a, _SYS_MMAP)
+ a.li(A1,map_len);rv64_linux_alloc.map_anon(a,page)
  a.li(T0, -4095 as uint); j_nomem0 = a.b_fwd(BR_GEU, A0, T0); j_nomem1 = a.b_fwd(BR_EQ, A0, ZERO)
  a.li(T0,linux_abi.THREAD_TCB_OFF);a.add(S3,A0,T0)
  a.li(T0, 1); a.sd(T0, S3, 0) // ctid = 1 (non-zero before clone), pad = 0
@@ -144,8 +144,10 @@ _emit_th_spawn(a *Asm,signals bool) uint uses alloc:
  a.mv(A0, S3); j_ok = a.j_fwd()
  if signals: a.patch_j_here(failed)
  a.patch_j_here(j_guard); a.patch_j_here(j_cerr)
- a.ld(A0, S3, 8); a.ld(A1, S3, 16); _ecall(a, _SYS_MUNMAP)
- a.patch_j_here(j_nomem0); a.patch_j_here(j_nomem1); a.li(A0, 0)
+ a.ld(A0,S3,8);a.ld(A1,S3,16)
+ // A mapping at zero still belongs to us. A1 already holds its length.
+ a.patch_j_here(j_nomem1);_ecall(a,_SYS_MUNMAP)
+ a.patch_j_here(j_nomem0);a.li(A0,0)
  a.patch_j_here(j_ok)
  a.ld(S3, SP, 0); a.ld(S2, SP, 8); a.ld(S1, SP, 16); a.ld(RA, SP, 24); a.addi(SP, SP, 32); a.ret()
  a.patch_j_here(j_fn0); a.li(A0, 0); a.ret()
@@ -203,7 +205,9 @@ emit_sync(a *Asm,used uint,rpos *Vec<uint>,alloc_pos,free_pos,trap_pos uint,
  bits=(used>>RT_MU_NEW)&linux_sync.MASK
  if need_cv_wait_timeout: bits|=linux_sync.TIMED
  if bits!=0: linux_sync.emit(&_Sync{a},bits,rpos,alloc_pos,free_pos,trap_pos)
- if has_rt(used,RT_TH_SPAWN): rpos[RT_TH_SPAWN]=_emit_th_spawn(a,signals)
+ if has_rt(used,RT_TH_SPAWN):
+  page=rv64_linux_alloc.page_slot(alloc_pos!=ast.NO,free_pos!=ast.NO)
+  rpos[RT_TH_SPAWN]=_emit_th_spawn(a,signals,page)
  if has_rt(used, RT_TH_JOIN): rpos[RT_TH_JOIN] = _emit_th_join(a)
  if has_rt(used, RT_SLEEP_NS): rpos[RT_SLEEP_NS] = _emit_sleep_ns(a)
 

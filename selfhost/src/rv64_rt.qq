@@ -35,11 +35,12 @@ emit_linux_runtime(a *Asm, glob_sz, argc_off, hs_off, used uint, need_fs_at, nee
  if need_hs: rpos[RT_HASH_SEED] = rv64_linux_sync.emit_hash_seed_linux(a, hs_off)
  oom_pos = if has_trap || need_alloc || need_hs || need_cv_wait_timeout: _emit_traps(a, ro, need_alloc, need_cv_wait_timeout) else: NO
  mm_pos = if need_mm: rv64_sha2.emit_memmove(a) else: NO
- alloc_pos=if need_alloc: rv64_linux_alloc.emit_alloc(a,oom_pos) else: NO
- free_pos=if need_free: rv64_linux_alloc.emit_free(a) else: NO
+ page=rv64_linux_alloc.page_slot(need_alloc,need_free)
+ alloc_pos=if need_alloc: rv64_linux_alloc.emit_alloc(a,oom_pos,page) else: NO
+ free_pos=if need_free: rv64_linux_alloc.emit_free(a,page) else: NO
  cstr_pos = if need_cstr: _emit_cstr(a, alloc_pos, mm_pos, oom_pos) else: NO
  if has_rt(used, RT_ALLOC): rpos[RT_ALLOC] = alloc_pos
- if has_rt(used,RT_REALLOC)||has_rt(used,RT_READ_DIR)||cap: rpos[RT_REALLOC]=rv64_linux_alloc.emit_realloc(a,alloc_pos,oom_pos)
+ if has_rt(used,RT_REALLOC)||has_rt(used,RT_READ_DIR)||cap: rpos[RT_REALLOC]=rv64_linux_alloc.emit_realloc(a,alloc_pos,oom_pos,page)
  if has_rt(used, RT_FREE): rpos[RT_FREE] = free_pos
  if has_rt(used, RT_WRITE_FD): rpos[RT_WRITE_FD] = _emit_sys_leaf(a, SYS_WRITE)
  if has_rt(used, RT_READ_FD): rpos[RT_READ_FD] = _emit_sys_leaf(a, SYS_READ)
@@ -117,7 +118,11 @@ _emit_net(a *Asm, ro *Buf, used uint, pos *Vec<uint>, alloc_pos, free_pos, sig_o
    _save_s(a, 64, 2); rv64_net.socket(a, parse, false, if timed: wait else: NO, clock, parse6); _rest_s(a, 64, 2)
  if has_rt(used, RT_TCP_PORT): pos[RT_TCP_PORT] = rv64_net.port(a)
  if has_rt(used, RT_TCP_ACCEPT):
-  gate_acquire = NO; gate_release = NO; if sig_off != NO: { gate_acquire = rv64_net.gate_acquire(a, sig_off); gate_release = a.pos(); rv64_net.gate_release(a, sig_off) }
+  gate_acquire=NO;gate_release=NO
+  if sig_off!=NO:
+   page=rv64_linux_alloc.page_slot(alloc_pos!=NO,free_pos!=NO)
+   gate_acquire=rv64_net.gate_acquire(a,sig_off,page)
+   gate_release=a.pos();rv64_net.gate_release(a,sig_off)
   pos[RT_TCP_ACCEPT] = a.pos(); a.srli(T0, A0, 31); a.bcc(BR_EQ, T0, ZERO, 3); a.li(A0, -1 as uint); a.ret()
   if sig_off == NO { _save_s(a, 32, 1); rv64_net.accept(a, sig_off, wait, gate_acquire, gate_release); _rest_s(a, 32, 1) }
   else { _save_s(a, 48, 2); rv64_net.accept(a, sig_off, wait, gate_acquire, gate_release); _rest_s(a, 48, 2) }

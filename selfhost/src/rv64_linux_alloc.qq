@@ -3,6 +3,8 @@
 import rv_common.*
 import linux_abi.*
 import rv64_rt: syscall
+import rv64_asm: amoswap_d
+import ast: NO
 
 // Round size + 16 up to a page. A zero request still needs the header.
 _map_len(a *Asm,size,total,oom_pos uint) uses alloc:
@@ -10,27 +12,66 @@ _map_len(a *Asm,size,total,oom_pos uint) uses alloc:
  a.li(T0,-4096 as uint);a.addi(total,size,15)
  a.and_(total,total,T0);a.sub(total,total,T0)
 
-// A1 is the rounded length. Keep T3 intact for a resize.
-_map(a *Asm,oom_pos uint) uses alloc:
+// RV64 Linux reserves the first word of BSS. Without both operations
+// no helper can put a page there and recover it later.
+pkg page_slot(allocates,releases bool) uint: if allocates&&releases: 0 else: NO
+
+// The only retained mapping holds 4080 payload bytes. One exchange transfers
+// ownership between any two threads. The header always keeps the actual length.
+_take(a *Asm,page,rd uint) uses alloc:
+ emit_glob_addr(a,T0,page);amoswap_d(a,rd,ZERO,T0)
+
+// On memory pressure, release a spare if present and retry the request once.
+// Neither syscall changes A1..A5. T3 keeps the original mapping on resize.
+_evict(a *Asm,page,nr uint) uses alloc:
+ if page==NO: return
+ a.li(T0,-12 as uint);skip=a.b_fwd(BR_NE,A0,T0)
+ shrink=if nr==SYS_MREMAP: a.b_fwd(BR_LTU,A2,A1) else: NO
+ _take(a,page,T1);empty=a.b_fwd(BR_EQ,T1,ZERO)
+ a.mv(T4,A1);a.addi(A0,T1,-16);a.li(A1,4096)
+ syscall(a,SYS_MUNMAP);a.mv(A1,T4)
+ a.mv(A0,if nr==SYS_MMAP: ZERO else: T3)
+ syscall(a,nr)
+ a.patch_j_here(empty);a.patch_j_here(skip)
+ if shrink!=NO: a.patch_j_here(shrink)
+
+// A1 is the mapping length. Stack and listener mappings can also reclaim a
+// spare page. Keep T3 intact for a resize.
+pkg map_anon(a *Asm,page uint) uses alloc:
  a.li(A0,0);a.li(A2,3);a.li(A3,0x22)
  a.li(A4,-1 as uint);a.li(A5,0)
- syscall(a,SYS_MMAP);a.li(T0,-4095 as uint);a.b_pos(BR_GEU,A0,T0,oom_pos)
+ syscall(a,SYS_MMAP);_evict(a,page,SYS_MMAP)
+
+_map(a *Asm,oom_pos,page uint) uses alloc:
+ map_anon(a,page)
+ a.li(T0,-4095 as uint);a.b_pos(BR_GEU,A0,T0,oom_pos)
  a.sd(A1,A0,0);a.addi(A0,A0,16)
 
-pkg emit_alloc(a *Asm,oom_pos uint) uint uses alloc:
+pkg emit_alloc(a *Asm,oom_pos,page uint) uint uses alloc:
  p=a.pos();_map_len(a,A0,A1,oom_pos)
- _map(a,oom_pos);a.ret();p
+ if page!=NO:
+  a.li(T1,4096);large=a.b_fwd(BR_NE,A1,T1)
+  _take(a,page,A0);miss=a.b_fwd(BR_EQ,A0,ZERO);a.ret()
+  a.patch_j_here(large);a.patch_j_here(miss)
+ _map(a,oom_pos,page);a.ret();p
 
-pkg emit_free(a *Asm) uint uses alloc:
+pkg emit_free(a *Asm,page uint) uint uses alloc:
  p=a.pos();empty=a.b_fwd(BR_EQ,A0,ZERO)
- a.addi(A0,A0,-16);a.ld(A1,A0,0);syscall(a,SYS_MUNMAP)
+ a.ld(A1,A0,-16)
+ if page!=NO:
+  a.li(T1,4096);large=a.b_fwd(BR_NE,A1,T1)
+  emit_glob_addr(a,T0,page);amoswap_d(a,A0,A0,T0)
+  displaced=a.b_fwd(BR_NE,A0,ZERO);a.ret()
+  a.patch_j_here(large);a.patch_j_here(displaced)
+ a.addi(A0,A0,-16);syscall(a,SYS_MUNMAP)
  a.patch_j_here(empty);a.ret();p
 
-pkg emit_realloc(a *Asm,alloc_pos,oom_pos uint) uint uses alloc:
+pkg emit_realloc(a *Asm,alloc_pos,oom_pos,page uint) uint uses alloc:
  p=a.pos();empty=a.b_fwd(BR_EQ,A0,ZERO)
  _map_len(a,A1,A2,oom_pos)
  a.addi(A0,A0,-16);a.ld(A1,A0,0);same=a.b_fwd(BR_EQ,A2,A1)
  a.mv(T3,A0);a.li(A3,1);syscall(a,SYS_MREMAP)
+ _evict(a,page,SYS_MREMAP)
  a.li(T0,-4095 as uint);failed=a.b_fwd(BR_GEU,A0,T0)
  a.sd(A2,A0,0);a.patch_j_here(same)
  done=a.pos();a.addi(A0,A0,16);a.ret()
@@ -38,7 +79,7 @@ pkg emit_realloc(a *Asm,alloc_pos,oom_pos uint) uint uses alloc:
  // A failed shrink can keep the original length for the next resize or free.
  a.patch_j_here(failed);a.mv(A0,T3);a.b_pos(BR_LTU,A2,A1,done)
  // On growth copy the aligned payload before releasing the original mapping.
- a.mv(A1,A2);_map(a,oom_pos)
+ a.mv(A1,A2);_map(a,oom_pos,page)
  a.ld(A1,T3,0);a.add(T2,T3,A1)
  a.addi(T0,T3,16);a.mv(T1,A0)
  copy=a.pos()
