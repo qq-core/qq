@@ -41,9 +41,50 @@ test "HTTP read_req retains the default 64 KiB head limit":
  _=srv.read_req(0,5000,5000) !badhttp {outside=true;http.Req{}}
  assert(outside&&!srv.is_open())
 
+// Readiness can mean a request prefix, or data followed later by EOF.
+_wait(r *http.ReqReader,end uint)!net|timeout uses io net:
+ events=r.events()
+ ms=net.deadline_remaining(end)
+ ms>0&&r.conn().stream.poll_events(events,ms)?!=0 else timeout
+
+_read(r *http.ReqReader,head ?*bool=none) http.Req!net|badhttp|limit|eof|timeout uses alloc io net:
+ end=net.deadline_after(2000)?
+ while true:
+  return r.try_read(head) !wouldblock:
+   if dl=r.deadline(): end min=dl
+   _wait(r,end)?
+   continue
+ fail timeout
+
+_discard(r *http.ReqReader,buf bytes,end uint) uint!net|timeout uses io net:
+ while true:
+  return r.try_discard(buf) !wouldblock {_wait(r,end)?;continue}
+ fail timeout
+
+_respond(r *http.ReqReader,status uint)!net|timeout uses alloc io net:
+ r.try_write_resp(status,"","",false,2000) !wouldblock:
+  let end=r.deadline() else: trap()
+  while true:
+   _wait(r,end)?
+   r.try_flush() !wouldblock: continue
+   return
+
 _blocked(r *http.ReqReader) bool uses alloc io net:
  _=r.try_read() !wouldblock: return true !_: return false
  false
+
+// A partial Expect header can need another read before the client sees 100 Continue.
+_continue(r *http.ReqReader,client *net.TcpStream)!net uses alloc io net sync:
+ end=net.deadline_after(2000)?
+ use p=net.poller()
+ while true:
+  assert(_blocked(r))
+  events=r.events()
+  p.clear();p.add(r.conn().stream.fd,events)
+  if events==net.POLL_IN: p.add(client.fd,net.POLL_IN)
+  ms=net.deadline_remaining(end)
+  assert(ms>0&&p.wait(ms)?>0)
+  if p.revents(1)!=0: return
 
 test "A partial body yields to another client and resumes with the same deadline":
  sv=http.serve_listen("127.0.0.1",0)?
@@ -55,7 +96,7 @@ test "A partial body yields to another client and resumes with the same deadline
   framing=if chunked: "Transfer-Encoding: chunked" else: "Content-Length: 4"
   head=f"POST /slow HTTP/1.1\r\nHost: e\r\n{framing}\r\nExpect: 100-continue\r\n\r\n"
   _=a.write_str_timeout(head.as_str(),2000)?
-  assert(r.conn().poll_read(2000)&&_blocked(&r))
+  _continue(&r,&a)?
   let end=r.deadline() else: trap()
   interim byte[25]
   a.read_exact_timeout(interim[..],2000)?
@@ -68,8 +109,7 @@ test "A partial body yields to another client and resumes with the same deadline
   other=http.req_reader(sv.accept_conn()?,0)?
   tail="GET /next HTTP/1.1\r\nHost: e\r\nConnection: close\r\n\r\n"
   _=b.write_raw(tail,2000)?
-  assert(other.conn().poll_read(2000))
-  fast=other.try_read()?
+  fast=_read(&other)?
   assert(fast.path()=="/next"&&!other.conn().is_open())
   other.conn().write_resp(200,"text/plain","ok",true,2000)?
   resp=b.read_resp(2,false,2000)?
@@ -78,11 +118,10 @@ test "A partial body yields to another client and resumes with the same deadline
   rest=if chunked: "\ncd\r\n0\r\nX-End: yes\r\n\r\n" else: "cd"
   wire=f"{rest}{tail}"
   _=a.write_str_timeout(wire.as_str(),2000)?
-  assert(r.conn().poll_read(2000))
-  slow=r.try_read()?
+  slow=_read(&r)?
   assert(slow.path()=="/slow"&&slow.body()=="abcd"&&r.deadline()==none)
   assert(r.conn().poll_read(2000))
-  next=r.try_read()?
+  next=_read(&r)?
   assert(next.path()=="/next"&&!r.conn().is_open()&&slow.body()=="abcd"&&!a.poll_read(0))
 
 test "A request reader preserves HEAD on a limit and ends reuse on framing errors, EOF or expiry":
@@ -91,9 +130,8 @@ test "A request reader preserves HEAD on a limit and ends reuse on framing error
  cli=http.connect_keepalive("127.0.0.1",port,2000)?
  r=http.req_reader(sv.accept_conn()?,2)?
  _=cli.write_raw("HEAD / HTTP/1.1\r\nHost: e\r\nContent-Length: 3\r\n\r\n",2000)?
- assert(r.conn().poll_read(2000))
  head=false;limited=false
- _=r.try_read(&head) !limit {limited=true;http.Req{}}
+ _=_read(&r,&head) !limit {limited=true;http.Req{}}
  assert(limited&&head&&!r.conn().is_open()&&r.deadline()==none)
  r.conn().write_head(413,"",true,content_length=4,timeout_ms=2000)?
  res=cli.read_resp(0,true,2000)?
@@ -103,14 +141,13 @@ test "A request reader preserves HEAD on a limit and ends reuse on framing error
   reader=http.req_reader(sv.accept_conn()?,0)?
   _=c.write_raw(prefix,2000)?
   c.close()
-  assert(reader.conn().poll_read(2000))
   clean=false;short=false
-  _=reader.try_read() !eof {clean=true;http.Req{}} !badhttp {short=true;http.Req{}}
+  _=_read(&reader) !eof {clean=true;http.Req{}} !badhttp {short=true;http.Req{}}
   assert(clean==(prefix=="")&&short!=clean&&!reader.conn().is_open())
 
  slow=http.connect_keepalive("127.0.0.1",port,2000)?
  timed=http.req_reader(sv.accept_conn()?,0,100)?
- _=slow.write_raw("GET /",2000)?
+ _=slow.write_raw("G",2000)?
  assert(timed.conn().poll_read(2000)&&_blocked(&timed))
  let end=timed.deadline() else: trap()
  while clock_ns()<end: assert(!timed.conn().poll_read(net.deadline_remaining(end)))
@@ -130,7 +167,7 @@ test "Discard skips buffered requests before waiting for socket input":
  denied=false
  _=r.try_discard(buf[..]) !net {denied=true;0}
  assert(denied&&r.conn().buffered_bytes()=="next")
- r.try_write_resp(200,"","",false,2000)?
+ _respond(&r,200)?
  denied=false
  _=r.try_discard(buf[..0]) !net {denied=true;0}
  assert(denied&&r.conn().poll_read(0))
@@ -138,7 +175,7 @@ test "Discard skips buffered requests before waiting for socket input":
  _=r.try_discard(buf[..]) !wouldblock {blocked=true;0}
  assert(blocked&&r.conn().buffered()==0&&!r.conn().poll_read(0))
  _=cli.write_raw("x",2000)?
- assert(r.conn().poll_read(2000)&&r.try_discard(buf[..])?==1&&buf[0]=='x')
+ assert(_discard(&r,buf[..],net.deadline_after(2000)?)?==1&&buf[0]=='x')
 
 test "A rejected upload can drain late bytes without reading a new request":
  sv=http.serve_listen("127.0.0.1",0)?
@@ -149,15 +186,14 @@ test "A rejected upload can drain late bytes without reading a new request":
  _=r.try_discard(buf[..]) !net {denied=true;0}
  assert(denied)
  _=cli.write_raw("POST / HTTP/1.1\r\nHost: e\r\nContent-Length: 6\r\n\r\n",2000)?
- assert(r.conn().poll_read(2000))
  limited=false
- _=r.try_read() !limit {limited=true;http.Req{}}
+ _=_read(&r) !limit {limited=true;http.Req{}}
  assert(limited&&!r.conn().is_open())
  fd=r.conn().fd()
  early=false
  r.shutdown_write() !net: early=true
  assert(early)
- r.try_write_resp(413,"","",false,2000)?
+ _respond(&r,413)?
  r.shutdown_write()?
  r.shutdown_write()?
  assert(r.conn().fd()==fd)
@@ -167,11 +203,10 @@ test "A rejected upload can drain late bytes without reading a new request":
  _=r.try_discard(buf[..]) !wouldblock {blocked=true;0}
  assert(blocked)
  _=cli.write_raw("abcdef",2000)?
- off=0
+ off=0;end=net.deadline_after(2000)?
  while off<6:
-  assert(r.conn().poll_read(2000))
-  n=r.try_discard(buf[..])?
+  n=_discard(&r,buf[..],end)?
   assert(n>0&&buf[..n] as str=="abcdef"[off..off+n])
   off+=n
  cli.close()
- assert(r.conn().poll_read(2000)&&r.try_discard(buf[..])?==0)
+ assert(_discard(&r,buf[..],end)?==0)
