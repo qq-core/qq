@@ -22,27 +22,40 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  module=safety_util.std_short_name(sm.ctx,f.module)
  name=eff_blame_label.strip_mono(f.name)
  if callee.rk==RK_METHOD:
-  if module!="par"||name!="go"||f.recv>=sm.structs.len||f.sub_n!=1: return ""
+  if module!="par"||f.recv>=sm.structs.len: return ""
   recv=sm.structs[f.recv]
-  if recv.module!=f.module||recv.name!="Scope": return ""
-  sub=sm.substs[f.sub_s]
-  if sub.name!="A"||sub.ty in NO,T_ERR: return ""
-  return safety_thread.send_field_message(sm,sub.ty,"'par.Scope.go' requires a Send argument, got '","'")
- if module=="par" && name=="go" && f.sub_n==2:
-  arg,ret=(NO,NO)
+  if name=="go"&&f.sub_n==1&&recv.module==f.module&&recv.name=="Scope":
+   sub=sm.substs[f.sub_s]
+   if sub.name!="A"||sub.ty in NO,T_ERR: return ""
+   return safety_thread.send_field_message(sm,sub.ty,"'par.Scope.go' requires a Send argument, got '","'")
+  if !(name in "with","with_mut")||f.sub_n!=2: return ""
+  if !recv.is_mono||recv.orig_mod!=f.module||recv.orig_n!=1: return ""
+  value=sm.substs[f.sub_s];result=sm.substs[f.sub_s+1]
+  if value.name!="T"||value.ty!=sm.tids[recv.orig_s]||result.name!="R"||result.ty!=f.ret: return ""
+ single=f.sub_n==1&&(name in "go_void","pool_submit","for_each","reduce")
+ pair=f.sub_n==2&&(name in "go","map","with","with_mut")
+ joined=f.sub_n==4&&(name in "join","join2")
+ if module=="par"&&(single||pair||joined):
+  // Do not attribute a field when multiple transfers can fail.
+  mapped=name=="map"
+  bad=NO
   for i..f.sub_n:
    sub=sm.substs[f.sub_s+i]
-   if sub.name=="A": arg=sub.ty
-   elif sub.name=="R": ret=sub.ty
-  // Leave competing argument and result failures to the general diagnostic.
-  if arg in NO,T_ERR||ret in NO,T_ERR: return ""
-  if _sendable(sm,arg): return safety_thread.send_field_message(sm,ret,"'Future<",">' requires a Send result type")
-  if !_sendable(sm,ret): return ""
-  return safety_thread.send_field_message(sm,arg,"'par.go' requires a Send type argument, got '","'")
+   if sub.ty in NO,T_ERR: return ""
+   mode=if mapped&&sub.name=="T": 3 else: 2
+   if !single&&_sendable(sm,sub.ty,mode): continue
+   if bad!=NO: return ""
+   bad=f.sub_s+i
+  if bad==NO: return ""
+  sub=sm.substs[bad]
+  label=eff_blame_label.strip_mono(sm.fns[callee.r1].name)
+  if label=="go"&&sub.name=="R":
+   return safety_thread.send_field_message(sm,sub.ty,"'Future<",">' requires a Send result type")
+  prefix=f"'par.{label}' requires a Send type argument, got '"
+  return safety_thread.send_field_message(sm,sub.ty,prefix.as_str(),"'")
  if f.sub_n!=1: return ""
  ty=sm.substs[f.sub_s].ty
- if ty==NO || ty==T_ERR: return ""
- if module=="par" && name=="go_void": return safety_thread.send_field_message(sm,ty,"'par.go_void' requires a Send type argument, got '","'")
+ if ty in NO,T_ERR: return ""
  if module=="sync" && name=="chan": return safety_thread.send_field_message(sm,ty,"'Chan<",">' requires a Send element type")
  if module=="par"&&name=="shared":
   if !safety_util.is_send_ty0(sm,ty):
@@ -52,9 +65,11 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
   if scfg_split.check_send_ty(sm,ty,2,&seen)!=0: return ""
   prefix=safety_thread.lock_qualifier(sm,span.file,ex.a,f.module)
   return safety_thread.shared_message(sm,ty,prefix)
- if module=="par" && name=="shared_lock": return safety_thread.send_field_message(sm,ty,"'SharedLock<",">' requires a Send element type")
+ if module=="par"&&(name in "shared_lock","locked","oneshot"):
+  prefix=if name=="locked": "'Locked<" elif name=="oneshot": "'OneShot<" else: "'SharedLock<"
+  return safety_thread.send_field_message(sm,ty,prefix,">' requires a Send element type")
  ""
 
-_sendable(sm *Sema,ty uint) bool uses alloc mem:
+_sendable(sm *Sema,ty,mode uint) bool uses alloc mem:
  use seen=vec.new<uint>()
- safety_util.is_send_ty0(sm,ty)&&scfg_split.check_send_ty(sm,ty,2,&seen)==0
+ safety_util.is_send_ty0(sm,ty)&&scfg_split.check_send_ty(sm,ty,mode,&seen)==0

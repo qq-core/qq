@@ -106,10 +106,59 @@ def cutover_cases():
             message = worker_message(*issue) if name != "borrowed" else GENERIC
             yield f"cutover_{name}", source, [(source.count("\n"), 4, message)]
     nested = "struct Request: topic str\nstruct Job: id uint, request Request\n"
+    pool = "import std/par as tasks\nimport std/sync\n" + nested
+    for name, callback, call, col in (
+        ("pool_submit", "work(j Job): _=j.id", "_=tasks.pool_submit(p,work,j)", 4),
+        ("for_each", "work(a,b uint,j const *Job): _=j.id", "tasks.for_each(p,10,j,work)", 2),
+        ("reduce", "work(a,b uint,j const *Job) uint: j.id\ncomb(a,b uint) uint: a+b",
+         "_=tasks.reduce(p,10,j,work,comb,0)", 4),
+    ):
+        source = pool + callback + "\nsubmit(p const *sync.Pool,j Job) uses alloc sync:\n " + call + "\n"
+        message = f"'par.{name}' requires a Send type argument, got 'Job'. Field 'request.topic' has type 'str'."
+        yield name, source, [(source.count("\n"), col, message)]
+    join = pool + """get(j Job) uint: j.id
+keep(n uint) uint: n
+submit(p const *sync.Pool,j Job) uses alloc sync:
+ _=tasks.join(p,get,j,keep,0)
+"""
+    field = "requires a Send type argument, got 'Job'. Field 'request.topic' has type 'str'."
+    lock = pool + """submit(j Job) uses alloc sync:
+ use v=tasks.shared_lock(1)
+ _=v.with(|p|j)
+"""
+    yield "lock_result", lock, [(7, 4, f"'par.with' {field}")]
+    value = lock.replace("shared_lock(1)", "shared_lock(j)").replace("with(", "with_mut(")
+    first = (6, 8, "'SharedLock<Job>' requires a Send element type. Field 'request.topic' has type 'str'.")
+    yield "lock_both", value, [first, (7, 4, GENERIC)]
+    yield "lock_value", value.replace("|p|j", "|p|p.id"), [first, (7, 4, f"'par.with_mut' {field}")]
+    yield "join_input", join, [(8, 4, f"'par.join' {field}")]
+    yield "join_both", join.replace("keep,0", "get,j"), [(8, 4, GENERIC)]
+    yield "join_result", pool + """keep(n uint) uint: n
+make(n uint) Job: Job{n,Request{"text"}}
+submit(p const *sync.Pool,x *uint,y *Job) uses alloc sync:
+ tasks.join2(r2=y,f2=make,a2=1,p=p,r1=x,f1=keep,a1=0)
+""", [(8, 2, f"'par.join2' {field}")]
+    for call, handle in (("locked(j)", "Locked"), ("oneshot<Job>()", "OneShot")):
+        source = "import std/par\n" + nested + f"submit(j Job) uses alloc sync:\n use h=par.{call}\n _=&h\n"
+        message = f"'{handle}<Job>' requires a Send element type. Field 'request.topic' has type 'str'."
+        yield handle, source, [(5, 8, message)]
     yield "cutover_future_argument", "import std/par\n" + nested + """work(j Job) uint: j.id
 submit(j Job) uses alloc sync:
  _=par.go(work,j) !thread: return
 """, [(6, 4, "'par.go' requires a Send type argument, got 'Job'. Field 'request.topic' has type 'str'.")]
+    mapping = "import std/par\nimport std/sync\n" + nested + """struct Reply: body str
+work(j Job) Reply: Reply{body="text"}
+submit(p const *sync.Pool, src const []Job, dst []Reply) uses sync:
+ par.map(p,src,dst,work)
+"""
+    prefix = "'par.map' requires a Send type argument, got"
+    yield "map_input", mapping.replace("body str", "body uint").replace('"text"', "0"), [
+        (8, 2, f"{prefix} 'Job'. Field 'request.topic' has type 'str'.")]
+    yield "map_output", mapping.replace("topic str", "topic uint"), [
+        (8, 2, f"{prefix} 'Reply'. Field 'body' has type 'str'.")]
+    yield "map_both", mapping, [(8, 2, GENERIC)]
+    mixed_map = "import std/cell\n" + mapping.replace("topic str", "topic cell.NoSync")
+    yield "map_shared_input", mixed_map, [(9, 2, GENERIC)]
     yield "cutover_channel", "import std/sync\n" + nested + """start() uses alloc sync panic:
  use ch=sync.chan<Job>(1)
  _=&ch

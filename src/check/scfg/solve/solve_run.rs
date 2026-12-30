@@ -165,31 +165,30 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     let substs = c.thread_substs.get(fid)?;
     let module = std_short_name(modules, f.module)?;
     let mut name = f.name.split('$').next()?;
-    if method {
+    if method && !super::super::summary::shared_lock_scoped_call(c, check.aux) {
         let recv = c.types.structs.get(f.recv?.0 as usize)?;
         if module != "par" || name != "go" || recv.module != f.module || recv.name != "Scope" { return None; }
         name = "Scope.go";
     }
-    let (prefix, suffix, ty) = match (module, name, substs.len()) {
-        ("par", "Scope.go", 1) => ("'par.Scope.go' requires a Send argument, got '", "'", *substs.get("A")?),
-        ("par", "go_void", 1) => ("'par.go_void' requires a Send type argument, got '", "'", *substs.values().next()?),
-        ("sync", "chan", 1) => ("'Chan<", ">' requires a Send element type", *substs.values().next()?),
-        ("par", "shared", 1) => ("'Shared<", ">' requires a Send element type", *substs.get("T")?),
-        ("par", "shared_lock", 1) => ("'SharedLock<", ">' requires a Send element type", *substs.get("T")?),
-        ("par", "go", 2) => {
-            let (&arg, &ret) = (substs.get("A")?, substs.get("R")?);
-            // Leave competing argument and result failures to the general diagnostic.
-            if [arg, ret].iter().any(|t| *t == c.types.error || t.0 == SC_NO) { return None; }
-            let sendable = |ty| is_send_ty(&c.types, modules, ty, &mut Vec::new())
-                && send::check_ty(c, None, ty, 2, &mut Vec::new()).is_none();
-            if sendable(arg) { ("'Future<", ">' requires a Send result type", ret) }
-            else if sendable(ret) { ("'par.go' requires a Send type argument, got '", "'", arg) }
-            else { return None; }
-        }
+    if substs.values().any(|ty| *ty == c.types.error || ty.0 == SC_NO) { return None; }
+    let mut failed = substs.iter().filter(|&(param, &ty)| {
+        let mode = if name == "map" && param == "T" { 3 } else { 2 };
+        substs.len() == 1 || !is_send_ty(&c.types, modules, ty, &mut Vec::new())
+            || send::check_ty(c, None, ty, mode, &mut Vec::new()).is_some()
+    });
+    let (param, &ty) = failed.next()?;
+    if failed.next().is_some() { return None; } // Multiple transfers can fail.
+    let kind = || diagnostic_type(&c.types, ty);
+    let mut msg = match (module, name, substs.len()) {
+        ("par", "Scope.go", 1) if param == "A" => format!("'par.Scope.go' requires a Send argument, got '{}'", kind()),
+        ("par", "go", 2) if param == "R" => format!("'Future<{}>' requires a Send result type", kind()),
+        ("par", "go_void" | "pool_submit" | "for_each" | "reduce", 1)
+        | ("par", "go" | "map" | "with" | "with_mut", 2) | ("par", "join" | "join2", 4) =>
+            format!("'par.{name}' requires a Send type argument, got '{}'", kind()),
+        ("sync", "chan", 1) | ("par", "shared" | "shared_lock" | "locked" | "oneshot", 1) =>
+            format!("'{}' requires a Send element type", diagnostic_type(&c.types, f.ret)),
         _ => return None,
     };
-    if ty == c.types.error || ty.0 == SC_NO { return None; }
-    let mut msg = format!("{prefix}{}{suffix}", diagnostic_type(&c.types, ty));
     append_send_field(&c.types, modules, ty, &mut msg).then_some(msg)
 }
 
