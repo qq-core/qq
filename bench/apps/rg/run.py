@@ -60,6 +60,7 @@ def verify(work, info, *, check_link_inputs=True):
     selected = tiers(info)
     if set(info["programs"]) != set(selected["byte"]):
         raise ValueError("Incomplete program set")
+    fixtures.check_projection(info["corpus"])
     cache_pages = info["corpus"].get("cache_pages")
     if (not isinstance(cache_pages, dict)
             or any(type(cache_pages.get(k)) is not int or cache_pages[k] <= 0 for k in ("page_size", *TIERS))):

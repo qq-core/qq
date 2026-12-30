@@ -11,6 +11,8 @@ from urllib.request import urlopen
 ARCHIVE = "linux-6.12.tar.xz"
 URL = "https://cdn.kernel.org/pub/linux/kernel/v6.x/" + ARCHIVE
 SHA256 = "b1a2562be56e42afb3f8489d4c2a7ac472ac23098f1ef1c1e40da601f54625eb"
+# Digest of the Linux tree, queries and Python reference results, independent of the host page size.
+PROJECTION_SHA256 = "3374ee5d1f9f382e500978fbff53f090576dbcf983ba4e72495b47a727ec42e8"
 EXTENSIONS = {".c", ".h", ".rs", ".S", ".dts", ".dtsi", ".cc", ".cpp", ".py", ".go", ".rst"}
 QUERIES = {
     "literal": ("fixed", "spin_lock"),
@@ -155,6 +157,16 @@ def normalize(output):
     return canonical(counts)
 
 
+def check_projection(corpus):
+    from apps.flagship import identity_json
+
+    # Rehashing the files alone would accept a smaller tree with matching replacement results.
+    pinned = {key: corpus.get(key) for key in ("url", "archive_sha256", "tree_sha256", "queries", "tiers")}
+    actual = hashlib.sha256(identity_json(pinned).encode()).hexdigest()
+    if actual != PROJECTION_SHA256:
+        raise ValueError(f"Unexpected Linux projection or reference results: {actual}")
+
+
 def reference(work):
     stats = {mode: dict(files=0, bytes=0, results={}) for mode in ("byte", "repo")}
     counts = {mode: {k: {} for k in REFERENCE_CASES} for mode in stats}
@@ -183,8 +195,10 @@ def reference(work):
             (work / f"{mode}-{k}.out").write_bytes(expected)
             info["results"][k] = dict(files=len(hits), lines=sum(hits.values()),
                                       sha256=hashlib.sha256(expected).hexdigest())
-    return dict(url=URL, archive_sha256=SHA256, tree_sha256=tree_sha256, tiers=stats,
-                queries=QUERIES, cache_pages=pages)
+    corpus = dict(url=URL, archive_sha256=SHA256, tree_sha256=tree_sha256, tiers=stats,
+                  queries=QUERIES, cache_pages=pages)
+    check_projection(corpus)
+    return corpus
 
 
 def controls(folder):

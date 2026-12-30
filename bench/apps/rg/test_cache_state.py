@@ -3,6 +3,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import run
 
@@ -59,6 +60,36 @@ class CacheState(unittest.TestCase):
                              {"empty.c": (0, True), "exact.c": (4, True), "partial.c": (5, True),
                               "excluded.dts": (9, False)})
 
+
+    def test_replay_rejects_a_smaller_tree_with_matching_digests(self):
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            tree = work / "linux"
+            (tree / "drivers/net").mkdir(parents=True)
+            run.fixtures.add_rules(tree)
+            data = b"spin_lock\nEXPORT_SYMBOL(x)\nstart_kernel(void)\nstruct test {\n"
+            (tree / "one.c").write_bytes(data)
+            tree_hash, pages = run.fixtures.scan_projection(tree, 4096)
+            results = {}
+            for name in run.fixtures.REFERENCE_CASES:
+                count = 4 if name == "coverage" else 1
+                expected = run.fixtures.canonical({b"one.c": count})
+                for mode in run.TIERS:
+                    path = work / f"{mode}-{name}.out"
+                    path.write_bytes(expected)
+                results[name] = dict(files=1, lines=count, sha256=run.digest(path))
+            tier = dict(files=1, bytes=len(data), results=results)
+            corpus = dict(tree_sha256=tree_hash, cache_pages=pages, tiers=dict.fromkeys(run.TIERS, tier),
+                          queries={k: list(v) for k, v in run.fixtures.QUERIES.items()},
+                          url=run.fixtures.URL, archive_sha256=run.fixtures.SHA256)
+            (work / "sample").touch()
+            programs = ["qq", "rg"]
+            coverage = dict(programs=programs, workers=1)
+            info = dict(vs_rg=True, programs=programs, sources={}, launcher_sha256=run.digest(work / "sample"),
+                        coverage=dict.fromkeys(run.TIERS, coverage), corpus=corpus)
+            with (patch("run.verify_prepared_qq"), patch("run.snapshot", return_value={}),
+                  patch("run.verify_executables"), self.assertRaisesRegex(ValueError, "Linux projection")):
+                run.verify(work, info)
 
     def test_projection_rejects_equal_bytes_with_shared_cache_pages(self):
         with TemporaryDirectory() as tmp:
