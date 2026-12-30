@@ -18,7 +18,9 @@ pkg has_qq(dc *load.DirCache,dir str,stem str) uint uses io alloc mem:
   if v==0: return if fs.path_kind(join_qq(&dc.dp,dir,stem))!=fs.PK_MISSING: 1 else: 0
   return if dc.maps[v - 2].has(stem): v else: 0
  dkey=dc.dp.dup(dir)
- if !fs.is_dir(dkey) {dc.idx.set(dkey,1);return 0}
+ // A linked parent can contain regular modules. If listing fails, probe each file as usual.
+ kind=fs.path_kind(dkey)
+ if kind!=fs.PK_DIR&&kind!=fs.PK_LINK {dc.idx.set(dkey,1);return 0}
  dl=fs.list_dir(dkey) !_:
   dc.idx.set(dkey,0)
   return if fs.path_kind(join_qq(&dc.dp,dkey,stem))!=fs.PK_MISSING: 1 else: 0

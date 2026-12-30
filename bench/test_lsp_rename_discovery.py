@@ -329,6 +329,8 @@ def check_rootless_linked_roots(qq, temp):
     sources = {
         "helper.qq": "lookup() uint: 2\n",
         "closed.qq": "import helper\nread() uint: helper.lookup()\n",
+        # The open helper is available as an overlay. Resolve the other import from disk.
+        "main.qq": "import closed\nimport helper\nmain() uint: closed.read()+helper.lookup()\n",
     }
     for name, text in sources.items():
         (physical / name).write_text(text, encoding="utf-8")
