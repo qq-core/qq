@@ -1,4 +1,4 @@
-/// Marshal scalar callbacks between the Linux SysV and internal calling conventions.
+/// Resolve x86-64 callback addresses and marshal Linux SysV arguments.
 import ast: NO,Expr
 import tys.*
 import x64_asm.*
@@ -10,17 +10,18 @@ const FX_CALLBACK_RANGE=17
 pkg const FX_CALLBACK_FRAME=18
 pkg const TRACE_SKIP=0xffffffff
 
-pkg uses_sysv(g const *XGen,t Ty) bool:
- if g.is_win||g.is_raw||g.sm.externs.len==0||!ffi_ty.scalar_callback(g.sm,t): return false
+pkg needs_adapter(g const *XGen,t Ty,entry bool=false) bool:
+ if g.is_raw||g.sm.externs.len==0||!ffi_ty.scalar_callback(g.sm,t): return false
  if g.sm.is_float(t.c): return true
  for i..t.b:
   ty=g.sm.tids[t.a+i]
-  if ty==T_BOOL||g.sm.is_float(ty): return true
+  if ty==T_BOOL&&(!g.is_win||entry): return true
+  if (!g.is_win||i<4)&&g.sm.is_float(ty): return true
  false
 
 pkg address(g *XGen,ty,fid uint) uses alloc:
  p=g.a.lea_rip(RAX)
- g.a.add_fix(if uses_sysv(g,g.sm.tys[ty]): FX_CALLBACK_ADDR else: FX_FNADDR,p,fid)
+ g.a.add_fix(if needs_adapter(g,g.sm.tys[ty],true): FX_CALLBACK_ADDR else: FX_FNADDR,p,fid)
 
 _arg(sm const *Sema,ty uint) Arg:
  Arg{shape=Shape{size=sm.ty_size(ty) parts=1 sse=sm.is_float(ty) as uint}}
@@ -30,6 +31,7 @@ pkg call(g *XGen,ex Expr,t Ty) uses alloc mem:
  x64_expr.emit_val(g,ex.a,0)
  callee=alloc_tmp(g,8,8)
  st64_fp(g,RAX,callee)
+ if g.is_win {x64_win_ffi.indirect(g,ex,t,callee);return}
  layout=Layout{}
  use args=vec.with_cap<Arg>(t.b)
  for i..t.b:
@@ -102,7 +104,8 @@ pkg resolve(g *XGen) bool uses alloc:
   fx=g.a.fixes[i]
   if fx.kind!=FX_CALLBACK_ADDR: continue
   if entries.len==0: entries.grow_fill(g.sm.fns.len,NO)
-  if entries[fx.a]==NO: entries[fx.a]=_entry(g,fx.a)
+  if entries[fx.a]==NO:
+   entries[fx.a]=if g.is_win: x64_win_ffi.callback(g,fx.a) else: _entry(g,fx.a)
   if !g.a.patch_rel32(fx.off,entries[fx.a]): return false
  !g.a.overflow
 

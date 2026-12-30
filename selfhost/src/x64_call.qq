@@ -197,7 +197,7 @@ _emit_iface_call(g *XGen, ex ast.Expr, ei, ci ExprInfo, dst uint):
  if has_sret: fp_addr(g, RAX, sret_d)
 _emit_ind_call(g *XGen, ex ast.Expr, cty_id, dst uint):
  cty = g.sm.tys[cty_id]; is_cl = cty.kind == K_CLOSURE; rt = if is_cl: clos_ret(cty) else: cty.c
- if x64_linux_callback.uses_sysv(g,cty) {x64_linux_callback.call(g,ex,cty);return}
+ if x64_linux_callback.needs_adapter(g,cty) {x64_linux_callback.call(g,ex,cty);return}
  x64_expr.emit_val(g, ex.a, 0); envs = 0
  if is_cl { g.a.load(RCX, RAX, 8, 8); g.a.load(RAX, RAX, 0, 8); envs = alloc_tmp(g, 8, 8); st64_fp(g, RCX, envs) }
  fns = alloc_tmp(g, 8, 8); st64_fp(g, RAX, fns)

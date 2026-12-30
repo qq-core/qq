@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Shared Linux and Darwin scalar callback cases."""
+"""Shared scalar callback cases for direct native targets."""
 
 # Cross the integer register limit on both architectures while keeping the
 # first argument in the floating-point bank. Recover the same pointer from C.
@@ -63,14 +63,15 @@ main() int uses mem:
 """
 
 
-def cases(*, x64=False, darwin=False):
+def cases(*, x64=False, darwin=False, win64=False):
     def provider(code):
         name = "_probe" if darwin else "probe"
         body = r"\n".join((".text", ".p2align 2", f".globl {name}", f"{name}:", *code, ""))
         return f'__asm__("{body}");\n'
 
-    if x64:
-        argument = ("mov %rdi,%rax", "mov $256,%edi", "jmp *%rax")
+    if x64 or win64:
+        src, dst = ("%rcx", "%ecx") if win64 else ("%rdi", "%edi")
+        argument = (f"mov {src},%rax", f"mov $256,{dst}", "jmp *%rax")
         result = ("lea 1f(%rip),%rax", "ret", "1:", "mov $256,%eax", "ret")
     else:
         argument = ("mov x9,x0", "mov x0,#0x100000000", "br x9")
@@ -80,9 +81,9 @@ def cases(*, x64=False, darwin=False):
             "bool_result": (RESULT, provider(result))}
 
 
-def elf_cases(target):
+def hosted_cases(target):
     sources, providers = [], []
-    for name, (source, provider) in cases(x64=target == "x86_64-linux").items():
+    for name, (source, provider) in cases(x64=target == "x86_64-linux", win64=target == "x86_64-windows").items():
         symbol = f"qq_{name}"
         sources.append((name, source.replace("probe", symbol), True, False))
         providers.append(provider.replace("probe", symbol))

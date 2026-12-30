@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Check Win64 scalar callbacks with a MinGW DLL on Windows or under Wine."""
+
+import argparse
+from contextlib import nullcontext
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from direct_host import direct_runner, matches_target, require_output, source_facts, unique_fields, wine_drive
+from emu_smoke import _pe_imports
+from ffi_bool_callbacks import hosted_cases
+from test_direct_elf_fp_callbacks import ERASED, FLOAT_PROVIDER, TYPED
+from verify_receipts import check_receipt_schema
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = "x86_64-windows"
+DLL = "qq_callbacks.dll"
+BOOL_CASES, BOOL_PROVIDER = hosted_cases(TARGET)
+
+# Only the low byte of the fifth argument belongs to the C Boolean.
+PROVIDER = FLOAT_PROVIDER + BOOL_PROVIDER + r'''
+__asm__(".text\n.globl qq_stack_bool\nqq_stack_bool:\n"
+        "mov %rcx,%rax\nsub $40,%rsp\nmovq $256,32(%rsp)\n"
+        "mov $1,%ecx\nmov $2,%edx\nmov $3,%r8d\nmov $4,%r9d\n"
+        "call *%rax\nadd $40,%rsp\nret\n");
+
+typedef void (*write_cb)(double *, int, float, double, double);
+
+double qq_write(write_cb f) {
+    double out = 0;
+    f(&out, -7, 1.25f, 4294967296.5, -0.25);
+    return out;
+}
+'''
+
+STACK_BOOL = """extern qq_stack_bool(cb *byte) i32 uses mem
+
+score(a,b,c,d int,active bool) i32: if a+b+c+d==10&&!active: 73 else: 2
+
+main() int uses mem: if qq_stack_bool(score as *byte)==73: 0 else: 78
+"""
+
+WRITE = """extern qq_write(cb fn(*f64,i32,f32,f64,f64)) f64 uses mem
+
+put(out *f64,n i32,x f32,y,z f64):
+ if n==-7: *out=x as f64+y+z
+
+main() int uses mem: if qq_write(put)==4294967297.5: 0 else: 79
+"""
+
+LOCAL = """extern unused() int
+
+total(a int,b f32,c int,d,e f64) f64: if a==1&&c==3: b as f64+d+e else: 0.0
+
+call(cb fn(int,f32,int,f64,f64) f64) f64: cb(1,2.5,3,4294967296.5,-0.25)
+
+main() int uses mem: if call(total)==4294967298.75: 0 else: 80
+"""
+
+NESTED = """struct Pair: x,y int
+struct Holder: cb fn(Pair) int
+extern by_holder(h *Holder) int uses mem
+
+first(s Pair) int: s.x
+
+main() int uses mem:
+ h=Holder{cb=first}
+ by_holder(&h)
+"""
+
+CASES = [(name, src) for name, src, _, _ in BOOL_CASES] + [
+    ("typed", TYPED), ("erased", ERASED), ("stack_bool", STACK_BOOL), ("write", WRITE), ("local", LOCAL),
+]
+
+
+def expected_imports(name):
+    if name == "typed":
+        return ["qq_float_foreign", "qq_float_identity", "qq_float_remember", "qq_float_same", "qq_float_wide"]
+    if name == "erased":
+        return ["qq_float_erased"]
+    return [] if name == "local" else [f"qq_{name}"]
+
+
+def provider(cc, work):
+    (work / "callbacks.c").write_text(PROVIDER, encoding="ascii")
+    subprocess.run([cc, "-std=c11", "-shared", "-O2", "-Wall", "-Wextra", "-Werror",
+                    "-Wl,--export-all-symbols", "-o", DLL, "callbacks.c"], cwd=work, check=True, timeout=45)
+
+
+def check(qq, work, runner):
+    (work / "empty").mkdir()
+    settings = dict(os.environ, PATH=str(work / "empty"), QQ_STD=str(ROOT / "std"), QQ_HOME=str(work / "home"),
+                    TMPDIR=str(work), QQ_NO_CACHE="1")
+    flags = ["-L", str(work)] if runner is not None else []
+    for name, text in CASES:
+        src = work / f"{name}.qq"
+        src.write_text(text, encoding="ascii")
+        for profile, mode in (("dev", []), ("release", ["--release"])):
+            key = f"{name}-{profile}"
+            build = [qq, "build", "-t", TARGET, *mode, src, *flags, "-lqq_callbacks", "--receipt", "-"]
+            image, plain = work / f"{key}.exe", work / f"{key}-plain.exe"
+            facts = None
+            for output, verify in ((image, ["--verify-output"]), (plain, [])):
+                raw = subprocess.check_output([*build, *verify, "-o", output], cwd=work, env=settings, timeout=30)
+                proof = json.loads(raw, object_pairs_hook=unique_fields)
+                check_receipt_schema(proof, output, TARGET, bool(verify))
+                if proof["release"] is not bool(mode):
+                    raise ValueError(f"{key} wrong receipt profile")
+                facts = source_facts(proof, facts, src, TARGET)
+            data = image.read_bytes()
+            if not matches_target(data, TARGET):
+                raise ValueError(f"{key} expected a Windows x64 image")
+            if data != plain.read_bytes():
+                raise ValueError(f"{key} verification changed the PE image")
+            imports = _pe_imports(image).get(DLL, [])
+            if sorted(imports) != expected_imports(name):
+                raise ValueError(f"{key} unexpected callback imports {imports!r}")
+            if runner is not None:
+                result = subprocess.run([*runner, image], cwd=work, capture_output=True, timeout=45)
+                require_output(key, result.returncode, result.stdout, result.stderr)
+            print(f"{'PASS' if runner is not None else 'BUILD ONLY'} Win64 {key}")
+
+    # Walking pointers and record fields must still reject callbacks that take aggregates.
+    src, image = work / "nested.qq", work / "nested.exe"
+    src.write_text(NESTED, encoding="ascii")
+    result = subprocess.run([qq, "build", "-t", TARGET, src, "-lqq_callbacks", "--verify-output", "-o", image],
+                            cwd=work, env=settings, capture_output=True, timeout=30)
+    if (result.returncode != 1 or image.exists() or result.stdout
+            or b"unsupported Windows x64 extern parameter type" not in result.stderr):
+        raise ValueError(f"unexpected aggregate callback result {result!r}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--wine", type=Path)
+    parser.add_argument("--allow-build-only", action="store_true")
+    args = parser.parse_args()
+    runner = (args.wine.resolve(),) if args.wine else direct_runner(TARGET, ROOT)
+    cc = shutil.which("x86_64-w64-mingw32-gcc") or (shutil.which("gcc") if runner == () else None)
+    if runner is None or not cc:
+        if not args.allow_build_only or args.wine:
+            parser.error("Win64 execution requires MinGW and either Windows x64 or --wine")
+        runner = None
+    with tempfile.TemporaryDirectory(prefix="qq-win-callbacks-") as tmp:
+        work = Path(tmp).resolve()
+        if runner is not None:
+            provider(cc, work)
+        errors = []
+        with wine_drive(runner[0], errors.append) if runner else nullcontext():
+            check(args.qq.resolve(), work, runner)
+        if errors:
+            raise ValueError(errors)

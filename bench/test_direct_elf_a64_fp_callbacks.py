@@ -9,14 +9,14 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner, verified_artifact
-from ffi_bool_callbacks import elf_cases
+from ffi_bool_callbacks import hosted_cases
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-linux"
 LIB = "libqq_a64_callbacks.so"
 SIGNATURE = "i8,f32,f64,u16,f64,uint,f64,i32,f32,int,f64,u8,f32,int,f64,f64,i16,f32,u32,f64,i32"
 CALL_ARGS = "-11,1.5,2.5,33,3.5,55,4.5,-77,5.5,99,6.5,111,7.5,-121,8.5,9.5,-151,10.5,171"
-BOOL_CASES, BOOL_PROVIDER = elf_cases(TARGET)
+BOOL_CASES, BOOL_PROVIDER = hosted_cases(TARGET)
 PROVIDER = r'''
 #include <stdint.h>
 

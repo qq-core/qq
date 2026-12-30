@@ -70,8 +70,8 @@ _init_gen(sm *Sema, release, is_win, is_raw, unchecked bool, debug bool = false)
 
 _emit_reach_fns(g *XGen,entry uint,is_test bool,mir ?*uint=none):
  _emit_reach_body(g,entry,is_test,mir)
- if g.is_win||g.is_raw||g.err.len!=0: return
- if !x64_linux_callback.resolve(g): set_err(g,"x86_64-linux callback address out of range")
+ if g.is_raw||g.err.len!=0: return
+ if !x64_linux_callback.resolve(g): set_err(g,"x86_64 callback address out of range")
 
 _emit_reach_body(g *XGen,entry uint,is_test bool,mir ?*uint):
  if !is_test && entry >= g.sm.fns.len { set_err(g, "x86_64 entry function not found"); return }

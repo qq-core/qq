@@ -9,14 +9,14 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner, verified_artifact
-from ffi_bool_callbacks import elf_cases
+from ffi_bool_callbacks import hosted_cases
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-linux"
 LIB = "libqq_float_callbacks.so"
 
-BOOL_CASES, BOOL_PROVIDER = elf_cases(TARGET)
-PROVIDER = r'''
+BOOL_CASES, BOOL_PROVIDER = hosted_cases(TARGET)
+FLOAT_PROVIDER = r'''
 #include <stdint.h>
 
 typedef double (*wide_cb)(int8_t, float, double, uint16_t, double, uint64_t,
@@ -61,7 +61,7 @@ void qq_float_remember(wide_cb cb) {
 int32_t qq_float_same(wide_cb cb) {
     return cb == remembered;
 }
-''' + BOOL_PROVIDER
+'''
 
 TYPED = r'''
 extern qq_float_wide(cb fn(i8,f32,f64,u16,f64,uint,f64,i32,f32,int,f64,u8,f32,int,f64,f64,i16,f32) f64) f64 uses mem
@@ -175,7 +175,7 @@ def check_profile_ranges(qq, work, build, runtime):
 
 def exercise(qq, work, cc):
     provider = work / "provider.c"
-    provider.write_text(PROVIDER, encoding="utf-8")
+    provider.write_text(FLOAT_PROVIDER + BOOL_PROVIDER, encoding="utf-8")
     run([cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
          f"-Wl,-soname,{LIB}", "-o", work / LIB, provider], None)
     empty = work / "empty"

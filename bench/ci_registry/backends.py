@@ -24,6 +24,7 @@ def suites(c):
         ("test_signal_linux", c.sh),
         ("test_numeric_runtime_edges", c.pair),
         ("test_direct_rotate", c.sh),
+        ("test_direct_win_callbacks", [*c.sh, "--allow-build-only"]),
         ("test_x64_find", ["--stage0", c.qqc, "--candidate-compiler", c.qq]),
         ("test_x64_last_byte", c.sh),
         ("test_std_dispatch", ["--compiler", c.qq]),
