@@ -159,7 +159,7 @@ _same_span(a,b ScfgSpan) bool:
 
 _promote_diag(sm *Sema,d ScfgDiag,fallback SourceLoc,message str,body ?const *Scfg=none) uses alloc mem io:
  primary=_to_loc(sm.ctx,d.primary)
- repeated=d.kind==SC_DIAG_ALIAS_MUT&&_same_span(d.primary,d.origin)&&_same_span(d.primary,d.invalidation)
+ repeated=(d.kind in SC_DIAG_ALIAS_MUT,SC_DIAG_FIELD_MOVE)&&_same_span(d.primary,d.origin)&&_same_span(d.primary,d.invalidation)
  m=if repeated: none else: _to_loc(sm.ctx,d.invalidation)
  b=if repeated: none else: _to_loc(sm.ctx,d.origin)
  text=if d.iteration_read && message==diag_msg(d.kind): "iteration uses a view invalidated by owner mutation" else: message
@@ -177,6 +177,7 @@ _promote_diag(sm *Sema,d ScfgDiag,fallback SourceLoc,message str,body ?const *Sc
  if cfg=body:
   if code in "E123","E130","E132":
    trace=scfg_diag_timeline.collect(sm,cfg,d,p,b,m)
+   if repeated&&d.kind==SC_DIAG_FIELD_MOVE&&trace.owner.line!=0&&trace.owner!=p: b=trace.owner
    diag_timeline.report(sm.ctx,code,p,text,trace,m,b)
    return
  err_fix_at(sm.ctx,code,p.file,p.line,p.col,text,FX_NONE,0,"",mutation=m,binding=b)

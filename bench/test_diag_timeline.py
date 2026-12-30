@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 
+from diag_timeline_projection_cases import DEFERRED_RECEIVER, ITERATOR_FIELD_MOVE, PROJECTED
 from test_diag_display_columns import ROOT, run
 
 
@@ -160,33 +161,6 @@ older() uses alloc:
  _=view.len
  b.close()
 """
-PROJECTED = """import std/str
-import std/vec
-struct Row: b str.Buf
-borrowed() uses alloc:
- xs=vec.new<Row>()
- xs.push(Row{str.buf_from("x")})
- r=xs.ref_mut(0)
- r.b.close()
-removed() uses alloc:
- xs=vec.new<Row>()
- xs.push(Row{str.buf_from("x")})
- r=xs.swap_remove(0)
- r.b.close()
-explicit() uses alloc:
- b=str.buf_from("a")
- b.close()
- b.close()
-managed() uses alloc:
- use xs=vec.new<Row>()
- xs.push(Row{str.buf_from("x")})
- r=xs.ref_mut(0)
- r.b.close()
-struct Job: a,b str.Buf
-read(job Job) uint uses alloc:
- x=job.a
- x.len
-"""
 ARGUMENTS = """import std/str
 struct Row: n str.Buf
 take(owner str.Buf,s str) byte uses alloc { owner.close(); s[0] }
@@ -333,6 +307,10 @@ def projected(binary, wd):
     require(by_line[12]["timeline"] == events((OWNER, 12, 2), (CONFLICT, 13, 2)))
     require(by_line[17]["timeline"] == events((OWNER, 15, 2), (CONFLICT, 17, 2)))
     require(by_line[25]["timeline"] == events((OWNER, 24, 6), (MOVE, 25, 4), (CONFLICT, 25, 4)))
+    if not (by_line[25]["binding"] == {"file": NAME, "line": 24, "col": 6}):
+        raise AssertionError(by_line[25])
+    if not ("mutation" not in by_line[25]):
+        raise AssertionError(by_line[25])
     require(all("suggest" not in r for r in rows))
     plain = run(binary, wd, NAME, CUTOVER).stderr.splitlines()
     require(b"  timeline: owner created at 5:2 -> borrow starts at 7:4 -> conflict at 8:2" in plain, plain)
@@ -341,18 +319,21 @@ def projected(binary, wd):
     require(b"owner.qq:5:2: note: owner created here" in plain, plain)
     require(not any(line.startswith(b"owner.qq:25:4: note:") for line in plain), plain)
     require(not any(b"note: view declared here" in line for line in plain), plain)
-    (wd / NAME).write_text("""struct Item: n uint
-Item.close(): n=0
-f(a,b *Item):
- p=a
- defer p.close()
- p=b
-""")
+    (wd / NAME).write_text(DEFERRED_RECEIVER)
     rows = errors(binary, wd)
     require(len(rows) == 1 and rows[0]["timeline"] == events((OWNER, 4, 2), (CONFLICT, 6, 2), (CLEANUP, 5, 2)), rows)
     plain = run(binary, wd, NAME, CUTOVER).stderr.splitlines()
     require(b"owner.qq:5:2: note: cleanup scheduled here" in plain, plain)
     require(not any(line.startswith(b"owner.qq:6:2: note:") for line in plain), plain)
+    # An owning iteration element binds at the loop and the field move is rejected.
+    (wd / NAME).write_text(ITERATOR_FIELD_MOVE)
+    rows = errors(binary, wd)
+    require({(r["code"], r["line"], r["col"]) for r in rows} == {("E123", 7, 12), ("E123", 10, 2)}, rows)
+    moved, implicit = sorted(rows, key=lambda r: r["line"])
+    require(moved["binding"] == {"file": NAME, "line": 6, "col": 2} and "mutation" not in moved, moved)
+    require(moved["timeline"] == events((OWNER, 6, 2), (MOVE, 7, 12), (CONFLICT, 7, 12)), moved)
+    require("binding" not in implicit and "mutation" not in implicit, implicit)
+    require(implicit["timeline"] == events((MOVE, 10, 2), (CONFLICT, 10, 2)), implicit)
 
 
 def arguments(binary, wd):

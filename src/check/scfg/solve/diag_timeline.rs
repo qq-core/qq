@@ -264,6 +264,9 @@ pub(in crate::check::scfg) fn record(c: &Checked, sm: &SourceMap, cfg: &Scfg, d:
         if matches!(d.kind, DIAG_MOVED | DIAG_CLOSE_MOVED) && events.cleanup.is_some() { suggest_take(c, cfg, d, row); }
     } else if d.kind == DIAG_MANAGED_CLOSE {
         events.cleanup = managed(c, cfg, owner);
+    } else if d.kind == DIAG_FIELD_MOVE && d.primary == d.origin && d.primary == d.invalidation {
+        // A rejected field move names its distinct binding when known.
+        row.binding = events.owner.filter(distinct);
     } else if row.code == "E123" && row.binding.is_some() && d.invalidation == d.primary
         && cfg.ops.iter().any(|op| op.kind == SC_DROP && op.subkind == 1 && op.span == d.origin)
     {
