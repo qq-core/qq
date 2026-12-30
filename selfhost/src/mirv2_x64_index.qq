@@ -79,6 +79,13 @@ _index(g *XGen,arg,base uint) (uint,uint) uses alloc mem:
    _=x64_reg.try_emit_simple(g,e.c,RCX)
    g.a.add(R11,RCX)
    return (R11,base)
+  // Keep a stable left operand live across an effectful right operand.
+  lhs=x64_reg.pinned_read(g,e.b)
+  if base!=RAX&&x64_inl_frame.is_cs_reg(g.is_win,lhs)&&x64_reg.can_simple(sm,e.b,T_U64):
+   if sm.einfo[e.c].ty==T_U64&&!x64_reg.has_blk_expr(sm,e.c):
+    x64_expr.emit_val(g,e.c,0)
+    g.a.add(RAX,lhs)
+    return (RAX,base)
  if x64_reg.can_simple(sm,arg,T_U64):
   _=x64_reg.try_emit_simple(g,arg,R11)
   return (R11,base)
@@ -91,7 +98,26 @@ _index(g *XGen,arg,base uint) (uint,uint) uses alloc mem:
  ld64_fp(g,R11,save)
  (RAX,R11)
 
-pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
+// A single scalar use can consume the address directly. Keep the call's
+// source location while evaluating its receiver, index and bounds check.
+pkg read(g *XGen,outer Expr,info ExprInfo,ty uint) bool uses alloc mem:
+ sm=g.sm
+ eid=outer.a
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_CALL||sm.einfo[ex.a].rk!=RK_METHOD||!is_scalar(sm,ty): return false
+ if sm.einfo[eid].array_slot==bk_util.ARRAY_FRAME: return false
+ disp=0
+ if outer.kind==EK_FIELD:
+  if info.rk!=RK_FIELD||info.r3==0: return false
+  disp=sm.sfields[sm.structs[info.r1].f_s+info.r2].off
+  if disp>0x7fff_ffff: return false
+ prev=g.here
+ g.here=SourceLoc{ex.file,ex.line,ex.col}
+ ok=emit(g,eid,ex,sm.einfo[eid],sm.einfo[ex.a],ty,disp)
+ g.here=prev
+ ok
+
+pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo,load_ty uint=NO,disp uint=0) bool uses alloc mem:
  if !g.mir_checks||g.debug||g.is_win||g.is_raw||g.counters||g.sm.preserve_calls: return false
  if ci.rk!=RK_METHOD||ci.r2!=0||ex.ival!=1||ei.fallible||ei.rk!=RK_NONE: return false
  sm=g.sm
@@ -104,6 +130,8 @@ pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
  if element==NO||element!=sm.elem_ty(ei.ty)||sm.fns[fid].name!="ref"||sm.fns[fid].ret!=ei.ty: return false
  size=sm.ty_size(element)
  if size==0||size>0x7fff_ffff: return false
+ width=if load_ty==NO: 0 else: sm.ty_size(load_ty)
+ if load_ty!=NO&&(!(width in 1,2,4,8)||disp+width>size): return false
  ix=mirv2_bridge_borrow.index_id(sm,fid,element) else: return false
  arg=sm.ctx.cargs[ex.d].val
  if sm.einfo[arg].ty!=T_U64||sm.einfo[arg].fallible||!_receiver(sm,recv): return false
@@ -111,6 +139,7 @@ pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
   if drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return false
  at=sm.ctx.exprs[ix]
  if !_leaf(sm,element,mirv2_bridge_expr.location(at.file,at.line,at.col)): return false
+ cb=g.clean.len
  root,off=_base(g,recv,arg)
  k,base=_index(g,arg,root)
  if base==RBP: ld64_fp(g,RCX,off-8)
@@ -130,9 +159,18 @@ pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
  data=if k==RAX: RCX else: RAX
  if base==RBP: ld64_fp(g,data,off)
  else: g.a.load(data,base,off as int,8)
+ note(g)
+ if load_ty!=NO&&g.clean.len==cb:
+  if sm.is_signed(load_ty): g.a.load_s_idx(RAX,data,k,shift,disp as int,width)
+  else: g.a.load_idx(RAX,data,k,shift,disp as int,width)
+  return true
  if shift==0: g.a.add(RAX,if data==RAX: k else: data)
  else: g.a.lea_idx(RAX,data,k,shift,0)
- note(g)
+ // Finish pending temporaries after forming the address and before reading.
+ if load_ty!=NO:
+  if g.clean.len>cb: drop_temp.x64_finish_call(g,ex,cb,false)
+  if sm.is_signed(load_ty): g.a.load_s(RAX,RAX,disp as int,width)
+  else: g.a.load(RAX,RAX,disp as int,width)
  true
 
 // Prune only the same checked standard vector methods admitted by the caller.

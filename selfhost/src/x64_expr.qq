@@ -217,6 +217,7 @@ _load_lval(g *XGen, eid, ty, dst uint):
  if ei.rk == tys.RK_SELF { ld_self(g, RAX); return }
  if ei.rk == tys.RK_CAPTURE && ei.r2 != 0 { ld_loc(g, RAX, 0, tys.T_U64); g.a.load(RAX, RAX, (ei.r1 * 8) as int, 8); return }
  if x64_reg.try_emit_simple(g, eid, RAX) || x64_opt.try_idx_load(g, eid, RAX): return
+ if g.mir_checks&&ex.kind in EK_FIELD,EK_DEREF&&mirv2_x64_index.read(g,ex,ei,ty): return
  if ex.kind == EK_INDEX && !ex.flag && is_scalar(g.sm, ty) && x64_opt3.try_emit_idx_load_off(g, eid, 0, ty, RAX): return
  if ex.kind == EK_FIELD && ei.rk == tys.RK_FIELD && is_scalar(g.sm, ty):
   off = g.sm.sfields[g.sm.structs[ei.r1].f_s + ei.r2].off

@@ -33,6 +33,25 @@ main() uses io:
 ")
    _check(src.as_str(),expression=="i",dead)
 
+// The first term of each index stays live across the argument call.
+// Repeated spills and separate address calculations can outweigh inlining.
+test "MirV2 keeps checked field reads compact across index calls":
+ use src=str.buf_new()
+ src.push(_VEC)
+ src.push(r"i)
+main() uses io:
+ rows=Vec<Row>{}
+ i=arg(1).len
+ print_u(")
+ for k..10:
+  if k!=0: src.push("+")
+  src.push("rows.ref(i+arg(")
+  src.push_u64(k)
+  src.push(").len).")
+  src.push_byte("abc"[k%3])
+ src.push(")\n")
+ _check(src.as_str(),true,false)
+
 // The temporary and locals fit exactly in the direct frame. Taking an
 // extra slot for the local receiver used to reject the release build.
 test "MirV2 keeps the direct frame limit for computed vector indices":
