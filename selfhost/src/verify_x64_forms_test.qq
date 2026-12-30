@@ -1,0 +1,51 @@
+import verify_x64_decode: decode,XMeta,XK_OTHER,XK_PUSH,XK_POP,XK_LEAVE,XK_RET,XK_CALL,XK_JMP,XK_CALL_IND,XK_JMP_IND,XK_JCC
+import verify_x64_state: XSt,XSave,XMEM_N,check_store,stack_addr,mem_store,mem_find
+
+_masked(code str,width uint):
+ d=decode(code.ptr,0,code.len)
+ assert(d.ok&&d.len==code.len&&d.kind==XK_OTHER&&d.keep_flags)
+ assert(d.mem_write&&d.mem_width==width&&!d.mem_indexed&&d.imm==0)
+ assert(d.wmask==0&&d.xmask==0&&d.mem_value_kind==0)
+ st=XSt{sp=-48 aliases=1<<7}
+ st.alias_off[7]=-32
+ local,addr=stack_addr(&st,d.mem_base,d.imm)
+ assert(local&&addr==-32)
+ for off in [-32,-24,-16]: mem_store(&st,off,16,5)
+ use saves=vec.new<XSave>()
+ assert(check_store(&st,&saves,addr,d.mem_width,16,XMeta{},false,true,true)=="")
+ assert(mem_find(&st.mem,-32)==XMEM_N)
+ assert((mem_find(&st.mem,-24)==XMEM_N)==(width==16))
+ assert(mem_find(&st.mem,-16)<XMEM_N&&st.xsv==0)
+
+test "x64 masked stores invalidate the entire possible byte range at RDI":
+ _masked("\x0f\xf7\xca",8)
+ _masked("\x66\x0f\xf7\xca",16)
+ _masked("\x66\x45\x0f\xf7\xca",16)
+ for code in ["\x0f\xf7\x08","\x66\x0f\xf7\x08","\xf2\x0f\xf7\xca","\xf3\x0f\xf7\xca"]:
+  assert(!decode(code.ptr,0,code.len).ok)
+
+_stack(code str,kind uint):
+ assert(!decode(code.ptr,0,code.len).ok)
+ d=decode(code.ptr,1,code.len)
+ assert(d.ok&&d.len==code.len-1&&d.kind==kind)
+
+test "x64 stack slots and branches require the supported operand size":
+ _stack("\x66\x41\x55",XK_PUSH)
+ _stack("\x66\x5b",XK_POP)
+ _stack("\x66\x68\x01\x00\x00\x00",XK_PUSH)
+ _stack("\x66\x6a\x01",XK_PUSH)
+ _stack("\x66\xff\x30",XK_PUSH)
+ _stack("\x66\xc9",XK_LEAVE)
+ _stack("\x66\xc2\x08\x00",XK_RET)
+ _stack("\x66\xc3",XK_RET)
+ _stack("\x66\xe8\x00\x00\x00\x00",XK_CALL)
+ _stack("\x66\xe9\x00\x00\x00\x00",XK_JMP)
+ _stack("\x66\xeb\x00",XK_JMP)
+ _stack("\x66\x75\x00",XK_JCC)
+ _stack("\x66\x0f\x85\x00\x00\x00\x00",XK_JCC)
+ _stack("\x66\xff\xd0",XK_CALL_IND)
+ _stack("\x66\xff\xe0",XK_JMP_IND)
+ // The same group still supports word-sized arithmetic.
+ inc="\x66\xff\x00"
+ d=decode(inc.ptr,0,inc.len)
+ assert(d.ok&&d.len==inc.len&&d.mem_write&&d.mem_width==2)

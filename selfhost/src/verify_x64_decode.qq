@@ -161,7 +161,7 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
    if pfx!=0: return XDec{ok=false}
    return XDec{ok=true len=cur - off kind=XK_OTHER wmask=(1 <<0)|(1 <<1)|(1 <<2)|(1 <<3)}
   if op2>=0x80&&op2 <=0x8f:
-   if cur+4 > end: return XDec{ok=false}
+   if p66||cur+4 > end: return XDec{ok=false}
    return XDec{ok=true len=cur+4 - off kind=XK_JCC reg=op2 & 15 imm=read_i32(p,cur)}
   if op2>=0xc8&&op2 <=0xcf:
    r=(op2 & 7)|((rx & 1) <<3)
@@ -206,6 +206,12 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   if !map0f.has_modrm(op2): return XDec{ok=false}
   m=_dec_mrm(p,cur,end,rx)
   if !m.ok||!map0f.valid_form(op2,pfx,m.md,m.reg,m.rm): return XDec{ok=false}
+  if op2==0xf7:
+   // MASKMOV selects bytes at RDI. Neither register operand is a destination.
+   m.base=7
+   d=_store(&m,off,if p66: 16 else: 8)
+   d.keep_flags=true
+   return d
   if op2>=0x90&&op2<=0x9f: return _write_rm(&m,off,1,rx)
   if op2>=0x40&&op2 <=0x4f&&rex_w&&m.md==3:
    return XDec{
@@ -254,7 +260,8 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   return XDec{
    ok=true len=m.next-off wmask=wm xmask=xw val_kind=vk val_dst=vd val_src=vs keep_flags=keep imm=vi as int
   }
- // 1-byte opcodes
+ // The frame pass models eight-byte stack slots and full-width branch targets.
+ if p66&&((op>=0x50&&op<=0x5f)||(op>=0x70&&op<=0x7f)||(op in 0x68,0x6a,0xc2,0xc3,0xc9,0xe8,0xe9,0xeb)): return XDec{ok=false}
  if op>=0x50&&op <=0x57: return XDec{ok=true len=cur - off kind=XK_PUSH reg=(op & 7)|((rx & 1) <<3)}
  if op>=0x58&&op <=0x5f:
   r=(op & 7)|((rx & 1) <<3)
@@ -433,6 +440,7 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
  if op==0xff:
   m=_dec_mrm(p,cur,end,rx);if !m.ok: return XDec{ok=false}
   ext=m.reg & 7
+  if p66&&(ext in 2,4,6): return XDec{ok=false}
   if ext==2:
    if m.is_rip: return XDec{ok=true len=m.next - off kind=XK_CALL_RIP imm=m.disp}
    return XDec{ok=true len=m.next - off kind=XK_CALL_IND}

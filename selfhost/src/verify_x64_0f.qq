@@ -37,6 +37,7 @@ pkg valid_form(op,pfx uint,md byte,reg,rm uint) bool:
  if op==0x1f||(op>=0x90&&op<=0x9f): return (reg&7)==0
  if op==0xae&&md==3: return pfx==0&&rm==0&&(reg&7)>=5
  if (op in 0x13,0x17,0x2b,0xe7)&&md==3: return false
+ if op==0xf7: return md==3&&(pfx==0||pfx==0x66)
  if op==0x50&&md!=3: return false
  if op==0x12&&pfx==0x66&&md==3: return false
  if pfx!=0&&pfx!=0x66:
