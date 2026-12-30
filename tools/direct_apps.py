@@ -133,7 +133,7 @@ def _http(command, folder):
             port = int(line[5:])
             if not 0 < port < 65536:
                 raise ValueError(f"invalid HTTP port {port}")
-            contract(port, check_rejection_head=True)
+            contract(port, qq_checks=True)
             checked = True
         finally:
             timer.cancel()

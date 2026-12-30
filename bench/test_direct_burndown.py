@@ -364,6 +364,14 @@ def cross_prefix(work):
         raise AssertionError
 
 
+def http_contract(work):
+    _, oracle = tracker.for_target("http", "x86_64-linux")
+    server = 'import time\nprint("PORT 12345", flush=True)\ntime.sleep(60)'
+    with patch("tools.direct_apps.contract", autospec=True) as contract:
+        oracle([sys.executable, "-c", server], work)
+    contract.assert_called_once_with(12345, qq_checks=True)
+
+
 def smoke(qq, work):
     source = work / "entry.qq"
     for declaration in ("fn!main()", "pub fn!main()", "x() int {0} main()"):
@@ -491,6 +499,7 @@ if __name__ == "__main__":
         reports(Path(tmp))
         artifacts(Path(tmp))
         profiles(Path(tmp))
+        http_contract(Path(tmp))
         unavailable(Path(tmp))
         wine_cleanup(Path(tmp))
         cross_prefix(Path(tmp))
