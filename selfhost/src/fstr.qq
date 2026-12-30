@@ -301,6 +301,8 @@ std_view_safe(sm *Sema, fi uint) bool:
  f = sm.fns[fi]; m = safety_util.std_short_name(sm.ctx, f.module)
  if m.len == 0: return false
  free = f.recv == NO; sn = if f.recv != NO && f.recv < RECV_ENUM: sm.structs[f.recv].name else: ""
+ // JSON writers copy or escape the text into the destination buffer.
+ if free&&(f.name in "push_str","push_kv_str","push_str_esc")&&sm.ctx.files[f.file].sdk_name=="std/json_ext.qq": return true
  // Both conversions copy into Buf storage without retaining the source view.
  if m == "str" && sn == "Buf": return f.name in "append_hex","decode_hex"
  if m == "str": return free && (f.name in "eq","cmp","starts_with","ends_with","contains","index_of_byte","last_index_of_byte","eq_ignore_ascii","find","rfind","_skip_run","count","is_utf8","read_digits8","parse_u64")

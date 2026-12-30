@@ -117,6 +117,9 @@ impl<'a> Checker<'a> {
         let f = &self.fns[fi];
         let Some(m) = super::safety_util::std_short_name(self.mod_meta(), f.module) else { return false };
         let free = f.recv.is_none() && f.recv_enum.is_none();
+        // JSON writers copy or escape the text into the destination buffer.
+        if free && matches!(f.name.as_str(), "push_str" | "push_kv_str" | "push_str_esc")
+            && self.std_name(f.module) == Some("json_ext") { return true; }
         let recv_is = |nm: &str| f.recv.is_some_and(|s| self.types.structs[s.0 as usize].name == nm);
         match m {
             // Both conversions copy into Buf storage without retaining the source view.

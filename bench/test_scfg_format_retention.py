@@ -60,6 +60,31 @@ size(s str) Size: Size{s.len}
 f() uint uses alloc: size(f"v{1}").n
 """, []
 
+    yield "json_owned_error", """import std/json_builder as jb
+import std/str
+type Problem=invalid(str.Buf)
+message(key,value str) str.Buf uses alloc:
+ obj=jb.new(1)
+ obj.add_str(key,value)
+ obj.into_buf()
+check(k,v str) uint!Problem uses alloc:
+ fail invalid(message(f"{k} key",f"{v} must be an array"))
+""", []
+    yield "json_array_and_escape", """import std/json
+import std/json_builder as jb
+import std/str
+write(a *jb.Arr,b *str.Buf,n uint) uses alloc:
+ a.add_str(f"item {n}")
+ json.push_escaped(b,f"item {n}")
+""", []
+    yield "json_returns_input", """import std/json_builder as jb
+save(s str) str uses alloc:
+ obj=jb.new()
+ obj.add_str("detail",s)
+ s
+read(n uint) str uses alloc: save(f"v{n}")
+""", [("E116", 6, 35)]
+
     yield "sdk_copy_within", """import std/str
 import std/bytes
 
