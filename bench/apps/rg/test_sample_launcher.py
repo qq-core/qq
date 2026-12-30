@@ -93,6 +93,24 @@ class LauncherTest(unittest.TestCase):
                         self.assertEqual(len(fields), 7)
                         self.assertEqual(fields[-3:], [b"1", b"1", b"1"])
 
+    def test_masked_residency_stops_before_search(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            launcher, stub, corpus = root / "sample", root / "stub.c", root / "input"
+            corpus.mkdir()
+            (corpus / "fixture").write_bytes(b"sample\n")
+            # Model a reader without write access even when tests run as the file owner.
+            stub.write_text("""#include <sys/types.h>
+#include <unistd.h>
+uid_t __wrap_geteuid(void) { return (uid_t)-1; }
+int __wrap_faccessat(int fd, const char *path, int mode, int flags) { return -1; }
+""", encoding="ascii")
+            build(launcher, stub, "-Wl,--wrap=geteuid", "-Wl,--wrap=faccessat")
+            result = run_sample(launcher, corpus, sys.executable, "-I", "-c", "print('unexpected')")
+            self.assertEqual(result.returncode, 125, result.stderr.decode(errors="replace"))
+            self.assertEqual(result.stdout, b"")
+            self.assertIn(b"ownership or write access", result.stderr)
+
     def test_residency_buffer_is_released_when_mincore_fails(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()

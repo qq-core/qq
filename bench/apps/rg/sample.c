@@ -17,6 +17,7 @@
 #include "../sibling_counters.h"
 
 static int cold;
+static uid_t caller;
 static size_t page_size, files, pages, resident;
 
 static int prepare(const char *path, const struct stat *st, int type, struct FTW *info) {
@@ -31,6 +32,11 @@ static int prepare(const char *path, const struct stat *st, int type, struct FTW
     unsigned char *vec = NULL;
     void *addr = MAP_FAILED;
     int failed = 1;
+    // Linux can report every page resident when the caller neither owns the file nor has write access.
+    if (st->st_uid != caller && faccessat(fd, "", W_OK, AT_EACCESS | AT_EMPTY_PATH)) {
+        fputs("Cache measurement requires file ownership or write access\n", stderr);
+        goto done;
+    }
     if (cold && posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED)) goto done;
     size_t count = 1 + (size - 1) / page_size;
     addr = mmap(NULL, size, PROT_NONE, MAP_PRIVATE, fd, 0);
@@ -67,6 +73,7 @@ static int measure(char **args, struct sibling *siblings, size_t count) {
     long system_page_size = sysconf(_SC_PAGESIZE);
     if (system_page_size <= 0) return 125;
     page_size = (size_t)system_page_size;
+    caller = geteuid();
     if (nftw(".", prepare, 32, FTW_PHYS) || !pages) return 125;
     uint64_t before[2], after[2];
     int observed = count && capture(siblings, count, 0, before, now);
