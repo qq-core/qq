@@ -224,7 +224,14 @@ push_imp(g *CGen, lid uint, init_live bool) uses alloc mem:
  g.clean.push(Cleanup{is_use=true is_ptr=false s=0 n=0 lid=lid cfid=ld.cfid flag_lid=if ld.flag_lid != NO: ld.flag_lid + 1 else: 0})
 w_rep_slot(g *CGen, ra drop_plan.RepAct) uses alloc mem:
  if ra.target!=NO && g.sm.ty_size(g.sm.einfo[ra.target].ty)==0:
-  w(g,"*((");cgen_cty.write(g,g.sm.einfo[ra.target].ty);w(g,"*)((uint8_t*)&");w_lv(g,ra.lid);wb(g,'+');wu(g,ra.off);w(g,"))");return
+  w(g,"*((")
+  cgen_cty.write(g,g.sm.einfo[ra.target].ty)
+  w(g,"*)((uint8_t*)&")
+  w_lv(g,ra.lid)
+  wb(g,'+')
+  wu(g,ra.off)
+  w(g,"))")
+  return
  w_lv(g, ra.lid)
  if ra.target!=NO { w(g,".qqm_"); w(g,drop_plan.rep_member(g.sm,ra.target).name) }
 emit_rep_drop(g *CGen, ra drop_plan.RepAct) uses alloc mem:
