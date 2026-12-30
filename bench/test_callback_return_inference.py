@@ -55,6 +55,35 @@ leaf(): Item{41}
 """
 
 
+OPTIONAL_TAIL = """import std/collections
+import std/par
+
+struct Item: n uint
+
+item() ?Item: Item{7}
+invoke<R>(f Fn() R) R: f()
+invoke_pointer<R>(f fn(bool) R, b bool) R: f(b)
+
+scoped(b bool): invoke(|| { if b { none } else { item() } })
+pointed(b bool): invoke_pointer(|missing| { match missing {true: none, _: item()} }, b)
+
+shared(populated bool) uint uses alloc sync:
+ use lock = par.shared_lock(collections.deque_new<Item>())
+ if populated:
+  lock.mutate(|q| { q.push_back(Item{7}) })
+ result = lock.with_mut(|q| {
+  if q.is_empty() { none } else { q.pop_front() }
+ })
+ (result ?? Item{0}).n
+
+main() uint uses alloc sync:
+ if scoped(true) != none || (scoped(false) ?? Item{0}).n != 7: return 1
+ if pointed(true) != none || (pointed(false) ?? Item{0}).n != 7: return 2
+ if shared(false) != 0 || shared(true) != 7: return 3
+ 0
+"""
+
+
 def invoke(exe, source, *args, sdk=ROOT / "std"):
     return subprocess.run(
         [exe, *args, source.name],
@@ -201,6 +230,13 @@ def main():
             report = check(exe, source, ((3, "E110"),))
             require("cannot call value of type 'void'" in report["errors"][0]["msg"], report)
         compilers = args.qqc.resolve(), args.qq.resolve()
+        source.write_text(OPTIONAL_TAIL, encoding="utf-8")
+        for exe in compilers:
+            for mode in ((), ("--safety-cfg-cutover",)):
+                check(exe, source, mode=mode)
+            for target in ("interp", "native"):
+                result = invoke(exe, source, "run", "-t", target)
+                require((result.returncode, result.stdout, result.stderr) == (0, "", ""), result)
         generic_value_attribution(compilers, source)
         untyped_generic_argument(compilers, source)
         # Stage 0 separately instantiates read<uint> before the callback settles.

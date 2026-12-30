@@ -162,7 +162,7 @@ impl Checker<'_> {
             for (lp, &pt) in params.iter().zip(&ptys) {
                 lctx.scopes.push((lp.name.clone(), pt));
             }
-            let bt = self.check_block(arena, &mut lctx, body, exp_ret);
+            let bt = self.check_lambda_body(arena, &mut lctx, body, exp_ret);
             let rty = exp_ret.unwrap_or_else(|| lctx.inferred_ret.unwrap_or(bt));
             if exp_ret.is_some() || !self.contains_void(rty) {
                 let sig = self.types.fn_ptr(ptys, rty);
@@ -186,7 +186,7 @@ impl Checker<'_> {
                 lctx.scopes.push((lp.name.clone(), pt));
             }
             self.lambda_fns.insert(key, (fid, Effects::EMPTY));
-            let bt = self.check_block(arena, &mut lctx, body, exp_ret);
+            let bt = self.check_lambda_body(arena, &mut lctx, body, exp_ret);
             if let Some(misses) = lctx.fn_pointer_misses.take() {
                 for site in misses {
                     let Expr::Ident(n) = arena.get_expr(site).0 else { continue };
@@ -212,6 +212,13 @@ impl Checker<'_> {
             self.expr_res.insert(id, ExprRes::FnVal(fid));
         }
         self.fn_ptr_ty(fid)
+    }
+
+    pub(super) fn check_lambda_body(
+        &mut self, arena: &Arena, ctx: &mut FnCtx, body: &[StmtId], expected: Option<TyId>,
+    ) -> TyId {
+        ctx.in_inf_ret_tail = expected.is_none();
+        self.check_block(arena, ctx, body, expected)
     }
 
     pub(super) fn check_opt_try(&mut self, ctx: &mut FnCtx, id: ExprId, it: TyId, span: Span) -> TyId {

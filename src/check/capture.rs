@@ -105,7 +105,7 @@ impl Checker<'_> {
             lctx.captures = fn_caps.clone();
             lctx.push_scope();
             for (lp, &pt) in params.iter().zip(&ptys) { lctx.scopes.push((lp.name.clone(), pt)); }
-            let bt = self.check_block(arena, &mut lctx, body, exp_ret);
+            let bt = self.check_lambda_body(arena, &mut lctx, body, exp_ret);
             let rty = exp_ret.unwrap_or_else(|| lctx.inferred_ret.unwrap_or(bt));
             if exp_ret.is_some() || !self.contains_void(rty) {
                 if let Some(slot) = slot { return slot; }
@@ -136,7 +136,7 @@ impl Checker<'_> {
             lctx.push_scope();
             lctx.scopes.push(("__env".into(), env_ty));
             for (lp, &pt) in params.iter().zip(&ptys) { lctx.scopes.push((lp.name.clone(), pt)); }
-            let bt = self.check_block(arena, &mut lctx, body, exp_ret);
+            let bt = self.check_lambda_body(arena, &mut lctx, body, exp_ret);
             let rty = exp_ret.unwrap_or_else(|| lctx.inferred_ret.unwrap_or(bt));
             let s = &mut self.fns[fid.0 as usize];
             s.ret = rty;

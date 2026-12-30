@@ -168,9 +168,9 @@ check_generic_ref(fc *FnCtx,id uint,ex Expr,as_cal bool,ein uint=NO) uint uses a
   return sm.fns[fid].ret
  erased.fn_value(fc,id,fid,ein)
 
-lam_fctx(sm *Sema,fid,mi,ss,sn uint,in_pr bool) FnCtx uses alloc mem:
+lam_fctx(sm *Sema,fid,mi,ss,sn,expected uint,in_pr bool) FnCtx uses alloc mem:
  FnCtx{=sm fn_id=fid module=mi recv=NO sub_s=ss sub_n=sn scopes=vec.with_cap<ScopeVar>(8)
-  inf_ret=T_VOID in_probe=in_pr ret_lid=NO edge_seen=map.u64_new()}
+  inf_ret=T_VOID in_probe=in_pr in_inf_ret_tail=expected==NO ret_lid=NO edge_seen=map.u64_new()}
 
 // A literal can be checked before inference chooses its calling convention.
 pkg reuse_callback(sm *Sema,id,arity uint) ?uint uses alloc:
@@ -274,7 +274,7 @@ check_lambda(fc *FnCtx,id uint,ex Expr,exp uint) uint uses alloc mem io:
  sm=fc.sm
  // An untyped pointer needs an inferred error set from a tracked body.
  if fc.in_probe&&exp!=NO:
-  lctx=lam_fctx(sm,NO,fc.module,fc.sub_s,fc.sub_n,true)
+  lctx=lam_fctx(sm,NO,fc.module,fc.sub_s,fc.sub_n,er,true)
   lctx.lambda_probe_errors=is_fp_exp
   for i..ex.b {_=lctx.define(sm.ctx.lam_params[ex.a+i].name,ptys[i])}
   bt=check_block(&lctx,ex.c,ex.d,er);sm=fc.sm
@@ -292,7 +292,7 @@ check_lambda(fc *FnCtx,id uint,ex Expr,exp uint) uint uses alloc mem io:
   fid=register(fc,id,ex,nm,ptys[..],er)
   if fc.in_probe&&infer.defer_callback(fc,fid) {ptys.close();return T_VOID}
   sm=fc.sm
-  lctx=lam_fctx(sm,fid,fc.module,fc.sub_s,fc.sub_n,false);lctx.in_inf_ret_tail=er==NO
+  lctx=lam_fctx(sm,fid,fc.module,fc.sub_s,fc.sub_n,er,false)
   lctx.note_fn_pointer_misses=is_fp_exp
   for i..ex.b {_=lctx.define(sm.ctx.lam_params[ex.a+i].name,ptys[i])}
   bt=check_block(&lctx,sm.fns[fid].body_s,ex.d,er);sm=fc.sm
