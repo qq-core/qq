@@ -88,3 +88,17 @@ pkg record(w *SumWalk, m SumMask, target,next_pos,next_n uint, recv SumMask, bas
  local=_replaces(w,target,next_pos,next_n)||scfg_sum_close.pending_close(w,target,m)
  mark_effect(w,m,if local: SLOT_MUTATE else: SLOT_CLOSE|SLOT_MUTATE,target)
  if !local: scfg_sum_close.close_path(w,base,recv,SumMask{},0,true)
+
+import safety_flags;import scfg_drop_mut
+
+// Dropping an owned value with no external mutable storage closes
+// the value itself. The sources of its borrowed data stay live.
+pkg deferred_owner(w *SumWalk,base,fid uint) bool:
+ sm=w.sm
+ if base>=sm.einfo.len||fid>=sm.fns.len: return false
+ ei=sm.einfo[base];ty=ei.ty
+ if ei.rk!=RK_LOCAL||ei.r1>=sm.fns[w.fid].par_n||ty>=sm.tys.len||ty>=sm.ty_flags.len: return false
+ if sm.tys[ty].kind!=K_STRUCT||!is_owns_ty(sm,ty)||(sm.ty_flags[ty]&safety_flags.EXTERNAL)!=0: return false
+ f=sm.fns[fid]
+ if f.recv!=sm.tys[ty].a||f.has_trust||f.has_arena_trust||f.body_n==0: return false
+ w.sum.fns[fid].close_borrow==0&&scfg_drop_mut.owned_storage(sm,ty)

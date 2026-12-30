@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare operand evaluation with reads from detached scalar values."""
 import argparse
+import json
 from collections import Counter
 from pathlib import Path
 import tempfile
@@ -135,6 +136,24 @@ add(a,b uint) uint: a+b
             yield f"{name}_{i}", source, [(5, 2)] if i == 0 else []
 
 
+def expected_trace(name, signature):
+    # Selfhost additionally locates the deferred mutation inside the nested operand.
+    sites = {"field_mixed": (8, 6, 18), "implicit_mixed": (8, 6, 16), "rows_mixed": (5, 7, 12)}
+    if name not in sites:
+        return signature
+    line, start, end = sites[name]
+    raw, = signature.elements()
+    row = json.loads(raw)
+    binding = dict(file=row["file"], line=line, col=start)
+    mutation = dict(binding, col=end)
+    row.update(binding=binding, mutation=mutation)
+    if name != "rows_mixed":
+        row["timeline"] = [dict(binding, kind="borrow_origin"), dict(mutation, kind="conflict_op")]
+        if name == "field_mixed":
+            row["timeline"].insert(0, dict(binding, line=7, col=5, kind="owner_created"))
+    return Counter([json.dumps(row, sort_keys=True)])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", required=True, type=Path)
@@ -151,7 +170,8 @@ def main():
             path.write_text(source)
             first, second = (check(binary, path) for binary in binaries)
             wanted = Counter(("E132", line, col) for line, col in sites)
-            if first != second or first[1] or first[0] != wanted:
+            if (first[1] or first[0] != wanted or first[:2] != second[:2]
+                    or second[2] != expected_trace(name, first[2])):
                 print("FAIL", name, first[:2], second[:2], "expected", wanted)
                 continue
             passed += 1

@@ -27,7 +27,7 @@ _inline_write_mask(w *SumWalk,lhs uint,value SumMask) SumMask:
   else: break
  value
 
-_record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool) uses alloc:
+_record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool,registered uint) uses alloc:
  sm=w.sm;ex=sm.ctx.exprs[lhs];ei=sm.einfo[lhs]
  // The address can exit before the value runs. Only ??= can skip the store itself.
  l=if ei.rk in RK_LOCAL,RK_GLOBAL: SumMask{} else: expr_masks(w,lhs)
@@ -38,8 +38,9 @@ _record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool) uses alloc:
  if lazy: w.closed=common_closes(w,skipped)
  w.cur.glob_mut|=gbit
  if ei.rk==RK_LOCAL:
-  // Only an unconditional store replaces all prior pointer choices.
-  if w.depth==1&&ei.r1>=sm.fns[w.fid].par_n&&ei.r1<w.loc.len&&sm.is_ptr(ei.ty): w.loc[ei.r1]=r
+  // A guard or a fallible value can run pending defers before this store.
+  replace=w.depth==1&&(registered==NO||registered==w.exit_count)
+  if replace&&ei.r1>=sm.fns[w.fid].par_n&&ei.r1<w.loc.len&&sm.is_ptr(ei.ty): w.loc[ei.r1]=r
   else: scfg_nested.bind_mask(w,ei.r1,r)
   return
  store_ty=is_view_ty(sm,sm.einfo[rhs].ty)
@@ -85,8 +86,28 @@ pkg if_masks(w *SumWalk,idx,ty uint) SumMask uses alloc:
  w.closed=entry;other=stmts_scan(w,d.eb_s,d.eb_n,ty);w.closed=common_closes(w,common)
  sum_join(w,out,other)
 
+// A guard takes its exit bindings through all active scopes. Normal scope exit
+// only drains the defers registered in that block, also in reverse order.
+_run_defers(w *SumWalk,mark,base,conditional uint) uses alloc:
+ depth=w.depth;outer=w.in_defer;w.in_defer=true
+ i=w.defers.len
+ while i>mark:
+  i--
+  st=w.sm.ctx.stmts[w.defers[i]]
+  before=w.closed
+  w.depth=if i>=conditional: base+1 else: base
+  _=stmts_scan(w,st.a,st.b,NO)
+  joined=common_closes(w,before)
+  w.closed=joined
+ w.depth=depth;w.in_defer=outer
+
 pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
- sm=w.sm;last=SumMask{};w.depth++
+ sm=w.sm
+ last=SumMask{}
+ mark=w.defers.len
+ conditional=NO
+ registered=NO
+ w.depth++
  if filter!=NO: _=expr_masks(w,filter)
  for i..n:
   sid=sm.ctx.ids[s+i];st=sm.ctx.stmts[sid];k=st.kind;before=w.closed
@@ -103,7 +124,7 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
      if is_direct_param(w,ve): mark_effect(w,m,SLOT_CLOSE|SLOT_MUTATE,ve)
      close_path(w,ve,m,SumMask{},0,true)
     scfg_nested.bind_mask(w,si.var_id,m)
-  elif k==SK_ASSIGN: _record_assign_store(w,st.a,st.c,st.b==AO_QQ)
+  elif k==SK_ASSIGN: _record_assign_store(w,st.a,st.c,st.b==AO_QQ,registered)
   elif k==SK_INCDEC:
    ei0=sm.einfo[st.a]
    if ei0.rk==RK_LOCAL&&(is_scalar_ty(sm,ei0.ty)||(ei0.ty<sm.tys.len&&sm.tys[ei0.ty].kind==K_PTR)): continue
@@ -115,7 +136,15 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
    if exit.value!=NO:
     use saved=guard_locals(w,k==SK_GUARD)
     if exit.returns {pm=payload_masks(w,exit.value,sm.fns[w.fid].ret);record_return(w,pm)} else {_=expr_masks(w,exit.value)}
-    if k==SK_GUARD {record_guard_exit(w,before,&saved);continue}
+    if k==SK_GUARD:
+     if !w.in_defer&&w.defers.len!=0:
+      for lid..saved.len:
+       if w.loc[lid]!=saved[lid]:
+        // Every pending body runs on this exit, even after an earlier guard.
+        _run_defers(w,0,0,NO)
+        break
+     record_guard_exit(w,before,&saved)
+     continue
   elif k==SK_IF: last=if_masks(w,st.a,if is_t: res_ty else: NO)
   elif k==SK_WHILE:
    m=expr_masks(w,st.a)
@@ -129,7 +158,12 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
     _=stmts_scan(w,st.c,st.d,NO,if k==SK_FOR_RANGE: st.filter else: st.b)
   elif k==SK_MATCH:
    last=scfg_sum_match.scan(w,st.a,st.b,st.c,if is_t: res_ty else: NO,if i>0: sm.ctx.ids[s+i-1] else: NO)
-  elif k==SK_DEFER: w.cur.has_defer=true
+  elif k==SK_DEFER:
+   w.cur.has_defer=true
+   if registered==NO: registered=w.exit_count
+   // A prior exit can skip this registration, so its assignments must join.
+   if registered!=w.exit_count&&conditional==NO: conditional=w.defers.len
+   w.defers.push(sid)
   elif k==SK_TRUST:
    m=stmts_scan(w,st.a,st.b,if is_t: res_ty else: NO)
    if is_t: last=m
@@ -143,4 +177,7 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
   close_branch(w,st,before)
   if i+1<n&&w.sm.drops.cutover&&return_flow.function_result_exits(w.sm,s+i,1): break
  w.depth--
+ if w.defers.len>mark:
+  _run_defers(w,mark,w.depth,conditional)
+  w.defers.truncate(mark)
  last

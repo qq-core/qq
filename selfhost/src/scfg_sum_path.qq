@@ -46,7 +46,9 @@ pkg struct SumWalk:
  fid,depth uint
  param0_stability byte
  closed,exits Closed
- had_exit bool
+ exit_count uint
+ in_defer bool
+ defers Vec<uint>
  origins Vec<SlotSource>
  globals Vec<ScfgReturnGlobal>
  loc Vec<SumMask>
@@ -54,7 +56,11 @@ pkg struct SumWalk:
  has_calls bool
  changed bool
 
-pkg SumWalk.close() uses alloc { origins.close(); globals.close(); loc.close() }
+pkg SumWalk.close() uses alloc:
+ origins.close()
+ globals.close()
+ loc.close()
+ defers.close()
 
 pkg param_mask(w *SumWalk, slot uint) SumMask uses alloc:
  SumMask{b=slot_bit(slot) p0f=if slot==1: 1<<63 else: 0 high=param_source(&w.origins,slot)}

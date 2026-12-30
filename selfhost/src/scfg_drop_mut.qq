@@ -156,7 +156,13 @@ pkg finish_close(w *SumWalk, f FnInfo) uses alloc mem:
 
 // Each owning child gets a bounded traversal. A type on the current
 // path has a slot but cannot prove a recursive visit to itself.
-struct _InlineStorage: types uint[64],used,done uint
+struct _InlineStorage: types uint[64],used,done uint,owned_only bool
+
+// A helper can use a pointer even if the close body itself has no trust
+// block. A by-value close can discard only its private storage.
+pkg owned_storage(sm *Sema,ty uint) bool:
+ seen=_InlineStorage{owned_only=true}
+ _inline_storage(sm,ty,&seen)
 
 // Keep loans reachable through a child cleanup with an unresolved close.
 _inline_storage(sm *Sema,ty uint,seen *_InlineStorage) bool:
@@ -172,12 +178,12 @@ _inline_storage(sm *Sema,ty uint,seen *_InlineStorage) bool:
  seen.used++
  t=sm.tys[ty]
  if t.kind==K_PTR:
-  if is_owns_ty(sm,t.a)||!_inline_storage(sm,t.a,seen): return false
+  if seen.owned_only||is_owns_ty(sm,t.a)||!_inline_storage(sm,t.a,seen): return false
  elif t.kind==K_STRUCT:
   elem=sm.vec_buf_elem(ty)
   if elem!=NO:
-   // Retiring a vector with trivial elements only frees its own storage.
-   if (elem==T_ERR||!drop_plan.known_trivial(sm,elem))&&!_inline_storage(sm,elem,seen): return false
+   // A deferred method can use even trivially dropped elements.
+   if (seen.owned_only||elem==T_ERR||!drop_plan.known_trivial(sm,elem))&&!_inline_storage(sm,elem,seen): return false
   else:
    info=sm.structs[t.a]
    for j..info.f_n:

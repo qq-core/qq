@@ -7,7 +7,7 @@ pkg common_closes(w *SumWalk, prior Closed) Closed uses alloc:
   pending=prior.pending|w.closed.pending pending_high=join_sources(&w.origins,prior.pending_high,w.closed.pending_high)}
 
 _closes_at_exit(w *SumWalk) Closed uses alloc:
- if w.had_exit: common_closes(w,w.exits) else: w.closed
+ if w.exit_count!=0: common_closes(w,w.exits) else: w.closed
 
 pkg finish_closes(w *SumWalk) uses alloc:
  closed=_closes_at_exit(w)
@@ -41,7 +41,7 @@ pkg guard_locals(w *SumWalk, guarded bool) Vec<SumMask> uses alloc:
  if guarded: vec.from(w.loc.as_const_slice()) else: vec.new<SumMask>()
 
 _record_exit(w *SumWalk) uses alloc:
- w.exits=_closes_at_exit(w); w.had_exit=true
+ w.exits=_closes_at_exit(w);w.exit_count++
 
 pkg propagate_exit(w *SumWalk, eid, inner uint, caught bool=false) uses alloc:
  if (if caught: w.sm.einfo[eid].r3!=0 else: drop_live.try_can_exit(w.sm,eid,inner)): _record_exit(w)
