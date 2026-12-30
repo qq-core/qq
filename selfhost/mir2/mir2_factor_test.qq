@@ -1,0 +1,80 @@
+import ir.*
+import types.*
+import signatures
+import verify
+import mir2_flow
+import mir2_licm
+import mir2_opt_test: check,run
+
+struct Shape: swap,shared,different,double,divide bool
+
+// Recompute the varying expression in the opposite order. Share one
+// product with a call, exchange both coefficients or vary a second input.
+_loop(ty byte,s Shape) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty,ty])
+ initial=m.edge(1,[0,1,2,3])
+ m.finish(entry,Term{kind=JUMP yes=initial})
+ h=m.code.len
+ header=m.start([ty,ty,ty,ty])
+ zero=m.add(Inst{op=LIT =ty})
+ more=m.add(Inst{op=NE ty=BOOL x=h y=zero})
+ yes=m.edge(2,[h,h+2,h+1,h+3])
+ no=m.edge(3,[h+3])
+ m.finish(header,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=m.start([ty,ty,ty,ty])
+ x=m.add(Inst{op=BIT_XOR =ty x=p y=p+3})
+ y=m.add(Inst{op=BIT_XOR =ty x=p+3 y=if s.different: p+1 else: p})
+ a=if s.divide: m.add(Inst{op=DIV =ty x=x y=p+1 loc=SourceLoc{line=15 col=8}}) else: x
+ left=m.add(Inst{op=MUL =ty x=p+2 y=a})
+ right=if s.double: left else: m.add(Inst{op=MUL =ty x=y y=p+1})
+ if s.shared: _=m.call(1,ty,[left],SourceLoc{line=17 col=3})
+ pair=m.add(Inst{op=ADD =ty x=left y=right})
+ third=m.add(Inst{op=MUL =ty x=x y=p+1})
+ diff=m.add(Inst{op=SUB =ty x=pair y=third})
+ sum=m.add(Inst{op=ADD =ty x=p+3 y=diff})
+ one=m.add(Inst{op=LIT =ty x=1})
+ next=m.add(Inst{op=SUB =ty x=p y=one})
+ back=if s.swap: m.edge(1,[next,p+1,p+2,sum]) else: m.edge(1,[next,p+2,p+1,sum])
+ m.finish(body,Term{kind=JUMP yes=back})
+ end=m.start([ty])
+ m.finish(end,Term{kind=RET value=m.blocks[end].first})
+ m
+
+_exercise(ty byte,s Shape,expect bool) uses alloc panic:
+ use table=signatures.new(2)
+ table.define(0,[ty,ty,ty,ty],ty)
+ table.define(1,[ty],ty)
+ use original=_loop(ty,s)
+ assert(verify.check_body(&original,&table,0)==none)
+ use g=mir2_flow.analyze(&original)
+ use lifted=Mir{}
+ assert(mir2_licm.lift(&original,&g,&lifted)==expect)
+ if expect:
+  assert(verify.check_body(&lifted,&table,0)==none)
+  assert(lifted.blocks[0].term.yes.count==5)
+ use m=_loop(ty,s)
+ check(&m,&table)
+ if expect:
+  products=0
+  for v in m.code:
+   if v.op==MUL: products++
+  assert(products==1)
+ mask=(~(0 as uint))>>(64-width(ty))
+ for n in [0,1,2,15]:
+  for b in [0,1,mask>>1,mask]:
+   args=[n,mask-4,b,mask-9]
+   observed=run(&original,args[..])
+   if expect: assert(run(&lifted,args[..])==observed)
+   assert(run(&m,args[..])==observed)
+
+test "combine invariant coefficients across a wrapping signed or unsigned sum":
+ for ty in [I8,U16,I32,U64,I64]: _exercise(ty,Shape{},true)
+
+test "two uses by the same sum may share one product":
+ _exercise(U8,Shape{double=true},true)
+
+test "leave distinct operands, a changing coefficient and shared products in place":
+ for s in [Shape{swap=true},Shape{shared=true},Shape{different=true},Shape{divide=true}]:
+  _exercise(I64,s,false)

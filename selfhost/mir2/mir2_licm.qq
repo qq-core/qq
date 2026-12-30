@@ -1,6 +1,7 @@
 /// Move total integer expressions to a unique preheader. A value in closed
 /// SSA crosses a block boundary only via an explicit parallel transfer.
 import ir.*
+import mir2_factor
 import mir2_flow: Flow,Link
 import mir2_rewrite: Writer,writer
 import std/vec
@@ -41,7 +42,7 @@ Motion.seed(m const *Mir,g const *Flow,path const []uint,entry,back Edge):
   id=head.first+i
   origin[id]=if origin[m.args[back.first+i]]==id: m.args[entry.first+i] else: ~0
 
-Motion.plan(m const *Mir,g const *Flow,path const []uint,entry,back Link) uses alloc:
+Motion.plan(factors *mir2_factor.Factors,m const *Mir,g const *Flow,path const []uint,entry,back Link) uses alloc:
  if m.blocks[entry.source].term.kind!=JUMP||routes[entry.source].count!=0: return
  for node in path:
   if routes[node].count!=0: return
@@ -72,6 +73,15 @@ Motion.plan(m const *Mir,g const *Flow,path const []uint,entry,back Link) uses a
    tags.push(v.ty)
    count++
    position[id]=count
+  if count>=4||!mir2_factor.scan(factors,m,g,b,origin[..]): continue
+  for id in b.first+b.params..b.end:
+   if count>=4: break
+   if v=factors.coefficient(id,m.code[id]):
+    recipes.push(Recipe{=id =v})
+    if !factors.root(id): continue
+    tags.push(v.ty)
+    count++
+    position[id]=count
  if count==0:
   recipes.truncate(start)
   return
@@ -82,7 +92,7 @@ Motion.plan(m const *Mir,g const *Flow,path const []uint,entry,back Link) uses a
   routes[node]=Route{=count =next first=tags.len-count}
   next=node
 
-Motion.discover(m const *Mir,g const *Flow) uses alloc:
+Motion.discover(factors *mir2_factor.Factors,m const *Mir,g const *Flow) uses alloc:
  use path=vec.new<uint>()
  for header in g.order:
   links=g.predecessors(header)
@@ -92,13 +102,13 @@ Motion.discover(m const *Mir,g const *Flow) uses alloc:
   back=links[1-first]
   if g.rank[entry.source]>=g.rank[header]||g.rank[back.source]<g.rank[header]: continue
   if !_chain(g,header,back.source,&path): continue
-  plan(m,g,path[..],entry,back)
+  plan(factors,m,g,path[..],entry,back)
 
 _edge(m const *Mir,out *Mir,w *Writer,e Edge,route Route,extra const []uint) Edge uses alloc:
  if route.count!=0&&route.next==e.target: return w.transfer(m,out,e,e.target,extra=extra)
  w.transfer(m,out,e,e.target)
 
-Motion.rebuild(m const *Mir,out *Mir) uses alloc:
+Motion.rebuild(factors const *mir2_factor.Factors,m const *Mir,out *Mir) uses alloc:
  use w=writer(m,out)
  use extra=vec.new<uint>()
  for i,b in m.blocks:
@@ -113,7 +123,12 @@ Motion.rebuild(m const *Mir,out *Mir) uses alloc:
     extra.push(out.add(Inst{op=PARAM ty=tags[route.first+k]}))
    out.blocks[block].params+=route.count
   for id in b.first+b.params..b.end:
-   if position[id]!=0: w.ids[id]=extra[position[id]-1]
+   if position[id]!=0:
+    value=extra[position[id]-1]
+    if factors.root(id):
+     v=m.code[id]
+     value=out.add(Inst{op=MUL ty=v.ty x=w.ids[factors.operand(id)] y=value loc=v.loc})
+    w.ids[id]=value
    else:
     value=w.emit(m,out,m.code[id])
     w.ids[id]=value
@@ -130,7 +145,8 @@ Motion.rebuild(m const *Mir,out *Mir) uses alloc:
 pkg lift(m const *Mir,g const *Flow,out *Mir) bool uses alloc:
  use motion=Motion{routes=vec.filled(m.blocks.len,Route{}) origin=vec.filled<uint>(m.code.len,~0)
   position=vec.zeros<uint>(m.code.len)}
- motion.discover(m,g)
+ use factors=mir2_factor.Factors{}
+ motion.discover(&factors,m,g)
  if motion.recipes.len==0: return false
- motion.rebuild(m,out)
+ motion.rebuild(&factors,m,out)
  true

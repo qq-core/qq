@@ -1,0 +1,94 @@
+/// Distribute a shared varying word over loop-invariant coefficients.
+/// Fixed-width integer addition, subtraction and multiplication all wrap
+/// at the same width. Division, casts and shifts are never reassociated.
+import ir.*
+import mir2_flow: Flow
+import mir2_gvn
+import std/vec
+import std/mem
+
+struct Product:
+ varying,coefficient uint
+ nested bool
+
+pkg struct Factors:
+ products Vec<Product>
+ readers Vec<uint>
+ numbers mir2_gvn.Numbers
+
+// Any compatible tree must contain a pair of products at the bottom.
+// Avoid building use counts and value numbers in all other loops.
+_candidate(m const *Mir,b Block) bool:
+ for i in b.first+b.params..b.end:
+  v=m.code[i]
+  if (v.op in ADD,SUB)&&m.code[v.x].op==MUL&&m.code[v.y].op==MUL: return true
+ false
+
+Factors.count(m const *Mir,b Block):
+ for i in b.first+b.params..b.end:
+  v=m.code[i]
+  match v.op:
+   LIT: {}
+   CALL:
+    s=m.calls[v.x].args
+    for j in s.first..s.first+s.count: readers[m.args[j]]++
+   INT_CAST: readers[v.x]++
+   _:
+    readers[v.x]++
+    readers[v.y]++
+ t=b.term
+ if t.kind in RET,BRANCH: readers[t.value]++
+ for arm in 0..successor_count(t):
+  e=m.successor(t,arm)
+  for j in e.first..e.first+e.count: readers[m.args[j]]++
+
+pkg scan(f *Factors,m const *Mir,g const *Flow,b Block,origin const []uint) bool uses alloc:
+ if !_candidate(m,b): return false
+ if f.products.len==0:
+  use next=Factors{products=vec.filled(m.code.len,Product{varying=~0})
+   readers=vec.zeros<uint>(m.code.len)}
+  mem.swap(f,&next)
+ f.collect(m,g,b,origin)
+
+// An identical operand is already a proof. Build value numbers only
+// when two distinct local definitions might compute the same word.
+Factors.same(m const *Mir,g const *Flow,x,y uint) bool uses alloc:
+ if x==y: return true
+ if numbers.local.len==0:
+  use fresh=mir2_gvn.number(m,g)
+  mem.swap(&numbers,&fresh)
+ numbers.local[x]==numbers.local[y]
+
+Factors.collect(m const *Mir,g const *Flow,b Block,origin const []uint) bool uses alloc:
+ count(m,b)
+ found=false
+ for i in b.first+b.params..b.end:
+  v=m.code[i]
+  if v.op==MUL:
+   if origin[v.x]!=~0&&origin[v.y]==~0:
+    products[i]=Product{varying=v.y coefficient=origin[v.x]}
+   elif origin[v.y]!=~0&&origin[v.x]==~0:
+    products[i]=Product{varying=v.x coefficient=origin[v.y]}
+   continue
+  if !(v.op in ADD,SUB): continue
+  x=products[v.x].varying
+  y=products[v.y].varying
+  if x==~0||y==~0: continue
+  // A shared child would still need its original computation in the loop.
+  limit=if v.x==v.y: 2 else: 1
+  if readers[v.x]!=limit||readers[v.y]!=limit: continue
+  if !same(m,g,x,y): continue
+  products[v.x].nested=true
+  products[v.y].nested=true
+  products[i]=Product{varying=x coefficient=i}
+  found=true
+ found
+
+pkg Factors.coefficient(id uint,v Inst) ?Inst:
+ if !(v.op in ADD,SUB)||products[id].varying==~0: return none
+ Inst{op=v.op ty=v.ty x=products[v.x].coefficient y=products[v.y].coefficient loc=v.loc}
+
+pkg Factors.root(id uint) bool:
+ products.len!=0&&products[id].varying!=~0&&!products[id].nested
+
+pkg Factors.operand(id uint) uint: products[id].varying
