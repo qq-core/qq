@@ -69,6 +69,15 @@ test "gzip streaming decode shares one output budget and skips empty writes":
  src=_Source{data="" limit=3}
  assert(_status(&src,&reject,0)==1)
 test "gzip streaming decode stops on a partial write or a reader error":
+ // The next read fails. Deliver the completed member before making that call.
+ member=gzip.compress_str("one")
+ src=_Source{data=member.as_str() limit=1 broken=true};dst=_writer()
+ assert(_status(&src,&dst,3)==4&&dst.data=="one")
+ src.pos=0;reject _Reject
+ assert(_status(&src,&reject,3)==5)
+ member[member.len-8]^=1
+ src=_Source{data=member.as_str() limit=1 broken=true}
+ assert(_status(&src,&reject,3)==3)
  archive,plain=_drain_fixture()
  src=_Source{data=archive.as_str() limit=41};dst=_writer(1)
  assert(_status(&src,&dst,plain.len)==5&&dst.calls==1&&dst.data=="a"&&src.pos<archive.len)
@@ -76,3 +85,7 @@ test "gzip streaming decode stops on a partial write or a reader error":
  assert(_status(&src,&read_dst,plain.len)==4)
  n=read_dst.data.len
  assert(n>0&&n<plain.len&&read_dst.data.as_str()==plain.as_str()[..n])
+ // Finish the stored block without its trailer. The full window must drain first.
+ archive[10]=1
+ src=_Source{data=archive.as_str()[..15+65535] limit=5000 broken=true}
+ assert(_status(&src,&reject,plain.len)==5)
