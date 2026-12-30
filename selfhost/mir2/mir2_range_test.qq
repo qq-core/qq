@@ -1,0 +1,82 @@
+import ir.*
+import types.*
+import signatures
+import mir2_opt_test: check,run
+
+// The two sums use opposite ends of the same unit interval. Also observe
+// the endpoint, which need not be zero on either arm of the entry test.
+_range(ty byte,up,wrap bool,change uint) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty,ty,ty])
+ initial=0
+ if change>=4:
+  lit=m.add(Inst{op=LIT ty=U64 x=change-4})
+  initial=m.add(Inst{op=INT_CAST =ty x=lit})
+ begin=m.edge(1,[1,3,initial,2,4])
+ m.finish(entry,Term{kind=JUMP yes=begin})
+ h=m.code.len
+ header=m.start([ty,ty,ty,ty,ty])
+ compare=if wrap: NE elif up: LT else: GT
+ test_id=m.add(Inst{op=compare ty=BOOL x=h+2 y=h})
+ taken=m.edge(2,[h+2,h+3,h+1,h+4,h])
+ done=m.edge(3,[h+2,h+1,if change>=4: h+1 else: h+3])
+ m.finish(header,Term{kind=BRANCH value=test_id yes=taken no=done})
+ p=m.code.len
+ body=m.start([ty,ty,ty,ty,ty])
+ one=m.add(Inst{op=LIT =ty x=if change==2: 2 else: 1})
+ next=m.add(Inst{op=if up: ADD else: SUB, =ty x=p y=one})
+ scaled=m.add(Inst{op=MUL =ty x=p+3 y=next})
+ a=m.add(Inst{op=ADD =ty x=p+1 y=p})
+ b=m.add(Inst{op=SUB =ty x=p+2 y=scaled})
+ if change==3: _=m.add(Inst{op=DIV =ty x=p+4 y=p loc=SourceLoc{line=12 col=4}})
+ back=m.edge(1,[if change==1: p else: p+4,b,next,a,p+3])
+ m.finish(body,Term{kind=JUMP yes=back})
+ q=m.code.len
+ exit=m.start([ty,ty,ty])
+ mask=m.add(Inst{op=BIT_XOR =ty x=q y=q+1})
+ value=m.add(Inst{op=ADD =ty x=mask y=q+2})
+ m.finish(exit,Term{kind=RET =value})
+ m
+
+_back(m const *Mir) bool:
+ for i,b in m.blocks:
+  if b.term.kind==JUMP&&b.term.yes.target<=i: return true
+ false
+
+test "permuted signed and unsigned intervals preserve both series and the exact endpoint":
+ for ty in [I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty,ty,ty],ty)
+  for up in [false,true]:
+   for wrap in [false,true]:
+    use m=_range(ty,up,wrap,0)
+    use old=_range(ty,up,wrap,0)
+    check(&m,&table)
+    assert(!_back(&m))
+    for lo in [0,3,~7,~0,1<<63,(1<<63)-1]:
+     for steps in [0,1,3,17]:
+      hi=lo+steps
+      args=[if up: lo else: hi,if up: hi else: lo,~17,5,~2]
+      assert(run(&m,args[..])==run(&old,args[..]))
+
+test "a changing endpoint, skipped index or possible division keeps the loop":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64,U64,U64],U64)
+ for change in 1..4:
+  use m=_range(U64,true,false,change)
+  use old=_range(U64,true,false,change)
+  check(&m,&table)
+  assert(_back(&m))
+  assert(run(&m,[0,6,3,7,2])==run(&old,[0,6,3,7,2]))
+
+test "only a zero start removes the offset product for one observed series":
+ use table=signatures.new(1)
+ table.define(0,[I64,I64,I64,I64,I64],I64)
+ for change in [4,5]:
+  use m=_range(I64,true,false,change)
+  use old=_range(I64,true,false,change)
+  check(&m,&table)
+  assert(_back(&m)==(change==5))
+  for bound in [0,1,2,19,~0]:
+   args=[7,bound,3,~0,9]
+   assert(run(&m,args[..])==run(&old,args[..]))

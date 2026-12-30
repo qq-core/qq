@@ -5,6 +5,7 @@ import verify
 import storage: Storage
 import mir2_flow
 import mir2_licm
+import mir2_reduce
 import mir2_gvn
 import mir2_bce
 import mir2_rewrite
@@ -15,13 +16,22 @@ _simplify(m const *Mir,g const *mir2_flow.Flow,out *Mir) bool uses alloc:
  use terms=mir2_bce.branches(m,g,numbers.name[..])
  mir2_rewrite.prune(m,g,numbers.local[..],terms[..],out)
 
+_finish(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,layouts ?const *Storage,out *Mir) bool uses alloc:
+ use reduced=Mir{}
+ if mir2_reduce.shorten(m,g,&reduced):
+  if verify.check_body(&reduced,table,fid,layouts)!=none: return false
+  use updated=mir2_flow.analyze(&reduced)
+  if !_simplify(&reduced,&updated,out): mem.swap(out,&reduced)
+ else: _=_simplify(m,g,out)
+ true
+
 /// Keep the input intact. An empty output means no pass changed the body.
 pkg rewrite(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage,out *Mir) bool uses alloc:
  use g=mir2_flow.analyze(m)
  use lifted=Mir{}
- if mir2_licm.lift(m,&g,&lifted):
-  if verify.check_body(&lifted,table,fid,layouts)!=none: return false
-  use updated=mir2_flow.analyze(&lifted)
-  if !_simplify(&lifted,&updated,out): mem.swap(out,&lifted)
- else: _=_simplify(m,&g,out)
+ if !mir2_licm.lift(m,&g,&lifted): return _finish(m,&g,table,fid,layouts,out)
+ if verify.check_body(&lifted,table,fid,layouts)!=none: return false
+ use updated=mir2_flow.analyze(&lifted)
+ if !_finish(&lifted,&updated,table,fid,layouts,out): return false
+ if out.blocks.len==0: mem.swap(out,&lifted)
  true

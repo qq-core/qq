@@ -9,7 +9,17 @@ import std/vec
 
 pkg struct Observed: value,calls,trap,line uint
 
-_binary(op byte,x,y uint) uint uses panic:
+_extend(ty byte,x uint) uint:
+ if !signed(ty): return x
+ sign=(1 as uint)<<(width(ty)-1)
+ (x^sign)-sign
+
+_binary(op,ty byte,x,y uint) uint uses panic:
+ if signed(ty)&&(op in SHR,DIV,REM):
+  a=_extend(ty,x) as int
+  if op==SHR: return (a>>(y&63)) as uint
+  b=_extend(ty,y) as int
+  return (if op==DIV: a/b else: a%b) as uint
  match op:
   ADD: x+y
   SUB: x-y
@@ -50,8 +60,7 @@ pkg run(m const *Mir,args const []uint) Observed uses alloc panic:
      values[id]=result.calls
     INT_CAST:
      src=m.code[v.x].ty
-     bits=values[v.x]
-     if signed(src)&&bits>=((1 as uint)<<(width(src)-1)): bits|=(~(0 as uint))<<(width(src)-1)
+     bits=_extend(src,values[v.x])
      values[id]=if v.ty==BOOL: (bits!=0) as uint else: bits&((~(0 as uint))>>(64-width(v.ty)))
     _:
      x=values[v.x]
@@ -64,7 +73,7 @@ pkg run(m const *Mir,args const []uint) Observed uses alloc panic:
       result.trap=TRAP_DIV_ZERO
       result.line=v.loc.line
       return result
-     values[id]=_binary(v.op,x,y)&((~(0 as uint))>>(64-width(v.ty)))
+     values[id]=_binary(v.op,v.ty,x,y)&((~(0 as uint))>>(64-width(v.ty)))
   t=b.term
   if t.kind==RET:
    result.value=values[t.value]
@@ -103,6 +112,25 @@ test "unused integer division remains between the original two effects":
  assert(run(&m,[7,1])==good&&run(&m,[7,0])==bad)
  m.calls[0].args.count=2
  assert(!mir2_opt.optimize(&m,&table,0))
+
+test "signed shifts and division preserve negative values and the zero divisor site":
+ for ty in [I8,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty],ty)
+  mask=(~(0 as uint))>>(64-width(ty))
+  for op in [SHR,DIV,REM]:
+   use m=Mir{result=ty}
+   b=m.start([ty,ty])
+   first=m.add(Inst{=op =ty y=1 loc=SourceLoc{line=8 col=2}})
+   again=m.add(Inst{=op =ty y=1 loc=SourceLoc{line=9 col=2}})
+   sum=m.add(Inst{op=ADD =ty x=first y=again})
+   m.finish(b,Term{kind=RET value=sum})
+   input=[mask-6,2]
+   expected=if op==SHR: mask-3 elif op==DIV: mask-5 else: mask-1
+   assert(run(&m,input[..]).value==expected)
+   check(&m,&table)
+   assert(run(&m,input[..]).value==expected)
+   if op!=SHR: assert(run(&m,[mask,0])==Observed{trap=TRAP_DIV_ZERO line=8})
 
 test "a caller may retain the verified input for a second layout choice":
  use table=signatures.new(1)

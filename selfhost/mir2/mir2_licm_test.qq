@@ -1,6 +1,9 @@
 import ir.*
 import types.*
 import signatures
+import mir2_flow
+import mir2_licm
+import verify
 import mir2_opt_test: check,run
 
 // Header parameters (a,b,n,sum) reach the body as (n,b,sum,a).
@@ -40,10 +43,17 @@ test "the latch must preserve each factor and a zero trip cannot divide":
   for divide in [true,false]:
    use m=_loop(swapped,divide)
    use original=_loop(swapped,divide)
+   assert(verify.check_body(&m,&table,0)==none)
+   use g=mir2_flow.analyze(&m)
+   use lifted=Mir{}
+   assert(mir2_licm.lift(&m,&g,&lifted)==!swapped)
+   if !swapped:
+    assert(verify.check_body(&lifted,&table,0)==none)
+    inputs=lifted.blocks[0].term.yes
+    assert(inputs.count==6&&lifted.code[lifted.args[inputs.first+5]].op==ADD)
    check(&m,&table)
-   entry=m.blocks[0]
-   assert((m.code[entry.end-1].op==ADD)==!swapped)
-   if !swapped&&!divide: assert(m.blocks[1].params==3)
    for n in [0,1,2,9]:
     for y in [0,1,~0]:
-     assert(run(&m,[5,y,n])==run(&original,[5,y,n]))
+     ref=run(&original,[5,y,n])
+     if !swapped: assert(run(&lifted,[5,y,n])==ref)
+     assert(run(&m,[5,y,n])==ref)
