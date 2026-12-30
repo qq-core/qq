@@ -3,18 +3,35 @@
   "name": "qq",
   "scopeName": "source.qq",
   "patterns": [
-    { "include": "#comments" },
-    { "include": "#strings" },
-    { "include": "#numbers" },
     { "include": "#declarations" },
-    { "name": "storage.modifier.annotation.qq", "match": "@[ \\t]*[A-Za-z_][A-Za-z_0-9]*" },
-    { "include": "#effects" },
-    { "include": "#keywords" },
-    { "include": "#types" },
-    { "include": "#functions" },
-    { "include": "#operators" }
+    { "include": "#visibility" },
+    { "include": "#structs" },
+    { "include": "#expression" }
   ],
   "repository": {
+    "expression": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#numbers" },
+        { "name": "storage.modifier.annotation.qq", "match": "@[ \\t]*[A-Za-z_][A-Za-z_0-9]*" },
+        { "include": "#effects" },
+        { "include": "#keywords" },
+        { "include": "#types" },
+        { "include": "#functions" },
+        {
+          "match": "(\\??\\.)\\s*(?:(type)(?=\\s*(?:[;,>]|=(?!=)))|(type)\\b)",
+          "captures": {
+            "1": { "name": "keyword.operator.qq" },
+            "2": { "name": "entity.name.type.qq" },
+            "3": { "name": "variable.other.member.qq" }
+          }
+        },
+        { "begin": "\\(", "end": "\\)", "patterns": [{ "include": "#expression" }] },
+        { "begin": "\\{", "end": "\\}", "patterns": [{ "include": "#expression" }] },
+        { "include": "#operators" }
+      ]
+    },
     "comments": {
       "patterns": [
         { "name": "comment.line.documentation.qq", "match": "^\\s*///(?!/).*$" },
@@ -25,18 +42,13 @@
       "name": "constant.character.escape.qq",
       "match": "\\\\([nrt0\\\\\"']|x[0-9a-fA-F]{2})"
     },
-    "braces": {
-      "begin": "\\{",
-      "end": "\\}",
-      "patterns": [{ "include": "#braces" }, { "include": "$self" }]
-    },
     "strings": {
       "patterns": [
-        { "name": "string.quoted.double.raw.qq", "begin": "\\br\"", "end": "\"" },
+        { "name": "string.quoted.double.raw.qq", "begin": "\\br(\\\\?\")", "end": "\\1" },
         {
           "name": "string.quoted.double.interpolated.qq",
-          "begin": "\\bf\"",
-          "end": "\"|$",
+          "begin": "\\bf(\\\\?\")",
+          "end": "\\1|$",
           "patterns": [
             { "include": "#escape" },
             { "name": "constant.character.escape.qq", "match": "\\{\\{|\\}\\}" },
@@ -46,17 +58,19 @@
               "begin": "\\{",
               "end": "\\}",
               "patterns": [
-                { "include": "#braces" },
-                { "name": "constant.other.format.qq", "match": ":(?:\\.[0-9]|[0-9]*[doxXbc]?)(?=\\})" },
-                { "include": "$self" }
+                {
+                  "name": "constant.other.format.qq",
+                  "match": ":(?:\\.[0-9]f?|0[0-9]+[doxXb]?|[0-9]+d|[doxXbc])(?=\\})"
+                },
+                { "include": "#expression" }
               ]
             }
           ]
         },
         {
           "name": "string.quoted.double.qq",
-          "begin": "\"",
-          "end": "\"|$",
+          "begin": "(\\\\?\")",
+          "end": "\\1|$",
           "patterns": [{ "include": "#escape" }]
         },
         {
@@ -75,7 +89,7 @@
       ]
     },
     "declarations": {
-      "match": "^(pub|pkg|extern|fn)\\s+(?:(extern)\\s+)?(?:(fn)\\s+)?(?:(\"[^\"]*\")\\s+)?(!\\s*)?([a-z_]\\w*)(?=\\s*[<(])",
+      "match": "^(pub|pkg|extern|fn)\\s+(?:(extern)\\s+)?(?:(fn)\\s+)?(?:(\"[^\"]*\")\\s+)?(!\\s*)?(?!fn\\b)([a-zA-Z_]\\w*)(?=\\s*(?:<[\\w\\s,]+>\\s*)?\\()",
       "captures": {
         "1": { "name": "keyword.declaration.qq" },
         "2": { "name": "keyword.declaration.qq" },
@@ -84,6 +98,59 @@
         "5": { "name": "keyword.operator.qq" },
         "6": { "name": "entity.name.function.qq" }
       }
+    },
+    "visibility": {
+      "patterns": [
+        {
+          "match": "(?:^|(?<=[;}])[ \\t]*)(pkg)\\b(?=\\s*!\\s*\\w|\\s+(?:(?:struct|packed|enum)\\b|fn\\s*!|(?:fn|const|extern)\\s+\\w))",
+          "captures": { "1": { "name": "keyword.declaration.qq" } }
+        },
+        {
+          "match": "(?:^|(?<=[;}])[ \\t]*)(pkg)(?=\\s+(?!fn\\b)\\w+\\s*(?:<[\\w\\s,]+>\\s*)?(?:\\.\\s*\\w+\\s*(?:<[\\w\\s,]+>\\s*)?)?\\()",
+          "captures": { "1": { "name": "keyword.declaration.qq" } }
+        }
+      ]
+    },
+    "structs": {
+      "begin": "\\b(struct|packed(?:\\s+struct)?)\\s+([A-Za-z_]\\w*)(?=\\s*[:{<])",
+      "beginCaptures": {
+        "1": { "name": "keyword.declaration.qq" },
+        "2": { "name": "entity.name.type.qq" }
+      },
+      "end": "$|(?=\\})|^(?=\\S)(?!//)",
+      "patterns": [
+        { "begin": "\\{", "end": "(?=\\})", "patterns": [{ "include": "#fields" }] },
+        { "begin": ":(?=[ \\t]*(?://|$))", "end": "^(?=\\S)(?!//)", "patterns": [{ "include": "#fields" }] },
+        { "include": "#fields" }
+      ]
+    },
+    "fieldTypes": {
+      "patterns": [
+        {
+          "match": "\\b(?:pkg|readonly)(?=\\s+(?:void|bool|byte|half|word|uint|int|usize|isize|u8|u16|u32|u64|i8)\\b)"
+        },
+        {
+          "match": "\\b(?:pkg|readonly)(?=\\s+(?:i16|i32|i64|f32|f64|str|bytes)\\b)"
+        }
+      ]
+    },
+    "fields": {
+      "patterns": [
+        {
+          "match": "([!|-])\\s*(?:\\{\\s*\\}|(?:pkg|readonly)\\b)",
+          "captures": { "1": { "name": "keyword.operator.qq" } }
+        },
+        { "match": "\\b(?:pkg|readonly)(?=\\s+(?:fn|const)\\b)" },
+        { "name": "keyword.declaration.qq", "match": "\\b(?:pkg|readonly)(?=\\s+\\w+(?:\\s*:|\\s+\\[|\\[\\s*\\]))" },
+        { "match": "\\b(?:pkg|readonly)(?=\\s+(?:_?[A-Z]|\\w+\\s*\\.|\\w+\\[))" },
+        { "include": "#fieldTypes" },
+        {
+          "match": "\\b(?:(readonly)\\s+(?:pkg|readonly)|(pkg)\\s+pkg)\\b",
+          "captures": { "1": { "name": "keyword.declaration.qq" }, "2": { "name": "keyword.declaration.qq" } }
+        },
+        { "name": "keyword.declaration.qq", "match": "\\b(?:pkg|readonly)(?=\\s+\\w+)" },
+        { "include": "#expression" }
+      ]
     },
     "effects": {
       "begin": "\\buses\\b",
@@ -99,6 +166,7 @@
     },
     "keywords": {
       "patterns": [
+        { "name": "keyword.control.qq", "match": "\\btrust\\s+arena\\b" },
         {
           "name": "keyword.control.qq",
           "match": "\\b(if|elif|else|while|for|in|match|return|fail|catch|break|continue|defer|trust)\\b"
@@ -121,7 +189,6 @@
           "match": "\\b(struct|packed|enum|iface|type|const|mut|fn|extern|import|pub|uses|test|as)\\b"
         },
         { "name": "keyword.control.qq", "match": "(?<!\\.)\\bmove(?=\\s*\\|)" },
-        { "name": "keyword.declaration.qq", "match": "^pkg(?=\\s+[A-Za-z_])" },
         { "name": "keyword.declaration.qq", "match": "(?<!\\.)\\b(?:req|ens|inv)(?=\\s+[^=\\s])" },
         { "name": "constant.language.qq", "match": "\\b(true|false|none)\\b" }
       ]
@@ -147,90 +214,107 @@
       "patterns": [
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:arg|alloc|assert|alignof|asm_u32|align_up|args_len)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:arg|alloc|assert|alignof|asm_u32|align_up|args_len|atomic_add|atomic_cas|atomic_sub)\\b"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:atomic_add|atomic_cas|atomic_sub|atomic_load|atomic_xchg)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:atomic_load|atomic_xchg|atomic_store|bswap32|bswap64|clz|ctz|clock_ns|close_fd)\\b"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:atomic_store|bswap32|bswap64|clz|ctz|clock_ns|close_fd)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:cond_new|crc32_u8|cond_free|cond_wait|cpu_count|crc32_u32|crc32_u64|chmod_exec)\\b"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:cond_new|crc32_u8|cond_free|cond_wait|cpu_count|crc32_u32)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:cond_signal|cond_broadcast|comptime_error|cond_wait_timeout|drop_val|exit|eputs|free)\\b"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:crc32_u64|chmod_exec|cond_signal|cond_broadcast)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:file_size|file_sync|file_stat|file_exists|fd_set_nonblock|getenv|load|mkdir|memcpy)\\b"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:comptime_error|cond_wait_timeout|drop_val|exit|eputs|free)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:memzero|mutex_new|mutex_free|mutex_lock|mutex_unlock|open_fd|puts|popcnt|print_u)\\b"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:file_size|file_sync|file_stat|file_exists|fd_set_nonblock)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:print_i|print_f|poll_fds|pread_fd|path_stat|pwrite_fd|realloc|read_fd|run_proc)\\b"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:getenv|load|mkdir|memcpy|memzero|mutex_new|mutex_free)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:remove_file|store|sizeof|seek_fd|sys_udp|sleep_ns|sys_fs_at|sys_rmdir|sys_getpid)\\b"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:mutex_lock|mutex_unlock|open_fd|puts|popcnt|print_u|print_i)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:sys_random|sys_rename|signal_take|sys_reactor|sys_unix_ms|sys_clock_ms|sha256_block)\\b"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:print_f|poll_fds|pread_fd|path_stat|pwrite_fd|realloc)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:sys_read_dir|sys_realpath|sys_path_kind|sys_hash_seed|signal_install)\\b"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:read_fd|run_proc|remove_file|store|sizeof|seek_fd|sys_udp)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:sys_fs_lock_range|sys_reset_child_signal|trap|tcp_accept|tcp_listen|tcp_connect)\\b"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:sleep_ns|sys_fs_at|sys_rmdir|sys_getpid|sys_random)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:thread_join|truncate_fd|thread_spawn|tcp_local_port|umulh|volatile_load)\\b"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:sys_rename|signal_take|sys_reactor|sys_unix_ms|sys_clock_ms)(?=\\s*(?:<[^>]*>)?\\s*\\()"
-        },
-        {
-          "name": "support.function.builtin.qq",
-          "match": "\\b(?:sha256_block|sys_read_dir|sys_realpath|sys_path_kind)(?=\\s*(?:<[^>]*>)?\\s*\\()"
-        },
-        {
-          "name": "support.function.builtin.qq",
-          "match": "\\b(?:sys_hash_seed|signal_install|sys_fs_lock_range)(?=\\s*(?:<[^>]*>)?\\s*\\()"
-        },
-        {
-          "name": "support.function.builtin.qq",
-          "match": "\\b(?:sys_reset_child_signal|trap|tcp_accept|tcp_listen)(?=\\s*(?:<[^>]*>)?\\s*\\()"
-        },
-        {
-          "name": "support.function.builtin.qq",
-          "match": "\\b(?:tcp_connect|thread_join|truncate_fd|thread_spawn)(?=\\s*(?:<[^>]*>)?\\s*\\()"
-        },
-        {
-          "name": "support.function.builtin.qq",
-          "match": "\\b(?:tcp_local_port|umulh|volatile_load|volatile_store|write_fd)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:volatile_store|write_fd)\\b"
         }
       ]
     },
     "functions": {
       "patterns": [
         {
-          "match": "(\\??\\.)\\s*([a-z_]\\w*)(?=\\s*(?:<[^>]*>)?\\s*\\()",
+          "match": "(?:^|(?<=[=({\\[,;:!+*/%&|^~-])|(?<=[^.\\w]return)|(?<=[^.\\w]defer))\\s*(\\()\\s*([a-z_]\\w*)\\s*(\\))(?=\\s*\\()",
           "captures": {
-            "1": { "name": "keyword.operator.qq" },
-            "2": { "name": "entity.name.function.qq" }
+            "2": {
+              "patterns": [
+                {
+                  "include": "#builtins"
+                },
+                {
+                  "name": "entity.name.function.qq",
+                  "match": "[a-z_]\\w*"
+                }
+              ]
+            }
           }
         },
-        { "name": "entity.name.function.qq", "match": "^!?[a-z_]\\w*(?=\\s*(?:<[^>]*>)?\\s*\\()" },
-        { "include": "#builtins" },
-        { "name": "entity.name.function.qq", "match": "\\b[a-z_][a-zA-Z0-9_]*(?=\\s*(<[^>]*>)?\\s*\\()" }
+        {
+          "match": "(\\??\\.)\\s*([a-z_]\\w*)(?=\\s*(?:<(?!<)(?:[\\w\\s.,!?*()\\[\\]]|<(?:[\\w\\s.,!?*()\\[\\]]|<[\\w\\s.,!?*()\\[\\]]+>)+>)+>\\s*)?\\()",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.qq"
+            },
+            "2": {
+              "name": "entity.name.function.qq"
+            }
+          }
+        },
+        {
+          "name": "entity.name.function.qq",
+          "match": "^!?[a-z_]\\w*(?=\\s*(?:<(?!<)(?:[\\w\\s.,!?*()\\[\\]]|<(?:[\\w\\s.,!?*()\\[\\]]|<[\\w\\s.,!?*()\\[\\]]+>)+>)+>\\s*)?\\()"
+        },
+        {
+          "match": "\\b[a-z_][a-zA-Z0-9_]*(?=\\s*(?:<(?!<)(?:[\\w\\s.,!?*()\\[\\]]|<(?:[\\w\\s.,!?*()\\[\\]]|<[\\w\\s.,!?*()\\[\\]]+>)+>)+>\\s*)?\\()",
+          "captures": {
+            "0": {
+              "patterns": [
+                {
+                  "include": "#builtins"
+                },
+                {
+                  "name": "entity.name.function.qq",
+                  "match": "[a-z_]\\w*"
+                }
+              ]
+            }
+          }
+        }
       ]
     },
     "operators": {

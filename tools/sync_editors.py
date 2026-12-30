@@ -21,6 +21,13 @@ TM = f"{CODE}/syntaxes/qq.tmLanguage.json"
 SUBLIME = "editors/sublime/qq.sublime-syntax"
 DEBUG_SCHEMA = "editors/zed/debug_adapter_schemas/qq.json"
 SUBLIME_DEBUG = "editors/sublime/qq-debug.json"
+# Keep the same lookahead for bare calls, methods and builtins in both syntaxes.
+# The longest calls in the library and tests nest three lists, as in vec.new<par.Shared<sync.Chan<uint>>>().
+# Each repetition consumes a type character or a complete nested list. A shift cannot open the first list.
+TYPE_CHAR = r"[\w\s.,!?*()\[\]]"
+INNER = rf"<(?:{TYPE_CHAR}|<{TYPE_CHAR}+>)+>"
+CALL = rf"(?=\s*(?:<(?!<)(?:{TYPE_CHAR}|{INNER})+>\s*)?\()"
+GROUPED = r"(?:^|(?<=[=({\[,;:!+*/%&|^~-])|(?<=[^.\w]return)|(?<=[^.\w]defer))\s*(\()\s*NAME\s*(\))(?=\s*\()"
 QUERIES = {
     "editors/zed/languages/qq": "highlights indents brackets outline runnables",
     "editors/nvim/queries/qq": "highlights indents folds locals textobjects",
@@ -43,14 +50,20 @@ def read(path):
     return path.read_bytes().decode("utf-8")
 
 
+def strip_comments(text, comment="//"):
+    # The grammar and query files can quote their own comment markers.
+    quoted = r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')"""
+    return re.sub(quoted + "|" + comment + r"[^\n]*", r"\1", text)
+
+
 def keywords(root):
     """Follow the lexer lookup. The word and token must agree at each slot, including holes."""
-    lexer = read(root / "selfhost/src/lex.qq")
+    lexer = strip_comments(read(root / "selfhost/src/lex.qq"))
     # Local constants and shared token tables use the same indexed lookup.
     lookup = re.findall(r"^\s*if (\w+)\.ptr\[(\w+)\]\s*==\s*\w+:\s*\w+\s*=\s*(\w+)\.ptr\[\2\] as uint\b", lexer, re.M)
     require(len(lookup) == 1, "Check keyword lookup in lex.qq")
     words_name, _, kinds_name = lookup[0]
-    source = lexer + "\n" + read(root / "selfhost/src/tok.qq")
+    source = lexer + "\n" + strip_comments(read(root / "selfhost/src/tok.qq"))
 
     def table(name):
         matches = re.findall(rf"^(?:pkg )?const {name}\s+\w+\[(\d+)\]\s*=\s*\[([^]]+)\]", source, re.M)
@@ -79,10 +92,9 @@ def ordered(words, preferred):
 
 
 def vocabulary(root):
-    source = read(root / "selfhost/src/tys.qq")
+    source = strip_comments(read(root / "selfhost/src/tys.qq"))
 
     def body(name, module=source):
-        module = re.sub(r"//[^\n]*", "", module)
         match = re.search(rf"^(?:pkg )?{name}\(nm str\) uint:\n((?:[ \t][^\n]*(?:\n|$)|\n)+)", module, re.M)
         require(match, f"Cannot read the compiler's {name} table")
         return match[1]
@@ -98,7 +110,7 @@ def vocabulary(root):
 
     require(re.search(r"^builtin_id\(nm str\) uint:\s*builtin_names\.lookup\(nm\)\s*$", source, re.M),
             "Check the builtin_id lookup in tys.qq")
-    lookup = body("lookup", read(root / "selfhost/src/builtin_names.qq"))
+    lookup = body("lookup", strip_comments(read(root / "selfhost/src/builtin_names.qq")))
     builtins = names(lookup)
     # BI_CAST is internal. The remaining IDs have a callable spelling.
     ids = set(re.findall(r"\bBI_[A-Z0-9_]+", lookup))
@@ -114,12 +126,11 @@ def vocabulary(root):
     control = "if elif else while for in match return fail catch break continue defer trust".split()
     literals = "true false none".split()
     require(set(control + literals) <= reserved, "Check keyword classifications against lex.qq")
-    declarations = reserved.difference(control + literals)
+    kinds = "struct packed enum iface type const mut fn extern import pub uses test as"
     groups = {
         "control": control,
         "literal": literals,
-        "declaration": ordered(declarations, "struct packed enum iface type const mut fn extern import pub uses "
-                                             "test as"),
+        "declaration": ordered(reserved.difference(control + literals), kinds),
         "primitive": ordered(types, "void bool byte half word uint int usize isize "
                                     "u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 str bytes"),
         "builtin": builtins,
@@ -128,21 +139,15 @@ def vocabulary(root):
     return reserved, groups
 
 
-def query_code(text):
-    # Semicolons inside quoted anonymous tokens are part of the query.
-    return re.sub(r'("(?:\\.|[^"\\])*")|;[^\n]*', r'\1', text)
-
-
 def predicate(text, prefix, words):
-    require(query_code(text).count(prefix) == 1, f"Expected one active predicate: {prefix}")
+    require(strip_comments(text, ";").count(prefix) == 1, f"Expected one active predicate: {prefix}")
     names = " ".join(f'"{name}"' for name in words)
     lines = textwrap.fill(names, 112, initial_indent="    ", subsequent_indent="    ")
     return replace(text, re.escape(prefix) + r"[^)]*\)", prefix + "\n" + lines + ")", prefix)
 
 
 def tree_sitter(root, reserved, groups):
-    grammar = read(root / TREE / "grammar.js")
-    grammar = re.sub(r"(?m)^[ \t]*//[^\n]*", "", grammar)
+    grammar = strip_comments(read(root / TREE / "grammar.js"))
     words = set(re.findall(r"(?<!field\()'([a-z][a-z0-9_]*)'", grammar))
     contextual = set("pkg req ens inv arena use with move let".split())
     expected = reserved | contextual | set(groups["effect"]) | {"qq"}
@@ -152,7 +157,7 @@ def tree_sitter(root, reserved, groups):
             "Update the Tree-sitter effect rule for eff_bit in tys.qq")
 
     text = read(root / TREE / "queries/highlights.scm")
-    active = query_code(text)
+    active = strip_comments(text, ";")
     keyword_groups = re.findall(r'\[([^][]+)\] @keyword\b', active)
     tokens = set(re.findall(r'"(\w+)"', " ".join(keyword_groups)))
     tokens.update(re.findall(r'keyword: "(\w+)" @keyword\b', active))
@@ -184,11 +189,16 @@ def chunks(words, limit):
 
 
 def sublime(text, groups):
+    text = replace(text, r"^  call: '[^'\n]+'$", f"  call: '{CALL}'", "Sublime call lookahead")
     active = re.sub(r"(?m)^[ \t]*#[^\n]*", "", text)
-    main = re.search(r"^  main:\n((?:    .+\n)+)", active, re.M)
-    require(main and "    - include: names\n" in main[1], "Missing Sublime names in main")
+    main = re.search(r"^  main:\n    - include: declarations\n    - include: expression\n", active, re.M)
+    body = re.search(r"^  expression:\n((?:    .+\n)+)", active, re.M)
+    require(main and body and "    - include: names\n" in body[1], "Missing Sublime names in expressions")
     rules = re.search(r"^  names:\n((?:    .+\n)+)", active, re.M)
     require(rules, "Missing Sublime names context")
+    grouped = GROUPED.replace("NAME", r"(?:((?x:{{builtin}}))|([a-z_]\w*))")
+    require(rules[1].startswith(f"    - match: '{grouped}'\n") and "2: support.function.builtin.qq\n" in rules[1],
+            "Check grouped Sublime builtin calls")
     for name, values in groups.items():
         if name == "builtin":
             # Extended mode ignores the line breaks between alternatives.
@@ -209,31 +219,39 @@ def sublime(text, groups):
 def textmate(text, groups):
     data = json.loads(text)
     repo = data["repository"]
-    includes = [p.get("include") for p in data["patterns"]]
-    required = ["#comments", "#strings", "#declarations", "#effects", "#keywords", "#types", "#functions"]
+    top = [p.get("include") for p in data["patterns"]]
+    require(top == ["#declarations", "#visibility", "#structs", "#expression"], "Check top-level TextMate syntax rules")
+    includes = [p.get("include") for p in repo["expression"]["patterns"]]
+    required = ["#comments", "#strings", "#effects", "#keywords", "#types", "#functions"]
     require([key for key in includes if key in required] == required, "Missing or reordered TextMate syntax rules")
-    functions = repo["functions"]["patterns"]
-    require(functions[-2].get("include") == "#builtins" and functions[-1].get("name") == "entity.name.function.qq",
-            "TextMate must check builtins before the generic call rule")
-    scopes = {
-        "keyword.control.qq": groups["control"],
-        "keyword.declaration.qq": groups["declaration"],
-        "constant.language.qq": groups["literal"],
-        "storage.type.primitive.qq": groups["primitive"],
-        "storage.modifier.effect.qq": groups["effect"],
-    }
-    for scope, values in scopes.items():
-        group = {"storage.type.primitive.qq": "types", "storage.modifier.effect.qq": "effects"}.get(scope, "keywords")
+    effects = repo["effects"]
+    require(effects.get("begin") == r"\buses\b" and effects.get("applyEndPatternLast") == 1,
+            "TextMate must match effects after uses before ending the list")
+    scopes = (("keywords", "keyword.control.qq", "control"), ("keywords", "keyword.declaration.qq", "declaration"),
+              ("keywords", "constant.language.qq", "literal"), ("types", "storage.type.primitive.qq", "primitive"),
+              ("effects", "storage.modifier.effect.qq", "effect"))
+    for group, scope, name in scopes:
         patterns = repo[group]["patterns"]
         old = [p["match"] for p in patterns if p.get("name") == scope and p.get("match", "").startswith(r"\b(")]
         require(len(old) == 1, f"Cannot identify the TextMate {scope} pattern")
-        match = json.dumps(r"\b(" + "|".join(values) + r")\b")
+        match = json.dumps(r"\b(" + "|".join(groups[name]) + r")\b")
         text = replace(text, re.escape(json.dumps(old[0])), match, scope)
-    patterns = []
-    for row in chunks(groups["builtin"], 60):
-        patterns.append({"name": "support.function.builtin.qq", "match": rf"\b(?:{row})(?=\s*(?:<[^>]*>)?\s*\()"})
-    block = textwrap.indent(json.dumps({"patterns": patterns}, indent=2), "    ").lstrip()
-    text = replace(text, r'^    "builtins": \{\n[\s\S]*?^    \},', '    "builtins": ' + block + ",", "builtins")
+    # Match the call once. Classify the captured name before the ordinary function fallback.
+    function = "entity.name.function.qq"
+    names = [{"include": "#builtins"}, {"name": function, "match": r"[a-z_]\w*"}]
+    calls = [
+        {"match": GROUPED.replace("NAME", r"([a-z_]\w*)"), "captures": {"2": {"patterns": names}}},
+        {"match": r"(\??\.)\s*([a-z_]\w*)" + CALL,
+         "captures": {"1": {"name": "keyword.operator.qq"}, "2": {"name": function}}},
+        {"name": function, "match": r"^!?[a-z_]\w*" + CALL},
+        {"match": r"\b[a-z_][a-zA-Z0-9_]*" + CALL, "captures": {"0": {"patterns": names}}},
+    ]
+    builtins = [{"name": "support.function.builtin.qq", "match": rf"\b(?:{row})\b"}
+                for row in chunks(groups["builtin"], 84)]
+    types = [{"match": rf"\b(?:pkg|readonly)(?=\s+(?:{row})\b)"} for row in chunks(groups["primitive"], 64)]
+    for key, patterns in (("builtins", builtins), ("functions", calls), ("fieldTypes", types)):
+        block = textwrap.indent(json.dumps({"patterns": patterns}, indent=2), "    ").lstrip()
+        text = replace(text, rf'^    "{key}": \{{\n[\s\S]*?^    \}},', f'    "{key}": {block},', key)
     json.loads(text)
     return text
 

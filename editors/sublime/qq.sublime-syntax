@@ -7,11 +7,16 @@ file_extensions: [qq]
 
 variables:
   id: '[A-Za-z_][A-Za-z_0-9]*'
-  call: '(?=\s*(?:<[^();{}<>]*(?:<[^();{}<>]*>[^();{}<>]*)*>)?\s*\()'
+  call: '(?=\s*(?:<(?!<)(?:[\w\s.,!?*()\[\]]|<(?:[\w\s.,!?*()\[\]]|<[\w\s.,!?*()\[\]]+>)+>)+>\s*)?\()'
   control: 'if|elif|else|while|for|in|match|return|fail|catch|break|continue|defer|trust'
   declaration: 'struct|packed|enum|iface|type|const|mut|fn|extern|import|pub|uses|test|as'
   literal: 'true|false|none'
   primitive: 'void|bool|byte|half|word|uint|int|usize|isize|u8|u16|u32|u64|i8|i16|i32|i64|f32|f64|str|bytes'
+  # In readonly Leaf, Leaf is the type. In readonly Leaf: uint or readonly Leaf [2]uint, Leaf is the name.
+  field_name: >-
+    (?x: (?=\s+ (?! (?:fn|const)\b )
+    (?: {{id}} (?: \s*: | \s+\[ | \[\s*\] )
+      | (?! _?[A-Z] | (?:{{primitive}})\b ) {{id}}\b (?! \[ | \s*\. ) )))
   core: 'Box|Cell|SyncCell|Arena'
   effect: 'alloc|mem|io|net|mmio|panic|trap|sync|state|div'
   builtin: |-
@@ -28,10 +33,13 @@ variables:
 
 contexts:
   main:
+    - include: declarations
+    - include: expression
+
+  expression:
     - include: comments
     - include: strings
     - include: numbers
-    - include: declarations
     - include: names
     - include: punctuation
 
@@ -46,14 +54,15 @@ contexts:
         1: punctuation.definition.comment.qq
 
   strings:
-    - match: '\br"'
+    # Format fields can spell their quote delimiters as \".
+    - match: '\br(\\?")'
       scope: punctuation.definition.string.begin.qq
       push:
         - meta_scope: string.quoted.double.raw.qq
-        - match: '"'
+        - match: '\1'
           scope: punctuation.definition.string.end.qq
           pop: true
-    - match: '\bf"'
+    - match: '\bf(\\?")'
       scope: punctuation.definition.string.begin.qq
       push:
         - meta_scope: string.quoted.double.interpolated.qq
@@ -63,7 +72,7 @@ contexts:
           scope: punctuation.section.interpolation.begin.qq
           push: interpolation
         - include: quoted
-    - match: '"'
+    - match: '(\\?")'
       scope: punctuation.definition.string.begin.qq
       push:
         - meta_scope: string.quoted.double.qq
@@ -78,7 +87,7 @@ contexts:
         - include: escapes
 
   quoted:
-    - match: '"'
+    - match: '\1'
       scope: punctuation.definition.string.end.qq
       pop: true
     - include: escapes
@@ -100,18 +109,6 @@ contexts:
     - match: ':(?:\.[0-9]f?|0[0-9]+[doxXb]?|[0-9]+d|[doxXbc])(?=\})'
       scope: constant.other.format.qq
     - include: expression
-
-  expression:
-    - match: '\{'
-      scope: punctuation.section.block.begin.qq
-      push:
-        - match: '\}'
-          scope: punctuation.section.block.end.qq
-          pop: true
-        - include: expression
-    - match: '$'
-      pop: true
-    - include: main
 
   numbers:
     - match: '\b0[xX][0-9a-fA-F_]+\b'
@@ -137,18 +134,75 @@ contexts:
         5: keyword.operator.qq
         6: entity.name.type.qq
         7: entity.name.function.qq
-    - match: '\b(struct|packed(?:\s+struct)?|enum|iface|type)\s+({{id}})'
+    - match: '(?:^|(?<=[;}])[ \t]*)(pkg)\b(?=\s*!\s*\w|\s+(?:(?:struct|packed|enum)\b|fn\s*!|(?:fn|const|extern)\s+\w))'
+      captures:
+        1: keyword.declaration.qq
+    - match: '(?:^|(?<=[;}])[ \t]*)(pkg)(?=\s+(?!fn\b)\w+\s*(?:<[\w\s,]+>\s*)?(?:\.\s*\w+\s*(?:<[\w\s,]+>\s*)?)?\()'
+      captures:
+        1: keyword.declaration.qq
+    - match: '\b(struct|packed(?:\s+struct)?)\s+({{id}})(?=\s*[:{<])'
+      captures:
+        1: keyword.declaration.qq
+        2: entity.name.type.qq
+      push:
+        - match: '\{'
+          scope: punctuation.section.block.begin.qq
+          set:
+            - match: '\}'
+              scope: punctuation.section.block.end.qq
+              pop: true
+            - include: fields
+        - match: ':(?=[ \t]*(?://|$))'
+          scope: punctuation.separator.qq
+          set:
+            - match: '^(?=\S)(?!//)'
+              pop: true
+            - include: fields
+        - match: '$'
+          pop: true
+        - include: fields
+    - match: '\b(struct|enum|iface|type)\s+({{id}})'
       captures:
         1: keyword.declaration.qq
         2: entity.name.type.qq
     - match: '@[ \t]*{{id}}'
       scope: storage.modifier.annotation.qq
 
+  fields:
+    # A callback can end in !{} inside a braced struct.
+    - match: '(!)\s*(\{)\s*(\})'
+      captures:
+        1: keyword.operator.qq
+        2: punctuation.section.block.begin.qq
+        3: punctuation.section.block.end.qq
+    - match: '([!|-])\s*(?:pkg|readonly)\b'
+      captures:
+        1: keyword.operator.qq
+    # In readonly pkg other uint, pkg and other are both field names.
+    - match: '\b((?:pkg\s+)?readonly|pkg){{field_name}}(?:\s+(?:pkg|readonly){{field_name}})?'
+      captures:
+        1: keyword.declaration.qq
+    - include: comments
+    - include: strings
+    - include: numbers
+    - include: names
+    - include: punctuation
+
   names:
+    - match: '(?:^|(?<=[=({\[,;:!+*/%&|^~-])|(?<=[^.\w]return)|(?<=[^.\w]defer))\s*(\()\s*(?:((?x:{{builtin}}))|([a-z_]\w*))\s*(\))(?=\s*\()'
+      captures:
+        1: punctuation.section.group.begin.qq
+        2: support.function.builtin.qq
+        3: variable.function.qq
+        4: punctuation.section.group.end.qq
     - match: '(\??\.)\s*({{id}}){{call}}'
       captures:
         1: punctuation.accessor.qq
         2: variable.function.qq
+    - match: '(\.)\s*(type)(?=\s*(?:[;,>]|=(?!=)))'
+      captures:
+        1: punctuation.accessor.qq
+        2: entity.name.type.qq
     - match: '(\??\.)\s*({{id}})'
       captures:
         1: punctuation.accessor.qq
@@ -184,7 +238,7 @@ contexts:
       scope: keyword.control.qq
     - match: '\b(?:use(?=\s+{{id}})|with(?=\s+[A-Za-z_*(\[]|\s*&)|move(?=\s*\|))'
       scope: keyword.control.qq
-    - match: '\b(?:pkg(?=\s+{{id}})|(?:req|ens|inv)(?=\s+[^=\s]))'
+    - match: '\b(?:req|ens|inv)(?=\s+[^=\s])'
       scope: keyword.declaration.qq
     - match: '\b[a-z_]\w*\s+(\?)?((?:Owned)?Fn)(?=\s*\()'
       captures:
@@ -202,13 +256,19 @@ contexts:
       scope: punctuation.separator.qq
     - match: '\('
       scope: punctuation.section.group.begin.qq
-    - match: '\)'
-      scope: punctuation.section.group.end.qq
+      push:
+        - match: '\)'
+          scope: punctuation.section.group.end.qq
+          pop: true
+        - include: expression
     - match: '\['
       scope: punctuation.section.brackets.begin.qq
     - match: '\]'
       scope: punctuation.section.brackets.end.qq
     - match: '\{'
       scope: punctuation.section.block.begin.qq
-    - match: '\}'
-      scope: punctuation.section.block.end.qq
+      push:
+        - match: '\}'
+          scope: punctuation.section.block.end.qq
+          pop: true
+        - include: expression

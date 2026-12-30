@@ -7,6 +7,44 @@ pub struct Value: n uint
 //  ^^^^^^ keyword.declaration.qq
 //         ^^^^^ entity.name.type.qq
 //                  ^^^^ storage.type.primitive.qq
+struct Row: pkg readonly item Value,readonly Value[2],pkg uint
+//          ^^^ keyword.declaration.qq
+//              ^^^^^^^^ keyword.declaration.qq
+//                                  ^^^^^^^^ - keyword
+//                                                    ^^^ - keyword
+packed struct Grid:
+ readonly Item: uint
+ // <- keyword.declaration.qq
+ pkg readonly data [2]uint
+ // <- keyword.declaration.qq
+//   ^^^^^^^^ keyword.declaration.qq
+struct Names {cb OwnedFn() uint!{},readonly pkg other uint}
+//                                 ^^^^^^^^ keyword.declaration.qq
+//                                          ^^^ - keyword
+//                                                        ^ punctuation.section.block.end.qq
+struct Callback {cb OwnedFn() uint!Done|readonly uses io,pkg x uint}
+//                                      ^^^^^^^^ - keyword
+//                                                       ^^^ keyword.declaration.qq
+type Errors=bad|readonly
+struct Filter {cb OwnedFn() uint!Errors-readonly uses io}
+//                                      ^^^^^^^^ - keyword
+pkg Value.type() uint: n
+// <- keyword.declaration.qq
+pkg uint=8
+// <- - keyword
+dispatch(
+pkg OwnedFn() !{}
+// <- - keyword
+//  ^^^^^^^ storage.type.core.qq
+) uint uses alloc: 0
+walk<T>():
+ for f in T.fields:
+  if f.type.kind=="struct": walk<f.type>()
+//     ^^^^ variable.other.member.qq
+//                                 ^^^^ entity.name.type.qq
+read_names(pkg uint,readonly Value) uint: pkg+readonly.n
+//         ^^^ - keyword
+//                  ^^^^^^^^ - keyword
 Value.load() uint: n
 //    ^^^^ entity.name.function.qq - support.function.builtin
 read<T>(x T) T: x
@@ -15,10 +53,16 @@ apply<T>(f Fn(T) T,g OwnedFn(T) T,x T) T: f(g(x))
 //         ^^ storage.type.core.qq - variable.function
 //                   ^^^^^^^ storage.type.core.qq - variable.function
 Value.Fn(x uint) uint: n+x
-OwnedFn(x uint) uint: x
+pkg OwnedFn(x uint) uint: x
+// <- keyword.declaration.qq
+//  ^^^^^^^ entity.name.function.qq
 caller(v Value) uint: v.Fn(OwnedFn(3))
 //                      ^^ variable.function.qq - storage.type.core
 //                         ^^^^^^^ variable.function.qq - storage.type.core
+chain(f Fn(uint) Fn(bool) bool,assert uint) bool: f(assert)(true)
+//                                                  ^^^^^^ - support.function.builtin
+invoke(f Fn(uint) uint) uint: (f)(1)
+//                             ^ variable.function.qq
 main() uint uses alloc io:
 //          ^^^^ keyword.declaration.qq
 //               ^^^^^ storage.modifier.effect.qq
@@ -29,6 +73,10 @@ end\n"
 // ^^ string.quoted.double.raw.qq - constant.character.escape
  v=Value{n=0x2a}
 //         ^^^^ constant.numeric.hex.qq
+ (assert)(v.n==0x2a)
+ // <- punctuation.section.group.begin.qq
+//^^^^^^ support.function.builtin.qq
+//      ^ punctuation.section.group.end.qq
  n=read<uint>(v.load())
 // ^^^^ variable.function.qq
 //              ^^^^ variable.function.qq - support.function.builtin
@@ -42,8 +90,25 @@ end\n"
 //                                         ^^^^ string.quoted.double.qq - keyword.control
 //                                                         ^^^^ constant.other.format.qq
 //                                                                 ^^ constant.character.escape.qq
+ puts(f"{str.eq(\"}\",\"}\")} n={\"hi\".len:04}\n")
+//              ^^^^^ string.quoted.double.qq
+//                           ^^^ string.quoted.double.interpolated.qq
+//                                      ^^^ variable.other.member.qq
+//                                         ^^^ constant.other.format.qq
+ puts(f"{str.eq(
+  "ok", "ok"
+//^^^^ meta.interpolation.qq string.quoted.double.qq
+ )}\n")
+//^ punctuation.section.interpolation.end.qq
+ puts(f"{str.eq(r\"abc
+   } // )xyz\", \"ok\")} {f\"{2:04}\"}")
+// ^^^^^^^^^^ string.quoted.double.raw.qq - comment
+//              ^^^^^^ string.quoted.double.qq
+//                     ^ punctuation.section.interpolation.end.qq
+//                             ^^^ constant.other.format.qq
+//                                    ^ punctuation.definition.string.end.qq - meta.interpolation
  assert(raw.len>0&&n==0o52)
- // <- support.function.builtin.qq
+ // <- support.function.builtin.qq - meta.interpolation - string
 //          ^^^ variable.other.member.qq
 //                    ^^^^ constant.numeric.octal.qq
  c='\x2a'
@@ -54,3 +119,12 @@ end\n"
 //                 ^^^^^^^^ constant.numeric.binary.qq
 //                           ^^^^^^ keyword.control.qq
  1
+struct Wrap<T>: value T
+keep<T>(v T) T: v
+probe(load,y,z,n uint) uint:
+ item=keep<Wrap<Wrap<uint>>>(Wrap<Wrap<uint>>{value=Wrap<uint>{value=7}})
+//    ^^^^ variable.function.qq
+ if load < y&&z > (n): return item.value.value
+//  ^^^^ - support.function.builtin - variable.function
+ load <<y>>(n)
+//^^^ - support.function.builtin - variable.function

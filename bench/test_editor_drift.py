@@ -6,6 +6,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -35,11 +36,63 @@ def check_launch_options(package):
         sync.require(constraints(code[name]) == constraints(schema), f"Debugger launch constraints differ for {name}")
 
 
+def check_syntax():
+    repo = json.loads(sync.read(ROOT / sync.TM))["repository"]
+    # In f"{str.eq(\"}\",\"}\")}", the first closing brace is part of a quoted string.
+    strings = repo["strings"]["patterns"]
+    for prefix, kind in (("", ""), ("r", ".raw"), ("f", ".interpolated")):
+        for delim in ('"', r'\"'):
+            opener = prefix + delim
+            rule = next((s for s in strings if "begin" in s and re.match(s["begin"], opener)), {})
+            match = re.fullmatch(rule.get("begin", ""), opener)
+            end = r"\1" if prefix == "r" else r"\1|$"
+            sync.require(rule.get("name") == f"string.quoted.double{kind}.qq" and rule.get("end") == end
+                         and not rule.get("applyEndPatternLast") and match and match.groups() == (delim,),
+                         f"Check the matching quote delimiter for {opener}")
+    formats = [p["match"] for s in strings for field in s.get("patterns", []) for p in field.get("patterns", [])
+               if p.get("name") == "constant.other.format.qq"]
+    spec = re.search(r"^    - match: '([^']+)'\n      scope: constant\.other\.format\.qq$",
+                     sync.read(ROOT / sync.SUBLIME), re.M)
+    sync.require(spec and formats == [spec[1]] and re.match(spec[1], ":.1f}"), "Check format suffix highlighting")
+
+    # pkg starts a declaration in pkg get(), but names the constant in pkg uint=8.
+    package = [rule["match"] for rule in repo["visibility"]["patterns"]]
+    sublime = sync.read(ROOT / sync.SUBLIME)
+    sync.require(package and all(f"    - match: '{pattern}'\n" in sublime for pattern in package),
+                 "Package visibility differs between TextMate and Sublime")
+    for text, expected in (("pkg uint=8", False), ("pkg fn(uint) uint", False), ("pkg const []uint", False),
+                           ("pkg Value<uint>", False), ("pkg fn get()", True), ("pkg!read()", True),
+                           ("x=1; pkg Value<T>.get()", True), ("pkg const LIMIT=8", True)):
+        visible = any(re.search(pattern, text) for pattern in [repo["declarations"]["match"], *package])
+        sync.require(visible == expected, f"Incorrect package visibility: {text}")
+
+    functions = repo["functions"]["patterns"]
+    choices = functions[-1]["captures"]["0"]["patterns"]
+    sync.require(choices[0].get("include") == "#builtins" and choices[1].get("name") == "entity.name.function.qq",
+                 "TextMate must check builtins before the generic call rule")
+    # A callback parameter can look exactly like a package declaration on its own line.
+    groups = {p["begin"]: p for p in repo["expression"]["patterns"] if "begin" in p}
+    for begin, end in ((r"\(", r"\)"), (r"\{", r"\}")):
+        rule = groups.get(begin, {})
+        sync.require(rule.get("end") == end and rule.get("patterns") == [{"include": "#expression"}],
+                     f"Check nested TextMate expressions after {begin}")
+    fields = [rule.get("include") for rule in repo["fields"]["patterns"]]
+    sync.require("#fieldTypes" in fields and fields[-1] == "#expression", "Missing TextMate field type checks")
+    calls = [re.compile(rule["match"]) for rule in functions]
+    for text, expected in ((" (assert)(true)", " (assert)"), (" f(assert)(true)", "f"), (" (x.assert)(true)", None),
+                           (" x=keep<Wrap<uint>>(v)", "keep"), (" x=vec.new<par.Shared<sync.Chan<uint>>>()", ".new"),
+                           (" x=load <<y>>(n)", None),
+                           (" if load < y&&z > (n):", None), (" if load < y // z > (n)", None)):
+        found = next((m[0] for p in calls if (m := p.search(text))), None)
+        sync.require(found == expected, f"Incorrect call highlight: {text}")
+
+
 def check_sources():
     changed = sync.drift(ROOT)
     sync.require(not changed, f"Run python3 -B tools/sync_editors.py --sync for {', '.join(changed)}")
     package = json.loads(sync.read(ROOT / sync.CODE / "package.json"))
     check_launch_options(package)
+    check_syntax()
     hook = package["scripts"].get("postpackage", "")
     sync.require("bench/test_editor_drift.py --vsix qq.vsix" in hook, "Missing VSIX release check")
 
@@ -88,6 +141,9 @@ def check_repairs(root):
     change(root, tags, '"u16"', '"other"')
     change(root, highlight, '"assert"', '"absent"')
     change(root, sync.TM, "if|elif|else", "if|else")
+    change(root, sync.TM, "void|bool|byte|", "byte|")
+    change(root, sync.TM, '"#builtins"', '"#hidden"')
+    change(root, sync.SUBLIME, "(?!<)", "")
     change(root, sync.SUBLIME, "atomic_cas|", "")
     change(root, sync.SUBLIME, "u16|", "")
     nvim = "editors/nvim/queries/qq/folds.scm"
@@ -125,9 +181,12 @@ def check_repairs(root):
         ("selfhost/src/tys.qq", "builtin_names.lookup(nm)", "0", "builtin_id lookup"),
         ("selfhost/src/builtin_names.qq", "BI_ASSERT", "0 // BI_ASSERT", "lookup table"),
         (sync.TM, '"#keywords"', '"#hidden"', "TextMate syntax rules"),
-        (sync.TM, '"#builtins"', '"#hidden"', "before the generic call"),
+        (sync.TM, '"applyEndPatternLast": 1', '"applyEndPatternLast": 0', "match effects"),
+        (sync.TM, r'"begin": "\\buses\\b"', r'"begin": "\\bother\\b"', "match effects"),
         (sync.SUBLIME, "    - include: names", "    # - include: names", "Sublime names"),
-        (sync.SUBLIME, "{{builtin}}", "{{missing}}", "Unused Sublime"),
+        (sync.SUBLIME, "{{builtin}}", "{{missing}}", "grouped Sublime builtin"),
+        (sync.SUBLIME, "2: support.function.builtin.qq", "2: variable.function.qq", "grouped Sublime builtin"),
+        (sync.SUBLIME, "{{builtin}}){{call}}", "{{missing}}){{call}}", "Sublime must check builtins"),
         (highlight, '  "packed"', '  ; "packed"', "packed"),
         (highlight, "(#any-of? @function.builtin", "; (#any-of? @function.builtin", "active predicate"),
         (tags, "(#not-any-of? @name", "; (#not-any-of? @name", "active predicate"),
@@ -149,6 +208,10 @@ def check_repairs(root):
     syntax.write_bytes(original[sync.SUBLIME])
 
     # A comment or blank line inside a lookup must not truncate its table.
+    change(root, f"{tree}/grammar.js", "name: 'qq',", "name: 'qq', // 'ignored'")
+    sources = ("selfhost/src/lex.qq", "selfhost/src/tok.qq")
+    table = next(name for name in sources if ",TK_IMPORT," in sync.read(root / name))
+    change(root, table, ",TK_IMPORT,", ",TK_IMPORT, // import\n ")
     header = "scalar_by_name(nm str) uint:\n"
     change(root, "selfhost/src/tys.qq", header, header + ' // nm == "ignored"\n\n')
     sync.require(not sync.drift(root), "Compiler table layout changed the syntax definitions")
@@ -163,10 +226,7 @@ def check_repairs(root):
     change(root, f"{tree}/grammar.js", "'iface'", "'other'")
     expect_rejection(lambda: sync.drift(root, sync=True), "iface")
     # Change a slot in the active table, keeping the token declaration intact.
-    for name in ("selfhost/src/lex.qq", "selfhost/src/tok.qq"):
-        if ",TK_IMPORT," in sync.read(root / name):
-            change(root, name, ",TK_IMPORT,", ",TK_OTHER,")
-            break
+    change(root, table, ",TK_IMPORT,", ",TK_OTHER,")
     expect_rejection(lambda: sync.drift(root), "Keyword tables disagree")
 
 
