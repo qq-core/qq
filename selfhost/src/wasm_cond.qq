@@ -180,28 +180,14 @@ emit_coalesce(g *WGen, ex Expr, ty, dst uint) uses alloc mem:
 
 try_range_cond(g *WGen, eid uint, neg bool) bool uses alloc mem:
  ex = g.sm.ctx.exprs[eid]
- if ex.kind != EK_CHAINED || ex.d != 2: return false
- v0 = g.sm.ctx.ids[ex.a]; v1 = g.sm.ctx.ids[ex.a + 1]; v2 = g.sm.ctx.ids[ex.a + 2]
- o1 = g.sm.ctx.ids[ex.c]; o2 = g.sm.ctx.ids[ex.c + 1]
- a = v0; b = v2; lt1 = o1 == BO_LT; lt2 = o2 == BO_LT
- if (o1 == BO_GE || o1 == BO_GT) && (o2 == BO_GE || o2 == BO_GT) { a = v2; b = v0; lt1 = o2 == BO_GT; lt2 = o1 == BO_GT }
- elif !((o1 == BO_LE || o1 == BO_LT) && (o2 == BO_LE || o2 == BO_LT)): return false
- c1 = g.sm.unify(g.sm.einfo[v0].ty, g.sm.einfo[v1].ty); c2 = g.sm.unify(g.sm.einfo[v1].ty, g.sm.einfo[v2].ty)
- if c1 != c2: return false
- t = g.sm.tys[c1]
- if t.kind != K_INT: return false
- ca = const_u64(g.sm, a); cb = const_u64(g.sm, b)
- if !ca.ok || !cb.ok: return false
- lo = norm_const(ca.v, t); hi = norm_const(cb.v, t); sg = t.flag
- min_v = if sg: 0x8000000000000000 else: 0; max_v = if sg: 0x7fffffffffffffff else: 0xffffffffffffffff
- empty = false
- if lt1 { if lo == max_v: empty = true else: lo++ }
- if lt2 { if hi == min_v: empty = true else: hi-- }
- if !empty && (if sg: (lo as int) > (hi as int) else: lo > hi): empty = true
- if empty { wasm_expr.emit_val(g, v1, NO); wasm_enc.op(&g.b, DROP); i32c(&g.b, (if neg: 1 else: 0) as int); return true }
- span = hi - lo
- if span == 0xffffffffffffffff { wasm_expr.emit_val(g, v1, NO); wasm_enc.op(&g.b, DROP); i32c(&g.b, (if neg: 0 else: 1) as int); return true }
- wasm_expr.emit_val(g, v1, NO)
+ r=mirv2_interval.common(g.sm,ex) else: return false
+ wasm_expr.emit_val(g,r.mid,NO)
+ // An open bound beyond a word extreme also describes an empty interval.
+ if r.mode!=1:
+  wasm_enc.op(&g.b,DROP)
+  i32c(&g.b,((r.mode==2)!=neg) as int)
+  return true
+ lo=r.lo;span=r.span
  if lo != 0 { i64c(&g.b, lo); wasm_enc.op(&g.b, I64_SUB) }
  i64c(&g.b, span); wasm_enc.op(&g.b, if neg: I64_GT_U else: I64_LE_U)
  true

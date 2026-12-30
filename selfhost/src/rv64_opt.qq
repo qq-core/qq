@@ -277,10 +277,10 @@ pkg try_chained(g *RGen,values,ops uint,on_true bool,brs *Vec<uint>) bool uses a
  if sm.is_float(t0)||sm.is_float(t1)||sm.is_float(t2)||xr==0: return false
  op1=sm.ctx.ids[ops];op2=sm.ctx.ids[ops+1]
  u1=sm.unify(t0,t1);u2=sm.unify(t1,t2)
- c0=const_u64(sm,v0);c2=const_u64(sm,v2)
- if c0.ok&&c2.ok&&u1==u2:
-  if (op1 in BO_LE,BO_LT)&&(op2 in BO_LE,BO_LT)&&_try_br_range(g,xr,u1,c0.v,c2.v,op1==BO_LT,op2==BO_LT,on_true,brs): return true
-  if (op1 in BO_GE,BO_GT)&&(op2 in BO_GE,BO_GT)&&_try_br_range(g,xr,u1,c2.v,c0.v,op2==BO_GT,op1==BO_GT,on_true,brs): return true
+ if u1==u2:
+  if p=mirv2_interval.ordered(v0,v1,v2,op1,op2):
+   a=const_u64(sm,p.low);b=const_u64(sm,p.high)
+   if a.ok&&b.ok&&_try_br_range(g,xr,u1,a.v,b.v,p.open_low,p.open_high,on_true,brs): return true
  if on_true||!rv_branch.try_cmp(g,op1,v0,v1,false,brs): return false
  if !rv_branch.try_cmp(g,op2,v1,v2,false,brs):
   // The last operand can change the pinned middle value.

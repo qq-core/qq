@@ -144,8 +144,8 @@ try_bin_opt(g *XGen,op,lhs,rhs,cty,node uint) bool uses alloc mem:
  if x64_opt4.try_bin_rhs_fast(g,op,lhs,rhs,cty): return true
  _try_cmp_rhs(g, op, lhs, rhs, cty) || x64_scalar_rhs.try_emit(g, op, lhs, rhs, cty)
 
-_emit_br_chained(g *XGen, ex Expr, on_true bool) bool uses alloc mem:
- v1,lo,span=x64_cmov.chained_range(g.sm,ex)
+_emit_br_chained(g *XGen,cond uint,on_true bool) bool uses alloc mem:
+ v1,lo,span=x64_cmov.chained_range(g.sm,cond)
  if v1==NO||!fits_i32(span): return false
  xr = _lhs_reg(g, v1)
  if lo == 0: g.a.cmp_i(xr, span as int) else { g.a.lea(R10, xr, (0 - lo) as int); g.a.cmp_i(R10, span as int) }
@@ -197,7 +197,7 @@ emit_br_list(g *XGen, cond uint, on_true bool) uses alloc mem:
  if k == EK_BOOL { if ex.flag == on_true: g.brs.push(g.a.jmp_rel32()); return }
  if k == EK_CALL && x64_inl.try_inline_br_call(g, cond, on_true): return
  if k == EK_UNARY && ex.a == UO_NOT { emit_br_list(g, ex.b, !on_true); return }
- if k == EK_CHAINED && _emit_br_chained(g, ex, on_true): return
+ if k==EK_CHAINED&&_emit_br_chained(g,cond,on_true): return
  if k == EK_IN && _emit_br_in(g, ex, on_true): return
  if k == EK_BINARY && (ex.a == BO_LAND || ex.a == BO_LOR):
   if (ex.a == BO_LAND) != on_true { emit_br_list(g, ex.b, on_true); emit_br_list(g, ex.c, on_true); return }

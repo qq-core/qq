@@ -1,0 +1,31 @@
+/// Normalize two comparisons only for callers that can prove both endpoints constant.
+import ast.*
+
+pkg struct Chain: low,mid,high uint,open_low,open_high bool
+
+pkg chain(sm const *tys.Sema,ex Expr,ascending bool=false) ?Chain:
+ if ex.kind!=EK_CHAINED||ex.d!=2: return none
+ ids=&sm.ctx.ids
+ ordered(ids[ex.a],ids[ex.a+1],ids[ex.a+2],ids[ex.c],ids[ex.c+1],ascending)
+
+pkg ordered(l,m,r,a,b uint,ascending bool=false) ?Chain:
+ if (a in BO_LT,BO_LE)&&(b in BO_LT,BO_LE): return Chain{l,m,r,a==BO_LT,b==BO_LT}
+ if !ascending&&(a in BO_GT,BO_GE)&&(b in BO_GT,BO_GE): return Chain{r,m,l,b==BO_GT,a==BO_GT}
+ none
+
+pkg Chain.bounds(lo,hi *uint,signed bool) uint: interval_bounds(lo,hi,open_low,open_high,signed)
+
+pkg struct Interval: mid,lo,span,mode uint,signed bool
+
+// Keep the original operand order for type unification, even on a descending chain.
+pkg common(sm *tys.Sema,ex Expr) ?Interval:
+ p=chain(sm,ex) else: return none
+ xt=sm.einfo[p.mid].ty
+ ty=sm.unify(sm.einfo[sm.ctx.ids[ex.a]].ty,xt)
+ if ty!=sm.unify(xt,sm.einfo[sm.ctx.ids[ex.a+2]].ty)||!sm.is_int(ty): return none
+ a=bk_util.const_u64(sm,p.low);b=bk_util.const_u64(sm,p.high)
+ if !a.ok||!b.ok: return none
+ t=sm.tys[ty]
+ lo=bk_util.norm_const(a.v,t);span=bk_util.norm_const(b.v,t)
+ mode=p.bounds(&lo,&span,t.flag)
+ Interval{p.mid,lo,span,mode,t.flag}

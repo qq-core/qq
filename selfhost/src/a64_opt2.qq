@@ -213,21 +213,23 @@ emit_memmove_small(g *AGen, dst, src, n uint) uses alloc:
 pkg emit_move(g *AGen,dst,src,n uint) uses alloc:
  if n <=MAX_INLINE_MOVE: emit_memmove_small(g,dst,src,n) else: emit_copy(g,dst,src,n)
 
-_try_br_chained(g *AGen, ex Expr, on_true bool) bool uses alloc mem:
- sm = g.sm; if ex.b <= ex.d: return false
- if ex.d == 2:
-  op0 = sm.ctx.ids[ex.c]; op1 = sm.ctx.ids[ex.c + 1]
-  if (op0 == BO_LE || op0 == BO_LT) && (op1 == BO_LE || op1 == BO_LT):
-   v0 = sm.ctx.ids[ex.a]; v1 = sm.ctx.ids[ex.a + 1]; v2 = sm.ctx.ids[ex.a + 2]
-   if sm.tys[sm.einfo[v0].ty].kind == tys.K_INT && sm.tys[sm.einfo[v1].ty].kind == tys.K_INT && sm.tys[sm.einfo[v2].ty].kind == tys.K_INT:
-    lo = a64_reg.small_imm(sm, v0); hi = a64_reg.small_imm(sm, v2)
-    if lo <= 0xfff && hi <= 0xfff:
-     mode = interval_bounds(&lo, &hi, op0 == BO_LT, op1 == BO_LT, false)
-     if mode == INTERVAL_DECLINED: return false
-     if mode != 0:
-      vr = a64_reg.pinned_read(g, v1); if vr == 0: a64_expr.emit_val(g, v1, 0)
-      if lo == 0: g.a.cmp_imm(vr, hi) else { g.a.sub_imm(16, vr, lo); g.a.cmp_imm(16, hi) }
-      g.brs.push((g.a.reserve() << 10) | ((if on_true: CC_LS else: CC_HI) << 5)); return true
+pkg small_interval(sm *tys.Sema,eid uint,branch bool) (uint,uint,uint,uint):
+ p=mirv2_interval.chain(sm,sm.ctx.exprs[eid],ascending=true) else: return (NO,0,0,0)
+ if sm.tys[sm.einfo[p.mid].ty].kind!=tys.K_INT: return (NO,0,0,0)
+ if branch&&(sm.tys[sm.einfo[p.low].ty].kind!=tys.K_INT||sm.tys[sm.einfo[p.high].ty].kind!=tys.K_INT): return (NO,0,0,0)
+ lo=a64_reg.small_imm(sm,p.low);span=a64_reg.small_imm(sm,p.high)
+ if lo>0xfff||span>0xfff: return (NO,0,0,0)
+ mode=p.bounds(&lo,&span,false)
+ (p.mid,lo,span,mode)
+
+_try_br_chained(g *AGen,cond uint,on_true bool) bool uses alloc mem:
+ sm=g.sm;ex=sm.ctx.exprs[cond];if ex.b <=ex.d: return false
+ mid,lo,span,mode=small_interval(sm,cond,true)
+ if mode==INTERVAL_DECLINED: return false
+ if mode!=0:
+  vr=a64_reg.pinned_read(g,mid);if vr==0: a64_expr.emit_val(g,mid,0)
+  if lo==0: g.a.cmp_imm(vr,span) else {g.a.sub_imm(16,vr,lo);g.a.cmp_imm(16,span)}
+  g.brs.push((g.a.reserve()<<10)|((if on_true: CC_LS else: CC_HI)<<5));return true
  for j..(ex.d + 1) { tj = sm.einfo[sm.ctx.ids[ex.a + j]].ty; if !is_scalar(sm, tj) || sm.is_float(tj): return false }
  sk = g.brs.len; v0 = sm.ctx.ids[ex.a]; pt = sm.einfo[v0].ty; pv_r = a64_reg.pinned_read(g, v0); ps = 0
  if pv_r == 0 { a64_expr.emit_val(g, v0, 0); ps = alloc_tmp(g, 8); st64_fp(g, 0, ps) }
@@ -253,7 +255,7 @@ emit_br_list(g *AGen, cond uint, on_true bool) uses alloc mem:
   sk = g.brs.len; emit_br_list(g, ex.b, !on_true); mid = g.brs.len; emit_br_list(g, ex.c, on_true); here = g.a.words.len
   for i in sk..mid: a64_opt.patch_br_word(&g.a, g.brs[i], here)
   drop = mid - sk; if drop > 0 { for i in mid..g.brs.len { g.brs[i - drop] = g.brs[i] }; g.brs.len -= drop }; return
- if k == EK_CHAINED && ex.d > 0 && _try_br_chained(g, ex, on_true): return
+ if k==EK_CHAINED&&ex.d > 0&&_try_br_chained(g,cond,on_true): return
  if k == EK_IN && ex.c > 0 && try_br_in(g, ex, on_true): return
  if k == EK_CALL && sm.einfo[cond].ty == tys.T_BOOL && a64_inl.try_inline_br_call(g, cond, on_true): return
  if k == EK_BINARY && (ex.a == BO_EQ || ex.a == BO_NE) && sm.is_str_like(sm.einfo[ex.b].ty) && a64_opt5.try_br_short_str(g, ex.a, ex.b, ex.c, on_true): return

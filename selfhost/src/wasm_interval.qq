@@ -43,20 +43,7 @@ pkg recognize(g *WGen,cond,s uint,single bool) IvalArm:
   if t.kind!=K_INT: return IvalArm{}
   v=wasm_reg.norm_const(cv,t)
   return IvalArm{ok=true sg=t.flag inc=inc xlid=x dst_wl=dst_wl lo=v hi=v}
- if k==EK_CHAINED&&ex.d==2:
-  v0=sm.ctx.ids[ex.a];v1=sm.ctx.ids[ex.a+1];v2=sm.ctx.ids[ex.a+2]
-  o1=sm.ctx.ids[ex.c];o2=sm.ctx.ids[ex.c+1]
-  x=_promoted(g,v1,dst)
-  if x==NO: return IvalArm{}
-  a=v0;b=v2;lt1=o1==BO_LT;lt2=o2==BO_LT
-  if (o1==BO_GE||o1==BO_GT)&&(o2==BO_GE||o2==BO_GT) {a=v2;b=v0;lt1=o2==BO_GT;lt2=o1==BO_GT}
-  elif !((o1==BO_LE||o1==BO_LT)&&(o2==BO_LE||o2==BO_LT)): return IvalArm{}
-  xt=sm.einfo[v1].ty;c1=sm.unify(sm.einfo[v0].ty,xt);c2=sm.unify(xt,sm.einfo[v2].ty)
-  if c1!=c2: return IvalArm{}
-  t=sm.tys[c1];if t.kind!=K_INT: return IvalArm{}
-  ca=wasm_reg.const_u64(sm,a);cb=wasm_reg.const_u64(sm,b)
-  if !ca.ok||!cb.ok: return IvalArm{}
-  lo=wasm_reg.norm_const(ca.v,t);span=wasm_reg.norm_const(cb.v,t);sg=t.flag
-  if interval_bounds(&lo,&span,lt1,lt2,sg)!=1: return IvalArm{}
-  return IvalArm{ok=true sg=sg inc=inc xlid=x dst_wl=dst_wl lo=lo hi=lo+span}
+ if r=mirv2_interval.common(sm,ex):
+  x=_promoted(g,r.mid,dst)
+  if x!=NO&&r.mode==1: return IvalArm{ok=true sg=r.signed inc=inc xlid=x dst_wl=dst_wl lo=r.lo hi=r.lo+r.span}
  IvalArm{}
