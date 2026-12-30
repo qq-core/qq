@@ -108,9 +108,9 @@ _s_if_ret_false(sm *Sema,cond uint) uint uses alloc:
  _s_if(sm,cond,no)
 
 // A shared helper's nested call belongs to the field declaration.
-_field_site(sm const *Sema,a uint) SourceLoc:
+_field_site(sm const *Sema,a uint,origin SourceLoc) SourceLoc:
  info=&sm.einfo[a]
- if info.rk!=RK_FIELD||sm.structs[info.r1].module==NO: return SourceLoc{}
+ if info.rk!=RK_FIELD||sm.structs[info.r1].module==NO: return origin
  decl=&sm.ctx.decls[sm.structs[info.r1].decl_idx]
  f=&sm.ctx.fields[decl.c+info.r2]
  SourceLoc{file=decl.file line=f.line col=f.col}
@@ -123,15 +123,23 @@ _call(sm *Sema,fid,l,r uint,site SourceLoc) Expr uses alloc:
  sm.ctx.cargs.push(CallArg{val=r})
  Expr{kind=EK_CALL a=cal d=d ival=2 file=site.file line=site.line col=site.col}
 
-_neq_expr(sm *Sema,helpers *map.U64Map,a,b,ty uint) uint uses alloc mem:
+_neq_expr(sm *Sema,helpers *map.U64Map,a,b,ty uint,origin SourceLoc) uint uses alloc mem:
  if !(sm.tys[ty].kind in K_STRUCT,K_ARRAY,K_OPT): return typed.binary(sm,BO_NE,a,b,T_BOOL)
- fid=_ensure_helper(sm,helpers,ty)
- site=_field_site(sm,a)
+ site=_field_site(sm,a,origin)
+ fid=_ensure_helper(sm,helpers,ty,site)
  call=_call(sm,fid,a,b,site)
  cid=sm.add_typed_expr(call,ExprInfo{ty=T_BOOL r2=NO ord_n=2 iface_impl=NO})
  sm.add_typed_expr(Expr{kind=EK_UNARY a=UO_NOT b=cid},ExprInfo{ty=T_BOOL iface_impl=NO})
 
-_ensure_helper(sm *Sema,helpers *map.U64Map,ty uint) uint uses alloc mem:
+_index(sm *Sema,side,ty,inner uint,site SourceLoc) uint uses alloc:
+ base=typed.local(sm,side,ty,if side==0: "a" else: "b")
+ i=typed.local(sm,2,T_U64,"i")
+ e=Expr{kind=EK_INDEX a=base b=i file=site.file line=site.line col=site.col}
+ sm.add_typed_expr(e,ExprInfo{ty=inner rk=RK_NONE iface_impl=NO})
+
+// A type has one helper. Its generated operations keep the site that
+// requested it, while each caller keeps its own comparison location.
+_ensure_helper(sm *Sema,helpers *map.U64Map,ty uint,site SourceLoc) uint uses alloc mem:
  if fid=helpers.get(ty): return fid
  fid=sm.fns.len
  ps=sm.fparams.len
@@ -151,7 +159,7 @@ _ensure_helper(sm *Sema,helpers *map.U64Map,ty uint) uint uses alloc mem:
   // Ordinary call coercion supplies a present layer for a plain payload.
   sm.fns[fid].nlocals=4
   x=typed.local(sm,2,t.a,"x");y=typed.local(sm,3,t.a,"y")
-  neq=_neq_expr(sm,helpers,x,y,t.a)
+  neq=_neq_expr(sm,helpers,x,y,t.a,site)
   diff=_s_if_ret_false(sm,neq)
   b=typed.local(sm,1,ty,"b");yes=_s_ret_bool(sm,true)
   both=_s_if(sm,b,diff,yes,"y",3,t.a)
@@ -171,7 +179,7 @@ _ensure_helper(sm *Sema,helpers *map.U64Map,ty uint) uint uses alloc mem:
    sm.einfo.push(info)
    bf=ast.add_e(sm.ctx,Expr{kind=EK_FIELD a=lb s=sm.sfields[field].name})
    sm.einfo.push(info)
-   cond=_neq_expr(sm,helpers,af,bf,field_ty)
+   cond=_neq_expr(sm,helpers,af,bf,field_ty,site)
    body.push(_s_if_ret_false(sm,cond))
   body.push(_s_ret_bool(sm,true))
  else:
@@ -187,12 +195,10 @@ _ensure_helper(sm *Sema,helpers *map.U64Map,ty uint) uint uses alloc mem:
    ie=typed.local(sm,2,T_U64,"i");ne=typed.integer(sm,n,T_U64)
    wcond=typed.binary(sm,BO_LT,ie,ne,T_BOOL)
    use wb=vec.new<uint>()
-   la=typed.local(sm,0,ty,"a");ia=typed.local(sm,2,T_U64,"i")
-   ea=sm.add_typed_expr(Expr{kind=EK_INDEX a=la b=ia flag=false},ExprInfo{ty=inn rk=RK_NONE iface_impl=NO})
-   lb=typed.local(sm,1,ty,"b");ib=typed.local(sm,2,T_U64,"i")
-   eb=sm.add_typed_expr(Expr{kind=EK_INDEX a=lb b=ib flag=false},ExprInfo{ty=inn rk=RK_NONE iface_impl=NO})
+   ea=_index(sm,0,ty,inn,site)
+   eb=_index(sm,1,ty,inn,site)
    sm.reach_state.array_indices(fid,ea,eb)
-   econd=_neq_expr(sm,helpers,ea,eb,inn)
+   econd=_neq_expr(sm,helpers,ea,eb,inn,site)
    wb.push(_s_if_ret_false(sm,econd))
    inc_i=typed.local(sm,2,T_U64,"i")
    wb.push(typed.stmt(sm,Stmt{kind=SK_INCDEC a=inc_i flag=true},StmtInfo{var_id=NO var2_id=NO var_ty=T_VOID extra=NO}))
@@ -216,7 +222,7 @@ pkg materialize(sm *Sema,sites const *Vec<uint>) uses alloc mem:
   ty=if lt==rt: lt else: _opt_eq_ty(sm,lt,rt)
   if ty==NO||!(sm.tys[ty].kind in K_STRUCT,K_ARRAY,K_OPT): continue
   if sm.is_opt(ty)&&presence(sm.ctx,l,r): continue
-  fid=_ensure_helper(sm,&helpers,ty)
+  fid=_ensure_helper(sm,&helpers,ty,site)
   cex=_call(sm,fid,l,r,site)
   cei=ExprInfo{ty=T_BOOL rk=RK_NONE iface_impl=NO ord_s=0 ord_n=2}
   if op==BO_EQ:
