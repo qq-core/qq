@@ -48,13 +48,13 @@ pkg propagate_exit(w *SumWalk, eid, inner uint, caught bool=false) uses alloc:
 
 CATCH_PROOF_BUDGET = 128
 
-_proof_step(budget *uint) bool:
+pkg proof_step(budget *uint) bool:
  if *budget==0: return false
  *budget-=1
  true
 
 _simple_value(ctx const *Ctx, id uint, budget *uint) bool:
- if id>=ctx.exprs.len || !_proof_step(budget): return false
+ if id>=ctx.exprs.len||!proof_step(budget): return false
  ex=ctx.exprs[id]; k=ex.kind
  if k>=EK_INT && k<=EK_DOTIDENT: return true
  if k in EK_UNARY,EK_CAST: return _simple_value(ctx,ex.b,budget)
@@ -87,7 +87,7 @@ _simple_call(sm const *Sema, id uint, budget *uint) uint:
 // Check every branch before allowing a later explicit failure to certify the body.
 _failing_body(ctx const *Ctx, start,n uint, budget *uint) ?bool:
  for i..n:
-  if !_proof_step(budget): return none
+  if !proof_step(budget): return none
   st=ctx.stmts[ctx.ids[start+i]]
   if st.kind==SK_FAIL:
    if st.a==NO || _simple_value(ctx,st.a,budget): return true
@@ -121,7 +121,7 @@ _linear_value(sm const *Sema,id uint,budget *uint,handler bool=false) bool:
 
 _linear_body(sm const *Sema,s,n uint,budget *uint,handler bool=false) bool:
  for i..n:
-  if !handler&&!_proof_step(budget): return false
+  if !handler&&!proof_step(budget): return false
   st=sm.ctx.stmts[sm.ctx.ids[s+i]]
   if st.kind==SK_RETURN&&!handler:
    if st.a==NO: continue
