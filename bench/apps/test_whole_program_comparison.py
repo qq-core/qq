@@ -1,9 +1,10 @@
-"""Keep partial whole-program validation runs out of comparison tables."""
+"""Check comparison schedules and the exact bytes accepted for each program."""
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+from subprocess import CompletedProcess
 import sys
 import unittest
 from unittest.mock import patch
@@ -11,6 +12,28 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 from apps import run as runner
+
+
+class LinksOutputTest(unittest.TestCase):
+    expected = b'{"links":[{"href":"a&b"}],"fields":[]}'
+
+    def measure(self, *rows):
+        results = [CompletedProcess([], 0, row, b"") for row in rows]
+        with patch.object(runner.subprocess, "run", side_effect=results):
+            return runner.measure({"qq": ["qq"]}, Path("links"), self.expected, [["qq"]] * len(rows))
+
+    def test_warmup_refuses_ambiguous_fields_and_other_encodings(self):
+        duplicate = br'{"links":[{"href":"wrong","\u0068ref":"a&b"}],"fields":[]}'
+        for row in (duplicate, self.expected.decode().encode("utf-16"), self.expected.decode().encode("utf-32")):
+            with self.subTest(row=row), self.assertRaisesRegex(RuntimeError, "qq"):
+                self.measure(row)
+
+    def test_equivalent_warmup_freezes_the_accepted_bytes(self):
+        other = br'{"fields":[],"links":[{"href":"a\u0026b"}]}'
+        _, outputs = self.measure(other, other)
+        self.assertEqual(outputs["qq"], other)
+        with self.assertRaisesRegex(RuntimeError, "run 1"):
+            self.measure(other, self.expected)
 
 
 class ComparisonScheduleTest(unittest.TestCase):

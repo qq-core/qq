@@ -50,6 +50,13 @@ def build(src, tmp, qq, env, *, go_env=None, build_argv=None):
     return {"qq": [qq_exe], "Rust": [rust_exe], "Go": [go_exe], "Python": [sys.executable, src["Python"]]}
 
 
+def parse_links(data, lang):
+    try:
+        return json.loads(data.decode("utf-8"), object_pairs_hook=unique_fields)
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid links JSON from {lang} ({exc})") from exc
+
+
 def measure(commands, path, expected, orders):
     samples = {lang: [] for lang in commands}
     outputs = dict.fromkeys(commands, expected)
@@ -61,7 +68,7 @@ def measure(commands, path, expected, orders):
             ns = time.perf_counter_ns() - start
             if i == 0 and path.name == "links" and not result.returncode:
                 # Object key order and escape spellings vary. Freeze each verified serialization.
-                if json.loads(result.stdout) != json.loads(expected):
+                if parse_links(result.stdout, lang) != parse_links(expected, "fixture"):
                     raise RuntimeError(f"Wrong links or form fields from {lang}")
                 outputs[lang] = result.stdout
             if result.returncode or result.stdout != outputs[lang]:
