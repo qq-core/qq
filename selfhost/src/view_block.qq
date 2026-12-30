@@ -147,7 +147,7 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
    fresh=true;names.push(_binding(v,target.s,st.c,vec_elem))
  if lang==GO&&st.b==AO_SET&&e.kind==EK_TRY&&view_try.assign(v,st.a,e,fresh,to): return
  if st.b==AO_SET&&target.kind==EK_IDENT&&target.s=="_":
-  if e.kind==EK_CALL: return view_discard.render(v,st.c)
+  if e.kind==EK_CALL: return view_fn_result.discard(v,st.c)
   if e.kind==EK_TRY&&(lang==JS||(lang==PY&&exprs[e.a].kind==EK_CALL)) {v.expr(st.c);return}
  if st.b==AO_SET&&e.kind==EK_CATCH:
   drop=target.kind==EK_IDENT&&target.s=="_"

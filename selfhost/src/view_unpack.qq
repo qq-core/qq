@@ -304,7 +304,7 @@ _direct(use v *View,st Stmt,e Expr) bool uses alloc:
  call=exprs[e.a]
  if call.kind!=EK_CALL||view_scope.implicit(v): return false
  di=view_names.declaration(v,call)
- if di!=NO&&(!fndecls[di].fallible||view_discard.results(v,di)!=st.b): return false
+ if di!=NO&&(!fndecls[di].fallible||view_fn_result.count(v,di)!=st.b): return false
  fresh=lang!=GO||!v.known(go_err)
  for i..st.b:
   name=strs[st.a+i]

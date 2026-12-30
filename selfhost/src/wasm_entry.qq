@@ -1,6 +1,14 @@
 /// Wasm entry, initialization and test-runner wrappers.
 import ast.*;import tys.*;import wasm_enc.*;import wasm_gen.*
 
+pkg compute_proofs(g *WGen,roots const *Vec<uint>) uses alloc:
+ if g.unchecked&&!g.has_div: return
+ sm=g.sm
+ use live=vec.with_cap<bool>(sm.fns.len)
+ for slot in g.fn_slot: live.push(slot!=NO)
+ if g.has_div||g.has_idx||verify_contract.has_any_con(sm,&live):
+  verify.compute_elidable_ex(sm.ctx,sm,&live,g.unchecked||!g.has_idx,false,&g.elid,&g.con,roots)
+
 _sret_call(b *Buf,g *WGen,fid,tmp_loc uint):
  rsz=pool.align_u(g.sm.ty_size(g.sm.fns[fid].ret),16)
  gget(b,GLOB_SP);ltee(b,tmp_loc);i32c_u(b,rsz);op(b,I32_SUB)

@@ -2,7 +2,7 @@
 import ast.*
 import view_expr.*
 import view_block
-import view_discard
+import view_fn_result
 import view_place
 import view_go
 import view_names
@@ -135,7 +135,7 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",
    v.put("if ")
    call=exprs[e.a]
    decl=if call.kind==EK_CALL: view_names.declaration(v,call) else: NO
-   view_discard.go_targets(v,decl,true,if discard: 2 else: 1)
+   view_fn_result.go_targets(v,decl,true,if discard: 2 else: 1)
   elif lhs!=NO:
    if !fresh&&!v.known(go_err) {v.put("var ");out.push(go_err);v.put(" error");v.line(seen)}
    v.expr(lhs);v.put(", ")

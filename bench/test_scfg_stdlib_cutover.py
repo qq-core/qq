@@ -218,7 +218,7 @@ def check_imports(binaries, sdk):
         ),
         "wasm": (
             "abi", "bind", "cond", "enc", "entry", "f32", "fold", "interval", "isa", "loop", "modopt", "node",
-            "opt", "outline", "peep", "proofs", "scalar", "trace", "wasi_args", "wasi_io", "web", "web_actions",
+            "opt", "outline", "peep", "scalar", "trace", "wasi_args", "wasi_io", "web", "web_actions",
             "web_events", "web_features", "web_gl", "web_gpu", "web_media", "web_surface", "web_worker",
             "webaudio", "webgl",
         ),
@@ -231,7 +231,7 @@ def check_imports(binaries, sdk):
             "retaining", "rows", "split", "split_pairs",
         ),
         "view": (
-            "array", "bin_rows", "call_rows", "discard", "fn_result", "layout", "length", "member",
+            "array", "bin_rows", "call_rows", "fn_result", "layout", "length", "member",
             "sites", "specialize", "type_scope",
         ),
         "x64": (

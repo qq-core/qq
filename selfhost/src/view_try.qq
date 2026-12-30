@@ -4,7 +4,7 @@ import tys: scalar_by_name,T_U8,T_F64
 import view_expr.*
 import view_names
 import view_go
-import view_discard
+import view_fn_result
 import view_unpack
 import view_place
 
@@ -105,7 +105,7 @@ _declared_count(use v *View,di uint) uint:
   return NO
  if f.ret==NO&&!view_trust.known_void(tree,f.body_s,f.body_n):
   return if view_fn_result.inferred(tree,f)!=NO: 1 else: NO
- view_discard.results(v,di)
+ view_fn_result.count(v,di)
 
 // Keep the declaration so a typed destination can reuse the same lookup.
 pkg result(use v *View,e Expr) (uint,uint):
@@ -203,7 +203,7 @@ pkg assign(use v *View,lhs uint,e Expr,fresh bool,to uint,trusted bool=false) bo
  if !drop&&n!=1&&n!=PLAIN: return false
  if trusted: v.put("/* trust */ ")
  if n==PLAIN:
-  if drop: view_discard.render(v,e.a)
+  if drop: view_fn_result.discard(v,e.a)
   else {view_place.bind_to(v,lhs,fresh);v.expr(e.a)}
  elif drop: _drop(v,e.a,n,lhs)
  elif fresh {v.expr(lhs);_bind(v,e.a)}
