@@ -170,6 +170,9 @@ def main():
             report.display(result)
     except (OSError, KeyError, IndexError, OverflowError, RecursionError,
             TypeError, AttributeError, ValueError, subprocess.CalledProcessError) as err:
+        if args.json:
+            code = "output_mismatch" if isinstance(err, compare.OutputMismatch) else "profile_failed"
+            parser.exit(1, json.dumps(dict(error=code, message=str(err)), separators=(",", ":")) + "\n")
         parser.exit(1, f"qq profile failed, {err}\n")
 
 

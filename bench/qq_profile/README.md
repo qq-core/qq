@@ -48,7 +48,9 @@ qq profile --save "$out/after.json" "$src" -- "$out/input"
 qq profile --compare "$out/before.json" "$out/after.json" --json
 ```
 
-Each delta is after minus before. `delta_pp` measures the change in a function’s share of samples in percentage points. `run.max_rss_bytes.delta` is in bytes.
+Each delta is after minus before. `delta_pp` measures the change in share of all samples in percentage points. `run.max_rss_bytes.delta` is in bytes.
+
+Check source coverage before interpreting hotspot changes. `source_samples` counts samples with any mapped QQ frame. `source_leaf_samples` counts those ending in a mapped QQ frame. A QQ caller in a runtime copy contributes only to the first count. Both include the whole capture even with `--focus` or `--top`.
 
 The profiler checks the target, machine, recorder, settings and stdout length and digest. It rejects a mismatch. Check other results, such as files written, separately.
 
@@ -70,17 +72,13 @@ This separate build counts emitted function entries and direct allocation and re
 
 The Python 3.9+ driver uses the same capture format. Put flags before the source and program arguments immediately after it. Set `--qq PATH` or `QQ_BIN` to override `bin/qq`.
 
-On macOS, `image_uuid` identifies the executable. If the sampler omitted its image list,
-ordinary reports show `"sample_uuid_verified":false`. Comparisons show this flag for `before` and `after`.
-To require a match for each executable during capture, replay or comparison, add `--require-sample-uuid`.
+On macOS, `image_uuid` identifies the executable. If the sampler omitted its image list, ordinary reports show `"sample_uuid_verified":false`. Comparisons show this flag for `before` and `after`. To require a match for each executable during capture, replay or comparison, add `--require-sample-uuid`.
 
 ```sh
 python3 -B bench/qq_profile/run.py --report run.json --require-sample-uuid --json
 ```
 
-An unverified sample exits 1 before writing saved or folded output. With `--json` the driver writes
-`{"error":"missing_sample_uuid","input":"report"}` to stderr. The input can also be `capture`, `before` or `after`.
-Replay checks the recorded flag and cannot authenticate an edited file.
+An unverified sample exits 1 before writing saved or folded output. With `--json` the driver writes `{"error":"missing_sample_uuid","input":"report"}` to stderr. The input can also be `capture`, `before` or `after`. Replay checks the recorded flag and cannot authenticate an edited file.
 
 ```sh
 python3 -B bench/qq_profile/run.py --save "$out/other.json" "$src" "$out/input"
@@ -106,3 +104,5 @@ The tracker records allocations after the allocator returns and removes entries 
 The Python sampler defaults to `--interval-ms 1 --seconds 10`. The program runs to completion even if sampling ends earlier. Check the warnings for missing frames or partial runs.
 
 Shared code can have several names. `possible_shared_samples` reports ambiguous matches. `grouped_samples` counts samples grouped across several instruction offsets.
+
+For offline `--report` and `--compare`, the Python driver leaves stdout empty on failure. Comparison validates both captures and checks that profile settings, including allocation instrumentation, match before comparing stdout. After argument checks, `--json` failures exit 1 with one JSON object on stderr. A difference in stdout size or digest gives `"error":"output_mismatch"`. Other runtime errors give `"error":"profile_failed"`. Both include a human-readable `message`. The sampler UUID check keeps its separate `missing_sample_uuid` diagnostic. Usage errors still exit 2 with help text.

@@ -78,8 +78,9 @@ class Compare(unittest.TestCase):
 
     def test_exact_deltas_and_missing_counters(self):
         self.a["allocations"] = dict(calls=40, alloc_calls=6, realloc_calls=1, requested_bytes=2**60+1)
-        with self.assertRaisesRegex(ValueError, "instrumentation"):
-            compare.compare(self.a, self.b, 3)
+        for other in (self.b, dict(self.b, run=dict(self.b["run"], stdout_bytes=4))):
+            with self.assertRaisesRegex(ValueError, "instrumentation"):
+                compare.compare(self.a, other, 3)
         self.b["allocations"] = dict(calls=35, alloc_calls=3, realloc_calls=0, requested_bytes=2**60)
         r = compare.compare(self.a, self.b, 3)
         self.assertEqual([row["delta"] for row in r["allocations"].values()], [-5, -3, -1, -1])
@@ -108,6 +109,18 @@ class Compare(unittest.TestCase):
                 ret = subprocess.run(cmd, capture_output=True)
                 self.assertEqual((ret.returncode, ret.stdout), (1, b""), ret)
                 self.assertNotIn(b"Traceback", ret.stderr)
+                self.assertEqual(json.loads(ret.stderr)["error"], "profile_failed")
+            for delta in (dict(stdout_bytes=4), dict(stdout_sha256="e"*64)):
+                b.write_text(json.dumps(dict(self.b, run=dict(self.b["run"], **delta))))
+                ret = subprocess.run(cmd, capture_output=True)
+                self.assertEqual((ret.returncode, ret.stdout), (1, b""))
+                error = json.loads(ret.stderr)
+                self.assertEqual(error["error"], "output_mismatch")
+                self.assertIn("output differs", error["message"])
+            b.write_text("{")
+            ret = subprocess.run([*cmd[:3], "--report", b, "--json"], capture_output=True)
+            self.assertEqual((ret.returncode, ret.stdout), (1, b""))
+            self.assertEqual(json.loads(ret.stderr)["error"], "profile_failed")
 
 
 class AllocationComparison(unittest.TestCase):

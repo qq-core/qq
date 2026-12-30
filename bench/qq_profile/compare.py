@@ -104,6 +104,10 @@ def _requests(before, after, left, right, top):
     return rows
 
 
+class OutputMismatch(ValueError):
+    """Both captures are valid but the programs produced different stdout."""
+
+
 def compare(before, after, top, focus=""):
     warnings = ["One run per capture. Run-to-run variance is unknown."]
     possible = []
@@ -124,24 +128,25 @@ def compare(before, after, top, focus=""):
     for key in ("target", "flags"):
         if before["build"][key] != after["build"][key]:
             raise ValueError(f"different build {key}, use matching profile settings")
+    has_allocations = "allocations" in before
+    if has_allocations != ("allocations" in after):
+        raise ValueError("different allocation instrumentation, use matching profile settings")
     a, b = before["run"], after["run"]
     diagnostic = before["method"] in events.ALLOCATION_METHODS
     if not diagnostic and min(before["samples"], after["samples"]) < 100:
         warnings.append("Few samples. Small differences can change with one observation.")
     output = (a["stdout_bytes"], a["stdout_sha256"]) == (b["stdout_bytes"], b["stdout_sha256"])
     if not output:
-        raise ValueError("program output differs, compare runs with identical stdout")
+        raise OutputMismatch("program output differs, compare runs with identical stdout")
     for key in ("source_sha256", "compiler_sha256", "clang_sha256"):
         if before["build"].get(key) != after["build"].get(key):
             warnings.append(f"Different build {key}.")
     run = {k: _delta(a[k], b[k]) for k in ("elapsed_ns", "user_ns", "system_ns", "max_rss_bytes")}
     run["cpu_ns"] = _delta(a["user_ns"]+a["system_ns"], b["user_ns"]+b["system_ns"])
     allocations = None
-    if "allocations" in before and "allocations" in after:
+    if has_allocations:
         allocations = {k: _delta(before["allocations"][k], after["allocations"][k]) for k in build.COUNTERS}
         warnings.append("Both runs include diagnostic instrumentation.")
-    elif "allocations" in before or "allocations" in after:
-        raise ValueError("different allocation instrumentation, use matching profile settings")
     table = "records" if diagnostic else "frames"
     same = before["build"]["artifact_sha256"] == after["build"]["artifact_sha256"]
     local = {} if same and before["unit"] != "cpu_samples" else None
