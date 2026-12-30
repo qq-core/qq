@@ -5,9 +5,11 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import tempfile
 
+from direct_host import strace_can_trace
 from test_mod_cache_bundle import ROOT, require, same_stamp_edit
 
 
@@ -45,6 +47,43 @@ def exercise_check(qq, root):
             "an absolute XDG setting did not select the configured check cache")
 
 
+def exercise_admission(qq, root, entry, settings, cold):
+    public = root / "public"
+    public.mkdir()
+    public.chmod(0o755)
+    nested = root / "nested"
+    nested.mkdir(mode=0o700)
+    target = root / "target"
+    target.mkdir(mode=0o700)
+    (nested / "v2").symlink_to(target, target_is_directory=True)
+    fallback = root / "unused-xdg"
+    valid = root / "private"
+    out = root / "probe"
+    trace = root / "opens"
+    tracer = shutil.which("strace", path="/usr/bin:/bin")
+    if tracer and not strace_can_trace(tracer):
+        tracer = None
+    for cache in (valid, public, nested, "relative", root / "missing/../private"):
+        options = settings | {"QQ_CACHE_DIR": str(cache), "XDG_CACHE_HOME": str(fallback)}
+        for args in (["check"], ["build", "--release", "-t", "x86_64-linux", "-o", out]):
+            out.unlink(missing_ok=True)
+            command = [qq, *args, entry.name]
+            if tracer:
+                command = [tracer, "-qq", "-e", "trace=open,openat", "-o", trace, *command]
+            result = subprocess.run(command, cwd=root, env=options, capture_output=True, timeout=30)
+            require((result.returncode, result.stdout, result.stderr) == (0, b"", b""), result)
+            if args[0] == "build":
+                require(out.read_bytes() == cold, f"cache root changed the executable for {cache}")
+            if tracer:
+                opened = '"/proc/self/exe"' in trace.read_text()
+                require(opened == (cache == valid), f"unexpected compiler image access for {args[0]} with {cache}")
+    require(any(valid.rglob("*.ok")) and any(valid.rglob("*.graph")), "private cache missing")
+    require(public.stat().st_mode & 0o777 == 0o755 and not any(public.iterdir()), "public cache modified")
+    require((nested / "v2").is_symlink() and not any(target.iterdir()), "linked cache modified")
+    for path in (fallback, root / "relative", root / "missing", root / ".cache"):
+        require(not path.exists(), f"unexpected cache path created at {path}")
+
+
 def exercise(qq, root):
     entry = root / "main.qq"
     core = root / "core.qq"
@@ -77,6 +116,7 @@ def exercise(qq, root):
         return rows
 
     cold = build(1, QQ_CACHE_DIR=str(explicit), XDG_CACHE_HOME=str(xdg))
+    exercise_admission(qq, root, entry, settings, cold)
     expected = records(explicit, pin=True)
     require(len(expected) == 3 and sum(path.suffix == ".graph" for path in expected) == 1 and not xdg.exists(),
             "expected QQ_CACHE_DIR to hold the checked graph and both module records")

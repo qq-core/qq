@@ -30,7 +30,7 @@ pkg digest(sp *Pool,h *crypto.Sha256) str uses alloc:
  sp.take(&b)
 
 pkg compiler(sp *Pool) str uses io alloc mem:
- if check_cache.disabled(false): return ""
+ if !check_cache.available(): return ""
  h=crypto.sha256_init()
  if !check_cache.compiler_image(sp,&h): return ""
  digest(sp,&h)

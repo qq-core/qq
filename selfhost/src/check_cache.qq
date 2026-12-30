@@ -18,7 +18,7 @@ _base(sp *Pool) str uses io alloc:
 
 // Keep a private directory handle through lookup and publication. On systems
 // without descriptor-relative operations the CLI runs without a cache.
-_dir(sp *Pool) int uses io alloc mem:
+_dir(sp *Pool,probe bool=false) int uses io alloc mem:
  root=pkg_manifest.strip_trail_slash(_base(sp))
  while str.ends_with(root,"/."): root=pkg_manifest.strip_trail_slash(root[..root.len-2])
  if root.len==0||root[0]!='/'||sys_fs_at(-1,0,"","")!=0: return -1
@@ -34,6 +34,7 @@ _dir(sp *Pool) int uses io alloc mem:
   if name==".": continue
   next=sys_fs_at(fd,1,name,"")
   if next==-1:
+   if probe: return fd
    _=sys_fs_at(fd,3,name,"")
    next=sys_fs_at(fd,1,name,"")
   _=close_fd(fd as uint)
@@ -42,6 +43,16 @@ _dir(sp *Pool) int uses io alloc mem:
    _=close_fd(fd as uint)
    return -1
  fd
+
+// Inspect existing components before taking snapshots or hashing tools. A missing
+// suffix can be created later. Every real access still checks the full path.
+pkg available(flag bool=false,explicit bool=false) bool uses io alloc mem:
+ if disabled(flag)||explicit&&!mod_cache_io.configured(): return false
+ use sp=pool_new()
+ fd=_dir(&sp,probe=true)
+ if fd<0: return false
+ _=close_fd(fd as uint)
+ true
 
 _num(h *crypto.Sha256,v uint): mod_cache_io.num(h,v)
 _field(h *crypto.Sha256,s str): mod_cache_io.field(h,s)
