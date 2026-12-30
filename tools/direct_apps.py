@@ -124,7 +124,13 @@ def _rg(command, folder, *, windows=False):
 
 
 def _http(command, folder):
-    with subprocess.Popen([*command, "2"], cwd=folder, bufsize=0,
+    # One worker must serve a peer while another request is waiting for its body.
+    for workers in ("1", "2"):
+        _http_server([*command, workers], folder)
+
+
+def _http_server(command, folder):
+    with subprocess.Popen(command, cwd=folder, bufsize=0,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         expired = False
 

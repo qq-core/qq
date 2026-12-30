@@ -366,10 +366,11 @@ def cross_prefix(work):
 
 def http_contract(work):
     _, oracle = tracker.for_target("http", "x86_64-linux")
-    server = 'import time\nprint("PORT 12345", flush=True)\ntime.sleep(60)'
+    server = 'import sys, time\nprint("PORT 1234" + sys.argv[1], flush=True)\ntime.sleep(60)'
     with patch("tools.direct_apps.contract", autospec=True) as contract:
         oracle([sys.executable, "-c", server], work)
-    contract.assert_called_once_with(12345, qq_checks=True)
+    if contract.call_args_list != [((port,), {"qq_checks": True}) for port in (12341, 12342)]:
+        raise AssertionError(contract.call_args_list)
 
 
 def smoke(qq, work):
