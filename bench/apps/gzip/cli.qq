@@ -13,7 +13,7 @@ pkg error(message str,status int=1) int uses io:
 struct Input: file ?*fs.File
 
 Input.read(dst bytes) uint!read uses io:
- if f=file: return f.read(dst)?
+ if f=file: return f.read_into(dst)?
  io.read_stdin_bytes(dst)?
 
 struct _Stdout:
