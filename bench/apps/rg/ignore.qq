@@ -98,9 +98,12 @@ _load_exclude(rules *vec.Vec<Rule>,folder,marker str,mode,base uint)!io uses io 
  if size!=0: _load(rules,file,base,_GIT_EXCLUDE)?
 
 _load_file(rules *vec.Vec<Rule>,folder,name str,base,priority uint,kind int)!io uses io alloc:
- if kind in fs.PK_FILE,fs.PK_OTHER:
+ if kind in fs.PK_FILE,fs.PK_LINK,fs.PK_OTHER:
   file=path.join(folder,name)
-  if kind==fs.PK_FILE||fs.is_file(file): _load(rules,file,base,priority)?
+  // A linked ignore file supplies rules only when it resolves to a regular file.
+  if kind!=fs.PK_FILE:
+   _=fs.size(file) !io: return
+  _load(rules,file,base,priority)?
 
 _has_parent_repo() bool uses io alloc:
  cwd=fs.real_path(".") !io: return false

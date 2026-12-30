@@ -149,6 +149,7 @@ def check_git_boundaries(folder, programs):
         "source/root-only.c": 0, "source/dir/root-only.c": 1, "source/allowed.c": 1,
         "source/carried.c": 0, "source/nested/carried.c": 1, "source/nested/tracked.c": 1,
         "source/nested/inner.c": 0, "source/nested/plain.c": 0,
+        "source/shared/git.c": 0, "source/shared/dir/git.c": 1, "source/shared/skip.c": 0, "source/shared/log.c": 0,
         "source/nested/rg.c": 0, "source/empty/tracked.c": 1, "source/empty/plain.c": 0,
         "linked/local.c": 0, "linked/root-only.c": 0, "linked/dir/root-only.c": 1,
         "linked/allowed.c": 1, "linked/rg.c": 0, "linked-absolute/local.c": 0,
@@ -171,6 +172,8 @@ def check_git_boundaries(folder, programs):
             "source/.git/info/exclude": b"local.c\n/root-only.c\nallowed.c\ncarried.c\n",
             "source/.gitignore": b"tracked.c\n!local.c\n",
             "source/nested/.git/info/exclude": b"inner.c\n",
+            "source/.gitignore.rules": b"/git.c\n", "source/.ignore.rules": b"skip.c\n",
+            "source/.rgignore.rules": b"log.c\n",
             "linked/.git": f"gitdir: {rel}\r\nignored second line\n".encode(),
             "linked-absolute/.git": f"gitdir: {absolute}\n".encode(),
             "source/.git/worktrees/linked space/commondir": b"../..\r\n",
@@ -184,6 +187,9 @@ def check_git_boundaries(folder, programs):
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
+        for name in (".gitignore", ".ignore", ".rgignore"):
+            (root / "source/shared" / name).symlink_to(f"../{name}.rules")
+        (root / "source/shared/link.c").symlink_to("dir/git.c")
         return check_ignore_case(root, programs, "git_boundaries", sample)
 
 
