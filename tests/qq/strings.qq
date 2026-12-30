@@ -163,6 +163,13 @@ test "byte comparisons, trimming and borrowed substrings":
  assert(strip_prefix("pre_x","pre_")=="x"&&strip_prefix("x","pre_")=="x")
  assert(strip_suffix("x.qq",".qq")=="x"&&strip_suffix("x",".qq")=="x")
 
+test "optional stripping distinguishes an empty remainder from a missing affix":
+ s="xx\x00xx"
+ assert(strip_prefix_opt(s,"x")=="x\x00xx"&&strip_suffix_opt(s,"x")=="xx\x00x")
+ assert(strip_prefix_opt(s,s)==""&&strip_suffix_opt(s,s)=="")
+ assert(strip_prefix_opt(s,"")==s&&strip_suffix_opt(s,"")==s)
+ assert(strip_prefix_opt(s,"\x00")==none&&strip_suffix_opt(s,"\x00")==none)
+
 test "repeat owns sliced binary patterns through the final partial copy":
  src=buf_from("_\xff\0x")
  pairs=repeat(src.as_str()[1..3],3);triples=repeat(src.as_str()[1..],5)

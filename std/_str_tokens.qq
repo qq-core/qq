@@ -1,4 +1,12 @@
-/// Borrowed ASCII whitespace tokenization for `std/str`.
+/// Borrowed prefix, suffix and whitespace helpers for `std/str`.
+
+import std/str: starts_with,ends_with
+
+/// Borrows the rest of `s` after one matching prefix. Returns `none` if `pre` is absent.
+strip_prefix_opt(s,pre str) ?str: if starts_with(s,pre): s[pre.len..] else: none
+
+/// Borrows the part of `s` before one matching suffix. Returns `none` if `suf` is absent.
+strip_suffix_opt(s,suf str) ?str: if ends_with(s,suf): s[..s.len-suf.len] else: none
 
 /// Iterates over nonempty words borrowed from the original string.
 struct AsciiWords:
