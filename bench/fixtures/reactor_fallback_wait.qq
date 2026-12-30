@@ -1,5 +1,6 @@
 import std/async
 import std/net
+import std/vec
 
 main() int uses alloc io net sync:
  mode=arg(1)
@@ -8,7 +9,16 @@ main() int uses alloc io net sync:
  p,w=net.poller_with_waker()?
  p.add(ln.fd,0)
  p.add(event.fd(),net.POLL_IN)
+ // The wake descriptor would put 64 unmerged slots over the test limit.
+ limited=arg(2)=="limited"
+ use quiet=vec.new<async.Waker>()
+ if limited:
+  for i..8:
+   quiet.push(async.waker()?)
+   p.add(quiet[i].fd(),0)
+  for _..54: p.add(event.fd(),0)
  if p.wait(0)?!=0||p.woken(): return 1
+ if limited&&!p.set(0,-1,0): return 10
  if mode=="wake"&&!w.wake(): return 2
  if mode=="ready"&&!event.wake(): return 3
  ms=if mode=="short": 25 else: 15_000

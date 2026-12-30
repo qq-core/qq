@@ -203,6 +203,10 @@ def interp_wake_pair(compiler):
 def fallback_wait(compiler, directory):
     from linux_clock import build_clock, poll_clock
 
+    def limit_fds():
+        import resource
+        resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+
     fixture = ROOT / "bench" / "fixtures" / "reactor_fallback_wait.qq"
     preload = directory / "reactor-fallback.so"
     if not preload.exists():
@@ -211,6 +215,8 @@ def fallback_wait(compiler, directory):
     binary = directory / f"fallback-{compiler.name}"
     subprocess.run([compiler, "build", "--release", "-t", "native", "-o", binary, fixture],
                    cwd=ROOT, env=dict(os.environ, **sdk), check=True, timeout=60)
+    for mode in ("ready", "wake"):
+        subprocess.run([binary, mode, "limited"], cwd=directory, check=True, timeout=5, preexec_fn=limit_fds)
     for command, first, indefinite in (
         ([compiler, "run", "--release", "-t", "interp", fixture, "--"], 10000, 10000),
         ([binary], 15000, -1),

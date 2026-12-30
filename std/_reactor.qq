@@ -225,6 +225,15 @@ Queue._poll_add(fd int,events uint) uses alloc:
 
 // Keep the original slots intact. Poll only live groups from a temporary suffix.
 Queue._pack_poll() uses alloc:
+ if _index.len==0: return
+ // Pending replacements can leave more retired groups than registered slots.
+ if _groups.len>_links.len:
+  for i.._links.len:
+   if _fds[i]<0||_links[i].prev!=0: continue
+   g=_links[i].group
+   _poll_add(_fds[i],_groups[g].events())
+   _ready.push(g)
+  return
  for g.._groups.len:
   item=_groups[g]
   if item.first==0: continue
@@ -246,33 +255,48 @@ Queue._poll(ms,timeout int,start_ns uint,batch bool) uint!net uses net io:
  start uint=0
  if _index.len!=users:
   entries=users+(if _signal_fd>=0: 1 else: 0)+(if _wake_fd>=0: 1 else: 0)
-  if entries>_INTERP_POLL_CAP:
-   start=users
-   _pack_poll()
- end=_fds.len
- if _signal_fd>=0: _poll_add(_signal_fd,_IN)
- if _wake_fd>=0: _poll_add(_wake_fd,_IN)
- off=start*uint.size
+  // Packing also pays when many slots share each live descriptor.
+  if entries>_INTERP_POLL_CAP||_index.len<=users/8: start=users
  r int
  while true:
-  r=trust {poll_fds(_fds.ptr+off,_masks.ptr+off,_results.ptr+off,_fds.len-start,ms)}
-  if r!=0||ms==0||batch: break
-  // A raw poll can cap the wait. Keep the original budget until a slot is ready.
-  if ms>0:
-   ms=_remaining_ms(start_ns,timeout) !net {r=-1;break}
-   if ms==0: break
- if r>0:
-  if _signal_fd>=0&&_results[end]!=0: _interrupted=true
-  if _wake_fd>=0&&_results[_fds.len-1]!=0: _woken=true
-  if start!=0: _unpack_poll(users,end)
- if _fds.len!=users:
-  _fds.truncate(users);_masks.truncate(users);_results.truncate(users)
-  if start!=0: _ready.truncate(users)
- r>=0 else net
+  if start!=0: _pack_poll()
+  end=_fds.len
+  if _signal_fd>=0: _poll_add(_signal_fd,_IN)
+  if _wake_fd>=0: _poll_add(_wake_fd,_IN)
+  off=start*uint.size
+  clock_failed=false
+  while true:
+   r=trust {poll_fds(_fds.ptr+off,_masks.ptr+off,_results.ptr+off,_fds.len-start,ms)}
+   if r!=0||ms==0||batch: break
+   // A raw poll can cap the wait. Keep the original budget until a slot is ready.
+   if ms>0:
+    ms=_remaining_ms(start_ns,timeout) !net {r=-1;clock_failed=true;break}
+    if ms==0: break
+  if r>0:
+   // Internal rows count toward the raw result. Only user rows need a scan.
+   if _signal_fd>=0&&_results[end]!=0 {_interrupted=true;r--}
+   if _wake_fd>=0&&_results[_fds.len-1]!=0 {_woken=true;r--}
+   if r>0&&start!=0: _unpack_poll(users,end)
+  if _fds.len!=users:
+   _fds.truncate(users);_masks.truncate(users);_results.truncate(users)
+   if start!=0: _ready.truncate(users)
+  if r>=0: break
+  !clock_failed&&start==0&&_index.len<users else net
+  // Linux counts every slot against the descriptor limit. If the full list
+  // fails, try the smaller set once within the same deadline.
+  for i..users: _results[i]=0
+  if ms>0: ms=_remaining_ms(start_ns,timeout)?
+  start=users
  if _woken: drain_wake(_wake_fd,_wake_once)
  if r>0:
+  // A packed row can wake several slots. A direct row can wake at most one.
+  limit=if start==0: r as uint else: users
+  n=0
   for i..users:
-   if _results[i]!=0 {_ready[_count]=i;_count++}
+   if _results[i]!=0:
+    _ready[n]=i;n++
+    if n==limit: break
+  _count=n
  _count
 
 // The clock operation writes seconds and nanoseconds on success.
@@ -290,22 +314,20 @@ _remaining_ms(start uint,timeout int) int!net uses io net:
  if took>=timeout as uint: 0 else: timeout-(took as int)
 
 pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
- for i.._count: _results[_ready[i]]=0
- _count=0;_interrupted=false;_woken=false
+ if _count!=0:
+  for i.._count: _results[_ready[i]]=0
+  _count=0
+ _interrupted=false;_woken=false
  if _reset {_release();_reset=false}
  if _signal_fd<0:
   fd=signal_wait_fd()
   if fd>=0: _signal_fd=fd
  // Disabled slots keep their indices. Apply pending removals before checking for live groups.
  if timeout==0&&_wake_fd<0&&_signal_fd<0:
-  if _fds.len==0: return 0
   if _pending!=0: _sync(false)
   if _index.len==0: return 0
  else: _sync(true)
- _wait(timeout,batch)?
-
-Queue._wait(timeout int,batch bool) uint!net uses net io:
- start=if timeout>0&&(!_fallback||!batch): _clock_ns()? else: 0
+ start=if timeout>0&&(!_fallback||!batch||_index.len!=_fds.len): _clock_ns()? else: 0
  if _fallback: return _poll(timeout,timeout,start,batch)?
  buf uint[_BATCH*2]
  ms=timeout
