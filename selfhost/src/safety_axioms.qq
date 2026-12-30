@@ -113,6 +113,12 @@ _library_roots(sm const *Sema,files const *Vec<str>) safety_templates.Library us
    if f.is_test&&f.file<ctx.files.len&&roots.has(ctx.files[f.file].path): lib.fids.push(fid)
  lib
 
+// Uninstantiated bodies have no inferred effect mask. Assembly still implies MMIO.
+_template_site(c audit.Counts) ?audit.Counts:
+ if c.asm_u32>0: c.uses_mmio=1
+ if c.blocks()==0&&c.uses_mem==0&&c.uses_mmio==0: return none
+ c
+
 /// Computes transitively reachable trust/mem sites and extern FFI symbols from entry points.
 collect(sp *Pool,sm const *Sema,files *Vec<str>,exports ?const *Vec<uint> =none,
  sites ?*pkg_audit_sites.Recorder=none) Axioms uses alloc mem io:
@@ -141,16 +147,13 @@ collect(sp *Pool,sm const *Sema,files *Vec<str>,exports ?const *Vec<uint> =none,
    di=ctx.decls[gt.decl_idx].a
    counter.totals=audit.Counts{}
    audit.declaration(&counter,di)
-   cnt=counter.totals
-   if cnt.blocks()>0||cnt.uses_mem>0||cnt.uses_mmio>0:
+   if cnt=_template_site(counter.totals):
     ax.trust_sites.push(_decl_site(sp,ctx,gt.module,di,root_dir,cnt))
     decl_slot[di+1]=ax.trust_sites.len
   if sites==none: for lam in lib.lambdas:
    e=ctx.exprs[lam.id];counter.totals=audit.Counts{}
    audit.body(&counter,0,0,0,0,e.c,e.d)
-   c=counter.totals
-   if c.blocks()>0||c.asm_u32>0:
-    if c.asm_u32>0: c.uses_mmio=1
+   if c=_template_site(counter.totals):
     _anon(&ax,sp,ctx,lam.module,e.file,e.line,e.col,"",root_dir,c)
  if entries=exports: for fid in *entries: w.mark_fn(fid)
  for gi..ng {if reach.startup(sm,gi): w.mark_glob(gi)}

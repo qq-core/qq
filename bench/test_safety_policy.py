@@ -25,6 +25,8 @@ def fixtures(root):
         "limits.qq": "pub read(v uint[2], i uint) uint: v[i]\n",
         "assumed.qq": "extern input(n uint) uint ens ret >= n\nmain() uint: 1\n",
         "opaque.qq": "extern struct SampleRecord\nmain() uint: 1\n",
+        "generic.qq": "emit<T>(x T) T:\n asm_u32(0xd503201f)\n x\n"
+                      "_unused<T>(x T) T:\n asm_u32(0xd503201f)\n x\n",
         "app.qq": "import helper\nmain() uint: helper.value()\n",
         "helper.qq": "extern optional() uint\nvalue() uint:\n trust { 1 }\n",
     }.items():
@@ -103,6 +105,13 @@ def check(compiler, std, root, baseline):
     assert report("assumed.qq", prove, extern, status=1)["policy_failures"] == [prove, extern]
     opaque = report("opaque.qq", extern)
     assert opaque["extern"] == 0 and opaque["policy_failures"] == [], opaque
+
+    # The public template has no instance. Its MMIO site is independent of the trust block limit.
+    generic = report("generic.qq", trust, "0")
+    site = {"fn": "generic.emit", "file": "generic.qq", "line": 1, "trust_blocks": 0, "trust_arena": 0,
+            "uses_mem": False, "uses_mmio": True, "is_std": False}
+    if generic["reachable_trust_count"] != 1 or generic["reachable_trust_sites"] != [site]:
+        raise AssertionError(generic)
 
     deps = report("app.qq", extern, trust, "0", status=1)
     assert deps["root_extern"] == deps["root_unsafe_blocks"] == deps["reachable_extern_count"] == 0, deps
