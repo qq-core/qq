@@ -41,6 +41,7 @@ test "sparse containers preserve positions and roll back late value errors":
  v.batches[0].items.push(none)
  v.batches[0].items.push(Item{name=str.buf_from("λ")})
  v.batches[0].pair.1=false
+ assert(sv.encode_patch_buf(&v)?.as_str()=="{\"batches\":[{\"items\":[null,{\"name\":\"λ\",\"limit\":null}],\"pair\":[null,false]}]}")
  body=sv.encode_sparse_buf(&v)?
  assert(body.as_str()=="{\"batches\":[{\"items\":[null,{\"name\":\"λ\"}],\"pair\":[null,false]}]}")
  out=str.buf_from("keep\0π")
@@ -49,6 +50,14 @@ test "sparse containers preserve positions and roll back late value errors":
  sv.encode_sparse(&v,&out,aliases)?
  assert(out.as_str()=="keep\0π{\"batches\":[{\"items\":[null,{\"x\\\"\":\"λ\"}],\"pair\":[null,false]}]}")
  out.truncate(start)
+ // The same vector is valid inside a record and rejected at the root.
+ items=&v.batches[0].items
+ rejected=0
+ sv.encode_patch(items,&out) !badtype: rejected++
+ sv.encode_sparse(items,&out) !badtype: rejected++
+ _=sv.encode_patch_buf(items) !badtype: rejected++
+ _=sv.encode_sparse_buf(items) !badtype: rejected++
+ assert(rejected==4&&out.as_str()=="keep\0π")
  failed=0
  for x in [math.inf(),-math.inf(),math.nan()]:
   v.batches[0].items.push(Item{str.buf_from("z"),x})

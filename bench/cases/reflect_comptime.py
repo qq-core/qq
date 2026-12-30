@@ -245,4 +245,14 @@ main() uses alloc:
  v = vec.new<Tag>()
  v.sort()
 """, must_contain=("Vec.sort", ".qq:5:2:")),
+    *[
+        _check(f"comptime_error_serde_{mode}_buf_e116", "err:E116", f"""import std/serde_view as sv
+import std/str
+main() int uses alloc:
+ v = str.buf_new()
+ _ = sv.encode_{mode}_buf(&v) !badtype: return 1
+ 0
+""", must_contain=(f"encode_{mode} requires a record", ".qq:5:6:"), must_not_contain_re="E105")
+        for mode in ("patch", "sparse")
+    ],
 ]

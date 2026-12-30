@@ -43,7 +43,7 @@ patch<T>(field view.Field,dst *T) !serde.SerdeErr uses alloc:
 /// Invalid keys, malformed UTF-8, unsupported values, nonfinite numbers or more than 64 nested containers
 /// fail with `badtype` and leave the output prefix unchanged.
 encode_patch<T>(v const *T,out *str.Buf,keys ?const []str=none) !badtype uses alloc:
- if T.kind!="struct": comptime_error("encode_patch requires a record")
+ if T.kind!="struct"||T.type_id==str.Buf.type_id: comptime_error("encode_patch requires a record")
  if names=keys:
   if names.len!=T.field_count: fail badtype
   view.unique_keys(names)?
@@ -53,10 +53,12 @@ encode_patch<T>(v const *T,out *str.Buf,keys ?const []str=none) !badtype uses al
  else: _append<T,bool>(v,out,false)?
 
 _append<T,K>(v const *T,out *str.Buf,keys K) !badtype uses alloc:
- start=out.len
- if !_record(v,out,keys,_MAX_DEPTH)||!str.is_utf8(out.as_str()[start..]):
-  out.truncate(start)
-  fail badtype
+ if T.origin_id==vec.Vec<byte>.origin_id: fail badtype
+ else:
+  start=out.len
+  if !_record(v,out,keys,_MAX_DEPTH)||!str.is_utf8(out.as_str()[start..]):
+   out.truncate(start)
+   fail badtype
 
 _record<T,K>(v const *T,out *str.Buf,keys K,remaining uint) bool uses alloc:
  if remaining==0: return false
@@ -117,7 +119,6 @@ encode_sparse<T>(v const *T,out *str.Buf,aliases const []Alias=[]) !badtype uses
   for j..i:
    b=aliases[j]
    if a.record==b.record&&(a.field==b.field||a.key==b.key): fail badtype
- if T.origin_id==vec.Vec<byte>.origin_id: fail badtype
  _append(v,out,_Sparse{aliases})?
 
 /// Encodes a record into a new buffer with the same rules as `encode_sparse`.
