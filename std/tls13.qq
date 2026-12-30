@@ -257,22 +257,43 @@ kx_decaps(group half,dk []byte,server_ks str,ss []byte) uint!badtls:
  if group==GROUP_X25519_MLKEM768 { if server_ks.len!=x25519.HYBRID_CT_BYTES||ss.len<x25519.HYBRID_SS_BYTES { ok=false } else { ctb byte[1120]; for i..1120 { ctb[i]=server_ks[i] }; x25519.hybrid_decaps(dk,ctb[..],ss[..x25519.HYBRID_SS_BYTES]) catch { _: ok=false } }; sl=x25519.HYBRID_SS_BYTES }
  else { if dk.len<32||ss.len<32 { ok=false } else { x25519.x25519_str(dk[..32] as str,server_ks,ss[..32]) catch { _: ok=false } }; sl=x25519.KEY_BYTES }
  if !ok { crypto.ct_zero_slice(ss); fail badtls }; sl
-/// Processes server flight (`ServerHello` + encrypted `{EncryptedExtensions, Finished}`),
+pkg const COMPAT_CCS="\x14\x03\x03\x00\x01\x01"
+
+// RFC 9846 §5 permits a plaintext CCS only between complete handshake messages.
+pkg discard_compat_ccs(record str,pending uint)!badrec:
+ if pending!=0||record.len!=6||record[0]!=CT_CHANGE_CIPHER: fail badrec
+ if read_u16_be(record,1)<0x0300||record[3..]!=COMPAT_CCS[3..]: fail badrec
+
+// Match the stream reader's separate limits on plaintext controls and protected flights.
+struct _Flight: pos,left uint
+
+_Flight.skip_ccs(wire str,pending uint)!badrec:
+ while pos<wire.len&&wire[pos]==CT_CHANGE_CIPHER:
+  if left==0||wire.len-pos<6: fail badrec
+  discard_compat_ccs(wire[pos..pos+6],pending)?
+  pos+=6
+  left--
+
+_Flight.next(wire str,pending uint) str!badrec:
+ skip_ccs(wire,pending)?
+ if left==0||wire.len-pos<5: fail badrec
+ n=read_u16_be(wire,pos+3)
+ if n>wire.len-pos-5: fail badrec
+ start=pos
+ pos+=5+n
+ left--
+ wire[start..pos]
+
 /// Authenticates the server flight with a 32-byte Ed25519 pin and returns encrypted Client Finished.
 ClientHand.finish(server_flight str,server_pk str="") str.Buf!badtls|badrec|badtag|badcert|badfin|badlen|seqovf|badstate uses alloc:
  if state!=1: fail badstate
  state=STATE_FAILED
  defer crypto.ct_zero_slice(dk[..])
- pos uint=0;sh_hs_buf=str.buf_new()
- while pos<server_flight.len&&server_flight[pos]==CT_HANDSHAKE:
-  if server_flight.len-pos<5: fail badrec
-  if server_flight[pos+1]!=0x03||server_flight[pos+2]<0x01||server_flight[pos+2]>0x04: fail badrec
-  sh_rl=read_u16_be(server_flight,pos+3)
-  if sh_rl==0||sh_rl>MAX_PLAINTEXT||sh_rl>server_flight.len-pos-5: fail badrec
-  if sh_rl>65540-sh_hs_buf.len: fail badrec
-  sh_hs_buf.push(server_flight[pos+5..pos+5+sh_rl]);pos+=5+sh_rl
-  if sh_hs_buf.len>=4&&read_u24_be(sh_hs_buf.as_str(),1)+4<=sh_hs_buf.len: break
- if sh_hs_buf.len<4: fail badrec
+ flight=_Flight{left=16}
+ flight.skip_ccs(server_flight,0)?
+ use sh_hs_buf=str.buf_new()
+ used=tls_hs.collect_hello(server_flight[flight.pos..],&sh_hs_buf) else badrec
+ flight.pos+=used
  sh_hs=sh_hs_buf.as_str()
  sh=tls.parse_server_hello(sh_hs)?
  if sh.is_hrr||sh.version!=tls.VER_12||sh.selected_ver!=tls.VER_13||sh.cipher!=CS_CHACHA20_POLY1305_SHA256||sh.key_share_group!=group: fail badtls
@@ -284,15 +305,16 @@ ClientHand.finish(server_flight str,server_pk str="") str.Buf!badtls|badrec|badt
  tr.update(sh_hs);tr_ch_sh byte[32];tr.hash(tr_ch_sh[..])?
  ks.close();ks=key_schedule_init("")?;ks.derive_handshake(ss[..ss_len] as str,tr_ch_sh[..] as str)?
  crypto.ct_zero_slice(ss[..]);hs_r=traffic_state(ks.server_hs_secret[..] as str)?;hs_w=traffic_state(ks.client_hs_secret[..] as str)?
- if pos+6<=server_flight.len&&server_flight[pos]==CT_CHANGE_CIPHER&&server_flight[pos+1]==0x03&&(server_flight[pos+2]==0x03||server_flight[pos+2]==0x01)&&read_u16_be(server_flight,pos+3)==1&&server_flight[pos+5]==1: pos+=6
- room=server_flight.len-pos;room min=65536
+ flight.left=32
+ room=server_flight.len-flight.pos
+ room min=65536
  stage=0
  use hs_buf=_tls_flight_buf.with_cap(room)
  pt byte[16624]
- while pos<server_flight.len&&stage<4:
-  if server_flight.len-pos<REC_OVERHEAD: fail badrec
-  rl=read_u16_be(server_flight,pos+3);if rl>server_flight.len-pos-5: fail badrec
-  defer _tls_flight_buf.clear_record_scratch(pt[..],rl,TAG_BYTES,MAX_CIPHERTEXT);ct,pn=decrypt_record_str(&hs_r,server_flight[pos..pos+5+rl],pt[..])?;pos+=5+rl
+ while flight.pos<server_flight.len&&stage<4:
+  record=flight.next(server_flight,hs_buf.len())?
+  defer _tls_flight_buf.clear_record_scratch(pt[..],record.len-5,TAG_BYTES,MAX_CIPHERTEXT)
+  ct,pn=decrypt_record_str(&hs_r,record,pt[..])?
   if ct!=CT_HANDSHAKE||pn==0||hs_buf.len()+pn>65536: fail badrec
   hs_buf.push(pt[..pn] as str);mo=0
   while true:
@@ -318,7 +340,7 @@ ClientHand.finish(server_flight str,server_pk str="") str.Buf!badtls|badrec|badt
    tr.update(msg)
    stage++
   if mo>0: hs_buf.discard(mo)
- if stage!=4||hs_buf.len()>0||pos!=server_flight.len: fail badtls
+ if stage!=4||hs_buf.len()>0||flight.pos!=server_flight.len: fail badtls
  tr_sf byte[32];tr.hash(tr_sf[..])?;ks.derive_master(tr_sf[..] as str)?
  app_r=traffic_state(ks.server_app_secret[..] as str)?;app_w=traffic_state(ks.client_app_secret[..] as str)?
  cf_vd byte[32];defer crypto.ct_zero_slice(cf_vd[..]);finished_verify(ks.client_hs_secret[..] as str,tr_sf[..] as str,cf_vd[..])?
@@ -346,8 +368,11 @@ server_new() ServerHand: ServerHand{tr=transcript_new() ks=key_schedule_empty()}
 ServerHand.accept(client_hello str,seed str="",pk str="") str.Buf!badtls|badrec|badlen|seqovf|badstate|rand uses alloc io:
  if state!=0: fail badstate
  state=STATE_FAILED
- ch_buf=str.buf_new()
- if !tls_hs.collect_hs_records(client_hello,&ch_buf): fail badtls
+ use ch_buf=str.buf_new()
+ used=tls_hs.collect_hello(client_hello,&ch_buf,true) else badtls
+ flight=_Flight{pos=used left=16}
+ flight.skip_ccs(client_hello,0)?
+ if flight.pos!=client_hello.len: fail badtls
  ch_hs=ch_buf.as_str()
  ch=tls.parse_client_hello(ch_hs)?
  has13=false;for v in ch.versions {if v==tls.VER_13: has13=true}
@@ -390,20 +415,23 @@ ServerHand.accept(client_hello str,seed str="",pk str="") str.Buf!badtls|badrec|
  app_w=traffic_state(ks.server_app_secret[..] as str)?;app_r=traffic_state(ks.client_app_secret[..] as str)?
  sf_rec byte[_CERT_VERIFY_END+36+REC_OVERHEAD];sn=encrypt_record(&hs_w,CT_HANDSHAKE,inner[..],sf_rec[..])?
  state=1
- out=str.buf_with_cap(sh_rec.len+sn)
+ out=str.buf_with_cap(sh_rec.len+COMPAT_CCS.len+sn)
  out.push(sh_rec.as_str())
+ // RFC 9846 Appendix E.4 requires this response to a nonempty session ID.
+ if sid.len>0: out.push(COMPAT_CCS)
  out.push(sf_rec[..sn] as str)
  out
 /// Decrypts and constant-time verifies the client's `Finished` record(s), completing the handshake.
 ServerHand.finish(client_fin str)!badtls|badrec|badtag|badfin|badlen|seqovf|badstate uses alloc:
  if state!=1: fail badstate
  state=STATE_FAILED
- cf=if client_fin.len>=6&&client_fin[0]==CT_CHANGE_CIPHER&&client_fin[1]==0x03&&(client_fin[2]==0x03||client_fin[2]==0x01)&&read_u16_be(client_fin,3)==1&&client_fin[5]==1: client_fin[6..] else: client_fin
- use hs_buf=_tls_flight_buf.with_cap(64);pt byte[64];pos uint=0
- while pos<cf.len:
-  if cf.len-pos<REC_OVERHEAD: fail badrec
-  rl=read_u16_be(cf,pos+3); if rl>cf.len-pos-5: fail badrec
-  defer _tls_flight_buf.clear_record_scratch(pt[..],rl,TAG_BYTES,MAX_CIPHERTEXT);ct,pn=decrypt_record_str(&hs_r,cf[pos..pos+5+rl],pt[..])?;pos+=5+rl
+ flight=_Flight{left=32}
+ use hs_buf=_tls_flight_buf.with_cap(64)
+ pt byte[64]
+ while flight.pos<client_fin.len:
+  record=flight.next(client_fin,hs_buf.len())?
+  defer _tls_flight_buf.clear_record_scratch(pt[..],record.len-5,TAG_BYTES,MAX_CIPHERTEXT)
+  ct,pn=decrypt_record_str(&hs_r,record,pt[..])?
   if ct!=CT_HANDSHAKE||pn==0||pn>64-hs_buf.len(): fail badtls
   hs_buf.push(pt[..pn] as str)
  cfin=hs_buf.as_str()

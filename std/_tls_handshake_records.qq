@@ -7,10 +7,13 @@ const _MAX_BODY uint=65536
 
 pkg framed(rec str) bool: rec.len!=0&&rec[0]==_HANDSHAKE
 
-_fragment_len(rec str,off,used uint) ?uint:
+_fragment_len(rec str,off,used uint,tls13 bool=false) ?uint:
  if rec.len-off<5||rec[off]!=_HANDSHAKE: return none
  ver=read_u16_be(rec,off+1)
- if ver<0x0301||ver>0x0304: return none
+ // RFC 9846 §5.1 and Appendix E.5 apply only on the TLS 1.3 handshake path.
+ if tls13:
+  if ver<0x0300: return none
+ elif ver<0x0301||ver>0x0304: return none
  n=read_u16_be(rec,off+3)
  if n==0||n>16384||n>rec.len-off-5||n>_MAX_BODY+4-used: return none
  n
@@ -29,14 +32,22 @@ pkg body(msg str,htype byte) ?str:
  if !message_ok(msg)||msg[0]!=htype: return none
  msg[4..]
 
-pkg append_message(rec str,out *str.Buf) bool uses alloc:
+// Stop at the first complete message. A key change requires a record boundary.
+pkg append_message(rec str,out *str.Buf,tls13 bool=false) ?uint uses alloc:
  off=0
+ count=0
  while off<rec.len:
-  n=_fragment_len(rec,off,out.len) else return false
+  if tls13&&count==32: return none
+  n=_fragment_len(rec,off,out.len,tls13)?
+  count++
   off+=5
   out.push(rec[off..off+n])
   off+=n
- message_ok(out.as_str())
+  if out.len>=4:
+   size=read_u24_be(out.as_str(),1)
+   if size>_MAX_BODY||size<out.len-4: return none
+   if size==out.len-4: return off
+ none
 
 pkg struct Cursor: _rec str,_off,_end,rem uint
 

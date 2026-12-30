@@ -108,18 +108,18 @@ pkg unwrap_hs_into(rec str,htype byte,out *str.Buf) bool uses alloc:
   body=records.body(rec,htype) else return false
   out.push(body)
   return true
- if !records.append_message(rec,out)||(*out)[0]!=htype: return false
+ end=records.append_message(rec,out) else return false
+ if end!=rec.len||(*out)[0]!=htype: return false
  out.drain_prefix(4)
  true
 
-/// Reassembles one or more plaintext TLS Handshake records (or a bare handshake message)
-/// into raw handshake message bytes (`type || u24 len || body`) in `out`.
-pkg collect_hs_records(rec str,out *str.Buf) bool uses alloc:
+/// Read one TLS 1.3 Hello and return its wire length. Only the server also accepts a bare ClientHello.
+pkg collect_hello(rec str,out *str.Buf,allow_bare bool=false) ?uint uses alloc:
  out.clear()
- if records.framed(rec): return records.append_message(rec,out)
- if !records.message_ok(rec): return false
+ if records.framed(rec): return records.append_message(rec,out,true)
+ if !allow_bare||!records.message_ok(rec): return none
  out.push(rec)
- true
+ rec.len
 
 /// Validates RFC 8446 §4.3.1 `EncryptedExtensions` framing, rejecting duplicate extension IDs
 /// and any ALPN protocol not present in `offered_alpn` (when empty, ALPN extension is rejected).

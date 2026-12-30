@@ -13,7 +13,7 @@ const _REC_PT_CAP=tls13.MAX_CIPHERTEXT-tls13.TAG_BYTES
 pkg const WIRE_CAP=5+tls13.MAX_CIPHERTEXT
 const _KEY_UPDATE_LIMIT uint=1<<24
 const _HS_NEW_SESSION_TICKET byte=4;const _HS_KEY_UPDATE byte=24
-pkg const COMPAT_CCS="\x14\x03\x03\x00\x01\x01"
+pkg const COMPAT_CCS=tls13.COMPAT_CCS
 
 // Reads one exact TLS record (5-byte header + payload <= `max_len`) under one absolute deadline.
 read_rec_buf(conn *net.TcpStream,max_len uint,out *str.Buf,dl uint) (byte,uint)!net|eof|badrec uses io alloc net:
@@ -78,7 +78,7 @@ _skip_plain_hs_record(ct byte,record str,pending uint,allow_ccs bool,skips uint)
 
 // A dummy CCS can appear only between complete handshake messages.
 pkg discard_compat_ccs(record str,pending uint)!badrec:
- if pending>0||record.len!=6||record[5]!=1: fail badrec
+ tls13.discard_compat_ccs(record,pending)?
 
 push_enc(st *tls13.TrafficState,ctype byte,pt []byte,out *str.Buf)!badlen|seqovf uses alloc:
  if pt.len>256: fail badlen
