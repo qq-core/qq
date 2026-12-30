@@ -54,3 +54,23 @@ test "poll fallback keeps duplicate masks and ready order with a wake":
  assert(w.wake())
  assert(p.wait(1500)?==0&&p.woken())
  assert(p.wait(0)?==0&&!p.woken())
+
+test "poll keeps sparse results in slot order across a partial final word":
+ ln=net.listen("127.0.0.1",0)?
+ at=net.connect("127.0.0.1",ln.port()?)?;a=ln.accept()?
+ bt=net.connect("127.0.0.1",ln.port()?)?;b=ln.accept()?
+ p=net.poller()
+ for i..513: p.add(a.fd,if i==0: 0 else: net.POLL_IN)
+ for i in [512,63,1,127,448,64,511]: assert(p.set(i,b.fd,net.POLL_IN))
+ _=at.write_str("a")?;_=bt.write_str("b")?
+ assert(a.poll_read(1500)&&b.poll_read(1500)&&p.wait(0)?==512)
+ buf byte[1]
+ assert(a.read_into(buf[..])?==1&&buf[0]=='a')
+ assert(p.wait(0)?==7)
+ n=0
+ for i in [1,63,64,127,448,511,512]:
+  assert(p.ready_at(n)==i&&p.revents(i)==net.POLL_IN)
+  n++
+ assert(p.ready_at(7)==none&&p.revents(0)==0&&p.revents(510)==0)
+ assert(b.read_into(buf[..])?==1&&buf[0]=='b')
+ assert(p.wait(0)?==0&&p.revents(512)==0)
