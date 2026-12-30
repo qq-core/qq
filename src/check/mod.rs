@@ -71,6 +71,7 @@ mod validate_const_value;
 mod validate_expr;
 mod validate_facts;
 mod validate_frame;
+mod zero_value;
 pub(crate) mod scfg;
 
 use crate::ast::*;

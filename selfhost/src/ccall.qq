@@ -254,8 +254,6 @@ finish_fn_call(fc *chk.FnCtx, id uint, ex Expr, fid uint, exp uint=NO, by_type b
  f = fc.sm.fns[fid]
  if fc.sm.tys[f.ret].kind==K_CLOSURE: fc.sm.einfo[id].closure_arm=0
  safety_util.apply_effects(fc,fid,by_type)
- ev = safety_flags.map_entry_val(fc.sm, fid)
- if ev != NO && safety_chk.has_no_empty_std(fc.sm, fc.module, ev, 0): fc.eff |= EFF_MEM
  if fc.sm.einfo[ex.a].rk == RK_METHOD:
   if fc.sm.einfo[ex.a].r2 == 0 {
    check_packed_recv(fc, fc.sm.ctx.exprs[ex.a].a, ex)

@@ -440,9 +440,6 @@ impl BlameScan<'_, '_> {
                     return Some((span, format!("calling builtin '{bname}' requires {}", self.eff_name)));
                 }
                 Some(&ExprRes::Fn(fid) | &ExprRes::MethodCall { func: fid, .. }) => {
-                    if self.bit == Effects::MEM && let Some(vty) = self.ck.map_entry_val(fid) && self.ck.ty_has_no_empty(self.from_mod, vty, &mut Vec::new()) {
-                        return Some((span, "calling 'Map.entry' with protected std value type requires mem".into()));
-                    }
                     let fi = fid.0 as usize;
                     let f = &self.ck.fns[fi];
                     if let Some(first) = self.first_call && first.get().is_none()

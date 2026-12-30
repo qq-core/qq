@@ -1,6 +1,6 @@
 /// Expression traversal for standalone validation.
 import ast.*;import tys.*;import validate;import validate_const;import validate_const_value
-import safety_util;import safety_flags
+import safety_util
 
 // A storing expression checks const policy. NO leaves its target type unconstrained.
 expr(sm *Sema,id uint,vc *validate.Ctx,target uint=NO,storing bool=false,inferred bool=false) bool uses alloc mem io:
@@ -142,9 +142,6 @@ _call_inputs(sm *Sema,id uint,vc *validate.Ctx) bool uses alloc mem io:
  value=ex.a
  first=ex.d
  count=ex.ival
- fi=ex.file
- ln=ex.line
- col=ex.col
  if vc.facts.warn_leaks&&!vc.dead&&receiver&&!is_close&&callee.kind==EK_FIELD:
   validate_projection.receiver(sm,vc,callee.a,if rk==RK_METHOD: fid else: NO)
  if is_close: _receiver_policy(sm,id,vc,true)
@@ -162,11 +159,6 @@ _call_inputs(sm *Sema,id uint,vc *validate.Ctx) bool uses alloc mem io:
   if vc.facts.warn_leaks&&!vc.dead&&live: validate_projection.argument(sm,vc,av,id,ai)
   live=operand(sm,av,vc,target,store,live)
  if receiver&&!is_close: _receiver_policy(sm,id,vc,false)
- if policy&&(rk in RK_FN,RK_METHOD):
-  ty=safety_flags.map_entry_val(sm,fid)
-  if safety_util.has_nonnull_default0(sm,ty):
-   msg=f"cannot zero-initialize non-null type '{sm.fmt_ty(ty)}' via Map.entry (use .set() or ?T)"
-   err_code(sm.ctx,"E133",fi,ln,col,sm.ctx.sp.take(&msg))
  live&&(rk!=RK_BUILTIN||!safety_util.expr_exits(sm,id,false))
 
 _receiver_policy(sm *Sema,id uint,vc const *validate.Ctx,is_close bool) uses alloc mem io:

@@ -170,9 +170,6 @@ _scan_call(sc _Scan, id uint, ex Expr, in_trust bool) _Hit uses alloc mem:
     return _Hit{true, loc, ctx.sp.take(&msg)}
   elif rk in RK_FN, RK_METHOD:
    fid = cei.r1
-   if sc.bit == EFF_MEM:
-    ev = safety_flags.map_entry_val(sm, fid)
-    if ev != NO && safety_chk.has_no_empty_std(sm, sc.from_mod, ev, 0): return _Hit{true, loc, "calling 'Map.entry' with protected std value type requires mem"}
    follows = sc.follow_calls && !drop_plan.is_helper(sm, fid)
    f = &sm.fns[fid]
    if follows && (fn_eff(*f) & sc.bit) != 0: return _Hit{true, loc, "", fid}

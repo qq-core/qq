@@ -189,12 +189,6 @@ impl Checker<'_> {
             live = self.validation_operand(arena, arg.value, vc, target, live);
         }
         if !early { self.validation_receiver_policy(arena, id, res.as_ref(), vc, false); }
-        if !vc.policy.skip_checks && !vc.policy.fn_has_mem {
-            let fid = match res { Some(ExprRes::Fn(f) | ExprRes::MethodCall { func: f, .. }) => Some(f), _ => None };
-            if let Some(ty) = fid.and_then(|f| self.map_entry_val(f)) && self.check_nonnull_ty(ty) {
-                self.diags.error("E133", arena.get_expr(id).1, format!("cannot zero-initialize non-null type '{}' via Map.entry (use .set() or ?T)", self.types.display(ty)));
-            }
-        }
         live && !self.is_div_call(arena, id)
     }
 

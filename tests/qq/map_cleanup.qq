@@ -28,6 +28,7 @@ test "clear retires the remaining tombstones after the last removal":
  assert(_tombstones(&g,numbers[..]))
 
 mut CLOSES uint[4]=[0,0,0,0]
+@zero_valid
 struct _Owned: id uint
 _Owned.close() uses state: CLOSES[id]++
 

@@ -16,6 +16,7 @@ PairIter.next() ?(uint,uint):
  if cur>=end: return none
  v=cur;cur++;(v,v*10)
 
+@zero_valid
 struct Probe: p uint,tag uint
 Probe.close() uses mem {if p!=0 {q=p as *uint;*q+=tag}}
 

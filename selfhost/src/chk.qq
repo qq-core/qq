@@ -149,6 +149,7 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
     drop_emit.materialize_bodies(fc.sm)
    call_graph.propagate_effects(&fc)
    call_view.finish(&fc)
+   zero_value.validate_map_entries(fc.sm)
   closure.resolve_bounds(&fc)
   if valid: global_effects.report_late(&fc,freestanding)
   eff_blame.resolve_glob_origins(&fc)

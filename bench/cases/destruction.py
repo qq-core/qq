@@ -1,5 +1,6 @@
 """Structural cleanup through use, drop_val and T.has_close."""
 from . import Case, ALL_RT_INTERP_PROFILES
+from .map_entry import CASES as _MAP_ENTRY_CASES
 
 # A zero-filled inactive member must not close, even if its digit is invisible.
 _TRACE = """mut trace=0
@@ -638,17 +639,7 @@ f() uses state:
             ("capture", " h=Holder{Leaf{1}}\n h.a.close()\n c=move || { _=&h }\n c()"),
         ]
     ],
-    Case("audit_map_entry_nonnull", "temporal", "check", "err:E133", """import std/map
-f() uses alloc:
- m=map.new<str,*int>()
- _=m.entry("k")
-""", selfhost_strict=True),
-    Case("audit_map_entry_no_empty_std", "cap", "check", "err:E105", """import std/map
-import std/sync
-f() uses alloc sync:
- m=map.new<str,sync.Mutex>()
- _=m.entry("k")
-""", must_contain=("mem",), selfhost_strict=True),
+    *_MAP_ENTRY_CASES,
     Case("audit_store_fstr_view", "temporal", "check", "err:E116", """f(x uint) uses alloc:
  s=""
  trust { store(&s, f"{x}") }

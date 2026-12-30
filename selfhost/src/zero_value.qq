@@ -1,0 +1,58 @@
+/// Authority and representation requirements for implicit zero storage.
+import ast.*;import tys.*
+
+enum Authority: ordinary,protected,cleanup
+
+_declared(sm const *Sema,module,decl uint) bool:
+ if module>=sm.ctx.mods.len: return false
+ m=&sm.ctx.mods[module]
+ decl>=m.decl_s&&decl-m.decl_s<m.decl_n&&sm.ctx.decls[decl].zero_line!=0
+
+_close_requires_initializer(sm *Sema,rid,module,decl uint) bool uses alloc mem:
+ st,fid=drop_plan.declared_recv(sm,rid)
+ // A generic cleanup template is resolved in its receiver's defining module.
+ st!=drop_plan.CL_TRIVIAL&&(!_declared(sm,module,decl)||(fid!=NO&&sm.fns[fid].module!=module))
+
+_authority(sm *Sema,from_m,root uint) Authority uses alloc mem:
+ if root>=sm.tys.len: return .ordinary
+ t=sm.tys[root]
+ if !(t.kind in K_STRUCT,K_ENUM)&&(t.kind!=K_ARRAY||t.b==0): return .ordinary
+ use seen=map.u64_new_fast()
+ use pending=vec.new<uint>()
+ ty=root
+ while true:
+  if ty<sm.tys.len&&safety_util.set_has_add(&seen,ty):
+   t=sm.tys[ty]
+   if t.kind==K_STRUCT&&!safety_flags.is_uninit_struct(sm,t.a):
+    si=sm.structs[t.a]
+    if safety_chk.is_foreign_std_no_empty(sm,from_m,t.a): return .protected
+    if _close_requires_initializer(sm,t.a,si.module,si.decl_idx): return .cleanup
+    for i..si.f_n: pending.push(sm.sfields[si.f_s+si.f_n-1-i].ty)
+   elif t.kind==K_ENUM:
+    ei=sm.enums[t.a]
+    if _close_requires_initializer(sm,RECV_ENUM|t.a,ei.module,ei.decl_idx): return .cleanup
+    if ei.v_n>0:
+     v=&sm.evars[ei.v_s]
+     for i..v.f_n: pending.push(sm.vfields[v.f_s+v.f_n-1-i].ty)
+   elif t.kind==K_ARRAY&&t.b>0: pending.push(t.a)
+  ty=pending.pop() else: return .ordinary
+
+// Both direct calls and interface tables use this concrete method body.
+// Check after layout and cleanup resolution, regardless of caller effects.
+validate_map_entries(sm *Sema) uses alloc mem io:
+ for fid..sm.fns.len:
+  ty=safety_flags.map_entry_val(sm,fid)
+  if ty==NO: continue
+  f=&sm.fns[fid]
+  module=f.module
+  loc=SourceLoc{f.file,f.line,f.col}
+  reason="A non-null value requires an initializer."
+  if !safety_util.has_nonnull_default0(sm,ty):
+   match _authority(sm,module,ty):
+    .protected: reason="A protected type requires an initializer."
+    .cleanup: reason="An active cleanup has no matching @zero_valid declaration."
+    .ordinary: continue
+  if idx=sm.fn_inst.get(fid):
+   if idx>0: loc=sm.inst_locs[idx-1]
+  msg=f"Map.entry cannot zero-initialize '{sm.fmt_ty(ty)}'. {reason} Use Map.get_or_put or Map.set with a value."
+  err_code(sm.ctx,"E133",loc.file,loc.line,loc.col,sm.ctx.sp.take(&msg))

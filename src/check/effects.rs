@@ -44,9 +44,6 @@ impl Checker<'_> {
             { EdgeKind::TypeDependent }
             else { EdgeKind::Call };
         self.apply_call(ctx, fid, kind);
-        if let Some(vty) = self.map_entry_val(fid) && self.ty_has_no_empty(ctx.module, vty, &mut Vec::new()) {
-            ctx.used_effects = ctx.used_effects.union(Effects::MEM);
-        }
     }
 
     // A locally supplied callback pays only for its own invocations, never for

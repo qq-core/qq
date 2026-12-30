@@ -198,6 +198,7 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
                 c.materialize_owned(&mut arena);
                 c.validate_cutover(&mut arena, &modules, &mut ctx);
             } else if c.reported_cycles.is_empty() { c.complete_drops(&mut arena, &mut ctx); }
+            if c.reported_cycles.is_empty() { c.validate_map_entries(); }
             c.report_effects(&arena, &mut ctx);
             c.check_erased_effects(&arena);
             c.finish_callbacks(&mut arena);

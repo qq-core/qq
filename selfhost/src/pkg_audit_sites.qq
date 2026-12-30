@@ -200,10 +200,7 @@ Recorder._call(ex Expr,via uint) uint uses alloc:
  if rk in RK_FN,RK_METHOD:
   f=sm.fns[ce.r1]
   if f.erased_helper&&owned.is_invoke(sm,ce.r1): return safety_util.fn_eff(f)
-  if _boundary(f.module,ex.a,via):
-   val=safety_flags.map_entry_val(sm,ce.r1)
-   if val!=NO&&safety_chk.has_no_empty_std(sm,fc.module,val,0): return EFF_MEM
-   return safety_util.fn_eff(f)
+  if _boundary(f.module,ex.a,via): return safety_util.fn_eff(f)
   return 0
  if rk==RK_IFACE_CALL: return sm.imethods[sm.ifaces[ce.r1].im_s+ce.r2].eff
  if ce.ty < sm.tys.len&&sm.tys[ce.ty].kind==K_CLOSURE: return clos_eff(sm.tys[ce.ty])
