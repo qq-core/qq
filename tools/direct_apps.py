@@ -186,9 +186,19 @@ def _gzip(command, folder):
     # A stored member spans a read. Both members share the same decoded byte limit.
     joined = gzip.compress(content[:65536], compresslevel=0, mtime=0) + gzip.compress(content[65536:], mtime=0)
     source = folder / "joined.gz"
-    source.write_bytes(joined)
     output.write_bytes(b"original")
     args = ("-d", source.name, output.name)
+
+    # A bad second checksum must discard the first member already written to the staging file.
+    damaged = bytearray(joined)
+    damaged[-8] ^= 1
+    source.write_bytes(damaged)
+    invalid = b"qq-gzip: invalid gzip stream or checksum\n"
+    run(*args, str(len(content)), status=1, stderr=invalid)
+    run("-t", source.name, str(len(content)), status=1, stderr=invalid)
+
+    source.write_bytes(joined)
+    run("-t", source.name, str(len(content)))
     run(*args, str(len(content) - 1), status=1, stderr=limit)
     run(*args, str(len(content)), output=output)
     if output.read_bytes() != content:
