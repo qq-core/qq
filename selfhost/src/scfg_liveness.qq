@@ -3,60 +3,51 @@ import ast.*;import tys.*;import scfg_ir.*;import scfg_alias;import std/vec
 
 pkg struct Live:
  width,twidth uint
- outgoing,borrowed,tout Vec<uint>
+ outgoing,borrowed Vec<uint>
 
-Live.close() uses alloc {outgoing.close();borrowed.close();tout.close()}
+Live.close() uses alloc {outgoing.close();borrowed.close()}
 
-_mark(row *Vec<uint>,offset,width,key uint):
- if key_root_kind(key)!=SC_ROOT_LOCAL: return
+// Each row holds the local words followed by the temporary words.
+_mark(row *Vec<uint>,off,width,twidth,base,key uint):
  id=key & 0x00ffffff
- if (id>>6)<width: row[offset+(id>>6)]|=1<<(id&63)
+ if key_root_kind(key)==SC_ROOT_TEMP:
+  if id<base: return
+  id-=base;off+=width;width=twidth
+ elif key_root_kind(key)!=SC_ROOT_LOCAL: return
+ if (id>>6)<width: row[off+(id>>6)]|=1<<(id&63)
 
-_mark_temp(row *Vec<uint>,offset,width,base,key uint):
- if key_root_kind(key)!=SC_ROOT_TEMP: return
- r=key & 0x00ffffff
- if r<base: return
- id=r-base
- if (id>>6)<width: row[offset+(id>>6)]|=1<<(id&63)
-
-_transfer_temp(cfg const *Scfg,op ScfgOp,before,defs *Vec<uint>,off,width,base uint):
- if op.dst<cfg.places.len&&cfg.places[op.dst].root_kind==SC_ROOT_TEMP&&cfg.places[op.dst].root>=base:
-  p=cfg.places[op.dst];id=p.root-base
-  if p.projection_n==0&&!(op.kind==SC_ASSIGN&&op.subkind>1):
-   j=off+(id>>6)
-   mask=1<<(id&63)
-   defs[j]|=mask
-   before[j]&=~mask
-  else: _mark_temp(before,off,width,base,root_key(cfg,op.dst))
- _mark_temp(before,off,width,base,root_key(cfg,op.src))
- if op.place!=op.dst&&!(op.kind==SC_DROP&&op.subkind==2&&op.src==NO): _mark_temp(before,off,width,base,root_key(cfg,op.place))
+_transfer(sm *Sema,cfg const *Scfg,op const *ScfgOp,before,defs *Vec<uint>,off,width,twidth,base uint):
+ if op.dst<cfg.places.len:
+  p=&cfg.places[op.dst]
+  local=p.root_kind==SC_ROOT_LOCAL&&width!=0
+  temp=p.root_kind==SC_ROOT_TEMP&&twidth!=0&&p.root>=base
+  if local||temp:
+   // A local needs a whole assignment with a source. A temporary only reads its old value on update.
+   replace=if local: op.kind==SC_ASSIGN&&op.src!=NO&&op.subkind<=1 else: op.kind!=SC_ASSIGN||op.subkind<=1
+   if p.projection_n==0&&replace:
+    id=if local: p.root else: p.root-base
+    j=off+(id>>6);if temp: j+=width
+    mask=1<<(id&63);defs[j]|=mask;before[j]&=~mask
+   else: _mark(before,off,width,twidth,base,root_key(cfg,op.dst))
+ _mark(before,off,width,twidth,base,root_key(cfg,op.src))
+ if op.place!=op.dst:
+  skip=op.kind==SC_DROP&&op.subkind==2&&op.src==NO
+  _mark(before,off,width,if skip: 0 else: twidth,base,root_key(cfg,op.place))
  if (op.kind in SC_CALL,SC_UNINIT)&&op.aux<cfg.values.len:
+  locals=op.kind==SC_CALL||op.subkind==SC_UNINIT_WRITE
   for i..op.target:
    if i>=cfg.values.len-op.aux: break
-   _mark_temp(before,off,width,base,root_key(cfg,cfg.values[op.aux+i]))
- if op.kind==SC_CALL&&op.subkind==5: _mark_temp(before,off,width,base,root_key(cfg,op.aux))
-
-_transfer(sm *Sema,cfg const *Scfg,op ScfgOp,before,defs *Vec<uint>,off,width uint):
- if op.dst<cfg.places.len&&cfg.places[op.dst].root_kind==SC_ROOT_LOCAL:
-  p=cfg.places[op.dst]
-  if op.kind==SC_ASSIGN&&op.subkind<=1&&op.src!=NO&&p.projection_n==0:
-   j=off+(p.root>>6);mask=1<<(p.root&63);defs[j]|=mask;before[j]&=~mask
-  else: _mark(before,off,width,root_key(cfg,op.dst))
- _mark(before,off,width,root_key(cfg,op.src))
- if op.place!=op.dst: _mark(before,off,width,root_key(cfg,op.place))
- if (op.kind==SC_CALL||(op.kind==SC_UNINIT&&op.subkind==SC_UNINIT_WRITE))&&op.aux<cfg.values.len:
-  for i..op.target:
-   if i>=cfg.values.len-op.aux: break
-   _mark(before,off,width,root_key(cfg,cfg.values[op.aux+i]))
+   key=root_key(cfg,cfg.values[op.aux+i])
+   if locals||key_root_kind(key)==SC_ROOT_TEMP: _mark(before,off,width,twidth,base,key)
  if op.kind==SC_CALL:
-  if op.subkind==5: _mark(before,off,width,root_key(cfg,op.aux))
-  if op.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[op.origin_expr].kind==EK_CALL:
+  if op.subkind==5: _mark(before,off,width,twidth,base,root_key(cfg,op.aux))
+  if width!=0&&op.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[op.origin_expr].kind==EK_CALL:
    ex=sm.ctx.exprs[op.origin_expr]
    for i..op.target:
     if i>=ex.ival: break
-    _mark(before,off,width,scfg_alias.expr_place_key(sm,cfg.fn_id,sm.ctx.cargs[ex.d+i].val))
+    _mark(before,off,width,0,base,scfg_alias.expr_place_key(sm,cfg.fn_id,sm.ctx.cargs[ex.d+i].val))
 
-_borrows_slot(sm *Sema,cfg const *Scfg,op ScfgOp) bool:
+_borrows_slot(sm *Sema,cfg const *Scfg,op const *ScfgOp) bool:
  if !(op.kind in SC_BORROW,SC_COPY)||op.place>=cfg.places.len: return false
  p=cfg.places[op.place]
  if p.root_kind!=SC_ROOT_LOCAL: return false
@@ -89,48 +80,44 @@ pkg edges(sm *Sema,cfg const *Scfg,starts,ids,order const *Vec<uint>,base uint) 
  cap=cfg.ops.len*4/nb;tcap=if cap<4: 4 else: cap
  if width>cap: width=0
  if twidth>tcap: twidth=0
- if width==0&&twidth==0: return Live{outgoing=vec.new<uint>() borrowed=vec.new<uint>() tout=vec.new<uint>()}
- use incoming=vec.zeros<uint>(width*nb);use killed=vec.zeros<uint>(width*nb)
- outgoing=vec.zeros<uint>(width*nb);borrowed=vec.zeros<uint>(width)
- use tin=vec.zeros<uint>(twidth*nb);use tkill=vec.zeros<uint>(twidth*nb)
- tout=vec.zeros<uint>(twidth*nb)
+ stride=width+twidth
+ if stride==0: return Live{}
+ use incoming=vec.zeros<uint>(stride*nb);use killed=vec.zeros<uint>(stride*nb)
+ outgoing=vec.zeros<uint>(stride*nb);borrowed=vec.zeros<uint>(width)
  for b in *order:
-  off=b*width;toff=b*twidth;i=starts[b+1]
+  off=b*stride;i=starts[b+1]
   while i>starts[b]:
-   i--;op=cfg.ops[ids[i]]
-   if width!=0:
-    if _borrows_slot(sm,cfg,op): _mark(&borrowed,0,width,root_key(cfg,op.place))
-    _transfer(sm,cfg,op,&incoming,&killed,off,width)
-   if twidth!=0: _transfer_temp(cfg,op,&tin,&tkill,toff,twidth,base)
+   i--;op=&cfg.ops[ids[i]]
+   if width!=0&&_borrows_slot(sm,cfg,op): _mark(&borrowed,0,width,0,base,root_key(cfg,op.place))
+   _transfer(sm,cfg,op,&incoming,&killed,off,width,twidth,base)
  changed=true
  while changed:
   changed=false
   for b in *order:
    end=cfg.blocks[b].terminator_op
    if end>=cfg.ops.len: continue
-   op=cfg.ops[end]
+   op=&cfg.ops[end]
    if op.kind!=SC_EXIT||op.subkind!=SC_BRANCH: continue
-   for t in [op.target,op.target2]:
-    if t>=nb: continue
-    for k..width:
-     i=b*width+k;outgoing[i]|=incoming[t*width+k];live=outgoing[i]&(~killed[i])
-     if (live&(~incoming[i]))!=0: changed=true
-     incoming[i]|=live
-    for k..twidth:
-     i=b*twidth+k;tout[i]|=tin[t*twidth+k];live=tout[i]&(~tkill[i])
-     if (live&(~tin[i]))!=0: changed=true
-     tin[i]|=live
- Live{=width =twidth outgoing=outgoing borrowed=borrowed tout=tout}
+   a=if op.target<nb: op.target else: op.target2
+   if a>=nb: continue
+   c=if op.target2<nb: op.target2 else: a
+   // Successor inputs only grow. Join them once before removing the block's definitions.
+   for k..stride:
+    i=b*stride+k;outgoing[i]=incoming[a*stride+k]|incoming[c*stride+k]
+    live=outgoing[i]&(~killed[i])
+    if (live&(~incoming[i]))!=0: changed=true
+    incoming[i]|=live
+ Live{=width =twidth =outgoing =borrowed}
 
 // A borrowed slot can be read indirectly through an alias.
 pkg Live.dead(block,key uint) bool:
  if width==0||key_root_kind(key)!=SC_ROOT_LOCAL: return false
  id=key & 0x00ffffff;i=id>>6
- i<width&&((outgoing[block*width+i]|borrowed[i])&(1<<(id&63)))==0
+ i<width&&((outgoing[block*(width+twidth)+i]|borrowed[i])&(1<<(id&63)))==0
 
 pkg Live.dead_temp(block,key,base uint) bool:
  if twidth==0||key_root_kind(key)!=SC_ROOT_TEMP: return false
  r=key & 0x00ffffff
  if r<base: return false
  id=r-base;i=id>>6
- i<twidth&&(tout[block*twidth+i]&(1<<(id&63)))==0
+ i<twidth&&(outgoing[block*(width+twidth)+width+i]&(1<<(id&63)))==0
