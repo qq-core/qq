@@ -118,6 +118,28 @@ inspect(t,u,v *Table,b bool,other *Holder) uses alloc panic:
         )
     ],
     *[
+        Case("owner_nested_indexed_close_" + name, "temporal", "check", expected,
+             """struct Cell: n uint
+Cell.close(): n=0
+struct Bin: items Cell[2]
+struct Row: ptr *Bin, opt ?*Bin, own Cell
+inspect(h """ + ty + """,i uint) ?uint uses panic:
+ """ + path + """.close()
+ 1
+""", must_contain=detail, selfhost_strict=True)
+        for name, ty, path, expected, detail in (
+            ("dynamic", "*Bin[2]", "(*h)[i].items[1]", "err:E123", ("dynamically indexed owning element",)),
+            ("borrowed", "[]Bin", "h[0].items[1]", "err:E123", ("element of borrowed slice",)),
+            ("fixed", "*Bin[2]", "(*h)[0].items[1]", "pass", ()),
+            ("indirect", "[]Row", "h[0].ptr.items[1]", "pass", ()),
+            ("optional", "[]Row", "h[0].opt?.items[1]", "pass", ()),
+            ("optional_dynamic", "[]Row", "h[0].opt?.items[i]", "err:E123", ("dynamically indexed owning element",)),
+            ("tuple", "[](Bin,Cell)", "h[0].0.items[1]", "err:E123", ("element of borrowed slice",)),
+            ("tuple_ptr", "[](*Bin,Cell)", "h[0].0.items[1]", "pass", ()),
+            ("immediate", "[](*Cell,Cell)", "h[0].0", "err:E123", ("element of borrowed slice",)),
+        )
+    ],
+    *[
         Case("owner_projection_" + name, "temporal", "check", expected,
              _TABLE + """struct Many: a,b Table
 install(a,b *Table) uses alloc: a.rows.push(Row{b.data.as_str()})

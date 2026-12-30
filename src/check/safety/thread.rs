@@ -195,43 +195,43 @@ impl Checker<'_> {
         let own_tgt = tt != NO_TY && (sum.is_owning_ty(&self.types, tt)
             || matches!(*self.types.get(tt), Ty::Ptr { inner, .. } if sum.is_owning_ty(&self.types, inner)));
         if !own_tgt { return false; }
-        let mut stepped = false;
-        loop {
+        let (mut stepped, mut fixed, mut indirect) = (false, false, false);
+        let reason = loop {
+            let ct = self.expr_ty[cur.0 as usize];
             match *arena.get_expr(cur).0 {
                 Expr::AddrOf(i) | Expr::Cast { inner: i, .. } | Expr::Try(i) => cur = i,
+                // Stop looking for enclosing rows when a pointer changes the owner.
+                Expr::Field { base, .. } if ct != NO_TY && matches!(self.types.get(self.types.unwrap_opts(ct)), Ty::Ptr { .. }) => {
+                    if fixed { return false; }
+                    (cur, stepped, indirect) = (base, true, true);
+                }
                 Expr::Deref(i) | Expr::Field { base: i, .. } => { stepped = true; cur = i; }
                 Expr::Index { base, idx, .. } => {
                     if self.indirect_slot(arena, cur) || !sum.is_owning_expr(&self.types, &self.expr_ty, cur) { return false; }
                     if self.is_ty(base, |t| matches!(t, Ty::Slice { .. })) {
-                        self.emit_e123(sc, call_id, span, "cannot manually close element of borrowed slice".into());
-                        return true;
+                        break "cannot manually close element of borrowed slice";
                     }
                     if self.vec_buf_elem(self.expr_ty[base.0 as usize]).is_some() {
-                        self.emit_e123(sc, call_id, span, "cannot manually close element of container".into());
-                        return true;
+                        break "cannot manually close element of container";
                     }
                     if !matches!(arena.get_expr(idx).0, Expr::Int(_)) {
-                        self.emit_e123(sc, call_id, span, "cannot manually close dynamically indexed owning element".into());
-                        return true;
+                        break "cannot manually close dynamically indexed owning element";
                     }
-                    return false;
+                    if indirect { return false; }
+                    (cur, stepped, fixed) = (base, true, true);
                 }
-                Expr::Call { .. } if self.is_ty(cur, |t| matches!(t, Ty::Ptr { .. })) => {
-                    if stepped {
-                        self.emit_e123(sc, call_id, span, "cannot manually close value borrowed from call result".into());
-                        return true;
-                    }
-                    let ct = self.expr_ty[cur.0 as usize];
-                    let ow = self.expr_owners(arena, cur, sum, sc, st).0;
+                Expr::Call { .. } if ct != NO_TY && matches!(self.types.get(ct), Ty::Ptr { .. }) => {
+                    let ow = if stepped { FxSet::default() } else { self.expr_owners(arena, cur, sum, sc, st).0 };
                     if ow.is_empty() {
-                        self.emit_e123(sc, call_id, span, "cannot manually close value borrowed from call result".into());
-                        return true;
+                        break "cannot manually close value borrowed from call result";
                     }
                     return ow.into_iter().any(|o| self.reject_container_elem_close(call_id, ct, o, span, sum, sc, kind, true, false));
                 }
                 _ => return false,
             }
-        }
+        };
+        self.emit_e123(sc, call_id, span, reason.into());
+        true
     }
 
     fn is_elem_container_ty(&self, ty: TyId) -> bool {

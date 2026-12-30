@@ -136,11 +136,16 @@ reject_indexed_close(sc *SCtx,st *State,cid,target,fi,ln,col uint,kd str) bool u
  while true { e=sm.ctx.exprs[cur]; k=e.kind; if k in EK_ADDROF,EK_TRY { cur=e.a } elif k==EK_CAST { cur=e.b } else { break } }
  tt=sm.einfo[cur].ty
  if tt==NO || (!sc.sum.is_owning_ty(sm,tt) && !(sm.is_ptr(tt) && sc.sum.is_owning_ty(sm,sm.tys[tt].a))): return false
- stepped=false
+ stepped=false;fixed=false;indirect=false
  while true:
   e=sm.ctx.exprs[cur]; k=e.kind
   if k in EK_ADDROF,EK_TRY { cur=e.a; continue }
-  if k in EK_DEREF,EK_FIELD { stepped=true; cur=e.a; continue }
+  if k in EK_DEREF,EK_FIELD:
+   // A pointer field separates the selected array from the storage of its parent.
+   if k==EK_FIELD&&sm.einfo[cur].ty!=NO&&sm.is_ptr(sm.unwrap_opts(sm.einfo[cur].ty)):
+    if fixed: return false
+    indirect=true
+   stepped=true;cur=e.a;continue
   if k==EK_CAST { cur=e.b; continue }
   if k==EK_CALL:
    ct=sm.einfo[cur].ty
@@ -155,7 +160,8 @@ reject_indexed_close(sc *SCtx,st *State,cid,target,fi,ln,col uint,kd str) bool u
   if bt!=NO && sm.tys[bt].kind==K_SLICE { emit_e123(sc,cid,fi,ln,col,"cannot manually close element of borrowed slice"); return true }
   if bt!=NO && sm.vec_buf_elem(bt)!=NO { emit_e123(sc,cid,fi,ln,col,"cannot manually close element of container"); return true }
   if sm.ctx.exprs[e.b].kind!=EK_INT { emit_e123(sc,cid,fi,ln,col,"cannot manually close dynamically indexed owning element"); return true }
-  return false
+  if indirect: return false
+  fixed=true;stepped=true;cur=e.a
 
 // Only a plain pointer or a single-field wrapper cannot carry another borrowed view.
 _borrower(sm *Sema,cur uint) uint:
