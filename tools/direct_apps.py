@@ -223,10 +223,14 @@ def _data(command, folder):
             raise
         raise MissingDependency("data controls require tomllib (Python 3.11 or later)", name=e.name) from e
 
-    for fixture, expected in data.controls(folder / "controls"):
+    root = folder / "controls"
+    for fixture, expected in data.controls(root):
         actual = _run(command, fixture, "keyed", *data.INPUTS, status=int(expected is None))
         if expected is not None and actual != expected:
             raise ValueError(f"wrong report for {fixture.name}")
+    smoke, invalid = data.cli_controls(root)
+    for _, status, args in invalid:
+        _run(command, smoke, *args, status=status)
 
 
 APPS = {

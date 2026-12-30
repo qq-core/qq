@@ -196,6 +196,17 @@ def rejected_control(folder):
     raise AssertionError(f"Reference accepted negative control {folder.name}")
 
 
+def cli_controls(root):
+    smoke = root / "smoke"
+    if (smoke / "absent").exists():
+        raise ValueError("Expected a missing input in the smoke fixture")
+    return smoke, (
+        ("mode", 2, ("fast", *INPUTS)),
+        ("missing-argument", 2, ("keyed", *INPUTS[:-1])),
+        ("missing-file", 1, ("keyed", *INPUTS[:-1], "absent")),
+    )
+
+
 def controls(root):
     # The first group spans both sources. The last line has no newline.
     first = _control_event()

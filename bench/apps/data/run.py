@@ -27,7 +27,9 @@ def command(work, program, folder):
 
 
 def check(work, programs):
-    cases = list(fixtures.controls(work / "controls"))
+    root = work / "controls"
+    cases = list(fixtures.controls(root))
+    smoke, invalid = fixtures.cli_controls(root)
     for name in programs:
         for folder, expected in cases:
             cmd = command(work, name, folder)
@@ -39,13 +41,14 @@ def check(work, programs):
             if not ok:
                 raise ValueError(f"{name} failed {folder.name}: exit {result.returncode}, "
                                  f"stdout {result.stdout[:160]!r}, stderr {result.stderr[:160]!r}")
-        cmd = command(work, name, cases[0][0])
-        for bad in ([cmd[0], "fast", *cmd[2:]], cmd[:-1], [*cmd[:-1], work / "absent"]):
-            result = subprocess.run(bad, capture_output=True, timeout=15)
+        binary = (work / "bin" / name).absolute()
+        for label, _, args in invalid:
+            result = subprocess.run([binary, *args], cwd=smoke, capture_output=True, timeout=15)
             if result.returncode <= 0 or result.stdout:
-                raise ValueError(f"{name} failed to reject {bad}")
-    print(f"{len(cases) + 3} controls passed for each of {', '.join(programs)}", flush=True)
-    return [folder.name for folder, _ in cases] + ["mode", "missing-argument", "missing-file"]
+                raise ValueError(f"{name} failed to reject {label}: {args}")
+    labels = [folder.name for folder, _ in cases] + [label for label, _, _ in invalid]
+    print(f"{len(labels)} controls passed for each of {', '.join(programs)}", flush=True)
+    return labels
 
 
 def inputs(work):
