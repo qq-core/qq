@@ -16,18 +16,19 @@ def expect(condition, message):
         raise AssertionError(message)
 
 
-def fixture(source):
+def fixture(source, groups=40):
     step = source / "step.qq"
     step.write_text("base(x uint) uint: x+1\npub bump(x uint) uint: base(x)+3\n")
-    modules = [f"group_{i:02}" for i in range(40)]
+    leaves = 800 // groups
+    modules = [f"group_{i:02}" for i in range(groups)]
     for i, name in enumerate(modules):
         code = []
-        for j in range(20):
-            code.extend((f"leaf_{j}(x uint) uint:", f" v=x+{i * 20 + j}"))
+        for j in range(leaves):
+            code.extend((f"leaf_{j}(x uint) uint:", f" v=x+{i * leaves + j}"))
             code.extend(f" v=(v^{k})&65535" for k in range(23))
             code.append(" v")
         code.extend(("pub run(x uint) uint:", " v=x"))
-        code.extend(f" v=leaf_{j}(v)" for j in range(20))
+        code.extend(f" v=leaf_{j}(v)" for j in range(leaves))
         code.append(" v")
         (source / f"{name}.qq").write_text("\n".join(code) + "\n")
     entry = source / "main.qq"
@@ -81,13 +82,13 @@ def run_build(qq, std, root, entry, variant, expected):
     return dest
 
 
-def widen(source):
+def widen(source, group=3):
     # Widen a live constant without changing the function count or any declarations.
-    part = source / "group_03.qq"
+    part = source / f"group_{group:02}.qq"
     saved = part.stat()
     body = part.read_text()
     old = " v=x+60\n"
-    expect(body.count(old) == 1, "missing literal in group_03.qq")
+    expect(body.count(old) == 1, f"missing literal in {part.name}")
     part.write_text(body.replace(old, " v=x+1152921504606847037\n"))
     os.utime(part, ns=(saved.st_atime_ns, saved.st_mtime_ns))
 
@@ -112,6 +113,13 @@ def check(qq, clang, std, root):
     wider = run_build(qq, std, root, entry, "wider", 7)
     check_link(clang, root, after, wider, 7)
 
+    # Fewer source modules than translation units still permit stable placement.
+    entry, _ = fixture(source, groups=8)
+    narrow = run_build(qq, std, root, entry, "narrow", 181)
+    widen(source, group=0)
+    resized = run_build(qq, std, root, entry, "resized", 6)
+    check_link(clang, root, narrow, resized, 6)
+
 
 def check_link(clang, root, before, after, expected):
     shared = (before / "qq_common.h").read_bytes()
@@ -119,7 +127,9 @@ def check_link(clang, root, before, after, expected):
     expect(b"static inline" in shared, "optimized splitter emitted no inline declarations")
 
     sources = sorted(before.glob("u*.c"), key=lambda p: int(p.stem[1:]))
-    expect(len(sources) > 1, "fixture did not split the generated C")
+    units = {f"u{i}.c" for i in range(16)}
+    for build in before, after:
+        expect({p.name for p in build.glob("u*.c")} == units, f"{build.name} did not emit all 16 units")
     changed = [p.stem for p in sources if p.read_bytes() != (after / p.name).read_bytes()]
     expect(len(changed) == 1, f"expected only one changed translation unit, got {changed}")
     objects = []

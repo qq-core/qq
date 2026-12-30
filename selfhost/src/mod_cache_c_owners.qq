@@ -1,4 +1,4 @@
-/// Assign whole source modules to a bounded set of C translation units.
+/// Assign source modules to a bounded set of C translation units.
 pkg struct Definition: fid,start uint
 
 // Keep functions with a matching checked declaration in their source module.
@@ -29,7 +29,6 @@ pkg assign(weights const []uint,n,initial uint) Vec<uint> uses alloc:
 // The first unit holds startup code and functions with no source declaration.
 pkg place(sm const *tys.Sema,defs const []Definition,inlined const []byte,n,initial,end uint,
  units *Vec<uint>) bool uses alloc:
- if sm.ctx.mods.len<n: return false
  use weights=vec.zeros<uint>(sm.ctx.mods.len)
  count=0
  fixed=1
@@ -41,8 +40,16 @@ pkg place(sm const *tys.Sema,defs const []Definition,inlined const []byte,n,init
   (*units)[i]=owner+1
   if weights[owner]==0: count++
   weights[owner]++
- if count<n: return false
- use slots=assign(weights[..],n,fixed)
+ // With fewer modules than units, rank definitions by module and emission order.
+ // Body width does not affect these ranks while the non-inline order is unchanged.
+ span=0
+ if count<n:
+  for i..weights.len:
+   size=weights[i]
+   weights[i]=span
+   span+=size
+  if span<n: return false
+ use slots=if span==0: assign(weights[..],n,fixed) else: weights.take()
  use sizes=vec.zeros<uint>(n)
  sizes[0]=initial
  total=initial
@@ -50,11 +57,14 @@ pkg place(sm const *tys.Sema,defs const []Definition,inlined const []byte,n,init
   if inlined[i]!=0: continue
   owner=(*units)[i]
   unit=if owner==0: 0 else: slots[owner-1]
+  if owner!=0&&span!=0:
+   slots[owner-1]++
+   unit=unit*n/span
   (*units)[i]=unit
   next=if i+1<defs.len: defs[i+1].start else: end
   size=next-def.start
   total+=size
   sizes[unit]+=size
- // Keep byte balancing when a whole module makes one worker exceed twice the mean load.
+ // Keep byte balancing when one unit exceeds twice the mean load.
  for size in sizes: if size>2*(total/n): return false
  true
