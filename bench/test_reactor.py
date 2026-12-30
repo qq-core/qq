@@ -138,13 +138,19 @@ def native_clock_retry(compiler, directory, targets):
     target = f"{machine}-linux"
     if platform.system() != "Linux" or target not in targets:
         return
-    wait_syscall = "epoll_wait" if machine == "x86_64" else "epoll_pwait"
     strace = reactor_tracer()
     if strace is None:
         print("SKIP direct reactor clock faults without working strace")
         return
     directory.mkdir()
     command, = programs(compiler, directory, ("reactor_clock_retry_linux",), (target,))
+    check_clock_retry(command, target, strace)
+    print(f"PASS {target} reactor clock faults")
+
+
+def check_clock_retry(command, target, strace, *, cwd=ROOT):
+    wait_syscall = "epoll_wait" if target == "x86_64-linux" else "epoll_pwait"
+    trace = [strace, "-qq", "-o", os.devnull, "-e", f"trace=clock_gettime,{wait_syscall}"]
     interrupt = ["-e", f"inject={wait_syscall}:error=EINTR:when=1"]
     for args, expected, faults in (
         ([], b"timeout\n", []),
@@ -153,13 +159,10 @@ def native_clock_retry(compiler, directory, targets):
         ([], b"net\n", interrupt + ["-e", "inject=clock_gettime:error=EINVAL:when=2"]),
         (["zero-wake"], b"", interrupt),
     ):
-        result = subprocess.run(
-            [strace, "-qq", "-e", f"trace=clock_gettime,{wait_syscall}", *faults, *command, *args],
-            cwd=ROOT, capture_output=True, timeout=5,
-        )
-        if (result.returncode, result.stdout) != (0, expected):
-            raise AssertionError((args, faults, result.returncode, expected, result.stdout, result.stderr))
-    print(f"PASS {target} reactor clock faults")
+        prefix = [*trace, *faults] if faults else []
+        result = subprocess.run([*prefix, *command, *args], cwd=cwd, capture_output=True, timeout=5)
+        require_output(("reactor_clock_retry_linux", args, faults), result.returncode, result.stdout,
+                       result.stderr, expected)
 
 
 def c11_clock_retry(compiler, directory):

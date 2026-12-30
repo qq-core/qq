@@ -93,6 +93,10 @@ def exercise(source, target, command, folder):
         return numeric.compare(command, name, numeric.EXPECTED)
     if name == numeric.FUZZ_SOURCE.stem:
         return numeric.compare(command, name, numeric.python_g15_reference())
+    if name == "reactor_clock_retry_linux" and target.endswith("-linux") and len(command) == 1:
+        import test_reactor
+        if tracer := test_reactor.reactor_tracer():
+            return test_reactor.check_clock_retry(command, target, tracer, cwd=folder)
     options = {}
     # QEMU, Wine and non-Linux hosts have different address space requirements.
     if name == "linux_slab" and len(command) == 1 and sys.platform == "linux":
