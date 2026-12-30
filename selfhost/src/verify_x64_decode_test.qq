@@ -2,8 +2,24 @@ import verify_mc_x64: frame_delta
 import verify_x64_decode: decode,XK_OTHER,XK_SHR,XMeta,XV_SHR_CL
 import verify_x64_decode: XK_ADD_BP,XK_SUB_BP,XK_ADD_SP,XK_SUB_SP,XK_LEA_BP
 import verify_x64_state: XMEM_N,XSave,check_store,mem_find,mem_invalidate_span,mem_store,range_set
-import verify_x64_state: XSt,eq_copy,range_add,range_exact,range_floor_one,transfer
+import verify_x64_state: XSt,eq_copy,range_add,range_exact,range_floor,transfer
+import verify_x64_cmp: range_apply
+import verify_x64_scalar: XV_LOW
 import x64_asm: asm_new,R10,R13
+
+test "x64 stack pointer comparisons keep scalar bounds off RSP":
+ st=XSt{backedge=true cmp_kind=1 cmp_left=4 cmp_imm=16}
+ // The equal branch usually establishes both endpoints, including loop limits.
+ assert(range_apply(&st,4,true))
+ assert((st.range_valid|st.range_floor_valid|st.edge_mask|st.floor_mask)==0)
+ range_exact(&st,4,16)
+ assert((st.range_valid|st.range_floor_valid)==0)
+ // A checked copy still has its own range. Equality cannot feed it back into RSP.
+ eq_copy(&st,0,4)
+ st.cmp_left=0
+ assert(range_apply(&st,4,true))
+ assert(st.range_valid==1&&st.range_floor_valid==1&&st.range_lo[0]==16&&st.range_hi[0]==16)
+ assert(st.edge_mask==1&&st.floor_mask==1)
 
 test "Win64 thread identity consumes exactly one GS load into RAX":
  code="\x90\x65\x48\x8b\x04\x25\x30\x00\x00\x00\xc3"
@@ -44,7 +60,7 @@ test "x64 variable logical shift keeps only an existing unsigned upper bound":
  assert(st.equal[9]==0&&st.equal[2]==0&&st.cmp_kind==0)
  range_add(&st,9,-1)
  assert(st.range_valid==0)
- assert(range_floor_one(&st,9,8))
+ assert(range_floor(&st,9,8))
  transfer(&st,meta,d.kind,d.reg,d.wmask,d.mem_base,d.imm,false)
  assert(st.range_valid==0&&st.range_floor_valid==0)
 
@@ -91,17 +107,19 @@ test "x64 zero extension retains intervals only within one byte or word window":
  assert(lea.ok&&lea.val_kind==0)
  st=XSt{}
  range_set(&st,0,257)
- assert(range_floor_one(&st,0,256))
+ assert(range_floor(&st,0,256))
  _step(&st,"\x44\x0f\xb6\xd0")
  assert(st.range_hi[10]==1&&st.range_lo[10]==0&&(st.range_floor_valid&(1<<10))!=0)
  st=XSt{}
  range_set(&st,0,256)
- assert(range_floor_one(&st,0,255))
+ assert(range_floor(&st,0,255))
  _step(&st,"\x0f\xb6\xc0")
  assert(st.range_hi[0]==255&&st.range_floor_valid==0)
  // Without REX the register source is AH, not the low byte of RSP.
- range_exact(&st,4,1)
- _step(&st,"\x0f\xb6\xc4")
+ high="\x0f\xb6\xc4"
+ d=decode(high.ptr,0,high.len)
+ assert(d.ok&&d.val_kind!=XV_LOW)
+ _step(&st,high)
  assert(st.range_hi[0]==255)
  range_exact(&st,1,65539)
  _step(&st,"\x48\x0f\xb7\xc9")
@@ -200,7 +218,7 @@ test "x64 zero byte stores keep only the upper bound of an overlapping stack wor
    mem_value_kind=d.mem_value_kind as byte
    extra=d.mem_value as i32
   }
-  st=XSt{cmp_kind=7,cmp_left=(-32 as int) as uint}
+  st=XSt{sp=-32 cmp_kind=7,cmp_left=(-32 as int) as uint}
   range_set(&st,0,3)
   range_exact(&st,1,4)
   mem_store(&st,-32,1,0)

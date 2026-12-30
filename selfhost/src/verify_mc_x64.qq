@@ -82,6 +82,12 @@ _check_fn(
    if mem_wide: mw=0x7fffffff
    operand=op_imm[ix];imm=operand as int
    if track:
+    // Frame instructions also write RSP. Keep bounds on copies of the old
+    // value, but disconnect them from comparisons with the new RSP.
+    if k in XK_PUSH,XK_POP,XK_LEAVE,XK_SUB_SP,XK_ADD_SP,XK_AND_SP,XK_SP_BP,XK_LEA_SP:
+     wm|=1<<4
+     eq_kill(&st,wm)
+     range_drop(&st,1<<4)
     st.divisors&=~wm
     if (info&X_DIVISOR)!=0: st.divisors|=wm
     mem_kill_mask(&st,wm)
@@ -97,7 +103,6 @@ _check_fn(
     if st.layout!=0: return (false,"unbalanced pushed stack slots at ret",text_off+pc)
     break
    if k==XK_PUSH:
-    eq_kill(&st,1<<4)
     st.sp-=8
     if track: mem_invalidate_span(&st,st.sp,st.sp+8)
     save=reg < 16&&(cs_mask & (1 <<reg))!=0&&(st.sv & (1 <<reg))==0&&(st.dirty & (1 <<reg))==0
@@ -115,7 +120,6 @@ _check_fn(
     if reg < 16&&(cs_mask & (1 <<reg))!=0&&!restored&&(st.sv & (1 <<reg))==0: st.dirty|=1 <<reg
     st.sp+=8
     if reg<16: _forget(&st,1<<reg)
-    eq_kill(&st,(1<<4)|(if reg<16: 1<<reg else: 0))
     if reg==0: st.eax_ok=false
     pc=nx;continue
    if k==XK_LEAVE:
@@ -123,18 +127,14 @@ _check_fn(
     if st.layout==0||saves[st.layout-1].reg!=5||saves[st.layout-1].off!=st.bp||!saves[st.layout-1].saved:
      return (false,"leave does not restore saved RBP slot",text_off+pc)
     st.layout=saves[st.layout-1].parent
-    eq_kill(&st,(1<<4)|(1<<5))
     st.sp=st.bp+8;st.sv&=~(1<<5);st.bp_ok=false
     _forget(&st,1<<5)
     pc=nx;continue
-   if k==XK_SUB_SP {
-    eq_kill(&st,1<<4)
+   if k==XK_SUB_SP:
     st.sp+=frame_delta(k,operand)
-    pc=nx
-    continue
-   }
+    pc=nx;continue
    if k==XK_ADD_SP:
-    eq_kill(&st,1<<4);st.sp+=imm
+    st.sp+=imm
     // Temporaries such as the two timespec words can be released together.
     while st.layout!=0:
      slot=saves[st.layout-1]
@@ -142,7 +142,10 @@ _check_fn(
      st.layout=slot.parent
     pc=nx;continue
    if k==XK_SUB_SP_REG: return (false,"untracked RSP modification",text_off+pc)
-   if k==XK_AND_SP {eq_kill(&st,1<<4);st.sp=0;st.rem=0;st.sv=0;st.dirty=0;st.did_and=true;pc=nx;continue}
+   if k==XK_AND_SP:
+    st.sp=0;st.rem=0
+    st.sv=0;st.dirty=0;st.did_and=true
+    pc=nx;continue
    if k in XK_BP_SP,XK_LEA_BP,XK_ADD_BP,XK_SUB_BP:
     eq_kill(&st,1<<5)
     if k==XK_BP_SP:
@@ -157,7 +160,6 @@ _check_fn(
     if !st.bp_ok:
      if k==XK_SP_BP: return (false,"mov rsp, rbp without active frame",text_off+pc)
      return (false,"lea rsp, [rbp+disp] without active frame",text_off+pc)
-    eq_kill(&st,1<<4)
     st.sp=if k==XK_SP_BP: st.bp else: st.bp+imm
     pc=nx;continue
    if k==XK_EAX_IMM:

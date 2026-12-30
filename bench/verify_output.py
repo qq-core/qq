@@ -734,6 +734,47 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
     def pe(name, code, err=None):
         run_probe(probe_exe, "x86_64-windows", pe64_text_image(code), td, name, err)
 
+    def store_word(address):
+        return bytes([0x48, 0xC7, *address]) + struct.pack("<i", 1)
+
+    # Only the equal branch reaches the copy. Its comparison describes the
+    # old RSP, before the second allocation or push changed the frame.
+    reserve_word = bytes.fromhex("48 83 ec 08")
+    guard = bytes.fromhex("48 83 fc 10 74 02 0f 0b")
+    copy_rsp = bytes.fromhex("48 89 e0")
+    # The lower edge of the frame requires RAX >= 8 for this byte store.
+    store = bytes.fromhex("c6 44 04 f8 00 48 83 c4 10 c3")
+    release_word_ret = bytes([0x48, 0x83, 0xC4, 8]) + bytes([0xC3])
+    push_rbp, set_rbp = bytes([0x55]), bytes([0x48, 0x89, 0xE5])
+    reserve_pair = bytes([0x48, 0x83, 0xEC, 16])
+    leave_ret = bytes([0xC9]) + bytes([0xC3])
+
+    set_index = bytes([0xB9]) + struct.pack("<I", 1)
+    scaled = (0x44, 0xCC)
+    for check in (elf, pe):
+        for name, change in (("sub", reserve_word), ("push", bytes([0x52]))):
+            check(f"rsp_copy_after_{name}", reserve_word + guard + change + copy_rsp + store,
+                  "untracked indexed stack write")
+        for value, error in ((8, None), (7, "below RSP")):
+            index = bytes([0xb8, value, 0, 0, 0])
+            check(f"current_rsp_floor_{value}", reserve_word + reserve_word + index + store, error)
+
+        # A scaled index can bring a negative displacement back into the local word.
+        for name, access, error in (
+            ("local_word", store_word((0x04, 0x24)), None),
+            ("below_frame", store_word((0x44, 0x24, -1 & 255)), "below RSP"),
+            ("caller_word", store_word((0x44, 0x24, 16)), "caller frame"),
+            ("caller_via_copy", copy_rsp + store_word((0x40, 16)), "caller frame"),
+            ("scaled_local", set_index + store_word((*scaled, -8 & 255)), None),
+            ("scaled_below", set_index + store_word((*scaled, -9 & 255)), "below RSP"),
+            ("scaled_caller", set_index + store_word((*scaled, 8)), "caller frame"),
+        ):
+            check(name, reserve_word + access + release_word_ret, error)
+
+        bp_frame = push_rbp + set_rbp + reserve_pair
+        check("rbp_local", bp_frame + store_word((0x45, -16 & 255)) + leave_ret)
+        check("rbp_caller", bp_frame + store_word((0x45, 16)) + leave_ret, "caller frame")
+
     # The taken edge reaches the final stack adjustment. Its fallthrough has no successor.
     # The same suffix is harmless behind a return or a closed loop.
     tail = bytes.fromhex("48 83 ec 08")

@@ -71,8 +71,12 @@ pkg eq_kill(st *XSt,mask uint):
    i=ctz(peers);peers&=peers-1
    st.equal[i]&=~mask
 
+// RSP is a frame offset in st.sp. Scalar comparisons and copies must
+// leave it out of register intervals, including those carried by loops.
+_scalar(reg uint) bool: reg<16&&reg!=4
+
 pkg eq_copy(st *XSt,dst,src uint):
- if dst>=16||src>=16||dst==src: return
+ if dst==src||!_scalar(dst)||!_scalar(src): return
  group=(st.equal[src]|(1<<src))&~(1<<dst)
  st.equal[dst]=group
  for reg..16: if (group&(1<<reg))!=0: st.equal[reg]|=1<<dst
@@ -81,7 +85,7 @@ pkg range_drop(st *XSt,mask uint):
  st.range_valid&=~mask;st.range_floor_valid&=~mask
 
 pkg range_set(st *XSt,reg uint,hi int):
- if reg>=16: return
+ if !_scalar(reg): return
  bit=1<<reg
  if hi<0||hi>0x7fff_ffff {range_drop(st,bit);return}
  st.range_valid|=bit;st.range_hi[reg]=hi
@@ -97,18 +101,17 @@ pkg record_probe_imm(st *XSt,operand i32,track bool):
  st.eax=operand as u32;st.eax_ok=true
  if track: range_exact(st,0,st.eax as int)
 
-pkg range_floor_one(st *XSt,reg uint,lo int) bool:
- if reg>=16||lo<0||lo>0x7fff_ffff: return false
+range_floor_one(st *XSt,reg uint,lo int) bool:
  bit=1<<reg
- // The lower guard may precede the upper guard. Stack adjustments track RSP separately.
- if (st.range_valid&bit)==0&&reg==4: return true
+ // The lower guard may precede the upper guard.
  if (st.range_floor_valid&bit)==0||st.range_lo[reg]<lo: st.range_lo[reg]=lo
  if (st.range_floor_valid&bit)==0: st.range_floor_valid|=bit
  if (st.range_valid&bit)!=0&&st.range_lo[reg]>st.range_hi[reg] {range_drop(st,bit);return false}
  true
 
 pkg range_floor(st *XSt,reg uint,lo int) bool:
- if reg>=16||lo<0: return false
+ if reg>=16||lo<0||lo>0x7fff_ffff: return false
+ if reg==4: return true
  if st.backedge {st.floor_mask=st.equal[reg]|(1<<reg);st.edge_lo=lo}
  if !range_floor_one(st,reg,lo): return false
  peers=st.equal[reg]
@@ -257,7 +260,7 @@ pkg mem_cap(st *XSt,addr,hi int):
 
 pkg range_cap(st *XSt,reg uint,hi int) bool:
  if reg>=16||hi < 0: return false
- if hi > 0x7fff_ffff: return true
+ if reg==4||hi>0x7fff_ffff: return true
  if st.backedge {st.edge_mask=st.equal[reg]|(1<<reg);st.edge_hi=hi}
  if !range_cap_one(st,reg,hi): return false
  peers=st.equal[reg]
@@ -296,8 +299,13 @@ pkg check_store(st *XSt,saves *Vec<XSave>,addr int,width,xmm uint,m XMeta,indexe
  if indexed:
   sib=m.index_scale as uint;r=sib&X_INDEX_MASK
   if r>=16||(st.range_valid&(1<<r))==0: return "untracked indexed stack write"
-  end+=st.range_hi[r]<<(sib>>X_INDEX_BITS)
+  scale=sib>>X_INDEX_BITS
+  end+=st.range_hi[r]<<scale
+  if (st.range_floor_valid&(1<<r))!=0: addr+=st.range_lo[r]<<scale
+ // Offsets are relative to the incoming RSP. Locals occupy [sp, 0).
  if addr<8&&0<end: return "write overlaps return address"
+ if end>0: return "write into caller frame"
+ if addr<st.sp: return "stack write below RSP"
  si=st.layout
  while si!=0:
   slot=saves[si-1]
