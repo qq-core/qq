@@ -94,11 +94,9 @@ pkg vector_receiver(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, r
  key=place_key(cfg, op.place)
  if sm.tys[ty].kind!=K_PTR: return key
  if vo!=SC_VEC_ITEM && scfg_reach.retained_table(sm,cfg,st,op,recv,key,false): return key
- use deps=vec.new<ScfgDep>(); collect_source_deps(&st.deps, key, &deps)
+ use deps=vec.new<ScfgDep>();collect_source_deps(&st.deps,key,&deps,true)
  target=NO
- for i..deps.len:
-  d=deps[i]
-  if !dep_physical(d): continue
+ for d in deps:
   if target!=NO || (d.flags & 3)!=1 || d.gen!=0: return NO
   target=d.target
  target
@@ -304,12 +302,8 @@ pkg param_precise(sm *Sema, cfg const *Scfg, st const *ScfgState, src_pid, expr 
  ty=sm.einfo[expr].ty
  if ty>=sm.tys.len || sm.tys[ty].kind!=K_PTR: return false
  actual=expr_place_key(sm, cfg.fn_id, expr)
- use sdeps=vec.new<ScfgDep>(); collect_source_deps(&st.deps, key, &sdeps)
- seen=false
- for i..sdeps.len:
-  d=sdeps[i]
-  if !dep_physical(d): continue
-  seen=true
+ use deps=vec.new<ScfgDep>();collect_source_deps(&st.deps,key,&deps,true)
+ for d in deps:
   if d.gen!=0 || (d.target & (1<<52))!=0: return false
   if (d.flags & 1)!=0: continue
   is_par=d.kind==0 && d.target==actual && key_root_only(actual)==actual && key_root_kind(actual)==SC_ROOT_PARAM && sm.ctx.exprs[expr].kind==EK_IDENT
@@ -317,13 +311,11 @@ pkg param_precise(sm *Sema, cfg const *Scfg, st const *ScfgState, src_pid, expr 
   for oi..cfg.ops.len:
    o=cfg.ops[oi]
    if (o.kind in SC_ASSIGN,SC_COPY,SC_MOVE,SC_BORROW) && o.dst<cfg.places.len && cfg.places[o.dst].projection_n==0 && place_key(cfg, o.dst)==actual: return false
- seen
+ deps.len!=0
 
 pkg param_returned(cfg const *Scfg, st *ScfgState, dst, src_pid, fields uint, kind byte, sp ScfgSpan) uses alloc:
  key=place_key(cfg, src_pid)
- use sdeps=vec.new<ScfgDep>(); collect_source_deps(&st.deps, key, &sdeps)
- use phys=vec.new<ScfgDep>()
- for i..sdeps.len { if dep_physical(sdeps[i]): phys.push(sdeps[i]) }
+ use phys=vec.new<ScfgDep>();collect_source_deps(&st.deps,key,&phys,true)
  for fi..63:
   if (fields & (1<<fi))==0: continue
   if phys.len==0 && key_root_kind(key)!=SC_ROOT_TEMP:
@@ -335,9 +327,7 @@ pkg param_returned(cfg const *Scfg, st *ScfgState, dst, src_pid, fields uint, ki
 
 pkg param_mutated(cfg const *Scfg, st *ScfgState, src_pid, fields uint, sp ScfgSpan, shared bool, active uint) uses alloc:
  key=place_key(cfg, src_pid)
- use sdeps=vec.new<ScfgDep>(); collect_source_deps(&st.deps, key, &sdeps)
- use phys=vec.new<ScfgDep>()
- for i..sdeps.len { if dep_physical(sdeps[i]): phys.push(sdeps[i]) }
+ use phys=vec.new<ScfgDep>();collect_source_deps(&st.deps,key,&phys,true)
  _expire_projected_aliases(st,&phys,key,sp,shared,active)
  for fi..63:
   if (fields & (1<<fi))==0: continue

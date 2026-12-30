@@ -200,7 +200,7 @@ _intersect(xs *Vec<uint>, ys const *Vec<uint>) bool:
  original!=xs.len
 
 /// Collect `source_deps(deps, key)` matching Stage 0 semantics (exact, fallback to root, or whole root).
-pkg collect_source_deps(deps const *Vec<ScfgDep>, key uint, out *Vec<ScfgDep>) uses alloc:
+pkg collect_source_deps(deps const *Vec<ScfgDep>,key uint,out *Vec<ScfgDep>,physical bool=false) uses alloc:
  out.clear()
  if key==NO: return
  root=key_root_only(key); exact=false
@@ -209,7 +209,8 @@ pkg collect_source_deps(deps const *Vec<ScfgDep>, key uint, out *Vec<ScfgDep>) u
  for i..deps.len:
   d=deps[i]
   if d.place==key || (!exact && d.place==root) || (key==root && key_root_only(d.place)==root):
-   out.push(d)
+   // An exact match of any kind prevents fallback to the root.
+   if !physical||dep_physical(d): out.push(d)
 
 /// Clear all dependencies anchored on `place` and any strict descendant fields (`place.*`).
 ScfgState.clear_deps_of(place uint):
