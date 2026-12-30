@@ -137,3 +137,43 @@ test "A64 keeps the zero flag for an immediate conditional compare":
   _=a64_for.peep_mark(code.ptr,targets.ptr,code.len)
   _=a64_opt7.peep_p2(code.ptr,targets.ptr,code.len,1,0,false,false)
   assert(code[0]==op as word&&code[1]==0x54000060)
+
+test "A64 pairs frame copies only with independent slots, no interior entry and a dead scratch":
+ // Copy fp+32 and fp+40 through x0, returning the second word.
+ original word[6]=[0xf94013a0,0xf90023a0,0xf94017a0,0xf90027a0,0x8b100000,0xd65f03c0]
+ for k..6:
+  code=original
+  targets uint[6]
+  if k<3: targets[0]=1<<(k+1)
+  if k!=3: code[4]=0
+  if k==4:
+   code[1]=0xf90017a0
+   code[3]=0xf9001ba0
+  _=a64_opt7.peep_p2(code.ptr,targets.ptr,code.len,1,0,false,false)
+  if k==5:
+   assert(code[0]==0xa94203b0&&code[1]==0xa90403b0&&code[2]==0&&code[3]==0)
+  else: assert(code[0]==original[0]&&code[2]==original[2])
+
+test "A64 keeps branch targets on deleted words between frame copies":
+ for mask in [4,0]:
+  code word[6]=[0xf94013a0,0xf90023a0,0,0xf94017a0,0xf90027a0,0xd65f03c0]
+  targets uint[6]
+  targets[0]=mask
+  _=a64_opt7.peep_p2(code.ptr,targets.ptr,code.len,1,0,false,false)
+  if mask==0: assert(code[0]==0xa94203b0&&code[1]==0xa90403b0&&code[3]==0&&code[4]==0)
+  else: assert(code[0]==0xf94013a0&&code[3]==0xf94017a0)
+
+test "A64 keeps scratch live on a taken edge and respects scaled pair offsets":
+ // cbz x2 jumps over ret to add x0,x0,x16.
+ code word[8]=[0xf94013a0,0xf90023a0,0xf94017a0,0xf90027a0,0xb4000042,0xd65f03c0,0x8b100000,0xd65f03c0]
+ targets uint[6]
+ _=a64_for.peep_mark(code.ptr,targets.ptr,code.len)
+ _=a64_opt7.peep_p2(code.ptr,targets.ptr,code.len,1,0,false,false)
+ assert(code[0]==0xf94013a0&&code[2]==0xf94017a0)
+ for off in [63,64]:
+  src=(0xf94003a0|(off<<10)) as word
+  words word[5]=[src,0xf90023a0,src+1024,0xf90027a0,0xd65f03c0]
+  marks uint[6]
+  _=a64_opt7.peep_p2(words.ptr,marks.ptr,words.len,1,0,false,false)
+  if off==63: assert(words[0]==0xa95f83b0&&words[2]==0)
+  else: assert(words[0]==src&&words[2]==src+1024)
