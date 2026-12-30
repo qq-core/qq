@@ -1,0 +1,237 @@
+/// Check the storage accessed through a call's hidden and visible inputs.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*;import scfg_slots.*
+import scfg_alias;import scfg_reach;import safety_util;import std/vec
+import scfg_alias_read_fields;import scfg_element_address;import scfg_capture
+
+struct Site: key uint,visible bool
+struct Name: scope,id uint,site Site
+struct Link: place uint,target Site,more bool,step,join uint
+struct Touch: site Site,write bool
+
+// Names are local to one invocation. Links hold the targets at the time of a
+// copy. Reassigning the source descriptor later cannot change those targets.
+struct Flow:
+ step uint
+ conflict bool
+ projections Vec<scfg_alias_read_fields.Projection>
+ names Vec<Name>
+ links Vec<Link>
+ seen Vec<Touch>
+Flow.close() uses alloc:
+ names.close();links.close();seen.close()
+ projections.close()
+
+Flow.lookup(scope,id uint) ?Site:
+ for n in names: if n.scope==scope&&n.id==id: return n.site
+ none
+
+Flow.touch(site Site,write bool) bool uses alloc:
+ if key_root_kind(site.key)==0: return false
+ for a in seen:
+  if a.site.visible!=site.visible:
+   if (a.write||write)&&keys_overlap(a.site.key,site.key): return true
+  elif a.site.key==site.key&&(a.write||!write): return false
+ seen.push(Touch{site write})
+ false
+
+_add(group *Vec<Site>,s Site) uses alloc:
+ for e in *group: if e==s: return
+ group.push(s)
+
+Flow.load(deps const *Vec<ScfgDep>,site Site,group *Vec<Site>) bool uses alloc:
+ // A private record refers to the source as it was when copied. Walk
+ // earlier assignments only, rebasing the field at each record copy.
+ i=links.len;at=step
+ while i!=0:
+  i--;v=links[i]
+  if v.place==site.key:
+   _add(group,v.target)
+   if !v.more&&(v.join==0||at<v.join): return true
+  elif key_root_kind(site.key)==0&&v.place==key_root_only(site.key):
+   key=copy_dep_place(site.key,v.target.key,v.place)
+   if (key & (1<<52))!=0||saturated_path(key): return false
+   site=Site{key v.target.visible};at=v.step
+ use targets=vec.new<uint>()
+ if !scfg_reach.projected(deps,&targets,site.key,true)||targets.len==0: return false
+ for k in targets: _add(group,Site{k site.visible})
+ true
+
+Flow.assign(dst Site,source const *Vec<Site>,join uint) uses alloc:
+ for i..source.len: links.push(Link{dst.key (*source)[i] i!=0 step join})
+
+_pointer(sm *Sema,eid uint) bool:
+ eid<sm.einfo.len&&sm.einfo[eid].ty<sm.tys.len&&sm.tys[sm.einfo[eid].ty].kind==K_PTR
+
+// Walk from the selected storage to its input, then apply the projections
+// inside out. A descriptor assignment stops before the final load.
+_resolve(sm *Sema,deps const *Vec<ScfgDep>,flow *Flow,roots const *Vec<uint>,
+ group *Vec<Site>,id,scope uint,load bool,base uint=0,access bool=true,outer uint=0) bool uses alloc:
+ group.clear()
+ use steps=vec.new<uint>()
+ if load: steps.push(NO)
+ // Resume each chosen arm when its enclosing expression reaches the match.
+ use selected=vec.new<uint>()
+ while outer!=0:
+  selected.push(id)
+  p=flow.projections[outer-1];id=p.expr;outer=p.outer
+ while true:
+  if id>=sm.ctx.exprs.len||id>=sm.einfo.len: return false
+  ex=sm.ctx.exprs[id];ei=sm.einfo[id]
+  if ex.kind==EK_IDENT:
+   if ei.rk==RK_LOCAL:
+    local=flow.lookup(scope,ei.r1) else return false
+    group.push(local)
+   elif ei.rk in RK_CAPTURE,RK_SELF,RK_SELF_FIELD:
+    index=if access&&ei.rk==RK_CAPTURE: base+ei.r1 else: 0
+    if index>=roots.len||(*roots)[index]==NO: return false
+    group.push(Site{key=(*roots)[index]})
+    if ei.rk==RK_SELF_FIELD: steps.push(ei.r2)
+   else: return false
+   break
+  if ex.kind==EK_FIELD&&ei.rk==RK_FIELD:
+   steps.push(ei.r2)
+   if _pointer(sm,ex.a)&&sm.einfo[ex.a].rk!=RK_SELF: steps.push(NO)
+   id=ex.a
+  elif access&&ex.kind==EK_INDEX&&ex.a<sm.einfo.len:
+   ty=sm.einfo[ex.a].ty
+   if ty>=sm.tys.len||sm.tys[ty].kind!=K_SLICE: return false
+   steps.push(NO);id=ex.a
+  elif ex.kind==EK_DEREF {steps.push(NO);id=ex.a}
+  elif ex.kind==EK_ADDROF&&steps.len!=0&&steps[steps.len-1]==NO {_=steps.pop();id=ex.a}
+  elif ex.kind==EK_MATCH&&selected.len!=0:
+   id=selected.pop() else return false
+  elif ex.kind==EK_CAST&&ex.b<sm.einfo.len:
+   from=sm.einfo[ex.b].ty
+   if ei.ty!=from&&(!_pointer(sm,id)||!_pointer(sm,ex.b)||sm.tys[ei.ty].a!=sm.tys[from].a): return false
+   id=ex.b
+  else: return false
+ use next=vec.new<Site>()
+ while step=steps.pop():
+  if step!=NO:
+   for i..group.len:
+    key=compose_field_key((*group)[i].key,step)
+    if (key & (1<<52))!=0||saturated_path(key): return false
+    (*group)[i].key=key
+  else:
+   next.clear()
+   for t in *group:
+    if access:
+     // Loading a descriptor reads its own slot even when the final access is elsewhere.
+     if flow.touch(t,false) {flow.conflict=true;return false}
+     if !flow.load(deps,t,&next): return false
+    else:
+     use out=vec.new<uint>()
+     scfg_reach.follow(deps,&out,t.key,scfg_reach.POINTER)
+     if out.len==0: return false
+     for k in out: _add(&next,Site{key=k})
+   group.clear()
+   for t in next: group.push(t)
+ true
+
+pkg targets(sm *Sema,st const *ScfgState,key *uint,keys *Vec<uint>,write ScfgCaptureWrite) bool uses alloc:
+ use roots=vec.new<uint>();roots.push(*key)
+ use group=vec.new<Site>();use flow=Flow{}
+ load=!write.store&&_pointer(sm,write.expr)
+ if !_resolve(sm,&st.deps,&flow,&roots,&group,write.expr,0,load,access=false): return false
+ for t in group: keys.push(t.key)
+ true
+
+_selected(sm *Sema,sum const *ScfgSum,fid uint,b *scfg_alias_read_fields.Bindings,flow *Flow) ?bool uses alloc:
+ use paths=vec.new<scfg_alias_read_fields.Access>()
+ if !scfg_alias_read_fields.accesses(sm,sum,fid,b,&paths,&flow.projections): return none
+ st=b.st;roots=b.roots
+ use group=vec.new<Site>();use source=vec.new<Site>()
+ for i..paths.len:
+  p=paths[i];flow.step=i
+  if p.local!=0:
+   ty=sm.einfo[p.expr].ty
+   desc=ty<sm.tys.len&&(sm.tys[ty].kind in K_PTR,K_SLICE)
+   if !_resolve(sm,&st.deps,flow,roots,&source,p.expr,p.scope,desc,p.base): return none
+   id=p.local-1
+   old=flow.lookup(p.dest,id)
+   if !desc&&(source.len!=1||old!=none): return none
+   // Caller keys have a nonzero root kind. A private slot needs only its name index.
+   key=if slot=old: slot else: Site{key=flow.names.len+1}
+   if old==none: flow.names.push(Name{p.dest id key})
+   flow.assign(key,&source,if old==none: 0 else: p.join)
+   continue
+  if !_resolve(sm,&st.deps,flow,roots,&group,p.expr,p.scope,false,p.base,outer=p.outer): return none
+  result=p.expr;outer=p.outer
+  while outer!=0:
+   projection=flow.projections[outer-1]
+   result=projection.expr;outer=projection.outer
+  if p.src!=NO:
+   if group.len!=1||!_resolve(sm,&st.deps,flow,roots,&source,p.src,p.scope,true,p.base): return none
+   flow.assign(group[0],&source,p.join)
+  for k in group:
+   if flow.touch(k,p.store): return true
+   if !p.operand&&!p.store&&is_view_ty(sm,sm.einfo[result].ty):
+    use reach=vec.new<uint>();reach.push(k.key)
+    scfg_reach.extend(&st.deps,&reach,0,scfg_reach.PROJECTIONS)
+    for a in reach: if flow.touch(Site{a k.visible},false): return true
+ false
+
+// Whole operands remain available when an effect cannot be resolved in the body.
+pkg overlap(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,op ScfgOp,
+ cs ScfgFnSum,fid uint,roots *Vec<uint>,writes bool,returned ?const *scfg_capture.Returned=none) bool uses alloc:
+ method=returned==none
+ if op.target==0||roots.len==0: return false
+ use flow=Flow{}
+ ex=sm.ctx.exprs[op.origin_expr]
+ use inputs=vec.new<Touch>()
+ needed=writes
+ for i..op.target:
+  if i>=ex.ival||op.aux+i>=cfg.values.len: break
+  pi=safety_util.arg_to_param(sm,op.origin_expr,i)
+  ae=sm.ctx.cargs[ex.d+i].val
+  owner=ae<sm.einfo.len&&is_owns_ty(sm,sm.einfo[ae].ty)&&is_owns_ty(sm,call_param_ty(sm,op.origin_expr,pi))
+  formal=if method: pi else: pi+1
+  exclusive=owner||slot_facts(sum,cs,formal+1).write_flags()!=0
+  if exclusive: needed=true
+  arg=place_key(cfg,cfg.values[op.aux+i])
+  if arg==NO: continue
+  site=Site{arg true}
+  flow.names.push(Name{0 formal site})
+  inputs.push(Touch{site exclusive})
+  if owner:
+   key=scfg_alias.expr_place_key(sm,cfg.fn_id,ae)
+   if key!=NO:
+    _=flow.touch(Site{key true},true)
+    inputs.push(Touch{Site{key true} true})
+ if !needed: return false
+ if sum.converged&&!st.saturated:
+  bindings=scfg_alias_read_fields.Bindings{cfg st returned roots}
+  if result=_selected(sm,sum,fid,&bindings,&flow): return result
+  if flow.conflict: return true
+ use hidden=vec.new<uint>()
+ for k in *roots: if k!=NO: hidden.push(k)
+ scfg_reach.extend(&st.deps,&hidden,0,scfg_reach.PROJECTIONS)
+ for a in inputs:
+  if !writes&&!a.write: continue
+  use group=vec.new<uint>();group.push(a.site.key)
+  scfg_reach.extend(&st.deps,&group,0,scfg_reach.PROJECTIONS)
+  for k in hidden:
+   for t in group: if keys_overlap(t,k): return true
+ false
+
+_method(sm *Sema,sid uint,ce ExprInfo) uint:
+ for im in sm.iimpls:
+  if im.sid==sid&&im.iid==ce.r1&&ce.r2<im.fids_n: return sm.tids[im.fids_s+ce.r2]
+ NO
+
+pkg receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
+ op ScfgOp,ce ExprInfo,fallback ScfgFnSum) bool uses alloc:
+ if op.target==0: return false
+ receiver=place_key(cfg,op.src)
+ if receiver==NO: return false
+ for di..st.deps.len:
+  d=st.deps[di]
+  if d.place!=receiver||!dep_physical(d)||d.kind!=1: continue
+  root=d.target
+  ty=scfg_element_address.owner_type(sm,cfg,root)
+  sid=if ty<sm.tys.len: sm.struct_of(ty) elif root==((SC_ROOT_PARAM as uint)<<56): sm.fns[cfg.fn_id].recv else: NO
+  fid=if sid<sm.structs.len: _method(sm,sid,ce) else: NO
+  cs=if fid<sum.fns.len: sum.fns[fid] else: fallback
+  use roots=vec.new<uint>();roots.push(root)
+  if overlap(sm,cfg,st,sum,op,cs,fid,&roots,slot_facts(sum,cs,0).write_flags()!=0): return true
+ false

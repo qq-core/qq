@@ -69,12 +69,78 @@ string_array(sm *Sema, key,e uint) bool:
  ty=sm.einfo[v].ty
  ty<sm.tys.len && sm.tys[ty].kind==K_ARRAY && sm.tys[ty].a==T_STR
 
+// A returned aggregate may carry loans only on an enclosing record. The
+// exact field replaces those loans only if every path supplies its value.
+PROJECTIONS=6
+pkg covers(d ScfgDep) bool:
+ d.gen==0&&d.kind<=2&&dep_physical(d)&&((d.flags & 2)==0||d.covered)&&key_field_tag(d.place)!=0&&(d.place & (1<<52))==0
+
+_bucket(table const *Vec<uint>,key uint) uint:
+ i=(key^(key>>24)^(key>>39))&(table.len-1)
+ while (*table)[i]!=0&&(*table)[i]!=key: i=(i+1)&(table.len-1)
+ i
+
+// Intersect coverage by place before joining individual target identities.
+// The witness stays on an existing row. New rows and projected copies
+// cannot establish coverage by inheriting it from one branch.
+pkg join_deps(st *ScfgState,other const *ScfgState) bool uses alloc:
+ n=st.deps.len
+ if n==0: return st.join_targets(other)
+ changed=_join_coverage(&st.deps,&other.deps)
+ joined=st.join_targets(other)
+ // A definite target already covers its field. Preserve its value identity.
+ for i..n: if st.deps[i].covered&&(st.deps[i].flags & 2)==0: st.deps[i].covered=false
+ changed||joined
+
+_join_coverage(left *Vec<ScfgDep>,right const *Vec<ScfgDep>) bool uses alloc:
+ changed=false
+ use table=vec.new<uint>()
+ for i..left.len:
+  d=(*left)[i]
+  if !covers(d): continue
+  present=false
+  if right.len<32:
+   for other in *right:
+    if other.place==d.place&&covers(other) {present=true;break}
+  else:
+   if table.len==0:
+    cap=64;while cap<2*right.len: cap*=2
+    table.reset_zeros(cap)
+    for other in *right:
+     if covers(other) {slot=_bucket(&table,other.place);table[slot]=other.place}
+   present=table[_bucket(&table,d.place)]!=0
+  if !present&&d.covered&&(d.flags & 2)!=0: changed=true
+  (*left)[i].covered=present
+ changed
+
+pkg projected(deps const *Vec<ScfgDep>,keys *Vec<uint>,key uint,load bool=false) bool uses alloc:
+ definite=false;found=false
+ for d in *deps:
+  if !dep_physical(d)||!keys_overlap(d.place,key)||key_field_tag(d.place)<key_field_tag(key): continue
+  if load&&(d.place!=key||d.kind>2): continue
+  if d.place==key&&covers(d): definite=true
+  found=true
+  if !load&&!safety_util.has_u(keys,d.target): keys.push(d.target)
+ if load&&found: follow(deps,keys,key,POINTER)
+ if definite||key_root_only(key)==key: return found
+ enclosing(deps,keys,key,load)||found
+
+pkg enclosing(deps const *Vec<ScfgDep>,keys *Vec<uint>,key uint,load bool=false) bool uses alloc:
+ found=false
+ for d in *deps:
+  if !dep_physical(d)||!keys_overlap(d.place,key)||key_field_tag(d.place)>=key_field_tag(key): continue
+  if load&&d.kind>2: continue
+  if !safety_util.has_u(keys,d.target): keys.push(d.target)
+  found=true
+ found
+
 // The queue doubles as the visited set. A cycle can enqueue each place only once.
 extend(deps const *Vec<ScfgDep>, keys *Vec<uint>, start, edges uint) uses alloc:
  head=start
  while head<keys.len:
   key=keys[head]; head++
-  follow(deps,keys,key,edges)
+  if edges==PROJECTIONS: _=projected(deps,keys,key)
+  else: follow(deps,keys,key,edges)
 
 targets(deps const *Vec<ScfgDep>, key, edges uint) Vec<uint> uses alloc:
  keys=vec.new<uint>()

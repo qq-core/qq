@@ -195,50 +195,41 @@ _Call.forward(dst,source uint,arena,closure_result bool) uses alloc:
    target=if closure_result&&marker(d): _forwarded(d.target) else: d.target
    _=st.add_dep(dst,target,d.gen,d.origin,if arena: 3 as byte else: d.kind,d.flags & ~1,d.storage_place,d.storage_tail)
 
-_pointer(sm *Sema,eid uint) bool:
- eid<sm.einfo.len&&sm.einfo[eid].ty<sm.tys.len&&sm.tys[sm.einfo[eid].ty].kind==K_PTR
+import scfg_capture_access
+// Check the original field bindings before a call invalidates its operands.
+pkg argument_alias(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
+ returned const *Returned,op ScfgOp,out *Vec<ScfgDiag>) uses alloc:
+ if op.target==0||st.trust_depth!=0: return
+ active=place_key(cfg,op.src)
+ for di..st.deps.len:
+  d=st.deps[di]
+  if d.place!=active||!marker(d): continue
+  first=binding(cfg,returned,d.target,0)
+  if first.origin_expr>=sm.einfo.len: continue
+  ei=sm.einfo[first.origin_expr]
+  if ei.rk!=RK_CLOSURE||ei.r1>=sum.fns.len: continue
+  fid=ei.r1;cs=sum.fns[fid]
+  use roots=vec.new<uint>();writes=false
+  for i..ei.r4:
+   cap=binding(cfg,returned,d.target,i)
+   if cap.origin_expr!=first.origin_expr: break
+   roots.push(cap.key)
+   if slot_facts(sum,cs,sm.fns[fid].par_n+1+i).write_flags()!=0: writes=true
+  if scfg_capture_access.overlap(sm,cfg,st,sum,op,cs,fid,&roots,writes,returned):
+   emit_diag(out,SC_DIAG_ALIAS_MUT as byte,cfg.fn_id,first.key,op.span,op.span,op.span)
 
-// Resolve the written projection against the addresses live at invocation.
-// A store to a pointer slot stops at the slot itself.
+// An interface call also reads or writes its hidden receiver.
+pkg receiver_alias(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
+ op ScfgOp,cs ScfgFnSum) bool uses alloc:
+ if op.origin_expr>=sm.ctx.exprs.len||op.target==0: return false
+ if op.place==NO&&op.target==1&&cs.glob_mut==0: return false
+ ex=sm.ctx.exprs[op.origin_expr]
+ if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return false
+ ce=sm.einfo[ex.a]
+ ce.rk==RK_IFACE_CALL&&scfg_capture_access.receiver(sm,cfg,st,sum,op,ce,cs)
+
 _Call.targets(key *uint,keys *Vec<uint>,write ScfgCaptureWrite) bool uses alloc:
- id=write.expr
- if id==NO: return false
- use steps=vec.new<uint>()
- if !write.store&&_pointer(sm,id): steps.push(NO)
- while true:
-  if id>=sm.ctx.exprs.len||id>=sm.einfo.len: return false
-  ex=sm.ctx.exprs[id];ei=sm.einfo[id]
-  if ex.kind==EK_IDENT&&ei.rk==RK_CAPTURE&&write.slot!=0: break
-  if ex.kind==EK_IDENT&&ei.rk==RK_SELF_FIELD&&write.slot==0:
-   *key=compose_field_key(*key,ei.r2)
-   break
-  if ex.kind==EK_FIELD&&ei.rk==RK_FIELD:
-   steps.push(ei.r2)
-   if _pointer(sm,ex.a): steps.push(NO)
-   id=ex.a
-  elif ex.kind==EK_DEREF {steps.push(NO);id=ex.a}
-  elif ex.kind==EK_ADDROF&&steps.len!=0&&steps[steps.len-1]==NO {_=steps.pop();id=ex.a}
-  elif ex.kind==EK_CAST&&ex.b<sm.einfo.len&&ei.ty==sm.einfo[ex.b].ty: id=ex.b
-  else: return false
- keys.push(*key)
- use next=vec.new<uint>()
- while step=steps.pop():
-  if step!=NO:
-   for i..keys.len:
-    k=compose_field_key((*keys)[i],step)
-    if (k & (1<<52))!=0: return false
-    (*keys)[i]=k
-  else:
-   next.clear()
-   for i..keys.len:
-    k=(*keys)[i];found=false
-    for d in st.deps {if d.place==k&&dep_physical(d)&&d.kind<=2 {found=true;break}}
-    if !found: return false
-    scfg_reach.follow(&st.deps,&next,k,scfg_reach.POINTER)
-   if next.len==0: return false
-   keys.clear()
-   for k in next: keys.push(k)
- true
+ scfg_capture_access.targets(sm,st,key,keys,write)
 
 _Call.write(key,active uint,w ScfgCaptureWrite) uses alloc:
  sp=op.span
@@ -249,7 +240,8 @@ _Call.write(key,active uint,w ScfgCaptureWrite) uses alloc:
  for target in keys:
   if (w.flags & SLOT_SCALAR)!=0: scfg_call_loans.scalar_write(st,target,sp)
   if (w.flags & (SLOT_MUTATE|SLOT_CLOSE|SLOT_RESET))==0: continue
-  if emit:
+  // Direct operands were checked together before the transfer.
+  if emit&&active!=NO:
    for i..op.target:
     if op.aux+i>=cfg.values.len: break
     arg=place_key(cfg,cfg.values[op.aux+i])
@@ -409,7 +401,7 @@ _Call.apply(returned *Returned,active uint,indirect bool,callback_args const *Ve
       target=key_root_only(d.target)
       break
     if target!=NO: emit_diag(out,SC_DIAG_ALIAS_MUT as byte,cfg.fn_id,target,op.span,op.span,op.span)
-   writes(cap.key,active,eff,fid,base+i)
+   writes(cap.key,if indirect||nested: active else: NO,eff,fid,base+i)
    if eff.glob_p: forward(NO,cap.key,false,false)
    if !indirect&&!nested&&(eff.ret_b||eff.ret_a): forward(place_key(cfg,op.dst),cap.key,!eff.ret_b,eff.ret_b&&_closure_result(sm,op))
    if eff.invoke_p:

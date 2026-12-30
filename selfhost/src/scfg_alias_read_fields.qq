@@ -1,11 +1,25 @@
-// Fields a direct call can reach through a record parameter.
+// Resolved fields of a call operand, receiver or captured value.
 import ast.*
 import tys.*
 import scfg_ir.*
 import scfg_sum_util.*
-import safety_util
+import safety_util;import std/vec;import scfg_capture;import scfg_state
+
+pkg struct Access: expr,src,local,scope,dest,base,join,outer uint,store,operand bool
+pkg struct Projection: expr,outer uint
+
+pkg struct Bindings:
+ cfg const *Scfg
+ st const *scfg_state.ScfgState
+ returned ?const *scfg_capture.Returned
+ roots *Vec<uint>
 
 struct Scan:
+ bindings ?*Bindings
+ base uint
+ paths ?*Vec<Access>
+ projections ?*Vec<Projection>
+ scope,scopes uint
  sm *Sema
  sum const *ScfgSum
  formal,param,ty,sid,fields,remaining uint
@@ -23,32 +37,63 @@ _body_ready(sm *Sema,fid,n uint) bool:
   if p.use_fields||p.has_def: return false
  _plain(sm,f.ret)
 
-_block(w *Scan,s,n uint) bool:
+_block(w *Scan,s,n uint,tail uint=0) bool uses alloc:
  if n>w.remaining: return false
  w.remaining-=n
  sm=w.sm
  for i .. n:
-  st=sm.ctx.stmts[sm.ctx.ids[s+i]]
+  sid=sm.ctx.ids[s+i];st=sm.ctx.stmts[sid]
   if st.kind in SK_EXPR,SK_RETURN,SK_INCDEC:
-   if !_expr(w,st.a): return false
+   last=if st.kind==SK_EXPR&&i+1==n: tail else: 0
+   if !_expr(w,st.a,NO,st.kind==SK_INCDEC,outer=last): return false
   elif st.kind==SK_ASSIGN:
-   if !_expr(w,st.a)||!_expr(w,st.c): return false
+   if !_expr(w,st.c,operand=_binding(sm,st.a))||!_expr(w,st.a,NO,true,st.c): return false
   elif st.kind==SK_DECL:
    // Stage 0 resolves locals by name. Keep shadowing conservative in both stages.
-   if (w.formal!=NO&&st.s==sm.fparams[w.param].name)||!_expr(w,st.b): return false
+   if w.formal!=NO&&st.s==sm.fparams[w.param].name: return false
+   copy=st.b<sm.einfo.len&&is_view_ty(sm,sm.einfo[st.b].ty)
+   if !_expr(w,st.b,operand=copy): return false
+   if paths=w.paths:
+    if sid<sm.sinfo.len&&sm.sinfo[sid].var_id!=NO&&copy:
+     paths.push(Access{base=w.base expr=st.b src=NO local=sm.sinfo[sid].var_id+1 scope=w.scope dest=w.scope})
+  elif w.paths!=none&&st.kind==SK_MATCH:
+   if !_arms(w,st.a,st.b,st.c): return false
   elif st.kind==SK_IF:
    if !_branches(w,st.a): return false
+  elif st.kind in SK_FOR_RANGE,SK_WHILE:
+   // A single walk covers every iteration only if its bindings cannot change.
+   before=w.paths else return false
+   mark=before.len
+   if st.f!=0||!_expr(w,st.a): return false
+   if st.kind==SK_WHILE:
+    if st.flag||!_block(w,st.b,st.c): return false
+   elif !_expr(w,st.b)||!_expr(w,st.filter)||!_block(w,st.c,st.d): return false
+   paths=w.paths else return false
+   for j in mark..paths.len:
+    p=(*paths)[j]
+    if p.local!=0||p.src!=NO: return false
+  elif w.paths!=none&&st.kind in SK_BREAK,SK_CONT: continue
   else: return false
  true
 
-_branches(w *Scan,idx uint) bool:
+// Within an arm the latest assignment replaces its predecessor. Only
+// after the arm ends can a reader also see the earlier value.
+_arm(w *Scan,start,n uint,cond uint=NO,tail uint=0) bool uses alloc:
+ mark=if p=w.paths: p.len else: 0
+ if !_expr(w,cond)||!_block(w,start,n,tail): return false
+ if p=w.paths:
+  for i in mark..p.len:
+   if (*p)[i].join==0: (*p)[i].join=p.len
+ true
+
+_branches(w *Scan,idx uint) bool uses alloc:
  sm=w.sm
  d=sm.ctx.ifs[idx]
- if d.has_bind||!_expr(w,d.cond)||!_block(w,d.th_s,d.th_n): return false
+ if d.has_bind||!_expr(w,d.cond)||!_arm(w,d.th_s,d.th_n): return false
  for i .. d.el_n:
   el=sm.ctx.elifs[d.el_s+i]
-  if el.has_bind||!_expr(w,el.cond)||!_block(w,el.b_s,el.b_n): return false
- _block(w,d.eb_s,d.eb_n)
+  if el.has_bind||!_arm(w,el.b_s,el.b_n,el.cond): return false
+ _arm(w,d.eb_s,d.eb_n)
 
 _formal(w *Scan,id uint) bool:
  if w.formal==NO||id>=w.sm.einfo.len: return false
@@ -60,7 +105,74 @@ _field(w *Scan,sid,field uint) bool:
  w.fields|=1 <<field
  true
 
-_expr(w *Scan,id uint) bool:
+_binding(sm *Sema,id uint) bool:
+ if id>=sm.einfo.len||sm.einfo[id].ty>=sm.tys.len: return false
+ ei=sm.einfo[id];k=sm.tys[ei.ty].kind
+ k in K_PTR,K_SLICE||k==K_STRUCT&&ei.rk==RK_LOCAL&&is_view_ty(sm,ei.ty)
+
+_arms(w *Scan,id,s,n uint,tail uint=0) bool uses alloc:
+ if !_expr(w,id)||id>=w.sm.einfo.len||!_plain(w.sm,w.sm.einfo[id].ty): return false
+ for i..n:
+  arm=w.sm.ctx.arms[s+i]
+  if !_arm(w,arm.b_s,arm.b_n,tail=tail): return false
+ true
+
+// Resolve a single captured call. A join of several environments keeps
+// the conservative result for the whole call.
+_invoked(sm *Sema,b *Bindings,index uint) uint uses alloc:
+ returned=b.returned else return NO
+ if index>=b.roots.len||b.st.saturated: return NO
+ key=(*b.roots)[index];identity=NO
+ for d in b.st.deps:
+  if d.place!=key||!scfg_capture.marker(d): continue
+  if identity!=NO&&identity!=d.target: return NO
+  identity=d.target
+ if identity==NO: return NO
+ first=scfg_capture.binding(b.cfg,returned,identity,0)
+ if first.origin_expr>=sm.einfo.len: return NO
+ ei=sm.einfo[first.origin_expr]
+ if ei.rk!=RK_CLOSURE: return NO
+ for i..ei.r4:
+  cap=scfg_capture.binding(b.cfg,returned,identity,i)
+  if cap.origin_expr!=first.origin_expr: return NO
+  b.roots.push(cap.key)
+ ei.r1
+
+// Bind the helper's inputs once, before visiting its body. Every invocation
+// has its own local numbers and uses the enclosing walk's remaining budget.
+_helper_access(w *Scan,id uint) bool uses alloc:
+ sm=w.sm;ex=sm.ctx.exprs[id];ce=call_callee_expr(sm,id)
+ if ce>=sm.einfo.len: return false
+ n=sm.ctx.explicit_args(&ex)
+ ci=sm.einfo[ce];fid=ci.r1
+ hidden=0;base=w.base
+ if ci.rk==RK_CAPTURE:
+  bindings=w.bindings else return false
+  base=bindings.roots.len;hidden=1
+  fid=_invoked(sm,bindings,w.base+ci.r1)
+ elif ci.rk!=RK_FN: return false
+ if !w.sum.converged||fid>=sm.fns.len||fid>=w.sum.fns.len: return false
+ if !_body_ready(sm,fid,n+hidden)||sm.fns[fid].recv!=NO: return false
+ cs=w.sum.fns[fid]
+ if cs.ret_all||cs.glob_all||(cs.glob_p|cs.glob_mut|cs.invoke_p|cs.close_p|cs.reset_p)!=0: return false
+ w.scopes++;dest=w.scopes
+ for i..n:
+  arg=w.sm.ctx.cargs[ex.d+i].val
+  if !_expr(w,arg,operand=true): return false
+  formal=safety_util.arg_to_param(w.sm,id,i)
+  if formal>=n: return false
+  if is_view_ty(w.sm,w.sm.einfo[arg].ty):
+   paths=w.paths else return false
+   paths.push(Access{base=w.base expr=arg src=NO local=formal+hidden+1 scope=w.scope dest=dest})
+  elif slot_facts(w.sum,cs,formal+hidden+1).write_flags()!=0: return false
+ f=w.sm.fns[fid]
+ saved=w.scope;prev=w.base
+ w.scope=dest;w.base=base
+ ok=_block(w,f.body_s,f.body_n)
+ w.scope=saved;w.base=prev
+ ok
+
+_expr(w *Scan,id uint,top uint=NO,store bool=false,src uint=NO,operand bool=false,outer uint=0) bool uses alloc:
  if id==NO: return true
  sm=w.sm
  if w.remaining==0||id>=sm.ctx.exprs.len||id>=sm.einfo.len: return false
@@ -71,6 +183,32 @@ _expr(w *Scan,id uint) bool:
  if k in EK_INT,EK_FLOAT,EK_CHAR,EK_BOOL,EK_STR,EK_NONE: return true
  // A resolved constant selection has no runtime receiver.
  if (k in EK_IDENT,EK_FIELD)&&(ei.rk in RK_CONST,RK_CONST_STR): return true
+ if paths=w.paths:
+  path=if top==NO: id else: top
+  if store&&top==NO&&!_binding(sm,id)&&!_plain(sm,ei.ty): return false
+  if k==EK_IDENT:
+   if !(ei.rk in RK_CAPTURE,RK_SELF_FIELD,RK_SELF,RK_LOCAL): return false
+   if ei.rk==RK_LOCAL&&_plain(sm,ei.ty): return true
+   if !_binding(sm,path): src=NO
+   if store&&path==id&&ei.rk==RK_LOCAL:
+    if src==NO: return false
+    paths.push(Access{base=w.base expr=src src=NO scope=w.scope dest=w.scope local=ei.r1+1})
+   else: paths.push(Access{base=w.base expr=path =src scope=w.scope =store =operand =outer})
+   return true
+  if k==EK_MATCH&&!store:
+   // Each arm produces a different base for the same enclosing projections.
+   if top!=NO:
+    projections=w.projections else return false
+    projections.push(Projection{top outer})
+    outer=projections.len
+   return _arms(w,ex.a,ex.b,ex.c,outer)
+  if k==EK_CAST&&(outer!=0||top!=NO||_binding(sm,id)||store):
+   return _expr(w,ex.b,path,store,src,operand,outer)
+  if (k in EK_FIELD,EK_DEREF)||k==EK_ADDROF&&(top!=NO||outer!=0):
+   return _expr(w,ex.a,path,store,src,operand,outer)
+  if k==EK_INDEX: return _expr(w,ex.a,path,store,src,operand,outer)&&_expr(w,ex.b)
+  if store||top!=NO||outer!=0: return false
+  if k==EK_CALL: return _helper_access(w,id)
  if k==EK_IDENT:
   if ei.rk==RK_SELF_FIELD&&w.formal==NO: return _field(w,ei.r1,ei.r2)
   return ei.rk==RK_LOCAL&&ei.r1!=w.formal
@@ -92,10 +230,10 @@ _expr(w *Scan,id uint) bool:
  n=sm.ctx.explicit_args(&ex)
  if !_call(w,id,n): return false
  for i .. n:
-  if !_expr(w,sm.ctx.cargs[ex.d+i].val): return false
+  if !_expr(w,w.sm.ctx.cargs[ex.d+i].val): return false
  true
 
-_call(w *Scan,id,n uint) bool:
+_call(w *Scan,id,n uint) bool uses alloc:
  sm=w.sm
  ce=call_callee_expr(sm,id)
  if ce>=sm.einfo.len: return false
@@ -126,7 +264,7 @@ _actual(sm const *Sema,start,n,i,eid uint) uint:
  if a.kind!=EK_ADDROF||a.a>=sm.einfo.len: return NO
  sm.einfo[a.a].ty
 
-pkg mask(sm *Sema,sum const *ScfgSum,call,read,ri,write,wi uint,mutates bool) uint:
+pkg mask(sm *Sema,sum const *ScfgSum,call,read,ri,write,wi uint,mutates bool) uint uses alloc:
  ex=sm.ctx.exprs[call]
  ce=sm.einfo[ex.a]
  if ce.rk!=RK_FN||ce.r1>=sm.fns.len: return NO
@@ -154,3 +292,11 @@ pkg mask(sm *Sema,sum const *ScfgSum,call,read,ri,write,wi uint,mutates bool) ui
  if t.kind!=K_STRUCT||t.a>=sm.structs.len||sm.structs[t.a].is_opaque: return NO
  scan=Scan{=sm =sum formal=r param=f.par_s+r ty=p.ty sid=t.a remaining=128}
  if _block(&scan,f.body_s,f.body_n): scan.fields else: NO
+
+// An incomplete walk leaves the caller with the conservative summary.
+pkg accesses(sm *Sema,sum const *ScfgSum,fid uint,b *Bindings,paths *Vec<Access>,projections *Vec<Projection>) bool uses alloc:
+ if fid>=sm.fns.len: return false
+ f=sm.fns[fid]
+ if f.body_n==0||f.req_n!=0||f.ens_n!=0||f.has_trust||f.has_arena_trust: return false
+ scan=Scan{=sm =sum bindings=b =paths =projections formal=NO remaining=128}
+ _block(&scan,f.body_s,f.body_n)&&paths.len!=0

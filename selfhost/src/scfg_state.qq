@@ -1,5 +1,5 @@
 /// Lattice state, dependency edges, partial close tracking, and monotone joins for Safety CFG.
-import ast.*; import tys.*; import scfg_ir.*; import std/vec; import erased
+import ast.*;import tys.*;import scfg_ir.*;import std/vec;import erased;import scfg_reach
 
 SC_DIAG_REPLACE=45;SC_DIAG_DEFER_WRITE=48
 SC_DIAG_FORMAT=54;SC_DIAG_AMBIGUOUS_CLOSE=55;SC_DIAG_FORMAT_RESULT=58;SC_DIAG_FORMAT_BORROW=59
@@ -70,6 +70,7 @@ struct ScfgDep:
  place, target, gen uint
  origin ScfgSpan
  kind, flags byte
+ covered bool // A conditional target belongs to a field supplied on every path.
  storage_place, storage_tail uint
 
 pkg dep_physical(d ScfgDep) bool: (d.flags & 4)==0 && d.kind!=3
@@ -318,7 +319,7 @@ ScfgState._slot(slots const *Vec<uint>, d ScfgDep) uint:
  while slots[i]!=0 && !_dep_same_id(deps[(slots[i]>>1)-1],d): i=(i+1)&(slots.len-1)
  i
 
-ScfgState._join_deps(other const *ScfgState) bool uses alloc:
+pkg ScfgState.join_targets(other const *ScfgState) bool uses alloc:
  chg=false; n=deps.len
  if n+other.deps.len<64:
   for i..n:
@@ -337,7 +338,7 @@ ScfgState._join_deps(other const *ScfgState) bool uses alloc:
  for i..n:
   j=_slot(&slots,deps[i]); if slots[j]==0: slots[j]=(i+1)<<1
  for i..other.deps.len:
-  d=other.deps[i]; j=_slot(&slots,d)
+  d=other.deps[i];d.covered=false;j=_slot(&slots,d)
   if slots[j]!=0: slots[j]|=1
   if d.place==NO || d.target==NO || d.place==d.target: continue
   if slots[j]==0:
@@ -464,7 +465,7 @@ ScfgState.join_from(other const *ScfgState) bool uses alloc:
   if _find_uint(&uninit_tracked, k)==NO { uninit_tracked.push(k); chg=true }
  if _intersect(&uninit_init,&other.uninit_init): chg=true
  if _intersect(&vacant,&other.vacant): chg=true
- if _join_deps(other): chg=true
+ if scfg_reach.join_deps(self,other): chg=true
  for i..other.inval_spans.len { if _add_event(&inval_spans, other.inval_spans[i].place, other.inval_spans[i].span): chg=true }
  for i..other.addressed.len:
   k=other.addressed[i]

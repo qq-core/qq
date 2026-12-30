@@ -226,6 +226,7 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
   ce=call_callee_expr(sm,eid)
   if ce<sm.einfo.len&&sm.einfo[ce].ty<sm.tys.len&&(sm.tys[sm.einfo[ce].ty].kind in K_CLOSURE,K_FNPTR):
    check_read(sm,cfg,st,op.src,op.span,true,out)
+   if sm.tys[sm.einfo[ce].ty].kind==K_CLOSURE: scfg_capture.argument_alias(sm,cfg,st,sum,returned,op,out)
   scfg_call_loans.arguments(sm,cfg,st,sum,op,out)
  efid=resolved_callee_fid(sm,eid)
  if op.place!=NO&&emit&&st.trust_depth==0:
@@ -242,6 +243,9 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
  swap=elem!=NO&&name=="swap"
  cs=scfg_slot_load.call_summary_in(sm,sum,eid,if cfg.is_global: NO else: cfg.fn_id,st.trust_depth!=0)
  scfg_capture.specialize(sm,cfg,st,sum,op,&cs)
+ if emit&&st.trust_depth==0&&!(shared&&swap)&&scfg_capture.receiver_alias(sm,cfg,st,sum,op,cs):
+  emit_diag(out,SC_DIAG_ALIAS_MUT as byte,cfg.fn_id,
+   if op.place!=NO: place_key(cfg,op.place) else: 0,op.span,op.span,op.span)
  if emit&&st.trust_depth==0&&!(shared&&swap)&&check_call_alias_e132(sm,cfg,st,sum,op,cs):
   emit_diag(out,SC_DIAG_ALIAS_MUT as byte,cfg.fn_id,
    if op.place!=NO: place_key(cfg,op.place) else: 0,op.span,op.span,op.span)

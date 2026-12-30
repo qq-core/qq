@@ -170,3 +170,33 @@ pkg returned(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,fid,recv,dst uint)
    else: _attach(st,dst,copy_dep_place(key,d.target,root),op.span)
   else: _=st.add_dep(dst,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
  true
+
+_root_type(sm *Sema,cfg const *Scfg,root uint) uint:
+ if key_root_kind(root)==SC_ROOT_LOCAL:
+  // Borrowed wrappers need no drop. A typed load still names their binding.
+  for op in cfg.ops:
+   if op.kind==SC_DROP&&op.subkind==0&&root_key(cfg,op.place)==root: return op.target
+   if op.kind==SC_COPY&&place_key(cfg,op.place)==root:
+    if op.origin_expr>=sm.einfo.len||sm.ctx.exprs[op.origin_expr].kind!=EK_IDENT: continue
+    return sm.einfo[op.origin_expr].ty
+  return NO
+ i=root & 0x00ffffff;f=sm.fns[cfg.fn_id]
+ if i==0: return NO
+ if i>f.par_n: return NO
+ sm.fparams[f.par_s+i-1].ty
+
+pkg owner_type(sm *Sema,cfg const *Scfg,target uint) uint:
+ root=key_root_only(target)
+ if !(key_root_kind(root) in SC_ROOT_LOCAL,SC_ROOT_PARAM)||cfg.fn_id>=sm.fns.len||saturated_path(target): return NO
+ tag=key_field_tag(target)
+ if tag==0:
+  ty=_root_type(sm,cfg,root)
+  while ty<sm.tys.len&&sm.is_ptr(ty): ty=sm.tys[ty].a
+  return ty
+ parent=parent_tag(tag);sid=sm.fns[cfg.fn_id].recv
+ if root!=((SC_ROOT_PARAM as uint)<<56)||parent!=0:
+  ty=owner_type(sm,cfg,root|(parent<<24))
+  if ty>=sm.tys.len: return NO
+  sid=sm.struct_of(ty)
+ if sid>=sm.structs.len||last_field(tag)>=sm.structs[sid].f_n: return NO
+ sm.sfields[sm.structs[sid].f_s+last_field(tag)].ty
