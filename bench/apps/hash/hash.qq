@@ -10,16 +10,19 @@ import std/vec
 
 struct Entry: size uint,digest byte[32],crc word
 
-read(walked const *fs.DirList,i uint,chunk bytes) Entry!io uses io:
- f=fs.open(walked.name(i)) !open: fail io
+const CHUNK=131072
+
+read(name str,chunk bytes) Entry!open|read uses io:
+ f=fs.open(name)?
  sha=crypto.sha256_init()
  crc word=0
  size=0
  while true:
-  n=f.read_into(chunk) !read: fail io
+  n=f.read_into(chunk)?
   if n==0: break
-  sha.update_bytes(chunk[..n])
-  crc=bytes.crc32_bytes(chunk[..n],crc)
+  data=chunk[..n]
+  sha.update_bytes(data)
+  crc=bytes.crc32_bytes(data,crc)
   size+=n
  Entry{size digest=sha.finish_bytes() crc}
 
@@ -30,7 +33,7 @@ struct Names: data str.Buf,keys vec.Vec<NameKey>
 slash_names(walked const *fs.DirList,files *vec.Vec<word>) Names uses alloc io:
  data=str.buf_new()
  keys=vec.with_cap<NameKey>(files.len)
- for file in files.as_slice():
+ for file in files[..]:
   lo=data.len as word
   path.append_slash_path(&data,walked.relative(file))
   keys.push(NameKey{file lo hi=data.len as word})
@@ -62,13 +65,13 @@ scan(job (par.Shared<Input>,par.SharedLock<vec.Vec<Entry>>)) bool uses alloc io 
  input=shared.as_ref()
  files=input.files[..]
  // Keep the read buffer off the interpreter's worker stack.
- chunk=vec.zeros<byte>(131072)
+ chunk=vec.zeros<byte>(CHUNK)
  batch Pending[32]
  count=0
  while true:
   i=input.next.add(1)
   if i>=files.len: break
-  entry=read(&input.walked,files[i],chunk[..]) !io:
+  entry=read(input.walked.name(files[i]),chunk[..]) !_:
    input.stop()
    return false
   batch[count]=Pending{i entry}
@@ -120,11 +123,11 @@ Entry.append_to(block *str.Buf) uses alloc:
  block.push(digest[..] as str)
  bytes.push_u32_le(block,crc as uint)
 
-manifest(root,out str,requested uint,durable bool)!io|open|write|thread uses alloc io sync:
+manifest(root,out str,requested uint,durable bool)!io|open|read|write|thread uses alloc io sync:
  // Check the final entry even when the walker recognizes a system root alias.
  checked=root
  while checked.len>1&&checked[checked.len-1]=='/'&&!(checked.len==3&&checked[1]==':'): checked=checked[..checked.len-1]
- if fs.path_kind(checked)!=fs.PK_DIR: fail io
+ fs.path_kind(checked)==fs.PK_DIR else io
  walked=fs.walk_dir(root)?
  needs_keys=str.starts_with(root,"\\\\?\\")||str.starts_with(root,"\\\\.\\")
  if !needs_keys: walked.sort_names()
@@ -143,14 +146,14 @@ manifest(root,out str,requested uint,durable bool)!io|open|write|thread uses all
  bytes.push_u32_le(&block,n)
  output=if workers==1:
   writer=begin(out)?
-  chunk byte[131072]
+  chunk byte[CHUNK]
   limit=if indexed: n else: walked.len()
   for i..limit:
    if !indexed&&walked.kind(i)!=fs.PK_FILE: continue
    file=if indexed: files[i] else: i
    name=names.relative(&walked,i,file)
    writer.start_record(&block,name)?
-   read(&walked,file,chunk[..])?.append_to(&block)
+   read(walked.name(file),chunk[..])?.append_to(&block)
   writer
  else:
   // Workers claim files independently. Only the fixed-size results need a shared slot.
