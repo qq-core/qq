@@ -179,8 +179,12 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
         ("par", "go", 2) => {
             let (&arg, &ret) = (substs.get("A")?, substs.get("R")?);
             // Leave competing argument and result failures to the general diagnostic.
-            if arg == c.types.error || arg.0 == SC_NO || !is_send_ty(&c.types, modules, arg, &mut Vec::new()) { return None; }
-            ("'Future<", ">' requires a Send result type", ret)
+            if [arg, ret].iter().any(|t| *t == c.types.error || t.0 == SC_NO) { return None; }
+            let sendable = |ty| is_send_ty(&c.types, modules, ty, &mut Vec::new())
+                && send::check_ty(c, None, ty, 2, &mut Vec::new()).is_none();
+            if sendable(arg) { ("'Future<", ">' requires a Send result type", ret) }
+            else if sendable(ret) { ("'par.go' requires a Send type argument, got '", "'", arg) }
+            else { return None; }
         }
         _ => return None,
     };

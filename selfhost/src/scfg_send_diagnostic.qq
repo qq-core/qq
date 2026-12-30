@@ -35,8 +35,10 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
    if sub.name=="A": arg=sub.ty
    elif sub.name=="R": ret=sub.ty
   // Leave competing argument and result failures to the general diagnostic.
-  if arg in NO,T_ERR || ret in NO,T_ERR || !safety_util.is_send_ty0(sm,arg): return ""
-  return safety_thread.send_field_message(sm,ret,"'Future<",">' requires a Send result type")
+  if arg in NO,T_ERR||ret in NO,T_ERR: return ""
+  if _sendable(sm,arg): return safety_thread.send_field_message(sm,ret,"'Future<",">' requires a Send result type")
+  if !_sendable(sm,ret): return ""
+  return safety_thread.send_field_message(sm,arg,"'par.go' requires a Send type argument, got '","'")
  if f.sub_n!=1: return ""
  ty=sm.substs[f.sub_s].ty
  if ty==NO || ty==T_ERR: return ""
@@ -52,3 +54,7 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
   return safety_thread.shared_message(sm,ty,prefix)
  if module=="par" && name=="shared_lock": return safety_thread.send_field_message(sm,ty,"'SharedLock<",">' requires a Send element type")
  ""
+
+_sendable(sm *Sema,ty uint) bool uses alloc mem:
+ use seen=vec.new<uint>()
+ safety_util.is_send_ty0(sm,ty)&&scfg_split.check_send_ty(sm,ty,2,&seen)==0

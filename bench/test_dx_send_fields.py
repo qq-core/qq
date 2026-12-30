@@ -106,6 +106,10 @@ def cutover_cases():
             message = worker_message(*issue) if name != "borrowed" else GENERIC
             yield f"cutover_{name}", source, [(source.count("\n"), 4, message)]
     nested = "struct Request: topic str\nstruct Job: id uint, request Request\n"
+    yield "cutover_future_argument", "import std/par\n" + nested + """work(j Job) uint: j.id
+submit(j Job) uses alloc sync:
+ _=par.go(work,j) !thread: return
+""", [(6, 4, "'par.go' requires a Send type argument, got 'Job'. Field 'request.topic' has type 'str'.")]
     yield "cutover_channel", "import std/sync\n" + nested + """start() uses alloc sync panic:
  use ch=sync.chan<Job>(1)
  _=&ch
@@ -117,15 +121,20 @@ consume_input(p Input): _=p
 consume_output(p Output): _=p
 submit(a Input,b Output) uses alloc sync { _=par.go_void(consume_input,a)!thread:return; _=par.go_void(consume_output,b)!thread:return }
 """, [(6, 46, worker_message("Input", "topic", "str")), (6, 92, worker_message("Output", "label", "str"))]
-    yield "cutover_mixed", """import std/par
+    # Cleanup can fail the transfer independently of a borrowed field in the other type.
+    mixed = """import std/par
 mut count uint=0
-struct Input: topic str
-struct Output: n uint
-Output.close() uses state: count+=n
-work(input Input) Output: Output{n=input.topic.len}
-submit(input Input) uses alloc state sync:
+struct Packet: topic str
+struct Tally: n uint
+Tally.close() uses state: count+=n
+"""
+    yield "cutover_mixed", mixed + """work(input Packet) Tally: Tally{n=input.topic.len}
+submit(input Packet) uses alloc state sync:
  _=par.go(work,input) !thread: return
 """, [(8, 4, GENERIC)]
+    yield "cutover_mixed_argument", mixed + """submit(input Tally,f fn(Tally) Packet) uses alloc state sync:
+ _=par.go(f,input) !thread: return
+""", [(7, 4, GENERIC)]
     yield "cutover_scope_argument", "import std/par as threads\n" + nested + """work(j Job): _=j
 submit(p *threads.Scope,j Job) uses alloc sync:
  p.go(work,j) !thread: return

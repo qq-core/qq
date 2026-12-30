@@ -27,8 +27,8 @@ fn close_uses_state(c: &Checked, ty: TyId) -> bool {
     })
 }
 fn send_ty(c: &Checked, ty: TyId) -> bool { safety_util::is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new()) }
-fn check_ty(c: &Checked, facts: &Facts, ty: TyId, mode: u8, seen: &mut Vec<(TyId, u8)>) -> Option<u8> {
-    if ty == c.types.error || ty.0 == SC_NO || (mode == 0 && !facts.send(ty)) || seen.contains(&(ty, mode)) { return None; }
+pub(super) fn check_ty(c: &Checked, facts: Option<&Facts>, ty: TyId, mode: u8, seen: &mut Vec<(TyId, u8)>) -> Option<u8> {
+    if ty == c.types.error || ty.0 == SC_NO || (mode == 0 && facts.is_some_and(|f| !f.send(ty))) || seen.contains(&(ty, mode)) { return None; }
     seen.push((ty, mode));
     let shared = mode == 3;
     if let Ty::Struct(sid) = *c.types.get(ty)
@@ -75,6 +75,7 @@ fn par_fn(c: &Checked, facts: &Facts, fid: FnId, call: Option<ExprId>) -> bool {
     let name = f.name.split('$').next().unwrap_or(&f.name);
     let args = call.map(|eid| super::super::args::actual_args(c, eid.0));
     let subst = c.thread_substs.get(&fid);
+    let facts = Some(facts);
     if module == Some("sync") {
         if name == "chan" && let Some(subst) = subst {
             return subst.values().any(|t| !send_ty(c, *t) || check_ty(c, facts, *t, 1, &mut Vec::new()).is_some());
@@ -99,7 +100,7 @@ fn par_fn(c: &Checked, facts: &Facts, fid: FnId, call: Option<ExprId>) -> bool {
     } else { f.params.iter().any(|(_, t, _)| matches!(c.types.get(*t), Ty::FnPtr { .. }) && fnptr_state(c, *t)) }
 }
 pub(super) fn diagnose(c: &Checked, facts: &Facts, op: ScfgOp) -> Option<u8> {
-    if op.subkind == 2 { return check_ty(c, facts, TyId(op.aux), 0, &mut Vec::new()); }
+    if op.subkind == 2 { return check_ty(c, Some(facts), TyId(op.aux), 0, &mut Vec::new()); }
     if op.aux == SC_NO { return None; }
     let eid = ExprId(op.aux);
     if op.subkind != 1 { return c.expr_ty.get(&eid).is_some_and(|ty| !send_ty(c, *ty)).then_some(DIAG_NON_SEND); }
