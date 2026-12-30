@@ -44,11 +44,17 @@ class RSSObservationTest(unittest.TestCase):
         self.assertEqual(rss_report.summarize_vmhwm(rows),
                          dict(median_kib=5, readings=2, final_comparisons=1, below_final_rss=0, below_sampled_rss=1))
 
+    def summary(self, points):
+        ns = 1_000_000
+        data = dict(batch_start_ns=20 * ns, batch_end_ns=75 * ns,
+                    points=[[lo * ns, hi * ns, size] for lo, hi, size in points])
+        return summarize_trace(data, dict(hardware={}, interval_ms=5))
+
     def test_report_uses_the_transient_value_and_actual_sampling_interval(self):
-        data = dict(batch_start_ns=20, batch_end_ns=75,
-                    points=[[10, 15, 1024], [33, 36, 4096], [80, 88, 2048]])
-        self.assertEqual(summarize_trace(data), dict(samples=3, batch_samples=1, sampled_max_kib=4096,
-                                                   max_interval_ns=47, max_read_ns=8))
+        # The first wait is exactly 5 ms. The last read follows shutdown without waiting.
+        result = self.summary([[10, 15, 1024], [20, 73, 4096], [75, 83, 2048]])
+        self.assertEqual(result, dict(samples=3, batch_samples=1, sampled_max_kib=4096,
+                                      max_interval_ns=55_000_000, max_read_ns=53_000_000))
 
     def test_observations_must_bracket_the_batch_and_be_ordered_and_positive(self):
         valid = [[10, 15, 1024], [33, 36, 4096], [80, 88, 2048]]
@@ -58,13 +64,13 @@ class RSSObservationTest(unittest.TestCase):
                               ([valid[0], [33, 36, 0], valid[2]], "order or value"),
                               ([valid[0], [33, 36, True], valid[2]], "invalid RSS observation")):
             with self.subTest(points=points), self.assertRaisesRegex(ValueError, error):
-                summarize_trace(dict(batch_start_ns=20, batch_end_ns=75, points=points))
+                self.summary(points)
 
     def test_edge_reads_without_a_complete_in_batch_read_fail(self):
-        edges = [[10, 15, 1024], [80, 88, 2048]]
+        edges = [[10, 13, 1024], [80, 88, 2048]]
         for points in (edges, [edges[0], [18, 25, 1024], [72, 77, 2048], edges[-1]]):
             with self.subTest(points=points), self.assertRaisesRegex(ValueError, "completed during the batch"):
-                summarize_trace(dict(batch_start_ns=20, batch_end_ns=75, points=points))
+                self.summary(points)
 
 
 class RSSRunTest(unittest.TestCase):
@@ -110,7 +116,7 @@ class RSSRunTest(unittest.TestCase):
             points = [[1, 2, 1024], [5_000_003, 5_000_100, 4096], [13_000_000_000, 13_000_000_022, 2048]]
             trace = dict(batch_start_ns=offset + 100, batch_end_ns=offset + 13_000_000_000,
                          points=[[lo + offset, hi + offset, size] for lo, hi, size in points])
-            summary = summarize_trace(trace)
+            summary = summarize_trace(trace, self.cfg)
             summaries[name] = [summary]
             self.rows.append(dict(index=i, round=r, program=name, hits=[self.cfg["requests"]], requests=12_000,
                                   response_bytes=count, raw_sha256=sha256(raw).hexdigest(), vmhwm_kib=1232,
@@ -246,12 +252,23 @@ class RSSRunTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "RSS run summary changed"):
                     rss_report.replay(self.build, self.out)
 
+    def test_capture_and_replay_require_a_full_wait_after_the_previous_read(self):
+        # Start times are over 5 ms apart but the wait is one nanosecond short.
+        self.rows[0]["points"][0][1] = 4
+        self.write_log(self.rows)
+        with self.assertRaisesRegex(ValueError, "sampling interval"):
+            rss_report.replay(self.build, self.out)
+        args, _, _ = self.mock_capture()
+        with self.assertRaisesRegex(ValueError, "sampling interval"):
+            capture(args)
+        self.assertFalse((args.out / "rss-summary.json").exists())
+
     def test_replay_checks_the_saved_round_and_recalculates_results(self):
         self.assertEqual(rss_report.replay(self.build, self.out), self.expected)
         self.verify.assert_called_once_with(self.build, run.read(self.build / "build.json"))
         shortened = dict(self.rows[0], batch_end_ns=12_500_000_000,
-                         points=[[1, 2, 1024], [1_000, 1_100, 4096], [12_500_000_000, 12_500_000_022, 2048]])
-        shortened.update(summarize_trace(shortened))
+                         points=[[1, 2, 1024], [5_000_003, 5_000_100, 4096], [12_500_000_000, 12_500_000_022, 2048]])
+        shortened.update(summarize_trace(shortened, self.cfg))
         overlap = dict(self.rows[0], index=1, program=self.rows[1]["program"], raw_sha256=self.rows[1]["raw_sha256"])
         for rows, message in ((self.rows[:1], "incomplete RSS observation log"),
                               ([self.rows[0], overlap], "RSS jobs overlap"),

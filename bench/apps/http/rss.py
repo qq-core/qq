@@ -99,17 +99,22 @@ def observe(launcher, *, exe, cpu, interval_ms, trace, check):
     trace["points"] = points
 
 
-def summarize_trace(trace, *, page_size=4096):
+def summarize_trace(trace, settings):
+    page_size = rss_page_size(settings["hardware"])
+    interval_ns = settings["interval_ms"] * 1_000_000
     start, end, points = (trace[k] for k in ("batch_start_ns", "batch_end_ns", "points"))
     require(type(start) is int and type(end) is int and start < end, "invalid RSS batch interval")
     require(isinstance(points, list) and len(points) >= 2, "missing server RSS observations")
     last = 0
-    for point in points:
+    for i, point in enumerate(points):
         require(isinstance(point, list) and len(point) == 3 and all(type(n) is int for n in point),
                 "invalid RSS observation")
         before, after, kib = point
         require(0 < before and last <= before <= after and valid_rss(kib, page_size, limit=1 << 63),
                 "invalid RSS observation order or value")
+        # The sampler waits after each completed read. Shutdown triggers the final read immediately.
+        if 0 < i < len(points) - 1:
+            require(before - last >= interval_ns, "RSS read started before the sampling interval elapsed")
         last = after
     require(points[0][1] <= start and end <= points[-1][0], "RSS observations must bracket the batch")
     batch_samples = sum(start <= before and after <= end for before, after, _ in points[1:-1])
@@ -204,7 +209,7 @@ def capture(args):
             check_batch(live, body, i)
             run.record_csv(seen, index, sample)
             run.verify_rss(sample, hw, index)
-            summary = summarize_trace(trace, page_size=rss_page_size(hw))
+            summary = summarize_trace(trace, settings)
             results[name].append(summary)
             checks = {k: sample[k] for k in ("hits", "requests", "response_bytes", "raw_sha256", *load.RSS)}
             row = dict(index=index, round=i, program=name, **checks, **trace, **summary)

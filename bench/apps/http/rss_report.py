@@ -8,7 +8,7 @@ from statistics import median
 
 import load
 import run
-from apps.flagship import identity_json, rss_page_size
+from apps.flagship import identity_json
 from apps.runtime import validate_runtime
 from check import bodies, is_sha256, require, response_sizes, workload
 from rss import (RSS_SCHEMA, SAMPLER_SOURCE, check_inputs, observer_shares_core, print_summary, summarize,
@@ -43,7 +43,7 @@ def replay_row(out, index, row, cfg, tasks, seen):
     data = run.raw_file(out, index).read_bytes()
     require(sha256(data).hexdigest() == row["raw_sha256"], (index, "RSS raw CSV changed"))
     run.verify_rss(row, cfg["hardware"], index)
-    summary = summarize_trace(row, page_size=rss_page_size(cfg["hardware"]))
+    summary = summarize_trace(row, cfg)
     metrics = load.metrics(gzip.decompress(data), cfg["connections"], requests, expected,
                            wall_ns=row["batch_end_ns"] - row["batch_start_ns"])
     run.record_csv(seen, index, metrics)
