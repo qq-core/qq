@@ -1,0 +1,158 @@
+/// Bounds known at a particular checked index in a verified body.
+/// Keep the address and the load in place, including their source sites.
+import ir.*
+import types: U64
+import verify
+import signatures: Signatures
+import storage: Storage,ARRAY
+import mir2_flow: Flow,analyze,word
+import std/vec
+
+// No call or address escape can change a scalar local in this subset.
+_candidate(m const *Mir) bool:
+ if m.calls.len!=0: return false
+ found=false
+ for b in m.blocks:
+  if !(b.term.kind in RET,JUMP,BRANCH,TRAP): return false
+ for v in m.code:
+  match v.op:
+   PLACE_INDEX: found=true
+   VIEW_ARG,VIEW_RANGE,VIEW_LEN,PLACE_ROOT,PLACE_FIELD,PLACE_ARG,STORE,LOAD,ZERO,ARG_COPY,INIT_BYTES,COPY: {}
+   _:
+    if !word(m,v): return false
+ found
+
+_slot(m const *Mir,id uint) uint:
+ p=m.code[id]
+ if p.op==PLACE_ROOT: m.places[p.x].root else: ~0
+
+// Instruction ids denote local SSA values. Higher numbers denote the
+// value in a slot at block entry. Stores change only later observations.
+_names(m const *Mir,single []uint) Vec<uint> uses alloc:
+ names=vec.zeros<uint>(m.code.len)
+ use last=vec.filled<uint>(m.slots.len,~0)
+ for b in m.blocks:
+  for id in b.first..b.end:
+   v=m.code[id]
+   names[id]=id
+   if v.op==INT_CAST&&v.ty==m.code[v.x].ty: names[id]=names[v.x]
+   if !(v.op in LOAD,STORE): continue
+   s=_slot(m,v.x)
+   if s==~0: continue
+   if v.op==STORE:
+    last[s]=id
+    single[s]=if single[s]==~0: v.y else: m.code.len
+   elif last[s]<id&&last[s]>=b.first: names[id]=names[m.code[last[s]].y]
+   else: names[id]=m.code.len+s
+ names
+
+// Join only equal lengths. An unresolved input can refine a tentative
+// value later, so discard every fact if the iteration budget runs out.
+struct Limit: kind byte,value uint
+
+_length(m const *Mir,id uint) Limit:
+ v=m.code[id]
+ if v.op==VIEW_ARG: return Limit{kind=VIEW_LEN value=m.views[v.x].root}
+ Limit{kind=PARAM}
+
+_fact(m const *Mir,g const *Flow,limits const []Limit,single const []uint,block,id uint) Limit:
+ v=m.code[id]
+ if v.ty==U64:
+  if v.op==VIEW_LEN: return _length(m,v.x)
+  if v.op==LIT: return Limit{kind=LIT value=v.x}
+  if v.op==INT_CAST&&m.code[v.x].ty==U64: return limits[v.x]
+  if v.op==LOAD:
+   s=_slot(m,v.x)
+   if s!=~0&&single[s]<limits.len: return limits[single[s]]
+  if v.op==PARAM&&block!=0:
+   result=Limit{}
+   for link in g.predecessors(block):
+    fact=limits[m.args[link.edge.first+(id-m.blocks[block].first)]]
+    if fact.kind==0: continue
+    if result.kind!=0&&result!=fact: return Limit{kind=PARAM}
+    result=fact
+   return result
+ Limit{kind=PARAM}
+
+_solve(m const *Mir,g const *Flow,limits []Limit,single const []uint) bool:
+ for _ in 0..12:
+  changed=false
+  for i in g.order:
+   b=m.blocks[i]
+   for id in b.first..b.end:
+    next=_fact(m,g,limits,single,i,id)
+    if next!=limits[id]:
+     limits[id]=next
+     changed=true
+  if !changed:
+   for value in limits:
+    if value.kind==0: return false
+   return true
+ false
+
+// Translate an index through an incoming edge. A carried slot sees the
+// last write in the predecessor, even when that write follows the guard.
+_translate(m const *Mir,names const []uint,key uint,source Block,edge Edge) ?uint:
+ if key<m.code.len:
+  if m.code[key].op!=PARAM: return none
+  k=key-m.blocks[edge.target].first
+  return names[m.args[edge.first+k]]
+ id=source.end
+ for _ in 0..128:
+  if id==source.first+source.params: return key
+  id--
+  v=m.code[id]
+  if v.op==STORE&&_slot(m,v.x)==key-m.code.len: return names[v.y]
+ none
+
+// Only a strict unsigned comparison on the unique incoming arm is a
+// witness. A join, another view, or an intervening update loses the fact.
+_guarded(m const *Mir,g const *Flow,names const []uint,limits const []Limit,block,index uint,bound Limit) bool:
+ child=block
+ key=names[index]
+ for _ in 0..16:
+  pred=g.predecessors(child)
+  if pred.len!=1: return false
+  link=pred[0]
+  b=m.blocks[link.source]
+  before=_translate(m,names,key,b,link.edge) else: return false
+  key=before
+  child=link.source
+  if b.term.kind!=BRANCH: continue
+  v=m.code[b.term.value]
+  if v.op==(if link.arm==0: LT else: GE):
+   if names[v.x]==key&&limits[v.y]==bound: return true
+  elif v.op==(if link.arm==0: GT else: LE):
+   if names[v.y]==key&&limits[v.x]==bound: return true
+ false
+
+_bound(m const *Mir,base uint,layouts ?const *Storage) ?Limit:
+ v=m.code[base]
+ if v.op==VIEW_ARG: return _length(m,base)
+ if v.op in VIEW_RANGE,VIEW_PARAM: return none
+ table=layouts else: return none
+ info=table.lookup(m.places[v.x].ty) else: return none
+ if info.kind!=ARRAY: return none
+ Limit{kind=LIT value=info.length}
+
+/// One flag per instruction. Only a true PLACE_INDEX flag permits eliding
+/// that index check. The result belongs to this exact immutable body.
+proven(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage=none) ?Vec<bool> uses alloc:
+ if verify.check_body(m,table,fid,layouts)!=none: return none
+ use safe=vec.zeros<bool>(m.code.len)
+ if !_candidate(m): return safe.take()
+ use g=analyze(m)
+ use single=vec.filled<uint>(m.slots.len,~0)
+ use names=_names(m,single[..])
+ use limits=vec.filled(m.code.len,Limit{})
+ if !_solve(m,&g,limits[..],single[..]): return safe.take()
+ for i,b in m.blocks:
+  for id in b.first+b.params..b.end:
+   v=m.code[id]
+   if v.op!=PLACE_INDEX: continue
+   p=m.places[v.x]
+   bound=_bound(m,p.base,layouts) else: continue
+   n=limits[p.item]
+   if bound.kind==LIT&&n.kind==LIT: safe[id]=n.value<bound.value
+   else: safe[id]=_guarded(m,&g,names[..],limits[..],i,p.item,bound)
+ safe.take()
