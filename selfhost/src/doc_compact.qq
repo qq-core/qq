@@ -305,12 +305,14 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
  _extra_previews(sm,entries[..],&shown,&body)
  preview=body.len
  budget=if preview>0: MIXED_BUDGET-preview else: NAME_BUDGET
- body.push("More names. Signatures via ")
+ body.push("More names. ")
  if m.is_std:
   body.push("--all or ")
-  _lookup_example(&body,out.as_str()[label..label_end],"<symbol>")
+  _lookup_example(&body,out.as_str()[label..label_end],"<name|Type.method> ...")
   body.push_byte('\n')
- else: _lookup_footer(&body,"<file>","<symbol>",false)
+ else:
+  body.push("Signatures via ")
+  _lookup_footer(&body,"<file>","<symbol>",false)
  omitted=_names(sm.ctx,entries[..],&shown,budget,&body)
  if omitted>0:
   body.push_byte('+');body.push_u64(omitted);body.push(" more.\n")

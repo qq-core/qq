@@ -27,21 +27,42 @@ def check_lookup_hint(compiler, sdk):
         if cards != expected:
             raise AssertionError(cards)
 
-    module, symbol = 'std/fs', 'write_atomic'
-    card = doc('--compact', module)
-    guidance = f'More names. Signatures via --all or qq doc {module}.<symbol>\n'
-    before, separator, after = card.partition(guidance)
-    if not separator or symbol in before.split() or symbol not in after.split():
-        raise AssertionError(card)
-    command = guidance.partition(' or ')[2].replace('<symbol>', symbol).split()[2:]
-    exact = doc(*command)
-    signature = f'{symbol}(path, data str, durable bool = false)'
-    if (not exact.startswith(f'Signature: {signature}') or 'Effects: alloc io' not in exact
-            or 'Error triggers: io, open, write' not in exact):
-        raise AssertionError(exact)
-    full = doc('--compact', '--all', module)
-    if (not any(line.startswith(f'  {signature}') for line in full.splitlines())
-            or '<symbol>' in full or 'qq doc --compact --all' in full):
+    # Read names from the overflow rows and request their signatures in one call.
+    cases = (
+        ("std/fs", "write_atomic", "write_atomic(path, data str, durable bool = false)", "alloc io", "io, open, write"),
+        ("std/bufio", "Reader.read_line_view", "Reader.read_line_view(scratch *str.Buf,", "alloc io", "read, toolong"),
+        ("std/net", "TcpListener.accept", "TcpListener.accept() TcpStream", "net", "net"),
+        ("std/time", "parse_rfc3339", "parse_rfc3339(s str) DateTime!badtime", "", "badtime"),
+    )
+    selectors = []
+    for module, name, _, _, _ in cases:
+        card = doc("--compact", module)
+        guidance = f"More names. --all or qq doc {module}.<name|Type.method> ...\n"
+        before, separator, after = card.partition(guidance)
+        if not separator or any(row.startswith(f"  {name}(") for row in before.splitlines()):
+            raise AssertionError(card)
+        owner, dot, member = name.partition(".")
+        if dot:
+            members = [row.partition(": ")[2].split() for row in after.splitlines()
+                       if row.startswith(f"  {owner}: ")]
+            if not any(member in group for group in members):
+                raise AssertionError(card)
+        elif name not in after.split():
+            raise AssertionError(card)
+        selector = guidance.split(" or ", 1)[1].split()[2]
+        selectors.append(selector.replace("<name|Type.method>", name))
+    exact = doc(*selectors)
+    sections = exact.rstrip("\n").split("\n\n")
+    for selector, (_, _, signature, effects, errors), section in zip(selectors, cases, sections, strict=True):
+        if not section.startswith(f"{selector}\nSignature: {signature}"):
+            raise AssertionError(section)
+        if (effects and f"Effects: {effects}" not in section
+                or f"Error triggers: {errors}" not in section):
+            raise AssertionError(section)
+
+    full = doc("--compact", "--all", "std/fs")
+    if (not any(line.startswith(f"  {cases[0][2]}") for line in full.splitlines())
+            or "More names." in full or "qq doc --compact --all" in full):
         raise AssertionError(full)
 
     toml = doc('--compact', 'std/toml').splitlines()

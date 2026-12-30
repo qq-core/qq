@@ -235,8 +235,9 @@ def check(qq: Path, std: Path) -> None:
         "std/vec": (("Vec<T>.get(i uint) T", "Vec<T>.at(i uint) ?const *T", "Vec<T>.at_mut(i uint) ?*T"),
                     {"Vec", "VecIntoIter", "Vec.push", "VecIntoIter.next"}),
     }
+    overflow_hint = "More names. --all or qq doc {}.<name|Type.method> ..."
     for mod, (signatures, needed) in required.items():
-        guidance = f"More names. Signatures via --all or qq doc {mod}.<symbol>"
+        guidance = overflow_hint.format(mod)
         split = cards[mod].index(guidance)
         previews = cards[mod][:split]
         rows = cards[mod][split + 1:]
@@ -285,7 +286,7 @@ def check(qq: Path, std: Path) -> None:
     if not (max(len(card.encode()) for card in std_cards.values()) <= 1620):
         raise AssertionError()
     _, guidance, names, more = std_cards["std/webgl_const"].splitlines()
-    if guidance != "More names. Signatures via --all or qq doc std/webgl_const.<symbol>":
+    if guidance != overflow_hint.format("std/webgl_const"):
         raise AssertionError(guidance)
     full = run(qq, std, "doc", "--compact", "--all", "std/webgl_const")
     omitted = len(full.stdout.splitlines()) - 1 - len(names.split())
