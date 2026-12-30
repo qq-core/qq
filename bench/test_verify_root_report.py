@@ -205,6 +205,37 @@ def check(qq, sdk, scratch):
             require(data['ok'] is False, data)
             require({(row['file'], row['code']) for row in data['errors']} == {(name, code)}, result)
 
+    # Change one input at a time without moving a site or changing its result.
+    rules = ('LIMIT=3\n'
+             'score(n uint) uint ens ret > 0: n+LIMIT\n'
+             'extern sample(n uint) uint req n > 0\n'
+             'test "skipped": assert(1==1)\n')
+    main = 'import rules\nmain() uint: rules.score(2)\n'
+    inputs = make('verify-inputs', main)
+
+    def report(source, project=inputs):
+        (project / 'src/rules.qq').write_text(source, encoding='utf-8')
+        data = json.loads(run(project, '--json', '--root-only', code=0))
+        return data.pop('cert'), data
+
+    cert, result = report(rules)
+    for old, new in [('=3', '=4'), ('n+LIMIT', 'n*LIMIT'), ('ret > 0', 'ret > 1'), ('n > 0', 'n > 1')]:
+        changed, same = report(rules.replace(old, new))
+        require(result == same and changed != cert, old, new, same)
+    skipped = rules.replace(': assert(1==1)', ':\n value=2\n assert(value==2)')
+    require(report(skipped) == (cert, result))
+    require(report(rules, make('verify-moved', main)) == (cert, result))
+
+    # A test-local function still contributes an obligation with --no-tests.
+    scoped = (rules + 'test "callback":\n'
+              ' f fn(uint) uint=|x uint| 10/(x+1)\n'
+              ' assert(f(1)>0)\n')
+    cert, result = report(scoped)
+    require(result['unknown'] == result['omitted']['unknown'] == 1, result)
+    changed, same = report(scoped.replace('x+1', 'x+2'))
+    require(result == same and changed != cert, same)
+    require(report(scoped.replace('1==1', '2==2')) == (cert, result))
+
     reads = make(
         'verify-reads',
         'read(a,other []uint,i,j i8,b bool) uint:\n'

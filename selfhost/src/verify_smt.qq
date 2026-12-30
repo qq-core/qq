@@ -288,14 +288,17 @@ kind_name(k uint) str {if k==OK_DIV: "div" elif k==OK_MOD: "mod" elif k==OK_BOUN
  elif k==OK_ENS: "ens" elif k==OK_ASSERT: "assert" elif k==OK_INV: "inv" else: "ffi_axiom"}
 status_name(s uint) str {if s==ST_PROVED: "proved" elif s==ST_DISPROVED: "disproved"
  elif s==ST_UNKNOWN: "unknown" else: "assumed"}
-_hu(h *crypto.Sha256,v uint) {b byte[8];for i..8 {b[i]=((v>>(i * 8)) & 0xff) as byte};h.update_bytes(b[..])}
+// Lengths, locations and status codes are usually small. Encode them as unsigned LEB128.
+_hu(h *crypto.Sha256,v uint):
+ b byte[10];n=0;x=v
+ while x>=128 {b[n]=(x as byte)|128;n++;x>>=7}
+ b[n]=x as byte;h.update_bytes(b[..n+1])
 _hs(h *crypto.Sha256,s str) {_hu(h,s.len);if s.len > 0 {h.update_str(s)}}
 cert_hash_fn(h *crypto.Sha256,ctx *Ctx,f FnInfo,fn_name str):
  _hs(h,"fn");_hs(h,fn_name);_hs(h,if f.file < ctx.files.len: ctx.files[f.file].path else: "")
  _hu(h,f.line);_hu(h,f.col);_hu(h,f.par_n);_hu(h,f.ret);_hu(h,f.req_n);_hu(h,f.ens_n);_hu(h,f.body_n)
  for i..f.req_n {ex=ctx.exprs[ctx.ids[f.req_s+i]];_hu(h,ex.kind);_hu(h,ex.line);_hu(h,ex.col)}
  for i..f.ens_n {ex=ctx.exprs[ctx.ids[f.ens_s+i]];_hu(h,ex.kind);_hu(h,ex.line);_hu(h,ex.col)}
- for i..f.body_n {st=ctx.stmts[ctx.ids[f.body_s+i]];_hu(h,st.kind);_hu(h,st.line);_hu(h,st.col)}
 cert_hash_glob(h *crypto.Sha256,ctx *Ctx,g GlobInfo):
  _hs(h,"global");_hs(h,g.name);_hs(h,if g.file < ctx.files.len: ctx.files[g.file].path else: "")
  _hu(h,g.line);_hu(h,g.col)
@@ -305,10 +308,51 @@ cert_hash_ext(h *crypto.Sha256,ctx *Ctx,ex ExtInfo):
  for i..ex.req_n {e=ctx.exprs[ctx.ids[ex.req_s+i]];_hu(h,e.kind);_hu(h,e.line);_hu(h,e.col)}
  for i..ex.ens_n {e=ctx.exprs[ctx.ids[ex.ens_s+i]];_hu(h,e.kind);_hu(h,e.line);_hu(h,e.col)}
 cert_finish(h *crypto.Sha256,obs *Vec<Ob>,sp *pool.Pool,names const []str) str uses alloc:
- lines=vec.with_cap<str>(obs.len);lb=str.buf_new()
+ // Use the full report order before any presentation filters.
+ _hs(h,"obs");_hu(h,obs.len)
  for o in *obs:
-  lb.clear()
-  lb.push(f"{names[o.name_id]}|{kind_name(o.kind)}|{o.line}|{status_name(o.status)}\n")
-  lines.push(sp.dup(lb.as_str()))
- pool.sort_strs(&lines);_hs(h,"obs");for s in lines {_hs(h,s)}
+  _hs(h,names[o.name_id]);_hu(h,o.file);_hu(h,o.line)
+  _hu(h,o.kind);_hu(h,o.status);_hs(h,o.detail)
  dig byte[32];h.finish_into(dig[..]);hb=str.buf_with_cap(64);hb.push_hex_slice(dig[..]);sp.take(&hb)
+
+// A test can contain a separately verified lambda. Mark its enclosing
+// declaration using the source order in the defining module.
+_lambda_decls(sm const *Sema,keep []bool) bool:
+ for _,fid in sm.lam_map.iter():
+  f=&sm.fns[fid]
+  if f.module>=sm.ctx.mods.len: return false
+  m=&sm.ctx.mods[f.module]
+  if m.file!=f.file||f.line==0||f.col==0: return false
+  lo=m.decl_s;hi=lo+m.decl_n
+  while lo < hi:
+   mid=lo+(hi-lo)/2
+   d=&sm.ctx.decls[mid]
+   if d.line < f.line||(d.line==f.line&&d.col <=f.col): lo=mid+1
+   else: hi=mid
+  if lo==m.decl_s: return false
+  keep[lo-1]=true
+ true
+
+// Hash each module once for all bodies, constants and imported definitions.
+// If a source position is unavailable, include the remaining text.
+pkg cert_sources(h *crypto.Sha256,sm const *Sema,no_tests bool) uses alloc:
+ ctx const *Ctx=sm.ctx
+ _hs(h,"sources");_hu(h,ctx.mods.len)
+ use lines=sigs.empty_lines()
+ use keep=vec.zeros<bool>(if no_tests&&sm.lam_map.len > 0: ctx.decls.len else: 0)
+ skip=no_tests&&(keep.len==0||_lambda_decls(sm,keep[..]))
+ for m in ctx.mods:
+  src=ctx.files[m.file].src
+  _hs(h,m.name)
+  start=0
+  if skip:
+   for i in m.decl_s..m.decl_s+m.decl_n:
+    d=&ctx.decls[i]
+    if d.kind!=DK_TEST||(keep.len > 0&&keep[i]): continue
+    if start==0: sigs.build_lines_into(src,&lines)
+    if d.file!=m.file||d.col==0||d.col > sigs.get_line(src,&lines,d.line).len: break
+    at=lines.offs[d.line-1]+(d.col-1)
+    if at < start||d.end_at <=at||d.end_at > src.len: break
+    _hu(h,1);_hs(h,src[start..at])
+    start=d.end_at
+  _hu(h,0);_hs(h,src[start..])

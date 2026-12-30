@@ -478,6 +478,7 @@ run_verify(sm *Sema,opts VerOpts,roots ?const *Vec<bool> =none,
    path=smt_emit(ctx,sm,v.smt_q[i],&v.smt_trail,p.live,facts[..],dir,&names,
     if p.prior < i: &v.smt_q[p.prior] else: none)
    if path.len>0 {res.smt_failed_path=path;return res}
+ cert_sources(&h,sm,opts.no_tests)
  cert=cert_finish(&h,&v.obs,&ctx.sp,names[..])
  st=RepStats{=proved=v.proved disproved=v.disproved unknown=v.unknown assumed=v.assumed
   elidable=v.elidable cert brief=opts.brief json=opts.json}
