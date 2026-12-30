@@ -349,7 +349,9 @@ impl Walk<'_> {
                 }
                 Stmt::ForIter { iter, ref body, ref var, ref idx_var, filter, .. } => {
                     let _ = self.expr(iter);
-                    let _ = self.scoped_with_filter(body, None, idx_var.iter().chain(Some(var)).cloned(), EMPTY, filter);
+                    if !matches!(c.types.get(c.ty_of(iter)), Ty::Array { len: 0, .. }) {
+                        let _ = self.scoped_with_filter(body, None, idx_var.iter().chain(Some(var)).cloned(), EMPTY, filter);
+                    }
                     EMPTY
                 }
                 Stmt::Match { scrut, ref arms } => {
