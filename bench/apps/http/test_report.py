@@ -4,7 +4,7 @@ import unittest
 from check import ReplySizes
 from load import HEADER, RSS, metrics
 from report import AFTER_FIRST_REPLIES, MIN_AFTER_FIRST_REPLIES
-from report import markdown, summarize
+from report import fmt, markdown, summarize
 
 
 def batch(remaining, late=False):
@@ -34,6 +34,33 @@ def decimal_cutoff_batch(count):
         duration = "0.00001" if i <= 10 else "0.000001"
         rows.append(f"0.{start:09d},0,0,0,{duration},1,200".encode("ascii"))
     return b"\n".join(rows) + b"\n"
+
+
+class PrecisionTest(unittest.TestCase):
+    def test_identical_latencies_and_exact_half_request_rate(self):
+        count = 12_000
+        cfg = dict(workers=[1], connections=[64], rounds=1, window_ms=[2, 54])
+        manifest = {"arms": {"qq": {"binary_sha256": "pinned"}}}
+        # Keep the span at 61,440,000 ns regardless of the duration of the final request.
+        for ns, expected in [(10_050, "10.0"), (10_150, "10.2")]:
+            with self.subTest(ns=ns):
+                lines = [HEADER]
+                for i in range(count):
+                    start = min(10_000 + 5_120 * i, 61_450_000 - ns)
+                    dial = int(i < 64)
+                    line = f"0.{start:09d},0,0.{dial:09d},0.{ns:09d},0.{ns:09d},1,200"
+                    lines.append(line.encode("ascii"))
+                row = metrics(b"\n".join(lines), 64, count, ReplySizes(count, 1, 1),
+                              window_ms=cfg["window_ms"], after_first_replies=True)
+                row.update(row.pop("first_replies"), id=[0, 64, 1, "qq"], **dict.fromkeys(RSS, 1024))
+                result, = summarize(manifest, cfg, [row], after_first_replies=True)
+                self.assertEqual((result["p999_with_setup"], result["p999_requests"]), (64, count))
+                self.assertEqual(result["p99.9"], result[AFTER_FIRST_REPLIES])
+                self.assertEqual(result["p99.9"], result["established_window"]["p999_us"])
+                self.assertEqual(result["p99.9"]["median"], ns / 1_000)
+                self.assertEqual(fmt(result, "p99.9", 1), expected)
+                self.assertEqual(result["rps"]["median"], 195_312.5)
+                self.assertEqual(fmt(result, "rps"), "195,312")
 
 
 class FirstRepliesTest(unittest.TestCase):

@@ -107,7 +107,7 @@ class ClientUsageTest(unittest.TestCase):
 
     def test_new_rows_reject_missing_or_impossible_usage_and_report_core_share(self):
         stats = dict(wall_ns=1_000_000_000, user_us=500_000, system_us=250_000)
-        row = dict.fromkeys(("rps", *load.RSS, "max_dial_ms", "first_wave_ms", "after_first_wave",
+        row = dict.fromkeys(("requests", *load.RSS, "max_dial_ms", "first_wave_ms", "after_first_wave",
                              "avg_inflight", "startup_fraction"), 1)
         row.update(span_s=.75, id=[0, 64, 1, "qq"], latency_us=dict.fromkeys(load.PERCENTILES, 1),
                    load_cpus=[1, 2], client_usage=stats)

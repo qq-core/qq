@@ -9,7 +9,7 @@ class MemorySummaryTest(unittest.TestCase):
     def test_identical_rss_distributions_can_have_different_pairwise_checks(self):
         manifest = {"arms": {"qq": {"binary_sha256": "pinned"}}}
         cfg = dict(workers=[1], connections=[64, 512], rounds=4)
-        common = dict.fromkeys(("rps", "span_s", "max_dial_ms", "first_wave_ms", "after_first_wave",
+        common = dict.fromkeys(("requests", "span_s", "max_dial_ms", "first_wave_ms", "after_first_wave",
                                "avg_inflight", "startup_fraction"), 1)
         common["latency_us"] = dict.fromkeys(PERCENTILES, 1)
         rows = []

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from decimal import Decimal
 from pathlib import Path
 from statistics import median, quantiles
 
@@ -25,8 +26,15 @@ def spread(values):
     return dict(n=len(available), median=median(available), q1=q1, q3=q3, low=min(available), high=max(available))
 
 
-def complete_spread(values):
-    stats = spread(values)
+def time_spread(values, ns_per_unit):
+    # Keep replay equality with the saved floats. The verified oha times have whole nanoseconds.
+    # Interpolate on that grid before converting the median and quartiles to the displayed unit.
+    stats = spread(round(x * ns_per_unit) for x in values if x is not None)
+    return {k: v if k == "n" else v / ns_per_unit for k, v in stats.items()}
+
+
+def complete_latency(values):
+    stats = time_spread(values, 1_000)
     return stats["n"], stats if stats["n"] == len(values) else {"n": 0}
 
 
@@ -53,12 +61,16 @@ def summarize(manifest, cfg, rows, *, after_first_replies=False):
                 selected = [row for row in rows if row["id"][1:] == [c, n, name]]
                 require(len(selected) == cfg["rounds"], (n, c, name))
                 result = dict(name=name, workers=n, connections=c, binary_sha256=arm["binary_sha256"])
-                for k in ("rps", *RSS, "span_s", "max_dial_ms", "first_wave_ms", "after_first_wave",
-                          "avg_inflight", "startup_fraction"):
+                for k in (*RSS, "after_first_wave", "avg_inflight", "startup_fraction"):
                     result[k] = spread([row[k] for row in selected])
+                result["rps"] = spread(row["requests"] * 1_000_000_000 / round(row["span_s"] * 1_000_000_000)
+                                       for row in selected)
+                result["span_s"] = time_spread((row["span_s"] for row in selected), 1_000_000_000)
+                for k in ("max_dial_ms", "first_wave_ms"):
+                    result[k] = time_spread((row[k] for row in selected), 1_000_000)
                 result["rss_checks"] = rss_checks(selected)
                 for p in PERCENTILES:
-                    result[p] = spread([row["latency_us"][p] for row in selected])
+                    result[p] = time_spread((row["latency_us"][p] for row in selected), 1_000)
                 if cfg.get("client_usage"):
                     usage = [row["client_usage"] for row in selected]
                     result["client_wall_ms"] = spread([u["wall_ns"] / 1e6 for u in usage])
@@ -70,11 +82,11 @@ def summarize(manifest, cfg, rows, *, after_first_replies=False):
                     windows = [row["established_window"] for row in selected]
                     summary = {key: spread([window[key] for window in windows])
                                for key in ("rps", "starts", "completions")}
-                    summary["p999_batches"], summary["p999_us"] = complete_spread([w["p999_us"] for w in windows])
+                    summary["p999_batches"], summary["p999_us"] = complete_latency([w["p999_us"] for w in windows])
                     result["established_window"] = summary
                 if after_first_replies:
                     values = [row[AFTER_FIRST_REPLIES] for row in selected]
-                    result["after_first_replies_batches"], result[AFTER_FIRST_REPLIES] = complete_spread(values)
+                    result["after_first_replies_batches"], result[AFTER_FIRST_REPLIES] = complete_latency(values)
                     for key in ("p999_requests", "p999_with_setup"):
                         result[key] = sum(row[key] for row in selected)
                 yield result
@@ -84,7 +96,8 @@ def fmt(group, key, precision=0, scale=1):
     data = group[key]
     if not data["n"]:
         return "–"
-    mid, lo, hi = [data[k] * scale for k in ("median", "q1", "q3")]
+    # A binary float just above a decimal tie would print 10.05 µs as 10.1 µs.
+    mid, lo, hi = [Decimal(str(data[k])) * scale for k in ("median", "q1", "q3")]
     if data["n"] == 1:
         return f"{mid:,.{precision}f}"
     return f"{mid:,.{precision}f} [{lo:,.{precision}f}–{hi:,.{precision}f}]"
