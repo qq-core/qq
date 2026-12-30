@@ -170,14 +170,15 @@ pkg st_opt_tag(g *RGen,base,rs,isz,off uint) uses alloc:
  else {g.a.add_imm(T6,base,isz as int);_st_tag_bytes(g,T6,rs,0)}
  if done!=NO: g.a.patch_j_here(done)
 
-pkg bind_opt_cond(g *RGen,ct,lid,vt,cslot,eid uint) uses alloc:
- if !g.sm.is_opt(ct) {ld_val_fp(g,cslot,vt);st_loc(g,lid,vt);return}
- ld_w_fp(g,T0,cslot)
- if is_scalar(g.sm,vt):
-  ld_opt_addr(g,T0,vt,opt_value_off(g,eid));st_loc(g,lid,vt)
+pkg bind_opt_cond(g *RGen,eid,lid,ty,slot uint) uses alloc:
+ if !g.sm.is_opt(g.sm.einfo[eid].ty) {st_loc(g,lid,ty);return}
+ src=A0
+ if slot!=0 {src=T0;ld_w_fp(g,src,slot)}
+ if is_scalar(g.sm,ty):
+  ld_opt_addr(g,src,ty,opt_value_off(g,eid));st_loc(g,lid,ty)
  else:
   d=g.loc_off[lid];fp_addr(g,T1,d)
-  emit_copy(g,T1,T0,g.sm.ty_size(vt),rv_inline_copy.place_offsets(g,eid,d))
+  emit_copy(g,T1,src,g.sm.ty_size(ty),rv_inline_copy.place_offsets(g,eid,d))
 
 // Match the 8-byte payload and its second word for the tag and padding.
 _st_opt_pair(g *RGen,base,off uint) uses alloc:

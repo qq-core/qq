@@ -112,6 +112,16 @@ struct Pair: x,y uint
 struct Tag: a,b,c byte
 struct Wide: pad byte[8],tag Tag
 
+// A narrow return reuses the temporary area before the buffer closes.
+collect(p ?const *uint,t ?Tag,stop bool) (bool,bool) uses alloc mem:
+ use line=Buf{}
+ if v=p: line.push_byte((*v) as byte)
+ while tag=t:
+  line.push_byte(tag.c)
+  break
+ if stop: return (false,false)
+ (true,line.as_str()=="\\x07\\x05")
+
 record(n,m,k uint,p,q const *uint) uses io: print_u(n+m+k+*p+*q)
 
 small(t ?Tag) Pair:
@@ -139,13 +149,17 @@ reuse(out *uint):
  w=last([Row{value=a[0]},Row{value=a[1]}])
  *out=x+y+z+w
 
-main() uses io:
+main() uses io alloc mem:
  total uint=0
  reuse(&total)
  assert(total==60)
  n=args_len()
  p=Pair{7,9}
  t=Tag{2,3,5}
+ a,b=collect(&p.x,none,true)
+ c,d=collect(none,t,false)
+ e,f=collect(&p.x,t,false)
+ assert(!a&&!b&&c&&!d&&e&&f)
  w=Wide{tag=Tag{11,13,17}}
  px=&p.x;py=&p.y
  record(n,n,n,px,if n>0: py else: px)

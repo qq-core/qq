@@ -121,34 +121,40 @@ _emit_edge(g *RGen,cond,ct uint,on_true bool,brs *Vec<uint>) bool uses alloc mem
  brs.push(g.a.b_fwd(if on_true: BR_NE else: BR_EQ,r,ZERO))
  false
 
+// RV32 keeps optional addresses in a slot so a missing value leaves no live frame address.
+// RV64 can test the tag in T0 and keep A0 through the drop flags.
+_bind_test(g *RGen,eid uint) (uint,uint) uses alloc mem:
+ ct=g.sm.einfo[eid].ty
+ tag=_value(g,eid);slot=0
+ if g.sm.is_opt(ct):
+  if g.a.rv64: tag=T0
+  else {slot=alloc_w(g);st_w_fp(g,A0,slot)}
+  g.a.load_sz(tag,A0,g.sm.ty_size(g.sm.unwrap_opt(ct)) as int,1,false)
+ elif is_pair(g,ct):
+  tag=T0;g.a.or_(tag,A0,A1)
+ (g.a.b_fwd(BR_EQ,tag,ZERO),slot)
+
+pkg bind_while(g *RGen,sid,eid,lid,ty uint) (uint,uint) uses alloc mem:
+ end,slot=_bind_test(g,eid)
+ push_loop(g);base=g.clean.len;emit_stmt_acts(g,sid)
+ rv_packed_opt.bind_opt_cond(g,eid,lid,ty,slot);push_imp(g,lid,true)
+ (end,base)
+
 _if_block(g *RGen,s,n,rslot,rty,base uint) uses alloc mem:
  if g.a.rv64: rv64_stmt.emit_block_val(g,s,n,rslot,rty,base)
  else: rv32_stmt.emit_block_val(g,s,n,rslot,rty,base)
 
 _if_arm(g *RGen,cond,s,n,rslot,rty,mark uint,bind,more bool,kind,id,lid,ty uint,ends *Vec<uint>) uses alloc mem:
- ct=g.sm.einfo[cond].ty
  if !bind:
+  ct=g.sm.einfo[cond].ty
   use miss=vec.with_cap<uint>(4);emit(g,cond,ct,false,&miss)
   reset_tmp(g,mark);_if_block(g,s,n,rslot,rty,NO)
   if more: ends.push(g.a.j_fwd())
   for j in miss: g.a.patch_j_here(j)
   return
- _=_value(g,cond)
- pair=is_pair(g,ct)
- // The tag and branch drop flag use scratch registers, leaving the address in A0.
- keep=g.a.rv64&&g.release&&!g.a.bt.active&&g.sm.is_opt(ct)&&is_scalar(g.sm,ty)
- cs=0;tag=if keep: T0 else: A0
- if !keep:
-  width=if g.a.rv64||pair: 8 else: 4
-  cs=alloc_tmp(g,width,width)
-  if pair: st64_fp(g,A0,A1,cs) else: st_w_fp(g,A0,cs)
- if g.sm.is_opt(ct): g.a.load_sz(tag,A0,g.sm.ty_size(g.sm.unwrap_opt(ct)) as int,1,false)
- elif pair: g.a.or_(A0,A0,A1)
- miss=g.a.b_fwd(BR_EQ,tag,ZERO)
+ miss,slot=_bind_test(g,cond)
  base=g.clean.len;flag=drop_plan.branch_act(g.sm,kind,id);if flag!=NO: set_drop_flag(g,flag,0)
- if keep:
-  rv_packed_opt.ld_opt_addr(g,A0,ty,rv_packed_opt.opt_value_off(g,cond));st_loc(g,lid,ty)
- else: rv_packed_opt.bind_opt_cond(g,ct,lid,ty,cs,cond)
+ rv_packed_opt.bind_opt_cond(g,cond,lid,ty,slot)
  push_imp(g,lid,true);reset_tmp(g,mark);_if_block(g,s,n,rslot,rty,base)
  if more: ends.push(g.a.j_fwd())
  g.a.patch_j_here(miss)
