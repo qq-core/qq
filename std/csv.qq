@@ -307,7 +307,7 @@ Reader.next_i64(scratch *str.Buf) ?int!badquote|badint uses alloc:
  str.parse_i64_strict(field.val)?
 
 /// Streams each row of `src` to `f`, reusing one `Row` and growing its buffers only as needed.
-each_row(src str,f Fn(const *Row) void,delim byte=',')!badquote uses alloc:
+each_row(src str,f Fn(const *Row) void uses alloc io net sync,delim byte=',')!badquote uses alloc ..f:
  r=reader(src,delim);row=row_new()
  while r.next_row(&row)?: f(&row as const *Row)
 
@@ -437,6 +437,13 @@ Writer.end() uses alloc:
 
 test "csv streams each_row with quoted TSV fields":
  tsv="id\tname\tnote\n1\t\"a\tb\"\t\"say \"\"hi\"\"\"\n2\tplain\t\n"
+ use note=str.buf_new()
  rc=0;cells=0
- each_row(tsv,|rw| {rc++;cells+=rw.len();if rc==2: assert(rw.get(1)=="a\tb"&&rw.get(2)=="say \"hi\"")},'\t')?
- assert(rc==3&&cells==9)
+ each_row(tsv,|rw| {
+  rc++;cells+=rw.len()
+  if rc==2 {
+   assert(rw.get(1)=="a\tb")
+   note.push(rw.get(2))
+  }
+ },'\t')?
+ assert(rc==3&&cells==9&&note.as_str()=="say \"hi\"")
