@@ -128,7 +128,14 @@ pkg struct Window:
  saved,linked,restored,size uint
  early,walk,done,depth uint
 // Lock, three heap operations, four path helpers and up to three clocks.
-pkg struct Heap: items elf64.Sym[11],frames Window[11],n uint
+struct PrintRange: start,end uint,signed bool
+struct PrintRanges: items PrintRange[2],n uint
+
+pkg struct Heap:
+ items elf64.Sym[11]
+ frames Window[11]
+ n uint
+ prints PrintRanges
 
 // Link x29 through nested calls only when emitting symbols.
 pkg enter(a *Asm,wide bool,track bool=true) uses alloc:
@@ -206,7 +213,35 @@ _leave(w *eh_frame.Writer,end uint,wide bool) uses alloc:
  w.restore(FP)
  w.restore(LR)
 
-pkg collect(g *AGen,syms const *Vec<elf64.Sym>,main,start uint,d *debug_elf.Build) uses alloc mem:
+pkg print_end(a *Asm,start uint,signed bool) uint:
+ if a.bt.symbols:
+  p=&a.bt.heap.prints
+  p.items[p.n]=PrintRange{start*4,a.pos()*4,signed}
+  p.n++
+ start
+
+_PRINT_U="__qq_rt$print_u"
+_PRINT_I="__qq_rt$print_i"
+
+_print_symbols(p const *PrintRanges,syms *Vec<elf64.Sym>) uses alloc mem:
+ for k..p.n:
+  r=p.items[k]
+  name=if r.signed: _PRINT_I else: _PRINT_U
+  syms.push(elf64.Sym{=name off=r.start size=r.end-r.start})
+  i=syms.len-1
+  while i>0&&syms[i].off<syms[i-1].off:
+   syms.swap(i,i-1)
+   i--
+
+_print_frame(w *eh_frame.Writer,start,end uint) uses alloc:
+ // stp saves x29 and x30 and lowers SP. The thunk keeps x29 unchanged.
+ w.at(start+4)
+ w.cfa(SP,48)
+ w.save(FP,48);w.save(LR,40)
+ _leave(w,end-4,false)
+
+pkg collect(g *AGen,syms *Vec<elf64.Sym>,main,start uint,d *debug_elf.Build) uses alloc mem:
+ _print_symbols(&g.a.bt.heap.prints,syms)
  d.w.args=g.a.bt.arg_ranges
  i=0
  h=0
@@ -215,6 +250,7 @@ pkg collect(g *AGen,syms const *Vec<elf64.Sym>,main,start uint,d *debug_elf.Buil
   d.begin(g.sm,g.fn_end[..],4,elf64.EM_AARCH64,s)
   if s.off==start*4: d.w.root(LR)
   elif s.off==main*4: _entry(&d.w,s.off,end)
+  elif s.name in _PRINT_U,_PRINT_I: _print_frame(&d.w,s.off,end)
   elif h<g.a.bt.heap.n&&s.off==g.a.bt.heap.items[h].off:
    _heap(&d.w,g.a.bt.heap.frames[h])
    h++

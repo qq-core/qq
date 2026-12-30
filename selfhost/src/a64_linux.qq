@@ -216,7 +216,7 @@ _emit_puts(a *Asm, nl, fd uint) uint:
 
 _emit_print_int(a *Asm, fmt_pos uint, signed bool) uint:
  p = emit_print_int_prep(a, fmt_pos, signed); svc(a, SYS_WRITE)
- a.ldp_post(29, 30, 31, 48); a.ret(); p
+ a.ldp_post(29,30,31,48);a.ret();a64_cfi.print_end(a,p,signed)
 
 // High two words of the 128 x 64 product. Scratch X16 and X17.
 _fmul_high(a *Asm, lo, hi, m, mid, top uint):
