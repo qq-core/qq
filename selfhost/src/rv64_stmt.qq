@@ -82,7 +82,7 @@ emit_fail_a1(g *RGen) uses alloc mem:
  es = alloc_tmp(g, 8, 8); st_w_fp(g, A1, es); emit_cleanups(g, 0)
  ld_w_fp(g, A1, es); g.a.slli(A1, A1, 32); g.a.srli(A1, A1, 32); emit_epilog(g)
 
-// Return an optional 64-bit scalar directly in a leaf with a reserved result register.
+// Return an optional 64-bit scalar directly when the result register survives evaluation.
 _try_opt_ret(g *RGen, eid uint) bool:
  if g.sret_reg == 0 || g.clean.len != 0: return false
  sm = g.sm; f = sm.fns[g.cur_fn]; t = sm.tys[f.ret]

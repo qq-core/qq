@@ -162,9 +162,12 @@ _emit_fn_once(g *RGen,fid uint,f FnInfo,hs,any_agg,frameless bool,tco_k uint):
  copy_descriptors=any_agg&&_can_copy_param_descriptors(g,f,nslots)
  if any_agg&&!copy_descriptors:
   raw=vec.with_cap<uint>(nslots);m_raw=g.tcur
-  for k..nslots {ro=alloc_tmp(g,8,8);raw.push(ro);r=_ld_arg(g,T0,k);st_w_fp(g,r,ro)}
+  // Stage all other arguments before a leaf reuses an argument register for the result address.
+  for k in (hs as uint)..nslots:
+   ro=alloc_tmp(g,8,8);raw.push(ro)
+   r=_ld_arg(g,T0,k);st_w_fp(g,r,ro)
+  if hs: st_sret(g,A0)
   sl=0
-  if hs {ld_w_fp(g,T0,raw[sl]);st_sret(g,T0);sl++}
   if f.recv!=NO {ld_w_fp(g,T0,raw[sl]);st_self(g,T0);sl++}
   for i..f.par_n:
    pt=g.sm.fparams[f.par_s+i].ty;ld_w_fp(g,T0,raw[sl]);sl++

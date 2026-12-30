@@ -270,6 +270,8 @@ _color_fn(g *RGen, f *FnInfo, sc *Scan, hs bool) uses alloc:
      for i..best { if is_i64(g.sm, g.sm.fparams[f.par_s + i].ty): slot++ }
     if slot < 8: pref = A0 + slot
    got = reg_alloc.pick(lf_pool[..lf_n], used, pref)
+  // Leave one saved register free, including when allocating an iterator pair.
+  if hs&&g.a.rv64&&!is_lf: used|=1 <<S11
   if got == 0: got = reg_alloc.pick(cs_pool[..], used)
   if got == 0: continue
   if best < n && g.loc_ty[best] == NO:
@@ -287,6 +289,10 @@ _color_fn(g *RGen, f *FnInfo, sc *Scan, hs bool) uses alloc:
  if hs && is_lf:
   sr = reg_alloc.pick(lf_pool[..lf_n], used_all)
   if sr != 0: g.sret_reg = sr
+ elif hs&&g.a.rv64:
+  // Keep the result address across calls. The register save replaces its spill slot.
+  g.sret_reg=cs_pool[max_cs]
+  max_cs++
  // Canonical prefix S1..S_{max_cs} enables shared fall-through epilogue ladder!
  g.n_saved = max_cs
  for k..max_cs: g.saved_regs[k] = cs_pool[k]

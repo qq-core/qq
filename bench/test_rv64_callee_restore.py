@@ -128,6 +128,30 @@ main() uses io mem:
 """
 
 
+# Eleven live integers compete with the hidden result address across a packed call.
+# Evaluate both return expressions before the two cleanups and copy each pair afterward.
+PAIR = """\
+mut marks=0
+struct Step: id uint
+Step.close() uses state: marks=marks*10+id
+packed struct Record: tag byte,p const *byte
+read(item Record) bool: *item.p==5
+pair(text str,n0,n1,n2,n3,n4,n5,n6,n7,n8,n9,n10 uint) (bool,bool) uses state:
+ use one=Step{1}
+ use two=Step{2}
+ b byte=5
+ value=read(Record{p=&b})
+ if text.len+n0+n1+n2+n3+n4+n5+n6+n7+n8+n9+n10==67: return (value,marks==0)
+ (!value,marks==21)
+main() uses io state:
+ x,y=pair("X",1,2,3,4,5,6,7,8,9,10,11)
+ print_u((x as uint)*10+(y as uint))
+ a,b=pair("XY",1,2,3,4,5,6,7,8,9,10,11)
+ print_u((a as uint)*10+(b as uint))
+ print_u(marks)
+"""
+
+
 # Unwrapping the string spills a frame address into the next boolean catch slot.
 CATCH = """\
 struct Stats: total,bad uint
@@ -208,6 +232,8 @@ def cases():
     ):
         for mode in (None, "--release"):
             yield PACKED.format(ty=ty, read=read, body=body), mode, b"1\n", None
+    for mode in (None, "--debug", "--release"):
+        yield PAIR, mode, b"11\n1\n2121\n", None
 
 
 def main() -> int:
