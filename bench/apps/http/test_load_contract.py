@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import audit_spread
-from check import bodies, totals, workload
+from check import bodies, reply_bounds, totals, workload
 from load import HEADER, sample
 import run
 
@@ -23,10 +23,13 @@ def csv(rows, sizes):
 
 
 class LoadContractTest(unittest.TestCase):
+    def test_reply_threshold_below_the_fixed_body_width(self):
+        self.assertEqual(reply_bounds([0, 0, 1], [0, 0, 1], -1), (0, 0, 0, 0))
+
     def test_reply_size_counts_allow_interleaving_and_reject_impossible_frequencies(self):
         tasks = workload("hot", 0)
         account, region, units = tasks[0]
-        requests, connections = 53, 2
+        requests, connections = 1_000, 2
         ranks = range(1, requests + 1)
 
         def sizes(region_ranks):
@@ -37,11 +40,6 @@ class LoadContractTest(unittest.TestCase):
         # Request 1 waits before updating its region while the second connection reuses the socket.
         interleaved = sizes([48, *range(1, 48), *range(49, requests + 1)])
         self.assertNotEqual(Counter(sequential), Counter(interleaved))
-        impossible = sequential[:]
-        impossible[4] -= 1
-        impossible[5] += 1
-        self.assertEqual(sum(impossible), sum(sequential))
-        self.assertEqual((min(impossible), max(impossible)), (min(sequential), max(sequential)))
         rows = [(0, 1, 97), (1, 1, 1), *((2 * i, 0, 1) for i in range(2, requests))]
         with (TemporaryDirectory() as temp, patch("load.server", return_value=nullcontext(8888)),
               patch("load.probe", return_value=[requests]), patch("load.run_client") as client):
@@ -71,14 +69,32 @@ class LoadContractTest(unittest.TestCase):
                 result = capture(csv(rows, valid))
                 self.assertEqual(result["response_bytes"], sum(sequential))
                 self.assertEqual(len(replay(result)), 1)
-            changed = csv(rows, impossible)
-            compressed = gzip.compress(changed, mtime=0)
-            raw.write_bytes(compressed)
-            result.update(csv_sha256=sha256(changed).hexdigest(), raw_sha256=sha256(compressed).hexdigest())
-            with self.subTest(phase="replay"), self.assertRaisesRegex(ValueError, "reply size frequencies"):
-                replay(result)
-            with self.subTest(phase="capture"), self.assertRaisesRegex(ValueError, "reply size frequencies"):
-                capture(changed)
+                audit_spread.replay_csv(raw, result, tasks)
+            # Moving a byte between replies 48 and 49 preserves every individual threshold bound.
+            # It would still require more short counters than exist across the two fields.
+            def transfer(first):
+                changed = sequential[:]
+                changed[first] -= 1
+                changed[first + 1] += 1
+                return changed
+
+            # Only 51 account counters and 47 region counters fit three digits.
+            # This distribution meets the byte bounds but needs 99 such counters.
+            excess = [62] + [64] * 98 + [65] * 44 + [66] * 761 + [67] * 96
+            for impossible in (transfer(4), transfer(47), excess):
+                self.assertEqual(sum(impossible), sum(sequential))
+                self.assertEqual((min(impossible), max(impossible)), (min(sequential), max(sequential)))
+                changed = csv(rows, impossible)
+                compressed = gzip.compress(changed, mtime=0)
+                raw.write_bytes(compressed)
+                result.update(csv_sha256=sha256(changed).hexdigest(), raw_sha256=sha256(compressed).hexdigest())
+                counts = Counter(impossible)
+                with self.subTest(counts=counts, phase="audit"), self.assertRaisesRegex(ValueError, "reply size"):
+                    audit_spread.replay_csv(raw, result, tasks)
+                with self.subTest(counts=counts, phase="replay"), self.assertRaisesRegex(ValueError, "reply size"):
+                    replay(result)
+                with self.subTest(counts=counts, phase="capture"), self.assertRaisesRegex(ValueError, "reply size"):
+                    capture(changed)
 
     def test_starts_on_dial_and_reply_boundaries_count_in_both_replays(self):
         tasks = workload("hot", 0)

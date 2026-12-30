@@ -317,22 +317,30 @@ def _at_most(prefixes, width):
     return prefixes[min(width, len(prefixes) - 1)] if width >= 0 else 0
 
 
-def reply_count_bounds(account, region, digits):
+def reply_bounds(account, region, digits):
+    if digits < 2:
+        return 0, 0, 0, 0
     n = account[-1]
     low, high = 0, n
-    for split, left in enumerate(account):
-        remaining = digits - split
+    least = most = 0
+    for split in range(digits + 1):
+        left = _at_most(account, split)
+        right = _at_most(region, digits - split)
         # Both short counters guarantee a hit. At least one must be short for a hit.
-        low = max(low, left + _at_most(region, remaining) - n)
-        high = min(high, left + _at_most(region, remaining - 1))
-    return low, high
+        low = max(low, left + right - n)
+        high = min(high, left + _at_most(region, digits - split - 1))
+        # A reply d bytes below this threshold fits both limits at exactly d + 1 splits.
+        # Sum intersection bounds to constrain the combined counts at all smaller sizes.
+        least += max(0, left + right - n)
+        most += min(left, right)
+    return low, high, least, most
 
 
 class ReplySizes(NamedTuple):
     total: int
     minimum: int
     maximum: int
-    cumulative: tuple[tuple[int, int], ...] = ()
+    cumulative: tuple[tuple[int, int, int, int], ...] = ()
 
 
 def response_sizes(tasks, hits, count):
@@ -350,13 +358,9 @@ def response_sizes(tasks, hits, count):
         lows.append(len(totals(a, r, 23 + units, 89 + units)))
         highs.append(len(totals(a, r, 23 + n * units, 89 + n * units)))
     minimum, maximum = min(lows), max(highs)
-    # Check each size threshold separately. These bounds cannot validate the full histogram or the bodies.
+    # These are necessary bounds on the lengths. They cannot validate the response bodies.
     cumulative = []
     for size in range(minimum, maximum):
-        low = high = 0
-        for fixed, account, region in pairs:
-            pair_low, pair_high = reply_count_bounds(account, region, size - fixed)
-            low += pair_low
-            high += pair_high
-        cumulative.append((low, high))
+        bounds = [reply_bounds(account, region, size - fixed) for fixed, account, region in pairs]
+        cumulative.append(tuple(map(sum, zip(*bounds, strict=True))))
     return ReplySizes(total, minimum, maximum, tuple(cumulative))

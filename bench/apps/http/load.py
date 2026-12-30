@@ -248,11 +248,13 @@ def metrics(data, connections, requests, expected, *, window_ms=None, after_firs
             window.add(start_ns, duration_ns, dial)
     require(dials == connections, ("TCP dials", dials, connections))
     require(total == expected.total, ("response bytes", total, expected.total))
-    cumulative = 0
+    cumulative = shortfall = 0
     counts = zip(sizes[:-1], expected.cumulative, strict=True)
-    for size, (frequency, (low, high)) in enumerate(counts, expected.minimum):
+    for size, (frequency, (low, high, least, most)) in enumerate(counts, expected.minimum):
         cumulative += frequency
+        shortfall += cumulative  # Total bytes needed to bring shorter replies up to size + 1.
         require(low <= cumulative <= high, ("impossible reply size frequencies", size, cumulative, low, high))
+        require(least <= shortfall <= most, ("impossible reply size totals", size, shortfall, least, most))
     if after_first_replies:
         # The checks below sort both lists independently. Preserve the original pairs for the optional report.
         recorded = zip(intervals.copy(), latencies.copy(), strict=True)

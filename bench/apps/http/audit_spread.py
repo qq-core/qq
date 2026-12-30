@@ -3,7 +3,7 @@
 import csv
 import argparse
 from bisect import bisect_left
-from collections import deque
+from collections import Counter, deque
 import gzip
 from hashlib import sha256
 import json
@@ -94,28 +94,69 @@ def schedule(names, rounds, workers, connections=CONNECTIONS):
                 yield [iteration, c, n, name]
 
 
-def digit_sum(start, step, count):
-    total = count
+def digit_changes(start, step, count):
+    """Return zero-based indices where the next increment adds a digit."""
     power = 10
-    final = start + count * step
-    while power <= final:
-        first = max(1, (power - start + step - 1) // step)
-        total += max(0, count - first + 1)
+    while power <= start + count * step:
+        index = (power - 1 - start) // step
+        if index > 0:
+            yield index
         power *= 10
-    return total
 
 
 def expected_sizes(tasks, hits, requests):
     require(len(tasks) == len(hits) > 0 and sum(hits) == requests, "pair frequencies")
-    total = 0
-    minimum, maximum = math.inf, 0
+    aligned, opposite, pairs = Counter(), Counter(), []
     for (account, region, units), count in zip(tasks, hits):
         require(type(count) is int and count > 0, "invalid pair count")
         fixed = len(f'{{"account":{account},"region":{region},"account_units":0,"region_units":0}}') - 2
-        total += count * fixed + digit_sum(23, units, count) + digit_sum(89, units, count)
-        minimum = min(minimum, fixed + len(str(23 + units)) + len(str(89 + units)))
-        maximum = max(maximum, fixed + len(str(23 + count * units)) + len(str(89 + count * units)))
-    return total, minimum, maximum
+        # Pair the sorted counter widths in both orders. Visit only ranks where a width changes.
+        cuts = {0, count, *digit_changes(23, units, count)}
+        for i in digit_changes(89, units, count):
+            cuts.update((i, count - i))
+        accounts, regions = Counter(), Counter()
+        left = 0
+        for right in sorted(cuts - {0}):
+            width = fixed + len(str(23 + (left + 1) * units))
+            region_width = len(str(89 + (left + 1) * units))
+            accounts[width] += right - left
+            regions[region_width] += right - left
+            aligned[width + region_width] += right - left
+            opposite[width + len(str(89 + (count - left) * units))] += right - left
+            left = right
+        pairs.append((accounts, regions))
+    return aligned, opposite, pairs
+
+
+def matching(accounts, regions, cutoff, *, shorter):
+    """Maximum number of pairs strictly below the cutoff, or at least as large."""
+    # Start with the most constrained account width. Each subsequent width can
+    # use every unpaired region already eligible, plus any that now fit.
+    remaining = sorted(regions.items(), reverse=shorter)
+    available = matched = 0
+    for width, count in sorted(accounts.items(), reverse=shorter):
+        while remaining and (width + remaining[-1][0] < cutoff) == shorter:
+            available += remaining.pop()[1]
+        used = min(count, available)
+        matched += used
+        available -= used
+    return matched
+
+
+def verify_sizes(path, sizes, aligned, opposite, pairs):
+    # At any cutoff, matching small counters together maximizes the total shortfall.
+    # Pairing the smallest with the largest minimizes it, even if all updates overlap.
+    for cutoff in range(min(aligned) + 1, max(aligned) + 1):
+        def shortfall(counts):
+            return sum(n * max(0, cutoff - size) for size, n in counts.items())
+
+        # Counter updates can interleave within each task but cannot cross tasks.
+        low = aligned.total() - sum(matching(a, r, cutoff, shorter=False) for a, r in pairs)
+        high = sum(matching(a, r, cutoff, shorter=True) for a, r in pairs)
+        below = sum(n for size, n in sizes.items() if size < cutoff)
+        require(low <= below <= high, (path, "impossible reply size frequencies", cutoff))
+        require(shortfall(opposite) <= shortfall(sizes) <= shortfall(aligned),
+                (path, "impossible reply size totals", cutoff))
 
 
 def window_bounds(ms):
@@ -164,7 +205,10 @@ def verify_window(path, row, times, replies, bounds):
 def replay_csv(path, row, tasks, *, window_ms=None):
     require(("established_window" in row) == (window_ms is not None), (path, "window setting changed"))
     bounds = window_bounds(window_ms) if window_ms is not None else None
-    expected, minimum, maximum = expected_sizes(tasks, row["hits"], row["requests"])
+    aligned, opposite, pairs = expected_sizes(tasks, row["hits"], row["requests"])
+    minimum, maximum = min(aligned), max(aligned)
+    expected = sum(size * n for size, n in aligned.items())
+    sizes = Counter()
     times = []
     compressed = path.read_bytes()
     require(sha256(compressed).hexdigest() == row["raw_sha256"], (path, "gzip hash"))
@@ -193,12 +237,14 @@ def replay_csv(path, row, tasks, *, window_ms=None):
         times.append((start_ns, start_ns + duration_ns, bool(dial)))
         durations.append(elapsed)
         total += size
+        sizes[size] += 1
         start = min(start, t)
         end = max(end, t + elapsed)
         if dial:
             dials.append(dial)
             last_dial_ns = max(last_dial_ns, start_ns + round(dial * 1_000_000_000))
     require(total == expected == row["response_bytes"], (path, "body bytes"))
+    verify_sizes(path, sizes, aligned, opposite, pairs)
     require(len(dials) == row["connections"], (path, "dials"))
     replies = verify_connections(path, times, row["connections"])
     span = end - start
