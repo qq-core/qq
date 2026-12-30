@@ -12,6 +12,7 @@ from unittest.mock import patch
 import load
 import report
 import run
+from check import ReplySizes
 from apps.http import sibling_activity as activity
 from apps import sibling_snapshot
 
@@ -64,6 +65,15 @@ class SiblingActivityTest(unittest.TestCase):
             with self.subTest(busy=busy, runtime=runtime):
                 result = activity.assess(CFG, [sample(busy=busy, runtime=runtime)])
                 self.assertEqual(result["samples_over_limit"], [dict(index=0, cpus=[28])])
+
+    def test_csv_span_keeps_exact_sibling_limits(self):
+        csv = load.HEADER + b"\n0.141,0,0.001,0.002,0.2,1,200\n"
+        span = load.metrics(csv, 1, 1, ReplySizes(1, 1, 1))["span_s"]
+        # At 100 Hz one busy tick is exactly 5% of this batch. The aggregate limit is 1%.
+        for runtime, over in ((2_000_000, False), (2_000_001, True)):
+            result = activity.assess(CFG, [sample(span=span, runtime=runtime)])
+            self.assertEqual(bool(result["groups_over_limit"]), over)
+        self.assertEqual(activity.assess(CFG, [sample(span=span, busy=1)])["samples_over_limit"], [])
 
     def test_aggregate_connection_and_server_limits_survive_pooling(self):
         rows = [sample(busy=1, runtime=11_000_000), sample(1, runtime=9_000_000, arm="hyper", connections=512)]

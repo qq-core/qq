@@ -2,7 +2,6 @@
 
 from collections import defaultdict
 from contextlib import contextmanager
-from math import floor
 from time import monotonic_ns
 
 from apps.rg.isolation import (COUNTER_NOTE, MAX_TOPOLOGY_CPUS, PROGRAM_PERCENT, SAMPLE_PERCENT, cpu_group,
@@ -74,7 +73,8 @@ def verify_windows(cfg, rows):
         require(isinstance(points, list) and len(points) == 6 and all(map(is_u64, points)),
                 (index, "invalid HTTP sibling observation timestamps"))
         elapsed = points[3] - points[2]
-        span = floor(row["span_s"] * 1_000_000_000)
+        # Recover the whole nanoseconds in the CSV. Subtracting timestamps can put a tie just below the limit.
+        span = round(row["span_s"] * 1_000_000_000)
         require(0 < span <= row["client_usage"]["wall_ns"] <= elapsed and end <= points[0],
                 (index, "HTTP sibling observations do not bracket a nonoverlapping load command"))
         activity = deltas(evidence, cpus, elapsed)
