@@ -98,7 +98,7 @@ impl Parser<'_> {
         if off == 0 && let Some(tail) = &self.type_tail { return tail; }
         self.tokens.get(self.pos.saturating_add(off)).unwrap_or(&EOF_TOKEN)
     }
-    // While a closer's suffix is current, its logical predecessor is inside that same token.
+    // A partial closer has no separate source token for its logical predecessor.
     fn previous_source_token(&self) -> Option<&Token> {
         if self.type_tail.is_some() { return None; }
         self.tokens.get(self.pos.checked_sub(1)?)
@@ -373,17 +373,23 @@ impl Parser<'_> {
 
     fn eat_type_gt(&mut self) -> bool {
         if self.eat(&TokKind::Gt) { return true; }
-        let kind = match self.cur().kind {
+        let mut kind = match self.cur().kind {
             TokKind::GtEq => TokKind::Eq,
             TokKind::Shr => TokKind::Gt,
             TokKind::ShrEq => TokKind::GtEq,
             _ => return false,
         };
-        // Leave the suffix at the same token index so lookahead still addresses the original stream.
         let span = self.cur().span;
         let split = span.start + 1;
         self.prev_span = Span { end: split, ..span };
-        self.type_tail = Some(Token { kind, span: Span { start: split, ..span }, ws_before: false, nl_before: false });
+        // In T<U>==x the lexer read >= and =. Keep the suffix at its last source token.
+        let mut tail = Span { start: split, ..span };
+        if kind == TokKind::Eq && self.peek(1).kind == TokKind::Eq && self.peek(1).span.start == span.end {
+            self.pos += 1;
+            kind = TokKind::EqEq;
+            tail.end += 1;
+        }
+        self.type_tail = Some(Token { kind, span: tail, ws_before: false, nl_before: false });
         true
     }
 

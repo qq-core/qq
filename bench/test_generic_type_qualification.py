@@ -69,6 +69,12 @@ def check(work, compilers):
         expect(src, ('E102', *extra), (line, 5, hint('OwnedStrMap', module)))
         expect(src.replace('*OwnedStrMap<', f'*{module}.OwnedStrMap<'), fixed)
 
+    # Keep the operators adjacent. Formatting the source would hide a split equality token.
+    expect('import left\nid<T>(v T) T: v\n'
+           'same(p const *left.Boxed<uint>) bool uses mem:\n'
+           ' f=id<left.Boxed<uint>>\n'
+           ' p as const *left.Boxed<uint>==p && id<left.Boxed<uint>>==f\n')
+
     sdk(SDK)
     sdk(SDK.replace('import std/owned_map', 'import std/owned_map as dict'), 'dict')
     sdk(SDK.replace('import std/owned_map', 'import std/owned_map as packed'), 'packed')

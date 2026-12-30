@@ -296,7 +296,6 @@ _expr_to_te(p *Parser, id uint) uint:
 _try_gen_post(p *Parser, e, ln, col uint) uint:
  mk = p.save()
  tas = p.try_targs() else { p.restore(mk); return NO }
- if p.type_tail!=0 {p.restore(mk);return NO}
  if p.at(TK_LPAREN): return _parse_call(p, e, tas, ln, col)
  if phead.at_record_suffix(p)&&_is_type_expr(p,e):
   ex = p.ctx.exprs[e]

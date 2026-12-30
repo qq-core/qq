@@ -209,7 +209,7 @@ Parser.cur_line() uint: if pos < toks.len: toks[pos].line else: 1
 Parser.cur_col() uint:
  if pos>=toks.len: return 1
  t=toks[pos]
- t.col+(if type_tail==0: 0 else: t.len - type_tail_len(type_tail))
+ if type_tail==0: t.col else: t.col+t.len - type_tail_len(type_tail)
 
 Parser.at_id() bool:
  type_tail==0&&pos < toks.len&&toks[pos].kind==TK_IDENT
@@ -378,7 +378,11 @@ Parser.starts_ty_at(i uint) bool:
 Parser.eat_tgt() bool:
  match peek_kind(0):
   TK_GT: advance()
-  TK_GTEQ: type_tail=TK_EQ
+  TK_GTEQ:
+   // In T<U>==x the lexer read >= and =. Keep the suffix at its last source token.
+   if peek_kind(1)==TK_EQ&&toks[pos].start+toks[pos].len==toks[pos+1].start {
+    pos++;type_tail=TK_EQEQ
+   } else: type_tail=TK_EQ
   TK_SHR: type_tail=TK_GT
   TK_SHREQ: type_tail=TK_GTEQ
   _: return false
