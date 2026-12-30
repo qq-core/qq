@@ -2,13 +2,14 @@
 """Check receipt identity when a source tree moves or its path spelling changes."""
 
 import argparse
-from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 
+from direct_host import unique_fields
 from torture_output import compiler_env
+from verify_receipts import check_receipt_schema
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = 'import std/str\nimport "./std/helper"\nmain() uses io: puts(str.trim(helper.message()))\n'
@@ -23,19 +24,18 @@ def build(qq, project, source, out, target):
     if source is not None:
         command.append(str(source))
     subprocess.run(command, cwd=project, env=compiler_env(), timeout=60, check=True)
-    data = out.read_bytes()
     raw = receipt.read_bytes()
-    metadata = json.loads(raw)
-    if metadata['backend_verified'] is not True or metadata['target'] != target:
-        raise AssertionError(metadata)
-    if metadata['artifact_sha256'] != sha256(data).hexdigest():
-        raise AssertionError(metadata)
-    return data, raw, metadata['source_sha256']
+    metadata = json.loads(raw, object_pairs_hook=unique_fields)
+    artifact = out / 'app.wasm' if target == 'web' else out
+    check_receipt_schema(metadata, artifact, target, True)
+    if not metadata['release']:
+        raise ValueError(f'{target} expected a release receipt for {out.name}')
+    return artifact.read_bytes(), raw, metadata['source_sha256']
 
 
 def check(qq, root, target):
     roots = [root / 'ordinary' / 'app', root / 'std' / 'app']
-    results = []
+    reference = None
     for index, project in enumerate(roots):
         source = project / 'src' / 'main.qq'
         helper = source.parent / 'std' / 'helper.qq'
@@ -50,18 +50,23 @@ def check(qq, root, target):
             ('manifest', project, None),
         )
         for kind, directory, arg in variants:
-            results.append(build(qq, directory, arg, root / f'{index}-{kind}.bin', target))
-    artifact, receipt, source_hash = results[0]
-    if not all(row[0] == artifact for row in results):
-        raise AssertionError(f'{target} relocation changed machine output')
-    if not all(row[1] == receipt for row in results):
-        raise AssertionError((target, [row[2] for row in results]))
+            out = root / f'{index}-{kind}.bin'
+            artifact, receipt, digest = build(qq, directory, arg, out, target)
+            if reference is None:
+                reference = artifact, receipt, digest
+            elif artifact != reference[0]:
+                raise ValueError(f'{target} relocation changed machine output for {out.name}')
+            elif receipt != reference[1]:
+                raise ValueError(f'{target} relocation changed the receipt for {out.name}')
+    artifact, _, source_hash = reference
     changed = roots[0] / 'src' / 'std' / 'helper.qq'
     changed.write_text(HELPER + '// Different source bytes.\n', encoding='utf-8')
     new_artifact, _, new_hash = build(qq, roots[0], roots[0] / 'src' / 'main.qq', root / 'changed.bin', target)
-    if new_artifact != artifact or new_hash == source_hash:
-        raise AssertionError((target, new_hash, source_hash))
-    print(f'PASS {target} identical receipts across eight invocations and a source-only change')
+    if new_artifact != artifact:
+        raise ValueError(f'{target} comment edit changed machine output')
+    if new_hash == source_hash:
+        raise ValueError(f'{target} comment edit left the source digest unchanged')
+    print(f'PASS {target} eight identical receipts and a new source digest after a comment edit')
 
 
 def main():
