@@ -335,39 +335,32 @@ def check_dsym(image: Path, source: str) -> str:
 
 
 def test_c11_and_native_debuginfo(qq: str, td: Path):
+    def checked_stdout(*args):
+        result = run(args)
+        require(result.returncode == 0, (args, result.stderr))
+        return result.stdout
+
     # A user directory named std is distinct from the selected SDK.
     p = td / "std" / "dbg.qq"
     p.parent.mkdir()
-    p.write_text(
-        "foo(x uint) uint: math.max_u(x, 42)\n"
-        "main() uses io:\n"
-        " print_u(foo(41))\n"
-    )
-    c_plain = td / "plain.c"
-    c_dbg = td / "dbg.c"
-    if not (run([qq, "build", "-t", "c11", "-o", str(c_plain), str(p)]).returncode == 0):
-        raise AssertionError
-    if not (run([qq, "build", "-t", "c11", "-g", "-o", str(c_dbg), str(p)]).returncode == 0):
-        raise AssertionError
-    if not ("#line " not in c_plain.read_text()):
-        raise AssertionError
-    dbg_txt = c_dbg.read_text()
+    p.write_text("foo(x uint) uint: math.max_u(x, 42)\nmain() uses io:\n print_u(foo(41))\n")
+    for name, flags in (("plain.c", []), ("dbg.c", ["-g"])):
+        checked_stdout(qq, "build", "-t", "c11", *flags, "-o", td / name, p)
+    require("#line " not in (td / "plain.c").read_text(), "unexpected line directives without -g")
+    dbg_txt = (td / "dbg.c").read_text()
     require('"std/math.qq"' in dbg_txt, dbg_txt)
-    require(f'#line 1 "{p}"' in dbg_txt, dbg_txt)
-    require(f'#line 2 "{p}"' in dbg_txt, dbg_txt)
-    require(f'#line 3 "{p}"' in dbg_txt, dbg_txt)
+    for line in (1, 2, 3):
+        require(f'#line {line} "{p}"' in dbg_txt, dbg_txt)
 
     # A breakpoint inside a constant-foldable call needs the unoptimized body.
-    b1 = td / "nat_g1"
-    b2 = td / "nat_g2"
+    b1, b2 = td / "nat_g1", td / "nat_g2"
     r1 = run([qq, "build", "-t", "native", "-g", "-O0", "-o", str(b1), str(p)])
     # Relocate the SDK with its private dependencies.
     sdk = td / "renamed-sdk"
     shutil.copytree(ROOT / "std", sdk, symlinks=True)
     r2 = subprocess.run([qq, "build", "-t", "native", "-g", "-O0", "-o", str(b2), str(p)], cwd=ROOT,
                         env=dict(os.environ, QQ_STD=str(sdk)), capture_output=True, text=True)
-    if not (r1.returncode == 0 and r2.returncode == 0):
-        raise AssertionError(r1.stderr + r2.stderr)
+    require(r1.returncode == 0 and r2.returncode == 0, r1.stderr + r2.stderr)
     out = run([str(b1)])
     require(out.returncode == 0 and out.stdout.strip() == "42", out)
     require(sha256(b1) == sha256(b2), "native -g binary not deterministic")
@@ -383,19 +376,25 @@ def test_c11_and_native_debuginfo(qq: str, td: Path):
         require(rebuilt.returncode == 0 and note.read_text() == "unrelated", rebuilt)
         require(check_dsym(b2, replacement.name) != first and run([str(b2)]).returncode == 17,
                 "stale executable or dSYM")
+        print("PASS: native dSYM paths, identity and replacement")
     elif shutil.which("readelf"):
-        sec = run(["readelf", "-S", str(b1)])
-        require(".debug_info" in sec.stdout and ".debug_line" in sec.stdout, sec.stdout)
-        lines = run(["readelf", "--debug-dump=rawline", str(b2)])
-        require("math.qq" in lines.stdout and str(sdk) not in lines.stdout, lines.stdout)
+        sec = checked_stdout("readelf", "-S", b1)
+        require(".debug_info" in sec and ".debug_line" in sec, sec)
+        lines = checked_stdout("readelf", "--debug-dump=rawline", b2)
+        require("math.qq" in lines and str(sdk) not in lines, lines)
+        print("PASS: native DWARF sections and SDK paths")
+    else:
+        print("SKIP: native DWARF inspection needs readelf")
     if shutil.which("strings"):
-        st = run(["strings", str(b1)])
-        require("/qq_link." not in st.stdout, "temp staging dir leaked into native -g binary")
+        require("/qq_link." not in checked_stdout("strings", b1), "temp staging dir leaked into native -g binary")
+    else:
+        print("SKIP: native staging path check needs strings")
     if shutil.which("gdb"):
-        g = run(["gdb", "-batch", "-ex", f"break {p.name}:1", "-ex", "run", "-ex", "bt", str(b1)])
-        if not (g.returncode == 0 and f"{p}:1" in g.stdout and f"{p}:3" in g.stdout):
-            raise AssertionError(g.stdout + g.stderr)
-
+        g = checked_stdout("gdb", "-nx", "-batch", "-ex", f"break {p.name}:1", "-ex", "run", "-ex", "bt", b1)
+        require(f"{p}:1" in g and f"{p}:3" in g, g)
+        print("PASS: gdb source breakpoint and caller line")
+    else:
+        print("SKIP: native source breakpoint needs gdb")
 
 
 def test_elf_sdk_collision(qq: str, td: Path, target: str):
@@ -488,7 +487,7 @@ def main():
                 test_oom_mmap(args.qq, target, td)
                 print(f"PASS: {target} mmap failures in realloc and a worker")
         test_c11_and_native_debuginfo(args.qq, td)
-        print("PASS: C11 #line + native -g DWARF (.debug_info, gdb, deterministic)")
+        print("PASS: C11 #line and reproducible native -g output")
         for target in ("x86_64-linux", "aarch64-linux", "riscv64-linux"):
             test_elf_symtab(args.qq, td, target)
             test_elf_sdk_collision(args.qq, td, target)
