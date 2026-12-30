@@ -84,11 +84,14 @@ _argument(text str,accepted bool,control str="2") uses io alloc mem:
  tail=">1: sink(\""
  start=join3(&pool,head,"2",tail)
  stop="\")\n"
- use ctx=ctx_new()
- _parse(&ctx,join3(&pool,start,"ab",stop))
- use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
  next=join3(&pool,head,control,tail)
- trial.argument(join3(&pool,next,text,stop),accepted)
+ _equivalent(join3(&pool,start,"ab",stop),join3(&pool,next,text,stop),accepted)
+
+_equivalent(before,after str,accepted bool) uses io alloc mem:
+ use ctx=ctx_new()
+ _parse(&ctx,before)
+ use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ trial.argument(after,accepted)
 
 Trial.argument(edited str,accepted bool) uses io alloc mem:
  chk.check_into(&live.sm,false,false,false,0,base=&base)
@@ -103,13 +106,25 @@ test "call arguments preserve proof facts only at the same decoded length":
  _argument("\\n",false)
  _argument("cd",false,"1")
 
+test "branch returns preserve only an unchanged decoded length":
+ use pool=pool_new()
+ a="name(x uint) str:\n if x==1: return \"xy\"\n elif x==2: \""
+ b="\"\n else: \"no\"\nmain() uint:\n s=name(2)\n s[1] as uint\n"
+ src=join3(&pool,a,"ab",b)
+ first="name(x uint) str:\n if x==1: return \"ok\"\n elif x==2: \""
+ _equivalent(src,join3(&pool,a,"cd",b),true)
+ _equivalent(src,join3(&pool,first,"ab",b),true)
+ _equivalent(src,join3(&pool,first,"cd",b),false)
+ _equivalent(src,join3(&pool,a,"\\n",b),false)
+ _proof(src,join3(&pool,a,"c",b),false)
+
 test "resized call arguments require an unvisited caller":
  use ctx=ctx_new()
  _parse(&ctx,"sink(s str): _=s\nmain() uint:\n sink(\"long\")\n 0\n")
  use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
  trial.restore("sink(s str): _=s\nmain() uint:\n sink(\"x\")\n 0\n")
 
-_scalar(before,after str,preserve bool,recheck bool=false) uses io alloc mem:
+_proof(before,after str,preserve bool,recheck bool=false) uses io alloc mem:
  use ctx=ctx_new()
  _parse(&ctx,before)
  use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
@@ -119,18 +134,18 @@ test "an unknown comparison preserves only the immediate call":
  use pool=pool_new()
  a="width(n uint) uint: if n==32: "
  b=" else: n*4\nmain() uint:\n a uint[1]=[63]\n s=\"a\"\n if width(32)==a[0]: return s[0] as uint\n 0\n"
- _scalar(join3(&pool,a,"64",b),join3(&pool,a,"63",b),true)
+ _proof(join3(&pool,a,"64",b),join3(&pool,a,"63",b),true)
  b=" else: n*4\nmain() uint:\n a uint[1]=[63]\n s=\"a\"\n if width(32)==a[width(32)&3]: return s[0] as uint\n 0\n"
- _scalar(join3(&pool,a,"64",b),join3(&pool,a,"63",b),false)
+ _proof(join3(&pool,a,"64",b),join3(&pool,a,"63",b),false)
  a="width() uint: "
  b="\nmain() uint:\n a uint[1]=[63]\n s=\"a\"\n if width()==a[0]: return s[(width()!=63) as uint] as uint\n 0\n"
- _scalar(join3(&pool,a,"64",b),join3(&pool,a,"63",b),false)
+ _proof(join3(&pool,a,"64",b),join3(&pool,a,"63",b),false)
 
 test "the other operand can be an index inside the branch":
  use pool=pool_new()
  a="width() uint: "
  b="\nmain() uint:\n a uint[1]=[1]\n x=a[0]\n s=\"a\"\n if x==width(): return s[x] as uint\n 0\n"
- _scalar(join3(&pool,a,"0",b),join3(&pool,a,"1",b),true)
+ _proof(join3(&pool,a,"0",b),join3(&pool,a,"1",b),true)
 
 test "fresh checks agree after a return range widens or narrows":
  use pool=pool_new()
@@ -138,19 +153,19 @@ test "fresh checks agree after a return range widens or narrows":
  b="\nmain() uint:\n a uint[1]=[63]\n s=\"a\"\n if width(32)==a[0]: return s[0] as uint\n 0\n"
  narrow=join3(&pool,a,"4",b)
  wide=join3(&pool,a,"1",b)
- _scalar(narrow,wide,false,recheck=true)
- _scalar(wide,narrow,false,recheck=true)
+ _proof(narrow,wide,false,recheck=true)
+ _proof(wide,narrow,false,recheck=true)
 
 test "visited scalar leaves preserve known bits and parameter relations":
  use pool=pool_new()
  a="width(n uint) uint: if n==32: "
  b=" else: n*4\nmain() uint: \"a\"[width(32)&3] as uint\n"
  src=join3(&pool,a,"64",b)
- _scalar(src,join3(&pool,a,"60",b),true)
- _scalar(src,join3(&pool,a,"63",b),false)
+ _proof(src,join3(&pool,a,"60",b),true)
+ _proof(src,join3(&pool,a,"63",b),false)
  a="pick(x,y uint) uint: "
  b="\nmain() uint: \"a\"[pick(0,1)] as uint\n"
- _scalar(join3(&pool,a,"x",b),join3(&pool,a,"y",b),false)
+ _proof(join3(&pool,a,"x",b),join3(&pool,a,"y",b),false)
 
 _decisions(sm *tys.Sema) Buf uses alloc mem:
  use r=reach.compute(sm,sm.main_fn,false)
@@ -167,7 +182,6 @@ Trial.restore(edited str,summary ?bool=none,recheck bool=false) uses io alloc me
  _parse(&next,edited)
  use edits=mod_cache_scalar_edit.Edits{}
  assert(mod_cache_restore.preflight(&next,0,live.sm.ctx.files[0].src,"",&edits))
- assert(if summary==none: edits.resized() else: edits.scalar())
  assert(live.apply_loaded(&base,0,edited))
  live.sm.reach_state.origin.functions=live.sm.fns.len
  live.sm.reach_state.origin.call_edges=1024
@@ -177,6 +191,7 @@ Trial.restore(edited str,summary ?bool=none,recheck bool=false) uses io alloc me
  assert(mod_cache_verify_body.same(&live,&edits)&&!live.sm.reach_state.parts.equal)
  assert(live.fn_undo.len==1)
  id=live.fn_undo[0].fid
+ assert(if summary==none||live.sm.fns[id].ret==tys.T_STR: edits.resized() else: edits.scalar())
  if same=summary:
   assert(saved.len>4+id&&saved.as_str()[4+id]!=0)
   use current=_decisions(&live.sm)

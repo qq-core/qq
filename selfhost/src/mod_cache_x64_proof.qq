@@ -6,13 +6,17 @@ import std/bytes
 
 _ARRAY=1<<31
 
-_literal(sm const *Sema,f const *FnInfo,file uint) ?uint:
- if f.file!=file||f.module!=file||f.decl==0||f.ret!=T_STR||f.body_n!=1||f.nlocals!=0: return none
- if f.recv!=NO||f.par_n!=0||f.cap_n!=0||f.sub_n!=0||f.req_n!=0||f.ens_n!=0: return none
- if f.is_mono||f.ret_inf||f.fallible||f.is_test||f.intrinsic!=.ordinary: return none
- if (f.decl_eff|f.inf_eff|f.type_eff)!=0: return none
+_ordinary(sm const *Sema,f const *FnInfo,file uint) bool:
+ if f.file!=file||f.module!=file||f.decl==0||f.intrinsic!=.ordinary: return false
  d=&sm.ctx.fndecls[(f.decl as uint)-1]
- if d.file!=file||d.tp_n!=0||d.rtp_n!=0||d.reflect_sites!=0: return none
+ d.file==file&&d.tp_n==0&&d.rtp_n==0&&d.reflect_sites==0
+
+_returns(f const *FnInfo) bool:
+ if f.ret!=T_STR||f.recv!=NO||f.cap_n!=0||f.sub_n!=0||f.req_n!=0||f.ens_n!=0: return false
+ !f.is_mono&&!f.ret_inf&&!f.fallible&&!f.is_test&&(f.decl_eff|f.inf_eff|f.type_eff)==0
+
+_literal(sm const *Sema,f const *FnInfo,file uint) ?uint:
+ if f.body_n!=1||f.nlocals!=0||f.par_n!=0||!_returns(f)||!_ordinary(sm,f,file): return none
  st=&sm.ctx.stmts[sm.ctx.ids[f.body_s]]
  if st.file!=file||!(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return none
  e=&sm.ctx.exprs[st.a]
@@ -20,9 +24,8 @@ _literal(sm const *Sema,f const *FnInfo,file uint) ?uint:
  if e.kind!=EK_STR||e.file!=file||ei.ty!=T_STR||ei.rk!=RK_NONE||ei.fallible: return none
  st.a
 
-// The typed comparison excludes index and division sites in the edited
-// body. For a direct call the verifier transfers a literal's decoded
-// length to the callee. Require the same length and no other source edit.
+// The verifier transfers a direct argument or return literal's decoded
+// length. Require the same length and no other source edit.
 _strings(live const *serve_inc.Live,x,y str,before,after const *Vec<tok.Tok>) bool:
  for i,a in *before:
   b=&(*after)[i]
@@ -32,28 +35,51 @@ _strings(live const *serve_inc.Live,x,y str,before,after const *Vec<tok.Tok>) bo
   q=p+a.len
   if b.line==0||b.col==0||q>x.len||p>=q||x[p]!='"'||y[p]!='"': return false
   if a.text.len!=b.text.len||x[..p]!=y[..p]||x[q..]!=y[q..]: return false
-  return _site(live,*b)
+  return _site(live,b)
  false
 
-// Skip lexing scalar bodies. Only inspect the tokens when a direct call
-// qualifies, then match the changed token to its checked argument.
-_site(live const *serve_inc.Live,token ?tok.Tok=none) bool:
+// Follow the checked body so only the final expression of a returning
+// block can stand for a return. A loop body never inherits that position.
+_block(live const *serve_inc.Live,token ?const *tok.Tok,start,n uint,tail,returns bool) bool:
  sm=&live.sm
- file=live.file
- for j in live.counts.stmts..sm.ctx.stmts.len:
-  s=&sm.ctx.stmts[j]
-  if s.kind!=SK_EXPR||s.file!=file||s.a==NO: continue
-  c=&sm.ctx.exprs[s.a]
-  if c.kind!=EK_CALL||c.ival!=1||sm.einfo[s.a].ty!=T_VOID: continue
-  if sm.einfo[c.a].rk!=RK_FN: continue
-  id=sm.ctx.cargs[c.d].val
-  e=&sm.ctx.exprs[id]
-  if e.kind!=EK_STR||e.file!=file: continue
+ ctx const *Ctx=sm.ctx
+ for i..n:
+  sid=ctx.ids[start+i]
+  if sid<live.counts.stmts: continue
+  s=&ctx.stmts[sid]
+  if s.file!=live.file: continue
+  last=tail&&i+1==n
+  if s.kind==SK_IF:
+   d=&ctx.ifs[s.a]
+   if _block(live,token,d.th_s,d.th_n,last,returns): return true
+   if _block(live,token,d.eb_s,d.eb_n,last,returns): return true
+   for j..d.el_n:
+    el=&ctx.elifs[d.el_s+j]
+    if _block(live,token,el.b_s,el.b_n,last,returns): return true
+   continue
+  if s.kind==SK_FOR_RANGE:
+   if _block(live,token,s.c,s.d,false,returns): return true
+   continue
+  if !(s.kind in SK_RETURN,SK_EXPR)||s.a==NO: continue
+  id=s.a
+  c=&ctx.exprs[id]
+  if s.kind==SK_EXPR&&c.kind==EK_CALL:
+   if c.ival!=1||sm.einfo[id].ty!=T_VOID||sm.einfo[c.a].rk!=RK_FN: continue
+   id=ctx.cargs[c.d].val
+  elif !returns||(s.kind==SK_EXPR&&!last): continue
+  if id<live.counts.exprs: continue
+  e=&ctx.exprs[id]
+  if e.kind!=EK_STR||e.file!=live.file: continue
   ei=&sm.einfo[id]
   if ei.ty!=T_STR||ei.rk!=RK_NONE||ei.fallible: continue
   b=token else return true
   if e.line==b.line&&e.col==b.col: return e.s==b.text
  false
+
+// Skip lexing bodies without a direct call argument or return literal.
+_site(live const *serve_inc.Live,token ?const *tok.Tok=none) bool:
+ f=&live.sm.fns[live.fn_undo[0].fid]
+ _block(live,token,f.body_s,f.body_n,true,_returns(f))
 
 // The verifier observes the length of a returned string. Require one
 // change in the direct return and compare the surrounding source bytes.
@@ -114,7 +140,7 @@ _token(x,y str,live const *serve_inc.Live,changes ?const *mod_cache_scalar_edit.
     if a.kind!=tok.TK_STR||b.kind!=tok.TK_STR||a.len<2||b.len<2: return false
     if a.text.len==b.text.len||a.len==b.len||x[p]!='"'||y[p]!='"': return false
     if a.text!=edits.text.before.as_str()||b.text!=edits.text.after.as_str(): return false
-    return _site(live,*b)
+    return _site(live,b)
    if a.kind!=tok.TK_IDENT||b.kind!=tok.TK_IDENT||a.len!=b.len: return false
    return x[p..u]==edits.text.before.as_str()&&y[p..v]==edits.text.after.as_str()
   if edits.sites.len!=1: return false
@@ -139,14 +165,12 @@ pkg candidate(live const *serve_inc.Live,edits const *mod_cache_scalar_edit.Edit
 _checked(live const *serve_inc.Live,edits ?const *mod_cache_scalar_edit.Edits=none) bool uses alloc mem io:
  sm=&live.sm
  f=&sm.fns[live.fn_undo[0].fid]
- if f.file!=live.file||f.module!=live.file||f.decl==0||f.intrinsic!=.ordinary: return false
- d=&sm.ctx.fndecls[(f.decl as uint)-1]
- if d.file!=live.file||d.tp_n!=0||d.rtp_n!=0||d.reflect_sites!=0: return false
+ if !_ordinary(sm,f,live.file): return false
  _token(live.saved_src,sm.ctx.files[live.file].src,live,edits)
 
 // The scheduling scan sees the same operations for a scalar edit or a
-// changed string argument to the same direct call. The verifier can use
-// the new length only if it visits the caller. A visited scalar leaf
+// changed argument or return literal. Only an unvisited function can
+// restore checks after a length change. A visited scalar leaf
 // must preserve every observed return fact. Keep synthesized bodies out unless
 // they implement type-derived equality.
 _preserved(g *XGen,r const *reach.Reach,total uint) bool uses alloc:
