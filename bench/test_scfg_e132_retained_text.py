@@ -25,6 +25,9 @@ struct Host: state *State
         yield "text_address_" + name, code + copy + f" measure(h.state,&r,{operand})\n", True
     defer = " defer { r.n+=1 }\n"
     yield "text_address_defer", types + decl + defer + body + copy + " measure(h.state,&r)\n", True
+    yield "text_defer_element", types + decl + defer + body + direct, True
+    pair = decl.replace("r *Row)", "r *Row,p *uint)") + defer + body.replace("r.n!=0", "r.n!=*p")
+    yield "text_defer_member", types + pair + copy + " measure(h.state,&r,&r.n)\n", True
     replace = 'replace(r *Row) uint { r.name="next"; 1 }\n'
     nested = types + decl.replace("r *Row)", "r *Row,n uint)") + body.replace("r.n!=0", "r.n!=n") + replace
     yield "text_address_nested", nested + copy + " measure(h.state,&r,replace(&r))\n", True
@@ -34,6 +37,8 @@ struct Host: state *State
     mutation = " s.other[0]=65\n r.name[0]==65\n"
     caller = "probe(h *Host) bool:\n r=Row{h.state.other[..] as str,7}\n measure(h.state,&r)\n"
     yield "text_address_write_backing", byte_state + decl + mutation + caller, True
+    delayed = mutation.replace("s.other[0]=65", "defer { s.other[0]=65 }")
+    yield "text_defer_backing", byte_state + decl + delayed + caller, True
 
     shadow = """import std/vec
 struct Log: lines Vec<str>

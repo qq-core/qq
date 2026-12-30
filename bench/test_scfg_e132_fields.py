@@ -8,12 +8,12 @@ import tempfile
 if __package__:
     from .test_scfg_e132_calls import byte_windows, selectors, lookup_reads, reservations, receiver_retention
     from .test_scfg_e132_projections import scalar_reads
-    from .test_scfg_e132_evaluation_order import nested_writes, output_order
+    from .test_scfg_e132_evaluation_order import nested_writes, operand_reports, output_order
     from .test_scfg_cutover_gate import ROOT, check
 else:
     from test_scfg_e132_calls import byte_windows, selectors, lookup_reads, reservations, receiver_retention
     from test_scfg_e132_projections import scalar_reads
-    from test_scfg_e132_evaluation_order import nested_writes, output_order
+    from test_scfg_e132_evaluation_order import nested_writes, operand_reports, output_order
     from test_scfg_cutover_gate import ROOT, check
 
 
@@ -486,10 +486,10 @@ def main():
             path = Path(folder) / f"{name}.qq"
             with path.open("x") as fixture:
                 fixture.write(source)
-            reports = [check(binary, path) for binary in binaries]
             expected = Counter(expected_sites(source, conflict))
-            if reports[0][:2] != (expected, 0) or any(report != reports[0] for report in reports[1:]):
-                print("FAIL", name, *(report[:2] for report in reports), "expected", expected)
+            ok, reports, sites = operand_reports(path, binaries, check, expected)
+            if not ok:
+                print("FAIL", name, *(report[:2] for report in reports), "expected", sites)
                 continue
             passed += 1
     print(f"Call field paths passed {passed}/{total} {'paired' if args.stage0 else 'Selfhost'} cases")

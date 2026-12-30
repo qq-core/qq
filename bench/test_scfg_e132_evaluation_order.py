@@ -1,4 +1,5 @@
 """Check call aliasing when operand uses occur at different points in control flow."""
+from collections import Counter
 
 
 def nested_writes():
@@ -105,3 +106,39 @@ f(dst bytes):
     condition = condition.replace(" write(dst,r,&x)", " while write(dst,r,&x):\n  touch(&x)")
     yield "later_condition", helper + condition, [("E132", 10, 8)]
     yield "later_condition_break", helper + condition + "  break\n", False
+
+
+def operand_reports(path, binaries, check, expected):
+    """Check Stage 0 sites and compare deferred Selfhost effects with immediate writes."""
+    reports = [check(binary, path) for binary in binaries]
+    name = path.stem
+    if len(reports) == 2 and reports[0][:2] != (expected, 0):
+        return False, reports, expected
+    if name == "address_index_write":
+        # A deferred receiver write also conflicts with the indexed read.
+        sites = expected.copy()
+        sites["E132", 6, 7] += 1
+        shared = len(reports) == 1 or reports[0][2] <= reports[1][2]
+        return shared and reports[-1][:2] == (sites, 0), reports, sites
+
+    bounds = ("defer { r.offset++ }", "r.offset++", [("E132", 3, 21), ("E132", 6, 2)])
+    reference = {
+        "argument_index": ("defer replace(r)", "replace(r)", [("E132", 7, 8), ("E130", 7, 2)]),
+        "sibling_argument": ("defer replace(r)", "replace(r)", [("E132", 7, 2)]),
+        "text_bound_start": bounds,
+        "text_bound_end": bounds,
+        "text_address_defer": ("defer { r.n+=1 }", "r.n+=1", []),
+    }.get(name)
+    if reference is None:
+        ok = reports[-1][:2] == (expected, 0) and reports[0] == reports[-1]
+        return ok, reports, expected
+    delayed, eager, sites = reference
+    source = path.read_text()
+    if source.count(delayed) != 1:
+        raise ValueError(f"{name} needs one deferred write")
+    direct = path.parent / "immediate" / path.name
+    direct.parent.mkdir(exist_ok=True)
+    direct.write_text(source.replace(delayed, eager))
+    controls = [check(binary, direct) for binary in binaries]
+    ok = reports[-1][:2] == (Counter(sites), 0) and all(report == reports[-1] for report in controls)
+    return ok, reports + controls, sites
