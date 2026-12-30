@@ -114,7 +114,7 @@ pkg chk_blk(v *Ver,s,n uint) bool:
  for i..n:
   st=&v.ctx.stmts[v.ctx.ids[s+i]]
   k=st.kind;sa=st.a;sb=st.b;sc=st.c;sd=st.d;se=st.e;sf=st.f;sflt=st.filter
-  if k in SK_EXPR,SK_RETURN,SK_WITH,SK_USE,SK_INCDEC:
+  if k in SK_EXPR,SK_RETURN,SK_FAIL,SK_WITH,SK_USE,SK_INCDEC:
    if chk_ex(v,sa): return true
   elif k==SK_DECL:
    if chk_ex(v,sb): return true
@@ -234,7 +234,7 @@ pkg mut_blk(v *Ver,s,n uint,w *Walk,dir bool):
   k=st.kind;sa=st.a;sb=st.b;sc=st.c;sd=st.d;se=st.e;sf=st.f;sfl=st.flag;sflt=st.filter
   if k==SK_BREAK:
    if dir: w.brk=true
-  elif k==SK_EXPR||k==SK_RETURN||k==SK_WITH:
+  elif k in SK_EXPR,SK_RETURN,SK_FAIL,SK_WITH:
    mut_ex(v,sa,w,dir)
   elif k==SK_ASSIGN||k==SK_INCDEC:
    rl=root_loc(v.ctx,v.sm,sa)
@@ -375,9 +375,9 @@ pkg blk_dead_no_obs(v *Ver,nloc,s,n uint) bool:
  if n==0||n > 12||v.inv_ctx.n > 0||v.ind_nc > 0||v.ip.cur_ret_fid!=NO: return false
  lst=&v.ctx.stmts[v.ctx.ids[s+n - 1]]
  lk=lst.kind;la=lst.a
- if (lk!=SK_BREAK&&lk!=SK_FAIL&&lk!=SK_CONT&&
-  !(lk==SK_RETURN&&v.sm.fns[v.fid].ens_n==0&&no_obs_ex(v,nloc,la))):
-  return false
+ if lk in SK_RETURN,SK_FAIL:
+  if (lk==SK_RETURN&&v.sm.fns[v.fid].ens_n!=0)||!no_obs_ex(v,nloc,la): return false
+ elif !(lk in SK_BREAK,SK_CONT): return false
  for i..(n - 1):
   st=&v.ctx.stmts[v.ctx.ids[s+i]]
   k=st.kind;sa=st.a;sb=st.b;sc=st.c

@@ -28,7 +28,8 @@ def check(qq, project):
     def run(*args, code):
         result = subprocess.run([qq, *args], cwd=project, env=settings, text=True,
                                 capture_output=True, timeout=20)
-        assert result.returncode == code and not result.stderr, result
+        if result.returncode != code or result.stderr:
+            raise AssertionError(result)
         return result.stdout
 
     def normalize(row):
@@ -65,6 +66,55 @@ def check(qq, project):
         + (f": {row['detail']}" if 'detail' in row else '') for row in [*failures, *assumed, proved]), text
     assert Counter(brief_text[:-1]) == Counter(
         f"! score ens@{paths[row['file']]}:1 condition proved false" for row in failures), brief_text
+
+    # The private callee also has a valid caller. Omitting the error path
+    # would incorrectly prove its precondition for every call.
+    (project / 'payload.qq').write_text('''_positive(n uint) uint req n>0: n
+direct() uint!bad(uint): fail bad(_positive(0))
+conditional() uint!bad(uint):
+ d=0
+ if d==0: fail bad(21/d)
+ 0
+guarded(i uint) uint!bad(uint) ens ret==1:
+ i==0 else fail bad(12/i)
+ 1
+fixed() uint!bad(uint):
+ a=[1,2]
+ i=2
+ false else fail bad(a[i])
+ 0
+skip() uint!bad(uint):
+ true else fail bad(_positive(0))
+ 0
+deferred() uint!bad(uint):
+ n=3
+ defer {n=0}
+ fail bad(12/n)
+nested(i uint) uint!bad(uint) ens ret==1:
+ 0+(if i>0 {fail bad(match i {1:12/i, _:9/i})} else {1})
+main() uint: _positive(1)
+''')
+    report = json.loads(run('verify', '--json', 'payload.qq', code=1))
+    rows = [normalize(r) for r in report['obligations']]
+    expected = [
+        ('_positive', 1, 'req', 'assumed'),
+        ('direct', 2, 'req', 'disproved'),
+        ('conditional', 5, 'div', 'disproved'),
+        ('guarded', 7, 'ens', 'proved'),
+        ('guarded', 8, 'div', 'proved'),
+        ('fixed', 13, 'bounds', 'disproved'),
+        ('deferred', 21, 'div', 'proved'),
+        ('nested', 22, 'ens', 'proved'),
+        ('nested', 23, 'div', 'proved'),
+        ('nested', 23, 'div', 'proved'),
+        ('main', 24, 'req', 'proved'),
+    ]
+    found = Counter((r['fn'], r['line'], r['kind'], r['status']) for r in rows)
+    if found != Counter(expected) or any(r['file'] != 'payload.qq' for r in rows):
+        raise AssertionError(report)
+    safety = json.loads(run('safety', '--json', 'payload.qq', code=1))
+    if safety['ok'] is not False or safety['disproved'] != 3 or report['disproved'] != 3:
+        raise AssertionError((safety, report))
 
 
 if __name__ == '__main__':

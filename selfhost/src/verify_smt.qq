@@ -257,7 +257,7 @@ _pure_blk(ctx *Ctx,sm *Sema,pf *Vec<byte>,s,n,dep uint) bool:
  for i..n:
   st=&ctx.stmts[ctx.ids[s+i]];k=st.kind;sa=st.a;sb=st.b;sc=st.c
   if k in SK_USE,SK_TRUST,SK_DEFER {return false}
-  if k in SK_EXPR,SK_RETURN,SK_WITH,SK_INCDEC {if !_pure_ex(ctx,sm,pf,sa,dep) {return false}}
+  if k in SK_EXPR,SK_RETURN,SK_FAIL,SK_WITH,SK_INCDEC {if !_pure_ex(ctx,sm,pf,sa,dep) {return false}}
   elif k==SK_DECL {if !_pure_ex(ctx,sm,pf,sb,dep) {return false}}
   elif k==SK_UNPACK {if !_pure_ex(ctx,sm,pf,sc,dep) {return false}}
   elif k in SK_ASSIGN,SK_GUARD {if !_pure_ex(ctx,sm,pf,sa,dep)||!_pure_ex(ctx,sm,pf,sc,dep) {return false}}

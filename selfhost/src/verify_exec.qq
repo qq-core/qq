@@ -211,6 +211,16 @@ _exec_for(v *Ver,e *Env,tail,ir,sfl bool,sa,sb,sc,sd,se,sf,svid,sv2,svty,sflt ui
  ver_havoc_mut(v,e,w);e.over=true
  if !w.brk {for j..nc {if (imask & (1 <<j))!=0: _=env_add_rel(e,cands[j].a,cands[j].op,cands[j].b)}}
 
+_exec_fail(v *Ver,e *Env,id uint) uses alloc:
+ if id!=NO:
+  // Nested payload blocks cannot supply a value to the enclosing expression.
+  od=v.dst_lid;ow=v.want_val
+  v.dst_lid=NO;v.want_val=false
+  _=eval_ex(v,e,id)
+  v.dst_lid=od;v.want_val=ow
+ if v.defers.len > 0: ver_run_defers(v,e,0)
+ e.dead=true
+
 _exec_stmt(v *Ver,e *Env,sid uint) uses alloc:
  tail=v.in_tail;v.in_tail=false
  if e.dead: return
@@ -264,7 +274,7 @@ _exec_stmt(v *Ver,e *Env,sid uint) uses alloc:
   v.fn_def_n=ofd
   if v.defers.len > 0: ver_run_defers(v,e,0)
   e.dead=true
- elif k==SK_FAIL {if v.defers.len > 0: ver_run_defers(v,e,0);e.dead=true}
+ elif k==SK_FAIL: _exec_fail(v,e,sa)
  elif k==SK_BREAK {if v.defers.len > v.loop_def_base: ver_run_defers(v,e,v.loop_def_base);e.dead=true}
  elif k==SK_CONT:
   if v.defers.len > v.loop_def_base: ver_run_defers(v,e,v.loop_def_base)
@@ -272,14 +282,22 @@ _exec_stmt(v *Ver,e *Env,sid uint) uses alloc:
   e.dead=true
  elif k==SK_GUARD:
   eval_cond(v,e,sa)
-  if (sb==GK_RETURN&&(sc!=NO||ens_on(v))&&(
+  payload=sb==GK_FAIL&&sc!=NO&&!no_obs_ex(v,e.nloc,sc)
+  if payload||(sb==GK_RETURN&&(sc!=NO||ens_on(v))&&(
    v.ip.cur_ret_fid==v.fid||ens_on(v)||!(v.sm.fns[v.fid].ens_n==0&&no_obs_ex(v,e.nloc,sc))))||(
    sb==GK_CONT&&(v.inv_ctx.n > 0||v.ind_nc > 0)):
-   ge=ver_env_clone(v,e);refine(v,&ge,sa,false);ge.br=true
+   ge=ver_env_clone(v,e);refine(v,&ge,sa,false)
+   if payload:
+    // A failure evaluates its payload only on the false edge, before cleanup.
+    wit=con_branch_witnessable(v,e,sa)
+    refine(v,e,sa,true)
+    if !e.dead&&!wit: ge.br=true
+   else: ge.br=true
    if !ge.dead:
     spv=ver_smt_head(v)
     ver_smt_assume(v,sa,true)
-    if sb==GK_RETURN:
+    if sb==GK_FAIL: _exec_fail(v,&ge,sc)
+    elif sb==GK_RETURN:
      gv_=if sc!=NO: eval_ex(v,&ge,sc) else: ev_top()
      ret_val(v,&ge,gv_,sc)
      if v.defers.len > 0: ver_run_defers(v,&ge,0)
@@ -288,7 +306,7 @@ _exec_stmt(v *Ver,e *Env,sid uint) uses alloc:
      check_cont_invs(v,&ge)
     ver_smt_restore(v,spv)
    ver_env_put(v,ge)
-  refine(v,e,sa,true)
+  if !payload: refine(v,e,sa,true)
   if v.has_smt: ver_smt_assume(v,sa,false)
  elif k==SK_IF {v.in_tail=tail;exec_if(v,e,sa,0)}
  elif k==SK_MATCH {v.in_tail=tail;exec_match(v,e,sa,sb,sc,0)}

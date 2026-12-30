@@ -158,7 +158,7 @@ _scan_blk(sc *IpScan,s,n uint) uses alloc:
  if caller!=NO: sc.ip.fn_stmts[caller]+=n
  for i..n:
   sid=sc.ctx.ids[s+i];st=&sc.ctx.stmts[sid];k=st.kind
-  if k in SK_EXPR,SK_RETURN,SK_WITH,SK_INCDEC {sa=st.a;if sa!=NO: _scan_e(sc,sa)}
+  if k in SK_EXPR,SK_RETURN,SK_FAIL,SK_WITH,SK_INCDEC {sa=st.a;if sa!=NO: _scan_e(sc,sa)}
   elif k==SK_DECL {sb=st.b;if sb!=NO: _scan_e(sc,sb)}
   elif k==SK_ASSIGN:
    sa=st.a;sb=st.b;sc0=st.c

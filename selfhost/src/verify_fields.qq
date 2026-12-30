@@ -175,7 +175,7 @@ pkg scan_blk(v *Ver,s,n uint,w *Walk,nloc uint) uses alloc:
  for i..n:
   sid=v.ctx.ids[s+i];st=&v.ctx.stmts[sid];k=st.kind
   sa=st.a;sb=st.b;sc=st.c;sd=st.d;se=st.e;sf=st.f;sflt=st.filter
-  if k==SK_EXPR||k==SK_RETURN||k==SK_WITH: scan_ex(v,sa,w,nloc)
+  if k in SK_EXPR,SK_RETURN,SK_FAIL,SK_WITH: scan_ex(v,sa,w,nloc)
   elif k==SK_ASSIGN||k==SK_INCDEC:
    if k==SK_ASSIGN&&(sb in AO_DIV,AO_REM): w.has_obs=true
    scan_ex(v,sa,w,nloc)
