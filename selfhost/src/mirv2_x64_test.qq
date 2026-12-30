@@ -98,6 +98,18 @@ main() uses io:
  print_i(work(arg(1).len as int,13,23,-18,7,4))
 ",1)
 
+test "MIR keeps scalar copies eligible after clearing a local array":
+ _choose(r"struct Pair: a,b int
+copy(a,b int) int:
+ p=[Pair{a,b},Pair{b,a},Pair{a,b}]
+ saved=p[0]
+ p[0].b+=p[2].a
+ saved.b+p[0].b
+main() uses io:
+ f fn(int,int) int=copy
+ print_i(f(-1,arg(1).len as int))
+",1)
+
 test "MirV2 carries record fields across loop edges and narrows a fixed slice":
  _choose(r"struct Pair: a,b int
 rotate(a,b,n int) int:
