@@ -8,7 +8,7 @@ pkg struct Frame:
  slots int[20]
 
 _same(a,b const *Frame) bool:
- if a.sp!=b.sp||a.sv!=b.sv||a.dirty!=b.dirty: return false
+ if a.sp!=b.sp||a.sv!=b.sv: return false
  if a.fp_ok!=b.fp_ok||(a.fp_ok&&a.fp!=b.fp): return false
  live=a.sv
  while live!=0:
@@ -24,11 +24,13 @@ pkg visit(head *Vec<uint>,states *Vec<Frame>,pc uint,st *Frame) int uses alloc m
  count=0
  while i<states.len&&states[i].pc==pc:
   if _same(&states[i],st):
-   // Recheck with an unknown scratch value as soon as two paths differ.
-   // A later stack adjustment must first establish a fresh constant.
-   if !states[i].x16_ok||(st.x16_ok&&states[i].x16==st.x16): return 0
-   states[i].x16_ok=false
-   st.x16_ok=false
+   // Unsaved writes persist until exit. Keep every such write and only
+   // keep a scratch constant if all paths agree. Recheck on either change.
+   st.dirty|=states[i].dirty
+   st.x16_ok=st.x16_ok&&states[i].x16_ok&&st.x16==states[i].x16
+   if st.dirty==states[i].dirty&&st.x16_ok==states[i].x16_ok: return 0
+   states[i].dirty=st.dirty
+   states[i].x16_ok=st.x16_ok
    return 1
   count++
   i=states[i].previous

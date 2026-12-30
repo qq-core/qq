@@ -141,3 +141,17 @@ test "a shared return allows different unused scratch values":
  a.movz(16,5,0)
  a.ret()
  assert(_result(&a).ok)
+
+test "a shared diagnostic can follow different unsaved writes":
+ use a=asm_with_cap(13)
+ for i..5: a.cbz(i,6)
+ a.b(6)
+ for i..5: a.movz(19+i,1,0)
+ a.nop()
+ a.brk(0)
+ assert(_result(&a).ok)
+ // The clean path reaches the join first. A later write must still reach RET.
+ a.words.len--
+ a.ret()
+ r=_result(&a)
+ assert(!r.ok&&r.err_off==48)
