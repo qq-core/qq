@@ -39,13 +39,15 @@ pkg same_type(ctx const *Ctx,a,b uint) bool:
    (ta.c==0||serve_inc_ast.same_expr(ctx,ctx,ta.c-1,tb.c-1))&&same_type(ctx,ta.a,tb.a))
  if ta.b!=tb.b: return false
  if (k==TE_FNPTR||k==TE_CLOSURE)&&!same_type(ctx,ta.c,tb.c): return false
- if ta.error_contract!=tb.error_contract&&!_same_callable_errors(ctx,ta.error_contract,tb.error_contract): return false
+ if ta.error_contract!=tb.error_contract&&!same_callable_errors(ctx,ta.error_contract,tb.error_contract): return false
  for i..ta.b {if !same_type(ctx,ctx.ids[ta.a+i],ctx.ids[tb.a+i]): return false}
  true
 
-_same_callable_errors(ctx const *Ctx,x,y word) bool:
+pkg same_callable_errors(ctx const *Ctx,x,y word) bool:
  if x==0||y==0: return false
- a=ctx.callable_errors[(x as uint)-1];b=ctx.callable_errors[(y as uint)-1]
+ same_error_sets(ctx,ctx.callable_errors[(x as uint)-1],ctx.callable_errors[(y as uint)-1])
+
+pkg same_error_sets(ctx const *Ctx,a,b err_syntax.CallableErrors) bool:
  if a.closed!=b.closed||a.add_n!=b.add_n||a.sub_n!=b.sub_n: return false
  for i..a.add_n:
   s=a.add_s+i;t=b.add_s+i

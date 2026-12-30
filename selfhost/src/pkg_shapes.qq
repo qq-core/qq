@@ -1,0 +1,326 @@
+/// Compact type descriptions owned by the package scan. A borrowed parser
+/// index is valid only in the file that supplied it.
+import ast.*
+import pool.*
+
+pkg struct Table: functions,types map.StrMap,partial bool
+Table.close() uses alloc {functions.close();types.close()}
+
+// Codes up to T_BYTES retain their scalar meaning. Each higher code names
+// a declaration or type expression. Zero is unknown, NO allows another lookup.
+pkg struct Shape:
+ kind,element,arity uint
+ fields,methods map.StrMap
+ parts Vec<uint>
+ plain_enum,packed,readonly bool
+
+_shape(kind,element uint=0,readonly bool=false) Shape:
+ Shape{=kind =element =readonly fields=map.str_new() methods=map.str_new()}
+
+Shape.close() uses alloc {fields.close();methods.close();parts.close()}
+pkg Shape.member(name str,method bool) uint:
+ if method: methods.get(name) ??0 else: fields.get(name) ??0
+
+// Preserve the substitutions of inferred fields until their nested
+// type expressions have been translated into this table.
+pkg struct Inferred:
+ values,arguments Vec<peer_refs.Source>
+ records Vec<pkg_pointer.Record>
+Inferred.close() uses alloc {values.close();arguments.close();records.close()}
+
+pkg slot(ctx const *Ctx,records const []pkg_pointer.Record,link uint,name str) ?uint:
+ while link!=0:
+  r=records[link-1]
+  if r.params==NO: break
+  for i..r.count:
+   if ctx.strs[r.params+i]==name: return r.args+i
+  link=r.outer
+ none
+
+// The same declaration can occur in multiple imports. Record its fields
+// once and substitute the caller's arguments when the field is selected.
+struct _Writer:
+ shapes *Vec<Shape>
+ md peer_field_types.ModuleRanges
+ types const *map.StrMap
+ inferred const *Inferred
+ applied *map.U64Map
+ start,count,recv,params,declared,arity uint
+
+_Writer._save(shape Shape) uint uses alloc:
+ shapes.push(shape)
+ tys.T_BYTES+shapes.len
+
+_Writer._code(ctx const *Ctx,ty uint,link uint=0,member bool=false) uint uses alloc:
+ if ty==NO: return 0
+ t=ctx.tys[ty]
+ if t.kind==TE_NAMED:
+  if link!=0:
+   if index=slot(ctx,inferred.records[..],link,t.s):
+    if code=applied.get(index): return code
+    arg=inferred.arguments[index]
+    code=if arg.ty==NO: arg.scalar else: _code(ctx,arg.ty,arg.record,arg.member)
+    applied.set(index,code)
+    return code
+  if !member: for i..count: if ctx.strs[start+i]==t.s: return _save(_shape(TE_NAMED,i+1))
+  names=if member: declared else: recv
+  n=if member: arity else: params
+  for i..n: if ctx.strs[names+i]==t.s: return _save(_shape(TE_NAMED,count+i+1))
+  k=tys.scalar_by_name(t.s)
+  return if k==NO: types.get(t.s) ??0 else: k
+ if t.kind==TE_VOID: return tys.T_VOID
+ shape=_shape(t.kind,readonly=t.flag)
+ if t.kind in TE_PTR,TE_ARRAY,TE_SLICE,TE_OPT:
+  if t.kind==TE_PTR&&peer_field_types.sdk_container(ctx,md,ctx.tys[t.a],true): return 0
+  shape.element=_code(ctx,t.a,link,member)
+  if t.kind==TE_ARRAY: shape.arity=t.b
+ elif t.kind in TE_FNPTR,TE_CLOSURE,TE_TUPLE,TE_GENERIC:
+  if t.kind==TE_GENERIC:
+   if t.s.len!=0: return 0
+   shape.element=types.get(t.s2) else return 0
+  if t.kind in TE_FNPTR,TE_CLOSURE: shape.element=_code(ctx,t.c,link,member)
+  for i..t.b:
+   k=_code(ctx,ctx.ids[t.a+i],link,member)
+   shape.parts.push(k)
+ else: return 0
+ _save(shape)
+
+_Writer._result(ctx const *Ctx,src peer_refs.Source,sites const []peer_refs.Source) uint uses alloc:
+ if src.ty!=NO: return _code(ctx,src.ty,src.record,src.member)
+ if src.init==NO: return src.scalar
+ e=ctx.exprs[src.init]
+ if e.kind==EK_ADDROF:
+  k=_code(ctx,sites[e.a].ty,sites[e.a].record,sites[e.a].member)
+  return _save(_shape(TE_PTR,k,pkg_view_cast.readonly(ctx,sites,src)))
+ k=pkg_view_cast.scalar(ctx,sites,src.init)
+ if k==NO: 0 else: k
+
+_Writer._function(ctx const *Ctx,sp *Pool,f FnDecl,result peer_refs.Source,sites const []peer_refs.Source) uint uses alloc:
+ start=f.tp_s;count=f.tp_n
+ recv=f.rtp_s;params=f.rtp_n
+ // An implicit field uses the record's declaration names. Method type
+ // parameters can shadow those names, even when the receiver is renamed.
+ if f.ret==NO&&f.recv.len!=0:
+  for i in md.decl_s..md.decl_s+md.decl_n:
+   d=ctx.decls[i]
+   if d.kind==DK_STRUCT&&d.name==f.recv:
+    declared=d.a;arity=d.b
+    break
+ k=if f.ret==NO: _result(ctx,result,sites) else: _code(ctx,f.ret)
+ if k==0||count==0: return k
+ sig=_shape(TE_FNPTR,k);sig.arity=count
+ for i..f.par_n:
+  code=_code(ctx,ctx.params[f.par_s+i].ty)
+  p=ctx.params[f.par_s+i]
+  sig.parts.push(code)
+  sig.fields.set(sp.dup(p.name),i)
+ _save(sig)
+
+// A partial directory knows every name, including declarations that
+// need more work. A missing wildcard name can still fall through.
+_scalar(ctx const *Ctx,f const *FnDecl) uint:
+ if f.tp_n!=0||f.ret==NO: return 0
+ t=&ctx.tys[f.ret]
+ if t.kind!=TE_NAMED: return 0
+ k=tys.scalar_by_name(t.s)
+ if k==NO: 0 else: k
+
+pkg scalars(sp *Pool,ctx const *Ctx,m Mod,name str) ?Table uses alloc:
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=&ctx.decls[i]
+  if d.name!=name: continue
+  if d.kind in DK_CONST,DK_GLOBAL: return none
+  if d.kind==DK_FN:
+   f=&ctx.fndecls[d.a]
+   if f.recv.len==0&&_scalar(ctx,f)==0: return none
+ tab=Table{map.str_with_cap(m.decl_n) map.str_new() true}
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=&ctx.decls[i]
+  if d.kind==DK_FN:
+   f=&ctx.fndecls[d.a]
+   if f.recv.len==0: tab.functions.set(sp.dup(d.name),_scalar(ctx,f))
+  elif d.kind in DK_CONST,DK_GLOBAL: tab.functions.set(sp.dup(d.name),0)
+  elif d.kind in DK_STRUCT,DK_IFACE,DK_ENUM: tab.types.set(sp.dup(d.name),0)
+ tab
+
+pkg record(sp *Pool,shapes *Vec<Shape>,ctx const *Ctx,m Mod) Table uses alloc mem:
+ md=peer_field_types.ModuleRanges{m.decl_s m.decl_n m.imp_s m.imp_n}
+ tab=Table{map.str_with_cap(m.decl_n) map.str_new()}
+ infer=false
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.kind==DK_FN&&ctx.fndecls[d.a].ret==NO: infer=true
+  if !(d.kind in DK_IFACE,DK_STRUCT,DK_ENUM): continue
+  shape=_shape(TE_NAMED)
+  shape.plain_enum=d.kind==DK_ENUM
+  shape.packed=d.kind==DK_STRUCT&&d.flag
+  if d.kind!=DK_IFACE: shape.arity=d.b
+  if d.kind==DK_ENUM:
+   for j..d.d: if ctx.variants[d.c+j].f_n!=0: shape.plain_enum=false
+  shapes.push(shape)
+  tab.types.set(sp.dup(d.name),tys.T_BYTES+shapes.len)
+ use sites=vec.filled<peer_refs.Source>(if infer: ctx.exprs.len else: 0,peer_refs.Source{NO NO})
+ use applied=map.u64_new_fast()
+ use results=_infer(ctx,m,sites[..])
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.kind==DK_FN: applied.clear()
+  w=_Writer{=shapes =md types=&tab.types inferred=&results applied=&applied}
+  if d.kind==DK_FN:
+   f=ctx.fndecls[d.a]
+   src=if results.values.len==0: peer_refs.Source{NO NO} else: results.values[i-m.decl_s]
+   code=w._function(ctx,sp,f,src,sites[..])
+   if f.recv.len==0: tab.functions.set(sp.dup(d.name),code)
+   elif code!=0:
+    owner=tab.types.get(f.recv) else continue
+    shapes[owner-tys.T_BYTES-1].methods.set(sp.dup(d.name),code)
+  elif d.kind==DK_IFACE:
+   code=tab.types.get(d.name) else continue
+   for j..d.b:
+    k=w._code(ctx,ctx.imethods[d.a+j].ret)
+    method=ctx.imethods[d.a+j]
+    if k!=0: w.shapes[code-tys.T_BYTES-1].methods.set(sp.dup(method.name),k)
+  elif d.kind==DK_STRUCT:
+   code=tab.types.get(d.name) else continue
+   w.start=d.a;w.count=d.b
+   for j..d.d:
+    k=w._code(ctx,ctx.fields[d.c+j].ty)
+    field=ctx.fields[d.c+j]
+    if k!=0: w.shapes[code-tys.T_BYTES-1].fields.set(sp.dup(field.name),k)
+  elif d.kind in DK_CONST,DK_GLOBAL:
+   k=w._code(ctx,d.ty)
+   if k==0&&d.val!=NO&&(ctx.exprs[d.val].kind in EK_STR,EK_FSTR): k=tys.T_STR
+   if k!=0: k=w._save(_shape(0,k,d.kind==DK_CONST))
+   tab.functions.set(sp.dup(d.name),k)
+ tab
+
+_infer(ctx const *Ctx,m Mod,sites []peer_refs.Source) Inferred uses alloc mem:
+ if sites.len==0: return Inferred{}
+ use counts=map.str_new()
+ use walk=peer_refs.Walk{counts=&counts values=true sources=sites sites=vec.zeros<byte>(sites.len) fn_idx=NO
+  symbols=pkg_pointer.symbols() summary=true}
+ walk.scan(ctx,m,true)
+ values=vec.new<peer_refs.Source>()
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  src=peer_refs.Source{NO NO}
+  if d.kind==DK_FN:
+   f=ctx.fndecls[d.a]
+   if f.ret==NO: src=walk.symbols.inferred.get(walk.sources,f.body_s,f.body_n)
+  values.push(src)
+ Inferred{=values arguments=walk.symbols.arguments.take() records=walk.symbols.records.take()}
+
+pkg value(w *peer_refs.Walk,id uint):
+ code=w.returns[id-w.first]
+ if code<=tys.T_BYTES||w.sites[id-w.first]!=peer_refs.FREE: return
+ shape=&w.symbols.shapes[code-tys.T_BYTES-1]
+ if shape.kind!=0: return
+ src=w.symbols.foreign(shape.element)
+ src.frozen=shape.readonly
+ w.sources[id]=src
+
+pkg project(syms const *pkg_pointer.Symbols,ctx const *Ctx,base peer_refs.Source,k byte) peer_refs.Source:
+ if base.form==TE_OPT&&k==EK_COALESCE||(base.form in TE_CLOSURE,TE_FNPTR)&&k==EK_CALL:
+  return syms.foreign(syms.shapes[base.scalar-tys.T_BYTES-1].element,base.record)
+ syms.project(ctx,base,pkg_pointer.projection(ctx,base.ty,k))
+
+pkg invoke(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ code uint,call Expr,parent uint=0,param uint=NO) peer_refs.Source uses alloc mem:
+ if code<=tys.T_BYTES: return syms.foreign(code,parent)
+ idx=code-tys.T_BYTES-1
+ sig=&syms.shapes[idx]
+ result=sig.element
+ if sig.kind!=TE_FNPTR||sig.arity==0:
+  return if param==NO: syms.foreign(code,parent) else: peer_refs.Source{NO NO}
+ if param!=NO:
+  a=ctx.cargs[call.d+param]
+  i=if a.has_name: sig.fields.get(a.name) ??NO else: param
+  if i>=sig.parts.len: return peer_refs.Source{NO NO}
+  result=sig.parts[i]
+ if call.c==sig.arity:
+  link=syms.explicit(ctx,NO,call.b,call.c,0)
+  return _combined(syms,result,link,parent)
+ r=pkg_pointer.Record{NO syms.arguments.len sig.arity}
+ for i..sig.arity: syms.arguments.push(peer_refs.Source{NO NO})
+ for i..call.ival:
+  sig=&syms.shapes[idx]
+  ca=ctx.cargs[call.d+i]
+  j=if ca.has_name: sig.fields.get(ca.name) ??NO else: i
+  if j<sig.parts.len: bind(syms,ctx,sites,r,sig.parts[j],sites[ca.val])
+ syms.records.push(r)
+ _combined(syms,result,syms.records.len,parent)
+
+// The callee's method parameters precede the receiver parameters.
+_combined(syms *pkg_pointer.Symbols,result,link,parent uint) peer_refs.Source uses alloc:
+ if parent!=0:
+  r=syms.records[parent-1]
+  for i..r.count:
+   src=syms.arguments[r.args+i]
+   syms.arguments.push(src)
+  syms.records[link-1].count+=r.count
+ syms.foreign(result,link)
+
+_part(syms const *pkg_pointer.Symbols,ctx const *Ctx,code,start,i uint) uint:
+ if start==NO: syms.shapes[code-tys.T_BYTES-1].parts[i] else: ctx.ids[start+i]
+
+// A local declaration owns syntax IDs. An imported declaration owns table
+// codes. In both cases the arguments belong to the caller's walk.
+pkg bind(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ r pkg_pointer.Record,code uint,arg peer_refs.Source) uses mem:
+ if code==NO: return
+ kind uint=0;child=NO;slot=NO
+ n=0;start=NO
+ if r.params==NO:
+  if code<=tys.T_BYTES: return
+  p=&syms.shapes[code-tys.T_BYTES-1]
+  kind=p.kind;child=p.element
+  if kind==TE_NAMED&&child!=0&&child<=r.count: slot=r.args+child-1
+  n=p.parts.len
+ else:
+  t=&ctx.tys[code]
+  kind=t.kind
+  if kind==TE_NAMED:
+   for i..r.count:
+    if ctx.strs[r.params+i]==t.s {slot=r.args+i;break}
+  elif kind in TE_TUPLE,TE_GENERIC,TE_CLOSURE,TE_FNPTR:
+   n=t.b;start=t.a
+   child=t.c
+  else: child=t.a
+ if kind==TE_NAMED:
+  if slot==NO: return
+  prev=syms.arguments[slot]
+  if prev.ty==NO&&prev.scalar==0: syms.arguments[slot]=arg
+ elif kind in TE_ARRAY,TE_SLICE:
+  elem,raw,_=syms.element(ctx,sites,arg)
+  if !raw: bind(syms,ctx,sites,r,child,elem)
+ elif kind==TE_PTR:
+  if arg.ty==NO&&arg.init!=NO&&ctx.exprs[arg.init].kind==EK_ADDROF:
+   bind(syms,ctx,sites,r,child,sites[ctx.exprs[arg.init].a])
+  else: bind(syms,ctx,sites,r,child,syms.pointee(ctx,arg))
+ elif kind==TE_OPT:
+  bind(syms,ctx,sites,r,child,project(syms,ctx,arg,EK_COALESCE))
+ elif kind in TE_TUPLE,TE_GENERIC,TE_CLOSURE,TE_FNPTR:
+  callable=kind==TE_CLOSURE||kind==TE_FNPTR
+  if arg.ty!=NO:
+   a=ctx.tys[arg.ty]
+   if kind!=a.kind||n!=a.b: return
+   for i..a.b: bind(syms,ctx,sites,r,_part(syms,ctx,code,start,i),syms.project(ctx,arg,ctx.ids[a.a+i]))
+   if callable: bind(syms,ctx,sites,r,child,syms.project(ctx,arg,a.c))
+  elif arg.form==kind:
+   idx=arg.scalar-tys.T_BYTES-1
+   if syms.shapes[idx].parts.len!=n: return
+   for i..n: bind(syms,ctx,sites,r,_part(syms,ctx,code,start,i),syms.foreign(syms.shapes[idx].parts[i],arg.record))
+   if callable: bind(syms,ctx,sites,r,child,syms.foreign(syms.shapes[idx].element,arg.record))
+  elif arg.init!=NO&&callable:
+   e=ctx.exprs[arg.init]
+   if e.kind==EK_LAMBDA:
+    if n!=e.b: return
+    for i..e.b: bind(syms,ctx,sites,r,_part(syms,ctx,code,start,i),peer_refs.Source{ctx.lam_params[e.a+i].ty NO})
+    bind(syms,ctx,sites,r,child,syms.inferred.get(sites,e.c,e.d))
+    return
+   fid=syms.function(ctx,e) else return
+   f=ctx.fndecls[fid]
+   if n!=f.par_n: return
+   for i..f.par_n: bind(syms,ctx,sites,r,_part(syms,ctx,code,start,i),peer_refs.Source{ctx.params[f.par_s+i].ty NO})
+   src=if f.ret==NO: syms.inferred.result(sites,f) else: peer_refs.Source{f.ret NO}
+   bind(syms,ctx,sites,r,child,src)

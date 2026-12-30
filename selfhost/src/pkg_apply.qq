@@ -1,0 +1,151 @@
+/// Resolve the type of a call after visiting its arguments.
+import ast.*
+
+pkg field(w *peer_refs.Walk,ctx const *Ctx,id uint,call uint=NO) peer_refs.Source uses alloc mem:
+ with w
+ e=ctx.exprs[id]
+ src=pkg_pointer.receiver(ctx,sources,e.a)
+ if src.ty!=NO&&returns.len!=0&&returns[id-first]>tys.T_BYTES&&sites[id-first]!=peer_refs.FREE:
+  t=ctx.tys[src.ty]
+  if t.kind==TE_PTR: t=ctx.tys[t.a]
+  if t.kind==TE_GENERIC&&(t.s.len!=0||!symbols.is_type(ctx,t.s2)):
+   link=symbols.explicit(ctx,NO,t.a,t.b,src.record)
+   src=symbols.foreign(returns[id-first],link)
+  elif t.kind==TE_QUAL||t.kind==TE_NAMED&&!symbols.is_type(ctx,t.s)&&!peer_field_types.formal(w,ctx,t.s):
+   src=symbols.foreign(returns[id-first])
+ recv=if fn_idx==NO: "" else: ctx.fndecls[fn_idx].recv
+ symbols.field(ctx,sources,src,recv,e.s,call)
+
+pkg call(w *peer_refs.Walk,ctx const *Ctx,id uint,e Expr,base peer_refs.Source) peer_refs.Source uses alloc mem:
+ c=ctx.exprs[e.a]
+ src=peer_refs.Source{NO NO}
+ if w.sites[id-w.first]==peer_refs.FREE&&peer_field_types.sdk_factory(ctx,w.md,c):
+  return w.symbols.factory(ctx,w.sources,id)
+ if c.kind==EK_FIELD: src=field(w,ctx,e.a,id)
+ with w
+ if c.kind!=EK_FIELD&&sources[id].member&&fn_idx!=NO:
+  src=symbols.method(ctx,sources,peer_refs.Source{NO NO member=true},ctx.fndecls[fn_idx].recv,c.s,id)
+ elif c.kind!=EK_FIELD&&base.init!=NO: src=symbols.result(ctx,sources,base.init,e)
+ elif (c.kind==EK_IDENT&&sites[e.a-first]==peer_refs.FREE&&e.ival==1&&
+  tys.scalar_by_name(c.s)!=NO&&(returns.len==0||returns[e.a-first]==0)):
+  src.init=id
+  dst=TyExpr{kind=TE_NAMED s=c.s}
+  if pkg_view_cast.needs_mem(ctx,&symbols,sources,dst,ctx.cargs[e.d].val): sites[id-first]=peer_refs.MEM_CAST
+ if returns.len>0&&src.ty==NO&&src.init==NO&&src.scalar==0:
+  ref=if sites[id-first]==peer_refs.FREE: e.a else: base.init
+  if ref!=NO&&sites[ref-first]==peer_refs.FREE: src=pkg_shapes.invoke(&symbols,ctx,sources,returns[ref-first],e)
+ src
+
+pkg parameter(syms const *pkg_pointer.Symbols,ctx const *Ctx,expected peer_refs.Source,i uint) peer_refs.Source:
+ if expected.form in TE_CLOSURE,TE_FNPTR:
+  f=&syms.shapes[expected.scalar-tys.T_BYTES-1]
+  if i<f.parts.len: return syms.foreign(f.parts[i],expected.record)
+ if expected.ty!=NO:
+  f=ctx.tys[expected.ty]
+  if (f.kind in TE_CLOSURE,TE_FNPTR)&&i<f.b: return syms.project(ctx,expected,ctx.ids[f.a+i])
+ peer_refs.Source{NO NO}
+
+// A return leaves a branch without supplying its expression value.
+tail(ctx const *Ctx,sites const []peer_refs.Source,s,n uint) peer_refs.Source:
+ if n!=0:
+  st=ctx.stmts[ctx.ids[s+n-1]]
+  if st.kind==SK_EXPR: return sites[st.a]
+ peer_refs.Source{NO NO}
+
+// A diverging arm supplies no value. Keep the wider read-only qualification.
+_join(ctx const *Ctx,sites const []peer_refs.Source,a,b peer_refs.Source) peer_refs.Source:
+ if a.ty==NO&&a.init==NO&&a.scalar==0: return b
+ if b.ty==NO&&b.init==NO&&b.scalar==0: return a
+ if pkg_view_cast.prefer(ctx,sites,a,b): b else: a
+
+pkg branches(ctx const *Ctx,sites const []peer_refs.Source,e Expr) peer_refs.Source:
+ if e.kind==EK_IF:
+  b=ctx.ifs[e.a]
+  src=tail(ctx,sites,b.th_s,b.th_n)
+  for i..b.el_n:
+   el=ctx.elifs[b.el_s+i]
+   src=_join(ctx,sites,src,tail(ctx,sites,el.b_s,el.b_n))
+  return _join(ctx,sites,src,tail(ctx,sites,b.eb_s,b.eb_n))
+ src=peer_refs.Source{NO NO}
+ for i..e.c:
+  arm=ctx.arms[e.b+i]
+  src=_join(ctx,sites,src,tail(ctx,sites,arm.b_s,arm.b_n))
+ src
+
+// Bind an inferred result in its defining scope, including any enclosing
+// substitutions on nested fields. Reuse a shared argument only once per call.
+struct _Scope:
+ method,receiver uint
+ seen map.U64Map
+
+_Scope.close() uses alloc: seen.close()
+
+_Scope._actual(syms *pkg_pointer.Symbols,ctx const *Ctx,value peer_refs.Source) peer_refs.Source uses alloc:
+ if value.record!=0:
+  value.record=_record(syms,ctx,value.record)
+  return value
+ if value.ty==NO: return value
+ link=if value.member: receiver else: method
+ if link==0: return value
+ syms.project(ctx,peer_refs.Source{NO NO link},value.ty)
+
+_Scope._record(syms *pkg_pointer.Symbols,ctx const *Ctx,link uint) uint uses alloc:
+ if id=seen.get(link): return id
+ r=syms.records[link-1]
+ if r.outer!=0: r.outer=_record(syms,ctx,r.outer)
+ start=syms.arguments.len
+ for i..r.count: syms.arguments.push(peer_refs.Source{NO NO})
+ for i..r.count:
+  arg=syms.arguments[r.args+i]
+  actual=_actual(syms,ctx,arg)
+  syms.arguments[start+i]=actual
+ r.args=start
+ syms.records.push(r)
+ seen.set(link,syms.records.len)
+ syms.records.len
+
+pkg specialize(syms *pkg_pointer.Symbols,ctx const *Ctx,value peer_refs.Source,method,receiver uint) peer_refs.Source uses alloc:
+ if method==0: return value
+ if value.record==0: return syms.project(ctx,peer_refs.Source{NO NO method},value.ty)
+ use scope=_Scope{method receiver map.u64_new_fast()}
+ scope._actual(syms,ctx,value)
+
+pkg literal(ctx const *Ctx,n,id uint) uint:
+ if n>0&&id!=NO&&ctx.exprs[id].kind==EK_STRUCT: ctx.exprs[id].a else: NO
+
+// The same result syntax can acquire new arguments after a later
+// declaration is visited. Record indices alone change on every walk.
+struct _Compare:
+ records const []pkg_pointer.Record
+ arguments const []peer_refs.Source
+ seen map.U64Map
+_Compare.close() uses alloc: seen.close()
+
+_Compare._equal(a,b uint) bool uses alloc:
+ if a==b: return true
+ if a==0||b==0: return false
+ if other=seen.get(a): if other==b: return true
+ x=records[a-1];y=records[b-1]
+ if x.params!=y.params||x.count!=y.count||!_equal(x.outer,y.outer): return false
+ for i..x.count:
+  l=arguments[x.args+i];r=arguments[y.args+i]
+  if !_match(l,r): return false
+ seen.set(a,b)
+ true
+
+_same(a,b peer_refs.Source) bool:
+ (a.ty==b.ty&&a.init==b.init&&a.scalar==b.scalar&&a.member==b.member&&a.frozen==b.frozen&&
+  a.packed==b.packed&&a.captured==b.captured)
+
+// Factory calls append a new element slot on every visit.
+_Compare._match(a,b peer_refs.Source) bool uses alloc:
+ if !_same(a,b)||!_equal(a.record,b.record): return false
+ if a.container==b.container: return true
+ if a.container==0||b.container==0: return false
+ _match(arguments[a.container-1],arguments[b.container-1])
+
+pkg same_result(a,b peer_refs.Source,records const []pkg_pointer.Record,arguments const []peer_refs.Source) bool uses alloc:
+ if !_same(a,b): return false
+ if a.record==b.record&&a.container==b.container: return true
+ use cmp=_Compare{records arguments map.u64_new_fast()}
+ cmp._match(a,b)

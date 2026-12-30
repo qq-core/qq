@@ -1,0 +1,490 @@
+/// Classify package casts with the same rules as safety_chk.cast_needs_mem.
+/// A package is parsed one file at a time, before generic functions are instantiated.
+import ast.*
+
+// An inferred constant can depend on a later initializer. Evaluate each
+// once, repeating it after its dependencies if any were still pending.
+// An active initializer breaks an invalid cycle without growing the stack.
+pkg struct Constants: pending Vec<uint>,state Vec<byte>,last uint
+pkg Constants.close() uses alloc {pending.close();state.close()}
+
+pkg Constants.push(id,n uint) uses alloc:
+ if id==NO: return
+ if state.len==0: state.grow_zeros(n)
+ pending.push(id)
+
+pkg Constants.ready(id uint) bool uses alloc:
+ if state[id]==0: pending.push(id)
+ state[id]==2
+
+pkg Constants.next() ?uint:
+ while pending.len!=0:
+  end=pending.len-1
+  id=pending[end]
+  if state[id]==0:
+   last=id
+   state[id]=1
+   return id
+  pending.truncate(end)
+  if state[id]==1:
+   state[id]=2
+   if id!=last: return id
+ none
+
+pkg binding(sites const []peer_refs.Source,src peer_refs.Source) peer_refs.Source:
+ b=sites[src.init]
+ if b.ty==NO&&b.init==NO&&b.scalar==0: return src
+ b.frozen=src.frozen
+ b.packed=false
+ b
+
+_byte(ctx const *Ctx,syms const *pkg_pointer.Symbols,ty uint) bool:
+ t=ctx.tys[ty]
+ t.kind==TE_NAMED&&(t.s in "byte","u8")&&syms.lexical.slot(ty)==0
+
+_byte_item(ctx const *Ctx,syms const *pkg_pointer.Symbols,item peer_refs.Source) bool:
+ if item.ty==NO: item.scalar==tys.T_U8 else: _byte(ctx,syms,item.ty)
+
+_readonly(ctx const *Ctx,sites const []peer_refs.Source,id uint) bool:
+ if sites[id].frozen: return true
+ e=ctx.exprs[id]
+ // An inferred result may refer back to the same expression.
+ for _..sites.len:
+  if !(e.kind in EK_FIELD,EK_DEREF,EK_INDEX,EK_SLICE): return false
+  base=sites[e.a]
+  if base.ty!=NO:
+   t=ctx.tys[base.ty]
+   if t.kind in TE_PTR,TE_SLICE: return t.flag
+   if t.kind==TE_NAMED&&t.s=="str": return true
+  if base.form in TE_PTR,TE_SLICE: return base.readonly
+  if base.frozen: return true
+  e=ctx.exprs[if base.init==NO: e.a else: base.init]
+  if e.kind in EK_STR,EK_FSTR: return true
+  // An inferred pointer keeps the address expression that initialized it.
+  if e.kind==EK_ADDROF:
+   if sites[e.a].frozen: return true
+   e=ctx.exprs[e.a]
+ true
+
+pkg readonly(ctx const *Ctx,sites const []peer_refs.Source,src peer_refs.Source) bool:
+ if src.frozen: return true
+ if src.ty!=NO:
+  t=ctx.tys[src.ty]
+  return (t.kind in TE_PTR,TE_SLICE)&&t.flag
+ if src.form in TE_PTR,TE_SLICE: return src.readonly
+ if src.init==NO: return false
+ e=ctx.exprs[src.init]
+ if e.kind==EK_ADDROF: return _readonly(ctx,sites,e.a)
+ e.kind==EK_SLICE&&_readonly(ctx,sites,src.init)
+
+pkg builtin(name str) uint:
+ b=tys.builtin_id(name)
+ if b in tys.BI_CRC32_U8,tys.BI_CRC32_U32,tys.BI_CRC32_U64,tys.BI_BSWAP32: return tys.T_U32
+ if b in tys.BI_SIZEOF,tys.BI_ALIGNOF: return tys.T_U64
+ if b in tys.BI_POPCNT,tys.BI_CLZ,tys.BI_CTZ,tys.BI_BSWAP64,tys.BI_UMULH,tys.BI_ALIGN_UP: return tys.T_U64
+ 0
+
+pkg scalar(ctx const *Ctx,sites const []peer_refs.Source,id uint) uint:
+ _scalar(ctx,sites,sites[id],id)
+
+_scalar(ctx const *Ctx,sites const []peer_refs.Source,src peer_refs.Source,id uint=NO) uint:
+ if src.scalar!=0: return if src.scalar<=tys.T_BYTES: src.scalar else: NO
+ if src.ty!=NO:
+  t=ctx.tys[src.ty]
+  return if t.kind==TE_NAMED: tys.scalar_by_name(t.s) else: NO
+ if src.init!=NO: id=src.init
+ if id==NO: return NO
+ e=ctx.exprs[id]
+ if e.kind==EK_INT: return tys.T_U64
+ if e.kind==EK_CHAR: return tys.T_U8
+ if e.kind in EK_BOOL,EK_CHAINED,EK_IN: return tys.T_BOOL
+ if (e.kind==EK_BINARY&&e.a<=BO_GE)||(e.kind==EK_UNARY&&e.a==UO_NOT): return tys.T_BOOL
+ if e.kind==EK_UNARY&&e.a==UO_NEG&&ctx.exprs[e.b].kind==EK_INT: return tys.T_I64
+ if e.kind==EK_FLOAT: return tys.T_F64
+ if e.kind in EK_STR,EK_FSTR: return tys.T_STR
+ if e.kind==EK_FIELD&&e.s=="len": return tys.T_U64
+ if e.kind==EK_INDEX:
+  base=sites[e.a]
+  if base.ty!=NO:
+   t=ctx.tys[base.ty]
+   if t.kind==TE_NAMED&&(t.s in "str","bytes"): return tys.T_U8
+  elif base.init!=NO&&ctx.exprs[base.init].kind in EK_STR,EK_FSTR: return tys.T_U8
+ if e.kind==EK_CALL:
+  c=ctx.exprs[e.a]
+  if c.kind==EK_IDENT: return tys.scalar_by_name(c.s)
+ NO
+
+// A typed operand fixes the width of an untyped literal. The remaining
+// valid scalar pairs widen toward the larger primitive type.
+_operand(ctx const *Ctx,sites const []peer_refs.Source,a,b uint) uint:
+ if ctx.exprs[a].kind in EK_INT,EK_FLOAT: return b
+ if ctx.exprs[b].kind in EK_INT,EK_FLOAT: return a
+ if scalar(ctx,sites,a)<scalar(ctx,sites,b): b else: a
+
+pkg arithmetic(ctx const *Ctx,sites const []peer_refs.Source,id uint) peer_refs.Source:
+ e=ctx.exprs[id]
+ keep=peer_refs.Source{NO id}
+ if e.kind==EK_BINARY&&e.a<=BO_GE: return keep
+ if e.kind==EK_UNARY&&(e.a==UO_NOT||ctx.exprs[e.b].kind==EK_INT): return keep
+ item=e.b
+ if e.kind==EK_BINARY&&e.a!=BO_SHL&&e.a!=BO_SHR: item=_operand(ctx,sites,e.b,e.c)
+ n=scalar(ctx,sites,item)
+ if n==NO||n>=tys.T_STR: return keep
+ src=sites[item]
+ if src.ty==NO&&src.init==NO: src.init=item
+ src
+
+_array_item(ctx const *Ctx,sites const []peer_refs.Source,e Expr) uint:
+ elem=ctx.ids[e.a]
+ for i in 1..e.b: elem=_operand(ctx,sites,elem,ctx.ids[e.a+i])
+ elem
+
+_matches(ctx const *Ctx,syms *pkg_pointer.Symbols,sites const []peer_refs.Source,
+ id,to uint,widen bool=false) bool uses mem:
+ if to==NO: return false
+ item=sites[id]
+ if item.ty!=NO||item.form!=0: return syms.matches(ctx,item,to,widen)
+ t=ctx.tys[to]
+ e=ctx.exprs[if item.init==NO: id else: item.init]
+ if e.kind==EK_ARRAY&&t.kind==TE_ARRAY:
+  return !t.flag&&e.b==t.b&&e.b!=0&&_matches(ctx,syms,sites,_array_item(ctx,sites,e),t.a)
+ if e.kind==EK_STRUCT&&e.flag&&t.kind==TE_TUPLE&&e.c==t.b:
+  for i..e.c:
+   if !_matches(ctx,syms,sites,ctx.lfields[e.b+i].val,ctx.ids[t.a+i]): return false
+  return true
+ if e.kind==EK_LAMBDA&&(t.kind in TE_FNPTR,TE_CLOSURE):
+  if e.flag||t.flag||item.captured!=(t.kind==TE_CLOSURE)||t.error_contract!=0||e.b!=t.b: return false
+  for i..e.b:
+   p=peer_refs.Source{ctx.lam_params[e.a+i].ty NO}
+   if !syms.matches(ctx,p,ctx.ids[t.a+i]): return false
+  return _same_result(ctx,syms,sites,e.c,e.d,t.c)
+ if t.kind!=TE_NAMED||syms.lexical.slot(to)!=0: return false
+ k=scalar(ctx,sites,id)
+ if k!=NO: return k==tys.scalar_by_name(t.s)
+ di=syms.enum_value(ctx,sites,e)
+ di!=NO&&ctx.decls[di].name==t.s
+
+_pointer(ctx const *Ctx,syms *pkg_pointer.Symbols,sites const []peer_refs.Source,id uint,dst TyExpr) bool uses mem:
+ src=sites[id]
+ if src.form==TE_PTR: return src.readonly&&!dst.flag||!syms.matches(ctx,syms.pointee(ctx,src),dst.a)
+ if src.ty!=NO:
+  t=ctx.tys[src.ty]
+  if t.kind!=TE_PTR||(t.flag&&!dst.flag): return true
+  return !syms.matches(ctx,syms.project(ctx,src,t.a),dst.a)
+ e=ctx.exprs[if src.init==NO: id else: src.init]
+ if e.kind!=EK_ADDROF: return true
+ if !dst.flag&&_readonly(ctx,sites,e.a): return true
+ !_matches(ctx,syms,sites,e.a,dst.a)
+
+// For compatible numeric types, scalar order follows the widening order.
+// Arrays and pointers keep their wider read-only qualification.
+pkg prefer(ctx const *Ctx,sites const []peer_refs.Source,a,b peer_refs.Source) bool:
+ x=_scalar(ctx,sites,a)
+ y=_scalar(ctx,sites,b)
+ if x==tys.T_VOID: return true
+ if y==tys.T_VOID: return false
+ if numeric(x)&&numeric(y): return y>x
+ if x==tys.T_BYTES&&y==tys.T_STR: return true
+ if x==tys.T_STR&&y==tys.T_BYTES: return false
+ if a.ty!=NO&&b.ty!=NO:
+  left=ctx.tys[a.ty]
+  right=ctx.tys[b.ty]
+  if left.kind==TE_CLOSURE&&right.kind==TE_CLOSURE: return pkg_pointer.effects(left.s,right.s,true)
+ if b.ty!=NO&&ctx.tys[b.ty].kind==TE_OPT: return true
+ if a.ty!=NO&&ctx.tys[a.ty].kind==TE_OPT: return false
+ readonly(ctx,sites,b)||(a.ty==NO&&b.ty!=NO&&!readonly(ctx,sites,a))
+
+// A nonempty body occupies a distinct span of arena IDs. Its result
+// combines explicit returns with any value that reaches the end.
+struct _Body: value,head uint,src peer_refs.Source
+struct _Caller: decl,next uint
+pkg struct Results:
+ slots map.U64Map
+ bodies Vec<_Body>
+ callers Vec<_Caller>
+ queued Vec<byte>
+ pending Vec<uint>
+ value,current,cursor,read,end,round uint
+ globals bool
+
+pkg Results.close() uses alloc:
+ slots.close();bodies.close();callers.close()
+ queued.close();pending.close()
+
+pkg Results.begin() uint:
+ saved=value
+ value=NO
+ saved
+
+pkg Results.add(ctx const *Ctx,sites const []peer_refs.Source,id uint):
+ if id==NO: return
+ if value==NO||prefer(ctx,sites,sites[value],sites[id]): value=id
+
+Results._tail(ctx const *Ctx,sites const []peer_refs.Source,s,n uint):
+ if n==0: return
+ st=ctx.stmts[ctx.ids[s+n-1]]
+ if st.kind==SK_EXPR: add(ctx,sites,st.a)
+ elif st.kind==SK_TRUST: _tail(ctx,sites,st.a,st.b)
+ elif st.kind==SK_MATCH:
+  for i..st.c:
+   arm=ctx.arms[st.b+i]
+   _tail(ctx,sites,arm.b_s,arm.b_n)
+ elif st.kind==SK_IF:
+  d=ctx.ifs[st.a]
+  if d.eb_n==0: return
+  _tail(ctx,sites,d.th_s,d.th_n)
+  for i..d.el_n:
+   el=ctx.elifs[d.el_s+i]
+   _tail(ctx,sites,el.b_s,el.b_n)
+  _tail(ctx,sites,d.eb_s,d.eb_n)
+
+Results._slot(s uint) uint uses alloc mem:
+ if i=slots.get(s): return i
+ slots.set(s,bodies.len)
+ bodies.push(_Body{value=NO})
+ bodies.len-1
+
+// Index zero denotes module initializers. Each other entry is a
+// one-based declaration index relative to the current module.
+Results._queue(caller uint) uses alloc:
+ if caller==0 {globals=true;return}
+ if queued.len<=caller: queued.grow_zeros(caller+1)
+ if queued[caller]==0:
+  queued[caller]=1
+  pending.push(caller)
+
+pkg Results.finish(ctx const *Ctx,sites const []peer_refs.Source,s,n,saved uint) (uint,peer_refs.Source,peer_refs.Source) uses alloc mem:
+ if n==0 {value=saved;return (0,peer_refs.Source{NO NO},peer_refs.Source{NO NO})}
+ _tail(ctx,sites,s,n)
+ i=_slot(s)
+ src=if value==NO: peer_refs.Source{NO NO 0 tys.T_VOID} else: sites[value]
+ before=bodies[i].src
+ edge=bodies[i].head
+ if value!=bodies[i].value {changed(edge);edge=0}
+ bodies[i].value=value
+ bodies[i].src=src
+ value=saved
+ (edge,before,src)
+
+pkg Results.changed(edge uint) uses alloc:
+ while edge!=0:
+  link=callers[edge-1]
+  _queue(link.decl)
+  edge=link.next
+
+pkg Results.id(s uint) uint:
+ if i=slots.get(s): bodies[i].value else: NO
+
+pkg Results.get(sites const []peer_refs.Source,s,n uint) peer_refs.Source:
+ at=if n==0: NO else: id(s)
+ if at==NO: return peer_refs.Source{NO NO 0 tys.T_VOID}
+ src=sites[at]
+ if src.ty==NO&&src.init==NO&&src.scalar==0: src.init=at
+ src
+
+pkg Results.watch(f FnDecl) uses alloc mem:
+ if f.body_n==0: return
+ i=_slot(f.body_s)
+ head=bodies[i].head
+ // A retry can reveal a new callee, for example a returned function.
+ edge=head
+ while edge!=0:
+  link=callers[edge-1]
+  if link.decl==current: return
+  if round==0: break
+  edge=link.next
+ callers.push(_Caller{current head})
+ bodies[i].head=callers.len
+
+pkg Results.result(sites const []peer_refs.Source,f FnDecl) peer_refs.Source uses alloc mem:
+ watch(f)
+ get(sites,f.body_s,f.body_n)
+
+// Propagate changes to direct callers in bounded waves. Refresh module
+// initializers first, including when a reader is already in the queue.
+pkg Results.next(first,count uint) ?uint uses alloc:
+ if cursor<count:
+  cursor++
+  current=cursor
+ else:
+  if read==end:
+   if round>count||(!globals&&read==pending.len): return none
+   round++
+   if globals:
+    pending.clear()
+    queued.clear()
+    for j..cursor: _queue(j+1)
+   else:
+    for i in read..pending.len: pending[i-read]=pending[i]
+    pending.truncate(pending.len-read)
+   read=0;end=pending.len
+   if globals {globals=false;current=0;return NO}
+  current=pending[read]
+  read++
+  queued[current]=0
+ first+current-1
+
+_same_shape(syms const *pkg_pointer.Symbols,src peer_refs.Source,dst TyExpr,code uint) bool:
+ if src.scalar<=tys.T_BYTES||src.scalar!=code: return false
+ dst.kind==TE_QUAL||dst.kind==TE_NAMED&&!syms.names.has(dst.s)
+
+_same_result(ctx const *Ctx,syms *pkg_pointer.Symbols,sites const []peer_refs.Source,
+ s,n,to uint,record uint=0,code uint=0) bool uses mem:
+ src=syms.inferred.get(sites,s,n)
+ if to==NO||ctx.tys[to].kind==TE_VOID: return src.scalar==tys.T_VOID
+ if _same_shape(syms,src,ctx.tys[to],code): return true
+ if src.ty!=NO&&record!=0: return syms.matches(ctx,syms.project(ctx,peer_refs.Source{NO NO record},src.ty),to)
+ if n==0: return false
+ id=syms.inferred.id(s)
+ id!=NO&&_matches(ctx,syms,sites,id,to)
+
+_same_function(ctx const *Ctx,syms *pkg_pointer.Symbols,sites const []peer_refs.Source,
+ origin Expr,f FnDecl,to TyExpr,code uint) bool uses alloc mem:
+ if to.kind!=TE_FNPTR||f.par_n!=to.b||f.fallible!=(to.error_contract!=0): return false
+ if f.fallible:
+  errors=err_syntax.CallableErrors{f.ea_s f.ea_n f.es_s f.es_n f.has_err}
+  if !sigs_qual.same_error_sets(ctx,errors,ctx.callable_errors[(to.error_contract as uint)-1]): return false
+ base=peer_refs.Source{NO NO syms.signature(ctx,origin,f)}
+ for i..f.par_n:
+  arg=syms.project(ctx,base,ctx.params[f.par_s+i].ty)
+  if !syms.matches(ctx,arg,ctx.ids[to.a+i]): return false
+ if f.ret==NO:
+  syms.inferred.watch(f)
+  return _same_result(ctx,syms,sites,f.body_s,f.body_n,to.c,base.record,code)
+ syms.matches(ctx,syms.project(ctx,base,f.ret),to.c)
+
+_plain_enum(ctx const *Ctx,syms *pkg_pointer.Symbols,sites const []peer_refs.Source,id uint) bool uses mem:
+ src=sites[id]
+ if src.scalar>tys.T_BYTES: return syms.shapes[src.scalar-tys.T_BYTES-1].plain_enum
+ name=""
+ if src.ty!=NO:
+  t=ctx.tys[src.ty]
+  if t.kind==TE_NAMED: name=t.s
+  elif t.kind==TE_GENERIC&&t.s.len==0: name=t.s2
+ else:
+  e=ctx.exprs[if src.init==NO: id else: src.init]
+  value=syms.enum_value(ctx,sites,e)
+  if value==NO: return false
+  name=ctx.decls[value].name
+ if name.len==0: return false
+ di=syms.names.get(name) else return false
+ d=ctx.decls[di]
+ if d.kind!=DK_ENUM: return false
+ for i..d.d: if ctx.variants[d.c+i].f_n!=0: return false
+ true
+
+pkg numeric(t uint) bool: t>=tys.T_BOOL&&t<=tys.T_F64
+
+// Return NO for an ordinary call and none when the caller needs value
+// resolution. Record possible module names for the lexical pass.
+pkg numeric_operand(ctx const *Ctx,e const *Expr,owners *Vec<uint>,bare bool) ?uint uses alloc:
+ if e.kind==EK_CAST:
+  dst=&ctx.tys[e.a]
+  if dst.kind!=TE_NAMED||!numeric(tys.scalar_by_name(dst.s)): return none
+  return e.b
+ op=&ctx.exprs[e.a]
+ if op.kind==EK_GENERIC_REF: op=&ctx.exprs[op.a]
+ if op.kind==EK_FIELD:
+  if ctx.exprs[op.a].kind!=EK_IDENT: return none
+  owners.push(e.a)
+  return NO
+ if op.kind!=EK_IDENT: return NO
+ k=tys.scalar_by_name(op.s)
+ if k==NO {owners.push(e.a);return NO}
+ if !numeric(k)||e.ival!=1: return none
+ if bare: owners.push(e.a)
+ ctx.cargs[e.d].val
+
+// An integer can hold a pointer address. Other conversions out of
+// pointers, composite values and non-numeric scalars need memory.
+_value(ctx const *Ctx,syms *pkg_pointer.Symbols,sites const []peer_refs.Source,dst TyExpr,id uint) bool uses mem:
+ if dst.kind!=TE_NAMED: return true
+ k=tys.scalar_by_name(dst.s)
+ if !numeric(k):
+  if di=syms.names.get(dst.s): return ctx.decls[di].kind!=DK_IFACE
+  return true
+ if numeric(scalar(ctx,sites,id))||_plain_enum(ctx,syms,sites,id): return false
+ if pkg_pointer.pointer(ctx,sites,id): return k<tys.T_U8||k>tys.T_I64
+ true
+
+// A typed optional can wrap its exact payload. An erased function
+// address or a conversion inside that payload still requires memory.
+pkg cast(ctx const *Ctx,syms *pkg_pointer.Symbols,
+ sites const []peer_refs.Source,to,id,code uint) bool uses alloc mem:
+ dst=ctx.tys[to]
+ src=sites[id]
+ if dst.kind==TE_NAMED: if same=syms.lexical.same(src.ty,to): return !same
+ target=if dst.kind==TE_OPT: ctx.tys[dst.a] else: dst
+ if _same_shape(syms,src,target,code): return false
+ if src.ty==NO&&src.init!=NO:
+  origin=ctx.exprs[src.init]
+  name=if origin.kind==EK_GENERIC_REF: ctx.exprs[origin.a] else: origin
+  if fid=syms.function(ctx,name):
+   return !_same_function(ctx,syms,sites,origin,ctx.fndecls[fid],target,code)
+ if _matches(ctx,syms,sites,id,to,true): return false
+ if dst.kind in TE_OPT,TE_FNPTR:
+  if dst.kind==TE_OPT:
+   if ctx.exprs[id].kind==EK_NONE||_matches(ctx,syms,sites,id,dst.a,true): return false
+   inner=dst.a
+   while ctx.tys[inner].kind==TE_OPT: inner=ctx.tys[inner].a
+   target=ctx.tys[inner]
+   if inner!=dst.a&&target.kind==TE_CLOSURE: return !_matches(ctx,syms,sites,id,inner,true)
+   if (target.kind==TE_NAMED&&target.s=="str")||(target.kind==TE_SLICE&&target.flag):
+    elem,bounded=syms.container(ctx,syms.pointee(ctx,src))
+    if bounded: return if target.kind==TE_SLICE: !syms.matches(ctx,elem,target.a) else: !_byte_item(ctx,syms,elem)
+   if src.ty==NO&&src.init!=NO&&ctx.exprs[src.init].kind==EK_SLICE:
+    payload=ctx.tys[dst.a]
+    if scalar(ctx,sites,ctx.exprs[src.init].a)==tys.T_STR: return payload.kind!=TE_NAMED||payload.s!="str"
+    if payload.kind!=TE_SLICE||_readonly(ctx,sites,src.init)!=payload.flag: return true
+    elem,_,_=syms.element(ctx,sites,src)
+    return !syms.matches(ctx,elem,payload.a)
+   if src.ty==NO&&ctx.tys[dst.a].kind==TE_PTR:
+    e=ctx.exprs[if src.init==NO: id else: src.init]
+    if e.kind==EK_ADDROF:
+     return _readonly(ctx,sites,e.a)!=ctx.tys[dst.a].flag||!_matches(ctx,syms,sites,e.a,ctx.tys[dst.a].a)
+  return true
+ needs_mem(ctx,syms,sites,dst,id)
+
+pkg needs_mem(ctx const *Ctx,syms *pkg_pointer.Symbols,
+ sites const []peer_refs.Source,dst TyExpr,id uint) bool uses mem:
+ if syms.lexical.slot(sites[id].ty)!=0: return true
+ if dst.kind==TE_PTR: return _pointer(ctx,syms,sites,id,dst)
+ text=dst.kind==TE_NAMED&&dst.s=="str"
+ bytes_dst=dst.kind==TE_NAMED&&dst.s=="bytes"
+ if !text&&!bytes_dst&&dst.kind!=TE_SLICE: return _value(ctx,syms,sites,dst,id)
+ src=sites[id]
+ e=ctx.exprs[if src.init==NO: id else: src.init]
+ sliced=src.ty==NO&&e.kind==EK_SLICE
+ ro=_readonly(ctx,sites,if sliced: src.init else: id)
+ if sliced {id=e.a;src=sites[id]}
+ owner=syms.pointee(ctx,src)
+ item_type,bounded=syms.container(ctx,owner)
+ if bounded:
+  if !text&&!dst.flag&&(!sliced||ro): return true
+  if dst.kind==TE_SLICE: return !syms.matches(ctx,item_type,dst.a)
+  return !_byte_item(ctx,syms,item_type)
+ if src.form in TE_ARRAY,TE_SLICE:
+  elem,_,_=syms.element(ctx,sites,src)
+  ro=ro||src.readonly
+  if text||bytes_dst: return !_byte_item(ctx,syms,elem)||(bytes_dst&&ro)
+  return !syms.matches(ctx,elem,dst.a)||(ro&&!dst.flag)
+ if src.ty==NO:
+  a=ctx.exprs[if src.init==NO: id else: src.init]
+  if a.kind==EK_ARRAY&&a.b>0:
+   elem=_array_item(ctx,sites,a)
+   if text||bytes_dst: return scalar(ctx,sites,elem)!=tys.T_U8||(bytes_dst&&ro)
+   return !_matches(ctx,syms,sites,elem,dst.a)||(ro&&!dst.flag)
+  sc=scalar(ctx,sites,id)
+  if sc==tys.T_STR: return !text&&!(dst.kind==TE_SLICE&&dst.flag&&_byte(ctx,syms,dst.a))
+  if sc==tys.T_BYTES: return dst.kind==TE_SLICE&&!_byte(ctx,syms,dst.a)
+  return true
+ t=ctx.tys[src.ty]
+ if t.kind==TE_NAMED&&(t.s in "str","bytes"):
+  if text: return false
+  if bytes_dst: return t.s=="str"
+  return !_byte(ctx,syms,dst.a)||(t.s=="str"&&!dst.flag)
+ if !(t.kind in TE_ARRAY,TE_SLICE): return true
+ item=syms.project(ctx,owner,t.a)
+ ro=(t.kind==TE_SLICE&&t.flag)||ro
+ if text||bytes_dst: return !_byte_item(ctx,syms,item)||(bytes_dst&&ro)
+ !syms.matches(ctx,item,dst.a)||(ro&&!dst.flag)

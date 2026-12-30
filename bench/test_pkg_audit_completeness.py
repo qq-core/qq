@@ -14,7 +14,10 @@ from test_pkg_audit import _require
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _run(qq: Path, source: str, allow: str = "pure", check_first: bool = False, effect: str = ""):
+def _run(
+    qq: Path, source: str, allow: str = "pure", check_first: bool = False,
+    effect: str = "", helper: str = "", facade: str = "",
+):
     with tempfile.TemporaryDirectory(prefix="qq-pkg-audit-complete-") as td:
         root = Path(td).resolve()
         app = root / "app"
@@ -30,6 +33,9 @@ def _run(qq: Path, source: str, allow: str = "pure", check_first: bool = False, 
         (pkg / "qq.toml").write_text('name="fixture"\nversion="1.0.0"\n')
         lib = pkg / "lib.qq"
         lib.write_text(source)
+        for name, text in (("helper.qq", helper), ("facade.qq", facade)):
+            if text:
+                (pkg / name).write_text(text)
         env = dict(
             os.environ,
             TMPDIR=str(root),
@@ -68,6 +74,274 @@ def _pure(old: Path | None, new: Path, source: str, compile_check: bool = True):
         _require(rc == 0 and data["pkgs"][0]["uses"] == "pure", (qq, source, rc, data))
 
 
+def _pointer_effects(old: Path | None, new: Path):
+    import pkg_audit_pointers
+
+    pkg_audit_pointers.check(old, new, _denied, _pure, _run, _require)
+
+
+def _index_effects(old: Path | None, new: Path):
+    # Keep each raw pointer operation in its own package.
+    for source in (
+        "struct Row: data *byte\n_read(r Row) byte: r.data[0]",
+        "struct Row<T>: data T\n_read(r Row<*byte>): _=r.data[..1]",
+        "_read(b byte):\n p=&b\n _=p[0]",
+        "_read(s []*byte): _=s[..1][0][..1]",
+        "struct Row<T>: data []T\n_read(r Row<*byte>): _=r.data[0][0]",
+        "struct Row: data *byte\nRow.item() *byte: data\n_read(r Row): _=r.item()[0]",
+        "struct Buf: value uint\n_read(b Buf): _=(&b)[0]",
+        "_read(get Fn() *byte): _=get()[0]",
+        "struct Row<T>: p *T\n_read(ok bool,r Row<byte>,p *u8): _=(if ok: r.p else: p)[..1]",
+        "struct Row<T>: p ?T\n_read(r Row<*byte>):\n if p=r.p: _=p[0]",
+        "import std/vec as v\nstruct Row<T>: data *T\n_read(r Row<v.Vec<*byte>>): _=r.data[0][0]",
+    ):
+        _denied(old, new, source + "\n", "mem")
+
+    _denied(None, new, "struct Row<T>: p *byte\n_step(ok bool,r Row<byte>,p *byte): _=(if ok: r.p else: p)+1\n", "mem")
+    _pure(None, new, """import std/vec as v
+import std/time.*
+struct Row<T>: data *T
+read(r Row<v.Vec<byte>>,s Row<Buf>,items []*byte) byte:
+ q=r.data
+ _=q[..1]
+ _=s.data[0]
+ _=items[0]
+ q[0]
+_bounded(b Buf) byte: (&b)[0]
+_choose(ok bool,a,b Row<Buf>): _=(if ok: a.data else: b.data)[0]
+""")
+
+
+def _view_effects(old: Path | None, new: Path):
+    for source in (
+        "_read(s const []byte): _=s as []byte",
+        "take(p *byte) *byte: p\n_read(p *byte):\n f=take\n _=f(p)[0]",
+        "_read(n u32):\n a=[n]\n _=a[..] as bytes",
+        "_read(n uint):\n a=[n,n]\n _=a as []byte",
+        "_read(s str): _=s as bytes",
+        "_read(s []u32): _=s[..1] as []byte",
+        "_read(s str): _=s.len as *byte",
+        "_read(): _=sizeof(int) as *byte",
+        "_read():\n x=1\n _=(&x) as *byte",
+        "_read(a []byte):\n n=a.len\n _=(&n)[0]",
+        "_read(a const []byte): _=bytes(a)",
+        "_read(a str): _=str(a).ptr",
+        "_read(a const *Vec<byte>): _=a[..] as []byte",
+        "_read(p *byte):\n f=|| p\n _=f()[0]",
+        "load(p *byte) *byte!err: p\n_read(p *byte):\n q=load(p) !_ : p\n _=q[0]",
+        "struct R<T>: p T\nR<U>.get() U: p\n_read(r R<*byte>): _=r.get()[0]",
+        "_read(p const *int): _=(&*p) as *int",
+        "_read(s const []byte):\n p=&s[0]\n _=p as *byte",
+        "_read(ok bool,p *byte):\n q=if ok: return else: p\n _=q[0]",
+        "_read(ok bool,x byte,y *byte): _=(if ok: &x else: y)[0]",
+        "_read(ok bool,x const *byte,y *byte): _=(if ok: y else: x)[..1]",
+        "_read(ok bool,x,y []*byte): _=(if ok: x[..1] else: y[..1])[0][0]",
+        '_read(x int): _=f"{x}".ptr',
+        "_read(p ?*byte):\n while x=p:\n  _=x[0]\n  break",
+        "_read(a []*byte):\n for i,p in a: _=p[i]",
+        "pair(p *byte) (*byte,uint): (p,0)\n_read(p *byte):\n x,i=pair(p)\n _=x[i]",
+        "id<T>(p T) T: p\n_read(p *byte):\n f=id<*byte>\n _=f(p)[0]",
+        "struct R: p *byte\nR.data() *byte: p\nR._read(): _=data()[0]",
+        "struct R<T>: p T\nstruct S<T>: r R<T>\n_read(s S<*byte>): _=s.r.p[0]",
+    ):
+        _denied(old, new, source + "\n", "mem")
+
+    # A global already counts as state. Its initializer also determines the element type.
+    source = "_read():\n if q=slot: _=q[0]\nmut slot=read()\nread() ?*byte: none\n"
+    if old is not None:
+        rc, data = _run(old, source, allow="state")
+        _require(rc == 0 and data["pkgs"][0]["uses"] == "state", (rc, data))
+    _denied(None, new, source, "mem state")
+    _pure(None, new, """struct R<T>: p *T
+struct S<T>: r R<T>
+R<T>.data() *T: p
+id<T>(p *T) *T: p
+_copy(x str,v *Vec<byte>):
+ _=(&x[0]) as const *byte
+ _=v as const *Vec<u8>
+_read(s S<Buf>,r R<byte>,a const []byte,b []byte,items []*Buf):
+ n=b.len
+ i=n+1
+ _=(&i) as *uint
+ xs=[byte(1),byte(2)]
+ _=xs as []byte
+ _=(&n) as *uint
+ _=id(s.r.p)[0]
+ _=r.data() as const *u8
+ _=a as str
+ _=b as const []byte
+ _=(&a[0]) as const *byte
+ _=(&b[0]) as *byte
+ for x in items: _=x[0]
+""")
+    # A wildcard can provide a user record with a prelude name.
+    source = "import helper.*\n_read(b *Buf): _=b[0]\n"
+    for helper, want in (("value() int: 0", "pure"), ("struct Buf: n uint", "mem")):
+        rc, data = _run(new, source, "mem", True, "mem", helper + "\n")
+        _require(rc == 0 and data["pkgs"][0]["uses"] == want, (helper, rc, data))
+
+
+def _value_casts(old: Path | None, new: Path):
+    pair = "struct Pair<A,B>: x A,y B\nPair<B,A>.pick(): y\n_read(p Pair<uint,str>): _=p.pick() as "
+    _pure(None, new, pair + "str\n")
+    _denied(old, new, pair + "uint\n", "mem")
+    # The callee's uint is concrete even when the caller declares a parameter with that name.
+    _denied(None, new, "get() uint: 1\n_cast<uint>(): _=get() as ?uint\n_r(): _cast<str>()\n", "mem")
+    box = "struct B<T>: x ?T\nB<uint>.get() ?uint: x\nB<U>._read():\n if y=get(): _=y as "
+    _pure(None, new, box + "U\n_r(b B<str>): b._read()\n")
+    _denied(None, new, box + "word\n_r(b B<str>): b._read()\n", "mem")
+    _pure(None, new, "import std/ws_session as w\n_r(s const *w.Session): _=uint(s.closing())\n")
+    _pure(None, new, "const A=B+1\nconst B=C\nconst C=1\n_r(): _=word(A)\n")
+    for ty in ("Fn() uint", "?uint", "[]byte", "str", "bytes", "(int,uint)", "byte[2]"):
+        _denied(old, new, f"_read(x {ty}): _=x as uint\n", "mem")
+    for source in (
+        "struct R: n uint\n_read(x R): _=uint(x)",
+        "enum Choice: Empty, Value(uint)\n_read(x Choice): _=x as byte",
+        "_read(x *byte): _=bool(x)",
+        "_read(x uint): _=x as bytes",
+        "_read(s str): _=uint(s[..])",
+        "_read():\n f=|| 1\n _=f as uint",
+        "score(): 1\n_read(): _=score as fn()",
+        "score() uint!bad: fail bad\n_read(): _=score as fn() uint!other",
+    ):
+        _denied(old, new, source + "\n", "mem")
+    _denied(None, new, "score(f bool):\n if f: return uint(1)\n byte(2)\n_read(): _=score as fn(bool) byte\n", "mem")
+    _pure(None, new, """import std/str
+enum Kind: First, Last
+struct Item: n uint
+const DATA byte[_]=[1,2]
+score(): 1
+keep<T>(x T) T: x
+_read(x Kind,p *byte,it Item,cb Fn() uint,b *Buf):
+ _=byte(x)
+ _=Kind.Last as uint
+ _=Kind.Last as ?Kind
+ _=uint(p)
+ _=it as Item
+ _=cb as ?Fn() uint uses io
+ _=bool(it.n)
+ _=uint(str.count("aba","a"))
+ _=byte(popcnt(it.n))
+ _=b as ?str
+ _=DATA as byte[2]
+ _=keep(DATA) as []byte
+ _=score as fn() uint
+ _=keep<uint> as fn(uint) uint
+ _=(|| {_=1}) as fn()
+""")
+    for name in ("popcnt", "sizeof"):
+        source = f"import facade: {name}\n_read(): _=byte({name}(7))\n"
+        for want, body in (("pure", "uint: x"), ("mem", "Item: Item{x}")):
+            helper = f"struct Item: n uint\n{name}(x uint) {body}\n"
+            rc, data = _run(new, source, "mem", True, "mem", helper, f"pub import helper: {name}\n")
+            _require(rc == 0 and data["pkgs"][0]["uses"] == want, (helper, rc, data))
+    # Package summaries run on parsed files before the E124 array type check.
+    data = "const DATA=[byte(1),byte(2)]\n"
+    for use in ("DATA as bytes", "DATA as []byte", "DATA[..] as []byte"):
+        _denied(old, new, data + "_read(): _=" + use + "\n", "mem", compile_check=False)
+    _pure(None, new, data + "_read():\n a=DATA\n _=a as []byte\n _=DATA as str\n", compile_check=False)
+
+
+def _address_effects(old: Path | None, new: Path):
+    # Optional injection is pure only when the payload already has the target type.
+    data = "const DATA byte[2]=[1,2]\n"
+    for source in (
+        "_read(x uint): _=x as fn()",
+        "_read(cb fn()): _=cb as uint",
+        "_read(cb fn(u32) int): _=cb as fn(int) int",
+        "_read(p *byte): _=p as ?fn()",
+        "_read(p *byte): _=p as ?const *byte",
+        "_read(s str): _=s as ?[]byte",
+        "_read(s []byte): _=s[..] as ?[]uint",
+        "get<T>(f fn() T) T: f()\n_read(f fn() *byte): _=get(f)[0]",
+        "take(p *byte) *byte: p\napply<T>(f fn(*byte) T,p *byte) T: f(p)\n_read(p *byte): _=apply(take,p)[0]",
+        "struct Item<T>: p T\nstruct Box<T>: item *T\n_read(b Box<Item<*byte>>):\n with b.item\n _=p[0]",
+        "import std/vec as v\n_read(p *byte):\n a=v.filled(val=p,n=2)\n _=(&a)[0][0]",
+        "first<T>(a const []T) T: a[0]\n_read(a *Vec<const *byte>): _=first(a)[0]",
+        "import std/vec as v\n_read():\n b=v.new<word>()\n _=b[..] as []byte",
+        data + "_read(): _=DATA as bytes",
+        data + "_read(): _=DATA[..] as []byte",
+        data + "_read(): _=(&DATA[0]) as *byte",
+        "_read():\n x=(1,2)\n _=(&x)[0]",
+        "enum E: A, B\n_read():\n x=E.A\n _=(&x)[0]",
+        "_read():\n x=|| 3\n _=(&x)[0]",
+        "packed struct P: tag byte, x uint\n_read(p P): _=&p.x",
+        "packed struct P: tag byte, x uint\n_read(p *P):\n with p\n _=&x",
+        "struct H: x uint\npacked struct P: h H\n_read(p P): _=&p.h.x",
+    ):
+        _denied(old, new, source + "\n", "mem")
+
+    # Copying an array gives it fresh storage. An indirect field has its own alignment.
+    _pure(None, new, data + """struct H: x uint
+packed struct P: tag byte, h *H
+f(): _=0
+_read(p P,b *byte,cb fn()):
+ _=(&p.tag) as *byte
+ _=&p.h.x
+ _=b as ?*u8
+ _=none as ?*uint
+ _=cb as ?fn()
+ g=f
+ _=g as fn()
+ _=DATA as const []byte
+ a=DATA
+ _=a as []byte
+""")
+    _pure(None, new, """import std/str as s
+import std/vec as v
+first<T>(a const []T) T: a[0]
+_read(p *s.Buf,q *v.Vec<byte>,f fn(byte),items []byte):
+ _=first(p) as ?byte
+ _=first("abc") as ?byte
+ _=p as const *Buf
+ _=q as const *Vec<u8>
+ _=f as ?fn(u8)
+ _=items[..] as ?[]u8
+ b=s.buf_new()
+ a=v.new<byte>()
+ _=(&b)[..0]
+ _=(&a)[..0]
+""")
+
+
+def _payload_effects(old: Path | None, new: Path):
+    # A match binds fields in declaration order even when the constructor names them.
+    for source in (
+        "enum Page: Byte(*byte), Text(str)\n_read(v Page):\n match v:\n  .Byte(p): _=p[0]\n  .Text(s): _=s[0]",
+        "enum Item<T>: Take(T), Copy(T)\n_read(v Item<*byte>):\n match v:\n  .Take(p) | .Copy(p): _=p[..1]",
+        "enum Item<T>: Take(T), Copy(T)\n_read(p *byte):\n x=Item.Copy(p)\n match x:\n  .Take(q): _=q[0]\n  _: _=0",
+        "enum Item<T>: Pair(data T,n uint)\n_read(p *byte):\n x=Item.Pair(n=0,data=p)\n"
+        " match x:\n  Item.Pair(q,i): _=q[i]",
+        "enum Item<T>: Take(T)\n_read(p *byte):\n match Item<*byte>.Take(p):\n  .Take(q): _=q+1",
+        "first<T>(a []T) T: a[0]\n_read(a []*byte): _=first(a)[0]",
+        "struct Inner: p *byte\nstruct Outer: p []byte, child Inner\nOuter._read() byte:\n with self.child\n p[0]",
+    ):
+        _denied(old, new, source + "\n", "mem")
+
+    # Grant the outer pointer separately. The opened slice still has to pass --allow-effects pure.
+    opened = """struct Inner: p []byte
+struct Outer: p *byte, child Inner
+Outer._read() byte:
+ with self.child
+ p[0]
+"""
+    rc, data = _run(new, opened, check_first=True, effect="mem")
+    _require(rc == 0 and data["pkgs"][0]["uses"] == "pure", (opened, rc, data))
+
+    _pure(None, new, """enum Item<T>: Take(T), Empty
+first<T>(a []*T) *T: a[0]
+_bounded(a []*Buf,items []byte,n uint):
+ _=first(a)[0]
+ for i..n:
+  j=i
+  _=(&j) as const *uint
+ x=Item.Take(items)
+ match x:
+  .Take(q): _=q[0]
+  .Empty: _=0
+""")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -75,6 +349,13 @@ def main() -> None:
     args = parser.parse_args()
     old = args.old.resolve() if args.old is not None else None
     new = args.qq.resolve()
+
+    _pointer_effects(old, new)
+    _index_effects(old, new)
+    _view_effects(old, new)
+    _value_casts(old, new)
+    _address_effects(old, new)
+    _payload_effects(old, new)
 
     # 1. Previously missing host-effectful stdlib modules (metal, testing, web ABI, internal fs/sync/window modules).
     _denied(old, new, 'import std/metal\ntest "metal": _ = metal.available()\n', "io state")

@@ -156,7 +156,14 @@ _add_eff_list(sp *Pool, ctx const *Ctx, es, en uint, mask *uint, err *str) bool 
 
 struct _Ref: slot uint, owner,member str
 struct _Method: name str, argc uint
-struct AuditW: ctx const *Ctx, mid uint, mask uint, err str, sites []byte, refs Vec<_Ref>, methods Vec<_Method>
+struct AuditW:
+ ctx const *Ctx
+ mid,mask uint
+ err str
+ sites []byte
+ sources const []peer_refs.Source
+ refs Vec<_Ref>
+ methods Vec<_Method>
 AuditW.close() uses alloc:
  refs.close()
  methods.close()
@@ -243,6 +250,7 @@ _aw_ss(w *AuditW, s, n, d uint) uses alloc:
   sid = w.ctx.ids[s + i]
   if sid >= w.ctx.stmts.len: continue
   st = w.ctx.stmts[sid]; k = st.kind
+  if w.sources.len!=0&&pkg_pointer.stmt_mem(w.ctx,w.sources,st): w.mask|=EFF_MEM
   if k in SK_EXPR, SK_INCDEC, SK_WITH, SK_USE: _aw_e(w, st.a, d + 1)
   elif k == SK_DECL { if st.a != NO: _aw_ty(w, st.a, 0); if st.b != NO: _aw_e(w, st.b, d + 1) }
   elif k == SK_UNPACK: _aw_e(w, st.c, d + 1)
@@ -265,7 +273,7 @@ _aw_e(w *AuditW, id, d uint) uses alloc:
  if id == NO || id >= w.ctx.exprs.len || w.err.len > 0: return
  if d > 256 { w.err = "audit_depth"; return }
  ex = w.ctx.exprs[id]; k = ex.kind
- if (k in EK_INDEX,EK_SLICE)&&(w.sites[id] in peer_refs.RAW_PTR,peer_refs.LOCAL_PTR): w.mask|=EFF_MEM
+ if w.sources.len!=0&&pkg_pointer.expr_mem(w.ctx,w.sources,ex,w.sites[id]): w.mask|=EFF_MEM
  if k == EK_UNARY: _aw_e(w, ex.b, d + 1)
  elif k == EK_CAST { _aw_ty(w, ex.a, 0); _aw_e(w, ex.b, d + 1) }
  elif k == EK_BINARY { _aw_e(w, ex.b, d + 1); _aw_e(w, ex.c, d + 1) }
@@ -299,11 +307,52 @@ _aw_e(w *AuditW, id, d uint) uses alloc:
  elif k == EK_GENERIC_REF: _aw_e(w, ex.a, d + 1)
  elif k == EK_LAMBDA: _aw_ss(w, ex.c, ex.d, d + 1)
 
+// A name-only pass can prove numeric conversions from declared types
+// and literals. Any unresolved operand needs the full value walk.
+_names(ctx const *Ctx,m Mod,graph *pkg_forward.Index,data pkg_forward.Sources) Vec<byte> uses io alloc mem:
+ external=pkg_forward.external(ctx,m) else return vec.new<byte>()
+ arithmetic=false
+ use operands=vec.new<uint>()
+ use owners=vec.new<uint>()
+ independent=m.imp_n==0
+ // Unqualified names can refer to imports only through a wildcard or a list.
+ bare=false
+ for i in m.imp_s..m.imp_s+m.imp_n: if ctx.imports[i].kind!=IK_NONE: bare=true
+ for i..ctx.exprs.len:
+  e=&ctx.exprs[i]
+  if e.kind in EK_ADDROF,EK_DEREF,EK_INDEX,EK_SLICE: return vec.new<byte>()
+  if e.kind==EK_BINARY&&(e.a in BO_ADD,BO_SUB): arithmetic=true
+  if e.kind==EK_FIELD:
+   if e.s=="ptr": return vec.new<byte>()
+   independent=false
+  elif e.kind in EK_CAST,EK_CALL:
+   if e.kind==EK_CALL: independent=false
+   id=pkg_view_cast.numeric_operand(ctx,e,&owners,bare) else return vec.new<byte>()
+   if id!=NO: operands.push(id)
+ if independent&&operands.len==0: return vec.zeros<byte>(ctx.exprs.len)
+ if operands.len>0:
+  for i in m.decl_s..m.decl_s+m.decl_n:
+   d=&ctx.decls[i]
+   if (d.kind in DK_STRUCT,DK_ENUM)&&d.b!=0: return vec.new<byte>()
+   if d.kind==DK_FN:
+    fd=&ctx.fndecls[d.a]
+    if fd.tp_n!=0||fd.rtp_n!=0: return vec.new<byte>()
+ use sites=peer_refs.bindings(ctx,m,0,ctx.exprs.len,summary=true,skip_bare=!bare,arithmetic=arithmetic)
+ if sites.len==0||graph.needs_values(ctx,m,sites[..],owners[..],external,arithmetic,data): return vec.new<byte>()
+ for id in operands:
+  k=ctx.exprs[id].kind
+  if k in EK_CHAR,EK_BOOL,EK_INT,EK_FLOAT: continue
+  if k!=EK_IDENT||sites[id]!=peer_refs.NUMBER: return vec.new<byte>()
+ sites.take()
+
 _audit_mod(sp *Pool, ctx const *Ctx, mid uint, mask *uint, err *str, graph *pkg_forward.Index, data pkg_forward.Sources) bool uses io alloc mem:
  md = ctx.mods[mid]
  // Package audit parses each file in its own arena.
- use slots=peer_refs.bindings(ctx,md,0,ctx.exprs.len,true)
- use w = AuditW{=ctx mid=mid mask=*mask sites=slots[..]}
+ use names=_names(ctx,md,graph,data)
+ n=if names.len==0: ctx.exprs.len else: 0
+ use sources=vec.filled<peer_refs.Source>(n,peer_refs.Source{NO NO})
+ use slots=if n==0: names.take() else: graph.bindings(ctx,md,0,n,sources[..],data)
+ use w=AuditW{=ctx mid=mid mask=*mask sites=slots[..] sources=sources[..]}
  ok = true
  for di..md.decl_n:
   dl = ctx.decls[md.decl_s + di]
@@ -366,6 +415,7 @@ audit_effects(sp *Pool, pkg_dir str, err *str, graph *pkg_forward.Index, data pk
  if sdir.len == 0: return ""
  files = vec.new<str>()
  if !pkg_cache.collect_qq(sp, sdir, &files, err): return ""
+ if files.len>1: graph.catalog(graph.current,sdir,&files)
  buf=str.buf_new()
  mask = 0
  for i..files.len:
@@ -377,8 +427,11 @@ audit_effects(sp *Pool, pkg_dir str, err *str, graph *pkg_forward.Index, data pk
   ctx = ctx_new(); ctx.silent = true
   fi = ctx.files.len; ctx.files.push(File{path=fp =src})
   toks=lex.lex_vec(&ctx,fi,src)
+  // Reserve the main parser arenas once for large package files.
+  ctx.exprs.reserve(toks.len/2);ctx.stmts.reserve(toks.len/8)
   mid = prs.parse_module(&ctx, str.path_stem(fp), fi, toks)
   if ctx.errs > 0 { *err = join2(sp, "parse_err:", path_base(fp)); return "" }
+  if files.len>1: graph.scanned(&ctx,ctx.mods[mid])
   if !_audit_mod(sp, &ctx, mid, &mask, err, graph, data): return ""
   if out = sigs: _collect_sigs(sp, &ctx, ctx.mods[mid], out)
  eff_fmt(sp, mask)
