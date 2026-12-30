@@ -125,6 +125,7 @@ Search.scan(path str,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query,rep
  input=Input{=file check_mark=repo}
  key=q.needle.as_str()
  found=if key.len!=0: fixed_hits(&input,block,key)? else: _regex_hits(&input,block[..],wide,&q.pattern)?
+ input.file.close_checked() !write: fail read
  hits=found else return
  if hits!=0:
   output.push(path)

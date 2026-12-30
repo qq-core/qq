@@ -1,4 +1,4 @@
-"""Check worker startup and search output across aliased paths."""
+"""Check worker startup, input errors and redirected search output."""
 import os
 from pathlib import Path
 import re
@@ -38,6 +38,24 @@ class WorkerTest(unittest.TestCase):
                     subprocess.run(cmd, cwd=root, stdout=stream, timeout=10, check=True)
                 self.assertEqual(output.read_bytes(), data + b"./input\0001\n")
                 output.write_bytes(data)
+
+    @unittest.skipUnless(STRACE, "needs strace")
+    def test_close_error_discards_the_file_result(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            tree = root / "tree"
+            tree.mkdir()
+            source, trace = tree / "file", root / "trace"
+            args = [STRACE, "-f", "-qq", "--kill-on-exit", "-o", trace, "-P", source,
+                    "-e", "trace=close", "-e", "inject=close:error=EIO:when=1"]
+            for mode, data in (("fixed", b"match\n"), ("regex", b"match\n\0")):
+                with self.subTest(mode=mode):
+                    source.write_bytes(data)
+                    result = subprocess.run([*args, self.exe, "4", mode, "match"], cwd=tree,
+                                            capture_output=True, timeout=10)
+                    self.assertRegex(trace.read_text(), r"close\(\d+\)\s+= -1 EIO .*INJECTED")
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(result.stdout, b"")
 
     @unittest.skipUnless(STRACE, "needs strace")
     def test_caller_searches_only_after_peers_start(self):
