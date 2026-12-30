@@ -19,9 +19,7 @@ pkg plain_value(sm *Sema,ty,depth uint) bool:
  true
 
 _storage(sm *Sema,ty uint) bool:
- if ty>=sm.tys.len: return false
- elem=sm.vec_buf_elem(ty)
- plain_value(sm,elem,3)
+ ty<sm.tys.len&&plain_value(sm,sm.vec_buf_elem(ty),3)
 
 _local(sm *Sema,id uint) bool:
  id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_IDENT&&sm.einfo[id].rk==RK_LOCAL
@@ -55,35 +53,39 @@ _frame(sm *Sema,fid,src,dst,target uint) bool:
  scfg_sum_stability.stable(sm,fid,src)&&scfg_sum_stability.stable_at(sm,fid,dst,target)
 
 // A false result cannot have reached the store followed by a literal true.
-_tail(sm *Sema,fid,id,src,s,order uint) uint:
- f=sm.fns[fid];pos=f.body_s+f.body_n-1;st=sm.ctx.stmts[sm.ctx.ids[pos]]
+_tail(sm *Sema,fid,pos,id,src,s,order uint) uint:
+ st=sm.ctx.stmts[sm.ctx.ids[pos]]
  relay=st.kind==SK_GUARD&&st.a==id
  if st.kind==SK_IF:
   d=sm.ctx.ifs[st.a];relay=d.cond==id&&!d.has_bind&&d.th_n==0&&d.el_n==0
  if relay: return if order==_SUCCESS&&_param(sm,src,s): _FINAL else: 0
- if !_buffer_view(sm,src,s): return 0
- if st.kind==SK_EXPR&&st.a==id: return _FINAL
- if f.body_n<2||!(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return 0
- e=sm.ctx.exprs[st.a]
- if e.kind!=EK_BOOL||!e.flag: return 0
- prev=sm.ctx.stmts[sm.ctx.ids[pos-1]]
- if prev.kind==SK_EXPR&&prev.a==id: _SUCCESS else: 0
+ if st.kind==SK_EXPR&&st.a==id: return if _buffer_view(sm,src,s): _FINAL else: 0
+ if sm.fns[fid].body_n<2||!(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return 0
+ if sm.ctx.exprs[st.a].kind!=EK_BOOL||!sm.ctx.exprs[st.a].flag: return 0
+ prev=&sm.ctx.stmts[sm.ctx.ids[pos-1]]
+ if prev.kind==SK_EXPR&&prev.a==id&&_buffer_view(sm,src,s): _SUCCESS else: 0
+
+_terminal(sm *Sema,fid,d,s,src uint) uint:
+ if d==0||s==0||d==s||src>=sm.einfo.len: return NO
+ f=&sm.fns[fid]
+ if d>f.par_n||s>f.par_n||f.body_n==0||f.req_n!=0||f.ens_n!=0: return NO
+ f.body_s+f.body_n-1
 
 pkg direct_order(sm *Sema,fid,d,s,dst,src uint) uint:
- if d==0||s==0||d==s||dst>=sm.einfo.len||src>=sm.einfo.len||sm.einfo[dst].ty!=T_STR: return 0
- f=sm.fns[fid]
- if d>f.par_n||s>f.par_n||f.body_n==0||f.req_n!=0||f.ens_n!=0: return 0
+ if dst>=sm.einfo.len||sm.einfo[dst].ty!=T_STR: return 0
+ pos=_terminal(sm,fid,d,s,src)
+ if pos==NO: return 0
+ st=&sm.ctx.stmts[sm.ctx.ids[pos]]
+ if st.kind!=SK_ASSIGN||st.b!=AO_SET||st.a!=dst||st.c!=src: return 0
  ex=sm.ctx.exprs[dst]
  if ex.kind!=EK_DEREF||!_param(sm,ex.a,d)||!_buffer_view(sm,src,s): return 0
- st=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]
- if st.kind!=SK_ASSIGN||st.b!=AO_SET||st.a!=dst||st.c!=src: return 0
  if _frame(sm,fid,s,d,ex.a): _FINAL else: 0
 
 pkg store_order(sm *Sema,fid,call uint,parent ScfgStoreEdge,d,s,dst,src uint) uint:
- if call==NO||d==0||s==0||s==d||src>=sm.einfo.len||!_param(sm,dst,d): return 0
- f=sm.fns[fid]
- if d>f.par_n||s>f.par_n||f.body_n==0||f.req_n!=0||f.ens_n!=0||!_storage(sm,sm.einfo[dst].ty): return 0
- order=_tail(sm,fid,call,src,s,parent.order)
+ if call==NO||!_param(sm,dst,d): return 0
+ pos=_terminal(sm,fid,d,s,src)
+ if pos==NO||!_storage(sm,sm.einfo[dst].ty): return 0
+ order=_tail(sm,fid,pos,call,src,s,parent.order)
  if order==0||resolved_callee_fid(sm,call)!=parent.fid||parent.fid>=sm.fns.len: return 0
  ex=sm.ctx.exprs[call];callee=sm.fns[parent.fid]
  if ex.ival!=callee.par_n||callee.fallible||callee.err_n!=0: return 0
@@ -100,7 +102,7 @@ pkg store_order(sm *Sema,fid,call uint,parent ScfgStoreEdge,d,s,dst,src uint) ui
   // A helper may also receive a stale view through a second argument.
   if _local(sm,a)&&plain_value(sm,sm.einfo[a].ty,1):
    if sm.einfo[a].ty!=T_STR: continue
-   lid=sm.einfo[a].r1
+   lid=sm.einfo[a].r1;f=&sm.fns[fid]
    if lid<f.par_n&&sm.fparams[f.par_s+lid].ty==T_STR&&scfg_sum_stability.stable_binding(sm,fid,lid+1): continue
   e=sm.ctx.exprs[a]
   if e.kind==EK_ADDROF&&_local(sm,e.a):
@@ -255,18 +257,15 @@ _fresh_buffer(sm *Sema,cfg const *Scfg,sum const *ScfgSum,call,addr,src,dst uint
     if !(sm.ctx.exprs[sm.ctx.cargs[ex.d+j].val].kind in EK_STR,EK_INT): return false
    fresh=true;continue
   if fresh:
+   if st.kind==SK_EXPR:
+    ex=sm.ctx.exprs[st.a]
+    if ex.kind==EK_CALL&&ex.ival==1&&sm.ctx.exprs[sm.ctx.cargs[ex.d].val].kind==EK_STR:
+     fld=sm.ctx.exprs[ex.a]
+     if fld.kind==EK_FIELD&&_local(sm,fld.a)&&sm.einfo[fld.a].r1==lid:
+      if scfg_temp_view.buffer_push(sm,resolved_callee_fid(sm,st.a),fld.a): continue
    read=_observation(sm,lid,st)
-   if read!=NO:
-    if !scfg_sum_stability.unused(sm,lid,pos,read): return false
-    continue
-  if st.kind==SK_EXPR:
-   ex=sm.ctx.exprs[st.a]
-   if fresh&&ex.kind==EK_CALL&&ex.ival==1&&sm.ctx.exprs[sm.ctx.cargs[ex.d].val].kind==EK_STR:
-    fld=sm.ctx.exprs[ex.a];id=resolved_callee_fid(sm,st.a)
-    if fld.kind==EK_FIELD&&_local(sm,fld.a)&&sm.einfo[fld.a].r1==lid&&id<sm.fns.len:
-     g=sm.fns[id]
-     if g.recv!=NO&&g.name=="push"&&safety_util.std_short_name(sm.ctx,g.module)=="str": continue
-  if fresh&&!scfg_sum_stability.unused(sm,lid,pos,addr)&&!_prior_publication(sm,cfg,sum,pos,lid,src,dst): return false
+   if scfg_sum_stability.unused(sm,lid,pos,if read==NO: addr else: read): continue
+   if read!=NO||!_prior_publication(sm,cfg,sum,pos,lid,src,dst): return false
  fresh&&scfg_sum_stability.unused(sm,lid,prefix.position,addr)
 
 // Materialize just the newly published view. Leave the source and all previous views invalidated.
