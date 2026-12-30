@@ -145,6 +145,41 @@ def exercise(qq, root):
     print("optimizer replay agrees with fresh x86-64 output across relocation, edits and record repair")
 
 
+def edited_parts(qq, root):
+    from test_mod_cache_x64 import BuildTrial, baseline, compare
+
+    trial = BuildTrial(root, qq)
+    helpers = "".join(f"step{i}(x uint) uint: x+side.delta()+{i}\n" for i in range(64))
+    calls = "".join(f" x=step{i}(x)\n" for i in range(64))
+    change(trial.main, "import core\nimport side\nlookup() uint:\n a uint[2]=[7,13]\n a[core.offset()]\n"
+           "check() uint:\n x=0\n" + calls + " lookup()+x%256\n" + helpers)
+    side = root / "side.qq"
+    change(side, "delta() uint: 0\n")
+    change(trial.core, "offset() uint: 0\n")
+    record, before = baseline(trial)
+    bank, = trial.cache.rglob("*.x64opt")
+    seed = requests(bank)
+    os.utime(bank, ns=(0, 0))
+    change(trial.core, "offset() uint: 1\n")
+    after = compare(trial, record, before)
+    require(bank.stat().st_mtime_ns == 0 and requests(bank) == seed, "a native edit rewrote the optimizer bank")
+    # A changed bounds proof forces full emission even for a small edit.
+    change(trial.core, "offset() uint: 2\n")
+    trap = compare(trial, record, after)
+    require(trap[2][2] == b"qq trap 0x05 (bounds) at main.qq:5\n", trap[2])
+    full = requests(bank)
+    require(seed < full, "full emission did not update the optimizer bank")
+    # An unchanged proof can still leave many new optimizer requests.
+    change(trial.core, "offset() uint: 0\n")
+    change(side, "delta() uint: 1\n")
+    many = compare(trial, record, trap)
+    require(full < requests(bank), "a large edit did not update the optimizer bank")
+    bank.unlink()
+    change(side, "delta() uint: 2\n")
+    compare(trial, record, many)
+    require(requests(bank) - full, "a native edit did not restore the missing optimizer bank")
+
+
 def check_interpreted(qq, root):
     source, output, cache = root / "guest.qq", root / "interpreted", root / "guest-cache"
     change(source, "main() uint: 7\n")
@@ -178,6 +213,8 @@ def main():
         root = Path(temp).resolve()
         exercise(args.qq, root)
         check_interpreted(args.qq, root)
+    with tempfile.TemporaryDirectory(prefix="qq-x64-parts-") as temp:
+        edited_parts(args.qq, Path(temp).resolve())
 
 
 if __name__ == "__main__":

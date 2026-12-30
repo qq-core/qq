@@ -11,11 +11,11 @@ _HEAD=12
 _KIND="x64opt"
 
 pkg struct Memo:
- enabled,dirty bool
+ enabled bool
  bank,shape bytes.Writer
  index map.U64Map
  moves Vec<word>
- rows uint
+ rows,publish_after uint
 
 pkg Memo.close() uses alloc:
  index.close()
@@ -48,12 +48,13 @@ pkg open(sp *Pool,key str,directory const *check_cache.Entry) Memo uses io alloc
  if n=_index(old.as_str(),&m.index):
   m.bank=bytes.Writer{buf=old.take()}
   m.rows=n
+  m.publish_after=m.bank.len()
  else:
   m.index.clear()
  m
 
 pkg publish(sp *Pool,key str,directory const *check_cache.Entry,m const *Memo) uses io alloc mem:
- if m.dirty: mod_cache_io.write(sp,key,_KIND,m.bank.as_str(),directory)
+ if m.bank.len()>m.publish_after: mod_cache_io.write(sp,key,_KIND,m.bank.as_str(),directory)
 
 // The current byte stream, instruction descriptors and ordered relocation
 // locations determine the optimizer's behavior. Relocation values stay live.
@@ -148,7 +149,6 @@ pkg Memo.save(a const *Asm,request str) uses alloc:
  bank.str(text)
  for i..moves.len: bank.u32_le(moves[i] as uint)
  rows++
- dirty=true
 
 _key(sp *Pool,sm const *tys.Sema,entry uint,unchecked bool) str uses io alloc mem:
  if entry>=sm.fns.len||sm.fns[entry].file>=sm.ctx.files.len: return ""

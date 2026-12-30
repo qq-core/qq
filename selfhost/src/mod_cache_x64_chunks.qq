@@ -21,6 +21,9 @@ pkg Parts.close() uses alloc:
  output.close()
 
 _reader(g *XGen) Parts uses alloc:
+ // Keep new optimizer entries available in memory. On an edit, rewrite
+ // the bank only for growth above 1/16, at most 17 payload bytes per new byte.
+ if g.sm.reach_state.origin.edited: g.optimizer.publish_after+=g.optimizer.publish_after/16
  p=&g.sm.reach_state.parts
  raw=mem.replace(&p.raw,str.buf_new())
  choices=if g.mir_checks: mod_cache_x64_choices.open(raw.as_str(),g.sm.reach_state.origin.functions)
