@@ -1,7 +1,4 @@
 import ast
-import chk
-import lex
-import prs
 import mir2/ir
 import mir2/storage
 import mir2/types
@@ -28,18 +25,12 @@ test "MirV2 binds a fresh option payload on each loop iteration":
 
 _check(src str,looped bool) uses alloc mem:
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="optional.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="optional.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
  use layouts=storage.Storage{}
- use body=ir.Mir{}
- assert(mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&body,&layouts))
- assert(verify.check_body(&body,&table,sm.main_fn,&layouts)==none)
+ fid=sm.main_fn
+ use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
  header=if looped: body.blocks[0].term.yes.target else: 0
  term=body.blocks[header].term
  assert(term.kind==ir.OPT_BRANCH&&body.code[term.value].op==ir.CAPTURE)
@@ -59,4 +50,4 @@ _check(src str,looped bool) uses alloc mem:
   resume=body.blocks[no.term.yes.target]
   assert(resume.term.kind==ir.JUMP&&resume.term.yes.target==term.yes.target)
  body.blocks[header].term.no=term.yes
- assert(verify.check_body(&body,&table,sm.main_fn,&layouts)!=none)
+ assert(verify.check_body(&body,&funcs.table,sm.main_fn,&layouts)!=none)

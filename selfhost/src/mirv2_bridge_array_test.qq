@@ -1,11 +1,7 @@
 import ast
-import chk
-import lex
-import prs
 import mir2/ir
 import mir2/storage
 import mir2/types
-import mir2/verify
 
 test "MirV2 replays nested array indices across a fallible call":
  src=r"index(i i8) i8: i
@@ -19,21 +15,14 @@ visit(i i8,ok bool) int!missing:
 main() int!missing: visit(0,true)?
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="array.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="array.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
  checked=false
- for fid,needed in live.fn_live:
+ for fid,needed in funcs.live.fn_live:
   if !needed||sm.fns[fid].name!="visit": continue
-  use body=ir.Mir{}
   use layouts=storage.Storage{}
-  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body,&layouts))
-  assert(verify.check_body(&body,&table,fid,&layouts)==none)
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
   assert(body.calls.len==3)
   for i in 0..2: assert(sm.fns[body.calls[i].callee].name=="index")
   entry=body.blocks[0]
@@ -90,18 +79,12 @@ test "MirV2 shares a named range inside each branch and checks every index":
  window[1]+window[0]
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="window.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
- use body=ir.Mir{}
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="window.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
  use layouts=storage.Storage{}
- assert(mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&body,&layouts))
- assert(verify.check_body(&body,&table,sm.main_fn,&layouts)==none)
+ fid=sm.main_fn
+ use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
  ranges=0
  indices=0
  for inst in body.code:

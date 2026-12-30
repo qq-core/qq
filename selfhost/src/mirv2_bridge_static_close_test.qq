@@ -1,9 +1,5 @@
 import ast
-import lex
-import prs
-import chk
 import mir2/ir
-import mir2/verify
 import mir2/storage: Storage
 
 enum Case: fields,transfers,flags,moves,outer
@@ -120,15 +116,11 @@ _transfers(body const *ir.Mir) uses alloc:
 
 _lower(src str,expect Case) uses alloc mem:
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="owned.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="owned.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
  _check(&sm,expect)
 
 _check(sm *tys.Sema,expect Case) uses alloc mem:
- drop_emit.materialize_views(sm)
  use live=reach.compute(sm,sm.main_fn,false)
  use scalar=mirv2_bridge_calls.declare(sm,live.fn_live[..])
  assert(mirv2_bridge_calls.entry(&scalar,sm.main_fn)==none)
@@ -150,9 +142,7 @@ _check(sm *tys.Sema,expect Case) uses alloc mem:
  assert(!mirv2_bridge.lower_body(sm,sm.main_fn,&table,&absent))
  for fid,needed in live.fn_live:
   if !needed: continue
-  use body=ir.Mir{}
-  assert(mirv2_bridge.lower_body(sm,fid,&table,&body,&layouts))
-  assert(verify.check_body(&body,&table,fid,&layouts)==none)
+  use body=mirv2_bridge_fixture.lower(sm,fid,&table,&layouts)
   if fid!=sm.main_fn: continue
   if expect==.transfers: _transfers(&body)
   else: _invoke(&body,expect==.moves)

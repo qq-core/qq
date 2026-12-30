@@ -1,9 +1,5 @@
 import ast
-import chk
-import lex
-import prs
 import mir2/ir
-import mir2/verify
 
 // Mixed bound widths and a second inclusive stop require separate edges.
 test "MirV2 replays ordered counted bounds and the inclusive step":
@@ -24,20 +20,13 @@ count(x,y uint) uint:
 main() int: count(2,4) as int
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="range.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="range.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
  checked=false
- for i,needed in live.fn_live:
+ for i,needed in funcs.live.fn_live:
   if !needed||sm.fns[i].name!="count": continue
-  use body=ir.Mir{}
-  assert(mirv2_bridge.lower_body(&sm,i,&table,&body))
-  assert(verify.check_body(&body,&table,i)==none)
+  use body=mirv2_bridge_fixture.lower(&sm,i,&funcs.table)
   assert(body.calls.len==2)
   entry=body.blocks[0]
   calls=0 as uint
@@ -50,6 +39,6 @@ main() int: count(2,4) as int
   assert(sm.fns[body.calls[0].callee].name=="start")
   assert(sm.fns[body.calls[1].callee].name=="stop")
   g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
-  assert(mirv2_c11.emit(&g,&body,&table,i,1))
+  assert(mirv2_c11.emit(&g,&body,&funcs.table,i,1))
   checked=true
  assert(checked)

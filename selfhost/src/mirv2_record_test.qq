@@ -1,10 +1,6 @@
 import ast
-import chk
-import lex
-import prs
 import mir2/ir
 import mir2/storage: Storage
-import mir2/verify
 
 // Reordered field names still evaluate in source order. A short circuit
 // between fields forces the fresh record slot to survive a block edge.
@@ -25,23 +21,16 @@ combine(run bool) int:
 main() int: combine(true)
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="record.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="record.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
  checked=false
- for i,needed in live.fn_live:
+ for i,needed in funcs.live.fn_live:
   if !needed||sm.fns[i].name!="combine": continue
   use scalar_only=ir.Mir{}
-  assert(!mirv2_bridge.lower_body(&sm,i,&table,&scalar_only))
-  use body=ir.Mir{}
+  assert(!mirv2_bridge.lower_body(&sm,i,&funcs.table,&scalar_only))
   use layouts=Storage{}
-  assert(mirv2_bridge.lower_body(&sm,i,&table,&body,&layouts))
-  assert(verify.check_body(&body,&table,i,&layouts)==none)
+  use body=mirv2_bridge_fixture.lower(&sm,i,&funcs.table,&layouts)
   assert(body.calls.len==5&&body.blocks.len>=5)
   a=body.calls[0]
   b=body.calls[2]
@@ -52,7 +41,7 @@ main() int: combine(true)
   for v in body.code: if v.op==ir.ZERO: zeros++
   assert(zeros==3)
   g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
-  assert(mirv2_c11.emit(&g,&body,&table,i,1,&layouts))
+  assert(mirv2_c11.emit(&g,&body,&funcs.table,i,1,&layouts))
   assert(str.contains(g.out.as_str(),"/* MirV2 */"))
   checked=true
  assert(checked)

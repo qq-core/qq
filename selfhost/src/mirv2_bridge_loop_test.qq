@@ -1,9 +1,5 @@
 import ast
-import chk
-import lex
-import prs
 import mir2/ir
-import mir2/verify
 
 // Inner transfers use the range latch while the outer guard uses the while header.
 test "MirV2 replays scoped transfers and filtered inclusive ranges":
@@ -26,23 +22,16 @@ score(n uint) uint:
 main() int: score(8) as int
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="loops.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="loops.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
  checked=false
- for fid,needed in live.fn_live:
+ for fid,needed in funcs.live.fn_live:
   if !needed||sm.fns[fid].name!="score": continue
-  use body=ir.Mir{}
-  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
-  assert(verify.check_body(&body,&table,fid)==none)
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table)
   assert(body.calls.len==1&&sm.fns[body.calls[0].callee].name=="take")
   g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
-  assert(mirv2_c11.emit(&g,&body,&table,fid,1))
+  assert(mirv2_c11.emit(&g,&body,&funcs.table,fid,1))
   checked=true
  assert(checked)
 
@@ -58,19 +47,12 @@ choose(n uint) uint!zero|large:
 main() int!zero|large: choose(0)? as int
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="guards.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
- for fid,needed in live.fn_live:
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="guards.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ for fid,needed in funcs.live.fn_live:
   if !needed||sm.fns[fid].name!="choose": continue
-  use body=ir.Mir{}
-  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
-  assert(verify.check_body(&body,&table,fid)==none)
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table)
   first=body.blocks[0].term
   assert(first.kind==ir.BRANCH)
   call=body.blocks[first.no.target].term

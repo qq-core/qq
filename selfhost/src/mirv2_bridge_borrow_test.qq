@@ -1,10 +1,6 @@
 import ast
-import chk
-import lex
-import prs
 import mir2/ir
 import mir2/types
-import mir2/verify
 import mirv2_bridge_borrow: Root
 
 // ABI ordinals survive source evaluation order and a split inside an argument.
@@ -23,21 +19,14 @@ main() int:
  42
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="borrow.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="borrow.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
  checked=0 as uint
  relays=0 as uint
- for fid,needed in live.fn_live:
+ for fid,needed in funcs.live.fn_live:
   if !needed: continue
-  use body=ir.Mir{}
-  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
-  assert(verify.check_body(&body,&table,fid)==none)
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table)
   checked++
   if sm.fns[fid].name!="relay": continue
   assert(body.blocks[0].params==1&&body.code[0].ty==types.U64)

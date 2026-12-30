@@ -1,0 +1,39 @@
+import ast
+import chk
+import lex
+import prs
+import mir2/ir
+import mir2/signatures
+import mir2/storage: Storage
+import mir2/verify
+
+pkg parse(ctx *ast.Ctx,file ast.File) uses alloc mem:
+ ctx.files.push(file)
+ tokens=lex.lex_vec(ctx,0,file.src)
+ _=prs.parse_module(ctx,"app",0,tokens)
+
+// Keep the context in the caller until the checked program is closed.
+pkg check(ctx *ast.Ctx) tys.Sema uses alloc mem:
+ sm=chk.check(ctx)
+ assert(sm.ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ sm
+
+pkg struct Functions: live reach.Reach,table signatures.Signatures
+
+pkg declare(sm *tys.Sema) Functions uses alloc mem:
+ entry=sm.main_fn
+ live=reach.compute(sm,entry,false)
+ table=mirv2_bridge_calls.declare(sm,live.fn_live[..])
+ Functions{=live =table}
+
+pkg Functions.close() uses alloc:
+ table.close()
+ live.close()
+
+pkg lower(sm *tys.Sema,fid uint,table const *signatures.Signatures,layouts ?*Storage=none) ir.Mir uses alloc mem:
+ body=ir.Mir{}
+ assert(mirv2_bridge.lower_body(sm,fid,table,&body,layouts))
+ if store=layouts: assert(verify.check_body(&body,table,fid,store)==none)
+ else: assert(verify.check_body(&body,table,fid)==none)
+ body

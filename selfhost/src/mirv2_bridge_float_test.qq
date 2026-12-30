@@ -1,10 +1,6 @@
 import ast
-import chk
-import lex
-import prs
 import mir2/ir
 import mir2/types
-import mir2/verify
 
 // Float values retain their checked width across calls and error continuations.
 test "MirV2 lowers typed float operands through scalar locals and calls":
@@ -28,14 +24,9 @@ main() int!missing:
  b as i8 as int
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="float.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="float.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
  checked=0 as uint
  neg=false
  division=false
@@ -47,11 +38,9 @@ main() int!missing:
  midpoint=false
  subnormal=false
  float_continuation=false
- for i,needed in live.fn_live:
+ for i,needed in funcs.live.fn_live:
   if !needed: continue
-  use body=ir.Mir{}
-  assert(mirv2_bridge.lower_body(&sm,i,&table,&body))
-  assert(verify.check_body(&body,&table,i)==none)
+  use body=mirv2_bridge_fixture.lower(&sm,i,&funcs.table)
   for v in body.code:
    if v.op==ir.FNEG&&v.ty==types.F32: neg=true
    if v.op==ir.DIV&&v.ty==types.F32: division=true
