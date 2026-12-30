@@ -1,0 +1,94 @@
+/// Coalesce two guarded definitions of a local word. Both arms read the
+/// same shared field. Keep its value in one home through the comparison.
+import ir.*
+import types: BOOL,U64
+import signatures: Signatures,SHARED
+import storage: Storage
+import verify
+
+/// Add delta modulo the word width. Reject if key op adjusted is true.
+struct Arm: delta uint,op byte
+struct Select:
+ cut,row,flag,field,key,dest,accept,reject uint
+ yes,no Arm
+
+_field(m const *Mir,k uint,ty byte) ?Place:
+ arg=m.code[k]
+ col=m.code[k+1]
+ read=m.code[k+2]
+ if arg.op!=PLACE_ARG||col.op!=PLACE_FIELD||read.op!=LOAD: return none
+ f=m.places[col.x]
+ if f.base!=k||read.x!=k+1||read.ty!=ty: return none
+ f
+
+_local(m const *Mir,k uint) ?uint:
+ p=m.code[k]
+ v=m.code[k+1]
+ if p.op!=PLACE_ROOT||v.op!=LOAD||v.x!=k||v.ty!=U64: return none
+ m.places[p.x].root
+
+// Only bypass empty blocks. Stop before any initializer, check or value
+// transfer. A jump cycle has no continuation to coalesce.
+_target(m const *Mir,e Edge) ?uint:
+ for _ in 0..m.blocks.len:
+  if e.count!=0: return none
+  b=m.blocks[e.target]
+  if b.first!=b.end||b.term.kind!=JUMP: return e.target
+  e=b.term.yes
+ none
+
+_arm(m const *Mir,edge Edge,row uint,p *Select,first bool) ?Arm:
+ b=m.blocks[edge.target]
+ k=b.first
+ if edge.count!=0||!(b.end-k in 10,12)||b.term.kind!=BRANCH: return none
+ root=m.code[k]
+ if root.op!=PLACE_ROOT: return none
+ dest=m.places[root.x].root
+ f=_field(m,k+1,U64) else: return none
+ if f.root!=row: return none
+ store=b.end-6
+ delta=0
+ if store==k+6:
+  c=m.code[k+4]
+  v=m.code[k+5]
+  if c.op!=LIT||!(v.op in ADD,SUB)||v.x!=k+3||v.y!=k+4: return none
+  delta=if v.op==ADD: c.x else: 0-c.x
+ write=m.code[store]
+ if write.op!=STORE||write.x!=k||write.y!=store-1: return none
+ key=_local(m,store+1) else: return none
+ if key==dest||_local(m,store+3)!=dest: return none
+ cmp=m.code[store+5]
+ if !(cmp.op in EQ,NE,LT,LE,GT,GE)||cmp.x!=store+2||cmp.y!=store+4: return none
+ if b.term.value!=store+5: return none
+ reject=_target(m,b.term.yes) else: return none
+ accept=_target(m,b.term.no) else: return none
+ if first:
+  p.dest=dest
+  p.key=key
+  p.field=f.item
+  p.accept=accept
+  p.reject=reject
+ elif p.dest!=dest||p.key!=key||p.field!=f.item||p.accept!=accept||p.reject!=reject: return none
+ Arm{=delta op=cmp.op}
+
+/// Emit the split block up to cut, read the flag and word, then apply
+/// the chosen arm. Store the result once on acceptance. The rejection
+/// block has no initialization witness for dest, so it cannot observe it.
+/// Keep the original arms available to any other predecessors.
+plan(m const *Mir,t const *Signatures,fid,split uint,layouts const *Storage) ?Select uses alloc:
+ if split>=m.blocks.len||verify.check_body(m,t,fid,layouts)!=none: return none
+ b=m.blocks[split]
+ if b.term.kind!=BRANCH||b.end-b.first<3||b.term.value!=b.end-1: return none
+ cut=b.end-3
+ f=_field(m,cut,BOOL) else: return none
+ if t.param_modes[t.entries[fid].params.first+f.root]!=SHARED: return none
+ p=Select{=cut row=f.root flag=f.item}
+ yes=_arm(m,b.term.yes,f.root,&p,true) else: return none
+ no=_arm(m,b.term.no,f.root,&p,false) else: return none
+ p.yes=yes
+ p.no=no
+ if p.accept==p.reject: return none
+ init=m.blocks[p.reject].init
+ for id in m.init_slots[init.first..init.first+init.count]:
+  if id==p.dest: return none
+ p

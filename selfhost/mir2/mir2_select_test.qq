@@ -1,0 +1,86 @@
+import ir.*
+import types: U64,BOOL
+import signatures: SHARED,BY_VALUE,MUTABLE
+import storage: Storage
+import verify
+import mir2_select
+
+_field(m *Mir,record,root,item uint,ty byte) uint uses alloc:
+ base=m.arg_place(root,record)
+ f=m.place(PLACE_FIELD,Place{=root formal=true =base =item =ty},SourceLoc{})
+ m.add(Inst{op=LOAD =ty x=f})
+
+_read(m *Mir,slot uint) uint uses alloc:
+ p=m.root(slot)
+ m.add(Inst{op=LOAD ty=U64 x=p})
+
+_arm(m *Mir,record,change uint,first bool) uses alloc:
+ b=m.start([])
+ m.set_init(b,[0,1,2])
+ slot=if first&&change==16: 2 else: 1
+ p=m.root(slot)
+ value=_field(m,record,(first&&change==4) as uint,if first&&change==3: 2 else: 1,U64)
+ if first||change==14:
+  one=m.add(Inst{op=LIT ty=U64 x=if first: 1 else: ~0})
+  op=if change==13: DIV elif change==14: ADD else: SUB
+  x,y=if change==11: (one,value) else: (value,one)
+  value=m.add(Inst{=op ty=U64 =x =y loc=SourceLoc{line=5 col=4}})
+  if change==6: value=one
+ _=m.add(Inst{op=STORE x=p y=value})
+ key=_read(m,if change==1: 1 elif first&&change==2: 2 else: 0)
+ bound=_read(m,if change==15: 0 else: slot)
+ x,y=if change==5: (bound,key) else: (key,bound)
+ cmp=m.add(Inst{op=if first: LT else: NE ty=BOOL =x =y})
+ yes=if change==8: m.edge(4,[value]) else: m.edge(4,[])
+ no=m.edge(if first: 3 else: 5,[])
+ if first&&change==9: m.finish(b,Term{kind=BRANCH value=cmp yes=no no=yes})
+ else: m.finish(b,Term{kind=BRANCH value=cmp =yes =no})
+
+_graph(record,change uint) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ for _ in 0..3:
+  slot=m.slot(U64)
+  p=m.root(slot)
+  _=m.add(Inst{op=STORE x=p y=0})
+ value=_field(&m,record,0,0,BOOL)
+ yes=m.edge(1,[])
+ no=m.edge(2,[])
+ m.finish(entry,Term{kind=BRANCH =value =yes =no})
+ _arm(&m,record,change,true)
+ _arm(&m,record,change,false)
+ join=m.start([])
+ m.set_init(join,[1])
+ if change==10:
+  v=_read(&m,1)
+  _=m.add(Inst{op=DIV ty=U64 x=v y=v loc=SourceLoc{line=7 col=5}})
+ go=m.edge(5,[])
+ m.finish(join,Term{kind=JUMP yes=go})
+ reject=if change==8: m.start([U64]) else: m.start([])
+ if change==7: m.set_init(reject,[1])
+ miss=if change==7: _read(&m,1) elif change==8: m.blocks[reject].first else: m.add(Inst{op=LIT ty=U64})
+ m.finish(reject,Term{kind=RET value=miss})
+ accept=m.start([])
+ m.set_init(accept,[1])
+ hit=_read(&m,1)
+ m.finish(accept,Term{kind=RET value=hit})
+ m
+
+test "guarded word stores sink only when rejection cannot observe the value":
+ use l=Storage{}
+ record=l.record([BOOL,U64,U64]) else: trap()
+ for change in 0..17:
+  use t=signatures.new(1)
+  mode=if change==12: MUTABLE else: SHARED
+  assert(t.define_borrows(0,[record,record,U64],[mode,SHARED,BY_VALUE],U64))
+  use m=_graph(record,change)
+  assert(verify.check_body(&m,&t,0,&l)==none)
+  p=mir2_select.plan(&m,&t,0,0,&l) else:
+   assert(!(change in 0,14))
+   continue
+  assert((change in 0,14))
+  assert(p.row==0&&p.flag==0&&p.field==1&&p.cut==7&&p.dest==1&&p.key==0)
+  assert(p.accept==5&&p.reject==4&&p.yes.op==LT&&p.no.op==NE)
+  assert(if change==0: p.yes.delta==~0&&p.no.delta==0 else: p.yes.delta==1&&p.no.delta==~0)
+  m.blocks[0].term.yes.target=m.blocks.len
+  assert(mir2_select.plan(&m,&t,0,0,&l)==none)
