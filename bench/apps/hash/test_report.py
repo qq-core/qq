@@ -97,7 +97,8 @@ class ReportTest(unittest.TestCase):
 
     def sample(self, work, binary, root, dst, workers, mode, timeout, env=None, *, siblings=()):
         self.publish(dst)
-        return 1, 65_532, 0, None
+        counters = dict(sibling_counters=None) if siblings else {}
+        return dict(ns=1, rss_kib=65_532, minor_faults=0, input_blocks=0, **counters)
 
     def test_measure_records_mounts_and_preserves_results_on_remount(self):
         dev = self.entry.parent.stat().st_dev
@@ -112,7 +113,6 @@ class ReportTest(unittest.TestCase):
             run.measure(self.args)
         saved, receipt = self.result.read_bytes(), self.receipt.read_bytes()
         data = json.loads(saved)
-        self.assertIn("storage", data)
         storage = data["storage"]
         self.assertEqual(set(storage), set(devices))
         for role, mount in storage.items():
@@ -155,7 +155,7 @@ class ReportTest(unittest.TestCase):
             self.assertIn(argv[-5:], [call.args[0] for call in warmups.call_args_list])
             self.publish(cwd / argv[-3])
             counters = b"unavailable\n" if "--siblings" in argv else b""
-            return subprocess.CompletedProcess(argv, 0, b"1 4096 0\n" + counters, b"")
+            return subprocess.CompletedProcess(argv, 0, b"1 4096 0 0\n" + counters, b"")
 
         with (patch.object(run, "vmhwm", side_effect=self.observe) as warmups,
               patch.object(run, "run_binary", self.run_binary),

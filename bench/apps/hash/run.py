@@ -79,9 +79,9 @@ def check_all(work, programs):
                 for mode in MODES:
                     previous = seed_manifest(dst, b"old-manifest")
                     timeout = 600 if variant == "large" else 60
-                    ns, rss, _, _ = run_binary(work, binary, root, dst, workers, mode, timeout)
+                    metrics = run_binary(work, binary, root, dst, workers, mode, timeout)
                     if not manifest_matches(dst, expected, previous) or list(directory.iterdir()) != [dst]:
-                        raise AssertionError((name, variant, workers, mode, ns, rss))
+                        raise AssertionError((name, variant, workers, mode, metrics))
             check_bad_modes(work, binary, dst)
     from fixtures import check_path_controls, check_worker_fallback
     check_path_controls(work, bins, MODES, work / "tree" / "edge",
@@ -313,16 +313,12 @@ def measure(args):
                 name, mode = cases[index]
                 previous = seed_manifest(dst, b"previous")
                 check_placement()
-                ns, rss, faults, evidence = run_binary(work, work / "bin" / name, root, dst, args.workers, mode,
-                                                       timeout=180, env=child_env, siblings=siblings)
+                sample = run_binary(work, work / "bin" / name, root, dst, args.workers, mode,
+                                    timeout=180, env=child_env, siblings=siblings)
                 check_placement()
                 if not manifest_matches(dst, expected, previous) or list(Path(td).iterdir()) != [dst]:
                     raise AssertionError((round_no, name, mode, "incorrect manifest or temporary leak"))
-                sample = {"round": round_no, "position": position,
-                          "binary": name, "mode": mode, "ns": ns,
-                          "rss_kib": rss, "minor_faults": faults}
-                if siblings:
-                    sample["sibling_counters"] = evidence
+                sample.update(round=round_no, position=position, binary=name, mode=mode)
                 report["samples"].append(sample)
         checkpoint(pause)
         check_placement()
@@ -403,7 +399,8 @@ def validate_sample_coverage(data):
         # The timer prints signed elapsed nanoseconds and signed getrusage counters.
         if (type(sample.get("ns")) is not int or not 0 < sample["ns"] < 1 << 63 or
                 sample.get("rss_kib") is None or not valid_rss(sample["rss_kib"], page_size) or
-                type(sample.get("minor_faults")) is not int or not 0 <= sample["minor_faults"] < 1 << 63):
+                any(type(sample.get(key)) is not int or not 0 <= sample[key] < 1 << 63
+                    for key in ("minor_faults", "input_blocks"))):
             raise ValueError("invalid sample measurement")
         if sample["rss_kib"] >= 65_536:
             raise ValueError("sample exceeds the 64 MiB RSS acceptance limit")
@@ -443,7 +440,7 @@ def report(args):
             checked.add(variant)
         verdict = hash_isolation.assess(data)
         if diagnostic is not None and verdict["status"] != "diagnostic":
-            raise ValueError(f"{name} did not fail the sibling CPU counter checks")
+            raise ValueError(f"{name} did not fail the isolation checks")
         if args.require_isolation:
             hash_isolation.require_qualified(verdict, name)
         results.append((name, data, verdict))
@@ -487,7 +484,7 @@ def main():
                         help="replay a rejected measurement from the named directory under work")
     for command in (timed, replay):
         command.add_argument("--require-isolation", action="store_true",
-                             help="fail if a result does not pass the sibling CPU counter checks")
+                             help="fail if sibling CPU checks fail or the timed programs record block input")
     args = parser.parse_args()
     {"check": check, "prepare": prepare, "measure": measure, "report": report}[args.action](args)
 

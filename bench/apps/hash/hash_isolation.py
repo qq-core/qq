@@ -1,4 +1,4 @@
-"""Capture and replay the sibling CPU checks for each hash treatment."""
+"""Capture and replay sibling CPU and block input checks for each hash treatment."""
 import os
 import shlex
 import subprocess
@@ -36,11 +36,14 @@ def run_timer(argv, *, siblings, timeout, env, umask):
     lines = done.stdout.splitlines()
     if done.returncode or done.stderr or not lines or (not siblings and len(lines) != 1):
         raise RuntimeError(f"{child[0].name} {child[-1]} failed rc={done.returncode}: {done.stderr} {done.stdout}")
-    ns, rss, faults = isolation.decode_fields(lines[0], 3)
-    evidence = isolation.decode(lines[1:], siblings) if siblings else None
-    if evidence is not None:
-        isolation.deltas(evidence, siblings, ns)
-    return ns, rss, faults, evidence
+    ns, rss, faults, blocks = isolation.decode_fields(lines[0], 4)
+    sample = dict(ns=ns, rss_kib=rss, minor_faults=faults, input_blocks=blocks)
+    if siblings:
+        evidence = isolation.decode(lines[1:], siblings)
+        if evidence is not None:
+            isolation.deltas(evidence, siblings, ns)
+        sample["sibling_counters"] = evidence
+    return sample
 
 
 def assess(data):
@@ -54,7 +57,14 @@ def assess(data):
         raise ValueError("Unexpected counters without saved sibling CPUs")
     rows = [dict(index=number, samples=[dict(s, name=f"{s['binary']} {s['mode']}") for s in batch])
             for number, batch in groupby(samples, key=lambda sample: sample["round"])]
-    return isolation.assess(rows, host)
+    verdict = isolation.assess(rows, host)
+    # wait4 covers the whole child, including executable and library reads.
+    reads = [sample for sample in samples if sample["input_blocks"]]
+    if reads:
+        if verdict["status"] == "qualified":
+            verdict["reason"] = None
+        verdict.update(status="diagnostic", reads=len(reads), first_read=reads[0])
+    return verdict
 
 
 def _reason(verdict):
@@ -75,12 +85,19 @@ def _reason(verdict):
     if groups := verdict.get("programs_over_limit"):
         names = ", ".join(f"{name} on {cpus(ids)}" for name, ids in groups.items())
         details.append(f"Activity above {verdict['program_percent']}% overall for {names}")
-    return ". ".join(details) or verdict["reason"]
+    if not details and verdict.get("reason"):
+        details.append(verdict["reason"])
+    if reads := verdict.get("reads"):
+        first = verdict["first_read"]
+        details.append(f"{reads} sample{'s' if reads != 1 else ''} with block input, "
+                       f"first in round {first['round'] + 1} for {first['binary']} {first['mode']} "
+                       f"({first['input_blocks']} blocks)")
+    return ". ".join(details)
 
 
 def require_qualified(verdict, label):
     if verdict["status"] != "qualified":
-        raise ValueError(f"{label} failed the sibling CPU counter checks. {_reason(verdict)}")
+        raise ValueError(f"{label} failed the isolation checks. {_reason(verdict)}")
 
 
 def save_diagnostic(work, report, error):
@@ -104,7 +121,7 @@ def report_directory(work, diagnostic):
 
 def announce(verdict):
     if verdict["status"] == "qualified":
-        print("Passed the sibling CPU counter checks.")
+        print("Passed the sibling CPU counter checks. No input blocks were reported.")
         return True
     print(f"Timing is diagnostic. {_reason(verdict)}")
     return False

@@ -30,7 +30,7 @@ def window(serial, busy0=0, runtime0=0, busy=0, runtime=0):
 
 class CountersTest(unittest.TestCase):
     def make_rows(self):
-        return [dict(round=index // 2, position=index % 2, binary="qq", ns=NS,
+        return [dict(round=index // 2, position=index % 2, binary="qq", ns=NS, input_blocks=0,
                      mode=run.MODES[index % 2], sibling_counters=window(index)) for index in range(12)]
 
     def verdict(self, rows, topology=TOPOLOGY):
@@ -87,16 +87,18 @@ class ReplayTest(unittest.TestCase):
         self.fixture.info["host_cpus"] = [0, 16]
         self.fixture.meta.write_text(json.dumps(self.fixture.info))
 
-    def measure(self, busy=0):
+    def measure(self, busy=0, input_blocks=0):
         serial = 0
 
         def sample(*args, siblings, **kwargs):
             nonlocal serial
             self.assertEqual(siblings, [16])
-            _, rss, faults, _ = self.fixture.sample(*args, **kwargs)
-            evidence = window(serial, serial * busy, busy=busy)
+            sample = self.fixture.sample(*args, **kwargs)
+            sample.update(ns=NS, sibling_counters=window(serial, serial * busy, busy=busy))
+            if serial == 1:
+                sample["input_blocks"] = input_blocks
             serial += 1
-            return NS, rss, faults, evidence
+            return sample
 
         with (patch.object(ISOLATION, "read_topology", return_value=TOPOLOGY),
               patch.object(run, "run_binary", side_effect=sample)):
@@ -156,10 +158,30 @@ class ReplayTest(unittest.TestCase):
                 self.assertNotIn("median ms", output.getvalue())
                 fixture.args.require_isolation = True
                 with (contextlib.redirect_stdout(io.StringIO()) as output,
-                      self.assertRaisesRegex(ValueError, "failed the sibling CPU counter checks")):
+                      self.assertRaisesRegex(ValueError, "failed the isolation checks")):
                     run.report(fixture.args)
                 self.assertEqual(output.getvalue(), "")
                 fixture.args.require_isolation = False
+
+    def test_one_block_read_keeps_the_entire_series_diagnostic(self):
+        fixture = self.fixture
+        with contextlib.redirect_stdout(io.StringIO()) as live:
+            total = self.measure(input_blocks=8)
+        saved = json.loads(fixture.result.read_bytes())
+        self.assertEqual(len(saved["samples"]), total)
+        self.assertEqual(saved["samples"][1]["input_blocks"], 8)
+        with contextlib.redirect_stdout(io.StringIO()) as replay:
+            run.report(fixture.args)
+        for output in (live, replay):
+            self.assertIn("8 blocks", output.getvalue())
+            self.assertNotIn("median ms", output.getvalue())
+        fixture.args.require_isolation = True
+        with self.assertRaisesRegex(ValueError, "8 blocks"):
+            run.report(fixture.args)
+        for value in (None, False, 0.0, -1, 1 << 63):
+            saved["samples"][1]["input_blocks"] = value
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "invalid sample measurement"):
+                run.validate_sample_coverage(saved)
 
     def test_strict_failures_keep_separate_counters_and_replay_offline(self):
         fixture = self.fixture
@@ -171,7 +193,7 @@ class ReplayTest(unittest.TestCase):
         attempts = {}
         for busy in (6, 8):
             with (contextlib.redirect_stdout(io.StringIO()) as output,
-                  self.assertRaisesRegex(ValueError, "failed the sibling CPU counter checks") as failure):
+                  self.assertRaisesRegex(ValueError, "failed the isolation checks") as failure):
                 self.measure(busy)
             self.assertEqual(output.getvalue(), "")
             self.assertEqual((fixture.result.read_bytes(), fixture.receipt.read_bytes()), saved)
@@ -189,7 +211,7 @@ class ReplayTest(unittest.TestCase):
                                  [window(i, i * busy, busy=busy) for i in range(run.BLOCK ** 2)])
                 args.diagnostic = attempt.name
                 with (contextlib.redirect_stdout(io.StringIO()) as output,
-                      self.assertRaisesRegex(ValueError, "failed the sibling CPU counter checks")):
+                      self.assertRaisesRegex(ValueError, "failed the isolation checks")):
                     run.report(args)
                 self.assertEqual(output.getvalue(), "")
                 argv = ["run.py", "report", str(args.work), "--diagnostic", attempt.name]
@@ -222,7 +244,7 @@ class ReplayTest(unittest.TestCase):
         args.require_isolation = True
         with (patch.object(ISOLATION, "read_topology", return_value=TOPOLOGY),
               patch.object(run.hash_report, "write_report", side_effect=OSError("disk full")),
-              self.assertRaisesRegex(ValueError, "failed the sibling CPU counter checks") as failure):
+              self.assertRaisesRegex(ValueError, "failed the isolation checks") as failure):
             run.measure(args)
         self.assertIn("disk full", "\n".join(getattr(failure.exception, "__notes__", [])))
         self.assertFalse(self.fixture.result.parent.exists())
@@ -239,7 +261,7 @@ class ReplayTest(unittest.TestCase):
             saved = fixture.result.read_bytes(), fixture.receipt.read_bytes()
             fixture.args.require_isolation = True
             with (contextlib.redirect_stdout(io.StringIO()) as output,
-                  self.assertRaisesRegex(ValueError, "failed the sibling CPU counter checks")):
+                  self.assertRaisesRegex(ValueError, "failed the isolation checks")):
                 run.measure(fixture.args)
             self.assertEqual(output.getvalue(), "")
             self.assertEqual((fixture.result.read_bytes(), fixture.receipt.read_bytes()), saved)
@@ -261,12 +283,12 @@ class TimerTest(unittest.TestCase):
             args = [timer, child, "-I", "-c", "pass"]
             for siblings in ([], [2_147_483_647]):
                 with self.subTest(siblings=siblings):
-                    ns, rss, faults, evidence = ISOLATION.run_timer(args, siblings=siblings, timeout=10,
-                                                                  env=None, umask=0o077)
-                    self.assertGreater(ns, 0)
-                    self.assertGreater(rss, 0)
-                    self.assertGreater(faults, 0)
-                    self.assertIsNone(evidence)
+                    sample = ISOLATION.run_timer(args, siblings=siblings, timeout=10, env=None, umask=0o077)
+                    self.assertGreater(sample["ns"], 0)
+                    self.assertGreater(sample["rss_kib"], 0)
+                    self.assertGreater(sample["minor_faults"], 0)
+                    self.assertGreaterEqual(sample["input_blocks"], 0)
+                    self.assertIsNone(sample.get("sibling_counters"))
             bad = [timer, "--siblings", "0", "0", "--", child, "-I", "-c", "print('unexpected')"]
             result = subprocess.run(bad, capture_output=True, timeout=10)
             self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b"", b""))

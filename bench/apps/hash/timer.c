@@ -44,7 +44,7 @@ static int measure(char **args, struct sibling *siblings, size_t count) {
     long long end = monotonic_ns();
     if (end < start) return 6;
     observed = observed && capture(siblings, count, 1, after, snapshot_ns);
-    printf("%lld %ld %ld\n", end - start, usage.ru_maxrss, usage.ru_minflt);
+    printf("%lld %ld %ld %ld\n", end - start, usage.ru_maxrss, usage.ru_minflt, usage.ru_inblock);
     write_counters(stdout, observed, siblings, count, before, (uint64_t)start, (uint64_t)end, after);
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     return 7;
