@@ -71,7 +71,8 @@ test "JSON fallback keeps compact key offsets and validates the following separa
   assert(b.0=="\\u0062"&&b.1=="2")
   c=it.next_span_with_u64() else trap()
   assert(c.4==42&&it.next()==none&&it.ok())
- for bad in ["{\"abcdefgh\":\"12345678\",}","{\"abcdefgh\":[0]}x","{\"abcdefgh\":01}"]:
+ for bad in ["{\"abcdefgh\":\"12345678\",}","{\"abcdefgh\":[0]}x","{\"abcdefgh\":01}",
+  "{\"abcdefgh\":1","{\"abcdefgh\":12345678"]:
   it=json.obj_iter(bad)
   assert(it.next_span_with_u64()==none&&it.next()==none&&!it.ok())
 

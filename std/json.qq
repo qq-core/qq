@@ -227,8 +227,8 @@ ObjIter._next_span<R>() R:
      if c=='0' {number=0;end=v+1}
      else:
       i=v+1;value=(c-'0') as uint
-      if n-v>=8:
-       word=scan.u64_at(s[v..v+8],0)^dec.EIGHT_ZEROS
+      if v<=n-8:
+       word=scan.u64_at(s,v)^dec.EIGHT_ZEROS
        stop=dec.nondigits(word)
        if stop!=0:
         count=ctz(stop)>>3
