@@ -13,6 +13,7 @@ def suites(c):
         ("test_ptr_field_borrow", c.pair),
         ("test_ptr_minmax_assign", c.pair),
         ("test_return_cleanup", c.both),
+        ("test_safety_oracle_process", ()),
         ("test_self_rebind_safety", c.pair),
         ("test_warn_leaks", c.both),
     ]
