@@ -492,7 +492,8 @@ impl Lowerer<'_> {
         if op.is_cmp() { return self.lower_cmp(op, lhs, rhs, lt, rt); }
         let (lv, rv) = (self.lower_expr_ok(lhs)?, self.lower_expr_ok(rhs)?);
         let ls = self.coerce_ok(lv, lt, out_ty)?.as_scalar();
-        let rs = self.coerce_ok(rv, rt, out_ty)?.as_scalar();
+        let word_div = matches!(op, BinOp::Div | BinOp::Rem) && self.c.types.is_int(out_ty);
+        let rs = if word_div { rv.as_scalar() } else { self.coerce_ok(rv, rt, out_ty)?.as_scalar() };
         let r = self.emit_arith_op(op, ls, rs, rhs, out_ty);
         Some(Val::Scalar(self.normalize_scalar(r, out_ty)))
     }

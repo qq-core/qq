@@ -448,9 +448,19 @@ impl Checker<'_> {
             (ConstVal::Int(a), ConstVal::Int(b)) => {
                 let v = match op {
                     BinOp::Add => a.wrapping_add(b), BinOp::Sub => a.wrapping_sub(b), BinOp::Mul => a.wrapping_mul(b),
-                    BinOp::Div if b != 0 => a / b, BinOp::Rem if b != 0 => a % b,
+                    BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr => {
+                        use crate::mir::{MBinOp as M, eval_bin};
+                        // Use the interpreter's word operations before narrowing the result.
+                        let signed = self.types.is_signed(ty);
+                        let word_op = match op {
+                            BinOp::Div => if signed { M::SDiv } else { M::UDiv },
+                            BinOp::Rem => if signed { M::SRem } else { M::URem },
+                            BinOp::Shr => if signed { M::ShrS } else { M::ShrU },
+                            _ => M::Shl,
+                        };
+                        i128::from(eval_bin(word_op, a as u64, b as u64)?)
+                    }
                     BinOp::And => a & b, BinOp::Or => a | b, BinOp::Xor => a ^ b,
-                    BinOp::Shl => a.wrapping_shl((b as u32) & 63), BinOp::Shr => a.wrapping_shr((b as u32) & 63),
                     BinOp::Eq => i128::from(a == b), BinOp::Ne => i128::from(a != b),
                     BinOp::Lt => i128::from(a < b), BinOp::Le => i128::from(a <= b),
                     BinOp::Gt => i128::from(a > b), BinOp::Ge => i128::from(a >= b),

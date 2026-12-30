@@ -278,8 +278,9 @@ eval_const(sm *Sema,mi,eid uint,rep bool,want uint=NO,ss uint=0,sn uint=0) CVal 
    return numeric.fold(sm,eid,lv,rv,goal,rep)
   if !logical&&!numeric.check_const_bin(sm,op,lt,rt,eid,!lu&&!ru,rep): return _cbad()
   keeps_exact=lu&&ru&&!cmp&&!logical
-  // Division and right shift can move discarded high bits into the result.
-  if (lv.ovf||rv.ovf)&&(!keeps_exact||op in BO_DIV,BO_REM,BO_SHR): return _const_overflow(sm,eid,rep,cmp)
+  // An explicit cast can discard high bits of a left shift, but the count must be known.
+  need_inputs=!keeps_exact||op in BO_DIV,BO_REM,BO_SHR
+  if (need_inputs&&lv.ovf)||((need_inputs||op==BO_SHL)&&rv.ovf): return _const_overflow(sm,eid,rep,cmp)
   if logical:
    az,bz=(numeric.truthy(lv),numeric.truthy(rv))
    return CVal{ok=true ty=T_BOOL val=(if op==BO_LAND: az&&bz else: az||bz) as uint}

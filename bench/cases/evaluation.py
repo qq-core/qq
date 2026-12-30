@@ -115,7 +115,8 @@ const BAD_STRING = umulh("text", OVER)
 const QUOTIENT = ((OVER + 3) / 3) as byte
 const REMAINDER = (7 % OVER) as byte
 const RIGHT = (OVER >> 1) as byte
-""", selfhost_strict=True, min_count=3, must_contain=("integer constant overflow in operand",),
+const COUNT = (5 << OVER) as byte
+""", selfhost_strict=True, min_count=4, must_contain=("integer constant overflow in operand",),
     ),
     Case(
         "const_integer_explicit_truncation", "arith", "run", "pass",
@@ -129,6 +130,27 @@ const QUOTIENT = (OVER as uint) / 2
 main() uses panic:
  assert(ALIAS == 1 && NESTED == 20 && SIGNED == 125)
  assert(LEFT == 23 && QUOTIENT == 0)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
+        "const_integer_word_ops", "arith", "run", "pass",
+        """const MIN int = -9223372036854775808
+const NEG int = -1
+const HI uint = 0x8000000000000000
+const N i8 = -125
+const D byte = 255
+const Q = N / D
+const R = N % D
+const HIGH = HI >> 65
+const END = MIN / NEG
+const REST = MIN % NEG
+const MIX = (11 as uint) % (-2 as int)
+check(n i8, d byte) uses panic:
+ assert(n / d == Q && n % d == R)
+main() uses panic:
+ check(N, D)
+ assert(Q == 0 && R == -125 && MIX == 11)
+ assert(HIGH == 0x4000000000000000 && END == MIN && REST == 0)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
     Case(

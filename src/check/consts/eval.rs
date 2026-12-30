@@ -184,9 +184,10 @@ impl Checker<'_> {
                     return None;
                 }
                 let keeps_exact = le.is_some() && re.is_some() && !cmp && !logical;
-                // Division and right shift can move discarded high bits into the result.
-                if (!keeps_exact || matches!(op, BinOp::Div | BinOp::Rem | BinOp::Shr))
-                    && (le.is_some_and(|e| e.ovf) || re.is_some_and(|e| e.ovf))
+                // An explicit cast can discard high bits of a left shift, but the count must be known.
+                let need_inputs = !keeps_exact || matches!(op, BinOp::Div | BinOp::Rem | BinOp::Shr);
+                if (need_inputs && le.is_some_and(|e| e.ovf))
+                    || ((need_inputs || *op == BinOp::Shl) && re.is_some_and(|e| e.ovf))
                 {
                     return self.const_overflow(span, report, cmp);
                 }
