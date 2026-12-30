@@ -7,6 +7,7 @@ emit(g *CGen,ex Expr,bid uint) uses alloc mem:
  pe=g.sm.ctx.cargs[ex.d].val
  pt=g.sm.tys[g.sm.einfo[pe].ty].a
  sz=g.sm.ty_size(pt)
+ if g.bare&&sz>4&&g.wide_mmio.line==0: g.wide_mmio=SourceLoc{ex.file ex.line ex.col}
  m=g.eb.len
  cval.emit_coerce(g,pe,NO)
  if bid==BI_VOLATILE_LOAD:

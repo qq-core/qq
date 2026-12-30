@@ -66,7 +66,8 @@ pkg struct Result:
 
 pkg Result.close() uses alloc: data.close()
 
-pkg emit(sp *Pool,c11 str) Result uses io alloc mem:
+pkg emit(sp *Pool,c11 thumb_c_runtime.Source) Result uses io alloc mem:
+ if c11.err.len!=0: return Result{err=c11.err}
  use stage=fs.temp_dir_new("qq_thumb_") !io: return Result{err="cannot create temporary directory for Thumb build"}
  dir=stage.as_str()
  defer _=fs.remove_all(dir)
@@ -76,7 +77,7 @@ pkg emit(sp *Pool,c11 str) Result uses io alloc mem:
  fs.write_atomic(start,startup.as_str()) !_: return Result{err="cannot stage Thumb startup"}
  use layout=_layout()
  fs.write_atomic(ld,layout.as_str()) !_: return Result{err="cannot stage Thumb linker script"}
- fs.write_atomic(app,c11) !_: return Result{err="cannot stage Thumb C source"}
+ fs.write_atomic(app,c11.code) !_: return Result{err="cannot stage Thumb C source"}
  // Outlining can move stack writes into a helper that uses the caller's frame.
  rc=os.exec(["clang","--target=thumbv7em-none-eabi","-mcpu=cortex-m4","-mthumb","-mfloat-abi=soft",
   "-std=c11","-Oz","-ffreestanding","-fno-stack-protector","-fno-jump-tables","-nostdinc","-nostdlib",

@@ -5,6 +5,7 @@ pub import cgen_expr: is_addr,is_pure_expr
 import cgen_trap
 import cgen_fd_result
 import mir/mir_c11
+import std/mem
 struct Cleanup: is_use, is_ptr, is_guard, is_stack bool, s, n, lid, cfid, flag_lid uint
 struct CGen:
  sm *Sema
@@ -27,6 +28,7 @@ struct CGen:
  con verify_contract.ConElid
  traps cgen_release_traps.Table
  aoff, alen, clos_lids Vec<uint>
+ wide_mmio SourceLoc
 
 pkg CGen.has_lines() bool: debug_paths.len!=0
 
@@ -101,7 +103,7 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  strict_mir ?*uint=none,
  trace bool=false,debug bool=false,library ?str=none,strip_traps bool=false,profile bool=false,
  exports ?const *Vec<uint>=none,mir ?*uint=none,coverage ?const *cli_cov.Plan=none,
- bare bool=false) str uses alloc mem:
+ bare bool=false,wide_mmio ?*SourceLoc=none) str uses alloc mem:
  cap = sm.ctx.stmts.len * 104
  if strict_mir!=none&&(is_test||library!=none||profile||coverage!=none): return ""
  if cap < 8192: cap = 8192
@@ -133,9 +135,7 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  _emit_iimpls(&g,&r);if !_emit_selected_defs(sm,&g,&r,mir,strict_mir): return ""
  cframe.emit_init(&g,&r,if library==none: "qq_init" else: cframe.LIBRARY_INIT)
  if library == none: cframe.emit_main(&g, entry, is_test)
- body = g.out.take()
- g.out = g.eb.take()
- g.out.clear()
+ body=g._take_body(wide_mmio)
  if !debug: _runtime_needs(&g, is_test)
  cgen_rt.emit_preamble(&g, is_test, library != none)
  if declarations = library: w(&g, declarations)
@@ -146,6 +146,12 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  bytes.copy_within(body[..], n, 0, size)
  _ = bytes.copy_slice(body[..n], g.out[..])
  sm.ctx.sp.adopt_buf(&body)
+
+CGen._take_body(loc ?*SourceLoc) Buf:
+ if dst=loc: *dst=wide_mmio
+ body=mem.replace(&out,eb.take())
+ out.clear()
+ body
 
 _bf_grow(b *Buf, need uint) uses alloc mem:
  nc = if b.cap == 0: 64 else: b.cap * 2; while nc < need: nc *= 2

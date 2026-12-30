@@ -265,7 +265,7 @@ def check(tmp: Path, board: Board, width: int, control: str):
         check_thumb_barriers((tmp / "image.bin").read_bytes(), trace, len(events))
 
 
-def reject_build(tmp: Path, compiler: Path, target: str, flags, source: str, reason: str):
+def reject_build(tmp: Path, compiler: Path, target: str, flags, source: str, reason: str, *, verify=True):
     src = tmp / "reject.qq"
     src.write_text(source)
     paths = [tmp / "reject.bin", tmp / "reject.json"]
@@ -274,7 +274,8 @@ def reject_build(tmp: Path, compiler: Path, target: str, flags, source: str, rea
         if existing:
             for path in paths:
                 path.write_bytes(sentinel)
-        run(tmp, compiler, *flags, "-t", target, "--verify-output", "--receipt", paths[1].name,
+        verify_flags = ("--verify-output",) if verify else ()
+        run(tmp, compiler, *flags, "-t", target, *verify_flags, "--receipt", paths[1].name,
             src.name, "-o", paths[0].name, reject=reason)
         expected = sentinel if existing else None
         for path in paths:
@@ -297,8 +298,26 @@ def reject_unsupported(tmp: Path, compiler: Path):
                                  f"{reason} {name}" if reason == "unsupported builtin" else reason)
 
 
+def reject_wide_thumb(tmp: Path, compiler: Path):
+    reason = "thumbv7em-raw requires an 8, 16 or 32-bit volatile register"
+    for ty in ("int", "uint"):
+        for expr in (f"_=volatile_load(0x40004008 as const *{ty})",
+                     f"volatile_store(0x40004008 as *{ty},1)"):
+            for mode in ("--debug", "--release"):
+                for verify in (False, True):
+                    reject_build(tmp, compiler, "thumbv7em-raw", ("build", "--freestanding", mode),
+                                 f"main() uses mem mmio:\n {expr}\n", reason, verify=verify)
+
+
 def reject_access(root: Path, compiler: Path, board: Board, width: int, misaligned: bool, *,
                   verified_thumb=False):
+    if verified_thumb and width == 8:
+        if board != M4:
+            raise ValueError("Thumb verification requires the Cortex-M4 board")
+        root.mkdir(parents=True, exist_ok=True)
+        reject_wide_thumb(root, compiler)
+        print("PASS Cortex-M4 rejects 64-bit volatile accesses during build")
+        return
     for mode in ("default", "release"):
         for op in ("load", "store"):
             tmp = root / f"{board.target}-{width}-{mode}-{op}"

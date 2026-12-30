@@ -29,6 +29,19 @@ static inline int64_t qq_sdivrem(int64_t a, int64_t b, bool rem) {
 }
 ")
 
-pkg emit(sm *tys.Sema,release,unchecked,debug bool) str uses alloc mem:
+pkg struct Source: code,err str
+
+pkg emit(sm *tys.Sema,release,unchecked,debug bool) Source uses alloc mem:
+ loc=ast.SourceLoc{}
  abi=cgen_extern.records(sm)
- cgen.emit_with_abi(sm,abi,sm.main_fn,release,false,unchecked,debug=debug,bare=true)
+ code=cgen.emit_with_abi(sm,abi,sm.main_fn,release,false,unchecked,
+  debug=debug,bare=true,wide_mmio=&loc)
+ if loc.line!=0: return _width_error(sm.ctx,loc)
+ Source{=code}
+
+_width_error(ctx *ast.Ctx,loc ast.SourceLoc) Source uses alloc:
+ at=diag_columns.display_location(ctx,loc)
+ message=str.buf_new()
+ pool.push_term_esc(&message,at.path)
+ message.push(f":{at.line}:{at.col}: error[E116]: thumbv7em-raw requires an 8, 16 or 32-bit volatile register")
+ Source{err=ctx.sp.take(&message)}
