@@ -1,3 +1,6 @@
+mod memory;
+
+use memory::{emit_addr, emit_load, emit_memop, emit_store, write_ptr_off};
 use super::extern_abi::extern_repr;
 use super::analyze::{FnInfo, LK, analyze_fn, bin_result_kind, branch_layout, is_self_recursive, un_result_kind};
 use super::{Intrinsic, push_u64, u64_params};
@@ -8,7 +11,11 @@ pub(crate) fn emit_sig(s: &mut String, prog: &MirProgram, f: &MirFn, f_ptr_param
         || f.is_sqrt();
     // The splitter copies static inline functions into every translation unit.
     let shared = prog.addr_taken_fns.binary_search_by_key(&f.id.0, |id| id.0).is_ok();
-    let qual = if small && f.name != MirFn::TEST_THREAD && !shared && !is_self_recursive(f) { "static inline " } else { "static " };
+    let qual = if small && f.name != MirFn::TEST_THREAD && !shared && !is_self_recursive(f) {
+        "static inline "
+    } else {
+        "static "
+    };
     let ret = if f.fallible { "qq_res qq_f" } else if f.returns_val { "uint64_t qq_f" } else { "void qq_f" };
     s.push_str(qual); s.push_str(ret);
     push_u64(s, u64::from(f.id.0));
@@ -25,7 +32,10 @@ pub(crate) fn emit_sig(s: &mut String, prog: &MirProgram, f: &MirFn, f_ptr_param
     s.push(')');
 }
 
-pub(crate) fn emit_fn(s: &mut String, prog: &MirProgram, f: &MirFn, ptr_params: &[Vec<bool>], callbacks: &[bool], symbols: Option<&crate::mir::Symbols>) {
+pub(crate) fn emit_fn(
+    s: &mut String, prog: &MirProgram, f: &MirFn, ptr_params: &[Vec<bool>], callbacks: &[bool],
+    symbols: Option<&crate::mir::Symbols>,
+) {
     let fpp = &ptr_params[f.id.0 as usize];
     if super::rt_proc::is_capture_proc(f) {
         emit_sig(s, prog, f, fpp);
@@ -37,16 +47,23 @@ pub(crate) fn emit_fn(s: &mut String, prog: &MirProgram, f: &MirFn, ptr_params: 
     emit_sig(s, prog, f, fpp);
     s.push_str("{\n");
     super::rt_proc::emit_std_proc_guard(s, f, fpp);
-    if f.name == MirFn::TEST_THREAD { s.push_str(" static _Thread_local char key; return (uint64_t)(uintptr_t)&key;\n}\n"); return; }
-    if f.intrinsic == Some(Intrinsic::Crc32Ieee) && !fpp[0] { super::crc32::emit_pclmul_guard(s, f.params[0], f.params[1], fpp[1]); }
+    if f.name == MirFn::TEST_THREAD {
+        s.push_str(" static _Thread_local char key; return (uint64_t)(uintptr_t)&key;\n}\n");
+        return;
+    }
+    if f.intrinsic == Some(Intrinsic::Crc32Ieee) && !fpp[0] {
+        super::crc32::emit_pclmul_guard(s, f.params[0], f.params[1], fpp[1]);
+    }
     if sqrt {
         s.push_str("#if defined(__GNUC__) || defined(__clang__)\n ");
         if f.intrinsic == Some(Intrinsic::F64Sqrt) {
             s.push_str("double r=__builtin_sqrt(qq_as_f64("); push_reg(s, f.params[0]);
-            s.push_str(")); if(QQ_UNLIKELY(r!=r)){ uint64_t q=0x7ff8000000000000ULL; __asm__(\"\":\"+r\"(q)); return q; } return qq_u64f(r);\n#else\n");
+            s.push_str(")); if(QQ_UNLIKELY(r!=r)){ uint64_t q=0x7ff8000000000000ULL; \
+                        __asm__(\"\":\"+r\"(q)); return q; } return qq_u64f(r);\n#else\n");
         } else {
             s.push_str("float r=__builtin_sqrtf(qq_as_f32("); push_reg(s, f.params[0]);
-            s.push_str(")); if(QQ_UNLIKELY(r!=r)){ uint64_t q=0x7fc00000ULL; __asm__(\"\":\"+r\"(q)); return q; } return qq_u32f(r);\n#else\n");
+            s.push_str(")); if(QQ_UNLIKELY(r!=r)){ uint64_t q=0x7fc00000ULL; \
+                        __asm__(\"\":\"+r\"(q)); return q; } return qq_u32f(r);\n#else\n");
         }
     }
     if f.frame_size > 0 {
@@ -138,7 +155,10 @@ impl Ctx<'_> {
         }
     }
 
-    fn emit_call(&mut self, s: &mut String, dst: Option<Local>, ret: Option<LK>, void_cast: bool, f: impl FnOnce(&mut Self, &mut String)) {
+    fn emit_call(
+        &mut self, s: &mut String, dst: Option<Local>, ret: Option<LK>, void_cast: bool,
+        f: impl FnOnce(&mut Self, &mut String),
+    ) {
         if let Some(rk) = ret && let Some(d) = dst && self.info.is_emitted(d) {
             self.emit_def(s, d, rk, f);
         } else if ret.is_some() && void_cast {
@@ -182,21 +202,19 @@ fn coerce_wrap(dst: LK, src: LK) -> (&'static str, &'static str) {
     }
 }
 
-fn emit_addr(s: &mut String, ctx: &mut Ctx<'_>, d: Local, off: u32, zero: &str, pre: &str) {
-    ctx.emit_def(s, d, LK::Ptr, |_, out| {
-        if off == 0 { out.push_str(zero); }
-        else { out.push_str(pre); push_u64(out, u64::from(off)); out.push_str("])"); }
-    });
-}
-
 fn emit_inst(s: &mut String, ctx: &mut Ctx<'_>, prog: &MirProgram, ptr_params: &[Vec<bool>], inst: &Inst) {
     match inst {
         Inst::Const(d, v) if ctx.info.const_val[d.0 as usize].is_none() && ctx.info.is_live(*d) => {
-            s.push(' '); push_reg(s, *d); s.push('='); write_const(s, ctx.info.kind[d.0 as usize], *v); s.push_str(";\n");
+            s.push(' '); push_reg(s, *d); s.push('=');
+            write_const(s, ctx.info.kind[d.0 as usize], *v); s.push_str(";\n");
         }
         Inst::Const(..) => {}
         Inst::Copy(d, a) => {
-            let sk = if ctx.info.const_val[a.0 as usize].is_some() { ctx.info.kind[d.0 as usize] } else { ctx.kind_of(*a) };
+            let sk = if ctx.info.const_val[a.0 as usize].is_some() {
+                ctx.info.kind[d.0 as usize]
+            } else {
+                ctx.kind_of(*a)
+            };
             ctx.emit_def(s, *d, sk, |c, out| c.write_val(out, sk, *a));
         }
         Inst::GlobalAddr(d, o) => emit_addr(s, ctx, *d, *o, "((uint8_t*)qq_rodata)", "((uint8_t*)&qq_rodata["),
@@ -233,7 +251,9 @@ fn emit_inst(s: &mut String, ctx: &mut Ctx<'_>, prog: &MirProgram, ptr_params: &
             };
             if cf.fallible {
                 s.push_str(" {qq_res _t="); write_call(ctx, s); s.push(';');
-                if cf.returns_val && let Some(d) = dst && ctx.info.is_live(*d) { push_reg(s, *d); s.push_str("=_t.v;"); }
+                if cf.returns_val && let Some(d) = dst && ctx.info.is_live(*d) {
+                    push_reg(s, *d); s.push_str("=_t.v;");
+                }
                 if let Some(e) = err && ctx.info.is_live(*e) { push_reg(s, *e); s.push_str("=_t.e;"); }
                 s.push_str("}\n");
             } else {
@@ -269,7 +289,10 @@ fn emit_inst(s: &mut String, ctx: &mut Ctx<'_>, prog: &MirProgram, ptr_params: &
     }
 }
 
-fn emit_foreign(ctx: &mut Ctx<'_>, s: &mut String, dst: Option<Local>, args: &[Local], params: &[ExternTy], ret: ExternTy, (id, fp): (u32, Option<Local>)) {
+fn emit_foreign(
+    ctx: &mut Ctx<'_>, s: &mut String, dst: Option<Local>, args: &[Local], params: &[ExternTy],
+    ret: ExternTy, (id, fp): (u32, Option<Local>),
+) {
     let sret = matches!(ret, ExternTy::Record(_));
     let kind = (!sret && !matches!(ret, ExternTy::Void)).then(|| extern_repr(ret).1);
     ctx.emit_call(s, dst, kind, false, |c, out| {
@@ -286,72 +309,11 @@ fn emit_foreign(ctx: &mut Ctx<'_>, s: &mut String, dst: Option<Local>, args: &[L
     });
 }
 
-fn emit_memop(s: &mut String, ctx: &mut Ctx<'_>, dst: Local, src: Option<Local>, len: Local) {
-    if ctx.is_zero(len) { return; }
-    s.push(' ');
-    if ctx.info.const_val[len.0 as usize].is_none() {
-        s.push_str("if ("); ctx.write_val(s, LK::Int, len); s.push_str(") ");
-    }
-    if let Some(sr) = src {
-        s.push_str("memmove("); ctx.write_val(s, LK::Ptr, dst); s.push(','); ctx.write_val(s, LK::Ptr, sr);
-    } else {
-        s.push_str("memset("); ctx.write_val(s, LK::Ptr, dst); s.push_str(",0");
-    }
-    s.push_str(",(size_t)"); ctx.write_val(s, LK::Int, len); s.push_str(");\n");
-}
-
 fn write_int_args(c: &mut Ctx<'_>, out: &mut String, args: &[Local]) {
     for (i, &a) in args.iter().enumerate() {
         if i > 0 { out.push(','); }
         c.write_val(out, LK::Int, a);
     }
-}
-
-fn emit_load(s: &mut String, ctx: &mut Ctx<'_>, dst: Local, addr: Local, bytes: u8, volatile: bool, mmio: bool) {
-    let di = dst.0 as usize;
-    if volatile {
-        ctx.emit_call(s, Some(dst), Some(LK::Int), true, |c, out| {
-            out.push_str(if mmio { "qq_mld" } else { "qq_vld" }); out.push(char::from(b'0' + bytes));
-            out.push('('); c.write_val(out, LK::Ptr, addr); out.push(')');
-        });
-    } else if ctx.info.is_emitted(dst) {
-        let (sk, pre) = match (bytes, ctx.info.kind[di]) {
-            (8, LK::F64) => (LK::F64, "(*(const qq_f64t*)("),
-            (4, LK::F32) => (LK::F32, "(*(const qq_f32t*)("),
-            (1, _) => (LK::Int, "((uint64_t)*(const uint8_t*)("),
-            (2, _) => (LK::Int, "((uint64_t)*(const qq_u16*)("),
-            (4, _) => (LK::Int, "((uint64_t)*(const qq_u32*)("),
-            _ => (LK::Int, "(*(const qq_u64*)("),
-        };
-        ctx.emit_def(s, dst, sk, |c, out| { out.push_str(pre); c.write_val(out, LK::Ptr, addr); out.push_str("))"); });
-    }
-}
-
-fn emit_store(s: &mut String, ctx: &mut Ctx<'_>, addr: Local, val: Local, bytes: u8, volatile: bool, mmio: bool) {
-    s.push(' ');
-    if volatile {
-        s.push_str(if mmio { "qq_mst" } else { "qq_vst" }); s.push(char::from(b'0' + bytes)); s.push('(');
-        ctx.write_val(s, LK::Ptr, addr); s.push(','); ctx.write_val(s, LK::Int, val); s.push_str(");\n");
-    } else {
-        let (ty, want, cast) = match (bytes, ctx.kind_of(val)) {
-            (8, LK::F64) => ("*(qq_f64t*)(", LK::F64, ")="),
-            (4, LK::F32) => ("*(qq_f32t*)(", LK::F32, ")="),
-            (1, _) => ("*(uint8_t*)(", LK::Int, ")=(uint8_t)"),
-            (2, _) => ("*(qq_u16*)(", LK::Int, ")=(uint16_t)"),
-            (4, _) => ("*(qq_u32*)(", LK::Int, ")=(uint32_t)"),
-            _ => ("*(qq_u64*)(", LK::Int, ")="),
-        };
-        s.push_str(ty); ctx.write_val(s, LK::Ptr, addr); s.push_str(cast); ctx.write_val(s, want, val); s.push_str(";\n");
-    }
-}
-
-fn write_ptr_off(c: &mut Ctx<'_>, out: &mut String, base: Local, off: Local, is_sub: bool) {
-    if c.is_zero(off) { c.write_val(out, LK::Ptr, base); return; }
-    out.push_str(if is_sub { "qq_ptr_sub(" } else { "qq_ptr_add(" });
-    c.write_val(out, LK::Ptr, base);
-    out.push(',');
-    c.write_val(out, LK::Int, off);
-    out.push(')');
 }
 
 fn write_bin(c: &mut Ctx<'_>, out: &mut String, op: MBinOp, a: Local, b: Local) {
@@ -382,14 +344,18 @@ fn write_bin(c: &mut Ctx<'_>, out: &mut String, op: MBinOp, a: Local, b: Local) 
         c.write_val(out, LK::Int, a); out.push(':'); c.write_val(out, LK::Int, b); out.push(')');
     };
     let fn2 = |c: &mut Ctx<'_>, out: &mut String, name: &str| {
-        out.push_str(name); out.push('('); c.write_val(out, LK::Int, a); out.push(','); c.write_val(out, LK::Int, b); out.push(')');
+        out.push_str(name); out.push('(');
+        c.write_val(out, LK::Int, a); out.push(',');
+        c.write_val(out, LK::Int, b); out.push(')');
     };
     match op {
         O::Add => infix(c, out, LK::Int, "+"), O::Sub => infix(c, out, LK::Int, "-"),
         O::Mul => infix(c, out, LK::Int, "*"), O::UDiv => infix(c, out, LK::Int, " / "),
         O::URem => infix(c, out, LK::Int, " % "), O::SDiv => fn2(c, out, "qq_sdiv"),
         O::SRem => fn2(c, out, "qq_srem"), O::ShrS => fn2(c, out, "qq_shrs"),
-        O::And => infix(c, out, LK::Int, "&"), O::Or => infix(c, out, LK::Int, "|"), O::Xor => infix(c, out, LK::Int, "^"),
+        O::And => infix(c, out, LK::Int, "&"),
+        O::Or => infix(c, out, LK::Int, "|"),
+        O::Xor => infix(c, out, LK::Int, "^"),
         O::Shl | O::ShrU => {
             out.push('('); c.write_val(out, LK::Int, a);
             out.push_str(if op == O::Shl { "<<(" } else { ">>(" }); c.write_val(out, LK::Int, b); out.push_str("&63))");
@@ -427,7 +393,8 @@ fn write_un(c: &mut Ctx<'_>, out: &mut String, op: MUnOp, a: Local) {
         O::I64ToF64 => (LK::Int, "((double)(int64_t)", ")"), O::U64ToF64 => (LK::Int, "((double)", ")"),
         O::I64ToF32 => (LK::Int, "((float)(int64_t)", ")"), O::U64ToF32 => (LK::Int, "((float)", ")"),
         O::F64ToI64 => (LK::F64, "qq_as_f64_i64(", ")"), O::F64ToU64 => (LK::F64, "qq_as_f64_u64(", ")"),
-        O::F32ToI64 => (LK::F32, "qq_as_f64_i64((double)", ")"), O::F32ToU64 => (LK::F32, "qq_as_f64_u64((double)", ")"),
+        O::F32ToI64 => (LK::F32, "qq_as_f64_i64((double)", ")"),
+        O::F32ToU64 => (LK::F32, "qq_as_f64_u64((double)", ")"),
         O::F32ToF64 => (LK::F32, "((double)", ")"), O::F64ToF32 => (LK::F64, "((float)", ")"),
     };
     out.push_str(pre); c.write_val(out, k, a); out.push_str(post);
@@ -451,8 +418,14 @@ fn write_rt(c: &mut Ctx<'_>, out: &mut String, func: RuntimeFn, args: &[Local]) 
             c.write_val(out, LK::Int, a(1));
             out.push_str(if func == PrintStr { ",stdout)" } else { ",stderr)" });
         }
-        PrintU => { out.push_str("printf(\"%llu\\n\",(unsigned long long)"); c.write_val(out, LK::Int, a(0)); out.push(')'); }
-        PrintI => { out.push_str("printf(\"%lld\\n\",(long long)(int64_t)"); c.write_val(out, LK::Int, a(0)); out.push(')'); }
+        PrintU => {
+            out.push_str("printf(\"%llu\\n\",(unsigned long long)");
+            c.write_val(out, LK::Int, a(0)); out.push(')');
+        }
+        PrintI => {
+            out.push_str("printf(\"%lld\\n\",(long long)(int64_t)");
+            c.write_val(out, LK::Int, a(0)); out.push(')');
+        }
         PrintF => { out.push_str("qq_rt_print_f("); c.write_val(out, LK::F64, a(0)); out.push(')'); }
         _ => {
             out.push_str(super::rt::rt_helper_name(func)); out.push('('); write_int_args(c, out, args); out.push(')');
