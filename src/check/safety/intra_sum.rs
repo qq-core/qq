@@ -109,18 +109,17 @@ impl Checker<'_> {
     pub(in super::super::safety::intra_sum) fn slot_inline_field_m(&self, arena: &Arena, mut id: ExprId, pnames: &[&str], mask: u64, sc: &SlotScan<'_>) -> Option<(usize, usize, usize)> {
         let (mut off, mut has, mut leaf_ty) = (0usize, false, self.expr_ty[id.0 as usize]);
         loop {
-            match self.expr_res.get(&id) {
-                Some(&ExprRes::SelfField(sid, idx)) if mask & 1 != 0 => {
-                    let f = &self.types.structs[sid.0 as usize].fields[idx];
-                    return Some((0, f.offset as usize + off, self.intra_ty_size(if !has { f.ty } else { leaf_ty })));
-                }
-                Some(ExprRes::Local(_)) => {
-                    return self.root_slot_off(id, pnames, sc).filter(|&(sl, bo)| mask & (1u64 << sl) != 0 && bo != ANY_OFF && (has || bo > 0))
-                        .map(|(sl, bo)| (sl, bo + off, self.intra_ty_size(if !has { self.peel_ptr_ty(self.expr_ty[id.0 as usize]) } else { leaf_ty })));
-                }
-                _ => {}
-            }
             match *arena.get_expr(id).0 {
+                Expr::Ident(_) => {
+                    if mask & 1 != 0 && let Some(&ExprRes::SelfField(sid, idx)) = self.expr_res.get(&id) {
+                        let f = &self.types.structs[sid.0 as usize].fields[idx];
+                        return Some((0, f.offset as usize + off, self.intra_ty_size(if has { leaf_ty } else { f.ty })));
+                    }
+                    let (sl, base) = self.root_slot_off(id, pnames, sc)?;
+                    if mask & (1u64 << sl) == 0 || base == ANY_OFF || (!has && base == 0) { return None; }
+                    let ty = if has { leaf_ty } else { self.peel_ptr_ty(self.expr_ty[id.0 as usize]) };
+                    return Some((sl, base + off, self.intra_ty_size(ty)));
+                }
                 Expr::Field { base, .. } => {
                     let Some(&ExprRes::FieldAccess(sid, idx)) = self.expr_res.get(&id) else { return None };
                     let f = &self.types.structs[sid.0 as usize].fields[idx];
@@ -384,8 +383,8 @@ impl Checker<'_> {
 
     fn scan_intra_expr_m(&self, arena: &Arena, id: ExprId, pnames: &[&str], sum: &SafetySummaries, sc: &mut SlotScan<'_>) {
         if let Some((sl, o, sz)) = self.slot_inline_field_m(arena, id, pnames, sc.mask, sc) { sc.sum_mut(sl).push_read(o, sz); return; }
-        if let Some(sl) = self.root_slot(id, pnames, sc) { sc.set_flag(sl, 4); return; }
         match arena.get_expr(id).0 {
+            Expr::Ident(_) => if let Some(sl) = self.root_slot(id, pnames, sc) { sc.set_flag(sl, 4); },
             Expr::AddrOf(inner) => {
                 let b = peel_casts(arena, *inner);
                 if let Some(sl) = self.root_slot(b, pnames, sc) { sc.set_flag(sl, if self.is_ty(id, |t| matches!(t, Ty::Ptr { is_const: true, .. })) { 4 } else { 5 }); }

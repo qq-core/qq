@@ -425,3 +425,25 @@ f() uses state:
     dir.rejects("late_fn_store", pointer, "E122");
     dir.accepts("late_fn_read", &pointer.replace("saved=x; ", ""));
 }
+
+#[test]
+fn projected_reads_with_sparse_parameters() {
+    let dir = TempDir::with_std();
+    let src = "\
+import std/vec
+struct Row: view const []uint,other const []uint
+struct Page: id int,row Row,data vec.Vec<uint>
+read(fallback *Row,enabled bool,p *Page) uint:
+ if enabled: return p.row.view.len
+ fallback.other.len
+f() uint uses alloc:
+ alt=Row{view=[] other=[]}
+ page=Page{id=0 row=Row{view=[] other=[]} data=vec.new<uint>()}
+ page.data.push(1)
+ page.row.view=page.data.as_slice()
+ page.data.push(2)
+ read(&alt,true,&page)
+";
+    dir.rejects("stale_view", src, "E130");
+    dir.accepts("sibling", &src.replace("view.len", "other.len"));
+}
