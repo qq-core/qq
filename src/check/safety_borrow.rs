@@ -98,7 +98,8 @@ impl Checker<'_> {
             }
             Expr::StructLit { fields, .. } => for f in fields { self.collect_ptr_borrows(arena, f.value, sc, st, out); },
             Expr::ArrayLit(es) => for &e in es { self.collect_ptr_borrows(arena, e, sc, st, out); },
-            Expr::Call { args, .. } if matches!(self.expr_res.get(&id), Some(ExprRes::EnumConstruct(..))) => for a in args { self.collect_ptr_borrows(arena, a.value, sc, st, out); },
+            Expr::Call { args, .. } if matches!(self.expr_res.get(&id), Some(ExprRes::EnumConstruct(..))) =>
+                for a in args { self.collect_ptr_borrows(arena, a.value, sc, st, out); },
             _ => {}
         }
     }
@@ -112,7 +113,8 @@ impl Checker<'_> {
                     if let Some(v) = v { self.collect_vid_arena(v, sc, st, out, &mut FxSet::default()); }
                     return;
                 }
-                Expr::Field { base: b, .. } | Expr::Index { base: b, .. } | Expr::Slice { base: b, .. } | Expr::Deref(b) | Expr::Cast { inner: b, .. } | Expr::AddrOf(b) | Expr::Try(b) => id = *b,
+                Expr::Field { base: b, .. } | Expr::Index { base: b, .. } | Expr::Slice { base: b, .. } | Expr::Deref(b)
+                | Expr::Cast { inner: b, .. } | Expr::AddrOf(b) | Expr::Try(b) => id = *b,
                 _ => { out.extend(self.expr_owners(arena, id, sum, sc, st).1); return; }
             }
         }
@@ -243,7 +245,8 @@ impl Checker<'_> {
                     self.collect_owners(arena, a.value, sum, sc, st, out);
                     let ty = self.expr_ty[a.value.0 as usize];
                     let pi = self.call_arg_order.get(&id).and_then(|o| o.get(i).copied()).unwrap_or(i);
-                    let ptr_own = ty != NO_TY && (matches!(*self.types.get(ty), Ty::Ptr { inner, .. } if sum.is_owning_ty(&self.types, inner)) || super::safety_arena::has_ext_mut_ptr(&self.types, self.mod_meta(), ty, &mut Vec::new()));
+                    let ptr_own = ty != NO_TY && (matches!(*self.types.get(ty), Ty::Ptr { inner, .. } if sum.is_owning_ty(&self.types, inner))
+                        || super::safety_arena::has_ext_mut_ptr(&self.types, self.mod_meta(), ty, &mut Vec::new()));
                     if self.named_array_arg(a.value, *callee, res, pi) || ptr_own { self.collect_place_owners(arena, a.value, sum, sc, st, &mut out.0); }
                 },
                 Some(ExprRes::MethodCall { recv, func }) => self.collect_call_owners(arena, id, Some(*recv), *func, args, sum, sc, st, out),
@@ -298,7 +301,8 @@ impl Checker<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn collect_call_owners(&self, arena: &Arena, id: ExprId, recv: Option<ExprId>, func: FnId, args: &[CallArg], sum: &SafetySummaries, sc: &SCtx, st: &State, out: &mut OwnerPair) {
+    fn collect_call_owners(&self, arena: &Arena, id: ExprId, recv: Option<ExprId>, func: FnId, args: &[CallArg],
+        sum: &SafetySummaries, sc: &SCtx, st: &State, out: &mut OwnerPair) {
         let (fm, fa, fg) = (sum.fn_ret_borrows[func.0 as usize], sum.fn_ret_arena[func.0 as usize], sum.globals.fn_ret_mask(func));
         if fg != 0 { super::safety::globals::push_global_owners(fg, &mut out.0); }
         if fm == 0 && fa == 0 { return; }
