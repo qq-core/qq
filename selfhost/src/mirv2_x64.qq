@@ -32,8 +32,15 @@ pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix) ?Bo
  use layouts=Storage{}
  if !mirv2_bridge.lower_body(sm,fid,&c.table,&raw,&layouts)||raw.calls.len!=fixes.len: return none
  use body=ir.Mir{}
- if !mirv2_native_ssa.promote(&raw,&c.table,fid,&body,calls=true,layouts=&layouts): return none
- use out=mirv2_x64_emit.emit(&body,fid) else: return none
+ use previous=ir.Mir{}
+ if !mirv2_native_ssa.promote(&raw,&c.table,fid,&body,calls=true,layouts=&layouts,previous=&previous): return none
+ if chosen=_emit(&body,fid,text,fixes): return chosen
+ // Hoisting can increase register pressure. Retry only a verified input displaced by optimization.
+ if previous.blocks.len==0: return none
+ _emit(&previous,fid,text,fixes)
+
+_emit(body const *ir.Mir,fid uint,text str,fixes const []Fix) ?Body uses alloc:
+ use out=mirv2_x64_emit.emit(body,fid) else: return none
  if out.fixes.len!=fixes.len||!_direct(out.code.as_str(),0,out.fixes[..]): return none
  for i,f in out.fixes:
   if f.kind!=FX_FN||f.a!=fixes[i].a: return none

@@ -157,3 +157,29 @@ test "MirV2 retains the bounds check on an unused projection outside a subslice"
  m.code[item].x=1
  use accepted=ir.Mir{}
  assert(mirv2_native_ssa.promote(&m,&table,0,&accepted,layouts=&layouts))
+
+test "MirV2 keeps a loop eligible when hoisting changes register pressure":
+ _choose(r"wide(a,b,c,d,e,f int) int:
+ t=c
+ n=a&7
+ while n>0:
+  t=(t*13)^((a*17)^b)
+  t=(t*13)^((c*17)^d)
+  t=(t*13)^((e*17)^f)
+  n-=1
+ t
+deep(a,b,c,d,e,f int) int:
+ t=c
+ n=a&7
+ while n>0:
+  t=(t*13)^((((((a*17)^b)*17)^b)*17)^b)
+  t=(t*13)^((((((c*17)^d)*17)^d)*17)^d)
+  n-=1
+ t
+main() uses io:
+ x fn(int,int,int,int,int,int) int=wide
+ y fn(int,int,int,int,int,int) int=deep
+ i=arg(1).len as int
+ print_i(x(i,-1,2,3,4,5))
+ print_i(y(i,-1,2,3,4,5))
+",2)

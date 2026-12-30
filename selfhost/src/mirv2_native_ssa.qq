@@ -6,6 +6,7 @@ import mir2/ir
 import mir2/types
 import mir2/signatures: Signatures,BY_VALUE
 import mir2/verify
+import mir2/mir2_opt
 import mir2/storage: Storage
 import mirv2_native_places: Parts
 
@@ -176,7 +177,7 @@ _word_calls(m const *ir.Mir,table const *Signatures,max_args uint) bool:
 /// Replay both bodies. Eliminate only local accesses whose complete
 /// projections are known and whose addresses cannot escape.
 pkg promote(m const *ir.Mir,table const *Signatures,fid uint,out *ir.Mir,max_args uint=6,
- calls bool=false,layouts ?const *Storage=none) bool uses alloc:
+ calls bool=false,layouts ?const *Storage=none,previous ?*ir.Mir=none) bool uses alloc:
  if !word_type(m.result)||m.fallible||verify.check_body(m,table,fid,layouts)!=none: return false
  if m.calls.len!=0&&(!calls||!_word_calls(m,table,max_args)): return false
  params=table.entries[fid].params
@@ -191,4 +192,4 @@ pkg promote(m const *ir.Mir,table const *Signatures,fid uint,out *ir.Mir,max_arg
   values=vec.zeros<uint>(m.code.len) slots=vec.zeros<uint>(parts.count(m))}
  for b in m.blocks:
   if !r._block(b): return false
- verify.check_body(out,table,fid)==none
+ mir2_opt.optimize(out,table,fid,previous=previous)
