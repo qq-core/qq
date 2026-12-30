@@ -25,13 +25,20 @@ _pkg(st,n uint) int: pkg_mod.run_pkg(os.argv(1),st,n)
 // Option values can have the same spelling as a help flag.
 pkg requested(cmd str,start,end uint) bool uses io:
  tests=cmd in "test","t","d"
+ compiles=cmd in "build","run"
+ checks=cmd in "check","c"
  i=start
  while i<end:
   arg=os.argv(i)
   if arg=="--": return false
   if arg in "-h","--help": return true
-  if cmd=="doc"&&arg=="-o": i++
-  elif tests&&(arg in "-t","--target","-k","--filter","--affected","-L","-l","--min-coverage","--lcov"): i++
+  if (tests||compiles)&&(arg in "-t","--target","-L","-l"): i++
+  elif (compiles||checks)&&arg=="--stack-limit": i++
+  elif (checks||cmd=="build")&&arg=="--export": i++
+  elif (cmd in "build","doc")&&arg=="-o": i++
+  elif cmd=="build"&&(arg in "--header","--receipt"): i++
+  elif tests&&(arg in "-k","--filter","--affected","--min-coverage","--lcov"): i++
+  elif cmd=="dap"&&(arg in "--adapter","--formatters"): i++
   i++
  false
 

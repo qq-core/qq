@@ -104,6 +104,18 @@ def check_help(qq, work, *, seed=False):
     for args in [("help", "__unknown_command__"), ("__unknown_command__", "--help"), ("help", ""),
                  ("check", "--unknown-flag"), ("sigs", "--unknown-flag"), ("build", "--target")]:
         run(*args, status=2)
+    check_help_values(run, pages)
+
+
+def check_help_values(run, pages):
+    """Consume option values before interpreting a help flag or separator."""
+    for args in (("check", "--stack-limit", "--help"), ("c", "--export", "-h"),
+                 ("build", "-o", "--help", "--bad"), ("run", "--target", "-h"),
+                 ("dap", "--adapter", "--help"), ("dap", "--formatters", "-h", "--adapter", "bad")):
+        run(*args, status=2)
+    for args in (("build", "-o", "--", "--help"), ("dap", "--adapter", "gdb", "-h")):
+        if run(*args).stdout != pages[args[0]]:
+            raise AssertionError(args)
 
 
 def check_tooling_forwarding(pure, seed, root, run):
