@@ -217,7 +217,7 @@ _minimum(lf,df []uint,used,extra uint) uint:
 
 struct _Part: end,stop,extra,minimum uint
 
-pkg struct Group:
+@zero_valid pkg struct Group:
  _tokens vec.Vec<u32>
  _parts vec.Vec<_Part>
  _start,_pos,_cost uint
