@@ -39,13 +39,16 @@ struct U64MapIter:
 
 /// Advances to the next `(key, val)` pair in the `U64Map`, or returns `none`.
 U64MapIter.next() ?(uint,uint):
- trust:
-  while mask==0:
+ pair=trust:
+  bits=mask
+  while bits==0:
    if gi>=ng: return none
-   mask=ctrl[gi]&map_hash.SWAR_HIGH;gi++
-  os=ctz(mask)>>3;mask&=mask-1
+   bits=ctrl[gi]&map_hash.SWAR_HIGH;gi++
+  os=ctz(bits)>>3;mask=bits&(bits-1)
   ob=(((gi-1)<<3)+os)<<1
-  (kv[ob],kv[ob+1])
+  // A live slot holds two adjacent initialized words, key then value.
+  &kv[ob] as const *uint[2]
+ return ((*pair)[0],(*pair)[1])
 
 /// Zero-alloc borrowing iterator over `(K, V)` copies of a `Map<K, V>` (non-owning `K, V`).
 struct MapIter<K,V>:
