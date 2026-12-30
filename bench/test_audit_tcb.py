@@ -18,6 +18,28 @@ def run_json(qq, std_dir, cwd, *args, status=0):
     return json.loads(r.stdout)
 
 
+def check_audit_errors(qq, std_dir, cwd):
+    (cwd / "broken.qq").write_text("main(:\n", encoding="utf-8")
+    (cwd / "imports.qq").write_text("import broken\nmain(): _=0\n", encoding="utf-8")
+    cases = [
+        (2, ("--json",)),
+        (2, ("--unknown", "--json")),
+        (1, ("--json", "imports.qq")),
+    ]
+    for mode in ((), ("--no-deps",)):
+        for name in ("missing.qq", "broken.qq"):
+            cases.append((1, (*mode, "--summary", "--json", name)))
+    for status, args in cases:
+        result = run_json(qq, std_dir, cwd, "audit", *args, status=status)
+        if result.get("ok") is not False or not result.get("errors") or "items" in result:
+            raise AssertionError((args, result))
+        if args[-1] == "imports.qq" and Path(result["errors"][0]["file"]).name != "broken.qq":
+            raise AssertionError((args, result))
+    summary = run_json(qq, std_dir, cwd, "audit", "--no-deps", "--json", "imports.qq")
+    if summary["files"] != 1:
+        raise AssertionError(summary)
+
+
 def check_declared_effects(qq, std_dir, cwd):
     (cwd / "contract.qq").write_text(
         "iface Device:\n"
@@ -162,6 +184,7 @@ if __name__ == "__main__":
     parser.add_argument("--std", type=Path, default=ROOT / "std")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq_audit_tcb_") as tmp:
+        check_audit_errors(args.qq.resolve(), args.std.resolve(), Path(tmp))
         check_declared_effects(args.qq.resolve(), args.std.resolve(), Path(tmp))
         check(args.qq.resolve(), args.std.resolve(), Path(tmp))
     print("audit TCB checks passed")

@@ -268,20 +268,22 @@ _mark_std_roots(ctx *Ctx) uses io alloc mem:
   if fc.len > 0 && pkg_cache.path_within(fc, tstd_c): ctx.mods[i].is_std = true
 
 /// `qq audit [--no-deps] [--no-std] [--summary] [--json] [files...]`
-cmd_audit(st, n uint) int uses io alloc mem:
- no_deps = false; no_std = false; summary = false; as_json = false; files = vec.new<str>()
+cmd_audit(st,n uint) int uses io alloc mem:
+ use fsp=pool_new()
+ use files=vec.new<str>()
+ no_deps=false;no_std=false
+ summary=false;as_json=false
  for i in st..n:
-  a = os.argv(i)
-  if a == "--no-deps": no_deps = true
-  elif a == "--no-std": no_std = true
-  elif a in "--summary", "-s": summary = true
-  elif a == "--json": as_json = true
-  elif str.starts_with(a, "-"): return err_flag("audit", a)
+  a=os.argv(i)
+  if a=="--no-deps": no_deps=true
+  elif a=="--no-std": no_std=true
+  elif a in "--summary","-s": summary=true
+  elif a=="--json": as_json=true
+  elif str.starts_with(a,"-"): return check_usage(st,n,join2(&fsp,"qq audit: unknown flag ",a))
   else: files.push(a)
- fsp = pool_new(); ctx = ctx_new(); defer close_ctx_srcs(&ctx)
- if !resolve_cli_files(&fsp, &files): return 2
- lok = if no_deps: parse_files_only(&ctx, &files) else: load.load_files(&ctx, &files)
- if !lok: return 1
- if no_deps && no_std: _mark_std_roots(&ctx)
+ ctx=ctx_new();defer close_ctx_srcs(&ctx)
+ rc=refs.load_cli(&fsp,&files,&ctx,as_json,no_deps)
+ if rc!=0: return rc
+ if no_deps&&no_std: _mark_std_roots(&ctx)
  _run_audit(&ctx,no_deps,no_std,summary,as_json)
  0
