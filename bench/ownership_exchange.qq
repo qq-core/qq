@@ -139,7 +139,7 @@ enum _Light: Red,Yellow,Green
 
 mut _ticket_drops uint[2]
 enum _Ticket: First,Second
-_Ticket.close() uses state: _ticket_drops[*self as uint]++
+_Ticket.close() uses state: _ticket_drops[if *self==.First: 0 else: 1]++
 
 _enums() uses alloc state panic:
  a=_Light.Red;b=_Light.Yellow
