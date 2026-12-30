@@ -35,16 +35,13 @@ pkg check(sc *SCtx,sid uint,st *State) uses alloc mem io:
    safety_loop.mark_born(sc,vid);sc.splits.register(vid,sc.splits.depth)
    drop_field.bind_addr(sc,st,vid,sc_)
   else:
-   if managed:
-    emit_e123(sc,sa,fi,ln,col,trust {
-     pool.join3(&sc.sm.ctx.sp,"cannot reassign '",sc.sm.ctx.exprs[sa].s,"' while managed by 'use'/'defer'")
-    })
+   if managed: safety_cleanup_diag.managed_rebind(sc,sa,vid,st.flags[vid],SourceLoc{fi ln col})
    if own_rebind: intra_self=safety.self_intra(sc,vid,sc_,st)
    part=safety_split.replace_slice(sc,st,vid,tt,sc_);drop_live.note_replace(sc,sid,0,vid,st)
    invalidate_owner(sc,st,vid,vid,sa|(1 <<30),fi,ln,col)
    if !sc.in_trust&&st.arena.len > 0&&own_rebind: invalidate_arena_owner(st,vid,fi,ln,col,vid)
    if x=part: sc.splits.remember(st,vid,x)
-  if sc.warn_leaks&&!managed: track_owned_local(sc,vid,sc.sm.ctx.exprs[sa].s,tt,fi,ln,col)
+  if sc.warn_leaks&&!managed: track_owned_local(sc,vid,tt,fi,ln,col)
   if !view&&!rhs_e&&vid < st.flags.len&&(st.flags[vid] & FL_EDGED)==0&&st.cpaths.len==0&&st.inv_own.len==0:
    nf=st.flags[vid] & (~FL_FLOW);if vesc {nf=nf|FL_ALIAS};st.flags[vid]=nf
   else {state_bind_expr(sc,st,vid,vesc,pa,sc_,view);bind_globals(sc,vid,sc_,st)}

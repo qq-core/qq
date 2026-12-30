@@ -199,14 +199,9 @@ close_vid(sc *SCtx,cid,vid uint,path str,fi,ln,col uint,st *State,kd str,key uin
    emit_e123(sc,cid,fi,ln,col,trust {pool.join3(&ctx.sp,"use of moved owning value '",nm,"'")})
   elif path.len==0&&(fl & FL_RAII)!=0:
    msg=f"cannot manually {kd} 'use' variable '{lname(sc, vid)}' (closed automatically at scope exit)"
-   emit_e123(sc,cid,fi,ln,col,ctx.sp.take(&msg))
+   safety_cleanup_diag.use_conflict(sc,cid,vid,SourceLoc{fi ln col},ctx.sp.take(&msg))
   elif state_is_path_deferred(sc,st,vid,path):
-   nm=lname(sc,vid)
-   emit_e123(sc,cid,fi,ln,col,trust {
-    pool.join3(&ctx.sp,
-     pool.join3(&ctx.sp,"cannot manually ",kd," '"),
-     pool.join2(&ctx.sp,nm,path),"' (already scheduled in 'defer')")
-   })
+   safety_cleanup_diag.deferred_close(sc,cid,vid,SourceLoc{fi ln col},path,kd)
   elif drop_plan.already_closed(sc,cid,vid,path,st,kd):
    nm=lname(sc,vid)
    emit_e123(sc,cid,fi,ln,col,trust {
@@ -322,6 +317,7 @@ _safety_stmt(sc *SCtx,sid uint,st *State,dest byte) bool uses alloc mem io:
  sa=s0.a;sb=s0.b;sc_=s0.c;sd=s0.d;se=s0.e;sf=s0.f;sfl=s0.flag;fi=s0.file;ln=s0.line;col=s0.col
  si=&sm.sinfo[sid]
  if k==SK_DECL:
+  discard=s0.s=="_"
   vt=si.var_ty;vid=si.var_id;note_local(sc,vid);sc.splits.register(vid,sc.splits.depth);esc=false;pa=false
   rhs_e=false;view=false
   if sb!=NO:
@@ -329,18 +325,18 @@ _safety_stmt(sc *SCtx,sid uint,st *State,dest byte) bool uses alloc mem io:
    view=view_coerce.borrow_view(sm,sb,vt)
    if rhs_e: pa=is_param_alias_expr(sc,st,sb)
    if st.borrows.len > 0: safety_field.move_views(sc,st,sb,vid,vt)
-   safety_index.check_stored_value(sc,sb,vt,ctx.stmts[sid].s=="_");vd=view_coerce.view_dest(sc,sb,vt)
+   safety_index.check_stored_value(sc,sb,vt,discard);vd=view_coerce.view_dest(sc,sb,vt)
    esc=safety_expr.safety_expr(sc,sb,st,vd)
    drop_field.bind_addr(sc,st,vid,sb)
    esc=safety_projection.stored_escape(sc,sb,vt,esc,st)
   if !sc.skip_send: check_binding_send(sc,sb,vt,fi,ln,col)
-  if sc.warn_leaks: track_owned_local(sc,vid,ctx.stmts[sid].s,vt,fi,ln,col)
+  if sc.warn_leaks&&!discard: track_owned_local(sc,vid,vt,fi,ln,col)
   if vid < st.flags.len: st.flags[vid]=st.flags[vid] & (~FL_RD)
   if !view&&!rhs_e&&vid < st.flags.len&&(st.flags[vid] & FL_EDGED)==0&&st.cpaths.len==0&&st.inv_own.len==0:
    nf=st.flags[vid] & (~FL_FLOW);if esc {nf=nf|FL_ALIAS};st.flags[vid]=nf
   else {state_bind_expr(sc,st,vid,esc,pa,sb,view);if sb!=NO {bind_globals(sc,vid,sb,st)}}
   safety_index.note_const_view(sc,vid,vt)
-  if ctx.stmts[sid].s!="_": drop_live.reg_elig(sc,st,vid,vt,fi,ln,col,false,sb==NO)
+  if !discard: drop_live.reg_elig(sc,st,vid,vt,fi,ln,col,false,sb==NO)
  elif k==SK_USE:
   vt=si.var_ty;vid=si.var_id;ex_=si.extra;safety_loop.mark_born(sc,vid);sc.splits.register(vid,sc.splits.depth)
   pa=is_param_alias_expr(sc,st,sa)

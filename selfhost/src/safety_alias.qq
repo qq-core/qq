@@ -404,39 +404,36 @@ check_call_aliasing(sc *SCtx, id uint, st *State) uses alloc mem io:
 
 // Tuple components are evaluated before any of their destinations change.
 unpack(sc *SCtx,sid uint,st *State) uses alloc mem io:
- sm=sc.sm; ctx=sm.ctx; stmt=ctx.stmts[sid]; si=sm.sinfo[sid]
+ stmt=sc.sm.ctx.stmts[sid];si=sc.sm.sinfo[sid]
  val=stmt.c; fi=stmt.file; ln=stmt.line; col=stmt.col
  pa=safety_view.is_param_alias_expr(sc,st,val)
- for i..si.extra { if si.var_id!=NO && sm.tids[si.var_id+i]!=NO { view_coerce.check_temp_owner_view(sc,val,si.var_ty); break } }
+ for i..si.extra {if si.var_id!=NO&&sc.sm.tids[si.var_id+i]!=NO {view_coerce.check_temp_owner_view(sc,val,si.var_ty);break}}
  esc=safety_expr.safety_expr(sc,val,st,drop_live.DEST_MOVE)
- if si.var_id==NO || si.var_ty==NO || sm.tys[si.var_ty].kind!=K_STRUCT: return
- first=sm.structs[sm.tys[si.var_ty].a].f_s; rhs=ctx.exprs[val]
+ if si.var_id==NO||si.var_ty==NO||sc.sm.tys[si.var_ty].kind!=K_STRUCT: return
+ first=sc.sm.structs[sc.sm.tys[si.var_ty].a].f_s;rhs=sc.sm.ctx.exprs[val]
  literal=rhs.kind==EK_STRUCT && rhs.a==NO && rhs.c==si.extra
  rebind=false
  for i..si.extra:
-  if sm.tids[si.var_id+i]!=NO && !sm.unpack_new(si,i) { rebind=true; break }
+  if sc.sm.tids[si.var_id+i]!=NO&&!sc.sm.unpack_new(si,i) {rebind=true;break}
  shared=if literal: own_new() else: safety_borrow.expr_owners(sc,val,st)
  frozen=vec.new<OwnPair>()
- if literal && rebind && safety_util.is_escape_ty0(sm,si.var_ty):
-  for i..si.extra: frozen.push(safety_borrow.expr_owners(sc,ctx.lfields[rhs.b+i].val,st))
+ if literal&&rebind&&safety_util.is_escape_ty0(sc.sm,si.var_ty):
+  for i..si.extra: frozen.push(safety_borrow.expr_owners(sc,sc.sm.ctx.lfields[rhs.b+i].val,st))
  for i..si.extra:
-  lid=sm.tids[si.var_id+i]; ft=sm.sfields[first+i].ty
+  lid=sc.sm.tids[si.var_id+i];ft=sc.sm.sfields[first+i].ty
   if lid==NO:
-   drop_live.note_unpack_ignore(sc,st,if literal: ctx.lfields[rhs.b+i].val else: val,sid,i,ft,fi,ln,col)
+   drop_live.note_unpack_ignore(sc,st,if literal: sc.sm.ctx.lfields[rhs.b+i].val else: val,sid,i,ft,fi,ln,col)
    continue
-  nm=ctx.strs[stmt.a+i]; fresh=sm.unpack_new(si,i); own_rebind=!fresh && sc.sum.is_owning_ty(sm,ft)
+  fresh=sc.sm.unpack_new(si,i);own_rebind=!fresh&&sc.sum.is_owning_ty(sc.sm,ft)
   managed=!fresh&&lid<st.flags.len&&(st.flags[lid]&FL_RD)!=0
   if !sc.skip_send: safety_borrow.check_chan_send(sc,ft,fi,ln,col)
   if fresh { safety.note_local(sc,lid); if lid<st.flags.len: st.flags[lid]&=~FL_RD }
   else:
-   if managed:
-    emit_e123(sc,val,fi,ln,col,trust {
-     pool.join3(&ctx.sp,"cannot reassign '",nm,"' while managed by 'use'/'defer'")
-    })
+   if managed: safety_cleanup_diag.managed_rebind(sc,val,lid,st.flags[lid],SourceLoc{fi ln col},stmt.a+i)
    drop_live.note_replace(sc,sid,i,lid,st)
-  if sc.warn_leaks&&!managed: safety_view.track_owned_local(sc,lid,nm,ft,fi,ln,col)
-  src=if literal: ctx.lfields[rhs.b+i].val else: val; intra_self=own_rebind && safety.self_intra(sc,lid,src,st)
-  if !safety_util.is_escape_ty0(sm,ft): state_bind_expr(sc,st,lid,false,false,NO)
+  if sc.warn_leaks&&!managed: safety_view.track_owned_local(sc,lid,ft,fi,ln,col)
+  src=if literal: sc.sm.ctx.lfields[rhs.b+i].val else: val;intra_self=own_rebind&&safety.self_intra(sc,lid,src,st)
+  if !safety_util.is_escape_ty0(sc.sm,ft): state_bind_expr(sc,st,lid,false,false,NO)
   else:
    if frozen.len>0: state_bind_ref(st,lid,esc,pa,&frozen[i])
    elif literal: state_bind_expr(sc,st,lid,esc,pa,src)
@@ -447,7 +444,7 @@ unpack(sc *SCtx,sid uint,st *State) uses alloc mem io:
  // A later binding can itself borrow the old destination.
  if rebind:
   for i..si.extra:
-   lid=sm.tids[si.var_id+i]
-   if lid==NO || sm.unpack_new(si,i): continue
+   lid=sc.sm.tids[si.var_id+i]
+   if lid==NO||sc.sm.unpack_new(si,i): continue
    invalidate_owner(sc,st,lid,lid,val|(1<<30),fi,ln,col)
-   if st.arena.len>0 && sc.sum.is_owning_ty(sm,sm.sfields[first+i].ty): invalidate_arena_owner(st,lid,fi,ln,col)
+   if st.arena.len>0&&sc.sum.is_owning_ty(sc.sm,sc.sm.sfields[first+i].ty): invalidate_arena_owner(st,lid,fi,ln,col)

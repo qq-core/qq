@@ -127,8 +127,8 @@ pkg is_param_alias_expr(sc *SCtx,st *State,id uint) bool uses alloc:
   else: return false
  false
 
-pkg track_owned_local(sc *SCtx,lid uint,nm str,ty,fi,ln,col uint) uses alloc:
- if !sc.warn_leaks||nm=="_"||lid>=sc.nloc||sc.is_param[lid]!=0||sc.seen_owned[lid]!=0: return
+pkg track_owned_local(sc *SCtx,lid,ty,fi,ln,col uint) uses alloc:
+ if !sc.warn_leaks||lid>=sc.nloc||sc.is_param[lid]!=0||sc.seen_owned[lid]!=0: return
  if sc.sum.is_owning_ty(sc.sm,ty):
   sc.seen_owned[lid]=1
   sc.owned.push(OwnedItem{lid=lid fi=fi ln=ln col=col})

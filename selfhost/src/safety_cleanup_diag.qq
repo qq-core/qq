@@ -1,22 +1,93 @@
-/// Explain a move blocked by an active cleanup.
-import ast.*; import safety_state.*
+/// Source locations for operations blocked by an active cleanup.
+import ast.*;import safety_state.*
 
-_site(sc *SCtx, vid uint, deferred bool) ?SourceLoc:
- i=sc.cleanups.len
+_item(sc const *SCtx,vid uint,deferred bool,path str="") uint:
+ i=sc.cleanups.len;found=NO
  while i>0:
   i--
   c=&sc.cleanups[i]
   if deferred:
-   if c.kind!=CK_DEFER: continue
-   for j in c.v_s..(c.v_s+c.v_n):
-    if sc.cl_vids[j]==vid: return SourceLoc{c.fi c.ln c.col}
-  elif c.kind==CK_RAII && c.bind_vid==vid:
-   return SourceLoc{c.fi c.ln c.col}
- none
+   if c.kind!=CK_DEFER||c.cid==NO: continue
+   if path.len==0:
+    for j in c.v_s..(c.v_s+c.v_n):
+     if sc.cl_vids[j]==vid: return i
+   else:
+    for cp in sc.cl_paths[c.p_s..(c.p_s+c.p_n)]:
+     if cp.vid!=vid||cp.pid==NO||sc.cp_strs[cp.pid]!=path: continue
+     if found!=NO: return NO
+     found=i
+     break
+  elif c.kind==CK_RAII&&c.bind_vid==vid:
+   return i
+ found
 
-managed_move(sc *SCtx, id,vid uint, flags byte) uses alloc mem io:
+_location(c const *Cleanup) SourceLoc: SourceLoc{c.fi c.ln c.col}
+
+_conflict(sc *SCtx,id uint,at SourceLoc,msg str,i uint,owns bool) uses alloc mem io:
  if !safety_util.set_has_add(&sc.seen_e123,id): return
- ctx=sc.sm.ctx; ex=ctx.exprs[id]; name=ex.s
+ t=diag_timeline.Trace{conflict=at}
+ if i!=NO:
+  c=&sc.cleanups[i]
+  t.cleanup=_location(c)
+  if owns&&c.p_n==0: t.owner=t.cleanup
+ diag_timeline.report(sc.sm.ctx,"E123",at,msg,t,none,none)
+
+pkg use_conflict(sc *SCtx,id,vid uint,at SourceLoc,msg str,deferred bool=false) uses alloc mem io:
+ _conflict(sc,id,at,msg,_item(sc,vid,deferred),!deferred)
+
+// A store can rebind the pointer or replace a containing slot.
+_deferred_item(sc const *SCtx,st const *State,vid uint,path str,direct bool) (bool,uint):
+ found=false;i=NO
+ for dp in st.dpaths:
+  if dp.vid!=vid||dp.pin==0||path.len>dp.pin||(path.len==dp.pin&&!direct): continue
+  slot=sc.cp_strs[dp.pid]
+  if !paths_overlap(slot,path): continue
+  j=_item(sc,vid,true,path=slot)
+  if j==NO||(found&&i!=j): return (true,NO)
+  found=true
+  i=j
+ (found,i)
+
+pkg deferred_rebind(sc *SCtx,st *State,target,vid uint,at SourceLoc,path str,direct bool) uses alloc mem io:
+ found,i=_deferred_item(sc,st,vid,path,direct)
+ if !found||!safety_util.set_has_add(&sc.seen_e123,target): return
+ ctx=sc.sm.ctx;name=lname(sc,vid)
+ msg=f"cannot reassign '{name}{path}' while managed by 'use'/'defer'"
+ cleanup=if i!=NO: _location(&sc.cleanups[i]) else: SourceLoc{}
+ // The checked graph can still supply the owner and conflict sites.
+ text=ctx.sp.take(&msg)
+ diag_timeline.report(ctx,"E123",at,text,diag_timeline.Trace{=cleanup},none,none)
+
+// Only actual close targets overlap a projected close, even when a
+// different pointer on the same binding has pinned it.
+_close_item(sc const *SCtx,vid uint,path str) uint:
+ found=NO
+ for i,c in sc.cleanups:
+  if c.kind!=CK_DEFER||c.cid==NO: continue
+  for cp in sc.cl_paths[c.p_s..(c.p_s+c.p_n)]:
+   if cp.vid!=vid||(cp.pid!=NO&&!paths_overlap(sc.cp_strs[cp.pid],path)): continue
+   if found!=NO: return NO
+   found=i
+   break
+ found
+
+pkg deferred_close(sc *SCtx,id,vid uint,at SourceLoc,path,kind str) uses alloc mem io:
+ name=lname(sc,vid)
+ msg=f"cannot manually {kind} '{name}{path}' (already scheduled in 'defer')"
+ i=_close_item(sc,vid,path)
+ text=sc.sm.ctx.sp.take(&msg)
+ _conflict(sc,id,at,text,i,false)
+
+pkg managed_rebind(sc *SCtx,id,vid uint,flags byte,at SourceLoc,tuple_name uint=NO) uses alloc mem io:
+ ctx=sc.sm.ctx
+ name=if tuple_name==NO: ctx.exprs[id].s else: ctx.strs[tuple_name]
+ msg=f"cannot reassign '{name}' while managed by 'use'/'defer'"
+ text=ctx.sp.take(&msg)
+ use_conflict(sc,id,vid,at,text,deferred=(flags&FL_RAII)==0)
+
+managed_move(sc *SCtx,id,vid uint,flags byte) uses alloc mem io:
+ if !safety_util.set_has_add(&sc.seen_e123,id): return
+ ctx=sc.sm.ctx;ex=ctx.exprs[id];name=ex.s
  deferred=(flags&FL_DEFER)!=0
  msg=if (flags&FL_RD)==FL_RD:
   f"cannot move '{name}' with both 'use' and 'defer' scheduled (remove both to transfer ownership)"
@@ -24,18 +95,21 @@ managed_move(sc *SCtx, id,vid uint, flags byte) uses alloc mem io:
   f"cannot move '{name}' while a 'defer' needs it (borrow it or let the new owner handle cleanup)"
  else:
   f"cannot move '{name}' from a 'use' binding (bind without 'use' to transfer ownership)"
- err_fix_at(ctx,"E123",ex.file,ex.line,ex.col,ctx.sp.take(&msg),FX_NONE,0,"",origin=_site(sc,vid,deferred),origin_reason="cleanup scheduled here")
+ i=_item(sc,vid,deferred)
+ site=if i!=NO: _location(&sc.cleanups[i]) else: none
+ text=ctx.sp.take(&msg)
+ err_fix_at(ctx,"E123",ex.file,ex.line,ex.col,text,FX_NONE,0,"",origin=site,origin_reason="cleanup scheduled here")
 
-_result_owner_site(sc *SCtx, own const *OwnPair, inv Invalidation) ?SourceLoc uses alloc:
- if inv.mutation.line!=0 || inv.own!=inv.reported || (own.b.len==0 && own.a.len==0): return none
+_result_owner_site(sc *SCtx,own const *OwnPair,inv Invalidation) ?SourceLoc uses alloc:
+ if inv.mutation.line!=0||inv.own!=inv.reported||(own.b.len==0&&own.a.len==0): return none
  for v in own.b: if v!=inv.own: return none
  for v in own.a: if v!=inv.own: return none
  name=lname(sc,inv.own)
- if inv.own>=sc.lid_name.len || name=="?" || str.contains(name,"$"): return none
+ if inv.own>=sc.lid_name.len||name=="?"||str.contains(name,"$"): return none
  site=sc.lid_name[inv.own].binding
  if site.line!=0: site else: none
 
-pkg result_view(sc *SCtx, snap *RetSnap, inv Invalidation, view uint) uses alloc mem io:
+pkg result_view(sc *SCtx,snap *RetSnap,inv Invalidation,view uint) uses alloc mem io:
  site=_result_owner_site(sc,&snap.own,inv)
  msg=safety_names.invalidation_msg(sc,inv.reported)
  if site!=none:

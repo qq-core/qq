@@ -90,6 +90,8 @@ _attach(ctx *Ctx,first,end uint) uses alloc:
     continue
    if d.mutation!=src.mutation&&d.mutation!=t.moved: continue
   t.take=0
+  // An explicit conflict uses the ordinary checker's cleanup evidence.
+  if d.code=="E123"&&d.trace.conflict.line!=0: continue
   ctx.diags[i].trace=t
  if repairs:
   for i in first..end: _attach_take(ctx,&sp,&sites,i)
