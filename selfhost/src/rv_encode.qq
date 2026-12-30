@@ -1,0 +1,32 @@
+/// Shared RISC-V instruction formats and signed immediates.
+
+enc_r(op,rd,f3,rs1,rs2,f7 uint) uint:
+ (((f7&0x7f)<<25)|((rs2&31)<<20)|((rs1&31)<<15)|
+  ((f3&7)<<12)|((rd&31)<<7)|(op&0x7f))
+
+enc_i(op,rd,f3,rs1 uint,imm int) uint:
+ ((((imm as uint)&0xfff)<<20)|((rs1&31)<<15)|((f3&7)<<12)|((rd&31)<<7)|(op&0x7f))
+
+enc_s(op,f3,rs1,rs2 uint,imm int) uint:
+ u=imm as uint
+ ((((u>>5)&0x7f)<<25)|((rs2&31)<<20)|((rs1&31)<<15)|
+  ((f3&7)<<12)|((u&0x1f)<<7)|(op&0x7f))
+
+enc_u(op,rd,hi20 uint) uint: (hi20&0xfffff000)|((rd&31)<<7)|(op&0x7f)
+
+enc_b(f3,rs1,rs2 uint,off int) uint:
+ u=off as uint
+ ((((u>>12)&1)<<31)|(((u>>5)&0x3f)<<25)|((rs2&31)<<20)|((rs1&31)<<15)|
+  ((f3&7)<<12)|(((u>>1)&0xf)<<8)|(((u>>11)&1)<<7)|0x63)
+
+enc_j(rd uint,off int) uint:
+ u=off as uint
+ ((((u>>20)&1)<<31)|(((u>>1)&0x3ff)<<21)|(((u>>11)&1)<<20)|
+  (((u>>12)&0xff)<<12)|((rd&31)<<7)|0x6f)
+
+fits12(v int) bool: v>=-2048&&v<=2047
+
+split12(v int) (int,int):
+ // Sign-extend the low 12-bit immediate.
+ lo=(v<<52)>>52
+ (v-lo,lo)
