@@ -78,4 +78,74 @@ test "StrMap removes a borrowed key beyond a deleted group":
  for i in sizes: assert(m.inc(other.as_str()[..i],i)==i)
  assert(m.cap==16&&m.len==9&&m.fill==9)
  for i in sizes: assert((m.get(source.as_str()[..i])??0)==i)
+ // Rebuild a clone with deletions in its first probe group. Its borrowed keys must still refer to the original buffer.
+ use c=m.clone()
+ for i in [3,4,6]: assert(c.remove(source.as_str()[..i]))
+ assert(c.len==6&&c.fill==9)
+ c.reserve(23)
+ assert(c.cap==64&&c.fill==6&&m.cap==16&&m.len==9)
+ it=c.iter();seen=0
+ while it.next() as row:
+  assert(row.0.ptr==other.as_str().ptr&&row.0.len==row.1)
+  assert((c.get(source.as_str()[..row.1])??0)==row.1)
+  seen++
+ assert(seen==6)
+ // Update the wrapped key through two deleted slots, then reuse one of them.
+ high=1<<40
+ assert(m.remove(source.as_str()[..2])&&m.remove(source.as_str()[..3]))
+ m.set(source.as_str(),high)
+ assert(m.len==7&&m.fill==9&&m.inc(source.as_str(),16)==high+16)
+ assert(m.len==7&&m.fill==9)
+ for i in sizes if i!=3&&i!=16: m.set(source.as_str()[..i],high+i)
+ assert(m.len==8&&m.fill==9)
+ // Reach the growth threshold in the other group with one deletion still in the first.
+ for i in [1,5,8,10,11]: m.set(source.as_str()[..i],high+i)
+ assert(m.len==13&&m.spare()==0)
+ // At the threshold an update must reach the wrapped entry without growing or claiming a deleted slot.
+ m.set(source.as_str(),high+15)
+ assert(m.inc(source.as_str(),1)==high+16&&m.cap==16&&m.len==13&&m.fill==14)
+ // Two more deletions allow the same insertion to reclaim space without increasing capacity.
+ use compact=m.clone()
+ for i in [4,6]: assert(compact.remove(other.as_str()[..i]))
+ assert(compact.len==11&&compact.spare()==0)
+ compact.set(other.as_str()[..13],high+13)
+ assert(compact.cap==16&&compact.len==12&&compact.fill==12)
+ for i in 1..17 if i!=3&&i!=4&&i!=6&&i!=14: assert((compact.get(source.as_str()[..i])??0)==high+i)
+ assert(m.inc(other.as_str()[..13],high+13)==high+13)
+ assert(m.len==14&&m.cap==32&&!m.has(other.as_str()[..3]))
+ for i in 1..17 if i!=3&&i!=14: assert((m.get(other.as_str()[..i])??0)==high+i)
+ m.set(source.as_str(),0)
+ assert(m.len==14&&(m.get(other.as_str())??1)==0)
+ // Updates through an equal view must keep the key inserted from other.
+ it=m.iter();retained=false
+ while it.next() as row:
+  if row.0.len==16: retained=row.0.ptr==other.as_str().ptr
+ assert(retained)
+ m.set(source.as_str()[..0],high)
+ m.set(other.as_str()[..0],0)
+ assert(m.len==15&&(m.get("")??1)==0)
+ m.close()
+
+test "StrMap wraps past a full group after growth":
+ // The first eight keys fill the last group at capacity 32. The new key also starts there.
+ s="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuv"
+ sizes=[9,17,22,35,43,44,45,46,4,14,16,23,26,29]
+ m=map.str_new_fast()
+ for i in sizes: m.set(s[..i],i)
+ assert(m.cap==16&&m.spare()==0)
+ assert(m.inc(s,48)==48&&m.cap==32&&m.len==15)
+ assert((m.get(s)??0)==48)
+ for i in sizes: assert((m.get(s[..i])??0)==i)
+ m.close()
+
+test "StrMap wraps past a full group during growth":
+ // All nine keys start in the last group at capacity 32.
+ s="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuv"
+ sizes=[9,17,22,35,43,44,45,46,48]
+ m=map.str_new_fast()
+ for i in sizes: m.set(s[..i],i)
+ assert(m.cap==16&&m.spare()==5)
+ m.reserve(6)
+ assert(m.cap==32&&m.len==9&&m.fill==9)
+ for i in sizes: assert((m.get(s[..i])??0)==i)
  m.close()
