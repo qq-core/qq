@@ -19,28 +19,34 @@ pkg JoinWake.init(): state=atomic(0)
 
 pkg JoinWake.claim() bool uses sync: state.cas(0,_JOIN_RUNNING)==0
 
-// The waiter initializes the slot before registration. The worker can enter only after observing _JOIN_PARKED.
-JoinWake._rendezvous(worker bool) uses alloc sync:
- registered=worker
- // Release the guard before either participant can drop the handles.
- if true:
-  p=park.borrow_live()
-  g=p.mu.guard()
-  if worker: p.cv.signal()
-  else:
-   registered=state.cas(_JOIN_RUNNING,_JOIN_PARKED)==_JOIN_RUNNING
-   if registered:
-    while state.load()==_JOIN_PARKED: p.cv.park(&g)
- // After registration both callers release the handles. The last one drops them.
- if !registered||state.xchg(_JOIN_RELEASED)==_JOIN_RELEASED: park.drop_live()
+// Release the guard before either participant can drop the handles.
+_JoinPark.signal() uses sync:
+ _g=mu.guard()
+ cv.signal()
+
+_JoinPark.wait(state const *Atomic) bool uses sync:
+ g=mu.guard()
+ if state.cas(_JOIN_RUNNING,_JOIN_PARKED)!=_JOIN_RUNNING: return false
+ while state.load()==_JOIN_PARKED: cv.park(&g)
+ true
+
+// A registered slot belongs to both participants. The last one drops it.
+JoinWake._release_park() uses alloc sync:
+ if state.xchg(_JOIN_RELEASED)==_JOIN_RELEASED: park.drop_live()
 
 pkg JoinWake.publish() uses alloc sync:
- if state.xchg(_JOIN_READY)==_JOIN_PARKED: _rendezvous(true)
+ if state.xchg(_JOIN_READY)!=_JOIN_PARKED: return
+ park.borrow_live().signal()
+ _release_park()
+
+JoinWake._park() uses alloc sync:
+ park.write(_JoinPark{mu=sync.mutex() cv=sync.cond()})
+ if park.borrow_live().wait(&state): _release_park()
+ else: park.drop_live()
 
 pkg JoinWake.wait() uses alloc sync:
  for _..64: if state.load()==_JOIN_READY: return
- park.write(_JoinPark{mu=sync.mutex() cv=sync.cond()})
- _rendezvous(false)
+ _park()
 
 _publish_parked(raw uint) uses alloc sync:
  wake=trust {raw as *JoinWake}
@@ -60,8 +66,7 @@ test "join wake finishes between the last spin and park registration":
  wake.init()
  assert(wake.claim())
  wake.publish()
- wake.park.write(_JoinPark{mu=sync.mutex() cv=sync.cond()})
- wake._rendezvous(false)
+ wake._park()
  assert(wake.state.load()==_JOIN_READY)
 
 struct ParState:
