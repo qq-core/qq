@@ -416,7 +416,8 @@ def test_elf_sdk_collision(qq: str, td: Path, target: str):
         symbols = run(["nm", "-n", exe], cwd=project)
         require(symbols.returncode == 0, symbols.stderr)
         pcs = {row[2]: row[0] for line in symbols.stdout.splitlines() if len(row := line.split()) == 3}
-        found = run(["addr2line", "-e", exe, pcs["main"], pcs["std_fs.path_kind"]], cwd=project)
+        main_pc, sdk_pc = pcs["main"], pcs["std/fs.path_kind"]
+        found = run(["addr2line", "-e", exe, main_pc, sdk_pc], cwd=project)
         require(found.returncode == 0, found.stderr)
         paths = [project / line.rsplit(":", 1)[0] for line in found.stdout.splitlines()]
         if not ([path.resolve() for path in paths] == [local.resolve(), sdk]):
@@ -425,7 +426,7 @@ def test_elf_sdk_collision(qq: str, td: Path, target: str):
     if target == "x86_64-linux" and shutil.which("gdb"):
         shown = run(["gdb", "-nx", "-batch", "-iex", "set auto-load off", exe,
                      "-ex", f"set substitute-path std {sdk.parent}",
-                     "-ex", f"list *0x{pcs['main']}", "-ex", f"list *0x{pcs['std_fs.path_kind']}"], cwd=project)
+                     "-ex", f"list *0x{main_pc}", "-ex", f"list *0x{sdk_pc}"], cwd=project)
         require(shown.returncode == 0, shown)
         require("import std/fs as sdk" in shown.stdout and "path_kind(path str)" in shown.stdout, shown)
 

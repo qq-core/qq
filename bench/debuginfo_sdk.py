@@ -30,7 +30,7 @@ def test_elf_relative_sdk(qq: str, td: Path, target: str, run):
     if symbols.returncode != 0:
         raise AssertionError(symbols.stderr)
     pcs = {row[2]: row[0] for line in symbols.stdout.splitlines() if len(row := line.split()) == 3}
-    found = run(["addr2line", "-e", exe, pcs["fs.mark_local"], pcs["std_fs.mark_sdk"]], cwd=project)
+    found = run(["addr2line", "-e", exe, pcs["./std/fs.mark_local"], pcs["std/fs.mark_sdk"]], cwd=project)
     if found.returncode != 0:
         raise AssertionError(found.stderr)
     paths = [project / line.rsplit(":", 1)[0] for line in found.stdout.splitlines()]
