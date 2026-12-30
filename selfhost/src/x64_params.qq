@@ -1,0 +1,73 @@
+/// Incoming x86-64 scalar parameters and stack arguments.
+import tys.*
+import x64_asm.*
+import x64_gen.*
+
+pkg stack_offset(slot,n_arg,sbase uint) int: (sbase+(slot - n_arg) * 8) as int
+
+_implicit(g *XGen,srcs,dsts *Vec<uint>,slot,n_arg,sbase,dst,off uint) uses alloc:
+ if dst!=0:
+  srcs.push(if slot < n_arg: x64_rt_linux.arg_reg(g.is_win,slot) else: ast.NO)
+  dsts.push(dst)
+ elif slot < n_arg: st64_fp(g,x64_rt_linux.arg_reg(g.is_win,slot),off)
+ else:
+  g.a.load(R11,RBP,stack_offset(slot,n_arg,sbase),8)
+  st64_fp(g,R11,off)
+
+pkg emit_scalars(g *XGen,f *FnInfo,has_sret bool,nslots,n_arg,sbase uint) uses alloc:
+ srcs=vec.with_cap<uint>(nslots)
+ dsts=vec.with_cap<uint>(nslots)
+ sl=0
+ if has_sret:
+  _implicit(g,&srcs,&dsts,sl,n_arg,sbase,g.sret_reg,g.sret_off)
+  sl++
+ if f.recv!=ast.NO:
+  _implicit(g,&srcs,&dsts,sl,n_arg,sbase,g.self_reg,g.self_off)
+  sl++
+ for i..f.par_n:
+  pt=g.sm.fparams[f.par_s+i].ty
+  if !is_scalar(g.sm,pt) {sl++;continue}
+  dr=g.loc_reg[i]
+  if dr!=0:
+   srcs.push(if sl < n_arg: x64_rt_linux.arg_reg(g.is_win,sl) else: ast.NO)
+   dsts.push(dr)
+  elif sl < n_arg: st_loc(g,x64_rt_linux.arg_reg(g.is_win,sl),i,pt)
+  else:
+   g.a.load(R11,RBP,stack_offset(sl,n_arg,sbase),8)
+   st_loc(g,R11,i,pt)
+  sl++
+ done=vec.with_cap<bool>(srcs.len)
+ for i..srcs.len: done.push(srcs[i]==ast.NO||srcs[i]==dsts[i])
+ while true:
+  rem=0;prog=false
+  for i..srcs.len:
+   if done[i]: continue
+   rem++
+   d=dsts[i];blocked=false
+   for j..srcs.len {if !done[j]&&j!=i&&srcs[j]==d {blocked=true;break}}
+   if !blocked:
+    g.a.mov_rr(d,srcs[i])
+    done[i]=true;prog=true
+  if rem==0: break
+  if !prog:
+   for i..srcs.len:
+    if !done[i]:
+     g.a.mov_rr(RAX,srcs[i])
+     srcs[i]=RAX
+     break
+ sl=0
+ if has_sret:
+  if g.sret_reg!=0&&sl>=n_arg: g.a.load(g.sret_reg,RBP,stack_offset(sl,n_arg,sbase),8)
+  sl++
+ if f.recv!=ast.NO:
+  if g.self_reg!=0&&sl>=n_arg: g.a.load(g.self_reg,RBP,stack_offset(sl,n_arg,sbase),8)
+  sl++
+ for i..f.par_n:
+  pt=g.sm.fparams[f.par_s+i].ty
+  if !is_scalar(g.sm,pt) {sl++;continue}
+  dr=g.loc_reg[i]
+  if dr!=0:
+   if sl>=n_arg: g.a.load(dr,RBP,stack_offset(sl,n_arg,sbase),8)
+   norm_reg(g,dr,pt)
+  sl++
+ srcs.close();dsts.close();done.close()
