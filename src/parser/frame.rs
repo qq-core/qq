@@ -105,8 +105,7 @@ impl Parser<'_> {
                 }
                 self.eat(&TokKind::Dedent);
             } else if opts.require_indent {
-                self.emit_missing_indent(opts.if_branch, opts.val_block, self.tokens[colon].span);
-                if self.brace_depth > 0 { self.recover_rejected_branch(opts.branch_header); }
+                self.recover_rejected_branch(opts, self.tokens[colon].span, true);
             }
             self.in_brace = prev_brace;
             self.no_inline_catch = prev_catch;
@@ -116,8 +115,7 @@ impl Parser<'_> {
             return items;
         }
         if self.brace_depth > 0 && opts.require_indent && self.cur().nl_before {
-            self.emit_braced_indent("E010", self.tokens[colon].span, opts.if_branch);
-            self.recover_rejected_branch(opts.branch_header);
+            self.recover_rejected_branch(opts, self.tokens[colon].span, false);
             return items;
         }
         if opts.mode == BlockMode::SingleInline {

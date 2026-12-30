@@ -83,6 +83,23 @@ def check_braced_handler(compiler: Path, source: Path):
     for opening, closing, code in (("", "", "E016"), ("(", ")", "E010")):
         body = HANDLER.replace("@OPEN@", opening).replace("@CLOSE@", closing)
         primary = (code, 4, 8, BRACED_HINT)
+        # Only the whitespace before a complete return belongs to the edit.
+        simple = "  if ok:\n   return 7 // keep"
+        raw = body.replace("@BODY@", simple).replace("fail bad", "fail bad // β").replace("\n", "\r\n").encode()
+        source.write_bytes(raw)
+        at = raw.index(b":\r\n   return") + 1
+        edit = {"line": 4, "p": [at, at + 5], "old": "\r\n   ", "new": " "}
+        rc, row = run(compiler, source, "--fix", "--dry-run")
+        if rc != 1 or diagnostic_signature(row) != [primary] or row["errors"][0].get("fix") != edit or source.read_bytes() != raw:
+            raise AssertionError((compiler, row))
+        rc, row = run(compiler, source, "--fix")
+        if rc or row.get("fixed") != 1 or source.read_bytes() != raw[:at] + b" " + raw[at + 5:]:
+            raise AssertionError((compiler, row))
+        for block in ("  if ok: // keep\n   return 7", "  if ok:\n   return 7\n   return 8"):
+            source.write_text(body.replace("@BODY@", block), encoding="utf-8")
+            rc, row = run(compiler, source)
+            if rc != 1 or diagnostic_signature(row) != [primary] or "fix" in row["errors"][0]:
+                raise AssertionError((compiler, block, row))
         cases = [
             (INDENTED, [primary]),
             (

@@ -1,7 +1,7 @@
 use crate::lexer::{TokKind, Token};
-use crate::span::SourceFile;
+use crate::span::{Fix, SourceFile, Span};
 
-use super::Parser;
+use super::{FrameOpts, Parser};
 
 fn indent(source: &SourceFile, token: &Token) -> usize {
     let (line, col) = source.line_byte_col(token.span.start);
@@ -87,8 +87,56 @@ impl Parser<'_> {
             || enclosing_brace_closes_after(pairs, close)
     }
 
+    // Join only a complete, simple return on the next line. The full-file end
+    // excludes interpolation token streams with their own source offsets.
+    fn inline_return(&self, header: usize, colon: Span, start: usize) -> Option<Fix> {
+        let source = self.source?;
+        let body = &self.tokens[start..self.pos];
+        let first = body.first()?;
+        let last = body.last()?;
+        if first.kind != TokKind::Return || self.tokens.last()?.span.start as usize != source.src.len() {
+            return None;
+        }
+        match body.len() {
+            2 if matches!(last.kind, TokKind::Int(_) | TokKind::Ident(_) | TokKind::True | TokKind::False | TokKind::None) => {}
+            3 if body[1].kind == TokKind::Minus && matches!(last.kind, TokKind::Int(_)) => {}
+            _ => return None,
+        }
+        let next = self.tokens[self.pos..].iter().find(|t| t.kind != TokKind::Newline)?;
+        let head = &self.tokens[header];
+        let (line, col) = source.line_byte_col(head.span.start);
+        if !source.line_text(line).get(..col - 1)?.trim_matches([' ', '\t']).is_empty()
+            || !matches!(next.kind, TokKind::RBrace | TokKind::If | TokKind::Elif | TokKind::Else | TokKind::Return
+                | TokKind::Fail | TokKind::Break | TokKind::Continue | TokKind::Int(_) | TokKind::Ident(_))
+            || indent(source, next) > indent(source, head)
+            || source.line_number(last.span.end) != source.line_number(colon.start) + 1
+            || source.line_number(next.span.start) <= source.line_number(last.span.end)
+        {
+            return None;
+        }
+        let at = colon.end as usize;
+        let old = source.src.get(at..first.span.start as usize)?;
+        if !matches!(old.trim_matches([' ', '\t']), "\n" | "\r\n") { return None; }
+        Some(Fix { line: 0, at, old: old.into(), new: " ".into() })
+    }
+
+    pub(super) fn recover_rejected_branch(&mut self, opts: FrameOpts, colon: Span, hard: bool) {
+        let missing = hard && (self.brace_depth == 0 || !opts.if_branch);
+        if missing {
+            self.emit_missing_indent(opts.if_branch, opts.val_block);
+        }
+        if self.brace_depth == 0 { return; }
+        let start = self.pos;
+        self.skip_rejected_branch(opts.branch_header);
+        if !missing {
+            let fix = opts.branch_header.filter(|_| opts.if_branch && !opts.val_block)
+                .and_then(|header| self.inline_return(header, colon, start));
+            self.emit_braced_indent(if hard { "E016" } else { "E010" }, colon, opts.if_branch, fix);
+        }
+    }
+
     // Leave a trailing newline and the enclosing delimiter for the caller.
-    pub(super) fn recover_rejected_branch(&mut self, header: Option<usize>) {
+    fn skip_rejected_branch(&mut self, header: Option<usize>) {
         let (Some(source), Some(header), Some(first)) =
             (self.source, header, self.tokens.get(self.pos))
         else {

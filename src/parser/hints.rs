@@ -386,20 +386,20 @@ impl Parser<'_> {
         Some(if neg { crate::ast::BinOp::Ne } else { crate::ast::BinOp::Eq })
     }
 
-    pub(super) fn emit_braced_indent(&mut self, code: &'static str, colon: Span, branch: bool) {
+    pub(super) fn emit_braced_indent(&mut self, code: &'static str, colon: Span, branch: bool, fix: Option<Fix>) {
         let msg = if branch {
             "indented ':' blocks are not allowed inside '{ ... }'. Use '{ ... }' for the branch body"
         } else {
             "indented ':' blocks are not allowed inside '{ ... }', use '{ ... }' or move into a helper fn"
         };
-        self.diags.error(code, colon, msg);
+        if let Some(edit) = fix {
+            self.diags.error_fix(code, colon, msg, edit);
+        } else {
+            self.diags.error(code, colon, msg);
+        }
     }
 
-    pub(super) fn emit_missing_indent(&mut self, branch: bool, value: bool, colon: Span) {
-        if self.brace_depth > 0 && branch {
-            self.emit_braced_indent("E016", colon, true);
-            return;
-        }
+    pub(super) fn emit_missing_indent(&mut self, branch: bool, value: bool) {
         let msg = if self.brace_depth > 0 {
             "expected indented block (indented ':' blocks are not allowed inside '{ ... }', \
                 use '{ ... }' or move into a helper fn)"

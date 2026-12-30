@@ -1,5 +1,6 @@
 /// Synchronize after a rejected indented branch inside braces.
 
+import ast: NO
 import prs.*
 import tok.*
 
@@ -58,7 +59,46 @@ _group_continues(p *Parser,src str,open,anchor uint) bool uses alloc:
  t=p.toks[close];prev=p.toks[close - 1]
  t.kind!=TK_RBRACE||(prev.kind!=TK_NL&&prev.ends_on_line(t))||_indent(src,t) > anchor||_enclosing_brace_closes_after(p,close)
 
-pkg recover(p *Parser,header uint) uses alloc:
+// Join only a simple return on the next line in the full file.
+_inline_return(p const *Parser,header,at,start uint) uint:
+ colon=p.toks[at]
+ n=p.pos - start
+ if n<2||n>3||p.toks[start].kind!=TK_RETURN: return NO
+ last=p.toks[p.pos - 1]
+ if n==2:
+  if !(last.kind in TK_INT,TK_IDENT,TK_TRUE,TK_FALSE,TK_NONE): return NO
+ elif p.toks[start+1].kind!=TK_MINUS||last.kind!=TK_INT: return NO
+ src=p.ctx.files[p.file].src
+ if p.toks[p.toks.len - 1].start!=src.len||last.line!=colon.line+1: return NO
+ i=p.pos
+ while i<p.toks.len&&p.toks[i].kind==TK_NL: i++
+ if i>=p.toks.len: return NO
+ next=p.toks[i];head=p.toks[header]
+ if !(next.kind in TK_RBRACE,TK_IF,TK_ELIF,TK_ELSE,TK_RETURN,TK_FAIL,TK_BREAK,TK_CONTINUE,TK_INT,TK_IDENT): return NO
+ if next.line<=last.line||_indent(src,next)>_indent(src,head): return NO
+ if head.col==0||head.col - 1 > head.start||head.start>src.len: return NO
+ for c in src[head.start - (head.col - 1)..head.start]:
+  if c!=' '&&c!='\t': return NO
+ a=colon.start+1;b=p.toks[start].start
+ if b>src.len: return NO
+ while a<b&&(src[a]==' '||src[a]=='\t'): a++
+ if a<b&&src[a]=='\r': a++
+ if a>=b||src[a]!='\n': return NO
+ a++
+ while a<b&&(src[a]==' '||src[a]=='\t'): a++
+ if a==b: b else: NO
+
+pkg recover(p *Parser,header,colon uint,branch,value,hard bool) uses alloc mem io:
+ missing=hard&&(p.brace_depth==0||!branch)
+ if missing: diag_hints.emit_missing_indent(p,branch,value)
+ if p.brace_depth==0: return
+ start=p.pos
+ if header!=NO: _skip(p,header)
+ if !missing:
+  until=if branch&&!value&&header!=NO: _inline_return(p,header,colon,start) else: NO
+  diag_hints.emit_braced_indent(p,if hard: "E016" else: "E010",colon,branch,until)
+
+_skip(p *Parser,header uint) uses alloc:
  i=p.pos
  if header>=i||i>=p.toks.len: return
  first=p.toks[i]
