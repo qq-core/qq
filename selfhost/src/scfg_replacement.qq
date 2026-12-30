@@ -146,7 +146,8 @@ _owner(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp) bool uses alloc:
 pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDiag>) uses alloc:
  if op.dst>=cfg.places.len: return
  p=cfg.places[op.dst]
- if p.projection_n==0: return
+ // A whole global has no frame cleanup. Initializers carry no replacement target.
+ if p.projection_n==0&&p.root_kind!=SC_ROOT_GLOBAL: return
  root=root_key(cfg,op.dst);key=place_key(cfg,op.dst)
  field=p.projection_n==1&&cfg.projections[p.projection_s].kind==SC_PROJ_FIELD
  closed=if key_field_tag(key)!=0: st.find_closed(key) else: NO
@@ -196,6 +197,7 @@ pkg message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
   root=root_key(cfg,op.dst)
   key=if p.projection_n==1&&cfg.projections[p.projection_s].kind==SC_PROJ_DEREF: root else: place_key(cfg,op.dst)
   if key!=d.place: continue
+  if p.projection_n==0: return diag_msg(d.kind)
   if d.origin!=op.span:
    for o in cfg.ops:
     if o.kind==SC_UNINIT&&o.span==d.origin&&root_key(cfg,o.dst)==root:

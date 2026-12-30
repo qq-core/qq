@@ -171,7 +171,8 @@ pub(in crate::check::scfg::solve) fn with_owner(c: &Checked, cfg: &Scfg, facts: 
 
 pub(super) fn check(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, out: &mut Vec<Diag>) {
     let Some(p) = cfg.places.get(op.dst as usize) else { return };
-    if p.projection_len == 0 { return; }
+    // A whole global has no frame cleanup. Initializers carry no replacement target.
+    if p.projection_len == 0 && p.root_kind != SC_ROOT_GLOBAL { return; }
     let root = root_key(cfg, op.dst);
     let key = place_key(cfg, op.dst);
     let field = p.projection_len == 1 && cfg.projections[p.projection_start as usize].kind == SC_PROJ_FIELD;
@@ -222,6 +223,7 @@ pub(in crate::check::scfg::solve) fn message(c: &Checked, cfg: &Scfg, d: &Diag) 
         let root = root_key(cfg, op.dst);
         let key = if single_deref(cfg, op.dst) { root } else { place_key(cfg, op.dst) };
         if key != d.place { continue; }
+        if cfg.places.get(op.dst as usize)?.projection_len == 0 { return None; }
         if d.origin != op.span && cfg.ops.iter().any(|o| o.kind == SC_UNINIT && o.span == d.origin && root_key(cfg, o.dst) == root) {
             return Some("this slot may be uninitialized (initialize it on every path before replacing it)".into());
         }

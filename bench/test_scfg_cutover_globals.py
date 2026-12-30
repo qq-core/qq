@@ -42,6 +42,19 @@ def cases():
     yield Probe("import_only", "import storage\n", 1, imported="mut N uint\n", imported_globals=1)
     yield Probe("global_storage", "A byte[2]=[1,2]\nmut G const []byte=A\nmut N uint\n", 2)
 
+    replacement = """struct Item: n byte[1]
+Item.close(): _=n
+mut saved=Item{}
+assign() uses state:
+ local=Item{}
+ DEST=Item{}
+"""
+    global_store = replacement.replace("DEST", "saved")
+    rejected = (("E123", 6, 6, 6),)
+    yield Probe("owning_replacement", global_store, 1, rejected, functions=2)
+    yield Probe("empty_replacement", global_store.replace("[1]", "[0]"), 1, rejected, functions=2)
+    yield Probe("local_replacement", replacement.replace("DEST", "local"), 1, functions=2)
+
     for target in ("a", "b"):
         source = """change(p *uint[2]): (*p)[0]=3
 mut G=if true {
@@ -109,7 +122,8 @@ def run(binary, entry, mode):
 
 
 def check(binary, entry, case):
-    if case.name in ("closure_x", "closure_y", "summary_chain", "mutation_chain"):
+    replacement = case.name in ("owning_replacement", "empty_replacement", "local_replacement")
+    if replacement or case.name in ("closure_x", "closure_y", "summary_chain", "mutation_chain"):
         status, ordinary = run(binary, entry, "--no-cache")
         primary = [(row["code"], row["line"]) for row in ordinary.get("errors", [])]
         wanted = [(code, line) for code, line, _, _ in case.errors]
@@ -133,6 +147,8 @@ def check(binary, entry, case):
             raise GateError(f"unexpected summary failure {report}")
         return report, errors
     rows = check_report(data, status)
+    if replacement and [row["msg"] for row in rows] != [row["msg"] for row in ordinary.get("errors", [])]:
+        raise GateError(f"direct replacement message differs from ordinary check: {rows}")
     if report["frontend_ok"] != case.frontend_ok:
         raise GateError(f"unexpected frontend status {rows[:2]}")
     for group, count in (("fns", case.functions), ("globals", case.globals)):
