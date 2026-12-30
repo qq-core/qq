@@ -278,7 +278,8 @@ impl Checker<'_> {
             { Self::hint_empty_match_arms(arena, arms, diags); }
             return res;
         }
-        if let Ty::Enum(eid) = *self.types.get(st) {
+        // An empty enum permits a partial match. Only a wildcard proves coverage.
+        let has_variants = if let Ty::Enum(eid) = *self.types.get(st) {
             let en = &self.types.enums[eid.0 as usize];
             if en.non_exhaustive && en.module != ctx.module {
                 if !arms.iter().any(|a| super::safety_util::covers(&a.pat, None)) {
@@ -290,13 +291,14 @@ impl Checker<'_> {
                 }
                 return res;
             }
-        }
+            !en.variants.is_empty()
+        } else { false };
         let rt = if infer && self.types.is_opt(res) { res } else { tail_exp.unwrap_or(res) };
-        let nonnull = req_c && self.check_nonnull_ty(rt);
-        if (nonnull || matches!(self.types.get(st), Ty::Enum(_)))
-            && !super::safety_util::match_is_exhaustive(&self.types, st, arms)
-        {
-            let msg = if nonnull {
+        let required = req_c && self.requires_value(rt, true);
+        if (required || has_variants) && !super::safety_util::match_is_exhaustive(&self.types, st, arms) {
+            let msg = if required && self.requires_value(rt, false) {
+                format!("non-exhaustive match producing type '{}' without a default value", self.types.display(rt))
+            } else if required {
                 format!("non-exhaustive match producing non-null type '{}'", self.types.display(rt))
             } else {
                 format!("non-exhaustive match on enum '{}' (cover all variants or add '_')", self.types.display(st))

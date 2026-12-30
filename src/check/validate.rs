@@ -1,5 +1,5 @@
 //! Initialization, const storage and local-frame checks independent of borrow analysis.
-use super::{collect::Checker, fx::NO_TY, safety_util::{has_nonnull_default, indirect_target, target_first},
+use super::{collect::Checker, fx::NO_TY, safety_util::{indirect_target, target_first},
     validate_const::ConstCtx, validate_facts::ValidationFacts, validate_frame::ScopedFrame, *};
 
 pub(super) const RETURN: u8 = 1;
@@ -14,7 +14,7 @@ pub(super) struct ValidationCtx<'a> {
     pub scoped: Option<&'a mut ScopedFrame>,
     pub seen_projections: fx::FxSet<ExprId>,
     pub dead: bool,
-    frame_only: bool,
+    pub(super) frame_only: bool,
     loop_tail: bool,
     pub exits: u8,
 }
@@ -25,7 +25,7 @@ impl Checker<'_> {
             let g = &self.globals[gi];
             let (ty, init, span, module, name) = (g.ty, g.init, g.span, g.module, g.name.clone());
             if init.is_none() {
-                if self.check_nonnull_ty(ty) { self.emit_nonnull(span, "global", &name, ty); }
+                if self.requires_value(ty, true) { self.emit_nonnull(span, "global", &name, ty); }
                 else if self.ty_has_no_empty(module, ty, &mut Vec::new()) {
                     self.diags.error("E105", span, format!(
                         "global '{name}' of type '{}' needs an initialized resource handle. Create the value in a function and pass it where needed",
@@ -51,6 +51,13 @@ impl Checker<'_> {
                                            scoped: Option<&mut ScopedFrame>) -> u64 {
         if self.erased.generated.contains(&fid) || self.drops.helpers.contains_key(&fid) { return 0; }
         let f = &self.fns[fid.0 as usize];
+        // Entry creates the default inside the method, even for an indirect call.
+        if let Some(ty) = self.map_entry_val(fid) && self.requires_value(ty, false) {
+            let at = self.fn_inst_span.get(&fid).copied().unwrap_or(f.span);
+            self.diags.error("E133", at, format!(
+                "Map.entry cannot zero-initialize '{}'. An empty enum has no default variant. Use Map.get_or_put or Map.set with a value.",
+                self.types.display(ty)));
+        }
         let mut vc = ValidationCtx {
             policy: ConstCtx { caller: Some(fid),
                 fn_has_mem: (if f.is_test { f.inferred_effects } else { f.declared_effects }).0 & Effects::MEM.0 != 0,
@@ -79,12 +86,18 @@ impl Checker<'_> {
     }
 
     pub(super) fn emit_nonnull(&mut self, span: Span, kind: &str, name: &str, ty: TyId) {
-        self.diags.error("E133", span, format!("uninitialized {kind} '{name}' contains non-null pointer, interface, or fn pointer '{}'", self.types.display(ty)));
+        let t = self.types.display(ty);
+        let msg = if self.requires_value(ty, false) {
+            format!("uninitialized {kind} '{name}' of type '{t}' requires an explicit value")
+        } else {
+            format!("uninitialized {kind} '{name}' contains non-null pointer, interface, or fn pointer '{t}'")
+        };
+        self.diags.error("E133", span, msg);
     }
 
-    pub(super) fn validation_struct(&mut self, id: ExprId, fields: &[LitField], span: Span) {
+    pub(super) fn validation_struct(&mut self, id: ExprId, fields: &[LitField], span: Span, nonnull: bool) {
         let ty = self.expr_ty[id.0 as usize];
-        if !self.check_nonnull_ty(ty) { return; }
+        if !self.requires_value(ty, nonnull) { return; }
         let Ty::Struct(sid) = *self.types.get(ty) else { return };
         let si = &self.types.structs[sid.0 as usize];
         let mut init = vec![false; si.fields.len()];
@@ -93,8 +106,9 @@ impl Checker<'_> {
             if let Some(slot) = k.and_then(|k| init.get_mut(k)) { *slot = true; }
         }
         for (field, initialized) in si.fields.iter().zip(init) {
-            if !initialized && has_nonnull_default(&self.types, self.mod_meta(), field.ty, &mut Vec::new()) {
-                self.diags.error("E133", span, format!("struct literal '{}' omits non-null field '{}'", self.types.display(ty), field.name));
+            if !initialized && self.requires_value(field.ty, nonnull) {
+                let kind = if self.requires_value(field.ty, false) { "required" } else { "non-null" };
+                self.diags.error("E133", span, format!("struct literal '{}' omits {kind} field '{}'", self.types.display(ty), field.name));
             }
         }
     }
@@ -169,7 +183,9 @@ impl Checker<'_> {
                     let ty = self.stmt_var_ty.get(&sid).copied().unwrap_or(NO_TY);
                     self.validation_slot(vc, ty);
                     if let Some(id) = value { live = self.validation_expr(arena, *id, vc, Some(ty)); }
-                    else if !vc.policy.skip_checks && !vc.policy.fn_has_mem && self.check_nonnull_ty(ty) { self.emit_nonnull(span, "variable", name, ty); }
+                    else if !vc.frame_only && self.requires_value(ty, !vc.policy.skip_checks && !vc.policy.fn_has_mem) {
+                        self.emit_nonnull(span, "variable", name, ty);
+                    }
                     vc.policy.bind(name, false);
                 }
                 Stmt::Assign { target, op, value } => {

@@ -127,7 +127,7 @@ impl Checker<'_> {
         // A void tail must always transfer control instead of falling through.
         if report && ret != self.types.void && ret != self.types.error && self.diags.items.len() == before
             && !self.block_exits(arena, &body, tail_ty != self.types.void)
-            && (tail_ty == self.types.void || self.check_nonnull_ty(ret) || self.zero_closes(ret, &mut Vec::new()))
+            && (tail_ty == self.types.void || self.requires_value(ret, true) || self.zero_closes(ret, &mut Vec::new()))
             && (ret_inferred || !self.function_result_exits(arena, &body))
         {
             self.missing_result(arena, fi, sig_span, &body, tail_ty != self.types.void);

@@ -35,7 +35,7 @@ _expr(sm *Sema,id,k uint,vc *validate.Ctx,target uint,storing,inferred bool) boo
  ex const *Expr=&sm.ctx.exprs[id]
  if k==EK_STRUCT:
   first=ex.b;count=ex.c
-  if !vc.policy.skip_checks&&!vc.policy.fn_has_mem: validate.struct_init(sm,id)
+  if !vc.frame_only: validate.struct_init(sm,id,!vc.policy.skip_checks&&!vc.policy.fn_has_mem)
   ty=sm.einfo[id].ty;sid=if ty!=NO&&sm.tys[ty].kind==K_STRUCT: sm.tys[ty].a else: NO
   live=true
   for i..count:

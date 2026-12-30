@@ -145,6 +145,7 @@ propagate(sm *Sema, owning, has_ar *Vec<byte>) uses alloc:
  use queue = vec.with_cap<uint>(n)
  for i..n:
   t = sm.tys[i]; k = t.kind
+  if k==K_ENUM&&sm.enums[t.a].v_n==0: sm.ty_flags[i]|=NONNULL
   if k == K_STRUCT:
    s = sm.structs[t.a]
    if s.invoke_plus_one != 0: sm.ty_flags[i] |= NONNULL

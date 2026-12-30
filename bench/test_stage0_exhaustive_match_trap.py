@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ALL_EXIT = """struct Pair: value, tag uint
 enum Item<T>: Left(T), Right(T)
 enum Empty<T> {}
-pick(stop,inner bool, kind str, item const *Item<uint>) uses io panic:
+pick(stop,inner bool, kind str, item const *Item<uint>) uses io panic mem:
  defer: puts("cleanup")
  if stop:
   if kind=="bool":
@@ -23,7 +23,7 @@ pick(stop,inner bool, kind str, item const *Item<uint>) uses io panic:
   if kind=="enum":
    return match item:
     .Left(n) | .Right(n): trap()
-  empty Empty<uint>
+  empty=0 as Empty<uint>
   return match empty:
    1 | _: trap()
  Pair{7,8}
@@ -35,7 +35,7 @@ wrapped(stop,inner bool) uses io panic:
    true: trap()
    false: trap()
  some_pair()
-main() uses io panic:
+main() uses io panic mem:
  stop=arg(1)=="stop"
  inner=arg(2)=="right"
  kind=arg(3)
@@ -85,8 +85,8 @@ pointer(x const *Empty) uint:
  23
 covered(x Empty) uint: return match x:
  _: 5
-main() uses io:
- x Empty
+main() uses io mem:
+ x=0 as Empty
  print_u(plain(x)+pointer(&x)+covered(x))
 """
 

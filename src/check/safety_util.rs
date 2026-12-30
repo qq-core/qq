@@ -53,19 +53,27 @@ pub(super) fn can_store_escape(types: &TypeArena, m: ModMeta<'_>, ty: TyId, seen
     is_escape_ty(types, inner, seen)
 }
 
-pub(super) fn has_nonnull_default(types: &TypeArena, m: ModMeta<'_>, ty: TyId, seen: &mut Vec<TyId>) -> bool {
-    if ty == NO_TY || seen.contains(&ty) { return false; }
+// Memory access can waive a non-null initializer. An empty enum still has no default variant.
+fn requires_initializer(types: &TypeArena, m: ModMeta<'_>, ty: TyId, seen: &mut Vec<TyId>, nonnull: bool) -> bool {
+    if ty == NO_TY { return false; }
+    let kind = types.get(ty);
+    match *kind {
+        Ty::Ptr { .. } | Ty::Iface(_) | Ty::FnPtr { .. } | Ty::Closure { .. } => return nonnull,
+        Ty::Struct(_) | Ty::Array { .. } | Ty::Enum(_) => {}
+        _ => return false,
+    }
+    if seen.contains(&ty) { return false; }
     seen.push(ty);
-    match *types.get(ty) {
-        Ty::Ptr { .. } | Ty::Iface(_) | Ty::FnPtr { .. } | Ty::Closure { .. } => true,
-        Ty::Array { inner, len } => len > 0 && has_nonnull_default(types, m, inner, seen),
+    let mut required = |t| requires_initializer(types, m, t, seen, nonnull);
+    match *kind {
+        Ty::Array { inner, len } => len > 0 && required(inner),
         Ty::Struct(sid) => {
-            if types.owned_invoke(sid).is_some() { return true; }
+            if nonnull && types.owned_invoke(sid).is_some() { return true; }
             if sdk_types::is_uninit_struct(types, m, sid) || vec_buf_elem_with(types, ty, |i| &m[i].name, |i| m[i].is_std).is_some() { return false; }
-            types.structs[sid.0 as usize].fields.iter().any(|f| has_nonnull_default(types, m, f.ty, seen))
+            types.structs[sid.0 as usize].fields.iter().any(|f| required(f.ty))
         }
         Ty::Enum(eid) => types.enums[eid.0 as usize].variants.first()
-            .is_some_and(|v| v.fields.iter().any(|(_, ft, _)| has_nonnull_default(types, m, *ft, seen))),
+            .is_none_or(|v| v.fields.iter().any(|(_, ft, _)| required(*ft))),
         _ => false,
     }
 }
@@ -126,7 +134,7 @@ pub(super) fn match_is_exhaustive(types: &TypeArena, scrut_ty: TyId, arms: &[Mat
     if has(None) { return true; }
     let Some((eid, _)) = types.enum_id_of(scrut_ty) else { return false };
     let en = &types.enums[eid.0 as usize];
-    if en.variants.is_empty() { return true; }
+    if en.variants.is_empty() { return false; }
     let mut hit = vec![false; en.variants.len()];
     fn mark(p: &Pattern, en: &EnumInfo, hit: &mut [bool]) {
         match p {
@@ -165,7 +173,13 @@ impl Checker<'_> {
     #[inline] pub(super) fn is_ty(&self, id: ExprId, f: impl FnOnce(&Ty) -> bool) -> bool { let t = self.expr_ty[id.0 as usize]; t != NO_TY && f(self.types.get(t)) }
     #[inline] pub(super) fn is_escape_expr_ty(&self, id: ExprId) -> bool { let t = self.expr_ty[id.0 as usize]; t != NO_TY && is_escape_ty(&self.types, t, &mut Vec::new()) }
     #[inline] pub(super) fn is_send_expr_ty(&self, id: ExprId) -> bool { let t = self.expr_ty[id.0 as usize]; t != NO_TY && is_send_ty(&self.types, self.mod_meta(), t, &mut Vec::new()) }
-    #[inline] pub(super) fn check_nonnull_ty(&self, ty: TyId) -> bool { ty != self.types.void && ty != self.types.error && has_nonnull_default(&self.types, self.mod_meta(), ty, &mut Vec::new()) }
+    // Only the non-null requirement depends on the caller's memory policy.
+    pub(super) fn check_nonnull_ty(&self, ty: TyId) -> bool {
+        self.requires_value(ty, true) && !self.requires_value(ty, false)
+    }
+    pub(super) fn requires_value(&self, ty: TyId, nonnull: bool) -> bool {
+        requires_initializer(&self.types, self.mod_meta(), ty, &mut Vec::new(), nonnull)
+    }
 
     pub(super) fn merge_inferred_ret(&mut self, ctx: &mut FnCtx, vt: TyId, last: Option<StmtId>, arena: &Arena, span: Span) {
         let (e, fl) = last.map_or((None, 0), |s| (
@@ -423,7 +437,7 @@ impl Checker<'_> {
         if et == self.types.error || e_div { return (res, res_ca | e_fl, false); }
         if res == self.types.void || et == self.types.void {
             let other = if res == self.types.void { et } else { res };
-            if other != self.types.void && req_c && ctx.report && (strict_void || self.check_nonnull_ty(other)) {
+            if other != self.types.void && req_c && ctx.report && (strict_void || self.requires_value(other, true)) {
                 self.diags.error("E116", span, format!("incompatible branch types: expected '{}', got 'void'", self.types.display(other)));
             }
             return (if strict_void { other } else { self.types.void }, res_ca | e_fl, false);

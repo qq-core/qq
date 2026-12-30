@@ -18,7 +18,7 @@ check_globals(sm *Sema,facts const *ValidationFacts) uses alloc mem io:
  for gi..sm.globals.len:
   g=sm.globals[gi]
   if g.val==NO:
-   if safety_util.has_nonnull_default0(sm,g.ty): _nonnull(sm,"global",g.name,g.ty,g.file,g.line,g.col)
+   if safety_util.requires_value(sm,g.ty): _nonnull(sm,"global",g.name,g.ty,g.file,g.line,g.col)
    elif safety_chk.has_no_empty_std(sm,g.module,g.ty,0):
     msg=f"global '{g.name}' of type '{sm.fmt_ty(g.ty)}' needs an initialized resource handle. Create the value in a function and pass it where needed"
     err_code(sm.ctx,"E105",g.file,g.line,g.col,sm.ctx.sp.take(&msg))
@@ -26,6 +26,15 @@ check_globals(sm *Sema,facts const *ValidationFacts) uses alloc mem io:
 
 check_fn(sm *Sema,facts const *ValidationFacts,fi uint,temps ?*validate_frame.Collector=none) uint uses alloc mem io:
  if sm.fns[fi].erased_helper||drop_plan.is_helper(sm,fi): return 0
+ // Entry creates the default inside the method, even for an indirect call.
+ ty=safety_flags.map_entry_val(sm,fi)
+ if safety_util.requires_value(sm,ty,false):
+  site=&sm.fns[fi]
+  loc=SourceLoc{site.file,site.line,site.col}
+  idx=sm.fn_inst.get(fi)??0
+  if idx>0: loc=sm.inst_locs[idx-1]
+  msg=f"Map.entry cannot zero-initialize '{sm.fmt_ty(ty)}'. An empty enum has no default variant. Use Map.get_or_put or Map.set with a value."
+  diag_buffer.emit(sm.ctx,"E133",loc.file,loc.line,loc.col,&msg)
  f const *FnInfo=&sm.fns[fi]
  first=f.body_s
  count=f.body_n
@@ -48,16 +57,19 @@ comparison_frame(sm *Sema,vc *Ctx,id uint) uses alloc mem:
  if temps=vc.temps: validate_frame.add_comparison(sm,&vc.facts.projection,temps,id)
 
 _nonnull(sm *Sema,kind,name str,ty,fi,ln,col uint) uses alloc mem io:
- msg=f"uninitialized {kind} '{name}' contains non-null pointer, interface, or fn pointer '{sm.fmt_ty(ty)}'"
+ empty=safety_util.requires_value(sm,ty,false)
+ t=sm.fmt_ty(ty)
+ msg=if empty: f"uninitialized {kind} '{name}' of type '{t}' requires an explicit value" else:
+  f"uninitialized {kind} '{name}' contains non-null pointer, interface, or fn pointer '{t}'"
  err_code(sm.ctx,"E133",fi,ln,col,sm.ctx.sp.take(&msg))
 
 _slot(sm *Sema,vc *Ctx,ty uint):
  if ty==NO||ty==T_ERR: return
  size=sm.ty_size(ty);vc.frame=safety_util.sat_add_sz(vc.frame,if size==0: 1 else: size)
 
-struct_init(sm *Sema,id uint) uses alloc mem io:
+struct_init(sm *Sema,id uint,nonnull bool) uses alloc mem io:
  ty=sm.einfo[id].ty
- if !safety_util.has_nonnull_default0(sm,ty)||sm.tys[ty].kind!=K_STRUCT: return
+ if !safety_util.requires_value(sm,ty,nonnull)||sm.tys[ty].kind!=K_STRUCT: return
  ex=sm.ctx.exprs[id];sid=sm.tys[ty].a;si=sm.structs[sid]
  mask=0
  use init=vec.zeros<byte>(if si.f_n>64: si.f_n else: 0)
@@ -71,8 +83,9 @@ struct_init(sm *Sema,id uint) uses alloc mem io:
  for k..si.f_n:
   sf=sm.sfields[si.f_s+k]
   missing=if si.f_n<=64: (mask&(1<<k))==0 else: init[k]==0
-  if missing&&safety_util.has_nonnull_default0(sm,sf.ty):
-   msg=f"struct literal '{sm.fmt_ty(ty)}' omits non-null field '{sf.name}'"
+  if missing&&safety_util.requires_value(sm,sf.ty,nonnull):
+   kind=if safety_util.requires_value(sm,sf.ty,false): "required" else: "non-null"
+   msg=f"struct literal '{sm.fmt_ty(ty)}' omits {kind} field '{sf.name}'"
    err_code(sm.ctx,"E133",ex.file,ex.line,ex.col,sm.ctx.sp.take(&msg))
 
 _cond_readonly(sm *Sema,cond uint,vc const *Ctx) bool:
@@ -143,7 +156,7 @@ block(sm *Sema,s,n uint,vc *Ctx,target uint=NO,storing bool=false) bool uses all
   if k==SK_DECL:
    _slot(sm,vc,ty)
    if b!=NO: live=validate_expr.expr(sm,b,vc,ty,true)
-   elif !vc.policy.skip_checks&&!vc.policy.fn_has_mem&&safety_util.has_nonnull_default0(sm,ty):
+   elif !vc.frame_only&&safety_util.requires_value(sm,ty,!vc.policy.skip_checks&&!vc.policy.fn_has_mem):
     site=sm.ctx.stmts[sid];_nonnull(sm,"variable",site.s,ty,site.file,site.line,site.col)
   elif k==SK_ASSIGN:
    te=&sm.ctx.exprs[a];ident=te.kind==EK_IDENT

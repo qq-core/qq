@@ -40,6 +40,11 @@ COMPARISON_FRAMES = (
 
 
 CUTOVER_VALIDATION_CASES = {
+    "validation_empty_default_mem",
+    "validation_empty_field_trust",
+    "validation_empty_map_mem",
+    "validation_empty_map_iface",
+    "validation_empty_inactive",
     "validation_nonnull_generic_literal",
     "validation_nonnull_struct_explicit",
     "a5_c8_const_mut_err",
@@ -127,6 +132,21 @@ def cases():
         source = f"import std/map\nf() uses alloc{effect}:\n m=map.new<str,{elem}>()\n {call}"
         result.append(check_case("nonnull_map_" + label, source))
 
+    result.extend([
+        check_case("empty_default_mem", "enum Empty {}\nf() uses mem:\n e Empty\n _=e", "err:E133"),
+        check_case("empty_field_trust", "enum Empty {}\nstruct S: x Empty[1]\nf() S: trust { S{} }",
+                   "err:E133", detail=("omits required field 'x'",)),
+        check_case("empty_map_mem", "import std/map\nenum Empty {}\nf() uses alloc mem:\n"
+                   ' m=map.new<str,Empty>()\n _=m.entry("k")', "err:E133",
+                   detail=("Map.entry cannot zero-initialize", "An empty enum has no default variant.")),
+        check_case("empty_map_iface", "import std/map\nenum Empty {}\n"
+                   "iface Access: entry(key str) *Empty uses alloc\n"
+                   'read(a Access) uses alloc: _=a.entry("k")\n'
+                   "f() uses alloc:\n m=map.new<str,Empty>()\n read(&m)", "err:E133",
+                   detail=("Map.entry cannot zero-initialize",)),
+        check_case("empty_inactive", "enum Empty {}\nenum E: First, Later(Empty)\n"
+                   "struct S: a Empty[0], b ?Empty, c E\nf() S: S{}"),
+    ])
     for label, pointer, effect, body, expected in (
         ("const_write", "const *S", "", "*p=1", "err:E114"),
         ("const_read", "const *S", "", "_=*p", "pass"),

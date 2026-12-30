@@ -39,7 +39,7 @@ impl Checker<'_> {
         match expr {
             Expr::Call { callee, args, .. } => self.validation_call(arena, id, *callee, args, vc),
             Expr::StructLit { fields, .. } => {
-                if !vc.policy.skip_checks && !vc.policy.fn_has_mem { self.validation_struct(id, fields, span); }
+                if !vc.frame_only { self.validation_struct(id, fields, span, !vc.policy.skip_checks && !vc.policy.fn_has_mem); }
                 let mut live = true;
                 for (i, field) in fields.iter().enumerate() {
                     live = self.validation_operand(arena, field.value, vc, Some(self.struct_field_type(id, i, field)), live);

@@ -73,9 +73,7 @@ main() uint uses io:
     ("match-empty-wild", """enum Empty {}
 read(e Empty) uint uses io panic:
  return match e { 1: trap(), _: exit(59) }
-main() uint uses io panic:
- e Empty
- read(e)
+main() uint uses io panic mem: read(0 as Empty)
 """, 59),
     ("match-fieldless-wild", """enum Side: Left, Right
 read(s Side) uint uses io:
@@ -165,6 +163,12 @@ DIAGNOSTICS = (
     ("if-effect", "f(b bool) uint: return if b: trap() else: exit(6)\n", "E105", "undeclared effect(s): io panic"),
     ("trust-defer", "f() uint uses panic: return trust { defer: trap() }\n", "E116", "got 'void'"),
     ("match-partial", "f(b bool) uint uses panic: return match b { true: trap() }\n", "E116", "got 'void'"),
+    ("empty-default", "enum Empty {}\nf():\n e Empty\n _=e\n", "E133", "uninitialized variable 'e'"),
+    ("empty-first-payload", "enum Empty<T> {}\nenum Item: Missing(Empty<uint>), Present\nmut G Item\n",
+     "E133", "uninitialized global 'G'"),
+    ("match-empty-tail", "enum Empty {}\nf(e Empty) uint: match e {}\n", "E116", "remaining match cases"),
+    ("match-empty-pointer", "enum Empty {}\nf(e const *Empty) uint: match e { 1: return 7 }\n",
+     "E116", "remaining match cases"),
     ("match-empty-literal", "enum Empty {}\nf(e const *Empty) uint uses panic: return match e { 1: trap() }\n", "E116", "got 'void'"),
     ("match-fieldless-cast", """enum Side: Left, Right
 read(s Side) uint uses io:

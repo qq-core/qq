@@ -127,34 +127,39 @@ can_store_escape(sm *Sema, ty uint) bool uses alloc:
  if lambda.is_send_container(sm, inn): return lambda.send_container_escape(sm, inn)
  is_escape_ty0(sm, inn)
 
-has_nonnull_default(sm *Sema, ty uint, seen *Vec<uint>) bool uses alloc:
- if ty == NO || ty == T_ERR || has_u(seen, ty): return false
+// Memory access can waive a non-null initializer. An empty enum still has no default variant.
+_requires_initializer(sm *Sema,ty uint,seen *Vec<uint>,nonnull bool) bool uses alloc:
+ if ty==NO||ty==T_ERR||has_u(seen,ty): return false
  seen.push(ty)
- t = sm.tys[ty]; k = t.kind
- if k == K_PTR || k == K_IFACE || k == K_FNPTR || k == K_CLOSURE: return true
- if k == K_ARRAY: return t.b > 0 && has_nonnull_default(sm, t.a, seen)
- if k == K_STRUCT:
-  if sm.vec_buf_elem(ty) != NO || safety_flags.is_uninit_struct(sm, t.a): return false
-  si = sm.structs[t.a]
-  if si.invoke_plus_one != 0: return true
+ t=sm.tys[ty];k=t.kind
+ if k in K_PTR,K_IFACE,K_FNPTR,K_CLOSURE: return nonnull
+ if k==K_ARRAY: return t.b>0&&_requires_initializer(sm,t.a,seen,nonnull)
+ if k==K_STRUCT:
+  if sm.vec_buf_elem(ty)!=NO||safety_flags.is_uninit_struct(sm,t.a): return false
+  si=sm.structs[t.a]
+  if nonnull&&si.invoke_plus_one!=0: return true
   for i..si.f_n:
-   if has_nonnull_default(sm, sm.sfields[si.f_s + i].ty, seen): return true
-  return false
- if k == K_ENUM:
-  ei = sm.enums[t.a]
-  if ei.v_n == 0: return false
-  vi = sm.evars[ei.v_s]
+   if _requires_initializer(sm,sm.sfields[si.f_s+i].ty,seen,nonnull): return true
+ if k==K_ENUM:
+  ei=sm.enums[t.a]
+  if ei.v_n==0: return true
+  vi=sm.evars[ei.v_s]
   for j..vi.f_n:
-   if has_nonnull_default(sm, sm.vfields[vi.f_s + j].ty, seen): return true
+   if _requires_initializer(sm,sm.vfields[vi.f_s+j].ty,seen,nonnull): return true
  false
 
-has_nonnull_default0(sm *Sema, ty uint) bool uses alloc:
- if ty == NO || ty == T_ERR: return false
- if ty < sm.ty_flags.len: return (sm.ty_flags[ty] & 4) != 0
- k = sm.tys[ty].kind
- if k == K_PTR || k == K_IFACE || k == K_FNPTR || k == K_CLOSURE: return true
- if k != K_ARRAY && k != K_STRUCT && k != K_ENUM: return false
- seen = vec.new<uint>(); r = has_nonnull_default(sm, ty, &seen); seen.close(); r
+has_nonnull_default0(sm *Sema,ty uint) bool uses alloc:
+ requires_value(sm,ty)&&!requires_value(sm,ty,false)
+
+requires_value(sm *Sema,ty uint,nonnull bool=true) bool uses alloc:
+ if ty==NO||ty==T_ERR: return false
+ if ty<sm.ty_flags.len:
+  required=(sm.ty_flags[ty]&safety_flags.NONNULL)!=0
+  if !required||nonnull: return required
+ k=sm.tys[ty].kind
+ if k in K_PTR,K_IFACE,K_FNPTR,K_CLOSURE: return nonnull
+ if !(k in K_ARRAY,K_STRUCT,K_ENUM): return false
+ use seen=vec.new<uint>();_requires_initializer(sm,ty,&seen,nonnull)
 
 is_send_ty(sm *Sema, ty uint, seen *Vec<uint>) bool uses alloc:
  if ty == NO || ty == T_ERR || has_u(seen, ty): return true
@@ -233,7 +238,7 @@ match_is_exhaustive(sm const *Sema,sty,a_s,a_n uint,require_wild bool=false) boo
  if sty != NO && sty != T_ERR && sm.tys[sty].kind == K_PTR && sm.tys[sm.tys[sty].a].kind == K_ENUM: sty = sm.tys[sty].a
  if sty == NO || sty == T_ERR || sm.tys[sty].kind != K_ENUM: return false
  en = sm.enums[sm.tys[sty].a]
- if en.v_n == 0: return true
+ if en.v_n==0: return false
  hit = vec.zeros<byte>(en.v_n)
  for i..a_n:
   ar = ctx.arms[a_s + i]
