@@ -29,3 +29,21 @@ select(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage=non
  // its own instructions before selecting a checked element.
  if v.loc.line==0||p.item!=0||p.base!=1: return none
  Plan{=view =index element=p.ty loc=v.loc}
+
+/// Inline at the current evaluation point, after both actuals are ready.
+/// The result remains a read-only place in this block. The caller must
+/// verify its completed body before consuming it.
+inline_at(out *Mir,body const *Mir,table const *Signatures,fid uint,args const []uint,
+ layouts ?const *Storage=none) ?uint uses alloc:
+ if args.len!=2||out.blocks.len==0: return none
+ b=out.blocks[out.blocks.len-1]
+ end=out.code.len
+ if b.term.kind!=0||b.end!=end: return none
+ plan=select(body,table,fid,layouts) else: return none
+ base=args[plan.view]
+ item=args[plan.index]
+ if prior_type(out,b,item,end)!=U64: return none
+ view=prior_view(out,b,base,end) else: return none
+ if !view.formal||!view.read_only||view.element!=plan.element: return none
+ p=Place{root=view.root ty=view.element =base =item formal=true read_only=true}
+ out.place(PLACE_INDEX,p,plan.loc)

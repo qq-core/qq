@@ -1,0 +1,63 @@
+import ir.*
+import signatures: BY_VALUE,VIEW_SHARED
+import types: U64,U8,VOID
+import verify
+import mir2_index_leaf
+
+test "a shared element keeps the callee check after the caller range and index computation":
+ site=SourceLoc{file=2 line=7 col=4}
+ for root in 0..2:
+  use t=signatures.new(2)
+  tags=[U64 as uint,U64]
+  modes=[BY_VALUE,BY_VALUE]
+  tags[root]=U8
+  modes[root]=VIEW_SHARED
+  assert(t.define_borrows(0,tags[..],modes[..],VOID,element_from=root))
+  assert(t.define_borrows(1,[U64,U8,U64],[BY_VALUE,VIEW_SHARED,BY_VALUE],U8))
+  use leaf=Mir{}
+  entry=leaf.start([U64])
+  src=leaf.view(VIEW_ARG,View{=root element=U8 formal=true read_only=true})
+  p=leaf.place(PLACE_INDEX,Place{=root ty=U8 base=src item=0 formal=true read_only=true},site)
+  leaf.finish(entry,Term{kind=RET_ELEMENT value=p})
+  use m=Mir{result=U8}
+  b=m.start([U64,U64])
+  d=View{root=1 element=U8 formal=true read_only=true}
+  input=m.view(VIEW_ARG,d)
+  d.base=input
+  d.lo=0
+  d.hi=1
+  view=m.view(VIEW_RANGE,d,SourceLoc{file=1 line=9 col=5})
+  idx=m.add(Inst{op=SUB ty=U64 x=1 y=0})
+  args=[idx,idx]
+  args[root]=view
+  start=m.code.len
+  assert(mir2_index_leaf.inline_at(&m,&leaf,&t,0,[args[1],args[0]])==none)
+  assert(mir2_index_leaf.inline_at(&m,&leaf,&t,0,[idx])==none)
+  m.views[1].read_only=false
+  assert(mir2_index_leaf.inline_at(&m,&leaf,&t,0,args[..])==none)
+  m.views[1].read_only=true
+  m.views[1].element=U64
+  assert(mir2_index_leaf.inline_at(&m,&leaf,&t,0,args[..])==none)
+  m.views[1].element=U8
+  assert(m.code.len==start&&m.places.len==0)
+  q=mir2_index_leaf.inline_at(&m,&leaf,&t,0,args[..]) else: trap()
+  at=m.places[m.code[q].x]
+  assert(q==start&&m.code[q].loc==site&&at.root==1&&at.base==view&&at.item==idx)
+  value=m.add(Inst{op=LOAD ty=U8 x=q})
+  m.finish(b,Term{kind=RET =value})
+  assert(mir2_index_leaf.inline_at(&m,&leaf,&t,0,args[..])==none)
+  assert(verify.check_body(&m,&t,1)==none)
+
+  // Both operands must still be in scope in the active block.
+  _=m.start([U64])
+  next=m.blocks[1].first
+  input2=m.view(VIEW_ARG,View{root=1 element=U8 formal=true read_only=true})
+  args[root]=input2
+  assert(mir2_index_leaf.inline_at(&m,&leaf,&t,0,args[..])==none)
+  args[root]=view
+  args[1-root]=next
+  assert(mir2_index_leaf.inline_at(&m,&leaf,&t,0,args[..])==none)
+  args[root]=input2
+  leaf.code[p].loc=SourceLoc{}
+  assert(mir2_index_leaf.inline_at(&m,&leaf,&t,0,args[..])==none)
+  assert(m.places.len==1&&m.code.len==input2+1)
