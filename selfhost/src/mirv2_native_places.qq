@@ -54,12 +54,14 @@ Parts._word(v ir.Inst) ?uint:
 
 // Each load captures the value at that instruction. The verifier restricts
 // operands to this block and promotion excludes calls with borrowed slots.
-Parts._block(m const *ir.Mir,b ir.Block,cells []?uint) bool uses alloc:
+Parts._block(m const *ir.Mir,b ir.Block,cells []?uint,params const []?uint=[]) bool:
  for i in b.first..b.end:
   v=m.code[i]
   bits ?uint=none
   region=Region{}
   match v.op:
+   ir.PARAM:
+    if params.len!=0&&v.ty in types.U64,types.I64: bits=params[i-b.first]
    ir.PLACE_ROOT: region=roots[m.places[v.x].root]
    ir.PLACE_FIELD,ir.PLACE_INDEX:
     p=m.places[v.x]
@@ -91,8 +93,57 @@ Parts._block(m const *ir.Mir,b ir.Block,cells []?uint) bool uses alloc:
     for k in 0..left.count: cells[left.first+k]=cells[right.first+k]
    ir.PLACE_ARG,ir.VIEW_ARG,ir.VIEW_PARAM,ir.ARG_COPY,ir.INIT_BYTES: return false
    _: bits=_word(v)
-  items.push(region)
-  values.push(bits)
+  items[i]=region
+  values[i]=bits
+ true
+
+// A first incoming edge seeds the row. Each later edge can only remove
+// facts. Revisit a block after a loss, including on a loop back edge.
+struct Row: first uint,seen,queued bool
+
+Parts._flow(m const *ir.Mir,cells []?uint) bool uses alloc:
+ width=words.len
+ if m.blocks.len>16384/width: return false
+ use rows=vec.with_cap<Row>(m.blocks.len)
+ size=0 as uint
+ for b in m.blocks:
+  if !(b.term.kind in ir.RET,ir.JUMP,ir.BRANCH): return false
+  if width+b.params>16384-size: return false
+  rows.push(Row{first=size})
+  size+=width+b.params
+ use facts=vec.filled<?uint>(size,none)
+ use todo=vec.new<uint>()
+ todo.push(0)
+ rows[0].seen=true
+ // Limit rescans when a loop loses one fact per iteration.
+ budget=4*(size+m.code.len)
+ while id=todo.pop():
+  rows[id].queued=false
+  b=m.blocks[id]
+  cost=width+(b.end-b.first)
+  if cost>budget: return false
+  budget-=cost
+  first=rows[id].first
+  for k in 0..width: cells[k]=facts[first+k]
+  start=first+width
+  if !_block(m,b,cells,facts[start..start+b.params]): return false
+  for arm in 0..ir.successor_count(b.term):
+   edge=m.successor(b.term,arm)
+   to=edge.target
+   row=rows[to]
+   changed=!row.seen
+   for k in 0..width+edge.count:
+    at=row.first+k
+    value=if k<width: cells[k] else: values[m.args[edge.first+(k-width)]]
+    if !row.seen: facts[at]=value
+    elif known=facts[at]:
+     if value==known: continue
+     facts[at]=none
+     changed=true
+   rows[to].seen=true
+   if changed&&!row.queued:
+    rows[to].queued=true
+    todo.push(to)
  true
 
 pkg Parts.prepare(m const *ir.Mir,layouts ?const *Storage) bool uses alloc:
@@ -106,13 +157,15 @@ pkg Parts.prepare(m const *ir.Mir,layouts ?const *Storage) bool uses alloc:
  for ty in m.slots:
   region=_split(table,ty,0) else: return false
   roots.push(region)
- items.reserve(m.code.len)
- values.reserve(m.code.len)
+ items.grow_fill(m.code.len,Region{})
+ values.grow_fill(m.code.len,none)
  use cells=vec.with_cap<?uint>(words.len)
- for b in m.blocks:
+ for id,b in m.blocks:
   cells.clear()
   cells.grow_fill(words.len,none)
-  if !_block(m,b,cells[..]): return false
+  if !_block(m,b,cells[..]):
+   if id==0: return false
+   return _flow(m,cells[..])
  true
 
 pkg Parts.count(m const *ir.Mir) uint:

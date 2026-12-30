@@ -42,3 +42,80 @@ test "MirV2 checks a copied index at its load before removing an unused projecti
   assert(verify.check_body(&m,&table,0,&layouts)==none)
   use rejected=ir.Mir{}
   assert(!mirv2_native_ssa.promote(&m,&table,0,&rejected,layouts=&layouts))
+
+test "MirV2 rechecks a projected index when the loop back edge changes its source":
+ use table=signatures.new(1)
+ table.define(0,[types.BOOL as uint,types.U64],types.U64)
+ use layouts=storage.Storage{}
+ array=layouts.array(types.U64,2) else:
+  assert(false)
+  return
+ use m=ir.Mir{result=types.U64}
+ slot=m.slot(array)
+ entry=m.start([types.BOOL,types.U64])
+ root=m.root(slot)
+ _=m.add(ir.Inst{op=ir.ZERO x=root})
+ first=m.edge(1,[0,1])
+ m.finish(entry,ir.Term{kind=ir.JUMP yes=first})
+ head=m.start([types.BOOL,types.U64])
+ m.set_init(head,[slot])
+ cond=m.blocks[head].first
+ base=m.root(slot)
+ zero=m.add(ir.Inst{op=ir.LIT ty=types.U64})
+ loc=ir.SourceLoc{file=1 line=5 col=6}
+ source=m.place(ir.PLACE_INDEX,ir.Place{root=slot ty=types.U64 =base item=zero},loc)
+ index=m.add(ir.Inst{op=ir.LOAD ty=types.U64 x=source})
+ item=m.place(ir.PLACE_INDEX,ir.Place{root=slot ty=types.U64 =base item=index},loc)
+ value=m.add(ir.Inst{op=ir.LOAD ty=types.U64 x=item})
+ yes=m.edge(2,[cond+1])
+ no=m.edge(3,[value])
+ m.finish(head,ir.Term{kind=ir.BRANCH value=cond =yes =no})
+ body=m.start([types.U64])
+ m.set_init(body,[slot])
+ next=m.blocks[body].first
+ again=m.root(slot)
+ at=m.add(ir.Inst{op=ir.LIT ty=types.U64})
+ dst=m.place(ir.PLACE_INDEX,ir.Place{root=slot ty=types.U64 base=again item=at},loc)
+ store=m.add(ir.Inst{op=ir.STORE x=dst y=at})
+ stop=m.add(ir.Inst{op=ir.LIT ty=types.BOOL})
+ back=m.edge(head,[stop,next])
+ m.finish(body,ir.Term{kind=ir.JUMP yes=back})
+ done=m.start([types.U64])
+ m.finish(done,ir.Term{kind=ir.RET value=m.blocks[done].first})
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ use accepted=ir.Mir{}
+ assert(mirv2_native_ssa.promote(&m,&table,0,&accepted,layouts=&layouts))
+ // The second iteration may use a different element or trap.
+ m.code[store].y=next
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ use rejected=ir.Mir{}
+ assert(!mirv2_native_ssa.promote(&m,&table,0,&rejected,layouts=&layouts))
+
+test "MirV2 requires both arm arguments to identify the same array element":
+ use table=signatures.new(1)
+ table.define(0,[types.BOOL as uint],types.U64)
+ use layouts=storage.Storage{}
+ array=layouts.array(types.U64,2) else:
+  assert(false)
+  return
+ use m=ir.Mir{result=types.U64}
+ slot=m.slot(array)
+ entry=m.start([types.BOOL])
+ left=m.add(ir.Inst{op=ir.LIT ty=types.U64})
+ right=m.add(ir.Inst{op=ir.LIT ty=types.U64})
+ yes=m.edge(1,[left])
+ no=m.edge(1,[right])
+ m.finish(entry,ir.Term{kind=ir.BRANCH value=0 =yes =no})
+ join=m.start([types.U64])
+ index=m.blocks[join].first
+ root=m.root(slot)
+ _=m.add(ir.Inst{op=ir.ZERO x=root})
+ loc=ir.SourceLoc{file=1 line=3 col=2}
+ src=m.place(ir.PLACE_INDEX,ir.Place{root=slot ty=types.U64 base=root item=index},loc)
+ value=m.add(ir.Inst{op=ir.LOAD ty=types.U64 x=src})
+ m.finish(join,ir.Term{kind=ir.RET =value})
+ for n in 0..3:
+  m.code[right].x=n
+  assert(verify.check_body(&m,&table,0,&layouts)==none)
+  use out=ir.Mir{}
+  assert(mirv2_native_ssa.promote(&m,&table,0,&out,layouts=&layouts)==(n==0))
