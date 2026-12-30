@@ -38,17 +38,16 @@ def check(qq, std, work):
 
     label = " [field writes require mem]"
     records = (
-        ("bytes", "Writer", True),
-        ("json", "Parser", True),
-        ("http", "Header", False),
-        ("vec", "Vec", True),
+        ("bytes", "struct Writer", True),
+        ("json", "struct Parser", True),
+        ("http", "struct Header", False),
+        ("vec", "@zero_valid struct Vec<T>", True),
     )
-    for module, name, protected in records:
+    for module, heading, protected in records:
         compact = run("doc", "--compact", "--all", f"std/{module}")
-        stem = f"  struct {name}"
-        rows = [line for line in compact.splitlines() if line.startswith((stem + " ", stem + "<"))]
+        rows = [line for line in compact.splitlines() if line.startswith(f"  {heading} ")]
         if len(rows) != 1 or (label in rows[0]) != protected:
-            raise AssertionError((module, name, rows))
+            raise AssertionError((module, heading, rows))
 
     literal("import std/bytes", "clear(w *bytes.Writer): w.buf.clear()", "E105")
     literal("import std/bytes", "clear(w *bytes.Writer) uses mem: w.buf.clear()")
