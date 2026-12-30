@@ -2,12 +2,12 @@
 """Check aggregate copy lowering on raw and Linux RISC-V targets."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 
+from direct_host import verified_artifact
 from emu_smoke import HAS_UNICORN, run_elf_rv64, run_raw_rv32_kernel, run_raw_rv64_kernel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -224,8 +224,7 @@ def main():
                 if bits == 64:
                     assert run_raw_rv64_kernel(image, require_return=True, **align) == b""
                 else:
-                    proof = json.loads(receipt.read_text(encoding="utf-8"))
-                    assert proof["backend_verified"] and proof["artifact_bytes"] == image.stat().st_size
+                    verified_artifact(receipt.read_bytes(), image, "riscv32-raw", bool(flags))
                     assert run_raw_rv32_kernel(image, **align) == (b"", 7)
                 print(
                     f"RV{bits} {profile} passed {len(SIZES) * 64} aligned-access copy checks, "
@@ -244,9 +243,7 @@ def main():
                 subprocess.run([args.qq.resolve(), "build", *flags, "-t", "riscv64-linux",
                                 "--verify-output", "--receipt", str(receipt), "-o", image, qq_source],
                                check=True, timeout=45, env=env)
-                proof = json.loads(receipt.read_text(encoding="utf-8"))
-                if not proof["backend_verified"] or proof["artifact_bytes"] != image.stat().st_size:
-                    raise AssertionError(f"{image.name}: invalid backend verification receipt")
+                verified_artifact(receipt.read_bytes(), image, "riscv64-linux", bool(flags))
                 result = run_elf_rv64(image, **align)
                 if result != (7, b"", b""):
                     raise AssertionError(f"{image.name}: unexpected execution result {result!r}")

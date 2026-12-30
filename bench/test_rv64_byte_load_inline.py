@@ -4,8 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -13,7 +11,7 @@ import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64-linux"
@@ -72,10 +70,9 @@ def check(qq: Path, work: Path, runner: tuple[str, ...], objdump: str,
     subprocess.run([qq, "build", "--release", "-O3", "-t", TARGET, "--verify-output",
                     "--receipt", proof, "-o", exe, src], cwd=ROOT,
                    env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60)
-    receipt = json.loads(proof.read_text())
-    assert receipt["backend_verified"] and receipt["target"] == TARGET and receipt["release"], receipt
-    assert receipt["artifact_sha256"] == hashlib.sha256(exe.read_bytes()).hexdigest(), receipt
-    assert receipt["bounds_retained"] == 8, receipt
+    receipt = verified_artifact(proof.read_bytes(), exe, TARGET, True)
+    if receipt["bounds_retained"] != 8:
+        raise AssertionError(receipt)
     failure = f"qq trap 0x05 (bounds) at {src.name}:8\n".encode()
     for arg in ((), ("short",), ("past",)):
         run = subprocess.run([*runner, exe, *arg], capture_output=True, timeout=10)

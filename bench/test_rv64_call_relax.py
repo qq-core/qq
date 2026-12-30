@@ -4,14 +4,13 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from pathlib import Path
 from struct import unpack_from
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64-linux"
@@ -97,7 +96,7 @@ def run(args: argparse.Namespace, runner: tuple[str, ...], work: Path) -> None:
             subprocess.run([args.qq.resolve(), "build", *flags, "-t", TARGET,
                             "--verify-output", "--receipt", receipt, "-o", binary, source],
                            env=settings, check=True, timeout=60)
-            assert json.loads(receipt.read_text())["backend_verified"]
+            verified_artifact(receipt.read_bytes(), binary, TARGET, mode == "release")
             for argv, expected in (([], b"27\nlayout\n"), (["extra"], b"1247\nlayout\n")):
                 result = subprocess.run([*runner, binary, *argv], capture_output=True, check=True, timeout=15)
                 assert (result.stdout, result.stderr) == (expected, b""), result

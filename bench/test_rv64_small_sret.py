@@ -3,8 +3,6 @@
 """Check direct RV64 copies of small aggregate return values."""
 
 import argparse
-from hashlib import sha256
-import json
 import os
 from pathlib import Path
 import re
@@ -12,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64-linux"
@@ -130,10 +128,9 @@ def main() -> int:
                  "--verify-output", "--receipt", proof, "-o", exe, src]
         subprocess.run(build, cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
                        check=True, timeout=60)
-        receipt = json.loads(proof.read_text())
-        assert receipt["backend_verified"] and receipt["target"] == TARGET and receipt["release"], receipt
-        assert receipt["artifact_sha256"] == sha256(exe.read_bytes()).hexdigest(), receipt
-        assert receipt["bounds_retained"] > 0, receipt
+        receipt = verified_artifact(proof.read_bytes(), exe, TARGET, True)
+        if not receipt["bounds_retained"]:
+            raise AssertionError(receipt)
         for argv, rc, out, err in CASES:
             run = subprocess.run([*runner, exe, *argv], capture_output=True, timeout=10)
             assert (run.returncode, run.stdout, run.stderr) == (rc, out, err), (argv, run)

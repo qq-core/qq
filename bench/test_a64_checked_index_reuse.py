@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 """Check the reused AArch64 predicate value and the remaining bounds traps."""
 import argparse
-from hashlib import sha256
-import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -126,9 +124,7 @@ def check(qq, objdump, tmp):
         # The shape check requires both source and destination to branch to one shared stub.
         subprocess.run([qq, "build", "--release", "--strip-traps", "--verify-output", "--receipt", receipt,
                         "-t", TARGET, "-o", exe, source], check=True, timeout=30)
-        data = json.loads(receipt.read_text())
-        assert (data["target"], data["backend_verified"], data["release"], data["artifact_sha256"]) == (
-            TARGET, True, True, sha256(exe.read_bytes()).hexdigest()), data
+        verified_artifact(receipt.read_bytes(), exe, TARGET, True)
         for mode, expected in CASES.items():
             args = [mode] if mode else []
             run = subprocess.run([*runner, exe, *args], capture_output=True, timeout=10)

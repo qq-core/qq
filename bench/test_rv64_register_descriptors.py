@@ -3,8 +3,6 @@
 """Check RV64 register argument setup for string, bytes and slice values."""
 
 import argparse
-from hashlib import sha256
-import json
 import os
 from pathlib import Path
 import re
@@ -12,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64-linux"
@@ -131,9 +129,7 @@ def main() -> int:
         subprocess.run([args.qq.resolve(), "build", "--release", "-O3", "-t", TARGET, "--verify-output",
                         "--receipt", proof, "-o", exe, src], cwd=ROOT,
                        env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60)
-        receipt = json.loads(proof.read_text())
-        assert receipt["backend_verified"] and receipt["target"] == TARGET and receipt["release"], receipt
-        assert receipt["artifact_sha256"] == sha256(exe.read_bytes()).hexdigest(), receipt
+        verified_artifact(proof.read_bytes(), exe, TARGET, True)
         for arg, text in (((), b"AbQ"), (("alt",), b"9z!"), (("short",), None)):
             run = subprocess.run([*runner, exe, *arg], capture_output=True, timeout=10)
             want = (0, expected(text), b"") if text else (1, b"", b"qq trap 0x05 (bounds) at abi.qq:9\n")

@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Verify which AArch64 scan values can be reused by a checked swap."""
 import argparse
-from hashlib import sha256
-import json
 from pathlib import Path
 import struct
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from verify_output import parse_elf64_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,10 +59,8 @@ def build(qq, src, exe, debug=False):
     subprocess.run([qq, "build", "--release", "--verify-output", "-t", TARGET,
                     "--receipt", receipt, *(["-g"] if debug else []), "-o", exe, src],
                    check=True, timeout=60)
+    verified_artifact(receipt.read_bytes(), exe, TARGET, True)
     image = exe.read_bytes()
-    info = json.loads(receipt.read_text())
-    assert (info["target"], info["release"], info["backend_verified"],
-            info["artifact_sha256"]) == (TARGET, True, True, sha256(image).hexdigest()), info
     offset, size = parse_elf64_text(image)
     return tuple(w for w, in struct.iter_unpack("<I", image[offset:offset + size]))
 

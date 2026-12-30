@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 """Check AArch64 bounds facts across recomputed slice indices."""
 import argparse
-from hashlib import sha256
-import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,10 +83,7 @@ def build(qq, src, exe, debug):
     subprocess.run([qq, "build", "--release", "--verify-output", "-t", TARGET,
                     "--receipt", receipt, *(["-g"] if debug else []), "-o", exe, src],
                    check=True, timeout=30)
-    r = json.loads(receipt.read_text())
-    assert (r["target"], r["release"], r["backend_verified"], r["artifact_sha256"]) == (
-        TARGET, True, True, sha256(exe.read_bytes()).hexdigest()
-    ), r
+    verified_artifact(receipt.read_bytes(), exe, TARGET, True)
 
 
 def run_cases(runner, exe, debug):

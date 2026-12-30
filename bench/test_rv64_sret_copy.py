@@ -2,15 +2,13 @@
 """Check that verified RV64 aggregate returns copy directly to the result."""
 
 import argparse
-import hashlib
-import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from test_x64_sret_copy import program
 from validate_bins import _objdump_cmd
 
@@ -40,8 +38,7 @@ def check_case(compiler, objdump, runner, directory, words, explicit):
     child_env.setdefault("QQ_STD", str(ROOT / "std"))
     subprocess.run([compiler, "build", "--release", "--strip-traps", "-t", TARGET, "--verify-output",
                     "--receipt", receipt, "-o", exe, source], check=True, env=child_env, timeout=30)
-    data = json.loads(receipt.read_text())
-    assert data["backend_verified"] and data["artifact_sha256"] == hashlib.sha256(exe.read_bytes()).hexdigest(), data
+    verified_artifact(receipt.read_bytes(), exe, TARGET, True)
 
     def key(x):
         return x + 17 * (x + words - 1)

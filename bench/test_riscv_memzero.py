@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from pathlib import Path
 import re
@@ -13,7 +12,7 @@ import struct
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from emu_smoke import HAS_UNICORN, run_raw_rv32_kernel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,7 +133,7 @@ def main() -> int:
             subprocess.run([args.qq.resolve(), "build", "--release", "-O3", "-t", target,
                             "--verify-output", "--receipt", receipt, *flags, "-o", exe, src],
                            cwd=ROOT, env=env, check=True, timeout=60)
-            assert json.loads(receipt.read_text())["backend_verified"], target
+            verified_artifact(receipt.read_bytes(), exe, target, True)
             if target == "riscv64-linux":
                 subprocess.run([*runner, exe], check=True, timeout=10)
                 check_rv64_shape(objdump, exe)
