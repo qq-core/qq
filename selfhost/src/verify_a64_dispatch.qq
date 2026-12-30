@@ -1,0 +1,50 @@
+/// Dense AArch64 match and if tables. The emitter uses a full-width unsigned index.
+import std/bytes
+
+// The caller has already identified BR X17 at pc.
+pkg table(p const *byte,off,pc uint) bool uses mem:
+ (pc>=2&&bytes.r_u32_le(p,off+(pc - 2)*4)==0x10000071&&
+ (bytes.r_u32_le(p,off+(pc - 1)*4)&0xffe0ffff)==0x8b000a31)
+
+_literal(lit *Vec<uint>,i uint) bool: (lit[i>>6]&(1<<(i&63)))!=0
+
+// Copy propagation can change the input to CMP. Walk back only through
+// fallthrough instructions that preserve both registers.
+_copied(p const *byte,off,at,idx,src uint,entry,lit *Vec<uint>) bool uses mem:
+ i=at
+ while i>0&&entry[i]==0:
+  i--
+  if _literal(lit,i): return false
+  w=bytes.r_u32_le(p,off+i*4)
+  if (w&0x7fe0ffe0)==0x2a0003e0:
+   rd=w&31;rm=(w>>16)&31
+   if rd==idx: return w>>31!=0&&rm==src
+   if rd==src: return w>>31!=0&&rm==idx
+  // Unsigned-offset STR, offset STP, CMP and conditional branches have no GPR write.
+  elif (w&0xffc00000) in 0xf9000000,0xa9000000: continue
+  elif (w&0xffc0001f)!=0xf100001f&&(w&0xff000010)!=0x54000000: return false
+ false
+
+// Read the inclusive bound only after checking the compare at pc - 4.
+pkg count(p const *byte,off,pc uint) uint uses mem: ((bytes.r_u32_le(p,off+(pc - 4)*4)>>10)&4095)+1
+
+// Each known path to BR must execute CMP, B.HI, ADR and ADD in order.
+// The normal frame walk checks every slot, including branches folded to RET.
+pkg valid(p const *byte,off,n,pc uint,entry,lit *Vec<uint>) bool uses mem:
+ if pc<4: return false
+ start=pc - 4
+ for i in start..(pc+1):
+  if _literal(lit,i)||(i!=start&&entry[i]!=0): return false
+ cmp=bytes.r_u32_le(p,off+start*4)
+ hi=bytes.r_u32_le(p,off+(pc - 3)*4)
+ if (cmp&0xffc0001f)!=0xf100001f||(hi&0xff00001f)!=0x54000008: return false
+ idx=(bytes.r_u32_le(p,off+(pc - 1)*4)>>16)&31;src=(cmp>>5)&31
+ if idx==17||idx==31||src==31: return false
+ if idx!=src&&!_copied(p,off,start,idx,src,entry,lit): return false
+ size=count(p,off,pc)
+ if size>n - pc - 1: return false
+ for i in (pc+1)..(pc+1+size):
+  if _literal(lit,i): return false
+  w=bytes.r_u32_le(p,off+i*4)
+  if (w&0xfc000000)!=0x14000000&&w!=0xd65f03c0: return false
+ true

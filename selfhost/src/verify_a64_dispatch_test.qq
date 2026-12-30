@@ -1,0 +1,60 @@
+import a64_asm.*
+import std/bytes
+import verify_a64_raw
+
+_accept(a const *Asm) bool uses alloc mem:
+ data=bytes.u32_le_view(a.words[..])
+ verify_a64_raw.verify(data,data.len).ok
+
+_table(a *Asm,idx,span uint) uses alloc:
+ a.cmp_imm(0,span);a.emit(encode_b_cond(CC_HI,6) as uint)
+ a.adr(17,12);a.add_lsl(17,17,idx,2);a.br(17)
+ a.b(2);a.b(1);a.ret()
+
+test "AArch64 dense dispatch checks the unsigned index and the whole table":
+ use a=asm_with_cap(8)
+ _table(&a,0,1)
+ assert(_accept(&a))
+ a.words[1]=encode_b_cond(CC_GE,6)
+ assert(!_accept(&a))
+ a.words[1]=encode_b_cond(CC_HI,6)
+ a.words[0]=NOP
+ assert(!_accept(&a))
+ a.words.len=0;_table(&a,0,3)
+ assert(!_accept(&a))
+ a.words.len=0;_table(&a,0,1);a.words[6]=NOP
+ assert(!_accept(&a))
+
+test "AArch64 dense dispatch requires the guard on every incoming edge":
+ use a=asm_with_cap(10)
+ a.nop();_table(&a,0,1)
+ for i in 1..6:
+  a.words[0]=encode_cbz(2,i as int)
+  assert(_accept(&a)==(i==1))
+  a.words[0]=encode_adr(3,(i*4) as int)
+  assert(_accept(&a)==(i==1))
+ a.words[0]=NOP;a.b(-4)
+ assert(!_accept(&a))
+
+test "AArch64 dense dispatch accepts a preserved full-width copy":
+ use a=asm_with_cap(12)
+ a.mov_reg(8,0);a.mov32(7,1);_table(&a,8,1)
+ assert(_accept(&a))
+ a.words.len=0;a.b(2);a.mov_reg(8,0)
+ _table(&a,8,1)
+ assert(!_accept(&a))
+ a.words.len=0;a.mov32(8,0);_table(&a,8,1)
+ assert(!_accept(&a))
+ a.words.len=0;a.mov_reg(8,0);a.mov_reg(0,2)
+ _table(&a,8,1)
+ assert(!_accept(&a))
+
+test "AArch64 folded returns in dispatch slots keep the current frame":
+ use a=asm_with_cap(12)
+ a.sub_imm(SP,SP,16);_table(&a,0,1)
+ a.words.len--;a.add_imm(SP,SP,16);a.ret()
+ assert(_accept(&a))
+ a.words[6]=a.words[9]
+ assert(!_accept(&a))
+ a.words[0]=NOP;a.words[8]=NOP
+ assert(_accept(&a))

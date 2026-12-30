@@ -2,6 +2,7 @@
 /// Parses raw container bytes and decodes 32-bit machine words without sharing any emitter logic.
 
 import std/bytes
+import verify_a64_dispatch as dispatch
 
 struct McVerifyRes:
  ok bool
@@ -191,18 +192,9 @@ _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,
     pc++;continue
    // BR Rn (jump table vs indirect tail jump)
    if (w & 0xfffffc1f)==0xd61f0000:
-    if (w==0xd61f0220&&pc>=2&&_u32(p,text_off+(pc - 2) * 4)==0x10000071&&
-     (_u32(p,text_off+(pc - 1) * 4) & 0xffe0ffff)==0x8b000a31):
-     k=pc+1;min_t=n
-     while k < n&&k < min_t:
-      bw=_u32(p,text_off+k * 4)
-      if (bw & 0xfc000000)!=0x14000000: break
-      bt=((k as int)+_sext(bw & 0x03ffffff,26)) as uint
-      if bt > pc&&bt < min_t: min_t=bt
-      if bt < n:
-       if !(bt!=f_entry&&_bget(is_fn,bt)&&st.sp==0&&st.sv==0&&st.dirty==0):
-        nx=st;nx.pc=bt;wl.push(nx)
-      k++
+    if w==0xd61f0220&&dispatch.table(p,text_off,pc):
+     for k..dispatch.count(p,text_off,pc):
+      nx=st;nx.pc=pc+1+k;wl.push(nx)
     elif st.sp!=0||st.sv!=0||st.dirty!=0:
      return (false,"unbalanced frame at indirect branch",text_off+pc * 4)
     break
@@ -321,6 +313,8 @@ _verify_text(p const *byte,text_off,text_sz,text_va,
  lit=vec.zeros<uint>(bw)
  is_fn=vec.zeros<uint>(bw)
  fn_list=vec.with_cap<uint>(256)
+ // Reuse the frame visit counts and the no-return worklist until their first reset.
+ vcnt=vec.zeros<uint>(n);nq=vec.with_cap<uint>(32)
  // Pass 1: mark PC-relative 64-bit FP literal pools (`LDR Dt, #rel` = 0x5c000000).
  for i..n:
   if _bget(&lit,i): continue
@@ -344,23 +338,22 @@ _verify_text(p const *byte,text_off,text_sz,text_va,
    in_stub=t>=(stubs_s as int)&&t<(stubs_e as int)&&((t as uint)-stubs_s)%stub_words==0
    if !in_text&&!in_stub: return _fail("direct branch target out of bounds",text_off+i * 4)
    if in_text&&_bget(&lit,t as uint): return _fail("branch target lands in literal pool",text_off+i * 4)
+   if in_text: vcnt[t as uint]=1
    branches++
    if in_text&&(w & 0xfc000000)==0x94000000&&!_bget(&is_fn,t as uint):
     _bset(&is_fn,t as uint);fn_list.push(t as uint)
-  elif (w & 0xff000010)==0x54000000||(w & 0x7e000000)==0x34000000: // B.cond / CBZ / CBNZ
-   t=(i as int)+_sext((w>>5) & 0x7ffff,19)
+  elif (w&0xff000010)==0x54000000||(w&0x7e000000) in 0x34000000,0x36000000:
+   off=if (w&0x7e000000)==0x36000000: _sext((w>>5)&0x3fff,14) else: _sext((w>>5)&0x7ffff,19)
+   t=(i as int)+off
    if t < 0||(t as uint)>=n: return _fail("conditional branch target out of bounds",text_off+i * 4)
    if _bget(&lit,t as uint): return _fail("conditional branch target lands in literal pool",text_off+i * 4)
-   branches++
-  elif (w & 0x7e000000)==0x36000000: // TBZ / TBNZ
-   t=(i as int)+_sext((w>>5) & 0x3fff,14)
-   if t < 0||(t as uint)>=n: return _fail("test-bit branch target out of bounds",text_off+i * 4)
-   if _bget(&lit,t as uint): return _fail("test-bit branch target lands in literal pool",text_off+i * 4)
-   branches++
+   vcnt[t as uint]=1;branches++
+  elif w==0xd61f0220&&dispatch.table(p,text_off,i): nq.push(i)
   elif (w & 0xfffffc1f)==0xd63f0000: indirect_calls++
   elif (w & 0xffe0001f)==0xd4000001: syscalls++
   elif (w & 0xffe0001f)==0xd4200000: traps++
-  elif (w & 0x9f000000)==0x10000000&&w!=0x10000071:
+  elif (w&0x9f000000)==0x10000000:
+   if w==0x10000071&&i+2<n&&!_bget(&lit,i+2)&&_u32(p,text_off+(i+2)*4)==0xd61f0220&&dispatch.table(p,text_off,i+2): continue
    boff=_sext((((w>>5) & 0x7ffff) <<2)|((w>>29) & 3),21)
    if (boff & 3)==0:
     tw=(i as int)+(boff>>2)
@@ -380,8 +373,11 @@ _verify_text(p const *byte,text_off,text_sz,text_va,
      tw=(va - text_va)/4
      if !_bget(&lit,tw)&&!_bget(&is_fn,tw) {_bset(&is_fn,tw);fn_list.push(tw)}
  // Pass 3: discover noreturn functions, then verify abstract SP/FP & callee-saved frames.
- vgen=vec.zeros<uint>(n);vcnt=vec.zeros<uint>(n)
- is_nr=vec.zeros<uint>(bw);nq=vec.with_cap<uint>(32)
+ if nq.len!=0:
+  for pc in fn_list: vcnt[pc]=1
+  for pc in nq:
+   if !dispatch.valid(p,text_off,n,pc,&vcnt,&lit): return _fail("invalid AArch64 jump table",text_off+pc*4)
+ vgen=vec.zeros<uint>(n);is_nr=vec.zeros<uint>(bw)
  for fi..fn_list.len:
   if _is_noreturn_fn(p,text_off,n,fn_list[fi],&is_fn,&lit,&vgen,fi+1,&nq): _bset(&is_nr,fn_list[fi])
  base_g=fn_list.len+2
