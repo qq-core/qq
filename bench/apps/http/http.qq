@@ -9,11 +9,7 @@ import std/vec
 struct Usage: account,region,units uint
 struct Totals: account,region,account_units,region_units uint
 
-struct Listener: server http.Server,ready bool
-
-struct Worker:
- listener par.SharedLock<Listener>
- counters par.Shared<vec.Vec<sync.Atomic>>
+struct Worker: counters par.Shared<vec.Vec<sync.Atomic>>
 
 Worker.update(req const *http.Req) ?Totals uses alloc sync:
  if req.method()!="POST"||req.path()!="/usage": return none
@@ -93,14 +89,11 @@ struct Pool:
  poll net.Poller
  due ?uint
 
-Pool.accept(w *Worker) uses alloc io net sync:
- guard=w.listener.lock()
- for _..128:
-  c=guard.as_mut().server.accept_conn() !net: break
-  reader=http.req_reader(c,1024) !_: return
-  i=clients.len
-  clients.push(Client{=reader})
-  clients[i].watch(&poll,i+1)
+Pool.add(c http.Conn) uses alloc net io:
+ reader=http.req_reader(c,1024) !_: return
+ i=clients.len
+ clients.push(Client{=reader})
+ clients[i].watch(&poll,i+1)
 
 Pool.enqueue(i uint) uses alloc:
  if clients[i].queued==0:
@@ -122,8 +115,9 @@ Pool.expire() uses alloc io:
    if limit<=now: enqueue(i)
    else: note(limit)
 
-Pool.wait() bool!net uses alloc net io:
+Pool.wait(limit_ms int=-1) bool!net uses alloc net io:
  ms=if ready.len!=0: 0 elif d=due: net.deadline_remaining(d) else: -1
+ if limit_ms>=0&&(ms<0||ms>limit_ms): ms=limit_ms
  count=poll.wait(ms)?
  incoming=false
  for k..count:
@@ -165,24 +159,74 @@ Pool.run(w *Worker,body *str.Buf) uses alloc io net sync:
   if clients[i].reader.events()!=events: clients[i].watch(&poll,i+1)
  ready.truncate(keep)
 
-serve(w Worker) uses alloc io net sync:
- fd=w.listener.with(|l|if l.ready: l.server.fd() else: -1)
- if fd<0: return
+struct Inbox: pending vec.Vec<http.Conn>,stop bool
+struct Peer: inbox par.SharedLock<Inbox>,wake net.PollWaker
+struct Team: peers vec.Vec<Peer>,next uint
+
+drain(inbox *par.SharedLock<Inbox>) ?vec.Vec<http.Conn> uses sync:
+ guard=inbox.lock()
+ q=guard.as_mut()
+ if q.stop: return none
+ q.pending.take()
+
+// Each poller stays on its own thread. A wakeup covers the whole batch.
+serve(input (Worker,par.OneShot<Peer>)) uses alloc io net sync:
+ w,ready=input
+ poll,wake=net.poller_with_waker() !net: return
+ pool=Pool{=poll}
+ pool.poll.add(-1,0)
+ _=pool.poll.wait(0) !net: return
+ inbox=par.shared_lock(Inbox{})
+ if !ready.send(Peer{inbox.clone() wake}): return
+ body=str.buf_with_cap(96)
+ while true:
+  // Bound the wait so a failed wake cannot strand a connection or block shutdown.
+  _=pool.wait(1000) !net: break
+  if pool.poll.interrupted(): break
+  batch=drain(&inbox) else break
+  for c in batch.into_iter(): pool.add(c)
+  pool.run(&w,&body)
+ inbox.set(Inbox{stop=true})
+
+Team.start(group *par.Scope,w *Worker,count uint) bool uses alloc io net sync:
+ for _..count:
+  ready=par.oneshot<Peer>()
+  group.go(serve,(Worker{w.counters.clone()},ready.clone())) !thread: return false
+  peer=ready.recv() else return false
+  peers.push(peer)
+ true
+
+Team.stop() uses alloc io sync:
+ for i..peers.len:
+  peers[i].inbox.set(Inbox{stop=true})
+  _=peers[i].wake.wake()
+
+// Rotate new sockets across workers. Serve locally if a peer falls behind.
+Team.accept(server *http.Server,pool *Pool) uses alloc io net sync:
+ for _..128:
+  c=server.accept_conn() !net: return
+  slot=next
+  next=(next+1)%(peers.len+1)
+  if slot!=0:
+   peer=&peers[slot-1]
+   guard=peer.inbox.lock()
+   q=guard.as_mut()
+   if !q.stop&&q.pending.len<128&&(q.pending.len!=0||peer.wake.wake()):
+    q.pending.push(c)
+    continue
+  pool.add(c)
+
+Team.listen(server *http.Server,w *Worker,port uint) bool uses alloc io net sync:
  pool=Pool{poll=net.poller()}
  body=str.buf_with_cap(96)
- pool.poll.add(fd,net.POLL_IN)
+ pool.poll.add(server.fd(),net.POLL_IN)
+ _=pool.poll.wait(0) !net: return false
+ puts(f"PORT {port}")
  while true:
-  incoming=pool.wait() !net: return
-  if pool.poll.interrupted(): return
-  if incoming: pool.accept(&w)
-  pool.run(&w,&body)
-
-// Release the workers together. If a spawn fails, earlier workers return before entering the poll loop.
-Worker.start(group *par.Scope,count uint)!thread uses alloc io net sync:
- guard=listener.lock()
- for _..count:
-  group.go(serve,Worker{listener.clone() counters.clone()})?
- guard.as_mut().ready=true
+  incoming=pool.wait() !net: return false
+  if pool.poll.interrupted(): return true
+  if incoming: accept(server,&pool)
+  pool.run(w,&body)
 
 !main() uses io net alloc sync:
  args_len()==2 else badargs
@@ -193,9 +237,12 @@ Worker.start(group *par.Scope,count uint)!thread uses alloc io net sync:
  port=server.port()?
  counts=vec.with_cap<sync.Atomic>(128)
  for _..128: counts.push(sync.atomic(0))
- worker=Worker{par.shared_lock(Listener{=server}) par.shared(counts)}
+ worker=Worker{par.shared(counts)}
  group=par.scope()
- worker.start(&group,workers - 1)?
- puts(f"PORT {port}")
- serve(worker)
+ team=Team{}
+ started=team.start(&group,&worker,workers - 1)
+ ok=started&&team.listen(&server,&worker,port)
+ team.stop()
  group.wait()
+ started else thread
+ ok else net
