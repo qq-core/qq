@@ -1,0 +1,55 @@
+import std/math: abs_f,abs_i,f64_bits,f64_from_bits,nan
+
+const _INV_PIO2=0.63661977236758134308
+const _PIO2_1=1.5707963267341256;const _PIO2_2=6.077100506303966e-11;const _PIO2_3=2.0222662487959506e-21
+// A leading zero word before 2/pi aligns the Payne-Hanek product for every e >= 20.
+const _TWO_OVER_PI uint[20]=[
+ 0,0xa2f9836e4e441529,0xfc2757d1f534ddc0,0xdb6295993c439041,0xfe5163abdebbc561,
+ 0xb7246e3a424dd2e0,0x06492eea09d1921c,0xfe1deb1cb129a73e,0xe88235f52ebb4484,
+ 0xe99c7026b45f7e41,0x3991d639835339f4,0x9c845f8bbdf9283b,0x1ff897ffde05980f,
+ 0xef2f118b5a0a6d1f,0x6d367ecf27cb09b7,0x4f463f669e5fea2d,0x7527bac7ebe5f17b,
+ 0x3d0739f78a5292ea,0x6bfb5fb11f8d5d08,0x56033046fc7b6bab
+]
+
+// Split at 20 bits for exact multiplication by _PIO2_1. The low word is scaled by 2^-84.
+_quadrant_rad(rem int,p1 uint) f64:
+ hi=((rem+(1<<41))>>42) as f64
+ lo=((((rem as uint)<<22)|(p1>>42)) as int) as f64
+ hi*(_PIO2_1/1048576)+(hi*(_PIO2_2/1048576)+lo*(1.57079632679489661923/19342813113834066795298816.0))
+
+// Payne-Hanek reduction for finite |x| >= 2^20.
+_large(x,ax f64) (uint,f64):
+ b=f64_bits(ax);e=((b>>52)&0x7ff)-1023;m=(b&((1<<52)-1))|(1<<52)
+ // Start at bit e-54 of 2/pi. The product keeps two quadrant bits and 126 fractional bits.
+ p=e+10;wi=p>>6;bo=p&63
+ if wi>16: return (0,nan())
+ h0=_TWO_OVER_PI[wi];h1=_TWO_OVER_PI[wi+1];h2=_TWO_OVER_PI[wi+2]
+ if bo!=0:
+  h0=(h0<<bo)|(h1>>(64-bo));h1=(h1<<bo)|(h2>>(64-bo))
+  h2=(h2<<bo)|(_TWO_OVER_PI[wi+3]>>(64-bo))
+ a=m*h1;p1=a+umulh(m,h2)
+ p2=m*h0+umulh(m,h1)+((p1<a) as uint)
+ q=(p2+(1<<61))>>62
+ // Compute the common case first. Rescale fractions below 2^-10 to recover lost high bits.
+ rem=((p2<<2) as int)>>2
+ r=_quadrant_rad(rem,p1)
+ if abs_i(rem)<(1<<52):
+  shift=clz(abs_i(rem))-3
+  top=(rem<<shift)|((p1>>(64-shift)) as int)
+  r=_quadrant_rad(top,p1<<shift)*f64_from_bits((1023-shift)<<52)
+ if x<0 {q=(0-q)&3;r=-r}
+ (q,r)
+
+pkg sincos(x f64) (uint,f64):
+ ax=abs_f(x)
+ if ax>=1048576: return _large(x,ax)
+ t=x*_INV_PIO2;k=(t+(if t>=0: 0.5 else: -0.5)) as int;kf=k as f64
+ (((k as uint)&3),((x-kf*_PIO2_1)-kf*_PIO2_2)-kf*_PIO2_3)
+
+pkg tan(x f64) (uint,f64):
+ ax=if x<0: -x else: x
+ if ax>=1048576: return _large(x,ax)
+ t=x*_INV_PIO2;k=(t+(if t>=0: 0.5 else: -0.5)) as int;kf=k as f64
+ // Retain the subtraction error for tan near the ends of each quadrant.
+ a=x-kf*_PIO2_1;b=kf*_PIO2_2;h=a-b
+ (((k as uint)&3),h+(((a-h)-b)-kf*_PIO2_3))
