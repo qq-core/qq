@@ -90,19 +90,9 @@ _storage(sm *Sema,ty uint,scan *StorageScan) uint:
 pkg retained_text_backing(sm *Sema,st const *ScfgState,id,slot,temp uint) bool:
  if st.saturated||key_root_kind(slot)!=SC_ROOT_LOCAL||slot!=key_root_only(slot): return false
  if key_root_kind(temp)!=SC_ROOT_TEMP||temp!=key_root_only(temp)||id>=sm.ctx.exprs.len: return false
- addr=sm.ctx.exprs[id];inner=addr.a
+ addr const *Expr=&sm.ctx.exprs[id];inner=addr.a
  if addr.kind!=EK_ADDROF||inner>=sm.einfo.len||sm.ctx.exprs[inner].kind!=EK_IDENT: return false
- info=sm.einfo[inner];ty=info.ty
- if info.rk!=RK_LOCAL||ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
- si=sm.structs[sm.tys[ty].a]
- if si.is_opaque||is_owns_ty(sm,ty)||is_move_ty(sm,ty): return false
- text=false
- for j..si.f_n:
-  field=sm.sfields[si.f_s+j].ty
-  if field==T_STR {text=true;continue}
-  if is_scalar_ty(sm,field): continue
-  if field>=sm.tys.len||sm.tys[field].kind!=K_ENUM||sm.enums[sm.tys[field].a].is_tagged: return false
- if !text: return false
+ if sm.einfo[inner].rk!=RK_LOCAL||!scfg_read.text_record(sm,sm.einfo[inner].ty,true): return false
  for d in st.deps:
   if !dep_physical(d)||key_root_only(d.place)!=slot: continue
   if d.place!=slot||d.kind!=0||d.gen!=0||d.flags!=0||d.storage_place!=0: return false
@@ -121,16 +111,9 @@ _text_param(sm *Sema,cfg const *Scfg,st const *ScfgState,d ScfgDep) bool:
  addr=cfg.ops[end-2];call=cfg.ops[end-1]
  if addr.kind!=SC_BORROW||addr.block!=call.block||place_key(cfg,addr.place)!=key: return false
  if key_root_kind(root_key(cfg,addr.dst))!=SC_ROOT_TEMP: return false
- i=key & 0xffffff;f=sm.fns[cfg.fn_id]
+ i=key & 0xffffff;f const *FnInfo=&sm.fns[cfg.fn_id]
  if i==0||i>f.par_n: return false
- ty=sm.fparams[f.par_s+i-1].ty
- if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
- si=sm.structs[sm.tys[ty].a];text=false
- for j..si.f_n:
-  field=sm.sfields[si.f_s+j].ty
-  if field==T_STR: text=true
-  elif !is_scalar_ty(sm,field): return false
- if !text: return false
+ if !scfg_read.text_record(sm,sm.fparams[f.par_s+i-1].ty): return false
  last=cfg.blocks[call.block].terminator_op
  if last>=cfg.ops.len||cfg.ops[last].kind!=SC_EXIT||cfg.ops[last].subkind!=SC_RETURN: return false
  for j..cfg.ops.len:

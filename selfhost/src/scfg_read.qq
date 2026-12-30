@@ -44,6 +44,20 @@ _copied_option(sm *Sema,ty uint,scope byte,budget *uint) bool:
   if field!=T_STR&&!is_scalar_ty(sm,field): return false
  true
 
+// Local copies can also contain plain enums. A parameter must have scalar siblings.
+pkg text_record(sm *Sema,ty uint,retained bool=false) bool:
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ sid=sm.tys[ty].a
+ if retained&&(sm.structs[sid].is_opaque||is_owns_ty(sm,ty)||is_move_ty(sm,ty)): return false
+ start=sm.structs[sid].f_s;n=sm.structs[sid].f_n
+ text=false
+ for i..n:
+  field=sm.sfields[start+i].ty
+  if field==T_STR {text=true;continue}
+  if is_scalar_ty(sm,field): continue
+  if !retained||field>=sm.tys.len||sm.tys[field].kind!=K_ENUM||sm.enums[sm.tys[field].a].is_tagged: return false
+ text
+
 // An iterator binding or deferred action can hide a write from the
 // summary. Check the body before sharing a mutable pointer with a copy.
 _reads_only(sm *Sema,call,d uint,budget *uint,scope byte) bool:

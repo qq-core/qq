@@ -3,7 +3,7 @@ import tys.*
 import ast.*
 import safety_util;import safety_arena
 import safety_flags;import scfg_ir: is_move_ty,is_owns_ty
-import scfg_sum_util.*;import scfg_stable_records
+import scfg_sum_util.*;import scfg_stable_records;import scfg_read
 
 pkg ext_mut(sm *Sema,ty uint) bool:
  ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.EXTERNAL)!=0
@@ -75,7 +75,7 @@ _input_kind(sm *Sema,ty uint) _Input uses alloc:
  if !readonly_param(sm,ty): return .blocked
  p=sm.tys[ty]
  if _independent(sm,p.a): return .plain
- if p.kind==K_PTR&&p.a==T_STR||_readonly_text_record(sm,p.a): return .text
+ if p.kind==K_PTR&&p.a==T_STR||scfg_read.text_record(sm,p.a): return .text
  if p.kind==K_PTR&&sm.tys[p.a].kind==K_STRUCT: return .fields
  .blocked
 
@@ -90,18 +90,6 @@ pkg readonly_inputs(sm *Sema,t Ty) bool uses alloc:
   if kind==.fields: fields=true
   if ty!=T_STR&&!is_scalar_ty(sm,ty)&&(!sm.is_const_ptr(ty)||sm.tys[sm.tys[ty].a].kind!=K_STRUCT): records=false
  !fields||records&&clos_eff(t)==0&&is_scalar_ty(sm,clos_ret(t))
-
-// A const record can expose borrowed text without exposing writable storage.
-_readonly_text_record(sm *Sema,ty uint) bool:
- if ty>=sm.tys.len: return false
- t=sm.tys[ty]
- if t.kind!=K_STRUCT: return false
- fields=sm.structs[t.a];text=false
- for i..fields.f_n:
-  ft=sm.sfields[fields.f_s+i].ty
-  if ft==T_STR: text=true
-  elif !is_scalar_ty(sm,ft): return false
- text
 
 pkg text_record_inputs(sm *Sema,t Ty) bool uses alloc:
  if t.flag||t.b>=63: return false
@@ -374,7 +362,7 @@ _forward_reader(sm *Sema,thunk uint) bool:
   ty=sm.fparams[wrapper.par_s+i].ty
   if !sm.is_const_ptr(ty): return false
   inner=sm.tys[ty].a
-  if !_readonly_text_record(sm,inner)||is_move_ty(sm,inner)||is_owns_ty(sm,inner): return false
+  if !scfg_read.text_record(sm,inner)||is_move_ty(sm,inner)||is_owns_ty(sm,inner): return false
  captured=wrapper.cap_n>0
  if captured&&_reader_block(sm,thunk,.literal,wrapper.body_s,wrapper.body_n,24): return true
  id=_reader_body(sm,thunk)
