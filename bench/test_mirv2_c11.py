@@ -10,7 +10,9 @@ from test_shared_mir import ROOT
 
 
 SOURCES = {
-    "arguments": ("""twice(n int) int: 2*n+1
+    "arguments": ("""twice(n i8) int:
+ x i16=n
+ 2*x+1
 
 expect(value bool):
  assert(value)
@@ -20,6 +22,7 @@ pick(a,b bool,c int) int:
  91
 
 main() int:
+ assert(twice(-128)== -255)
  d int = 4
  d -= 4
  result = pick(c=twice(19),b=false && 1/d==0,a=true || 2%d==0)

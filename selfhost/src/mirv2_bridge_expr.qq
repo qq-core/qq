@@ -45,7 +45,7 @@ _opcode(op uint) byte:
   BO_GE: ir.GE
   _: 0
 
-_cast(b *Builder,x uint,ty byte,loc ir.SourceLoc) ?uint uses alloc:
+pkg cast(b *Builder,x uint,ty byte,loc ir.SourceLoc) ?uint uses alloc:
  from=b.m.code[x].ty
  if !types.numeric_or_bool_type(from): return none
  op=if types.floating(from)||types.floating(ty): ir.FLOAT_CAST else: ir.INT_CAST
@@ -59,9 +59,9 @@ _pair(b *Builder,op uint,ty byte,x,y,left,right uint,loc ir.SourceLoc) ?uint use
  target=scalar(common)
  if !types.number(target)||!b.sm.can_widen(left,common)||!b.sm.can_widen(right,common): return none
  if left!=common:
-  a=_cast(b,x,target,loc) else: return none
+  a=cast(b,x,target,loc) else: return none
   return binary(b,op,ty,a,y,loc)
- c=_cast(b,y,target,loc) else: return none
+ c=cast(b,y,target,loc) else: return none
  binary(b,op,ty,x,c,loc)
 
 pkg binary(b *Builder,op uint,ty byte,x,y uint,loc ir.SourceLoc) ?uint uses alloc:
@@ -169,7 +169,7 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
   EK_MATCH: mirv2_bridge_match.value(b,eid,ty,loc)
   EK_CAST:
    x=lower(b,ex.b) else return none
-   _cast(b,x,ty,loc)
+   cast(b,x,ty,loc)
   EK_UNARY:
    x=lower(b,ex.b) else return none
    if b.m.code[x].ty!=ty: return none

@@ -13,7 +13,7 @@ pkg struct NominalStorage: source,layout uint
 
 pkg struct Builder:
  sm *Sema
- fid uint
+ fid,result_type uint
  pending Vec<mirv2_bridge_static_close.Pending>
  declarations const *signatures.Signatures
  m *ir.Mir
@@ -42,9 +42,9 @@ pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body 
  layouts ?*Storage=none) bool uses alloc mem:
  sig=mirv2_bridge_calls.entry(declarations,fid) else return false
  f=sm.fns[fid]
- body.result=sig.result
- body.fallible=sig.fallible
- use b=Builder{=sm =fid =declarations m=body =layouts slots=vec.filled<uint>(f.nlocals,NO)}
+ body.result=scalar(f.ret)
+ body.fallible=f.fallible
+ use b=Builder{=sm =fid result_type=f.ret =declarations m=body =layouts slots=vec.filled<uint>(f.nlocals,NO)}
  b.lower(f.body_s,f.body_n,sig.params,location(f.file,f.line,f.col))
 
 Builder.lower(first,count uint,inputs ir.Span,loc ir.SourceLoc) bool uses alloc mem:
@@ -124,14 +124,12 @@ Builder.sequence(first,count uint,tail bool,keep bool=false) bool uses alloc mem
  true
 
 Builder.return_expr(eid uint,loc ir.SourceLoc) bool uses alloc mem:
- if eid==NO:
-  if m.result!=types.VOID: return false
-  ret(0,loc)
- else:
-  value=mirv2_bridge_expr.lower(self,eid,allow_void=m.result==types.VOID) else return false
-  ty=if value==NO: types.VOID else: m.code[value].ty
-  if ty!=m.result: return false
-  ret(if ty==types.VOID: 0 else: value,loc)
+ value=NO
+ if eid!=NO:
+  value=mirv2_bridge_calls.coerce(self,eid,result_type,loc) else: return false
+ ty=if value==NO: types.VOID else: m.code[value].ty
+ if ty!=m.result: return false
+ ret(if ty==types.VOID: 0 else: value,loc)
  true
 
 Builder.statement(sid uint,tail bool,base uint=NO) bool uses alloc mem:
@@ -177,7 +175,7 @@ Builder.local(si StmtInfo,eid uint,loc ir.SourceLoc,base uint) bool uses alloc m
    return mirv2_bridge_static_close.bind(self,si,eid,action.cfid,loc,base)
   if sm.is_slice_like(si.var_ty): return mirv2_bridge_array.local(self,si,eid,loc)
   return mirv2_bridge_record.local(self,si,eid,loc)
- value=if eid==NO: m.add(ir.Inst{op=ir.LIT =ty =loc}) else: mirv2_bridge_expr.lower(self,eid) else return false
+ value=if eid==NO: m.add(ir.Inst{op=ir.LIT =ty =loc}) else: mirv2_bridge_calls.coerce(self,eid,si.var_ty,loc) else: return false
  bind(si.var_id,ty,value,loc)
 
 Builder.assignment_place(eid uint) ?uint uses alloc mem:

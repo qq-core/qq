@@ -44,6 +44,11 @@ main() int: sum(4)
   calls+=body.calls.len
   count++
  assert(count==3&&calls==2&&backedge&&byte_arg)
+ // A different signature must not discard the implicit result of sum.
+ table.entries[sm.main_fn].result=types.VOID
+ use altered=ir.Mir{}
+ if mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&altered):
+  assert(verify.check_body(&altered,&table,sm.main_fn)!=none)
 
 test "MirV2 closes a terminal literal assertion trap":
  src="main() int: assert(false)\n"

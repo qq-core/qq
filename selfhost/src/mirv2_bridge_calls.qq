@@ -51,13 +51,12 @@ pkg entry(table const *signatures.Signatures,fid uint) ?signatures.Signature:
 // Named arguments use their parameter's type in source evaluation order.
 pkg coerce(b *Builder,eid,to uint,loc ir.SourceLoc) ?uint uses alloc mem:
  from=b.sm.einfo[eid].ty
- value=mirv2_bridge_expr.lower(b,eid) else: return none
+ value=mirv2_bridge_expr.lower(b,eid,allow_void=to==T_VOID) else: return none
  if from==to: return value
  target=scalar(to)
  if !types.number(target)||!b.sm.can_widen(from,to): return none
  if value==NO||b.m.code[value].ty!=scalar(from): return none
- op=if types.floating(target): ir.FLOAT_CAST else: ir.INT_CAST
- b.m.add(ir.Inst{=op ty=target x=value =loc})
+ mirv2_bridge_expr.cast(b,value,target,loc)
 
 pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible bool,
  witness *Vec<uint>) ?uint uses alloc mem:
