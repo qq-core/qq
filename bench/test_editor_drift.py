@@ -109,10 +109,25 @@ def check_syntax():
         sync.require(found == expected, f"Incorrect call highlight: {text}")
 
 
+def check_file_types(root):
+    # A valid grammar does not help if the editor never selects it for a .qq file.
+    tree = json.loads(sync.read(root / sync.TREE / "tree-sitter.json"))["grammars"]
+    sync.require(any(g.get("name") == "qq" and g.get("scope") == "source.qq" and "qq" in g.get("file-types", [])
+                     for g in tree), "Check Tree-sitter file types")
+    config = sync.read(root / "editors/zed/languages/qq/config.toml")
+    header = re.split(r"(?m)^[ \t]*\[", config, maxsplit=1)[0]
+    for key, value in (("name", '"qq"'), ("grammar", '"qq"'), ("path_suffixes", r'\[\s*"qq"\s*\]')):
+        pattern = rf'^[ \t]*{key}[ \t]*=[ \t]*{value}[ \t]*(?:#.*)?$'
+        sync.require(re.search(pattern, header, re.M), f"Check Zed file types for {key}")
+    syntax = sync.read(root / sync.SUBLIME).split("\ncontexts:", 1)[0].splitlines()
+    sync.require("scope: source.qq" in syntax and "file_extensions: [qq]" in syntax, "Check Sublime file types")
+
+
 def check_sources():
     changed = sync.drift(ROOT)
     sync.require(not changed, f"Run python3 -B tools/sync_editors.py --sync for {', '.join(changed)}")
     package = json.loads(sync.read(ROOT / sync.CODE / "package.json"))
+    check_file_types(ROOT)
     check_launch_options(package)
     check_syntax()
     hook = package["scripts"].get("postpackage", "")
@@ -139,6 +154,9 @@ def fixture(root):
     # Copy the inputs only. A generated parser, node_modules and a compiler are unnecessary.
     paths = set(sync.generated(ROOT))
     paths.update((f"{sync.CODE}/package.json", f"{sync.TREE}/grammar.js", sync.DEBUG_SCHEMA))
+    paths.update(f"{sync.CODE}/{name}" for name in ("language-configuration.json", "test_package_vsix.py"))
+    paths.update(p.relative_to(ROOT) for p in (ROOT / sync.CODE / "syntaxes").glob("*.tmLanguage.json"))
+    paths.add("editors/zed/languages/qq/config.toml")
     paths.update(f"selfhost/src/{name}.qq" for name in ("lex", "tok", "tys", "builtin_names"))
     paths.update(p.relative_to(ROOT) for p in (ROOT / sync.TREE / "queries").glob("*.scm"))
     for name in paths:
@@ -151,6 +169,31 @@ def change(root, name, old, new):
     text = sync.read(path)
     sync.require(old in text, f"Missing test input {old!r} in {name}")
     path.write_bytes(text.replace(old, new, 1).encode())
+
+
+def check_registrations(root, manifest):
+    path = root / manifest
+    clean = path.read_bytes()
+    package = json.loads(clean)
+    for key in ("languages", "grammars"):
+        package["contributes"][key].reverse()
+    path.write_text(json.dumps(package), encoding="utf-8")
+    sync.require(not sync.drift(root), "VS Code language registration depends on manifest order")
+    for name, key, value, reason in (
+        ("qq-js", "filenames", ["main.qq"], "VS Code file types for qq-js"),
+        ("qq-js", "firstLine", "^import", "VS Code file types for qq-js"),
+        ("qq-js", "filenamePatterns", ["**/*.qq"], "VS Code file types for qq-js"),
+        ("qq", "configuration", None, "Register language-configuration.json"),
+    ):
+        package = json.loads(clean)
+        lang = next(lang for lang in package["contributes"]["languages"] if lang["id"] == name)
+        if value is None:
+            del lang[key]
+        else:
+            lang[key] = value
+        path.write_text(json.dumps(package), encoding="utf-8")
+        expect_rejection(lambda: sync.drift(root), reason)
+    path.write_bytes(clean)
 
 
 def check_repairs(root):
@@ -193,9 +236,14 @@ def check_repairs(root):
         updated["version"] = updated["packages"][""]["version"] = old
         sync.require(updated == json.loads(original[name]), f"Dependency changed in {name}")
     sync.require(not sync.drift(root), "Stale manifest after version bump")
+    check_registrations(root, manifest)
 
     # A matching string can sit in the wrong table, a comment or a disconnected rule.
     cases = [
+        (manifest, '"scopeName": "source.qq"', '"scopeName": "source.qq-js"', "TextMate scope"),
+        (manifest, "qq-js.tmLanguage.json", "qq-py.tmLanguage.json", "TextMate path"),
+        (manifest, '"language": "qq-py"', '"language": "qq-js"', "one TextMate grammar"),
+        (sync.SUBLIME, r"\b(?:{{control}})\b", r"\b(?:{{control}})\b(?=:)", "Sublime control word boundaries"),
         (f"{tree}/tree-sitter.json", '"metadata":', '"options":', "Missing editor version"),
         (f"{tree}/package.json", f'"version": "{release}"', f'"info": {{"version": "{release}"}}',
          "Missing editor version"),
@@ -219,6 +267,11 @@ def check_repairs(root):
         change(root, name, old, new)
         expect_rejection(lambda: sync.drift(root), reason)
         (root / name).write_bytes(before)
+
+    zed = "editors/zed/languages/qq/config.toml"
+    change(root, zed, 'path_suffixes = ["qq"]', 'path_suffixes = [".qq"]')
+    expect_rejection(lambda: check_file_types(root), "Zed file types")
+    (root / zed).write_bytes((ROOT / zed).read_bytes())
 
     # Both lists can be up to date while the generic rule shadows every builtin.
     syntax = root / sync.SUBLIME

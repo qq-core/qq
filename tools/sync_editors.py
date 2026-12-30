@@ -206,7 +206,8 @@ def sublime(text, groups):
             text = replace(text, r"^  builtin: \|-\n(?:    .+\n)+", "  builtin: |-\n    " + rows + "\n", name)
         else:
             text = replace(text, rf"^  {name}: '[^'\n]*'$", f"  {name}: '{'|'.join(values)}'", name)
-        require("{{" + name + "}}" in rules[1], f"Unused Sublime syntax variable {name}")
+            match = r"\b(?:{{" + name + r"}})\b"
+            require(f"- match: '{match}'\n" in rules[1], f"Check Sublime {name} word boundaries")
 
     # A generic call matches every builtin name. Sublime picks the first rule at the same offset.
     calls = re.findall(r"^    - match: '([^']+\{\{call\}\})'\n      scope: (\S+)$", rules[1], re.M)
@@ -285,7 +286,9 @@ def generated(root):
     expected[SUBLIME] = sublime(read(root / SUBLIME), groups).encode()
 
     # Editor packages have their own release cycle. The VSIX owns the editor version.
-    package = json.loads(read(root / CODE / "package.json"))
+    code = root / CODE
+    package = json.loads(read(code / "package.json"))
+    vsix_checks(code)["language_files"](package, lambda path: read(code / path))
     version = package["version"]
     require(re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", version), f"Invalid editor version: {version}")
     for base in (TREE, CODE):
@@ -374,6 +377,10 @@ def check_contents(root, archive, manifest, assets, package):
             require(data == local.read_bytes(), f"Stale VSIX file: {path}")
 
 
+def vsix_checks(code):
+    return runpy.run_path(str(code / "test_package_vsix.py"))
+
+
 def check_vsix(root, archive):
     """Check the packaged bytes as well as the links from the VSIX to its contents."""
     code = root / CODE
@@ -390,14 +397,12 @@ def check_vsix(root, archive):
         require(("Microsoft.VisualStudio.Code.Manifest", "extension/package.json") in assets,
                 "Missing VSIX package manifest asset")
         check_contents(root, z, manifest, assets, package)
-        check_icons = runpy.run_path(str(code / "test_package_vsix.py"))["check_icons"]
-        problems = check_icons(z, package, manifest)
+        checks = vsix_checks(code)
+        problems = checks["check_icons"](z, package, manifest)
         require(not problems, ", ".join(problems))
         paths = {"package.json", "media/icon.png", "qq_debug.py", "qq_lldb.py", "qq_gdb.py"}
         contributions = package["contributes"]
-        grammars = {item["language"]: item["path"] for item in contributions["grammars"]}
-        require(Path(grammars["qq"]) == Path(TM).relative_to(CODE), "Missing qq TextMate registration")
-        paths.update(grammars.values())
+        paths.update(checks["language_files"](package, lambda path: read(code / path)))
         for lang in contributions["languages"]:
             if "configuration" in lang:
                 paths.add(lang["configuration"])
