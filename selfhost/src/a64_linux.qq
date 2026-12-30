@@ -51,8 +51,8 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  trap_pos = if need_trap: _emit_trap(a) else: NO
  mm_pos = if need_mm: _emit_memmove(a) else: NO
  lock_slow=if need_heap&&threading!=.single: a64_linux_alloc.emit_lock_slow(a) else: NO
- alloc_pos=if need_alloc: a64_linux_alloc.emit_alloc(a,heap_off,trap_pos,lock_slow,threading) else: NO
- free_pos=if need_free: a64_linux_alloc.emit_free(a,heap_off,lock_slow,threading) else: NO
+ alloc_pos=if need_alloc: a64_linux_alloc.emit_alloc(a,heap_off,trap_pos,lock_slow,threading,need_free) else: NO
+ free_pos,drain_pos=if need_free: a64_linux_alloc.emit_free(a,heap_off,lock_slow,threading) else: (NO,NO)
  empty_imps = vec.new<str>()
  cstr_pos = if need_cstr: emit_cstr(a, trap_pos, false, &empty_imps, alloc_pos, mm_pos) else: NO
  empty_imps.close()
@@ -120,7 +120,7 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  if has_rt(used, RT_SHA256_BLOCK): rpos[RT_SHA256_BLOCK] = a64_sha2.emit_sha256_block(a, ro, hwc_off)
  if has_rt(used, RT_CRC32_SW): rpos[RT_CRC32_SW] = a64_crc.emit_crc32_sw(a)
  sync=a64_linux_pthread.emit(a,threads,used,&rpos,mt_off)
- a64_linux_sync.emit_sync(a,sync,&rpos,alloc_pos,free_pos,mt_off,trap_pos,need_cv_wait_timeout,need_signal)
+ a64_linux_sync.emit_sync(a,sync,&rpos,alloc_pos,free_pos,drain_pos,mt_off,trap_pos,need_cv_wait_timeout,need_signal)
  for id in 1..RT_COUNT:
   if has_rt(used, id) && rpos[id] == NO: return _rt_err(_UNSUPPORTED)
  data_sz = if need_heap: heap_off + (if has_threads: a64_linux_alloc.HEAP_SZ else: a64_linux_alloc.BINS_SZ) else: heap_base

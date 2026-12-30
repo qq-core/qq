@@ -23,7 +23,7 @@ _futex_sys(a *Asm, uaddr_r, op, val uint) uses alloc:
  svc(a, SYS_FUTEX)
 
 /// Contended 3-state futex lock slow path (0=unlocked, 1=locked, 2=contended).
-/// Input: `X10 = &bin.lock`, `X12 = observed state (1 or 2)`. Preserves `X9, X10, X11, X16..X29`.
+/// Input: `X10 = &bin.lock`, `X12 = observed state (1 or 2)`. Preserves `X6, X9, X10, X11, X16..X29`.
 emit_lock_slow(a *Asm) uint uses alloc:
  p = a.pos()
  _clrex(a)
@@ -68,41 +68,106 @@ pkg cache_enter(a *Asm, mt_off uint) uses alloc:
  a.stlxr(12, 14, 13); a.cbnz(12, (retry as int) - (a.pos() as int))
  a.patch_cbnz_here(busy, 15); a.clrex()
 
+// Follow X14 links from X16. Each interior depth is relative to the new tail.
+_group_tail(a *Asm) uses alloc:
+ scan=a.pos()
+ a.ldr_uoff(16,16,8,0);a.str_uoff(14,16,8,8)
+ a.subs_imm(14,14,1);a.b_cc(CC_NE,(scan as int)-(a.pos() as int))
+
+// Scan from nonzero X1 while the slab matches X17. Update count X6
+// and tail X16 without changing the list. X1 stops at the first mismatch.
+_slab_tail(a *Asm) uses alloc:
+ scan=a.pos()
+ a.ldur(14,1,-8);a.cmp(14,17);different=a.reserve()
+ a.mov_reg(16,1);a.add_imm(6,6,1)
+ a.ldr_uoff(1,16,8,0);a.cbnz(1,(scan as int)-(a.pos() as int))
+ a.patch_cc_here(different,CC_NE)
+
+// X16 starts at head X9. Return the tail in X16 and the next slot in X1.
+// For a reclaimable slab X17, X6 counts adjacent slots from that slab.
+_return_tail(a *Asm) uses alloc:
+ a.ldp_off(1,14,9,0);reclaim=a.reserve()
+ a.subs_imm(14,14,CACHE_DEPTH+1);single=a.reserve()
+ a.movz(11,CACHE_BATCH - 1,0);a.cmp(14,11);a.csel(14,14,11,CC_LO)
+ _group_tail(a)
+ a.ldr_uoff(1,16,8,0);grouped=a.reserve()
+ a.patch_cbnz_here(reclaim,17)
+ a.movz(6,1,0);last=a.reserve()
+ _slab_tail(a);a.patch_cbz_here(last,1)
+ a.patch_b_here(grouped);a.patch_cc_here(single,CC_LS)
+
 // The child has returned and SP is back at its stack top. Reserve the entry
-// with a non-stack tag while free() returns its slots to the shared bins.
-pkg cache_leave(a *Asm, mt_off, free_pos uint) uses alloc:
+// with a non-stack tag until every class is empty.
+pkg cache_leave(a *Asm,mt_off,drain_pos uint) uses alloc:
  _cache_addr(a, mt_off)
  a.ldar(15, 13); a.cmp(15, 14); miss = a.reserve()
  a.movz(15, 1, 0); a.stlr(15, 13)
  a.mov_reg(19, 13); a.movz(20, CLASSES, 0)
  scan = a.pos()
- a.ldr_reg_lsl3(0, 19, 20); empty = a.reserve()
- a.ldr_uoff(1, 0, 8, 0); a.str_reg_lsl3(1, 19, 20)
- a.bl_pos(free_pos); a.b((scan as int) - (a.pos() as int))
- a.patch_cbz_here(empty, 0); a.subs_imm(20, 20, 1); a.b_cc(CC_NE, (scan as int) - (a.pos() as int))
+ a.ldr_reg_lsl3(9,19,20);empty=a.reserve()
+ a.ldp_off(12,17,9,-16);a.mov_reg(16,9)
+ _return_tail(a)
+ a.str_reg_lsl3(1,19,20)
+ a.bl_pos(drain_pos);a.b((scan as int)-(a.pos() as int))
+ a.patch_cbz_here(empty,9);a.subs_imm(20,20,1);a.b_cc(CC_NE,(scan as int)-(a.pos() as int))
+ if SLAB_BATCHES: a.stp_off(31,31,19,CACHE_OVERFLOW)
  a.stlr(31, 19); a.patch_cc_here(miss, CC_NE)
+
+// Keep X0 at depth X14 and give the bin the old prefix from X15 to X16.
+_keep_new(a *Asm,next uint) uses alloc:
+ a.stp_off(next,14,0,0);a.str_uoff(0,13,8,8)
+ a.mov_reg(9,15)
 
 // Only the bottom CACHE_DEPTH entries can belong to reclaimable slabs.
 // Give the bin a prefix with head X9 and tail X16. Keep the new slot locally.
 _spill_hot(a *Asm) uses alloc:
  a.mov_reg(16,15);a.movz(14,CACHE_BATCH - 1,0)
- scan=a.pos()
- a.ldr_uoff(16,16,8,0);a.str_uoff(14,16,8,8)
- a.subs_imm(14,14,1);a.b_cc(CC_NE,(scan as int)-(a.pos() as int))
+ _group_tail(a)
  a.ldr_uoff(11,16,8,0);a.movz(14,PRIMARY_DEPTH - CACHE_BATCH+1,0)
- a.stp_off(11,14,0,0);a.str_uoff(0,13,8,8)
- a.mov_reg(9,15)
+ _keep_new(a,11)
 
-// The shared head stores its tail in place of its depth. Without a cache,
+// The shared head stores its tail in place of its depth. On a short take,
 // move that tag forward one slot and leave the rest of the group shared.
 _take_hot(a *Asm) uses alloc:
  a.ldp_off(12,13,0,0);a.cmp(13,0);single=a.reserve()
  miss=a.reserve()
+ a.ldr_uoff(1,13,8,8);cold=a.reserve()
  a.str_uoff(12,16,8,8)
  a.ldr_uoff(12,13,8,0);a.str_uoff(31,13,8,0)
  done=a.reserve()
- a.patch_cbz_here(miss,16);a.str_uoff(13,12,8,8)
+ a.patch_cbz_here(cold,1);a.patch_cbz_here(miss,16);a.str_uoff(13,12,8,8)
  a.patch_cc_here(single,CC_EQ);a.patch_b_here(done)
+
+// Convert the class slot's eight-byte stride to a byte index in X4.
+_overflow_addr(a *Asm,slot,cls uint) uses alloc:
+ a.sub_lsl(4,slot,cls,3);a.add(4,4,cls)
+
+// Spill a matching batch or a run from a change of slab type.
+// Keep the new slot and leave mixed lists alone.
+_spill_slab(a *Asm,changed uint) uint uses alloc:
+ _overflow_addr(a,13,12);a.ldr_uoff(3,4,1,CACHE_OVERFLOW)
+ once=a.reserve()
+ a.mov_reg(1,15);a.movz(6,0,0)
+ _slab_tail(a);mixed=a.reserve()
+ // If the last spare survived, skip one spill to let shorter
+ // bursts settle. A second overflow may still spill all four.
+ a.ldr_uoff(14,16,4,12);marked=a.reserve()
+ a.patch_b_here(changed);hot=a.reserve()
+ a.cmp_imm(3,256 - CACHE_DEPTH);saturated=a.reserve()
+ a.cmp_imm(6,CACHE_DEPTH);short=a.reserve()
+ a.cmp(3,6);a.csel(3,6,3,CC_LO)
+ a.patch_cc_here(short,CC_LO);a.add(3,3,6);a.str_uoff(3,4,1,CACHE_OVERFLOW)
+ a.patch_cc_here(saturated,CC_HS);a.patch_cbz_here(hot,17)
+ a.movz(14,1,0);_keep_new(a,31)
+ done=a.reserve()
+ a.patch_cbnz_here(marked,14);a.str_uoff(31,16,4,12)
+ a.movz(3,0,0)
+ a.patch_cbz_here(once,3);a.patch_cbnz_here(mixed,1)
+ a.cmp_imm(3,1);first=a.reserve()
+ a.cmp_imm(3,255);full=a.reserve()
+ a.add_imm(3,3,1);a.str_uoff(3,4,1,CACHE_OVERFLOW)
+ a.patch_cc_here(full,CC_EQ);a.patch_cc_here(first,CC_EQ)
+ done
 
 // Validate SP using the published bound. Only the owner may touch its lists.
 _cache(a *Asm, heap_off uint, take bool) uses alloc:
@@ -118,25 +183,57 @@ _cache(a *Asm, heap_off uint, take bool) uses alloc:
   a.patch_cc_here(miss,CC_HI);a.movz(slot,0,0)
   a.patch_cbz_here(empty,head)
  else:
-  a.ldr_uoff(14,15,8,8);reclaimable=a.reserve()
-  a.cmp_imm(14,PRIMARY_DEPTH);full=a.reserve()
+  // The upper word of depth one can hold a refill mark.
+  a.ldr_uoff(14,15,4,8)
+  changed,other=if SLAB_BATCHES {
+   // Keep one run together when crossing between retained and reclaimable slots.
+   a.ldur(1,15,-8);a.cmp(1,17);same=a.reserve()
+   _overflow_addr(a,13,12);a.ldr_uoff(3,4,1,CACHE_OVERFLOW)
+   a.cmp_imm(3,2);cold=a.reserve()
+   retained=a.reserve();change=a.reserve()
+   a.cmp_imm(14,CACHE_DEPTH);busy=a.reserve()
+   a.cmp_imm(3,REFILL_AT);skip=a.reserve()
+   quiet=a.reserve()
+   a.patch_cbz_here(retained,1);a.patch_cbz_here(change,17)
+   a.cmp_imm(14,CACHE_BATCH);large=a.reserve()
+   a.mov_reg(17,1);a.mov_reg(1,15);a.movz(6,0,0)
+   _slab_tail(a);mixed=a.reserve()
+   a.ldr_uoff(14,16,4,12);marked=a.reserve()
+   reclaim=a.reserve()
+   a.str_uoff(31,16,8,8);a.cmp_imm(6,CACHE_DEPTH);brief=a.reserve()
+   a.subs(3,3,6);a.csel(3,31,3,CC_LO)
+   a.str_uoff(3,4,1,CACHE_OVERFLOW);a.patch_cc_here(brief,CC_LO);a.patch_cbnz_here(reclaim,17)
+   moved=a.reserve()
+   a.patch_cbnz_here(mixed,1);a.patch_cbnz_here(marked,14)
+   a.ldur(17,0,-8);a.ldr_uoff(14,15,4,8)
+   a.patch_cc_here(large,CC_HI);a.patch_cc_here(same,CC_EQ)
+   a.patch_cc_here(cold,CC_LO);a.patch_cc_here(busy,CC_HS);a.patch_b_here(quiet)
+   (moved,skip)
+  } else: (ast.NO,ast.NO)
+  a.cmp_imm(14,CACHE_DEPTH);deep=a.reserve()
   room=a.pos();a.add_imm(14,14,1)
   push=a.pos()
   a.stp_off(15,14,0,0);a.str_uoff(0,13,8,8);a.ret()
   a.patch_cbz_here(empty,15);a.movz(14,1,0)
   a.b((push as int)-(a.pos() as int))
-  a.patch_cc_here(full,CC_HS);_spill_hot(a);spilled=a.reserve()
-  a.patch_cbnz_here(reclaimable,17);a.cmp_imm(14,CACHE_DEPTH)
-  a.b_cc(CC_LO,(room as int)-(a.pos() as int))
+  a.patch_cc_here(deep,CC_HS);reclaimable=a.reserve()
+  a.cmp_imm(14,PRIMARY_DEPTH);a.b_cc(CC_LO,(room as int)-(a.pos() as int))
+  _spill_hot(a);spilled=a.reserve()
+  a.patch_cbnz_here(reclaimable,17)
+  batch=if SLAB_BATCHES: _spill_slab(a,changed) else: ast.NO
   a.patch_cc_here(miss,CC_HI)
-  a.mov_reg(9,0);a.mov_reg(16,0);a.patch_b_here(spilled)
+  if other!=ast.NO: a.patch_cc_here(other,CC_HS)
+  a.mov_reg(9,0);a.mov_reg(16,0);a.movz(6,1,0)
+  if batch!=ast.NO: a.patch_b_here(batch)
+  a.patch_b_here(spilled)
 
 // X10 is the bin and X11 is the multithread flag. X9 carries the class or pointer.
 // The slow lock preserves X16, the empty cache on allocation or the tail on free.
-_bin(a *Asm,heap_off,lock_slow uint,take bool,threading Threading) uses alloc:
- if threading==.workers: _cache(a,heap_off,take)
+// X6 holds the run length for reclaimable slots across a wait.
+_bin(a *Asm,heap_off,lock_slow uint,take bool,threading Threading) uint uses alloc:
+ shared=a.pos()
  emit_glob_addr(a, 10, heap_off); a.add_lsl(10, 10, if take: 9 else: 12, 6)
- if threading==.single: return
+ if threading==.single: return ast.NO
  single=if threading==.workers {
   emit_glob_addr(a,11,heap_off+MT_OFF_REL);a.ldr_uoff(11,11,4,0)
   a.reserve()
@@ -152,6 +249,7 @@ _bin(a *Asm,heap_off,lock_slow uint,take bool,threading Threading) uses alloc:
  a64_cfi.leave(a,false)
  if single!=ast.NO: a.patch_cbz_here(single,11)
  a.patch_b_here(fast)
+ shared
 
 _unlock(a *Asm,threading Threading) uses alloc:
  if threading!=.single:
@@ -185,15 +283,41 @@ _oom(a *Asm,trap_pos uint) uses alloc:
  else:
   a.movz(0,TRAP_OOM,0);a.b((trap_pos as int)-(a.pos() as int))
 
+// Detach four slots only from one slab with an empty owned cache.
+// Return X0, leave depths three through one and charge all four to LIVE.
+_take_slab_free(a *Asm,unlock uint) uses alloc:
+ miss=a.reserve()
+ _overflow_addr(a,16,9);a.ldr_uoff(3,4,1,CACHE_OVERFLOW)
+ a.subs_imm(3,3,1);zero=a.reserve()
+ a.sub_imm(1,3,3);a.cmp_imm(3,REFILL_AT - 1);a.csel(3,1,3,CC_HS)
+ a.str_uoff(3,4,1,CACHE_OVERFLOW);cold=a.reserve()
+ a.ldr_uoff(3,10,4,PAUSE_REFILL);a.str_uoff(31,10,4,PAUSE_REFILL)
+ paused=a.reserve();one=a.reserve()
+ a.ldr_uoff(1,15,8,0);two=a.reserve()
+ a.ldr_uoff(2,1,8,0);three=a.reserve()
+ // Mark depth one until the last spare is taken or a spill is skipped.
+ a.ldr_uoff(4,2,8,0);a.mov_imm64(3,SPARE_DEPTH);a.stp_off(31,3,2,0)
+ a.movz(3,2,0);a.str_uoff(3,1,8,8)
+ a.movz(3,3,0);a.str_uoff(3,15,8,8)
+ a.str_uoff(15,16,8,8);a.str_uoff(4,14,8,FREE)
+ a.ldr_uoff(15,14,8,LIVE);a.add_imm(15,15,4)
+ a.str_uoff(15,14,8,LIVE);a.b((unlock as int)-(a.pos() as int))
+ a.patch_cbnz_here(paused,3);a.str_uoff(31,4,1,CACHE_OVERFLOW)
+ a.patch_cc_here(zero,CC_LO);a.patch_cc_here(cold,CC_LO)
+ a.patch_cbz_here(one,15);a.patch_cbz_here(miss,16)
+ a.patch_cbz_here(two,1);a.patch_cbz_here(three,2)
+
 /// Allocate a 16-byte aligned block, rounding zero up to one byte.
-emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading) uint uses alloc:
+emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,need_free bool) uint uses alloc:
  p = a.pos()
  a.movz(9, 1, 1); a.cmp(0, 9); j_large = a.reserve() // size > 65536
  a.movz(12, 16, 0); a.cmp(0, 12); a.csel(12, 0, 12, CC_HI)
  a.sub_imm(12, 12, 1); a.clz(12, 12); a.movz(9, 60, 0); a.sub(9, 9, 12)
+ cached=threading==.workers&&need_free
+ if cached: _cache(a,heap_off,true)
  _bin(a,heap_off,lock_slow,true,threading)
  a.ldr_uoff(0, 10, 8, HOT); j_slab = a.reserve()
- if threading==.workers: _take_hot(a) else: a.ldr_uoff(12,0,8,0)
+ if cached: _take_hot(a) else: a.ldr_uoff(12,0,8,0)
  a.str_uoff(12,10,8,HOT)
  unlock = a.pos()
  _unlock(a,threading)
@@ -202,7 +326,9 @@ emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading) uint use
  scan = a.pos()
  a.ldr_uoff(14, 10, 8, HEAD); j_chunk = a.reserve()
  a.ldr_uoff(0, 14, 8, FREE); j_bump = a.reserve()
- a.ldr_uoff(15, 0, 8, 0); a.str_uoff(15, 14, 8, FREE)
+ a.ldr_uoff(15,0,8,0)
+ if cached&&SLAB_BATCHES: _take_slab_free(a,unlock)
+ a.str_uoff(15,14,8,FREE)
  found = a.pos()
  a.ldr_uoff(15, 14, 8, LIVE); a.add_imm(15, 15, 1); a.str_uoff(15, 14, 8, LIVE)
  a.b((unlock as int) - (a.pos() as int))
@@ -251,14 +377,18 @@ emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading) uint use
 
 /// Keep retained slabs hot and return other blocks to their own slab.
 /// Hold the class lock through reclamation and list updates.
-emit_free(a *Asm,heap_off,lock_slow uint,threading Threading) uint uses alloc:
+/// The worker drain enters at the lock with X9 and X16 as head and tail,
+/// X12 as class and X17 as slab. For reclaimable slots the slow lock
+/// and its futex wait preserve the run length in X6.
+emit_free(a *Asm,heap_off,lock_slow uint,threading Threading) (uint,uint) uses alloc:
  p = a.pos()
  j_null = a.reserve()
- // X17 keeps the slab through the class lock. A spill only moves retained slots.
+ // X17 keeps the slab through the class lock. Only same-slab runs share a count.
  if threading==.workers: a.ldp_off(12,17,0,-16) else: a.ldur(12,0,-16)
  a.cmp_imm(12,CLASSES);j_large=a.reserve()
  if threading!=.workers: a.mov_reg(9,0)
- _bin(a,heap_off,lock_slow,false,threading)
+ if threading==.workers: _cache(a,heap_off,false)
+ shared=_bin(a,heap_off,lock_slow,false,threading)
  if threading==.workers: a.mov_reg(14,17) else: a.ldur(14,9,-8)
  j_slab=a.reserve()
  tail=if threading==.workers: 16 else: 9
@@ -268,19 +398,23 @@ emit_free(a *Asm,heap_off,lock_slow uint,threading Threading) uint uses alloc:
  _unlock(a,threading)
  a.patch_cbz_here(j_null, 0); a.ret()
  a.patch_cbnz_here(j_slab, 14)
- a.ldr_uoff(12, 14, 8, LIVE); a.subs_imm(12, 12, 1); empty = a.reserve()
+ a.ldr_uoff(12,14,8,LIVE)
+ if threading==.workers: a.subs(12,12,6) else: a.subs_imm(12,12,1)
+ empty=a.reserve()
  a.str_uoff(12, 14, 8, LIVE)
- a.ldr_uoff(12, 14, 8, FREE); a.str_uoff(12, 9, 8, 0); a.str_uoff(9, 14, 8, FREE)
+ a.ldr_uoff(12,14,8,FREE);a.str_uoff(12,tail,8,0);a.str_uoff(9,14,8,FREE)
  a.ldr_uoff(12, 14, 8, PREV_LINK); a.cbnz(12, (unlock as int) - (a.pos() as int))
  a.ldr_uoff(12, 10, 8, HEAD); a.add_imm(13, 10, HEAD); a.stp_off(12, 13, 14, NEXT)
  a.str_uoff(14, 10, 8, HEAD); a.cbz(12, (unlock as int) - (a.pos() as int))
  a.add_imm(13, 14, NEXT); a.str_uoff(13, 12, 8, PREV_LINK)
  a.b((unlock as int) - (a.pos() as int))
  a.patch_cc_here(empty, CC_EQ)
+ if threading==.workers&&SLAB_BATCHES: a.str_uoff(11,10,4,PAUSE_REFILL)
  _unlink(a, unlock); a.b((unlock as int) - (a.pos() as int))
  a.patch_cc_here(j_large, CC_HS)
  a.sub_imm(0, 0, 16); a.mov_reg(1, 12); svc(a, SYS_MUNMAP); a.ret()
  a.bt.heap.add(elf64.FREE,p,a.pos())
+ (p,if threading==.workers: shared else: ast.NO)
 
 _realloc_alloc(a *Asm,pos uint) uses alloc:
  if a.bt.oom: a64_trap.note_adapter_call(a,a.bt.heap.frames[a.bt.heap.n].size)

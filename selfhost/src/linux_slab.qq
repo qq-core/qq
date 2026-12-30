@@ -8,7 +8,8 @@
 /// RECLAIMED records the last release length since growing the retained set.
 /// Other slabs are linked into the bin while they have room to allocate.
 /// A slab's live count includes cached slots. Only the class lock changes it.
-/// A free slot holds its next pointer and, in a worker cache, its list depth.
+/// A cached slot holds its next pointer and a depth in the low 32 bits.
+/// Bit 32 marks the last spare until first use or a skipped spill.
 // Hosted libraries may start a C thread before qq uses its own worker API.
 pkg enum Threading: single,workers,hosted
 pkg threading(hosted,workers bool) Threading: if hosted: .hosted elif workers: .workers else: .single
@@ -20,6 +21,10 @@ pkg const HEAD = 16
 pkg const PRIMARY = 24
 pkg const KEEP_BYTES = 32
 pkg const RECLAIMED = 40
+// After a slab empties, the next worker trying a batch clears its
+// demand for this class and takes just one slot.
+// The thread flag arms this pause under the class lock.
+pkg const PAUSE_REFILL=48
 pkg const MAX_KEEP = 4 * 1024 * 1024
 pkg const KEEP_SHIFT = 8
 pkg const FREE = 0
@@ -41,6 +46,23 @@ pkg const WORKER_STACK = linux_abi.THREAD_MAP - linux_abi.THREAD_GUARD - 64
 // This caps the number of otherwise empty slabs pinned by a live worker.
 pkg const CACHE_DEPTH = 4
 pkg const PRIMARY_DEPTH = 128
-// A group may contain only retained slots. Keep this in 2..=PRIMARY_DEPTH-CACHE_DEPTH.
+// The last two cache words hold a demand byte per class. The first
+// overflow sets it to one. Only a spill of four matching slots can
+// raise it past one, to at least eight. Further returns to a slab
+// add to demand. A spare left over from a refill cancels the next
+// matching spill and resets demand to one.
+// At eight or more, spend four to try a refill. Otherwise spend at
+// most one. Four slots cannot empty a full slab of at least seven.
+// On a change between retained and reclaimable slots, a worker
+// with demand above one can return a uniform run of up to CACHE_BATCH.
+// Mark a retained run with tail depth zero while multiple slots remain.
+// Take from it one slot at a time so short requests leave the rest
+// shared. For four or more slots, subtract the length from
+// demand, stopping at zero.
+pkg const CACHE_OVERFLOW=CACHE_BYTES - 16
+pkg const REFILL_AT=2*CACHE_DEPTH
+pkg const SLAB_BATCHES=CACHE_DEPTH==4&&CLASSES<=16&&CLASSES*8<CACHE_OVERFLOW
+pkg const SPARE_DEPTH=0x100000001
+// HOT groups contain only retained slots. Keep this in 2..=PRIMARY_DEPTH-CACHE_DEPTH.
 pkg const CACHE_BATCH=32
 pkg const HEAP = BINS + 64 + CACHE_MASK + CACHE_BYTES

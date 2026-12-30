@@ -60,6 +60,46 @@ _cache_groups() uses alloc mem sync panic:
   assert(t.join()==0)
   for j..count: _free_slot(&slots[0],size,j,3000)
 
+struct _Refill:
+ warm uint[69]
+ cold uint[6]
+
+// The parent still has spare slots when its child returns the live ones.
+_return_borrowed(raw uint) uses alloc mem panic:
+ job=raw as *_Refill
+ _fill_slots(&job.cold[1],65536,5,5001)
+ slots=&job.warm[0]
+ _free_slot(slots,1024,62,1000)
+ for i..2: _free_slot(&slots[63],1024,i,2000)
+
+_borrow(raw uint) uses alloc mem sync panic:
+ job=raw as *_Refill
+ _fill_slots(&job.cold[0],65536,1,5000)
+ slots=&job.warm[0]
+ // Fill the worker cache and spill a batch before borrowing from it.
+ _fill_slots(&slots[63],1024,6,1500)
+ for i..6: _free_slot(&slots[63],1024,i,1500)
+ _fill_slots(&slots[63],1024,2,2000)
+ t=sync.spawn(_return_borrowed,raw) !thread: trap()
+ assert(t.join()==0)
+ _fill_slots(&slots[63],1024,2,3000)
+ for i..2: _free_slot(&slots[63],1024,i,3000)
+
+_worker_refill() uses alloc mem sync panic:
+ job=_Refill{}
+ // The first slab holds 62 one-KiB buffers. Leave one live on the next slab.
+ _fill_slots(&job.warm[0],1024,63,1000)
+ // A 64 KiB slot fits seven times. Free six slots on the second slab.
+ large uint[14]
+ _fill_slots(&large[0],65536,14,4000)
+ for i..6: _free_slot(&large[0],65536,8+i,4000)
+ t=sync.spawn(_borrow,(&job) as uint) !thread: trap()
+ assert(t.join()==0)
+ // Check all six results after both workers have released their caches.
+ for i..6: _free_slot(&job.cold[0],65536,i,5000)
+ for i..8: _free_slot(&large[0],65536,i,4000)
+ for i..62: _free_slot(&job.warm[0],1024,i,1000)
+
 struct _Job: slots uint[104]
 
 _size(i uint) uint: 16<<(i%13)
@@ -95,6 +135,7 @@ _nested(raw uint) uses alloc mem sync panic:
 
 main() uses alloc mem sync panic io:
  _cache_groups()
+ _worker_refill()
  for i..13: _batch(_size(i),4096>>i)
  // Each batch fits the address limit independently. Retaining the peak for
  // all three classes at once exceeds it.
