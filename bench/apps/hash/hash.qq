@@ -23,16 +23,17 @@ read(walked const *fs.DirList,i uint,chunk bytes) Entry!io uses io:
   size+=n
  Entry{size digest=sha.finish_bytes() crc}
 
-struct NameKey: file,lo,hi uint
+// walk_dir bounds the file indices to one million and the joined names to 16 MiB.
+struct NameKey: file,lo,hi word
 struct Names: data str.Buf,keys vec.Vec<NameKey>
 
-slash_names(walked const *fs.DirList,files *vec.Vec<uint>) Names uses alloc io:
+slash_names(walked const *fs.DirList,files *vec.Vec<word>) Names uses alloc io:
  data=str.buf_new()
  keys=vec.with_cap<NameKey>(files.len)
  for file in files.as_slice():
-  lo=data.len
+  lo=data.len as word
   path.append_slash_path(&data,walked.relative(file))
-  keys.push(NameKey{file lo hi=data.len})
+  keys.push(NameKey{file lo hi=data.len as word})
  text=data.as_str()
  keys.sort_by(|a,b|str.cmp(text[a.lo..a.hi],text[b.lo..b.hi]))
  for i..keys.len: files.set(i,keys.get(i).file)
@@ -44,7 +45,7 @@ Names.relative(walked const *fs.DirList,i,file uint) str:
  data.as_str()[k.lo..k.hi]
 
 struct Pending: index uint,entry Entry
-struct Input: walked fs.DirList,files vec.Vec<uint>,next sync.Atomic
+struct Input: walked fs.DirList,files vec.Vec<word>,next sync.Atomic
 
 Input.stop() uses sync: next.store(files.len)
 
@@ -129,11 +130,11 @@ manifest(root,out str,requested uint,durable bool)!io|open|write|thread uses all
  if !needs_keys: walked.sort_names()
  // A single reader can stream the sorted walk unless slash conversion changes the order.
  indexed=needs_keys||requested>1
- files=vec.with_cap<uint>(if indexed: walked.len() else: 0)
+ files=vec.with_cap<word>(if indexed: walked.len() else: 0)
  n=0
  for i..walked.len():
   if walked.kind(i)!=fs.PK_FILE: continue
-  if indexed: files.push(i)
+  if indexed: files.push(i as word)
   n++
  names=if needs_keys: slash_names(&walked,&files) else: Names{}
  workers=if n==0: 1 elif n<requested: n else: requested
