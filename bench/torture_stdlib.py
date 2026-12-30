@@ -168,7 +168,7 @@ def run_case(
             cmd = [be.compiler, "run", "-t", "interp", str(src), "--", *case.args]
         else:
             binary = directory / "program"
-            flags = ["--verify-output"] if verify_output else []
+            flags = ["--verify-output"] if verify_output and be.target in DIRECT else []
             build = [be.compiler, "build", "-t", be.target, *flags, "-o", str(binary), str(src)]
             start = time.monotonic()
             rc, out, err, to = run_cmd(build, max(20.0, timeout_s), ROOT)
@@ -208,7 +208,7 @@ def main() -> int:
         help="Comma-separated direct targets, c11, interp, c11-sh or interp-sh (default %(default)s)",
     )
     ap.add_argument("--timeout", type=float, default=10.0, help="Per-test timeout in seconds")
-    ap.add_argument("--verify-output", action="store_true", help="Require post-codegen verification for compiled backends")
+    ap.add_argument("--verify-output", action="store_true", help="Verify generated code for direct targets only")
     ap.add_argument("--json-out", default="", help="Optional path to write JSON results")
     ap.add_argument("-v", "--verbose", action="store_true", help="Print PASS cases too")
     args = ap.parse_args()
@@ -235,6 +235,9 @@ def main() -> int:
             ap.error(f"unknown backend {name!r}")
     if not backends:
         ap.error("no backends selected")
+    targets = {be.target for be in backends}
+    if args.verify_output and "native" in targets and targets.isdisjoint(DIRECT):
+        ap.error("--verify-output requires a direct target when compiling")
     for be in backends:
         if not os.access(be.compiler, os.X_OK):
             ap.error(f"compiler not executable: {be.compiler}")

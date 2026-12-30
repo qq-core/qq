@@ -18,5 +18,6 @@ def suites(c):
                           "--targets", "x86_64-linux", "aarch64-linux", "riscv64-linux"]),
         ("test_sigpipe", [*c.both, "--targets", "native,x86_64-linux,aarch64-linux,riscv64-linux"]),
         ("test_sys_stdlib", c.sh),
+        ("test_torture_stdlib", []),
         ("test_tls_webpki", [*c.sh, "--target", "x86_64-linux"]),
     ]
