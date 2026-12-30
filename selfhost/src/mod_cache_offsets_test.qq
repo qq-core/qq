@@ -43,6 +43,26 @@ Trial.run(edited str,next Pat,after word) uses io alloc mem:
  p=live.sm.ctx.pats[0]
  assert(p.ival==old.ival&&p.ival2==old.ival2&&live.sm.ctx.carms[0].wild_end==before)
 
+test "edits creating a type in an uncalled function skip graph restoration":
+ use ctx=ctx_new()
+ _parse(&ctx,"plain() uint: 1\nunused() uint:\n a byte[37]\n a.len\n")
+ use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
+ trial.checkpoint("plain() uint: 2\nunused() uint:\n a byte[37]\n a.len\n",true)
+ trial.checkpoint("plain() uint: 1\nunused() uint:\n a byte[37]\n a.len+1\n",false)
+
+Trial.checkpoint(edited str,accepted bool) uses io alloc mem:
+ if !live.ready:
+  chk.check_into(&live.sm,false,false,false,0,base=&base)
+  assert(live.sm.ctx.errs==0)
+  live.capture(&base,1)
+ use fresh=ctx_new()
+ _parse(&fresh,edited)
+ use blocked=mod_cache_edit.blocks(&live.sm,&base)
+ text=live.sm.ctx.files[0].src
+ assert(mod_cache_restore.preflight(&fresh,0,text,blocked[..] as str,none)==accepted)
+ assert(live.apply_loaded(&base,0,edited)==accepted)
+ live.revert()
+
 _check(prefix str) uses io alloc mem:
  use pool=pool_new()
  edited=join3(&pool,prefix,_SOURCE,"")

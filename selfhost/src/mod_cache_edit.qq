@@ -1,13 +1,14 @@
-/// Find direct callers whose callee return type needs global inference after an edit.
+/// Mark declarations whose edits require full checking before restoring the graph.
 
 pkg blocks(sm const *tys.Sema,base const *chk.Baseline) Vec<byte> uses alloc:
- n=sm.fns.len
- n min=base.cg_head.len
  out=vec.zeros<byte>(sm.ctx.fndecls.len)
- for fid..n:
+ for fid..sm.fns.len:
   f=&sm.fns[fid]
-  if f.decl==0||f.is_mono||!f.ret_inf||base.cg_head[fid]==ast.NO: continue
-  out[(f.decl as uint)-1]=1
+  if f.decl==0||f.is_mono: continue
+  // The live checker needs both checkpoints to recheck an edited body.
+  missing=fid>=base.fn_limit.len||base.fn_limit[fid]==0||fid>=sm.type_limits.len||sm.type_limits[fid]==0
+  called=fid<base.cg_head.len&&base.cg_head[fid]!=ast.NO
+  if missing||(f.ret_inf&&called): out[(f.decl as uint)-1]=1
  out
 
 pkg blocked_range(sp *pool.Pool,all const []byte,lo,hi uint) str uses alloc:
