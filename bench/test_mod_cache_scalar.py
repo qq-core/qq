@@ -88,15 +88,21 @@ def width(trial):
 
 
 def shifted_operand(trial):
-    change(trial.main, ENTRY)
-    change(trial.core, "offset() uint: 11-8\n")
+    change(trial.main, ENTRY.replace("core.offset()", "core.offset()+core.flag()+core.flag()"))
+    # Changing 11 shifts the right operand and the end of the later zero() call.
+    # The two omitted arguments still refer to the same default in core.
+    source = "offset() uint: 11-8\nflag(neg bool=false) uint: if neg: 1 else: zero()\nzero() uint: 0\n"
+    change(trial.core, source)
     build(trial, 13)
     seed = trial.records(pin=True)
     require(len(seed) == 3, "missing checked records")
     for digits, code, trap in (("9", 7, None), ("111", 1, BOUNDS), ("11", 13, None)):
-        change(trial.core, f"offset() uint: {digits}-8\n")
+        change(trial.core, source.replace("11", digits))
         build(trial, code, trap)
-        require(trial.records() == seed, "moving the right operand replaced the checked graph")
+        require(trial.records() == seed, "an unchanged copied default replaced the checked graph")
+    change(trial.core, source.replace("false", "true"))
+    build(trial, 1, BOUNDS)
+    require(trial.records() != seed, "a changed copied default kept the checked graph")
 
 
 def mixed(trial):

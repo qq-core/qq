@@ -407,16 +407,41 @@ _moved(live const *serve_inc.Live) bool:
   if e.line!=old.line||e.col!=old.col||e.end!=old.end: return true
  false
 
+// Omitted arguments can copy a literal from another module. Index the
+// parsed parameter defaults once, even if many callers use the same one.
+_defaults(live const *serve_inc.Live,limit uint,sites *map.U64Map) uses alloc:
+ ctx const *Ctx=live.sm.ctx
+ m=ctx.mods[live.file]
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=&ctx.decls[i]
+  if d.kind!=DK_FN: continue
+  f=&ctx.fndecls[d.a]
+  for j in f.par_s..f.par_s+f.par_n:
+   id=ctx.params[j].def_e
+   if id==NO||id>=limit: continue
+   e=&ctx.exprs[id]
+   if e.line<=NO&&e.col<=NO: sites.set((e.line<<32)|e.col,id)
+ // A different default may have moved into a copy's old position.
+ // Exclude every patched site before comparing the full expression.
+ for old in live.loc_undo.exprs:
+  e=&ctx.exprs[old.idx]
+  _=sites.remove((e.line<<32)|e.col)
+
 // Only the previous graph's generated suffix can contain stale copies.
-// Recheck if it names a moved file, including source-bearing helpers
+// Recheck other nodes in a moved file, including source-bearing helpers
 // without their own statement or expression.
-pkg stable_copies(live const *serve_inc.Live,parsed query_cache.Counts) bool:
+pkg stable_copies(live const *serve_inc.Live,parsed query_cache.Counts) bool uses alloc:
  if !_moved(live): return true
  ctx const *Ctx=live.sm.ctx
  if parsed.exprs>live.counts.exprs||parsed.stmts>live.counts.stmts: return false
+ use sites=map.u64_new()
  for i in parsed.exprs..live.counts.exprs:
   e=&ctx.exprs[i]
-  if e.file==live.file&&e.line!=0: return false
+  if e.file!=live.file||e.line==0: continue
+  if e.end!=0||e.col==0||!(e.kind in EK_BOOL,EK_INT): return false
+  if sites.len==0: _defaults(live,parsed.exprs,&sites)
+  id=sites.get((e.line<<32)|e.col) ??NO
+  if id==NO||!serde.eq(&ctx.exprs[id],e): return false
  for i in parsed.stmts..live.counts.stmts:
   s=&ctx.stmts[i]
   if s.file==live.file&&s.line!=0: return false
