@@ -153,6 +153,9 @@ def compare(before, after, top, focus=""):
                   before=before["build"], after=after["build"], stdout_sha256=a["stdout_sha256"],
                   variance=None, warnings=warnings)
     if diagnostic:
+        if before["method"] == events.LIVE:
+            # Peaks can occur at different times. Only compare the observed whole-run values.
+            result["heap"] = {k: _delta(before["heap"][k], after["heap"][k]) for k in events.HEAP}
         result["hotspots"] = _requests(before, after, left, right, top)
         return result
     if focus:
@@ -179,7 +182,7 @@ def display(result):
     samples = result["samples"]
     suffix = f'   {samples["before"]} → {samples["after"]} samples' if samples else ""
     print(f'{result["method"]}   after minus before{suffix}')
-    metrics = {**result["run"], **(result["allocations"] or {})}
+    metrics = {**result["run"], **(result["allocations"] or {}), **result.get("heap", {})}
     shared = result.get("possible_shared_samples")
     if shared and (shared["before"] or shared["after"]):
         metrics["possible_shared_samples"] = shared

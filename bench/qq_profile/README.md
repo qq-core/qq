@@ -80,6 +80,17 @@ qq profile --report "$out/other.json" --top 4
 - macOS uses `sample`, Xcode command line tools and `-t native --release -O3`. Thread samples include waits. The driver checks the binary and two C11 builds to map declarations.
 - `--allocations` uses Clang to build a separate C11 executable with counters. Compare it with another capture made by the same recorder.
 
+The Python driver also supports `--live` for a separate C11 build. It follows requests to malloc, calloc and realloc through free and resize.
+
+```sh
+python3 -B bench/qq_profile/run.py --live --save "$out/heap.json" "$src" "$out/input"
+python3 -B bench/qq_profile/run.py --report "$out/heap.json" --top 4 --json
+```
+
+The heap summary covers tracked requests across the whole run, including when a focus filter is applied. A successful resize transfers the full request to the resizing function. A failed nonzero resize leaves the previous request in place. The profiler rejects incomplete captures including a null result when resizing an existing block to zero. Compare two live captures with the Python driver for global heap deltas and changes in allocation requests by function. Function peaks may occur at different times and cannot be summed.
+
+The tracker records allocations after the allocator returns and removes entries before freeing. Concurrent peaks reflect lock order. Library internals, allocator rounding and tracker storage are excluded. `tracker_capacity_bytes` describes the final block table, excluding temporary growth buffers and function counters. `null_results` includes null results for zero-byte requests. `unmatched_releases` counts pointers released without a matching recorded allocation. An unobserved release can leave a tracked entry at exit even when that count is zero. Investigate retained bytes separately before diagnosing a leak.
+
 The Python sampler defaults to `--interval-ms 1 --seconds 10`. The program runs to completion even if sampling ends earlier. Check the warnings for missing frames or partial runs.
 
 Shared code can have several names. `possible_shared_samples` reports ambiguous matches. `grouped_samples` counts samples grouped across several instruction offsets.

@@ -95,6 +95,52 @@ class Events(unittest.TestCase):
                 with self.subTest(path=path, timed=timed), self.assertRaises(ValueError):
                     events.validate(other)
 
+    def test_live_report_keeps_global_peak(self):
+        data = profile(False)
+        data["method"] = events.LIVE
+        data["heap"] = dict(live_bytes=3, peak_live_bytes=12, live_blocks=1, peak_live_blocks=2,
+                            unmatched_releases=0, null_results=0, tracker_capacity_bytes=6144)
+        rows = data["records"]
+        rows["qqf_1"].update(live_bytes=3, peak_live_bytes=12)
+        rows["qqf_2"].update(live_bytes=0, peak_live_bytes=0)
+        events.validate(data)
+        selected = events.rank(data, 1, "qqf_2")
+        self.assertEqual(selected["heap"]["peak_live_bytes"], 12)
+        self.assertEqual(selected["peak_live_bytes"], [])
+        self.assertEqual(events.rank(data, 1, "")["live_bytes"], [rows["qqf_1"]])
+        data["machine"] = "arm64"
+        after = copy.deepcopy(data)
+        after["heap"]["peak_live_bytes"] = after["records"]["qqf_1"]["peak_live_bytes"] = 10
+        result = compare.compare(data, after, 1, "qqf_2")
+        self.assertEqual(result["heap"]["peak_live_bytes"], dict(before=12, after=10, delta=-2))
+        with self.assertRaisesRegex(ValueError, "different method"):
+            compare.compare(data, profile(False), 1)
+        for field, value in (("live_bytes", 0), ("peak_live_bytes", 15), ("tracker_capacity_bytes", 1),
+                             ("unmatched_releases", -1), ("null_results", 2), ("live_blocks", True)):
+            other = copy.deepcopy(data)
+            other["heap"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                events.validate(other)
+        data["method"] = events.METHOD
+        with self.assertRaises(ValueError):
+            events.validate(data)
+
+    def test_live_requires_consistent_sites(self):
+        for header, rows in (("4 4 1 2", "1 1 1 0 2 2 2 2\n2 1 1 0 2 2 2 2\n"),
+                             ("0 0 0 1", "1 1 1 0 2 2 0 0\n")):
+            with self.assertRaises(ValueError):
+                events.decode(f"heap {header} 0 0 6144\n{rows}done\n", FRAMES, heap={})
+
+    def test_live_request_lifetimes(self):
+        sequential = "1 1 1 0 12 12 0 12\n2 1 1 0 17 17 17 17\n"
+        for heap, rows in (("17 29 1 1 0 0", sequential), ("17 17 1 1 0 1", sequential),
+                           ("0 0 0 1 0 1", "1 1 1 0 1 1 0 0\n2 1 1 0 3 3 0 0\n"),
+                           ("2 12 1 1 0 0", "1 1 1 0 12 12 2 12\n"),
+                           ("0 11 0 1 0 0", "1 1 1 0 12 12 0 11\n")):
+            with self.subTest(heap=heap), self.assertRaises(ValueError):
+                events.decode(f"heap {heap} 6144\n{rows}done\n", FRAMES, heap={})
+        events.decode("heap 17 17 1 1 0 0 6144\n" + sequential + "done\n", FRAMES, heap={})
+
     def test_incomplete_or_inconsistent(self):
         row = "1 2 1 0 4 5\n"
         for bad in (row, row + "incomplete\n", "done\n", row * 2 + "done\n",
@@ -147,6 +193,151 @@ class Compiled(unittest.TestCase):
             self.assertEqual(result["stdout_sha256"], hashlib.sha256(b"18\n").hexdigest())
             self.assertEqual({r["file"]: (r["calls"]["before"], r["calls"]["after"]) for r in result["hotspots"]},
                              {"mirror/src/first/calc.qq": (1, 1), "mirror/src/second/calc.qq": (1, 1)})
+
+    def live_capture(self, body, fail_resize=False):
+        with tempfile.TemporaryDirectory() as root:
+            out, exe = Path(root) / "live.txt", Path(root) / "run"
+            src = C11.split("static __attribute__")[0] + body
+            code = "".join(events.instrument(src.splitlines(True), FRAMES, out, live=True))
+            if fail_resize:
+                code = code.replace("void *result = realloc(p, n);",
+                                    "void *result = p ? (errno = ENOMEM, (void *)0) : realloc(p, n);")
+            subprocess.run(["clang", *events.FLAGS, "-x", "c", "-", "-o", exe],
+                           input=code, text=True, check=True)
+            subprocess.run([exe], check=True, timeout=15)
+            heap = {}
+            rows = events.decode(out.read_text(), FRAMES, heap=heap)
+            return rows, heap
+
+    def test_live_unfinished_outside_request(self):
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.live_capture("""
+static void qqf_1(void) {
+}
+static void qqf_2(void) {
+}
+static void *task(void *p) {
+    qp_request(21, 0); /* Stop between recording the request and tracking its result. */
+    return p;
+}
+int main(void) {
+    pthread_t t;
+    return pthread_create(&t, NULL, task, NULL) || pthread_join(t, NULL);
+}
+""")
+
+    def test_live_unfinished_tracker_update(self):
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.live_capture("""
+static void qqf_1(void) {
+}
+static void qqf_2(void) {
+}
+int main(void) {
+    return pthread_mutex_lock(&qp_lock);
+}
+""")
+
+    def test_live_storage_and_thread_handoff(self):
+        rows, heap = self.live_capture("""
+static void *a, *b;
+static void qqf_1(void) {
+    a = malloc(37);
+    b = calloc(4, 5);
+}
+static void *qqf_2(void *unused) {
+    a = realloc(a, 69);
+    free(b);
+    return NULL;
+}
+int main(void) {
+    pthread_t thread;
+    qqf_1();
+    if (pthread_create(&thread, NULL, qqf_2, NULL) || pthread_join(thread, NULL)) return 1;
+    free(a);
+    free((malloc)(13));
+}
+""")
+        self.assertEqual((heap["live_bytes"], heap["peak_live_bytes"], heap["live_blocks"],
+                          heap["peak_live_blocks"], heap["unmatched_releases"]), (0, 89, 0, 2, 1))
+        self.assertEqual((rows["qqf_1"]["peak_live_bytes"], rows["qqf_2"]["peak_live_bytes"]), (57, 69))
+        for bad in (dict(heap, live_bytes=3), dict(heap, peak_live_bytes=20),
+                    dict(heap, live_blocks=3), dict(heap, null_results=True)):
+            with self.assertRaises(ValueError):
+                events.check_heap(bad, rows, events.totals(rows))
+
+    def test_live_map_growth(self):
+        n = 4096
+        _, heap = self.live_capture(f"""
+static void *p[{n}];
+static void qqf_1(void) {{
+    for (int i = 0; i < {n}; ++i) p[i] = malloc(i % 19 + 1);
+}}
+static void qqf_2(void) {{
+    for (int i = 0; i < {n}; ++i) free(p[(i * 17) % {n}]);
+}}
+int main(void) {{ qqf_1(); qqf_2(); }}
+""")
+        self.assertEqual((heap["live_blocks"], heap["peak_live_blocks"], heap["unmatched_releases"]),
+                         (0, n, 0))
+        self.assertEqual(heap["peak_live_bytes"], sum(i % 19 + 1 for i in range(n)))
+
+    def test_live_failed_resize(self):
+        rows, heap = self.live_capture("""
+static void *p;
+static void qqf_1(void) {
+    p = realloc(NULL, 31);
+}
+static void qqf_2(void) {
+    errno = 0;
+    if (realloc(p, 47) || errno != ENOMEM) abort();
+    free(NULL);
+}
+int main(void) {
+    qqf_1();
+    if (!p) return 1;
+    qqf_2();
+    return 0;
+}
+""", fail_resize=True)
+        self.assertEqual((heap["live_bytes"], heap["peak_live_bytes"], heap["null_results"],
+                          heap["live_blocks"], heap["peak_live_blocks"]), (31, 31, 1, 1, 1))
+        self.assertEqual((rows["qqf_1"]["live_bytes"], rows["qqf_2"]["live_bytes"]), (31, 0))
+
+    def test_live_ambiguous_resize(self):
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.live_capture("""
+static void *p;
+static void qqf_1(void) {
+    p = malloc(8);
+}
+static void qqf_2(void) {
+    if (realloc(p, 0)) abort();
+}
+int main(void) { qqf_1(); qqf_2(); }
+""", fail_resize=True)
+
+    def test_live_parallel(self):
+        rows, heap = self.live_capture("""
+static void qqf_1(void) {
+    void *p[256];
+    for (size_t i = 0; i < 256; ++i) p[i] = calloc(1, i + 1);
+    for (size_t i = 0; i < 256; ++i) free(p[i]);
+}
+static void *qqf_2(void *args) {
+    for (int i = 0; i < 16; ++i) qqf_1();
+    return NULL;
+}
+int main(void) {
+    pthread_t workers[4];
+    for (int i = 0; i < 4; ++i) if (pthread_create(workers + i, NULL, qqf_2, NULL)) return 1;
+    for (int i = 0; i < 4; ++i) if (pthread_join(workers[i], NULL)) return 2;
+}
+""")
+        self.assertEqual((heap["live_blocks"], heap["unmatched_releases"], heap["null_results"]), (0, 0, 0))
+        self.assertEqual((rows["qqf_1"]["calls"], rows["qqf_1"]["alloc_calls"]), (64, 16384))
+        self.assertTrue(256 <= heap["peak_live_blocks"] <= 1024)
+        self.assertEqual(rows["qqf_1"]["peak_live_bytes"], heap["peak_live_bytes"])
 
     def test_scoped_calls_allocations_and_exit(self):
         with tempfile.TemporaryDirectory() as root:

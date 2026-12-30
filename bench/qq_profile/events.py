@@ -20,11 +20,14 @@ TIMERS = ("self_ns", "inclusive_ns")
 FLAGS = ["-O3", "-std=c11", "-fno-strict-aliasing", "-ffp-contract=off", "-pthread"]
 UNIT = "instrumented_ns"
 METHOD = "c11.allocations"
-ALLOCATION_METHODS = (METHOD, build.DIRECT_ALLOCATIONS)
+LIVE = "c11.live"
+SITES = ("live_bytes", "peak_live_bytes")
+HEAP = (*SITES, "live_blocks", "peak_live_blocks", "unmatched_releases", "null_results", "tracker_capacity_bytes")
+ALLOCATION_METHODS = (METHOD, LIVE, build.DIRECT_ALLOCATIONS)
 OUTSIDE = "[outside]"
 
 
-def instrument(source, mapping, output, scope="", timed=False):
+def instrument(source, mapping, output, scope="", timed=False, live=False):
     """Stream even large compiler translations without retaining the C source."""
     ids = {key: i for i, key in enumerate(mapping, 1)}
     anchor = "#define QQ_PACKED __attribute__"
@@ -37,7 +40,10 @@ def instrument(source, mapping, output, scope="", timed=False):
             inserted = True
             path = "".join(f"\\{c:03o}" for c in os.fsencode(output.resolve()))
             yield f'#define QP_COUNT {len(mapping)+1}\n#define QP_TIMED {int(timed)}\n#define QP_OUT "{path}"\n'
-            yield Path(__file__).with_name("events.h").read_text(encoding="utf-8")
+            yield f"#define QP_LIVE {int(live)}\n"
+            header = Path(__file__).with_name("events.h").read_text(encoding="utf-8")
+            support = Path(__file__).with_name("live.h").read_text(encoding="utf-8") if live else ""
+            yield header.replace('#include "live.h"', support)
         yield line
         if decl := build.DECL.match(line):
             key = decl[1]
@@ -53,12 +59,20 @@ def instrument(source, mapping, output, scope="", timed=False):
         raise ValueError("no functions match the instrumentation scope")
 
 
-def decode(text, mapping, timed=False):
+def decode(text, mapping, timed=False, heap=None):
     keys = [OUTSIDE, *mapping]
     fields = FIELDS + TIMERS if timed else FIELDS
     lines = text.splitlines()
     if not lines or lines.pop() != "done":
         raise ValueError("missing or incomplete event data")
+    if heap is not None:
+        if not lines or not lines[0].startswith("heap "):
+            raise ValueError("missing live allocation summary")
+        row = lines.pop(0).split()[1:]
+        if len(row) != len(HEAP):
+            raise ValueError("invalid live allocation summary")
+        heap.update(zip(HEAP, map(int, row)))
+        fields = (*fields, *SITES)
     records = {}
     for line in lines:
         idx, *values = map(int, line.split())
@@ -69,7 +83,9 @@ def decode(text, mapping, timed=False):
             raise ValueError("duplicate event record")
         frame = mapping.get(key, dict(name=key, file=None, line=0))
         records[key] = dict(id=key, **frame, **dict(zip(fields, values)))
-    totals(records, timed)
+    counts = totals(records, timed)
+    if heap is not None:
+        check_heap(heap, records, counts)
     return records
 
 
@@ -112,6 +128,39 @@ def totals(records, timed=False, direct=False):
     return sums
 
 
+def check_heap(heap, records, counts):
+    if (not isinstance(heap, dict) or set(heap) != set(HEAP)
+            or any(type(n) is not int or not 0 <= n < 2**64 for n in heap.values())):
+        raise ValueError("invalid heap summary")
+    live = peak = owners = largest = retired = failed = 0
+    for row in records.values():
+        end, high, n = row.get("live_bytes"), row.get("peak_live_bytes"), row["requested_bytes"]
+        if (type(end) is not int or type(high) is not int or not 0 <= end <= high <= n
+                or high > heap["peak_live_bytes"]
+                or 0 < high < n and row["alloc_calls"] + row["realloc_calls"] == 1):
+            raise ValueError("invalid allocation site")
+        live += end
+        peak += high
+        owners += end > 0
+        largest = max(largest, high)
+        # Each site below its peak retired a block. Each positive request
+        # at a zero-peak site needed at least one null result for that site.
+        retired += high > end
+        failed += n > 0 and not high
+    calls = counts["alloc_calls"] + counts["realloc_calls"]
+    successes = calls - heap["null_results"]
+    blocks = heap["peak_live_blocks"]
+    # Even just the 64-bit size in each slot needs 16 bytes per block at half load.
+    if (not live == heap["live_bytes"] <= heap["peak_live_bytes"] <= peak
+            or heap["peak_live_bytes"] > largest * blocks
+            or failed > heap["null_results"] or retired + heap["live_blocks"] > successes
+            or not owners <= heap["live_blocks"] <= blocks <= successes
+            or heap["tracker_capacity_bytes"] < 16 * blocks
+            or bool(blocks) != bool(successes) or bool(blocks) != bool(heap["tracker_capacity_bytes"])
+            or heap["peak_live_bytes"] and not blocks):
+        raise ValueError("inconsistent live allocation counters")
+
+
 def _c11_build(data, legacy):
     build.validate_run(data)
     primary = data["build"]
@@ -142,6 +191,10 @@ def validate(data):
     else:
         _c11_build(data, legacy)
     counts = totals(data["records"], timed, direct)
+    if data["method"] == LIVE:
+        check_heap(data.get("heap"), data["records"], counts)
+    elif "heap" in data or any(k in row for row in data["records"].values() for k in SITES):
+        raise ValueError("unexpected live allocation fields")
     scope = data["instrument"]
     if (not isinstance(scope, str) or direct and scope or
             any(row["calls"] and scope != key and scope not in report.label(row)
@@ -155,6 +208,7 @@ def capture(args, dest):
     if not hasattr(os, "wait4"):
         raise ValueError("diagnostic captures require POSIX wait4")
     timed = getattr(args, "events", False)
+    live = getattr(args, "live", False)
     scope = getattr(args, "instrument", "")
     receipts, mapping = build.map_build(args.qq, args.program, dest)
     data = dest / "events.txt"
@@ -163,7 +217,7 @@ def capture(args, dest):
     if plain.stat().st_size != receipts[1]["artifact_bytes"] or build.digest(plain) != receipts[1]["artifact_sha256"]:
         raise ValueError("C11 source differs from the mapped build")
     with plain.open(encoding="utf-8") as lines, source.open("x", encoding="utf-8") as out:
-        out.writelines(instrument(lines, mapping, data, scope, timed))
+        out.writelines(instrument(lines, mapping, data, scope, timed, live))
     if build.digest(plain) != receipts[1]["artifact_sha256"]:
         raise ValueError("C11 source changed during instrumentation")
     clang = shutil.which("clang")
@@ -178,10 +232,17 @@ def capture(args, dest):
     run.pop("pid")
     if artifact != build.digest(binary) or build.digest(source) != generated:
         raise ValueError("diagnostic binary or source changed during capture")
-    records = decode(data.read_text(encoding="ascii"), mapping, timed)
+    extra = {"heap": {}} if live else {}
+    records = decode(data.read_text(encoding="ascii"), mapping, timed, extra.get("heap"))
     warnings = ["Separate diagnostic build. Counters can contend and cleanup can increase stack use.",
-                "Generated C malloc/calloc/realloc requests exclude allocator overhead and live memory.",
                 "Inclusive totals count nested calls including recursion."]
+    if live:
+        warnings.append("Tracks requests in generated C by latest successful allocation site. Peaks follow tracker lock order across threads.")
+        warnings.append("Excludes library internals, allocator slack and tracker storage. Unobserved releases can leave entries at exit.")
+        if extra["heap"]["unmatched_releases"]:
+            warnings.append("Some released pointers had no tracked allocation.")
+    else:
+        warnings.insert(1, "Generated C malloc/calloc/realloc requests exclude allocator overhead and live memory.")
     if platform.system() == "Linux":
         warnings.append(sampling.LINUX_RSS)
     if scope:
@@ -191,11 +252,13 @@ def capture(args, dest):
                     schema=1, release=True, artifact_bytes=binary.stat().st_size,
                     source_sha256=receipts[1]["source_sha256"], instrumented_c_sha256=generated)
     return dict(schema=report.SCHEMA, build=metadata, machine=platform.machine(), map_builds=receipts,
-                method="c11.events" if timed else METHOD, unit=UNIT if timed else "requested_bytes",
-                run=run, warnings=warnings, records=records, allocations=totals(records, timed), instrument=scope)
+                method="c11.events" if timed else LIVE if live else METHOD, unit=UNIT if timed else "requested_bytes",
+                run=run, warnings=warnings, records=records, allocations=totals(records, timed), instrument=scope, **extra)
 
 
 def headings(method):
+    if method == LIVE:
+        return ("peak_live_bytes", "live_bytes", "requested_bytes")
     if method == "c11.events":
         return ("self_ns", "calls", "requested_bytes", "inclusive_ns", "inclusive_requested_bytes")
     if method == build.DIRECT_ALLOCATIONS:
@@ -226,15 +289,24 @@ def display(summary):
     report.child_resources(summary)
     for warning in summary["warnings"]:
         print(f"Warning   {warning}")
+    live = "heap" in summary
+    if live:
+        h = summary["heap"]
+        print(f'Tracked requests   {h["peak_live_bytes"]:,} peak bytes   {h["live_bytes"]:,} bytes at exit   '
+              f'{h["live_blocks"]:,} blocks at exit   {h["unmatched_releases"]:,} unmatched releases')
     for heading in headings(summary["method"]):
         if not summary[heading]:
             continue
         print(f"\nRanked by {heading}")
         columns = "   self ms    incl ms " if timed else ""
+        if live:
+            columns = "   peak bytes    exit bytes "
         extra = "      incl bytes" if inclusive else ""
         print(f"       calls {columns}      alloc   realloc      self bytes{extra}   function")
         for r in summary[heading]:
             durations = f'{r["self_ns"]/1e6:10.3f} {r["inclusive_ns"]/1e6:10.3f} ' if timed else ""
+            if live:
+                durations = f'{r["peak_live_bytes"]:13,} {r["live_bytes"]:13,} '
             extra = f' {r["inclusive_requested_bytes"]:15,}' if inclusive else ""
             print(f'{r["calls"]:12,} {durations}{r["alloc_calls"]:11,} {r["realloc_calls"]:9,} '
                   f'{r["requested_bytes"]:15,}{extra}   {report.label(r)}')
