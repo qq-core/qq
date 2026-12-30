@@ -48,17 +48,33 @@ pkg step_dec(e *Env,iv uint,klo,khi uint,v *Ver) uses alloc:
 _stride_slot(v *Ver,e *Env,slot uint) bool:
  slot < e.vals.len&&!slot_mut(v,slot,e.nloc,Walk{mem=true},v.addr_mask)
 
-pkg assign_bin_rels(v *Ver,e *Env,dst,rhs uint) uses alloc:
- if dst>=e.vals.len: return
- ex=&v.ctx.exprs[rhs];ea=ex.a;eb=ex.b;ec=ex.c
+struct BinOperands: left,right Ev
+
+// Read both operands before the assignment replaces its destination.
+// The previous value remains useful, but its slot now names the result.
+_bin_operands(v *Ver,e *Env,dst,rhs uint) ?BinOperands uses alloc:
+ if dst>=e.vals.len: return none
+ ex=&v.ctx.exprs[rhs];eb=ex.b;ec=ex.c
+ if !(ex.a in BO_ADD,BO_AND,BO_DIV,BO_MUL,BO_REM,BO_SHR,BO_SUB): return none
  ty=&v.sm.tys[v.sm.einfo[rhs].ty]
- if ty.kind!=K_INT||ty.flag||ty.a!=64: return
+ if ty.kind!=K_INT||ty.flag||ty.a!=64||!stable_operands(v,eb,ec): return none
  op=v.peek;v.peek=true
  ae=ver_eval(v,e,eb);be=ver_eval(v,e,ec)
  v.peek=op
+ if ae.slot==dst: ae.slot=NO
+ if be.slot==dst: be.slot=NO
+ BinOperands{left=ae right=be}
+
+pkg assign_bin_rels(v *Ver,e *Env,dst,rhs uint) uses alloc:
+ if args=_bin_operands(v,e,dst,rhs): _add_bin_rels(v,e,dst,rhs,&args)
+
+_add_bin_rels(v *Ver,e *Env,dst,rhs uint,args const *BinOperands) uses alloc:
+ ex=&v.ctx.exprs[rhs]
+ ea=ex.a;eb=ex.b;ec=ex.c
+ ae=args.left;be=args.right
  if ea==BO_ADD:
-  la=ae.slot!=NO&&ae.slot!=dst&&be.v.lo==be.v.hi
-  ra=be.slot!=NO&&be.slot!=dst&&ae.v.lo==ae.v.hi
+  la=ae.slot!=NO&&be.v.lo==be.v.hi
+  ra=be.slot!=NO&&ae.v.lo==ae.v.hi
   if la||ra:
    sl=if la: ae.slot else: be.slot
    k=if la: be.v.lo else: ae.v.lo
@@ -76,30 +92,30 @@ pkg assign_bin_rels(v *Ver,e *Env,dst,rhs uint) uses alloc:
    for j..no:
     _=env_add_rel(e,dst,R_LTU,ob[j])
     if onw[j]&&ok[j] > k: env_add_off(e,dst,ok[j] - k,ob[j],true)
- elif ea==BO_SUB&&ae.slot!=NO&&ae.slot!=dst&&(
+ elif ea==BO_SUB&&ae.slot!=NO&&(
   ae.v.lo>=be.v.hi||(be.slot!=NO&&env_check_rel(e,be.slot,R_LEU,ae.slot)==CM_TRUE)):
   _=env_add_rel(e,dst,if be.v.lo>=1: R_LTU else: R_LEU,ae.slot)
   if be.v.lo>=2&&be.v.lo <=65: env_add_off(e,dst,be.v.lo - 1,ae.slot,true)
-  if be.slot!=NO&&be.slot!=dst: env_add_sum(e,dst,be.slot,ae.slot)
+  if be.slot!=NO: env_add_sum(e,dst,be.slot,ae.slot)
  elif ea==BO_REM:
-  if be.slot!=NO&&be.slot!=dst&&be.v.lo>=1: _=env_add_rel(e,dst,R_LTU,be.slot)
-  if ae.slot!=NO&&ae.slot!=dst: _=env_add_rel(e,dst,R_LEU,ae.slot)
+  if be.slot!=NO&&be.v.lo>=1: _=env_add_rel(e,dst,R_LTU,be.slot)
+  if ae.slot!=NO: _=env_add_rel(e,dst,R_LEU,ae.slot)
  elif ea==BO_AND:
-  if ae.slot!=NO&&ae.slot!=dst: _=env_add_rel(e,dst,R_LEU,ae.slot)
-  if be.slot!=NO&&be.slot!=dst: _=env_add_rel(e,dst,R_LEU,be.slot)
+  if ae.slot!=NO: _=env_add_rel(e,dst,R_LEU,ae.slot)
+  if be.slot!=NO: _=env_add_rel(e,dst,R_LEU,be.slot)
  elif ea==BO_MUL&&e.rels.len > 0:
   idx=eb;sl=ae.slot;k=be.v.lo
   if v.ctx.exprs[ec].kind!=EK_INT:
    if v.ctx.exprs[eb].kind!=EK_INT: return
    idx=ec;sl=be.slot;k=ae.v.lo
-  if k < 2||sl==NO||sl==dst||v.sm.einfo[idx].ty!=T_U64: return
+  if k < 2||sl==NO||v.sm.einfo[idx].ty!=T_U64: return
   for i..e.rels.len:
    r=e.rels[i]
    if r.quotient==0: continue
    div=&v.ctx.exprs[r.quotient-1]
    full=v.ctx.exprs[div.b].kind in EK_IDENT,EK_FIELD
    if v.ctx.exprs[div.c].ival!=k||env_check_rel(e,sl,R_LTU,r.a)!=CM_TRUE: continue
-   if !_stride_slot(v,e,sl)||!_stride_slot(v,e,dst)||!expr_pure(v.ctx,idx): return
+   if !_stride_slot(v,e,sl)||!_stride_slot(v,e,dst): return
    _=env_add_rel(e,dst,R_LTU,r.b)
    // A floor quotient also leaves room for the rest of the record.
    if full:
@@ -109,13 +125,13 @@ pkg assign_bin_rels(v *Ver,e *Env,dst,rhs uint) uses alloc:
  elif ea==BO_DIV&&be.v.lo>=1:
   strict=ae.slot!=NO&&be.v.lo>=2&&ae.v.lo>=1
   if ae.slot==NO: ae=rounded_limit(v,e,eb,ec,be.v.lo)
-  if ae.slot!=NO&&ae.slot!=dst:
+  if ae.slot!=NO:
    // A literal d and c < d imply i*d < n for i < (n+c)/d, including wrapped addition.
    q=0
    if v.ctx.exprs[ec].kind==EK_INT&&be.v.lo > 1&&v.sm.einfo[eb].ty==T_U64&&v.sm.einfo[ec].ty==T_U64:
-    if _stride_slot(v,e,ae.slot)&&_stride_slot(v,e,dst)&&expr_pure(v.ctx,eb): q=rhs+1
+    if _stride_slot(v,e,ae.slot)&&_stride_slot(v,e,dst): q=rhs+1
    _=env_add_rel(e,dst,if strict: R_LTU else: R_LEU,ae.slot,q)
- elif ea==BO_SHR&&ae.slot!=NO&&ae.slot!=dst:
+ elif ea==BO_SHR&&ae.slot!=NO:
   _=env_add_rel(e,dst,R_LEU,ae.slot)
 
 pkg assign_minmax(e *Env,lid uint,rv Ev,is_max,sg bool,nv Val,v *Ver) uses alloc:
@@ -135,6 +151,7 @@ pkg assign_minmax(e *Env,lid uint,rv Ev,is_max,sg bool,nv Val,v *Ver) uses alloc
 
 pkg assign_loc(v *Ver,e *Env,dst,ty,src uint,rv Ev) uses alloc:
  tv=ver_trunc(v.sm,rv.v,ty)
+ operands=if src!=NO&&v.ctx.exprs[src].kind==EK_BINARY&&v_eq(tv,rv.v): _bin_operands(v,e,dst,src) else: none
  saved_s SumRel[8];nss=0
  if dst < e.vals.len&&ty==T_U64&&e.sums.len > 0&&tv.hi <=e.vals[dst].lo:
   for s in e.sums:
@@ -152,7 +169,7 @@ pkg assign_loc(v *Ver,e *Env,dst,ty,src uint,rv Ev) uses alloc:
   env_assign(e,dst,tv)
  for j..nss: env_add_sum(e,saved_s[j].a,saved_s[j].b,saved_s[j].c)
  if rv.slot!=NO&&rv.slot!=dst&&v_eq(tv,rv.v): _=env_add_rel(e,dst,R_EQ,rv.slot)
- if src!=NO&&v.ctx.exprs[src].kind==EK_BINARY&&v_eq(tv,rv.v): assign_bin_rels(v,e,dst,src)
+ if args=operands: _add_bin_rels(v,e,dst,src,&args)
  if src!=NO&&src==v.ret_src_eid: ip_apply_assign(v,e,dst,ty)
 
 _merge_inv(cur uint,s uint) uint:

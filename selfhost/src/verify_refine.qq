@@ -28,6 +28,15 @@ pkg check_div(v *Ver,e *Env,eid uint,av,bv Val,eb uint,rem bool,tid uint,ln uint
  raw_ok=!ty.flag||ty.a < 64||av.slo > I64_MIN||bv.slo > IM1||bv.shi < IM1
  ver_rec(v,e,k,ln,if bv.lo > 0: ST_PROVED else: ST_UNKNOWN,"",eid,g,can_elide=raw_ok)
 
+// Peeking reads the environment after evaluation. The right operand may have
+// changed a local read by the left operand, including inside a slice endpoint.
+pkg stable_operands(v *Ver,a,b uint) bool: con_arg_pure(v,a)&&con_arg_pure(v,b)
+
+// A captured interval survives other effects. Its slot can only be used
+// for a relation if the other expression cannot change that local.
+pkg stable_slot(v *Ver,slot,other uint) uint:
+ if slot!=NO&&!con_arg_pure(v,other): NO else: slot
+
 pkg len_of(v *Ver,e *Env,base uint,bt uint,capture bool=false) Ev uses alloc:
  if base==v.ret_src_eid&&!v_top_p(v.ret_slen): return ev_v(v.ret_slen)
  bk=v.sm.tys[bt].kind
@@ -41,6 +50,8 @@ pkg len_of(v *Ver,e *Env,base uint,bt uint,capture bool=false) Ev uses alloc:
  if ek==EK_CAST&&v.sm.is_slice_like(bt)&&v.sm.is_slice_like(v.sm.einfo[bb].ty):
   return len_of(v,e,bb,v.sm.einfo[bb].ty)
  if ek==EK_SLICE:
+  if !stable_operands(v,bb,bc): return ev_top()
+  captured=NO
   if width=bk_util.slice_width_expr(v.sm,v.ctx.exprs[base]):
    if v.ctx.exprs[width].kind==EK_INT: return ev_x(v.ctx.exprs[width].ival)
    // Only bind an unaliased local or its value field when the slice is assigned.
@@ -50,15 +61,17 @@ pkg len_of(v *Ver,e *Env,base uint,bt uint,capture bool=false) Ev uses alloc:
      root=v.ctx.exprs[width].a
     w=&v.sm.einfo[root]
     if v.ctx.exprs[root].kind==EK_IDENT&&w.rk==RK_LOCAL&&w.r1 < 64&&(v.addr_mask & (1 <<w.r1))==0:
-     return ver_eval(v,e,width)
+     captured=width
   op=v.peek;v.peek=true;res=ev_top()
-  if bb==NO&&bc==NO: res=len_of(v,e,ba,v.sm.einfo[ba].ty)
+  if captured!=NO: res=ver_eval(v,e,captured)
+  elif bb==NO&&bc==NO: res=len_of(v,e,ba,v.sm.einfo[ba].ty)
   elif bb==NO: res=ver_eval(v,e,bc)
   else:
    le=ver_eval(v,e,bb)
    he=if bc!=NO: ver_eval(v,e,bc) else: len_of(v,e,ba,v.sm.einfo[ba].ty)
    if he.v.lo>=le.v.hi: res=ev_v(v_bin(BO_SUB,he.v,le.v,false,64))
   v.peek=op
+  res.slot=stable_slot(v,res.slot,ba)
   return res
  if ek==EK_IDENT&&brk==RK_LOCAL&&br1 < e.nloc&&is_sl_ty(v.sm,bt):
   sl=e.nloc+br1
@@ -68,30 +81,31 @@ pkg len_of(v *Ver,e *Env,base uint,bt uint,capture bool=false) Ev uses alloc:
   if sl!=NO: return Ev{v=e.vals[sl] slot=sl}
  ev_top()
 
-pkg check_bounds(v *Ver,e *Env,eid uint,base uint,bt uint,idx uint,ie Ev,ln uint) uses alloc:
- bk=v.sm.tys[bt].kind
- if bk!=K_ARRAY&&!is_sl_ty(v.sm,bt): return
+pkg eval_index(v *Ver,e *Env,eid,base,bt,idx,ln uint) uses alloc:
+ if e.dead: return
+ if v.sm.tys[bt].kind!=K_ARRAY&&!is_sl_ty(v.sm,bt) {_=ver_eval(v,e,idx);return}
+ // The base and its length are captured before evaluating the index.
  le=len_of(v,e,base,bt)
- // Indexing a receiver reads the same length as the second field of its view.
- // An effectful index can change that field after the backend captures the view.
  if v.fs_self&&v.sm.einfo[base].rk==RK_SELF&&v.ctx.exprs[base].kind==EK_IDENT&&v.sm.vec_buf_elem(bt)!=NO:
-  it=v.ctx.exprs[idx].kind
-  if (it==EK_INT||
-   (it==EK_IDENT&&v.sm.einfo[idx].rk==RK_LOCAL))&&v.sm.sfields[v.sm.structs[v.sm.struct_of(bt)].f_s+1].ty==T_U64:
+  if v.sm.sfields[v.sm.structs[v.sm.struct_of(bt)].f_s+1].ty==T_U64:
    for i..v.fslots.len:
     f=v.fslots[i]
     if f.kind==FK_SELF&&f.f1==1&&!f.is_len:
      slot=e.nloc*2+i;le=Ev{v=e.vals[slot] =slot};break
+ ie=ver_eval(v,e,idx)
+ if e.dead: return
  sg=v.sm.is_signed(v.sm.einfo[idx].ty)
  st=ST_UNKNOWN;det=""
  if sg&&ie.v.slo < I0:
   if ie.v.shi < I0 {st=ST_DISPROVED;det="negative index"}
  elif ie.v.hi < le.v.lo: st=ST_PROVED
  elif ie.v.lo>=le.v.hi {st=ST_DISPROVED;det="index out of bounds"}
- elif ie.slot!=NO&&le.slot!=NO:
-  cr=env_check_rel(e,ie.slot,R_LTU,le.slot)
-  if cr==CM_TRUE: st=ST_PROVED
-  elif cr==CM_FALSE {st=ST_DISPROVED;det="index out of bounds"}
+ else:
+  le.slot=stable_slot(v,le.slot,idx)
+  if ie.slot!=NO&&le.slot!=NO:
+   cr=env_check_rel(e,ie.slot,R_LTU,le.slot)
+   if cr==CM_TRUE: st=ST_PROVED
+   elif cr==CM_FALSE {st=ST_DISPROVED;det="index out of bounds"}
  if st==ST_UNKNOWN&&idx==v.ret_src_eid&&v.ret_rel_n > 0&&le.slot!=NO&&(!sg||ie.v.slo>=I0):
   for j..v.ret_rel_n:
    rr=v.ret_rels[j]
@@ -185,7 +199,7 @@ pkg refine_rhs_ub(v *Ver,e *Env,xsl,rel,ye_id uint,w Walk,before ?*Env=none) use
  if xsl==NO||ye_id==NO||!(rel in R_LTU,R_LEU)||v.ctx.exprs[ye_id].kind!=EK_BINARY: return
  ex=&v.ctx.exprs[ye_id];ea=ex.a;eb=ex.b;ec=ex.c
  ty=&v.sm.tys[v.sm.einfo[ye_id].ty]
- if ty.kind!=K_INT||ty.flag||ty.a!=64||!(ea in BO_SUB,BO_SHR,BO_DIV,BO_AND): return
+ if ty.kind!=K_INT||ty.flag||ty.a!=64||!(ea in BO_SUB,BO_SHR,BO_DIV,BO_AND)||!stable_operands(v,eb,ec): return
  pre=before ??e
  op=v.peek;v.peek=true
  ae=ver_eval(v,pre,eb);be=ver_eval(v,pre,ec)

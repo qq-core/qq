@@ -94,8 +94,7 @@ _eval_comparisons(v *Ver,e *Env,first,start,n,ops uint,member bool) Ev uses allo
    if !saved {exits=ver_env_clone(v,e);pv=ver_smt_head(v);saved=true}
    else {ver_env_join(&exits,e);if v.has_smt: pv=ver_smt_common(v,pv)}
    pending=false
-  // The left value was captured before the right operand ran.
-  if lhs.slot!=NO&&!expr_pure(v.ctx,id): lhs.slot=NO
+  lhs.slot=stable_slot(v,lhs.slot,id)
   rhs=eval_ex(v,e,id);rt=v.sm.einfo[id].ty
   op=if member: BO_EQ else: v.ctx.ids[ops+i]
   cs=ver_cmp_sg(v.sm,lt,rt)
@@ -171,6 +170,7 @@ pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none) Ev uses alloc:
   if BO_EQ <=ea <=BO_GE:
    cs=ver_cmp_sg(v.sm,ta,tb)
    if cs==2: return ev_v(v_bool())
+   if be.slot!=NO: ae.slot=stable_slot(v,ae.slot,ec)
    cm=cmp_ev(e,ea,ae,be,cs==1)
    return ev_v(if cm==CM_TRUE: v_exact(1) elif cm==CM_FALSE: v_exact(0) else: v_bool())
   // Refinement may inspect a skipped operand. Only execution can end the path.
@@ -185,8 +185,9 @@ pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none) Ev uses alloc:
    nv=v_trunc(a.v,ty.a,ty.flag)
    return Ev{v=nv slot=if (v.sm.is_int(st)||st==T_BOOL)&&v_eq(nv,a.v): a.slot else: NO}
  elif k==EK_INDEX:
-  _=eval_ex(v,e,ea);ie=eval_ex(v,e,eb)
-  if !efl&&!v.peek: check_bounds(v,e,id,ea,v.sm.einfo[ea].ty,eb,ie,eln)
+  _=eval_ex(v,e,ea)
+  if efl||v.peek: _=eval_ex(v,e,eb)
+  else: eval_index(v,e,id,ea,v.sm.einfo[ea].ty,eb,eln)
  elif k==EK_SLICE:
   _=eval_ex(v,e,ea)
   check=!v.peek&&!e.dead&&((v.track_elid&&!v.div_only)||(v.want_obs&&checked_slice(v,ea,eb,ec)))

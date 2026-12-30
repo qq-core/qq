@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check that loop invariant evaluation preserves independent bounds proofs."""
+"""Check which bounds proofs survive effects in loop invariants and operands."""
 
 import argparse
 from collections import Counter
@@ -110,8 +110,112 @@ pure_control(data const []uint) uint:
   total+=data[cursor] // prove
  total+data[cursor]+data[0] // prove twice
 
+// A right operand may change a local after the left operand has read it.
+assigned(a const []uint,i uint,take bool) uint:
+ j=i & (if take {i=0;15} else {7})
+ if i>=a.len: return 0
+ a[j] // retain
+
+indexed(a const []uint,i uint,take bool) uint:
+ if a.len==0: return 0
+ a[i-(((if take {i=a.len;0} else {i=a.len;1}) & 0)+1)] // retain
+
+sliced(a const []uint,take bool) uint:
+ if a.len<2: return 0
+ i=if take: 1 else: 2
+ b=a[..i + ((if take {i=2;5} else {i=2;7}) & 0)] // prove
+ b[1] // retain
+
+ranged(a const []uint,i uint,take bool) uint:
+ n=0
+ for j..(i & (if take {i=0;15} else {7})):
+  if i>=a.len: return 0
+  n+=a[j] // retain
+ n
+
+// Assigning the result changes which value a repeated operand read would see.
+quotient(a const []uint,i uint) uint:
+ if a.len<4||i==0||i>2: return 0
+ i=a.len/i // div prove
+ a[i] // retain
+
+guarded(a const []uint,i uint) uint:
+ if a.len<4||i<2: return 0
+ i=a.len/i // div prove
+ a[i] // prove
+
+distance(a const []uint,i uint) uint:
+ if a.len!=3: return 0
+ i=a.len-((i>>1) & 1)
+ a[i] // retain
+
+// The slice length belongs to the view captured before the index runs.
+prefix(a const []uint,n uint,take bool) uint:
+ if n>a.len: return 0
+ a[..n][if take {n=2;1} else {n=3;0}] // prove and retain
+
+fixed(a const []uint,take bool) uint:
+ if a.len!=3: return 0
+ n=2
+ a[..n][if take {n=0;1} else {n=1;0}] // prove twice
+
+// Compare the saved left value with the right value after its effects.
+compared(a const []uint,i uint,take bool) uint:
+ if a.len==0: return 0
+ same=i==(if take {i=0;a} else {i=1;a})[..i].len // prove
+ n=if same: 0 else: a.len
+ a[n] // retain
+
+unchanged(a const []uint,i uint) uint:
+ if a.len==0||i>a.len: return 0
+ n=if i==a[..i].len: 0 else: a.len // prove
+ a[n] // prove
+
+logical(a const []uint,b,take bool) uint:
+ if a.len==0: return 0
+ same=b==((if take {b=false;true} else {b=true;true})&&b)
+ n=if same: 0 else: a.len
+ a[n] // retain
+
+// The endpoint still has a nonzero range after the base updates it.
+known_prefix(a const []uint,take bool) uint:
+ if a.len<2: return 0
+ i=0
+ b=(if take {i=1;a} else {i=2;a})[..i] // retain
+ b[0] // prove
+
+mixed(mask uint) uint: mask^(mask>>2)
+
+stable(a const []uint,i uint,mask uint) uint:
+ if i>=a.len: return 0
+ j=mixed(mask) & i
+ n=a[j] // prove
+ j=(j+1) & i
+ n+=a[j] // prove
+ for k..(i & mask):
+  n+=a[k] // prove
+ n+a[a.len-1] // prove
+
 main() uint uses io mem:
  data uint[2]=[2,5]
+ if args_len()>1:
+  check=args_len()>2
+  i=if check: 3 else: 1
+  more uint[4]=[2,5,7,9]
+  d=if check: 1 else: 2
+  result=match arg(1):
+   "assigned": assigned(data[..],i,true)
+   "indexed": indexed(data[..],i,true)
+   "sliced": sliced(data[..],check)
+   "ranged": ranged(data[..],i,true)
+   "quotient": quotient(more[..],d)
+   "distance": distance(more[..3],d) // prove
+   "prefix": prefix(data[..],d,true)
+   "compared": compared(data[..],check as uint,true)
+   "logical": logical(data[..],check,true)
+   _: return 1
+  print_u(result)
+  return 0
  print_u(while_effect(data[..]))
  print_u(range_effect(data[..]))
  print_u(filtered_effect(data[..]))
@@ -171,13 +275,15 @@ def check_report(qq, source, work, settings):
         "retain": ("bounds", "unknown", 1),
         "prove": ("bounds", "proved", 1),
         "prove twice": ("bounds", "proved", 2),
+        "div prove": ("div", "proved", 1),
         "inv prove": ("inv", "proved", 1),
     }
     expected = Counter()
     for line, text in enumerate(SOURCE.splitlines(), 1):
-        if marker := text.partition(" // ")[2]:
-            kind, status, count = markers[marker]
-            expected[line, kind, status] = count
+        if annotation := text.partition(" // ")[2]:
+            for marker in annotation.split(" and "):
+                kind, status, count = markers[marker]
+                expected[line, kind, status] = count
     annotated = {(line, kind) for line, kind, _ in expected if kind != "bounds"}
     actual = Counter((row["line"], row["kind"], row["status"]) for row in report["obligations"]
                      if Path(row["file"]) == source and
@@ -252,6 +358,14 @@ def check_runtime(qq, source, work, settings):
         stdout = invoke(output, work=work, settings=settings)
         if stdout != expected:
             raise ValueError(f"Incorrect in-bounds loop output in release={release}: {stdout!r}")
+        for mode, value in (("assigned", 5), ("indexed", 2), ("sliced", 5), ("ranged", 2),
+                            ("quotient", 7), ("distance", 7), ("prefix", 5),
+                            ("compared", 2), ("logical", 2)):
+            if invoke(output, mode, work=work, settings=settings) != f"{value}\n".encode():
+                raise ValueError(f"Incorrect {mode} result in release={release}")
+            stop = subprocess.run([output, mode, "check"], cwd=work, env=settings, capture_output=True, timeout=10)
+            if stop.returncode != 1 or stop.stdout or not stop.stderr.startswith(b"qq trap 0x05"):
+                raise ValueError(f"Expected a bounds check for {mode} in release={release}, got {stop}")
 
 
 def main():
@@ -265,7 +379,7 @@ def main():
         source.write_text(SOURCE, encoding="utf-8")
         count = check_report(qq, source, work, settings)
         check_runtime(qq, source, work, settings)
-    print(f"PASS {count} loop obligations, slice reports and two verified execution profiles")
+    print(f"PASS {count} loop and operand obligations, slice reports and two verified execution profiles")
 
 
 if __name__ == "__main__":
