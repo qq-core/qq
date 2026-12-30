@@ -23,8 +23,9 @@ pkg Writer.emit(m const *Mir,out *Mir,v Inst) uint uses alloc:
   if v.op!=INT_CAST: inst.y=ids[v.y]
  out.add(inst)
 
-pkg Writer.transfer(m const *Mir,out *Mir,e Edge,target uint,keep const []bool=[],extra const []uint=[]) Edge uses alloc:
+pkg Writer.transfer(m const *Mir,out *Mir,e Edge,target uint,keep const []bool=[],extra const []uint=[],first ?uint=none) Edge uses alloc:
  args.clear()
+ if value=first: args.push(value)
  base=m.blocks[e.target].first
  for i in 0..e.count:
   if keep.len==0||keep[base+i]: args.push(ids[m.args[e.first+i]])
@@ -73,7 +74,7 @@ Mark.visit(m const *Mir,g const *Flow,terms const []Term,blocks const []uint) us
     need(v.x)
     need(v.y)
 
-_reachable(m const *Mir,terms const []Term) Vec<uint> uses alloc:
+pkg remap(m const *Mir,terms const []Term,merge bool=true) Vec<uint> uses alloc:
  blocks=vec.filled<uint>(terms.len,~0)
  use work=vec.new<uint>()
  blocks[0]=0
@@ -96,13 +97,13 @@ _reachable(m const *Mir,terms const []Term) Vec<uint> uses alloc:
  for i in 1..blocks.len:
   if blocks[i]==~0: continue
   t=terms[prior]
-  if incoming[i]!=1||t.kind!=JUMP||t.yes.target!=i: next++
+  if !merge||incoming[i]!=1||t.kind!=JUMP||t.yes.target!=i: next++
   blocks[i]=next
   prior=i
  blocks
 
 pkg prune(m const *Mir,g const *Flow,alias const []uint,terms const []Term,out *Mir) bool uses alloc:
- use blocks=_reachable(m,terms)
+ use blocks=remap(m,terms)
  use roots=Mark{=alias live=vec.zeros<bool>(m.code.len)}
  roots.visit(m,g,terms,blocks[..])
  changed=false

@@ -2,6 +2,8 @@
 import ir: Mir
 import signatures: Signatures
 import verify
+import storage: Storage
+import mir2_checks
 import mir2_flow
 import mir2_licm
 import mir2_gvn
@@ -15,20 +17,25 @@ _simplify(m const *Mir,g const *mir2_flow.Flow,out *Mir) bool uses alloc:
  mir2_rewrite.prune(m,g,numbers.local[..],terms[..],out)
 
 /// Check the original declaration first. Publish only a verified replacement.
-optimize(m *Mir,table const *Signatures,fid uint) bool uses alloc:
- if verify.check_body(m,table,fid)!=none: return false
- if !mir2_flow.supported(m): return true
+optimize(m *Mir,table const *Signatures,fid uint,layouts ?const *Storage=none) bool uses alloc:
+ if verify.check_body(m,table,fid,layouts)!=none: return false
+ if !mir2_flow.supported(m):
+  use checked=Mir{}
+  if !mir2_checks.simplify(m,layouts,&checked): return true
+  if verify.check_body(&checked,table,fid,layouts)!=none: return false
+  mem.swap(m,&checked)
+  return true
  use g=mir2_flow.analyze(m)
  use lifted=Mir{}
  use compact=Mir{}
  if mir2_licm.lift(m,&g,&lifted):
-  if verify.check_body(&lifted,table,fid)!=none: return false
+  if verify.check_body(&lifted,table,fid,layouts)!=none: return false
   use updated=mir2_flow.analyze(&lifted)
   if !_simplify(&lifted,&updated,&compact):
    mem.swap(m,&lifted)
    return true
  elif !_simplify(m,&g,&compact): return true
  if compact.blocks.len!=0:
-  if verify.check_body(&compact,table,fid)!=none: return false
+  if verify.check_body(&compact,table,fid,layouts)!=none: return false
   mem.swap(m,&compact)
  true

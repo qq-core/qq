@@ -1,0 +1,140 @@
+/// Reuse an already checked projection in the same block. The check
+/// belongs to the immutable address calculation. Memory can still change.
+import ir.*
+import storage: Storage
+import types: VOID,integer_or_bool,scalar_type
+import mir2_flow: word
+import mir2_rewrite: Writer,writer,remap
+import std/vec
+
+// No borrowed calls, owner lifetimes or external ordering witnesses.
+// A constructed optional can only feed a branch in this subset.
+_candidate(m const *Mir,layouts ?const *Storage) bool:
+ if m.fallible||!integer_or_bool(scalar_type(m.result)): return false
+ found=false
+ for b in m.blocks:
+  if !(b.term.kind in RET,JUMP,BRANCH,TRAP,OPT_BRANCH): return false
+  if b.term.kind==OPT_BRANCH: found=true
+  previous=false
+  for v in m.code[b.first+b.params..b.end]:
+   if v.op in PLACE_INDEX,VIEW_RANGE:
+    if previous: found=true
+    previous=true
+ if !found: return false
+ for v in m.code:
+  match v.op:
+   PLACE_INDEX,VIEW_RANGE,PLACE_ROOT,PLACE_FIELD,PLACE_ARG,VIEW_ARG,VIEW_LEN,ZERO,ARG_COPY,INIT_BYTES: {}
+   COPY:
+    if !(m.code[v.y].op in PLACE_ROOT,PLACE_FIELD,PLACE_ARG,PLACE_INDEX): return false
+   STORE:
+    if !integer_or_bool(m.code[v.y].ty): return false
+   LOAD:
+    if !integer_or_bool(v.ty): return false
+   OPT_NONE,OPT_SOME:
+    table=layouts else: return false
+    shape=table.lookup(v.x) else: return false
+    if shape.element!=VOID&&!integer_or_bool(scalar_type(shape.element)): return false
+   _:
+    if !word(m,v): return false
+    if v.op==CALL:
+     s=m.calls[v.x].args
+     for arg in m.args[s.first..s.first+s.count]:
+      if !integer_or_bool(m.code[arg].ty): return false
+ true
+
+// Compare complete descriptors including origin, mutability and the SSA
+// values of both endpoints. A short search bounds compile time on long blocks.
+_place(m const *Mir,w const *Writer,out *Mir,start uint,v Inst) uint uses alloc:
+ p=m.places[v.x]
+ if v.op in PLACE_FIELD,PLACE_INDEX: p.base=w.ids[p.base]
+ if v.op==PLACE_INDEX: p.item=w.ids[p.item]
+ i=out.code.len
+ for _ in 0..24:
+  if i==start: break
+  i--
+  old=out.code[i]
+  if v.op==old.op&&out.places[old.x]==p: return i
+ out.place(v.op,p,v.loc)
+
+_view(m const *Mir,w const *Writer,out *Mir,start uint,v Inst) uint uses alloc:
+ d=m.views[v.x]
+ if v.op==VIEW_RANGE:
+  d.base=w.ids[d.base]
+  d.lo=w.ids[d.lo]
+  d.hi=w.ids[d.hi]
+ i=out.code.len
+ for _ in 0..24:
+  if i==start: break
+  i--
+  old=out.code[i]
+  if v.op==old.op&&out.views[old.x]==d: return i
+ out.view(v.op,d,v.loc)
+
+_emit(m const *Mir,w *Writer,out *Mir,start uint,v Inst) uint uses alloc:
+ match v.op:
+  PLACE_ROOT,PLACE_ARG,PLACE_INDEX,PLACE_FIELD: return _place(m,w,out,start,v)
+  VIEW_ARG,VIEW_RANGE: return _view(m,w,out,start,v)
+  INIT_BYTES:
+   s=m.byte_spans[v.y]
+   return out.init_bytes(w.ids[v.x],m.byte_data[s.first..s.first+s.count],v.loc)
+  LIT:
+   i=out.code.len
+   for _ in 0..24:
+    if i==start: break
+    i--
+    old=out.code[i]
+    if old.op==LIT&&old.ty==v.ty&&old.x==v.x: return i
+   return out.add(v)
+  LOAD,VIEW_LEN,ZERO,ARG_COPY,COPY,STORE:
+   inst=v
+   inst.x=w.ids[v.x]
+   if v.op in STORE,COPY: inst.y=w.ids[v.y]
+   // A scalar local has no subplaces. It cannot be passed by reference
+   // in this subset, so only a store to this root can change its value.
+   if v.op==LOAD&&out.code[inst.x].op==PLACE_ROOT:
+    i=out.code.len
+    for _ in 0..24:
+     if i==start: break
+     i--
+     old=out.code[i]
+     if !(old.op in LOAD,STORE)||out.code[old.x].op!=PLACE_ROOT: continue
+     if out.places[out.code[old.x].x].root!=out.places[out.code[inst.x].x].root: continue
+     return if old.op==STORE: old.y else: i
+   return out.add(inst)
+  _: return w.emit(m,out,v)
+
+// An optional's implicit payload precedes all explicit edge arguments.
+// Only the taken arm is reachable, but its operands are still evaluated
+// in their original order, including unused calls and trapping operations.
+pkg simplify(m const *Mir,layouts ?const *Storage,out *Mir) bool uses alloc:
+ if !_candidate(m,layouts): return false
+ use terms=vec.with_cap<Term>(m.blocks.len)
+ for b in m.blocks:
+  t=b.term
+  if t.kind==OPT_BRANCH:
+   some=m.code[t.value].op==OPT_SOME
+   t=Term{kind=JUMP yes=if some: t.yes else: t.no loc=t.loc}
+  terms.push(t)
+ use blocks=remap(m,terms[..],merge=false)
+ use w=writer(m,out)
+ out.slots.extend_slice(m.slots[..])
+ for i,b in m.blocks:
+  if blocks[i]==~0: continue
+  start=out.code.len
+  block=out.start([])
+  out.set_init(block,m.init_slots[b.init.first..b.init.first+b.init.count])
+  out.blocks[block].params=b.params
+  for id in b.first..b.end:
+   v=m.code[id]
+   if v.op in OPT_NONE,OPT_SOME: continue
+   value=_emit(m,&w,out,start,v)
+   w.ids[id]=value
+  t=terms[i]
+  payload ?uint=none
+  if b.term.kind==OPT_BRANCH&&m.blocks[t.yes.target].params>t.yes.count:
+   payload=w.ids[m.code[b.term.value].y]
+  if t.kind in RET,BRANCH: t.value=w.ids[t.value]
+  if t.kind in JUMP,BRANCH: t.yes=w.transfer(m,out,t.yes,blocks[t.yes.target],first=payload)
+  if t.kind==BRANCH: t.no=w.transfer(m,out,t.no,blocks[t.no.target])
+  out.finish(block,t)
+ out.code.len<m.code.len

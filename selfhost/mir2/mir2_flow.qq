@@ -20,14 +20,17 @@ pkg supported(m const *Mir) bool:
  for b in m.blocks:
   if !(b.term.kind in RET,JUMP,BRANCH,TRAP): return false
  for v in m.code:
-  if !integer_or_bool(v.ty): return false
-  match v.op:
-   PARAM,LIT,ADD,SUB,MUL,DIV,REM,INT_CAST,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR: {}
-   CALL:
-    c=m.calls[v.x]
-    if c.borrows.count!=0||c.borrow_fact!=none: return false
-   _: return false
+  if !word(m,v): return false
  true
+
+pkg word(m const *Mir,v Inst) bool:
+ if !integer_or_bool(v.ty): return false
+ match v.op:
+  PARAM,LIT,ADD,SUB,MUL,DIV,REM,INT_CAST,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR: true
+  CALL:
+   c=m.calls[v.x]
+   c.borrows.count==0&&c.borrow_fact==none
+  _: false
 
 struct Visit: block,arm uint
 

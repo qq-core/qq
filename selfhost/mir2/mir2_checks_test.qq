@@ -1,0 +1,125 @@
+import ir.*
+import types.*
+import signatures
+import storage: Storage
+import verify
+import mir2_opt
+import mir2_opt_test: run,Observed
+import std/vec
+
+_at(line uint) SourceLoc: SourceLoc{=line col=1}
+
+_cells(array uint,different bool) Mir uses alloc:
+ m=Mir{result=U64}
+ block=m.start([U64,U64,U64,U64])
+ slot=m.slot(array)
+ a=m.root(slot)
+ _=m.add(Inst{op=ZERO x=a})
+ src=m.view(VIEW_RANGE,View{root=slot element=U64 base=a lo=0 hi=1},_at(3))
+ p=m.place(PLACE_INDEX,Place{root=slot ty=U64 base=src item=2},_at(4))
+ before=m.add(Inst{op=LOAD ty=U64 x=p})
+ _=m.add(Inst{op=STORE x=p y=3})
+ b=m.root(slot)
+ same=m.view(VIEW_RANGE,View{root=slot element=U64 base=b lo=0 hi=1},_at(7))
+ q=m.place(PLACE_INDEX,Place{root=slot ty=U64 base=same item=if different: 3 else: 2},_at(8))
+ after=m.add(Inst{op=LOAD ty=U64 x=q})
+ result=m.add(Inst{op=SUB ty=U64 x=after y=before})
+ m.finish(block,Term{kind=RET value=result})
+ m
+
+// Execute the single array independently of the projection numberer.
+_observe(m const *Mir,args const []uint) Observed uses alloc panic:
+ use values=vec.zeros<uint>(m.code.len)
+ cells uint[4]
+ for id,v in m.code:
+  match v.op:
+   PARAM: values[id]=args[id]
+   PLACE_ROOT,ZERO: {}
+   VIEW_RANGE:
+    d=m.views[v.x]
+    if values[d.lo]>values[d.hi]||values[d.hi]>cells.len:
+     return Observed{trap=TRAP_BOUNDS line=v.loc.line}
+   PLACE_INDEX:
+    p=m.places[v.x]
+    d=m.views[m.code[p.base].x]
+    if values[p.item]>=values[d.hi]-values[d.lo]:
+     return Observed{trap=TRAP_BOUNDS line=v.loc.line}
+    values[id]=values[d.lo]+values[p.item]
+   STORE: cells[values[v.x]]=values[v.y]
+   LOAD: values[id]=cells[values[v.x]]
+   SUB: values[id]=values[v.x]-values[v.y]
+   _: trap()
+ Observed{value=values[m.blocks[0].term.value]}
+
+test "address reuse preserves the first trap and both observations around a store":
+ use layout=Storage{}
+ array=layout.array(U64,4) else: trap()
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64,U64],U64)
+ for different in [false,true]:
+  use m=_cells(array,different)
+  use original=_cells(array,different)
+  assert(verify.check_body(&m,&table,0,&layout)==none)
+  assert(mir2_opt.optimize(&m,&table,0,&layout))
+  assert(verify.check_body(&m,&table,0,&layout)==none)
+  assert(m.views.len==1&&m.places.len==2+(different as uint))
+  for lo in [0,1,4,~0]:
+   for hi in [0,3,4,5]:
+    for index in [0,1,3,~0]:
+     args=[lo,hi,index,7]
+     assert(_observe(&m,args[..])==_observe(&original,args[..]))
+  assert(_observe(&m,[1,4,1,7])==(if different: Observed{trap=TRAP_BOUNDS line=8} else: Observed{value=7}))
+
+test "known presence forwards even a zero payload before permuted arguments":
+ use layout=Storage{}
+ opt=layout.optional(U64) else: trap()
+ use table=signatures.new(1)
+ table.define(0,[U64,U64],U64)
+ for present in [false,true]:
+  use m=Mir{result=U64}
+  entry=m.start([U64,U64])
+  value=if present: m.option_some(opt,0) else: m.option_none(opt)
+  yes=m.edge(1,[1])
+  no=m.edge(2,[1])
+  m.finish(entry,m.option_branch(value,yes,no))
+  p=m.code.len
+  ok=m.start([U64,U64])
+  sub=m.add(Inst{op=SUB ty=U64 x=p y=p+1})
+  m.finish(ok,Term{kind=RET value=sub})
+  empty=m.start([U64])
+  m.finish(empty,Term{kind=RET value=m.blocks[empty].first})
+  assert(verify.check_body(&m,&table,0,&layout)==none)
+  assert(mir2_opt.optimize(&m,&table,0,&layout))
+  assert(verify.check_body(&m,&table,0,&layout)==none)
+  assert(m.blocks.len==2&&m.blocks[0].term.kind==JUMP)
+  for x in [0,1,~0]:
+   assert(run(&m,[x,5]).value==(if present: x-5 else: 5))
+
+test "a reassigned local subscript cannot reuse the previous bound":
+ use layout=Storage{}
+ array=layout.array(U64,4) else: trap()
+ use table=signatures.new(1)
+ table.define(0,[U64,U64],U64)
+ use m=Mir{result=U64}
+ b=m.start([U64,U64])
+ data=m.slot(array)
+ index=m.slot(U64)
+ root=m.root(data)
+ _=m.add(Inst{op=ZERO x=root})
+ result=0
+ for k in [0,1,1]:
+  s=m.root(index)
+  _=m.add(Inst{op=STORE x=s y=k})
+  i=m.add(Inst{op=LOAD ty=U64 x=s})
+  a=m.place(PLACE_INDEX,Place{root=data ty=U64 base=root item=i},_at(8+k))
+  result=m.add(Inst{op=LOAD ty=U64 x=a})
+ m.finish(b,Term{kind=RET value=result})
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ assert(mir2_opt.optimize(&m,&table,0,&layout))
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ n=0
+ for v in m.code:
+  if v.op==PLACE_INDEX:
+   assert(m.places[v.x].item==n&&v.loc.line==8+n)
+   n++
+ assert(n==2)
