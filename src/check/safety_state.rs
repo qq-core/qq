@@ -446,17 +446,19 @@ impl Checker<'_> {
         for o in owns { self.invalidate_arena_owner(st, o, skip, Some(span)); }
     }
 
-    pub(super) fn can_skip_e130(&self, arena: &Arena, mut id: ExprId) -> bool {
+    // Defer indices until the whole path qualifies, then check them from the root.
+    pub(super) fn scalar_indices(&self, arena: &Arena, mut id: ExprId) -> Option<Vec<(ExprId, ExprId)>> {
+        let mut indices = Vec::new();
         loop {
             let t = self.expr_ty[id.0 as usize];
             if t == NO_TY || matches!(self.types.get(t), Ty::Ptr { .. } | Ty::Slice { .. } | Ty::Str | Ty::Bytes | Ty::Iface(_) | Ty::Closure { .. }) || self.vec_buf_elem(t).is_some() {
-                return false;
+                return None;
             }
             match arena.get_expr(id).0 {
-                Expr::Ident(_) => return matches!(self.types.get(t), Ty::Struct(_)),
-                Expr::Field { base, .. } | Expr::Index { base, .. } | Expr::Cast { inner: base, .. } => id = *base,
-                Expr::Deref(_) => return false,
-                _ => return false,
+                Expr::Ident(_) => return matches!(self.types.get(t), Ty::Struct(_)).then_some(indices),
+                Expr::Field { base, .. } | Expr::Cast { inner: base, .. } => id = *base,
+                Expr::Index { base, idx, .. } => { indices.push((*base, *idx)); id = *base; }
+                _ => return None,
             }
         }
     }

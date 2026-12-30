@@ -319,7 +319,32 @@ def _frame(padding):
 """)
 
 
+_GRID = """struct Cell: n uint
+Cell.close(): _=n
+struct Row: n uint
+struct Box: grid Row[2][2]
+consume(c Cell) uint: c.n
+inspect(h Box) uses panic alloc:
+ y=Cell{}
+ use b=str.buf_from("a")
+ prev=b.as_str()
+ _=prev.len
+ b.push("x")
+ _=h.grid"""
+
+
 CASES = [
+    _check("index_scalar_with_stale_sibling", """struct Item: n uint, held str
+struct Box: grid Item[2]
+inspect(i uint) uses panic alloc:
+ use b=str.buf_from("a")
+ h=Box{grid=[Item{held=b.as_str()},Item{}]}
+ b.push("x")
+ _=h.grid[i].n
+"""),
+    _check("index_read_before_move", _GRID + "[y.n][consume(y)].n"),
+    _check("index_move_before_read", _GRID + "[consume(y)][y.n].n", "err:E123",
+           must_contain=("use of moved owning value 'y'",)),
     Case("projection_frame_boundary", "temporal", "run", "pass",
          _TRACE + _frame(59) + _frame(60) + """main() uses state:
  assert(frame59(true)==65 && frame59(false)==66)

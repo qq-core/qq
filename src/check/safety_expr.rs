@@ -140,20 +140,18 @@ impl Checker<'_> {
                 let arr_ref = self.is_ty(id, |t| matches!(t, Ty::Array { .. })) && !arr_ret;
                 let base_storage = storage_proj || name == "ptr" || arr_ref
                     || matches!(self.expr_res.get(&id), Some(ExprRes::MethodCall { .. } | ExprRes::IfaceCall { .. }));
-                let skip_e130 = !carries_ref && matches!(self.expr_res.get(&id), Some(ExprRes::FieldAccess(..))) && self.can_skip_e130(arena, *base);
-                let be = if skip_e130 && let Some((v, _)) = self.extract_var_path(arena, *base, sc)
+                let be = if !carries_ref && matches!(self.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
+                    && let Some(indices) = self.scalar_indices(arena, *base)
+                    && let Some((v, _)) = self.extract_var_path(arena, *base, sc)
                     && !sc.match_owners.contains(&(v, true)) && !self.is_ty(*base, |t| matches!(t, Ty::Ptr { .. })) {
-                    let mut cur = *base;
-                    loop { match arena.get_expr(cur).0 {
-                        Expr::Field { base: b, .. } | Expr::Deref(b) | Expr::Cast { inner: b, .. } => cur = *b,
-                        Expr::Index { base: b, idx, .. } => { self.check_index_arg(arena, *b, *idx, sum, sc, st); cur = *b; }
-                        Expr::Slice { base: b, start, end } => { for x in [*start, *end].into_iter().flatten() { self.check_index_arg(arena, *b, x, sum, sc, st); } cur = *b; }
-                        _ => break,
-                    }}
                     let nm = sc.name_of(v).to_string();
                     if st.closed.contains(&v) { self.emit_e123(sc, *base, span, format!("use of closed/freed variable '{nm}'")); }
                     else if st.moved.contains(&v) { self.emit_e123(sc, *base, span, format!("use of moved owning value '{nm}'")); }
-                    st.alias.contains(&v)
+                    let alias = st.alias.contains(&v);
+                    for (base, idx) in indices.into_iter().rev() {
+                        self.check_index_arg(arena, base, idx, sum, sc, st);
+                    }
+                    alias
                 } else { self.safety_expr_proj(arena, *base, sum, sc, st, self.receiver_dest(*base, sum), if base_storage { 2 } else { 1 }) };
                 if let Some(root) = temporary { self.invalidate_temp(arena, root, sum, sc, st); }
                 if !projected { self.check_closed_field(arena, id, sc, st); }
