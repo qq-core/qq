@@ -25,7 +25,7 @@ EBREAK = 0x00100073
 OVERFLOW = 0x995CA76B  # FNV-1a tag for overflow
 MAX = 0xFFFFFFFFFFFFFFFF
 WIDTH_PROBE = 1 << 32
-WIDTH_EXPECTED = 0x2323432323
+WIDTH_EXPECTED = 0x333423432323
 
 CHECKED_ADD = """\
 _checked_add(a,b uint) uint!overflow:
@@ -35,18 +35,20 @@ _checked_add(a,b uint) uint!overflow:
 """
 
 PROGRAM = f"""const INPUT = {INPUT:#x}
-const ABOVE_WORD = {WIDTH_PROBE:#x}
+const LAST_WORD = {WIDTH_PROBE - 1:#x}
 
 _word_patterns(raw uint) uint:
  u=raw as u32
  s=raw as i32
  a=match u:
-  ABOVE_WORD|4294967297|4294967298..=4294967299: 1
-  -1|-3..=-1: 2
+  4294967298..=4294967299: 1
+  -3..=-1: 2
+  LAST_WORD: 4
   0..4294967297: 3
   _: 7
  b=match s:
-  -4294967296|2147483648..=2147483650: 0x10
+  2147483648..=2147483650: 0x10
+  -1|2147483647: 0x30
   -4294967296..=1: 0x20
   _: 0x40
  a|b
@@ -59,7 +61,7 @@ main() uint!overflow uses mem:
   return result
  if a>>32==1:
   result=0
-  for i,offset in [0,1,2,0x8000_0000,0xffff_ffff]: result|=_word_patterns(a+offset)<<(8*i)
+  for i,offset in [0,1,2,0x8000_0000,0xffff_ffff,0x7fff_ffff]: result|=_word_patterns(a+offset)<<(8*i)
   return result
  _checked_add(a,1)?
 """
@@ -161,7 +163,26 @@ def check_initializer(compiler, emulator, work, profile):
         print(f"PASS {profile} QEMU initializer success, caught outer error and argument overflow trap 0x11")
 
 
+def check_word_points(compiler, work):
+    # A point must fit its type. A range can extend past either end.
+    source = work / "points.qq"
+    source.write_text("""const ABOVE_WORD = 0x1_0000_0000
+unsigned(x u32) uint: match x {
+ ABOVE_WORD: 1
+ 4294967297: 2
+ -1: 3
+ _: 0
+}
+signed(x i32) uint: match x { -4294967296: 1, _: 0 }
+""")
+    result = subprocess.run([compiler, "check", "--json", source], capture_output=True, timeout=30)
+    require(result.returncode == 1 and not result.stderr, result)
+    errors = json.loads(result.stdout)["errors"]
+    require([(e["line"], e["code"]) for e in errors] == [(n, "E116") for n in (3, 4, 5, 8)], errors)
+
+
 def check(compiler, emulator, work):
+    check_word_points(compiler, work)
     source, image, receipt = work / "checked.qq", work / "image.bin", work / "image.json"
     source.write_text(PROGRAM)
     build = [compiler, "build", "--freestanding", "-t", TARGET, source]
