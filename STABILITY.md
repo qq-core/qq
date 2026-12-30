@@ -45,27 +45,28 @@ This document defines the stability tiers, machine-readable JSON schemas, persis
 
 ## Standard Library Module Status
 
-Each public module in `std/` has an API stability tier. These tiers describe API stability, not implementation-audit completion. Passing an implementation audit does not freeze an API. Files whose names start with `_` are internal.
+Each public module in `std/` has an API stability tier. The tier is independent of audit coverage. Files whose names start with `_` and files with no public declarations are internal.
 
 | Tier | Modules | Verification baseline |
 | --- | --- | --- |
-| `Stable v0.7+` | `bytes`, `cell`, `errors`, `io`, `iter`, `map`, `mem`, `os`, `path`, `str`, `str_float`, `str_hex`, `str_int`, `str_scan`, `vec` | Cross-backend strict-borrow tests and the core `std` checks |
-| `Evolving` | `async`, `box`, `channel`, `collections`, `context`, `map_hash`, `map_iter`, `opt`, `owned_map`, `owned_set`, `par`, `sort`, `sort_radix`, `sync`, `sync_pool` | Ownership checks, [optional payload borrows](tests/qq/opt_owner.qq), [shared-channel coverage](tests/qq/shared_chan.qq) and [threaded stress tests](bench/torture_tsan.py) |
-| `Evolving` | `bufio`, `cli`, `fs`, `fs_at`, `fs_ops`, `fs_walk`, `glob`, `kv`, `mock`, `net`, `signal`, `time` | I/O limits, [signal handling](bench/test_signal.py), [filesystem traversal](bench/test_fs_traversal.py) and [recovery tests](bench/test_kv_recovery.py) |
+| `Stable v0.7+` | `bytes`, `cell`, `errors`, `io`, `iter`, `map`, `mem`, `os`, `path`, `str`, `str_float`, `vec` | Cross-backend strict-borrow tests and the core `std` checks |
+| `Evolving` | `async`, `box`, `channel`, `collections`, `context`, `map_iter`, `opt`, `owned_map`, `owned_set`, `par`, `sort`, `sync`, `sync_pool` | Ownership checks, [optional payload borrows](tests/qq/opt_owner.qq), [shared-channel coverage](tests/qq/shared_chan.qq) and [threaded stress tests](bench/torture_tsan.py) |
+| `Evolving` | `bufio`, `cli`, `fs`, `fs_walk`, `glob`, `kv`, `mock`, `net`, `signal`, `time` | I/O limits, [signal handling](bench/test_signal.py), [filesystem traversal](bench/test_fs_traversal.py) and [recovery tests](bench/test_kv_recovery.py) |
 | `Evolving` | `net_udp` | [Packet boundaries, truncation, cancellation and multicast](tests/qq/net_udp.qq) |
 | `Evolving` | `aead`, `crypto`, `decimal`, `ed25519`, `pq`, `rand`, `sha3`, `sha512`, `uuid`, `x25519` | Test vectors, input bounds and error handling |
-| `Evolving` | `csv`, `encoding`, `gzip`, `gzip_enc`, `gzip_tables`, `html`, `html_scan`, `json`, `json_builder`, `json_ext`, `json_pull`, `json_view`, `png`, `regex`, `regex_ext`, `regex_glob`, `regex_lines`, `serde`, `serde_map`, `serde_view`, `tar`, `template`, `template_compile`, `template_html`, `toml`, `toml_idx`, `toml_scalar`, `unicode`, `xml`, `xml_decl`, `xml_name`, `yaml`, `yaml_idx`, `zip` | Resource limits, malformed inputs, [streaming gzip checks](bench/apps/gzip/test_cli.py) and [bounded parser fuzzing](bench/fuzz_tier3_parsers.py) |
+| `Evolving` | `csv`, `encoding`, `gzip`, `gzip_enc`, `html`, `json`, `json_builder`, `json_ext`, `json_pull`, `json_view`, `png`, `regex`, `regex_ext`, `regex_lines`, `serde`, `serde_map`, `serde_view`, `tar`, `template`, `toml`, `unicode`, `xml`, `xml_decl`, `yaml`, `zip` | Resource limits, malformed inputs, [streaming gzip checks](bench/apps/gzip/test_cli.py) and [bounded parser fuzzing](bench/fuzz_tier3_parsers.py) |
 | `Evolving` | `deflate` | [Incremental zlib and raw DEFLATE checks](tests/qq/deflate.qq) |
 | `Evolving` | `ws_session` | [WebSocket frame and close handling](tests/qq/ws_session.qq) |
 | `Evolving` | `tls_io` | [Nonblocking TLS records and shutdown checks](tests/qq/tls_io.qq) |
 | `Evolving` | `ws_io` | [TCP](tests/qq/ws_session_tcp.qq) and [TLS](tests/qq/ws_session_poll_tls.qq) WebSocket transport checks |
-| `Evolving` | `cookies`, `dns`, `dns_name`, `h2`, `h2_hdr`, `hpack`, `http`, `http_frame`, `http_host`, `http_tls`, `http_wire`, `multipart`, `tls`, `tls13`, `tls_hs`, `tls_net`, `url`, `ws`, `ws_wire` | Framing, resource limits, [TLS WebPKI validation](bench/test_tls_webpki.py) and [protocol fuzzing](bench/fuzz_wave2b_proto.py) |
+| `Evolving` | `cookies`, `dns`, `dns_name`, `h2`, `hpack`, `http`, `http_frame`, `http_tls`, `http_wire`, `multipart`, `tls`, `tls13`, `tls_net`, `url`, `ws`, `ws_wire` | Framing, resource limits, [TLS WebPKI validation](bench/test_tls_webpki.py) and [protocol fuzzing](bench/fuzz_wave2b_proto.py) |
 | `Evolving` | `log`, `math`, `math3d`, `math_f32`, `stats`, `testing` | Cross-backend tests and boundary values |
 | `Evolving` | `gfx`, `ui`, `web`, `webaudio`, `webaudio_abi`, `webgl`, `webgl_abi`, `webgl_const`, `window` | Headless rendering and [browser tests](bench/web_features.py) |
 | `Evolving` | `alloc` | [Arena alignment, exhaustion and fixed-capacity vector tests](tests/qq/bounded_alloc.qq) |
-| `Evolving` | `metal`, `window_macos` | Native resource lifetimes, window teardown and buffer growth limits |
+| `Evolving` | `metal` | Native resource lifetimes, window teardown and buffer growth limits |
 | `Evolving` | `html_cursor` | [Cursor tests](tests/qq/html_cursor.qq) cover resuming inside `title` and `textarea` |
 | `Evolving` | `zstd` | [Frame, dictionary and decoded-byte limit checks](tests/qq/zstd.qq) |
+| `Internal` | `fs_at`, `fs_ops`, `gzip_tables`, `h2_hdr`, `html_scan`, `http_host`, `map_hash`, `regex_glob`, `sort_radix`, `str_hex`, `str_int`, `str_scan`, `template_compile`, `template_html`, `tls_hs`, `toml_idx`, `toml_scalar`, `window_macos`, `xml_name`, `yaml_idx` | Package helpers with no public declarations. Check a file with `qq sigs --pub --no-deps std/fs_at.qq`. |
 
 [`std/context`](std/context.qq) shares cancellation state across `Context.clone()` and worker threads. `with_cancel` adds a cancellation scope. A child observes cancellation of its parent. Cancelling the child leaves its parent and siblings alone. `wait_cancelled()` only waits for cancellation. Use `done()` or `err()` to include deadline expiry.
 
@@ -360,8 +361,9 @@ Use `qq test --json` to see every case. Check `skipped` before `ok`. A skipped c
 
 ## Reserved vs Contextual Keywords (`Stable v0.7+`)
 
-- **Reserved keywords (31 total, exact parity across `selfhost/src/lex.qq` and `src/lexer/token.rs`):** `as`, `break`, `catch`, `const`, `continue`, `defer`, `elif`, `else`, `enum`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `iface`, `import`, `in`, `match`, `mut`, `none`, `packed`, `pub`, `return`, `struct`, `test`, `true`, `trust`, `type`, `uses`, `while`. Reserved keywords cannot be used as identifiers.
-- **Contextual keywords (usable as normal identifiers outside their syntactic positions):**
+- **Reserved keywords** cannot be used as names. The 30 reserved words are `as`, `break`, `catch`, `const`, `continue`, `defer`, `elif`, `else`, `enum`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `iface`, `import`, `in`, `match`, `mut`, `none`, `pub`, `return`, `struct`, `test`, `true`, `trust`, `type`, `uses` and `while`.
+- **Contextual keywords** can be used as names outside the constructs below.
+  - `packed` is a keyword just before `struct` on the same line. You can write `packed struct Header: tag byte, size u32` and still name a variable `packed`.
   - `req` and `ens` mark preconditions and postconditions on function or extern headers or at the start of the body. `inv` marks loop invariants on `while` and `for`. You can also use all three as variable, parameter, struct field, enum payload, function, and method names.
   - `use` introduces a scoped binding in `use x = expr` and exposes parameter fields in `f(use p Point)`. In a parameter list, `use S` still names a parameter `S` of default type `uint`. Write `use: Point` for a parameter named `use`.
   - `pkg` marks package visibility before a top-level declaration or a struct field. It remains an ordinary identifier elsewhere, including `pkg(...)`, `pkg.method(...)` and typed constants named `pkg`. Use `mmio` as an effect name in a `uses` list.
