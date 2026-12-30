@@ -302,3 +302,37 @@ test "TLS handshake reader consumes legal protected and plaintext bodies":
  rejected=false
  _,_=records.read_rec_buf(&receiver,tls13.MAX_CIPHERTEXT,&out,dl) !badrec {rejected=true;(0,0)} !eof {(0,0)}
  assert(rejected&&out.len==5+body.len&&out.as_str()[out.len-1]==42)
+
+test "TLS handshake bounds plaintext independently and publishes only complete records":
+ use ln=net.listen("127.0.0.1",0)?
+ use out=str.buf_from("prior")
+ dl=net.deadline_after(5000)?
+ body byte[tls13.MAX_PLAINTEXT]
+ body[body.len-1]=42
+ for oversized in [true,false]:
+  sender=net.connect("127.0.0.1",ln.port()?)?
+  use receiver=ln.accept()?
+  header=if oversized: "\x16\x03\x03\x40\x01" else: "\x16\x03\x03\x40\x00"
+  assert(sender.write_str(header)?==5)
+  if !oversized: assert(sender.write_str(body[..] as str)?==body.len)
+  sender.close()
+  rejected=false
+  ct,n=records.read_rec_buf(&receiver,tls13.MAX_CIPHERTEXT,&out,dl) !badrec {
+   rejected=true
+   (0,0)
+  }
+  if oversized: assert(rejected&&out.as_str()=="prior")
+  else:
+   assert(!rejected&&ct==tls13.CT_HANDSHAKE&&n==body.len)
+   assert(out.as_str()[..5]==header&&out.as_str()[5..]==body[..] as str)
+ sender=net.connect("127.0.0.1",ln.port()?)?
+ use receiver=ln.accept()?
+ assert(sender.write_str(_MAX_PROTECTED_HEADER)?==5)
+ assert(sender.write_str(body[..2049] as str)?==2049)
+ sender.close()
+ short=false
+ _,_=records.read_rec_buf(&receiver,tls13.MAX_CIPHERTEXT,&out,dl) !eof {
+  short=true
+  (0,0)
+ }
+ assert(short&&out.len==5+body.len&&out.as_str()[5..]==body[..] as str)

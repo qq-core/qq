@@ -186,6 +186,7 @@ _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,flight _tls_cl
  recs=0
  while !flight.complete():
   recs+=1;if recs>32 {fail badrec}
+  rec.clear()
   rct,rl=_tls_stream.read_rec_buf(&conn,tls13.MAX_CIPHERTEXT,&rec,dl)?
   if rct==tls13.CT_CHANGE_CIPHER {_tls_stream.discard_compat_ccs(rec.as_str(),hs_buf.len())?;continue}
   if rct!=tls13.CT_APP_DATA: fail badrec
@@ -290,6 +291,7 @@ _server_finish_deadline(conn net.TcpStream,hs *ServerHandshake,
  pt byte[_REC_PT_CAP]
  while true:
   recs+=1;if recs>32 {fail badrec}
+  rec.clear()
   rct,rl=_tls_stream.read_rec_buf(&conn,tls13.MAX_CIPHERTEXT,&rec,dl)?
   if rct==tls13.CT_CHANGE_CIPHER {_tls_stream.discard_compat_ccs(rec.as_str(),hs_buf.len())?;continue}
   if rct!=tls13.CT_APP_DATA: fail badrec

@@ -1,6 +1,7 @@
 /// Bounded TLS record processing for handshakes, blocking streams and polling.
 /// The transport stays with `std/tls_net` or the adapter in `std/tls_io`.
 
+import std/_core_unsafe: append_zeroes
 import std/bytes: read_u16_be,read_u24_be,copy_slice
 import std/crypto
 import std/_tls_record
@@ -24,11 +25,19 @@ read_rec_buf(conn *net.TcpStream,max_len uint,out *str.Buf,dl uint) (byte,uint)!
  if ct!=tls13.CT_APP_DATA&&read_u16_be(header,1)<0x0300: fail badrec
  rl=if ct==tls13.CT_APP_DATA: _tls_record.protected_body_len(header)? else: read_u16_be(header,3)
  if rl==0||rl>max_len: fail badrec
- out.clear();out.reserve(5+rl);out.push(header)
- chunk byte[2048];rem=rl
- while rem>0:
-  take=if rem>2048: 2048 else: rem
-  conn.read_exact_deadline(chunk[..take],dl)?;out.push(chunk[..take] as str);rem-=take
+ // RFC 8446 §5.1 also bounds plaintext when the caller allows larger protected records.
+ if ct!=tls13.CT_APP_DATA&&rl>tls13.MAX_PLAINTEXT: fail badrec
+ // Stage the body after the last complete record, then replace it only on success.
+ start=out.len
+ out.reserve(5+rl)
+ out.push(header)
+ append_zeroes(out,rl)
+ complete=false
+ defer {if !complete: out.truncate(start)}
+ // The header read lets us try the body once before polling again.
+ conn.read_after_poll(out[start+5..],dl,net.POLL_IN,true)?==rl else eof
+ out.drain_prefix(start)
+ complete=true
  (ct,rl)
 
 // Reads one complete plaintext TLS handshake message (`htype`) across one or more handshake records.
@@ -43,6 +52,7 @@ _read_plain_hs(conn *net.TcpStream,htype byte,out *str.Buf,
  dl uint,allow_ccs bool)!net|eof|badrec|badtls uses io alloc net:
  out.clear();rec=str.buf_new();skips=0;recs=0
  while true:
+  rec.clear()
   ct,rl=read_rec_buf(conn,tls13.MAX_PLAINTEXT,&rec,dl)?
   if ct!=tls13.CT_HANDSHAKE:
    skips=_skip_plain_hs_record(ct,rec.as_str(),out.len,allow_ccs,skips)?
