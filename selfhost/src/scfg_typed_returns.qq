@@ -1,12 +1,13 @@
 /// Map each field of a returned record to its formal input.
-import scfg_sum_util: is_view_ty
+import scfg_sum_util: is_view_ty,is_scalar_ty
+import drop_plan
 import ast.*;import tys.*;import std/vec;import scfg_ir.*;import scfg_typed_path.*
 
 struct Binding: local,start,end uint
 pkg struct Origin: slot,ty uint,path ScfgTypedPath
 pkg struct RecordMap:
  rows Vec<Origin>
- start uint
+ start,calls uint
 
 pkg RecordMap.close() uses alloc: rows.close()
 
@@ -49,7 +50,7 @@ _value(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals const *Vec<Binding>,out
    if !_value(sm,fid,field.val,slot.ty,typed_path_field(path,slot.index),locals,out): return false
   return true
  if e.kind==EK_STR: return ty==T_STR
- if e.kind==EK_CALL: return _empty(sm,id)
+ if e.kind==EK_CALL: return _forward(sm,fid,id,ty,path,locals,out)
  pos=typed_expr_place(sm,fid,id)
  if pos.path.unknown||pos.path.len!=0||pos.address: return false
  if pos.slot==NO:
@@ -69,10 +70,36 @@ _value(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals const *Vec<Binding>,out
  out.rows.push(Origin{slot=pos.slot =ty =path})
  true
 
-// Only fresh bindings precede the return. A replacement or alternate exit needs a join.
+// A helper returns fields relative to its own formal slots. Resolve each slot
+// through the call's argument order and then through the enclosing bindings.
+_forward(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals const *Vec<Binding>,out *RecordMap) bool uses alloc:
+ count=sm.ctx.exprs[id].ival
+ if count==0: return _empty(sm,id)
+ if !sm.drops.cutover||out.calls>=8||count>62||sm.tys[ty].kind!=K_STRUCT: return false
+ inner=_direct(sm,id)
+ if inner==NO: return false
+ f=sm.fns[inner]
+ if f.par_n!=count||f.erased_helper||drop_plan.fn_has_drops(sm,inner): return false
+ for i..count:
+  p=sm.fparams[f.par_s+i];arg=sm.call_arg(id,i)
+  if p.has_def||arg>=sm.einfo.len||sm.einfo[arg].ty!=p.ty||!_inert(sm,arg): return false
+  if !sm.is_ptr(p.ty)&&!sm.is_slice_like(p.ty)&&!is_scalar_ty(sm,p.ty): return false
+ // Charge the whole expansion, including sibling calls, to one budget.
+ use result=RecordMap{calls=out.calls+1}
+ if !_collect(sm,inner,ty,&result): return false
+ out.calls=result.calls
+ for i in result.start..result.rows.len:
+  row=result.rows[i]
+  arg=sm.call_arg(id,row.slot-1)
+  if !_value(sm,fid,arg,row.ty,typed_path_append(path,row.path),locals,out): return false
+ true
+
 pkg collect(sm *Sema,eid,ty uint,out *RecordMap) bool uses alloc:
  fid=_direct(sm,eid)
- if fid==NO: return false
+ fid!=NO&&_collect(sm,fid,ty,out)
+
+// Only fresh bindings precede the return. A replacement or alternate exit needs a join.
+_collect(sm *Sema,fid,ty uint,out *RecordMap) bool uses alloc:
  f=sm.fns[fid]
  if f.ret!=ty||f.par_n>62: return false
  use locals=vec.new<Binding>()
