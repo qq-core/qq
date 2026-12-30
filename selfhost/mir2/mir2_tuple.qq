@@ -1,0 +1,182 @@
+/// Eliminate a private record temporary when the caller only reads
+/// scalar fields of a pure helper. Evaluate every argument as before.
+import ir.*
+import types: integer_or_bool,scalar_type
+import storage: Storage,RECORD
+import signatures: Signatures,BY_VALUE
+import verify
+import mir2_flow: word
+import mir2_rewrite: Writer,writer
+import std/vec
+import std/mem
+
+struct Fields:
+ source,result Vec<uint>
+ ids Vec<uint>
+ call,budget uint
+
+Fields.close() uses alloc:
+ source.close()
+ result.close()
+ ids.close()
+
+// A load observes the last assignment at that point. Require a single
+// returned record, with no later writes after the captured snapshot.
+Fields.analyze(m const *Mir) bool uses alloc:
+ b=m.blocks[0]
+ if b.term.kind!=RET||b.term.value+1!=b.end: return false
+ value=m.code[b.term.value]
+ if value.op!=CAPTURE||m.code[value.x].op!=PLACE_ROOT: return false
+ root=m.places[m.code[value.x].x].root
+ use local=vec.filled<uint>(m.slots.len,~0)
+ for i in 0..b.term.value:
+  v=m.code[i]
+  source[i]=i
+  match v.op:
+   PLACE_ROOT: {}
+   PLACE_FIELD:
+    p=m.places[v.x]
+    if p.root!=root||m.code[p.base].op!=PLACE_ROOT: return false
+   ZERO:
+    if m.places[m.code[v.x].x].root!=root: return false
+    for j in 0..result.len: result[j]=~0
+   STORE:
+    base=m.code[v.x]
+    p=m.places[base.x]
+    if base.op==PLACE_ROOT: local[p.root]=source[v.y]
+    elif base.op==PLACE_FIELD: result[p.item]=source[v.y]
+    else: return false
+   LOAD:
+    base=m.code[v.x]
+    if base.op!=PLACE_ROOT: return false
+    src=local[m.places[base.x].root]
+    if src==~0: return false
+    source[i]=src
+   UMULH: {}
+   _:
+    if !word(m,v)||v.op in CALL,DIV,REM: return false
+ true
+
+// Reuse an expression only for the same call instruction. Its arguments
+// have already been evaluated, including any caller-side traps.
+Fields.emit(helper const *Mir,id uint,out *Mir) ?uint uses alloc:
+ k=source[id]
+ if ids[k]!=~0: return ids[k]
+ if budget==0: return none
+ budget--
+ v=helper.code[k]
+ if v.op!=LIT:
+  x=emit(helper,v.x,out) else: return none
+  v.x=x
+  if v.op!=INT_CAST:
+   y=emit(helper,v.y,out) else: return none
+   v.y=y
+ ids[k]=out.add(v)
+ ids[k]
+
+Fields.read(m const *Mir,helper const *Mir,site,field uint,w const *Writer,out *Mir) ?uint uses alloc:
+ if site!=call:
+  call=site
+  span=m.calls[m.code[site].x].args
+  for i in 0..span.count: ids[i]=w.ids[m.args[span.first+i]]
+  for i in span.count..ids.len: ids[i]=~0
+ id=result[field]
+ if id==~0: return none
+ emit(helper,id,out)
+
+// Only the local copy of a call result can disappear. Never infer that
+// the same temporary still holds that result on entry to another block.
+_rewrite(m const *Mir,helper const *Mir,callee uint,f *Fields,out *Mir) bool uses alloc:
+ use slots=vec.filled<uint>(m.slots.len,~0)
+ use copies=vec.filled<uint>(m.slots.len,~0)
+ for i,ty in m.slots:
+  if ty==helper.result: continue
+  if !integer_or_bool(scalar_type(ty)): return false
+  slots[i]=out.slot(ty)
+ use w=writer(m,out)
+ reads=0
+ for b in m.blocks:
+  t=b.term
+  if !(t.kind in RET,JUMP,BRANCH,TRAP): return false
+  block=out.start([])
+  out.blocks[block].params=b.params
+  w.args.clear()
+  for slot in m.init_slots[b.init.first..b.init.first+b.init.count]:
+   if slots[slot]!=~0: w.args.push(slots[slot])
+  out.set_init(block,w.args[..])
+  for id in b.first..b.end:
+   v=m.code[id]
+   match v.op:
+    CALL:
+     c=m.calls[v.x]
+     if c.callee!=callee||c.borrow_fact!=none||c.borrows.count!=0: return false
+     continue
+    COPY:
+     if m.code[v.y].op!=CALL||m.code[v.x].op!=PLACE_ROOT: return false
+     copies[m.places[m.code[v.x].x].root]=v.y
+     continue
+    PLACE_ROOT:
+     p=m.places[v.x]
+     if slots[p.root]==~0: continue
+     p.root=slots[p.root]
+     w.ids[id]=out.place(v.op,p,v.loc)
+    PLACE_FIELD:
+     p=m.places[v.x]
+     if m.code[p.base].op!=PLACE_ROOT||slots[p.root]!=~0: return false
+     continue
+    LOAD:
+     src=m.code[v.x]
+     if src.op==PLACE_FIELD:
+      p=m.places[src.x]
+      site=copies[p.root]
+      if site==~0||site<b.first: return false
+      value=f.read(m,helper,site,p.item,&w,out) else: return false
+      w.ids[id]=value
+      reads++
+      continue
+     v.x=w.ids[v.x]
+     w.ids[id]=out.add(v)
+    VIEW_ARG: w.ids[id]=out.view(v.op,m.views[v.x],v.loc)
+    VIEW_LEN:
+     v.x=w.ids[v.x]
+     w.ids[id]=out.add(v)
+    PLACE_INDEX:
+     p=m.places[v.x]
+     if m.code[p.base].op!=VIEW_ARG: return false
+     p.base=w.ids[p.base]
+     p.item=w.ids[p.item]
+     w.ids[id]=out.place(v.op,p,v.loc)
+    STORE:
+     if m.code[v.x].op!=PLACE_ROOT: return false
+     value=w.emit(m,out,v)
+     w.ids[id]=value
+    _:
+     if !word(m,v)&&v.op!=UMULH: return false
+     value=w.emit(m,out,v)
+     w.ids[id]=value
+  if t.kind in RET,BRANCH: t.value=w.ids[t.value]
+  if t.kind in JUMP,BRANCH: t.yes=w.transfer(m,out,t.yes,t.yes.target)
+  if t.kind==BRANCH: t.no=w.transfer(m,out,t.no,t.no.target)
+  out.finish(block,t)
+ reads!=0
+
+/// The helper must be the actual definition of callee in this program.
+/// Both bodies use the same verified signature table and nominal layouts.
+project(m const *Mir,fid uint,helper const *Mir,callee uint,table const *Signatures,
+ layouts const *Storage) ?Mir uses alloc:
+ if fid==callee||m.calls.len==0||m.fallible||!integer_or_bool(scalar_type(m.result)): return none
+ if helper.blocks.len!=1||helper.code.len>48||helper.fallible||helper.calls.len!=0: return none
+ if callee>=table.entries.len||verify.check_body(helper,table,callee,layouts)!=none: return none
+ decl=table.entries[callee].params
+ for i in decl.first..decl.first+decl.count:
+  if table.param_modes[i]!=BY_VALUE||!integer_or_bool(scalar_type(table.param_types[i])): return none
+ l=layouts.lookup(helper.result) else: return none
+ if l.kind!=RECORD||l.fields.count>8: return none
+ use f=Fields{source=vec.zeros<uint>(helper.code.len) result=vec.filled<uint>(l.fields.count,~0)
+  ids=vec.zeros<uint>(helper.code.len) call=~0 budget=64}
+ if !f.analyze(helper)||verify.check_body(m,table,fid,layouts)!=none: return none
+ use out=Mir{}
+ if !_rewrite(m,helper,callee,&f,&out)||verify.check_body(&out,table,fid)!=none: return none
+ next=Mir{}
+ mem.swap(&out,&next)
+ next

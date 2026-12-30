@@ -1,0 +1,103 @@
+import ir.*
+import types: U64
+import storage: Storage
+import signatures
+import verify
+import mir2_tuple
+import std/vec
+
+_at(line uint) SourceLoc: SourceLoc{=line col=1}
+
+_field(m *Mir,slot,index uint) uint uses alloc:
+ root=m.root(slot)
+ m.place(PLACE_FIELD,Place{root=slot ty=U64 base=root item=index},_at(4))
+
+// Spill both parameters. Reassign one after loading it and before
+// computing the second field. The first read must keep the old value.
+_pair(record uint,op byte,flip bool) Mir uses alloc:
+ m=Mir{result=record}
+ b=m.start([U64,U64])
+ left=m.slot(U64)
+ right=m.slot(U64)
+ dst=m.slot(record)
+ p0=m.root(left)
+ p1=m.root(right)
+ p2=m.root(dst)
+ _=m.add(Inst{op=STORE x=p0 y=0})
+ _=m.add(Inst{op=STORE x=p1 y=1})
+ _=m.add(Inst{op=ZERO x=p2})
+ x=m.add(Inst{op=LOAD ty=U64 x=p0})
+ y=m.add(Inst{op=LOAD ty=U64 x=p1})
+ high=m.add(Inst{=op ty=U64 =x =y loc=_at(7)})
+ hi=_field(&m,dst,flip as uint)
+ _=m.add(Inst{op=STORE x=hi y=high})
+ _=m.add(Inst{op=STORE x=p0 y=y})
+ low=m.add(Inst{op=MUL ty=U64 =x =y})
+ lo=_field(&m,dst,(!flip) as uint)
+ _=m.add(Inst{op=STORE x=lo y=low})
+ captured=m.capture(p2)
+ m.finish(b,Term{kind=RET value=captured})
+ m
+
+_caller(record,which uint,clear bool) Mir uses alloc:
+ m=Mir{result=U64}
+ b=m.start([U64,U64])
+ tmp=m.slot(record)
+ temp=m.root(tmp)
+ total=0
+ for i in 0..2:
+  z=m.call(1,record,[total,1],_at(12+i))
+  _=m.add(Inst{op=COPY x=temp y=z})
+  if clear: _=m.add(Inst{op=ZERO x=temp})
+  p=_field(&m,tmp,which)
+  total=m.add(Inst{op=LOAD ty=U64 x=p})
+ m.finish(b,Term{kind=RET value=total})
+ m
+
+_eval(m const *Mir,a,b uint) uint uses alloc panic:
+ use values=vec.zeros<uint>(m.code.len)
+ values[0]=a
+ values[1]=b
+ for i in 2..m.code.len:
+  v=m.code[i]
+  values[i]=match v.op:
+   UMULH: umulh(values[v.x],values[v.y])
+   MUL: values[v.x]*values[v.y]
+   _: trap()
+ values[m.blocks[0].term.value]
+
+test "each projected field uses the correct call arguments and stored expression":
+ use layouts=Storage{}
+ record=layouts.record([U64,U64]) else: trap()
+ use table=signatures.new(2)
+ table.define(0,[U64,U64],U64)
+ table.define(1,[U64,U64],record)
+ for flip in [false,true]:
+  use pair=_pair(record,UMULH,flip)
+  assert(verify.check_body(&pair,&table,1,&layouts)==none)
+  for which in 0..2:
+   use caller=_caller(record,which,false)
+   assert(verify.check_body(&caller,&table,0,&layouts)==none)
+   use body=mir2_tuple.project(&caller,0,&pair,1,&table,&layouts) else: trap()
+   assert(verify.check_body(&body,&table,0)==none)
+   high=(which==flip as uint)
+   assert(body.code.len==4&&body.calls.len==0&&body.slots.len==0)
+   for v in body.code[2..]: assert(v.op==(if high: UMULH else: MUL))
+   for x in [0,1,37,0x8000_0000_0000_0000,~0]:
+    for y in [0,1,0x7fff_ffff_ffff_ffff,~0]:
+     want=if high: umulh(umulh(x,y),y) else: x*y*y
+     assert(_eval(&body,x,y)==want)
+
+test "unused trapping values and overwritten copies cannot be projected away":
+ use layouts=Storage{}
+ record=layouts.record([U64,U64]) else: trap()
+ use table=signatures.new(2)
+ table.define(0,[U64,U64],U64)
+ table.define(1,[U64,U64],record)
+ for op in [DIV,REM,UMULH]:
+  use helper=_pair(record,op,false)
+  use caller=_caller(record,1,op==UMULH)
+  assert(verify.check_body(&helper,&table,1,&layouts)==none)
+  assert(verify.check_body(&caller,&table,0,&layouts)==none)
+  use body=mir2_tuple.project(&caller,0,&helper,1,&table,&layouts) else: continue
+  trap()
