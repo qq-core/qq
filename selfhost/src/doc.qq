@@ -25,60 +25,18 @@ fmt_fn_decl(sm *tys.Sema,mi uint,dl Decl,sb *Buf,only_pub bool=true) bool uses a
  if fid==NO { fmt_ast_fn_to(sm.ctx,fd,sb,true); return true }
  f=sm.fns[fid]
  if f.is_test||f.is_priv||f.is_mono: return false
+ declaration_tags(sm,fd,&f)
  fmt_fn_sig_to(sm,f,sb,true)
  true
 
 format_doc_opts(sm *tys.Sema, no_deps, no_std bool, root_files *Vec<str>, as_html bool) Buf uses alloc mem io:
  doc_pages.format(sm,no_deps,no_std,root_files,as_html)
 
-// --- Fast AST-only trust scan and `sigs --no-deps` ---
-
-_t_if(ctx const *Ctx, id, d uint, m *uint):
- if id >= ctx.ifs.len || *m == 3: return
- df = ctx.ifs[id]; _t_e(ctx, df.cond, d + 1, m); _t_ss(ctx, df.th_s, df.th_n, d + 1, m)
- for i..df.el_n { el = ctx.elifs[df.el_s + i]; _t_e(ctx, el.cond, d + 1, m); _t_ss(ctx, el.b_s, el.b_n, d + 1, m) }
- _t_ss(ctx, df.eb_s, df.eb_n, d + 1, m)
-
-_t_ss(ctx const *Ctx, s, n, d uint, m *uint):
- if d > 256 || *m == 3: return
- for i..n:
-  if *m == 3: return
-  st = ctx.stmts[ctx.ids[s + i]]; k = st.kind
-  if k == SK_TRUST { *m = *m | (if st.flag: 3 else: 1); _t_ss(ctx, st.a, st.b, d + 1, m) }
-  elif k == SK_IF: _t_if(ctx, st.a, d + 1, m)
-  elif k == SK_WHILE { _t_e(ctx, st.a, d + 1, m); _t_ss(ctx, st.b, st.c, d + 1, m) }
-  elif k in SK_FOR_RANGE, SK_FOR_ITER:
-   _t_e(ctx, st.a, d + 1, m); _t_e(ctx, st.b, d + 1, m)
-   if k == SK_FOR_RANGE: _t_e(ctx, st.filter, d + 1, m)
-   _t_ss(ctx, st.c, st.d, d + 1, m)
-  elif k == SK_MATCH { _t_e(ctx, st.a, d + 1, m); for j..st.c { _t_ss(ctx, ctx.arms[st.b + j].b_s, ctx.arms[st.b + j].b_n, d + 1, m) } }
-  elif k == SK_DEFER: _t_ss(ctx, st.a, st.b, d + 1, m)
-  elif k in SK_ASSIGN,SK_GUARD {_t_e(ctx,st.a,d+1,m);_t_e(ctx,st.c,d+1,m)}
-  elif k == SK_DECL: _t_e(ctx, st.b, d + 1, m)
-  elif k in SK_EXPR,SK_INCDEC,SK_WITH,SK_USE,SK_RETURN,SK_FAIL: _t_e(ctx,st.a,d+1,m)
-  elif k == SK_UNPACK: _t_e(ctx, st.c, d + 1, m)
-
-_t_e(ctx const *Ctx, id, d uint, m *uint):
- if id == NO || id >= ctx.exprs.len || d > 256 || *m == 3: return
- ex = ctx.exprs[id]; k = ex.kind
- if k == EK_TRUST { *m = *m | (if ex.flag: 3 else: 1); _t_ss(ctx, ex.a, ex.b, d + 1, m) }
- elif k == EK_UNARY || k == EK_CAST: _t_e(ctx, ex.b, d + 1, m)
- elif k == EK_BINARY { _t_e(ctx, ex.b, d + 1, m); _t_e(ctx, ex.c, d + 1, m) }
- elif k == EK_INDEX || k == EK_COALESCE { _t_e(ctx, ex.a, d + 1, m); _t_e(ctx, ex.b, d + 1, m) }
- elif k in EK_ADDROF, EK_DEREF, EK_TRY, EK_FIELD, EK_GENERIC_REF: _t_e(ctx, ex.a, d + 1, m)
- elif k == EK_SLICE { _t_e(ctx, ex.a, d + 1, m); _t_e(ctx, ex.b, d + 1, m); _t_e(ctx, ex.c, d + 1, m) }
- elif k == EK_CALL { _t_e(ctx, ex.a, d + 1, m); for i..ex.ival { _t_e(ctx, ctx.cargs[ex.d + i].val, d + 1, m) } }
- elif k == EK_FSTR { for i..ex.c { pe = ctx.ids[ex.a + i]; if pe != NO: _t_e(ctx, pe, d + 1, m) } }
- elif k == EK_CHAINED || k == EK_ARRAY { for i..ex.b { _t_e(ctx, ctx.ids[ex.a + i], d + 1, m) } }
- elif k == EK_IN { _t_e(ctx, ex.a, d + 1, m); for i..ex.c { _t_e(ctx, ctx.ids[ex.b + i], d + 1, m) } }
- elif k == EK_STRUCT { for i..ex.c { _t_e(ctx, ctx.lfields[ex.b + i].val, d + 1, m) } }
- elif k == EK_IF: _t_if(ctx, ex.a, d + 1, m)
- elif k == EK_MATCH { _t_e(ctx, ex.a, d + 1, m); for j..ex.c { _t_ss(ctx, ctx.arms[ex.b + j].b_s, ctx.arms[ex.b + j].b_n, d + 1, m) } }
- elif k == EK_CATCH { _t_e(ctx, ex.a, d + 1, m); for j..ex.c { _t_ss(ctx, ctx.carms[ex.b + j].b_s, ctx.carms[ex.b + j].b_n, d + 1, m) } }
- elif k == EK_LAMBDA: _t_ss(ctx, ex.c, ex.d, d + 1, m)
-
-scan_trust(ctx const *Ctx, s, n uint) uint:
- m = 0; _t_ss(ctx, s, n, 0, &m); m
+pkg declaration_tags(sm const *tys.Sema,fd FnDecl,f *tys.FnInfo) uses alloc:
+ if f.has_arena_trust: return
+ tag=audit.trust_tag(sm.ctx,fd,sm)
+ if tag!=0: f.has_trust=true
+ if tag==3: f.has_arena_trust=true
 
 // Source literals need qq escapes, including for embedded NUL and non-UTF-8 bytes.
 pkg literal_byte(sb *Buf,b,q byte):
@@ -118,7 +76,7 @@ pkg ast_result(ctx const *Ctx, id uint, sb *Buf,al ?const *find.ErrAliases=none)
 
 fmt_ast_fn_to(ctx const *Ctx, fd FnDecl, sb *Buf, keep_uint bool=false,al ?const *find.ErrAliases=none) uses alloc:
  fmt_signature(ctx, fd, sb, keep_uint, "", "",al)
- push_trust_tag(scan_trust(ctx, fd.body_s, fd.body_n), sb)
+ push_trust_tag(audit.trust_tag(ctx,fd),sb)
 
 pkg ast_errors(ctx const *Ctx,s,n,r,k uint,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
  if ea=al:
@@ -374,7 +332,7 @@ j_fn(ctx *Ctx,fd FnDecl,opts SigsOpts,sb,tmp *Buf,al ?const *find.ErrAliases=non
  types=if fd.tp_n+fd.rtp_n>0: none else: al
  _j_ast_params(ctx,fd.par_s,fd.par_n,fd.ret,sb,tmp,types)
  find.push_ast_errs_json(ctx,al,fd,sb)
- tm=scan_trust(ctx,fd.body_s,fd.body_n)
+ tm=audit.trust_tag(ctx,fd)
  if (tm & 1)!=0: sb.push(if (tm & 2)!=0: ",\"trust\":true,\"arena\":true" else: ",\"trust\":true")
  _j_ast_uses(ctx,fd.eff_s,fd.eff_n,sb)
  j_contracts(ctx,fd.req_s,fd.req_n,fd.ens_s,fd.ens_n,sb,tmp)

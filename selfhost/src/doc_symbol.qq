@@ -301,7 +301,8 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
  status
 
 _signature(sm *tys.Sema,mi,id uint,sb *Buf) uses alloc mem:
- ctx=sm.ctx;fd=ctx.fndecls[id];inferred=""
+ fd=sm.ctx.fndecls[id];inferred=""
+ tag=audit.trust_tag(sm.ctx,fd,sm)
  if fd.ret==NO:
   fid=sigs.lookup_fn_id(sm,mi,fd)
   if fid<sm.fns.len:
@@ -309,8 +310,8 @@ _signature(sm *tys.Sema,mi,id uint,sb *Buf) uses alloc mem:
    if !f.is_mono&&f.decl as uint==id+1&&tys.T_VOID<f.ret<sm.tys.len:
     closure=false
     inferred=ty_text.format(sm,f.ret,none,&closure,qualified=true)
- doc.fmt_signature(ctx,fd,sb,true,inferred,"")
- sigs.push_trust_tag(doc.scan_trust(ctx,fd.body_s,fd.body_n),sb)
+ doc.fmt_signature(sm.ctx,sm.ctx.fndecls[id],sb,true,inferred,"")
+ sigs.push_trust_tag(tag,sb)
 
 _push_methods(sm *tys.Sema,mi uint,recv str,out *Buf) uses alloc mem:
  ctx=sm.ctx;m=ctx.mods[mi];opened=false;use msig=Buf{}

@@ -111,6 +111,7 @@ _j_fns(sm *Sema, mi uint, opts SigsOpts, sb, tmp *Buf):
    j_open(sb, &sf, "fns"); doc.j_fn(sm.ctx, fd, opts, sb, tmp)
    continue
   f = sm.fns[fi]
+  doc.declaration_tags(sm,fd,&f)
   if f.is_test || f.is_priv || f.is_mono: continue
   j_open(sb, &sf, "fns"); sb.push("{\"name\":\"")
   if f.recv != NO { push_json_esc(sb, sm.recv_name(f.recv)); sb.push_byte('.') }

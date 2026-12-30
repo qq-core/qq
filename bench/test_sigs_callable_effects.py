@@ -5,6 +5,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -255,6 +256,105 @@ def check_serve_aliases(qq, root, std):
             raise AssertionError(live)
 
 
+def doc_signatures(qq, source, tags):
+    names = [f"std/{source.stem}.{name}" for name in tags]
+    proc = subprocess.run([qq, "doc", *names], env=dict(os.environ, QQ_STD=str(source.parent)),
+                          cwd=source.parent, capture_output=True, text=True, timeout=20)
+    if proc.returncode or proc.stderr:
+        raise AssertionError(proc)
+    return sorted(line.removeprefix("Signature: ") for line in proc.stdout.splitlines()
+                  if line.startswith("Signature: "))
+
+
+def trust_signatures(compiler, source, flags, tags, returns=None):
+    [mod] = json.loads(run(compiler, source.parent, source.name, "--json", *flags))["modules"]
+    if sorted(fn["name"] for fn in mod["fns"]) != sorted(tags):
+        raise AssertionError((compiler, flags, mod))
+    for fn in mod["fns"]:
+        name = fn["name"]
+        tag = tags[name]
+        if (fn.get("trust") is not (True if tag else None)
+                or fn.get("arena") is not (True if tag == "[trust arena]" else None)
+                or (returns is not None and fn.get("ret", "") != returns[name])):
+            raise AssertionError((compiler, flags, fn, tag, returns))
+    return sorted(run(compiler, source.parent, source.name, *flags).splitlines()[1:])
+
+
+def check_trust(qq, root):
+    # Two valid operator chains together exceed the recursive walker budget.
+    chain = " + 1" * 155
+    source = root / "trusts.qq"
+    source.write_text("""required(x uint) uint req trust { x > 0 }: x
+ensured<T>(x T) T ens trust arena { true }: x
+nested(x uint) uint:
+ f = || trust { x }
+ f()
+mixed<T>(x T) T req trust { true }:
+ f = || trust arena { x }
+ f()
+ranged(n uint) uses panic: for i..n inv trust { i <= n }: _ = i
+iterated(items []uint) uses panic: for item in items inv trust arena { true }: _ = item
+looped(flag bool) uses panic: while flag inv trust { true }: break
+caller(x uint) uint: nested(x)
+""" + f"deep<T>(x T) uint: ((trust arena {{ 1 }}){chain}){chain}\n", encoding="utf-8")
+    tags = dict.fromkeys(("required", "nested", "ranged", "looped"), "[trust]")
+    tags.update(dict.fromkeys(("ensured", "mixed", "iterated", "deep"), "[trust arena]"))
+    tags["caller"] = ""
+
+    def check_rows(rows):
+        got = []
+        for row in rows:
+            name = row.partition("(")[0].partition("<")[0]
+            got.append((name, "".join(re.findall(r"\[trust(?: arena)?\]", row))))
+        if sorted(got) != sorted(tags.items()):
+            raise AssertionError((rows, got, tags))
+
+    for flags in ((), ("--no-deps",)):
+        check_rows(trust_signatures(qq, source, flags, tags))
+    check_rows(doc_signatures(qq, source, tags))
+
+    # Parse-only queries still describe defaults rejected by constant checking.
+    source = root / "defaults.qq"
+    source.write_text("arg(x uint=trust { 1 }) uint: x\n", encoding="utf-8")
+    [mod] = json.loads(run(qq, root, source.name, "--no-deps", "--json"))["modules"]
+    [arg] = mod["fns"]
+    if arg.get("trust") is not True or "arena" in arg:
+        raise AssertionError(arg)
+    print(f"PASS trust tags on {len(tags)} declarations in signatures and symbol docs")
+
+
+def check_move_trust(qq, root):
+    # Checked move literals become capture records. Keep the closure's own
+    # result label distinct from the trust tag on its enclosing declaration.
+    source = root / "moves.qq"
+    source.write_text("""outer(x uint): move |y uint| {
+ f = || trust arena { y }
+ x + f()
+}
+direct(x uint): move |y uint| { trust { x + y } }
+via(x uint): direct(x)
+wrapped(x uint) (OwnedFn(uint) uint) uses alloc: move |y| { trust arena { x + y } }
+""", encoding="utf-8")
+    tags = {"outer": "[trust arena]", "direct": "[trust]", "via": "", "wrapped": "[trust arena]"}
+    inner = "<closure(y) uint [trust]>"
+    returns = dict(outer="<closure(y) uint>", direct=inner, via=inner, wrapped="OwnedFn(uint) uint")
+    parsed = dict(returns, outer="", direct="", via="")
+
+    def check_rows(lines, param, results):
+        expected = []
+        for name, tag in tags.items():
+            ret = results[name]
+            if name == "wrapped":
+                ret = f"({ret}) uses alloc"
+            expected.append(" ".join(filter(None, (f"{name}({param})", ret, tag))))
+        if lines != sorted(expected):
+            raise AssertionError((lines, expected))
+
+    for flags, results in (((), returns), (("--no-deps",), parsed)):
+        check_rows(trust_signatures(qq, source, flags, tags, results), "x", results)
+    check_rows(doc_signatures(qq, source, tags), "x uint", returns)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, required=True)
@@ -270,6 +370,8 @@ def main():
         check_syntax_type_json(args.qq.resolve(), args.qqc.resolve(), root)
         check_extern_json(args.qq.resolve(), args.qqc.resolve(), root)
         check_serve_aliases(args.qq.resolve(), root, args.std.resolve())
+        check_trust(args.qq.resolve(), root)
+        check_move_trust(args.qq.resolve(), root)
 
 
 if __name__ == "__main__":

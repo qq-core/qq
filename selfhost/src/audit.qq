@@ -13,14 +13,14 @@ struct AW:
  ctx const *Ctx
  owner str
  items Vec<AItem>
- pending Vec<Pending>
+ sites Sites
  names Pool
  totals Counts
  detail, hit, separate_lambdas bool
 
 pkg Counts.blocks() uint: trusted+arena
 
-AW.close() uses alloc { items.close(); pending.close(); names.close() }
+AW.close() uses alloc {items.close();sites.close();names.close()}
 
 _add(w *AW, fi, ln, col, kind uint) uses alloc:
  if kind==1: w.totals.trusted++
@@ -33,83 +33,148 @@ _add(w *AW, fi, ln, col, kind uint) uses alloc:
  w.hit=true
  if w.detail: w.items.push(AItem{fi ln col kind w.owner})
 
-_aw_ids(w *AW, s, n, d uint) uses alloc:
- for i..n: _aw_e(w,w.ctx.ids[s+i],d)
+// Syntax is borrowed independently of the mutable report. Checked
+// signatures also have access to lowered move literals.
+struct Syntax: ctx const *Ctx,checked ?const *tys.Sema,separate_lambdas bool
+struct Tags: mask uint,pending Vec<Pending>
 
-_aw_match(w *AW, id, s, n, d uint) uses alloc:
- _aw_e(w,id,d)
- for i..n { ar=&w.ctx.arms[s+i]; _aw_ss(w,ar.b_s,ar.b_n,d) }
+Tags.close() uses alloc: pending.close()
 
-_aw_if(w *AW, id, d uint) uses alloc:
- ctx=w.ctx
- if id >= ctx.ifs.len: return
- df = &ctx.ifs[id]; _aw_e(w, df.cond, d + 1); _aw_ss(w, df.th_s, df.th_n, d + 1)
- for i..df.el_n { el = &ctx.elifs[df.el_s + i]; _aw_e(w, el.cond, d + 1); _aw_ss(w, el.b_s, el.b_n, d + 1) }
- _aw_ss(w, df.eb_s, df.eb_n, d + 1)
+Tags._site(fi,ln,col,kind uint):
+ if kind==1: mask|=1
+ elif kind==2: mask=3
 
-_aw_ss(w *AW, s, n, d uint) uses alloc:
+struct Site: fi,ln,col,kind uint
+struct Sites: pending Vec<Pending>,found Vec<Site>
+
+Sites.close() uses alloc {pending.close();found.close()}
+Sites._site(fi,ln,col,kind uint) uses alloc: found.push(Site{fi ln col kind})
+
+_ids<T>(tree Syntax,w *T,s,n,d uint) uses alloc:
+ for i..n: _expr(tree,w,tree.ctx.ids[s+i],d)
+
+_match<T>(tree Syntax,w *T,id,s,n,d uint) uses alloc:
+ _expr(tree,w,id,d)
+ for i..n {ar=&tree.ctx.arms[s+i];_stmts(tree,w,ar.b_s,ar.b_n,d)}
+
+_branch<T>(tree Syntax,w *T,id,d uint) uses alloc:
+ ctx=tree.ctx
+ if id>=ctx.ifs.len: return
+ df=&ctx.ifs[id]
+ _expr(tree,w,df.cond,d+1)
+ _stmts(tree,w,df.th_s,df.th_n,d+1)
+ for i..df.el_n:
+  el=&ctx.elifs[df.el_s+i]
+  _expr(tree,w,el.cond,d+1)
+  _stmts(tree,w,el.b_s,el.b_n,d+1)
+ _stmts(tree,w,df.eb_s,df.eb_n,d+1)
+
+_stmts<T>(tree Syntax,w *T,s,n,d uint) uses alloc:
  if d >= WALK_DEPTH { if n > 0: w.pending.push(Pending{s,n}); return }
- ctx=w.ctx
+ ctx=tree.ctx
  for i..n:
-  if s + i >= ctx.ids.len: return
-  sid = ctx.ids[s + i]
+  if s+i>=ctx.ids.len: return
+  sid=ctx.ids[s+i]
   if sid >= ctx.stmts.len: continue
   st = &ctx.stmts[sid]; k = st.kind
   if k==SK_TRUST:
-   _add(w,st.file,st.line,st.col,if st.flag: 2 else: 1)
-   _aw_ss(w,st.a,st.b,d+1)
-  elif k==SK_IF: _aw_if(w,st.a,d+1)
+   w._site(st.file,st.line,st.col,if st.flag: 2 else: 1)
+   _stmts(tree,w,st.a,st.b,d+1)
+  elif k==SK_IF: _branch(tree,w,st.a,d+1)
   elif k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
-   _aw_e(w,st.a,d+1)
-   if k!=SK_WHILE: _aw_e(w,st.b,d+1)
-   if k==SK_FOR_RANGE: _aw_e(w,st.filter,d+1)
-   _aw_ids(w,st.e,st.f,d+1)
-   if k==SK_WHILE: _aw_ss(w,st.b,st.c,d+1)
-   else: _aw_ss(w,st.c,st.d,d+1)
-  elif k==SK_MATCH: _aw_match(w,st.a,st.b,st.c,d+1)
-  elif k == SK_DEFER: _aw_ss(w, st.a, st.b, d + 1)
-  elif k in SK_ASSIGN,SK_GUARD {_aw_e(w,st.a,d+1);_aw_e(w,st.c,d+1)}
-  elif k == SK_DECL: _aw_e(w, st.b, d + 1)
-  elif k in SK_EXPR,SK_INCDEC,SK_WITH,SK_USE,SK_RETURN,SK_FAIL: _aw_e(w,st.a,d+1)
-  elif k == SK_UNPACK: _aw_e(w, st.c, d + 1)
+   _expr(tree,w,st.a,d+1)
+   if k!=SK_WHILE: _expr(tree,w,st.b,d+1)
+   if k==SK_FOR_RANGE: _expr(tree,w,st.filter,d+1)
+   _ids(tree,w,st.e,st.f,d+1)
+   if k==SK_WHILE: _stmts(tree,w,st.b,st.c,d+1)
+   else: _stmts(tree,w,st.c,st.d,d+1)
+  elif k==SK_MATCH: _match(tree,w,st.a,st.b,st.c,d+1)
+  elif k==SK_DEFER: _stmts(tree,w,st.a,st.b,d+1)
+  elif k in SK_ASSIGN,SK_GUARD {_expr(tree,w,st.a,d+1);_expr(tree,w,st.c,d+1)}
+  elif k==SK_DECL: _expr(tree,w,st.b,d+1)
+  elif k in SK_EXPR,SK_INCDEC,SK_WITH,SK_USE,SK_RETURN,SK_FAIL: _expr(tree,w,st.a,d+1)
+  elif k==SK_UNPACK: _expr(tree,w,st.c,d+1)
 
 // Drain before switching owners so deferred trust sites keep their names.
-_drain(w *AW) uses alloc:
+_finish<T>(tree Syntax,w *T) uses alloc:
  while part = w.pending.pop():
-  if part.n == NO: _aw_e(w, part.id, 0)
-  else: _aw_ss(w, part.id, part.n, 0)
+  if part.n==NO: _expr(tree,w,part.id,0)
+  else: _stmts(tree,w,part.id,part.n,0)
 
 pkg expr(w *AW,id uint) uses alloc { _aw_e(w,id,0); _drain(w) }
 
-_aw_e(w *AW, id, d uint) uses alloc:
- ctx=w.ctx
+_expr<T>(tree Syntax,w *T,id,d uint) uses alloc:
+ ctx=tree.ctx
  if id == NO || id >= ctx.exprs.len: return
  ex=&ctx.exprs[id]; k=ex.kind
  if k<=EK_DOTIDENT: return
  if d >= WALK_DEPTH { w.pending.push(Pending{id,NO}); return }
  if k==EK_TRUST:
-  _add(w,ex.file,ex.line,ex.col,if ex.flag: 2 else: 1)
-  _aw_ss(w,ex.a,ex.b,d+1)
- elif k == EK_UNARY || k == EK_CAST: _aw_e(w, ex.b, d + 1)
- elif k == EK_BINARY { _aw_e(w, ex.b, d + 1); _aw_e(w, ex.c, d + 1) }
- elif k == EK_INDEX || k == EK_COALESCE { _aw_e(w, ex.a, d + 1); _aw_e(w, ex.b, d + 1) }
- elif k in EK_ADDROF,EK_DEREF,EK_TRY,EK_FIELD,EK_GENERIC_REF: _aw_e(w, ex.a, d + 1)
- elif k == EK_SLICE { _aw_e(w, ex.a, d + 1); _aw_e(w, ex.b, d + 1); _aw_e(w, ex.c, d + 1) }
+  w._site(ex.file,ex.line,ex.col,if ex.flag: 2 else: 1)
+  _stmts(tree,w,ex.a,ex.b,d+1)
+ elif k==EK_UNARY||k==EK_CAST: _expr(tree,w,ex.b,d+1)
+ elif k==EK_BINARY {_expr(tree,w,ex.b,d+1);_expr(tree,w,ex.c,d+1)}
+ elif k==EK_INDEX||k==EK_COALESCE {_expr(tree,w,ex.a,d+1);_expr(tree,w,ex.b,d+1)}
+ elif k in EK_ADDROF,EK_DEREF,EK_TRY,EK_FIELD,EK_GENERIC_REF: _expr(tree,w,ex.a,d+1)
+ elif k==EK_SLICE {_expr(tree,w,ex.a,d+1);_expr(tree,w,ex.b,d+1);_expr(tree,w,ex.c,d+1)}
  elif k==EK_CALL:
   if ex.a<ctx.exprs.len && ctx.exprs[ex.a].kind==EK_IDENT && ctx.exprs[ex.a].s=="asm_u32":
-   _add(w,ex.file,ex.line,ex.col,6)
-  _aw_e(w,ex.a,d+1)
+   w._site(ex.file,ex.line,ex.col,6)
+  _expr(tree,w,ex.a,d+1)
   for i..ex.ival:
    arg=&ctx.cargs[ex.d+i]
-   if !arg.is_def: _aw_e(w,arg.val,d+1)
- elif k==EK_FSTR: _aw_ids(w,ex.a,ex.c,d+1)
- elif k in EK_CHAINED,EK_ARRAY: _aw_ids(w,ex.a,ex.b,d+1)
- elif k==EK_IN { _aw_e(w,ex.a,d+1); _aw_ids(w,ex.b,ex.c,d+1) }
- elif k == EK_STRUCT { for i..ex.c { _aw_e(w, ctx.lfields[ex.b + i].val, d + 1) } }
- elif k == EK_IF: _aw_if(w, ex.a, d + 1)
- elif k==EK_MATCH: _aw_match(w,ex.a,ex.b,ex.c,d+1)
- elif k == EK_CATCH { _aw_e(w, ex.a, d + 1); for j..ex.c { ca = &ctx.carms[ex.b + j]; _aw_ss(w, ca.b_s, ca.b_n, d + 1) } }
- elif k == EK_LAMBDA && !w.separate_lambdas: _aw_ss(w, ex.c, ex.d, d + 1)
+   if !arg.is_def: _expr(tree,w,arg.val,d+1)
+ elif k==EK_FSTR: _ids(tree,w,ex.a,ex.c,d+1)
+ elif k in EK_CHAINED,EK_ARRAY: _ids(tree,w,ex.a,ex.b,d+1)
+ elif k==EK_IN {_expr(tree,w,ex.a,d+1);_ids(tree,w,ex.b,ex.c,d+1)}
+ elif k==EK_STRUCT:
+  // Only a move literal owns the nested body. Calls returning it do not.
+  if sm=tree.checked:
+   if id<sm.einfo.len:
+    ty=sm.einfo[id].ty
+    if owned.is_closure(sm,ty)&&erased.signature(sm,ty)==NO:
+     f=&sm.fns[owned.invoke(sm,sm.tys[ty].a)]
+     _stmts(tree,w,f.body_s,f.body_n,d+1)
+  for i..ex.c: _expr(tree,w,ctx.lfields[ex.b+i].val,d+1)
+ elif k==EK_IF: _branch(tree,w,ex.a,d+1)
+ elif k==EK_MATCH: _match(tree,w,ex.a,ex.b,ex.c,d+1)
+ elif k==EK_CATCH:
+  _expr(tree,w,ex.a,d+1)
+  for j..ex.c:
+   ca=&ctx.carms[ex.b+j]
+   _stmts(tree,w,ca.b_s,ca.b_n,d+1)
+ elif k==EK_LAMBDA&&!tree.separate_lambdas: _stmts(tree,w,ex.c,ex.d,d+1)
+
+// A declaration includes its contracts, defaults and nested bodies.
+// The checker records closure bodies separately for code generation.
+pkg trust_tag(ctx const *Ctx,fd FnDecl,checked ?const *tys.Sema=none) uint uses alloc:
+ tree=Syntax{=ctx =checked}
+ use tags=Tags{}
+ for i..fd.par_n:
+  def=ctx.params[fd.par_s+i].def_e
+  if def!=NO: _expr(tree,&tags,def,0)
+ _ids(tree,&tags,fd.req_s,fd.req_n,0)
+ _ids(tree,&tags,fd.ens_s,fd.ens_n,0)
+ _stmts(tree,&tags,fd.body_s,fd.body_n,0)
+ _finish(tree,&tags)
+ tags.mask
+
+_aw_ids(w *AW,s,n,d uint) uses alloc:
+ tree=Syntax{ctx=w.ctx separate_lambdas=w.separate_lambdas}
+ _ids(tree,&w.sites,s,n,d)
+_aw_ss(w *AW,s,n,d uint) uses alloc:
+ tree=Syntax{ctx=w.ctx separate_lambdas=w.separate_lambdas}
+ _stmts(tree,&w.sites,s,n,d)
+_aw_e(w *AW,id,d uint) uses alloc:
+ tree=Syntax{ctx=w.ctx separate_lambdas=w.separate_lambdas}
+ _expr(tree,&w.sites,id,d)
+_drain(w *AW) uses alloc:
+ tree=Syntax{ctx=w.ctx separate_lambdas=w.separate_lambdas}
+ _finish(tree,&w.sites)
+ for i..w.sites.found.len:
+  it=w.sites.found[i]
+  _add(w,it.fi,it.ln,it.col,it.kind)
+ w.sites.found.clear()
 
 _item_cmp(ctx const *Ctx, a, b AItem) int:
  if a.fi != b.fi: return str.cmp(ctx.files[a.fi].path, ctx.files[b.fi].path)
