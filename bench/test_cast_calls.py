@@ -102,6 +102,29 @@ def check_void_casts(exe, root, mode):
     expect_equal(target_error["msg"], "unknown type 'Unknown'", (exe, source, mode))
 
 
+def check_enum_casts(exe, root, mode):
+    owner = "enum Flag: off, on\nFlag.close(): _=0\n"
+    for name, target, body in (
+        ("local", "uint", "f(x Flag) uint: x as uint"),
+        ("temporary", "bool", "f() bool: bool(Flag.on)"),
+        ("branch", "f64", "f(b bool) f64: (if b: Flag.on else: Flag.off) as f64"),
+    ):
+        source = root / f"enum_{name}.qq"
+        source.write_text(owner + body + "\n", encoding="utf-8")
+        (error,) = check_diagnostics(exe, source, mode, ["E116"])
+        expected = f"cannot cast owning enum 'Flag' to '{target}' without skipping 'close()'"
+        expect_equal((error["line"], error["msg"]), (3, expected), (exe, source, mode))
+
+    source = root / "enum_controls.qq"
+    source.write_text(owner + """enum Tag: off, on
+Tag.close(n uint): _=n
+number(x Tag) uint: uint(x)+(Tag.on as uint)
+identity(x Flag) Flag: x as Flag
+wrap(x Flag) ?Flag: x as ?Flag
+""", encoding="utf-8")
+    check_diagnostics(exe, source, mode, [])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=lambda name: Path(name).resolve(), required=True)
@@ -124,6 +147,7 @@ def main():
                 check_diagnostics(exe, bad, mode, ["E111"])
                 check_diagnostics(exe, bad_void, mode, ["E111"])
                 check_void_casts(exe, root, mode)
+                check_enum_casts(exe, root, mode)
     print("Cast operands and function-style byte views agree in both compilers")
 
 

@@ -75,6 +75,16 @@ impl Checker<'_> {
                 return;
             }
         }
+        if ctx.report && from != NO_TY && to != NO_TY
+            && let Ty::Enum(id) = *self.types.get(from)
+            && !self.types.enums[id.0 as usize].is_tagged
+            && matches!(self.types.get(to), Ty::Int { .. } | Ty::Float { .. } | Ty::Bool)
+            && self.explicit_close(from)
+        {
+            let (name, target) = (self.diagnostic_type(from), self.diagnostic_type(to));
+            let msg = format!("cannot cast owning enum '{name}' to '{target}' without skipping 'close()'");
+            self.diags.error("E116", arena.get_expr(inner).1, msg);
+        }
         if self.cast_needs_mem(arena, ctx, inner, from, to) { ctx.used_effects = ctx.used_effects.union(Effects::MEM); }
     }
 
