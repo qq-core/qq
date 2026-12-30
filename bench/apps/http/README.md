@@ -8,15 +8,19 @@ In the spread profile, `oha -Z` chooses at random from 54 disjoint account and r
 
 ## Run
 
-Run from the root of a Git checkout on Linux x86-64 with Python 3.11+, the self-hosted compiler, Clang, static libc for the launcher, GNU `strip`, `taskset` and `oha` (tested with 1.17.0). The builder counts tokens even for the smoke run. Install Node.js and `js-tiktoken`. Set `QQ_TIKTOKEN_PATH` to the package directory if it’s outside this checkout’s `node_modules/`.
+Run from the root of a Git checkout or a source archive on Linux x86-64. You’ll need Python 3.11+, the self-hosted compiler, Clang, static libc for the launcher, GNU `strip`, `taskset` and `oha` (tested with 1.17.0). The builder counts tokens even for the smoke run. Install Node.js and `js-tiktoken`. Set `QQ_TIKTOKEN_PATH` to the package directory if it’s outside the project’s `node_modules/`.
 
-Check that `ulimit -n` is at least 4,224. Pick four logical CPUs on distinct physical cores within your affinity mask. Replace 28–31 below with your choices. Change `--qq` if you built the compiler elsewhere. To record its Git revision, pass `--compiler-revision` with the commit you built.
+Check that `ulimit -n` is at least 4,224. Pick four logical CPUs on distinct physical cores within your affinity mask. Replace 28–31 below with your choices.
+
+The commands use `bin/qq` if you built it here. Otherwise they look for `qq` on your `PATH`. If you unpacked a release, install the matching compiler first. To record its Git revision, pass `--compiler-revision` with the commit you built.
 
 To check qq, run one round of 12,000 requests per configuration.
 
 ```sh
 work=$(mktemp -d)
-python3 -B bench/apps/http/build.py "$work/build" --qq "$PWD/bin/qq" --cpus 28 29 --arms qq
+compiler=bin/qq
+[ -x "$compiler" ] || compiler=$(command -v qq)
+python3 -B bench/apps/http/build.py "$work/build" --qq "$compiler" --cpus 28 29 --arms qq
 python3 -B bench/apps/http/run.py "$work/build" "$work/run" --server-cpus 28 29 --load-cpus 30 31 --smoke
 python3 -B bench/apps/http/report.py "$work/build" "$work/run"
 ```
@@ -27,7 +31,9 @@ The full comparison requires at least nine rounds and 100,000 requests per sampl
 
 ```sh
 work=$(mktemp -d)
-python3 -B bench/apps/http/build.py "$work/build" --qq "$PWD/bin/qq" --cpus 28 29
+compiler=bin/qq
+[ -x "$compiler" ] || compiler=$(command -v qq)
+python3 -B bench/apps/http/build.py "$work/build" --qq "$compiler" --cpus 28 29
 python3 -B bench/apps/http/run.py "$work/build" "$work/run" --server-cpus 28 29 --load-cpus 30 31 --oha oha --profile spread --rounds 9 --requests 100000
 python3 -B bench/apps/http/report.py "$work/build" "$work/run"
 ```
