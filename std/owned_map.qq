@@ -312,7 +312,7 @@ OwnedStrMap<V>.get_or_put(k str,def V) *V uses alloc:
  &_ents[ni].1
 
 /// Returns `*V` for `k`, inserting `mk()` (and copying `k`) only if `k` is absent.
-OwnedStrMap<V>.get_or_put_with(k str,mk Fn() V uses alloc) *V uses alloc:
+OwnedStrMap<V>.get_or_put_with(k str,mk Fn() V uses alloc io net sync) *V uses alloc ..mk:
  if _groups.len==0: _init_table(16)
  h=map.siphash13(_k0,_k1,k);wlen=_NO_INLINE as word;kw0=0;kw1=0
  if k.len <=_INLINE_MAX {p=_pack_short(k);kw0=p.0;kw1=p.1;wlen=k.len as word}
@@ -324,7 +324,7 @@ OwnedStrMap<V>.get_or_put_with(k str,mk Fn() V uses alloc) *V uses alloc:
 /// Retains only entries where `keep(key, &val)` returns `true`,
 /// dropping removed values and rebuilding the table in place.
 /// Requires the effects of cleaning up `V`.
-OwnedStrMap<V>.retain(keep Fn(str,const *V) bool):
+OwnedStrMap<V>.retain(keep Fn(str,const *V) bool uses alloc io net sync) uses ..keep:
  removed=false;i=0
  while i < _ents.len:
   if keep(key_at(i),val_at(i)) {i++;continue}
@@ -459,7 +459,8 @@ test "OwnedStrMap get_or_put_with and retain":
  _=bm.get_or_put_with("k2",|| {made++;str.buf_from("two")})
  _=bm.get_or_put_with("k3_long_owned_key_value",|| {made++;str.buf_from("three")})
  assert(made==3&&bm.len()==3)
- bm.retain(|k,v|k!="k2"&&v.len>=4)
- assert(bm.len()==2&&!bm.has("k2"))
+ removed=str.buf_new()
+ bm.retain(|k,v| {if v.len<4 {removed.push(k);return false};true})
+ assert(bm.len()==2&&!bm.has("k2")&&removed.as_str()=="k2")
  if p=bm.get_ref("k1"): assert(p.as_str()=="one!") else: assert(false)
  if p=bm.get_ref("k3_long_owned_key_value"): assert(p.as_str()=="three") else: assert(false)
