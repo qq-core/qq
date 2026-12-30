@@ -159,25 +159,18 @@ _binding_safe(use v const *View,name str) bool:
  for d in tree.decls: if d.kind in DK_STRUCT,DK_ENUM,DK_IFACE,DK_ERRALIAS&&d.name==name: return false
  true
 
-_temp(use v *View,slot uint,at uint=NO,size uint=0) uses alloc:
- if track_sites&&at!=NO: sites.push(Site{out.len at size source_names[slot].len})
- for i..source_names[slot].len:
-  ch=source_names[slot][i]
-  out.push_byte(ch)
-
 _head(use v *View,prefix str,id,start,size,slot uint,guard Guard) uses alloc:
  stem=if guard.kind==_OPTION: "qq_option" else: "qq_guard"
  source_names.push(view_names.generated(v,stem,id))
  first=view_sites.on_row(v,start,seen)
  v.put(prefix)
- if first: _temp(v,slot,start,size)
- else: _temp(v,slot)
+ view_names.put_temp(v,slot,if first: start else: NO,size)
  v.put(" := ")
  v.hint(view_layout.CONDITION);v.expr(id);v.hint(view_layout.END)
  v.put("; ")
  // A postfix binder can be on the closing row of a continued condition.
- if first: _temp(v,slot)
- elif view_sites.on_row(v,start,seen): _temp(v,slot,start,size)
+ if first: view_names.put_temp(v,slot)
+ elif view_sites.on_row(v,start,seen): view_names.put_temp(v,slot,start,size)
  else {raw=true;return}
  if guard.kind==_NONZERO: v.put(" != 0")
  elif guard.kind!=_BOOL: v.put(" != nil")
@@ -185,7 +178,7 @@ _head(use v *View,prefix str,id,start,size,slot uint,guard Guard) uses alloc:
 
 _bind(use v *View,name str,slot uint,guard Guard) uses alloc:
  v.line(seen);_=view_names.go_escape(v,name);v.put(name)
- v.put(if guard.kind==_OPTION: " := *" else: " := ");_temp(v,slot)
+ v.put(if guard.kind==_OPTION: " := *" else: " := ");view_names.put_temp(v,slot)
  v.line(seen)
  v.put("_ = ")
  _=view_names.go_escape(v,name)

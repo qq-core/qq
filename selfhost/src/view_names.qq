@@ -466,3 +466,9 @@ pkg go_vec_element_expr(use v *View,id uint) uint:
   if elem!=NO: return elem
  ty=expr_type(v,id)
  go_vec_type_element(tree,ty)
+
+pkg put_temp(use v *View,slot uint,at uint=NO,size uint=0) uses alloc:
+ if track_sites&&at!=NO: sites.push(Site{out.len at size source_names[slot].len})
+ for i..source_names[slot].len:
+  ch=source_names[slot][i]
+  out.push_byte(ch)
