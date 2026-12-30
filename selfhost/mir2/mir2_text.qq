@@ -1,0 +1,126 @@
+/// Share a length dispatch across consecutive tests of a single byte view.
+/// Each key describes one exact length and a little-endian packed value.
+import ir.*
+import types: BOOL,U8,U64
+import signatures: Signatures,VIEW_SHARED
+import verify
+
+struct Key: size,bits,result uint
+struct Dispatch: keys Vec<Key>,miss uint
+
+// Across separate tests the first matching return wins. A later duplicate
+// must not replace that result when keys of equal length are brought together.
+Dispatch._insert(size,bits,result uint) bool uses alloc:
+ if size<8&&bits>>(8*size)!=0: return false
+ for k in keys:
+  if k.size==size&&k.bits==bits: return true
+ if keys.len>=24: return false
+ at=keys.len
+ keys.push(Key{})
+ while at>0&&keys[at-1].size>size:
+  keys[at]=keys[at-1]
+  at--
+ keys[at]=Key{=size =bits =result}
+ true
+
+_is(v Inst,op,ty byte,x uint,y uint=0) bool: v.op==op&&v.ty==ty&&v.x==x&&v.y==y
+
+// Match the complete pack, including the zero extension, each checked
+// index and its shift distance. The switch selects exactly n bytes.
+_packed(m const *Mir,b Block,n uint) ?uint:
+ if n==0||n>8||b.end-b.first<7*n||m.code[b.first].op!=VIEW_ARG: return none
+ at=b.first+1
+ value=0
+ for i in 0..n:
+  if !_is(m.code[at],LIT,U64,i)||m.code[at+1].op!=PLACE_INDEX: return none
+  p=m.places[m.code[at+1].x]
+  if p.base!=b.first||p.item!=at||!p.read_only: return none
+  if !_is(m.code[at+2],LOAD,U8,at+1)||!_is(m.code[at+3],INT_CAST,U64,at+2): return none
+  at+=4
+  if i!=0:
+   if !_is(m.code[at],LIT,U64,8*i)||!_is(m.code[at+1],SHL,U64,at-1,at): return none
+   if !_is(m.code[at+2],BIT_OR,U64,value,at+1): return none
+   at+=3
+  value=at-1
+ value
+
+Dispatch._group(m const *Mir,c SwitchCase,join,result uint) bool uses alloc:
+ b=m.blocks[c.edge.target]
+ e=b.term.yes
+ if b.params!=0||b.term.kind!=JUMP||e.target!=join||e.count!=1: return false
+ if c.bits==0:
+  if b.end!=b.first+1||!_is(m.code[b.first],LIT,BOOL,1): return false
+  return _insert(0,0,result)
+ word=_packed(m,b,c.bits) else: return false
+ at=word+1
+ last=word
+ while at<b.end:
+  if b.end-at<2: return false
+  k=m.code[at]
+  if k.op!=LIT||k.ty!=U64||!_is(m.code[at+1],EQ,BOOL,word,at): return false
+  if !_insert(c.bits,k.x,result): return false
+  at+=2
+  if last!=word:
+   if at==b.end||!_is(m.code[at],BIT_OR,BOOL,last,at-1): return false
+   at++
+  last=at-1
+ last!=word&&m.args[e.first]==last
+
+_return(m const *Mir,b Block) ?uint:
+ if b.params!=0||b.end!=b.first+1||b.term.kind!=RET||m.code[b.first].op!=LIT: return none
+ m.code[b.first].x
+
+struct Choice: result,next uint
+
+// A membership expression can return its boolean directly. In a chain
+// each success arm must return a literal without any other instructions.
+_choice(m const *Mir,t Term,id uint) ?Choice:
+ if t.value!=id: return none
+ if t.kind==RET&&m.result==BOOL: return Choice{result=1 next=m.blocks.len}
+ if t.kind!=BRANCH||t.no.count!=0: return none
+ hit=_return(m,m.blocks[t.yes.target]) else: return none
+ Choice{result=hit next=t.no.target}
+
+Dispatch._test(m const *Mir,b Block) ?uint uses alloc:
+ t=b.term
+ if b.params!=0||b.end-b.first<3||m.code[b.first].op!=VIEW_ARG: return none
+ if !_is(m.code[b.first+1],VIEW_LEN,U64,b.first): return none
+ // A comparison against the empty string needs only the length.
+ if b.end==b.first+4:
+  if !_is(m.code[b.first+2],LIT,U64,0)||!_is(m.code[b.first+3],EQ,BOOL,b.first+1,b.first+2): return none
+  hit=_choice(m,t,b.first+3) else: return none
+  if !_insert(0,0,hit.result): return none
+  return hit.next
+ if b.end!=b.first+3||t.kind!=SWITCH||t.value!=b.first+1||t.cases.count==0: return none
+ if !_is(m.code[b.first+2],LIT,BOOL,0)||t.yes.count!=1||m.args[t.yes.first]!=b.first+2: return none
+ join=m.blocks[t.yes.target]
+ if join.params!=1||join.first+1!=join.end: return none
+ hit=_choice(m,join.term,join.first) else: return none
+ for c in m.switch_cases[t.cases.first..t.cases.first+t.cases.count]:
+  if !_group(m,c,t.yes.target,hit.result): return none
+ hit.next
+
+/// Verify the original body before sharing any loads. The consumer must
+/// test the full length before reading and keep all accesses inside the key.
+plan(m const *Mir,table const *Signatures,fid uint) ?Dispatch uses alloc:
+ if m.fallible||m.slots.len!=0||m.calls.len!=0||!(m.result in U8,BOOL): return none
+ if m.views.len==0||m.blocks.len>128||m.code.len>2048: return none
+ if verify.check_body(m,table,fid)!=none: return none
+ s=table.entries[fid].params
+ if s.count!=1||table.param_modes[s.first]!=VIEW_SHARED||table.param_types[s.first]!=U8: return none
+ use d=Dispatch{}
+ at=0
+ // A successful transition always follows the miss edge. Reaching
+ // more blocks than the body contains would repeat a test or jump.
+ for _ in 0..m.blocks.len:
+  b=m.blocks[at]
+  if b.term.kind==JUMP&&b.first==b.end:
+   at=b.term.yes.target
+   continue
+  if miss=_return(m,b):
+   if d.keys.len==0: return none
+   return Dispatch{keys=d.keys.take() =miss}
+  next=d._test(m,b) else: return none
+  if next==m.blocks.len: return Dispatch{keys=d.keys.take()}
+  at=next
+ none

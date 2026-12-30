@@ -1,0 +1,83 @@
+import ir.*
+import types.*
+import signatures: VIEW_SHARED
+import verify
+import mir2_text
+
+_view(m *Mir) uint uses alloc: m.view(VIEW_ARG,View{element=U8 formal=true read_only=true})
+
+_lit(m *Mir,ty byte,x uint) uint uses alloc: m.add(Inst{op=LIT =ty =x})
+
+_hit(m *Mir,bits uint) uses alloc:
+ b=m.start([])
+ v=_lit(m,U8,bits)
+ m.finish(b,Term{kind=RET value=v})
+
+_pack(m *Mir,n uint,change uint) uint uses alloc:
+ base=_view(m)
+ word=0
+ for i in 0..n:
+  index=_lit(m,U64,if change==1&&i==0: n else: i)
+  p=m.place(PLACE_INDEX,Place{=base ty=U8 item=index formal=true read_only=true},SourceLoc{line=2 col=1})
+  item=m.add(Inst{op=LOAD ty=U8 x=p})
+  value=m.add(Inst{op=INT_CAST ty=U64 x=item})
+  if i==0:
+   word=value
+   continue
+  count=_lit(m,U64,if change==2: 8*i-1 else: 8*i)
+  shifted=m.add(Inst{op=SHL ty=U64 x=value y=count})
+  word=m.add(Inst{op=BIT_OR ty=U64 x=word y=shifted})
+ word
+
+_test(m *Mir,n,bits,result uint,change uint=0) uses alloc:
+ from=m.start([])
+ view=_view(m)
+ size=m.add(Inst{op=VIEW_LEN ty=U64 x=view})
+ miss=_lit(m,BOOL,(change==3) as uint)
+ group=m.start([])
+ word=_pack(m,n,change)
+ value=_lit(m,U64,bits)
+ if change==4: _=m.add(Inst{op=DIV ty=U64 x=value y=word loc=SourceLoc{line=4 col=1}})
+ check=m.add(Inst{op=if change==5: NE else: EQ ty=BOOL x=word y=value})
+ join=m.start([BOOL])
+ yes=m.edge(join+1,[])
+ no=m.edge(if change==6: from else: join+2,[])
+ m.finish(join,Term{kind=BRANCH value=m.blocks[join].first =yes =no})
+ matched=m.edge(join,[check])
+ m.finish(group,Term{kind=JUMP yes=matched})
+ arm=m.edge(group,[])
+ fallback=m.edge(join,[miss])
+ sw=m.switch_term(size,[SwitchCase{bits=if change==7: n-1 else: n edge=arm}],fallback)
+ m.finish(from,sw)
+ _hit(m,result)
+
+test "sharing a length keeps the first return for repeated keys including embedded zero bytes":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8],[VIEW_SHARED],U8))
+ use m=Mir{result=U8}
+ _test(&m,8,0xff00_0000_0000_0061,5)
+ _test(&m,2,0x61,9)
+ _test(&m,1,0x61,12)
+ _test(&m,2,0x61,7)
+ _test(&m,2,0x8000,17)
+ _hit(&m,255)
+ assert(verify.check_body(&m,&table,0)==none)
+ use d=mir2_text.plan(&m,&table,0) else: trap()
+ assert(d.keys.len==4&&d.miss==255)
+ for i,k in d.keys:
+  assert(k.result==[12,9,17,5][i]&&k.size==[1,2,2,8][i])
+  assert(k.bits==[0x61,0x61,0x8000,0xff00_0000_0000_0061][i])
+
+test "a length dispatch must cover every index, packed bit, effect and exit":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8],[VIEW_SHARED],U8))
+ for change in 0..8:
+  use m=Mir{result=U8}
+  b=m.start([])
+  e=m.edge(1,[])
+  m.finish(b,Term{kind=JUMP yes=e})
+  _test(&m,3,0x800001,4,change)
+  if change!=6: _hit(&m,7)
+  assert(verify.check_body(&m,&table,0)==none)
+  use d=mir2_text.plan(&m,&table,0)
+  assert((d!=none)==(change==0))
