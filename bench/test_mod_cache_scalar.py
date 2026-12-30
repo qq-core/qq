@@ -45,7 +45,8 @@ def elif_bounds(trial):
     build(trial, 13)
     seed = trial.records(pin=True)
     require(len(seed) == 3, "missing checked records")
-    for old, new, code, trap in (("n<6", "n<5", 1, BOUNDS), ("n<4", "n<7", 11, None), (": 3", ": 1", 7, None)):
+    for old, new, code, trap in (("n<6", "n<5", 1, BOUNDS), ("n<4", "n<7", 11, None), (": 3", ": 1", 7, None),
+                                 ("n<6", "n<03", 1, BOUNDS), ("n<2", "n<12", 7, None)):
         change(trial.core, source.replace(old, new))
         build(trial, code, trap)
         require(trial.records() == seed, f"changing {old} to {new} replaced the checked graph")
@@ -84,6 +85,18 @@ def width(trial):
         change(trial.core, SCALAR.replace("+= 2", "+= " + digits))
         build(trial, code, trap)
         require(trial.records() == seed, "a scalar width edit replaced the checked graph")
+
+
+def shifted_operand(trial):
+    change(trial.main, ENTRY)
+    change(trial.core, "offset() uint: 11-8\n")
+    build(trial, 13)
+    seed = trial.records(pin=True)
+    require(len(seed) == 3, "missing checked records")
+    for digits, code, trap in (("9", 7, None), ("111", 1, BOUNDS), ("11", 13, None)):
+        change(trial.core, f"offset() uint: {digits}-8\n")
+        build(trial, code, trap)
+        require(trial.records() == seed, "moving the right operand replaced the checked graph")
 
 
 def mixed(trial):
@@ -142,7 +155,8 @@ def main():
         ("decimal width", width, ()),
         ("mixed literals", mixed, ()),
         ("signed narrow", narrow, ()),
-        ("shifted operand", fallback, ("offset() uint: 2+1\n", "2+", "12+", 3, 13)),
+        ("shifted operand", shifted_operand, ()),
+        ("two widths", fallback, ("offset() uint: 2+1\n", "2+1", "12+10", 3, 22)),
         ("call", fallback, ("offset() uint: adjust(2)\nadjust(n uint) uint: n+1\n", "(2)", "(4)", 3, 5)),
         ("checked index", fallback, ("offset() uint:\n a uint[2]=[5,9]\n a[1]\n", "[1]", "[3]", 9, 1,
                                       b"qq trap 0x05 (bounds) at core.qq:3")),

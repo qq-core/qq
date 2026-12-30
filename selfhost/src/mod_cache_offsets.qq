@@ -20,8 +20,7 @@ Splice._matches(before,after uint) bool:
  if before<=prefix&&after==before: return true
  before>=before_end&&after>=after_end&&before-before_end==after-after_end
 
-// Normalize only absolute offsets. The parser comparison still checks
-// every other field, including the old line and column of each node.
+// Validate absolute offsets before comparing the parser tables.
 Splice._rows<T>(before const *Vec<T>,after *Vec<T>) bool:
  if before.len!=after.len: return false
  for i..before.len:
@@ -75,14 +74,25 @@ _digits(src str,start uint) uint:
  while stop<src.len&&str.is_digit(src[stop]): stop++
  stop
 
+// A wider or shorter decimal shifts only the suffix of its own line.
+// Adjust the comparison copy, leaving the live parse at its new columns.
+_columns<T>(old const *Vec<T>,fresh *Vec<T>,line,x,y uint) bool:
+ if old.len!=fresh.len: return false
+ for i,a in *old:
+  b=&(*fresh)[i]
+  if a.col==b.col: continue
+  if a.line!=line||b.line!=line||a.col<x||b.col<y||a.col-x!=b.col-y: return false
+  b.col=a.col
+ true
+
 // Allow a width change only within one decimal token. The parser comparison
 // records both values and the typed check must consume the same source site.
-Splice._number(old,fresh const *Ctx) bool uses alloc:
+Splice._number(old const *Ctx,fresh *Ctx) bool uses alloc:
  before=old.files[0].src
  after=fresh.files[0].src
  for i,a in old.exprs:
   if a.kind!=EK_INT: continue
-  b=&fresh.exprs[i]
+  b=fresh.exprs[i]
   if b.kind!=EK_INT||a.ival==b.ival: continue
   if a.line==0||a.col==0||a.line!=b.line||a.col!=b.col: return false
   use lines=sigs.build_lines(before)
@@ -91,5 +101,8 @@ Splice._number(old,fresh const *Ctx) bool uses alloc:
   if start>prefix: return false
   x=_digits(before,start)
   y=_digits(after,start)
-  return x>start&&y>start&&x>=before_end&&y>=after_end
+  if x<=start||y<=start||x<before_end||y<after_end: return false
+  u=a.col+(x-start)
+  v=a.col+(y-start)
+  return _columns(&old.exprs,&fresh.exprs,a.line,u,v)&&_columns(&old.stmts,&fresh.stmts,a.line,u,v)
  false
