@@ -1,0 +1,200 @@
+import ir.*
+import types.*
+import signatures: VIEW_SHARED,VIEW_MUTABLE,BY_VALUE
+import verify
+import mir2_projection
+import mir2_bounds_test: observe
+
+_base(m *Mir,root uint) uint uses alloc:
+ m.view(VIEW_ARG,View{=root element=U8 formal=true read_only=true})
+
+_load(m *Mir,root,base,index,line uint) uint uses alloc:
+ p=m.place(PLACE_INDEX,Place{=root =base item=index ty=U8 formal=true read_only=true},SourceLoc{file=2 =line col=4})
+ m.add(Inst{op=LOAD ty=U8 x=p})
+
+_helper(change uint=0) Mir uses alloc:
+ m=Mir{result=U64}
+ b=m.start([U64])
+ base=_base(&m,1)
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ i=m.add(Inst{op=ADD ty=U64 x=0 y=one})
+ _=_load(&m,1,base,0,11)
+ v=_load(&m,1,base,i,12)
+ y=m.add(Inst{op=INT_CAST ty=U64 x=v})
+ site=SourceLoc{line=13 col=3}
+ if change==1: _=m.call(2,U64,[y],site)
+ if change==2: _=m.add(Inst{op=DIV ty=U64 x=y y=0 loc=site})
+ if change==3:
+  d=m.view(VIEW_RANGE,View{root=1 element=U8 formal=true read_only=true =base lo=0 hi=i},site)
+  _=m.add(Inst{op=VIEW_LEN ty=U64 x=d})
+ m.finish(b,Term{kind=RET value=y})
+ m
+
+_caller() Mir uses alloc:
+ m=Mir{result=U64}
+ b=m.start([U64])
+ base=_base(&m,0)
+ zero=m.add(Inst{op=LIT ty=U64})
+ _=_load(&m,0,base,zero,3)
+ first=m.call(1,U64,[0,base],SourceLoc{line=5 col=8},borrow_order=[1])
+ repeated=m.call(1,U64,[zero,base],SourceLoc{line=6 col=8},borrow_order=[1])
+ value=m.add(Inst{op=SUB ty=U64 x=first y=repeated})
+ m.finish(b,Term{kind=RET =value})
+ m
+
+test "read replay retains dead checks, root ordinals and source order at each call":
+ use t=signatures.new(3)
+ assert(t.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U64))
+ assert(t.define_borrows(1,[U64,U8],[BY_VALUE,VIEW_SHARED],U64))
+ t.define(2,[U64],U64)
+ use m=_caller()
+ assert(verify.check_body(&m,&t,0)==none)
+ for change in 0..4:
+  use h=_helper(change)
+  assert(verify.check_body(&h,&t,1)==none)
+  use plan=mir2_projection.replay(&m,0,&h,1,&t) else:
+   assert(change!=0)
+   continue
+  assert(change==0&&plan.reads.len==5&&plan.body.calls.len==0)
+  assert(verify.check_body(&plan.body,&t,0)==none)
+  for j,r in plan.reads:
+   v=plan.body.code[r.index]
+   assert(plan.body.places[v.x].root==0)
+   if j==0:
+    assert(r.call==~0&&v.loc==m.code[r.source].loc)
+   else:
+    assert(m.code[r.call].loc.line==5+(j-1)/2)
+    assert(v.loc==h.code[r.source].loc&&v.loc.line==11+(j-1)%2)
+  data=[2 as byte,255,5,127,9]
+  for n in 0..=data.len:
+   for i in [0,1,3,4,5,~0]:
+    result=observe(&plan.body,i,data[..n],0)
+    if n==0: assert(result.line==3)
+    elif i>=n: assert(result.line==11)
+    elif i+1>=n: assert(result.line==12)
+    else: assert(result.trap==0&&result.value==(data[i+1] as uint)-255)
+  h.places[0].item=h.code.len
+  use bad=mir2_projection.replay(&m,0,&h,1,&t) else: continue
+  trap()
+
+_diamond() Mir uses alloc:
+ m=Mir{result=U64}
+ b=m.start([U64])
+ base=_base(&m,0)
+ zero=m.add(Inst{op=LIT ty=U64})
+ two=m.add(Inst{op=LIT ty=U64 x=2})
+ choose=m.add(Inst{op=LT ty=BOOL x=0 y=two})
+ x=m.call(1,U64,[0,base,two],SourceLoc{line=21 col=6},borrow_order=[1])
+ y=m.call(1,U64,[0,base,zero],SourceLoc{line=22 col=6},borrow_order=[1])
+ yes=m.edge(1,[y,x])
+ no=m.edge(1,[x,y])
+ m.finish(b,Term{kind=BRANCH value=choose =yes =no})
+ p=m.code.len
+ join=m.start([U64,U64])
+ delta=m.add(Inst{op=SUB ty=U64 x=p y=p+1})
+ m.finish(join,Term{kind=RET value=delta})
+ m
+
+test "formal positions on either side of a shared view survive parallel edges":
+ use t=signatures.new(2)
+ assert(t.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U64))
+ assert(t.define_borrows(1,[U64,U8,U64],[BY_VALUE,VIEW_SHARED,BY_VALUE],U64))
+ use m=_diamond()
+ use h=Mir{result=U64}
+ b=h.start([U64,U64])
+ base=_base(&h,1)
+ v=_load(&h,1,base,0,10)
+ n=h.add(Inst{op=INT_CAST ty=U64 x=v})
+ result=h.add(Inst{op=ADD ty=U64 x=n y=1})
+ h.finish(b,Term{kind=RET value=result})
+ use plan=mir2_projection.replay(&m,0,&h,1,&t) else: trap()
+ assert(plan.reads.len==2&&plan.reads[0].call!=plan.reads[1].call&&plan.reads[0].source==plan.reads[1].source)
+ assert(verify.check_body(&plan.body,&t,0)==none)
+ data=[0 as byte,1,255,97]
+ for nbytes in 0..=data.len:
+  for i in [0,1,2,3,4,~0]:
+   obs=observe(&plan.body,i,data[..nbytes],0)
+   if i>=nbytes: assert(obs.trap==TRAP_BOUNDS&&obs.line==10)
+   else: assert(obs.trap==0&&obs.value==(if i<2: ~1 else: 2))
+
+test "only actual checked reads qualify, even when unused tables contain places":
+ use t=signatures.new(2)
+ assert(t.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U64))
+ assert(t.define_borrows(1,[U64,U8],[BY_VALUE,VIEW_SHARED],U64))
+ use m=_caller()
+ use h=Mir{result=U64}
+ b=h.start([U64])
+ base=_base(&h,1)
+ n=h.add(Inst{op=VIEW_LEN ty=U64 x=base})
+ h.places.push(Place{root=1 =base ty=U8 formal=true read_only=true})
+ h.finish(b,Term{kind=RET value=n})
+ assert(verify.check_body(&h,&t,1)==none)
+ use bad=mir2_projection.replay(&m,0,&h,1,&t) else: return
+ trap()
+
+test "a mutable formal with a real store and a returned descriptor stay out of replay":
+ for write in [true,false]:
+  use t=signatures.new(2)
+  mode=if write: VIEW_MUTABLE else: VIEW_SHARED
+  assert(t.define_borrows(0,[U8,U64],[mode,BY_VALUE],U64))
+  if write: assert(t.define_borrows(1,[U64,U8],[BY_VALUE,mode],U64))
+  else: assert(t.define_borrows(1,[U64,U8],[BY_VALUE,mode],VOID,view_from=1))
+  use m=Mir{result=U64}
+  use h=Mir{result=if write: U64 else: VOID}
+  b=h.start([U64])
+  d=h.view(VIEW_ARG,View{root=1 element=U8 formal=true read_only=!write})
+  loc=SourceLoc{line=9 col=4}
+  p=h.place(PLACE_INDEX,Place{root=1 base=d ty=U8 formal=true read_only=!write},loc)
+  v=h.add(Inst{op=LOAD ty=U8 x=p})
+  if write:
+   _=h.add(Inst{op=STORE x=p y=v})
+   h.finish(b,Term{kind=RET value=0})
+  else: h.finish(b,Term{kind=RET_VIEW value=d})
+  entry=m.start([U64])
+  root=m.view(VIEW_ARG,View{element=U8 formal=true read_only=!write})
+  if write: _=m.call(1,U64,[0,root],loc,borrow_order=[1])
+  else: _=m.view_call(1,[0,root],View{element=U8 formal=true read_only=true base=root},loc,[1])
+  m.finish(entry,Term{kind=RET value=0})
+  assert(verify.check_body(&m,&t,0)==none&&verify.check_body(&h,&t,1)==none)
+  use bad=mir2_projection.replay(&m,0,&h,1,&t) else: continue
+  trap()
+
+test "unpromoted helper locals have a separate root and caller initialization survives":
+ use t=signatures.new(2)
+ assert(t.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U64))
+ assert(t.define_borrows(1,[U64,U8],[BY_VALUE,VIEW_SHARED],U64))
+ use m=Mir{result=U64}
+ use h=Mir{result=U64}
+ b=h.start([U64])
+ id=h.slot(U64)
+ src=h.root(id)
+ _=h.add(Inst{op=STORE x=src y=0})
+ base=_base(&h,1)
+ i=h.add(Inst{op=LOAD ty=U64 x=src})
+ v=_load(&h,1,base,i,77)
+ out=h.add(Inst{op=INT_CAST ty=U64 x=v})
+ h.finish(b,Term{kind=RET value=out})
+ a=m.start([U64])
+ slot=m.slot(U64)
+ save=m.root(slot)
+ _=m.add(Inst{op=STORE x=save y=0})
+ next=m.edge(1,[])
+ m.finish(a,Term{kind=JUMP yes=next})
+ exit=m.start([])
+ m.set_init(exit,[slot])
+ arg=_base(&m,0)
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ first=m.call(1,U64,[one,arg],SourceLoc{line=21 col=2},borrow_order=[1])
+ saved=m.root(slot)
+ again=m.add(Inst{op=LOAD ty=U64 x=saved})
+ last=m.call(1,U64,[again,arg],SourceLoc{line=22 col=2},borrow_order=[1])
+ sum=m.add(Inst{op=ADD ty=U64 x=first y=last})
+ m.finish(exit,Term{kind=RET value=sum})
+ assert(verify.check_body(&m,&t,0)==none&&verify.check_body(&h,&t,1)==none)
+ use plan=mir2_projection.replay(&m,0,&h,1,&t) else: trap()
+ assert(verify.check_body(&plan.body,&t,0)==none)
+ assert(plan.reads.len==2&&plan.body.slots.len==2&&plan.body.blocks[exit].init.count==1)
+ for r in plan.reads:
+  sub=plan.body.places[plan.body.code[r.index].x]
+  local=plan.body.code[sub.item]
+  assert(sub.root==0&&local.op==LOAD&&plan.body.places[plan.body.code[local.x].x].root==1)

@@ -1,0 +1,143 @@
+/// Replay a small straight-line helper at the point of a shared byte-view
+/// call. Keep each checked load, including reads with unused results.
+import ir.*
+import signatures: Signatures,BY_VALUE,VIEW_SHARED
+import types: U8,integer_or_bool,scalar_type
+import verify
+import mir2_flow: word
+import mir2_rewrite: Writer,writer
+import std/vec
+import std/mem
+
+/// A source instruction and its checked projection in the new body.
+/// For an access in the caller the call field is ~0. Otherwise it names
+/// the call instruction and source names the check in the helper.
+struct Read: call,source,index uint
+struct Replay: body Mir,reads Vec<Read>
+
+_view(m const *Mir,table const *Signatures,fid uint) ?uint uses alloc:
+ if m.fallible||!integer_or_bool(scalar_type(m.result)): return none
+ for ty in m.slots:
+  if !integer_or_bool(scalar_type(ty)): return none
+ if verify.check_body(m,table,fid)!=none: return none
+ s=table.entries[fid]
+ root=~0 as uint
+ for i in s.params.first..s.params.first+s.params.count:
+  if table.param_modes[i]==BY_VALUE:
+   if !integer_or_bool(scalar_type(table.param_types[i])): return none
+   continue
+  if root!=~0||table.param_modes[i]!=VIEW_SHARED||table.param_types[i]!=U8: return none
+  root=i-s.params.first
+ if root==~0: return none
+ root
+
+// The load must be adjacent so its address cannot escape. Keep the
+// trapping operation even if a later projection has the same index.
+_accept(m const *Mir,root,callee uint) bool:
+ found=false
+ for b in m.blocks:
+  if !(b.term.kind in RET,JUMP,BRANCH): return false
+  for id in b.first..b.end:
+   v=m.code[id]
+   match v.op:
+    VIEW_ARG:
+     d=m.views[v.x]
+     if !d.formal||!d.read_only||d.root!=root||d.element!=U8: return false
+    VIEW_LEN:
+     if m.code[v.x].op!=VIEW_ARG: return false
+    PLACE_ROOT: {}
+    STORE:
+     if m.code[v.x].op!=PLACE_ROOT: return false
+    PLACE_INDEX:
+     if callee==~0: found=true
+     p=m.places[v.x]
+     if !p.formal||!p.read_only||p.root!=root||p.ty!=U8||m.code[p.base].op!=VIEW_ARG: return false
+     if v.loc.line==0||id+1>=b.end||m.code[id+1].op!=LOAD||m.code[id+1].x!=id: return false
+    LOAD:
+     if m.code[v.x].op==PLACE_ROOT: continue
+     if v.ty!=U8||v.x+1!=id||m.code[v.x].op!=PLACE_INDEX: return false
+    CALL:
+     found=true
+     c=m.calls[v.x]
+     if callee==~0||c.callee!=callee||c.borrow_fact!=none: return false
+    _:
+     if !word(m,v)||v.op in DIV,REM: return false
+ found
+
+Replay.emit(m const *Mir,w *Writer,id,root,call uint) uint uses alloc:
+ v=m.code[id]
+ match v.op:
+  PLACE_ROOT:
+   p=m.places[v.x]
+   if call!=~0: p.root+=body.slots.len-m.slots.len
+   return body.place(v.op,p,v.loc)
+  VIEW_ARG: return body.view(v.op,m.views[v.x],v.loc)
+  PLACE_INDEX:
+   p=m.places[v.x]
+   p.root=root
+   p.base=w.ids[p.base]
+   p.item=w.ids[p.item]
+   index=body.place(v.op,p,v.loc)
+   reads.push(Read{=call source=id =index})
+   return index
+  LOAD,VIEW_LEN:
+   v.x=w.ids[v.x]
+   return body.add(v)
+  _: return w.emit(m,&body,v)
+
+// Scalar parameters omit the view in the block prefix. The arguments
+// of a call still include it in its declared position.
+Replay.expand(helper const *Mir,w *Writer,root,view,call uint,actual const []uint) uint uses alloc:
+ b=helper.blocks[0]
+ for i in 0..b.params: w.ids[i]=actual[if i<view: i else: i+1]
+ for id in b.params..b.end:
+  if helper.code[id].op==VIEW_ARG: w.ids[id]=actual[view]
+  else:
+   value=emit(helper,w,id,root,call)
+   w.ids[id]=value
+ w.ids[b.term.value]
+
+/// Both inputs are immutable verified bodies. Recheck the replacement
+/// before exposing any mapping, including all remapped branch arguments.
+replay(m const *Mir,fid uint,helper const *Mir,callee uint,table const *Signatures) ?Replay uses alloc:
+ if m.slots.len>128||helper.slots.len>128-m.slots.len: return none
+ if fid==callee||m.calls.len==0||helper.blocks.len!=1||helper.code.len>32: return none
+ if helper.blocks[0].term.kind!=RET||helper.calls.len!=0||helper.places.len==0: return none
+ root=_view(m,table,fid) else: return none
+ view=_view(helper,table,callee) else: return none
+ if !_accept(m,root,callee)||!_accept(helper,view,~0): return none
+ use result=Replay{}
+ // A verified helper starts with no initialized locals and cannot
+ // export an address. Every expansion can reuse the same private slots.
+ result.body.slots.extend_slice(m.slots[..])
+ result.body.slots.extend_slice(helper.slots[..])
+ use w=writer(m,&result.body)
+ use inner=Writer{ids=vec.zeros<uint>(helper.code.len)}
+ budget=64 as uint
+ for b in m.blocks:
+  dest=result.body.start([])
+  result.body.blocks[dest].params=b.params
+  if b.init.count!=0: result.body.set_init(dest,m.init_slots[b.init.first..b.init.first+b.init.count])
+  for id in b.first..b.end:
+   v=m.code[id]
+   if v.op!=CALL:
+    value=result.emit(m,&w,id,root,~0)
+    w.ids[id]=value
+    continue
+   if helper.code.len>budget: return none
+   budget-=helper.code.len
+   args=m.calls[v.x].args
+   w.args.clear()
+   for src in m.args[args.first..args.first+args.count]: w.args.push(w.ids[src])
+   if result.body.code[w.args[view]].op!=VIEW_ARG: return none
+   value=result.expand(helper,&inner,root,view,id,w.args[..])
+   w.ids[id]=value
+  t=b.term
+  if t.kind in RET,BRANCH: t.value=w.ids[t.value]
+  if t.kind in JUMP,BRANCH: t.yes=w.transfer(m,&result.body,t.yes,t.yes.target)
+  if t.kind==BRANCH: t.no=w.transfer(m,&result.body,t.no,t.no.target)
+  result.body.finish(dest,t)
+ if verify.check_body(&result.body,table,fid)!=none: return none
+ next=Replay{}
+ mem.swap(&result,&next)
+ next
