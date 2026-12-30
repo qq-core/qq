@@ -14,8 +14,8 @@ from apps.gzip import isolation
 from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, check_executables, gnu_args,
                                 inline_stage, native_args, python_codec)
 from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, OUTPUT_UMASK, WILLIAMS, balance_block,
-                                    comparison_ready, compression_size_comparison, schedule, schedule_kind,
-                                    summary_rows)
+                                    check_corpus, comparison_ready, compression_size_comparison, schedule,
+                                    schedule_kind, summary_rows)
 from apps.release import RELEASE_TARGETS
 from apps.runtime import validate_runtime
 from verify_receipts import COUNTERS, KEYS, NUMBERS
@@ -148,6 +148,12 @@ def check_commands(report):
         require(argv == expected, f"benchmark command mismatch for {name}")
 
 
+def check_archive(encoded, decoded):
+    # After the minimum gzip header and trailer, each Deflate length and distance
+    # pair needs at least two bits and can emit at most 258 bytes (RFC 1951).
+    require(decoded <= (encoded - 18) * 4 * 258, "gzip archive too small for the recorded corpus")
+
+
 def replay(report, *, require_isolation=False):
     schema = report["schema"]
     require(type(schema) is int and schema in (1, 2), "unknown report schema")
@@ -156,8 +162,11 @@ def replay(report, *, require_isolation=False):
     source, timed = report["input"], report["timed_input"]
     for item in (source, timed):
         require(positive(item["bytes"]) and is_sha256(item["sha256"]), "invalid input identity")
+    check_corpus(report.get("profile"), source["bytes"])
     if operation == "compress":
         require(timed == source, "compression input mismatch")
+    else:
+        check_archive(timed["bytes"], source["bytes"])
     if "storage" in report:
         mounts = report["storage"]
         require(isinstance(mounts, dict) and set(mounts) == {"input", "timed_input", "output"}
@@ -208,6 +217,8 @@ def replay(report, *, require_isolation=False):
                     f"{label} {name} output mode mismatch")
             if operation == "decompress":
                 require(size == source["bytes"] and digest == source["sha256"], f"{label} {name} output mismatch")
+            elif not number:
+                check_archive(size, source["bytes"])
             if number:
                 require(positive(sample["wall_ns"]) and "vmhwm_kib" not in sample,
                         f"{label} {name} invalid timing sample")

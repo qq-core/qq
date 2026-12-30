@@ -18,12 +18,22 @@ from measure import round_orders
 
 MIB = 1024 * 1024
 CHUNK = MIB
+MIN_CORPUS_MIB = 200
+PROFILES = ("mixed", "history", "ndjson")
 OUTPUT_UMASK = 0o077
 OUTPUT_MODE = 0o600
 MIN_COMPARISON_ROUNDS = 9
 WILLIAMS = "williams"
 ROUND_TRANSITIONS = "round-transitions"
 _TRANSITION_CYCLES = {3: 6, 4: 12}
+
+
+def check_corpus(profile, size):
+    if profile not in (*PROFILES, "file") or size < MIN_CORPUS_MIB * MIB:
+        raise ValueError("invalid gzip corpus profile or size")
+    # NDJSON finishes its last record. The other generators stop at a whole MiB.
+    if profile in ("mixed", "history") and size % MIB:
+        raise ValueError("gzip corpus size differs from the generator")
 
 
 class MeasurementPaused(Exception):

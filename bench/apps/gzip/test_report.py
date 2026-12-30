@@ -14,12 +14,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from apps.gzip.commands import inline_stage, python_codec
-from apps.gzip.measurements import WILLIAMS, balance_block, schedule, schedule_kind
+from apps.gzip.measurements import MIB, WILLIAMS, balance_block, schedule, schedule_kind
 from apps.gzip.report import replay
 from apps.runtime import capture_runtime
 from verify_receipts import COUNTERS
 
 
+CORPUS = 240 * MIB
 NATIVE_AND_FLATE2 = ("flate2-rust-backend", "zlib-ng-native")
 
 
@@ -27,8 +28,8 @@ def recorded(operation="decompress", rounds=12, *, schema=1, arms=("zlib-ng-nati
     names = ("qq", "gzip", *arms)
     kind = WILLIAMS if schema == 1 else schedule_kind(len(names))
     block = balance_block(len(names), kind)
-    original = dict(path="/corpus", bytes=240, sha256="a" * 64)
-    compressed = dict(path="/archive", bytes=91, sha256="b" * 64)
+    original = dict(path="/corpus", bytes=CORPUS, sha256="a" * 64)
+    compressed = dict(path="/archive", bytes=91 * MIB, sha256="b" * 64)
     decode = operation == "decompress"
     safety = {field: 0 for field in ("root_unsafe_blocks", "root_uses_mem", "root_extern",
                                     "ownership_errors", "possible_leaks", "disproved")}
@@ -42,7 +43,7 @@ def recorded(operation="decompress", rounds=12, *, schema=1, arms=("zlib-ng-nati
     for i, ordered in enumerate(schedule(names, rounds, kind), -1):
         row = []
         for name in ordered:
-            sample = dict(program=name, output_bytes=240 if decode else 100,
+            sample = dict(program=name, output_bytes=CORPUS if decode else 100 * MIB,
                           output_sha256=original["sha256"] if decode else "f" * 64)
             if i < 0:
                 sample["vmhwm_kib"] = None
@@ -50,8 +51,8 @@ def recorded(operation="decompress", rounds=12, *, schema=1, arms=("zlib-ng-nati
                 sample["wall_ns"] = 100 + 4 * i
             row.append(sample)
         rows.append(row)
-    metrics = dict(output_bytes=240 if decode else 100, q1_wall_ns=111.0, median_wall_ns=122.0,
-                   q3_wall_ns=133.0, bytes_per_second=1e9 * 240 / 122, vmhwm_kib=None)
+    metrics = dict(output_bytes=CORPUS if decode else 100 * MIB, q1_wall_ns=111.0, median_wall_ns=122.0,
+                   q3_wall_ns=133.0, bytes_per_second=1e9 * CORPUS / 122, vmhwm_kib=None)
     timed = compressed if decode else original
     programs = {}
     for name in names:
@@ -66,13 +67,14 @@ def recorded(operation="decompress", rounds=12, *, schema=1, arms=("zlib-ng-nati
                 script = python_codec(name.removeprefix("python-"), 6, decode, decoder="members")
                 args = ["-B", "-c", script, path, output]
         else:
-            args = ["-d", path, output, "240"] if decode else [path, output, "6"]
+            args = ["-d", path, output, str(CORPUS)] if decode else [path, output, "6"]
         programs[name] = dict(argv=[binary, *args], output=output, stdout=name == "gzip")
     hashes = {name: sha256(job["argv"][0].encode()).hexdigest() for name, job in programs.items()}
     hashes["qq"] = receipt["artifact_sha256"]
     if external_python:
         hashes["zlib-ng-cli"] = "f" * 64
-    report = dict(schema=schema, operation=operation, input=original, timed_input=timed, level=None if decode else 6,
+    report = dict(schema=schema, operation=operation, profile="file", input=original, timed_input=timed,
+                  level=None if decode else 6,
                   programs=programs, sha256=hashes, runner_fsync=False,
                   atomic_gnu="zlib-ng-native" in names or external_python,
                   block_size=block, balanced=rounds % block == 0, qq=build, warmup=rows[0], rounds=rows[1:],
@@ -104,7 +106,7 @@ class GzipReportTest(unittest.TestCase):
                                              summary=report["summary"]))
         compression = recorded("compress")
         compression["rounds"][0][0]["output_sha256"] = "c" * 64
-        self.assertEqual(replay(compression)["summary"]["qq"]["output_bytes"], 100)
+        self.assertEqual(replay(compression)["summary"]["qq"]["output_bytes"], 100 * MIB)
         self.assertIsNone(replay(recorded(rounds=3))["summary"])
 
     def test_native_labels_need_distinct_executables(self):
@@ -158,8 +160,28 @@ class GzipReportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "warmup order mismatch"):
             replay(report)
 
+    def test_replay_checks_generator_and_deflate_sizes(self):
+        for profile, size in (("file", 200 * MIB - 1), ("mixed", CORPUS + 1), ("other", CORPUS)):
+            report = recorded("compress")
+            report["profile"] = profile
+            report["input"]["bytes"] = size
+            with self.assertRaisesRegex(ValueError, "corpus"):
+                replay(report)
+        report = recorded()
+        report["timed_input"]["bytes"] = 1
+        with self.assertRaisesRegex(ValueError, "archive"):
+            replay(report)
+        report = recorded("compress")
+        for row in (report["warmup"], *report["rounds"]):
+            for sample in row:
+                if sample["program"] == "gzip":
+                    sample["output_bytes"] = 100
+        report["summary"]["gzip"]["output_bytes"] = 100
+        with self.assertRaisesRegex(ValueError, "archive"):
+            replay(report)
+
     def test_replay_separates_the_size_gate_from_compression_timing(self):
-        sizes = {"qq": 9999, "gzip": 9900, "flate2-rust-backend": 10100, "zlib-ng-native": 9899}
+        sizes = {"qq": 999900, "gzip": 990000, "flate2-rust-backend": 1010000, "zlib-ng-native": 989999}
         report = recorded("compress", schema=2, arms=NATIVE_AND_FLATE2)
 
         def set_sizes():
@@ -176,12 +198,12 @@ class GzipReportTest(unittest.TestCase):
         self.assertEqual(gate["limit_percent"], 1)
         self.assertFalse(gate["all_references_within_limit"])
         expected = {
-            "gzip": dict(qq_minus_reference_bytes=99, qq_relative_pct=1.0, within_limit=True),
-            "flate2-rust-backend": dict(qq_minus_reference_bytes=-101, qq_relative_pct=-1.0, within_limit=True),
-            "zlib-ng-native": dict(qq_minus_reference_bytes=100, qq_relative_pct=10000 / 9899, within_limit=False),
+            "gzip": dict(qq_minus_reference_bytes=9900, qq_relative_pct=1.0, within_limit=True),
+            "flate2-rust-backend": dict(qq_minus_reference_bytes=-10100, qq_relative_pct=-1.0, within_limit=True),
+            "zlib-ng-native": dict(qq_minus_reference_bytes=9901, qq_relative_pct=990100 / 989999, within_limit=False),
         }
         self.assertEqual(gate["references"], expected)
-        sizes["zlib-ng-native"] = 9999
+        sizes["zlib-ng-native"] = 990000
         set_sizes()
         self.assertTrue(replay(report)["size_comparison"]["all_references_within_limit"])
         self.assertNotIn("size_comparison", replay(recorded("compress", rounds=8, schema=2, arms=NATIVE_AND_FLATE2)))
@@ -214,8 +236,8 @@ class GzipReportTest(unittest.TestCase):
         self.assertEqual(replay(report), expected)
 
         # A report written by the earlier runner can include the exact partial summary.
-        metrics = dict(output_bytes=240, q1_wall_ns=108.0, median_wall_ns=116.0, q3_wall_ns=124.0,
-                       bytes_per_second=1e9 * 240 / 116, vmhwm_kib=None)
+        metrics = dict(output_bytes=CORPUS, q1_wall_ns=108.0, median_wall_ns=116.0, q3_wall_ns=124.0,
+                       bytes_per_second=1e9 * CORPUS / 116, vmhwm_kib=None)
         report["summary"] = {name: metrics.copy() for name in report["programs"]}
         self.assertEqual(replay(report), expected)
         report["summary"]["qq"]["q3_wall_ns"] += 1

@@ -17,8 +17,6 @@ from datetime import datetime, timezone
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 APP = pathlib.Path(__file__).with_name("main.qq")
-MIB = 1024 * 1024
-CHUNK = MIB
 
 sys.path.insert(0, str(ROOT / "bench"))
 from apps.flagship import (SAFETY_CHECKS, check_qq, check_safety_counts, digest, mount_identity, parse_build_json,
@@ -26,7 +24,8 @@ from apps.flagship import (SAFETY_CHECKS, check_qq, check_safety_counts, digest,
 from apps.gzip import isolation
 from apps.gzip.commands import (LEVELS, REFERENCE_ENCODERS, check_executables, gnu_args, inline_stage,
                                 native_args, python_codec)
-from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, ROUND_TRANSITIONS, MeasurementPaused,
+from apps.gzip.measurements import (CHUNK, MIB, MIN_COMPARISON_ROUNDS, MIN_CORPUS_MIB, OUTPUT_MODE, PROFILES,
+                                    ROUND_TRANSITIONS, MeasurementPaused, check_corpus,
                                     balance_block, checkpoint, compare, comparison_ready, print_summary,
                                     schedule_kind, summary_rows, verify, write_report)
 from apps.release import check_release_receipt
@@ -63,8 +62,8 @@ def make_ndjson(path: pathlib.Path, minimum: int) -> None:
 
 
 def make_corpus(path: pathlib.Path, size_mib: int, profile: str = "mixed") -> None:
-    if size_mib < 200:
-        raise ValueError("corpus must be at least 200 MiB")
+    if size_mib < MIN_CORPUS_MIB:
+        raise ValueError(f"corpus must be at least {MIN_CORPUS_MIB} MiB")
     if profile == "ndjson":
         make_ndjson(path, size_mib * MIB)
         return
@@ -218,10 +217,10 @@ def measurement_storage(corpus, source, output):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--size-mib", type=int, default=200)
-    ap.add_argument("--profile", choices=("mixed", "history", "ndjson"), default="mixed",
+    ap.add_argument("--size-mib", type=int, default=MIN_CORPUS_MIB)
+    ap.add_argument("--profile", choices=PROFILES, default="mixed",
                     help="ndjson rounds the requested size up to a complete record")
-    ap.add_argument("--input", type=pathlib.Path, help="use an existing file of at least 200 MiB")
+    ap.add_argument("--input", type=pathlib.Path, help=f"use an existing file of at least {MIN_CORPUS_MIB} MiB")
     ap.add_argument("--runs", type=int, help="default to full balanced blocks covering at least nine rounds")
     ap.add_argument("--comparison", action="store_true", help="require at least nine rounds and no partial blocks")
     ap.add_argument("--require-isolation", action="store_true",
@@ -272,10 +271,10 @@ def main() -> int:
             ap.error("--zlib-ng-cli must be a Python script file")
         if args.zlib_ng or args.cramjam:
             ap.error("--zlib-ng-cli excludes the inline Python codec flags")
-    if args.input and (not args.input.is_file() or args.input.stat().st_size < 200 * MIB):
-        ap.error("--input must be a file of at least 200 MiB")
-    if args.size_mib < 200:
-        ap.error("--size-mib must be at least 200")
+    if args.input and (not args.input.is_file() or args.input.stat().st_size < MIN_CORPUS_MIB * MIB):
+        ap.error(f"--input must be a file of at least {MIN_CORPUS_MIB} MiB")
+    if args.size_mib < MIN_CORPUS_MIB:
+        ap.error(f"--size-mib must be at least {MIN_CORPUS_MIB}")
     if args.runs is not None and args.runs < 1:
         ap.error("--runs must be positive")
     inline_codecs = native is None and python_cli is None
@@ -336,6 +335,8 @@ def main() -> int:
         checkpoint(args.pause_file)
         expected_sha, expected_size = digest(corpus), corpus.stat().st_size
         profile = "file" if args.input else args.profile
+        if args.input:
+            check_corpus(profile, expected_size)
         level_label = "unknown" if args.decode_archive else level
         print(f"input_bytes={expected_size} input_sha256={expected_sha} profile={profile} level={level_label}",
               flush=True)
