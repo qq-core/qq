@@ -19,6 +19,13 @@ encode_fp_imm8(bits uint, dbl bool) uint:
  if (bits & 0x0007ffff) != 0 { return NO }; e = (bits >> 23) & 0xff; if e < 124 || e > 131 { return NO }
  (((bits >> 31) & 1) << 7) | ((if e < 128: 1 else: 0) << 6) | ((e & 3) << 4) | ((bits >> 19) & 15)
 
+pkg fp_immediate(a *a64_asm.Asm,dbl bool,d,bits uint) bool uses alloc:
+ if bits==0 {a.movi_16b_0(d);return true}
+ imm=encode_fp_imm8(bits,dbl)
+ if imm==NO: return false
+ a.emit((if dbl: 0x1e601000 else: 0x1e201000)|(imm<<13)|d)
+ true
+
 pkg fp_literal_bits(s str, dbl bool) uint { f = consts.parse_f64(s); if dbl: _f64_bits(f) else: _f32_bits(f as f32) }
 
 /// Compile-time exact IEEE-754 float constant folding (literals, consts, neg, cast, finite +-*/).
@@ -39,9 +46,7 @@ fp_const_bits(sm *tys.Sema, eid, target_ty uint) FpConst uses mem:
  FpConst{}
 
 _emit_fp_const(g *AGen, fd, bits uint, dbl bool) uses alloc:
- if bits == 0 { g.a.movi_16b_0(fd); return }
- imm8 = encode_fp_imm8(bits, dbl)
- if imm8 != NO { g.a.emit((if dbl: 0x1e601000 else: 0x1e201000) | (imm8 << 13) | fd); return }
+ if fp_immediate(&g.a,dbl,fd,bits): return
  if dbl:
   hr = a64_reg.find_hoisted(g, bits)
   if hr != 0 { g.a.fmov_to(true, fd, hr); return }

@@ -321,7 +321,7 @@ _emit_preload_inv(g *AGen, p *NVecPlan) uses alloc:
   if lr != 0: g.a.fmov_to(true, vr, lr) else { ld_loc(g, 17, p.inv_lid[q], T_F64); g.a.fmov_to(true, vr, 17) }
  for q..p.cst_n:
   vr = p.cst_r[q] as uint; bits = p.cst_bits[q]
-  if bits == 0: g.a.movi_16b_0(vr) else { g.a.mov_imm64(17, bits); g.a.fmov_to(true, vr, 17) }
+  if !a64_for.fp_immediate(&g.a,true,vr,bits) {g.a.mov_imm64(17,bits);g.a.fmov_to(true,vr,17)}
 
 _emit_load_i(g *AGen, p *NVecPlan, br, base_off uint) uses alloc:
  for q..p.rdi_n:
