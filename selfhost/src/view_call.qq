@@ -66,34 +66,34 @@ pkg plan_call_view(sc *SCtx,call,callee,ai,pi,arg uint) (uint,uint) uses alloc m
  plan_owner_view(sc,call,ai,source,owner,pt,writable_slice(sm,source,arg,pt))
  (if source==arg: pt else: NO,if indexed==NO: owner else: indexed)
 
+_fresh_view_owner(sc *SCtx,id uint) bool uses alloc mem:
+ storage=sc.sm.vec_buf_elem(sc.sm.einfo[id].ty)!=NO
+ drop_projection.fresh_base(sc,id,storage)||drop_projection.fresh_buf_method(sc,id)
+
 _collect_coalesce_view_owners(sc *SCtx,id uint,writable bool,out *Vec<uint>) uses alloc mem:
- sm=sc.sm;ex=sm.ctx.exprs[id]
+ ex=sc.sm.ctx.exprs[id]
  if ex.kind!=EK_COALESCE: return
- cty=sm.einfo[id].ty
+ cty=sc.sm.einfo[id].ty
  if cty==NO: return
  for si..2:
   side=if si==0: ex.a else: ex.b
-  s,o=view_coerce.view_parts(sm,side)
-  // A nested owner is coerced at this join. Descend only for a view.
-  if (writable||view_coerce.owner_view(sm,s,cty))&&sc.sum.is_owning_expr(sm,o):
-   storage=sm.vec_buf_elem(sm.einfo[o].ty)!=NO
-   if drop_projection.fresh_base(sc,o,storage)||drop_projection.fresh_buf_method(sc,o):
-    out.push(o)
-    continue
-  if sm.ctx.exprs[s].kind==EK_COALESCE: _collect_coalesce_view_owners(sc,s,writable,out)
+  s,o=view_coerce.view_parts(sc.sm,side)
+  // Stop at the owner coerced at this join. A nested view can have its own producer.
+  if (writable||view_coerce.owner_view(sc.sm,s,cty))&&sc.sum.is_owning_expr(sc.sm,o)&&_fresh_view_owner(sc,o):
+   out.push(o)
+  elif sc.sm.ctx.exprs[s].kind==EK_COALESCE: _collect_coalesce_view_owners(sc,s,writable,out)
 
 /// Keep the temporary owner of an implicit view or explicit slice until dispatch.
 pkg plan_owner_view(sc *SCtx,call,ai,source,arg,pt uint,writable bool=false) uses alloc mem io:
- sm=sc.sm;ctx=sm.ctx
  if sc.dl.fid==NO: return
  use owners=vec.new<uint>()
- if (writable||view_coerce.owner_view(sm,source,pt))&&sc.sum.is_owning_expr(sm,arg):
-  storage=sm.vec_buf_elem(sm.einfo[arg].ty)!=NO
-  if drop_projection.fresh_base(sc,arg,storage)||drop_projection.fresh_buf_method(sc,arg): owners.push(arg)
- elif ctx.exprs[source].kind==EK_COALESCE:
+ direct=(writable||view_coerce.owner_view(sc.sm,source,pt))&&sc.sum.is_owning_expr(sc.sm,arg)
+ if direct:
+  if _fresh_view_owner(sc,arg): owners.push(arg)
+ elif sc.sm.ctx.exprs[source].kind==EK_COALESCE:
   _collect_coalesce_view_owners(sc,source,writable,&owners)
- if owners.len==0&&!(!writable&&sc.fc.warn_leaks&&view_coerce.owner_view(sm,source,pt)&&sc.sum.is_owning_expr(sm,arg)): return
- outer=ctx.exprs[call]
+ if owners.len==0&&(!direct||writable||!sc.fc.warn_leaks): return
+ sm=sc.sm;outer=sm.ctx.exprs[call]
  if outer.kind==EK_BINARY:
   if !(outer.a in BO_EQ,BO_NE): return
   if owners.len==0 {safety_view.warn_projection(sc,arg);return}
