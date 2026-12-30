@@ -133,8 +133,8 @@ pkg Parts.replay(g *XGen,fid uint,tail *byte) bool uses alloc mem:
   off=bytes.read_u32_le(row.fixes,k+1)
   target=bytes.read_u64_le(row.fixes,k+5)
   if kind==FX_RO&&target>=initial:
-   next=slots.get(target) else return false
-   target=next
+   // Preflight saw this target in this row. Only moved offsets need a mapping.
+   if next=slots.get(target): target=next
   g.a.add_fix(kind,start+off,target)
  if row.sites.len!=0: row.restore_sites(g,begin)
  g.a.code.push(row.text)

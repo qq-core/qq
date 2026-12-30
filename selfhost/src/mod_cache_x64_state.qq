@@ -55,12 +55,14 @@ pkg replay(g *XGen,events str,slots *map.U64Map) bool!short uses alloc mem:
   stop!=0 else short
   off=bytes.read_u32_le(events,pos+1)
   n=events[pos]
+  next=0
   if n==0:
    value=g.sm.ctx.sp.dup(events[pos+MIN_EVENT..stop])
-   slots.set(off,intern_ro(g,value))
+   next=intern_ro(g,value)
   else:
    bits=bytes.read_u64_le(events,pos+5)
-   slots.set(off,x64_fp.intern_ro_fp(g,bits,n as uint))
+   next=x64_fp.intern_ro_fp(g,bits,n as uint)
+  if next!=off: slots.set(off,next)
   pos=stop
  true
 
