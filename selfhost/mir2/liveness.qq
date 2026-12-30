@@ -21,12 +21,12 @@ _reads_call(m const *Mir,row uint,life []Lifetime,site uint,indirect bool=false)
  _read_args(m,call.args,life,site)
 
 _reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint) bool:
- v=m.code[id]
+ v=&m.code[id]
  match v.op:
-  PARAM,LIT,PLACE_ROOT,PLACE_ARG,VIEW_ARG,FN_REF,OPT_NONE,GLOBAL_LOAD: return true
-  INT_CAST,FNEG,FLOAT_CAST,LOAD,ZERO,ARG_COPY,CAPTURE,VIEW_LEN:
+  PARAM,LIT,PLACE_ROOT,PLACE_ARG,VIEW_ARG,VIEW_PARAM,FN_REF,OPT_NONE,GLOBAL_LOAD: return true
+  INT_CAST,FNEG,FLOAT_CAST,LOAD,ZERO,ARG_COPY,CAPTURE,VIEW_LEN,INIT_BYTES,OWNER_DROP:
    life[v.x].last=id
-  ADD,SUB,MUL,DIV,REM,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR,STORE,COPY:
+  ADD,SUB,MUL,DIV,REM,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR,STORE,COPY,OWNER_MOVE:
    life[v.x].last=id
    life[v.y].last=id
   GLOBAL_STORE: life[v.y].last=id
@@ -40,21 +40,15 @@ _reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint) bool:
    life[view.base].last=id
    life[view.lo].last=id
    life[view.hi].last=id
-  OWNER_MOVE:
-   life[v.x].last=id
-   life[v.y].last=id
-  OWNER_DROP: life[v.x].last=id
   OWNER_INIT:
    life[v.x].last=id
    _read_args(m,m.initializers[v.y],life,id)
-  VIEW_PARAM: return true
   VIEW_CALL: _reads_call(m,v.y,life,id)
   CALL,CALL_INDIRECT: _reads_call(m,v.x,life,id,indirect=v.op==CALL_INDIRECT)
   OPT_SOME:
    storage=layouts else: return false
    layout=storage.lookup(v.x) else: return false
    if layout.element!=VOID: life[v.y].last=id
-  INIT_BYTES: life[v.x].last=id
   _: return false
  true
 
@@ -84,8 +78,9 @@ pkg measure(m const *Mir,layouts ?const *Storage=none) ?Vec<Lifetime> uses alloc
    if !_reads(m,layouts,life[..],id): return none
   if !_reads_term(m,b,life[..]): return none
   next_call=~0
-  for offset in 0..b.end-b.first:
-   id=b.end-1-offset
+  id=b.end
+  while id>b.first:
+   id-=1
    // Arguments die before the instruction clobber and its result starts after it.
    if life[id].last>next_call: life[id].first_call=next_call
    if _clobber(m.code[id].op): next_call=id
