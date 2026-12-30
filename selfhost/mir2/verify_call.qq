@@ -29,55 +29,51 @@ _split(m const *Mir,block,a,b uint,orders ?const *Orders,fact *?uint) bool:
  right=&m.places[y.x]
  left.base==right.base&&_cite(m,block,orders,fact,Order{left=left.item right=right.item relation=Relation.ne})
 
-// A checked range stays within the field that backs it.
-_backing(m const *Mir,id uint) uint:
+// Paths run from the leaf to the root. A checked range stays inside its backing field.
+_path(m const *Mir,id uint,path []uint) uint:
  v=&m.code[id]
- if v.op==VIEW_RANGE: m.views[v.x].base else: id
-
-_direct(m const *Mir,id uint) ?uint:
- v=&m.code[_backing(m,id)]
- if v.op!=PLACE_FIELD: return none
- p=&m.places[v.x]
- if !(m.code[p.base].op in PLACE_ROOT,PLACE_ARG): return none
- p.item
-
-_ascending(m const *Mir,a,b uint) ?bool:
- left=_direct(m,a) else: return none
- right=_direct(m,b) else: return none
- if left==right: return none
- left < right
-
-// Bound both dimensions of the unordered proof. Strict runs of direct
-// fields need only the previous ordinal and have no arity limit.
-struct Path: items uint[8],depth uint
-
-_path(m const *Mir,id uint) ?Path:
- v=&m.code[_backing(m,id)]
- path=Path{}
+ if v.op==VIEW_RANGE: v=&m.code[m.views[v.x].base]
+ depth=0
  while v.op==PLACE_FIELD:
-  if path.depth==path.items.len: return none
+  if depth==path.len: return 0
   p=&m.places[v.x]
-  path.items[path.depth]=p.item
-  path.depth++
+  path[depth]=p.item
+  depth++
   v=&m.code[p.base]
- if !(v.op in PLACE_ROOT,PLACE_ARG): return none
- path
+ if v.op in PLACE_ROOT,PLACE_ARG: depth else: 0
 
-// Compare from the root. Equal paths and ancestor borrows overlap even
-// when the operands were built by separate instructions.
-_apart(a,b const *Path) bool:
- for i in 0..a.depth:
-  if i>=b.depth: return false
-  if a.items[a.depth-1-i]!=b.items[b.depth-1-i]: return true
- false
+// Equal paths and ancestors have no first difference from the root.
+_before(a,b const []uint) ?bool:
+ for i in 0..a.len:
+  if i>=b.len: break
+  x,y=(a[a.len-1-i],b[b.len-1-i])
+  if x!=y: return x < y
+ none
 
-_separate(m const *Mir,c Call,first,end,id uint) bool:
- if end-first>=8: return false
- right=_path(m,id) else: return false
- for i in first..end:
-  input=m.args[c.borrows.first+i]
-  left=_path(m,m.args[c.args.first+input]) else: return false
-  if !_apart(&left,&right): return false
+// Strict runs need only adjacent comparisons. On reversal, check every
+// earlier operand and bound the entire unordered group.
+_separate(m const *Mir,c const *Call,first,end,block uint,orders ?const *Orders,fact *?uint) bool:
+ if end-first < 2: return true
+ args=m.args[c.args.first..][..c.args.count]
+ group=m.args[c.borrows.first+first..c.borrows.first+end]
+ a=args[group[0]]
+ paths uint[8][2]
+ depth=_path(m,a,paths[0][..])
+ ascending ?bool=none
+ for j in 1..group.len:
+  k=j&1
+  id=args[group[j]]
+  if group.len==2&&_split(m,block,a,id,orders,fact): return true
+  n=_path(m,id,paths[k][..])
+  before=_before(paths[1-k][..depth],paths[k][..n]) else: return false
+  if j==1: ascending=before
+  elif ascending!=before:
+   if group.len>8: return false
+   ascending=none
+   for input in group[..j-1]:
+    size=_path(m,args[input],paths[1-k][..])
+    if _before(paths[1-k][..size],paths[k][..n])==none: return false
+  depth=n
  true
 
 struct BorrowRoot: root uint,formal bool
@@ -99,13 +95,9 @@ _borrows(m const *Mir,b Block,c Call,limit uint,table const *Signatures,s Signat
  output=if slot=output_slot: slot else: ~0
  w=c.borrows
  if w.count!=count||!span_within(w.first,w.count,m.args.len): return false
- prev_root=0
+ prev=BorrowRoot{}
  prev_input=0
- prev_place=0
- prev_formal=false
  first=0
- distinct=true
- ascending ?bool=none
  writes=false
  fact=c.borrow_fact
  for j in 0..w.count:
@@ -119,30 +111,17 @@ _borrows(m const *Mir,b Block,c Call,limit uint,table const *Signatures,s Signat
    parent=caller_modes[p.root]
    if parent==BY_VALUE||(can_write(mode)&&!can_write(parent)): return false
   elif p.root==output||initialized[p.root]!=block+1: return false
-  same=j!=0&&p.formal==prev_formal&&p.root==prev_root
-  if j!=0&&(prev_formal&&!p.formal||(p.formal==prev_formal&&p.root < prev_root)): return false
-  if same:
+  if j!=0&&p==prev:
    if input <=prev_input: return false
-   // A write anywhere in this group needs disjointness across the whole group.
-   writes=writes||can_write(mode)
-   if writes&&j==first+1&&_split(m,block,prev_place,id,orders,&fact):
-    // The split covers exactly two operands in this root group.
-    distinct=false
-   elif distinct:
-    if j==first+1: ascending=_ascending(m,prev_place,id)
-    elif ascending!=none&&ascending!=_ascending(m,prev_place,id): ascending=none
-    if ascending==none:
-     distinct=_separate(m,c,first,j,id)
-     if writes&&!distinct: return false
-   elif writes: return false
   else:
+   if j!=0&&(prev.formal&&!p.formal||(p.formal==prev.formal&&p.root < prev.root)): return false
+   if writes&&!_separate(m,&c,first,j,block,orders,&fact): return false
    first=j
-   distinct=true
-   writes=can_write(mode)
-  prev_formal=p.formal
-  prev_root=p.root
+   writes=false
+  writes=writes||can_write(mode)
+  prev=p
   prev_input=input
-  prev_place=id
+ if writes&&!_separate(m,&c,first,w.count,block,orders,&fact): return false
  fact==none
 
 _returned_view(m const *Mir,b Block,c Call,limit uint,source,index uint) bool:

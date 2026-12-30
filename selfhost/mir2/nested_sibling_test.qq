@@ -54,3 +54,29 @@ test "nested fields diverge below or above a shared parent":
  m.args[0]=a
  assert(s.define_borrows(1,[inner,U64,U64,U64],[MUTABLE,SHARED,SHARED,MUTABLE],VOID))
  assert(verify.check_body(&m,&s,0,&layouts)!=none)
+
+test "ordered nested siblings admit a late write beyond the unordered limit":
+ use layouts=Storage{}
+ leaf=layouts.record([U64,U64,U64])??0
+ rec=layouts.record([leaf,leaf,leaf])??0
+ use s=signatures.new(2)
+ assert(s.define_borrows(0,[rec],[MUTABLE],VOID))
+ use params=vec.filled<uint>(9,U64)
+ use modes=vec.filled<byte>(9,SHARED)
+ modes[8]=MUTABLE
+ assert(s.define_borrows(1,params[..],modes[..],VOID))
+ use m=Mir{}
+ b=m.start([])
+ loc=SourceLoc{line=1 col=1}
+ root=m.arg_place(0,rec)
+ args uint[9]
+ for i in 0..9:
+  p=m.place(PLACE_FIELD,Place{formal=true ty=leaf base=root item=i/3},loc)
+  args[i]=m.place(PLACE_FIELD,Place{formal=true ty=U64 base=p item=i%3},loc)
+ _=m.call(1,VOID,args[..],loc,borrow_order=[0,1,2,3,4,5,6,7,8])
+ m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&s,0,&layouts)==none)
+ for i in 0..9: m.args[i]=args[8-i]
+ assert(verify.check_body(&m,&s,0,&layouts)==none)
+ m.args[1]=m.args[7]
+ assert(verify.check_body(&m,&s,0,&layouts)!=none)
