@@ -114,7 +114,8 @@ _general_name(s str,n _tls_der.Tlv) bool:
     if any=_tls_der.read_tlv(s,v.head,v.end): return any.end==v.end&&_tls_der.valid_tree(s,any)
   false
  if n.tag==0xa4:
-  if name=_tls_der.read_tlv(s,n.head,n.end): return name.tag==0x30&&name.end==n.end&&_tls_name.valid_name_parsed(s,name,true)
+  // The certificate DER walk stops at the extension's OCTET STRING.
+  if name=_tls_der.read_tlv(s,n.head,n.end): return name.end==n.end&&_tls_name.valid_name(s,name,true)
   false
  if n.tag==0xa3||n.tag==0xa5: return _tls_der.valid_tree(s,n)
  if n.tag==0x88: return _tls_der.valid_oid_contents(s,n.head,n.end)
@@ -426,3 +427,10 @@ test "IP SAN matching compares address width and bytes after zero":
   assert(cert.matches(host)&&cert.matches_ip(host))
  for host in ["192.0.2.2","c000:201::","c000:202::1"]:
   assert(!cert.matches(host)&&!cert.matches_ip(host))
+
+test "directoryName SAN validates the DER inside the extension":
+ printable="\x30\x11\xa4\x0f\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x03\x13\x02CA"
+ utf8="\x30\x11\xa4\x0f\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x03\x0c\x02\xc3\xa9"
+ for name in [printable,utf8]: assert(_san(name,_tls_der.read_tlv(name,0,name.len)?))
+ invalid="\x30\x11\xa4\x0f\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x03\x13\x02C@"
+ assert(!_san(invalid,_tls_der.read_tlv(invalid,0,invalid.len)?))
