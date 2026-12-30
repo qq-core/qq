@@ -1,0 +1,228 @@
+/// Lower the miss path of a counted record search. On a hit the
+/// enclosing loop retains its row binding and all subsequent statements.
+import ast.*
+import tys.*
+import x64_asm.*
+import x64_gen.*
+import mir2/ir
+import mir2/types: U8,U64,BOOL
+import mir2/signatures: BY_VALUE,VIEW_SHARED
+import mir2/storage: Storage
+import mir2/mir2_cursor
+
+struct Read: receiver,row,element,site uint
+struct Match: field,key,literal uint,first,positive bool
+
+_clean(sm *Sema,id uint) bool:
+ !sm.einfo[id].fallible&&!drop_plan.has_temp(sm,id)&&drop_plan.expr_acts(sm,id).1==0
+
+// Only a shared descriptor or a field of a shared local pointer may
+// be reused across misses. Every hit restarts descriptor evaluation.
+_read(sm *Sema,sid,index uint) ?Read:
+ st=sm.ctx.stmts[sid]
+ si=sm.sinfo[sid]
+ if st.kind!=SK_ASSIGN||!si.is_new||st.b!=AO_SET||!sm.is_const_ptr(si.var_ty): return none
+ row=si.var_id
+ if row==NO||!bk_util.is_local(sm,st.a,row)||drop_plan.stmt_acts(sm,sid).1!=0: return none
+ call=sm.ctx.exprs[st.c]
+ ei=sm.einfo[st.c]
+ if call.kind!=EK_CALL||call.ival!=1||ei.ty!=si.var_ty||ei.rk!=RK_NONE||!_clean(sm,st.c): return none
+ if ei.ord_n!=1||sm.arg_slot(ei.ord_s,1,0)!=0: return none
+ arg=sm.ctx.cargs[call.d].val
+ if !bk_util.is_local(sm,arg,index)||sm.einfo[arg].ty!=T_U64||!_clean(sm,arg): return none
+ target=sm.ctx.exprs[call.a]
+ ci=sm.einfo[call.a]
+ if target.kind!=EK_FIELD||target.s!="ref"||ci.rk!=RK_METHOD||ci.r2!=0: return none
+ receiver=target.a
+ obj=sm.ctx.exprs[receiver]
+ info=sm.einfo[receiver]
+ if !_clean(sm,receiver): return none
+ if obj.kind==EK_FIELD:
+  if info.rk!=RK_FIELD||info.r3!=1||!_clean(sm,obj.a): return none
+  if sm.ctx.exprs[obj.a].kind!=EK_IDENT||sm.einfo[obj.a].rk!=RK_LOCAL: return none
+  if !sm.is_const_ptr(sm.einfo[obj.a].ty)||sm.is_ptr(info.ty): return none
+ elif obj.kind!=EK_IDENT||info.rk!=RK_LOCAL||!sm.is_const_ptr(info.ty): return none
+ element=scfg_element_address.accessor(sm,ci.r1,receiver)
+ if element==NO||element!=sm.elem_ty(si.var_ty)||sm.tys[element].kind!=K_STRUCT: return none
+ f=sm.fns[ci.r1]
+ if f.name!="ref"||f.ret!=si.var_ty: return none
+ site=mirv2_bridge_borrow.index_id(sm,ci.r1,element) else: return none
+ Read{=receiver =row =element =site}
+
+_cmp(sm *Sema,id uint,r Read,op uint) ?(uint,uint):
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_BINARY||e.a!=op||!_clean(sm,id): return none
+ if sm.einfo[e.b].ty!=T_U8||sm.einfo[e.c].ty!=T_U8||!_clean(sm,e.b)||!_clean(sm,e.c): return none
+ for side in [e.b,e.c]:
+  f=sm.ctx.exprs[side]
+  ei=sm.einfo[side]
+  if f.kind!=EK_FIELD||ei.rk!=RK_FIELD||ei.r3!=1||ei.r1!=sm.struct_of(r.element): continue
+  if bk_util.is_local(sm,f.a,r.row)&&_clean(sm,f.a):
+   return (ei.r2,if side==e.b: e.c else: e.b)
+ none
+
+// Require the same byte field in both tests. The local and literal
+// are total, so reading either on the short-circuit edge has no effect.
+_match(sm *Sema,sid uint,r Read) ?Match:
+ st=sm.ctx.stmts[sid]
+ if st.kind!=SK_IF||drop_plan.stmt_acts(sm,sid).1!=0: return none
+ d=sm.ctx.ifs[st.a]
+ if d.has_bind||d.th_n!=1||d.eb_n!=0||d.el_n!=0||!_clean(sm,d.cond): return none
+ jump=sm.ctx.ids[d.th_s]
+ if sm.ctx.stmts[jump].kind!=SK_CONT||drop_plan.stmt_acts(sm,jump).1!=0: return none
+ pair=sm.ctx.exprs[d.cond]
+ positive=pair.kind==EK_UNARY&&pair.a==UO_NOT
+ if positive:
+  if !_clean(sm,pair.b): return none
+  pair=sm.ctx.exprs[pair.b]
+ join=if positive: BO_LOR else: BO_LAND
+ if pair.kind!=EK_BINARY||pair.a!=join: return none
+ op=if positive: BO_EQ else: BO_NE
+ field,left=_cmp(sm,pair.b,r,op) else: return none
+ col,right=_cmp(sm,pair.c,r,op) else: return none
+ if col!=field: return none
+ first=sm.einfo[right].rk==RK_LOCAL
+ key=if first: right else: left
+ alt=if first: left else: right
+ if sm.ctx.exprs[key].kind!=EK_IDENT||sm.einfo[key].rk!=RK_LOCAL: return none
+ info=sm.einfo[alt]
+ if !(sm.ctx.exprs[alt].kind in EK_INT,EK_CHAR)&&(info.rk!=RK_CONST||info.r2!=0): return none
+ literal=bk_util.const_byte(sm,alt)
+ if literal>255: return none
+ Match{=field key=sm.einfo[key].r1 =literal =first =positive}
+
+_literal(m *ir.Mir,value,x uint,cmp byte) uint uses alloc:
+ lit=m.add(ir.Inst{op=ir.LIT ty=U8 x=value})
+ m.add(ir.Inst{op=cmp ty=BOOL =x y=lit})
+
+// Keep the loop limit separate from the descriptor length. The
+// original accessor may trap only on an iteration that reaches it.
+_lower(m *ir.Mir,tag uint,p Match,site ir.SourceLoc) uses alloc:
+ m.result=U64
+ params=[U64,U8,U64]
+ entry=m.start(params[..])
+ go=m.edge(1,[0,1,2])
+ m.finish(entry,ir.Term{kind=ir.JUMP yes=go})
+ header=m.start(params[..])
+ h=m.blocks[header].first
+ active=m.add(ir.Inst{op=ir.LT ty=BOOL x=h y=h+2})
+ read=m.edge(2,[h,h+1,h+2])
+ done=m.edge(3,[h])
+ m.finish(header,ir.Term{kind=ir.BRANCH value=active yes=read no=done})
+ body=m.start(params[..])
+ i=m.blocks[body].first
+ base=m.view(ir.VIEW_ARG,ir.View{element=tag formal=true read_only=true})
+ row=m.place(ir.PLACE_INDEX,ir.Place{=base item=i ty=tag formal=true read_only=true},site)
+ col=m.place(ir.PLACE_FIELD,ir.Place{base=row item=p.field ty=U8 formal=true read_only=true},ir.SourceLoc{})
+ byte_=m.add(ir.Inst{op=ir.LOAD ty=U8 x=col})
+ cmp=if p.positive: ir.EQ else: ir.NE
+ other=NO
+ if p.first: other=_literal(m,p.literal,byte_,cmp)
+ key=m.add(ir.Inst{op=cmp ty=BOOL x=byte_ y=i+1})
+ if !p.first: other=_literal(m,p.literal,byte_,cmp)
+ op=if p.positive: ir.BIT_OR else: ir.BIT_AND
+ test_=m.add(ir.Inst{=op ty=BOOL x=key y=other})
+ one=m.add(ir.Inst{op=ir.LIT ty=U64 x=1})
+ next=m.add(ir.Inst{op=ir.ADD ty=U64 x=i y=one})
+ skip=m.edge(header,[next,i+1,i+2])
+ hit=m.edge(3,[i])
+ m.finish(body,ir.Term{kind=ir.BRANCH value=test_ yes=if p.positive: hit else: skip no=if p.positive: skip else: hit})
+ exit=m.start([U64])
+ m.finish(exit,ir.Term{kind=ir.RET value=m.blocks[exit].first})
+
+_plan(sm *Sema,r Read,p Match) ?(uint,uint) uses alloc mem:
+ use layouts=Storage{}
+ tag=mirv2_bridge_record.element_type(sm,&layouts,r.element) else: return none
+ use table=signatures.new(1)
+ modes=[VIEW_SHARED,BY_VALUE,BY_VALUE,BY_VALUE]
+ if !table.define_borrows(0,[tag,U64,U8,U64],modes[..],U64): return none
+ at=sm.ctx.exprs[r.site]
+ site=mirv2_bridge_expr.location(at.file,at.line,at.col)
+ use m=ir.Mir{}
+ _lower(&m,tag,p,site)
+ plan=mir2_cursor.bounded(&m,&table,0,&layouts) else: return none
+ c=plan.cursor
+ if c.view!=0||c.start!=1||c.key!=2||plan.limit!=3||c.element!=tag||plan.site!=site: return none
+ field=sm.sfields[sm.structs[sm.struct_of(r.element)].f_s+c.field]
+ alt=c.alternate else: return none
+ (field.off,alt)
+
+_descriptor(g *XGen,id uint) (uint,int) uses alloc mem:
+ field=g.sm.einfo[id]
+ ptr=g.sm.is_ptr(field.ty)
+ base=x64_reg.pinned_read(g,if ptr: id else: g.sm.ctx.exprs[id].a)
+ if base!=0:
+  if ptr: return (base,0)
+  off=g.sm.sfields[g.sm.structs[field.r1].f_s+field.r2].off
+  if off<=0x7fff_ffff-8: return (base,off as int)
+ if ptr: x64_expr.emit_val(g,id,0)
+ else: x64_expr.emit_addr(g,id)
+ (RAX,0)
+
+// The caller has already tested index < limit. A miss advances only
+// the cursor and index. A hit restores any spilled locals for the suffix.
+pkg emit(g *XGen,st Stmt,lid,mode,bound uint) ?uint uses alloc mem:
+ if !g.mir_checks||!g.release||g.is_win||g.is_raw||g.debug||g.unchecked||g.counters: return none
+ if g.inl_depth!=0||g.sm.preserve_calls||st.d<2||st.filter!=NO||st.flag||st.f!=0: return none
+ if lid>=g.loc_ty.len||g.loc_ty[lid]!=T_U64||g.loc_nopin[lid]!=0: return none
+ r=_read(g.sm,g.sm.ctx.ids[st.c],lid) else: return none
+ p=_match(g.sm,g.sm.ctx.ids[st.c+1],r) else: return none
+ size=g.sm.ty_size(r.element)
+ if size==0||size>0x7fff_ffff: return none
+ off,alt=_plan(g.sm,r,p) else: return none
+ if off>=size||alt>255: return none
+ index=g.loc_reg[lid]
+ key=g.loc_reg[p.key]
+ row=g.loc_reg[r.row]
+ base,disp=_descriptor(g,r.receiver)
+ if index==0:
+  index=R10
+  ld_loc(g,index,lid,T_U64)
+ if key==0:
+  key=RCX
+  ld_loc(g,key,p.key,T_U8)
+ if row==0: row=R11
+ // Scan only to the smaller of the saved limit and the current
+ // length. If a hit intervenes the suffix can change either local,
+ // so repeat this check when the outer loop resumes.
+ g.a.load(RDX,base,disp+8,8)
+ g.a.cmp(index,RDX)
+ empty=g.a.jcc_rel32(CC_AE)
+ g.a.load(row,base,disp,8)
+ scaled,shift=mirv2_x64_index.scale(&g.a,index,RAX,size)
+ if shift==0: g.a.add(row,scaled)
+ else: g.a.lea_idx(row,row,scaled,shift,0)
+ limit=bound
+ if mode!=2:
+  limit=RAX
+  if mode==1: g.a.mov_ri64(limit,bound)
+  else: ld64_fp(g,limit,bound)
+ g.a.cmp(RDX,limit)
+ g.a.cmovcc(CC_A,RDX,limit)
+ loop=g.a.pos()
+ g.a.load(RAX,row,off as int,1)
+ g.a.cmp(RAX,key)
+ same=g.a.jcc_rel32(CC_E)
+ g.a.u8(0x3c) // cmp al, imm8
+ g.a.u8(alt)
+ wildcard=g.a.jcc_rel32(CC_E)
+ g.a.add_i(row,size as int)
+ g.a.add_i(index,1)
+ g.a.cmp(index,RDX)
+ g.a.jcc_pos(CC_B,loop)
+ // Exhaustion before the requested limit reaches the first invalid
+ // index. Attribute that failure to the original checked accessor.
+ g.a.patch_here(empty)
+ if mode==1: g.a.cmp_i(index,bound as int)
+ elif mode==2: g.a.cmp(index,bound)
+ else:
+  ld64_fp(g,RAX,bound)
+  g.a.cmp(index,RAX)
+ trap_if(g,CC_B,ir.TRAP_BOUNDS,eid=r.site)
+ end=g.a.jmp_rel32()
+ g.a.patch_here(same)
+ g.a.patch_here(wildcard)
+ if index==R10: st_loc(g,index,lid,T_U64)
+ if row==R11: st_loc(g,row,r.row,g.loc_ty[r.row])
+ mirv2_x64_index.note(g)
+ end

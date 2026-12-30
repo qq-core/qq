@@ -1,0 +1,64 @@
+import ast
+import lex
+import prs
+import chk
+
+// A checked row lookup followed by a continue admits a cursor. The
+// suffix can change the key and take either edge of the original loop.
+_search(cond str,index str="i") uint uses alloc mem io:
+ use src=str.buf_new()
+ src.push(r"import keys
+struct Vec<T>: ptr *T,len,cap uint
+struct Row: pad uint,tag,kind byte,value uint
+struct Table: rows Vec<Row>
+Vec<T>.ref_mut(i uint) *T: &self[i]
+Vec<T>.ref(i uint) const *T: ref_mut(i)
+find(t const *Table,lo,hi uint,key byte) uint:
+ k=key
+ for i in lo..hi:
+  row=t.rows.ref(")
+ src.push(index)
+ src.push(")\n  if ")
+ src.push(cond)
+ src.push(r": continue
+  if i==3: return row.value
+  k+=1
+  continue
+ 0
+main() uses io:
+ t=Table{}
+ f fn(const *Table,uint,uint,byte) uint=find
+ print_u(f(&t,arg(1).len,~0,1))
+")
+ _layout(src.as_str())
+
+_layout(src str) uint uses alloc mem io:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="vec.qq" sdk_name="std/vec.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ mid=prs.parse_module(&ctx,"vec",0,tokens)
+ ctx.mods[mid].is_std=true
+ keys="const ANY byte=255\n"
+ ctx.files.push(ast.File{path="keys.qq" src=keys})
+ names=lex.lex_vec(&ctx,1,keys)
+ module=prs.parse_module(&ctx,"keys",1,names)
+ ctx.imports[0].target=module
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ count=0
+ use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,true,false,false,mc=&count)
+ assert(out.ok&&count>0&&receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+ str.hash(out.data.as_str())
+
+test "MirV2 uses one checked record cursor for equivalent miss predicates":
+ body=_search("row.tag!=255&&row.tag!=k")
+ assert(body==_search("row.tag!=k&&row.tag!=255"))
+ assert(body==_search("!(255==row.tag||k==row.tag)"))
+ assert(body==_search("row.tag!=keys.ANY&&row.tag!=k"))
+
+test "MirV2 keeps distinct row fields and shifted indices separate":
+ body=_search("row.tag!=255&&row.tag!=k")
+ assert(body!=_search("row.tag!=255&&row.kind!=k"))
+ assert(body!=_search("row.tag!=255&&row.tag!=k","i+1"))
+ assert(body!=_search("row.tag!=255&&row.tag!=7"))

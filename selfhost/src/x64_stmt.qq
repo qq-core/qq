@@ -352,9 +352,15 @@ _emit_for_range(g *XGen,st Stmt,si tys.StmtInfo):
    _=(x64_vec.try_sse2_count_byte(g,st,si,bmode,bval)||x64_vec.try_sse2_classify_bytes(g,st,si,bmode,bval)||
     x64_opt3.try_for_copy_loop(g,st,si,bmode,bval)||x64_simd.try_sse2_loop(g,st,si,bmode,bval))
   _cmp_range_idx(g,lid,ir,bmode,bval);j_end=g.a.jcc_rel32(CC_AE);body=g.a.pos()
-  _emit_for_body(g,st,st.filter)
+  stop=mirv2_x64_cursor.emit(g,st,lid,bmode,bval)
+  rest=st
+  if stop!=none:
+   rest.c+=2
+   rest.d-=2
+  _emit_for_body(g,rest,st.filter)
   if ir!=0: g.a.add_i(ir,1) else {ld64_fp(g,RAX,g.loc_off[lid]);g.a.add_i(RAX,1);st64_fp(g,RAX,g.loc_off[lid])}
   _cmp_range_idx(g,lid,ir,bmode,bval);g.a.jcc_pos(CC_B,body);g.a.patch_here(j_end)
+  if at=stop: g.a.patch_here(at)
   pop_loop(g);if pin_br!=0 {g.gp_mask&=~(1 <<pin_br)};return
  push_loop(g)
  top=g.a.pos();_emit_invs(g,st,true)
