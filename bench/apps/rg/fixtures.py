@@ -143,21 +143,21 @@ def canonical(counts):
     return b"".join(p + b"\0%d\n" % n for p, n in sorted(counts.items()) if n)
 
 
-def normalize(output):
+def parse_counts(output, *, prefix):
     counts = {}
     pos = 0
     while pos < len(output):
         sep = output.index(b"\0", pos)
         end = output.index(b"\n", sep + 1)
-        if not output.startswith(b"./", pos):
+        if not output.startswith(prefix, pos):
             raise ValueError("Expected a path relative to the search root")
-        name = output[pos + 2:sep]
+        name = output[pos + len(prefix):sep]
         value = output[sep + 1:end]
         if not name or name in counts or not value.isdigit() or value.startswith(b"0"):
             raise ValueError(f"Invalid or duplicate result for {name!r}")
         counts[name] = int(value)
         pos = end + 1
-    return canonical(counts)
+    return counts
 
 
 def check_projection(corpus):

@@ -66,13 +66,15 @@ def command(exe, program, threads, mode, query):
 
 
 def compare(out, expected, label):
-    actual = fixtures.normalize(out)
-    if actual == expected:
+    actual = fixtures.parse_counts(out, prefix=b"./")
+    if fixtures.canonical(actual) == expected:
         return
-    a = set(actual.splitlines())
-    e = set(expected.splitlines())
-    raise ValueError(f"{label} disagrees with the oracle, extra {sorted(a - e)[:3]!r}, "
-                     f"missing {sorted(e - a)[:3]!r}")
+    wanted = fixtures.parse_counts(expected, prefix=b"")
+    if actual == wanted:
+        raise ValueError(f"{label} oracle paths are out of order")
+    extra = sorted(actual.items() - wanted.items())[:3]
+    missing = sorted(wanted.items() - actual.items())[:3]
+    raise ValueError(f"{label} disagrees with the oracle, extra {extra!r}, missing {missing!r}")
 
 
 def check_search(folder, exe, program, mode, case, query, expected, workers, timeout=25, memory=False):

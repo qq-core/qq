@@ -25,6 +25,14 @@ class CoverageTest(TestCase):
         for mode in ("byte", "repo"):
             (self.work / f"{mode}-coverage.out").write_bytes(self.expected)
 
+    def test_mismatch_keeps_newlines_in_paths(self):
+        expected = b"a\nx\x001\nb\ny\x002\n"
+        output = b"./a\ny\x002\n./b\nx\x001\n"
+        with self.assertRaises(ValueError) as error:
+            checks.compare(output, expected, "fixed")
+        for path in (b"a\nx", b"b\ny", b"a\ny", b"b\nx"):
+            self.assertIn(repr(path), str(error.exception))
+
     def test_coverage_checks_nonmatching_files_at_selected_worker_count(self):
         def search(folder, exe, name, mode, case, query, expected, workers, **kwargs):
             output = b"./seen.c\0" + b"1\n" if name == "qq" and workers == 2 else self.expected
