@@ -1,6 +1,6 @@
 /// Attribute a Send or Sync failure to a field at a written SDK call.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_solve.*
-import safety_thread;import safety_util;import scfg_split;import std/str;import std/vec
+import safety_thread;import safety_util;import scfg_split;import eff_blame_label;import std/vec
 
 pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  span=d.primary
@@ -20,8 +20,7 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  if !(callee.rk in RK_FN,RK_METHOD)||callee.r1>=sm.fns.len: return ""
  f=sm.fns[callee.r1]
  module=safety_util.std_short_name(sm.ctx,f.module)
- name=f.name
- if p=str.index_of_byte(name,'$'): name=name[..p]
+ name=eff_blame_label.strip_mono(f.name)
  if callee.rk==RK_METHOD:
   if module!="par"||name!="go"||f.recv>=sm.structs.len||f.sub_n!=1: return ""
   recv=sm.structs[f.recv]

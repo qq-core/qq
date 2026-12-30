@@ -2,7 +2,7 @@
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*
 import safety_flags;import safety_util;import lambda;import owned
 import borrowed_call;import err_payload
-import std/vec;import std/str;import scfg_rel;import scfg_sum_util.*
+import std/vec;import eff_blame_label;import scfg_rel;import scfg_sum_util.*
 
 /// Check E134 Send/Sync requirements for a type in `mode` (0=ordinary, 1=local Chan, 2=Send, 3=Sync).
 check_send_ty(sm *Sema,ty,mode uint,seen *Vec<uint>) uint uses alloc mem:
@@ -61,8 +61,7 @@ pkg check_par_fn_e134(sm *Sema,fid,call_eid uint) bool uses alloc mem:
  if fid==NO||fid>=sm.fns.len: return false
  f=sm.fns[fid]
  if safety_util.is_sync_mod(sm.ctx,f.module):
-  bn0=f.name
-  if p0=str.index_of_byte(bn0,'$'): bn0=bn0[0..p0]
+  bn0=eff_blame_label.strip_mono(f.name)
   if bn0=="chan"&&f.sub_n>0:
    use seen0=vec.new<uint>()
    for i..f.sub_n:
@@ -78,8 +77,7 @@ pkg check_par_fn_e134(sm *Sema,fid,call_eid uint) bool uses alloc mem:
     if av<sm.einfo.len&&!safety_util.is_send_ty0(sm,sm.einfo[av].ty): return true
   return false
  if !lambda.is_par_mod(sm.ctx,f.module)||f.sub_n==0: return false
- bn=f.name
- if p=str.index_of_byte(bn,'$'): bn=bn[0..p]
+ bn=eff_blame_label.strip_mono(f.name)
  if !(bn in "go","go_void","spawn","pool_submit","pool_spawn","for_each","map","reduce","join","join2",
   "shared","shared_lock","locked","oneshot","with","with_mut"): return false
  use seen=vec.new<uint>()

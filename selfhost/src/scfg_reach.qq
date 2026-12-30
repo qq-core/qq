@@ -1,6 +1,6 @@
 /// Reachable physical storage for call effects, aliases and escapes.
 import scfg_map_keys;import scfg_element_address
-import ast.*; import tys.*; import scfg_state.*; import scfg_ir.*; import safety_util; import std/vec; import std/str; import scfg_sum_util; import scfg_ops
+import ast.*;import tys.*;import scfg_state.*;import scfg_ir.*;import safety_util;import std/vec;import eff_blame_label;import scfg_sum_util;import scfg_ops
 
 EXACT=0
 FIELDS=1
@@ -272,12 +272,12 @@ pkg string_address(sm *Sema,cfg const *Scfg,st const *ScfgState,expr uint,d Scfg
  if key_root_kind(d.target)==SC_ROOT_LOCAL: return scfg_map_keys.retained(sm,cfg,st,expr,d)
  string_vector(sm,cfg,&st.deps,expr,d.target)!=NO&&scfg_ops.incoming_parameter(sm,cfg,st,expr,d.target)
 
-_table_method(sm *Sema,op ScfgOp,sid uint) ?str:
- fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
- if fid>=sm.fns.len||sm.fns[fid].recv!=sid||sm.fns[fid].module!=sm.structs[sid].module: return none
- name=sm.fns[fid].name
- if p=str.index_of_byte(name,'$'): return name[..p]
- name
+_table_method(sm *Sema,expr,sid uint) ?str:
+ fid=scfg_sum_util.resolved_callee_fid(sm,expr)
+ if fid>=sm.fns.len: return none
+ f const *FnInfo=&sm.fns[fid]
+ if f.recv!=sid||f.module!=sm.structs[sid].module: return none
+ eff_blame_label.strip_mono(f.name)
 
 // For mixed rows a view might only carry the retained bytes. Require every
 // use of the pointer to be the receiver of a direct SDK write with no view result.
@@ -293,7 +293,7 @@ _write_only_vector(sm *Sema,cfg const *Scfg,key,sid uint) bool uses alloc:
   if callee>=sm.ctx.exprs.len: return false
   ce=sm.ctx.exprs[callee]
   if ce.kind!=EK_FIELD: return false
-  name=_table_method(sm,op,sid) else return false
+  name=_table_method(sm,op.origin_expr,sid) else return false
   if !(name in "push","reserve") || ce.a>=sm.ctx.exprs.len || sm.ctx.exprs[ce.a].kind!=EK_IDENT: return false
   reads.push(ce.a); reads.push(callee)
  for op in cfg.ops:
@@ -325,7 +325,7 @@ pkg copied_text_push(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,recv
   record=true
  if !record||!_incoming_receiver(sm,cfg,st,recv,key): return false
  sid=sm.tys[sm.tys[ty].a].a
- name=_table_method(sm,op,sid) else return false
+ name=_table_method(sm,op.origin_expr,sid) else return false
  name=="push"&&_write_only_vector(sm,cfg,key,sid)
 
 pkg copied_text_store(sm *Sema,cfg const *Scfg,st const *ScfgState,edge scfg_sum_util.ScfgStoreEdge,
@@ -338,7 +338,7 @@ pkg copied_text_store(sm *Sema,cfg const *Scfg,st const *ScfgState,edge scfg_sum
 pkg retained_table(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,recv,key uint,push bool) bool uses alloc:
  sid=string_vector(sm,cfg,&st.deps,recv,key,push)
  if sid==NO: return push&&copied_text_push(sm,cfg,st,op,recv,key)
- name=_table_method(sm,op,sid) else return false
+ name=_table_method(sm,op.origin_expr,sid) else return false
  if !push: return true
  if name!="push"||!_incoming_receiver(sm,cfg,st,recv,key): return false
  _string_element(sm,sm.vec_buf_elem(sm.einfo[recv].ty)) || (!st.saturated && _write_only_vector(sm,cfg,key,sid))

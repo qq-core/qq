@@ -1,5 +1,5 @@
 /// Address and lifetime of a borrowed element in an owned vector.
-import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias.*;import std/str
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias.*;import eff_blame_label
 import scfg_sum_util;import scfg_call_util
 
 _length_of(key uint) uint:
@@ -120,8 +120,7 @@ _attach(st *ScfgState,dst,owner uint,span ScfgSpan) uses alloc:
 
 pkg accessor(sm *Sema,fid,recv uint) uint:
  if fid>=sm.fns.len||recv>=sm.einfo.len: return NO
- f=sm.fns[fid];name=f.name
- if p=str.index_of_byte(name,'$'): name=name[0..p]
+ f=sm.fns[fid];name=eff_blame_label.strip_mono(f.name)
  if !(name in "at","at_mut","ref","ref_mut"): return NO
  ty=sm.einfo[recv].ty
  if ty>=sm.tys.len||f.recv>=sm.structs.len||sm.struct_of(ty)!=f.recv: return NO
