@@ -2,6 +2,28 @@
 
 
 def record_readers():
+    stamp = """const K=3
+struct View: data str,n uint
+stamp(dst bytes,v View,k uint=K) uint:
+ dst[0]=65
+ v.n+k
+f(dst bytes) uint:
+ r=View{dst[..] as str,7}
+"""
+    for name, args, conflict in (
+        ("named", "k=K,v=r,dst=dst", False),
+        ("layout", "dst,r,View.size", False),
+        ("omitted", "dst,r", True),
+        ("runtime", "dst,r,r.data.len", True),
+    ):
+        yield "record_constant_" + name, stamp + f" stamp({args})\n", conflict
+    call = " stamp(dst,r,K)\n"
+    yield "record_constant_backing", stamp.replace("v.n+k", "v.n+k+v.data.len") + call, True
+    value = stamp.replace("const K=3", "import std/math").replace("uint=K", "f64").replace("v.n+k", "v.n+(k as uint)")
+    yield "record_constant_module", value + " stamp(dst,r,math.PI)\n", False
+    get = "get(dst bytes) uint { dst[0]=1; 2 }\n"
+    yield "record_constant_receiver", get + stamp + " stamp(dst,r,get(dst).size)\n", True
+
     walker = """import std/vec
 struct Item: n uint
 struct Row: name str,part Item,link const *Item

@@ -349,6 +349,13 @@ pkg scalar_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  allow_pointer=!computed&&sm.tys[info.ty].kind==K_STRUCT
  for i..e.ival:
   id=sm.ctx.cargs[e.d+i].val;k=sm.ctx.exprs[id].kind
+  if (k in EK_IDENT,EK_FIELD)&&id<sm.einfo.len&&sm.einfo[id].rk==RK_CONST:
+   if !is_scalar_ty(sm,sm.einfo[id].ty): return false
+   // A module or type name has no value to evaluate before the call.
+   if k==EK_FIELD:
+    base=sm.ctx.exprs[id].a
+    if base>=sm.einfo.len||sm.ctx.exprs[base].kind!=EK_IDENT||sm.einfo[base].rk!=RK_NONE: return false
+   continue
   if k==EK_IDENT:
    if id>=sm.einfo.len||!(sm.einfo[id].rk in RK_LOCAL,RK_SELF): return false
    ty=sm.einfo[id].ty

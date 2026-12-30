@@ -412,9 +412,14 @@ pub(super) fn scalar_copy(
             && matches!(arena.get_expr(ExprId(o.origin_expr)).0, Expr::AddrOf(_))
     })) { return false; }
     let allow_pointer = !computed && matches!(c.types.get(ty), Ty::Struct(_));
+    let constant = |id| matches!(c.expr_res.get(&id), Some(ExprRes::Const(_) | ExprRes::FloatConst(_)
+        | ExprRes::TypeSize(_) | ExprRes::TypeAlign(_))) && is_scalar_ty(c, c.ty_of(id));
     args.iter().all(|a| match arena.get_expr(a.value).0 {
+        // A module or type name has no value to evaluate before the call.
+        Expr::Field { base, .. } if constant(a.value) =>
+            matches!(arena.get_expr(*base).0, Expr::Ident(_)) && !c.expr_res.contains_key(base),
         Expr::Ident(_) => {
-            if !matches!(c.expr_res.get(&a.value), Some(ExprRes::Local(_))) { return false; }
+            if !matches!(c.expr_res.get(&a.value), Some(ExprRes::Local(_))) { return constant(a.value); }
             let ty = c.ty_of(a.value);
             if !computed || !facts.escape(ty) && !facts.owns(ty) { return true; }
             let source = expr_key(c, cfg, a.value, 0);
