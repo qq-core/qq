@@ -63,6 +63,16 @@ def check_debug_frames(probe, work):
     ):
         elf(name, entry + changed + select + store, bad)
 
+    # The callee gets the local's address in RDI. A store through RSI may
+    # also change the local. Only a later spill gives the reload a new bound.
+    local = bytes.fromhex("48 8d 7d f8")
+    spill = bytes.fromhex("48 c7 45 f8 07 00 00 00")
+    reload_store = bytes.fromhex("48 8b 45 f8") + store
+    for name, effect in (("call", b"\xff\xd1"), ("pointer_store", b"\x48\x89\x16")):
+        elf(f"spill_before_{name}", entry + local + spill + effect + reload_store, bad)
+        elf(f"spill_after_{name}", entry + local + effect + spill + reload_store)
+    elf("separate_spill", entry + spill + bytes.fromhex("48 89 55 f0") + reload_store)
+
     # Call a leaf that returns min(RDI, RSI) with one bounded argument.
     select_min = bytes.fromhex(
         "4c 8b 55 f8 4c 8b 5d f0 48 8b 45 f8 48 8b 4d f0 "

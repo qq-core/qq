@@ -223,13 +223,13 @@ pkg mem_invalidate_span(st *XSt,addr,end int,clears_bytes bool=false):
     st.mem.exact&=~bit;st.mem.alias[i]=0
    else {st.mem.valid&=~bit;st.mem.known&=~bit}
 
-pkg mem_invalidate_below(st *XSt,sp int):
- if st.cmp_kind==7&&(st.cmp_left as int)<sp: st.cmp_kind=0
- slots=st.mem.valid
- while slots!=0:
-  i=ctz(slots);slots&=slots-1
-  if st.mem.addr[i]<sp:
-   st.mem.valid&=~(1<<i);st.mem.known&=~(1<<i)
+// A callee or a write through a pointer may change even an allocated local.
+// Reusing a slot clears its alias list before recording the new value.
+pkg mem_forget(st *XSt):
+ st.mem.valid=0
+ st.mem.known=0
+ st.mem.exact=0
+ if st.cmp_kind==7: st.cmp_kind=0
 
 pkg mem_store(st *XSt,addr int,src uint,value int,exact bool=true):
  i=_mem_slot(&st.mem,addr)

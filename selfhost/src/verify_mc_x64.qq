@@ -175,6 +175,7 @@ _check_fn(
      if err.len!=0: return (false,err,text_off+pc)
      if track&&xmm<16&&mw==16&&!mem_indexed&&ix!=0&&(info&X_TARGET)==0:
       copy_pair(&st,addr,op_info[ix-1],xmm,op_imm[ix-1] as int)
+    elif track: mem_forget(&st)
    if k==XK_XMM_LOAD||k==XK_XMM_STORE:
     if is_pe&&k==XK_XMM_LOAD:
      local,addr=stack_addr(&st,mb,imm)
@@ -199,7 +200,9 @@ _check_fn(
        ht=_trap_target(t+(target & 15),text_sz,idx_of,op_info,op_imm)
        if ht < text_sz&&(op_info[idx_of.at(ht) - 1] & X_TRAP_END)!=0: break
     volatile=0xffff&~cs_mask
-    if track {eq_kill(&st,volatile);mem_kill_mask(&st,volatile);mem_invalidate_below(&st,st.sp)}
+    if track:
+     eq_kill(&st,volatile)
+     mem_forget(&st)
     st.eax_ok=false;st.divisors&=cs_mask;st.aliases&=cs_mask
     st.alias_unknown&=cs_mask;st.range_floor_valid&=cs_mask;st.range_valid&=cs_mask
     if result_hi>=0: range_set(&st,0,result_hi)
