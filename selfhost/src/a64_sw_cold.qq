@@ -159,18 +159,13 @@ pkg cold_sw_plan_cb(wp *word, mp *uint, is_epi *uint, cb_a *uint, cbn, nb, tot, 
    cbs_a[ci] = cbs; insp_a[ci] = ins_post; cbg_a[ci] = cb_g_acr
  true
 
-pkg cold_sw_rewrite(words *Vec<word>, fixups *Vec<Fixup>, trap_brs *Vec<uint>, is_epi *uint, sw, body, tot, sf, st_tr, pb_r, cs0, cs_n, ep_ldp, cbn uint, p_w, cs_w, cbs_a, insp_a, cbg_a *uint, ex_cb, rmap *byte, any_ex, has_fp bool) uses alloc mem:
+pkg cold_sw_rewrite(words *Vec<word>,fixups *Vec<Fixup>,trap_brs *Vec<uint>,staged const *uint,
+ sw,body,tot,sf,st_tr,pb_r,cs0,cs_n,ep_ldp,cbn uint,p_w,cs_w,cbs_a,insp_a,cbg_a *uint,
+ ex_cb,rmap *byte,any_ex,has_fp bool) uses alloc mem:
  trust:
   wp = (words.ptr as uint + sw * 4) as *word
   for k..body: wp[k] = 0
-  for k in body..tot:
-   if skip_ex_cb_sw(any_ex, cbn, k, ex_cb, cbs_a, insp_a): continue
-   if (is_epi[k >> 6] & (1 << (k & 63))) != 0 { wp[k] = 0; continue }
-   w = wp[k] as uint; if w == 0: continue
-   nw = w
-   for i..10:
-    if rmap[i] < 31: nw = rename_gpr9(nw, 19 + i, rmap[i] as uint)
-   wp[k] = nw as word
+  for k in body..tot: wp[k]=staged[k] as word
   for k in body..tot:
    if skip_ex_cb_sw(any_ex, cbn, k, ex_cb, cbs_a, insp_a): continue
    w = wp[k] as uint
