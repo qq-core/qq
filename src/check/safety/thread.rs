@@ -187,7 +187,8 @@ impl Checker<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn reject_indexed_close(&mut self, arena: &Arena, call_id: ExprId, target: ExprId, span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &State, kind: &str) -> bool {
+    pub(in super::super) fn reject_indexed_close(&mut self, arena: &Arena, call_id: ExprId, target: ExprId,
+        span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &State, kind: &str) -> bool {
         if sc.in_trust || sc.fn_has_mem || kind != "close" { return false; }
         let mut cur = target;
         while let Expr::AddrOf(i) | Expr::Cast { inner: i, .. } | Expr::Try(i) = *arena.get_expr(cur).0 { cur = i; }
@@ -256,7 +257,8 @@ impl Checker<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn reject_container_ptr_close(&mut self, call_id: ExprId, tt: TyId, owner: VarId, paths: &FxSet<String>, span: Span, sum: &SafetySummaries, sc: &mut SCtx, kind: &str) -> bool {
+    pub(in super::super) fn reject_container_ptr_close(&mut self, call_id: ExprId, tt: TyId, owner: VarId, paths: &FxSet<String>,
+        span: Span, sum: &SafetySummaries, sc: &mut SCtx, kind: &str) -> bool {
         let ct = self.elem_container_owner(owner, sc);
         let non_empty = paths.iter().any(|p| !p.is_empty());
         if !paths.iter().any(String::is_empty) && !ct { return false; }
@@ -264,7 +266,8 @@ impl Checker<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn reject_container_elem_close(&mut self, call_id: ExprId, tt: TyId, owner: VarId, span: Span, sum: &SafetySummaries, sc: &mut SCtx, kind: &str, all_vars: bool, projected: bool) -> bool {
+    pub(in super::super) fn reject_container_elem_close(&mut self, call_id: ExprId, tt: TyId, owner: VarId,
+        span: Span, sum: &SafetySummaries, sc: &mut SCtx, kind: &str, all_vars: bool, projected: bool) -> bool {
         if sc.in_trust || sc.fn_has_mem || kind != "close" { return false; }
         let Ty::Ptr { inner, .. } = *self.types.get(tt) else { return false };
         if !sum.is_owning_ty(&self.types, inner) { return false; }
@@ -298,7 +301,8 @@ impl Checker<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn reject_borrowed_elem_close(&mut self, call_id: ExprId, tt: TyId, root: &Option<(VarId, String)>, st: &State, span: Span, sum: &SafetySummaries, sc: &mut SCtx, kind: &str) -> bool {
+    pub(in super::super) fn reject_borrowed_elem_close(&mut self, call_id: ExprId, tt: TyId, root: &Option<(VarId, String)>, st: &State,
+        span: Span, sum: &SafetySummaries, sc: &mut SCtx, kind: &str) -> bool {
         let Some((rv, _)) = root else { return false };
         let Some(bs) = st.borrows.get(rv) else { return false };
         for &o in bs {
@@ -378,7 +382,8 @@ impl Checker<'_> {
         match arena.get_expr(id).0 {
             Expr::Call { .. } => match self.expr_res.get(&id) {
                 Some(ExprRes::MethodCall { func, .. }) if self.is_sync_cell_method(*func, "as_ptr") || self.is_sync_cell_method(*func, "as_const_ptr") => true,
-                Some(ExprRes::MethodCall { recv, func }) if self.is_uninit_method(*func, "as_ptr") || self.is_uninit_method(*func, "as_const_ptr") => self.is_interior_target(arena, *recv, fl),
+                Some(ExprRes::MethodCall { recv, func })
+                    if self.is_uninit_method(*func, "as_ptr") || self.is_uninit_method(*func, "as_const_ptr") => self.is_interior_target(arena, *recv, fl),
                 _ => false,
             },
             Expr::Ident(n) if matches!(self.expr_res.get(&id), Some(ExprRes::Local(_))) => {
