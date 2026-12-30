@@ -52,7 +52,7 @@ def _imports(data, start, end):
         if kind == 0:
             _, pos = leb(data, pos, end)  # Function type index.
         elif kind == 2 and pos < end and data[pos] in (0, 1):
-            # MIR can import host memory with a minimum and optional maximum.
+            # The low bit adds a maximum after the minimum page count.
             limits = 1 + data[pos]
             pos += 1
             for _ in range(limits):
