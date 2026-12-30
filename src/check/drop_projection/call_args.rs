@@ -2,12 +2,13 @@
 use super::*;
 
 impl Checker<'_> {
-    // A const pointer may borrow the fresh record or one scalar field through dispatch.
+    // Keep a fresh owner alive through dispatch for a const borrow of it, a field or an element.
     pub(in crate::check) fn plan_arg_address(&mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries, call: ExprId, pi: usize, place: ExprId) {
         if sc.auto.caller.is_none() { return; }
         let base = match *arena.get_expr(place).0 {
             Expr::Field { base, .. } if matches!(self.expr_res.get(&place), Some(ExprRes::FieldAccess(..)))
                 && self.independent_scalar(self.expr_ty[place.0 as usize]) => base,
+            Expr::Index { base, checked: false, .. } if self.scalar_storage(base) => base,
             Expr::StructLit { .. } | Expr::Call { .. } | Expr::Try(_) | Expr::FStr(_) if self.is_ty(place, |t| matches!(t, Ty::Struct(_))) => place,
             _ => return,
         };

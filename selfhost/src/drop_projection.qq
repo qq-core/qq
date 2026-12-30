@@ -250,7 +250,7 @@ plan_receiver(sc *SCtx,fid,recv,id uint) uint uses alloc mem:
  note_temp(sc,base,sc.in_trust,false)
  base
 
-// A const pointer may borrow the fresh record or one scalar field through dispatch.
+// Keep a fresh owner alive through dispatch for a const borrow of it, a field or an element.
 plan_arg_address(sc *SCtx,fid,pi,place uint) uses alloc mem:
  if sc.dl.fid==NO: return
  sm=sc.sm
@@ -260,6 +260,9 @@ plan_arg_address(sc *SCtx,fid,pi,place uint) uses alloc mem:
  if k==EK_FIELD:
   if sm.einfo[place].rk!=RK_FIELD||!drop_snapshot.independent_scalar(sm,ty): return
   base=sm.ctx.exprs[place].a
+ elif k==EK_INDEX&&!sm.ctx.exprs[place].flag:
+  base=sm.ctx.exprs[place].a
+  if !safety_field.scalar_storage(sm,sm.einfo[base].ty): return
  elif !(k in EK_STRUCT,EK_CALL,EK_TRY,EK_FSTR)||ty==NO||sm.tys[ty].kind!=K_STRUCT: return
  if !sc.sum.is_owning_expr(sm,base)||!fresh_base(sc,base,safety_field.scalar_storage(sm,sm.einfo[base].ty)): return
  f=sm.fns[fid]

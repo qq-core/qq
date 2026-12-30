@@ -358,6 +358,33 @@ main() int uses alloc state:
     Case("projection_field_length_frame", "temporal", "check", "err:E117", _field_frame(1),
          min_count=len(_FRAME_READS), selfhost_strict=True),
     Case("projection_field_length_frame_limit", "temporal", "check", "pass", _field_frame(0), selfhost_strict=True),
+    Case("indexed_argument_owner", "temporal", "run", "pass", """import std/vec
+import std/str
+numbers() vec.Vec<uint> uses alloc: vec.from([7,8])
+letters() str.Buf uses alloc: str.buf_from("ABCD")
+total(p const *uint,b const *byte) uint: *p+(*b as uint)
+position(stop bool) uint!missing:
+ if stop: fail missing
+ 1
+pick(index_stop,later_stop bool) uint!missing uses alloc:
+ total(&numbers()[position(index_stop)?],&letters()[position(later_stop)?])
+add(n uint,b const *byte) uint: n+(*b as uint)
+choose(stop bool) uint uses alloc:
+ add(b=&letters()[0] n=if stop: return 2 else: 7)
+main() int uses alloc:
+ n=pick(false,false) !missing: return 1
+ if n!=74: return 2
+ first=pick(true,false) !missing: 3
+ if first!=3: return 3
+ later=pick(false,true) !missing: 4
+ if later!=4: return 4
+ if choose(true)!=2||choose(false)!=72: return 5
+ v=numbers()
+ b=letters()
+ if total(&v[0],&b[0])!=72: return 6
+ if v[1]!=8||b[1]!='B': return 7
+ 0
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
     Case("array_projection_cleanup", "temporal", "run", "pass", _ARRAY_READS,
          profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
     Case("array_projection_cleanup_no_warning", "temporal", "check", "pass", _ARRAY_READS,
