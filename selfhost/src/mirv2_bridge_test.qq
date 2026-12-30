@@ -6,6 +6,39 @@ import mir2/ir
 import mir2/types
 import mir2/verify
 
+test "MirV2 widens both upper product operands and preserves the first across an invoke":
+ src=r"word(n uint) uint!missing:
+ if n==0: fail missing
+ n
+
+main() int!missing:
+ a byte=43
+ b=umulh(a,word(0xffffffffffffffff)?)
+ umulh(0xffffffffffffffff,b as u32) as int
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="high.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ use body=ir.Mir{}
+ assert(mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&body))
+ assert(verify.check_body(&body,&table,sm.main_fn)==none)
+ invoke=body.blocks[0].term
+ assert(invoke.kind==ir.INVOKE)
+ seen=0
+ for op in body.code:
+  if op.op!=ir.UMULH: continue
+  if seen==0:
+   assert(body.code[op.x].op==ir.LOAD&&op.y==body.blocks[invoke.yes.target].first)
+  else: assert(body.code[op.y].op==ir.INT_CAST)
+  seen++
+ assert(seen==2)
+
 // The call in the loop crosses a branch with initialized locals and a backedge.
 test "MirV2 replays named calls across scalar loop edges":
  src=r"mix(a int,b byte) int: a*10+(b as int)

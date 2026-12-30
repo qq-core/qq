@@ -122,6 +122,18 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
  fid
 
 pkg lower(b *Builder,call_id uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ ex=b.sm.ctx.exprs[call_id]
+ callee=b.sm.einfo[ex.a]
+ if callee.rk==RK_BUILTIN:
+  if callee.r1!=BI_UMULH||ex.ival!=2||b.sm.einfo[call_id].ty!=T_U64: return none
+  // Convert before a fallible second argument can split the block.
+  first=coerce(b,b.sm.ctx.cargs[ex.d].val,T_U64,loc) else: return none
+  top=b.held.len
+  mirv2_bridge_logic.hold(b,first)
+  y=coerce(b,b.sm.ctx.cargs[ex.d+1].val,T_U64,loc) else: return none
+  x=mirv2_bridge_logic.read(b,top,loc)
+  mirv2_bridge_logic.release(b,top)
+  return b.m.add(ir.Inst{op=ir.UMULH ty=types.U64 =x =y =loc})
  use order=Vec<uint>{}
  use witness=Vec<uint>{}
  fid=arguments(b,call_id,loc,&order,false,&witness) else return none
