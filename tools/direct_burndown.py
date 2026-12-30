@@ -315,11 +315,11 @@ def matrix_failure(result, *, direct=False):
         return "trap/" + trap[1]
     if phase == "exit0":
         return "safety runtime"
-    if direct and phase and LOADER.search(result.detail):
+    if direct and phase and LOADER.fullmatch(result.detail.partition("\n")[2]):
         return "missing loader"
     if phase.startswith("trap-exit("):
         return "trap exit status"
-    if direct and phase:
+    if phase and (direct or result.summary.startswith("interp:")):
         return "safety runtime"
     return classify(result.detail, result.summary)
 

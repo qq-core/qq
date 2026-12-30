@@ -18,7 +18,18 @@ else:
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-TRAP_RE = re.compile(r"(?:qq trap\s+|QQ_TRAP\s+|trapped with code\s+)(0x[0-9a-fA-F]+|[0-9]+)")
+# Only the final diagnostic can explain the exit. A program may quote earlier traps.
+TRAP_RE = re.compile(
+    r"(?:^qq trap (0x[0-9a-fA-F]{1,2}|[1-9][0-9]{0,2}(?= \())"
+    r"(?: \([a-z0-9_]+\)(?: at [^\r\n]+:[0-9]+)?"
+    r"(?:\r?\n  (?:index [0-9]+ >= len|lo [0-9]+ > hi|hi [0-9]+ > len) [0-9]+)?"
+    # A name or path can contain parentheses. Check the separator without splitting each frame.
+    r"(?:\r?\n  in (?=[^\r\n]+ \()[^\r\n]+(?::[0-9]+|\(<unknown>)\))*"
+    r"(?:\r?\n  \.\.\. \(stack truncated\))?)?"
+    r"|^qqc \[[^]\r\n]+\]: trapped with code (0x[0-9a-fA-F]{2})"
+    r"|\x1eQQ_TRAP ([1-9][0-9]{0,2}))(?:\r?\n)?\Z",
+    re.MULTILINE,
+)
 DIAG_RE = re.compile(r"\b(E\d{3})\b")
 
 
@@ -40,9 +51,8 @@ def _fmt_rc(rc: int) -> str:
 
 
 def _parse_trap(stderr: str) -> Optional[int]:
-    # A program can print example diagnostics before the runtime reports its trap.
-    codes = TRAP_RE.findall(stderr)
-    return int(codes[-1], 0) if codes else None
+    match = TRAP_RE.search(stderr)
+    return int(match[1] or match[2] or match[3], 0) if match else None
 
 
 def _run_cmd(cmd: list[str], env: dict[str, str], timeout: float = 25.0, cwd: str = ROOT) -> subprocess.CompletedProcess[str]:
@@ -223,9 +233,9 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
                     pass
 
         rout = (rp.stdout + "\n" + rp.stderr).strip()
+        tc = _parse_trap(rp.stderr) if rp.returncode == 1 else None
         if want_trap is None:
             if rp.returncode != 0:
-                tc = _parse_trap(rp.stderr)
                 tag = f"trap:0x{tc:02x}" if tc is not None else _fmt_rc(rp.returncode)
                 failures.append(f"{pname}:{tag}")
                 details.append(f"[{pname}] expected exit 0, got {tag}:\n{rout}")
@@ -237,7 +247,7 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
                 tag = _fmt_rc(rp.returncode)
                 failures.append(f"{pname}:trap-exit({tag})")
                 details.append(f"[{pname}] expected trap 0x{want_trap:02x} with exit 1, got {tag}:\n{rout}")
-            elif (tc := _parse_trap(rp.stderr)) != want_trap:
+            elif tc != want_trap:
                 tag = f"0x{tc:02x}" if tc is not None else _fmt_rc(rp.returncode)
                 failures.append(f"{pname}:got {tag}")
                 details.append(f"[{pname}] expected trap 0x{want_trap:02x}, got {tag}:\n{rout}")

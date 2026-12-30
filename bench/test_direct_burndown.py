@@ -413,27 +413,42 @@ def smoke(qq, work):
     code = loud + ' eputs("qq trap 0x05")\n assert(false)\n'
     missing = loud + ' puts("qq trap 0x05")\n'
     wrong_exit = loud + ' eputs("qq trap 0x05")\n exit(7)\n'
+    quoted = loud + ' eputs("qq trap 0x05")\n eputs("not a qq trap 0x05")\n exit(1)\n'
+    decimal = loud + ' eputs("qq trap 5")\n exit(1)\n'
+    trailing = loud + ' eputs("qq trap 0x05 (bounds) at demo.qq:1 trailing")\n exit(1)\n'
+    loader = "qemu-aarch64: Could not open '/lib/ld-linux.so': No such file or directory"
+    example = loud + f' eputs("{loader}")\n exit(7)\n'
     oracle = partial(tracker.direct_programs.exercise, source, target)
     programs = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
-    for text in (code, missing, wrong_exit):
+    for text in (code, missing, wrong_exit, quoted):
         source.write_text(text, encoding="utf-8")
         tracker.run_binary(programs, target, "program", str(source), oracle, os.environ)
-    if programs.result()["clusters"] != {"trap/0x01": 1, "output/entry": 2}:
+    if programs.result()["clusters"] != {"trap/0x01": 1, "output/entry": 3}:
         raise AssertionError(programs.result())
     matrix = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
-    cases = [tracker.matrix.Case("unexpected", "runtime", "run", "pass", code),
-             tracker.matrix.Case("wrong", "runtime", "run", "trap:0x05", code),
-             tracker.matrix.Case("matched", "runtime", "run", "trap:0x01", code),
-             tracker.matrix.Case("missing", "runtime", "run", "trap:0x05", missing),
-             tracker.matrix.Case("interp_missing", "runtime", "run", "trap:0x05", missing,
-                                 profiles=(("interp", ("-t", "interp")),)),
-             tracker.matrix.Case("wrong_exit", "runtime", "run", "trap:0x05", wrong_exit,
-                                 profiles=tracker.matrix.ALL_RT_INTERP_PROFILES)]
+    fixtures = (
+        ("unexpected", "pass", code, "trap/0x01"),
+        ("wrong", "trap:0x05", code, "trap/0x01"),
+        ("matched", "trap:0x01", code, ""),
+        ("missing", "trap:0x05", missing, "safety runtime"),
+        ("quoted", "trap:0x05", quoted, "safety runtime"),
+        ("decimal", "trap:0x05", decimal, "safety runtime"),
+        ("trailing", "trap:0x05", trailing, "safety runtime"),
+        ("wrong_exit", "trap:0x05", wrong_exit, "trap exit status"),
+        ("exit", "pass", wrong_exit, "safety runtime"),
+        ("loader_example", "pass", example, "safety runtime"),
+    )
+    cases = [tracker.matrix.Case(name, "runtime", "run", want, text, tracker.matrix.ALL_RT_INTERP_PROFILES)
+             for name, want, text, _ in fixtures]
     tracker.run_matrix(matrix, cases, os.environ, str(work))
-    result = matrix.result()
-    expected = {"trap/0x01": 4, "safety runtime": 3, "trap exit status": 3}
-    if result["clusters"] != expected:
-        raise AssertionError(result)
+    expected = [(kind, name + suffix, cluster) for name, _, _, cluster in fixtures if cluster
+                for kind, suffix in (("interp", ""), (target, " / dev"), (target, " / --release"))]
+    if [(g["target"], g["name"], g["cluster"]) for g in matrix.gaps] != expected:
+        raise AssertionError(matrix.result())
+
+    trace = "qq trap 0x01 (assert)\r\n" + "  in f (demo (test).qq:3)\r\n" * 64 + "  ... (stack truncated)\r\n"
+    if tracker.matrix._parse_trap(trace) != 1 or tracker.matrix._parse_trap(trace + "example\n") is not None:
+        raise AssertionError("only a final stack trace explains a runtime trap")
 
     # Filtering for "short" also selects "shorter". The first assertion
     # belongs only to the latter and cannot explain both failures.
