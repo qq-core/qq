@@ -103,15 +103,43 @@ class CoverageTest(TestCase):
               redirect_stdout(StringIO()), self.assertRaisesRegex(ValueError, "duplicate JSON field")):
             report(args)
 
-    def test_report_requires_coverage_for_every_selected_tier(self):
+    def measured_cohort(self):
         pages = dict(page_size=4096, byte=100, repo=100)
         prepared = self.work / "prepared.json"
         prepared.write_text(json.dumps(dict(self.info, corpus={"cache_pages": pages})))
         _, prepared_sha256 = read_prepared(prepared)
         host = dict(self.cohort["host"], pagesize=4096)
         runtime = dict(settings_sha256="a" * 64, libraries={name: [] for name in ("sample", *checks.REPO)})
-        cohort = dict(host=host, prepared_sha256=prepared_sha256, rounds=dict.fromkeys(TIERS, BLOCK),
-                      runtime=runtime)
+        return dict(host=host, prepared_sha256=prepared_sha256, rounds=dict.fromkeys(TIERS, BLOCK), runtime=runtime)
+
+    def test_report_checks_cohort_types_in_every_round_and_coverage(self):
+        cohort = self.measured_cohort()
+        cohort["host"]["cpus"] = [0, 1]
+        runs = self.work / "runs"
+        args = Namespace(work=self.work, tier="repo", query="literal", cache="warm")
+        coverage = {"repo": dict(programs=list(checks.REPO), workers=2)}
+
+        def replay(first, last, covered):
+            rows = self.saved_rounds(first, "repo", BLOCK)
+            rows[-1]["cohort"] = last
+            write_rows(runs / "repo-literal-warm.jsonl", rows)
+            write_rows(runs / "coverage.json", [dict(cohort=covered, tiers=coverage)])
+            report(args)
+
+        other = dict(cohort, host=dict(cohort["host"], cpus=[False, 1]))
+        with patch("run.verify"), redirect_stdout(StringIO()):
+            replay(cohort, cohort, dict(reversed(cohort.items())))
+            with self.assertRaisesRegex(ValueError, "Inconsistent measurement"):
+                replay(cohort, other, cohort)
+            with self.assertRaisesRegex(ValueError, "different measurement cohort"):
+                replay(cohort, cohort, other)
+            for bad in (dict(cohort, host=dict(cohort["host"], pagesize=4096.0)),
+                        dict(cohort, rounds=dict(cohort["rounds"], repo=float(BLOCK)))):
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Incompatible measurements"):
+                    replay(bad, bad, bad)
+
+    def test_report_requires_coverage_for_every_selected_tier(self):
+        cohort = self.measured_cohort()
         runs = self.work / "runs"
         for mode in TIERS:
             write_rows(runs / f"{mode}-literal-warm.jsonl", self.saved_rounds(cohort, mode, BLOCK))

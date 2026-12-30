@@ -1,6 +1,6 @@
 """Validate search sample metrics and the order of saved CPU observations."""
 
-from apps.flagship import digest, order, parse_build_json
+from apps.flagship import digest, identity_json, order, parse_build_json
 import isolation
 
 
@@ -55,7 +55,8 @@ def read_round(line, path, index, cohort, programs):
     samples = row.get("samples")
     if (not all(isinstance(value, str) for value in (mode, query, cache))
             or f"{mode}-{query}-{cache}" != path.stem or mode not in cohort["rounds"]
-            or type(row.get("index")) is not int or row["index"] != index or row.get("cohort") != cohort
+            or type(row.get("index")) is not int or row["index"] != index
+            or identity_json(row.get("cohort")) != identity_json(cohort)
             or not isinstance(samples, list) or len(samples) != len(programs)
             or any(not isinstance(entry, dict) for entry in samples)
             or [s.get("name") for s in samples] != order(programs, index)):

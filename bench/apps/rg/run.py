@@ -12,7 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot, verify_executables
-from apps.flagship import checkpoint, mount_identity, order, parse_build_json, verify_prepared_qq
+from apps.flagship import checkpoint, identity_json, mount_identity, order, parse_build_json, verify_prepared_qq
 from apps.runtime import capture_runtime, validate_runtime
 from search_rounds import log_digests, ordered_rounds, read_rounds, validate_sample
 import checks
@@ -198,7 +198,7 @@ def read_coverage(work, info, cohort):
         return {}
     evidence = parse_build_json(path.read_bytes())
     coverage = evidence.get("tiers") if isinstance(evidence, dict) else None
-    if not isinstance(coverage, dict) or evidence.get("cohort") != cohort:
+    if not isinstance(coverage, dict) or identity_json(evidence.get("cohort")) != identity_json(cohort):
         raise ValueError("Full-tree coverage belongs to a different measurement cohort")
     programs = tiers(info)
     workers = len(cohort["host"]["cpus"])
@@ -306,9 +306,10 @@ def report(args, *, require_isolation=False):
     round_counts = cohort.get("rounds") if isinstance(cohort, dict) else None
     rounds = round_counts.get("byte") if isinstance(round_counts, dict) else None
     if (not isinstance(host, dict) or not isolation.valid_measured_cpus(host.get("cpus"))
-            or host.get("pagesize") != cache_pages["page_size"] or cohort.get("prepared_sha256") != prepared_sha256
+            or type(host.get("pagesize")) is not int or host["pagesize"] != cache_pages["page_size"]
+            or cohort.get("prepared_sha256") != prepared_sha256
             or type(rounds) is not int or rounds < BLOCK or rounds % BLOCK
-            or round_counts != dict.fromkeys(TIERS, rounds)):
+            or identity_json(round_counts) != identity_json(dict.fromkeys(TIERS, rounds))):
         raise ValueError("Incompatible measurements")
     check_runtime(cohort.get("runtime"), info)
     coverage = read_coverage(work, info, cohort)
