@@ -145,19 +145,40 @@ _wait(a *Asm,clock,signal_off uint,timed bool) uint:
  a.patch_cc_here(done,CC_NE);norm_err(a);_restore(a,space,2);p
 
 // X19 is a fresh descriptor, X20 is the duration in ns or zero for blocking connect.
-// Never repeat connect. Writability alone does not imply success.
+// Never repeat connect after EINTR. Check SO_ERROR on the original socket.
 _finish_connect(a *Asm, wait uint):
- blocking = a.reserve(); connected = a.reserve()
- a.adds_imm(31, 0, 115); pending = a.reserve() // EINPROGRESS
- a.adds_imm(31, 0, 4); interrupted = a.reserve()
- bad = a.pos(); a.movn(0, 0, 0); done = a.reserve()
- a.patch_cc_here(pending, CC_EQ); a.patch_cc_here(interrupted, CC_EQ)
+ timed=wait!=NO
+ connected=a.reserve()
+ pending=0
+ if timed:
+  blocking=a.reserve()
+  a.adds_imm(31,0,115)
+  pending=a.reserve() // EINPROGRESS
+  a.patch_cbz_here(blocking,20)
+ a.adds_imm(31,0,4)
+ interrupted=a.reserve() // EINTR
+ bad=a.pos()
+ a.movn(0,0,0)
+ done=a.reserve()
+ if timed: a.patch_cc_here(pending,CC_EQ)
+ a.patch_cc_here(interrupted,CC_EQ)
  a.str_uoff(19, SP, 4, 0); a.movz(9, 4, 0); a.str_uoff(9, SP, 4, 4) // POLLOUT
  a.mov_sp(0,SP)
  a.movz(1,1,0)
- a.ldr_uoff(2,SP,8,32)
- a.mov_reg(3,20)
- a.bl_pos(wait)
+ probed=0
+ if timed:
+  blocking=a.reserve()
+  a.ldr_uoff(2,SP,8,32)
+  a.mov_reg(3,20)
+  a.bl_pos(wait)
+  probed=a.reserve()
+  a.patch_cbz_here(blocking,20)
+ // No timeout or signal fd while completing a blocking connect.
+ a.mov_reg(2,31)
+ a.mov_reg(3,31)
+ a.movz(4,8,0)
+ retry(a,SYS_PPOLL)
+ if timed: a.patch_b_here(probed)
  a.cmp_imm(0, 1); a.b_cc(CC_NE, (bad as int) - (a.pos() as int))
  a.ldr_uoff(9, SP, 2, 6); a.tbz(9, 2, (bad as int) - (a.pos() as int))
  // Require socklen == 4 and SO_ERROR == 0. Initialize SO_ERROR to -1.
@@ -166,9 +187,15 @@ _finish_connect(a *Asm, wait uint):
  a.add_imm(3, SP, 12); a.add_imm(4, SP, 8); svc(a, SYS_GETSOCKOPT)
  a.cbnz(0, (bad as int) - (a.pos() as int))
  a.ldr_uoff(9, SP, 8, 8); a.cmp_imm(9, 4); a.b_cc(CC_NE, (bad as int) - (a.pos() as int))
- a.patch_cbz_here(connected, 0)
- a.mov_reg(0, 19); a.movz(1, 4, 0); a.mov_reg(2, 31); svc(a, SYS_FCNTL) // F_SETFL, blocking
- a.patch_b_here(done); a.patch_cbz_here(blocking, 20)
+ a.patch_cbz_here(connected,0)
+ if timed:
+  blocking=a.reserve()
+  a.mov_reg(0,19)
+  a.movz(1,4,0)
+  a.mov_reg(2,31)
+  svc(a,SYS_FCNTL) // F_SETFL, blocking
+  a.patch_cbz_here(blocking,20)
+ a.patch_b_here(done)
 
 // X0:X1 host, X2 port. Linux evaluates but ignores the X3 write-first hint.
 _socket(a *Asm, parse uint, listener bool, wait uint=NO, clock uint=NO, parse6 uint=NO) uint:
@@ -217,7 +244,7 @@ _socket(a *Asm, parse uint, listener bool, wait uint=NO, clock uint=NO, parse6 u
   a.ldr_uoff(9, SP, 2, 0); a.movz(10, linux_ipv6.SOCKADDR_BYTES, 0)
   a.cmp_imm(9, linux_ipv6.AF_INET6); a.csel(2, 10, 2, CC_EQ)
  svc(a, if listener: SYS_BIND else: SYS_CONNECT)
- if timed: _finish_connect(a, wait)
+ if !listener: _finish_connect(a,wait)
  bind_fail = 0
  if listener:
   bind_fail = a.reserve()

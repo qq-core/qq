@@ -8,11 +8,22 @@ _dial(port uint) bool uses net io:
  use c=net.connect_timeout("127.0.0.1",port,TIMEOUT_MS) !net: return false
  true
 
+_blocking(port uint,refused bool) int uses io net sync:
+ fd=tcp_connect("127.0.0.1",port)
+ if fd<0: return if refused&&signal.take()==signal.SIGHUP: 0 else: 92
+ b byte[1]=[0]
+ n=trust: read_fd(fd,&b[0],1)
+ close_fd(fd)
+ if refused||n!=1||b[0]!=71: return 93
+ if signal.take()!=signal.SIGHUP: return 94
+ 0
+
 main() int uses io net sync:
  port=str.parse_u64(arg(1)) !badint: return 90
  mode=arg(2)
  if !signal.install(): return 91
  puts("READY")
+ if mode in "accept","refuse": return _blocking(port,mode=="refuse")
  if mode=="taken":
   sig int=0
   while sig==0:

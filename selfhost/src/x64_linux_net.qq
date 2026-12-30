@@ -215,17 +215,38 @@ _gate_release(a *Asm,state uint) uint:
  a.add_i(RSP,32); a.ret_(); p
 
 _finish_connect(a *Asm,wait uint):
- a.test_(R9,R9); blocking=a.jcc_rel32(CC_E)
- a.test_(RAX,RAX); ready=a.jcc_rel32(CC_E)
- a.cmp_i(RAX,-115); pending=a.jcc_rel32(CC_E) // EINPROGRESS
- a.cmp_i(RAX,-4); interrupted=a.jcc_rel32(CC_E) // EINTR, do not repeat connect
- bad=a.pos(); a.mov_ri64(RAX,U64_MAX); done=a.jmp_rel32()
- a.patch_here(pending); a.patch_here(interrupted)
+ timed=wait!=0
+ a.test_(RAX,RAX)
+ ready=a.jcc_rel32(CC_E)
+ pending=0
+ if timed:
+  a.test_(R9,R9)
+  blocking=a.jcc_rel32(CC_E)
+  a.cmp_i(RAX,-115)
+  pending=a.jcc_rel32(CC_E) // EINPROGRESS
+  a.patch_here(blocking)
+ a.cmp_i(RAX,-4)
+ interrupted=a.jcc_rel32(CC_E) // EINTR
+ bad=a.pos()
+ a.mov_ri64(RAX,U64_MAX)
+ done=a.jmp_rel32()
+ if timed: a.patch_here(pending)
+ a.patch_here(interrupted)
  a.store(RSP,0,R12,4); a.mov_ri64(RAX,4); a.store(RSP,4,RAX,4) // POLLOUT
  a.mov_rr(RDI,RSP)
  a.mov_ri64(RSI,1)
- a.load(RDX,RSP,32,8)
- a.call_pos(wait)
+ probed=0
+ if timed:
+  a.test_(R9,R9)
+  blocking=a.jcc_rel32(CC_E)
+  a.load(RDX,RSP,32,8)
+  a.call_pos(wait)
+  probed=a.jmp_rel32()
+  a.patch_here(blocking)
+ // Wait indefinitely on the socket alone, even with a pending process signal.
+ a.mov_ri64(RDX,U64_MAX)
+ _retry(a,_POLL)
+ if timed: a.patch_here(probed)
  a.cmp_i(RAX,1); a.jcc_pos(CC_NE,bad)
  a.load(RAX,RSP,6,2); a.test32_i(RAX,4); a.jcc_pos(CC_E,bad)
  // SO_ERROR and socklen are adjacent 32-bit words. Require both 0 and 4.
@@ -233,10 +254,21 @@ _finish_connect(a *Asm,wait uint):
  a.mov_rr(RDI,R12); a.mov_ri64(RSI,1); a.mov_ri64(RDX,4)
  a.lea(R10,RSP,8); a.lea(R8,RSP,12); sys(a,_GETSOCKOPT)
  a.test_(RAX,RAX); a.jcc_pos(CC_NE,bad)
- a.load(RAX,RSP,8,8); a.mov_ri64(RCX,4<<32); a.cmp(RAX,RCX); a.jcc_pos(CC_NE,bad)
+ a.load(RCX,RSP,8,8)
+ a.mov_ri64(RDX,4<<32)
+ a.cmp(RCX,RDX)
+ a.jcc_pos(CC_NE,bad)
  // Only SOCK_NONBLOCK was set on this fresh socket.
- a.patch_here(ready); a.mov_rr(RDI,R12); a.mov_ri64(RSI,4); a.xor32(RDX,RDX); sys(a,_FCNTL)
- a.patch_here(done); a.patch_here(blocking)
+ a.patch_here(ready)
+ if timed:
+  a.test_(R9,R9)
+  blocking=a.jcc_rel32(CC_E)
+  a.mov_rr(RDI,R12)
+  a.mov_ri64(RSI,4)
+  a.xor32(RDX,RDX)
+  sys(a,_FCNTL)
+  a.patch_here(blocking)
+ a.patch_here(done)
 
 _socket(a *Asm,parse uint,listener bool,wait uint=0,clock uint=0,parse6 uint=NO) uint:
  timed=wait!=0
@@ -289,7 +321,7 @@ _socket(a *Asm,parse uint,listener bool,wait uint=0,clock uint=0,parse6 uint=NO)
   a.load(RAX,RSP,0,2); a.mov_ri64(R10,linux_ipv6.SOCKADDR_BYTES)
   a.cmp_i(RAX,linux_ipv6.AF_INET6); a.cmovcc(CC_E,RDX,R10)
  sys(a,if listener: _BIND else: _CONNECT)
- if timed: _finish_connect(a,wait)
+ if !listener: _finish_connect(a,wait)
  a.test_(RAX,RAX); rejected=a.jcc_rel32(CC_S)
  if listener:
   a.mov_rr(RDI,R12); a.mov_ri64(RSI,SOMAXCONN); sys(a,_LISTEN); a.test_(RAX,RAX)

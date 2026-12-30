@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise direct Linux signal installation, poll wakeups and interrupted sleep."""
+"""Exercise direct Linux signal installation, wakeups and interrupted waits."""
 import argparse
+from contextlib import contextmanager
 import platform
 import re
 import select
@@ -50,43 +51,68 @@ def connect_elapsed(mode, status, out, err, wall_ms):
     return ms
 
 
+@contextmanager
+def pending_connect(command, mode):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        # Fill the only queued connection so the next handshake has to wait.
+        listener.listen(0)
+        listener.settimeout(5)
+        address = listener.getsockname()
+        with socket.create_connection(address, timeout=5):
+            start = time.monotonic_ns()
+            with started([*command, str(address[1]), mode], stderr=subprocess.PIPE) as proc:
+                yield listener, proc, start
+
+
 def check_connect_timeout(command):
     elapsed = {}
     for mode in ("control", "taken", "during"):
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            # Fill the one queued connection so a second handshake must wait.
-            listener.listen(0)
-            address = listener.getsockname()
-            with socket.create_connection(address, timeout=5):
-                start = time.monotonic_ns()
-                with started([*command, str(address[1]), mode], stderr=subprocess.PIPE) as proc:
-                    if mode == "during":
-                        time.sleep(0.05)
-                    if mode != "control":
-                        proc.send_signal(signal.SIGTERM)
-                    out, err = proc.communicate(timeout=5)
-                wall_ms = (time.monotonic_ns() - start) // 1_000_000
+        with pending_connect(command, mode) as (_, proc, start):
+            if mode == "during":
+                time.sleep(0.05)
+            if mode != "control":
+                proc.send_signal(signal.SIGTERM)
+            out, err = proc.communicate(timeout=5)
+            wall_ms = (time.monotonic_ns() - start) // 1_000_000
         elapsed[mode] = connect_elapsed(mode, proc.returncode, out, err, wall_ms)
+    for mode in ("accept", "refuse"):
+        with pending_connect(command, mode) as (listener, proc, _):
+            _wait_for_syscall(proc, "connect")
+            proc.send_signal(signal.SIGTERM)
+            _wait_for_syscall(proc, "poll")
+            proc.send_signal(signal.SIGHUP)
+            if mode == "refuse":
+                listener.close()
+            else:
+                listener.accept()[0].close()
+                with listener.accept()[0] as peer:
+                    peer.sendall(b"G")
+            out, err = proc.communicate(timeout=5)
+            require_output(mode, proc.returncode, out, err)
     return ", ".join(f"{mode} {ms} ms" for mode, ms in elapsed.items())
 
 
-def _wait_for_sleep(proc):
+def _wait_for_syscall(proc, operation):
+    # READY precedes the syscall. Confirm the host call is in flight before signaling.
     machine = platform.machine().lower()
     if machine in ("x86_64", "amd64"):
-        sleep_syscalls = {"35", "230"}
+        numbers = {"sleep": {"35", "230"}, "connect": {"42"}, "poll": {"7", "271"}}
     elif machine in ("aarch64", "arm64", "riscv64"):
-        sleep_syscalls = {"101", "115"}
+        numbers = {"sleep": {"101", "115"}, "connect": {"203"}, "poll": {"73"}}
     else:
-        raise RuntimeError(f"unknown Linux sleep syscall numbers for {machine}")
-    # READY precedes nanosleep. Confirm the syscall is in flight before signaling.
+        raise RuntimeError(f"unknown Linux syscall numbers for {machine}")
     syscall = Path(f"/proc/{proc.pid}/syscall")
     deadline = time.monotonic() + 2
     while proc.poll() is None and time.monotonic() < deadline:
-        if syscall.read_text().partition(" ")[0] in sleep_syscalls:
+        try:
+            current = syscall.read_text().partition(" ")[0]
+        except FileNotFoundError:
+            break
+        if current in numbers[operation]:
             return
         time.sleep(0.002)
-    raise RuntimeError("child never entered a sleep syscall")
+    raise RuntimeError(f"child never entered {operation} (exit {proc.poll()})")
 
 
 def check_sleep(command):
@@ -95,7 +121,7 @@ def check_sleep(command):
         if sys.platform == "darwin":
             time.sleep(0.05)
         else:
-            _wait_for_sleep(proc)
+            _wait_for_syscall(proc, "sleep")
         proc.send_signal(signal.SIGTERM)
         out, err = proc.communicate(timeout=5)
         elapsed = time.monotonic() - start
@@ -127,7 +153,7 @@ def check(commands) -> int:
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 print(f"{executable}: connect timeout failed: {error}", file=sys.stderr)
                 return 1
-            print(f"{executable}: connect kept its deadline ({elapsed})")
+            print(f"{executable}: blocking connect resumed and timed connect kept its deadline ({elapsed})")
             continue
         if name == ACCEPT_TERMINAL:
             try:

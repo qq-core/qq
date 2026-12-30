@@ -116,19 +116,40 @@ pkg wait(a *Asm,clock,signal_off uint,timed bool) uses alloc:
  a.patch_j_here(done)
  a.addi(SP,SP,32)
 
-// Timed sockets start nonblocking. Never repeat connect on EINTR.
+// A blocking connect interrupted by a signal is still pending on this socket.
 _finish_connect(a *Asm, wait_pos uint):
- blocking = a.b_fwd(BR_EQ, S2, ZERO); ready = a.b_fwd(BR_EQ, A0, ZERO)
- a.li(T0, -115 as uint); pending = a.b_fwd(BR_EQ, A0, T0) // EINPROGRESS
- a.li(T0, -4 as uint); interrupted = a.b_fwd(BR_EQ, A0, T0)
- bad = a.pos(); a.li(A0, -1 as uint); done = a.j_fwd()
- a.patch_j_here(pending); a.patch_j_here(interrupted)
+ timed=wait_pos!=NO
+ ready=a.b_fwd(BR_EQ,A0,ZERO)
+ pending=0
+ if timed:
+  blocking=a.b_fwd(BR_EQ,S2,ZERO)
+  a.li(T0,-115 as uint)
+  pending=a.b_fwd(BR_EQ,A0,T0) // EINPROGRESS
+  a.patch_j_here(blocking)
+ a.li(T0,-4 as uint)
+ interrupted=a.b_fwd(BR_EQ,A0,T0) // EINTR
+ bad=a.pos()
+ a.li(A0,-1 as uint)
+ done=a.j_fwd()
+ if timed: a.patch_j_here(pending)
+ a.patch_j_here(interrupted)
  a.sw(S1, SP, 0); a.li(T0, 4); a.sw(T0, SP, 4) // POLLOUT
  a.mv(A0,SP)
  a.li(A1,1)
- a.ld(A2,SP,32)
- a.mv(A3,S2)
- a.call_pos(wait_pos)
+ probed=0
+ if timed:
+  blocking=a.b_fwd(BR_EQ,S2,ZERO)
+  a.ld(A2,SP,32)
+  a.mv(A3,S2)
+  a.call_pos(wait_pos)
+  probed=a.j_fwd()
+  a.patch_j_here(blocking)
+ // No timeout or signal fd while completing a blocking connect.
+ a.li(A2,0)
+ a.li(A3,0)
+ a.li(A4,8)
+ retry(a,SYS_PPOLL)
+ if timed: a.patch_j_here(probed)
  a.li(T0, 1); a.b_pos(BR_NE, A0, T0, bad)
  a.lhu(T0, SP, 6); a.andi(T0, T0, 4); a.b_pos(BR_EQ, T0, ZERO, bad)
  // SOL_SOCKET, SO_ERROR. Both the result and returned socklen must be valid.
@@ -136,8 +157,15 @@ _finish_connect(a *Asm, wait_pos uint):
  a.mv(A0, S1); a.li(A1, 1); a.li(A2, 4); a.addi(A3, SP, 8); a.addi(A4, SP, 12)
  syscall(a, SYS_GETSOCKOPT); a.b_pos(BR_NE, A0, ZERO, bad)
  a.ld(T0, SP, 8); a.li(T1, 4 << 32); a.b_pos(BR_NE, T0, T1, bad)
- a.patch_j_here(ready); a.mv(A0, S1); a.li(A1, 4); a.li(A2, 0); syscall(a, SYS_FCNTL)
- a.patch_j_here(done); a.patch_j_here(blocking)
+ a.patch_j_here(ready)
+ if timed:
+  blocking=a.b_fwd(BR_EQ,S2,ZERO)
+  a.mv(A0,S1)
+  a.li(A1,4)
+  a.li(A2,0)
+  syscall(a,SYS_FCNTL)
+  a.patch_j_here(blocking)
+ a.patch_j_here(done)
 
 // A0/A1 host, A2 port, A3 timeout for the timed entry. The socket address is reused
 // for the pending connection's pollfd and SO_ERROR.
@@ -182,7 +210,7 @@ pkg socket(a *Asm, parse uint, listener bool, wait_pos, clock uint, parse6 uint=
   a.lhu(T0, SP, 0); a.li(T1, linux_ipv6.AF_INET6)
   a.bcc(BR_NE, T0, T1, 2); a.li(A2, linux_ipv6.SOCKADDR_BYTES)
  syscall(a, if listener: SYS_BIND else: SYS_CONNECT)
- if timed: _finish_connect(a, wait_pos)
+ if !listener: _finish_connect(a,wait_pos)
  rejected = a.b_fwd(BR_LT, A0, ZERO)
  if listener { a.mv(A0, S1); a.li(A1, SOMAXCONN); syscall(a, SYS_LISTEN) }
  else {
