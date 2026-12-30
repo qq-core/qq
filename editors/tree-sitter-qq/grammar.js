@@ -140,6 +140,7 @@ module.exports = grammar({
       alias('pkg', $.identifier), alias('packed', $.identifier), alias('Fn', $.identifier), alias('OwnedFn', $.identifier)),
     _member: $ => choice($._identifier, alias('type', $.identifier)),
     _declaration: $ => choice($.import_declaration, $.enum_declaration,
+      alias($._zero_valid_struct, $.struct_declaration),
       alias($._intrinsic_function, $.function_declaration),
       seq(optional(choice('pub', 'pkg')), choice($.function_declaration, $.struct_declaration, $.constant_declaration)),
       seq(optional('pub'), choice(alias($._constant, $.constant_declaration), $.interface_declaration,
@@ -159,10 +160,13 @@ module.exports = grammar({
     _constant: $ => seq(named($._identifier), optional($._annotation), '=', bound($._expr)),
     global_declaration: $ => seq('mut', named($._identifier), optional($._annotation), optional(seq('=', bound($._expr)))),
     _annotation: $ => seq(optional(':'), typed($._type)),
+    _zero_valid_attr: $ => seq(alias(/@[ \t]*zero_valid/, $.attribute), repeat($._newline)),
     struct_declaration: $ => choice(
       seq(optional('packed'), 'struct', named($._identifier),
         optional($.type_parameters), fieldSuite($)),
       seq('extern', 'struct', named($._identifier))),
+    _zero_valid_struct: $ => seq($._zero_valid_attr, optional(choice('pub', 'pkg')),
+      optional('packed'), 'struct', named($._identifier), optional($.type_parameters), fieldSuite($)),
     fields: $ => repeat1(seq($._struct_field, optional(choice(',', ';')))),
     inline_fields: $ => prec.right(1, seq($._struct_field,
       repeat(choice(seq(choice(',', ';'), $._struct_field), $._struct_field)), optional(choice(',', ';')))),
@@ -176,14 +180,21 @@ module.exports = grammar({
     _field: $ => prec.right(seq(named($._identifier), optional(choice($._annotation, $._next_field)))),
     enum_declaration: $ => {
       const open = seq(alias(/@[ \t]*non_exhaustive/, $.attribute), repeat($._newline))
+      const zero = $._zero_valid_attr
       const repr = seq(alias(/@[ \t]*repr/, $.attribute), '(', $.enum_representation, ')', repeat($._newline))
+      const flags = choice(seq(open, optional(zero)), seq(zero, optional(open)))
+      const withRepr = choice(
+        seq(repr, optional(flags)),
+        seq(open, choice(seq(repr, optional(zero)), seq(zero, repr))),
+        seq(zero, choice(seq(repr, optional(open)), seq(open, repr))),
+      )
       const head = seq(optional(choice('pub', 'pkg')), 'enum', named($._identifier), optional($.type_parameters))
       // Once a value or a representation is specified, all variants must be units.
       const variants = item => suite($, item, true, $._sep, null)
       const units = variants(alias($._unit_variants, $.variants))
       return choice(
-        seq(optional(open), head, choice(variants($.variants), units)),
-        seq(choice(seq(repr, optional(open)), seq(open, repr)), head, units),
+        seq(optional(flags), head, choice(variants($.variants), units)),
+        seq(withRepr, head, units),
       )
     },
     enum_representation: _ => /u8|i32|C/,

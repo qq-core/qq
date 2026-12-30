@@ -1,0 +1,123 @@
+==================
+Zero-valid structs with visibility, packing and generics
+==================
+
+@zero_valid
+struct Point: x,y uint
+@zero_valid pkg struct Group:
+ count uint
+@zero_valid
+pub packed struct Word<T>: tag byte, item T
+
+---
+
+(source_file
+  (struct_declaration
+    (attribute)
+    name: (identifier)
+    (inline_fields
+      (field_declaration
+        name: (identifier))
+      (field_declaration
+        name: (identifier)
+        type: (named_type
+          name: (identifier)))))
+  (struct_declaration
+    (attribute)
+    name: (identifier)
+    (fields
+      (field_declaration
+        name: (identifier)
+        type: (named_type
+          name: (identifier)))))
+  (struct_declaration
+    (attribute)
+    name: (identifier)
+    (type_parameters
+      (identifier))
+    (inline_fields
+      (field_declaration
+        name: (identifier)
+        type: (named_type
+          name: (identifier)))
+      (field_declaration
+        name: (identifier)
+        type: (named_type
+          name: (identifier))))))
+
+==================
+Zero-valid enums combine with non-exhaustive and repr in any order
+==================
+
+@non_exhaustive
+@zero_valid
+enum Maybe<T>: empty,item(value T)
+@zero_valid @non_exhaustive pkg enum Ready: no,yes
+@zero_valid
+@repr(u8)
+@non_exhaustive
+pub enum Code: low,top=255
+
+---
+
+(source_file
+  (enum_declaration
+    (attribute)
+    (attribute)
+    name: (identifier)
+    (type_parameters
+      (identifier))
+    (variants
+      (variant
+        name: (identifier))
+      (variant
+        name: (identifier)
+        (field_declaration
+          name: (identifier)
+          type: (named_type
+            name: (identifier))))))
+  (enum_declaration
+    (attribute)
+    (attribute)
+    name: (identifier)
+    (variants
+      (variant
+        name: (identifier))
+      (variant
+        name: (identifier))))
+  (enum_declaration
+    (attribute)
+    (attribute)
+    (enum_representation)
+    (attribute)
+    name: (identifier)
+    (variants
+      (variant
+        name: (identifier))
+      (variant
+        name: (identifier)
+        value: (integer)))))
+
+==================
+Zero-valid is rejected on extern structs
+:error
+==================
+
+@zero_valid extern struct Foreign
+
+---
+
+(source_file)
+
+==================
+Zero-valid cannot be repeated
+:error
+==================
+
+@zero_valid
+@zero_valid
+struct Duplicate: x uint
+
+---
+
+(source_file)
