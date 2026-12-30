@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
@@ -47,6 +48,23 @@ def exercise_check(qq, root):
             "an absolute XDG setting did not select the configured check cache")
 
 
+def image_bytes(trace):
+    total = 0
+    probed = False
+    for line in trace.read_text().splitlines():
+        if not line.startswith("read("):
+            continue
+        read = re.search(r", (\d+)\)\s+= (\d+)$", line)
+        require(read, f"unexpected compiler read trace: {line}")
+        requested, count = map(int, read.groups())
+        # The bootstrap runtime may read one ELF header prefix to identify the host ABI.
+        if not probed and requested == count == 20:
+            probed = True
+        else:
+            total += count
+    return total
+
+
 def exercise_admission(qq, root, entry, settings, cold):
     public = root / "public"
     public.mkdir()
@@ -59,7 +77,7 @@ def exercise_admission(qq, root, entry, settings, cold):
     fallback = root / "unused-xdg"
     valid = root / "private"
     out = root / "probe"
-    trace = root / "opens"
+    trace = root / "reads"
     tracer = shutil.which("strace", path="/usr/bin:/bin")
     if tracer and not strace_can_trace(tracer):
         tracer = None
@@ -69,14 +87,15 @@ def exercise_admission(qq, root, entry, settings, cold):
             out.unlink(missing_ok=True)
             command = [qq, *args, entry.name]
             if tracer:
-                command = [tracer, "-qq", "-e", "trace=open,openat", "-o", trace, *command]
+                command = [tracer, "-qq", "-s", "0", "-P", qq, "-e", "trace=read", "-o", trace, *command]
             result = subprocess.run(command, cwd=root, env=options, capture_output=True, timeout=30)
             require((result.returncode, result.stdout, result.stderr) == (0, b"", b""), result)
             if args[0] == "build":
                 require(out.read_bytes() == cold, f"cache root changed the executable for {cache}")
             if tracer:
-                opened = '"/proc/self/exe"' in trace.read_text()
-                require(opened == (cache == valid), f"unexpected compiler image access for {args[0]} with {cache}")
+                total = image_bytes(trace)
+                expected = qq.stat().st_size if cache == valid else 0
+                require(total == expected, f"{args[0]} read {total} compiler bytes with {cache}")
     require(any(valid.rglob("*.ok")) and any(valid.rglob("*.graph")), "private cache missing")
     require(public.stat().st_mode & 0o777 == 0o755 and not any(public.iterdir()), "public cache modified")
     require((nested / "v2").is_symlink() and not any(target.iterdir()), "linked cache modified")
