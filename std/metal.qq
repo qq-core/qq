@@ -25,7 +25,7 @@ const _MAX_DIM uint = 16384
 type MetalErr = no_device | no_queue | shader_err | pipeline_err | alloc_err | bad_size
 
 /// Offscreen Metal GPU instanced-SDF renderer.
-struct MetalCtx:
+@zero_valid struct MetalCtx:
  w, h uint
  // A nonzero device is installed only after the runtime table is published.
  _dev, _queue, _clear_pipe, _sdf_pipe uint
@@ -347,6 +347,13 @@ test "metal instanced-sdf gpu render":
  bad_hit = false
  _ = init(0, 16) !bad_size { bad_hit = true; MetalCtx{} } !_: MetalCtx{}
  assert(bad_hit)
+ empty_ctx=MetalCtx{}
+ empty_rects gfx.SdfRect[1]
+ empty_pixels byte[4]
+ closed_hit=false
+ empty_ctx.render(empty_rects[..0],0,empty_pixels[..]) !no_device {closed_hit=true} !_: {}
+ empty_ctx.close()
+ assert(closed_hit)
  if !available():
   absent = false
   _ = init(64, 48) !no_device { absent = true; MetalCtx{} } !_: MetalCtx{}
@@ -398,7 +405,3 @@ test "metal instanced-sdf gpu render":
  for i..280: dl_big.rect(((i % 28) * 2) as f32, ((i / 28) * 4) as f32, 2.0, 3.0, gfx.rgb(200, 100, 50))
  ctx.render_dl(&dl_big, bg, gpu2.as_slice())?
  assert(g2[0] == 200 && g2[1] == 100 && g2[2] == 50 && g2[3] == 255 && ctx._rect_cap >= 512)
- empty_ctx = MetalCtx{}
- closed_hit = false
- empty_ctx.render(empty_r, bg, gpu2.as_slice()) !no_device { closed_hit = true } !_: {}
- assert(closed_hit)

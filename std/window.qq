@@ -77,7 +77,8 @@ Window._sync_buffers() uses alloc io sync:
 open_headless(title str,w,h uint,use_gpu bool=true) Window!WinErr uses alloc io state sync:
  _=title
  if w==0||h==0||w > _MAX_DIM||h > _MAX_DIM: fail bad_size
- win=Window{=w, =h,_scale=1.0,_headless=true,_use_gpu=use_gpu}
+ win=Window{=w,=h,_scale=1.0,_headless=true,_use_gpu=use_gpu,
+  _fb=gfx.fb_new(0,0),_mac=window_macos.closed_host()}
  win._sync_buffers();win
 
 /// Opens a native macOS AppKit + `CAMetalLayer` window (or headless when `QQ_WINDOW_HEADLESS=1`).
@@ -85,9 +86,8 @@ open(title str,w,h uint,use_gpu bool=true) Window!WinErr uses alloc io state syn
  if w==0||h==0||w > _MAX_DIM||h > _MAX_DIM: fail bad_size
  if _wants_headless(): return open_headless(title,w,h,use_gpu)?
  if !available(): fail no_backend
- win=Window{=w, =h,_scale=1.0,_use_gpu=use_gpu}
- win._mac=window_macos.open(title,w,h) else create_failed
- win._scale=win._mac.scale()
+ mac=window_macos.open(title,w,h) else create_failed
+ win=Window{=w,=h,_scale=mac.scale(),_use_gpu=use_gpu,_fb=gfx.fb_new(0,0),_mac=mac}
  win._sync_buffers();win
 
 /// Deterministically releases all AppKit, QuartzCore, Metal, and CPU resources.
@@ -239,7 +239,7 @@ test "window appkit, CAMetalLayer, blit pipeline, and NSInvocation geometry ABI 
 
 test "window headless lifecycle, synthetic events, clipboard, resize, and GPU/CPU parity":
  bad=false
- _=open_headless("bad",0,16) !bad_size {bad=true;Window{}} !_: Window{}
+ _=open_headless("bad",0,16) !bad_size {bad=true} !_: {assert(false)}
  assert(bad)
  win=open_headless("Probe",64,48,true)?
  assert(win.is_headless()&&win.width()==64.0&&win.height()==48.0&&win.scale()==1.0&&win.uses_gpu()==metal.available())
@@ -266,6 +266,7 @@ test "window headless lifecycle, synthetic events, clipboard, resize, and GPU/CP
  gp=win.readback_rgba();cp=cpu_win.readback_rgba()
  assert(gp.len==cp.len&&gp[0]==cp[0]&&gp[1]==cp[1]&&gp[2]==cp[2])
  win.present_rgba(cp);assert(win.last_frame_crc()==cpu_win.last_frame_crc())
+ cpu_win.close()
  prefix=str.repeat("x",63)
  win.inject_text(prefix.as_str());win.inject_text("é")
  assert(win.running()&&win.events().text_str()==prefix.as_str())
