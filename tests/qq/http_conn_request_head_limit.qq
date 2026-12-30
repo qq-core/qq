@@ -118,6 +118,28 @@ test "A request reader preserves HEAD on a limit and ends reuse on framing error
  _=timed.try_read() !timeout {expired=true;http.Req{}}
  assert(expired&&!timed.conn().is_open()&&timed.deadline()==none)
 
+test "Discard skips buffered requests before waiting for socket input":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=http.connect_keepalive("127.0.0.1",sv.port()?,2000)?
+ srv=sv.accept_conn()?
+ srv.rbuf.push("GET / HTTP/1.1\r\nHost: e\r\n\r\nnext")
+ r=http.req_reader(srv,0)?
+ q=r.try_read()?
+ assert(q.path()=="/"&&r.conn().buffered_bytes()=="next")
+ buf byte[1]
+ denied=false
+ _=r.try_discard(buf[..]) !net {denied=true;0}
+ assert(denied&&r.conn().buffered_bytes()=="next")
+ r.try_write_resp(200,"","",false,2000)?
+ denied=false
+ _=r.try_discard(buf[..0]) !net {denied=true;0}
+ assert(denied&&r.conn().poll_read(0))
+ blocked=false
+ _=r.try_discard(buf[..]) !wouldblock {blocked=true;0}
+ assert(blocked&&r.conn().buffered()==0&&!r.conn().poll_read(0))
+ _=cli.write_raw("x",2000)?
+ assert(r.conn().poll_read(2000)&&r.try_discard(buf[..])?==1&&buf[0]=='x')
+
 test "A rejected upload can drain late bytes without reading a new request":
  sv=http.serve_listen("127.0.0.1",0)?
  cli=http.connect_keepalive("127.0.0.1",sv.port()?,2000)?
