@@ -46,7 +46,7 @@ test "Pool.close releases wait_flag callers":
  wt=sync.spawn(_pool_close_probe_wait_flag,(&wa) as uint)?
  while wait_set.load()==0: _=0
  // Acquiring the mutex proves the waiter released it inside the condition wait.
- st,ok=p.enter_state(); assert(ok); st.pmu.lock(); st.pmu.unlock()
+ st,ok=p.enter_state();assert(ok);st.pmu.acquire();st.pmu.release()
  ca=_PoolCloseArg{p=&p done=&close_done}
  ct=sync.spawn(_pool_close_probe_close,(&ca) as uint) !_ { flag.store(1); st.wake_all(); p.leave_state(); fail thread }
  while !p.is_closing(): _=0

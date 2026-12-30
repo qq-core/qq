@@ -316,8 +316,8 @@ main() uses alloc io sync panic:
 
 main() uses alloc io sync panic:
  rw = sync.rwlock()
- rw.wlock()
- rw.wunlock()
+ g = rw.wguard()
+ g.close()
  sem = sync.semaphore(2)
  if !sem.try_acquire() || !sem.try_acquire() || sem.try_acquire() { sem.close(); rw.close(); puts("BUG:sem_cap"); return }
  sem.release(); sem.release(); sem.close()

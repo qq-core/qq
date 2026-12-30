@@ -1,0 +1,8 @@
+import std/mem
+import std/sync
+
+test "an abandoned mutex guard permits closing the mutex":
+ m=sync.mutex()
+ // Uninit suppresses guard cleanup, so no thread will release the mutex.
+ _=mem.init(m.guard())
+ m.close()

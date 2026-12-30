@@ -146,7 +146,7 @@ emit_runtime(a *Asm, glob_sz, used uint, has_trap, need_chkstk, need_hs, need_ca
   sn = _emit_sync_new(a, alloc_pos)
   if rt_bit(used, RT_MU_NEW): rpos[RT_MU_NEW] = sn
   if rt_bit(used, RT_CV_NEW): rpos[RT_CV_NEW] = sn
- if rt_bit(used, RT_MU_FREE): rpos[RT_MU_FREE] = free_pos
+ if rt_bit(used,RT_MU_FREE): rpos[RT_MU_FREE]=_emit_mu_free(a,imps,free_pos)
  if rt_bit(used, RT_CV_FREE): rpos[RT_CV_FREE] = free_pos
  if rt_bit(used, RT_MU_LOCK): rpos[RT_MU_LOCK] = _emit_k32_ptr1(a, imps, "AcquireSRWLockExclusive")
  if rt_bit(used, RT_MU_UNLOCK): rpos[RT_MU_UNLOCK] = _emit_k32_ptr1(a, imps, "ReleaseSRWLockExclusive")
@@ -366,6 +366,18 @@ _emit_sync_new(a *Asm, alloc_pos uint) uint:
  a.mov_ri64(RCX, 16); a.call_pos(alloc_pos)
  a.xor32(RCX, RCX); a.store(RAX, 0, RCX, 8); a.store(RAX, 8, RCX, 8)
  epilog(a, 0, 0, 0, 0)
+ p
+
+// A held SRW lock can outlive a forgotten guard. Keep its storage in that case.
+_emit_mu_free(a *Asm,imps *Vec<str>,free_pos uint) uint:
+ p=a.pos();a.test_(RCX,RCX);j_null=a.jcc_rel32(CC_E)
+ _=prolog(a,1,RBX,0,0,32);a.mov_rr(RBX,RCX)
+ k32(a,imps,"TryAcquireSRWLockExclusive");a.movzx8(RAX,RAX)
+ a.test_(RAX,RAX);j_busy=a.jcc_rel32(CC_E)
+ a.mov_rr(RCX,RBX);k32(a,imps,"ReleaseSRWLockExclusive")
+ a.mov_rr(RCX,RBX);a.call_pos(free_pos)
+ a.patch_here(j_busy);epilog(a,1,RBX,0,0)
+ a.patch_here(j_null);a.ret_()
  p
 
 /// Forward non-null handle pointer in `RCX` to a 1-arg `kernel32.dll` void sync API.

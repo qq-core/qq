@@ -121,11 +121,11 @@ emit_ext(a *Asm,used uint,need_fs_at,need_cv_wait_timeout bool,cstr_pos,trap_pos
   _rest1(a, 16, 0)
   rpos[RT_CPU_COUNT] = p
  if _has(used, RT_MU_NEW): rpos[RT_MU_NEW] = _emit_sync_new(a, imps, trap_pos, "_pthread_mutex_init")
- if _has(used, RT_MU_FREE): rpos[RT_MU_FREE] = _emit_sync_free(a, imps, "_pthread_mutex_destroy")
+ if _has(used,RT_MU_FREE): rpos[RT_MU_FREE]=_emit_sync_free(a,imps,true)
  if _has(used, RT_MU_LOCK): rpos[RT_MU_LOCK] = _emit_sync_op(a, imps, "_pthread_mutex_lock", false)
  if _has(used, RT_MU_UNLOCK): rpos[RT_MU_UNLOCK] = _emit_sync_op(a, imps, "_pthread_mutex_unlock", false)
  if _has(used, RT_CV_NEW): rpos[RT_CV_NEW] = _emit_sync_new(a, imps, trap_pos, "_pthread_cond_init")
- if _has(used, RT_CV_FREE): rpos[RT_CV_FREE] = _emit_sync_free(a, imps, "_pthread_cond_destroy")
+ if _has(used,RT_CV_FREE): rpos[RT_CV_FREE]=_emit_sync_free(a,imps,false)
  if _has(used, RT_CV_WAIT): rpos[RT_CV_WAIT] = _emit_sync_op(a, imps, "_pthread_cond_wait", true)
  if need_cv_wait_timeout: rpos[RT_CV_WAIT_TIMEOUT] = _emit_cv_wait_timeout(a, imps, trap_pos)
  if _has(used, RT_CV_SIG): rpos[RT_CV_SIG] = _emit_sync_op(a, imps, "_pthread_cond_signal", false)
@@ -203,11 +203,20 @@ _emit_sync_new(a *Asm, imps *Vec<str>, trap_pos uint, sym str) uint:
  _oom(a, j_oom, 19, trap_pos)
  p
 
-_emit_sync_free(a *Asm, imps *Vec<str>, sym str) uint:
+_emit_sync_free(a *Asm,imps *Vec<str>,mutex bool) uint:
  p = _save2(a, 32, 0)
  a.mov_reg(19, 0); j_null = a.reserve()
- call_imp(a, imps, sym); a.mov_reg(0, 19); call_imp(a, imps, "_free")
- a.patch_cbz_here(j_null, 19)
+ busy=0;failed=0
+ if mutex:
+  // A forgotten guard can leave the mutex held at close.
+  call_imp(a,imps,"_pthread_mutex_trylock");a.cmp32(0,31);busy=a.reserve()
+  a.mov_reg(0,19);call_imp(a,imps,"_pthread_mutex_unlock")
+  a.cmp32(0,31);failed=a.reserve()
+ a.mov_reg(0,19);call_imp(a,imps,if mutex: "_pthread_mutex_destroy" else: "_pthread_cond_destroy")
+ a.cmp32(0,31);j_destroy=a.reserve()
+ a.mov_reg(0,19);call_imp(a,imps,"_free")
+ a.patch_cbz_here(j_null,19);a.patch_cc_here(j_destroy,CC_NE)
+ if mutex {a.patch_cc_here(busy,CC_NE);a.patch_cc_here(failed,CC_NE)}
  _rest2(a, 32, 0)
  p
 

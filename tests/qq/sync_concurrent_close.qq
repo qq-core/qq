@@ -38,12 +38,12 @@ test "concurrent Barrier close has one teardown owner":
  for _..64:
   bar=sync.barrier(1);ready=sync.atomic(0);done=sync.atomic(0)
   a=_BarrierClose{bar=&bar ready=&ready done=&done}
-  bar.mu.lock()
+  held=bar.mu.guard()
   t0=sync.spawn(_barrier_close,(&a) as uint)?
   t1=sync.spawn(_barrier_close,(&a) as uint)?
   while ready.load()<2: _=0
   for _..100_000: _=0
-  bar.mu.unlock()
+  held.close()
   _=t0.join();_=t1.join()
   assert(done.load()==2)
   bar.close()

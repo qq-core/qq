@@ -349,8 +349,10 @@ bi_sync(vm *Vm,bid,a0,a1,a2 uint) uint uses alloc mem io sync net:
  if bid==BI_CV_NEW {vm.syncs.push(SyncObj{kind=SYNC_CV live=true owner=NO});return vm.syncs.len}
  if bid==BI_MU_FREE:
   if a0==0: return 0
-  if !_live_sync(vm,a0,SYNC_MU)||vm.syncs[a0 - 1].owner!=NO {trap(vm,TRAP_MEM);return 0}
+  if !_live_sync(vm,a0,SYNC_MU) {trap(vm,TRAP_MEM);return 0}
   if vm.mt!=0&&_has_waiter(_mt(vm),TH_BLOCKED_MU,a0) {trap(vm,TRAP_MEM);return 0}
+  // Discarding a guard can leave this mutex held with no waiters.
+  if vm.syncs[a0 - 1].owner!=NO: return 0
   vm.syncs[a0 - 1].live=false;vm.syncs[a0 - 1].kind=SYNC_DEAD;return 0
  if bid==BI_MU_LOCK {_lock_mu(vm,a0);return 0}
  if bid==BI_MU_UNLOCK {_unlock_mu(vm,a0,true);return 0}

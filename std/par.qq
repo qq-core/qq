@@ -88,21 +88,21 @@ LockGuard<T>.get() T {assert((mu as uint)!=0);*ptr}
 /// Replace the protected value and drop the old value while the lock is held.
 LockGuard<T>.set(v T) {assert((mu as uint)!=0);_replace(ptr,v)}
 /// Release the lock and invalidate pointers borrowed through this guard.
-LockGuard<T>.close() uses sync: if (mu as uint)!=0 {mu.unlock();trust {mu=0 as *sync.Mutex;ptr=0 as *T}}
+LockGuard<T>.close() uses sync: if (mu as uint)!=0 {mu.release();trust {mu=0 as *sync.Mutex;ptr=0 as *T}}
 
 /// Data-carrying mutex.
 struct Locked<T>: mu sync.Mutex,val T
 /// Move v into a new mutex-protected slot.
 locked<T>(v T) Locked<T> uses alloc sync: Locked<T>{mu=sync.mutex() val=v}
 /// Acquire the mutex and return a guard that unlocks it on close or scope exit.
-Locked<T>.lock() LockGuard<T> uses sync {mu.lock();LockGuard<T>{mu=&mu ptr=&val}}
+Locked<T>.lock() LockGuard<T> uses sync {mu.acquire();LockGuard<T>{mu=&mu ptr=&val}}
 /// Read a copy under the lock. For owning values, use `as_mut()` on a named guard.
-Locked<T>.get() T uses sync {mu.lock();out=val;mu.unlock();out}
+Locked<T>.get() T uses sync {mu.acquire();out=val;mu.release();out}
 _exchange<T>(slot *T,v T) T: trust {t=load(slot);*slot=v;t}
 /// Install v under the lock, then drop the old value after unlocking.
-Locked<T>.set(v T) uses sync {if T.has_close {old=swap(v)} else {mu.lock();val=v;mu.unlock()}}
+Locked<T>.set(v T) uses sync {if T.has_close {old=swap(v)} else {mu.acquire();val=v;mu.release()}}
 /// Replace the value under the lock and return ownership of the old value.
-Locked<T>.swap(v T) T uses sync {mu.lock();old=_exchange(&val,v);mu.unlock();old}
+Locked<T>.swap(v T) T uses sync {mu.acquire();old=_exchange(&val,v);mu.release();old}
 /// Drop the protected value and release the mutex resources.
 Locked<T>.close() uses alloc sync {trust {mh=atomic_xchg(&mu.h,0);if mh==0: return;mutex_free(mh)}
  if T.has_close: drop_val(&val)}
@@ -142,34 +142,34 @@ shared_lock<T>(v T) SharedLock<T> uses alloc sync: trust {b=alloc(ArcLockBox<T>.
 SharedLock<T>.clone() SharedLock<T> uses sync {assert((p as uint)!=0);prev=p.rc.inc()
  assert(prev<0x7fff_ffff_ffff_ffff);SharedLock<T>{=p}}
 /// Lock even through a `const` handle. A closed handle panics. Closing the guard unlocks without waking waiters.
-SharedLock<T>.lock() LockGuard<T> uses sync {assert((p as uint)!=0);p.mu.lock();LockGuard<T>{mu=&p.mu ptr=&p.val}}
+SharedLock<T>.lock() LockGuard<T> uses sync {assert((p as uint)!=0);p.mu.acquire();LockGuard<T>{mu=&p.mu ptr=&p.val}}
 /// Read a copy under the shared lock. For owning values, use `as_mut()` on a named guard.
-SharedLock<T>.get() T uses sync {assert((p as uint)!=0);p.mu.lock();out=p.val;p.mu.unlock();out}
+SharedLock<T>.get() T uses sync {assert((p as uint)!=0);p.mu.acquire();out=p.val;p.mu.release();out}
 /// Replace the shared value under the lock and drop the old value after unlocking.
 SharedLock<T>.set(v T) uses sync:
- assert((p as uint)!=0);p.mu.lock()
- if T.has_close {old=_exchange(&p.val,v);p.cv.wake_all_if_live();p.mu.unlock()}
- else {p.val=v;p.cv.wake_all_if_live();p.mu.unlock()}
+ assert((p as uint)!=0);p.mu.acquire()
+ if T.has_close {old=_exchange(&p.val,v);p.cv.wake_all_if_live();p.mu.release()}
+ else {p.val=v;p.cv.wake_all_if_live();p.mu.release()}
 /// Lock the shared value for a read-only callback without waking waiters.
 SharedLock<T>.with<R>(f Fn(const *T) R uses alloc io net sync) R uses sync ..f:
  assert((p as uint)!=0)
- p.mu.lock();out=f((&p.val) as const *T);p.mu.unlock();out
+ p.mu.acquire();out=f((&p.val) as const *T);p.mu.release();out
 /// Lock the shared value, run `f(&val)` while holding the lock, unlock, and return its result.
 SharedLock<T>.with_mut<R>(f Fn(*T) R uses alloc io net sync) R uses sync ..f:
  assert((p as uint)!=0)
- p.mu.lock();out=f(&p.val);p.cv.wake_all_if_live();p.mu.unlock();out
+ p.mu.acquire();out=f(&p.val);p.cv.wake_all_if_live();p.mu.release();out
 /// Run `f` under the lock and wake waiters. To move in an owned value, use a named `lock()` guard and `as_mut()`.
-SharedLock<T>.mutate(f Fn(*T) uses alloc io net sync) uses sync ..f {assert((p as uint)!=0);p.mu.lock()
- f(&p.val);p.cv.wake_all_if_live();p.mu.unlock()}
+SharedLock<T>.mutate(f Fn(*T) uses alloc io net sync) uses sync ..f {assert((p as uint)!=0);p.mu.acquire()
+ f(&p.val);p.cv.wake_all_if_live();p.mu.release()}
 /// Wait while `ready` remains true. Shared mutations wake all waiters.
 SharedLock<T>.wait_while(ready Fn(const *T) bool uses alloc sync) uses alloc sync:
- assert((p as uint)!=0);p.mu.lock()
- while (ready)((&p.val) as const *T) {p.cv.ensure();p.cv.wait(&p.mu)}
- p.mu.unlock()
+ assert((p as uint)!=0);p.mu.acquire()
+ while (ready)((&p.val) as const *T) {p.cv.ensure();p.cv.park_locked(&p.mu)}
+ p.mu.release()
 /// Wake all condition waiters without changing the value. Release any `lock()` guard first.
 SharedLock<T>.wake_all() uses sync:
  assert((p as uint)!=0)
- p.mu.lock();p.cv.wake_all_if_live();p.mu.unlock()
+ p.mu.acquire();p.cv.wake_all_if_live();p.mu.release()
 /// Read the current number of handles, or zero if this handle is closed.
 SharedLock<T>.strong_count() uint uses sync: if (p as uint)==0: 0 else: p.rc.load()
 /// Release this handle and take the value if it was the last reference, else none.
@@ -222,39 +222,39 @@ struct OneShot<T>: p *OsBox<T>
 oneshot<T>() OneShot<T> uses alloc sync: trust {b=alloc(OsBox<T>.size) as *OsBox<T>;b.rc=1
  b.mu=sync.mutex();b.cv=sync.cond();b.state=0;b.waiters=0;b.wake_gen=0;OneShot<T>{p=b}}
 /// Add a handle to the same promise. A sent value can be taken only once.
-OneShot<T>.clone() OneShot<T> uses sync {assert((p as uint)!=0);p.mu.lock()
- if p.rc>=0x7fff_ffff_ffff_ffff {p.mu.unlock();assert(false)};p.rc++;p.mu.unlock();OneShot<T>{=p}}
+OneShot<T>.clone() OneShot<T> uses sync {assert((p as uint)!=0);p.mu.acquire()
+ if p.rc>=0x7fff_ffff_ffff_ffff {p.mu.release();assert(false)};p.rc++;p.mu.release();OneShot<T>{=p}}
 /// Store v and wake waiters if pending. Otherwise drop v and return false.
-OneShot<T>.send(v T) bool uses sync {assert((p as uint)!=0);p.mu.lock()
- if p.state==0 {p.val.write(v);p.state=1;if p.waiters>0: p.cv.broadcast();p.mu.unlock();return true}
- p.mu.unlock();false}
+OneShot<T>.send(v T) bool uses sync {assert((p as uint)!=0);p.mu.acquire()
+ if p.state==0 {p.val.write(v);p.state=1;if p.waiters>0: p.cv.broadcast();p.mu.release();return true}
+ p.mu.release();false}
 /// Cancel a pending promise and wake all waiters. A sent value stays available.
-OneShot<T>.cancel() uses sync {assert((p as uint)!=0);p.mu.lock()
- if p.state==0 {p.state=2;if p.waiters>0: p.cv.broadcast()};p.mu.unlock()}
+OneShot<T>.cancel() uses sync {assert((p as uint)!=0);p.mu.acquire()
+ if p.state==0 {p.state=2;if p.waiters>0: p.cv.broadcast()};p.mu.release()}
 /// Wait for a value. Return none if canceled, already taken or all handles are waiting.
 OneShot<T>.recv() ?T uses sync:
  assert((p as uint)!=0)
- p.mu.lock()
+ p.mu.acquire()
  if p.state==0:
   p.waiters++
   if p.waiters>=p.rc {p.wake_gen++;if p.waiters>1: p.cv.broadcast()}
-  else {g=p.wake_gen;while p.state==0&&p.wake_gen==g: p.cv.wait(&p.mu)}
+  else {g=p.wake_gen;while p.state==0&&p.wake_gen==g: p.cv.park_locked(&p.mu)}
   p.waiters--
- if p.state==1 {out=p.val.take_live();p.state=3;p.mu.unlock();return out}
- p.mu.unlock()
+ if p.state==1 {out=p.val.take_live();p.state=3;p.mu.release();return out}
+ p.mu.release()
  none
 /// Take the value if available, otherwise return none without waiting for a send.
 OneShot<T>.try_recv() ?T uses sync:
  assert((p as uint)!=0)
- p.mu.lock();if p.state==1 {out=p.val.take_live();p.state=3;p.mu.unlock();return out};p.mu.unlock()
+ p.mu.acquire();if p.state==1 {out=p.val.take_live();p.state=3;p.mu.release();return out};p.mu.release()
  none
 /// Release this handle. The last handle drops any unread value.
 OneShot<T>.close() uses alloc sync:
  if (p as uint)==0: return
  bp=p;trust {p=0 as *OsBox<T> }
- bp.mu.lock();bp.rc--;rem=bp.rc
+ bp.mu.acquire();bp.rc--;rem=bp.rc
  if rem>0&&bp.state==0&&bp.waiters>=rem {bp.wake_gen++;bp.cv.broadcast()}
- bp.mu.unlock()
+ bp.mu.release()
  if rem==0:
   if T.has_close&&bp.state==1: bp.val.drop_live()
   bp.cv.close();bp.mu.close();trust {free(bp)}

@@ -37,9 +37,9 @@ _wait(state const *Atomic,cur uint) uses alloc sync:
   w.next=cur
   got=state.cas(cur,addr)
   if got==cur:
-   w.mu.lock()
-   while !w.ready: w.cv.wait(&w.mu)
-   w.mu.unlock()
+   w.mu.acquire()
+   while !w.ready: w.cv.park_locked(&w.mu)
+   w.mu.release()
    _release(addr)
    return
   cur=got
@@ -52,10 +52,10 @@ pkg finish(state const *Atomic) uses alloc sync:
  while addr!=_CLOSING:
   w=trust {addr as *_Waiter}
   next=w.next
-  w.mu.lock()
+  w.mu.acquire()
   w.ready=true
   w.cv.signal()
-  w.mu.unlock()
+  w.mu.release()
   // Keep the handles live until both sides have finished their runtime calls.
   _release(addr)
   addr=next
@@ -67,27 +67,27 @@ pkg leave(g const *Atomic,mu *Mutex,cv *Cond) uses sync:
  while true:
   cur=g.load()
   if (cur&raw.CLOSED)!=0:
-   mu.lock()
+   mu.acquire()
    leave_locked(g,cv)
-   mu.unlock()
+   mu.release()
    return
   if g.cas(cur,cur-1)==cur: return
 
 // Once sealed, no new caller can increment the count. The final
 // participant signals under the same lock used by the waiter.
 pkg drain(ops const *Atomic,mu *Mutex,cv *Cond,mask uint=~raw.CLOSED) uses sync:
- while (ops.load()&mask)!=0: cv.wait(mu)
+ while (ops.load()&mask)!=0: cv.park_locked(mu)
 pkg finish_locked(closing const *Atomic,mu *Mutex,cv *Cond) uses alloc sync:
- mu.unlock()
+ mu.release()
  cv.close()
  mu.close()
  finish(closing)
 
 pkg wake_and_drain(ops const *Atomic,mu *Mutex,cv *Cond,mask uint) uses sync:
- mu.lock()
+ mu.acquire()
  cv.broadcast()
  drain(ops,mu,cv,mask)
- mu.unlock()
+ mu.release()
 
 // Only the closer can seal. Before that, admitted callers cannot decrement.
 pkg seal_parking(g const *Atomic,mu *Mutex,cv *Cond) uint uses sync:
