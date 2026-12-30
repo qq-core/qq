@@ -57,7 +57,9 @@ _resolve(sp *pool.Pool,dirs const []SearchDir,lib,tgt str,err *str) str uses io 
    *err=pool.join3(sp,path,": ",item.err)
    return ""
  known=elf_dyn.library_name(sp,lib)
- if known!=leaf||elf_dyn.literal_dso_name(lib): return known
+ if elf_dyn.literal_dso_name(lib): return known
+ // Search every directory for the linker name before trying the exact runtime name.
+ if known!=leaf: return _resolve(sp,dirs,known,tgt,err)
  if wrong.len>0 {*err=wrong;return ""}
  *err=pool.join2(sp,"shared library not found in link search directories: ",leaf)
  ""

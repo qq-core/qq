@@ -224,6 +224,16 @@ def exercise(qq, clang, readelf, target, work, sysroot):
     shutil.copyfile(wrapper, runtime / "libm.so")
     checked("explicit-soname", "libm.so", 73, "-L", glibc, "-llibm.so")
 
+    # A runtime-only directory can supply a different SONAME. A later linker name still wins.
+    sqlite = "libsqlite3.so.0"
+    shutil.copyfile(first / LEAF, first / sqlite)
+    shutil.copyfile(wrong / LEAF, wrong / sqlite)
+    checked("runtime-only", CLI_NAME, 73, "-L", wrong, "-L", first, "-lsqlite3")
+    shutil.copyfile(package / LEAF, package / "libsqlite3.so")
+    checked("linker-name", PKG_NAME, 92, "-L", first, "-L", package, "-lsqlite3")
+    (first / sqlite).write_bytes(b"")
+    rejects(b"ELF64 shared library", "-L", first, "-lsqlite3")
+
     raw = work / "no-soname"
     raw_leaf = "libqq-elf-search-plain.so.7"
     dso(clang, target, work, raw / raw_leaf, None, 73)
