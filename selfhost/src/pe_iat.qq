@@ -12,7 +12,7 @@ _NOT_CALLABLE=ast.NO-2
 _CRT_PROVIDER_REQUIRED=ast.NO-3
 _SQLITE_PROVIDER_REQUIRED=ast.NO-4
 
-struct Dll: stem str,names Vec<str>,tab,off uint
+struct Dll: stem,search str,names Vec<str>,tab,off uint
 struct Slot: dll,index uint
 pkg struct Plan:
  dlls Vec<Dll>
@@ -67,7 +67,10 @@ Plan._providers(p *Providers,libs const []str):
   if d==_CRT: p.with_ucrt=true
   elif str.eq_ignore_ascii(stem,"msvcrt"): p.legacy=d
   elif str.eq_ignore_ascii(stem,"shlwapi"): p.shell=d
-  elif d>_CRT: p.custom=_one(p.custom,d)
+  elif d>_CRT:
+   p.custom=_one(p.custom,d)
+   // Search only application DLLs, using the first spelling on case-sensitive hosts.
+   if dlls[d].search.len==0: dlls[d].search=lib
 
 Providers.resolve(n str) uint:
  if sqlite!=ast.NO:
@@ -106,7 +109,7 @@ Plan._bind(a *Asm,sm *tys.Sema,p Providers,slots *Vec<Slot>,link ?const *pkg_lin
   for i..dlls[d].names.len:
    if id=seen.get(dlls[d].names[i]): slots[id]=Slot{d,i}
  if inputs=link:
-  if inputs.dll_dirs.len>0&&p.custom!=ast.NO: _bind_searched(sm,p,slots,inputs)
+  if inputs.dll_dirs.len>0&&p.custom!=ast.NO: _bind_searched(sm,p,slots,inputs.dll_dirs[..])
   if err.len>0: return
  for i..slots.len:
   if slots[i].dll!=ast.NO: continue
@@ -125,7 +128,7 @@ Plan._bind(a *Asm,sm *tys.Sema,p Providers,slots *Vec<Slot>,link ?const *pkg_lin
   dlls[d].names.push(n)
 
 // File search applies only to emitted calls that need an application DLL.
-Plan._bind_searched(sm *tys.Sema,p Providers,slots *Vec<Slot>,inputs const *pkg_link.Direct) uses io alloc mem:
+Plan._bind_searched(sm *tys.Sema,p Providers,slots *Vec<Slot>,dirs const []pe_direct.Directory) uses io alloc mem:
  use calls=vec.new<pe_direct.Binding>()
  for i..slots.len:
   if slots[i].dll!=ast.NO: continue
@@ -137,16 +140,11 @@ Plan._bind_searched(sm *tys.Sema,p Providers,slots *Vec<Slot>,inputs const *pkg_
  if calls.len==0: return
  sp=&sm.ctx.sp
  use scratch=pool.pool_new()
- use scanned=vec.zeros<bool>(dlls.len)
- for group..2:
-  libs=if group==0: inputs.requested[..] else: inputs.libs[..]
-  for lib in libs:
-   d=_dll(lib)
-   if d<=_CRT||d==p.legacy||d==p.shell||scanned[d]: continue
-   if _sqlite(dlls[d].stem): continue
-   scanned[d]=true
-   issue=pe_direct.bind(&scratch,inputs.dll_dirs[..],lib,d,calls[..])
-   if issue.len>0 {err=sp.dup(issue);return}
+ for d..dlls.len:
+  lib=dlls[d].search
+  if lib.len==0: continue
+  issue=pe_direct.bind(&scratch,dirs,lib,d,calls[..])
+  if issue.len>0 {err=sp.dup(issue);return}
  for call in calls:
   err=call.issue(sp)
   if err.len>0: return

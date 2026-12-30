@@ -141,6 +141,18 @@ def check(qq, cwd, wine):
     options = ["-L", early, f"-L{search}", *flags]
     compile_case("no-search", flags, error="cannot select a Windows DLL for 'orchard_baskets'")
     compile_case("two-providers", options, expected=IMPORTS)
+    # The system DLL can supply SQLite alongside application DLLs found in -L.
+    mixed = source_dir / "mixed.qq"
+    mixed.write_text("extern sqlite3_libversion_number() i32\nextern orchard_baskets(rows,per_row i32) i32\n"
+                     "main() int uses mem: (sqlite3_libversion_number()<3000000||orchard_baskets(7,4)!=31) as int\n",
+                     encoding="ascii")
+    mixed_image = compile_case("system-and-local",
+                               [f"-L{search}", "-lWinSQLite3.dll", "-lorchard.DLL", "-lWINSQLITE3"],
+                               input_file=mixed,
+                               expected={**RUNTIME, "winsqlite3.dll": ["sqlite3_libversion_number"],
+                                         "orchard.dll": ["orchard_baskets"]})
+    if b"WinSQLite3.dll\0" not in mixed_image or b"winsqlite3.dll\0" in mixed_image:
+        raise ValueError("PE import table did not preserve the first requested DLL spelling")
     compile_case("wrong-machine", ["-L", early, *flags], error="DLL machine does not match x86_64-windows")
     check_headers(compile_case, early / orchard.name, options)
     dll(early / orchard.name, {"orchard_baskets": bytes.fromhex("c0 03 5f d6")},
