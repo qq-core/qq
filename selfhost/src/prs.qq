@@ -375,15 +375,14 @@ Parser.starts_ty_at(i uint) bool:
 
 Parser.eat_tgt() bool:
  match peek_kind(0):
-  TK_GT: advance()
-  TK_GTEQ:
-   // In T<U>==x the lexer read >= and =. Keep the suffix at its last source token.
-   if peek_kind(1)==TK_EQ&&toks[pos].start+toks[pos].len==toks[pos+1].start {
-    pos++;type_tail=TK_EQEQ
-   } else: type_tail=TK_EQ
+  TK_GT {advance();return true}
+  TK_GTEQ: type_tail=TK_EQ
   TK_SHR: type_tail=TK_GT
   TK_SHREQ: type_tail=TK_GTEQ
   _: return false
+ if pos+1<toks.len&&toks[pos].start+toks[pos].len==toks[pos+1].start:
+  op=join_type_tail(type_tail,toks[pos+1].kind)
+  if op!=0 {pos++;type_tail=op}
  true
 
 Parser.try_targs() ?Span uses alloc mem io:

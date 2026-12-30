@@ -250,7 +250,7 @@ _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
  if 61 <= k <= 77:
   aop = _AOP[k - 61] as uint
   if aop != 0:
-   p.pos++; bv = if aop == AO_SET: _assigned_value(p) else: parse_bound_value(p)
+   p.advance();bv=if aop==AO_SET: _assigned_value(p) else: parse_bound_value(p)
    return _mk_s(p, SK_ASSIGN, ln, col, lhs, aop, bv)
  if k == TK_ELSE && _guard_else(p):
   marker=p.pos-1

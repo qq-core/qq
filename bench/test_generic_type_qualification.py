@@ -75,6 +75,13 @@ def check(work, compilers):
            ' f=id<left.Boxed<uint>>\n'
            ' p as const *left.Boxed<uint>==p && id<left.Boxed<uint>>==f\n')
 
+    expect('import left\nshift(p const *left.Boxed<uint>) uses mem:\n'
+           ' _=p as const *left.Boxed<uint>>>1\n'
+           ' p as const *left.Boxed<uint>>>=1\n',
+           ('E116', 'E116', 'E114'), messages=('invalid binary operator on pointer type',
+                                              'invalid compound assignment operator on pointer type',
+                                              'cannot assign to non-place expression'))
+
     sdk(SDK)
     sdk(SDK.replace('import std/owned_map', 'import std/owned_map as dict'), 'dict')
     sdk(SDK.replace('import std/owned_map', 'import std/owned_map as packed'), 'packed')

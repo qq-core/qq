@@ -382,12 +382,21 @@ impl Parser<'_> {
         let span = self.cur().span;
         let split = span.start + 1;
         self.prev_span = Span { end: split, ..span };
-        // In T<U>==x the lexer read >= and =. Keep the suffix at its last source token.
+        // After a closer, the operator can span two adjacent source tokens.
         let mut tail = Span { start: split, ..span };
-        if kind == TokKind::Eq && self.peek(1).kind == TokKind::Eq && self.peek(1).span.start == span.end {
-            self.pos += 1;
-            kind = TokKind::EqEq;
-            tail.end += 1;
+        let next = self.peek(1);
+        if next.span.start == span.end {
+            let joined = match (&kind, &next.kind) {
+                (TokKind::Eq, TokKind::Eq) => Some(TokKind::EqEq),
+                (TokKind::Gt, TokKind::Gt) => Some(TokKind::Shr),
+                (TokKind::Gt, TokKind::GtEq) => Some(TokKind::ShrEq),
+                _ => None,
+            };
+            if let Some(op) = joined {
+                kind = op;
+                tail.end = next.span.end;
+                self.pos += 1;
+            }
         }
         self.type_tail = Some(Token { kind, span: tail, ws_before: false, nl_before: false });
         true

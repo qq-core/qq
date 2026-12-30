@@ -145,7 +145,16 @@ struct Tok:
 pkg Tok.ends_on_line(next Tok) bool: next.line<=line || next.start<start+len+next.col
 
 // The operator after a type closer can span two adjacent tokens.
-pkg type_tail_len(kind byte) uint: if kind in TK_GTEQ,TK_EQEQ: 2 else: 1
+pkg join_type_tail(kind,next byte) byte:
+ if kind==TK_EQ&&next==TK_EQ: TK_EQEQ
+ elif kind==TK_GT&&next==TK_GT: TK_SHR
+ elif kind==TK_GT&&next==TK_GTEQ: TK_SHREQ
+ else: 0
+
+pkg type_tail_len(kind byte) uint:
+ if kind==TK_SHREQ: 3
+ elif kind in TK_GTEQ,TK_EQEQ,TK_SHR: 2
+ else: 1
 
 pkg tail_token(t const *Tok,kind byte) Tok:
  n=type_tail_len(kind)
