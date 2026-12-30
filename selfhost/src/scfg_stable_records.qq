@@ -7,6 +7,7 @@ import scfg_sum_util;import scfg_ir;import scfg_read
 const _LOCAL=1
 const _BLOCKED=2
 const _REACHABLE=4
+const _CLOSE=8
 
 _record(sm const *Sema,ty uint) uint:
  if ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT: sm.tys[ty].a else: NO
@@ -15,9 +16,7 @@ _mark(flags *Vec<byte>,sid uint,mask byte=_BLOCKED):
  if sid<flags.len: flags[sid]|=mask
 
 _stored(sm *Sema,flags *Vec<byte>,ty uint):
- if ty>=sm.tys.len: return
- if sm.tys[ty].kind==K_PTR: _mark(flags,sm.struct_of(ty),_REACHABLE)
- else: _mark(flags,_record(sm,ty))
+ if ty<sm.tys.len: _mark(flags,sm.struct_of(ty),if sm.is_ptr(ty): _REACHABLE else: _BLOCKED)
 
 // A pointer into a table can expire even when its field is never reassigned.
 _types(sm *Sema,flags *Vec<byte>):
@@ -31,15 +30,12 @@ _types(sm *Sema,flags *Vec<byte>):
   r=sm.structs[sid]
   for i..r.f_n:
    ty=sm.sfields[r.f_s+i].ty
-   if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: continue
-   _mark(flags,sid,_REACHABLE)
-   _stored(sm,flags,ty)
- for i..sm.globals.len:
-  ty=sm.globals[i].ty
-  if ty<sm.tys.len: _mark(flags,sm.struct_of(ty))
+   if ty<sm.tys.len&&sm.tys[ty].kind==K_PTR:
+    _mark(flags,sid,_REACHABLE)
+    _stored(sm,flags,ty)
+ for g in sm.globals: if g.ty<sm.tys.len: _mark(flags,sm.struct_of(g.ty))
  for m in sm.iimpls: _mark(flags,m.sid)
- for j..sm.externs.len:
-  f=sm.externs[j]
+ for f in sm.externs:
   if f.ret<sm.tys.len: _mark(flags,sm.struct_of(f.ret))
   for i..f.par_n:
    ty=sm.tids[f.par_s+i]
@@ -60,9 +56,25 @@ _origin(sm *Sema,flags *Vec<byte>,e Expr,sid uint):
   if v.kind==EK_INT&&v.ival==0: return
  _mark(flags,sid)
 
-_origins(sm *Sema,flags *Vec<byte>) uses alloc:
+// A wide vector can be observed by value, but an address still borrows its storage.
+const _CONSUMED=1
+const _BORROWED=2
+
+pkg collect(sm *Sema,sum *scfg_sum_util.ScfgSum) uses alloc:
+ flags=&sum.stable_records
+ flags.reset_zeros(sm.structs.len)
+ _types(sm,flags)
+ use wide=vec.new<uint>()
+ for fid..sum.fns.len:
+  cs=&sum.fns[fid];f=sm.fns[fid]
+  // Only blocked origins and reachable storage propagate to child records.
+  if !(cs.mut_p0_wide_vec in 0,NO)&&cs.mut_p0_fmask==0&&f.par_n!=0: wide.push(fid)
+  if scfg_sum_util.is_close_fn(f): _mark(flags,f.recv,_CLOSE)
+ use bad=vec.zeros<byte>(if wide.len==0: 0 else: sm.sfields.len)
+ use marks=vec.zeros<byte>(if bad.len==0: 0 else: sm.ctx.exprs.len)
  use tests=vec.zeros<uint>((sm.ctx.exprs.len+63)/64)
- for e in sm.ctx.exprs:
+ for i..sm.ctx.exprs.len:
+  e=sm.ctx.exprs[i]
   // A typed store can replace the record without a source-level assignment.
   if e.kind==EK_CALL&&e.a<sm.einfo.len&&sm.einfo[e.a].rk==RK_BUILTIN&&sm.einfo[e.a].r1!=BI_DROP_VAL:
    for i..e.ival:
@@ -70,14 +82,47 @@ _origins(sm *Sema,flags *Vec<byte>) uses alloc:
     if id>=sm.einfo.len: continue
     ty=sm.einfo[id].ty
     if ty<sm.tys.len&&sm.tys[ty].kind==K_PTR: _mark(flags,sm.struct_of(ty))
-  if e.kind!=EK_BINARY||!(e.a in BO_EQ,BO_NE)||e.c>=sm.ctx.exprs.len: continue
-  rhs=sm.ctx.exprs[e.c]
-  if rhs.kind==EK_INT&&rhs.ival==0&&e.b<sm.ctx.exprs.len: tests[e.b/64]|=1<<(e.b%64)
+  elif e.kind==EK_BINARY&&(e.a in BO_EQ,BO_NE)&&e.c<sm.ctx.exprs.len:
+   rhs=sm.ctx.exprs[e.c]
+   if rhs.kind==EK_INT&&rhs.ival==0&&e.b<sm.ctx.exprs.len: tests[e.b/64]|=1<<(e.b%64)
+  elif i>=marks.len||i>=sm.einfo.len: continue
+  elif e.kind==EK_STRUCT:
+   ty=sm.einfo[i].ty;sid=_record(sm,ty)
+   if sid>=sm.structs.len||sm.structs[sid].f_n<=63: continue
+   for j..e.c:
+    lf=sm.ctx.lfields[e.b+j];k=sm.structs[sid].f_s+scfg_ir.struct_field_idx(sm,ty,lf,j)
+    if k>=bad.len: continue
+    // The resolved function lives on the callee, including a generic reference.
+    ce=if lf.val<marks.len&&sm.ctx.exprs[lf.val].kind==EK_CALL: sm.ctx.exprs[lf.val].a else: NO
+    if ce>=sm.einfo.len||sm.einfo[ce].rk!=RK_FN||scfg_sum_util.vec_op(sm,sm.einfo[ce].r1)!=scfg_sum_util.SC_VEC_FRESH:
+     bad[k]=1
+  elif e.kind==EK_ADDROF&&e.a<marks.len:
+   src=&sm.ctx.exprs[e.a]
+   if (src.kind in EK_INDEX,EK_FIELD)&&src.a<marks.len: marks[src.a]|=_BORROWED
+  elif (e.kind==EK_INDEX&&!e.flag)||(e.kind==EK_FIELD&&sm.einfo[i].rk==RK_FIELD):
+   if e.a<marks.len&&scfg_sum_util.is_scalar_ty(sm,sm.einfo[i].ty): marks[e.a]|=_CONSUMED
+  elif e.kind==EK_CALL&&e.a<sm.einfo.len&&e.a<marks.len:
+   c=sm.einfo[e.a]
+   method=c.rk==RK_METHOD&&sm.ctx.exprs[e.a].kind==EK_FIELD
+   base=NO
+   if method: base=sm.ctx.exprs[e.a].a
+   elif c.rk==RK_FN&&e.ival!=0:
+    arg=sm.ctx.cargs[e.d]
+    if arg.has_name||arg.val>=sm.einfo.len||arg.val>=marks.len||sm.ctx.exprs[arg.val].kind!=EK_ADDROF: continue
+    base=sm.ctx.exprs[arg.val].a
+   if base>=marks.len||base>=sm.einfo.len||sm.einfo[base].rk!=RK_FIELD||sm.einfo[base].r2<63: continue
+   if method:
+    if scfg_sum_util.vec_op(sm,c.r1) in scfg_sum_util.SC_VEC_PUSH,scfg_sum_util.SC_VEC_CLEAR: marks[base]|=_CONSUMED
+   elif scfg_read.vector_observer(sm,i): marks[base]|=_CONSUMED
  for i..sm.einfo.len:
   info=sm.einfo[i]
+  if bad.len!=0&&info.r2>=63&&(info.rk in RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD):
+   sid=if info.rk==RK_WITH_FIELD: info.r4 else: info.r1
+   if sid<sm.structs.len&&info.r2<sm.structs[sid].f_n:
+    if i>=marks.len||info.rk!=RK_FIELD||marks[i]!=_CONSUMED:
+     bad[sm.structs[sid].f_s+info.r2]=1
   if info.ty>=sm.tys.len||i>=sm.ctx.exprs.len: continue
-  t=sm.tys[info.ty]
-  e=sm.ctx.exprs[i]
+  t=sm.tys[info.ty];e=sm.ctx.exprs[i]
   if e.kind==EK_CAST&&e.b<sm.einfo.len&&(tests[i/64] & (1<<(i%64)))==0:
    src=sm.einfo[e.b].ty
    if src<sm.tys.len&&sm.tys[src].kind==K_PTR: _mark(flags,sm.struct_of(src))
@@ -85,11 +130,6 @@ _origins(sm *Sema,flags *Vec<byte>) uses alloc:
   if t.kind!=K_PTR: continue
   sid=_record(sm,t.a)
   if sid<flags.len&&(flags[sid] & _BLOCKED)==0: _origin(sm,flags,e,sid)
-
-pkg collect(sm *Sema,flags *Vec<byte>) uses alloc:
- flags.reset_zeros(sm.structs.len)
- _types(sm,flags)
- _origins(sm,flags)
  // A helper can replace the inline fields of a record reached through a stored pointer.
  use work=vec.new<uint>()
  for sid..flags.len: if (flags[sid] & (_BLOCKED|_REACHABLE))!=0: work.push(sid)
@@ -101,95 +141,16 @@ pkg collect(sm *Sema,flags *Vec<byte>) uses alloc:
    _mark(flags,child)
    if (flags[child] & _REACHABLE)==0: work.push(child)
  for i..sm.ctx.stmts.len:
-  st=sm.ctx.stmts[i]
+  st=&sm.ctx.stmts[i]
   if st.kind!=SK_ASSIGN||st.a>=sm.einfo.len: continue
   info=sm.einfo[st.a]
   if info.rk!=RK_LOCAL&&info.ty<sm.tys.len: _mark(flags,sm.struct_of(info.ty))
- for f in sm.fns:
-  if scfg_sum_util.is_close_fn(f): _mark(flags,f.recv)
+ for fid in wide:
+  cs=&sum.fns[fid];i=cs.mut_p0_wide_vec;f=&sm.fns[fid]
+  sid=stable(sm,&sum.stable_records,sm.fparams[f.par_s].ty)
+  if sid!=NO&&i<sm.structs[sid].f_n&&bad[sm.structs[sid].f_s+i]!=0: cs.mut_p0_wide_vec=NO
 
 pkg stable(sm *Sema,flags const *Vec<byte>,ty uint) uint:
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return NO
  sid=_record(sm,sm.tys[ty].a)
- if sid<flags.len&&(flags[sid] & (_BLOCKED|_LOCAL))==_LOCAL: sid else: NO
-
-// Only the selected scalar vectors need a use check. Taking an address
-// disqualifies the field even when the indexed value itself is scalar.
-const _TRACK=1
-const _CONSUMED=2
-const _BORROWED=4
-
-_operand(sm *Sema,marks const *Vec<byte>,id uint) uint:
- e=&sm.ctx.exprs[id]
- if (e.kind==EK_INDEX&&!e.flag)||(e.kind==EK_FIELD&&sm.einfo[id].rk==RK_FIELD):
-  base=e.a
-  if base<marks.len&&marks[base]==_TRACK&&scfg_sum_util.is_scalar_ty(sm,sm.einfo[id].ty): return base
-  return NO
- if e.kind!=EK_CALL||e.a>=sm.einfo.len: return NO
- rk=sm.einfo[e.a].rk
- if rk==RK_METHOD&&sm.ctx.exprs[e.a].kind==EK_FIELD:
-  base=sm.ctx.exprs[e.a].a
-  if base<marks.len&&marks[base]==_TRACK&&(scfg_sum_util.vec_op(sm,sm.einfo[e.a].r1) in scfg_sum_util.SC_VEC_PUSH,scfg_sum_util.SC_VEC_CLEAR): return base
-  return NO
- if rk==RK_FN&&e.ival!=0:
-  arg=sm.ctx.cargs[e.d]
-  if !arg.has_name&&arg.val<sm.einfo.len&&sm.ctx.exprs[arg.val].kind==EK_ADDROF:
-   base=sm.ctx.exprs[arg.val].a
-   if base<marks.len&&marks[base]==_TRACK&&scfg_read.vector_observer(sm,id): return base
- NO
-
-_fresh(sm *Sema,id uint) bool:
- if id>=sm.ctx.exprs.len||sm.ctx.exprs[id].kind!=EK_CALL: return false
- ce=sm.ctx.exprs[id].a
- ce<sm.einfo.len&&sm.einfo[ce].rk==RK_FN&&scfg_sum_util.vec_op(sm,sm.einfo[ce].r1)==scfg_sum_util.SC_VEC_FRESH
-
-_slot(sm *Sema,sum const *scfg_sum_util.ScfgSum,fid uint) uint:
- cs=&sum.fns[fid];i=cs.mut_p0_wide_vec
- if i==0||i==NO||cs.mut_p0_fmask!=0||sm.fns[fid].par_n==0: return NO
- sid=stable(sm,&sum.stable_records,sm.fparams[sm.fns[fid].par_s].ty)
- if sid==NO||i>=sm.structs[sid].f_n: return NO
- sm.structs[sid].f_s+i
-
-pkg vector_uses(sm *Sema,sum *scfg_sum_util.ScfgSum) uses alloc:
- use fields=vec.new<byte>()
- for fid..sum.fns.len:
-  i=_slot(sm,sum,fid)
-  if i==NO: continue
-  if fields.len==0: fields.reset_zeros(sm.sfields.len)
-  fields[i]=1
- if fields.len==0: return
- use marks=vec.zeros<byte>(sm.ctx.exprs.len)
- use pending=vec.new<uint>()
- for i..sm.einfo.len:
-  a=&sm.einfo[i]
-  if a.r2<63||!(a.rk in RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD): continue
-  sid=if a.rk==RK_WITH_FIELD: a.r4 else: a.r1
-  if sid>=sm.structs.len||a.r2>=sm.structs[sid].f_n: continue
-  k=sm.structs[sid].f_s+a.r2
-  if fields[k]==0: continue
-  if i>=marks.len||a.rk!=RK_FIELD {fields[k]=0;continue}
-  marks[i]=_TRACK
-  pending.push(i)
- for i..sm.einfo.len:
-  if i>=marks.len: break
-  e=&sm.ctx.exprs[i]
-  if e.kind in EK_INDEX,EK_FIELD,EK_CALL:
-   id=_operand(sm,&marks,i)
-   if id<marks.len: marks[id]|=_CONSUMED
-  elif e.kind==EK_ADDROF&&e.a<marks.len:
-   src=&sm.ctx.exprs[e.a]
-   if (src.kind in EK_INDEX,EK_FIELD)&&src.a<marks.len: marks[src.a]|=_BORROWED
-  elif e.kind==EK_STRUCT:
-   ty=sm.einfo[i].ty
-   sid=_record(sm,ty)
-   if sid==NO||sm.structs[sid].f_n<=63: continue
-   first=e.b
-   for j..e.c:
-    lf=sm.ctx.lfields[first+j];k=sm.structs[sid].f_s+scfg_ir.struct_field_idx(sm,ty,lf,j)
-    if k<fields.len&&fields[k]!=0&&!_fresh(sm,lf.val): fields[k]=0
- for i in pending:
-  a=&sm.einfo[i]
-  if marks[i]!=(_TRACK|_CONSUMED): fields[sm.structs[a.r1].f_s+a.r2]=0
- for fid..sum.fns.len:
-  i=_slot(sm,sum,fid)
-  if i!=NO&&fields[i]==0: sum.fns[fid].mut_p0_wide_vec=NO
+ if sid<flags.len&&(flags[sid] & (_BLOCKED|_LOCAL|_CLOSE))==_LOCAL: sid else: NO

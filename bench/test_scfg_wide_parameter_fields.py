@@ -56,6 +56,9 @@ def cases():
 """
     yield "lookup", source(helper=lookup, init=" log=vec.with_cap<uint>(1)",
                            update="if has(&o.log,s.n): o.log.clear()"), []
+    yield "parenthesized", source(init=" log=(vec.new<uint>)()"), []
+    maker = "make<T>() Vec<T> uses alloc: vec.new<T>()\n"
+    yield "forwarded_init", source(init=" log=make<uint>()", helper=maker), [(13, 2, 10, 12)]
     # Check the use, binding and mutation separately. A prior invalidation stays at the original push.
     yield "prior", source(before="v=&p.values[0]\n p.values.push(1)"), [(13, 16, 10, 11)]
     reject = [(12, 2, 9, 11)]
