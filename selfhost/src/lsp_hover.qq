@@ -161,7 +161,7 @@ render(sm *tys.Sema,root,off,len uint,lines const *sigs.LineIdx,analysis *lsp_an
    f=ctx.fields[field]
    if f.is_pkg: md.push("pkg ")
    if f.readonly: md.push("readonly ")
-   doc_fields.field_to(ctx,d,f,&md)
+   doc_members.field_to(ctx,d,f,&md)
    line=f.line;col=_field_doc_col(text,li,f)
   md.push("\n```\n\n")
   if doc.emit_doc_above(text,li,analysis.comments.at(d.file),line,col,&md): md.truncate(md.len-1)

@@ -68,7 +68,7 @@ _result(sm *tys.Sema,ret uint) str:
 _field_type(sm const *tys.Sema,mi uint,key str) ?uint:
  owner,name=str.split_once(key,".") else return none
  origin=sm.exports.owner(mi,owner)
- found=doc_fields.find(sm.ctx,sm.ctx.mods[origin],owner,name) else return none
+ found=doc_members.find(sm.ctx,sm.ctx.mods[origin],owner,name,DK_STRUCT) else return none
  sm.ctx.fields[found.1].ty
 
 _module(sm *tys.Sema,mi uint,group _Group,with_note bool,out *Buf) bool uses alloc io mem:

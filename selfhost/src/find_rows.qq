@@ -45,7 +45,7 @@ pkg collect(idx *find.Index,ctx const *Ctx,mid uint,li *LineIdx,comments *doc_co
    fl=ctx.fields[dl.c+j]
    if !fl.is_public(): continue
    qualified.truncate(mod.len+1+name.len);qualified.push_byte('.');qualified.push(fl.name)
-   sig.clear();doc_fields.field_to(ctx,dl,fl,&sig)
+   sig.clear();doc_members.field_to(ctx,dl,fl,&sig)
    docs.clear();_=doc.emit_doc_above(src,li,comments,fl.line,fl.col,&docs)
    field_line=if projection!=none: line else: fl.line
    idx.add(find.Row{field_line mod.len 0 qualified.as_str() sig.as_str() docs.as_str() ""},result,terms,sp)
