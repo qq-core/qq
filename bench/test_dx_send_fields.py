@@ -49,6 +49,13 @@ def cases():
     vec = "struct Request: topic str\nstruct Job: requests Vec<Vec<Request>>\n"
     yield "vector_nested", worker("Job", vec, "import std/vec\n", " uses alloc"), (
         "Job", "requests[][].topic", "str")
+    batch = "struct Request: topic str\nstruct Job<T>: ids uint[2], requests Vec<T[2]>[3], fallback str\n"
+    yield "array_nested", worker("Job<Request>", batch, "import std/vec\n", " uses alloc"), (
+        "Job<Request>", "requests[][][].topic", "str")
+    yield "array_optional", worker("Job<?Request>", batch, "import std/vec\n", " uses alloc"), (
+        "Job<?Request>", "requests[][][]", "?Request")
+    borrowed = "struct Request: topic str\nstruct Job: requests []Request, fallback str\n"
+    yield "array_view", worker("Job", borrowed), ("Job", "requests", "[]Request")
     pointer = vec.replace("requests Vec<Vec<Request>>", "requests const *Vec<Request>")
     yield "vector_pointer", worker("Job", pointer, "import std/vec\n"), (
         "Job", "requests", "const *Vec<Request>")
@@ -95,7 +102,7 @@ def cutover_cases():
     for name, source, issue in boundary_cases():
         yield f"cutover_{name}", source, [issue] if issue else []
     for name, source, issue in cases():
-        if name in ("nested", "vector_nested", "borrowed"):
+        if name in ("nested", "vector_nested", "borrowed") or name.startswith("array_"):
             message = worker_message(*issue) if name != "borrowed" else GENERIC
             yield f"cutover_{name}", source, [(source.count("\n"), 4, message)]
     nested = "struct Request: topic str\nstruct Job: id uint, request Request\n"

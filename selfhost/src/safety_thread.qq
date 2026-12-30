@@ -160,13 +160,12 @@ _send_field_path(sm *Sema, ty uint, seen, fields *Vec<uint>) uint uses alloc:
     fields.push(field)
     return leaf
   return NO
- if t.kind==K_STRUCT:
-  elem=sm.vec_buf_elem(ty)
-  if elem!=NO:
-   seen.push(ty)
-   leaf=_send_field_path(sm,elem,seen,fields)
-   if leaf!=NO: fields.push(NO)
-   return leaf
+ elem=if t.kind==K_ARRAY: t.a elif t.kind==K_STRUCT: sm.vec_buf_elem(ty) else: NO
+ if elem!=NO:
+  seen.push(ty)
+  leaf=_send_field_path(sm,elem,seen,fields)
+  if leaf!=NO: fields.push(NO)
+  return leaf
  if safety_util.is_send_ty(sm,ty,seen): NO else: ty
 
 pkg send_field_message(sm *Sema, ty uint, prefix, suffix str) str uses alloc mem:

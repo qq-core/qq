@@ -172,7 +172,12 @@ fn send_field_path<'a>(types: &'a TypeArena, modules: ModMeta<'_>, ty: TyId,
             Some(leaf)
         });
     }
-    if let Some((_, false, elem)) = vec_buf_elem_with(types, ty, |i| &modules[i].name, |i| modules[i].is_std) {
+    let elem = match *types.get(ty) {
+        Ty::Array { inner, .. } => Some(inner),
+        Ty::Struct(_) => vec_buf_elem_with(types, ty, |i| &modules[i].name, |i| modules[i].is_std).map(|(_, _, t)| t),
+        _ => None,
+    };
+    if let Some(elem) = elem {
         seen.push(ty);
         let leaf = send_field_path(types, modules, elem, seen, fields)?;
         fields.push(None);
