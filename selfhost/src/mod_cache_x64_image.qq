@@ -51,11 +51,9 @@ _read(sp *pool.Pool,dir const *check_cache.Entry,key str,edited bool,tag byte[32
 // Only an ordinary release build can publish an image for its own main.
 // The loader and checked graph have already matched the current source.
 pkg lookup(sp *pool.Pool,dir const *check_cache.Entry,origin *mod_cache_reach.Origin,
- fl const *main.Flags) Buf uses io alloc mem:
- if !origin.stamp.valid||receipt.canon_target(fl.target)!="x86_64-linux": return str.buf_new()
- if fl.mir||fl.debug.record!=0: return str.buf_new()
- if fl.link_libs.len!=0||fl.link_dirs.len!=0||!_running_build(): return str.buf_new()
- use data=_read(sp,dir,origin.stamp.key,origin.edited,_tag(origin,fl.unchecked))
+ unchecked bool) Buf uses io alloc mem:
+ if !origin.stamp.valid||!_running_build(): return str.buf_new()
+ use data=_read(sp,dir,origin.stamp.key,origin.edited,_tag(origin,unchecked))
  origin.image_miss=data.len==0
  data.take()
 

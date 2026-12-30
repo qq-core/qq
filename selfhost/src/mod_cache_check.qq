@@ -199,11 +199,11 @@ Checked._apply_loaded(fi uint) bool uses alloc mem io:
 // A complete static image can skip materializing the checked tables.
 // Keep the same recovery path for a missing or mixed module generation.
 Checked._image(sp *Pool,dir const *check_cache.Entry,rows const *Vec<Row>,
- origin *mod_cache_reach.Origin,fl const *main.Flags) bool uses io alloc mem:
- use data=mod_cache_x64_image.lookup(sp,dir,origin,fl)
+ origin *mod_cache_reach.Origin,file str,unchecked bool) bool uses io alloc mem:
+ use data=mod_cache_x64_image.lookup(sp,dir,origin,unchecked)
  if data.len==0: return false
  use links=pkg_link.Plan{}
- if !links.read(sp,fl.files[0],false,live.sm.ctx.grants[..],allow_direct=true):
+ if !links.read(sp,file,false,live.sm.ctx.grants[..],allow_direct=true):
   link_error=true
   return true
  for spec in links.specs.iter_ref():
@@ -214,8 +214,7 @@ Checked._image(sp *Pool,dir const *check_cache.Entry,rows const *Vec<Row>,
  use old=mem.replace(&executable,data.take())
  true
 
-Checked._replay(plan const *query_cache.Plan,sp *Pool,key str,native bool,
- request ?const *main.Flags) bool uses io alloc mem:
+Checked._replay(plan const *query_cache.Plan,sp *Pool,key str,native,unchecked bool,request ?str) bool uses io alloc mem:
  ctx=live.sm.ctx
  use dir=check_cache.directory(sp)
  if dir.name.len==0: return false
@@ -241,8 +240,8 @@ Checked._replay(plan const *query_cache.Plan,sp *Pool,key str,native bool,
    fi=i
  origin=mod_cache_reach.Origin{=stamp edited=fi!=ast.NO}
  if origin.edited: origin.overlay=delta.finish_bytes()
- if fl=request:
-  if _image(sp,&dir,&rows,&origin,fl): return true
+ if file=request:
+  if _image(sp,&dir,&rows,&origin,file,unchecked): return true
  use changed=if fi==ast.NO: str.buf_new() else:
   disk.ModuleSlot{graph=key index=fi}.read(sp,rows[fi].record,_MAX_UNIT,&dir)
  use edits=mod_cache_scalar_edit.Edits{file=fi}
@@ -278,7 +277,7 @@ Checked._replay(plan const *query_cache.Plan,sp *Pool,key str,native bool,
 
 pkg Checked.check(sp *Pool,plan const *query_cache.Plan,
  tgt,opt str,release,unchecked,debug,warn,free,sl bool,
- limit uint,lib bool,image str="",native bool=false,request ?const *main.Flags=none) uses io alloc mem:
+ limit uint,lib bool,image str="",native bool=false,request ?str=none) uses io alloc mem:
  ctx=live.sm.ctx
  ready=plan.snapshot&&!warn&&!free&&!sl&&!lib&&ctx.diags.len==0&&ctx.warnings.len==0
  ready=ready&&plan.boundaries.len==ctx.files.len&&ctx.files.len==ctx.mods.len
@@ -292,7 +291,7 @@ pkg Checked.check(sp *Pool,plan const *query_cache.Plan,
  if key.len>0:
   live.sm.tys.clear()
   live.sm.tids.clear()
-  if _replay(plan,sp,key,native,request): return
+  if _replay(plan,sp,key,native,unchecked,request): return
   parser.recover(live.sm.ctx)
   live.clear_inc()
   live.sm.reset()
