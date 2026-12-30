@@ -317,7 +317,7 @@ ld_sret(g *RGen, rd uint) uses alloc { if g.sret_reg != 0: g.a.mv(rd, g.sret_reg
 st_sret(g *RGen, rs uint) uses alloc { if g.sret_reg != 0: g.a.mv(g.sret_reg, rs) else: st_w_fp(g, rs, g.sret_off) }
 call_rt(g *RGen, rtid uint) uses alloc:
  if rtid == rv64_asm.RT_REACTOR { g.need_reactor = true } elif rtid == rv64_asm.RT_CV_WAIT_TIMEOUT { g.need_cv_wait_timeout = true; g.has_trap = true } elif rtid in rv64_asm.RT_SIGNAL_INSTALL,rv64_asm.RT_SIGNAL_TAKE { g.need_signal = true } else { g.rt_used |= (1 << rtid) }
- emit_call_fix(&g.a, FX_RT, rtid, false)
+ emit_call_fix(&g.a,FX_RT,rtid,false);rv64_bt.note_rt(&g.a,rtid)
 call_fn(g *RGen, fid uint) uses alloc: emit_call_fix(&g.a, FX_FN, fid, false)
 call_trap(g *RGen, code uint) uses alloc:
  if !g.a.rv64: g.a.li(A0, code)

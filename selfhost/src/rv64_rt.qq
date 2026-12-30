@@ -159,7 +159,7 @@ _emit_traps(a *Asm, ro *Buf, allocates, timed_wait bool) uint:
   if fx.kind != FX_TRAP || fx.b != 0: continue
   if target[fx.a] == 0: target[fx.a] = _trap_stub(a, ro, handler, fx.a)
   a.fixups[i].b = target[fx.a]
- if allocates: target[_TRAP_OOM] else: target[0x12]
+ if a.bt.oom: rv64_bt.oom_entry(a,target[_TRAP_OOM]) else: target[_TRAP_OOM]
 
 pkg retry(a *Asm, nr uint) uses alloc:
  a.mv(T1, A0); lp = a.pos(); a.mv(A0, T1); syscall(a, nr)

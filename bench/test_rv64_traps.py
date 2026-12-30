@@ -63,6 +63,21 @@ main() uses io:
  print_u(safe_div(9, 0))
 """
 
+OOM = """reserve(n uint) uses alloc mem:
+ p=alloc(n)
+ free(p)
+
+grow(n uint) uses alloc mem:
+ p=alloc(1)
+ q=realloc(p,n)
+ free(q)
+
+main() uses alloc io mem:
+ if args_len()==1: reserve(1<<63)
+ elif args_len()==2: grow(1<<63)
+ else: grow(8192)
+"""
+
 SLICE = """main() uses io:
  a = [1, 2, 3]
  b = a[2..1]
@@ -111,10 +126,10 @@ class Fixture:
         for binary in (self.compact, *self.debug):
             expect(self.runner, binary, args, stdout=stdout)
 
-    def trap(self, reason, *frames, args=(), detail="", truncated=False):
+    def trap(self, reason, *frames, args=(), detail="", truncated=False, bare=False):
         filename = self.source.name
         compact = f"qq trap {reason} at {filename}:{frames[0][1]}\n"
-        expect(self.runner, self.compact, args, stderr=compact)
+        expect(self.runner, self.compact, args, stderr=f"qq trap {reason.split()[0]}\n" if bare else compact)
         detailed = f"qq trap {reason}\n"
         if detail:
             detailed += f"  {detail}\n"
@@ -156,6 +171,12 @@ def main() -> None:
     bounds.trap("0x05 (bounds)", ("leaf", 3), ("outer", 6), ("main", 12), args=("one",), detail="index 3 >= len 3")
     bounds.success(("one", "two"), "14\n")
     print("PASS RV64 bounds values, source sites, release output, and debug-build identity")
+
+    oom = fixture("oom", OOM)
+    oom.trap("0x12 (oom)", ("reserve", 2), ("main", 11), bare=True)
+    oom.trap("0x12 (oom)", ("grow", 7), ("main", 12), args=("x",), bare=True)
+    oom.success(("x", "y"), "")
+    print("PASS RV64 allocation and resize frames and ordinary release diagnostics")
 
     recursive = fixture("recursive", RECURSIVE)
     recursive.trap("0x01 (assert)", ("boom", 2), *([("boom", 3)] * 63), truncated=True)

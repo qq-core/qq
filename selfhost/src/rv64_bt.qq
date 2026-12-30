@@ -14,7 +14,7 @@ struct Site: fid, file, line, code, detail uint
 
 pkg struct Debug:
  arg_ranges eh_frame.ArgRanges
- active,compact,bare,has_trap,bounds,symbols bool
+ active,compact,bare,has_trap,bounds,symbols,oom bool
  here SourceLoc
  fid, fmt uint
  sites Vec<Site>
@@ -48,10 +48,23 @@ pkg note(a *Asm, code uint = 0, detail uint = 0) uses alloc:
 
 pkg note_ind(a *Asm) uses alloc: if a.bt.active: note(a)
 
+pkg note_rt(a *Asm,rt uint) uses alloc:
+ if a.bt.active&&rt in rv64_asm.RT_ALLOC,rv64_asm.RT_REALLOC:
+  note(a,0x12);a.bt.oom=true
+
+// Direct calls precede this stub. Internal callers come later and have no site.
+pkg oom_entry(a *Asm,bare uint) uint uses alloc:
+ p=a.pos()
+ a.emit(enc_u(0x17,T0,0));a.b_pos(BR_GEU,RA,T0,bare)
+ a.addi(RA,RA,-4);_jump(a,0x12)
+ p
+
 pkg trap(a *Asm, code uint, detail uint = 0) uses alloc:
  // Capture this PC in RA before the ordinary two-word tail transfer via T6.
  a.emit(enc_u(0x17, RA, 0))
- note(a, code, detail)
+ note(a,code,detail);_jump(a,code)
+
+_jump(a *Asm,code uint) uses alloc:
  p = a.reserve_pair()
  a.add_fix(FX_TRAP, p, code, NO, true)
  a.bt.has_trap = true
