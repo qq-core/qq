@@ -150,3 +150,48 @@ test "a caller may retain the verified input for a second layout choice":
  assert(mir2_opt.optimize(&m,&table,0,previous=&unchanged)&&unchanged.blocks.len==0)
  m.code[2].x=2
  assert(!mir2_opt.optimize(&m,&table,0,previous=&unchanged)&&unchanged.blocks.len==0)
+
+// Another use can still observe the full count. Subtracting the
+// variable from a multiple of 64 also changes the low bits.
+test "shift counts discard only operations that preserve all six bits":
+ for ty in [I8,U64]:
+  use table=signatures.new(1)
+  table.define(0,[I64,ty],I64)
+  for op in [BIT_AND,BIT_OR,BIT_XOR,ADD,SUB,MUL]:
+   for mode..4:
+    use m=Mir{result=I64}
+    b=m.start([I64,ty])
+    high=if op==BIT_AND: 127 elif op==MUL: 65 else: 64
+    lit=m.add(Inst{op=LIT =ty x=high^(mode&1)})
+    left=mode>=2
+    count=m.add(Inst{=op =ty x=if left: lit else: 1 y=if left: 1 else: lit})
+    count=m.add(Inst{op=INT_CAST =ty x=count})
+    x=m.add(Inst{op=SHR ty=I64 y=count})
+    y=m.add(Inst{op=SHL ty=I64 y=count})
+    value=m.add(Inst{op=BIT_XOR ty=I64 =x =y})
+    m.finish(b,Term{kind=RET =value})
+    args=[~(7 as uint),67]
+    want=run(&m,args[..])
+    check(&m,&table)
+    assert(run(&m,args[..])==want)
+    short=mode&1==0&&!(op==SUB&&left)
+    assert(m.code.len==(if short: 5 else: 7))
+    if short: assert(m.code[2].y==1&&m.code[3].y==1)
+
+test "a shared shift count keeps its full value and division site":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64],U64)
+ use m=Mir{result=U64}
+ b=m.start([U64,U64])
+ q=m.add(Inst{op=DIV ty=U64 y=1 loc=SourceLoc{line=7 col=3}})
+ mask=m.add(Inst{op=LIT ty=U64 x=63})
+ count=m.add(Inst{op=BIT_AND ty=U64 x=q y=mask})
+ x=m.add(Inst{op=SHL ty=U64 y=count})
+ // The redundant cast forces a rebuild even when the count stays live.
+ alias=m.add(Inst{op=INT_CAST ty=U64 x=count})
+ value=m.add(Inst{op=ADD ty=U64 =x y=alias})
+ m.finish(b,Term{kind=RET =value})
+ check(&m,&table)
+ assert(m.code.len==7&&m.code[x].y==count)
+ assert(run(&m,[130,2]).value==261)
+ assert(run(&m,[130,0])==Observed{trap=TRAP_DIV_ZERO line=7})

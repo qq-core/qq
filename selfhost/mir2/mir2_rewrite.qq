@@ -66,6 +66,22 @@ Product.emit(m const *Mir,w const *Writer,out *Mir,v Inst) uint uses alloc:
  else: v.y=w.ids[factor]
  out.add(v)
 
+// A shift observes only the low six bits of its count. Each integer
+// width preserves them on wrap. Only the right operand of a subtraction
+// can be the discarded multiple of 64.
+_count(m const *Mir,id uint) uint:
+ v=m.code[id]
+ if !(v.op in BIT_AND,BIT_OR,BIT_XOR,ADD,SUB,MUL): return id
+ base=v.x
+ literal=v.y
+ if m.code[literal].op!=LIT:
+  if v.op==SUB||m.code[base].op!=LIT: return id
+  base=v.y
+  literal=v.x
+ low=m.code[literal].x&63
+ keep=if v.op==BIT_AND: 63 elif v.op==MUL: 1 else: 0
+ if low==keep: base else: id
+
 // Mark backwards from observable roots, including through block arguments.
 // A loop carrying a value only to itself must not keep the cycle alive.
 struct Mark:
@@ -124,7 +140,8 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
      if !p.shift: need(n,p.factor)
      continue
     need(n,v.x)
-    need(n,v.y)
+    if v.op in SHL,SHR: need(n,_count(m,n.local[v.y]))
+    else: need(n,v.y)
 
 // Count only edges from reachable sources. A synthetic input keeps
 // the entry live. No verified edge targets it.
@@ -211,6 +228,8 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
      if p=_product(m,v):
       w.ids[id]=p.emit(m,&w,out,v)
       continue
+    // Keep the original operand when another use still needs it.
+    if (v.op in SHL,SHR)&&!roots.live[alias[v.y]]: v.y=_count(m,alias[v.y])
     value=w.emit(m,out,v)
     w.ids[id]=value
   prior=i
