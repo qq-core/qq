@@ -16,7 +16,7 @@ const NO_GROUP=re.NO_CAP
 
 /// Compiled NFA bytecode with optional 64-bit bitmask tables. Call `close()` when finished.
 /// Zero-value `Regex{}` is valid and matches nothing.
-struct Regex:
+@zero_valid struct Regex:
  ops vec.Vec<re.Op>
  classes,tmask,eps vec.Vec<uint>
  match_bit,ngroups,pfx_len,fc_cnt uint

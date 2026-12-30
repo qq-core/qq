@@ -15,7 +15,7 @@ const CACHE_MAX_WORDS=4_194_304
 
 /// Bounded, best-effort dead-state cache preventing O(N^2) multi-match rescans.
 /// Both the bit table and pending trace use at most 4,194,304 uints (32 MiB each).
-struct DeadCache: bits,tr vec.Vec<uint>,words,rows,budget uint
+@zero_valid struct DeadCache: bits,tr vec.Vec<uint>,words,rows,budget uint
 /// Configures a dead-state cache for `n` states and input length `slen` without allocating.
 dead_cache_new(n,slen uint,budget uint=CACHE_MAX_WORDS) DeadCache:
  budget min=CACHE_MAX_WORDS
@@ -62,7 +62,7 @@ DeadCache.commit_pike(be uint) uses alloc:
  tr.clear()
 
 /// Reusable PikeVM scratch state for multi-match loops (`find_all`, `split`, `replace_all`).
-struct PikeScratch:
+@zero_valid struct PikeScratch:
  cur,nxt,seen,csl,nsl,stk,uv vec.Vec<uint>
  ops_n,slots_n uint
 

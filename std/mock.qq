@@ -41,7 +41,7 @@ struct Stat:
  mtime int
  mode uint
 
-struct _MemFile:
+@zero_valid struct _MemFile:
  data str.Buf
  mtime int
  mode uint
@@ -104,17 +104,22 @@ struct MemFs:
  _faults owned_map.OwnedStrMap<uint>
  _now_sec int
 
+_mem_fs(now_sec int,k0,k1 uint) MemFs:
+ MemFs{
+  _files=owned_map.new_keyed<_MemFile>(k0,k1)
+  _dirs=owned_map.new_keyed<_MemDir>(k0,k1)
+  _faults=owned_map.new_keyed<uint>(k0,k1)
+  _now_sec=now_sec
+ }
+
+pkg detached_mem_fs(now_sec int=0) MemFs: _mem_fs(now_sec,0,0)
+
 /// Creates an empty filesystem rooted at `/`. Relative paths start there. Empty paths and NUL bytes are invalid.
 mem_fs(now_sec int=0) MemFs uses alloc:
  // Use repeatable map traversal in mock filesystem traces.
- dirs=owned_map.new_keyed<_MemDir>(7,11)
- dirs.set("/",_MemDir{mtime=now_sec mode=0o755})
- MemFs{
-  _files=owned_map.new_keyed<_MemFile>(7,11)
-  _dirs=dirs
-  _faults=owned_map.new_keyed<uint>(7,11)
-  _now_sec=now_sec
- }
+ fs=_mem_fs(now_sec,7,11)
+ fs._dirs.set("/",_MemDir{mtime=now_sec mode=0o755})
+ fs
 
 /// Releases all owned buffers and maps held by `MemFs`.
 MemFs.close() uses alloc:

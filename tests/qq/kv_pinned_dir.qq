@@ -75,7 +75,7 @@ test "kv WAL caps preserve state and compaction releases frame budget":
  exact=kv.open_strict(p.as_str(),23,1)?;assert(exact.len()==1);exact.close()
  for caps in [[22 as uint,1],[23,0]]:
   limited=false
-  rejected=kv.open(p.as_str(),caps[0],caps[1]) !toolarge {limited=true;kv.Db{}} !_ {assert(false);kv.Db{}}
+  _=kv.open(p.as_str(),caps[0],caps[1]) !toolarge {limited=true} !_ {assert(false)}
   assert(limited&&fs.read_buf(p.as_str())?.as_str()==saved.as_str())
  empty=f"{td.as_str()}/empty.wal"
  z=kv.open(empty.as_str(),8,0)?;assert(z.len()==0)
@@ -83,7 +83,7 @@ test "kv WAL caps preserve state and compaction releases frame budget":
  assert(limited&&fs.size(empty.as_str())? ==8);z.close()
  absent=f"{td.as_str()}/absent.wal"
  limited=false
- rejected=kv.open(absent.as_str(),7,0) !toolarge {limited=true;kv.Db{}} !_ {assert(false);kv.Db{}}
+ _=kv.open(absent.as_str(),7,0) !toolarge {limited=true} !_ {assert(false)}
  assert(limited&&!fs.exists(absent.as_str()))
  again=kv.open(p.as_str(),128,3)?
  again.put("a","w")?;again.put("a","x")?

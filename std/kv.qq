@@ -47,7 +47,7 @@ type KvErr=io|badmagic|corrupt|badkey|toolarge
 struct Stats:
  entries,wal_bytes,dead_bytes,recovered_frames,truncated_tail_bytes uint
 
-struct _Slot:
+@zero_valid struct _Slot:
  key,val str.Buf
  hash,wal_size uint
  alive bool

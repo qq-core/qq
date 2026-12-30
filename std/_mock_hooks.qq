@@ -32,8 +32,9 @@ _ready() bool: false
 _yes() bool: true
 
 _push(clock bool,wall int,mono_ns uint) uint uses state sync alloc:
- frame=if clock: _Frame{clock=true clk=mock.clock(wall,mono_ns)} else: _Frame{files=mock.mem_fs(wall)}
- if !clock: frame.held.set_time_sec(wall)
+ frame=if clock:
+  _Frame{clock=true files=mock.detached_mem_fs() held=mock.detached_mem_fs() clk=mock.clock(wall,mono_ns)}
+ else: _Frame{files=mock.mem_fs(wall) held=mock.detached_mem_fs(wall) clk=mock.clock()}
  assert(_ready())
  _lock()
  defer: _unlock()
