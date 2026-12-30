@@ -199,18 +199,26 @@ _intersect(xs *Vec<uint>, ys const *Vec<uint>) bool:
   else: i++
  original!=xs.len
 
+pkg has_dep_at(deps const *Vec<ScfgDep>,key uint,physical bool=false) bool:
+ for i..deps.len: if deps[i].place==key&&(!physical||dep_physical(deps[i])): return true
+ false
+
+// An exact match of any kind prevents fallback to the root.
+pkg dep_source(deps const *Vec<ScfgDep>,key uint) uint:
+ root=key_root_only(key)
+ if key!=root&&has_dep_at(deps,key): key else: root
+
 /// Collect `source_deps(deps, key)` matching Stage 0 semantics (exact, fallback to root, or whole root).
 pkg collect_source_deps(deps const *Vec<ScfgDep>,key uint,out *Vec<ScfgDep>,physical bool=false) uses alloc:
  out.clear()
- if key==NO: return
- root=key_root_only(key); exact=false
- if key!=root:
-  for i..deps.len { if deps[i].place==key { exact=true; break } }
+ if key==NO||deps.len==0: return
+ root=key_root_only(key)
+ // A single row cannot contain both a field and its root.
+ source=if deps.len==1: root else: dep_source(deps,key)
  for i..deps.len:
-  d=deps[i]
-  if d.place==key || (!exact && d.place==root) || (key==root && key_root_only(d.place)==root):
-   // An exact match of any kind prevents fallback to the root.
-   if !physical||dep_physical(d): out.push(d)
+  place=deps[i].place
+  if place==key||place==source||(key==root&&key_root_only(place)==root):
+   if !physical||dep_physical(deps[i]): out.push(deps[i])
 
 /// Clear all dependencies anchored on `place` and any strict descendant fields (`place.*`).
 ScfgState.clear_deps_of(place uint):
@@ -341,20 +349,21 @@ ScfgState._join_deps(other const *ScfgState) bool uses alloc:
   if (deps[i].flags&2)==0 && (slots[_slot(&slots,deps[i])]&1)==0 { deps[i].flags|=2; chg=true }
  chg
 
+pkg ScfgDep.rebase_carried(dst,src uint):
+ t=copy_dep_place(target,dst,src)
+ if t!=NO&&(t & (1<<52))==0: target=t else: flags&=~SC_FLAG_CARRIED
+
 pkg ScfgState.collect_copied(dst, src uint, strip_self bool, out *Vec<ScfgDep>) uses alloc:
  n=copied_fields.len
  for i..n:
   key=copy_dep_place(copied_fields[i],dst,src)
   if key!=NO: _=mark_copy(key)
  for i..deps.len:
-  d=deps[i]
-  if strip_self && d.target==dst: continue
-  p=copy_dep_place(d.place, dst, src)
-  if p!=NO && p!=d.target:
-   if (d.flags & SC_FLAG_CARRIED)!=0:
-    t=copy_dep_place(d.target,dst,src)
-    if t!=NO && (t & (1<<52))==0: d.target=t
-    else: d.flags&=~SC_FLAG_CARRIED
+  if strip_self&&deps[i].target==dst: continue
+  p=copy_dep_place(deps[i].place,dst,src)
+  if p!=NO&&p!=deps[i].target:
+   d=deps[i]
+   if (d.flags & SC_FLAG_CARRIED)!=0: d.rebase_carried(dst,src)
    if (p & (1 << 52))!=0 { d.place=key_root_only(p); if d.kind==0 && (d.flags & 4)==0: d.kind=1 }
    else: d.place=p
    out.push(d)
@@ -365,22 +374,21 @@ pkg ScfgState.mark_copy(key uint) bool uses alloc:
  copied_fields.push(key)
  true
 
-ScfgState.copy_deps(dst, src uint) uses alloc:
- if dst==NO || src==NO || dst==src: return
- use tmp=vec.new<ScfgDep>(); collect_copied(dst, src, false, &tmp); clear_deps_of(dst)
- for i..tmp.len { d=tmp[i]; _=add_dep(d.place, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
+ScfgState._restore_deps(dst,src uint,strip_self bool) bool uses alloc:
+ if deps.len==0&&copied_fields.len==0: return false
+ use tmp=vec.new<ScfgDep>();collect_copied(dst,src,strip_self,&tmp);clear_deps_of(dst)
+ for d in tmp: _=add_dep(d.place,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
+ tmp.len!=0
 
-ScfgState.reborrow_deps(dst, src uint) uses alloc:
- if dst==NO || src==NO || dst==src: return
- use tmp=vec.new<ScfgDep>(); collect_copied(dst, src, true, &tmp); clear_deps_of(dst)
- for i..tmp.len { d=tmp[i]; _=add_dep(d.place, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
+ScfgState.copy_deps(dst,src uint) uses alloc:
+ if dst!=NO&&src!=NO&&dst!=src: _=_restore_deps(dst,src,false)
 
-ScfgState.reborrow_or_anchor(dst, src, fallback_target uint, origin ScfgSpan, kind byte, flags byte = 0) uses alloc:
- if dst==NO || src==NO: return
- use tmp=vec.new<ScfgDep>(); collect_copied(dst, src, true, &tmp); clear_deps_of(dst)
- if tmp.len>0:
-  for i..tmp.len { d=tmp[i]; _=add_dep(d.place, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
- elif fallback_target!=NO && fallback_target!=dst: _=add_dep(dst, fallback_target, 0, origin, kind, flags)
+ScfgState.reborrow_deps(dst,src uint) uses alloc:
+ if dst!=NO&&src!=NO&&dst!=src: _=_restore_deps(dst,src,true)
+
+ScfgState.reborrow_or_anchor(dst,src,fallback_target uint,origin ScfgSpan,kind byte,flags byte=0) uses alloc:
+ if dst==NO||src==NO||_restore_deps(dst,src,true): return
+ _=add_dep(dst,fallback_target,0,origin,kind,flags)
 
 ScfgState.find_split(place uint) uint:
  for i..splits.len { if splits[i].place==place: return i }

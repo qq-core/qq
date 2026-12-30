@@ -239,19 +239,16 @@ pkg addressed_tables(st *ScfgState,key,dst uint,span ScfgSpan,slice bool=false) 
   else: copy_elements(st,dst,d.target,false)
 
 pkg copy_backing_at(st *ScfgState, dst, sk uint, kind byte, conditional bool=false) uses alloc:
- if sk==NO: return
+ if sk==NO||st.deps.len==0: return
  srk=key_root_only(sk)
  sibling_fields=!st.saturated&&sk!=srk&&scfg_ptr_copy.loans_on_siblings(st,sk)
  use tmp=vec.new<ScfgDep>()
  for i..st.deps.len:
-  d=st.deps[i]
-  if d.place==sk || (d.place==srk && !sibling_fields) || (sk==srk && key_root_only(d.place)==srk): tmp.push(d)
+  p=st.deps[i].place
+  if p==sk||(p==srk&&!sibling_fields)||(sk==srk&&key_root_only(p)==srk): tmp.push(st.deps[i])
  for i..tmp.len:
   d=tmp[i]; dk=if kind==3: 3 as byte else: d.kind
-  if (d.flags & SC_FLAG_CARRIED)!=0:
-   t=copy_dep_place(d.target,dst,srk)
-   if t!=NO && (t & (1<<52))==0: d.target=t
-   else: d.flags&=~SC_FLAG_CARRIED
+  if (d.flags & SC_FLAG_CARRIED)!=0: d.rebase_carried(dst,srk)
   if conditional: d.flags|=2
   _=st.add_dep(dst, d.target, d.gen, d.origin, dk, d.flags, d.storage_place, d.storage_tail)
 

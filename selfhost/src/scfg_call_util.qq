@@ -170,20 +170,12 @@ pkg mutate_incoming_fields(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, 
   &&inline_vector_element(sm,inn)!=NO&&scfg_assign.incoming_field(sm,cfg,st,re,ek))
  use saved=if keep_header: scfg_assign.copied_field_pointers(sm,cfg,st,ek,rty) else: vec.new<uint>()
  use rks=vec.new<uint>(); receiver_keys(sm, cfg, st, op, &rks)
- nf=sm.structs[sid].f_n; lim=nf
- for ri..rks.len:
-  k=rks[ri]
+ nf=sm.structs[sid].f_n
+ for k in rks:
   if key_root_kind(k)!=SC_ROOT_PARAM: continue
-  ro=key_root_only(k); exact=false
-  if k!=ro:
-   for di..st.deps.len { if st.deps[di].place==k { exact=true; break } }
-  has_sel=false
-  for di..st.deps.len:
-   d=st.deps[di]
-   // A stored sibling does not select a new receiver.
-   if dep_physical(d)&&(d.place==k||(!exact&&d.place==ro)) {has_sel=true;break}
-  if has_sel: continue
-  for fi..lim:
+  // A stored sibling does not select a new receiver.
+  if has_dep_at(&st.deps,dep_source(&st.deps,k),true): continue
+  for fi..nf:
    fk=compose_field_key(k, fi)
    if (fk & (1<<52))==0: st.invalidate_deps_on_except(fk,exc,op.span,arena,NO,if k==exc: &saved else: none)
 
@@ -377,9 +369,8 @@ pkg local_vector_storage(sm *Sema, cfg const *Scfg, st const *ScfgState, op Scfg
  if expr==NO || expr>=sm.ctx.exprs.len || key_root_kind(root_key(cfg, op.place))!=SC_ROOT_LOCAL: return false
  if sm.ctx.exprs[expr].kind!=EK_IDENT || expr>=sm.einfo.len: return false
  ty=sm.einfo[expr].ty
- if sm.vec_buf_elem(ty)==NO || ty>=sm.tys.len || sm.tys[ty].kind!=K_STRUCT: return false
+ if inline_vector_element(sm,ty)==NO: return false
  sid=sm.tys[ty].a; s0=sm.structs[sid]
- if s0.name=="Buf" || safety_util.std_short_name(sm.ctx, s0.module)!="vec": return false
  backing=compose_field_key(root_key(cfg, op.place), 0)
  for i..st.deps.len { if key_field_tag(st.deps[i].place)!=0 && keys_overlap(st.deps[i].place, backing): return false }
  fid=resolved_callee_fid(sm, op.origin_expr)

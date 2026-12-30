@@ -82,9 +82,7 @@ _address_bits(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,src uint) bool:
  ex=sm.ctx.exprs[op.origin_expr]
  direct=ex.kind==EK_IDENT
  if ex.kind==EK_CAST&&ex.b<sm.ctx.exprs.len: direct=sm.ctx.exprs[ex.b].kind==EK_IDENT
- if !direct: return false
- for i..st.deps.len {if st.deps[i].place==src: return true}
- false
+ direct&&has_dep_at(&st.deps,src)
 
 // Check the concrete record before erasure. Its field reads have already run.
 _check_capture(sm *Sema,cfg const *Scfg,op ScfgOp,out *Vec<ScfgDiag>) uses alloc:
@@ -160,9 +158,7 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
       if (_is_slice_or_str_expr(sm,op.origin_expr)&&
        (key_root_kind(sk)==SC_ROOT_PARAM||key_root_kind(sk)==SC_ROOT_GLOBAL)&&
        op.src<cfg.places.len&&cfg.places[op.src].projection_n>0):
-       has_d=false
-       for di..st.deps.len {if st.deps[di].place==dk {has_d=true;break}}
-       if !has_d: _=st.add_dep(dk,sk,0,op.span,0)
+       if !has_dep_at(&st.deps,dk): _=st.add_dep(dk,sk,0,op.span,0)
      if !selected: assign_transfer(sm,cfg,st,op,&aliases,sc)
      if key_root_kind(drk)!=SC_ROOT_TEMP:
       is_arr_w=p_dst.projection_n>0&&cfg.projections[p_dst.projection_s].kind==SC_PROJ_INDEX
