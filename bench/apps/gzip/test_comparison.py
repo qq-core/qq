@@ -4,6 +4,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from apps import flagship
 from apps.gzip import run
+from apps.gzip.report import replay
 from apps.gzip.test_report import recorded
 
 
@@ -215,6 +217,27 @@ class Comparison(unittest.TestCase):
 
 
 class BuildReceipt(unittest.TestCase):
+    def test_runner_path_survives_replay(self):
+        runner = Path(run.__file__).resolve()
+        with TemporaryDirectory() as directory:
+            link = Path(directory) / "compress.py"
+            link.symlink_to(runner)
+            for path in (runner.parent / "../gzip/run.py", link):
+                with self.subTest(path=path), patch.object(sys, "path", sys.path.copy()):
+                    report = recorded(schema=2)
+                    report["qq"]["argv"][-1] = str(runpy.run_path(str(path))["APP"])
+                    replay(report)
+
+    def test_replay_distinguishes_commands_from_published_files(self):
+        report = recorded(schema=2)
+        argv = report["programs"]["gzip"]["argv"]
+        argv[0] = "/opt/tools/../bin/gzip"
+        replay(report)
+        for name in ("/./qq.out", "//qq.out", "/.//zlib-ng-native", "/dir/.", "/bin/gzip\0"):
+            argv[0] = name
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                replay(report)
+
     def test_gzip_build_checks_the_full_release_receipt(self):
         with TemporaryDirectory() as directory:
             compiler, program = Path(directory) / "compiler", Path(directory) / "qq-gzip"

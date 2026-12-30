@@ -15,8 +15,9 @@ import tempfile
 import zlib
 from datetime import datetime, timezone
 
-ROOT = pathlib.Path(__file__).resolve().parents[3]
-APP = pathlib.Path(__file__).with_name("main.qq")
+RUNNER = pathlib.Path(__file__).resolve()
+ROOT = RUNNER.parents[3]
+APP = RUNNER.with_name("main.qq")
 
 sys.path.insert(0, str(ROOT / "bench"))
 from apps.flagship import (SAFETY_CHECKS, check_qq, check_safety_counts, digest, mount_identity, parse_build_json,
@@ -312,7 +313,7 @@ def main() -> int:
         if os.environ.get("CARGO_TARGET_DIR"):
             child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
         harness = {"app": APP, "app-cli": APP.with_name("cli.qq"), "app-stream": APP.with_name("stream.qq"),
-                   "runner": pathlib.Path(__file__), "flagship": ROOT / "bench/apps/flagship.py",
+                   "runner": RUNNER, "flagship": ROOT / "bench/apps/flagship.py",
                    "release-check": ROOT / "bench/apps/release.py",
                    "receipt-validator": ROOT / "bench/verify_receipts.py", "direct-host": ROOT / "bench/direct_host.py",
                    "commands": APP.with_name("commands.py"), "measurements": APP.with_name("measurements.py"),

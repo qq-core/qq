@@ -37,7 +37,9 @@ def is_sha256(value):
 
 
 def valid_argv(argv):
-    return isinstance(argv, list) and bool(argv) and all(isinstance(arg, str) and arg for arg in argv)
+    return (isinstance(argv, list) and bool(argv)
+            and all(isinstance(arg, str) and arg and "\0" not in arg for arg in argv)
+            and argv[0].rpartition("/")[2] not in ("", ".", ".."))
 
 
 def canonical_path(value):
@@ -113,7 +115,8 @@ def check_commands(report):
     # Inline codecs share one interpreter. Each other program needs its own executable path.
     interpreters = {(programs[name]["argv"][0], hashes[name]) for name in python_codecs}
     require(len(interpreters) <= 1, "inconsistent gzip Python interpreter")
-    executables = {job["argv"][0] for job in programs.values()}
+    # Compare redundant separators and dots without resolving symlinks or PATH entries containing "..".
+    executables = {str(PurePosixPath(job["argv"][0])).replace("//", "/") for job in programs.values()}
     require(len(executables) == len(programs.keys() - python_codecs) + len(interpreters), "reused executable path")
     # The runner removes old outputs before launch. Neither an output nor its stage may replace a command.
     outputs = {original, source, *executables}
