@@ -96,8 +96,23 @@ _heap(w *eh_frame.Writer,code str,h const *x64_heap_frames.Heap,s elf64.Sym) use
     w.at(r.pc)
     w.cfa(7,8+r.skip)
 
-pkg collect(g *x64_gen.XGen,syms const *Vec<elf64.Sym>,start uint,d *debug_elf.Build,
+PRINT_U_END=16
+PRINT_I_END=17
+
+// Framed print helpers share the ordinary CFI pass and stay out of the leaf table.
+_print_symbols(a const *Asm,syms *Vec<elf64.Sym>) uses alloc:
+ for fx in a.fixes:
+  if !(fx.kind in PRINT_U_END,PRINT_I_END): continue
+  name=if fx.kind==PRINT_U_END: "__qq_rt$print_u" else: "__qq_rt$print_i"
+  i=syms.len
+  syms.push(elf64.Sym{=name off=fx.a size=fx.off-fx.a})
+  while i>0&&syms[i].off<syms[i-1].off:
+   syms.swap(i,i-1)
+   i--
+
+pkg collect(g *x64_gen.XGen,syms *Vec<elf64.Sym>,start uint,d *debug_elf.Build,
  heap const *x64_heap_frames.Heap) uses alloc mem:
+ _print_symbols(&g.a,syms)
  i=0
  h=0
  code=g.a.code.as_str()

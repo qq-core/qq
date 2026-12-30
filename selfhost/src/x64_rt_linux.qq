@@ -434,6 +434,7 @@ _emit_print_int(a *Asm, fmt_pos uint, signed bool) uint:
  emit_print_int_prep(a, fmt_pos, 31, RDI, RSI, signed)
  a.add_i(RDX, 1); a.mov_rr(RSI, RAX); a.mov_ri64(RDI, 1); sys(a, SYS_WRITE)
  epilog(a, 0, 0, 0, 0)
+ if a.symbols: a.add_fix(if signed: x64_cfi.PRINT_I_END else: x64_cfi.PRINT_U_END,a.pos(),p)
  p
 
 /// Returns `(RAX = ptr, RDX = len)` for `argv[RDI]`, or `(0, 0)` if out of bounds.
