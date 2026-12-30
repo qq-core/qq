@@ -1,3 +1,4 @@
+import std/opt
 import std/serde
 import std/str
 
@@ -32,3 +33,41 @@ test "binary f32 quiets signaling NaNs without losing the sign or payload":
  out=str.buf_from("!")
  serde.to_bin(&values,&out)
  assert(out.as_str()=="!\x01\0\xc0\x7f\x45\x23\xc1\xff")
+
+test "checked binary writes validate the whole value before growing the output":
+ text ?str.Buf=str.buf_from("\xed\xa0\x80")
+ label=str.repeat("x",256)
+ fields=[(label.as_str(),text,false)]
+ out=str.buf_with_cap(32)
+ out.push("\xffprefix")
+ cap=out.cap
+ rejected=false
+ serde.to_bin_checked(&fields,&out) !badbin: rejected=true
+ assert(rejected&&out.cap==cap&&out.as_str()=="\xffprefix")
+ saved=opt.as_ref(&fields[0].1) else trap()
+ assert(saved.as_str()=="\xed\xa0\x80")
+ rows=["ok","\xc0\x80"]
+ rejected=false
+ _=serde.to_bin_checked_buf(&rows) !badbin: rejected=true
+ assert(rejected)
+
+test "checked binary writes validate text independently of surrounding bytes":
+ v=(255 as byte,"a\0é",str.buf_from("東京"),true)
+ out=str.buf_from("\x80")
+ serde.to_bin_checked(&v,&out)?
+ raw=serde.to_bin_buf(&v)
+ checked=serde.to_bin_checked_buf(&v)?
+ assert(out[0]==128&&out.as_str()[1..]==raw.as_str()&&checked.as_str()==raw.as_str())
+ roundtrip=serde.from_bin<(byte,str,str.Buf,bool)>(checked.as_str())?
+ assert(serde.eq(&roundtrip,&v))
+
+test "checked binary writes preserve optional tags and the original buffers":
+ missing ?str.Buf=none
+ empty ?str.Buf=str.buf_new()
+ title ?str.Buf=str.buf_from("é")
+ fields=[missing,empty,title]
+ encoded=serde.to_bin_checked_buf(&fields)?
+ assert(encoded.as_str()=="\0\x01\0\0\0\0\x01\x02\0\0\0\xc3\xa9")
+ blank=opt.as_ref(&fields[1]) else trap()
+ saved=opt.as_ref(&fields[2]) else trap()
+ assert(blank.len==0&&saved.as_str()=="é")

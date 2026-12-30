@@ -1,0 +1,43 @@
+import std/str
+import std/opt
+import std/bytes
+
+// The binary format quiets signaling NaNs while retaining their sign and payload.
+pkg quiet_f32_bits(bits word) word: if (bits&0x7fff_ffff)>0x7f80_0000: bits|0x0040_0000 else: bits
+
+pkg get_bool(data const []byte,pos *uint) bool!eof|badbin:
+ if *pos>=data.len: fail eof
+ b=data[*pos]
+ if b>1: fail badbin
+ *pos+=1
+ b==1
+
+pkg get_str(data const []byte,pos *uint) str!eof|badbin:
+ p=*pos
+ if p>data.len||data.len-p<4: fail eof
+ n=bytes.read_u32_le(data,p)
+ p+=4
+ if n>data.len-p: fail eof
+ *pos=p+n;s=data[p..p+n] as str
+ if !str.is_utf8(s): fail badbin
+ s
+
+pkg const MAX_TEXT uint=0xffff_ffff
+
+_check_str(text str) !overflow|badbin:
+ if text.len>MAX_TEXT: fail overflow
+ if !str.is_utf8(text): fail badbin
+
+// Check all text before writing. Scalar arrays need no extra traversal.
+pkg check<T>(v const *T) !overflow|badbin:
+ if T.type_id==str.Buf.type_id: _check_str(v.as_str())?
+ elif T.kind=="str": _check_str(*v)?
+ elif T.kind in "struct","tuple":
+  for f in T.fields if f.type.kind in "struct","tuple","array","opt","str": check(f.ptr(v))?
+ elif T.kind=="array": _check_items((*v)[..])?
+ elif T.kind=="opt":
+  if x=opt.as_ref(v): check(x)?
+
+_check_items<E>(items const []E) !overflow|badbin:
+ if E.kind in "struct","tuple","array","opt","str":
+  for i..items.len: check(&items[i])?

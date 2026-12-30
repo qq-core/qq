@@ -2,11 +2,14 @@
 /// Both formats support nested structs, tuples, fixed arrays, optionals, booleans, all integer widths and `f32`/`f64`.
 /// JSON encodes `vec.Vec<T>` as arrays. Binary encoding and equality do not support vectors.
 /// `str` borrows input and requires unescaped JSON. `str.Buf` owns decoded UTF-8, including escaped surrogate pairs.
+/// Binary strings carry a 32-bit little-endian byte length followed by UTF-8.
+/// Use `to_bin_checked` or `to_bin_checked_buf` to validate strings before writing.
 /// JSON uses case-sensitive variant names for plain enums without a destructor. Unknown names fail `badtype`.
 /// Enums with payloads or destructors and all binary enums are unsupported.
 /// Encoding and equality borrow optional payloads. A decoded payload replaces the old one only after it parses.
 /// Zero `trust`, zero `uses mem`.
 
+import std/_serde_bin as binary
 import std/bytes
 import std/_bit_repr: bitcast
 import std/str
@@ -355,30 +358,10 @@ from_json_into<T>(src str,dst *T) !SerdeErr uses alloc:
 from_json_partial<T>(src str) T!SerdeErr uses alloc:
  out T;decode_json(src,&out,false,_PlainJsonCodec{})?;out
 
-// The binary format quiets signaling NaNs while retaining their sign and payload.
-_quiet_f32_bits(bits word) word: if (bits&0x7fff_ffff)>0x7f80_0000: bits|0x0040_0000 else: bits
-
 _bin_put_str(out *str.Buf,s str) uses alloc:
- assert(s.len<=0xffff_ffff)
+ assert(s.len<=binary.MAX_TEXT)
  bytes.push_u32_le(out,s.len)
  out.push(s)
-
-_bin_get_bool(data const []byte,pos *uint) bool!SerdeErr:
- if *pos>=data.len: fail eof
- b=data[*pos]
- if b>1: fail badbin
- *pos+=1
- b==1
-
-_bin_get_str(data const []byte,pos *uint) str!SerdeErr:
- p=*pos
- if p>data.len||data.len-p<4: fail eof
- n=bytes.read_u32_le(data,p)
- p+=4
- if n>data.len-p: fail eof
- *pos=p+n;s=data[p..p+n] as str
- if !str.is_utf8(s): fail badbin
- s
 
 // Specialization checks element types even when runtime input has no elements.
 // Reject pointer fields before forming addresses into protected records.
@@ -386,6 +369,7 @@ const _BAD_BIN_TYPE="serde binary format does not support this type"
 
 /// Appends deterministic compact little-endian binary encoding of `*v` to `out`.
 /// Unsupported field and element types fail at compile time.
+/// Assumes strings are valid UTF-8 and their byte lengths fit in 32 bits.
 to_bin<T>(v const *T,out *str.Buf) uses alloc:
  if T.type_id==str.Buf.type_id: _bin_put_str(out,v.as_str())
  elif T.kind=="struct"||T.kind=="tuple":
@@ -404,7 +388,7 @@ to_bin<T>(v const *T,out *str.Buf) uses alloc:
   elif T.size==4: bytes.push_u32_le(out,u)
   else: bytes.push_u64_le(out,u)
  elif T.kind=="float":
-  if T.size==4: bytes.push_u32_le(out,_quiet_f32_bits(bitcast<f32,word>(*v as f32)) as uint)
+  if T.size==4: bytes.push_u32_le(out,binary.quiet_f32_bits(bitcast<f32,word>(*v as f32)) as uint)
   else: bytes.push_u64_le(out,math.f64_bits(*v as f64))
  else: comptime_error(_BAD_BIN_TYPE)
 
@@ -412,8 +396,19 @@ to_bin<T>(v const *T,out *str.Buf) uses alloc:
 /// Unsupported field and element types fail at compile time.
 to_bin_buf<T>(v const *T) str.Buf uses alloc {out=str.buf_with_cap(if T.size > 64: T.size else: 64);to_bin(v,&out);out}
 
+/// Checks every string before appending the same bytes as `to_bin`. An error leaves `out` unchanged.
+/// A string length above 4,294,967,295 bytes fails with `overflow`. Invalid UTF-8 fails with `badbin`.
+to_bin_checked<T>(v const *T,out *str.Buf) !SerdeErr uses alloc:
+ binary.check(v)?
+ to_bin(v,out)
+
+/// Encodes `*v` into a new buffer with the string checks from `to_bin_checked`.
+to_bin_checked_buf<T>(v const *T) str.Buf!SerdeErr uses alloc:
+ binary.check(v)?
+ to_bin_buf(v)
+
 _from_bin_opt<U>(data const []byte,pos *uint,dst *?U) !SerdeErr uses alloc:
- if !_bin_get_bool(data,pos)?:
+ if !binary.get_bool(data,pos)?:
   drop_val(dst);*dst=none
   return
  if U.kind=="ptr"||U.kind=="iface"||U.kind=="fn"||U.kind=="closure"||U.kind=="enum": comptime_error(_BAD_BIN_TYPE)
@@ -423,15 +418,15 @@ _from_bin_opt<U>(data const []byte,pos *uint,dst *?U) !SerdeErr uses alloc:
  drop_val(dst);*dst=x
 
 _from_bin_at<T>(data const []byte,pos *uint,dst *T) !SerdeErr uses alloc:
- if T.type_id==str.Buf.type_id {s=_bin_get_str(data,pos)?;dst.clear();dst.push(s)}
+ if T.type_id==str.Buf.type_id {s=binary.get_str(data,pos)?;dst.clear();dst.push(s)}
  elif T.kind=="struct"||T.kind=="tuple":
   if T.field_count > 0:
    for f in T.fields if f.type.is_pointer: comptime_error(_BAD_BIN_TYPE)
   for f in T.fields: _from_bin_at(data,pos,f.ptr(dst))?
  elif T.kind=="array": for i..(*dst).len: _from_bin_at(data,pos,&(*dst)[i])?
  elif T.kind=="opt": _from_bin_opt(data,pos,dst)?
- elif T.kind=="str": *dst=_bin_get_str(data,pos)?
- elif T.kind=="bool": *dst=_bin_get_bool(data,pos)?
+ elif T.kind=="str": *dst=binary.get_str(data,pos)?
+ elif T.kind=="bool": *dst=binary.get_bool(data,pos)?
  elif T.kind in "int","uint","float":
   p=*pos
   if p>data.len||data.len-p<T.size: fail eof
@@ -442,7 +437,7 @@ _from_bin_at<T>(data const []byte,pos *uint,dst *T) !SerdeErr uses alloc:
   elif T.size==4: u=bytes.read_u32_le(data,p)
   else: u=bytes.read_u64_le(data,p)
   if T.kind!="float": *dst=u as T
-  elif T.size==4: *dst=bitcast<word,f32>(_quiet_f32_bits(u as word)) as T
+  elif T.size==4: *dst=bitcast<word,f32>(binary.quiet_f32_bits(u as word)) as T
   else: *dst=math.f64_from_bits(u) as T
  else: comptime_error(_BAD_BIN_TYPE)
 

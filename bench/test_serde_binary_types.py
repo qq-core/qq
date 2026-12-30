@@ -22,6 +22,7 @@ CASES = (
     ("empty_array", SHADE, "Shade[0]", " v Shade[0]\n", ""),
     ("vector", "", "vec.Vec<int>", " v=vec.new<int>()\n", ""),
     ("pointer", "", "*int", " x int=1\n v=&x\n", ""),
+    ("absent_pointer_record", "struct Field: p const *int\n", "?Field", " v ?Field=none\n", r"\0"),
     ("record_pointer", "struct Header: tag byte, p *int\n", "Header", " x int=1\n v=Header{tag=1 p=&x}\n", ""),
     (
         "nested_pointer", "struct Field: p *int\nstruct Header: tag byte, inner Field\n", "Header",
@@ -36,6 +37,8 @@ def cases():
         prefix = IMPORTS + declarations + "!main() uses alloc:\n"
         yield name, "to_bin", prefix + setup + " out=str.buf_new()\n serde.to_bin(&v,&out)\n"
         yield name, "to_bin_buf", prefix + setup + " _=serde.to_bin_buf(&v)\n"
+        yield name, "to_bin_checked", prefix + setup + " out=str.buf_new()\n serde.to_bin_checked(&v,&out)?\n"
+        yield name, "to_bin_checked_buf", prefix + setup + " _=serde.to_bin_checked_buf(&v)?\n"
         yield name, "from_bin", prefix + f' _=serde.from_bin<{ty}>("{wire}")?\n'
         yield name, "from_bin_into", prefix + setup + f' serde.from_bin_into("{wire}",&v)?\n'
 
