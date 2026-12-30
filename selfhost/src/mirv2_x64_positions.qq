@@ -1,0 +1,267 @@
+/// Record ordered byte matches from a checked range. The vector
+/// prefix and scalar suffix use the same verified slot order.
+import ast.*
+import tys.*
+import x64_asm.*
+import x64_gen.*
+import mir2/ir
+import mir2/types
+import mir2/signatures
+import mir2/mir2_positions
+import mirv2_bridge: Builder
+
+pkg struct Plan:
+ needle,count,width uint
+ reg,off uint[8]
+
+_home(g *XGen,id uint) bool:
+ id<g.loc_reg.len&&g.loc_nopin[id]==0&&g.loc_xreg[id]==0&&(g.loc_reg[id]!=0||g.loc_off[id]!=0)
+
+_separate(g *XGen,a,b uint) bool:
+ if g.loc_reg[a]!=0||g.loc_reg[b]!=0: return g.loc_reg[a]!=g.loc_reg[b]
+ g.loc_off[a]!=g.loc_off[b]
+
+_local(g *XGen,m const *ir.Mir,locals const []uint,col uint) ?uint:
+ entry=m.blocks[0]
+ e=entry.term.yes
+ if entry.term.kind!=ir.JUMP||e.target!=1||col>=e.count: return none
+ param=m.args[e.first+col]
+ if param>=entry.params||param>=locals.len: return none
+ id=locals[param]
+ if !_home(g,id): return none
+ id
+
+// Model each live word as an incoming parameter and observe every
+// output. A changed value outside the counter and ordinal destinations
+// makes the position proof fail even if the caller discards that value.
+_plan(g *XGen,sid,lid uint) ?Plan uses alloc mem:
+ f=g.sm.fns[g.cur_fn]
+ if f.recv!=NO||f.par_n==0||lid==0||lid>=f.nlocals||f.nlocals>128: return none
+ ty=g.sm.fparams[f.par_s].ty
+ if ty!=T_STR&&(!g.sm.is_const_slice(ty)||g.sm.elem_ty(ty)!=T_U8): return none
+ use tags=vec.from([types.U8 as uint])
+ use modes=vec.from([signatures.VIEW_SHARED])
+ use params=Vec<byte>{}
+ use locals=Vec<uint>{}
+ for id in 1..lid:
+  if g.loc_ty[id]!=T_U64: continue
+  locals.push(id)
+  tags.push(types.U64)
+  modes.push(signatures.BY_VALUE)
+  params.push(types.U64)
+ if locals.len<3: return none
+ use table=signatures.new(1)
+ if !table.define_borrows(0,tags[..],modes[..],types.U64): return none
+ use raw=ir.Mir{result=types.U64}
+ use b=Builder{sm=g.sm fid=g.cur_fn declarations=&table m=&raw
+  slots=vec.filled<uint>(f.nlocals,NO) formals=table.entries[0].params}
+ b.begin(params[..])
+ loc=ir.SourceLoc{}
+ for i,id in locals:
+  if !b.bind(id,types.U64,i,loc): return none
+ if !b.statement(sid,false): return none
+ value=b.m.add(ir.Inst{op=ir.LIT ty=types.U64})
+ for id in locals:
+  word_=b.load_slot(b.slots[id],loc)
+  value=b.m.add(ir.Inst{op=ir.ADD ty=types.U64 x=value y=word_})
+ b.ret(value,loc)
+ use m=ir.Mir{}
+ if !mirv2_native_ssa.promote(&raw,&table,0,&m,max_args=tags.len,word_casts=true,view=0): return none
+ p=mir2_positions.plan(&m,&table,0,1) else: return none
+ if p.filter.view!=0||p.last==0: return none
+ count=_local(g,&m,locals[..],p.count) else: return none
+ if !_separate(g,count,lid): return none
+ plan=Plan{needle=p.filter.needle =count width=p.last+1}
+ dest uint[8]
+ for i..plan.width:
+  id=_local(g,&m,locals[..],p.slots[i]) else: return none
+  if !_separate(g,id,count)||!_separate(g,id,lid): return none
+  for j..i:
+   if !_separate(g,id,dest[j]): return none
+  dest[i]=id
+  plan.reg[i]=g.loc_reg[id]
+  if plan.reg[i]==0:
+   if g.loc_off[id]>0x7fff_ffff: return none
+   plan.off[i]=g.loc_off[id]
+ plan
+
+_store(a *Asm,p const *Plan,i,src uint) uses alloc:
+ reg=p.reg[i]
+ if reg!=0: a.mov_rr(reg,src)
+ else: a.store(RBP,0-(p.off[i] as int),src,8)
+
+_one(a *Asm,p const *Plan,src,count uint) uses alloc:
+ joins uint[8]
+ for i in 0..p.width-1:
+  a.cmp_i(count,i as int)
+  other=a.jcc_rel32(CC_NE)
+  _store(a,p,i,src)
+  joins[i]=a.jmp_rel32()
+  a.patch_here(other)
+ _store(a,p,p.width-1,src)
+ for i in 0..p.width-1: a.patch_here(joins[i])
+ a.add_i(count,1)
+
+// Once only the last column can change, store its highest match once.
+// Adding 15 to both sides also routes counts that could wrap before
+// the last lane back to the ordered path.
+_reduce(a *Asm,p const *Plan,index,count uint) (uint,uint,uint) uses alloc:
+ a.test_(RAX,RAX)
+ skip=a.jcc_rel32(CC_E)
+ a.lea(RCX,count,15)
+ a.cmp_i(RCX,(p.width-1+15) as int)
+ ordered=a.jcc_rel32(CC_B)
+ reduce=a.pos()
+ a.bsr(RCX,RAX)
+ a.add(RCX,index)
+ _store(a,p,p.width-1,RCX)
+ // PCMPEQB produced minus one in each matching lane. Negate those
+ // bytes, sum both halves, then advance by all the matches together.
+ x64_vec.pxor(a,2,2)
+ x64_simd_enc.psub(a,1,2,0)
+ x64_vec.pxor(a,0,0)
+ x64_vec.psadbw(a,2,0)
+ x64_fp.movhlps(a,0,2)
+ x64_simd_enc.padd(a,8,2,0)
+ a.mov_rx(false,RAX,2)
+ a.add(count,RAX)
+ a.patch_here(skip)
+ (ordered,reduce,a.pos())
+
+_ordered(a *Asm,p const *Plan,index,count,reduce,done uint) uses alloc:
+ // The first positions need individual stores. Once only the final
+ // slot remains, count this vector from the original incoming value.
+ a.mov_xr(true,2,count)
+ hit=a.pos()
+ a.bsf(RCX,RAX)
+ a.add(RCX,index)
+ _one(a,p,RCX,count)
+ a.lea(RCX,RAX,-1)
+ a.and_(RAX,RCX)
+ a.jcc_pos(CC_E,done)
+ a.cmp_i(count,(p.width-1) as int)
+ a.jcc_pos(CC_NE,hit)
+ a.mov_rx(true,count,2)
+ a.jmp_pos(reduce)
+
+pkg scan(a *Asm,plan const *Plan,index,count,limit uint) uses alloc:
+ a.mov_rr(RCX,limit)
+ a.sub(RCX,index)
+ empty=a.jcc_rel32(CC_BE)
+ a.cmp_i(RCX,8)
+ small=a.jcc_rel32(CC_B)
+ if limit==RAX: a.mov_xr(true,3,limit)
+ x64_vec.splat_u8_const(a,1,plan.needle,RAX)
+ a.cmp_i(RCX,16)
+ half=a.jcc_rel32(CC_B)
+ scan=a.pos()
+ x64_fp.ld_dqu_idx(a,0,R11,index)
+ compare=a.pos()
+ x64_vec.pcmpeqb(a,0,1)
+ reduce=a.pos()
+ x64_vec.pmovmskb(a,RAX,0)
+ early,late,done=_reduce(a,plan,index,count)
+ if limit==RAX: a.mov_rx(true,limit,3)
+ a.mov_rr(RCX,limit)
+ a.sub(RCX,index)
+ a.cmp_i(RCX,16)
+ word_done=a.jcc_rel32(CC_B)
+ a.add_i(index,16)
+ a.cmp_i(RCX,32)
+ a.jcc_pos(CC_AE,scan)
+ a.cmp_i(RCX,24)
+ tail=a.jcc_rel32(CC_B)
+ a.patch_here(half)
+ x64_fp.ld_s_idx(a,true,0,R11,index,0,0)
+ if plan.needle!=0: a.jmp_pos(compare)
+ else:
+  // MOVSD zeroes the high half. Discard those eight comparisons.
+  x64_vec.pcmpeqb(a,0,1)
+  a.u32(0xc07e_0ff3)
+  a.jmp_pos(reduce)
+ // Keep the ordered stores outside the main vector loop. Each
+ // block returns to the same advance or the same final reduction.
+ a.patch_here(early)
+ _ordered(a,plan,index,count,late,done)
+ a.patch_here(word_done)
+ a.add_i(index,8)
+ a.patch_here(tail)
+ a.cmp(index,limit)
+ end=a.jcc_rel32(CC_AE)
+ a.patch_here(small)
+ scalar=a.pos()
+ a.u8(if index<8: 0x41 else: 0x43)
+ a.u8(0x80)
+ a.sib_rm(7,R11,index,0,0)
+ a.u8(plan.needle)
+ miss=a.jcc_rel32(CC_NE)
+ _one(a,plan,index,count)
+ a.patch_here(miss)
+ a.add_i(index,1)
+ a.cmp(index,limit)
+ a.jcc_pos(CC_B,scalar)
+ a.patch_here(end)
+ a.patch_here(empty)
+
+// Only build the loop projection for a byte test with a nested branch.
+_index(g *XGen,st Stmt,lid uint) ?uint:
+ sid=g.sm.ctx.ids[st.c]
+ branch=g.sm.ctx.stmts[sid]
+ if branch.kind!=SK_IF||drop_plan.stmt_acts(g.sm,sid).1!=0: return none
+ d=g.sm.ctx.ifs[branch.a]
+ if d.has_bind||d.eb_n!=0||d.el_n!=0: return none
+ if d.th_n==0||g.sm.ctx.stmts[g.sm.ctx.ids[d.th_s]].kind!=SK_IF: return none
+ eq=g.sm.ctx.exprs[d.cond]
+ if eq.kind!=EK_BINARY||eq.a!=BO_EQ: return none
+ id=if g.sm.ctx.exprs[eq.b].kind==EK_INDEX: eq.b else: eq.c
+ e=g.sm.ctx.exprs[id]
+ if e.kind!=EK_INDEX||e.flag||g.sm.einfo[id].ty!=T_U8: return none
+ if !bk_util.is_local(g.sm,e.a,0)||!bk_util.is_local(g.sm,e.b,lid): return none
+ id
+
+pkg emit(g *XGen,sid uint,st Stmt,lid,mode,bound uint) bool uses alloc mem:
+ if !g.mir_checks||!g.release||g.debug||g.unchecked||g.counters||g.is_win||g.is_raw: return false
+ if g.inl_depth!=0||g.sm.preserve_calls||st.flag||st.d!=1||st.filter!=NO||st.f!=0: return false
+ if g.cur_fn>=g.sm.fns.len||g.sm.sinfo[sid].var_ty!=T_U64||!_home(g,lid): return false
+ id=_index(g,st,lid) else: return false
+ if mode==1:
+  start=x64_opt.const_u64(g.sm,st.a)
+  if bound<16||start.ok&&start.v>bound-16: return false
+ // A split descriptor may have no length home when the checker
+ // already discharged this exact indexed operation.
+ checked=is_elid(g,id)
+ split=x64_sroa.is_sp_param(g,0)
+ if split:
+  if !_home(g,g.sp_ptr[0])||!checked&&!_home(g,g.sp_len[0]): return false
+ elif g.loc_off[0]<16||g.loc_nopin[0]==1: return false
+ plan=_plan(g,sid,lid) else: return false
+ index=if g.loc_reg[lid]!=0: g.loc_reg[lid] else: R10
+ count=if g.loc_reg[plan.count]!=0: g.loc_reg[plan.count] else: RDX
+ limit=if count!=RDX: RDX elif index!=R10: R10 else: RAX
+ ld_loc(g,index,lid,T_U64)
+ if mode==1: g.a.mov_ri64(limit,bound)
+ elif mode==2: g.a.mov_rr(limit,bound)
+ else: ld64_fp(g,limit,bound)
+ // Scan up to the smaller of the captured stop and the view length.
+ // A requested iteration beyond this point must still trap at the
+ // original index expression. An empty request never reaches it.
+ if !checked:
+  if split: ld_loc(g,RCX,g.sp_len[0],T_U64)
+  else: ld64_fp(g,RCX,g.loc_off[0]-8)
+  g.a.cmp(limit,RCX)
+  g.a.cmovcc(CC_A,limit,RCX)
+ if split: ld_loc(g,R11,g.sp_ptr[0],T_U64)
+ else: ld64_fp(g,R11,g.loc_off[0])
+ ld_loc(g,count,plan.count,T_U64)
+ scan(&g.a,&plan,index,count,limit)
+ if !checked:
+  if mode==1: g.a.cmp_i(index,bound as int)
+  elif mode==2: g.a.cmp(index,bound)
+  else:
+   ld64_fp(g,RCX,bound)
+   g.a.cmp(index,RCX)
+  trap_if(g,CC_B,ir.TRAP_BOUNDS,x64_bt.INDEX,id)
+ st_loc(g,count,plan.count,T_U64)
+ st_loc(g,index,lid,T_U64)
+ mirv2_x64_index.note(g)
+ true

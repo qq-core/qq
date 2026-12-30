@@ -1,0 +1,89 @@
+import ast;import lex;import prs;import chk
+import x64_asm: FX_TRAP,CC_B
+import mir/mir_flow
+import mir/mir_ir: BOUNDS
+
+// Writing the variable used as the range bound must leave the saved
+// stop intact. Additional updates to an ordinal must stay scalar.
+_positions(action str,expect bool,budget bool=false) uses alloc mem io:
+ use text=str.replace_all(r"record(d str,stop,lo,n uint) uint:
+ last=lo
+ second=stop
+ for i in ((lo as int) as uint)..stop:
+  if d[i]==0:
+   if n==0: stop=i
+   elif n==1: second=i
+   else: last=i
+   ACTION
+ ((n*313+stop)*313+second)*313+last
+main() uses io:
+ f fn(str,uint,uint,uint) uint=record
+ print_u(f(arg(1),arg(2).len,0,~0))
+","ACTION",action)
+ _layout(text.as_str(),expect,budget)
+
+_layout(src str,expect,budget bool) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="record.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ mid=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ if budget:
+  fid=imports.lookup_fn(&sm,mid,"","record") ??ast.NO
+  assert(fid!=ast.NO)
+  _budget(&sm,fid,1,768)
+  _budget(&sm,fid,2,768)
+  _budget(&sm,fid,1,24)
+  return
+ for release in [false,true]:
+  n=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
+  assert(out.ok&&receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+  // PMOVMSKB extracts the ordered matches from the checked vector load.
+  selected=str.contains(out.data.as_str(),"\x66\x0f\xd7")
+  assert(selected==(release&&expect))
+  if selected: assert(n!=0)
+
+test "MirV2 keeps a checked range bound separate from its first match":
+ _positions("n+=1",true)
+
+test "MirV2 leaves non-unit increments and extra hit work in the original loop":
+ _positions("n+=2",false)
+ _positions("last+=1\n   n+=1",false)
+
+// The selected loop and its replacement both contain a vector mask.
+// Give the layout pass a known budget and check the actual replacement,
+// including the bounds location and the single selection count.
+_budget(sm *tys.Sema,fid,sites,size uint) uses alloc mem:
+ n=sm.fns.len
+ g=x64_gen.XGen{=sm fn_pos=vec.zeros<uint>(n) mir_callers=vec.zeros<bool>(n)}
+ g.mir_callers[fid]=true
+ key=0x135700|mir_flow.trap_code(BOUNDS)
+ x64_vec.pmovmskb(&g.a,0,0)
+ for i..sites:
+  off=g.a.jcc_trap(CC_B)
+  g.a.add_fix(FX_TRAP,off,key+(i<<8))
+ while g.a.pos()+1<size: g.a.u8(0x90)
+ g.a.ret_()
+ use ends=vec.zeros<uint>(n)
+ use starts=vec.zeros<uint>(n)
+ use stops=vec.zeros<uint>(n)
+ use tails=vec.zeros<byte>(n)
+ use parts=mod_cache_x64_chunks.Parts{}
+ for i in fid..n:
+  ends[i]=size
+  stops[i]=sites
+  if i!=fid:
+   g.fn_pos[i]=size
+   starts[i]=sites
+ count=0
+ _=mir_bridge_layout.choose(&g,&ends,&starts,&stops,tails[..],&count,&parts)
+ assert(count==1&&g.a.fixes.len==sites)
+ assert((g.a.pos()<size)==(sites==1&&size==768))
+ for i,f in g.a.fixes:
+  assert(f.kind==FX_TRAP&&f.a==key+(i<<8)&&f.off+4<=g.a.pos())
+
+test "MirV2 replaces a single checked position loop only within the original budget":
+ _positions("n+=1",true,budget=true)

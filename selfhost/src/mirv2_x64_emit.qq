@@ -95,7 +95,7 @@ _product_scale(factor uint) ?uint:
  if !(factor in 2,3,5,9): return none
  ctz64(factor-1)
 
-_arithmetic(a *Asm,op byte,dst,x,y uint,imm int) bool uses alloc:
+pkg arithmetic(a *Asm,op byte,dst,x,y uint,imm int) bool uses alloc:
  if y==NO:
   if op==ir.MUL:
    if scale=_product_scale(imm as uint): a.lea_idx(dst,x,x,scale,0)
@@ -338,7 +338,7 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
     _compare(&a,x,y,imm)
     a.setcc(cond,dst)
     a.movzx8(dst,dst)
-  elif !_arithmetic(&a,v.op,dst,x,y,imm): return false
+  elif !arithmetic(&a,v.op,dst,x,y,imm): return false
  match t.kind:
   ir.RET:
    if !direct:

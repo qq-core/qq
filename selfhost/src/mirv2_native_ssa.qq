@@ -19,7 +19,7 @@ _eligible(sm *Sema,fid,max_args uint,bytes bool) bool:
  if !word_type(mirv2_bridge_expr.scalar(f.ret)): return false
  for i in f.par_s..f.par_s+f.par_n:
   ty=sm.fparams[i].ty
-  if bytes&&f.par_n<=2&&(ty==T_STR||sm.is_const_slice(ty)):
+  if bytes&&f.par_n<=4&&(ty==T_STR||sm.is_const_slice(ty)):
    if mirv2_bridge_expr.scalar(sm.elem_ty(ty))==types.U8: continue
   if !word_type(mirv2_bridge_expr.scalar(ty)): return false
  true

@@ -224,7 +224,7 @@ emit_stmt(g *XGen,sid uint) uses alloc mem:
  elif k==SK_CONT {lc=g.loops[g.loops.len - 1];emit_cleanups(g,lc.cont_base);g.cnts.push(g.a.jmp_rel32())}
  elif k==SK_IF: emit_if_val(g,st.a,0,tys.T_VOID)
  elif k==SK_WHILE: _emit_while(g,sid,st,si)
- elif k==SK_FOR_RANGE: _emit_for_range(g,st,si)
+ elif k==SK_FOR_RANGE: _emit_for_range(g,sid,st,si)
  elif k==SK_FOR_ITER: _emit_for_iter(g,st,si)
  elif k==SK_TRUST: emit_block(g,st.a,st.b)
  elif k==SK_MATCH: x64_ctrl.emit_match_val(g,st.a,st.b,st.c,0,tys.T_VOID)
@@ -320,7 +320,7 @@ _emit_for_body(g *XGen,st Stmt,filter uint):
  patch_cont(g);_emit_invs(g,st,true)
  if filter!=NO: x64_opt.patch_brs(g,skip)
 
-_emit_for_range(g *XGen,st Stmt,si tys.StmtInfo):
+_emit_for_range(g *XGen,sid uint,st Stmt,si tys.StmtInfo):
  lid=si.var_id;ir=if lid < g.loc_reg.len: g.loc_reg[lid] else: 0
  sc=x64_opt.const_u64(g.sm,st.a)
  if ir!=0&&sc.ok: g.a.mov_ri64(ir,sc.v) else {x64_expr.emit_coerce(g,st.a,tys.T_U64,0);st_loc(g,RAX,lid,tys.T_U64)}
@@ -351,6 +351,9 @@ _emit_for_range(g *XGen,st Stmt,si tys.StmtInfo):
    x64_fp_vec.try_sse2_sum(g,st,si,bmode,bval)
    _=(x64_vec.try_sse2_count_byte(g,st,si,bmode,bval)||x64_vec.try_sse2_classify_bytes(g,st,si,bmode,bval)||
     x64_opt3.try_for_copy_loop(g,st,si,bmode,bval)||x64_simd.try_sse2_loop(g,st,si,bmode,bval))
+   if mirv2_x64_positions.emit(g,sid,st,lid,bmode,bval):
+    if pin_br!=0: g.gp_mask&=~(1 <<pin_br)
+    return
   _cmp_range_idx(g,lid,ir,bmode,bval);j_end=g.a.jcc_rel32(CC_AE);body=g.a.pos()
   stop=mirv2_x64_cursor.emit(g,st,lid,bmode,bval)
   rest=st

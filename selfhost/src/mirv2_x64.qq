@@ -46,9 +46,14 @@ _direct(text str,start uint,fixes const []Fix) bool:
   if at>text.len||text.len-at<4||text[at-1]!=0xe8: return false
  true
 
-pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix) ?Body uses alloc mem:
+pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix,
+ positions bool=false) ?Body uses alloc mem:
  if fixes.len>64||fid>=c.table.entries.len||!c.table.entries[fid].present: return none
- view=mirv2_x64_scan.argument(&c.table,fid) else: return none
+ view=0
+ if positions:
+  if fixes.len>1: return none
+ else:
+  view=mirv2_x64_scan.argument(&c.table,fid) else: return none
  if view==NO:
   if !_direct(text,c.pos[fid],fixes): return none
  else:
@@ -64,6 +69,7 @@ pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix) ?Bo
  use previous=ir.Mir{}
  if !mirv2_native_ssa.promote(&raw,&c.table,fid,&body,calls=true,layouts=&layouts,
   previous=&previous,word_casts=true,view=view): return none
+ if positions: return mirv2_x64_positions_leaf.emit(&body,&c.table,fid,text.len,fixes)
  if view!=NO:
   if chosen=mirv2_x64_scan.emit(&body,&c.table,fid,view,text): return chosen
   if previous.blocks.len==0: return none

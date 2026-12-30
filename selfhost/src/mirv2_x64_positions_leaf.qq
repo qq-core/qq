@@ -1,0 +1,119 @@
+/// Reuse checked position plans in word leaves without a descriptor copy.
+/// The caller keeps all other selected loops in their original layout.
+import ast: NO
+import mir2/ir
+import mir2/types: U64,I64
+import mir2/signatures: Signatures
+import mir2/mir2_positions
+import mirv2_x64_positions: Plan
+import mir_bridge: Body
+import x64_asm.*
+
+_home(i uint) uint: [R8,R9,R10,RBX,R12,R13,R14,R15][i]
+
+_seed(a *Asm,m const *ir.Mir,dst,id uint) bool uses alloc:
+ while mirv2_native_ssa.word_cast(m,m.code[id]): id=m.code[id].x
+ v=m.code[id]
+ if id<m.blocks[0].params: a.mov_rr(dst,[RSI,RDX,RCX][id])
+ elif v.op==ir.VIEW_LEN: a.mov_rr(dst,RDI)
+ elif v.op==ir.LIT: a.mov_ri64(dst,v.x)
+ else:
+  if v.op!=ir.ADD||v.x>=m.blocks[0].params||m.code[v.y].op!=ir.LIT: return false
+  n=m.code[v.y].x as int
+  if !x64_rt_linux.x64_i32(n): return false
+  a.lea(dst,[RSI,RDX,RCX][v.x],n)
+ true
+
+// Only read a completed column or the preceding arithmetic result.
+// Literals can be folded without allocating a home in the loop.
+_result(a *Asm,m const *ir.Mir,regs const []uint) bool uses alloc:
+ h=m.blocks[1]
+ e=h.term.no
+ b=m.blocks[e.target]
+ if b.term.kind!=ir.RET||b.params>8: return false
+ args uint[8]
+ for j..b.params:
+  col=m.args[e.first+j]-h.first
+  if col>=regs.len: return false
+  args[j]=regs[col]
+ acc=NO
+ for id in b.first+b.params..b.end:
+  v=m.code[id]
+  if v.ty!=U64: return false
+  if v.op==ir.LIT: continue
+  if !(v.op in ir.ADD,ir.SUB,ir.MUL,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR): return false
+  x=RAX
+  if v.x-b.first<b.params: x=args[v.x-b.first]
+  elif v.x!=acc: return false
+  y=NO
+  n=0 as int
+  if v.y-b.first<b.params: y=args[v.y-b.first]
+  elif m.code[v.y].op==ir.LIT:
+   n=m.code[v.y].x as int
+   if !x64_rt_linux.x64_i32(n): return false
+  else: return false
+  if !mirv2_x64_emit.arithmetic(a,v.op,RAX,x,y,n): return false
+  acc=id
+ value=b.term.value
+ if value-b.first<b.params: a.mov_rr(RAX,args[value-b.first])
+ elif value!=acc: return false
+ true
+
+pkg emit(m const *ir.Mir,table const *Signatures,fid,size uint,fixes const []Fix) ?Body uses alloc:
+ params=table.entries[fid].params
+ for i in params.first+1..params.first+params.count:
+  if table.param_types[i]!=U64: return none
+ p=mir2_positions.plan(m,table,fid,1) else: return none
+ if p.filter.view!=0||p.last==0||p.last>=7||m.result!=U64: return none
+ b=m.blocks[0]
+ e=b.term.yes
+ if b.params>3||b.term.kind!=ir.JUMP||e.target!=1||e.count!=p.last+4: return none
+ start=m.args[e.first+e.count-2]
+ stop=m.args[e.first+e.count-1]
+ full=m.code[stop].op==ir.VIEW_LEN
+ if !full&&fixes.len==0: return none
+ for i in b.params..b.end:
+  v=m.code[i]
+  if v.op==ir.VIEW_ARG&&m.views[v.x].root==0: continue
+  if mirv2_native_ssa.word_cast(m,v): continue
+  if v.op==ir.LIT&&v.ty in U64,I64: continue
+  if v.ty!=U64: return none
+  if v.op==ir.VIEW_LEN&&m.code[v.x].op==ir.VIEW_ARG: continue
+  if v.op!=ir.ADD: return none
+ plan=Plan{needle=p.filter.needle width=p.last+1}
+ regs uint[8]
+ regs[p.count]=_home(0)
+ use a=Asm{}
+ a.begin_fl()
+ for i in 3..plan.width+1: a.push(_home(i))
+ a.load(R11,RDI,0,8)
+ a.load(RDI,RDI,8,8)
+ for j..plan.width:
+  reg=_home(j+1)
+  plan.reg[j]=reg
+  regs[p.slots[j]]=reg
+  if !_seed(&a,m,reg,m.args[e.first+p.slots[j]]): return none
+ if !_seed(&a,m,regs[p.count],m.args[e.first+p.count]): return none
+ // Capture both inputs before reusing their argument registers. The
+ // saved stop survives even if a match overwrites its source local.
+ first=if full||b.params!=0&&start==0: RSI else: RAX
+ if !_seed(&a,m,first,start): return none
+ if !full:
+  if !_seed(&a,m,RDX,stop): return none
+  a.cmp(RDI,RDX)
+  a.cmovcc(CC_A,RDI,RDX)
+ a.mov_rr(RSI,first)
+ mirv2_x64_positions.scan(&a,&plan,RSI,regs[p.count],RDI)
+ if !full:
+  a.cmp(RSI,RDX)
+  off=a.jcc_trap(CC_B)
+  a.add_fix(FX_TRAP,off,fixes[0].a)
+ if !_result(&a,m,regs[..plan.width+1]): return none
+ i=plan.width+1
+ while i>3:
+  i-=1
+  a.pop(_home(i))
+ a.ret_()
+ x64_icf.opt_fn(&a,0)
+ if a.overflow||a.fixes.len!=(!full) as uint||a.pos()>=size: return none
+ Body{=fid code=a.code.take() fixes=a.fixes.take()}
