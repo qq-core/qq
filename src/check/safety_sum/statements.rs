@@ -238,6 +238,10 @@ impl Checker<'_> {
                         if *op == AssignOp::Set && matches!(arena.get_expr(*value).0, Expr::StructLit { .. }) {
                             record = Some(sid);
                         }
+                        // Only the first assignment declares a local. Updates still merge across branches.
+                        if self.stmt_var_ty.contains_key(&sid) {
+                            shadowed.push(self.shadow(arena, n, Some(*value), 0, fl));
+                        }
                         self.track_flow_bind(arena, n, *value, fl);
                         if v != (0, 0) {
                             add_env(&mut fl.env, n, v);

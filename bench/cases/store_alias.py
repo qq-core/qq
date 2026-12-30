@@ -38,6 +38,23 @@ f() uint uses alloc:
 """
 
 CASES = [
+    *[
+        Case("store_alias_inferred_" + name, "temporal", "check", expected,
+             f"""struct Slot: text str
+save(out *Slot,ctx str,n uint):
+{before} for i..n:
+  item=ctx
+  if item.len==i: return
+{after} out.text=item
+call(out *Slot,n uint):
+ a byte[2]
+ save(out,a[..] as str,n)
+""", selfhost_strict=True)
+        for name, before, after, expected in (
+            ("scope", "", ' item="fixed"\n', "pass"),
+            ("update", ' item="fixed"\n', "", "err:E122"),
+        )
+    ],
     Case("store_alias_implicit_receiver", "temporal", "check", "err:E130",
          """struct R: n uint
 R.read(other R) uint:
