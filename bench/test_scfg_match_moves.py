@@ -90,6 +90,33 @@ f(e E,b bool,o ?uint,x Leaf):
  {expr}
  _=x
 """, [] if live else [("E123", 9, 0, 7)]
+    yield "empty_close", ENUM + """f(b bool,x Leaf):
+ x.close()
+ match b {}
+ x.close()
+""", [("E123", 7, 0, 5)]
+    yield "empty_input_move", ENUM + """take(x Leaf) uint: x.n
+f(x Leaf):
+ match take(x) {}
+ _=x
+""", [("E123", 7, 0, 6)]
+    yield "empty_view", """import std/str
+f(b uint) uint uses alloc:
+ use x=str.buf_new()
+ s=x.as_str()
+ match b {}
+ x.push("more")
+ s.len
+""", [("E130", 7, 4, 6)]
+    yield "empty_live", ENUM + """f(b bool,x Leaf):
+ match b {}
+ x.close()
+""", []
+    yield "all_return", ENUM + """f(b bool,x Leaf):
+ x.close()
+ match b { true: return, false: return }
+ x.close()
+""", []
     yield "temporary", ENUM + """make() E: E.Both(Leaf{1},Leaf{2})
 f():
  match make():

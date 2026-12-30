@@ -281,9 +281,8 @@ impl<'a> Walker<'a> {
     }
 
     pub(super) fn match_arms(&mut self, site: Result<ExprId, StmtId>, scrut: ExprId, arms: &'a [MatchArm], output: Option<Tail>) {
-        let dispatch = if match_is_exhaustive(&self.c.types, self.c.ty_of(scrut), arms) {
-            Dispatch::Exhaustive
-        } else { Dispatch::Partial };
+        let exhaustive = match_is_exhaustive(&self.c.types, self.c.ty_of(scrut), arms);
+        let dispatch = if exhaustive { Dispatch::Exhaustive } else { Dispatch::Partial };
         let arms = arms.iter().map(|a| (a.body.as_slice(), ArmBinding::Match(&a.pat, a.span)));
         self.arms(site, scrut, arms, dispatch, output);
     }
@@ -329,7 +328,8 @@ impl<'a> Walker<'a> {
             self.branch_value(out, scrut, val);
             self.expr_goto(join, e);
         }
-        self.block = join;
+        // A partial match continues at its last miss, or at the input when there are no arms.
+        if !matches!(dispatch, Dispatch::Partial) { self.block = join; }
     }
 
     // A discriminant read is not a payload move. Resolve any named place before an arm can shadow it.

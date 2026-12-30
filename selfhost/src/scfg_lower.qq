@@ -277,6 +277,8 @@ _match(w *LowerWalk, scrut,s,n,dst,eid,sid uint, take bool, returning bool=false
    if sid==NO: expr_goto(w,join,eid)
    else { st=w.sm.ctx.stmts[sid]; goto_blk(w,join,NO,st.file,st.line,st.col) }
   probe_blk=nxt
+ // With no arms, a partial match has no branch to the join. Continue after the input.
+ if n==0&&!safety_util.match_is_exhaustive(w.sm,ty,s,n): return
  w.block=join
 
 _invariants(w *LowerWalk,s,n uint) uses alloc mem io:
