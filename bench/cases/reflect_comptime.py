@@ -203,6 +203,29 @@ probe<T>() uint:
 main():
  assert(probe<str>() == 7)
 """, extra_files=(("ce_mod.qq", "comptime_error(s str): _ = s.len\n"),)),
+    _run("comptime_error_shadowed_local", """size(s str) uint: s.len
+probe<T>() uint:
+ n = if T.is_int:
+  comptime_error fn(str) uint = size
+  comptime_error("value")
+ else: 0
+ if T.is_int:
+  comptime_error = size
+  match T.kind:
+   "int": comptime_error("nested")
+   _: 0
+ n + 2
+main():
+ assert(probe<int>() == 7)
+"""),
+    _check("comptime_error_after_shadow", "err:E116", """show(s str): _ = s.len
+main():
+ if int.is_int:
+  comptime_error = show
+  comptime_error("local")
+ comptime_error("outside")
+ _ = missing_after_error
+""", must_contain=("outside", ".qq:6:2:"), must_not_contain_re="missing_after_error|E108"),
     _run("comptime_error_vec_sort_by_key_str_ok", """import std/vec
 main() uses alloc:
  v = vec.new<(str, int)>()

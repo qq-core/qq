@@ -43,13 +43,22 @@ fn is_comptime_err_stmt(arena: &Arena, sid: StmtId, ec: &ExpCtx) -> bool {
             type_args.is_empty() && matches!(arena.get_expr(*callee).0, Expr::Ident(n) if n == "comptime_error")
         }
         Stmt::Match { arms, .. } if arms.len() == 1 && matches!(arms[0].pat, Pattern::Wild) =>
-            arms[0].body.last().is_some_and(|&s| is_comptime_err_stmt(arena, s, ec)),
+            block_stops_comptime(arena, &arms[0].body, ec),
         _ => false,
     }
 }
 
 fn block_stops_comptime(arena: &Arena, body: &[StmtId], ec: &ExpCtx) -> bool {
-    body.last().is_some_and(|&s| is_comptime_err_stmt(arena, s, ec))
+    let Some((&last, prefix)) = body.split_last() else { return false };
+    if !is_comptime_err_stmt(arena, last, ec) { return false; }
+    // The caller sees only the enclosing scope, both before and after branch expansion.
+    !prefix.iter().any(|&sid| match arena.get_stmt(sid).0 {
+        Stmt::Assign { target, op: AssignOp::Set, .. } =>
+            matches!(arena.get_expr(*target).0, Expr::Ident(n) if n == "comptime_error"),
+        Stmt::DeclVar { name, .. } | Stmt::UseBind { name, .. } => name == "comptime_error",
+        Stmt::Unpack { names, .. } => names.iter().any(|n| n == "comptime_error"),
+        _ => false,
+    })
 }
 
 impl Checker<'_> {

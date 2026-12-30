@@ -32,12 +32,25 @@ pkg is_comptime_err_stmt(ec *reflect.ExpCtx,sid uint) bool:
   return ex.kind==EK_CALL&&ex.c==0&&ctx.exprs[ex.a].kind==EK_IDENT&&ctx.exprs[ex.a].s=="comptime_error"
  if st.kind==SK_MATCH&&st.c==1:
   ar=ctx.arms[st.b]
-  if ar.p_n==1&&ctx.pats[ar.p_s].kind==PK_WILD&&ar.b_n > 0:
-   return is_comptime_err_stmt(ec,ctx.ids[ar.b_s+ar.b_n - 1])
+  if ar.p_n==1&&ctx.pats[ar.p_s].kind==PK_WILD:
+   return stops_comptime(ec,ar.b_s,ar.b_n)
  false
 
 pkg stops_comptime(ec *reflect.ExpCtx,s,n uint) bool:
- n > 0&&is_comptime_err_stmt(ec,ec.fc.sm.ctx.ids[s+n - 1])
+ ctx=ec.fc.sm.ctx
+ if n==0||!is_comptime_err_stmt(ec,ctx.ids[s+n - 1]): return false
+ // The caller sees only the enclosing scope, both before and after branch expansion.
+ for i..(n - 1):
+  st=ctx.stmts[ctx.ids[s+i]]
+  if st.kind==SK_ASSIGN&&st.b==AO_SET:
+   t=ctx.exprs[st.a]
+   if t.kind==EK_IDENT&&t.s=="comptime_error": return false
+  elif st.kind in SK_DECL,SK_USE:
+   if st.s=="comptime_error": return false
+  elif st.kind==SK_UNPACK:
+   for j..st.b:
+    if ctx.strs[st.a+j]=="comptime_error": return false
+ true
 
 pkg bind_pattern(ec *reflect.ExpCtx,ar MatchArm) uses alloc:
  if ar.p_n==0: return
