@@ -1,3 +1,4 @@
+import std/bytes
 import std/fs
 import std/io
 import std/par
@@ -10,32 +11,51 @@ import ignore
 struct Query: needle str.Buf,pattern lines.Pattern
 struct Search: tail,output str.Buf
 
-Query.count(wide *lines.Matcher,data str) uint uses alloc:
- key=needle.as_str()
- if key.len==0: return pattern.count(wide,data)
- pos=0;hits=0
- while str.find(data[pos..],key) as off:
-  pos+=off+key.len;hits++
-  pos=if lf=str.index_of_byte(data[pos..],'\n'): pos+lf+1 else: data.len
+// Only an unfinished match can cross a read boundary. Once a line matches,
+// skip to its newline before looking for the next one.
+fixed_hits(file *fs.File,block *vec.Vec<byte>,key str) ?uint!read uses io alloc:
+ filled=0;hits=0;skip=false
+ while true:
+  n=file.read_into(block[filled..])?
+  if n!=0:
+   if str.index_of_byte(block[filled..filled+n] as str,0)!=none: return none
+   filled+=n
+   if filled<block.len: continue
+  elif filled<key.len: break
+  data=block[..filled] as str
+  pos=0
+  if skip:
+   if lf=str.index_of_byte(data,'\n') {pos=lf+1;skip=false}
+   else: pos=filled
+  while str.find(data[pos..],key) as off:
+   pos+=off+key.len;hits++
+   lf=str.index_of_byte(data[pos..],'\n') else {skip=true;break}
+   pos+=lf+1
+  if n==0: break
+  keep=if skip: 0 elif filled-pos<key.len: filled-pos else: key.len-1
+  // For very long keys, discard complete lines before growing the buffer.
+  if keep>block.len/2:
+   if lf=str.last_index_of_byte(data[filled-keep..],'\n'): keep-=lf+1
+  if keep!=0: bytes.copy_within(block[..],0,filled-keep,keep)
+  filled=keep
+  if keep>block.len/2:
+   // Only grow when more input follows. Leave as much room as we carried.
+   next byte[1]
+   if file.read_into(next[..])?==0: break
+   if next[0]==0: return none
+   block.grow_zeros(2*keep)
+   block[filled]=next[0];filled++
  hits
 
-// Drain a long record while keeping the carry state local to this path.
 // An absent result means a later block marked the file as binary.
 Search._long_record(file *fs.File,block bytes,n uint,wide *lines.Matcher,
- q const *Query) ?(uint,uint,bool)!read uses io alloc:
- fixed=q.needle.len!=0
- record=lines.record(&q.pattern,wide)
- if !fixed {record.feed(tail.as_str());tail.clear()}
- matched=false;first=n
+ pattern const *lines.Pattern) ?(uint,uint,bool)!read uses io alloc:
+ record=lines.record(pattern,wide)
+ record.feed(tail.as_str())
+ tail.clear()
+ first=n
  while true:
-  if !fixed: record.feed(block[..first] as str)
-  elif !matched:
-   key=q.needle.as_str()
-   tail.push(block[..first] as str)
-   // Wait for enough new bytes to cover the cost of moving the suffix on short reads.
-   if tail.len/2>=key.len:
-    matched=str.contains(tail.as_str(),key)
-    if !matched: tail.drain_prefix(tail.len-key.len+1)
+  record.feed(block[..first] as str)
   if first<n: break
   n=file.read_into(block)?
   if n==0: break
@@ -43,19 +63,16 @@ Search._long_record(file *fs.File,block bytes,n uint,wide *lines.Matcher,
   if str.index_of_byte(data,0)!=none: return none
   first=str.index_of_byte(data,'\n')??n
  next=if n!=0: first+1 else: 0
- if !fixed: matched=record.finish()
- elif !matched: matched=str.contains(tail.as_str(),q.needle.as_str())
- (n,next,matched)
+ (n,next,record.finish())
 
-Search.scan(path str,block bytes,wide *lines.Matcher,q const *Query)!open|read uses io alloc:
- file=fs.open(path)?
+Search._regex_hits(file *fs.File,block bytes,wide *lines.Matcher,pattern const *lines.Pattern) ?uint!read uses io alloc:
  tail.clear()
  hits=0
  while true:
   n=file.read_into(block)?
   if n==0: break
   data=block[..n] as str
-  if str.index_of_byte(data,0)!=none: return
+  if str.index_of_byte(data,0)!=none: return none
   start=0
   if tail.len!=0:
    first=str.index_of_byte(data,'\n')??n
@@ -63,19 +80,26 @@ Search.scan(path str,block bytes,wide *lines.Matcher,q const *Query)!open|read u
     if tail.len<block.len:
      tail.push(data)
      continue
-    size,offset,matched=_long_record(&file,block,n,wide,q)? else return
+    size,offset,matched=_long_record(file,block,n,wide,pattern)? else return none
     hits+=matched as uint;tail.clear()
     if size==0: break
     data=block[..size] as str;start=offset
    else:
     tail.push(data[..first+1])
-    hits+=q.count(wide,tail.as_str())
+    hits+=pattern.count(wide,tail.as_str())
     tail.clear();start=first+1
   if last=str.last_index_of_byte(data[start..],'\n'):
-   hits+=q.count(wide,data[start..start+last+1])
+   hits+=pattern.count(wide,data[start..start+last+1])
    start+=last+1
   tail.push(data[start..])
- if tail.len!=0: hits+=q.count(wide,tail.as_str())
+ if tail.len!=0: hits+=pattern.count(wide,tail.as_str())
+ hits
+
+Search.scan(path str,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query)!open|read uses io alloc:
+ file=fs.open(path)?
+ key=q.needle.as_str()
+ found=if key.len!=0: fixed_hits(&file,block,key)? else: _regex_hits(&file,block[..],wide,&q.pattern)?
+ hits=found else return
  if hits!=0:
   output.push(path)
   output.push_byte(0)
@@ -105,7 +129,7 @@ Worker.flush() bool uses io sync:
  search.output.clear()
  true
 
-Worker.scan(path str,block bytes,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
+Worker.scan(path str,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
  search.scan(path,block,wide,q) !open|read: fail io
  if search.output.len>=65536&&!flush(): fail io
 
@@ -142,7 +166,7 @@ Worker.needs_work() bool uses sync:
 
 struct Traversal: path str.Buf,children vec.Vec<Job>
 
-Traversal.visit(w *Worker,task Job,block bytes,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
+Traversal.visit(w *Worker,task Job,block *vec.Vec<byte>,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
  match task:
   .Directory(folder): directory(w,folder,block,wide,q)?
   .Files(paths):
@@ -159,7 +183,8 @@ Worker.batch_size(entries uint) uint uses sync:
  if entries>=32*workers: return 16
  1+(entries-1)/(2*workers)
 
-Traversal.directory(w *Worker,folder Folder,block bytes,wide *lines.Matcher,q const *Query)!io uses io alloc sync:
+Traversal.directory(w *Worker,folder Folder,block *vec.Vec<byte>,
+ wide *lines.Matcher,q const *Query)!io uses io alloc sync:
  entries=fs.list_dir(folder.name)?
  path.clear()
  path.push(folder.name)
@@ -207,7 +232,7 @@ run(input (Worker,par.Shared<Query>)) bool uses io alloc sync:
  wide=lines.matcher(&q.pattern)
  walk Traversal
  while job.next() as task:
-  walk.visit(&job,task,block.as_slice(),&wide,q) !io:
+  walk.visit(&job,task,&block,&wide,q) !io:
    guard=job.work.lock()
    w=guard.as_mut()
    w.failed=true
