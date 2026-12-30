@@ -46,7 +46,29 @@ main(): probe()
             require(row["msg"].encode() in run(binary, wd, NAME, *flags).stderr, binary, row)
 
 
+def continue_site(binary, wd):
+    # Two continue paths and fallthrough all invalidate the same view.
+    (wd / NAME).write_text("""import std/vec
+f() uint uses alloc:
+ use v=vec.new<uint>()
+ s=v.as_slice()
+ for i..3:
+  if i==0:
+   v.push(i)
+   continue
+  if i==1:
+   v.push(i)
+   continue
+  v.push(2)
+ s.len
+""", encoding="utf-8")
+    row, = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
+    require(row["code"] == "E130" and row["mutation"] == dict(file=NAME, line=7, col=4), row)
+    require(row["timeline"] == events((BORROW, 4, 2), (END, 7, 4), (CONFLICT, 13, 2)), row)
+
+
 def check(binary, wd):
+    continue_site(binary, wd)
     borrowed_cleanup(binary, wd)
     (wd / NAME).write_text(SOURCE, encoding="utf-8")
     expected = events((OWNER, 4, 2), (BORROW, 5, 5), (MOVE, 6, 12), (CONFLICT, 7, 4))

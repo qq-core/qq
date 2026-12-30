@@ -224,7 +224,8 @@ analyze(sc *SCtx, cond, v0, v1 uint, v0e_in, v0pa_in bool, v0o_in *OwnPair, cc b
   ed=sc.loops.swap_remove(sc.loops.len - 1)
   if ed.has_cont:
    if ls.diverged: state_reset_copy(&ls,&ed.cont)
-   else: _=state_union_chg(&ls,&ed.cont)
+   // Prefer the first continue site for diagnostics while keeping the same flow state.
+   else: _=state_union_chg(&ls,&ed.cont,source_first=true)
   checks = if cond!=NO && v0!=NO: in_ else: 0
   safety_defer.finish_iteration(sc,&ed,&brk,&has_brk,&ls,mark,is_,checks)
   sc.match_own.len=payloads
