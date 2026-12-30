@@ -36,6 +36,9 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
   text=g.a.code.as_str()[start..ends[i]]
   first=site
   while site<g.mir_sites.len&&g.mir_sites[site].fix<stops[i]: site++
+  if mirv2_x64_index.selected(g,i):
+   *count+=1
+   continue
   if mirv2_x64.vector_mask(text): continue
   if parts.choices.restore(parts.input.as_str(),i,ends[i]-start,starts[i]==stops[i],&bodies): continue
   fixes=g.a.fixes[starts[i]..stops[i]]
@@ -82,7 +85,8 @@ pkg emit_linux(sm *tys.Sema,entry uint,release,is_test,unchecked bool,debug ?tra
  if n=mc:
   before=*n
   use out=x64_gen.emit_linux_ex(sm,entry,release,is_test,unchecked,debug,mc,libs)
-  if out.ok||*n==before: return x64_gen.X64Out{ok=out.ok err=out.err data=out.data.take()}
+  // Inlining can exhaust the frame before layout counts selected bodies.
+  if out.ok: return x64_gen.X64Out{ok=out.ok err=out.err data=out.data.take()}
   *n=before
  elif opts=debug:
   if opts.x64_opt_reuse&&release&&!is_test&&opts.record==0:

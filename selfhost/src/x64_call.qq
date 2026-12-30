@@ -43,6 +43,7 @@ emit_call(g *XGen, eid uint, ex ast.Expr, dst uint) uses alloc mem:
   j=g.a.jcc_rel32(CC_NP)
   g.a.mov_ri64(RAX,if dbl: 0x7ff8000000000000 else: 0x7fc00000)
   g.a.patch_here(j)
+ elif mirv2_x64_index.emit(g,eid,ex,ei,ci) {}
  elif x64_inl.try_inline_ext(g,eid,ex,ei,dst): return
  elif ci.rk==RK_FN||ci.rk==RK_METHOD: _emit_fn_call(g,ex,ei,ci,dst)
  elif ci.rk == RK_IFACE_CALL: _emit_iface_call(g, ex, ei, ci, dst)

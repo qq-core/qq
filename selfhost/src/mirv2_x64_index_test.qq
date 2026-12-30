@@ -1,0 +1,70 @@
+import ast
+import lex
+import prs
+import chk
+
+_VEC=r"struct Vec<T>: ptr *T,len,cap uint
+struct Row: a,b,c uint
+Vec<T>.ref_mut(i uint) *T: &self[i]
+Vec<T>.ref(i uint) const *T: ref_mut("
+
+// The matching method forwards the original index to the checked load.
+// A computed argument in the forwarding body must retain the call.
+test "MirV2 inlines the checked vector address only for an unchanged index":
+ for expression in ["i","i+1"]:
+  use src=str.buf_new()
+  src.push(_VEC)
+  src.push(expression)
+  src.push(r")
+main() uses io:
+ rows=Vec<Row>{}
+")
+  body=src.len
+  for dead in [false,true]:
+   src.truncate(body)
+   if dead:
+    src.push(r" if false: print_u(rows.ref(rows.ref(arg(1).len).b).c)
+ print_u(7)
+")
+   else:
+    src.push(r" p=rows.ref(arg(1).len)
+ q=rows.ref(arg(2).len)
+ print_u(p.b+q.c)
+")
+   _check(src.as_str(),expression=="i",dead)
+
+// The temporary and locals fit exactly in the direct frame. Taking an
+// extra slot for the local receiver used to reject the release build.
+test "MirV2 keeps the direct frame limit for computed vector indices":
+ use src=str.buf_new()
+ src.push(_VEC)
+ src.push(r"i)
+struct Pad: value uint,bytes byte[0x3fffffe0]
+make(x uint) Pad: Pad{value=x}
+probe() uint:
+ a byte[0x3fff0000]
+ rows=Vec<Row>{}
+ rows.ref(make(a.len).value).a
+main() uses io: print_u(probe())
+")
+ _check(src.as_str(),true,false,large=true)
+
+_check(src str,identity,dead bool,large bool=false) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="vec.qq" sdk_name="std/vec.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ mid=prs.parse_module(&ctx,"vec",0,tokens)
+ ctx.mods[mid].is_std=true
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ for release in [false,true]:
+  if large&&!release: continue
+  count=0
+  use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
+  assert(direct.ok)
+  plain=str.hash(direct.data.as_str())
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+  assert(count==if release&&identity: 1 else: 0)
+  if !dead||count==0: assert((str.hash(out.data.as_str())!=plain)==(release&&identity))

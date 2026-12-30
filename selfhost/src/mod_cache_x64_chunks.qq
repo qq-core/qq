@@ -82,7 +82,9 @@ pkg Parts.save(g *XGen,fid,begin uint,tail byte,live bool) uses alloc:
  output.u64_le(g.rt_used)
  output.u32_le(state.flags(g))
  output.u8(tail)
- output.u8((g.a.last_patch==g.a.pos()) as byte)
+ status=(g.a.last_patch==g.a.pos()) as byte
+ if g.mir_checks&&mirv2_x64_index.selected(g,fid): status|=2
+ output.u8(status)
  output.u64_le(g.here.file)
  output.u64_le(g.here.line)
  output.u64_le(g.here.col)
@@ -143,7 +145,8 @@ pkg Parts.replay(g *XGen,fid uint,tail *byte) bool uses alloc mem:
  g.rt_used=row.rt
  state.apply(g,row.flags)
  *tail=row.ending
- if g.mir_checks&&row.sites.len==0: choices.accept(fid)
+ if row.inlined: mirv2_x64_index.note(g)
+ elif g.mir_checks&&row.sites.len==0: choices.accept(fid)
  _advance(row.end,row.flags,row.rt)
  true
 

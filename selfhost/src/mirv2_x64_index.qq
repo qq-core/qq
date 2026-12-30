@@ -1,0 +1,118 @@
+/// Inline a checked shared element accessor at its original evaluation point.
+import ast.*
+import tys.*
+import x64_asm.*
+import x64_gen.*
+import mir2/ir
+import mir2/storage
+import mir2/types
+import mir2/signatures: BY_VALUE,VIEW_SHARED
+import mir2/mir2_index_leaf
+
+// Record the enclosing machine function once. A later pass can remove
+// the check in a dead arm after its argument has affected the frame size.
+pkg note(g *XGen) uses alloc:
+ fid=g.fn_end.len
+ if fid>=g.mir_callers.len: g.mir_callers.grow_zeros(fid+1)
+ g.mir_callers[fid]=true
+
+pkg selected(g const *XGen,fid uint) bool: fid<g.mir_callers.len&&g.mir_callers[fid]
+
+// The method receives its index before the implicit receiver. The call
+// evaluates the receiver first. Replay the substitution in caller order.
+_leaf(sm *Sema,element uint,site ir.SourceLoc) bool uses alloc mem:
+ use layouts=storage.Storage{}
+ tag=mirv2_bridge_record.element_type(sm,&layouts,element) else: return false
+ use table=signatures.new(2)
+ if !table.define_borrows(0,[types.U64,tag],[BY_VALUE,VIEW_SHARED],types.VOID,element_from=1): return false
+ if !table.define_borrows(1,[tag,types.U64],[VIEW_SHARED,BY_VALUE],types.VOID,element_from=0): return false
+ use m=ir.Mir{}
+ b=m.start([types.U64])
+ src=m.view(ir.VIEW_ARG,ir.View{root=1 element=tag formal=true read_only=true})
+ p=m.place(ir.PLACE_INDEX,ir.Place{ty=tag base=src root=1 item=0 formal=true read_only=true},site)
+ m.finish(b,ir.Term{kind=ir.RET_ELEMENT value=p})
+ use caller=ir.Mir{}
+ entry=caller.start([types.U64])
+ v=caller.view(ir.VIEW_ARG,ir.View{root=0 element=tag formal=true read_only=true})
+ index=mir2_index_leaf.inline_at(&caller,&m,&table,0,[0,v],&layouts) else: return false
+ caller.finish(entry,ir.Term{kind=ir.RET_ELEMENT value=index})
+ plan=mir2_index_leaf.select(&caller,&table,1,&layouts) else: return false
+ plan.index==1&&plan.view==0&&plan.loc==site&&plan.element==tag
+
+_receiver(sm *Sema,id uint) bool:
+ obj=sm.ctx.exprs[id]
+ info=sm.einfo[id]
+ if sm.is_ptr(info.ty)&&!sm.is_const_ptr(info.ty): return false
+ if obj.kind==EK_IDENT: return info.rk==RK_LOCAL
+ if obj.kind!=EK_FIELD||info.rk!=RK_FIELD: return false
+ if sm.ctx.exprs[obj.a].kind!=EK_IDENT||sm.einfo[obj.a].rk!=RK_LOCAL: return false
+ info.r3==0||sm.is_const_ptr(sm.einfo[obj.a].ty)
+
+// A local vector has a fixed stack address. Other receivers are already
+// in RAX and must survive any call made while computing the index.
+_index(g *XGen,arg uint,local bool) uint uses alloc mem:
+ k=x64_reg.pinned_read(g,arg)
+ if k!=0: return k
+ sm=g.sm
+ e=sm.ctx.exprs[arg]
+ if e.kind==EK_BINARY&&e.a==BO_ADD&&!sm.einfo[e.b].fallible&&!sm.einfo[e.c].fallible:
+  if x64_reg.can_simple(sm,e.b,T_U64)&&x64_reg.can_simple(sm,e.c,T_U64):
+   _=x64_reg.try_emit_simple(g,e.b,R11)
+   _=x64_reg.try_emit_simple(g,e.c,RCX)
+   g.a.add(R11,RCX)
+   return R11
+ if x64_reg.can_simple(sm,arg,T_U64):
+  _=x64_reg.try_emit_simple(g,arg,R11)
+  return R11
+ save=0
+ if !local:
+  save=alloc_tmp(g,8,8)
+  st64_fp(g,RAX,save)
+ x64_expr.emit_coerce(g,arg,T_U64,0)
+ g.a.mov_rr(R11,RAX)
+ if !local: ld64_fp(g,RAX,save)
+ R11
+
+pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
+ if !g.mir_checks||g.debug||g.is_win||g.is_raw||g.counters||g.sm.preserve_calls: return false
+ if ci.rk!=RK_METHOD||ci.r2!=0||ex.ival!=1||ei.fallible||ei.rk!=RK_NONE: return false
+ sm=g.sm
+ if !sm.is_const_ptr(ei.ty)||ei.ord_n!=1||sm.arg_slot(ei.ord_s,ei.ord_n,0)!=0: return false
+ target=sm.ctx.exprs[ex.a]
+ if target.kind!=EK_FIELD||target.s!="ref": return false
+ recv=target.a
+ fid=ci.r1
+ element=scfg_element_address.accessor(sm,fid,recv)
+ if element==NO||element!=sm.elem_ty(ei.ty)||sm.fns[fid].name!="ref"||sm.fns[fid].ret!=ei.ty: return false
+ size=sm.ty_size(element)
+ if size==0||size>0x7fff_ffff: return false
+ ix=mirv2_bridge_borrow.index_id(sm,fid,element) else: return false
+ arg=sm.ctx.cargs[ex.d].val
+ if sm.einfo[arg].ty!=T_U64||sm.einfo[arg].fallible||!_receiver(sm,recv): return false
+ for id in [eid,recv,arg]:
+  if drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return false
+ at=sm.ctx.exprs[ix]
+ if !_leaf(sm,element,mirv2_bridge_expr.location(at.file,at.line,at.col)): return false
+ pointer=sm.is_ptr(sm.einfo[recv].ty)
+ local=!pointer&&sm.einfo[recv].rk==RK_LOCAL
+ if pointer: x64_expr.emit_val(g,recv,0)
+ elif !local: x64_expr.emit_addr(g,recv)
+ k=_index(g,arg,local)
+ if local: x64_expr.emit_addr(g,recv)
+ g.a.load(RCX,RAX,8,8)
+ g.a.cmp(k,RCX)
+ trap_if(g,CC_AE,ir.TRAP_BOUNDS,eid=ix)
+ g.a.load(RAX,RAX,0,8)
+ // Addressing can absorb one scale. Write a separate scratch register
+ // for larger strides because the caller can still need the original index.
+ shift=ctz64(size)
+ odd=size>>shift
+ if shift<=3&&odd==1: g.a.lea_idx(RAX,RAX,k,shift,0)
+ elif shift<=3&&odd in 3,5,9:
+  g.a.lea_idx(RCX,k,k,ctz64(odd-1),0)
+  g.a.lea_idx(RAX,RAX,RCX,shift,0)
+ else:
+  g.a.imul_i(RCX,k,size as int)
+  g.a.add(RAX,RCX)
+ note(g)
+ true

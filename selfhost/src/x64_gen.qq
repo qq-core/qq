@@ -41,7 +41,7 @@ struct XGen:
  clean Vec<Cleanup>
  loops Vec<LoopCtx>
  brks, cnts, brs, ret_jmps Vec<uint>
- elid Vec<bool>; con verify_contract.ConElid; mir_sites Vec<mir_bridge_traps.Site>; mir_checks bool
+ elid,mir_callers Vec<bool>;con verify_contract.ConElid;mir_sites Vec<mir_bridge_traps.Site>;mir_checks bool
  optimizer mod_cache_x64_opt.Memo
 
 is_elid(g *XGen, eid uint) bool: eid < g.elid.len && g.elid[eid]
