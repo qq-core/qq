@@ -1,0 +1,171 @@
+import ir.*
+import types.*
+import regalloc: RegisterFile,Bank,Home,scalar_homes
+import edge_transfer: prepare,BANK_SIZE,STACK_BASE
+import signatures
+import verify
+import std/vec
+
+// A call pins the live inputs of the body to preserved registers. The
+// header can use the same names even though its own comparison is a leaf.
+test "loop inputs change homes once at entry and stay put across calls":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64,U64,F64],U64)
+ table.define(1,[U64],U64)
+ use m=Mir{result=U64}
+ entry=m.start([U64,U64,U64,F64])
+ enter=m.edge(1,[0,1,2,3])
+ m.finish(entry,Term{kind=JUMP yes=enter})
+ header=m.start([U64,U64,U64,F64])
+ h=m.blocks[header].first
+ guard=m.add(Inst{op=LT ty=BOOL x=h y=h+1})
+ yes=m.edge(2,[h,h+1,h+2,h+3])
+ no=m.edge(3,[h+2])
+ m.finish(header,Term{kind=BRANCH value=guard =yes =no})
+ body=m.start([U64,U64,U64,F64])
+ b=m.blocks[body].first
+ next=m.call(1,U64,[b],SourceLoc{line=1 col=1})
+ again=m.edge(header,[next,b+1,b+2,b+3])
+ m.finish(body,Term{kind=JUMP yes=again})
+ exit=m.start([U64])
+ m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+ assert(verify.check_body(&m,&table,0)==none)
+ gp=Bank{regs=0x30f preserved=0x300}
+ fp=Bank{regs=0x8000_0000_0000_0001 preserved=0x8000_0000_0000_0000}
+ file=RegisterFile{=gp =fp}
+ use p=scalar_homes(&m,file) else: trap()
+ assert(p.valid(&m,file)&&p.words==0&&p.saves.len==0)
+ assert(p.saved_gp==gp.preserved&&p.saved_fp==fp.preserved)
+ use t=prepare(&p)
+ start=t.edge(&m,&p,entry,0) else: trap()
+ run=t.edge(&m,&p,header,0) else: trap()
+ repeat=t.edge(&m,&p,body,0) else: trap()
+ done=t.edge(&m,&p,header,1) else: trap()
+ assert(run.count==0&&repeat.count==0)
+ assert(start.count==3&&done.count==0&&!t.needs_temp)
+ for i in 0..3: assert(p.home_at(i,i)==Home{kind=.gp index=i})
+
+_location(h Home) uint:
+ match h.kind:
+  .gp: h.index
+  .fp: BANK_SIZE+h.index
+  .stack: STACK_BASE+h.index
+  .absent: trap()
+
+_sum(m *Mir) uses alloc:
+ block=m.start([U64,U64,U64,F64,F64])
+ k=m.blocks[block].first
+ x=m.add(Inst{op=SUB ty=U64 x=k y=k+1})
+ y=m.add(Inst{op=MUL ty=U64 =x y=k+2})
+ a=m.add(Inst{op=SUB ty=F64 x=k+3 y=k+4})
+ b=m.add(Inst{op=FLOAT_CAST ty=U64 x=a})
+ out=m.add(Inst{op=ADD ty=U64 x=y y=b})
+ m.finish(block,Term{kind=RET value=out})
+
+_replay(m const *Mir,file RegisterFile,distinct uint) uses alloc panic:
+ use p=scalar_homes(m,file) else: trap()
+ assert(p.valid(m,file))
+ use t=prepare(&p)
+ use machine=vec.zeros<uint>(STACK_BASE+p.words+1)
+ for arm in 0..2:
+  e=m.successor(m.blocks[0].term,arm)
+  for i in 0..5: machine[_location(p.home_at(i,m.blocks[0].end))]=i+1
+  span=t.edge(m,&p,0,arm) else: trap()
+  if arm==1: assert(span.count==0)
+  elif popcnt(file.gp.regs)>3: assert(p.words==0&&span.count==5-distinct)
+  for move in t.moves[span.first..span.first+span.count]: machine[move.dst]=machine[move.src]
+  for i in 0..5:
+   id=m.blocks[e.target].first+i
+   assert(machine[_location(p.home_at(id,id))]==m.args[e.first+i]+1)
+
+// Enumerate permutations and duplicate arguments independently in both
+// banks, then replay the schedules with sparse registers and with spills.
+test "mixed fanout keeps one home per distinct input when registers suffice":
+ sparse=Bank{regs=0x8000_0000_0010_0022}
+ full=RegisterFile{gp=sparse fp=Bank{regs=0x8000_0000_0000_0010}}
+ tight=RegisterFile{gp=Bank{regs=0x11} fp=Bank{regs=1}}
+ for shape in 0..108:
+  use m=Mir{result=U64}
+  entry=m.start([U64,U64,U64,F64,F64])
+  guard=m.add(Inst{op=NE ty=BOOL x=0 y=2})
+  args=[shape%3,shape/3%3,shape/9%3,3+shape/27%2,3+shape/54]
+  seen=0
+  for v in args: seen|=(1 as uint)<<v
+  yes=m.edge(1,args[..])
+  no=m.edge(2,[0,1,2,3,4])
+  m.finish(entry,Term{kind=BRANCH value=guard =yes =no})
+  _sum(&m)
+  _sum(&m)
+  assert(verify.check(&m)==none)
+  _replay(&m,full,popcnt(seen))
+  _replay(&m,tight,popcnt(seen))
+
+// The hot edges start aligned. Renaming the header or latch alone would
+// move the swap from loop entry onto both repeated edges.
+test "a zero-copy loop can absorb a swap at entry and a move at exit":
+ use m=Mir{result=U64}
+ entry=m.start([U64,U64,U64])
+ enter=m.edge(1,[1,0,2])
+ m.finish(entry,Term{kind=JUMP yes=enter})
+ header=m.start([U64,U64,U64])
+ h=m.blocks[header].first
+ guard=m.add(Inst{op=LT ty=BOOL x=h y=h+2})
+ yes=m.edge(2,[h,h+1,h+2])
+ no=m.edge(3,[h+1])
+ m.finish(header,Term{kind=BRANCH value=guard =yes =no})
+ latch=m.start([U64,U64,U64])
+ b=m.blocks[latch].first
+ acc=m.add(Inst{op=ADD ty=U64 x=b+1 y=b})
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ step=m.add(Inst{op=ADD ty=U64 x=b y=one})
+ again=m.edge(header,[step,acc,b+2])
+ m.finish(latch,Term{kind=JUMP yes=again})
+ exit=m.start([U64])
+ m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+ assert(verify.check(&m)==none)
+ file=RegisterFile{gp=Bank{regs=15}}
+ use p=scalar_homes(&m,file) else: trap()
+ assert(p.valid(&m,file))
+ use t=prepare(&p)
+ for i,q in m.blocks:
+  for arm in 0..successor_count(q.term):
+   span=t.edge(&m,&p,i,arm) else: trap()
+   assert(span.count==0)
+
+// The trip counter crosses a call. Its update can stay in the preserved
+// register unless a later instruction already uses that register.
+test "the last read can keep a counter in place only with a free suffix":
+ for busy in [false,true]:
+  use table=signatures.new(2)
+  table.define(0,[U64,U64],U64)
+  table.define(1,[U64],U64)
+  use m=Mir{result=U64}
+  entry=m.start([U64,U64])
+  enter=m.edge(1,[0,1])
+  m.finish(entry,Term{kind=JUMP yes=enter})
+  header=m.start([U64,U64])
+  h=m.blocks[header].first
+  guard=m.add(Inst{op=NE ty=BOOL x=h y=h+1})
+  yes=m.edge(2,[h,h+1])
+  no=m.edge(3,[h+1])
+  m.finish(header,Term{kind=BRANCH value=guard =yes =no})
+  body=m.start([U64,U64])
+  b=m.blocks[body].first
+  next=m.call(1,U64,[b+1],SourceLoc{line=1 col=1})
+  one=m.add(Inst{op=LIT ty=U64 x=1})
+  step=m.add(Inst{op=SUB ty=U64 x=b y=one})
+  if busy:
+   two=m.add(Inst{op=LIT ty=U64 x=2})
+   next=m.add(Inst{op=ADD ty=U64 x=next y=two})
+  again=m.edge(header,[step,next])
+  m.finish(body,Term{kind=JUMP yes=again})
+  exit=m.start([U64])
+  m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+  assert(verify.check_body(&m,&table,0)==none)
+  file=RegisterFile{gp=Bank{regs=11 preserved=8}}
+  use p=scalar_homes(&m,file) else: trap()
+  assert(p.valid(&m,file)&&p.words==0&&p.saves.len==0)
+  use t=prepare(&p)
+  repeat=t.edge(&m,&p,body,0) else: trap()
+  assert((p.home_at(step,step)==p.home_at(b,b))!=busy)
+  assert(repeat.count==(busy as uint))

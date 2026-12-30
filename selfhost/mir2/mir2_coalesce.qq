@@ -1,0 +1,228 @@
+/// Align register homes across the edges of a closed SSA graph.
+import ir: Mir,Block,Edge,successor_count,INVOKE,OPT_BRANCH,JUMP,ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR
+import regalloc: Plan,Home
+import liveness: Lifetime
+import edge_transfer: prepare,Transfers,BANK_SIZE,STACK_BASE
+import copy_schedule: Move
+import std/vec
+
+// Zero denotes an unbound name. A partial injection within each bank
+// becomes a permutation by closing the ends of each open chain.
+struct Names: to,from byte[STACK_BASE]
+
+Names.bind(a,b uint):
+ if a>=STACK_BASE||b>=STACK_BASE||to[a]!=0||from[b]!=0: return
+ to[a]=(b+1) as byte
+ from[b]=(a+1) as byte
+
+Names.match_edge(pairs const []Move,outgoing bool):
+ for identity in [true,false]:
+  for p in pairs:
+   if (p.src==p.dst)!=identity: continue
+   if outgoing: bind(p.src,p.dst)
+   else: bind(p.dst,p.src)
+ for end in 0..STACK_BASE:
+  if to[end]!=0||from[end]==0: continue
+  start=end
+  while from[start]!=0: start=(from[start] as uint)-1
+  bind(end,start)
+
+_bank(h Home) uint: if h.kind==.gp: 0 else: BANK_SIZE
+
+_rename(p *Plan,b Block,names const []byte):
+ for id in b.first..b.end:
+  h=p.assignments[id].initial
+  if !(h.kind in .gp,.fp): continue
+  base=_bank(h)
+  next=names[base+h.index]
+  if next!=0: p.assignments[id].initial.index=(next as uint)-1-base
+
+struct Arc: source,arm,next,cost uint
+struct Node: head,group uint
+struct Graph:
+ nodes Vec<Node>
+ arcs Vec<Arc>
+ members,cuts Vec<uint>
+ copies Transfers
+
+Graph.link(id,source,arm uint) uses alloc:
+ arcs.push(Arc{=source =arm next=nodes[id].head})
+ nodes[id].head=arcs.len
+
+_same(m const *Mir,p const *Plan,source uint,e Edge) bool:
+ first=m.blocks[e.target].first
+ end=m.blocks[source].end
+ for k in 0..e.count:
+  dst=p.assignments[first+k].initial
+  if dst.kind!=.absent&&p.home_at(m.args[e.first+k],end)!=dst: return false
+ true
+
+// Move both ends of an already aligned edge together. Changing one at
+// a time would charge an extra copy for every loop-carried argument.
+Graph.collect(m const *Mir,p const *Plan,seed uint) uses alloc:
+ members.clear()
+ cuts.clear()
+ nodes[seed].group=seed
+ members.push(seed)
+ i=0
+ while i<members.len:
+  id=members[i]
+  i++
+  link=nodes[id].head
+  while link!=0:
+   k=link-1
+   a=arcs[k]
+   link=a.next
+   e=m.successor(m.blocks[a.source].term,a.arm)
+   other=if a.source==id: e.target else: a.source
+   if nodes[other].group==seed: continue
+   if nodes[other].group==0&&_same(m,p,a.source,e):
+    nodes[other].group=seed
+    members.push(other)
+   else: cuts.push(k)
+
+Graph.rename(m const *Mir,p *Plan,names const []byte):
+ for id in members: _rename(p,m.blocks[id],names)
+
+// Entry and terminal edges can execute only once per call. Every other
+// edge might lie on a loop, even when blocks are out of layout order.
+struct Cost: total,repeated,conditional uint
+
+Cost.better(old Cost) bool:
+ if total>old.total: return false
+ if repeated!=old.repeated: return repeated<old.repeated
+ if conditional!=old.conditional: return conditional<old.conditional
+ total<old.total
+
+struct Choice:
+ names Names
+ priority,count uint
+
+Choice.offer(pairs const []Move,outgoing,repeated,conditional bool,n uint):
+ if n==0: return
+ weight=(repeated as uint)*2+(conditional as uint)
+ if weight<priority||(weight==priority&&n<=count): return
+ priority=weight
+ count=n
+ names=Names{}
+ names.match_edge(pairs,outgoing)
+
+// Cost the actual parallel copies, including any cycle temporary.
+Graph.score(m const *Mir,p const *Plan,id uint,choices []Choice) ?Cost uses alloc:
+ sum=Cost{}
+ for j in 0..cuts.len:
+  k=cuts[j]
+  e=arcs[k]
+  t=m.blocks[e.source].term
+  target=m.successor(t,e.arm).target
+  if nodes[e.source].group==nodes[target].group: continue
+  repeated=e.source!=0&&successor_count(m.blocks[target].term)!=0
+  conditional=t.kind!=JUMP
+  copies.moves.clear()
+  span=copies.edge(m,p,e.source,e.arm) else: return none
+  n=span.count
+  if choices.len!=0:
+   arcs[k].cost=n
+   outgoing=nodes[e.source].group==id
+   choices[outgoing as uint].offer(copies.pairs[..],outgoing,repeated,conditional,n)
+  elif repeated&&n>e.cost: return none
+  sum.total+=n
+  if repeated:
+   sum.repeated+=n
+   if conditional: sum.conditional+=n
+ sum
+
+Graph.improve(m const *Mir,p *Plan,id uint) bool uses alloc:
+ collect(m,p,id)
+ if cuts.len==0: return false
+ choices Choice[2]
+ best=score(m,p,id,choices[..]) else: return false
+ if best.total==0: return false
+ selected=2
+ for k in [1,0]:
+  if choices[k].count==0: continue
+  rename(m,p,choices[k].names.to[..])
+  if next=score(m,p,id,[]):
+   if next.better(best):
+    selected=k
+    best=next
+    if best.total==0: return true
+  rename(m,p,choices[k].names.from[..])
+ if selected==2: return false
+ rename(m,p,choices[selected].names.to[..])
+ true
+
+// An update may reuse the dying left input when its destination parameter
+// already has that register. A later definition there rules out reuse even
+// if the register happens to be free again at the jump. With one successor,
+// the new identity cannot add a cycle or disturb another transfer.
+_updates(m const *Mir,p *Plan,life const []Lifetime) bool:
+ last uint[STACK_BASE]
+ changed=false
+ for b in m.blocks:
+  if b.term.kind!=JUMP: continue
+  e=b.term.yes
+  first=m.blocks[e.target].first
+  scanned=false
+  for k in 0..e.count:
+   id=m.args[e.first+k]
+   v=m.code[id]
+   if !(v.op in ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR): continue
+   if life[id].first_call!=none||life[v.x].last!=id: continue
+   dst=p.assignments[first+k].initial
+   src=p.assignments[id].initial
+   if !(dst.kind in .gp,.fp)||src.kind!=dst.kind||src==dst||p.home_at(v.x,id)!=dst: continue
+   if !scanned:
+    for j in b.first..b.end:
+     h=p.assignments[j].initial
+     if h.kind in .gp,.fp: last[_bank(h)+h.index]=j
+    scanned=true
+   if last[_bank(dst)+dst.index]!=v.x: continue
+   p.assignments[id].initial=dst
+   changed=true
+ changed
+
+// Each new register was already used on a neighbouring edge. A preserved
+// register that lost its last use need no longer be saved on entry.
+_saved(p *Plan):
+ gp=0
+ fp=0
+ for a in p.assignments:
+  h=a.initial
+  if h.kind==.gp: gp|=(1 as uint)<<h.index
+  elif h.kind==.fp: fp|=(1 as uint)<<h.index
+ p.saved_gp&=gp
+ p.saved_fp&=fp
+
+/// Rename whole blocks before the allocator replays the final plan. Pin
+/// ABI arguments, implicit results and live call crossings.
+/// A self-edge sees the same permutation on both ends and keeps its cost.
+pkg align(m const *Mir,p *Plan,life const []Lifetime) uses alloc:
+ if m.blocks.len<2||m.args.len==0: return
+ needed=false
+ for source,b in m.blocks:
+  if b.term.kind in INVOKE,OPT_BRANCH: return
+  if needed: continue
+  for arm in 0..successor_count(b.term):
+   e=m.successor(b.term,arm)
+   if !_same(m,p,source,e):
+    needed=true
+    break
+ if !needed: return
+ use g=Graph{nodes=vec.filled(m.blocks.len,Node{}) copies=prepare(p)}
+ g.nodes[0].group=~0
+ for source,b in m.blocks:
+  for v in life[b.first..b.end]:
+   if v.first_call!=none:
+    g.nodes[source].group=~0
+    break
+  for arm in 0..successor_count(b.term):
+   e=m.successor(b.term,arm)
+   if e.target==source||e.count==0: continue
+   if source!=0: g.link(source,source,arm)
+   g.link(e.target,source,arm)
+ changed=false
+ for id in 1..m.blocks.len:
+  if g.nodes[id].group==0&&g.nodes[id].head!=0&&g.improve(m,p,id): changed=true
+ if _updates(m,p,life): changed=true
+ if changed&&(p.saved_gp!=0||p.saved_fp!=0): _saved(p)

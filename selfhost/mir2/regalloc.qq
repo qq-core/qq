@@ -3,6 +3,7 @@ import ir: Mir,Span,Block,prior_abi_type
 import types: VOID,floating
 import storage: Storage,FUNCTION
 import liveness: Lifetime,measure
+import mir2_coalesce
 import std/vec
 
 struct Bank:
@@ -132,6 +133,7 @@ scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none) ?Plan 
   scan.before(&p,b.end)
   p.words max=scan.words
   p.blocks.push(Span{=first count=p.saves.len-first})
+ mir2_coalesce.align(m,&p,life[..])
  // All spill words have expired. Reuse the free list for occupancy checks.
  if !p._replay(m,file,layouts,life[..],&scan.spare): return none
  p
