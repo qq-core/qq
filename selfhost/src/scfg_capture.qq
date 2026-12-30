@@ -124,12 +124,17 @@ _globals(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,active 
   if !found: return ~0
  mask
 
+import scfg_read
+
 pkg specialize(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,op ScfgOp,cs *ScfgFnSum) uses alloc:
  if sm.globals.len==0||(cs.glob_mut==0&&cs.invoke_p==0)||op.origin_expr>=sm.ctx.exprs.len: return
  ex=sm.ctx.exprs[op.origin_expr]
  if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return
  ty=sm.einfo[ex.a].ty
- if ty<sm.tys.len&&sm.tys[ty].kind==K_CLOSURE: cs.glob_mut=_globals(sm,cfg,st,sum,place_key(cfg,op.src))
+ if ty<sm.tys.len&&sm.tys[ty].kind==K_CLOSURE:
+  cs.glob_mut=_globals(sm,cfg,st,sum,place_key(cfg,op.src))
+  if cs.glob_p!=0&&cs.wide==0&&scfg_read.closure_observer(sm,ex.a):
+   cs.glob_p=0;cs.glob_all=false
  if cs.invoke_p==0||cs.glob_mut==~0: return
  for i..op.target:
   if i>=ex.ival: break

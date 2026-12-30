@@ -4,6 +4,24 @@ import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util.*
 const _CALLER=0
 const _CALLEE=1
 const _OBSERVER=2
+const _CLOSURE=3
+
+import safety_glob;import drop_plan
+
+// A shared signature can include writers. Check the actual thunk and leave
+// unknown targets, changed bindings and implicit cleanup conservative.
+pkg closure_observer(sm *Sema,id uint) bool:
+ fid=safety_glob.closure_target(sm,id)
+ if fid>=sm.fns.len: return false
+ f=sm.fns[fid];t=sm.tys[sm.einfo[id].ty]
+ if f.recv!=NO||f.par_n!=t.b+1||f.ret!=clos_ret(t)||!is_scalar_ty(sm,f.ret): return false
+ if f.has_trust||f.has_arena_trust||f.fallible||f.erased_helper||f.req_n!=0||f.ens_n!=0: return false
+ if f.body_n==0||drop_plan.fn_has_drops(sm,fid): return false
+ for i..t.b:
+  p=sm.fparams[f.par_s+i+1]
+  if p.ty!=sm.tids[t.a+i]||p.has_def||is_move_ty(sm,p.ty)||is_owns_ty(sm,p.ty): return false
+ budget=384
+ _read_block(sm,f.body_s,f.body_n,0,&budget,_CLOSURE)
 
 // A scalar observer may read vector elements. A cast could return an address as an integer.
 pkg vector_observer(sm *Sema,call uint) bool:
@@ -69,7 +87,8 @@ _read_expr(sm *Sema,id,d uint,budget *uint,scope byte) bool:
  e=sm.ctx.exprs[id];k=e.kind;n=d+1
  if k in EK_INT,EK_BOOL,EK_CHAR,EK_STR,EK_IDENT: return true
  if k==EK_NONE: return id<sm.einfo.len&&_copied_option(sm,sm.einfo[id].ty,scope,budget)
- if scope==_OBSERVER&&(k in EK_CALL,EK_CAST): return false
+ if (scope in _OBSERVER,_CLOSURE)&&(k in EK_CALL,EK_CAST): return false
+ if scope==_CLOSURE&&k==EK_DEREF: return _read_expr(sm,e.a,n,budget,scope)
  if k==EK_CHAINED:
   for i..e.b: if !_read_expr(sm,sm.ctx.ids[e.a+i],n,budget,scope): return false
   return true
@@ -96,7 +115,7 @@ _read_expr(sm *Sema,id,d uint,budget *uint,scope byte) bool:
 // Its initializer runs here and each subsequent use is checked in the block.
 _read_binding(sm *Sema,id,d uint,budget *uint,scope byte) bool:
  ty=sm.einfo[id].ty
- if scope==_OBSERVER&&!is_scalar_ty(sm,ty): return false
+ if (scope in _OBSERVER,_CLOSURE)&&!is_scalar_ty(sm,ty): return false
  if is_move_ty(sm,ty)||is_owns_ty(sm,ty): return false
  value=sm.ctx.exprs[id]
  _read_expr(sm,if value.kind==EK_ADDROF: value.a else: id,d,budget,scope)

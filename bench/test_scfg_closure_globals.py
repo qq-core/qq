@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Check which closure arguments can reach global storage."""
+import argparse
+from pathlib import Path
+import tempfile
+
+if __package__:
+    from .safety_cfg_cutover import Case, GateError, ROOT, invoke
+    from .scfg_test_args import parse_compilers
+else:
+    from safety_cfg_cutover import Case, GateError, ROOT, invoke
+    from scfg_test_args import parse_compilers
+
+
+def cases():
+    yield "captured_scalar", """mut count uint
+read() uint:
+ value=7
+ bias=2
+ f=|p *uint| *p+bias
+ f(&value)
+"""
+    start = """mut saved str
+read(flag bool) uint uses state:
+ data byte[2]=[65,66]
+ local=data as str
+ bias=2
+"""
+    prefix = start + """ r Fn(str) uint uses state=|x| x.len+bias
+ w Fn(str) uint uses state=|x| { saved=x; x.len+bias }
+"""
+    yield "same_type", prefix + " f=r\n _=f(local)\n @w(local)\n"
+    yield "copied_writer", prefix + " f=w\n w=r\n @f(local)\n"
+    yield "reassigned_copy", prefix + " f=r\n f=w\n _=r(local)\n @f(local)\n"
+    yield "forwarded", prefix + " f Fn(str) uint uses state=|x| w(x)\n @f(local)\n"
+    yield "conditional_target", prefix + " f=r\n if flag: f=w\n @f(local)\n"
+    yield "loop_target", prefix + " f=r\n for _..2:\n  _=@f(local)\n  f=w\n 0\n"
+    yield "conditional_store", start + """ f Fn(str) uint uses state=|x|:
+  if flag: saved=x
+  x.len
+ @f(local)
+"""
+    yield "observer_loop", start + """ f Fn(str) uint uses state=|x|:
+  total=bias
+  for i..x.len: total+=x[i]
+  total
+ f(local)
+"""
+    # The hidden environment shifts the last argument across the summary word.
+    for count in (61, 62, 63):
+        params = ",".join(f"k{i}" for i in range(count))
+        types = "uint," * count
+        sig = f"Fn({types}str) uint uses state=|{params},x|"
+        args = "0," * count + "local"
+        yield f"wide_{count}", start + f""" r {sig} x.len+bias
+ w {sig} {{ saved=x; x.len+bias }}
+ _=r({args})
+ @w({args})
+"""
+    yield "managed", """mut saved str
+struct Saver: value str
+Saver.close() uses state: saved=value
+read() uint uses state:
+ data byte[2]=[65,66]
+ f Fn(str) uint uses state=|x|:
+  use record=Saver{value=x}
+  x.len
+ @f(data as str)
+"""
+    yield "rebound", """mut saved str
+read(other Fn(str) uint uses state,flag bool) uint uses state:
+ data byte[2]=[65,66]
+ f Fn(str) uint uses state=|x| x.len
+ if flag: f=other
+ @f(data as str)
+"""
+    yield "captured_output", """mut count uint
+read(out *str) uint:
+ data byte[2]=[65,66]
+ f=|s str| { *out=s; s.len }
+ @f(data as str)
+"""
+
+
+def main():
+    binaries, mode = parse_compilers(argparse.ArgumentParser(description=__doc__))
+    with tempfile.TemporaryDirectory(prefix="scfg_closure_globals_") as folder:
+        directory = Path(folder)
+        for count, (name, marked) in enumerate(cases(), 1):
+            sites = [("E122", line, text.index("@") + 1)
+                     for line, text in enumerate(marked.splitlines(), 1) if "@" in text]
+            source = marked.replace("@", "")
+            path = directory / f"{name}.qq"
+            path.write_text(source, encoding="utf-8")
+            case = Case(name, "scfg", "check", "err:E122" if sites else "pass", source)
+            for binary in binaries:
+                rows, _, status = invoke(binary, case, path.name, directory, ROOT, ("--no-cache",), 60,
+                                         require_solver_work=True)
+                actual = [(row["code"], row["line"], row["col"]) for row in rows]
+                if actual != sites or status != int(bool(sites)):
+                    raise GateError(f"{name} expected {sites}, got {actual} with {binary}")
+    print(f"Closure globals passed {count}/{count} {mode} cases")
+
+
+if __name__ == "__main__":
+    main()

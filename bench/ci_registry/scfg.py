@@ -10,6 +10,7 @@ def suites(c):
         ("test_scfg_captures", c.pair),
         ("test_scfg_close_projection", c.sh),
         ("test_scfg_closure_call_capture", c.pair),
+        ("test_scfg_closure_globals", c.sh),
         ("test_scfg_closure_inputs", c.pair),
         ("test_scfg_closure_owners", c.pair),
         ("test_scfg_const", c.pair),
