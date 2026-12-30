@@ -146,13 +146,27 @@ class EstablishedWindowTest(unittest.TestCase):
             log = out / "samples.ndjson"
             log.write_text(json.dumps(sample) + "\n")
             self.assertEqual(verify_rows(out, cfg, manifest, [job], full=True), [sample])
+            with patch.object(gzip, "decompress", wraps=gzip.decompress) as unpack:
+                replay, = verify_rows(out, cfg, manifest, [job], full=True, after_first_replies=True)
+                unpack.assert_called_once_with(compressed)
+            self.assertEqual(replay, dict(sample, p999_requests=1, p999_with_setup=0, p999_after_first_replies_us=None))
+            raw_file(out, 0).write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "raw CSV changed"):
+                verify_rows(out, cfg, manifest, [job], full=True, after_first_replies=True)
+            raw_file(out, 0).write_bytes(compressed)
             forgotten = {key: value for key, value in cfg.items() if key != "window_ms"}
             with self.assertRaisesRegex(ValueError, "window setting changed"):
                 verify_rows(out, forgotten, manifest, [job], full=True)
-            sample["established_window"]["starts"] += 1
-            log.write_text(json.dumps(sample) + "\n")
-            with self.assertRaisesRegex(ValueError, "established_window"):
-                verify_rows(out, cfg, manifest, [job], full=True)
+            window = sample["established_window"]
+            starts = window["starts"]
+            for change, message in ((dict(id=[False, *job[1:]]), "sequence"),
+                                    (dict(load_cpus=[True]), "CPU sets"),
+                                    (dict(requests=float(count)), "requests"),
+                                    (dict(established_window=dict(window, starts=float(starts))), "established_window"),
+                                    (dict(established_window=dict(window, starts=starts + 1)), "established_window")):
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                    log.write_text(json.dumps(dict(sample, **change)) + "\n")
+                    verify_rows(out, cfg, manifest, [job], full=True)
 
     def test_failed_window_is_preserved_and_cannot_be_retried(self):
         with TemporaryDirectory() as tmp:

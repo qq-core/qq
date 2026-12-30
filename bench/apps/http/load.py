@@ -29,6 +29,8 @@ PERCENTILES = {"p50": 5000, "p99": 9900, "p99.9": 9990, "p99.99": 9999}
 HEADER = b"request-start,DNS,DNS+dialup,Response-delay,request-duration,bytes,status"
 WINDOW_CLIENT = "oha 1.17.0"
 WINDOW_MIN_STARTS = 10_000
+AFTER_FIRST_REPLIES = "p999_after_first_replies_us"
+MIN_AFTER_FIRST_REPLIES = 10_000
 CLIENT_TIMEOUT_SECONDS = 120
 
 
@@ -195,7 +197,25 @@ class EstablishedWindow:
                     rps=self.completions * 1_000_000_000 / (self.stop - self.first), p999_us=p999)
 
 
-def metrics(data, connections, requests, expected, *, window_ms=None):
+def first_reply_stats(requests, last_reply_ns, cutoff_us):
+    remaining = []
+    tail = connecting = 0
+    for (start, _, dial), duration in requests:
+        if duration * 1e6 >= cutoff_us:
+            tail += 1
+            connecting += dial
+        if start >= last_reply_ns:
+            remaining.append(duration)
+    # Require at least ten observations in the upper 0.1% of the retained requests.
+    count = len(remaining)
+    p999 = None
+    if count >= MIN_AFTER_FIRST_REPLIES:
+        remaining.sort()
+        p999 = remaining[count * PERCENTILES["p99.9"] // 10_000] * 1e6
+    return {AFTER_FIRST_REPLIES: p999, "p999_requests": tail, "p999_with_setup": connecting}
+
+
+def metrics(data, connections, requests, expected, *, window_ms=None, after_first_replies=False):
     lines = data.splitlines()
     require(len(lines) == requests + 1 and lines[0] == HEADER, ("oha CSV", len(lines), requests))
     total = dials = 0
@@ -233,6 +253,9 @@ def metrics(data, connections, requests, expected, *, window_ms=None):
     for size, (frequency, (low, high)) in enumerate(counts, expected.minimum):
         cumulative += frequency
         require(low <= cumulative <= high, ("impossible reply size frequencies", size, cumulative, low, high))
+    if after_first_replies:
+        # The checks below sort both lists independently. Preserve the original pairs for the optional report.
+        recorded = zip(intervals.copy(), latencies.copy(), strict=True)
     verify_connections(intervals, connections)
     span = end - start
     avg = math.fsum(latencies) / span
@@ -248,6 +271,8 @@ def metrics(data, connections, requests, expected, *, window_ms=None):
                   avg_inflight=avg, startup_fraction=1 - after / requests,
                   rps=requests / span, span_s=span, max_dial_ms=max_dial * 1000,
                   after_last_dial=after_dial, csv_sha256=sha256(data).hexdigest())
+    if after_first_replies:
+        result["first_replies"] = first_reply_stats(recorded, last_reply_ns, us["p99.9"])
     if window is not None:
         result["established_window"] = window.result()
     return result

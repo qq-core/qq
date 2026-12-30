@@ -1,13 +1,9 @@
 """Check latency replay and memory reporting."""
-import gzip
-from hashlib import sha256
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 
 from check import ReplySizes
 from load import HEADER, RSS, metrics
-from report import AFTER_FIRST_REPLIES, MIN_AFTER_FIRST_REPLIES, add_after_first_replies, first_reply_stats
+from report import AFTER_FIRST_REPLIES, MIN_AFTER_FIRST_REPLIES
 from report import markdown, summarize
 
 
@@ -44,10 +40,10 @@ class FirstRepliesTest(unittest.TestCase):
     def test_replay_keeps_cutoff_start_and_drain_completions(self):
         count = MIN_AFTER_FIRST_REPLIES + 3
         data = batch(count)
-        sample = metrics(*data)
+        sample = metrics(*data, after_first_replies=True)
         self.assertEqual(sample["after_first_wave"], count)
         self.assertEqual(sample["latency_us"]["p99.9"], 7_812.5)
-        tail = first_reply_stats(data[0], sample["latency_us"]["p99.9"])
+        tail = sample["first_replies"]
         self.assertEqual(tail[AFTER_FIRST_REPLIES], 3_906.25)
         # Thirteen requests tie at the cutoff, including the first connection.
         self.assertEqual((tail["p999_with_setup"], tail["p999_requests"]), (2, 16))
@@ -58,9 +54,9 @@ class FirstRepliesTest(unittest.TestCase):
         rows = []
         for i in range(2):
             data = batch(MIN_AFTER_FIRST_REPLIES, late=i == 1)
-            row = metrics(*data)
+            row = metrics(*data, after_first_replies=True)
             row.update(dict.fromkeys(RSS, 1024))
-            row.update(first_reply_stats(data[0], row["latency_us"]["p99.9"]))
+            row.update(row.pop("first_replies"))
             rows.append(dict(row, id=[i, 2, 1, "qq"]))
         result, = summarize(manifest, cfg, rows, after_first_replies=True)
         self.assertEqual(result["p99.9"]["n"], 2)
@@ -70,28 +66,22 @@ class FirstRepliesTest(unittest.TestCase):
 
     def test_decimal_cutoff_preserves_the_exact_start_and_saved_count(self):
         for count in (9_999, 10_000, 11_000):
-            with self.subTest(count=count), TemporaryDirectory() as temp:
+            with self.subTest(count=count):
                 data = decimal_cutoff_batch(count)
-                sample = metrics(data, 1, count + 1, ReplySizes(count + 1, 1, 1))
+                sizes = ReplySizes(count + 1, 1, 1)
+                sample = metrics(data, 1, count + 1, sizes, after_first_replies=True)
+                details = sample.pop("first_replies")
+                self.assertEqual(sample, metrics(data, 1, count + 1, sizes))
                 self.assertEqual(sample["after_first_wave"], count)
-                # Adding tail statistics must still leave a saved legacy count untouched.
-                sample["after_first_wave"] = count - 1
-                out = Path(temp)
-                compressed = gzip.compress(data, mtime=0)
-                (out / "0000.csv.gz").write_bytes(compressed)
-                sample["raw_sha256"] = sha256(compressed).hexdigest()
-                add_after_first_replies(out, [sample], None)
                 expected = 10.0 if count >= MIN_AFTER_FIRST_REPLIES else None
-                self.assertEqual(sample["p999_after_first_replies_us"], expected)
-                self.assertEqual(sample["after_first_wave"], count - 1)
+                self.assertEqual(details[AFTER_FIRST_REPLIES], expected)
 
-    def test_replay_requires_the_original_csv(self):
-        with TemporaryDirectory() as temp:
-            out = Path(temp)
-            (out / "0000.csv.gz").write_bytes(b"later contents")
-            row = {"after_first_wave": MIN_AFTER_FIRST_REPLIES, "raw_sha256": "0" * 64}
-            with self.assertRaisesRegex(ValueError, "raw CSV changed"):
-                add_after_first_replies(out, [row], None)
+    def test_first_replies_keep_unsorted_start_duration_and_setup_together(self):
+        data, c, count, sizes = batch(MIN_AFTER_FIRST_REPLIES + 3)
+        header, *lines = data.splitlines()
+        reverse = b"\n".join([header, *reversed(lines)])
+        details = metrics(data, c, count, sizes, after_first_replies=True)["first_replies"]
+        self.assertEqual(metrics(reverse, c, count, sizes, after_first_replies=True)["first_replies"], details)
 
 
 class MemoryReportTest(unittest.TestCase):

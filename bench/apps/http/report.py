@@ -1,56 +1,20 @@
 """Verify and summarize a completed Linux qq-http run."""
 
 import argparse
-import gzip
-from hashlib import sha256
 import json
 from pathlib import Path
 from statistics import median, quantiles
 
 from build import digest
 from check import require
-from load import PERCENTILES, RSS, WINDOW_MIN_STARTS, request_times
-from run import (block_size, checkpoint, load_worker_count, raw_file, read, read_settings, schedule, seal, verify,
+from load import AFTER_FIRST_REPLIES, MIN_AFTER_FIRST_REPLIES, PERCENTILES, RSS, WINDOW_MIN_STARTS
+from run import (block_size, load_worker_count, read, read_settings, schedule, seal, verify,
                  verify_controls, verify_rows)
+from apps.flagship import identity_json
 from apps.http import sibling_activity
 from apps.runtime import validate_runtime
 
 PEAK_RSS = ("vmhwm_kib", "peak_kib")
-AFTER_FIRST_REPLIES = "p999_after_first_replies_us"
-MIN_AFTER_FIRST_REPLIES = 10_000
-
-
-def first_reply_stats(data, cutoff_us):
-    requests = []
-    last_first = tail = connecting = 0
-    for line in data.splitlines()[1:]:
-        start, _, dial, _, duration, _, _ = line.split(b",")
-        duration = float(duration)
-        start_ns, duration_ns = request_times(float(start), duration)
-        setup = float(dial) > 0
-        if setup:
-            last_first = max(last_first, start_ns + duration_ns)
-        # Compare in the same units as metrics() and include all ties at the batch cutoff.
-        if duration * 1e6 >= cutoff_us:
-            tail += 1
-            connecting += setup
-        requests.append((start_ns, duration))
-    remaining = [duration for start_ns, duration in requests if start_ns >= last_first]
-    count = len(remaining)
-    # Require at least ten observations in the upper 0.1% of the retained requests.
-    p999 = None
-    if count >= MIN_AFTER_FIRST_REPLIES:
-        remaining.sort()
-        p999 = remaining[count * PERCENTILES["p99.9"] // 10_000] * 1e6
-    return {AFTER_FIRST_REPLIES: p999, "p999_requests": tail, "p999_with_setup": connecting}
-
-
-def add_after_first_replies(out, rows, pause):
-    for index, row in enumerate(rows):
-        checkpoint(pause)
-        compressed = raw_file(out, index).read_bytes()
-        require(sha256(compressed).hexdigest() == row["raw_sha256"], (index, "raw CSV changed"))
-        row.update(first_reply_stats(gzip.decompress(compressed), row["latency_us"]["p99.9"]))
 
 
 def spread(values):
@@ -355,9 +319,10 @@ def main():
         validate_runtime(cfg["runtime"], (*names, "measure", "oha"))
     jobs = list(schedule(names, cfg["connections"], cfg["workers"], cfg["rounds"]))
     final = read(out / "complete.json")
-    require(final == seal(out, len(jobs)), "completion record mismatch")
+    require(identity_json(final) == identity_json(seal(out, len(jobs))), "completion record mismatch")
     controls = verify_controls(out, names, cfg["workers"])
-    rows = verify_rows(out, cfg, manifest, jobs, full=True, pause=args.pause_file)
+    rows = verify_rows(out, cfg, manifest, jobs, full=True, pause=args.pause_file,
+                       after_first_replies=args.after_first_replies)
     isolation = sibling_activity.assess(cfg, rows)
     note = ""
     cpu = "missing"
@@ -370,8 +335,6 @@ def main():
                 parser.exit(2, f"HTTP sibling activity exceeded a limit. {json.dumps(bad, sort_keys=True)}\n")
             cpu = "exceeded"
             note += " This smoke exceeded a limit and is for verification only."
-    if args.after_first_replies:
-        add_after_first_replies(out, rows, args.pause_file)
     require(final == seal(out, len(jobs)), "sample log changed during replay")
     results = list(summarize(manifest, cfg, rows, after_first_replies=args.after_first_replies))
     if args.json:

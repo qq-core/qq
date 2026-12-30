@@ -15,7 +15,7 @@ import shutil
 from tempfile import mkdtemp
 
 from build import LABEL, ROOT, digest, fingerprints, tool, verify_reference_receipts
-from apps.flagship import check_compiler, checkpoint, order, parse_build_json
+from apps.flagship import check_compiler, checkpoint, identity_json, order, parse_build_json
 from apps.http import sibling_activity
 from apps.http.qq_release import verify_build_receipt
 from apps.runtime import capture_runtime
@@ -198,9 +198,10 @@ def record_csv(seen, index, sample):
     require(first == index, (index, "repeated HTTP CSV from batch", first))
 
 
-def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
+def verify_rows(out, cfg, manifest, jobs, *, full, pause=None, after_first_replies=False):
     records = recorded(out)
-    require([tuple(row["id"]) for row in records] == jobs[:len(records)], "sample sequence changed")
+    ids = [row["id"] for row in records]
+    require(identity_json(ids) == identity_json(jobs[:len(records)]), "sample sequence changed")
     if full:
         require(len(jobs) == len(records), "incomplete run")
         require(set(out.glob("*.csv.gz")) == {raw_file(out, i) for i in range(len(jobs))}, "CSV set")
@@ -220,8 +221,8 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
         previous = started
         require(row["binary_sha256"] == manifest["arms"][name]["binary_sha256"], (index, "binary changed"))
         require(row["input_sha256"] == cfg["inputs"][r], (index, "input digest"))
-        require(row["server_cpus"] == hw["server_cpus"][:n] and row["load_cpus"] == hw["load_cpus"], "CPU sets")
-        require(row["requests"] == cfg["requests"] and row["connections"] == c, (index, "load settings"))
+        placement = (hw["server_cpus"][:n], hw["load_cpus"])
+        require(identity_json((row["server_cpus"], row["load_cpus"])) == identity_json(placement), "CPU sets")
         if cfg.get("client_usage"):
             verify_client_usage(row)
         for tag in RSS:
@@ -230,10 +231,13 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
         data = raw_file(out, index).read_bytes()
         require(sha256(data).hexdigest() == row["raw_sha256"], (index, "raw CSV changed"))
         calculated = metrics(gzip.decompress(data), c, cfg["requests"], expected,
-                             window_ms=cfg.get("window_ms"))
+                             window_ms=cfg.get("window_ms"), after_first_replies=after_first_replies)
+        if after_first_replies:
+            # Report-only statistics come from this verified CSV and are absent from the saved measurements.
+            row.update(calculated.pop("first_replies"))
         require(("established_window" in row) == ("window_ms" in cfg), "measurement window setting changed")
         for k, v in calculated.items():
-            require(row[k] == v, (index, k, row[k], v))
+            require(identity_json(row[k]) == identity_json(v), (index, k, row[k], v))
         record_csv(seen, index, calculated)
     for _ in sibling_activity.verify_windows(cfg, records):
         pass
@@ -342,7 +346,8 @@ def main():
         require(settings["oha"]["version"] == WINDOW_CLIENT, f"measurement windows require {WINDOW_CLIENT}")
     if args.resume:
         require(saved.get("runtime") == settings["runtime"], "runtime libraries or launch settings changed")
-        require(dict(saved, load_workers=load_worker_count(saved)) == settings, "run configuration changed")
+        prior = dict(saved, load_workers=load_worker_count(saved))
+        require(identity_json(prior) == identity_json(settings), "run configuration changed")
         settings = saved
         require(not (out / "complete.json").exists(), "run already complete")
     else:
@@ -422,7 +427,8 @@ def main():
     verify(build, manifest, live=True)
     require(digest(oha) == settings["oha"]["sha256"], "load generator changed during run")
     require(settings["build"] == digest(build / "build.json"), "build manifest changed during run")
-    require(read_settings(out) == settings and read(out / "controls.json") == controls, "run inputs changed")
+    require(identity_json(read_settings(out)) == identity_json(settings)
+            and read(out / "controls.json") == controls, "run inputs changed")
     require(seal(out, len(jobs)) == final, "sample log changed during replay")
     save(out / "complete.json", final)
 
