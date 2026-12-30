@@ -73,8 +73,8 @@ _kind(a *Asm, mode uint):
  a.cmp_imm(9, 4); a.b_cc(CC_NE, 2); a.movz(0, 2, 0)
  a.cmp_imm(9, 10); a.b_cc(CC_NE, 2); a.movz(0, 3, 0)
 
-_not_regular(a *Asm,mode uint) uint:
- a.ldr_uoff(9,SP,2,_NAME+mode);a.lsr_imm(9,9,12);a.cmp_imm(9,8)
+_not_regular(a *Asm,off uint) uint:
+ a.ldr_uoff(9,SP,2,off);a.lsr_imm(9,9,12);a.cmp_imm(9,8)
  a.reserve()
 
 _same(a *Asm, mac bool):
@@ -228,8 +228,9 @@ _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  a.mov_reg(20,10);a.lsr_imm(4,1,8)
  // Match the entire operation so action 16 rejects auxiliary bits.
  a.cmp_imm(1,16);links_arg=a.reserve()
+ a.lsr_imm(9,4,31);bad_aux=a.reserve()
+ pair_arg=_action(a,17)
  a.sub_imm(9, 20, 1); a.cmp_imm(9, 11); bad_action = a.reserve()
- a.lsr_imm(9, 4, 31); bad_aux = a.reserve()
  rename_arg = _action(a, 6); same_arg = _action(a, 8); create_arg = _action(a, 9)
  a.cmp_imm(4, 0); bad_aux_zero = a.reserve(); aux_skip = a.reserve()
  a.patch_cc_here(create_arg, CC_EQ)
@@ -249,7 +250,7 @@ _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  a.cmp_imm(0, 0); read_open_err = a.reserve()
  a.str_uoff(0, SP, 8, _OTHER); _sp(a, 1, _NAME)
  _call(a, imps, mac, SYS_FSTAT, "_fstat"); a.cmp_imm(0, 0); read_stat_err = a.reserve()
- read_not_file=_not_regular(a,mode)
+ read_not_file=_not_regular(a,_NAME+mode)
  a.ldr_uoff(0, SP, 8, _OTHER); read_ok = a.reserve()
  a.patch_cc_here(read_stat_err, CC_NE); a.patch_cc_here(read_not_file, CC_NE)
  a.ldr_uoff(0, SP, 8, _OTHER); _call(a, imps, mac, SYS_CLOSE, "_close")
@@ -270,28 +271,41 @@ _emit(a *Asm, imps *Vec<str>, mac bool) uint:
  a.cmp_imm(0, 0); stat_lookup_err = a.reserve()
  _kind(a, mode); kind_done = a.reserve()
 
- a.patch_cc_here(same, CC_EQ)
- a.mov_reg(0, 4); a.add_imm(1, SP, _NAME); _sp(a, 2, _OTHER); a.movz(3, if mac: 0x20 else: 0x100, 0)
- _call(a, imps, mac, SYS_NEWFSTATAT, "_fstatat")
- a.cmp_imm(0, 0); same_lookup_err = a.reserve()
- a.mov_reg(0, 19); a.add_imm(1, SP, _NAME); _call(a, imps, mac, SYS_FSTAT, "_fstat")
- a.cmp_imm(0, 0); same_stat_err = a.reserve()
- _same(a, mac); same_done = a.reserve()
-
- a.patch_cc_here(private_arg,CC_EQ);a.patch_cc_here(links_arg,CC_EQ)
+ a.patch_cc_here(private_arg,CC_EQ);a.patch_cc_here(links_arg,CC_EQ);a.patch_cc_here(pair_arg,CC_EQ)
  // Descriptor-only operations reject the negative AT_FDCWD sentinel.
  bad_handle=a.reserve()
  a.cmp_imm(3, 0); private_name = a.reserve()
  a.cmp_imm(22, 0); private_other = a.reserve()
+ pair=_action(a,17)
  a.mov_reg(0, 19); a.add_imm(1, SP, _NAME); _call(a, imps, mac, SYS_FSTAT, "_fstat")
  a.cmp_imm(0, 0); private_stat_err = a.reserve()
  links=_action(a,16)
  _private(a, imps, mac, mode); private_done = a.reserve()
  a.patch_cc_here(links,CC_EQ)
- links_not_file=_not_regular(a,mode)
+ links_not_file=_not_regular(a,_NAME+mode)
  // st_nlink follows st_mode, both 16-bit on Darwin and 32-bit on Linux arm64.
  width=if mac: 2 else: 4
  a.ldr_uoff(0,SP,width,_NAME+mode+width);links_done=a.reserve()
+
+ a.patch_cc_here(pair,CC_EQ)
+ a.mov_reg(0,4);_sp(a,1,_OTHER);_call(a,imps,mac,SYS_FSTAT,"_fstat")
+ other_done=a.reserve()
+ a.patch_cc_here(same,CC_EQ)
+ a.mov_reg(0,4);a.add_imm(1,SP,_NAME);_sp(a,2,_OTHER)
+ a.movz(3,if mac: 0x20 else: 0x100,0)
+ _call(a,imps,mac,SYS_NEWFSTATAT,"_fstatat")
+ a.patch_b_here(other_done)
+ a.cmp_imm(0,0);same_lookup_err=a.reserve()
+ a.mov_reg(0,19);a.add_imm(1,SP,_NAME);_call(a,imps,mac,SYS_FSTAT,"_fstat")
+ a.cmp_imm(0,0);same_stat_err=a.reserve()
+ // Check both descriptors before testing their types. A successful fstat leaves zero in X0.
+ named=_action(a,8)
+ first_not_file=_not_regular(a,_NAME+mode)
+ other_not_file=_not_regular(a,_OTHER+mode)
+ a.patch_cc_here(named,CC_EQ);_same(a,mac)
+ a.patch_cc_here(first_not_file,CC_NE);a.patch_cc_here(other_not_file,CC_NE)
+ same_done=a.reserve()
+
  a.patch_cc_here(set_private_arg, CC_EQ); a.cmp_imm(22, 0); private_set_other = a.reserve()
  _set_private(a, imps, mac, mode, copy); private_set_done = a.reserve()
 

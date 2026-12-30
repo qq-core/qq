@@ -47,6 +47,11 @@ static uint64_t qq_fs_at(uint64_t f,uint64_t op,uint64_t pp,uint64_t n,uint64_t 
   if(f==UINT64_MAX)return aux?-2:0;
   return f<=INT32_MAX&&fchmod((int)f,(mode_t)aux)==0?0:-2;
  }
+ if(a==17){
+  struct stat x,y;
+  if(n||qn||f>INT32_MAX||aux>INT32_MAX||fstat((int)f,&x)||fstat((int)aux,&y))return -2;
+  return S_ISREG(x.st_mode)&&S_ISREG(y.st_mode)&&x.st_dev==y.st_dev&&x.st_ino==y.st_ino;
+ }
  if(!a||(a>12&&a!=16)||(f!=UINT64_MAX&&f>INT32_MAX)||aux>INT32_MAX)return -2;
  if((aux&&a!=6&&a!=8&&a!=9)||(a==9&&aux>07777)||(a!=6&&qn))return -2;
  int d=f==UINT64_MAX?AT_FDCWD:(int)f;

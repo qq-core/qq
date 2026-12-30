@@ -113,8 +113,8 @@ _file_lock(a *Asm):
  a.patch_j_here(try_done);a.patch_j_here(success_done);a.patch_j_here(bad_done)
  a.ld(S1,SP,16);a.ld(RA,SP,24);a.addi(SP,SP,32);a.ret()
 
-_not_regular(a *Asm) uint:
- a.lhu(T0,SP,(_STAT+STAT_MODE_OFF) as int);a.srli(T0,T0,12)
+_not_regular(a *Asm,off uint) uint:
+ a.lhu(T0,SP,(off+STAT_MODE_OFF) as int);a.srli(T0,T0,12)
  a.li(T1,8);a.b_fwd(BR_NE,T0,T1)
 
 _platform_probe(a *Asm) uses alloc:
@@ -151,13 +151,14 @@ pkg emit_linux(a *Asm) uint uses alloc:
  a.mv(A6, A5); a.sd(A4, SP, 8)
  a.li(T0, -1 as uint); current = a.b_fwd(BR_EQ, A0, T0)
  a.srli(T0,A0,31);bad_fd=a.b_fwd(BR_NE,T0,ZERO)
- // Only an exact 16 on a real descriptor can bypass the path dispatch.
+ // Link count requires a real descriptor and rejects auxiliary bits.
  a.li(T0,16);links_arg=a.b_fwd(BR_EQ,A1,T0);valid=a.j_fwd()
  a.patch_j_here(current); a.li(A0, -100 as uint)
  a.patch_j_here(valid); a.mv(A5, A0)
  a.srli(T6,A1,8)
+ a.li(T0,0x7fffffff);bad_aux_hi=a.b_fwd(BR_LTU,T0,T6)
+ pair_arg=_action(a,17)
  a.addi(T0, T5, -1); a.sltiu(T0, T0, 12); bad_action = a.b_fwd(BR_EQ, T0, ZERO)
- a.li(T0, 0x7fffffff); bad_aux_hi = a.b_fwd(BR_LTU, T0, T6)
  rename_aux = _action(a, 6); same_aux = _action(a, 8); create_aux = _action(a, 9)
  a.li(T0, 0); bad_aux_zero = a.b_fwd(BR_NE, T6, T0); aux_skip = a.j_fwd()
  a.patch_j_here(create_aux)
@@ -180,7 +181,7 @@ pkg emit_linux(a *Asm) uint uses alloc:
  a.patch_j_here(read_action); open_err = a.b_fwd(BR_LT, A0, ZERO)
  a.sd(A0, SP, _SAVED as int); _sp(a, A1, _STAT); syscall(a, SYS_FSTAT)
  read_stat_err = a.b_fwd(BR_NE, A0, ZERO)
- not_file=_not_regular(a)
+ not_file=_not_regular(a,_STAT)
  a.ld(A0, SP, _SAVED as int); read_ok = a.j_fwd()
  a.patch_j_here(read_stat_err); a.patch_j_here(not_file)
  a.ld(A0, SP, _SAVED as int); syscall(a, SYS_CLOSE); a.li(A0, -2 as uint); read_rejected = a.j_fwd()
@@ -199,11 +200,21 @@ pkg emit_linux(a *Asm) uint uses alloc:
  _sp(a, A2, _OTHER); a.li(A3, 0x100); syscall(a, SYS_NEWFSTATAT)
  stat_err = a.b_fwd(BR_NE, A0, ZERO); _kind(a); kind_done = a.j_fwd()
 
+ // A descriptor pair has no path and cannot use the current directory sentinel.
+ a.patch_j_here(pair_arg)
+ pair_cwd=a.b_fwd(BR_LT,A5,ZERO)
+ a.or_(T0,A3,A6);pair_name=a.b_fwd(BR_NE,T0,ZERO)
  a.patch_j_here(same); a.mv(A0, A5); _sp(a, A1, _STAT); syscall(a, SYS_FSTAT)
  same_src_err = a.b_fwd(BR_NE, A0, ZERO)
- a.mv(A0, T6); a.addi(A1, SP, _NAME as int)
+ a.mv(A0,T6);by_name=_action(a,8)
+ _sp(a,A1,_OTHER);syscall(a,SYS_FSTAT);pair_err=a.b_fwd(BR_NE,A0,ZERO)
+ // Report either stat error before returning false for a non-regular file.
+ src_other=_not_regular(a,_STAT);dst_other=_not_regular(a,_OTHER);compare=a.j_fwd()
+ a.patch_j_here(by_name);a.addi(A1,SP,_NAME as int)
  _sp(a, A2, _OTHER); a.li(A3, 0x100); syscall(a, SYS_NEWFSTATAT)
- same_dst_err = a.b_fwd(BR_NE, A0, ZERO); _same(a); same_done = a.j_fwd()
+ same_dst_err=a.b_fwd(BR_NE,A0,ZERO)
+ a.patch_j_here(compare);_same(a)
+ a.patch_j_here(src_other);a.patch_j_here(dst_other);same_done=a.j_fwd()
 
  // The private directory and regular file link checks share a descriptor-only fstat.
  a.patch_j_here(private_arg); bad_private = a.b_fwd(BR_NE, T6, ZERO)
@@ -213,7 +224,7 @@ pkg emit_linux(a *Asm) uint uses alloc:
  private_stat_err = a.b_fwd(BR_NE, A0, ZERO)
  links=_action(a,16)
  _private(a); private_done = a.j_fwd()
- a.patch_j_here(links);links_not_file=_not_regular(a)
+ a.patch_j_here(links);links_not_file=_not_regular(a,_STAT)
  // Linux RV64 st_nlink is an unsigned int immediately after st_mode.
  a.load_sz(A0,SP,(_STAT+20) as int,4,false);links_done=a.j_fwd()
  a.patch_j_here(set_private_arg); bad_set_other = a.b_fwd(BR_NE, A6, ZERO)
@@ -253,6 +264,7 @@ pkg emit_linux(a *Asm) uint uses alloc:
 
  a.patch_j_here(bad_fd); a.patch_j_here(bad_action); a.patch_j_here(bad_aux_hi)
  a.patch_j_here(bad_aux_zero); a.patch_j_here(bad_mode); a.patch_j_here(bad_other)
+ a.patch_j_here(pair_cwd);a.patch_j_here(pair_name);a.patch_j_here(pair_err)
  a.patch_j_here(links_not_file)
  a.patch_j_here(bad_path); a.patch_j_here(bad_other_path)
  a.patch_j_here(bad_private); a.patch_j_here(bad_private_name); a.patch_j_here(bad_private_other)

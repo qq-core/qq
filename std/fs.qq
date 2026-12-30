@@ -219,6 +219,15 @@ File.link_count() uint!io|unsupported uses io:
   fs_at.supported() else unsupported
   fail io
  count as uint
+/// Reports whether two open descriptors refer to the same regular file, including hard links.
+/// Linux and macOS accept standard streams too. Pipes, devices and directories return false.
+same_regular_file(a,b int) bool!io|unsupported uses io:
+ a>=0&&b>=0&&a<=0x7fff_ffff&&b<=0x7fff_ffff else io
+ same=sys_fs_at(a,17|((b as uint)<<8),"","")
+ if same<0:
+  fs_at.supported() else unsupported
+  fail io
+ same==1
 /// Follows symlinks and reads metadata without reading file contents. WASI uses paths relative to preopened directory 3.
 stat(path str) Stat!io uses io:
  fs_ops.ok_path(path) else io

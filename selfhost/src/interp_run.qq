@@ -39,6 +39,8 @@ pkg once(sm *tys.Sema,entry uint,argv const []str,release,redirect bool,sched_se
   return RunRes{code=TRAP_MEM bt=vec.new<Frame>() stdout=str.buf_new() stderr=str.buf_new()}
  cached=if bm=bitmap: bm.replace(vec.new<byte>()) else: vec.new<byte>()
  vm=vm_new_with_bitmap(sm,argv,true,cached)
+ // A run with several schedules captures output but still reads stdin.
+ vm.host_stdin=!redirect&&!sm.fns[entry].is_test
  vm.redirect=redirect;vm.release=release
  vm.sched_seed=sched_seed;vm.trace=trace_ptr;vm.stream=stream
  if probes=coverage: vm.coverage=probes.replace(interp_cov.empty_session())

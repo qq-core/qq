@@ -324,6 +324,12 @@ def exercise_link_count(prefix, folder, mode, settings=None):
     with path.open("rb") as witness:
         before, data = os.fstat(witness.fileno()), witness.read()
         witness.seek(0)
+        if mode == "linked":
+            with alias.open("ab") as out:
+                child = subprocess.run([*prefix, "streams"], cwd=folder, env=settings, stdin=witness,
+                                       stdout=out, stderr=subprocess.PIPE, timeout=20)
+            if child.returncode or child.stderr or witness.tell():
+                raise RuntimeError(f"descriptor comparison failed ({child.returncode})")
         run = command([*prefix, mode], folder, settings)
         after = os.fstat(witness.fileno())
         intact = (before.st_mode == after.st_mode and before.st_mtime_ns == after.st_mtime_ns
@@ -340,7 +346,48 @@ def exercise_link_count(prefix, folder, mode, settings=None):
         raise RuntimeError(f"{mode} link count changed file contents, metadata or names")
 
 
+def check_captured_input(qq: Path, work: Path, settings: dict, stage0: bool) -> None:
+    source = work / "captured.qq"
+    source.write_text("""\
+import std/fs
+import std/io
+
+test "captured input has no host descriptor":
+ _=fs.same_regular_file(0,0) !io {return} !unsupported {assert(false);return}
+ assert(false)
+
+test "captured input cannot consume bytes":
+ b byte[1]
+ n=io.read_stdin_bytes(b[..]) !read: 2
+ assert(n==2)
+
+main() int uses io:
+ if !fs.same_regular_file(0,0)?: return 1
+ b byte[1]
+ n=io.read_stdin_bytes(b[..]) !read: return 2
+ if n!=1||b[0]!='i': return 3
+ 0
+""")
+    def invoke(action, flags, consumed):
+        with tempfile.TemporaryFile(dir=work) as stdin:
+            stdin.write(b"input")
+            stdin.seek(0)
+            result = subprocess.run([qq, action, "-t", "interp", *flags, source], cwd=work, env=settings,
+                                    stdin=stdin, capture_output=True, timeout=20)
+            if result.returncode or result.stderr or stdin.tell() != consumed:
+                raise RuntimeError(f"unexpected stdin state or exit with {action} {flags}: {result}")
+            return result.stdout
+
+    invoke("run", [] if stage0 else ["--interleave=2"], 1)
+    text = invoke("test", [], 0)
+    report = json.loads(invoke("test", ["--json"], 0))
+    if b"2 passed, 0 failed" not in text or report["passed"] != 2:
+        raise RuntimeError("missing captured input tests")
+
+
 def check_link_count(qq: Path, work: Path, settings: dict, targets: list[str], stage0: bool) -> None:
+    if "interp" in targets:
+        check_captured_input(qq, work, settings, stage0)
     effect = work / "link_effect.qq"
     effect.write_text("import std/fs\nquery(f *fs.File) uint!io|unsupported: f.link_count()?\n")
     check = command([qq, "check", "--json", effect], work, settings)

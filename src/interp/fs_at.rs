@@ -52,6 +52,13 @@ impl Vm<'_> {
             return Some(result as u64);
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if a[1] & 255 == 17 {
+            let result = if name.is_empty() && other.is_empty() {
+                unix::regular_pair(self, a[0] as i64, (a[1] >> 8) as i64).map_or(-2, i64::from)
+            } else { -2 };
+            return Some(result as u64);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let result = unix::call(&mut self.files, a[0] as i64, a[1], &self.mem[name], &self.mem[other]);
         #[cfg(windows)]
         let result = windows(self.files.get(&(a[0] as i64)), a[1], &self.mem[name], &self.mem[other]);
@@ -156,6 +163,11 @@ mod unix {
     // Darwin has no O_PATH. Inspect the entry without requiring read access or following a link.
     #[cfg(target_os = "macos")]
     fn entry_stat(dir: i32, name: &CStr) -> io::Result<(u32, u64, u64)> {
+        darwin_stat(dir, Some(name))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn darwin_stat(dir: i32, name: Option<&CStr>) -> io::Result<(u32, u64, u64)> {
         // The Darwin INODE64 ABI starts with these four fields on both arm64 and x86_64.
         #[repr(C)]
         #[derive(Default)]
@@ -175,12 +187,19 @@ mod unix {
         };
         const AT_SYMLINK_NOFOLLOW: c_int = 0x20;
         unsafe extern "C" {
+            #[cfg_attr(target_arch = "x86_64", link_name = "fstat$INODE64")]
+            fn fstat(fd: c_int, st: *mut DarwinStat) -> c_int;
             #[cfg_attr(target_arch = "x86_64", link_name = "fstatat$INODE64")]
             fn fstatat(dir: c_int, path: *const c_char, st: *mut DarwinStat, flags: c_int) -> c_int;
         }
         let mut st = DarwinStat::default();
-        // SAFETY: name is live and st has the size and alignment of the native struct stat.
-        let rc = unsafe { fstatat(dir, name.as_ptr(), &mut st, AT_SYMLINK_NOFOLLOW) };
+        // SAFETY: st matches the native struct stat and any name stays live through the call.
+        let rc = unsafe {
+            match name {
+                Some(n) => fstatat(dir, n.as_ptr(), &mut st, AT_SYMLINK_NOFOLLOW),
+                None => fstat(dir, &mut st),
+            }
+        };
         if rc != 0 { return Err(io::Error::last_os_error()); }
         Ok((u32::from(st.mode), st.dev as u64, st.ino))
     }
@@ -209,6 +228,62 @@ mod unix {
         };
         // SAFETY: the only stream owner closes it exactly once on EOF, limit or error.
         (unsafe { closedir(stream) } == 0 && ok).then_some(())
+    }
+
+    // Duplicating a stream needs a spare descriptor. Closing the copy can release byte-range locks.
+    #[cfg(target_os = "linux")]
+    fn stream_stat(fd: i32) -> io::Result<(u32, u64, u64)> {
+        // Linux uses different stat layouts on x86-64 and the generic 64-bit ABI.
+        if !cfg!(all(target_pointer_width = "64", any(
+            target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64"
+        ))) {
+            let m = std::fs::metadata(format!("/proc/self/fd/{fd}"))?;
+            return Ok((m.mode(), m.dev(), m.ino()));
+        }
+        #[repr(C)]
+        #[derive(Default)]
+        struct LinuxStat {
+            dev: u64,
+            ino: u64,
+            #[cfg(target_arch = "x86_64")]
+            _nlink: u64,
+            mode: u32,
+            #[cfg(target_arch = "x86_64")]
+            _rest: [u64; 14],
+            #[cfg(not(target_arch = "x86_64"))]
+            _rest: [u64; 13],
+        }
+        #[cfg(target_pointer_width = "64")]
+        const _: () = {
+            let x64 = cfg!(target_arch = "x86_64");
+            assert!(size_of::<LinuxStat>() == if x64 { 144 } else { 128 });
+            assert!(std::mem::offset_of!(LinuxStat, mode) == if x64 { 24 } else { 16 });
+        };
+        unsafe extern "C" {
+            fn fstat(fd: c_int, st: *mut LinuxStat) -> c_int;
+        }
+        let mut st = LinuxStat::default();
+        // SAFETY: fd is a standard stream and the checked layout matches the host stat buffer.
+        if unsafe { fstat(fd, &mut st) } != 0 { return Err(io::Error::last_os_error()); }
+        Ok((st.mode, st.dev, st.ino))
+    }
+
+    pub(super) fn regular_pair(vm: &super::Vm<'_>, a: i64, b: i64) -> Option<bool> {
+        let identity = |id| -> io::Result<Option<(u64, u64)>> {
+            if let Some(file) = vm.files.get(&id) {
+                let m = file.metadata()?;
+                return Ok(m.is_file().then_some((m.dev(), m.ino())));
+            }
+            if vm.socks.contains_key(&id) { return Ok(None); }
+            if !vm.stream || !(0..=2).contains(&id) { return Err(io::ErrorKind::InvalidInput.into()); }
+            #[cfg(target_os = "macos")]
+            let (mode, dev, ino) = darwin_stat(id as i32, None)?;
+            #[cfg(target_os = "linux")]
+            let (mode, dev, ino) = stream_stat(id as i32)?;
+            Ok((mode & 0o170000 == 0o100000).then_some((dev, ino)))
+        };
+        let (x, y) = (identity(a).ok()?, identity(b).ok()?);
+        Some(x.is_some() && x == y)
     }
 
     pub(super) fn call(files: &mut HashMap<i64, File>, guest: i64, op: u64, name: &[u8], other: &[u8]) -> i64 {

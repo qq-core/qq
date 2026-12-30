@@ -86,8 +86,8 @@ _file_lock(a *Asm):
  a.patch_here(bad_path);a.patch_here(bad_fd_lo);a.patch_here(bad_fd_hi)
  a.mov_ri64(RAX,(-2 as uint));a.ret_()
 
-_not_regular(a *Asm) uint:
- a.load(R8,RSP,560+24,4);a.shr_i(R8,12);a.cmp_i(R8,8)
+_not_regular(a *Asm,off int) uint:
+ a.load(R8,RSP,off+24,4);a.shr_i(R8,12);a.cmp_i(R8,8)
  a.jcc_rel32(CC_NE)
 
 // Platform requests do not enter the path operations below.
@@ -132,15 +132,16 @@ pkg emit_linux(a *Asm,h *x64_heap_frames.Heap) uint uses alloc:
  a.cmp_i(R12,-1); cwd=a.jcc_rel32(CC_E)
  a.cmp_i(R12,0); bad_fd=a.jcc_rel32(CC_L)
  a.cmp_i(R12,0x7fffffff); bad_fd_hi=a.jcc_rel32(CC_A)
- // Only an exact 16 on a real descriptor can bypass the path dispatch.
+ // Link count requires a real descriptor and rejects auxiliary bits.
  a.cmp_i(RSI,16);links_arg=a.jcc_rel32(CC_E)
  ok_fd=a.jmp_rel32()
  a.patch_here(cwd); a.mov_ri64(R12,_AT_FDCWD)
  a.patch_here(ok_fd)
  a.mov_rr(R13,RSI); a.shr_i(R13,8)
+ a.cmp_i(R13,0x7fffffff);bad_aux_hi=a.jcc_rel32(CC_A)
+ a.cmp_i(RBX,17);pair_arg=a.jcc_rel32(CC_E)
  a.cmp_i(RBX,1); bad_action=a.jcc_rel32(CC_B)
  a.cmp_i(RBX,12); bad_action_hi=a.jcc_rel32(CC_A)
- a.cmp_i(R13,0x7fffffff); bad_aux_hi=a.jcc_rel32(CC_A)
  a.cmp_i(RBX,6); aux_ok=a.jcc_rel32(CC_E)
  a.cmp_i(RBX,8); aux_ok8=a.jcc_rel32(CC_E)
  a.cmp_i(RBX,9); aux_ok9=a.jcc_rel32(CC_E)
@@ -179,7 +180,7 @@ pkg emit_linux(a *Asm,h *x64_heap_frames.Heap) uint uses alloc:
  a.cmp_i(RAX,0); read_open_err=a.jcc_rel32(CC_S); a.store(RSP,544,RAX,8)
  a.mov_rr(RDI,RAX); a.lea(RSI,RSP,560); _sys(a,_SYS_FSTAT)
  a.cmp_i(RAX,0); read_stat_err=a.jcc_rel32(CC_S)
- read_not_file=_not_regular(a)
+ read_not_file=_not_regular(a,560)
  a.load(RAX,RSP,544,8); opened2=a.jmp_rel32()
  a.patch_here(read_open_err); read_failed=a.jmp_rel32()
  a.patch_here(read_stat_err); a.patch_here(read_not_file)
@@ -212,15 +213,26 @@ pkg emit_linux(a *Asm,h *x64_heap_frames.Heap) uint uses alloc:
  a.mov_ri64(RDX,_O_NOFOLLOW|_O_CLOEXEC|0xc1); a.mov_rr(R10,R13)
  _sys(a,_SYS_OPENAT); create_done=a.jmp_rel32()
 
- // The destination is relative to its pinned parent in R13.
+ // A descriptor pair has no path and cannot use the current directory sentinel.
+ a.patch_here(pair_arg)
+ a.test_(R12,R12);pair_cwd=a.jcc_rel32(CC_S)
+ a.or_(RCX,R9);pair_name=a.jcc_rel32(CC_NE)
  a.patch_here(same_arg)
  a.mov_rr(RDI,R12); a.lea(RSI,RSP,560); _sys(a,_SYS_FSTAT); a.cmp_i(RAX,0)
  same_src_err=a.jcc_rel32(CC_S)
- a.mov_rr(RDI,R13); a.lea(RSI,RSP,32); a.lea(RDX,RSP,704); a.mov_ri64(R10,_AT_NOFOLLOW)
+ a.mov_rr(RDI,R13);a.cmp_i(RBX,8);by_name=a.jcc_rel32(CC_E)
+ a.lea(RSI,RSP,704);_sys(a,_SYS_FSTAT)
+ a.cmp_i(RAX,0);pair_err=a.jcc_rel32(CC_S)
+ // Report either stat error before returning false for a non-regular file.
+ src_other=_not_regular(a,560);dst_other=_not_regular(a,704);compare=a.jmp_rel32()
+ a.patch_here(by_name)
+ a.lea(RSI,RSP,32);a.lea(RDX,RSP,704);a.mov_ri64(R10,_AT_NOFOLLOW)
  _sys(a,_SYS_NEWFSTATAT); a.cmp_i(RAX,0); same_dst_err=a.jcc_rel32(CC_S)
+ a.patch_here(compare)
  a.load(R8,RSP,560,8); a.load(R9,RSP,704,8); a.cmp(R8,R9); same_no=a.jcc_rel32(CC_NE)
  a.load(R8,RSP,568,8); a.load(R9,RSP,712,8); a.cmp(R8,R9); same_no2=a.jcc_rel32(CC_NE)
  a.mov_ri64(RAX,1); same_done=a.jmp_rel32()
+ a.patch_here(src_other);a.patch_here(dst_other)
  a.patch_here(same_no); a.patch_here(same_no2); a.mov_ri64(RAX,0); same_done2=a.jmp_rel32()
 
  // The private directory and regular file link checks share a descriptor-only fstat.
@@ -234,7 +246,7 @@ pkg emit_linux(a *Asm,h *x64_heap_frames.Heap) uint uses alloc:
  a.load(R8,RSP,560+24,4); a.mov_rr(R9,R8); a.and_i(R9,0xf000); a.cmp_i(R9,0x4000); private_type_no=a.jcc_rel32(CC_NE)
  a.and_i(R8,0xffff); a.cmp_i(R8,0x41c0); private_mode_no=a.jcc_rel32(CC_NE)
  a.mov_ri64(RAX,1); private_done=a.jmp_rel32()
- a.patch_here(links);links_not_file=_not_regular(a)
+ a.patch_here(links);links_not_file=_not_regular(a,560)
  // Linux x86-64 st_nlink is an unsigned long before st_mode.
  a.load(RAX,RSP,560+16,8);links_done=a.jmp_rel32()
  a.patch_here(set_private)
@@ -251,14 +263,13 @@ pkg emit_linux(a *Asm,h *x64_heap_frames.Heap) uint uses alloc:
  a.patch_here(private_set_open); a.mov_ri64(RAX,(-2 as uint)); private_set_open_failed=a.jmp_rel32()
  a.patch_here(private_set_stat); a.patch_here(private_set_owner); a.patch_here(private_set_type)
  a.load(RDI,RSP,544,8); _sys(a,_SYS_CLOSE); a.mov_ri64(RAX,(-2 as uint)); private_set_failed=a.jmp_rel32()
- a.patch_here(private_set_path); a.patch_here(private_set_other); a.mov_ri64(RAX,(-2 as uint)); private_set_invalid=a.jmp_rel32()
  a.patch_here(private_no); a.patch_here(private_mode_no); a.patch_here(private_type_no); a.mov_ri64(RAX,0); private_done2=a.jmp_rel32()
 
  // Normalize syscall errors. Only missing directory/stat entries return -1.
  a.patch_here(opened); a.patch_here(opened_sync); a.patch_here(opened2); a.patch_here(read_failed); a.patch_here(read_rejected); a.patch_here(mkdir_done)
  a.patch_here(unlink_done); a.patch_here(unlink_done2); a.patch_here(rename_done)
  a.patch_here(create_done); a.patch_here(stat_err)
- a.patch_here(private_set_done); a.patch_here(private_set_open_failed); a.patch_here(private_set_failed); a.patch_here(private_set_invalid)
+ a.patch_here(private_set_done);a.patch_here(private_set_open_failed);a.patch_here(private_set_failed)
  a.patch_here(links_done)
  a.cmp_i(RAX,0); good=a.jcc_rel32(CC_GE)
  a.cmp_i(RBX,1); map_missing=a.jcc_rel32(CC_E)
@@ -266,6 +277,8 @@ pkg emit_linux(a *Asm,h *x64_heap_frames.Heap) uint uses alloc:
  a.patch_here(map_missing); a.cmp_i(RAX,-2); missing=a.jcc_rel32(CC_E)
  a.patch_here(not_map); a.mov_ri64(RAX,(-2 as uint)); error_done=a.jmp_rel32()
  a.patch_here(missing); a.mov_ri64(RAX,(-1 as uint)); missing_done=a.jmp_rel32()
+ a.patch_here(private_set_path);a.patch_here(private_set_other)
+ a.patch_here(pair_cwd);a.patch_here(pair_name);a.patch_here(pair_err)
  a.patch_here(same_src_err); a.patch_here(same_dst_err)
  a.patch_here(private_stat_err);a.patch_here(links_not_file)
  a.mov_ri64(RAX,(-2 as uint)); hard_done=a.jmp_rel32()

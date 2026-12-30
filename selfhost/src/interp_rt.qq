@@ -27,7 +27,7 @@ struct Vm:
  mem Vec<byte>
  sp, fp, stack_lim, stack_top, hp, heap_start, ro_start, ro_hp, ro_end, call_depth, last_ci, quar_head uint
  tid, sched_seed, mt, borrows, trace, cur_line, tr_trap_fn, tr_trap_line, last_prov, ret_prov uint
- allow_os,redirect,release,used_mt,trap_bt_trunc,tail_ok,stream bool
+ allow_os,redirect,release,used_mt,trap_bt_trunc,tail_ok,stream,host_stdin bool
  sent uint[2]
  steps, max_steps, tail_osp, tail_cb, tc_fid, tc_self, tc_prov, tc_arg_s, tc_arg_n uint
  flow, code, err_tag, ret_val uint
