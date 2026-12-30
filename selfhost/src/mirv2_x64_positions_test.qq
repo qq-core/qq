@@ -87,3 +87,30 @@ _budget(sm *tys.Sema,fid,sites,size uint) uses alloc mem:
 
 test "MirV2 replaces a single checked position loop only within the original budget":
  _positions("n+=1",true,budget=true)
+
+test "MirV2 fits eight positions and the count in a frameless leaf":
+ _layout(r"record(d str,stop,lo,n uint) uint:
+ p0=stop
+ p1=lo
+ p2=stop
+ p3=lo
+ p4=stop
+ p5=lo
+ p6=stop
+ p7=lo
+ for i in lo..stop:
+  if d[i]==47:
+   if n==0: p0=i
+   elif n==1: p1=i
+   elif n==2: p2=i
+   elif n==3: p3=i
+   elif n==4: p4=i
+   elif n==5: p5=i
+   elif n==6: p6=i
+   else: p7=i
+   n+=1
+ n+p0+p1+p2+p3+p4+p5+p6+p7
+main() uses io:
+ f fn(str,uint,uint,uint) uint=record
+ print_u(f(arg(1),arg(2).len,0,~0))
+",true,true)

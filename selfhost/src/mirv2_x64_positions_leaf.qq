@@ -9,7 +9,8 @@ import mirv2_x64_positions: Plan
 import mir_bridge: Body
 import x64_asm.*
 
-_home(i uint) uint: [R8,R9,R10,RBX,R12,R13,R14,R15][i]
+// A frameless leaf can save RBP like the other nonvolatile registers.
+_home(i uint) uint: [R8,R9,R10,RBX,R12,R13,R14,R15,RBP][i]
 
 _seed(a *Asm,m const *ir.Mir,dst,id uint) bool uses alloc:
  while mirv2_native_ssa.word_cast(m,m.code[id]): id=m.code[id].x
@@ -30,8 +31,8 @@ _result(a *Asm,m const *ir.Mir,regs const []uint) bool uses alloc:
  h=m.blocks[1]
  e=h.term.no
  b=m.blocks[e.target]
- if b.term.kind!=ir.RET||b.params>8: return false
- args uint[8]
+ if b.term.kind!=ir.RET||b.params>9: return false
+ args uint[9]
  for j..b.params:
   col=m.args[e.first+j]-h.first
   if col>=regs.len: return false
@@ -64,7 +65,7 @@ pkg emit(m const *ir.Mir,table const *Signatures,fid,size uint,fixes const []Fix
  for i in params.first+1..params.first+params.count:
   if table.param_types[i]!=U64: return none
  p=mir2_positions.plan(m,table,fid,1) else: return none
- if p.filter.view!=0||p.last==0||p.last>=7||m.result!=U64: return none
+ if p.filter.view!=0||p.last==0||p.last>=8||m.result!=U64: return none
  b=m.blocks[0]
  e=b.term.yes
  if b.params>3||b.term.kind!=ir.JUMP||e.target!=1||e.count!=p.last+4: return none
@@ -81,7 +82,7 @@ pkg emit(m const *ir.Mir,table const *Signatures,fid,size uint,fixes const []Fix
   if v.op==ir.VIEW_LEN&&m.code[v.x].op==ir.VIEW_ARG: continue
   if v.op!=ir.ADD: return none
  plan=Plan{needle=p.filter.needle width=p.last+1}
- regs uint[8]
+ regs uint[9]
  regs[p.count]=_home(0)
  use a=Asm{}
  a.begin_fl()
