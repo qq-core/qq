@@ -89,10 +89,12 @@ Db._find_slot(k str,h uint) ?uint:
   i=(i+1) & mask
  none
 
-Db._rehash(min_cap uint) uses alloc:
- nc=if buckets.len==0: 16 elif live_count * 2 < buckets.len: buckets.len else: buckets.len * 2
- need=if live_count * 2 > min_cap: live_count * 2 else: min_cap
- while nc < need: nc*=2
+Db._rehash(extra uint=0) uses alloc:
+ nc=buckets.len
+ nc max=16 // Target half load on a fresh table. Later batches only need to fit below three quarters.
+ while nc/2<live_count||(buckets.len==0&&nc/2<extra)||nc-nc/4-live_count<=extra:
+  if nc>0x7fff_ffff_ffff_ffff: vec.oom()
+  nc*=2
  nb=vec.zeros<uint>(nc)
  mask=nc - 1
  for si..slots.len:
@@ -135,7 +137,7 @@ Db._remove_bucket(k str,h uint) ?uint:
   i=(i+1) & mask
  none
 
-Db._apply_put(k,v str,frame_sz uint) uses alloc:
+Db._apply_put(k,v str,frame_sz uint,remaining uint=1) uses alloc:
  h=_hash_key(k)
  wal_bytes+=frame_sz;_records++
  if si=_find_slot(k,h):
@@ -147,7 +149,7 @@ Db._apply_put(k,v str,frame_sz uint) uses alloc:
    dead_bytes+=old_sz
   return
  // Rebuild the index before making the new slot visible.
- if buckets.len==0||(bucket_fill+1) * 4>=buckets.len * 3: _rehash(16)
+ if bucket_fill+1>=buckets.len-buckets.len/4: _rehash(remaining)
  if si=free_slots.pop():
   if si < slots.len:
    p=&slots[si]
@@ -155,6 +157,7 @@ Db._apply_put(k,v str,frame_sz uint) uses alloc:
    p.hash=h;p.wal_size=frame_sz;p.alive=true
    _insert_bucket(h,si);live_count++
    return
+ if remaining>1&&slots.len==slots.cap: slots.reserve(remaining)
  si=slots.len
  slots.push(_Slot{key=str.buf_from(k),val=str.buf_from(v),hash=h,wal_size=frame_sz,alive=true})
  _insert_bucket(h,si);live_count++
@@ -340,10 +343,7 @@ Db.put_batch(keys,vals const []str)!KvErr uses alloc io:
  wbuf.clear();wbuf.reserve(total_need)
  for i..keys.len: wal.encode_frame(&wbuf,OP_PUT,keys[i],vals[i])
  _append()?
- if buckets.len==0||(bucket_fill+keys.len) * 4>=buckets.len * 3:
-  _rehash((live_count+keys.len) * 2)
- if free_slots.len < keys.len: slots.reserve(keys.len - free_slots.len)
- for i..keys.len: _apply_put(keys[i],vals[i],_FRAME_OVERHEAD+keys[i].len+vals[i].len)
+ for i..keys.len: _apply_put(keys[i],vals[i],_FRAME_OVERHEAD+keys[i].len+vals[i].len,keys.len - i)
 
 const _COMPACT_CHUNK=65_536
 
@@ -409,7 +409,8 @@ Db.compact()!KvErr uses alloc io:
    if p.key.cap>p.key.len: p.key=str.buf_from(p.key.as_str())
    if p.val.cap>p.val.len: p.val=str.buf_from(p.val.as_str())
    ns.push(p)
-  slots.close();slots=ns;free_slots.clear();buckets.clear();_rehash(16)
+  slots.close();slots=ns;free_slots.clear()
+  buckets.clear();_rehash()
  wal_bytes=written;_records=live_count;dead_bytes=0;truncated_tail_bytes=0
 
 /// Appends all live keys starting with `pfx` into `out` in lexicographic order.
@@ -467,6 +468,10 @@ test "overwrites preserve batch order and WAL accounting":
  db=open(wal.as_str())?
  db.put("key","a\x00")?
  initial_wal_bytes=db.stats().wal_bytes
+ n,cap=(db.buckets.len,db.slots.cap)
+ keys=vec.filled<str>(n,"key")
+ db.put_batch(keys[..],keys[..])?
+ assert(db.buckets.len==n&&db.slots.cap==cap)
  db.put_batch(["key","key","key"],["a value wider than the original","","\xff\x00"])?
  live=db.stats()
  assert(live.entries==1&&live.wal_bytes - live.dead_bytes==initial_wal_bytes)
@@ -475,6 +480,6 @@ test "overwrites preserve batch order and WAL accounting":
  reopened=open_strict(wal.as_str())?
  recovered=reopened.stats()
  assert(recovered.entries==1&&recovered.wal_bytes==live.wal_bytes)
- assert(recovered.dead_bytes==live.dead_bytes&&recovered.recovered_frames==4)
+ assert(recovered.dead_bytes==live.dead_bytes&&recovered.recovered_frames==n+4)
  assert((reopened.get("key") ??"missing")=="\xff\x00")
  reopened.close()
