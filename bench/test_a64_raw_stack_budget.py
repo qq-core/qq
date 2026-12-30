@@ -58,7 +58,8 @@ main() uint uses mem:
 """
 
 
-DISPATCH = f"""mut fallback uint=73
+DISPATCH = f"""{MIX}
+mut fallback uint=73
 
 main() uint uses mem state:
  n=load({INPUT:#x} as const *uint)
@@ -68,7 +69,7 @@ main() uint uses mem state:
   2: 8
   3: 71
   4: 6
-  5: 42
+  5: _mix(n,4,n,7,n,6,n,n,n,6,n,1)
   _: fallback
 """
 
@@ -76,6 +77,17 @@ main() uint uses mem state:
 BARRIER = """main() uint uses mmio:
  asm_u32(0xd5033f9f)
  17
+"""
+
+
+WIDE_BYTES = 67808
+WIDE_FRAME = f"""_sample(n uint) uint:
+ values byte[{WIDE_BYTES}]
+ values[0]=41
+ values[{WIDE_BYTES - 1}]=77
+ values[n] as uint
+
+main() uint uses mem: _sample(load({INPUT:#x} as const *uint))
 """
 
 
@@ -175,6 +187,9 @@ def check(compiler, qemu, work, profile, source, inputs):
     if work.name == "dispatch":
         if struct.pack("<I", 0xd61f0220) not in raw:
             raise AssertionError("the fixture must reach the guarded jump table")
+        ordinary_arm, deeper_arm, fallback = samples
+        if deeper_arm <= max(ordinary_arm, fallback):
+            raise AssertionError(f"jump table fixture did not reach a deeper frame: {samples}")
     peak = max(samples)
     if peak <= 0:
         raise AssertionError(samples)
@@ -211,6 +226,7 @@ def check(compiler, qemu, work, profile, source, inputs):
     if (fresh.read_bytes(), receipt.read_bytes()) != (raw, before):
         raise AssertionError("the exact-limit build without a receipt changed outputs")
     print(f"PASS AArch64 QEMU {profile} {work.name}: observed {samples}, enforced {peak} bytes", flush=True)
+    return peak
 
 
 def check_inline(compiler, work, profile):
@@ -260,10 +276,15 @@ def main():
         print("SKIP AArch64 raw stack budget (QEMU or Clang/LLD unavailable)")
         return
     with tempfile.TemporaryDirectory(prefix="qq-a64-stack-") as tmp:
+        root = Path(tmp).resolve()
         for profile in ("debug", "release"):
             for name, source, inputs in cases():
-                check(args.qq.resolve(), qemu, Path(tmp) / profile / name, profile, source, inputs)
-            check_inline(args.qq.resolve(), Path(tmp) / profile / "inline", profile)
+                check(args.qq.resolve(), qemu, root / profile / name, profile, source, inputs)
+            inputs = [(WIDE_BYTES - 1, (b"R", 77)), (WIDE_BYTES, (b"T", 5))]
+            wide = check(args.qq.resolve(), qemu, root / profile / "wide-frame", profile, WIDE_FRAME, inputs)
+            if wide < WIDE_BYTES:
+                raise AssertionError(f"wide frame reported only {wide} bytes")
+            check_inline(args.qq.resolve(), root / profile / "inline", profile)
 
 
 if __name__ == "__main__":

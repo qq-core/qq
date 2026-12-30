@@ -62,6 +62,22 @@ INLINE = """main() uses mem mmio:
 """
 
 
+WIDE_BYTES = 67808
+WIDE_FRAME = f"""_sample(n uint) uint:
+ values byte[{WIDE_BYTES}]
+ values[0]=41
+ values[{WIDE_BYTES - 1}]=77
+ values[n] as uint
+
+main() uses mem mmio:
+ n=load({INPUT:#x} as const *uint)
+ actual=_sample(n)
+ expected=if n==0: 41 elif n=={WIDE_BYTES - 1}: 77 else: 0
+ if actual==expected: store(0x100000 as *word,0x5555)
+ else: store(0x100000 as *word,0x00013333)
+"""
+
+
 def observe(qemu, image, report, work, value):
     trace = work / ("sp-reset.trace" if value is None else f"sp-{value}.trace")
     extent = report["verified_instructions"] * 4
@@ -81,7 +97,7 @@ def observe(qemu, image, report, work, value):
     return TOP - min(p for p in sp if p)
 
 
-def check(compiler, qemu, work, profile, name, program, inputs):
+def check(compiler, qemu, work, profile, name, program, inputs, *, initial_limit=65536):
     work.mkdir(parents=True)
     source = work / f"{name}.qq"
     image, receipt = work / "image.bin", work / "image.json"
@@ -99,9 +115,9 @@ def check(compiler, qemu, work, profile, name, program, inputs):
     check_receipt_schema(ordinary, image, "riscv32-raw", True)
     if ordinary.keys() & STACK_KEYS:
         raise AssertionError(f"stack fields without a limit: {ordinary}")
-    subprocess.run([*verified, "--stack-limit", "65536"], check=True, timeout=60)
+    subprocess.run([*verified, "--stack-limit", str(initial_limit)], check=True, timeout=60)
     report = json.loads(receipt.read_bytes(), object_pairs_hook=unique_fields)
-    check_receipt_schema(report, image, "riscv32-raw", True, stack_limit=65536)
+    check_receipt_schema(report, image, "riscv32-raw", True, stack_limit=initial_limit)
     if image.read_bytes() != raw or {k: v for k, v in report.items() if k not in STACK_KEYS} != ordinary:
         raise AssertionError(f"stack limit changed verification: {report}")
     if report["release"] != (profile == "release") or 4 * report["verified_instructions"] > len(raw):
@@ -134,6 +150,7 @@ def check(compiler, qemu, work, profile, name, program, inputs):
         print(f"PASS RV32 QEMU {profile} {name} peak {peak}, rejected {peak - 1} and preserved both outputs")
     else:
         print(f"PASS RV32 {profile} {name} stack boundary {peak}, QEMU unavailable")
+    return peak
 
 
 def check_inline(compiler, qemu, work, profile):
@@ -166,12 +183,17 @@ def main():
     os.environ["QQ_STD"] = str(ROOT / "std")
     compiler = args.qq.resolve()
     with tempfile.TemporaryDirectory(prefix="qq-rv32-stack-") as temp:
+        root = Path(temp).resolve()
         for profile in ("debug", "release"):
             cases = (("outgoing-args", ARGS, (40, 125)), ("initializer", INIT, (None,)),
                      ("signed-division", DIVISION, (7, (1 << 64) - 13)))
             for name, program, inputs in cases:
-                check(compiler, qemu, Path(temp) / profile / name, profile, name, program, inputs)
-            check_inline(compiler, qemu, Path(temp) / profile / "inline", profile)
+                check(compiler, qemu, root / profile / name, profile, name, program, inputs)
+            wide = check(compiler, qemu, root / profile / "wide-frame", profile,
+                         "wide-frame", WIDE_FRAME, (0, WIDE_BYTES - 1), initial_limit=131072)
+            if wide < WIDE_BYTES:
+                raise AssertionError(f"wide frame reported only {wide} bytes")
+            check_inline(compiler, qemu, root / profile / "inline", profile)
 
 
 if __name__ == "__main__":
