@@ -107,7 +107,7 @@ _library_roots(sm const *Sema,files const *Vec<str>) safety_templates.Library us
  use keys=pool.pool_new()
  use roots=source_path.roots(&keys,files)
  lib=safety_templates.library(sm,&keys,&roots)
- if lib.fids.len==0&&lib.templates.len==0:
+ if lib.fids.len==0&&lib.templates.len==0&&lib.xids.len==0&&lib.gids.len==0:
   ctx const *Ctx=sm.ctx
   for fid,f in sm.fns:
    if f.is_test&&f.file<ctx.files.len&&roots.has(ctx.files[f.file].path): lib.fids.push(fid)

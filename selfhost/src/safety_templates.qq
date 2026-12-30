@@ -8,8 +8,11 @@ struct Library:
  lambdas Vec<Lambda>
  fids, xids, gids Vec<uint>
 
+_entry(ctx const *Ctx,roots const *map.StrMap,file uint,name str) bool:
+ !is_priv(name)&&file<ctx.files.len&&roots.has(ctx.files[file].path)
+
 _export(ctx const *Ctx,roots const *map.StrMap,fd FnDecl) bool:
- !is_priv(fd.name) && !is_priv(fd.recv) && fd.file<ctx.files.len && roots.has(ctx.files[fd.file].path)
+ !is_priv(fd.recv)&&_entry(ctx,roots,fd.file,fd.name)
 
 _add(lib *Library,ctx const *Ctx,t GenTmpl) uses alloc:
  di=ctx.decls[t.decl_idx].a
@@ -64,6 +67,8 @@ pkg library(sm const *Sema,sp *Pool,roots const *map.StrMap) Library uses alloc 
  lib=Library{seen=vec.zeros<bool>(ctx.fndecls.len)}
  for t in sm.gfns: if _export(ctx,roots,ctx.fndecls[ctx.decls[t.decl_idx].a]): _add(&lib,ctx,t)
  for t in sm.gmethods: if _export(ctx,roots,ctx.fndecls[ctx.decls[t.decl_idx].a]): _add(&lib,ctx,t)
+ for xid,x in sm.externs: if _entry(ctx,roots,x.file,x.name): lib.xids.push(xid)
+ for gi,g in sm.globals: if _entry(ctx,roots,g.file,g.name): lib.gids.push(gi)
  if lib.templates.len>0:
   mods=map.str_new(); aliases=map.str_new(); avals=vec.new<str>()
   scope=sym.ref_scope(ctx); hits=vec.new<refs.RefHit>(); calls=vec.new<refs.CalRef>()
