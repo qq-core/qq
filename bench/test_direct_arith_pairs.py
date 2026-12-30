@@ -58,14 +58,14 @@ def expected_output() -> str:
 
 
 def run(command):
-    return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)
+    return subprocess.run(command, cwd=ROOT, capture_output=True, timeout=60)
 
 
 def output(command):
     result = run(command)
     if result.returncode:
         raise ValueError(f"{command!r} exited {result.returncode}: {result.stdout!r} {result.stderr!r}")
-    return result.stdout
+    return result.stdout.decode()
 
 
 def check_output(command, expected, lane):
@@ -73,7 +73,7 @@ def check_output(command, expected, lane):
     if result.returncode or result.stderr:
         raise ValueError(f"{lane} exited {result.returncode} with stderr {result.stderr!r}")
     found = result.stdout.splitlines(keepends=True)
-    wanted = expected.splitlines(keepends=True)
+    wanted = expected.encode().splitlines(keepends=True)
     for line, (a, b) in enumerate(zip_longest(found, wanted), 1):
         if a != b:
             raise ValueError(f"{lane} row {line}: expected {b!r}, got {a!r}")
@@ -82,11 +82,13 @@ def check_output(command, expected, lane):
 def check_traps(command, lane):
     lines = SOURCE.read_text(encoding="utf-8").splitlines()
     for arg, symbol, prefix in TRAPS:
-        line = next(i for i, text in enumerate(lines, 1) if text.lstrip().startswith(prefix))
+        line, = (i for i, text in enumerate(lines, 1) if text.lstrip().startswith(prefix))
+        caller, = (i for i, text in enumerate(lines, 1) if f"={symbol}(" in text and text.endswith(",0)"))
+        expected = (f"qq trap 0x10 (div0)\n  in {symbol} ({SOURCE.name}:{line})\n"
+                    f"  in main ({SOURCE.name}:{caller})\n").encode()
         trap = run([*command, arg])
-        if (trap.returncode != 1 or trap.stdout or "0x10 (div0)" not in trap.stderr
-                or f"in {symbol} ({SOURCE.name}:{line})" not in trap.stderr):
-            raise ValueError(f"{lane} {arg}: expected division trap at {symbol} line {line}, got {trap!r}")
+        if (trap.returncode, trap.stdout, trap.stderr) != (1, b"", expected):
+            raise ValueError(f"{lane} {arg}: expected {expected!r}, got {trap!r}")
 
 
 def check_shape(target, binary):
