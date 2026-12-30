@@ -164,7 +164,8 @@ Queue._sync(need_poll bool) bool uses net io:
   g=_pending-1;item=_groups[g]
   _pending=item.next;_groups[g].dirty=false
   if item.first==0:
-   if item.armed&&!_fallback:
+   // A closed descriptor may now be the signal pipe we just registered.
+   if item.armed&&!_fallback&&item.fd!=_signal_fd:
     r=_control(_DEL,q,0,item.fd)
     if r<0: _fallback=true
    _=_index.remove(item.fd as uint)

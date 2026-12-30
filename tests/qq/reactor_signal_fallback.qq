@@ -2,10 +2,15 @@ import std/net
 import std/signal
 
 main() uses alloc io net sync:
+ spare=net.listen("127.0.0.1",0)?
  use ln=net.listen("127.0.0.1",0)?
  use listener=net.poller()
  listener.add(ln.fd,net.POLL_IN)
+ listener.add(spare.fd,net.POLL_IN)
  if listener.wait(0)?!=0||listener.interrupted() {print_u(97);return}
+ // The signal pipe can reuse this descriptor before the pending removal runs.
+ if !listener.set(1,-1,0) {print_u(96);return}
+ spare.close()
  signal.install() else {print_u(99);return}
  // A zero mask forces poll. The listener already has its own kernel queue.
  use p=net.poller()
