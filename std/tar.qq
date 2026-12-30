@@ -169,7 +169,7 @@ parse(data const []byte,max_entries uint,max_total uint) Archive!badtar|unsafe|l
  parse_str(data,max_entries,max_total)?
 
 /// Safe POSIX ustar archive builder. Call `finish()` to finalize or `close()` to discard.
-struct Writer: buf str.Buf
+@zero_valid struct Writer: buf str.Buf
 
 /// Creates an empty POSIX ustar tar archive writer.
 writer_new() Writer: Writer{}

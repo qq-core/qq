@@ -219,19 +219,19 @@ test "os clock, args, env NUL guard, and exec NUL guard":
 
 test "timed capture checks deadlines and arguments before spawning":
  expired=false
- _=capture_timeout(["qq"],0) !timeout {expired=true;Output{}} !_ {Output{}}
+ _=capture_timeout(["qq"],0) !timeout {expired=true} !_ {assert(false)}
  assert(expired)
  for arg in ["","-c","x\x00y"]:
   invalid=false
-  _=capture_timeout([arg],1) !exec {invalid=true;Output{}} !_ {Output{}}
+  _=capture_timeout([arg],1) !exec {invalid=true} !_ {assert(false)}
   assert(invalid)
 
 test "os home_dir, capture, and exec_output":
  if h=home_dir(): assert(h.len>0)
  a0=[""]
- c_emp=false; _=capture(a0[..0]) !exec { c_emp=true; Output{} } !_ { assert(false); Output{} }; assert(c_emp)
- c_z0=false; _=capture(a0) !exec { c_z0=true; Output{} } !_ { assert(false); Output{} }; assert(c_z0)
- c_nul=false; _=capture(["echo","x\x00y"]) !exec { c_nul=true; Output{} } !_ { assert(false); Output{} }; assert(c_nul)
+ c_emp=false;_=capture(a0[..0]) !exec {c_emp=true} !_ {assert(false)};assert(c_emp)
+ c_z0=false;_=capture(a0) !exec {c_z0=true} !_ {assert(false)};assert(c_z0)
+ c_nul=false;_=capture(["echo","x\x00y"]) !exec {c_nul=true} !_ {assert(false)};assert(c_nul)
  e_nul=false; _=exec_output(["echo\x00bad"]) !exec { e_nul=true; str.buf_new() } !_ { assert(false); str.buf_new() }; assert(e_nul)
  if is_windows():
   wres=capture(["cmd.exe","/c","echo","hello"])?
@@ -249,16 +249,16 @@ test "os home_dir, capture, and exec_output":
   bin=exec_output(["/bin/sh","-c","printf 'a\\0b'"])?
   assert(bin.len==3&&bin[0]=='a'&&bin[1]==0&&bin[2]=='b')
   // Leading dash in argv[0] is rejected cleanly.
-  c_dash=false; _=capture(["-c"]) !exec { c_dash=true; Output{} } !_ { assert(false); Output{} }; assert(c_dash)
+  c_dash=false;_=capture(["-c"]) !exec {c_dash=true} !_ {assert(false)};assert(c_dash)
   // A missing executable fails spawn with `exec`.
-  c_miss=false; _=capture(["/nonexistent_qq_cmd_xyz"]) !exec { c_miss=true; Output{} } !_ { assert(false); Output{} }; assert(c_miss)
+  c_miss=false;_=capture(["/nonexistent_qq_cmd_xyz"]) !exec {c_miss=true} !_ {assert(false)};assert(c_miss)
   // Non-zero exit fails exec_output with `exec`.
   nz=false; _=exec_output(["/bin/sh","-c","printf nope; exit 3"]) !exec { nz=true; str.buf_new() } !_ { assert(false); str.buf_new() }; assert(nz)
   // max_bytes bounds both stdout and stderr cleanly, including zero cap.
   z_ok=capture(["/bin/sh","-c","exit 7"],0)?
   assert(z_ok.code==7&&z_ok.stdout.len==0&&z_ok.stderr.len==0)
-  z_lim=false; _=capture(["/bin/sh","-c","printf x"],0) !limit { z_lim=true; Output{} } !_ { assert(false); Output{} }; assert(z_lim)
+  z_lim=false;_=capture(["/bin/sh","-c","printf x"],0) !limit {z_lim=true} !_ {assert(false)};assert(z_lim)
   ok4=capture(["/bin/sh","-c","printf 1234; printf abcd >&2"],4)?
   assert(ok4.ok()&&ok4.stdout.as_str()=="1234"&&ok4.stderr.as_str()=="abcd")
-  lim_o=false; _=capture(["/bin/sh","-c","printf 12345"],4) !limit { lim_o=true; Output{} } !_ { assert(false); Output{} }; assert(lim_o)
-  lim_e=false; _=capture(["/bin/sh","-c","printf ok; printf 12345 >&2"],4) !limit { lim_e=true; Output{} } !_ { assert(false); Output{} }; assert(lim_e)
+  lim_o=false;_=capture(["/bin/sh","-c","printf 12345"],4) !limit {lim_o=true} !_ {assert(false)};assert(lim_o)
+  lim_e=false;_=capture(["/bin/sh","-c","printf ok; printf 12345 >&2"],4) !limit {lim_e=true} !_ {assert(false)};assert(lim_e)

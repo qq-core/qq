@@ -326,7 +326,7 @@ PollWaker.wake() bool uses io sync:
  reactor.write_wake(if s.tx.open: s.tx.fd else: s.rx.fd,!s.tx.open)
  true
 
-PollWaker._stop() uses io sync: _state.set(_PollWake{})
+PollWaker._stop() uses io sync: _state.set(_PollWake{rx=TcpStream{fd=-1} tx=TcpStream{fd=-1}})
 
 /// Releases this sender. Other senders and the poller stay live.
 PollWaker.close() uses alloc io sync: _state.close()

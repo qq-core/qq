@@ -38,7 +38,7 @@ struct Stat: size uint, mtime int, mode uint
 struct _DirEnt: off, len word, kind byte // Listing buffers are limited to 16 MiB.
 /// Directory listing owning its raw buffer and entry spans.
 /// `kind(i)` is `PK_FILE`, `PK_DIR`, `PK_LINK`, or `PK_OTHER` for an unknown or other kind.
-struct DirList: _raw str.Buf, _entries vec.Vec<_DirEnt>, _root_prefix uint
+@zero_valid struct DirList: _raw str.Buf,_entries vec.Vec<_DirEnt>,_root_prefix uint
 /// Borrowing iterator over `(name, kind)` entries of a `DirList`.
 struct DirIter: _d const *DirList, _i uint
 
