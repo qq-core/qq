@@ -34,7 +34,7 @@ Plan._dll(raw str) uint:
 
 // Exact names in supported system catalogs take precedence over the fallback DLL.
 // An export outside the catalogs needs one unambiguous library name.
-struct Providers: named,custom,sqlite,shell,legacy uint,with_ucrt,win_sqlite bool
+struct Providers: named,custom,sqlite,shell,user32,legacy uint,with_ucrt,win_sqlite bool
 
 _one(old,id uint) uint: if old==ast.NO||old==id: id else: ast.NO-1
 
@@ -67,6 +67,7 @@ Plan._providers(p *Providers,libs const []str):
   if d==_CRT: p.with_ucrt=true
   elif str.eq_ignore_ascii(stem,"msvcrt"): p.legacy=d
   elif str.eq_ignore_ascii(stem,"shlwapi"): p.shell=d
+  elif str.eq_ignore_ascii(stem,"user32"): p.user32=d
   elif d>_CRT:
    p.custom=_one(p.custom,d)
    // Search only application DLLs, using the first spelling on case-sensitive hosts.
@@ -82,6 +83,7 @@ Providers.resolve(n str) uint:
  if pe_exports.bcrypt(n): return _BCRYPT
  if pe_exports.winsock(n): return _WINSOCK
  if shell!=ast.NO&&pe_exports.shell(n): return shell
+ if user32!=ast.NO&&pe_user32_exports.callable(n): return user32
  ucrt=pe_crt_exports.ucrt(n)
  if legacy!=ast.NO&&pe_crt_exports.legacy(n):
   if ucrt&&with_ucrt: return ast.NO
@@ -90,6 +92,7 @@ Providers.resolve(n str) uint:
  if ucrt&&(legacy==ast.NO||with_ucrt): return _CRT
  if custom!=ast.NO: return custom
  if ucrt||(legacy==ast.NO&&pe_crt_exports.legacy(n)): return _CRT_PROVIDER_REQUIRED
+ if named!=ast.NO&&named==user32&&pe_user32_exports.is_data(n): return _NOT_CALLABLE
  if named==_CRT&&pe_crt_exports.ucrt_data(n): return _NOT_CALLABLE
  if named!=ast.NO&&named==legacy&&pe_crt_exports.legacy_data(n): return _NOT_CALLABLE
  named
@@ -190,7 +193,7 @@ _plan(a *Asm,sm *tys.Sema,link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) Plan
  im.dlls.push(Dll{stem="bcrypt" names=bc.take()})
  im.dlls.push(Dll{stem="WS2_32" names=ws.take()})
  im.dlls.push(Dll{stem="ucrtbase"})
- p=Providers{named=ast.NO custom=ast.NO sqlite=ast.NO shell=ast.NO legacy=ast.NO}
+ p=Providers{named=ast.NO custom=ast.NO sqlite=ast.NO shell=ast.NO user32=ast.NO legacy=ast.NO}
  if inputs=link:
   imports=false
   for fx in a.fixes {if fx.kind==FX_EXT {imports=true;break}}

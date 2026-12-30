@@ -168,6 +168,19 @@ def check(qq, cwd, wine):
     if manifest_image != cli_image:
         raise ValueError("root-relative and explicit search differ for the same providers")
     manifest.unlink()
+    # User32 comes from Windows even if the other provider has a search directory.
+    mixed.write_text("extern IsCharAlphaW(ch half) i32\nextern orchard_baskets(rows,per_row i32) i32\n"
+                     "main() int uses mem: (IsCharAlphaW(65)==0||orchard_baskets(7,4)!=31) as int\n",
+                     encoding="ascii")
+    providers = ["-lUser32.dll", "-lorchard.DLL", "-lUSER32"]
+    shared = {**RUNTIME, "user32.dll": ["IsCharAlphaW"], "orchard.dll": ["orchard_baskets"]}
+    explicit = compile_case("user32", providers, input_file=mixed, expected=shared, execute=True)
+    searched = compile_case("user32-search", [f"-L{search}", *providers],
+                            input_file=mixed, expected=shared, execute=True)
+    if explicit != searched:
+        raise ValueError("local DLL search changed the system provider")
+    mixed.write_text("extern gSharedInfo() i32\nmain() int uses mem: gSharedInfo() as int\n", encoding="ascii")
+    compile_case("user32-data", ["-luser32"], input_file=mixed, error="data export 'gSharedInfo' is not callable")
     check_dependency(qq, cwd, settings, (orchard, ledger), compile_case)
     dll(early / orchard.name, {"orchard_other": BASKETS}, 0x180060000)
     compile_case("directory-order", options, error="Windows symbol 'orchard_baskets' is missing")
