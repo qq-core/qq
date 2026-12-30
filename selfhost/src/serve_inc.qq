@@ -84,21 +84,17 @@ Live.close() uses alloc mem:
  tmp.close(); drop_val(&sm)
 
 _same_edges(ctx const *Ctx,tmp *Ctx,refs_mask byte,prelude,fi uint,peers ?const *Vec<str>) bool uses alloc mem:
- m = ctx.mods[fi]; tm = tmp.mods[0]
- if tm.has_pkg != m.has_pkg || !serve_inc_ast.same_imports(ctx, tmp, m, tm): return false
- for i..tm.imp_n: tmp.imports[tm.imp_s + i].target = ctx.imports[m.imp_s + i].target
+ m=ctx.mods[fi]
+ if tmp.mods[0].has_pkg!=m.has_pkg||!serve_inc_ast.same_imports(ctx,tmp,m,tmp.mods[0]): return false
+ start=tmp.mods[0].imp_s
+ for i..m.imp_n: tmp.imports[start+i].target=ctx.imports[m.imp_s+i].target
  // A build already resolved the new graph with the standard loader. The disk
  // reader matched its targets, package origins and implicit peers by identity.
  peer_names=peers else return true
+ tm=tmp.mods[0]
  tm.name = m.name
  if imports.collect_prelude_refs(tmp, tm, refs_mask) != prelude: return false
- use marks = map.str_new(); use miss = map.str_new(); use refs = vec.new<str>()
- ra=query_cache.RefAcc{ctx=tmp rmap=&marks miss=&miss out=&refs gen=1<<32}
- query_cache.collect(&ra, tm, 0, 0, 0)
- peer_refs.prune(&ra, tmp.mods[0], peer_refs.Start{})
- if refs.len != peer_names.len: return false
- for i..peer_names.len: if (*peer_names)[i] != refs[i]: return false
- true
+ query_cache.same_peers(tmp,tm,(*peer_names)[..])
 
 _lookup_test_id(sm const *Sema, mi, tord uint) uint:
  seen = 0

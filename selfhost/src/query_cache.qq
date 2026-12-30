@@ -161,12 +161,7 @@ Plan._replace(ctx *Ctx,src str) bool uses alloc mem io:
   root.imports[i].target=ctx.imports[i].target
  m=root.mods[0]; m.name=ctx.mods[0].name
  if imports.collect_prelude_refs(&root,m,psc.prelude)!=e.prelude: return false
- marks=map.str_new(); miss=map.str_new(); refs=vec.new<str>()
- ra=RefAcc{ctx=&root rmap=&marks miss=&miss out=&refs gen=1<<32}
- collect(&ra,m,0,0,0)
- peer_refs.prune(&ra,root.mods[0],peer_refs.Start{})
- if refs.len!=e.n: return false
- for i..e.n: if names[i]!=refs[i]: return false
+ if !same_peers(&root,m,names[e.first..e.first+e.n]): return false
  same=true
  for f in Counts.fields: if f.ptr(&root).len!=f.get(e.end.counts): same=false
  if same:
@@ -210,14 +205,28 @@ Plan._reshape(ctx,root *Ctx,toks Vec<tok.Tok>,ind Vec<uint>,psc *prs.Scratch) bo
  for i..targets.len: ctx.imports[i].target=targets[i]
  true
 
+// Release borrowed names before replacing any of the parsed tables.
+pkg same_peers(ctx const *Ctx,m Mod,expected const []str) bool uses alloc mem:
+ use marks=map.str_new()
+ use miss=map.str_new()
+ use refs=vec.new<str>()
+ ra=RefAcc{=ctx rmap=&marks miss=&miss out=&refs gen=1<<32}
+ collect(&ra,m,0,0,0)
+ peer_refs.prune(&ra,m,peer_refs.Start{})
+ if refs.len!=expected.len: return false
+ for i,name in expected: if name!=refs[i]: return false
+ true
+
 struct RefAcc:
  ctx const *Ctx
  rmap,miss *map.StrMap
  out *Vec<str>
- gen uint
+ gen,imp_s,imp_n uint
  fm bool
 
 collect(ra *RefAcc, m Mod, pe, ps_s, pp uint) uses alloc mem:
+ ra.imp_s=m.imp_s
+ ra.imp_n=m.imp_n
  en = ra.ctx.exprs.len; done1 = 0
  for ei in pe..en:
   k = ra.ctx.exprs.ptr[ei].kind
@@ -259,23 +268,19 @@ collect(ra *RefAcc, m Mod, pe, ps_s, pp uint) uses alloc mem:
  for si in ps_s..sn:
   if ra.ctx.stmts.ptr[si].kind == SK_DECL { sa = ra.ctx.stmts.ptr[si].a; if sa != NO: _collect_te(ra, sa) }
  for di..m.decl_n { dl = ra.ctx.decls[m.decl_s + di]; _collect_decl(ra, dl) }
- if m.imp_n>0:
-  w=0
-  for j..ra.out.len:
-   r=ra.out[j]
-   if !_is_imported(ra.ctx,m.imp_s,m.imp_n,r) { ra.out[w]=r; w++ }
-  ra.out.truncate(w)
  sort_strs(ra.out)
 
-_is_imported(ctx const *Ctx, imp_s uint, imp_n uint, name str) bool:
- for ii..imp_n:
-  if import_alias(ctx.imports[imp_s + ii])==name: return true
- false
+_mark_import(marks *map.StrMap,imp Import,gen uint) uses alloc:
+ marks.set(import_alias(imp),gen)
 
 // A bare generation marks an unconditional reference. A field-only entry
 // counts unresolved occurrences above gen+1, which means all were shadowed.
 _add_ref_done(ra *RefAcc, s str, field bool) bool uses alloc:
  if s.len == 0 || s == "self": return false
+ // Mark explicit aliases once per module, and only if it has a candidate peer.
+ if ra.imp_n!=0:
+  for i..ra.imp_n: _mark_import(ra.rmap,ra.ctx.imports[ra.imp_s+i],ra.gen)
+  ra.imp_n=0
  n = ra.rmap.get(s) ?? 0
  if n == ra.gen: return true
  if n < ra.gen:
