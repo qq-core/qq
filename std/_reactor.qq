@@ -32,6 +32,10 @@ struct _Group:
 
 _Group.events() uint: (if reads>0: _IN else: 0)|(if writes>0: _OUT else: 0)
 
+_Group._subtract(events uint):
+ if (events&_IN)!=0: reads--
+ if (events&_OUT)!=0: writes--
+
 pkg struct Queue:
  _fds vec.Vec<int>
  _masks,_results,_ready vec.Vec<uint>
@@ -78,7 +82,9 @@ pkg Queue.remove(i uint): _unlink(i,false)
 pkg Queue.disarm(i uint): _unlink(i,true)
 
 Queue._unlink(i uint,may_rearm bool):
- if i>=_fds.len||_fds[i]<0: return
+ if i<_fds.len&&_fds[i]>=0: _detach(i,may_rearm)
+
+Queue._detach(i uint,may_rearm bool):
  link=_links[i];g=link.group
  if link.prev==0:
   _groups[g].first=link.next
@@ -86,24 +92,29 @@ Queue._unlink(i uint,may_rearm bool):
   if link.next==0&&!may_rearm: _groups[g].detached=true
  else: _links[link.prev-1].next=link.next
  if link.next!=0: _links[link.next-1].prev=link.prev
- if (_masks[i]&_IN)!=0: _groups[g].reads--
- if (_masks[i]&_OUT)!=0: _groups[g].writes--
+ _groups[g]._subtract(_masks[i])
  _fds[i]=-1;_masks[i]=0;_results[i]=0
  _change(g)
 
 pkg Queue.set(i uint,fd int,events uint) uses alloc:
  while _fds.len<=i:
   _fds.push(-1);_masks.push(0);_results.push(0);_ready.push(0);_links.push(_Link{})
- // A repeated update of the head slot leaves its descriptor and group order unchanged.
- if fd>=0&&_fds[i]==fd&&_masks[i]==events&&_links[i].prev==0:
+ // Updating the head leaves the group order intact. Other duplicates move to the front.
+ g uint
+ if fd>=0&&_fds[i]==fd&&_links[i].prev==0:
   _results[i]=0
-  return
- _unlink(i,_fds[i]==fd)
- if fd<0: return
- g=_lookup(fd);h=_groups[g].first
- _fds[i]=fd;_masks[i]=events;_links[i]=_Link{next=h group=g}
- if h!=0: _links[h-1].prev=i+1
- _groups[g].first=i+1
+  if _masks[i]==events: return
+  g=_links[i].group
+  _groups[g]._subtract(_masks[i])
+ else:
+  if _fds[i]>=0: _detach(i,false)
+  if fd<0: return
+  g=_lookup(fd)
+  h=_groups[g].first
+  _fds[i]=fd;_links[i]=_Link{next=h group=g}
+  if h!=0: _links[h-1].prev=i+1
+  _groups[g].first=i+1
+ _masks[i]=events
  if (events&_IN)!=0: _groups[g].reads++
  if (events&_OUT)!=0: _groups[g].writes++
  // poll also supports zero masks and reports errors on non-pollable handles.
@@ -142,17 +153,9 @@ pkg shutdown_write(fd int)!net uses net: _control(_SHUTDOWN_WRITE,-1,0,fd)==0 el
 pkg signal_wait_fd() int uses net: _control(_SIGNAL,-1,0,0)
 
 // If a kernel rejects a descriptor, keep poll semantics for the entire set.
-Queue._sync(need_poll bool) bool uses net io:
- if _reset {_release();_reset=false}
+Queue._sync(need_poll bool) uses net io:
  if _serial+_groups.len>0x0fff_ffff: _repair()
- if _signal_fd<0:
-  fd=signal_wait_fd()
-  if fd>=0: _signal_fd=fd
- if !need_poll&&_signal_fd<0: return false
- if _handle==0&&!_fallback:
-  fd=_control(_OPEN,-1,0,0)
-  if fd<0: _fallback=true
-  else: _handle=fd+1
+ if _handle==0&&!_fallback: _open(need_poll)
  q=_handle-1
  if _signal_fd>=0&&_handle>0&&!_signal:
   _signal=_control(_SET,q,_IN,_signal_fd)==0
@@ -184,7 +187,16 @@ Queue._sync(need_poll bool) bool uses net io:
    if r<0: _fallback=true
    else {group.armed=true;group.detached=false}
  if _fallback: _release()
- true
+
+// Before the first wait or after repair, every live group is pending.
+Queue._open(need_poll bool) uses net:
+ if !need_poll:
+  i=_pending
+  while i!=0&&_groups[i-1].first==0: i=_groups[i-1].next
+  if i==0: return
+ fd=_control(_OPEN,-1,0,0)
+ if fd<0: _fallback=true
+ else: _handle=fd+1
 
 Queue._record(i,mask uint):
  if _results[i]==0:
@@ -280,7 +292,19 @@ _remaining_ms(start uint,timeout int) int!net uses io net:
 pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
  for i.._count: _results[_ready[i]]=0
  _count=0;_interrupted=false;_woken=false
- if !_sync(timeout!=0||_fds.len!=0||_wake_fd>=0): return 0
+ if _reset {_release();_reset=false}
+ if _signal_fd<0:
+  fd=signal_wait_fd()
+  if fd>=0: _signal_fd=fd
+ // Disabled slots keep their indices. Apply pending removals before checking for live groups.
+ if timeout==0&&_wake_fd<0&&_signal_fd<0:
+  if _fds.len==0: return 0
+  if _pending!=0: _sync(false)
+  if _index.len==0: return 0
+ else: _sync(true)
+ _wait(timeout,batch)?
+
+Queue._wait(timeout int,batch bool) uint!net uses net io:
  start=if timeout>0&&(!_fallback||!batch): _clock_ns()? else: 0
  if _fallback: return _poll(timeout,timeout,start,batch)?
  buf uint[_BATCH*2]

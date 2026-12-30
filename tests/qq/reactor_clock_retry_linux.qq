@@ -14,11 +14,13 @@ main() int uses alloc io net sync:
  if arg(1)=="zero-wake": return _zero_wait()?
  q=net.poller()
  defer q.close()
+ q.add(-1,net.POLL_IN)
  n=q.wait(60) !net:
   assert(q.ready_at(0)==none&&!q.interrupted())
   assert(q.wait(0)?==0)
   puts("net")
   return 0
- assert(n==0)
+ // Only the timed wait should reach the kernel.
+ assert(n==0&&q.wait(0)?==0)
  puts("timeout")
  0

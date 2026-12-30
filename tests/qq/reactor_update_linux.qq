@@ -30,7 +30,12 @@ main() int uses alloc io net sync:
  use p=net.poller()
  fd=old.fd()
  p.add(fd,net.POLL_IN)
- if p.wait(0)?!=0: return 1
+ // An empty group at the head of the pending list must not hide the live socket.
+ use spare=_socket()?
+ p.add(spare.fd(),net.POLL_OUT)
+ if !p.set(1,-1,0): return 10
+ if !_wake(&old)||old.poll_events(net.POLL_IN,1000)?!=net.POLL_IN: return 11
+ if p.wait(0)?!=1||p.ready_at(0)!=0||p.revents(0)!=net.POLL_IN||p.revents(1)!=0: return 1
  if !p.set(0,fd,net.POLL_OUT)||p.wait(0)?!=1||p.revents(0)!=net.POLL_OUT: return 2
  if !p.set(0,-1,0): return 3
  old.close()
@@ -39,7 +44,7 @@ main() int uses alloc io net sync:
  // Reuse the number before the intervening deletion has reached the kernel.
  if !p.set(0,fd,net.POLL_IN)||p.wait(0)?!=0||p.revents(0)!=0: return 5
  if !_wake(&replacement)||p.wait(1000)?!=1||p.revents(0)!=net.POLL_IN: return 6
- p.add(fd,net.POLL_IN)
+ if !p.set(1,fd,net.POLL_IN): return 12
  if !p.set(0,fd,net.POLL_OUT)||p.wait(0)?!=2: return 7
  if p.revents(0)!=net.POLL_OUT||p.revents(1)!=net.POLL_IN: return 8
  if !p.set(0,-1,0)||!p.set(1,-1,0)||p.wait(0)?!=0: return 9

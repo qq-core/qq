@@ -10,12 +10,19 @@ _fd_count() ?uint uses alloc io:
 main() int uses alloc io net sync:
  p=net.poller()
  open_fds=_fd_count()
- if p.wait(0)?!=0||_fd_count()!=open_fds: return 1
- start=clock_ns()
- ready=p.wait(20)?
- elapsed=clock_ns()-start
- if ready!=0||elapsed<10_000_000: return 2
- p.clear()
- if p.wait(0)?!=0||_fd_count()!=open_fds: return 3
+ // Disable a slot at insertion and another before the first wait. Both keep their indices.
+ for slots..3:
+  if slots>0: p.add(-1,net.POLL_IN)
+  if slots==2:
+   p.add(0,net.POLL_IN)
+   if !p.set(1,-1,0): return 5
+  if p.wait(0)?!=0||_fd_count()!=open_fds: return 1
+  start=clock_ns()
+  ready=p.wait(20)?
+  elapsed=clock_ns()-start
+  if ready!=0||elapsed<10_000_000: return 2
+  if p.len()!=slots||p.revents(0)!=0: return 4
+  p.clear()
+  if p.wait(0)?!=0||_fd_count()!=open_fds: return 3
  p.close()
  0
