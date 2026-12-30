@@ -1,0 +1,43 @@
+import ast
+import chk
+import lex
+import prs
+
+_parse(ctx *ast.Ctx,name,src str) uint uses alloc mem io:
+ file=ctx.files.len
+ ctx.files.push(ast.File{path=name =src})
+ tokens=lex.lex_vec(ctx,file,src)
+ prs.parse_module(ctx,name,file,tokens)
+
+test "shared record equality keeps the declared field and both comparison sites":
+ use ctx=ast.ctx_new()
+ _=_parse(&ctx,"app",r"import row.*
+same(a,b Row<Point>) bool:
+ if a==b: return true
+ !(b!=a)
+main() int:
+ r=Row<Point>{key=42 item=Point{1}}
+ if same(r,r): 0 else: 1
+")
+ row=_parse(&ctx,"row",r"struct Point: x int
+struct Row<T>:
+ key int
+ item T
+")
+ ctx.imports[0].target=row
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ parts=&sm.reach_state.parts
+ assert(parts.eq_end==parts.eq_start+2)
+ sites=0
+ for expr in ctx.exprs:
+  if expr.kind!=ast.EK_CALL: continue
+  fid=sm.einfo[expr.a].r1
+  if fid==parts.eq_start:
+   assert(expr.file==0&&(expr.line==3||expr.line==4))
+   sites|=1<<expr.line
+  elif fid==parts.eq_start+1:
+   assert(expr.file==1&&expr.line==4&&expr.col==2)
+   sites|=1
+ assert(sites==(1|1<<3|1<<4))

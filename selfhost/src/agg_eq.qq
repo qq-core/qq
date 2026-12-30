@@ -107,16 +107,29 @@ _s_if_ret_false(sm *Sema,cond uint) uint uses alloc:
  no=_s_ret_bool(sm,false)
  _s_if(sm,cond,no)
 
+// A shared helper's nested call belongs to the field declaration.
+_field_site(sm const *Sema,a uint) SourceLoc:
+ info=&sm.einfo[a]
+ if info.rk!=RK_FIELD||sm.structs[info.r1].module==NO: return SourceLoc{}
+ decl=&sm.ctx.decls[sm.structs[info.r1].decl_idx]
+ f=&sm.ctx.fields[decl.c+info.r2]
+ SourceLoc{file=decl.file line=f.line col=f.col}
+
+_call(sm *Sema,fid,l,r uint,site SourceLoc) Expr uses alloc:
+ cal=ast.add_e(sm.ctx,Expr{kind=EK_IDENT s=sm.fns[fid].name file=site.file line=site.line col=site.col})
+ sm.einfo.push(ExprInfo{ty=T_BOOL rk=RK_FN r1=fid iface_impl=NO})
+ d=sm.ctx.cargs.len
+ sm.ctx.cargs.push(CallArg{val=l})
+ sm.ctx.cargs.push(CallArg{val=r})
+ Expr{kind=EK_CALL a=cal d=d ival=2 file=site.file line=site.line col=site.col}
+
 _neq_expr(sm *Sema,helpers *map.U64Map,a,b,ty uint) uint uses alloc mem:
- if sm.tys[ty].kind in K_STRUCT,K_ARRAY,K_OPT:
-  cfid=_ensure_helper(sm,helpers,ty)
-  // Append the expression separately from its type info while reading a name from Sema.
-  cal=ast.add_e(sm.ctx,Expr{kind=EK_IDENT s=sm.fns[cfid].name})
-  sm.einfo.push(ExprInfo{ty=T_BOOL rk=RK_FN r1=cfid iface_impl=NO})
-  d=sm.ctx.cargs.len;sm.ctx.cargs.push(CallArg{val=a});sm.ctx.cargs.push(CallArg{val=b})
-  cid=typed.call(sm,cal,d,T_BOOL)
-  return sm.add_typed_expr(Expr{kind=EK_UNARY a=UO_NOT b=cid},ExprInfo{ty=T_BOOL rk=RK_NONE iface_impl=NO})
- typed.binary(sm,BO_NE,a,b,T_BOOL)
+ if !(sm.tys[ty].kind in K_STRUCT,K_ARRAY,K_OPT): return typed.binary(sm,BO_NE,a,b,T_BOOL)
+ fid=_ensure_helper(sm,helpers,ty)
+ site=_field_site(sm,a)
+ call=_call(sm,fid,a,b,site)
+ cid=sm.add_typed_expr(call,ExprInfo{ty=T_BOOL r2=NO ord_n=2 iface_impl=NO})
+ sm.add_typed_expr(Expr{kind=EK_UNARY a=UO_NOT b=cid},ExprInfo{ty=T_BOOL iface_impl=NO})
 
 _ensure_helper(sm *Sema,helpers *map.U64Map,ty uint) uint uses alloc mem:
  if fid=helpers.get(ty): return fid
@@ -204,11 +217,7 @@ pkg materialize(sm *Sema,sites const *Vec<uint>) uses alloc mem:
   if ty==NO||!(sm.tys[ty].kind in K_STRUCT,K_ARRAY,K_OPT): continue
   if sm.is_opt(ty)&&presence(sm.ctx,l,r): continue
   fid=_ensure_helper(sm,&helpers,ty)
-  callee=Expr{kind=EK_IDENT s=sm.fns[fid].name file=site.file line=site.line col=site.col}
-  cal=ast.add_e(sm.ctx,callee)
-  sm.einfo.push(ExprInfo{ty=T_BOOL rk=RK_FN r1=fid iface_impl=NO})
-  d=sm.ctx.cargs.len;sm.ctx.cargs.push(CallArg{val=l});sm.ctx.cargs.push(CallArg{val=r})
-  cex=Expr{kind=EK_CALL a=cal d=d ival=2 file=site.file line=site.line col=site.col}
+  cex=_call(sm,fid,l,r,site)
   cei=ExprInfo{ty=T_BOOL rk=RK_NONE iface_impl=NO ord_s=0 ord_n=2}
   if op==BO_EQ:
    sm.ctx.exprs[eid]=cex;sm.einfo[eid]=cei
