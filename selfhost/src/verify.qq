@@ -245,6 +245,16 @@ pkg ver_run_defers(v *Ver,e *Env,base uint) uses alloc:
   if d.is_use {ver_havoc_mem(v,e);if d.lid < e.nloc: ver_kill_loc(v,e,d.lid,false)}
   else {w=Walk{want_mut=true};mut_blk(v,d.s,d.n,&w,false);ver_havoc_mut(v,e,w)}
 
+// Report IDs cover functions first, then the global declarations in source order.
+_owner(v *Ver) (uint,uint):
+ if v.fid < v.sm.fns.len:
+  f=&v.sm.fns[v.fid]
+  return (f.file,f.module)
+ gi=v.fid - v.sm.fns.len
+ if gi>=v.sm.globals.len: return (NO,NO)
+ g=&v.sm.globals[gi]
+ (g.file,g.module)
+
 pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal,
  anchor uint=NO,can_elide bool=true) uses alloc:
  if v.peek||e.dead: return
@@ -254,28 +264,28 @@ pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal,
   if el&&v.elid[eid]==0 {v.elid[eid]=1;v.elid_trail.push(eid)}
   elif !el {if v.elid[eid]==0: v.elid_trail.push(eid);v.elid[eid]=2}
  if !v.want_obs: return
+ file_id,mi=_owner(v)
  if !v.opts.counts_only:
   origin=if g.gl==GL_BOOL: g.e1 elif kind in OK_DIV,OK_MOD,OK_BOUNDS: eid else: NO
   file=if origin<v.ctx.exprs.len&&v.ctx.exprs[origin].line==ln: v.ctx.exprs[origin].file
-  elif v.fid<v.sm.fns.len: v.sm.fns[v.fid].file else: NO
+  else: file_id
   v.obs.push(Ob{=file name_id=v.fid line=ln kind status=eff detail=if eff==ST_DISPROVED: det else: ""})
  if eff==ST_PROVED: v.proved++
  elif eff==ST_DISPROVED: v.disproved++
  elif eff==ST_UNKNOWN:
   v.unknown++
-  if v.fid < v.sm.fns.len&&v.sm.fns[v.fid].module < v.ctx.mods.len:
-   mi=v.sm.fns[v.fid].module
+  if mi < v.ctx.mods.len:
    if v.ctx.mods[mi].is_std: v.std_unknown++
    elif v.root_mods.len==0||(mi<v.root_mods.len&&v.root_mods[mi]):
     v.root_unknown++
     if v.opts.collect_root_sites:
      x=if anchor!=NO: anchor elif g.gl in GL_BOOL,GL_NZ,GL_BOUNDS: g.e1 else: NO
-     site=verify_sites.location(v.ctx,v.sm.fns[v.fid].file,ln,kind,x,eid)
+     site=verify_sites.location(v.ctx,file_id,ln,kind,x,eid)
      v.root_sites.push(site)
    else: v.dependency_unknown++
   else: v.dependency_unknown++
  else: v.assumed++
- if el: v.elidable++
+ if el&&v.fid < v.sm.fns.len: v.elidable++
  if v.has_smt&&eff!=ST_ASSUMED&&g.gl!=0:
   g.fid=v.fid;g.kind=kind;g.idx=v.smt_idx;v.smt_idx++
   prior=if g.gl==GL_BOUNDS&&v.reads.len > v.read_base: _prior_read(v,g.e1,g.e2) else: NO
@@ -322,8 +332,7 @@ _verify_fn(v *Ver,fid uint,f FnInfo) uses alloc:
   else {while eff_n > 0&&!chk_blk(v,f.body_s+eff_n - 1,1): eff_n--}
   if eff_n==0: return
  nloc=umin(f.nlocals,MAX_LOC);np=umin(f.par_n,nloc)
- v.fslots.clear();v.fs_self=false;v.fs_len=false;v.has_sl=false
- sc=Walk{collect_fs=true}
+ sc=start_scan(v)
  sc.has_obs=!v.want_obs||v.ip.cur_ret_fid==fid||v.ip.cur_has_ec||f.req_n > 0||f.ens_n > 0||con_has_req_edge(&v.con,fid)
  if v.want_obs||v.assume_req||f.req_n > 0:
   for i..f.req_n: scan_ex(v,v.ctx.ids[f.req_s+i],&sc,nloc)
@@ -415,8 +424,12 @@ run_verify(sm *Sema,opts VerOpts,roots ?const *Vec<bool> =none,
   for root in *rootmods: v.root_mods.push(root)
  v.assume_req=true
  h=crypto.sha256_init()
- // Function IDs index the first slots. Names for extern obligations follow.
- if !opts.counts_only: names.grow_fill(sm.fns.len,"")
+ // Keep extern name IDs after all expression owners.
+ if !opts.counts_only:
+  names.grow_fill(sm.fns.len,"")
+  for g in sm.globals:
+   names.push(g.name)
+   if g.val!=NO: cert_hash_glob(&h,ctx,g)
  for xi..sm.externs.len:
   ex=sm.externs[xi]
   if ex.req_n==0&&ex.ens_n==0: continue
@@ -444,6 +457,14 @@ run_verify(sm *Sema,opts VerOpts,roots ?const *Vec<bool> =none,
    if !drop_plan.is_helper(sm,fid)&&!(opts.no_tests&&f.is_test): cert_hash_fn(&h,ctx,f,name)
  use live=vec.new<bool>()
  ip_exec(&v,&live,opts.no_tests)
+ // Initializers use the final return summaries without contributing to function elision.
+ for gi..sm.globals.len:
+  eid=sm.globals[gi].val
+  v.fid=sm.fns.len+gi
+  if eid==NO||no_obs_ex(&v,MAX_LOC,eid): continue
+  e=initializer_env(&v,eid)
+  _=eval_ex(&v,&e,eid)
+  ver_env_put(&v,e)
  res=VerRes{proved=v.proved disproved=v.disproved unknown=v.unknown assumed=v.assumed
   root_unknown=v.root_unknown std_unknown=v.std_unknown dependency_unknown=v.dependency_unknown
   root_sites=v.root_sites.take()}

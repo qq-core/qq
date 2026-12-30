@@ -301,7 +301,7 @@ pkg set_slen(v *Ver,e *Env,lid uint,src uint,ty uint) uses alloc:
  if le.slot!=NO&&le.slot!=sl: _=env_add_rel(e,sl,R_EQ,le.slot)
 
 pkg ens_on(v *Ver) bool:
- v.sm.fns[v.fid].ens_n > 0&&(v.want_obs||v.track_elid||v.ip.active_pass==1)
+ has_ens(v)&&(v.want_obs||v.track_elid||v.ip.active_pass==1)
 
 _check_ens(v *Ver,e *Env,rv Ev,rex uint) uses alloc:
  f=v.sm.fns[v.fid]
@@ -325,8 +325,7 @@ _check_ens(v *Ver,e *Env,rv Ev,rex uint) uses alloc:
    ver_rec(v,e,OK_ENS,v.ctx.exprs[ee].line,raw,"condition proved false",NO,ver_mk_goal(GL_BOOL,ee,rl=rl re=rex))
 
 pkg ret_val(v *Ver,e *Env,rv Ev,rex uint) uses alloc:
- f=v.sm.fns[v.fid]
  if ens_on(v): _check_ens(v,e,rv,rex)
  if v.ip.cur_ret_fid==v.fid:
-  if f.ens_n > 0&&!con_ens_all_pure(v,v.fid): ip_on_ret(v,e,ev_top(),NO)
+  if has_ens(v)&&!con_ens_all_pure(v,v.fid): ip_on_ret(v,e,ev_top(),NO)
   else: ip_on_ret(v,e,rv,rex)

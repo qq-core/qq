@@ -296,6 +296,10 @@ cert_hash_fn(h *crypto.Sha256,ctx *Ctx,f FnInfo,fn_name str):
  for i..f.req_n {ex=ctx.exprs[ctx.ids[f.req_s+i]];_hu(h,ex.kind);_hu(h,ex.line);_hu(h,ex.col)}
  for i..f.ens_n {ex=ctx.exprs[ctx.ids[f.ens_s+i]];_hu(h,ex.kind);_hu(h,ex.line);_hu(h,ex.col)}
  for i..f.body_n {st=ctx.stmts[ctx.ids[f.body_s+i]];_hu(h,st.kind);_hu(h,st.line);_hu(h,st.col)}
+cert_hash_glob(h *crypto.Sha256,ctx *Ctx,g GlobInfo):
+ _hs(h,"global");_hs(h,g.name);_hs(h,if g.file < ctx.files.len: ctx.files[g.file].path else: "")
+ _hu(h,g.line);_hu(h,g.col)
+ _hu(h,g.ty);_hu(h,ctx.exprs[g.val].kind)
 cert_hash_ext(h *crypto.Sha256,ctx *Ctx,ex ExtInfo):
  _hs(h,"ext");_hs(h,ex.name);_hs(h,ex.link);_hu(h,ex.par_n);_hu(h,ex.ret);_hu(h,ex.req_n);_hu(h,ex.ens_n)
  for i..ex.req_n {e=ctx.exprs[ctx.ids[ex.req_s+i]];_hu(h,e.kind);_hu(h,e.line);_hu(h,e.col)}

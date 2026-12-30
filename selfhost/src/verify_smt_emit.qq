@@ -254,7 +254,7 @@ smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,trail const *SmtTrail,at uint,facts const [
  i=facts.len
  while i > 0 {i--;_emit_fact(&em,facts[i])}
  em.point=trail.point(at)
- if g.ret_lid < MAX_LOC&&smt_scalar(sm,sm.fns[g.fid].ret)&&g.ret_expr!=NO&&_supported(&em,g.ret_expr):
+ if g.ret_lid < MAX_LOC&&g.fid < sm.fns.len&&smt_scalar(sm,sm.fns[g.fid].ret)&&g.ret_expr!=NO&&_supported(&em,g.ret_expr):
   version=trail.version(&em.point,g.ret_lid)
   _emit_store(&em,g.ret_lid,sm.fns[g.fid].ret,version,g.ret_expr)
  if prior=earlier:

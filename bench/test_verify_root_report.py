@@ -64,8 +64,9 @@ def check(qq, sdk, scratch):
         return project
 
     def run(project, *opts, code, command='verify'):
+        flags = () if command == 'safety' else ('--no-tests',)
         result = subprocess.run(
-            [qq, command, '--no-tests', *opts], cwd=project, env=settings,
+            [qq, command, *flags, *opts], cwd=project, env=settings,
             capture_output=True, text=True, timeout=25,
         )
         require(result.returncode == code and not result.stderr, result)
@@ -85,6 +86,45 @@ def check(qq, sdk, scratch):
         }, scoped)
         require(scoped == everything, (scoped, everything))
         return selected, omitted
+
+    initializers = make(
+        'verify-initializers',
+        'mut Bound uint=if true {i=1; a uint[1]=[7]; a[i]} else {0}\n'
+        'mut Div uint=if true {d=0; 8/d} else {1}\n'
+        'mut Good uint=if true {a uint[1]=[7]; a[0]} else {0}\n',
+    )
+    rows, omitted = subset(initializers, {'src/main.qq'}, '--smt-dir', 'goals', code=1)
+    require(not omitted and [(r['fn'], r['line'], r['kind'], r['status']) for r in rows] == [
+        ('Bound', 1, 'bounds', 'disproved'), ('Div', 2, 'div', 'disproved'),
+        ('Good', 3, 'bounds', 'proved'),
+    ], rows)
+    counts = json.loads(run(initializers, '--json', code=1))
+    require(counts['elidable'] == 0, counts)
+    goals = {p.name.split('_')[0] for p in (initializers / 'goals').glob('*.smt2')}
+    require(goals == {'Bound', 'Div', 'Good'}, goals)
+    policy = json.loads(run(initializers, '--json', '--require-proved', code=1, command='safety'))
+    require(not policy['ok'] and (policy['proved'], policy['disproved']) == (1, 2), policy)
+
+    uncertain = 'mut U uint=if true {a uint[1]=[2]; d=a[0]; 8/d} else {1}\n'
+    main = 'import sibling\nmut C=sibling.value()\n' + uncertain
+    imported = make('verify-init-import', main, sibling='value() uint: 4\n' + uncertain)
+    rows, omitted = subset(imported, {'src/main.qq'}, code=0)
+    require([(r['fn'], r['kind'], r['status']) for r in rows] == [
+        ('U', 'bounds', 'proved'), ('U', 'div', 'unknown')
+    ] and omitted == {'proved': 1, 'unknown': 1}, (rows, omitted))
+    policy = json.loads(run(imported, '--json', '--require-proved', code=1, command='safety'))
+    require(policy['policy_failures'] == ['--require-proved'] and policy['dependency_unresolved_obligations'] == 1, policy)
+    start = main.index('/d') + 1
+    require(policy['root_unresolved_locations'] == [
+        {'file': 'src/main.qq', 'line': 3, 'column': uncertain.index('/d') + 2, 'kind': 'div', 'span': [start, start + 1]}
+    ], policy)
+
+    initializer_call = make('verify-init-call', 'import rules\nmut V=rules.positive(0)\n',
+                            rules='positive(n uint) uint req n > 0: n\n')
+    rows, omitted = subset(initializer_call, {'src/main.qq'}, code=1)
+    require([(r['fn'], r['line'], r['kind'], r['status']) for r in rows] == [
+        ('V', 2, 'req', 'disproved')
+    ] and omitted == {'assumed': 1}, (rows, omitted))
 
     clean = make('verify-clean', 'import std/http\nmain() uint ens ret == 1: 1\n')
     rows, omitted = subset(clean, {'src/main.qq'}, '--brief', code=0)

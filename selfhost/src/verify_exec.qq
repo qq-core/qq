@@ -294,7 +294,7 @@ _exec_stmt(v *Ver,e *Env,sid uint) uses alloc:
   eval_cond(v,e,sa)
   payload=sb==GK_FAIL&&sc!=NO&&!no_obs_ex(v,e.nloc,sc)
   if payload||(sb==GK_RETURN&&(sc!=NO||ens_on(v))&&(
-   v.ip.cur_ret_fid==v.fid||ens_on(v)||!(v.sm.fns[v.fid].ens_n==0&&no_obs_ex(v,e.nloc,sc))))||(
+   v.ip.cur_ret_fid==v.fid||has_ens(v)||!no_obs_ex(v,e.nloc,sc)))||(
    sb==GK_CONT&&(v.inv_ctx.n > 0||v.ind_nc > 0)):
    ge=ver_env_clone(v,e);refine(v,&ge,sa,false)
    if payload:
