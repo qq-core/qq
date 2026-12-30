@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from audit_spread import verify_payload, workload as expected_workload
 from check import bodies, check_concurrent, check_workloads, totals, usage, varied_usage, workload
@@ -44,11 +44,7 @@ class WorkloadTest(unittest.TestCase):
                     seen[body] += 1
                     local[a] += units
                     area[r] += units
-                    # The first two clients can update the region in the opposite order.
-                    region = area[r]
-                    if not corruption and a != 6 and r != 6:
-                        region = {89 + units: 89 + 2 * units, 89 + 2 * units: 89 + units}.get(region, region)
-                    good = totals(a, r, local[a], region)
+                    good = totals(a, r, local[a], area[r])
                     if corruption and body == selected:
                         wrong = (totals(a + 1, r, local[a], area[r]) if corruption == "account"
                                  else totals(a, r, local[a], local[a]))
@@ -64,6 +60,26 @@ class WorkloadTest(unittest.TestCase):
                 else:
                     check_concurrent(0, sha256(), tasks, sentinels=(6, 6), varied=True)
             self.assertEqual(seen, expected)
+
+    def test_concurrent_totals_must_allow_the_next_request_on_each_connection(self):
+        def check(first, second):
+            tail = [((n, n), (n + 1, n + 1)) for n in range(5, 17, 2)]
+            clients = [Mock(replies=iter(pairs)) for pairs in (first, second, *tail)]
+
+            def reply(client, _):
+                account, region = next(client.replies)
+                return totals(7, 9, 23 + account * 3, 89 + region * 3)
+
+            with (patch("check.probe"), patch("check.connection", side_effect=clients),
+                  patch("check.send", side_effect=reply)):
+                check_concurrent(0, sha256(), [(7, 9, 3)], sentinels=(9, 7), repeats=2)
+
+        # The first two clients can update the region in the opposite order.
+        check(((1, 2), (3, 3)), ((2, 1), (4, 4)))
+        # Every rank appears once and both clients see increasing totals.
+        # The first needs region 3 before account 2, the second needs account 3 before region 2.
+        with self.assertRaisesRegex(ValueError, "impossible counter order"):
+            check(((1, 3), (2, 4)), ((3, 1), (4, 2)))
 
     def test_workload_control_catches_same_length_reply_from_a_later_round(self):
         cases = [(tasks, bodies(tasks, "varied")) for tasks in (workload("varied", 0), workload("varied", 1))]

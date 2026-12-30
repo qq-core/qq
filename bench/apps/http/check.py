@@ -5,6 +5,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 from heapq import merge
 from http.client import HTTPConnection, parse_headers
@@ -249,20 +250,23 @@ def check_concurrent(port, digest, tasks, *, sentinels, repeats=1, varied=False)
             client.close()
 
     counts = [(Counter(), Counter()) for _ in tasks]
+    updates = TopologicalSorter()
     with ThreadPoolExecutor(clients) as pool:
         for replies in pool.map(batch, range(clients)):
-            previous = {}
+            previous = ()
             for i, message in replies:
-                a, r, _ = tasks[i]
+                a, r, units = tasks[i]
                 record = json.loads(message)
                 local, area = record["account_units"], record["region_units"]
                 require(type(local) is int and type(area) is int and message == totals(a, r, local, area),
                         ("unexpected response body", tasks[i], message))
-                last_local, last_area = previous.get(i, (ACCOUNT_SEED, REGION_SEED))
-                require(local > last_local and area > last_area, (tasks[i], "non-monotonic totals on a connection"))
-                previous[i] = (local, area)
-                counts[i][0][local - ACCOUNT_SEED] += 1
-                counts[i][1][area - REGION_SEED] += 1
+                # Both updates follow the previous reply on this connection. Within a request,
+                # each update only needs its own counter's predecessor.
+                current = ((i, 0, local - ACCOUNT_SEED), (i, 1, area - REGION_SEED))
+                for task, side, value in current:
+                    counts[task][side][value] += 1
+                    updates.add((task, side, value), (task, side, value - units), *previous)
+                previous = current
     # The two atomics can interleave. Each counter must still return every rank once.
     for (a, r, units), (local, area) in zip(tasks, counts, strict=True):
         ranks = range(units, (clients * repeats + 1) * units, units)
@@ -270,6 +274,10 @@ def check_concurrent(port, digest, tasks, *, sentinels, repeats=1, varied=False)
         require(local == area == expected, (a, r, "lost, duplicate or misrouted increments"))
         for n in ranks:
             digest.update(totals(a, r, ACCOUNT_SEED + n, REGION_SEED + n) + b"\n")
+    try:
+        updates.prepare()
+    except CycleError as exc:
+        raise ValueError("impossible counter order across connections") from exc
 
 
 def workload(profile, r):
