@@ -10,7 +10,8 @@ from struct import unpack_from
 import subprocess
 import tempfile
 
-from direct_host import direct_runner, verified_artifact
+from direct_host import direct_runner, require_output, verified_artifact
+from elf64_text import text_entry_range
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64-linux"
@@ -58,31 +59,19 @@ def signed(n: int, bits: int) -> int:
 
 
 def user_calls(image: bytes) -> tuple[list[int], list[int]]:
-    assert image[:6] == b"\x7fELF\x02\x01" and unpack_from("<H", image, 18)[0] == 243
-    entry, headers = unpack_from("<QQ", image, 24)
-    stride, count = unpack_from("<HH", image, 54)
-    for i in range(count):
-        kind, flags, offset, va, _, size = unpack_from("<IIQQQQ", image, headers + stride * i)
-        if kind == 1 and flags & 1 and va <= entry < va + size:
-            break
-    else:
-        raise AssertionError("missing executable load segment")
-    # In a symbol-free qq ELF, code starts after the ELF and program headers.
-    text_off = (headers + stride * count + 15) & ~15
-    text_va = va + text_off - offset
+    start, entry = text_entry_range(image)
     pairs, short = [], []
-    for pos in range(text_off, offset + entry - va, 4):
+    for pos in range(start, entry, 4):
         w, next_w = unpack_from("<II", image, pos)
-        pc = va + pos - offset
-        if w & 0xFFF == 0x097 and next_w & 0xFFFFF == 0x080E7:
+        if pos + 4 < entry and w & 0xFFF == 0x097 and next_w & 0xFFFFF == 0x080E7:
             delta = signed(w & 0xFFFFF000, 32) + signed(next_w >> 20, 12)
-            if text_va <= pc + delta < entry:
+            if start <= pos + delta < entry:
                 pairs.append(delta)
         elif w & 0xFFF == 0x0EF:
             imm = ((w >> 31) << 20) | (((w >> 12) & 255) << 12)
             imm |= (((w >> 20) & 1) << 11) | (((w >> 21) & 1023) << 1)
             delta = signed(imm, 21)
-            if text_va <= pc + delta < entry:
+            if start <= pos + delta < entry:
                 short.append(delta)
     return pairs, short
 
@@ -92,21 +81,25 @@ def run(args: argparse.Namespace, runner: tuple[str, ...], work: Path) -> None:
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
     for mode, flags in (("checked", []), ("release", ["--release", "-O3"])):
         for has_asm, code in ((False, PROGRAM), (True, ASM_PROGRAM)):
+            layout = "inline assembly fallback" if has_asm else "nearby calls"
             source.write_text(code)
             subprocess.run([args.qq.resolve(), "build", *flags, "-t", TARGET,
                             "--verify-output", "--receipt", receipt, "-o", binary, source],
                            env=settings, check=True, timeout=60)
             verified_artifact(receipt.read_bytes(), binary, TARGET, mode == "release")
             for argv, expected in (([], b"27\nlayout\n"), (["extra"], b"1247\nlayout\n")):
-                result = subprocess.run([*runner, binary, *argv], capture_output=True, check=True, timeout=15)
-                assert (result.stdout, result.stderr) == (expected, b""), result
+                result = subprocess.run([*runner, binary, *argv], capture_output=True, timeout=15)
+                require_output(f"{TARGET} {mode} {layout} {argv}", result.returncode,
+                               result.stdout, result.stderr, expected)
             pairs, short = user_calls(binary.read_bytes())
             if has_asm:
-                assert pairs, "reachable inline instruction words should keep wide calls"
-            else:
-                assert not pairs, f"found {len(pairs)} wide calls between nearby user functions"
-                assert short and min(short) < 0 < max(short), "expected forward and backward direct JAL calls"
-            print(f"PASS {TARGET} {mode} verified output and {'inline assembly fallback' if has_asm else 'nearby calls'}")
+                if not pairs:
+                    raise ValueError("reachable inline assembly should keep wide calls")
+            elif pairs:
+                raise ValueError(f"found {len(pairs)} wide calls between nearby user functions")
+            elif not short or not min(short) < 0 < max(short):
+                raise ValueError("expected forward and backward direct JAL calls")
+            print(f"PASS {TARGET} {mode} verified output and {layout}")
 
 
 def main() -> int:
