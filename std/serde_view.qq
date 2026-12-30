@@ -136,13 +136,6 @@ _validate<T>(aliases const []Alias) !badtype:
    elif a.key==f.name&&_alias(T.type_id,f.name,aliases)==none: fail badtype
   if !found: fail badtype
 
-// Use the element type to distinguish a vector from a record with the same layout.
-_object<T,E>(v const *T,out *str.Buf,keys _Sparse,shape ?const *E) !badtype uses alloc:
- if T.type_id==vec.Vec<E>.type_id:
-  if keys.remaining==_MAX_DEPTH: fail badtype
-  _sequence(v,out,keys)?
- else: _append(v,out,keys)?
-
 _sequence<T>(v const *T,out *str.Buf,keys _Sparse) !badtype uses alloc:
  if keys.remaining==0: fail badtype
  child=_Sparse{keys.aliases,keys.remaining-1}
@@ -162,16 +155,12 @@ _write<T>(v const *T,out *str.Buf,keys _Sparse) !badtype uses alloc:
  if T.kind=="opt":
   if x=*v: _write(&x,out,keys)?
   else: out.push("null")
+ elif T.origin_id==vec.Vec<byte>.origin_id:
+  if keys.remaining==_MAX_DEPTH: fail badtype
+  _sequence(v,out,keys)?
  elif T.kind=="struct"&&T.type_id!=str.Buf.type_id:
   if keys.remaining==0: fail badtype
-  if T.has_close&&T.field_count==vec.Vec<byte>.field_count&&T.size==vec.Vec<byte>.size:
-   for i,f in T.fields if i==0:
-    if f.name=="ptr"&&f.type.is_pointer:
-     shape ?f.type=none
-     witness=if p=shape: serde.json_type_witness(p) else: none
-     _object(v,out,keys,witness)?
-    else: _append(v,out,keys)?
-  else: _append(v,out,keys)?
+  _append(v,out,keys)?
  elif T.kind=="tuple"||T.kind=="array"||T.kind=="slice":
   _sequence(v,out,keys)?
  else:

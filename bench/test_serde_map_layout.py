@@ -4,6 +4,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -19,7 +20,10 @@ def rotate_fields(path: Path) -> None:
     fields = source[start:end].splitlines()
     if len(fields) < 2 or any(not field.startswith(" ") for field in fields):
         raise ValueError("expected a multiline owned map declaration")
-    path.write_text(source[:start] + "\n".join(fields[1:] + fields[:1]) + source[end:], encoding="utf-8")
+    # The first field whose type depends on V need not hold the entries.
+    group = fields.index(" _groups vec.Vec<_Group>")
+    source = source[:start] + "\n".join(fields[group:] + fields[:group]) + source[end:]
+    path.write_text(re.sub(r"\b_Group\b", "_Group<V>", source), encoding="utf-8")
 
 
 def add_observer(path: Path) -> None:
@@ -44,7 +48,7 @@ def main() -> None:
     args = parser.parse_args()
     suites = [ROOT / "tests" / "qq" / name for name in (
         "owned_map_ordering.qq", "serde_owned_map.qq",
-        "serde_owned_map_write_checked.qq", "serde_json_checked.qq",
+        "serde_owned_map_write_checked.qq", "serde_json_checked.qq", "json_view_sparse.qq",
     )]
     with tempfile.TemporaryDirectory(prefix="qq-serde-map-layout-") as tmp:
         std = Path(tmp) / "std"

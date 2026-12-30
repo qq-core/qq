@@ -28,9 +28,6 @@ pkg struct JsonCheck: issue *JsonWrite,remaining uint
 pkg JsonWriter<C,P>.ok() bool: *policy.issue==JsonWrite.ok
 pkg JsonWriter<C,P>.reject(): *policy.issue=JsonWrite.invalid
 
-_PlainJsonCodec.encode_struct<T,P>(v const *T,out *str.Buf,writer JsonWriter<_PlainJsonCodec,P>) uses alloc:
- encode_json_record(v,out,writer)
-
 _PlainJsonCodec.decode_struct<T,P>(src str,pos *uint,dst *T,policy P,remaining uint) !SerdeErr uses alloc:
  decode_json_record(src,pos,dst,policy,remaining,_PlainJsonCodec{})?
 
@@ -83,8 +80,6 @@ _check_number(src str,pos *uint,signed,integer bool) !SerdeErr:
  if integer:
   for c in src[*pos..end] {if c in '.','e','E': fail badnum}
 
-pkg json_type_witness<T>(p const *T) ?const *T: none
-
 pkg encode_json_record<T,C,P>(v const *T,out *str.Buf,writer JsonWriter<C,P>) uses alloc:
  out.push_byte('{')
  for i,f in T.fields:
@@ -93,8 +88,14 @@ pkg encode_json_record<T,C,P>(v const *T,out *str.Buf,writer JsonWriter<C,P>) us
   if P.type_id==JsonCheck.type_id:
    if *writer.policy.issue!=JsonWrite.ok: return
  out.push_byte('}')
-_to_json_object_or_vec<T,E,C,P>(v const *T,out *str.Buf,shape ?const *E,writer JsonWriter<C,P>) uses alloc:
- if T.type_id==vec.Vec<E>.type_id:
+
+pkg encode_json_value<T,C,P>(v const *T,out *str.Buf,writer JsonWriter<C,P>) uses alloc:
+ if P.type_id==JsonCheck.type_id:
+  if (T.kind=="struct"&&T.type_id!=str.Buf.type_id)||T.kind=="tuple"||T.kind=="array":
+   if writer.policy.remaining==0 {*writer.policy.issue=JsonWrite.too_deep;return}
+   writer.policy.remaining--
+ if T.type_id==str.Buf.type_id: json.push_str(out,v.as_str())
+ elif T.origin_id==vec.Vec<byte>.origin_id:
   out.push_byte('[')
   for i..v.len:
    if i>0: out.push_byte(',')
@@ -102,19 +103,6 @@ _to_json_object_or_vec<T,E,C,P>(v const *T,out *str.Buf,shape ?const *E,writer J
    if P.type_id==JsonCheck.type_id:
     if *writer.policy.issue!=JsonWrite.ok: return
   out.push_byte(']')
- else: C{}.encode_struct(v,out,writer)
-pkg encode_json_value<T,C,P>(v const *T,out *str.Buf,writer JsonWriter<C,P>) uses alloc:
- if P.type_id==JsonCheck.type_id:
-  if (T.kind=="struct"&&T.type_id!=str.Buf.type_id)||T.kind=="tuple"||T.kind=="array":
-   if writer.policy.remaining==0 {*writer.policy.issue=JsonWrite.too_deep;return}
-   writer.policy.remaining--
- if T.type_id==str.Buf.type_id: json.push_str(out,v.as_str())
- elif T.kind=="struct"&&T.has_close&&T.field_count==vec.Vec<byte>.field_count&&T.size==vec.Vec<byte>.size:
-  for i,f in T.fields if i==0:
-   if f.name=="ptr"&&f.type.is_pointer:
-    shape ?f.type=none;witness=if p=shape: json_type_witness(p) else: none
-    _to_json_object_or_vec(v,out,witness,writer)
-   else: C{}.encode_struct(v,out,writer)
  elif T.kind=="struct":
   if C.type_id==_PlainJsonCodec.type_id: encode_json_record(v,out,writer)
   else: C{}.encode_struct(v,out,writer)
@@ -188,28 +176,23 @@ _from_json_opt<U,P,C>(src str,pos *uint,dst *?U,policy P,remaining uint,codec C)
  if P.type_id==_RootReplace.type_id&&peek_json(src,pos)!=none: fail trailing
  drop_val(dst);*dst=x
 
-_from_json_object_or_vec<T,P,E,C>(
- src str,pos *uint,dst *T,policy P,remaining uint,shape ?const *E,codec C
-) !SerdeErr uses alloc:
- if T.type_id==vec.Vec<E>.type_id:
-  if remaining==0: fail baddepth
-  expect_json_char(src,pos,'[')?;*pos+=1
-  staged=vec.new<E>()
-  nested=if P.type_id==_RootReplace.type_id: false else: policy
-  if (peek_json(src,pos) else badjson)!=']':
-   while true:
-    item E
-    decode_json_value(src,pos,&item,nested,remaining-1,codec)?
-    staged.push(item)
-    sep=peek_json(src,pos) else badjson
-    if sep==']': break
-    if sep!=',': fail badjson
-    *pos+=1
-  *pos+=1
-  if P.type_id==_RootReplace.type_id&&peek_json(src,pos)!=none: fail trailing
-  drop_val(dst);*dst=staged
- elif P.type_id==_RootReplace.type_id: _merge_record(src,dst,codec)?
- else: codec.decode_struct(src,pos,dst,policy,remaining)?
+_decode_vec<E,P,C>(src str,pos *uint,dst *vec.Vec<E>,policy P,remaining uint,codec C) !SerdeErr uses alloc:
+ if remaining==0: fail baddepth
+ expect_json_char(src,pos,'[')?;*pos+=1
+ staged=vec.new<E>()
+ nested=if P.type_id==_RootReplace.type_id: false else: policy
+ if (peek_json(src,pos) else badjson)!=']':
+  while true:
+   item E
+   decode_json_value(src,pos,&item,nested,remaining-1,codec)?
+   staged.push(item)
+   sep=peek_json(src,pos) else badjson
+   if sep==']': break
+   if sep!=',': fail badjson
+   *pos+=1
+ *pos+=1
+ if P.type_id==_RootReplace.type_id&&peek_json(src,pos)!=none: fail trailing
+ drop_val(dst);*dst=staged
 
 pkg decode_json_record<T,P,C>(src str,pos *uint,dst *T,policy P,remaining uint,codec C) !SerdeErr uses alloc:
  if remaining==0: fail baddepth
@@ -250,13 +233,7 @@ pkg decode_json_record<T,P,C>(src str,pos *uint,dst *T,policy P,remaining uint,c
 
 pkg decode_json_value<T,P,C>(src str,pos *uint,dst *T,policy P,remaining uint,codec C) !SerdeErr uses alloc:
  if T.type_id==str.Buf.type_id: _parse_buf_str(src,pos,dst)?
- elif T.kind=="struct"&&T.has_close&&T.field_count==vec.Vec<byte>.field_count&&T.size==vec.Vec<byte>.size:
-  for i,f in T.fields if i==0:
-   if f.name=="ptr"&&f.type.is_pointer:
-    shape ?f.type=none;witness=if p=shape: json_type_witness(p) else: none
-    _from_json_object_or_vec(src,pos,dst,policy,remaining,witness,codec)?
-   elif P.type_id==_RootReplace.type_id: _merge_record(src,dst,codec)?
-   else: codec.decode_struct(src,pos,dst,policy,remaining)?
+ elif T.origin_id==vec.Vec<byte>.origin_id: _decode_vec(src,pos,dst,policy,remaining,codec)?
  elif T.kind=="struct":
   codec.decode_struct(src,pos,dst,policy,remaining)?
  elif T.kind=="tuple":
@@ -309,10 +286,7 @@ pkg decode_json_value<T,P,C>(src str,pos *uint,dst *T,policy P,remaining uint,co
 
 struct _RootReplace:
 enum _RecordUpdate: partial
-_merge_record<T,C>(src str,dst *T,codec C) !SerdeErr uses alloc:
- staged T
- decode_json(src,&staged,_RecordUpdate.partial,codec)?
- decode_json(src,dst,_RecordUpdate.partial,codec)?
+
 pkg decode_json<T,P,C>(src str,dst *T,policy P,codec C) !SerdeErr uses alloc:
  pos=0
  if P.type_id==_RecordUpdate.type_id: decode_json_record(src,&pos,dst,false,_MAX_DEPTH,codec)?
@@ -323,8 +297,7 @@ _scalar_element<E>(element const *E) bool: E.kind in "int","uint","float","bool"
 
 pkg update_json<T,C>(src str,dst *T,codec C) !SerdeErr uses alloc:
  // An optional or vector can check the suffix before publishing its staged payload.
- if T.has_close&&(T.kind=="opt"||
-  (T.kind=="struct"&&T.type_id!=str.Buf.type_id&&T.field_count==vec.Vec<byte>.field_count&&T.size==vec.Vec<byte>.size)):
+ if (T.has_close&&T.kind=="opt")||T.origin_id==vec.Vec<byte>.origin_id:
   pos=0;decode_json_value(src,&pos,dst,_RootReplace{},_MAX_DEPTH,codec)?
  else:
   staged T
