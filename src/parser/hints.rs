@@ -225,13 +225,15 @@ impl Parser<'_> {
     }
 
     // Newlines survive inside braces, indentation does not. Commit only a complete line
-    // that cannot be an arm. A bare name or literal may be a sibling missing its delimiter.
+    // that cannot be an arm. A literal can start a match pattern, but never a catch tag.
     pub(super) fn arm_body_line(&mut self, start: usize, catch: bool) -> Option<usize> {
         use TokKind::*;
         let mut control = match &self.peek(start).kind {
             If | Elif | Else | While | For => true,
             Return | Fail | Break | Continue | Defer | LParen => false,
             Ident(name) if name != "_" && self.arm_body_ident(start, catch) => false,
+            Int(_) | Float(_) | Char(_) | Str(_) | FStr(_) | True | False | None if catch => false,
+            Minus if catch && matches!(self.peek(start + 1).kind, Int(_) | Float(_)) => false,
             _ => return Option::None,
         };
         let (mut i, mut depth) = (start, 0);

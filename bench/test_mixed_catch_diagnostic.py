@@ -116,6 +116,11 @@ main() uses io:
         close = f" }}{right}\n"
         cases.append((open_ + indented + close, [(code, 9, 5, hint), (code, 11, 5, hint)]))
         cases.append((open_ + fixed + close, []))
+        # Keep the trailing value in the first handler, but leave the malformed sibling visible.
+        cases.append((open_ + '  e1:\n   io.eprintln("e1")\n   0\n  e2(): io.eprintln("e2")\n' + close, [
+            (code, 9, 5, hint),
+            ("E010", 12, 5, "omit '()' to ignore the payload, or write '(name)' to bind it"),
+        ]))
     for body, expected in cases:
         path.write_text(prefix + body, encoding="utf-8")
         for exe in compilers:

@@ -287,11 +287,13 @@ _arm_body_ident(p *Parser,start uint,catch_arm bool) bool:
  k in TK_EQ,TK_COLONEQ,TK_PLUS,TK_MINUS,TK_STAR,TK_SLASH,TK_PCT
 
 // Newlines survive inside braces, indentation does not. Commit only a complete line
-// that cannot be an arm. A bare name or literal may be a sibling missing its delimiter.
+// that cannot be an arm. A literal can start a match pattern, but never a catch tag.
 _arm_body_line(p *Parser,start uint,catch_arm bool=false) uint uses alloc:
  t=p.peek(start)
  control=t.kind in TK_IF,TK_ELIF,TK_ELSE,TK_WHILE,TK_FOR
- if !control&&!(t.kind in TK_RETURN,TK_FAIL,TK_BREAK,TK_CONTINUE,TK_DEFER,TK_LPAREN):
+ literal=t.kind in TK_INT,TK_FLOAT,TK_CHAR,TK_STR,TK_FSTR,TK_TRUE,TK_FALSE,TK_NONE
+ if t.kind==TK_MINUS&&(p.peek_kind(start+1) in TK_INT,TK_FLOAT): literal=true
+ if !control&&!(catch_arm&&literal)&&!(t.kind in TK_RETURN,TK_FAIL,TK_BREAK,TK_CONTINUE,TK_DEFER,TK_LPAREN):
   if t.kind!=TK_IDENT||t.text=="_"||!_arm_body_ident(p,start,catch_arm): return 0
  i=start
  depth=0
