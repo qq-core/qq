@@ -112,15 +112,21 @@ _failing_body(ctx const *Ctx, start,n uint, budget *uint) ?bool:
   else: return none
  false
 
-// Only ordinary straight-line handler operations establish a definite close here.
-_linear_handler(sm const *Sema, start,n uint, budget *uint) bool:
+// A handler must fall through without contract exits. A requirement may return.
+_linear_value(sm const *Sema,id uint,budget *uint,handler bool=false) bool:
+ if _simple_value(sm.ctx,id,budget): return true
+ if id>=sm.einfo.len||sm.einfo[id].fallible: return false
+ fid=_simple_call(sm,id,budget)
+ fid!=NO&&(!handler||sm.fns[fid].req_n==0&&sm.fns[fid].ens_n==0)
+
+_linear_body(sm const *Sema,s,n uint,budget *uint,handler bool=false) bool:
  for i..n:
-  st=sm.ctx.stmts[sm.ctx.ids[start+i]]
-  if st.kind!=SK_EXPR: return false
-  if _simple_value(sm.ctx,st.a,budget): continue
-  if st.a>=sm.einfo.len || sm.einfo[st.a].fallible: return false
-  fid=_simple_call(sm,st.a,budget)
-  if fid==NO || sm.fns[fid].req_n!=0 || sm.fns[fid].ens_n!=0: return false
+  if !handler&&!_proof_step(budget): return false
+  st=sm.ctx.stmts[sm.ctx.ids[s+i]]
+  if st.kind==SK_RETURN&&!handler:
+   if st.a==NO: continue
+  elif st.kind!=SK_EXPR: return false
+  if !_linear_value(sm,st.a,budget,handler): return false
  true
 
 // A bounded source proof avoids scanning unrelated bodies in the summary builder.
@@ -135,30 +141,19 @@ pkg catch_can_succeed(w *SumWalk, eid,inner uint) bool:
  ex=sm.ctx.exprs[eid]
  for i..ex.c:
   ar=sm.ctx.carms[ex.b+i]
-  if !_linear_handler(sm,ar.b_s,ar.b_n,&budget): return true
+  if !_linear_body(sm,ar.b_s,ar.b_n,&budget,true): return true
  false
-
-_requirement_value(sm const *Sema, eid uint, budget *uint) bool:
- _simple_value(sm.ctx,eid,budget) || (eid<sm.einfo.len && !sm.einfo[eid].fallible && _simple_call(sm,eid,budget)!=NO)
-
-_requirement_body(sm const *Sema, s,n uint, budget *uint) bool:
- for i..n:
-  if !_proof_step(budget): return false
-  st=sm.ctx.stmts[sm.ctx.ids[s+i]]
-  if st.kind==SK_RETURN && st.a==NO: continue
-  if !(st.kind in SK_EXPR,SK_RETURN) || !_requirement_value(sm,st.a,budget): return false
- true
 
 _requirement_shape(sm const *Sema, eid uint) bool:
  budget=CATCH_PROOF_BUDGET
- if _requirement_value(sm,eid,&budget): return true
+ if _linear_value(sm,eid,&budget): return true
  if eid>=sm.ctx.exprs.len || sm.ctx.exprs[eid].kind!=EK_IF: return false
  d=sm.ctx.ifs[sm.ctx.exprs[eid].a]
- if d.has_bind || !_requirement_value(sm,d.cond,&budget) || !_requirement_body(sm,d.th_s,d.th_n,&budget): return false
+ if d.has_bind||!_linear_value(sm,d.cond,&budget)||!_linear_body(sm,d.th_s,d.th_n,&budget): return false
  for i..d.el_n:
   el=sm.ctx.elifs[d.el_s+i]
-  if el.has_bind || !_requirement_value(sm,el.cond,&budget) || !_requirement_body(sm,el.b_s,el.b_n,&budget): return false
- _requirement_body(sm,d.eb_s,d.eb_n,&budget)
+  if el.has_bind||!_linear_value(sm,el.cond,&budget)||!_linear_body(sm,el.b_s,el.b_n,&budget): return false
+ _linear_body(sm,d.eb_s,d.eb_n,&budget)
 
 // Requirement exits count even though an unchecked build can skip the condition.
 pkg requirement_supported(w *SumWalk, eid uint) bool uses alloc:

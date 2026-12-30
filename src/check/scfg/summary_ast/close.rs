@@ -294,15 +294,19 @@ fn failing_body(a: &Arena, body: &[StmtId], budget: &mut usize) -> Option<bool> 
     Some(false)
 }
 
-// Only ordinary straight-line handler operations establish a definite close here.
-fn linear_handler(c: &Checked, arm: &CatchArm, budget: &mut usize) -> bool {
-    let a = &c.program.arena;
-    arm.body.iter().all(|&sid| match *a.get_stmt(sid).0 {
-        Stmt::Expr(e) => simple_value(a, e, budget) || (!c.expr_err.contains_key(&e) && simple_call(c, e, budget).is_some_and(|fid| {
-            c.fn_bodies.get(fid.0 as usize).is_some_and(|(id, _, reqs, ensures, _)| {
-                *id == fid && reqs.is_empty() && ensures.is_empty()
-            })
-        })),
+// A handler must fall through without contract exits. A requirement may return.
+fn linear_value(c: &Checked, e: ExprId, budget: &mut usize, handler: bool) -> bool {
+    simple_value(&c.program.arena, e, budget) || (!c.expr_err.contains_key(&e) && simple_call(c, e, budget).is_some_and(|fid| {
+        !handler || c.fn_bodies.get(fid.0 as usize).is_some_and(|(id, _, reqs, ensures, _)| {
+            *id == fid && reqs.is_empty() && ensures.is_empty()
+        })
+    }))
+}
+
+fn linear_body(c: &Checked, body: &[StmtId], budget: &mut usize, handler: bool) -> bool {
+    body.iter().all(|&sid| (handler || proof_step(budget)) && match *c.program.arena.get_stmt(sid).0 {
+        Stmt::Expr(e) => linear_value(c, e, budget, handler),
+        Stmt::Return(e) if !handler => e.is_none_or(|e| linear_value(c, e, budget, false)),
         _ => false,
     })
 }
@@ -315,29 +319,17 @@ fn catch_always_handles(c: &Checked, inner: ExprId, arms: &[CatchArm]) -> bool {
     let Some((id, _, reqs, ensures, body)) = c.fn_bodies.get(fid.0 as usize) else { return false };
     fid == *id && c.fns[fid.0 as usize].fallible && reqs.is_empty() && ensures.is_empty()
         && failing_body(&c.program.arena, body, &mut budget) == Some(true)
-        && arms.iter().all(|arm| linear_handler(c, arm, &mut budget))
-}
-
-fn requirement_value(c: &Checked, e: ExprId, budget: &mut usize) -> bool {
-    simple_value(&c.program.arena, e, budget) || (!c.expr_err.contains_key(&e) && simple_call(c, e, budget).is_some())
-}
-
-fn requirement_body(c: &Checked, body: &[StmtId], budget: &mut usize) -> bool {
-    body.iter().all(|&sid| proof_step(budget) && match *c.program.arena.get_stmt(sid).0 {
-        Stmt::Expr(e) | Stmt::Return(Some(e)) => requirement_value(c, e, budget),
-        Stmt::Return(None) => true,
-        _ => false,
-    })
+        && arms.iter().all(|arm| linear_body(c, &arm.body, &mut budget, true))
 }
 
 fn requirement_shape(c: &Checked, id: ExprId) -> bool {
     let mut budget = CATCH_PROOF_BUDGET;
-    if requirement_value(c, id, &mut budget) { return true; }
+    if linear_value(c, id, &mut budget, false) { return true; }
     let Expr::IfExpr { cond_bind: None, cond, then_body, elifs, else_body } = c.program.arena.get_expr(id).0 else { return false };
-    requirement_value(c, *cond, &mut budget) && requirement_body(c, then_body, &mut budget)
+    linear_value(c, *cond, &mut budget, false) && linear_body(c, then_body, &mut budget, false)
         && elifs.iter().all(|(bind, cond, body)| bind.is_none()
-            && requirement_value(c, *cond, &mut budget) && requirement_body(c, body, &mut budget))
-        && requirement_body(c, else_body, &mut budget)
+            && linear_value(c, *cond, &mut budget, false) && linear_body(c, body, &mut budget, false))
+        && linear_body(c, else_body, &mut budget, false)
 }
 
 impl Walk<'_> {
