@@ -209,7 +209,7 @@ def profiles(work):
                        artifact_sha256=hashlib.sha256(data).hexdigest(), verified_functions=1, verified_instructions=2)
         return CompletedProcess(cmd, 0, json.dumps(receipt), "")
 
-    with patch.object(tracker.matrix, "_run_cmd", side_effect=compile_or_run) as run:
+    with patch("safety_matrix_eval._run_cmd", side_effect=compile_or_run) as run:
         tracker.run_matrix(report, [mixed], {}, str(work))
     commands = [call.args[0] for call in run.call_args_list]
     # A single interpreter control is shared by every direct target.
@@ -234,7 +234,7 @@ def profiles(work):
     # A build has no test output mixed into its diagnostics. Never execute an
     # artifact when the compiler reports that verification failed.
     error = "error[verify-output]: missing return at offset 0x4"
-    with patch.object(tracker.matrix, "_run_cmd", return_value=CompletedProcess([], 0, "", error)) as run:
+    with patch("safety_matrix_eval._run_cmd", return_value=CompletedProcess([], 0, "", error)) as run:
         tracker.run_matrix(report, [sample], {}, str(work / "failed"))
     if report.result()["clusters"] != {"verify-output/missing return": 4}:
         raise AssertionError(report.result())
@@ -250,7 +250,7 @@ def profiles(work):
         TimeoutExpired(["qq", "build"], 25),
         CompletedProcess([], 1, "", "error[verify-output]: missing branch at offset 0x2"),
     ]
-    with patch.object(tracker.matrix, "_run_cmd", side_effect=responses):
+    with patch("safety_matrix_eval._run_cmd", side_effect=responses):
         for i in range(3):
             tracker.run_matrix(report, [sample], {}, str(work / f"phase-{i}"))
     if report.result()["clusters"] != {

@@ -9,7 +9,6 @@ use crate::types::Effects;
 mod forward;
 mod scan;
 use crate::{lexer, parser};
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -157,7 +156,7 @@ fn nodes<T>(arena: &[(T, Span)], file: FileId) -> impl Iterator<Item = (usize, &
 struct Sdk<'a> {
     modules: &'a [Module],
     forwarding: forward::Index<'a>,
-    root: OnceCell<Option<PathBuf>>,
+    root: Option<&'a Path>,
     parsed: HashMap<String, Option<HashMap<String, u8>>>,
 }
 
@@ -182,7 +181,7 @@ impl Sdk<'_> {
     }
 
     fn read(&self, stem: &str) -> Option<HashMap<String, u8>> {
-        let root = self.root.get_or_init(super::project::find_trusted_std_dir).as_ref()?;
+        let root = self.root?;
         let src = super::pkg_lock::metadata(&root.join(format!("{stem}.qq"))).ok()??;
         let mut arena = Arena::default();
         let mut diags = DiagBag::default();
@@ -281,7 +280,8 @@ pub(super) fn inspect(prog: &Program, sm: &SourceMap, manifest: Option<&Manifest
     let mut owners = Owners::default();
     let Some(mf) = manifest else { return owners };
     if diags.has_errors() || (mf.deps.is_empty() && packages.mounted.is_empty()) { return owners; }
-    let mut sdk = Sdk { modules: &prog.modules, forwarding: forward::Index::new(packages, mf), root: OnceCell::new(), parsed: HashMap::new() };
+    let mut sdk = Sdk { modules: &prog.modules, forwarding: forward::Index::new(packages, mf),
+                        root: sm.sdk_dir.as_deref(), parsed: HashMap::new() };
     let mut local = Vec::new();
     for (name, src) in &mf.deps {
         if let Some(rel) = src.strip_prefix("path:")

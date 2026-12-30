@@ -57,16 +57,16 @@ resolve_entry(sp *Pool) str uses io alloc mem:
  if msg.len>0: io.eprintln(msg)
  ent
 
-find_cli_std_dir(sp *Pool) str uses io alloc mem:
+find_cli_std_dir(sp *Pool,no_installed_sdk bool=false) str uses io alloc mem:
  mf = load.discover_manifest(sp, ".")
- if mf.err.len>0: return load.find_trusted_std_dir(sp)
- load.find_std_dir(sp, mf)
+ if mf.err.len>0: return load.find_trusted_std_dir(sp,no_installed_sdk=no_installed_sdk)
+ load.find_std_dir(sp,mf,no_installed_sdk=no_installed_sdk)
 
-resolve_cli_file(sp *Pool, arg str) str uses io alloc mem:
+resolve_cli_file(sp *Pool,arg str,no_installed_sdk bool=false) str uses io alloc mem:
  if !str.starts_with(arg,"std/") || fs.path_kind(arg)!=fs.PK_MISSING: return arg
  sub=arg[4..]
  if sub.len==0 || !pkg_cache.is_safe_rel_path(sub): return arg
- sd=find_cli_std_dir(sp)
+ sd=find_cli_std_dir(sp,no_installed_sdk)
  if sd.len==0: return arg
  base=pkg_cache.join_raw(sp,sd,sub)
  if !str.ends_with(sub,".qq"):
@@ -74,13 +74,13 @@ resolve_cli_file(sp *Pool, arg str) str uses io alloc mem:
   if fs.path_kind(file)!=fs.PK_MISSING: return file
  if fs.path_kind(base)!=fs.PK_MISSING: base else: arg
 
-resolve_inputs(sp *Pool,files *Vec<str>,fresh ?*load.Manifest=none) str uses io alloc mem:
+resolve_inputs(sp *Pool,files *Vec<str>,fresh ?*load.Manifest=none,no_installed_sdk bool=false) str uses io alloc mem:
  if files.len==0:
   ent,msg=project_entry(sp,fresh)
   if msg.len>0: return msg
   files.push(ent)
  else:
-  for i..files.len: files[i]=resolve_cli_file(sp,files[i])
+  for i..files.len: files[i]=resolve_cli_file(sp,files[i],no_installed_sdk)
  ""
 
 resolve_cli_files(sp *Pool,files *Vec<str>) bool uses io alloc mem:
@@ -189,6 +189,7 @@ pkg export_arg(i,n uint) ?str uses io:
  if arg.len==0||str.starts_with(arg,"-"): none else: arg
 
 cmd_check(st,n uint,compact bool) int uses io alloc mem:
+ no_installed_sdk=false
  as_json=false; fix=false; dry_run=false; atomic=false; dead=false; timings=false; cfg_shadow=false; cfg_cutover=false; no_cache=false; warn_leaks=false; freestanding=false; has_sl=false; library_mode=false; stack_limit=0
  use fsp=pool_new(); use files=vec.new<str>(); use given=vec.new<str>()
  use exports=vec.new<str>()
@@ -208,6 +209,7 @@ cmd_check(st,n uint,compact bool) int uses io alloc mem:
   elif a == "--safety-cfg-shadow": cfg_shadow = true
   elif a == "--safety-cfg-cutover": cfg_cutover = true
   elif a == "--no-cache": no_cache = true
+  elif a=="--no-installed-sdk": no_installed_sdk=true
   elif a == "--library": library_mode = true
   elif a == "--timings": timings = true
   elif a == "--warn-leaks": warn_leaks = true
@@ -225,9 +227,11 @@ cmd_check(st,n uint,compact bool) int uses io alloc mem:
  if exports.len>0&&!dead: return check_usage(st,n,"qq check: --export requires --dead")
  mf=load.Manifest{}
  // Repairs, including previews, must target the literal path supplied by the caller.
- if files.len==0||!fix {msg=resolve_inputs(&fsp,&files,&mf);if msg.len>0: return check_usage(st,n,msg)}
+ if files.len==0||!fix:
+  msg=resolve_inputs(&fsp,&files,&mf,no_installed_sdk)
+  if msg.len>0: return check_usage(st,n,msg)
  opts=cli_check.Opts{=compact as_json fix dry_run atomic dead timings cfg_shadow cfg_cutover no_cache
-  warn_leaks freestanding has_sl library_mode stack_limit}
+  warn_leaks freestanding has_sl library_mode stack_limit no_installed_sdk}
  cli_check.run(&fsp,&files,&given,mf,exports[..],&opts)
 
 _print_sigs(out Buf,timings bool,t0,t1,t2 uint) int:

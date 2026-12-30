@@ -311,8 +311,12 @@ fn installed_std_dir() -> Option<PathBuf> {
     env::current_exe().ok().and_then(|exe| find_trusted_std_dir_from(&exe))
 }
 
-pub(super) fn find_trusted_std_dir() -> Option<PathBuf> {
-    env_std_dir().or_else(installed_std_dir)
+#[derive(Clone, Copy, Default)]
+pub(super) enum SdkLookup<'a> {
+    #[default]
+    Auto,
+    NoInstalled,
+    Explicit(&'a Path),
 }
 
 pub(super) struct StdDirs {
@@ -320,12 +324,16 @@ pub(super) struct StdDirs {
     pub trusted: Option<PathBuf>,
 }
 
-pub(super) fn find_std_dirs(manifest: Option<&Manifest>, override_dir: Option<&Path>) -> StdDirs {
-    if let Some(dir) = override_dir.map(Path::to_path_buf).or_else(env_std_dir) {
+pub(super) fn find_std_dirs(manifest: Option<&Manifest>, lookup: SdkLookup<'_>) -> StdDirs {
+    let explicit = match lookup {
+        SdkLookup::Explicit(path) => Some(path.to_path_buf()),
+        _ => env_std_dir(),
+    };
+    if let Some(dir) = explicit {
         return StdDirs { source: Some(dir.clone()), trusted: Some(dir) };
     }
     // A manifest can select sources without granting them trusted SDK status.
-    let trusted = installed_std_dir();
+    let trusted = if matches!(lookup, SdkLookup::NoInstalled) { None } else { installed_std_dir() };
     let source = manifest.and_then(|m| m.std_dir.as_ref()).filter(|dir| dir.is_dir()).cloned()
         .or_else(|| trusted.clone()).or_else(|| local_std_dir(manifest));
     StdDirs { source, trusted }

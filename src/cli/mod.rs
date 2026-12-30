@@ -118,7 +118,7 @@ fn print_usage(stdout: Option<&mut Output>) {
            qq view [--style python|js|go] [--diff [OLD]] FILE | qq view --flow NAME FILE (via bin/qq)\n  \
            qq update [--check | --version X.Y.Z] [--json] (via bin/qq)\n  \
            qq explain E### [--json] (via bin/qq)\n  \
-           qq check [--no-cache] [--json|--jsonl|--compact] [--fix [--dry-run|--atomic]] [--dead [--export Name]...] \
+           qq check [--no-cache] [--no-installed-sdk] [--json|--jsonl|--compact] [--fix [--dry-run|--atomic]] [--dead [--export Name]...] \
            [--warn-leaks] [--freestanding] [--library] [--stack-limit <bytes>] [--timings] [files...]\n  \
            qq sigs [--pub] [--json] [--no-deps] [--no-std] [--layout] [--lines] [files...]\n  \
            qq sym <Name> [--dense] [--json] [files...]\n  \
@@ -140,12 +140,12 @@ fn print_usage(stdout: Option<&mut Output>) {
            qq refactor rename <file> <byte-offset> <name> [--dry-run|--write] [--json] (via bin/qq)\n  \
            qq refactor extract <file> <start> <end> <name> [--dry-run|--write] [--json] (via bin/qq)\n  \
            qq ir [--no-opt] [--release] [--unchecked] [files...]\n  \
-           qq build [-g|--debug] [-t native|aarch64|aarch64-linux|aarch64-raw|x86_64-linux|x86_64-windows|x86_64-raw|\
+           qq build [--no-installed-sdk] [-g|--debug] [-t native|aarch64|aarch64-linux|aarch64-raw|x86_64-linux|x86_64-windows|x86_64-raw|\
            riscv64-linux|riscv64-raw|riscv32-raw|wasm32|wasm32-wasi|web|c11|dylib|so|dll|staticlib] [--export Name] \
            [--emit-header[=out.h]] [--emit-def[=out.def]] [-O0..-O3] [--release] [--wasm-simd] [--unchecked] \
            [--verify-output] [--warn-leaks] [--freestanding] [--stack-limit <bytes>] [--no-opt] [--timings] [--json] \
            [-o out] [-L dir] [-l lib] [files...]\n  \
-           qq run [-g|--debug] [-t native|aarch64|wasm32|web|interp] [-O0..-O3] [--release] [--wasm-simd] \
+           qq run [--no-installed-sdk] [-g|--debug] [-t native|aarch64|wasm32|web|interp] [-O0..-O3] [--release] [--wasm-simd] \
            [--unchecked] [--warn-leaks] [--freestanding] [--stack-limit <bytes>] [-L dir] [-l lib] [files...] [-- \
            args...]\n  \
            qq test [--no-cache] [--workspace] [-t aarch64|aarch64-linux|x86_64-linux|native|wasm32|web|interp] \
@@ -165,6 +165,7 @@ fn print_usage(stdout: Option<&mut Output>) {
 
 struct BuildFlags {
     target: Target,
+    sdk: project::SdkLookup<'static>,
     opt: String,
     opt_explicit: bool,
     mir_opt: bool,
@@ -204,6 +205,7 @@ fn parse_target(args: &[String], i: &mut usize, cmd: &str) -> Result<Target, Str
 fn parse_build_flags(args: &[String], allow_out: bool, cmd: &str) -> Result<BuildFlags, String> {
     let mut f = BuildFlags {
         target: Target::Native,
+        sdk: project::SdkLookup::Auto,
         opt: "2".into(),
         opt_explicit: false,
         mir_opt: true,
@@ -248,6 +250,7 @@ fn parse_build_flags(args: &[String], allow_out: bool, cmd: &str) -> Result<Buil
             }
             "--unchecked" => f.unchecked = true,
             "--warn-leaks" => f.warn_leaks = true,
+            "--no-installed-sdk" => f.sdk = project::SdkLookup::NoInstalled,
             "--freestanding" => f.freestanding = true,
             "--stack-limit" => f.stack_limit = Some(parse_stack_limit(args, &mut i, cmd)?),
             "-g" | "--debug" => f.debug = true,
@@ -287,6 +290,7 @@ fn load_entry(
     let mut tm = Timings::default();
     let co = CompileOpts {
         executable: true,
+        sdk: f.sdk,
         test_filter: None,
         release: f.release,
         unchecked: f.unchecked,

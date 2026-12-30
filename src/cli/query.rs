@@ -3,6 +3,7 @@ mod check_report;
 mod exports;
 
 use super::imports::LabelPolicy;
+use super::project::SdkLookup;
 use super::loader::{self, Timings, load_and_check_timed};
 use super::{Output, cache, fix, parse_stack_limit};
 use crate::check::CheckOpts;
@@ -46,6 +47,7 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
     let mut export_names = Vec::new();
     let mut batch = fix::Batch::default();
     let mut no_cache = false;
+    let mut sdk = SdkLookup::Auto;
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json = true,
@@ -73,6 +75,7 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
             },
             "--timings" => show_t = true,
             "--no-cache" => no_cache = true,
+            "--no-installed-sdk" => sdk = SdkLookup::NoInstalled,
             s if s.starts_with('-') => return usage(&format!("qq check: unknown flag '{s}'")),
             _ => files.push(PathBuf::from(&args[i])),
         }
@@ -95,7 +98,7 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
     }
     let originals = (json && (safety_shadow || safety_cutover) && files.len() > 1).then(|| files.clone());
     let mut given = (json || jsonl).then(|| files.iter().cloned().collect::<HashSet<_>>());
-    let (files, manifest_src) = match loader::query_inputs(files, fix) { Ok(f) => f, Err(e) => return usage(&format!("qq check: {e}")) };
+    let (files, manifest_src) = match loader::query_inputs(files, fix, sdk) { Ok(f) => f, Err(e) => return usage(&format!("qq check: {e}")) };
     if manifest_src.is_some() && let Some(paths) = &mut given { paths.extend(files.iter().cloned()); }
     let opts = CheckOpts { warn_leaks, freestanding, stack_limit, safety_cfg_cutover: safety_cutover, library_mode };
     let planned = super::project::check_groups(&files);
@@ -119,7 +122,7 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
             let timings = if mixed { &mut local } else { &mut tm };
             // Capture input errors for mixed human output so they stay in package order.
             let labels = LabelPolicy { capture: machine || mixed, terminal_local: !machine };
-            let input = loader::load_inputs(roots, None, show_t.then_some(&mut *timings), &batch.edits, labels);
+            let input = loader::load_inputs(roots, sdk, show_t.then_some(&mut *timings), &batch.edits, labels);
             let key = input.as_ref().ok().filter(|_| reuse).and_then(|i| cache::check_key(i, roots, opts));
             if key.as_ref().is_some_and(cache::Entry::clean) { continue; }
             let result = input.and_then(|i| loader::check_inputs(i, opts, show_t.then_some(timings), safety_shadow));
@@ -244,7 +247,7 @@ pub(super) fn cmd_sigs(args: &[String], stdout: &mut Output) -> i32 {
             _ => files.push(PathBuf::from(a)),
         }
     }
-    let (files, _) = match loader::query_inputs(files, false) {
+    let (files, _) = match loader::query_inputs(files, false, SdkLookup::Auto) {
         Ok(f) => f,
         Err(e) => {
             let msg = format!("qq sigs: {e}");

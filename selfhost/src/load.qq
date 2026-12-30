@@ -17,6 +17,7 @@ struct PkgState:
  live_imports Vec<LiveImport>
  resolved Vec<PkgInfo>
  policy pkg_policy.Policy
+ trusted_sdk str
  pp Pool
 struct QMod: path str, canon str, forced str, pkg_root str, pkg_canon str, pkg_idx uint, in_std bool
 struct ImpRes: st,failed,selected uint, item QMod
@@ -102,15 +103,15 @@ _parse_manifest(sp *Pool,root,rc,text str,dc ?*DirCache) Manifest uses alloc mem
   if stdd.len == 0: return Manifest{=err}
  Manifest{=root found=true entry=ep src_dir=sd std_dir=stdd =text}
 
-find_trusted_std_dir(sp *Pool, dc ?*DirCache=none) str uses alloc mem io:
+find_trusted_std_dir(sp *Pool,dc ?*DirCache=none,no_installed_sdk bool=false) str uses alloc mem io:
  td=load_dirs.env_sdk(sp,dc)
- if td.len>0: td else: load_dirs.installed_sdk(sp,dc)
+ if td.len>0||no_installed_sdk: td else: load_dirs.installed_sdk(sp,dc)
 
 // Return the selected SDK and the directory with compiler SDK privileges.
-find_std_dirs(sp *Pool,mf Manifest,dc ?*DirCache=none) (str,str) uses alloc mem io:
+find_std_dirs(sp *Pool,mf Manifest,dc ?*DirCache=none,no_installed_sdk bool=false) (str,str) uses alloc mem io:
  env_dir=load_dirs.env_sdk(sp,dc)
  if env_dir.len>0: return (env_dir,env_dir)
- installed=load_dirs.installed_sdk(sp,dc)
+ installed=if no_installed_sdk: "" else: load_dirs.installed_sdk(sp,dc)
  if mf.std_dir.len>0&&fs.is_dir(mf.std_dir): return (mf.std_dir,installed)
  if installed.len>0: return (installed,installed)
  if mf.found:
@@ -119,8 +120,8 @@ find_std_dirs(sp *Pool,mf Manifest,dc ?*DirCache=none) (str,str) uses alloc mem 
  if fs.path_kind("std")==fs.PK_DIR: return ("std","")
  if fs.path_kind("../std")==fs.PK_DIR: ("../std","") else: ("","")
 
-find_std_dir(sp *Pool,mf Manifest,dc ?*DirCache=none) str uses alloc mem io:
- selected,_=find_std_dirs(sp,mf,dc)
+find_std_dir(sp *Pool,mf Manifest,dc ?*DirCache=none,no_installed_sdk bool=false) str uses alloc mem io:
+ selected,_=find_std_dirs(sp,mf,dc,no_installed_sdk)
  selected
 
 // --- Directory entry cache (`.qq` stems) ---
@@ -332,7 +333,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
  fdir = if files.len > 0: source_path.directory(&lsp,files[0],win) else: "."
  mf = discover_manifest(&lsp,fdir,win,fresh=fresh,dc=&dc)
  if mf.err.len>0: return _load_failure(ctx,mf.err,probe)
- sdir,tstd=find_std_dirs(&lsp,mf,&dc)
+ sdir,tstd=find_std_dirs(&lsp,mf,&dc,plan.no_installed_sdk)
  if sdir.len>0:
   sdk_err=source_path.check_sdk_version(&lsp,sdir)
   if sdk_err.len>0: return _load_failure(ctx,sdk_err,probe)
@@ -349,7 +350,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
  siblings=vec.new<str>()
  lock_root, lock_err=pkg_workspace.lock_root(&lsp,if mf.found: mf.root else: "",&siblings)
  if lock_err.len>0: return _load_failure(ctx,join2(&lsp,"qqc: workspace: ",lock_err),probe)
- ps=PkgState{root=(if mf.found: mf.root else: "") =lock_root pp=pool_new()}
+ ps=PkgState{root=(if mf.found: mf.root else: "") =lock_root trusted_sdk=tstd_c pp=pool_new()}
  if mf.found&&!pkg_manifest.parse_deps_str(&lsp,mf.text,&ps.deps,&ps.err,&ps.policy,dev_deps=&ps.dev):
   return _load_failure(ctx,join2(&lsp,"qqc: qq.toml: ",ps.err),probe)
  if probe&&(lock_root!=ps.root||siblings.len>0||ps.deps.len>0||ps.dev.len>0||_pkg_has_lock(&ps)||ps.err.len>0): return false

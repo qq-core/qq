@@ -2,7 +2,7 @@
 pkg const BUILD=r"usage: qq build [-t target] [-g|--debug] [--profile] [--strip-traps] [-L dir] [-l lib]
   [--verify-output] [--receipt path|-] [--export Name] [--emit-header[=out.h]] [--emit-def[=out.def]]
   [-O0..-O3] [--release] [--wasm-simd] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks]
-  [--timings] [-o out] [files...]
+  [--no-installed-sdk] [--timings] [-o out] [files...]
 Build a program, C source, a web bundle or a library.
 Targets
   aarch64, aarch64-linux, aarch64-raw, x86_64-linux, x86_64-windows, x86_64-raw,
@@ -19,7 +19,7 @@ Library targets accept --emit-header. Only dll accepts --emit-def.
 
 pkg const RUN=r"usage: qq run [-t target] [-g|--debug] [--profile] [--strip-traps] [-L dir] [-l lib]
   [-O0..-O3] [--release] [--wasm-simd] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks]
-  [--interleave[=N]] [--strict-borrows] [--timings] [files...] [-- args...]
+  [--interleave[=N]] [--strict-borrows] [--no-installed-sdk] [--timings] [files...] [-- args...]
 Run a program.
 Targets
   aarch64 (ARM64 macOS), aarch64-linux, x86_64-linux, riscv64-linux, x86_64-windows, native, wasm32, web, interp

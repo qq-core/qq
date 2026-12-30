@@ -3,7 +3,7 @@ import ast.*;import cli_aux.*;import pool.*
 
 pkg struct Opts:
  compact,as_json,fix,dry_run,atomic,dead,timings bool
- cfg_shadow,cfg_cutover,no_cache,warn_leaks,freestanding,has_sl,library_mode bool
+ cfg_shadow,cfg_cutover,no_cache,no_installed_sdk,warn_leaks,freestanding,has_sl,library_mode bool
  stack_limit uint
 
 struct Run:
@@ -35,6 +35,7 @@ _check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exp
  defer close_ctx_srcs(&ctx)
  ctx.quiet=o.compact||o.as_json||o.fix||grouped
  use plan=query_cache.new(false)
+ plan.no_installed_sdk=o.no_installed_sdk
  plan.snapshot=reuse&&!o.warn_leaks&&!o.freestanding&&!o.has_sl&&!o.library_mode
  loaded=load.load_plan(&ctx,files,state.edits[..],&plan)
  t1=os.now_ns()

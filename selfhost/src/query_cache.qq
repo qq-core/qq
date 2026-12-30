@@ -27,7 +27,7 @@ pkg counts(ctx const *Ctx) Counts:
 struct Checkpoint: counts Counts,strings,keys PoolMark,errors ErrorSyntax
 struct Edges: first,n,prelude uint, end Checkpoint
 struct Plan:
- keep,snapshot,changed,scoped,locked bool
+ keep,snapshot,changed,scoped,locked,no_installed_sdk bool
  edges Vec<Edges>
  boundaries Vec<Counts>
  names Vec<str>

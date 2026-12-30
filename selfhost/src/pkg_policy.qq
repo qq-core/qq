@@ -207,9 +207,12 @@ _record(sdk *_Sdk,ctx const *Ctx,md Mod) uint uses alloc:
  sdk.members.push(tab)
  idx
 
-_read_sdk(sdk *_Sdk,stem str) uint uses alloc mem io:
+_read_sdk(sdk *_Sdk,stem str,inputs ?pkg_forward.Sources) uint uses alloc mem io:
  if !sdk.resolved:
-  sdk.root=load.find_trusted_std_dir(&sdk.sp)
+  // Only sync discovers a root here. A project already selected its trusted SDK.
+  sources=inputs else return NO
+  if project=sources.project: sdk.root=sdk.sp.dup(project.trusted_sdk)
+  else: sdk.root=load.find_trusted_std_dir(&sdk.sp)
   sdk.resolved=true
  if sdk.root.len==0: return NO
  sp=pool_new(); leaf=join2(&sp,stem,".qq"); path=pkg_cache.join_raw(&sp,sdk.root,leaf); err=""
@@ -232,7 +235,7 @@ _member(sdk *_Sdk,ctx const *Ctx,im Import,nm str,inputs ?pkg_forward.Sources,im
  idx=sdk.names.get(stem) ?? sdk.members.len
  if idx==sdk.members.len:
   use key=str.buf_from(stem)
-  idx=if im.target<ctx.mods.len: _record(sdk,ctx,ctx.mods[im.target]) else: _read_sdk(sdk,key.as_str())
+  idx=if im.target<ctx.mods.len: _record(sdk,ctx,ctx.mods[im.target]) else: _read_sdk(sdk,key.as_str(),inputs)
   sdk.names.set(sdk.sp.dup(key.as_str()),idx)
  if idx==NO: return unresolved
  sdk.members[idx].get(nm) ?? _ABSENT

@@ -6,12 +6,11 @@ struct Flags:
  target, opt, out, hdr_out, def_out, filter, affected, receipt str
  debug trap_table.Options
  release,unchecked,has_out,emit_hdr,emit_def,timings,fail_only,as_json,diff,trace,has_tgt,warn_leaks bool
- freestanding,has_sl,strict_borrows,verify_out,simd,no_cache,workspace,doc_tests,mir bool
+ freestanding,has_sl,strict_borrows,verify_out,simd,no_cache,no_installed_sdk,workspace,doc_tests,mir bool
  stack_limit, interleave uint
  files, pargs, exports, link_dirs, link_libs Vec<str>
  link_groups Vec<SourceGroup>
  link_stage_root str
-
 Flags.close() uses alloc { files.close(); pargs.close(); exports.close(); link_dirs.close(); link_libs.close(); close_groups(&link_groups) }
 
 main() int uses io alloc mem sync net state:
@@ -115,6 +114,7 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
   elif str.starts_with(a, "-O") && a.len >= 3: fl.opt = a[2..]
   elif a == "--unchecked": fl.unchecked = true
   elif a == "--freestanding": fl.freestanding = true
+  elif !is_test&&a=="--no-installed-sdk": fl.no_installed_sdk=true
   elif !is_test && a == "--stack-limit":
    if i + 1 >= n { _ = err_arg(sub, a); fl.target = "ERR"; return fl }
    i++

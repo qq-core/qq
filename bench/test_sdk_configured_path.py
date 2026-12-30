@@ -13,8 +13,10 @@ import tempfile
 
 if __package__:
     from .query_client import stdio_process
+    from .safety_matrix import Case, run_case
 else:
     from query_client import stdio_process
+    from safety_matrix import Case, run_case
 
 
 def compiler_settings(sdk):
@@ -30,11 +32,14 @@ def check(compiler: Path, work: Path, chosen: Path, installed: Path) -> list[str
     failures = []
     checked = 0
 
-    def expect(sdk, args, status, match):
+    def expect(sdk, args, status, match, *, cached=False):
         nonlocal checked
         checked += 1
+        settings = compiler_settings(sdk)
+        if cached:
+            settings.update(QQ_NO_CACHE="0", QQ_CACHE_DIR=str(work / "cache" / compiler.name))
         p = subprocess.run(
-            [compiler, *args], cwd=work, env=compiler_settings(sdk),
+            [compiler, *args], cwd=work, env=settings,
             capture_output=True, text=True, timeout=30,
         )
 
@@ -79,8 +84,43 @@ def check(compiler: Path, work: Path, chosen: Path, installed: Path) -> list[str
     manifest = work / "qq.toml"
     source = work / "probe.qq"
     command = ("check", "--json", source.name)
+    skip = "--no-installed-sdk"
+    program = "import std/default_sdk\nmain() int: if default_sdk.sdk_value()==6: 0 else: 1\n"
+    source.write_text(program, encoding="utf-8")
+
+    def clean(p):
+        return not p.stderr and json.loads(p.stdout)["ok"] is True
+
+    def missing(p):
+        return "E108" in p.stdout + p.stderr and "std/default_sdk" in p.stdout + p.stderr
+
+    # A clean check in the same cache must not mask the loss of an installed module.
+    expect(None, command, 0, clean, cached=True)
+    expect(None, (*command, skip), 1, missing, cached=True)
+    expect(None, ("check", "--json", "std/default_sdk"), 0, clean)
+    expect(None, ("check", skip, "--json", "std/default_sdk"), 1,
+           lambda p: "E001" in p.stdout and "std/default_sdk" in p.stdout)
+    expect(str(installed), ("check", skip, "--json", "std/default_sdk"), 0, clean)
+    for args in (("run", "-t", "interp"), ("build", "-t", "c11", "-o", "probe.c")):
+        expect(None, (*args, skip, source.name), 1, missing)
+        expect(str(installed), (*args, skip, source.name), 0, lambda p: not p.stderr)
+
+    # A sibling std/ can resolve as a relative import. Select a separate SDK in the manifest.
+    local = program.replace("default_sdk", "chosen_sdk")
+    case = Case("local_sdk", "cap", "run", "pass", local, clear_qq_std=True,
+                profiles=(("interp", ("-t", "interp")), ("native", ("-t", "native"))),
+                src_rel="src/main.qq",
+                extra_files=(("qq.toml", 'name = "probe"\nstd = "fixture"\n'),
+                             ("fixture/chosen_sdk.qq", "sdk_value() uint: 6\n")))
+    result = run_case(str(compiler), compiler.name, case, str(work), compiler_settings(str(installed)), False)
+    checked += 1
+    if not result.ok:
+        failures.append(f"{compiler.name} runtime SDK selection: {result.summary} {result.detail}")
+
     manifest.write_text('std = "chosen"\n', encoding="utf-8")
     try:
+        source.write_text(local, encoding="utf-8")
+        expect(None, (*command, skip), 0, clean)
         source.write_text('render(n uint) Buf uses alloc: f"{n:d}"\n', encoding="utf-8")
         for sdk in (None, "missing-sdk"):
             expect(sdk, command, 1, lambda p: "E108" in p.stdout and "buf_with_cap" in p.stdout)
@@ -89,10 +129,12 @@ def check(compiler: Path, work: Path, chosen: Path, installed: Path) -> list[str
                lambda p: [m["name"] for m in json.loads(p.stdout)["modules"]] == ["chosen_sdk"])
         source.write_text("import std/vec\nfirst(v vec.Vec<uint>) uint uses alloc: v[0]\n", encoding="utf-8")
         expect(None, command, 1, lambda p: "E116" in p.stdout)
+        expect(None, (*command, skip), 1, lambda p: "E116" in p.stdout)
         expect(str(installed), command, 0, lambda p: json.loads(p.stdout)["ok"])
         marker.write_text('const _SDK_VERSION = "99.2.0"\n', encoding="utf-8")
         try:
-            expect(None, command, 1, lambda p: "incompatible stdlib" in p.stdout + p.stderr)
+            for args in (command, (*command, skip)):
+                expect(None, args, 1, lambda p: "incompatible stdlib" in p.stdout + p.stderr)
         finally:
             marker.unlink()
         manifest.write_text('std = "missing-sdk"\n', encoding="utf-8")
@@ -101,6 +143,8 @@ def check(compiler: Path, work: Path, chosen: Path, installed: Path) -> list[str
         local_sdk.mkdir()
         try:
             shutil.copy2(chosen / "chosen_sdk.qq", local_sdk)
+            source.write_text(local, encoding="utf-8")
+            expect("missing-sdk", (*command, skip), 0, clean)
             manifest.write_text('name = "probe"\n', encoding="utf-8")
             expect(None, ("std", "--json", "std/default_sdk"), 0,
                    lambda p: [m["name"] for m in json.loads(p.stdout)["modules"]] == ["default_sdk"])

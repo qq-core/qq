@@ -4,306 +4,36 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, replace
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import tempfile
-import signal
 import subprocess
 import sys
 import time
-from typing import Optional
 
 if __package__:
     from .cases import Case, build_cases, ALL_RT_PROFILES, ALL_RT_INTERP_PROFILES, DEV_RT_PROFILES, NAT_O3_PROFILES
-    from .direct_host import direct_runner, verified_artifact
+    from .safety_matrix_eval import (
+        DIAG_RE, ROOT, RunResult, _NO_WL_CODES, _host_profile, _parse_trap, _run_cmd,
+        eval_check, eval_run, fmt_expected, paired_seed_case, run_case,
+    )
 else:
     from cases import Case, build_cases, ALL_RT_PROFILES, ALL_RT_INTERP_PROFILES, DEV_RT_PROFILES, NAT_O3_PROFILES
-    from direct_host import direct_runner, verified_artifact
+    from safety_matrix_eval import (
+        DIAG_RE, ROOT, RunResult, _NO_WL_CODES, _host_profile, _parse_trap, _run_cmd,
+        eval_check, eval_run, fmt_expected, paired_seed_case, run_case,
+    )
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STD_DIR = os.path.join(ROOT, "std")
 DEFAULT_STAGE0 = os.path.join(ROOT, "target", "release", "qqc")
 DEFAULT_SELFHOST = os.path.join(ROOT, "bin", "qq")
 
-TRAP_RE = re.compile(r"(?:qq trap\s+|QQ_TRAP\s+|trapped with code\s+)(0x[0-9a-fA-F]+|[0-9]+)")
-DIAG_RE = re.compile(r"\b(E\d{3})\b")
 _MAIN_DECL_RE = re.compile(r"^main\(", re.MULTILINE)
 _MAIN_RET_RE = re.compile(r"^main\([^)]*\)\s+(?!uses\b|[:{])", re.MULTILINE)
 _UNSAFE_BATCH_TOKENS = ("os.args", "args_len(", "arg(", "os.set_env", "os.chdir", "exit(", "os.exit")
-
-@dataclass
-class RunResult:
-    ok: bool
-    summary: str
-    detail: str = ""
-    xfail: bool = False
-
-
-def _fmt_rc(rc: int) -> str:
-    if rc < 0:
-        try:
-            return signal.Signals(-rc).name
-        except ValueError:
-            return f"sig{-rc}"
-    return f"rc={rc}"
-
-
-def _parse_trap(stderr: str) -> Optional[int]:
-    # A program can print example diagnostics before the runtime reports its trap.
-    codes = TRAP_RE.findall(stderr)
-    return int(codes[-1], 0) if codes else None
-
-
-def _run_cmd(cmd: list[str], env: dict[str, str], timeout: float = 25.0, cwd: str = ROOT) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=cwd,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-    )
-
-
-_NO_WL_CODES = frozenset({"E120", "E122", "E123", "E130", "E132", "E134"})
-
-
-def _eval_check_once(qq_bin: str, case: Case, flags: tuple[str, ...], src: str, env: dict[str, str], cwd: str) -> RunResult:
-    cmd = [qq_bin, "check", *flags, src]
-    try:
-        cp = _run_cmd(cmd, env, timeout=5.0, cwd=cwd)
-    except subprocess.TimeoutExpired:
-        return RunResult(False, "TIMEOUT", " ".join(cmd))
-    out = (cp.stdout + "\n" + cp.stderr).strip()
-    codes = sorted(set(DIAG_RE.findall(out)))
-
-    if case.expected == "pass":
-        if cp.returncode == 0:
-            if case.must_not_contain_re and re.search(case.must_not_contain_re, out):
-                return RunResult(False, "unexpected diagnostic", out)
-            return RunResult(True, "ok", out)
-        tag = ",".join(codes) if codes else _fmt_rc(cp.returncode)
-        return RunResult(False, f"FAIL({tag})", out)
-
-    if case.expected.startswith("warn:"):
-        want = case.expected.split(":", 1)[1]
-        # Count distinct sites in the fixture. Its imports can produce the same warning.
-        headers = re.findall(rf"^(.+):(\d+):(\d+): warning\[{want}\]:", out, re.MULTILINE)
-        source = Path(cwd, src).resolve()
-        sites = {(line, col) for path, line, col in headers if Path(cwd, path).resolve() == source}
-        if cp.returncode == 0:
-            if len(sites) < case.min_count:
-                return RunResult(False, f"{want}×{len(sites)}<{case.min_count}", out)
-            return RunResult(True, f"warn {want}" if case.min_count == 1 else f"warn {want}×{len(sites)}", out)
-        tag = ",".join(codes) if codes else "none"
-        return RunResult(False, f"FAIL({_fmt_rc(cp.returncode)},{tag})", out)
-
-    if case.expected.startswith("err:"):
-        want = case.expected.split(":", 1)[1]
-        has = want in codes
-        extra = [c for c in codes if c != want and c not in case.allow_extra]
-        cnt = sum(1 for ln in out.splitlines() if "error" in ln.lower() and want in ln)
-        sub_ok = all(s in out for s in case.must_contain)
-        neg_ok = True
-        if case.must_not_contain_re:
-            neg_ok = re.search(case.must_not_contain_re, out) is None
-        if cp.returncode > 0 and has and not extra and cnt >= case.min_count and sub_ok and neg_ok:
-            return RunResult(True, want if case.min_count == 1 else f"{want}×{cnt}", out)
-        if cp.returncode < 0:
-            return RunResult(False, f"CRASH({_fmt_rc(cp.returncode)})", out)
-        if cp.returncode == 0:
-            return RunResult(False, "ACCEPT", out)
-        tag = ",".join(codes) if codes else _fmt_rc(cp.returncode)
-        if has and not extra and cnt < case.min_count:
-            return RunResult(False, f"{want}×{cnt}<{case.min_count}", out)
-        if has and not extra and not (sub_ok and neg_ok):
-            return RunResult(False, f"{want}(msg-mismatch)", out)
-        return RunResult(False, f"got {tag}", out)
-
-    return RunResult(False, f"bad-exp:{case.expected}", out)
-
-
-def eval_check(qq_bin: str, case: Case, src: str, env: dict[str, str], cwd: str = ROOT) -> RunResult:
-    res = _eval_check_once(qq_bin, case, case.check_flags, src, env, cwd)
-    if not res.ok:
-        return res
-    # Safety rejection cases must never rely on --warn-leaks being enabled.
-    if case.expected.startswith("err:") and case.expected.split(":", 1)[1] in _NO_WL_CODES and "--warn-leaks" in case.check_flags:
-        no_wl = tuple(f for f in case.check_flags if f != "--warn-leaks")
-        res2 = _eval_check_once(qq_bin, case, no_wl, src, env, cwd)
-        if not res2.ok:
-            return RunResult(False, f"no-wl:{res2.summary}", res2.detail)
-    return res
-
-
-def _host_profile(pname: str, flags: tuple[str, ...], requires_extern: bool) -> Optional[tuple[str, tuple[str, ...], tuple[str, ...]]]:
-    if flags[:2] != ("-t", "aarch64"):
-        return pname, flags, ()
-    root_path = Path(ROOT)
-    runner = direct_runner("aarch64", root_path)
-    if runner is not None:
-        return pname, flags, runner
-    # The static Linux backends cannot link the Darwin profile's C imports.
-    if requires_extern:
-        return None
-    for target, label in (("x86_64-linux", "x64"), ("aarch64-linux", "a64-linux")):
-        alt = direct_runner(target, root_path)
-        if alt is not None:
-            return pname.replace("a64", label, 1), ("-t", target, *flags[2:]), alt
-    return None
-
-
-def paired_seed_case(case: Case) -> Case:
-    # qqc delegates direct ARM64 to its sibling bin/qq, which can differ from --selfhost.
-    if case.kind != "run":
-        return case
-    profiles = tuple(p for p in case.profiles if p[1][:2] != ("-t", "aarch64"))
-    if not profiles:
-        raise ValueError(f"{case.name} needs a Stage 0 runtime profile")
-    return replace(case, profiles=profiles)
-
-
-def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str], *,
-             runner_override: tuple[str, ...] | None = None) -> RunResult:
-    want_trap: Optional[int] = None
-    if case.expected.startswith("trap:"):
-        want_trap = int(case.expected.split(":", 1)[1], 0)
-
-    failures: list[str] = []
-    details: list[str] = []
-    ran = 0
-    for orig_pname, orig_flags in case.profiles:
-        # An explicit direct target must never switch to the host profile or lose an extern case.
-        resolved = ((orig_pname, orig_flags, runner_override) if runner_override is not None
-                    else _host_profile(orig_pname, orig_flags, case.requires_extern))
-        if resolved is None:
-            continue
-        pname, flags, runner = resolved
-        ran += 1
-        if pname == "interp":
-            try:
-                rp = _run_cmd([qq_bin, "run", *flags, src], env, timeout=15.0, cwd=out_dir)
-            except subprocess.TimeoutExpired:
-                failures.append("interp:r-timeout")
-                details.append("[interp] run timeout")
-                continue
-        else:
-            out_bin = os.path.join(out_dir, f"{case.name}_{pname}")
-            verify = runner_override is not None and "--verify-output" in flags
-            proof = ["--receipt", "-"] if verify else []
-            bcmd = [qq_bin, "build", *flags, *proof, "-o", out_bin, src]
-            try:
-                bp = _run_cmd(bcmd, env)
-            except subprocess.TimeoutExpired:
-                failures.append(f"{pname}:b-timeout")
-                details.append(f"[{pname}] build timeout")
-                continue
-            if bp.returncode != 0 or (verify and "error[verify-output]:" in bp.stderr):
-                bout = (bp.stdout + "\n" + bp.stderr).strip()
-                codes = sorted(set(DIAG_RE.findall(bout)))
-                tag = ",".join(codes) if codes else _fmt_rc(bp.returncode)
-                failures.append(f"{pname}:build({tag})")
-                details.append(f"[{pname}] build failed:\n{bout}")
-                continue
-
-            try:
-                if verify:
-                    try:
-                        verified_artifact(bp.stdout, Path(out_bin), pname, "--release" in flags)
-                    except (OSError, ValueError) as e:
-                        failures.append(f"{pname}:receipt")
-                        details.append(f"[{pname}] invalid build receipt: {e}")
-                        continue
-                rp = _run_cmd([*runner, out_bin], env, timeout=10.0, cwd=out_dir)
-            except subprocess.TimeoutExpired:
-                failures.append(f"{pname}:r-timeout")
-                details.append(f"[{pname}] run timeout")
-                continue
-            finally:
-                try:
-                    os.unlink(out_bin)
-                except OSError:
-                    pass
-
-        rout = (rp.stdout + "\n" + rp.stderr).strip()
-        if want_trap is None:
-            if rp.returncode != 0:
-                tc = _parse_trap(rp.stderr)
-                tag = f"trap:0x{tc:02x}" if tc is not None else _fmt_rc(rp.returncode)
-                failures.append(f"{pname}:{tag}")
-                details.append(f"[{pname}] expected exit 0, got {tag}:\n{rout}")
-        else:
-            if rp.returncode == 0:
-                failures.append(f"{pname}:exit0")
-                details.append(f"[{pname}] expected trap 0x{want_trap:02x}, got exit 0:\n{rout}")
-            elif rp.returncode != 1:
-                tag = _fmt_rc(rp.returncode)
-                failures.append(f"{pname}:trap-exit({tag})")
-                details.append(f"[{pname}] expected trap 0x{want_trap:02x} with exit 1, got {tag}:\n{rout}")
-            elif (tc := _parse_trap(rp.stderr)) != want_trap:
-                tag = f"0x{tc:02x}" if tc is not None else _fmt_rc(rp.returncode)
-                failures.append(f"{pname}:got {tag}")
-                details.append(f"[{pname}] expected trap 0x{want_trap:02x}, got {tag}:\n{rout}")
-
-    if not failures:
-        lbl = "ok" if want_trap is None else f"0x{want_trap:02x}"
-        return RunResult(True, f"{lbl} ({ran}/{ran})")
-    return RunResult(False, ", ".join(failures[:3]) + ("..." if len(failures) > 3 else ""), "\n".join(details))
-
-
-def _isolated_compiler(binary: str, tmp_dir: str, tag: str) -> str:
-    # SDK discovery walks up to three ancestors for std/math.qq. Keep all three inside tmp_dir.
-    dest_dir = os.path.join(tmp_dir, "_iso", tag, "a", "b")
-    os.makedirs(dest_dir, exist_ok=True)
-    dest = os.path.join(dest_dir, os.path.basename(binary))
-    shutil.copy2(binary, dest)
-    return dest
-
-
-def run_case(qq_bin: str, tag: str, case: Case, tmp_dir: str, env: dict[str, str], allow_xfail: bool, *,
-             runner_override: tuple[str, ...] | None = None) -> RunResult:
-    sub = os.path.join(tmp_dir, tag, case.name)
-    os.makedirs(sub)
-    for rel, content in case.extra_files:
-        ep = os.path.join(sub, rel)
-        os.makedirs(os.path.dirname(ep), exist_ok=True)
-        with open(ep, "w", encoding="utf-8") as efh:
-            efh.write(content)
-    src = os.path.join(sub, case.src_rel if case.extra_files else f"{case.name}.qq")
-    os.makedirs(os.path.dirname(src), exist_ok=True)
-    with open(src, "w", encoding="utf-8") as fh:
-        fh.write(case.code)
-    cenv = {k: v for k, v in env.items() if k != "QQ_STD"} if case.clear_qq_std else env
-    ccwd = sub if case.clear_qq_std else ROOT
-    if case.kind == "check":
-        res = eval_check(qq_bin, case, src, cenv, cwd=ccwd)
-    else:
-        res = eval_run(qq_bin, case, src, sub, env, runner_override=runner_override)
-    if not res.ok and allow_xfail and case.selfhost_strict:
-        res.xfail = True
-    return res
-
-
-def fmt_expected(case: Case) -> str:
-    if case.kind == "run":
-        n = len(case.profiles)
-        if case.profiles == ALL_RT_PROFILES:
-            scope = "Darwin arm64/nat dev+rel" if case.requires_extern else "direct/nat dev+rel"
-        elif case.profiles == ALL_RT_INTERP_PROFILES:
-            scope = "interp+a64/nat"
-        elif case.profiles == DEV_RT_PROFILES:
-            scope = "a64/nat dev"
-        elif case.profiles == NAT_O3_PROFILES:
-            scope = "nat -O3 dev+rel"
-        else:
-            scope = f"{n}x"
-        return f"{case.expected} ({scope})"
-    return case.expected
 
 
 def _is_batchable_run(case: Case) -> bool:
@@ -652,27 +382,18 @@ def main(argv: list[str]) -> int:
             check_batchable.append(c)
         else:
             standalone.append(c)
-    chunks: list[list[Case]] = []
-    for grp in batch_groups.values():
-        if len(grp) < 2:
-            standalone.extend(grp)
-        else:
-            for i in range(0, len(grp), 32):
-                chunk = grp[i:i + 32]
-                if len(chunk) < 2:
-                    standalone.extend(chunk)
-                else:
-                    chunks.append(chunk)
-    chk_chunks: list[list[Case]] = []
-    if len(check_batchable) < 2:
-        standalone.extend(check_batchable)
-    else:
-        for i in range(0, len(check_batchable), 48):
-            chunk = check_batchable[i:i + 48]
-            if len(chunk) < 2:
+    def batches(group: list[Case], size: int) -> list[list[Case]]:
+        result = []
+        for start in range(0, len(group), size):
+            chunk = group[start:start + size]
+            if len(chunk) == 1:
                 standalone.extend(chunk)
             else:
-                chk_chunks.append(chunk)
+                result.append(chunk)
+        return result
+
+    chunks = [chunk for group in batch_groups.values() for chunk in batches(group, 32)]
+    chk_chunks = batches(check_batchable, 48)
 
     with tempfile.TemporaryDirectory(prefix="qq_smat_", dir=os.path.realpath(tempfile.gettempdir())) as tmp_dir:
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
@@ -687,15 +408,12 @@ def main(argv: list[str]) -> int:
                     futs[pool.submit(run_batch, selfhost_bin, "sh", bid, chunk, tmp_dir, env, not args.strict)] = ("sh", None)
             standalone_runs = [c for c in standalone if c.kind == "run"]
             standalone_chks = [c for c in standalone if c.kind != "run"]
-            need_iso = any(c.clear_qq_std for c in standalone)
-            iso_s0 = _isolated_compiler(stage0_bin, tmp_dir, "s0") if (run_s0 and need_iso) else stage0_bin
-            iso_sh = _isolated_compiler(selfhost_bin, tmp_dir, "sh") if (run_sh and need_iso) else selfhost_bin
             for c in standalone_runs:
                 if run_s0:
                     seed = paired_seed_case(c) if run_sh else c
-                    futs[pool.submit(run_case, iso_s0 if c.clear_qq_std else stage0_bin, "s0", seed, tmp_dir, env, False)] = ("s0", c.name)
+                    futs[pool.submit(run_case, stage0_bin, "s0", seed, tmp_dir, env, False)] = ("s0", c.name)
                 if run_sh:
-                    futs[pool.submit(run_case, iso_sh if c.clear_qq_std else selfhost_bin, "sh", c, tmp_dir, env, not args.strict)] = ("sh", c.name)
+                    futs[pool.submit(run_case, selfhost_bin, "sh", c, tmp_dir, env, not args.strict)] = ("sh", c.name)
             for bid, chunk in enumerate(chk_chunks):
                 if run_s0:
                     futs[pool.submit(run_check_batch, stage0_bin, "s0", bid, chunk, tmp_dir, env, False)] = ("s0", None)
@@ -703,9 +421,9 @@ def main(argv: list[str]) -> int:
                     futs[pool.submit(run_check_batch, selfhost_bin, "sh", bid, chunk, tmp_dir, env, not args.strict)] = ("sh", None)
             for c in standalone_chks:
                 if run_s0:
-                    futs[pool.submit(run_case, iso_s0 if c.clear_qq_std else stage0_bin, "s0", c, tmp_dir, env, False)] = ("s0", c.name)
+                    futs[pool.submit(run_case, stage0_bin, "s0", c, tmp_dir, env, False)] = ("s0", c.name)
                 if run_sh:
-                    futs[pool.submit(run_case, iso_sh if c.clear_qq_std else selfhost_bin, "sh", c, tmp_dir, env, not args.strict)] = ("sh", c.name)
+                    futs[pool.submit(run_case, selfhost_bin, "sh", c, tmp_dir, env, not args.strict)] = ("sh", c.name)
             for fut in as_completed(futs):
                 tag, name = futs[fut]
                 target = s0_res if tag == "s0" else sh_res

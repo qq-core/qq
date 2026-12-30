@@ -17,10 +17,11 @@ pkg overview(write fn(str)) uses io:
 pkg check() uses io:
  _write([
   "usage: qq check [--fix [--dry-run|--atomic]] [--compact] [--json] [--dead [--export Name]...] [--library] ",
-  "[--freestanding] [--stack-limit N] [--warn-leaks] [--no-cache] [--timings] [files...]   c=--compact\n",
+  "[--freestanding] [--stack-limit N] [--warn-leaks] [--no-cache] [--no-installed-sdk] [--timings] [files...]   c=--compact\n",
   "Check types, effects and safety. With --dead, repeat --export Name to use the same roots as a Wasm build. ",
   "--library applies open-world interface summaries. --no-cache skips reuse of clean checks. --fix --dry-run ",
   "--json gives byte edits. --fix --atomic publishes after a clean recheck.\n",
+  "--no-installed-sdk skips SDK discovery beside the compiler. QQ_STD and project SDKs still apply.\n",
   "  ex: qq check --compact --warn-leaks src/main.qq\n",
  ],io.print)
 

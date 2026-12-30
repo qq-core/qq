@@ -2,7 +2,7 @@ use super::imports::{LabelPolicy, mod_name_of, mod_shadows_prelude};
 use crate::ast::{Arena, Module, Program};
 use crate::check::{self, CheckOpts, Checked};
 use crate::cli::pkg_lock::{Packages, Source};
-use crate::cli::project::{Manifest, find_std_dirs, is_safe_rel_import, safe_join_file_cached, sdk_query_file};
+use crate::cli::project::{Manifest, SdkLookup, find_std_dirs, is_safe_rel_import, safe_join_file_cached, sdk_query_file};
 use crate::interp::RunResult;
 use crate::lexer;
 use crate::mir::{self, MirProgram};
@@ -67,7 +67,7 @@ pub(super) fn entry_manifest() -> Result<Manifest, String> {
 }
 
 // Read-only queries share the SDK fallback of serve. Never redirect a repair or preview.
-pub(super) fn query_inputs(mut files: Vec<PathBuf>, fix: bool) -> Result<(Vec<PathBuf>, Option<PathBuf>), String> {
+pub(super) fn query_inputs(mut files: Vec<PathBuf>, fix: bool, lookup: SdkLookup<'_>) -> Result<(Vec<PathBuf>, Option<PathBuf>), String> {
     if files.is_empty() {
         let m = entry_manifest()?;
         return Ok((vec![m.entry], Some(m.src_dir)));
@@ -80,7 +80,7 @@ pub(super) fn query_inputs(mut files: Vec<PathBuf>, fix: bool) -> Result<(Vec<Pa
             || !fs::symlink_metadata(&*path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) { continue; }
         if sdk.is_none() {
             let mf = env::current_dir().ok().and_then(|p| Manifest::discover(&p).ok().flatten());
-            sdk = find_std_dirs(mf.as_ref(), None).source;
+            sdk = find_std_dirs(mf.as_ref(), lookup).source;
         }
         let Some(dir) = &sdk else { break };
         if !sub.ends_with(".qq") && let Some(p) = sdk_query_file(dir, &format!("{sub}.qq"))? {
@@ -111,7 +111,8 @@ pub(super) fn input_error(sm: &mut SourceMap, diags: &mut DiagBag, msg: impl Int
 }
 
 fn load_inner(files: &[PathBuf], opts: CheckOpts, trusted_std: Option<&Path>, mut timings: Option<&mut Timings>, edits: &[super::fix::Edit], json: bool, shadow: bool) -> Result<(SourceMap, Checked, DiagBag), (SourceMap, DiagBag)> {
-    let input = load_inputs_for(files, trusted_std, timings.as_deref_mut(), edits, json, false)?;
+    let lookup = trusted_std.map_or(SdkLookup::Auto, SdkLookup::Explicit);
+    let input = load_inputs_for(files, lookup, timings.as_deref_mut(), edits, json, false)?;
     check_inputs(input, opts, timings, shadow)
 }
 
@@ -123,17 +124,17 @@ pub(super) struct Inputs {
     fallback: Vec<(crate::span::FileId, Option<&'static str>)>,
 }
 
-pub(super) fn load_inputs(files: &[PathBuf], trusted_std: Option<&Path>, timings: Option<&mut Timings>,
+pub(super) fn load_inputs(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Option<&mut Timings>,
                           edits: &[super::fix::Edit], labels: LabelPolicy) -> Result<Inputs, (SourceMap, DiagBag)> {
-    load_inputs_with_labels(files, trusted_std, timings, edits, labels, false)
+    load_inputs_with_labels(files, lookup, timings, edits, labels, false)
 }
 
-fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Option<&mut Timings>, edits: &[super::fix::Edit], json: bool, include_dev: bool) -> Result<Inputs, (SourceMap, DiagBag)> {
+fn load_inputs_for(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Option<&mut Timings>, edits: &[super::fix::Edit], json: bool, include_dev: bool) -> Result<Inputs, (SourceMap, DiagBag)> {
     let labels = LabelPolicy { capture: json, terminal_local: false };
-    load_inputs_with_labels(files, trusted_std, timings, edits, labels, include_dev)
+    load_inputs_with_labels(files, lookup, timings, edits, labels, include_dev)
 }
 
-fn load_inputs_with_labels(files: &[PathBuf], trusted_std: Option<&Path>, timings: Option<&mut Timings>,
+fn load_inputs_with_labels(files: &[PathBuf], lookup: SdkLookup<'_>, timings: Option<&mut Timings>,
                            edits: &[super::fix::Edit], LabelPolicy { capture: json, terminal_local }: LabelPolicy,
                            include_dev: bool) -> Result<Inputs, (SourceMap, DiagBag)> {
     use super::imports::{Binding, ImportQueue, ResolvedImport};
@@ -168,7 +169,7 @@ fn load_inputs_with_labels(files: &[PathBuf], trusted_std: Option<&Path>, timing
         Err(e) => return Err(fail(sm, diags, format!("qq: {e}"), &queue)),
     };
     if include_dev && let Some(mf) = manifest.as_mut() { mf.activate_dev(); }
-    let super::project::StdDirs { source: std_dir, trusted: trusted_dir } = find_std_dirs(manifest.as_ref(), trusted_std);
+    let super::project::StdDirs { source: std_dir, trusted: trusted_dir } = find_std_dirs(manifest.as_ref(), lookup);
     if let Some(ref s) = std_dir && let Err(msg) = super::project::check_sdk_version(s) {
         return Err(fail(sm, diags, msg, &queue));
     }
@@ -405,6 +406,7 @@ fn assign_origins(modules: &mut [Module], sm: &SourceMap, sdk: Option<&Path>, or
 #[derive(Clone, Copy, Default)]
 pub struct CompileOpts<'a> {
     pub executable: bool,
+    pub(super) sdk: SdkLookup<'a>,
     pub test_filter: Option<&'a str>,
     pub release: bool,
     pub unchecked: bool,
@@ -417,7 +419,7 @@ pub struct CompileOpts<'a> {
 
 pub fn compile_mir(files: &[PathBuf], co: CompileOpts<'_>, mut timings: Option<&mut Timings>) -> Result<(Checked, MirProgram, Vec<String>), i32> {
     let opts = CheckOpts { warn_leaks: co.warn_leaks, freestanding: co.freestanding, stack_limit: co.stack_limit, safety_cfg_cutover: false, library_mode: false };
-    let input = load_inputs_for(files, None, timings.as_deref_mut(), &[], false, co.test_filter.is_some());
+    let input = load_inputs_for(files, co.sdk, timings.as_deref_mut(), &[], false, co.test_filter.is_some());
     let packages = if co.executable || co.test_filter.is_some() {
         input.as_ref().map(|loaded| loaded.owners.package_names()).unwrap_or_default()
     } else { Vec::new() };
