@@ -1,3 +1,6 @@
+import x64_asm.*
+import elf64
+import verify_mc_x64: verify_elf64
 import verify_x64_decode: XV_LEA64,XMeta
 import verify_x64_loops: apply_branch,visit,X_TARGET
 import verify_x64_state: XJoin,XSt,eq_copy,mem_load,mem_store,range_exact,range_set
@@ -59,3 +62,33 @@ test "x64 biased comparisons refine only an uninterrupted full width copy":
   if mode==7: st.cmp_kind=5
   assert(apply_branch(&st,7,false,2,&ops,&imm,&meta))
   assert((st.range_valid&(1<<7))!=0&&st.range_hi[7]==255&&st.range_floor_valid==0)
+
+test "x64 population count follows the cleared word and the fresh counter":
+ for reverse in [false,true]:
+  slots=if reverse: 4 else: 3
+  for position..slots:
+   for initial in [0,1]:
+    use a=asm_new()
+    a.sub_i(RSP,80)
+    a.mov_ri64(R11,initial)
+    loop=a.pos()
+    a.test_(R9,R9);exit=a.jcc_rel32(CC_E)
+    if position==0: a.add_i(R11,1)
+    a.lea(RDI,R9,-1)
+    if position==1: a.add_i(R11,1)
+    if reverse: a.and_(RDI,R9) else: a.and_(R9,RDI)
+    if position==2: a.add_i(R11,1)
+    if reverse: a.mov_rr(R9,RDI)
+    if position==3: a.add_i(R11,1)
+    a.jmp_pos(loop);a.patch_here(exit)
+    // The last byte of this frame is reachable with a count of 64.
+    at=a.pos()
+    a.store_idx(RSP,R11,0,15,RAX,1)
+    a.add_i(RSP,80);a.ret_()
+    assert(!a.overflow)
+    use image=elf64.emit_elf64(62,0x400000,4096,0,a.code.as_str(),"","",0)
+    r=verify_elf64(image.as_str())
+    if initial==0: assert(r.ok)
+    else:
+     base=elf64.compute_layout(0x400000,4096,a.code.len,0,0).text_off
+     assert(!r.ok&&r.err_off==base+at)
