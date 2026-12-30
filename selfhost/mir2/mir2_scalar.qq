@@ -1,0 +1,27 @@
+/// Scalar passes between promotion and register allocation.
+import ir: Mir
+import signatures: Signatures
+import verify
+import storage: Storage
+import mir2_flow
+import mir2_licm
+import mir2_gvn
+import mir2_bce
+import mir2_rewrite
+import std/mem
+
+_simplify(m const *Mir,g const *mir2_flow.Flow,out *Mir) bool uses alloc:
+ use numbers=mir2_gvn.number(m,g)
+ use terms=mir2_bce.branches(m,g,numbers.name[..])
+ mir2_rewrite.prune(m,g,numbers.local[..],terms[..],out)
+
+/// Keep the input intact. An empty output means no pass changed the body.
+pkg rewrite(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage,out *Mir) bool uses alloc:
+ use g=mir2_flow.analyze(m)
+ use lifted=Mir{}
+ if mir2_licm.lift(m,&g,&lifted):
+  if verify.check_body(&lifted,table,fid,layouts)!=none: return false
+  use updated=mir2_flow.analyze(&lifted)
+  if !_simplify(&lifted,&updated,out): mem.swap(out,&lifted)
+ else: _=_simplify(m,&g,out)
+ true

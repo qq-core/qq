@@ -103,3 +103,22 @@ test "unused integer division remains between the original two effects":
  assert(run(&m,[7,1])==good&&run(&m,[7,0])==bad)
  m.calls[0].args.count=2
  assert(!mir2_opt.optimize(&m,&table,0))
+
+test "a caller may retain the verified input for a second layout choice":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64],U64)
+ use m=Mir{result=U64}
+ b=m.start([U64,U64])
+ first=m.add(Inst{op=MUL ty=U64 y=1})
+ second=m.add(Inst{op=MUL ty=U64 x=1})
+ value=m.add(Inst{op=SUB ty=U64 x=first y=second})
+ m.finish(b,Term{kind=RET =value})
+ use old=Mir{}
+ assert(mir2_opt.optimize(&m,&table,0,previous=&old))
+ assert(old.code.len==5&&m.code.len==4)
+ assert(verify.check_body(&old,&table,0)==none&&verify.check_body(&m,&table,0)==none)
+ assert(run(&old,[13,41])==run(&m,[13,41]))
+ use unchanged=Mir{}
+ assert(mir2_opt.optimize(&m,&table,0,previous=&unchanged)&&unchanged.blocks.len==0)
+ m.code[2].x=2
+ assert(!mir2_opt.optimize(&m,&table,0,previous=&unchanged)&&unchanged.blocks.len==0)
