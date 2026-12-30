@@ -1,17 +1,19 @@
 # Examples
 
-Run these from the repository root with the [self-hosted compiler](../CONTRIBUTING.md#build-and-test). The first three projects include sample data.
+Run these from the repository root with the [self-hosted compiler](../CONTRIBUTING.md#build-and-test). The commands with `-t interp` use qq’s interpreter. You can run them without Clang.
 
 `qq doc --compact std/json std/bytes` gives short public API cards. `qq std json` shows the full module API and notes.
 
 ## Where did the time go?
 
-[Latency](latency/main.qq) reads one JSON request per line. The [report](latency/report.qq) keeps the last 4,096 matching requests in a ring and sorts them once at the end. Try switching `/search` to `/checkout`.
+[Latency](latency/main.qq) reads one JSON request per line. The [report](latency/report.qq) keeps the last 4,096 matching requests in a ring and sorts them once at the end. Try it with the sample data.
 
 ```sh
-qq run examples/latency/main.qq -- --demo /search
-qq test examples/latency/main.qq
+qq run -t interp examples/latency/main.qq -- --demo /search
+qq test -t interp examples/latency/main.qq
 ```
+
+Change `/search` to `/checkout` and run the first command again. Why does `p95` jump from `28ms` to `1230ms`? There are only five checkout requests, so the 95th percentile is the slowest one.
 
 For the smallest version, [pass a few numbers](multi/main.qq) to a [sibling module](multi/math.qq) and get p50 and p95 back.
 
@@ -20,7 +22,7 @@ For the smallest version, [pass a few numbers](multi/main.qq) to a [sibling modu
 [The parser](flamegraph/profile.qq) combines stacks with a common prefix. [The page](flamegraph/main.qq) turns sample counts into widths. Paste your own folded stacks or change a count in the sample. Hover over a frame, focus it with Tab or open Frame details when a bar is too narrow to point at.
 
 ```sh
-qq test examples/flamegraph/profile.qq
+qq test -t interp examples/flamegraph/profile.qq
 mkdir -p target
 qq build -t web -o target/graph examples/flamegraph/main.qq
 python3 -m http.server 8000 --bind 127.0.0.1 --directory target/graph
@@ -79,8 +81,8 @@ Open [localhost:8000](http://127.0.0.1:8000/). The example also checks repeated 
 [The CLI](site_audit/main.qq) takes a YAML policy, an XML sitemap and HTML pages. [The auditor](site_audit/audit.qq) checks links on the policy’s domain against the sitemap and page paths. It resolves relative links from each page’s path and ignores `<base>`. DNS packets and latencies are simulated, even with your own pages. [The renderer](site_audit/report.qq) produces a summary, JSON, SVG or a standalone HTML report.
 
 ```sh
-qq run examples/site_audit/main.qq -- --format json
-qq test examples/site_audit/main.qq examples/site_audit/audit.qq examples/site_audit/report.qq
+qq run -t interp examples/site_audit/main.qq -- --format json
+qq test -t interp examples/site_audit/main.qq examples/site_audit/audit.qq examples/site_audit/report.qq
 ```
 
 The sample reports one error and five warnings. The pricing page links to `/legacy-plan`, which is missing from both the sitemap and the sample pages.
@@ -120,8 +122,8 @@ python3 -B bench/apps/rg/run.py check
 [Upload](upload.qq) combines all the `chunk` fields into one gzip member. The log test closes the request before decoding, tries a limit one byte too small and retries with the exact size. The failed attempt leaves the output buffer untouched.
 
 ```sh
-qq run examples/upload.qq
-qq test examples/upload.qq
+qq run -t interp examples/upload.qq
+qq test -t interp examples/upload.qq
 ```
 
 Use the streaming [encoder](../std/gzip_enc.qq) for chunks. If you already have the whole string, use `gzip_enc.compress_str_level(s,level)` with 1, 6 or 9. `compress_str(s)` uses level 6. For inputs up to 65,535 bytes the encoder can choose a dynamic Huffman block when it saves space. Larger inputs use fixed Huffman or stored blocks.
@@ -130,23 +132,25 @@ Use the streaming [encoder](../std/gzip_enc.qq) for chunks. If you already have 
 
 ```sh
 work=$(mktemp -d)
-qq run bench/apps/gzip/main.qq -- README.md "$work/readme.gz"
-qq run bench/apps/gzip/main.qq -- -t "$work/readme.gz" 1000000
+qq run -t interp bench/apps/gzip/main.qq -- README.md "$work/readme.gz"
+qq run -t interp bench/apps/gzip/main.qq -- -t "$work/readme.gz" 1000000
 gzip -dc "$work/readme.gz" | cmp README.md -
 ```
 
-The `-t` mode checks gzip members as a stream, including their checksums, without keeping the full decoded output in memory. The optional byte limit rejects output that grows past the given size.
+The `-t` after `--` goes to the gzip program. It checks each member and its checksum without keeping the full decoded output in memory. The optional byte limit rejects output that grows past the given size.
 
 ## Cancel a worker
 
-[Channels](channels.qq) counts bytes and newlines in parallel and prints results in argument order. If one file can’t be opened, only its reply is cancelled. The other jobs continue.
+[Channels](channels.qq) uses a pool of up to four workers to count bytes and newlines. It prints the results in argument order. If one file can’t be opened, only its reply is cancelled. The other jobs continue.
 
 ```sh
-qq run examples/channels.qq -- README.md examples/frames.qq
-qq test -k "ancestor cancellation" std/context.qq
+qq run -t interp examples/channels.qq -- README.md examples/frames.qq
+qq test -t interp -k "ancestor cancellation" std/context.qq
 ```
 
-To stop a group of workers together, create `ctx=context.with_cancel(none)` and pass `ctx.clone()` to each worker. They share an atomic flag. The [context test](../std/context.qq) shows how `ctx.cancel()` wakes a worker waiting on a child. A deadline alone won’t wake `wait_cancelled()`. Check `done()` between jobs to notice either cancellation or expiry.
+The interpreter interleaves the workers. Leave out `-t interp` to run them on native threads. On Linux and Windows, the default build needs Clang.
+
+To stop a group of workers together, create `ctx=context.with_cancel(none)` and pass `ctx.clone()` to each worker. They share an atomic flag. The [context test](../std/context.qq) shows how a child sees its parent’s cancellation. A deadline alone won’t wake `wait_cancelled()`. Check `done()` between jobs to notice either cancellation or expiry.
 
 ## Pick a smaller problem
 
@@ -171,7 +175,7 @@ Compile [hello](hello.qq) for Linux on RISC-V, then [read its ELF header](elf_he
 ```sh
 mkdir -p target
 qq build -t riscv64-linux -o target/hello-rv64 examples/hello.qq
-qq run examples/elf_header.qq -- target/hello-rv64
+qq run -t interp examples/elf_header.qq -- target/hello-rv64
 ```
 
 The freestanding kernels for [ARM64](kernel_a64.qq), [RV32](kernel_rv32.qq) and [RV64](kernel_rv64.qq) write directly to a UART. Each file gives its build command. See [targets and limitations](../SPEC.md#compilers--targets) and the [cross-platform CI jobs](../.github/workflows/ci.yml).
