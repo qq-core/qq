@@ -295,6 +295,7 @@ jobs:
           has_llvm_objdump >/dev/null || need+=(llvm)
           command -v cc >/dev/null 2>&1 || need+=(gcc)
           command -v ar >/dev/null 2>&1 || need+=(binutils)
+          command -v strace >/dev/null 2>&1 || need+=(strace)
           command -v pkg-config >/dev/null 2>&1 || need+=(pkg-config)
           pkg-config --exists sqlite3 2>/dev/null || need+=(libsqlite3-dev)
           command -v npm >/dev/null 2>&1 || need+=(npm)

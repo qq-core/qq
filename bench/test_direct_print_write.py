@@ -8,8 +8,10 @@ import re
 import shutil
 import tempfile
 
-from direct_host import direct_runner, verified_artifact
+from direct_host import direct_runner
 from test_release_traps import ROOT, run
+from test_verify_programs import verify
+from verify_receipts import build_probe
 
 TARGETS = ("x86_64-linux", "aarch64-linux")
 
@@ -23,42 +25,52 @@ SOURCE = """main() uses io:
 EXPECTED = (b'first\n-321\n654\n9.25\n', b'second\n')
 
 
-def check(strace, qq, source, target, release):
+def check(strace, qq, probe, source, target, release):
     runner = direct_runner(target, ROOT)
     if runner is None:
         raise RuntimeError(f'no runner for {target}')
     exe = source.with_name(target)
-    flags = ['--release'] if release else []
-    build = run(qq, 'build', '-t', target, *flags, '--verify-output', '--receipt', '-', '-o', exe, source)
-    verified_artifact(build.stdout, exe, target, release)
+    verify(qq, source, target, output=exe, probe=probe, release=release)
     log = exe.with_suffix('.trace')
 
     def trace(expected, fault=None):
         opts = ['-e', f'inject=write:{fault}'] if fault else []
         child = run(strace, '-qq', '-e', 'trace=write', '-o', log, *opts, *runner, exe, timeout=5)
         rows = [line for line in log.read_text().splitlines() if line.startswith('write(')]
-        if (child.stdout, child.stderr) != expected or (fault and not any('(INJECTED)' in row for row in rows)):
+        if (child.stdout, child.stderr) != expected:
             raise RuntimeError((target, release, fault, child.stdout, child.stderr, rows))
         return rows
 
+    def inject(index, call, expected, written=None):
+        fault = 'error=EINTR' if written is None else f'retval={written}'
+        rows = trace(expected, f'{fault}:when={index}')
+        hits = [i for i, row in enumerate(rows, 1) if '(INJECTED)' in row]
+        result = r'-1 EINTR\b.*' if written is None else str(written)
+        pattern = rf'{re.escape(call)}\s+= {result} \(INJECTED\)'
+        if hits != [index] or not re.fullmatch(pattern, rows[index - 1]):
+            raise RuntimeError((target, release, fault, index, call, rows))
+
     # Count startup writes too, as a runner can issue writes of its own.
     offsets = [0, 0]
+    short = set()
     for i, row in enumerate(trace(EXPECTED), 1):
-        match = re.fullmatch(r'write\(([12]), .*\)\s+= (\d+)', row)
+        match = re.fullmatch(r'(write\(([12]), .*\))\s+= (\d+)', row)
         if not match:
             continue
-        fd, n = map(int, match.groups())
-        trace(EXPECTED, f'error=EINTR:when={i}')
+        call, fd, n = match[1], int(match[2]), int(match[3])
+        inject(i, call, EXPECTED)
         if n > 1:
             # An injected success suppresses the write. Only its suffix reaches the pipe.
             stream = EXPECTED[fd - 1]
             start = offsets[fd - 1]
-            expected = list(EXPECTED)
-            expected[fd - 1] = stream[:start] + stream[start + 1:]
-            trace(tuple(expected), f'retval=1:when={i}')
+            for written in range(1, n):
+                expected = list(EXPECTED)
+                expected[fd - 1] = stream[:start] + stream[start + written:]
+                inject(i, call, tuple(expected), written)
+            short.add(fd)
         offsets[fd - 1] += n
-    if offsets != list(map(len, EXPECTED)):
-        raise RuntimeError((target, 'incomplete write trace', offsets))
+    if offsets != list(map(len, EXPECTED)) or short != {1, 2}:
+        raise RuntimeError((target, 'incomplete write trace', offsets, short))
     print(f'PASS {target} {"release" if release else "dev"} interrupted and short print writes')
 
 
@@ -74,9 +86,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix='qq-print-') as directory:
         source = Path(directory) / 'output.qq'
         source.write_text(SOURCE)
+        qq = args.qq.resolve()
+        probe = build_probe(qq, ROOT, source.parent, os.environ)
         for target in args.target or TARGETS:
             for release in (False, True):
-                check(strace, args.qq.resolve(), source, target, release)
+                check(strace, qq, probe, source, target, release)
 
 
 if __name__ == '__main__':
