@@ -24,6 +24,8 @@ INVALID = (
     ("inline_tuple", "f() uint!other((uint,uint)) { read() !bad(@(a,b)): a+b }\n", (ONE,)),
     ("framed_extra", "f() uint: read() catch {bad(a@,b): a+b, other(p): p.0}\n", (ONE,)),
     ("framed_group", "f() uint: read() catch {bad(p)|other(a@,b): 0}\n", (ONE,)),
+    ("grouped_wildcard", "f() uint: read() catch {bad(p)|@_: 0}\n",
+     ("wildcard '_' must stand alone in a catch arm",)),
     ("framed_type", "f() uint: read() catch {bad(p@: (uint,uint)): 0, other(q): q.0}\n", (INFERRED,)),
     ("framed_array", "f() uint: read() catch {bad(@[a,b]): 0, other(q): q.0}\n", (ONE,)),
     ("indented_type", "f() uint:\n read() catch:\n  bad(p)|other(q@: []uint): 0\n", (INFERRED,)),
@@ -38,7 +40,17 @@ h() uint: read() catch {bad: 0, other(p): p.1}
 
 SCHEMA = "type Read=wide(byte)|bad(uint)|missing\nread() uint!Read: fail bad(41)\n"
 OPEN = "opaque() uint!: 7\n"
+GROUP = "read() uint!one(uint)|two(uint)|three(uint): fail one(4)\n"
+IGNORE_GROUP = "bind the same name on every tag or omit all payload bindings in this arm"
 PAYLOAD_TYPES = (
+    (GROUP + "f() uint: read() catch {one(n)|@two(m)|three(n): n}\n",
+     "every grouped tag must bind the same payload name"),
+    (GROUP + "f() uint: read() catch {one(n)|two(@_)|three(n): n}\n", IGNORE_GROUP),
+    (GROUP + "f() uint: read() catch {one(@_)|two(n)|three(n): n}\n", IGNORE_GROUP),
+    (GROUP + "f() uint: read() catch {one(@_) as tag: 0, _: 1}\n",
+     "omit '(_)' after the error tag to ignore its payload"),
+    (GROUP + "f() uint: read() catch {one(n)|two(n) as @tag: n, _: 1}\n",
+     "choose a payload binding or an 'as' tag binding"),
     (SCHEMA + "f() uint: read() !bad(@_): 1 !missing: 0 !wide: 2\n",
      "omit '(_)' after the error tag to ignore its payload"),
     (SCHEMA + "f() uint: read() catch {_(@p): 0}\n",

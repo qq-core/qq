@@ -403,15 +403,17 @@ _catch_binding_close(p *Parser,i uint,recover bool=false) ?uint:
   i++
  none
 
-_catch_payload_binding(p *Parser,tag str,malformed *bool) ?str uses alloc mem io:
+_catch_payload_binding(p *Parser,tag str,grouped bool,malformed *bool) ?str uses alloc mem io:
  ol=p.cur_line();oc=p.cur_col();p.bump()
  ln=p.cur_line();col=p.cur_col();named=p.at_id();at=named as uint
  if named&&p.peek_kind(at)==TK_RPAREN:
   name=p.expect_id("payload binding name");p.bump()
   if name=="_"||tag=="_":
    msg=if tag=="_": "write '_' without parentheses in a catch-all arm"
+   elif grouped||p.at(TK_PIPE): "bind the same name on every tag or omit all payload bindings in this arm"
    else: "omit '(_)' after the error tag to ignore its payload"
    err_code(p.ctx,"E116",p.file,ln,col,msg)
+   *malformed=true;return ""
   return name
  if close=_catch_binding_close(p,at,true):
   if close==0 {ln=ol;col=oc}
@@ -441,19 +443,21 @@ pkg catch_arm(p *Parser) ?CatchArm uses alloc mem io:
  while p.at_id():
   pos=p.cur(); tag=p.expect_id("error tag"); name=""
   if p.at(TK_LPAREN):
-   name=_catch_payload_binding(p,tag,&malformed) else {p.sc.strs.truncate(mark);return none}
-  if !malformed&&p.sc.strs.len!=mark&&arm.bind!=name:
-   err_code(p.ctx,"E116",p.file,pos.line,pos.col,"every grouped tag must bind the same payload name")
-  if name.len>0 { arm.bind=name; arm.is_payload=true }
+   name=_catch_payload_binding(p,tag,p.sc.strs.len!=mark,&malformed) else {p.sc.strs.truncate(mark);return none}
   if tag=="_":
    if !wild&&(p.sc.strs.len!=mark||p.at(TK_PIPE)): err_code(p.ctx,"E010",p.file,pos.line,pos.col,"wildcard '_' must stand alone in a catch arm")
    wild=true;arm.wild_end=marker_end(pos.start);p.sc.strs.truncate(mark)
-  elif !wild: p.sc.strs.push(tag)
+  elif !wild:
+   if p.sc.strs.len==mark||arm.bind==name {arm.bind=name;arm.is_payload=name.len>0} // Navigate to the last matching name.
+   elif !malformed:
+    err_code(p.ctx,"E116",p.file,pos.line,pos.col,"every grouped tag must bind the same payload name");malformed=true
+   p.sc.strs.push(tag)
   if !p.eat(TK_PIPE): break
   if !p.at_id() { _=p.expect_id("error tag"); break }
  if p.eat(TK_AS):
   at=p.cur(); name=p.expect_id("error tag binding name")
-  if arm.is_payload: err_code(p.ctx,"E116",p.file,at.line,at.col,"choose a payload binding or an 'as' tag binding")
+  if arm.is_payload:
+   if !malformed&&!wild: err_code(p.ctx,"E116",p.file,at.line,at.col,"choose a payload binding or an 'as' tag binding")
   elif name!="_": arm.bind=name
  tags=p.commit_strs(mark); arm.tag_s=tags.s; arm.tag_n=tags.n
  arm

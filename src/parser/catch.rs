@@ -147,7 +147,7 @@ impl Parser<'_> {
         }
     }
 
-    fn catch_payload_binding(&mut self, tag: &str, malformed: &mut bool) -> Option<Option<String>> {
+    fn catch_payload_binding(&mut self, tag: &str, grouped: bool, malformed: &mut bool) -> Option<Option<String>> {
         let open = self.prev_span;
         let named = self.at_ident();
         let at = usize::from(named);
@@ -156,8 +156,11 @@ impl Parser<'_> {
             self.bump();
             if name == "_" || tag == "_" {
                 let msg = if tag == "_" { "write '_' without parentheses in a catch-all arm" }
+                    else if grouped || self.at(&TokKind::Pipe) { "bind the same name on every tag or omit all payload bindings in this arm" }
                     else { "omit '(_)' after the error tag to ignore its payload" };
                 self.diags.error("E116", span, msg);
+                *malformed = true;
+                return Some(None);
             }
             return Some(Some(name));
         }
@@ -189,26 +192,32 @@ impl Parser<'_> {
         while self.at_ident() {
             let (tag, span) = self.expect_ident("error tag");
             let name = if self.eat(&TokKind::LParen) {
-                self.catch_payload_binding(&tag, &mut malformed)?
+                self.catch_payload_binding(&tag, !arm.tags.is_empty(), &mut malformed)?
             } else { None };
-            if !malformed && !arm.tags.is_empty() && arm.bind != name {
-                self.diags.error("E116", span, "every grouped tag must bind the same payload name");
-            }
-            if name.is_some() { arm.bind = name; arm.is_payload = true; }
             if tag == "_" {
                 if !wildcard && (!arm.tags.is_empty() || self.at(&TokKind::Pipe)) {
                     self.diags.error("E010", span, "wildcard '_' must stand alone in a catch arm");
                 }
                 wildcard = true;
                 arm.tags.clear();
-            } else if !wildcard { arm.tags.push(tag); }
+            } else if !wildcard {
+                if arm.tags.is_empty() {
+                    arm.is_payload = name.is_some();
+                    arm.bind = name;
+                } else if !malformed && arm.bind != name {
+                    self.diags.error("E116", span, "every grouped tag must bind the same payload name");
+                    malformed = true;
+                }
+                arm.tags.push(tag);
+            }
             if !self.eat(&TokKind::Pipe) { break; }
             if !self.at_ident() { self.expect_ident("error tag"); break; }
         }
         if self.eat(&TokKind::As) {
             let (name, at) = self.expect_ident("error tag binding name");
-            if arm.is_payload { self.diags.error("E116", at, "choose a payload binding or an 'as' tag binding"); }
-            else if name != "_" { arm.bind = Some(name); }
+            if arm.is_payload {
+                if !malformed && !wildcard { self.diags.error("E116", at, "choose a payload binding or an 'as' tag binding"); }
+            } else if name != "_" { arm.bind = Some(name); }
         }
         Some(arm)
     }
