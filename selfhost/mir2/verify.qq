@@ -11,9 +11,7 @@ import verify_call
 import verify_order: Orders,OrderIssue
 import std/vec
 
-_binary(m const *Mir,b Block,v Inst,id uint) bool:
- left=prior_type(m,b,v.x,id)
- right=prior_type(m,b,v.y,id)
+binary_types(v Inst,left,right byte) bool:
  if v.op in SHL,SHR: return integer(left)&&integer(right)&&v.ty==left
  if left!=right: return false
  match v.op:
@@ -65,7 +63,7 @@ _instruction(m const *Mir,b Block,v Inst,id uint,table ?const *Signatures,layout
    if signatures=table: _call(m,b,v,id,signatures,layouts,initialized,modes,block,orders) else: false
   FN_REF: verify_call.reference(v,table,layouts)
   CALL_INDIRECT: verify_call.indirect(m,b,v,id,layouts)
-  _: _binary(m,b,v,id)
+  _: binary_types(v,prior_type(m,b,v.x,id),prior_type(m,b,v.y,id))
 
 _needs_location(v Inst) bool:
  if v.op==DIV: return !floating(v.ty)

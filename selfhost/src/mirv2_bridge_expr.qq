@@ -3,6 +3,7 @@ import ast.*
 import tys.*
 import mir2/ir
 import mir2/types
+import mir2/verify: binary_types
 import mirv2_bridge: Builder
 
 pkg scalar_tag(tag uint) byte: if types.numeric_or_bool_type(tag): tag as byte else: types.VOID
@@ -77,18 +78,9 @@ pkg binary(b *Builder,op uint,ty byte,x,y uint,loc ir.SourceLoc) ?uint uses allo
   a=b.m.add(ir.Inst{op=ir.INT_CAST ty=types.U8 =x =loc})
   c=b.m.add(ir.Inst{op=ir.INT_CAST ty=types.U8 x=y =loc})
   return b.m.add(ir.Inst{op=kind =ty x=a y=c =loc})
- if kind in ir.SHL,ir.SHR:
-  if !types.integer(operand)||!types.integer(right)||operand!=ty: return none
- elif right!=operand: return none
- elif kind in ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR:
-  if operand!=ty||!types.integer_or_bool(ty): return none
- elif kind in ir.ADD,ir.SUB,ir.MUL,ir.DIV:
-  if !types.number(ty)||operand!=ty: return none
- elif kind==ir.REM:
-  if !types.integer(ty)||operand!=ty: return none
- elif ty!=types.BOOL||!(types.number(operand)||(operand==types.BOOL&&kind in ir.EQ,ir.NE)):
-  return none
- b.m.add(ir.Inst{op=kind =ty =x =y =loc})
+ v=ir.Inst{op=kind =ty =x =y =loc}
+ if !binary_types(v,operand,right): return none
+ b.m.add(v)
 
 _literal(b *Builder,ty byte,x uint,loc ir.SourceLoc) uint uses alloc:
  width=types.width(ty)
