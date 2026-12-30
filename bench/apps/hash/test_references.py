@@ -127,6 +127,23 @@ class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CPU"):
             self.read(self.first, host=self.first["host"])
 
+    def test_optional_binary_inputs_must_match_the_source_snapshot(self):
+        self.sources["bench/apps/hash/rust/Cargo.lock"] = "b" * 64
+        info = self.preparation(self.donor, "rust")
+        rust = info["binaries"]["rust"]
+        inputs = {Path(path).name: self.sources[f"bench/apps/hash/{path}"] for path in refs.INPUTS["rust"]}
+        rust["source_sha256"] = inputs
+        _, rows = self.read(info, ("rust",))
+        self.assertEqual(rows["rust"]["source_sha256"], inputs)
+        changed = {**inputs, "Cargo.lock": "0" * 64}
+        missing = {key: value for key, value in inputs.items() if key != "hash.rs"}
+        for bad in (changed, missing, dict(inputs, extra="a" * 64), None):
+            rust["source_sha256"] = bad
+            with self.subTest(donor=bad), self.assertRaisesRegex(ValueError, "source.*rust"):
+                self.read(info)
+            with self.subTest(prepared=bad), self.assertRaisesRegex(ValueError, "source.*rust"):
+                refs.verify_references(self.donor, info)
+
     def test_all_donor_rows_checked_when_reusing_a_subset(self):
         full = self.preparation(self.donor, "full")
         self.read(full)

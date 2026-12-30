@@ -181,6 +181,15 @@ def _check_release(name, row, host, *, archived_go=False, require_go_pin=False):
             raise ValueError("invalid selected Go toolchain receipt")
 
 
+def _source_paths(name, row, sources):
+    paths = tuple(f"bench/apps/hash/{path}" for path in INPUTS[name])
+    if any(not _hex(sources.get(path)) for path in paths):
+        raise ValueError(f"missing reference source digest for {name}")
+    if "source_sha256" in row and row["source_sha256"] != {Path(path).name: sources[path] for path in paths}:
+        raise ValueError(f"reference source digests disagree for {name}")
+    return paths
+
+
 def _reference_rows(raw, names, sources, host):
     donor = parse_record(raw)
     programs = _programs(donor)
@@ -200,9 +209,7 @@ def _reference_rows(raw, names, sources, host):
         row = donor["binaries"][name]
         # A legacy Go row without recorded build settings can only stay outside the new comparison.
         _check_release(name, row, donor_host, archived_go=legacy and name == "go" and name not in names)
-        paths = tuple(f"bench/apps/hash/{path}" for path in INPUTS[name])
-        if any(not _hex(donor_sources.get(path)) for path in paths):
-            raise ValueError(f"missing reference source digest for {name}")
+        paths = _source_paths(name, row, donor_sources)
         if name not in names:
             continue
         if any(sources.get(path) != donor_sources[path] for path in paths):
@@ -254,6 +261,8 @@ def verify_references(work, info, *, allow_legacy=False):
     reused = _reused_names(info, programs, legacy=legacy)
     for name in programs[1:]:
         if name not in reused:
+            if "source_sha256" in binaries[name]:
+                _source_paths(name, binaries[name], info["sources"])
             _check_release(name, binaries[name], info["host"], archived_go=legacy and name == "go",
                            require_go_pin=name == "go" and not allow_legacy)
     path = _path(work, REFERENCE_MANIFEST)
