@@ -34,35 +34,29 @@ pkg argument(b *Builder,eid,ty,ordinal uint) ?Root:
  id=_formal(b,eid,ty) else return none
  Root{=id =ordinal formal=true}
 
-_before(a,b Root) bool:
+_before(a,b const *Root) bool:
  if a.formal!=b.formal: return b.formal
  if a.id!=b.id: return a.id<b.id
  a.ordinal<b.ordinal
 
-_sink(roots []Root,start,end uint):
- value=roots[start]
- pos=start
- while pos<end/2:
-  child=pos*2+1
-  if child+1<end&&_before(roots[child],roots[child+1]): child++
-  if !_before(value,roots[child]): break
-  roots[pos]=roots[child]
-  pos=child
- roots[pos]=value
-
-/// Sort place witnesses in place using the verifier's root order.
+/// Build the heap from the leaves, then move each maximum to the sorted suffix.
 pkg order(roots []Root):
  end=roots.len
  start=end/2
- while start>0:
-  start--
-  _sink(roots,start,end)
  while end>1:
-  end--
-  top=roots[0]
-  roots[0]=roots[end]
-  roots[end]=top
-  _sink(roots,0,end)
+  if start>0: start--
+  else: end--
+  pos=start
+  value=roots[if end<roots.len: end else: start]
+  if end<roots.len: roots[end]=roots[0]
+  while pos<end/2:
+   child=pos*2+1
+   if child+1<end&&_before(&roots[child],&roots[child+1]): child++
+   next=&roots[child]
+   if !_before(&value,next): break
+   roots[pos]=*next
+   pos=child
+  roots[pos]=value
 
 pkg read(b *Builder,eid,ty uint,loc ir.SourceLoc) ?uint uses alloc:
  ordinal=_formal(b,eid,ty) else return none
