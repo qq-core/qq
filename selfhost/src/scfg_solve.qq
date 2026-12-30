@@ -4,7 +4,7 @@ import scfg_liveness;import scfg_close_effects;import scfg_capture;import scfg_d
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_partial;import scfg_temps;import scfg_alias.*;import scfg_split.*;import scfg_storage.*
 import scfg_ops.*;import scfg_proj.*;import scfg_call.*
-import scfg_return_globals;import safety_flags;import safety_util;import scfg_temp_receiver;import std/vec
+import scfg_return_globals;import safety_util;import scfg_temp_receiver;import std/vec
 import owned;import owned_safety;import erased;import scfg_assign;import scfg_call_util;import scfg_call_loans
 
 // Keep the pointer slot and the scalar pointee live for const optional bindings.
@@ -36,25 +36,21 @@ struct _BlockIndex:
 _BlockIndex.close() uses alloc {op_starts.close();op_ids.close()}
 
 _index_blocks(cfg const *Scfg) _BlockIndex uses alloc:
- nb=cfg.blocks.len;counts=vec.zeros<uint>(nb)
- for i..cfg.ops.len {b=cfg.ops[i].block;if b<nb: counts[b]++}
- starts=vec.with_cap<uint>(nb+1);cur=0
- for b..nb {starts.push(cur);cur+=counts[b]}
- starts.push(cur)
- ids=vec.zeros<uint>(cur);cursors=vec.with_cap<uint>(nb)
- for b..nb: cursors.push(starts[b])
- for i..cfg.ops.len {b=cfg.ops[i].block;if b<nb {ids[cursors[b]]=i;cursors[b]++}}
- counts.close();cursors.close()
+ nb=cfg.blocks.len;starts=vec.zeros<uint>(nb+1)
+ for i..cfg.ops.len {b=cfg.ops[i].block;if b<nb: starts[b+1]++}
+ // Each cursor advances from the first operation to the end of its block.
+ n=0
+ for b..nb {count=starts[b+1];starts[b+1]=n;n+=count}
+ ids=vec.zeros<uint>(n)
+ for i..cfg.ops.len:
+  b=cfg.ops[i].block
+  if b<nb {pos=starts[b+1];ids[pos]=i;starts[b+1]=pos+1}
  _BlockIndex{op_starts=starts op_ids=ids}
 
-_is_owning_ty(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.OWN)!=0
-_is_view_ty(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.ESCAPE)!=0
-_is_scalar_ty(sm *Sema,ty uint) bool: ty!=NO&&ty>=T_BOOL&&ty<=T_F64
 _is_slice_or_str_expr(sm *Sema,eid uint) bool:
- (eid!=NO&&eid<sm.einfo.len&&sm.einfo[eid].ty!=NO&&sm.einfo[eid].ty<sm.tys.len&&
-  (sm.tys[sm.einfo[eid].ty].kind in K_STR,K_BYTES,K_SLICE))
-_is_owning_expr(sm *Sema,eid uint) bool: eid!=NO&&eid<sm.einfo.len&&_is_owning_ty(sm,sm.einfo[eid].ty)
-_is_view_expr(sm *Sema,eid uint) bool: eid!=NO&&eid<sm.einfo.len&&_is_view_ty(sm,sm.einfo[eid].ty)
+ eid!=NO&&eid<sm.einfo.len&&sm.einfo[eid].ty!=NO&&sm.einfo[eid].ty<sm.tys.len&&sm.is_slice_like(sm.einfo[eid].ty)
+_is_owning_expr(sm *Sema,eid uint) bool: eid!=NO&&eid<sm.einfo.len&&is_owns_ty(sm,sm.einfo[eid].ty)
+_is_view_expr(sm *Sema,eid uint) bool: eid!=NO&&eid<sm.einfo.len&&is_view_ty(sm,sm.einfo[eid].ty)
 
 _unpack_scalar(sm *Sema,op ScfgOp) bool:
  if op.origin_expr>=sm.einfo.len: return false
@@ -62,14 +58,14 @@ _unpack_scalar(sm *Sema,op ScfgOp) bool:
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
  si=sm.structs[sm.tys[ty].a]
  if op.aux>=si.f_n: return false
- ft=sm.sfields[si.f_s+op.aux].ty;!_is_view_ty(sm,ft)&&!_is_owning_ty(sm,ft)
+ ft=sm.sfields[si.f_s+op.aux].ty;!is_view_ty(sm,ft)&&!is_owns_ty(sm,ft)
 
 _is_pure_scalar_field_write(sm *Sema,cfg const *Scfg,op ScfgOp) bool:
  if op.dst==NO||op.dst>=cfg.places.len: return false
  p=cfg.places[op.dst]
  if p.projection_n==0||cfg.projections[p.projection_s].kind!=SC_PROJ_FIELD: return false
  orig=cfg.projections[p.projection_s+p.projection_n-1].origin_expr
- orig!=NO&&orig<sm.einfo.len&&_is_scalar_ty(sm,sm.einfo[orig].ty)
+ orig!=NO&&orig<sm.einfo.len&&is_scalar_ty(sm,sm.einfo[orig].ty)
 
 _single_deref(cfg const *Scfg,pid uint) bool:
  pid<cfg.places.len&&cfg.places[pid].projection_n==1&&cfg.projections[cfg.places[pid].projection_s].kind==SC_PROJ_DEREF
@@ -201,7 +197,7 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
    payload=op.flags in SC_BIND_PAYLOAD,SC_BIND_INTERIOR
    is_vw=payload||_is_view_expr(sm,op.origin_expr)
    bits=_address_bits(sm,cfg,st,op,sk)
-   is_pure_sc=op.origin_expr<sm.einfo.len&&_is_scalar_ty(sm,sm.einfo[op.origin_expr].ty)
+   is_pure_sc=op.origin_expr<sm.einfo.len&&is_scalar_ty(sm,sm.einfo[op.origin_expr].ty)
    rk=if op.origin_expr<sm.einfo.len: sm.einfo[op.origin_expr].rk else: RK_NONE
    // A branch result written on this iteration has a new lifetime.
    temp=key_root_kind(drk)==SC_ROOT_TEMP
