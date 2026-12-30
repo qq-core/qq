@@ -5,7 +5,6 @@
 import std/map
 import std/str
 import std/_unicode_codec as unicode
-import std/_xml_escape as xe
 import std/xml_decl as xd
 import std/xml_name as xn
 
@@ -337,12 +336,12 @@ unescape_attr(s str) Buf!bad_xml uses alloc {out=str.buf_with_cap(s.len);unescap
 /// Appends XML 1.0 text with `&`, `<`, `>`, `"`, and `'` escaped.
 /// Replaces illegal XML 1.0 characters (NUL, C0 controls, U+FFFE, U+FFFF, invalid UTF-8) with U+FFFD.
 /// Leaves tabs and line endings literal. Use `escape_attr_into` to preserve them when parsing an attribute.
-escape_into(s str,out *Buf) uses alloc: xe.into(s,out,false)
+escape_into(s str,out *Buf) uses alloc: xn.escape_into(s,out,false)
 
 /// Appends an escaped XML 1.0 attribute value without surrounding quotes.
 /// Preserves tabs and line endings through CDATA attribute normalization.
 /// Replaces illegal XML 1.0 characters with U+FFFD, as in `escape_into`.
-escape_attr_into(s str,out *Buf) uses alloc: xe.into(s,out,true)
+escape_attr_into(s str,out *Buf) uses alloc: xn.escape_into(s,out,true)
 
 /// Escapes XML special characters into a fresh `Buf`. Leaves tabs and line endings literal.
 escape(s str) Buf uses alloc:
