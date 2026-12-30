@@ -459,8 +459,10 @@ f4():
  p = g
  _ = p as fn(str)
 """,
-        must_contain=("mem",),
-        min_count=4,
+        min_count=3,
+        allow_extra=("E116",),
+        must_contain=("error[E116]: cannot cast 'f64' to '*byte'", "function 'f1'", "function 'f3'", "function 'f4'", "mem"),
+        must_not_contain_re="function 'f2'",
         selfhost_strict=True,
     ),
     Case(

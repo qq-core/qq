@@ -27,9 +27,10 @@ fn operations_and_casts() {
     dir.rejects("cp2", "const P *uint = 0xdeadbeef\n", "E116");
     dir.rejects("cp3", "const F = 0x1000 as fn()\n", "E116");
 
+    dir.rejects("cf", "f(): _ = 1.5 as *uint\n", "E116");
+
     // non-ptr -> ptr / mismatched fn ptr cast requires mem
     dir.rejects("cb", "f(): _ = true as *uint\n", "E105");
-    dir.rejects("cf", "f(): _ = 1.5 as *uint\n", "E105");
     dir.rejects("ce", "enum E: a\nf(): _ = E.a as *uint\n", "E105");
     dir.rejects("cfp", "g() { x = 1; _ = x }\nf() { p = g; _ = p as *uint }\n", "E105");
     dir.rejects("cfp2", "f() { _ = 0x1000 as fn() }\n", "E105");

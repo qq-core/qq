@@ -85,7 +85,15 @@ impl Checker<'_> {
             let msg = format!("cannot cast owning enum '{name}' to '{target}' without skipping 'close()'");
             self.diags.error("E116", arena.get_expr(inner).1, msg);
         }
-        if self.cast_needs_mem(arena, ctx, inner, from, to) { ctx.used_effects = ctx.used_effects.union(Effects::MEM); }
+        if !self.cast_needs_mem(arena, ctx, inner, from, to) { return; }
+        if self.types.is_float(to) || self.types.is_float(from) && matches!(self.types.get(to), Ty::Ptr { .. } | Ty::FnPtr { .. }) {
+            if ctx.report {
+                let msg = format!("cannot cast '{}' to '{}'", self.diagnostic_type(from), self.diagnostic_type(to));
+                self.diags.error("E116", arena.get_expr(inner).1, msg);
+            }
+            return;
+        }
+        ctx.used_effects = ctx.used_effects.union(Effects::MEM);
     }
 
     pub(super) fn check_cast(&mut self, arena: &Arena, ctx: &mut FnCtx, inner: ExprId, to: TyId, span: Span) -> TyId {

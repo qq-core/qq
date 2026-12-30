@@ -26,7 +26,18 @@ _check_cast_operand(fc *chk.FnCtx,value,from,to uint) uses alloc mem io:
     ex=sm.ctx.exprs[value]
     msg=f"cannot cast owning enum '{owned.diagnostic_type(sm,from)}' to '{owned.diagnostic_type(sm,to)}' without skipping 'close()'"
     _type_error_buf(sm.ctx,ex.file,ex.line,ex.col,&msg)
- if safety_chk.cast_needs_mem(fc,value,from,to): fc.eff|=EFF_MEM
+ if !safety_chk.cast_needs_mem(fc,value,from,to): return
+ kind=sm.tys[to].kind
+ if kind==K_FLOAT||(sm.tys[from].kind==K_FLOAT&&(kind in K_PTR,K_FNPTR)):
+  sm.einfo[value].mem_ops&=~MEM_CAST
+  if fc.report:
+   if fc.in_fp: fc.need_rep=true
+   else:
+    ex=sm.ctx.exprs[value]
+    msg=f"cannot cast '{owned.diagnostic_type(sm,from)}' to '{owned.diagnostic_type(sm,to)}'"
+    _type_error_buf(sm.ctx,ex.file,ex.line,ex.col,&msg)
+  return
+ fc.eff|=EFF_MEM
 
 pkg check_cast(fc *chk.FnCtx,ex const *Expr,value,to uint) uses alloc mem io:
  sm=fc.sm

@@ -29,6 +29,25 @@ main() uses sync alloc mem panic:
 
 CASES = [
     Case(
+        "float_cast_sources", "arith", "check", "err:E116",
+        """struct Pair: a,b uint
+check(p *uint, v Pair, s str, cb fn()) uses mem:
+ _ = p as f64
+ _ = f32(v)
+ _ = s as f32
+ _ = f32(cb)
+""", selfhost_strict=True, min_count=4,
+        must_contain=("cannot cast", "to 'f64'", "to 'f32'"),
+    ),
+    Case(
+        "float_cast_targets", "arith", "check", "err:E116",
+        """check(x f32, y f64) uses mem:
+ _ = x as *byte
+ _ = y as fn()
+""", selfhost_strict=True, min_count=2,
+        must_contain=("cannot cast 'f32'", "cannot cast 'f64'"),
+    ),
+    Case(
         "const_integer_comparison_incompatible", "arith", "check", "err:E116",
         """const SIGNED int = -1
 const UNSIGNED uint = 1
