@@ -1,6 +1,6 @@
 /// A view may be acquired after the writes to its buffer. Keep that fact per store.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util.*
-import scfg_state.*;import scfg_alias;import view_coerce;import std/str;import scfg_sum_stability;import safety_util
+import scfg_state.*;import scfg_alias;import view_coerce;import eff_blame_label;import scfg_sum_stability;import safety_util
 import reach;import scfg_temp_view
 
 const _FINAL=1
@@ -26,18 +26,6 @@ _local(sm *Sema,id uint) bool:
 
 _param(sm *Sema,id,slot uint) bool: _local(sm,id)&&sm.einfo[id].r1+1==slot
 
-_buffer_view(sm *Sema,id,slot uint) bool:
- ex=sm.ctx.exprs[id]
- if ex.kind!=EK_CALL||ex.ival!=0||sm.einfo[ex.a].rk!=RK_METHOD: return false
- field=sm.ctx.exprs[ex.a]
- if field.kind!=EK_FIELD||!_param(sm,field.a,slot): return false
- ty=sm.einfo[field.a].ty
- if ty>=sm.tys.len||!sm.is_ptr(ty)||!view_coerce.is_str_buf_ty(sm,ty): return false
- sid=sm.struct_of(ty);fid=resolved_callee_fid(sm,id)
- if sid==NO||fid>=sm.fns.len: return false
- f=sm.fns[fid]
- f.recv==sid&&f.module==sm.structs[sid].module&&f.name=="as_str"&&f.par_n==0&&!f.fallible&&f.ret==T_STR
-
 _frame(sm *Sema,fid,src,dst,target uint) bool:
  f=sm.fns[fid]
  if f.recv!=NO||f.has_trust||f.has_arena_trust||f.body_n>64: return false
@@ -59,11 +47,11 @@ _tail(sm *Sema,fid,pos,id,src,s,order uint) uint:
  if st.kind==SK_IF:
   d=sm.ctx.ifs[st.a];relay=d.cond==id&&!d.has_bind&&d.th_n==0&&d.el_n==0
  if relay: return if order==_SUCCESS&&_param(sm,src,s): _FINAL else: 0
- if st.kind==SK_EXPR&&st.a==id: return if _buffer_view(sm,src,s): _FINAL else: 0
+ if st.kind==SK_EXPR&&st.a==id: return if view_coerce.view_getter(sm,src,s)!=NO: _FINAL else: 0
  if sm.fns[fid].body_n<2||!(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return 0
  if sm.ctx.exprs[st.a].kind!=EK_BOOL||!sm.ctx.exprs[st.a].flag: return 0
  prev=&sm.ctx.stmts[sm.ctx.ids[pos-1]]
- if prev.kind==SK_EXPR&&prev.a==id&&_buffer_view(sm,src,s): _SUCCESS else: 0
+ if prev.kind==SK_EXPR&&prev.a==id&&view_coerce.view_getter(sm,src,s)!=NO: _SUCCESS else: 0
 
 _terminal(sm *Sema,fid,d,s,src uint) uint:
  if d==0||s==0||d==s||src>=sm.einfo.len: return NO
@@ -78,7 +66,7 @@ pkg direct_order(sm *Sema,fid,d,s,dst,src uint) uint:
  st=&sm.ctx.stmts[sm.ctx.ids[pos]]
  if st.kind!=SK_ASSIGN||st.b!=AO_SET||st.a!=dst||st.c!=src: return 0
  ex=sm.ctx.exprs[dst]
- if ex.kind!=EK_DEREF||!_param(sm,ex.a,d)||!_buffer_view(sm,src,s): return 0
+ if ex.kind!=EK_DEREF||!_param(sm,ex.a,d)||view_coerce.view_getter(sm,src,s)==NO: return 0
  if _frame(sm,fid,s,d,ex.a): _FINAL else: 0
 
 pkg store_order(sm *Sema,fid,call uint,parent ScfgStoreEdge,d,s,dst,src uint) uint:
@@ -91,9 +79,7 @@ pkg store_order(sm *Sema,fid,call uint,parent ScfgStoreEdge,d,s,dst,src uint) ui
  if ex.ival!=callee.par_n||callee.fallible||callee.err_n!=0: return 0
  if parent.dst_slot==0:
   sid=sm.struct_of(sm.einfo[dst].ty)
-  name=callee.name
-  if p=str.index_of_byte(name,'$'): name=name[0..p]
-  if sid==NO||callee.recv!=sid||callee.module!=sm.structs[sid].module||name!="push"||ex.ival!=1: return 0
+  if sid==NO||callee.recv!=sid||callee.module!=sm.structs[sid].module||ex.ival!=1||eff_blame_label.strip_mono(callee.name)!="push": return 0
  elif callee.recv!=NO||callee.has_trust||callee.has_arena_trust: return 0
  // An argument evaluated after the view must not call back into the owner.
  for i..ex.ival:

@@ -93,17 +93,22 @@ pkg slice_source(sm *Sema,id uint) uint:
  recv=view_getter(sm,source)
  if recv==NO: source else: recv
 
-pkg view_getter(sm *Sema,source uint) uint:
- ex=sm.ctx.exprs[source]
- if ex.kind!=EK_CALL || ex.ival!=0 || sm.einfo[ex.a].rk!=RK_METHOD: return NO
- field=sm.ctx.exprs[ex.a]
- if field.kind!=EK_FIELD: return NO
- recv=field.a; ty=sm.einfo[recv].ty; pt=sm.einfo[source].ty
- if ty==NO || sm.is_ptr(ty): return NO
- sid=sm.struct_of(ty); fid=sm.einfo[ex.a].r1
- if sid==NO || fid>=sm.fns.len: return NO
- f=sm.fns[fid]
- if f.recv==NO || f.module!=sm.structs[sid].module || !sm.ctx.mods[f.module].is_std || f.is_priv || f.fallible || f.par_n!=0: return NO
+// A store supplies its one-based parameter slot to require a view of that buffer pointer.
+pkg view_getter(sm *Sema,source uint,slot uint=0) uint:
+ ex=&sm.ctx.exprs[source]
+ if ex.kind!=EK_CALL||ex.ival!=0||sm.einfo[ex.a].rk!=RK_METHOD: return NO
+ field=&sm.ctx.exprs[ex.a]
+ if field.kind!=EK_FIELD||field.a>=sm.einfo.len: return NO
+ recv=field.a;info=&sm.einfo[recv];ty=info.ty
+ if slot!=0&&(sm.ctx.exprs[recv].kind!=EK_IDENT||info.rk!=RK_LOCAL||info.r1+1!=slot): return NO
+ if ty>=sm.tys.len||sm.is_ptr(ty)!=(slot!=0): return NO
+ sid=sm.struct_of(ty);fid=sm.einfo[ex.a].r1
+ if sid==NO||fid>=sm.fns.len: return NO
+ f=&sm.fns[fid]
+ if f.module!=sm.structs[sid].module||f.fallible||f.par_n!=0: return NO
+ if slot!=0: return if f.recv==sid&&f.ret==T_STR&&f.name=="as_str"&&is_str_buf_ty(sm,ty): recv else: NO
+ if f.recv==NO||!sm.ctx.mods[f.module].is_std||f.is_priv: return NO
+ pt=sm.einfo[source].ty
  elem=sm.vec_buf_elem(ty)
  if field.s=="as_str" && sm.structs[sid].name=="Buf" && elem==T_U8 && pt==T_STR: return recv
  if field.s=="as_slice" && pt!=NO && sm.tys[pt].kind==K_SLICE && !sm.tys[pt].flag && sm.tys[pt].a==elem: return recv
