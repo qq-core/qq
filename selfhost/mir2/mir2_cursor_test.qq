@@ -5,28 +5,34 @@ import storage: Storage
 import verify
 import mir2_cursor
 
-_search(ty,root,start,change uint,alt bool) Mir uses alloc:
+_search(ty,root,start,change uint,alt bool,bounded_ bool=false) Mir uses alloc:
  m=Mir{result=U64}
  key=3-root-start
  i=(key<start) as uint
- params=[U8,U8]
+ params=[U8,U8,U64]
  params[i]=U64
- entry=m.start(params[..])
- go=m.edge(1,[i,1-i])
+ count=2+bounded_ as uint
+ entry=m.start(params[..count])
+ initial=[i,1-i,if change==8: i else: 2]
+ go=m.edge(1,initial[..count])
  m.finish(entry,Term{kind=JUMP yes=go})
- header=m.start([U64,U8])
+ carried=[U64,U8,U64]
+ header=m.start(carried[..count])
  h=m.blocks[header].first
  d=View{=root element=ty formal=true read_only=true}
- v=m.view(VIEW_ARG,d)
- n=m.add(Inst{op=VIEW_LEN ty=U64 x=v})
+ n=h+2
+ if !bounded_:
+  v=m.view(VIEW_ARG,d)
+  n=m.add(Inst{op=VIEW_LEN ty=U64 x=v})
  cond=m.add(Inst{op=if change==1: LE else: LT ty=BOOL x=h y=n})
- ok=m.edge(2,[h,h+1])
+ carried_ids=[h,h+1,if change==9: h else: h+2]
+ ok=m.edge(2,carried_ids[..count])
  done_=m.edge(3,[h])
  m.finish(header,Term{kind=BRANCH value=cond yes=ok no=done_})
- body=m.start([U64,U8])
+ body=m.start(carried[..count])
  k=m.blocks[body].first
  src=m.view(VIEW_ARG,d)
- row=Place{=root =ty base=src item=k formal=true read_only=true}
+ row=Place{=root =ty base=src item=if change==10: k+2 else: k formal=true read_only=true}
  p=m.place(PLACE_INDEX,row,SourceLoc{line=9 col=3})
  col=Place{=root ty=U8 base=p item=1 formal=true read_only=true}
  f=m.place(PLACE_FIELD,col,SourceLoc{})
@@ -38,7 +44,8 @@ _search(ty,root,start,change uint,alt bool) Mir uses alloc:
   miss=m.add(Inst{op=if change==4: BIT_OR else: BIT_AND ty=BOOL x=side y=miss})
  one=m.add(Inst{op=LIT ty=U64 x=if change==5: 2 else: 1})
  next=m.add(Inst{op=ADD ty=U64 x=k y=one})
- retry=m.edge(header,[next,if change==6: tag else: k+1])
+ back=[next,if change==6: tag else: k+1,if change==11: next else: k+2]
+ retry=m.edge(header,back[..count])
  hit=m.edge(3,[if change==7: next else: k])
  m.finish(body,Term{kind=BRANCH value=miss yes=retry no=hit})
  exit=m.start([U64])
@@ -71,3 +78,74 @@ test "only the first hit on a checked record field can stop the cursor":
      if a=c.alternate: assert(a==255)
      m.places[0].base=m.code.len
      assert(mir2_cursor.plan(&m,&t,0,&l)==none)
+
+test "a bounded cursor carries its original limit through every miss":
+ use l=Storage{}
+ ty=l.record([U64,U8]) else: trap()
+ use t=signatures.new(1)
+ assert(t.define_borrows(0,[ty,U64,U8,U64],[VIEW_SHARED,BY_VALUE,BY_VALUE,BY_VALUE],U64))
+ for alt in [false,true]:
+  for change in 0..12:
+   if !alt&&change in 3,4: continue
+   use m=_search(ty,0,1,change,alt,true)
+   assert(verify.check_body(&m,&t,0,&l)==none)
+   assert(mir2_cursor.plan(&m,&t,0,&l)==none)
+   p=mir2_cursor.bounded(&m,&t,0,&l) else:
+    assert(change!=0)
+    continue
+   assert(change==0&&p.limit==3&&p.site==SourceLoc{line=9 col=3})
+   assert(p.cursor.field==1&&p.cursor.key==2&&p.cursor.start==1)
+   m.places[0].base=m.code.len
+   assert(mir2_cursor.bounded(&m,&t,0,&l)==none)
+
+// Express the same search as a branch on a hit. The literal can be
+// defined before both comparisons, with either comparison first.
+_hit(m *Mir,alt bool,order uint):
+ b=m.blocks[2]
+ k=b.end-3
+ a=if alt: k-3 else: k
+ m.code[a].op=EQ
+ if alt:
+  m.code[k].op=BIT_OR
+  m.code[k-1].op=EQ
+  if order!=0:
+   key=m.code[a]
+   m.code[a]=m.code[a+1]
+   m.code[k-1].x=a
+   m.code[a+1]=if order==1: key else: m.code[k-1]
+   if order==2: m.code[k-1]=key
+   m.code[k].y=a+1
+ m.blocks[2].term.yes=b.term.no
+ m.blocks[2].term.no=b.term.yes
+
+test "a hit on either byte returns the current index and only a miss advances":
+ use l=Storage{}
+ ty=l.record([U64,U8]) else: trap()
+ use t=signatures.new(2)
+ assert(t.define_borrows(0,[ty,U64,U8],[VIEW_SHARED,BY_VALUE,BY_VALUE],U64))
+ assert(t.define_borrows(1,[ty,U64,U8,U64],[VIEW_SHARED,BY_VALUE,BY_VALUE,BY_VALUE],U64))
+ for fid in 0..2:
+  for order in 0..4:
+   alt=order<3
+   use m=_search(ty,0,1,0,alt,fid==1)
+   _hit(&m,alt,order)
+   for flipped in [false,true]:
+    if flipped: m.code[m.blocks[2].end-3].op=if alt: BIT_AND else: NE
+    assert(verify.check_body(&m,&t,fid,&l)==none)
+    plan ?mir2_cursor.Cursor=none
+    if fid==0: plan=mir2_cursor.plan(&m,&t,fid,&l)
+    elif p=mir2_cursor.bounded(&m,&t,fid,&l):
+     assert(p.site.line==9&&p.limit==3)
+     plan=p.cursor
+    c=plan else:
+     assert(flipped)
+     continue
+    assert(!flipped&&c.field==1&&((c.alternate!=none)==alt))
+    if byte2=c.alternate: assert(byte2==255)
+  // Comparing the literal with the key could skip the first hit and
+  // reach a bounds trap when the supplied limit exceeds the length.
+  use wrong=_search(ty,0,1,3,true,fid==1)
+  _hit(&wrong,true,2)
+  assert(verify.check_body(&wrong,&t,fid,&l)==none)
+  if fid==0: assert(mir2_cursor.plan(&wrong,&t,fid,&l)==none)
+  else: assert(mir2_cursor.bounded(&wrong,&t,fid,&l)==none)

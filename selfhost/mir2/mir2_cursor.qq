@@ -30,7 +30,7 @@ _header(m const *Mir,h Block,view uint) bool:
  if cmp.op!=LT||cmp.x!=i||cmp.y!=i+3: return false
  _pair(m,h.term.yes,i,i+1)&&_one(m,h.term.no,i)
 
-_field(m const *Mir,k,view uint) ?uint:
+_field(m const *Mir,k,index,view uint) ?uint:
  base=m.code[k+2]
  row=m.code[k+3]
  col=m.code[k+4]
@@ -38,8 +38,12 @@ _field(m const *Mir,k,view uint) ?uint:
  if base.op!=VIEW_ARG||m.views[base.x].root!=view||row.op!=PLACE_INDEX||col.op!=PLACE_FIELD: return none
  p=m.places[row.x]
  f=m.places[col.x]
- if p.base!=k+2||p.item!=k||f.base!=k+3||f.ty!=U8||load.op!=LOAD||load.x!=k+4: return none
+ if p.base!=k+2||p.item!=index||f.base!=k+3||f.ty!=U8||load.op!=LOAD||load.x!=k+4: return none
  f.item
+
+_carry(m const *Mir,e Edge,x,y uint,limit ?uint) bool:
+ if z=limit: return e.count==3&&m.args[e.first]==x&&m.args[e.first+1]==y&&m.args[e.first+2]==z
+ _pair(m,e,x,y)
 
 /// The strict length edge proves the checked index and the unit step
 /// cannot trap or wrap. The key must be carried unchanged on every miss.
@@ -69,22 +73,76 @@ plan(m const *Mir,t const *Signatures,fid uint,layouts const *Storage) ?Cursor u
  header=entry.term.yes.target
  h=m.blocks[header]
  if !_header(m,h,out.view): return none
+ _body(m,out,header,false)
+
+_body(m const *Mir,out Cursor,header uint,bounded_ bool) ?Cursor:
+ h=m.blocks[header]
  exit=h.term.no.target
  end=m.blocks[exit]
  if end.params!=1||end.end!=end.first+1||end.term.kind!=RET||end.term.value!=end.first: return none
  b=m.blocks[h.term.yes.target]
- k=b.first
+ index=b.first
+ if b.params!=2+bounded_ as uint: return none
+ k=index+bounded_ as uint
  n=b.end-k
- if b.params!=2||!(n in 9,12)||b.term.kind!=BRANCH||b.term.value!=b.end-3: return none
- out.field=_field(m,k,out.view) else: return none
- if !_both(m.code[k+6],NE,k+5,k+1): return none
+ if !(n in 9,12)||b.term.kind!=BRANCH||b.term.value!=b.end-3: return none
+ out.field=_field(m,k,index,out.view) else: return none
+ // The retry edge determines whether the test expresses a miss or a hit.
+ retry=b.term.yes
+ hit=b.term.no
+ found=retry.target!=header
+ if found:
+  retry=b.term.no
+  hit=b.term.yes
+ cmp=if found: EQ else: NE
+ key=k+6
  if n==12:
-  alt=m.code[k+7]
-  if alt.op!=LIT||alt.ty!=U8||!_both(m.code[k+8],NE,k+5,k+7): return none
-  if !_both(m.code[k+9],BIT_AND,k+6,k+8): return none
+  literal=k+7
+  other=k+8
+  if m.code[key].op==LIT:
+   literal=key
+   key++
+   if !_both(m.code[key],cmp,k+5,index+1):
+    other=key
+    key++
+  alt=m.code[literal]
+  if alt.op!=LIT||alt.ty!=U8||!_both(m.code[other],cmp,k+5,literal): return none
+  if !_both(m.code[k+9],if found: BIT_OR else: BIT_AND,key,other): return none
   out.alternate=alt.x
+ if !_both(m.code[key],cmp,k+5,index+1): return none
  one=m.code[b.end-2]
- if one.op!=LIT||one.x!=1||!_both(m.code[b.end-1],ADD,k,b.end-2): return none
- if b.term.yes.target!=header||!_pair(m,b.term.yes,b.end-1,k+1): return none
- if b.term.no.target!=exit||!_one(m,b.term.no,k): return none
+ if one.op!=LIT||one.x!=1||!_both(m.code[b.end-1],ADD,index,b.end-2): return none
+ limit ?uint=none
+ if bounded_: limit=index+2
+ if retry.target!=header||!_carry(m,retry,b.end-1,index+1,limit): return none
+ if hit.target!=exit||!_one(m,hit,index): return none
  out
+
+struct Bounded: cursor Cursor,limit uint,site SourceLoc
+
+/// Search up to min(limit, length). On a miss, trap at site only if
+/// the resulting position is still below limit. An early hit and a
+/// zero-trip search must both bypass an unreachable out-of-range read.
+bounded(m const *Mir,t const *Signatures,fid uint,layouts const *Storage) ?Bounded uses alloc:
+ if m.blocks.len!=4||m.result!=U64||m.fallible||m.slots.len!=0||m.calls.len!=0: return none
+ if verify.check_body(m,t,fid,layouts)!=none: return none
+ params=t.entries[fid].params
+ if params.count!=4: return none
+ p=params.first
+ if t.param_modes[p]!=VIEW_SHARED: return none
+ for i in 1..4:
+  if t.param_modes[p+i]!=BY_VALUE: return none
+  if t.param_types[p+i]!=(if i==2: U8 else: U64): return none
+ entry=m.blocks[0]
+ if entry.end!=3||entry.term.kind!=JUMP||!_carry(m,entry.term.yes,0,1,2): return none
+ header=entry.term.yes.target
+ h=m.blocks[header]
+ k=h.first
+ if h.params!=3||h.end!=k+4||h.term.kind!=BRANCH||h.term.value!=k+3: return none
+ cmp=m.code[k+3]
+ if cmp.op!=LT||cmp.x!=k||cmp.y!=k+2: return none
+ if !_carry(m,h.term.yes,k,k+1,k+2)||!_one(m,h.term.no,k): return none
+ init=Cursor{view=0 start=1 key=2 element=t.param_types[p]}
+ cursor=_body(m,init,header,true) else: return none
+ site=m.code[m.blocks[h.term.yes.target].first+4].loc
+ Bounded{=cursor limit=3 =site}
