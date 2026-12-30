@@ -1,48 +1,43 @@
 /// Internal scheduling for `sync.par_for`. The caller helps drain work so nested jobs make progress.
 /// To create a worker pool, use `std/sync.pool_new`.
-import std/mem
+import std/mem;import std/_core_unsafe as raw
 import std/sync
 import std/sync: Atomic,Job,PoolState,atomic
 import std/vec
 
-const _JOIN_RUNNING=1
-const _JOIN_READY=2
-const _JOIN_PARKED=3
-const _JOIN_RELEASED=4
+const _JOIN_RUNNING=0
+const _JOIN_PARKED=1
+const _JOIN_SIGNALED=2
+const _JOIN_READY=3
 
 struct _JoinPark: mu sync.Mutex,cv sync.Cond
 
-// A successful park registration shares the initialized slot with the worker.
+// The caller owns the frame and initializes the slot before registration.
 pkg struct JoinWake: state Atomic,park mem.Uninit<_JoinPark>
 
-pkg JoinWake.init(): state=atomic(0)
+pkg join_running() JoinWake: JoinWake{state=atomic(_JOIN_RUNNING)}
 
-pkg JoinWake.claim() bool uses sync: state.cas(0,_JOIN_RUNNING)==0
-
-// Release the guard before either participant can drop the handles.
-_JoinPark.signal() uses sync:
+_JoinPark.signal(state const *Atomic) uses sync:
  _g=mu.guard()
+ state.store(_JOIN_SIGNALED)
  cv.signal()
 
-_JoinPark.wait(state const *Atomic) bool uses sync:
+_JoinPark.wait(state const *Atomic) uses sync:
  g=mu.guard()
- if state.cas(_JOIN_RUNNING,_JOIN_PARKED)!=_JOIN_RUNNING: return false
+ if state.cas(_JOIN_RUNNING,_JOIN_PARKED)!=_JOIN_RUNNING: return
  while state.load()==_JOIN_PARKED: cv.park(&g)
- true
 
-// A registered slot belongs to both participants. The last one drops it.
-JoinWake._release_park() uses alloc sync:
- if state.xchg(_JOIN_RELEASED)==_JOIN_RELEASED: park.drop_live()
-
-pkg JoinWake.publish() uses alloc sync:
- if state.xchg(_JOIN_READY)!=_JOIN_PARKED: return
- park.borrow_live().signal()
- _release_park()
+// The final store lets the caller drop the handles after the unlock returns.
+pkg JoinWake.publish() uses sync:
+ if state.cas(_JOIN_RUNNING,_JOIN_READY)==_JOIN_PARKED:
+  park.borrow_live().signal(&state)
+  state.store(_JOIN_READY)
 
 JoinWake._park() uses alloc sync:
  park.write(_JoinPark{mu=sync.mutex() cv=sync.cond()})
- if park.borrow_live().wait(&state): _release_park()
- else: park.drop_live()
+ park.borrow_live().wait(&state)
+ wait_equal(&state,_JOIN_READY)
+ park.drop_live()
 
 pkg JoinWake.wait() uses alloc sync:
  for _..64: if state.load()==_JOIN_READY: return
@@ -54,20 +49,92 @@ _publish_parked(raw uint) uses alloc sync:
  wake.publish()
 
 test "join wake releases handles after both participants finish":
- wake JoinWake
- wake.init()
- assert(wake.claim())
+ wake=join_running()
  worker=sync.spawn(_publish_parked,(&wake) as uint)?
  wake.wait()
- assert(worker.join()==0&&wake.state.load()==_JOIN_RELEASED)
+ assert(worker.join()==0&&wake.state.load()==_JOIN_READY)
 
 test "join wake finishes between the last spin and park registration":
- wake JoinWake
- wake.init()
- assert(wake.claim())
+ wake=join_running()
  wake.publish()
  wake._park()
  assert(wake.state.load()==_JOIN_READY)
+
+// A worker exchanges the slot for zero. A caller can take its branch back
+// first by replacing the aligned WorkSlot address with the idle marker.
+// Cap queued helpers at half the queue to leave room for ordinary jobs.
+const _IDLE=1
+struct _JoinSlot: work,ticket Atomic
+struct JoinSlots: base const *_JoinSlot,cap uint
+
+// The first fork initializes the slots once under the pool mutex.
+// Admission keeps the allocation live until offer returns.
+join_slots(p const *PoolState) JoinSlots uses alloc mem sync:
+ cap=p.jobs.cap/2
+ addr=p.join_slots.load()
+ if addr==0:
+  _g=p.pmu.guard()
+  addr=p.join_slots.load()
+  if addr==0:
+   base=raw.storage<_JoinSlot>(cap+1)
+   slots=base[..cap+1]
+   for i..slots.len: slots[i]=_JoinSlot{work=atomic(0) ticket=atomic(0)}
+   // Slot zero holds the reference count and a rotating cursor.
+   slots[0].work=atomic(1)
+   p.join_slots.store(base as uint)
+   return JoinSlots{=base =cap}
+ JoinSlots{base=addr as const *_JoinSlot =cap}
+
+// The pool owns one reference until its workers exit. Callers keep theirs
+// across the second branch, which may outlive the pool.
+pkg release_join(addr uint) uses alloc sync:
+ if addr==0: return
+ s=trust {addr as *_JoinSlot}
+ if s.work.dec()==1: raw.dispose(&s)
+
+JoinSlots.offer(p const *PoolState,run fn(uint),addr uint) uint uses mem sync:
+ t=p.jobs.tail.load()
+ if (t&raw.CLOSED)!=0: return 0
+ slots=base[..cap+1]
+ mask=cap-1
+ cursor=base.ticket.load()
+ last=1+((cursor-1)&mask)
+ // Reuse only the tail helper so a later join cannot skip an earlier submission.
+ if slots[last].ticket.load()==t&&slots[last].work.cas(_IDLE,addr)==_IDLE:
+  _=base.work.inc()
+  return last
+ // Keep the tail hint when saturated. Otherwise advance before sending
+ // so concurrent callers can reserve different slots while workers wake.
+ if slots[1+(cursor&mask)].work.load()!=0&&t>=p.jobs.head.load()+cap: return 0
+ i=1+(base.ticket.inc()&mask)
+ s=&slots[i]
+ if s.work.cas(0,addr)!=0: return 0
+ if !p.begin_work() {s.work.store(0);return 0}
+ // A racing send can only make this estimate too early for reuse.
+ s.ticket.store(t+1)
+ if !p.jobs.try_send(Job{f=run arg=(&s.work) as uint}):
+  p.end_work();s.work.store(0);return 0
+ _=base.work.inc()
+ i
+
+pkg take_join(slot uint) uint uses mem sync:
+ addr=(slot as const *Atomic).xchg(0)
+ if addr==_IDLE: 0 else: addr
+
+pkg struct JoinTicket: slots JoinSlots,i uint
+
+// A ticket keeps the slots alive after the caller leaves the pool.
+pkg offer_join(st const *PoolState,run fn(uint),addr uint) ?JoinTicket uses alloc mem sync:
+ slots=join_slots(st)
+ i=slots.offer(st,run,addr)
+ if i==0: return none
+ JoinTicket{=slots =i}
+
+pkg JoinTicket.reclaim(addr uint) bool uses alloc sync:
+ data=trust {slots.base[..slots.cap+1]}
+ mine=data[i].work.cas(addr,_IDLE)==addr
+ release_join(slots.base as uint)
+ mine
 
 struct ParState:
  next Atomic

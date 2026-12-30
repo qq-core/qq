@@ -28,6 +28,7 @@ POOL_FILES = (
     "tests/qq/pool_close_race.qq",
     "tests/qq/pool_wait_sealed.qq",
     "tests/qq/sync_chan_close.qq",
+    "tests/qq/par_join_wake.qq",
 )
 POOL_INTERNAL_FILES = ("std/_sync_pool_lifecycle_test.qq", "std/_sync_pool_wait_test.qq")
 POOL_EXPECTED = Counter({
@@ -36,6 +37,10 @@ POOL_EXPECTED = Counter({
     (POOL_FILES[1], "Pool.wait after close seal still waits for pending work"): 1,
     (POOL_FILES[2], "Chan closes rejected and unread values once"): 1,
     (POOL_FILES[2], "Chan closes unread values after slot reuse without closing a received owner"): 1,
+    (POOL_FILES[3], "fork-join transfers an owned result during concurrent pool close"): 1,
+    (POOL_FILES[3], "completed joins leave room for a job and later joins stay behind it"): 1,
+    (POOL_FILES[3], "nested joins leave room for an ordinary job before the worker returns"): 1,
+    (POOL_FILES[3], "join transfers an owned result after the pool closes during the second branch"): 1,
     (POOL_INTERNAL_FILES[0], "Pool.close wakes a submit blocked on a full queue"): 1,
     (POOL_INTERNAL_FILES[0], "Pool.close releases wait_flag callers"): 1,
     (POOL_INTERNAL_FILES[0], "Pool rejects new references and waits until both admitted callers leave"): 1,

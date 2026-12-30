@@ -28,7 +28,9 @@ _join(raw uint) uses alloc mem sync:
 
 _close(raw uint) uses alloc mem sync:
  a=trust {raw as *_JoinRace}
+ while a.right_returning.load()==0: time.sleep_ms(1)
  a.p.close()
+ a.right_returning.store(2)
 
 test "fork-join transfers an owned result during concurrent pool close":
  p=sync.pool_new(1)?
@@ -40,3 +42,85 @@ test "fork-join transfers an owned result during concurrent pool close":
  assert(a.result.load()==0)
  a.release_left.store(1)
  assert(j.join()==0&&c.join()==0&&a.result.load()==1)
+
+struct _Queue: started,go,marked sync.Atomic
+_hold(raw uint) uses mem sync:
+ a=raw as *_Queue
+ a.started.store(1)
+ while a.go.load()==0: time.sleep_ms(1)
+_mark(raw uint) uses mem sync:
+ a=raw as *_Queue;_=a.marked.inc()
+_after_mark(raw uint) bool uses mem sync:
+ a=raw as *_Queue
+ a.go.store(1)
+ start=time.now()
+ while a.marked.load()==0&&start.elapsed().ns<1_000_000_000: time.sleep_ms(1)
+ a.marked.load()==1
+_next(i uint) uint: i+1
+
+test "completed joins leave room for a job and later joins stay behind it":
+ p=sync.pool_new(1)?
+ a=_Queue{}
+ u=(&a) as uint
+ assert(p.submit(_hold,u))
+ while a.started.load()==0: time.sleep_ms(1)
+ // The only worker cannot drain a single helper from its 16 slots.
+ good=true
+ for i..17:
+  x,y=par.join(&p,_next,i,_next,i+1)
+  if x!=i+1||y!=i+2: good=false
+ // Reuse the same helper with an owner and drop it before the worker runs.
+ s=par.shared(23)
+ if true:
+  x,y=par.join(&p,|v|v,s.clone(),_next,4)
+  if x.get()!=23||y!=5: good=false
+ if s.strong_count()!=1: good=false
+ queued=p.try_submit(_mark,u)
+ if !queued||!good {a.go.store(1);p.wait()}
+ assert(queued&&good)
+ l,r=par.join(&p,_after_mark,u,_after_mark,u)
+ p.wait()
+ assert(l&&r)
+
+struct _Depth: pool uint,n uint
+_deep(a _Depth) uint uses alloc mem sync:
+ if a.n==0: return 0
+ p=a.pool as const *sync.Pool
+ x,y=par.join(p,_next,0,_deep,_Depth{a.pool,a.n-1})
+ x+y
+
+test "nested joins leave room for an ordinary job before the worker returns":
+ p=sync.pool_new(1)?
+ a=_Queue{}
+ u=(&a) as uint
+ assert(p.submit(_hold,u))
+ while a.started.load()==0: time.sleep_ms(1)
+ n=_deep(_Depth{(&p) as uint,17})
+ // A one-worker pool has 16 queue entries. Forks use at most half.
+ queued=0
+ for _..8: if p.try_submit(_mark,u): queued++
+ a.go.store(1)
+ p.wait()
+ assert(n==17&&queued==8&&a.marked.load()==8)
+
+// The branch carries an owner and exceeds the inline job budget.
+struct _Parcel: item par.Shared<uint>,data byte[256]
+_await_close(raw uint) bool uses mem sync:
+ a=raw as *_JoinRace
+ a.right_returning.store(1)
+ start=time.now()
+ while a.right_returning.load()==1&&start.elapsed().ns<1_000_000_000: time.sleep_ms(1)
+ a.right_returning.load()==2
+
+test "join transfers an owned result after the pool closes during the second branch":
+ p=sync.pool_new(1)?
+ a=_JoinRace{p=&p}
+ u=(&a) as uint
+ c=sync.spawn(_close,u)?
+ s=par.shared(23)
+ if true:
+  arg=_Parcel{item=s.clone()}
+  arg.data[255]=17
+  x,y=par.join(&p,|v|v,arg,_await_close,u)
+  assert(c.join()==0&&y&&p.is_closing()&&x.item.get()==23&&x.data[255]==17)
+ assert(s.strong_count()==1)

@@ -363,13 +363,13 @@ struct PoolState:
  jobs Chan<Job>
  threads vec.Vec<Thread>
  pending Atomic
- _pa byte[56]
+ _pa byte[48]
+ pkg join_slots Atomic
  waiters,closing_f Atomic
  par_head uint
  pmu Mutex
  pcv Cond
-pkg PoolState.wake_waiters() uses sync:
- if waiters.load()>0: wake_all()
+pkg PoolState.wake_waiters() uses sync {if waiters.load()>0 {wake_all()}}
 pkg PoolState.finish_pending() uses sync:
  if pending.sub(1)==1: wake_waiters()
 // Count pending before publishing work so waiters cannot miss it.
@@ -389,7 +389,7 @@ pool_new(workers uint) Pool!thread uses alloc io sync:
  if nw>4096: nw=4096
  qcap=1<<(64-clz(nw*16-1))
  state=PoolState{
-  jobs=chan<Job>(qcap) threads=vec.with_cap<Thread>(nw) pending=atomic(0)
+  jobs=chan<Job>(qcap) threads=vec.with_cap<Thread>(nw) join_slots=atomic(0) pending=atomic(0)
   waiters=atomic(0) closing_f=atomic(0) pmu=mutex() pcv=cond()
  }
  p=trust {ptr=alloc(PoolState.size) as *PoolState;*ptr=state;ptr}
@@ -470,7 +470,7 @@ PoolState._join() uses alloc sync:
  pmu.acquire();_=waiters.inc()
  while pending.load()>0||waiters.load()>1: _wait_cv()
  _=waiters.dec();pmu.release()
- threads.close();jobs.close()
+ threads.close();jobs.close();sync_pool.release_join(join_slots.load())
 PoolState._dispose() uses alloc sync:
  pcv.close();pmu.close()
  trust {free(self)}

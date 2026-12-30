@@ -4,7 +4,7 @@
 import std/_core_unsafe as raw;import std/cell
 import std/mem
 import std/sync
-import std/sync_pool: JoinWake
+import std/sync_pool
 import std/vec
 
 iface Work: exec() uses alloc mem sync
@@ -17,8 +17,9 @@ struct VoidJob<A>: f fn(A),arg mem.Uninit<A>,slot WorkSlot
 /// Move the argument into the worker function, then free this heap job.
 VoidJob<A>.exec() uses alloc mem sync { (f)(arg.take_live());free(self)}
 struct FnJob<A,R>: f fn(A) R,arg mem.Uninit<A>,res mem.Uninit<R>,slot WorkSlot
+FnJob<A,R>._invoke() R uses alloc sync: (f)(arg.take_live())
 /// Move the argument into the worker function and store its result for the future.
-FnJob<A,R>.exec() uses alloc mem sync {res.write((f)(arg.take_live()))}
+FnJob<A,R>.exec() uses alloc mem sync {r=_invoke();res.write(r)}
 // Keep rejection outside trust so the caller sees the argument's cleanup effects.
 _start(slot *WorkSlot) sync.Thread!thread uses sync:
  h=trust {thread_spawn(_run_work,slot as uint)}
@@ -321,40 +322,39 @@ reduce<C>(p const *sync.Pool,n uint,ctx C,
  if true {jb=RedJob<C>{q=n/chunks r=n%chunks =ctx f=chunk_fn slots=&slots[0]};sl=RangeSlot{w=&jb}
   trust {sync.par_for(p,chunks,_run_rwork,(&sl) as uint)}}
  acc=init;for c..chunks {acc=comb(acc,slots[c].v)};acc
-struct JoinBox<A,R>:
- rc sync.Atomic
- wake JoinWake
- f fn(A) R
- arg mem.Uninit<A>
- res mem.Uninit<R>
- slot WorkSlot
-JoinBox<A,R>._release() uses alloc sync:
- if rc.sub(1)==1: trust {free(self)}
-JoinBox<A,R>.exec() uses alloc mem sync:
- if wake.claim() {res.write((f)(arg.take_live()));wake.publish()}
- _release()
+// Inline jobs up to 256 bytes. Larger jobs use the heap.
+struct _JoinFrame<T>: slot mem.Uninit<T>[(T.size<=256) as uint]
+struct JoinBox<A,R>: wake sync_pool.JoinWake,job FnJob<A,R>
+_join_work(slot uint) uses alloc mem sync:
+ addr=sync_pool.take_join(slot)
+ if addr!=0: _run_work(addr)
+JoinBox<A,R>._run() uses alloc sync {x=job._invoke();job.res.write(x)}
+JoinBox<A,R>.exec() uses alloc mem sync {_run();wake.publish()}
 _replace<R>(dst *R,val R) {if R.has_close {_old=_exchange(dst,val)} else { *dst=val}}
-_join_uninit<A,B,R1,R2>(p const *sync.Pool,f1 fn(A) R1,a1 A,f2 fn(B) R2,a2 B,
- r1 *mem.Uninit<R1>,r2 *mem.Uninit<R2>) uses alloc sync:
- st,ok=p.enter_state();if !ok {r1.write(f1(a1));r2.write(f2(a2));return}
- jb=raw.storage<JoinBox<A,R1>>(1);jb.rc=sync.atomic(2);jb.wake.init()
- jb.f=f1;jb.arg.write(a1);jb.slot.w=jb
- queued=!p.is_closing()&&st.begin_work()
- if queued {queued=trust {st.jobs.try_send(sync.Job{f=_run_work arg=(&jb.slot) as uint})};if !queued: st.end_work()}
- p.leave_state();if !queued {a=jb.arg.take_live();raw.dispose(&jb);r1.write(f1(a));r2.write(f2(a2));return}
- r2.write(f2(a2))
- if jb.wake.claim(): r1.write(f1(jb.arg.take_live()))
- else {jb.wake.wait();r1.write(jb.res.take_live())}
- jb._release()
-
 /// Fork-join on `p`. The caller can run the queued branch before a worker takes it.
 join2<A,B,R1,R2>(p const *sync.Pool,f1 fn(A) R1,a1 A,f2 fn(B) R2,a2 B,r1 *R1,r2 *R2) uses alloc sync:
  v1,v2=join(p,f1,a1,f2,a2);_replace(r1,v1);_replace(r2,v2)
 /// Fork-join with a tuple of the two branch results.
 join<A,B,R1,R2>(p const *sync.Pool,f1 fn(A) R1,a1 A,f2 fn(B) R2,a2 B) (R1,R2) uses alloc sync:
- r1=mem.uninit<R1>();r2=mem.uninit<R2>()
- _join_uninit(p,f1,a1,f2,a2,&r1,&r2)
- (r1.take_live(),r2.take_live())
+ st,ok=p.enter_state();if !ok: return (f1(a1),f2(a2))
+ _active(p,st,f1,a1,f2,a2)
+_active<A,B,R1,R2>(p const *sync.Pool,st const *sync.PoolState,f1 fn(A) R1,a1 A,f2 fn(B) R2,a2 B) (R1,R2) uses alloc sync:
+ frame _JoinFrame<JoinBox<A,R1>>
+ // The caller retains the job until it reclaims the branch or sees completion.
+ indirect=frame.slot.len==0
+ jb=if indirect: raw.storage<JoinBox<A,R1>>(1) else: trust {frame.slot[0].as_ptr()}
+ jb.wake=sync_pool.join_running()
+ jb.job.f=f1;jb.job.arg.write(a1);jb.job.slot.w=jb
+ addr=(&jb.job.slot) as uint
+ ticket=trust {sync_pool.offer_join(st,_join_work,addr)};p.leave_state()
+ if ticket==none: jb._run()
+ y=f2(a2)
+ if t=ticket:
+  if t.reclaim(addr): jb._run()
+  else: jb.wake.wait()
+ x=jb.job.res.take_live()
+ if indirect: raw.dispose(&jb)
+ (x,y)
 struct _AddArg: lk SharedLock<uint>,n uint
 struct _SumCtx: scale uint
 struct _RpcReq: x uint,reply OneShot<uint>
