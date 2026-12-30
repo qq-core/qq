@@ -65,12 +65,17 @@ either(HIGH byte) uint:
   255: trust { 4 }
   _: trust { 5 }
  }
+nested() uint:
+ w=[1,2]
+ for i,x in w if i==1:
+  for j,y in w[..1]: return match i { 1: trust { x+y }, _: _dead() }
+ 0
 """)
-    (p.src / "main.qq").write_text("import calc\nentry(n byte) uint: calc.choose()+calc.either(n)\n")
+    (p.src / "main.qq").write_text("import calc\nentry(n byte) uint: calc.choose()+calc.either(n)+calc.nested()\n")
     p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
     p.run("sync")
     p.both()
-    sites = ((4, "_high"), (5, "_low"), (6, "_cast"), (14, "either"), (15, "either"))
+    sites = ((4, "_high"), (5, "_low"), (6, "_cast"), (14, "either"), (15, "either"), (20, "nested"))
     _report(p, [_expect("calc", "trust", *sites)], "granted")
 
 

@@ -7,10 +7,9 @@ import pkg_audit_origins as origins
 import pkg_audit_variants as variants
 
 // A known scalar selects its first matching arm, including no arm.
-_selected_arm(sm *Sema,scrut,start,n uint,truth ?bool) uint:
+_selected_arm(sm *Sema,scrut,start,n uint,known ?uint) uint:
  value=0;ty=sm.einfo[scrut].ty
- if b=truth: value=if b: 1 else: 0
- elif bound=scfg_lower_loop.range_bound(sm,scrut): value=bound
+ if bound=known: value=bound
  else:
   if ty>=sm.tys.len||!sm.is_int(ty): return NO
   scalar=bk_util.const_u64(sm,scrut)
@@ -127,7 +126,8 @@ pkg walk(w *Walk,scrut,a_s,a_n,d uint) Paths uses alloc mem io:
   if eid!=NO:
    input=_enum_value(r,eid,scrut)
    if r.overlap||input!=0: return _enum(w,r,eid,scrut,a_s,a_n,d,input)
-  selected=_selected_arm(r.fc.sm,scrut,a_s,a_n,value.truth)
+  known ?uint=if b=value.truth: (if b: 1 else: 0) else: pkg_audit_guard.scalar(w,scrut)
+  selected=_selected_arm(r.fc.sm,scrut,a_s,a_n,known)
   if selected==NO: join.start(r)
  paths=Paths{exits=true}
  for i..a_n:

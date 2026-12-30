@@ -8,7 +8,7 @@ pkg struct Arms: taken,other bool
 
 struct _Comparison: early,current bool,truth ?bool
 
-_scalar(w *Walk,id uint) ?uint:
+pkg scalar(w *Walk,id uint) ?uint:
  if r=w.sites: if value=scfg_lower_loop.range_bound(r.fc.sm,id): return value
  if id>=w.sm.einfo.len: return none
  info=w.sm.einfo[id]
@@ -22,8 +22,8 @@ _scalar(w *Walk,id uint) ?uint:
 pkg comparison(w *Walk,left,op,right uint,narrow bool=false) ?bool:
  if r=w.sites: if known=scfg_ir.guard_comparison(r.fc.sm,left,op,right,narrow=narrow): return known
  if w.control.index==none||op<BO_EQ||op>BO_GE: return none
- a=_scalar(w,left) else return none
- b=_scalar(w,right) else return none
+ a=scalar(w,left) else return none
+ b=scalar(w,right) else return none
  match op:
   BO_EQ: a==b
   BO_NE: a!=b
