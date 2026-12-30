@@ -9,6 +9,7 @@ import mirv2_bridge_expr: scalar
 pkg struct Root:
  id,ordinal uint
  formal bool
+ projection ?uint
  view mirv2_bridge_array.Pending
 
 _formal(b *Builder,eid,ty uint) ?uint:
@@ -19,13 +20,18 @@ _formal(b *Builder,eid,ty uint) ?uint:
  if !b.sm.is_const_ptr(ei.ty)||scalar(b.sm.elem_ty(ei.ty))!=ty: return none
  ei.r1
 
-pkg argument(b *Builder,eid,ty,ordinal uint) ?Root:
+pkg argument(b *Builder,eid,ty,ordinal uint) ?Root uses alloc mem:
  sm=b.sm
  ei=sm.einfo[eid]
  if !sm.is_ptr(ei.ty)||scalar(sm.elem_ty(ei.ty))!=ty: return none
  if ei.fallible||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
  ex=sm.ctx.exprs[eid]
  if ex.kind==EK_ADDROF:
+  if sm.ctx.exprs[ex.a].kind in EK_FIELD,EK_INDEX:
+   id=mirv2_bridge_record.place(b,ex.a) else: return none
+   p=b.m.places[b.m.code[id].x]
+   if p.formal||p.ty!=ty: return none
+   return Root{id=p.root =ordinal projection=id}
   place=sm.einfo[ex.a]
   if sm.ctx.exprs[ex.a].kind!=EK_IDENT||place.rk!=RK_LOCAL||place.r1>=b.slots.len: return none
   slot=b.slots[place.r1]

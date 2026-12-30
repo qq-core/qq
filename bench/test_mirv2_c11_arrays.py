@@ -264,6 +264,26 @@ main() int!no_index: read({lo},{hi},{i},{ok})?
 
 
 def slice_calls():
+    projected = """struct Box: cells int[3], bias int
+
+extra(ok bool) int!missing:
+ if !ok: fail missing
+ 7
+
+combine(a,b const *int,n int) int: *a+2*(*b)+n
+
+read(i i8,ok bool) int!missing:
+ box=Box{{cells=[5,11,19] bias=13}}
+ combine(b=&box.cells[i],n=extra(ok)?,a=&box.bias)
+
+main() int!missing: read({i},{ok})?
+"""
+    for name, i, ok, status, tag, trap in (
+        ("resume", 1, "true", 42, None, None),
+        ("error", 1, "false", 1, "missing", None),
+        ("bounds_first", -1, "false", 1, None, 5),
+    ):
+        yield f"projected_{name}", projected.format(i=i, ok=ok), status, 4, tag, trap
     yield "forward_slices", """combine(a const []i16,p const *int,b const []i16,i uint) int:
  (a[i] as int)+*p+(b[b.len-1] as int)
 
