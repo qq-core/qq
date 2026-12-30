@@ -1,0 +1,6 @@
+import std/math
+
+main() uint uses mem:
+ n=load(0x80401000 as const *uint)
+ if v=math.checked_mul_i64(n as int,2): return v as uint
+ 7

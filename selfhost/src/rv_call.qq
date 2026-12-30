@@ -13,6 +13,20 @@ _result(g *RGen,slots []uint,at,dst,ret uint) uint:
  slots[at]=SLOT_ADDR|slot
  slot
 
+// Store the payload, byte tag and zero padding in the caller's frame.
+pkg spill_opt64(g *RGen,ret,dst uint):
+ if ret==NO: return
+ d=if dst==0: alloc_tmp_ty(g,ret) else: dst
+ if (d&3)==0:
+  st64_fp(g,A0,A1,d)
+  st_w_fp(g,A2,d-8)
+  st_w_fp(g,ZERO,d-12)
+ else:
+  rv_packed_opt.st_opt_val_fp(g,d,g.sm.unwrap_opt(ret))
+  st_fp_sc(g,A2,d-8,T_BOOL)
+  for i in 9..16: st_fp_sc(g,ZERO,d-i,T_U8)
+ fp_addr(g,A0,d)
+
 _eval32(g *RGen,slots []uint,ws,av,pt uint):
  if pt!=NO&&!is_scalar(g.sm,pt):
   at=alloc_tmp_ty(g,pt);rv32_expr.emit_coerce(g,av,pt,at)
@@ -30,7 +44,9 @@ _eval32(g *RGen,slots []uint,ws,av,pt uint):
 
 pkg emit_iface(g *RGen,ex const *Expr,ei,ci const *ExprInfo,dst uint) uses alloc mem:
  im=g.sm.imethods[g.sm.ifaces[ci.r1].im_s+ci.r2]
- emit(g,ex,ei,ci,dst,if has_sret(g.sm,im.ret): im.ret else: NO,im.par_s,im.par_n)
+ sret=if fn_has_sret(g,im.ret,false): im.ret else: NO
+ opt64=if opt64_in_regs(g,im.ret,false): im.ret else: NO
+ emit(g,ex,ei,ci,dst,sret,im.par_s,im.par_n,opt64)
 
 _receiver(g *RGen,ex const *Expr,ci const *ExprInfo) uint:
  if ci.r2!=0:
@@ -43,7 +59,7 @@ _receiver(g *RGen,ex const *Expr,ci const *ExprInfo) uint:
  if ptr: _value(g,base) elif g.a.rv64: rv64_expr.emit_addr(g,base) else: rv32_expr.emit_addr(g,base)
  st_w_fp(g,A0,rs);rs
 
-pkg emit(g *RGen,ex const *Expr,ei,ci const *ExprInfo,dst,sret,ps,n uint) uses alloc mem:
+pkg emit(g *RGen,ex const *Expr,ei,ci const *ExprInfo,dst,sret,ps,n uint,opt64 uint=NO) uses alloc mem:
  wide=g.a.rv64;ind=ci.rk==RK_IFACE_CALL
  // RV32 keeps the word offsets before the outgoing slots in the same allocation.
  local uint[16];extra=vec.new<uint>();slots=local[..]
@@ -78,6 +94,7 @@ pkg emit(g *RGen,ex const *Expr,ei,ci const *ExprInfo,dst,sret,ps,n uint) uses a
   else: _eval32(g,slots,ab+slots[pi],av,pt)
  dispatch_slots(g,slots[start..ab+words],ind,fn_slot,FX_FN,ci.r1)
  if result!=NO: fp_addr(g,A0,result)
+ else: spill_opt64(g,opt64,dst)
 
 pkg emit_ind(g *RGen,ex const *Expr,cty_id,dst uint) uses alloc mem:
  cty=g.sm.tys[cty_id];closure=cty.kind==K_CLOSURE;ret=if closure: clos_ret(cty) else: cty.c
@@ -91,7 +108,7 @@ pkg emit_ind(g *RGen,ex const *Expr,cty_id,dst uint) uses alloc mem:
  local uint[16];extra=vec.new<uint>();slots=local[..]
  need=(if wide: ex.ival else: ex.ival*2)+2
  if need>slots.len: slots=_large(&extra,need)
- result=if has_sret(g.sm,ret): _result(g,slots,0,dst,ret) else: NO
+ result=if fn_has_sret(g,ret,cty.flag): _result(g,slots,0,dst,ret) else: NO
  at=(result!=NO) as uint
  if closure {slots[at]=env;at++}
  first=ex.d
@@ -103,6 +120,7 @@ pkg emit_ind(g *RGen,ex const *Expr,cty_id,dst uint) uses alloc mem:
   at++
  dispatch_slots(g,slots[..at],true,fn_slot,0,0)
  if result!=NO: fp_addr(g,A0,result)
+ elif opt64_in_regs(g,ret,cty.flag): spill_opt64(g,ret,dst)
 
 pkg emit_enum(g *RGen,ex const *Expr,ei const *ExprInfo,eid,vi,dst uint) uses alloc mem:
  en=g.sm.enums[eid]

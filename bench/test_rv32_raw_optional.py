@@ -17,6 +17,12 @@ TARGET = "riscv32-raw"
 SIGNED = 1 << 63
 CARRY = (0x12345678FFFFFFFF, 0x1234567900000000)
 INFALLIBLE = ((0, 0x4321), (17, 18), CARRY, (MAX, 0))
+CHECKED_MUL = (
+    (0, 0), (21, 42), (MAX - 6, MAX - 13), (0xFFFFFFFF, 0x1FFFFFFFE),
+    (0xC000000000000000, SIGNED), (0x3FFFFFFFFFFFFFFF, SIGNED - 2),
+    (0x4000000000000000, 7), (0xBFFFFFFFFFFFFFFF, 7),
+)
+WIDE_RETURN = ((0, 7), (41, 0x1122334400000040))
 FALLIBLE = (
     (0, 0x4321), (1, 0x4312), (4, 0), (17, 18), CARRY,
     (SIGNED | 2, 0x4322), (SIGNED | 3, MAX - 54), (SIGNED | 4, 0), (SIGNED | 17, MAX - 16),
@@ -52,8 +58,6 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
     parser.add_argument("--require-emu", action="store_true")
     args = parser.parse_args()
-    if not __debug__:
-        raise SystemExit("RV32 receipt and register checks require Python assertions")
     emulator = shutil.which("qemu-system-riscv32")
     if not emulator:
         if args.require_emu:
@@ -62,8 +66,10 @@ def main():
     os.environ["QQ_STD"] = str(ROOT / "std")
     with TemporaryDirectory(prefix="qq-rv32-raw-optional-") as work:
         qq = args.qq.resolve()
+        check(qq, emulator, Path(work), "rv32_optional_checked_mul", CHECKED_MUL, 0)
         check(qq, emulator, Path(work), "rv32_optional_result", INFALLIBLE, 1)
         check(qq, emulator, Path(work), "rv32_fallible_optional", FALLIBLE, 0)
+        check(qq, emulator, Path(work), "rv32_wide_optional_return", WIDE_RETURN, 0)
 
 
 if __name__ == "__main__":

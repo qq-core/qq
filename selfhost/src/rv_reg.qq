@@ -307,8 +307,9 @@ plan_fn(g *RGen, fid uint) bool uses alloc mem:
  for i..f.par_n { pt = g.sm.fparams[f.par_s + i].ty; _rec(g, &sc, i, pt, 1); _big_call(g, &sc, pt) }
  if f.recv != NO { sc.self_s = 0; sc.self_wt = 1 }
  if f.ret_lid != NO && g.con.has_ens(fid, f.ens_n, g.release, g.unchecked) { _rec(g, &sc, f.ret_lid, f.ret, 1); _nopin(g, &sc, f.ret_lid) }
- hs = has_sret(g.sm, f.ret); if hs: _big_call(g, &sc, f.ret)
- if !g.a.rv64 && is_i64(g.sm, f.ret): sc.has_i64 = true
+ hs=fn_has_sret(g,f.ret,f.fallible)
+ if hs: _big_call(g,&sc,f.ret)
+ if !g.a.rv64&&(is_i64(g.sm,f.ret)||opt64_in_regs(g,f.ret,f.fallible)): sc.has_i64=true
  if g.con.has_req(fid, f.req_n, g.release, g.unchecked) { for i..f.req_n { if g.con.need_req(fid, i, g.release, g.unchecked): _scan_e(g, &sc, g.sm.ctx.ids[f.req_s + i], 0) } }
  if g.con.has_ens(fid, f.ens_n, g.release, g.unchecked): sc.has_cl = true
  // Both emitters zero a large return slot before evaluating the tail expression.

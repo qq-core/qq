@@ -110,12 +110,16 @@ def observe(emulator, image, work, value, called):
         finally:
             qemu.kill()
     pc = re.search(r"^\s*pc\s+([0-9a-f]+)", state, re.M)
-    assert pc, state
+    if pc is None:
+        raise AssertionError(f"missing PC in QEMU register trace: {state}")
     address = int(pc[1], 16)
+    if address not in sites:
+        raise AssertionError(f"unexpected QEMU trace PC {address:#x}: {state}")
     regs = {}
     for reg in ("a0", "a1", "a2", "sp", "ra"):
         match = re.search(rf"\bx\s*\d+/{reg}\s+([0-9a-f]+)", state)
-        assert match, state
+        if match is None:
+            raise AssertionError(f"missing {reg} in QEMU register trace: {state}")
         regs[reg] = int(match[1], 16)
     return address, sites[address], regs
 

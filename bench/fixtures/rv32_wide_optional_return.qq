@@ -1,0 +1,22 @@
+const INPUT=0x80401000
+mut trace=0 as uint
+
+struct Mark: digit uint
+Mark.close() uses state: trace=trace * 10+digit
+
+packed struct Row: before byte,item ?uint,after byte
+
+probe(n uint) ?uint uses state:
+ data byte[2304]
+ i=2272+(n & 31)
+ data[i]=23
+ use mark=Mark{digit=data[i] as uint}
+ if n==0: return none
+ 0x1122334400000000+n+(data[i] as uint)
+
+main() uint uses mem state:
+ n=load(INPUT as const *uint)
+ row=Row{before=19 item=probe(n) after=49}
+ assert(row.before==19&&row.after==49&&trace==23)
+ item=row.item
+ item ??7

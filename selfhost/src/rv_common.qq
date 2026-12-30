@@ -241,6 +241,12 @@ is_i64(sm *Sema, ty uint) bool: ty != NO && ty != T_ERR && sm.tys[ty].kind == K_
 is_ptr_like(sm *Sema, ty uint) bool: ty != NO && ty != T_ERR && (sm.tys[ty].kind == K_PTR || sm.tys[ty].kind == K_FNPTR)
 is_pair(g *RGen, ty uint) bool: !g.a.rv64 && is_i64(g.sm, ty)
 has_sret(sm *Sema, ty uint) bool: bk_util.has_sret(sm, ty)
+
+// Infallible RV32 calls carry the optional tag in A2. Fallible calls reserve A2 for errors.
+pkg opt64_in_regs(g *RGen,ty uint,fallible bool) bool:
+ !g.a.rv64&&!fallible&&ty!=NO&&ty!=T_ERR&&g.sm.is_opt(ty)&&is_i64(g.sm,g.sm.unwrap_opt(ty))
+
+pkg fn_has_sret(g *RGen,ty uint,fallible bool) bool: has_sret(g.sm,ty)&&!opt64_in_regs(g,ty,fallible)
 pin_tmp(g *RGen) { if g.tcur > g.tpin: g.tpin = g.tcur }
 reset_tmp(g *RGen, m uint) { g.tcur = if m < g.tpin: g.tpin else: m }
 set_err(g *RGen, msg str) { if g.err.len == 0: g.err = msg }

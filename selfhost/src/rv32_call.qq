@@ -19,12 +19,18 @@ emit_call(g *RGen, eid uint, ex Expr, dst uint) uses alloc mem:
  emit_expr_acts(g, eid)
 
 _emit_fn_call(g *RGen,ex const *Expr,ei,ci const *ExprInfo,dst uint):
- fid = ci.r1; f = g.sm.fns[fid]; hs = has_sret(g.sm, f.ret); is_m = ci.rk == RK_METHOD
+ fid=ci.r1
+ f=g.sm.fns[fid]
+ hs=fn_has_sret(g,f.ret,f.fallible)
+ is_m=ci.rk==RK_METHOD
+ opt64=if opt64_in_regs(g,f.ret,f.fallible): f.ret else: NO
  if !hs && !is_m && f.par_n == 1 && ex.ival == 1:
   pt = g.sm.fparams[f.par_s].ty; av = g.sm.ctx.cargs[ex.d].val
   if is_scalar(g.sm, pt): rv32_expr.emit_coerce(g, av, pt, 0)
   else { at = alloc_tmp_ty(g, pt); rv32_expr.emit_coerce(g, av, pt, at); fp_addr(g, A0, at) }
-  call_fn(g, fid); return
+  call_fn(g,fid)
+  rv_call.spill_opt64(g,opt64,dst)
+  return
  if !hs && !is_m && f.par_n == 2 && ex.ival == 2 && ei.ord_s == 0:
   p0 = g.sm.fparams[f.par_s].ty; p1 = g.sm.fparams[f.par_s + 1].ty
   if is_scalar(g.sm, p0) && !is_i64(g.sm, p0) && is_scalar(g.sm, p1) && !is_i64(g.sm, p1):
@@ -35,8 +41,11 @@ _emit_fn_call(g *RGen,ex const *Expr,ei,ci const *ExprInfo,dst uint):
     if c1.ok && (g.sm.is_int(p1) || p1 == T_BOOL): g.a.li(A1, bk_util.norm_const(c1.v, g.sm.tys[p1]) & 0xffffffff)
     elif a1x.kind == EK_IDENT && a1i.rk == RK_LOCAL && a1i.ty == p1 && a1n == 0: ld_loc_to(g, A1, a1i.r1, p1)
     else { rv32_expr.emit_coerce(g, a1_id, p1, 0); g.a.mv(A1, A0) }
-    g.a.li(A0, bk_util.norm_const(c0.v, g.sm.tys[p0]) & 0xffffffff); call_fn(g, fid); return
- rv_call.emit(g,ex,ei,ci,dst,if hs: f.ret else: NO,f.par_s,f.par_n)
+    g.a.li(A0,bk_util.norm_const(c0.v,g.sm.tys[p0]) & 0xffffffff)
+    call_fn(g,fid)
+    rv_call.spill_opt64(g,opt64,dst)
+    return
+ rv_call.emit(g,ex,ei,ci,dst,if hs: f.ret else: NO,f.par_s,f.par_n,opt64)
 
 _emit_enum_call(g *RGen,ex Expr,ei ExprInfo,eid,vi,dst uint): rv_call.emit_enum(g,&ex,&ei,eid,vi,dst)
 
