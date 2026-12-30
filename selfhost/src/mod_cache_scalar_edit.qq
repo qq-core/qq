@@ -10,6 +10,8 @@ struct TextSite:
 pkg struct Edits:
  file,matched uint
  sites Vec<Site>
+ rows Vec<uint>
+ widths query_cache.Counts
  positions map.U64Map
  text TextSite
  local bool
@@ -18,11 +20,46 @@ _pos(e Expr) uint: (e.line<<32)|e.col
 
 pkg Edits.close() uses alloc:
  sites.close()
+ rows.close()
  positions.close()
  text.before.close()
  text.after.close()
 
 _value(e Expr) uint: if e.kind==EK_BINARY: e.a else: e.ival
+
+// The full parser comparison follows this scan. Keep module-relative
+// indices only for scalar differences. Even an equal-width string change
+// needs the old parser's text, so leave the snapshot incomplete then.
+pkg Edits.index_rows(old,fresh const *ast.Ctx) uses alloc:
+ if old.exprs.len!=fresh.exprs.len: return
+ for i,x in old.exprs:
+  y=&fresh.exprs[i]
+  if x.s!=y.s: return
+  if _value(x)!=_value(*y): rows.push(i)
+ widths=query_cache.counts(old)
+
+// Check both ends of every table and every loaded site before writing.
+// Nested binary expressions can share a location, so use parser indices.
+pkg Edits.rewind(ctx *ast.Ctx,lo,hi query_cache.Counts,plan const *query_cache.Plan) bool:
+ if widths.exprs==0||sites.len==0||sites.len!=rows.len||text.noted: return false
+ if file>=plan.boundaries.len||hi.exprs>ctx.exprs.len: return false
+ for f in query_cache.Counts.fields:
+  start=f.get(lo)
+  end=f.get(hi)
+  if start!=(if file==0: 0 else: f.get(plan.boundaries[file-1])): return false
+  if end!=f.get(plan.boundaries[file])||end<start||end-start!=f.get(widths): return false
+ for j,i in rows:
+  if i>=widths.exprs: return false
+  x=&ctx.exprs[lo.exprs+i]
+  s=sites[j]
+  if x.file!=file||x.kind!=s.kind||x.end!=s.end||!(x.kind in ast.EK_INT,EK_BINARY): return false
+  index=positions.get(_pos(*x)) else return false
+  if index!=j||_value(*x)!=s.after: return false
+ for j,i in rows:
+  x=&ctx.exprs[lo.exprs+i]
+  if x.kind==EK_BINARY: x.a=sites[j].before
+  else: x.ival=sites[j].before
+ true
 
 pkg Edits.note(before,after Expr) bool uses alloc:
  // Exclude short-circuiting, division and remainder. Keep comparisons

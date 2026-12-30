@@ -53,7 +53,9 @@ Splice._rows<T>(before const *Vec<T>,after *Vec<T>) bool:
 pkg normalize(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits) bool uses alloc:
  before=old.files[0].src
  after=fresh.files[0].src
- if before.len==after.len: return true
+ if before.len==after.len:
+  edits.index_rows(old,fresh)
+  return true
  shift=_between(before,after) else return false
  if !shift._rows(&old.decls,&fresh.decls)||!shift._rows(&old.fndecls,&fresh.fndecls): return false
  if !shift._rows(&old.cargs,&fresh.cargs)||!shift._rows(&old.carms,&fresh.carms): return false

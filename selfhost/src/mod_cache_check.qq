@@ -138,12 +138,18 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
   if native: sm.reach_state.origin=mod_cache_reach.Origin{=stamp functions=sm.fns.len call_edges=base.cg_edges.len}
 
 // Replace the changed module through the checkpoint that retains its parsed text.
-Checked._replace_module(lo,hi,loaded query_cache.Counts,text str) bool uses alloc mem io:
- parser.replace(live.sm.ctx,lo,hi,loaded,text)
+Checked._replace_module(lo,hi query_cache.Counts,text str,plan const *query_cache.Plan,
+ edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
+ if edits.rewind(live.sm.ctx,lo,hi,plan):
+  live.sm.ctx.files[edits.file].src=text
+  return true
+ parser.replace(live.sm.ctx,lo,hi,plan.boundaries[edits.file],text)
 
 // Loading rows changes the checker tables and parser checkpoint together.
 Checked._load_rows(sp *Pool,rows const *Vec<Row>,
- plan const *query_cache.Plan,fi uint,text,payload,key str,dir const *check_cache.Entry) bool uses io alloc mem:
+ plan const *query_cache.Plan,edits const *mod_cache_scalar_edit.Edits,
+ text,payload,key str,dir const *check_cache.Entry) bool uses io alloc mem:
+ fi=edits.file
  lo=query_cache.Counts{}
  parser.capture(live.sm.ctx,fi)
  live.sm.ctx.quiet=true
@@ -157,7 +163,7 @@ Checked._load_rows(sp *Pool,rows const *Vec<Row>,
   use s=codec.reader(unit)
   hi=row.end
   if i==fi:
-   if !_replace_module(lo,hi,plan.boundaries[i],sp.dup(text)): return false
+   if !_replace_module(lo,hi,sp.dup(text),plan,edits): return false
   else:
    n=codec.get(&s.input) !_: return false
    _=s.input.take_str(n) !_: return false
@@ -217,7 +223,7 @@ Checked._replay(plan const *query_cache.Plan,sp *Pool,key str,native bool) bool 
   text=src.take_str(n) !_: return false
   if !mod_cache_restore.preflight(ctx,fi,text,rows[fi].blocked,if native: &edits else: none): return false
   payload=data[src.pos..]
- if !_load_rows(sp,&rows,plan,fi,text,payload,key,&dir): return false
+ if !_load_rows(sp,&rows,plan,&edits,text,payload,key,&dir): return false
  _shared(&s,sp,&live.sm,&base,query_cache.Counts{}) !_: return false
  if s.input.remaining()!=0||!base.valid||live.sm.ctx.mods.len!=rows.len: return false
  live.sm.ctx.quiet=parser.quiet
