@@ -88,12 +88,10 @@ pkg best<H,R,P>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain,sto
  oldest=if pos>WINDOW_SIZE: origin+pos-WINDOW_SIZE else: origin
  end=if ml==0: 0 else: bytes.read_u32_le(s,pos+ml-3)
  while chain>0:
-  if (if (P.size==2): v<oldest else: v<=shift): break
-  cand=v-1-shift
-  if P.size!=2&&absolute-cand>WINDOW_SIZE: break
-  local=if (P.size==2): v-origin else: cand-base
+  if v<oldest: break
+  local=v-origin
   next_link=if (P.size==2): prev[v&(R.size/4-1)] as uint else: 0
-  // cand precedes pos, so its prefix has a fourth byte available.
+  // The candidate precedes pos, so its prefix has a fourth byte available.
   if (ml==0||bytes.read_u32_le(s,local+ml-3)==end)&&(bytes.read_u32_le(s,local)&0xffffff)==key:
    // Only the final zero to seven bytes need individual comparisons.
    word_end=lim-((lim-3)&7)
@@ -106,7 +104,7 @@ pkg best<H,R,P>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain,sto
     elif s[local+k]==s[pos+k]: k++
     else: break
    if k>ml:
-    ml=k;dist=if (P.size==2): pos-local else: absolute-cand
+    ml=k;dist=pos-local
     if k==lim: break
     end=bytes.read_u32_le(s,pos+ml-3)
   v=if (P.size==2): next_link else: prev[v&(R.size/4-1)] as uint

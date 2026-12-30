@@ -51,88 +51,91 @@ _rebase(table []u32,hs uint,base_p *uint,rs uint=_WSIZE):
 // Tokens pack the literal or length code in nine bits, five extra length bits,
 // the distance code in five bits and up to thirteen extra distance bits.
 // `base` maps the rolling buffer origin to the absolute input stream.
-_parse<H,B,R>(s str,start,level,base uint,table []u32,lf,df []uint) (uint,uint,uint):
+_parse<H,R>(s str,start,level,base,links uint,table []u32,lf,df []uint) (uint,uint,uint):
  hs=H.size/4;rs=R.size/4;n=s.len
  used_tokens=0;extra_bits=0;collisions=0
- if R.size!=_SCAN_SIZE*4:
-  chain_limit=if level<=1: _CHAIN_FAST elif level>=9: _CHAIN_BEST else: _CHAIN_MID
-  head=table[..hs];tail=table[hs..];prev=tail[..rs]
-  tokens=tail[rs..]
-  // Only the final two triples straddle the previous block boundary.
-  pos=start;hist=if start>=2: start-2 else: 0
-  while hist<start&&hist+3<=n:
-   h=gm.hash<H>(s,hist)
-   ref=base+hist+1
+ chain_limit=if level<=1: _CHAIN_FAST elif level>=9: _CHAIN_BEST else: _CHAIN_MID
+ head=table[..hs];tail=table[hs..]
+ prev=tail[..links];tokens=tail[links..]
+ // Only the final two triples straddle the previous block boundary.
+ pos=start;hist=if start>=2: start-2 else: 0
+ while hist<start&&hist+3<=n:
+  h=gm.hash<H>(s,hist)
+  ref=base+hist+1
+  prev[ref&(rs-1)]=head[h]
+  head[h]=ref as u32
+  hist++
+ lazy=chain_limit>=_CHAIN_MID
+ pending=0;pending_d=0
+ while pos<n:
+  ml=pending;dist=pending_d
+  pending=0;pending_d=0
+  if n-pos>=3:
+   ref=base+pos+1
+   key=gm.hash_key(s,pos)
+   h=gm.slot<H>(key)
+   v=head[h] as uint
+   oldest=if pos>_WSIZE: ref-_WSIZE else: base+1
+   if ml==0&&v>=oldest:
+    budget=chain_limit
+    while v>=oldest&&budget>0&&s[v-1-base]!=s[pos]:
+     v=prev[v&(rs-1)] as uint
+     budget--
+     if H.size==_HSIZE*4: collisions++
+    if v>=oldest&&budget>0:
+     lim=if n-pos>258: 258 else: n-pos
+     ml,dist=gm.best<H,R,byte[1]>(s,base,pos,lim,v,0,key,head,prev,budget)
+   if lazy&&gp.prefer_literals(s,pos,ml,dist,used_tokens,lf): ml=0
    prev[ref&(rs-1)]=head[h]
    head[h]=ref as u32
-   hist++
-  lazy=chain_limit>=_CHAIN_MID
-  pending=0;pending_d=0
-  while pos<n:
-   ml=pending;dist=pending_d;pending=0;pending_d=0
-   if n-pos>=3:
-    ref=base+pos+1
-    key=gm.hash_key(s,pos)
-    h=gm.slot<H>(key)
-    v=head[h] as uint
-    if ml==0&&v>0&&ref-v<=_WSIZE:
-     lim=if n-pos>258: 258 else: n-pos
-     budget=chain_limit
-     while v>0&&ref-v<=_WSIZE&&budget>0&&s[v-1-base]!=s[pos]:
-      v=prev[v&(rs-1)] as uint
-      budget--
-      if H.size==_HSIZE*4: collisions++
-     if v>0&&ref-v<=_WSIZE&&budget>0: ml,dist=gm.best<H,R,byte[1]>(s,base,pos,lim,v,0,key,head,prev,budget)
-    if lazy&&gp.prefer_literals(s,pos,ml,dist,used_tokens,lf): ml=0
-    prev[ref&(rs-1)]=head[h]
-    head[h]=ref as u32
-   if 3<=ml<32&&n-pos>ml+1:
-    deep=lazy&&(ml<8||n-pos>9&&bytes.read_u64_le(s,pos+1)==(s[pos+1] as uint)*0x0101010101010101)
-    // A smoothed frequency above 1/32 puts the leading literal within five bits.
-    if !deep&&chain_limit==_CHAIN_BEST&&lf[s[pos] as uint]>=(used_tokens+lf.len)>>5: deep=true
-    extra=if deep: 0 else: 1
-    if n-pos>ml+1+extra:
-     key_next=gm.hash_key(s,pos+1);v=head[gm.slot<H>(key_next)] as uint
-     if v>0&&base+pos+2-v<=_WSIZE:
-      look_chain=if !deep: _CHAIN_FAST elif chain_limit==_CHAIN_MID: _LOOK_MID else: chain_limit
-      lim=if n-pos>259: 258 else: n-pos-1
-      next_ml,next_d=gm.best<H,R,byte[1]>(s,base,pos+1,lim,v,ml+extra,key_next,head,prev,look_chain)
-      // A single extra byte rarely pays for both a literal and a much greater distance.
-      if next_d!=0&&(next_ml>ml+1||next_d<=dist*4):
-       // Reuse a winning deep search. Only a short probe needs another pass.
-       if deep||chain_limit==_CHAIN_FAST {pending=next_ml;pending_d=next_d}
-       ml=0
-   if ml>=3:
-    c=gp.length_code(ml);lsym=c&511;ds=gp.distance_code(dist);dsym=ds&31
-    tokens[used_tokens]=((c&0x3fff)|((ds&0x3ffff)<<14)) as u32;used_tokens++
-    lf[lsym]++;df[dsym]++;extra_bits+=(c>>14)+(ds>>18)
-    end=pos+ml;p=pos+1
-    if p<end&&n-p>=3:
-     insert_key=gm.hash_key(s,p)
-     while p<end&&n-p>=3:
-      h=gm.slot<H>(insert_key)
-      ref=base+p+1
-      prev[ref&(rs-1)]=head[h]
-      head[h]=ref as u32
-      p++
-      if p<end&&n-p>=3: insert_key=(insert_key>>8)|((s[p+2] as uint)<<16)
-    pos=end
-   else:
-    b=s[pos] as uint;tokens[used_tokens]=b as u32;used_tokens++;lf[b]++
-    pos++
- else: used_tokens,extra_bits,collisions=gp.parse<H,B>(s,start,base,table,lf,df)
+  if 3<=ml<32&&n-pos>ml+1:
+   deep=lazy&&(ml<8||n-pos>9&&bytes.read_u64_le(s,pos+1)==(s[pos+1] as uint)*0x0101010101010101)
+   // A smoothed frequency above 1/32 puts the leading literal within five bits.
+   if !deep&&chain_limit==_CHAIN_BEST&&lf[s[pos] as uint]>=(used_tokens+lf.len)>>5: deep=true
+   extra=if deep: 0 else: 1
+   if n-pos>ml+1+extra:
+    key_next=gm.hash_key(s,pos+1);v=head[gm.slot<H>(key_next)] as uint
+    if v>0&&base+pos+2-v<=_WSIZE:
+     look_chain=if !deep: _CHAIN_FAST elif chain_limit==_CHAIN_MID: _LOOK_MID else: chain_limit
+     lim=if n-pos>259: 258 else: n-pos-1
+     next_ml,next_d=gm.best<H,R,byte[1]>(s,base,pos+1,lim,v,ml+extra,key_next,head,prev,look_chain)
+     // A single extra byte rarely pays for both a literal and a much greater distance.
+     if next_d!=0&&(next_ml>ml+1||next_d<=dist*4):
+      // Reuse a winning deep search. Only a short probe needs another pass.
+      if deep||chain_limit==_CHAIN_FAST {pending=next_ml;pending_d=next_d}
+      ml=0
+  if ml>=3:
+   c=gp.length_code(ml);lsym=c&511;ds=gp.distance_code(dist);dsym=ds&31
+   tokens[used_tokens]=((c&0x3fff)|((ds&0x3ffff)<<14)) as u32;used_tokens++
+   lf[lsym]++;df[dsym]++;extra_bits+=(c>>14)+(ds>>18)
+   end=pos+ml;stop=end;stop min=n-2
+   if pos+1<stop:
+    key=(s[pos+1] as uint)|((s[pos+2] as uint)<<8)
+    for i in pos+1..stop:
+     key|=(s[i+2] as uint)<<16
+     h=gm.slot<H>(key)
+     ref=base+i+1
+     prev[ref&(rs-1)]=head[h]
+     head[h]=ref as u32
+     key>>=8
+   pos=end
+  else:
+   b=s[pos] as uint;tokens[used_tokens]=b as u32;used_tokens++;lf[b]++
+   pos++
  (used_tokens,extra_bits,collisions)
 
-_single<H,R>(s str,start uint,out *str.Buf,final,bb,bn,level uint,table []u32) (uint,uint) uses alloc:
+_single<H,R>(s str,start uint,out *str.Buf,final,bb,bn,level,links uint,table []u32) (uint,uint) uses alloc:
  lf uint[286];df uint[30]
- used,extra,_=_parse<H,byte[0],R>(s,start,level,0,table,lf[..],df[..])
- offset=(H.size+R.size)/4
+ used,extra,_=_parse<H,R>(s,start,level,0,links,table,lf[..],df[..])
+ offset=H.size/4+links
  return block.write(s[start..],table[offset..offset+used],lf[..],df[..],extra,out,final,bb,bn,R.size==_SMALL*4)
 
 /// Writes one dynamic-Huffman block and preserves the pending bit state.
 pkg block_into(s str,out *str.Buf,bfinal,bb,bn,level uint) (uint,uint) uses alloc:
- use table=_window(s.len,_HSIZE)
- _single<u32[_HSIZE],u32[_WSIZE]>(s,0,out,bfinal,bb,bn,level,table[..])
+ // Each complete triple has a one-based reference below the input length.
+ links=s.len;links min=_WSIZE
+ use table=_window(s.len,_HSIZE,links)
+ _single<u32[_HSIZE],u32[_WSIZE]>(s,0,out,bfinal,bb,bn,level,links,table[..])
 
 // Rebuild live links in stream order. The next block inserts the two straddling triples.
 _grow_window(s str,base uint,old vec.Vec<u32>,prescan bool=false) vec.Vec<u32> uses alloc:
@@ -153,7 +156,7 @@ pkg history_block_into(s str,start uint,out *str.Buf,bfinal,bb,bn,level uint,
  table vec.Vec<u32>,base_p *uint) (uint,uint,vec.Vec<u32>) uses alloc:
  if table.len==3*_SMALL:
   if s.len<=_SMALL:
-   bb,bn=_single<u32[_SMALL],u32[_SMALL]>(s,start,out,bfinal,bb,bn,level,table[..])
+   bb,bn=_single<u32[_SMALL],u32[_SMALL]>(s,start,out,bfinal,bb,bn,level,_SMALL,table[..])
    return (bb,bn,table)
   table.close()
   table=window(s.len-start,level)
@@ -231,17 +234,17 @@ _history(s str,start uint,out *str.Buf,bfinal,bb,bn,level uint,table vec.Vec<u32
  if rs==_SCAN_SIZE:
   if hs==_STREAM_HSIZE:
    if level<=1:
-    used,extra,collisions=_parse<u32[_STREAM_HSIZE],byte[0],u32[_SCAN_SIZE]>(s,start,level,base,table[..],lf[..],df[..])
+    used,extra,collisions=gp.parse<u32[_STREAM_HSIZE],byte[0]>(s,start,base,table[..],lf[..],df[..])
    else:
-    used,extra,collisions=_parse<u32[_STREAM_HSIZE],byte[1],u32[_SCAN_SIZE]>(s,start,level,base,table[..],lf[..],df[..])
+    used,extra,collisions=gp.parse<u32[_STREAM_HSIZE],byte[1]>(s,start,base,table[..],lf[..],df[..])
   elif level<=1:
-   used,extra,collisions=_parse<u32[_HSIZE],byte[0],u32[_SCAN_SIZE]>(s,start,level,base,table[..],lf[..],df[..])
+   used,extra,collisions=gp.parse<u32[_HSIZE],byte[0]>(s,start,base,table[..],lf[..],df[..])
   else:
-   used,extra,collisions=_parse<u32[_HSIZE],byte[1],u32[_SCAN_SIZE]>(s,start,level,base,table[..],lf[..],df[..])
+   used,extra,collisions=gp.parse<u32[_HSIZE],byte[1]>(s,start,base,table[..],lf[..],df[..])
  elif hs==_STREAM_HSIZE:
-  used,extra,collisions=_parse<u32[_STREAM_HSIZE],byte[0],u32[_WSIZE]>(s,start,level,base,table[..],lf[..],df[..])
+  used,extra,collisions=_parse<u32[_STREAM_HSIZE],u32[_WSIZE]>(s,start,level,base,rs,table[..],lf[..],df[..])
  else:
-  used,extra,collisions=_parse<u32[_HSIZE],byte[0],u32[_WSIZE]>(s,start,level,base,table[..],lf[..],df[..])
+  used,extra,collisions=_parse<u32[_HSIZE],u32[_WSIZE]>(s,start,level,base,rs,table[..],lf[..],df[..])
  tokens=table[hs+rs..hs+rs+used]
  bb,bn=group.append(input,s[start..],tokens,lf[..],df[..],extra,out,bfinal,bb,bn,split)
  if bfinal==0&&s.len>=_WSIZE:

@@ -346,15 +346,18 @@ encoder(level uint=6) Encoder: Encoder{_level=level}
 // Hold the last block until finish so only that block sets BFINAL.
 // After the first block, pending starts with the previous 32 KiB of history.
 Encoder._block(dst *str.Buf,last bool) uses alloc:
- table=if _started: _window.take() else: dynamic.window(_pending.len,_level)
  s=_pending.as_str();start=if _started: _WSIZE else: 0;n=s.len-start
  if !_started: _header(dst)
  _crc=bytes.crc32(s[start..],_crc);_size+=n as word
+ if !_started&&last&&n<_CHUNK:
+  _=dynamic.block_into(s,dst,1,0,0,_level)
+  return
+ table=if _started: _window.take() else: dynamic.window(_pending.len,_level)
  bits=_bits;nbits=_nbits;level=_level;base=_base
  bb,bn,next=dynamic.history_block_into(s,start,dst,last as uint,bits,nbits,level,table,&base)
  _base=base
  _bits=bb;_nbits=bn
- if last {next.close();_pending.clear()}
+ if last: next.close()
  else:
   _window.close();_window=next
   bytes.copy_within(_pending[..],0,_pending.len-_WSIZE,_WSIZE)
@@ -377,6 +380,7 @@ Encoder._reset():
 /// Appends the final block and trailer, then resets for reuse.
 Encoder.finish(dst *str.Buf) uses alloc:
  _block(dst,true)
+ _pending.clear()
  _trailer(dst,_crc as uint,_size as uint)
  _reset()
 
@@ -420,3 +424,13 @@ test "incremental gzip drains a block before finish and resets":
   joined[jn-2]==(want_size>>16) as byte&&joined[jn-1]==(want_size>>24) as byte)
  dst.clear();e.finish(&dst)
  assert(dst.len>=20&&dst.as_str()[..3]=="\x1f\x8b\x08"&&dst[dst.len-1]==0)
+ // Reuse after an empty finish must preserve final-block pricing at the short-message boundary.
+ s=raw.as_str()[..128]
+ dst.clear()
+ e.write(s[..64],&dst);e.write(s[64..],&dst)
+ e.finish(&dst)
+ use expected=str.buf_new()
+ base=0
+ _,_,table=dynamic.history_block_into(s,0,&expected,1,0,0,6,dynamic.window(s.len,6),&base)
+ table.close()
+ assert(dst.as_str()[10..dst.len-8]==expected.as_str())
