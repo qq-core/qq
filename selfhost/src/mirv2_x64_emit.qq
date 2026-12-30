@@ -287,6 +287,10 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
    a.lea_idx(dst,scaled.base,scaled.index,scaled.shift,scaled.disp)
    continue
   x=_read(v.x,id) else: return false
+  if v.op==ir.INT_CAST:
+   if !mirv2_native_ssa.word_cast(m,v): return false
+   a.mov_rr(dst,x)
+   continue
   y=NO
   imm=0 as int
   if fold[v.y].imm: imm=m.code[v.y].x as int

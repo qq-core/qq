@@ -58,11 +58,11 @@ main() uses io:
 "
  _choose(src,3)
 
-test "MirV2 keeps both word sums eligible for identical code folding":
+test "MirV2 selects both identical sums and their caller across a word cast":
  _choose(r"u(a,b,c,d,e uint) uint: a+b+c+d+e
-s(a,b,c,d,e int) int: a+b+c+d+e
+s(a,b,c,d,e int) int: (a+b+c+d+e) as int
 main() int: (u(1,2,3,4,5) as int)+s(1,2,3,4,5)
-",2)
+",3)
 
 _choose(src str,expected uint) uses alloc mem io:
  use ctx=ast.ctx_new()
@@ -243,3 +243,29 @@ main() int: pick(5)
     assert(_mask_choice(&sm,i,body.as_str())==((op[0]==0xb8) as uint))
   return
  assert(false)
+
+test "MirV2 carries a signed value through unsigned shifts and a loop back edge":
+ _choose(r"step(x,n int) int:
+ a=x
+ i=n
+ while i>0:
+  t=a as uint
+  a=((t>>1)^(t<<2)) as int
+  i-=1
+ a
+main() uses io:
+ f fn(int,int) int=step
+ print_i(f(-19,arg(1).len as int))
+",1)
+
+test "MirV2 excludes boolean conversions from word reinterpretation":
+ for ty in [types.I64,types.BOOL]:
+  use table=signatures.new(1)
+  table.define(0,[ty as uint],types.U64)
+  use m=ir.Mir{result=types.U64}
+  entry=m.start([ty])
+  value=m.add(ir.Inst{op=ir.INT_CAST ty=types.U64})
+  m.finish(entry,ir.Term{kind=ir.RET =value})
+  assert(verify.check_body(&m,&table,0)==none)
+  use out=ir.Mir{}
+  assert(mirv2_native_ssa.promote(&m,&table,0,&out,word_casts=true)==(ty==types.I64))

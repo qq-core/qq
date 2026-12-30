@@ -66,7 +66,13 @@ _live(m const *ir.Mir,parts const *Parts) ?Vec<Live> uses alloc:
       changed=true
  sets.take()
 
+// Reinterpreting a full word changes the signedness of later operations.
+// Other integer conversions can truncate or normalize the input.
+pkg word_cast(m const *ir.Mir,v ir.Inst) bool:
+ v.op==ir.INT_CAST&&v.ty in types.U64,types.I64&&m.code[v.x].ty in types.U64,types.I64
+
 struct Rename:
+ word_casts bool
  source const *ir.Mir
  dest *ir.Mir
  live const []Live
@@ -112,8 +118,9 @@ Rename._block(b ir.Block) bool uses alloc:
   match v.op:
    ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.VIEW_RANGE: continue
    ir.INT_CAST,ir.VIEW_LEN:
-    bits=parts.constant(source,i) else: return false
-    v=ir.Inst{op=ir.LIT ty=v.ty x=bits loc=v.loc}
+    if bits=parts.constant(source,i): v=ir.Inst{op=ir.LIT ty=v.ty x=bits loc=v.loc}
+    elif word_casts&&word_cast(source,v): v.x=values[v.x]
+    else: return false
    ir.ZERO:
     fields=parts.place(source,v.x)
     for slot in fields.first..fields.first+fields.count:
@@ -177,7 +184,7 @@ _word_calls(m const *ir.Mir,table const *Signatures,max_args uint) bool:
 /// Replay both bodies. Eliminate only local accesses whose complete
 /// projections are known and whose addresses cannot escape.
 pkg promote(m const *ir.Mir,table const *Signatures,fid uint,out *ir.Mir,max_args uint=6,
- calls bool=false,layouts ?const *Storage=none,previous ?*ir.Mir=none) bool uses alloc:
+ calls bool=false,layouts ?const *Storage=none,previous ?*ir.Mir=none,word_casts bool=false) bool uses alloc:
  if !word_type(m.result)||m.fallible||verify.check_body(m,table,fid,layouts)!=none: return false
  if m.calls.len!=0&&(!calls||!_word_calls(m,table,max_args)): return false
  params=table.entries[fid].params
@@ -188,7 +195,7 @@ pkg promote(m const *ir.Mir,table const *Signatures,fid uint,out *ir.Mir,max_arg
  if !parts.prepare(m,layouts): return false
  out.result=m.result
  use live=_live(m,&parts) else: return false
- use r=Rename{parts=&parts source=m dest=out live=live[..]
+ use r=Rename{=word_casts parts=&parts source=m dest=out live=live[..]
   values=vec.zeros<uint>(m.code.len) slots=vec.zeros<uint>(parts.count(m))}
  for b in m.blocks:
   if !r._block(b): return false

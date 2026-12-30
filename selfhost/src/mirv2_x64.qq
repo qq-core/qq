@@ -49,7 +49,8 @@ pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix) ?Bo
  if !mirv2_bridge.lower_body(sm,fid,&c.table,&raw,&layouts)||raw.calls.len!=fixes.len: return none
  use body=ir.Mir{}
  use previous=ir.Mir{}
- if !mirv2_native_ssa.promote(&raw,&c.table,fid,&body,calls=true,layouts=&layouts,previous=&previous): return none
+ if !mirv2_native_ssa.promote(&raw,&c.table,fid,&body,calls=true,layouts=&layouts,
+  previous=&previous,word_casts=true): return none
  if chosen=_emit(&body,fid,text,fixes): return chosen
  // Hoisting can increase register pressure. Retry only a verified input displaced by optimization.
  if previous.blocks.len==0: return none
