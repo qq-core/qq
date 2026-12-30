@@ -320,7 +320,9 @@ emit_if_val(g *WGen, id, rslot, rty uint) uses alloc mem:
 emit_match_val(g *WGen, scrut, a_s, a_n, rslot, rty uint) uses alloc mem:
  sty0 = g.sm.einfo[scrut].ty; is_pe = g.sm.is_ptr(sty0) && g.sm.tys[g.sm.tys[sty0].a].kind == tys.K_ENUM
  sty = if is_pe: g.sm.tys[sty0].a else: sty0; sslot = 0
- if !is_pe && is_scalar(g.sm, sty):
+ // Match cleanups need a frame address even for scalar tags.
+ has_imp=drop_plan.match_has_imp(g.sm,g.cur_fn,a_s,a_n)
+ if !is_pe&&!has_imp&&is_scalar(g.sm,sty):
   sloc = wasm_reg.alloc_i64(g); wasm_expr.emit_coerce(g, scrut, sty, NO)
   if sty == tys.T_VOID: i64c(&g.b, 0)
   w_lset(g, sloc); sslot = wasm_reg.WLOC_TAG | sloc
@@ -328,7 +330,7 @@ emit_match_val(g *WGen, scrut, a_s, a_n, rslot, rty uint) uses alloc mem:
   sslot = alloc_tmp_ty(g, sty)
   if is_pe { fp_addr_i32(g, sslot); wasm_expr.emit_val(g, scrut, NO); emit_wrap(g); emit_copy_n(g, g.sm.ty_size(sty)) }
   else: wasm_expr.emit_into_fp(g, scrut, sty, sslot)
- if !drop_plan.match_has_imp(g.sm, g.cur_fn, a_s, a_n) && wasm_iface.try_emit_match_jtab(g, sslot, sty, a_s, a_n, rslot, rty): return
+ if !has_imp&&wasm_iface.try_emit_match_jtab(g,sslot,sty,a_s,a_n,rslot,rty): return
  begin_blk(g, VOID)
  for i..a_n:
   ar = g.sm.ctx.arms[a_s + i]

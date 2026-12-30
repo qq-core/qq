@@ -1,0 +1,22 @@
+mut trace=0
+enum Mark: Left,Right
+Mark.close() uses state:
+ match *self:
+  Mark.Left: trace=trace*10+1
+  Mark.Right: trace=trace*10+2
+make(left bool) Mark: if left: Mark.Left else: Mark.Right
+observe(left bool) uint uses state:
+ defer: trace=trace*10+3
+ value=match make(left):
+  Mark.Left: trace
+  _: trace+100
+ value
+main() uses state io:
+ print_u(observe(true))
+ print_u(trace)
+ trace=0
+ print_u(observe(false))
+ print_u(trace)
+ named=Mark.Left
+ print_u(match named: _: trace)
+ print_u(if named==Mark.Left: 7 else: 0)

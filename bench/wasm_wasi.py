@@ -364,6 +364,10 @@ main() uses state: _=saved
         wasm, _ = build(qq, root, stem, source, release)
         execute(wasmtime, wasm, status=status, stdout=b"", stderr=error)
 
+    match_source = (ROOT / "bench/fixtures/wasm_match_cleanup.qq").read_text(encoding="utf-8")
+    match_image, _ = build(qq, root, "match_cleanup", match_source, release)
+    execute(wasmtime, match_image, stdout=b"1\n13\n102\n23\n23\n7\n")
+
     api, _ = build(qq, root, "exports", "twice(x uint) uint: x*2\nbyte_id(x u8) u8: x\nmain() {}\n",
                    release, exports=("twice", "byte_id"))
     manifest = json.loads(api.with_suffix(".abi.json").read_text())
