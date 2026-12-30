@@ -29,3 +29,20 @@ pkg common(sm *tys.Sema,ex Expr) ?Interval:
  lo=bk_util.norm_const(a.v,t);span=bk_util.norm_const(b.v,t)
  mode=p.bounds(&lo,&span,t.flag)
  Interval{p.mid,lo,span,mode,t.flag}
+
+// The subject and order must agree across the whole chain. A repeated
+// destination is fine when at most one of its increments can fire.
+pkg struct Counter: sg,inc bool,lid,dst,lo,hi uint
+
+pkg Counter.disjoint(previous const []Counter) bool:
+ if previous.len!=0&&(lid!=previous[0].lid||sg!=previous[0].sg): return false
+ sign=if sg: 1<<63 else: 0
+ for p in previous:
+  if (hi^sign)>=(p.lo^sign)&&(p.hi^sign)>=(lo^sign): return false
+ true
+
+pkg equality(sm *tys.Sema,eid uint) (uint,uint):
+ ex=sm.ctx.exprs[eid]
+ l=bk_util.const_u64(sm,ex.b);r=bk_util.const_u64(sm,ex.c)
+ if l.ok==r.ok: return (NO,0)
+ if r.ok: (ex.b,r.v) else: (ex.c,l.v)

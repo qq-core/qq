@@ -1,4 +1,5 @@
 /// AArch64 scalar expressions, conditional updates and register shuffles.
+import mirv2_interval: Counter
 import a64_gen.*;import a64_reg.*;import ast.*;import a64_scalar
 
 /// Emits scalar expression `eid` (exact type `tt`, non-float) straight into pinned register `pr`.
@@ -233,7 +234,6 @@ try_shuffle_params_reg(g *AGen,f tys.FnInfo,has_sret,any_agg bool,nslots uint) b
  true
 
 // --- Branchless `cinc` for `if cond: x++` and disjoint constant-range `elif` chains ---
-struct Rng: ok bool,lid,cr,lo,hi uint
 _cinc(g *AGen,rd,cc uint) uses alloc {g.a.emit(0x9a800400|(rd <<16)|(((cc^1) & 0xf) <<12)|(rd <<5)|rd)}
 _emit_rng_cinc(g *AGen,cr,xr,lo,sp uint) uses alloc:
  if sp==0 {g.a.cmp_imm(cr,lo);_cinc(g,xr,a64_asm.CC_EQ)}
@@ -242,21 +242,19 @@ _emit_rng_cinc(g *AGen,cr,xr,lo,sp uint) uses alloc:
 _inc_reg_64(g *AGen,s,n uint) uint:
  id=byte_count.inc_lhs(g.sm,s,n)
  if id==NO: 0 else: pinned_of(g,id)
-_match_rng(g *AGen,cid uint) Rng:
+_match_rng(g *AGen,cid uint) ?Counter:
  sm=g.sm;ex=sm.ctx.exprs[cid]
- if ex.kind==EK_CHAINED:
-  mid,lo,span,mode=a64_opt2.small_interval(sm,cid,false)
-  if mode!=1: return Rng{}
-  lid=_loc_of(sm,mid)
-  if lid!=NO&&g.loc_reg[lid]!=0: return Rng{ok=true =lid cr=g.loc_reg[lid] =lo hi=lo+span}
+ mid,lo,span,mode=(ex.b,0,0,0)
  if ex.kind==EK_BINARY&&ex.a==BO_EQ:
-  ve=NO;kv=0x1000
-  kc=small_imm(sm,ex.c);kb=small_imm(sm,ex.b)
-  if kc <=0xfff {ve=ex.b;kv=kc} elif kb <=0xfff {ve=ex.c;kv=kb}
-  if ve!=NO:
-   lid=_loc_of(sm,ve);cr=if lid!=NO: g.loc_reg[lid] else: 0
-   if cr!=0&&sm.tys[sm.einfo[ve].ty].kind==tys.K_INT: return Rng{ok=true lid=lid cr=cr lo=kv hi=kv}
- Rng{}
+  lo=small_imm(sm,ex.c)
+  if lo>0xfff {mid=ex.c;lo=small_imm(sm,ex.b)}
+  if lo>0xfff||sm.tys[sm.einfo[mid].ty].kind!=tys.K_INT: return none
+ else:
+  mid,lo,span,mode=a64_opt2.small_interval(sm,cid,false)
+  if mode!=1: return none
+ lid=_loc_of(sm,mid)
+ if lid==NO||g.loc_reg[lid]==0: return none
+ Counter{=lid =lo hi=lo+span}
 _pure_csel_ok(g *AGen,eid,tt uint) bool uses mem:
  pinned_read(g,eid)!=0||a64_opt.const_u64(g.sm,eid).ok||is_pure_simple_opt(g.sm,eid,tt)
 _emit_pure_val(g *AGen,eid,tmp uint) uint uses alloc mem:
@@ -324,8 +322,9 @@ try_emit_if_cinc(g *AGen,if_id uint) bool uses alloc mem:
  if d.has_bind||d.eb_n!=0||d.el_n > 7: return false
  xr0=_inc_reg_64(g,d.th_s,d.th_n)
  if xr0==0: return false
+ first=_match_rng(g,d.cond)
  if d.el_n==0:
-  r0=_match_rng(g,d.cond);if r0.ok {_emit_rng_cinc(g,r0.cr,xr0,r0.lo,r0.hi - r0.lo);return true}
+  if r0=first {_emit_rng_cinc(g,g.loc_reg[r0.lid],xr0,r0.lo,r0.hi - r0.lo);return true}
   ce=sm.ctx.exprs[d.cond]
   if ce.kind==EK_BINARY&&is_cmp(ce.a)&&a64_opt.is_call_free(sm,g.cur_fn,ce.b):
    lt=sm.einfo[ce.b].ty;rt=sm.einfo[ce.c].ty
@@ -336,16 +335,16 @@ try_emit_if_cinc(g *AGen,if_id uint) bool uses alloc mem:
      if imm <=0xfff||qr!=0 {lr=pinned_of(g,ce.b);if lr==0 {a64_expr.emit_val(g,ce.b,0)};
       if imm <=0xfff {g.a.cmp_imm(lr,imm)} else {g.a.cmp(lr,qr)};_cinc(g,xr0,cc);return true}
   return false
- na=1+d.el_n;xrs uint[8];los uint[8];his uint[8]
- r0=_match_rng(g,d.cond);if !r0.ok||xr0==r0.cr: return false
- xrs[0]=xr0;los[0]=r0.lo;his[0]=r0.hi
+ r0=first else: return false
+ cr=g.loc_reg[r0.lid];if xr0==cr: return false
+ arms Counter[8];r0.dst=xr0;arms[0]=r0
  for i..d.el_n:
   el=sm.ctx.elifs[d.el_s+i];if el.has_bind: return false
-  xri=_inc_reg_64(g,el.b_s,el.b_n);ri=_match_rng(g,el.cond)
-  if xri==0||!ri.ok||ri.lid!=r0.lid||xri==r0.cr: return false
-  for j..(i+1) {if !(his[j] < ri.lo||ri.hi < los[j]): return false}
-  xrs[i+1]=xri;los[i+1]=ri.lo;his[i+1]=ri.hi
- for i..na: _emit_rng_cinc(g,r0.cr,xrs[i],los[i],his[i] - los[i])
+  r=_match_rng(g,el.cond) else: return false
+  r.dst=_inc_reg_64(g,el.b_s,el.b_n)
+  if r.dst==0||r.dst==cr||!r.disjoint(arms[..i+1]): return false
+  arms[i+1]=r
+ for r in arms[..1+d.el_n]: _emit_rng_cinc(g,cr,r.dst,r.lo,r.hi-r.lo)
  true
 /// Converts pairwise-disjoint scalar `match` counter arms (`pat => x++`) into branchless `cinc`.
 try_emit_match_cinc(g *AGen,scrut,a_s,a_n uint) bool uses alloc mem:

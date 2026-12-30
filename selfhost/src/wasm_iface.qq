@@ -1,5 +1,6 @@
 /// WASM32 structural interface vtables, boxing (`*S -> Iface`), and `call_indirect` dispatch.
 
+import mirv2_interval: Counter
 import ast.*;import tys.*;import wasm_enc.*;import wasm_gen.*
 import wasm_reg: ld_scalar_at,st_scalar_at
 import wasm_interval
@@ -256,38 +257,33 @@ arg_dst(g *WGen,ex Expr,ai,pt uint) uint uses alloc:
  if aei.rk in RK_ENUM_VAL,RK_CLOSURE,RK_OPT_NONE: return NO
  alloc_tmp_ty(g,pt)
 
-struct IvalArm: ok,sg,inc bool,xlid,dst_wl,lo,hi uint
-
 try_emit_if_branchless(g *WGen,id uint) bool uses alloc mem:
  d=g.sm.ctx.ifs[id]
  if d.has_bind||d.th_n!=1||d.eb_n!=0||d.el_n > 7: return false
- first=wasm_interval.recognize(g,d.cond,d.th_s,d.el_n==0)
- if !first.ok: return false
+ first=wasm_interval.recognize(g,d.cond,d.th_s,d.el_n==0) else: return false
  if d.el_n==0:
   ce=g.sm.ctx.exprs[d.cond]
-  w_lget(g,first.dst_wl);wasm_cond.emit_cond_i32(g,d.cond,false)
+  w_lget(g,first.dst);wasm_cond.emit_cond_i32(g,d.cond,false)
   if ce.kind==EK_BINARY&&ce.a==BO_NE {wasm_enc.op(&g.b,I32_EQZ);wasm_enc.op(&g.b,I32_EQZ)}
   wasm_enc.op(&g.b,I64_ZEXT32);wasm_enc.op(&g.b,if first.inc: I64_ADD else: I64_SUB)
-  w_lset(g,first.dst_wl);return true
- arms IvalArm[8]
+  w_lset(g,first.dst);return true
+ arms Counter[8]
  arms[0]=first
  for i..d.el_n:
   el=g.sm.ctx.elifs[d.el_s+i]
   if el.has_bind||el.b_n!=1: return false
-  a=wasm_interval.recognize(g,el.cond,el.b_s,false)
-  if !a.ok||a.xlid!=first.xlid||a.sg!=first.sg: return false
-  for j..(i+1):
-   if !_jlt(a.hi,arms[j].lo,a.sg)&&!_jlt(arms[j].hi,a.lo,a.sg): return false
+  a=wasm_interval.recognize(g,el.cond,el.b_s,false) else: return false
+  if !a.disjoint(arms[..i+1]): return false
   arms[1+i]=a
- xw=g.loc_wloc[first.xlid]
- for i..(1+d.el_n):
-  a=arms[i];w_lget(g,a.dst_wl);w_lget(g,xw)
+ xw=g.loc_wloc[first.lid]
+ for a in arms[..1+d.el_n]:
+  w_lget(g,a.dst);w_lget(g,xw)
   if a.lo==a.hi:
    if a.lo==0: wasm_enc.op(&g.b,I64_EQZ) else {i64c(&g.b,a.lo);wasm_enc.op(&g.b,I64_EQ)}
   else:
    if a.lo!=0 {i64c(&g.b,a.lo);wasm_enc.op(&g.b,I64_SUB)}
    i64c(&g.b,a.hi - a.lo);wasm_enc.op(&g.b,I64_LE_U)
-  wasm_enc.op(&g.b,I64_ZEXT32);wasm_enc.op(&g.b,if a.inc: I64_ADD else: I64_SUB);w_lset(g,a.dst_wl)
+  wasm_enc.op(&g.b,I64_ZEXT32);wasm_enc.op(&g.b,if a.inc: I64_ADD else: I64_SUB);w_lset(g,a.dst)
  true
 
 // Only set the tags added by widening. An optional field carries its own tag.
@@ -310,7 +306,6 @@ _bind_from(g *WGen,fo uint,pb PatBind):
   st_scalar_at(g,pb.ty,g.loc_off[pb.var_id])
  else: emit_copy_fp(g,g.loc_off[pb.var_id],fo,g.sm.ty_size(pb.ty))
 
-_jlt(a,b uint,sg bool) bool: if sg: (a as int) < (b as int) else: a < b
 
 /// Emits a `br_table` for dense scalar or tagged enum matches with at least four patterns and span at most 64.
 try_emit_match_jtab(g *WGen,sslot,sty,a_s,a_n,rslot,rty uint) bool uses alloc mem:

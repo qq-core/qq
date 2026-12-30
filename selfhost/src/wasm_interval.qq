@@ -2,10 +2,10 @@
 
 import ast.*;import tys.*
 import wasm_gen: WGen
-import wasm_iface: IvalArm
+import mirv2_interval: Counter
 
 _promoted(g *WGen,eid,exclude uint) uint:
- if g.sm.ctx.exprs[eid].kind!=EK_IDENT: return NO
+ if eid==NO||g.sm.ctx.exprs[eid].kind!=EK_IDENT: return NO
  ei=g.sm.einfo[eid]
  if ei.rk!=RK_LOCAL||ei.r1==exclude||!wasm_reg.is_prom(g,ei.r1): return NO
  ei.r1
@@ -19,31 +19,30 @@ _safe_atom(g *WGen,eid uint) bool:
  wasm_cond.is_pure_cheap(g,ex.a)&&wasm_cond.is_pure_cheap(g,ex.b)
 
 // A lone comparison uses its condition directly. Multiple arms need disjoint constant intervals.
-pkg recognize(g *WGen,cond,s uint,single bool) IvalArm:
+pkg recognize(g *WGen,cond,s uint,single bool) ?Counter:
  sm=g.sm
  st=sm.ctx.stmts[sm.ctx.ids[s]]
- if st.kind!=SK_INCDEC: return IvalArm{}
+ if st.kind!=SK_INCDEC: return none
  dst=_promoted(g,st.a,NO)
- if dst==NO: return IvalArm{}
+ if dst==NO: return none
  ty=sm.tys[sm.einfo[st.a].ty]
- if ty.kind!=K_INT||ty.a!=64: return IvalArm{}
+ if ty.kind!=K_INT||ty.a!=64: return none
  inc=st.flag;dst_wl=g.loc_wloc[dst]
  ex=sm.ctx.exprs[cond];k=ex.kind
  if single&&k==EK_BINARY:
-  if !is_cmp(ex.a)||!_safe_atom(g,ex.b)||!_safe_atom(g,ex.c): return IvalArm{}
+  if !is_cmp(ex.a)||!_safe_atom(g,ex.b)||!_safe_atom(g,ex.c): return none
   lt=sm.einfo[ex.b].ty;rt=sm.einfo[ex.c].ty
-  if sm.is_str_like(lt)||sm.is_str_like(rt)||sm.is_float(sm.unify(lt,rt)): return IvalArm{}
-  return IvalArm{ok=true inc=inc dst_wl=dst_wl}
+  if sm.is_str_like(lt)||sm.is_str_like(rt)||sm.is_float(sm.unify(lt,rt)): return none
+  return Counter{ =inc dst=dst_wl}
  if k==EK_BINARY&&ex.a==BO_EQ:
-  l=ex.b;r=ex.c;lc=wasm_reg.const_u64(sm,l);rc=wasm_reg.const_u64(sm,r)
-  if lc.ok==rc.ok: return IvalArm{}
-  x=_promoted(g,if rc.ok: l else: r,dst);cv=if rc.ok: rc.v else: lc.v
-  if x==NO: return IvalArm{}
-  ct=sm.unify(sm.einfo[l].ty,sm.einfo[r].ty);t=sm.tys[ct]
-  if t.kind!=K_INT: return IvalArm{}
+  subject,cv=mirv2_interval.equality(sm,cond)
+  x=_promoted(g,subject,dst)
+  if x==NO: return none
+  t=sm.tys[sm.unify(sm.einfo[ex.b].ty,sm.einfo[ex.c].ty)]
+  if t.kind!=K_INT: return none
   v=wasm_reg.norm_const(cv,t)
-  return IvalArm{ok=true sg=t.flag inc=inc xlid=x dst_wl=dst_wl lo=v hi=v}
+  return Counter{sg=t.flag =inc lid=x dst=dst_wl lo=v hi=v}
  if r=mirv2_interval.common(sm,ex):
   x=_promoted(g,r.mid,dst)
-  if x!=NO&&r.mode==1: return IvalArm{ok=true sg=r.signed inc=inc xlid=x dst_wl=dst_wl lo=r.lo hi=r.lo+r.span}
- IvalArm{}
+  if x!=NO&&r.mode==1: return Counter{sg=r.signed =inc lid=x dst=dst_wl lo=r.lo hi=r.lo+r.span}
+ none

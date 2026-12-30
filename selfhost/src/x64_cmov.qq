@@ -1,5 +1,6 @@
 /// x86-64 4B/8B consecutive LE/BE byte-OR load fusion and branchless `cmovcc`/`adc` if-conversion.
 
+import mirv2_interval: Counter
 import ast.*;import tys.*;import x64_asm.*;import x64_gen.*;import x64_reg.*;import x64_opt.*
 
 // --- 1. 4B/8B consecutive LE/BE `BO_OR` byte-load fusion ---
@@ -275,23 +276,16 @@ try_emit_cmov(g *XGen,if_id,rty,rd uint) bool uses alloc mem:
  true
 
 // --- 3. Branchless `cmovcc` / `adc` statement if-conversion ---
-struct RangeTest: ok bool,lid uint,sg bool,lo,hi uint
-
-_parse_range_test(sm *Sema,eid uint) RangeTest:
- ex=sm.ctx.exprs[eid]
+_parse_range_test(sm *Sema,eid uint) ?Counter:
+ ex=sm.ctx.exprs[eid];mid,lo,span=(NO,0,0)
  if ex.kind==EK_BINARY&&ex.a==BO_EQ:
-  ve=NO;ce=NO
-  if _is_pure_loc(sm,ex.b)&&const_u64(sm,ex.c).ok {ve=ex.b;ce=ex.c}
-  elif _is_pure_loc(sm,ex.c)&&const_u64(sm,ex.b).ok {ve=ex.c;ce=ex.b}
-  if ve==NO: return RangeTest{}
-  vt=sm.tys[sm.einfo[ve].ty];if vt.kind!=K_INT: return RangeTest{}
-  c=const_u64(sm,ce).v;if !fits_i32(c): return RangeTest{}
-  return RangeTest{ok=true lid=sm.einfo[ve].r1 sg=vt.flag lo=c hi=c}
- if ex.kind!=EK_CHAINED: return RangeTest{}
- mid,lo,span=chained_range(sm,eid)
- if mid==NO||span>=0x7fffffff||!_is_pure_loc(sm,mid): return RangeTest{}
- e=sm.einfo[mid]
- RangeTest{ok=true lid=e.r1 sg=sm.tys[e.ty].flag lo=lo hi=lo+span}
+  mid,lo=mirv2_interval.equality(sm,eid)
+  if !fits_i32(lo): return none
+ else: mid,lo,span=chained_range(sm,eid)
+ if mid==NO||span>=0x7fffffff||!_is_pure_loc(sm,mid): return none
+ e=sm.einfo[mid];t=sm.tys[e.ty]
+ if t.kind!=K_INT: return none
+ Counter{lid=e.r1 sg=t.flag =lo hi=lo+span}
 
 // Branches evaluate the middle expression once. Counter updates need a pure local and encodable span plus one.
 pkg chained_range(sm *Sema,eid uint) (uint,uint,uint):
@@ -305,13 +299,9 @@ pkg chained_range(sm *Sema,eid uint) (uint,uint,uint):
  if !fits_i32(0-lo): return (NO,0,0)
  (p.mid,lo,span)
 
-_ranges_disjoint(a,b RangeTest) bool:
- if a.sg: (a.hi as int) < (b.lo as int)||(b.hi as int) < (a.lo as int)
- else: a.hi < b.lo||b.hi < a.lo
-
-_try_disjoint_counters(g *XGen,d IfData) bool uses alloc:
- if d.has_bind||d.eb_n!=0||d.el_n==0||d.el_n>7: return false
- sm=g.sm;n=1+d.el_n;rts RangeTest[8];vregs uint[8]
+_try_disjoint_counters(g *XGen,if_id uint) bool uses alloc:
+ d=g.sm.ctx.ifs[if_id];if d.el_n>7: return false
+ sm=g.sm;n=1+d.el_n;rts Counter[8]
  for i..n:
   cond=d.cond;s=d.th_s;count=d.th_n
   if i!=0:
@@ -319,15 +309,14 @@ _try_disjoint_counters(g *XGen,d IfData) bool uses alloc:
    cond=el.cond;s=el.b_s;count=el.b_n
   id=byte_count.inc_lhs(sm,s,count)
   if id==NO||!_is_pure_loc(sm,id): return false
-  ri=_parse_range_test(sm,cond);vr=pinned_of(g,id)
-  if !ri.ok||vr==0||sm.einfo[id].r1==ri.lid: return false
-  if i!=0&&(ri.lid!=rts[0].lid||ri.sg!=rts[0].sg): return false
-  for j..i: if !_ranges_disjoint(rts[j],ri): return false
-  rts[i]=ri;vregs[i]=vr
+  ri=_parse_range_test(sm,cond) else: return false
+  ri.dst=pinned_of(g,id)
+  if ri.dst==0||sm.einfo[id].r1==ri.lid||!ri.disjoint(rts[..i]): return false
+  rts[i]=ri
  lid=rts[0].lid;xr=if lid<g.loc_reg.len: g.loc_reg[lid] else: 0
  if xr==0 {ld_loc(g,RAX,lid,g.loc_ty[lid]);xr=RAX}
- for k..n:
-  rk=rts[k];vr=vregs[k]
+ for rk in rts[..n]:
+  vr=rk.dst
   // The displacement can fit even when the positive endpoint does not.
   if rk.lo==rk.hi&&fits_i32(rk.lo):
    g.a.cmp_i(xr,rk.lo as int);g.a.lea(R10,vr,1);g.a.cmovcc(CC_E,vr,R10)
@@ -342,7 +331,7 @@ _try_disjoint_counters(g *XGen,d IfData) bool uses alloc:
 try_emit_cmov_stmt(g *XGen,if_id uint) bool uses alloc mem:
  sm=g.sm;d=sm.ctx.ifs[if_id]
  if d.has_bind||d.eb_n!=0: return false
- if d.el_n > 0: return _try_disjoint_counters(g,d)
+ if d.el_n > 0: return _try_disjoint_counters(g,if_id)
  if d.th_n!=1: return false
  sid=sm.ctx.ids[d.th_s];st=sm.ctx.stmts[sid];si=sm.sinfo[sid]
  if drop_plan.stmt_acts(sm,sid).1 > 0: return false
