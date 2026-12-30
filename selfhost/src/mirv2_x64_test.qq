@@ -5,6 +5,8 @@ import chk
 import mir2/ir
 import mir2/types
 import mir2/signatures
+import mir2/storage
+import mir2/verify
 
 // Keep these functions address-taken. A signed word result cannot enter
 // the older unsigned path, so falling back would change the body count.
@@ -95,3 +97,51 @@ work(a,b,c,d,e,f int) int uses io:
 main() uses io:
  print_i(work(arg(1).len as int,13,23,-18,7,4))
 ",1)
+
+test "MirV2 carries record fields across loop edges and narrows a fixed slice":
+ _choose(r"struct Pair: a,b int
+rotate(a,b,n int) int:
+ p=Pair{=a =b}
+ i=n
+ while i>0:
+  p=Pair{a=p.b b=p.a+1}
+  i-=1
+ p.a-p.b
+window(a,b,n int) int:
+ x=[a,b,n,a-b]
+ v=x[1..4]
+ w=v[1..3]
+ w[0]-w[1]
+main() uses io:
+ f fn(int,int,int) int=rotate
+ g fn(int,int,int) int=window
+ n=arg(1).len as int
+ print_i(f(n,2,3))
+ print_i(g(n,2,3))
+",2)
+
+test "MirV2 retains the bounds check on an unused projection outside a subslice":
+ use table=signatures.new(1)
+ table.define(0,[],types.U64)
+ use layouts=storage.Storage{}
+ array=layouts.array(types.U64,4) else:
+  assert(false)
+  return
+ use m=ir.Mir{result=types.U64}
+ entry=m.start([])
+ slot=m.slot(array)
+ base=m.root(slot)
+ _=m.add(ir.Inst{op=ir.ZERO x=base})
+ lo=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=1})
+ hi=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=3})
+ loc=ir.SourceLoc{file=1 line=4 col=7}
+ view=m.view(ir.VIEW_RANGE,ir.View{root=slot element=types.U64 =base =lo =hi read_only=true},loc)
+ item=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=2})
+ _=m.place(ir.PLACE_INDEX,ir.Place{root=slot ty=types.U64 base=view =item read_only=true},loc)
+ m.finish(entry,ir.Term{kind=ir.RET value=hi})
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ use rejected=ir.Mir{}
+ assert(!mirv2_native_ssa.promote(&m,&table,0,&rejected,layouts=&layouts))
+ m.code[item].x=1
+ use accepted=ir.Mir{}
+ assert(mirv2_native_ssa.promote(&m,&table,0,&accepted,layouts=&layouts))

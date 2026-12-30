@@ -1,6 +1,7 @@
 /// Try independently replayed word functions in the Linux x86-64 layout search.
 import tys: Sema
 import mir2/ir
+import mir2/storage: Storage
 import mir2/signatures: Signatures
 import mir_bridge: Body
 import x64_asm: Fix,FX_FN
@@ -27,9 +28,10 @@ _direct(text str,start uint,fixes const []Fix) bool:
 pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix) ?Body uses alloc mem:
  if fixes.len>64||!_direct(text,c.pos[fid],fixes): return none
  use raw=ir.Mir{}
- if !mirv2_bridge.lower_body(sm,fid,&c.table,&raw)||raw.calls.len!=fixes.len: return none
+ use layouts=Storage{}
+ if !mirv2_bridge.lower_body(sm,fid,&c.table,&raw,&layouts)||raw.calls.len!=fixes.len: return none
  use body=ir.Mir{}
- if !mirv2_native_ssa.promote(&raw,&c.table,fid,&body,calls=true): return none
+ if !mirv2_native_ssa.promote(&raw,&c.table,fid,&body,calls=true,layouts=&layouts): return none
  use out=mirv2_x64_emit.emit(&body,fid) else: return none
  if out.fixes.len!=fixes.len||!_direct(out.code.as_str(),0,out.fixes[..]): return none
  for i,f in out.fixes:

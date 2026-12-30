@@ -1,4 +1,4 @@
-/// Eliminate scalar local slots in a verified body. Each destination's
+/// Eliminate local words in a verified body. Each destination's
 /// initialization witness orders the extra inputs on every incoming edge.
 import ast: NO
 import tys: Sema
@@ -6,6 +6,8 @@ import mir2/ir
 import mir2/types
 import mir2/signatures: Signatures,BY_VALUE
 import mir2/verify
+import mir2/storage: Storage
+import mirv2_native_places: Parts
 
 pkg word_type(ty uint) bool: ty in types.I64,types.U64,types.BOOL
 
@@ -35,17 +37,18 @@ Live.observe(slot uint,store bool):
  if store: written[k]|=bit
  elif (written[k]&bit)==0: input[k]|=bit
 
-_live(m const *ir.Mir) ?Vec<Live> uses alloc:
- if m.slots.len>128: return none
+Live.mark(span ir.Span,store bool):
+ for k in span.first..span.first+span.count: observe(k,store)
+
+_live(m const *ir.Mir,parts const *Parts) ?Vec<Live> uses alloc:
  use sets=vec.filled(m.blocks.len,Live{})
  for i,b in m.blocks:
   if !(b.term.kind in ir.RET,ir.JUMP,ir.BRANCH): return none
   for j in b.first+b.params..b.end:
    v=m.code[j]
-   if !(v.op in ir.LOAD,ir.STORE): continue
-   root=m.code[v.x]
-   if root.op!=ir.PLACE_ROOT: return none
-   sets[i].observe(m.places[root.x].root,v.op==ir.STORE)
+   if v.op==ir.COPY: sets[i].mark(parts.place(m,v.y),false)
+   if v.op in ir.LOAD,ir.STORE,ir.COPY,ir.ZERO:
+    sets[i].mark(parts.place(m,v.x),v.op!=ir.LOAD)
  changed=true
  while changed:
   changed=false
@@ -66,6 +69,7 @@ struct Rename:
  source const *ir.Mir
  dest *ir.Mir
  live const []Live
+ parts const *Parts
  values,slots,args Vec<uint>
 
 Rename.close() uses alloc:
@@ -78,11 +82,12 @@ Rename._edge(e ir.Edge) ?ir.Edge uses alloc:
  for i in e.first..e.first+e.count: args.push(values[source.args[i]])
  init=source.blocks[e.target].init
  for i in init.first..init.first+init.count:
-  slot=source.init_slots[i]
-  if !live[e.target].reads(slot): continue
-  value=slots[slot]
-  if value==NO: return none
-  args.push(value)
+  fields=parts.root(source.init_slots[i])
+  for slot in fields.first..fields.first+fields.count:
+   if !live[e.target].reads(slot): continue
+   value=slots[slot]
+   if value==NO: return none
+   args.push(value)
  out=dest
  out.edge(e.target,args[..])
 
@@ -94,18 +99,37 @@ Rename._block(b ir.Block) bool uses alloc:
   inputs.push(source.code[i].ty)
  for i in 0..slots.len: slots[i]=NO
  for i in b.init.first..b.init.first+b.init.count:
-  slot=source.init_slots[i]
-  if !live[dest.blocks.len].reads(slot): continue
-  slots[slot]=dest.code.len+inputs.len
-  inputs.push(source.slots[slot] as byte)
+  fields=parts.root(source.init_slots[i])
+  for slot in fields.first..fields.first+fields.count:
+   if !live[dest.blocks.len].reads(slot): continue
+   slots[slot]=dest.code.len+inputs.len
+   inputs.push(parts.ty(source,slot))
  bid=dest.start(inputs[..])
  for i in b.first+b.params..b.end:
   v=source.code[i]
   if v.ty!=types.VOID&&!word_type(v.ty): return false
   match v.op:
-   ir.PLACE_ROOT: continue
+   ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.VIEW_RANGE: continue
+   ir.INT_CAST,ir.VIEW_LEN:
+    bits=parts.constant(source,i) else: return false
+    v=ir.Inst{op=ir.LIT ty=v.ty x=bits loc=v.loc}
+   ir.ZERO:
+    fields=parts.place(source,v.x)
+    for slot in fields.first..fields.first+fields.count:
+     id=dest.add(ir.Inst{op=ir.LIT ty=parts.ty(source,slot) loc=v.loc})
+     slots[slot]=id
+    continue
+   ir.COPY:
+    // Equal nominal types select identical or disjoint local spans.
+    from=parts.place(source,v.y)
+    to=parts.place(source,v.x)
+    for k in 0..from.count:
+     value=slots[from.first+k]
+     if value==NO: return false
+     slots[to.first+k]=value
+    continue
    ir.STORE,ir.LOAD:
-    slot=source.places[source.code[v.x].x].root
+    slot=parts.place(source,v.x).first
     if v.op==ir.STORE: slots[slot]=values[v.y]
     else:
      if slots[slot]==NO: return false
@@ -149,22 +173,22 @@ _word_calls(m const *ir.Mir,table const *Signatures,max_args uint) bool:
    if table.param_modes[i]!=BY_VALUE||!word_type(table.param_types[i]): return false
  true
 
-/// Only direct root loads and stores can disappear. No operation may
-/// make a slot's address observable or change it through an alias.
+/// Replay both bodies. Eliminate only local accesses whose complete
+/// projections are known and whose addresses cannot escape.
 pkg promote(m const *ir.Mir,table const *Signatures,fid uint,out *ir.Mir,max_args uint=6,
- calls bool=false) bool uses alloc:
- if !word_type(m.result)||m.fallible||verify.check_body(m,table,fid)!=none: return false
+ calls bool=false,layouts ?const *Storage=none) bool uses alloc:
+ if !word_type(m.result)||m.fallible||verify.check_body(m,table,fid,layouts)!=none: return false
  if m.calls.len!=0&&(!calls||!_word_calls(m,table,max_args)): return false
  params=table.entries[fid].params
  if params.count>max_args: return false
  for i in params.first..params.first+params.count:
   if table.param_modes[i]!=BY_VALUE: return false
- for ty in m.slots:
-  if !word_type(ty): return false
+ use parts=Parts{}
+ if !parts.prepare(m,layouts): return false
  out.result=m.result
- use live=_live(m) else: return false
- use r=Rename{source=m dest=out live=live[..]
-  values=vec.zeros<uint>(m.code.len) slots=vec.zeros<uint>(m.slots.len)}
+ use live=_live(m,&parts) else: return false
+ use r=Rename{parts=&parts source=m dest=out live=live[..]
+  values=vec.zeros<uint>(m.code.len) slots=vec.zeros<uint>(parts.count(m))}
  for b in m.blocks:
   if !r._block(b): return false
  verify.check_body(out,table,fid)==none

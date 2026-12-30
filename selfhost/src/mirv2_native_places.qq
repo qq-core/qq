@@ -1,0 +1,108 @@
+/// Split verified local places into word spans. Every field has a fixed
+/// offset and every accepted index or range is in bounds at its definition.
+import mir2/ir
+import mir2/storage: Storage,ARRAY,RECORD,AGGREGATE_BASE
+import mir2/types
+import mirv2_native_ssa: word_type
+
+struct Region: cells,children ir.Span
+
+pkg struct Parts:
+ roots,members,items Vec<Region>
+ words Vec<byte>
+
+Parts.close() uses alloc:
+ roots.close()
+ members.close()
+ items.close()
+ words.close()
+
+// Reserve sibling indices together, including for nested records. Check the immediate
+// member count before expanding an array so a large extent cannot exhaust memory.
+Parts._split(table const *Storage,ty,depth uint) ?Region uses alloc:
+ first=words.len
+ if first>=128||depth>16: return none
+ if word_type(ty):
+  words.push(ty as byte)
+  return Region{cells=ir.Span{=first count=1}}
+ layout=table.lookup(ty) else: return none
+ if !(layout.kind in ARRAY,RECORD): return none
+ n=if layout.kind==ARRAY: layout.length else: layout.fields.count
+ if n==0||n>128-first: return none
+ start=members.len
+ for i in 0..n: members.push(Region{})
+ for i in 0..n:
+  field=if layout.kind==ARRAY: layout.element else: table.field(ty,i) else: return none
+  child=_split(table,field,depth+1) else: return none
+  members[start+i]=child
+ Region{cells=ir.Span{=first count=words.len-first} children=ir.Span{first=start count=n}}
+
+_literal(m const *ir.Mir,id uint) ?uint:
+ v=m.code[id]
+ if v.op==ir.INT_CAST&&v.ty==types.U64: v=m.code[v.x]
+ if v.op==ir.LIT&&(v.ty in types.U64,types.I64): v.x else: none
+
+Parts._bound(m const *ir.Mir,id uint) ?uint:
+ v=m.code[id]
+ if v.op==ir.VIEW_LEN: return items[v.x].children.count
+ _literal(m,id)
+
+Parts._resolve(m const *ir.Mir) bool uses alloc:
+ items.reserve(m.code.len)
+ for v in m.code:
+  region=Region{}
+  match v.op:
+   ir.PLACE_ROOT: region=roots[m.places[v.x].root]
+   ir.PLACE_FIELD,ir.PLACE_INDEX:
+    p=m.places[v.x]
+    span=items[p.base].children
+    j=if v.op==ir.PLACE_FIELD: p.item else: _bound(m,p.item) else: return false
+    if j>=span.count: return false
+    region=members[span.first+j]
+   ir.VIEW_RANGE:
+    d=m.views[v.x]
+    if d.formal||!d.read_only: return false
+    span=items[d.base].children
+    lo=_bound(m,d.lo) else: return false
+    hi=_bound(m,d.hi) else: return false
+    if hi<lo||hi>span.count: return false
+    region.children=ir.Span{first=span.first+lo count=hi-lo}
+   ir.VIEW_LEN:
+    if m.code[v.x].op!=ir.VIEW_RANGE: return false
+   ir.COPY:
+    left=items[v.x].cells
+    right=items[v.y].cells
+    if left.count==0||left.count!=right.count: return false
+   ir.PLACE_ARG,ir.VIEW_ARG,ir.VIEW_PARAM: return false
+   _: {}
+  items.push(region)
+ true
+
+pkg Parts.prepare(m const *ir.Mir,layouts ?const *Storage) bool uses alloc:
+ if m.slots.len>128: return false
+ aggregate=false
+ for ty in m.slots:
+  if ty>=AGGREGATE_BASE: aggregate=true
+  elif !word_type(ty): return false
+ if !aggregate: return true
+ table=layouts else: return false
+ for ty in m.slots:
+  region=_split(table,ty,0) else: return false
+  roots.push(region)
+ _resolve(m)
+
+pkg Parts.count(m const *ir.Mir) uint:
+ if roots.len==0: m.slots.len else: words.len
+
+pkg Parts.ty(m const *ir.Mir,index uint) byte:
+ if roots.len==0: m.slots[index] as byte else: words[index]
+
+pkg Parts.root(slot uint) ir.Span:
+ if roots.len==0: ir.Span{first=slot count=1} else: roots[slot].cells
+
+pkg Parts.place(m const *ir.Mir,id uint) ir.Span:
+ if roots.len==0: root(m.places[m.code[id].x].root) else: items[id].cells
+
+pkg Parts.constant(m const *ir.Mir,id uint) ?uint:
+ if items.len==0: return none
+ _bound(m,id)
