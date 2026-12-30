@@ -18,6 +18,36 @@ def run_json(qq, std_dir, cwd, *args, status=0):
     return json.loads(r.stdout)
 
 
+def check_interfaces(qq, std_dir, cwd):
+    (cwd / "contract.qq").write_text(
+        "iface Device:\n"
+        " read() uint uses mem\n"
+        " write(n uint) uses mmio\n"
+        " sync() uses mem mmio state\n"
+        " empty()\n"
+    )
+    (cwd / "reader.qq").write_text("import contract\niface Reader:\n read() uint uses mem\nmain(): _=0\n")
+    audit = run_json(qq, std_dir, cwd, "audit", "--json", "reader.qq")
+    items = [(it["file"], it["line"], it["kind"], it["name"]) for it in audit["items"]]
+    if items != [
+        ("contract.qq", 2, "uses_mem", "Device.read"),
+        ("contract.qq", 3, "uses_mmio", "Device.write"),
+        ("contract.qq", 4, "uses_mem", "Device.sync"),
+        ("contract.qq", 4, "uses_mmio", "Device.sync"),
+        ("reader.qq", 3, "uses_mem", "Reader.read"),
+    ]:
+        raise AssertionError(audit)
+    summary = run_json(qq, std_dir, cwd, "audit", "--json", "--summary", "reader.qq")
+    if summary != {k: v for k, v in audit.items() if k != "items"} or summary["tcb_files"] != 2:
+        raise AssertionError(summary)
+    safety = run_json(qq, std_dir, cwd, "safety", "--json", "reader.qq")
+    counts = ("uses_mem", "uses_mmio", "uses_state")
+    if ([audit[k] for k in counts[:2]] != [3, 2] or [safety[k] for k in counts] != [3, 2, 1]
+            or [safety["root_" + k] for k in counts] != [1, 0, 0] or not safety["ok"]
+            or safety["reachable_trust_count"] != 0 or safety["reachable_trust_sites"] or safety["mem_calls"]):
+        raise AssertionError((audit, safety))
+
+
 def check(qq, std_dir, cwd):
     # Bug A: local project std/evil.qq and nested pkg/std/evil2.qq must not spoof stdlib status.
     (cwd / "std").mkdir()
@@ -118,5 +148,6 @@ if __name__ == "__main__":
     parser.add_argument("--std", type=Path, default=ROOT / "std")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq_audit_tcb_") as tmp:
+        check_interfaces(args.qq.resolve(), args.std.resolve(), Path(tmp))
         check(args.qq.resolve(), args.std.resolve(), Path(tmp))
     print("audit TCB checks passed")

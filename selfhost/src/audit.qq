@@ -126,6 +126,14 @@ pkg body(w *AW,rs,rn,es,en,bs,bn uint) uses alloc:
  _aw_ss(w,bs,bn,0)
  _drain(w)
 
+_effects(w *AW,fi,ln,col,eff_s,eff_n uint) uses alloc:
+ has_m=false;has_mmio=false;has_s=false
+ for ei..eff_n:
+  en=w.ctx.strs[eff_s+ei]
+  if en=="mem"&&!has_m {has_m=true;_add(w,fi,ln,col,3)}
+  elif en=="mmio"&&!has_mmio {has_mmio=true;_add(w,fi,ln,col,5)}
+  elif en=="state"&&!has_s {has_s=true;w.totals.uses_state++}
+
 pkg declaration(w *AW,di uint) uses alloc:
  fd=&w.ctx.fndecls[di]
  // Copy offsets and positions before the walker starts writing its state.
@@ -138,12 +146,7 @@ pkg declaration(w *AW,di uint) uses alloc:
  if w.detail:
   if fd.recv.len>0 { nb=f"{fd.recv}.{fd.name}"; w.owner=w.names.dup(nb.as_str()) }
   else: w.owner=fd.name
- has_m=false; has_mmio=false; has_s=false
- for ei..eff_n:
-  en=w.ctx.strs[eff_s+ei]
-  if en=="mem"&&!has_m {has_m=true;_add(w,fi,ln,col,3)}
-  elif en=="mmio"&&!has_mmio {has_mmio=true;_add(w,fi,ln,col,5)}
-  elif en=="state" && !has_s { has_s=true; w.totals.uses_state++ }
+ _effects(w,fi,ln,col,eff_s,eff_n)
  // Count defaults at the declaration once, even after materialization at call sites.
  for pi..par_n:
   def=w.ctx.params[par_s+pi].def_e
@@ -157,6 +160,15 @@ _module(w *AW,m Mod) uses alloc:
   dl=&w.ctx.decls[idx]
   if dl.kind==DK_FN:
    declaration(w,dl.a)
+  elif dl.kind==DK_IFACE:
+   fi=dl.file;first=dl.a
+   for i..dl.b:
+    method=w.ctx.imethods[first+i]
+    if method.eff_n==0: continue
+    if w.detail:
+     nb=f"{w.ctx.decls[idx].name}.{method.name}"
+     w.owner=w.names.dup(nb.as_str())
+    _effects(w,fi,method.line,method.col,method.eff_s,method.eff_n)
   elif dl.kind==DK_EXTERN:
    ext=dl.val
    fi=dl.file
