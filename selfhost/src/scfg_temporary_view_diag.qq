@@ -5,7 +5,7 @@ import std/vec
 import scfg_alias: emit_diag
 import scfg_assign: same_site
 import scfg_ir.*
-import scfg_state: SC_DIAG_TEMP_VIEW,ScfgDep,ScfgState,dep_lifetime
+import scfg_state.*
 
 _temporary_drop(cfg const *Scfg,drop_no,key uint,closed ScfgSpan) ?ScfgOp:
  if key_root_kind(key)!=SC_ROOT_TEMP||key_root_only(key)!=key||drop_no==0||drop_no>cfg.ops.len: return none
@@ -36,6 +36,23 @@ pkg report(cfg const *Scfg,drop_no,key uint,origin,closed ScfgSpan,out *Vec<Scfg
    emit_diag(out,SC_DIAG_TEMP_VIEW as byte,cfg.fn_id,key,op.span,origin,ScfgSpan{})
    return true
  false
+
+// A returned view must keep each backing owner alive.
+pkg check_forwarded_view(cfg const *Scfg,st const *ScfgState,slot uint,sp ScfgSpan,out *Vec<ScfgDiag>) uses alloc:
+ use deps=vec.new<ScfgDep>();collect_source_deps(&st.deps,place_key(cfg,slot),&deps)
+ for i..deps.len:
+  d=deps[i]
+  if !dep_lifetime(d)||key_root_kind(d.target)!=SC_ROOT_TEMP: continue
+  for j..cfg.ops.len:
+   o=cfg.ops[j]
+   if o.kind==SC_DROP&&o.subkind==2&&root_key(cfg,o.place)==key_root_only(d.target):
+    // The format report already explains this backing owner.
+    explained=false
+    for row in *out:
+     if row.kind in SC_DIAG_FORMAT,SC_DIAG_FORMAT_RESULT&&row.primary==d.origin {explained=true;break}
+    if explained: break
+    emit_diag(out,SC_DIAG_TEMP_VIEW as byte,cfg.fn_id,d.target,sp,d.origin,o.span)
+    return
 
 // Attribute the expired view only when one evaluated call argument carries this exact loan.
 pkg retained(cfg const *Scfg,st const *ScfgState,drop_no uint,loan ScfgDep,closed ScfgSpan,

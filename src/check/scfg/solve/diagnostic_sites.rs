@@ -29,6 +29,21 @@ pub(super) fn temporary_view(cfg: &Scfg, drop_no: u32, (key, origin): (u64, Scfg
     true
 }
 
+// A returned view must keep each backing owner alive.
+pub(super) fn check_forwarded_view(cfg: &Scfg, st: &State, slot: u32, span: ScfgSpan, out: &mut Vec<Diag>) {
+    for d in st.source_deps(place_key(cfg, slot)) {
+        if !d.lifetime() || root_kind(d.target) != SC_ROOT_TEMP { continue; }
+        if let Some(drop) = cfg.ops.iter().find(|o| o.kind == SC_DROP && o.subkind == 2
+            && root_key(cfg, o.place) == root_only(d.target)) {
+            // The format report already explains this backing owner.
+            if out.iter().any(|row| matches!(row.kind, DIAG_FORMAT | DIAG_FORMAT_RESULT)
+                && row.primary == d.origin) { continue; }
+            emit(out, diag(DIAG_TEMP_VIEW, cfg, d.target, span, d.origin, drop.span));
+            break;
+        }
+    }
+}
+
 // Attribute the expired view only when one evaluated call argument carries this exact loan.
 pub(super) fn retained_temporary(cfg: &Scfg, st: &State, drop_no: u32, loan: Dep,
                                  closed: ScfgSpan, out: &mut Vec<Diag>) -> bool {
