@@ -171,7 +171,7 @@ def rv64_test_elf(code: list[int]) -> bytes:
     return elf64_test_image(struct.pack("<" + "I" * len(code), *code), 243)
 
 
-def elf64_test_image(text: bytes, machine: int) -> bytes:
+def elf64_test_image(text: bytes, machine: int, *, entry_offset: int = 0) -> bytes:
     text_off = 0x100
     base_va = 0x10000
     text_va = base_va + text_off
@@ -184,7 +184,7 @@ def elf64_test_image(text: bytes, machine: int) -> bytes:
     # Match the static linker's two page-separated loads and RW stack.
     page = 65536 if machine == 183 else 4096
     rw = base_va + ((shstr_off + page - 1) & -page)
-    struct.pack_into("<HHIQQQIHHHHHH", raw, 16, 2, machine, 1, text_va, 64, shoff,
+    struct.pack_into("<HHIQQQIHHHHHH", raw, 16, 2, machine, 1, text_va + entry_offset, 64, shoff,
                      0, 64, 56, 3, 64, 3, 2)
     ph = struct.Struct("<IIQQQQQQ")
     ph.pack_into(raw, 64, 1, 5, 0, base_va, base_va, shstr_off, shstr_off, page)

@@ -9,12 +9,13 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner
-from elf64_text import text_entry_range
+from elf64_text import parse_elf64_text, text_entry_range
 from mir_driver import ROOT, build_host_driver, run
 from mir_programs import build_driver, exercise, programs
 from mir_wasm_exports import check as check_wasm_exports
 from test_shared_mir import DATA, MASK, SOURCE, expected
 from test_verify_programs import source_facts, verify as verify_program
+from verify_output import elf64_test_image
 from verify_receipts import PROBE_QQ, check_wasm_counts
 from wasm_parity import HOST, HOST_START, hosted, quoted, run_wast
 from wasm_sections import imports, receipt_counts
@@ -216,12 +217,6 @@ def verify(verifier, target, path, functions):
         raise ValueError(f"{target} expected {functions} verified functions, got {result!r}")
 
 
-def leaves(exe):
-    data = exe.read_bytes()
-    start, entry = text_entry_range(data)
-    return data[start + 4:entry]
-
-
 def assemble(build, asm, exe, trap, body, caller):
     # One trap instruction precedes f0. The ELF entry follows the last leaf.
     asm.write_text("\n".join([".text", f"caught: {trap}", body, ".globl _start", "_start:", *caller, ""]))
@@ -235,9 +230,17 @@ def verify_leaves(verifier, target, build, asm, exe, body, functions):
     roots = [f"{call} f{i}" for i in range(functions)]
     checked = exe.with_name("checked")
     assemble(build, asm, checked, stop, body, [*roots, f"{call} caught", stop])
-    code = leaves(checked)
-    if not code or code != leaves(exe):
+    linked = checked.read_bytes()
+    runtime = exe.read_bytes()
+    start, entry = text_entry_range(linked)
+    first, end = text_entry_range(runtime)
+    if entry <= start + 4 or linked[start + 4:entry] != runtime[first + 4:end]:
         raise ValueError(f"{target} verified leaves differ from runtime code")
+    # Keep the linked instructions and entry relative to .text, but use the
+    # compiler's static segment layout for the verifier instead of LLD's.
+    _, size = parse_elf64_text(linked)
+    machine, = struct.unpack_from("<H", linked, 18)
+    checked.write_bytes(elf64_test_image(linked[start:start + size], machine, entry_offset=entry - start))
     verify(verifier, target, checked, functions + 2)
 
 
