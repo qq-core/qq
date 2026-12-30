@@ -42,18 +42,20 @@ read_case(rx *net.TcpStream,tx *net.TcpStream,mode str) int uses io net:
 write_case(tx *net.TcpStream,rx *net.TcpStream,mode str) int uses io net:
  early=mode in "write-early","write-early-expiry"
  expires=mode in "write-expiry","write-early-expiry","write-late"
+ error=mode=="write-error"
  fast=mode=="write-fast"
  if fast: tx.set_nonblock(true)?
  dl=net.deadline_after(if early:7 else:15_000)?
  buf byte[1]
  n=tx.write_str_deadline("x",dl) !net {
-  if !expires||tx.open: return 51
-  if net.deadline_remaining(dl)!=0: return 52
+  if (!expires&&!error)||tx.open||tx.nonblock||tx.fd>=0: return 51
+  if net.deadline_remaining(dl)!=(if error:5000 else:0): return 52
   if rx.read_into(buf[..])?!=0: return 56
   return 0
  }
- if expires||n!=1||!tx.open||tx.nonblock!=fast: return 53
- if net.deadline_remaining(dl)!=(if fast:15000 elif early:5 else:5000): return 54
+ if expires||error||n!=1||!tx.open||tx.nonblock!=fast: return 53
+ remaining int=if fast:15000 elif early:5 elif mode=="write-retry":4999 else:5000
+ if net.deadline_remaining(dl)!=remaining: return 54
  if rx.read_into(buf[..])?!=1||buf[0]!='x': return 55
  if fast:
   _=tx.write_str_deadline("y",clock_ns()) !net {
@@ -162,7 +164,8 @@ def run_case(command, mode, settings):
 def check(command, preload, first_window):
     modes = [f"{direction}-{finish}" for direction in ("read", "write", "idle")
              for finish in ("ready", "expiry", "early", "early-expiry", "late")]
-    for mode in [*modes, "write-fast", "upload-early", "upload-early-expiry"]:
+    modes.extend(("write-peer-eof", "write-retry", "write-error", "write-fast"))
+    for mode in [*modes, "upload-early", "upload-early-expiry"]:
         settings = {
             "QQ_STD": str(ROOT / "std"),
             "LD_PRELOAD": str(preload),
@@ -173,6 +176,8 @@ def check(command, preload, first_window):
             windows = (7, 7, 5)
         elif mode == "idle-late":
             windows = (7,)
+        elif mode == "write-retry":
+            windows = (first_window, 5000, 4999)
         elif mode == "write-fast":
             windows = ()
         else:

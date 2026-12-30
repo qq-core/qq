@@ -199,12 +199,20 @@ TcpStream.write_str_deadline(s str,deadline_ns uint) uint!net uses io net:
  wait=restore
  off=0
  while off<s.len:
+  rv=0
   if wait:
    rv=wait_io_deadline(POLL_OUT,deadline_ns,0) !_ {_reset();fail net}
-   if (rv&(POLL_ERR|POLL_HUP))!=0 {_reset();fail net}
+   if (rv&POLL_ERR)!=0 {_reset();fail net}
   elif clock_ns()>=deadline_ns {_reset();fail net}
   wait=true
-  w=try_write_some(s[off..]) !wouldblock {continue} !net {_reset();fail net}
+  w=try_write_some(s[off..]) !wouldblock {
+   // Peer EOF can keep poll ready even when the send buffer is full.
+   if (rv&POLL_HUP)!=0 {
+    wake=poll_one(reactor.signal_wait_fd(),POLL_IN,1) !net: POLL_ERR
+    if wake!=0 {_reset();fail net}
+   }
+   continue
+  } !net {_reset();fail net}
   if w==0 {_reset();fail net}
   off+=w
  if restore: _restore_blocking()?
