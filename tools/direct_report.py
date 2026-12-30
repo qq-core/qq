@@ -6,7 +6,7 @@ import re
 import subprocess
 
 from direct_host import OutputMismatch, unique_fields
-from safety_matrix_eval import TRAP_RE
+from safety_matrix_eval import _parse_trap
 
 LOADER = re.compile(r"qemu-[\w-]+: Could not open '/[^'\n]*/ld[^'/\n]*': No such file or directory")
 
@@ -15,10 +15,8 @@ def runtime_diagnostic(stderr, default, *, status=None):
     # Verified test drivers report a failed case without its individual exit code.
     if LOADER.fullmatch(stderr.strip()):
         return "missing loader"
-    # Direct binaries emit two hex digits. The matrix also recognizes interpreter and C diagnostics.
-    if (status in (None, 1) and (trap := TRAP_RE.search(stderr))
-            and re.fullmatch(r"0x[0-9a-fA-F]{2}", trap[1] or "")):
-        return "trap/" + trap[1]
+    if status in (None, 1) and (trap := _parse_trap(stderr, profile="direct")) is not None:
+        return f"trap/0x{trap:02x}"
     return default
 
 

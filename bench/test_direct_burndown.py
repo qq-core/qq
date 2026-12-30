@@ -426,21 +426,27 @@ def smoke(qq, work):
     wrong_exit = loud + ' eputs("qq trap 0x05")\n exit(7)\n'
     quoted = loud + ' eputs("qq trap 0x05")\n eputs("not a qq trap 0x05")\n exit(1)\n'
     decimal = loud + ' eputs("qq trap 5")\n exit(1)\n'
+    carriage = loud + ' eputs("example\\rqq trap 0x05")\n exit(1)\n'
+    short_hex = loud + ' eputs("qq trap 0x5")\n exit(1)\n'
+    raw = loud + ' puts("\\x80")\n eputs("\\xff")\n assert(false)\n'
     trailing = loud + ' eputs("qq trap 0x05 (bounds) at demo.qq:1 trailing")\n exit(1)\n'
     loader = "qemu-aarch64: Could not open '/lib/ld-linux.so': No such file or directory"
     example = loud + f' eputs("{loader}")\n exit(7)\n'
     oracle = partial(tracker.direct_programs.exercise, source, target)
     programs = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
-    for text in (code, missing, wrong_exit, quoted):
+    for text in (code, missing, wrong_exit, quoted, short_hex, carriage):
         source.write_text(text, encoding="utf-8")
         tracker.run_binary(programs, target, "program", str(source), oracle, os.environ)
-    if programs.result()["clusters"] != {"trap/0x01": 1, "output/entry": 3}:
+    if programs.result()["clusters"] != {"trap/0x01": 1, "output/entry": 5}:
         raise AssertionError(programs.result())
     matrix = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
     fixtures = (
         ("unexpected", "pass", code, "trap/0x01"),
         ("wrong", "trap:0x05", code, "trap/0x01"),
         ("matched", "trap:0x01", code, ""),
+        ("raw", "trap:0x01", raw, ""),
+        ("carriage", "trap:0x05", carriage, "safety runtime"),
+        ("short_hex", "trap:0x05", short_hex, "safety runtime"),
         ("missing", "trap:0x05", missing, "safety runtime"),
         ("quoted", "trap:0x05", quoted, "safety runtime"),
         ("decimal", "trap:0x05", decimal, "safety runtime"),

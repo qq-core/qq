@@ -50,21 +50,29 @@ def _fmt_rc(rc: int) -> str:
     return f"rc={rc}"
 
 
-def _parse_trap(stderr: str) -> Optional[int]:
+def _parse_trap(stderr: str, *, profile: str = "") -> Optional[int]:
     match = TRAP_RE.search(stderr)
-    return int(match[1] or match[2] or match[3], 0) if match else None
+    if not match:
+        return None
+    # Only the C backend emits unpadded hex. Decimal codes and qqc reports belong to the interpreter.
+    code = match[1] or ""
+    if profile == "direct" and not re.fullmatch(r"0x[0-9a-fA-F]{2}", code):
+        return None
+    if profile == "interp" and not (code.isdecimal() or match[0].startswith("qqc [interp]:")):
+        return None
+    if profile == "native" and not code.startswith("0x"):
+        return None
+    return int(code or match[2] or match[3], 0)
 
 
-def _run_cmd(cmd: list[str], env: dict[str, str], timeout: float = 25.0, cwd: str = ROOT) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=cwd,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        timeout=timeout,
-    )
+def _run_cmd(cmd: list[str], env: dict[str, str], timeout: float = 25.0, cwd: str = ROOT, *,
+             runtime: bool = False) -> subprocess.CompletedProcess[str]:
+    if not runtime:
+        return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, encoding="utf-8", timeout=timeout)
+    # Programs may write arbitrary bytes. Text mode would turn a lone CR into a diagnostic line break.
+    proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, timeout=timeout)
+    return subprocess.CompletedProcess(proc.args, proc.returncode, proc.stdout.decode(errors="replace"),
+                                       proc.stderr.decode(errors="replace"))
 
 
 _NO_WL_CODES = frozenset({"E120", "E122", "E123", "E130", "E132", "E134"})
@@ -188,13 +196,15 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
         flags = _compiler_flags(case, flags)
         ran += 1
         if pname == "interp":
+            profile = "interp"
             try:
-                rp = _run_cmd([qq_bin, "run", *flags, src], env, timeout=15.0, cwd=out_dir)
+                rp = _run_cmd([qq_bin, "run", *flags, src], env, timeout=15.0, cwd=out_dir, runtime=True)
             except subprocess.TimeoutExpired:
                 failures.append("interp:r-timeout")
                 details.append("[interp] run timeout")
                 continue
         else:
+            profile = "native" if flags[:2] == ("-t", "native") else "direct"
             out_bin = os.path.join(out_dir, f"{case.name}_{pname}")
             verify = runner_override is not None and "--verify-output" in flags
             proof = ["--receipt", "-"] if verify else []
@@ -221,7 +231,7 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
                         failures.append(f"{pname}:receipt")
                         details.append(f"[{pname}] invalid build receipt: {e}")
                         continue
-                rp = _run_cmd([*runner, out_bin], env, timeout=10.0, cwd=out_dir)
+                rp = _run_cmd([*runner, out_bin], env, timeout=10.0, cwd=out_dir, runtime=True)
             except subprocess.TimeoutExpired:
                 failures.append(f"{pname}:r-timeout")
                 details.append(f"[{pname}] run timeout")
@@ -233,7 +243,7 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
                     pass
 
         rout = (rp.stdout + "\n" + rp.stderr).strip()
-        tc = _parse_trap(rp.stderr) if rp.returncode == 1 else None
+        tc = _parse_trap(rp.stderr, profile=profile) if rp.returncode == 1 else None
         if want_trap is None:
             if rp.returncode != 0:
                 tag = f"trap:0x{tc:02x}" if tc is not None else _fmt_rc(rp.returncode)
