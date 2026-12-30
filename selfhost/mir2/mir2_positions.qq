@@ -1,0 +1,91 @@
+/// A counted byte filter may record each of its first few matches in
+/// a separate column and all further matches in one last column.
+import ir.*
+import types: U64
+import signatures: Signatures
+import mir2_byte_filter: Filter
+import std/vec
+
+/// Columns refer to the header parameters. On each hit, write the
+/// current index to slots[min(count,last)], then advance count modulo
+/// the word size. Preserve the original checked loop outside the view.
+struct Positions:
+ filter Filter
+ count,last uint
+ slots uint[8]
+
+// The comparison and increment both take a literal and a carried value.
+// The caller checks that the other operand is a local block parameter.
+_other(v Inst,lit uint) uint:
+ if v.x==lit: return v.y
+ if v.y==lit: return v.x
+ ~0
+
+// Follow the actual block arguments. A branch may discard the old
+// destination and its join may put the index back in that position.
+_arm(m const *Mir,p const *Positions,order uint,from []uint) ?(uint,bool):
+ at=p.filter.hit
+ first=m.blocks[at]
+ width=first.params
+ for j in 0..width: from[first.first+j]=j
+ key=0
+ taken=false
+ while at!=p.filter.latch:
+  b=m.blocks[at]
+  k=b.first+b.params
+  e=b.term.yes
+  if b.term.kind==BRANCH:
+   if taken||b.end!=k+2||b.term.value!=k+1: return none
+   lit=m.code[k]
+   cmp=m.code[k+1]
+   if lit.op!=LIT||lit.x!=key||!(cmp.op in EQ,NE): return none
+   arg=_other(cmp,k)
+   if arg<b.first||arg>=k||from[arg]!=p.count: return none
+   taken=order==key
+   if taken==(cmp.op==NE): e=b.term.no
+   key+=1
+  elif b.end!=k:
+   if b.end!=k+2||e.target!=p.filter.latch: return none
+   one=m.code[k]
+   add=m.code[k+1]
+   if one.op!=LIT||one.x!=1||add.op!=ADD: return none
+   arg=_other(add,k)
+   if arg<b.first||arg>=k||from[arg]!=p.count: return none
+   from[k+1]=width
+  dest=m.blocks[e.target]
+  for j in 0..e.count:
+   src=m.args[e.first+j]
+   if src<b.first||src>=k:
+    if src!=k+1||b.term.kind!=JUMP||src>=b.end: return none
+   from[dest.first+j]=from[src]
+  at=e.target
+ // Exactly the counter and one output column must change.
+ latch=m.blocks[at]
+ if latch.params!=width||from[latch.first+p.count]!=width: return none
+ slot=width
+ for j in 0..width:
+  value=from[latch.first+j]
+  if j==p.count||value==j: continue
+  if j>=width-2||value!=width-2||slot!=width: return none
+  slot=j
+ if slot==width: return none
+ (slot,taken)
+
+plan(m const *Mir,table const *Signatures,fid,header uint) ?Positions uses alloc:
+ f=mir2_byte_filter.plan(m,table,fid,header) else: return none
+ b=m.blocks[f.hit]
+ k=b.first+b.params
+ if b.params<4||b.term.kind!=BRANCH||b.end!=k+2: return none
+ x=_other(m.code[k+1],k)
+ if x<b.first||x>=k-2||m.code[x].ty!=U64: return none
+ p=Positions{filter=f count=x-b.first}
+ use from=vec.zeros<uint>(m.code.len)
+ for j in 0..p.slots.len:
+  slot,taken=_arm(m,&p,j,from[..]) else: return none
+  for i in 0..j:
+   if p.slots[i]==slot: return none
+  p.slots[j]=slot
+  if !taken:
+   p.last=j
+   return p
+ none
