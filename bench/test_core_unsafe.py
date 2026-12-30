@@ -14,9 +14,7 @@ from seed_fixture import ROOT, seed_copy
 from torture_output import compiler_env, diff_lines, run_cmd, std_path
 from verify_receipts import check_receipt_schema, check_wasm_counts
 
-SOURCE = """import std/crypto
-import std/str
-import std/vec
+SOURCE = """import std/crypto;import std/str;import std/vec
 import _core_unsafe as slot
 import ownership_exchange
 const WIDTH=7
@@ -51,7 +49,9 @@ _check_cstr() uses alloc mem panic:
  part=slot.copy_cstr<str.Buf>("y\\0z".ptr,3)
  assert(missing.len==0&&empty.len==0&&nul.len==0&&part.as_str()=="y")
  full.push("e")
- assert(full.as_str()=="abcde"&&short.as_str()=="ab")
+ views=vec.from<str>(["",full.as_str(),"",short.as_str()])
+ views.retain(|p|(*p).len!=0)
+ assert(views.len==2&&views[0]=="abcde"&&views[1]=="ab")
 
 main() uses io alloc mem panic state sync:
  z Zero[3]
@@ -118,14 +118,13 @@ _check_wipe() uses panic:
  z Zero[2]
  crypto.ct_zero_slice(z[..]);crypto.ct_zero_val(&z[0])
 """
-PLAIN_SLOTS = """import std/mem
-import std/opt
+RETAIN = "import std/vec\nselect(v *vec.Vec<str>): v.retain(|p|(*p).len!=0)\n"
+PLAIN_SLOTS = """import std/mem;import std/opt
 struct Done:
 inc(x uint) uint: x+1
 twice(x uint) uint: x*2
 main() uses panic:
- a fn(uint) uint=inc;b fn(uint) uint=twice
- mem.swap(&a,&b)
+ a fn(uint) uint=inc;b fn(uint) uint=twice;mem.swap(&a,&b)
  slot ?fn(uint) uint=mem.replace(&a,b)
  prev=opt.replace(&slot,a) else trap()
  last=opt.take(&slot) else trap()
@@ -471,13 +470,14 @@ def main():
         # Give the fixture package visibility without changing the source or its exports.
         shutil.copyfile(Path(std_path()) / "_core_unsafe.qq", tmp / "_core_unsafe.qq")
         shutil.copyfile(ROOT / "bench/ownership_exchange.qq", tmp / "ownership_exchange.qq")
-        for name, source in (("main", SOURCE), ("stale", STALE), ("plain", PLAIN_SLOTS)):
+        for name, source in (("main", SOURCE), ("stale", STALE), ("plain", PLAIN_SLOTS), ("retain", RETAIN)):
             (tmp / f"{name}.qq").write_text(source, encoding="utf-8")
         seed, qq = seed_copy(tmp, args.qqc.resolve()), args.qq.resolve()
-        for flags in (("safety", "--json"), ("run", "-t", "interp", "--strict-borrows")):
-            rc, out, err, expired = run_cmd([str(qq), *flags, "plain.qq"], 60, tmp)
+        for flags in (("safety", "--json", "plain.qq"), ("safety", "--json", "retain.qq"),
+                      ("run", "-t", "interp", "--strict-borrows", "plain.qq")):
+            rc, out, err, expired = run_cmd([str(qq), *flags], 60, tmp)
             if rc or err or expired or (flags[0] == "safety" and json.loads(out)["reachable_trust_count"] != 0):
-                raise ValueError(f"plain slot exchange {flags} exit={rc} timeout={expired}\n{out}{err}")
+                raise ValueError(f"plain slots {flags} exit={rc} timeout={expired}\n{out}{err}")
         for compiler in (seed, qq):
             check_exchange(tmp, compiler)
             replay(tmp, compiler, "interp", expected, strict=compiler == qq)

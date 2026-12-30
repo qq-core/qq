@@ -245,20 +245,39 @@ Vec<T>.any(pred Fn(const *T) bool) bool: find_by(pred)!=none
 Vec<T>.all(pred Fn(const *T) bool) bool:
  for i..len: if !pred(ref_mut(i) as const *T): return false
  true
+
+// The first rejection leaves a gap at w. Every subsequent write stays behind the read cursor.
+_retain_plain<T>(s []T,w uint,pred Fn(const *T) bool) uint:
+ r=w+1
+ while r<s.len:
+  pr=&s[r] as const *T
+  if pred(pr) {s[w]=*pr;w++}
+  r++
+ w
+
 /// Keeps elements matching `pred(&elem)` in order. Drops removed owners.
 Vec<T>.retain(pred Fn(const *T) bool):
- w=0;n=len
- while w<n&&pred(ref_mut(w) as const *T): w++
- if w==n: return
- if !T.has_close:
+ // Use checked assignment for string views and function pointers. Neither owns its referent.
+ if !T.has_close&&(T.kind=="str"||T.kind=="fn"):
+  w=0;n=len
+  while w<n:
+   if !pred(ref_mut(w) as const *T): break
+   w++
+  if w==n: return
+  kept=_retain_plain(self[..],w,pred);len=kept
+ else:
+  w=0;n=len
+  while w<n&&pred(ref_mut(w) as const *T): w++
+  if w==n: return
+  if !T.has_close:
+   for r in w+1..n:
+    pr=ref_mut(r) as const *T
+    if pred(pr) {if T.size>0 {trust {memcpy(ptr+w*T.size,pr,T.size)}};w++}
+   len=w;return
+  // Partition kept elements to the prefix first, update len, then drop the removed tail.
   for r in w+1..n:
-   pr=ref_mut(r) as const *T
-   if pred(pr) {if T.size>0 {trust {memcpy(ptr+w*T.size,pr,T.size)}};w++}
-  len=w;return
- // Partition kept elements to the prefix first, update len, then drop the removed tail.
- for r in w+1..n:
-  if pred(ref_mut(r) as const *T) {slot.swap_at(self[..],w,r);w++}
- len=w;slot.drop_range(ptr,w,n)
+   if pred(ref_mut(r) as const *T) {slot.swap_at(self[..],w,r);w++}
+  len=w;slot.drop_range(ptr,w,n)
 
 /// In-place O(n log n) branchless block-introsort (zero allocation).
 Vec<T>.sort_by(cmp Fn(const *T,const *T) int uses io net) uses ..cmp:
