@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import build_verified, direct_runner, require_output
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,18 +140,19 @@ def calls_in(exe: Path, symbol: str) -> set[str]:
     tool = shutil.which("aarch64-linux-gnu-objdump") or _objdump_cmd()
     flag = "--disassemble-symbols" if Path(tool).name.startswith("llvm-objdump") else "--disassemble"
     assembly = subprocess.check_output([tool, "-d", f"{flag}={symbol}", exe], text=True)
-    assert f"<{symbol}>:" in assembly, f"missing {symbol} disassembly"
+    if f"<{symbol}>:" not in assembly:
+        raise AssertionError(f"missing {symbol} disassembly")
     return set(re.findall(r"\bbl?\s+[^\n]*?<([^>+]+)(?:\+[^>]*)?>", assembly))
 
 
 def check_rebinding(qq: Path, root: Path, runner: tuple[str, ...]) -> None:
     src, exe = root / "receiver.qq", root / "receiver"
     src.write_text(RECEIVER)
-    subprocess.run([qq, "build", "--release", "--verify-output", "-g", "-t", TARGET, "-o", exe, src],
-                   check=True)
+    build_verified(qq, TARGET, src, exe, "--release", "-g")
     result = subprocess.run([*runner, exe], capture_output=True, timeout=10)
-    assert result.returncode == 0 and result.stdout == b"63,69,6,8,6\n" and not result.stderr, result
-    assert "Meter.take" not in calls_in(exe, "rebind"), "optional call remains in rebind"
+    require_output("rebind", result.returncode, result.stdout, result.stderr, b"63,69,6,8,6\n")
+    if "Meter.take" in calls_in(exe, "rebind"):
+        raise AssertionError("optional call remains in rebind")
 
 
 def check(qq: Path, root: Path) -> None:
@@ -160,16 +161,18 @@ def check(qq: Path, root: Path) -> None:
         raise RuntimeError("requires AArch64 Linux or qemu-aarch64")
     src, exe = root / "forward.qq", root / "forward"
     src.write_text(SOURCE)
-    subprocess.run([qq, "build", "--release", "--verify-output", "-g", "-t", TARGET, "-o", exe, src],
-                   check=True)
+    build_verified(qq, TARGET, src, exe, "--release", "-g")
     subprocess.run([*runner, exe], check=True, timeout=10)
     trap = subprocess.run([*runner, exe, "reject"], capture_output=True, timeout=10)
-    assert trap.returncode == 1 and b"0x02 (req)" in trap.stderr, trap
+    if trap.returncode != 1 or b"0x02 (req)" not in trap.stderr:
+        raise AssertionError(trap)
     calls = calls_in(exe, "main")
     inline = {"maybe", "forward", "relay", "choose", "swap", "Cursor.take", "Cursor.read"}
     fallback = {"Cursor.take_effectful", "Cursor.take_checked", "Cursor.take_recursive"}
-    assert not (calls & inline), f"optional calls remain in main: {sorted(calls & inline)}"
-    assert not (fallback - calls), f"missing optional fallback calls: {sorted(fallback - calls)}"
+    if calls & inline:
+        raise AssertionError(f"optional calls remain in main: {sorted(calls & inline)}")
+    if fallback - calls:
+        raise AssertionError(f"missing optional fallback calls: {sorted(fallback - calls)}")
     check_rebinding(qq, root, runner)
     print("PASS AArch64 verified optional forwards, named arguments and side effects")
 

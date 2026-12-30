@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import build_verified, direct_runner
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,13 +96,15 @@ def run(*args, **kwargs):
 
 def check_output(*cmd):
     p = run(*cmd, check=True)
-    assert p.stdout == EXPECTED, (cmd, p.stdout, p.stderr)
+    if p.stdout != EXPECTED:
+        raise AssertionError((cmd, p.stdout, p.stderr))
 
 
 def check_bounds(*cmd):
     p = run(*cmd, "bounds")
     bounds = b"bounds" in p.stderr.lower() or p.stderr == b"qq trap 0x05\n"
-    assert p.returncode and bounds, (cmd, p.returncode, p.stdout, p.stderr)
+    if not p.returncode or not bounds:
+        raise AssertionError((cmd, p.returncode, p.stdout, p.stderr))
 
 
 def check_loads(exe):
@@ -129,16 +131,19 @@ def check_loads(exe):
     if branch in ("b.cs", "b.hs"):
         accepted = int(target.split()[0], 16)
     else:
-        assert branch in ("b.cc", "b.lo"), branch
+        if branch not in ("b.cc", "b.lo"):
+            raise AssertionError(branch)
         accepted = guard + 8
     eager = [pc for pc in range(load + 4, guard, 4) if copied(pc) in (0, 8, 24)]
-    assert not eager, "AArch64 snapshots payload before the iterator guard"
+    if eager:
+        raise AssertionError("AArch64 snapshots payload before the iterator guard")
     before_call = []
     for pc in range(accepted, accepted + 32, 4):
         if words[pc][0] == "bl":
             break
         before_call.append(copied(pc))
-    assert {0, 8, 24} <= set(before_call), "AArch64 misses payload fields before the accepted call"
+    if not {0, 8, 24} <= set(before_call):
+        raise AssertionError("AArch64 misses payload fields before the accepted call")
 
 
 def main():
@@ -160,8 +165,7 @@ def main():
             check_bounds(*cmd)
         for flags in ((), ("--release",), ("--release", "-g")):
             exe = root / "guard"
-            run(args.selfhost.resolve(), "build", *flags, "--verify-output", "-t", TARGET,
-                "-o", exe, src, check=True)
+            build_verified(args.selfhost.resolve(), TARGET, src, exe, *flags, cwd=ROOT)
             check_output(*runner, exe)
             check_bounds(*runner, exe)
             if flags == ("--release",):

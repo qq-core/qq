@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import build_verified, direct_runner
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -80,7 +80,7 @@ def check(qq: Path, temp: Path, objdump: str) -> None:
     for mode in ("dev", "release"):
         binary = temp / mode
         flags = ["--release"] if mode == "release" else []
-        subprocess.run([qq, "build", *flags, "--verify-output", "-t", TARGET, "-o", binary, source], check=True)
+        build_verified(qq, TARGET, source, binary, *flags)
         stdout = subprocess.check_output([*runner, binary], text=True, timeout=10)
         if stdout != expected():
             raise AssertionError(f"{mode} vector digest differs: {stdout!r}")

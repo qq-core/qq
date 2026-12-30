@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import build_verified, direct_runner, require_output
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -248,25 +248,21 @@ def main() -> int:
             src.write_text(source, encoding="utf-8")
             interp = run([qq, "run", "-t", "interp", str(src)], env)
             if expected is not None:
-                assert interp.returncode == 0, (name, interp.stderr)
-                assert interp.stdout == expected, (name, interp.stdout, expected)
+                require_output(name, interp.returncode, interp.stdout, interp.stderr, expected)
+            elif not interp.returncode or "bounds" not in interp.stderr.lower():
+                raise AssertionError((name, interp))
             # Debug tracing emits each statement individually and bypasses paired indexing.
             modes = ((), ("--release",)) if name == "wrapped_pair_index" else (("--release", "-g"),)
             for flags in modes:
-                build = run([qq, "build", *flags, "-t", TARGET, "--verify-output",
-                             "-o", str(exe), str(src)], env)
-                assert build.returncode == 0, (name, build.stdout, build.stderr)
+                build_verified(qq, TARGET, src, exe, *flags, cwd=ROOT, env=env)
                 direct = subprocess.run([*runner, str(exe)], cwd=ROOT, env=env,
                                         capture_output=True, text=True, timeout=10)
                 if expected is None:
-                    assert interp.returncode != 0 and "bounds" in interp.stderr.lower(), (
-                        name, interp.returncode, interp.stdout, interp.stderr)
-                    assert direct.returncode != 0 and "0x05 (bounds)" in direct.stderr, (
-                        name, direct.returncode, direct.stdout, direct.stderr)
-                    assert "index 4065 >= len 4065" in direct.stderr, (name, direct.stderr)
+                    if (not direct.returncode or "0x05 (bounds)" not in direct.stderr
+                            or "index 4065 >= len 4065" not in direct.stderr):
+                        raise AssertionError((name, direct))
                     continue
-                assert direct.returncode == 0, (name, direct.stdout, direct.stderr)
-                assert direct.stdout == interp.stdout, (name, flags, direct.stdout, interp.stdout)
+                require_output((name, flags), direct.returncode, direct.stdout, direct.stderr, interp.stdout)
             if name == "array_frame_edges":
                 tool = shutil.which("aarch64-linux-gnu-objdump") or _objdump_cmd()
                 option = "--disassemble-symbols" if Path(tool).name.startswith("llvm-objdump") else "--disassemble"

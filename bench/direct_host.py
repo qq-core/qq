@@ -84,7 +84,7 @@ def source_facts(proof, reference, source, target):
 
 
 def verified_artifact(raw: str | bytes, binary: Path, target: str, release: bool) -> dict:
-    if target == "wasm32-wasi":
+    if target in ("wasm32", "wasm32-wasi"):
         return verified_wasm(raw, binary, target, release)
     proof = json.loads(raw, object_pairs_hook=unique_fields)
     data = check_receipt_schema(proof, binary, target, True)
@@ -94,6 +94,13 @@ def verified_artifact(raw: str | bytes, binary: Path, target: str, release: bool
     if target != "riscv32-raw" and not matches_target(data, target):
         raise ValueError(f"{binary}: wrong artifact format or CPU for {target}")
     return proof
+
+
+def build_verified(qq, target, source, binary, *flags, cwd=None, env=None, timeout=60):
+    """Check a direct build's receipt before running or inspecting its output."""
+    command = [qq, "build", *flags, "-t", target, "--verify-output", "--receipt", "-", "-o", binary, source]
+    raw = subprocess.check_output(command, cwd=cwd, env=env, timeout=timeout)
+    return verified_artifact(raw, binary, target, "--release" in flags or "--profile" in flags)
 
 
 class OutputMismatch(RuntimeError):

@@ -9,8 +9,10 @@ import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from diff_fuzz import WASM_RUNNER
+from direct_host import build_verified, direct_runner, require_output, source_facts
 from validate_bins import _objdump_cmd
+from wasm_sections import imports
 
 ROOT = Path(__file__).resolve().parents[1]
 MASK32 = (1 << 32) - 1
@@ -112,15 +114,19 @@ def expected_output():
 
 
 def output(command, env):
-    result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, (command, result.stdout, result.stderr)
-    return result.stdout
+    return subprocess.check_output(command, cwd=ROOT, env=env, text=True, timeout=60)
+
+
+def compare(command, env, expected):
+    result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, timeout=60)
+    require_output(command, result.returncode, result.stdout, result.stderr, expected.encode())
 
 
 def check_aarch64_logic(qq, root, env):
     target = "aarch64-linux"
     runner = direct_runner(target, ROOT)
-    assert runner is not None, "requires AArch64 Linux or qemu-aarch64"
+    if runner is None:
+        raise RuntimeError("requires AArch64 Linux or qemu-aarch64")
     rows = []
     for i, x in enumerate(SEEDS):
         y, mask = SEEDS[(i + 3) & 7], SEEDS[(i + 5) & 7]
@@ -135,15 +141,14 @@ def check_aarch64_logic(qq, root, env):
     expected = "\n".join(rows) + "\n"
     source, binary = root / "rotate_logic.qq", root / "rotate_logic_a64"
     source.write_text(A64_LOGIC_SOURCE, encoding="utf-8")
-    output([qq, "build", "--release", "--verify-output", "-t", target, "-o", str(binary), str(source)], env)
-    found = output([*runner, str(binary)], env)
-    assert found == expected, (found, expected)
+    build_verified(qq, target, source, binary, "--release", cwd=ROOT, env=env)
+    compare([*runner, binary], env, expected)
     tool = shutil.which("aarch64-linux-gnu-objdump") or _objdump_cmd()
     asm = output([tool, "-d", str(binary)], env)
     for op, shift in (("eor", 13), ("orr", 41), ("and", 17)):
-        assert re.search(rf"\b{op}\s+x\d+,\s*x\d+,\s*x\d+,\s*ror\s+#(?:{shift}|{shift:#x})\b", asm), (
-            f"AArch64 missing {op} with rotate #{shift}"
-        )
+        pattern = rf"\b{op}\s+x\d+,\s*x\d+,\s*x\d+,\s*ror\s+#(?:{shift}|{shift:#x})\b"
+        if not re.search(pattern, asm):
+            raise AssertionError(f"AArch64 missing {op} with rotate #{shift}")
 
 
 def main():
@@ -152,32 +157,42 @@ def main():
     qq = str(parser.parse_args().qq.resolve())
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     runner = direct_runner("x86_64-linux", ROOT)
-    assert runner is not None, "requires an x86-64 Linux runner"
+    if runner is None:
+        parser.error("requires an x86-64 Linux runner")
     expected = expected_output()
     with tempfile.TemporaryDirectory(prefix="qq_direct_rotate_") as temp:
         source = Path(temp) / "rotate.qq"
         source.write_text(SOURCE, encoding="utf-8")
-        assert output([qq, "run", "-t", "interp", str(source)], env) == expected
+        compare([qq, "run", "-t", "interp", source], env, expected)
         binary = Path(temp) / "rotate_x64"
-        build = [qq, "build", "--release", "--verify-output"]
-        output([*build, "-g", "-t", "x86_64-linux", "-o", str(binary), str(source)], env)
-        found = output([*runner, str(binary)], env)
-        assert found == expected, (found, expected)
+        wasm = Path(temp) / "rotate.wasm"
+        native = build_verified(qq, "x86_64-linux", source, binary, "--release", "-g", cwd=ROOT, env=env)
+        module = build_verified(qq, "wasm32", source, wasm, "--release", cwd=ROOT, env=env)
+        facts = source_facts(native, None, source, "x86_64-linux")
+        source_facts(module, facts, source, "wasm32")
+        # The differential runner ignores eprint_str. Limit this fixture to its two host calls.
+        extra = imports(wasm.read_bytes(), "env") - {"print_str", "trap"}
+        if extra:
+            raise ValueError(f"unexpected rotate imports {sorted(extra)}")
+        compare([*runner, binary], env, expected)
         tool = _objdump_cmd()
         select = "--disassemble-symbols" if Path(tool).name.startswith("llvm-objdump") else "--disassemble"
         lowered = ("shift_add", "mul_add", "pin_rotate")
         for symbol in (*lowered, "different", "overlap", "signed_shift", "mixed_width", "count_wrap",
                        "effect_operand", "effect_count"):
             asm = output([tool, "-d", f"{select}={symbol}", str(binary)], env)
-            assert f"<{symbol}>:" in asm, (symbol, asm)
-            assert bool(re.search(r"\bror[ql]?\s", asm)) == (symbol in lowered), (symbol, asm)
-        wasm = Path(temp) / "rotate.wasm"
-        output([*build, "-t", "wasm32", "-o", str(wasm), str(source)], env)
+            rotated = bool(re.search(r"\bror[ql]?\s", asm))
+            if f"<{symbol}>:" not in asm or rotated != (symbol in lowered):
+                raise AssertionError((symbol, asm))
         if Path(tool).name.startswith("llvm-objdump"):
             asm = output([tool, "-d", str(wasm)], env)
-            assert asm.count("i32.rotr") >= 2 and "i64.rotr" in asm, "missing WASM rotates"
-        found = output([qq, "run", "--release", "-t", "wasm32", str(source)], env)
-        assert found == expected, (found, expected)
+            if asm.count("i32.rotr") < 2 or "i64.rotr" not in asm:
+                raise AssertionError("missing WASM rotates")
+        # The CLI builds a second module. Also execute the verified one.
+        script = wasm.with_suffix(".cjs")
+        script.write_text(WASM_RUNNER, encoding="utf-8")
+        compare(["node", script, wasm], env, expected)
+        compare([qq, "run", "--release", "-t", "wasm32", source], env, expected)
         check_aarch64_logic(qq, Path(temp), env)
     print("PASS verified direct rotate, AArch64 rotated logical operands, and preserved signed, width, and effect cases")
 

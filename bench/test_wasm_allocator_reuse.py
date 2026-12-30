@@ -9,7 +9,8 @@ import subprocess
 import sys
 import tempfile
 
-from wasm_abi import ROOT, SOURCE, build
+from wasm_abi import SOURCE
+from wasm_test_support import ROOT, build_wasm
 
 
 PROBE = r"""
@@ -124,7 +125,7 @@ def check(qq: Path, node: str, root: Path, script: Path, target: str) -> None:
     source = work / "allocator.qq"
     source.write_text(SOURCE, encoding="utf-8")
     out = work / ("bundle" if target == "web" else "app.wasm")
-    build(qq, target, True, out, source, exports=("resize", "release_block"), verify=True)
+    build_wasm(qq, source, out, True, ("resize", "release_block"), target=target)
     wasm = out / "app.wasm" if target == "web" else out
     before, after = read_pages(node, script, wasm, "reuse")
     if before != after:

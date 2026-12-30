@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import build_verified, direct_runner, require_output
 from validate_bins import _objdump_cmd
 
 
@@ -98,15 +98,8 @@ def expected_output():
     return "\n".join(rows) + "\n"
 
 
-def run(command):
-    return subprocess.run(command, cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
-                          capture_output=True, text=True, timeout=60)
-
-
-def output(command):
-    result = run(command)
-    assert result.returncode == 0, (command, result.stdout, result.stderr)
-    return result.stdout
+def run(command, env):
+    return subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
 
 
 def main():
@@ -116,31 +109,38 @@ def main():
     args = parser.parse_args()
     qq = str(args.qq.resolve())
     runner = direct_runner("aarch64-linux", ROOT)
-    assert runner is not None, "requires an AArch64 Linux runner"
+    if runner is None:
+        parser.error("requires an AArch64 Linux runner")
+    env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     wants = expected_output()
     with tempfile.TemporaryDirectory(prefix="qq_a64_aggregate_") as temp:
         source = Path(temp) / "pairs.qq"
         source.write_text(SOURCE, encoding="utf-8")
         for compiler in (str(args.stage0.resolve()), qq):
-            assert output([compiler, "run", "-t", "interp", str(source)]) == wants, compiler
+            result = run([compiler, "run", "-t", "interp", source], env)
+            require_output(compiler, result.returncode, result.stdout, result.stderr, wants)
         for mode in ("dev", "release"):
             binary = source.parent / mode
             flags = ["--release"] if mode == "release" else []
-            output([qq, "build", "--verify-output", "-g", *flags, "-t", "aarch64-linux",
-                    "-o", str(binary), str(source)])
-            command = [*runner, str(binary)]
-            assert output(command) == wants, mode
+            build_verified(qq, "aarch64-linux", source, binary, "-g", *flags, cwd=ROOT, env=env)
+            command = [*runner, binary]
+            result = run(command, env)
+            require_output(mode, result.returncode, result.stdout, result.stderr, wants)
             for arg, fn, fragment in (("div-zero", "division", "second=a % b"),
                                       ("unused-zero", "unused_division", "second=a / b")):
                 line = next(i for i, text in enumerate(SOURCE.splitlines(), 1) if fragment in text)
-                trap = run([*command, arg])
-                assert trap.returncode > 0 and not trap.stdout and "0x10 (div0)" in trap.stderr, trap
-                assert f"in {fn} (pairs.qq:{line})" in trap.stderr, trap
+                trap = run([*command, arg], env)
+                if (trap.returncode <= 0 or trap.stdout or "0x10 (div0)" not in trap.stderr
+                        or f"in {fn} (pairs.qq:{line})" not in trap.stderr):
+                    raise AssertionError(trap)
         tool = shutil.which("aarch64-linux-gnu-objdump") or _objdump_cmd()
         select = "--disassemble-symbols" if Path(tool).name.startswith("llvm-objdump") else "--disassemble"
-        asm = output([tool, "-d", f"{select}=division", str(binary)])
-        assert "<division>:" in asm and len(re.findall(r"\budiv\s", asm)) == 1, asm
-        assert not re.search(r"\b(?:stp|ldr)\s+[^\n]*\[(?:x29|fp)(?:[\],])", asm), asm
+        cmd = [tool, "-d", f"{select}=division", binary]
+        asm = subprocess.check_output(cmd, cwd=ROOT, env=env, text=True, timeout=60)
+        if "<division>:" not in asm or len(re.findall(r"\budiv\s", asm)) != 1:
+            raise AssertionError(asm)
+        if re.search(r"\b(?:stp|ldr)\s+[^\n]*\[(?:x29|fp)(?:[\],])", asm):
+            raise AssertionError(asm)
     print("PASS AArch64 scalar record literals, effects, fallback and trap locations")
 
 

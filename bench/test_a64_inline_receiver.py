@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import build_verified, direct_runner
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-linux"
@@ -142,8 +142,7 @@ def check(qq, root):
         src.write_text(source)
         for mode, flags in (("dev", ()), ("release", ("--release", "-O3", "-g"))):
             exe = root / f"{label}-{mode}"
-            subprocess.run([qq, "build", *flags, "--verify-output", "-t", TARGET, "-o", exe, src],
-                           check=True, timeout=30)
+            build_verified(qq, TARGET, src, exe, *flags, timeout=30)
             run = subprocess.run([*runner, exe], capture_output=True, timeout=10)
             if run.returncode or run.stderr or run.stdout != expected:
                 failures.append(f"{label} {mode} exit {run.returncode}, wanted {expected!r}, "

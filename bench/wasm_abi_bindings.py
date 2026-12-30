@@ -5,6 +5,15 @@ import json
 from pathlib import Path
 import subprocess
 
+if __package__:
+    from .verify_receipts import unique_fields
+    from .wasm_sections import name as section_name, sections
+    from .wasm_test_support import require
+else:
+    from verify_receipts import unique_fields
+    from wasm_sections import name as section_name, sections
+    from wasm_test_support import require
+
 
 DOC_SOURCE = """narrow(x word, y f64) f64: (x as f64) + y
 wide_input(x word, y uint) word: x + (y as word)
@@ -13,13 +22,46 @@ main() {}
 """
 
 
+def signature(export):
+    params = []
+    for index, parameter in enumerate(export["params"]):
+        kind = parameter["type"]["js"]
+        if kind == "bigint":
+            kind = "bigint | number"
+        params.append(f"a{index}: {kind}")
+    result = export["result"]["js"]
+    if result == "undefined":
+        result = "void"
+    return f'{json.dumps(export["name"])}: ({", ".join(params)}) => {result};'
+
+
 def check_binding_docs(wasm: Path, inputs: bool, results: bool):
-    text = wasm.with_suffix(".d.mts").read_text()
-    assert text == wasm.with_suffix(".d.ts").read_text(), wasm
-    header = text.split("export interface QqExports", 1)[0]
-    assert "Initialize the instance before binding." in header, (wasm, header)
-    assert ("safe integer Numbers" in header) == inputs, (wasm, header)
-    assert ("use BigInt" in header) == results, (wasm, header)
+    data = wasm.with_suffix(".d.mts").read_bytes()
+    require(data == wasm.with_suffix(".d.ts").read_bytes(), (wasm, "TypeScript declarations differ"))
+    text = data.decode()
+    marker = "export interface QqExports {"
+    header, interface, tail = text.partition(f"\n */\n{marker}\n")
+    body, end, _ = tail.partition("\n}\n")
+    require(interface and end and text.splitlines().count(marker) == 1,
+            (wasm, "expected one QqExports interface"))
+    require(header.startswith("/**\n") and "*/" not in header, (wasm, "expected a binding comment"))
+    require("Initialize the instance before binding." in header, (wasm, header))
+    require(("safe integer Numbers" in header) == inputs, (wasm, header))
+    require(("use BigInt" in header) == results, (wasm, header))
+
+    module = wasm.read_bytes()
+    embedded = []
+    for section, start, stop in sections(module):
+        if section == 0:
+            name, pos = section_name(module, start, stop)
+            if name == "qq.abi":
+                embedded.append(module[pos:stop])
+    abi = wasm.with_suffix(".abi.json").read_bytes()
+    require(embedded == [abi], (wasm, "expected one matching qq.abi section"))
+    manifest = json.loads(abi, object_pairs_hook=unique_fields)
+    expected = [signature(export) for export in manifest["exports"]]
+    actual = [line.strip() for line in body.splitlines()]
+    require(expected and actual == expected, (wasm, "QqExports differs from the ABI", actual, expected))
 
 
 def typescript_check(wasm: Path, tsc: Path):

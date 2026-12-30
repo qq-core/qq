@@ -38,10 +38,6 @@ main() {}
 EXPORTS = [f"as_{name}" for name, _ in SCALARS] + ["resize", "release_block", "seed", "set_seed", "mag64", "mag32"]
 
 
-def build(qq: Path, target: str, release: bool, out: Path, source: Path, exports=EXPORTS, verify=False, simd=False):
-    return build_wasm(qq, source, out, release, exports, target=target, verify=verify, simd=simd)
-
-
 def check_receipt(qq: Path, node: str, target: str):
     # An exported entry is callable even when main does not reference it.
     with tempfile.TemporaryDirectory() as temp:
@@ -56,7 +52,7 @@ main() {}
 """)
         for enabled in (False, True):
             exports = ["read"] if enabled else []
-            receipt = build(qq, target, True, root / "app", source, exports, verify=True)
+            receipt = build_wasm(qq, source, root / "app", True, exports, target=target)
             require(receipt["reachable_extern_count"] == int(enabled), receipt)
             require((receipt["reachable_trust_count"] > 0) == enabled, receipt)
             require(receipt["bounds_retained"] == int(enabled), receipt)
@@ -70,7 +66,7 @@ read(i uint) uint: at(i) + (trust { host() }) as uint
 mut entry fn(uint) uint = read
 main(): assert(at(0)==11)
 """)
-        receipt = build(qq, target, True, root / "callback", source, [], verify=True)
+        receipt = build_wasm(qq, source, root / "callback", True, target=target)
         require(receipt["reachable_extern_count"] == 1 and receipt["reachable_trust_count"] == 1, receipt)
         require(receipt["bounds_retained"] == 1, receipt)
         wasm = root / ("callback/app.wasm" if target == "web" else "callback")
@@ -139,7 +135,7 @@ main() uses state mem:
         for enabled in (False, True):
             out = root / "app"
             exports = ["reset", "mix", "short", "window", "fixed", "limited", "shift", "at"]
-            build(qq, target, True, out, source, exports, verify=True, simd=enabled)
+            build_wasm(qq, source, out, True, exports, target=target, simd=enabled)
             wasm = out / "app.wasm" if target == "web" else out
             # Only the 12-element .len loop subtracts.
             code = wasm.read_bytes()
@@ -192,7 +188,7 @@ for (const n of [4, 13, 16, 29, 45, 49]) for (let gap = 0; gap <= 17; ++gap) {
                 original = source.read_text()
                 require("..block.len:" in original, "missing array length in SIMD fixture")
                 literal.write_text(original.replace("..block.len:", "..12:"))
-                build(qq, target, True, out, literal, exports, verify=True, simd=True)
+                build_wasm(qq, literal, out, True, exports, target=target, simd=True)
                 require(wasm.read_bytes() == code, "fixed array length did not fold to 12")
     print(target, "scalar and SIMD128 tails, bounds traps and forward overlap passed")
 
@@ -278,13 +274,15 @@ def check(qq: Path, node: str, target: str, release: bool, tsc: Path | None = No
     with tempfile.TemporaryDirectory() as temp:
         roots = [Path(temp) / "first", Path(temp) / "second"]
         outputs = []
+        receipts = []
         for root in roots:
             root.mkdir()
             source = root / "app.qq"
             source.write_text(SOURCE)
             out = root / ("bundle" if target == "web" else "app.wasm")
-            build(qq, target, release, out, source, verify=True)
+            receipts.append(build_wasm(qq, source, out, release, EXPORTS, target=target))
             outputs.append(out / "app.wasm" if target == "web" else out)
+        require(receipts[0] == receipts[1], (target, release, "receipts differ", receipts))
         check_binding_docs(outputs[0], True, True)
         node_check(outputs[0], node)
         if tsc:
@@ -299,11 +297,11 @@ def check(qq: Path, node: str, target: str, release: bool, tsc: Path | None = No
             for name, inputs, results in (("narrow", False, False), ("wide_input", True, False),
                                           ("wide_result", False, True)):
                 out = roots[0] / (name if target == "web" else f"{name}.wasm")
-                build(qq, target, release, out, probe, exports=[name])
+                build_wasm(qq, probe, out, release, (name,), target=target)
                 check_binding_docs(out / "app.wasm" if target == "web" else out, inputs, results)
         source = roots[0] / "app.qq"
         plain = roots[0] / "plain.wasm"
-        build(qq, "wasm32", release, plain, source, exports=[])
+        build_wasm(qq, source, plain, release, target="wasm32")
         sidecars = (".abi.json", ".mjs", ".d.mts", ".d.ts")
         require(not any(plain.with_suffix(suffix).exists() for suffix in sidecars), "unexpected ABI sidecar")
         subprocess.run(
