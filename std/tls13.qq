@@ -210,7 +210,8 @@ _close_handshake(tr *Transcript,ks *KeySchedule,hr,hw,ar,aw *TrafficState) uses 
  tr.close(); ks.clear(); hr.clear(); hw.clear(); ar.clear(); aw.clear()
 /// TLS 1.3 client handshake engine (`X25519MLKEM768` or `X25519` + `TLS_CHACHA20_POLY1305_SHA256`).
 struct ClientHand:
- sni str; group half; state, sid_len byte; sid byte[32]; dk byte[2432]
+ sni str;group half;state,sid_len byte
+ sid byte[32];dk byte[2432];_sent_sni bool
  tr Transcript; ks KeySchedule; hs_r, hs_w, app_r, app_w TrafficState
 /// Wipes an unfinished or completed client handshake and releases its transcript.
 ClientHand.close() uses alloc:
@@ -224,12 +225,11 @@ ClientHand.start() str.Buf!badtls|badstate|badlen|rand uses alloc io:
  started=false; defer { if !started: crypto.ct_zero_slice(dk[..]) }
  if group!=GROUP_X25519_MLKEM768&&group!=GROUP_X25519: fail badtls
  rnd byte[32]; rand.fill_random(rnd[..])?; rand.fill_random(sid[..])?; sid_len=32
- cfg=tls.client_config(sni)
- vs half[1]=[tls.VER_13]; cs half[1]=[CS_CHACHA20_POLY1305_SHA256]; gs half[1]=[group]
- es half[5]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_SIG_ALGS,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE]
- cfg.set_versions(vs[..]); cfg.set_ciphers(cs[..]); cfg.set_groups(gs[..]); cfg.set_key_shares(gs[..]); cfg.set_ext_order(es[..])
+ cfg=tls.client_config(sni,group);_sent_sni=cfg.sni.len!=0
+ cs half[1]=[CS_CHACHA20_POLY1305_SHA256]
  sigs half[1]=[pinned.SIG_ED25519]
- cfg.set_sig_algs(sigs[..])
+ es half[5]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_SIG_ALGS,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE]
+ cfg.set_ciphers(cs[..]);cfg.set_sig_algs(sigs[..]);cfg.set_ext_order(es[..])
  ks_buf byte[1216]; ks_len=0
  if group==GROUP_X25519_MLKEM768 { x25519.hybrid_keygen(ks_buf[..],dk[..])?; ks_len=x25519.HYBRID_EK_BYTES }
  else { x25519.x25519_keygen(dk[..32],ks_buf[..32])?; ks_len=x25519.KEY_BYTES }
@@ -322,7 +322,7 @@ ClientHand.finish(server_flight str,server_pk str="") str.Buf!badtls|badrec|badt
    mt=s[mo];ml=read_u24_be(s,mo+1);if ml>s.len-mo-4: break
    msg=s[mo..mo+4+ml];mo+=4+ml
    if stage==0:
-    if !ee_ok(msg): fail badtls
+    if !tls_hs.client_ee_ok(msg,_sent_sni): fail badtls
    elif stage==1: pinned.verify_certificate(msg,server_pk)?
    elif stage==2:
     hash byte[32]

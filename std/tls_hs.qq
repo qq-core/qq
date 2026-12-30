@@ -7,6 +7,7 @@ import std/str
 import std/vec
 
 const _HS_ENC_EXTENSIONS byte=0x08
+const _EXT_SNI=0;const _EXT_GROUPS=10
 const _EXT_ALPN half=16
 const _SMALL_EXT_BYTES uint=128
 
@@ -121,13 +122,30 @@ pkg collect_hello(rec str,out *str.Buf,allow_bare bool=false) ?uint uses alloc:
  out.push(rec)
  rec.len
 
+_ee_frame_ok(msg str) bool:
+ (msg.len>=6&&msg[0]==_HS_ENC_EXTENSIONS&&read_u24_be(msg,1)==msg.len-4&&
+  read_u16_be(msg,4)==msg.len-6&&exts_ok(msg,6,msg.len))
+
+// Of the extensions sent by the built-in clients, only server_name and supported_groups
+// can appear here (RFC 8446 §§4.2 and 4.3.1). The server's group list is advisory.
+pkg client_ee_ok(msg str,sent_sni bool) bool:
+ if !_ee_frame_ok(msg): return false
+ pos=6
+ while pos<msg.len:
+  id=read_u16_be(msg,pos);n=read_u16_be(msg,pos+2);pos+=4
+  if id==_EXT_SNI:
+   if !sent_sni||n!=0: return false
+  elif id==_EXT_GROUPS:
+   if n<4||n%2!=0||read_u16_be(msg,pos)!=n-2: return false
+  else: return false
+  pos+=n
+ true
+
 /// Validates RFC 8446 §4.3.1 `EncryptedExtensions` framing, rejecting duplicate extension IDs
 /// and any ALPN protocol not present in `offered_alpn` (when empty, ALPN extension is rejected).
 /// Zero-alloc and linear time across all 16-bit extension IDs.
 pkg ee_ok_alpn(msg str, offered_alpn const []str) bool:
- if msg.len < 6 || msg[0] != _HS_ENC_EXTENSIONS || read_u24_be(msg, 1) != msg.len - 4 || read_u16_be(msg, 4) != msg.len - 6:
-  return false
- if !exts_ok(msg,6,msg.len): return false
+ if !_ee_frame_ok(msg): return false
  o uint=6
  while o < msg.len:
   eid = read_u16_be(msg, o) as half
@@ -410,3 +428,19 @@ test "parse_cert_pk validates large and duplicate extension lists linearly":
  dup.push(ok.as_str()[11..43]);push_u16_be(&dup,ext_bytes+4)
  dup.push(ok.as_str()[45..]);push_u16_be(&dup,0xffff);push_u16_be(&dup,0)
  assert(parse_cert_pk(dup.as_str())==none)
+
+test "Server groups can include an unfamiliar group but must fill a nonempty vector":
+ for size in [0,1,2,3,4]:
+  msg=str.buf_new()
+  msg.push_byte(_HS_ENC_EXTENSIONS)
+  push_u24_be(&msg,8+size)
+  push_u16_be(&msg,6+size)
+  push_u16_be(&msg,_EXT_GROUPS)
+  push_u16_be(&msg,2+size)
+  push_u16_be(&msg,size)
+  for i..size: msg.push_byte((240+i) as byte)
+  assert(client_ee_ok(msg.as_str(),false)==(size==2||size==4))
+  msg[11]=(2+size) as byte
+  assert(!client_ee_ok(msg.as_str(),true))
+  msg[7]=_EXT_SNI
+  assert(!client_ee_ok(msg.as_str(),true))

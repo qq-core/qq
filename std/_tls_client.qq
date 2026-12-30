@@ -1,6 +1,6 @@
 /// TLS 1.3 client negotiation, server authentication and handshake completion.
 
-import std/str;import std/tls;import std/tls13
+import std/str;import std/tls;import std/tls13;import std/tls_hs
 import std/bytes: read_u24_be,write_u16_be
 import std/_tls_pinned as pinned;import std/_tls_verify
 import std/_tls_cv as cv
@@ -32,20 +32,15 @@ const _SECP256R1 half=0x0017
 
 /// Builds the bounded TLS 1.3 ClientHello profile used by the native client.
 client_hello_config(sni str,group half,webpki bool=false) tls.TlsConfig uses alloc:
- cfg=tls.client_config(sni)
- // The native HTTP client speaks HTTP/1.1 and does not negotiate ALPN.
- cfg.clear_alpn()
- vs half[1]=[tls.VER_13]
+ cfg=tls.client_config(sni,group,webpki)
  cs half[3]=[tls13.CS_AES_128_GCM_SHA256,tls13.CS_AES_256_GCM_SHA384,tls13.CS_CHACHA20_POLY1305_SHA256]
- gs half[2]=[group,_SECP256R1]
- ks half[1]=[group]
  sa half[9]=[cv.RSA_PSS,cv.RSA_PSS_384,cv.RSA_PSS_512,cv.P256,cv.P384,cv.ED25519,
   cv.RSA_PSS_PSS_256,cv.RSA_PSS_PSS_384,cv.RSA_PSS_PSS_512]
+ // The native HTTP client speaks HTTP/1.1 and does not negotiate ALPN.
  es half[6]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_SIG_ALGS,50,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE]
- ng=if webpki: 2 else: 1
- cfg.set_versions(vs[..]);cfg.set_ciphers(cs[..]);cfg.set_groups(gs[..ng])
+ cfg.set_ciphers(cs[..])
  ns=if webpki: sa.len else: 6
- cfg.set_sig_algs(sa[..ns]);cfg.set_key_shares(ks[..])
+ cfg.set_sig_algs(sa[..ns])
  cfg.set_ext_order(es[..])
  // PKCS#1 signatures are advertised for certificates only.
  legacy half[3]=[0x0401,0x0501,0x0601]
@@ -92,7 +87,7 @@ pkg server_secret(hello str,group half,dk *byte[2432],ss *byte[64]) uint!badtls:
  tls13.kx_decaps(group,(*dk)[..],peer,(*ss)[..])?
 
 pkg struct ServerFlight<R>:
- webpki bool,server_pk str,roots R,stage byte,requested bool
+ webpki bool,server_pk str,roots R,stage byte,requested,sent_sni bool
 
 pkg ServerFlight<R>.complete() bool: stage==4
 
@@ -104,7 +99,7 @@ pkg ServerFlight<R>.consume(s str,tr *tls13.Transcript,suite *_tls_suite.SuiteSt
   kind=s[off];size=read_u24_be(s,off+1);if size>s.len-off-4: break
   msg=s[off..off+4+size];off+=4+size
   if stage==0:
-   if !tls13.ee_ok(msg): fail badtls
+   if !tls_hs.client_ee_ok(msg,sent_sni): fail badtls
    stage=1
   elif stage==1&&kind==_tls_cert.REQUEST:
    if requested||!webpki||!_tls_cert.request_ok(msg): fail badtls
@@ -184,3 +179,17 @@ test "WebPKI ClientHello advertises PSS keys in both signature extensions":
   0x08,0x09,0x08,0x0a,0x08,0x0b,0x04,0x01,0x05,0x01,0x06,0x01,
  ]
  assert(str.find(wire.as_str(),cert_sigs[..] as str)!=none)
+
+test "Server extensions follow the client offer before the transcript advances":
+ // A framed server_name acknowledgement is valid only after a DNS offer.
+ msg byte[10]
+ msg[0]=8;msg[3]=6;msg[5]=4
+ for sent in [false,true]:
+  for id in [tls.EXT_SNI,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE,tls.EXT_ALPN,65000]:
+   write_u16_be(msg[..],6,id)
+   flight=ServerFlight<PemRoots>{sent_sni=sent}
+   tr=tls13.transcript_new();suite _tls_suite.SuiteState;spki=str.buf_new()
+   n=flight.consume(msg[..] as str,&tr,&suite,&spki) !badtls: 0
+   expected=sent&&id==tls.EXT_SNI
+   assert(n==if expected: msg.len else: 0)
+   assert(tr.buf.len==n&&flight.stage==(expected as byte))

@@ -44,10 +44,15 @@ default_config(sni str) TlsConfig uses alloc:
  c.ec_formats.push(0); c.psk_modes.push(1); c.alpn.push("h2"); c.alpn.push("http/1.1"); c
 
 // RFC 6066 §3 excludes IP literals and the final root dot from HostName.
-pkg client_config(host str) TlsConfig uses alloc:
+pkg client_config(host str,group half,offer_p256 bool=false) TlsConfig uses alloc:
  name=str.strip_suffix(host,".")
  ip byte[16]
- default_config(if _ip.parse(name,&ip)!=0: "" else: name)
+ cfg=_empty_cfg(if _ip.parse(name,&ip)!=0: "" else: name)
+ vs half[1]=[VER_13]
+ gs half[2]=[group,GRP_P256]
+ n=if offer_p256: 2 else: 1
+ cfg.set_versions(vs[..]);cfg.set_groups(gs[..n]);cfg.set_key_shares(gs[..1])
+ cfg
 
 _set_h(v *vec.Vec<half>,s []half) uses alloc { v.clear(); v.extend_slice(s) }
 /// Copies the cipher suite IDs in ClientHello preference order.
