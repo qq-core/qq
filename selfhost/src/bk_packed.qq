@@ -1,0 +1,55 @@
+/// Track addresses of packed fields across calls, locals and inline projections.
+import ast.*;import tys.*
+
+pkg struct Refs: types,records Vec<bool>
+
+_mark(sm *Sema,refs *Refs,ty uint):
+ if refs.types[ty]: return
+ refs.types[ty]=true
+ t=sm.tys[ty]
+ if t.kind in K_ARRAY,K_OPT: _mark(sm,refs,t.a)
+ elif t.kind==K_STRUCT:
+  refs.records[t.a]=true
+  si=sm.structs[t.a]
+  for i..si.f_n: _mark(sm,refs,sm.sfields[si.f_s+i].ty)
+
+// Skip the expression scan when no packed records were declared. Allocate
+// the two tables only when a pointer can actually carry weaker alignment.
+pkg collect(sm *Sema,refs *Refs) uses alloc:
+ for i..sm.structs.len:
+  if !sm.structs[i].is_packed: continue
+  for j..sm.einfo.len:
+   ei=sm.einfo[j]
+   if (ei.mem_ops & MEM_UNALIGNED)==0:
+    if ei.rk!=RK_SLICE_PTR||ei.r1==0: continue
+    if !safety_flags.packed_place(sm,sm.ctx.exprs[j].a,project_optionals=true): continue
+   if ei.ty>=sm.tys.len||!sm.is_ptr(ei.ty): continue
+   ty=sm.tys[ei.ty].a
+   if sm.ty_align(ty)<=1: continue
+   if refs.types.len==0:
+    refs.types.grow_zeros(sm.tys.len)
+    refs.records.grow_zeros(sm.structs.len)
+   _mark(sm,refs,ty)
+  break
+
+pkg Refs.has(ty uint) bool: ty<types.len&&types[ty]
+pkg Refs.record(sid uint) bool: sid<records.len&&records[sid]
+
+pkg Refs.place(sm *Sema,eid uint) bool:
+ if safety_flags.packed_place(sm,eid,project_optionals=true): return true
+ if types.len==0: return false
+ while eid<sm.einfo.len:
+  ex=sm.ctx.exprs[eid];ei=sm.einfo[eid]
+  if ex.kind==EK_DEREF: return has(ei.ty)
+  if ex.kind==EK_IDENT:
+   if ei.rk==RK_SELF_FIELD: return record(ei.r1)
+   return ei.rk==RK_WITH_FIELD&&ei.r3!=0&&record(ei.r4)
+  if ex.kind==EK_CAST {eid=ex.b;continue}
+  if ex.kind==EK_CALL:
+   ci=sm.einfo[ex.a]
+   return ci.rk==RK_BUILTIN&&ci.r1==BI_LOAD&&has(ei.ty)
+  if !(ex.kind in EK_FIELD,EK_INDEX,EK_TRY): return false
+  if ex.kind==EK_FIELD&&ei.rk==RK_FIELD&&ei.r3!=0: return record(ei.r1)
+  if ex.kind==EK_INDEX&&sm.tys[sm.einfo[ex.a].ty].kind!=K_ARRAY: return has(ei.ty)
+  eid=ex.a
+ false

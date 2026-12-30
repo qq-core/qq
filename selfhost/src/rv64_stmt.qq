@@ -253,7 +253,7 @@ _emit_for_iter(g *RGen, st Stmt, si StmtInfo):
   ptr = g.loc_reg[pair]; left = g.loc_reg[pair + 1]
   // Snapshot the descriptor before executing a filter or loop body.
   if ity.kind == K_PTR || g.sm.ctx.exprs[st.a].kind == EK_IDENT:
-   rv64_expr.emit_val(g, st.a, 0); ld_fat_pair(&g.a, ptr, left, A0)
+   rv64_expr.emit_val(g,st.a,0);rv_packed_opt.ld_view(g,st.a,ptr,left)
   else:
    slot = alloc_tmp_ty(g, it_ty); rv64_expr.emit_val(g, st.a, slot)
    ld_w_fp(g, ptr, slot); ld_w_fp(g, left, slot - 8)
@@ -263,7 +263,9 @@ _emit_for_iter(g *RGen, st Stmt, si StmtInfo):
   g.a.addi(left, left, -1); g.a.b_pos(BR_NE, left, ZERO, top)
   g.a.patch_j_here(done); pop_loop(g); return
  islot = if ity.kind == K_PTR: alloc_tmp(g, 16, 8) else: alloc_tmp_ty(g, it_ty)
- if ity.kind == K_PTR { rv64_expr.emit_val(g, st.a, 0); ld_fat_pair(&g.a, T0, T1, A0); st_w_fp(g, T0, islot); st_w_fp(g, T1, islot - 8) }
+ if ity.kind==K_PTR:
+  rv64_expr.emit_val(g,st.a,0);rv_packed_opt.ld_view(g,st.a)
+  st_w_fp(g,T0,islot);st_w_fp(g,T1,islot - 8)
  else: rv64_expr.emit_val(g, st.a, islot)
  fixed = ity.kind == K_ARRAY
  if fixed && ity.b == 0: return

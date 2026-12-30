@@ -79,18 +79,16 @@ _mmio(g *RGen,ex Expr,bid uint):
 _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
  if bid in BI_VOLATILE_LOAD,BI_VOLATILE_STORE {_mmio(g,ex,bid);return}
  if bid == BI_CAST { rv32_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d].val, cty, dst); return }
- if bid == BI_LOAD:
-  _ev(g, ex, 0, NO)
-  if is_scalar(g.sm, rty): ld_val_addr(g, A0, rty)
-  elif dst != 0 { fp_addr(g, T0, dst); emit_copy(g, T0, A0, g.sm.ty_size(rty)); fp_addr(g, A0, dst) }
-  return
+ if bid==BI_LOAD:
+  _ev(g,ex,0,NO);rv_packed_opt.load_value(g,rty,dst);return
  if bid == BI_STORE:
   pe_id = g.sm.ctx.cargs[ex.d].val; pt = g.sm.tys[g.sm.einfo[pe_id].ty].a; ve_id = g.sm.ctx.cargs[ex.d + 1].val
   vex = g.sm.ctx.exprs[ve_id]; vei = g.sm.einfo[ve_id]; _, van = drop_plan.expr_acts(g.sm, ve_id)
-  if is_scalar(g.sm, pt) && !is_i64(g.sm, pt) && vex.kind == EK_IDENT && vei.rk == RK_LOCAL && vei.ty == pt && van == 0:
+  local=vex.kind==EK_IDENT&&vei.rk==RK_LOCAL&&vei.ty==pt&&van==0
+  if local&&is_scalar(g.sm,pt)&&!is_i64(g.sm,pt)&&!g.packed_refs.has(pt):
    _ev(g, ex, 0, NO); ld_loc_to(g, T0, vei.r1, pt); st_sc_addr(g, T0, A0, pt); return
   ps=_ev_slot32(g,ex,0,NO);_ev(g,ex,1,pt);ld_w_fp(g,T0,ps)
-  if is_scalar(g.sm,pt): st_val_addr(g,T0,pt)
+  if is_scalar(g.sm,pt): rv_packed_opt.st_opt_val_addr(g,T0,pt,if g.packed_refs.has(pt): NO else: 0)
   else: rv_inline_copy.memmove(g,T0,A0,g.sm.ty_size(pt))
   return
  if bid == BI_MEMZERO:

@@ -85,21 +85,18 @@ _rt_str(g *RGen, ex Expr, rtid uint):
 
 _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
  if bid == BI_CAST { rv64_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d].val, cty, dst); return }
- if bid == BI_LOAD:
-  _ev(g, ex, 0, NO)
-  if is_scalar(g.sm, rty): ld_sc_addr(g, A0, A0, rty)
-  elif dst != 0 { fp_addr(g, T0, dst); emit_copy(g, T0, A0, g.sm.ty_size(rty)); fp_addr(g, A0, dst) }
-  return
+ if bid==BI_LOAD:
+  _ev(g,ex,0,NO);rv_packed_opt.load_value(g,rty,dst);return
  if bid == BI_STORE:
   pe_id = g.sm.ctx.cargs[ex.d].val; ve_id = g.sm.ctx.cargs[ex.d + 1].val; pt = g.sm.tys[g.sm.einfo[pe_id].ty].a
-  if is_scalar(g.sm, pt):
+  if is_scalar(g.sm,pt)&&!g.packed_refs.has(pt):
    pr = rv_reg.pinned_read(g, pe_id)
    if pr != 0 && (rv_reg.is_callee_saved(pr) || rv64_mem.is_call_free(g.sm, ve_id)) && !rv_reg.has_blk_expr(g.sm, ve_id):
     _ev(g, ex, 1, pt); st_sc_addr(g, A0, pr, pt); return
    if rv_reg.can_simple(g, ve_id, pt):
     _ev(g, ex, 0, NO); _ = rv_reg.try_emit_simple(g, ve_id, T0); st_sc_addr(g, T0, A0, pt); return
   ps=_ev_slot(g,ex,0,NO);_ev(g,ex,1,pt);ld_w_fp(g,T0,ps)
-  if is_scalar(g.sm,pt): st_sc_addr(g,A0,T0,pt)
+  if is_scalar(g.sm,pt): rv_packed_opt.st_opt_val_addr(g,T0,pt,if g.packed_refs.has(pt): NO else: 0)
   else: rv_inline_copy.memmove(g,T0,A0,g.sm.ty_size(pt))
   return
  if bid == BI_MEMZERO:
@@ -135,18 +132,17 @@ _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
   call_rt(g, if bid == BI_SIGNAL_INSTALL: RT_SIGNAL_INSTALL else: RT_SIGNAL_TAKE); return
  if bid == BI_CPU_COUNT { call_rt(g, RT_CPU_COUNT); return }
  if bid == BI_RESET_CHILD_SIGNAL { if !g.is_raw: cli_child_signal_emit.linux_rv64(&g.a); return }
- if bid == BI_READ_DIR:
-  ss = _ev_slot(g, ex, 0, T_STR); d = if dst != 0: dst else: alloc_tmp_ty(g, rty)
-  if ex.ival == 2 { _ev(g, ex, 1, T_I64); g.a.mv(A2, A0) } else: g.a.li(A2, -1 as uint)
-  ld_w_fp(g, T0, ss); ld_fat_pair(&g.a, A0, A1, T0)
-  call_rt(g, RT_READ_DIR); fp_addr(g, T0, d); st_fat_pair(&g.a, T0, A0, A1); g.a.snez(T1, A0); g.a.sd(T1, T0, 16); g.a.mv(A0, T0); return
- if bid in BI_ARG,BI_GETENV,BI_REALPATH:
-  d = if dst != 0: dst else: alloc_tmp_ty(g, rty)
-  if bid == BI_ARG: _rt1(g, ex, T_U64, RT_ARG)
-  else: _rt_str(g, ex, if bid == BI_GETENV: RT_GETENV else: RT_REALPATH)
-  fp_addr(g, T0, d); st_fat_pair(&g.a, T0, A0, A1)
-  if bid != BI_ARG { g.a.snez(T1, A0); g.a.sd(T1, T0, 16) }
-  g.a.mv(A0, T0); return
+ if bid in BI_READ_DIR,BI_ARG,BI_GETENV,BI_REALPATH:
+  d=if dst!=0: dst else: alloc_tmp_ty(g,rty)
+  if bid==BI_READ_DIR:
+   ss=_ev_slot(g,ex,0,T_STR)
+   if ex.ival==2 {_ev(g,ex,1,T_I64);g.a.mv(A2,A0)} else: g.a.li(A2,-1 as uint)
+   ld_w_fp(g,T0,ss);ld_fat_pair(&g.a,A0,A1,T0);call_rt(g,RT_READ_DIR)
+  elif bid==BI_ARG: _rt1(g,ex,T_U64,RT_ARG)
+  else: _rt_str(g,ex,if bid==BI_GETENV: RT_GETENV else: RT_REALPATH)
+  fp_addr(g,T0,d);rv_packed_opt.st_pair(g,d,T0,A0,A1)
+  if bid!=BI_ARG {g.a.snez(T1,A0);rv_packed_opt.st_opt_tag(g,T0,T1,16,d)}
+  g.a.mv(A0,T0);return
  if bid == BI_PUTS || bid == BI_EPUTS { _rt_str(g, ex, if bid == BI_PUTS: RT_PUTS else: RT_EPUTS); return }
  if bid in BI_FILE_EXISTS,BI_REMOVE_FILE,BI_MKDIR,BI_CHMOD_EXEC,BI_PATH_KIND,BI_REMOVE_DIR:
   rt = if bid == BI_FILE_EXISTS: RT_FILE_EXISTS elif bid == BI_REMOVE_FILE: RT_REMOVE_FILE elif bid == BI_MKDIR: RT_MKDIR elif bid == BI_CHMOD_EXEC: RT_CHMOD_EXEC elif bid == BI_PATH_KIND: RT_PATH_KIND else: RT_RMDIR

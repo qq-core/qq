@@ -1,4 +1,4 @@
-/// Shared RV32 and RV64 slice emission. Capture the source before either bound.
+/// Shared RISC-V string and slice descriptors. Capture the source before either bound.
 import ast.*; import tys.*; import rv_common.*
 
 _slice_bound(g *RGen, eid uint, chk bool):
@@ -14,8 +14,9 @@ emit(g *RGen, eid uint, ex Expr, ty, dst uint) uses alloc mem:
  if bty.kind == K_ARRAY && bk_util.rval_root(g.sm, ex.a) != NO: pin_tmp(g)
  ptr = bty.kind == K_ARRAY || (bty.kind == K_PTR && !is_vb)
  if ptr: g.a.li(T1, if bty.kind == K_ARRAY: bty.b else: 0)
+ elif is_vb: rv_packed_opt.ld_view(g,ex.a)
  else: ld_fat_pair(&g.a, T0, T1, A0)
- if ex.b != NO || ex.c != NO:
+ if ex.b!=NO||ex.c!=NO:
   ps = alloc_w(g); ls = alloc_w(g); st_w_fp(g, if ptr: A0 else: T0, ps); st_w_fp(g, T1, ls)
   chk = !g.unchecked && !is_elid(g, eid) && (bk_util.is_seq_kind(bty.kind) || is_vb)
   ss = if ex.b != NO && ex.c != NO: alloc_w(g) else: 0
@@ -32,7 +33,7 @@ emit(g *RGen, eid uint, ex Expr, ty, dst uint) uses alloc mem:
    ld_w_fp(g, T2, ps); g.a.sub(T1, A0, T0)
    emit_scale_add(&g.a, T0, T2, g.sm.ty_size(g.sm.elem_ty(ty)))
  elif ptr: g.a.mv(T0, A0)
- fp_addr(g, A0, d); st_fat_pair(&g.a, A0, T0, T1)
+ fp_addr(g,A0,d);rv_packed_opt.st_pair(g,d,A0,T0,T1)
 
 pkg emit_chk_idx(g *RGen, ex Expr, ty, dst uint) uses alloc mem:
  d = if dst != 0: dst else: alloc_tmp_ty(g, ty); emit_zero_fp(g, d, g.sm.ty_size(ty))
@@ -41,7 +42,9 @@ pkg emit_chk_idx(g *RGen, ex Expr, ty, dst uint) uses alloc mem:
  ps = alloc_w(g); ls = 0
  if bty.kind == K_ARRAY: st_w_fp(g, A0, ps)
  else:
-  ls = alloc_w(g); ld_fat_pair(&g.a, T0, T1, A0)
+  ls=alloc_w(g)
+  if g.sm.vec_buf_elem(g.sm.einfo[ex.a].ty)!=NO: rv_packed_opt.ld_view(g,ex.a)
+  else: ld_fat_pair(&g.a,T0,T1,A0)
   st_w_fp(g, T0, ps); st_w_fp(g, T1, ls)
  _slice_bound(g, ex.b, false)
  high = if g.a.rv64: NO else: g.a.b_fwd(BR_NE, A1, ZERO)
@@ -55,3 +58,46 @@ pkg emit_chk_idx(g *RGen, ex Expr, ty, dst uint) uses alloc mem:
  g.a.li(T0, 1); fp_addr(g, T1, d); g.a.store_sz(T0, T1, esz as int, 1)
  if high != NO: g.a.patch_j_here(high)
  g.a.patch_j_here(skip); fp_addr(g, A0, d)
+
+// Keep the expression id across pool writes so no source view outlives its borrow.
+_str_key<T>(sm const *Sema,src T) str:
+ if T.type_id==uint.type_id:
+  ei=sm.einfo[src]
+  if ei.rk==RK_CONST_STR: sm.strs[ei.r1] else: sm.ctx.exprs[src].s
+ else: src
+
+pkg emit_literal(g *RGen,eid,dst uint) uses alloc mem:
+ n=_str_key(g.sm,eid).len;ro=intern_ro(g,eid)
+ d=if dst!=0: dst else: alloc_tmp(g,16,8)
+ fp_addr(g,A0,d);emit_ro_addr(&g.a,T0,ro)
+ g.a.li(T1,n);rv_packed_opt.st_pair(g,d,A0,T0,T1)
+
+intern_ro<T>(g *RGen,src T) uint uses alloc mem:
+ s=_str_key(g.sm,src)
+ if s.len==0:
+  if g.empty_ro==NO {g.empty_ro=g.ro.len;g.ro.push_byte(0)}
+  return g.empty_ro
+ if off=g.ro_map.get(s): return off
+ off=g.ro.len;g.ro.push(s);g.ro.push_byte(0)
+ g.ro_map.set(_str_key(g.sm,src),off);off
+
+// Slice lengths occupy all eight bytes even when pointers use one RV32 word.
+pkg emit_field(g *RGen,base uint,ei const *ExprInfo) uses alloc mem:
+ if ei.rk==RK_SLICE_LEN:
+  if ei.r1==NO: rv_packed_opt.ld_part(g,base,ei.ty,8)
+  elif g.a.rv64: g.a.li(A0,ei.r1)
+  else: rv32_asm.li64(&g.a,A0,A1,ei.r1)
+ elif ei.r1==0: rv_packed_opt.ld_part(g,base,ei.ty,0)
+ else:
+  if g.a.rv64: rv64_expr.emit_addr(g,base) else: rv32_expr.emit_addr(g,base)
+  if bk_util.rval_root(g.sm,base)!=NO: pin_tmp(g)
+
+pkg emit_str_eq_slot_expr(g *RGen,ls,re uint) uses alloc mem:
+ if g.sm.ctx.exprs[re].kind==EK_STR:
+  n=_str_key(g.sm,re).len;ro=intern_ro(g,re)
+  ld_w_fp(g,A0,ls);ld_w_fp(g,A1,ls - 8)
+  emit_ro_addr(&g.a,A2,ro);g.a.li(A3,n)
+ else:
+  if g.a.rv64: rv64_expr.emit_val(g,re,0) else: rv32_expr.emit_val(g,re,0)
+  ld_fat_pair(&g.a,A2,A3,A0);ld_w_fp(g,A0,ls);ld_w_fp(g,A1,ls - 8)
+ call_rt(g,RT_STR_EQ)

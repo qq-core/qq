@@ -53,4 +53,4 @@ pkg emit<G>(g *G,ei const *ExprInfo,d uint) uses alloc:
   x64_gen.fp_addr(g,RAX,d);g.a.store(RAX,0,RCX,8);g.a.store(RAX,8,R8,8)
  else:
   if ei.r4>0: fp_addr(g,T1,ev) else: g.a.li(T1,0)
-  emit_fn_addr(&g.a,T0,ei.r1);fp_addr(g,A0,d);st_fat_pair(&g.a,A0,T0,T1)
+  emit_fn_addr(&g.a,T0,ei.r1);fp_addr(g,A0,d);rv_packed_opt.st_pair(g,d,A0,T0,T1)

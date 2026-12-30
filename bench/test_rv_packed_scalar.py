@@ -39,6 +39,11 @@ main() int uses mem:
  if v = row.value: assert(v.lo==x && v.hi==~x)
  else: assert(false)
  assert(row.head==17 && row.tail==19)
+ local=Row{23,none,29}
+ local.value ??= supply(&count,31)
+ local.value ??= supply(&count,37)
+ assert(count==2 && (pick(&local) ?? 0)==31)
+ assert(local.head==23 && local.tail==29)
  7
 """
 

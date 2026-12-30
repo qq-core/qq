@@ -70,9 +70,7 @@ _load_lval(g *RGen, eid, ty, dst uint):
  if rv64_mem.try_load_lval_to(g, eid, ty, A0): return
  emit_addr(g, eid)
  if is_scalar(g.sm,ty): ld_field(g,eid,ty,A0,A0)
- elif dst!=0:
-  fp_addr(g,T0,dst);emit_copy(g,T0,A0,g.sm.ty_size(ty),rv_inline_copy.place_offsets(g,eid,dst))
-  fp_addr(g,A0,dst)
+ else: copy_value(g,eid,ty,dst)
 
 emit_val(g *RGen, eid, dst uint) uses alloc mem:
  if !g.a.bt.locations() {_emit_val_owned(g,eid,dst);return}
@@ -96,9 +94,7 @@ _emit_val(g *RGen, eid, dst uint):
  if k == EK_FLOAT { _emit_float_lit(g, ex.s, ei.ty); return }
  if k == EK_BOOL { g.a.li(A0, if ex.flag: 1 else: 0); return }
  if k == EK_CHAR { g.a.li(A0, ex.ival & 0xff); return }
- if k == EK_STR || ei.rk == RK_CONST_STR:
-  d = if dst != 0: dst else: alloc_tmp(g, 16, 8); ss = if ei.rk == RK_CONST_STR: g.sm.strs[ei.r1] else: ex.s
-  ro = intern_ro(g, ss); fp_addr(g, A0, d); emit_ro_addr(&g.a, T0, ro); g.a.li(T1, ss.len); st_fat_pair(&g.a, A0, T0, T1); return
+ if k==EK_STR||ei.rk==RK_CONST_STR {rv_slice.emit_literal(g,eid,dst);return}
  if k == EK_FSTR { rv64_fstr.emit_fstr(g, ex, ei, dst); return }
  if k == EK_NONE { d = if dst != 0: dst else: alloc_tmp_ty(g, ei.ty); emit_zero_fp(g, d, g.sm.ty_size(ei.ty)); fp_addr(g, A0, d); return }
  if k == EK_IDENT || k == EK_DEREF { _load_lval(g, eid, ei.ty, dst); if k == EK_IDENT { emit_expr_acts(g, eid) }; return }
@@ -116,8 +112,7 @@ _emit_val(g *RGen, eid, dst uint):
  if k == EK_ADDROF { emit_addr(g, ex.a); if bk_util.rval_root(g.sm, ex.a) != NO: pin_tmp(g); return }
  if k == EK_FIELD:
   if ei.rk == RK_ARRAY_LEN { emit_val(g, ei.r2, 0); g.a.li(A0, ei.r1); return }
-  if ei.rk == RK_SLICE_LEN { if ei.r1 != NO: g.a.li(A0, ei.r1) else { emit_val(g, ex.a, 0); g.a.ld(A0, A0, 8) }; return }
-  if ei.rk == RK_SLICE_PTR { if ei.r1 != 0 { emit_addr(g, ex.a); if bk_util.rval_root(g.sm, ex.a) != NO: pin_tmp(g) } else { emit_val(g, ex.a, 0); g.a.ld(A0, A0, 0) }; return }
+  if ei.rk in RK_SLICE_LEN,RK_SLICE_PTR {rv_slice.emit_field(g,ex.a,&ei);return}
   root, cf, extra = drop_temp.field_pending(g.sm, ex.a)
   if cf == NO || !drop_temp.finishes_field(g.sm, eid, ei.ty) { _load_lval(g, eid, ei.ty, dst); return }
   owner = alloc_tmp_ty(g, g.sm.einfo[root].ty); _emit_val(g, root, owner); emit_field_drop(g, owner, ei, cf, dst, extra); return
@@ -179,7 +174,7 @@ _emit_bin(g *RGen, ex Expr, ty uint):
   lex = g.sm.ctx.exprs[ex.b]; rex = g.sm.ctx.exprs[ex.c]
   if rex.kind == EK_STR { emit_val(g, ex.b, 0); emit_str_eq_lit_a0(g, rex.s) }
   elif lex.kind == EK_STR { emit_val(g, ex.c, 0); emit_str_eq_lit_a0(g, lex.s) }
-  else {ls=alloc_tmp(g,16,8);emit_val(g,ex.b,ls);emit_str_eq_slot_expr(g,ls,ex.c)}
+  else {ls=alloc_tmp(g,16,8);emit_val(g,ex.b,ls);rv_slice.emit_str_eq_slot_expr(g,ls,ex.c)}
   if op == BO_NE: g.a.seqz(A0, A0)
   return
  cty = if is_cmp(op): g.sm.unify(lt, rt) else: ty
@@ -207,7 +202,7 @@ _emit_in(g *RGen, ex Expr):
  hits = vec.new<uint>()
  for i..ex.c:
   it = g.sm.ctx.ids[ex.b + i]
-  if g.sm.is_str_like(vt) {emit_str_eq_slot_expr(g,vs,it);hits.push(g.a.b_fwd(BR_NE,A0,ZERO))}
+  if g.sm.is_str_like(vt) {rv_slice.emit_str_eq_slot_expr(g,vs,it);hits.push(g.a.b_fwd(BR_NE,A0,ZERO))}
   else:
    emit_coerce(g, it, bk_util.fp_rhs(vt), 0); g.a.mv(T0, A0); ld_fp_sc(g, A0, vs, vt)
    if vt == T_F64 { emit_bin_op(g, BO_EQ, vt); hits.push(g.a.b_fwd(BR_NE, A0, ZERO)) }

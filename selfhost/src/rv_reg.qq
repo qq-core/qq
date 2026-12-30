@@ -6,7 +6,7 @@
 import ast.*; import tys.*; import rv_common.*
 pub import reg_alloc: is_noop_cast,has_blk_expr,loc_mutated_in_stmts
 
-struct Scan: pt, self_s, self_e, self_wt uint, track, in_defer, has_cl, self_nopin, has_nc, has_i64, has_frame_temp bool
+struct Scan: pt,self_s,self_e,self_wt uint,track,in_defer,has_cl,self_nopin,has_nc,has_frame_temp bool
 
 _scan_new(g *RGen, cap uint, track bool) Scan:
  if track:
@@ -47,7 +47,6 @@ _ext_loop(g *RGen, sc *Scan, lp_s, lp_e uint):
 _rec(g *RGen, sc *Scan, lid, ty, w uint):
  if lid == NO: return
  _ensure(g, sc, lid); g.loc_ty[lid] = ty; g.loc_wt[lid] += w
- if !g.a.rv64 && is_i64(g.sm, ty): sc.has_i64 = true
  if sc.in_defer: g.loc_nopin[lid] = 1
  _mark_pt(g, sc, lid)
 
@@ -76,7 +75,6 @@ _is_leaf_bi(rv64 bool, bid, cty uint) bool:
 
 _scan_e(g *RGen, sc *Scan, id, depth uint) uses alloc:
  g.fn_nodes++; ex = g.sm.ctx.exprs[id]; ei = g.sm.einfo[id]; k = ex.kind; w = _w_of(depth)
- if !g.a.rv64 && is_i64(g.sm, ei.ty): sc.has_i64 = true
  if bk_util.has_array_frame_temp(g.sm, id): sc.has_frame_temp = true
  if drop_plan.temp_action(g.sm, id) != drop_plan.TEMP_NO_SKIP { sc.has_cl = true; _call_pt(g, sc) }
  if ei.rk == RK_ENUM_VAL || k == EK_NONE { _big_call(g, sc, ei.ty); return }
@@ -218,7 +216,6 @@ _scan_stmts(g *RGen, sc *Scan, s, n, depth uint) uses alloc:
    _scan_invs(g, sc, st, depth + 1); _scan_stmts(g, sc, st.b, st.c, depth + 1)
    sc.pt++; _ext_loop(g, sc, lp_s, sc.pt)
   elif k == SK_FOR_RANGE:
-   if !g.a.rv64: sc.has_i64 = true
    _scan_e(g, sc, st.a, depth); sc.pt++; lp_s = sc.pt
    _rec(g, sc, si.var_id, T_U64, wi * 2); _scan_e(g, sc, st.b, depth); sc.pt++
    if st.filter != NO: _scan_e(g, sc, st.filter, depth + 1)
@@ -251,8 +248,8 @@ _color_fn(g *RGen, f *FnInfo, sc *Scan, hs bool) uses alloc:
  g.is_leaf = is_lf
  cs_pool uint[11] = [S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11]
  lf_pool uint[7] = [A7, A6, A5, A4, A3, A2, A1]
- rv32_a1 = !g.a.rv64 && is_lf && !f.fallible && !sc.has_i64
- lf_n = if g.a.rv64: (if f.fallible: 6 else: 7) elif rv32_a1: 7 else: (if f.fallible: 5 else: 6)
+ // RV32 lowering uses A0:A1 for pairs, including implicit widening.
+ lf_n=if g.a.rv64: (if f.fallible: 6 else: 7) else: (if f.fallible: 5 else: 6)
  max_cs = 0
  // Even a single use can save a leaf function its stack frame.
  min_w = if is_lf: 0 else: 1
@@ -309,7 +306,6 @@ plan_fn(g *RGen, fid uint) bool uses alloc mem:
  if f.ret_lid != NO && g.con.has_ens(fid, f.ens_n, g.release, g.unchecked) { _rec(g, &sc, f.ret_lid, f.ret, 1); _nopin(g, &sc, f.ret_lid) }
  hs=fn_has_sret(g,f.ret,f.fallible)
  if hs: _big_call(g,&sc,f.ret)
- if !g.a.rv64&&(is_i64(g.sm,f.ret)||opt64_in_regs(g,f.ret,f.fallible)): sc.has_i64=true
  if g.con.has_req(fid, f.req_n, g.release, g.unchecked) { for i..f.req_n { if g.con.need_req(fid, i, g.release, g.unchecked): _scan_e(g, &sc, g.sm.ctx.ids[f.req_s + i], 0) } }
  if g.con.has_ens(fid, f.ens_n, g.release, g.unchecked): sc.has_cl = true
  // Both emitters zero a large return slot before evaluating the tail expression.

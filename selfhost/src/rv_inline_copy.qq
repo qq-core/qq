@@ -51,7 +51,7 @@ pkg place_offsets(g *RGen,eid,other uint) uint:
  if g.is_raw: return 1
  off=rv_packed_opt.opt_frame_off(g,eid)
  if off==NO:
-  if safety_flags.packed_place(g.sm,eid,project_optionals=true): return 1
+  if g.packed_refs.place(g.sm,eid): return 1
   ei=g.sm.einfo[eid]
   if ei.rk in RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD:
    sid=if ei.rk==RK_WITH_FIELD: ei.r4 else: ei.r1

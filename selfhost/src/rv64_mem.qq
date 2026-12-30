@@ -148,7 +148,9 @@ _emit_idx_base(g *RGen, eid uint) (uint, int) uses alloc mem:
  // Capture the base and length before evaluating an index that can change them.
  if bty.kind == K_PTR && !is_vb { rv64_expr.emit_val(g, ex.a, 0); g.a.mv(T0, A0) }
  elif bty.kind == K_ARRAY { if is_addr(g, ex.a) { rv64_expr.emit_addr(g, ex.a) } else { rv64_expr.emit_val(g, ex.a, 0) }; g.a.mv(T0, A0) }
- else { if bty.kind != K_PTR && is_addr(g, ex.a): rv64_expr.emit_addr(g, ex.a) else: rv64_expr.emit_val(g, ex.a, 0); if chk { g.a.ld(T1, A0, 8) }; g.a.ld(T0, A0, 0) }
+ else:
+  if bty.kind!=K_PTR&&is_addr(g,ex.a): rv64_expr.emit_addr(g,ex.a) else: rv64_expr.emit_val(g,ex.a,0)
+  rv_packed_opt.ld_index(g,ex.a,chk)
  // Simple indices use only A0/T5/T6, preserving the captured T0 base and T1 length.
  if can_simple(g, ex.b, sm.einfo[ex.b].ty):
   _ = try_emit_simple(g, ex.b, A0)

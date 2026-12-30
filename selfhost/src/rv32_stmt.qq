@@ -211,7 +211,9 @@ _emit_for_iter(g *RGen, st Stmt, si StmtInfo):
   ro = intern_ro(g, ss); emit_ro_addr(&g.a, T0, ro); st_w_fp(g, T0, islot); clen = ss.len
  elif is_hdr && aex.kind == EK_SLICE && aex.b == NO && aex.c == NO && g.sm.tys[g.sm.einfo[aex.a].ty].kind == K_ARRAY:
   rv32_expr.emit_val(g, aex.a, 0); st_w_fp(g, A0, islot); clen = g.sm.tys[g.sm.einfo[aex.a].ty].b
- elif is_hdr { rv32_expr.emit_val(g, st.a, 0); ld_fat_pair(&g.a, T0, T1, A0); st_w_fp(g, T0, islot); st_w_fp(g, T1, islot - 4) }
+ elif is_hdr:
+  rv32_expr.emit_val(g,st.a,0);rv_packed_opt.ld_view(g,st.a)
+  st_w_fp(g,T0,islot);st_w_fp(g,T1,islot - 4)
  else: rv32_expr.emit_val(g, st.a, islot)
  ioff = if st.flag: g.loc_off[si.var2_id] else: alloc_tmp(g, 4, 4)
  if st.flag: st64_fp(g, ZERO, ZERO, ioff) else: st_w_fp(g, ZERO, ioff)

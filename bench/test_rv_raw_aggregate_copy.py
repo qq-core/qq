@@ -14,7 +14,28 @@ ROOT = Path(__file__).resolve().parents[1]
 SIZES = (1, 2, 3, 4, 7, 8, 15, 16, 23, 24, 25, 31, 32)
 
 
-CHECKED_INDEX = """
+# The odd stride visits every alignment, including a descriptor at offset zero.
+DESCRIPTORS = """
+packed struct Entry: name str, left byte, body []byte, right byte[2]
+
+read(p const *Entry,i uint) bool:
+ s=p.body[1..]
+ p.name.len==5&&p.name=="hello"&&p.name[i]==108&&p.body.len==3&&s[0]==8&&(p.body?[i]??0)==9
+
+advance(field *[]byte) uses mem:
+ *field=(*field)[1..]
+
+descriptors() uses mem:
+ data=[7 as byte,8,9]
+ rows Entry[8]
+ for i..8:
+  rows[i]=Entry{name="hello" left=37 body=data[..] right=[41,43]}
+  assert(read(&rows[i],2)&&rows[i].body.ptr==data.ptr)
+  advance(&rows[i].body)
+  assert(rows[i].body.len==2&&rows[i].body[0]==8&&rows[i].body[1]==9)
+  assert(rows[i].left==37&&rows[i].right[0]==41&&rows[i].right[1]==43)
+"""
+CHECKED_INDEX = DESCRIPTORS + """
 struct Triple: a,b,c byte
 packed struct Row: head byte, nums [2]uint, tail byte
 packed struct Result: head byte, num ?uint, tail byte
@@ -27,7 +48,8 @@ pick(p const *Row,items const []Triple,i uint) bool:
  v=t ?? Triple{0,0,0}
  (r.num ?? 0)==42 && v.a==4 && v.b==5 && v.c==6
 
-main() int:
+main() int uses mem:
+ descriptors()
  row=Row{17,[13,42],19}
  a=[Triple{1,2,3},Triple{4,5,6}]
  if !(pick(&row,a[..],1) && pick(&row,a[..],2) && pick(&row,a[..],4294967297)): return 1
@@ -194,14 +216,12 @@ check_large_zero():
         "\nmain() int uses mem:\n"
         + "".join(f" check{n}()\n" for n in SIZES)
         + " check_overlap()\n check_live()\n check_pair()\n check_packed_optional()\n check_range()\n"
-        + " check_nested_zero()\n check_large_zero()\n return 7\n"
+        + " descriptors()\n check_nested_zero()\n check_large_zero()\n return 7\n"
     )
-    return "\n".join(cases) + main
+    return DESCRIPTORS + "\n".join(cases) + main
 
 
 def main():
-    if not __debug__:
-        raise SystemExit("This test requires assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
@@ -222,10 +242,14 @@ def main():
                                 "--stack-limit", "4096", *verify, "-o", image, source], check=True, timeout=45, env=env)
                 align = dict(aligned_reads=True, aligned_writes=True)
                 if bits == 64:
-                    assert run_raw_rv64_kernel(image, require_return=True, **align) == b""
+                    result = run_raw_rv64_kernel(image, require_return=True, **align)
+                    expected = b""
                 else:
                     verified_artifact(receipt.read_bytes(), image, "riscv32-raw", bool(flags))
-                    assert run_raw_rv32_kernel(image, **align) == (b"", 7)
+                    result = run_raw_rv32_kernel(image, **align)
+                    expected = (b"", 7)
+                if result != expected:
+                    raise AssertionError(f"{image.name}: unexpected execution result {result!r}")
                 print(
                     f"RV{bits} {profile} passed {len(SIZES) * 64} aligned-access copy checks, "
                     "misaligned packed fields, optional-sret clears, overlap, local aggregates and zeroing"
