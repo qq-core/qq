@@ -65,8 +65,8 @@ pkg Session.compile(argv const []str,index uint) bool uses io alloc mem:
  h=crypto.sha256_init()
  mod_cache_io.field(&h,"generated-c11-private-v3")
  mod_cache_io.field(&h,tool.key)
- use dirs=vec.new<str>()
- if !mod_cache_c.object_args(&h,stage,argv,&dirs)||dirs.len!=0: return false
+ use dirs=mod_cache_c.object_args(&h,stage,argv) else return false
+ if dirs.len!=0: return false
  n=argv.len
  src=argv[n-3]
  obj=argv[n-1]

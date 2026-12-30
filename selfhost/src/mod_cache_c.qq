@@ -170,21 +170,23 @@ _flag(s str) bool:
   "-Wno-pointer-sign","-Wno-parentheses-equality","-DQQ_STATIC","-fPIC","-fvisibility=hidden")
 
 // Normalize the private staging paths only after checking the exact driver shape.
-pkg object_args(h *crypto.Sha256,root str,argv const []str,dirs *Vec<str>) bool uses io alloc:
- if argv.len<=9||argv[0]!="/usr/bin/env"||argv[4]!="clang": return false
+pkg object_args(h *crypto.Sha256,root str,argv const []str) ?Vec<str> uses io alloc:
+ if argv.len<=9||argv[0]!="/usr/bin/env"||argv[4]!="clang": return none
  n=argv.len
- if argv[n-4]!="-c"||argv[n-2]!="-o": return false
+ if argv[n-4]!="-c"||argv[n-2]!="-o": return none
  stage=str.path_dir(argv[n-1])
- if stage.len==0||!pkg_cache.path_within(stage,str.path_dir(root)): return false
+ if stage.len==0||!pkg_cache.path_within(stage,str.path_dir(root)): return none
  for i,name in ["TMPDIR=","TMP=","TEMP="]:
-  if !str.starts_with(argv[i+1],name)||argv[i+1][name.len..]!=stage: return false
- map_seen=false;inc=false
+  if !str.starts_with(argv[i+1],name)||argv[i+1][name.len..]!=stage: return none
+ dirs=vec.new<str>()
+ map_seen=false
+ inc=false
  for arg in argv[5..n-4]:
   if inc:
-   if !pkg_cache.path_within(arg,root): return false
-   if arg.len>root.len&&!pkg_cache.is_safe_rel_path(arg[root.len+1..]): return false
+   if !pkg_cache.path_within(arg,root): return none
+   if arg.len>root.len&&!pkg_cache.is_safe_rel_path(arg[root.len+1..]): return none
    // Clang also accepts a header map file as an include search entry.
-   if fs.path_kind(arg)!=fs.PK_DIR: return false
+   if fs.path_kind(arg)!=fs.PK_DIR: return none
    dirs.push(arg)
    mod_cache_io.field(h,"include")
    mod_cache_io.field(h,arg[root.len..])
@@ -195,16 +197,16 @@ pkg object_args(h *crypto.Sha256,root str,argv const []str,dirs *Vec<str>) bool 
    continue
   prefix="-ffile-prefix-map="
   if str.starts_with(arg,prefix):
-   if map_seen||arg.len<=prefix.len+2||!str.ends_with(arg,"=.")||arg[prefix.len..arg.len-2]!=root: return false
+   if map_seen||arg.len<=prefix.len+2||!str.ends_with(arg,"=.")||arg[prefix.len..arg.len-2]!=root: return none
    mod_cache_io.field(h,"prefix map")
    map_seen=true
    continue
-  if !_flag(arg): return false
+  if !_flag(arg): return none
   mod_cache_io.field(h,"flag")
   mod_cache_io.field(h,arg)
- if !map_seen||inc: return false
+ if !map_seen||inc: return none
  mod_cache_io.field(h,"input graph v1")
- true
+ dirs
 
 struct PendingObject: key,path,root str
 
@@ -250,8 +252,7 @@ pkg Bundles.compile(owner *Pool,argv const []str,root str) bool uses io alloc me
  if (!pending&&tool.key.len==0)||root.len==0: return false
  use sp=pool_new()
  h=crypto.sha256_init()
- use dirs=vec.new<str>()
- if !object_args(&h,root,argv,&dirs): return false
+ use dirs=object_args(&h,root,argv) else return false
  source=argv[argv.len-3];obj=argv[argv.len-1];budget=_MAX_INPUT
  if fs.path_kind(source)!=fs.PK_FILE: return false
  scan.select(root,dirs[..])
