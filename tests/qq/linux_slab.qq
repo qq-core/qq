@@ -140,9 +140,22 @@ _nested(raw uint) uses alloc mem sync panic:
  // Leave the largest cache populated while live results outlast this worker.
  _batch(65536,8)
 
+_same_mapping() uses alloc mem panic:
+ // All 16 payload sizes still need the same mapping with the header.
+ for i..16:
+  n=65536-i
+  p=alloc(65537)
+  p[0]=1;p[n-1]=2
+  saved=p as uint
+  q=realloc(p,n)
+  assert((q as uint)==saved&&q[0]==1&&q[n-1]==2)
+  free(q)
+
 main() uses alloc mem sync panic io:
  _cache_groups()
- _worker_refill(args_len()==2&&arg(1)=="--check-reuse")
+ check_reuse=args_len()==2&&arg(1)=="--check-reuse"
+ _worker_refill(check_reuse)
+ if check_reuse: _same_mapping()
  for i..13: _batch(_size(i),4096>>i)
  // Each batch fits the address limit independently. Retaining the peak for
  // all three classes at once exceeds it.

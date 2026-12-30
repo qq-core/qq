@@ -467,8 +467,10 @@ emit_realloc(a *Asm, alloc_pos, free_pos, trap_pos uint, trace_oom bool) uint us
  a.mov_rr(RDI, R12); a.mov_rr(RSI, RBX); a.shr_i(RCX, 3); _rep_movsq(a)
  a.mov_rr(RDI, RBX); a.call_pos(free_pos)
  a.mov_rr(RAX, R12); j_done0 = a.jmp_rel32()
- // Large realloc (`R13 = old_total >= 4096`)
+ // Compare mapping lengths before moving a shrink into a slab.
  a.patch_here(j_do_large)
+ a.lea(RDX,RSI,4111);a.and_i(RDX,-4096)
+ a.cmp(RDX,R13);j_same=a.jcc_rel32(CC_E)
  a.cmp_i(R12, _MAX_SMALL); j_l2l = a.jcc_rel32(CC_A)
  // Large -> small shrink: alloc small, copy `min(old_total - 16, new_size)`, munmap old
  a.mov_rr(RDI, R12); a.call_pos(alloc_pos)
@@ -481,9 +483,7 @@ emit_realloc(a *Asm, alloc_pos, free_pos, trap_pos uint, trace_oom bool) uint us
  a.mov_rr(RAX, R12); j_done1 = a.jmp_rel32()
  // Large -> large via mremap (with alloc+copy+munmap fallback)
  a.patch_here(j_l2l)
- a.add_i(R12, 4111); a.and_i(R12, -4096)
- a.cmp(R12, R13); j_same = a.jcc_rel32(CC_E)
- a.lea(RDI, RBX, -16); a.mov_rr(RSI, R13); a.mov_rr(RDX, R12); a.mov_ri64(R10, 1)
+ a.lea(RDI,RBX,-16);a.mov_rr(RSI,R13);a.mov_rr(R12,RDX);a.mov_ri64(R10,1)
  sys(a, _SYS_MREMAP); a.cmp_i(RAX, -4095); j_fb = a.jcc_rel32(CC_AE)
  a.store(RAX, 0, R12, 8); a.add_i(RAX, 16); j_done2 = a.jmp_rel32()
  a.patch_here(j_fb); a.cmp(R12, R13); j_shrink = a.jcc_rel32(CC_B)
