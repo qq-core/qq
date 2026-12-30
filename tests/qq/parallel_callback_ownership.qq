@@ -1,0 +1,45 @@
+import std/par
+import std/str
+
+struct Ticket:
+ text str.Buf
+ retired par.OneShot<uint>
+
+Ticket.close() uses alloc sync:
+ assert(retired.send(text.as_str().len))
+ text.close()
+ retired.close()
+
+enum Outcome:
+ found(Ticket)
+ missing(Ticket)
+
+_read(ticket Ticket,hit bool) Ticket:
+ if !hit: fail missing(ticket)
+ ticket
+
+_task(text str.Buf,retired par.OneShot<uint>,hit bool):
+ read=_read
+ move|| {
+  item=Ticket{str.buf_from(text.as_str()),retired.clone()}
+  got=read(item,hit) catch {missing(t): return Outcome.missing(t)}
+  Outcome.found(got)
+ }
+
+test "a joined typed error transfers its owning payload":
+ retired=par.oneshot<uint>()
+ future=par.spawn(_task(str.buf_from("retry"),retired.clone(),false))?
+ assert(retired.try_recv()==none)
+ match future.join():
+  .found(t): trap()
+  .missing(t):
+   assert(t.text.as_str()=="retry")
+   assert(retired.try_recv()==none)
+ assert((retired.try_recv() ??0)==5)
+
+test "closing an unjoined future retires its owning result":
+ retired=par.oneshot<uint>()
+ future=par.spawn(_task(str.buf_from("ready!"),retired.clone(),true))?
+ assert(retired.try_recv()==none)
+ future.close()
+ assert((retired.try_recv() ??0)==6)
