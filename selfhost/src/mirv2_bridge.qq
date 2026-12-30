@@ -69,11 +69,8 @@ Builder.lower(first,count uint,inputs ir.Span,loc ir.SourceLoc) bool uses alloc 
 
 Builder.begin(params const []byte=[]) uint uses alloc:
  block=m.start(params)
- first=m.init_slots.len
- for i in 0..initialized.len:
-  slot=initialized[i]
-  m.init_slots.push(slot)
- m.blocks[block].init=ir.Span{=first count=initialized.len}
+ out=m
+ out.set_init(block,initialized[..])
  block
 
 pkg Builder.load_slot(slot uint,loc ir.SourceLoc) uint uses alloc:
