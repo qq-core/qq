@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify flat AArch64 images and boot the freestanding PL011 example on QEMU."""
+"""Verify flat AArch64 images, UART and freestanding traps on QEMU."""
 
 import argparse
 import hashlib
@@ -17,14 +17,101 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-raw"
 EXPECTED = b"qq-os: hello PL011\r\n"
 
+INPUT = 0x40401000
+RAM_CHECKS = f"""const INPUT={INPUT:#x}
+
+main() uint uses mem:
+ n=load(INPUT as const *uint)
+ if load((INPUT+8) as const *word)==0:
+  values uint[3]=[0x1122_3344_5566_7788,0x1020_3040_5060_7080,0x8899_aabb_ccdd_eeff]
+  return values[n]
+ 0xffff_ffff_ffff_fff0/n
+"""
+
+CHECKED_INIT = """import std/math
+
+_add_one(n uint) uint!overflow:
+ if value=math.checked_add_u64(n,1): return value
+ fail overflow
+
+mut value uint=_add_one({value})?
+
+main() uint uses state: value
+"""
+
+# Report a normal return or an EL1 breakpoint from the verified payload over PL011.
+TRAP_SHIM = """\
+.text
+.global _start
+_start:
+ mov x0,#0x40100000
+ mov sp,x0
+ mov x0,#0x300000
+ msr cpacr_el1,x0
+ adr x9,vectors
+ msr vbar_el1,x9
+ isb
+ bl payload
+ mov w1,#'R'
+ b report
+.balign 2048
+vectors:
+.rept 16
+ b exception
+ .space 124
+.endr
+exception:
+ mov w1,#'X'
+ mrs x2,esr_el1
+ mov x3,#0xf2000000
+ cmp x2,x3
+ b.ne report
+ mrs x2,elr_el1
+ adr x3,payload
+ cmp x2,x3
+ b.lo report
+ adr x3,payload_end
+ cmp x2,x3
+ b.hs report
+ mov w1,#'T'
+report:
+ mov x8,#0x09000000
+ mov w3,#0x301
+ str w3,[x8,#0x30]
+ str w1,[x8]
+ mov w2,#8
+1:
+ ldr w3,[x8,#0x18]
+ tbnz w3,#5,1b
+ str w0,[x8]
+ lsr x0,x0,#8
+ subs w2,w2,#1
+ b.ne 1b
+2:
+ ldr w3,[x8,#0x18]
+ tbnz w3,#3,2b
+ movz x0,#0x8400,lsl #16
+ movk x0,#8
+ hvc #0
+ wfi
+.balign 16
+payload:
+.incbin "{image}"
+payload_end:
+"""
+
+
+def machine(emulator):
+    return [emulator, "-M", "virt", "-cpu", "cortex-a53", "-display", "none", "-monitor", "none",
+            "-serial", "stdio", "-nic", "none"]
+
 
 def boot(emulator, image):
     # QEMU enters the raw image without a usable stack. Keep the compiled bytes intact.
     boot_image = image.with_suffix(".boot")
     start = struct.pack("<4I", 0xd2a80200, 0x9100001f, 0xd503201f, 0xd503201f)
     boot_image.write_bytes(start + image.read_bytes())
-    command = [emulator, "-M", "virt", "-cpu", "cortex-a53", "-display", "none", "-monitor", "none",
-               "-serial", "stdio", "-nic", "none", "-kernel", boot_image]
+    command = [*machine(emulator), "-kernel", boot_image]
     with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as proc:
         try:
@@ -49,6 +136,68 @@ def boot(emulator, image):
                 proc.kill()
 
 
+def verified(image, receipt, profile):
+    raw = image.read_bytes()
+    report = json.loads(receipt.read_text())
+    if not (report["target"] == TARGET and report["release"] == bool(profile) and report["backend_verified"]):
+        raise AssertionError()
+    if not (report["artifact_bytes"] == len(raw)):
+        raise AssertionError()
+    if not (report["artifact_sha256"] == hashlib.sha256(raw).hexdigest()):
+        raise AssertionError()
+    if not (report["verified_functions"] > 1 and 0 < report["verified_instructions"] * 4 < len(raw)):
+        raise AssertionError()
+    if not (report["verified_syscalls"] == report["verified_indirect_calls"] == report["reachable_extern_count"] == 0):
+        raise AssertionError()
+    return report
+
+
+def trap_image(qq, work, profile, name, program):
+    source, image, receipt = (work / f"{name}.{ext}" for ext in ("qq", "bin", "json"))
+    source.write_text(program)
+    subprocess.run([qq, "build", "--freestanding", "--verify-output", "--receipt", receipt,
+                    "-t", TARGET, *profile, "-o", image, source], check=True, timeout=30)
+    report = verified(image, receipt, profile)
+    shim, boot_image = image.with_suffix(".S"), image.with_suffix(".boot")
+    shim.write_text(TRAP_SHIM.format(image=image))
+    subprocess.run(["clang", "--target=aarch64-none-elf", "-nostdlib", "-fuse-ld=lld",
+                    "-Wl,--oformat=binary,-Ttext=0x40080000,-e,_start", shim, "-o", boot_image],
+                   check=True, timeout=30)
+    if not (boot_image.read_bytes().endswith(image.read_bytes())):
+        raise AssertionError()
+    return boot_image, report
+
+
+def observe(emulator, image, label, operands, outcome):
+    data = image.with_suffix(".input")
+    data.write_bytes(struct.pack("<QI", *operands))
+    command = [*machine(emulator), "-no-reboot", "-kernel", image, "-device",
+               f"loader,file={data},addr={INPUT:#x},force-raw=on"]
+    result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=10)
+    expected = struct.pack("<cQ", *outcome)
+    if not (result.stdout == expected):
+        raise AssertionError((label, result.stdout.hex(), expected.hex(), result.stderr))
+
+
+def check_traps(qq, work, profile, emulator):
+    image, report = trap_image(qq, work, profile, "bounds-and-division", RAM_CHECKS)
+    if not (report["bounds_retained"] == 1):
+        raise AssertionError(report)
+    for label, operands, outcome in (
+        ("in bounds", (2, 0), (b"R", 0x8899AABBCCDDEEFF)),
+        ("at bounds", (3, 0), (b"T", 0x05)),
+        ("maximum index", (0xFFFFFFFFFFFFFFFF, 0), (b"T", 0x05)),
+        ("nonzero divisor", (7, 1), (b"R", 0xFFFFFFFFFFFFFFF0 // 7)),
+        ("wide divisor", (0x100000000, 1), (b"R", 0xFFFFFFFF)),
+        ("zero divisor", (0, 1), (b"T", 0x10)),
+    ):
+        observe(emulator, image, label, operands, outcome)
+    for value, outcome in ((41, (b"R", 42)), (0xFFFFFFFFFFFFFFFF, (b"T", 0x11))):
+        label = f"checked initializer {value}"
+        image, _ = trap_image(qq, work, profile, f"init-{value}", CHECKED_INIT.format(value=value))
+        observe(emulator, image, label, (0, 0), outcome)
+
+
 def check(qq, work, emulator):
     source = ROOT / "examples" / "kernel_a64.qq"
     image, receipt = work / "kernel.bin", work / "kernel.json"
@@ -62,19 +211,10 @@ def check(qq, work, emulator):
         subprocess.run([*cmd, *verify], check=True, timeout=30)
         if not (image.read_bytes() == plain):
             raise AssertionError()
-        report = json.loads(receipt.read_text())
-        if not (report["target"] == TARGET and report["release"] == bool(profile) and report["backend_verified"]):
-            raise AssertionError()
-        if not (report["artifact_bytes"] == len(plain)):
-            raise AssertionError()
-        if not (report["artifact_sha256"] == hashlib.sha256(plain).hexdigest()):
-            raise AssertionError()
-        if not (report["verified_functions"] > 1 and 0 < report["verified_instructions"] * 4 < len(plain)):
-            raise AssertionError()
-        if not (report["verified_syscalls"] == report["reachable_extern_count"] == 0):
-            raise AssertionError()
+        verified(image, receipt, profile)
         if emulator:
             boot(emulator, image)
+            check_traps(qq, work, profile, emulator)
 
     previous = image.read_bytes(), receipt.read_bytes()
     invalid = work / "invalid.qq"
@@ -116,7 +256,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq-a64-raw-") as work:
         check(args.qq.resolve(), Path(work), emulator)
     if emulator:
-        print("PASS QEMU Cortex-A53 PL011 UART in default and release builds")
+        print("PASS QEMU Cortex-A53 PL011 UART and traps 0x05, 0x10 and 0x11 in debug and release")
     print("PASS AArch64 raw receipts and rejected opcode, host I/O and stack below the required limit")
 
 
