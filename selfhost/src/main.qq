@@ -145,6 +145,9 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
   else: fl.files.push(a)
   i++
  if !is_test && !_check_link_flags(sub,fl.target,&fl): fl.target="ERR"
+ if fl.mir&&!fl.has_tgt:
+  io.eprintln("qq build --mir requires an explicit target, use -t native to link the C11 output")
+  fl.target="ERR";return fl
  if fl.mir&&!fl.release&&!mir_bridge.release_ok(fl.target) {fl.target="ERR";return fl}
  if fl.simd && (!fl.release || !(_is_wasm(fl.target) || _is_web(fl.target) || _is_wasi(fl.target))):
   io.eprintln("qq: --wasm-simd requires --release and -t wasm32, wasm32-wasi or web")

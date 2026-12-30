@@ -3,33 +3,42 @@ enum Route: ordinary,strict_c11,direct
 
 _route(fl const *main.Flags,cmd str) Route:
  if cmd!="build": return .ordinary
- if fl.mir&&fl.target=="c11": return .strict_c11
+ if fl.mir&&mirv2_c11_program.handles(fl.target): return .strict_c11
  if !fl.mir&&!fl.verify_out&&fl.receipt.len==0: return .ordinary
  if receipt.can_verify(fl.target): .direct else: .ordinary
 
-_write(sm *tys.Sema,release,strip bool,out str,selected *uint) int uses alloc mem io:
+_write(sp *pool.Pool,sm *tys.Sema,fl const *main.Flags,out str,selected *uint) int uses alloc mem io sync state:
  abi=cgen_extern.records(sm)
- text=cgen.emit_with_abi(sm,abi,sm.main_fn,release,false,false,strip_traps=strip,strict_mir=selected)
+ text=cgen.emit_with_abi(sm,abi,sm.main_fn,fl.release,false,false,strip_traps=fl.debug.strip,strict_mir=selected)
  if text.len==0:
   io.eprintln("qq build: the MIR C11 path cannot compile this program yet")
   return 1
+ if fl.target=="native":
+  objects=mod_cache_c_build.policy(fl.target,fl.release,false,false,false,sm)
+  return c_link.native(sp,text,out,fl.opt,source_path.on_macos(),source_path.on_windows(),
+   fl.link_dirs[..],fl.link_libs[..],fl.link_groups[..],fl.link_stage_root,false,false,fl.release,objects)
  if cli_aux.write_file_out(out,text,false): 0 else: 1
 
 /// Only the ordinary route can fall through to the caller's default emitter.
 pkg build(sp *pool.Pool,sm *tys.Sema,fl const *main.Flags,cmd,out str,selected *uint,
- link const *pkg_link.Direct) ?int uses io alloc mem:
+ link const *pkg_link.Direct) ?int uses io alloc mem sync state:
  match _route(fl,cmd):
   .ordinary: none
-  .strict_c11: _write(sm,fl.release,fl.debug.strip,out,selected)
+  .strict_c11: _write(sp,sm,fl,out,selected)
   .direct:
    receipt.build_direct(sp,sm,fl.files[..],fl.target,fl.release,fl.unchecked,fl.verify_out,fl.receipt,out,
     fl.exports[..],fl.simd,fl.debug,if fl.mir: selected else: none,fl.link_libs[..],link)
 
 test "MIR and output verification select independent build routes":
- use fl=main.Flags{target="c11" receipt="result.json"}
+ use fl=main.Flags{target="c11" has_tgt=true receipt="result.json"}
  assert(_route(&fl,"build")==.ordinary)
  fl.mir=true
  assert(_route(&fl,"build")==.strict_c11)
+ fl.target="native"
+ assert(_route(&fl,"build")==.strict_c11&&_route(&fl,"run")==.ordinary)
+ fl.mir=false
+ assert(_route(&fl,"build")==.ordinary)
+ fl.mir=true
  fl.target="x86_64-linux"
  assert(_route(&fl,"build")==.direct)
  fl.mir=false

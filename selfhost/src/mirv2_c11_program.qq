@@ -23,8 +23,10 @@ pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
  *selected=count
  true
 
-pkg allowed(target str,debug,unchecked,limited bool) bool uses io:
- if target!="c11": return mir_bridge.allowed(target,debug,unchecked,limited)
+pkg handles(target str) bool: target in "c11","native"
+
+pkg allowed(target str,debug,unchecked,limited bool) bool uses io alloc:
+ if !handles(target): return mir_bridge.allowed(target,debug,unchecked,limited)
  if !debug&&!unchecked&&!limited: return true
- io.eprintln("qq build --mir -t c11 does not support --debug, --profile, --unchecked or --stack-limit")
+ io.eprintln(f"qq build --mir -t {target} does not support --debug, --profile, --unchecked or --stack-limit")
  false
