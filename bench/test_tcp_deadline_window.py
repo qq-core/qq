@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -70,6 +71,7 @@ upload_case(mode str) int uses alloc io mem net:
  cfg=h2.default_config()
  cfg.set_window_update(0)
  use client=h2.connect_h2c_timeout("127.0.0.1",port,&cfg,2000)?
+ io.println(f"{tcp_local_port(client.c.fd)}")
  if !client.c.poll_read(2000): return 62
  req=h2.request("POST","one.test","http","/")
  req.set_body("upload")
@@ -127,8 +129,21 @@ def h2_frame(wire):
     return (header[3], header[4], int.from_bytes(header[5:], "big"), wire.read(size))
 
 
-def serve_upload(listener, expires):
-    conn, _ = listener.accept()
+def serve_upload(listener, output, expires):
+    # Match the test client before reading a preface. Another local peer can connect first.
+    line = output.readline(7)
+    port = int(line)
+    if not 1 <= port <= 65535 or line != f"{port}\n".encode():
+        raise AssertionError("invalid HTTP/2 test client port")
+    end = time.monotonic() + 6
+    while (remaining := end - time.monotonic()) > 0:
+        listener.settimeout(remaining)
+        conn, peer = listener.accept()
+        if peer == ("127.0.0.1", port):
+            break
+        conn.close()
+    else:
+        raise TimeoutError("missing HTTP/2 test client")
     with conn, conn.makefile("rb") as wire:
         conn.settimeout(6)
         if wire.read(24) != b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n":
@@ -149,16 +164,19 @@ def serve_upload(listener, expires):
 
 
 def run_case(command, mode, settings):
-    options = dict(cwd=ROOT, env=settings, capture_output=True, timeout=10)
+    options = dict(cwd=ROOT, env=settings, stderr=subprocess.PIPE, timeout=10)
     if not mode.startswith("upload-"):
-        return subprocess.run([*command, mode], **options)
+        return subprocess.run([*command, mode], stdout=subprocess.PIPE, **options)
     with socket.create_server(("127.0.0.1", 0)) as listener, ThreadPoolExecutor(1) as worker:
-        listener.settimeout(6)
-        peer = worker.submit(serve_upload, listener, mode.endswith("-expiry"))
-        result = subprocess.run([*command, mode, str(listener.getsockname()[1])], **options)
-        if result.returncode == 0:
-            peer.result()
-        return result
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb") as output:
+            with os.fdopen(write_fd, "wb") as announce:
+                peer = worker.submit(serve_upload, listener, output, mode.endswith("-expiry"))
+                result = subprocess.run([*command, mode, str(listener.getsockname()[1])], stdout=announce, **options)
+            if (error := peer.exception()) is not None:
+                raise AssertionError((mode, result)) from error
+            result.stdout = output.read()
+            return result
 
 
 def check(command, preload, first_window):
