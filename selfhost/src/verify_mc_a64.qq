@@ -12,7 +12,6 @@ struct McVerifyRes:
 
 _fail(msg str,off uint) McVerifyRes: McVerifyRes{ok=false err=msg err_off=off}
 
-_u16(p const *byte,o uint) uint {trust { (p[o] as uint)|((p[o+1] as uint) <<8)}}
 _u32(p const *byte,o uint) uint {
  trust { (p[o] as uint)|((p[o+1] as uint) <<8)|((p[o+2] as uint) <<16)|((p[o+3] as uint) <<24)}
 }
@@ -445,38 +444,17 @@ verify_macho(data str) McVerifyRes uses alloc mem:
  if !dyn.ok: return dyn
  _verify_text(p,text_off,text_sz,text_va,(entry_off - text_off)/4,stubs_s,stubs_e,3)
 
+// Raw code has no loader mapping.
+pkg verify_flat(data str) McVerifyRes uses alloc mem:
+ if data.len==0||(data.len&3)!=0: return _fail("invalid AArch64 raw text length",data.len)
+ _verify_text(data.ptr,0,data.len,0,0,0,0,4)
+
 /// Independently verifies an ELF64 AArch64 (`aarch64-linux`) binary from raw artifact bytes.
 verify_elf64(data str) McVerifyRes uses alloc mem:
- if data.len < 64: return _fail("ELF64 image truncated",0)
- p=data.ptr
- trust:
-  if p[0]!=0x7f||p[1]!='E'||p[2]!='L'||p[3]!='F': return _fail("invalid ELF magic",0)
-  if p[4]!=2||p[5]!=1: return _fail("ELF is not 64-bit little-endian",4)
- if _u16(p,18)!=183: return _fail("ELF e_machine is not EM_AARCH64",18)
- e_entry=_u64(p,24);shoff=_u64(p,40)
- shent=_u16(p,58);shnum=_u16(p,60);shstr=_u16(p,62)
- if shent < 64||shnum==0||shstr>=shnum||shoff > data.len||shnum * shent > data.len - shoff:
-  return _fail("invalid ELF64 section header table",shoff)
- st_hdr=shoff+shstr * shent
- st_off=_u64(p,st_hdr+24);st_sz=_u64(p,st_hdr+32)
- if st_off > data.len||st_sz > data.len - st_off: return _fail("ELF64 .shstrtab out of bounds",st_off)
- text_off=0;text_sz=0
- text_va=0;has_text=false
- for si..shnum:
-  sh=shoff+si * shent
-  nm=_u32(p,sh)
-  if nm < st_sz&&_eq_cstr(p,st_off+nm,st_sz - nm,".text"):
-   flags=_u64(p,sh+8)
-   if (flags & 6)!=6: return _fail("ELF64 .text missing ALLOC|EXEC flags",sh)
-   text_va=_u64(p,sh+16);text_off=_u64(p,sh+24)
-   text_sz=_u64(p,sh+32);has_text=true;break
- if !has_text||text_sz==0||((text_va|text_sz)&3)!=0||text_off>data.len||text_sz>data.len-text_off:
-  return _fail("invalid or missing ELF64 .text section",text_off)
- if e_entry < text_va||e_entry - text_va>=text_sz||((e_entry - text_va) & 3)!=0:
-  return _fail("ELF64 entry point outside .text",24)
- plt=verify_elf_dyn.check(data,183,text_off,text_sz,text_va)
+ t verify_elf_layout.Text
+ plt=verify_elf_layout.read(data,183,&t)
  if plt.err.len!=0: return _fail(plt.err,plt.off)
- _verify_text(p,text_off,text_sz,text_va,(e_entry-text_va)/4,plt.start/4,plt.end/4,4)
+ _verify_text(data.ptr,t.off,t.size,t.va,t.entry/4,plt.start/4,plt.end/4,4)
 
 test "shared AArch64 traps may terminate paths with different frame depths":
  // Four branches and the fallthrough reach the last pair at depths 0, 16, 32, 48 and 64.

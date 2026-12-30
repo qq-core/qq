@@ -9,8 +9,8 @@ pkg struct Plt: start,end uint,err str,off uint
 _bad(msg str,at uint) Plt: Plt{err=msg off=at}
 _fits(d str,off,size uint) bool: off<=d.len&&size<=d.len-off
 
-_BASE=0x400000
-_PHNUM=8
+_BASE=elf64.BASE_VA
+_PHNUM=elf_dyn.PHNUM
 _PH_SIZE=_PHNUM*56
 _PLT=0
 _INTERP=1
@@ -32,7 +32,7 @@ const _FLAGS byte[_SECTION_COUNT]=[6,2,2,2,2,0x42,3,3,2,2,2,3,2,2]
 const _ALIGN byte[_SECTION_COUNT]=[4,1,8,1,4,8,8,8,8,4,8,8,2,4]
 
 struct Section: hdr,idx,off,size uint
-struct Image: tab Section[_SECTION_COUNT],bss,bss_size,page,stride uint
+pkg struct Image: tab Section[_SECTION_COUNT],bss,bss_size,page,stride uint
 
 Image.has_environment() bool: tab[_ENV_RELA].hdr!=0
 Image.has_versions() bool: tab[_VERSYM].hdr!=0
@@ -55,44 +55,27 @@ _index(name str) uint:
  if str.starts_with(name,".gnu.version_r\0"): return _VERNEED
  _SECTION_COUNT
 
-_sections(d str,img *Image,text_off,text_sz uint) Plt:
+pkg collect(d,name str,img *Image,h,i uint) Plt:
+ off=read_u64_le(d,h+24)
+ len=read_u64_le(d,h+32)
+ if str.starts_with(name,".bss\0"):
+  if img.bss!=0||read_u32_le(d,h+4)!=8||read_u64_le(d,h+8)!=3: return _bad("invalid ELF64 .bss",h)
+  img.bss=read_u64_le(d,h+16)
+  img.bss_size=len
+ id=_index(name)
+ if id==img.tab.len: return Plt{}
+ if img.tab[id].hdr!=0||len==0||!_fits(d,off,len):
+  return _bad("duplicate or invalid ELF64 import section",h)
+ align=read_u64_le(d,h+48)
+ if read_u32_le(d,h+4)!=_TYPES[id]||read_u64_le(d,h+8)!=_FLAGS[id]||read_u64_le(d,h+16)!=_BASE+off:
+  return _bad("invalid ELF64 import section attributes",h)
+ if align<_ALIGN[id]||align&(align-1)!=0||off&(align-1)!=0:
+  return _bad("misaligned ELF64 import section",h)
+ img.tab[id]=Section{hdr=h idx=i off size=len}
+ Plt{}
+
+_sections(d str,img const *Image,text_off,text_sz uint) Plt:
  sh=read_u64_le(d,40)
- n=read_u16_le(d,60)
- names=read_u16_le(d,62)
- if read_u16_le(d,58)!=64||names>=n||!_fits(d,sh,64*n):
-  return _bad("invalid dynamic ELF64 section table",sh)
- st=sh+64*names
- pos=read_u64_le(d,st+24)
- size=read_u64_le(d,st+32)
- if !_fits(d,pos,size): return _bad("invalid dynamic ELF64 section names",st)
- text=false
- for i..n:
-  h=sh+64*i
-  at=read_u32_le(d,h)
-  if at>=size: return _bad("invalid ELF64 section name offset",h)
-  name=d[pos+at..pos+size]
-  off=read_u64_le(d,h+24)
-  len=read_u64_le(d,h+32)
-  if str.starts_with(name,".text\0"):
-   if text||off!=text_off||len!=text_sz||read_u32_le(d,h+4)!=1||read_u64_le(d,h+8)!=6:
-    return _bad("inconsistent dynamic ELF64 .text",h)
-   text=true
-  if str.starts_with(name,".bss\0"):
-   if img.bss!=0||read_u32_le(d,h+4)!=8||read_u64_le(d,h+8)!=3: return _bad("invalid ELF64 .bss",h)
-   img.bss=read_u64_le(d,h+16)
-   img.bss_size=len
-  id=_index(name)
-  if id==img.tab.len: continue
-  if img.tab[id].hdr!=0||len==0||!_fits(d,off,len):
-   return _bad("duplicate or invalid ELF64 import section",h)
-  align=read_u64_le(d,h+48)
-  if read_u32_le(d,h+4)!=_TYPES[id]||read_u64_le(d,h+8)!=_FLAGS[id]||read_u64_le(d,h+16)!=_BASE+off:
-   return _bad("invalid ELF64 import section attributes",h)
-  if align<_ALIGN[id]||align&(align-1)!=0||off&(align-1)!=0:
-   return _bad("misaligned ELF64 import section",h)
-  if off<text_off+text_sz&&text_off<off+len: return _bad("ELF64 import section overlaps code",h)
-  img.tab[id]=Section{hdr=h idx=i off size=len}
- if !text: return _bad("missing dynamic ELF64 .text",sh)
  if (img.tab[_FRAME].hdr==0)!=(img.tab[_UNWIND].hdr==0): return _bad("incomplete ELF64 unwind sections",sh)
  if img.has_environment()!=(img.tab[_ENV_GOT].hdr!=0):
   return _bad("incomplete ELF64 data import sections",sh)
@@ -101,6 +84,7 @@ _sections(d str,img *Image,text_off,text_sz uint) Plt:
   a=img.tab[i]
   if i>=_FRAME&&a.hdr==0: continue
   if a.hdr==0: return _bad("missing ELF64 import section",sh)
+  if a.off<text_off+text_sz&&text_off<a.off+a.size: return _bad("ELF64 import section overlaps code",a.hdr)
   for j..i:
    b=img.tab[j]
    if a.off<b.off+b.size&&b.off<a.off+a.size: return _bad("overlapping ELF64 import sections",a.hdr)
@@ -155,12 +139,16 @@ _unwind(d str,img const *Image,h uint) Plt:
   return _bad("invalid ELF64 .eh_frame_hdr pointer",p+4)
  Plt{}
 
+// Both direct ELF layouts end the loadable headers with an empty RW stack descriptor.
+pkg stack_ok(d str,h uint) bool:
+ if read_u32_le(d,h)!=0x6474e551||read_u32_le(d,h+4)!=6||read_u64_le(d,h+48)!=16: return false
+ for i..5:
+  if read_u64_le(d,h+8+i*8)!=0: return false
+ true
+
 // Imports use two page-separated mappings. The loader seals the GOT and
 // dynamic table after resolving every slot, leaving globals writable.
 _segments(d str,img const *Image,ph,text_off,text_sz uint) Plt:
- if read_u16_le(d,16)!=2||read_u16_le(d,52)!=64||read_u16_le(d,54)!=56||read_u16_le(d,56)!=_PHNUM:
-  return _bad("invalid dynamic ELF64 program header table",ph)
- if ph<64||!_fits(d,ph,_PH_SIZE)||ph+_PH_SIZE>text_off: return _bad("invalid ELF64 PT_PHDR range",ph)
  dyn=img.tab[_DYN]
  interp=img.tab[_INTERP]
  rx_end=0;rw=0;rw_end=0;top=0;relro=0
@@ -203,7 +191,7 @@ _segments(d str,img const *Image,ph,text_off,text_sz uint) Plt:
    relro=h
    seen|=32
   elif t==0x6474e551:
-   if flags!=6||mem!=0||off!=0||va!=0: return _bad("invalid ELF64 PT_GNU_STACK",h)
+   if !stack_ok(d,h): return _bad("invalid ELF64 PT_GNU_STACK",h)
    seen|=64
  if seen!=127: return _bad("missing ELF64 import segment",ph)
  sealed=read_u64_le(d,relro+40)
@@ -388,24 +376,13 @@ _slots(d str,img const *Image,text_off,text_sz,machine uint) Plt uses alloc:
  if names.used!=strings.len: return _bad("inconsistent ELF64 dynamic string table",tab.off)
  Plt{start=first-text_off end=plt.off+plt.size-text_off}
 
-pkg check(data str,machine,text_off,text_sz,text_va uint) Plt uses alloc:
- ph=read_u64_le(data,32)
- step=read_u16_le(data,54)
- n=read_u16_le(data,56)
- if n==0: return Plt{}
- if step<56||!_fits(data,ph,step*n): return _bad("invalid ELF64 program header table",ph)
- dynamic=false
- for i..n:
-  t=read_u32_le(data,ph+i*step)
-  if t in 2,3 {dynamic=true;break}
- if !dynamic: return Plt{}
- if !_fits(data,text_off,text_sz)||text_va!=_BASE+text_off: return _bad("invalid ELF64 .text mapping",text_off)
- x64=machine==62
+pkg check(data str,img *Image,machine,ph,text_off,text_sz,text_va uint) Plt uses alloc:
+ if text_va!=_BASE+text_off: return _bad("invalid ELF64 .text mapping",text_off)
  if machine==243&&read_u32_le(data,48)!=4: return _bad("expected RV64 double-float ABI",48)
- img=Image{page=if machine==183: 65536 else: 4096 stride=if x64: 8 elif machine==183: 16 else: 12}
- sections=_sections(data,&img,text_off,text_sz)
+ img.stride=if machine==62: 8 elif machine==183: 16 else: 12
+ sections=_sections(data,img,text_off,text_sz)
  if sections.err.len>0: return sections
- segments=_segments(data,&img,ph,text_off,text_sz)
+ segments=_segments(data,img,ph,text_off,text_sz)
  if segments.err.len>0: return segments
  loader=match machine:
   62: "/lib64/ld-linux-x86-64.so.2\0"
@@ -413,4 +390,4 @@ pkg check(data str,machine,text_off,text_sz,text_va uint) Plt uses alloc:
   _: "/lib/ld-linux-aarch64.so.1\0"
  interp=img.tab[_INTERP]
  if data[interp.off..interp.off+interp.size]!=loader: return _bad("wrong ELF64 interpreter",interp.off)
- _slots(data,&img,text_off,text_sz,machine)
+ _slots(data,img,text_off,text_sz,machine)

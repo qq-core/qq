@@ -10,14 +10,6 @@ import verify_mc_rv64_index as bounds
 _fail(msg str,off uint) McVerifyRes: McVerifyRes{ok=false err=msg err_off=off}
 _u16(p const *byte,o uint) uint {trust { (p[o] as uint)|((p[o+1] as uint) <<8)}}
 _u32(p const *byte,o uint) uint: _u16(p,o)|(_u16(p,o+2)<<16)
-_u64(p const *byte,o uint) uint {_u32(p,o)|(_u32(p,o+4) <<32)}
-_eq_cstr(p const *byte,o,cap uint,want str) bool:
- if want.len > cap: return false
- trust:
-  for i..want.len:
-   if p[o+i]!=want[i]: return false
-  want.len==cap||p[o+want.len]==0
-
 _rv_fp_cs(r uint) bool: r in 8,9||(r>=18&&r <=27)
 
 /// Accepts the RV64IMAFD encoding subset emitted by qq and its runtime.
@@ -452,43 +444,7 @@ _verify_text(p const *byte,off,size,va,entry uint,plt verify_elf_dyn.Plt) McVeri
 
 /// Independently checks an RV64 little-endian ELF64 artifact.
 verify_elf64(data str) McVerifyRes uses alloc mem:
- if data.len < 64: return _fail("ELF64 image truncated",0)
- p=data.ptr
- trust:
-  if p[0]!=0x7f||p[1]!='E'||p[2]!='L'||p[3]!='F': return _fail("invalid ELF magic",0)
-  if p[4]!=2||p[5]!=1: return _fail("ELF is not 64-bit little-endian",4)
- if _u16(p,16)!=2&&_u16(p,16)!=3: return _fail("ELF is not an executable image",16)
- if _u16(p,18)!=243: return _fail("ELF e_machine is not EM_RISCV",18)
- entry_va=_u64(p,24);shoff=_u64(p,40);shent=_u16(p,58);shnum=_u16(p,60);shstr=_u16(p,62)
- if shent < 64||shnum==0||shstr>=shnum||shoff > data.len||shnum * shent > data.len - shoff:
-  return _fail("invalid ELF64 section header table",shoff)
- phoff=_u64(p,32);phent=_u16(p,54);phnum=_u16(p,56)
- if phent < 56||phnum==0||phoff > data.len||phnum * phent > data.len - phoff:
-  return _fail("invalid ELF64 program header table",phoff)
- shs=shoff+shstr * shent;names=_u64(p,shs+24);names_sz=_u64(p,shs+32)
- if names > data.len||names_sz > data.len - names: return _fail("ELF64 section names out of bounds",names)
- text_off=0;text_sz=0;text_va=0;text_seen=false
- for i..shnum:
-  sh=shoff+i * shent;nm=_u32(p,sh)
-  if nm < names_sz&&_eq_cstr(p,names+nm,names_sz - nm,".text"):
-   if text_seen: return _fail("duplicate ELF64 .text section",sh)
-   if (_u64(p,sh+8) & 6)!=6: return _fail("ELF64 .text missing ALLOC|EXEC flags",sh)
-   text_va=_u64(p,sh+16);text_off=_u64(p,sh+24);text_sz=_u64(p,sh+32);text_seen=true
- if text_sz==0||(text_sz & 3)!=0||text_off > data.len||text_sz > data.len - text_off:
-  return _fail("invalid or missing ELF64 .text section",text_off)
- load_text=false
- for i..phnum:
-  ph=phoff+i * phent
-  if _u32(p,ph)!=1||(_u32(p,ph+4) & 1)==0: continue
-  po=_u64(p,ph+8);pv=_u64(p,ph+16);psz=_u64(p,ph+32);msz=_u64(p,ph+40)
-  if po > data.len||psz > data.len - po||psz > msz: return _fail("invalid ELF64 executable load segment",ph)
-  if text_off < po: continue
-  delta=text_off - po
-  if delta <=psz&&text_sz <=psz - delta&&delta <=0xffffffffffffffff - pv&&pv+delta==text_va:
-   load_text=true
- if !load_text: return _fail("ELF64 .text is not in an executable PT_LOAD segment",text_off)
- if entry_va < text_va||entry_va - text_va>=text_sz||((entry_va - text_va) & 3)!=0:
-  return _fail("ELF64 entry point outside .text",24)
- plt=verify_elf_dyn.check(data,243,text_off,text_sz,text_va)
+ t verify_elf_layout.Text
+ plt=verify_elf_layout.read(data,243,&t)
  if plt.err.len!=0: return _fail(plt.err,plt.off)
- _verify_text(p,text_off,text_sz,text_va,(entry_va - text_va)/4,plt)
+ _verify_text(data.ptr,t.off,t.size,t.va,t.entry/4,plt)

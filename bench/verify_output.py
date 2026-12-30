@@ -181,9 +181,15 @@ def elf64_test_image(text: bytes, machine: int) -> bytes:
     total = shoff + 3 * 64
     raw = bytearray(total)
     raw[:16] = b"\x7fELF" + bytes((2, 1, 1, 0)) + bytes(8)
+    # Match the static linker's two page-separated loads and RW stack.
+    page = 65536 if machine == 183 else 4096
+    rw = base_va + ((shstr_off + page - 1) & -page)
     struct.pack_into("<HHIQQQIHHHHHH", raw, 16, 2, machine, 1, text_va, 64, shoff,
-                     0, 64, 56, 1, 64, 3, 2)
-    struct.pack_into("<IIQQQQQQ", raw, 64, 1, 5, 0, base_va, base_va, total, total, 0x1000)
+                     0, 64, 56, 3, 64, 3, 2)
+    ph = struct.Struct("<IIQQQQQQ")
+    ph.pack_into(raw, 64, 1, 5, 0, base_va, base_va, shstr_off, shstr_off, page)
+    ph.pack_into(raw, 64 + ph.size, 1, 6, 0, rw, rw, 0, page, page)
+    ph.pack_into(raw, 64 + 2 * ph.size, 0x6474E551, 6, 0, 0, 0, 0, 0, 16)
     raw[text_off:text_off + len(text)] = text
     raw[shstr_off:shstr_off + len(shstr)] = shstr
     struct.pack_into("<IIQQQQIIQQ", raw, shoff + 64, 1, 1, 6, text_va, text_off,

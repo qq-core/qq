@@ -388,31 +388,10 @@ _verify_x64_text(data str,text_off,text_sz,text_va,entry_off uint,is_pe bool,
 
 /// Independently verifies an ELF64 x86-64 (`x86_64-linux`) binary from raw artifact bytes.
 verify_elf64(data str) McVerifyRes uses alloc mem:
- if data.len < 64: return _fail("ELF64 image truncated",0)
- p=data.ptr
- trust:
-  if p[0]!=0x7f||p[1]!='E'||p[2]!='L'||p[3]!='F': return _fail("invalid ELF magic",0)
-  if p[4]!=2||p[5]!=1: return _fail("ELF is not 64-bit little-endian",4)
- if read_u16(p,18)!=62: return _fail("ELF e_machine is not EM_X86_64",18)
- e_entry=read_u64(p,24);shoff=read_u64(p,40)
- shent=read_u16(p,58);shnum=read_u16(p,60);shstr=read_u16(p,62)
- if shent < 64||shnum==0||shstr>=shnum||shoff > data.len||shnum * shent > data.len - shoff:
-  return _fail("invalid ELF64 section header table",shoff)
- st_hdr=shoff+shstr * shent;st_off=read_u64(p,st_hdr+24);st_sz=read_u64(p,st_hdr+32)
- if st_off > data.len||st_sz > data.len - st_off: return _fail("ELF64 .shstrtab out of bounds",st_off)
- text_off=0;text_sz=0;text_va=0;has_text=false
- for si..shnum:
-  sh=shoff+si * shent;nm=read_u32(p,sh)
-  if nm < st_sz&&_eq_cstr(p,st_off+nm,st_sz - nm,".text"):
-   if (read_u64(p,sh+8) & 6)!=6: return _fail("ELF64 .text missing ALLOC|EXEC flags",sh)
-   text_va=read_u64(p,sh+16);text_off=read_u64(p,sh+24);text_sz=read_u64(p,sh+32);has_text=true;break
- if !has_text||text_sz==0: return _fail("invalid or missing ELF64 .text section",text_off)
- if text_sz > 0xffffffff: return _fail("ELF64 .text exceeds 32-bit instruction-index capacity",text_off)
- if text_off > data.len||text_sz > data.len - text_off: return _fail("invalid or missing ELF64 .text section",text_off)
- if e_entry < text_va||e_entry - text_va>=text_sz: return _fail("ELF64 entry point outside .text",24)
- plt=verify_elf_dyn.check(data,62,text_off,text_sz,text_va)
+ t verify_elf_layout.Text
+ plt=verify_elf_layout.read(data,62,&t)
  if plt.err.len!=0: return _fail(plt.err,plt.off)
- _verify_x64_text(data,text_off,text_sz,text_va,e_entry-text_va,false,0,0,plt)
+ _verify_x64_text(data,t.off,t.size,t.va,t.entry,false,0,0,plt)
 
 /// Independently verifies a PE32+ x86-64 (`x86_64-windows`) binary from raw artifact bytes.
 verify_pe(data str) McVerifyRes uses alloc mem:

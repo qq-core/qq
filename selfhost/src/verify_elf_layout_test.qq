@@ -1,0 +1,84 @@
+import std/bytes: read_u64_le,write_u32_le,write_u64_le
+import elf64: BASE_VA,EM_X86_64,EM_AARCH64,PAGE_X64,PAGE_A64,emit_elf64
+import rv64_rt: EM_RISCV
+
+// Enter the second of two return instructions. Include initialized data
+// and BSS so the linker exercises both writable segment layouts.
+_image(machine uint,data str="") Buf uses alloc mem:
+ use text=str.buf_with_cap(8)
+ for _i..2:
+  if machine==EM_X86_64: text.push_byte(0xc3)
+  elif machine==EM_AARCH64: bytes.push_u32_le(&text,0xd65f03c0)
+  else: bytes.push_u32_le(&text,rv_common.RET_W as uint)
+ page=if machine==EM_AARCH64: PAGE_A64 else: PAGE_X64
+ emit_elf64(machine,BASE_VA,page,text.len/2,text.as_str(),"ro",data,page+1)
+
+_ok(b const *Buf) bool uses alloc mem:
+ s=b.as_str()
+ match bytes.read_u16_le(s,18):
+  EM_X86_64: verify_mc_x64.verify_elf64(s).ok
+  EM_AARCH64: verify_mc_a64.verify_elf64(s).ok
+  _: verify_mc_rv64.verify_elf64(s).ok
+
+test "ELF64 executable load and text agree on file offset and address":
+ for machine in [EM_X86_64,EM_AARCH64,EM_RISCV]:
+  use b=_image(machine)
+  assert(_ok(&b))
+  write_u64_le(b[..],64+16,BASE_VA+PAGE_A64)
+  assert(!_ok(&b))
+
+test "ELF64 page permissions separate text, writable data and stack":
+ for machine in [EM_X86_64,EM_AARCH64,EM_RISCV]:
+  use b=_image(machine,"data")
+  assert(_ok(&b))
+  for i..3:
+   h=64+56*i
+   write_u32_le(b[..],h+4,7)
+   assert(!_ok(&b))
+   write_u32_le(b[..],h+4,if i==0: 5 else: 6)
+  write_u64_le(b[..],64+56+16,BASE_VA)
+  assert(!_ok(&b))
+
+test "ELF64 executable sections must have one text owner":
+ use b=_image(EM_AARCH64)
+ sh=read_u64_le(b.as_str(),40)
+ ro=sh+2*64
+ write_u64_le(b[..],ro+8,6)
+ assert(!_ok(&b))
+ write_u32_le(b[..],ro,1)
+ assert(!_ok(&b))
+
+test "ELF64 file and memory extents cover all of text":
+ use b=_image(EM_X86_64)
+ sh=read_u64_le(b.as_str(),40)
+ text=read_u64_le(b.as_str(),sh+64+24)
+ write_u64_le(b[..],64+32,text+1)
+ write_u64_le(b[..],64+40,text+1)
+ assert(!_ok(&b))
+ write_u64_le(b[..],64+32,b.len+1)
+ write_u64_le(b[..],64+40,b.len+1)
+ assert(!_ok(&b))
+
+test "ELF64 writable pages respect target alignment":
+ use b=_image(EM_RISCV,"data")
+ write_u64_le(b[..],64+56+8,PAGE_X64+1)
+ assert(!_ok(&b))
+ write_u64_le(b[..],64+56+8,PAGE_X64)
+ write_u64_le(b[..],64+56+48,3)
+ assert(!_ok(&b))
+
+test "static ELF64 requires writable data and a non-executable stack":
+ for machine in [EM_X86_64,EM_AARCH64,EM_RISCV]:
+  use b=_image(machine)
+  for n in [1,2]:
+   bytes.write_u16_le(b[..],56,n)
+   assert(!_ok(&b))
+
+test "AArch64 ELF64 loads use the target page size":
+ use b=_image(EM_AARCH64,"data")
+ for i..2:
+  at=64+56*i+48
+  write_u64_le(b[..],at,PAGE_X64)
+  assert(!_ok(&b))
+  write_u64_le(b[..],at,PAGE_A64)
+ assert(_ok(&b))
