@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from functools import partial
 import gzip
+import os
 import subprocess
 from threading import Timer
 
@@ -44,12 +45,20 @@ def _hash(command, folder, *, windows=False):
         hashes.create_edge(tree)
     destination = folder / "manifest"
 
-    def publish(root, workers, mode, expected, status=0, stderr=b""):
-        if destination.exists():
-            destination.write_bytes(b"original")
-        before = set(folder.iterdir()) | {destination}
+    def unchanged(path, previous):
+        current = path.lstat()
+        return (os.path.samestat(previous, current) and current.st_mode == previous.st_mode
+                and current.st_nlink == 1 and path.read_bytes() == b"original")
+
+    def publish(root, workers, mode, expected=None, *, status=0, stderr=b""):
+        before = set(folder.iterdir())
+        previous = hashes.seed_manifest(destination, b"original") if destination in before else None
         _run(command, folder, root, destination.name, workers, mode, quiet=True, status=status, stderr=stderr)
-        if set(folder.iterdir()) != before or destination.read_bytes() != expected:
+        if status:
+            valid = unchanged(destination, previous)
+        else:
+            valid = hashes.manifest_matches(destination, expected, previous, check_mode=not windows)
+        if not valid or set(folder.iterdir()) != before | {destination}:
             raise ValueError(f"wrong manifest or leftover file for {root} {workers} {mode}")
 
     expected = hashes.reference(tree)[0]
@@ -58,14 +67,26 @@ def _hash(command, folder, *, windows=False):
         for workers in ("1", "4"):
             publish("tree", workers, mode, expected)
     for sparse in ("empty-dir", "a"):
+        if not windows:
+            # Replace each link without writing through it to the previous manifest.
+            alias = destination.rename(folder / "previous")
+            original = alias.lstat()
+            if sparse == "empty-dir":
+                destination.symlink_to(alias.name)
+            else:
+                os.link(alias, destination)
         publish("tree/" + sparse, "4", "--no-fsync", hashes.reference(tree / sparse)[0])
-    publish("tree", "1", "--sync", b"original", status=2)
+        if not windows:
+            if not unchanged(alias, original):
+                raise ValueError(f"hash overwrote the linked manifest for {sparse}")
+            alias.unlink()
+    publish("tree", "1", "--sync", status=2)
     if windows:
         # Without a pinned directory sync handle, durable publication must fail before staging.
-        publish("tree", "4", "--durable", b"original", status=1, stderr=hashes.PUBLISH_ERROR)
+        publish("tree", "4", "--durable", status=1, stderr=hashes.PUBLISH_ERROR)
     else:
         (folder / "root-link").symlink_to("tree", target_is_directory=True)
-        publish("root-link///", "1", "--no-fsync", b"original", status=1, stderr=hashes.PUBLISH_ERROR)
+        publish("root-link///", "1", "--no-fsync", status=1, stderr=hashes.PUBLISH_ERROR)
         hashes.check_batch_publication(folder, command, modes, mismatch=OutputMismatch)
 
 

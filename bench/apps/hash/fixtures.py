@@ -26,9 +26,9 @@ def seed_manifest(path, data):
     return path.lstat()
 
 
-def manifest_matches(path, expected, previous=None):
+def manifest_matches(path, expected, previous=None, *, check_mode=True):
     current = path.lstat()
-    return (stat.S_ISREG(current.st_mode) and stat.S_IMODE(current.st_mode) == MANIFEST_MODE
+    return (stat.S_ISREG(current.st_mode) and (not check_mode or stat.S_IMODE(current.st_mode) == MANIFEST_MODE)
             and current.st_nlink == 1 and (previous is None or not os.path.samestat(previous, current))
             and path.read_bytes() == expected)
 
