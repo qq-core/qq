@@ -257,7 +257,7 @@ call_rt(g *AGen, rtid uint) uses alloc:
  if g.counters&&rtid in a64_rt.RT_ALLOC,a64_rt.RT_REALLOC: prof_a64.request(g,rtid)
  if rtid == a64_rt.RT_FS_AT: g.need_fs_at = true elif rtid == a64_rt.RT_REACTOR: g.need_reactor = true elif rtid == a64_rt.RT_CV_WAIT_TIMEOUT: g.need_cv_wait_timeout = true elif rtid in a64_rt.RT_SIGNAL_INSTALL,a64_rt.RT_SIGNAL_TAKE: g.need_signal = true else: g.rt_used |= (1 << rtid)
  i = g.a.reserve(); g.a.add_fix(FX_RT, i, rtid, 0, false)
-
+ if g.a.bt.active&&rtid in a64_rt.RT_ALLOC,a64_rt.RT_REALLOC: a64_trap.note_alloc(g,i)
 call_trap(g *AGen,code uint) uses alloc: a64_trap.call(g,code)
 
 emit_copy(g *AGen, dst, src, n uint) uses alloc:

@@ -5,7 +5,7 @@ import linux_slab.*
 import a64_asm.*; import a64_rt: emit_glob_addr; import a64_linux: svc
 import linux_abi.*
 
-_TRAP_OOM = 0x12
+pkg const TRAP_OOM=0x12
 _FUTEX_WAIT_PRIV = 128; _FUTEX_WAKE_PRIV = 129
 BINS_SZ = BINS
 MT_OFF_REL = BINS
@@ -146,6 +146,14 @@ _unlink(a *Asm, unlock uint=ast.NO) uses alloc:
  a.str_uoff(2, 3, 8, 0)
  a.cbz(2, 2); a.str_uoff(3, 2, 8, PREV_LINK)
 
+// Preserve the caller's LR when branching to the debug reporter.
+_oom(a *Asm,trap_pos uint) uses alloc:
+ if a.bt.oom:
+  i=a.reserve()
+  a.add_fix(FX_TRAP,i,0,0,true)
+ else:
+  a.movz(0,TRAP_OOM,0);a.b((trap_pos as int)-(a.pos() as int))
+
 /// Allocate a 16-byte aligned block, rounding zero up to one byte.
 emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading) uint uses alloc:
  p = a.pos()
@@ -206,7 +214,7 @@ emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading) uint use
  a.adds_imm(31, 0, 4095); j_oom1 = a.reserve()
  a.str_uoff(9, 0, 8, 0); a.add_imm(0, 0, 16); a.ret()
  a.patch_cc_here(j_hi, CC_MI); a.patch_cc_here(j_oom0, CC_HS); a.patch_cc_here(j_oom1, CC_HS)
- a.movz(0, _TRAP_OOM, 0); a.b((trap_pos as int) - (a.pos() as int))
+ _oom(a,trap_pos)
  a.bt.heap.add(elf64.ALLOC,p,a.pos())
 
 /// Keep retained slabs hot and return other blocks to their own slab.
@@ -237,6 +245,10 @@ emit_free(a *Asm,heap_off,lock_slow uint,threading Threading) uint uses alloc:
  a.sub_imm(0, 0, 16); a.mov_reg(1, 12); svc(a, SYS_MUNMAP); a.ret()
  a.bt.heap.add(elf64.FREE,p,a.pos())
 
+_realloc_alloc(a *Asm,pos uint) uses alloc:
+ if a.bt.oom: a64_trap.note_adapter_call(a,a.bt.heap.frames[a.bt.heap.n].size)
+ a.bl_pos(pos)
+
 /// `realloc(X0=ptr, X1=size) -> X0`: leaf in-place fast path for small fits, slab grow/shrink, `mremap` for large.
 emit_realloc(a *Asm, alloc_pos, free_pos, mm_pos, trap_pos uint) uint uses alloc:
  p = a.pos()
@@ -252,7 +264,7 @@ emit_realloc(a *Asm, alloc_pos, free_pos, mm_pos, trap_pos uint) uint uses alloc
  a.mov_reg(19, 0); a.mov_reg(20, 1); a.mov_reg(21, 9)
  a.cmp_imm(21, CLASSES); j_do_large = a.reserve()
  // Small -> larger (small or large): alloc, copy `16 << old_cls`, free old
- a.mov_reg(0, 20); a.bl_pos(alloc_pos); a.mov_reg(22, 0)
+ a.mov_reg(0,20);_realloc_alloc(a,alloc_pos);a.mov_reg(22,0)
  a.mov_reg(1, 19); a.movz(2, 16, 0); a.lslv(2, 2, 21); a.bl_pos(mm_pos)
  a.mov_reg(0, 19); a.bl_pos(free_pos)
  a.mov_reg(0, 22); j_done0 = a.reserve()
@@ -260,7 +272,7 @@ emit_realloc(a *Asm, alloc_pos, free_pos, mm_pos, trap_pos uint) uint uses alloc
  a.patch_cc_here(j_do_large, CC_HS)
  a.movz(9, 1, 1); a.cmp(20, 9); j_l2l = a.reserve()
  // Large -> small shrink: alloc small, copy `min(old_total - 16, new_size)`, munmap old
- a.mov_reg(0, 20); a.bl_pos(alloc_pos); a.mov_reg(22, 0)
+ a.mov_reg(0,20);_realloc_alloc(a,alloc_pos);a.mov_reg(22,0)
  a.sub_imm(2, 21, 16); a.cmp(2, 20); a.csel(2, 20, 2, CC_HI)
  a.mov_reg(1, 19); a.bl_pos(mm_pos)
  a.sub_imm(0, 19, 16); a.mov_reg(1, 21); svc(a, SYS_MUNMAP)
@@ -275,7 +287,7 @@ emit_realloc(a *Asm, alloc_pos, free_pos, mm_pos, trap_pos uint) uint uses alloc
  a.adds_imm(31, 0, 4095); j_fb = a.reserve()
  a.str_uoff(20, 0, 8, 0); a.add_imm(0, 0, 16); j_done2 = a.reserve()
  a.patch_cc_here(j_fb, CC_HS); a.cmp(20, 21); j_shrink = a.reserve()
- a.sub_imm(0, 20, 16); a.bl_pos(alloc_pos); a.mov_reg(22, 0)
+ a.sub_imm(0,20,16);_realloc_alloc(a,alloc_pos);a.mov_reg(22,0)
  a.mov_reg(1, 19); a.sub_imm(2, 21, 16); a.bl_pos(mm_pos)
  a.sub_imm(0, 19, 16); a.mov_reg(1, 21); svc(a, SYS_MUNMAP)
  a.mov_reg(0, 22); j_done3 = a.reserve()
@@ -287,5 +299,5 @@ emit_realloc(a *Asm, alloc_pos, free_pos, mm_pos, trap_pos uint) uint uses alloc
  a.patch_cbz_here(j_null, 0)
  a.mov_reg(0, 1); a.b((alloc_pos as int) - (a.pos() as int))
  a.patch_cc_here(j_hi, CC_MI)
- a.movz(0, _TRAP_OOM, 0); a.b((trap_pos as int) - (a.pos() as int))
+ _oom(a,trap_pos)
  a.bt.heap.add(elf64.REALLOC,p,a.pos())

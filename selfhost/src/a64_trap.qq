@@ -13,7 +13,7 @@ struct Location: fid, file, line, parent uint
 struct Check: where Location, kind, left, right uint
 
 pkg struct Debug:
- active,compact,bare,bounds,symbols bool
+ active,compact,bare,bounds,symbols,oom bool
  here Location
  leaves elf64.Leaves
  heap a64_cfi.Heap
@@ -50,6 +50,11 @@ pkg inline_push(g *AGen, fid uint) uses alloc:
 pkg note(bt *Debug, fixes *Vec<Fixup>, pc uint, code uint = 0, detail uint = 0) uses alloc:
  fixes.push(Fixup{SITE, pc, bt.sites.len, code * 4 + detail, false})
  bt.sites.push(bt.here)
+
+pkg note_alloc(g *AGen,i uint) uses alloc:
+ g.has_trap=true
+ g.a.bt.oom=true
+ note(&g.a.bt,&g.a.fixups,i,a64_linux_alloc.TRAP_OOM)
 
 pkg call(g *AGen,code uint) uses alloc:
  if g.a.bt.active {trap(g,code);return}
@@ -208,12 +213,18 @@ _handler(a *Asm,ro *Buf,table,fmt,wr,lookup,text_base uint) uint uses alloc:
  emit_ro_addr(a, 20, 0); emit_ro_addr(a, 21, table)
  a.mov_imm64(22,text_base+4)
  a.sub(0, LR, 22); a.bl_pos(lookup)
+ a.movz(24,interp_rt.BT_MAX,0)
  missing = a.reserve(); a.mov_reg(23, 0)
- a.ldr_uoff(9, 23, 4, 4); a.add(1, 20, 9)
+ // A framed realloc can reach alloc first. Only the source call has a header.
+ header=a.pos()
+ a.ldr_uoff(9,23,4,4)
+ caller=if a.bt.oom: a.reserve() else: NO
+ a.add(1,20,9)
  a.ldr_uoff(2, 1, 4, 0); a.add_imm(1, 1, 4); a.bl_pos(wr)
  if a.bt.bounds: _bounds(a, ro, fmt, wr)
- a.movz(24, interp_rt.BT_MAX, 0)
- frame = a.pos(); a.ldr_uoff(9, 23, 4, 8); a.add(27, 20, 9)
+ if a.bt.oom: a.patch_cbz_here(caller,9)
+ frame=if a.bt.oom: header else: a.pos()
+ a.ldr_uoff(9,23,4,8);a.add(27,20,9)
  part = a.pos(); a.ldr_uoff(2, 27, 4, 0); next = a.reserve(); limit = a.reserve()
  a.sub_imm(24, 24, 1); a.add_imm(1, 27, 4)
  a.add_imm(9, 2, 3); a.lsr_imm(9, 9, 2); a.add_lsl(27, 1, 9, 2)
@@ -231,6 +242,11 @@ _handler(a *Asm,ro *Buf,table,fmt,wr,lookup,text_base uint) uint uses alloc:
  a.patch_cc_here(invalid, CC_NE); a.patch_cbz_here(limit, 24)
  _literal(a, ro, "  ... (stack truncated)\n", wr)
  a.patch_cbz_here(root, 0); a.patch_cbz_here(missing, 0)
+ if a.bt.oom:
+  // Runtime helpers without a source record keep the compact diagnostic.
+  a.cmp_imm(24,interp_rt.BT_MAX);printed=a.reserve()
+  _literal(a,ro,"qq trap 0x12\n",wr)
+  a.patch_cc_here(printed,CC_NE)
  a.movz(0, 1, 0); svc(a, SYS_EXIT_GROUP); a.brk(0)
  p
 
