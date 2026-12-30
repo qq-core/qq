@@ -1,10 +1,9 @@
 /// Atomics, locks, condvar, sync primitives, MPMC `Chan<T>`, threads, and `Pool`.
 
-import std/vec;import std/sync_pool;import std/mem;import std/cell;import std/_core_unsafe as raw;import std/_sync_close as gate
-
+import std/vec;import std/sync_pool;import std/mem;import std/cell
+import std/_core_unsafe as raw;import std/_sync_close as gate
 const _CLOSED_BIT=raw.CLOSED
-const _POOL_DRAINED_BIT=0x4000_0000_0000_0000
-const _POOL_VALID_BIT=0x1000_0000_0000_0000
+const _POOL_DRAINED_BIT=0x4000_0000_0000_0000;const _POOL_VALID_BIT=0x1000_0000_0000_0000
 const _POOL_REFS=0x0fff_ffff_ffff_ffff
 const _NO_MASK=0xffff_ffff_ffff_ffff
 _aload(p *uint) uint uses sync: trust {atomic_load(p)}
@@ -39,7 +38,6 @@ spinlock() SpinLock: SpinLock{state=atomic(0)}
 SpinLock.lock() uses sync {while state.xchg(1)!=0 {while state.load()!=0: _=0}}
 /// Releases the lock so another caller can acquire it.
 SpinLock.unlock() uses sync: state.store(0)
-
 struct Once: state Atomic
 /// Creates a one-time initialization guard in its initial state.
 once() Once: Once{state=atomic(0)}
@@ -49,7 +47,6 @@ Once.begin() bool uses sync:
  false
 /// Marks initialization complete. Call this after `begin()` returns true.
 Once.finish() uses sync: state.store(2)
-
 struct Cancel: v Atomic
 /// Creates a cancellation flag that starts clear.
 cancel() Cancel: Cancel{v=atomic(0)}
@@ -91,7 +88,8 @@ Cond.wait_timeout(m *Mutex,timeout_ms uint) bool uses mem sync: _park_timeout(m,
 /// Waits up to `timeout_ms` from call entry and reacquires the guarded mutex before returning.
 /// Returns false only when the deadline expires. Spurious wakes return true, so recheck the predicate in a loop.
 /// A zero timeout returns false without releasing the mutex. Timed waits require an OS synchronization runtime.
-/// Interpreters limit waits to ten seconds. Guest signaling requires Selfhost. WebAssembly and freestanding targets do not support timed waits.
+/// Interpreters limit waits to ten seconds. Guest signaling requires Selfhost.
+/// WebAssembly and freestanding targets do not support timed waits.
 Cond.park_timeout(g const *MutexGuard,timeout_ms uint) bool uses sync: _park_timeout(g._locked(),timeout_ms)
 Cond._park_timeout(m const *Mutex,timeout_ms uint) bool uses sync:
  assert(h!=0&&m.h!=0)
@@ -117,22 +115,20 @@ RwWriteGuard.close() uses sync: if (rw as uint)!=0 {trust {rw.wunlock()};rw=raw.
 /// Creates a reader-writer lock that gives waiting writers priority over new readers.
 rwlock() RwLock uses alloc sync: RwLock{mu=mutex() cv=cond()}
 /// Acquires a read lock after active and waiting writers have cleared.
-RwLock.rlock() uses mem sync {
- mu.acquire()
+RwLock.rlock() uses mem sync {mu.acquire()
  if writing||writers_wait>0 {readers_wait++;while writing||writers_wait>0: cv.park_locked(&mu);readers_wait--}
- readers++;mu.release()
-}
+ readers++;mu.release()}
 /// Releases a read lock owned by the caller. The last reader wakes waiting writers.
-RwLock.runlock() uses mem sync {
- mu.acquire();if readers>0 {readers--;if readers==0&&writers_wait>0: cv.broadcast()};mu.release()
-}
+RwLock.runlock() uses mem sync {mu.acquire()
+ if readers>0 {readers--;if readers==0&&writers_wait>0: cv.broadcast()}
+ mu.release()}
 /// Waits for the active writer and all readers to leave, then takes exclusive access.
 RwLock.wlock() uses mem sync {
  mu.acquire();writers_wait++;while writing||readers>0: cv.park_locked(&mu)
- writers_wait--;writing=true;mu.release()
-}
+ writers_wait--;writing=true;mu.release()}
 /// Releases the caller's exclusive lock and wakes waiting readers and writers.
-RwLock.wunlock() uses mem sync {mu.acquire();writing=false;if writers_wait>0||readers_wait>0: cv.broadcast();mu.release()}
+RwLock.wunlock() uses mem sync {mu.acquire();writing=false
+ if writers_wait>0||readers_wait>0: cv.broadcast();mu.release()}
 /// Acquires a read lock and returns a guard that releases it on scope exit.
 RwLock.rguard() RwReadGuard uses sync {trust {rlock()};RwReadGuard{rw=self}}
 /// Acquires a write lock and returns a guard that releases it on scope exit.
@@ -146,21 +142,22 @@ SemGuard.close() uses sync: if (sem as uint)!=0 {sem.release();sem=raw.empty<Sem
 /// Creates a semaphore with `n` available permits.
 semaphore(n uint) Semaphore uses alloc sync: Semaphore{mu=mutex() cv=cond() permits=n}
 /// Waits until a permit is available and takes it.
-Semaphore.acquire() uses sync {
- mu.acquire();if permits==0 {waiters++;while permits==0: cv.park_locked(&mu);waiters--}
- permits--;mu.release()
-}
+Semaphore.acquire() uses sync {mu.acquire()
+ if permits==0 {waiters++;while permits==0: cv.park_locked(&mu);waiters--}
+ permits--;mu.release()}
 /// Takes one permit if available and returns false if none are available.
-Semaphore.try_acquire() bool uses sync {mu.acquire();if permits==0 {mu.release();return false};permits--;mu.release();true}
+Semaphore.try_acquire() bool uses sync {mu.acquire();if permits==0 {mu.release();return false}
+ permits--;mu.release();true}
 /// Returns one permit, saturating at the maximum `uint`, and signals a waiter if present.
-Semaphore.release() uses sync {mu.acquire();if permits<_NO_MASK: permits++;if waiters>0: cv.signal();mu.release()}
+Semaphore.release() uses sync {mu.acquire();if permits<_NO_MASK: permits++
+ if waiters>0: cv.signal();mu.release()}
 /// Returns a snapshot of the number of available permits.
-Semaphore.available() uint uses sync {mu.acquire();n=permits;mu.release();n}
+Semaphore.available() uint uses sync {mu.acquire();n=permits
+ mu.release();n}
 /// Acquires a permit and returns a guard that gives it back on scope exit.
 Semaphore.guard() SemGuard uses sync {acquire();SemGuard{sem=self}}
 /// Frees the semaphore's synchronization objects after all users have finished.
 Semaphore.close() uses alloc sync {cv.close();mu.close()}
-
 struct WaitGroup: mu Mutex,cv Cond,count,waiters uint,ops,closing Atomic
 /// Creates a wait group with no outstanding work.
 waitgroup() WaitGroup uses alloc sync: WaitGroup{mu=mutex() cv=cond() ops=atomic(0) closing=atomic(0)}
@@ -192,7 +189,6 @@ WaitGroup.close() uses alloc sync:
  raw.seal(&ops._v)
  gate.drain(&ops,&mu,&cv)
  gate.finish_locked(&closing,&mu,&cv)
-
 struct Barrier: mu Mutex,cv Cond,n,count,gen,waiters uint,ops,closing Atomic
 /// Creates a reusable barrier for `n` participants. Zero counts as one.
 barrier(n uint) Barrier uses alloc sync: Barrier{
@@ -343,14 +339,16 @@ Chan<T>.recv() ?T uses sync: _recv(true)
 Chan<T>.shutdown() uses sync:
  if !raw.enter(&ops._v): return
  defer: gate.leave(&ops,&mu,&not_full)
- raw.seal(&tail._v);mu.acquire();not_empty.broadcast();not_full.broadcast();mu.release()
+ raw.seal(&tail._v);mu.acquire()
+ not_empty.broadcast();not_full.broadcast();mu.release()
 /// The teardown owner drains operations and drops unread values. Other close calls can return during value cleanup.
 Chan<T>.close() uses alloc sync:
  if !_begin_close(&closing,&mu): return
  raw.seal(&ops._v);raw.seal(&tail._v)
  mu.acquire();not_empty.broadcast();not_full.broadcast()
  gate.drain(&ops,&mu,&not_full)
- slab,first,last,capacity,ring_mask=if T.has_close: (slots,head.load(),tail.load()&(~_CLOSED_BIT),cap,mask) else: (slots,uint(0),uint(0),uint(0),uint(0))
+ slab,first,last,capacity,ring_mask=if T.has_close: (slots,head.load(),tail.load()&(~_CLOSED_BIT),cap,mask)
+ else: (slots,uint(0),uint(0),uint(0),uint(0))
  raw.clear(&slots)
  not_empty.close();gate.finish_locked(&closing,&mu,&not_full)
  if T.has_close:
@@ -417,11 +415,13 @@ Pool.wake_all() uses sync:
 Pool.wait_flag(flag *Atomic,want uint,wait_set *Atomic) uses sync:
  p,ok=enter_state()
  if !ok {wait_set.store(1);sync_pool.poll_word(flag,_NO_MASK,want);return}
- p.pmu.acquire();_=p.waiters.inc();wait_set.store(1);poll=false
+ p.pmu.acquire();_=p.waiters.inc()
+ wait_set.store(1);poll=false
  while flag.load()!=want:
   if (_life.load()&_CLOSED_BIT)!=0 {poll=true;break}
   p._wait_cv()
- _=p.waiters.dec();p._wake_locked();p.pmu.release();leave_state()
+ _=p.waiters.dec();p._wake_locked()
+ p.pmu.release();leave_state()
  if poll: sync_pool.poll_word(flag,_NO_MASK,want)
 /// Queues `f(arg)`, waiting for space. Returns false if the pool is closing.
 Pool.submit(f fn(uint),arg uint) bool uses mem sync:

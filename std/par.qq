@@ -89,7 +89,6 @@ LockGuard<T>.get() T {assert((mu as uint)!=0);*ptr}
 LockGuard<T>.set(v T) {assert((mu as uint)!=0);_replace(ptr,v)}
 /// Release the lock and invalidate pointers borrowed through this guard.
 LockGuard<T>.close() uses sync: if (mu as uint)!=0 {mu.release();trust {mu=0 as *sync.Mutex;ptr=0 as *T}}
-
 /// Data-carrying mutex.
 struct Locked<T>: mu sync.Mutex,val T
 /// Move v into a new mutex-protected slot.
@@ -97,12 +96,14 @@ locked<T>(v T) Locked<T> uses alloc sync: Locked<T>{mu=sync.mutex() val=v}
 /// Acquire the mutex and return a guard that unlocks it on close or scope exit.
 Locked<T>.lock() LockGuard<T> uses sync {mu.acquire();LockGuard<T>{mu=&mu ptr=&val}}
 /// Read a copy under the lock. For owning values, use `as_mut()` on a named guard.
-Locked<T>.get() T uses sync {mu.acquire();out=val;mu.release();out}
+Locked<T>.get() T uses sync {mu.acquire();out=val
+ mu.release();out}
 _exchange<T>(slot *T,v T) T: trust {t=load(slot);*slot=v;t}
 /// Install v under the lock, then drop the old value after unlocking.
 Locked<T>.set(v T) uses sync {if T.has_close {old=swap(v)} else {mu.acquire();val=v;mu.release()}}
 /// Replace the value under the lock and return ownership of the old value.
-Locked<T>.swap(v T) T uses sync {mu.acquire();old=_exchange(&val,v);mu.release();old}
+Locked<T>.swap(v T) T uses sync {mu.acquire();old=_exchange(&val,v)
+ mu.release();old}
 /// Drop the protected value and release the mutex resources.
 Locked<T>.close() uses alloc sync {trust {mh=atomic_xchg(&mu.h,0);if mh==0: return;mutex_free(mh)}
  if T.has_close: drop_val(&val)}
@@ -144,7 +145,8 @@ SharedLock<T>.clone() SharedLock<T> uses sync {assert((p as uint)!=0);prev=p.rc.
 /// Lock even through a `const` handle. A closed handle panics. Closing the guard unlocks without waking waiters.
 SharedLock<T>.lock() LockGuard<T> uses sync {assert((p as uint)!=0);p.mu.acquire();LockGuard<T>{mu=&p.mu ptr=&p.val}}
 /// Read a copy under the shared lock. For owning values, use `as_mut()` on a named guard.
-SharedLock<T>.get() T uses sync {assert((p as uint)!=0);p.mu.acquire();out=p.val;p.mu.release();out}
+SharedLock<T>.get() T uses sync {assert((p as uint)!=0);p.mu.acquire()
+ out=p.val;p.mu.release();out}
 /// Replace the shared value under the lock and drop the old value after unlocking.
 SharedLock<T>.set(v T) uses sync:
  assert((p as uint)!=0);p.mu.acquire()
@@ -153,11 +155,13 @@ SharedLock<T>.set(v T) uses sync:
 /// Lock the shared value for a read-only callback without waking waiters.
 SharedLock<T>.with<R>(f Fn(const *T) R uses alloc io net sync) R uses sync ..f:
  assert((p as uint)!=0)
- p.mu.acquire();out=f((&p.val) as const *T);p.mu.release();out
+ p.mu.acquire();out=f((&p.val) as const *T)
+ p.mu.release();out
 /// Lock the shared value, run `f(&val)` while holding the lock, unlock, and return its result.
 SharedLock<T>.with_mut<R>(f Fn(*T) R uses alloc io net sync) R uses sync ..f:
  assert((p as uint)!=0)
- p.mu.acquire();out=f(&p.val);p.cv.wake_all_if_live();p.mu.release();out
+ p.mu.acquire();out=f(&p.val)
+ p.cv.wake_all_if_live();p.mu.release();out
 /// Run `f` under the lock and wake waiters. To move in an owned value, use a named `lock()` guard and `as_mut()`.
 SharedLock<T>.mutate(f Fn(*T) uses alloc io net sync) uses sync ..f {assert((p as uint)!=0);p.mu.acquire()
  f(&p.val);p.cv.wake_all_if_live();p.mu.release()}
@@ -214,7 +218,6 @@ ReadGuard<T>.close() uses alloc sync:
 /// Release the writer and its share of the value.
 WriteGuard<T>.close() uses alloc sync:
  if (_h.p as uint)!=0 {trust {_h.as_ref()._gate.as_ptr().wunlock()};_h.close()}
-
 struct OsBox<T>: rc uint,mu sync.Mutex,cv sync.Cond,state,waiters,wake_gen uint,val mem.Uninit<T>
 /// Ref-counted single-value cross-thread promise/future.
 struct OneShot<T>: p *OsBox<T>
@@ -223,10 +226,12 @@ oneshot<T>() OneShot<T> uses alloc sync: trust {b=alloc(OsBox<T>.size) as *OsBox
  b.mu=sync.mutex();b.cv=sync.cond();b.state=0;b.waiters=0;b.wake_gen=0;OneShot<T>{p=b}}
 /// Add a handle to the same promise. A sent value can be taken only once.
 OneShot<T>.clone() OneShot<T> uses sync {assert((p as uint)!=0);p.mu.acquire()
- if p.rc>=0x7fff_ffff_ffff_ffff {p.mu.release();assert(false)};p.rc++;p.mu.release();OneShot<T>{=p}}
+ if p.rc>=0x7fff_ffff_ffff_ffff {p.mu.release();assert(false)}
+ p.rc++;p.mu.release();OneShot<T>{=p}}
 /// Store v and wake waiters if pending. Otherwise drop v and return false.
 OneShot<T>.send(v T) bool uses sync {assert((p as uint)!=0);p.mu.acquire()
- if p.state==0 {p.val.write(v);p.state=1;if p.waiters>0: p.cv.broadcast();p.mu.release();return true}
+ if p.state==0 {p.val.write(v);p.state=1;if p.waiters>0: p.cv.broadcast()
+  p.mu.release();return true}
  p.mu.release();false}
 /// Cancel a pending promise and wake all waiters. A sent value stays available.
 OneShot<T>.cancel() uses sync {assert((p as uint)!=0);p.mu.acquire()
@@ -240,13 +245,17 @@ OneShot<T>.recv() ?T uses sync:
   if p.waiters>=p.rc {p.wake_gen++;if p.waiters>1: p.cv.broadcast()}
   else {g=p.wake_gen;while p.state==0&&p.wake_gen==g: p.cv.park_locked(&p.mu)}
   p.waiters--
- if p.state==1 {out=p.val.take_live();p.state=3;p.mu.release();return out}
+ if p.state==1 {out=p.val.take_live();p.state=3
+  p.mu.release();return out}
  p.mu.release()
  none
 /// Take the value if available, otherwise return none without waiting for a send.
 OneShot<T>.try_recv() ?T uses sync:
  assert((p as uint)!=0)
- p.mu.acquire();if p.state==1 {out=p.val.take_live();p.state=3;p.mu.release();return out};p.mu.release()
+ p.mu.acquire()
+ if p.state==1 {out=p.val.take_live();p.state=3
+  p.mu.release();return out}
+ p.mu.release()
  none
 /// Release this handle. The last handle drops any unread value.
 OneShot<T>.close() uses alloc sync:

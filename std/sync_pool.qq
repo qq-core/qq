@@ -107,7 +107,8 @@ pkg run(p *PoolState,n,workers uint,f fn(uint,uint,uint),ctx uint) uses mem sync
  nchunks=(n-1)/chunk+1;sub=nw-1
  st=ParState{next=atomic(0) helpers=atomic(0) =n =chunk =nchunks =ctx rem_claims=sub =f}
  arg=(&st) as uint
- p.pmu.acquire();st.link=p.par_head;p.par_head=arg;p.pmu.release()
+ p.pmu.acquire();st.link=p.par_head
+ p.par_head=arg;p.pmu.release()
  _=p.pending.add(sub)
  pu=p as uint;pushed=0
  while pushed<sub:
