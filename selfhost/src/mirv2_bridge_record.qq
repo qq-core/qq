@@ -3,38 +3,46 @@ import ast.*
 import tys.*
 import mir2/ir
 import mir2/types
-import mir2/storage: AGGREGATE_BASE
+import mir2/storage: AGGREGATE_BASE,Storage
 import mirv2_bridge: Builder,NominalStorage
 import mirv2_bridge_expr: scalar,location
 
 pkg storage_type(b *Builder,ty uint) ?uint uses alloc mem:
+ _value(b.sm,b.layouts,&b.storage_types,ty)
+
+// A standalone element gets its own nominal types, including its nested fields.
+pkg element_type(sm *Sema,layouts *Storage,ty uint) ?uint uses alloc mem:
+ use known=vec.new<NominalStorage>()
+ _value(sm,layouts,&known,ty)
+
+_value(sm *Sema,layouts ?*Storage,known *Vec<NominalStorage>,ty uint) ?uint uses alloc mem:
  code=scalar(ty)
  if code!=types.VOID: return code as uint
- if b.layouts==none||ty>=b.sm.tys.len: return none
- t=b.sm.tys[ty]
+ table=layouts else: return none
+ if ty>=sm.tys.len: return none
+ t=sm.tys[ty]
  if !(t.kind in K_STRUCT,K_ARRAY,K_OPT): return none
- for seen in b.storage_types:
+ for seen in known:
   if seen.source==ty: return seen.layout
  tag uint
  if t.kind==K_OPT:
   inner=scalar(t.a)
   if inner==types.VOID: return none
-  layouts=b.layouts else: return none
-  tag=layouts.optional(inner) else: return none
- else: tag=if t.kind==K_ARRAY: mirv2_bridge_array.layout(b,t) else: _record(b,ty,t.a) else: return none
- b.storage_types.push(NominalStorage{source=ty layout=tag})
+  tag=table.optional(inner) else: return none
+ elif t.kind==K_ARRAY:
+  element=_value(sm,table,known,t.a) else: return none
+  tag=table.array(element,t.b) else: return none
+ else:
+  info=sm.structs[t.a]
+  if info.is_opaque||info.is_packed||info.f_n==0||scfg_ir.is_move_ty(sm,ty): return none
+  if drop_plan.explicit_close(sm,ty): return none
+  use fields=vec.with_cap<uint>(info.f_n)
+  for i in 0..info.f_n:
+   field=_value(sm,table,known,sm.sfields[info.f_s+i].ty) else: return none
+   fields.push(field)
+  tag=table.record(fields[..]) else: return none
+ known.push(NominalStorage{source=ty layout=tag})
  tag
-
-_record(b *Builder,ty,sid uint) ?uint uses alloc mem:
- info=b.sm.structs[sid]
- if info.is_opaque||info.is_packed||info.f_n==0||scfg_ir.is_move_ty(b.sm,ty): return none
- if drop_plan.explicit_close(b.sm,ty): return none
- use fields=vec.with_cap<uint>(info.f_n)
- for i in 0..info.f_n:
-  field=storage_type(b,b.sm.sfields[info.f_s+i].ty) else: return none
-  fields.push(field)
- layouts=b.layouts else: return none
- layouts.record(fields[..])
 
 _plain(b *Builder,eid uint) bool:
  !b.sm.einfo[eid].fallible&&!drop_plan.has_temp(b.sm,eid)&&drop_plan.expr_acts(b.sm,eid).1==0

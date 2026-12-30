@@ -1,0 +1,59 @@
+import ast
+import lex
+import prs
+import chk
+import mir2/storage
+import mir2/types
+
+test "a vector borrow keeps the index site through a single unchanged forward":
+ for outer in ["&self[i]","ref_mut(i)","ref_mut(i+1)"]:
+  for inner in ["i","i+1"]:
+   use src=str.buf_new()
+   src.push(r"struct Vec<T>: ptr *T,len,cap uint
+Vec<T>.ref_mut(i uint) *T: &self[")
+   src.push(inner)
+   src.push(r"]
+Vec<T>.ref(i uint) const *T: ")
+   src.push(outer)
+   src.push(r"
+struct A: x uint
+struct B: x uint
+struct Row: left A,right B,again A
+
+main() uses io:
+ xs=Vec<Row>{}
+ print_u(xs.ref(0).left.x)
+")
+   direct=outer=="&self[i]"
+   _check(src.as_str(),if direct: 3 elif outer=="ref_mut(i)"&&inner=="i": 2 else: 0)
+
+_check(src str,line uint) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="vec.qq" sdk_name="std/vec.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ mid=prs.parse_module(&ctx,"vec",0,tokens)
+ ctx.mods[mid].is_std=true
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ for fid in 0..sm.fns.len:
+  f=sm.fns[fid]
+  if f.name!="ref"||f.recv==ast.NO: continue
+  elem=sm.elem_ty(f.ret)
+  if line==2:
+   for prefix in [false,true]:
+    use layouts=storage.Storage{}
+    if prefix: assert(layouts.array(types.U64,2)!=none)
+    assert(_distinct(&sm,&layouts,elem))
+  id=mirv2_bridge_borrow.index_id(&sm,fid,elem)
+  if ix=id: assert(line!=0&&ctx.exprs[ix].kind==ast.EK_INDEX&&ctx.exprs[ix].line==line)
+  else: assert(line==0)
+  return
+ assert(false)
+
+_distinct(sm *tys.Sema,layouts *storage.Storage,elem uint) bool uses alloc mem:
+ row=mirv2_bridge_record.element_type(sm,layouts,elem) else: return false
+ left=layouts.field(row,0) else: return false
+ right=layouts.field(row,1) else: return false
+ if left==right||layouts.field(row,2)!=left: return false
+ layouts.field(left,0)==(types.U64 as uint)&&layouts.field(right,0)==(types.U64 as uint)

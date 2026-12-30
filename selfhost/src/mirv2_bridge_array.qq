@@ -8,11 +8,6 @@ import mirv2_bridge_expr: location,scalar
 import mirv2_bridge_logic
 import mir2/signatures: VIEW_SHARED
 
-pkg layout(b *Builder,t Ty) ?uint uses alloc mem:
- element=mirv2_bridge_record.storage_type(b,t.a) else: return none
- layouts=b.layouts else: return none
- layouts.array(element,t.b)
-
 pkg index_place(b *Builder,base,element,index uint,loc ir.SourceLoc) uint uses alloc:
  src=b.m.code[base]
  if src.op in ir.VIEW_ARG,ir.VIEW_RANGE:

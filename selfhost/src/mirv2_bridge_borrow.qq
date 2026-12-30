@@ -68,3 +68,33 @@ pkg read(b *Builder,eid,ty uint,loc ir.SourceLoc) ?uint uses alloc:
  ordinal=_formal(b,eid,ty) else return none
  place=b.m.arg_place(ordinal,ty)
  b.m.add(ir.Inst{op=ir.LOAD ty=ty as byte x=place =loc})
+
+_index_arg(sm *Sema,id uint) bool: bk_util.is_local(sm,id,0)&&sm.einfo[id].ty==T_U64
+
+_accessor_body(sm *Sema,fid uint) ?uint:
+ f=sm.fns[fid]
+ if f.body_n!=1||f.is_priv||f.fallible||f.par_n!=1||sm.fparams[f.par_s].ty!=T_U64: return none
+ if (f.inf_eff|f.decl_eff)!=0||!mirv2_bridge_calls.eligible(sm,fid,false,method=true): return none
+ st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
+ if st.kind!=SK_EXPR: return none
+ st.a
+
+// The caller checks the vector receiver and element type. Keep the original
+// bounds check site even when ref forwards its argument to ref_mut.
+pkg index_id(sm *Sema,fid,elem uint) ?uint:
+ id=_accessor_body(sm,fid) else: return none
+ ex=sm.ctx.exprs[id]
+ if ex.kind==EK_CALL:
+  if ex.ival!=1||sm.ctx.exprs[ex.a].kind!=EK_IDENT||!_index_arg(sm,sm.ctx.cargs[ex.d].val): return none
+  method=sm.einfo[ex.a]
+  if method.rk!=RK_METHOD||method.r2!=1||method.r1>=sm.fns.len: return none
+  inner=sm.fns[method.r1]
+  if inner.name!="ref_mut"||inner.recv!=sm.fns[fid].recv||inner.module!=sm.fns[fid].module: return none
+  if !sm.is_ptr(inner.ret)||sm.elem_ty(inner.ret)!=elem: return none
+  id=_accessor_body(sm,method.r1) else: return none
+ addr=sm.ctx.exprs[id]
+ if addr.kind!=EK_ADDROF: return none
+ ix=sm.ctx.exprs[addr.a]
+ if ix.kind!=EK_INDEX||ix.flag||sm.einfo[addr.a].ty!=elem||!_index_arg(sm,ix.b): return none
+ if sm.ctx.exprs[ix.a].kind!=EK_IDENT||sm.einfo[ix.a].rk!=RK_SELF: return none
+ addr.a
