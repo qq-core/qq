@@ -402,7 +402,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
   slot=if docs.len>0&&(count==0||(!cur.in_std&&(cur.pkg_idx==NO||opened.live(&ps,cur.pkg_idx)))):
    opened.find(logical,canon)
   else: NO
-  src=if generated: load_test_source.copy(test_source ??"") else: load_overlay.read(np,edits,docs,slot,budget) !limit:
+  src=if generated: load_overlay.copy(test_source ??"") else: load_overlay.read(np,edits,docs,slot,budget) !limit:
    ok=_load_failure(ctx,join2(&lsp,"qqc: editor analysis limit exceeded: ",np),probe)
    break
   !_:

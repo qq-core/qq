@@ -81,13 +81,19 @@ _select(sm *tys.Sema,filter str,cases *Vec<uint>) bool uses alloc:
   sm.fns[i].is_test=false
  named
 
+// A generated root keeps the original import path and diagnostic locations without inheriting SDK identity.
+_load_example(ctx *Ctx,path,text str) bool uses alloc mem io:
+ use files=vec.with_cap<str>(1)
+ files.push(path)
+ load.load_edits(ctx,&files,[],true,text)
+
 _example(rep *Report,og Origin,fl const *main.Flags) uses alloc mem io sync net:
  if og.block.closing.line==0:
   rep.issue(og.path,og.block.opening,"unclosed qq test fence")
   return
  ctx=ctx_new(); defer cli_aux.close_ctx_srcs(&ctx)
  ctx.quiet=true
- if !load_test_source.load_example(&ctx,og.path,og.block.source.as_str()):
+ if !_load_example(&ctx,og.path,og.block.source.as_str()):
   _diagnostics(og,&ctx)
   rep.result(og.path,"<parse>",false)
   return
@@ -119,13 +125,21 @@ _example(rep *Report,og Origin,fl const *main.Flags) uses alloc mem io sync net:
    detail.push(" at "); _location(&detail,site)
   rep.result(og.path,sm.fns[id].name,ok,detail.as_str())
 
+_read_original(path str,win bool) Buf!read uses alloc io:
+ use sp=pool_new()
+ source=source_path.input(&sp,path,win)
+ if fs.path_kind(source)!=fs.PK_FILE: fail read
+ fs.read_all(source) !_: fail read
+
 pkg run(files const *Vec<str>,fl const *main.Flags) int uses alloc mem io sync net:
  use rep=Report{json=fl.as_json fail_only=fl.fail_only cases=str.buf_with_cap(if fl.as_json: 256 else: 0)}
  use paths=pool_new(); use seen=map.str_new()
  dedup=source_path.may_repeat(files); win=source_path.windows(files)
  for path in *files:
   if dedup && fs.is_file(path) && source_path.duplicate(&paths,&seen,path): continue
-  use original=load_test_source.read_original(path,win) !_: { rep.issue(path,doc_test_source.Position{line=1 col=1},"cannot read documentation source"); continue }
+  use original=_read_original(path,win) !_:
+   rep.issue(path,doc_test_source.Position{line=1 col=1},"cannot read documentation source")
+   continue
   src=original.as_str()
   if !str.is_utf8(src):
    rep.issue(path,doc_test_source.Position{line=1 col=1},"invalid UTF-8 documentation source")

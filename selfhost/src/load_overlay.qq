@@ -123,11 +123,9 @@ read(path str,edits const []load.Edit,docs const []Source,slot uint,
  if slot!=ast.NO:
   text=docs[slot].text
   if text.len>max_bytes: fail limit
-  p=alloc(text.len+1)
-  if text.len!=0: memcpy(p,text.ptr,text.len)
-  p[text.len]=0
+  src=copy(text)
   if b=budget: b.commit(text.len)
-  return p[..text.len] as str
+  return src
  src=if budget!=none: _read_capped(path,max_bytes)? else: pkg_cache.read_src(path) !_: fail read
  for i..edits.len:
   e=&edits[i]
@@ -141,3 +139,10 @@ read(path str,edits const []load.Edit,docs const []Source,slot uint,
   return p[..text.len] as str
  if b=budget: b.commit(src.len)
  src
+
+// Even an empty generated or open document owns its trailing NUL.
+pkg copy(text str) str uses alloc mem:
+ p=alloc(text.len+1)
+ if text.len!=0: memcpy(p,text.ptr,text.len)
+ p[text.len]=0
+ p[..text.len] as str
