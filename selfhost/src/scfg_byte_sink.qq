@@ -97,11 +97,9 @@ _bounded_read(sm *Sema,fid,param uint) bool:
  for i..3:
   arg=ctx.cargs[e.d+i]
   if arg.has_name||arg.is_def: return false
-  if i==0:
-   if !_local(sm,arg.val)||sm.einfo[arg.val].r1!=0: return false
-  else:
-   a=ctx.exprs[arg.val];rk=if i==1: RK_SLICE_PTR else: RK_SLICE_LEN
-   if a.kind!=EK_FIELD||sm.einfo[arg.val].rk!=rk||!_local(sm,a.a)||sm.einfo[a.a].r1!=param: return false
+  base=if i==0: arg.val else: slice_field_base(sm,arg.val,if i==1: RK_SLICE_PTR else: RK_SLICE_LEN)
+  expected=if i==0: 0 else: param
+  if !_local(sm,base)||sm.einfo[base].r1!=expected: return false
  true
 
 _byte_writer(sm *Sema,fid,param,d uint,budget *uint) bool:

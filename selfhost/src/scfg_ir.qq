@@ -369,6 +369,11 @@ pkg direct_reallocation(sm *Sema, cfg const *Scfg, dst const *ScfgPlace, rhs uin
  size=sm.ctx.cargs[ex.d+1].val; e=sm.ctx.exprs[size]
  if e.kind==EK_BINARY: reserve.scalar_leaf(sm,e.b) && reserve.scalar_leaf(sm,e.c) else: reserve.scalar_leaf(sm,size)
 
+pkg slice_field_base(sm const *Sema,id,kind uint) uint:
+ if id>=sm.einfo.len||sm.einfo[id].rk!=kind||sm.ctx.exprs[id].kind!=EK_FIELD: return NO
+ base=sm.ctx.exprs[id].a
+ if base<sm.einfo.len&&sm.einfo[base].rk==RK_LOCAL: base else: NO
+
 pkg callee_name(sm *Sema,eid uint) str:
  if eid>=sm.ctx.exprs.len: return ""
  e=sm.ctx.exprs[eid]; if e.kind==EK_FIELD || e.kind==EK_IDENT: e.s else: ""

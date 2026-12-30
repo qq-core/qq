@@ -58,10 +58,8 @@ _copy_value(sm *Sema,id,d uint,descriptors bool) bool:
  e.kind==EK_BINARY&&_copy_value(sm,e.b,d+1,descriptors)&&_copy_value(sm,e.c,d+1,descriptors)
 
 _param_field(sm *Sema,id,expected uint) uint:
- if id>=sm.einfo.len||sm.einfo[id].rk!=expected||sm.ctx.exprs[id].kind!=EK_FIELD: return NO
- base=sm.ctx.exprs[id].a
- if base>=sm.einfo.len||sm.einfo[base].rk!=RK_LOCAL: return NO
- sm.einfo[base].r1
+ base=slice_field_base(sm,id,expected)
+ if base!=NO: sm.einfo[base].r1 else: NO
 
 pkg reserved_store(sm *Sema,cfg const *Scfg,p const *ScfgPlace,key uint,writes const *Vec<uint>) bool:
  for i in p.projection_s..p.projection_s+p.projection_n:

@@ -14,7 +14,7 @@ _pointer(sm *Sema,e uint) uint:
  for _..16:
   if e>=sm.einfo.len: return NO
   ex=sm.ctx.exprs[e];ty=sm.einfo[e].ty
-  if ty>=sm.tys.len||!sm.is_ptr(ty)||sm.tys[ty].a!=T_U8: return NO
+  if !_byte_ptr(sm,ty): return NO
   if ex.kind==EK_IDENT: return e
   if ex.kind!=EK_BINARY||!(ex.a in BO_ADD,BO_SUB)||!sm.is_int(sm.einfo[ex.c].ty): return NO
   e=ex.b
@@ -202,9 +202,8 @@ pkg detach_buffer(w *scfg_sum_path.SumWalk):
 _scalar_slice_copy(sm *Sema,src,count uint) bool:
  if src>=sm.einfo.len||count>=sm.einfo.len: return false
  ptr=if sm.ctx.exprs[src].kind==EK_CAST: sm.ctx.exprs[src].b else: src
- if ptr>=sm.einfo.len||sm.einfo[ptr].rk!=RK_SLICE_PTR||sm.ctx.exprs[ptr].kind!=EK_FIELD: return false
- base=sm.ctx.exprs[ptr].a
- if base>=sm.einfo.len||sm.einfo[base].rk!=RK_LOCAL: return false
+ base=scfg_ir.slice_field_base(sm,ptr,RK_SLICE_PTR)
+ if base==NO: return false
  ty=sm.einfo[base].ty
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_SLICE: return false
  elem=sm.tys[ty].a
@@ -215,17 +214,15 @@ _scalar_slice_copy(sm *Sema,src,count uint) bool:
   elif sm.einfo[e.c].rk==RK_CONST: width=sm.einfo[e.c].r1
   else: return false
   n=e.b
- if sm.einfo[n].rk!=RK_SLICE_LEN||sm.ctx.exprs[n].kind!=EK_FIELD: return false
- other=sm.ctx.exprs[n].a
- other<sm.einfo.len&&sm.einfo[other].rk==RK_LOCAL&&sm.einfo[base].r1==sm.einfo[other].r1&&width==sm.ty_size(elem)
+ other=scfg_ir.slice_field_base(sm,n,RK_SLICE_LEN)
+ other!=NO&&sm.einfo[base].r1==sm.einfo[other].r1&&width==sm.ty_size(elem)
 
 _copy_length(sm *Sema,e,input uint) bool:
- e<sm.einfo.len&&sm.einfo[e].rk==RK_SLICE_LEN&&sm.ctx.exprs[e].kind==EK_FIELD&&_local(sm,sm.ctx.exprs[e].a)==input
+ _local(sm,scfg_ir.slice_field_base(sm,e,RK_SLICE_LEN))==input
 
 // The pointer and length must come from the same local string.
 _string_source(sm *Sema,src,count uint) uint:
- if src>=sm.einfo.len||sm.einfo[src].rk!=RK_SLICE_PTR||sm.ctx.exprs[src].kind!=EK_FIELD: return NO
- base=sm.ctx.exprs[src].a;v=_local(sm,base)
+ base=scfg_ir.slice_field_base(sm,src,RK_SLICE_PTR);v=_local(sm,base)
  if v!=NO&&sm.einfo[base].ty==T_STR&&_copy_length(sm,count,v): return v
  NO
 
@@ -237,7 +234,7 @@ _arena_string_copy(w *scfg_sum_path.SumWalk,dst scfg_sum_path.SumMask,dest,src,c
  p=_local(sm,dest);s=_string_source(sm,src,count)
  if p==NO||p<f.par_n||s>=f.par_n: return false
  ty=sm.einfo[dest].ty
- if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR||sm.tys[ty].flag||sm.tys[ty].a!=T_U8: return false
+ if !_byte_ptr(sm,ty)||sm.tys[ty].flag: return false
  r=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-2]]
  if r.kind!=SK_ASSIGN||r.b!=AO_SET||_local(sm,r.a)!=p: return false
  fid=resolved_callee_fid(sm,r.c)
