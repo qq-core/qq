@@ -209,6 +209,7 @@ def check_ignore_rules(folder, programs):
         "src/{foo.c": 1, "src/foo}.c": 1, "root{foo.c": 1,
         "src/{a,{b,c}": 1, "src/{a,b": 1, "src/{a,c": 1,
         "src/{class.c": 0, "src/}class.c": 0, "src/class.c": 1,
+        "notes": 1, "\ufeffnotes": 0,
         "root.tmp": 1, "src/sub/keep.tmp": 1, "src/drop.bak": 0, "src/keep.bak": 1,
         "src/sub/drop.gen": 0, "src/keep.gen": 1, "src/sub/keep.gen": 1, "keep.gen": 0,
         "src/dir-marker/hide.c": 0, "other/dir-marker": 1,
@@ -264,8 +265,10 @@ def check_ignore_rules(folder, programs):
             ignore.write(b"*" * (512 - len(long_tail)) + long_tail + b"\n")
             ignore.write(b"dir-marker\\/\nsrc/dir-path\\/\n")
         (root / "src").mkdir()
+        # Skip both leading byte order marks. The one on line two belongs to the filename.
         (root / ".ignore").write_bytes(
-            b"!*.tmp\n*.bak\ntrace-[[:digit:]]{.log,.txt}\nlevel-[![:digit:]]{{a,b},c}\n"
+            "\ufeff\ufeff!*.tmp\n\ufeffnotes\n".encode()
+            + b"*.bak\ntrace-[[:digit:]]{.log,.txt}\nlevel-[![:digit:]]{{a,b},c}\n"
         )
         # A malformed UTF-8 line must neither hide a file nor discard the next rule.
         (root / ".rgignore").write_bytes(b"*.gen\r\n*.{obj,b\xe4k}\r\n*.{dep,b\xc3\xa4k}\r\n")
