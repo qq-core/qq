@@ -48,14 +48,18 @@ def supported():
         return False
     fields = {"vendor_id", "cpu family", "model", "stepping", "microcode", "cpuid level", "flags"}
     try:
-        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         blocks = Path("/proc/cpuinfo").read_text().strip().split("\n\n")
     except OSError:
         return False
     profiles = [tuple(line for line in block.splitlines() if line.partition(":")[0].strip() in fields)
                 for block in blocks]
-    return len(boot) == 36 and len(profiles[0]) == len(fields) and all(p == profiles[0] for p in profiles)
-
+    if len(profiles[0]) != len(fields) or any(p != profiles[0] for p in profiles):
+        return False
+    # Older drivers cannot disable the default configuration on object misses.
+    probe = subprocess.run(["/usr/bin/clang", "--no-default-config", "-###", "-std=c11", "-c", "-x", "c",
+                            "/dev/null", "-o", "/dev/null"], env={"PATH": "/usr/bin:/bin"},
+                           capture_output=True, timeout=10)
+    return probe.returncode == 0 and b' "-cc1" ' in probe.stderr and b' "-emit-obj" ' in probe.stderr
 
 
 def exercise(qq, base):
@@ -120,6 +124,18 @@ def exercise(qq, base):
             "warm test changed output or rewrote an object")
     require(test(42, "--no-cache") == original and rows() == dict.fromkeys(initial, 0),
             "uncached test changed output or object records")
+
+    cc = Path("/usr/bin/clang").resolve()
+    major = cc.parent.parent.name.removeprefix("llvm-")
+    if (cc.match("/usr/lib/llvm-*/bin/clang") and major.isascii() and major.isdecimal()
+            and 16 <= int(major) < 1 << 64):
+        search = f"{cc.parent}:/usr/bin:/bin"
+        require(test(42, PATH=search) == test(42, "--no-cache", PATH=search) == original,
+                "direct Clang selection changed test output")
+        direct = rows()
+        require(len(direct.keys() - initial.keys()) == len(BUNDLE), "missing separate packaged Clang objects")
+        require(test(42, PATH=search) == original and rows() == direct, "direct Clang selection lost warm objects")
+        require(test(42) == original and rows() == direct, "restoring the system path displaced an object")
 
     # Restore the record even when its path is occupied by a different valid object.
     one, two = list(initial)[:2]
@@ -229,9 +245,12 @@ def exercise(qq, base):
 
     # A quiet-only cache must preserve diagnostics from an admitted source on each build.
     left.write_text("int left(void) { char x = 300; return x; }\n")
+    same_stamp_edit(right, b"11", b"12")
     for _ in range(2):
-        test(55, diagnostic=b"[-Wconstant-conversion]")
-    require(rows() == prior, "a warning-producing compilation changed object records")
+        test(56, diagnostic=b"[-Wconstant-conversion]", QQ_CLANG_JOBS="2")
+        current = rows()
+        require(prior.items() <= current.items() and len(current) == len(prior) + 1,
+                "a warning hid the quiet edit or published its own object")
 
 
 

@@ -9,9 +9,12 @@ _WRAPPER="/usr/bin/env"
 _STAT="/usr/bin/stat"
 _STAT_FORMAT="%u:%d:%i:%s:%f:%z:%y"
 
+pkg struct ImageKey: probe byte[32],key,compiler str
+
 pkg struct Toolchain:
- key,path,real,stamp,selection str
+ key,path,real,stamp,selection,compiler str
  deps ToolDeps
+ probe byte[32]
 
 struct ToolDeps: files str[64],n uint
 
@@ -118,27 +121,28 @@ pkg Toolchain.current(sp *Pool) bool uses io alloc mem:
  key.len>0&&_same(sp)
 
 // The ordinary lookup must agree with a usable, absolute compiler path.
-_defaults(h *crypto.Sha256,path str) bool uses io alloc:
- use plain=os.capture([_WRAPPER,"clang","-###","-std=c11","-c","-x","c",
-  "/dev/null","-o","/dev/null"],32768) !_: return false
+_fixed(path,log str) bool uses io alloc:
  use fixed=os.capture([path,"--no-default-config","-###","-std=c11","-c","-x","c",
   "/dev/null","-o","/dev/null"],32768) !_: return false
+ fixed.ok()&&fixed.stdout.len==0&&log==fixed.stderr.as_str()
+
+_defaults(h *crypto.Sha256) Buf uses io alloc:
+ use plain=os.capture([_WRAPPER,"clang","-###","-std=c11","-c","-x","c",
+  "/dev/null","-o","/dev/null"],32768) !_: return str.buf_new()
+ if !plain.ok()||plain.stdout.len!=0: return str.buf_new()
  log=plain.stderr.as_str()
- if !plain.ok()||!fixed.ok()||plain.stdout.len!=0||fixed.stdout.len!=0||log!=fixed.stderr.as_str():
-  return false
  for line in str.lines(log):
   if !str.starts_with(line,"Target: "): continue
-  if !str.starts_with(line,"Target: x86_64-")||!str.ends_with(line,"-linux-gnu"): return false
-  if str.count(log," \"-cc1\" ")!=1: return false
+  if !str.starts_with(line,"Target: x86_64-")||!str.ends_with(line,"-linux-gnu"): return str.buf_new()
+  // A separate assembler could resolve through a different search path.
+  if str.count(log,"\n \"")!=1||str.count(log," \"-cc1\" ")!=1: return str.buf_new()
+  if !str.contains(log," \"-emit-obj\" "): return str.buf_new()
   mod_cache_io.field(h,log)
-  return true
- false
+  return plain.stderr.take()
+ str.buf_new()
 
 // Host libm can produce different last bits during Clang constant folding.
 _hardware(sp *Pool,h *crypto.Sha256) bool uses io alloc mem:
- use boot=fs.read_limit("/proc/sys/kernel/random/boot_id",64) !_: return false
- id=str.trim(boot.as_str())
- if id.len!=36: return false
  use raw=fs.read_limit("/proc/cpuinfo",2<<20) !_: return false
  use cpu=str.buf_new()
  signature="";mask=0
@@ -164,11 +168,10 @@ _hardware(sp *Pool,h *crypto.Sha256) bool uses io alloc mem:
   if signature.len==0: signature=sp.dup(cpu.as_str())
   elif signature!=cpu.as_str(): return false
  if signature.len==0: return false
- mod_cache_io.field(h,id)
  mod_cache_io.field(h,signature)
  true
 
-pkg open(sp *Pool) Toolchain uses io alloc mem:
+pkg open(sp *Pool,prior ImageKey) Toolchain uses io alloc mem:
  if (check_cache.disabled(false)||!check_cache.default_driver()||!fs.is_symlink("/proc/self/exe")||
   fs.path_kind(_PRELOAD)!=fs.PK_MISSING||fs.path_kind(_LD_CACHE)!=fs.PK_FILE): return Toolchain{}
  for name in ["LD_DEBUG","LD_DEBUG_OUTPUT","LD_PROFILE","LD_ASSUME_KERNEL","LD_TRACE_LOADED_OBJECTS",
@@ -187,15 +190,37 @@ pkg open(sp *Pool) Toolchain uses io alloc mem:
  if t.selection.len==0: return Toolchain{}
  t.stamp=t._stamp(sp)
  h=crypto.sha256_init()
- mod_cache_io.field(&h,"qq-c-object-x64-linux-v2")
- if t.stamp.len==0||!_hardware(sp,&h)||!_defaults(&h,cc.path): return Toolchain{}
- mod_cache_io.field(&h,os.env_or("PATH",""))
+ mod_cache_io.field(&h,"qq-c-object-x64-linux-v4")
+ if t.stamp.len==0||!_hardware(sp,&h): return Toolchain{}
+ use log=_defaults(&h)
+ if log.len==0: return Toolchain{}
+ // Only the compiler produces this object. The final link resolves its own tools.
+ mod_cache_io.field(&h,cc.path)
  mod_cache_io.field(&h,cc.real)
- mod_cache_io.field(&h,t.stamp)
  mod_cache_io.field(&h,t.selection)
- if !check_cache.image(&h,"/proc/self/exe"): return Toolchain{}
+ // The checker and both C phases share this invocation's running compiler digest.
+ t.compiler=if prior.compiler.len>0: prior.compiler else: mod_cache_io.compiler(sp)
+ if t.compiler.len!=64: return Toolchain{}
+ mod_cache_io.field(&h,t.compiler)
+ // Reuse the library reads only within this build, after repeating the driver,
+ // host and file checks and matching the entire ordered dependency list.
+ // Keep file identity and localized timestamps within one invocation.
+ // The persistent key includes each installed file's contents below.
+ probe=h
+ mod_cache_io.field(&probe,t.stamp)
+ for i..t.deps.n: mod_cache_io.field(&probe,t.deps.files[i])
+ probe.finish_into(t.probe[..])
+ if prior.key.len>0&&prior.probe==t.probe:
+  t.key=prior.key
+  return t
  for i..t.deps.n:
   if !check_cache.image(&h,t.deps.files[i]): return Toolchain{}
- if !t._same(sp): return Toolchain{}
  t.key=mod_cache_io.digest(sp,&h)
+ // The ordinary driver still runs on every lookup. Remember agreement with
+ // its absolute path only for this exact invocation plan and installed bytes.
+ use known=mod_cache_io.read(sp,t.key,"cplan",64)
+ confirmed=known.as_str()==t.key
+ if !confirmed&&!_fixed(cc.path,log.as_str()): return Toolchain{}
+ if !t._same(sp): return Toolchain{}
+ if !confirmed: mod_cache_io.write(sp,t.key,"cplan",t.key)
  t

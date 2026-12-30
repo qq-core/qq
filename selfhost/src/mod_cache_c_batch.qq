@@ -1,0 +1,76 @@
+/// Compile private translation units in one Clang frontend process per worker.
+import pool.*
+import std/bytes
+
+pkg const MIN=4
+
+// Clang's x86-64 relocatable objects end with a complete section table.
+pkg complete(path str) bool uses io:
+ if fs.path_kind(path)!=fs.PK_FILE: return false
+ size=fs.size(path) !_: return false
+ use f=fs.open(path) !_: return false
+ hdr byte[64]
+ f.read_exact(hdr[..]) !_: return false
+ if hdr[..6] as str!="\x7fELF\x02\x01": return false
+ if bytes.read_u16_le(hdr[..],16)!=1||bytes.read_u16_le(hdr[..],18)!=62: return false
+ off=bytes.read_u64_le(hdr[..],40)
+ count=bytes.read_u16_le(hdr[..],60) as uint
+ bytes.read_u16_le(hdr[..],58)==64&&count>0&&off>=64&&off<size&&size-off==count*64
+
+// Accept one integrated compile plan. Keep the driver's target, language and optimization flags.
+// Clang derives each main file name and sibling object path from the corresponding input.
+_plan(log,driver,real,source,object str,av *Vec<str>) bool uses alloc:
+ pre,line=str.split_once(log,"\n (in-process)\n ") else return false
+ // The integrated frontend interface is version specific.
+ version,info=str.split_once(pre,"\nTarget: ") else return false
+ if str.contains(version,"\n")||!str.contains(version,"clang version 18."): return false
+ target,dir=str.split_once(info,"\nThread model: posix\nInstalledDir: ") else return false
+ if dir!=str.path_dir(driver)||!str.starts_with(target,"x86_64-")||!str.ends_with(target,"-linux-gnu"): return false
+ use parts=vec.with_cap<str>(128)
+ for token in str.split_by(str.trim(line),' '):
+  if token.len<3||token[0]!='"'||token[token.len-1]!='"': return false
+  arg=token[1..token.len-1]
+  for b in arg: if !str.is_alnum(b)&&!(b in '/','-','.',',','_','=','+',':'): return false
+  parts.push(arg)
+ n=parts.len
+ if n<12||parts[0]!=real||parts[1]!="-cc1"||parts[2]!="-triple"||parts[3]!=target||parts[4]!="-emit-obj": return false
+ if parts[n-5]!="-o"||parts[n-4]!=object||parts[n-3]!="-x"||parts[n-2]!="c"||parts[n-1]!=source: return false
+ name=false
+ i=0
+ while i<n-5:
+  arg=parts[i];i++
+  if arg=="-main-file-name":
+   if name||i>=n-5||parts[i]!=path_base(source): return false
+   name=true;i++
+  elif arg=="-o"||arg==source||arg==object||(arg=="-cc1"&&i!=2): return false
+  else: av.push(arg)
+ av.push("-x");av.push("c")
+ name
+
+// The driver plan is identical for all groups. The captured text lives only during this call.
+pkg command(sp *Pool,args const []str,real,stage str) Vec<str> uses io alloc mem:
+ use query=vec.with_cap<str>(args.len+1)
+ query.extend_slice(args[..6]);query.push("-###");query.extend_slice(args[6..])
+ use plan=os.capture(query[..],32768) !_: return vec.new<str>()
+ if !plan.ok()||plan.stdout.len!=0: return vec.new<str>()
+ use av=vec.with_cap<str>(160)
+ // Keep even a driver with different output path defaults inside the private stage.
+ av.push(args[0]);av.push("-C")
+ av.push(stage);av.extend_slice(args[1..4])
+ if !_plan(plan.stderr.as_str(),args[4],real,args[args.len-3],args[args.len-1],&av): return vec.new<str>()
+ out=vec.with_cap<str>(av.len)
+ for arg in av: out.push(sp.dup(arg))
+ out
+
+pkg build(sp *Pool,args,inputs const []str,header str) bool uses io alloc:
+ use av=vec.with_cap<str>(args.len+inputs.len)
+ av.extend_slice(args)
+ av.extend_slice(inputs)
+ use built=os.capture(av[..],1<<20) !_: return false
+ if !built.ok()||built.stdout.len!=0: return false
+ expected=join3(sp,". ",header,"\n")
+ log=built.stderr.as_str()
+ for _i..inputs.len:
+  if !str.starts_with(log,expected): return false
+  log=log[expected.len..]
+ log.len==0

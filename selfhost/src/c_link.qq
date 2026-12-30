@@ -65,11 +65,11 @@ _run_c_driver(args const []str, cross_dll bool) int uses io alloc:
   io.eprintln("qq build: -t dll requires a working x86_64-w64-mingw32-gcc on PATH (use -o <name>.c --emit-header to emit C11 DLL source + .def + .h on any OS)")
  rc
 
-enum BundleResult: Ready,Retry,Failed
-
 _compile_bundle_groups(sp *Pool,groups const []SourceGroup,compiler const []str,stage_dir str,
- is_win,is_sh,is_dll,is_st,need_pth,debug,reuse bool,out *Vec<str>) BundleResult uses io alloc mem:
+ is_win,is_sh,is_dll,is_st,need_pth,debug,reuse bool,out *Vec<str>,
+ images *mod_cache_c_tool.ImageKey) mod_cache_c.BundleResult uses io alloc mem sync:
  use cache_pool=pool_new()
+ prior=mod_cache_c_tool.ImageKey{compiler=cache_pool.dup(images.compiler)}
  use cache=mod_cache_c.Bundles{pending=reuse&&mod_cache_c.worth_probing(groups)}
  index=0
  for group_i in 0..groups.len:
@@ -92,19 +92,25 @@ _compile_bundle_groups(sp *Pool,groups const []SourceGroup,compiler const []str,
    for dir in group.include_dirs: { av.push("-I"); av.push(dir) }
    av.push("-c"); av.push(source); av.push("-o"); av.push(object)
    out.push(object)
-   if !cache.compile(&cache_pool,av[..],group.root):
-    if !cache.before_driver(): return .Retry
-    if _run_c_driver(av[..],is_dll&&!is_win)!=0: return .Failed
+   handled=cache.compile(&cache_pool,av[..],group.root,prior)
+   if !handled||cache.jobs.has_output():
+    status=cache.before_driver()
+    if status!=.Ready: return status
+    if !handled&&_run_c_driver(av[..],is_dll&&!is_win)!=0: return .Failed
    index++
- if cache.ready(): .Ready else: .Retry
+ status=cache.ready()
+ if status!=.Ready: return status
+ if cache.tool.key.len>0:
+  images.probe=cache.tool.probe
+  images.key=sp.dup(cache.tool.key)
+  if images.compiler.len==0: images.compiler=sp.dup(cache.tool.compiler)
+ .Ready
 
 // A function value must compare equal across independently compiled objects.
 pkg const SINGLE_FN = "static /* address taken */ "
 
 struct _CompileJob:
  compiler const []str
- pfx_map str
- is_win, need_pthread bool
  n_units uint
  cache ?*mod_cache_c_generated.Session
  c_paths,o_paths const []str
@@ -117,14 +123,10 @@ _worker(arg uint) uses io alloc mem sync:
   if job.failed != 0 || job.next_idx >= job.n_units { mutex_unlock(job.mu); return }
   idx = job.next_idx; job.next_idx++
   mutex_unlock(job.mu)
-  use av=vec.with_cap<str>(28)
+  use av=vec.with_cap<str>(job.compiler.len)
   av.extend_slice(job.compiler)
-  if !job.is_win && job.need_pthread: av.push("-pthread")
-  av.push(job.pfx_map)
-  av.push("-Wno-unused-label"); av.push("-Wno-unused-variable"); av.push("-Wno-unused-function")
-  av.push("-Wno-incompatible-pointer-types"); av.push("-Wno-incompatible-pointer-types-discards-qualifiers")
-  av.push("-Wno-pointer-sign"); av.push("-Wno-parentheses-equality")
-  av.extend_slice(["-c",job.c_paths[idx],"-o",job.o_paths[idx]])
+  av[av.len-3]=job.c_paths[idx]
+  av[av.len-1]=job.o_paths[idx]
   ok=if cache=job.cache: cache.compile(av[..],idx) else: os.exec(av[..])==0
   if !ok:
    mutex_lock(job.mu); job.failed = 1; mutex_unlock(job.mu); return
@@ -132,6 +134,10 @@ _worker(arg uint) uses io alloc mem sync:
 _compile_units(plan const *_CompileJob,nw uint,cache ?*mod_cache_c_generated.Session=none) bool uses io alloc mem sync:
  job=*plan
  job.cache=cache
+ if active=cache:
+  if !active.retry: job.n_units=active.groups
+ if job.n_units==0: return true
+ if nw>job.n_units: nw=job.n_units
  use tids=vec.with_cap<uint>(nw)
  for _t..nw-1:
   h=thread_spawn(_worker,(&job) as uint)
@@ -144,28 +150,29 @@ _compile_units(plan const *_CompileJob,nw uint,cache ?*mod_cache_c_generated.Ses
 /// Return 1 on success, -1 on failure or 0 for single-unit compilation.
 compile_split(sp *Pool,c_src,stage_dir,link_out,oflag str,is_mac,is_win,need_pthread bool,
  compiler,link_dirs,link_libs,bundle_objects const []str,reuse bool,
- plan_driver uint,owners ?const *tys.Sema=none) int uses io alloc mem sync:
+ plan_driver uint,images mod_cache_c_tool.ImageKey,owners ?const *tys.Sema=none) int uses io alloc mem sync:
  use c_paths=vec.new<str>()
  use o_paths=vec.new<str>()
  prepared=mod_cache_c_partition.prepare(sp,c_src,stage_dir,oflag,&c_paths,&o_paths,owners)
  if prepared<=0: return prepared
  n_units=c_paths.len
 
- nc = cpu_count()
- nw = if nc > 1: nc else: 1
- if nw > n_units: nw = n_units
- if value=os.env("QQ_CLANG_JOBS"):
-  cap=str.parse_u64_strict(value) !_: 0
-  if cap > 0&&cap < nw: nw=cap
- pfx_map = join3(sp, "-ffile-prefix-map=", stage_dir, "=.")
- job=_CompileJob{=compiler =pfx_map =is_win =need_pthread =n_units
+ nw=mod_cache_c_jobs.limit(n_units)
+ use av=vec.with_cap<str>(compiler.len+14)
+ av.extend_slice(compiler)
+ if !is_win&&need_pthread: av.push("-pthread")
+ av.push(join3(sp,"-ffile-prefix-map=",stage_dir,"=."))
+ av.extend_slice(["-Wno-unused-label","-Wno-unused-variable","-Wno-unused-function",
+  "-Wno-incompatible-pointer-types","-Wno-incompatible-pointer-types-discards-qualifiers",
+  "-Wno-pointer-sign","-Wno-parentheses-equality","-c",c_paths[0],"-o",o_paths[0]])
+ job=_CompileJob{compiler=av[..] =n_units
   c_paths=c_paths[..] o_paths=o_paths[..] mu=mutex_new()}
  defer mutex_free(job.mu)
- use cache=mod_cache_c_generated.open(sp,stage_dir,c_paths[..],reuse)
+ use cache=mod_cache_c_generated.open(sp,stage_dir,c_paths[..],o_paths[..],reuse,images)
  if cache.active():
   // Replay diagnostics through the ordinary driver for any unfinished units.
-  success=_compile_units(&job,nw,&cache)
-  if !cache.finish(sp,o_paths[..],success)&&!_compile_units(&job,nw,&cache): return -1
+  success=cache.prepare(sp,av[..],nw)&&_compile_units(&job,nw,&cache)
+  if !cache.finish(sp,success)&&!_compile_units(&job,1,&cache): return -1
  elif !_compile_units(&job,nw): return -1
 
  if plan_driver>0:
@@ -237,8 +244,9 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
  reuse=!trace&&!debug&&!(is_mac||is_win||is_dll)
  if reuse:
   reuse=if is_st||is_sh: release&&groups.len>0&&mod_cache_c.release_objects_enabled() else: policy.bundles
+ images=mod_cache_c_tool.ImageKey{compiler=if sm=policy.owners: sp.dup(sm.reach_state.origin.compiler) else: ""}
  bundled=_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,
-  need_pth,debug,reuse,&bundle_objects)
+  need_pth,debug,reuse,&bundle_objects,&images)
  if bundled==.Retry:
   for object in bundle_objects:
    if fs.path_kind(object)==fs.PK_MISSING: continue
@@ -247,7 +255,7 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
     return false
   bundle_objects.clear()
   bundled=_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,
-   need_pth,debug,false,&bundle_objects)
+   need_pth,debug,false,&bundle_objects,&images)
  if bundled!=.Ready:
   fs.remove_all(stage_dir) !_: _ = 0
   return false
@@ -257,7 +265,7 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
  rc int = 0
  split_res=if tgt=="native"&&!trace&&!debug:
   compile_split(sp,c_src,stage_dir,link_out,oflag,is_mac,is_win,need_pth,compiler[..],
-   link_dirs,link_libs,bundle_objects[..],reuse&&policy.generated,plan_driver,
+   link_dirs,link_libs,bundle_objects[..],reuse&&policy.generated,plan_driver,images,
    if is_mac||is_win: none else: policy.owners)
  else: 0
  if split_res != 0: rc = if split_res > 0: 0 else: 1

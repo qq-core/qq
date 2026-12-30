@@ -206,8 +206,8 @@ _configured(sp *Pool,dir str) bool uses io alloc mem:
 // Clang uses the invocation directory to find its companion tools.
 pkg struct Tool: path,real str
 
-_tool(sp *Pool,path,name str,win bool,system bool=false) Tool uses io alloc mem:
- if win: return Tool{}
+pkg system_tool(sp *Pool,name str) Tool uses io alloc mem:
+ path=os.env_or("PATH","")
  i=0
  while i<path.len:
   start=i
@@ -217,13 +217,21 @@ _tool(sp *Pool,path,name str,win bool,system bool=false) Tool uses io alloc mem:
   if dir.len==0||dir[0]!='/': return Tool{}
   tool=pkg_cache.join_raw(sp,dir,name)
   if fs.path_kind(tool)==fs.PK_MISSING: continue
-  if system&&!(dir in "/usr/bin","/bin"): return Tool{}
+  // A packaged Clang may be selected directly instead of through /usr/bin.
+  standard=dir in "/usr/bin","/bin"
+  if !standard:
+   if name!="clang"||!str.ends_with(dir,"/bin"): return Tool{}
+   // Older drivers lack --no-default-config. Skip the object probes for them.
+   version=str.strip_prefix(str.path_dir(dir),"/usr/lib/llvm-")
+   major=str.parse_u64_strict(version) !_: return Tool{}
+   if major<16: return Tool{}
   st=fs.stat(tool) !_: return Tool{}
   if st.mode&0o111==0: return Tool{}
   real=pkg_cache.canon(sp,tool)
+  if !standard&&real!=tool: return Tool{}
   if real.len>0&&name=="clang":
    if _configured(sp,str.path_dir(real)): return Tool{}
-   if system&&dir!=str.path_dir(real):
+   if dir!=str.path_dir(real):
     // /bin can be a directory alias. List its resolved directory and keep the original argv[0].
     root=pkg_cache.canon(sp,dir)
     if !(root in "/usr/bin","/bin")||_clang_config(root): return Tool{}
@@ -245,6 +253,3 @@ pkg default_driver() bool uses io:
   "CC_LOG_DIAGNOSTICS","CLANG_SPAWN_CC1","CCC_PRINT_OPTIONS"]:
   if _=os.env(name): return false
  true
-
-pkg system_tool(sp *Pool,name str) Tool uses io alloc mem:
- _tool(sp,os.env_or("PATH",""),name,false,true)

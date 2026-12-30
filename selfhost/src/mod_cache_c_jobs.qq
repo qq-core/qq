@@ -1,0 +1,77 @@
+/// Compile independent staged objects up to the same job limit as split C.
+import std/par
+
+pkg limit(count uint) uint uses io:
+ n=cpu_count()
+ if n<2: return 1
+ if value=os.env("QQ_CLANG_JOBS"):
+  cap=str.parse_u64_strict(value) !_: 0
+  if cap>0&&cap<n: n=cap
+ if n<count: n else: count
+
+_quiet(args const []str,path str) bool uses io alloc:
+ use fixed=vec.with_cap<str>(args.len+1)
+ fixed.extend_slice(args[..4])
+ fixed.push(path)
+ fixed.push("--no-default-config")
+ fixed.extend_slice(args[5..])
+ use result=os.capture(fixed[..],1<<20) !_: return false
+ result.ok()&&result.stdout.len==0&&result.stderr.len==0
+
+_view(args const *Vec<Buf>) Vec<str> uses alloc:
+ av=vec.with_cap<str>(args.len)
+ for i..args.len: av.push(args[i].as_str())
+ av
+
+struct _Command: index uint,path Buf,args Vec<Buf>
+
+_Command.close() uses alloc:
+ path.close()
+ args.close()
+
+// Keep the original driver command only when it needs to report diagnostics.
+_compile(cmd _Command) _Command uses io alloc:
+ use av=_view(&cmd.args)
+ if _quiet(av[..],cmd.path.as_str()): return _Command{}
+ cmd
+
+pkg struct Batch:
+ pending Vec<par.Future<_Command>>
+ retry Vec<_Command>
+ width uint
+
+pkg Batch.close() uses alloc sync:
+ pending.close()
+ retry.close()
+
+// Pop in reverse order so the first nonquiet command is replayed first.
+pkg Batch.finish() uses alloc sync:
+ while task=pending.pop():
+  result=task.join()
+  if result.args.len>0: retry.push(result)
+
+pkg Batch.has_output() bool: retry.len>0
+
+// The index counts misses only. Hits between them need no write or replay.
+pkg Batch.replay(index uint) ?bool uses io alloc:
+ if retry.len==0||retry[retry.len-1].index!=index: return none
+ use cmd=retry.pop() else return none
+ use av=_view(&cmd.args)
+ os.exec(av[..])==0
+
+pkg Batch.run(args const []str,path str,index uint,parallel bool) bool uses io alloc sync:
+ if parallel:
+  if width==0: width=limit(16)
+  if pending.len+1<width:
+   owned=vec.with_cap<Buf>(args.len)
+   for arg in args: owned.push(str.buf_from(arg))
+   cmd=_Command{=index path=str.buf_from(path) args=owned}
+   task=par.go(_compile,cmd) !_:
+    // A worker may already have diagnostics. Keep the batch bounded.
+    finish()
+    return _quiet(args,path)
+   pending.push(task)
+   return true
+ ok=_quiet(args,path)
+ finish()
+ ok

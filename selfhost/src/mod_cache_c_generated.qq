@@ -9,24 +9,30 @@ _MAX_OBJECT=16<<20
 struct Unit:
  source byte[32]
  key byte[64]
- save,done bool
+ done bool
 
 pkg struct Session:
  tool mod_cache_c_tool.Toolchain
  records check_cache.Entry
  stage,header str
- paths const []str
+ paths,objects const []str
  digest byte[32]
  units Vec<Unit>
+ command Vec<str>
+ misses Vec<uint>
+ groups uint
  retry bool
 
 pkg Session.close() uses io alloc:
+ command.close()
+ misses.close()
  units.close()
  records.close()
 
 pkg Session.active() bool: records.name.len!=0
 
-pkg open(sp *Pool,stage str,paths const []str,reuse bool) Session uses io alloc mem:
+pkg open(sp *Pool,stage str,paths,objects const []str,reuse bool,
+ prior mod_cache_c_tool.ImageKey) Session uses io alloc mem:
  if !reuse||paths.len==0||stage.len<=1||stage[0]!='/': return Session{}
  for b in stage: if !str.is_alnum(b)&&!(b in '/','_','-','.',' '): return Session{}
  header=join2(sp,stage,"/qq_common.h")
@@ -40,37 +46,38 @@ pkg open(sp *Pool,stage str,paths const []str,reuse bool) Session uses io alloc 
   use src=fs.read_limit(path,_MAX_SOURCE) !_: return Session{}
   if !emitted.raw(src.as_str()): return Session{}
   plan.push(Unit{source=crypto.sha256_bytes(src.as_str())})
- tool=mod_cache_c_tool.open(sp)
+ tool=mod_cache_c_tool.open(sp,prior)
  if tool.key.len==0: return Session{}
  records=check_cache.directory(sp)
- Session{=tool =records =stage =header =paths digest=crypto.sha256_bytes(raw.as_str()) units=plan.take()}
+ Session{=tool =records =stage =header =paths =objects digest=crypto.sha256_bytes(raw.as_str()) units=plan.take()}
 
-Session._build(sp *Pool,argv const []str) bool uses io alloc:
+Session._args(argv const []str,index uint) Vec<str> uses alloc:
  n=argv.len
- use av=vec.with_cap<str>(n+4)
+ av=vec.with_cap<str>(n+4)
  av.extend_slice(argv[..4])
  av.push(tool.path)
  av.push("--no-default-config")
  av.extend_slice(argv[5..n-4])
  // Compile the original input and require exactly one private include and no diagnostics.
- av.extend_slice(["-H","-fshow-skipped-includes","-Werror=date-time"])
- av.extend_slice(argv[n-4..])
+ av.push("-H")
+ av.push("-fshow-skipped-includes")
+ av.push("-Werror=date-time")
+ av.push("-c")
+ av.push(paths[index])
+ av.push("-o")
+ av.push(objects[index])
+ av
+
+Session._build(sp *Pool,argv const []str,index uint) bool uses io alloc:
+ use av=_args(argv,index)
  use built=os.capture(av[..],1<<20) !_: return false
  built.ok()&&built.stdout.len==0&&built.stderr.as_str()==join3(sp,". ",header,"\n")
 
-// A worker owns one unit index. The shared directory and toolchain stay read-only until join.
-pkg Session.compile(argv const []str,index uint) bool uses io alloc mem:
- if retry: return units[index].done||os.exec(argv)==0
+Session._lookup(h crypto.Sha256,index uint) bool uses io alloc mem:
  use sp=pool_new()
- h=crypto.sha256_init()
- mod_cache_io.field(&h,"generated-c11-private-v3")
- mod_cache_io.field(&h,tool.key)
- use dirs=mod_cache_c.object_args(&h,stage,argv) else return false
- if dirs.len!=0: return false
- n=argv.len
- src=argv[n-3]
- obj=argv[n-1]
- if src!=paths[index]||!str.ends_with(obj,".o")||src[..src.len-2]!=obj[..obj.len-2]: return false
+ src=paths[index]
+ obj=objects[index]
+ if !str.ends_with(obj,".o")||src[..src.len-2]!=obj[..obj.len-2]: return false
  mod_cache_io.field(&h,src[stage.len+1..])
  h.update_bytes(digest[..])
  h.update_bytes(units[index].source[..])
@@ -79,13 +86,50 @@ pkg Session.compile(argv const []str,index uint) bool uses io alloc mem:
  if cached.len>0:
   fs.write_atomic_ex(obj,cached.as_str(),0o600,true) !_: return false
   units[index].done=true
-  return true
- if !_build(&sp,argv): return false
- stored byte[64]
- if bytes.copy_slice(stored[..],key)!=stored.len: return false
- units[index].key=stored
- units[index].save=true
- units[index].done=true
+ else:
+  stored byte[64]
+  if bytes.copy_slice(stored[..],key)!=stored.len: return false
+  units[index].key=stored
+  misses.push(index)
+ true
+
+// Assign work after looking up all units. A sparse edit still uses every available worker.
+pkg Session.prepare(sp *Pool,prefix const []str,workers uint) bool uses io alloc mem:
+ h=crypto.sha256_init()
+ mod_cache_io.field(&h,"generated-c11-private-v3")
+ mod_cache_io.field(&h,tool.key)
+ use dirs=mod_cache_c.object_args(&h,stage,prefix) else return false
+ if dirs.len!=0: return false
+ for i..paths.len:
+  if !_lookup(h,i): return false
+ groups=misses.len
+ if groups>=workers*mod_cache_c_batch.MIN:
+  drop_val(&command)
+  use args=_args(prefix,misses[0])
+  command=mod_cache_c_batch.command(sp,args[..],tool.real,stage)
+  if command.len>0: groups=workers
+ true
+
+// A group owns its output paths. Join all workers before checking inputs and publishing.
+pkg Session.compile(argv const []str,index uint) bool uses io alloc mem:
+ if retry: return units[index].done||os.exec(argv)==0
+ use sp=pool_new()
+ lo=index*misses.len/groups
+ hi=(index+1)*misses.len/groups
+ batch=false
+ if command.len>0:
+  work=misses[lo..hi]
+  use inputs=vec.with_cap<str>(work.len)
+  for i in work: inputs.push(paths[i])
+  batch=mod_cache_c_batch.build(&sp,command[..],inputs[..],header)
+  if batch:
+   for i in work:
+    if !mod_cache_c_batch.complete(objects[i]): batch=false
+ // An unfamiliar plan or diagnostic retries the entire group one file at a time.
+ for k in lo..hi:
+  i=misses[k]
+  if !batch&&!_build(&sp,argv,i): return false
+  units[i].done=true
  true
 
 _same(path str,expected byte[32]) bool uses io alloc:
@@ -102,15 +146,14 @@ Session._current(sp *Pool) bool uses io alloc mem:
 
 // Recheck even when a worker stopped early. Only skip completed work
 // on the ordinary pass if the entire input set is still current.
-pkg Session.finish(sp *Pool,objects const []str,complete bool) bool uses io alloc mem:
+pkg Session.finish(sp *Pool,complete bool) bool uses io alloc mem:
  current=_current(sp)
  if !complete||!current:
   if !current: for i..units.len: units[i].done=false
   retry=true
   return false
- for i,u in units:
-  if !u.save: continue
+ for i in misses:
   use obj=fs.read_limit(objects[i],_MAX_OBJECT) !_: continue
   if !str.starts_with(obj.as_str(),"\x7fELF")||str.contains(obj.as_str(),stage): continue
-  mod_cache_io.write(sp,u.key[..] as str,"gco",obj.as_str(),&records)
+  mod_cache_io.write(sp,units[i].key[..] as str,"gco",obj.as_str(),&records)
  true

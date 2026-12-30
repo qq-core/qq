@@ -25,6 +25,8 @@ _system(sp *Pool) _Tools uses io alloc mem:
  for key in ["CLANG_CONFIG_FILE_USER_DIR","CLANG_CONFIG_FILE_SYSTEM_DIR","CCC_ADD_ARGS","LLD_REPRODUCE"]:
   if _=os.env(key): return _Tools{}
  cc=check_cache.system_tool(sp,"clang")
+ // Only split plans for the installation directories accepted by _args.
+ if !(str.path_dir(cc.path) in "/usr/bin","/bin"): return _Tools{}
  if !mod_cache_c_tool.system_llvm(cc.real,"clang")||!_elf(cc.real): return _Tools{}
  ld=check_cache.system_tool(sp,"ld").real
  if !_system_ld(ld)||!_elf(ld): return _Tools{}

@@ -216,8 +216,10 @@ pkg struct Bundles:
  records check_cache.Entry
  writes Vec<PendingObject>
  scan _Scan
+ jobs mod_cache_c_jobs.Batch
 
-pkg Bundles.close() uses io alloc:
+pkg Bundles.close() uses io alloc sync:
+ jobs.close()
  scan.close()
  writes.close()
  records.close()
@@ -232,23 +234,32 @@ Bundles._save(sp *Pool,obj PendingObject) uses io alloc mem:
  if !str.contains(raw.as_str(),obj.root)&&!str.contains(raw.as_str(),str.path_dir(obj.path)):
   mod_cache_io.write(sp,obj.key,"obj",raw.as_str(),&records)
 
+pkg enum BundleResult: Ready,Retry,Failed
+
 // Recheck the toolchain before publishing results or showing ordinary driver output.
-pkg Bundles.ready() bool uses io alloc mem:
- if !unverified: return true
+pkg Bundles.ready() BundleResult uses io alloc mem sync:
+ if !unverified: return .Ready
+ jobs.finish()
  use sp=pool_new()
- if !_current(&sp): return false
- for obj in writes: _save(&sp,obj)
+ if !_current(&sp): return .Retry
+ for i..writes.len:
+  if ok=jobs.replay(i):
+   if !ok: return .Failed
+  else:
+   obj=writes[i]
+   _save(&sp,obj)
  writes.clear()
  unverified=false
- true
+ .Ready
 
-pkg Bundles.before_driver() bool uses io alloc mem:
- if !ready(): return false
+pkg Bundles.before_driver() BundleResult uses io alloc mem sync:
+ status=ready()
+ if status!=.Ready: return status
  scan.clear()
  ordinary=true
- true
+ .Ready
 
-pkg Bundles.compile(owner *Pool,argv const []str,root str) bool uses io alloc mem:
+pkg Bundles.compile(owner *Pool,argv const []str,root str,prior mod_cache_c_tool.ImageKey) bool uses io alloc mem sync:
  if (!pending&&tool.key.len==0)||root.len==0: return false
  use sp=pool_new()
  h=crypto.sha256_init()
@@ -260,7 +271,7 @@ pkg Bundles.compile(owner *Pool,argv const []str,root str) bool uses io alloc me
  h.update_bytes(input.digest[..])
  if pending:
   pending=false
-  tool=mod_cache_c_tool.open(owner)
+  tool=mod_cache_c_tool.open(owner,prior)
   if tool.key.len>0:
    next=check_cache.directory(owner)
    drop_val(&records)
@@ -281,10 +292,7 @@ pkg Bundles.compile(owner *Pool,argv const []str,root str) bool uses io alloc me
   return true
  if ordinary&&!_current(&sp): return false
  // The toolchain probe admitted the standard driver options. Use those options on a miss.
- use fixed=vec.with_cap<str>(argv.len+1)
- fixed.extend_slice(argv[..4]);fixed.push(tool.path);fixed.push("--no-default-config");fixed.extend_slice(argv[5..])
- use result=os.capture(fixed[..],1<<20) !_: return false
- if !result.ok()||result.stdout.len!=0||result.stderr.len!=0: return false
+ if !jobs.run(argv,tool.path,writes.len,!ordinary): return false
  if ordinary:
   if !_current(&sp): return false
   _save(&sp,PendingObject{=key path=obj =root})

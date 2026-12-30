@@ -2,6 +2,7 @@
 """Compare split C11 builds after a private edit and a shared declaration change."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -9,12 +10,13 @@ import subprocess
 import tempfile
 
 from test_c11_inline_inputs import fixture, widen
-from test_mod_cache_bundle import ROOT, require, same_stamp_edit, supported
+from test_mod_cache_bundle import BUNDLE, MANIFEST, ROOT, require, same_stamp_edit, supported
 
 
 def exercise(qq, base):
-    project = base / "project"
-    project.mkdir()
+    root = base / "project"
+    project = root / "src"
+    project.mkdir(parents=True)
     entry, step = fixture(project)
     step.write_text("struct Shape: val uint,extra byte\nbase(x uint) uint:\n s=Shape{val=x}\n s.val+1\n"
                     "pub bump(x uint) uint: base(x)+3\n")
@@ -31,27 +33,43 @@ def exercise(qq, base):
         require((app.returncode, app.stdout, app.stderr) == (expected, stdout, b""), app)
         return output.read_bytes()
 
-    def records():
-        return {p: p.stat().st_mtime_ns for p in cache.rglob("*.gco")}
+    def records(kind="gco"):
+        return {p: p.stat().st_mtime_ns for p in cache.rglob(f"*.{kind}")}
 
-    def changed(before):
-        now = records()
+    def changed(before, kind="gco"):
+        now = records(kind)
         require(before.keys() <= now.keys(), "a build removed an unrelated record")
         return sum(before.get(p) != stamp for p, stamp in now.items())
 
     original = build(181, QQ_NO_CACHE="1")
     require(not records(), "disabled cache published generated objects")
-    require(build(181) == original, "initial cache fill changed the linked image")
+    require(build(181, QQ_CLANG_JOBS="1") == original, "single-worker fill changed the linked image")
     n = len(records())
     require(n > 1, "split build did not cache generated objects")
     for p in records():
         require(p.read_bytes().startswith(b"\x7fELF") and p.stat().st_mode & 0o777 == 0o600, p)
         os.utime(p, ns=(0, 0))
     initial = records()
+    require(build(181, TZ="UTC+09") == original and records() == initial,
+            "time zone formatting in file metadata changed the object identity")
+    plan, = cache.rglob("*.cplan")
+    proof = plan.read_bytes()
+    plan.write_bytes(proof[:-1] + bytes([proof[-1] ^ 1]))
+    require(build(181) == original and plan.read_bytes() == proof and records() == initial,
+            "a damaged driver record escaped verification or displaced a generated object")
     other = base / "other stage"
     other.mkdir()
     require(build(181, TMPDIR=str(other)) == original and records() == initial, "a new stage lost warm objects")
 
+    # Partial refills must preserve hits and reproduce each missing record byte for byte.
+    for offset, workers in enumerate(("1", "2")):
+        missing = {p: p.read_bytes() for p in sorted(initial)[offset::2]}
+        for p in missing:
+            p.unlink()
+        kept = records()
+        require(build(181, QQ_CLANG_JOBS=workers) == original, "partial refill changed the linked image")
+        require(changed(kept) == len(missing), "partial refill rewrote a hit")
+        require(all(p.read_bytes() == data for p, data in missing.items()), "refilled object bytes changed")
     first, second = list(initial)[:2]
     wanted = first.read_bytes()
     first.write_bytes(second.read_bytes())
@@ -61,7 +79,7 @@ def exercise(qq, base):
 
     warm = records()
     same_stamp_edit(step, b"val+1", b"val+2")
-    edited = build(182)
+    edited = build(182, QQ_CLANG_JOBS="1")
     require(edited != original and changed(warm) == 1, "a private helper edit should replace one compiled unit")
     warm = records()
     require(edited == build(182, QQ_NO_CACHE="1") and records() == warm, "private edit differed from fresh")
@@ -84,7 +102,7 @@ def exercise(qq, base):
     require(changed(warm) == n, "a new shared declaration did not invalidate every unit")
     warm = records()
     require(build(181, QQ_NO_CACHE="1") == shared and records() == warm, "header change differed from fresh")
-    other_opt = build(181, "-O3")
+    other_opt = build(181, "-O3", QQ_CLANG_JOBS="1")
     require(changed(warm) == n, "different optimization flags shared generated objects")
     warm = records()
     require(build(181, "-O3", QQ_NO_CACHE="1") == other_opt and records() == warm, "optimized output differed")
@@ -96,18 +114,51 @@ def exercise(qq, base):
     copy.chmod(0o700)
     require(build(181, compiler=copy) == shared and changed(warm) == n, "a new compiler reused old objects")
     warm = records()
+    os.utime(copy, ns=(0, copy.stat().st_mtime_ns + 60_000_000_000))
+    require(build(181, compiler=copy) == shared and records() == warm, "a compiler timestamp lost warm objects")
+    same_stamp_edit(copy, b"changed compiler image", b"changed compiler bytes")
+    require(build(181, compiler=copy) == shared and changed(warm) == n, "a same-size compiler edit reused objects")
+    warm = records()
     tools = base / "tools"
     tools.mkdir()
+    search = f"{tools}:/usr/bin:/bin"
+    require(build(181, PATH=search) == shared and records() == warm, "an unused search path lost warm objects")
     wrapper = tools / "clang"
     log = base / "runs"
     wrapper.write_text('#!/bin/sh\nprintf "run\\n" >> "$RUNS"\nexec /usr/bin/clang "$@"\n')
     wrapper.chmod(0o700)
-    require(build(181, PATH=f"{tools}:/usr/bin:/bin", RUNS=str(log)) == shared, "wrapped compiler output differed")
+    require(build(181, PATH=search, RUNS=str(log)) == shared, "wrapped compiler output differed")
     require(len(log.read_text().splitlines()) == n + 1 and records() == warm, "skipped a wrapped driver command")
+    # A C implementation affects one staged object. Its link name is in every generated unit's header.
+    manifest = root / "qq.toml"
+    manifest.write_text(MANIFEST.format(sources=json.dumps(BUNDLE)))
+    (root / "other").mkdir()
+    for i, name in enumerate(BUNDLE):
+        (root / name).write_text(f"long give{i}(void) {{ return {i}; }}\n")
+    source = entry.read_text()
+    call = 'extern "give0" amount() int uses io\nmain() uint uses io mem:'
+    entry.write_text(source.replace("main() uint uses io:", call)
+                     .replace("step.bump(v)&255", "(step.bump(v)+amount() as uint)&255"))
+    linked = build(181)
+    staged = records("obj")
+    require(changed(warm) == n and len(staged) == len(BUNDLE), "mixed build missed a cache")
+    warm = records()
+    same_stamp_edit(root / BUNDLE[0], b"return 0", b"return 2")
+    edited = build(183)
+    require(changed(staged, "obj") == 1 and records() == warm, "C body edit invalidated unrelated objects")
+    staged = records("obj")
+    require(edited != linked and build(183, QQ_NO_CACHE="1") == edited, "C body edit differed from fresh")
+    same_stamp_edit(entry, b"give0", b"give1")
+    renamed = build(182)
+    require(changed(warm) == n and records("obj") == staged, "extern link name invalidated the wrong objects")
+    warm = records()
+    require(build(182, QQ_NO_CACHE="1") == renamed and records() == warm, "extern edit differed from fresh")
+    manifest.unlink()
+
     # Printing enables a signal handler that pulls in a system header.
-    entry.write_text(entry.read_text().replace(" v=args_len()", " print_u(42)\n v=args_len()"))
+    entry.write_text(source.replace(" v=args_len()", " print_u(42)\n v=args_len()"))
     printed = build(181, stdout=b"42\n", QQ_NO_CACHE="1")
-    require(build(181, stdout=b"42\n") == printed, "system header fallback changed the executable")
+    require(build(181, stdout=b"42\n", QQ_CLANG_JOBS="1") == printed, "system header fallback changed the executable")
     require(records() == warm, "published a generated object that used a system header")
     print(f"PASS {n} split objects, one private edit, shared declarations, flags, compiler and driver changes")
 
