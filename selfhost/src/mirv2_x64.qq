@@ -1,10 +1,13 @@
 /// Try independently replayed word functions in the Linux x86-64 layout search.
+import ast: NO
 import tys: Sema
 import mir2/ir
 import mir2/storage: Storage
 import mir2/signatures: Signatures
 import mir_bridge: Body
-import x64_asm: Fix,FX_FN,R10
+import x64_asm: Fix,FX_FN,FX_TRAP,R10
+import mir/mir_ir: BOUNDS
+import mir/mir_flow
 import verify_x64_decode: XK_MUL,XK_XMM_LOAD,XK_XMM_STORE,XK_JMP
 
 // PMOVMSKB and MOVMSKPS/PD write integer registers, so the vector
@@ -33,7 +36,7 @@ pkg declare(sm *Sema,pos,ends,starts,stops const []uint) Candidates uses alloc m
  use live=vec.zeros<bool>(ends.len)
  for fid in 0..ends.len:
   live[fid]=pos[fid]!=ends[fid]&&stops[fid]-starts[fid]<=64
- Candidates{pos=vec.from(pos) table=mirv2_native_ssa.declare(sm,live[..])}
+ Candidates{pos=vec.from(pos) table=mirv2_native_ssa.declare(sm,live[..],bytes=true)}
 
 _direct(text str,start uint,fixes const []Fix) bool:
  for f in fixes:
@@ -43,14 +46,25 @@ _direct(text str,start uint,fixes const []Fix) bool:
  true
 
 pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix) ?Body uses alloc mem:
- if fixes.len>64||!_direct(text,c.pos[fid],fixes): return none
+ if fixes.len>64||fid>=c.table.entries.len||!c.table.entries[fid].present: return none
+ view=mirv2_x64_scan.argument(&c.table,fid) else: return none
+ if view==NO:
+  if !_direct(text,c.pos[fid],fixes): return none
+ else:
+  for f in fixes:
+   if f.kind!=FX_TRAP||(f.a&255)!=mir_flow.trap_code(BOUNDS): return none
  use raw=ir.Mir{}
  use layouts=Storage{}
- if !mirv2_bridge.lower_body(sm,fid,&c.table,&raw,&layouts)||raw.calls.len!=fixes.len: return none
+ if !mirv2_bridge.lower_body(sm,fid,&c.table,&raw,&layouts): return none
+ if view==NO&&raw.calls.len!=fixes.len: return none
  use body=ir.Mir{}
  use previous=ir.Mir{}
  if !mirv2_native_ssa.promote(&raw,&c.table,fid,&body,calls=true,layouts=&layouts,
-  previous=&previous,word_casts=true): return none
+  previous=&previous,word_casts=true,view=view): return none
+ if view!=NO:
+  if chosen=mirv2_x64_scan.emit(&body,&c.table,fid,view,text): return chosen
+  if previous.blocks.len==0: return none
+  return mirv2_x64_scan.emit(&previous,&c.table,fid,view,text)
  if chosen=_emit(&body,fid,text,fixes): return chosen
  // Hoisting can increase register pressure. Retry only a verified input displaced by optimization.
  if previous.blocks.len==0: return none

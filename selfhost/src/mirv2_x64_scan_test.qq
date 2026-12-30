@@ -1,0 +1,113 @@
+import ast
+import lex
+import prs
+import chk
+import mirv2_x64
+import x64_asm: Fix,FX_TRAP,FX_FN
+import mir/mir_flow
+import mir/mir_ir: BOUNDS,DIV_ZERO
+
+// Give the selector a fixed budget independently of earlier layout choices.
+_select(src str,expected bool) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="scan.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use zero=vec.zeros<uint>(sm.fns.len)
+ use end=vec.filled<uint>(sm.fns.len,64)
+ use c=mirv2_x64.declare(&sm,zero[..],end[..],zero[..],zero[..])
+ for i in 0..sm.fns.len:
+  if sm.fns[i].name!="scan": continue
+  text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+  bounds=Fix{kind=FX_TRAP a=mir_flow.trap_code(BOUNDS) off=8}
+  use body=mirv2_x64.select(&sm,&c,i,text,[bounds]) else:
+   assert(!expected)
+   return
+  assert(expected&&body.fixes.len==0&&body.code.len<text.len)
+  assert(mirv2_x64.select(&sm,&c,i,text[..8],[])==none)
+  assert(mirv2_x64.select(&sm,&c,i,text,[Fix{kind=FX_FN off=8}])==none)
+  bounds.a=mir_flow.trap_code(DIV_ZERO)
+  assert(mirv2_x64.select(&sm,&c,i,text,[bounds])==none)
+  return
+ assert(false)
+
+test "MirV2 preserves a past-end start in either argument order":
+ _select(r"scan(d str,start uint) uint:
+ i=start
+ while i<d.len&&d[i]!=9: i+=1
+ i
+main() uses io: print_u(scan(arg(1),~0))
+",true)
+ _select(r"scan(start uint,d const []byte) uint:
+ i=start
+ while i<d.len&&d[i]!=255: i+=1
+ i
+main() uses io: print_u(scan(1,arg(1)))
+",true)
+
+test "MirV2 counts only the matching bytes after a checked lower bound":
+ _select(r"scan(start uint,d str) uint:
+ n=0 as uint
+ for i in start..d.len:
+  if d[i]==9: n+=1
+ n
+main() uses io: print_u(scan(1,arg(1)))
+",true)
+ _select(r"scan(d str) uint:
+ n=0 as uint
+ for i in 0..d.len:
+  if d[i]==0: n+=1
+ n
+main() uses io: print_u(scan(arg(1)))
+",true)
+
+test "MirV2 retains unknown bounds and non-counting hit work":
+ _select(r"scan(d str,limit uint) uint:
+ n=0 as uint
+ for i in 0..limit:
+  if d[i]==9: n+=1
+ n
+main() uses io: print_u(scan(arg(1),42))
+",false)
+ _select(r"scan(d str) uint:
+ n=0 as uint
+ for i in 0..d.len:
+  if d[i]==9: n+=i
+ n
+main() uses io: print_u(scan(arg(1)))
+",false)
+
+test "MirV2 uses both checked byte loops in the verified Linux layout":
+ src=r"find(lo uint,d const []byte) uint:
+ i=lo
+ while i<d.len&&d[i]!=255: i+=1
+ i
+count(lo uint,d const []byte) uint:
+ n=0 as uint
+ for i in lo..d.len:
+  if d[i]==9: n=1+n
+ n
+main() uses io:
+ f fn(uint,const []byte) uint=find
+ g fn(uint,const []byte) uint=count
+ print_u(f(7,arg(1)))
+ print_u(g(1,arg(1)))
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="search.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ for release in [false,true]:
+  n=0
+  use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
+  assert(direct.ok)
+  size=direct.data.len
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
+  assert(out.ok&&n==2&&out.data.len<=size)
+  assert(receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)

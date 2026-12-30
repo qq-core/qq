@@ -1,0 +1,108 @@
+/// Select a complete shared byte loop after independent replay of the
+/// promoted body. Only its length guard may discharge an indexed check.
+import ast: NO
+import mir2/ir
+import mir2/types: U8,U64
+import mir2/signatures: Signatures,BY_VALUE,VIEW_SHARED
+import mir2/mir2_byte_scan
+import mir2/mir2_byte_filter
+import mir_bridge: Body
+import x64_asm: Asm,RAX,RCX,RDX,RSI,RDI,CC_AE,CC_NE,CC_E
+
+pkg argument(table const *Signatures,fid uint) ?uint:
+ params=table.entries[fid].params
+ view=NO
+ for i in params.first..params.first+params.count:
+  if table.param_modes[i]==BY_VALUE: continue
+  if view!=NO||params.count>2||table.param_modes[i]!=VIEW_SHARED||table.param_types[i]!=U8: return none
+  view=i-params.first
+ view
+
+// The filter proves the loop test, the checked load, both edges on a
+// miss and the induction step. On a hit only the count may change.
+_increment(m const *ir.Mir,p mir2_byte_filter.Filter) bool:
+ b=m.blocks[p.hit]
+ k=b.first+3
+ if b.params!=3||b.end!=k+2||b.term.kind!=ir.JUMP: return false
+ e=b.term.yes
+ if e.target!=p.latch||e.count!=3||m.args[e.first]!=k+1: return false
+ one=m.code[k]
+ add=m.code[k+1]
+ if one.op!=ir.LIT||one.x!=1||add.op!=ir.ADD: return false
+ add.x==b.first&&add.y==k||add.x==k&&add.y==b.first
+
+_zero(m const *ir.Mir,id uint) bool:
+ v=m.code[id]
+ if mirv2_native_ssa.word_cast(m,v): v=m.code[v.x]
+ v.op==ir.LIT&&v.x==0
+
+// A caller-supplied limit could exceed the view. Require the saved
+// length of this exact argument, even when the loop starts at zero.
+_count(m const *ir.Mir,table const *Signatures,fid,view uint) ?(uint,uint) uses alloc:
+ if m.blocks.len!=7||m.result!=U64||m.fallible||m.calls.len!=0||m.slots.len!=0: return none
+ p=mir2_byte_filter.plan(m,table,fid,1) else: return none
+ if p.view!=view||!_increment(m,p): return none
+ entry=m.blocks[0]
+ e=entry.term.yes
+ if entry.params>1||entry.term.kind!=ir.JUMP||e.target!=1||e.count!=3: return none
+ for i in entry.params..entry.end:
+  v=m.code[i]
+  if _zero(m,i): continue
+  if v.op==ir.VIEW_ARG&&m.views[v.x].root==view: continue
+  if v.op==ir.VIEW_LEN&&m.code[v.x].op==ir.VIEW_ARG: continue
+  return none
+ if !_zero(m,m.args[e.first])||m.code[m.args[e.first+2]].op!=ir.VIEW_LEN: return none
+ start=m.args[e.first+1]
+ if entry.params==1:
+  if start!=0: return none
+ elif !_zero(m,start): return none
+ header=m.blocks[1]
+ exit=header.term.no
+ if exit.count!=1||m.args[exit.first]!=header.first: return none
+ end=m.blocks[exit.target]
+ if end.params!=1||end.end!=end.first+1||end.term.kind!=ir.RET||end.term.value!=end.first: return none
+ (p.needle,if entry.params==1: 1-view else: NO)
+
+// An unsigned borrow means at least one byte remains. The offset
+// from the end then reaches zero exactly after the last valid byte.
+// Adding the length back also recovers an out-of-range start.
+_loop(a *Asm,view,start,needle uint,count bool) uses alloc:
+ src=x64_rt_linux.arg_reg(false,view)
+ i=if !count: RAX elif src==RDI: RSI else: RDI
+ if count: a.xor32(RAX,RAX)
+ if start==NO: a.xor32(i,i)
+ elif !count: a.mov_rr(i,x64_rt_linux.arg_reg(false,start))
+ a.load(RCX,src,8,8)
+ a.load(RDX,src,0,8)
+ a.sub(i,RCX)
+ a.jcc_rel8(CC_AE,0)
+ empty=a.pos()
+ a.add(RDX,RCX)
+ if count: a.xor32(RCX,RCX)
+ head=a.pos()
+ a.u8(0x80)
+ a.sib_rm(7,RDX,i,0,0)
+ a.u8(needle)
+ if count:
+  a.setcc(CC_E,RCX)
+  a.add(RAX,RCX)
+ else: a.jcc_rel8(CC_E,0)
+ hit=a.pos()
+ a.add_i(i,1)
+ a.jcc_pos(CC_NE,head)
+ a.code[empty-1]=(a.pos()-empty) as byte
+ if !count:
+  a.code[hit-1]=(a.pos()-hit) as byte
+  a.add(RAX,RCX)
+ a.ret_()
+
+pkg emit(m const *ir.Mir,table const *Signatures,fid,view uint,text str) ?Body uses alloc:
+ use a=Asm{}
+ if p=mir2_byte_scan.plan(m,table,fid):
+  if p.view!=view: return none
+  _loop(&a,view,p.start,p.needle,false)
+ else:
+  key,start=_count(m,table,fid,view) else: return none
+  _loop(&a,view,start,key,true)
+ if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
+ Body{=fid code=a.code.take() fixes=a.fixes.take()}
