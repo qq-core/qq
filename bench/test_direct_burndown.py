@@ -102,24 +102,37 @@ def reports(work):
             continue
         raise AssertionError(data)
 
+    first = dict(total=1, passed=0, failed=1, cases=[dict(one, ok=False)])
+    last = dict(total=1, passed=0, failed=1, cases=[two])
+    # Keep the missing sibling separate from a child that prints a padded example.
+    report = tracker.Report("qq", work, {"riscv64-linux": ()})
+    submit(1, last, b"  qq trap 0x01\n")
+    if report.result()["clusters"] != {"incomplete test report": 1, "test failure": 1}:
+        raise AssertionError(report.gaps)
+
     # A diagnostic can come from a child, the failed driver or a test name
     # quoted by a timeout exception. Only a failed driver owns this one.
     report = tracker.Report("qq", work, {"riscv64-linux": ()})
     diagnostic = b"error[verify-output]: invalid store at offset 0x8"
     timeout = TimeoutExpired(["qq", "test", diagnostic.decode()], 120)
+    quoted = b"qq trap 0x05 (bounds)   \n"
+    trace = b"qq trap 0x10 (div0)\n  in main (a sample (test).qq:14)\n"
     responses = [
         CompletedProcess([], 1, b'{"total":2}', diagnostic),
         CompletedProcess([], 1, b"", diagnostic),
         timeout,
         CompletedProcess([], 1, payload(blocked), b"qq trap 0x01"),
         timeout,
-        CompletedProcess([], 1, payload(dict(total=1, passed=0, failed=1, cases=[two])), b"qq trap 0x05"),
+        CompletedProcess([], 1, payload(last), b"qq trap 0x05"),
+        CompletedProcess([], 1, payload(blocked), quoted + trace),
+        CompletedProcess([], 1, payload(first), quoted),
+        CompletedProcess([], 1, payload(last), trace),
     ]
     with patch.object(tracker.subprocess, "run", side_effect=responses):
-        tracker.run_tests(report, "riscv64-linux", "tests", [source] * 4, {})
+        tracker.run_tests(report, "riscv64-linux", "tests", [source] * 5, {})
     if report.result()["clusters"] != {
         "invalid test report": 2, "verify-output/invalid store": 2, "timeout": 2,
-        "isolation timeout": 1, "trap/0x05": 1,
+        "isolation timeout": 1, "trap/0x05": 1, "test failure": 1, "trap/0x10": 1,
     }:
         raise AssertionError(report.result())
 
@@ -127,8 +140,6 @@ def reports(work):
     # reasons, but each row must still explain why the shared driver failed.
     report = tracker.Report("qq", work, {"riscv64-linux": ()})
     other = b"error[verify-output]: invalid store at offset 0x20"
-    first = dict(total=1, passed=0, failed=1, cases=[dict(one, ok=False)])
-    last = dict(total=1, passed=0, failed=1, cases=[two])
     responses = [
         CompletedProcess([], 1, payload(blocked, built=False), b"a" * 810 + b"\n" + diagnostic),
         CompletedProcess([], 1, payload(first), b"b" * 810 + b"\nqq trap 0x01"),

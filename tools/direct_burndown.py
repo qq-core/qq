@@ -92,10 +92,11 @@ def isolate(run_driver, cmd, path, name, cluster, detail, target, release, verif
         return together("", "passed")
     if rows[0].get("skipped"):
         return together("skipped in isolation", "Skipped")
-    reason = rows[0].get("detail") or p.stderr.decode(errors="replace").strip()
+    raw = rows[0].get("detail") or p.stderr.decode(errors="replace")
+    reason = rows[0].get("detail") or raw.strip()
     if not reason or (not verified and (built or reason != detail)):
         return together("test failure", reason or "Failed without a diagnostic")
-    return case_failure(reason, built), reason
+    return case_failure(raw, built), reason
 
 
 def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT):
@@ -128,7 +129,9 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
         except (OSError, subprocess.TimeoutExpired) as e:
             driver_error(report, target, suite, label, expected, str(e), classify(e, "driver"))
             continue
-        stderr = p.stderr.decode(errors="replace").strip()
+        # Stripping spaces can turn printed examples into exact trap diagnostics.
+        raw = p.stderr.decode(errors="replace")
+        stderr = raw.strip()
         try:
             cases, verified, entry = parse_tests(p, path, target, report.release)
             # The compiler can fail before selecting cases. Such a row names the
@@ -160,7 +163,7 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
                 report.record(target, suite, name, "skipped", stderr)
             elif not case["ok"]:
                 detail = case.get("detail") or stderr
-                cluster = case_failure(detail, verified)
+                cluster = case_failure(case.get("detail") or raw, verified)
                 # A file can contain several distinct traps. Replay when it has no per-case detail.
                 if len(cases) > 1 and not case.get("detail") and stderr:
                     # Different byte titles can have the same JSON spelling.
