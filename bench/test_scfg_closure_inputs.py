@@ -231,6 +231,30 @@ visit(cb Fn(const *Row,const *Row) int) int:
         yield case, site, ordinary
 
 
+def text_pointers():
+    # With a global in scope every matching comparator must leave the input local.
+    header = """import std/vec
+import std/str
+mut count=0
+"""
+    values = """ use v=vec.new<str>()
+ v.push("b")
+ v.push("a")
+"""
+    read = header + "order() uses alloc:\n" + values + " v.sort_by(|a,b|str.cmp(*a,*b))\n"
+    save = "keep(out *str) uses alloc:\n" + values + " v.sort_by(|a,b| { *out=*a; str.cmp(*a,*b) })\n"
+    yield Case("text_pointer_sort", "temporal", "check", "pass", read), [], True
+    yield Case("text_pointer_writer", "temporal", "check", "err:E122", read + save), [(8, 2), (13, 2)], False
+    returned = """mut count=0
+visit(cb Fn(const *str) str) str:
+ bytes byte[1]=[65]
+ text=bytes as str
+ cb(&text)
+read() str: visit(|p| *p)
+"""
+    yield Case("text_pointer_return", "temporal", "check", "err:E122", returned), [(2, 1)], False
+
+
 def check(binaries, folder, case, expected, ordinary_pass):
     (folder / "main.qq").write_text(case.code)
     reports, direct = [], []
@@ -269,7 +293,8 @@ def main():
         parser.error("use different compilers")
     # Ordinary safety does not see through a separately captured writer.
     inputs = ((case, site, not site or case.name.endswith("writer")) for case, site in cases())
-    selected = [row for row in (*inputs, *record_reads(), *forwarded_records(), *table_reads()) if args.filter in row[0].name]
+    rows = (*inputs, *record_reads(), *forwarded_records(), *table_reads(), *text_pointers())
+    selected = [row for row in rows if args.filter in row[0].name]
     if not selected:
         parser.error("no matching cases")
     with tempfile.TemporaryDirectory(prefix="closure_inputs_") as folder:

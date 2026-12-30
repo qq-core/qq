@@ -241,7 +241,8 @@ pub(super) fn callback_inputs(c: &Checked, t: &Ty, scalar_globals: bool) -> Call
         records &= matches!(c.types.get(ty), Ty::Ptr { .. }) && matches!(c.types.get(inner), Ty::Struct(_));
         if independent_value(c, inner) { continue; }
         if errors.is_some() { return Blocked; }
-        if !readonly_text_record(c, inner) { inputs = Fields; }
+        let text_pointer = inner == c.types.str_ && matches!(c.types.get(ty), Ty::Ptr { .. });
+        if !text_pointer && !readonly_text_record(c, inner) { inputs = Fields; }
         else if inputs == Plain { inputs = Text; }
     }
     if inputs == Fields && (!records || effects.0 != 0 || !scalar(c, *ret)) { return Blocked; }

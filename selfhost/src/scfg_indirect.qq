@@ -75,7 +75,7 @@ _input_kind(sm *Sema,ty uint) _Input uses alloc:
  if !readonly_param(sm,ty): return .blocked
  p=sm.tys[ty]
  if _independent(sm,p.a): return .plain
- if _readonly_text_record(sm,p.a): return .text
+ if p.kind==K_PTR&&p.a==T_STR||_readonly_text_record(sm,p.a): return .text
  if p.kind==K_PTR&&sm.tys[p.a].kind==K_STRUCT: return .fields
  .blocked
 
