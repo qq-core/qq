@@ -15,13 +15,14 @@ struct _ImportSymbols:
 pkg check(d str,stubs_off,stubs_sz,stubs_va uint) McVerifyRes uses alloc:
  l=_Layout{}
  pos=32
- segments=0
+ segments=0;relative=false;run_path=false
  use seen=map.str_new()
  for _i..read_u32_le(d,16):
   cmd=read_u32_le(d,pos)
   size=read_u32_le(d,pos+4)
   if (size&7)!=0: return _bad("unaligned Mach-O load command",pos)
   if cmd==0x0c:
+   if run_path: return _bad("unexpected Mach-O dylib after run path",pos)
    if size<32||read_u32_le(d,pos+8)!=24: return _bad("invalid Mach-O dylib command",pos)
    buf=d[pos+24..pos+size]
    n=str.index_of_byte(buf,0) else return _bad("unterminated Mach-O dylib name",pos+24)
@@ -37,8 +38,13 @@ pkg check(d str,stubs_off,stubs_sz,stubs_va uint) McVerifyRes uses alloc:
    elif path=="/usr/lib/libz.1.dylib": l.zlib=l.libs
    elif macho_search.valid_path(path):
     l.siblings++
+    if path[0]=='@': relative=true
     if path[0]=='/'||read_u64_le(d,pos+16)!=0: l.searched=true
    else: return _bad("invalid Mach-O dylib path",pos+24)
+  elif cmd==0x8000001c:
+   if run_path||!relative||size!=32||read_u32_le(d,pos+8)!=12||d[pos+12..pos+32]!="@executable_path\0\0\0\0":
+    return _bad("invalid Mach-O sibling run path",pos)
+   run_path=true;l.searched=true
   elif cmd==0x80000034:
    if l.fx!=0||size!=16: return _bad("invalid Mach-O chained fixups command",pos)
    l.fx=pos

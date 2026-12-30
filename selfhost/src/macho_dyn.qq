@@ -17,7 +17,7 @@ _stub(a *Asm,idx,stubs uint,slot ?uint,tail bool):
 struct Dylibs:
  cmds Buf
  count,sibling,sqlite,zlib uint
- explicit_system bool
+ explicit_system,run_path bool
  ordinals Vec<uint>
  err str
 
@@ -138,6 +138,11 @@ _plan(sp *pool.Pool,link ?const *pkg_link.Direct,runtime,symbols const []str,imp
  if d.err.len!=0: return d
  siblings=d.sibling!=0
  if d.count==1: return d
+ if search.needs_path():
+  // LC_RPATH is a load command but has no library ordinal.
+  d.run_path=true
+  put32(&d.cmds,0x8000001c);put32(&d.cmds,32);put32(&d.cmds,12)
+  d.cmds.push("@executable_path");put32(&d.cmds,0)
  // Never allow an unqualified external symbol to change a runtime binding.
  use system=map.str_new()
  if siblings: for name in runtime: system.set(name,1)

@@ -18,7 +18,7 @@ main() int uses mem:
 
 
 def dylib(path, symbol, install, *, old=False, cpu=ARM, code=True, fat=False, identity=1,
-          weak=False, umbrella=False):
+          weak=False, umbrella=False, extra=()):
     """Build a directory with one trie edge and separate instruction and export ranges."""
     text = 0x4000
     start = 0x400
@@ -31,6 +31,7 @@ def dylib(path, symbol, install, *, old=False, cpu=ARM, code=True, fat=False, id
         pack("<II16s4Q4I", 25, 152, b"__TEXT", 0, text, 0, text, 5, 5, 1, 0)
         + pack("<16s16sQQ8I", b"__text", b"__TEXT", start, 4, start, 2, 0, 0, 0x80000400, 0, 0, 0),
     ]
+    commands.extend(extra)
     if umbrella:
         commands.append(pack("<6I24s", 0x8000001F, 48, 24, 0, 0, 0, b"@rpath/libleaf.dylib"))
     edge = b"_" + symbol.encode() + b"\0"
@@ -53,7 +54,7 @@ def dylib(path, symbol, install, *, old=False, cpu=ARM, code=True, fat=False, id
     path.write_bytes(image)
 
 
-def check_search(qq, work, tools, inspect):
+def check_search(qq, work, tools, inspect, verify):
     early, later = work / "early", work / "dylibs"
     for directory in (early, later):
         directory.mkdir(parents=True)
@@ -90,7 +91,7 @@ def check_search(qq, work, tools, inspect):
             raise RuntimeError((label, actual, imports))
         return data
 
-    build("thin-and-fat", options)
+    original = build("thin-and-fat", options)
     direct = build("explicit", options + ["-lliborchard.dylib"], release=True)
     manifest = work / "qq.toml"
     manifest.write_text('name="direct"\nversion="1.0.0"\n[link]\nsearch=["early","dylibs"]\n'
@@ -100,6 +101,41 @@ def check_search(qq, work, tools, inspect):
     manifest.unlink()
     build("wrong-arch", ["-L", early, *libs], error="expected an arm64 macOS dylib")
     build("missing", [*options, "-lunknown"], error="dylib not found")
+    # A sibling with a required @rpath dependency inherits the executable's run path.
+    sibling = pack("<III20s", 0x8000001C, 32, 12, b"@executable_path")
+    required = pack("<6I24s", 12, 48, 24, 0, 0, 0, b"@rpath/libleaf.6.dylib")
+    dylib(first, "orchard_score", orchard, extra=[required, required])
+    data = build("inherited", options)
+    if data.count(sibling) != 1 or sibling in original:
+        raise RuntimeError("expected a single run path for the indirect dependency")
+    pos = data.index(sibling)
+    verify(data, {"run-offset": (pos + 8, 4), "run-name": (pos + 12, 1), "run-padding": (pos + 31, 1)})
+    local = pack("<III20s", 0x8000001C, 32, 12, b"@loader_path/")
+    other = pack("<III28s", 0x8000001C, 40, 12, b"@loader_path/Frameworks")
+    for i, (commands, expected) in enumerate((
+        ([required, sibling], original), ([local, required, other], original),
+        ([required, other], data), ([other, required], data),
+    )):
+        dylib(first, "orchard_score", orchard, extra=commands)
+        if build(f"provider-path-{i}", options) != expected:
+            raise RuntimeError(f"incorrect run path fallback for provider {i}")
+    for i, bad in enumerate((pack("<III20s", 0x8000001C, 32, 8, b"@loader_path"), sibling[:12] + b"x" * 20)):
+        dylib(first, "orchard_score", orchard, extra=[required, bad])
+        build(f"bad-path-{i}", options, error="invalid macOS dylib")
+    dylib(first, "orchard_score", orchard, extra=[pack("<I", 0x80000018) + required[4:]])
+    if build("optional", options) != original:
+        raise RuntimeError("weak dependency introduced a run path")
+    dylib(first, "orchard_score", orchard)
+    dylib(second, "ledger_score", ledger, extra=[required])
+    if build("absolute", options) != original:
+        raise RuntimeError("absolute provider introduced a sibling run path")
+    dylib(second, "ledger_score", "@rpath/libleaf.6.dylib")
+    paths[-1] = "@executable_path/libleaf.6.dylib"
+    dylib(first, "orchard_score", orchard, extra=[required])
+    if sibling in build("direct-load", options):
+        raise RuntimeError("already loaded dependency introduced a run path")
+    paths[-1] = ledger
+    dylib(first, "orchard_score", orchard)
     dylib(second, "ledger_score", ledger, code=False)
     build("data", options, error="data export 'ledger_score'")
     dylib(second, "ledger_score", ledger, weak=True)

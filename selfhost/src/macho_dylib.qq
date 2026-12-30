@@ -9,11 +9,12 @@ pkg enum Kind: missing,code,data,reexport,weak
 pkg struct Reader:
  slice,linkedit,trie Span
  base,start uint
- text,reexports bool
+ text,reexports,sibling_path bool
+ required Vec<str>
  code Vec<Span>
  cache Vec<byte>
 
-Reader.close() uses alloc {code.close();cache.close()}
+Reader.close() uses alloc {code.close();cache.close();required.close()}
 
 _fits(limit,off,n uint) bool: off<=limit&&n<=limit-off
 
@@ -74,18 +75,28 @@ Reader._segment(f const *fs.File,pos,size,header uint) !bad_dylib uses io alloc:
   section>=header||n==0 else bad_dylib
   code.push(Span{addr,n})
 
-Reader._id(sp *pool.Pool,f const *fs.File,pos,size uint) Install!bad_dylib uses io alloc:
+Reader._path(sp *pool.Pool,f const *fs.File,pos,size,kind uint) Install!bad_dylib uses io alloc:
  cmd byte[24]
- size>=32 else bad_dylib
- _read(f,pos,cmd[..])?
+ header=if kind==0x8000001c: 12 else: 24
+ size>header else bad_dylib
+ _read(f,pos,cmd[..header])?
  at=read_u32_le(cmd[..],8)
- at>=24&&at<size else bad_dylib
+ at>=header&&at<size else bad_dylib
  raw byte[1024]
  n=if size-at<raw.len: size-at else: raw.len
  _read(f,pos+at,raw[..n])?
  end=str.index_of_byte(raw[..n] as str,0) else: fail bad_dylib
  end!=0 else bad_dylib
- Install{path=sp.dup(raw[..end] as str) current=read_u32_le(cmd[..],16) compat=read_u32_le(cmd[..],20)}
+ name=raw[..end] as str
+ if kind==0x8000001c:
+  // A provider may have private search directories before the executable fallback.
+  if name in "@loader_path","@loader_path/","@executable_path","@executable_path/": sibling_path=true
+  return Install{}
+ if kind!=0xd:
+  if !sibling_path&&str.starts_with(name,"@rpath/")&&str.ends_with(name,".dylib")&&c_link.valid_link_lib(name[7..]):
+   required.push(sp.dup(name))
+  return Install{}
+ Install{path=sp.dup(name) current=read_u32_le(cmd[..],16) compat=read_u32_le(cmd[..],20)}
 
 pkg Reader.load(sp *pool.Pool,f const *fs.File) Install!other_machine|bad_dylib uses io alloc:
  slice=_select(f)?
@@ -108,11 +119,11 @@ pkg Reader.load(sp *pool.Pool,f const *fs.File) Install!other_machine|bad_dylib 
    0x19: _segment(f,pos,size,end)?
    0xd:
     id.path.len==0 else bad_dylib
-    item=_id(sp,f,pos,size)?
+    item=_path(sp,f,pos,size,cmd)?
     id.path=item.path;id.current=item.current;id.compat=item.compat
-   0x8000001f:
-    size>=32 else bad_dylib
-    reexports=true
+   0xc|0x8000001c|0x8000001f|0x80000023:
+    if cmd==0x8000001f: reexports=true
+    _path(sp,f,pos,size,cmd)?
    0x1b:
     !uuid&&size==24 else bad_dylib
     _read(f,pos+8,hdr[..16])?

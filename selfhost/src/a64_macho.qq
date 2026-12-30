@@ -179,7 +179,7 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
  put32(&cmds, 1); put32(&cmds, 0x000b0000); put32(&cmds, 0x001b0200); put32(&cmds, 0); ncmds++
  put32(&cmds, LC_MAIN); put32(&cmds, 24)
  put64(&cmds, entry_off); put64(&cmds, 0); ncmds++
- cmds.push(l.dylibs.cmds.as_str());ncmds+=l.dylibs.count
+ cmds.push(l.dylibs.cmds.as_str());ncmds+=l.dylibs.count+(l.dylibs.run_path as uint)
  put32(&cmds, LC_CODE_SIGNATURE); put32(&cmds, 16)
  put32(&cmds, cs_off); put32(&cmds, cs_sz); ncmds++
  // 5. Assemble final image (zeroing only inter-section gaps) + code signature

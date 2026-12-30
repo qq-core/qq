@@ -11,9 +11,20 @@ pkg struct Search:
  choices Vec<Choice>
  installed map.StrMap
  images Vec<Install>
+ required Vec<str>
  err str
 
-Search.close() uses alloc {choices.close();installed.close();images.close()}
+Search.close() uses alloc:
+ choices.close()
+ installed.close()
+ images.close()
+ required.close()
+
+// dyld reuses already loaded install names before walking the run path stack.
+pkg Search.needs_path() bool:
+ for name in required:
+  if !installed.has(name): return true
+ false
 
 // A bundle supplies its own siblings. Never put the build directory in the image.
 pkg valid_path(path str) bool:
@@ -44,6 +55,7 @@ Search._scan(sp *pool.Pool,f const *fs.File,path str,pinned bool,
  ordinal uint) Install!bad_dylib|other_machine|bad_name|conflict uses io alloc:
  use reader=macho_dylib.Reader{}
  id=reader.load(sp,f)?
+ identity=id.path
  id.path=_install(sp,id.path,pinned)
  valid_path(id.path) else bad_name
  // Two library spellings may resolve to the same file even without LC_UUID.
@@ -56,6 +68,9 @@ Search._scan(sp *pool.Pool,f const *fs.File,path str,pinned bool,
   id.current==old.current&&id.compat==old.compat else conflict
   return Install{}
  installed.set(id.path,images.len)
+ if str.starts_with(identity,"@rpath/"): installed.set(identity,images.len)
+ if id.path[0]=='@'&&!reader.sibling_path:
+  for name in reader.required: required.push(name)
  images.push(id)
  if reader.reexports: umbrella=true
  for i..names.len:
