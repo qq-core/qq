@@ -124,6 +124,15 @@ test "packed structs, str fields, pointers, fn pointers, and fieldless enums":
  n4 = Named{id=1 mode=Mode.active label="alpha" ptr=&k2}
  n5 = Named{id=1 mode=Mode.done label="alpha" ptr=&k1}
  assert(n1 == n2 && n1 != n3 && n1 != n4 && n1 != n5)
+ name=n1.label
+ assert(name==n2.label&&name!=n3.label)
+ p=&n2
+ assert(name==p.label&&n1.label==p.label&&n3.label!=p.label)
+ name="omega"
+ assert(name!=p.label)
+ name=""
+ p.label=name
+ assert(name==p.label)
 
  fh1 = FnHolder{f=_helper_fn k=1}
  fh2 = FnHolder{f=_helper_fn k=1}
