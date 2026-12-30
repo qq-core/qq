@@ -254,6 +254,9 @@ def check(qq, cwd):
         controls(probe, cwd, data, corrupt)
         if native:
             assert subprocess.check_output([exe], timeout=30) == b"sqlite-ok\n"
+        if build(*profile, "-llibSystem.B.dylib", "-lSystem.B.dylib",
+                 "-llibsqlite3.0.dylib", "-lsqlite3.dylib", "-llibsqlite3.dylib") != data:
+            raise AssertionError("system dylib aliases changed the image")
         manifest.write_text('name="db-client"\nversion="1.0.0"\n[link]\nlibs=["sqlite3"]\n')
         assert build(*profile, verified=False) == build(*profile) == data
         if native:
@@ -278,6 +281,32 @@ def check(qq, cwd):
     assert libs == [SYSTEM, "@executable_path/libspellfix.dylib", SQLITE, "@executable_path/libaux.dylib"]
     assert imports["_sqlite3_spellfix_init"] == imports["_sqlite3_sibling_version"] == 0xFE
     assert imports["_sqlite3_open"] == 3 and imports["_write"] == 1
+    # CLI and package spellings share a load command and preserve provider order.
+    manifest.write_text('name="db-client"\nversion="1.0.0"\n[link]\n'
+                        'libs=["libssl.3.dylib","Provider.dylib","Provider","libProvider.dylib.dylib",'
+                        '"libx.dylib","libsqlite3.dylib"]\n')
+    data = build("-lssl.3")
+    manifest.unlink()
+    if build("-llibssl.3.dylib", "-lProvider.dylib", "-llibProvider.dylib", "-llibProvider.dylib.dylib",
+             "-lx", "-lsqlite3", "-lssl.3") != data:
+        raise AssertionError("CLI and package dylib aliases produced different images")
+    libs, imports, corrupt = inspect(data)
+    if libs != [SYSTEM, "@executable_path/libssl.3.dylib", "@executable_path/Provider.dylib",
+                "@executable_path/libProvider.dylib", "@executable_path/libProvider.dylib.dylib",
+                "@executable_path/libx.dylib", SQLITE]:
+        raise AssertionError(libs)
+    if imports["_sqlite3_open"] != 7 or imports["_write"] != 1:
+        raise AssertionError(imports)
+    corrupt["provider-slash"] = data.index(b"Provider.dylib") + 1, ord("r") ^ ord("/")
+    corrupt["reserved-sibling"] = data.index(b"libx.dylib") + 3, ord("x") ^ ord("c")
+    controls(probe, cwd, data, corrupt)
+    for bad in ("-l.dylib", "-llib.dylib"):
+        if exe.exists():
+            exe.unlink()
+        res = subprocess.run([qq, "build", "-t", "aarch64", bad, "-o", exe, source],
+                             cwd=cwd, env=tools, capture_output=True, timeout=30)
+        if not res.returncode or exe.exists() or b"valid dylib stem" not in res.stderr:
+            raise AssertionError((bad, res))
     # Chained imports widen at ordinal 241. Nlists can describe ordinals through 253.
     for ordinal, mode in ((241, []), (253, []), (254, []), (254, ["--profile"])):
         data = build(*mode, *(f"-ll{i}" for i in range(ordinal - 2)), "-lsqlite3")
@@ -289,7 +318,7 @@ def check(qq, cwd):
     source.write_text('extern sqlite3_libversion_number() i32\nextern "sqlite3_version" companion_version() i32\n'
                       'main() int uses mem: (sqlite3_libversion_number()+companion_version()) as int\n')
     sibling = "@executable_path/libspellfix.dylib"
-    for flags in (["-lsqlite3", "-lspellfix"], ["-lspellfix", "-lsqlite3"]):
+    for flags in (["-lsqlite3", "-lspellfix"], ["-lspellfix", "-lsqlite3", "-llibspellfix.dylib"]):
         data = build(*flags)
         libs, imports, corrupt = inspect(data)
         assert imports["_sqlite3_version"] == libs.index(sibling) + 1, imports

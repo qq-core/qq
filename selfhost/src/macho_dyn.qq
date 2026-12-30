@@ -25,8 +25,9 @@ Dylibs.close() uses alloc {cmds.close();ordinals.close()}
 pkg Dylibs.ordinal(i uint) uint: if ordinals.len==0: 1 else: ordinals[i]
 
 Dylibs._load(name str,sibling bool):
- prefix=if sibling: "@executable_path/lib" else: ""
- suffix=if sibling: ".dylib" else: ""
+ short=sibling&&!str.ends_with(name,".dylib")
+ prefix=if short: "@executable_path/lib" elif sibling: "@executable_path/" else: ""
+ suffix=if short: ".dylib" else: ""
  size=align_up(24+prefix.len+name.len+suffix.len+1,8)
  version=if sibling: 0 else: 0x10000
  put32(&cmds,_LOAD_DYLIB);put32(&cmds,size)
@@ -34,30 +35,48 @@ Dylibs._load(name str,sibling bool):
  cmds.push(prefix);cmds.push(name);cmds.push(suffix);cmds.push_byte(0);pad_to(&cmds,8)
  count++
 
+// A system library keeps its provider whether passed as a stem or a full filename.
+_stem(name str) str:
+ if str.ends_with(name,".dylib"):
+  stem=name[..name.len-6]
+  if str.starts_with(stem,"lib"): return stem[3..]
+  return stem
+ name
+
 _system(lib str) bool: lib in "c","m","dl","pthread","System","System.B"
 _sqlite(lib str) bool: lib in "sqlite3","sqlite3.0"
 
 // The implicit target can use system dylibs without bundle layout or C build inputs.
 pkg needs_c_driver(link const *pkg_link.Direct) bool:
  if link.blocked||link.search: return true
- for lib in link.requested:
+ for name in link.requested:
+  lib=_stem(name)
   if !_system(lib)&&!_sqlite(lib): return true
- for lib in link.libs:
+ for name in link.libs:
+  lib=_stem(name)
   if !_system(lib)&&!_sqlite(lib): return true
  false
 
 Dylibs._add(libs const []str,seen *map.StrMap,sqlite *uint):
  for i..libs.len:
-  lib=libs[i]
+  name=libs[i]
+  lib=_stem(name)
+  if lib.len==0||lib[0]=='-':
+   err="macOS library name needs a valid dylib stem"
+   return
   if _system(lib): continue
   if _sqlite(lib):
    if *sqlite!=0: continue
    _load("/usr/lib/libsqlite3.dylib",false)
    *sqlite=count
-  elif !seen.has(lib):
-   _load(lib,true)
+  else:
+   // Only lib<stem>.dylib has a short spelling. A stem ending in .dylib
+   // already names a different file. Borrow the key from the input in both cases.
+   key=if str.starts_with(name,"lib")&&!str.ends_with(lib,".dylib"): lib else: name
+   if seen.has(key): continue
+   _load(key,true)
    sibling=count
-   seen.set(lib,1)
+   seen.set(key,1)
 
 _plan(link ?const *pkg_link.Direct,runtime,symbols const []str,imports bool) Dylibs uses alloc:
  d=Dylibs{cmds=str.buf_with_cap(64) ordinals=vec.new<uint>()}
@@ -70,7 +89,8 @@ _plan(link ?const *pkg_link.Direct,runtime,symbols const []str,imports bool) Dyl
  use seen=map.str_new()
  sqlite=0
  d._add(requested,&seen,&sqlite)
- d._add(inputs.libs[..],&seen,&sqlite)
+ if d.err.len==0: d._add(inputs.libs[..],&seen,&sqlite)
+ if d.err.len!=0: return d
  siblings=d.sibling!=0
  if d.count==1: return d
  // Never allow an unqualified external symbol to change a runtime binding.

@@ -5,11 +5,13 @@ import std/bytes: read_u16_le,read_u32_le,read_u64_le
 _bad(msg str,off uint) McVerifyRes: McVerifyRes{err=msg err_off=off}
 
 _sibling(path str) bool:
- prefix="@executable_path/lib"
+ prefix="@executable_path/"
  suffix=".dylib"
  if !str.starts_with(path,prefix)||!str.ends_with(path,suffix)||path.len<=prefix.len+suffix.len: return false
  lib=path[prefix.len..path.len-suffix.len]
- if lib[0]=='-'||lib in "c","m","dl","pthread","System","System.B","sqlite3","sqlite3.0": return false
+ if str.starts_with(lib,"lib"): lib=lib[3..]
+ if lib.len==0||lib[0]=='-': return false
+ if lib in "c","m","dl","pthread","System","System.B","sqlite3","sqlite3.0": return false
  for b in lib:
   if !str.is_alnum(b)&&!(b in '-','.','+'): return false
  true
