@@ -2,6 +2,7 @@
 """Inspect live Linux worker stacks on the host or under QEMU user mode."""
 
 import argparse
+from contextlib import contextmanager
 import ctypes
 import os
 from pathlib import Path
@@ -16,9 +17,9 @@ import tempfile
 import time
 
 if __package__:
-    from .direct_host import direct_runner, verified_artifact
+    from .direct_host import direct_runner, require_output, verified_artifact
 else:
-    from direct_host import direct_runner, verified_artifact
+    from direct_host import direct_runner, require_output, verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 KIB = 1024
@@ -161,53 +162,58 @@ def probed(proc, base):
     return sum(e >> 63 for e in entries), count
 
 
-def wait_for(child, tag):
-    if not select.select([child.stdout], [], [], 10)[0] or child.stdout.read(1) != tag:
-        raise AssertionError(f"{child.args} did not report {tag}")
+def wait_for(child, expected):
+    deadline = time.monotonic() + 10
+    seen = b""
+    while seen != expected:
+        timeout = deadline - time.monotonic()
+        if timeout <= 0 or not select.select([child.stdout], [], [], timeout)[0]:
+            raise TimeoutError(f"{child.args} expected {expected!r}, got {seen!r}")
+        chunk = child.stdout.read(len(expected) - len(seen))
+        seen += chunk
+        if not chunk or not expected.startswith(seen):
+            raise AssertionError(f"{child.args} expected {expected!r}, got {seen!r}")
 
 
-def check(cmd):
-    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as child:
+@contextmanager
+def paused_worker(cmd, marker, timeout=10):
+    # Unbuffered reads leave the next marker visible to select.
+    pipe = subprocess.PIPE
+    with subprocess.Popen(cmd, stdin=pipe, stdout=pipe, stderr=pipe, bufsize=0) as child:
         try:
-            proc = Path(f"/proc/{child.pid}")
-            wait_for(child, b"w")
-            before = list(mappings(proc))
-            active = {base: probed(proc, base) for base in guarded_stacks(proc)}
-            child.stdin.write(b"1")
-            wait_for(child, b"j")
-            # Check that both guard and stack were unmapped, even if a larger VMA split.
-            after = list(mappings(proc))
-            gone = [base for base in active if stack_released(after, base)]
-            if len(gone) != 1:
-                raise AssertionError(f"{cmd} expected one guarded stack released on join")
-            base = gone[0]
-            # A take without a reachable installer needs no alternate stack.
-            # Allow an unrelated adjacent mapping to remain across the join.
-            end = base + STACK
-            if any(lo <= end < hi for lo, hi, _ in before) and not any(lo <= end < hi for lo, hi, _ in after):
-                raise AssertionError(f"{cmd} released an unused signal stack")
-            pages = active[base]
-            if pages is None:
-                print("SKIP page presence check, pagemap unavailable")
-            elif pages[0] != pages[1]:
-                raise AssertionError(f"{cmd} touched {pages[0]} of {pages[1]} interior pages")
+            wait_for(child, marker)
+            yield child
             child.stdin.write(b"2")
-            if child.wait(timeout=10):
-                raise AssertionError(f"{cmd} exited with {child.returncode}")
+            out, err = child.communicate(timeout=timeout)
+            require_output(cmd, child.returncode, out, err)
         finally:
             if child.poll() is None:
                 child.kill()
 
 
-def wait_tag(child, tag):
-    seen = bytearray()
-    while tag not in bytes(seen):
-        if not select.select([child.stdout], [], [], 10)[0]:
-            raise AssertionError(f"{child.args} did not report {tag!r}")
-        value = child.stdout.read(1)
-        if not value:
-            raise AssertionError(f"{child.args} exited before {tag!r}")
-        seen.extend(value)
+def check(cmd):
+    with paused_worker(cmd, b"w") as child:
+        proc = Path(f"/proc/{child.pid}")
+        before = list(mappings(proc))
+        active = {base: probed(proc, base) for base in guarded_stacks(proc)}
+        child.stdin.write(b"1")
+        wait_for(child, b"j")
+        # Check that both guard and stack were unmapped, even if a larger VMA split.
+        after = list(mappings(proc))
+        gone = [base for base in active if stack_released(after, base)]
+        if len(gone) != 1:
+            raise AssertionError(f"{cmd} expected one guarded stack released on join")
+        base = gone[0]
+        # A take without a reachable installer needs no alternate stack.
+        # Allow an unrelated adjacent mapping to remain across the join.
+        end = base + STACK
+        if any(lo <= end < hi for lo, hi, _ in before) and not any(lo <= end < hi for lo, hi, _ in after):
+            raise AssertionError(f"{cmd} released an unused signal stack")
+        pages = active[base]
+        if pages is None:
+            print("SKIP page presence check, pagemap unavailable")
+        elif pages[0] != pages[1]:
+            raise AssertionError(f"{cmd} touched {pages[0]} of {pages[1]} interior pages")
 
 
 def probed_bottom(proc, base):
@@ -223,28 +229,20 @@ def probed_bottom(proc, base):
 
 
 def check_near_guard(cmd):
-    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as child:
-        try:
-            wait_tag(child, b"w")
-            proc = Path(f"/proc/{child.pid}")
-            active = list(guarded_stacks(proc))
-            if len(active) != 1:
-                raise AssertionError(f"{cmd} expected one guarded stack")
-            pages = probed_bottom(proc, active[0])
-            if pages is None:
-                print("SKIP bottom-page presence check, pagemap unavailable")
-            elif pages[0] != pages[1]:
-                raise AssertionError(f"{cmd} touched {pages[0]} of {pages[1]} pages next to the guard")
-            child.stdin.write(b"1")
-            wait_tag(child, b"j")
-            if not stack_released(mappings(proc), active[0]):
-                raise AssertionError(f"{cmd} expected the guarded stack released on join")
-            child.stdin.write(b"2")
-            if child.wait(timeout=10):
-                raise AssertionError(f"{cmd} exited with {child.returncode}")
-        finally:
-            if child.poll() is None:
-                child.kill()
+    with paused_worker(cmd, b"42\nw") as child:
+        proc = Path(f"/proc/{child.pid}")
+        active = list(guarded_stacks(proc))
+        if len(active) != 1:
+            raise AssertionError(f"{cmd} expected one guarded stack")
+        pages = probed_bottom(proc, active[0])
+        if pages is None:
+            print("SKIP bottom-page presence check, pagemap unavailable")
+        elif pages[0] != pages[1]:
+            raise AssertionError(f"{cmd} touched {pages[0]} of {pages[1]} pages next to the guard")
+        child.stdin.write(b"1")
+        wait_for(child, b"j")
+        if not stack_released(mappings(proc), active[0]):
+            raise AssertionError(f"{cmd} expected the guarded stack released on join")
 
 
 def signal_blocked_worker(child, proc):
@@ -274,21 +272,13 @@ def signal_blocked_worker(child, proc):
 
 
 def check_signal_stack(cmd):
-    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0) as child:
-        try:
-            proc = Path(f"/proc/{child.pid}")
-            wait_for(child, b"i")
-            base = signal_blocked_worker(child, proc)
-            child.stdin.write(b"1")
-            wait_tag(child, b"j")
-            if not stack_released(mappings(proc), base, STACK_WITH_ALT):
-                raise AssertionError(f"{cmd} retained a signal stack after join")
-            child.stdin.write(b"2")
-            if child.wait(timeout=5):
-                raise AssertionError(f"{cmd} exited with {child.returncode}")
-        finally:
-            if child.poll() is None:
-                child.kill()
+    with paused_worker(cmd, b"i\n", timeout=5) as child:
+        proc = Path(f"/proc/{child.pid}")
+        base = signal_blocked_worker(child, proc)
+        child.stdin.write(b"1")
+        wait_for(child, b"j\n")
+        if not stack_released(mappings(proc), base, STACK_WITH_ALT):
+            raise AssertionError(f"{cmd} retained a signal stack after join")
 
 
 def check_probe_shape(binary, target, symbol):
@@ -369,7 +359,8 @@ def main():
                 check_signal_stack([*runner, signaled])
             if target != "x86_64-linux":
                 probe = build(qq, directory, target, "probe", PROBE_PROGRAM, "--release", "-g")
-                subprocess.run([*runner, probe], check=True, timeout=30)
+                result = subprocess.run([*runner, probe], capture_output=True, timeout=30)
+                require_output(probe, result.returncode, result.stdout, result.stderr)
                 symbols = ("probe_5000", "probe_4064", "probe_4080", "probe_8128")
                 for symbol in symbols:
                     check_probe_shape(probe, target, symbol)
