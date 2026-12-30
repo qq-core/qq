@@ -381,6 +381,7 @@ pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *S
  use inputs=vec.new<ScfgDep>();use deps=vec.new<ScfgDep>()
  for i in record.start..record.rows.len:
   pos=record.rows[i];ft=pos.ty;view=sm.is_slice_like(ft)
+  if view&&!unpack&&!sm.drops.cutover: return false
   ai=argument_index(sm,eid,op.target,pos.slot) else return false
   if op.aux+ai>=cfg.values.len: return false
   src=cfg.values[op.aux+ai];arg=sm.ctx.cargs[sm.ctx.exprs[eid].d+ai].val
