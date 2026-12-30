@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+from linux_clock import build_clock, poll_clock
+
 
 ROOT = Path(__file__).resolve().parents[1]
 TIMER = """\
@@ -42,29 +44,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, required=True)
     parser.add_argument("--qqc", type=Path, required=True)
-    parser.add_argument("--virtual-clock", action="store_true", help="advance time across empty polls on Linux")
+    parser.add_argument("--virtual-clock", action="store_true", help="advance time across empty polls on dynamically linked Linux interpreters")
     args = parser.parse_args()
     if args.virtual_clock and sys.platform != "linux":
         parser.error("--virtual-clock requires Linux")
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
     with tempfile.TemporaryDirectory(prefix="qq_timer_window_") as temp:
-        source = Path(temp) / "timer.qq"
-        if args.virtual_clock:
-            library = source.with_suffix(".so")
-            fixture = ROOT / "bench" / "fixtures" / "async_timer_clock.c"
-            build = subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared",
-                                    "-fPIC", fixture, "-o", library, "-ldl"],
-                                   capture_output=True, timeout=15)
-            if build.returncode or build.stderr:
-                raise AssertionError(build)
-            settings["LD_PRELOAD"] = str(library)
+        source = Path(temp).resolve() / "timer.qq"
         source.write_text(TIMER, encoding="utf-8")
+        library = source.with_suffix(".so")
+        if args.virtual_clock:
+            fixture = ROOT / "bench" / "fixtures" / "async_timer_clock.c"
+            build_clock(fixture, library, cc="clang", timeout=15)
+
         def check(compiler):
+            compiler = compiler.resolve()
+            clock = poll_clock(compiler, library) if args.virtual_clock else {}
             result = subprocess.run(
-                [compiler.resolve(), "run", "-t", "interp", "--release", source],
-                cwd=ROOT, env=settings, capture_output=True, timeout=10 if args.virtual_clock else 45,
+                [compiler, "run", "-t", "interp", "--release", source],
+                cwd=source.parent, env=settings | clock, capture_output=True, timeout=10 if clock else 45,
             )
-            waits = b"timer poll 10000\ntimer poll 10000\ntimer poll 200\n" if args.virtual_clock else b""
+            waits = b"timer poll 10000\ntimer poll 10000\ntimer poll 200\n" if clock else b""
             expected = (0, b"armed\ncompleted\nelapsed\n", waits)
             if (result.returncode, result.stdout, result.stderr) != expected:
                 raise AssertionError((compiler, result))
