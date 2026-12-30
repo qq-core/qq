@@ -71,11 +71,14 @@ Entry.close() uses io:
  if name.len!=0&&!borrowed: _=close_fd(dir as uint)
  name=""
 
-pkg Entry.read_limit(limit uint) Buf!read|limit uses io alloc mem:
+pkg Entry.open_read() fs.File!read uses io:
  name.len!=0 else read
  fd=sys_fs_at(dir,2,name,"")
  fd>=0 else read
- use f=fs.File{fd open=true}
+ fs.File{fd open=true}
+
+pkg Entry.read_limit(limit uint) Buf!read|limit uses io alloc mem:
+ use f=self.open_read()?
  f.read_limit(limit)?
 
 pkg Entry.publish(data str,tail str="") uses io alloc:

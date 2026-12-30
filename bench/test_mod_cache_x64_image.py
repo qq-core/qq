@@ -43,6 +43,12 @@ def images(trial, ext='x64image'):
     return set(trial.cache.rglob(f'*.{ext}'))
 
 
+def damage(path):
+    data = bytearray(path.read_bytes())
+    data[9] ^= 1
+    path.write_bytes(data)
+
+
 def replay(trial):
     change(trial.main, ENTRY)
     change(trial.core, CORE)
@@ -70,11 +76,16 @@ def replay(trial):
         require(trial.build(True, '--verify-output') == reference and stamp(edited) == before,
                 'verified build changed the edited image slot')
 
+    # Keep the edited source tag intact and change only the executable.
+    intact = edited.read_bytes()
+    damage(edited)
+    require(trial.build(True) == reference and edited.read_bytes() == intact,
+            'a matching source tag skipped edited image validation')
+
     change(trial.core, CORE)
     require(trial.build(True) == baseline and stamp(image) == pinned and not reach.exists(),
             'returning to the baseline ran emission')
-    damaged = bytes([saved[9] ^ 1])
-    image.write_bytes(saved[:9] + damaged + saved[10:])
+    damage(image)
     require(trial.build(True) == baseline and image.read_bytes() == saved and reach.exists(),
             'damage did not trigger deterministic re-emission')
 

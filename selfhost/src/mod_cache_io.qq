@@ -53,10 +53,20 @@ _tag(key,kind,data str) byte[32]:
 pkg struct Stamp: key str,digest byte[32],valid bool
 
 pkg read(sp *Pool,key,kind str,limit uint,batch ?const *check_cache.Entry=none,
- stamp ?*Stamp=none) Buf uses io alloc mem:
+ stamp ?*Stamp=none,suffix str="") Buf uses io alloc mem:
  use slot=_slot(sp,key,kind,batch)
  if slot.name.len==0||limit>0x7fff_ffff: return str.buf_new()
- raw=slot.read_limit(limit+32) !_: return str.buf_new()
+ use f=slot.open_read() !_: return str.buf_new()
+ // A different tag before the digest rules out a hit. A match still
+ // requires the complete record and the tag from those same bytes.
+ if suffix.len!=0:
+  n=f.seek(-64,fs.SEEK_END) !_: return str.buf_new()
+  if n==0||n+32>limit: return str.buf_new()
+  tail byte[32]
+  f.read_exact(tail[..]) !_: return str.buf_new()
+  if tail[..] as str!=suffix: return str.buf_new()
+  _=f.seek(0,fs.SEEK_SET) !_: return str.buf_new()
+ raw=f.read_limit(limit+32) !_: return str.buf_new()
  if raw.len>32:
   n=raw.len-32
   tag=_tag(key,kind,raw.as_str()[..n])

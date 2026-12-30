@@ -47,7 +47,8 @@ pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
  tag byte[32]
  if dir.name.len!=0:
   tag=_tag(sm,entry,unchecked)
-  data=disk.read(sp,graph.as_str(),kind,_LIMIT+_TAG_LEN,&dir)
+  suffix=if sm.reach_state.origin.edited: tag[..] as str else: ""
+  data=disk.read(sp,graph.as_str(),kind,_LIMIT+_TAG_LEN,&dir,suffix=suffix)
   if data.len>_TAG_LEN:
    n=data.len-_TAG_LEN
    if data.as_str()[n..]==tag[..] as str:
