@@ -6,9 +6,9 @@ pkg struct Binding: name str,slot,dll uint,data,forwarded,ambiguous bool
 
 enum Match: missing,wrong_machine,found,bad_file,bad_directory,bad_image
 
-_scan(f const *fs.File,id uint,bindings []Binding) Match uses io alloc mem:
+_scan(f const *fs.File,id uint,bindings []Binding) Match uses io alloc:
  use reader=pe_dll_exports.Reader{}
- reader.load(f) !other_machine {return .wrong_machine} !bad_pe: return .bad_image
+ reader.load(f,bindings.len) !other_machine {return .wrong_machine} !bad_pe: return .bad_image
  for i..bindings.len:
   kind=reader.kind(f,bindings[i].name) !_: return .bad_image
   match kind:
@@ -20,7 +20,7 @@ _scan(f const *fs.File,id uint,bindings []Binding) Match uses io alloc mem:
    .missing: {}
  .found
 
-Directory.probe(pathname,leaf str,id uint,bindings []Binding) Match uses io alloc mem:
+Directory.probe(pathname,leaf str,id uint,bindings []Binding) Match uses io alloc:
  if pinned&&fs.dir_ops_supported():
   if fs.path_kind(path)==fs.PK_MISSING: return .missing
   use root=fs.open_dir(path) !_: return .bad_directory

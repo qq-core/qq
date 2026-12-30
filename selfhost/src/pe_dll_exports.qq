@@ -9,9 +9,12 @@ struct FileRange: off,len uint
 
 pkg struct Reader:
  sections Vec<Section>
- image,headers,dir,dir_size,functions,names,ordinals,nfunc,nname uint
+ cache Vec<byte>
+ start uint
+ image,headers,dir,dir_size,nfunc,nname uint
+ functions_off,names_off,ordinals_off uint
 
-Reader.close() uses alloc: sections.close()
+Reader.close() uses alloc {sections.close();cache.close()}
 
 _fits(limit,off,size uint) bool: off<=limit&&size<=limit-off
 
@@ -29,11 +32,17 @@ Reader._section(rva uint) ?uint:
   if rva>=s.rva&&rva-s.rva<s.size: return i
  none
 
-Reader._read(f const *fs.File,rva uint,dst bytes) !bad_pe uses io mem:
- range=_file(rva,dst.len) else: fail bad_pe
- f.pread_exact(dst,range.off) !_: fail bad_pe
+Reader._fill(f const *fs.File,off,size uint) !bad_pe uses io alloc:
+ cache.reset_zeros(size)
+ f.pread_exact(cache[..],off) !_: fail bad_pe
+ start=off
 
-pkg Reader.load(f const *fs.File) !bad_pe|other_machine uses io alloc mem:
+Reader._view(f const *fs.File,off uint,dst bytes) str!bad_pe uses io:
+ if off>=start&&_fits(cache.len,off-start,dst.len): return cache[off-start..off-start+dst.len] as str
+ f.pread_exact(dst,off) !_: fail bad_pe
+ dst as str
+
+pkg Reader.load(f const *fs.File,lookups uint) !bad_pe|other_machine uses io alloc:
  meta=f.stat() !_: fail bad_pe
  (meta.mode&0o170000)==0o100000 else bad_pe
  dos byte[64]
@@ -64,63 +73,73 @@ pkg Reader.load(f const *fs.File) !bad_pe|other_machine uses io alloc mem:
  if dirs!=0:
   dir=read_u32_le(opt[..],dir_at);dir_size=read_u32_le(opt[..],dir_at+4)
   if dir!=0||dir_size!=0: dir>=headers&&dir_size>=40&&_fits(image,dir,dir_size) else bad_pe
- row byte[40]
+ _fill(f,section_at,n*40)?
  for i..n:
-  f.pread_exact(row[..],section_at+i*row.len) !_: fail bad_pe
-  vsize=read_u32_le(row[..],8);rva=read_u32_le(row[..],12)
-  disk=read_u32_le(row[..],16);off=read_u32_le(row[..],20)
+  row=cache[i*40..i*40+40]
+  vsize=read_u32_le(row,8);rva=read_u32_le(row,12)
+  disk=read_u32_le(row,16);off=read_u32_le(row,20)
   size=if vsize!=0: vsize else: disk
   if size==0: continue
   rva>=headers&&_fits(image,rva,size)&&_fits(meta.size,off,disk) else bad_pe
   (disk==0||off>=headers) else bad_pe
   raw=if disk<size: disk else: size
-  sections.push(Section{=rva =size =off =raw flags=read_u32_le(row[..],36)})
+  sections.push(Section{=rva =size =off =raw flags=read_u32_le(row,36)})
+ // Reuse the section buffer for a contiguous export directory, up to 4 KiB
+ // per lookup and 256 KiB total. Other ranges keep using positional reads.
+ if machine==0x8664&&dir!=0&&dir_size<=262_144&&(dir_size+4095)/4096<=lookups:
+  if range=_file(dir,dir_size): _fill(f,range.off,dir_size)?
  _exports(f)?
  // Search may continue past a structurally valid DLL for another machine.
  if machine!=0x8664: fail other_machine
 
-Reader._exports(f const *fs.File) !bad_pe uses io mem:
+Reader._exports(f const *fs.File) !bad_pe uses io:
  if dir==0: return
- row byte[40]
- _read(f,dir,row[..])?
- nfunc=read_u32_le(row[..],20);nname=read_u32_le(row[..],24)
- if nname==0: return
- functions=read_u32_le(row[..],28);names=read_u32_le(row[..],32);ordinals=read_u32_le(row[..],36)
- nfunc>0&&functions!=0&&names!=0&&ordinals!=0 else bad_pe
- _file(functions,nfunc*4)!=none&&_file(names,nname*4)!=none&&_file(ordinals,nname*2)!=none else bad_pe
+ buf byte[40]
+ range=_file(dir,buf.len) else: fail bad_pe
+ row=_view(f,range.off,buf[..])?
+ total=read_u32_le(row,20);count=read_u32_le(row,24)
+ if count==0: return
+ functions=read_u32_le(row,28);names=read_u32_le(row,32);ordinals=read_u32_le(row,36)
+ total>0&&functions!=0&&names!=0&&ordinals!=0 else bad_pe
+ // Map each complete table once. Every indexed read stays inside its checked span.
+ funcs=_file(functions,total*4) else: fail bad_pe
+ ptrs=_file(names,count*4) else: fail bad_pe
+ ords=_file(ordinals,count*2) else: fail bad_pe
+ nfunc=total;nname=count
+ functions_off=funcs.off;names_off=ptrs.off;ordinals_off=ords.off
 
-// The name pointer table is sorted by export name. Read at most one byte
+// The name pointer table is sorted by export name. Compare at most one byte
 // beyond the queried name to distinguish a full match from a prefix.
-_cmp(f const *fs.File,range FileRange,name str) int!bad_pe uses io mem:
+Reader._cmp(f const *fs.File,range FileRange,name str) int!bad_pe uses io:
  buf byte[128]
  i=0
  limit=if name.len<range.len: name.len+1 else: range.len
  while i<limit:
   left=limit-i;n=if left<buf.len: left else: buf.len
-  f.pread_exact(buf[..n],range.off+i) !_: fail bad_pe
+  off=range.off+i
+  if off>=start&&off-start<cache.len: n min=cache.len-(off-start)
+  part=_view(f,off,buf[..n])?
   for j..n:
-   b=buf[j]
+   b=part[j]
    if i+j==name.len: return if b==0: 0 else: 1
    if b!=name[i+j]: return if b<name[i+j]: -1 else: 1
   i+=n
  fail bad_pe
 
-pkg Reader.kind(f const *fs.File,name str) Kind!bad_pe uses io mem:
+pkg Reader.kind(f const *fs.File,name str) Kind!bad_pe uses io:
  lo=0;hi=nname
  word byte[4]
  while lo<hi:
   i=lo+(hi-lo)/2
-  _read(f,names+4*i,word[..])?
-  range=_file(read_u32_le(word[..],0),1) else: fail bad_pe
+  name_rva=read_u32_le(_view(f,names_off+4*i,word[..])?,0)
+  range=_file(name_rva,1) else: fail bad_pe
   cmp=_cmp(f,range,name)?
   if cmp<0: lo=i+1
   elif cmp>0: hi=i
   else:
-   _read(f,ordinals+2*i,word[..2])?
-   ord=read_u16_le(word[..],0)
+   ord=read_u16_le(_view(f,ordinals_off+2*i,word[..2])?,0)
    ord<nfunc else bad_pe
-   _read(f,functions+4*ord,word[..])?
-   rva=read_u32_le(word[..],0)
+   rva=read_u32_le(_view(f,functions_off+4*ord,word[..])?,0)
    if rva==0: return .missing
    if rva>=dir&&rva-dir<dir_size: return .forwarded
    s=_section(rva) else: fail bad_pe

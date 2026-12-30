@@ -185,6 +185,29 @@ def check(qq, cwd, wine):
     searched = compile_case("unused-searched", [*options, "-lunavailable"], expected=RUNTIME)
     if plain != searched:
         raise ValueError("unused externs changed the executable")
+    check_export_ranges(compile_case, cwd / "split")
+
+
+def check_export_ranges(compile_case, work):
+    work.mkdir()
+    name = "step_" + "a" * 128
+    source = work / "main.qq"
+    source.write_text(f"extern {name}(a,b i32) i32\nmain() int uses mem: ({name}(7,4)!=31) as int\n", encoding="ascii")
+    library = work / "split.dll"
+    dll(library, {name: BASKETS}, 0x180000000)
+    image = bytearray(library.read_bytes())
+    start = image.index(name.encode("ascii")) - 0x400
+    # End the directory inside the two-byte ordinal, then inside a long export name.
+    for label, size in (("split-ordinal", 49), ("split-name", start + 125)):
+        pack_into("<I", image, 0x98 + 116, size)
+        library.write_bytes(image)
+        compile_case(label, [f"-L{work}", "-lsplit"], expected={**RUNTIME, "split.dll": [name]},
+                     release=True, execute=True, work=work, input_file=source)
+    # The terminator is on disk but outside the section's mapped bytes.
+    pack_into("<I", image, 0x98 + 0xF0 + 40 + 8, start + len(name))
+    library.write_bytes(image)
+    compile_case("short-name", [f"-L{work}", "-lsplit"], error="expected a valid Win64 DLL export table",
+                 work=work, input_file=source)
 
 
 def check_headers(compile_case, candidate, options):
