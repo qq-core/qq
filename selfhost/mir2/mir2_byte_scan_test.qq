@@ -1,0 +1,69 @@
+import ir.*
+import types: U8,U64,BOOL
+import signatures: VIEW_SHARED,BY_VALUE
+import verify
+import mir2_byte_scan
+import mir2_bounds_test: observe
+
+_search(root,key,change uint) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ go=m.edge(1,[0])
+ m.finish(entry,Term{kind=JUMP yes=go})
+ head=m.start([U64])
+ first=m.blocks[head].first
+ d=View{=root formal=true read_only=true element=U8}
+ view=m.view(VIEW_ARG,d)
+ len=m.add(Inst{op=VIEW_LEN ty=U64 x=view})
+ cmp=m.add(Inst{op=if change==1: LE else: LT ty=BOOL x=first y=len})
+ yes=m.edge(2,[if change==2: len else: first])
+ no=m.edge(3,[cmp,if change==3: len else: first])
+ m.finish(head,Term{kind=BRANCH value=cmp =yes =no})
+ body=m.start([U64])
+ i=m.blocks[body].first
+ src=m.view(VIEW_ARG,d)
+ place=Place{=root ty=U8 base=src item=i formal=true read_only=true}
+ p=m.place(PLACE_INDEX,place,SourceLoc{line=4 col=3})
+ value=m.add(Inst{op=LOAD ty=U8 x=p})
+ byte_=m.add(Inst{op=LIT ty=U8 x=key})
+ more=m.add(Inst{op=if change==4: EQ else: NE ty=BOOL x=value y=byte_})
+ done=m.edge(3,[more,i])
+ m.finish(body,Term{kind=JUMP yes=done})
+ join=m.start([BOOL,U64])
+ j=m.blocks[join].first
+ again=m.edge(4,[j+1])
+ stop=m.edge(5,[j+1])
+ m.finish(join,Term{kind=BRANCH value=j yes=if change==5: stop else: again no=if change==5: again else: stop})
+ step=m.start([U64])
+ k=m.blocks[step].first
+ one=m.add(Inst{op=LIT ty=U64 x=if change==6: 2 else: 1})
+ next=m.add(Inst{op=if change==7: SUB else: ADD ty=U64 x=k y=one})
+ back=m.edge(1,[if change==8: k else: next])
+ m.finish(step,Term{kind=JUMP yes=back})
+ exit=m.start([U64])
+ m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+ m
+
+test "a search must keep the first hit, exact step and unchanged out-of-range start":
+ data=[0 as byte,9,47,255,9,10,47,0,9]
+ for root in 0..2:
+  use s=signatures.new(1)
+  params=[U64 as uint,U64]
+  modes=[BY_VALUE,BY_VALUE]
+  modes[root]=VIEW_SHARED
+  params[root]=U8
+  assert(s.define_borrows(0,params[..],modes[..],U64))
+  for change in 0..9:
+   for key in [0,9,47,254,255]:
+    use m=_search(root,key,change)
+    assert(verify.check_body(&m,&s,0)==none)
+    p=mir2_byte_scan.plan(&m,&s,0) else:
+     assert(change!=0)
+     continue
+    assert(change==0&&p.view==root&&p.start==1-root&&p.needle==key)
+    for n in 0..=data.len:
+     for start in [0,1,2,4,7,8,9,10,~0]:
+      i=start
+      while i<n&&data[i]!=key: i++
+      result=observe(&m,start,data[..n],n)
+      assert(result.trap==0&&result.value==i)

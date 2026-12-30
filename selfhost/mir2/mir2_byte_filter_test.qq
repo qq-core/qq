@@ -1,0 +1,73 @@
+import ir.*
+import types: U8,U64,BOOL
+import signatures: VIEW_SHARED,BY_VALUE
+import verify
+import mir2_bounds_test: observe
+import mir2_byte_filter
+
+_loop(change uint) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ view=View{root=0 element=U8 formal=true read_only=true}
+ src=m.view(VIEW_ARG,view)
+ n=m.add(Inst{op=VIEW_LEN ty=U64 x=src})
+ zero=m.add(Inst{op=LIT ty=U64})
+ begin=m.edge(1,[zero,0,n])
+ m.finish(entry,Term{kind=JUMP yes=begin})
+ h=m.code.len
+ header=m.start([U64,U64,U64])
+ lt=m.add(Inst{op=if change==1: LE else: LT ty=BOOL x=h+1 y=h+2})
+ enter=m.edge(2,[h,h+1,h+2])
+ exit=m.edge(6,[h])
+ m.finish(header,Term{kind=BRANCH value=lt yes=enter no=exit})
+ g=m.code.len
+ gate=m.start([U64,U64,U64])
+ base=m.view(VIEW_ARG,view)
+ at=if change==2: g else: g+1
+ p=m.place(PLACE_INDEX,Place{=base ty=U8 item=at formal=true read_only=true},SourceLoc{line=12 col=5})
+ load=m.add(Inst{op=LOAD ty=U8 x=p})
+ key=m.add(Inst{op=LIT ty=U8 x=9})
+ eq=m.add(Inst{op=if change==3: NE else: EQ ty=BOOL x=key y=load})
+ yes=m.edge(3,[g,g+1,g+2])
+ no=m.edge(4,[g,g+1,if change==4: g else: g+2])
+ m.finish(gate,Term{kind=BRANCH value=eq =yes =no})
+ x=m.code.len
+ body=m.start([U64,U64,U64])
+ product=m.add(Inst{op=ADD ty=U64 x=x y=x})
+ acc=m.add(Inst{op=ADD ty=U64 x=product y=x+1})
+ hit=m.edge(5,[acc,if change==5: x else: x+1,if change==6: acc else: x+2])
+ m.finish(body,Term{kind=JUMP yes=hit})
+ s=m.code.len
+ skip=m.start([U64,U64,U64])
+ if change==7: _=m.add(Inst{op=DIV ty=U64 x=s+1 y=s loc=SourceLoc{line=13 col=6}})
+ miss=m.edge(5,[if change==8: s+1 else: s,s+1,s+2])
+ m.finish(skip,Term{kind=JUMP yes=miss})
+ i=m.code.len
+ latch=m.start([U64,U64,U64])
+ one=m.add(Inst{op=LIT ty=U64 x=if change==9: 2 else: 1})
+ next=m.add(Inst{op=ADD ty=U64 x=i+1 y=one})
+ back=m.edge(1,[i,next,if change==10: i else: i+2])
+ m.finish(latch,Term{kind=JUMP yes=back})
+ stop=m.start([U64])
+ m.finish(stop,Term{kind=RET value=m.blocks[stop].first})
+ m
+
+test "a miss cannot change an accumulator or bypass a trap and a hit preserves both range inputs":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U64))
+ for change in 0..11:
+  use m=_loop(change)
+  assert(verify.check_body(&m,&table,0)==none)
+  p=mir2_byte_filter.plan(&m,&table,0,1) else:
+   assert(change!=0)
+   continue
+  assert(change==0&&p.view==0&&p.needle==9&&p.hit==3&&p.latch==5)
+  assert(p.index==m.blocks[1].first+1&&p.limit==p.index+1)
+  bytes=[9 as byte,0,9,9,255,2,9,9]
+  for n in 0..=bytes.len:
+   for lo in [0,1,2,4,5,7,8,~0]:
+    expected=0
+    for i in lo..n:
+     if bytes[i]==p.needle: expected=expected*2+i
+    got=observe(&m,lo,bytes[..n],n)
+    assert(got.trap==0&&got.value==expected)

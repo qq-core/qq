@@ -1,0 +1,68 @@
+/// In a counted byte loop a miss may advance only the induction value.
+/// Each hit runs the original scalar work in increasing index order.
+import ir.*
+import types: U64
+import signatures: Signatures
+import verify
+import mir2_byte_scan
+import mir2_flow
+
+struct Filter: view,needle,index,limit,hit,latch uint
+
+_same(m const *Mir,b Block,e Edge,step uint=~0) bool:
+ if e.count!=b.params: return false
+ for j in 0..e.count:
+  expected=if j==step: b.end-1 else: b.first+j
+  if m.args[e.first+j]!=expected: return false
+ true
+
+// The last two columns hold the index and saved upper bound. Accumulators
+// may be replaced or dropped, including along nested branches on a hit.
+_tail(m const *Mir,b Block,e Edge) bool:
+ if b.params<2||e.count<2: return false
+ k=b.first+b.params-2
+ at=e.first+e.count-2
+ m.args[at]==k&&m.args[at+1]==k+1
+
+_hits(m const *Mir,first,miss,latch uint) bool:
+ if first>=miss||latch<=miss: return false
+ for i in first..miss:
+  b=m.blocks[i]
+  for k in b.first+b.params..b.end:
+   v=m.code[k]
+   if !mir2_flow.word(m,v)||v.op==CALL: return false
+  if !(b.term.kind in JUMP,BRANCH): return false
+  for j in 0..successor_count(b.term):
+   e=m.successor(b.term,j)
+   if e.target!=latch&&(e.target<=i||e.target>=miss): return false
+   if !_tail(m,b,e): return false
+ true
+
+_step(m const *Mir,b Block,header uint) bool:
+ k=b.first+b.params
+ if b.params<2||b.end!=k+2||b.term.kind!=JUMP||b.term.yes.target!=header: return false
+ one=m.code[k]
+ add=m.code[k+1]
+ if one.op!=LIT||one.x!=1||add.op!=ADD||add.x!=k-2||add.y!=k: return false
+ _same(m,b,b.term.yes,b.params-2)
+
+/// A wider read still needs a runtime proof that limit is within the
+/// view. Otherwise retain the checked loop, including its first trap.
+plan(m const *Mir,table const *Signatures,fid,header uint) ?Filter uses alloc:
+ if header>=m.blocks.len||verify.check_body(m,table,fid)!=none: return none
+ h=m.blocks[header]
+ k=h.first+h.params
+ if h.params<2||h.end!=k+1||h.term.kind!=BRANCH||h.term.value!=k: return none
+ cond=m.code[k]
+ if cond.op!=LT||cond.x!=k-2||cond.y!=k-1||m.code[k-2].ty!=U64: return none
+ if !_same(m,h,h.term.yes): return none
+ gate=m.blocks[h.term.yes.target]
+ t=gate.term
+ if t.kind!=BRANCH||!_same(m,gate,t.no)||!_same(m,gate,t.yes): return none
+ view,needle=mir2_byte_scan.compare(m,gate,gate.first+gate.params-2,EQ) else: return none
+ if t.value!=gate.end-1: return none
+ skip=m.blocks[t.no.target]
+ if skip.end!=skip.first+skip.params||skip.term.kind!=JUMP||!_same(m,skip,skip.term.yes): return none
+ latch=skip.term.yes.target
+ if !_step(m,m.blocks[latch],header)||!_hits(m,t.yes.target,t.no.target,latch): return none
+ Filter{=view =needle index=k-2 limit=k-1 hit=t.yes.target =latch}
