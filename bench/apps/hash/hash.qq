@@ -127,11 +127,15 @@ manifest(root,out str,requested uint,durable bool)!io|open|write|thread uses all
  walked=fs.walk_dir(root)?
  needs_keys=str.starts_with(root,"\\\\?\\")||str.starts_with(root,"\\\\.\\")
  if !needs_keys: walked.sort_names()
- files=vec.with_cap<uint>(walked.len())
+ // A single reader can stream the sorted walk unless slash conversion changes the order.
+ indexed=needs_keys||requested>1
+ files=vec.with_cap<uint>(if indexed: walked.len() else: 0)
+ n=0
  for i..walked.len():
-  if walked.kind(i)==fs.PK_FILE: files.push(i)
+  if walked.kind(i)!=fs.PK_FILE: continue
+  if indexed: files.push(i)
+  n++
  names=if needs_keys: slash_names(&walked,&files) else: Names{}
- n=files.len
  workers=if n==0: 1 elif n<requested: n else: requested
  block=str.buf_with_cap(BATCH+32)
  block.push("QHASH001")
@@ -139,8 +143,10 @@ manifest(root,out str,requested uint,durable bool)!io|open|write|thread uses all
  output=if workers==1:
   writer=begin(out)?
   chunk byte[131072]
-  for i..files.len:
-   file=files.get(i)
+  limit=if indexed: n else: walked.len()
+  for i..limit:
+   if !indexed&&walked.kind(i)!=fs.PK_FILE: continue
+   file=if indexed: files[i] else: i
    name=names.relative(&walked,i,file)
    writer.start_record(&block,name)?
    read(&walked,file,chunk[..])?.append_to(&block)
