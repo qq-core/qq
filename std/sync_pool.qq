@@ -167,6 +167,16 @@ _run_par(raw uint) uses mem sync:
   cur=st.link
  p.pmu.release()
 
+// The caller holds pmu while removing its frame from the active jobs.
+_unlink_par(p *PoolState,arg,link uint) uses mem:
+ if p.par_head==arg: p.par_head=link
+ else:
+  cur=p.par_head
+  while cur!=0:
+   node=cur as *ParState
+   if node.link==arg {node.link=link;break}
+   cur=node.link
+
 pkg run(p *PoolState,n,workers uint,f fn(uint,uint,uint),ctx uint) uses mem sync:
  nw=workers
  if nw==0: nw=1
@@ -189,13 +199,7 @@ pkg run(p *PoolState,n,workers uint,f fn(uint,uint,uint),ctx uint) uses mem sync
  if sub>pushed&&p.pending.sub(sub-pushed)==sub-pushed: p.wake_waiters()
  _drain_par(&st)
  p.pmu.acquire()
- if p.par_head==arg: p.par_head=st.link
- else:
-  cur=p.par_head
-  while cur!=0:
-   node=cur as *ParState
-   if node.link==arg {node.link=st.link;break}
-   cur=node.link
+ _unlink_par(p,arg,st.link)
  p.pmu.release()
  if st.helpers.load()>0:
   for _..2048: if st.helpers.load()==0: break
