@@ -146,17 +146,7 @@ _input_bytes(sm *Sema,cfg const *Scfg,st const *ScfgState,id uint) bool:
   if t.kind!=K_STR&&!(t.kind==K_SLICE&&t.flag&&t.a==T_U8): return false
   key=local_root_key(sm,cfg.fn_id,sm.einfo[id].r1)
   if key_root_kind(key)==SC_ROOT_PARAM: return scfg_ops.incoming_parameter(sm,cfg,st,id,key)
-  if st.is_addressed(key): return false
-  id=NO
-  for o in cfg.ops:
-   if o.kind==SC_SWAP&&(root_key(cfg,o.src)==key||root_key(cfg,o.place)==key): return false
-   if root_key(cfg,o.dst)!=key: continue
-   if o.origin_expr>=sm.einfo.len||id!=NO||cfg.places[o.dst].projection_n!=0: return false
-   // A typed declaration copies the descriptor from a slice or a named view.
-   if o.kind==SC_COPY&&o.subkind==0&&o.place==NO&&o.flags==0:
-    if sm.einfo[o.origin_expr].ty!=ty||!(sm.ctx.exprs[o.origin_expr].kind in EK_SLICE,EK_IDENT): return false
-   elif o.kind!=SC_ASSIGN||o.subkind!=AO_SET: return false
-   id=o.origin_expr
+  id=scfg_alias_slot.binding(sm,cfg,st,id,key,window=true)
  false
 
 _copy_args(sm *Sema,id uint) (uint,uint):
