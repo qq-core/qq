@@ -377,6 +377,9 @@ try_fast_agg_assign(g *AGen, st Stmt, tt uint) bool uses alloc mem:
  ck = ce.kind; sz = sm.ty_size(tt)
  if ae.kind == EK_IDENT && aei.rk == tys.RK_LOCAL:
   lid = aei.r1
+  if g.loc_off[lid]!=0&&is_ropt(g,tt)&&cei.ty==sm.unwrap_opt(tt):
+   a64_expr.emit_coerce(g,st.c,tt,g.loc_off[lid])
+   return true
   if ck == EK_IDENT && cei.rk == tys.RK_LOCAL && cei.ty == tt && !is_sp_param(g, cei.r1):
    if is_ptr_param(g, cei.r1) { pl = g.sp_ptr[cei.r1]; pr = g.loc_reg[pl]; if pr == 0 { ld64_fp(g, 15, g.loc_off[pl]); pr = 15 }; emit_copy_fp_dst(g, g.loc_off[lid], pr, sz) } else { emit_copy_fp_fp(g, g.loc_off[lid], g.loc_off[cei.r1], sz) }
    return true

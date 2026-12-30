@@ -1,0 +1,42 @@
+_replace(p *?uint,n *uint) uint:
+ *n+=1
+ old=*p ??0
+ *p=none
+ old+5
+
+_choose(hit bool,x uint) ?uint:
+ v ?uint=none
+ if hit: v=x+1
+ v
+
+test "optional local assignment reads the old value and writes the tag after the call":
+ n=0
+ v ?uint=7
+ v=_replace(&v,&n)
+ assert(v==12&&n==1)
+ v=(v ??0)+9
+ assert(v==21)
+ v=none
+ v=_replace(&v,&n)
+ assert(v==5&&n==2)
+ assert(_choose(false,10)==none)
+ assert(_choose(true,0xffff_ffff_ffff_ffff)==0)
+ small ?i8=none
+ small=(-3 as i8)
+ assert(small==(-3 as i8))
+
+_record(x ?uint) uint: x ??9
+
+test "optional construction handles narrow payloads, promotion and a nested tag":
+ small byte=251
+ wide ?uint=small
+ assert(wide==251&&_record(small)==251)
+ f ?f64=none
+ f=1.5
+ assert(f==1.5)
+ n ? ?uint=none
+ x ?uint=none
+ n=x
+ assert(n!=none&&(n ??7)==none)
+ n=wide
+ assert((n ??7)==251)

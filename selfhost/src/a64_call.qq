@@ -40,10 +40,9 @@ is_reg_opt_call(sm *Sema, eid uint) bool uses mem:
  ck = sm.tys[ci.ty].kind; ck == K_FNPTR || ck == K_CLOSURE
 
 _spill_reg_opt(g *AGen, opt_ty, dst uint) uses alloc:
- inn = g.sm.unwrap_opt(opt_ty); isz = ty_size_c(g, inn)
  d = if dst != 0: dst else: alloc_tmp_ty(g, opt_ty)
- if isz == 8 && d <= 504 && (d & 7) == 0 { g.used_fp = true; g.a.stp_off(0, 1, 29, d as int); if dst == 0 { fp_addr(g, 0, d) }; return }
- st_fp_scalar(g, 0, d, inn); st_fp_scalar(g, 1, d + isz, T_U8); if dst == 0 { fp_addr(g, 0, d) }
+ a64_expr.store_opt_regs(g,g.sm.unwrap_opt(opt_ty),d)
+ if dst==0: fp_addr(g,0,d)
 
 emit_reg_opt_call(g *AGen, eid uint) bool uses alloc mem:
  if !is_reg_opt_call(g.sm, eid): return false
