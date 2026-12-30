@@ -15,19 +15,28 @@ main() uses io:
  print_i(pair.first())
  print_u(pair.take<uint>(23))
 `
-  const sharedName = 'struct Box<T>: value T\nBox<T>.take<T>(value T) T: value\n'
+  const box = 'struct Box<T>: value T'
+  const method = 'Box<T>.take<U>(use flag *Flag, fallback U) U: fallback'
   for (const eol of ['\n', '\r\n']) {
-    const sourceWithSharedName = sharedName.replaceAll('\n', eol)
-    const { sites: sharedSites, ...sharedView } = read(sourceWithSharedName, style)
-    assert.ok(sharedView.mixed && !sharedView.paused, sharedView.text)
-    assert.deepEqual(preview(sourceWithSharedName, style), sharedView)
-    const original = '// qq | Box<T>.take<T>(value T) T: value'
-    const row = sharedView.text.split('\n').indexOf(original)
-    assert.equal(sharedView.lines[row], 2)
-    const sharedMethod = sharedSites.find(site => site.start === sourceWithSharedName.indexOf('take'))
-    assert.ok(sharedMethod, sharedView.text)
-    assert.equal(sharedMethod.value, 'take')
-    assert.equal(sharedMethod.at, sharedView.text.indexOf('take'))
+    const duplicate = [box, 'Box<T>.take<T>(value T) T: value', ''].join(eol)
+    const paused = read(duplicate, style)
+    assert.ok(paused.paused, paused.text)
+    assert.deepEqual(paused.lines, [])
+    assert.deepEqual(paused.sites, [])
+    assert.deepEqual(preview(duplicate, style), paused)
+
+    // A valid method with two sources of implicit fields stays in qq.
+    const raw = [box, 'struct Flag: seen bool', method, ''].join(eol)
+    const { sites: rawSites, ...rawView } = read(raw, style)
+    assert.ok(rawView.mixed && !rawView.paused, rawView.text)
+    assert.deepEqual(preview(raw, style), rawView)
+    const row = rawView.text.split('\n').indexOf('// qq | ' + method)
+    assert.equal(rawView.lines[row], 3)
+    const take = rawSites.find(site => site.start === raw.indexOf('take'))
+    assert.ok(take, rawView.text)
+    assert.equal(take.value, 'take')
+    assert.equal(take.at, rawView.text.indexOf('take'))
+
     const source = fixture.replaceAll('\n', eol)
     const { sites, ...view } = read(source, style)
     assert.ok(!view.mixed && !view.paused, view.text)
