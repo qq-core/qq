@@ -1,4 +1,5 @@
 """Check the reference manifest on raw file paths."""
+import json
 import os
 import tempfile
 import unittest
@@ -12,6 +13,40 @@ from fixtures import reference
 
 
 class HashCheckTest(unittest.TestCase):
+    def test_prepared_counts_match_regular_files_before_warmup(self):
+        case = test_report.ReportTest()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        fixture = case.info["fixtures"]["small"]
+        for key in ("files", "input_bytes", "manifest_bytes"):
+            for value in (fixture[key] + 1, float(fixture[key])):
+                with self.subTest(key=key, value=value), patch.dict(fixture, {key: value}):
+                    case.meta.write_text(json.dumps(case.info))
+                    with (patch.object(run, "run_binary", side_effect=AssertionError("warmup started")),
+                          self.assertRaisesRegex(ValueError, "prepared ")):
+                        run.measure(case.args)
+
+    def test_saved_metadata_must_match_even_with_a_fresh_receipt(self):
+        case = test_report.ReportTest()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        case.info.update(base=None)
+        case.meta.write_text(json.dumps(case.info))
+        run.measure(case.args)
+        run.report(case.args)
+        original = case.result.read_bytes()
+        for key in ("input_bytes", "base", "ns", "minor_faults"):
+            data = json.loads(original)
+            if key == "input_bytes":
+                data[key] = float(data[key])
+            elif key == "base":
+                del data[key]
+            else:
+                data["samples"][0][key] = 1 << 63
+            run.hash_report.write_report(case.args.work, data)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                run.report(case.args)
+
     def test_linux_rejects_a_consistent_substitute_tree(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)

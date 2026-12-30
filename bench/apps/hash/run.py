@@ -16,11 +16,11 @@ from fixtures import DEFAULT_VARIANTS, prepared_fixture
 from fixtures import MANIFEST_UMASK, check_release, check_worker_count, manifest_matches, seed_manifest
 from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execute, go_toolchain, host_info, online_cpus,
                         qq_command, runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
-from hash_references import (GROUPS, REFERENCE_MANIFEST, copy_references, read_references,
+from hash_references import (GROUPS, REFERENCE_MANIFEST, binary_files, copy_references, read_references,
                              valid_library_records, verify_references)
 from hash_report import digest, tree_fingerprint
 
-from apps.flagship import (check_compiler, check_qq, checkpoint, mount_identity, source_revision,
+from apps.flagship import (check_compiler, check_qq, checkpoint, identity_json, mount_identity, source_revision,
                            valid_mount_record, vmhwm)
 
 BIN_NAMES = GROUPS["full"]
@@ -175,30 +175,28 @@ def verified_binaries(work, info, *, live_runtime):
     verify_qq_build(work, info)
     verify_references(work, info)
     for name in programs:
-        path = work / "bin" / name
         details = info["binaries"][name]
-        if digest(path) != details["sha256"]:
-            raise ValueError(f"binary changed after prepare: {name}")
+        path, _ = binary_files(work, name, details)
         saved_libraries = details.get("runtime_libraries")
         if not valid_library_records(saved_libraries):
             raise ValueError(f"invalid recorded runtime libraries: {name}")
         if live_runtime and runtime_libraries(path, cwd=work) != saved_libraries:
             raise ValueError(f"runtime libraries changed after prepare: {name}")
-        stripped = path.parent / "stripped" / name
-        size = details.get("stripped_bytes")
-        if (type(size) is not int or not stripped.is_file() or stripped.stat().st_size != size
-                or digest(stripped) != details.get("stripped_sha256")):
-            raise ValueError(f"missing or changed stripped binary: {name}")
     return {name: details["sha256"] for name, details in info["binaries"].items()}
 
 
 def verified_reference(work, info, variant):
     fixture = prepared_fixture(info["fixtures"], variant)
-    if tree_fingerprint(work / "tree" / variant) != fixture["tree_sha256"]:
+    actual = hash_report.tree_metadata(work / "tree" / variant)
+    if actual["tree_sha256"] != fixture.get("tree_sha256"):
         raise ValueError(f"input tree changed after prepare: {variant}")
     expected = (work / "reference" / f"{variant}.manifest").read_bytes()
-    if hashlib.sha256(expected).hexdigest() != fixture["manifest_sha256"]:
+    if hashlib.sha256(expected).hexdigest() != fixture.get("manifest_sha256"):
         raise ValueError(f"reference manifest changed after prepare: {variant}")
+    actual["manifest_bytes"] = len(expected)
+    for key in ("files", "input_bytes", "manifest_bytes"):
+        if type(fixture.get(key)) is not int or fixture[key] != actual[key]:
+            raise ValueError(f"prepared {key} disagrees with fixture: {variant}")
     return expected
 
 
@@ -264,7 +262,7 @@ def measure(args):
     measurement_host = host_info(programs, built=built)
     if measurement_host["runtime_settings_sha256"] != info["host"]["runtime_settings_sha256"]:
         raise ValueError("runtime settings changed after prepare")
-    if measurement_host != info["host"]:
+    if identity_json(measurement_host) != identity_json(info["host"]):
         raise ValueError("measurement host differs from prepared host")
     expected = verified_reference(work, info, variant)
     seed = schedule_seed(variant, args.workers, rounds)
@@ -371,7 +369,7 @@ def validate_sample_coverage(data):
     if len(samples) != rounds * size:
         raise ValueError("result has the wrong sample count")
     seed = schedule_seed(data["variant"], workers, rounds)
-    if data.get("schedule") != f"Williams-{size}" or data.get("seed") != seed:
+    if data.get("schedule") != f"Williams-{size}" or type(data.get("seed")) is not int or data["seed"] != seed:
         raise ValueError("schedule metadata mismatch")
     rows = schedule(rounds, seed, size)
     seen_slots = set()
@@ -391,9 +389,10 @@ def validate_sample_coverage(data):
         seen_slots.add(slot)
         by_round[round_no].add(treatment)
         treatment_positions[treatment][position] += 1
-        if (type(sample.get("ns")) is not int or sample["ns"] <= 0 or
+        # The timer prints signed elapsed nanoseconds and signed getrusage counters.
+        if (type(sample.get("ns")) is not int or not 0 < sample["ns"] < 1 << 63 or
                 type(sample.get("rss_kib")) is not int or sample["rss_kib"] <= 0 or
-                type(sample.get("minor_faults")) is not int or sample["minor_faults"] < 0):
+                type(sample.get("minor_faults")) is not int or not 0 <= sample["minor_faults"] < 1 << 63):
             raise ValueError("invalid sample measurement")
         if sample["rss_kib"] >= 65_536:
             raise ValueError("sample exceeds the 64 MiB RSS acceptance limit")
@@ -418,15 +417,12 @@ def report(args):
             raise ValueError(f"invalid result variant in {name}")
         if Path(name).stem != f"{variant}-w{data.get('workers')}":
             raise ValueError(f"result filename mismatch in {name}")
-        for key, value in state.items():
-            if data.get(key) != value:
-                raise ValueError(f"{key} mismatch in {name}")
         fixture = prepared_fixture(prepared["fixtures"], variant)
-        if (data.get("reference_sha256") != fixture["manifest_sha256"] or
-                data.get("input_bytes") != fixture["input_bytes"]):
-            raise ValueError(f"fixture metadata mismatch in {name}")
-        if data.get("host") != prepared.get("host"):
-            raise ValueError(f"host metadata mismatch in {name}")
+        expected = dict(state, host=prepared["host"], reference_sha256=fixture["manifest_sha256"],
+                        input_bytes=fixture["input_bytes"])
+        for key, value in expected.items():
+            if key not in data or identity_json(data[key]) != identity_json(value):
+                raise ValueError(f"{key} mismatch in {name}")
         host_cpus = prepared.get("host_cpus")
         if (not isinstance(host_cpus, list) or
                 not set(data["cpus"]) <= set(host_cpus)):

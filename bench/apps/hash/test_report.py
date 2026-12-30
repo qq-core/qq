@@ -44,8 +44,8 @@ class ReportTest(unittest.TestCase):
             binary.write_bytes(elf_header(62) if name == "qq" else name.encode())
             copy = stripped / name
             copy.write_text(name.upper())
-            binaries[name] = dict(sha256=run.digest(binary), runtime_libraries={}, build_ns=1,
-                                  stripped_sha256=run.digest(copy), stripped_bytes=copy.stat().st_size)
+            binaries[name] = dict(sha256=run.digest(binary), bytes=binary.stat().st_size, runtime_libraries={},
+                                  build_ns=1, stripped_sha256=run.digest(copy), stripped_bytes=copy.stat().st_size)
         self.build_receipt = work / "qq.json"
         proof = dict(schema=1, compiler="test", target="native", release=True, source_sha256="0" * 64,
                      artifact_sha256=binaries["qq"]["sha256"], artifact_bytes=(work / "bin/qq").stat().st_size,
@@ -55,8 +55,7 @@ class ReportTest(unittest.TestCase):
         self.build_receipt.write_text(json.dumps(proof))
         command = ["$QQ_BIN", "build", "--release", "$REPO/bench/apps/hash/hash.qq",
                    "--receipt", "$WORK/qq.json", "-o", "$WORK/bin/qq"]
-        binaries["qq"].update(command=shlex.join(command), bytes=proof["artifact_bytes"],
-                              receipt_sha256=run.digest(self.build_receipt))
+        binaries["qq"].update(command=shlex.join(command), receipt_sha256=run.digest(self.build_receipt))
         for name in run.BIN_NAMES[1:]:
             binaries[name].update(release_settings(name, pinned=True))
         safety = dict.fromkeys(run.ROOT_CHECKS + run.GRAPH_COUNTS, 0)
@@ -64,13 +63,12 @@ class ReportTest(unittest.TestCase):
         host = dict(cpu_model="test", system="test", os="Linux", machine="x86_64", runtime_settings_sha256="0" * 64,
                     tools={"go": {"name": "go", "sha256": "d" * 64}},
                     versions={"go": "go version go1.27.5 linux/amd64"})
-        fixture = dict(files=1, input_bytes=1, manifest_sha256=run.digest(ref),
+        fixture = dict(files=1, input_bytes=1, manifest_bytes=ref.stat().st_size, manifest_sha256=run.digest(ref),
                        tree_sha256=run.tree_fingerprint(self.entry.parent))
         self.info = dict(base="test", host=host, sources={}, binaries=binaries, timer_sha256=run.digest(self.timer),
                          qq_compiler=dict(version="qq test", sha256="test"), qq_safety=safety,
-                         fixtures=dict(small=fixture),
-                         host_cpus=[0], prod_o200k={}, test_o200k=0, qq_pretty_prod_o200k=0,
-                         tokenizer_version="test")
+                         fixtures=dict(small=fixture), host_cpus=[0], prod_o200k={}, test_o200k=0,
+                         qq_pretty_prod_o200k=0, tokenizer_version="test")
         self.meta.write_text(json.dumps(self.info))
         stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         stack.enter_context(patch.object(run.os, "sched_getaffinity", return_value={0}))
@@ -397,15 +395,17 @@ class ReportTest(unittest.TestCase):
                     path.unlink()
                 else:
                     path.write_bytes(replacement)
-                with self.assertRaisesRegex(ValueError, "missing or changed stripped binary: rust"):
+                with self.assertRaisesRegex(ValueError, "changed reference executable.*stripped/rust"):
                     run.report(self.args)
 
-    def test_measure_rejects_incorrect_stripped_size_before_warmup(self):
-        self.info["binaries"]["rust"]["stripped_bytes"] += 1
-        self.meta.write_text(json.dumps(self.info))
-        with patch.object(run, "vmhwm", side_effect=AssertionError("warmup started")):
-            with self.assertRaisesRegex(ValueError, "missing or changed stripped binary: rust"):
-                run.measure(self.args)
+    def test_measure_rejects_incorrect_sizes_before_warmup(self):
+        row = self.info["binaries"]["rust"]
+        for field in ("bytes", "stripped_bytes"):
+            with self.subTest(field=field), patch.dict(row, {field: row[field] + 1}):
+                self.meta.write_text(json.dumps(self.info))
+                with (patch.object(run, "run_binary", side_effect=AssertionError("warmup started")),
+                      self.assertRaisesRegex(ValueError, "changed reference executable.*rust")):
+                    run.measure(self.args)
 
     def check_preserved(self, sample, reason):
         self.result.parent.mkdir()

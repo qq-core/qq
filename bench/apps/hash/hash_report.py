@@ -27,7 +27,12 @@ def digest(path):
 
 
 def tree_fingerprint(root):
+    return tree_metadata(root)["tree_sha256"]
+
+
+def tree_metadata(root):
     h = hashlib.sha256(b"qq-hash-tree-v2\0")
+    files = total = 0
     root_stat = os.lstat(root)
     if not stat.S_ISDIR(root_stat.st_mode):
         raise ValueError("fixture root must be a real directory")
@@ -44,10 +49,12 @@ def tree_fingerprint(root):
         elif stat.S_ISDIR(info.st_mode):
             h.update(b"D")
         elif stat.S_ISREG(info.st_mode):
+            files += 1
+            total += info.st_size
             h.update(b"F" + struct.pack("<Q", info.st_size) + bytes.fromhex(digest(path)))
         else:
             h.update(b"O")
-    return h.hexdigest()
+    return dict(tree_sha256=h.hexdigest(), files=files, input_bytes=total)
 
 
 def open_results_dir(work, create=False):
