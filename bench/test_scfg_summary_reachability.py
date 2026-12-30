@@ -13,13 +13,13 @@ else:
     from test_scfg_cutover_gate import check
 
 
-def cases():
+def exit_cases(deferred):
     header = """import std/vec
 struct State: items Vec<uint>
 update(x,y *State,flag bool) uint uses alloc:
  p=x
 """
-    write = "p.items.push(1)"
+    write = "defer p.items.push(1)" if deferred else "p.items.push(1)"
     callers = """see(a *uint,n uint): *a+=n
 first(x,y *State,flag bool) uses alloc:
  see(&x.items[0],update(x,y,flag))
@@ -62,7 +62,8 @@ second(x,y *State,flag bool) uses alloc:
         expected = [("E132", helper.count("\n") + 3, 2)] if reaches_write else []
         yield name, helper + callers.replace("uses alloc:", "uses alloc panic:"), expected
     # Fieldless enums can reach the following write even when all named variants return.
-    enum_header = header.replace("struct State", "enum Choice: Yes, No\nstruct State").replace("flag bool", "flag Choice")
+    enum_header = header.replace("struct State", "enum Choice: Yes, No\nstruct State")
+    enum_header = enum_header.replace("flag bool", "flag Choice")
     for wildcard in (False, True):
         arms = "  .Yes: return 0\n  .No: return 0\n"
         if wildcard:
@@ -72,12 +73,24 @@ second(x,y *State,flag bool) uses alloc:
         name = "fieldless_exhaustive" if wildcard else "fieldless_unmatched_value"
         yield name, helper + callers.replace("flag bool", "flag Choice"), expected
 
+    if deferred:
+        # The last registered assignment runs before the pending write.
+        helper = header + f" {write}\n defer {{ p=y }}\n 1\n"
+        yield "lifo", helper + callers, [("E132", helper.count("\n") + 5, 2)]
+
+
+def cases():
+    yield from exit_cases(False)
+    for name, source, expected in exit_cases(True):
+        yield "defer_" + name, source, expected
+
     for name, size, iterable, body, prelude, stale in (
         ("empty_body", 0, "items", "visit()", "", False),
         ("empty_filter", 0, "items if probe()", "_=0", "probe() bool uses state:\n visit()\n true\n", False),
         ("one_body", 1, "items", "visit()", "", True),
         ("one_filter", 1, "items if probe()", "_=0", "probe() bool uses state:\n visit()\n true\n", True),
-        ("effectful_iterable", 0, "source(items)", "_=0", "source(items uint[0]) uint[0] uses state:\n visit()\n items\n", True),
+        ("effectful_iterable", 0, "source(items)", "_=0",
+         "source(items uint[0]) uint[0] uses state:\n visit()\n items\n", True),
     ):
         source = f"""mut visits=0
 visit() uses state: visits+=1
