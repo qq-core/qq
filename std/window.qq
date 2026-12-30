@@ -266,13 +266,13 @@ test "window headless lifecycle, synthetic events, clipboard, resize, and GPU/CP
  gp=win.readback_rgba();cp=cpu_win.readback_rgba()
  assert(gp.len==cp.len&&gp[0]==cp[0]&&gp[1]==cp[1]&&gp[2]==cp[2])
  win.present_rgba(cp);assert(win.last_frame_crc()==cpu_win.last_frame_crc())
- cpu_win.close()
  prefix=str.repeat("x",63)
  win.inject_text(prefix.as_str());win.inject_text("é")
  assert(win.running()&&win.events().text_str()==prefix.as_str())
  win.inject_text(prefix.as_str()[..60]);win.inject_text("🦘")
  assert(win.running()&&win.events().text_len==64&&str.ends_with(win.events().text_str(),"🦘"))
  win.request_close();assert(!win.running())
+ cpu_win.close()
 
 test "window headless zero key code updates modifiers and idle frames retain them":
  win=open_headless("Keys",8,8,false)?
