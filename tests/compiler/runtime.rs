@@ -340,7 +340,11 @@ main() uint uses io net mem:
 #[test]
 fn socket_limits() {
     // Poll and socket limits both trap with 0x22.
-    let (_, _, pc) = compile_src("main() uses net mem:\n fds int[1]; ev uint[1]; rev uint[1]; _ = poll_fds(&fds[0], &ev[0], &rev[0], 257, 0 as int)\n").unwrap();
+    let (_, _, pc) = compile_src("
+main() uses net mem:
+ fds int[517]; ev uint[517]; rev uint[517]
+ _ = poll_fds(fds.ptr,ev.ptr,rev.ptr,fds.len,0)
+").unwrap();
     assert_eq!(interp::run_opts(&pc, pc.main_fn.unwrap(), &[], true).trapped, Some(0x22));
     let (_, _, pmx) = compile_src(r#"main() uses io net:
  for _..192: assert(tcp_listen("127.0.0.1", 0) >= 0)

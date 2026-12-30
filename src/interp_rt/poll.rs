@@ -33,7 +33,8 @@ mod host {
     #[cfg(windows)]
     use std::os::windows::io::AsRawSocket;
 
-    const MAX_WATCHES: usize = 256;
+    // A single poll can watch every live guest file and socket.
+    const MAX_WATCHES: usize = crate::interp::MAX_FDS + crate::interp::MAX_SOCKS;
 
     #[cfg(unix)]
     type Socket = i32;
