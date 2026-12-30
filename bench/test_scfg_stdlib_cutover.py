@@ -286,7 +286,7 @@ def check_imports(binaries, sdk):
     support = (
         "verify_sites",
         "agg_eq", "bk_fp_loop", "bk_tco", "byte_count", "byte_lane", "c_chunk_order", "c_hdr_guard", "c_hdr_slice",
-        "c_link", "cgen_line_paths", "cgen_open_fd", "cgen_stdin", "clock_rt", "debug_elf", "direct_float",
+        "c_link", "cgen_line_paths", "cgen_open_fd", "cgen_stdio", "clock_rt", "debug_elf", "direct_float",
         "dwarf_line", "eh_frame", "elf64", "elf_dso", "elf_verwrite", "ffi_ty",
         "f32_loop", "help_pages", "infer_lambda_recovery", "linux_abi", "linux_ipv6", "linux_ipv6_asm",
         "linux_pthread", "linux_slab", "linux_sync", "macho_dyn",
