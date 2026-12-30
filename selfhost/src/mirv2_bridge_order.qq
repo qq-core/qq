@@ -84,11 +84,15 @@ pkg arm(b *Builder,guarded ?Guard,body Span=Span{},positive bool=true,expr uint=
  rows.push(g)
  g.block
 
-_first(m const *Mir,b Block) ?uint:
+_first(m const *Mir,b Block,g Guard) ?uint:
  for i in b.first+b.params..b.end:
   v=m.code[i]
   if v.op==CALL: return v.x
-  if !_read(v.op): return none
+  if _read(v.op): continue
+  // A pending operand can spill to its own slot before an invoke.
+  if v.op!=STORE||m.code[v.x].op!=PLACE_ROOT: return none
+  root=m.places[m.code[v.x].x].root
+  if root==g.left||root==g.right: return none
  if b.term.kind==INVOKE: return b.term.value
  none
 
@@ -144,13 +148,34 @@ _ranges(m *Mir,b Block,g Guard,a,z,base uint) ?Order:
  m.views[y].lo=b.first+1-first
  Order{left=first right=1-first relation=Relation.le}
 
+// The borrow permutation groups local slots before formal parameters.
+// A second repeated root or a third use of the pair needs a different proof.
+_pair(m const *Mir,b Block,c Call) ?uint:
+ w=c.borrows
+ if w.count==2: return w.first
+ if w.count<2||w.count!=c.args.count: return none
+ pair ?uint=none
+ previous=0 as uint
+ formal=false
+ for i in w.first..w.first+w.count:
+  id=m.args[c.args.first+m.args[i]]
+  base=_base(m,b,id) else: return none
+  v=m.code[base]
+  input=v.op==VIEW_ARG
+  root=if input: m.views[v.x].root else: m.places[v.x].root
+  if i!=w.first&&root==previous&&formal==input:
+   if pair!=none: return none
+   pair=i-1
+  previous=root
+  formal=input
+ pair
+
 _cite(m *Mir,table const *Signatures,g Guard) ?Order:
  b=m.blocks[g.block]
- id=_first(m,b) else: return none
+ id=_first(m,b,g) else: return none
  c=m.calls[id]
- if c.borrows.count!=2: return none
+ i=_pair(m,b,c) else: return none
  p=table.entries[c.callee].params.first
- i=c.borrows.first
  x,y=(m.args[i],m.args[i+1])
  if !(table.param_modes[p+x] in MUTABLE,VIEW_MUTABLE)&&!(table.param_modes[p+y] in MUTABLE,VIEW_MUTABLE): return none
  a,z=(m.args[c.args.first+x],m.args[c.args.first+y])
