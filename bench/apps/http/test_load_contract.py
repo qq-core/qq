@@ -46,7 +46,14 @@ class LoadContractTest(unittest.TestCase):
         direct = run.metrics(record(), 1, 1, expected)
         self.assertNotEqual(row["csv_sha256"], direct["csv_sha256"])
         self.assertEqual(row["trace_sha256"], direct["trace_sha256"])
-        self.assertEqual(replay(record(), row), row["trace_sha256"])
+        self.assertEqual(replay(record(), row), row["relative_trace_sha256"])
+        shifted = record(start="0.118")
+        earlier = run.metrics(shifted, 1, 1, expected)
+        self.assertNotEqual(row["trace_sha256"], earlier["trace_sha256"])
+        self.assertEqual(replay(shifted, earlier), row["relative_trace_sha256"])
+        for key in ("trace_sha256", "relative_trace_sha256"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "request trace hash"):
+                replay(shifted, dict(earlier, **{key: "0" * 64}))
 
         # A positive quarter nanosecond used to count as a dial that rounded to zero.
         for data in (record(start="1.1180000001"), record(dns="0.5e-9"), record(dial="0.25e-9"),
@@ -154,7 +161,9 @@ class LoadContractTest(unittest.TestCase):
                 result = capture(csv(trace, valid, **options))
                 self.assertEqual(len(replay(result)), 1)
                 audit_spread.replay_csv(raw, result, tasks)
-                result.pop("trace_sha256")  # Replay also checks older captures with just the file hashes.
+                # Replay also checks older captures with just the file hashes.
+                result.pop("trace_sha256")
+                result.pop("relative_trace_sha256")
                 self.assertEqual(sum(impossible), sum(sequential))
                 self.assertEqual((min(impossible), max(impossible)), (min(sequential), max(sequential)))
                 changed = csv(trace, impossible, **options)

@@ -280,13 +280,9 @@ def replay_csv(path, row, tasks, *, window_ms=None):
     require(sha256(raw).hexdigest() == row["csv_sha256"], (path, "CSV hash"))
     lines = csv.reader(raw.decode("ascii").splitlines())
     require(next(lines, None) == HEADER, (path, "CSV shape"))
-    requests = []
-    durations = []
-    dials = []
-    total = 0
-    last_dial_ns = 0
-    end = 0.0
-    start = math.inf
+    requests, durations, dials = [], [], []
+    total = last_dial_ns = 0
+    start, end = math.inf, 0.0
     for values in lines:
         require(len(values) == 7, (path, "CSV fields"))
         observed = list(map(float, values[:5]))
@@ -303,7 +299,7 @@ def replay_csv(path, row, tasks, *, window_ms=None):
         require(values[6] == "200" and size > 0, (path, "response"))
         require(minimum <= size <= maximum, (path, "impossible reply length", size, minimum, maximum))
         require(start_ns + duration_ns <= 120_000_000_000, (path, "request time exceeds the load timeout"))
-        requests.append(pack(">5dQ", *seconds, size))
+        requests.append((start_ns, pack(">5dQ", *seconds, size)))
         updates.append((size, start_ns + dial_ns, start_ns + delay_ns))
         times.append((start_ns, start_ns + duration_ns, bool(dial_ns)))
         durations.append(elapsed)
@@ -347,12 +343,13 @@ def replay_csv(path, row, tasks, *, window_ms=None):
     if bounds is not None:
         verify_window(path, row, times, replies, bounds)
     requests.sort()
-    trace = sha256()
-    for request in requests:
+    trace, relative = sha256(), sha256()
+    for stamp, request in requests:
         trace.update(request)
-    identity = trace.hexdigest()
-    require(identity == row.get("trace_sha256", identity), (path, "request trace hash"))
-    return identity
+        relative.update((stamp - first_start_ns).to_bytes(8, "big") + request[8:])
+    for key, digest in (("trace_sha256", trace), ("relative_trace_sha256", relative)):
+        require(key not in row or row[key] == digest.hexdigest(), (path, "request trace hash", key))
+    return relative.hexdigest()
 
 
 def verify_qq_receipt(build, manifest):

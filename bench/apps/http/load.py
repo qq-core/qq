@@ -244,7 +244,7 @@ def metrics(data, connections, requests, expected, *, window_ms=None, after_firs
         require(status == b"200" and size > 0, line)
         require(expected.minimum <= size <= expected.maximum, ("impossible reply length", size, expected))
         # Compare parsed requests independently of CSV formatting, signed zero and completion order.
-        records.append(pack(">5dQ", t, dns, dial, delay, elapsed, size))
+        records.append((start_ns, pack(">5dQ", t, dns, dial, delay, elapsed, size)))
         sizes[size - expected.minimum] += 1
         finish = start_ns + duration_ns
         # Both updates occur after connection setup and before oha receives the first body byte.
@@ -297,15 +297,17 @@ def metrics(data, connections, requests, expected, *, window_ms=None, after_firs
     after = requests - bisect_left(intervals, last_reply_ns, key=itemgetter(0))
     after_dial = requests - bisect_left(intervals, last_dial_ns, key=itemgetter(0))
     records.sort()
-    trace = sha256()
-    for record in records:
+    # Keep absolute starts for replay. A constant offset cannot turn one trace into two samples.
+    trace, relative = sha256(), sha256()
+    for stamp, record in records:
         trace.update(record)
+        relative.update(pack(">Q", stamp - intervals[0][0]) + record[8:])
     result = dict(requests=requests, response_bytes=total, connections=dials, latency_us=us,
                   after_first_wave=after, first_wave_ms=(last_reply_ns - intervals[0][0]) / 1_000_000,
                   avg_inflight=avg, startup_fraction=1 - after / requests,
                   rps=requests / span, span_s=span, max_dial_ms=max_dial * 1000,
                   after_last_dial=after_dial, csv_sha256=sha256(data).hexdigest(),
-                  trace_sha256=trace.hexdigest())
+                  trace_sha256=trace.hexdigest(), relative_trace_sha256=relative.hexdigest())
     if after_first_replies:
         result["first_replies"] = first_reply_stats(recorded, last_reply_ns, us["p99.9"])
     if window is not None:

@@ -193,7 +193,7 @@ def recorded(out):
 
 
 def record_csv(seen, index, sample):
-    first = seen.setdefault(sample["trace_sha256"], index)
+    first = seen.setdefault(sample["relative_trace_sha256"], index)
     require(first == index, (index, "repeated HTTP CSV from batch", first))
 
 
@@ -242,8 +242,9 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None, after_first_repli
             # Report-only statistics come from this verified CSV and are absent from the saved measurements.
             row.update(calculated.pop("first_replies"))
         require(("established_window" in row) == ("window_ms" in cfg), "measurement window setting changed")
-        # Older captures have both file hashes. Derive their request identity from the same verified bytes.
-        row.setdefault("trace_sha256", calculated["trace_sha256"])
+        # Derive any missing trace hashes from the verified bytes of older captures.
+        for key in ("trace_sha256", "relative_trace_sha256"):
+            row.setdefault(key, calculated[key])
         for k, v in calculated.items():
             require(identity_json(row[k]) == identity_json(v), (index, k, row[k], v))
         record_csv(seen, index, calculated)
@@ -370,7 +371,7 @@ def main():
         os.sched_setaffinity(0, set(args.server_cpus + args.load_cpus))
     jobs = list(schedule(names, connections, workers, args.rounds))
     done = verify_rows(out, settings, manifest, jobs, full=False, pause=args.pause_file)
-    seen = {row["trace_sha256"]: i for i, row in enumerate(done)}
+    seen = {row["relative_trace_sha256"]: i for i, row in enumerate(done)}
     measure = build / "measure"
     controls = {}
     for n in workers:

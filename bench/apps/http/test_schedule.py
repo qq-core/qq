@@ -129,7 +129,7 @@ class ScheduleTest(unittest.TestCase):
             run.inputs(out, 1).write_bytes(second_body)
             run.raw_file(out, 0).write_bytes(data)
             log = out / "samples.ndjson"
-            saved = {k: v for k, v in row.items() if k != "trace_sha256"}
+            saved = {k: v for k, v in row.items() if k not in ("trace_sha256", "relative_trace_sha256")}
             log.write_text(json.dumps(saved) + "\n")
             self.assertEqual(run.verify_rows(out, cfg, manifest, jobs, full=False), [row])
             invalid = dict(cfg, hardware=dict(cfg["hardware"], pagesize=0))
@@ -156,7 +156,8 @@ class ScheduleTest(unittest.TestCase):
                 return copy
 
             header, first, second = raw.splitlines(keepends=True)
-            for trace in (raw, raw.replace(b"\n", b"\r\n"), header + second + first,
+            shifted = raw.replace(b"\n0", b"\n1")
+            for trace in (raw, shifted, raw.replace(b"\n", b"\r\n"), header + second + first,
                           raw.replace(b"0.2", b"2e-1"), raw.replace(b",0,", b",-0,")):
                 second_batch(trace)
                 for full in (False, True):
