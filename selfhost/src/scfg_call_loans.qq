@@ -362,33 +362,8 @@ pkg argument_index(sm *Sema,eid,count,slot uint) ?uint:
   if safety_util.arg_to_param(sm,eid,i)+1==slot: return i
  none
 
-// A single record literal makes the returned field map explicit.
-_literal(sm *Sema,eid uint) uint:
- if eid>=sm.ctx.exprs.len||sm.ctx.exprs[eid].kind!=EK_CALL: return NO
- ce=sm.ctx.exprs[eid].a
- if ce>=sm.einfo.len||sm.einfo[ce].rk!=RK_FN||sm.einfo[ce].r1>=sm.fns.len: return NO
- f=sm.fns[sm.einfo[ce].r1]
- if f.body_n!=1||f.recv!=NO||f.req_n!=0||f.ens_n!=0||f.fallible||f.err_n!=0||f.has_trust||f.has_arena_trust: return NO
- s=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
- if !(s.kind in SK_EXPR,SK_RETURN)||s.a>=sm.einfo.len: return NO
- if sm.einfo[s.a].ty==f.ret&&sm.ctx.exprs[s.a].kind==EK_STRUCT: s.a else: NO
-
-// Sibling initializers cannot redirect an earlier return or rebind a parameter.
-_inert(sm *Sema,id uint) bool:
- while id<sm.einfo.len:
-  e=sm.ctx.exprs[id]
-  if e.kind in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR: return true
-  if e.kind==EK_IDENT: return sm.einfo[id].rk==RK_LOCAL
-  if e.kind!=EK_FIELD: return false
-  id=e.a
- false
-
-_empty_record(sm *Sema,eid uint) bool:
- id=_literal(sm,eid)
- id!=NO&&sm.fns[sm.einfo[sm.ctx.exprs[eid].a].r1].par_n==0&&sm.ctx.exprs[id].c==0
-
+import scfg_typed_returns
 import tuple_chk
-import scfg_typed_path: typed_expr_place
 
 // Validate every field before publishing either the result or a projection.
 // Unpacked descriptors keep backing loans without retaining the address of the slot.
@@ -400,33 +375,18 @@ pkg returned_record(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,cs const *S
  if eid>=sm.einfo.len: return false
  ty=sm.einfo[eid].ty
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
- id=_literal(sm,eid)
- if id==NO: return false
- fid=sm.einfo[sm.ctx.exprs[eid].a].r1;f=sm.fns[fid]
- if f.ret!=ty||f.par_n>62: return false
- record=sm.ctx.exprs[id];mask=0
- unpack=tuple_chk.tuple_sid(sm,ty)!=NO
+ use record=scfg_typed_returns.RecordMap{}
+ if !scfg_typed_returns.collect(sm,eid,ty,&record): return false
+ mask=0;unpack=tuple_chk.tuple_sid(sm,ty)!=NO
  use inputs=vec.new<ScfgDep>();use deps=vec.new<ScfgDep>()
- for i..record.c:
-  field=sm.ctx.lfields[record.b+i]
-  slot=literal_field(sm,ty,field,i);ft=slot.ty
-  if ft>=sm.tys.len||field.val>=sm.einfo.len: return false
-  view=unpack&&sm.is_slice_like(ft)
-  if !view&&!sm.is_ptr(ft):
-   if !is_view_ty(sm,ft)&&!is_owns_ty(sm,ft)&&_inert(sm,field.val): continue
-   if sm.einfo[field.val].ty==ft&&_empty_record(sm,field.val): continue
-   return false
-  if ft==T_STR&&sm.ctx.exprs[field.val].kind==EK_STR: continue
-  pos=typed_expr_place(sm,fid,field.val)
-  if pos.slot==0||pos.slot>f.par_n||pos.path.unknown||pos.path.len!=0||pos.address: return false
-  if slot.index>=31||sm.einfo[field.val].ty!=ft: return false
-  p=sm.fparams[f.par_s+pos.slot-1]
-  if p.ty!=ft||p.has_def: return false
+ for i in record.start..record.rows.len:
+  pos=record.rows[i];ft=pos.ty;view=sm.is_slice_like(ft)
+  if view&&!unpack: return false
   ai=argument_index(sm,eid,op.target,pos.slot) else return false
   if op.aux+ai>=cfg.values.len: return false
   src=cfg.values[op.aux+ai];arg=sm.ctx.cargs[sm.ctx.exprs[eid].d+ai].val
   if src>=cfg.places.len||arg>=sm.einfo.len||sm.einfo[arg].ty!=ft: return false
-  key=place_key(cfg,src);target=compose_field_key(dst,slot.index)
+  key=place_key(cfg,src);target=project_write(dst,pos.path.key)
   if key==NO||saturated_path(target): return false
   if !view:
    if !(sm.ctx.exprs[arg].kind in EK_IDENT,EK_ADDROF): return false

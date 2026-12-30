@@ -1,0 +1,91 @@
+/// Map each field of a returned record to its formal input.
+import scfg_sum_util: is_view_ty
+import ast.*;import tys.*;import std/vec;import scfg_ir.*;import scfg_typed_path.*
+
+struct Binding: local,start,end uint
+pkg struct Origin: slot,ty uint,path ScfgTypedPath
+pkg struct RecordMap:
+ rows Vec<Origin>
+ start uint
+
+pkg RecordMap.close() uses alloc: rows.close()
+
+_direct(sm *Sema,eid uint) uint:
+ if eid>=sm.ctx.exprs.len||sm.ctx.exprs[eid].kind!=EK_CALL: return NO
+ ce=sm.ctx.exprs[eid].a
+ if ce>=sm.einfo.len||sm.einfo[ce].rk!=RK_FN||sm.einfo[ce].r1>=sm.fns.len: return NO
+ f=sm.fns[sm.einfo[ce].r1]
+ if f.body_n==0||f.recv!=NO||f.req_n!=0||f.ens_n!=0||f.fallible||f.err_n!=0||f.has_trust||f.has_arena_trust: return NO
+ sm.einfo[ce].r1
+
+_empty(sm *Sema,eid uint) bool:
+ fid=_direct(sm,eid)
+ if fid==NO: return false
+ f=sm.fns[fid]
+ if f.body_n!=1||f.par_n!=0: return false
+ s=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
+ if !(s.kind in SK_EXPR,SK_RETURN)||s.a>=sm.einfo.len: return false
+ sm.einfo[s.a].ty==f.ret&&sm.ctx.exprs[s.a].kind==EK_STRUCT&&sm.ctx.exprs[s.a].c==0
+
+_inert(sm *Sema,id uint) bool:
+ while id<sm.einfo.len:
+  e=sm.ctx.exprs[id]
+  if e.kind in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR: return true
+  if e.kind==EK_IDENT: return sm.einfo[id].rk==RK_LOCAL
+  if e.kind!=EK_FIELD: return false
+  id=e.a
+ false
+
+_value(sm *Sema,fid,id,ty uint,path ScfgTypedPath,locals const *Vec<Binding>,out *RecordMap) bool uses alloc:
+ if id>=sm.einfo.len||ty>=sm.tys.len||path.unknown: return false
+ e=sm.ctx.exprs[id]
+ if !is_view_ty(sm,ty)&&!is_owns_ty(sm,ty)&&_inert(sm,id): return true
+ if sm.einfo[id].ty!=ty: return false
+ if e.kind==EK_STRUCT:
+  if sm.tys[ty].kind!=K_STRUCT: return false
+  for i..e.c:
+   field=sm.ctx.lfields[e.b+i]
+   slot=literal_field(sm,ty,field,i)
+   if !_value(sm,fid,field.val,slot.ty,typed_path_field(path,slot.index),locals,out): return false
+  return true
+ if e.kind==EK_STR: return ty==T_STR
+ if e.kind==EK_CALL: return _empty(sm,id)
+ pos=typed_expr_place(sm,fid,id)
+ if pos.path.unknown||pos.path.len!=0||pos.address: return false
+ if pos.slot==NO:
+  for b in *locals:
+   if b.local!=pos.local: continue
+   for i in b.start..b.end:
+    r=out.rows[i];r.path=typed_path_append(path,r.path)
+    if r.path.unknown||out.rows.len>=64: return false
+    out.rows.push(r)
+   return true
+  return false
+ f=sm.fns[fid]
+ if pos.slot==0||pos.slot>f.par_n||out.rows.len>=64: return false
+ if !sm.is_ptr(ty)&&!sm.is_slice_like(ty): return false
+ p=sm.fparams[f.par_s+pos.slot-1]
+ if p.ty!=ty||p.has_def: return false
+ out.rows.push(Origin{slot=pos.slot =ty =path})
+ true
+
+// Only fresh bindings precede the return. A replacement or alternate exit needs a join.
+pkg collect(sm *Sema,eid,ty uint,out *RecordMap) bool uses alloc:
+ fid=_direct(sm,eid)
+ if fid==NO: return false
+ f=sm.fns[fid]
+ if f.ret!=ty||f.par_n>62: return false
+ use locals=vec.new<Binding>()
+ for i..f.body_n:
+  sid=sm.ctx.ids[f.body_s+i];s=sm.ctx.stmts[sid]
+  out.start=out.rows.len
+  if i+1==f.body_n:
+   if !(s.kind in SK_EXPR,SK_RETURN): return false
+   return _value(sm,fid,s.a,ty,ScfgTypedPath{},&locals,out)
+  if !(s.kind in SK_DECL,SK_ASSIGN)||sid>=sm.sinfo.len: return false
+  si=sm.sinfo[sid]
+  if si.var_id==NO||si.var_id<f.par_n||s.kind==SK_ASSIGN&&(!si.is_new||s.b!=AO_SET): return false
+  rhs=if s.kind==SK_DECL: s.b else: s.c
+  if !_value(sm,fid,rhs,si.var_ty,ScfgTypedPath{},&locals,out): return false
+  locals.push(Binding{local=si.var_id start=out.start end=out.rows.len})
+ false
