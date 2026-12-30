@@ -112,6 +112,20 @@ test "reflected fields preserve order, offsets and nested updates":
       assert(f.get(u2.inner) == -8)
   assert(seen == 2)
 
+struct Visibility<T>: key T,_0 T,pkg hidden T,readonly id T
+
+public_count<T>() uint:
+ count uint=0
+ for f in T.fields if f.is_pub: count++
+ count
+
+test "field visibility follows the declaration and keeps tuple elements public":
+ assert(public_count<Visibility<int>>()==2&&public_count<(int,bool)>()==2)
+ for f in Visibility<str>.fields:
+  assert(f.is_pub==(f.name=="key"||f.name=="id"))
+  if !f.is_pub:
+   if f.index==0||f.index==3: comptime_error("unexpected hidden field")
+
 enum Edit<T>: Clear, Put(T), Swap(a T, b T)
 struct Changes: value Edit<uint>, tag Mode, ver uint
 

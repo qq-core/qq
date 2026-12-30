@@ -202,6 +202,9 @@ _unroll_members(ec *reflect.ExpCtx,lim *_RfLim,st Stmt,tty uint,variants bool) u
   else:
    f=ec.fc.sm.sfields[members_s+fi]
    fb.fname=f.name;fb.fty=f.ty;fb.foff=f.off
+   si=&ec.fc.sm.structs[t.a]
+   ctx=ec.fc.sm.ctx
+   fb.is_pub=si.module==NO||ctx.fields[ctx.decls[si.decl_idx].c+fi].is_public()
   ec.fenv.push(fb)
   invs_s=if st.f > 0: _expand_exprs(ec,lim,st.e,st.f) else: 0
   skip=false;rt_flt=NO
@@ -380,6 +383,7 @@ _expand_expr(ec *reflect.ExpCtx,lim *_RfLim,id uint) uint uses alloc mem io:
    return zero_expr(ec.fc.sm.ctx,ex.file,ex.line,ex.col)
   return add_e(ec.fc.sm.ctx,ex)
  if k==EK_FIELD:
+  if visible=ec.field_visibility(ex): return add_e(ec.fc.sm.ctx,Expr{kind=EK_BOOL file=ex.file line=ex.line col=ex.col flag=visible})
   be=ec.fc.sm.ctx.exprs[ex.a]
   if be.kind==EK_IDENT:
    fi=ec.find_field(be.s)

@@ -176,14 +176,15 @@ impl Checker<'_> {
                     let mut iters = Vec::new();
                     for fi in 0..count {
                         if !self.rf_tick(lim, span) { break; }
-                        let (fname, member) = match *self.types.get(tty) {
+                        let (fname, member, is_pub) = match *self.types.get(tty) {
                             Ty::Struct(s) => {
                                 let f = &self.types.structs[s.0 as usize].fields[fi];
-                                (f.name.clone(), Member::Field { ty: f.ty, offset: f.offset })
+                                let is_pub = self.tuple_sid(tty).is_some() || (!f.name.starts_with('_') && !self.pkg_fields.contains(&(s, fi)));
+                                (f.name.clone(), Member::Field { ty: f.ty, offset: f.offset }, is_pub)
                             }
                             Ty::Enum(e) => {
                                 let v = &self.types.enums[e.0 as usize].variants[fi];
-                                (v.name.clone(), Member::Variant { ty: tty, fields: v.fields.len() as u64 })
+                                (v.name.clone(), Member::Variant { ty: tty, fields: v.fields.len() as u64 }, false)
                             }
                             _ => unreachable!(),
                         };
@@ -192,6 +193,7 @@ impl Checker<'_> {
                             idx_var: idx_var.clone(),
                             fname,
                             member,
+                            is_pub,
                             fidx: fi as u64,
                             scope_len: ec.scope.len(),
                         });

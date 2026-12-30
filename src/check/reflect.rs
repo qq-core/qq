@@ -34,14 +34,9 @@ pub(super) struct FieldBind {
     pub idx_var: Option<String>,
     pub fname: String,
     pub member: Member,
+    pub is_pub: bool,
     pub fidx: u64,
     pub scope_len: usize,
-}
-
-impl FieldBind {
-    pub fn kind(&self) -> &'static str {
-        match self.member { Member::Variant { .. } => "variant", Member::Field { .. } => "field" }
-    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -232,15 +227,17 @@ pub(super) fn depth0_ctrl(arena: &Arena, stmts: &[StmtId]) -> (bool, bool) {
 }
 
 impl Checker<'_> {
-    pub(super) fn member_number(&self, fb: &FieldBind, name: &str) -> Option<u64> {
-        match (name, fb.member) {
-            ("index", _) => Some(fb.fidx),
-            ("field_count", Member::Variant { fields, .. }) => Some(fields),
-            ("offset", Member::Field { offset, .. }) => Some(offset),
-            ("size", Member::Field { ty, .. }) => Some(self.types.layout(ty).size),
-            ("align", Member::Field { ty, .. }) => Some(self.types.layout(ty).align),
-            _ => None,
-        }
+    pub(super) fn member_value(&self, fb: &FieldBind, name: &str) -> Option<CtVal> {
+        Some(match (name, fb.member) {
+            ("name", _) => CtVal::Str(fb.fname.as_bytes().to_vec()),
+            ("index", _) => CtVal::Int(fb.fidx),
+            ("field_count", Member::Variant { fields, .. }) => CtVal::Int(fields),
+            ("is_pub", Member::Field { .. }) => CtVal::Bool(fb.is_pub),
+            ("offset", Member::Field { offset, .. }) => CtVal::Int(offset),
+            ("size", Member::Field { ty, .. }) => CtVal::Int(self.types.layout(ty).size),
+            ("align", Member::Field { ty, .. }) => CtVal::Int(self.types.layout(ty).align),
+            _ => return None,
+        })
     }
 
     pub(super) fn intern_const_str(&mut self, bytes: &[u8]) -> u32 {
@@ -366,8 +363,7 @@ impl Checker<'_> {
             }
             Expr::Field { base, name } => {
                 if let Expr::Ident(fv) = arena.get_expr(base).0 && let Some(fb) = ec.find_field(fv) {
-                    if name == "name" { return Some((CtVal::Str(fb.fname.as_bytes().to_vec()), true)); }
-                    return self.member_number(fb, &name).map(|v| (CtVal::Int(v), true));
+                    return self.member_value(fb, &name).map(|v| (v, true));
                 }
                 if is_any_type_prop(&name) && let Some(ty) = self.rf_eval_type(arena, base, ec, false)
                     && let Some((rty, cv)) = self.eval_type_prop(ty, &name, ec.prop_site(arena, base), (span, false)).ok()?

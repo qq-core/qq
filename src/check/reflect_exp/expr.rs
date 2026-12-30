@@ -7,6 +7,12 @@ fn reflected_field<'a>(arena: &Arena, base: ExprId, ec: &'a ExpCtx) -> Option<&'
     ec.find_field(name)
 }
 
+impl FieldBind {
+    fn kind(&self) -> &'static str {
+        match self.member { Member::Variant { .. } => "variant", Member::Field { .. } => "field" }
+    }
+}
+
 impl Checker<'_> {
     fn rf_block_to_expr(
         &mut self,
@@ -67,11 +73,12 @@ impl Checker<'_> {
             }
             Expr::Field { base, name } => {
                 if let Some(fb) = reflected_field(arena, base, ec) {
-                    if name == "name" {
-                        return arena.expr(Expr::Str(fb.fname.as_bytes().to_vec()), span);
-                    }
-                    if let Some(n) = self.member_number(fb, &name) {
-                        return arena.expr(Expr::Int(n), span);
+                    if let Some(value) = self.member_value(fb, &name) {
+                        return arena.expr(match value {
+                            CtVal::Str(s) => Expr::Str(s),
+                            CtVal::Int(n) => Expr::Int(n),
+                            CtVal::Bool(b) => Expr::Bool(b),
+                        }, span);
                     }
                     if name == "type"
                         && let Member::Field { ty, .. } = fb.member
