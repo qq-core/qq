@@ -18,13 +18,11 @@ _write_tag(g *AGen, fmt_pos uint, imps *Vec<str>):
  if g.is_linux: a64_linux.svc(a, linux_abi.SYS_WRITE)
  else: a64_rt.call_imp(a, imps, "_write")
 
-_write_named(g *AGen,fi uint,seen ?*map.StrMap=none):
- base=g.sm.fns[fi].err_s
- for i..g.sm.fns[fi].err_n:
-  name=g.sm.strs[base+i]
-  if tags=seen:
-   if tags.has(name): continue
-   tags.set(name,0)
+_write_error(g *AGen,entry,fmt_pos uint,imps *Vec<str>):
+ start=g.scr.len
+ use slots=bk_util.entry_error_slots(g.sm,entry)
+ for i..slots.len:
+  name=g.sm.strs[slots[i]]
   code,off=bk_util.error_literal(&g.ro,name)
   g.a.mov_imm64(2,code); g.a.cmp(1,2)
   skip=g.a.reserve()
@@ -32,15 +30,6 @@ _write_named(g *AGen,fi uint,seen ?*map.StrMap=none):
   call_rt(g,a64_rt.RT_EPUTS)
   g.scr.push(g.a.reserve())
   g.a.patch_cc_here(skip,CC_NE)
-
-_write_error(g *AGen,entry,fmt_pos uint,imps *Vec<str>):
- start=g.scr.len
- if entry==NO:
-  // E120 makes error tags unique across all tests in the executable.
-  use seen=map.str_new()
-  for fi..g.sm.fns.len:
-   if g.sm.fns[fi].is_test: _write_named(g,fi,&seen)
- else: _write_named(g,entry)
  _write_tag(g,fmt_pos,imps)
  for i in start..g.scr.len: g.a.patch_b_here(g.scr[i])
  g.scr.len=start

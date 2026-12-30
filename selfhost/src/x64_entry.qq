@@ -61,6 +61,21 @@ pkg emit_host_value(g *XGen,bid uint) uses alloc:
  call_rt(g,if bid==BI_HASH_SEED: RT_HASH_SEED elif bid==BI_SIGNAL_INSTALL: RT_SIGNAL_INSTALL else: RT_SIGNAL_TAKE)
  g.a.mark_call(0,g.is_win)
 
+_write_error(g *XGen,entry uint) uses alloc:
+ use dones=vec.new<uint>()
+ use slots=bk_util.entry_error_slots(g.sm,entry)
+ for i..slots.len:
+  name=g.sm.strs[slots[i]]
+  code,off=bk_util.error_literal(&g.ro,name)
+  g.a.mov_ri64(RAX,code);g.a.cmp(RDX,RAX)
+  skip=g.a.jcc_rel32(CC_NE)
+  lea_ro(&g.a,arg_reg(g.is_win,0),off)
+  g.a.mov_ri64(arg_reg(g.is_win,1),g.ro.len-off)
+  call_rt(g,RT_EPUTS);dones.push(g.a.jmp_rel32())
+  g.a.patch_here(skip)
+ for done in dones: g.a.patch_here(done)
+ g.a.mov_ri64(RAX,1)
+
 pkg emit_main(g *XGen, entry uint, is_test bool) uint uses alloc mem:
  sh = if g.is_win: 32 else: 0
  pos = prolog(&g.a, 1, R12, 0, 0, sh)
@@ -75,17 +90,8 @@ pkg emit_main(g *XGen, entry uint, is_test bool) uint uses alloc mem:
   j_err = ast.NO
   if ef.fallible:
    g.a.mov_rr32(RDX, RDX); g.a.test_(RDX, RDX); j_ok = g.a.jcc_rel32(CC_E)
-   use dones=vec.new<uint>()
-   for i..ef.err_n:
-    code,off=bk_util.error_literal(&g.ro,g.sm.strs[ef.err_s+i])
-    g.a.mov_ri64(RAX,code); g.a.cmp(RDX,RAX)
-    skip=g.a.jcc_rel32(CC_NE)
-    lea_ro(&g.a,arg_reg(g.is_win,0),off)
-    g.a.mov_ri64(arg_reg(g.is_win,1),g.ro.len-off)
-    call_rt(g,RT_EPUTS); dones.push(g.a.jmp_rel32())
-    g.a.patch_here(skip)
-   for done in dones: g.a.patch_here(done)
-   g.a.mov_ri64(RAX, 1); j_err = g.a.jmp_rel32(); g.a.patch_here(j_ok)
+   _write_error(g,entry)
+   j_err=g.a.jmp_rel32();g.a.patch_here(j_ok)
   if g.sm.is_int(ef.ret): g.a.movzx8(RAX, RAX) else: g.a.mov_ri64(RAX, 0)
   if j_err != ast.NO: g.a.patch_here(j_err)
  else:
@@ -109,17 +115,19 @@ pkg emit_main(g *XGen, entry uint, is_test bool) uint uses alloc mem:
   g.a.load(RDX,RAX,8,8);g.a.add_i(RDX,if g.is_win: 8 else: 16);g.a.store(RAX,8,RDX,8)
   if g.is_win {g.a.xor32(RDX,RDX);g.a.store(RAX,32,RDX,8)}
   g.a.patch_here(j_all)
+  use failures=vec.new<uint>()
   use dones = vec.new<uint>(); ti = 0
   for fi..g.sm.fns.len:
    if !g.sm.fns[fi].is_test: continue
    g.a.test_(R12, R12); j_run = g.a.jcc_rel32(CC_L)
    g.a.mov_ri64(RCX, ti); g.a.cmp(R12, RCX); j_skip = g.a.jcc_rel32(CC_NE)
    g.a.patch_here(j_run); g.a.call_pos(g.init_pos); ci = g.a.call_rel32(); g.a.add_fix(FX_FN, ci, fi)
-   g.a.mov_rr32(RDX, RDX); g.a.test_(RDX, RDX); j_ok = g.a.jcc_rel32(CC_E)
-   g.a.mov_ri64(RAX, 1); dones.push(g.a.jmp_rel32()); g.a.patch_here(j_ok)
+   g.a.mov_rr32(RDX,RDX);g.a.test_(RDX,RDX);failures.push(g.a.jcc_rel32(CC_NE))
    g.a.test_(R12, R12); j_cont = g.a.jcc_rel32(CC_L)
    g.a.mov_ri64(RAX, 0); dones.push(g.a.jmp_rel32()); g.a.patch_here(j_cont); g.a.patch_here(j_skip); ti++
   g.a.test_(R12, R12); j_z = g.a.jcc_rel32(CC_L); g.a.mov_ri64(RAX, 3); dones.push(g.a.jmp_rel32())
+  for p in failures: g.a.patch_here(p)
+  _write_error(g,NO);dones.push(g.a.jmp_rel32())
   g.a.patch_here(j_z); g.a.mov_ri64(RAX, 0); for i..dones.len { g.a.patch_here(dones[i]) }
  epilog(&g.a, 1, R12, 0, 0); pos
 

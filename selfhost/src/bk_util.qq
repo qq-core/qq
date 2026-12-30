@@ -34,6 +34,23 @@ pkg error_literal(ro *Buf, name str) (uint,uint) uses alloc:
  ro.push("qq error: "); ro.push(name)
  (pool.fnv1a_32(name),off)
 
+// Tests in the same driver can raise the same error.
+pkg entry_error_slots(sm const *Sema,entry uint) Vec<uint> uses alloc:
+ slots=vec.new<uint>()
+ if entry!=NO:
+  f=&sm.fns[entry]
+  for i..f.err_n: slots.push(f.err_s+i)
+  return slots
+ use seen=map.str_new()
+ for fi..sm.fns.len:
+  f=&sm.fns[fi]
+  if !f.is_test: continue
+  for i..f.err_n:
+   name=sm.strs[f.err_s+i]
+   if seen.has(name): continue
+   seen.set(name,0);slots.push(f.err_s+i)
+ slots
+
 // Shared eligibility for user-selected Wasm and automatic C library exports.
 pkg exportable(f const *FnInfo) bool:
  if f.module!=0 || f.recv!=NO || f.is_mono || f.is_test || f.fallible || f.decl==0: return false

@@ -268,15 +268,7 @@ _emit_start(g *RGen,entry uint,is_test bool,argc_off uint) uint:
   if ef.fallible:
    g.a.slli(A1,A1,32);g.a.srli(A1,A1,32)
    j_ok=g.a.b_fwd(BR_EQ,A1,ZERO)
-   use dones=vec.new<uint>()
-   for i..ef.err_n:
-    code,off=bk_util.error_literal(&g.ro,g.sm.strs[ef.err_s+i])
-    g.a.li(T0,code)
-    skip=g.a.b_fwd(BR_NE,A1,T0)
-    emit_ro_addr(&g.a,A0,off);g.a.li(A1,g.ro.len-off)
-    call_rt(g,RT_EPUTS);dones.push(g.a.j_fwd())
-    g.a.patch_j_here(skip)
-   for done in dones: g.a.patch_j_here(done)
+   _write_error(g,entry)
    g.a.li(A0,1);j_err=g.a.j_fwd();g.a.patch_j_here(j_ok)
   if g.sm.is_int(ef.ret): g.a.andi(A0,A0,0xff) else: g.a.li(A0,0)
   if j_err!=NO: g.a.patch_j_here(j_err)
@@ -285,6 +277,7 @@ _emit_start(g *RGen,entry uint,is_test bool,argc_off uint) uint:
   g.a.short_br=true
   g.a.li(S1,-1 as uint);call_rt(g,RT_ARGS_LEN);g.a.li(T0,2);j_all=g.a.b_fwd(BR_LTU,A0,T0)
   g.a.li(A0,1);call_rt(g,RT_ARG);g.a.li(S1,0);g.a.li(T0,0);g.a.li(T3,10)
+  use failures=vec.new<uint>()
   j_pe=g.a.b_fwd(BR_EQ,A1,ZERO);lp=g.a.pos()
   g.a.add(T1,A0,T0);g.a.lbu(T2,T1,0);g.a.addi(T2,T2,-48)
   g.a.mul(S1,S1,T3);g.a.add(S1,S1,T2);g.a.addi(T0,T0,1);g.a.b_pos(BR_LTU,T0,A1,lp)
@@ -299,12 +292,31 @@ _emit_start(g *RGen,entry uint,is_test bool,argc_off uint) uint:
    j_run=g.a.b_fwd(BR_LT,S1,ZERO);g.a.li(T0,ti);j_skip=g.a.b_fwd(BR_NE,S1,T0)
    g.a.patch_j_here(j_run);_entry_transfer(&g.a,g.init_pos);_entry_transfer(&g.a,g.fn_pos[fi])
    g.a.slli(A1,A1,32);g.a.srli(A1,A1,32);j_ok=g.a.b_fwd(BR_EQ,A1,ZERO)
-   g.a.li(A0,1);_entry_transfer(&g.a,exit_pos,true);g.a.patch_j_here(j_ok)
+   failures.push(g.a.reserve_pair());g.a.patch_j_here(j_ok)
    j_cont=g.a.b_fwd(BR_LT,S1,ZERO);g.a.li(A0,0);_entry_transfer(&g.a,exit_pos,true)
    g.a.patch_j_here(j_cont);g.a.patch_j_here(j_skip);ti++
   g.a.li(A0,3);g.a.bcc(BR_GE,S1,ZERO,2);g.a.li(A0,0);_entry_transfer(&g.a,exit_pos,true)
+  // The first test can be more than one MiB from the shared error path.
+  dest=g.a.pos()*4
+  for p in failures: patch_auipc_jalr(&g.a,p,p*4,dest,true)
+  _write_error(g,NO,exit_pos);g.a.li(A0,1);_entry_transfer(&g.a,exit_pos,true)
   g.a.short_br=false
  pos
+
+_write_error(g *RGen,entry uint,exit_pos uint=NO):
+ use dones=vec.new<uint>()
+ use slots=bk_util.entry_error_slots(g.sm,entry)
+ for i..slots.len:
+  name=g.sm.strs[slots[i]]
+  code,off=bk_util.error_literal(&g.ro,name)
+  g.a.li(T0,code)
+  skip=g.a.b_fwd(BR_NE,A1,T0)
+  emit_ro_addr(&g.a,A0,off);g.a.li(A1,g.ro.len-off)
+  call_rt(g,RT_EPUTS)
+  if exit_pos==NO: dones.push(g.a.j_fwd())
+  else {g.a.li(A0,1);_entry_transfer(&g.a,exit_pos,true)}
+  g.a.patch_j_here(skip)
+ for done in dones: g.a.patch_j_here(done)
 
 test "RV64 leaf frame retry preserves an earlier jump range error":
  src="main() int {x int=1; y int=2; z int=3; ((x+y)*(y+z))^((z+x)*(x+y))}\n"

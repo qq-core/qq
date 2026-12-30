@@ -290,25 +290,42 @@ test "selected": assert(true)
         'test "try none fail":\n'
         ' a = str.index_of_byte("abc", 122)?\n'
         ' assert(a == 0)\n'
+        'test "typed error": fail tag(uint(23))\n'
     )
-    p = subprocess.run([qq, 'test', '-t', 'interp', 'diag_fail.qq'], cwd=cwd, capture_output=True, text=True, timeout=15)
-    assert p.returncode == 1, p
-    for want in ('[assert failed at diag_fail.qq:4]', '[err=badint at diag_fail.qq:6]', '[err=none at diag_fail.qq:8]'):
-        assert want in p.stdout, (want, p.stdout)
-    pj = subprocess.run([qq, 'test', '-t', 'interp', '--json', 'diag_fail.qq'], cwd=cwd, capture_output=True, text=True, timeout=15)
-    assert pj.returncode == 1, pj
-    cases = json.loads(pj.stdout)['cases']
-    assert [c['detail'] for c in cases] == [
+
+    def failing(target, *flags):
+        cmd = [qq, 'test', '-t', target, *flags, 'diag_fail.qq']
+        result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=30)
+        if result.returncode != 1:
+            raise AssertionError(result)
+        return result
+
+    details = [
         'assert failed at diag_fail.qq:4',
         'err=badint at diag_fail.qq:6',
         'err=none at diag_fail.qq:8',
-    ], cases
-    for target in ['native'] + [t for t in direct if t.startswith('aarch64')]:
-        pn = subprocess.run([qq, 'test', '-t', target, 'diag_fail.qq'], cwd=cwd,
-                            capture_output=True, text=True, timeout=30)
-        assert pn.returncode == 1, pn
-        diagnostics = [line for line in pn.stderr.splitlines() if line.startswith('qq error')]
-        assert diagnostics == ['qq error: badint', 'qq error: none'], pn.stderr
+        'err=tag at diag_fail.qq:10',
+    ]
+    human = failing('interp')
+    for detail in details:
+        if f'[{detail}]' not in human.stdout:
+            raise AssertionError((detail, human))
+    cases = json.loads(failing('interp', '--json').stdout)['cases']
+    if [c.get('detail') for c in cases] != details:
+        raise AssertionError(cases)
+    expected = [(c['name'], False) for c in cases]
+    compiled = ('aarch64', 'aarch64-linux', 'x86_64-linux', 'riscv64-linux', 'x86_64-windows')
+    for target in ['native'] + [t for t in compiled if direct_runner(t, cwd, test_driver=True) is not None]:
+        flags = [] if target == 'native' else ['--verify-output']
+        result = failing(target, '--json', *flags)
+        report = json.loads(result.stdout)
+        if flags and (report.get('backend_verified') is not True or report.get('verified_drivers') != 1):
+            raise AssertionError(result)
+        if [(c['name'], c['ok']) for c in report['cases']] != expected:
+            raise AssertionError(result)
+        diagnostics = [line for line in result.stderr.splitlines() if line.startswith('qq error')]
+        if diagnostics != ['qq error: badint', 'qq error: none', 'qq error: tag']:
+            raise AssertionError((target, diagnostics, result.stderr))
 
 
 if __name__ == '__main__':
