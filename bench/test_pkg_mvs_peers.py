@@ -337,6 +337,7 @@ def deferred_fixed_order(p, tools, url, alternate, write_snapshot, fetches):
         package(p.registry, owner, carrier="^1.0.0", **{n: leaves[n] for n in (name, names[i - 1])})
         owners[owner] = V
     replay("deferred-with-ring", **owners, **{n: leaves[n] for n in names})
+    replay("deferred-with-equivalent-bounds", **owners, **dict.fromkeys(names, ">=1.0.0 <2.0.0"))
 
 
 def terminal_choices(p):
@@ -349,10 +350,11 @@ def terminal_choices(p):
     p.sync_checked(aleaf=V, beta=MID, gamma=V)
 
     # The first proxy release raises a and c before q retires it.
-    # Omitting the unchanged b from the visited set repeats the search.
-    leaves = dict.fromkeys("defghi", ({}, {}))
+    # All releases are prepared. Orders that block k cannot finish
+    # or expose a new release, even with eight raised children.
+    leaves = dict.fromkeys("defghij", ({}, {}))
     graph = {
-        "a": ({}, {"b": req, **dict.fromkeys("cdefghi", MID)}),
+        "a": ({}, {"b": req, **dict.fromkeys(("c", *leaves), MID)}),
         "b": ({},), "c": ({}, {"a": MID}), **leaves,
         "k": ({"a": req},), "p": ({"a": MID, "c": MID}, {}), "q": ({"p": MID},),
     }

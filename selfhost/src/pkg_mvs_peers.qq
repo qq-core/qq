@@ -1,6 +1,6 @@
 /// Recover registry choices from surviving bounds and parent order.
 
-import pkg_manifest.*;import pkg_mvs;import pkg_mvs_fixed.*;import pkg_resolve;import pool
+import pkg_manifest.*;import pkg_mvs;import pkg_mvs_fixed.*;import pkg_resolve;import pkg_semver;import pool
 import std/bytes;import std/owned_map
 
 pkg struct VersionMove: item,release uint
@@ -96,7 +96,7 @@ struct ParentOrder:
  seen map.U64Map
  path,probe Vec<VersionMove>
  visits,work,probe_rank,required uint
- deferred bool
+ deferred,closed bool
 
 ParentOrder.close() uses alloc:
  slots.close();items.close();releases.close();seen.close();path.close();probe.close()
@@ -208,11 +208,27 @@ ParentOrder.solve_acyclic(plan const *pkg_mvs.Plan,direct uint,
  _=mem.replace(&path,moves)
  true
 
+// A later parent can require any release still allowed by the root.
+// Check the whole index and the lock pin, which can outlive an index row.
+// A second requirement changes a lone latest request to a minimum.
+_implied(s const *pkg_mvs.Selection,first,extra str,left *uint) bool uses alloc:
+ if first=="latest"||s.vers.len==0: return false
+ // Bound long conjunctions as well as the number of releases tested.
+ cost=1+(first.len+extra.len)/64
+ rows=s.vers.len
+ if s.pin.len!=0: rows++
+ if rows> *left/cost: return false
+ *left-=rows*cost
+ if s.pin.len>0&&pkg_semver.matches_valid(s.pin,first)&&!pkg_semver.matches_valid(s.pin,extra): return false
+ for v in s.vers.iter_ref():
+  if pkg_semver.matches_valid(v.num,first)&&!pkg_semver.matches_valid(v.num,extra): return false
+ true
+
 // An active root with no incoming edges keeps its initial selection.
-// Keep only rows whose children already have the same unconditional
-// requirements. Moving such a row earlier changes no choice or probe.
+// Only keep rows whose child bounds are already implied. Moving such
+// a row earlier changes no choice or probe.
 ParentOrder.required_roots(plan const *pkg_mvs.Plan,candidates const *Vec<VersionMove>,
- memo const *Vec<pkg_resolve.Prepared>,roots const *Vec<Dep>) uint:
+ memo const *Vec<pkg_resolve.Prepared>,roots const *Vec<Dep>) uint uses alloc:
  eligible=0
  for c in *candidates:
   i=c.item
@@ -225,14 +241,31 @@ ParentOrder.required_roots(plan const *pkg_mvs.Plan,candidates const *Vec<Versio
   if r.active&&!r.partial&&r.children!=0: eligible|=1 <<row
  if eligible==0: return 0
  // The seed adds unconditional bounds before any prepared row.
+ // Bound the optional version scans independently of the search.
+ left=MAX_RESOLVE_EDGES
  for child in items.iter_ref():
   if child.sources&eligible==0: continue
   first=child.bounds[0]
   if first.source!=0 {eligible&=~child.sources;continue}
-  req=str.trim(first.edge.value(memo,roots))
+  req=str.trim(first.edge.value(memo,roots));last=req
   for b in child.bounds:
-   if b.source&eligible!=0&&str.trim(b.edge.value(memo,roots))!=req: eligible&=~b.source
+   if b.source&eligible==0: continue
+   extra=str.trim(b.edge.value(memo,roots))
+   if extra==req||extra==last: continue
+   if _implied(&plan.items[child.item],req,extra,&left): last=extra
+   else: eligible&=~b.source
  eligible
+
+// Every possible release is already prepared. Blocking a mandatory
+// parent then leaves no terminal assignment or new input to request.
+ParentOrder.all_prepared(plan const *pkg_mvs.Plan,memo const *Vec<pkg_resolve.Prepared>) bool:
+ for r in releases: if r.partial: return false
+ for i..items.len:
+  s=&plan.items[items[i].item]
+  if s.pin.len!=0||s.vers.len==0||s.vers.len>popcnt(items[i].prepared): return false
+  for v..s.vers.len:
+   if prepared_row(i,v+2,s,memo)==ast.NO: return false
+ true
 
 // Some reachable package must come next with every parent already fixed.
 // Its minimum is final. The set of prepared parents determines all bounds
@@ -255,7 +288,9 @@ ParentOrder.walk(plan const *pkg_mvs.Plan,rejected const *owned_map.OwnedStrMap<
  candidates=vec.new<VersionMove>()
  while pending!=0:
   i=ctz(pending);pending&=pending-1
-  choice=items[i].pick(&plan.items[items[i].item],picked,&work,memo,roots) else return none
+  // Required parents only repeat bounds guaranteed by the seed.
+  // Their order cannot change this intersection or its cached choice.
+  choice=items[i].pick(&plan.items[items[i].item],picked&~required,&work,memo,roots) else return none
   if choice==ast.NO: return false
   // Only known parents can displace an unavailable lock pin. Do not fetch
   // a speculative child while this prefix still relies on the missing pin.
@@ -269,6 +304,8 @@ ParentOrder.walk(plan const *pkg_mvs.Plan,rejected const *owned_map.OwnedStrMap<
  if picked==0:
   initial=required_roots(plan,&candidates,memo,roots)
   required=initial
+  complete=initial!=0&&all_prepared(plan,memo)
+  closed=complete
  incomplete=blocked&required&~picked!=0
  covered=blocked
  for c in candidates:
@@ -286,7 +323,7 @@ ParentOrder.walk(plan const *pkg_mvs.Plan,rejected const *owned_map.OwnedStrMap<
   // Blocking one required row prevents completion. The others add
   // no constraints to the search for an unread release.
   if excluded&required&~picked!=0:
-   if probe_rank>=PROBE_RELEASE: continue
+   if closed||probe_rank>=PROBE_RELEASE: continue
    excluded|=required
   if excluded&(1 <<row)!=0||(covered!=blocked&&covered&excluded==covered): continue
   unchanged=c.release==s.selected&&release.active

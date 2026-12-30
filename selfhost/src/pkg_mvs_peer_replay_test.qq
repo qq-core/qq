@@ -299,3 +299,42 @@ test "a new root dependency can suppress an earlier release probe":
  assert(g.offer(&peers,&err) ??false)
  assert(g.plan.items[2].selected==2)
  assert(!g.plan.pending_first)
+
+// The anchor displaces an absent pin or changes latest to a minimum.
+// A third parent can instead require an upgrade the anchor excludes.
+_provisional_range(req str,pin bool=false) uses io alloc:
+ use g=_graph()
+ raised=req==RANGE&&!pin
+ for i,name in ["anchor","child",if raised: "raiser" else: "later"]:
+  g.plan.ids.set(name,i)
+  g.plan.items.push(pkg_mvs.Selection{=name})
+  if name=="later": continue
+  bound=if name=="child": req else: V
+  g.roots.push(_version(name,bound))
+  g.plan.items[i].reqs.push(bound)
+  g.plan.items[i].selected=2
+  g.plan.items[i].vers.push(pkg_lock.IdxVer{num=V})
+  if name!="child"||!raised: g.active.set(name,g.memo.len)
+  v=if name=="child": MID else: V
+  g.memo.push(pkg_resolve.Prepared{it={=name kind=SPEC_VER} ver=v})
+ if pin:
+  g.plan.items[1].pin=MID
+  g.plan.items[1].selected=1
+ else:
+  g.plan.items[1].vers.push(pkg_lock.IdxVer{num=MID})
+  if raised: g.memo[2].children.push(_version("child",MID))
+  else: g.plan.items[1].selected=3
+ if raised: g.plan.items[1].failed.push(pkg_mvs.FailedVersion{version=2 issue="missing"})
+ else: g.memo.push(pkg_resolve.Prepared{it={name="child" kind=SPEC_VER} ver=V})
+ g.memo[0].children.push(_version("child",if req=="latest": "*" else: V))
+ use peers=pkg_mvs_peers.PeerSearch{}
+ err="missing"
+ if raised: assert(g.offer(&peers,&err)==false)
+ else:
+  assert(g.offer(&peers,&err) ??false)
+  assert(g.plan.items[1].selected==2&&!g.plan.pending_first)
+
+test "a root must preserve every candidate and the selection rule":
+ _provisional_range("latest")
+ _provisional_range(RANGE,true)
+ _provisional_range(RANGE)
