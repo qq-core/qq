@@ -44,8 +44,8 @@ struct Events: save,expire uint
 struct Scan:
  file RegisterFile
  free_gp,free_fp,words uint
+ // After the scan consumes a site, its row holds the links for the value defined there.
  events Vec<Events>
- next Vec<Events>
  spare Vec<uint>
 
 Scan.take_slot() uint uses alloc:
@@ -67,7 +67,7 @@ Scan.before(p *Plan,at uint) uses alloc:
  link=site.save
  while link!=0:
   id=link-1
-  link=next[id].save
+  link=events[id].save
   home=p.assignments[id].initial
   slot=take_slot()
   p.assignments[id].split=at
@@ -78,7 +78,7 @@ Scan.before(p *Plan,at uint) uses alloc:
  link=site.expire
  while link!=0:
   id=link-1
-  link=next[id].expire
+  link=events[id].expire
   release(p.home_at(id,at))
 
 Scan.define(p *Plan,id uint,life Lifetime,fp bool) uses alloc:
@@ -99,9 +99,9 @@ Scan.define(p *Plan,id uint,life Lifetime,fp bool) uses alloc:
    if fp: p.saved_fp|=bit
    else: p.saved_gp|=bit
   elif at=life.first_call:
-   next[id].save=events[at].save
+   events[id].save=events[at].save
    events[at].save=id+1
- next[id].expire=events[life.last].expire
+ events[id].expire=events[life.last].expire
  events[life.last].expire=id+1
 
 _function_value(m const *Mir,b Block,id uint,layouts ?const *Storage) bool:
@@ -118,7 +118,7 @@ scalar_homes(m const *Mir,file RegisterFile,layouts ?const *Storage=none) ?Plan 
  if (file.gp.preserved&~file.gp.regs)!=0||(file.fp.preserved&~file.fp.regs)!=0: return none
  use life=measure(m,layouts) else: return none
  p=Plan{assignments=vec.filled(m.code.len,Assignment{}) blocks=vec.with_cap<Span>(m.blocks.len)}
- use scan=Scan{=file events=vec.filled(m.code.len+1,Events{}) next=vec.filled(m.code.len,Events{})}
+ use scan=Scan{=file events=vec.filled(m.code.len+1,Events{})}
  for b in m.blocks:
   first=p.saves.len
   scan.free_gp=file.gp.regs
