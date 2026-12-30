@@ -1,10 +1,11 @@
 """Keep the load client's actual CSV when later batch checks fail."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import gzip
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +14,23 @@ import load
 
 
 class CaptureFailureTest(unittest.TestCase):
+    def test_failed_client_preserves_partial_output(self):
+        csv = load.HEADER + b"\n0,0,0.01,0.02,0.03,8,200\n0.1,0,"
+        for error in (subprocess.CalledProcessError(1, "oha", output=csv),
+                      subprocess.TimeoutExpired("oha", 120, output=csv),
+                      subprocess.TimeoutExpired("oha", 120)):
+            with self.subTest(error=error), TemporaryDirectory() as temp:
+                raw = Path(temp) / "batch.csv.pending"
+                with (patch.object(load, "server", return_value=nullcontext(8080)), patch.object(load, "probe"),
+                      patch.object(load, "run_client", side_effect=error),
+                      self.assertRaises(type(error)) as caught):
+                    load.sample("measure", "qq", [12], "oha", [14], 1, ((), ()), None, 1, 4, raw)
+                self.assertIs(caught.exception, error)
+                if error.output:
+                    self.assertEqual(gzip.decompress(raw.read_bytes()), csv)
+                else:
+                    self.assertFalse(raw.exists())
+
     def test_returned_csv_survives_post_load_errors(self):
         csv = load.HEADER + (b"\n0,0,0.01,0.02,0.03,8,200\n0.1,0,0,0.001,0.005,8,200\n"
                              b"0.3,0,0,0.001,0.005,8,200\n0.4,0,0,0.001,0.005,8,200\n")

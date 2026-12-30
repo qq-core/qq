@@ -21,7 +21,7 @@ def batch(remaining, late=False):
     # The start at the cutoff and the penultimate start both contribute to the upper tail.
     # The penultimate reply finishes after the final request starts.
     for i in range(remaining):
-        duration = 0.125 if i < 10 else 0.75 if i == remaining - 2 else 0.03125
+        duration = 0.125 if i < 10 else 0.75 if i == remaining - 2 else 0.0625
         row(4 + i * 0.25, 0, duration)
     count = len(rows) - 1
     return "\n".join(rows).encode("ascii"), 2, count, ReplySizes(count, 1, 1)
@@ -84,24 +84,32 @@ class FirstRepliesTest(unittest.TestCase):
         self.assertEqual(metrics(reverse, c, count, sizes, after_first_replies=True)["first_replies"], details)
 
 
-class MemoryReportTest(unittest.TestCase):
-    def test_missing_and_undercounted_peaks_disclaim_peak_ranking(self):
-        hardware = dict(server_cpus=[0], load_cpus=[1], siblings=["0", "1"], governors=[None, None],
+class ReportTest(unittest.TestCase):
+    def render(self, sample, masks=("1", "2")):
+        hardware = dict(server_cpus=[0], load_cpus=[1, 2], siblings=["0", *masks], governors=[None] * 3,
                         model="Test CPU", kernel="test")
         cfg = dict(hardware=hardware, rounds=1, requests=12_000, smoke=True, profile="hot",
                    oha={"version": "test"}, build="digest")
         arm = dict(label="qq", compile_ms=1, stripped_bytes=1, prod_o200k=1, test_o200k=0,
                    qq_pretty_prod_o200k=1, build=["qq", "build", "--release"], files={}, binary_sha256="0" * 64)
         manifest = dict(arms={"qq": arm}, tools={}, base_commit=None)
+        return markdown(manifest, cfg, [sample], [], "control", "samples")
+
+    def test_physical_load_cores_count_threads_by_membership(self):
+        sample = dict(vmhwm_kib=2048, peak_kib=2048, end_kib=2048)
+        self.assertIn("across 1 physical core.", self.render(sample, ("1-2", "1,2")))
+        self.assertIn("across 2 physical cores.", self.render(sample))
+
+    def test_missing_and_undercounted_peaks_disclaim_peak_ranking(self):
         sample = dict(vmhwm_kib=2048, peak_kib=2048, end_kib=2048)
         caveat = "These readings cannot support a peak RSS ranking."
         with self.subTest(case="consistent"):
-            self.assertNotIn(caveat, markdown(manifest, cfg, [sample], [], "control", "samples"))
+            self.assertNotIn(caveat, self.render(sample))
         for field, value in (("vmhwm_kib", 1792), ("peak_kib", 1792), ("vmhwm_kib", None),
                              ("peak_kib", None), ("end_kib", None)):
             with self.subTest(field=field, value=value):
                 row = dict(sample, **{field: value})
-                self.assertIn(caveat, markdown(manifest, cfg, [row], [], "control", "samples"))
+                self.assertIn(caveat, self.render(row))
 
 
 if __name__ == "__main__":

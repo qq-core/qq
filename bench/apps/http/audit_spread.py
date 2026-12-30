@@ -12,12 +12,14 @@ from pathlib import Path
 import random
 import re
 import shutil
+from struct import pack
 import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from apps.flagship import parse_build_json
+from apps.flagship import parse_build_json, rss_page_size, valid_rss
 from apps.http.qq_release import verify_build_receipt
+from apps.http.sibling_activity import topology
 
 ARMS = ["qq", "hyper", "nethttp", "fasthttp", "c", "blood"]
 CONNECTIONS = [64, 512, 4096]
@@ -52,12 +54,7 @@ def read(path):
 def verify_topology(hardware, server_cpus, load_cpus):
     require(hardware["server_cpus"] == server_cpus, "server CPUs")
     require(hardware["load_cpus"] == load_cpus, "load CPUs")
-    siblings = hardware["siblings"]
-    count = len(server_cpus)
-    require(isinstance(siblings, list) and len(siblings) == count + len(load_cpus)
-            and all(isinstance(group, str) and group for group in siblings), "invalid saved physical cores")
-    servers = set(siblings[:count])
-    require(len(servers) == count and servers.isdisjoint(siblings[count:]), "shared server physical core")
+    topology(hardware)
 
 
 def workload(round_index, profile):
@@ -231,6 +228,7 @@ def replay_csv(path, row, tasks, *, window_ms=None):
     require(sha256(raw).hexdigest() == row["csv_sha256"], (path, "CSV hash"))
     lines = list(csv.reader(raw.decode("ascii").splitlines()))
     require(len(lines) == row["requests"] + 1 and lines[0] == HEADER, (path, "CSV shape"))
+    requests = []
     durations = []
     dials = []
     total = 0
@@ -239,30 +237,42 @@ def replay_csv(path, row, tasks, *, window_ms=None):
     start = math.inf
     for values in lines[1:]:
         require(len(values) == 7, (path, "CSV fields"))
-        t, dns, dial, delay, elapsed = (float(values[i]) for i in range(5))
+        observed = list(map(float, values[:5]))
+        require(all(0 <= v <= 120 for v in observed), (path, "request time outside the load timeout"))
+        nanos = [round(v * 1_000_000_000) for v in observed]
+        # Reconstruct Duration::as_secs_f64, including its separate fractional conversion.
+        seconds = [n // 1_000_000_000 + n % 1_000_000_000 / 1_000_000_000 for n in nanos]
+        for v, n, s in zip(observed, nanos, seconds, strict=True):
+            require(v == s or v == n / 1_000_000_000, (path, "expected whole nanoseconds", v))
+        start_ns, dns_ns, dial_ns, delay_ns, duration_ns = nanos
+        t, _, dial, _, elapsed = seconds
         size = int(values[5])
-        require(0 <= t and 0 <= dns <= dial <= delay <= elapsed and elapsed > 0,
-                (path, values))
+        require(dns_ns <= dial_ns <= delay_ns <= duration_ns and duration_ns > 0, (path, values))
         require(values[6] == "200" and size > 0, (path, "response"))
         require(minimum <= size <= maximum, (path, "impossible reply length", size, minimum, maximum))
-        require(t + elapsed <= 120, (path, "request time exceeds the load timeout"))
-        start_ns = round(t * 1_000_000_000)
-        duration_ns = round(elapsed * 1_000_000_000)
-        require(duration_ns > 0, (path, "request duration is below one nanosecond"))
-        times.append((start_ns, start_ns + duration_ns, bool(dial)))
+        require(start_ns + duration_ns <= 120_000_000_000, (path, "request time exceeds the load timeout"))
+        requests.append(pack(">5dQ", *seconds, size))
+        times.append((start_ns, start_ns + duration_ns, bool(dial_ns)))
         durations.append(elapsed)
         total += size
         sizes[size] += 1
         start = min(start, t)
         end = max(end, t + elapsed)
-        if dial:
+        if dial_ns:
             dials.append(dial)
-            last_dial_ns = max(last_dial_ns, start_ns + round(dial * 1_000_000_000))
+            last_dial_ns = max(last_dial_ns, start_ns + dial_ns)
     require(total == expected == row["response_bytes"], (path, "body bytes"))
     verify_sizes(path, sizes, aligned, opposite, pairs)
     require(len(dials) == row["connections"], (path, "dials"))
     replies = verify_connections(path, times, row["connections"])
     span = end - start
+    if "client_usage" in row:
+        usage = row["client_usage"]
+        require(isinstance(usage, dict) and usage.keys() == {"wall_ns", "user_us", "system_us"}
+                and all(type(n) is int and n >= 0 for n in usage.values())
+                and usage["user_us"] + usage["system_us"] > 0 and usage["wall_ns"] >= round(span * 1e9) > 0,
+                (path, "invalid load client usage"))
+        require(replies[-1] <= usage["wall_ns"], (path, "last reply exceeds client time"))
     require(row["span_s"] == span and row["rps"] == row["requests"] / span,
             (path, "span"))
     require(row["max_dial_ms"] == max(dials) * 1000, (path, "dial"))
@@ -281,6 +291,13 @@ def replay_csv(path, row, tasks, *, window_ms=None):
     require(row["latency_us"] == expected_quantiles, (path, "quantiles"))
     if bounds is not None:
         verify_window(path, row, times, replies, bounds)
+    requests.sort()
+    trace = sha256()
+    for request in requests:
+        trace.update(request)
+    identity = trace.hexdigest()
+    require(identity == row.get("trace_sha256", identity), (path, "request trace hash"))
+    return identity
 
 
 def verify_qq_receipt(build, manifest):
@@ -374,6 +391,8 @@ def main():
     verify_qq_receipt(build, manifest)
     verify_reference_receipts(build, manifest["arms"])
     verify_topology(settings["hardware"], args.server_cpus, args.load_cpus)
+    page_size = rss_page_size(settings["hardware"])
+    require(valid_rss(None, page_size), "invalid RSS page size")
     oha = Path(shutil.which(args.oha) or args.oha).absolute()
     require(oha.is_file() and settings["oha"]["sha256"] == digest(oha), "oha")
     for field in ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks",
@@ -398,7 +417,7 @@ def main():
     per_round = len(connections) * len(workers) * len(names)
     require(len(records) == len(jobs) == complete["count"] == per_round * settings["rounds"], "sample count")
     require([row["id"] for row in records] == jobs, "schedule")
-    require(len({row["csv_sha256"] for row in records}) == len(records), "repeated HTTP CSV")
+    seen = set()
     for index, row in enumerate(records):
         iteration, c, n, name = jobs[index]
         require(row["binary_sha256"] == manifest["arms"][name]["binary_sha256"], (index, "binary"))
@@ -407,10 +426,14 @@ def main():
                 (index, "CPU sets"))
         require(row["connections"] == c and row["requests"] == settings["requests"],
                 (index, "load"))
+        if "client_usage" in settings:
+            require(settings["client_usage"] is True and "client_usage" in row,
+                    (index, "missing client usage"))
         for field in ("vmhwm_kib", "peak_kib", "end_kib"):
-            reading = row[field]
-            require(reading is None or (type(reading) is int and reading > 0), (index, field))
-        replay_csv(out / f"{index:04d}.csv.gz", row, rounds[iteration], window_ms=window)
+            require(field in row and valid_rss(row[field], page_size, limit=1 << 63), (index, field))
+        trace = replay_csv(out / f"{index:04d}.csv.gz", row, rounds[iteration], window_ms=window)
+        require(trace not in seen, "repeated HTTP CSV")
+        seen.add(trace)
         if (index + 1) % per_round == 0:
             print(index + 1, "of", len(records), "independently replayed", flush=True)
     require({path.name for path in out.glob("*.csv.gz")} == {f"{i:04d}.csv.gz" for i in range(len(records))},

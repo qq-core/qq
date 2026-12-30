@@ -16,18 +16,28 @@ import run
 
 
 class ClientUsageTest(unittest.TestCase):
-    def test_independent_replay_topology(self):
+    def test_capture_and_replay_agree_on_physical_cores_without_counters(self):
         servers, clients = [12, 16], [14, 15]
-        masks = ["12-13", "16-17", "14-15", "14-15"]
+        masks = ["12-13", "16-17", "14-15", "14,15"]
         hardware = dict(server_cpus=servers, load_cpus=clients, siblings=masks)
         audit_spread.verify_topology(hardware, servers, clients)
-        for bad in (["12-13", "12-13", "14-15", "14-15"],
-                    ["12-13", "14-15", "14-15", "14-15"]):
-            with self.subTest(masks=bad), self.assertRaisesRegex(ValueError, "shared server physical core"):
-                audit_spread.verify_topology(dict(hardware, siblings=bad), servers, clients)
-        for bad in (masks[:-1], [*masks[:-1], None]):
-            with self.subTest(masks=bad), self.assertRaisesRegex(ValueError, "invalid saved physical cores"):
-                audit_spread.verify_topology(dict(hardware, siblings=bad), servers, clients)
+        with TemporaryDirectory() as temp:
+            out = Path(temp)
+            cfg = dict(connections=[64], workers=[1], rounds=12, requests=100_000, smoke=False)
+            for bad in (["12,16", "16,12", "14", "15"], ["12", "14-16", "14,15,16", "14-15,16"],
+                        ["12-13", "13,16", "14", "15"], ["12", "17", "14", "15"],
+                        masks[:-1], [*masks[:-1], None]):
+                saved = dict(hardware, siblings=bad)
+                run.save(out / "settings.json", dict(cfg, hardware=saved))
+                with self.subTest(masks=bad, via="audit"), self.assertRaises(ValueError):
+                    audit_spread.verify_topology(saved, servers, clients)
+                with self.subTest(masks=bad, via="settings"), self.assertRaises(ValueError):
+                    run.read_settings(out)
+                if len(bad) == len(masks):
+                    with (self.subTest(masks=bad, via="capture"), self.assertRaises(ValueError),
+                          patch.object(run.os, "sched_getaffinity", return_value=set(servers + clients)),
+                          patch.object(run, "physical", side_effect=bad)):
+                        run.hardware(servers, clients)
 
     def test_two_load_workers_with_or_without_a_sibling_cpu(self):
         siblings = {12: "12,28", 13: "13,29", 28: "12,28", 29: "13,29"}
@@ -43,9 +53,10 @@ class ClientUsageTest(unittest.TestCase):
         tasks = workload("hot", 0)
         size = response_sizes(tasks, [1], 1).total
         csv = load.HEADER + f"\n0,0,0.0625,0.125,0.125,{size},200\n".encode("ascii")
+        usage = dict(wall_ns=125_000_000, user_us=100, system_us=0)
         with (TemporaryDirectory() as temp, patch.object(load, "server", return_value=nullcontext(8888)),
               patch.object(load, "probe", return_value=[1]),
-              patch.object(load, "run_client", return_value=(csv, {})) as client):
+              patch.object(load, "run_client", return_value=(csv, usage)) as client):
             path = Path(temp) / "batch.csv.gz"
             for mask in masks:
                 row = load.sample("measure", "qq", [12], "oha", mask, 2, tasks, None, 1, 1, path)
@@ -54,7 +65,7 @@ class ClientUsageTest(unittest.TestCase):
                 self.assertEqual(row["response_bytes"], size)
 
     def test_replay_retains_explicit_and_implicit_load_worker_counts(self):
-        hw = dict(server_cpus=[12], load_cpus=[13, 29])
+        hw = dict(server_cpus=[12], load_cpus=[13, 29], siblings=["12", "13,29", "29,13"])
         cfg = dict(hardware=hw, connections=[64], workers=[1], rounds=12, requests=100_000, smoke=False)
         with TemporaryDirectory() as temp:
             out = Path(temp)

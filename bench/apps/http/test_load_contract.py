@@ -23,6 +23,37 @@ def csv(rows, sizes):
 
 
 class LoadContractTest(unittest.TestCase):
+    def test_request_times_share_one_nanosecond_clock(self):
+        tasks = workload("hot", 0)
+        expected = run.response_sizes(tasks, [1], 1)
+        path = Path(self.enterContext(TemporaryDirectory())) / "batch.csv.gz"
+
+        def record(start="1.118", dns="0", dial="1e-9", delay="2e-9", elapsed="3e-9"):
+            fields = f"{start},{dns},{dial},{delay},{elapsed},{expected.total},200"
+            return HEADER + b"\n" + fields.encode("ascii") + b"\n"
+
+        def replay(data, row):
+            compressed = gzip.compress(data, mtime=0)
+            path.write_bytes(compressed)
+            saved = dict(row, hits=[1], raw_sha256=sha256(compressed).hexdigest(), csv_sha256=sha256(data).hexdigest())
+            return audit_spread.replay_csv(path, saved, tasks)
+
+        # 1 s + 118 ms and 1,118 ms round to adjacent doubles.
+        native = record(start="1.1179999999999999")
+        row = run.metrics(native, 1, 1, expected)
+        direct = run.metrics(record(), 1, 1, expected)
+        self.assertNotEqual(row["csv_sha256"], direct["csv_sha256"])
+        self.assertEqual(row["trace_sha256"], direct["trace_sha256"])
+        self.assertEqual(replay(record(), row), row["trace_sha256"])
+
+        # A positive quarter nanosecond used to count as a dial that rounded to zero.
+        for data in (record(start="1.1180000001"), record(dns="0.5e-9"), record(dial="0.25e-9"),
+                     record(delay="1.5e-9"), record(elapsed="3.1e-9")):
+            with self.subTest(data=data, phase="capture"), self.assertRaisesRegex(ValueError, "nanosecond"):
+                run.metrics(data, 1, 1, expected)
+            with self.subTest(data=data, phase="audit"), self.assertRaisesRegex(ValueError, "nanosecond"):
+                replay(data, row)
+
     def test_reply_threshold_below_the_fixed_body_width(self):
         self.assertEqual(reply_bounds([0, 0, 1], [0, 0, 1], -1), (0, 0, 0, 0))
 
@@ -50,12 +81,12 @@ class LoadContractTest(unittest.TestCase):
             input_hash = sha256(data).hexdigest()
             run.inputs(out, 0).write_bytes(data)
             cfg = dict(profile="hot", hardware=dict(server_cpus=server_cpus, load_cpus=load_cpus),
-                       inputs=[input_hash], requests=requests)
+                       inputs=[input_hash], requests=requests, client_usage=True)
             manifest = dict(arms=dict(qq=dict(binary_sha256="a" * 64)))
             job = (0, connections, 1, "qq")
 
-            def capture(data):
-                client.return_value = data, {}
+            def capture(data, wall_ns=2_000_000_000):
+                client.return_value = data, dict(wall_ns=wall_ns, user_us=100, system_us=0)
                 return sample("measure", "qq", server_cpus, "oha", load_cpus, 1,
                               tasks, None, connections, requests, raw)
 
@@ -70,6 +101,31 @@ class LoadContractTest(unittest.TestCase):
                 self.assertEqual(result["response_bytes"], sum(sequential))
                 self.assertEqual(len(replay(result)), 1)
                 audit_spread.replay_csv(raw, result, tasks)
+            # The full span fits. Including the delay before the first request, the last reply must fit too.
+            # The earliest request finishes last.
+            delayed = [(10_000, 1, 2_003), *((start + 10_000, dial, length) for start, dial, length in rows[1:])]
+            shifted = csv(delayed, sequential)
+            limit = 12_003_000_000
+            result = capture(shifted, limit)
+            replay(result)
+            audit_spread.replay_csv(raw, result, tasks)
+            legacy = result.copy()
+            usage = legacy.pop("client_usage")
+            audit_spread.replay_csv(raw, legacy, tasks)
+            for bad in (dict(wall_ns=limit), dict(usage, user_us=True), dict(usage, user_us=0)):
+                changed = dict(result, client_usage=bad)
+                with self.subTest(usage=bad, phase="audit"), self.assertRaisesRegex(ValueError, "client usage"):
+                    audit_spread.replay_csv(raw, changed, tasks)
+                with self.subTest(usage=bad, phase="replay"), self.assertRaisesRegex(ValueError, "client usage"):
+                    replay(changed)
+            result["client_usage"]["wall_ns"] -= 1
+            with self.subTest(phase="audit"), self.assertRaisesRegex(ValueError, "last reply"):
+                audit_spread.replay_csv(raw, result, tasks)
+            with self.subTest(phase="replay"), self.assertRaisesRegex(ValueError, "last reply"):
+                replay(result)
+            with self.subTest(phase="capture"), self.assertRaisesRegex(ValueError, "last reply"):
+                capture(shifted, limit - 1)
+
             # Moving a byte between replies 48 and 49 preserves every individual threshold bound.
             # It would still require more short counters than exist across the two fields.
             def transfer(first):
@@ -107,9 +163,10 @@ class LoadContractTest(unittest.TestCase):
         # The first can be reused just before, at and just after both boundaries.
         rows = [(0, 1, 10), (100, 50, 200), *((t, 0, 1) for t in (149, 150, 151, 299, 300, 301))]
         sizes = [len(totals(account, region, 23 + i * units, 89 + i * units)) for i in range(1, len(rows) + 1)]
+        usage = dict(wall_ns=302_000_000, user_us=100, system_us=0)
         with (TemporaryDirectory() as temp, patch("load.server", return_value=nullcontext(8888)),
               patch("load.probe", return_value=[len(rows)]),
-              patch("load.run_client", return_value=(csv(rows, sizes), {}))):
+              patch("load.run_client", return_value=(csv(rows, sizes), usage))):
             path = Path(temp) / "batch.csv.gz"
             row = sample("measure", "qq", [12], "oha", [13], 1, tasks, None, 2, len(rows), path)
             self.assertEqual((row["after_last_dial"], row["after_first_wave"]), (5, 2))
@@ -136,7 +193,7 @@ class LoadContractTest(unittest.TestCase):
             path = Path(temp) / "batch.csv.gz"
 
             def capture(raw):
-                client.return_value = raw, {}
+                client.return_value = raw, dict(wall_ns=51_000_000, user_us=100, system_us=0)
                 return sample("measure", "qq", [12], "oha", [13], 1, tasks, None, 2, 4, path)
 
             for valid, invalid, changed_sizes, message in cases:

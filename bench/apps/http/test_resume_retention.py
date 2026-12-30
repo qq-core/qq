@@ -55,7 +55,7 @@ class ResumeRetentionTest(unittest.TestCase):
                                   for name in ("qq", "hyper")}, launcher_sha256="b" * 64)
             (build / "build.json").write_text(json.dumps(manifest))
             tool = dict(sha256=sha256(oha.read_bytes()).hexdigest())
-            hardware = dict(server_cpus=[0], load_cpus=[1])
+            hardware = dict(server_cpus=[0], load_cpus=[1], siblings=["0", "1"])
             argv = ["run.py", str(build), str(out), "--server-cpus", "0", "--load-cpus", "1",
                     "--connections", "64", "--profile", "hot", "--smoke", "--oha", str(oha)]
             rejected = [gzip.compress(HEADER + suffix, mtime=0)

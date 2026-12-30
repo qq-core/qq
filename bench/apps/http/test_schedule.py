@@ -42,7 +42,7 @@ class ScheduleTest(unittest.TestCase):
             pause.touch()
             argv = ["run.py", str(build), str(out), "--server-cpus", "0", "--load-cpus", "1",
                     "--connections", "64", "--smoke", "--pause-file", str(pause), "--oha", str(oha)]
-            hardware = dict(server_cpus=[0], load_cpus=[1], governors=["performance", "performance"])
+            hardware = dict(server_cpus=[0], load_cpus=[1], siblings=["0", "1"], governors=["performance"] * 2)
             with (patch.dict(os.environ, {"QQ_BIN": "", "LD_BIND_NOW": ""}), patch.object(run, "verify"),
                   patch.object(run, "hardware", return_value=hardware) as host,
                   patch.object(run, "tool", return_value=tool),
@@ -129,21 +129,43 @@ class ScheduleTest(unittest.TestCase):
             run.inputs(out, 1).write_bytes(second_body)
             run.raw_file(out, 0).write_bytes(data)
             log = out / "samples.ndjson"
-            log.write_text(json.dumps(row) + "\n")
+            saved = {k: v for k, v in row.items() if k != "trace_sha256"}
+            log.write_text(json.dumps(saved) + "\n")
             self.assertEqual(run.verify_rows(out, cfg, manifest, jobs, full=False), [row])
-            # A distinct gzip stream and a valid second program record cannot turn one trace into two.
-            packed = gzip.compress(raw, mtime=1)
-            self.assertNotEqual(data, packed)
-            run.raw_file(out, 1).write_bytes(packed)
+            invalid = dict(cfg, hardware=dict(cfg["hardware"], pagesize=0))
+            with self.assertRaisesRegex(ValueError, "RSS page size"):
+                run.verify_rows(out, invalid, manifest, jobs, full=False)
+            for page, kib in ((4096, 1), (16384, 4), (65536, 16)):
+                hardware = dict(cfg["hardware"], pagesize=page)
+                for field in run.RSS:
+                    log.write_text(json.dumps(dict(saved, **{field: kib})) + "\n")
+                    with self.subTest(page=page, field=field), self.assertRaisesRegex(ValueError, field):
+                        run.verify_rows(out, dict(cfg, hardware=hardware), manifest, jobs, full=False)
+            log.write_text(json.dumps(saved) + "\n")
             other = (0, 1, 1, "hyper")
             manifest["arms"]["hyper"] = dict(binary_sha256="b" * 64)
-            copy = dict(row, id=list(other), binary_sha256="b" * 64, raw_sha256=sha256(packed).hexdigest(),
-                        started="2026-01-01T00:00:01+00:00")
-            log.write_text(json.dumps(row) + "\n" + json.dumps(copy) + "\n")
-            for full in (False, True):
-                schedule = [job, other] if full else [job, other, jobs[1]]
-                with self.subTest(full=full), self.assertRaisesRegex(ValueError, "repeated HTTP CSV"):
-                    run.verify_rows(out, cfg, manifest, schedule, full=full)
+
+            def second_batch(trace):
+                packed = gzip.compress(trace, mtime=1)
+                self.assertNotEqual(data, packed)
+                run.raw_file(out, 1).write_bytes(packed)
+                copy = dict(row, id=list(other), binary_sha256="b" * 64, raw_sha256=sha256(packed).hexdigest(),
+                            started="2026-01-01T00:00:01+00:00")
+                copy.update(run.metrics(trace, 1, 2, expected))
+                log.write_text(json.dumps(row) + "\n" + json.dumps(copy) + "\n")
+                return copy
+
+            header, first, second = raw.splitlines(keepends=True)
+            for trace in (raw, raw.replace(b"\n", b"\r\n"), header + second + first,
+                          raw.replace(b"0.2", b"2e-1"), raw.replace(b",0,", b",-0,")):
+                second_batch(trace)
+                for full in (False, True):
+                    schedule = [job, other] if full else [job, other, jobs[1]]
+                    with self.subTest(trace=trace, full=full), self.assertRaisesRegex(ValueError, "repeated HTTP CSV"):
+                        run.verify_rows(out, cfg, manifest, schedule, full=full)
+            # Distinct response delays can yield identical aggregate latency and throughput.
+            copy = second_batch(raw.replace(b"0.2", b"0.21", 1))
+            self.assertEqual(run.verify_rows(out, cfg, manifest, [job, other], full=True), [row, copy])
             row["rps"] *= 2
             log.write_text(json.dumps(row) + "\n")
             with self.assertRaisesRegex(ValueError, "rps"):

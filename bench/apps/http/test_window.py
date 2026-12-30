@@ -125,8 +125,8 @@ class EstablishedWindowTest(unittest.TestCase):
         job = (0, 64, 1, "qq")
         manifest = dict(arms={"qq": dict(binary_sha256=binary)})
         cfg = dict(profile="hot", inputs=[digest], rounds=1, requests=count, connections=[64], workers=[1],
-                   smoke=True, hardware=dict(server_cpus=[0], load_cpus=[1]), window_ms=[100, 250],
-                   oha={"version": WINDOW_CLIENT})
+                   smoke=True, hardware=dict(server_cpus=[0], load_cpus=[1], siblings=["0", "1"]),
+                   window_ms=[100, 250], oha={"version": WINDOW_CLIENT})
         sample = metrics(raw, 64, count, expected, window_ms=cfg["window_ms"])
         sample.update(id=list(job), hits=[count], raw_sha256=sha256(compressed).hexdigest(),
                       binary_sha256=binary, input_sha256=digest, started="2026-12-27T00:00:00+00:00",
@@ -176,7 +176,7 @@ class EstablishedWindowTest(unittest.TestCase):
             manifest = dict(arms={"qq": {"binary_sha256": "a" * 64}}, launcher_sha256="b" * 64)
             (build / "build.json").write_text(json.dumps(manifest))
             active = out / "window-active.json"
-            hardware = dict(server_cpus=[0], load_cpus=[1])
+            hardware = dict(server_cpus=[0], load_cpus=[1], siblings=["0", "1"])
             argv = ["run.py", str(build), str(out), "--server-cpus", "0", "--load-cpus", "1",
                     "--connections", "64", "--smoke", "--pause-file", str(pause)]
 

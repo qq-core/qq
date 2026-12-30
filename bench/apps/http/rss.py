@@ -15,6 +15,7 @@ from time import monotonic_ns
 
 import load
 import run
+from apps.flagship import rss_page_size, valid_rss
 from apps.http.sibling_activity import topology
 from apps.rg.isolation import MAX_TOPOLOGY_CPUS, cpu_group
 from check import PROFILES, bodies, require, workload
@@ -98,7 +99,7 @@ def observe(launcher, *, exe, cpu, interval_ms, trace, check):
     trace["points"] = points
 
 
-def summarize_trace(trace):
+def summarize_trace(trace, *, page_size=4096):
     start, end, points = (trace[k] for k in ("batch_start_ns", "batch_end_ns", "points"))
     require(type(start) is int and type(end) is int and start < end, "invalid RSS batch interval")
     require(isinstance(points, list) and len(points) >= 2, "missing server RSS observations")
@@ -107,7 +108,8 @@ def summarize_trace(trace):
         require(isinstance(point, list) and len(point) == 3 and all(type(n) is int for n in point),
                 "invalid RSS observation")
         before, after, kib = point
-        require(0 < before and last <= before <= after and kib > 0, "invalid RSS observation order or value")
+        require(0 < before and last <= before <= after and valid_rss(kib, page_size, limit=1 << 63),
+                "invalid RSS observation order or value")
         last = after
     require(points[0][1] <= start and end <= points[-1][0], "RSS observations must bracket the batch")
     batch_samples = sum(start <= before and after <= end for before, after, _ in points[1:-1])
@@ -201,7 +203,8 @@ def capture(args):
                                  tasks, body, connections, requests, raw, observe=monitor)
             check_batch(live, body, i)
             run.record_csv(seen, index, sample)
-            summary = summarize_trace(trace)
+            run.verify_rss(sample, hw, index)
+            summary = summarize_trace(trace, page_size=rss_page_size(hw))
             results[name].append(summary)
             checks = {k: sample[k] for k in ("hits", "requests", "response_bytes", "raw_sha256", *load.RSS)}
             row = dict(index=index, round=i, program=name, **checks, **trace, **summary)

@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from check import bodies, totals, workload
+from check import bodies, response_sizes, totals, workload
 from load import HEADER
 import load
 from rss import SAMPLER_SOURCE, capture, check_observer, observe, summarize, summarize_trace
@@ -99,7 +99,7 @@ class RSSRunTest(unittest.TestCase):
         for i in range(self.cfg["requests"]):
             size = len(totals(account, region, 23 + (i + 1) * step, 89 + (i + 1) * step))
             dial = "0.0001" if i < self.cfg["connections"] else "0"
-            csv.append(f"{i / 1000:.3f},0,{dial},0.0002,0.0003,{size},200")
+            csv.append(f"{1 + i / 1000:.3f},0,{dial},0.0002,0.0003,{size},200")
             count += size
         self.csv = ("\n".join(csv) + "\n").encode()
         self.rows, summaries = [], {}
@@ -113,12 +113,12 @@ class RSSRunTest(unittest.TestCase):
             summary = summarize_trace(trace)
             summaries[name] = [summary]
             self.rows.append(dict(index=i, round=r, program=name, hits=[self.cfg["requests"]], requests=12_000,
-                                  response_bytes=count, raw_sha256=sha256(raw).hexdigest(), vmhwm_kib=1234,
-                                  peak_kib=1230, end_kib=1200, **trace, **summary))
+                                  response_bytes=count, raw_sha256=sha256(raw).hexdigest(), vmhwm_kib=1232,
+                                  peak_kib=1228, end_kib=1200, **trace, **summary))
             run.raw_file(self.out, i).write_bytes(raw)
         self.summary = summarize(self.cfg, summaries)
         run.save(self.out / "rss-summary.json", self.summary)
-        vmhwm = dict(median_kib=1234, readings=1, final_comparisons=1, below_final_rss=0, below_sampled_rss=1)
+        vmhwm = dict(median_kib=1232, readings=1, final_comparisons=1, below_final_rss=0, below_sampled_rss=1)
         self.expected = dict(self.summary, programs={name: dict(values, vmhwm=vmhwm)
                                                      for name, values in self.summary["programs"].items()})
         self.expected["note"] += " This run lacks input digests. Its VmHWM readings cannot support a peak RSS ranking."
@@ -142,7 +142,8 @@ class RSSRunTest(unittest.TestCase):
             if pause_after_first:
                 pause.touch()
             data = gzip.decompress(args[-1].read_bytes())
-            return dict(row, csv_sha256=sha256(data).hexdigest())
+            expected = response_sizes(workload("hot", 0), row["hits"], row["requests"])
+            return dict(row, **load.metrics(data, self.cfg["connections"], row["requests"], expected))
 
         self.enterContext(patch.object(os, "sched_getaffinity", return_value={1, 2, 3}, create=True))
         self.enterContext(patch.object(run, "hardware", return_value=dict(self.cfg["hardware"])))
@@ -248,14 +249,14 @@ class RSSRunTest(unittest.TestCase):
     def test_replay_checks_the_saved_round_and_recalculates_results(self):
         self.assertEqual(rss_report.replay(self.build, self.out), self.expected)
         self.verify.assert_called_once_with(self.build, run.read(self.build / "build.json"))
-        shortened = dict(self.rows[0], batch_end_ns=5_000_000_000,
-                         points=[[1, 2, 1024], [1_000, 1_100, 4096], [5_000_000_000, 5_000_000_022, 2048]])
+        shortened = dict(self.rows[0], batch_end_ns=12_500_000_000,
+                         points=[[1, 2, 1024], [1_000, 1_100, 4096], [12_500_000_000, 12_500_000_022, 2048]])
         shortened.update(summarize_trace(shortened))
         overlap = dict(self.rows[0], index=1, program=self.rows[1]["program"], raw_sha256=self.rows[1]["raw_sha256"])
         for rows, message in ((self.rows[:1], "incomplete RSS observation log"),
                               ([self.rows[0], overlap], "RSS jobs overlap"),
                               (self.rows[::-1], "RSS observation sequence changed"),
-                              ([shortened, self.rows[1]], "RSS batch is shorter"),
+                              ([shortened, self.rows[1]], "last reply"),
                               ([dict(self.rows[0], sampled_max_kib=4095), self.rows[1]],
                                "RSS observation summary changed")):
             with self.subTest(message=message):
@@ -267,6 +268,17 @@ class RSSRunTest(unittest.TestCase):
         run.save(self.out / "rss-summary.json", summary)
         with self.assertRaisesRegex(ValueError, "RSS run summary changed"):
             rss_report.replay(self.build, self.out)
+
+    def test_replay_checks_every_memory_reading_even_below_the_sampled_maximum(self):
+        for key in ("vmhwm_kib", "end_kib", "peak_kib", "points"):
+            row = dict(self.rows[0])
+            if key == "points":
+                row[key] = [[1, 2, 1023], *row[key][1:]]
+            else:
+                row[key] = 1023
+            self.write_log([row, self.rows[1]])
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key if key != "points" else "RSS"):
+                rss_report.replay(self.build, self.out)
 
     def test_replay_requires_the_recorded_sampler_source(self):
         source = self.out / SAMPLER_SOURCE
@@ -280,16 +292,16 @@ class RSSRunTest(unittest.TestCase):
             rss_report.replay(self.build, self.out)
 
     def test_replay_distinguishes_missing_vmhwm_from_a_reading_below_both_snapshots(self):
-        self.write_log([dict(self.rows[0], vmhwm_kib=None), dict(self.rows[1], vmhwm_kib=1199)])
+        self.write_log([dict(self.rows[0], vmhwm_kib=None), dict(self.rows[1], vmhwm_kib=1196)])
         programs = rss_report.replay(self.build, self.out)["programs"]
         self.assertEqual(programs[self.rows[0]["program"]]["vmhwm"],
                          dict(median_kib=None, readings=0, final_comparisons=0, below_final_rss=0, below_sampled_rss=0))
         self.assertEqual(programs[self.rows[1]["program"]]["vmhwm"],
-                         dict(median_kib=1199, readings=1, final_comparisons=1, below_final_rss=1, below_sampled_rss=1))
+                         dict(median_kib=1196, readings=1, final_comparisons=1, below_final_rss=1, below_sampled_rss=1))
         self.assertEqual(run.read(self.out / "rss-summary.json"), self.summary)
 
     def test_recompressed_http_trace_cannot_stand_in_for_another_rss_batch(self):
-        raw = gzip.compress(self.csv, mtime=1)
+        raw = gzip.compress(self.csv.replace(b"0.0003", b"3e-4"), mtime=1)
         self.assertNotEqual(sha256(raw).hexdigest(), self.rows[0]["raw_sha256"])
         run.raw_file(self.out, 1).write_bytes(raw)
         self.rows[1]["raw_sha256"] = sha256(raw).hexdigest()

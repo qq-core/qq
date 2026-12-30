@@ -130,7 +130,8 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
         line("The JSON varies field order, spacing and body size. "
              "Some requests carry extra UTF-8 text or a nested object.")
     line()
-    load_cores = len(set(hw["siblings"][len(hw["server_cpus"]):]))
+    groups = sibling_activity.topology(hw)
+    load_cores = len({groups[cpu] for cpu in hw["load_cpus"]})
     load_workers = load_worker_count(cfg)
     line(f'{hw["model"]}, Linux {hw["kernel"]}. Each server uses the first CPU in {hw["server_cpus"]} '
          'for one worker and one additional CPU per extra worker. Server workers and the load client '

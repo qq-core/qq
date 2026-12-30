@@ -8,7 +8,7 @@ from statistics import median
 
 import load
 import run
-from apps.flagship import identity_json
+from apps.flagship import identity_json, rss_page_size
 from apps.runtime import validate_runtime
 from check import bodies, is_sha256, require, response_sizes, workload
 from rss import (RSS_SCHEMA, SAMPLER_SOURCE, check_inputs, observer_shares_core, print_summary, summarize,
@@ -42,17 +42,15 @@ def replay_row(out, index, row, cfg, tasks, seen):
     expected = response_sizes(tasks, row["hits"], requests)
     data = run.raw_file(out, index).read_bytes()
     require(sha256(data).hexdigest() == row["raw_sha256"], (index, "RSS raw CSV changed"))
-    metrics = load.metrics(gzip.decompress(data), cfg["connections"], requests, expected)
+    run.verify_rss(row, cfg["hardware"], index)
+    summary = summarize_trace(row, page_size=rss_page_size(cfg["hardware"]))
+    metrics = load.metrics(gzip.decompress(data), cfg["connections"], requests, expected,
+                           wall_ns=row["batch_end_ns"] - row["batch_start_ns"])
     run.record_csv(seen, index, metrics)
     require(type(row["response_bytes"]) is int and metrics["response_bytes"] == row["response_bytes"],
             (index, "RSS response bytes changed"))
-    for field in load.RSS:
-        require(row[field] is None or (type(row[field]) is int and row[field] > 0), (index, field))
-    summary = summarize_trace(row)
     require(all(type(row[k]) is int and row[k] == v for k, v in summary.items()),
             (index, "RSS observation summary changed"))
-    require(row["batch_end_ns"] - row["batch_start_ns"] >= round(metrics["span_s"] * 1e9),
-            (index, "RSS batch is shorter than the checked HTTP load"))
     return dict(summary, vmhwm_kib=row["vmhwm_kib"], end_kib=row["end_kib"])
 
 

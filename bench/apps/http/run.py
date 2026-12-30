@@ -6,6 +6,7 @@ from functools import partial
 import gzip
 from hashlib import sha256
 import json
+import mmap
 import os
 from pathlib import Path
 import platform
@@ -15,7 +16,7 @@ import shutil
 from tempfile import mkdtemp
 
 from build import LABEL, ROOT, digest, fingerprints, tool, verify_reference_receipts
-from apps.flagship import check_compiler, checkpoint, identity_json, order, parse_build_json
+from apps.flagship import check_compiler, checkpoint, identity_json, order, parse_build_json, rss_page_size, valid_rss
 from apps.http import sibling_activity
 from apps.http.qq_release import verify_build_receipt
 from apps.runtime import capture_runtime
@@ -42,13 +43,11 @@ def governor(cpu):
 def hardware(server, client):
     cpus = server + client
     require(len(set(cpus)) == len(cpus) and set(cpus) <= os.sched_getaffinity(0), ("CPU affinity", cpus))
-    groups = [physical(cpu) for cpu in cpus]
-    server_groups = set(groups[:len(server)])
-    require(len(server_groups) == len(server) and server_groups.isdisjoint(groups[len(server):]),
-            ("shared physical core among server workers or between server and load", groups))
+    hw = dict(server_cpus=server, load_cpus=client, siblings=[physical(cpu) for cpu in cpus])
+    sibling_activity.topology(hw)
     model = next((s.split(":", 1)[1].strip() for s in Path("/proc/cpuinfo").read_text().splitlines()
                   if s.startswith("model name")), platform.machine())
-    return dict(model=model, kernel=platform.release(), server_cpus=server, load_cpus=client, siblings=groups,
+    return dict(hw, model=model, kernel=platform.release(), pagesize=mmap.PAGESIZE,
                 governors=[governor(cpu) for cpu in cpus],
                 somaxconn=int(Path("/proc/sys/net/core/somaxconn").read_text()))
 
@@ -115,6 +114,7 @@ def read_settings(out):
     cfg = read(out / "settings.json")
     require(type(cfg["rounds"]) is int and type(cfg["requests"]) is int and type(cfg["smoke"]) is bool,
             "invalid run settings")
+    sibling_activity.topology(cfg["hardware"])
     check_grid(cfg["connections"], cfg["workers"], cfg["hardware"]["server_cpus"])
     load_worker_count(cfg)
     require("client_usage" not in cfg or cfg["client_usage"] is True, "invalid load client usage settings")
@@ -193,9 +193,15 @@ def recorded(out):
 
 
 def record_csv(seen, index, sample):
-    # Compression settings can change without changing the client trace.
-    first = seen.setdefault(sample["csv_sha256"], index)
+    first = seen.setdefault(sample["trace_sha256"], index)
     require(first == index, (index, "repeated HTTP CSV from batch", first))
+
+
+def verify_rss(row, hw, index):
+    page_size = rss_page_size(hw)
+    require(valid_rss(None, page_size), "invalid RSS page size")
+    for field in RSS:
+        require(field in row and valid_rss(row[field], page_size, limit=1 << 63), (index, field))
 
 
 def verify_rows(out, cfg, manifest, jobs, *, full, pause=None, after_first_replies=False):
@@ -223,19 +229,21 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None, after_first_repli
         require(row["input_sha256"] == cfg["inputs"][r], (index, "input digest"))
         placement = (hw["server_cpus"][:n], hw["load_cpus"])
         require(identity_json((row["server_cpus"], row["load_cpus"])) == identity_json(placement), "CPU sets")
-        if cfg.get("client_usage"):
-            verify_client_usage(row)
-        for tag in RSS:
-            require(row[tag] is None or (type(row[tag]) is int and row[tag] > 0), (index, tag))
+        wall_ns = None
+        if cfg.get("client_usage") or "client_usage" in row:
+            wall_ns = verify_client_usage(row)["wall_ns"]
+        verify_rss(row, hw, index)
         expected = response_sizes(workload(profile, r), row["hits"], cfg["requests"])
         data = raw_file(out, index).read_bytes()
         require(sha256(data).hexdigest() == row["raw_sha256"], (index, "raw CSV changed"))
         calculated = metrics(gzip.decompress(data), c, cfg["requests"], expected,
-                             window_ms=cfg.get("window_ms"), after_first_replies=after_first_replies)
+                             window_ms=cfg.get("window_ms"), after_first_replies=after_first_replies, wall_ns=wall_ns)
         if after_first_replies:
             # Report-only statistics come from this verified CSV and are absent from the saved measurements.
             row.update(calculated.pop("first_replies"))
         require(("established_window" in row) == ("window_ms" in cfg), "measurement window setting changed")
+        # Older captures have both file hashes. Derive their request identity from the same verified bytes.
+        row.setdefault("trace_sha256", calculated["trace_sha256"])
         for k, v in calculated.items():
             require(identity_json(row[k]) == identity_json(v), (index, k, row[k], v))
         record_csv(seen, index, calculated)
@@ -359,7 +367,7 @@ def main():
         os.sched_setaffinity(0, set(args.server_cpus + args.load_cpus))
     jobs = list(schedule(names, connections, workers, args.rounds))
     done = verify_rows(out, settings, manifest, jobs, full=False, pause=args.pause_file)
-    seen = {row["csv_sha256"]: i for i, row in enumerate(done)}
+    seen = {row["trace_sha256"]: i for i, row in enumerate(done)}
     measure = build / "measure"
     controls = {}
     for n in workers:
@@ -402,6 +410,7 @@ def main():
                 check_batch_runtime(programs, runtime, hashes)
                 check_batch_hardware(hw, pinned=record_siblings)
                 require(digest(body) == settings["inputs"][r], "load inputs changed")
+                verify_rss(row, hw, index)
                 record_csv(seen, index, row)
                 pending.replace(raw)
             except BaseException as exc:

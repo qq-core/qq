@@ -15,6 +15,7 @@ try:
 except ImportError:
     resource = None
 import selectors
+from struct import pack
 import subprocess
 import time
 
@@ -134,13 +135,18 @@ def window_bounds(spec):
     return tuple(ms * 1_000_000 for ms in spec)
 
 
-def request_times(start, elapsed):
-    # oha prints nanosecond Durations as f64 seconds. At the load timeout
-    # the conversion error is below half a nanosecond on each component.
-    require(start + elapsed <= CLIENT_TIMEOUT_SECONDS, "request time exceeds the load timeout")
-    t, duration = round(start * 1_000_000_000), round(elapsed * 1_000_000_000)
-    require(duration > 0, "request duration is below one nanosecond")
-    return t, duration
+def client_time(raw):
+    value = float(raw)
+    if value == 0:
+        return 0.0, 0
+    require(0 <= value <= CLIENT_TIMEOUT_SECONDS, "request time outside the load timeout")
+    ns = round(value * 1_000_000_000)
+    # oha adds the fractional second to the whole seconds. A decimal
+    # in whole nanoseconds can round differently. Give both one identity.
+    seconds, rem = divmod(ns, 1_000_000_000)
+    native = seconds + rem / 1_000_000_000
+    require(value == native or value == ns / 1_000_000_000, "expected whole nanoseconds")
+    return native, ns
 
 
 def verify_connections(intervals, connections):
@@ -155,6 +161,7 @@ def verify_connections(intervals, connections):
         heappush(active, end)
         require(len(active) <= connections, "too many overlapping requests")
         require(len(active) <= opened, "no idle connection for a request without a dial")
+    return max(active)
 
 
 class EstablishedWindow:
@@ -215,37 +222,41 @@ def first_reply_stats(requests, last_reply_ns, cutoff_us):
     return {AFTER_FIRST_REPLIES: p999, "p999_requests": tail, "p999_with_setup": connecting}
 
 
-def metrics(data, connections, requests, expected, *, window_ms=None, after_first_replies=False):
+def metrics(data, connections, requests, expected, *, window_ms=None, after_first_replies=False, wall_ns=None):
     lines = data.splitlines()
     require(len(lines) == requests + 1 and lines[0] == HEADER, ("oha CSV", len(lines), requests))
     total = dials = 0
     last_dial_ns = last_reply_ns = 0
     end = max_dial = 0
     start = math.inf
-    latencies, intervals = [], []
+    latencies, intervals, records = [], [], []
     sizes = [0] * (expected.maximum - expected.minimum + 1)
     window = EstablishedWindow(window_ms, connections, requests) if window_ms is not None else None
     for line in lines[1:]:
         t, dns, dial, delay, elapsed, size, status = line.split(b",")
-        t, dns, dial, delay, elapsed = map(float, (t, dns, dial, delay, elapsed))
-        require(0 <= t and 0 <= dns <= dial <= delay <= elapsed and 0 < elapsed and math.isfinite(t + elapsed), line)
+        times = map(client_time, (t, dns, dial, delay, elapsed))
+        (t, start_ns), (dns, _), (dial, dial_ns), (delay, _), (elapsed, duration_ns) = times
+        require(dns <= dial <= delay <= elapsed and duration_ns > 0, line)
+        require(start_ns + duration_ns <= CLIENT_TIMEOUT_SECONDS * 1_000_000_000,
+                "request time exceeds the load timeout")
         size = int(size)
         require(status == b"200" and size > 0, line)
         require(expected.minimum <= size <= expected.maximum, ("impossible reply length", size, expected))
+        # Compare parsed requests independently of CSV formatting, signed zero and completion order.
+        records.append(pack(">5dQ", t, dns, dial, delay, elapsed, size))
         sizes[size - expected.minimum] += 1
-        start_ns, duration_ns = request_times(t, elapsed)
-        intervals.append((start_ns, start_ns + duration_ns, bool(dial)))
+        intervals.append((start_ns, start_ns + duration_ns, bool(dial_ns)))
         total += size
         start = min(start, t)
         end = max(end, t + elapsed)
-        if dial:
+        if dial_ns:
             dials += 1
-            last_dial_ns = max(last_dial_ns, start_ns + round(dial * 1_000_000_000))
+            last_dial_ns = max(last_dial_ns, start_ns + dial_ns)
             max_dial = max(max_dial, dial)
             last_reply_ns = max(last_reply_ns, start_ns + duration_ns)
         latencies.append(elapsed)
         if window is not None:
-            window.add(start_ns, duration_ns, dial)
+            window.add(start_ns, duration_ns, dial_ns)
     require(dials == connections, ("TCP dials", dials, connections))
     require(total == expected.total, ("response bytes", total, expected.total))
     if expected.even is not None:
@@ -262,7 +273,10 @@ def metrics(data, connections, requests, expected, *, window_ms=None, after_firs
     if after_first_replies:
         # The checks below sort both lists independently. Preserve the original pairs for the optional report.
         recorded = zip(intervals.copy(), latencies.copy(), strict=True)
-    verify_connections(intervals, connections)
+    last = verify_connections(intervals, connections)
+    # Request starts are relative to the load client, including time before its first request.
+    if wall_ns is not None:
+        require(last <= wall_ns, "last reply exceeds the measured load time")
     span = end - start
     avg = math.fsum(latencies) / span
     require(0 < avg <= connections + 0.001, ("average requests in flight", avg))
@@ -272,11 +286,16 @@ def metrics(data, connections, requests, expected, *, window_ms=None, after_firs
     # verify_connections sorted the starts. Include requests at the exact nanosecond of each cutoff.
     after = requests - bisect_left(intervals, last_reply_ns, key=itemgetter(0))
     after_dial = requests - bisect_left(intervals, last_dial_ns, key=itemgetter(0))
+    records.sort()
+    trace = sha256()
+    for record in records:
+        trace.update(record)
     result = dict(requests=requests, response_bytes=total, connections=dials, latency_us=us,
                   after_first_wave=after, first_wave_ms=(last_reply_ns - intervals[0][0]) / 1_000_000,
                   avg_inflight=avg, startup_fraction=1 - after / requests,
                   rps=requests / span, span_s=span, max_dial_ms=max_dial * 1000,
-                  after_last_dial=after_dial, csv_sha256=sha256(data).hexdigest())
+                  after_last_dial=after_dial, csv_sha256=sha256(data).hexdigest(),
+                  trace_sha256=trace.hexdigest())
     if after_first_replies:
         result["first_replies"] = first_reply_stats(recorded, last_reply_ns, us["p99.9"])
     if window is not None:
@@ -300,7 +319,7 @@ def verify_client_usage(row):
     data = row.get("client_usage")
     require(isinstance(data, dict) and set(data) == set(CLIENT_USAGE)
             and all(type(data[key]) is int and data[key] >= 0 for key in CLIENT_USAGE)
-            and data["wall_ns"] >= row["span_s"] * 1e9 > 0 and data["user_us"] + data["system_us"] > 0,
+            and data["wall_ns"] >= round(row["span_s"] * 1e9) > 0 and data["user_us"] + data["system_us"] > 0,
             "invalid load client usage")
     return data
 
@@ -327,13 +346,17 @@ def sample(measure, exe, cpus, oha, load_cpus, load_workers, tasks, inputs, conn
                    "-c", str(connections), "-n", str(requests), "-m", "POST", "-T", "application/json",
                    *body, f"http://127.0.0.1:{port}/usage"]
             with window, (nullcontext() if observe_client is None else observe_client(result)):
-                output, result["client_usage"] = run_client(cmd)
+                try:
+                    output, result["client_usage"] = run_client(cmd)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                    output = exc.output or None
+                    raise
             hits = probe(port, tasks, requests)
     except BaseException as exc:
         failure = exc
         raise
     finally:
-        # Keep complete client output after the server exits, including failed batches.
+        # Keep any CSV bytes the client returned, including partial output on failure.
         if output is not None:
             try:
                 compressed = gzip.compress(output, compresslevel=1, mtime=0)
@@ -344,6 +367,7 @@ def sample(measure, exe, cpus, oha, load_cpus, load_workers, tasks, inputs, conn
                 failure.add_note(f"could not save client CSV to {raw}: {exc}")
     result["hits"] = hits
     expected = response_sizes(tasks, hits, requests)
-    result.update(metrics(output, connections, requests, expected, window_ms=window_ms))
+    result.update(metrics(output, connections, requests, expected, window_ms=window_ms,
+                          wall_ns=result["client_usage"]["wall_ns"]))
     result["raw_sha256"] = sha256(compressed).hexdigest()
     return result
