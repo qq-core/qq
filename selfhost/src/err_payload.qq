@@ -135,18 +135,19 @@ _attach(sm *Sema,s,n uint,items const []Raised):
    if !seen {count++;item.ordinal=count}
   sm.err_schema.push(item)
 
+_validate_alias_once(sm *Sema,mi uint,tag str,at SourceLoc,seen *Vec<str>) uses alloc mem io:
+ for i..seen.len: if seen[i]==tag: return
+ seen.push(tag)
+ imports.validate_err_alias(sm,mi,tag,at)
+
+_validate_subtractions(sm *Sema,mi,es,sn uint,at SourceLoc,seen *Vec<str>) uses alloc mem io:
+ for i..sn: _validate_alias_once(sm,mi,sm.ctx.strs[es+i],at,seen)
+
 pkg validate_aliases(sm *Sema,mi,ea,en,es,sn uint,at SourceLoc) uses alloc mem io:
  use seen=Vec<str>{}
  for i..en:
-  tag=sm.ctx.strs[ea+i]
-  if err_syntax.ty(sm.ctx,ea+i)==NO:
-   found=false
-   for j..seen.len: if seen[j]==tag {found=true;break}
-   if !found {seen.push(tag);imports.validate_err_alias(sm,mi,tag,at)}
- for i..sn:
-  tag=sm.ctx.strs[es+i];found=false
-  for j..seen.len: if seen[j]==tag {found=true;break}
-  if !found {seen.push(tag);imports.validate_err_alias(sm,mi,tag,at)}
+  if err_syntax.ty(sm.ctx,ea+i)==NO: _validate_alias_once(sm,mi,sm.ctx.strs[ea+i],at,&seen)
+ _validate_subtractions(sm,mi,es,sn,at,&seen)
 
 // Strict resolution leaves the result empty if any alias cannot be resolved.
 pkg resolve_tags(sm *Sema,mi,ea_s,ea_n,es_s,es_n uint,fdid uint=NO,
@@ -202,9 +203,13 @@ pkg resolve_tags(sm *Sema,mi,ea_s,ea_n,es_s,es_n uint,fdid uint=NO,
 pkg gather(sm *Sema,mi,ea,en,es,sn uint,at SourceLoc,
  fdid uint=NO,ss uint=0,ns uint=0,validate_alias bool=true,report bool=true,
  require_resolved bool=false,partial bool=false) (Vec<str>,Vec<Raised>) uses alloc mem io:
- if validate_alias&&report: validate_aliases(sm,mi,ea,en,es,sn,at)
+ if sm.ctx.err_tys.len==0&&!sm.ctx.has_fail_payload:
+  if validate_alias&&report: validate_aliases(sm,mi,ea,en,es,sn,at)
+  return (resolve_tags(sm,mi,ea,en,es,sn,fdid,require_resolved),Vec<Raised>{})
  tags=resolve_tags(sm,mi,ea,en,es,sn,fdid,require_resolved);items=Vec<Raised>{}
- if sm.ctx.err_tys.len==0&&!sm.ctx.has_fail_payload: return (tags,items)
+ // Function and callable diagnostics follow the order of their terms.
+ // Alias declarations validate their dependency graph before gathering.
+ use seen=Vec<str>{}
  for i..en:
   tag=sm.ctx.strs[ea+i]
   if te=err_syntax.lookup(sm.ctx,ea+i):
@@ -218,12 +223,15 @@ pkg gather(sm *Sema,mi,ea,en,es,sn uint,at SourceLoc,
   else:
    aid=imports.lookup_err_alias(sm,mi,tag)
    if aid==NO {_merge(sm,&items,tag,NO,at,report);continue}
-   if aid==imports.ERR_ALIAS_INVALID: continue
+   if aid==imports.ERR_ALIAS_INVALID:
+    if validate_alias&&report: _validate_alias_once(sm,mi,tag,at,&seen)
+    continue
    a=sm.ealiases[aid]
    for j..a.n:
     t=sm.strs[a.s+j]
     if item=_lookup(sm,a.s+j): _merge(sm,&items,t,item.ty,item.origin,report)
     else: _merge(sm,&items,t,NO,at,report)
+ if validate_alias&&report: _validate_subtractions(sm,mi,es,sn,at,&seen)
  (tags,items)
 
 pkg valid(set const *Set) bool:
