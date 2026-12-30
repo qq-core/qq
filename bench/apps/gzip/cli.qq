@@ -16,6 +16,9 @@ Input.read(dst bytes) uint!read uses io:
  if f=file: return f.read_into(dst)?
  io.read_stdin_bytes(dst)?
 
+Input.finish()!read uses io:
+ if f=file: f.close_checked() !write: fail read
+
 struct _Stdout:
 
 _Stdout.write_all(s str)!write uses io: io.write_stdout(s)?
@@ -37,6 +40,7 @@ pkg struct Transfer: decode bool,level,limit uint
 pkg Transfer.write_to<W>(src *Input,dst *W)!read|write|badgzip|bomb|crc uses io alloc:
  if decode: _=gzip.decompress_to(src,dst,limit)?
  else: _compress(src,dst,level)?
+ src.finish()?
 
 // A read or checksum error can leave a decoded prefix on stdout.
 pkg Transfer.stdout(src *Input) int!read|write|badgzip|bomb|crc uses io alloc:
@@ -47,6 +51,7 @@ pkg Transfer.stdout(src *Input) int!read|write|badgzip|bomb|crc uses io alloc:
 Transfer.process<P>(src *Input,source str,target ?str,output P) int!read|write|badgzip|bomb|crc uses io alloc:
  if dst=target: return output.publish(src,source,dst,self)?
  _=gzip.verify(src,limit)?
+ src.finish()?
  0
 
 _usage(target str) int uses io:
