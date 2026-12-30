@@ -66,6 +66,14 @@ test "Pool.close releases wait_flag callers":
  _=wt.join();_=ct.join()
  assert(detached&&closed_before_flag&&wait_done.load()==1)
 
+ // A waiter arriving after disposal gets only a bare store, with no wake or live pool handles.
+ flag.store(0);wait_set.store(0);wait_done.store(0)
+ late=sync.spawn(_pool_close_probe_wait_flag,(&wa) as uint)?
+ while wait_set.load()==0: _=0
+ assert(wait_done.load()==0)
+ flag.store(1)
+ assert(late.join()==0&&wait_done.load()==1)
+
 test "Pool rejects new references and waits until both admitted callers leave":
  p=sync.pool_new(1)?;closed=sync.atomic(0)
  old,ok=p.enter_state();assert(ok&&old.threads.len==1)

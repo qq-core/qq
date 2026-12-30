@@ -2,28 +2,31 @@
 enum PoolActor { UNTRACKED, POOL_OWNER, POOL_EARLY, POOL_WAITER,
                  POOL_BEFORE, POOL_DURING, POOL_ACTORS };
 enum PoolPoint { POOL_DRAINING=OWNER_UNLOCKED+1, POOL_WAITING, POOL_BEFORE_WAIT,
-                 POOL_EARLY_UNLOCK, POOL_EARLY_ACK, POOL_LATE_UNLOCK,
-                 POOL_LATE_ACK, POOL_DISPOSING, POOL_DURING_WAIT };
+                 POOL_EARLY_UNLOCK, POOL_BOTH_PENDING, POOL_LATE_UNLOCK,
+                 POOL_ONE_PENDING, POOL_DISPOSING, POOL_DURING_WAIT };
 static _Thread_local enum PoolActor pool_actor;
-static _Thread_local bool early_drained, seen_early_ack, seen_late_ack;
+static _Thread_local bool early_drained, seen_both;
+static _Thread_local word observed_exits;
 static pthread_t pool_threads[POOL_ACTORS];
 static void (*pool_calls[POOL_ACTORS])(word);
 static word pool_arg, pool_state, pool_mu, pool_cv, pool_life, pool_exits, pool_closing;
 static _Atomic bool early_unlocked, late_unlocked, pool_freed;
 
 static word pool_load(word p) {
- if (pool_actor==POOL_OWNER) {
-  if (p==pool_life && early_drained && !seen_early_ack) {
-   seen_early_ack=true;
-   checkpoint(POOL_EARLY_ACK,false);
+ word value=qq_at_ld(p);
+ if (pool_actor==POOL_OWNER && p==pool_exits) {
+  assert(early_drained && (qq_at_ld(pool_life)&CLOSED));
+  if (value==0 && !seen_both) {
+   seen_both=true;
+   checkpoint(POOL_BOTH_PENDING,false);
   }
-  if (p==pool_exits && !seen_late_ack) {
-   assert(atomic_load(&early_unlocked));
-   seen_late_ack=true;
-   checkpoint(POOL_LATE_ACK,false);
+  if (value==1 && observed_exits==0) {
+   assert(seen_both && atomic_load(&late_unlocked) && !atomic_load(&early_unlocked));
+   checkpoint(POOL_ONE_PENDING,false);
   }
+  observed_exits=value;
  }
- return qq_at_ld(p);
+ return value;
 }
 
 static void pool_unlock(word m) {
@@ -53,6 +56,8 @@ static void pool_wait(word c, word m) {
 }
 
 static void pool_assert_drained(void) {
+ // The second unlock may return before disposal even if the closer skipped the final check.
+ assert(observed_exits==2);
  assert(atomic_load(&early_unlocked) && atomic_load(&late_unlocked));
 }
 
@@ -104,11 +109,12 @@ void gate_pool_scan(void (*close_call)(word), void (*wait_call)(word), void (*le
  pool_launch(POOL_BEFORE,POOL_BEFORE_WAIT);
  pool_launch(POOL_WAITER,POOL_WAITING);
  pool_launch(POOL_EARLY,POOL_EARLY_UNLOCK);
- await(POOL_EARLY_ACK);
- release(POOL_EARLY_UNLOCK);
+ // The late waiter can leave while the last admitted caller is still returning from unlock.
  await(POOL_LATE_UNLOCK);
- await(POOL_LATE_ACK);
+ await(POOL_BOTH_PENDING);
  release(POOL_LATE_UNLOCK);
+ await(POOL_ONE_PENDING);
+ release(POOL_EARLY_UNLOCK);
  await(POOL_DISPOSING);
  assert(!pthread_join(pool_threads[POOL_WAITER],NULL));
  pool_launch(POOL_DURING,POOL_DURING_WAIT);
