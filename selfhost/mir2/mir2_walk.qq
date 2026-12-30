@@ -1,0 +1,91 @@
+/// Strength reduction for a shared view indexed by offset + i.
+/// Preserve early exits and the original trap site even when the
+/// requested range is longer than the available part of the view.
+import ir.*
+import types: U64
+import signatures: Signatures
+import storage: Storage
+import verify
+import mir2_flow: analyze
+
+/// Offset and count name values in the preheader. Index names the
+/// body parameter. Place is the checked address, before the load.
+struct Walk:
+ entry,header,body,view,element,place uint
+ offset,count,index uint
+ site SourceLoc
+
+// An out-of-range start traps on the first read. Otherwise the
+// first invalid sum equals length and cannot wrap. No later sum
+// can execute until the current read has succeeded.
+Walk.available(length,start uint) uint:
+ if start<length: length-start else: 0
+
+_arg(m const *Mir,e Edge,b Block,param uint) uint:
+ m.args[e.first+(param-b.first)]
+
+_step(m const *Mir,id,index uint) bool:
+ v=m.code[id]
+ if v.op!=ADD: return false
+ if v.x!=index&&v.y!=index: return false
+ unit=if v.x==index: v.y else: v.x
+ one=m.code[unit]
+ one.op==LIT&&one.x==1
+
+// Reject ambiguous copies of the induction variable in the address.
+// The other operand must pass unchanged from its own header column.
+_inputs(m const *Mir,h,b Block,sum Inst,index uint,take,back Edge) ?(uint,uint):
+ if sum.op!=ADD||sum.ty!=U64: return none
+ if sum.x>=b.first+b.params||sum.y>=b.first+b.params: return none
+ for i in [sum.x,sum.y]:
+  off=if i==sum.x: sum.y else: sum.x
+  if _arg(m,take,b,i)!=index: continue
+  source=_arg(m,take,b,off)
+  if source==index||_arg(m,back,h,source)!=off: continue
+  if _step(m,_arg(m,back,h,index),i): return (source,i)
+ none
+
+/// On the first taken edge, cap the cursor at available(length,offset).
+/// Check for exhaustion only when an iteration reaches place. The rest
+/// of the body, including its exit test and effects, stays in order.
+plan(m const *Mir,t const *Signatures,fid,header uint,layouts ?const *Storage=none) ?Walk uses alloc:
+ if header==0||header>=m.blocks.len||verify.check_body(m,t,fid,layouts)!=none: return none
+ h=m.blocks[header]
+ term=h.term
+ k=h.first+h.params
+ if h.end!=k+1||term.kind!=BRANCH||term.value!=k: return none
+ cmp=m.code[k]
+ if !(cmp.op in LT,GT,LE,GE)||m.code[cmp.x].ty!=U64||cmp.x==cmp.y: return none
+ // Normalize the strict edge to i < count, including a loop whose
+ // exit is tested first. Both operands are header parameters.
+ take=if cmp.op in LT,GT: term.yes else: term.no
+ rev=cmp.op in GT,LE
+ iv=if rev: cmp.y else: cmp.x
+ limit=if rev: cmp.x else: cmp.y
+ body=take.target
+ if body==header||term.yes.target==term.no.target: return none
+ b=m.blocks[body]
+ at=b.first+b.params
+ if b.end<at+3||!(b.term.kind in JUMP,BRANCH): return none
+ first=m.code[at].op==VIEW_ARG
+ base=if first: at else: at+1
+ addr=if first: at+1 else: at
+ row=m.code[at+2]
+ if m.code[base].op!=VIEW_ARG||row.op!=PLACE_INDEX||row.loc.line==0: return none
+ view=m.views[m.code[base].x]
+ item=m.places[row.x]
+ if !view.read_only||item.base!=base||item.item!=addr: return none
+ use g=analyze(m)
+ incoming=g.predecessors(header)
+ if incoming.len!=2||g.predecessors(body).len!=1: return none
+ a=incoming[0].source==body
+ latch=if a: incoming[0] else: incoming[1]
+ entry=if a: incoming[1] else: incoming[0]
+ if latch.source!=body||entry.source==body||m.blocks[entry.source].term.kind!=JUMP: return none
+ zero=m.code[_arg(m,entry.edge,h,iv)]
+ if zero.op!=LIT||zero.x!=0: return none
+ bound=_arg(m,latch.edge,h,limit)
+ if bound>=b.first+b.params||_arg(m,take,b,bound)!=limit: return none
+ source,index=_inputs(m,h,b,m.code[addr],iv,take,latch.edge) else: return none
+ Walk{entry=entry.source =header =body view=view.root element=view.element place=at+2 =index
+  offset=_arg(m,entry.edge,h,source) count=_arg(m,entry.edge,h,limit) site=row.loc}

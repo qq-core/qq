@@ -1,0 +1,85 @@
+import ir.*
+import types.*
+import signatures: VIEW_SHARED,VIEW_MUTABLE,BY_VALUE
+import verify
+import mir2_walk
+import mir2_bounds_test: observe
+import mir2_opt_test: Observed
+
+// Use different column orders on entry and on the backedge. Zero
+// ends the search before any further element may be demanded.
+_loop(n,change uint,flip bool,op byte=LT) Mir uses alloc:
+ m=Mir{result=U8}
+ p=m.start([U64])
+ zero=m.add(Inst{op=LIT ty=U64 x=if change==1: 1 else: 0})
+ limit=m.add(Inst{op=LIT ty=U64 x=n})
+ begin=m.edge(1,[limit,zero,0])
+ m.finish(p,Term{kind=JUMP yes=begin})
+ k=m.code.len
+ h=m.start([U64,U64,U64])
+ rev=op in GT,LE
+ guard=m.add(Inst{op=if change==2: LE else: op ty=BOOL x=if rev: k else: k+1 y=if rev: k+1 else: k})
+ yes=m.edge(2,[if change==9: k+1 else: k+2,k,if change==7: k else: k+1])
+ no=m.edge(3,[])
+ exit_first=op in GE,LE
+ m.finish(h,Term{kind=BRANCH value=guard yes=if exit_first: no else: yes no=if exit_first: yes else: no})
+ i=m.code.len
+ b=m.start([U64,U64,U64])
+ ix=Inst{op=if change==3: SUB else: ADD ty=U64 x=if flip: i else: i+2 y=if flip: i+2 else: i}
+ sum=0
+ if flip: sum=m.add(ix)
+ base=m.view(VIEW_ARG,View{element=U8 formal=true read_only=change!=8})
+ if !flip: sum=m.add(ix)
+ site=SourceLoc{line=19 col=3}
+ elem=m.place(PLACE_INDEX,Place{=base item=sum ty=U8 formal=true read_only=change!=8},site)
+ v=m.add(Inst{op=LOAD ty=U8 x=elem})
+ end=m.add(Inst{op=LIT ty=U8})
+ more=m.add(Inst{op=if flip: EQ else: NE ty=BOOL x=v y=end})
+ one=m.add(Inst{op=LIT ty=U64 x=if change==4: 2 else: 1})
+ next=m.add(Inst{op=ADD ty=U64 x=one y=i+2})
+ back=m.edge(1,[if change==5: i else: i+1,next,if change==6: i+1 else: i])
+ m.finish(b,Term{kind=BRANCH value=more yes=if flip: no else: back no=if flip: back else: no})
+ exit=m.start([])
+ empty=m.add(Inst{op=LIT ty=U8})
+ m.finish(exit,Term{kind=RET value=empty})
+ m
+
+_cursor(p mir2_walk.Walk,start,n uint,bytes const []byte) Observed:
+ out=Observed{}
+ available=p.available(bytes.len,start)
+ for i in 0..(if n<available: n else: available):
+  v=bytes[start+i]
+  out.value=out.value*31+v
+  if v==0: return out
+ if n>available:
+  out.trap=TRAP_BOUNDS
+  out.line=p.site.line
+ out
+
+test "offset cursor preserves early exits and delayed bounds traps":
+ use t=signatures.new(1)
+ assert(t.define_borrows(0,[U8,U64],[VIEW_SHARED,BY_VALUE],U8))
+ for op in [LT,GT,LE,GE]:
+  for flip in [true,false]:
+   for n in [0,1,4,5,6,~0]:
+    use m=_loop(n,0,flip,op)
+    p=mir2_walk.plan(&m,&t,0,1) else: trap()
+    assert(p.entry==0&&p.header==1&&p.body==2&&p.view==0)
+    assert(p.offset==0&&p.count==2&&p.index==m.blocks[2].first+2)
+    assert(p.site.line==19&&p.site.col==3&&p.element==U8)
+    data=[3 as byte,5,0,11,4]
+    for length in 0..6:
+     for start in [0,1,2,3,4,5,~0-1,~0]:
+      bytes=data[..length]
+      assert(observe(&m,start,bytes,0)==_cursor(p,start,n,bytes))
+    m.places[0].item=m.code.len
+    assert(mir2_walk.plan(&m,&t,0,1)==none)
+
+test "offset cursor rejects variant limits, offsets, steps and writable views":
+ for change in 1..10:
+  use t=signatures.new(1)
+  mode=if change==8: VIEW_MUTABLE else: VIEW_SHARED
+  assert(t.define_borrows(0,[U8,U64],[mode,BY_VALUE],U8))
+  use m=_loop(5,change,false)
+  assert(verify.check_body(&m,&t,0)==none)
+  assert(mir2_walk.plan(&m,&t,0,1)==none)
