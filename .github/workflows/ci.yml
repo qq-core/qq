@@ -197,6 +197,10 @@ jobs:
         if: matrix.selfhost
         run: python bench/ci_cross.py --verify-windows-selfhost ci-bins/win-x64/selfhost/qq.exe
 
+      - name: Run direct WinSQLite3 calls and callbacks
+        if: matrix.selfhost
+        run: python -B bench/test_win_sqlite_provider.py --windows-host --qq ci-bins/win-x64/selfhost/qq.exe
+
       - name: Run UDP tests with the Windows Selfhost
         if: matrix.selfhost
         env:
@@ -262,6 +266,9 @@ jobs:
 
       - name: Execute & verify x86_64-windows PE32+ binaries via Prism
         run: python bench/ci_cross.py --verify-windows --dir ci-bins/win-x64
+
+      - name: Run direct WinSQLite3 calls and callbacks via Prism
+        run: python -B bench/test_win_sqlite_provider.py --windows-host --qq ci-bins/win-x64/selfhost/qq.exe
 
   linux-x64:
     name: Linux x64 (8/8 DDC + Cross + Repro + .so + ASan + TSan)
