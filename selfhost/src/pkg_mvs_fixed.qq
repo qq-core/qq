@@ -88,25 +88,30 @@ _private_leaves(plan const *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<p
   certified=false
   for d in row.children:
    if d.kind==SPEC_VER: continue
-   if d.kind!=SPEC_URL||leaves.has(d.name): return false
    if !certified:
     // Search may fit without reduction. Prove permanent parents once,
     // leaving the search prefix and component order unchanged.
     if stable.omitted.len==0:
      if !stable.reduce(plan,roots,memo,direct,projected,active,archives=true): return false
     item=plan.ids.get(row.it.name) else return false
-    if !stable.has(item)||(active.get(row.it.name) ??ast.NO)!=i: return false
+    if !stable.has(item): return false
+    // Only the permanent choice can contribute fixed children.
+    if (active.get(row.it.name) ??ast.NO)!=i: break
     certified=true
+   if d.kind!=SPEC_URL||leaves.has(d.name): return false
    at=active.get(d.name) else return false
-   if at==ast.NO||memo[at].children.len!=0: return false
+   if at==ast.NO||memo[at].children.len!=0||memo[at].it.from_dir!=row.child_base: return false
    leaves.set(d.name,at)
  if leaves.len==0: return true
  for d in *roots: if leaves.has(d.name): return false
- // Complete projection matched the source. A unique prepared row
- // guarantees that this is the same leaf as the active one.
+ // Projection matched each active edge to a prepared archive in its
+ // parent's directory. Keep that match unique. Only retired releases
+ // can account for other directories once competing edges are excluded.
  for i..memo.len:
   row=&memo[i]
-  if at=leaves.get(row.it.name): if i!=at: return false
+  if at=leaves.get(row.it.name):
+   if row.it.kind!=SPEC_URL||row.it.direct: return false
+   if i!=at&&row.it.from_dir==memo[at].it.from_dir: return false
   for d in row.children:
    // Only the registry archive edges certified above can name these leaves.
    if row.it.kind==SPEC_VER&&d.kind==SPEC_URL: continue

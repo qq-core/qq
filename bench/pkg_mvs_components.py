@@ -128,6 +128,24 @@ def private_archive_leaves(parent, graph, want):
             if locked[name]["source"] != "url:" + source:
                 raise AssertionError(locked[name])
 
+    # A later floor retires both the archive source and the bound on sibling.
+    sources.alias("moved", "archive")
+    moved = sources.url("moved")
+    package(p.registry, "zz_first", MID)
+    doc = p.registry / f"pkgs/zz_first-{MID}/qq.toml"
+    doc.write_text(manifest("zz_first", MID, {}, urls={"snapshot": moved}))
+    package(p.registry, "zz_floor", zz_first=MID)
+    p.select("replaced", **roots, zz_first="^1.0.0", zz_floor=V)
+    sources.attach(p)
+    selected = expected | {"sibling": V, "zz_first": MID, "zz_floor": V}
+    del selected["backup"]
+    p.sync(**selected)
+    p.cmd("pkg-verify")
+    sources.expect("archive", "moved")
+    locked = {row["name"]: row for row in tomllib.loads(p.lock.read_text())["pkg"]}
+    if locked["snapshot"]["source"] != "url:" + moved or locked["zz_first"]["deps"] != ["snapshot"]:
+        raise AssertionError((locked["snapshot"], locked["zz_first"]))
+
     # The same root release is forced by a range, including when only the pin is available.
     package(p.registry, "aa_shared", "2.0.0")
     expected["aa_shared"] = V
