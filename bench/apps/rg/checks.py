@@ -191,6 +191,7 @@ def check_ignore_rules(folder, programs):
     sample = {
         "src/[debug].bin": 0, "src/[release].bin": 0, "src/[{debug,release}].bin": 1, "[debug].bin": 1,
         "main.qq": 1, "src/main.rs": 1, "report.qq": 0, "src/report.rs": 0,
+        "keep.obj": 1, "drop.dep": 0, "drop.bäk": 0,
         "raw.{qq,rs}": 1, "src/raw.{qq,rs}": 1, "src/{literal,value}.c": 0,
         "src/value.c": 1, "cache-tmp/drop.c": 0, "src/cache-build/drop.c": 0,
         "src/cache-tmp": 1, "src/cache-{tmp,build}/keep.c": 1,
@@ -266,7 +267,8 @@ def check_ignore_rules(folder, programs):
         (root / ".ignore").write_bytes(
             b"!*.tmp\n*.bak\ntrace-[[:digit:]]{.log,.txt}\nlevel-[![:digit:]]{{a,b},c}\n"
         )
-        (root / ".rgignore").write_bytes(b"*.gen\n")
+        # A malformed UTF-8 line must neither hide a file nor discard the next rule.
+        (root / ".rgignore").write_bytes(b"*.gen\r\n*.{obj,b\xe4k}\r\n*.{dep,b\xc3\xa4k}\r\n")
         (root / "src/.gitignore").write_bytes(b"!keep.{qq,rs}\n*.tmp\n!*.bak\n")
         (root / "src/.ignore").write_bytes(b"!keep.bak\n!*.gen\n")
         (root / "src/.rgignore").write_bytes(b"!keep.gen\n[[]{debug,release}[]].bin\n")

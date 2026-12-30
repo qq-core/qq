@@ -152,6 +152,7 @@ _ignore_pattern(s str,path_rule bool) ?_Pattern uses alloc:
 _load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
  text=fs.read_all(path) !_: fail io
  for raw in str.lines(str.strip_prefix(text,"\xef\xbb\xbf")):
+  if !str.is_utf8(raw): continue
   end=raw.len
   while end>0&&raw[end-1]==' ': end--
   if end<raw.len:
