@@ -248,6 +248,10 @@ def metrics(data, connections, requests, expected, *, window_ms=None, after_firs
             window.add(start_ns, duration_ns, dial)
     require(dials == connections, ("TCP dials", dials, connections))
     require(total == expected.total, ("response bytes", total, expected.total))
+    if expected.even is not None:
+        low, high = expected.even
+        even = sum(sizes[expected.minimum % 2::2])
+        require(low <= even <= high, ("impossible reply size parity", even, low, high))
     cumulative = shortfall = 0
     counts = zip(sizes[:-1], expected.cumulative, strict=True)
     for size, (frequency, (low, high, least, most)) in enumerate(counts, expected.minimum):

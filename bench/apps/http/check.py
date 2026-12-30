@@ -336,11 +336,16 @@ def reply_bounds(account, region, digits):
     return low, high, least, most
 
 
+def odd_widths(prefixes):
+    return sum(prefixes[i] - prefixes[i - 1] for i in range(1, len(prefixes), 2))
+
+
 class ReplySizes(NamedTuple):
     total: int
     minimum: int
     maximum: int
     cumulative: tuple[tuple[int, int, int, int], ...] = ()
+    even: tuple[int, int] | None = None
 
 
 def response_sizes(tasks, hits, count):
@@ -348,12 +353,19 @@ def response_sizes(tasks, hits, count):
     require(len(tasks) == len(hits) > 0 and sum(hits) == count, "invalid per-pair request counts")
     total = 0
     lows, highs = [], []
+    fewest_even = most_even = 0
     pairs = []
     for (a, r, units), n in zip(tasks, hits, strict=True):
         require(type(n) is int and n > 0, (a, r, n))
         fixed = len(totals(a, r, 0, 0)) - 2
         account, region = digit_prefixes(n, 23, units), digit_prefixes(n, 89, units)
         pairs.append((fixed, account, region))
+        # Include the fixed bytes on the account side. An even reply needs matching parities.
+        left, right = odd_widths(account), odd_widths(region)
+        if fixed % 2:
+            left = n - left
+        fewest_even += abs(n - left - right)
+        most_even += n - abs(left - right)
         total += n * fixed + sum(n - below for prefix in (account, region) for below in prefix[:-1])
         lows.append(len(totals(a, r, 23 + units, 89 + units)))
         highs.append(len(totals(a, r, 23 + n * units, 89 + n * units)))
@@ -363,4 +375,4 @@ def response_sizes(tasks, hits, count):
     for size in range(minimum, maximum):
         bounds = [reply_bounds(account, region, size - fixed) for fixed, account, region in pairs]
         cumulative.append(tuple(map(sum, zip(*bounds, strict=True))))
-    return ReplySizes(total, minimum, maximum, tuple(cumulative))
+    return ReplySizes(total, minimum, maximum, tuple(cumulative), (fewest_even, most_even))

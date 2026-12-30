@@ -81,7 +81,11 @@ class LoadContractTest(unittest.TestCase):
             # Only 51 account counters and 47 region counters fit three digits.
             # This distribution meets the byte bounds but needs 99 such counters.
             excess = [62] + [64] * 98 + [65] * 44 + [66] * 761 + [67] * 96
-            for impossible in (transfer(4), transfer(47), excess):
+            # The 57 fixed bytes need opposite counter parities for an even length.
+            # 522 accounts and 526 regions have odd widths, so 4 to 952 replies must be even.
+            few = [62] + [63] * 3 + [65] * 565 + [66] + [67] * 430
+            many = [62] + [64] * 94 + [65] + [66] * 859 + [67] * 45
+            for impossible in (transfer(4), transfer(47), excess, few, many):
                 self.assertEqual(sum(impossible), sum(sequential))
                 self.assertEqual((min(impossible), max(impossible)), (min(sequential), max(sequential)))
                 changed = csv(rows, impossible)

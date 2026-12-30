@@ -143,7 +143,22 @@ def matching(accounts, regions, cutoff, *, shorter):
     return matched
 
 
+def parity_counts(counts):
+    even = sum(n for size, n in counts.items() if size % 2 == 0)
+    return even, counts.total() - even
+
+
 def verify_sizes(path, sizes, aligned, opposite, pairs):
+    # Account widths include the fixed bytes. Match equal or opposite parities within each task.
+    max_even = max_odd = 0
+    for accounts, regions in pairs:
+        a, b = parity_counts(accounts)
+        c, d = parity_counts(regions)
+        max_even += min(a, c) + min(b, d)
+        max_odd += min(a, d) + min(b, c)
+    even, odd = parity_counts(sizes)
+    require(even <= max_even and odd <= max_odd, (path, "impossible reply size parity"))
+
     # At any cutoff, matching small counters together maximizes the total shortfall.
     # Pairing the smallest with the largest minimizes it, even if all updates overlap.
     for cutoff in range(min(aligned) + 1, max(aligned) + 1):
