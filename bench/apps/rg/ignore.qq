@@ -253,51 +253,63 @@ _ignore_class(s str,i uint) ?(_ByteClass,uint)!invalid:
 enum _Step: Byte(byte),One,Class(_ByteClass),Star(bool),Directory,Split(uint),Jump(uint)
 struct _Choices: steps vec.Vec<_Step>
 
-// Each byte advances all matching alternatives together. A split or a jump
-// only goes forward, so each step runs at most once per input position.
+// Empty transitions only go forward. Reuse each step for the next byte
+// once visited and delay a consuming advance by one step.
 _Choices._run(s str,states []bool) bool:
- width=steps.len+1
- here=0;next=width
  states[0]=true
+ first=0;last=0
  for pos..s.len+1:
   end=pos==s.len
   c=if end: 0 as byte else: s[pos]
-  more=false
-  for i..steps.len:
-   if !states[here+i]: continue
-   states[here+i]=false
-   match &steps[i]:
+  advance=false
+  low=first
+  first=states.len;high=0
+  for step in low..steps.len:
+   if step>last: break
+   i=step+1
+   active=states[step]
+   states[step]=advance
+   advance=false
+   if !active: continue
+   match &steps[step]:
     .Split(to):
-     states[here+i+1]=true
-     states[here+to]=true
+     states[i]=true
+     states[to]=true
+     last max=to
      continue
     .Jump(to):
-     states[here+to]=true
+     states[to]=true
+     last max=to
      continue
     .Star(recursive):
-     states[here+i+1]=true
+     states[i]=true
+     last max=i
      if !recursive&&c=='/': continue
-     states[next+i]=true
-     more=true
+     states[step]=true
+     first min=step
+     high=step
      continue
     .Directory:
-     states[next+i]=true
-     more=true
+     states[step]=true
+     first min=step
+     high=step
      if c!='/': continue
     .One: if c=='/': continue
     .Byte(b): if b!=c: continue
     .Class(chars): if end||c=='/'||!chars._has(c): continue
-   states[next+i+1]=true
-   more=true
-  if end: return states[here+steps.len]
-  if !more: return false
-  states[here+steps.len]=false
-  here,next=(next,here)
+   advance=true
+   first min=i
+   high=i
+  if end: return states[steps.len]
+  states[steps.len]=false
+  if advance: states[high]=true
+  if first==states.len: return false
+  last=high
  false
 
 _Choices._matches(s str) bool uses alloc:
  small bool[256]
- size=2*(steps.len+1)
+ size=steps.len+1
  if size<=small.len: return _run(s,small[..])
  large=vec.zeros<bool>(size)
  _run(s,large[..])
