@@ -1,10 +1,7 @@
 import mir2/ir
 import mir2/verify
 
-// The zero byte makes both two-byte alternatives equal. The eight-byte
-// alternatives share their low seven bytes and differ only in their high bit.
-test "MirV2 reads a string once per length and preserves a pending operand":
- src="score(k int,s str) int: k+((s in (\"A\\0BCDEF\\xff\",\"A\\0\",\"\",\"A\\x00\",\"A\\0BCDEF\\x7f\")) as int)\nmain() int: score(41,\"A\\0\")\n"
+_score(src str) ir.Mir uses alloc mem:
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="text.qq" =src})
  tokens=lex.lex_vec(&ctx,0,src)
@@ -14,28 +11,65 @@ test "MirV2 reads a string once per length and preserves a pending operand":
  drop_emit.materialize_views(&sm)
  use live=reach.compute(&sm,sm.main_fn,false)
  use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ body=ir.Mir{}
  for fid,needed in live.fn_live:
   if !needed||sm.fns[fid].name!="score": continue
-  use body=ir.Mir{}
   assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
   assert(verify.check_body(&body,&table,fid)==none)
-  t=body.blocks[0].term
-  assert(t.kind==ir.SWITCH&&t.cases.count==3&&body.code[t.value].op==ir.VIEW_LEN)
-  widths=[0,2,8]
-  for i,n in widths:
-   arm=body.switch_cases[t.cases.first+i]
-   assert(arm.bits==n)
-   block=body.blocks[arm.edge.target]
-   reads=0
-   tests=0
-   for id in block.first..block.end:
-    inst=body.code[id]
-    if inst.op==ir.PLACE_INDEX:
-     index=body.code[body.places[inst.x].item]
-     assert(index.op==ir.LIT&&index.x==reads)
-     reads++
-    if inst.op==ir.EQ: tests++
-   assert(reads==n&&tests==i)
-   assert(block.term.kind==ir.JUMP&&block.term.yes.target==t.yes.target)
-  return
+  return body
  assert(false)
+ body
+
+// The zero byte makes both two-byte alternatives equal. The eight-byte
+// alternatives share their low seven bytes and differ only in their high bit.
+test "MirV2 reads a string once per length and preserves a pending operand":
+ src="score(k int,s str) int: k+((s in (\"A\\0BCDEF\\xff\",\"A\\0\",\"\",\"A\\x00\",\"A\\0BCDEF\\x7f\")) as int)\nmain() int: score(41,\"A\\0\")\n"
+ use body=_score(src)
+ t=body.blocks[0].term
+ assert(t.kind==ir.SWITCH&&t.cases.count==3&&body.code[t.value].op==ir.VIEW_LEN)
+ widths=[0,2,8]
+ for i,n in widths:
+  arm=body.switch_cases[t.cases.first+i]
+  assert(arm.bits==n)
+  block=body.blocks[arm.edge.target]
+  reads=0
+  tests=0
+  for id in block.first..block.end:
+   inst=body.code[id]
+   if inst.op==ir.PLACE_INDEX:
+    index=body.code[body.places[inst.x].item]
+    assert(index.op==ir.LIT&&index.x==reads)
+    reads++
+   if inst.op==ir.EQ: tests++
+  assert(reads==n&&tests==i)
+  assert(block.term.kind==ir.JUMP&&block.term.yes.target==t.yes.target)
+
+test "MirV2 compares string bytes only after equal lengths and a nonempty range":
+ src="score(k int,a,b str) int: k+((a==b) as int)\nmain() int: score(41,\"q\",\"q\")\n"
+ use body=_score(src)
+ entry=body.blocks[0].term
+ assert(entry.kind==ir.BRANCH)
+ length=body.code[entry.value]
+ assert(length.op==ir.EQ&&body.code[length.x].op==ir.VIEW_LEN&&body.code[length.y].op==ir.VIEW_LEN)
+ header=body.blocks[entry.yes.target].term
+ assert(header.kind==ir.BRANCH&&header.yes.target==entry.no.target)
+ step=body.blocks[header.no.target]
+ assert(step.term.kind==ir.BRANCH&&step.term.no.target==entry.no.target&&step.term.yes.target==entry.yes.target)
+ reads=0
+ for i,inst in body.code:
+  if inst.op!=ir.PLACE_INDEX: continue
+  assert(i>=step.first&&i<step.end)
+  reads++
+ assert(reads==2)
+
+test "MirV2 preserves nested string bounds across a fallible right endpoint":
+ src=r#"end(n uint) uint!bad:
+ if n==0: fail bad
+ n
+score(k int,a,b str) int!bad:
+ part=a[1..][..2]
+ k+((part!=b[..end(2)?]) as int)
+main() int!bad: score(41,"abc","cd")?
+"#
+ use body=_score(src)
+ assert(body.calls.len==1&&body.blocks[0].term.kind==ir.INVOKE)

@@ -1,10 +1,10 @@
-/// Compare a shared string parameter with short, constant byte sequences.
+/// Compare shared strings and dispatch short literal alternatives.
 import ast: NO,EK_STR,EK_IN,BO_NE
 import tys: T_STR
 import mir2/ir
 import mir2/types
 import mirv2_bridge: Builder
-import mirv2_bridge_array: formal,index_place
+import mirv2_bridge_array: formal,index_place,slice_view,Pending,hold,resume
 
 struct Key: size,lo,hi uint
 
@@ -64,11 +64,55 @@ _group(b *Builder,subject uint,keys const []Key,neg bool,loc ir.SourceLoc) ?uint
   else: result=b.m.add(ir.Inst{op=ir.BIT_OR ty=types.BOOL x=result y=hit =loc})
  result
 
-pkg lower(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc:
+// Bounds may call functions or leave the block. Keep only checked endpoints
+// across the loop and rebuild each read from its original view.
+_at(b *Builder,saved Pending,index uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ view=resume(b,saved) else: return none
+ place=index_place(b,view.id,types.U8,index,loc)
+ b.m.add(ir.Inst{op=ir.LOAD ty=types.U8 x=place =loc})
+
+_pair(b *Builder,left,right uint,neg bool,loc ir.SourceLoc) ?uint uses alloc mem:
+ a=slice_view(b,left,loc) else: return none
+ lhs=hold(b,a)
+ c=slice_view(b,right,loc) else: return none
+ rhs=hold(b,c)
+ current=resume(b,lhs) else: return none
+ n=b.m.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=current.id =loc})
+ m=b.m.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=c.id =loc})
+ same=b.m.add(ir.Inst{op=ir.EQ ty=types.BOOL x=n y=m =loc})
+ zero=_lit(b,0,loc)
+ entry=b.block
+ mirv2_bridge_logic.spill(b,loc)
+
+ // Only equal lengths reach the loop. The index starts at zero and
+ // advances by one after a matching byte, so it cannot pass the end.
+ header=b.begin([types.U64,types.U64])
+ i=b.m.blocks[header].first
+ done_=b.m.add(ir.Inst{op=ir.EQ ty=types.BOOL x=i y=i+1 =loc})
+ body=b.begin([types.U64,types.U64])
+ j=b.m.blocks[body].first
+ x=_at(b,lhs,j,loc) else: return none
+ y=_at(b,rhs,j,loc) else: return none
+ equal=b.m.add(ir.Inst{op=ir.EQ ty=types.BOOL =x =y =loc})
+ one=_lit(b,1,loc)
+ next=b.m.add(ir.Inst{op=ir.ADD ty=types.U64 x=j y=one =loc})
+
+ mirv2_bridge_logic.release(b,lhs.top)
+ join=b.begin([types.BOOL])
+ b.branch(entry,same,header,join,loc,[zero,n],[same])
+ b.branch(header,done_,join,body,loc,[done_],[i,i+1])
+ b.branch(body,equal,header,join,loc,[next,j+1],[equal])
+ result=b.m.blocks[join].first
+ if !neg: return result
+ no=b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=0 =loc})
+ b.m.add(ir.Inst{op=ir.EQ ty=types.BOOL x=result y=no =loc})
+
+pkg lower(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
  ex=b.sm.ctx.exprs[eid]
  member=ex.kind==EK_IN
  neg=!member&&ex.a==BO_NE
  reversed=!member&&b.sm.ctx.exprs[ex.b].kind==EK_STR
+ if !member&&!reversed&&b.sm.ctx.exprs[ex.c].kind!=EK_STR: return _pair(b,ex.b,ex.c,neg,loc)
  subject=if member: ex.a elif reversed: ex.c else: ex.b
  if b.sm.einfo[subject].ty!=T_STR||b.sm.einfo[subject].fallible: return none
  if drop_plan.has_temp(b.sm,subject)||drop_plan.expr_acts(b.sm,subject).1!=0: return none

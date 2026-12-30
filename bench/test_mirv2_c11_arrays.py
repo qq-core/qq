@@ -292,6 +292,43 @@ main() int:
  a byte[4]=[21,33,47,50]
  part(a[..])
 """, 49, 3, None, None
+    yield "string_equality", """score(a,b str) int:
+ total=0 as int
+ if a==b: total+=1
+ if a[..0]==b[b.len..]: total+=2
+ if a[..3]!=b[..3]: total+=4
+ if a[1..]!=b[1..3]: total+=8
+ if a[1..][..2]==b[1..3]: total+=16
+ if a!=b: total+=32
+ total
+
+main() int:
+ a byte[4]=[65,0,255,127]
+ b byte[4]=[65,0,255,255]
+ assert(score(a[..],b[..])==58)
+ score(a[..],a[..])
+""", 27, 2, None, None
+    compare = """end(n uint) uint!missing:
+ if n==0: fail missing
+ n
+
+score(k int,a,b str,i,n uint) int!missing:
+ k+((a[i..][..2]!=b[..end(n)?]) as int)
+
+main() int!missing:
+ a byte[4]=[10,20,30,40]
+ score(41,a[..],a[1..],{index},{size})?
+"""
+    for name, index, size, status, tag, trap in (
+        ("equal", 1, 2, 41, None, None),
+        ("prefix", 1, 3, 42, None, None),
+        ("unequal", 0, 2, 42, None, None),
+        ("left_first", 3, 0, 1, None, 5),
+        ("right_error", 1, 0, 1, "missing", None),
+        ("right_range", 1, 4, 1, None, 5),
+    ):
+        source = compare.format(index=index, size=size)
+        yield f"string_{name}", source, status, 3, tag, trap
     ordered = """index(ok bool) uint!missing:
  if !ok: fail missing
  1
