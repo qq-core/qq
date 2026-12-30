@@ -48,11 +48,29 @@ _receiver(sm *Sema,id uint) bool:
  if sm.ctx.exprs[obj.a].kind!=EK_IDENT||sm.einfo[obj.a].rk!=RK_LOCAL: return false
  info.r3==0||sm.is_const_ptr(sm.einfo[obj.a].ty)
 
-// A local vector has a fixed stack address. Other receivers are already
-// in RAX and must survive any call made while computing the index.
-_index(g *XGen,arg uint,local bool) uint uses alloc mem:
+// A local descriptor stays in its frame slot. A pinned pointer survives a
+// call in the index, but a block expression can reassign its local. Capture
+// pointer-valued fields before evaluating any part of the argument.
+_base(g *XGen,recv,arg uint) (uint,uint) uses alloc mem:
+ sm=g.sm
+ info=sm.einfo[recv]
+ pointer=sm.is_ptr(info.ty)
+ if !pointer&&info.rk==RK_LOCAL: return (RBP,g.loc_off[info.r1])
+ id=recv
+ off=0
+ if !pointer&&info.r3!=0:
+  id=sm.ctx.exprs[recv].a
+  off=sm.sfields[sm.structs[info.r1].f_s+info.r2].off
+ if off<=0x7fff_ffff-8:
+  r=x64_reg.pinned_read(g,id)
+  if x64_inl_frame.is_cs_reg(g.is_win,r)&&!x64_reg.has_blk_expr(sm,arg): return (r,off)
+ if pointer: x64_expr.emit_val(g,recv,0)
+ else: x64_expr.emit_addr(g,recv)
+ (RAX,0)
+
+_index(g *XGen,arg,base uint) (uint,uint) uses alloc mem:
  k=x64_reg.pinned_read(g,arg)
- if k!=0: return k
+ if k!=0: return (k,base)
  sm=g.sm
  e=sm.ctx.exprs[arg]
  if e.kind==EK_BINARY&&e.a==BO_ADD&&!sm.einfo[e.b].fallible&&!sm.einfo[e.c].fallible:
@@ -60,18 +78,18 @@ _index(g *XGen,arg uint,local bool) uint uses alloc mem:
    _=x64_reg.try_emit_simple(g,e.b,R11)
    _=x64_reg.try_emit_simple(g,e.c,RCX)
    g.a.add(R11,RCX)
-   return R11
+   return (R11,base)
  if x64_reg.can_simple(sm,arg,T_U64):
   _=x64_reg.try_emit_simple(g,arg,R11)
-  return R11
+  return (R11,base)
  save=0
- if !local:
+ if base==RAX:
   save=alloc_tmp(g,8,8)
   st64_fp(g,RAX,save)
  x64_expr.emit_coerce(g,arg,T_U64,0)
- g.a.mov_rr(R11,RAX)
- if !local: ld64_fp(g,RAX,save)
- R11
+ if base!=RAX: return (RAX,base)
+ ld64_fp(g,R11,save)
+ (RAX,R11)
 
 pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
  if !g.mir_checks||g.debug||g.is_win||g.is_raw||g.counters||g.sm.preserve_calls: return false
@@ -93,26 +111,66 @@ pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
   if drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return false
  at=sm.ctx.exprs[ix]
  if !_leaf(sm,element,mirv2_bridge_expr.location(at.file,at.line,at.col)): return false
- pointer=sm.is_ptr(sm.einfo[recv].ty)
- local=!pointer&&sm.einfo[recv].rk==RK_LOCAL
- if pointer: x64_expr.emit_val(g,recv,0)
- elif !local: x64_expr.emit_addr(g,recv)
- k=_index(g,arg,local)
- if local: x64_expr.emit_addr(g,recv)
- g.a.load(RCX,RAX,8,8)
+ root,off=_base(g,recv,arg)
+ k,base=_index(g,arg,root)
+ if base==RBP: ld64_fp(g,RCX,off-8)
+ else: g.a.load(RCX,base,(off+8) as int,8)
  g.a.cmp(k,RCX)
  trap_if(g,CC_AE,ir.TRAP_BOUNDS,eid=ix)
- g.a.load(RAX,RAX,0,8)
- // Addressing can absorb one scale. Write a separate scratch register
- // for larger strides because the caller can still need the original index.
+ // Scale into a scratch register when the caller can still need the index.
  shift=ctz64(size)
  odd=size>>shift
- if shift<=3&&odd==1: g.a.lea_idx(RAX,RAX,k,shift,0)
- elif shift<=3&&odd in 3,5,9:
-  g.a.lea_idx(RCX,k,k,ctz64(odd-1),0)
-  g.a.lea_idx(RAX,RAX,RCX,shift,0)
- else:
+ if shift>3||!(odd in 1,3,5,9):
   g.a.imul_i(RCX,k,size as int)
-  g.a.add(RAX,RCX)
+  k=RCX
+  shift=0
+ elif odd!=1:
+  g.a.lea_idx(RCX,k,k,ctz64(odd-1),0)
+  k=RCX
+ data=if k==RAX: RCX else: RAX
+ if base==RBP: ld64_fp(g,data,off)
+ else: g.a.load(data,base,off as int,8)
+ if shift==0: g.a.add(RAX,if data==RAX: k else: data)
+ else: g.a.lea_idx(RAX,data,k,shift,0)
  note(g)
  true
+
+// Prune only the same checked standard vector methods admitted by the caller.
+_accessor(sm *Sema,fid uint) bool:
+ f=sm.fns[fid]
+ if f.recv>=sm.structs.len||sm.structs[f.recv].module!=f.module||!sm.structs[f.recv].is_mono: return false
+ element=sm.vec_buf_record(f.recv)
+ if element==NO||!sm.is_ptr(f.ret)||sm.elem_ty(f.ret)!=element: return false
+ mirv2_bridge_borrow.index_id(sm,fid,element)!=none
+
+// Include function addresses, callback adapters and unknown relocation kinds.
+// A reference in either layout keeps its target. The initializer is included.
+_references(refs []uint,fixes const []Fix):
+ for fx in fixes:
+  if fx.kind in FX_RT,FX_TRAP,FX_RO,FX_GLOB: continue
+  if fx.a<refs.len: refs[fx.a]++
+
+// A cached caller can replace its last call to a shared accessor. Recompute
+// the remaining uses after replay while keeping all cached bodies intact.
+pkg unused(g *XGen,entry uint,ends,starts,stops const []uint,
+ bodies const []mir_bridge.Body) Vec<bool> uses alloc:
+ n=ends.len
+ if g.mir_callers.len==0||entry>=n: return vec.new<bool>()
+ use refs=vec.zeros<uint>(n)
+ refs[entry]=1
+ _references(refs[..],g.a.fixes[..])
+ for i..bodies.len:
+  b=&bodies[i]
+  refs[b.fid]++
+  _references(refs[..],b.fixes[..])
+ omit=vec.new<bool>()
+ // A forwarded ref may be the last caller of ref_mut.
+ for name in ["ref","ref_mut"]:
+  for i..n:
+   if refs[i]!=0||g.fn_pos[i]==ends[i]||g.sm.fns[i].name!=name: continue
+   if !_accessor(g.sm,i): continue
+   omit.grow_zeros(i+1)
+   omit[i]=true
+   for fx in g.a.fixes[starts[i]..stops[i]]:
+    if fx.kind==FX_FN&&fx.a<n: refs[fx.a]--
+ omit

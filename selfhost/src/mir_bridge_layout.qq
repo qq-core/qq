@@ -20,7 +20,7 @@ _install(g *x64_gen.XGen,a *Asm,pos *Vec<uint>,init uint):
 
 // Return false while the ordinary buffers are still untouched.
 pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count *uint,
- parts *mod_cache_x64_chunks.Parts) bool uses alloc mem:
+ parts *mod_cache_x64_chunks.Parts,entry uint=ast.NO) bool uses alloc mem:
  if g.debug||g.unchecked||g.a.overflow||g.err.len!=0: return false
  use bodies=vec.new<Body>()
  // Preserve the pre-folding candidates even when the direct layout wins.
@@ -49,7 +49,8 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
    if mir_bridge.scalar(text,b.code.as_str()): bodies.push(b)
   elif b=mirv2_x64.select(g.sm,&native,i,text,fixes):
    bodies.push(b)
- if bodies.len==0: return false
+ use omit=mirv2_x64_index.unused(g,entry,ends[..],starts[..],stops[..],bodies[..])
+ if bodies.len==0&&omit.len==0: return false
 
  use a=Asm{code=str.buf_with_cap(g.a.pos()) fixes=vec.with_cap<Fix>(g.a.fixes.len)}
  use pos=vec.with_cap<uint>(n);use end=vec.with_cap<uint>(n)
@@ -60,7 +61,8 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
  j=0
  for i..n:
   pos.push(a.pos());first.push(a.fixes.len)
-  if j<bodies.len&&bodies[j].fid==i:
+  if i<omit.len&&omit[i]: tail[i]=0
+  elif j<bodies.len&&bodies[j].fid==i:
    mod_cache_native_x64.append(&a,bodies[j].code.as_str(),bodies[j].fixes[..])
    tail[i]=0;j++
   else:

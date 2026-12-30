@@ -64,7 +64,10 @@ _check(src str,identity,dead bool,large bool=false) uses alloc mem io:
   use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
   assert(direct.ok)
   plain=str.hash(direct.data.as_str())
+  size=direct.data.len
   use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
   assert(out.ok&&receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
   assert(count==if release&&identity: 1 else: 0)
   if !dead||count==0: assert((str.hash(out.data.as_str())!=plain)==(release&&identity))
+  // With both uses inlined the pair of forwarding methods has no callers.
+  if release&&identity&&!dead&&!large: assert(out.data.len<size)
