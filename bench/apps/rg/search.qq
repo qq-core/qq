@@ -264,11 +264,11 @@ main() int uses io alloc sync panic:
  work=par.shared_lock(Work{=stacks pending=1})
  ready=par.shared(sync.chan<byte>(n))
  writable=par.shared_lock(true)
- tasks=vec.with_cap<par.Future<bool>>(n)
- // Keep the root private until every worker has started.
+ tasks=vec.with_cap<par.Future<bool>>(n - 1)
+ // The caller owns stack zero. Keep the root private until every peer has started.
  start=work.lock()
- for i..n:
-  worker=Worker{id=i parallel=n>1 =repo work=work.clone()
+ for i in 1..n:
+  worker=Worker{id=i parallel=true =repo work=work.clone()
    ready=ready.clone() writable=writable.clone()}
   task=par.go(run,(worker,query.clone())) !thread:
    start.as_mut().failed=true
@@ -276,6 +276,8 @@ main() int uses io alloc sync panic:
    return 1
   tasks.push(task)
  start.close()
- for i..n:
+ caller=Worker{parallel=n>1 =repo =work =ready =writable}
+ if !run((caller,query)): return 1
+ for i..tasks.len:
   if !tasks[i].join(): return 1
  0
