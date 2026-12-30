@@ -263,6 +263,9 @@ def controls(root):
     yield folder, reference(folder)
     folder = root / "record-cap"
     yield folder, record_cap(folder)
+    # Both the JSON and HTML loops flush twice before the final partial batch.
+    folder = root / "output-batches"
+    yield folder, generate(folder, rows=6144, services=8192, seed=139)
     # Reject duplicate names after unescaping. Leave literal backslashes intact.
     folder = root / "escapes"
     small(folder, POLICY, [], [
