@@ -91,14 +91,15 @@ main() int:
 
 main() int: check(-32765,16,-1)
 """, 17, 2),
-    "record_locals": ("""struct Pair: a,b i16
-struct Nested: pair Pair, ready bool
+    "record_locals": ("""struct Pair: a,b i16, keep bool
+struct Nested: pair,other Pair, ready bool
 struct Counter: n uint
 
 adjust(a int,ready bool) int:
- original=Nested{ready=ready pair=Pair{b=7 a=a as i16}}
+ original=Nested{ready=ready pair=Pair{b=7 keep=ready&&a>0 a=a as i16} other=Pair{b=13}}
  saved=original
  original.pair.a+=3
+ assert(saved.pair.keep==ready&&original.other.a==0&&original.other.b==13&&!saved.other.keep)
  if !(original.ready && saved.pair.b==7): return -1
  (original.pair.a as int)+(saved.pair.a as int)
 
@@ -106,8 +107,8 @@ read(n uint) int:
  counter=Counter{n}
  counter.n as int
 
-main() int: adjust(17,true)+read(2)
-""", 39, 3),
+main() int: adjust(17,true)+read(2)+adjust(5,false)
+""", 38, 3),
     "common_binary": ("""_small(x i16) i16!missing:
  if x==0: fail missing
  x

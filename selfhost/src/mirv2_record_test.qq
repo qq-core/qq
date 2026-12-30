@@ -9,12 +9,13 @@ import mir2/verify
 // Reordered field names still evaluate in source order. A short circuit
 // between fields forces the fresh record slot to survive a block edge.
 test "MirV2 lowers non-owning records across blocks and assignment":
- src=r"struct Pair: a,b int
+ src=r"struct Flag: value bool
+struct Pair: a,b int, ok Flag
 struct Box: pair Pair, keep bool
 mark(n int) int: n
 flag() bool: true
 combine(run bool) int:
- a=Box{pair=Pair{b=mark(2) a=mark(1)} keep=run && flag()}
+ a=Box{pair=Pair{b=mark(2) ok=Flag{value=run && flag()} a=mark(1)} keep=run && flag()}
  copy=a
  a.pair=Pair{b=a.pair.a a=a.pair.b}
  copy.pair=copy.pair
@@ -41,11 +42,15 @@ main() int: combine(true)
   use layouts=Storage{}
   assert(mirv2_bridge.lower_body(&sm,i,&table,&body,&layouts))
   assert(verify.check_body(&body,&table,i,&layouts)==none)
-  assert(body.calls.len==4&&body.blocks.len>=5)
+  assert(body.calls.len==5&&body.blocks.len>=5)
   a=body.calls[0]
-  b=body.calls[1]
+  b=body.calls[2]
   assert(a.callee==b.callee&&a.args.count==1&&b.args.count==1)
   assert(body.code[body.args[a.args.first]].x==2&&body.code[body.args[b.args.first]].x==1)
+  // Pair shares the Box zero. The deeper Flag and the assignment snapshot each have their own.
+  zeros=0
+  for v in body.code: if v.op==ir.ZERO: zeros++
+  assert(zeros==3)
   g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
   assert(mirv2_c11.emit(&g,&body,&table,i,1,&layouts))
   assert(str.contains(g.out.as_str(),"/* MirV2 */"))
