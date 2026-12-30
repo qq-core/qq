@@ -1,0 +1,40 @@
+/// A checked slice length caps the cursor at every entry to a countdown loop.
+/// The two updates are adjacent to BNEZ and the loop body preserves both registers.
+import verify_mc_rv64_state.*
+
+// Long guards branch over a direct jump to the exit. Only the nonempty edge enters the loop.
+pkg body(pc,dest,guard,skip uint) (uint,uint):
+ if (guard&0x01f0707f)==0x63: return (pc+1,dest)
+ if (guard&0x01f0707f)!=0x1063||dest!=pc+2||(skip&0xfff)!=0x6f: return (0,0)
+ (pc+2,(((pc+1)*4) as int+rv_jump_delta(skip)) as uint/4)
+
+pkg bound(st *RvState,guard,inc,dec,edge uint) (uint,uint,int):
+ x=st.index
+ if x.source!=0||x.limit<2||(edge&0x01f0707f)!=0x1063: return (0,0,0)
+ left=(edge>>15)&31
+ both=(1<<left)|(1<<((guard>>15)&31))
+ if ((x.regs as uint)&both)!=both: return (0,0,0)
+ ptr=(inc>>7)&31
+ // Only s1 through s11 survive calls and have no dedicated frame role.
+ if ptr==left||ptr<=8||left<=8||rv_cs_idx(ptr)>=13||rv_cs_idx(left)>=13: return (0,0,0)
+ if dec!=(0xfff00013|(left<<15)|(left<<7)): return (0,0,0)
+ if (inc&0x800fffff)!=(0x13|(ptr<<15)|(ptr<<7)): return (0,0,0)
+ step=(inc>>20) as int
+ ok,base=rv_addr(st,ptr)
+ if !ok||step==0||base<st.sp||base>=0: return (0,0,0)
+ // limit is exclusive. The first element is at base, even for a one-element slice.
+ hi=base+((x.limit as int)-2)*step
+ if hi> -step: return (0,0,0)
+ (ptr,left,hi)
+
+pkg preserves(w,ptr,left uint) bool:
+ op=w&127
+ rd=rv_rd(w)
+ rd!=ptr&&rd!=left&&!(op in 0x63,0x73)&&(!(op in 0x6f,0x67)||rd==1)
+
+pkg back(st *RvState,inc uint):
+ r=(inc>>7)&31
+ if (st.addr_bound&(1<<r))==0 {st.countdown=0;return}
+ // Only the final iteration can advance past the last element, and it falls through.
+ last=st.addr_hi[r]-((inc>>20) as int)
+ if last>=st.addr_lo[r]: st.addr_hi[r]=last

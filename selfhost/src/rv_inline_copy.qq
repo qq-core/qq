@@ -16,7 +16,7 @@ pkg emit(a *Asm,dst,src,n,offsets uint,doff int=0,soff int=0) uses alloc:
 
 // Every following chunk advances toward FP and stays in the signed immediate range.
 pkg emit_frame(g *RGen,doff,soff,n uint,clear bool) bool uses alloc:
- if !g.is_raw||n>inline_bytes(g)||doff>2048||soff>2048: return false
+ if (!g.is_raw&&!g.a.rv64)||n>inline_bytes(g)||doff>2048||soff>2048: return false
  g.used_fp=true
  emit(&g.a,FP,if clear: ZERO else: FP,n,doff|soff,0-(doff as int),0-(soff as int))
  true

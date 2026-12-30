@@ -37,7 +37,8 @@ _escape(st *RvState):
   if !any_stack||lo < esc_lo: esc_lo=lo
   if !any_stack||hi > esc_hi: esc_hi=hi
   any_stack=true
- if saved_esc||_saved_in_memory(st,any_stack,esc_lo):
+ // A callee can read a published address even after its source register is reused.
+ if st.nonlocal_frame||saved_esc||_saved_in_memory(st,any_stack,esc_lo):
   st.addr_uncertain=true
   for i..st.mem_n: st.mem_kind[i]=2
   if st.ovf_kind!=0: st.ovf_kind=2

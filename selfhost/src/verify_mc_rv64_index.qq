@@ -4,14 +4,16 @@
 pkg struct Index:
  regs word
  limit word
- source byte
+ source,shift byte
+ slot i32
 
 // Keep copies through ADDI and a direct jump without a link. SLLI scales
 // the largest possible index, which can be one less than the array length.
 pkg step(x Index,w uint) Index:
  if (w & 0xfff)==0x6f: return x
  op=w&0x7f
- if !(op in 0x13,0x1b,0x37,0x33): return Index{}
+ if op in 0x23,0x27: return x
+ if !(op in 0x13,0x1b,0x37,0x33,0x03): return Index{}
  rd=(w>>7) & 31
  if rd==0: return x
  dst=(1 <<rd) as word
@@ -22,10 +24,10 @@ pkg step(x Index,w uint) Index:
  // its 32-bit result, so keep only values in the positive signed range.
  if op==0x37:
   upper=w&0xffff_f000
-  if upper!=0&&upper<=0x7fff_ffff: return Index{x.regs & ~dst,upper as word,rd as byte}
+  if upper!=0&&upper<=0x7fff_ffff: return Index{x.regs & ~dst,upper as word,rd as byte,0,0}
  if (op in 0x13,0x1b)&&(w&0x7000)==0&&x.source!=0&&from==x.source as uint:
   bound=(x.limit as int)+(((w as i32)>>20) as int)
-  if bound>0&&bound<=0x7fff_ffff: return Index{x.regs & ~dst,bound as word,rd as byte}
+  if bound>0&&bound<=0x7fff_ffff: return Index{x.regs & ~dst,bound as word,rd as byte,0,0}
  if op!=0x13:
   if rd==x.source as uint: return Index{}
   x.regs&=~dst
@@ -34,25 +36,45 @@ pkg step(x Index,w uint) Index:
   if x.source!=0||x.limit==0||(x.regs & src)==0||imm>=32: return Index{}
   limit=(((x.limit as uint) - 1) <<imm)+1
   if limit > 0xffff_ffff: return Index{}
-  return Index{dst,limit as word,0}
+  return Index{dst,limit as word,0,imm as byte,0}
  if (w & 0x7000)!=0: return Index{}
  if imm==0&&rd==from: return x
  if from==0&&imm > 0&&imm < 2048:
-  return Index{x.regs & ~dst,imm as word,rd as byte}
+  return Index{x.regs & ~dst,imm as word,rd as byte,0,0}
  if rd==x.source as uint: return Index{}
  x.regs&=~dst
  if imm==0&&from!=0:
   if (x.regs & src)!=0: x.regs|=dst
-  else:
-   if x.source==0: x.limit=0
-   x.regs=src|dst
+  elif x.regs==0&&x.source==0&&x.slot==0: return Index{regs=src|dst}
+  elif x.source!=0||x.limit==0: x.regs=src|dst
  x
+
+// A far frame can spill the constant before the check and the length after it.
+// Only the latest whole-word store survives, and only at its original address.
+pkg spill(x *Index,r uint,addr int):
+ if x.limit==0||addr< -0x8000_0000: return
+ if x.source!=0:
+  if r!=x.source as uint: return
+ elif (x.regs&((1<<r) as word))==0: return
+ x.slot=addr as i32
+
+pkg reload(x Index,rd uint,addr int,next *Index):
+ if x.slot==0||x.slot as int!=addr: return
+ if x.source==0: next.regs|=(1<<rd) as word
+ elif rd==x.source as uint: *next=x
 
 // Return the facts on the taken edge and the fallthrough edge, respectively.
 pkg branch(x Index,w uint) (Index,Index):
- if x.source==0||((w>>20) & 31)!=x.source as uint: return (Index{},Index{})
+ if x.source==0: return (Index{},Index{})
+ // BGEU limit,length and the fallthrough of BLTU both accept a full slice.
+ if (w&0x607f)==0x6063&&((w>>15)&31)==x.source as uint:
+  right=(1<<((w>>20)&31)) as word
+  within=Index{if (x.regs&right)!=0: x.regs else: right,x.limit+1,0,0,0}
+  if (w&0x1000)==0: return (Index{},within)
+  return (within,Index{})
+ if ((w>>20) & 31)!=x.source as uint: return (Index{},Index{})
  bit=(1 <<((w>>15) & 31)) as word
- below=Index{if (x.regs & bit)!=0: x.regs else: bit,x.limit,0}
+ below=Index{if (x.regs & bit)!=0: x.regs else: bit,x.limit,0,0,0}
  if (w & 0x707f)==0x6063: return (below,Index{}) // BLTU
  if (w & 0x707f)==0x7063: return (Index{},below) // BGEU
  (Index{},Index{})

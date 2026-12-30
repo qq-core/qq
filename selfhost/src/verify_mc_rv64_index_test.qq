@@ -1,0 +1,137 @@
+import verify_mc_rv64_state.*
+import verify_mc_rv64_join: rv_join_state
+import verify_mc_rv64_index as idx
+import verify_mc_rv64_iter as iter
+
+test "RV64 aligned overflow joins lose exact locations and keep the same bound in both orders":
+ for order..2:
+  a=RvState{sp=-512}
+  b=a
+  rv_ovf_add(&a,-256,-256,1,-48,-48)
+  rv_ovf_add(&b,-240,-240,1,-48,-48)
+  if order!=0 {tmp=a;a=b;b=tmp}
+  next=b
+  changed,_=rv_join_state(&a,&b)
+  assert(changed==1&&a.ovf_aligned)
+  assert(rv_mem_load(&a,-256,8)==(3 as byte,-48,-48))
+  assert(rv_mem_load(&a,-241,8).0==2)
+  changed,_=rv_join_state(&a,&next)
+  assert(changed==0)
+  rv_ovf_add(&next,-239,-239,1,-48,-48)
+  changed,_=rv_join_state(&a,&next)
+  assert(changed==1&&!a.ovf_aligned&&rv_mem_load(&a,-256,8).0==2)
+
+test "RV64 checked array accesses agree with enumerating the possible element starts":
+ for shift in 3..7:
+  stride=(1<<shift) as int
+  start=(-320) as int
+  for byte_off..240:
+   spill=start-8+byte_off as int
+   for size..4:
+    width=(1<<size) as int
+    want byte=0
+    for i..4:
+     at=start+(i as int)*stride
+     if at<spill+8&&spill<at+width: want=if at==spill&&width==8: 1 else: 2
+    assert(rv_spill_kind(1,spill,spill,start,start+3*stride,width,shift as byte)==want)
+
+test "RV64 strided stores count only missing starts inside the inclusive bound":
+ for prior..2:
+  for spare in 5..7:
+   st=RvState{sp=-1024}
+   for i..RV_MEM_CAP-spare-1: rv_mem_store(&st,-1024+(i as int)*8,8,1,-80,-80)
+   rv_mem_store(&st,-16,8,1,-80,-80)
+   if prior!=0: rv_mem_store(&st,-40,8,3,-48,-48)
+   // Six word starts fit through -17. The next spill does not supply a seventh slot.
+   rv_mem_store_bound(&st,-64,-17,8,1,-48,-48,3)
+   assert(st.mem_n==(if spare==5: RV_MEM_CAP-spare+prior else: RV_MEM_CAP))
+   assert((st.ovf_kind!=0)==(spare==5))
+   assert(rv_mem_load(&st,-16,8)==(1 as byte,-80,-80))
+   for i..6: assert(rv_mem_load(&st,-64+(i as int)*8,8)==(3 as byte,-48,-48))
+   assert(rv_mem_load_bound(&st,-64,-17,8,false,3)==(3 as byte,-48,-48))
+
+test "RV64 field stores retain the neighbours and join only complete words":
+ a=RvState{sp=-512}
+ rv_mem_store_bound(&a,-256,-144,8,1,-48,-48,4)
+ rv_mem_store_bound(&a,-248,-136,8,1,-80,-80,4)
+ assert(rv_mem_load_bound(&a,-256,-144,8,false,4)==(3 as byte,-48,-48))
+ assert(rv_mem_load_bound(&a,-248,-136,8,false,4)==(3 as byte,-80,-80))
+ k,lo,hi=rv_mem_load_bound(&a,-256,-136,8,false,3)
+ assert(k==3&&lo==-80&&hi==-48)
+ assert(rv_mem_load_bound(&a,-256,-144,8).0==2)
+ b=a
+ rv_mem_store(&b,-221,2,0,0,0)
+ changed,_=rv_join_state(&a,&b)
+ assert(changed==1&&rv_mem_load(&a,-224,8).0==2)
+ assert(rv_mem_load(&a,-216,8).0==3)
+
+test "RV64 loop bounds cover the full slice and require a preserved counter and cursor":
+ x=idx.step(idx.Index{},0x00800313) // li t1,8
+ x=idx.step(x,0x000a8513) // mv a0,s5
+ ok,_=idx.branch(x,0x01537663) // bgeu t1,s5
+ rejected,fall=idx.branch(x,0x01536663) // bltu t1,s5
+ assert(fall==ok&&rejected==idx.Index{})
+ ok=idx.step(ok,0x00050313) // mv t1,a0
+ ok=idx.step(ok,0x00030a13) // mv s4,t1
+ a=RvState{sp=-512 index=ok}
+ rv_set_reg(&a,9,1,-376,-376)
+ r,left,last=iter.bound(&a,0x06030663,0x01048493,0xfffa0a13,0xf80a1ee3)
+ assert(r==9&&left==20&&last==-264)
+ assert(iter.preserves(0x000000ef,r,left))
+ assert(!iter.preserves(0x00848493,r,left)&&!iter.preserves(0xfffa0a13,r,left))
+ a.countdown=8
+ b=a
+ b.countdown=1
+ changed,_=rv_join_state(&a,&b)
+ assert(changed==1&&a.countdown==0)
+
+test "RV64 length reloads require the latest exact spill before and after the comparison":
+ a=RvState{sp=-4096}
+ a.index=idx.step(a.index,0x0a000313) // li t1,160
+ rv_note_exact_spill(&a,6,-2720)
+ old=a.index
+ next=idx.step(old,0x00043303) // ld t1,0(fp)
+ idx.reload(old,6,-2712,&next)
+ assert(next.limit==0)
+ idx.reload(old,6,-2720,&next)
+ assert(next==old)
+ checked,_=idx.branch(next,0x01437663) // bgeu t1,s4
+ a.index=checked
+ rv_note_exact_spill(&a,20,-2640)
+ old=a.index
+ next=idx.step(old,0x00043b83) // ld s7,0(fp)
+ idx.reload(old,23,-2640,&next)
+ assert(next.limit==161&&(next.regs&(1<<23))!=0)
+ rv_forget_recent_store(&a,true)
+ next=idx.step(a.index,0x00043b83)
+ idx.reload(a.index,23,-2640,&next)
+ assert((next.regs&(1<<23))==0)
+
+test "RV64 unrelated moves preserve a length that only remains on the stack":
+ x=idx.Index{regs=1<<20 limit=161 slot=-2640}
+ x=idx.step(x,0x00050a13) // mv s4,a0
+ assert(x.regs==0&&x.slot==-2640)
+ next=idx.step(x,0x00043b83) // ld s7,0(fp)
+ idx.reload(x,23,-2640,&next)
+ assert(next.regs==1<<23&&next.limit==161)
+
+test "RV64 joins keep only the length copies common to both incoming paths":
+ for order..2:
+  a=RvState{sp=-4096 index=idx.Index{regs=1<<20 limit=161 slot=-2640}}
+  b=a
+  b.index.slot=-2720
+  if order!=0 {tmp=a;a=b;b=tmp}
+  next=b
+  change,_=rv_join_state(&a,&b)
+  assert(change==1&&a.index==idx.Index{regs=1<<20 limit=161})
+  change,_=rv_join_state(&a,&next)
+  assert(change==0)
+  next.index.limit=162
+  change,_=rv_join_state(&a,&next)
+  assert(change==1&&a.index==idx.Index{})
+
+test "RV64 inverted guards must skip one unlinked jump to the loop exit":
+ assert(iter.body(4,33,0x06030663,0)==(5,33))
+ assert(iter.body(4,6,0x000b9463,0x0700006f)==(6,33))
+ assert(iter.body(4,6,0x000b9463,0x070000ef)==(0,0))
+ assert(iter.body(4,7,0x000b9663,0x0700006f)==(0,0))

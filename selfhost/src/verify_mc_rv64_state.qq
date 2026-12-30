@@ -1,19 +1,23 @@
 /// RV64 verifier state and transfer helpers.
-import verify_mc_rv64_index: Index
+import verify_mc_rv64_index: Index,spill
 
 pkg rv_sext(v,bits uint) int {sh=64 - bits;((v <<sh) as int)>>sh}
+
+pkg rv_jump_delta(w uint) int:
+ v=(((w>>31) & 1) <<20)|(((w>>12) & 255) <<12)|(((w>>20) & 1) <<11)|(((w>>21) & 1023) <<1)
+ rv_sext(v,21)
 
 RV_MEM_CAP=64
 RV_MIN_LO=-0x8000_0000
 
 pkg struct RvState:
  pc uint
- ra_pc uint
  sp,fp,t6 int
- t6_imm int
+ offset int
  andi uint
  index Index
- ra_ok,fp_ok,t6_ok,t6_imm_ok bool
+ offset_reg byte
+ fp_ok,t6_ok,nonlocal_frame bool
  sv,dirty uint
  slots int[13]
  addr_valid,addr_bound,addr_maybe,store_ranges uint
@@ -24,6 +28,7 @@ pkg struct RvState:
  incoming_slot int
  store_spill_slot,store_spill_lo,store_spill_hi int
  addr_uncertain,fp_ptr_maybe bool
+ countdown word
  fp_scalar word
  mem_n uint
  mem_addr int[64]
@@ -31,6 +36,9 @@ pkg struct RvState:
  mem_hi int[64]
  mem_kind byte[64]
  ovf_kind byte
+ ovf_aligned bool
+ stride_reg,stride_shift byte
+ aligned_slot i32
  ovf_lo int
  ovf_hi int
  ovf_alo int
@@ -54,7 +62,6 @@ pkg rv_write(st *RvState,rd uint):
  if rd==0: return
  idx=rv_cs_idx(rd)
  if idx < 13&&(st.sv & (1 <<idx))==0: st.dirty|=1 <<idx
- if rd==1: st.ra_ok=false
  if rd==8: st.fp_ok=false
  if rd==31: st.t6_ok=false
 
@@ -83,6 +90,7 @@ pkg rv_set_reg(st *RvState,rd uint,kind byte,lo,hi int,incoming bool=false):
  bit=1 <<rd
  st.incoming&=~bit
  st.store_ranges&=~bit
+ if st.stride_reg as uint==rd: st.stride_reg=0
  if incoming&&kind==0: st.incoming|=bit
  st.addr_valid&=~bit;st.addr_bound&=~bit;st.addr_maybe&=~bit
  if rd==8: st.fp_ok=false
@@ -114,12 +122,14 @@ pkg rv_store_base(st *RvState,r uint) (byte,int,int):
  if (st.store_ranges&(1<<r))!=0: return (3,st.addr_lo[r],st.addr_hi[r])
  rv_reg_info(st,r)
 
-// Only the most recent store can be reloaded with these exact facts.
+// Non-overlapping frame writes preserve alignment but lose the most recent value.
 pkg rv_forget_recent_store(st *RvState,exact bool=false):
- if !exact: st.scalar_end=0
- st.incoming_slot=0;st.store_spill_slot=0
+ if !exact {st.scalar_end=0;st.aligned_slot=0}
+ st.incoming_slot=0;st.store_spill_slot=0;st.index.slot=0
 
 pkg rv_note_exact_spill(st *RvState,r uint,addr int):
+ spill(&st.index,r,addr)
+ if rv_shift(st,r)>=3&&(st.addr_lo[r]&7)==0&&addr>=RV_MIN_LO: st.aligned_slot=addr as i32
  if rv_incoming(st,r): st.incoming_slot=addr
  elif (addr&7)==0&&(st.store_ranges&(1<<r))!=0:
   st.store_spill_slot=addr
@@ -154,7 +164,13 @@ pkg rv_indexed_add(st *RvState,w uint,x Index) bool:
  rd=(w>>7)&31
  rv_write(st,rd)
  rv_set_reg(st,rd,3,lo,hi)
+ if rd!=0&&x.shift>=3:
+  st.stride_reg=rd as byte
+  st.stride_shift=x.shift
  true
+
+pkg rv_shift(st const *RvState,r uint) byte:
+ if st.stride_reg as uint==r&&r!=0: st.stride_shift else: 0
 
 // OR with a nonnegative mask can only increase the address, by at most the mask.
 // A register operand must come from ANDI on every path to this instruction.
@@ -221,32 +237,56 @@ pkg rv_join_kind(sp,floor int,k1 byte,l1,h1 int,k2 byte,l2,h2 int,widen bool=tru
    else: return (2,0,0)
  (3,lo,hi)
 
-pkg rv_ovf_add(st *RvState,alo,ahi int,kind byte,lo,hi int):
+pkg rv_ovf_add(st *RvState,alo,ahi int,kind byte,lo,hi int,shift byte=0):
  if kind==0: return
+ aligned=(alo&7)==0&&(alo==ahi||shift>=3)
+ st.ovf_aligned=aligned&&(st.ovf_kind==0||st.ovf_aligned)
  if st.ovf_kind==0 {st.ovf_alo=alo;st.ovf_ahi=ahi}
  else {if alo < st.ovf_alo: st.ovf_alo=alo;if ahi > st.ovf_ahi: st.ovf_ahi=ahi}
+ // The first addition joins with an absent word, so an overflow entry is never exact.
  k,l,h=rv_join_kind(0,0,st.ovf_kind,st.ovf_lo,st.ovf_hi,kind,lo,hi,false)
  st.ovf_kind=k;st.ovf_lo=l;st.ovf_hi=h
 
-// A range of starts carries no stride. Only a single matching word is whole.
-pkg rv_spill_kind(k byte,lo,hi,slo,shi int,width int=8) byte:
+// Each access starts at slo plus a multiple of the stride. Compare the
+// nearest starts on either side of a spill before treating it as partial.
+pkg rv_spill_kind(k byte,lo,hi,slo,shi int,width int=8,shift byte=0,aligned bool=false) byte:
  if k==0||slo>=hi+8||lo>=shi+width: return 0
- if width!=8||lo!=slo||hi!=slo||slo!=shi: return 2
- k
+ if lo==hi&&slo==shi:
+  if width==8&&lo==slo: return k
+  return 2
+ if lo!=hi:
+  if !aligned: return 2
+  if slo==shi||shift>3: shift=3
+ if shift<3: return 2
+ step=(1<<(shift as uint)) as int
+ gap=(slo-lo)&(step-1)
+ if gap>=8&&step-gap>=width: return 0
+ if gap==0&&width==8: return k
+ 2
 
 // Combine alternatives at the same address before widening across paths.
 pkg rv_spill_value(k byte,lo,hi int,ok byte,ol,oh int) (byte,int,int):
  if ok==0: return (k,lo,hi)
  rv_join_kind(0,0,k,lo,hi,ok,ol,oh,false)
 
-_ovf_store(st *RvState,slo,shi,width int,exact bool):
+_ovf_store(st *RvState,slo,shi,width int,exact bool,shift byte=0):
  if st.ovf_kind==0: return
- hit=rv_spill_kind(1,st.ovf_alo,st.ovf_ahi,slo,shi,width)
- if hit==2||(exact&&hit==1):
+ hit=rv_spill_kind(1,st.ovf_alo,st.ovf_ahi,slo,shi,width,shift,st.ovf_aligned)
+ if hit==2||(exact&&hit==1&&st.ovf_alo==st.ovf_ahi):
   st.ovf_kind=if hit==2: 2 as byte else: 0 as byte
+  if st.ovf_kind==0: st.ovf_aligned=false
   st.ovf_lo=0;st.ovf_hi=0
 
+_append(st *RvState,addr int,k byte,lo,hi int):
+ i=st.mem_n
+ if i>=RV_MEM_CAP {rv_ovf_add(st,addr,addr,k,lo,hi);return}
+ st.mem_addr[i]=addr;st.mem_kind[i]=k
+ st.mem_lo[i]=lo;st.mem_hi[i]=hi
+ st.mem_n++
+
 pkg rv_mem_store(st *RvState,addr,width int,kind byte,lo,hi int):
+ slot=st.aligned_slot as int
+ if addr<slot+8&&slot<addr+width: st.aligned_slot=0
  // Only adjacent scalar stores from an aligned word boundary can replace a whole spill.
  start=if width<8&&kind==0&&addr==st.scalar_end: addr - (addr&7) else: addr
  st.scalar_end=if kind==0&&(start&7)==0&&addr+width<start+8: addr+width else: 0
@@ -268,71 +308,87 @@ pkg rv_mem_store(st *RvState,addr,width int,kind byte,lo,hi int):
   i++
  if kind!=0&&!replaced:
   k=if width==8: kind else: 2 as byte
-  if st.mem_n==RV_MEM_CAP {rv_ovf_add(st,addr,addr,k,lo,hi);return}
-  st.mem_addr[st.mem_n]=addr;st.mem_kind[st.mem_n]=k
-  st.mem_lo[st.mem_n]=lo;st.mem_hi[st.mem_n]=hi
-  st.mem_n++
+  _append(st,addr,k,lo,hi)
 
-pkg rv_mem_store_bound(st *RvState,slo,shi,width int,kind byte,lo,hi int):
- _ovf_store(st,slo,shi,width,false)
+// A widened inclusive bound may end between two possible addresses.
+_last_start(slo,shi int,shift byte) int:
+ if shift<3: shi else: shi-((shi-slo)&((1<<(shift as uint)) as int - 1))
+
+pkg rv_mem_store_bound(st *RvState,slo,shi,width int,kind byte,lo,hi int,shift byte=0):
+ shi=_last_start(slo,shi,shift)
+ _ovf_store(st,slo,shi,width,false,shift)
+ // Count exactly the starts that still need an entry, even when the table is nearly full.
+ n=if shift>=3: (((shi-slo) as uint)>>(shift as uint))+1 else: 0
+ split=n!=0&&n<=RV_MEM_CAP/8
+ missing=if split: (1<<n)-1 else: 0
  for i..st.mem_n:
   old=st.mem_addr[i]
-  hit=rv_spill_kind(1,old,old,slo,shi,width)
+  hit=rv_spill_kind(1,old,old,slo,shi,width,shift)
   if hit==2: st.mem_kind[i]=2
   elif hit==1:
+   if split&&old>=slo&&old<=shi: missing&=~(1<<((old-slo) as uint>>(shift as uint)))
    nk,nl,nh=rv_join_kind(st.sp,rv_save_floor(st),st.mem_kind[i],st.mem_lo[i],st.mem_hi[i],kind,lo,hi)
    st.mem_kind[i]=nk;st.mem_lo[i]=nl;st.mem_hi[i]=nh
- if kind!=0:
-  if width==8: rv_ovf_add(st,slo,shi,kind,lo,hi)
-  else: rv_ovf_add(st,slo,shi,2,0,0)
+ if kind==0: return
+ if width!=8 {rv_ovf_add(st,slo,shi,2,0,0);return}
+ if split&&st.mem_n+popcnt(missing)<=RV_MEM_CAP:
+  k,l,h=rv_join_kind(st.sp,0,0,0,0,kind,lo,hi)
+  while missing!=0:
+   _append(st,slo+((ctz(missing)<<(shift as uint)) as int),k,l,h)
+   missing&=missing-1
+  return
+ rv_ovf_add(st,slo,shi,kind,lo,hi,shift)
 
-/// Invalidates tracked pointer provenance after a store whose value is opaque.
-pkg rv_mem_opaque_store(st *RvState,addr,width int):
- for i..st.mem_n:
-  old=st.mem_addr[i]
-  if addr < old+8&&old < addr+width: st.mem_kind[i]=2
- if st.ovf_kind!=0&&addr < st.ovf_ahi+8&&st.ovf_alo < addr+width:
-  st.ovf_kind=2;st.ovf_lo=0;st.ovf_hi=0
-
-/// Tracks atomic read-modify-write destinations conservatively. LR is read-only.
+/// An atomic write may change any intersecting spill. LR is read-only.
 pkg rv_amo_step(st *RvState,w uint):
  rv_forget_recent_store(st)
- f3=(w>>12) & 7;width=(if f3==2: 4 else: 8) as int
- rs1=(w>>15) & 31;amo=(w>>27) & 31
- k,lo,hi=rv_reg_info(st,rs1)
- if k==1:
-  if amo!=2&&rv_overlaps_saved(st,lo,lo,width): st.sv|=0x80000000
-  if amo!=2: rv_mem_opaque_store(st,lo,width)
- elif k==3:
-  if amo!=2&&rv_overlaps_saved(st,lo,hi,width): st.sv|=0x80000000
-  if amo!=2:
-   for i..st.mem_n:
-    old=st.mem_addr[i]
-    if lo < old+8&&old < hi+width: st.mem_kind[i]=2
-   if st.ovf_kind!=0&&lo < st.ovf_ahi+8&&st.ovf_alo < hi+width:
-    st.ovf_kind=2;st.ovf_lo=0;st.ovf_hi=0
- elif amo!=2&&st.sv!=0&&(k==2||st.addr_uncertain): st.sv|=0x80000000
+ if (w>>27)==2: return
+ width=(if ((w>>12)&7)==2: 4 else: 8) as int
+ r=(w>>15)&31
+ k,lo,hi=rv_reg_info(st,r)
+ rv_nonlocal_store(st,r,k,(w>>20)&31)
+ if k==0||k==2:
+  if st.sv!=0&&(k==2||st.addr_uncertain): st.sv|=0x80000000
+  return
+ if rv_overlaps_saved(st,lo,hi,width): st.sv|=0x80000000
+ for i..st.mem_n:
+  old=st.mem_addr[i]
+  if lo<old+8&&old<hi+width: st.mem_kind[i]=2
+ if st.ovf_kind!=0&&lo<st.ovf_ahi+8&&st.ovf_alo<hi+width:
+  st.ovf_kind=2;st.ovf_lo=0;st.ovf_hi=0
 
 pkg rv_mem_load(st *RvState,addr,width int) (byte,int,int):
  rv_mem_load_bound(st,addr,addr,width,true)
 
-pkg rv_mem_load_bound(st *RvState,slo,shi,width int,exact bool=false) (byte,int,int):
- ok=rv_spill_kind(st.ovf_kind,st.ovf_alo,st.ovf_ahi,slo,shi,width)
- if ok==2: return (2,0,0)
- found=st.mem_n
+pkg rv_mem_load_bound(st *RvState,slo,shi,width int,exact bool=false,shift byte=0) (byte,int,int):
+ shi=_last_start(slo,shi,shift)
+ k=rv_spill_kind(st.ovf_kind,st.ovf_alo,st.ovf_ahi,slo,shi,width,shift,st.ovf_aligned)
+ if k==2: return (2,0,0)
+ lo=st.ovf_lo
+ hi=st.ovf_hi
  for i..st.mem_n:
   old=st.mem_addr[i]
-  hit=rv_spill_kind(st.mem_kind[i],old,old,slo,shi,width)
+  hit=rv_spill_kind(st.mem_kind[i],old,old,slo,shi,width,shift)
   if hit==2: return (2,0,0)
-  if hit!=0: found=i
- if found==st.mem_n:
-  if ok==0: return (0,0,0)
-  return (ok,st.ovf_lo,st.ovf_hi)
- k=st.mem_kind[found]
- lo=st.mem_lo[found]
- hi=st.mem_hi[found]
- if !exact&&ok==0: return rv_join_kind(st.sp,0,0,0,0,k,lo,hi)
- rv_spill_value(k,lo,hi,ok,st.ovf_lo,st.ovf_hi)
+  if hit!=0: k,lo,hi=rv_spill_value(hit,st.mem_lo[i],st.mem_hi[i],k,lo,hi)
+ if k==0: return (0,0,0)
+ if !exact: return rv_join_kind(st.sp,0,0,0,0,k,lo,hi)
+ (k,lo,hi)
+
+// Only a checked frame index and its exact spill retain stride information.
+// A bounded address alone can include a nonlocal path at a merge.
+_local_base(st const *RvState,r uint,k byte) bool: k==1||(k==3&&rv_shift(st,r)!=0)
+
+// Integer and float loads see the same frame spills and potential aliases.
+pkg rv_read_mem(st *RvState,r uint,k byte,lo,hi,imm,width int) (byte,int,int):
+ if k==2||(st.nonlocal_frame&&!_local_base(st,r,k)): return (2,0,0)
+ if k==0: return (0,0,0)
+ ok1,slo=rv_add_off(lo,imm)
+ ok2,shi=rv_add_off(hi,imm)
+ if !ok1||!ok2||shi>(0x7fff_ffff_ffff_ffff as int)-width: return (2,0,0)
+ if st.nonlocal_frame&&(slo<st.sp||shi> -width): return (2,0,0)
+ if k==1: return rv_mem_load(st,slo,width)
+ rv_mem_load_bound(st,slo,shi,width,false,rv_shift(st,r))
 
 // A plain float spill cannot introduce a stack address. Require proof from every
 // input register or a clean local load. An incoming FP register starts unknown.
@@ -342,14 +398,9 @@ pkg rv_fp_step(st *RvState,w uint):
  if (w&0x7f)==0x07:
   imm=rv_sext(w>>20,12);width=(1<<((w>>12)&7)) as int
   k,lo,hi=rv_reg_info(st,rs1)
-  maybe=k==2
-  if k==1||k==3:
-   ok1,slo=rv_add_off(lo,imm);ok2,shi=rv_add_off(hi,imm)
-   if !ok1||!ok2: maybe=true
-   elif k==1 {mk,_,_=rv_mem_load(st,slo,width);maybe=mk!=0}
-   else {mk,_,_=rv_mem_load_bound(st,slo,shi,width);maybe=mk!=0}
-   scalar=!maybe&&slo>=st.sp&&shi<=0-width
-  if maybe: st.fp_ptr_maybe=true
+  mk,_,_=rv_read_mem(st,rs1,k,lo,hi,imm,width)
+  if mk!=0: st.fp_ptr_maybe=true
+  elif k==1||k==3: scalar=lo+imm>=st.sp&&hi+imm<=0-width
  elif f7 in 0x68,0x69,0x78,0x79:
   k,_,_=rv_reg_info(st,rs1)
   if k!=0: st.fp_ptr_maybe=true
@@ -365,33 +416,58 @@ pkg rv_fp_step(st *RvState,w uint):
 pkg rv_fp_store_kind(st const *RvState,r uint) byte:
  if !st.addr_uncertain&&((st.fp_scalar as uint)&(1<<r))!=0: 0 else: 2
 
-pkg rv_t6_step(st *RvState,w uint):
- op=w & 0x7f
- if op==0x2f: rv_amo_step(st,w)
- if ((w>>7) & 31)!=31||rv_rd(w)!=31: return
- prev_imm_ok=st.t6_imm_ok
- st.t6_imm_ok=false
- if op==0x37 {st.t6_imm=rv_sext(w & 0xfffff000,32);st.t6_imm_ok=true;return}
- if (op!=0x13&&op!=0x1b)||((w>>12) & 7)!=0: return
- rs1=(w>>15) & 31;low=rv_sext(w>>20,12)
- if rs1==0:
-  st.t6_imm=if op==0x1b: rv_sext(low as uint,32) else: low
-  st.t6_imm_ok=true
- elif rs1==31&&prev_imm_ok:
-  if op==0x1b {st.t6_imm=rv_sext((st.t6_imm+low) as uint,32);st.t6_imm_ok=true}
-  else:
-   valid,next=rv_add_off(st.t6_imm,low)
-   st.t6_imm=next;st.t6_imm_ok=valid
+// Keep a materialized wide frame displacement across unrelated instructions.
+// LUI may target a loop-invariant temporary instead of the usual t6.
+pkg rv_offset_step(st *RvState,w uint):
+ op=w&127
+ if st.offset_reg==0&&op!=0x37&&((w>>7)&31)!=31: return
+ if w==0x73 {st.offset_reg=0;return}
+ rd=rv_rd(w)
+ if rd==0||rd>=32: return
+ src=(w>>15)&31
+ prev=st.offset_reg as uint
+ if rd==prev: st.offset_reg=0
+ if op==0x37:
+  st.offset=rv_sext(w&0xffff_f000,32)
+ elif (w&0x707f) in 0x13,0x1b:
+  low=rv_sext(w>>20,12)
+  if src==0&&rd==31: st.offset=low
+  elif src==prev&&prev!=0:
+   if op==0x1b: st.offset=rv_sext((st.offset as uint)+(low as uint),32)
+   else:
+    ok,next=rv_add_off(st.offset,low)
+    if !ok: return
+    st.offset=next
+  else: return
+ elif (w&0xfc00_707f)==0x1013&&src==prev&&prev!=0:
+  shift=w>>20
+  scaled=((st.offset as uint)<<shift) as int
+  if (scaled>>shift)!=st.offset||scaled<RV_MIN_LO||scaled>0x7fff_ffff: return
+  st.offset=scaled
+ else: return
+ st.offset_reg=rd as byte
+
+// An arbitrary destination can alias a later load even through another register.
+// Forgetting a local spill or clobbering its source does not undo that write.
+pkg rv_nonlocal_store(st *RvState,base uint,kind byte,r uint,fp bool=false):
+ if st.nonlocal_frame||_local_base(st,base,kind): return
+ // A masked frame address proves only the store, never a later indexed load.
+ if kind==3&&(st.store_ranges&(1<<base))!=0: return
+ if fp:
+  if st.fp_ptr_maybe&&rv_fp_store_kind(st,r)!=0: st.nonlocal_frame=true
+  return
+ k,_,_=rv_reg_info(st,r)
+ if k!=0: st.nonlocal_frame=true
 
 pkg rv_call(st *RvState):
- st.index=Index{}
+ st.index=Index{};st.stride_reg=0
  st.incoming&=0x0ffc_0300 // s0..s11
  rv_forget_recent_store(st)
  keep=~0xf003_fce2
  st.addr_valid&=keep;st.addr_bound&=keep
  st.addr_maybe&=keep;st.store_ranges&=keep
  st.t6_ok=false
- st.t6_imm_ok=false
+ st.offset_reg=0
  st.fp_ptr_maybe=false;st.fp_scalar=0
 
 pkg rv_save(st *RvState,idx uint,addr int) bool:
@@ -405,7 +481,6 @@ pkg rv_restore(st *RvState,idx uint,addr int):
  bit=1 <<idx
  if (st.sv & bit)!=0&&st.slots[idx]==addr:
   st.sv&=~bit;st.dirty&=~bit
-  if idx==0: st.ra_ok=false
   if idx==1: st.fp_ok=false
  elif (st.sv & bit)==0: st.dirty|=bit
 

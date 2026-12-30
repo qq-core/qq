@@ -1,0 +1,105 @@
+import verify_mc_rv64_state.*
+import verify_mc_rv64_join: rv_join_state
+import verify_mc_rv64_index: Index
+import verify_mc_rv64_call
+
+test "a vector element can hold a local address even after its source and base are gone":
+ s=RvState{sp=-96}
+ rv_set_reg(&s,10,1,-32,-32)
+ rv_nonlocal_store(&s,5,0,10)
+ rv_set_reg(&s,10,0,0,0)
+ rv_nonlocal_store(&s,6,0,10)
+ // The callee sees the published address without a live argument register.
+ rv_mem_store(&s,-64,8,1,-32,-32)
+ rv_ovf_add(&s,-80,-80,1,-32,-32)
+ assert(!s.addr_uncertain&&s.mem_kind[0]==1&&s.ovf_kind==3)
+ verify_mc_rv64_call.apply(&s)
+ assert(s.addr_uncertain&&s.mem_kind[0]==2&&s.ovf_kind==2)
+ for i..4:
+  assert(rv_read_mem(&s,11,0,0,0,16,(1<<i) as int).0==2)
+ // Inside this frame, a full replacement still supersedes the earlier spill.
+ rv_mem_store(&s,-64,8,1,-32,-32)
+ assert(rv_read_mem(&s,2,1,-96,-96,32,8)==(1 as byte,-32,-32))
+ rv_mem_store(&s,-64,4,0,0,0)
+ assert(rv_read_mem(&s,2,1,-96,-96,32,8).0==2)
+ rv_mem_store(&s,-60,4,0,0,0)
+ assert(rv_read_mem(&s,2,1,-96,-96,32,8).0==0)
+ assert(rv_read_mem(&s,2,1,-96,-96,96,8).0==2)
+
+test "a possible nonlocal write survives either merge order and converges after one visit":
+ for order..2:
+  a=RvState{sp=-128}
+  b=a
+  rv_nonlocal_store(&b,11,0,2)
+  if order!=0 {tmp=a;a=b;b=tmp}
+  next=b
+  changed,_=rv_join_state(&a,&b)
+  assert(changed==1-(order as int)&&rv_read_mem(&a,12,0,0,0,0,8).0==2)
+  changed,_=rv_join_state(&a,&next)
+  assert(changed==0&&next.nonlocal_frame)
+
+test "a checked frame index stays local only when every path supplies that proof":
+ a=RvState{sp=-128}
+ rv_set_reg(&a,6,1,-96,-96)
+ b=a
+ x=Index{regs=32 limit=33 shift=3}
+ assert(rv_indexed_add(&a,0x006282b3,x)) // add t0,t0,t1
+ rv_nonlocal_store(&a,5,3,2)
+ assert(!a.nonlocal_frame)
+ changed,_=rv_join_state(&a,&b)
+ assert(changed==1&&rv_reg_info(&a,5).0==3)
+ rv_nonlocal_store(&a,5,3,2)
+ assert(a.nonlocal_frame&&rv_read_mem(&a,5,3,-96,-64,0,8).0==2)
+
+test "a masked frame store stays local until a join loses its address proof":
+ a=RvState{sp=-96}
+ rv_set_reg(&a,10,1,-64,-64)
+ assert(rv_bounded_or(&a,0x00856513,0))
+ rv_nonlocal_store(&a,10,rv_store_base(&a,10).0,2)
+ assert(!a.nonlocal_frame&&rv_reg_info(&a,10).0==2)
+ b=RvState{sp=-96}
+ changed,_=rv_join_state(&a,&b)
+ assert(changed==1)
+ rv_nonlocal_store(&a,10,rv_store_base(&a,10).0,2)
+ assert(a.nonlocal_frame)
+
+test "atomic writes and floating loads agree on an address outside the frame":
+ s=RvState{sp=-96}
+ rv_set_reg(&s,11,1,-32,-32)
+ rv_amo_step(&s,0x1002b52f) // lr.d a0,(t0)
+ rv_fp_step(&s,0x00033007) // fld ft0,0(t1)
+ assert(!s.fp_ptr_maybe)
+ rv_amo_step(&s,0x08b2b52f) // amoswap.d a0,a1,(t0)
+ rv_fp_step(&s,0x00033007)
+ assert(s.fp_ptr_maybe)
+
+test "only a known scalar float can be stored independently of a live frame address":
+ s=RvState{sp=-96}
+ rv_set_reg(&s,10,1,-32,-32)
+ rv_fp_step(&s,0xf20500d3) // fmv.d.x ft1,a0
+ rv_fp_step(&s,0x00013007) // fld ft0,0(sp)
+ rv_nonlocal_store(&s,5,0,0,true)
+ assert(!s.nonlocal_frame)
+ rv_nonlocal_store(&s,5,0,1,true)
+ assert(rv_read_mem(&s,6,0,0,0,0,8).0==2)
+
+test "wide frame displacements follow signed arithmetic and require the same value on all paths":
+ a=RvState{}
+ rv_offset_step(&a,0xfffff3b7) // lui t2,0xfffff
+ rv_offset_step(&a,0xfff3839b) // addiw t2,t2,-1
+ rv_offset_step(&a,0x00053503) // ld a0,0(a0)
+ assert(a.offset_reg==7&&a.offset==-4097)
+ b=a
+ rv_offset_step(&b,0x00139393) // slli t2,t2,1
+ assert(b.offset_reg==7&&b.offset==-8194)
+ changed,_=rv_join_state(&a,&b)
+ assert(changed==1&&a.offset_reg==0)
+ rv_offset_step(&a,0x40000fb7) // lui t6,0x40000
+ rv_offset_step(&a,0x001f9f93) // slli t6,t6,1
+ assert(a.offset_reg==0)
+ rv_offset_step(&a,0x000013b7)
+ rv_offset_step(&a,0x00053383) // ld t2,0(a0)
+ assert(a.offset_reg==0)
+ rv_offset_step(&a,0x000013b7)
+ rv_call(&a)
+ assert(a.offset_reg==0)

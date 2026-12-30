@@ -144,16 +144,38 @@ pkg assign_bound(g *RGen,st Stmt,tt uint,slot uint=NO) uses alloc mem:
  if slot==NO: st_loc_from(g,T0,lid,tt)
  else: st_field(g,st.a,tt,T0,T1)
 
+// The RHS can still read the old value, even when the destination is a local.
+_assign_aggregate(g *RGen,st Stmt,tt uint,ra drop_plan.RepAct) uses alloc mem:
+ hosted=g.a.rv64&&!g.is_raw
+ // A fixed frame offset survives the RHS without spilling the destination address.
+ dst=if hosted&&ra.lid==NO: rv_packed_opt.opt_frame_off(g,st.a) else: NO
+ slot=0
+ if dst==NO {slot=alloc_w(g);st_w_fp(g,A0,slot)}
+ reuse=g.tcur<g.tmax||g.a.loop_depth!=0||g.tco_pos!=NO
+ n=g.sm.ty_size(tt)
+ // Inline loads can see an earlier spill when a call fills the result or a store covers only part of a word.
+ // String constants and aligned full-word copies overwrite every word before the first load.
+ clear=hosted&&reuse&&n<=inline_bytes(g)
+ if clear&&(n&7)==0&&g.sm.einfo[st.c].ty==tt:
+  if g.sm.ctx.exprs[st.c].kind==EK_STR||g.sm.einfo[st.c].rk==RK_CONST_STR: clear=false
+  elif is_addr(g,st.c)&&(rv_inline_copy.place_offsets(g,st.c,0)&7)==0: clear=false
+ ts=if clear: rv64_args.result_slot(g,0,tt) else: alloc_tmp_ty(g,tt)
+ _coerce(g,st.c,tt,ts)
+ if dst!=NO {emit_copy_fp(g,dst,ts,n);return}
+ if ra.kind==drop_plan.REP_ADDR: call_close_slot(g,slot,ra.cfid,true)
+ ld_w_fp(g,T0,slot)
+ offsets=rv_inline_copy.place_offsets(g,st.a,ts)
+ if hosted&&ts<=2048&&n<=inline_bytes(g): rv_inline_copy.emit(&g.a,T0,FP,n,offsets,0,-(ts as int))
+ else {fp_addr(g,T1,ts);emit_copy(g,T0,T1,n,offsets)}
+
 // Evaluate the destination once and save its address across the right-hand side.
 pkg assign_addr(g *RGen,st Stmt,tt uint,ra drop_plan.RepAct) uses alloc mem:
+ if st.b==AO_SET&&!is_scalar(g.sm,tt) {_assign_aggregate(g,st,tt,ra);return}
  slot=alloc_w(g);st_w_fp(g,A0,slot)
  if st.b==AO_SET:
-  if is_scalar(g.sm,tt) {_coerce(g,st.c,tt,0);ld_w_fp(g,T0,slot);st_field(g,st.a,tt,A0,T0)}
-  else:
-   ts=alloc_tmp_ty(g,tt);_coerce(g,st.c,tt,ts)
-   if ra.kind==drop_plan.REP_ADDR: call_close_slot(g,slot,ra.cfid,true)
-   ld_w_fp(g,T0,slot);fp_addr(g,T1,ts)
-   emit_copy(g,T0,T1,g.sm.ty_size(tt),rv_inline_copy.place_offsets(g,st.a,ts))
+  _coerce(g,st.c,tt,0)
+  ld_w_fp(g,T0,slot)
+  st_field(g,st.a,tt,A0,T0)
   return
  if st.b==AO_QQ {emit_opt_assign(g,st,tt,slot);return}
  if !g.a.rv64&&g.sm.is_float(tt) {set_err(g,"riscv32-raw: floating-point not supported on RV32IM");return}

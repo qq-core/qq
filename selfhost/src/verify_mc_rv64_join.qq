@@ -9,15 +9,23 @@ pkg rv_join_state(prev,st *RvState) (int,str):
  if prev.dirty!=st.dirty: return (-1,"inconsistent RV64 callee-saved writes at control-flow merge")
  for i..13:
   if (st.sv & (1 <<i))!=0&&prev.slots[i]!=st.slots[i]: return (-1,"inconsistent RV64 frame state at control-flow merge")
- if prev.t6_imm_ok!=st.t6_imm_ok||(prev.t6_imm_ok&&prev.t6_imm!=st.t6_imm): st.t6_imm_ok=false
- alias_changed=prev.t6_imm_ok&&!st.t6_imm_ok
+ if prev.offset_reg!=st.offset_reg||prev.offset!=st.offset: st.offset_reg=0
+ st.nonlocal_frame=st.nonlocal_frame||prev.nonlocal_frame
+ alias_changed=prev.offset_reg!=st.offset_reg||prev.nonlocal_frame!=st.nonlocal_frame
  if prev.index!=st.index:
-  st.index=Index{}
+  // A spill on only one path leaves the checked registers intact.
+  prior=prev.index
+  if prior.slot!=st.index.slot {prior.slot=0;st.index.slot=0}
+  if prior!=st.index: st.index=Index{}
   if prev.index!=st.index: alias_changed=true
+ if prev.countdown!=st.countdown: st.countdown=0
+ if prev.countdown!=st.countdown: alias_changed=true
  if prev.andi!=st.andi: st.andi=0
  if prev.andi!=st.andi: alias_changed=true
 
  floor=rv_save_floor(st)
+ pa=prev.ovf_aligned
+ ia=st.ovf_aligned
  pok=prev.ovf_kind
  pol=prev.ovf_lo
  poh=prev.ovf_hi
@@ -32,6 +40,8 @@ pkg rv_join_state(prev,st *RvState) (int,str):
  joal=if pok==0: ioal elif iok==0: poal elif poal < ioal: poal else: ioal
  joah=if pok==0: ioah elif iok==0: poah elif poah > ioah: poah else: ioah
  if jok!=pok||(jok!=0&&(joal!=poal||joah!=poah))||(jok!=0&&jok!=2&&(jol!=pol||joh!=poh)): alias_changed=true
+ st.ovf_aligned=jok!=0&&(pok==0||prev.ovf_aligned)&&(iok==0||st.ovf_aligned)
+ if prev.ovf_aligned!=st.ovf_aligned: alias_changed=true
  st.ovf_kind=jok
  st.ovf_lo=jol
  st.ovf_hi=joh
@@ -48,9 +58,9 @@ pkg rv_join_state(prev,st *RvState) (int,str):
   pk=prev.mem_kind[i]
   pl=prev.mem_lo[i]
   ph=prev.mem_hi[i]
-  prior=rv_spill_kind(pok,poal,poah,addr,addr)
+  prior=rv_spill_kind(pok,poal,poah,addr,addr,8,0,pa)
   ak,al,ah=rv_spill_value(pk,pl,ph,prior,pol,poh)
-  ck=rv_spill_kind(iok,ioal,ioah,addr,addr)
+  ck=rv_spill_kind(iok,ioal,ioah,addr,addr,8,0,ia)
   cl=iol
   ch=ioh
   for j..st.mem_n:
@@ -70,8 +80,8 @@ pkg rv_join_state(prev,st *RvState) (int,str):
  for j..st.mem_n:
   if (matched&(1<<j))==0:
    addr=st.mem_addr[j]
-   prior=if (partial&(1<<j))!=0: 2 as byte else: rv_spill_kind(pok,poal,poah,addr,addr)
-   incoming=rv_spill_kind(iok,ioal,ioah,addr,addr)
+   prior=if (partial&(1<<j))!=0: 2 as byte else: rv_spill_kind(pok,poal,poah,addr,addr,8,0,pa)
+   incoming=rv_spill_kind(iok,ioal,ioah,addr,addr,8,0,ia)
    ck,cl,ch=rv_spill_value(st.mem_kind[j],st.mem_lo[j],st.mem_hi[j],incoming,iol,ioh)
    jk,jl,jh=rv_join_kind(st.sp,floor,prior,pol,poh,ck,cl,ch)
    if old_n < RV_MEM_CAP:
@@ -79,12 +89,14 @@ pkg rv_join_state(prev,st *RvState) (int,str):
     prev.mem_lo[old_n]=jl;prev.mem_hi[old_n]=jh
     old_n++;alias_changed=true
    else:
+    aligned=st.ovf_aligned
     ok0=st.ovf_kind
     ol0=st.ovf_lo
     oh0=st.ovf_hi
     oal0=st.ovf_alo
     oah0=st.ovf_ahi
     rv_ovf_add(st,st.mem_addr[j],st.mem_addr[j],jk,jl,jh)
+    if aligned!=st.ovf_aligned: alias_changed=true
     if st.ovf_kind!=ok0||st.ovf_lo!=ol0||st.ovf_hi!=oh0||st.ovf_alo!=oal0||st.ovf_ahi!=oah0: alias_changed=true
  prev.mem_n=old_n;st.mem_n=old_n
  for i..old_n:
@@ -103,11 +115,16 @@ pkg rv_join_state(prev,st *RvState) (int,str):
  if prev.fp_scalar!=st.fp_scalar: alias_changed=true
  if st.incoming_slot!=prev.incoming_slot: st.incoming_slot=0
  if prev.incoming_slot!=st.incoming_slot: alias_changed=true
+ if st.aligned_slot!=prev.aligned_slot: st.aligned_slot=0
+ if prev.aligned_slot!=st.aligned_slot: alias_changed=true
  if st.store_spill_slot!=prev.store_spill_slot: st.store_spill_slot=0
  if st.store_spill_slot!=0&&(st.store_spill_lo!=prev.store_spill_lo||st.store_spill_hi!=prev.store_spill_hi):
   st.store_spill_slot=0
  if prev.store_spill_slot!=st.store_spill_slot: alias_changed=true
 
+ r0=st.stride_reg
+ if prev.stride_reg!=r0||prev.stride_shift!=st.stride_shift: r0=0
+ if r0!=0&&(prev.addr_lo[r0]!=st.addr_lo[r0]||prev.addr_hi[r0]!=st.addr_hi[r0]): r0=0
  args=prev.incoming&st.incoming
  ranges=prev.store_ranges&st.store_ranges
  // Registers without address or argument facts on either path need no merge.
@@ -124,11 +141,12 @@ pkg rv_join_state(prev,st *RvState) (int,str):
   jk,jl,jh=rv_join_kind(st.sp,floor,pk,pl,ph,ck,cl,ch)
   if jk!=pk||(jk!=0&&jk!=2&&(jl!=pl||jh!=ph)): alias_changed=true
   rv_set_reg(st,r,jk,jl,jh,(args&(1<<r))!=0)
+ st.stride_reg=r0
+ if prev.stride_reg!=st.stride_reg: alias_changed=true
  st.store_ranges=ranges
  if prev.store_ranges!=ranges||prev.incoming!=st.incoming: alias_changed=true
 
- ra_same=prev.ra_ok==st.ra_ok&&(!st.ra_ok||prev.ra_pc==st.ra_pc)
- if ra_same&&!alias_changed: return (0,"")
- // A join can follow different calls. Their RA values differ, but frame state is unchanged.
- st.ra_ok=false;st.ra_pc=0;*prev=*st
+ // Calls at different sites can return to the same loop with identical frame facts.
+ if !alias_changed: return (0,"")
+ *prev=*st
  (1,"")

@@ -73,6 +73,89 @@ main() uses io:
  print_u(out.len)
 """
 
+# A previous pointer shares a word with the narrow fields or the array.
+WIDE_TUPLE = """\
+struct Ref: p const *uint,tag uint
+struct Row: flag bool,value word
+read(r Ref) uint: *r.p+r.tag
+accept(r Row) bool: r.flag&&r.value==42
+{pair}
+fill(dst *str):
+ v=40
+ n=read(Ref{{&v,2}})
+ {bindings},next=pair(n)
+ if accept(Row{{{fields}}})&&next==43: *dst="ok"
+main() uses io:
+ out=""
+ fill(&out)
+ print_u(out.len)
+"""
+
+NARROW_FIELDS = """\
+pair(n uint) (uint[8],bool,word,uint):
+ a uint[8]
+ (a,n==42,n as word,n+1)"""
+
+ARRAY_FIELD = """\
+pair(n uint) (uint[7],byte[{size}],uint):
+ a uint[7]
+ b byte[{size}]
+ b[{last}]=n as byte
+ (a,b,n+1)"""
+
+# The rate pointers and the two-word totals use different fields of checked arrays.
+INDEXED_PAIR = """\
+struct Job: cost word,rate const *uint
+struct Pair: total,count uint
+
+count(n word,rate const *uint) Pair:
+ sum=0
+ for i..n: sum+=*rate
+ Pair{sum,n as uint}
+
+run(n uint) uint:
+ a=2
+ b=3
+ jobs=[Job{4,&a},Job{5,&b}]
+ stack Pair[48]
+ for i..n:
+  x=count(jobs[i].cost,jobs[i].rate)
+  stack[i]=x
+ stack[n-1].total+stack[0].count
+
+main() uses io:
+ print_u(run(os.argc()+1))
+"""
+
+# An outer backedge joins the bounded slice loop with the next array initialization.
+COUNTDOWN = """\
+struct Pair: total,count uint
+
+other(p const *Pair) Pair:
+ sum=0
+ for i..p.count: sum+=p.total
+ Pair{sum,p.count}
+
+apply(sum *Pair,p,q Pair):
+ for i..p.count: sum.total+=p.total+q.total
+
+run(n uint,out *Pair,src const *Pair,sum *Pair):
+ for j..2:
+  stack Pair[CAPACITY]
+  for i..n: stack[i]=INITIALIZER
+  for item in stack[..n]: apply(sum,item,other(src))
+ out.total=sum.total
+
+main() uses io:
+ out Pair
+ src=Pair{1,2}
+ sum Pair
+ for n in [0,1,os.argc()+1,8]:
+  sum=Pair{}
+  run(n,&out,&src,&sum)
+  print_u(out.total)
+"""
+
 # The middle word replaces a pointer in reverse field order. The outer bytes must survive.
 SPLIT_WORD = """\
 packed struct Inner: left byte[7],a byte,b byte,c u16,d u32,right byte[7]
@@ -172,6 +255,64 @@ main() uses io:
 """
 
 
+# The call reads the previous pair while its result reuses an earlier pointer spill.
+# A vector element then holds the final pair's address until both fields are read.
+REASSIGN = """\
+struct Pair: first,second uint
+struct Ref: p const *uint,tag uint
+
+read(r Ref) uint: *r.p+r.tag
+
+advance(p Pair,n uint) Pair:
+ total=p.second
+ for i..n: total+=p.first
+ Pair{p.second,total}
+
+run(out *Pair,n uint):
+ one=1
+ p=Pair{2,3}
+ for i..n:
+  step=read(Ref{&one,0})
+  p=advance(p,step)
+ *out=p
+
+main() uses io alloc:
+ empty Pair
+ p Pair
+ use items=vec.with_cap<const *Pair>(1)
+ items.push(&empty)
+ run(&p,os.argc()+1)
+ items[0]=&p
+ print_u(items[0].first)
+ print_u(items[0].second)
+"""
+
+
+# The same indexed field receives a call result, a fallback result or a partial-word copy.
+FIELD = """\
+struct Pair: index,value SIZE
+struct Row: rec Pair
+struct Ref: p const *uint,tag uint
+read(r Ref) uint: *r.p+r.tag
+pair(n uint) Pair: Pair{0,n as SIZE}
+missing() ?Pair: none
+
+fill(rows []Row,out []uint):
+ local=Pair{0,42}
+ n=local.value as uint
+ v=read(Ref{&n,0})
+ rows[0].rec=VALUE
+ assert(rows[0].rec.value as uint==v)
+ out[rows[0].rec.index as uint]=v
+
+main() uses io:
+ a Row[1]
+ b uint[1]
+ fill(a,b)
+ print_u(b[0])
+"""
+
+
 # A loop backedge joins two cursor states before the checked frame access.
 HISTOGRAM = """\
 main() uses io:
@@ -208,6 +349,9 @@ def computed_float_slots(image, size_code):
 def cases():
     yield SOURCE, "--release", b"931\n", None
     for mode in (None, "--release"):
+        yield REASSIGN, mode, b"5\n8\n", None
+        for ty, value in (("uint", "pair(v)"), ("uint", "missing() ?? pair(v)"), ("byte", "local")):
+            yield FIELD.replace("SIZE", ty).replace("VALUE", value), mode, b"42\n", None
         yield CATCH, mode, b"2\n1\n", None
     for ty, key, n in (("byte", "byte", 5), ("uint", "u16", 65535)):
         yield HISTOGRAM.format(ty=ty, key=key, n=n, last=n - 1), "--release", b"4\n", None
@@ -220,6 +364,23 @@ def cases():
             for mode in (None, "--release"):
                 yield SPILLS.format(ty=ty, count=count), mode, b"4\n3\n1\n", (size_code, count == far_count)
     for mode in (None, "--release"):
+        yield WIDE_TUPLE.format(pair=NARROW_FIELDS, bindings="_,ok,value", fields="ok,value"), mode, b"2\n", None
+        for size in (8, 9):
+            last = size - 1
+            pair = ARRAY_FIELD.format(size=size, last=last)
+            fields = f"b[{last}]==42,b[{last}] as word"
+            yield WIDE_TUPLE.format(pair=pair, bindings="_,b", fields=fields), mode, b"2\n", None
+        yield INDEXED_PAIR, mode, b"19\n", None
+        small = COUNTDOWN.replace("CAPACITY", "8")
+        yield small.replace("INITIALIZER", "Pair{i+1,i+2}"), mode, b"0\n12\n36\n656\n", None
+        # The far frame spills both the limit at the comparison and the length at the loop.
+        call = COUNTDOWN.replace("INITIALIZER", "other(src)")
+        one = call.replace("CAPACITY", "1").replace("[0,1,os.argc()+1,8]", "[0,os.argc()]")
+        yield one, mode, b"0\n16\n", None
+        if mode == "--release":
+            yield one, "--release --debug", b"0\n16\n", None
+        for capacity in ("8", "160"):
+            yield call.replace("CAPACITY", capacity), mode, b"0\n16\n32\n128\n", None
         yield SPLIT_WORD, mode, b"2\n", None
     for count, layout in ((8, ""), (15, ""), (63, "packed ")):
         source = WIDE_RECORD.format(count=count, layout=layout)
@@ -258,10 +419,13 @@ def main() -> int:
         source, binary, plain = work / "restore.qq", work / "restore", work / "plain"
         for index, (program, mode, expected, spill_layout) in enumerate(cases(), 1):
             source.write_text(program, encoding="utf-8")
-            release = mode == "--release"
+            flags = (mode or "").split()
+            release = "--release" in flags
             profile = "release" if release else "dev"
+            if "--debug" in flags:
+                profile += " debug"
             label = f"{TARGET} case {index} {profile}"
-            opts = dict(release=release, debug=mode == "--debug", cwd=ROOT)
+            opts = dict(release=release, debug="--debug" in flags, cwd=ROOT)
             ordinary = build_receipt(compiler, None, TARGET, source, plain, settings, **opts)
             verified = build_receipt(compiler, probe, TARGET, source, binary, settings, **opts)
             if ordinary["release"] is not release or verified["release"] is not release:
@@ -282,7 +446,7 @@ def main() -> int:
             want = 0, expected, b""
             if actual != want:
                 raise ValueError(f"{label} expected {want!r}, got {actual!r}")
-            counts[profile] += 1
+            counts["release" if release else "dev"] += 1
     print(f"PASS RV64 frame restore with {counts['dev']} dev and {counts['release']} release verifier replays"
           f" and {computed} computed float spill cases")
     return 0
