@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import tempfile
 import unittest
 
 from safety_oracle import _run_cmd
@@ -28,8 +29,8 @@ import socket
 import sys
 
 if os.fork() == 0:
-    with socket.socket() as peer:
-        peer.connect(("127.0.0.1", int(sys.argv[1])))
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.connect(sys.argv[1])
         peer.sendall(b"x")
         peer.recv(1)
     os._exit(0)
@@ -59,11 +60,13 @@ class OracleProcessTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "requires POSIX process groups")
     def test_timeout_stops_descendant_and_keeps_diagnostics(self):
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
+        # Keep the peer private and the socket path short even with a long TMPDIR.
+        with tempfile.TemporaryDirectory(dir="/tmp") as folder, socket.socket(socket.AF_UNIX) as listener:
+            address = str(Path(folder) / "peer")
+            listener.bind(address)
             listener.listen(1)
             listener.settimeout(3)
-            command = [sys.executable, "-c", WAIT_FOR_RELEASE, str(listener.getsockname()[1])]
+            command = [sys.executable, "-c", WAIT_FOR_RELEASE, address]
             result = _run_cmd(command, os.environ.copy(), 2, str(HERE))
             peer, _ = listener.accept()
             with peer:
