@@ -126,18 +126,12 @@ _statement_expr(p *Copy,id,next,depth uint) bool:
  _read(p,id,depth)
 
 _block(p *Copy,s,n,depth uint,top,seek_trust bool) bool:
- bound=p.bound;source=p.source
- ok=_walk_block(p,s,n,depth,top,seek_trust)
- p.bound=bound;p.source=source
- ok
-
-_walk_block(p *Copy,s,n,depth uint,top,seek_trust bool) bool:
  if depth>32||n>p.budget: return false
  p.budget-=n
+ bound=p.bound;source=p.source;ok=true
  ctx=p.sm.ctx;d=depth+1
  for i..n:
   sid=ctx.ids[s+i];st=ctx.stmts[sid];k=st.kind
-  ok=false
   if k==SK_ASSIGN: ok=_assignment(p,sid,d,top)
   elif k==SK_EXPR: ok=_statement_expr(p,st.a,if i+1<n: ctx.ids[s+i+1] else: NO,d)
   elif k in SK_BREAK,SK_CONT: ok=true
@@ -147,12 +141,12 @@ _walk_block(p *Copy,s,n,depth uint,top,seek_trust bool) bool:
   elif k==SK_WHILE: ok=!st.flag&&st.f==0&&_read(p,st.a,d)&&_block(p,st.b,st.c,d,false,false)
   elif k==SK_TRUST&&seek_trust:
    p.in_trust=true
-   result=_block(p,st.a,st.b,d,true,false)&&p.found
+   ok=_block(p,st.a,st.b,d,true,false)&&p.found
    p.in_trust=false
-   return result
-  if !ok: return false
-  if seek_trust&&p.found: return true
- true
+  else: ok=false
+  if !ok||seek_trust&&p.found: break
+ p.bound=bound;p.source=source
+ ok
 
 // Check every definition in the same trust block, including loop back edges.
 pkg local_bytes(sm *Sema,fid,dest,source uint) bool:

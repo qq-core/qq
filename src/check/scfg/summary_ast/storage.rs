@@ -169,19 +169,14 @@ impl Copy<'_> {
     }
 
     fn block(&mut self, body: &[StmtId], depth: usize, top: bool, seek_trust: bool) -> bool {
-        let entry = (self.bound, self.source, self.dst_seen, self.src_seen);
-        let ok = self.walk_block(body, depth, top, seek_trust);
-        (self.bound, self.source, self.dst_seen, self.src_seen) = entry;
-        ok
-    }
-
-    fn walk_block(&mut self, body: &[StmtId], depth: usize, top: bool, seek_trust: bool) -> bool {
         if depth > 32 || body.len() > self.budget { return false; }
         self.budget -= body.len();
+        let entry = (self.bound, self.source, self.dst_seen, self.src_seen);
+        let mut ok = true;
         let c = self.c;
         let d = depth + 1;
         for (i, &sid) in body.iter().enumerate() {
-            let ok = match c.program.arena.get_stmt(sid).0 {
+            ok = match c.program.arena.get_stmt(sid).0 {
                 Stmt::Assign { target, op, value } => self.assignment(*target, *op, *value, d, top),
                 Stmt::Expr(e) => self.statement_expr(*e, body.get(i + 1).copied(), d),
                 Stmt::Break | Stmt::Continue | Stmt::Return(None) => true,
@@ -194,14 +189,14 @@ impl Copy<'_> {
                     self.in_trust = true;
                     let ok = self.block(body, d, true, false) && self.found;
                     self.in_trust = false;
-                    return ok;
+                    ok
                 }
                 _ => false,
             };
-            if !ok { return false; }
-            if seek_trust && self.found { return true; }
+            if !ok || seek_trust && self.found { break; }
         }
-        true
+        (self.bound, self.source, self.dst_seen, self.src_seen) = entry;
+        ok
     }
 }
 
