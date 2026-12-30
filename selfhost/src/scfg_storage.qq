@@ -63,17 +63,14 @@ pkg slice_window(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,dst,src 
  if backing==prev&&key==backing&&scfg_ops.incoming_parameter(sm,cfg,st,item,key): return src
  NO
 
-_append_fields(sm *Sema, cfg const *Scfg, st_pl, st_tail, ps_s, ps_n uint, out_tail *uint) bool:
- tail=st_tail
- for i in ps_s..ps_s+ps_n:
-  p=cfg.projections[i]
+_append_fields(sm *Sema,cfg const *Scfg,tail,start,end uint) uint:
+ for i in start..end:
+  p=&cfg.projections[i]
   if p.kind==SC_PROJ_DEREF: continue
-  if p.kind==SC_PROJ_FIELD&&p.value<31&&!pointer_expr(sm,p.origin_expr):
-   nxt=(tail * 31) + p.value + 1
-   if nxt>0x0fffffff: return false
-   tail=nxt
-  else: return false
- *out_tail=tail; true
+  if p.kind!=SC_PROJ_FIELD||p.value>=31||pointer_expr(sm,p.origin_expr): return NO
+  tail=tail*31+p.value+1
+  if tail>0x0fffffff: return NO
+ tail
 
 _root_expr(cfg const *Scfg, root uint) uint:
  for i..cfg.ops.len:
@@ -87,18 +84,42 @@ _root_expr(cfg const *Scfg, root uint) uint:
 
 pkg storage_references(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint, out *Vec<StorageHit>) uses alloc:
  out.clear()
- if pid==NO || pid>=cfg.places.len: return
- root=root_key(cfg, pid)
+ root=root_key(cfg,pid)
  if root==NO: return
- pl=cfg.places[pid]; ps_s=pl.projection_s; ps_n=pl.projection_n
- has_idx=false
- for i in ps_s..ps_s+ps_n { if cfg.projections[i].kind==SC_PROJ_INDEX { has_idx=true; break } }
- has_st=false
- if !has_idx:
-  for i..st.deps.len { if st.deps[i].storage_place!=0 { has_st=true; break } }
-  if !has_st: return
- prefix=root
- use found=vec.new<StorageHit>()
+ pl=&cfg.places[pid];ps_s=pl.projection_s;ps_n=pl.projection_n
+ // A pointer prefix cannot carry an index in its field suffix.
+ idx_pos=NO
+ for i in ps_s..ps_s+ps_n:
+  if cfg.projections[i].kind==SC_PROJ_INDEX:
+   if idx_pos!=NO: return
+   idx_pos=i
+ if idx_pos!=NO:
+  for i in ps_s..ps_s+ps_n:
+   p=cfg.projections[i]
+   if p.kind==SC_PROJ_DEREF||(p.kind==SC_PROJ_FIELD&&pointer_expr(sm,p.origin_expr)): return
+  ie=cfg.projections[idx_pos].origin_expr
+  if ie==NO||ie>=sm.ctx.exprs.len||sm.ctx.exprs[ie].kind!=EK_INDEX||pointer_expr(sm,ie): return
+  base=sm.ctx.exprs[ie].a
+  if base>=sm.einfo.len: return
+  ty=sm.einfo[base].ty
+  if ty>=sm.tys.len||(sm.tys[ty].kind!=K_ARRAY&&sm.vec_buf_elem(ty)==NO): return
+  cur=base
+  for _..64:
+   if cur>=sm.ctx.exprs.len||sm.ctx.exprs[cur].kind!=EK_FIELD: break
+   cur=sm.ctx.exprs[cur].a
+  if cur<sm.einfo.len&&sm.einfo[cur].ty<sm.tys.len:
+   kind=sm.tys[sm.einfo[cur].ty].kind
+   if kind==K_SLICE: return
+   // An inline array keeps the same path through a stable pointer parameter.
+   // Rebinding the pointer selects different storage.
+   if kind==K_PTR&&(sm.tys[ty].kind!=K_ARRAY||!stable_parameter(cfg,root)): return
+  out.push(StorageHit{owner=root st_place=pid+1 st_tail=0})
+  return
+ deps=st.deps[..]
+ first_dep=NO
+ for i..deps.len {if deps[i].storage_place!=0 {first_dep=i;break}}
+ if first_dep==NO: return
+ prefix=root;checked=false
  for i in 0..ps_n+1:
   expr=if i>0: cfg.projections[ps_s+i-1].origin_expr else: NO
   if i==0:
@@ -110,51 +131,26 @@ pkg storage_references(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint,
      if ex.kind in EK_FIELD,EK_INDEX,EK_DEREF: expr=ex.a
      else: break
    if expr==NO: expr=_root_expr(cfg, root)
-  is_ptr=pointer_expr(sm,expr)
-  if is_ptr:
-   use matches=vec.new<StorageHit>()
-   for di..st.deps.len:
-    d=st.deps[di]
-    if d.place==prefix && dep_physical(d) && d.gen==0 && d.storage_place!=0:
-     nt=0
-     if _append_fields(sm, cfg, d.storage_place, d.storage_tail, ps_s+i, ps_n-i, &nt):
-      matches.push(StorageHit{owner=key_root_only(d.target) st_place=d.storage_place st_tail=nt})
-   if matches.len>0:
-    found.clear()
-    for mi..matches.len: found.push(matches[mi])
+  // Dereferences change neither the field key nor the appended fields.
+  if !checked&&pointer_expr(sm,expr):
+   checked=true
+   // A deeper prefix supersedes earlier hits only when its suffix fits.
+   first=true
+   for di in first_dep..deps.len:
+    d=&deps[di]
+    if d.place!=prefix||d.storage_place==0||d.gen!=0||!dep_physical(*d): continue
+    nt=_append_fields(sm,cfg,d.storage_tail,ps_s+i,ps_s+ps_n)
+    if nt==NO: continue
+    if first {out.clear();first=false}
+    owner=key_root_only(d.target);dup=false
+    for j..out.len:
+     if out[j].owner==owner&&out[j].st_place==d.storage_place&&out[j].st_tail==nt {dup=true;break}
+    if !dup: out.push(StorageHit{=owner st_place=d.storage_place st_tail=nt})
   if i<ps_n:
    p=cfg.projections[ps_s+i]
-   if p.kind==SC_PROJ_FIELD: prefix=compose_field_key(prefix, p.value)
+   if p.kind==SC_PROJ_FIELD:
+    checked=false;prefix=compose_field_key(prefix,p.value)
    elif p.kind!=SC_PROJ_DEREF: break
- if found.len>0:
-  for fi..found.len:
-   h=found[fi]; dup=false
-   for oi..out.len { if out[oi].owner==h.owner && out[oi].st_place==h.st_place && out[oi].st_tail==h.st_tail { dup=true; break } }
-   if !dup: out.push(h)
-  return
- idx_cnt=0; idx_pos=NO
- for i in ps_s..ps_s+ps_n:
-  p=cfg.projections[i]
-  if p.kind==SC_PROJ_INDEX { idx_cnt++; idx_pos=i }
-  elif p.kind==SC_PROJ_DEREF||(p.kind==SC_PROJ_FIELD&&pointer_expr(sm,p.origin_expr)): return
- if idx_cnt!=1 || idx_pos==NO: return
- ie=cfg.projections[idx_pos].origin_expr
- if ie==NO||ie>=sm.ctx.exprs.len||sm.ctx.exprs[ie].kind!=EK_INDEX||pointer_expr(sm,ie): return
- base=sm.ctx.exprs[ie].a
- if base>=sm.einfo.len: return
- ty=sm.einfo[base].ty
- if ty>=sm.tys.len || (sm.tys[ty].kind!=K_ARRAY && sm.vec_buf_elem(ty)==NO): return
- cur=base
- for _..64:
-  if cur>=sm.ctx.exprs.len || sm.ctx.exprs[cur].kind!=EK_FIELD: break
-  cur=sm.ctx.exprs[cur].a
- if cur<sm.einfo.len&&sm.einfo[cur].ty<sm.tys.len:
-  kind=sm.tys[sm.einfo[cur].ty].kind
-  if kind==K_SLICE: return
-  // An inline array keeps the same path through a stable pointer parameter.
-  // Rebinding the pointer selects different storage.
-  if kind==K_PTR&&(sm.tys[ty].kind!=K_ARRAY||!stable_parameter(cfg,root)): return
- out.push(StorageHit{owner=root st_place=pid+1 st_tail=0})
 
 _storage_path(sm *Sema, cfg const *Scfg, st_pl, st_tail uint, out *Vec<uint>) uses alloc:
  out.clear()
@@ -195,26 +191,21 @@ pkg storage_closed_target(st const *ScfgState,key uint,out_sp *ScfgSpan) bool:
 
 pkg storage_bind(st *ScfgState, dst uint, refs const *Vec<StorageHit>) uses alloc:
  if refs.len==0: return
- use old=vec.with_cap<ScfgDep>(st.deps.len)
- for i..st.deps.len: old.push(st.deps[i])
- for ri..refs.len:
-  h=refs[ri]
-  use matching=vec.new<ScfgDep>()
-  for i..old.len:
-   d=old[i]
-   if d.place==dst && key_root_only(d.target)==h.owner: matching.push(d)
+ // Each reference binds the same original dependencies, even for a repeated owner.
+ use old=vec.new<ScfgDep>()
+ for i..st.deps.len: if st.deps[i].place==dst: old.push(st.deps[i])
+ for h in *refs:
   i=0
   while i<st.deps.len:
-   d=st.deps[i]
-   if d.place==dst && key_root_only(d.target)==h.owner && d.storage_place==0:
+   if st.deps[i].place==dst&&key_root_only(st.deps[i].target)==h.owner&&st.deps[i].storage_place==0:
     last=st.deps.len-1; st.deps[i]=st.deps[last]; st.deps.truncate(last)
    else: i++
-  if matching.len==0:
-   _=st.add_dep(dst, h.owner, 0, ScfgSpan{}, 1, 0, h.st_place, h.st_tail)
-  else:
-   for mi..matching.len:
-    d=matching[mi]
-    _=st.add_dep(d.place, d.target, d.gen, d.origin, d.kind, d.flags, h.st_place, h.st_tail)
+  matched=false
+  for d in old:
+   if key_root_only(d.target)!=h.owner: continue
+   matched=true
+   _=st.add_dep(dst,d.target,d.gen,d.origin,d.kind,d.flags,h.st_place,h.st_tail)
+  if !matched: _=st.add_dep(dst,h.owner,0,ScfgSpan{},1,0,h.st_place,h.st_tail)
 
 pkg storage_close(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, emit bool, out *Vec<ScfgDiag>) bool uses alloc:
  use refs=vec.new<StorageHit>()
