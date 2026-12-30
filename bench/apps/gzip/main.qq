@@ -36,11 +36,13 @@ _output(src *cli.Input,source ?str,target str,t const *cli.Transfer) int!read|wr
   return _output_at(src,source,resolved.as_str(),t) !open: return cli.error(_CREATE_ERROR)
  }
 
-// A descriptor path can name an open pipe without a canonical filesystem path.
-_pipe(src *cli.Input) bool uses io:
+// A shell can pass a here-document through a pipe or an unlinked temporary file.
+_unnamed(src *cli.Input) bool uses io:
  file=src.file else return false
  info=file.stat() !io: return false
- (info.mode&0o170000)==0o010000
+ if (info.mode&0o170000)==0o010000: return true
+ links=file.link_count() !io|unsupported: return false
+ links==0
 
 struct _Files:
 
@@ -57,7 +59,7 @@ _Files.publish(src *cli.Input,source,dst str,t const *cli.Transfer) int!read|wri
  stdin=source=="-"
  if stdin&&!fs.dir_ops_supported(): return _output(src,none,dst,t)?
  real=fs.real_path(if stdin: "/proc/self/fd/0" else: source) !io:
-  if stdin||_pipe(src): return _output(src,none,dst,t)?
+  if stdin||_unnamed(src): return _output(src,none,dst,t)?
   return cli.error("qq-gzip: cannot resolve input path")
  _output(src,real.as_str(),dst,t)?
 

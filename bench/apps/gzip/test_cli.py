@@ -48,6 +48,14 @@ def check_descriptor_input(binary, root, env):
     piped = subprocess.run(command, input=plain, capture_output=True, env=env, timeout=30)
     if piped.returncode or piped.stdout or piped.stderr or decode_single_member(output.read_bytes()) != plain:
         raise AssertionError(f"pipe descriptor input failed: {piped.stderr!r}")
+    with tempfile.TemporaryFile(dir=root) as unlinked:
+        unlinked.write(output.read_bytes())
+        unlinked.seek(0)
+        decoded = root / "fd-plain"
+        result = subprocess.run([binary, "-d", source, decoded], stdin=unlinked,
+                                capture_output=True, env=env, timeout=30)
+        if result.returncode or result.stdout or result.stderr or decoded.read_bytes() != plain:
+            raise AssertionError(f"unlinked descriptor input failed: {result.stderr!r}")
     # Both spellings can refer to the destination itself after shell redirection.
     before = output.read_bytes()
     for name in (source, "-"):
