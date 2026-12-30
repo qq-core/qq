@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from apps.flagship import identity_json
 from direct_host import unique_fields
 
 
@@ -173,11 +174,6 @@ def write_report(work, report):
     finally:
         os.close(dir_fd)
     return result_name
-
-
-def identity_json(identity):
-    # Python equality treats 1, 1.0 and True as equal even inside nested lists and objects.
-    return json.dumps(identity, sort_keys=True, allow_nan=False)
 
 
 def read_reports(work):

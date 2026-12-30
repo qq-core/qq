@@ -202,6 +202,11 @@ def parse_build_json(data):
     return json.loads(data, object_pairs_hook=unique_fields)
 
 
+def identity_json(identity):
+    # Python equality treats 1, 1.0 and True as equal even inside nested lists and objects.
+    return json.dumps(identity, sort_keys=True, allow_nan=False)
+
+
 def receipt(work, program, version):
     proof = parse_build_json((work / "receipt.json").read_bytes())
     exe, stripped = work / "release", work / "stripped"
@@ -237,8 +242,7 @@ def verify_receipts(work, info, source):
     check_compiler(compiler_hash, recorded=compiler)
     proof = receipt(work, program, info["tools"]["qq"])
     saved = info.get("receipt")
-    # A prepared 1 or 1.0 compares equal to true in Python.
-    if proof != saved or any(type(saved[key]) is not type(value) for key, value in proof.items()):
+    if identity_json(proof) != identity_json(saved):
         raise ValueError("Build receipt changed since prepare")
     return proof
 

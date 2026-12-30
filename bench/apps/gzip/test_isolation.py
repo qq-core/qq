@@ -76,6 +76,19 @@ class GzipIsolation(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "summary differs"):
                     replay(report)
 
+    def test_replay_distinguishes_saved_json_types(self):
+        report = fixture()
+        attach(report)
+        verdict, summary = report[isolation.VERDICT], report["summary"]["qq"]
+        for values in (dict(program_percent=True), dict(siblings=[28.0])):
+            with self.subTest(values=values), patch.dict(verdict, values):
+                with self.assertRaisesRegex(ValueError, "isolation verdict"):
+                    replay(report, require_isolation=True)
+        for values in (dict(output_bytes=float(summary["output_bytes"])), dict(median_wall_ns=NS)):
+            with self.subTest(values=values), patch.dict(summary, values):
+                with self.assertRaisesRegex(ValueError, "summary differs"):
+                    replay(report, require_isolation=True)
+
     def test_legacy_and_no_sibling_paths_are_distinct_from_missing_observations(self):
         report = fixture()
         self.assertIsNotNone(replay(report)["summary"])

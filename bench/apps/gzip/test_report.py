@@ -50,8 +50,8 @@ def recorded(operation="decompress", rounds=12, *, schema=1, arms=("zlib-ng-nati
                 sample["wall_ns"] = 100 + 4 * i
             row.append(sample)
         rows.append(row)
-    metrics = dict(output_bytes=240 if decode else 100, q1_wall_ns=111, median_wall_ns=122,
-                   q3_wall_ns=133, bytes_per_second=1e9 * 240 / 122, vmhwm_kib=None)
+    metrics = dict(output_bytes=240 if decode else 100, q1_wall_ns=111.0, median_wall_ns=122.0,
+                   q3_wall_ns=133.0, bytes_per_second=1e9 * 240 / 122, vmhwm_kib=None)
     timed = compressed if decode else original
     programs = {}
     for name in names:
@@ -187,7 +187,7 @@ class GzipReportTest(unittest.TestCase):
         self.assertEqual(replay(report), expected)
 
         # A report written by the earlier runner can include the exact partial summary.
-        metrics = dict(output_bytes=240, q1_wall_ns=108, median_wall_ns=116, q3_wall_ns=124,
+        metrics = dict(output_bytes=240, q1_wall_ns=108.0, median_wall_ns=116.0, q3_wall_ns=124.0,
                        bytes_per_second=1e9 * 240 / 116, vmhwm_kib=None)
         report["summary"] = {name: metrics.copy() for name in report["programs"]}
         self.assertEqual(replay(report), expected)

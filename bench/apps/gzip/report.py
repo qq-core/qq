@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from apps.flagship import SAFETY_CHECKS, check_safety_counts, parse_build_json, valid_mount_record
+from apps.flagship import SAFETY_CHECKS, check_safety_counts, identity_json, parse_build_json, valid_mount_record
 from apps.gzip import isolation
 from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, check_executables, gnu_args,
                                 inline_stage, native_args, python_codec)
@@ -210,7 +210,7 @@ def replay(report, *, require_isolation=False):
     if verdict is None:
         require(isolation.VERDICT not in report, "unexpected gzip isolation verdict")
     else:
-        require(schema == 2 and report.get(isolation.VERDICT) == verdict
+        require(schema == 2 and identity_json(report.get(isolation.VERDICT)) == identity_json(verdict)
                 and all(is_sha256(hashes.get(name)) for name in isolation.SOURCE_FILES),
                 "gzip isolation verdict or source identity differs")
     if require_isolation and not isolation.qualified(verdict):
@@ -222,7 +222,7 @@ def replay(report, *, require_isolation=False):
     else:
         present = ready and isolation.qualified(verdict)
     summary = summary_rows(report, names, source["bytes"]) if present else None
-    require(summary == saved, "summary differs from saved samples")
+    require(identity_json(summary) == identity_json(saved), "summary differs from saved samples")
     result = dict(operation=operation, rounds=len(rounds), balanced=report["balanced"],
                   summary=summary if ready else None)
     if verdict is not None:
