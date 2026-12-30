@@ -136,7 +136,7 @@ emit_ext(a *Asm,used uint,need_fs_at,need_cv_wait_timeout bool,cstr_pos,trap_pos
  timed=_has(used,RT_TCP_TIMED)
  gate=if _has(used,RT_TCP_ACCEPT): state else: ast.NO
  if timed||_has(used,RT_FD_NB): rpos[RT_FD_NB]=_emit_fd_set_nonblock(a,imps,gate)
- wait=if timed||_has(used,RT_POLL): _emit_wait(a,imps,rpos[RT_CLOCK_NS]) else: 0
+ wait=if timed||_has(used,RT_POLL): _emit_wait(a,imps,rpos[RT_CLOCK_NS],timed) else: 0
  if timed:
   dial=_emit_dial(a,imps,rpos[RT_FD_NB],wait,rpos[RT_CLOCK_NS])
   if _has(used,RT_TCP_CONN) { rpos[RT_TCP_CONN]=a.pos(); a.mov_reg(4,31) }
@@ -316,10 +316,12 @@ _emit_tcp_local_port(a *Asm, imps *Vec<str>) uint:
  p
 
 // X3 points to the initial clock sample for a pending connect, or is zero.
+// Only a pending connect retries an empty poll.
 // The clock returns matching registers for every valid unsigned sample.
-_emit_wait(a *Asm,imps *Vec<str>,clock uint) uint:
+_emit_wait(a *Asm,imps *Vec<str>,clock uint,timed bool) uint:
  p=_save3(a,64,0) // [48]=original finite timeout in milliseconds
  a.mov_reg(19,0); a.mov_reg(20,1); a.mov_reg(21,2)
+ if timed: a.str_uoff(3,SP,8,56)
  pending=a.reserve()
  a.cmp_imm(21,0); finite=a.reserve()
  a.movn(21,0,0); infinite=a.reserve()
@@ -331,13 +333,18 @@ _emit_wait(a *Asm,imps *Vec<str>,clock uint) uint:
  a.patch_cbz_here(empty,21); a.patch_b_here(infinite)
  retry=a.pos()
  a.mov_reg(0,19); a.mov_reg(1,20); a.mov_reg(2,21); call_imp(a,imps,"_poll")
- a.sxtw(0,0); ok=a.reserve()
+ a.sxtw(0,0);connect_empty=0
+ if timed:
+  returned=a.reserve();a.ldr_uoff(9,SP,8,56);connect_empty=a.reserve()
+  a.patch_cbnz_here(returned,0)
+ ok=a.reserve()
  cmp_eintr(a,imps); bad=a.reserve()
  a.cmp_imm(21,0); a.b_cc(CC_LT,(retry as int)-(a.pos() as int))
  zero=a.reserve()
  recalc=a.reserve()
  a.patch_cbnz_here(pending,3);a.ldr_uoff(22,3,8,0);a.str_uoff(21,SP,8,48)
  a.patch_b_here(recalc)
+ if timed: a.patch_cbnz_here(connect_empty,9)
  a.bl_pos(clock);a.cmp(0,1);retry_fail=a.reserve()
  a.subs(9,0,22);backwards=a.reserve()
  // Subtract whole elapsed milliseconds to round the remainder up.

@@ -141,13 +141,20 @@ _finish_connect(a *Asm, ws *Vec<str>, clock_pos uint):
  bad = a.pos(); a.mov_ri64(RAX, U64_MAX); done = a.jmp_rel32()
  a.patch_here(pending)
  // Subtract whole elapsed milliseconds so a fractional remainder rounds up.
- a.call_pos(clock_pos);a.cmp(RAX,RCX);a.jcc_pos(CC_NE,bad)
+ retry=a.pos();a.call_pos(clock_pos)
+ a.cmp(RAX,RCX);a.jcc_pos(CC_NE,bad)
  a.sub(RAX,RSI);a.jcc_pos(CC_B,bad)
  a.xor32(RDX, RDX); a.mov_ri64(RCX, 1000000); a.div(RCX)
  a.load(R8, RSP, 104, 4); a.sub(R8, RAX); a.jcc_pos(CC_BE, bad)
  a.store(RSP, 48, RBX, 8); a.mov_ri64(RAX, 0x10); a.store(RSP, 56, RAX, 8) // POLLWRNORM
  a.lea(RCX, RSP, 48); a.mov_ri64(RDX, 1); call_ws(a, ws, "WSAPoll")
- a.movsx32(RAX, RAX); a.cmp_i(RAX, 1); a.jcc_pos(CC_NE, bad)
+ a.movsx32(RAX,RAX);a.test_(RAX,RAX);a.jcc_pos(CC_E,retry)
+ a.cmp_i(RAX,1);polled=a.jcc_rel32(CC_E)
+ a.cmp_i(RAX,-1);a.jcc_pos(CC_NE,bad)
+ call_ws(a,ws,"WSAGetLastError");a.mov_rr32(RAX,RAX)
+ a.cmp_i(RAX,10004);a.jcc_pos(CC_E,retry) // WSAEINTR
+ a.jmp_pos(bad)
+ a.patch_here(polled)
  a.load(RAX, RSP, 58, 2); a.test32_i(RAX, 0x10); a.jcc_pos(CC_E, bad)
  // getsockopt(SOL_SOCKET, SO_ERROR). Argument five reuses the old sockaddr.
  a.mov_ri64(RAX, (4<<32)|0xffffffff); a.store(RSP, 48, RAX, 8)
