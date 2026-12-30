@@ -203,6 +203,7 @@ ObjIter._next_span<R>() R:
  s=_src;p=_pos;n=s.len
  if p>=n||s[p]!='"' {_fail();return if R.kind=="bool": false else: none}
  start=p+1;e=0
+ q=0
  if n>=8:
   i=start
   while i<=n-3:
@@ -221,9 +222,21 @@ ObjIter._next_span<R>() R:
    if v<n:
     number=if R.kind=="bool": false else: (none as ?uint)
     end=0
-    if R.kind=="bool"||s[v]-'0'>9: end=jx.pair_plain_end(s,v)
+    c=s[v]
+    if R.kind=="bool"||c-'0'>9:
+     if c=='"':
+      q=v+1
+      m=0
+      while q<=n-8:
+       m=jx.ascii_marks(scan.u64_at(s,q))
+       if m!=0: break
+       q+=8
+      if m!=0: q+=ctz(m)>>3
+      // The shifted final word has a zero stop at EOF.
+      elif q<n: q+=ctz(jx.ascii_marks(jx.pair_window(s,q)))>>3
+      if q<n&&s[q]=='"': end=q+1
+     else: end=jx.pair_plain_end(s,v)
     else:
-     c=s[v]
      if c=='0' {number=0;end=v+1}
      else:
       i=v+1;value=(c-'0') as uint
@@ -252,9 +265,17 @@ ObjIter._next_span<R>() R:
      if s[end]=='}'&&end==n-1:
       _ks=start;_ke=e;_vs=v;_ve=end;_special=false;_pos=n;_done=true
       return if R.kind=="bool": true else: number
- if R.kind=="bool": _next_span_slow(e)
- else: if _next_span_slow(e)&&s[_vs]-'0'<=9: jx.strict_uint(s[_vs.._ve]) else: none
-ObjIter._next_span_slow(plain_end uint) bool:
+ if R.kind=="bool": _next_span_slow(e,q)
+ else: if _next_span_slow(e,q)&&s[_vs]-'0'<=9: jx.strict_uint(s[_vs.._ve]) else: none
+_finish_quote(s str,stop uint) uint:
+ if stop>=s.len: return 0
+ c=s[stop]
+ if c=='"': return stop+1
+ if c<0x20: return 0
+ end=skip_str_tail(s,stop)
+ if end==0||!str.is_utf8(s[stop..end]): return 0
+ end
+ObjIter._next_span_slow(plain_end,stop uint) bool:
  n=_src.len;kstart=_pos+1;kend=plain_end
  special=false;vstart=0;ve=0
  // A plain key ends at a quote immediately followed by a colon.
@@ -262,22 +283,22 @@ ObjIter._next_span_slow(plain_end uint) bool:
  trust:
   ptr=_src.ptr as const *byte
   if plain_end==0:
-   p=scan_inner(ptr,n,kstart,false)
-   if p>=n: return _fail()
-   c=ptr[p]
-   if c=='"' {kend=p;p++}
-   elif c<0x20: return _fail()
-   else:
-    special=true;st=p;p=skip_str_tail(_src,p)
-    if p==0||!str.is_utf8(_src[st..p]): return _fail()
-    kend=p-1
+   q=scan_inner(ptr,n,kstart,false)
+   p=_finish_quote(_src,q)
+   if p==0: return _fail()
+   kend=p-1
+   special=kend!=q
    if p>=n: return _fail()
    if ptr[p]!=':':
     p=_ws(_src,p)
     if p>=n||ptr[p]!=':': return _fail()
    p++
   if p<n&&ptr[p]<=0x20: p=_ws(_src,p)
-  vstart=p;p=skip_at(_src,p,MAX_DEPTH-1) !_: return _fail()
+  vstart=p
+  if stop!=0:
+   p=_finish_quote(_src,stop)
+   if p==0: return _fail()
+  else: p=skip_at(_src,p,MAX_DEPTH-1) !_: return _fail()
   ve=p
   if n-p>=2&&ptr[p]==','&&ptr[p+1]=='"': p++
   else:

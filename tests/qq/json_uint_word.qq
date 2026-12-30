@@ -28,6 +28,28 @@ test "JSON unsigned member word scan keeps tails, separators, and overflow":
   "{\"\\u006b\":12345,\"other\":{\"v\":12}}"]:
   check(nested)
 
+test "JSON quoted members keep exact spans and fail on the offending member":
+ for n in [7,8,15,16]:
+  prefix=str.repeat("a",n)
+  for suffix in ["","\\\"","é","\\uD83D\\uDE80"]:
+   value=f"\"{prefix}{suffix}\""
+   src=f"{{\"a\":{value} , \"\\u0061\":2}}"
+   it=json.obj_iter(src)
+   ks,ke,vs,ve,num=it.next_span_with_u64() else trap()
+   assert(src[ks..ke]=="a"&&src[vs..ve]==value&&num==none)
+   b=it.next() else trap()
+   assert(b.0=="\\u0061"&&b.1=="2"&&it.next()==none&&it.ok())
+   assert(json.obj_get(src,"a")==value.as_str())
+ for tail in ["","a","\x1f\"}","\\uD800\"}","\xc2\\n\x80\"}","\\n\xc2\"}","\\n\xc0\xaf\"}","\"x,\"b\":1}"]:
+  src=f"{{\"a\":\"01234567{tail}"
+  it=json.obj_iter(src)
+  assert(it.next_span_with_u64()==none&&it.next()==none&&!it.ok())
+ src="{\"a\":\"01234567\",\"b\":\"\x80\"}"
+ it=json.obj_iter(src)
+ a=it.next() else trap()
+ assert(a.1=="\"01234567\""&&it.next_span_with_u64()==none&&!it.ok())
+ assert(json.obj_get(src,"a")==none&&json.obj_get_pair(src,"a","b")==none)
+
 test "JSON raw and unsigned reads share cursor and error state":
  for src in ["{}","{} trailing","{\"a\":}"]:
   empty=json.obj_iter(src)
