@@ -48,3 +48,19 @@ test "copy and atomic stages use ordinary creation permissions":
  refused=false
  fs.write_atomic_ex(dst,"unused",0o1000,false) !io: refused=true
  assert(refused&&fs.read_all(dst)?.as_str()=="replacement")
+
+test "open_fd mode zero uses the ordinary creation mode under the same umask":
+ if !fs.dir_ops_supported(): return
+ use dir=fs.temp_dir_new("qq_open_mode_")?
+ root=dir.as_str()
+ defer {fs.remove_all(root) !io: assert(false)}
+ use path=f"{root}/file"
+ name=path.as_str()
+ fd=open_fd(name,4,0o644)
+ assert(fd>=0&&close_fd(fd as uint)==0)
+ ordinary=fs.stat(name)?.mode&0o777
+ for flag in 1..5:
+  fs.remove(name)?
+  out=open_fd(name,flag,0)
+  assert(out>=0&&close_fd(out as uint)==0)
+  assert((fs.stat(name)?.mode&0o777)==ordinary)

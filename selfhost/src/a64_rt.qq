@@ -237,6 +237,7 @@ _emit_open_fd(a *Asm,imps *Vec<str>,cstr_pos uint) uint:
  a.cmp_imm(19,5);a.b_cc(CC_NE,2);a.movz(1,2,0)
  a.movk(1,0x0100,1) // Darwin O_CLOEXEC = 0x0100_0000
  a.mov_reg(0,21)
+ a.cbnz(20,2);a.movz(20,0o644,0)
  a.sub_imm(31,31,16);a.str_uoff(20,31,8,0)
  call_imp(a,imps,"_open")
  a.add_imm(31,31,16)
