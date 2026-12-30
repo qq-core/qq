@@ -54,6 +54,23 @@ read(out *str) uint:
  f=|s str| keep(out,s)
  @f(data as str)
 """
+    for name, reader, site in (("read", "x.len+bias", ""), ("save", "{ saved=x; x.len }", "@")):
+        yield f"branch_{name}", prefix + f""" f Fn(str) uint uses state=|x| x.len
+ if flag: f=|x| {reader}
+ {site}f(local)
+"""
+    yield "loop_assignment", start + """ f Fn(str) uint uses state=|x| x.len
+ for _..2:
+  _=@f(local)
+  f=|x| { saved=x; x.len }
+ 0
+"""
+    yield "incoming_assignment", """mut saved str
+read(f Fn(str) uint uses state,flag bool) uint uses state:
+ data byte[2]=[65,66]
+ if flag: f=|x| x.len
+ @f(data as str)
+"""
     yield "conditional_target", prefix + " f=r\n if flag: f=w\n @f(local)\n"
     yield "loop_target", prefix + " f=r\n for _..2:\n  _=@f(local)\n  f=w\n 0\n"
     yield "conditional_store", start + """ f Fn(str) uint uses state=|x|:
