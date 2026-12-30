@@ -328,7 +328,11 @@ def measure(args):
     verified_binaries(work, info, live_runtime=True)
     verified_reference(work, info, variant)
     if args.require_isolation:
-        hash_isolation.require_qualified(verdict, f"{variant}-w{args.workers}")
+        try:
+            hash_isolation.require_qualified(verdict, f"{variant}-w{args.workers}")
+        except ValueError as error:
+            hash_isolation.save_diagnostic(work, report, error)
+            raise
     checkpoint(pause)
     result_name = hash_report.write_report(work, report)
     print(work / "results" / result_name)
@@ -410,7 +414,8 @@ def report(args):
     prepared, state = prepared_state(work, live_runtime=False)
     checked = set()
     results = []
-    records = hash_report.read_reports(work)
+    diagnostic = getattr(args, "diagnostic", None)
+    records = hash_report.read_reports(hash_isolation.report_directory(work, diagnostic))
     for name, data in records:
         variant = data.get("variant")
         if variant not in VARIANTS:
@@ -433,6 +438,8 @@ def report(args):
             verified_reference(work, prepared, variant)
             checked.add(variant)
         verdict = hash_isolation.assess(data)
+        if diagnostic is not None and verdict["status"] != "diagnostic":
+            raise ValueError(f"{name} did not fail the sibling CPU counter checks")
         if args.require_isolation:
             hash_isolation.require_qualified(verdict, name)
         results.append((name, data, verdict))
@@ -472,6 +479,8 @@ def main():
                        help="exit 75 between verified jobs while this file is present")
     replay = sub.add_parser("report")
     replay.add_argument("work", type=Path)
+    replay.add_argument("--diagnostic", metavar="NAME",
+                        help="replay a rejected measurement from the named directory under work")
     for command in (timed, replay):
         command.add_argument("--require-isolation", action="store_true",
                              help="fail if a result does not pass the sibling CPU counter checks")

@@ -79,32 +79,36 @@ class ReplayTest(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.fixture.setUp()
 
-    def test_measure_and_strict_replay_use_the_same_raw_evidence(self):
-        fixture = self.fixture
+    def measure(self, busy=0):
         serial = 0
 
         def sample(*args, siblings, **kwargs):
             nonlocal serial
             self.assertEqual(siblings, [16])
-            _, rss, faults, _ = fixture.sample(*args, **kwargs)
-            evidence = window(serial)
+            _, rss, faults, _ = self.fixture.sample(*args, **kwargs)
+            evidence = window(serial, serial * busy, busy=busy)
             serial += 1
             return NS, rss, faults, evidence
 
-        fixture.args.require_isolation = True
         with (patch.object(ISOLATION, "read_topology", return_value=TOPOLOGY),
               patch.object(run, "run_binary", side_effect=sample)):
-            with contextlib.redirect_stdout(io.StringIO()) as output:
-                run.measure(fixture.args)
-            self.assertIn("Passed the sibling CPU counter checks.", output.getvalue())
-            self.assertIn("median ms", output.getvalue())
-            with (contextlib.redirect_stdout(io.StringIO()) as output,
-                  patch.object(ISOLATION, "read_topology", side_effect=AssertionError("offline replay"))):
-                run.report(fixture.args)
-            self.assertIn("median ms", output.getvalue())
-            original = json.loads(fixture.result.read_bytes())
-            self.assertEqual(original["cpu_topology"], TOPOLOGY)
-            self.assertEqual(original["samples"][0]["sibling_counters"], window(0))
+            run.measure(self.fixture.args)
+        return serial
+
+    def test_measure_and_strict_replay_use_the_same_raw_evidence(self):
+        fixture = self.fixture
+        fixture.args.require_isolation = True
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            serial = self.measure()
+        self.assertIn("Passed the sibling CPU counter checks.", output.getvalue())
+        self.assertIn("median ms", output.getvalue())
+        with (contextlib.redirect_stdout(io.StringIO()) as output,
+              patch.object(ISOLATION, "read_topology", side_effect=AssertionError("offline replay"))):
+            run.report(fixture.args)
+        self.assertIn("median ms", output.getvalue())
+        original = json.loads(fixture.result.read_bytes())
+        self.assertEqual(original["cpu_topology"], TOPOLOGY)
+        self.assertEqual(original["samples"][0]["sibling_counters"], window(0))
 
         fixture.args.require_isolation = False
         for variant in ("legacy", "contended"):
@@ -128,6 +132,72 @@ class ReplayTest(unittest.TestCase):
                     run.report(fixture.args)
                 self.assertEqual(output.getvalue(), "")
                 fixture.args.require_isolation = False
+
+    def test_strict_failures_keep_separate_counters_and_replay_offline(self):
+        fixture = self.fixture
+        args = fixture.args
+        args.require_isolation = True
+        self.measure()
+        saved = fixture.result.read_bytes(), fixture.receipt.read_bytes()
+        self.assertFalse(list(args.work.glob("diagnostic-*")))
+        attempts = {}
+        for busy in (6, 8):
+            with (contextlib.redirect_stdout(io.StringIO()) as output,
+                  self.assertRaisesRegex(ValueError, "failed the sibling CPU counter checks") as failure):
+                self.measure(busy)
+            self.assertEqual(output.getvalue(), "")
+            self.assertEqual((fixture.result.read_bytes(), fixture.receipt.read_bytes()), saved)
+            new = set(args.work.glob("diagnostic-*")) - attempts.keys()
+            self.assertEqual(len(new), 1)
+            attempt = new.pop()
+            self.assertIn(f"--diagnostic {attempt.name}", "\n".join(failure.exception.__notes__))
+            attempts[attempt] = busy
+
+        with patch.object(ISOLATION, "read_topology", side_effect=AssertionError("offline replay")):
+            for attempt, busy in attempts.items():
+                [(name, data)] = run.hash_report.read_reports(attempt)
+                self.assertEqual(name, fixture.result.name)
+                self.assertEqual([s["sibling_counters"] for s in data["samples"]],
+                                 [window(i, i * busy, busy=busy) for i in range(run.BLOCK ** 2)])
+                args.diagnostic = attempt.name
+                with (contextlib.redirect_stdout(io.StringIO()) as output,
+                      self.assertRaisesRegex(ValueError, "failed the sibling CPU counter checks")):
+                    run.report(args)
+                self.assertEqual(output.getvalue(), "")
+                argv = ["run.py", "report", str(args.work), "--diagnostic", attempt.name]
+                with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()) as output:
+                    run.main()
+                self.assertIn("Timing is diagnostic.", output.getvalue())
+                self.assertNotIn("median ms", output.getvalue())
+                result = attempt / "results" / name
+                result.write_bytes(result.read_bytes() + b" ")
+                with self.assertRaisesRegex(ValueError, "result receipt mismatch"):
+                    run.report(args)
+
+    def test_diagnostic_replay_refuses_aliases_and_qualified_results(self):
+        args = self.fixture.args
+        self.measure()
+        directory = args.work / "diagnostic-copy"
+        shutil.copytree(self.fixture.result.parent, directory / "results")
+        (args.work / "diagnostic-link").symlink_to(directory)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            args.diagnostic = directory.name
+            with self.assertRaisesRegex(ValueError, "did not fail"):
+                run.report(args)
+            for args.diagnostic in ("diagnostic-link", "diagnostic-copy/..", str(directory)):
+                with self.assertRaisesRegex(ValueError, "diagnostic directory"):
+                    run.report(args)
+        self.assertEqual(output.getvalue(), "")
+
+    def test_failed_diagnostic_write_preserves_the_isolation_error(self):
+        args = self.fixture.args
+        args.require_isolation = True
+        with (patch.object(ISOLATION, "read_topology", return_value=TOPOLOGY),
+              patch.object(run.hash_report, "write_report", side_effect=OSError("disk full")),
+              self.assertRaisesRegex(ValueError, "failed the sibling CPU counter checks") as failure):
+            run.measure(args)
+        self.assertIn("disk full", "\n".join(getattr(failure.exception, "__notes__", [])))
+        self.assertFalse(self.fixture.result.parent.exists())
 
     def test_strict_measurement_preserves_the_previous_receipt(self):
         fixture = self.fixture

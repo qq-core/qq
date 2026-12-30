@@ -1,9 +1,12 @@
 """Capture and replay the sibling CPU checks for each hash treatment."""
 import os
+import shlex
 import subprocess
+import tempfile
 from itertools import groupby
 from pathlib import Path
 
+import hash_report
 from apps.rg import isolation
 
 
@@ -54,6 +57,25 @@ def assess(data):
 def require_qualified(verdict, label):
     if verdict["status"] != "qualified":
         raise ValueError(f"{label} failed the sibling CPU counter checks. {verdict['reason']}")
+
+
+def save_diagnostic(work, report, error):
+    try:
+        directory = Path(tempfile.mkdtemp(prefix="diagnostic-", dir=work))
+        hash_report.write_report(directory, report)
+    except (OSError, ValueError) as exc:
+        error.add_note(f"Could not save the rejected measurement. {exc}")
+    else:
+        error.add_note(f"Replay with report {shlex.quote(str(work))} --diagnostic {directory.name}")
+
+
+def report_directory(work, diagnostic):
+    if diagnostic is None:
+        return work
+    directory = work / diagnostic
+    if not diagnostic.startswith("diagnostic-") or directory.name != diagnostic or directory.is_symlink():
+        raise ValueError("expected a diagnostic directory name under work")
+    return directory
 
 
 def announce(verdict):
