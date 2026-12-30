@@ -32,19 +32,74 @@ def expected_test_cases(paths: tuple[str, ...]) -> Counter[tuple[str, str]]:
                    for name in re.findall(r'^test\s+"([^"]+)"', (ROOT / path).read_text(), re.MULTILINE))
 
 
-def check_inventory() -> str:
-    modules = {p.stem for p in (ROOT / "std").glob("*.qq") if not p.name.startswith("_")}
+def check_keywords(text: str, qq: str, qqc: str, tmp: Path, settings: dict[str, str]) -> int:
+    section = text.partition("## Reserved vs Contextual Keywords")[2].partition("\n## ")[0]
+    line = next((s for s in section.splitlines() if s.startswith("- **Reserved keywords")), "")
+    reserved = re.findall(r"`(\w+)`", line)
+    count = re.search(r"\b(\d+) reserved words\b", line)
+    if not count or int(count[1]) != len(set(reserved)) or len(reserved) != len(set(reserved)):
+        raise ValueError(f"STABILITY.md reserved keyword count: {line}")
+
+    # Include guarded lexer arms too. Ask both parsers which names are legal outside their context.
+    lexer = (ROOT / "src/lexer/token.rs").read_text(encoding="utf-8")
+    candidates = set(re.findall(r'"(\w+)"(?: if .+)? => TokKind::', lexer))
+    contextual = set(re.findall(r"`(\w+)`", section.partition("**Contextual keywords")[2]))
+    unlisted = candidates - set(reserved) - contextual
+    if not candidates or unlisted:
+        raise ValueError(f"STABILITY.md does not classify all lexer words: {unlisted}")
+    words = sorted(candidates | set(reserved))
+    fields = {i: f"struct K{i}: " for i in range(1, len(words) + 1)}
+    source = tmp / "keywords.qq"
+    source.write_text("".join(f"{prefix}{words[i-1]} uint\n" for i, prefix in fields.items()), encoding="utf-8")
+    for compiler in (qq, qqc):
+        rc, out, err, expired = run_cmd([compiler, "check", "--json", str(source)], 15, ROOT, settings)
+        if expired or rc != 1 or err:
+            raise ValueError(f"{compiler} keyword probe: {rc=} {err}")
+        rejected = []
+        for row in json.loads(out)["errors"]:
+            prefix = fields.get(row["line"])
+            if not prefix or row["code"] != "E011" or row["col"] != len(prefix) + 1:
+                raise ValueError(f"{compiler} unexpected field diagnostic: {row}")
+            rejected.append(words[row["line"] - 1])
+        if sorted(rejected) != sorted(reserved):
+            raise ValueError(f"{compiler} reserved keywords differ from STABILITY.md: {set(rejected) ^ set(reserved)}")
+    return len(reserved)
+
+
+def check_inventory(qq: str, qqc: str, tmp: Path, settings: dict[str, str]) -> str:
+    def query(*args):
+        rc, out, err, expired = run_cmd([qq, *args, "--json"], 30, ROOT, settings)
+        if expired or rc or err:
+            raise ValueError(f"qq {args[0]} inventory: {rc=} {err}")
+        return json.loads(out)
+
+    paths = sorted(p for p in (ROOT / "std").glob("*.qq") if not p.name.startswith("_"))
+    modules = {p.stem for p in paths}
     text = (ROOT / "STABILITY.md").read_text(encoding="utf-8")
     section = text.partition("## Standard Library Module Status\n")[2].partition("\n## ")[0]
     # Only the Modules column counts. Mentions in prose do not classify a module.
-    listed = Counter(name for row in section.splitlines() if row.startswith("| `")
-                     for name in re.findall(r"`([^`]+)`", row.split("|")[2]))
+    entries = []
+    for row in section.splitlines():
+        if row.startswith("| `"):
+            _, tier, names, _ = row.split("|", 3)
+            entries.extend((tier.strip(), name) for name in re.findall(r"`([^`]+)`", names))
+    listed = Counter(name for _, name in entries)
     missing = sorted(modules - listed.keys())
     extra = sorted(listed.keys() - modules)
     duplicates = sorted(name for name, count in listed.items() if count > 1)
     if not modules or missing or extra or duplicates:
         raise ValueError(f"STABILITY.md inventory: {missing=}, {extra=}, {duplicates=}")
-    return f"{len(modules)} std modules classified"
+    public = Counter(name for tier, name in entries if tier != "`Internal`")
+    sigs = query("sigs", "--pub", "--no-deps", *map(str, paths))["modules"]
+    if Counter(row["name"] for row in sigs) != listed:
+        raise ValueError("qq sigs must account for each std file once")
+    # A module with no public declarations has only a name in the signature index.
+    for cmd, rows in (("sigs", [row for row in sigs if row.keys() != {"name"}]), ("std", query("std"))):
+        actual = Counter(row["name"] for row in rows)
+        if actual != public:
+            raise ValueError(f"qq {cmd} vs STABILITY.md: missing={public - actual}, extra={actual - public}")
+    keywords = check_keywords(text, qq, qqc, tmp, settings)
+    return f"{len(modules)} std modules classified, {len(public)} public, {keywords} reserved keywords"
 
 
 def check_soundness(report: Path) -> None:
@@ -287,7 +342,7 @@ def main() -> int:
                 for name, cmd in ordered if name not in pending
             })
             pending["examples"] = pool.submit(examples)
-            pending["STABILITY"] = pool.submit(check_inventory)
+            pending["STABILITY"] = pool.submit(check_inventory, qq, qqc, tmp, settings)
             pending["fuzz_binary_selection"] = pool.submit(fuzz_binary_selection)
             for name, future in pending.items():
                 try:
