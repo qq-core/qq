@@ -1,0 +1,73 @@
+import ir.*
+import types: U8,U64,BOOL
+import signatures: BY_VALUE,VIEW_SHARED
+import storage: Storage
+import verify
+import mir2_cursor
+
+_search(ty,root,start,change uint,alt bool) Mir uses alloc:
+ m=Mir{result=U64}
+ key=3-root-start
+ i=(key<start) as uint
+ params=[U8,U8]
+ params[i]=U64
+ entry=m.start(params[..])
+ go=m.edge(1,[i,1-i])
+ m.finish(entry,Term{kind=JUMP yes=go})
+ header=m.start([U64,U8])
+ h=m.blocks[header].first
+ d=View{=root element=ty formal=true read_only=true}
+ v=m.view(VIEW_ARG,d)
+ n=m.add(Inst{op=VIEW_LEN ty=U64 x=v})
+ cond=m.add(Inst{op=if change==1: LE else: LT ty=BOOL x=h y=n})
+ ok=m.edge(2,[h,h+1])
+ done_=m.edge(3,[h])
+ m.finish(header,Term{kind=BRANCH value=cond yes=ok no=done_})
+ body=m.start([U64,U8])
+ k=m.blocks[body].first
+ src=m.view(VIEW_ARG,d)
+ row=Place{=root =ty base=src item=k formal=true read_only=true}
+ p=m.place(PLACE_INDEX,row,SourceLoc{line=9 col=3})
+ col=Place{=root ty=U8 base=p item=1 formal=true read_only=true}
+ f=m.place(PLACE_FIELD,col,SourceLoc{})
+ tag=m.add(Inst{op=LOAD ty=U8 x=f})
+ miss=m.add(Inst{op=if change==2: EQ else: NE ty=BOOL x=k+1 y=tag})
+ if alt:
+  other=m.add(Inst{op=LIT ty=U8 x=255})
+  side=m.add(Inst{op=NE ty=BOOL x=other y=if change==3: k+1 else: tag})
+  miss=m.add(Inst{op=if change==4: BIT_OR else: BIT_AND ty=BOOL x=side y=miss})
+ one=m.add(Inst{op=LIT ty=U64 x=if change==5: 2 else: 1})
+ next=m.add(Inst{op=ADD ty=U64 x=k y=one})
+ retry=m.edge(header,[next,if change==6: tag else: k+1])
+ hit=m.edge(3,[if change==7: next else: k])
+ m.finish(body,Term{kind=BRANCH value=miss yes=retry no=hit})
+ exit=m.start([U64])
+ m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+ m
+
+test "only the first hit on a checked record field can stop the cursor":
+ use l=Storage{}
+ ty=l.record([U64,U8,U64]) else: trap()
+ for root in 0..3:
+  for start in 0..3:
+   if start==root: continue
+   use t=signatures.new(1)
+   params=[U8 as uint,U8,U8]
+   modes=[BY_VALUE,BY_VALUE,BY_VALUE]
+   params[root]=ty
+   params[start]=U64
+   modes[root]=VIEW_SHARED
+   assert(t.define_borrows(0,params[..],modes[..],U64))
+   for alt in [false,true]:
+    for change in 0..8:
+     if !alt&&change in 3,4: continue
+     use m=_search(ty,root,start,change,alt)
+     assert(verify.check_body(&m,&t,0,&l)==none)
+     c=mir2_cursor.plan(&m,&t,0,&l) else:
+      assert(change!=0)
+      continue
+     assert(change==0&&c.view==root&&c.start==start&&c.key==3-root-start)
+     assert(c.element==ty&&c.field==1&&((c.alternate!=none)==alt))
+     if a=c.alternate: assert(a==255)
+     m.places[0].base=m.code.len
+     assert(mir2_cursor.plan(&m,&t,0,&l)==none)

@@ -1,0 +1,90 @@
+/// Advance a shared record cursor to the first matching byte field.
+/// On a miss only the position changes. Keep the starting index when
+/// it is already at or past the end, even for the largest unsigned word.
+import ir.*
+import types: U64,U8
+import signatures: Signatures,BY_VALUE,VIEW_SHARED
+import storage: Storage
+import verify
+
+struct Cursor:
+ view,start,key,element,field uint
+ alternate ?uint
+
+_one(m const *Mir,e Edge,id uint) bool:
+ e.count==1&&m.args[e.first]==id
+
+_pair(m const *Mir,e Edge,x,y uint) bool:
+ e.count==2&&m.args[e.first]==x&&m.args[e.first+1]==y
+
+_both(v Inst,op byte,x,y uint) bool:
+ v.op==op&&((v.x==x&&v.y==y)||(v.x==y&&v.y==x))
+
+_header(m const *Mir,h Block,view uint) bool:
+ i=h.first
+ if h.params!=2||h.end!=i+5||h.term.kind!=BRANCH||h.term.value!=i+4: return false
+ d=m.code[i+2]
+ n=m.code[i+3]
+ cmp=m.code[i+4]
+ if d.op!=VIEW_ARG||m.views[d.x].root!=view||n.op!=VIEW_LEN||n.x!=i+2: return false
+ if cmp.op!=LT||cmp.x!=i||cmp.y!=i+3: return false
+ _pair(m,h.term.yes,i,i+1)&&_one(m,h.term.no,i)
+
+_field(m const *Mir,k,view uint) ?uint:
+ base=m.code[k+2]
+ row=m.code[k+3]
+ col=m.code[k+4]
+ load=m.code[k+5]
+ if base.op!=VIEW_ARG||m.views[base.x].root!=view||row.op!=PLACE_INDEX||col.op!=PLACE_FIELD: return none
+ p=m.places[row.x]
+ f=m.places[col.x]
+ if p.base!=k+2||p.item!=k||f.base!=k+3||f.ty!=U8||load.op!=LOAD||load.x!=k+4: return none
+ f.item
+
+/// The strict length edge proves the checked index and the unit step
+/// cannot trap or wrap. The key must be carried unchanged on every miss.
+plan(m const *Mir,t const *Signatures,fid uint,layouts const *Storage) ?Cursor uses alloc:
+ if m.blocks.len!=4||m.result!=U64||m.fallible||m.slots.len!=0||m.calls.len!=0: return none
+ if verify.check_body(m,t,fid,layouts)!=none: return none
+ params=t.entries[fid].params
+ if params.count!=3: return none
+ out=Cursor{view=~0 start=~0 key=~0}
+ i=0
+ j=0
+ for p in params.first..params.first+3:
+  ty=t.param_types[p]
+  if t.param_modes[p]==VIEW_SHARED:
+   out.view=p-params.first
+   out.element=ty
+  elif t.param_modes[p]!=BY_VALUE: return none
+  elif ty==U64:
+   out.start=p-params.first
+   i=(out.key!=~0) as uint
+  elif ty==U8:
+   out.key=p-params.first
+   j=(out.start!=~0) as uint
+ if out.start==~0||out.key==~0||out.view==~0: return none
+ entry=m.blocks[0]
+ if entry.end!=2||entry.term.kind!=JUMP||!_pair(m,entry.term.yes,i,j): return none
+ header=entry.term.yes.target
+ h=m.blocks[header]
+ if !_header(m,h,out.view): return none
+ exit=h.term.no.target
+ end=m.blocks[exit]
+ if end.params!=1||end.end!=end.first+1||end.term.kind!=RET||end.term.value!=end.first: return none
+ b=m.blocks[h.term.yes.target]
+ k=b.first
+ n=b.end-k
+ if b.params!=2||!(n in 9,12)||b.term.kind!=BRANCH||b.term.value!=b.end-3: return none
+ out.field=_field(m,k,out.view) else: return none
+ if !_both(m.code[k+6],NE,k+5,k+1): return none
+ if n==12:
+  alt=m.code[k+7]
+  if alt.op!=LIT||alt.ty!=U8||!_both(m.code[k+8],NE,k+5,k+7): return none
+  if !_both(m.code[k+9],BIT_AND,k+6,k+8): return none
+  out.alternate=alt.x
+ one=m.code[b.end-2]
+ if one.op!=LIT||one.x!=1||!_both(m.code[b.end-1],ADD,k,b.end-2): return none
+ if b.term.yes.target!=header||!_pair(m,b.term.yes,b.end-1,k+1): return none
+ if b.term.no.target!=exit||!_one(m,b.term.no,k): return none
+ out
