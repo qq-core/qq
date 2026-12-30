@@ -58,7 +58,7 @@ def check(qq, runner, folder, slot):
 def check_ctz(qq, runner, folder):
     src = folder / "ctz.qq"
     src.write_text('''probe(x,a,b,k uint) uint: ctz(x)+(ctz(x^k)<<7)+(x>>k)+a+b
-checked(x,d uint) uint: ctz(x/d)
+checked(x,d uint) uint: ctz(x/d)+(ctz(d)<<7)
 main() uses io:
  f fn(uint,uint,uint,uint) uint=probe
  g fn(uint,uint) uint=checked
@@ -67,6 +67,7 @@ main() uses io:
   return
  for i..65:
   x=if i==64: 0 else: 1<<i
+  assert(g(x,2)==128+(if x<2: 64 else: i - 1))
   print_u(f(x,i,17,0))
   print_u(f(0,i,19,x))
   print_u(f(x,i,23,x))
@@ -108,7 +109,7 @@ def main():
             check(args.qq.resolve(), runner, Path(folder), slot)
         check_ctz(args.qq.resolve(), runner, Path(folder))
     print("MIR, direct and C11 agree for register and stack record arguments")
-    print("MIR and direct agree for 260 trailing-zero results and exact division traps")
+    print("MIR and direct agree for 325 trailing-zero results and exact division traps")
 
 
 if __name__ == "__main__":

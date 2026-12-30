@@ -41,10 +41,11 @@ main() int uses io:
 """
 
 # Either operation may fail first. A shared div0 diagnostic loses the second line.
+# Using both results for b lets MIR share its check. The remainder must report line 3.
 DIVISION = """divide(a,b uint) uint:
  q=120/a
  r=35%b
- q+r
+ q+r+35/b
 main() int uses io:
  f fn(uint,uint) uint=divide
  print_u(f(arg(1).len,arg(2).len))
@@ -268,7 +269,8 @@ def main():
         ], imports=(("leaf.qq", CALLEE),))
         expect(caller_callee, [0, 2, 2], "caller-callee selection counts")
         division = check(qq, base, "division", DIVISION, runner, [
-            (("abcd", "xyz"), 32),
+            (("abcd", "xyz"), 43),
+            (("abc", "abcde"), 47),
             (("", "xyz"), "main.qq:2"),
             (("abcd", ""), "main.qq:3"),
             (("", ""), "main.qq:2"),

@@ -395,9 +395,12 @@ begin_frame_pub(g *XGen) uint uses alloc: _begin_frame(g)
 pkg patch_frame_pub(g *XGen, p uint) uses alloc: _patch_frame(g, p)
 finish_frame_pub(g *XGen, p uint) uses alloc mem { _finish_epilog(g); _patch_frame(g, p) }
 
-_frameless_fixes_ok(a *Asm,sf uint) bool:
- for i in sf..a.fixes.len:
-  if a.fixes[i].kind in FX_FN,FX_RT,FX_TRAP,FX_CHKSTK,FX_EXT,x64_ext_call.FX_ELF_EXT: return false
+_frameless_fixes_ok(a const *Asm,sf uint) bool:
+ for fx in a.fixes[sf..]:
+  if fx.kind in FX_FN,FX_RT,FX_CHKSTK,FX_EXT,x64_ext_call.FX_ELF_EXT: return false
+  if fx.kind!=FX_TRAP: continue
+  p=fx.off // Only near conditional jumps can enter a trap without a call frame.
+  if a.fn_raw_rbp||p<2||a.code[p-2]!=0x0f||(a.code[p-1]&0xf0)!=0x80: return false
  true
 
 _alloc_loc_slot(g *XGen, sz, al uint) uint:
