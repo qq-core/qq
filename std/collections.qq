@@ -111,8 +111,10 @@ Deque<T>.get(i uint) ?T:
  elif i>=_len: none else: _buf[(_head+i) & (_buf.len - 1)]
 /// Replace element `i` and drop any previous owner. An out of bounds index drops `v` and returns `false`.
 Deque<T>.set(i uint,v T) bool:
- if i>=_len: return false
- if T.has_close:
+ // A zero-sized value has no bytes to exchange. The incoming value drops on return.
+ if T.size==0: return i<_len
+ elif i>=_len: return false
+ elif T.has_close:
   slot=_buf.ring_slot((_head+i)&(_buf.cap-1))
   _old=slot.take_live()
   slot.write(v)
