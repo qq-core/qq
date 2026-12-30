@@ -98,6 +98,8 @@ def main():
     parser.add_argument("--focus", default="", help="name, symbol or source substring")
     parser.add_argument("--json", action="store_true", help="print the compact ranked report as JSON")
     parser.add_argument("--save", type=Path, help="write the full capture to a new file")
+    parser.add_argument("--require-sample-uuid", action="store_true",
+                        help="require macOS sample to confirm the executable UUID in every capture")
     parser.add_argument("--report", type=Path, help="read a full capture without executing a program")
     parser.add_argument("--compare", nargs=2, type=Path, metavar=("BEFORE", "AFTER"), help="compare two full captures")
     parser.add_argument("--folded", type=Path, help="export matching stacks to a new file")
@@ -115,9 +117,30 @@ def main():
     outputs = [p for p in (args.save, args.folded) if p]
     if any(p.exists() or not p.parent.is_dir() for p in outputs) or len({p.resolve() for p in outputs}) < len(outputs):
         parser.error("outputs require distinct new paths in existing directories")
+    if args.require_sample_uuid and args.program and (
+            sys.platform != "darwin" or args.allocations or getattr(args, "live", False)):
+        parser.error("--require-sample-uuid requires macOS process sampling")
+
+    def check_uuid(data, side):
+        if not args.require_sample_uuid:
+            return
+        if data["method"] != "macos.sample":
+            raise ValueError("--require-sample-uuid requires macos.sample captures")
+        if data["sample_uuid_verified"] is not True:
+            if args.json:
+                error = dict(error="missing_sample_uuid", input=side)
+                parser.exit(1, json.dumps(error, separators=(",", ":")) + "\n")
+            raise ValueError(f"{side} lacks a sampler-verified executable UUID")
+
     try:
         if args.compare:
-            result = compare.compare(*map(_load, args.compare), args.top, args.focus)
+            before, after = map(_load, args.compare)
+            result = compare.compare(before, after, args.top, args.focus)
+            check_uuid(before, "before")
+            check_uuid(after, "after")
+            if result["method"] == "macos.sample":
+                result["sample_uuid_verified"] = dict(before=before["sample_uuid_verified"],
+                                                      after=after["sample_uuid_verified"])
         else:
             if args.report:
                 data = _load(args.report)
@@ -126,12 +149,14 @@ def main():
                 with tempfile.TemporaryDirectory(prefix="qq-profile-") as root:
                     data = profile(args, Path(root))
             if data["method"] in events.ALLOCATION_METHODS:
+                check_uuid(data, "report")
                 if args.folded:
                     raise ValueError("--folded requires sampled stacks")
                 events.validate(data)
                 result = events.rank(data, args.top, args.focus)
             else:
                 build.validate(data)
+                check_uuid(data, "report" if args.report else "capture")
                 result = report.rank(data, args.top, args.focus, args.folded)
             if args.save:
                 save(args.save, data)

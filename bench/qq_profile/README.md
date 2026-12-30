@@ -70,6 +70,18 @@ This separate build counts emitted function entries and direct allocation and re
 
 The Python 3.9+ driver uses the same capture format. Put flags before the source and program arguments immediately after it. Set `--qq PATH` or `QQ_BIN` to override `bin/qq`.
 
+On macOS, `image_uuid` identifies the executable. If the sampler omitted its image list,
+ordinary reports show `"sample_uuid_verified":false`. Comparisons show this flag for `before` and `after`.
+To require a match for each executable during capture, replay or comparison, add `--require-sample-uuid`.
+
+```sh
+python3 -B bench/qq_profile/run.py --report run.json --require-sample-uuid --json
+```
+
+An unverified sample exits 1 before writing saved or folded output. With `--json` the driver writes
+`{"error":"missing_sample_uuid","input":"report"}` to stderr. The input can also be `capture`, `before` or `after`.
+Replay checks the recorded flag and cannot authenticate an edited file.
+
 ```sh
 python3 -B bench/qq_profile/run.py --save "$out/other.json" "$src" "$out/input"
 python3 -B bench/qq_profile/run.py --report "$out/other.json" --top 4 --json

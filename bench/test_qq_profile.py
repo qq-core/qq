@@ -300,6 +300,36 @@ Total number in stack
             with self.subTest(field=key), self.assertRaises(ValueError):
                 build.validate(dict(self.data, map_builds=maps))
 
+    def test_sample_uuid_policy(self):
+        verified = self.folded.with_name("verified.json")
+        missing = self.folded.with_name("missing.json")
+        verified.write_text(json.dumps(self.data))
+        missing.write_text(json.dumps(dict(self.data, sample_uuid_verified=False)))
+        command = [sys.executable, "-B", Path(__file__).parent / "qq_profile/run.py",
+                   "--qq", "missing", "--json"]
+
+        def replay(*flags):
+            return json.loads(subprocess.check_output([*command, *flags]))
+
+        strict = "--require-sample-uuid"
+        self.assertIs(replay("--report", missing)["sample_uuid_verified"], False)
+        self.assertIs(replay(strict, "--report", verified)["sample_uuid_verified"], True)
+        self.assertEqual(replay("--compare", missing, verified)["sample_uuid_verified"],
+                         {"before": False, "after": True})
+        for side, flags in (("report", ["--report", missing, "--folded", self.folded]),
+                            ("before", ["--compare", missing, verified]),
+                            ("after", ["--compare", verified, missing])):
+            with self.subTest(side=side):
+                result = subprocess.run([*command, strict, *flags], capture_output=True)
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                self.assertEqual(json.loads(result.stderr), {"error": "missing_sample_uuid", "input": side})
+                self.assertFalse(self.folded.exists())
+        other = self.folded.with_name("other.json")
+        other.write_text(json.dumps(dict(self.data, image_uuid="62626262-6262-6262-6262-626262626262",
+                                        build=dict(self.data["build"], artifact_sha256="7" * 64))))
+        self.assertEqual(replay(strict, "--compare", verified, other)["sample_uuid_verified"],
+                         {"before": True, "after": True})
+
     def test_replay_cli(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "sample.json"
