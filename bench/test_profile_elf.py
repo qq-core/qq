@@ -343,11 +343,8 @@ def check_runtime_frames(exe, rows, target):
 
     for name in ("__qq_rt_clock_ms", "__qq_rt_clock_ns"):
         states = unwind_rows(name)
-        # The x86-64 nanosecond clock restores SP on both sides of its error branch.
         if target == "x86_64-linux":
             expected = ["rsp+8", "rsp+24", "rsp+8"]
-            if name == "__qq_rt_clock_ns":
-                expected.extend(["rsp+24", "rsp+8"])
             if any(s[-1] != "c-8" for s in states):
                 raise AssertionError(states)
         else:
@@ -355,6 +352,11 @@ def check_runtime_frames(exe, rows, target):
             if any(s[-1] != "s" for s in states):
                 raise AssertionError(states)
         if [s[1] for s in states] != expected:
+            raise AssertionError(states)
+        # Success and failure share the last return instruction with the stack restored.
+        row, = (r for r in rows if r[-1] == name)
+        end = int(row[1], 16) + int(row[2])
+        if int(states[-1][0], 16) != end - (1 if target == "x86_64-linux" else 4):
             raise AssertionError(states)
 
 

@@ -254,12 +254,11 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
   if a.symbols: heap.path(elf64.PATH_KIND,p,a.pos(),p)
   rpos[RT_PATH_KIND]=p
  if rt_bit(used, RT_RENAME): rpos[RT_RENAME] = _emit_rename(a, cstr_pos, free_pos)
- if rt_bit(used, RT_TCP_TIMED) || rt_bit(used, RT_POLL) || (a.need_signal && rt_bit(used, RT_TCP_ACCEPT)):
-  rpos[RT_CLOCK_NS]=_emit_clock_ns(a,false,&heap)
+ public_clock=rt_bit(used,RT_CLOCK_NS)
+ if public_clock||rt_bit(used,RT_TCP_TIMED)||rt_bit(used,RT_POLL)||(a.need_signal&&rt_bit(used,RT_TCP_ACCEPT)):
+  rpos[RT_CLOCK_NS]=_emit_clock_ns(a,public_clock,&heap)
  if rt_bit(used,RT_UNIX_MS): rpos[RT_UNIX_MS]=_emit_clock_ms(a,&heap)
  x64_linux_net.emit(a,used,&rpos,alloc_pos,free_pos,signal_off)
- // Public reads use zero on failure. Network deadlines keep the syscall error.
- if rt_bit(used,RT_CLOCK_NS): rpos[RT_CLOCK_NS]=_emit_clock_ns(a,true,&heap)
  if rt_bit(used, RT_GETPID): rpos[RT_GETPID] = _leaf_sys(a, _SYS_GETPID)
  if rt_bit(used, RT_SLEEP_NS): rpos[RT_SLEEP_NS] = _emit_sleep_ns(a)
  if rt_bit(used, RT_PUTS) || rt_bit(used, RT_EPUTS):
@@ -359,23 +358,29 @@ _emit_file_size(a *Asm) uint:
  a.patch_here(je); a.patch_here(jnr); a.mov_ri64(RAX, U64_MAX); a.add_i(RSP, 144); a.ret_()
  p
 
-_emit_clock_ns(a *Asm,zero_on_error bool,frames *x64_heap_frames.Heap) uint uses alloc:
+// RAX keeps the syscall error. RCX returns zero on failure so poll can keep its timeout in RDX.
+_emit_clock_ns(a *Asm,public_clock bool,frames *x64_heap_frames.Heap) uint uses alloc:
  p=a.pos()
  a.sub_i(RSP,16)
  saved=a.pos()
  a.mov_ri64(RDI,1);a.mov_rr(RSI,RSP)
- sys(a, _SYS_CLOCK_GETTIME); a.test_(RAX,RAX); err=a.jcc_rel32(CC_NE)
- a.load(RAX, RSP, 0, 8); a.imul_i(RAX, RAX, 1000000000)
- a.load(RCX, RSP, 8, 8); a.add(RAX, RCX)
- early=0
- if zero_on_error {a.add_i(RSP,16);early=a.pos();a.ret_()}
- cold=a.pos()
- a.patch_here(err);if zero_on_error: a.xor32(RAX,RAX)
- a.add_i(RSP,16)
+ sys(a,_SYS_CLOCK_GETTIME);a.xor32(RCX,RCX)
+ a.test_(RAX,RAX);failed=a.jcc_rel32(CC_NE)
+ a.load(RAX,RSP,0,8)
+ a.mov_ri64(RDI,clock_rt.NS_MAX_SECONDS)
+ a.cmp(RAX,RDI)
+ seconds=a.jcc_rel32(CC_A)
+ a.load(RSI,RSP,8,8);a.cmp_i(RSI,1_000_000_000);nanos=a.jcc_rel32(CC_AE)
+ a.imul_i(RAX,RAX,1_000_000_000);a.add(RAX,RSI);overflow=a.jcc_rel32(CC_B)
+ a.mov_rr(RCX,RAX);done=a.jmp_rel32()
+ a.patch_here(seconds)
+ a.patch_here(nanos)
+ a.patch_here(overflow)
+ a.or_i(RAX,-1)
+ a.patch_here(failed);a.patch_here(done);a.add_i(RSP,16)
  restored=a.pos()
  a.ret_()
- if a.symbols:
-  frames.clock(if zero_on_error: elf64.CLOCK_NS else: elf64.DEADLINE,p,a.pos(),saved,restored,early,cold)
+ if a.symbols: frames.clock(if public_clock: elf64.CLOCK_NS else: elf64.DEADLINE,p,a.pos(),saved,restored)
  p
 
 _emit_clock_ms(a *Asm,frames *x64_heap_frames.Heap) uint uses alloc:
@@ -393,7 +398,7 @@ _emit_clock_ms(a *Asm,frames *x64_heap_frames.Heap) uint uses alloc:
  a.patch_here(ok);a.add_i(RSP,16)
  restored=a.pos()
  a.ret_()
- if a.symbols: frames.clock(elf64.CLOCK_MS,p,a.pos(),saved,restored,0,0)
+ if a.symbols: frames.clock(elf64.CLOCK_MS,p,a.pos(),saved,restored)
  p
 
 _emit_sys_random(a *Asm) uint:

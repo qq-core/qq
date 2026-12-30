@@ -124,7 +124,8 @@ _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
   rt = if bid == BI_ALLOC: RT_ALLOC elif bid == BI_FREE: RT_FREE elif bid == BI_EXIT: RT_EXIT elif bid == BI_SLEEP_NS: RT_SLEEP_NS elif bid == BI_PRINT_U: RT_PRINT_U elif bid == BI_PRINT_I: RT_PRINT_I elif bid == BI_CLOSE_FD: RT_CLOSE_FD else: RT_FILE_SIZE
   _rt1(g, ex, to, rt); return
  if bid == BI_REALLOC { ps = _ev_slot(g, ex, 0, NO); _ev(g, ex, 1, T_U64); g.a.mv(A1, A0); ld_w_fp(g, A0, ps); call_rt(g, RT_REALLOC); return }
- if bid in BI_ARGS_LEN,BI_GETPID,BI_CLOCK_NS { call_rt(g, if bid == BI_ARGS_LEN: RT_ARGS_LEN elif bid == BI_GETPID: RT_GETPID else: RT_CLOCK_NS); return }
+ if bid in BI_ARGS_LEN,BI_GETPID {call_rt(g,if bid==BI_ARGS_LEN: RT_ARGS_LEN else: RT_GETPID);return}
+ if bid==BI_CLOCK_NS {call_rt(g,RT_CLOCK_NS);g.a.mv(A0,A1);return}
  if bid == BI_CLOCK_MS { _rt1(g, ex, T_BOOL, RT_UNIX_MS); return }
  if bid == BI_UNIX_MS { g.a.li(A0, 0); call_rt(g, RT_UNIX_MS); g.a.srai(T0, A0, 63); g.a.or_(A0, A0, T0); return }
  if bid == BI_HASH_SEED { if g.is_raw { call_trap(g, 0x22); return }; call_rt(g, RT_HASH_SEED); return }

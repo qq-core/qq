@@ -136,9 +136,9 @@ emit_ext(a *Asm,used uint,need_fs_at,need_cv_wait_timeout bool,cstr_pos,trap_pos
  timed=_has(used,RT_TCP_TIMED)
  gate=if _has(used,RT_TCP_ACCEPT): state else: ast.NO
  if timed||_has(used,RT_FD_NB): rpos[RT_FD_NB]=_emit_fd_set_nonblock(a,imps,gate)
- wait=if timed || _has(used,RT_POLL): _emit_wait(a,imps) else: 0
+ wait=if timed||_has(used,RT_POLL): _emit_wait(a,imps,rpos[RT_CLOCK_NS]) else: 0
  if timed:
-  dial=_emit_dial(a,imps,rpos[RT_FD_NB],wait)
+  dial=_emit_dial(a,imps,rpos[RT_FD_NB],wait,rpos[RT_CLOCK_NS])
   if _has(used,RT_TCP_CONN) { rpos[RT_TCP_CONN]=a.pos(); a.mov_reg(4,31) }
   rpos[RT_TCP_TIMED]=_emit_tcp_connect(a,imps,cstr_pos,dial)
  elif _has(used,RT_TCP_CONN): rpos[RT_TCP_CONN]=_emit_tcp_connect(a,imps,cstr_pos,0)
@@ -315,18 +315,19 @@ _emit_tcp_local_port(a *Asm, imps *Vec<str>) uint:
  _rest1(a, 48, 32)
  p
 
-// poll(p,n,ms,end). A pending connect supplies its existing deadline in X3.
-_emit_wait(a *Asm, imps *Vec<str>) uint:
- p=_save3(a,48,0)
+// X3 points to the initial clock sample for a pending connect, or is zero.
+// The clock returns matching registers for every valid unsigned sample.
+_emit_wait(a *Asm,imps *Vec<str>,clock uint) uint:
+ p=_save3(a,64,0) // [48]=original finite timeout in milliseconds
  a.mov_reg(19,0); a.mov_reg(20,1); a.mov_reg(21,2)
- a.mov_reg(22,3); pending=a.reserve()
+ pending=a.reserve()
  a.cmp_imm(21,0); finite=a.reserve()
  a.movn(21,0,0); infinite=a.reserve()
  a.patch_cc_here(finite,CC_GE)
  empty=a.reserve()
  a.mov_imm64(9,0x7fff_ffff); a.cmp(21,9); a.csel(21,9,21,CC_HI)
- a.movz(0,8,0); call_imp(a,imps,"_clock_gettime_nsec_np")
- a.mov_imm64(9,1_000_000); a.madd(22,21,9,0)
+ a.bl_pos(clock);a.cmp(0,1);start_fail=a.reserve()
+ a.mov_reg(22,0);a.str_uoff(21,SP,8,48)
  a.patch_cbz_here(empty,21); a.patch_b_here(infinite)
  retry=a.pos()
  a.mov_reg(0,19); a.mov_reg(1,20); a.mov_reg(2,21); call_imp(a,imps,"_poll")
@@ -334,23 +335,28 @@ _emit_wait(a *Asm, imps *Vec<str>) uint:
  cmp_eintr(a,imps); bad=a.reserve()
  a.cmp_imm(21,0); a.b_cc(CC_LT,(retry as int)-(a.pos() as int))
  zero=a.reserve()
- a.patch_cbnz_here(pending,22)
- a.movz(0,8,0); call_imp(a,imps,"_clock_gettime_nsec_np")
- a.cmp(0,22); expired=a.reserve()
- a.sub(9,22,0); a.sub_imm(9,9,1); a.mov_imm64(10,1_000_000)
- a.udiv(21,9,10); a.add_imm(21,21,1); a.b((retry as int)-(a.pos() as int))
- a.patch_cc_here(bad,CC_NE); a.movn(0,0,0); done=a.reserve()
- a.patch_cbz_here(zero,21); a.patch_cc_here(expired,CC_HS); a.mov_reg(0,31)
+ recalc=a.reserve()
+ a.patch_cbnz_here(pending,3);a.ldr_uoff(22,3,8,0);a.str_uoff(21,SP,8,48)
+ a.patch_b_here(recalc)
+ a.bl_pos(clock);a.cmp(0,1);retry_fail=a.reserve()
+ a.subs(9,0,22);backwards=a.reserve()
+ // Subtract whole elapsed milliseconds to round the remainder up.
+ a.mov_imm64(10,1_000_000);a.udiv(9,9,10)
+ a.ldr_uoff(21,SP,8,48);a.subs(21,21,9);expired=a.reserve()
+ a.b((retry as int)-(a.pos() as int))
+ a.patch_cc_here(start_fail,CC_NE);a.patch_cc_here(retry_fail,CC_NE);a.patch_cc_here(backwards,CC_LO)
+ a.patch_cc_here(bad,CC_NE);a.movn(0,0,0);done=a.reserve()
+ a.patch_cbz_here(zero,21);a.patch_cc_here(expired,CC_LS);a.mov_reg(0,31)
  a.patch_b_here(done); a.patch_tbz_here(ok,0,63)
- _rest3(a,48,0)
+ _rest3(a,64,0)
  p
 
 // X0 fd, X1 sockaddr_in, X2 milliseconds. The caller owns the descriptor on failure.
-_emit_dial(a *Asm, imps *Vec<str>, nb, wait uint) uint:
+_emit_dial(a *Asm,imps *Vec<str>,nb,wait,clock uint) uint:
  p=_save3(a,64,16)
  a.mov_reg(19,0); a.mov_reg(20,1); a.mov_reg(21,2)
- a.movz(0,8,0); call_imp(a,imps,"_clock_gettime_nsec_np")
- a.mov_imm64(9,1_000_000); a.madd(22,21,9,0)
+ a.bl_pos(clock);a.cmp(0,1);start_fail=a.reserve()
+ a.str_uoff(0,SP,8,8) // Reuse SO_ERROR scratch until poll returns.
  a.mov_reg(0,19); a.movz(1,1,0); a.bl_pos(nb); nb_fail=a.reserve()
  a.mov_reg(0,19); a.mov_reg(1,20); a.movz(2,16,0); call_imp(a,imps,"_connect")
  connected=a.reserve()
@@ -358,7 +364,11 @@ _emit_dial(a *Asm, imps *Vec<str>, nb, wait uint) uint:
  a.cmp_imm(0,36); failed=a.reserve() // EINPROGRESS
  a.patch_cc_here(interrupted,CC_EQ)
  a.str_uoff(19,SP,4,0); a.movz(9,4,0); a.str_uoff(9,SP,4,4) // POLLOUT
- a.mov_sp(0,SP); a.movz(1,1,0); a.mov_reg(2,21); a.mov_reg(3,22); a.bl_pos(wait)
+ a.mov_sp(0,SP)
+ a.movz(1,1,0)
+ a.mov_reg(2,21)
+ a.add_imm(3,SP,8)
+ a.bl_pos(wait)
  a.cmp_imm(0,0); timed_out=a.reserve()
  a.ldr_uoff(9,SP,2,6); not_ready=a.reserve()
  a.mov_imm64(9,0xffff_ffff_0000_0004); a.str_uoff(9,SP,8,8) // length 4, SO_ERROR unset
@@ -368,7 +378,7 @@ _emit_dial(a *Asm, imps *Vec<str>, nb, wait uint) uint:
  a.ldr_uoff(9,SP,8,8); a.cmp_imm(9,4); err=a.reserve()
  a.patch_cbz_w_here(connected,0)
  a.mov_reg(0,19); a.mov_reg(1,31); a.bl_pos(nb); done=a.reserve()
- a.patch_cbnz_here(nb_fail,0); a.patch_cc_here(failed,CC_NE)
+ a.patch_cc_here(start_fail,CC_NE);a.patch_cbnz_here(nb_fail,0);a.patch_cc_here(failed,CC_NE)
  a.patch_cc_here(timed_out,CC_LE); a.patch_tbz_here(not_ready,9,2)
  a.patch_cc_here(probe_fail,CC_NE); a.patch_cc_here(err,CC_NE)
  a.movn(0,0,0); a.patch_b_here(done)

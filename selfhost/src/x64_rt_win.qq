@@ -305,19 +305,28 @@ _emit_print_f(a *Asm, imps *Vec<str>, fmt_f uint) uint:
  a.lea(RBX, RSP, 48); a.mov_rr(RSI, RAX); a.mov_ri64(RCX, 0xfffffffffffffff5); k32(a, imps, "GetStdHandle")
  a.mov_rr(R10, RAX); write_file(a, imps, R10, RBX, RSI); epilog(a, 2, RBX, RSI, 0); p
 
+// As on Linux, RAX keeps a negative error and RCX returns zero for clock_ns.
 _emit_clock_ns(a *Asm, imps *Vec<str>) uint:
  p = prolog(a, 0, 0, 0, 0, 48)
- a.mov_ri64(RAX, 0); a.store(RSP, 32, RAX, 8); a.store(RSP, 40, RAX, 8)
  a.lea(RCX, RSP, 32); k32(a, imps, "QueryPerformanceCounter")
+ a.test32_i(RAX,0xffffffff);count=a.jcc_rel32(CC_E)
  a.lea(RCX, RSP, 40); k32(a, imps, "QueryPerformanceFrequency")
- a.load(R8, RSP, 40, 8); a.test_(R8, R8); jz = a.jcc_rel32(CC_LE)
- a.load(RAX, RSP, 32, 8); a.mov_ri64(RDX, 0); a.div(R8)
- a.imul_i(RCX, RAX, 1000000000)
- a.mov_rr(RAX, RDX); a.mov_ri64(R9, 1000000000); a.mul(R9); a.div(R8)
- a.add(RAX, RCX); jd = a.jmp_rel32()
- a.patch_here(jz); a.mov_ri64(RAX, 0)
- a.patch_here(jd); epilog(a, 0, 0, 0, 0)
- p
+ a.test32_i(RAX,0xffffffff);rate=a.jcc_rel32(CC_E)
+ a.load(R8,RSP,40,8);a.test_(R8,R8);invalid=a.jcc_rel32(CC_LE)
+ a.load(RAX,RSP,32,8);a.test_(RAX,RAX);negative=a.jcc_rel32(CC_S)
+ // Scale in 128 bits. DIV would overflow if the high word reached the divisor.
+ a.mov_ri64(R9,1_000_000_000)
+ a.mul(R9)
+ a.cmp(RDX,R8)
+ overflow=a.jcc_rel32(CC_AE)
+ a.div(R8);a.mov_rr(RCX,RAX);done=a.jmp_rel32()
+ a.patch_here(count)
+ a.patch_here(rate)
+ a.patch_here(invalid)
+ a.patch_here(negative)
+ a.patch_here(overflow)
+ a.mov_ri64(RAX,U64_MAX);a.xor32(RCX,RCX)
+ a.patch_here(done);epilog(a,0,0,0,0);p
 
 _emit_clock_ms(a *Asm, imps *Vec<str>) uint:
  p = prolog(a, 0, 0, 0, 0, 48)

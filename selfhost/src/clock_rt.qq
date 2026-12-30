@@ -1,6 +1,7 @@
 /// Shared bounds for signed clock readings. The first and last whole seconds
 /// only fit in part. A sign change after adding the fractional part means overflow.
 pkg const FAILURE = 0x8000_0000_0000_0000
+pkg const NS_MAX_SECONDS=0xffff_ffff_ffff_ffff/1_000_000_000
 pkg const LAST_SEC = 0x7fff_ffff_ffff_ffff / 1000
 pkg const LINUX_BOOTTIME = 7
 

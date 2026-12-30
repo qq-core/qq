@@ -31,13 +31,9 @@ pkg Heap.path(name str,start,end,frame uint) uses alloc:
  _step(end,ast.NO)
 
 // Clock functions follow the path helpers in the same ordered row table.
-// The public nanosecond clock has a second epilogue for syscall failures.
-pkg Heap.clock(name str,start,end,saved,restored,early,cold uint) uses alloc:
+pkg Heap.clock(name str,start,end,saved,restored uint) uses alloc:
  _begin(name,start,end)
  _step(saved,16)
- if early!=0:
-  _step(early,0)
-  _step(cold,16)
  _step(restored,0)
  _step(end,ast.NO)
 

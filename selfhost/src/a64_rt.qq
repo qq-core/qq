@@ -70,6 +70,18 @@ cmp_eintr(a *Asm,imps *Vec<str>) uses alloc:
  call_imp(a,imps,"___error")
  a.ldr_uoff(0,0,4,0);a.cmp_imm(0,4)
 
+// X0 keeps the negative error. X1 returns zero on failure for clock_ns.
+emit_clock_ns_result(a *Asm,off int) uses alloc:
+ a.mov_reg(1,31);failed=a.reserve()
+ a.ldp_off(0,1,SP,off)
+ a.mov_imm64(2,clock_rt.NS_MAX_SECONDS);a.cmp(0,2);seconds=a.reserve()
+ a.mov_imm64(2,1_000_000_000);a.cmp(1,2);nanos=a.reserve()
+ a.madd(0,0,2,1);a.cmp(0,1);overflow=a.reserve()
+ a.mov_reg(1,0);done=a.reserve()
+ a.patch_cc_here(seconds,CC_HI);a.patch_cc_here(nanos,CC_HS);a.patch_cc_here(overflow,CC_LO)
+ a.movn(0,0,0);a.mov_reg(1,31)
+ a.patch_cbnz_here(failed,0);a.patch_b_here(done)
+
 emit_clock_ms_result(a *Asm,off int) uses alloc:
  a.cmp32(0,31);failed=a.reserve()
  a.ldp_off(0,1,SP,off)
@@ -128,11 +140,13 @@ emit_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need_cap,n
   rpos[RT_ARGS_LEN]=p
  if _bit(used,RT_ARG): rpos[RT_ARG]=_emit_arg(a,imps,argc_off)
  if _bit(used,RT_GETENV): rpos[RT_GETENV]=_emit_getenv(a,imps,cstr_pos)
- if _bit(used,RT_CLOCK_NS):
-  p=a.pos()
-  a.movz(X0,8,0)
-  _tail_imp(a,imps,"_clock_gettime_nsec_np")
-  rpos[RT_CLOCK_NS]=p
+ if _bit(used,RT_CLOCK_NS)||_bit(used,RT_TCP_TIMED)||_bit(used,RT_POLL):
+  rpos[RT_CLOCK_NS]=a.pos()
+  a.stp_pre(FP,LR,SP,-32)
+  a.movz(0,8,0);a.add_imm(1,SP,16) // CLOCK_UPTIME_RAW
+  call_imp(a,imps,"_clock_gettime");a.sxtw(0,0)
+  emit_clock_ns_result(a,16)
+  a.ldp_post(FP,LR,SP,32);a.ret()
  if _bit(used,RT_UNIX_MS):
   rpos[RT_UNIX_MS]=a.pos()
   a.stp_pre(FP,LR,SP,-32)

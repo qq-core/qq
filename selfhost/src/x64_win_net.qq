@@ -127,20 +127,22 @@ _resolve(a *Asm, ws *Vec<str>):
  a.patch_here(j_empty); a.patch_here(j_fail)
 
 // Reuse resolver scratch after freeaddrinfo. RBX holds the raw SOCKET and
-// RSI holds the start time across Winsock calls, or zero for a blocking dial.
+// RSI holds the start time across Winsock calls. A timed dial can start at zero.
+// The clock returns matching registers for every valid unsigned sample.
 _set_mode(a *Asm, ws *Vec<str>, on uint):
  a.mov_rr(RCX, RBX); a.mov_ri64(RAX, on); a.store(RSP, 48, RAX, 4)
  fionbio(a, ws, 48)
 
 _finish_connect(a *Asm, ws *Vec<str>, clock_pos uint):
- a.test_(RSI, RSI); blocking = a.jcc_rel32(CC_E)
+ a.load(RCX,RSP,104,4);a.test_(RCX,RCX);blocking=a.jcc_rel32(CC_E)
  a.test32_i(RAX, 0xffffffff); ready = a.jcc_rel32(CC_E)
  call_ws(a, ws, "WSAGetLastError"); a.movsx32(RAX, RAX)
  a.cmp_i(RAX, 10035); pending = a.jcc_rel32(CC_E) // WSAEWOULDBLOCK
  bad = a.pos(); a.mov_ri64(RAX, U64_MAX); done = a.jmp_rel32()
  a.patch_here(pending)
  // Subtract whole elapsed milliseconds so a fractional remainder rounds up.
- a.call_pos(clock_pos); a.sub(RAX, RSI); a.jcc_pos(CC_B, bad)
+ a.call_pos(clock_pos);a.cmp(RAX,RCX);a.jcc_pos(CC_NE,bad)
+ a.sub(RAX,RSI);a.jcc_pos(CC_B,bad)
  a.xor32(RDX, RDX); a.mov_ri64(RCX, 1000000); a.div(RCX)
  a.load(R8, RSP, 104, 4); a.sub(R8, RAX); a.jcc_pos(CC_BE, bad)
  a.store(RSP, 48, RBX, 8); a.mov_ri64(RAX, 0x10); a.store(RSP, 56, RAX, 8) // POLLWRNORM
@@ -186,7 +188,10 @@ _open(a *Asm, ws *Vec<str>, path_pos, free_pos uint, listen bool, clock_pos uint
  j_mode = 0; j_clock = 0
  if timed:
   a.load(RSI, RSP, 104, 4); a.test_(RSI, RSI); plain = a.jcc_rel32(CC_E)
-  a.call_pos(clock_pos); a.mov_rr(RSI, RAX); a.test_(RSI, RSI); j_clock = a.jcc_rel32(CC_E)
+  a.call_pos(clock_pos)
+  a.cmp(RAX,RCX)
+  j_clock=a.jcc_rel32(CC_NE)
+  a.mov_rr(RSI,RAX)
   _set_mode(a, ws, 1); a.test32_i(RAX, 0xffffffff); j_mode = a.jcc_rel32(CC_NE)
   a.patch_here(plain)
  a.mov_rr(RCX, RBX); a.lea(RDX, RSP, 32); a.mov_ri64(R8, 16)
