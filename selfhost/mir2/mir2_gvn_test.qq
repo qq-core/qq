@@ -1,0 +1,43 @@
+import ir.*
+import types.*
+import signatures
+import mir2_opt_test: check,run
+
+// Both paths carry a value computed in the entry block through the join.
+// In the second graph one path instead carries a different expression.
+_diamond(change bool) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,U64,BOOL])
+ product=m.add(Inst{op=MUL ty=U64 x=1 y=0})
+ other=m.add(Inst{op=SUB ty=U64 x=1 y=0})
+ yes=m.edge(1,[0,1,product])
+ no=m.edge(2,[0,1,if change: other else: product])
+ m.finish(entry,Term{kind=BRANCH value=2 =yes =no})
+ for _ in 0..2:
+  p=m.code.len
+  arm=m.start([U64,U64,U64])
+  link=m.edge(3,[p+1,p,p+2,p+2])
+  m.finish(arm,Term{kind=JUMP yes=link})
+ q=m.code.len
+ join=m.start([U64,U64,U64,U64])
+ x=m.add(Inst{op=MUL ty=U64 x=q+1 y=q})
+ y=m.add(Inst{op=MUL ty=U64 x=q y=q+1})
+ a=m.add(Inst{op=ADD ty=U64 x=x y=q+2})
+ b=m.add(Inst{op=ADD ty=U64 x=y y=q+3})
+ sum=m.add(Inst{op=ADD ty=U64 x=a y=b})
+ m.finish(join,Term{kind=RET value=sum})
+ m
+
+test "a translated product crosses a diamond only when both arms agree":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,BOOL],U64)
+ for change in [false,true]:
+  use m=_diamond(change)
+  use original=_diamond(change)
+  check(&m,&table)
+  join=m.blocks[3]
+  assert(join.params==(if change: 3 else: 1))
+  assert(join.end-join.first-join.params==(if change: 3 else: 2))
+  for x in [0,7,~0]:
+   for side in [0,1]:
+    assert(run(&m,[x,13,side])==run(&original,[x,13,side]))

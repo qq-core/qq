@@ -1,0 +1,85 @@
+/// Value numbers describe equal computations. An actual replacement must
+/// also be available in the current closed block.
+import ir.*
+import mir2_flow: Flow
+import std/vec
+
+pkg struct Numbers:
+ name,local Vec<uint>
+
+struct Key: op,ty byte,x,y uint
+
+_key(v Inst,name const []uint) Key:
+ if v.op==LIT: return Key{op=LIT ty=v.ty x=v.x}
+ x=name[v.x]
+ y=if v.op==INT_CAST: 0 else: name[v.y]
+ op=v.op
+ if (op in GT,GE)||(x>y&&(op in ADD,MUL,BIT_AND,BIT_OR,BIT_XOR,EQ,NE)):
+  if op==GT: op=LT
+  elif op==GE: op=LE
+  return Key{=op ty=v.ty x=y y=x}
+ Key{=op ty=v.ty =x =y}
+
+// Two parameters can agree on every edge without having one value
+// number across the join. Compare complete incoming columns in that case.
+_duplicate(m const *Mir,g const *Flow,name const []uint,b,id uint) uint:
+ offset=id-m.blocks[b].first
+ limit=offset
+ limit min=16
+ for k in 1..=limit:
+  equal=true
+  for link in g.predecessors(b):
+   p=link.edge.first+offset
+   left=m.args[p]
+   right=m.args[p-k]
+   if left!=right&&(g.rank[link.source]>=g.rank[b]||name[left]!=name[right]):
+    equal=false
+    break
+  if equal: return name[id-k]
+ id
+
+// A loop header cannot import the previous iteration's value numbers.
+// At a join all incoming edges must agree, including parallel branch arms.
+_input(m const *Mir,g const *Flow,name const []uint,b,id uint) uint:
+ result=id
+ for link in g.predecessors(b):
+  if g.rank[link.source]>=g.rank[b]: return _duplicate(m,g,name,b,id)
+  arg=m.args[link.edge.first+(id-m.blocks[b].first)]
+  if result==id: result=name[arg]
+  elif result!=name[arg]: return _duplicate(m,g,name,b,id)
+ result
+
+// A full probe budget simply misses an optimization. Hash equality alone
+// never identifies two expressions.
+_intern(m const *Mir,name const []uint,slots []uint,id uint) uint:
+ v=m.code[id]
+ if v.op in CALL,DIV,REM: return id
+ if v.op==INT_CAST&&v.ty==m.code[v.x].ty: return name[v.x]
+ k=_key(v,name)
+ h=((k.x*0x9e3779b1+k.y)*0x85ebca77+k.op)*257+k.ty
+ for i in 0..16:
+  slot=(h+i)%slots.len
+  entry=slots[slot]
+  if entry==0:
+   slots[slot]=id+1
+   return id
+  if k==_key(m.code[entry-1],name): return entry-1
+ id
+
+pkg number(m const *Mir,g const *Flow) Numbers uses alloc:
+ n=m.code.len
+ r=Numbers{name=vec.zeros<uint>(n) local=vec.zeros<uint>(n)}
+ use latest=vec.filled<uint>(n,n)
+ use slots=vec.zeros<uint>(2*n+1)
+ for block in g.order:
+  b=m.blocks[block]
+  for id in b.first..b.end:
+   key=if id<b.first+b.params: _input(m,g,r.name[..],block,id)
+   else: _intern(m,r.name[..],slots[..],id)
+   r.name[id]=key
+   prior=latest[key]
+   if prior>=b.first&&prior<id: r.local[id]=prior
+   else:
+    latest[key]=id
+    r.local[id]=id
+ r

@@ -1,0 +1,136 @@
+/// Move total integer expressions to a unique preheader. A value in closed
+/// SSA crosses a block boundary only via an explicit parallel transfer.
+import ir.*
+import mir2_flow: Flow,Link
+import mir2_rewrite: Writer,writer
+import std/vec
+
+struct Recipe: id uint,v Inst
+struct Route: setup Span,count,next,first uint
+struct Motion:
+ routes Vec<Route>
+ recipes Vec<Recipe>
+ tags Vec<byte>
+ origin,position Vec<uint>
+
+// Walk from the latch back to the header. Every intermediate block must
+// have one incoming edge. Side exits may leave anywhere along the path.
+_chain(g const *Flow,header,latch uint,path *Vec<uint>) bool uses alloc:
+ path.clear()
+ node=latch
+ while node!=header:
+  incoming=g.predecessors(node)
+  if incoming.len!=1||g.rank[incoming[0].source]>=g.rank[node]: return false
+  path.push(node)
+  node=incoming[0].source
+ path.push(header)
+ true
+
+Motion.forward(m const *Mir,g const *Flow,node uint):
+ link=g.links[g.incoming[node].first]
+ for i in 0..link.edge.count:
+  origin[m.blocks[node].first+i]=origin[m.args[link.edge.first+i]]
+
+// A parameter is invariant only if the latch returns that very parameter,
+// including through any permutations on the intermediate edges.
+Motion.seed(m const *Mir,g const *Flow,path const []uint,entry,back Edge):
+ head=m.blocks[entry.target]
+ for i in head.first..head.first+head.params: origin[i]=i
+ for k in 1..path.len: forward(m,g,path[path.len-1-k])
+ for i in 0..head.params:
+  id=head.first+i
+  origin[id]=if origin[m.args[back.first+i]]==id: m.args[entry.first+i] else: ~0
+
+Motion.plan(m const *Mir,g const *Flow,path const []uint,entry,back Link) uses alloc:
+ if m.blocks[entry.source].term.kind!=JUMP||routes[entry.source].count!=0: return
+ for node in path:
+  if routes[node].count!=0: return
+ seed(m,g,path,entry.edge,back.edge)
+ start=recipes.len
+ count=0
+ for k in 0..path.len:
+  node=path[path.len-1-k]
+  b=m.blocks[node]
+  if k!=0: forward(m,g,node)
+  for id in b.first+b.params..b.end:
+   v=m.code[id]
+   if v.op==LIT:
+    recipes.push(Recipe{=id =v})
+    origin[id]=id
+    continue
+   if !(v.op in ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR,INT_CAST): continue
+   if origin[v.x]==~0: continue
+   v.x=origin[v.x]
+   if v.op!=INT_CAST:
+    if origin[v.y]==~0: continue
+    v.y=origin[v.y]
+   // Limit new loop-carried values. The next pass prunes intermediates
+   // and any original parameters now needed only by the preheader.
+   if count>=4: continue
+   recipes.push(Recipe{=id =v})
+   origin[id]=id
+   tags.push(v.ty)
+   count++
+   position[id]=count
+ if count==0:
+  recipes.truncate(start)
+  return
+ header=entry.edge.target
+ routes[entry.source]=Route{setup=Span{first=start count=recipes.len-start} =count next=header}
+ next=header
+ for node in path:
+  routes[node]=Route{=count =next first=tags.len-count}
+  next=node
+
+Motion.discover(m const *Mir,g const *Flow) uses alloc:
+ use path=vec.new<uint>()
+ for header in g.order:
+  links=g.predecessors(header)
+  if links.len!=2: continue
+  first=if g.rank[links[0].source]<g.rank[header]: 0 else: 1
+  entry=links[first]
+  back=links[1-first]
+  if g.rank[entry.source]>=g.rank[header]||g.rank[back.source]<g.rank[header]: continue
+  if !_chain(g,header,back.source,&path): continue
+  plan(m,g,path[..],entry,back)
+
+_edge(m const *Mir,out *Mir,w *Writer,e Edge,route Route,extra const []uint) Edge uses alloc:
+ if route.count!=0&&route.next==e.target: return w.transfer(m,out,e,e.target,extra=extra)
+ w.transfer(m,out,e,e.target)
+
+Motion.rebuild(m const *Mir,out *Mir) uses alloc:
+ use w=writer(m,out)
+ use extra=vec.new<uint>()
+ for i,b in m.blocks:
+  route=routes[i]
+  extra.clear()
+  block=out.start([])
+  for id in b.first..b.first+b.params:
+   w.ids[id]=out.add(m.code[id])
+  out.blocks[block].params=b.params
+  if route.setup.count==0&&route.count!=0:
+   for k in 0..route.count:
+    extra.push(out.add(Inst{op=PARAM ty=tags[route.first+k]}))
+   out.blocks[block].params+=route.count
+  for id in b.first+b.params..b.end:
+   if position[id]!=0: w.ids[id]=extra[position[id]-1]
+   else:
+    value=w.emit(m,out,m.code[id])
+    w.ids[id]=value
+  for r in recipes[route.setup.first..route.setup.first+route.setup.count]:
+   value=w.emit(m,out,r.v)
+   w.ids[r.id]=value
+   if position[r.id]!=0: extra.push(value)
+  t=b.term
+  if t.kind in RET,BRANCH: t.value=w.ids[t.value]
+  if t.kind in JUMP,BRANCH: t.yes=_edge(m,out,&w,t.yes,route,extra[..])
+  if t.kind==BRANCH: t.no=_edge(m,out,&w,t.no,route,extra[..])
+  out.finish(block,t)
+
+pkg lift(m const *Mir,g const *Flow,out *Mir) bool uses alloc:
+ use motion=Motion{routes=vec.filled(m.blocks.len,Route{}) origin=vec.filled<uint>(m.code.len,~0)
+  position=vec.zeros<uint>(m.code.len)}
+ motion.discover(m,g)
+ if motion.recipes.len==0: return false
+ motion.rebuild(m,out)
+ true

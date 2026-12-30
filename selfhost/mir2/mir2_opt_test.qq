@@ -1,0 +1,105 @@
+/// Compare closed SSA execution before and after rewriting. Parallel copies
+/// stage all arguments before writing any destination parameter.
+import ir.*
+import types.*
+import verify
+import signatures: Signatures
+import mir2_opt
+import std/vec
+
+pkg struct Observed: value,calls,trap,line uint
+
+_binary(op byte,x,y uint) uint uses panic:
+ match op:
+  ADD: x+y
+  SUB: x-y
+  MUL: x*y
+  DIV: x/y
+  REM: x%y
+  BIT_AND: x&y
+  BIT_OR: x|y
+  BIT_XOR: x^y
+  SHL: x<<(y&63)
+  SHR: x>>(y&63)
+  EQ: (x==y) as uint
+  NE: (x!=y) as uint
+  LT: (x<y) as uint
+  LE: (x<=y) as uint
+  GT: (x>y) as uint
+  GE: (x>=y) as uint
+  _: trap()
+
+pkg run(m const *Mir,args const []uint) Observed uses alloc panic:
+ use values=vec.zeros<uint>(m.code.len)
+ use inputs=vec.from(args)
+ block=0
+ result=Observed{}
+ for _ in 0..512:
+  b=m.blocks[block]
+  assert(inputs.len==b.params)
+  for j,x in inputs: values[b.first+j]=x
+  for id in b.first+b.params..b.end:
+   v=m.code[id]
+   match v.op:
+    LIT: values[id]=v.x
+    CALL:
+     c=m.calls[v.x]
+     result.calls=result.calls*31+c.callee
+     for k in c.args.first..c.args.first+c.args.count:
+      result.calls=result.calls*31+values[m.args[k]]
+     values[id]=result.calls
+    INT_CAST:
+     src=m.code[v.x].ty
+     bits=values[v.x]
+     if signed(src)&&bits>=((1 as uint)<<(width(src)-1)): bits|=(~(0 as uint))<<(width(src)-1)
+     values[id]=if v.ty==BOOL: (bits!=0) as uint else: bits&((~(0 as uint))>>(64-width(v.ty)))
+    _:
+     x=values[v.x]
+     y=values[v.y]
+     if (v.op in LT,LE,GT,GE)&&signed(m.code[v.x].ty):
+      bias=(1 as uint)<<(width(m.code[v.x].ty)-1)
+      x^=bias
+      y^=bias
+     if (v.op in DIV,REM)&&y==0:
+      result.trap=TRAP_DIV_ZERO
+      result.line=v.loc.line
+      return result
+     values[id]=_binary(v.op,x,y)&((~(0 as uint))>>(64-width(v.ty)))
+  t=b.term
+  if t.kind==RET:
+   result.value=values[t.value]
+   return result
+  if t.kind==TRAP:
+   result.trap=t.value
+   result.line=t.loc.line
+   return result
+  edge=if t.kind==BRANCH&&values[t.value]==0: t.no else: t.yes
+  inputs.clear()
+  for k in edge.first..edge.first+edge.count: inputs.push(values[m.args[k]])
+  block=edge.target
+ trap()
+
+pkg check(m *Mir,table const *Signatures) uses alloc panic:
+ assert(verify.check_body(m,table,0)==none)
+ assert(mir2_opt.optimize(m,table,0))
+ assert(verify.check_body(m,table,0)==none)
+
+test "unused integer division remains between the original two effects":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64],U64)
+ table.define(1,[U64],U64)
+ use m=Mir{result=U64}
+ b=m.start([U64,U64])
+ _=m.add(Inst{op=ADD ty=U64 x=0 y=1})
+ a=m.call(1,U64,[0],SourceLoc{line=6 col=2})
+ _=m.add(Inst{op=DIV ty=U64 x=a y=1 loc=SourceLoc{line=7 col=2}})
+ c=m.call(1,U64,[0],SourceLoc{line=8 col=2})
+ m.finish(b,Term{kind=RET value=c})
+ good=run(&m,[7,1])
+ bad=run(&m,[7,0])
+ check(&m,&table)
+ assert(m.code.len==5&&m.calls.len==2)
+ assert(bad.line==7&&good.calls!=bad.calls)
+ assert(run(&m,[7,1])==good&&run(&m,[7,0])==bad)
+ m.calls[0].args.count=2
+ assert(!mir2_opt.optimize(&m,&table,0))

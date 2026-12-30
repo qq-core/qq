@@ -1,0 +1,141 @@
+/// Rebuild closed scalar SSA. Call arguments and parallel transfers can
+/// share spans in the input, so write new spans instead of patching them.
+import ir.*
+import mir2_flow: Flow
+import std/vec
+
+pkg struct Writer:
+ ids,args Vec<uint>
+
+pkg writer(m const *Mir,out *Mir) Writer uses alloc:
+ out.result=m.result
+ Writer{ids=vec.zeros<uint>(m.code.len)}
+
+pkg Writer.emit(m const *Mir,out *Mir,v Inst) uint uses alloc:
+ if v.op==CALL:
+  c=m.calls[v.x]
+  args.clear()
+  for i in c.args.first..c.args.first+c.args.count: args.push(ids[m.args[i]])
+  return out.call(c.callee,v.ty,args[..],v.loc)
+ inst=v
+ if !(v.op in LIT,PARAM):
+  inst.x=ids[v.x]
+  if v.op!=INT_CAST: inst.y=ids[v.y]
+ out.add(inst)
+
+pkg Writer.transfer(m const *Mir,out *Mir,e Edge,target uint,keep const []bool=[],extra const []uint=[]) Edge uses alloc:
+ args.clear()
+ base=m.blocks[e.target].first
+ for i in 0..e.count:
+  if keep.len==0||keep[base+i]: args.push(ids[m.args[e.first+i]])
+ args.extend_slice(extra)
+ out.edge(target,args[..])
+
+// Mark backwards from observable roots, including through block arguments.
+// A loop carrying a value only to itself must not keep the cycle alive.
+struct Mark:
+ alias const []uint
+ live Vec<bool>
+ pending Vec<uint>
+
+Mark.need(id uint) uses alloc:
+ k=alias[id]
+ if live[k]: return
+ live[k]=true
+ pending.push(k)
+
+Mark.visit(m const *Mir,g const *Flow,terms const []Term,blocks const []uint) uses alloc:
+ use owners=vec.zeros<uint>(m.code.len)
+ for i,b in m.blocks:
+  if blocks[i]==~0: continue
+  for id in b.first..b.first+b.params:
+   owners[id]=i
+   if i==0: need(id)
+  for id in b.first+b.params..b.end:
+   if m.code[id].op in CALL,DIV,REM: need(id)
+  if terms[i].kind in RET,BRANCH: need(terms[i].value)
+ while pending.pop() as id:
+  v=m.code[id]
+  match v.op:
+   PARAM:
+    block=owners[id]
+    offset=id-m.blocks[block].first
+    for link in g.predecessors(block):
+     if blocks[link.source]==~0: continue
+     if terms[link.source].kind==JUMP&&terms[link.source].yes!=link.edge: continue
+     need(m.args[link.edge.first+offset])
+   LIT: {}
+   CALL:
+    s=m.calls[v.x].args
+    for arg in m.args[s.first..s.first+s.count]: need(arg)
+   INT_CAST: need(v.x)
+   _:
+    need(v.x)
+    need(v.y)
+
+_reachable(m const *Mir,terms const []Term) Vec<uint> uses alloc:
+ blocks=vec.filled<uint>(terms.len,~0)
+ use work=vec.new<uint>()
+ blocks[0]=0
+ work.push(0)
+ while work.pop() as i:
+  t=terms[i]
+  for arm in 0..successor_count(t):
+   target=m.successor(t,arm).target
+   if blocks[target]==~0:
+    work.push(target)
+    blocks[target]=0
+ // Join consecutive blocks with a single surviving incoming jump.
+ // Keep the remaining layout stable, including the order of calls.
+ use incoming=vec.zeros<uint>(terms.len)
+ for i,t in terms:
+  if blocks[i]==~0: continue
+  for arm in 0..successor_count(t): incoming[m.successor(t,arm).target]++
+ prior=0
+ next=0
+ for i in 1..blocks.len:
+  if blocks[i]==~0: continue
+  t=terms[prior]
+  if incoming[i]!=1||t.kind!=JUMP||t.yes.target!=i: next++
+  blocks[i]=next
+  prior=i
+ blocks
+
+pkg prune(m const *Mir,g const *Flow,alias const []uint,terms const []Term,out *Mir) bool uses alloc:
+ use blocks=_reachable(m,terms)
+ use roots=Mark{=alias live=vec.zeros<bool>(m.code.len)}
+ roots.visit(m,g,terms,blocks[..])
+ changed=false
+ for i,b in m.blocks:
+  if terms[i].kind!=b.term.kind||blocks[i]!=i: changed=true
+ if !changed:
+  for keep in roots.live:
+   if !keep: changed=true
+ if !changed: return false
+ use w=writer(m,out)
+ prior=0
+ for i in 0..m.blocks.len:
+  b=m.blocks[i]
+  if blocks[i]==~0: continue
+  block=blocks[i]
+  join=block<out.blocks.len
+  if !join: _=out.start([])
+  for id in b.first..b.end:
+   if roots.live[id]:
+    if id<b.first+b.params:
+     if join:
+      arg=terms[prior].yes.first+(id-b.first)
+      w.ids[id]=w.ids[m.args[arg]]
+      continue
+     out.blocks[block].params++
+    value=w.emit(m,out,m.code[id])
+    w.ids[id]=value
+   elif alias[id]!=id: w.ids[id]=w.ids[alias[id]]
+  prior=i
+  t=terms[i]
+  if t.kind==JUMP&&blocks[t.yes.target]==block&&t.yes.target>i: continue
+  if t.kind in RET,BRANCH: t.value=w.ids[t.value]
+  if t.kind in BRANCH,JUMP: t.yes=w.transfer(m,out,t.yes,blocks[t.yes.target],roots.live[..])
+  if t.kind==BRANCH: t.no=w.transfer(m,out,t.no,blocks[t.no.target],roots.live[..])
+  out.finish(block,t)
+ true

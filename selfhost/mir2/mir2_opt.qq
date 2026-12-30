@@ -1,0 +1,34 @@
+/// Scalar passes between promotion and register allocation.
+import ir: Mir
+import signatures: Signatures
+import verify
+import mir2_flow
+import mir2_licm
+import mir2_gvn
+import mir2_bce
+import mir2_rewrite
+import std/mem
+
+_simplify(m const *Mir,g const *mir2_flow.Flow,out *Mir) bool uses alloc:
+ use numbers=mir2_gvn.number(m,g)
+ use terms=mir2_bce.branches(m,g,numbers.name[..])
+ mir2_rewrite.prune(m,g,numbers.local[..],terms[..],out)
+
+/// Check the original declaration first. Publish only a verified replacement.
+optimize(m *Mir,table const *Signatures,fid uint) bool uses alloc:
+ if verify.check_body(m,table,fid)!=none: return false
+ if !mir2_flow.supported(m): return true
+ use g=mir2_flow.analyze(m)
+ use lifted=Mir{}
+ use compact=Mir{}
+ if mir2_licm.lift(m,&g,&lifted):
+  if verify.check_body(&lifted,table,fid)!=none: return false
+  use updated=mir2_flow.analyze(&lifted)
+  if !_simplify(&lifted,&updated,&compact):
+   mem.swap(m,&lifted)
+   return true
+ elif !_simplify(m,&g,&compact): return true
+ if compact.blocks.len!=0:
+  if verify.check_body(&compact,table,fid)!=none: return false
+  mem.swap(m,&compact)
+ true

@@ -1,0 +1,49 @@
+import ir.*
+import types.*
+import signatures
+import mir2_opt_test: check,run
+
+// Header parameters (a,b,n,sum) reach the body as (n,b,sum,a).
+// Optionally swap the factors on the latch or divide inside the loop.
+_loop(swap,divide bool) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,U64,U64])
+ zero=m.add(Inst{op=LIT ty=U64})
+ start=m.edge(1,[0,1,2,zero])
+ m.finish(entry,Term{kind=JUMP yes=start})
+ h=m.code.len
+ head=m.start([U64,U64,U64,U64])
+ limit=m.add(Inst{op=LIT ty=U64})
+ more=m.add(Inst{op=NE ty=BOOL x=h+2 y=limit})
+ yes=m.edge(2,[h+2,h+1,h+3,h])
+ no=m.edge(3,[h+3])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=m.start([U64,U64,U64,U64])
+ scale=m.add(Inst{op=LIT ty=U64 x=17})
+ product=m.add(Inst{op=MUL ty=U64 x=p+3 y=scale})
+ bias=m.add(Inst{op=ADD ty=U64 x=product y=p+1})
+ value=if divide: m.add(Inst{op=DIV ty=U64 x=bias y=p+1 loc=SourceLoc{line=21 col=4}}) else: bias
+ sum=m.add(Inst{op=ADD ty=U64 x=p+2 y=value})
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ next=m.add(Inst{op=SUB ty=U64 x=p y=one})
+ back=if swap: m.edge(1,[p+1,p+3,next,sum]) else: m.edge(1,[p+3,p+1,next,sum])
+ m.finish(body,Term{kind=JUMP yes=back})
+ end=m.start([U64])
+ m.finish(end,Term{kind=RET value=m.blocks[end].first})
+ m
+
+test "the latch must preserve each factor and a zero trip cannot divide":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64],U64)
+ for swapped in [true,false]:
+  for divide in [true,false]:
+   use m=_loop(swapped,divide)
+   use original=_loop(swapped,divide)
+   check(&m,&table)
+   entry=m.blocks[0]
+   assert((m.code[entry.end-1].op==ADD)==!swapped)
+   if !swapped&&!divide: assert(m.blocks[1].params==3)
+   for n in [0,1,2,9]:
+    for y in [0,1,~0]:
+     assert(run(&m,[5,y,n])==run(&original,[5,y,n]))

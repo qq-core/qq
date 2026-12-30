@@ -1,0 +1,94 @@
+/// Predecessors and reverse postorder for a checked scalar body.
+import ir.*
+import types: integer_or_bool
+import std/vec
+
+pkg struct Link: source,arm uint,edge Edge
+pkg struct Flow:
+ incoming Vec<Span>
+ links Vec<Link>
+ order,rank Vec<uint>
+
+pkg Flow.predecessors(block uint) const []Link:
+ s=incoming[block]
+ links[s.first..s.first+s.count]
+
+// Keep addresses, descriptors and ownership operations outside word rewriting.
+// Integer division, remainder and calls are ordered roots, even when unused.
+pkg supported(m const *Mir) bool:
+ if m.slots.len!=0||m.fallible||m.result==0: return false
+ for b in m.blocks:
+  if !(b.term.kind in RET,JUMP,BRANCH,TRAP): return false
+ for v in m.code:
+  if !integer_or_bool(v.ty): return false
+  match v.op:
+   PARAM,LIT,ADD,SUB,MUL,DIV,REM,INT_CAST,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR: {}
+   CALL:
+    c=m.calls[v.x]
+    if c.borrows.count!=0||c.borrow_fact!=none: return false
+   _: return false
+ true
+
+struct Visit: block,arm uint
+
+pkg analyze(m const *Mir) Flow uses alloc:
+ n=m.blocks.len
+ g=Flow{incoming=vec.filled(n,Span{}) rank=vec.filled<uint>(n,n) order=vec.zeros<uint>(n)}
+ total=0
+ for b in m.blocks:
+  for arm in 0..successor_count(b.term):
+   g.incoming[m.successor(b.term,arm).target].count++
+   total++
+ g.links=vec.filled(total,Link{})
+ for i in 0..n:
+  total-=g.incoming[i].count
+  g.incoming[i].first=total
+  g.incoming[i].count=0
+ for source,b in m.blocks:
+  for arm in 0..successor_count(b.term):
+   edge=m.successor(b.term,arm)
+   s=g.incoming[edge.target]
+   g.links[s.first+s.count]=Link{=source =arm =edge}
+   g.incoming[edge.target].count++
+ use stack=vec.with_cap<Visit>(n)
+ stack.push(Visit{})
+ g.rank[0]=0
+ cursor=n
+ while stack.len!=0:
+  i=stack.len-1
+  v=stack[i]
+  t=m.blocks[v.block].term
+  if v.arm==successor_count(t):
+   cursor--
+   g.order[cursor]=v.block
+   g.rank[v.block]=cursor
+   stack.truncate(i)
+  else:
+   stack[i].arm++
+   target=m.successor(t,v.arm).target
+   if g.rank[target]==n:
+    g.rank[target]=0
+    stack.push(Visit{block=target})
+ g
+
+// Each link in the dominator tree goes to an earlier reverse postorder rank.
+pkg Flow.dominators() Vec<uint> uses alloc:
+ n=order.len
+ dom=vec.filled<uint>(n,n)
+ dom[0]=0
+ changed=true
+ while changed:
+  changed=false
+  for b in order[1..]:
+   parent=n
+   for link in predecessors(b):
+    other=link.source
+    if dom[other]==n: continue
+    if parent==n: parent=other
+    while parent!=other:
+     if rank[parent]>rank[other]: parent=dom[parent]
+     else: other=dom[other]
+   if parent!=dom[b]:
+    dom[b]=parent
+    changed=true
+ dom

@@ -1,0 +1,83 @@
+import ir.*
+import types.*
+import signatures
+import mir2_opt_test: check,run
+
+_guard() Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,U64])
+ lower=m.add(Inst{op=LT ty=BOOL x=0 y=1})
+ yes=m.edge(1,[1,0])
+ no=m.edge(3,[])
+ m.finish(entry,Term{kind=BRANCH value=lower =yes =no})
+ a=m.code.len
+ again=m.start([U64,U64])
+ test_id=m.add(Inst{op=LE ty=BOOL x=a y=a+1})
+ rejected=m.edge(4,[])
+ done=m.edge(2,[a+1])
+ m.finish(again,Term{kind=BRANCH value=test_id yes=rejected no=done})
+ success=m.start([U64])
+ m.finish(success,Term{kind=RET value=m.blocks[success].first})
+ for line in [3,7]:
+  bad=m.start([])
+  m.finish(bad,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{=line col=1}})
+ m
+
+test "a strict bound discharges the inverse test without dropping the first trap":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64],U64)
+ use m=_guard()
+ use original=_guard()
+ check(&m,&table)
+ assert(m.blocks.len==3&&m.blocks[1].term.kind==RET)
+ for x in [0,1,2,~0]:
+  for y in [0,1,2,~0]:
+   assert(run(&m,[x,y])==run(&original,[x,y]))
+
+test "a guard that rejoins its other arm establishes no unsigned or zero fact":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64],U64)
+ use m=_guard()
+ // Both outcomes send the same values. The first failure block is
+ // now a forwarder so all blocks stay reachable.
+ path=m.edge(3,[1,0])
+ m.blocks[0].term.no=path
+ m.blocks[3].params=2
+ m.blocks[3].end+=2
+ m.blocks[4].first+=2
+ m.blocks[4].end+=2
+ p=m.code.len
+ for _ in 0..2: m.code.push(Inst{op=PARAM ty=U64})
+ resume=m.edge(1,[p,p+1])
+ m.finish(3,Term{kind=JUMP yes=resume})
+ check(&m,&table)
+ assert(m.blocks[1].term.kind==BRANCH)
+ assert(run(&m,[3,2]).line==7&&run(&m,[2,3]).value==2)
+
+_masked(mask uint,op byte) Mir uses alloc:
+ m=Mir{result=I64}
+ entry=m.start([I64])
+ bits=m.add(Inst{op=LIT ty=I64 x=mask})
+ value=m.add(Inst{op=BIT_AND ty=I64 x=bits y=0})
+ upper=m.add(Inst{op=LIT ty=I64 x=16})
+ cond=m.add(Inst{=op ty=BOOL x=value y=upper})
+ yes=m.edge(1,[value])
+ no=m.edge(2,[])
+ m.finish(entry,Term{kind=BRANCH value=cond =yes =no})
+ ok=m.start([I64])
+ m.finish(ok,Term{kind=RET value=m.blocks[ok].first})
+ bad=m.start([])
+ m.finish(bad,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=5 col=2}})
+ m
+
+test "signed masks must clear the sign bit to imply a nonnegative range":
+ use table=signatures.new(1)
+ table.define(0,[I64],I64)
+ for mask in [15,16,~0]:
+  for op in [LT,GE]:
+   use m=_masked(mask,op)
+   use original=_masked(mask,op)
+   check(&m,&table)
+   assert((m.blocks.len==1)==(mask==15))
+   for bits in [0,15,16,17,1<<63,~0]:
+    assert(run(&m,[bits])==run(&original,[bits]))

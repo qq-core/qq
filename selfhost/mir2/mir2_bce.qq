@@ -1,0 +1,107 @@
+/// Redundant integer bounds and zero guards on closed SSA edges.
+import ir.*
+import types: BOOL,integer,signed,width
+import mir2_flow: Flow
+import std/vec
+
+// Bits denote less, equal and greater, respectively. Operands of a checked
+// comparison have the same type. Floating comparisons are never admitted.
+_mask(op byte) uint:
+ match op:
+  LT: 1
+  EQ: 2
+  LE: 3
+  GT: 4
+  NE: 5
+  GE: 6
+  _: 0
+
+_known(have,want uint) ?bool:
+ if (have&want)==0: return false
+ if (have&want)==have: return true
+ none
+
+struct Range: lo,hi uint
+
+_range(m const *Mir,name const []uint,id uint) Range:
+ v=m.code[id]
+ // Bias signed bits into unsigned comparison order. A nonnegative
+ // mask clears the sign bit, even if the other operand is negative.
+ sign=if signed(v.ty): (1 as uint)<<(width(v.ty)-1) else: 0
+ if v.op==LIT: return Range{lo=v.x^sign hi=v.x^sign}
+ high=(~(0 as uint))>>(64-width(v.ty))
+ if v.op==INT_CAST:
+  src=m.code[v.x].ty
+  if !signed(src)&&width(src)+(sign!=0) as uint<=width(v.ty):
+   high=(~(0 as uint))>>(64-width(src))
+ if v.op==BIT_AND||(sign==0&&(v.op in SHR,REM)):
+  rhs=m.code[name[v.y]]
+  if rhs.op==LIT:
+   if v.op==BIT_AND: high min=rhs.x
+   elif v.op==SHR: high>>=rhs.x&63
+   elif rhs.x!=0: high min=rhs.x-1
+  if v.op==BIT_AND:
+   lhs=m.code[name[v.x]]
+   if lhs.op==LIT: high min=lhs.x
+ if sign!=0:
+  if high>=sign: return Range{hi=sign+(sign-1)}
+  return Range{lo=sign hi=sign+high}
+ return Range{hi=high}
+
+_static(m const *Mir,name const []uint,v Inst) ?bool:
+ if v.op==LIT: return v.x!=0
+ want=_mask(v.op)
+ if want==0: return none
+ x=name[v.x]
+ y=name[v.y]
+ if x==y: return _known(2,want)
+ ty=m.code[x].ty
+ if !integer(ty)&&ty!=BOOL: return none
+ a=_range(m,name,x)
+ b=_range(m,name,y)
+ have=0
+ if a.lo<b.hi: have|=1
+ if a.lo<=b.hi&&b.lo<=a.hi: have|=2
+ if a.hi>b.lo: have|=4
+ _known(have,want)
+
+_from_guard(m const *Mir,name const []uint,prior,value uint,yes bool) ?bool:
+ if prior==value: return yes
+ old=m.code[prior]
+ v=m.code[value]
+ have=_mask(old.op)
+ want=_mask(v.op)
+ if have==0||want==0: return none
+ if !yes: have^=7
+ if name[v.x]==name[old.x]&&name[v.y]==name[old.y]: return _known(have,want)
+ if name[v.x]==name[old.y]&&name[v.y]==name[old.x]:
+  return _known(((have&1)<<2)|(have&2)|(have>>2),want)
+ none
+
+// A dominating branch alone says nothing about its outcome. The block
+// entered along the selected arm must also dominate the later test.
+_decide(m const *Mir,g const *Flow,name,dom const []uint,block uint) ?bool:
+ value=name[m.blocks[block].term.value]
+ if known=_static(m,name,m.code[value]): return known
+ child=block
+ for _ in 0..64:
+  if child==0: break
+  parent=dom[child]
+  t=m.blocks[parent].term
+  if t.kind==BRANCH&&g.incoming[child].count==1:
+   link=g.links[g.incoming[child].first]
+   if link.source==parent:
+    if known=_from_guard(m,name,name[t.value],value,link.arm==0): return known
+  child=parent
+ none
+
+pkg branches(m const *Mir,g const *Flow,name const []uint) Vec<Term> uses alloc:
+ terms=vec.with_cap<Term>(m.blocks.len)
+ use dom=g.dominators()
+ for id,b in m.blocks:
+  t=b.term
+  if t.kind==BRANCH:
+   if yes=_decide(m,g,name,dom[..],id):
+    t=Term{kind=JUMP yes=if yes: t.yes else: t.no loc=t.loc}
+  terms.push(t)
+ terms
