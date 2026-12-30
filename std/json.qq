@@ -189,8 +189,12 @@ _iter_start(s str,open,close byte) (uint,bool,bool):
  p=_ws(s,p+1)
  (p,true,p!=s.len)
 
+// next() checks the first item. An empty container still needs its suffix checked.
+_iter_ready(s str,open,close byte) bool: s.len>=2&&s[0]==open&&s[1]>0x20&&s[1]!=close
+
 /// Creates a pull iterator over a top-level JSON object. Check `.ok()` after exhaustion for syntax validity.
 obj_iter(s str) ObjIter:
+ if _iter_ready(s,'{','}'): return ObjIter{_src=s _pos=1}
  p,done,err=_iter_start(s,'{','}')
  ObjIter{_src=s _pos=p _done=done _err=err}
 /// Returns `true` if no syntax error has been encountered by this iterator.
@@ -357,6 +361,7 @@ struct ArrIter: _src str,_pos uint,_done,_err bool
 ArrIter._fail() ?str {_done=true;_err=true;none}
 /// Creates a pull iterator over a top-level JSON array. Check `.ok()` after exhaustion for syntax validity.
 arr_iter(s str) ArrIter:
+ if _iter_ready(s,'[',']'): return ArrIter{_src=s _pos=1}
  p,done,err=_iter_start(s,'[',']')
  ArrIter{_src=s _pos=p _done=done _err=err}
 /// Returns `true` if no syntax error has been encountered by this iterator.

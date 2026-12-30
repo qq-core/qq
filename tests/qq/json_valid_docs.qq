@@ -2,6 +2,26 @@ import std/json.*
 import std/math
 import std/str
 
+test "JSON iterators defer bad members but reject bad openers and junk after empty containers":
+ for src in ["{}"," \n{\t} \r"]:
+  obj=obj_iter(src)
+  assert(obj.ok()&&obj.next()==none&&obj.ok())
+ for src in ["[]"," \n[\t] \r"]:
+  arr=arr_iter(src)
+  assert(arr.ok()&&arr.next()==none&&arr.ok())
+ for src in ["","[]","{}x"," \t{ }\n0"]:
+  obj=obj_iter(src)
+  assert(!obj.ok()&&obj.next()==none)
+ for src in ["","{}","[]x"," \t[ ]\n0"]:
+  arr=arr_iter(src)
+  assert(!arr.ok()&&arr.next()==none)
+ for src in ["{","{,}","{\x0b}","{\""]:
+  obj=obj_iter(src)
+  assert(obj.ok()&&obj.next_span_with_u64()==none&&!obj.ok()&&obj.next()==none)
+ for src in ["[","[,]","[\x0b]","[\""]:
+  arr=arr_iter(src)
+  assert(arr.ok()&&arr.next()==none&&!arr.ok()&&arr.next()==none)
+
 test "json valid docs, escapes, surrogates, and obj_get":
  assert(validate("null")&&validate("true")&&validate("false"))
  assert(validate("0")&&validate("-0")&&validate("42")&&validate("-3.14e+10")&&validate("1E-5"))
