@@ -9,7 +9,7 @@ import shlex
 import tempfile
 
 from seed_fixture import seed_copy
-from test_introspection import run
+from test_introspection import RECEIVER_NOTES, overflow_rows, run
 
 
 def check_lookup_hint(compiler, sdk):
@@ -35,22 +35,19 @@ def check_lookup_hint(compiler, sdk):
         ("std/time", "parse_rfc3339", "parse_rfc3339(s str) DateTime!badtime", "", "badtime"),
     )
     selectors = []
+    batched = False
     for module, name, _, _, _ in cases:
         card = doc("--compact", module)
-        guidance = f"More names. --all or qq doc {module}.<name|Type.method> ...\n"
-        before, separator, after = card.partition(guidance)
-        if not separator or any(row.startswith(f"  {name}(") for row in before.splitlines()):
+        before, names, _, examples = overflow_rows(module, card.splitlines()[1:])
+        if name not in names or any(row.startswith(f"  {name}(") for row in before):
             raise AssertionError(card)
-        owner, dot, member = name.partition(".")
-        if dot:
-            members = [row.partition(": ")[2].split() for row in after.splitlines()
-                       if row.startswith(f"  {owner}: ")]
-            if not any(member in group for group in members):
-                raise AssertionError(card)
-        elif name not in after.split():
-            raise AssertionError(card)
-        selector = guidance.split(" or ", 1)[1].split()[2]
-        selectors.append(selector.replace("<name|Type.method>", name))
+        lookup = doc(*examples)
+        batched |= len(examples) == 2
+        if lookup.count("Signature: ") != len(examples):
+            raise AssertionError((card, lookup))
+        selectors.append(f"{module}.{name}")
+    if not batched:
+        raise AssertionError("Missing batched lookup example")
     exact = doc(*selectors)
     sections = exact.rstrip("\n").split("\n\n")
     for selector, (_, _, signature, effects, errors), section in zip(selectors, cases, sections, strict=True):
@@ -72,6 +69,24 @@ def check_lookup_hint(compiler, sdk):
             or not any(row.startswith('  parse(') for row in toml)
             or any(row.startswith('  Doc: ') for row in toml)):
         raise AssertionError(toml)
+
+
+def check_receiver_notes(compiler, sdk):
+    modules = ("std/sync", "std/regex", "std/par")
+    readonly, mutating, generic = RECEIVER_NOTES
+    expected = (
+        "  Semaphore.acquire() uses sync" + mutating,
+        "  Regex.close() uses alloc" + mutating,
+        "  Regex.find_from(s str, pos) ?Match uses alloc" + readonly,
+        "  SharedLock<T>.mutate(f Fn(*T) uses alloc io net sync) uses sync ..f" + generic,
+    )
+    full = run(compiler, sdk, "doc", "--compact", "--all", *modules)
+    missing = set(expected).difference(full.stdout.splitlines())
+    if full.returncode or full.stderr or missing:
+        raise AssertionError((sorted(missing), full.returncode, full.stderr))
+    overview = run(compiler, sdk, "doc", "--compact", *modules)
+    if overview.returncode or overview.stderr or any(note in overview.stdout for note in (mutating, readonly, generic)):
+        raise AssertionError(overview)
 
 
 def check_thread_hint(card, query=''):
@@ -233,6 +248,30 @@ def check_option_delimiter(compiler, sdk, cwd):
             raise AssertionError(result)
 
 
+def check_sequence_cards(compiler, sdk):
+    pairs = {
+        "std/str": ("split_byte(s str, ch byte) Vec<str> uses alloc", "split_by(s str, sep byte) SplitByte"),
+        "std/collections": ("Deque<T>.to_vec() vec.Vec<T> uses alloc", "Deque<T>.iter() DequeIter<T>"),
+    }
+    result = run(compiler, sdk, "doc", "--compact", *pairs)
+    if result.returncode or result.stderr:
+        raise AssertionError(result)
+    for card in result.stdout.strip().split("\n\n"):
+        head, sep, tail = card.partition("More names.")
+        module, *lines = head.splitlines()
+        if not sep or module not in pairs or len(card.encode()) > 1620:
+            raise AssertionError(card)
+        remaining = tail.splitlines()[1:]
+        for sig in pairs.pop(module):
+            receiver, _, name = sig.partition("(")[0].rpartition(".")
+            group = receiver.partition("<")[0] + ": "
+            rows = [row for row in remaining if row.strip().startswith(group)] if receiver else remaining[:1]
+            if lines.count("  " + sig) != 1 or any(name in row.split() for row in rows):
+                raise AssertionError((sig, card))
+    if pairs:
+        raise AssertionError(pairs)
+
+
 def check(qq, qqc, sdk, root):
     seed = seed_copy(root, qqc, forward_to=qq)
     local = root / 'local'
@@ -248,6 +287,7 @@ def check(qq, qqc, sdk, root):
     for compiler in (qq, seed):
         check_option_delimiter(compiler, sdk, root / (compiler.name + '-option-delimiter'))
         check_lookup_hint(compiler, sdk)
+        check_sequence_cards(compiler, sdk)
         check_generic_thread_safety(compiler, sdk, local)
         check_generic_module_identity(compiler, local)
         for symbols in ((queries[0],), queries):
@@ -344,6 +384,7 @@ def check(qq, qqc, sdk, root):
         if not (conflict.returncode == 2 and not (local / '--compact').exists()):
             raise AssertionError(conflict)
         check_type_cards(compiler, sdk, local)
+        check_receiver_notes(compiler, sdk)
 
 
 def check_type_cards(compiler, sdk, local):

@@ -1,20 +1,37 @@
-/// Show the const-receiver policy at a concrete method declaration.
+/// Show the checker policy for const method receivers.
 import ast.*; import validate_const
 
-pkg push(sm *tys.Sema,mi uint,fd FnDecl,facts const *validate_const.ConstFacts,out *Buf) uses alloc mem:
- if fd.recv.len==0: return
+enum _Policy: not_a_method,accepts_const,needs_mem,check_call
+
+_policy(sm *tys.Sema,mi,id uint,facts const *validate_const.ConstFacts) _Policy uses alloc mem:
+ fd=sm.ctx.fndecls[id]
+ if fd.recv.len==0: return _Policy.not_a_method
  // A close call with default arguments can follow a different checker path.
  if fd.name=="close" && fd.par_n>0:
   has_required=false
   for i..fd.par_n:
-   if sm.ctx.params[fd.par_s+i].def_e==NO: { has_required=true; break }
-  if !has_required: return
+   if sm.ctx.params[fd.par_s+i].def_e==NO:
+    has_required=true
+    break
+  if !has_required: return _Policy.check_call
  fid=sigs.lookup_fn_id(sm,mi,fd)
- if fid>=facts.fns.len: return
+ if fid>=facts.fns.len: return _Policy.check_call
  is_close=fd.name=="close" && fd.par_n==0
  writes=is_close || validate_const.writes_receiver(sm,facts,fid)
- if validate_const.receiver_needs_mem(sm,fid,writes,is_close):
-  out.push(f"A const *{fd.recv} receiver requires the mem effect.\n")
+ if validate_const.receiver_needs_mem(sm,fid,writes,is_close): _Policy.needs_mem else: _Policy.accepts_const
+
+pkg push(sm *tys.Sema,mi,id uint,facts const *validate_const.ConstFacts,out *Buf) uses alloc mem:
+ policy=_policy(sm,mi,id,facts)
+ recv=sm.ctx.fndecls[id].recv
+ if policy==_Policy.needs_mem:
+  out.push(f"A const *{recv} receiver requires the mem effect.\n")
   out.push("A mutable receiver adds no mem requirement on its own. The declared effects still apply.\n")
- else:
-  out.push(f"Accepts a const *{fd.recv} receiver.\n")
+ elif policy==_Policy.accepts_const:
+  out.push(f"Accepts a const *{recv} receiver.\n")
+
+pkg push_compact(sm *tys.Sema,mi,id uint,facts const *validate_const.ConstFacts,out *Buf) uses alloc mem:
+ match _policy(sm,mi,id,facts):
+  _Policy.not_a_method: {}
+  _Policy.accepts_const: out.push(" [accepts const receiver]")
+  _Policy.needs_mem: out.push(" [const receiver requires mem]")
+  _Policy.check_call: out.push(" [verify const receiver with qq check]")

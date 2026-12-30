@@ -393,7 +393,7 @@ _render(sm *tys.Sema,mi,di,scope uint,facts const *validate_facts.ValidationFact
  if effects.len>0: out.push(f"Effects: {effects.as_str()}\n")
  if generic: out.push("This card shows the generic declaration. Verify call effects with qq check.\n")
  if errs.len>0: out.push(f"Error triggers: {errs.as_str()}\n")
- if dl.kind==DK_FN: doc_receiver.push(sm,mi,sm.ctx.fndecls[dl.a],&facts.constants,&out)
+ if dl.kind==DK_FN: doc_receiver.push(sm,mi,dl.a,&facts.constants,&out)
  if dl.kind==DK_STRUCT: _record_notes(sm,mi,dl,&out)
  _push_docs(sm.ctx,dl.file,dl.line,dl.col,&out,comments)
  if dl.kind in DK_STRUCT,DK_ENUM:

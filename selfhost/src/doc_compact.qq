@@ -1,5 +1,6 @@
 /// Concise public API listings for `qq doc --compact`.
-import ast.*;import cli_aux.*;import doc.*;import doc_symbol;import pool.*;import source_path.*;import tys.*
+import ast.*;import cli_aux.*;import doc.*;import doc_symbol;import pool.*
+import source_path.*;import tys.*;import doc_receiver;import validate_facts
 
 const USAGE="usage: qq doc --compact [--all] <mod...> | qq doc --compact std/<mod>.<symbol> [std/<mod>.<symbol>...]"
 const SIGNATURE_BYTES=800
@@ -8,6 +9,7 @@ const FUNCTION_PREVIEW_BYTES=150
 const INDEX_PREVIEW_BYTES=160
 const MIXED_BUDGET=1480
 const NAME_BUDGET=1510
+const LOOKUP_TEMPLATE="<name|Type.method> ..."
 
 struct _Group: recv str,row Buf,covered bool
 struct _TypeRow: index,start,end uint
@@ -99,7 +101,10 @@ _expand_types(sm *Sema,entries const []doc_exports.Entry,types const []_TypeRow,
   body.push(expanded.as_str())
  abbreviated
 
-_signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf) (bool,bool) uses alloc mem:
+enum _Layout: mixed,full,abbreviated
+
+_signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf,
+ facts ?const *validate_facts.ValidationFacts) _Layout uses alloc mem:
  use line=Buf{}
  use types=vec.new<_TypeRow>()
  phases=if show_all: 3 else: 5
@@ -112,12 +117,13 @@ _signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf) 
    heading=!show_all&&(dl.kind in DK_STRUCT,DK_ENUM,DK_IFACE)
    if heading: _type_heading(sm.ctx,dl,&line)
    elif !_signature(sm,e,&line): continue
+   if dl.kind==DK_FN:
+    if known=facts: doc_receiver.push_compact(sm,e.owner,dl.a,&known.constants,&line)
    end=body.len+line.len+3
-   if !show_all&&end>SIGNATURE_BYTES: return (false,false)
+   if !show_all&&end>SIGNATURE_BYTES: return _Layout.mixed
    if heading: types.push(_TypeRow{i,body.len,end})
    _push_line(body,line.as_str())
- abbreviated=_expand_types(sm,entries,types[..],body,&line)
- (true,abbreviated)
+ if _expand_types(sm,entries,types[..],body,&line): _Layout.abbreviated else: _Layout.full
 
 // Allow more names built from lowercase words. Capitals and digits often split tokens.
 _name_cost(s str) uint:
@@ -180,34 +186,71 @@ _reserve_names(ctx const *Ctx,entries const []doc_exports.Entry,shown const []bo
   if cost>=limit: return limit
  cost
 
-_extra_previews(sm *Sema,entries const []doc_exports.Entry,shown *Vec<bool>,body *Buf) uses alloc mem:
- // Small mixed cards can use the signature budget after reserving every name.
- budget=SIGNATURE_BYTES-_name_cost(body.as_str())
- use groups=map.str_new()
- reserve=_reserve_names(sm.ctx,entries,(*shown)[..],&groups,budget)
- if reserve>=budget: return
- spare=budget-reserve
- use line=Buf{}
- for i..entries.len:
-  if (*shown)[i]: continue
-  e=entries[i]
-  if _phase(sm.ctx,e)==0: continue
-  line.clear()
-  if !_signature(sm,e,&line): continue
-  cost=_name_cost(line.as_str())+3
-  credit=1+_name_cost(sm.ctx.decls[e.decl].name)
-  count=if e.recv.len>0: groups.get(e.recv) ??0 else: 0
-  if count==1: credit+=_method_group_cost(e.recv)
-  if cost>spare+credit: continue
-  spare=spare+credit-cost
-  if count>0: groups.set(e.recv,count-1)
-  _push_line(body,line.as_str())
-  shown[i]=true
+_sequence(ctx const *Ctx,e doc_exports.Entry,iterators const *map.StrMap) bool:
+ dl=ctx.decls[e.decl]
+ if dl.kind!=DK_FN: return false
+ ret=ctx.fndecls[dl.a].ret
+ if ret==NO: return false
+ t=ctx.tys[ret]
+ if t.kind==TE_NAMED: return iterators.has(t.s)
+ if t.kind!=TE_GENERIC: return false
+ (t.s2=="Vec"&&t.b==1)||(t.s.len==0&&iterators.has(t.s2))
 
-_Group._add(name str,budget uint,used *uint) bool uses alloc:
- cost=1+_name_cost(name)
+_extra_previews(sm *Sema,entries const []doc_exports.Entry,shown *Vec<bool>,body *Buf) uses alloc mem:
+ // Reserve every name before expanding any signatures.
+ use groups=map.str_new()
+ used=_name_cost(body.as_str())
+ used+=_reserve_names(sm.ctx,entries,(*shown)[..],&groups,MIXED_BUDGET-used)
+ if used>=MIXED_BUDGET: return
+ use iterators=map.str_new()
+ use line=Buf{}
+ for phase..2:
+  limit=SIGNATURE_BYTES
+  if phase==0:
+   if used>=limit: continue
+  else:
+   // Distinguish vectors from iterators without displacing existing previews.
+   for e in entries:
+    if e.recv.len==0||sm.ctx.decls[e.decl].name!="next": continue
+    f=sm.ctx.fndecls[sm.ctx.decls[e.decl].a]
+    if f.par_n==0&&f.ret!=NO&&sm.ctx.tys[f.ret].kind==TE_OPT: iterators.set(e.recv,1)
+   if iterators.len==0: return
+   limit=used+FUNCTION_PREVIEW_BYTES
+   if limit>MIXED_BUDGET: limit=MIXED_BUDGET
+  for i..entries.len:
+   if (*shown)[i]: continue
+   e=entries[i]
+   if _phase(sm.ctx,e)==0: continue
+   if phase==1&&(!_sequence(sm.ctx,e,&iterators)||_signature_phase(sm.ctx,e,true)>2): continue
+   line.clear()
+   if !_signature(sm,e,&line): continue
+   cost=_name_cost(line.as_str())+3
+   credit=1+_name_cost(sm.ctx.decls[e.decl].name)
+   count=if e.recv.len>0: groups.get(e.recv) ??0 else: 0
+   if count==1: credit+=_method_group_cost(e.recv)
+   if used+cost>limit+credit: continue
+   used=used+cost-credit
+   if count>0: groups.set(e.recv,count-1)
+   _push_line(body,line.as_str())
+   shown[i]=true
+
+// Pick short examples from names that fit. A trailing .qq selects a literal file.
+struct _Example: decl,cost uint
+
+_Example._offer(id uint,symbol,owner str,weight uint):
+ if symbol=="qq": return
+ size=weight
+ if owner.len>0: size+=1+_name_cost(owner)
+ if size>LOOKUP_TEMPLATE.len||(cost>0&&size>=cost): return
+ decl=id;cost=size
+
+_Group._add(ctx const *Ctx,id,budget uint,used *uint,example *_Example) bool uses alloc:
+ name=ctx.decls[id].name
+ weight=_name_cost(name)
+ cost=1+weight
  if row.len==0: cost+=_method_group_cost(recv)
  if *used+cost>budget: return false
+ example._offer(id,name,recv,weight)
  if row.len==0:
   row.push("  ")
   row.push(recv)
@@ -217,7 +260,9 @@ _Group._add(name str,budget uint,used *uint) bool uses alloc:
  *used+=cost
  true
 
-_names(ctx const *Ctx,entries const []doc_exports.Entry,shown *Vec<bool>,budget uint,body *Buf) uint uses alloc:
+_names(ctx const *Ctx,entries const []doc_exports.Entry,shown *Vec<bool>,budget uint,
+ body *Buf) (uint,_Example,_Example) uses alloc:
+ plain=_Example{};method=_Example{}
  use groups=vec.new<_Group>()
  use receivers=vec.filled<uint>(entries.len,NO)
  use lookup=map.str_new()
@@ -236,7 +281,7 @@ _names(ctx const *Ctx,entries const []doc_exports.Entry,shown *Vec<bool>,budget 
  for i..entries.len:
   group=receivers[i]
   if group==NO||groups[group].covered: continue
-  if groups[group]._add(ctx.decls[entries[i].decl].name,budget,&used):
+  if groups[group]._add(ctx,entries[i].decl,budget,&used,&method):
    (*shown)[i]=true
    groups[group].covered=true
  named=false
@@ -248,6 +293,7 @@ _names(ctx const *Ctx,entries const []doc_exports.Entry,shown *Vec<bool>,budget 
    if used+cost>budget:
     omitted++
     continue
+   plain._offer(entries[i].decl,name,"",cost-1)
    body.push(if named: " " else: "  ")
    body.push(name)
    named=true
@@ -256,33 +302,53 @@ _names(ctx const *Ctx,entries const []doc_exports.Entry,shown *Vec<bool>,budget 
  for i..entries.len:
   group=receivers[i]
   if group==NO||(*shown)[i]: continue
-  if !groups[group]._add(ctx.decls[entries[i].decl].name,budget,&used): omitted++
+  if !groups[group]._add(ctx,entries[i].decl,budget,&used,&method): omitted++
  for i..groups.len:
   if groups[i].row.len==0: continue
   body.push(groups[i].row.as_str())
   body.push_byte('\n')
- omitted
+ (omitted,plain,method)
 
-_lookup_example(body *Buf,module,selector str) uses alloc:
- body.push("qq doc ")
+_selector(body *Buf,module,selector str) uses alloc:
  body.push(module)
  body.push_byte('.')
  body.push(selector)
 
+_lookup_hint(ctx const *Ctx,body *Buf,module str,plain,method _Example) uses alloc:
+ body.push("--all or qq doc ")
+ if method.cost==0:
+  _selector(body,module,if plain.cost>0: ctx.decls[plain.decl].name else: LOOKUP_TEMPLATE)
+ else:
+  // Show a batched query when both selectors fit the original hint budget.
+  if plain.cost>0&&plain.cost+method.cost+2+_name_cost(module)<=LOOKUP_TEMPLATE.len:
+   _selector(body,module,ctx.decls[plain.decl].name)
+   body.push_byte(' ')
+  dl=ctx.decls[method.decl]
+  _selector(body,module,ctx.fndecls[dl.a].recv)
+  body.push_byte('.')
+  body.push(dl.name)
+ body.push_byte('\n')
+
 _lookup_footer(body *Buf,module,selector str,is_std bool) uses alloc:
  if is_std:
-  _lookup_example(body,module,selector)
+  body.push("qq doc ")
+  _selector(body,module,selector)
   body.push(" or ")
  body.push("qq doc --compact --all ")
  body.push(module)
  body.push_byte('\n')
 
-pkg card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
+pkg card(sm *Sema,mi uint,show_all bool,out *Buf,
+ facts ?const *validate_facts.ValidationFacts=none) uses alloc mem:
  m=sm.ctx.mods[mi]
  if out.len>0: out.push_byte('\n')
  label=out.len
- if m.is_std: out.push("std/")
- out.push(m.name)
+ if m.is_std:
+  // The loader can rename modules with matching basenames. Use the SDK lookup path.
+  sdk=sm.ctx.files[m.file].sdk_name
+  if str.starts_with(sdk,"std/"): out.push(str.strip_suffix(sdk,".qq"))
+  else {out.push("std/");out.push(m.name)}
+ else: out.push(m.name)
  label_end=out.len
  out.push_byte('\n')
  use entries=doc_exports.entries(sm,mi)
@@ -292,9 +358,9 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
   out.push_byte('\n')
   return
  use body=Buf{}
- fits,abbreviated=_signatures(sm,entries[..],show_all,&body)
- if fits:
-  if abbreviated:
+ layout=_signatures(sm,entries[..],show_all,&body,facts)
+ if layout!=_Layout.mixed:
+  if layout==_Layout.abbreviated:
    body.push("Full type declarations via ")
    _lookup_footer(&body,if m.is_std: out.as_str()[label..label_end] else: "<file>","<type>",m.is_std)
   out.push(body.as_str())
@@ -305,18 +371,18 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
  _extra_previews(sm,entries[..],&shown,&body)
  preview=body.len
  budget=if preview>0: MIXED_BUDGET-preview else: NAME_BUDGET
- body.push("More names. ")
- if m.is_std:
-  body.push("--all or ")
-  _lookup_example(&body,out.as_str()[label..label_end],"<name|Type.method> ...")
-  body.push_byte('\n')
+ omitted,plain,method=_names(sm.ctx,entries[..],&shown,budget,&body)
+ use hint=Buf{}
+ if m.is_std: _lookup_hint(sm.ctx,&hint,out.as_str()[label..label_end],plain,method)
  else:
-  body.push("Signatures via ")
-  _lookup_footer(&body,"<file>","<symbol>",false)
- omitted=_names(sm.ctx,entries[..],&shown,budget,&body)
+  hint.push("Signatures via ")
+  _lookup_footer(&hint,"<file>","<symbol>",false)
+ out.push(body.as_str()[..preview])
+ out.push("More names. ")
+ out.push(hint.as_str())
+ out.push(body.as_str()[preview..])
  if omitted>0:
-  body.push_byte('+');body.push_u64(omitted);body.push(" more.\n")
- out.push(body.as_str())
+  out.push_byte('+');out.push_u64(omitted);out.push(" more.\n")
 
 pkg run(fsp *Pool,files *Vec<str>,show_all bool) int uses io alloc mem:
  if files.len==0:
@@ -333,11 +399,20 @@ pkg run(fsp *Pool,files *Vec<str>,show_all bool) int uses io alloc mem:
  if !cli_sdk_hint.load_docs(fsp,&ctx,files): return 1
  use root_pool=pool_new()
  use roots=source_path.roots(&root_pool,files)
- sm=chk.check(&ctx)
+ sm=tys.sema_new(&ctx)
+ use facts=if show_all {
+  base=chk.Baseline{sum=safety_flow.empty_sum()}
+  chk.check_into(&sm,false,false,false,0,base=&base)
+  if base.valid: validate_facts.from_legacy(&sm,&base.sum) else: validate_facts.ValidationFacts{}
+ } else {
+  chk.check_into(&sm,false,false,false,0)
+  validate_facts.ValidationFacts{}
+ }
  if ctx.errs>0: return 1
  out=Buf{}
  for mi..ctx.mods.len:
   m=ctx.mods[mi]
-  if m.file<ctx.files.len&&roots.has(ctx.files[m.file].path): card(&sm,mi,show_all,&out)
+  if m.file<ctx.files.len&&roots.has(ctx.files[m.file].path):
+   card(&sm,mi,show_all,&out,if show_all: &facts else: none)
  io.print(out.as_str())
  0

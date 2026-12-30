@@ -14,6 +14,38 @@ from pathlib import Path
 from query_session import session
 
 
+RECEIVER_NOTES = (
+    " [accepts const receiver]",
+    " [const receiver requires mem]",
+    " [verify const receiver with qq check]",
+)
+
+
+def overflow_rows(module, lines):
+    prefix = "More names. --all or qq doc "
+    split, = (i for i, row in enumerate(lines) if row.startswith(prefix))
+    examples = lines[split][len(prefix):].split()
+    rows = lines[split + 1:]
+    tail = rows.pop() if rows and rows[-1].startswith("+") else None
+    names = []
+    for row in rows:
+        group, sep, rest = row.strip().partition(": ")
+        if sep:
+            names.extend(f"{group}.{name}" for name in rest.split())
+        else:
+            names.extend(group.split())
+    if not 1 <= len(examples) <= 2 or not set(examples) <= {f"{module}.{name}" for name in names}:
+        raise AssertionError((module, examples, names))
+    return lines[:split], names, tail, examples
+
+
+def strip_receiver_note(line: str) -> str:
+    for note in RECEIVER_NOTES:
+        if line.endswith(note):
+            return line.removesuffix(note)
+    return line
+
+
 def run(qq: Path, std: Path, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ, QQ_STD=str(std))
     return subprocess.run(
@@ -25,6 +57,27 @@ def run(qq: Path, std: Path, *args: str, cwd: Path | None = None) -> subprocess.
         check=False,
         timeout=30,
     )
+
+
+def check_nested_overflow(qq: Path, sdk: Path) -> None:
+    modules = ("std/north/common", "std/south/common")
+    # A selector ending in .qq is a literal file. Longer names force an overflow.
+    names = "".join(f"const extended_label_for_card_{i}={i}\n" for i in range(40))
+    for i, module in enumerate(modules):
+        file = sdk / (module[4:] + ".qq")
+        file.parent.mkdir()
+        file.write_text(f"const qq=7\nconst pick={i}\n" + names)
+    cards = run(qq, sdk, "doc", "--compact", *modules)
+    if cards.returncode or cards.stderr:
+        raise AssertionError(cards)
+    for i, (module, card) in enumerate(zip(modules, cards.stdout.rstrip().split("\n\n"), strict=True)):
+        label, *lines = card.splitlines()
+        _, names, _, examples = overflow_rows(module, lines)
+        if label != module or "qq" not in names or examples != [module + ".pick"]:
+            raise AssertionError(card)
+        lookup = run(qq, sdk, "doc", *examples)
+        if lookup.returncode or lookup.stderr or lookup.stdout.strip() != f"Signature: const pick={i}":
+            raise AssertionError(lookup)
 
 
 def check_declarations(qq: Path, sdk: Path) -> None:
@@ -235,20 +288,8 @@ def check(qq: Path, std: Path) -> None:
         "std/vec": (("Vec<T>.get(i uint) T", "Vec<T>.at(i uint) ?const *T", "Vec<T>.at_mut(i uint) ?*T"),
                     {"Vec", "VecIntoIter", "Vec.push", "VecIntoIter.next"}),
     }
-    overflow_hint = "More names. --all or qq doc {}.<name|Type.method> ..."
     for mod, (signatures, needed) in required.items():
-        guidance = overflow_hint.format(mod)
-        split = cards[mod].index(guidance)
-        previews = cards[mod][:split]
-        rows = cards[mod][split + 1:]
-        tail = rows.pop() if rows and rows[-1].startswith("+") else None
-        names = []
-        for row in rows:
-            group, sep, rest = row.strip().partition(": ")
-            if sep:
-                names.extend(f"{group}.{name}" for name in rest.split())
-            else:
-                names.extend(group.split())
+        previews, names, tail, _ = overflow_rows(mod, cards[mod])
         if not (all("  " + signature in previews for signature in signatures)):
             raise AssertionError(cards[mod])
         preview_names = {re.sub(r"<[^<>]*>", "", signature.strip().split("(")[0]) for signature in previews}
@@ -264,7 +305,7 @@ def check(qq: Path, std: Path) -> None:
         full = run(qq, std, "doc", "--compact", "--all", mod)
         if not (full.returncode == 0 and "qq doc --compact --all" not in full.stdout):
             raise AssertionError(full)
-        full_lines = full.stdout.splitlines()
+        full_lines = [strip_receiver_note(line) for line in full.stdout.splitlines()]
         if not (set(previews) <= set(full_lines)):
             raise AssertionError((previews, full))
         full_names = {re.sub(r"<[^<>]*>", "", line.strip().partition("(")[0]) for line in full_lines}
@@ -285,11 +326,12 @@ def check(qq: Path, std: Path) -> None:
         raise AssertionError((len(std_cards), len(module_args)))
     if not (max(len(card.encode()) for card in std_cards.values()) <= 1620):
         raise AssertionError()
-    _, guidance, names, more = std_cards["std/webgl_const"].splitlines()
-    if guidance != overflow_hint.format("std/webgl_const"):
-        raise AssertionError(guidance)
+    constants = std_cards["std/webgl_const"].splitlines()
+    previews, names, more, _ = overflow_rows(constants[0], constants[1:])
+    if previews:
+        raise AssertionError(constants)
     full = run(qq, std, "doc", "--compact", "--all", "std/webgl_const")
-    omitted = len(full.stdout.splitlines()) - 1 - len(names.split())
+    omitted = len(full.stdout.splitlines()) - 1 - len(names)
     if not (full.returncode == 0 and omitted > 0):
         raise AssertionError(full)
     if more != f"+{omitted} more.":
@@ -343,6 +385,7 @@ def check(qq: Path, std: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="qq-introspection-") as raw:
         root = Path(raw)
         check_declarations(qq, root)
+        check_nested_overflow(qq, root)
         local = root / "nested dir" / "local.qq"
         local.parent.mkdir()
         args = ", ".join(f"argument_{i} uint" for i in range(70))
