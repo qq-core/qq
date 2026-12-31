@@ -77,17 +77,14 @@ is_csel_if(sm *Sema,if_id,rty uint) bool uses mem:
   return (is_scalar(sm,sm.unify(lt,rt))&&!sm.is_opt(lt)&&!sm.is_opt(rt)&&
    (!sm.is_str_like(lt)||!sm.is_str_like(rt))&&(rty!=T_BOOL||a64_opt.is_small_cond(sm,d.cond,0)))
  }
- if ce.kind==EK_CHAINED&&ce.d==2&&rty!=T_BOOL:
-  op0=sm.ctx.ids[ce.c];op1=sm.ctx.ids[ce.c+1]
-  if (op0==BO_LE||op0==BO_LT)&&(op1==BO_LE||op1==BO_LT):
-   v0=sm.ctx.ids[ce.a];v1=sm.ctx.ids[ce.a+1];v2=sm.ctx.ids[ce.a+2]
-   t0=sm.einfo[v0].ty;t1=sm.einfo[v1].ty;t2=sm.einfo[v2].ty
-   e2=sm.ctx.exprs[v2]
-   v2_ok=a64_reg.can_simple(sm,v2,t2)||(e2.kind==EK_BINARY&&(e2.a==BO_ADD||e2.a==BO_SUB)&&
+ if ce.kind==EK_CHAINED&&rty!=T_BOOL:
+  if p=mirv2_interval.chain(sm,ce,ascending=true):
+   t0=sm.einfo[p.low].ty;t1=sm.einfo[p.mid].ty;t2=sm.einfo[p.high].ty
+   e2=sm.ctx.exprs[p.high]
+   high_ok=a64_reg.can_simple(sm,p.high,t2)||(e2.kind==EK_BINARY&&(e2.a==BO_ADD||e2.a==BO_SUB)&&
     a64_reg.can_simple(sm,e2.b,t2)&&a64_reg.small_imm(sm,e2.c) <=0xfff)
    if (sm.tys[t0].kind==K_INT&&sm.tys[t1].kind==K_INT&&sm.tys[t2].kind==K_INT&&
-    a64_reg.can_simple(sm,v0,t0)&&a64_reg.can_simple(sm,v1,t1)&&v2_ok):
-    return true
+    a64_reg.can_simple(sm,p.low,t0)&&a64_reg.can_simple(sm,p.mid,t1)&&high_ok): return true
  sm.einfo[d.cond].ty==T_BOOL&&((ce.kind==EK_UNARY&&ce.a==UO_NOT&&a64_reg.can_simple(sm,ce.b,T_BOOL))||
   a64_reg.can_simple(sm,d.cond,T_BOOL))
 
@@ -120,16 +117,14 @@ try_emit_csel_to(g *AGen,if_id,rty,rd uint) bool uses alloc mem:
  if pre {tr=emit_csel_arm_pub(g,te,r9);er=emit_csel_arm_pub(g,ee,r10);g.esp=oe+2}
  cc=0
  if ce.kind==EK_CHAINED:
-  v0=g.sm.ctx.ids[ce.a];v1=g.sm.ctx.ids[ce.a+1];v2=g.sm.ctx.ids[ce.a+2]
-  op0=g.sm.ctx.ids[ce.c];op1=g.sm.ctx.ids[ce.c+1]
-  lo=a64_reg.small_imm(g.sm,v0);hi=a64_reg.small_imm(g.sm,v2)
-  if lo <=0xfff&&hi <=0xfff&&(op0!=BO_LT||lo < 0xfff)&&(op1!=BO_LT||hi > 0):
-   lo_a=if op0==BO_LT: lo+1 else: lo;hi_a=if op1==BO_LT: hi - 1 else: hi
-   if lo_a <=hi_a&&hi_a - lo_a <=0xfff:
-    vr=_simple_reg(g,v1,16)
-    if lo_a==0: g.a.cmp_imm(vr,hi_a) else {g.a.sub_imm(16,vr,lo_a);g.a.cmp_imm(16,hi_a - lo_a)}
-    cc=a64_asm.CC_LS
-  if cc==0:
+  mid,lo,span,mode=a64_opt2.small_interval(g.sm,d.cond,false)
+  if mode==1:
+   vr=_simple_reg(g,mid,16)
+   if lo==0: g.a.cmp_imm(vr,span) else {g.a.sub_imm(16,vr,lo);g.a.cmp_imm(16,span)}
+   cc=a64_asm.CC_LS
+  else:
+   v0=g.sm.ctx.ids[ce.a];v1=g.sm.ctx.ids[ce.a+1];v2=g.sm.ctx.ids[ce.a+2]
+   op0=g.sm.ctx.ids[ce.c];op1=g.sm.ctx.ids[ce.c+1]
    t01=g.sm.unify(g.sm.einfo[v0].ty,g.sm.einfo[v1].ty);t12=g.sm.unify(g.sm.einfo[v1].ty,g.sm.einfo[v2].ty)
    r2=a64_reg.pinned_read(g,v2)
    if r2==0 {

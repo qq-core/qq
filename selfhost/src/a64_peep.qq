@@ -394,27 +394,11 @@ try_emit_tiny_leaf(g *AGen,fid uint) bool uses alloc mem:
    if ol!=0&&or_!=0 {rl=if ol>=16 {g.a.ldr_uoff(9,0,8,ol - 16);9} else {ol};
     rr=if or_>=16 {g.a.ldr_uoff(10,0,8,or_ - 16);10} else {or_};g.a.rrr(enc,0,rl,rr);g.a.ret();return true}
  false
-/// True if `try_mul_const` can emit `rn * v` via shift / shifted-add / shifted-sub (`2^s ± 1`).
-can_mul_const(v uint) bool:
- if v <=1: return true
- odd=v>>a64_asm.ctz64(v)
- odd==1||((odd - 1) & (odd - 2))==0||(odd>=7&&odd < (1 <<63)&&((odd+1) & odd)==0)
-/// Emits `rd = rn * v` via shift / shifted-add / shifted-sub for `0, 1, 2^k, (2^s ± 1)<<t`.
+can_mul_const(v uint) bool: v==0||mirv2_word_factor.power(v>>ctz(v))!=0
 try_mul_const(g *AGen,rd,rn,v,cty uint) bool uses alloc:
- if v==0 {g.a.movz(rd,0,0);return true}
- if v==1 {g.a.mov_reg(rd,rn);norm_reg(g,rd,cty);return true}
- t=a64_asm.ctz64(v);odd=v>>t
- if odd==1 {g.a.lsl_imm(rd,rn,t);norm_reg(g,rd,cty);return true}
- if ((odd - 1) & (odd - 2))==0:
-  s=a64_asm.ctz64(odd - 1)
-  if t==0: g.a.add_lsl(rd,rn,rn,s) else {g.a.add_lsl(16,rn,rn,s);g.a.lsl_imm(rd,16,t)}
-  norm_reg(g,rd,cty);return true
- if odd>=7&&odd < (1 <<63)&&((odd+1) & odd)==0:
-  s=a64_asm.ctz64(odd+1)
-  if t==0 {g.a.lsl_imm(16,rn,s);g.a.sub(rd,16,rn)} else {g.a.rrr_shift(0xcb000000,16,rn,rn,0,s);
-   g.a.rrr_shift(0xcb000000,rd,31,16,0,t)}
-  norm_reg(g,rd,cty);return true
- false
+ if !mirv2_word_factor.a64(&g.a,rd,rn,v): return false
+ if v!=0: norm_reg(g,rd,cty)
+ true
 _madd_op(g *AGen,eid,tmp uint) uint uses alloc:
  pr=pinned_read(g,eid);if pr!=0: return pr
  c=a64_opt.const_u64(g.sm,eid);if c.ok {hr=find_hoisted(g,c.v);if hr!=0: return hr}

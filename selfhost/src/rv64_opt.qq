@@ -251,11 +251,8 @@ pkg try_and_range(g *RGen,ea,eb uint,on_true bool,brs *Vec<uint>) bool uses allo
  ra = pinned_read(g, va); if ra == 0 || ra != pinned_read(g, vb): return false
  ta = sm.unify(sm.einfo[xa.b].ty, sm.einfo[xa.c].ty); tb = sm.unify(sm.einfo[xb.b].ty, sm.einfo[xb.c].ty)
  if ta != tb || sm.is_float(ta): return false
- if (opa in BO_GE,BO_GT) && (opb in BO_LE,BO_LT):
-  return _try_br_range(g, ra, ta, ca.v, cb.v, opa == BO_GT, opb == BO_LT, on_true, brs)
- if (opb in BO_GE,BO_GT) && (opa in BO_LE,BO_LT):
-  return _try_br_range(g, ra, ta, cb.v, ca.v, opb == BO_GT, opa == BO_LT, on_true, brs)
- false
+ p=mirv2_interval.ordered(ca.v,ra,cb.v,swap_cmp(opa),opb) else: return false
+ _try_br_range(g,p.mid,ta,p.low,p.high,p.open_low,p.open_high,on_true,brs)
 
 emit_br_list(g *RGen,cond uint,on_true bool,brs *Vec<uint>) uses alloc mem: rv_branch.emit(g,cond,g.sm.einfo[cond].ty,on_true,brs)
 

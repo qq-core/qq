@@ -1,0 +1,31 @@
+/// Match 2^s or 2^s ± 1. Prefer 2+1 to 4-1. All ones wraps to zero and declines.
+pkg power(v uint) uint:
+ if (v&(v-1))==0: return v
+ if ((v-1)&(v-2))==0: return v-1
+ if (v&(v+1))==0: v+1 else: 0
+
+/// AArch64 can absorb a trailing shift. X16 holds a partial product.
+pkg a64(a *a64_asm.Asm,rd,rn,v uint) bool uses alloc:
+ if v==0 {a.movz(rd,0,0);return true}
+ t=ctz(v);odd=v>>t;p=power(odd)
+ if p==0: return false
+ s=ctz(p)
+ if p==1 {if t==0: a.mov_reg(rd,rn) else: a.lsl_imm(rd,rn,t)}
+ elif p<odd:
+  a.add_lsl(if t==0: rd else: 16,rn,rn,s)
+  if t!=0: a.lsl_imm(rd,16,t)
+ elif t==0 {a.lsl_imm(16,rn,s);a.sub(rd,16,rn)}
+ else:
+  a.rrr_shift(0xcb000000,16,rn,rn,0,s)
+  a.rrr_shift(0xcb000000,rd,31,16,0,t)
+ true
+
+/// In loops prefer a multiply by the hoisted constant. tmp must differ from src.
+pkg rv(a *rv_common.Asm,rd,src,v,tmp uint) uses alloc:
+ if v==0: a.li(rd,0) elif v==1: a.mv(rd,src)
+ elif v==~0||(!a.rv64&&v==0xffffffff): a.neg(rd,src)
+ else:
+  p=power(v)
+  if p==v: a.slli(rd,src,ctz(p))
+  elif p==0||a.loop_depth!=0 {a.li(tmp,v);a.mul(rd,src,tmp)}
+  else {a.slli(tmp,src,ctz(p));if p<v: a.add(rd,tmp,src) else: a.sub(rd,tmp,src)}

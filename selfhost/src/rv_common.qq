@@ -99,15 +99,7 @@ Asm.li(rd, v uint) uses alloc:
  else { hi, lo = split12(u as int); lui(rd, hi as uint); if lo != 0: addi(rd, rd, lo) }
  if rd != A0 && rd != FP { a0_off = oo; a0_sz = os }
 
-// tmp must differ from src. In loops a hoisted constant leaves one multiply per iteration.
-Asm.mul_imm(rd, src, v, tmp uint) uses alloc:
- if v == 0: li(rd, 0)
- elif v == 1: mv(rd, src)
- elif v == ~0 || (!rv64 && v == 0xffffffff): neg(rd, src)
- elif (v & (v - 1)) == 0: slli(rd, src, ctz(v))
- elif loop_depth == 0 && ((v - 1) & (v - 2)) == 0 { slli(tmp, src, ctz(v - 1)); add(rd, tmp, src) }
- elif loop_depth == 0 && (v & (v + 1)) == 0 { slli(tmp, src, ctz(v + 1)); sub(rd, tmp, src) }
- else { li(tmp, v); mul(rd, src, tmp) }
+Asm.mul_imm(rd,src,v,tmp uint) uses alloc: mirv2_word_factor.rv(self,rd,src,v,tmp)
 
 Asm.add_imm(rd, rs1 uint, imm int) uses alloc:
  if imm == 0 { mv(rd, rs1); return }
