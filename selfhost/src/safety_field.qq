@@ -295,17 +295,14 @@ pkg flat_fields(sm *Sema,elem uint,strings,plain_enums bool) ?uint:
   return none
  count
 
-// Follow inline fields and array indices to their enclosing slice element.
-store_table(sm *Sema,id uint) uint:
- while true:
-  ex=sm.ctx.exprs[id]
-  if ex.kind!=EK_FIELD&&ex.kind!=EK_INDEX: return NO
-  id=ex.a;ty=sm.einfo[id].ty
-  if ty==NO: return NO
-  k=sm.tys[ty].kind
-  if ex.kind==EK_INDEX&&k==K_SLICE: return safety_alias.store_base(sm.ctx,id)
-  if (if ex.kind==EK_FIELD: k!=K_STRUCT else: k!=K_ARRAY): return NO
- NO
+// A slice store updates both the selected element and aliases of the backing table.
+store_table(sm *Sema,id uint) (uint,uint):
+ root=safety_place_flow.inline_root(sm,id)
+ ex=&sm.ctx.exprs[root]
+ if ex.kind==EK_INDEX:
+  ty=sm.einfo[ex.a].ty
+  if ty!=NO&&sm.tys[ty].kind==K_SLICE: return (root,safety_alias.store_base(sm.ctx,ex.a))
+ (root,NO)
 
 copied_row(sm *Sema,t uint) bool: t==T_STR||flat_record(sm,t)
 

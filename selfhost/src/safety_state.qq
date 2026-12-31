@@ -485,10 +485,11 @@ local_root_vid(sm *Sema,id uint,owned bool=false) uint:
   ex=&sm.ctx.exprs[cur];k=ex.kind;ea=ex.a
   if k==EK_IDENT: return if is_local_expr(sm,cur): sm.einfo[cur].r1 else: NO
   if k==EK_FIELD&&sm.tys[sm.einfo[ea].ty].kind==K_STRUCT: cur=ea
-  elif k==EK_INDEX:
-   bt=sm.einfo[ea].ty
-   if sm.tys[bt].kind==K_ARRAY||((!owned||!sm.is_ptr(bt))&&sm.vec_buf_elem(bt)!=NO): cur=ea else: return NO
   elif k==EK_ADDROF: cur=ea
   elif k==EK_CAST: cur=ex.b
-  else: return NO
+  else:
+   if k==EK_INDEX:
+    bt=sm.einfo[ea].ty
+    if bt!=NO&&(sm.tys[bt].kind==K_ARRAY||((!owned||!sm.is_ptr(bt))&&sm.vec_buf_elem(bt)!=NO)) {cur=ea;continue}
+   cur=safety_place_flow.addressed_place(sm,cur)
  NO

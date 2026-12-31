@@ -151,15 +151,10 @@ impl Checker<'_> {
             match arena.get_expr(id).0 {
                 Expr::Ident(n) => return self.is_local_expr(id).then(|| sc.lookup(n)).flatten(),
                 Expr::Field { base, .. } if self.is_ty(*base, |t| matches!(t, Ty::Struct(_))) => id = *base,
-                Expr::Index { base, .. } => {
-                    let bt = self.expr_ty[base.0 as usize];
-                    if bt == NO_TY { return None; }
-                    if !matches!(self.types.get(bt), Ty::Array { .. })
-                        && !self.vec_buf_elem(bt).is_some_and(|(_, ptr, _)| !owned || !ptr) { return None; }
-                    id = *base;
-                }
+                Expr::Index { base, .. } if self.is_ty(*base, |t| matches!(t, Ty::Array { .. })
+                    || self.vec_buf_elem(self.expr_ty[base.0 as usize]).is_some_and(|(_, ptr, _)| !owned || !ptr)) => id = *base,
                 Expr::AddrOf(inner) | Expr::Cast { inner, .. } => id = *inner,
-                _ => return None,
+                _ => id = self.addressed_place(arena, id)?,
             }
         }
     }

@@ -87,21 +87,17 @@ impl Checker<'_> {
 
     pub(super) fn store_owners(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries,
         sc: &SCtx, st: &mut State, own: &OwnerPair) -> Option<VarId> {
-        if own.0.is_empty() && own.1.is_empty() { return self.local_root_vid(arena, id, sc); }
-        let mut cur = id;
-        let place = loop {
-            match *arena.get_expr(cur).0 {
-                Expr::Field { base, .. } if self.is_ty(base, |t| matches!(t, Ty::Struct(_))) => cur = base,
-                Expr::Index { base, .. } if self.is_ty(base, |t| matches!(t, Ty::Array { .. })) => cur = base,
-                Expr::Index { base, .. } if self.is_ty(base, |t| matches!(t, Ty::Slice { .. })) =>
-                    break Self::store_base(arena, base),
-                _ => break id,
-            }
+        let root = self.inline_root(arena, id);
+        if own.0.is_empty() && own.1.is_empty() { return self.local_root_vid(arena, root, sc); }
+        let place = match *arena.get_expr(root).0 {
+            Expr::Index { base, .. } if self.is_ty(base, |t| matches!(t, Ty::Slice { .. })) =>
+                Self::store_base(arena, base),
+            _ => root,
         };
         let dst = self.local_root_vid(arena, place, sc);
-        if place != id { self.share_store((arena, sum), place, dst, sc, st, own); }
+        if place != root { self.share_store((arena, sum), place, dst, sc, st, own); }
         if let Some(v) = dst { st.add_owners(v, own); }
-        self.store_indirect_owners(arena, id, dst, sum, sc, st, own);
+        self.store_indirect_owners(arena, root, dst, sum, sc, st, own);
         dst
     }
 

@@ -41,8 +41,11 @@ pkg retain_vec_param(sc *SCtx,st *State,dst,v,src uint) uses alloc:
  if v>=st.flags.len: return
  t=sm.einfo[dst].ty
  while t==NO || sm.vec_buf_elem(t)==NO:
-  if !(sm.ctx.exprs[dst].kind in EK_FIELD,EK_INDEX): return
-  dst=sm.ctx.exprs[dst].a; t=sm.einfo[dst].ty
+  place=safety_place_flow.addressed_place(sm,dst)
+  if place!=NO: dst=place
+  elif sm.ctx.exprs[dst].kind in EK_FIELD,EK_INDEX: dst=sm.ctx.exprs[dst].a
+  else: return
+  t=sm.einfo[dst].ty
  ty=sm.einfo[src].ty
  if ty==NO || !safety_arena.has_ext_mut_ptr0(sm,ty) || !safety_view.is_param_alias_expr(sc,st,src): return
  known=(st.flags[v]&FL_STORED)!=0; st.flags[v]|=FL_STORED

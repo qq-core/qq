@@ -399,6 +399,7 @@ impl Checker<'_> {
                 }
                 _ => {}
             }
+            if let Some(place) = self.addressed_place(arena, id) { id = place; continue; }
             match arena.get_expr(id).0 {
                 Expr::Deref(b) => { derefed = true; id = *b; }
                 Expr::Field { base, .. } => { if self.is_ty(*base, |t| matches!(t, Ty::Ptr { .. })) { derefed = true; } id = *base; }

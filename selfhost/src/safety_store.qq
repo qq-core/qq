@@ -316,6 +316,8 @@ track_flow_bind(fl *safety_sum.FlowCtx,lid,val uint) uses alloc:
 _flow_store_targets(fl *safety_sum.FlowCtx,target uint,out *Vec<uint>) uses alloc:
  sm=fl.sm;ctx=sm.ctx;depth=0;cur=target
  while cur!=NO&&cur < ctx.exprs.len:
+  place=safety_place_flow.addressed_place(sm,cur)
+  if place!=NO {cur=place;continue}
   ex=&ctx.exprs[cur];k=ex.kind
   if k==EK_DEREF||k==EK_SLICE {depth++;cur=ex.a}
   elif k==EK_FIELD {if sm.is_ptr(sm.einfo[ex.a].ty) {depth++};cur=ex.a}

@@ -3,15 +3,33 @@ import ast.*;import tys.*
 
 FROM_GLOBAL=1 as byte
 
-// A local projection stays inline only through record fields and fixed arrays.
-inline_local(sm const *Sema,id uint) uint:
+// A field or index can consume the address of a place implicitly.
+pkg addressed_place(sm *Sema,id uint) uint:
+ ex=&sm.ctx.exprs[id];base=ex.a
+ if ex.kind==EK_INDEX:
+  bt=sm.einfo[base].ty
+  if bt==NO||!sm.is_ptr(bt): return NO
+  et=sm.einfo[id].ty
+  if sm.tys[bt].a!=et&&(et==NO||sm.vec_buf_elem(bt)!=et): return NO
+ elif !(ex.kind in EK_DEREF,EK_FIELD): return NO
+ id=safety_pointer.pointer_source(sm,base)
+ if sm.ctx.exprs[id].kind==EK_ADDROF: sm.ctx.exprs[id].a else: NO
+
+// Follow only inline projections and matched address operations.
+pkg inline_root(sm *Sema,id uint) uint:
  while id!=NO:
+  place=addressed_place(sm,id)
+  if place!=NO {id=place;continue}
   ex=&sm.ctx.exprs[id];k=ex.kind
-  if k==EK_IDENT&&safety_util.is_local_expr(sm,id): return sm.einfo[id].r1
-  if k!=EK_FIELD&&k!=EK_INDEX: return NO
-  id=ex.a;ty=sm.einfo[id].ty
-  if ty==NO||sm.tys[ty].kind!=(if k==EK_FIELD: K_STRUCT else: K_ARRAY): return NO
- NO
+  if k!=EK_FIELD&&k!=EK_INDEX: break
+  ty=sm.einfo[ex.a].ty
+  if ty==NO||sm.tys[ty].kind!=(if k==EK_FIELD: K_STRUCT else: K_ARRAY): break
+  id=ex.a
+ id
+
+inline_local(sm *Sema,id uint) uint:
+ root=inline_root(sm,id)
+ if safety_util.is_local_expr(sm,root): sm.einfo[root].r1 else: NO
 
 place_mask(fl *safety_sum.FlowCtx,id uint) uint:
  sm=fl.sm;cur=id;d=0

@@ -452,6 +452,8 @@ escape_store_target(sc *SCtx,st *State,id uint,allow_direct bool) str uses alloc
    if !derefed: return ""
    return (if safety_index.has_glob_alias(st,ei.r1): "global variable"
     elif is_ref_or_pal(sc,st,ei.r1): "dereferenced parameter" else: "")
+  place=safety_place_flow.addressed_place(sm,cur)
+  if place!=NO {cur=place;continue}
   ex=sm.ctx.exprs[cur];k=ex.kind
   if k==EK_DEREF {derefed=true;cur=ex.a}
   elif k==EK_FIELD {if sm.is_ptr(sm.einfo[ex.a].ty) {derefed=true};cur=ex.a}

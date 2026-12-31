@@ -140,6 +140,8 @@ has_glob_alias(st *State, v uint) bool:
 _indirect_chain(sc *SCtx, st *State, target uint, out, chain *Vec<uint>) str uses alloc:
  sm = sc.sm; ctx = sm.ctx; use steps = vec.new<byte>(); cur = target
  while cur != NO && cur < ctx.exprs.len:
+  place=safety_place_flow.addressed_place(sm,cur)
+  if place!=NO {cur=place;continue}
   ex = &ctx.exprs[cur]; k = ex.kind
   if k == EK_DEREF { steps.push(1); cur = ex.a }
   elif k == EK_FIELD { if sm.is_ptr(sm.einfo[ex.a].ty) { steps.push(1) }; cur = ex.a }

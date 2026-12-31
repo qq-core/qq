@@ -25,16 +25,40 @@ impl From<bool> for Access {
 }
 
 impl Checker<'_> {
+    // A field or index can consume the address of a place implicitly.
+    pub(in super::super) fn addressed_place(&self, arena: &Arena, id: ExprId) -> Option<ExprId> {
+        let base = match *arena.get_expr(id).0 {
+            Expr::Deref(base) | Expr::Field { base, .. } => base,
+            Expr::Index { base, .. } => {
+                let bt = self.expr_ty[base.0 as usize];
+                if bt == NO_TY { return None; }
+                let Ty::Ptr { inner, .. } = *self.types.get(bt) else { return None };
+                let et = self.expr_ty[id.0 as usize];
+                if inner != et && self.vec_buf_elem(bt).is_none_or(|(_, _, elem)| elem != et) { return None; }
+                base
+            }
+            _ => return None,
+        };
+        let Expr::AddrOf(place) = *arena.get_expr(self.pointer_source(arena, base)).0 else { return None };
+        Some(place)
+    }
+
     // Follow only inline storage. A pointer or slice can lead back to a sibling.
-    pub(in super::super) fn inline_local(&self, arena: &Arena, mut id: ExprId) -> bool {
+    pub(in super::super) fn inline_root(&self, arena: &Arena, mut id: ExprId) -> ExprId {
         loop {
             match *arena.get_expr(id).0 {
                 Expr::Field { base, .. } if self.is_ty(base, |t| matches!(t, Ty::Struct(_))) => id = base,
                 Expr::Index { base, .. } if self.is_ty(base, |t| matches!(t, Ty::Array { .. })) => id = base,
-                Expr::Ident(_) => return self.is_local_expr(id),
-                _ => return false,
+                _ => match self.addressed_place(arena, id) {
+                    Some(place) => id = place,
+                    None => return id,
+                },
             }
         }
+    }
+
+    pub(in super::super) fn inline_local(&self, arena: &Arena, id: ExprId) -> bool {
+        self.is_local_expr(self.inline_root(arena, id))
     }
 
     pub(super) fn array_dest(&self, id: ExprId, dst: TyId) -> TyId {

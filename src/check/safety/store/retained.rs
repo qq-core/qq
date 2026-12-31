@@ -142,6 +142,10 @@ impl Checker<'_> {
             {
                 break ptr;
             }
+            if let Some(place) = self.addressed_place(arena, dst) {
+                dst = place;
+                continue;
+            }
             let (Expr::Field { base, .. } | Expr::Index { base, .. }) = arena.get_expr(dst).0 else { return };
             dst = *base;
         };

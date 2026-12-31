@@ -53,6 +53,10 @@ impl Checker<'_> {
         let mut steps = Vec::new();
         let mut cur = target;
         loop {
+            if let Some(place) = self.addressed_place(arena, cur) {
+                cur = place;
+                continue;
+            }
             match *arena.get_expr(cur).0 {
                 Expr::Deref(b) => { steps.push(Step::Deref); cur = b; }
                 Expr::Field { base, .. } => {

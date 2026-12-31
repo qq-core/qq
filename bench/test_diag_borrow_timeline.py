@@ -21,7 +21,106 @@ cursor() uses alloc:
 """
 
 
+def inline_writes():
+    def setups():
+        for ty, init, target, result, read in (
+            ("Box", "Box{Pair{base, base}}", "{}.pair.first", "box.pair", "box.pair.first"),
+            ("[2]str", "[base, base]", "(*{})[0]", "Pair{box[0], box[1]}", "box[0]"),
+        ):
+            pointer = "(&box)"
+            indexed = target.format(f"{pointer}[0 as uint]") if ty == "Box" else f"i = 0 as uint\n {pointer}[i][0]"
+            for update in (target.format(pointer), target.format(f"({pointer} as *{ty})"), indexed):
+                mem = update == indexed
+                effect = " uses mem" if mem else ""
+                helper = f"""rewrite(base, value str) Pair{effect}:
+ box = {init}
+ {update} = value
+ {result}
+"""
+                call = ' pair = rewrite("red", replacement.as_str())\n text = pair.first'
+                scalar = f"""rewrite(base, value str) str{effect}:
+ box = {init}
+ {update} = value
+ {read}
+"""
+                direct = ' text = rewrite("red", replacement.as_str())'
+                local = f""" base = "red"
+ box = {init}
+ {update} = replacement.as_str()
+ text = {read}"""
+                yield helper, call, mem, False
+                yield scalar, direct, mem, False
+                yield "", local, mem, False
+        for ty, init, target, read in (
+            ("*Pair", "&base_pair", "(*{}).first", "base_pair.first"),
+            ("[]str", "items[..]", "(*{})[0]", "items[0]"),
+        ):
+            for address in ("(&place)", f"((&place) as *{ty})"):
+                backing = 'base_pair = Pair{"a", "b"}' if ty == "*Pair" else 'items = ["a", "b"]'
+                yield "", f""" {backing}
+ place = {init}
+ {target.format(address)} = replacement.as_str()
+ text = {read}""", False, False
+
+    def indexed_vectors():
+        for target in ("&rows", "(&rows as *Vec<str>)"):
+            helper = f"""select_text(part str) str uses alloc:
+ use rows = vec.new<str>()
+ rows.push("")
+ ({target})[0] = part
+ rows[0]
+"""
+            yield helper, " text = select_text(replacement.as_str())", False, False
+        for decl, init, target, read, cleanup in (
+            ("", "vec.new<str>()", "(*alias)", "batch", False),
+            ("struct Batch: rows Vec<str>\n", "Batch{vec.new<str>()}", "alias.rows", "batch.rows", True),
+        ):
+            setup = f""" use batch = {init}
+ {read}.push("")
+ alias = &batch
+ (&{target})[0] = replacement.as_str()
+ text = {read}[0]"""
+            yield decl, setup, False, cleanup
+
+    for extra, cases in (("", setups()), ("import std/vec\n", indexed_vectors())):
+        for method, setup, mem, cleanup in cases:
+            for owner in ("replacement", "independent"):
+                source = f"""import std/str
+{extra}struct Pair: first, second str
+struct Box: pair Pair
+{method}main() uint uses alloc{' mem' if mem else ''}:
+ use replacement = str.buf_from("blue")
+ use independent = str.buf_from("green")
+{setup}
+ {owner}.push("!")
+ text.len
+"""
+                yield source, owner == "replacement", cleanup
+
+
+def inline_write_sites(binary, wd):
+    for source, affected, cleanup in inline_writes():
+        (wd / NAME).write_text(source, encoding="utf-8")
+        for flags in ((), ("--safety-cfg-shadow",)):
+            result = run(binary, wd, NAME, "--json", *flags, status=int(affected))
+            rows = json.loads(result.stdout).get("errors", [])
+            if affected:
+                require(len(rows) == 1 + int(cleanup), rows)
+                row = rows[0]
+                require(row["code"] == "E130", row)
+                last = source.count("\n")
+                timeline = events((BORROW, last - 2, 2), (END, last - 1, 2), (CONFLICT, last, 2))
+                require(row["timeline"] == timeline, row)
+                if cleanup:
+                    # The enclosing record also reads its vector during cleanup.
+                    close = events((END, last - 1, 2), (CONFLICT, last - 6, 2))
+                    require(rows[1]["code"] == "E130" and rows[1]["timeline"] == close, rows[1])
+            else:
+                require(not rows, rows)
+
+
 def borrowed_cleanup(binary, wd):
+    inline_write_sites(binary, wd)
     # Only the second field is closed. A set of live owners has no field order.
     for fields, statement, line, col, owner in (
         ("&l,&r", "x=R{%s}\n x.close()", 9, 2, "r"),

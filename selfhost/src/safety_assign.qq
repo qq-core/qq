@@ -89,12 +89,12 @@ pkg check(sc *SCtx,sid uint,st *State,s,n uint) uses alloc mem io:
   if need_own:
    if safety_util.is_escape_expr_ty(sc.sm,sa)&&escape_store_target(sc,st,sa,false)=="global variable":
     vx=&sc.sm.ctx.exprs[sc_];safety_glob.check_global_view_escape(sc,&own,vx.file,vx.line,vx.col)
-   table=safety_field.store_table(sc.sm,sa);rt=local_root_vid(sc.sm,if table==NO: sa else: table)
+   root,table=safety_field.store_table(sc.sm,sa);rt=local_root_vid(sc.sm,if table==NO: root else: table)
    if table!=NO&&(own.b.len>0||own.a.len>0):
     use aliases=safety_alias.store_aliases(sc,st,rt,table)
     for v in aliases: state_add_owners(st,v,&own)
    if rt!=NO {state_add_owners(st,rt,&own);safety_ptr_view.retain_vec_param(sc,st,sa,rt,sc_)}
-   safety_index.store_indirect_owners(sc,st,sa,rt,&own)
+   safety_index.store_indirect_owners(sc,st,root,rt,&own)
   if sb==AO_QQ&&is_loc:
    v=sc.sm.einfo[sa].r1
    if v < st.flags.len:

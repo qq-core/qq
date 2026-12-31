@@ -153,13 +153,13 @@ sync_glob_alias(vid uint, st *State) uses alloc:
    if state_add_edge(&st.glob_alias, vid, gid): st.flags[vid] |= FL_EDGED
 
 _store_out_glob(sc *SCtx, st *State, target uint, own *OwnPair) uses alloc:
- sm = sc.sm; table = safety_field.store_table(sm, target)
- rt = local_root_vid(sm, if table == NO: target else: table)
+ sm=sc.sm;root,table=safety_field.store_table(sm,target)
+ rt=local_root_vid(sm,if table==NO: root else: table)
  if table != NO:
   use aliases = safety_alias.store_aliases(sc, st, rt, table)
   for v in aliases { state_add_owners(st, v, own); sync_glob_alias(v, st) }
  if rt != NO { state_add_owners(st, rt, own); sync_glob_alias(rt, st) }
- safety_index.store_indirect_owners(sc, st, target, rt, own)
+ safety_index.store_indirect_owners(sc,st,root,rt,own)
 
 apply_out_globals(sc *SCtx, id, fid, rv, ed, eival uint, st *State) uses alloc:
  dm, gm = sc.sum.globals.fn_out_mask(fid)

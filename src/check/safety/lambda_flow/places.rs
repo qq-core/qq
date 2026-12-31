@@ -1,11 +1,5 @@
 use super::*;
 
-#[derive(Clone, Copy)]
-enum FlowStep {
-    Deref,
-    Slice,
-}
-
 impl Checker<'_> {
     pub(in crate::check) fn place_mask(&self, arena: &Arena, id: ExprId, fl: &FlowCtx<'_>) -> u64 {
         match self.expr_res.get(&id) {
@@ -405,33 +399,24 @@ impl Checker<'_> {
     }
 
     pub(in crate::check) fn flow_store_targets(&self, arena: &Arena, target: ExprId, fl: &FlowCtx<'_>) -> Vec<String> {
-        let mut steps = Vec::new();
+        let mut depth = 0;
         let mut cur = target;
         loop {
+            if let Some(place) = self.addressed_place(arena, cur) {
+                cur = place;
+                continue;
+            }
             match *arena.get_expr(cur).0 {
-                Expr::Deref(b) => {
-                    steps.push(FlowStep::Deref);
-                    cur = b;
-                }
-                Expr::Field { base, .. } => {
-                    if self.is_ty(base, |t| matches!(t, Ty::Ptr { .. })) {
-                        steps.push(FlowStep::Deref);
-                    }
+                Expr::Deref(base) | Expr::Slice { base, .. } => {
+                    depth += 1;
                     cur = base;
                 }
-                Expr::Index { base, .. } => {
-                    if self.is_ty(base, |t| matches!(t, Ty::Ptr { .. })) {
-                        steps.push(FlowStep::Deref);
-                        cur = base;
-                    } else if self.is_ty(base, |t| matches!(t, Ty::Slice { .. } | Ty::Bytes)) {
-                        steps.push(FlowStep::Slice);
-                        cur = Self::store_base(arena, base);
-                    } else {
-                        cur = base;
-                    }
+                Expr::Index { base, .. } if self.is_ty(base, |t| matches!(t, Ty::Slice { .. } | Ty::Bytes)) => {
+                    depth += 1;
+                    cur = Self::store_base(arena, base);
                 }
-                Expr::Slice { base, .. } => {
-                    steps.push(FlowStep::Slice);
+                Expr::Field { base, .. } | Expr::Index { base, .. } => {
+                    if self.is_ty(base, |t| matches!(t, Ty::Ptr { .. })) { depth += 1; }
                     cur = base;
                 }
                 Expr::Cast { inner, .. } | Expr::AddrOf(inner) | Expr::Try(inner) => cur = inner,
@@ -444,20 +429,14 @@ impl Checker<'_> {
             Some(ExprRes::Capture(ci, _)) if fl.in_lambda => Some(format!("__cap_{ci}")),
             _ => None,
         };
-        if steps.is_empty() {
-            if let Some(k) = root_key(self.expr_res.get(&cur)) {
-                cur_names.push(k);
-            }
-            return cur_names;
-        }
-        steps.reverse();
         if let Some(k) = root_key(self.expr_res.get(&cur)) {
             cur_names.push(k);
-        } else {
+        } else if depth != 0 {
             self.collect_flow_refs(arena, cur, fl, &mut cur_names, 0);
-            steps.remove(0);
+            depth -= 1;
         }
-        for _ in steps {
+        for _ in 0..depth {
+            if cur_names.is_empty() { break; }
             let mut next = Vec::new();
             for n in &cur_names {
                 if let Some(ps) = fl.pts.get(n) {
