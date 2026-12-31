@@ -54,14 +54,14 @@ pkg rotate_right<T>(s []T):
 
 // The mirrored indices stay in separate halves of the same live slice.
 pkg reverse<T>(s []T):
- if s.len<=1||T.size==0: return
- last=s.len-1
- for i..(s.len>>1):
-  if T.is_int||T.is_float||T.kind=="bool"||T.kind=="fn":
-   if i>=last: break
-   j=last-i
+ if T.size==0: return
+ if s.len<=1: return
+ i=0;j=s.len-1
+ while i<j:
+  if T.is_int||T.is_float||T.kind=="bool"||T.kind=="fn"||(T.is_plain_enum&&!T.has_close):
    t=s[i];s[i]=s[j];s[j]=t
-  else: trust {a=s.ptr+i*T.size;b=s.ptr+(last-i)*T.size;t=load(a);store(a,load(b));*b=t}
+  else: trust {a=s.ptr+i*T.size;b=s.ptr+j*T.size;t=load(a);store(a,load(b));*b=t}
+  i++;j--
 
 // The buffer has len <= cap and writable storage for cap bytes. The first len bytes are initialized.
 // Reserve preserves len and the prefix and leaves at least n writable bytes after len.

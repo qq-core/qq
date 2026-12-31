@@ -204,6 +204,8 @@ _enums() uses alloc state panic:
  lights.swap(1,1)
  lights.swap(0,1)
  assert(lights[0]==.Yellow&&lights[1]==.Red&&lights[2]==.Green)
+ lights.reverse()
+ assert(lights[0]==.Green&&lights[1]==.Red&&lights[2]==.Yellow)
  x=_Ticket.First;y=_Ticket.Second
  mem.swap(&x,&y)
  old=mem.replace(&x,_Ticket.First)
@@ -214,6 +216,8 @@ _enums() uses alloc state panic:
  tickets.swap(0,0)
  tickets.swap(0,1)
  assert(*(&tickets[0])==.Second&&*(&tickets[1])==.First)
+ tickets.reverse()
+ assert(*(&tickets[0])==.First&&*(&tickets[1])==.Second)
  ticket=_nested(_Ticket.First)
  assert(*(&ticket)==_Ticket.First)
  assert(_ticket_drops[0]==0&&_ticket_drops[1]==0)
