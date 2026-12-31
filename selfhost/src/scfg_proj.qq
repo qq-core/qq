@@ -5,8 +5,9 @@ import scfg_assign; import std/vec; import scfg_capture; import scfg_reach
 import scfg_ptr_index; import scfg_ptr_index.*
 import scfg_optional_address;import scfg_element_address
 
-_is_slice_or_str_expr(sm *Sema, eid uint) bool:
- eid!=NO && eid<sm.einfo.len && sm.einfo[eid].ty!=NO && sm.einfo[eid].ty<sm.tys.len && (sm.tys[sm.einfo[eid].ty].kind in K_STR,K_BYTES,K_SLICE)
+_expr_type_kind(sm *Sema,id uint) uint:
+ ty=if id!=NO&&id<sm.einfo.len: sm.einfo[id].ty else: NO
+ if ty!=NO&&ty<sm.tys.len: sm.tys[ty].kind else: NO
 
 pkg update_split_fact(sm *Sema, cfg const *Scfg, st *ScfgState, dst_k, src_k, origin_eid uint) uses alloc:
  if dst_k==NO || key_root_kind(dst_k)==SC_ROOT_TEMP || key_field_tag(dst_k)!=0: return
@@ -47,14 +48,12 @@ pkg rebind_parameter(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dst,sr
  if copied:
   for i..st.deps.len { if st.deps[i].target==dst: st.deps[i].target+=f.par_n }
 
-_pointer_field(sm *Sema, eid uint) bool:
- cur=eid
+_pointer_field(sm *Sema,cur uint) bool:
  for _..64:
   if cur==NO || cur>=sm.ctx.exprs.len: return false
   ex=sm.ctx.exprs[cur]
-  if ex.kind!=EK_FIELD:
-   return cur<sm.einfo.len && sm.einfo[cur].rk==RK_WITH_FIELD
-  if ex.a<sm.einfo.len && sm.einfo[ex.a].ty<sm.tys.len && sm.tys[sm.einfo[ex.a].ty].kind==K_PTR: return true
+  if ex.kind!=EK_FIELD: return cur<sm.einfo.len&&sm.einfo[cur].rk==RK_WITH_FIELD
+  if _expr_type_kind(sm,ex.a)==K_PTR: return true
   cur=ex.a
  false
 
@@ -148,10 +147,11 @@ _view_table(sm *Sema, eid uint) bool:
 pkg transfer_borrow(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op ScfgOp, emit bool, out *Vec<ScfgDiag>) uses alloc:
  if op.place!=NO: check_read(sm, cfg, st, op.place, op.span, emit, out)
  has_ex=op.origin_expr!=NO && op.origin_expr<sm.ctx.exprs.len
+ ek=if has_ex: sm.ctx.exprs[op.origin_expr].kind else: NO
  if emit&&st.trust_depth==0&&op.subkind==2&&op.origin_expr<sm.einfo.len:
   ty=sm.einfo[op.origin_expr].ty
   if is_move_ty(sm,ty)&&!sm.is_ptr(ty): emit_diag(out,SC_DIAG_REPLACE as byte,cfg.fn_id,place_key(cfg,op.place),op.span,op.span,op.span)
- if emit && st.trust_depth==0 && has_ex && sm.ctx.exprs[op.origin_expr].kind==EK_SLICE:
+ if emit&&st.trust_depth==0&&ek==EK_SLICE:
   sex=sm.ctx.exprs[op.origin_expr]
   if check_index_alias_e132(sm, cfg, st, sum, op.place, sex.a, sex.b) || check_index_alias_e132(sm, cfg, st, sum, op.place, sex.a, sex.c):
    emit_diag(out, SC_DIAG_ALIAS_MUT as byte, cfg.fn_id, place_key(cfg, op.place), op.span, op.span, op.span)
@@ -159,50 +159,38 @@ pkg transfer_borrow(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum
  tk=place_key(cfg, op.place); trk=root_key(cfg, op.place)
  use st_refs=vec.new<StorageHit>()
  storage_references(sm, cfg, st, op.place, &st_refs)
- if tk!=NO && key_root_kind(trk)!=SC_ROOT_TEMP && (op.subkind==3 || (has_ex && sm.ctx.exprs[op.origin_expr].kind==EK_ADDROF)):
+ if tk!=NO&&key_root_kind(trk)!=SC_ROOT_TEMP&&(op.subkind==3||ek==EK_ADDROF):
   st.mark_addressed(trk)
  if dk==NO || tk==NO: return
  if key_root_kind(drk)!=SC_ROOT_TEMP && dk==drk: st.clear_moved_closed(drk)
- with_ptr=op.subkind==2 && op.origin_expr<sm.einfo.len && sm.einfo[op.origin_expr].ty<sm.tys.len && sm.tys[sm.einfo[op.origin_expr].ty].kind==K_PTR
- vw_base=false;loaded=false;raw=false
- if has_ex:
-  oex=sm.ctx.exprs[op.origin_expr]
-  if oex.kind==EK_SLICE:
-   raw=oex.a<sm.einfo.len&&sm.einfo[oex.a].ty<sm.tys.len&&sm.tys[sm.einfo[oex.a].ty].kind==K_PTR
-   vw_base=raw||_is_slice_or_str_expr(sm,oex.a)
-   loaded=vw_base&&(sm.ctx.exprs[oex.a].kind in EK_DEREF,EK_FIELD)
-  elif oex.kind==EK_CAST && _is_slice_or_str_expr(sm, oex.b): vw_base=true
- if !vw_base && op.place<cfg.places.len && cfg.places[op.place].projection_n>0 && cfg.projections[cfg.places[op.place].projection_s].kind==SC_PROJ_DEREF:
-  vw_base=true
- ptr_proj=false
- if has_ex && sm.ctx.exprs[op.origin_expr].kind==EK_ADDROF:
-  ae0=sm.ctx.exprs[op.origin_expr].a
-  if emit&&st.trust_depth==0: scfg_optional_address.check(sm,cfg,st,op,ae0,out)
-  if ae0<sm.ctx.exprs.len:
-   if sm.ctx.exprs[ae0].kind==EK_FIELD: ptr_proj=_pointer_field(sm, ae0)
-   elif sm.ctx.exprs[ae0].kind==EK_IDENT && ae0<sm.einfo.len && sm.einfo[ae0].rk==RK_WITH_FIELD: ptr_proj=true
- dir_addr=false
- if has_ex && sm.ctx.exprs[op.origin_expr].kind==EK_ADDROF && op.place<cfg.places.len:
-  pp=cfg.places[op.place]; dir_addr=true
-  for pai in pp.projection_s..pp.projection_s+pp.projection_n:
-   if cfg.projections[pai].kind!=SC_PROJ_FIELD { dir_addr=false; break }
- // Slice the evaluated backing pointer, including the owner dependency of a Vec or Buf.
- brw_fld=false
- if has_ex && sm.ctx.exprs[op.origin_expr].kind==EK_SLICE:
-  base=sm.ctx.exprs[op.origin_expr].a
-  brw_fld=_pointer_field(sm,base)
-  if !brw_fld && base<sm.einfo.len && sm.einfo[base].rk==RK_FIELD:
-   e=sm.ctx.exprs[base]
-   brw_fld=storage_pointer(sm,e.s,e.a,RK_FIELD,sm.einfo[base].r2)
+ with_ptr=op.subkind==2&&_expr_type_kind(sm,op.origin_expr)==K_PTR
+ addr=ek==EK_ADDROF
+ arg=if addr||ek==EK_SLICE: sm.ctx.exprs[op.origin_expr].a elif ek==EK_CAST: sm.ctx.exprs[op.origin_expr].b else: op.origin_expr
+ bk=if ek in EK_SLICE,EK_CAST: _expr_type_kind(sm,arg) else: NO
+ raw=ek==EK_SLICE&&bk==K_PTR
+ vw_base=raw||(bk in K_STR,K_BYTES,K_SLICE)
+ loaded=ek==EK_SLICE&&vw_base&&(sm.ctx.exprs[arg].kind in EK_DEREF,EK_FIELD)
+ pp=cfg.places[op.place]
+ if !vw_base&&pp.projection_n!=0&&cfg.projections[pp.projection_s].kind==SC_PROJ_DEREF: vw_base=true
+ if addr&&emit&&st.trust_depth==0: scfg_optional_address.check(sm,cfg,st,op,arg,out)
+ ptr_proj=addr&&arg<sm.ctx.exprs.len&&(sm.ctx.exprs[arg].kind in EK_FIELD,EK_IDENT)&&_pointer_field(sm,arg)
+ dir_addr=addr
+ if dir_addr: for pai in pp.projection_s..pp.projection_s+pp.projection_n:
+  if cfg.projections[pai].kind!=SC_PROJ_FIELD {dir_addr=false;break}
+ // A slice retains the owner of the evaluated backing pointer.
+ brw_fld=ek==EK_SLICE&&_pointer_field(sm,arg)
+ if ek==EK_SLICE&&!brw_fld&&arg<sm.einfo.len&&sm.einfo[arg].rk==RK_FIELD:
+  e=sm.ctx.exprs[arg]
+  brw_fld=storage_pointer(sm,e.s,e.a,RK_FIELD,sm.einfo[arg].r2)
  addr_fl=if dir_addr: 1 as byte else: 0 as byte
- did_idx=has_ex && sm.ctx.exprs[op.origin_expr].kind==EK_ADDROF && _indexed_address(sm, cfg, st, op, sm.ctx.exprs[op.origin_expr].a, dk)
+ did_idx=addr&&_indexed_address(sm,cfg,st,op,arg,dk)
  if !did_idx:
-  if (!dir_addr || ptr_proj) && has_ex && sm.ctx.exprs[op.origin_expr].kind==EK_ADDROF && scfg_assign.borrow_field(sm,cfg,st,op,dk): dir_addr=true
+  if addr&&(!dir_addr||ptr_proj)&&scfg_assign.borrow_field(sm,cfg,st,op,dk): dir_addr=true
   elif with_ptr: st.reborrow_or_anchor(dk, place_key(cfg, op.src), tk, op.span, 2, 0)
-  elif has_ex && sm.ctx.exprs[op.origin_expr].kind==EK_SLICE && sm.einfo[sm.ctx.exprs[op.origin_expr].a].ty==T_STR:
+  elif ek==EK_SLICE&&sm.einfo[arg].ty==T_STR:
    // A substring retains the backing of the evaluated string descriptor.
    st.reborrow_deps(dk,place_key(cfg,op.src))
-  elif has_ex && sm.ctx.exprs[op.origin_expr].kind==EK_SLICE && scfg_reach.incoming_string_table(sm,cfg,st,sm.ctx.exprs[op.origin_expr].a,tk)!=NO:
+  elif ek==EK_SLICE&&scfg_reach.incoming_string_table(sm,cfg,st,arg,tk)!=NO:
    st.clear_deps_of(dk); borrow_table(st,dk,tk,op.span)
   elif brw_fld: st.reborrow_or_anchor(dk, place_key(cfg, op.src), tk, op.span, op.flags, 0)
   elif loaded:
@@ -210,7 +198,7 @@ pkg transfer_borrow(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum
    st.reborrow_deps(dk,place_key(cfg,op.src))
    dir_addr=raw
   elif vw_base:
-   target=_slice_anchor(sm,cfg,st,op.origin_expr,tk)
+   target=if raw: _slice_anchor(sm,cfg,st,op.origin_expr,tk) else: tk
    st.reborrow_or_anchor(dk, trk, target, op.span, op.flags, 0)
   elif ptr_proj && op.place<cfg.places.len && cfg.places[op.place].projection_n>0:
    st.clear_deps_of(dk)
