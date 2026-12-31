@@ -1,7 +1,7 @@
 /// Carry initializer call effects through cleanup and callback lowering.
 import tys.*
 
-pkg struct Call: global_id,callee,ignored uint
+pkg struct Call: global_id,callee,ignored uint,via word,early half,reported_fs bool
 
 pkg begin(fc *chk.FnCtx,global_id uint):
  calls=&fc.global_effect_calls
@@ -9,24 +9,49 @@ pkg begin(fc *chk.FnCtx,global_id uint):
  while calls.len!=0&&calls[calls.len-1].global_id==global_id: calls.len--
  fc.track_global_effects=true
 
-pkg charge(fc *chk.FnCtx,callee,effects uint) uses alloc:
+pkg charge(fc *chk.FnCtx,callee,effects uint,via word=0) uses alloc:
  fc.eff|=effects
  if !fc.track_global_effects||!fc.report||fc.in_probe: return
  ignored=if fc.in_trust: effects|EFF_MEM else: effects
- fc.global_effect_calls.push(Call{global_id=fc.last_glob callee ignored})
+ fc.global_effect_calls.push(Call{global_id=fc.last_glob callee ignored via})
 
-// Final call effects can change after lowering rewrites the initializer.
+// Calls stay grouped by initializer. Save its first check on the last call in the group.
+pkg finish(fc *chk.FnCtx,gi uint) uses alloc mem io:
+ early=fc.eff&EFF_ENF
+ if early!=0: eff_blame.emit_glob_miss(fc,gi,early)
+ calls=&fc.global_effect_calls
+ if calls.len==0||calls[calls.len-1].global_id!=gi: return
+ last=&calls[calls.len-1]
+ last.early=early as half
+ last.reported_fs=fc.called_extern||(early&safety_util.FS_FORBID)!=0
+
+_late(sm const *Sema,call Call) uint:
+ effects=safety_util.fn_eff(sm.fns[call.callee]) & (~call.ignored)
+ if call.via==0: effects else: effects & forward.called(sm,call.via)
+
+pkg callback_source(fc *chk.FnCtx,gi,bit uint) ?uint:
+ // The reporting pass visits globals in order. Only scan this initializer's calls.
+ calls=&fc.global_effect_calls
+ lo=0;hi=calls.len
+ while lo<hi:
+  mid=lo+(hi-lo)/2
+  if calls[mid].global_id<gi: lo=mid+1 else: hi=mid
+ for i in lo..calls.len:
+  call=calls[i]
+  if call.global_id!=gi: break
+  if call.via!=0&&(_late(fc.sm,call)&bit)!=0: return call.callee
+ none
+
+// Only report effects that appeared after the initializer was checked.
 pkg report_late(fc *chk.FnCtx,freestanding bool) uses alloc mem io:
- sm=fc.sm
- if sm.ctx.errs!=0||fc.global_effect_calls.len==0: return
- use added=vec.new<uint>()
- for call in fc.global_effect_calls:
-  effects=safety_util.fn_eff(sm.fns[call.callee]) & (~call.ignored)
+ added=0
+ for i..fc.global_effect_calls.len:
+  call=fc.global_effect_calls[i]
+  added|=_late(fc.sm,call)
+  gi=call.global_id
+  if i+1<fc.global_effect_calls.len&&fc.global_effect_calls[i+1].global_id==gi: continue
+  effects=added&EFF_ENF&~(call.early as uint)
+  added=0
   if effects==0: continue
-  if added.len==0: added.grow_fill(sm.globals.len,0)
-  added[call.global_id]|=effects
- for gi..added.len:
-  effects=added[gi]
-  if effects==0: continue
-  if (effects & EFF_ENF)!=0: eff_blame.emit_glob_miss(fc,gi,effects & EFF_ENF)
-  if freestanding: safety_util.check_glob_fs(sm,gi,effects,false)
+  eff_blame.emit_glob_miss(fc,gi,effects)
+  if freestanding&&!call.reported_fs: safety_util.check_glob_fs(fc.sm,gi,effects,false)

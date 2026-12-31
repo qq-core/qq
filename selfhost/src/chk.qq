@@ -305,7 +305,7 @@ _check_global(fc *FnCtx,gi uint,rep bool,audit_init_slots ?*Vec<chk_global.Slots
  if !g.ty_inf: _=ccall.check_iface_box(fc, g.val, t, g.ty, g.file, g.line, g.col)
  elif rep && infer.contains_void(sm,t): _=infer.value_error(fc,g.val)
  fc.track_global_effects=false
- if rep && (fc.eff & EFF_ENF) != 0: eff_blame.emit_glob_miss(fc, gi, fc.eff & EFF_ENF)
+ if rep: global_effects.finish(fc,gi)
  t
 pkg report_miss_eff(fc *FnCtx, fid uint) uses alloc mem io:
  f = &fc.sm.fns[fid]

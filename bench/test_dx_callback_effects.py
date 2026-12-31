@@ -138,17 +138,22 @@ def global_cleanup_effects(check, flags):
     return origins
 
 
-def run(driver, folder):
-    def check(source, expected=None, *, flags=(), code="E105", has_fix=None):
+def run(driver, folder, *, selfhost=False):
+    def diagnostics(source, flags):
         (folder / "main.qq").write_text(source, encoding="utf-8")
         result = subprocess.run([driver, "check", "--json", *flags, "main.qq"], cwd=folder, text=True,
                                 env={"QQ_STD": str(ROOT / "std"), "QQ_NO_CACHE": "1"},
                                 capture_output=True, timeout=30)
         row = json.loads(result.stdout)
         errors = row.get("errors", [])
-        wanted = int(expected is not None)
-        if (result.returncode, len(errors), row["ok"]) != (wanted, wanted, expected is None):
+        if (result.returncode, row["ok"]) != (int(bool(errors)), not errors):
             raise AssertionError((driver, row))
+        return errors
+
+    def check(source, expected=None, *, flags=(), code="E105", has_fix=None):
+        errors = diagnostics(source, flags)
+        if len(errors) != int(expected is not None):
+            raise AssertionError((driver, errors))
         if expected is None:
             return
         error, = errors
@@ -221,6 +226,33 @@ fixed() uint[1]: [5]
         origins.append(check(PREFIX_TIE.format(a=a, b=b),
                              (1, 1, alloc_msg, 2, 2, f"implicit cleanup of '{short}' requires alloc")))
     for flags in ((), ("--safety-cfg-cutover",)):
+        if selfhost:
+            # The inferred callback only acquires its effect when cleanup is inserted.
+            source = """struct Item: mark uint
+Item.close() uses io: print_u(mark)
+_relay<G>(g G) uint: g()
+_run<F>(f F) uint: _relay(f)
+mut result=if true:
+ n=7
+ _run(|| {item=Item{n}; n})
+else: 0
+"""
+            late = ("global 'result' initializer performs disallowed effect(s): io. "
+                    "Initialize the value in a function with the required effects, then pass it where needed")
+            drop_reason = "implicit cleanup calling 'Item.close' requires io"
+            error = check(source, (5, 1, late, 7, 11, drop_reason), flags=flags)
+            if error["origin"].get("chain") != ["closure"]:
+                raise AssertionError(error)
+            check(source.replace("uint: g()", "uint: 7"), flags=flags)
+            # A direct call and a callback can both gain the same effect as an earlier builtin.
+            mixed = source.replace(" n=7", " print_u(7)\n n=_add(7)") + "_add(n uint) uint:\n item=Item{n}\n n\n"
+            check(mixed, (5, 1, late, 6, 2, "calling builtin 'print_u' requires io"), flags=flags)
+            if not flags:
+                # The initializer violates the freestanding rule once even when cleanup adds another effect.
+                alloc = source.replace(" n=7", " n=early()") + "early() uint uses alloc: 7\n"
+                rows = [e for e in diagnostics(alloc, ("--freestanding",)) if e["line"] == 5]
+                if [e["code"] for e in rows] != ["E105", "E135", "E105"] or rows[-1]["msg"] != late:
+                    raise AssertionError(rows)
         origins.extend(global_cleanup_effects(check, flags))
         origins.extend(forwarded_origins(check, flags))
         for source, effects, line, missing, required, fix in (
@@ -327,7 +359,8 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-callback-effects-") as td:
-        stage0, selfhost = (run(driver.resolve(), Path(td)) for driver in (args.qqc, args.qq))
+        stage0 = run(args.qqc.resolve(), Path(td))
+        selfhost = run(args.qq.resolve(), Path(td), selfhost=True)
         if stage0 != selfhost:
             raise AssertionError((stage0, selfhost))
         check_effect_fix_payload(args.qqc.resolve(), args.qq.resolve(), Path(td))

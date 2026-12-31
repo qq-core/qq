@@ -47,7 +47,7 @@ pkg uses_stored_effects(sm const *Sema,id uint,link word) bool:
  k=sm.ctx.exprs[id].kind
  k!=EK_LAMBDA&&(k!=EK_IDENT||!symbolic(sm,link))
 
-pkg undeclared_calls(owner const *FnInfo,called half) half:
+_undeclared_calls(owner const *FnInfo,called half) half:
  called&(~((owner.decl_eff|safety_util.decl_required(owner)) as half))
 
 pkg argument(sm const *Sema,i uint,explicit bool) word:
@@ -72,13 +72,83 @@ pkg address_taken(fc *chk.FnCtx,id,ty uint) uses alloc:
  if ty!=NO&&fc.sm.tys[ty].kind==K_CLOSURE: write(fc,id,ty)
 
 // Apply the known part of a forwarded callback's bound.
-pkg apply_fixed(sm *Sema,e closure.Flow) bool:
+_apply_fixed(sm *Sema,e closure.Flow) bool:
  bits=e.fixed as uint
  if e.trusted: bits&=~EFF_MEM
  if bits==0: return false
  f=&sm.fns[e.caller as uint]
  f.inf_eff|=bits;f.type_eff&=~bits
  true
+
+// Explicit forwarding charges the whole bound. Inferred parameters follow calls in the body.
+pkg called(sm const *Sema,via word) uint:
+ if via==0: return EFF_ENF
+ slot=sm.origins[(via as uint)-1]
+ if slot.forwarded: return EFF_ENF
+ if sm.fns[slot.fid as uint].is_priv: slot.called as uint else: 0
+
+_extend(dst *half,mask half) bool:
+ if (mask&~*dst)==0: return false
+ *dst|=mask
+ true
+
+pkg calls(fc *chk.FnCtx,callbacks const []global_effects.Call) uses alloc:
+ sm=fc.sm
+ changed=true
+ while changed:
+  changed=false
+  for i..fc.forwards.len:
+   e=&fc.forwards[i]
+   if e.src==0: continue
+   node=sm.origins[(e.src as uint)-1]
+   mask=called(sm,e.via)
+   if e.trusted: mask&=~EFF_MEM
+   e.mask=mask as half
+   outer=&sm.fns[e.caller as uint]
+   if outer.cap_n!=0: mask&=outer.closure_called as uint
+   if node.slot==0:
+    if _extend(&sm.fns[node.fid as uint].closure_called,mask as half): changed=true
+   elif _extend(&sm.origins[(node.slot as uint)-1].called,mask as half): changed=true
+  for call in callbacks:
+   mask=called(sm,call.via)&~call.ignored
+   if _extend(&sm.fns[call.callee].closure_called,mask as half): changed=true
+ for i..fc.forwards.len:
+  e=fc.forwards[i]
+  if e.src==0:
+   if _apply_fixed(fc.sm,e): changed=true
+   continue
+  if e.via==0||e.mask==0: continue
+  node=fc.sm.origins[(e.src as uint)-1]
+  if node.slot==0:
+   call_graph.record_edge(fc,e.caller as uint,node.fid as uint,((e.mask as uint)&EFF_MEM)==0,false)
+   changed=true
+ if changed: call_graph.propagate_effects(fc)
+
+// Propagate restrictions to each argument, never between callers of the same specialization.
+pkg resolve(fc *chk.FnCtx,callbacks const []global_effects.Call):
+ sm=fc.sm
+ changed=true
+ while changed:
+  changed=false
+  for e in fc.forwards:
+   if e.src==0: continue
+   node=sm.origins[(e.src as uint)-1]
+   // Known effects are reported at their bound. Forward only symbolic effects.
+   outer=&sm.fns[e.caller as uint]
+   mask=e.mask & outer.closure_forbid & (~(outer.inf_eff as half))
+   if e.via!=0:
+    via=sm.origins[(e.via as uint)-1]
+    if !via.forwarded: mask|=via.deny
+   if node.slot==0:
+    if _extend(&sm.fns[node.fid as uint].closure_forbid,mask): changed=true
+   else:
+    slot=&sm.origins[(node.slot as uint)-1]
+    owner=&sm.fns[node.fid as uint]
+    if !slot.forwarded&&!owner.is_priv: mask|=_undeclared_calls(owner,slot.called)
+    if _extend(&slot.deny,mask): changed=true
+  for call in callbacks:
+   deny=sm.origins[(call.via as uint)-1].deny
+   if _extend(&sm.fns[call.callee].closure_forbid,deny): changed=true
 
 // An interface or function value must retain the entire callback ceiling.
 pkg ceiling(sm const *Sema,fid uint) uint:

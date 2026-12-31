@@ -359,6 +359,8 @@ check_use(fc *FnCtx, id,fr,to uint, target uint=NO,via word=0,bound uint=NO,retu
     safety_util.apply_effects(fc,node.fid as uint,false)
    if track&&fc.fn_id!=NO:
     fc.forwards.push(Flow{p,via,fc.fn_id as word,fc.in_trust,0,0})
+   elif track&&via!=0&&!routed&&node.slot==0:
+    global_effects.charge(fc,node.fid as uint,0,via)
    p=node.next
   return
  if !fc.report || !sm.can_widen(fr,to): return
@@ -377,79 +379,12 @@ _effects(sm *Sema, head word, known half) uint:
   p=node.next
  out & EFF_ENF
 
-// An explicit forwarding term charges the argument's static bound.
-// Inferred callback parameters still follow invocations in the body.
-_calls(fc *FnCtx) uses alloc:
- changed=true
- while changed:
-  changed=false
-  for i..fc.forwards.len:
-   sm=fc.sm
-   e=&fc.forwards[i]
-   if e.src==0: continue
-   node=sm.origins[(e.src as uint)-1]
-   mask=EFF_ENF
-   if e.via!=0:
-    via=sm.origins[(e.via as uint)-1]
-    mask=if via.forwarded: EFF_ENF elif sm.fns[via.fid as uint].is_priv: via.called as uint else: 0
-   if e.trusted: mask&=~EFF_MEM
-   e.mask=mask as half
-   sm=fc.sm
-   outer=&sm.fns[e.caller as uint]
-   if outer.cap_n!=0: mask&=outer.closure_called as uint
-   if node.slot==0:
-    f=&sm.fns[node.fid as uint]
-    if (mask & (~(f.closure_called as uint)))!=0:
-     f.closure_called|=mask as half
-     changed=true
-   else:
-    slot=&sm.origins[(node.slot as uint)-1]
-    if (mask & (~(slot.called as uint)))!=0:
-     slot.called|=mask as half
-     changed=true
- for i..fc.forwards.len:
-  e=fc.forwards[i]
-  if e.src==0:
-   if forward.apply_fixed(fc.sm,e): changed=true
-   continue
-  if e.via==0 || e.mask==0: continue
-  node=fc.sm.origins[(e.src as uint)-1]
-  if node.slot==0:
-   call_graph.record_edge(fc,e.caller as uint,node.fid as uint,((e.mask as uint)&EFF_MEM)==0,false)
-   changed=true
- if changed: call_graph.propagate_effects(fc)
-
-// Propagate restrictions to each argument, never between callers of the same specialization.
-_resolve_flows(fc *FnCtx):
- sm=fc.sm; changed=true
- while changed:
-  changed=false
-  for i..fc.forwards.len:
-   e=fc.forwards[i]
-   if e.src==0: continue
-   node=sm.origins[(e.src as uint)-1]
-   // Known effects are reported at their bound. Forward only symbolic effects.
-   outer=&sm.fns[e.caller as uint]
-   mask=e.mask & outer.closure_forbid & (~(outer.inf_eff as half))
-   if e.via!=0:
-    via=sm.origins[(e.via as uint)-1]
-    if !via.forwarded: mask|=via.deny
-   if node.slot==0:
-    f=&sm.fns[node.fid as uint]
-    if (mask & (~f.closure_forbid))!=0:
-     f.closure_forbid|=mask
-     changed=true
-   else:
-    slot=&sm.origins[(node.slot as uint)-1]
-    // Check after propagation. Explicit effects already have a repair on the owner.
-    owner=&sm.fns[node.fid as uint]
-    if !slot.forwarded&&!owner.is_priv: mask|=forward.undeclared_calls(owner,slot.called)
-    if (mask & (~slot.deny))!=0:
-     slot.deny|=mask
-     changed=true
-
 resolve_bounds(fc *FnCtx) uses alloc mem io:
- if fc.forwards.len!=0: _calls(fc)
+ // Only surviving callback arguments participate in propagation after a frame replaces an initializer.
+ use callbacks=vec.new<global_effects.Call>()
+ for call in fc.global_effect_calls:
+  if call.via!=0: callbacks.push(call)
+ forward.calls(fc,callbacks[..])
  sm=fc.sm
  for i..fc.closure_pairs.len:
   b=fc.closure_pairs[i]
@@ -469,8 +404,8 @@ resolve_bounds(fc *FnCtx) uses alloc mem io:
    if node.slot==0: sm.fns[node.fid as uint].closure_forbid|=mask
    else: sm.origins[(node.slot as uint)-1].deny|=mask
    src=node.next
- if fc.forwards.len!=0: _resolve_flows(fc)
- forward.report_bounds(sm)
+ forward.resolve(fc,callbacks[..])
+ forward.report_bounds(fc.sm)
 
 // One diagnostic per source closure and effect set, even across instantiations.
 report_effects(fc *chk.FnCtx, fid uint) uses alloc mem io:

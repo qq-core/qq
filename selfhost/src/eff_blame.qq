@@ -447,9 +447,8 @@ emit_glob_miss(fc *chk.FnCtx, gi, eff uint) uses alloc mem io:
  sm.ctx.quiet = prev_q
 
 resolve_glob_origins(fc *chk.FnCtx) uses alloc mem io:
- sm = fc.sm
- for di..sm.ctx.diags.len:
-  d = sm.ctx.diags[di]
+ for di..fc.sm.ctx.diags.len:
+  sm=fc.sm;d=sm.ctx.diags[di]
   if d.origin_reason.len != 0 || (d.origin_cn & 0x80000000) == 0: continue
   gi = d.origin_cs; eff = d.origin_cn & 0x7fffffff
   g = sm.globals[gi]; gval = g.val; gmod = g.module
@@ -465,8 +464,11 @@ resolve_glob_origins(fc *chk.FnCtx) uses alloc mem io:
     if fid = h.callee:
      orig=blame_fn_effect(fc,fid,eff)
      if orig.loc.line == 0:
-      msg2 = f"calling '{callee_label(sm, gmod, fid)}' requires {eff_name}"
-      orig = Origin{h.loc, sm.ctx.sp.take(&msg2), 0, 0}
+      msg2=f"calling '{callee_label(fc.sm, gmod, fid)}' requires {eff_name}"
+      orig=Origin{h.loc,fc.sm.ctx.sp.take(&msg2),0,0}
+  if orig.loc.line==0:
+   if fid=global_effects.callback_source(fc,gi,bit): orig=blame_fn_effect(fc,fid,eff)
+  sm=fc.sm
   sm.ctx.diags[di].origin = orig.loc; sm.ctx.diags[di].origin_reason = orig.reason
   sm.ctx.diags[di].origin_cs = orig.cs; sm.ctx.diags[di].origin_cn = orig.cn
   if !sm.ctx.quiet: diag_columns.print_error(sm.ctx,di)
