@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -32,6 +33,39 @@ def check_codegen_help(pages):
     assert b"riscv64-linux" in profile and b"x86_64-windows" not in profile, profile
     for name in (b"rv64-linux", b"x86_64-windows", b"x64-windows", b" pe ", b"requires Windows"):
         assert name in pages["run"], name
+
+
+def check_target_docs(pages, diagnostic):
+    """Compare the target list and verified test modes with both manuals."""
+    spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
+    targets = spec.split("## Compilers & Targets\n", 1)[1].split("### Verifying output\n", 1)
+    names = re.search(r"^Targets\n((?:  [^\n]+\n)+)", pages["build"].decode(), re.M)
+    if not names:
+        raise AssertionError("missing qq build target list")
+    supported = set(re.split(r",\s*", names[1].strip()))
+    labels = re.findall(r"^- \*\*(.+?)\*\*", targets[0], re.M)
+    documented = set(re.findall(r"`([\w-]+)`", " ".join(labels)))
+    if missing := supported - documented:
+        raise AssertionError(("missing build targets in SPEC.md", missing))
+
+    test = pages["test"].decode()
+    modes = test.split("[-t ", 1)[1].split("]", 1)[0].split("|")
+    verification, = (line for line in test.splitlines() if line.startswith("--verify-output "))
+    if "WebAssembly" not in verification:
+        raise AssertionError(verification)
+    raw = set(re.findall(r"\b[\w-]+-raw\b", diagnostic.decode()))
+    if not raw:
+        raise AssertionError(diagnostic)
+    receipts = (ROOT / "STABILITY.md").read_text(encoding="utf-8").split("### Build receipts\n", 1)[1]
+    for name, section in (("SPEC.md", targets[1]), ("STABILITY.md", receipts)):
+        text = section.split("\n### ", 1)[0]
+        listed = set(re.findall(r"`([\w-]+-raw)`", text))
+        if raw != listed:
+            raise AssertionError((name, "raw verification targets", raw, listed))
+        tests = [part for part in text.split("\n\n") if "qq test " in part and "--verify-output" in part]
+        for mode in ("wasm32", "web"):
+            if mode not in modes or not any(f"`-t {mode}`" in part for part in tests):
+                raise AssertionError((name, "qq test --verify-output", mode))
 
 
 def check_help(qq, work, *, seed=False):
@@ -121,6 +155,9 @@ def check_help(qq, work, *, seed=False):
     assert set(commands) <= advertised.keys(), set(commands) - advertised.keys()
     pages = {cmd: run("help", cmd).stdout for cmd in advertised}
     check_codegen_help(pages)
+    rejected = run("build", "-t", "native", "--verify-output", "-o", str(work / "out"),
+                   str(ROOT / "examples/hello.qq"), status=2)
+    check_target_docs(pages, rejected.stderr)
     summary, = (row for row in top.splitlines() if row.startswith(b"profile "))
     for usage in (summary, pages["profile"].splitlines()[0]):
         if b"[--save PATH]" not in usage or b"[--allocations|--folded PATH]" not in usage:

@@ -628,6 +628,7 @@ The [primary compiler](selfhost/src/) is written in qq and builds itself. It can
 - **`x86_64-raw`** — flat freestanding raw x86-64 machine code with entry at offset 0, verified live under Unicorn.
 - **`riscv64-raw`** (`rv64-raw`) — flat freestanding raw RISC-V 64-bit machine code with entry at offset 0. The NS16550A UART kernel was verified live under Unicorn.
 - **`riscv32-raw`** (`rv32-raw`) — flat freestanding raw RISC-V 32-bit (`RV32IM`) MCU machine code (position-independent `auipc+addi`, 64-bit `(a0, a1)` pair ALU and native 32-bit fast paths). The NS16550A CRC-32 kernel in `examples/kernel_rv32.qq` was verified live under Unicorn `UC_MODE_RISCV32`.
+- **`thumbv7em-raw`** builds a Cortex-M4 flash image for the Arm MPS2 AN386. You need `--freestanding`, Clang and LLD. The 0.8.24 SDK doesn’t include this target. Save `main() int: 0` as `main.qq`, then run `qq build -t thumbv7em-raw --freestanding main.qq`. The first two words of `a.bin` hold the initial stack pointer and the reset vector. Add `--stack-limit 4096` to check that thread mode uses at most 4096 bytes of stack. Allow extra space for hardware exception frames.
 
 ### Library outputs, C and the interpreter
 
@@ -638,7 +639,13 @@ The [primary compiler](selfhost/src/) is written in qq and builds itself. It can
 
 ### Verifying output
 
-`--verify-output` checks supported machine-code output or the structure of a WebAssembly module. The Wasm engine still validates the module when it loads it. `--receipt -` prints a JSON record of the output. In the receipt, `backend_verified` says whether the compiler ran the verifier. For `web`, the digest covers `app.wasm`. For `qq test --verify-output`, choose a supported direct native target explicitly. Run documentation tests and tracing separately.
+`--verify-output` checks machine code on supported targets. For raw images, it accepts `aarch64-raw`, `riscv32-raw` and `thumbv7em-raw`. On these three targets, `--stack-limit` also runs the verifier. With the 0.8.24 SDK, pass `--verify-output` explicitly.
+
+For WebAssembly, qq checks the module structure. The engine still validates the module when it loads it.
+
+`--receipt -` prints a JSON record of the output. In the receipt, `backend_verified` says whether the compiler ran the verifier. For `web` and `wasm-web`, the digest covers `app.wasm`.
+
+For `qq test --verify-output`, choose a direct native target you can run. With Node.js, you can also use `-t wasm32` or `-t web`. Run documentation tests and tracing separately.
 
 ### Bootstrap compiler
 

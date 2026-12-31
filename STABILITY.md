@@ -281,13 +281,19 @@ qq build --release -t x86_64-linux --verify-output --receipt - -o hello examples
 
 The compiler checks the machine code before writing `hello`. The `-` after `--receipt` sends one JSON object to standard output. Use `--receipt build.json` to save it instead.
 
-- Look for `"backend_verified": true`. If you leave out `--verify-output`, you still get a receipt with `"backend_verified": false`.
-- Compare `artifact_bytes` and `artifact_sha256` with the size and SHA-256 digest of the file you ship. For `-t web` these fields cover only `app.wasm`.
+- Look for `"backend_verified": true`. If you leave out `--verify-output` in the example above, you get `"backend_verified": false`.
+- Compare `artifact_bytes` and `artifact_sha256` with the size and SHA-256 digest of the file you ship. For `web` and `wasm-web`, these fields cover only `app.wasm`.
 - Record the SDK or source revision alongside the receipt. The `compiler` field gives the version string.
 
-You can check direct executables for Linux, macOS and Windows, raw code for `riscv32-raw` and WebAssembly for `wasm32`, `wasm32-wasi` and `web`. For WebAssembly, qq checks the module structure. Your engine still validates the module. The Clang build (`-t native`) rejects `--verify-output`.
+You can check direct executables for Linux, macOS and Windows. The Clang build (`-t native`) rejects `--verify-output`.
 
-To check a test driver before running it, name a direct target for your operating system and processor. On x86-64 Linux, run `qq test -t x86_64-linux --verify-output --json examples/frames.qq`. Run documentation tests (`--doc`) and tracing (`--trace`) separately.
+For raw images, use `aarch64-raw`, `riscv32-raw` or `thumbv7em-raw`. On these targets, `--stack-limit` also runs the verifier.
+
+The 0.8.24 SDK supports the first two raw targets. With that SDK, pass `--verify-output` even if you set a stack limit.
+
+For `wasm32`, `wasm32-wasi` and `web`, qq checks the module structure. Your engine still validates the module.
+
+To check a test driver before running it, choose a direct target you can run. On x86-64 Linux, try `qq test -t x86_64-linux --verify-output --json examples/frames.qq`. With Node.js, you can also use `-t wasm32` or `-t web`. Run documentation tests (`--doc`) and tracing (`--trace`) separately.
 
 ### `qq test --json` / `qq t --json` / `qq d --json` (`Stable v0.7+`)
 
