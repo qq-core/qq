@@ -15,27 +15,8 @@ AES128 = "TLS_AES_128_GCM_SHA256"
 AES256 = "TLS_AES_256_GCM_SHA384"
 CHACHA = "TLS_CHACHA20_POLY1305_SHA256"
 IP = "127.0.0.1"
-CLIENT = r'''
-import std/http
-import std/os
-import std/str
-import std/tls_net
-
-main() int uses io alloc net:
- host=os.argv(1); port=str.parse_u64(os.argv(2))?
- reject=os.argv(4)=="reject"
- ip=if host=="localhost"||host=="127.0.0.1": "" else: "127.0.0.1"
- stream=tls_net.dial_webpki_timeout(host,port,os.argv(3),5000,ip) !badcert { if reject: return 0; return 2 }
- if reject: return 3
- hdr="Authorization: Example local\r\nContent-Type: text/plain"
- post=http.send_tls_timeout(&stream,"POST",host,port,"/upload",hdr,"hello",64,5000,false,none,true)?
- if post.status!=201||post.body()!="created"||!post.should_keep_alive(): return 4
- get=http.send_tls(&stream,"GET",host,port,"/status","X-Check: ok","",64)?
- if get.status!=200||get.body()!="verified": return 5
- if value=get.header("X-Request"): if value=="2": return 0
- 6
-'''
-
+FIXTURES = ROOT / "bench/fixtures"
+CLIENT = (FIXTURES / "tls_webpki.qq").read_text()
 
 ORACLE = r'''
 import std/bytes: read_u16_be
@@ -374,7 +355,7 @@ def one_exchange(peer, verb, route, authority):
                      + str(len(answer)).encode() + b"\r\n\r\n" + answer)
 
 
-def serve(binary, suite, leaf, ca, host, expected, group=""):
+def serve(binary, suite, leaf, ca, host, expected, group="", mode="dial"):
     import ssl
     expected_sni = [None if host == IP else host]
     context = server_context(Path(leaf), negotiate=True)
@@ -387,7 +368,7 @@ def serve(binary, suite, leaf, ca, host, expected, group=""):
         listener.listen(1)
         listener.settimeout(8)
         port = str(listener.getsockname()[1])
-        child = subprocess.Popen([binary, host, port, ca, expected])
+        child = subprocess.Popen([binary, host, port, ca, expected, mode])
         try:
             raw, _ = listener.accept()
             with raw:
@@ -414,7 +395,7 @@ def serve(binary, suite, leaf, ca, host, expected, group=""):
             if child.poll() is None:
                 child.kill()
                 child.wait()
-    print(suite, leaf, ca, host, expected, "ok")
+    print(suite if mode == "dial" else f"{mode} {suite}", leaf, ca, host, expected, "ok")
 
 
 def main():
@@ -444,8 +425,7 @@ def main():
             certificates()
         finally:
             os.chdir(here)
-        fixture = Path(__file__).parent / "fixtures/http_tls_pool.qq"
-        pooled(build("pooled", fixture.read_text()), tmp)
+        pooled(build("pooled", (FIXTURES / "http_tls_pool.qq").read_text()), tmp)
         for suite, leaf, ca, host, result, *group in [
             (AES256, "ed-leaf", "ed.pem", IP, "accept"),
             (AES128, "ed-leaf", "other-ed.pem", IP, "reject"),
@@ -483,9 +463,11 @@ def main():
             if leaf.startswith("pss-"):
                 with conf.open("a") as policy:
                     policy.write(f"SignatureAlgorithms=rsa_pss_rsae_{leaf[4:]}\n")
-            subprocess.run([sys.executable, "-I", "-B", "-S", Path(__file__).resolve(), "--serve",
-                            binary, suite, leaf, ca, host, result, *group], cwd=tmp, timeout=25, check=True,
-                           env={"PATH": os.environ.get("PATH", os.defpath), "OPENSSL_CONF": str(conf)})
+            modes = ("dial", "connected") if group or host == "other.example.test" else ("dial",)
+            for mode in modes:
+                subprocess.run([sys.executable, "-I", "-B", "-S", Path(__file__).resolve(), "--serve",
+                                binary, suite, leaf, ca, host, result, group[0] if group else "", mode], cwd=tmp, timeout=25, check=True,
+                               env={"PATH": os.environ.get("PATH", os.defpath), "OPENSSL_CONF": str(conf)})
 
 
 if __name__ == "__main__":

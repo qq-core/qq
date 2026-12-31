@@ -1,0 +1,28 @@
+import std/http
+import std/net
+import std/os
+import std/str
+import std/tls_net
+
+connect(host str,port uint,connected bool) tls_net.TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+ if connected:
+  conn=net.connect_timeout("127.0.0.1",port,5000)?
+  conn.set_nonblock(true)?
+  return tls_net.client_webpki(conn,host,os.argv(3),5000)?
+ ip=if host=="localhost"||host=="127.0.0.1": "" else: "127.0.0.1"
+ tls_net.dial_webpki_timeout(host,port,os.argv(3),5000,ip)?
+
+main() int uses io alloc net:
+ host=os.argv(1);port=str.parse_u64(os.argv(2))?
+ reject=os.argv(4)=="reject"
+ connected=os.argv(5)=="connected"
+ stream=connect(host,port,connected) !badcert {if reject: return 0;return 2}
+ if reject: return 3
+ if stream.conn.nonblock!=connected: return 7
+ hdr="Authorization: Example local\r\nContent-Type: text/plain"
+ post=http.send_tls_timeout(&stream,"POST",host,port,"/upload",hdr,"hello",64,5000,false,none,true)?
+ if post.status!=201||post.body()!="created"||!post.should_keep_alive(): return 4
+ get=http.send_tls(&stream,"GET",host,port,"/status","X-Check: ok","",64)?
+ if get.status!=200||get.body()!="verified": return 5
+ if value=get.header("X-Request"): if value=="2": return 0
+ 6
