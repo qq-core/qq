@@ -176,8 +176,9 @@ impl<'a> Walker<'a> {
     }
     fn expr_op(&mut self, id: ExprId, op: ScfgOp) {
         let span = self.span(id);
-        // Selfhost stores an end for parsed calls. Synthesized nodes carry a start only.
-        if matches!(self.expr(id), Expr::Call { .. }) {
+        // The iterator rewrite gives next() and its callee the same loop span.
+        // Only the start of that span identifies the generated call.
+        if matches!(self.expr(id), Expr::Call { callee, .. } if self.span(*callee) != span) {
             self.record(Some(id), span, op);
         } else {
             self.point(Some(id), span, op);

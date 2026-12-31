@@ -136,7 +136,22 @@ f() uses alloc:
 """, [("E130", 8, 4, VIEW_MESSAGE)]
 
 
+# The hidden iterator and its generated next call share the loop location.
+# An explicit next call has its own span and a separately declared owner.
+STRUCTURAL = {
+    "structural_for": (" for item in p.errors.into_iter(): e.push(item)", (), (5, 2), (5, 36)),
+    "structural_while": (" it=p.errors.into_iter()\n while item=it.next(): e.push(item)",
+                         (("owner_created", 5, 2),), (6, 13), (6, 24)),
+}
+
+
 def cases():
+    for name, (code, *_) in STRUCTURAL.items():
+        yield name, """import std/vec
+struct Issue: code str
+struct Policy: errors vec.Vec<Issue>
+report(p *Policy,e *vec.Vec<Issue>) uses alloc:
+""" + code + "\n", None
     yield from tuple_reentry()
     for name, source, sites in by_value():
         yield name, source, [("E123", line, col, MESSAGE) for line, col in sites]
@@ -201,7 +216,8 @@ def check(binary, path, expected):
     assert report["fns_solved"] and not report["fns_widened"]
     shadow = [(d["code"], d["primary"]["line"], d["primary"]["col"], d["msg"])
               for d in report["findings"]]
-    assert sorted(shadow) == expected, (shadow, expected)
+    if expected is not None and sorted(shadow) != expected:
+        raise AssertionError((shadow, expected))
     sites = ITERATION_SITES.get(path.stem, [])
     locations = [entry[:3] for entry in sites]
     if sites:
@@ -238,6 +254,13 @@ def check(binary, path, expected):
         "tuple_arena_reuse": (8, 4),
         "tuple_retained_view": (8, 4),
     }.get(path.stem)
+    if path.stem in STRUCTURAL:
+        _, owner, advance, conflict = STRUCTURAL[path.stem]
+        stale = [r for r in local_rows if r["code"] == "E130"]
+        wanted = [*owner, ("borrow_origin", *advance), ("borrow_end", *advance), ("conflict_op", *conflict)]
+        if len(stale) != 1 or [(e["kind"], *position(e)) for e in stale[0]["timeline"]] != wanted:
+            raise AssertionError((path.stem, local_rows, wanted))
+        return report
     if repair_at:
         repair = ". Use the view before the mutation or borrow again afterward if the owner is still live."
         expected = [(code, line, col, msg + repair if (line, col) == repair_at else msg)
