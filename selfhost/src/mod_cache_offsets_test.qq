@@ -227,11 +227,21 @@ test "resized call arguments require an unvisited caller":
  use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
  trial.restore("sink(s str): _=s\nmain() uint:\n sink(\"x\")\n 0\n")
 
-_proof(before,after str,preserve bool,recheck bool=false) uses io alloc mem:
+_proof(before,after str,preserve bool,recheck bool=false,observed ?byte=none) uses io alloc mem:
  use ctx=ctx_new()
  _parse(&ctx,before)
  use trial=Trial{live=serve_inc.new_live(&ctx) base=chk.Baseline{sum=safety_flow.empty_sum()}}
- trial.restore(after,preserve,recheck)
+ trial.restore(after,preserve,recheck,observed)
+
+test "scalar edits beside calls reuse decisions only for unvisited functions":
+ use pool=pool_new()
+ a="add() uint: 4\noffset() uint: add()+"
+ tail="\nsteady(i uint) uint: \"ok\"[i] as uint\nmain() uint: offset()+steady(0)\n"
+ _proof(join3(&pool,a,"1",tail),join3(&pool,a,"2",tail),true,observed=0)
+ tail="\nmain() uint:\n _=\"x\"[0]\n offset()\n"
+ _proof(join3(&pool,a,"1",tail),join3(&pool,a,"2",tail),false,true,verify_ip.UNUSED_VALUE)
+ tail="\nmain() uint: \"hello!\"[offset()] as uint\n"
+ _proof(join3(&pool,a,"1",tail),join3(&pool,a,"2",tail),false,observed=1)
 
 test "an unknown comparison preserves only the immediate call":
  use pool=pool_new()
@@ -287,7 +297,7 @@ _decisions(sm *tys.Sema) Buf uses alloc mem:
  mod_cache_x64_proof.fresh(&g,&r)
  mod_cache_x64_proof.encode(&g)
 
-Trial.restore(edited str,summary ?bool=none,recheck bool=false) uses io alloc mem:
+Trial.restore(edited str,summary ?bool=none,recheck bool=false,observed ?byte=none) uses io alloc mem:
  chk.check_into(&live.sm,false,false,false,0,base=&base)
  assert(live.sm.ctx.errs==0)
  use saved=if summary!=none: _decisions(&live.sm) else: str.buf_new()
@@ -307,7 +317,9 @@ Trial.restore(edited str,summary ?bool=none,recheck bool=false) uses io alloc me
  id=live.fn_undo[0].fid
  assert(if summary==none||live.sm.fns[id].ret==tys.T_STR: edits.resized() else: edits.scalar())
  if same=summary:
-  assert(saved.len>4+id&&saved.as_str()[4+id]!=0)
+  assert(saved.len>4+id)
+  if marker=observed: assert(saved.as_str()[4+id]==marker)
+  else: assert(saved.as_str()[4+id]!=0)
   use current=_decisions(&live.sm)
   assert(mod_cache_x64_proof.same_checks(saved.as_str(),current.as_str())==(same||recheck))
   assert(_read(&live.sm,saved.as_str())==same)

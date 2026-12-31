@@ -39,11 +39,12 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  leaf=Leaf{}
  if edit=edits:
   returned=false
-  // Recompute verifier decisions when calls can carry changed scalar values.
-  if !edit.calls&&mod_cache_x64_proof.candidate(live,edit,&returned):
+  if mod_cache_x64_proof.candidate(live,edit,&returned):
    row=live.fn_undo[0]
    target=row.fid+1
-   if edit.scalar()||returned:
+   // A changed scalar can reach an unchanged call. An empty leaf allows
+   // reuse only when the verifier never visited this function.
+   if !edit.calls&&(edit.scalar()||returned):
     leaf=Leaf{row.old.body_s,sm.fns[row.fid].body_s,row.old.body_n}
  dirty=live.sm.ctx.sp.dup(changed[..] as str)
  parts=&live.sm.reach_state.parts
