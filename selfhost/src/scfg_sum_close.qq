@@ -245,41 +245,39 @@ pkg close_path_effect(w *SumWalk, eid uint, source, invoked SumMask, arg uint, d
  k=sm.ctx.exprs[eid].kind;ptr=ty<sm.tys.len&&sm.tys[ty].kind==K_PTR
  // An inline owner closes in place when selected through a caller's pointer.
  if !ptr&&(k!=EK_FIELD||!is_owns_ty(sm,ty)): return closed
- callback=0
- if invoked.b!=0 && invoked.b<(1<<63) && (invoked.b & (invoked.b-1))==0:
-  callback=ctz(invoked.b)
+ b=invoked.b
+ callback=if b!=0&&b<(1<<63)&&(b & (b-1))==0: ctz(b) else: 0
  if callback==0: arg=0
  slots=slot_iter(source.b,source.a,source.high)
  while src=slots.next(&w.origins):
-  slot=src.slot; f=sm.fns[w.fid]
+  slot=src.slot;f=&sm.fns[w.fid]
   if slot>f.par_n||(src.flags & SLOT_ARENA)!=0: continue
   // Only a pointer anchored to the receiver itself can alias its whole storage.
-  formal=ty
-  if slot!=0: formal=sm.fparams[f.par_s+slot-1].ty
-  elif !is_receiver_ident(w,eid):
+  if slot==0&&!is_receiver_ident(w,eid):
    if (source.sa & (1<<63))==0||!ptr||f.recv==NO: continue
    if (if f.recv>=RECV_ENUM: sm.enum_of(ty)!=f.recv-RECV_ENUM else: sm.struct_of(ty)!=f.recv): continue
   path=store_path(w,eid,slot)
+  formal=if slot!=0&&(!ptr||path==NO): sm.fparams[f.par_s+slot-1].ty else: ty
   if !ptr&&(!sm.is_ptr(formal)||path==0): continue
-  if path==0 && definite:
+  if path==NO:
+   if ptr&&source.payload!=0&&sm.enum_of(formal)!=NO:
+    fields=source.payload as uint
+    while fields!=0:
+     _add(w,ScfgClosePath{=slot path=ctz(fields)+1 =callback =arg})
+     fields&=fields-1
+    continue
+   // A joined pointer can select any incoming owner without closing all of them.
+   if formal!=ty||!(k in EK_IDENT,EK_IF,EK_MATCH,EK_TRUST,EK_COALESCE,EK_CATCH): continue
+   // Callers forward whole-slot effects via close_p. Keep callback selection on the edge.
+   if b==0:
+    w.cur.close_p|=slot_bit(slot)
+    if slot>=63: w.sum.slots.record(&w.cur.wide,slot,SLOT_CLOSE)
+   path=0
+  elif path==0&&definite:
    if slot<63: closed.low|=1<<slot
    else:
     one=param_source(&w.origins,slot)
     closed.high=join_sources(&w.origins,closed.high,one)
-  if path==NO&&ptr&&source.payload!=0&&sm.enum_of(formal)!=NO:
-   fields=source.payload as uint
-   while fields!=0:
-    _add(w,ScfgClosePath{=slot path=ctz(fields)+1 =callback =arg})
-    fields&=fields-1
-   continue
-  if path==NO:
-   // A joined pointer can select any incoming owner without closing all of them.
-   if formal!=ty||!(k in EK_IDENT,EK_IF,EK_MATCH,EK_TRUST,EK_COALESCE,EK_CATCH): continue
-   // Callers forward whole-slot effects via close_p. Keep callback selection on the edge.
-   if invoked.b==0:
-    w.cur.close_p|=slot_bit(slot)
-    if slot>=63: w.sum.slots.record(&w.cur.wide,slot,SLOT_CLOSE)
-   path=0
   _add(w,ScfgClosePath{=slot path callback arg})
  closed
 
