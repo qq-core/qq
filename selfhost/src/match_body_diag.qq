@@ -11,8 +11,9 @@ _candidate(ctx const *Ctx,arm MatchArm) uint:
  lit=ctx.exprs[stmt.a]
  if lit.kind!=EK_STRUCT||lit.a!=NO||lit.flag||lit.c!=2||lit.line!=arm.line||lit.col <=arm.col: return NO
  first=ctx.lfields[lit.b];last=ctx.lfields[lit.b+1]
- if first.has_name||last.has_name||last.line <=first.line: return NO
- if ctx.exprs[first.val].kind!=EK_CALL||ctx.exprs[last.val].kind!=EK_CALL: NO else: stmt.a
+ if last.has_name||last.line <=first.line: return NO
+ if ctx.exprs[last.val].kind!=EK_CALL: return NO
+ if first.has_name||ctx.exprs[first.val].kind==EK_CALL: stmt.a else: NO
 
 pkg has_candidate(ctx const *Ctx,start,count uint) bool:
  for i in start..start+count: if _candidate(ctx,ctx.arms[i])!=NO: return true
@@ -26,19 +27,40 @@ pkg hint(sm *Sema,start,count,mark uint) uses alloc:
   lit=ctx.exprs[id]
   first=ctx.lfields[lit.b];last=ctx.lfields[lit.b+1]
   ty=sm.einfo[id].ty
-  if ty in NO,T_VOID,T_ERR: continue
-  if sm.einfo[first.val].ty!=T_VOID||sm.einfo[last.val].ty!=ty: continue
-  a=ctx.exprs[first.val]
-  b=ctx.exprs[last.val]
+  a=ctx.exprs[first.val];b=ctx.exprs[last.val]
+  if first.has_name:
+   if ty!=T_ERR||(sm.einfo[first.val].ty in NO,T_ERR,T_VOID)||!_unresolved_arg(ctx,b,first,mark): continue
+  elif ty in NO,T_VOID,T_ERR: continue
+  elif sm.einfo[first.val].ty!=T_VOID||sm.einfo[last.val].ty!=ty: continue
   if !_looks_like_block(ctx,lit,a,b,first,last): continue
+  site=if first.has_name: lit else: a
   for j in mark..ctx.diags.len:
    d=ctx.diags[j]
-   if d.code!="E116"||d.file!=a.file||d.line!=a.line||d.col!=a.col: continue
-   if str.starts_with(d.msg,"type mismatch: expected '")&&str.ends_with(d.msg,"', got 'void'"):
-    msg=f"{d.msg}{_HINT}"
-    text=ctx.sp.take(&msg)
-    ctx.diags[j].msg=text
-    break
+   if d.code!="E116"||d.file!=site.file||d.line!=site.line||d.col!=site.col: continue
+   if first.has_name:
+    if d.msg!="struct literal requires a struct type": continue
+   elif !str.starts_with(d.msg,"type mismatch: expected '")||!str.ends_with(d.msg,"', got 'void'"): continue
+   msg=f"{d.msg}{_HINT}"
+   text=ctx.sp.take(&msg)
+   ctx.diags[j].msg=text
+   break
+
+// A valid record can pass an outer variable with the same name as the field.
+// Only the argument itself should have failed, without a competing suggestion.
+_unresolved_arg(ctx const *Ctx,call Expr,field LitField,mark uint) bool:
+ if call.ival!=1: return false
+ arg=ctx.cargs[call.d]
+ if arg.has_name||arg.is_def: return false
+ used=ctx.exprs[arg.val]
+ if used.kind!=EK_IDENT||used.s=="_"||used.s!=field.name: return false
+ found=false
+ for i in mark..ctx.diags.len:
+  d=ctx.diags[i]
+  if d.file!=call.file||d.line<field.line||d.line>used.line||(d.line==field.line&&d.col<field.col): continue
+  if found||d.code!="E108"||d.line!=used.line||d.col!=used.col||d.fix_kind!=FX_NONE||d.suggest_end!=0: return false
+  if !str.starts_with(d.msg,"undefined identifier '"): return false
+  found=true
+ found
 
 _call_start(ctx const *Ctx,call Expr,field LitField,file uint) ?uint:
  if call.kind!=EK_CALL||call.file!=file||call.end==0: return none
@@ -48,15 +70,22 @@ _call_start(ctx const *Ctx,call Expr,field LitField,file uint) ?uint:
  suggest.name_start(ctx,callee)
 
 _looks_like_block(ctx const *Ctx,lit,a,b Expr,fa,fb LitField) bool:
- first=_call_start(ctx,a,fa,lit.file) else return false
  last=_call_start(ctx,b,fb,lit.file) else return false
- raw=ctx.files[lit.file].src
- end=a.end as uint
- last_end=b.end as uint
- if first>=end||end > last||last>=last_end||last_end>=raw.len: return false
- if raw[end-1]!=')'||raw[last_end-1]!=')': return false
- gap=raw[end..last]
- if str.trim(gap)!=""||!str.contains(gap,"\n"): return false
+ raw=ctx.files[lit.file].src;last_end=b.end as uint
+ if last>=last_end||last_end>=raw.len||raw[last_end-1]!=')': return false
+ first=NO
+ if fa.has_name:
+  first=suggest.name_start(ctx,Expr{file=lit.file s=fa.name}) ??NO
+  if first>=last||fa.name.len>last-first: return false
+  line=raw[first+fa.name.len..last];rhs=str.trim_right(line)
+  if !str.starts_with(str.trim_left(rhs),"=")||str.ends_with(rhs,",")||str.contains(rhs,"\n"): return false
+  if str.contains(rhs,"//")||!str.contains(line[rhs.len..],"\n"): return false
+ else:
+  first=_call_start(ctx,a,fa,lit.file) ??NO
+  end=a.end as uint
+  if first>=end||end > last||raw[end-1]!=')': return false
+  gap=raw[end..last]
+  if str.trim(gap)!=""||!str.contains(gap,"\n"): return false
  if !str.starts_with(str.trim_left(raw[last_end..]),"}"): return false
  head=str.trim_right(raw[..first])
  if !str.ends_with(head,"{"): return false

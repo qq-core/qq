@@ -265,15 +265,37 @@ main() int:
     pair = "type mismatch: expected 'uint', got 'Pair'"
     void = "type mismatch: expected 'uint', got 'void'"
     hint = " (remove ':' before '{ ... }' to write a match arm block)"
-    ordinary = [(9, 4, void), (10, 4, pair)]
-    yield "record_mistaken_for_arm", body, [(9, 4, void + hint), (10, 4, pair)]
+    ordinary = [("E116", 9, 4, void), ("E116", 10, 4, pair)]
+    yield "record_mistaken_for_arm", body, [("E116", 9, 4, void + hint), ("E116", 10, 4, pair)]
     yield "record_arm_repaired", body.replace("true: {", "true {"), []
     for name, field in (("separator", "mark()"), ("trailing_comma", "make()")):
         yield "record_arm_" + name, body.replace(f"   {field}\n", f"   {field},\n"), ordinary
     yield "record_arm_with_call", body.replace("pick(x", "with(n uint) Pair: Pair{n 20}\npick(x").replace(
-        "   make()", "   with(10)"), [(10, 4, void), (11, 4, pair)]
+        "   make()", "   with(10)"), [("E116", 10, 4, void), ("E116", 11, 4, pair)]
     yield "valid_positional_arm", body.replace("mark() {}", "mark() uint: 10").replace(
         "   make()", "   20"), []
+    binding = '''show(s str) {}
+main():
+ match true:
+  _: {
+   msg = "usage"
+   show(msg)
+  }
+'''
+    use = ("E108", 6, 9, "undefined identifier 'msg'")
+    record = "struct literal requires a struct type"
+    yield "record_arm_binding", binding, [use, ("E116", 4, 6, record + hint)]
+    yield "record_binding_repaired", binding.replace("_: {", "_ {"), []
+    for name, text in (("comma", binding.replace('"usage"', '"usage",')), ("colon", binding.replace("msg =", "msg:"))):
+        yield "record_binding_" + name, text, [use, ("E116", 4, 6, record)]
+    yield "record_binding_discard", binding.replace("msg", "_"), [
+        ("E108", 6, 9, "undefined identifier '_'"), ("E116", 4, 6, record)]
+    yield "record_binding_initializer", binding.replace('"usage"', 'msg + "!"'), [
+        ("E108", 5, 10, "undefined identifier 'msg'"), use, ("E116", 4, 6, record)]
+    outer = binding.replace(" match true:", ' msg = "outer"\n match true:')
+    yield "record_binding_outer", outer, [("E116", 5, 6, record)]
+    yield "record_binding_typo", outer.replace(" msg =", " msgs =", 1), [
+        ("E108", 7, 9, "undefined identifier 'msg' (try 'msgs')"), ("E116", 5, 6, record)]
 
 
 def check_braced_records(exe, root, env):
@@ -285,15 +307,14 @@ def check_braced_records(exe, root, env):
                                     cwd=root, env=env, capture_output=True, text=True, timeout=20)
             report = json.loads(result.stdout)
             sites = [(d["code"], d["line"], d["col"], d["msg"]) for d in report.get("errors", [])]
-            want = [("E116", line, col, msg) for line, col, msg in expected]
             actual = (result.returncode, sites, report.get("edits", []))
-            if actual != (int(bool(expected)), want, []):
-                raise AssertionError((exe, name, mode, actual, want))
-        if name == "record_mistaken_for_arm":
+            if actual != (int(bool(expected)), expected, []):
+                raise AssertionError((exe, name, mode, actual, expected))
+        if name in ("record_mistaken_for_arm", "record_arm_binding"):
             plain = subprocess.run([exe, "check", source.name], cwd=root, env=env,
                                    capture_output=True, text=True, timeout=20)
-            errors = [line for line in plain.stderr.splitlines() if ": error[E116]: " in line]
-            want = [f"{source.name}:{line}:{col}: error[E116]: {msg}" for line, col, msg in expected]
+            errors = [line for line in plain.stderr.splitlines() if ": error[" in line]
+            want = [f"{source.name}:{line}:{col}: error[{code}]: {msg}" for code, line, col, msg in expected]
             if (plain.returncode, errors) != (1, want):
                 raise AssertionError((exe, name, plain))
         if not expected:
