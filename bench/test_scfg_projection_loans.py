@@ -114,6 +114,42 @@ f(p,q *R) uint:
 """
 
 
+def string_cases():
+    fields = """import std/str
+struct Pair: a,b str
+read() uses alloc:
+ first=str.buf_from("one")
+ second=str.buf_from("two")
+ pair=Pair{first.as_str(),second.as_str()}
+ first.clear()
+"""
+    yield "live_string_sibling", fields + " _=pair.b.len\n", []
+    stale = [("E130", (8, 4), (6, 12), (7, 2))]
+    yield "stale_string_field", fields + " _=pair.a.len\n", stale
+    yield "whole_string_record", fields + " _=pair\n", stale
+    yield "both_string_fields_stale", fields + " second.clear()\n _=pair.b.len\n", [("E130", (9, 4), (6, 27), (8, 2))]
+    nested = fields.replace("read()", "struct Outer: p Pair\nread()").replace(" first.clear()", " outer=Outer{pair}\n first.clear()")
+    yield "nested_string_sibling", nested + " _=outer.p.b.len\n", []
+    yield "nested_string_origin", nested + " _=outer.p.a.len\n", [("E130", (10, 4), (7, 12), (9, 2))]
+    # A method or helper can change which owner supplies b while both owners still appear on the root.
+    for label, definition, update in (
+        ("method", "Pair.dup(): b=a", "pair.dup()"),
+        ("helper", 'shift(p *Pair) { p.b=p.a; p.a="" }', "shift(&pair)"),
+    ):
+        text = fields.replace("read()", definition + "\nread()").replace(" first.clear()", f" {update}\n first.clear()")
+        yield "string_copy_" + label, text + " _=pair.b.len\n", [("E130", (10, 4), (7, 12), (9, 2))]
+    # A new literal can copy a string through a field whose owner has changed.
+    moved = fields.replace("read()", "Pair.dup(): b=a\nread()").replace(
+        " first.clear()", " pair.dup()\n saved=pair.b\n next=Pair{second.as_str(),saved}\n first.clear()"
+    )
+    yield "rebuilt_string", moved + " _=next.b.len\n", [("E130", (12, 4), (7, 12), (11, 2))]
+    # Taking a receiver before the first assignment leaves a loan at generation zero.
+    alias = fields.replace("read()", "Pair.ptr() *Pair: self\nPair.dup(): b=a\nread()").replace(
+        " pair=Pair", " pair Pair\n p=pair.ptr()\n pair=Pair"
+    ).replace(" first.clear()", " p.dup()\n first.clear()")
+    yield "early_string_receiver", alias + " _=pair.b.len\n", [("E130", (11, 2), (9, 4), (10, 2)), ("E130", (13, 4), (10, 12), (12, 2))]
+
+
 def prefix_cases():
     # Narrowing an incoming slice replaces the descriptor. Only its saved copy survives.
     window = """struct Window: data []uint, n uint
@@ -313,13 +349,13 @@ f() uint uses alloc:
     yield from storage_cases()
 
 
-def check_prefixes(binaries, directory):
+def check_prefixes(binaries, directory, inputs):
     from cases import Case
     from safety_cfg_cutover import GateError
     from test_scfg_invocation_loans import inspect
 
     total = failures = 0
-    for name, source, expected in prefix_cases():
+    for name, source, expected in inputs:
         total += 1
         case = Case(name, "temporal", "check", "err:" + expected[0][0] if expected else "pass", source)
         (Path(directory) / case.src_rel).write_text(source)
@@ -328,7 +364,7 @@ def check_prefixes(binaries, directory):
             for sites, _, _ in reports:
                 if sites != expected:
                     raise GateError(f"got {sites} expected {expected}")
-            if reports[0][1] != reports[1][1]:
+            if len(reports) > 1 and reports[0][1] != reports[1][1]:
                 raise GateError("paired diagnostic mismatch")
         except GateError as error:
             print("FAIL", name, error)
@@ -413,7 +449,8 @@ def main():
         parser.error("Stage 0 and Selfhost must be distinct executables")
     (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="scfg_loans_", dir=ROOT / "target") as directory:
-        total, failures = check_prefixes(binaries, directory)
+        total, failures = check_prefixes(binaries, directory, prefix_cases())
+        single, failed = check_prefixes(binaries[-1:], directory, string_cases())
         for name, stale, source in cases():
             total += 1
             path = Path(directory) / f"{name}.qq"
@@ -436,7 +473,8 @@ def main():
                 print("FAIL", source, error)
                 failures += 1
     print(f"Projection loans {total - failures}/{total} paired cases passed")
-    return int(failures != 0)
+    print(f"Projection loans {single - failed}/{single} Selfhost-only cases passed")
+    return int(failures + failed != 0)
 
 
 if __name__ == "__main__":

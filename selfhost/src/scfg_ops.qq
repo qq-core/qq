@@ -1,7 +1,7 @@
 /// Read checks, slot propagation, return/escape checks, and temp-copy provenance for Safety CFG.
 import scfg_reach; import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*; import scfg_alias.*
 import scfg_drop_mut; import scfg_capture; import scfg_assign.*; import scfg_ptr_copy
-import scfg_temporary_view_diag
+import scfg_temporary_view_diag;import scfg_typed_path
 import safety_flags; import safety_util; import std/vec
 
 _is_owning_ty(sm *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.OWN)!=0
@@ -63,7 +63,7 @@ pkg check_read(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint, sp Scfg
  if ci!=NO { emit_diag(out, SC_DIAG_CLOSED as byte, cfg.fn_id, rk, sp, ScfgSpan{}, st.closed[ci].span); return }
  mi=st.find_moved(k); if mi==NO && rk!=k: mi=st.find_moved(rk)
  if mi!=NO { emit_diag(out, SC_DIAG_MOVED as byte, cfg.fn_id, rk, sp, ScfgSpan{}, st.moved[mi].span); return }
- if !scfg_ptr_copy.sibling_read(sm,cfg,st,pid): check_loans(cfg,st,k,sp,out)
+ if !scfg_ptr_copy.sibling_read(sm,cfg,st,pid)&&!scfg_typed_path.selects_view(sm,cfg,st,pid): check_loans(cfg,st,k,sp,out)
  p=cfg.places[pid]
  if p.projection_n==1 && cfg.projections[p.projection_s].kind==SC_PROJ_DEREF:
   slot=local_address(&st.deps,rk)

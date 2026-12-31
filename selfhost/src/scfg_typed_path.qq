@@ -1,5 +1,5 @@
 /// Keep the field key and the positions of pointer loads in a projection.
-import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util: project_write
+import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util: project_write,is_view_ty;import scfg_state.*
 
 pkg struct ScfgTypedPath:
  key,loads,len uint
@@ -53,7 +53,7 @@ pkg typed_place_address(p ScfgTypedPlace) ScfgTypedPlace:
  p
 
 // An implicit receiver field has the same initial load as self.field.
-pkg typed_expr_place(sm const *Sema,fid,eid uint,depth uint=0) ScfgTypedPlace:
+pkg typed_expr_place(sm const *Sema,fid,eid uint,depth uint=0,inline_fields bool=false) ScfgTypedPlace:
  if depth>16||eid>=sm.einfo.len||eid>=sm.ctx.exprs.len||fid>=sm.fns.len: return typed_place_unknown()
  ex=&sm.ctx.exprs[eid];ei=&sm.einfo[eid]
  if ex.kind==EK_IDENT:
@@ -65,17 +65,73 @@ pkg typed_expr_place(sm const *Sema,fid,eid uint,depth uint=0) ScfgTypedPlace:
    path=typed_path_field(_deref_path(),ei.r2)
    return ScfgTypedPlace{slot=0 local=NO =path}
   return typed_place_unknown()
+ if inline_fields&&ex.kind!=EK_FIELD: return typed_place_unknown()
  if ex.kind==EK_CAST&&ex.b<sm.einfo.len&&ei.ty==sm.einfo[ex.b].ty: return typed_expr_place(sm,fid,ex.b,depth+1)
  if ex.kind==EK_ADDROF: return typed_place_address(typed_expr_place(sm,fid,ex.a,depth+1))
  if ex.kind==EK_DEREF:
   return typed_place_select(typed_expr_place(sm,fid,ex.a,depth+1),_deref_path())
  if ex.kind==EK_FIELD&&ei.rk==RK_FIELD&&ex.a<sm.einfo.len:
   bt=sm.einfo[ex.a].ty
+  if inline_fields&&bt<sm.non_copy.len&&sm.non_copy[bt]!=0: return typed_place_unknown()
   if bt>=sm.tys.len: return typed_place_unknown()
   path=ScfgTypedPath{}
   if sm.tys[bt].kind==K_PTR:
    bt=sm.tys[bt].a
    path=_deref_path()
   if bt>=sm.tys.len||sm.tys[bt].kind!=K_STRUCT||sm.tys[bt].a!=ei.r1: return typed_place_unknown()
-  return typed_place_select(typed_expr_place(sm,fid,ex.a,depth+1),typed_path_field(path,ei.r2))
+  return typed_place_select(typed_expr_place(sm,fid,ex.a,depth+1,inline_fields),typed_path_field(path,ei.r2))
  typed_place_unknown()
+
+// An inline selection does not evaluate a receiver or load through an alias.
+inline_view(sm const *Sema,fid,eid uint) bool:
+ if eid>=sm.einfo.len||!is_view_ty(sm,sm.einfo[eid].ty): return false
+ p=typed_expr_place(sm,fid,eid,inline_fields=true)
+ p.local!=NO&&p.slot==NO&&!p.address&&!p.path.unknown&&p.path.loads==0&&p.path.len>0
+
+// Follow the value of an inline record through its field projections.
+// Each intermediate copy must feed the same selection in this block.
+// Whole records keep their enclosing loans, even when assigned to a local.
+pkg selects_view(sm *Sema,cfg const *Scfg,st const *ScfgState,pid uint) bool:
+ if !sm.drops.cutover||st.saturated||st.deps.len==0||st.current_op==0||st.current_op>cfg.ops.len: return false
+ i=st.current_op-1
+ cur=cfg.ops[i]
+ if cur.src!=pid&&cur.place!=pid: return false
+ while cur.kind==SC_COPY&&cur.flags==0&&cur.subkind<=1&&cur.place<cfg.places.len:
+  ex=cur.origin_expr
+  if ex>=sm.einfo.len||ex>=sm.ctx.exprs.len: return false
+  ty=sm.einfo[ex].ty
+  if ty>=sm.tys.len: return false
+  place=cfg.places[cur.place]
+  if place.root_kind!=SC_ROOT_LOCAL: return false
+  if sm.tys[ty].kind in K_STR,K_BYTES,K_SLICE:
+   if cur.place==pid||!inline_view(sm,cfg.fn_id,ex): return false
+   return _complete(cfg,st,cur.place)
+  if cur.subkind!=0||sm.tys[ty].kind!=K_STRUCT||cur.dst>=cfg.places.len||cfg.places[cur.dst].root_kind!=SC_ROOT_TEMP: return false
+  i++
+  if i>=cfg.ops.len: return false
+  use_op=cfg.ops[i]
+  if use_op.src!=cur.dst||use_op.block!=cur.block||use_op.origin_expr>=sm.ctx.exprs.len: return false
+  field=sm.ctx.exprs[use_op.origin_expr]
+  if field.kind!=EK_FIELD||field.a!=ex: return false
+  cur=use_op
+ false
+
+// Every enclosing loan must have a projected copy with the same origin.
+_complete(cfg const *Scfg,st const *ScfgState,pid uint) bool:
+ root=root_key(cfg,pid);key=place_key(cfg,pid)
+ if root==key||saturated_path(key)||st.is_addressed(root): return false
+ exact=false
+ for d in st.deps:
+  if d.place==key&&((d.flags & 2)==0||d.covered): exact=true
+  if key_root_only(d.place)!=root: continue
+  if saturated_path(d.place)||saturated_path(d.target): return false
+  if d.place==key||!keys_overlap(d.place,key): continue
+  if key_field_tag(d.place)>=key_field_tag(key): return false
+  found=false
+  for f in st.deps:
+   if key_field_tag(f.place)<=key_field_tag(d.place)||!keys_overlap(f.place,d.place): continue
+   if f.place!=key&&keys_overlap(f.place,key): continue
+   match_dep=d;match_dep.place=f.place
+   if match_dep==f {found=true;break}
+  if !found: return false
+ exact&&scfg_table.local_copy(cfg,root)
