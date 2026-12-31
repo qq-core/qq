@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from contextlib import contextmanager
+import json
 from time import monotonic_ns
 
 from apps.rg.isolation import (COUNTER_NOTE, MAX_TOPOLOGY_CPUS, PROGRAM_PERCENT, SAMPLE_PERCENT, cpu_group,
@@ -118,3 +119,21 @@ def description(result):
             "Aggregates cover the run, each server, each connection count and each reported configuration. "
             "The denominator is the verified request span. These counters do not verify exclusive CPU placement. "
             + COUNTER_NOTE)
+
+
+def require_comparison(cfg, full):
+    require(full, "sibling admission requires a balanced full HTTP comparison")
+    require(configuration(cfg) is not None, "run has no HTTP sibling observations")
+
+
+def check_limits(parser, cfg, rows):
+    isolation = assess(cfg, rows)
+    if isolation is None:
+        return "missing", ""
+    note = description(isolation)
+    bad = {key: isolation[key] for key in ("samples_over_limit", "groups_over_limit")}
+    if not any(bad.values()):
+        return ("passed" if isolation["observed"] else "no_unused_siblings"), note
+    if cfg["smoke"]:
+        return "exceeded", note + " This smoke exceeded a limit and is for verification only."
+    parser.exit(2, f"HTTP sibling activity exceeded a limit. {json.dumps(bad, sort_keys=True)}\n")

@@ -288,7 +288,7 @@ def main():
     parser.add_argument("--rounds", type=int, help="default to complete balanced blocks of at least nine rounds")
     parser.add_argument("--smoke", action="store_true", help="one short validation round")
     parser.add_argument("--comparison", action="store_true",
-                        help="require qq and a reference server and record sibling counters for new runs")
+                        help="require qq, a reference server and verified sibling limits on completion")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--pause-file", type=Path, help="yield between samples if this file is present")
     args = parser.parse_args()
@@ -438,14 +438,18 @@ def main():
             print(index+1, job, f'{row["rps"]:.0f} req/s', flush=True)
     print("Replaying every CSV before finalization", flush=True)
     final = seal(out, len(jobs))
-    verify_rows(out, settings, manifest, jobs, full=True, pause=args.pause_file)
+    rows = verify_rows(out, settings, manifest, jobs, full=True, pause=args.pause_file)
     verify(build, manifest, live=True)
     require(digest(oha) == settings["oha"]["sha256"], "load generator changed during run")
     require(settings["build"] == digest(build / "build.json"), "build manifest changed during run")
     require(identity_json(read_settings(out)) == identity_json(settings)
             and read(out / "controls.json") == controls, "run inputs changed")
     require(seal(out, len(jobs)) == final, "sample log changed during replay")
+    # Keep a completed capture available for replay even when it fails isolation.
     save(out / "complete.json", final)
+    if args.comparison:
+        sibling_activity.require_comparison(settings, args.rounds % block_size(names) == 0)
+        sibling_activity.check_limits(parser, settings, rows)
 
 
 if __name__ == "__main__":

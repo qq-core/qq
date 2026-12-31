@@ -338,8 +338,7 @@ def main():
     balanced = cfg["rounds"] % block == 0
     full = not cfg["smoke"] and len(names) > 1 and balanced
     if args.require_isolation:
-        require(full, "sibling admission requires a balanced full HTTP comparison")
-        require(sibling_activity.configuration(cfg) is not None, "run has no HTTP sibling observations")
+        sibling_activity.require_comparison(cfg, full)
     if "runtime" in cfg:
         validate_runtime(cfg["runtime"], (*names, "measure", "oha"))
     jobs = list(schedule(names, cfg["connections"], cfg["workers"], cfg["rounds"]))
@@ -348,23 +347,12 @@ def main():
     controls = verify_controls(out, names, cfg["workers"])
     rows = verify_rows(out, cfg, manifest, jobs, full=True, pause=args.pause_file,
                        after_first_replies=args.after_first_replies)
-    isolation = sibling_activity.assess(cfg, rows)
-    note = ""
-    cpu = "missing"
-    if isolation is not None:
-        cpu = "passed" if isolation["observed"] else "no_unused_siblings"
-        note = sibling_activity.description(isolation)
-        bad = {key: isolation[key] for key in ("samples_over_limit", "groups_over_limit")}
-        if any(bad.values()):
-            if not cfg["smoke"]:
-                parser.exit(2, f"HTTP sibling activity exceeded a limit. {json.dumps(bad, sort_keys=True)}\n")
-            cpu = "exceeded"
-            note += " This smoke exceeded a limit and is for verification only."
+    cpu, note = sibling_activity.check_limits(parser, cfg, rows)
     require(final == seal(out, len(jobs)), "sample log changed during replay")
     results = list(summarize(manifest, cfg, rows, after_first_replies=args.after_first_replies))
     if args.json:
         status = "smoke" if cfg["smoke"] else "pilot"
-        if full and isolation is not None:
+        if full and cpu != "missing":
             status = "qualified"
         comparison = dict(status=status, profile=cfg["profile"], rounds=cfg["rounds"], requests=cfg["requests"],
                           servers=len(names), block_size=block, balanced=balanced, cpu_isolation=cpu,
