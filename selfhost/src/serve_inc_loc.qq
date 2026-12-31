@@ -418,6 +418,23 @@ _moved(live const *serve_inc.Live) bool:
   if old.moved(&ctx.exprs[old.idx]): return true
  false
 
+// Only untouched bodies contribute their names to the location undo log.
+// A disk edit can keep a local adapter if its site and both functions stay put.
+pkg stable_adapters(live const *serve_inc.Live,fids const *Vec<uint>) bool uses alloc:
+ use sites=map.u64_new_fast()
+ local=false
+ for site in live.sm.erased.fn_sites:
+  here=live.sm.ctx.exprs[site.id].file==live.file
+  if !here&&live.sm.fns[site.target].file!=live.file&&live.sm.fns[site.thunk].file!=live.file: continue
+  if fids.len!=1||(*fids)[0] in site.target,site.thunk: return false
+  local=true
+  if here: sites.set(site.id,0)
+ if !local: return true
+ if _moved(live): return false
+ for old in live.loc_undo.exprs:
+  if old.s.len!=0&&live.sm.ctx.exprs[old.idx].s==old.s: _=sites.remove(old.idx)
+ sites.len==0
+
 // Omitted arguments can copy a default from another module. Index the
 // parsed parameter defaults once, even if many callers use the same one.
 _defaults(live const *serve_inc.Live,limit uint,sites *map.U64Map) uses alloc:

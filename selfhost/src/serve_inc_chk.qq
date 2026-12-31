@@ -363,11 +363,8 @@ recheck_fns(live *serve_inc.Live, base *chk.Baseline, fids const *Vec<uint>, new
  if live.sm.drops.call_views.len!=0: return false
  // An edited invocation or destructor can affect a distant erased packing site.
  if live.sm.erased.types.len!=0: return false
- // A disk overlay can leave unrelated, fully materialized function adapters
- // alone. Neither endpoint may move and no new conversion can be added.
- for site in live.sm.erased.fn_sites:
-  if !live.borrowed||live.sm.ctx.exprs[site.id].file==live.file: return false
-  if live.sm.fns[site.target].file==live.file||live.sm.fns[site.thunk].file==live.file: return false
+ if live.sm.erased.fn_sites.len!=0:
+  if !live.borrowed||!serve_inc_loc.stable_adapters(live,fids): return false
  // Newly interning a type can change every later T.type_id. Rechecking must
  // consult only types that existed before the original function was checked.
  bound=live.sm.tys.len

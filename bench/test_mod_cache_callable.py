@@ -74,6 +74,28 @@ def adapter_overlay(trial):
         require(graph.stat().st_mtime_ns != 0, "changed adapter endpoint kept the old graph")
 
 
+def local_adapter(trial):
+    source = ("target(v uint) uint: v+2\n"
+              "call(v uint) uint:\n f Fn(uint) uint=target\n f(v)\n"
+              "mix(v uint) uint: v+4\nmain() uint: call(mix(2))\n")
+    change(trial.main, source)
+    trial.compare()
+    graph, = trial.records("graph")
+    for old, new, reuse in (("+4", "+5", True), ("+2", "+3", False), ("f(v)", "f(3)", False),
+                            ("=target", "= target", False)):
+        change(trial.main, source)
+        for marker in trial.records("ok"):
+            marker.unlink()
+        trial.compare()
+        os.utime(graph, ns=(0, 0))
+        edit = source.replace(old, new)
+        if old == "=target":
+            edit = edit.replace("+4", "+5")
+        change(trial.main, edit)
+        trial.compare()
+        require((graph.stat().st_mtime_ns == 0) == reuse, f"unexpected adapter replay for {new!r}")
+
+
 def main():
     if not __debug__:
         raise SystemExit("this regression requires Python assertions")
@@ -84,6 +106,8 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="qq_check_adapter_") as tmp:
         adapter_overlay(Trial(Path(tmp).resolve(), args.qq.resolve()))
+    with tempfile.TemporaryDirectory(prefix="qq_local_adapter_") as tmp:
+        local_adapter(Trial(Path(tmp).resolve(), args.qq.resolve()))
     for kind, source, old, new in cases():
         with tempfile.TemporaryDirectory(prefix="qq_check_callable_") as tmp:
             check(Trial(Path(tmp).resolve(), args.qq.resolve()), kind, source, old, new)
