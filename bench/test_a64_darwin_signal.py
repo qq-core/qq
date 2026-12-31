@@ -18,12 +18,15 @@ from verify_receipts import build_probe, replay_receipt
 SOURCE = """\
 import std/signal
 
-main() int uses io sync:
+main() int uses io net sync:
  first=signal.install()
  second=signal.install()
  puts("go")
  pending=signal.take()
  if signal.take()!=0: return 127
+ if first:
+  expected=if pending==0: -1 else: -4
+  if tcp_accept(0)!=expected: return 126
  64*(first as int)+32*(second as int)+pending
 """
 SIGINT, SIGTERM, SIGHUP = 2, 15, 1
@@ -79,6 +82,8 @@ def emulate(image, setup, status, write_fd, deliveries, *, interrupt=False, wait
     calls = deque(setup)
     writes = deque()
     marker = bytearray()
+    listener = []
+    gate = None
     handler = None
 
     def consume(*args):
@@ -107,6 +112,7 @@ def emulate(image, setup, status, write_fd, deliveries, *, interrupt=False, wait
         return result
 
     def serve(name, sp, a, b, c):
+        nonlocal gate
         if name == b"_signal":
             require(a == 13 and vm.mem_read(b, 4) == RET, "unexpected SIGPIPE handler")
             return 0
@@ -116,6 +122,25 @@ def emulate(image, setup, status, write_fd, deliveries, *, interrupt=False, wait
                 return -1
             vm.mem_write(a, struct.pack("<ii", read, write))
             return 0
+        if name in (b"_os_unfair_lock_lock", b"_os_unfair_lock_unlock"):
+            require(a and a % 4 == 0 and gate in (None, a), "unexpected listener lock")
+            gate = a
+            listener.append("lock" if name == b"_os_unfair_lock_lock" else "unlock")
+            return 0
+        if name == b"_fcntl" and (a, b) == (0, F_GETFL):
+            # Without a wake, fail the second flag read under the listener lock.
+            listener.append("flags")
+            return -1 if "poll" in listener else 0
+        if name == b"_poll":
+            listener.append("poll")
+            require(b == 2 and c & 0xffffffff == 0xffffffff, "unexpected accept wait")
+            fds = struct.unpack("<ihhihh", vm.mem_read(a, 16))
+            require(fds == (0, 1, 0, 19, 1, 0), f"unexpected listener and wake pipe {fds}")
+            # The number was taken. A wake still wins, even when the listener is ready too.
+            ready, wake = int(not waiter), int(bool(deliveries))
+            vm.mem_write(a + 6, struct.pack("<h", ready))
+            vm.mem_write(a + 14, struct.pack("<h", wake))
+            return ready + wake
         if name == b"_fcntl":
             value = None if b == F_GETFL else struct.unpack("<I", vm.mem_read(sp, 4))[0]
             return consume("fcntl", a, b, value)[-1]
@@ -191,6 +216,9 @@ def emulate(image, setup, status, write_fd, deliveries, *, interrupt=False, wait
         run(vm.reg_read(LR))
     require(vm.reg_read(PC) == stop and vm.reg_read(SP) == STACK_TOP, "signal fixture did not return")
     require(all(vm.reg_read(r) == v for r, v in saved.items()), "changed callee-saved registers")
+    flags = ["lock", "flags", "unlock"]
+    steps = flags + ["poll"] + ([] if deliveries else flags)
+    require(listener == (steps if status == BOTH else []), f"unexpected accept calls {listener}")
     expected = status + (deliveries[-1][0] if deliveries else 0)
     result = vm.reg_read(X[0]) & 0xffffffff
     require(result == expected, f"expected {expected}, got {result} after {setup} and {deliveries}")

@@ -23,10 +23,16 @@ _leave(a *Asm) uses alloc:
 // Never hold the lock across poll. A competing accept may drain a ready
 // listener, so retry EAGAIN only if the caller expects a blocking socket.
 pkg emit(a *Asm,imps *Vec<str>,state uint) uint uses alloc:
- failed=a.pos()
- a.movn(0,0,0);_leave(a)
  unlock_failed=a.pos()
- gate(a,imps,state,false);a.b((failed as int)-(a.pos() as int))
+ gate(a,imps,state,false)
+ failed=a.pos()
+ a.movn(0,0,0)
+ leave=a.pos()
+ _leave(a)
+ // The wake pipe interrupts every blocking accept, even after another waiter takes the signal.
+ interrupted=a.pos()
+ a.mov_imm64(0,-4 as uint)
+ a.b((leave as int)-(a.pos() as int))
  p=a.pos()
  a.sub_imm(SP,SP,80);a.stp_off(FP,LR,SP,64)
  a.stp_off(19,20,SP,16);a.stp_off(21,22,SP,32);a.stp_off(23,24,SP,48)
@@ -38,7 +44,7 @@ pkg emit(a *Asm,imps *Vec<str>,state uint) uint uses alloc:
  a.mov_sp(0,SP);a.movz(1,2,0);a.movn(2,0,0);call_imp(a,imps,"_poll")
  a.cmp32(0,31);ready=a.reserve()
  cmp_eintr(a,imps);a.b_cc(CC_EQ,(wait as int)-(a.pos() as int));a.b((failed as int)-(a.pos() as int))
- a.patch_cc_here(ready,CC_GT);a.ldr_uoff(9,SP,2,14);a.cbnz(9,(failed as int)-(a.pos() as int))
+ a.patch_cc_here(ready,CC_GT);a.ldr_uoff(9,SP,2,14);a.cbnz(9,(interrupted as int)-(a.pos() as int))
  a.movz(23,1,0)
  a.patch_b_here(first)
  gate(a,imps,state,true)
