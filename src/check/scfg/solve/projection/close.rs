@@ -233,6 +233,14 @@ pub(super) fn run(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, mask: 
             close_selected(cfg, st, op, mask, (&[key], true), emit_it, out);
             return;
         }
+        if let Some(keys) = subject.and_then(|id| table::pointer_targets(c, st, tk, id)) {
+            if emit_it && st.trust == 0 && captured_close::ambiguous_targets(cfg, st, &keys, 0) {
+                emit(out, diag(captured_close::DIAG_AMBIGUOUS_CLOSE, cfg, tk, op.span,
+                    ScfgSpan::default(), ScfgSpan::default()));
+            }
+            close_selected(cfg, st, op, mask, (&keys, false), emit_it, out);
+            return;
+        }
         let index = projections.iter().filter(|p| p.kind == SC_PROJ_INDEX).filter_map(|p| {
             match c.program.arena.exprs.get(p.value as usize) { Some((Expr::Int(n), _)) => Some(*n), _ => None }
         }).next_back();

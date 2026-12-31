@@ -1,5 +1,6 @@
-//! Recover a single close receiver from local arrays and slices in the entry block.
+//! Recover a single close receiver from local indexed storage in the entry block.
 use super::*;
+use crate::check::scfg::summary::{VecOp, direct_call_id, vec_op};
 use crate::types::TyId;
 
 // Bound the work per indexed close in generated and heavily unrolled functions.
@@ -140,19 +141,69 @@ fn slot(c: &Checked, cfg: &Scfg, ops: &[ScfgOp], base: ExprId, at: u64, elem: Ty
     items.get(at as usize).copied()
 }
 
+// Only pushes into a fresh local establish positions. Stop at a possible
+// replacement, element write, or borrow of the vector.
+fn vector_slot(c: &Checked, cfg: &Scfg, ops: &[ScfgOp], root: u64, at: u64) -> Option<ExprId> {
+    let operation = |id| direct_call_id(c, id).map(|fid| vec_op(c, &c.fns[fid as usize]));
+    let mut active = false;
+    let mut n = 0;
+    let mut value = None;
+    for op in ops {
+        if op.block != cfg.entry { return None; }
+        if root_key(cfg, op.dst) == root {
+            if active || op.kind != SC_MOVE || cfg.places[op.dst as usize].projection_len != 0
+                || operation(op.origin_expr) != Some(VecOp::Fresh) { return None; }
+            active = true;
+        } else if active {
+            match op.kind {
+                SC_CALL => {
+                    if place_key(cfg, op.place) != root || operation(op.origin_expr) != Some(VecOp::Push) {
+                        return None;
+                    }
+                    let expr = c.program.arena.get_expr(ExprId(op.origin_expr)).0;
+                    let Expr::Call { args, .. } = expr else { return None };
+                    let [arg] = args.as_slice() else { return None };
+                    if n == at { value = Some(arg.value); }
+                    n += 1;
+                }
+                SC_CLOSE | SC_DROP | SC_SWAP | SC_TRUST => return None,
+                SC_MOVE if root_key(cfg, op.src) == root => return None,
+                SC_BORROW if root_key(cfg, op.place) == root => return None,
+                _ => {}
+            }
+        }
+    }
+    value
+}
+
+// A pushed pointer remains a loan on the table when its position is unknown.
+pub(super) fn pointer_targets(c: &Checked, st: &State, table: u64, subject: ExprId) -> Option<Vec<u64>> {
+    let Expr::Index { base, .. } = *c.program.arena.get_expr(subject).0 else { return None };
+    let (_, false, elem) = c.vec_buf_elem(c.ty_of(base))? else { return None };
+    if c.ty_of(subject) != elem || !matches!(c.types.get(elem), Ty::Ptr { .. }) { return None; }
+    let mut keys = Vec::new();
+    for d in &st.deps {
+        if d.place == table && d.closes_target() && d.storage.is_none() && d.target != table
+            && !keys.contains(&d.target) { keys.push(d.target); }
+    }
+    (!keys.is_empty()).then_some(keys)
+}
+
 pub(super) fn owner(c: &Checked, cfg: &Scfg, current_op: u32, op: ScfgOp, subject: ExprId) -> Option<u64> {
     if op.block != cfg.entry || current_op == 0 || current_op as usize > MAX_OPS { return None; }
     let (id, base, at) = index(c, cfg, op.place)?;
     if id != subject { return None; }
-    let elem = match *c.types.get(c.ty_of(base)) {
-        Ty::Array { inner, .. } | Ty::Slice { inner, .. } => inner,
-        _ => return None,
-    };
-    if c.ty_of(subject) != elem { return None; }
+    let elem = c.ty_of(subject);
     let Ty::Ptr { inner, is_const: false } = *c.types.get(elem) else { return None };
     if !matches!(c.types.get(inner), Ty::Struct(_) | Ty::Enum(_)) { return None; }
     let ops = cfg.ops.get(..current_op as usize - 1)?;
-    let value = slot(c, cfg, ops, base, at, elem)?;
+    let ty = c.ty_of(base);
+    let value = match *c.types.get(ty) {
+        Ty::Array { inner, .. } | Ty::Slice { inner, .. } if inner == elem => slot(c, cfg, ops, base, at, elem)?,
+        _ if matches!(c.vec_buf_elem(ty), Some((_, false, t)) if t == elem) =>
+            vector_slot(c, cfg, ops, root_key(cfg, op.place), at)?,
+        _ => return None,
+    };
     let Expr::AddrOf(target) = *c.program.arena.get_expr(value).0 else { return None };
     if c.ty_of(target) != inner { return None; }
     local(c, cfg, target)
