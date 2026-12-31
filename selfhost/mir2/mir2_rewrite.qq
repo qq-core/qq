@@ -85,7 +85,7 @@ _count(m const *Mir,id uint) uint:
 // Mark backwards from observable roots, including through block arguments.
 // A loop carrying a value only to itself must not keep the cycle alive.
 struct Mark:
- live,zeros Vec<bool>
+ live,zeros,recast Vec<bool>
  pending,returns Vec<uint>
  products bool
 
@@ -180,6 +180,52 @@ Mark.transfer(m const *Mir,w *Writer,out *Mir,e Edge,blocks const []uint) Edge u
   return out.edge(blocks[e.target],[w.ids[returns[e.target]-1]])
  w.transfer(m,out,e,blocks[e.target],live[..])
 
+// A single word update and a literal counter step. Other updates
+// can overlap and did not consistently benefit from moving the cast.
+// The old accumulator must die here and the counter must stay live.
+Mark.plan_cast(m const *Mir,g const *Flow,n const *Numbers,i uint) uses alloc:
+ b=m.blocks[i]
+ k=b.first+b.params
+ if b.end!=k+4||b.term.kind!=JUMP||g.rank[b.term.yes.target]>g.rank[i]: return
+ cast=m.code[k]
+ if cast.op!=INT_CAST||!live[k]||!live[k+1]||!live[k+3]: return
+ src=m.code[cast.x]
+ if src.op!=PARAM||!(src.ty in I64,U64)||!(cast.ty in I64,U64)||src.ty==cast.ty: return
+ v=m.code[k+1]
+ if !(v.op in ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR)||v.x!=k&&v.y!=k: return
+ other=if v.x==k: v.y else: v.x
+ if m.code[other].op!=PARAM||!live[other]: return
+ step=m.code[k+3]
+ if m.code[k+2].op!=LIT||!(step.op in ADD,SUB)||step.x!=cast.x||step.y!=k+2: return
+ // Only an outgoing argument could still use the cast or the accumulator.
+ e=b.term.yes
+ for arg in m.args[e.first..e.first+e.count]:
+  if n.local[arg]==k||n.local[arg]==other: return
+ // Follow the input through the header, even if the edge permutes
+ // parameters. A rotation writes to a different destination.
+ if g.incoming[i].count!=1: return
+ link=g.links[g.incoming[i].first]
+ if link.source!=e.target: return
+ p=m.args[link.edge.first+(other-b.first)]
+ if m.code[p].op!=PARAM||m.args[e.first+(p-m.blocks[e.target].first)]!=k+1: return
+ if recast.len==0: recast.grow_zeros(m.blocks.len)
+ recast[i]=true
+ live[k]=false
+
+// Word arithmetic wraps to the same 64 bits in either signedness.
+// Keep the operand order and restore the original result type.
+Writer.recast(m const *Mir,out *Mir,k uint,v Inst) uint uses alloc:
+ cast=m.code[k]
+ left=v.x==k
+ other=if left: v.y else: v.x
+ x=ids[cast.x]
+ v.ty=m.code[cast.x].ty
+ moved=out.add(Inst{op=INT_CAST ty=v.ty x=ids[other] loc=cast.loc})
+ v.x=if left: x else: moved
+ v.y=if left: moved else: x
+ cast.x=out.add(v)
+ out.add(cast)
+
 pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mir) bool uses alloc:
  use blocks=remap(m,terms)
  alias=n.local[..]
@@ -188,6 +234,7 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
  changed=roots.products
  for i,b in m.blocks:
   if terms[i].kind!=b.term.kind||blocks[i]!=i: changed=true
+  roots.plan_cast(m,g,n,i)
  if !changed:
   for keep in roots.live:
    if !keep: changed=true
@@ -224,6 +271,9 @@ pkg prune(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,out *Mi
     if roots.zeros.len!=0&&roots.zeros[id]: w.ids[id]=out.add(m.code[n.name[id]])
    elif roots.live[id]:
     v=m.code[id]
+    if id==end+1&&roots.recast.len!=0&&roots.recast[i]:
+     w.ids[id]=w.recast(m,out,end,v)
+     continue
     if roots.products:
      if p=_product(m,v):
       w.ids[id]=p.emit(m,&w,out,v)

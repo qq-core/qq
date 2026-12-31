@@ -195,3 +195,80 @@ test "a shared shift count keeps its full value and division site":
  assert(m.code.len==7&&m.code[x].y==count)
  assert(run(&m,[130,2]).value==261)
  assert(run(&m,[130,0])==Observed{trap=TRAP_DIV_ZERO line=7})
+
+// The header call observes a third edge argument separately from the
+// accumulator. The third body parameter aliases the first except in the rotation.
+// The last parameter changes to one after the first trip. It provides
+// a separate step when the converted input dies at the conversion.
+enum Observe: result,cast,input,alias,stop,effect,rotate
+
+_update(ty,src,op byte,left bool,read Observe) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,src,ty])
+ start=m.edge(1,[0,1,2,1])
+ m.finish(entry,Term{kind=JUMP yes=start})
+ head=m.start([ty,src,ty,src])
+ _=m.call(1,ty,[5],SourceLoc{line=2 col=2})
+ zero=m.add(Inst{op=LIT ty=src})
+ more=m.add(Inst{op=NE ty=BOOL x=4 y=zero})
+ yes=m.edge(2,[3,4,if read==.rotate: 5 else: 3,6])
+ no=m.edge(3,[3])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=m.start([ty,src,ty,src])
+ cast=m.add(Inst{op=INT_CAST =ty x=p+1 loc=SourceLoc{line=4 col=6}})
+ x=if left: cast else: p
+ y=if left: p else: cast
+ v=m.add(Inst{=op =ty =x =y loc=SourceLoc{line=5 col=3}})
+ take=match read:
+  .cast: cast
+  .input: p
+  .alias: p+2
+  .effect: m.call(1,ty,[v],SourceLoc{line=6 col=2})
+  _: v
+ one=m.add(Inst{op=LIT ty=src x=1})
+ next=m.add(Inst{op=SUB ty=src x=if read==.stop: p+3 else: p+1 y=one})
+ link=m.edge(1,[if read==.rotate: p+2 else: v,next,take,one])
+ m.finish(body,Term{kind=JUMP yes=link})
+ exit=m.start([ty])
+ value=m.code.len-1
+ m.finish(exit,Term{kind=RET =value})
+ m
+
+test "a word conversion moves to a dying loop input without changing operand order":
+ for ty in [I64,U64]:
+  src=if ty==I64: U64 else: I64
+  use table=signatures.new(2)
+  table.define(0,[ty,src,ty],ty)
+  table.define(1,[ty],ty)
+  for op in [ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR]:
+   for left in [false,true]:
+    use m=_update(ty,src,op,left,.result)
+    use original=_update(ty,src,op,left,.result)
+    for _ in 0..2:
+     check(&m,&table)
+     b=m.blocks[2]
+     k=b.first+b.params
+     assert(m.code[k].op==INT_CAST&&m.code[k].ty==src&&m.code[k].x==b.first)
+     assert(m.code[k+1].op==op&&m.code[k+1].ty==src&&m.code[k+1].loc.line==5)
+     assert(m.code[k+2].op==INT_CAST&&m.code[k+2].ty==ty&&m.code[k+2].x==k+1)
+     for n in [0,1,7]:
+      for x in [0,1<<63,~0]:
+       assert(run(&m,[x,n,13])==run(&original,[x,n,13]))
+
+test "rotations, shared values, width changes and signed shifts keep the loop conversion":
+ for read in [Observe.cast,Observe.input,Observe.alias,Observe.stop,Observe.effect,Observe.rotate,Observe.result]:
+  for ty in [I8,I64]:
+   for src in [U8,U64]:
+    op=if read==.result&&ty==I64&&src==U64: SHR else: SUB
+    use table=signatures.new(2)
+    table.define(0,[ty,src,ty],ty)
+    table.define(1,[ty],ty)
+    use m=_update(ty,src,op,false,read)
+    x=(~(0 as uint))>>(64-width(ty))
+    want=run(&m,[x,7,13])
+    check(&m,&table)
+    b=m.blocks[2]
+    v=m.code[b.first+b.params]
+    assert(v.op==INT_CAST&&v.ty==ty&&v.x==b.first+1)
+    assert(run(&m,[x,7,13])==want)
