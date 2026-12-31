@@ -1,0 +1,58 @@
+/// ClientHello server names and application protocols (RFC 6066 §3 and RFC 7301 §3).
+import std/bytes: push_u16_be,read_u16_be
+import std/str
+
+/// Returned names must borrow the input, even when parsing a temporary reassembly.
+pkg hello_name(source,part str,offset uint,fragmented bool) ?str:
+ pos=if fragmented: str.find(source,part)? else: offset
+ source[pos..pos+part.len]
+
+// A zero offset means a borrowed or absent name. Only the parser records
+// an offset, after validating the complete hostname or protocol list.
+// The buffer can move when custom extensions are appended.
+pkg copied(buf str,off uint) str:
+ if off<2||off>buf.len: return ""
+ n=read_u16_be(buf,off-2)
+ rest=buf[off..]
+ if n<=rest.len: rest[..n] else: ""
+
+pkg first_alpn(buf str,off uint) str:
+ list=copied(buf,off)
+ if list.len==0: return ""
+ n=list[0] as uint
+ protocols=list[1..]
+ if n<=protocols.len: protocols[..n] else: ""
+
+pkg sni_ok(s str) bool:
+ if s.len==0||s.len>255: return false
+ for c in s {if c<=0x20||c>=0x7f: return false}
+ true
+
+pkg emit_sni(out *str.Buf,name str) bool uses alloc:
+ if name.len==0: return true
+ if !sni_ok(name): return false
+ push_u16_be(out,0)
+ push_u16_be(out,name.len+5)
+ push_u16_be(out,name.len+3)
+ out.push_byte(0)
+ push_u16_be(out,name.len)
+ out.push(name)
+ true
+
+// When any name spans records, the copied list contains the whole offer.
+// Protocols added after parsing follow the original list.
+pkg emit_alpn(out *str.Buf,prefix str,added const []str) bool uses alloc:
+ total=prefix.len
+ for name in added:
+  if name.len==0||name.len>255: return false
+  total+=name.len+1
+ if total==0: return true
+ if total>65533: return false
+ push_u16_be(out,16)
+ push_u16_be(out,total+2)
+ push_u16_be(out,total)
+ out.push(prefix)
+ for name in added:
+  out.push_byte(name.len as byte)
+  out.push(name)
+ true

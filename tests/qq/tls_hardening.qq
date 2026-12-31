@@ -259,6 +259,8 @@ test "tls multi-record ClientHello preserves first_alpn, sni_name, and JA4 acros
   p2 = tls.parse_client_hello(frag.as_str())?
   j2 = tls.ja4_str(&p2, false, false)
   j3_2 = tls.ja3_hash(&p2)
+  rebuilt=tls.encode_client_hello(&p2,rnd[..],sid[..],ks[..])?
+  assert(rebuilt.as_str()[5..]==body)
   assert(p2.sni_name() == "example.com")
   assert(p2.first_alpn() == "h2")
   assert(j2.as_str() == j1.as_str())
@@ -268,9 +270,48 @@ test "tls multi-record ClientHello preserves first_alpn, sni_name, and JA4 acros
   frag = _split_two(body, off)
   p3 = tls.parse_client_hello(frag.as_str())?
   j3 = tls.ja4_str(&p3, false, false)
+  rebuilt=tls.encode_client_hello(&p3,rnd[..],sid[..],ks[..])?
+  assert(rebuilt.as_str()[5..]==body)
   assert(p3.sni_name() == "example.com")
   assert(p3.first_alpn() == "h2")
   assert(j3.as_str() == j1.as_str())
+
+ // Split the hostname and the second protocol, then grow the owned storage.
+ second=str.find(body,p1.alpn[1]) else trap()
+ cut=second+1
+ parts=_split_two(body[..cut],sni_pos+1)
+ parts.push(ws[..3])
+ push_u16_be(&parts,body.len - cut)
+ parts.push(body[cut..])
+ parsed=tls.parse_client_hello(parts.as_str())?
+ assert(parsed.sni.len==0&&parsed.alpn.len==0)
+ parsed.add_raw_ext(tls.EXT_SNI,body)
+ parsed.add_raw_ext(tls.EXT_ALPN,body)
+ for step..3:
+  if step==0:
+   parsed.add_alpn("extra")
+   p1.add_alpn("extra")
+  elif step==1:
+   parsed.clear_alpn()
+   parsed.set_sni("")
+   p1.clear_alpn()
+   p1.set_sni("")
+   assert(parsed.sni_name().len==0&&parsed.first_alpn().len==0)
+  else:
+   parsed.set_sni("next.example")
+   parsed.add_alpn("other")
+   p1.set_sni("next.example")
+   p1.add_alpn("other")
+   assert(parsed.sni_name()=="next.example"&&parsed.first_alpn()=="other")
+  got=tls.encode_client_hello(&parsed,rnd[..],sid[..],ks[..])?
+  want=tls.encode_client_hello(&p1,rnd[..],sid[..],ks[..])?
+  assert(got.as_str()[5..]==want.as_str()[5..])
+  fp=tls.ja4_str(&parsed,false,false)
+  ref_fp=tls.ja4_str(&p1,false,false)
+  assert(fp.as_str()==ref_fp.as_str())
+  ids=tls.ja3_str(&parsed)
+  ref_ids=tls.ja3_str(&p1)
+  assert(ids.as_str()==ref_ids.as_str())
 
 test "tls_net validates alert level across plaintext handshake, encrypted handshake, and app data":
  // Plaintext pre-ServerHello alerts: invalid levels fail badrec (1), fatal user_canceled fails badtls (2).

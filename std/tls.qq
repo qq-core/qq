@@ -4,6 +4,7 @@
 /// Pure safe `.qq`: zero `trust`, zero `uses mem`.
 import std/bytes: push_u16_be, push_u24_be, read_u16_be
 import std/_ip
+import std/_tls_hello_names as names
 import std/_tls_handshake_records as records
 import std/crypto; import std/sort; import std/str; import std/tls_hs; import std/vec
 
@@ -23,7 +24,8 @@ const GROUP_X25519 = 0x001d; const GROUP_X25519_MLKEM768 = 0x11ec
 struct RawExt: id half, off, len uint
 /// TLS `ClientHello` configuration (`sni` and `alpn` borrow caller strings).
 struct TlsConfig:
- record_ver,client_ver half;sni str
+ // Only the parser sets these offsets within the 16-bit extension block.
+ record_ver,client_ver,_split_sni,_split_alpn half;sni str
  versions,ciphers,ext_order,groups,sig_algs,key_share_groups,cert_comp vec.Vec<half>
  ec_formats,psk_modes vec.Vec<byte>;alpn vec.Vec<str>;raw_exts vec.Vec<RawExt>;raw_buf str.Buf;raw_idx tls_hs.RawIdx
  session_id_len,pad_to uint;grease bool,grease_seed word
@@ -69,8 +71,10 @@ TlsConfig.set_versions(s []half) uses alloc: _set_h(&versions,s)
 TlsConfig.set_key_shares(s []half) uses alloc: _set_h(&key_share_groups,s)
 /// Copies the advertised certificate compression algorithm IDs.
 TlsConfig.set_cert_comp(s []half) uses alloc: _set_h(&cert_comp,s)
+/// Borrows a replacement hostname. An empty name clears even a split hostname.
+TlsConfig.set_sni(name str) {sni=name;_split_sni=0}
 /// Clears the protocol list while keeping its capacity.
-TlsConfig.clear_alpn(): alpn.clear()
+TlsConfig.clear_alpn() {alpn.clear();_split_alpn=0}
 /// Appends a borrowed protocol name to the ALPN offer.
 TlsConfig.add_alpn(proto str) uses alloc: alpn.push(proto)
 /// Uses `seed` to replace GREASE placeholders when enabled.
@@ -78,12 +82,14 @@ TlsConfig.set_grease(on bool,seed word) { grease=on; grease_seed=seed }
 /// Targets a ClientHello handshake size in bytes, excluding the record header.
 TlsConfig.set_padding(target uint): pad_to=target
 /// Copies a custom extension payload, replacing any previous value for the same ID.
-TlsConfig.add_raw_ext(id half,data str) uses alloc:
+TlsConfig.add_raw_ext(id half,data str) uses alloc: _save_raw(id,data,_raw_slot(self,id))
+// Parsing already rejected duplicate IDs. Only edits need a lookup.
+TlsConfig._save_raw(id half,data str,replace ?uint=none) uses alloc:
  off=raw_buf.len;raw_buf.push(data);r=RawExt{=id off len=data.len}
- if raw_idx.active() {if i=raw_idx.get(id) {raw_exts.set(i,r);return};raw_idx.set(id,raw_exts.len);raw_exts.push(r);return}
- found=raw_exts.len;for i,x in raw_exts {if x.id==id {found=i;break}}
- if found<raw_exts.len {raw_exts.set(found,r);return}
- if raw_exts.len>=16 {for i..raw_exts.len {raw_idx.set(raw_exts[i].id,i)};raw_idx.set(id,raw_exts.len)}
+ if i=replace {raw_exts.set(i,r);return}
+ if raw_exts.len>=16||raw_idx.active():
+  if !raw_idx.active(): for i..raw_exts.len {raw_idx.set(raw_exts[i].id,i)}
+  raw_idx.set(id,raw_exts.len)
  raw_exts.push(r)
 /// Returns true if `g` is present in `groups`.
 TlsConfig.has_group(g half) bool:
@@ -104,30 +110,27 @@ TlsConfig.select_key_share(want_group half) half:
 /// Returns the ClientHello SNI hostname, supporting both single-record and fragmented parses.
 TlsConfig.sni_name() str:
  if sni.len>0: return sni
- if rv=_raw_ext(self,EXT_SNI): if rv.len>=5 { nl=read_u16_be(rv,3); if nl>0&&5+nl<=rv.len: return rv[5..5+nl] }
- ""
+ names.copied(raw_buf.as_str(),_split_sni as uint)
 /// Returns the first offered ALPN protocol, supporting both single-record and fragmented parses.
 TlsConfig.first_alpn() str:
- if rv=_raw_ext(self,EXT_ALPN): if rv.len>=4 { al=rv[2] as uint; if al>0&&3+al<=rv.len: return rv[3..3+al] }
- if alpn.len>0: return alpn[0]
- ""
+ if _split_alpn!=0: return names.first_alpn(raw_buf.as_str(),_split_alpn as uint)
+ if alpn.len>0: alpn[0] else: ""
 /// Releases the configuration's owned lists and extension storage.
 TlsConfig.close() uses alloc:
  versions.close();ciphers.close();ext_order.close();groups.close();sig_algs.close()
  key_share_groups.close();cert_comp.close();ec_formats.close();psk_modes.close()
  alpn.close();raw_exts.close();raw_buf.close();raw_idx.close()
 
-_raw_ext(cfg const *TlsConfig,id half) ?str:
- if cfg.raw_idx.active():
-  if i=cfg.raw_idx.get(id) {if i<cfg.raw_exts.len {r=cfg.raw_exts[i];if r.id==id: return if r.len==0: "" else: cfg.raw_buf.as_str()[r.off..r.off+r.len]}}
-  return none
- for r in cfg.raw_exts: if r.id==id: return if r.len==0: "" else: cfg.raw_buf.as_str()[r.off..r.off+r.len]
+_raw_slot(cfg const *TlsConfig,id half) ?uint:
+ if cfg.raw_idx.active(): return cfg.raw_idx.get(id)
+ for i,r in cfg.raw_exts: if r.id==id: return i
  none
+_raw_ext(cfg const *TlsConfig,id half) ?str:
+ i=_raw_slot(cfg,id)?
+ if i>=cfg.raw_exts.len||cfg.raw_exts[i].id!=id: return none
+ r=cfg.raw_exts[i]
+ if r.len==0: "" else: cfg.raw_buf.as_str()[r.off..r.off+r.len]
 
-_sni_ok(s str) bool:
- if s.len==0||s.len>255: return false
- for c in s { if c<=0x20||c>=0x7f: return false }
- true
 _emit_u8_ext(b *str.Buf,eid half,v *vec.Vec<byte>) bool uses alloc { if v.len==0 { return true }; if v.len>255 { return false }; push_u16_be(b,eid as uint); push_u16_be(b,1+v.len); b.push_byte(v.len as byte); for x in v: b.push_byte(x); true }
 _emit_u16_ext(b *str.Buf,eid half,v *vec.Vec<half>,pb uint,on bool,seed word,gs *uint) bool uses alloc:
  if v.len==0: return true
@@ -158,18 +161,13 @@ _patch_u16(b *str.Buf,off,v uint) { if b.len>=2&&off<=b.len-2 { s=(*b)[off..off+
 
 _emit_ext(cfg *TlsConfig,eid half,key_shares bytes,gs *uint,out *str.Buf) bool uses alloc:
  if is_grease(eid) { push_u16_be(out,cfg._g(eid,gs)); push_u16_be(out,0); return true }
- if eid==EXT_SNI:
-  if cfg.sni.len==0: return true
-  if !_sni_ok(cfg.sni): return false
-  push_u16_be(out,0); push_u16_be(out,cfg.sni.len+5); push_u16_be(out,cfg.sni.len+3); out.push_byte(0); push_u16_be(out,cfg.sni.len); out.push(cfg.sni); return true
+ if eid==EXT_SNI: return names.emit_sni(out,cfg.sni_name())
  if eid==EXT_GROUPS: return _emit_u16_ext(out,eid,&cfg.groups,2,cfg.grease,cfg.grease_seed,gs)
  if eid==EXT_EC_FMT: return _emit_u8_ext(out,eid,&cfg.ec_formats)
  if eid==EXT_SIG_ALGS: return _emit_u16_ext(out,eid,&cfg.sig_algs,2,false,0,gs)
  if eid==EXT_ALPN:
-  if cfg.alpn.len==0: return true
-  tot=0; for a in cfg.alpn { if a.len==0||a.len>255 { return false }; tot+=a.len+1 }
-  if tot>65533: return false
-  push_u16_be(out,16); push_u16_be(out,tot+2); push_u16_be(out,tot); for a in cfg.alpn { out.push_byte(a.len as byte); out.push(a) }; return true
+  prefix=names.copied(cfg.raw_buf.as_str(),cfg._split_alpn as uint)
+  return names.emit_alpn(out,prefix,cfg.alpn[..])
  if eid==EXT_SUP_VERS: return _emit_u16_ext(out,eid,&cfg.versions,1,cfg.grease,cfg.grease_seed,gs)
  if eid==EXT_PSK_MODES: return _emit_u8_ext(out,eid,&cfg.psk_modes)
  if eid==EXT_CERT_COMP: return _emit_u16_ext(out,eid,&cfg.cert_comp,1,false,0,gs)
@@ -291,11 +289,11 @@ _parse_ch_ext_common(eid half,ed str,cfg *TlsConfig) bool uses alloc:
   if ed.len<2||read_u16_be(ed,0)!=ed.len-2: return false
   ko=2; while ko<ed.len { if ed.len-ko<4 { return false }; kg=read_u16_be(ed,ko) as half; if is_grease(kg) { cfg.grease=true }; cfg.key_share_groups.push(kg); kl=read_u16_be(ed,ko+2); ko+=4; if kl==0||kl>ed.len-ko { return false }; ko+=kl }
   if !tls_hs.no_dup_halfs(cfg.key_share_groups[..]): return false
- elif eid==EXT_PADDING { for c in ed { if c!=0: return false } }
+ elif eid==EXT_PADDING: return tls_hs.padding_ok(ed)
  elif eid==EXT_EMS { if ed.len!=0: return false }
- elif eid==EXT_TICKET { if ed.len>0: cfg.add_raw_ext(eid,ed) }
- elif eid==EXT_RENEG { if ed.len!=1||ed[0]!=0: cfg.add_raw_ext(eid,ed) }
- else: cfg.add_raw_ext(eid,ed)
+ elif eid==EXT_TICKET {if ed.len>0: cfg._save_raw(eid,ed)}
+ elif eid==EXT_RENEG {if ed.len!=1||ed[0]!=0: cfg._save_raw(eid,ed)}
+ else: cfg._save_raw(eid,ed)
  true
 
 _parse_ch_body(b str,cfg *TlsConfig,source str,fragmented bool) bool uses alloc:
@@ -306,9 +304,10 @@ _parse_ch_body(b str,cfg *TlsConfig,source str,fragmented bool) bool uses alloc:
   ed=if xn==0: "" else: b[o..o+xn];o+=xn;cfg.ext_order.push(eid)
   if eid==EXT_SNI:
    if ed.len<5||read_u16_be(ed,0)!=ed.len-2||ed[2]!=0: return false
-   if read_u16_be(ed,3)!=ed.len-5||!_sni_ok(ed[5..]): return false
-   if fragmented: cfg.add_raw_ext(eid,ed)
-   if name=tls_hs.hello_name(source,ed[5..],o-xn+5,fragmented): cfg.sni=name
+   if read_u16_be(ed,3)!=ed.len-5||!names.sni_ok(ed[5..]): return false
+   if name=names.hello_name(source,ed[5..],o-xn+5,fragmented): cfg.sni=name
+   else: cfg._split_sni=(cfg.raw_buf.len+5) as half
+   if fragmented: cfg._save_raw(eid,ed)
   elif eid==EXT_ALPN:
    if ed.len<3||read_u16_be(ed,0)!=ed.len-2: return false
    off=2;borrowing=true
@@ -316,10 +315,11 @@ _parse_ch_body(b str,cfg *TlsConfig,source str,fragmented bool) bool uses alloc:
     n=ed[off] as uint;off++
     if n==0||n>ed.len-off: return false
     if borrowing:
-     if name=tls_hs.hello_name(source,ed[off..off+n],o-xn+off,fragmented): cfg.alpn.push(name)
+     if name=names.hello_name(source,ed[off..off+n],o-xn+off,fragmented): cfg.alpn.push(name)
      else {cfg.alpn.clear();borrowing=false}
     off+=n
-   if fragmented: cfg.add_raw_ext(eid,ed)
+   if !borrowing: cfg._split_alpn=(cfg.raw_buf.len+2) as half
+   if fragmented: cfg._save_raw(eid,ed)
   elif !_parse_ch_ext_common(eid,ed,cfg): return false
  true
 /// Parses a raw TLS record (single or multi-record, or bare `0x01` Handshake message) into `TlsConfig` (borrows `rec`).
@@ -332,8 +332,8 @@ parse_client_hello(rec str) TlsConfig!badtls uses alloc:
   _parse_ch_body(b,&cfg,b,false) else badtls
  else:
   bb=str.buf_new()
-  tls_hs.unwrap_hs_into(rec,0x01,&bb) else badtls
-  _parse_ch_body(bb.as_str(),&cfg,rec,true) else badtls
+  b=tls_hs.fragmented_body(rec,0x01,&bb) else badtls
+  _parse_ch_body(b,&cfg,rec,true) else badtls
  cfg
 
 _push_dec_list(b *str.Buf,v *vec.Vec<half>) uses alloc:
@@ -344,7 +344,10 @@ _push_dec_list(b *str.Buf,v *vec.Vec<half>) uses alloc:
   b.push_u64(x as uint); first=false
 
 _ext_active(cfg const *TlsConfig,eid half) bool:
- match eid { 0: cfg.sni.len>0||_raw_ext(cfg,0)!=none, 10: cfg.groups.len>0, 11: cfg.ec_formats.len>0, 13: cfg.sig_algs.len>0, 16: cfg.alpn.len>0||_raw_ext(cfg,16)!=none, 43: cfg.versions.len>0, 45: cfg.psk_modes.len>0, 27: cfg.cert_comp.len>0, _: true }
+ match eid {
+  EXT_SNI: cfg.sni.len>0||cfg._split_sni!=0,EXT_ALPN: cfg.alpn.len>0||cfg._split_alpn!=0,
+  EXT_GROUPS: cfg.groups.len>0,EXT_EC_FMT: cfg.ec_formats.len>0,EXT_SIG_ALGS: cfg.sig_algs.len>0,
+  EXT_SUP_VERS: cfg.versions.len>0,EXT_PSK_MODES: cfg.psk_modes.len>0,EXT_CERT_COMP: cfg.cert_comp.len>0,_: true}
 /// Returns the JA3 fingerprint string (GREASE excluded).
 ja3_str(cfg *TlsConfig) str.Buf uses alloc:
  b=str.buf_with_cap(128); b.push_u64(cfg.client_ver as uint); b.push_byte(',')

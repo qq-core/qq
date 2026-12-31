@@ -33,15 +33,15 @@ pkg RawIdx.get(id half) ?uint:
 
 pkg RawIdx.set(id half,idx uint) uses alloc:
  if dir.len==0:
-  dir.reserve(256)
-  for _..256: dir.push(0)
+  empty half[256]
+  dir.extend_slice(empty[..])
  hi=(id as uint)>>8
  p=dir[hi] as uint
  if p==0:
   p=(pages.len>>8)+1
   dir.set(hi,p as half)
-  pages.reserve(256)
-  for _..256: pages.push(0)
+  empty word[256]
+  pages.extend_slice(empty[..])
  pages.set(((p - 1) <<8)|((id as uint) & 255),(idx+1) as word)
 
 _no_dup_halfs_bits(s const []half) bool:
@@ -63,6 +63,12 @@ pkg no_dup_halfs(s const []half) bool:
   for j in i+1..s.len:
    if s[j]==x: return false
  true
+
+// A padding extension contains only zero bytes (RFC 7685 §3).
+pkg padding_ok(data str) bool:
+ // Equal neighbors extend the first zero through the whole string.
+ if data.len==0: return true
+ data[0]==0&&str.starts_with(data,data[1..])
 
 _exts_ok_bits(b str,start,end uint) bool:
  seen uint[1024]
@@ -101,6 +107,11 @@ pkg exts_ok(b str,start,end uint) bool:
   o+=xl
  true
 
+// Keep the header in the buffer and borrow the body.
+pkg fragmented_body(rec str,htype byte,out *str.Buf) ?str uses alloc:
+ if records.append_message(rec,out)?!=rec.len: return none
+ records.body(out.as_str(),htype)
+
 /// Unwraps one or more TLS Handshake records (or a bare handshake message) into `out`,
 /// validating exact handshake type `htype` and complete 24-bit message framing.
 /// Supports fragmented / multi-record handshake messages up to 64 KiB.
@@ -109,8 +120,7 @@ pkg unwrap_hs_into(rec str,htype byte,out *str.Buf) bool uses alloc:
   body=records.body(rec,htype) else return false
   out.push(body)
   return true
- end=records.append_message(rec,out) else return false
- if end!=rec.len||(*out)[0]!=htype: return false
+ if fragmented_body(rec,htype,out)==none: return false
  out.drain_prefix(4)
  true
 
@@ -165,11 +175,6 @@ pkg ee_ok_alpn(msg str, offered_alpn const []str) bool:
    if !matched: return false
   o += xn
  true
-
-/// Returned names must borrow the input, even when parsing a temporary reassembly.
-pkg hello_name(source,part str,offset uint,fragmented bool) ?str:
- pos=if fragmented: str.find(source,part)? else: offset
- source[pos..pos+part.len]
 
 /// Extracts `(session_id, key_exchange)` for `want_group` from a `ClientHello` handshake message.
 pkg ch_extract(ch_hs str,want_group half) ?(str,str):
