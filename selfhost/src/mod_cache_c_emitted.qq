@@ -52,14 +52,22 @@ _lines(s str) bool:
 _FIRST="#else\n#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n"
 _LAST="#include <string.h>\n#include <stdio.h>\n#include <stdlib.h>\n#endif\n"
 
+// On the supported Clang driver the generated GCC precision block is inactive.
+_FP_IF="#if defined(__GNUC__) && !defined(__clang__) && defined(__SSE2__) && __FLT_EVAL_METHOD__ == 2\n"
+_FP_BODY="#pragma GCC target(\"fpmath=sse\")\n#endif\n"
+
+// Check all preceding lines and skip exactly one generated block at a line boundary.
+_after(s,first,last str) ?str:
+ at=str.find(s,first) else return none
+ end=at+first.len
+ if (at>0&&s[at-1]!='\n')||!str.starts_with(s[end..],last)||!_lines(s[..at]): return none
+ s[end+last.len..]
+
 pkg raw(s str) bool:
  if s.len==0||!mod_cache_c_inline.supported(s): return false
  for needle in ["??","%:","/*","\\u","\\U","__has_","__TIME__","__DATE__","_Pragma","__pragma"]:
   if str.contains(s,needle): return false
  for b in s:
   if !(b in '\n','\t')&&(b<32||b>126): return false
- if at=str.find(s,_FIRST):
-  end=at+_FIRST.len
-  if (at==0||s[at-1]=='\n')&&str.starts_with(s[end..],_LAST):
-   return _lines(s[..at])&&_lines(s[end+_LAST.len..])
+ if runtime=_after(s,_FIRST,_LAST): return _lines(_after(runtime,_FP_IF,_FP_BODY)??runtime)
  _lines(s)
