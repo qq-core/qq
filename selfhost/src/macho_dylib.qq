@@ -8,7 +8,8 @@ pkg struct Install: path,origin str,current,compat,uuid0,uuid1 uint
 pkg enum Kind: missing,code,data,reexport,weak
 pkg struct Reader:
  slice,linkedit,trie Span
- base,start uint
+ base,slot,next uint
+ pages uint[8]
  text,reexports,sibling_path bool
  required Vec<str>
  code Vec<Span>
@@ -153,14 +154,29 @@ pkg Reader.load(sp *pool.Pool,f const *fs.File) Install!other_machine|bad_dylib 
 
 struct Cursor: pos,end uint
 
+// Every lookup starts at the root. Keep its page and rotate the other
+// slots across the branches shared by consecutive names.
+Reader._page(f const *fs.File,page uint) uint!bad_dylib uses io alloc:
+ for i..pages.len:
+  if pages[i]==page: return i
+ i=next
+ next=if i+1<pages.len: i+1 else: 1
+ start=(page-1)*4096
+ left=trie.len-start
+ n=if left<4096: left else: 4096
+ off=i*4096
+ cache.grow_zeros(off+n)
+ f.pread_exact(cache[..][off..off+n],slice.off+trie.off+start) !_: fail bad_dylib
+ pages[i]=page
+ i
+
 Reader._byte(f const *fs.File,c *Cursor) byte!bad_dylib uses io alloc:
  c.pos<c.end else bad_dylib
- if c.pos<start||c.pos-start>=cache.len:
-  start=c.pos&~4095
-  n=trie.len-start
-  cache.reset_zeros(if n<4096: n else: 4096)
-  f.pread_exact(cache[..],slice.off+trie.off+start) !_: fail bad_dylib
- b=cache[c.pos-start]
+ page=(c.pos>>12)+1
+ if pages[slot]!=page:
+  hit=_page(f,page)?
+  slot=hit
+ b=cache[slot*4096+(c.pos&4095)]
  c.pos++
  b
 

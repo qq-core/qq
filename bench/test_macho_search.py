@@ -18,7 +18,7 @@ main() int uses mem:
 
 
 def dylib(path, symbol, install, *, old=False, cpu=ARM, code=True, fat=False, identity=1,
-          weak=False, umbrella=False, extra=()):
+          weak=False, umbrella=False, extra=(), split=False):
     """Build a directory with one trie edge and separate instruction and export ranges."""
     text = 0x4000
     start = 0x400
@@ -36,7 +36,12 @@ def dylib(path, symbol, install, *, old=False, cpu=ARM, code=True, fat=False, id
         commands.append(pack("<6I24s", 0x8000001F, 48, 24, 0, 0, 0, b"@rpath/libleaf.dylib"))
     edge = b"_" + symbol.encode() + b"\0"
     address = start if code else start + 4
-    trie = b"\0\1" + edge + bytes([len(edge) + 3, 3, 4 if weak else 0, 128 | (address & 127), address >> 7, 0])
+    # Place the terminal length at byte 4095 and its payload on the next page.
+    offset = b"\xff\x1f" if split else bytes([len(edge) + 3])
+    trie = b"\0\1" + edge + offset
+    if split:
+        trie = trie.ljust(4095, b"\0")
+    trie += bytes([3, 4 if weak else 0, 128 | (address & 127), address >> 7, 0])
     commands.append(pack("<II16s4Q4I", 25, 72, b"__LINKEDIT", text, text, text, len(trie), 1, 1, 0, 0))
     if old:
         commands.append(pack("<12I", 0x80000022, 48, *([0] * 8), text, len(trie)))
@@ -92,6 +97,16 @@ def check_search(qq, work, tools, inspect, verify):
         return data
 
     original = build("thin-and-fat", options)
+    library = later / first.name
+    dylib(library, "orchard_score", orchard, old=True, fat=True, split=True)
+    if original != build("split-terminal", options):
+        raise RuntimeError("moving an export across pages changed the client")
+    # The final address byte is readable but lies beyond the shortened terminal.
+    short = bytearray(library.read_bytes())
+    short[-5] = 2
+    library.write_bytes(short)
+    build("short-terminal", options, error="invalid macOS dylib")
+    dylib(library, "orchard_score", orchard, old=True, fat=True)
     direct = build("explicit", options + ["-lliborchard.dylib"], release=True)
     manifest = work / "qq.toml"
     manifest.write_text('name="direct"\nversion="1.0.0"\n[link]\nsearch=["early","dylibs"]\n'
