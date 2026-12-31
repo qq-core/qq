@@ -141,6 +141,11 @@ _scan_stmt(sc _Scan,sid uint,in_trust bool) _Hit uses alloc mem:
  if k==SK_DEFER: return _scan_stmts(sc,st.a,st.b,in_trust)
  _Hit{}
 
+_cast_reason(sm const *Sema,from,to uint) str:
+ if to!=NO&&from!=NO&&sm.is_int(to)&&sm.is_opt(from)&&sm.unwrap_opt(from)==to:
+  return "casting an optional to its value type requires mem. Use 'if x = opt:' to bind the value"
+ "unsafe cast requires mem"
+
 _scan_call(sc _Scan, id uint, ex Expr, in_trust bool) _Hit uses alloc mem:
  sm = sc.sm; ctx = sm.ctx; loc = SourceLoc{ex.file, ex.line, ex.col}
  ce = ctx.exprs[ex.a]; cei = sm.einfo[ex.a]; rk = cei.rk
@@ -162,8 +167,9 @@ _scan_call(sc _Scan, id uint, ex Expr, in_trust bool) _Hit uses alloc mem:
    if cei.r1 == BI_DROP_VAL && !sc.plain:
     h = _drop_hit(sc, cei.r2, in_trust, loc, "cleanup")
     if h.ok: return h
-   elif cei.r1 == BI_CAST && sc.bit == EFF_MEM && ex.ival > 0:
-    if (sm.einfo[ctx.cargs[ex.d].val].mem_ops & MEM_CAST) != 0: return _Hit{true, loc, "unsafe cast requires mem"}
+   elif cei.r1==BI_CAST&&sc.bit==EFF_MEM&&ex.ival==1:
+    arg=sm.einfo[ctx.cargs[ex.d].val]
+    if (arg.mem_ops & MEM_CAST)!=0: return _Hit{true,loc,_cast_reason(sm,arg.ty,cei.r2)}
    elif (pkg_audit.builtin_effects(cei.r1) & sc.bit) != 0:
     bn = if ce.kind == EK_IDENT: ce.s else: "builtin"
     msg = f"calling builtin '{bn}' requires {sc.eff_name}"
@@ -228,7 +234,8 @@ _scan_expr(sc _Scan, id uint, in_trust bool) _Hit uses alloc mem:
   return _scan_expr(sc, ex.a, in_trust)
  if k == EK_CALL: return _scan_call(sc, id, ex, in_trust)
  if k == EK_CAST:
-  if sc.bit == EFF_MEM && !in_trust && (sm.einfo[ex.b].mem_ops & MEM_CAST) != 0: return _Hit{true, loc, "unsafe cast requires mem"}
+  if sc.bit==EFF_MEM&&!in_trust&&(sm.einfo[ex.b].mem_ops & MEM_CAST)!=0:
+   return _Hit{true,loc,_cast_reason(sm,sm.einfo[ex.b].ty,ei.ty)}
   return _scan_expr(sc, ex.b, in_trust)
  if k in EK_INDEX,EK_SLICE:
   if sc.bit==EFF_MEM&&!in_trust:

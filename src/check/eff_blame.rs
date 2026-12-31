@@ -326,12 +326,8 @@ impl BlameScan<'_, '_> {
                 Some((span, VEC_LITERAL_ALLOC.into())),
             Expr::Call { callee, args, .. } => self.call_expr(id, *callee, args, span, in_trust),
             Expr::Cast { inner, .. } => {
-                if self.bit == Effects::MEM && !in_trust {
-                    let (it, tt) = (self.ck.expr_ty[inner.0 as usize], self.ck.expr_ty[id.0 as usize]);
-                    if tt != NO_TY && !self.ck.types.is_iface(tt) && self.ck.cast_needs_mem_flag(it, tt, self.ck.const_arr_exprs.contains(inner)) {
-                        return Some((span, "unsafe cast requires mem".into()));
-                    }
-                }
+                if self.bit == Effects::MEM && !in_trust
+                    && let Some(hit) = self.cast_origin(*inner, self.ck.expr_ty[id.0 as usize], span) { return Some(hit); }
                 self.expr(*inner, in_trust)
             }
             Expr::Index { base, idx, .. } => {
@@ -404,6 +400,15 @@ impl BlameScan<'_, '_> {
         }
     }
 
+    fn cast_origin(&self, value: ExprId, to: TyId, span: Span) -> Option<(Span, String)> {
+        if !self.ck.mem_casts.contains(&value) { return None; }
+        let from = self.ck.expr_ty[value.0 as usize];
+        let reason = if from != NO_TY && to != NO_TY && self.ck.types.is_int(to) && self.ck.types.unwrap_opt(from) == Some(to) {
+            "casting an optional to its value type requires mem. Use 'if x = opt:' to bind the value"
+        } else { "unsafe cast requires mem" };
+        Some((span, reason.into()))
+    }
+
     fn is_ptr(&self, id: ExprId) -> bool {
         let t = self.ck.expr_ty[id.0 as usize];
         t != NO_TY && matches!(self.ck.types.get(t), Ty::Ptr { .. })
@@ -431,9 +436,7 @@ impl BlameScan<'_, '_> {
                     if let Some(hit) = self.cleanup(cf, in_trust, span, "cleanup") { return Some(hit); }
                 }
                 Some(&ExprRes::Builtin(Builtin::Cast(t))) if self.bit == Effects::MEM => {
-                    if let Some(a0) = args.first() && self.ck.cast_needs_mem_flag(self.ck.expr_ty[a0.value.0 as usize], t, self.ck.const_arr_exprs.contains(&a0.value)) {
-                        return Some((span, "unsafe cast requires mem".into()));
-                    }
+                    if let [a] = args && let Some(hit) = self.cast_origin(a.value, t, span) { return Some(hit); }
                 }
                 Some(&ExprRes::Builtin(b)) if Checker::builtin_effects(b).0 & self.bit.0 != 0 => {
                     let bname = match self.arena.get_expr(callee).0 { Expr::Ident(n) => n.as_str(), _ => "builtin" };

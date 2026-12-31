@@ -105,6 +105,8 @@ pub(super) struct Checker<'a> {
     pub docs: HashMap<(usize, String), String>,
     pub const_arr_exprs: FxSet<ExprId>,
     pub packed_arr_exprs: FxSet<ExprId>,
+    // The effect walk no longer has the local context that identifies const places.
+    pub mem_casts: FxSet<ExprId>,
     pub format_views: Option<Vec<(ExprId, FnId)>>,
     pub fn_calls_extern: FxSet<FnId>,
     pub fn_has_ind_call: FxSet<FnId>,
@@ -159,6 +161,7 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
         fn_calls_extern: FxSet::default(), fn_has_ind_call: FxSet::default(), expanded_reflect: FxSet::default(),
         library_mode: opts.library_mode, warn_leaks: opts.warn_leaks, freestanding: opts.freestanding, stack_limit: opts.stack_limit,
         legacy_safety_runs: 0, sm, diags,
+        mem_casts: FxSet::default(),
         timeline_end, format_views: opts.safety_cfg_cutover.then(Vec::new),
     };
     c.register_modules(&mut modules);

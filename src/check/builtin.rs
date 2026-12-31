@@ -65,7 +65,9 @@ impl Checker<'_> {
     }
 
     fn check_cast_operand(&mut self, arena: &Arena, ctx: &mut FnCtx, inner: ExprId, (from, to): (TyId, TyId)) {
-        if ctx.report && !ctx.in_probe && from != NO_TY && to != NO_TY {
+        let record = ctx.report && !ctx.in_probe;
+        if record { self.mem_casts.remove(&inner); }
+        if record && from != NO_TY && to != NO_TY {
             let raw = |ty| matches!(self.types.get(ty), Ty::Ptr { .. } | Ty::Int { bits: 64, .. });
             let callback = |ty| matches!(self.types.get(ty), Ty::FnPtr { errors: None, .. });
             if callback(from) && raw(to) {
@@ -102,6 +104,7 @@ impl Checker<'_> {
             }
             return;
         }
+        if record { self.mem_casts.insert(inner); }
         ctx.used_effects = ctx.used_effects.union(Effects::MEM);
     }
 
@@ -155,9 +158,10 @@ impl Checker<'_> {
         }
         if ctx.report { self.expr_res.insert(call.id, ExprRes::Builtin(b)); }
         if let Builtin::Cast(t) = b {
+            if !call.type_args.is_empty() { return self.check_args_untyped(ctx, call); }
             self.check_arity(ctx, name, 1, call.args.len(), call.span);
             if !self.require_value_layout(t, call.span, ctx.report) { return self.check_args_untyped(ctx, call); }
-            if let [arg] = call.args && call.type_args.is_empty()
+            if let [arg] = call.args
                 && (t == self.types.str_ || t == self.types.bytes || ctx.type_subst.contains_key(name))
             {
                 if ctx.report && !ctx.in_probe { ctx.call_casts.push((call.id, arg.value, t)); }

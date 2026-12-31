@@ -62,6 +62,7 @@ main():
 """
 FILE = "main.qq"
 CAST = "unsafe cast requires mem"
+OPTIONAL_CAST = "casting an optional to its value type requires mem. Use 'if x = opt:' to bind the value"
 
 
 def diagnostic(code, line, col, msg, origin=None):
@@ -77,9 +78,28 @@ def missing(name, line, *origin):
 
 
 CASES = (
+    ("read(opt ?uint) uint: uint(opt)\nwide(opt ?uint) word: opt as word\n",
+     [missing("read", 1, 1, 23, OPTIONAL_CAST, "read"), missing("wide", 2, 2, 23, CAST, "wide")]),
+    ("nothing(): return\nprobe(x ?uint,y ?f64):\n _=uint(x,1)\n _=y as f64\n _=uint(nothing())\n _=x as uint\n", [
+        diagnostic("E111", 3, 4, "'uint' expects 1 argument(s), got 2"),
+        diagnostic("E116", 4, 4, "cannot cast '?f64' to 'f64'"),
+        diagnostic("E116", 5, 9, "cannot cast a void expression to 'uint'"),
+        missing("probe", 2, 6, 4, OPTIONAL_CAST, "probe"),
+    ]),
+    ("frozen(p const *[]byte, x ?uint):\n _=bytes(*p)\n _=uint(x)\n"
+     "mutable(p *[]byte, x ?uint):\n _=bytes(*p)\n _=uint(x)\n", [
+        missing("frozen", 1, 2, 4, CAST, "frozen"),
+        missing("mutable", 4, 6, 4, OPTIONAL_CAST, "mutable"),
+    ]),
+    ("call<T>(p const *[]byte,x ?uint):\n _=T<word>(*p)\n _=T<word>(uint(x))\nprobe(p const *[]byte): call<bytes>(p,none)\n", [
+        diagnostic("E111", 2, 4, "non-generic call takes no type arguments"),
+        diagnostic("E111", 3, 4, "non-generic call takes no type arguments"),
+        missing("probe", 4, 3, 12, OPTIONAL_CAST, "probe", "call"),
+        missing("call", 1, 3, 12, OPTIONAL_CAST, "call"),
+    ]),
     (CALLBACK, [
         diagnostic("E116", 7, 5, "unwrap the optional with 'if x = opt:' or use '(opt ?? fallback)'"),
-        missing("run_server", 12, 8, 7, CAST, "run_server", "_handle_conn"),
+        missing("run_server", 12, 8, 7, OPTIONAL_CAST, "run_server", "_handle_conn"),
         missing("main", 16, 16, 28, "calling 'run_server' requires mem", "main"),
     ]),
     (REPAIRED, []),
