@@ -182,6 +182,7 @@ Rename._block(b ir.Block,bytes bool) bool uses alloc:
     values[i]=id
     continue
    ir.LIT: {}
+   ir.POPCNT,ir.CLZ,ir.CTZ,ir.BSWAP: v.x=values[v.x]
    ir.ADD,ir.SUB,ir.MUL,ir.UMULH,ir.SHL,ir.SHR,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE:
     v.x=values[v.x]
     v.y=values[v.y]

@@ -119,3 +119,21 @@ test "MirV2 requires both arm arguments to identify the same array element":
   assert(verify.check_body(&m,&table,0,&layouts)==none)
   use out=ir.Mir{}
   assert(mirv2_native_ssa.promote(&m,&table,0,&out,layouts=&layouts)==(n==0))
+
+test "MirV2 keeps the value loaded before a local overwrite in a word operation":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint,types.U64],types.U64)
+ for op in [ir.POPCNT,ir.CLZ,ir.CTZ,ir.BSWAP]:
+  use m=ir.Mir{result=types.U64}
+  entry=m.start([types.U64,types.U64])
+  slot=m.slot(types.U64)
+  dst=m.root(slot)
+  _=m.add(ir.Inst{op=ir.STORE x=dst y=1})
+  old=m.add(ir.Inst{op=ir.LOAD ty=types.U64 x=dst})
+  _=m.add(ir.Inst{op=ir.STORE x=dst y=0})
+  result=m.add(ir.Inst{=op ty=types.U64 x=old})
+  m.finish(entry,ir.Term{kind=ir.RET value=result})
+  use out=ir.Mir{}
+  assert(mirv2_native_ssa.promote(&m,&table,0,&out))
+  value=out.code[out.blocks[0].term.value]
+  assert(value.op==op&&value.x==1&&value.y==0)
