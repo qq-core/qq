@@ -1,7 +1,15 @@
 use super::{Parser, super::MAX_CHAIN};
-use crate::lexer::{TokKind::{Bang, Catch, Colon, Ident, LBrace, LParen, Pipe, RBrace, RParen}, Token};
+use crate::lexer::{TokKind::{Bang, Catch, Colon, Dot, Fail, Ident, LBrace, LParen, Pipe, RBrace, RParen}, Token};
 
 pub(super) fn unexpected_token_hint(p: &Parser<'_>, in_statement: bool) -> Option<&'static str> {
+    // After an inline handler the dot can still belong to the successful result.
+    if p.at(&Dot) && p.pos >= 2 && p.tokens[p.pos - 2].kind == Fail
+        && matches!(p.tokens[p.pos - 1].kind, Ident(_)) && matches!(p.peek(1).kind, Ident(_))
+        && p.peek(2).kind == LParen && !p.peek(2).ws_before
+        && !p.tokens[p.pos - 1..=p.pos + 2].iter().any(|t| t.nl_before)
+    {
+        return Some(" (use an error tag after 'fail', as in 'fail tag(helper.value())')");
+    }
     if in_statement && catch_all_after_group(p) {
         return Some(" (put the catch-all last inside 'catch { tag: ..., _: ... }')");
     }
