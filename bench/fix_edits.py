@@ -132,7 +132,7 @@ def check(qq, stage0, wd):
             err, = report(q, 1)["errors"]
             assert (err["code"], err["line"], err["col"]) == (code, 2, line.encode().index(b"@") + 1), err
 
-    # All three locations use byte columns, including after non-ASCII text.
+    # All locations use byte columns, including after non-ASCII text.
     mutate, read = ' _="é漢"; ', ' _="🔥"; _='
     declare = ' _="α"; '
     path.write_text(f'f() uses alloc:\n b=str.buf_new()\n{declare}s=b.as_str()\n'
@@ -140,12 +140,21 @@ def check(qq, stage0, wd):
     for q in filter(None, (qq, stage0)):
         err, = report(q, 1)["errors"]
         col = len(read.encode()) + 1
-        assert (err["code"], err["line"], err["col"]) == ("E130", 5, col), err
-        assert err["mutation"] == {"file": "p.qq", "line": 4, "col": len(mutate.encode()) + 1}
-        assert err["binding"] == {"file": "p.qq", "line": 3, "col": len(declare.encode()) + 1}
+        change = len(mutate.encode()) + 1
+        binding = len(declare.encode()) + 1
+        borrow = binding + len("s=")
+        if ((err["code"], err["line"], err["col"]) != ("E130", 5, col)
+                or err["mutation"] != {"file": "p.qq", "line": 4, "col": change}
+                or err["binding"] != {"file": "p.qq", "line": 3, "col": binding}):
+            raise AssertionError(err)
+        sites = (("owner_created", 2, 2), ("borrow_origin", 3, borrow),
+                 ("borrow_end", 4, change), ("conflict_op", 5, col))
+        if err["timeline"] != [{"kind": k, "file": "p.qq", "line": i, "col": j} for k, i, j in sites]:
+            raise AssertionError(err)
         compact = run(q, 1, "--compact")
-        assert compact.startswith(f"p.qq:5:{col} E130 ".encode())
-        assert compact.rstrip().endswith(f" (mutation at 4:{len(mutate.encode()) + 1}) (binding at 3:{len(declare.encode()) + 1})".encode()), compact
+        suffix = f" (mutation at 4:{change}) (binding at 3:{binding}) (borrow at 3:{borrow})"
+        if compact.rstrip() != f"p.qq:5:{col} E130 {err['msg']}{suffix}".encode():
+            raise AssertionError(compact)
         if q == stage0:
             assert json.loads(run(q, 1, "--jsonl")) == err
 
