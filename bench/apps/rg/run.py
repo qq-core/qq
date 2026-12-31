@@ -257,7 +257,8 @@ def measure(args):
         raise ValueError("Use positive block and batch counts")
     prepared = work / "prepared.json"
     info, prepared_sha256 = read_prepared(prepared)
-    rounds = dict.fromkeys(TIERS, args.blocks * BLOCK)
+    target = args.blocks * BLOCK
+    rounds = dict.fromkeys(TIERS, target)
     cohort = dict(host=host(cpus, work), prepared_sha256=prepared_sha256, rounds=rounds)
     verify(work, info)
     cache_pages = info["corpus"]["cache_pages"]
@@ -292,6 +293,7 @@ def measure(args):
     for dest, done, pending in records:
         if pending:
             write_rows(dest, done + pending)
+    return all(len(done) + len(pending) == target for _, done, pending in records)
 
 
 def rss_text(kib):
@@ -420,15 +422,15 @@ def main():
             p.add_argument("--tier", choices=TIERS)
             p.add_argument("--query", choices=fixtures.QUERIES)
             p.add_argument("--cache", choices=CACHES)
+            p.add_argument("--require-isolation", action="store_true",
+                           help="Require sibling CPU checks and zero input blocks for warm searches. "
+                                "Report after all selected rounds finish.")
         if action == "measure":
             p.add_argument("--cpus", required=True, help="Comma-separated Linux CPU numbers")
             p.add_argument("--blocks", type=int, default=1, help=f"{BLOCK} rounds per tier in each block")
             p.add_argument("--batch", type=int, default=1000, help="Maximum new rounds per selected case")
             p.add_argument("--pause-file", type=Path,
                            help="exit 75 between verified jobs and keep previously saved rounds")
-        if action == "report":
-            p.add_argument("--require-isolation", action="store_true",
-                           help="Require sibling CPU checks to pass and warm searches to record zero input blocks")
     args = parser.parse_args()
     if args.action == "check":
         with tempfile.TemporaryDirectory() as tmp:
@@ -437,10 +439,17 @@ def main():
             if args.vs_rg:
                 install_rg(work, programs)
             checks.check(work / "controls", executables(work, programs))
+    elif args.action == "prepare":
+        prepare(args)
     elif args.action == "report":
         report(args, require_isolation=args.require_isolation)
     else:
-        {"prepare": prepare, "measure": measure}[args.action](args)
+        complete = measure(args)
+        if args.require_isolation:
+            if complete:
+                report(args, require_isolation=True)
+            else:
+                print("Partial batch saved. Resume measurement to check isolation and report the selected cases.")
 
 
 if __name__ == "__main__":

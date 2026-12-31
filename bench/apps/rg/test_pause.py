@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import run
+from apps import flagship
 
 
 class QuietWindowTest(unittest.TestCase):
@@ -69,6 +70,37 @@ class QuietWindowTest(unittest.TestCase):
             return data
 
         run.sample.side_effect = observed
+
+    def test_comparison_checks_saved_warm_reads_on_completion(self):
+        self.observe_queries()
+        self.args.query = "literal"
+        summary = self.args.work / "summary-repo-literal-warm.json"
+        counts = dict.fromkeys((*flagship.SAFETY_CHECKS, "reachable_trust_count"), 0)
+
+        def launch(argv, **kwargs):
+            with patch.object(sys, "argv", argv[2:]):
+                run.main()
+            return 0
+
+        def compare(batch):
+            argv = ["flagship.py", "rg", "--compare", str(self.args.work), "--cpus", "12", "--tier", "repo",
+                    "--query", "literal", "--cache", "warm", "--batch", str(batch)]
+            with patch.object(sys, "argv", argv), patch.object(sys, "platform", "linux"), patch.object(
+                    flagship, "check_qq", return_value=counts), patch.object(subprocess, "call", side_effect=launch):
+                self.assertEqual(flagship.main(), 0)
+
+        with patch.object(run, "check_runtime"):
+            compare(1)
+            self.assertFalse(summary.exists())
+            first = json.loads(self.dest.read_bytes())
+            first["samples"][0]["input_blocks"] = 8
+            run.write_rows(self.dest, [first])
+            with self.assertRaisesRegex(ValueError, "Warm searches recorded input blocks"):
+                compare(run.BLOCK - 1)
+            self.assertEqual(len(self.dest.read_bytes().splitlines()), run.BLOCK)
+            self.assertFalse(summary.exists())
+            run.report(self.args)
+            self.assertTrue(all(row["diagnostic"] for row in json.loads(summary.read_bytes())["results"]))
 
     def test_report_checks_between_interleaved_query_logs(self):
         self.observe_queries()
