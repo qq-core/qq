@@ -3,10 +3,20 @@
 
 pkg is_data(name str) bool: name in "sqlite3_data_directory","sqlite3_temp_directory","sqlite3_version"
 
+// These interfaces take SQLite handles and must follow their provider.
+// Apple's system SQLite includes snapshots and the original scanstatus API.
+pkg optional_api(name str,darwin bool=false) bool:
+ if name in "sqlite3_snapshot_cmp","sqlite3_snapshot_free","sqlite3_snapshot_get": return true
+ if name in "sqlite3_snapshot_open","sqlite3_snapshot_recover": return true
+ if name in "sqlite3_stmt_scanstatus","sqlite3_stmt_scanstatus_reset": return true
+ return !darwin&&name in "sqlite3_stmt_scanstatus_v2","sqlite3_normalized_sql","sqlite3_unlock_notify"
+
 pkg owns(name str,other,darwin bool=false) bool:
  if !str.starts_with(name,"sqlite3"): return false
  tail=name[7..]
- if other: return _common(tail)||(if darwin: _darwin(tail) else: _windows(tail))
+ if other:
+  if _common(tail)||optional_api(name,darwin): return true
+  return if darwin: _darwin(tail) else: _windows(tail)
  if str.starts_with(tail,"_"): return true
  // Session, changeset and resumable bulk update functions omit the first underscore.
  sep=str.index_of_byte(tail,'_') else return false
@@ -108,10 +118,5 @@ _windows(tail str) bool:
  false
 
 _darwin(tail str) bool:
- if tail.len==0: return false
- c=tail[0]
- if c=='_':
-  if tail in "_activate_see","_bind_blob_b","_bind_text_b","_exec_b","_intarray_bind","_intarray_create": return true
-  if tail in "_key","_key_v2","_rekey","_rekey_v2","_snapshot_cmp","_snapshot_free","_snapshot_get": return true
-  return tail in "_snapshot_open","_snapshot_recover","_stmt_scanstatus","_stmt_scanstatus_reset"
- false
+ if tail in "_activate_see","_bind_blob_b","_bind_text_b","_exec_b","_intarray_bind","_intarray_create": return true
+ tail in "_key","_key_v2","_rekey","_rekey_v2"

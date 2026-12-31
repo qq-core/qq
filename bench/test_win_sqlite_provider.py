@@ -44,6 +44,32 @@ main() int uses mem:
  sqlite3_close(db) as int
 """
 
+STATEMENT = r"""extern struct sqlite3
+extern struct sqlite3_stmt
+extern struct sqlite3_snapshot
+extern sqlite3_open(path const *byte,out **sqlite3) i32
+extern sqlite3_prepare_v2(db *sqlite3,sql const *byte,n i32,out **sqlite3_stmt,tail uint) i32
+extern sqlite3_step(stmt *sqlite3_stmt) i32
+extern sqlite3_finalize(stmt *sqlite3_stmt) i32
+extern sqlite3_stmt_scanstatus_reset(stmt *sqlite3_stmt)
+extern sqlite3_snapshot_get(db *sqlite3,name const *byte,out **sqlite3_snapshot) i32
+extern sqlite3_close(db *sqlite3) i32
+extern sqlite3_stmt_scanstatus_extra() i32
+
+main() int uses mem:
+ db=0 as *sqlite3
+ stmt=0 as *sqlite3_stmt
+ snap=0 as *sqlite3_snapshot
+ if sqlite3_open(":memory:\0".ptr,&db)!=0: return 1
+ if sqlite3_prepare_v2(db,"select name from sqlite_schema\0".ptr,-1,&stmt,0)!=0: return 2
+ if sqlite3_step(stmt)!=101: return 3
+ sqlite3_stmt_scanstatus_reset(stmt)
+ if sqlite3_finalize(stmt)!=0: return 4
+ if sqlite3_snapshot_get(db,"main\0".ptr,&snap)!=1: return 5
+ if sqlite3_close(db)!=0: return 6
+ sqlite3_stmt_scanstatus_extra() as int
+"""
+
 COMPATIBLE = """extern sqlite3_libversion_number() i32
 extern sqlite3session_companion() i32
 
@@ -148,6 +174,17 @@ def check(qq, cwd):
         inspect_imports(flags, [UPSTREAM, COMPANION], {
             "sqlite3.dll": ["sqlite3_close", "sqlite3_open", "sqlite3session_create", "sqlite3session_delete"],
         })
+
+        # Optional APIs use the connection's DLL even when a companion exports a similar name.
+        source.write_text(STATEMENT, encoding="ascii")
+        for libs in ([WIN], [COMPANION, WIN]):
+            reject(flags, libs, "WinSQLite3 does not export 'sqlite3_stmt_scanstatus_reset'")
+        for libs in ([UPSTREAM, COMPANION], [COMPANION, UPSTREAM]):
+            inspect_imports(flags, libs, {
+                "sqlite3.dll": ["sqlite3_close", "sqlite3_finalize", "sqlite3_open", "sqlite3_prepare_v2",
+                                "sqlite3_snapshot_get", "sqlite3_step", "sqlite3_stmt_scanstatus_reset"],
+                "companion.dll": ["sqlite3_stmt_scanstatus_extra"],
+            })
 
         # A similar name can belong to a companion DLL. DLL name aliases share one slot.
         source.write_text(COMPATIBLE, encoding="ascii")

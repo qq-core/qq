@@ -49,6 +49,7 @@ _sqlite(stem str) bool:
 
 // Stock WinSQLite3 omits these optional SQLite features.
 _win_sqlite_optional(n str) bool:
+ if sqlite_imports.optional_api(n): return true
  if str.starts_with(n,"sqlite3_preupdate_")||str.starts_with(n,"sqlite3_carray_"): return true
  i=str.index_of_byte(n,'_') else return false
  n[..i] in "sqlite3session","sqlite3changeset","sqlite3changegroup","sqlite3rebaser","sqlite3rbu"
