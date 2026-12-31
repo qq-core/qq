@@ -52,7 +52,7 @@ class MemoryTest(unittest.TestCase):
         sample["input_blocks"] = 0
         self.assertIn("unavailable_samples", run.assess([[sample]], machine))
 
-    def test_comparison_saves_diagnostic_reads_and_exits_unsuccessfully(self):
+    def diagnostic(self, *, reads=False, gap=None, size=run.MIN_BYTES, strict=True):
         counts = dict.fromkeys((*flagship.SAFETY_CHECKS, "reachable_trust_count"), 0)
 
         def launch(argv, **kwargs):
@@ -60,27 +60,54 @@ class MemoryTest(unittest.TestCase):
                 return run.main() or 0
 
         def sample(work, cpu, name, expected, siblings=None):
-            return dict(program=name, ns=1000, peak_kib=1024, input_blocks=8 if name == "qq" else 0)
+            stage = "warmup" if siblings is None else "peak"
+            peak = None if gap == stage and name == "qq" else 1024
+            return dict(program=name, ns=1000, peak_kib=peak, input_blocks=8 if reads and name == "qq" else 0)
+
+        def memory(work, cpu, name, expected):
+            return None if gap == "separate" and name == "qq" else 1024
 
         with TemporaryDirectory() as tmp:
             work = Path(tmp)
-            (work / "prepared.json").write_text(json.dumps(dict(stream_bytes=run.MIN_BYTES)))
+            programs = {name: dict(source=name, bytes=42, compile_ns=1000) for name in run.PROGRAMS}
+            sizes = {name: dict(prod_o200k=50) for name in programs}
+            sizes.update(shared_fixture_o200k=50)
+            sizes["qq"]["qq_pretty_prod_o200k"] = 50
+            (work / "prepared.json").write_text(json.dumps(dict(stream_bytes=size, programs=programs, sizes=sizes)))
             (work / "expected.out").write_bytes(b"output")
-            argv = ["flagship.py", "data", "--compare", tmp, "--cpu", "12"]
+            argv = ["flagship.py", "data", "--compare"] if strict else ["run.py", "measure"]
+            argv.extend([tmp, "--cpu", "12"])
             machine = dict(cpu=12, siblings="12", clock_ticks=100)
             with (patch.object(sys, "argv", argv), patch.object(sys, "platform", "linux"),
                   patch.object(run.platform, "machine", return_value="x86_64"), patch.dict(os.environ),
                   patch.object(os, "sched_getaffinity", return_value={12}),
                   patch.object(flagship, "check_qq", return_value=counts), patch.object(subprocess, "call", launch),
                   patch.object(run, "host", return_value=machine), patch.object(run, "verify"),
-                  patch.object(run, "sample", sample), patch.object(run, "memory_sample", return_value=1024),
+                  patch.object(run, "sample", sample), patch.object(run, "memory_sample", memory),
                   redirect_stdout(StringIO()) as out):
-                status = flagship.main()
+                status = flagship.main() if strict else run.main()
             saved = json.loads((work / "results.json").read_bytes())
-            self.assertEqual(len(saved["cpu_isolation"]["reads"]), run.BLOCK)
+            self.assertEqual(len(saved["rounds"]), run.BLOCK)
             self.assertEqual(saved["cpu_isolation"]["status"], "diagnostic")
             self.assertIn("Diagnostic only", out.getvalue())
+            self.assertNotIn("median_ms", out.getvalue())
             self.assertEqual(status, 1)
+            return saved
+
+    def test_comparison_saves_diagnostic_reads_and_exits_unsuccessfully(self):
+        saved = self.diagnostic(reads=True)
+        self.assertEqual(len(saved["cpu_isolation"]["reads"]), run.BLOCK)
+
+    def test_missing_rss_keeps_rounds_and_other_diagnostics(self):
+        for stage in ("warmup", "peak", "separate"):
+            with self.subTest(stage=stage):
+                saved = self.diagnostic(gap=stage, reads=True, strict=False)
+                verdict = saved["cpu_isolation"]
+                self.assertEqual(len(verdict["reads"]), run.BLOCK)
+                self.assertIn(f"qq {stage}", verdict["missing_rss"][0])
+        small = self.diagnostic(gap="separate", size=run.MIN_BYTES - 1)
+        self.assertIsNone(small["vmhwm_kib"]["qq"])
+        self.assertIn("VmHWM", small["cpu_isolation"]["reason"])
 
     def test_page_units_for_the_launcher_and_separate_observer(self):
         result = subprocess.CompletedProcess([], 0, b"right", b"1000 1025 0 0\n")

@@ -158,7 +158,7 @@ def topology(machine):
     return dict(cpus=[machine["cpu"]], siblings=[machine["siblings"]], clock_ticks=machine["clock_ticks"])
 
 
-def assess(rounds, machine):
+def assess(rounds, machine, missing_rss=()):
     # Warmups populate the file cache. Only timed children must have zero block input.
     rows = [dict(index=i, samples=[dict(s, name=s["program"]) for s in batch]) for i, batch in enumerate(rounds)]
     verdict = isolation.assess(rows, topology(machine))
@@ -168,6 +168,10 @@ def assess(rounds, machine):
         if verdict["status"] == "qualified":
             verdict["reason"] = "A timed child reported block input"
         verdict.update(status="diagnostic", reads=reads)
+    if missing_rss:
+        if verdict["status"] == "qualified":
+            verdict["reason"] = "Missing " + ", ".join(missing_rss)
+        verdict.update(status="diagnostic", missing_rss=missing_rss)
     return verdict
 
 
@@ -197,11 +201,10 @@ def measure(args):
     if host(args.cpu) != info["host"]:
         raise ValueError("Measurement host changed during the run")
     info["rounds"] = rounds
-    info["cpu_isolation"] = assess(rounds, info["host"])
     info["vmhwm_kib"] = memory
     full = info["stream_bytes"] >= MIN_BYTES
-    if full and any(s["peak_kib"] is None for s in info["warmup"]):
-        raise ValueError("Missing warmup RSS")
+    # Keep the completed rounds when Linux could not report a required reading.
+    missing = [f"{s['program']} warmup RSS" for s in info["warmup"] if full and s["peak_kib"] is None]
     result = {}
     for name in PROGRAMS:
         observations = [s for row in rounds for s in row if s["program"] == name]
@@ -209,20 +212,21 @@ def measure(args):
         q1, median, q3 = statistics.quantiles(ms, n=4, method="inclusive")
         peaks = [s["peak_kib"] for s in observations]
         if full and None in peaks:
-            raise ValueError(f"{name} missing peak RSS")
-        if full and memory[name] is None:
-            raise ValueError(f"{name} missing separate VmHWM")
+            missing.append(f"{name} peak RSS")
+        if memory[name] is None and (full or args.require_isolation):
+            missing.append(f"{name} separate VmHWM")
         result[name] = dict(median_ms=median, q1_ms=q1, q3_ms=q3, iqr_ms=q3-q1,
                             mib_s=info["stream_bytes"] * 1000 / (1024**2 * median),
                             peak_kib=max(peaks) if None not in peaks else None, vmhwm_kib=memory[name])
     info["summary"] = result
     info["full_size"] = full
+    info["cpu_isolation"] = assess(rounds, info["host"], missing)
     with path.open("x") as out:
         json.dump(info, out, indent=2)
         out.write("\n")
     if info["cpu_isolation"]["status"] != "qualified":
         print(f"Diagnostic only. {info['cpu_isolation']['reason']}. See {path}")
-        return int(args.require_isolation)
+        return int(bool(missing) or args.require_isolation)
     print("Full workload" if full else "Small smoke run below 500 MiB")
     print("program           median_ms    IQR_ms     MiB/s  wait4_KiB  VmHWM_KiB"
           "      bytes  build_s  prod_o200k")
