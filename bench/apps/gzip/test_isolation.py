@@ -275,18 +275,26 @@ class GzipIsolation(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("gzip"), "requires GNU gzip")
     def test_strict_runner_saves_dirty_raw_samples_without_printing_a_comparison(self):
-        self.check_diagnostic({(0, "qq"): (6, 0)}, "sibling CPU counter checks")
-        self.check_diagnostic({}, "Missing isolated VmHWM")
+        self.check_diagnostic({(0, "qq"): (6, 0)})
+        self.check_diagnostic({})
 
-    def check_diagnostic(self, activity, reason):
+    def check_diagnostic(self, activity):
         donor = recorded(operation="compress", schema=2, arms=NATIVE_AND_FLATE2)
         attach(donor, activity)
+        donor["summary"] = None
+        donor["schema"] = isolation.REPORT_SCHEMA
         topology = donor["host"][isolation.TOPOLOGY]
         samples = {key: donor[key] for key in ("warmup", "rounds")}
+        reasons = ["Missing isolated VmHWM for qq"]
+        if activity:
+            reasons.append("sibling CPU counter checks")
         if isolation.REPORT_SCHEMA == 3:
             for row in samples["rounds"]:
                 for sample in row:
                     sample["ru_inblock"] = 0
+            if activity:
+                samples["rounds"][-1][-1]["ru_inblock"] = 8
+                reasons.append("8 input blocks")
 
         def build(compiler, binary, child_env):
             binary.write_bytes(b"mock candidate")
@@ -311,7 +319,15 @@ class GzipIsolation(unittest.TestCase):
             self.assertEqual(compare.call_args.kwargs["siblings"], [28])
             summary_rows.assert_not_called()
             self.assertNotIn("median ", output.getvalue())
-            self.assertIn(reason, errors.getvalue())
+            with self.assertRaises(ValueError) as failure:
+                replay(donor, require_isolation=True)
+            message = str(failure.exception)
+            for reason in reasons:
+                self.assertIn(reason, message)
+            self.assertIn(message, errors.getvalue())
+            diagnostic = replay(donor)
+            self.assertIsNone(diagnostic["summary"])
+            self.assertIn("Missing isolated VmHWM for qq", diagnostic["diagnostic"])
             self.assertIn(f"artifacts={scratch}", errors.getvalue())
             saved = json.loads(report.read_bytes())
             self.assertIsNone(saved["summary"])

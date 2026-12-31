@@ -438,11 +438,10 @@ def main() -> int:
             raise RuntimeError("CPU topology or affinity changed during the run")
         if isolation.REPORT_SCHEMA == 3:
             print("Linux input blocks include program and library reads. Zero does not establish cache residency.")
-        issue = isolation.input_read_issue(results, isolation.REPORT_SCHEMA) or isolation.memory_issue(results, verdict)
-        eligible = issue is None and (verdict is None or isolation.qualified(verdict))
+        _, issue = isolation.diagnostic(results, isolation.REPORT_SCHEMA, verdict, required=args.require_isolation)
         if verdict is not None:
             print(COUNTER_NOTE + " These counters do not verify exclusive CPU placement.")
-        summary = summary_rows(results, jobs, expected_size) if ready and eligible else None
+        summary = summary_rows(results, jobs, expected_size) if ready and not issue else None
         if args.json:
             if storage != measurement_storage(corpus, source, temp):
                 raise RuntimeError("benchmark mounts changed during the run")
@@ -470,15 +469,13 @@ def main() -> int:
         # Display results only once the requested report is saved.
         if summary is not None:
             print_summary(summary, expected_size, args.decode)
-        elif eligible:
+        elif not issue:
             print(f"Smoke check passed. Use at least {MIN_COMPARISON_ROUNDS} rounds in complete blocks of {block} "
                   "for a comparison.")
         if args.json:
             print(f"report={args.json}")
         if issue:
             raise ValueError(issue)
-        if not eligible:
-            raise ValueError(f"Gzip failed the sibling CPU counter checks. {isolation.reason(verdict)}")
         if args.keep:
             print(f"artifacts={temp}")
         else:

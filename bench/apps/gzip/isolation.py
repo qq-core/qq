@@ -86,7 +86,7 @@ def child_blocks():
     return resource.getrusage(resource.RUSAGE_CHILDREN).ru_inblock
 
 
-def input_read_issue(results, schema):
+def _input_read_issue(results, schema):
     if any("ru_inblock" in sample for sample in results["warmup"]):
         raise ValueError("Unexpected input blocks in gzip memory samples")
     issue = None
@@ -100,7 +100,7 @@ def input_read_issue(results, schema):
             if type(blocks) is not int or not 0 <= blocks < 1 << 63:
                 raise ValueError("Missing or invalid gzip input blocks")
             if blocks and issue is None:
-                issue = f"Round {index} {sample['program']} recorded {blocks} input blocks. Timing is diagnostic."
+                issue = f"Round {index} {sample['program']} recorded {blocks} input blocks."
     return issue
 
 
@@ -147,13 +147,17 @@ def qualified(verdict):
     return verdict is not None and verdict["status"] == "qualified"
 
 
-def memory_issue(results, verdict):
-    if qualified(verdict):
+def diagnostic(results, schema, verdict, *, required):
+    # Older reports could save a summary with missing memory, but never with timed input reads.
+    reads = _input_read_issue(results, schema)
+    notes = [reads] if reads else []
+    if required or verdict is not None:
         missing = [s["program"] for s in results["warmup"] if s["vmhwm_kib"] is None]
         if missing:
-            return f"Missing isolated VmHWM for {', '.join(missing)}. Timing is diagnostic."
-    return None
-
-
-def reason(verdict):
-    return "No saved gzip sibling observations" if verdict is None else verdict["reason"]
+            notes.append(f"Missing isolated VmHWM for {', '.join(missing)}.")
+    if notes:
+        notes.append("Timing is diagnostic.")
+    if required and not qualified(verdict):
+        reason = "No saved gzip sibling observations" if verdict is None else verdict["reason"]
+        notes.append(f"Gzip failed the sibling CPU counter checks. {reason}")
+    return bool(reads), " ".join(notes) or None

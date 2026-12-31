@@ -256,27 +256,24 @@ def replay(report, *, require_isolation=False):
         require(schema >= 2 and identity_json(report.get(isolation.VERDICT)) == identity_json(verdict)
                 and all(is_sha256(hashes.get(name)) for name in isolation.SOURCE_FILES),
                 "gzip isolation verdict or source identity differs")
-    issue = isolation.input_read_issue(report, schema)
-    memory = isolation.memory_issue(report, verdict)
-    if require_isolation and (issue or memory):
-        raise ValueError(issue or memory)
-    if require_isolation and not isolation.qualified(verdict):
-        raise ValueError(f"Gzip failed the sibling CPU counter checks. {isolation.reason(verdict)}")
+    reads, issue = isolation.diagnostic(report, schema, verdict, required=require_isolation)
+    if require_isolation and issue:
+        raise ValueError(issue)
     # Earlier standalone reports can contain verified medians for an incomplete block.
     saved = report["summary"]
-    if issue:
+    if reads:
         present = False
     elif verdict is None:
         present = ready or (saved is not None and len(rounds) >= MIN_COMPARISON_ROUNDS)
     else:
         # Validate older summaries with missing memory readings before withholding them.
-        present = ready and isolation.qualified(verdict) and (not memory or saved is not None)
+        present = ready and isolation.qualified(verdict) and (not issue or saved is not None)
     summary = summary_rows(report, names, source["bytes"]) if present else None
     require(identity_json(summary) == identity_json(saved), "summary differs from saved samples")
     result = dict(operation=operation, rounds=len(rounds), balanced=report["balanced"],
-                  summary=summary if ready and not memory else None)
-    if issue or memory:
-        result["diagnostic"] = issue or memory
+                  summary=summary if ready and not issue else None)
+    if issue:
+        result["diagnostic"] = issue
     if verdict is not None:
         result[isolation.VERDICT] = verdict
     if result["summary"] is not None and operation == "compress":
