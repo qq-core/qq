@@ -9,7 +9,7 @@ _MIN_ENTRY_STMTS=512
 
 // Transient state from the checked record. Keep it out of the graph codec.
 pkg struct Origin:
- compiler str
+ compiler,request,resolution str
  stamp disk.Stamp
  overlay byte[32]
  functions,call_edges uint

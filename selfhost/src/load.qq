@@ -147,14 +147,6 @@ _pkg_has_lock(ps *PkgState) bool uses io alloc mem:
  ps.has_lock = true
  true
 
-_pkg_allows_dep(ps *PkgState, owner_idx uint, dep str) bool:
- if owner_idx == NO: return true
- op = &ps.pkgs[owner_idx]
- if op.name == dep: return true
- for d in op.deps:
-  if d == dep: return true
- false
-
 _pkg_get(ps *PkgState, name str, check_unlocked,root_lookup bool, dc ?*DirCache=none) uint uses io alloc mem:
  if !pkg_manifest.is_valid_pkg_name(name) || !_pkg_has_lock(ps) || ps.err.len>0 || !pkg_load.read_lock(ps): return NO
  li=pkg_lock.find_pkg(&ps.pkgs,name)
@@ -250,7 +242,7 @@ pkg resolve_imp(sp *Pool, cfg ScopeCfg, sdir, sdir_c str, sc *Scope, cur QMod, c
   if !str.starts_with(imp,"./")&&!cur.in_std&&sc.ps.root.len > 0:
    pn=imp;rest=""
    if sl=str.index_of_byte(imp,'/') {pn=imp[..sl];rest=imp[sl+1..]}
-   if _pkg_allows_dep(sc.ps,cur.pkg_idx,pn):
+   if pkg_lock.allows_dep(&sc.ps.pkgs,cur.pkg_idx,pn):
     rp=resolve_pkg_imp(sp,cfg,sc,pn,rest,!in_pkg,imp)
     if rp.st!=_ST_NONE: return rp
  else:
@@ -273,7 +265,7 @@ _resolve_ref(sp *Pool, cfg ScopeCfg, sdir, sdir_c str, sc *Scope, cur QMod, cdir
   if sdir.len > 0:
    rs = _probe(sp, cfg, sc, sdir, r, sdir_c, r, "", sdir, sdir_c, NO, true)
    if rs.st != _ST_NONE: return rs
-  if _pkg_allows_dep(sc.ps, cur.pkg_idx, r): return resolve_pkg_imp(sp, cfg, sc, r, "", false, r)
+  if pkg_lock.allows_dep(&sc.ps.pkgs,cur.pkg_idx,r): return resolve_pkg_imp(sp,cfg,sc,r,"",false,r)
   return _res_none()
  if cur.in_std: return _probe_pair(sp, cfg, sc, cdir, sdir, r, sdir_c, r, sdir, NO, true)
  ru = _probe_user(sp, cfg, sdir, sdir_c, sc, cdir, r, r)
@@ -306,8 +298,9 @@ load_edits(ctx *Ctx,files const *Vec<str>,edits const []Edit,include_dev bool=fa
  plan=query_cache.new(false)
  _load(ctx,files,edits,&plan,[],none,include_dev=include_dev,test_source=test_source,audit=audit)
 /// Replay the same path, package and trust checks. Reuse only identical module inputs.
-load_plan(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,fresh ?const *Manifest=none) bool uses alloc mem io:
- _load(ctx,files,edits,plan,[],none,fresh)
+load_plan(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,fresh ?const *Manifest=none,
+ paths ?*load_overlay.Snapshot=none,saved bool=false) bool uses alloc mem io:
+ _load(ctx,files,edits,plan,[],none,fresh,snapshot=paths,probe=saved)
 editor(ctx *Ctx,files *Vec<str>,docs const []load_overlay.Source,peers ?*Vec<str>=none,plan ?*query_cache.Plan=none,snapshot ?*load_overlay.Snapshot=none) bool uses alloc mem io:
  local=query_cache.new(false)
  budget=load_overlay.editor_budget()
@@ -319,13 +312,13 @@ pkg editor_same(ctx *Ctx,files *Vec<str>,docs const []load_overlay.Source,plan *
 
 // Validation reports a miss without altering the checked snapshot.
 _load_failure(ctx *Ctx,msg str,probe bool) bool uses alloc mem io:
- if probe: return false
- load_error(ctx,msg)
+ if probe: false else: load_error(ctx,msg)
 _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,docs const []load_overlay.Source,
  peers ?*Vec<str>,fresh ?const *Manifest=none,budget ?*load_overlay.Budget=none,include_dev bool=false,
  test_source ?str=none,snapshot ?*load_overlay.Snapshot=none,probe bool=false,peer_names ?const []str=none,
  audit ?*pkg_audit_rows.Routes=none) bool uses alloc mem io:
  count=0
+ saved=probe&&budget==none
  if !probe { plan.changed=false; ctx.sdk_module_hint.clear() }
  lsp=pool_new();dc=_dc_new();win=source_path.windows(files)
  if !probe: ctx.source_windows=win
@@ -347,13 +340,19 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
   load_dirs.push(&dirs,mf.src_dir);mc1=dc.canon(&lsp,mf.src_dir);if mc1.len > 0: load_dirs.push(&user_roots,mc1)
   load_dirs.push(&dirs,mf.root);mc2=dc.canon(&lsp,mf.root);if mc2.len > 0: load_dirs.push(&user_roots,mc2)
  if sdir.len > 0: load_dirs.push(&dirs,sdir)
+ if saved&&!mod_cache_load.labels(ctx,snapshot,user_roots[..]): return false
  siblings=vec.new<str>()
  lock_root, lock_err=pkg_workspace.lock_root(&lsp,if mf.found: mf.root else: "",&siblings)
  if lock_err.len>0: return _load_failure(ctx,join2(&lsp,"qqc: workspace: ",lock_err),probe)
  ps=PkgState{root=(if mf.found: mf.root else: "") =lock_root trusted_sdk=tstd_c pp=pool_new()}
  if mf.found&&!pkg_manifest.parse_deps_str(&lsp,mf.text,&ps.deps,&ps.err,&ps.policy,dev_deps=&ps.dev):
   return _load_failure(ctx,join2(&lsp,"qqc: qq.toml: ",ps.err),probe)
- if probe&&(lock_root!=ps.root||siblings.len>0||ps.deps.len>0||ps.dev.len>0||_pkg_has_lock(&ps)||ps.err.len>0): return false
+ if probe&&lock_root!=ps.root&&(!saved||ps.root.len==0||lock_root!=dc.canon(&lsp,ps.root)): return false
+ if probe||(snapshot!=none&&budget==none):
+  if siblings.len>0||ps.deps.len>0||ps.dev.len>0||_pkg_has_lock(&ps)||ps.err.len>0:
+   if probe: return false
+   plan.keep=false
+   snapshot=none
  if include_dev: pkg_manifest.merge_deps(&lsp,&ps.deps,&ps.dev)
  ps.siblings=siblings
  sharing=include_dev&&ctx.quiet&&files.len>1
@@ -361,7 +360,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
  refs = vec.new<str>(); psc = prs.scratch_new(); toks = vec.new<tok.Tok>(); ind = vec.new<uint>()
  tail=query_cache.Tail{copy=pool_new()}
  cfg=ScopeCfg{dirs=&dirs roots=&user_roots =win}
- opened=load_overlay.new_index();opened.load(docs,probe||peers!=none,win)
+ opened=load_overlay.new_index();opened.load(docs,(probe&&!saved)||peers!=none,win)
  sc=Scope{dc=&dc ps=&ps seen=&seen_p opened=&opened}
  q=vec.new<QMod>();bindings=vec.new<Binding>();rq=pkg_route.Retries{enabled=(budget==none&&!plan.keep)};ok=true
  for f in *files:
@@ -404,7 +403,8 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
   slot=if docs.len>0&&(count==0||(!cur.in_std&&(cur.pkg_idx==NO||opened.live(&ps,cur.pkg_idx)))):
    opened.find(logical,canon)
   else: NO
-  src=if generated: load_overlay.copy(test_source ??"") else: load_overlay.read(np,edits,docs,slot,budget) !limit:
+  src=if generated: load_overlay.copy(test_source ??"") else: load_overlay.read(np,edits,docs,slot,budget,
+   saved) !limit:
    ok=_load_failure(ctx,join2(&lsp,"qqc: editor analysis limit exceeded: ",np),probe)
    break
   !_:
@@ -480,7 +480,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
    if ctx.imports[b.slot].target!=(sc.seen.get(b.path) ??NO): return false
   if !rq.same_aliases(ctx,sc.seen): return false
   if plan.scoped&&!source_path.same_origins(ctx,&lsp,&q,&seen_p,tstd_c): return false
-  expected=peer_names else return false
+  expected=peer_names else return saved
   return opened.same_missed(expected)
  if tail.end>ctx.mods.len: query_cache.trim_files(ctx,ctx.mods.len)
  ok=rq.finish(ctx,&sc,plan,count,ok)

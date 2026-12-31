@@ -131,9 +131,7 @@ Index._resolve(data Sources,key *Buf,pi uint,fp,path str,implicit bool=false) ui
  if slash=str.index_of_byte(path,'/'):
   dep=path[..slash]
   rest=path[slash+1..]
- allowed=pins[pi].name==dep
- for d in pins[pi].deps: if d==dep { allowed=true; break }
- if allowed:
+ if pkg_lock.allows_dep(pins,pi,dep):
   child=pkg_lock.find_pkg(pins,dep)
   if child==NO || !_prepare(data,child): return NO
   dir=_dirs[child]

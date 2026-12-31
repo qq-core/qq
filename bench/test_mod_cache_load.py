@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Compare saved source resolution with independent Linux release builds."""
+
+import argparse
+from pathlib import Path
+import platform
+import shutil
+import tempfile
+
+from test_mod_cache_build import Build, change
+from test_mod_cache_bundle import ROOT, require
+from test_mod_cache_x64_image import CORE, ENTRY, damage, images, same, stamp
+
+
+def replay(trial):
+    root = trial.root
+    change(root.parent / 'qq.toml', 'name="demo"\nversion="0.1.0"\n')
+    sub = root / 'sub'
+    sub.mkdir()
+    trial.core.unlink()
+    core = sub / 'core.qq'
+    peer_core = CORE.replace('layout()', 'pkg layout()').replace('+K+', '+peer.value()+')
+    change(core, peer_core)
+    change(root / 'peer.qq', 'value() uint: 5\n')
+    for name in ('first', 'last'):
+        change(root / f'{name}.qq', 'value() uint: 0\n')
+    entry = 'import first\nimport last\n' + ENTRY.replace('import core', 'import sub/core')
+    change(trial.main, entry)
+    initial = same(trial, 128)
+    records = images(trial, 'x64load')
+    require(len(records) == 1, 'expected one saved module resolution')
+    record, = records
+    original = record.read_bytes()
+    pinned = stamp(record)
+    require(trial.build(True) == initial and stamp(record) == pinned, 'exact hit changed the resolution')
+
+    # Package visibility can change with every path and source byte unchanged.
+    nested = sub / 'qq.toml'
+    change(nested, 'name="nested"\nversion="1.0.0"\n')
+    failure = trial.compare(status=1)
+    require(b'E113' in failure[0][2] and stamp(record) == pinned, 'missed the package boundary')
+    nested.unlink()
+    require(same(trial, 128) == initial and stamp(record) == pinned, 'package visibility did not recover')
+
+    # Only the set of files in a search directory changes.
+    local = sub / 'peer.qq'
+    change(local, 'value() uint: 7\n')
+    same(trial, 130)
+    local.unlink()
+    require(same(trial, 128) == initial, 'restoring the implicit peer changed the image')
+
+    # Add two declarations and remove one so later modules start at new offsets.
+    first, last = root / 'first.qq', root / 'last.qq'
+    change(first, 'extra(x uint) uint: x+1\nadded() uint: extra(3)\nvalue() uint: 0\n')
+    change(last, '')
+    shifted = same(trial, 128)
+    require(record.read_bytes() != original, 'replacement baseline kept stale source digests')
+    pinned = stamp(record)
+    require(trial.build(True) == shifted and stamp(record) == pinned, 'changed baseline missed twice')
+
+    # Keep the saved resolution but force a parse at the shifted offsets.
+    graph = images(trial, 'graph')
+    require(graph, 'missing checked baseline')
+    for path in graph:
+        path.unlink()
+    require(same(trial, 128) == shifted, 'lost the shifted module after a graph miss')
+    require(stamp(record) == pinned, 'graph recovery changed the saved resolution')
+
+    change(core, peer_core.replace('"ab"', '"cd"'))
+    same(trial, 130)
+    change(core, peer_core)
+    require(same(trial, 128) == shifted, 'late edit changed the shifted baseline')
+
+    # Reject a late source after the prefix has taken ownership of an empty file.
+    remote = root / 'peer.qq'
+    remote.write_bytes(b'\xff')
+    trial.compare(status=1)
+    change(remote, 'value() uint: missing.name()\n')
+    trial.compare(status=1)
+    change(remote, 'value() uint: 5\n')
+    require(same(trial, 128) == shifted, 'failed replay changed the next build')
+
+    change(first, 'value() uint: 0\n')
+    change(last, 'value() uint: 0\n')
+    require(same(trial, 128) == initial and record.read_bytes() == original, 'restore changed the resolution')
+    damage(record)
+    require(trial.build(True) == initial and record.read_bytes() == original, 'failed to repair the resolution')
+
+
+def redirect(trial):
+    # Keep both targets loaded in the same order. Only the manifest changes which one the peer denotes.
+    root = trial.root
+    for sub in ('red', 'tan', 'sub'):
+        (root / sub).mkdir()
+    change(root / 'red/item.qq', 'get() uint: 1\n')
+    change(root / 'tan/item.qq', 'get() uint: 3\n')
+    change(trial.main, 'import red/item as a\nimport tan/item as b\nimport sub/logic\n'
+           + 'main() uint:\n v=0\n' + ' v=v^3\n' * 512 + ' v+a.get()+b.get()*2+logic.get()\n')
+    for prefix in ('', 'import item\n'):
+        change(root / 'sub/logic.qq', prefix + 'get() uint: item.get()\n')
+        change(root / 'qq.toml', 'src="red"\n')
+        first = same(trial, 8)
+        require(len(images(trial, 'x64load')) == 1, 'missing saved peer selection')
+        change(root / 'qq.toml', 'src="tan"\n')
+        same(trial, 10)
+        change(root / 'qq.toml', 'src="red"\n')
+        require(same(trial, 8) == first, 'restored peer changed the image')
+
+
+def labels(root, compiler):
+    # Only the source root changes. Both imports must still select the same modules.
+    for name in ('lib/shared', 'alt/shared', 'cmd'):
+        (root / name).mkdir(parents=True)
+    trial = Build(root / 'cmd', compiler)
+    change(trial.main, 'import lib/shared/item as a\nimport alt/shared/item as b\n'
+           + 'main() uint uses io:\n v=os.argc()\n' + ' v=v^3\n' * 512 + ' a.get(v)+b.get()\n')
+    change(root / 'lib/shared/item.qq', 'get(n uint) uint: "x"[n] as uint\n')
+    change(root / 'alt/shared/item.qq', 'get() uint: 0\n')
+    for src in ('lib', 'alt', 'lib'):
+        change(root / 'qq.toml', f'entry="cmd/main.qq"\nsrc="{src}"\n')
+        path = b'shared/item.qq' if src == 'lib' else b'lib/shared/item.qq'
+        result = trial.compare(exit_code=1, trap=b'qq trap 0x05 (bounds) at ' + path + b':1')
+        require(len(images(trial, 'x64load')) == 1, 'missing saved source labels')
+        require(trial.build(True) == result, 'a resolution hit changed the trap label')
+
+
+def sdk(root, compiler):
+    binary = root / 'package/bin/qq'
+    binary.parent.mkdir(parents=True)
+    shutil.copy2(compiler, binary)
+    installed = root / 'package/std'
+    installed.mkdir()
+    change(installed / 'math.qq', '')
+    change(installed / 'choice.qq', 'value() uint: 7\n')
+    project = root / 'project'
+    project.mkdir()
+    trial = Build(project, binary)
+    del trial.settings['QQ_STD']
+    change(project / 'qq.toml', 'name="demo"\nversion="0.1.0"\n')
+    change(trial.main, 'import std/choice\nmain() uint:\n v=choice.value()\n'
+           + ' v=v^3\n' * 512 + ' v\n')
+    skip = '--no-installed-sdk'
+    default = same(trial, 7)
+    require(len(images(trial, 'x64load')) == 1, 'installed SDK was not saved')
+    trial.compare(skip, status=1)
+    require(same(trial, 7) == default, 'disabling installed SDK changed the next default build')
+    local = project / 'local'
+    local.mkdir()
+    change(local / 'choice.qq', 'value() uint: 9\n')
+    change(project / 'qq.toml', 'name="demo"\nstd="local"\n')
+    fallback = same(trial, 9, skip)
+    saved = {p: stamp(p) for p in images(trial, 'x64load')}
+    require(trial.build(True, skip) == fallback, 'local SDK lookup changed on a hit')
+    require({p: stamp(p) for p in images(trial, 'x64load')} == saved, 'local SDK hit rewrote the resolution')
+    require(len(saved) == 2, 'SDK modes shared a saved resolution')
+    trial.settings['QQ_STD'] = str(installed)
+    require(same(trial, 7, skip) == default, 'explicit SDK lost precedence')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
+    args = parser.parse_args()
+    if platform.system() != 'Linux' or platform.machine() != 'x86_64':
+        print('SKIP saved module resolution requires x86-64 Linux')
+        return
+    with tempfile.TemporaryDirectory(prefix='qq_module_load_') as directory:
+        root = Path(directory).resolve()
+        src = root / 'src'
+        src.mkdir()
+        replay(Build(src, args.qq.resolve()))
+        other = root / 'paths'
+        other.mkdir()
+        redirect(Build(other, args.qq.resolve()))
+        labels(root / 'labels', args.qq.resolve())
+        sdk(root, args.qq.resolve())
+    print('PASS saved module resolution, implicit peers, SDK selection and parser recovery')
+
+
+if __name__ == '__main__':
+    main()

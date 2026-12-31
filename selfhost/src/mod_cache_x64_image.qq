@@ -9,7 +9,7 @@ _MIN_ENTRY_STMTS=512
 
 // Native argv must identify the running command. A compiler being interpreted
 // can see the same executable through /proc/self/exe as its host.
-_running_build() bool uses io:
+pkg running_build() bool uses io:
  if os.argc()<2||os.argv(1)!="build": return false
  a=os.argv(0)
  if a.len>4096-7: return false
@@ -34,7 +34,7 @@ _graph(sm const *tys.Sema,entry uint,names const []str) str uses io:
  origin=&sm.reach_state.origin
  if !origin.stamp.valid||names.len!=0||sm.externs.len!=0||entry!=sm.main_fn||entry>=sm.fns.len: return ""
  if origin.call_edges<_MIN_CALL_EDGES&&sm.fns[entry].body_n<_MIN_ENTRY_STMTS: return ""
- if _running_build(): origin.stamp.key else: ""
+ if running_build(): origin.stamp.key else: ""
 
 _kind(edited bool) str: if edited: "x64edit" else: "x64image"
 
@@ -52,7 +52,7 @@ _read(sp *pool.Pool,dir const *check_cache.Entry,key str,edited bool,tag byte[32
 // The loader and checked graph have already matched the current source.
 pkg lookup(sp *pool.Pool,dir const *check_cache.Entry,origin *mod_cache_reach.Origin,
  unchecked bool) Buf uses io alloc mem:
- if !origin.stamp.valid||!_running_build(): return str.buf_new()
+ if !origin.stamp.valid||!running_build(): return str.buf_new()
  use data=_read(sp,dir,origin.stamp.key,origin.edited,_tag(origin,unchecked))
  origin.image_miss=data.len==0
  data.take()
@@ -67,7 +67,9 @@ pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
   tag=_tag(&sm.reach_state.origin,unchecked)
   if !sm.reach_state.origin.image_miss:
    use data=_read(sp,&dir,graph.as_str(),edited,tag)
-   if data.len!=0: return X64Out{ok=true data=data.take()}
+   if data.len!=0:
+    mod_cache_load.write(sp,&sm.reach_state.origin)
+    return X64Out{ok=true data=data.take()}
  mod_cache_reach.prepare(sp,sm,entry)
  use out=mir_bridge_layout.emit_linux(sm,entry,true,false,unchecked,opts,libs=names)
  if dir.name.len!=0&&out.ok&&out.data.len<=_LIMIT:
@@ -75,4 +77,5 @@ pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
   out.data.push(tag[..] as str)
   disk.write(sp,graph.as_str(),_kind(edited),out.data.as_str(),&dir)
   out.data.truncate(n)
+  mod_cache_load.write(sp,&sm.reach_state.origin)
  X64Out{ok=out.ok err=out.err data=out.data.take()}

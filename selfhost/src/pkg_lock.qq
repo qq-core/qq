@@ -283,6 +283,13 @@ parse_index(sp *Pool,text str,out *Vec<IdxVer>,err *str) bool uses alloc mem:
   if !vo { *err="bad_escape";break}
  false
 
+pkg allows_dep(pins const *Vec<LockedPkg>,owner uint,dep str) bool:
+ if owner==ast.NO: return true
+ pin=&pins[owner]
+ if pin.name==dep: return true
+ for name in pin.deps: if name==dep: return true
+ false
+
 // Both parsed manifests and lockfiles are sorted by name.
 find_pkg<T>(rows const *Vec<T>,name str) uint:
  lo=0;hi=rows.len

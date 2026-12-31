@@ -1,0 +1,204 @@
+/// Resolve saved module inputs again before looking up a static executable.
+import mod_cache_codec as codec
+import pool.*
+import mod_cache_io as disk
+
+_LIMIT=4<<20
+_HASH_LEN=64
+
+struct Source:
+ file ast.File
+ peers,prelude uint
+
+// Before replay, the files hold only paths. On a failed read or changed
+// edge, only the accepted prefix owns source buffers that need freeing.
+pkg struct Replay:
+ hashes Vec<str>
+ accepted uint
+ changed bool
+ record Buf
+ pool Pool
+
+pkg Replay.close() uses alloc mem:
+ record.close()
+ pool.close()
+ hashes.close()
+
+_imports(ctx const *ast.Ctx,i uint,fresh const *ast.Ctx,m ast.Mod) bool:
+ old=ctx.mods[i]
+ if m.has_pkg!=old.has_pkg||m.imp_n!=old.imp_n: return false
+ for j..m.imp_n:
+  a=ctx.imports[old.imp_s+j]
+  b=fresh.imports[m.imp_s+j]
+  if a.path!=b.path||a.alias!=b.alias||a.kind!=b.kind||a.reexport!=b.reexport||a.item_n!=b.item_n: return false
+  for k..a.item_n: if ctx.imp_items[a.item_s+k].name!=fresh.imp_items[b.item_s+k].name: return false
+ true
+
+// A source edit can alter resolution even without a new import statement.
+_same_edges(ctx const *ast.Ctx,plan const *query_cache.Plan,i uint,src str) bool uses alloc mem io:
+ if ctx.mods[i].is_std||ctx.mods[i].sdk_fallback||!str.is_utf8(src): return false
+ use fresh=ast.ctx_new()
+ fresh.quiet=true
+ fresh.files.push(ast.File{=src})
+ use toks=vec.new<tok.Tok>()
+ use ind=vec.new<uint>()
+ use scratch=prs.scratch_new()
+ lex.Lexer{ctx=&fresh out=&toks indents=&ind}.scan()
+ mid=prs.parse_module_with(&fresh,ctx.mods[i].name,0,&toks,&scratch)
+ if fresh.errs!=0||fresh.warnings.len!=0||mid!=0: return false
+ m=fresh.mods[0]
+ if !_imports(ctx,i,&fresh,m): return false
+ e=plan.edges[i]
+ if imports.collect_prelude_refs(&fresh,m,scratch.prelude)!=e.prelude: return false
+ query_cache.same_peers(&fresh,m,plan.names[e.first..e.first+e.n])
+
+pkg labels(ctx const *ast.Ctx,paths ?*load_overlay.Snapshot,roots const []str) bool uses alloc:
+ snap=paths else return false
+ if snap.paths.len!=ctx.files.len: return false
+ use scratch=pool_new()
+ for i,f in ctx.files:
+  label=if str.starts_with(f.sdk_name,"std/"): "" else: trap_labels.source(&scratch,f.path,snap.paths[i],"",roots)
+  if f.trap_path!=label: return false
+ true
+
+// Only read paths that the current loader has resolved again.
+Replay._sources(ctx *ast.Ctx,plan const *query_cache.Plan) bool uses alloc mem io:
+ for i..ctx.files.len:
+  src=pkg_cache.read_src(ctx.files[i].path) !_: return false
+  ctx.files[i].src=src
+  accepted++
+  use digest=crypto.sha256_hex_buf(src)
+  if hashes[i]!=digest.as_str():
+   if !_same_edges(ctx,plan,i,src): return false
+   fresh=pool.dup(digest.as_str())
+   hashes[i]=fresh
+   changed=true
+ true
+
+// Keep the resolved modules in place. The parser appends one temporary
+// module per file. Only its declaration range and fresh imports survive.
+_parse(ctx *ast.Ctx,plan *query_cache.Plan) bool uses alloc mem io:
+ use toks=vec.new<tok.Tok>()
+ use ind=vec.new<uint>()
+ use scratch=prs.scratch_new()
+ use targets=vec.with_cap<uint>(ctx.imports.len)
+ for imp in ctx.imports: targets.push(imp.target)
+ n=ctx.mods.len
+ ctx.imports.clear()
+ ctx.imp_items.clear()
+ ctx.quiet=true
+ for i..n:
+  lex.Lexer{=ctx file=i out=&toks indents=&ind}.scan()
+  mid=plan.parse_module(ctx,"",i,&toks,&scratch)
+  if ctx.errs!=0||ctx.warnings.len!=0||mid!=n: return false
+  m=ctx.mods.pop() else return false
+  if m.has_pkg!=ctx.mods[i].has_pkg||m.imp_s!=ctx.mods[i].imp_s||m.imp_n!=ctx.mods[i].imp_n: return false
+  ctx.mods[i].decl_s=m.decl_s
+  ctx.mods[i].decl_n=m.decl_n
+ if targets.len!=ctx.imports.len: return false
+ for j,t in targets: ctx.imports[j].target=t
+ ctx.quiet=false
+ true
+
+pkg parse(ctx *ast.Ctx,plan *query_cache.Plan) bool uses alloc mem io:
+ if ctx.files.len==0: return false
+ if _parse(ctx,plan): return true
+ plan.boundaries.clear()
+ plan.rewind(ctx,0)
+ ctx.quiet=false
+ false
+
+_transfer(s *codec.Stream,sp *Pool,ctx *ast.Ctx,plan *query_cache.Plan,snap *load_overlay.Snapshot) !short uses alloc:
+ codec.value(s,sp,&ctx.source_windows)?
+ codec.vector(s,sp,&ctx.mods)?
+ codec.vector(s,sp,&ctx.imports)?
+ codec.vector(s,sp,&ctx.imp_items)?
+ codec.vector(s,sp,&ctx.package_aliases)?
+ codec.vector(s,sp,&plan.names)?
+ codec.vector(s,sp,&snap.paths)?
+
+Replay._pack(sp *Pool,ctx *ast.Ctx,plan *query_cache.Plan,snap *load_overlay.Snapshot) uses alloc:
+ n=ctx.files.len
+ if n==0||plan.locked||ctx.grants.len!=0||ctx.package_modules.len!=0: return
+ if n!=plan.edges.len||n!=snap.paths.len||n!=ctx.mods.len: return
+ use rows=vec.with_cap<Source>(n)
+ for i..n:
+  f=ctx.files[i]
+  e=plan.edges[i]
+  b=crypto.sha256_hex_buf(f.src)
+  hashes.push(pool.take(&b))
+  f.src=""
+  rows.push(Source{file=f peers=e.n prelude=e.prelude})
+ use out=codec.Stream{}
+ codec.vector(&out,sp,&rows) !_: return
+ _transfer(&out,sp,ctx,plan,snap) !_: return
+ use old=mem.replace(&record,out.out.take())
+
+// Publish the digest suffix with a replacement baseline. Ordinary edits
+// leave the baseline unchanged and write only their own image.
+pkg Replay.seal(sp *Pool,request str,origin *mod_cache_reach.Origin) uses alloc mem:
+ if record.len==0||!origin.stamp.valid||record.len+hashes.len*_HASH_LEN>_LIMIT: return
+ if accepted!=0&&(origin.edited||!changed): return
+ data=record.take()
+ for hash in hashes: data.push(hash)
+ origin.request=request
+ origin.resolution=sp.adopt_buf(&data)
+
+Replay._unpack(sp *Pool,ctx *ast.Ctx,files const *Vec<str>,no_installed_sdk bool,
+ raw str) bool uses alloc mem io:
+ use s=codec.reader(raw)
+ s.room=32<<20
+ use plan=query_cache.new(true)
+ plan.no_installed_sdk=no_installed_sdk
+ use snap=load_overlay.Snapshot{pool=pool_new()}
+ use rows=vec.new<Source>()
+ codec.vector(&s,sp,&rows) !_: return false
+ _transfer(&s,sp,ctx,&plan,&snap) !_: return false
+ n=rows.len
+ if s.input.remaining()!=n*_HASH_LEN||n==0||n!=ctx.mods.len||n!=snap.paths.len: return false
+ first=0
+ for i,row in rows:
+  m=ctx.mods[i]
+  if m.file!=i||m.name.len==0||row.file.src.len!=0: return false
+  if m.imp_s>ctx.imports.len||m.imp_n>ctx.imports.len-m.imp_s: return false
+  if row.peers>plan.names.len-first||row.prelude>7: return false
+  if m.has_pkg: plan.scoped=true
+  ctx.files.push(row.file)
+  text=s.input.take_str(_HASH_LEN) !_: return false
+  hashes.push(sp.dup(text))
+  plan.edges.push(query_cache.Edges{=first n=row.peers prelude=row.prelude})
+  first+=row.peers
+ if first!=plan.names.len: return false
+ for imp in ctx.imports:
+  if imp.item_s>ctx.imp_items.len||imp.item_n>ctx.imp_items.len-imp.item_s: return false
+  if imp.target!=ast.NO&&imp.target>=n: return false
+ for a in ctx.package_aliases: if a.from>=n||a.target>=n: return false
+ if !load.load_plan(ctx,files,[],&plan,paths=&snap,saved=true): return false
+ _sources(ctx,&plan)
+
+pkg Replay.read(sp *Pool,key str,ctx *ast.Ctx,files const *Vec<str>,
+ no_installed_sdk bool) bool uses io alloc mem:
+ if key.len==0: return false
+ use raw=disk.read(sp,key,"x64load",_LIMIT)
+ if raw.len==0: return false
+ if _unpack(sp,ctx,files,no_installed_sdk,raw.as_str())&&ctx.files.len==accepted:
+  raw.truncate(raw.len-accepted*_HASH_LEN)
+  use empty=mem.replace(&record,raw.take())
+  return true
+ ctx.files.truncate(accepted)
+ use empty=query_cache.new(false)
+ empty.rewind(ctx,0)
+ hashes.clear()
+ accepted=0
+ changed=false
+ false
+
+pkg write(sp *Pool,origin const *mod_cache_reach.Origin) uses io alloc mem:
+ if origin.resolution.len!=0: disk.write(sp,origin.request,"x64load",origin.resolution)
+
+pkg Replay.load_files(sp *Pool,ctx *ast.Ctx,files const *Vec<str>,plan *query_cache.Plan) bool uses alloc mem io:
+ if !plan.keep: return load.load_plan(ctx,files,[],plan)
+ use snap=load_overlay.Snapshot{pool=pool_new()}
+ if !load.load_plan(ctx,files,[],plan,paths=&snap): return false
+ if plan.keep: _pack(sp,ctx,plan,&snap)
+ true

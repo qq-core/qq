@@ -117,7 +117,9 @@ _read_capped(path str,max_bytes uint) str!read|limit uses alloc mem io:
 // Both editor reads and proposed CLI edits must produce an independently
 // owned source, including for an empty document.
 read(path str,edits const []load.Edit,docs const []Source,slot uint,
- budget ?*Budget=none) str!read|limit uses alloc mem io:
+ budget ?*Budget=none,defer_read bool=false) str!read|limit uses alloc mem io:
+ // An unpopulated file has a null source. The loader fills it after resolution.
+ if defer_read: return ast.File{}.src
  max_bytes=ast.NO
  if b=budget {max_bytes=b.room() else fail limit}
  if slot!=ast.NO:

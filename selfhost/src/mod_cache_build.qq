@@ -1,26 +1,48 @@
 /// Reuse checked state before code generation of an opted-in release build.
 import pool.*
+import mod_cache_io as disk
 
 pkg admit(fl const *main.Flags,cmd str) bool uses io:
  tgt=receipt.canon_target(fl.target)
  (cmd=="build"&&fl.release&&(tgt in "x86_64-linux","aarch64-linux","riscv64-linux","c11","native")&&
   !fl.warn_leaks&&!fl.freestanding&&!fl.has_sl&&!fl.debug.symbols()&&!fl.debug.strip&&
   (!fl.mir||tgt=="x86_64-linux")&&!fl.verify_out&&fl.receipt.len==0&&
-  mod_cache_io.configured()&&!check_cache.disabled(fl.no_cache))
+  disk.configured()&&!check_cache.disabled(fl.no_cache))
+
+_request(sp *Pool,fl const *main.Flags,image str) str uses alloc mem:
+ if image.len==0: return ""
+ h=crypto.sha256_init()
+ disk.field(&h,"qq-resolve-v1")
+ disk.field(&h,image)
+ disk.field(&h,fl.target)
+ disk.field(&h,fl.opt)
+ disk.num(&h,fl.unchecked as uint)
+ disk.num(&h,fl.no_installed_sdk as uint)
+ for path in fl.files: disk.field(&h,path)
+ disk.digest(sp,&h)
 
 pkg prepare(sp *Pool,fl const *main.Flags,checked *mod_cache_check.Checked,cache,lib bool) ?uint uses io alloc mem:
  ctx=checked.live.sm.ctx
- use plan=query_cache.new(false)
+ x64=receipt.canon_target(fl.target)=="x86_64-linux"
+ direct=cache&&x64&&!fl.mir&&fl.debug.record==0&&fl.link_libs.len==0&&fl.link_dirs.len==0&&fl.files.len!=0
+ image=if direct&&mod_cache_x64_image.running_build(): disk.compiler(sp) else: ""
+ request=_request(sp,fl,image)
+ use replay=mod_cache_load.Replay{pool=pool_new()}
+ saved=replay.read(sp,request,ctx,&fl.files,fl.no_installed_sdk)
+ use plan=query_cache.new(!saved&&request.len!=0)
  plan.snapshot=cache
  plan.no_installed_sdk=fl.no_installed_sdk
- if !load.load_plan(ctx,&fl.files,[],&plan): return none
+ if !saved&&!replay.load_files(sp,ctx,&fl.files,&plan): return none
  stamp=os.now_ns()
- x64=receipt.canon_target(fl.target)=="x86_64-linux"
  checked.live.sm.reach_state.parts.requested=x64
- direct=cache&&x64&&!fl.mir&&fl.debug.record==0&&fl.link_libs.len==0&&fl.link_dirs.len==0
  checked.check(sp,&plan,fl.target,fl.opt,fl.release,fl.unchecked,fl.debug.symbols(),fl.warn_leaks,
-  fl.freestanding,fl.has_sl,fl.stack_limit,lib,native=true,request=if direct&&fl.files.len>0: fl.files[0] else: none)
- if checked.link_error: return none
+  fl.freestanding,fl.has_sl,fl.stack_limit,lib,image,native=true,request=if direct: &fl.files else: none,
+  hashes=replay.hashes[..])
+ if checked.input_error: return none
+ origin=&checked.live.sm.reach_state.origin
+ if image.len!=0: origin.compiler=image
+ replay.seal(sp,request,origin)
+ if checked.executable.len!=0: mod_cache_load.write(sp,origin)
  stamp
 
 pkg write(image const *Buf,out str,timings bool,t0,t1 uint) int uses io alloc mem:
