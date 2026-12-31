@@ -127,7 +127,8 @@ class LoadContractTest(unittest.TestCase):
             legacy = result.copy()
             usage = legacy.pop("client_usage")
             audit_spread.replay_csv(raw, legacy, tasks)
-            for bad in (dict(wall_ns=limit), dict(usage, user_us=True), dict(usage, user_us=0)):
+            over = dict(usage, user_us=limit // 1000, system_us=2)
+            for bad in (dict(wall_ns=limit), dict(usage, user_us=True), dict(usage, user_us=0), over):
                 changed = dict(result, client_usage=bad)
                 with self.subTest(usage=bad, phase="audit"), self.assertRaisesRegex(ValueError, "client usage"):
                     audit_spread.replay_csv(raw, changed, tasks)

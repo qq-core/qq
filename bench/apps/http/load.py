@@ -331,8 +331,10 @@ def verify_client_usage(row):
     data = row.get("client_usage")
     require(isinstance(data, dict) and set(data) == set(CLIENT_USAGE)
             and all(type(data[key]) is int and data[key] >= 0 for key in CLIENT_USAGE)
-            and data["wall_ns"] >= round(row["span_s"] * 1e9) > 0 and data["user_us"] + data["system_us"] > 0,
-            "invalid load client usage")
+            and data["wall_ns"] >= round(row["span_s"] * 1e9) > 0, "invalid load client usage")
+    # Each delta between truncated getrusage readings can overstate CPU time by less than one microsecond.
+    cpu_ns = (data["user_us"] + data["system_us"]) * 1000
+    require(0 < cpu_ns < data["wall_ns"] * len(row["load_cpus"]) + 2000, "invalid load client usage")
     return data
 
 

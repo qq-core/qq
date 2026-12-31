@@ -144,6 +144,14 @@ class ClientUsageTest(unittest.TestCase):
                 load.verify_client_usage(dict(row, client_usage=bad))
         self.assertEqual(load.verify_client_usage(row), stats)
 
+        # Each of the two CPU deltas can round up by less than one microsecond.
+        for wall, last in ((1_000_000_000, 2_000_001), (1_000_000_001, 2_000_002)):
+            within = dict(wall_ns=wall, user_us=1_500_000, system_us=last - 1_500_000)
+            self.assertEqual(load.verify_client_usage(dict(row, client_usage=within)), within)
+            over = dict(within, user_us=1_500_001)
+            with self.assertRaisesRegex(ValueError, "invalid load client usage"):
+                load.verify_client_usage(dict(row, client_usage=over))
+
 
 if __name__ == "__main__":
     unittest.main()

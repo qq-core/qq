@@ -321,7 +321,9 @@ def replay_csv(path, row, tasks, *, window_ms=None):
         usage = row["client_usage"]
         require(isinstance(usage, dict) and usage.keys() == {"wall_ns", "user_us", "system_us"}
                 and all(type(n) is int and n >= 0 for n in usage.values())
-                and usage["user_us"] + usage["system_us"] > 0 and usage["wall_ns"] >= round(span * 1e9) > 0,
+                and usage["wall_ns"] >= round(span * 1e9) > 0
+                and 0 < (usage["user_us"] + usage["system_us"]) * 1000
+                < usage["wall_ns"] * len(row["load_cpus"]) + 2000,
                 (path, "invalid load client usage"))
         require(replies[-1] <= usage["wall_ns"], (path, "last reply exceeds client time"))
     require(row["span_s"] == span and row["rps"] == row["requests"] / span,
