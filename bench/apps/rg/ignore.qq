@@ -10,7 +10,7 @@ import std/unicode
 import std/vec
 
 enum _Pattern: Leaf(str.Buf),Path(str.Buf),Literal(str.Buf),Suffix(str.Buf),Choices(_Choices)
-struct Rule: pattern _Pattern,base,priority uint,dir,allow bool
+struct Rule: pattern _Pattern,base,priority uint,dir,allow bool,ending byte
 struct _Group: rules vec.Vec<Rule>,parent ?par.Shared<_Group>,base uint
 pkg struct Rules: head ?par.Shared<_Group>,git_base uint
 
@@ -50,6 +50,7 @@ _Pattern._matches(target str) bool uses alloc:
 pkg Rules.visible(full,leaf str,dir,hidden bool) bool uses alloc:
  // Scan nearest rules first. Higher-priority sources can override them.
  link=opt.as_ref(&head)
+ last=leaf[leaf.len-1]
  best=0;show=!hidden
  while handle=link:
   group=handle.as_ref()
@@ -61,6 +62,7 @@ pkg Rules.visible(full,leaf str,dir,hidden bool) bool uses alloc:
    r=&group.rules[i]
    if r.priority<=best: break
    if r.dir&&!dir: continue
+   if r.ending!=0&&r.ending!=last: continue
    target=if r.base!=0: full[r.base..] else: leaf
    if r.pattern._matches(target):
     best=r.priority;show=r.allow
@@ -192,7 +194,10 @@ _load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
   if line.len!=0:
    pattern=_ignore_pattern(line,&path_rule) else continue
    offset=if path_rule: base else: 0
-   rules.push(Rule{=pattern base=offset priority dir allow})
+   // The path and its last component end in the same byte. Only filter on a required literal.
+   ending=line[line.len-1]
+   if ending in '*','?',']','}','/': ending=0
+   rules.push(Rule{=pattern base=offset priority dir allow ending})
 
 struct _ByteClass: words uint[4]
 
