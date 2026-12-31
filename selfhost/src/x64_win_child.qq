@@ -165,11 +165,16 @@ pkg emit_close(a *Asm,imps *Vec<str>) uint:
 // Keep these runtime slots after the existing capture and CRC thunks.
 pkg const FIRST=RT_COUNT+2
 
-pkg emit_stub(g *x64_gen.XGen,fid uint) bool:
+pkg required(id uint) uint:
+ if id in SPAWN,child_proc_abi.AUX: (1 <<RT_ALLOC)|(1 <<RT_FREE) else: 0
+
+pkg emit_stub(g *x64_gen.XGen,fid uint,expected *uint) bool:
  id=child_proc_abi.kind(g.sm,&g.sm.fns[fid],!g.is_win)
  if id==0: return false
- if id in SPAWN,child_proc_abi.AUX:
-  g.rt_used|=(1 <<RT_ALLOC)|(1 <<RT_FREE)
+ // A fresh stub adds the same requirements to both runtime masks.
+ mask=required(id)
+ g.rt_used|=mask
+ *expected|=mask
  g.a.child_ops|=id as byte
  p=g.a.jmp_rel32();g.a.add_fix(FX_RT,p,FIRST+ctz(id))
  true

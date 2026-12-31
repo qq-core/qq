@@ -81,9 +81,8 @@ _emit_reach_body(g *XGen,entry uint,is_test bool,mir ?*uint):
  goff=prof_native.counter_bytes(g.counters,g.sm.fns.len)
  for gi..g.sm.globals.len:
   if !r.glob_live[gi] { g.glob_off.push(0); continue }
-  gt = g.sm.globals[gi].ty; al = g.sm.ty_align(gt)
-  if al < 1: al = 1
-  goff = pool.align_u(goff, al)
+  gt=g.sm.globals[gi].ty
+  goff=pool.align_u(goff,g.sm.ty_align(gt))
   g.glob_off.push(goff); goff += g.sm.ty_size(gt)
  for ii..g.sm.iimpls.len:
   imp = g.sm.iimpls[ii]
@@ -98,11 +97,11 @@ _emit_reach_body(g *XGen,entry uint,is_test bool,mir ?*uint):
  use parts=mod_cache_x64_chunks.open(g,&r)
  for fid..nf:
   g.fn_pos[fid] = g.a.pos(); fn_fxs.push(g.a.fixes.len)
-  if r.fn_live[fid]&&(g.is_raw||!x64_win_child.emit_stub(g,fid)):
-   if !parts.replay(g,fid,&tails[fid]): _emit_fn(g,fid)
+  body=r.fn_live[fid]&&(g.is_raw||!x64_win_child.emit_stub(g,fid,&parts.rt))
+  if body&&!parts.replay(g,fid,&tails[fid]): _emit_fn(g,fid)
   if g.mir_checks: mir_bridge_traps.take_sites(&g.a.fixes,fn_fxs[fid],&g.mir_sites)
   if g.a.restore_pos != 0 { tails[fid] = x64_compact.ending(&g.a, g.fn_pos[fid]); g.a.restore_pos = 0 }
-  if parts.saving: parts.save(g,fid,fn_fxs[fid],tails[fid],r.fn_live[fid])
+  if parts.saving: parts.save(g,fid,fn_fxs[fid],tails[fid],body)
   g.fn_end.push(g.a.pos()); fn_fxe.push(g.a.fixes.len)
   if g.err.len > 0: return
  g.interns.active=false

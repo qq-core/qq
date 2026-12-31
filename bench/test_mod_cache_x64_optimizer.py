@@ -151,13 +151,23 @@ def edited_parts(qq, root):
     trial = BuildTrial(root, qq)
     helpers = "".join(f"step{i}(x uint) uint: x+side.delta()+{i}\n" for i in range(64))
     calls = "".join(f" x=step{i}(x)\n" for i in range(64))
-    change(trial.main, "import core\nimport side\nlookup() uint:\n a uint[2]=[7,13]\n a[core.offset()]\n"
-           "check() uint:\n x=0\n" + calls + " lookup()+x%256\n" + helpers)
+    # The child runtime stubs are always emitted fresh. Ordinary rows must still replay.
+    change(trial.main, "import core\nimport side\nimport std/_child_proc as child\n"
+           "lookup() uint:\n a uint[2]=[7,13]\n a[core.offset()]\n"
+           'check() uint uses io alloc:\n p,input,out,err=child.start("",[""]) !_ {return steps()}\n'
+           " input.close()\n out.close()\n err.close()\n p.close()\n 255\n"
+           "steps() uint:\n x=0\n"
+           + calls + " lookup()+x%256\n" + helpers)
     side = root / "side.qq"
     change(side, "delta() uint: 0\n")
     change(trial.core, "offset() uint: 0\n")
     record, before = baseline(trial)
     bank, = trial.cache.rglob("*.x64opt")
+    # Without the bank, falling back to the optimizer for any body would republish it.
+    saved = bank.read_bytes()
+    bank.unlink()
+    require(trial.build(True) == before and not bank.exists(), "incomplete replay across child stubs")
+    bank.write_bytes(saved)
     seed = requests(bank)
     os.utime(bank, ns=(0, 0))
     change(trial.core, "offset() uint: 1\n")
@@ -166,7 +176,7 @@ def edited_parts(qq, root):
     # A changed bounds proof forces full emission even for a small edit.
     change(trial.core, "offset() uint: 2\n")
     trap = compare(trial, record, after)
-    require(trap[2][2] == b"qq trap 0x05 (bounds) at main.qq:5\n", trap[2])
+    require(trap[2][2] == b"qq trap 0x05 (bounds) at main.qq:6\n", trap[2])
     full = requests(bank)
     require(seed < full, "full emission did not update the optimizer bank")
     # An unchanged proof can still leave many new optimizer requests.
