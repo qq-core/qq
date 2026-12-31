@@ -130,6 +130,13 @@ Plan._bind(a *Asm,sm *tys.Sema,p Providers,slots *Vec<Slot>,link ?const *pkg_lin
    return
   slots[i]=Slot{d,dlls[d].names.len}
   dlls[d].names.push(n)
+ // Check the exports on the selected upstream DLL after catalog ownership
+ // is final. A companion cannot supply operations on another DLL's handles.
+ if p.sqlite<dlls.len&&!p.win_sqlite:
+  if inputs=link:
+   names=dlls[p.sqlite].names[..]
+   if names.len!=0&&inputs.dirs.len!=0:
+    err=pe_direct.check_catalog(&sm.ctx.sp,inputs,dlls[p.sqlite].stem,names)
 
 // File search applies only to emitted calls that need an application DLL.
 Plan._bind_searched(sm *tys.Sema,p Providers,slots *Vec<Slot>,dirs const []link_search.Directory) uses io alloc mem:

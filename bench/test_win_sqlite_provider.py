@@ -8,6 +8,7 @@ import tempfile
 
 from direct_host import require_output, verified_artifact
 from emu_smoke import _pe_imports
+from test_direct_pe_dll_search import dll
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-windows"
@@ -156,6 +157,28 @@ def check(qq, cwd):
             require_output(f"WinSQLite3 {profile}", run.returncode, run.stdout, run.stderr, expected_status=windows_exit)
             print(f"WinSQLite3 {profile} query, callback and deferred destructor passed.")
 
+    # An optional operation on a statement must come from the DLL that prepared it.
+    reset = "sqlite3_stmt_scanstatus_reset"
+    extra = "sqlite3_stmt_scanstatus_extra"
+    statement_names = ["sqlite3_close", "sqlite3_finalize", "sqlite3_open", "sqlite3_prepare_v2",
+                       "sqlite3_snapshot_get", "sqlite3_step", reset]
+    imports = {"sqlite3.dll": statement_names, "companion.dll": [extra]}
+    companion, early, full = (cwd / name for name in ("extensions", "early", "full"))
+    for path in (companion, early, full):
+        path.mkdir()
+    functions = dict.fromkeys(statement_names, b"\xc3")
+    dll(companion / "companion.dll", {extra: b"\xc3", reset: b"\xc3"}, 0x180000000)
+    dll(full / "sqlite3.dll", functions, 0x180020000)
+    dll(full / "WinSQLite3.dll", {"unrelated": b"\xc3"}, 0x180040000)
+    dll(early / "libsqlite3-0.DLL", {**functions, reset: None}, 0x180060000)
+    mixed, upper = cwd / "mixed", cwd / "upper"
+    mixed.mkdir()
+    upper.mkdir()
+    partial = {n: functions[n] for n in statement_names if n != reset}
+    dll(mixed / "SQLite3.dll", partial, 0x180080000)
+    dll(upper / "SQLITE3.DLL", partial, 0x1800A0000)
+    searched = [f"-L{companion}", COMPANION]
+
     for flags in ([], ["--release"]):
         source.write_text(REBASER, encoding="ascii")
         unsupported = "WinSQLite3 does not export 'sqlite3rebaser_create'"
@@ -179,12 +202,18 @@ def check(qq, cwd):
         source.write_text(STATEMENT, encoding="ascii")
         for libs in ([WIN], [COMPANION, WIN]):
             reject(flags, libs, "WinSQLite3 does not export 'sqlite3_stmt_scanstatus_reset'")
-        for libs in ([UPSTREAM, COMPANION], [COMPANION, UPSTREAM]):
-            inspect_imports(flags, libs, {
-                "sqlite3.dll": ["sqlite3_close", "sqlite3_finalize", "sqlite3_open", "sqlite3_prepare_v2",
-                                "sqlite3_snapshot_get", "sqlite3_step", "sqlite3_stmt_scanstatus_reset"],
-                "companion.dll": ["sqlite3_stmt_scanstatus_extra"],
-            })
+        for libs in ([UPSTREAM, COMPANION], [COMPANION, UPSTREAM], [*searched, UPSTREAM]):
+            inspect_imports(flags, libs, imports)
+        options = [*searched, f"-L{early}", "-lsqlite3.DLL", UPSTREAM]
+        dll(early / "sqlite3.dll", partial, 0x180060000)
+        missing = f"symbol '{reset}' is missing"
+        reject(flags, [*options, f"-L{full}"], missing)
+        reject(flags, [*searched, f"-L{mixed}", "-lSQLite3.DLL"], missing)
+        reject(flags, [*searched, f"-L{upper}", UPSTREAM, "-lSQLITE3.DLL"], missing)
+        reject(flags, [*searched, f"-L{early}", "-llibsqlite3-0.DLL"], f"data export '{reset}'")
+        dll(early / "sqlite3.dll", functions, 0x10000000, machine=0x14C)
+        reject(flags, options, "DLL machine does not match")
+        inspect_imports(flags, [*options, f"-L{full}"], imports)
 
         # A similar name can belong to a companion DLL. DLL name aliases share one slot.
         source.write_text(COMPATIBLE, encoding="ascii")
@@ -196,7 +225,7 @@ def check(qq, cwd):
         source.write_text(QUERY, encoding="ascii")
         names = sorted(line.split("(")[0].split()[1] for line in QUERY.splitlines()
                        if line.startswith("extern sqlite3_"))
-        inspect_imports(flags, [WIN], {"winsqlite3.dll": names}, windows_exit=42)
+        inspect_imports(flags, [f"-L{full}", WIN], {"winsqlite3.dll": names}, windows_exit=42)
 
 
 if __name__ == "__main__":

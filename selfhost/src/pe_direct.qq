@@ -25,19 +25,54 @@ _leaf(sp *pool.Pool,lib str) str uses alloc:
 
 // Search by DLL filename. The PE image carries the base name, independently of this build-time path.
 pkg bind(sp *pool.Pool,dirs const []link_search.Directory,lib str,id uint,bindings []Binding) str uses io alloc mem:
- leaf=_leaf(sp,lib)
+ leaves str[1]=[_leaf(sp,lib)]
+ _find(sp,dirs,leaves[..],id,bindings) !missing:
+  return pool.join2(sp,"DLL not found in link search directories: ",leaves[0])
+
+// Search directories may contain only companion DLLs. If the catalog DLL
+// itself is present, check every emitted name against that exact image.
+pkg check_catalog(sp *pool.Pool,inputs const *pkg_link.Direct,stem str,names const []str) str uses io alloc mem:
+ leaf=_leaf(sp,stem)
+ use calls=vec.with_cap<Binding>(names.len)
+ for n in names: calls.push(Binding{name=n dll=ast.NO})
+ // Try supplied spellings, the emitted name and the lowercase name in each directory.
+ use lower=str.to_lower(leaf)
+ use leaves=vec.new<str>()
+ use seen=map.str_new()
+ n=inputs.requested.len
+ end=n+inputs.libs.len
+ for i..end:
+  lib=if i<n: inputs.requested[i] else: inputs.libs[i-n]
+  if !str.eq_ignore_ascii(lib,leaf)&&!str.eq_ignore_ascii(lib,stem): continue
+  file=_leaf(sp,lib)
+  if seen.has(file): continue
+  seen.set(file,1)
+  leaves.push(file)
+ if !seen.has(leaf): leaves.push(leaf)
+ if lower.as_str()!=leaf&&!seen.has(lower.as_str()): leaves.push(lower.as_str())
+ problem=_find(sp,inputs.dirs[..],leaves[..],0,calls[..]) !missing: return ""
+ if problem.len!=0: return problem
+ for call in calls:
+  msg=call.issue(sp)
+  if msg.len!=0: return pool.join3(sp,leaf,": ",msg)
+ ""
+
+_find(sp *pool.Pool,dirs const []link_search.Directory,leaves const []str,id uint,
+ bindings []Binding) str!missing uses io alloc mem:
  wrong=""
  for dir in dirs:
-  path=pkg_cache.join_raw(sp,dir.path,leaf)
-  use file=dir.open(path,leaf) !missing {continue} !bad_directory {
-   return pool.join2(sp,path,": cannot open package DLL directory")
-  } !bad_file: return pool.join2(sp,path,": expected a readable regular DLL file")
-  result=_scan(&file,id,bindings)
-  if result==.found: return ""
-  if result==.bad_image: return pool.join2(sp,path,": expected a valid Win64 DLL export table")
-  if wrong.len==0: wrong=path
+  for file_name in leaves:
+   path=pkg_cache.join_raw(sp,dir.path,file_name)
+   use file=dir.open(path,file_name) !missing {continue} !bad_directory {
+    return pool.join2(sp,path,": cannot open package DLL directory")
+   } !bad_file: return pool.join2(sp,path,": expected a readable regular DLL file")
+   result=_scan(&file,id,bindings)
+   if result==.found: return ""
+   if result==.bad_image: return pool.join2(sp,path,": expected a valid Win64 DLL export table")
+   if wrong.len==0: wrong=path
+   break
  if wrong.len>0: return pool.join2(sp,wrong,": DLL machine does not match x86_64-windows")
- pool.join2(sp,"DLL not found in link search directories: ",leaf)
+ fail missing
 
 pkg Binding.issue(sp *pool.Pool) str:
  if ambiguous: return pool.join3(sp,"Windows symbol '",name,"' has more than one searched DLL provider")
