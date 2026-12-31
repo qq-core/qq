@@ -251,7 +251,7 @@ pkg memcpy_copies_views(w *scfg_sum_path.SumWalk,dst scfg_sum_path.SumMask,dst_e
  if w.const_validation&&_scalar_slice_copy(sm,src_eid,count): return false
  if _arena_string_copy(w,dst,dst_eid,src_eid,count): return false
  if !_scalar_storage_dst(sm,dst_eid):
-  if _string_source(sm,src_eid,count)!=NO&&_returned_byte_storage(w,dst_eid): return false
+  if _string_source(sm,src_eid,count)!=NO&&_returned_byte_storage(sm,w.fid,dst_eid): return false
   return w.const_validation||!local_bytes(sm,w.fid,dst_eid,src_eid)
  cur=src_eid
  for _..16:
@@ -354,16 +354,16 @@ _return_block(p *ByteReturn,s,n uint,tail bool) bool:
  true
 
 // An exact string byte copy into this storage cannot retain a descriptor.
-_returned_byte_storage(w *scfg_sum_path.SumWalk,dest uint) bool:
- sm=w.sm;lid=_local(sm,dest)
- if lid==NO||lid<sm.fns[w.fid].par_n: return false
- f=sm.fns[w.fid];site=CopySite{=sm =dest =lid fuel=512}
+_returned_byte_storage(sm *Sema,fid,dest uint) bool:
+ lid=_local(sm,dest);f=sm.fns[fid]
+ if lid==NO||lid<f.par_n: return false
+ site=CopySite{=sm =dest =lid fuel=512}
  init=_destination_init(&site,f.body_s,f.body_n,NO)
  if init==NO: return false
  call=sm.ctx.exprs[init]
  if call.kind!=EK_CALL||sm.einfo[call.a].rk!=RK_FN: return false
- fid=resolved_callee_fid(sm,init)
- if fid>=sm.fns.len: return false
- helper=sm.fns[fid];proof=ByteReturn{=sm fuel=128}
+ callee=resolved_callee_fid(sm,init)
+ if callee>=sm.fns.len: return false
+ helper=sm.fns[callee];proof=ByteReturn{=sm fuel=128}
  (!helper.fallible&&!helper.has_trust&&helper.req_n==0&&helper.ens_n==0&&_byte_ptr(sm,helper.ret)&&
-  _return_block(&proof,helper.body_s,helper.body_n,true)&&scfg_sum_stability.stable_local(sm,w.fid,dest))
+  _return_block(&proof,helper.body_s,helper.body_n,true)&&scfg_sum_stability.stable_local(sm,fid,dest))
