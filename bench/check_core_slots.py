@@ -196,6 +196,27 @@ main() uses mem panic state:
  exchange(nondet_uint() as u32,nondet_uint() as u32,nondet_uint() as u32)
  assert(trace==(2*8+3)*8+1)
 """
+# The selected cell holds the first owner after either a self-swap or a distinct swap.
+CELL_EXCHANGE = "import std/cell\n" + EXCHANGE_OWNER + """
+exchange(x,y,z u32,same bool) uses state panic:
+ a=cell.new(Owner{1,x})
+ b=cell.new(Owner{2,y})
+ p const *cell.Cell<Owner>=&a
+ q const *cell.Cell<Owner>=if same: p else: &b
+ p.swap(q)
+ old=q.replace(Owner{3,z})
+ assert(trace==0&&old.tag==1&&old.payload==x)
+ left=cell.into_inner(a)
+ right=cell.into_inner(b)
+ updated=if same: &left else: &right
+ other=if same: &right else: &left
+ assert(trace==0&&updated.tag==3&&updated.payload==z&&other.tag==2&&other.payload==y)
+
+main() uses mem panic state:
+ same=(nondet_uint()&1)==0
+ exchange(nondet_uint() as u32,nondet_uint() as u32,nondet_uint() as u32,same)
+ assert(trace==(if same: (2*8+3)*8+1 else: (3*8+2)*8+1))
+"""
 # Model every three-operation replace/take sequence and the final drain.
 # Mutate each live payload through its borrow before checking the displaced owner and close order.
 OPTION_EXCHANGE = "import std/opt\n" + EXCHANGE_OWNER + """
@@ -432,7 +453,7 @@ def check(folder, qq, flags, name, source):
     zero_window = name in ZERO_CASES
     unwind = ("--unwind", "9" if zero_window else "26" if name == "arena" else "18")
     append = name.startswith("append_")
-    exchange = name in ("direct_exchange", "option_exchange")
+    exchange = name in ("direct_exchange", "cell_exchange", "option_exchange")
     if append or gate or exchange:
         steps = "3" if gate else "5" if exchange else "10"
         unwind = ("--unwind", steps, "--unwindset", "slot_move.0:26,slot_move.1:26")
@@ -477,6 +498,7 @@ def main():
             check(folder, compiler, flags, "zero_owner", ZERO_OWNER)
             check(folder, compiler, flags, "owner_rotate", OWNER_ROTATE)
             check(folder, compiler, flags, "direct_exchange", DIRECT_EXCHANGE)
+            check(folder, compiler, flags, "cell_exchange", CELL_EXCHANGE)
             check(folder, compiler, flags, "option_exchange", OPTION_EXCHANGE)
             check(folder, compiler, flags, "arena", ARENA)
             check(folder, compiler, flags, "gate_word", GATE_WORD)
