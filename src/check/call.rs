@@ -239,7 +239,7 @@ impl Checker<'_> {
         self.is_std_atomic_global(ctx.module, gid)
     }
 
-    fn resolve_generic_enum_base<'a>(&mut self, arena: &'a Arena, ctx: &FnCtx, base: ExprId, span: Span) -> Option<(usize, &'a str)> {
+    pub(super) fn resolve_generic_enum_base<'a>(&mut self, arena: &'a Arena, ctx: &FnCtx, base: ExprId, span: Span) -> Option<(usize, &'a str)> {
         match arena.get_expr(base).0 {
             Expr::Ident(en) if !self.is_value_ident(ctx, en) => {
                 if self.generic_enums[ctx.module].contains_key(en) { Some((ctx.module, en.as_str())) }

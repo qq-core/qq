@@ -18,6 +18,7 @@ Mark.value_id<U>(x U) U: x
 main() uint:
  p=Pair<byte,uint>{7,9}
  m Mark<uint>=.Value(5)
+ _ = keep<byte>.size + sizeof(keep<uint>)
  n = Pair<byte,uint>.field_count + Mark<uint>.variant_count
  n + keep(17) + keep<uint>(4) + p.get() + uint(m.value_id<byte>(p.x))
 """
@@ -56,6 +57,14 @@ def mismatches():
     yield (
         "implicit_iterator", "struct Iter: value uint\nIter.next<T>() ?uint: none\n" + ITERATOR,
         ("E116", "cannot iterate over value of type 'Iter'"),
+    )
+    yield (
+        "generic_function_field", "pick<A,B>() uint: 1\nmain(): _ = pick<byte>.fields\n",
+        arity("pick", 2, 1),
+    )
+    yield (
+        "unknown_specialization", "main(): _ = missing<Unknown>.fields\n",
+        ("E108", "generic type arguments require a generic function or type"),
     )
 
 

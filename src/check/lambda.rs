@@ -53,16 +53,14 @@ impl Checker<'_> {
         type_args: &[TypeExpr],
     ) -> Option<FnId> {
         let span = arena.get_expr(id).1;
-        let resolved: Vec<TyId> = self.resolve_type_args_ctx(arena, ctx, type_args, span);
         let target = match arena.get_expr(base).0 {
             Expr::Ident(n) => {
                 if self.generic_fns[ctx.module].contains_key(n) {
                     Some((ctx.module, n.clone()))
                 } else {
-                    self.resolve_imported_body(ctx, n, span, Self::has_callable)
+                    self.resolve_imported_body(ctx, n, span, |s, m, n| s.generic_fns[m].contains_key(n))
                         .ok()
                         .flatten()
-                        .filter(|&tmi| self.generic_fns[tmi].contains_key(n))
                         .map(|tmi| (tmi, n.clone()))
                 }
             }
@@ -77,6 +75,7 @@ impl Checker<'_> {
             }
             return None;
         };
+        let resolved = self.resolve_type_args_ctx(arena, ctx, type_args, span);
         self.check_privacy(ctx.module, tmi, &name, span, ctx.report);
         self.instantiate_fn(arena, tmi, &name, &resolved, span, ctx.report)
     }

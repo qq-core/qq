@@ -273,13 +273,12 @@ impl Checker<'_> {
                 self.check_privacy(ctx.module, tmi, name, span, ctx.report);
                 Some(ty)
             }
-            Expr::GenericRef { base, type_args } => self.resolve_generic_type_node(arena, ctx, *base, type_args, span),
-            _ => self.compound_type_node(arena, id, ctx.report, |ck, child| {
-                // A specialized function in a value tuple is not a generic type.
-                if matches!(arena.get_expr(child).0, Expr::GenericRef { .. })
-                    && !ck.is_const_type_node(arena, ctx.module, child, &ctx.type_subst) { return None; }
-                ck.resolve_type_expr_node(arena, ctx, child)
-            }),
+            Expr::GenericRef { base, type_args } => {
+                // A specialized function can supply its own layout as a value.
+                if !self.is_const_type_node(arena, ctx.module, id, &ctx.type_subst) { return None; }
+                self.resolve_generic_type_node(arena, ctx, *base, type_args, span)
+            }
+            _ => self.compound_type_node(arena, id, ctx.report, |ck, child| ck.resolve_type_expr_node(arena, ctx, child)),
         }
     }
 
@@ -302,7 +301,12 @@ impl Checker<'_> {
                 if !self.check_privacy(ctx.module, tmi, en, span, ctx.report) { return None; }
                 eid
             }
-            Expr::GenericRef { .. } => if let Some(ty) = self.resolve_type_expr_node(arena, ctx, base) && let Ty::Enum(eid) = *self.types.get(ty) { eid } else { return None },
+            Expr::GenericRef { base: head, type_args } => {
+                let (mi, name) = self.resolve_generic_enum_base(arena, ctx, *head, arena.get_expr(*head).1)?;
+                let site = arena.get_expr(base).1;
+                let args = self.resolve_type_args_ctx(arena, ctx, type_args, site);
+                self.instantiate_enum(arena, mi, name, &args, site, ctx.report)?
+            }
             _ => return None,
         };
         self.checked_variant(ctx, eid, vname, span)
