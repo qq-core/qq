@@ -52,9 +52,22 @@ pkg redirect(w,db uint) bool:
  if (w&0xfffffc00)==0x1e22c000: return db==1
  (w&0xffffffe0)==0x4f00e400
 
+pkg group(w uint) bool: (w&0x0c000000)==0x0c000000
+move(w uint) bool: (w&0x7fbefc00)==0x1e260000
+
+// Only a move between register banks can establish a promotion width.
+pkg pool(wp const *word,tot,body uint) (uint,uint) uses mem:
+ available=0xffff00f0;gprs=0
+ for i in body..tot:
+  w=wp[i] as uint;if !group(w): continue
+  if move(w): gprs|=1<<(if (w&0x10000)==0: w&31 else: (w>>5)&31)
+  reads,writes=masks(w)
+  available&=~(reads|writes);if available==0: break
+ (available,gprs)
+
 pkg masks(w uint) (uint,uint):
  d=1<<(w&31);n=1<<((w>>5)&31)
- if (w&0x7fbefc00)==0x1e260000: return if (w&0x10000)!=0: (0,d) else: (n,0)
+ if move(w): return if (w&0x10000)!=0: (0,d) else: (n,0)
  fields=sources(w)
  if fields!=0: return (if fields==STORE: d elif (fields&2)!=0: n|(1<<((w>>16)&31)) else: n,if (fields&WRITE)!=0: d else: 0)
  if _producer(w)||_load(w)||(w&0xffffffe0)==0x4f00e400: return (0,d)
@@ -74,8 +87,32 @@ pkg sign_flip(load,neg,back uint) word:
  if (back&0xffffffe0)!=((if dbl: 0x9e660000 else: 0x1e260000)|((neg&31)<<5)): return 0
  ((if dbl: 0xd2410000 else: 0x52010000)|(load&0x3e0)|(back&31)) as word
 
-pkg next_unmarked(wp const *word,tp const *uint,tot,i uint) uint uses mem:
+pkg next_unmarked(wp const *word,tp const *uint,tot,i uint,skip_nop bool=false) uint uses mem:
  for j in i+1..tot:
   if (tp[j>>6]&(1<<(j&63)))!=0: break
-  if wp[j]!=0: return j
+  if wp[j]!=0&&(!skip_nop||wp[j]!=0xd503201f): return j
  tot
+
+_replaceable(wp const *word,tp const *uint,tot,i,dt,db uint) bool uses mem:
+ bit=1<<dt
+ for _..16:
+  i=next_unmarked(wp,tp,tot,i,true);if i==tot: return false
+  w=wp[i] as uint;if (w&0x1c000000)==0x14000000: return false
+  if !group(w): continue
+  reads,writes=masks(w)
+  if (reads&bit)!=0:
+   fields=sources(w)
+   if fields==0||width(w,fields)!=db: return false
+  if (writes&bit)!=0: return true
+ false
+
+pkg reused(wp const *word,tp const *uint,tot,i,rn,db uint,dt uint=ast.NO) bool uses mem:
+ load=0x1e270000|(db<<31)|(rn<<5);left=120
+ for j in i+1..tot:
+  if (tp[j>>6]&(1<<(j&63)))!=0: return false
+  w=wp[j] as uint
+  if w==0||w==0xd503201f: continue
+  left--
+  if (w&0xffbfffe0)==load: return dt==ast.NO||_replaceable(wp,tp,tot,i,dt,db)
+  if left==0||a64_asm.peep_rw_reg(w,rn)!=0: return false
+ false

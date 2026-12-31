@@ -2,20 +2,10 @@
 
 import a64_asm.*;import ast.*
 
-_fp_group(w uint) bool: (w & 0x0c000000)==0x0c000000
-
 pkg fp_rw(w,d uint) uint:
- if !_fp_group(w): return 0
+ if !mirv2_a64_float.group(w): return 0
  reads,writes=mirv2_a64_float.masks(w);bit=1 <<d
  if (reads & bit)!=0: 2 elif (writes & bit)!=0: 1 else: 0
-
-_fp_pool(wp *word,tot,body uint) uint:
- available=0xffff00f0
- for i in body..tot:
-  w=trust {wp[i] as uint};if !_fp_group(w): continue
-  reads,writes=mirv2_a64_float.masks(w)
-  available&=~(reads|writes);if available==0: break
- available
 
 _fp_sole_tgt(wp *word,tp,nw *uint,tot,bi,t uint) bool:
  if t<bi+2||t>bi+10||t>=tot: return false
@@ -42,41 +32,12 @@ _fp_producer(wp *word,tp *uint,tot,body,i,ds,db uint) uint:
     break
  NO
 
-_fp_x_reused(wp *word,tp *uint,tot,idx,rn,db uint) bool:
- left=120
- for k in idx+1..tot:
-  if trust {(tp[k>>6]&(1<<(k&63)))!=0}: return false
-  w=trust {wp[k] as uint}
-  if w==0||w==0xd503201f: continue
-  if left==0: return false
-  left--
-  if w==0xd65f03c0||(w&0x7c000000)==0x14000000||(w&0xff9ffc1f)==0xd61f0000: return false
-  if (w&0x7fbffc00)==0x1e270000&&((w>>5)&31)==rn&&(w>>31)==db: return true
-  if peep_rw_reg(w,rn)!=0: return false
- false
-
-_fp_safe_virt(wp *word,tp *uint,tot,idx,dt,db uint) bool:
- left=16
- for k in idx+1..tot:
-  if trust {(tp[k>>6]&(1<<(k&63)))!=0}: return false
-  w=trust {wp[k] as uint}
-  if w==0||w==0xd503201f: continue
-  if left==0: return false
-  left--
-  if w==0xd65f03c0||(w&0x1c000000)==0x14000000: return false
-  rw=fp_rw(w,dt);if rw==1: return true
-  if rw==2:
-   fields=mirv2_a64_float.sources(w)
-   if fields==0||mirv2_a64_float.width(w,fields)!=db: return false
-   if (fields&mirv2_a64_float.WRITE)!=0&&(w&31)==dt: return true
- false
-
 _fp_kill_d(g2d *byte,gm uint,d2d *byte,dm,d uint) (uint,uint):
  (a64_opt6_p1_mem.p1_kill_fp_d(g2d,gm,d),a64_opt6_p1_mem.p1_kill_fp_d(d2d,dm&~(1<<d),d))
 
 pkg peep_fp_opt(wp *word,tp *uint,tot,body,fp_bad uint,has_jtab,ret_x1 bool) bool:
- pool_d=_fp_pool(wp,tot,body);if pool_d==0: return false
- pool_d,has_del=a64_for.peep_fp_prom(wp,tp,tot,body,pool_d,fp_bad,ret_x1)
+ pool_d,moves=mirv2_a64_float.pool(wp,tot,body);if pool_d==0: return false
+ pool_d,has_del=a64_for.peep_fp_prom(wp,tp,tot,body,pool_d,fp_bad|~moves,ret_x1)
  g2d byte[31];d2d byte[32];d2d_i uint[32];pf_idx uint[40];pf_reg byte[40];sg2d byte[31];sd2d byte[32]
  nw=0
  avail_d=pool_d;gm=0;dm=0;pf_n=0;sav_t=0;sav_gm=0;sav_dm=0;sav_av=pool_d;i=body
@@ -106,7 +67,7 @@ pkg peep_fp_opt(wp *word,tp *uint,tot,body,fp_bad uint,has_jtab,ret_x1 bool) boo
      gm=0;dm=0
      i++;continue
     }
-   fp=_fp_group(w)
+   fp=mirv2_a64_float.group(w)
    fields=if fp&&dm!=0: mirv2_a64_float.sources(w) else: 0
    if fields!=0:
     next,changed=mirv2_a64_float.forward(w,fields,dm,d2d.ptr)
@@ -153,7 +114,7 @@ pkg peep_fp_opt(wp *word,tp *uint,tot,body,fp_bad uint,has_jtab,ret_x1 bool) boo
      if k<tot:
       flip=mirv2_a64_float.sign_flip(w,wp[j] as uint,wp[k] as uint)
       ds=(wp[j] as uint)&31;rd=(wp[k] as uint)&31
-      if flip!=0&&rd<31&&(db!=0||!_fp_x_reused(wp,tp,tot,k,rd,db))&&_fp_dead(wp,tp,tot,k,ds)&&(dt==ds||_fp_dead(wp,tp,tot,j,dt)):
+      if flip!=0&&rd<31&&(db!=0||!mirv2_a64_float.reused(wp,tp,tot,k,rd,db))&&_fp_dead(wp,tp,tot,k,ds)&&(dt==ds||_fp_dead(wp,tp,tot,j,dt)):
        wp[i]=flip;wp[j]=0;wp[k]=0;has_del=true
        gm&=~(1<<rd);i=k+1;continue
     if rn < 31&&(gm & (1 <<rn))!=0&&((g2d[rn] as uint)>>5)==db:
@@ -161,7 +122,7 @@ pkg peep_fp_opt(wp *word,tp *uint,tot,body,fp_bad uint,has_jtab,ret_x1 bool) boo
      wp[i]=((if db!=0: 0x1e604000 else: 0x1e204000)|(dk <<5)|dt) as word
      gm,dm=_fp_kill_d(g2d.ptr,gm,d2d.ptr,dm,dt)
      d2d[dt]=((db <<5)|dk) as byte;d2d_i[dt]=i;dm|=1 <<dt;i++;continue
-    if rn < 31&&dt < 8&&avail_d!=0&&_fp_x_reused(wp,tp,tot,i,rn,db)&&_fp_safe_virt(wp,tp,tot,i,dt,db):
+    if rn<31&&dt<8&&avail_d!=0&&mirv2_a64_float.reused(wp,tp,tot,i,rn,db,dt):
      dk=ctz(avail_d);avail_d^=1 <<dk
      wp[i]=((w & 0xffffffe0)|dk) as word
      gm,dm=_fp_kill_d(g2d.ptr,gm,d2d.ptr,dm,dt)
