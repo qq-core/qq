@@ -1,6 +1,6 @@
 import ast.*
 import wasm_enc.*
-import wasm_peep: WInsn,DEL
+import wasm_peep: WInsn,DEL,is_bool_op,expr_depth
 
 // Each width has the same comparison order, with signed before unsigned.
 const _CMP byte[10]=[BO_EQ,BO_NE,BO_LT,BO_LT,BO_GT,BO_GT,BO_LE,BO_LE,BO_GE,BO_GE]
@@ -9,7 +9,10 @@ pkg is_signed(op uint) bool: op in I64_LT_S,I64_GT_S,I64_LE_S,I64_GE_S,I64_SHR_S
 
 pkg kind(code uint) uint: _CMP[code-I64_EQ]
 
-pkg inv_icmp(op uint) uint:
+// Ordered float comparisons have no single inverse for NaN.
+pkg invert(op uint) uint:
+ if op in F32_EQ,F64_EQ: return op+1
+ if op in F32_NE,F64_NE: return op-1
  delta=if I32_EQ<=op<=I32_GE_U: I64_EQ-I32_EQ else: 0
  if delta==0&&!(I64_EQ<=op<=I64_GE_U): return 0
  code=op+delta
@@ -20,13 +23,44 @@ pkg zero(code,c uint) uint:
  mirv2_word_ops.zero_test(kind(code),is_signed(code),c)
 
 // Keep comparisons against one intact until constants and selects have folded.
-pkg emit_one(out *Buf,wide bool,next uint) bool uses alloc:
+emit_one(out *Buf,wide bool,ip []WInsn,i uint) bool uses alloc:
+ next=ip[i].op as uint
  code=if wide: next else: next+(I64_EQ-I32_EQ)
  test_op=zero(code,1)
  if test_op==NO: return false
+ if test_op==BO_NE&&!wide&&i+1<ip.len&&(ip[i+1].op in IF,BR_IF,SELECT): return true
  out.push_byte((if wide: I64_EQZ else: I32_EQZ) as byte)
  if test_op==BO_NE: out.push_byte(I32_EQZ as byte)
  true
+
+// Resolve constant choices after arithmetic so a short shift stays short.
+pkg emit_integer(out *Buf,ip []WInsn,i uint) uint uses alloc:
+ w=ip[i-1]
+ if i+2<ip.len&&ip[i].op==w.op&&ip[i+1].op==I32_CONST&&ip[i+2].op==SELECT:
+  if (ip[i+1].a as i32)==0: w=ip[i]
+  i+=3
+ if w.op==I64_CONST&&i<ip.len&&ip[i].op==I32_WRAP:
+  w.op=I32_CONST as byte
+  w.a&=0xffffffff
+  i++
+ wide=w.op==I64_CONST
+ if w.a==1&&i<ip.len&&emit_one(out,wide,ip,i): return i+1
+ out.push_byte(w.op)
+ sleb(out,if wide: w.a as int else: (w.a as i32) as int)
+ i
+
+// Keep float constants typed through dead code and zero initialization.
+pkg emit_float(out *Buf,w WInsn) uses alloc:
+ wide=w.op==0x44
+ bits=if wide: w.a as int else: (w.a as i32) as int
+ if wasm_peep.sleb_len(bits)+1<(if wide: 8 else: 4):
+  out.push_byte((if wide: I64_CONST else: I32_CONST) as byte)
+  sleb(out,bits)
+  out.push_byte((if wide: F64_REINT_I64 else: F32_REINT_I32) as byte)
+ else:
+  out.push_byte(w.op)
+  if wide: f64(out,w.a)
+  else: f32(out,w.a)
 
 // Drop a widening conversion or keep the load width and signedness.
 pkg wrapped(op,align uint) byte:
@@ -65,17 +99,96 @@ pkg convert(ip []WInsn,i,op,next uint) uint:
  ip[i+2].op=(last-(I64_EQ-I32_EQ)) as byte
  3
 
-// Every comparison produces a bit, including an unordered float comparison.
-// Only integer comparisons can invert the predicate on a single zero test.
-pkg simplify(ip []WInsn,i,op,next uint) uint:
- last=if i+2<ip.len: ip[i+2].op as uint else: NO
- if (next==I32_EQZ&&last==I32_EQZ)||(next==I32_CONST&&(ip[i+1].a as i32)==1&&last==I32_AND):
-  ip[i+1].op=DEL;ip[i+2].op=DEL;return 3
- if op==I32_EQZ&&next==I32_EQZ&&(last in IF,BR_IF):
-  ip[i].op=DEL;ip[i+1].op=DEL;return 2
- if next!=I32_EQZ&&!(next==I64_ZEXT32&&last==I64_EQZ): return 0
- code=inv_icmp(op)
- if code==0: return 0
- ip[i].op=code as byte;ip[i+1].op=DEL
- if next==I64_ZEXT32 {ip[i+2].op=DEL;return 3}
- 2
+// Continue only after folding to a single literal. Merged offsets still have a live operator.
+pkg fold_constants(ip []WInsn,i,step uint) uint:
+ if ip[i].op==I32_CONST&&ip[i].a<=1&&i+step<ip.len:
+  step max=simplify(ip,i,I32_CONST,step)
+ step
+
+// Fold two complementary bits with a self-contained condition.
+pkg select_bits(ip []WInsn,i uint,is64 bool) uint:
+ a=ip[i].a;b=ip[i+1].a
+ if !is64 {a&=0xffffffff;b&=0xffffffff}
+ if a>1||b!=1-a: return 0
+ lim=if i+12 < ip.len: i+12 else: ip.len;d=0
+ for k in i+2..lim:
+  ok=ip[k].op as uint
+  if ok==SELECT:
+   if d!=1||!is_bool_op(ip[k-1].op as uint): return 0
+   ip[i].op=DEL
+   ip[k].op=if is64: I64_ZEXT32 as byte else: DEL
+   if a==0:
+    prev=ip[k-1].op as uint
+    inv=invert(prev)
+    if inv!=0: ip[k-1].op=inv as byte
+    elif prev==I32_EQZ&&is_bool_op(ip[k-2].op as uint): ip[k-1].op=DEL
+    else:
+     // Use the vacated constant slot to keep the extra zero test before widening.
+     for j in i+2..k: ip[j-1]=ip[j]
+     ip[k-1].op=I32_EQZ as byte
+     return 1
+   ip[i+1].op=DEL
+   return 2
+  d=expr_depth(ok,d)
+  if d==0: return 0
+ 0
+
+// Classify only operations that preserve or invert both possible bits.
+_bit_flip(op,c uint) ?bool:
+ if op==I64_XOR&&c<=1: return c==1
+ if op==I64_AND&&c==1||op==I64_OR&&c==0: return false
+ if !(I64_EQ<=op<=I64_GE_U): return none
+ cmp=kind(op)
+ if c==0:
+  if cmp in BO_EQ,BO_LE: return true
+  if cmp in BO_NE,BO_GT: return false
+ elif c==1:
+  if cmp in BO_NE,BO_LT: return true
+  if cmp in BO_EQ,BO_GE: return false
+ none
+
+// A comparison leaves a bit. Either extension keeps its value.
+pkg simplify(ip []WInsn,i,op uint,step uint=1) uint:
+ j=i+step;neg=false
+ while j<ip.len:
+  code=ip[j].op as uint
+  if code==I32_EQZ {neg=!neg;j++;continue}
+  if j+1>=ip.len: break
+  last=ip[j+1].op as uint
+  if code in I64_ZEXT32,I64_SEXT32:
+   if last==I64_EQZ: neg=!neg
+   elif last==I64_CONST&&j+2<ip.len:
+    wide=ip[j+2].op as uint
+    flip=_bit_flip(wide,ip[j+1].a) else: break
+    if wide>=I64_AND:
+     if j+3>=ip.len||ip[j+3].op!=I32_WRAP: break
+     j++
+    if flip: neg=!neg
+    j++
+   elif last!=I32_WRAP: break
+  elif code==I32_CONST:
+   if I32_EQ<=last<=I32_GE_U: last+=I64_EQ-I32_EQ
+   elif I32_AND<=last<=I32_XOR: last+=I64_AND-I32_AND
+   else: break
+   flip=_bit_flip(last,ip[j].a&0xffffffff) else: break
+   if flip: neg=!neg
+  else: break
+  j+=2
+ if j==i+step: return 0
+ if op==I32_CONST:
+  if neg: ip[i].a^=1
+ elif neg:
+  inv=invert(op)
+  if inv!=0: ip[i].op=inv as byte
+  elif op==I32_EQZ&&j<ip.len&&(ip[j].op in IF,BR_IF): ip[i].op=DEL
+  else:
+   j--
+   if j==i+1: return 0
+   ip[j].op=I32_EQZ as byte
+ // A wide nonzero test needs two instructions unless the if can exchange its arms.
+ if ip[i].op==I64_GE_U&&i!=0&&ip[i-1].op==I64_CONST&&ip[i-1].a==1&&j<ip.len&&ip[j].op==IF:
+  ip[i-1].op=DEL;ip[i].op=I64_EQZ as byte
+  j--
+  ip[j].op=I32_EQZ as byte
+ for k in i+step..j: ip[k].op=DEL
+ j-i

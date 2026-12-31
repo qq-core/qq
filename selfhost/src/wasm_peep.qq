@@ -1,7 +1,6 @@
 /// WASM32 Phase 2 per-function bytecode peephole, zero-init pruning, global copy-prop,
 /// local type specialization (`i64->f64/f32/i32`), general `base+const` hoisting, and 4-type local compaction.
 import wasm_enc.*
-import wasm_fold
 
 DEL byte=0xfe
 struct WInsn: op byte,a,b uint
@@ -58,9 +57,10 @@ pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>) bool uses alloc mem:
    op2=ip[i+1].op as uint
    step=0
    if op==LGET&&op2==LSET&&ip[i].a==ip[i+1].a||op2==DROP&&is_pure_push(op) {ip[i].op=DEL;ip[i+1].op=DEL;step=2}
-   elif op in I32_CONST,I64_CONST: step=wasm_fold.apply(ip,i)
+   elif op in I32_CONST,I64_CONST:
+    if op2>=I32_CONST||op2==BR_IF: step=wasm_fold.apply(ip,i,op,op2)
    elif I64_LD8_S<=op<=I64_LD32_U||(op in I32_WRAP,I64_SEXT32,I64_ZEXT32): step=mirv2_wasm_compare.convert(ip,i,op,op2)
-   elif is_bool_op(op)&&(op2 in I32_EQZ,I32_CONST,I64_ZEXT32): step=mirv2_wasm_compare.simplify(ip,i,op,op2)
+   elif is_bool_op(op)&&(op2 in I32_EQZ,I32_CONST,I64_ZEXT32,I64_SEXT32): step=mirv2_wasm_compare.simplify(ip,i,op)
    // Integer and float encodings are two apart for each width.
    elif I32_REINT_F32<=op<=F64_REINT_I64&&(op^2)==op2 {ip[i].op=DEL;ip[i+1].op=DEL;step=2}
    elif (op in I32_LD,I64_LD)&&op2==F32_REINT_I32+(op-I32_LD) {ip[i].op=(op+2) as byte;ip[i+1].op=DEL;step=2}
@@ -276,7 +276,7 @@ encode_insns(out *Buf,ins *Vec<WInsn>,bt *Vec<uint>) uses alloc mem:
  while i<n:
   w=trust {ip[i]};op=w.op as uint;i++
   if op==(DEL as uint): continue
-  if op==I32_EQZ&&i+1<n&&ins[i].op==I32_EQZ as byte&&ins[i+1].op==SELECT as byte {i++;continue}
+  if op==I32_EQZ&&i+1<n&&ins[i].op==I32_EQZ as byte&&(ins[i+1].op in IF,BR_IF,SELECT) {i++;continue}
   if op==UNREACHABLE||op==0x01||op==ELSE||op==END||op==RET||op==DROP||op==SELECT||(op>=0x45&&op <=0xc4):
    out.push_byte(w.op)
   elif op==BLOCK||op==LOOP||op==IF||op==MEM_SIZE||op==MEM_GROW {out.push_byte(w.op);out.push_byte(w.a as byte)}
@@ -284,11 +284,8 @@ encode_insns(out *Buf,ins *Vec<WInsn>,bt *Vec<uint>) uses alloc mem:
   elif op==BR_TABLE {out.push_byte(w.op);uleb(out,w.b);for k..(w.b+1): uleb(out,trust {btp[w.a+k]})}
   elif op==CALL_IND {out.push_byte(w.op);uleb(out,w.a);out.push_byte(w.b as byte)}
   elif op>=0x28&&op <=0x3e {out.push_byte(w.op);uleb(out,w.a);uleb(out,w.b)}
-  elif op==I32_CONST||op==I64_CONST:
-   if w.a==1&&i<n&&mirv2_wasm_compare.emit_one(out,op==I64_CONST,ins[i].op as uint): i++
-   else {out.push_byte(w.op);sleb(out,if op==I64_CONST: w.a as int else: (w.a as i32) as int)}
-  elif op==0x43 {out.push_byte(w.op);f32(out,w.a)}
-  elif op==0x44 {out.push_byte(w.op);f64(out,w.a)}
+  elif op in I32_CONST,I64_CONST: i=mirv2_wasm_compare.emit_integer(out,ins[..],i)
+  elif op in 0x43,0x44: mirv2_wasm_compare.emit_float(out,w)
   elif op==0xfd: simd(out,w.a,w.b)
   elif op==0xfc:
    out.push_byte(0xfc);uleb(out,w.a)

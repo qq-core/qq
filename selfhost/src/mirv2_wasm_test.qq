@@ -152,3 +152,52 @@ test "MirV2 WebAssembly keeps a signed byte through an unsigned word and never s
  assert(wasm_peep.pass_peep(&ins,&tmp))
  assert(ins.len==5&&ins[1].op==0x28&&ins[1].a==2&&ins[1].b==19)
  assert(ins[2].op==0x41&&ins[2].a==~(0 as uint)&&ins[3].op==0x46)
+
+test "WebAssembly inverts floating equality but keeps unordered results in negated order tests":
+ use ins=vec.new<wasm_peep.WInsn>()
+ use bt=vec.new<uint>()
+ use tmp=vec.new<wasm_peep.WInsn>()
+ for raw in ["\x20\x00\x20\x01\x5b\x45\x0b","\x20\x00\x20\x01\x62\xad\x50\x0b","\x20\x00\x20\x01\x63\x45\x0b","\x20\x00\x20\x01\x5c\xad\x50\x45\x0b"]:
+  assert(wasm_peep.decode_body(raw.ptr,0,raw.len,&ins,&bt))
+  changed=wasm_peep.pass_peep(&ins,&tmp)
+  if raw[4]==0x63: assert(!changed&&ins.len==5&&ins[3].op==0x45)
+  else: assert(changed&&ins.len==4&&ins[2].op==(if raw[4]!=0x62: 0x5c else: 0x61))
+ raw="\x42\x00\x42\x01\x20\x00\x20\x01\x63\x45\x1b\x0b"
+ assert(wasm_peep.decode_body(raw.ptr,0,raw.len,&ins,&bt))
+ assert(wasm_peep.pass_peep(&ins,&tmp))
+ assert(ins.len==5&&ins[2].op==0x63&&ins[3].op==0xad&&ins[4].op==0x0b)
+ raw="\x42\x00\x42\x01\x20\x00\x20\x01\x63\x1b\x0b"
+ assert(wasm_peep.decode_body(raw.ptr,0,raw.len,&ins,&bt))
+ assert(wasm_peep.pass_peep(&ins,&tmp))
+ assert(ins.len==6&&ins[2].op==0x63&&ins[3].op==0x45&&ins[4].op==0xad&&ins[5].op==0x0b)
+
+test "WebAssembly preserves numeric bits and accepts any nonzero i32 at a branch":
+ use ins=vec.new<wasm_peep.WInsn>()
+ use bt=vec.new<uint>()
+ use tmp=vec.new<wasm_peep.WInsn>()
+ use out=str.buf_new()
+ // Each input is followed by the expected body after one pass.
+ cases=[
+  // A large shift can be shorter than its folded signed literal.
+  "\x42\x01\x42\x00\x41\x01\x1b\x42\x3f\x86\x0b","\x42\x01\x42\x3f\x86\x0b",
+  "\x42\x00\x42\x01\x41\x00\x1b\xa7\xad\x0b","\x41\x01\xad\x0b",
+  // Use an integer reinterpretation only when it takes fewer bytes.
+  "\x41\xff\x3f\xbe\x0b","\x41\xff\x3f\xbe\x0b",
+  "\x41\x80\xc0\x00\xbe\x0b","\x43\x00\x20\x00\x00\x0b",
+  // Folding two adjacent offsets still leaves their addition live.
+  "\x20\x00\xa7\x41\x02\x6a\x41\x7f\x6a\x45\xad\x0b","\x20\x00\xa7\x41\x01\x6a\x45\xad\x0b",
+  "\x20\x00\xa7\x20\x01\xa7\x46\xac\x42\x01\x83\xa7\x41\x01\x73\xad\x0b","\x20\x00\xa7\x20\x01\xa7\x47\xad\x0b",
+  // A condition accepts any nonzero value. A numeric result needs the bit.
+  "\x20\x00\xa7\x41\x01\x4f\xad\x50\x45\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b","\x20\x00\xa7\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b",
+  "\x02\x7f\x41\x05\x20\x00\xa7\x41\x01\x4f\x0d\x00\x1a\x41\x06\x0b\xad\x0b","\x02\x7f\x41\x05\x20\x00\xa7\x0d\x00\x1a\x41\x06\x0b\xad\x0b",
+  "\x20\x00\xa7\x41\x01\x4f\xad\x0b","\x20\x00\xa7\x45\x45\xad\x0b",
+  "\x20\x00\x42\x01\x5a\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b","\x20\x00\x50\x45\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b",
+  "\x20\x00\xa7\x45\xad\x50\x41\x00\x73\x41\x01\x4f\xac\x50\xad\x50\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b","\x20\x00\xa7\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b"
+ ]
+ for i..cases.len/2:
+  raw=cases[i*2]
+  assert(wasm_peep.decode_body(raw.ptr,0,raw.len,&ins,&bt))
+  _=wasm_peep.pass_peep(&ins,&tmp)
+  out.len=0
+  wasm_peep.encode_insns(&out,&ins,&bt)
+  assert(out.as_str()==cases[i*2+1])

@@ -1,7 +1,7 @@
 // Integer constant folding for the Wasm peephole pass.
 import wasm_enc.*
 import ast.*
-import wasm_peep: DEL,WInsn,is_bool_op,expr_depth
+import wasm_peep: DEL,WInsn
 
 const _BITS byte[6]=[BO_AND,BO_OR,BO_XOR,BO_SHL,BO_SHR,BO_SHR]
 
@@ -18,30 +18,6 @@ _fold_bin(op,a,b uint,is64 bool) ?uint:
  if I64_ADD<=op<=I64_MUL: return int_eval.word(BO_ADD+(op-I64_ADD),a,b,false)
  if I64_AND<=op<=I64_SHR_U: int_eval.word(_BITS[op-I64_AND],a,b,signed) else: none
 
-_try_fold_select01(ip []WInsn,i uint,is64 bool) bool:
- v0=ip[i].a;v1=ip[i+1].a
- if is64 {if !((v0==1&&v1==0)||(v0==0&&v1==1)): return false}
- else {a0=v0 as i32;a1=v1 as i32;if !((a0==1&&a1==0)||(a0==0&&a1==1)): return false}
- inv=v0==0;lim=if i+12 < ip.len: i+12 else: ip.len;d=0;k=i+2
- while k < lim:
-  ok=ip[k].op as uint
-  if ok==SELECT:
-   if d!=1||k <=i+2: return false
-   prev=ip[k - 1].op as uint
-   if !is_bool_op(prev): return false
-   if inv:
-    ic=mirv2_wasm_compare.inv_icmp(prev)
-    if ic!=0: ip[k - 1].op=ic as byte
-    elif prev==I32_EQZ&&k > i+3&&(ip[k-2].op as uint in I32_EQZ,I64_EQZ): ip[k - 1].op=DEL
-    else: return false
-   ip[i].op=DEL;ip[i+1].op=DEL
-   ip[k].op=if is64: I64_ZEXT32 as byte else: DEL
-   return true
-  d=expr_depth(ok,d)
-  if d==0: return false
-  k++
- false
-
 _two_constants(ip []WInsn,i uint,is64 bool) uint:
  if i+2>=ip.len: return 0
  op=ip[i+2].op as uint;a=ip[i].a;b=ip[i+1].a
@@ -49,15 +25,17 @@ _two_constants(ip []WInsn,i uint,is64 bool) uint:
   if I64_EQ <=op <=I64_GE_U: ip[i].op=I32_CONST as byte
   ip[i].a=if is64: res else: ((res as i32) as int) as uint
   ip[i+1].op=DEL;ip[i+2].op=DEL
-  return 3
- if _try_fold_select01(ip,i,is64): return 2
- 0
+  return mirv2_wasm_compare.fold_constants(ip,i,3)
+ mirv2_wasm_compare.select_bits(ip,i,is64)
 
 // Start at an integer constant with a following instruction.
 // Return zero on a miss or the number of instructions to skip after rewriting.
-pkg apply(ip []WInsn,i uint) uint:
- op=ip[i+1].op as uint;is64=ip[i].op==(I64_CONST as byte)
- if ip[i].op==ip[i+1].op: return _two_constants(ip,i,is64)
+pkg apply(ip []WInsn,i,literal,op uint) uint:
+ is64=literal==I64_CONST
+ if !is64&&ip[i].a<=1&&(op in I32_EQZ,I32_CONST,I64_ZEXT32,I64_SEXT32):
+  step=mirv2_wasm_compare.simplify(ip,i,I32_CONST)
+  if step!=0: return step
+ if literal==op: return _two_constants(ip,i,is64)
  c=if is64: ip[i].a else: ip[i].a & 0xffffffff
  if !is64&&op==BR_IF:
   ip[i].op=DEL;ip[i+1].op=if c==0: DEL else: BR as byte
@@ -65,7 +43,7 @@ pkg apply(ip []WInsn,i uint) uint:
  cmp_op=if is64: op else: op+(I64_EQ-I32_EQ)
  if cmp_op==I64_EQZ:
   ip[i].op=I32_CONST as byte;ip[i].a=if c==0: 1 else: 0;ip[i+1].op=DEL
-  return 2
+  return mirv2_wasm_compare.fold_constants(ip,i,2)
  if c==0&&I64_EQ<=cmp_op<=I64_GE_U:
   test_op=mirv2_wasm_compare.zero(cmp_op,c)
   if test_op==NO: return 0
@@ -74,7 +52,7 @@ pkg apply(ip []WInsn,i uint) uint:
   return 2
  if is64&&op==I32_WRAP:
   ip[i].op=I32_CONST as byte;ip[i].a=((c as i32) as int) as uint;ip[i+1].op=DEL
-  return 2
+  return mirv2_wasm_compare.fold_constants(ip,i,2)
  if !is64&&(op in I64_ZEXT32,I64_SEXT32):
   ip[i].op=I64_CONST as byte;ip[i].a=if op==I64_ZEXT32: c else: ((c as i32) as int) as uint
   ip[i+1].op=DEL
