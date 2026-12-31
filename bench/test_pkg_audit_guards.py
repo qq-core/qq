@@ -66,13 +66,23 @@ chain(f bool) uint:
  if f in (true,false,_skip()): return trust { 8 }
  trust { 10 }
 _probe() bool: trust { true }
+_change(p *uint) uint:
+ *p=9
+ trust { 8 }
+same(x uint,n f64) uint:
+ if x!=x||0<=x<x: return trust { 11 }
+ if !(x in (3,x+1,x,_change(&x))): return trust { 12 }
+ if n!=n: return trust { 13 }
+ if x in (_change(&x),x): return trust { 14 }
+ trust { 15 }
 """)
     (p.src / "main.qq").write_text(
-        "import calc\nentry(f bool) uint: calc.plain(f)+calc.member(f)+calc.chain(f)\n")
+        "import calc\nentry(f bool,x uint,n f64) uint: calc.plain(f)+calc.member(f)+calc.chain(f)+calc.same(x,n)\n")
     p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["trust"]\n')
     p.run("sync")
     p.both()
-    sites = ((1, "_mark"), (6, "plain"), (7, "plain"), (9, "member"), (14, "chain"), (16, "_probe"))
+    sites = ((1, "_mark"), (6, "plain"), (7, "plain"), (9, "member"), (14, "chain"), (16, "_probe"),
+             (19, "_change"), (23, "same"), (24, "same"), (25, "same"))
     _report(p, [_expect("calc", "trust", *sites)], "granted")
 
 

@@ -61,7 +61,18 @@ pkg known_str(sm const *Sema,id uint) ?str:
  if info.rk==RK_CONST_STR&&info.r1<sm.strs.len: return sm.strs[info.r1]
  none
 
-pkg comparison(w *Walk,left,op,right uint,lhs,rhs ?bool,narrow bool=false) ?bool:
+// Adjacent reads of a plain local agree. A float can be NaN.
+_same_scalar(sm const *Sema,left,op,right uint) bool:
+ info=sm.einfo[left]
+ ty=info.ty
+ if ty!=sm.einfo[right].ty||ty>=sm.tys.len: return false
+ if !bk_util.is_local(sm,left,info.r1)||!bk_util.is_local(sm,right,info.r1): return false
+ if !bk_util.is_trap_free(sm,left)||!bk_util.is_trap_free(sm,right): return false
+ if ty==T_BOOL||sm.is_int(ty): return true
+ if !(op in BO_EQ,BO_NE): return false
+ ty==T_STR||(sm.tys[ty].kind==K_ENUM&&bk_util.is_scalar(sm,ty))
+
+pkg comparison(w *Walk,left,op,right uint,lhs,rhs ?bool,narrow bool=false,stable bool=true) ?bool:
  r=w.sites else return none
  sm=r.fc.sm
  if op<BO_EQ||op>BO_GE||left>=sm.einfo.len||right>=sm.einfo.len: return none
@@ -71,6 +82,7 @@ pkg comparison(w *Walk,left,op,right uint,lhs,rhs ?bool,narrow bool=false) ?bool
   if (op in BO_LT,BO_GE)&&(lhs==true||rhs==false): return op==BO_GE
   if (op in BO_GT,BO_LE)&&(lhs==false||rhs==true): return op==BO_LE
  if known=scfg_ir.guard_comparison(sm,left,op,right,narrow=narrow): return known
+ if stable&&_same_scalar(sm,left,op,right): return op in BO_EQ,BO_LE,BO_GE
  ty=sm.einfo[left].ty
  if ty==T_STR&&(op in BO_EQ,BO_NE):
   a=known_str(sm,left) else return none
@@ -98,6 +110,7 @@ _scan(w *Walk,ex const *Expr,d uint,early *Join) _Comparison uses alloc mem io:
  result=_Comparison{}
  lhs=w.walk_expr(left,d+1)
  if lhs.exits: return result
+ stable=true
  count=if member: ex.c else: ex.d
  for i..count:
   right=w.sm.ctx.ids[if member: ex.b+i else: ex.a+i+1]
@@ -105,11 +118,13 @@ _scan(w *Walk,ex const *Expr,d uint,early *Join) _Comparison uses alloc mem io:
   if rhs.exits: return result
   if r=w.sites:
    op=if member: BO_EQ else: w.sm.ctx.ids[ex.c+i]
-   cmp=comparison(w,left,op,right,lhs.truth,rhs.truth,narrow=true)
+   cmp=comparison(w,left,op,right,lhs.truth,rhs.truth,narrow=true,stable=stable)
    if i+1==count||(cmp ??!member)==member:
     result.current=true
     result.truth=cmp
     return result
+   // Membership caches the subject. An earlier item can change its local.
+   if member&&stable: stable=bk_util.is_trap_free(r.fc.sm,right)
    if cmp==none:
     early.include(r)
     result.early=true
