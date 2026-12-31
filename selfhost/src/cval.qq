@@ -132,11 +132,9 @@ w_bin_spans(g *CGen,op,ty,ml,nl,mr,nr uint,file uint=0,line uint=0) uses alloc m
   wb(g, '('); eb_span_w(g, ml, nl)
   w(g, if op == BO_SHL: "))<<(((uint64_t)(" else: "))>>(((uint64_t)("); eb_span_w(g, mr, nr); w(g, "))&63)))"); return
  sym=binary_op(op)
- if is_cmp(op):
-  if t.kind == K_INT { w(g, "((("); w(g, tc); w(g, ")("); eb_span_w(g, ml, nl); w(g, "))"); w(g, sym); w(g, "(("); w(g, tc); w(g, ")("); eb_span_w(g, mr, nr); w(g, ")))") }
-  else { w(g, "(("); eb_span_w(g, ml, nl); w(g, ")"); w(g, sym); w(g, "("); eb_span_w(g, mr, nr); w(g, "))") }
- else:
-  w(g, "(("); w(g, tc); w(g, ")(("); eb_span_w(g, ml, nl); w(g, ")"); w(g, sym); w(g, "("); eb_span_w(g, mr, nr); w(g, ")))")
+ w(g,"((");w(g,tc);w(g,")((")
+ eb_span_w(g,ml,nl);wb(g,')');w(g,sym)
+ wb(g,'(');eb_span_w(g,mr,nr);w(g,")))")
 
 _is_scalar_ty(g *CGen, ty uint) bool:
  if ty == NO || ty == T_ERR || ty == T_VOID: return false
@@ -338,7 +336,7 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
  if (op == BO_ADD || op == BO_SUB) && (g.sm.is_ptr(lt) || g.sm.is_ptr(rt)):
   ew(g,"((");cgen_cty.write_expr(g,ty);ew(g,")((uintptr_t)(");_emit_lhs(g,ltm,eb)
   ew(g, if op == BO_ADD: ")+(uintptr_t)(" else: ")-(uintptr_t)("); emit_expr(g, ec); ew(g, ")))"); return
- op_ty = if is_cmp(op): g.sm.unify(lt, rt) else: ty
+ op_ty=if !is_cmp(op): ty elif lt==rt: lt else: g.sm.unify(lt,rt)
  t = g.sm.tys[op_ty]; same = lt == rt && lt == op_ty
  if same&&t.kind==K_INT&&!t.flag&&t.a>=32&&(op in BO_ADD,BO_SUB,BO_MUL,BO_AND,BO_OR,BO_XOR):
   copt.unsigned_word(g,op,ltm,eb,ec,wrap);return
@@ -384,26 +382,34 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
   if t.kind == K_INT && t.a < 64 { ewb(g, '('); ew(g, _uwidth_cty(t.a)); ewb(g, ')') }
   ewb(g, '('); _emit_lhs(g, ltm, eb)
   ew(g, if op == BO_SHL: "))<<(((uint64_t)(" else: "))>>(((uint64_t)("); emit_expr(g, ec); ew(g, "))&63)))"); return
- sym=binary_op(op)
  if is_cmp(op):
-  if wrap: ewb(g, '(')
-  if t.kind == K_INT && !same:
-   ew(g,"((")
-   cgen_cty.write_expr(g,op_ty)
-   ew(g,")(")
-   _emit_lhs(g,ltm,eb)
-   ew(g,"))")
-   ew(g,sym)
-   ew(g,"((")
-   cgen_cty.write_expr(g,op_ty)
-   ew(g,")(")
-   emit_expr(g,ec)
-   ew(g,"))")
-  else { ewb(g, '('); _emit_lhs(g, ltm, eb); ewb(g, ')'); ew(g, sym); ewb(g, '('); emit_expr(g, ec); ewb(g, ')') }
-  if wrap: ewb(g, ')')
+  if wrap: ewb(g,'(')
+  _compare(g,op,ltm,NO,eb,ec,op_ty,same)
+  if wrap: ewb(g,')')
   return
+ sym=binary_op(op)
  ew(g,"((");cgen_cty.write_expr(g,op_ty);ew(g,")((");_emit_lhs(g,ltm,eb);
  ewb(g,')');ew(g,sym);ewb(g,'(');emit_expr(g,ec);ew(g,")))")
+
+// Chained comparisons already saved both operands in temporaries.
+_compare(g *CGen,op,l,r,eb,ec,ty uint,same bool):
+ k=g.sm.tys[ty].kind
+ sym=binary_op(op)
+ if k==K_INT&&!same:
+  tc=cty(g,ty)
+  ew(g,"((");ew(g,tc);ew(g,")(")
+  _emit_lhs(g,l,eb);ew(g,"))");ew(g,sym)
+  ew(g,"((");ew(g,tc);ew(g,")(")
+  _emit_lhs(g,r,ec);ew(g,"))")
+ elif k==K_FNPTR&&op>=BO_LT:
+  // C restricts relational comparisons to object pointers.
+  ew(g,"(uintptr_t)(");_emit_lhs(g,l,eb);ewb(g,')')
+  ew(g,sym)
+  ew(g,"(uintptr_t)(");_emit_lhs(g,r,ec);ewb(g,')')
+ else:
+  ewb(g,'(');_emit_lhs(g,l,eb);ewb(g,')')
+  ew(g,sym)
+  ewb(g,'(');_emit_lhs(g,r,ec);ewb(g,')')
 
 _emit_chained(g *CGen, ex Expr):
  tm = next_tmp(g)
@@ -416,14 +422,16 @@ _emit_chained(g *CGen, ex Expr):
   cur_t = g.sm.einfo[vid].ty; cur = next_tmp(g)
   mc = g.eb.len; emit_expr(g, vid)
   w(g, cty(g, cur_t)); wb(g, ' '); w_tm(g, cur); wb(g, '='); eb_flush(g, mc); w(g, ";\n")
-  ml = g.eb.len; ew_tm(g, prev); nl = g.eb.len - ml
-  mr = g.eb.len; ew_tm(g, cur); nr = g.eb.len - mr
-  if i + 1 == ex.d { w_tm(g, tm); wb(g, '='); w_bin_spans(g, op, g.sm.unify(prev_t, cur_t), ml, nl, mr, nr); w(g, ";\n") }
+  ty=if prev_t==cur_t: cur_t else: g.sm.unify(prev_t,cur_t)
+  m=g.eb.len
+  _compare(g,op,prev,cur,NO,NO,ty,prev_t==cur_t)
+  if i+1==ex.d:
+   w_tm(g,tm);wb(g,'=');eb_flush(g,m);w(g,";\n")
   else:
    w(g,"if(");active=cov_emit.open_branch(g,vid)
-   w_bin_spans(g,op,g.sm.unify(prev_t,cur_t),ml,nl,mr,nr)
+   eb_flush(g,m)
    w(g,if active: ")){\n" else: "){\n")
-  g.eb.len = ml; prev = cur; prev_t = cur_t
+  prev=cur;prev_t=cur_t
  for _i..ex.d - 1: w(g, "}\n")
  w(g, "}\n"); ew_tm(g, tm)
 

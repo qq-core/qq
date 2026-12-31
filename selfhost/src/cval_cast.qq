@@ -24,7 +24,9 @@ pkg emit_cast_expr(g *CGen,eid,fr,to uint) uses alloc mem:
   emit_expr(g,eid)
   ew(g,")))")
   return
- if a.kind==K_PTR&&b.kind==K_INT: ew(g,")(uintptr_t)(")
+ // C11 has no direct conversion between function and object pointers.
+ callback=a.kind==K_FNPTR&&b.kind==K_PTR||a.kind==K_PTR&&b.kind==K_FNPTR
+ if callback||a.kind==K_PTR&&b.kind==K_INT: ew(g,")(uintptr_t)(")
  elif a.kind==K_INT&&b.kind==K_PTR: ew(g,")(uintptr_t)(uint64_t)(")
  else: ew(g,")(")
  emit_expr(g,eid)

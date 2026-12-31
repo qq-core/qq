@@ -22,8 +22,11 @@ unused(s str,n uint) uint uses alloc:
  b.push(s)
  u=Unused{}
  (bytes.crc32(b.as_str()) as uint)/n+u.discarded[n] as uint
-main() uses io state:
- use c=Counter{n=apply(scale,seed+7)}
+main() uses io state mem:
+ addr=scale as *byte
+ f=addr as fn(uint) uint
+ if f<scale||!(scale<=f>=scale): return
+ use c=Counter{n=apply(f,seed+7)}
  print_u(c.n)
 """
 
@@ -61,7 +64,7 @@ def check(compiler, cc, tmp):
         extra = [s for s in dead if s in code]
         if extra:
             raise SystemExit(f"{compiler} {flags} emitted unused helpers {extra}")
-        subprocess.run([cc, "-std=c11", "-O2", out, "-lm", "-o", exe], check=True, timeout=30)
+        subprocess.run([cc, "-std=c11", "-O2", "-pedantic-errors", out, "-lm", "-o", exe], check=True, timeout=30)
         got = subprocess.check_output([exe], timeout=10, text=True)
         if got != "7\n3\n":
             raise SystemExit(f"{compiler} {flags} unexpected result {got!r}")
