@@ -62,7 +62,9 @@ The timed patterns use shared ASCII semantics. A separate untimed query checks t
 
 From the search root, pass `WORKERS fixed PATTERN` or `WORKERS regex PATTERN` to each local executable. The worker count is 1 through 64. The pattern must be nonempty and contain no LF. Only qq accepts an optional fourth argument, `repo`. The runner invokes upstream ripgrep with its native command line.
 
-Skip dotfiles, hidden directories and symbolic links. Count lines containing at least one match. LF ends a line, CR stays in the line, and an unterminated final line counts. Write `./path`, NUL, the positive decimal count and LF for each matching file. Paths can contain line breaks. The driver rejects duplicates and compares sorted records outside the timed region. Each application returns success on an empty result. The runner handles ripgrep's exit code 1 for that case.
+Both modes skip symbolic links. Byte mode skips dotfiles and hidden directories. Repository mode skips them by default. For example, `!.allow-dir/` in the root `.gitignore` lets you search `.allow-dir/main.c` in a Git repository. The file `.allow-dir/.hidden` still needs its own exception.
+
+Count lines containing at least one match. LF ends a line, CR stays in the line, and an unterminated final line counts. Write `./path`, NUL, the positive decimal count and LF for each matching file. Paths can contain line breaks. The driver rejects duplicates and compares sorted records outside the timed region. Each application returns success on an empty result. The runner handles ripgrep's exit code 1 for that case.
 
 Suppose a file starts with a UTF-8 byte order mark followed by `spin_lock`. In repository mode, qq and ripgrep skip one leading mark, so `^spin_lock` matches. In byte mode, the mark is part of the line and the pattern misses.
 
