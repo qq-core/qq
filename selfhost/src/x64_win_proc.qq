@@ -2,11 +2,11 @@
 import x64_asm.*; import x64_rt_linux.*; import x64_rt_win: k32
 
 /// Initialize immutable argument and environment snapshots before running main.
-emit_startup(a *Asm, imps *Vec<str>, args_off, env_off uint, args, env bool, alloc_pos, free_pos uint) uint uses alloc:
+emit_startup(a *Asm,imps *Vec<str>,args_off,env_off uint,args,pack,env bool,alloc_pos,free_pos uint) uint uses alloc:
  if !args&&!env: return ast.NO
  snap=if env: x64_win_env.emit_snapshot(a,imps,alloc_pos,free_pos) else: 0
- p=prolog(a,3,RBX,RSI,RDI,if args: 72 else: 32)
- if args: x64_win_args.collect(a,imps,args_off,alloc_pos,free_pos)
+ p=prolog(a,3,RBX,RSI,RDI,if pack: 64 else: 32)
+ if args: x64_win_args.collect(a,imps,args_off,alloc_pos,free_pos,pack)
  if env:
   a.call_pos(snap); lea_glob(a, RCX, env_off); a.store(RCX, 0, RAX, 8)
  epilog(a, 3, RBX, RSI, RDI)
@@ -114,8 +114,9 @@ pkg emit_command(a *Asm,imps *Vec<str>,alloc_pos,free_pos uint,utf8 bool=false) 
  // UTF-16 limit. Narrow Windows launch APIs can truncate long UTF-8 lines.
  a.load(RAX,RSP,48,8);a.store(RSP,32,RAX,8)
  a.load(RCX,RSP,40,8);a.lea_idx(R8,RAX,RCX,1,0)
- if utf8 {a.mov_ri64(RCX,65001);a.mov_ri64(RDX,8)}
- else: a.xor32(RCX,RCX)
+ if utf8: a.mov_ri64(RCX,65001) else: a.xor32(RCX,RCX)
+ // An incomplete double-byte character can consume the separator before the next argument.
+ a.mov_ri64(RDX,8) // MB_ERR_INVALID_CHARS
  a.mov_ri64(R9,U64_MAX);k32(a,imps,"MultiByteToWideChar")
  a.test32_i(RAX,0xffffffff);valid=a.jcc_rel32(CC_NE)
  a.patch_here(bad);a.patch_here(full);a.load(RCX,RSP,48,8);a.call_pos(free_pos)

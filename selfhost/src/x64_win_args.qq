@@ -8,14 +8,15 @@ pkg const ARG_FRAME=56
 // A unit can expand to three bytes in the active code page.
 pkg const CMD_UNITS=32766
 pkg const CMD_BYTES=3*CMD_UNITS+1
+const EXE_BYTES=260
 
 // Keep each DBCS pair together while quoting outgoing code-page arguments.
 // The caller advanced RSI and reserved three slots above shadow space.
 pkg copy_multibyte(a *Asm,imps *Vec<str>,lp uint) uses alloc:
  a.store(RDI,0,RAX,1);a.add_i(RDI,1);a.xor32(RDX,RDX)
  a.cmp(RSI,R8);a.jcc_pos(CC_E,lp)
- // Never absorb a quote or a separator after a lone lead.
- a.load(RCX,RSI,0,1);a.cmp_i(RCX,34);a.jcc_pos(CC_BE,lp)
+ // Leave a malformed pair intact for strict conversion. An inserted escape
+ // before a quote could turn the lead and the new backslash into a valid pair.
  a.store(RSP,32,R8,8);a.store(RSP,40,R11,8);a.store(RSP,48,R10,8)
  a.mov_rr(RCX,RAX);k32(a,imps,"IsDBCSLeadByte")
  a.load(R8,RSP,32,8);a.load(R11,RSP,40,8);a.load(R10,RSP,48,8)
@@ -23,9 +24,9 @@ pkg copy_multibyte(a *Asm,imps *Vec<str>,lp uint) uses alloc:
  a.load(RCX,RSI,0,1);a.add_i(RSI,1)
  a.store(RDI,0,RCX,1);a.add_i(RDI,1);a.jmp_pos(lp)
 
-// Parse the original UTF-16 syntax. RBX reads the line and RDI packs the arguments.
+// Parse the original UTF-16 syntax. RBX reads the line. Only argv needs RDI to pack text.
 // R8 counts arguments, R9 tracks quotation and R10 counts preceding backslashes.
-_parse(a *Asm):
+_parse(a *Asm,pack bool):
  a.xor32(R8,R8)
  skip=a.pos()
  a.load(R11,RBX,0,2);a.test_(R11,R11);j_end=a.jcc_rel32(CC_E)
@@ -42,7 +43,7 @@ _parse(a *Asm):
  // The executable name has simpler quoting rules. Later arguments map 2k or
  // 2k+1 backslashes before a quote to k backslashes and a delimiter or quote.
  a.test_(R8,R8);j_toggle=a.jcc_rel32(CC_E)
- a.lea(RCX,R10,1);a.and_i(RCX,-2);a.sub(RDI,RCX)
+ if pack {a.lea(RCX,R10,1);a.and_i(RCX,-2);a.sub(RDI,RCX)}
  a.test32_i(R10,1);j_escaped=a.jcc_rel32(CC_NE)
  a.test_(R9,R9);j_open=a.jcc_rel32(CC_E)
  a.load(RAX,RBX,0,2);a.cmp_i(RAX,34);j_close=a.jcc_rel32(CC_NE)
@@ -53,9 +54,11 @@ _parse(a *Asm):
  a.cmp_i(R11,32);j_delim=a.jcc_rel32(CC_E)
  a.cmp_i(R11,9);j_tab=a.jcc_rel32(CC_E)
  a.patch_here(j_escaped);a.patch_here(j_doubled);a.patch_here(j_quoted);a.xor32(R10,R10)
- a.patch_here(j_literal);a.store(RDI,0,R11,2);a.add_i(RDI,2);a.jmp_pos(lp)
+ a.patch_here(j_literal)
+ if pack {a.store(RDI,0,R11,2);a.add_i(RDI,2)}
+ a.jmp_pos(lp)
  a.patch_here(j_nul);a.patch_here(j_delim);a.patch_here(j_tab)
- a.xor32(RAX,RAX);a.store(RDI,0,RAX,2);a.add_i(RDI,2)
+ if pack {a.xor32(RAX,RAX);a.store(RDI,0,RAX,2);a.add_i(RDI,2)}
  a.add_i(R8,1);a.jmp_pos(skip)
  a.patch_here(j_end)
 
@@ -71,7 +74,7 @@ pkg from_wide(a *Asm,imps *Vec<str>,size_query bool):
 
 /// Startup owns 40 bytes of data for the packed strings, offsets, count and OS-authenticated exe path.
 /// Called within the startup frame, which saves RBX, RSI and RDI.
-collect(a *Asm,imps *Vec<str>,off,alloc_pos,free_pos uint) uses alloc:
+collect(a *Asm,imps *Vec<str>,off,alloc_pos,free_pos uint,pack bool) uses alloc:
  k32(a,imps,"GetCommandLineW");a.test_(RAX,RAX);missing=a.jcc_rel32(CC_E)
  a.mov_rr(RBX,RAX);a.xor32(RSI,RSI)
  count=a.pos()
@@ -80,38 +83,58 @@ collect(a *Asm,imps *Vec<str>,off,alloc_pos,free_pos uint) uses alloc:
  a.cmp_i(RSI,(CMD_UNITS+1) as int);a.jcc_pos(CC_B,count)
  large=a.jmp_rel32()
  a.patch_here(counted)
- // For n UTF-16 units including NUL there are at most floor(n/2) arguments.
- // Reuse the 2*n+4 byte offset area for packed UTF-16 until conversion.
- a.lea_idx(RCX,RSI,RSI,2,4);a.call_pos(alloc_pos)
- a.store(RSP,64,RAX,8);a.mov_rr(RDI,RAX)
- _parse(a)
- a.load(RBX,RSP,64,8)
- a.mov_rr(RAX,RDI);a.sub(RAX,RBX);a.shr_i(RAX,1)
- a.test_(RAX,RAX);blank=a.jcc_rel32(CC_E)
+ if pack:
+  // For n UTF-16 units including NUL there are at most floor(n/2) arguments.
+  // Reuse the 2*n+4 byte offset area for packed UTF-16 until conversion.
+  // Leave room after the converted text for a typical executable name.
+  a.lea_idx(RCX,RSI,RSI,2,4+EXE_BYTES);a.call_pos(alloc_pos)
+  // RDX keeps the base across the call-free parse. RBX preserves it through conversion.
+  a.mov_rr(RDX,RAX);a.mov_rr(RDI,RAX)
+ _parse(a,pack)
+ if !pack:
+  // argc alone uses the same quote and length rules without a heap snapshot.
+  lea_glob(a,RCX,off);a.store(RCX,16,R8,8)
+  a.patch_here(missing);a.patch_here(large)
+  return
+ a.mov_rr(RBX,RDX);a.mov_rr(RAX,RDI);a.sub(RAX,RBX)
+ blank=a.jcc_rel32(CC_E);a.shr32_i(RAX,1)
  a.lea_idx(RCX,RSI,RSI,1,0);a.store(RSP,40,RCX,8)
- a.lea_idx(RDI,RBX,RSI,1,4);a.mov_rr(RSI,RAX)
+ a.lea_idx(RDI,RBX,RSI,1,4);a.mov_rr32(RSI,RAX)
  from_wide(a,imps,false)
  a.test_(RAX,RAX);failed=a.jcc_rel32(CC_E)
  // The converted text keeps the NUL separators. Form byte offsets in one pass.
- a.load(RDX,RSP,64,8);a.mov_rr(RSI,RDI);a.lea_idx(RCX,RDI,RAX,0,0)
- a.xor32(R8,R8);a.store(RDX,0,R8,4)
+ a.mov_rr(RSI,RDI);a.lea_idx(RCX,RDI,RAX,0,0)
+ a.xor32(R8,R8);a.store(RBX,0,R8,4)
  scan=a.pos()
  a.load(RAX,RDI,0,1);a.add_i(RDI,1)
  a.test_(RAX,RAX);more=a.jcc_rel32(CC_NE)
- a.mov_rr(RAX,RDI);a.sub(RAX,RSI);a.add_i(R8,1);a.store_idx(RDX,R8,2,0,RAX,4)
+ a.mov_rr(RAX,RDI);a.sub(RAX,RSI)
+ a.add_i(R8,1);a.store_idx(RBX,R8,2,0,RAX,4)
  a.patch_here(more);a.cmp(RDI,RCX);a.jcc_pos(CC_B,scan)
- lea_glob(a,RCX,off);a.store(RCX,0,RSI,8);a.store(RCX,8,RDX,8);a.store(RCX,16,R8,8)
+ lea_glob(a,RCX,off);a.store(RCX,0,RSI,8)
+ a.store(RCX,8,RBX,8);a.store(RCX,16,R8,8)
+ // RDI is one byte beyond the packed strings. Only a retry owns a separate block.
+ a.mov_rr(RBX,RDI);a.mov_ri64(RSI,EXE_BYTES)
+ lookup=a.pos()
+ a.xor32(RCX,RCX);a.mov_rr(RDX,RBX);a.mov_rr(R8,RSI)
+ k32(a,imps,"GetModuleFileNameA");a.mov_rr32(RAX,RAX)
+ a.test_(RAX,RAX);no_name=a.jcc_rel32(CC_E)
+ // A truncated conversion can stop up to three bytes early at a multibyte character.
+ a.lea(RCX,RAX,3);a.cmp(RCX,RSI);trunc=a.jcc_rel32(CC_AE)
+ lea_glob(a,RCX,off);a.store(RCX,24,RBX,8);a.store(RCX,32,RAX,8)
  done=a.jmp_rel32()
- a.patch_here(blank);a.patch_here(failed);a.load(RCX,RSP,64,8);a.call_pos(free_pos)
- a.patch_here(missing);a.patch_here(large);a.patch_here(done)
- // Resolve the OS-authenticated executable path for argv(0), matching Linux /proc/self/exe.
- a.mov_ri64(RCX, 32768); a.call_pos(alloc_pos); a.mov_rr(RBX, RAX)
- a.xor32(RCX, RCX); a.mov_rr(RDX, RBX); a.mov_ri64(R8, 32768)
- k32(a, imps, "GetModuleFileNameA"); a.mov_rr32(RAX, RAX)
- a.test_(RAX, RAX); j_no_exe = a.jcc_rel32(CC_E)
- a.cmp_i(RAX, 32768); j_trunc = a.jcc_rel32(CC_AE)
- lea_glob(a, RCX, off); a.store(RCX, 24, RBX, 8); a.store(RCX, 32, RAX, 8)
- a.patch_here(j_no_exe); a.patch_here(j_trunc)
+ a.patch_here(no_name);a.xor32(RSI,RSI)
+ a.patch_here(trunc);a.cmp(RBX,RDI);inline_name=a.jcc_rel32(CC_E)
+ a.mov_rr(RCX,RBX);a.call_pos(free_pos)
+ a.patch_here(inline_name);a.test_(RSI,RSI);fallback=a.jcc_rel32(CC_E)
+ // At most three retries cover four bytes for each of 32768 UTF-16 units.
+ a.cmp_i(RSI,4*32768);limit=a.jcc_rel32(CC_AE)
+ a.shl_i(RSI,3);a.mov_rr32(RCX,RSI);a.call_pos(alloc_pos)
+ a.mov_rr(RBX,RAX);a.jmp_pos(lookup)
+ a.patch_here(blank);a.patch_here(failed)
+ a.mov_rr(RCX,RBX);a.call_pos(free_pos)
+ a.patch_here(missing);a.patch_here(large)
+ a.patch_here(fallback);a.patch_here(limit);a.patch_here(done)
 
 emit_count(a *Asm, off uint) uint uses alloc:
  p = a.pos(); lea_glob(a, RAX, off + 16); a.load(RAX, RAX, 0, 8); a.ret_()
