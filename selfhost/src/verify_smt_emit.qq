@@ -9,13 +9,15 @@ struct Smt:
  sm *Sema
  trail const *SmtTrail
  point SmtPoint
+ high Vec<uint>
  decls,out Buf
- seen Vec<uint>
+ seen map.U64Map
  vmask,lmask,fresh,depth uint
 Smt.close() uses alloc:
  decls.close()
  out.close()
  seen.close()
+ high.close()
 
 _bv64(sb *Buf,v uint) {sb.push(f"#x{v:016x}")}
 _san(sb *Buf,s str):
@@ -45,24 +47,33 @@ _decl_u(e *Smt,tid uint=T_U64):
 
 _decl_at(e *Smt,lid,tid,version uint,il bool):
  pf=if il: "l_" else: "v_"
- if version==0:
+ if version==0&&lid < MAX_LOC:
   bit=1<<lid;name=f"{pf}{lid}"
   if ((if il: e.lmask else: e.vmask) & bit)==0:
    if il {e.lmask|=bit} else {e.vmask|=bit}
    _decl_bv(e,name,tid)
   e.out.push(name)
   return
- key=version*2+(if il: 1 else: 0)
- name=f"{pf}{lid}_{version}"
- for i..e.seen.len:
-  if e.seen[i]==key {e.out.push(name);return}
- e.seen.push(key)
- _decl_bv(e,name,tid)
+ // Initial names, page versions and write IDs each have their own numbering.
+ id=if version==0: 3*lid elif lid < MAX_LOC: 3*version+1 else: 3*version+2
+ key=id*2+(if il: 1 else: 0)
+ name=if version==0: f"{pf}{lid}" else: f"{pf}{lid}_{version}"
+ if !e.seen.has(key) {e.seen.set(key,1);_decl_bv(e,name,tid)}
  e.out.push(name)
 
+// Facts are emitted from oldest to newest on one path. Replay only
+// intervening writes, keeping the newest version of each local.
+Smt.advance(at uint) uses alloc:
+ before=point.extra;point=trail.point(at)
+ head=point.extra
+ while head > before:
+  w=trail.writes[head - 1];slot=w.lid - MAX_LOC
+  if slot>=high.len: high.grow_fill(slot+1,0)
+  if high[slot]<=before: high[slot]=head
+  head=w.prev
+
 _decl_s(e *Smt,lid,tid uint,il bool=false):
- if lid>=MAX_LOC {_decl_u(e,tid);return}
- version=e.trail.version(&e.point,lid)
+ version=if lid < MAX_LOC: e.trail.version(&e.point,lid) elif lid - MAX_LOC < e.high.len: e.high[lid - MAX_LOC] else: 0
  _decl_at(e,lid,tid,version,il)
 _is_cmp(op uint) bool {BO_EQ <=op <=BO_GE}
 
@@ -74,32 +85,35 @@ _cmp_supported(sm const *Sema,a,b uint) bool:
  smt_scalar(sm,ta)&&smt_scalar(sm,tb)&&(sm.can_widen(ta,tb)||sm.can_widen(tb,ta))
 
 // An assumption must be expressible using the locals that are current after evaluation.
-smt_deps(ctx const *Ctx,sm const *Sema,id uint,w *Walk,depth uint=0):
- if w.vmem: return
- if id==NO||depth>=32 {w.vmem=true;return}
+_read_local(w *Walk,t ?const *SmtTrail,lid uint):
+ if lid < MAX_LOC: w.mask|=1<<lid
+ elif trail=t: w.mem=trail.escapes(lid)
+
+smt_deps(ctx const *Ctx,sm const *Sema,id uint,w *Walk,t ?const *SmtTrail=none,depth uint=0):
+ if w.mem: return
+ if id==NO||depth>=32 {w.mem=true;return}
  ex=ctx.exprs[id];ei=sm.einfo[id]
  k=ex.kind;d=depth+1
- if !smt_scalar(sm,ei.ty) {w.vmem=true;return}
+ if !smt_scalar(sm,ei.ty) {w.mem=true;return}
  if (ei.rk==RK_CONST&&ei.r2==0)||(k in EK_INT,EK_CHAR,EK_BOOL): return
- if k==EK_IDENT&&ei.rk==RK_LOCAL&&ei.r1 < MAX_LOC:
-  w.vmask|=1 <<ei.r1
+ if k==EK_IDENT&&ei.rk==RK_LOCAL: _read_local(w,t,ei.r1)
  elif k==EK_FIELD&&(ei.rk in RK_ARRAY_LEN,RK_SLICE_LEN)&&ctx.exprs[ex.a].kind==EK_IDENT:
   bi=sm.einfo[ex.a]
-  if bi.rk!=RK_LOCAL||bi.r1>=MAX_LOC {w.vmem=true;return}
-  if ei.rk==RK_SLICE_LEN&&ei.r1==NO: w.vmask|=1 <<bi.r1
- elif k==EK_UNARY&&(ex.a in UO_NOT,UO_NEG,UO_BNOT): smt_deps(ctx,sm,ex.b,w,d)
+  if bi.rk!=RK_LOCAL {w.mem=true;return}
+  if ei.rk==RK_SLICE_LEN&&ei.r1==NO: _read_local(w,t,bi.r1)
+ elif k==EK_UNARY&&(ex.a in UO_NOT,UO_NEG,UO_BNOT): smt_deps(ctx,sm,ex.b,w,t,d)
  elif k==EK_BINARY:
   op=ex.a
-  if _is_cmp(op)&&!_cmp_supported(sm,ex.b,ex.c) {w.vmem=true;return}
-  if !(_is_cmp(op)||(op in BO_LAND,BO_LOR,BO_SHL,BO_SHR)||_bin_nm(op,false).len > 0) {w.vmem=true;return}
-  smt_deps(ctx,sm,ex.b,w,d);smt_deps(ctx,sm,ex.c,w,d)
+  if _is_cmp(op)&&!_cmp_supported(sm,ex.b,ex.c) {w.mem=true;return}
+  if !(_is_cmp(op)||(op in BO_LAND,BO_LOR,BO_SHL,BO_SHR)||_bin_nm(op,false).len > 0) {w.mem=true;return}
+  smt_deps(ctx,sm,ex.b,w,t,d);smt_deps(ctx,sm,ex.c,w,t,d)
  elif k==EK_CHAINED&&ex.d > 0&&ex.b > ex.d:
   for i..ex.d:
-   if !_cmp_supported(sm,ctx.ids[ex.a+i],ctx.ids[ex.a+i+1]) {w.vmem=true;return}
-  for i..(ex.d+1): smt_deps(ctx,sm,ctx.ids[ex.a+i],w,d)
- elif k==EK_CAST: smt_deps(ctx,sm,ex.b,w,d)
- elif k==EK_CALL&&_builtin_cast(sm,ex): smt_deps(ctx,sm,ctx.cargs[ex.d].val,w,d)
- else: w.vmem=true
+   if !_cmp_supported(sm,ctx.ids[ex.a+i],ctx.ids[ex.a+i+1]) {w.mem=true;return}
+  for i..(ex.d+1): smt_deps(ctx,sm,ctx.ids[ex.a+i],w,t,d)
+ elif k==EK_CAST: smt_deps(ctx,sm,ex.b,w,t,d)
+ elif k==EK_CALL&&_builtin_cast(sm,ex): smt_deps(ctx,sm,ctx.cargs[ex.d].val,w,t,d)
+ else: w.mem=true
 
 _builtin_cast(sm const *Sema,ex Expr) bool:
  ex.ival>=1&&sm.einfo[ex.a].rk==RK_BUILTIN&&sm.einfo[ex.a].r1==BI_CAST
@@ -219,7 +233,7 @@ _emit_store(e *Smt,lid,ty,version,expr uint):
  e.out.push("))\n")
 
 _emit_fact(e *Smt,f SmtFact):
- e.point=e.trail.point(f.source)
+ e.advance(f.source)
  if f.kind==SMT_VALUE: _emit_store(e,f.lid,f.ty,f.dest,f.expr)
  elif f.kind==SMT_LEN:
   e.out.push("(assert (= ");_decl_at(e,f.lid,T_U64,f.dest,true);e.out.push_byte(' ')
@@ -231,7 +245,7 @@ _emit_fact(e *Smt,f SmtFact):
 
 _supported(e *Smt,id uint) bool:
  w=Walk{};smt_deps(e.ctx,e.sm,id,&w)
- !w.vmem
+ !w.mem
 
 _emit_bounds(e *Smt,g SmtGoal):
  if !_supported(e,g.e1) {_opaque_bool(e);return}
@@ -250,13 +264,10 @@ smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,trail const *SmtTrail,at uint,facts const [
  earlier ?const *SmtGoal=none) str uses alloc io:
  if g.idx==0 {_mk_dir_ok(dir)}
  fn_name=names[g.fid]
- use em=Smt{=ctx sm trail decls=str.buf_with_cap(256) out=str.buf_with_cap(512)}
+ use em=Smt{=ctx sm trail seen=map.u64_with_cap_fast(facts.len) decls=str.buf_with_cap(256) out=str.buf_with_cap(512)}
  i=facts.len
  while i > 0 {i--;_emit_fact(&em,facts[i])}
- em.point=trail.point(at)
- if g.ret_lid < MAX_LOC&&g.fid < sm.fns.len&&smt_scalar(sm,sm.fns[g.fid].ret)&&g.ret_expr!=NO&&_supported(&em,g.ret_expr):
-  version=trail.version(&em.point,g.ret_lid)
-  _emit_store(&em,g.ret_lid,sm.fns[g.fid].ret,version,g.ret_expr)
+ em.advance(at)
  if prior=earlier:
   em.out.push("(assert ");_emit_bounds(&em,*prior);em.out.push(")\n")
  em.out.push("(assert (not ")

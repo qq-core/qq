@@ -192,7 +192,8 @@ pkg inv_writes(v *Ver,s,n uint) Walk:
 
 pkg inv_mutates(w Walk) bool: w.mask!=0||w.self_mask!=0||w.mem
 
-pkg inv_merge_writes(w *Walk,iw Walk):
+pkg inv_merge_writes(v *Ver,w *Walk,iw Walk):
+ if iw.wide!=0: w.wide=v.smt_trail.replay(iw.wide,w.wide)
  w.mask|=iw.mask;w.self_mask|=iw.self_mask;w.mem=w.mem||iw.mem
 
 pkg begin_invs(v *Ver,e *Env,s,n uint,before Walk=Walk{}) uint uses alloc:

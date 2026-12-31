@@ -40,7 +40,6 @@ struct DeferItem:
  is_use bool
  s,n,lid uint
 
-struct SmtRead: goal,mask uint
 struct SmtPath: live,prior uint
 
 struct Ver:
@@ -71,7 +70,7 @@ struct Ver:
  smt_trail SmtTrail
  smt_q Vec<SmtGoal>
  paths Vec<SmtPath>
- reads Vec<SmtRead>
+ reads Vec<uint>
  read_base uint
  epool Vec<Env>
 
@@ -88,8 +87,8 @@ pkg ver_cmp_sg(sm const *Sema,ta uint,tb uint) uint:
   return 2
  if sm.is_signed(sm.unify(ta,tb)): 1 else: 0
 
-pkg ver_mk_goal(gl,e1 uint,e2=NO,sg bool=false,hcl bool=false,cl=0,rl=NO,re=NO) SmtGoal:
- SmtGoal{=gl e1 e2 clen=cl ret_lid=rl ret_expr=re sg has_clen=hcl}
+pkg ver_mk_goal(gl,e1 uint,e2=NO,sg bool=false,hcl bool=false,cl=0) SmtGoal:
+ SmtGoal{=gl e1 e2 clen=cl sg has_clen=hcl}
 
 pkg ver_env_new(v *Ver,nloc uint) Env uses alloc:
  ns=if v.fslots.len > 0: nloc * 2+v.fslots.len elif v.has_sl: nloc * 2 else: nloc
@@ -122,10 +121,12 @@ pkg ver_env_join(a *Env,b *Env) uses alloc:
   a.over=a.over||b.over;a.br=a.br||b.br;return
  env_join_into(a,b)
 
+_smt_known(v *Ver,eid uint) bool:
+ w=Walk{};smt_deps(v.ctx,v.sm,eid,&w,&v.smt_trail)
+ !w.mem&&(w.mask & v.addr_mask)==0
+
 pkg ver_smt_assume(v *Ver,eid uint,neg bool) uses alloc:
- if !v.has_smt||v.peek||v.in_ind||eid==NO: return
- w=Walk{};smt_deps(v.ctx,v.sm,eid,&w)
- if w.vmem||(w.vmask & v.addr_mask)!=0: return
+ if !v.has_smt||v.peek||v.in_ind||!_smt_known(v,eid): return
  v.smt_trail.add(SmtFact{expr=eid kind=if neg: SMT_FALSE else: SMT_TRUE})
 
 pkg ver_smt_head(v *Ver) uint:
@@ -141,40 +142,29 @@ pkg ver_smt_common(v *Ver,prior uint) uint uses alloc:
 pkg ver_smt_merge(v *Ver,prior uint) uses alloc:
  if v.has_smt&&!v.in_ind: v.smt_trail.live=ver_smt_common(v,prior)
 
-_smt_forget_reads(v *Ver,roots uint):
- for i in v.read_base..v.reads.len:
-  if (v.reads[i].mask & roots)!=0: v.reads[i].mask=0
-
 pkg ver_smt_kill(v *Ver,mask uint):
- if v.has_smt&&!v.peek&&!v.in_ind&&mask!=0:
-  v.smt_trail.havoc(mask)
-  _smt_forget_reads(v,mask)
+ if v.has_smt&&!v.peek&&!v.in_ind&&mask!=0: v.smt_trail.havoc(mask)
 
 _smt_binding(v *Ver,ty,expr uint) uint:
  if expr==NO: return 0
  if smt_scalar(v.sm,ty):
-  w=Walk{};smt_deps(v.ctx,v.sm,expr,&w)
-  return if w.vmem||(w.vmask & v.addr_mask)!=0: 0 else: SMT_VALUE
+  return if _smt_known(v,expr): SMT_VALUE else: 0
  if v.ctx.exprs[expr].kind==EK_IDENT:
   info=v.sm.einfo[expr]
-  if info.rk==RK_LOCAL&&info.r1 < MAX_LOC&&v.sm.same_view(info.ty,ty)&&(v.addr_mask & (1<<info.r1))==0:
-   return SMT_LEN
+  if info.rk==RK_LOCAL&&v.sm.same_view(info.ty,ty)&&v.smt_trail.unaliased(info.r1,v.addr_mask): return SMT_LEN
  0
 
 pkg ver_smt_assign(v *Ver,lid,ty,expr uint) uses alloc:
- if !v.has_smt||v.peek||v.in_ind||lid>=MAX_LOC: return
- bit=1<<lid
- kind=if (bit & v.addr_mask)==0: _smt_binding(v,ty,expr) else: 0
- if kind==0: v.smt_trail.havoc(bit)
- else: v.smt_trail.add(SmtFact{=expr lid ty kind},bit)
- _smt_forget_reads(v,bit)
+ if !v.has_smt||v.peek||v.in_ind||lid==NO: return
+ kind=if v.smt_trail.unaliased(lid,v.addr_mask): _smt_binding(v,ty,expr) else: 0
+ v.smt_trail.add(SmtFact{=expr lid ty kind})
 
 // Retain only earlier checked reads on this continuation.
-pkg ver_push_read(v *Ver,ba,ix,mask uint) uses alloc:
+pkg ver_push_read(v *Ver,ba,ix uint) uses alloc:
  if v.in_ind||v.smt_q.len==0: return
  i=v.smt_q.len - 1;g=&v.smt_q[i]
  if g.gl==GL_BOUNDS&&g.e1==ix&&g.e2==ba&&v.paths[i].prior==NO:
-  v.reads.push(SmtRead{goal=i =mask})
+  v.reads.push(i)
 
 _prior_read(v *Ver,ix,ba uint) uint:
  if ix==NO||ba==NO||v.ctx.exprs[ix].kind!=EK_IDENT||v.ctx.exprs[ba].kind!=EK_IDENT: return NO
@@ -183,9 +173,8 @@ _prior_read(v *Ver,ix,ba uint) uint:
  i=v.reads.len
  while i > v.read_base:
   i--;r=v.reads[i]
-  if r.mask==0: continue
-  g=&v.smt_q[r.goal]
-  if v.sm.einfo[g.e1].r1==ii.r1&&v.sm.einfo[g.e2].r1==bi.r1: return r.goal
+  g=&v.smt_q[r]
+  if v.sm.einfo[g.e1].r1==ii.r1&&v.sm.einfo[g.e2].r1==bi.r1&&v.smt_trail.unchanged(v.paths[r].live,ii.r1,bi.r1): return r
  NO
 
 pkg ver_forget_loc_fs(v *Ver,e *Env,lid uint,keep_len bool):
@@ -229,6 +218,7 @@ pkg ver_havoc_self(v *Ver,e *Env,smask uint):
    if fs.kind==FK_SELF&&(fs.f1>=64||((smask & (1 <<fs.f1))!=0)): env_forget(e,e.nloc * 2+j)
 
 pkg ver_havoc_mut(v *Ver,e *Env,w Walk):
+ if w.wide!=0&&!v.peek&&!v.in_ind: v.smt_trail.forget_many(w.wide)
  if w.mask!=0: _havoc_mask(v,e,w.mask)
  if w.mem: ver_havoc_mem(v,e)
  elif w.self_mask!=0 {ver_havoc_self(v,e,w.self_mask);e.over=true}
@@ -332,6 +322,7 @@ _verify_fn(v *Ver,fid uint,f FnInfo) uses alloc:
   else {while eff_n > 0&&!chk_blk(v,f.body_s+eff_n - 1,1): eff_n--}
   if eff_n==0: return
  nloc=umin(f.nlocals,MAX_LOC);np=umin(f.par_n,nloc)
+ if v.has_smt: v.smt_trail.exposed.clear()
  sc=start_scan(v)
  sc.has_obs=!v.want_obs||v.ip.cur_ret_fid==fid||v.ip.cur_has_ec||f.req_n > 0||f.ens_n > 0||con_has_req_edge(&v.con,fid)
  if v.want_obs||v.assume_req||f.req_n > 0:

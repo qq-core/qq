@@ -267,6 +267,44 @@ def check(qq, sdk, scratch):
     i2, l2 = operands[6]
     require(i0 != i1 == i2 and l0 == l1 != l2, operands)
 
+    # SMT bindings outlive the interval analysis slot limit.
+    pad = ''.join(f' p{i}={i}\n' for i in range(64))
+    wide = make(
+        'verify-wide',
+        'wide(a uint,s []uint,i,j i8) uint ens ret==a:\n' + pad +
+        ' x=a\n y=x\n x,_=(4,2)\n t=s\n k=i\n first=t[k]\n second=t[k]\n k=j\n third=t[k]\n x+y\n'
+        'clause(a uint) uint ens (if true {a=4;true} else {true}) ens ret==a: a\n'
+        'option(a uint,x ?uint) ?uint ens (if true {a=4;true} else {true}):\n'
+        ' y=x?\n assert(a==4)\n y\nmain() uint: 0\n',
+    )
+    before = run(wide, '--json', code=0)
+    require(run(wide, '--json', '--smt-dir', 'goals', code=0) == before)
+    goal, = (wide / 'goals').glob('wide_ens_s*.smt2')
+    text = goal.read_text(encoding='utf-8')
+    # The copy retains the pre-unpack value. The sum reads the new version of x.
+    names = re.findall(r'\(assert \(= (v_[0-9_]+) (v_[0-9_]+)\)\)', text)
+    require(len(names) >= 2, names)
+    (old, _), (copy, source) = names[:2]
+    total = re.search(r'\(bvadd (v_[0-9_]+) (v_[0-9_]+)\)', text)
+    require(source == old and total and total[2] == copy and total[1] != old, names, total)
+    checks = [bound.findall(p.read_text(encoding='utf-8'))
+              for p in sorted((wide / 'goals').glob('wide_bounds_s*.smt2'))]
+    require(len(checks) == 3 and list(map(len, checks)) == [1, 2, 1], checks)
+    (ix, base), (changed, other) = checks[0] + checks[2]
+    require(checks[1] == checks[0] * 2 and ix != changed and base == other, checks)
+
+    # A clause sees the captured return value even after changing its source.
+    clauses = sorted((wide / 'goals').glob('clause_ens_s*.smt2'))
+    require(len(clauses) == 2, clauses)
+    text = clauses[-1].read_text(encoding='utf-8')
+    ret, source = re.search(r'\(assert \(= (v_[0-9_]+) (v_[0-9_]+)\)\)', text).groups()
+    current = re.search(r'\(assert \(= (v_[0-9_]+) #x0000000000000004\)\)', text)[1]
+    require(source != current and f'(assert (not (= {ret} {current})))' in text, text)
+    # Propagating none checks the clause on a separate path.
+    goal, = (wide / 'goals').glob('option_assert_s*.smt2')
+    text = goal.read_text(encoding='utf-8')
+    require(text.count('(assert ') == 1 and '(assert (not (=' in text, text)
+
     export = make('verify-export', 'main() uint ens ret == 1: 1\n')
 
     def output_error(*args, code, path='', as_json=True):

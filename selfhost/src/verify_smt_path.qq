@@ -1,15 +1,19 @@
 /// Immutable local versions and assumptions for an exported verification path.
+import verify_smt: MAX_LOC
 SMT_TRUE=1;SMT_FALSE=2;SMT_VALUE=3;SMT_LEN=4
 _SMT_PAGE_SIZE=8
-_SMT_PAGES=8
+_SMT_PAGES=MAX_LOC/_SMT_PAGE_SIZE
 
 struct SmtFact: expr,lid,ty,kind,source,dest,prev uint
 struct SmtPage: versions uint[_SMT_PAGE_SIZE]
-struct SmtPoint: pages uint[_SMT_PAGES],facts uint
+struct SmtPoint: pages uint[_SMT_PAGES],facts,extra uint
+struct SmtWrite: prev,lid uint
 struct SmtTrail:
  points Vec<SmtPoint>
  pages Vec<SmtPage>
  facts Vec<SmtFact>
+ writes Vec<SmtWrite>
+ exposed Vec<uint>
  live uint
 
 SmtTrail.point(at uint) SmtPoint:
@@ -19,8 +23,62 @@ SmtTrail.page(id uint) SmtPage:
  if id==0: SmtPage{} else: pages[id - 1]
 
 SmtTrail.version(p *SmtPoint,lid uint) uint:
+ if lid>=MAX_LOC:
+  at=p.extra
+  while at!=0:
+   w=writes[at - 1]
+   if w.lid==lid: return at
+   at=w.prev
+  return 0
  at=p.pages[lid/_SMT_PAGE_SIZE]
  if at==0: 0 else: pages[at - 1].versions[lid%_SMT_PAGE_SIZE]
+
+// Only the interval domain stops at MAX_LOC. Later locals keep an immutable
+// history so a branch can restore a snapshot without copying the function's locals.
+SmtTrail.changed(prev,lid uint) uint uses alloc:
+ writes.push(SmtWrite{=prev lid})
+ writes.len
+
+SmtTrail.shared(x,y uint) uint uses alloc:
+ // Retain the shared tail and give each write on either arm a fresh version.
+ first=writes.len
+ while x!=y:
+  if x < y {t=x;x=y;y=t}
+  w=writes[x - 1]
+  writes.push(w)
+  x=w.prev
+ for i in first..writes.len:
+  writes[i].prev=x
+  x=i+1
+ x
+
+SmtTrail.escapes(lid uint) bool:
+ for x in exposed:
+  if x==lid: return true
+ false
+
+// Loop and deferred writes can be replayed more than once. Rebind the
+// exact set of changed locals to new symbols each time.
+SmtTrail.replay(head,at uint) uint uses alloc:
+ while head!=0:
+  w=writes[head - 1]
+  at=changed(at,w.lid)
+  head=w.prev
+ at
+
+SmtTrail.forget_many(head uint) uses alloc:
+ p=point(live)
+ p.extra=replay(head,p.extra)
+ points.push(p)
+ live=points.len
+
+SmtTrail.unaliased(lid,mask uint) bool:
+ if lid < MAX_LOC: (mask & (1<<lid))==0 else: !escapes(lid)
+
+SmtTrail.unchanged(at,ix,ba uint) bool:
+ if at==live: return true
+ a=point(at);b=point(live)
+ version(&a,ix)==version(&b,ix)&&version(&a,ba)==version(&b,ba)
 
 // Each changed slot gets a unique symbol even when the branch is visited again.
 SmtTrail.fresh_page(p SmtPage,roots uint) uint uses alloc:
@@ -44,15 +102,16 @@ SmtTrail.havoc(roots uint) uses alloc:
  points.push(p)
  live=points.len
 
-SmtTrail.add(f SmtFact,roots uint=0) uses alloc:
+SmtTrail.add(f SmtFact) uses alloc:
  p=point(live)
- f.source=live
- if roots!=0:
-  freshen(&p,roots)
+ if f.kind!=SMT_TRUE&&f.kind!=SMT_FALSE:
+  if f.lid < MAX_LOC: freshen(&p,1<<f.lid)
+  else: p.extra=changed(p.extra,f.lid)
   f.dest=version(&p,f.lid)
- f.prev=p.facts
- facts.push(f)
- p.facts=facts.len
+ if f.kind!=0:
+  f.source=live;f.prev=p.facts
+  facts.push(f)
+  p.facts=facts.len
  points.push(p)
  live=points.len
 
@@ -66,7 +125,7 @@ SmtTrail.common_facts(a,b uint) uint:
 SmtTrail.intersect(at uint) uint uses alloc:
  if at==live: return live
  a=point(at);b=point(live)
- out=SmtPoint{facts=common_facts(a.facts,b.facts)}
+ out=SmtPoint{facts=common_facts(a.facts,b.facts) extra=shared(a.extra,b.extra)}
  for i.._SMT_PAGES:
   if a.pages[i]==b.pages[i] {out.pages[i]=a.pages[i];continue}
   x=page(a.pages[i]);y=page(b.pages[i]);roots=0

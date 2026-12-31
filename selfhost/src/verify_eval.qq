@@ -47,7 +47,7 @@ _eval_call(v *Ver,e *Env,call_eid,ea,ed,eiv,eln,rty uint,operand ?*uint) Ev uses
    return ev_v(if ty.kind==K_INT: v_trunc(a.v,ty.a,ty.flag) else: v_for_ty(v.sm,rty))
   if cr1==BI_ASSERT&&eiv>=1&&!v.peek:
    a0=v.ctx.cargs[ed].val
-   check_bool(v,e,a0,OK_ASSERT,eln,NO,NO)
+   check_bool(v,e,a0,OK_ASSERT,eln)
    refine(v,e,a0,true)
    ver_smt_assume(v,a0,false)
    return ev_top()
@@ -195,7 +195,9 @@ pkg eval_ex(v *Ver,e *Env,id uint,operand ?*uint=none,stored bool=false) Ev uses
   // Propagating none is a successful return. Check it before the continuation changes locals.
   if erk==RK_OPT_TRY&&!v.peek&&!e.dead&&ens_on(v):
    missing=ver_env_clone(v,e);missing.br=true
+   before=ver_smt_head(v)
    ret_val(v,&missing,ev_top(),NO)
+   ver_smt_restore(v,before)
    ver_env_put(v,missing)
   if ety==v.sm.einfo[ea].ty {if v.ret_src_eid==ea: v.ret_src_eid=id;return r}
  elif k in EK_ADDROF,EK_DEREF: _=eval_ex(v,e,ea)
@@ -395,8 +397,8 @@ pkg exec_match(v *Ver,e *Env,scrut uint,a_s uint,a_n uint,rm uint) uses alloc:
   if a_n!=0: e.br=true
   if irm!=0:
    rt=v.sm.fns[v.fid].ret;lid=v.sm.fns[v.fid].ret_lid
-   if v.has_smt&&!v.in_ind&&lid < e.nloc&&verify_smt_emit.smt_scalar(v.sm,rt):
-    v.smt_trail.add(SmtFact{kind=SMT_VALUE lid=lid ty=rt expr=NO},1<<lid)
+   if v.has_smt&&!v.in_ind&&lid!=NO&&verify_smt_emit.smt_scalar(v.sm,rt):
+    v.smt_trail.add(SmtFact{kind=SMT_VALUE lid=lid ty=rt expr=NO})
    ret_val(v,e,if is_scalar(v.sm,rt): ev_x(0) else: ev_top(),NO)
   elif ja.live:
    if v.has_smt: ja.pv=ver_smt_common(v,ja.pv)

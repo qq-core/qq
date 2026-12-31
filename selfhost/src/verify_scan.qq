@@ -250,6 +250,10 @@ pkg mut_if(v *Ver,if_id uint,w *Walk,dir bool):
   mut_blk(v,bs0,bn0,w,dir)
  mut_blk(v,es,en,w,dir)
 
+_mut_local(v *Ver,w *Walk,lid uint):
+ if lid < MAX_LOC: w.mask|=1<<lid
+ elif v.has_smt&&lid!=NO: w.wide=v.smt_trail.changed(w.wide,lid)
+
 pkg mut_blk(v *Ver,s,n uint,w *Walk,dir bool):
  for i..n:
   sid=v.ctx.ids[s+i]
@@ -261,7 +265,7 @@ pkg mut_blk(v *Ver,s,n uint,w *Walk,dir bool):
    mut_ex(v,sa,w,dir)
   elif k==SK_ASSIGN||k==SK_INCDEC:
    rl=root_loc(v.ctx,v.sm,sa)
-   if rl < 64&&v.ctx.exprs[sa].kind!=EK_INDEX: w.mask|=1 <<rl
+   if v.ctx.exprs[sa].kind!=EK_INDEX: _mut_local(v,w,rl)
    rs=root_self(v.ctx,v.sm,sa)
    if rs!=NO:
     if v.ctx.exprs[sa].kind==EK_IDENT&&rs < 64: w.self_mask|=1 <<rs
@@ -315,9 +319,7 @@ pkg mut_blk(v *Ver,s,n uint,w *Walk,dir bool):
   elif k==SK_UNPACK:
    si=&v.sm.sinfo[sid];vid=si.var_id;xt=si.extra
    if vid!=NO:
-    for j..xt:
-     ul=v.sm.tids[vid+j]
-     if ul < 64: w.mask|=1 <<ul
+    for j..xt: _mut_local(v,w,v.sm.tids[vid+j])
    mut_ex(v,sc,w,dir)
   elif k==SK_DEFER:
    mut_blk(v,sa,sb,w,false)

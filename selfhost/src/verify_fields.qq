@@ -67,6 +67,10 @@ _scan_add_fs(v *Ver,nloc,id uint,is_len bool) uses alloc:
 pkg is_len_field(sm const *Sema,ei const *ExprInfo,base uint) bool:
  ei.rk==RK_SLICE_LEN||(ei.rk==RK_FIELD&&ei.r2==1&&sm.vec_buf_elem(sm.einfo[base].ty)!=NO)
 
+_address(v *Ver,w *Walk,lid uint) uses alloc:
+ if lid < MAX_LOC: w.addr|=1<<lid
+ elif lid!=NO&&v.has_smt: v.smt_trail.exposed.push(lid)
+
 pkg scan_ex(v *Ver,id uint,w *Walk,nloc uint) uses alloc:
  cur=id
  while cur!=NO:
@@ -86,7 +90,7 @@ pkg scan_ex(v *Ver,id uint,w *Walk,nloc uint) uses alloc:
   if k==EK_DEREF||k==EK_TRY {cur=ea;continue}
   if k==EK_ADDROF:
    rl=root_loc(v.ctx,v.sm,ea)
-   if rl < 64: w.addr|=1 <<rl
+   _address(v,w,rl)
    cur=ea;continue
   if k==EK_FIELD:
    if w.collect_fs&&v.fslots.len < MAX_FSLOTS:
@@ -123,7 +127,7 @@ pkg scan_ex(v *Ver,id uint,w *Walk,nloc uint) uses alloc:
    if !w.has_obs&&rk==RK_BUILTIN&&r1==BI_ASSERT: w.has_obs=true
    if (rk in RK_METHOD,RK_IFACE_CALL)&&v.ctx.exprs[ea].kind==EK_FIELD:
     ra=v.ctx.exprs[ea].a;rl=root_loc(v.ctx,v.sm,ra)
-    if rl < 64: w.addr|=1 <<rl
+    _address(v,w,rl)
     scan_ex(v,ra,w,nloc)
    elif is_ind_cal(rk): scan_ex(v,ea,w,nloc)
    for i..eiv: scan_ex(v,v.ctx.cargs[ed+i].val,w,nloc)
@@ -160,7 +164,8 @@ pkg scan_ex(v *Ver,id uint,w *Walk,nloc uint) uses alloc:
   if k==EK_LAMBDA:
    ei=&v.sm.einfo[cur]
    if ei.rk==RK_CLOSURE:
-    for ci..ei.r4 {ol=v.sm.caps[ei.r3+ci].outer_lid;if ol < 64: w.addr|=1 <<ol}
+    start=ei.r3;count=ei.r4
+    for ci..count {_address(v,w,v.sm.caps[start+ci].outer_lid)}
    return
   return
 

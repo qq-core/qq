@@ -8,7 +8,7 @@ import verify_contract.*
 import verify_fields: is_sl_ty,find_fs
 import verify_scan.*
 import verify_inv: assign_bin_rels
-import verify: Ver,ver_rec,ver_eval,ver_mk_goal,ver_trunc,ver_cmp_sg,ver_havoc_mut_force
+import verify: Ver,ver_rec,ver_eval,ver_mk_goal,ver_trunc,ver_cmp_sg,ver_havoc_mut_force,ver_smt_assign
 
 pkg ev_top() Ev: Ev{v=v_top() slot=NO}
 pkg ev_v(v Val) Ev: Ev{=v slot=NO}
@@ -229,7 +229,8 @@ _refine_cmp(v *Ver,e *Env,op uint,ea uint,eb uint,tr bool) uses alloc:
  if (v.ctx.exprs[ea].kind > EK_DOTIDENT&&!expr_pure(v.ctx,ea))||(
   v.ctx.exprs[eb].kind > EK_DOTIDENT&&!expr_pure(v.ctx,eb)):
   mw=Walk{want_mut=true};mut_ex(v,ea,&mw,false);mut_ex(v,eb,&mw,false)
-  if mw.mem||mw.mask!=0||mw.self_mask!=0 {ver_havoc_mut_force(v,e,mw);return}
+  ver_havoc_mut_force(v,e,mw)
+  if mw.mem||mw.mask!=0||mw.self_mask!=0: return
  ta=v.sm.einfo[ea].ty;tb=v.sm.einfo[eb].ty
  cs=ver_cmp_sg(v.sm,ta,tb)
  if cs==2: return
@@ -271,7 +272,7 @@ pkg refine(v *Ver,e *Env,id uint,tr bool) uses alloc:
   refine(v,e,eb,tr)
   if v.ctx.exprs[eb].kind > EK_DOTIDENT&&!expr_pure(v.ctx,eb):
    mw=Walk{want_mut=true};mut_ex(v,eb,&mw,false)
-   if mw.mem||mw.mask!=0||mw.self_mask!=0: ver_havoc_mut_force(v,e,mw)
+   ver_havoc_mut_force(v,e,mw)
   refine(v,e,ec,tr)
  elif k==EK_BINARY&&BO_EQ <=ea <=BO_GE:
   _refine_cmp(v,e,ea,eb,ec,tr)
@@ -297,14 +298,14 @@ pkg refine(v *Ver,e *Env,id uint,tr bool) uses alloc:
     else: env_set(e,er1,v_meet(e.vals[er1],v_exact(0)))
  elif k > EK_DOTIDENT&&!expr_pure(v.ctx,id):
   mw=Walk{want_mut=true};mut_ex(v,id,&mw,false)
-  if mw.mem||mw.mask!=0||mw.self_mask!=0: ver_havoc_mut_force(v,e,mw)
+  ver_havoc_mut_force(v,e,mw)
  v.peek=op
 
-pkg check_bool(v *Ver,e *Env,eid uint,kind uint,ln uint,rl uint,re uint) uses alloc:
+pkg check_bool(v *Ver,e *Env,eid uint,kind uint,ln uint) uses alloc:
  if eid==NO||e.dead: return
  cv=ver_eval(v,e,eid)
  st=if cv.v.lo > 0: ST_PROVED elif cv.v.hi==0: ST_DISPROVED else: ST_UNKNOWN
- ver_rec(v,e,kind,ln,st,"condition proved false",NO,ver_mk_goal(GL_BOOL,eid,rl=rl re=re))
+ ver_rec(v,e,kind,ln,st,"condition proved false",NO,ver_mk_goal(GL_BOOL,eid))
 
 pkg set_slen(v *Ver,e *Env,lid uint,src uint,ty uint) uses alloc:
  if !is_sl_ty(v.sm,ty)||lid>=e.nloc: return
@@ -320,6 +321,8 @@ pkg ens_on(v *Ver) bool:
 _check_ens(v *Ver,e *Env,rv Ev,rex uint) uses alloc:
  f=v.sm.fns[v.fid]
  if f.ens_n==0||e.dead: return
+ // A clause can reassign a local that supplied the return value.
+ if v.has_smt&&rex!=NO: ver_smt_assign(v,f.ret_lid,f.ret,rex)
  if f.ret_lid < e.nloc:
   tv=ver_trunc(v.sm,rv.v,f.ret)
   env_assign(e,f.ret_lid,tv)
@@ -328,7 +331,6 @@ _check_ens(v *Ver,e *Env,rv Ev,rex uint) uses alloc:
    set_slen(v,e,f.ret_lid,rex,f.ret)
    if v.ctx.exprs[rex].kind==EK_BINARY&&v_eq(tv,rv.v): assign_bin_rels(v,e,f.ret_lid,rex)
    if rex==v.ret_src_eid: ip_apply_assign(v,e,f.ret_lid,f.ret)
- rl=if f.ret_lid < e.nloc: f.ret_lid else: NO
  for i..f.ens_n:
   ee=v.ctx.ids[f.ens_s+i]
   cv=ver_eval(v,e,ee)
@@ -336,7 +338,7 @@ _check_ens(v *Ver,e *Env,rv Ev,rex uint) uses alloc:
   eff=if raw==ST_DISPROVED&&(e.over||e.br): ST_UNKNOWN else: raw
   con_record_ens(v,v.fid,i,eff)
   if v.want_obs:
-   ver_rec(v,e,OK_ENS,v.ctx.exprs[ee].line,raw,"condition proved false",NO,ver_mk_goal(GL_BOOL,ee,rl=rl re=rex))
+   ver_rec(v,e,OK_ENS,v.ctx.exprs[ee].line,raw,"condition proved false",NO,ver_mk_goal(GL_BOOL,ee))
 
 pkg ret_val(v *Ver,e *Env,rv Ev,rex uint) uses alloc:
  if ens_on(v): _check_ens(v,e,rv,rex)
