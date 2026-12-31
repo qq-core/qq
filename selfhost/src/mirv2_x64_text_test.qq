@@ -75,6 +75,13 @@ test "MirV2 compares the whole suffix after a shared prefix and keeps the first 
  assert(a==_long("9","18"))
  assert(a!=_long("10","17"))
 
+test "MirV2 shares a partial suffix across alternatives with different preceding bytes":
+ _=_layout(r#"member(s str) bool: s in ("archive_member_A.index","archive_member_B.index","archive_member_C.index")
+main() uses io:
+ f fn(str) bool=member
+ print_u(f(arg(1)) as uint)
+"#,1)
+
 test "MirV2 checks a literal call against the full word plan before dropping either fixup":
  _=_layout(r#"code(s str) byte:
  if s=="abcdefgh12345678X": return 7

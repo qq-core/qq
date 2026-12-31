@@ -25,12 +25,28 @@ _compare(a *Asm,bits uint) uses alloc:
   a.mov_ri64(RDX,bits)
   a.cmp(RAX,RDX)
 
-// The length test guards the whole group. Each descent proves one more
-// common word, so only a complete key can branch to its result.
-_group(a *Asm,d *mir2_text.Dispatch,first,end,j uint,hits []uint) uses alloc:
+// Test a shared word once before splitting, even when it follows
+// a varying word. Keep the original order when no check can be shared.
+_next(d const *mir2_text.Dispatch,first,end,words uint) uint:
+ rest=words
+ while rest!=0:
+  j=ctz(rest)
+  bits=d.word(first,j)
+  i=first+1
+  while i<end&&d.word(i,j)==bits: i++
+  if i==end: return j
+  rest&=rest-1
+ ctz(words)
+
+// A length branch guards every load. Each descent removes just
+// the checked word, so a hit still requires the entire key.
+_group(a *Asm,d *mir2_text.Dispatch,first,end,words uint,hits []uint,share bool) uses alloc:
+ j=if share: _next(d,first,end,words) else: ctz(words)
  off=j*8
  left=d.keys[first].size-off
- if left<=8:
+ if left>8: left=8
+ rest=words^(1<<j)
+ if rest==0:
   _load(a,off,left)
   for i in first..end:
    _compare(a,d.word(i,j))
@@ -46,10 +62,10 @@ _group(a *Asm,d *mir2_text.Dispatch,first,end,j uint,hits []uint) uses alloc:
    if d.word(k,j)==bits:
     if k!=last: d.keys.swap(k,last)
     last++
-  a.load(RAX,RDI,off as int,8)
+  _load(a,off,left)
   _compare(a,bits)
   skip=a.jcc_rel32(CC_NE)
-  _group(a,d,i,last,j+1,hits)
+  _group(a,d,i,last,rest,hits,share)
   a.patch_here(skip)
   i=last
 
@@ -81,6 +97,15 @@ _calls(d const *mir2_text.Dispatch,start uint,text str,fixes const []Fix) bool:
 pkg emit(m const *ir.Mir,t const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc:
  use plan=mir2_text.plan(m,t,fid) else: return none
  if plan.keys.len<2||plan.keys.len>24||!_calls(&plan,start,text,fixes): return none
+ // Keep the early exits of a dispatch that already fits. If the
+ // first layout is too large, try sharing later words of equal-length keys.
+ if body=_dispatch(&plan,fid,text,false): return body
+ for i in 1..plan.keys.len:
+  n=plan.keys[i].size
+  if n>8&&plan.keys[i-1].size==n: return _dispatch(&plan,fid,text,true)
+ none
+
+_dispatch(plan *mir2_text.Dispatch,fid uint,text str,share bool) ?Body uses alloc:
  use a=Asm{}
  a.begin_fl()
  a.load(RCX,RDI,8,8)
@@ -98,7 +123,8 @@ pkg emit(m const *ir.Mir,t const *Signatures,fid,start uint,text str,fixes const
   next=a.jcc_rel32(CC_NE)
   first=i
   while i<plan.keys.len&&plan.keys[i].size==size: i++
-  _group(&a,&plan,first,i,0,hits[..])
+  words=(1<<((size+7)/8))-1
+  _group(&a,plan,first,i,words,hits[..],share)
   a.patch_here(next)
  for j in 0..plan.keys.len+1:
   if j>0&&hits[j-1]==0: continue
