@@ -2,6 +2,7 @@
 import ir.*
 import types: BOOL,integer,signed,width
 import mir2_flow: Flow
+import mir2_gvn: subset
 import std/vec
 
 // Bits denote less, equal and greater, respectively. Operands of a checked
@@ -220,23 +221,12 @@ Test.bits(m const *Mir,name const []uint,shift bool) ?bool:
  if (want in 2,5)&&((a.lo^b.lo)&a.fixed&b.fixed)!=0: return want==5
  known()
 
-// In unsigned order clearing bits can only decrease a value, and
-// setting bits can only increase it. Equality remains possible.
-_covered(m const *Mir,name const []uint,x,y uint) bool:
- if x==y: return true
- v=m.code[y]
- v.op==BIT_OR&&(name[v.x]==x||name[v.y]==x)
-
-_subset(m const *Mir,name const []uint,x,y uint) bool:
- if _covered(m,name,x,y): return true
- v=m.code[x]
- v.op==BIT_AND&&(_covered(m,name,name[v.x],y)||_covered(m,name,name[v.y],y))
-
+// Only unsigned order is monotone under setting or clearing bits.
 Test.ordered(m const *Mir,name const []uint) ?bool:
  if want in 2,5||signed(m.code[x].ty): return none
  if want in 3,4:
-  if _subset(m,name,x,y): return want==3
- elif _subset(m,name,y,x): return want==6
+  if subset(m,name,x,y): return want==3
+ elif subset(m,name,y,x): return want==6
  none
 
 // Removing a guard can change loop selection even for a single trip.

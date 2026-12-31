@@ -1,0 +1,162 @@
+import ir.*
+import types.*
+import signatures
+import mir2_flow
+import mir2_gvn
+import mir2_opt_test: check,run
+
+// Both sides can be computations. The bit they share must be the same
+// value, even when another parameter has the same type.
+_pair(ty,op byte,flip,other bool) Mir uses alloc:
+ m=Mir{result=ty}
+ b=m.start([ty,ty,ty,ty])
+ base=if other: 3 else: 0
+ a=m.add(Inst{op=BIT_AND =ty x=if flip: 1 else: 0 y=if flip: 0 else: 1})
+ c=m.add(Inst{op=BIT_OR =ty x=if flip: base else: 2 y=if flip: 2 else: base})
+ value=m.add(Inst{=op =ty x=if flip: c else: a y=if flip: a else: c})
+ m.finish(b,Term{kind=RET =value})
+ m
+
+test "intersecting or combining two fields needs a shared source":
+ for ty in [I8,U8,I16,U16,I32,U32,I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty,ty],ty)
+  full=(~(0 as uint))>>(64-width(ty))
+  for op in [BIT_AND,BIT_OR,BIT_XOR]:
+   for flip in [false,true]:
+    for other in [false,true]:
+     use m=_pair(ty,op,flip,other)
+     use before=_pair(ty,op,flip,other)
+     check(&m,&table)
+     assert(m.code.len==(if other||op==BIT_XOR: 7 else: 5))
+     for x in [0,1,full,full>>1]:
+      args=[x,full,3,full^x]
+      assert(run(&m,args[..])==run(&before,args[..]))
+
+test "absorbing a field preserves calls around a checked operation":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64],U64)
+ table.define(1,[U64],U64)
+ for op in [BIT_AND,BIT_OR]:
+  use m=Mir{result=U64}
+  b=m.start([U64,U64])
+  a=m.call(1,U64,[0],SourceLoc{line=2 col=1})
+  q=m.add(Inst{op=DIV ty=U64 x=a y=1 loc=SourceLoc{line=3 col=4}})
+  v=m.call(1,U64,[q],SourceLoc{line=4 col=1})
+  both=m.add(Inst{op=if op==BIT_AND: BIT_OR else: BIT_AND ty=U64 x=v})
+  value=m.add(Inst{=op ty=U64 y=both})
+  m.finish(b,Term{kind=RET =value})
+  bad=run(&m,[17,0])
+  good=run(&m,[17,3])
+  check(&m,&table)
+  assert(m.code.len==5&&m.calls.len==2&&m.blocks[0].term.value==0)
+  assert(bad.line==3&&bad.calls!=good.calls&&good.value==17)
+  assert(run(&m,[17,0])==bad&&run(&m,[17,3])==good)
+
+// A block can receive both fields without receiving the common source.
+// Check the local result as well as the value on each incoming edge.
+_join(loop,change bool) Mir uses alloc:
+ m=Mir{result=U64}
+ b=m.start([U64,U64,U64,BOOL])
+ lo=m.add(Inst{op=BIT_AND ty=U64 y=1})
+ hi=m.add(Inst{op=BIT_OR ty=U64 y=2})
+ start=m.edge(1,[lo,hi,3])
+ if loop: m.finish(b,Term{kind=JUMP yes=start})
+ else:
+  alt=m.edge(1,[lo,if change: 2 else: hi,3])
+  m.finish(b,Term{kind=BRANCH value=3 yes=start no=alt})
+ p=m.code.len
+ h=m.start([U64,U64,BOOL])
+ value=m.add(Inst{op=BIT_AND ty=U64 x=p+1 y=p})
+ if loop:
+  done=m.add(Inst{op=LIT ty=BOOL})
+  alt=m.add(Inst{op=LIT ty=U64})
+  back=m.edge(1,[p,if change: alt else: p+1,done])
+  exit=m.edge(2,[value])
+  m.finish(h,Term{kind=BRANCH value=p+2 yes=back no=exit})
+  last=m.start([U64])
+  m.finish(last,Term{kind=RET value=m.blocks[last].first})
+ else: m.finish(h,Term{kind=RET =value})
+ m
+
+test "a parallel edge or a changed loop column can break a bit inclusion":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64,BOOL],U64)
+ for loop in [false,true]:
+  for change in [false,true]:
+   use m=_join(loop,change)
+   use before=_join(loop,change)
+   use g=mir2_flow.analyze(&m)
+   use n=mir2_gvn.number(&m,&g)
+   p=m.blocks[1].first
+   assert(n.local[p+3]==(if change: p+3 else: p))
+   check(&m,&table)
+   for side in [0,1]:
+    args=[0xf3,0x53,0x80,side]
+    assert(run(&m,args[..])==run(&before,args[..]))
+
+test "a field can have a local replacement with a different number":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,U64],U64)
+ for mask in [15,31]:
+  use m=Mir{result=U64}
+  b=m.start([U64,U64,U64])
+  bits=m.add(Inst{op=LIT ty=U64 x=15})
+  n=m.add(Inst{op=LIT ty=U64 x=4})
+  low=m.add(Inst{op=BIT_AND ty=U64 y=bits})
+  high=m.add(Inst{op=SHL ty=U64 x=1 y=n})
+  word=m.add(Inst{op=BIT_OR ty=U64 x=low y=high})
+  take=m.add(Inst{op=LIT ty=U64 x=mask})
+  field=m.add(Inst{op=BIT_AND ty=U64 x=word y=take})
+  more=m.add(Inst{op=BIT_OR ty=U64 x=field y=2})
+  both=m.add(Inst{op=BIT_AND ty=U64 x=field y=more})
+  value=m.add(Inst{op=BIT_XOR ty=U64 x=both y=take})
+  m.finish(b,Term{kind=RET =value})
+  use g=mir2_flow.analyze(&m)
+  use nums=mir2_gvn.number(&m,&g)
+  assert(nums.name[both]==both)
+  assert(nums.local[both]==(if mask==15: low else: field))
+  check(&m,&table)
+  for y in [0,1,~0]:
+   assert(run(&m,[23,y,16]).value==(((7|(y<<4))&mask)^mask))
+
+// The two coefficients are both needed on exit. Adding their sum to the
+// loop would keep a third value live across the call on every trip.
+test "absorbing a mask does not carry a new coefficient across a call":
+ use table=signatures.new(2)
+ table.define(0,[U64,U64,U64,U64],U64)
+ table.define(1,[U64],U64)
+ use m=Mir{result=U64}
+ ty=[U64,U64,U64,U64]
+ start=m.start(ty[..])
+ enter=m.edge(1,[0,1,2,3])
+ m.finish(start,Term{kind=JUMP yes=enter})
+ h=m.code.len
+ header=m.start(ty[..])
+ zero=m.add(Inst{op=LIT ty=U64})
+ more=m.add(Inst{op=NE ty=BOOL x=h+3 y=zero})
+ yes=m.edge(2,[h,h+1,h+2,h+3])
+ no=m.edge(3,[h,h+1,h+2])
+ m.finish(header,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=m.start(ty[..])
+ bits=m.add(Inst{op=BIT_OR ty=U64 x=p y=p+3})
+ same=m.add(Inst{op=BIT_AND ty=U64 x=p y=bits})
+ a=m.add(Inst{op=MUL ty=U64 x=p y=p+1})
+ b=m.add(Inst{op=MUL ty=U64 x=same y=p+2})
+ pair=m.add(Inst{op=ADD ty=U64 x=a y=b})
+ next=m.call(1,U64,[pair],SourceLoc{line=4 col=5})
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ dec=m.add(Inst{op=SUB ty=U64 x=p+3 y=one})
+ again=m.edge(1,[next,p+1,p+2,dec])
+ m.finish(body,Term{kind=JUMP yes=again})
+ e=m.code.len
+ done=m.start(ty[..3])
+ tmp=m.add(Inst{op=BIT_XOR ty=U64 x=e y=e+1})
+ value=m.add(Inst{op=ADD ty=U64 x=tmp y=e+2})
+ m.finish(done,Term{kind=RET =value})
+ before=run(&m,[9,3,5,3])
+ check(&m,&table)
+ assert(m.blocks[1].params==4)
+ for v in m.code: assert(!(v.op in BIT_AND,BIT_OR))
+ assert(run(&m,[9,3,5,3])==before)

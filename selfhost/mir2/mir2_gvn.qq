@@ -101,6 +101,18 @@ _residual(m const *Mir,name const []uint,v Inst) ?uint:
   _: {}
  none
 
+// Every set bit of x must also be set in y. This relation holds for
+// either signedness. The caller supplies canonical value numbers.
+_covered(m const *Mir,name const []uint,x,y uint) bool:
+ if x==y: return true
+ v=m.code[y]
+ v.op==BIT_OR&&(name[v.x]==x||name[v.y]==x)
+
+pkg subset(m const *Mir,name const []uint,x,y uint) bool:
+ if _covered(m,name,x,y): return true
+ v=m.code[x]
+ v.op==BIT_AND&&(_covered(m,name,name[v.x],y)||_covered(m,name,name[v.y],y))
+
 // A full probe budget simply misses an optimization. Hash equality alone
 // never identifies two expressions.
 _intern(m const *Mir,name,latest const []uint,slots []uint,b Block,id uint) uint:
@@ -175,7 +187,19 @@ _unmask(m const *Mir,n const *Numbers,id uint) uint:
     if b&mask.x==b&&a&mask.x==0: return n.local[pair.y]
  id
 
-pkg number(m const *Mir,g const *Flow) Numbers uses alloc:
+// Keep the original value number so guard elimination can still check
+// the loop cost. Both operands have local representatives.
+_bits(m const *Mir,n const *Numbers,id uint,absorb bool) uint:
+ v=m.code[id]
+ if absorb:
+  x=n.name[v.x]
+  y=n.name[v.y]
+  if subset(m,n.name[..],x,y): return n.local[if v.op==BIT_AND: v.x else: v.y]
+  if subset(m,n.name[..],y,x): return n.local[if v.op==BIT_AND: v.y else: v.x]
+ if v.op==BIT_AND: return _unmask(m,n,id)
+ id
+
+pkg number(m const *Mir,g const *Flow,absorb bool=true) Numbers uses alloc:
  n=m.code.len
  r=Numbers{name=vec.zeros<uint>(n) local=vec.zeros<uint>(n)}
  use latest=vec.filled<uint>(n,n)
@@ -187,7 +211,7 @@ pkg number(m const *Mir,g const *Flow) Numbers uses alloc:
    else: _intern(m,r.name[..],latest[..],slots[..],b,id)
    r.name[id]=key
    if !earlier(b,latest[key],id):
-    latest[key]=if m.code[id].op==BIT_AND: _unmask(m,&r,id) else: id
+    latest[key]=if m.code[id].op in BIT_AND,BIT_OR: _bits(m,&r,id,absorb) else: id
    r.local[id]=latest[key]
  r
 

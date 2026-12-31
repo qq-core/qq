@@ -64,7 +64,9 @@ pkg scan(f *Factors,m const *Mir,g const *Flow,b Block,origin const []uint) bool
 Factors.same(m const *Mir,g const *Flow,x,y uint) bool uses alloc:
  if x==y: return true
  if numbers.local.len==0:
-  use fresh=mir2_gvn.number(m,g)
+  // Folding a mask here can add a coefficient before an empty loop
+  // or keep one live across a call. Leave that fold to pruning.
+  use fresh=mir2_gvn.number(m,g,absorb=false)
   mem.swap(&numbers,&fresh)
  numbers.local[x]==numbers.local[y]
 
