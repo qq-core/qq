@@ -87,6 +87,21 @@ def check(compilers, path, body, expected):
         assert not row["ok"] and actual == expected, (exe, body, actual, expected)
 
 
+def early_return(compilers, path):
+    hint = "write 'catch return' without braces or a colon, as in 'catch return 0'"
+    prefix = "probe() uint:\n x=read() catch"
+    for tail, marker in ((" { return 0 }", "{"), (": return 0", ": return"),
+                         (" {\n  return 0\n }", "{"), (":\n  return 0", ":\n  return")):
+        body = prefix + tail + "\n x"
+        check(compilers, path, body, [site(body, marker, "E010", hint)])
+    for tail in (" return 0", " { _: return 0 }", ":\n  _: return 0"):
+        path.write_text(WITH_PAYLOAD + prefix + tail + "\n x\n", encoding="utf-8")
+        for exe in compilers:
+            result = run(exe, path, "check", "--json", "--no-cache")
+            if result.returncode or result.stderr or json.loads(result.stdout) != {"ok": True}:
+                raise AssertionError((exe, tail, result))
+
+
 def braced_layout(compilers, path):
     prefix = """import std/io
 
@@ -199,6 +214,7 @@ def main():
             result = run(exe, path, "run", "-t", "interp")
             assert (result.returncode, result.stdout, result.stderr) == (0, "", ""), (exe, result)
         braced_layout(compilers, path)
+        early_return(compilers, path)
     print("PASS mixed catch diagnostic and delimiter controls in both compilers")
 
 

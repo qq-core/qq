@@ -296,7 +296,14 @@ impl Parser<'_> {
 
     pub(super) fn parse_catch_arms(&mut self) -> Vec<CatchArm> {
         let braced = self.at(&TokKind::LBrace);
-        if braced || self.at(&TokKind::Colon) && self.peek(1).kind == TokKind::Newline {
+        let colon = self.at(&TokKind::Colon);
+        let head = if (braced || colon) && self.peek(1).kind == TokKind::Newline {
+            if braced { 2 } else if self.peek(2).kind == TokKind::Indent { 3 } else { 1 }
+        } else { 1 };
+        if (braced || colon) && self.peek(head).kind == TokKind::Return {
+            self.diags.error("E010", self.cur().span, "write 'catch return' without braces or a colon, as in 'catch return 0'");
+            if colon && head == 1 { self.bump(); }
+        } else if braced || colon && self.peek(1).kind == TokKind::Newline {
             return self.parse_framed(super::MATCH_OPTS, |p| {
                 let mut arm = p.catch_arm()?;
                 if !(braced && p.recover_braced_catch_arm()) { arm.body = p.parse_catch_block(false); }

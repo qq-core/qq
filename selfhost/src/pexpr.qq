@@ -56,7 +56,7 @@ _ambiguous_body(p *Parser):
 
 _parse_catch_arms(p *Parser) Span:
  am = p.sc.carms.len
- if p.at(TK_LBRACE) || p.at(TK_COLON) && p.peek_kind(1)==TK_NL:
+ if !diag_hints.catch_return(p)&&(p.at(TK_LBRACE)||p.at(TK_COLON)&&p.peek_kind(1)==TK_NL):
   sr=p.spaced_record
   p.spaced_record=false
   pb = p.in_brace; fr = p.open_frame(2, "expected indented catch arms")

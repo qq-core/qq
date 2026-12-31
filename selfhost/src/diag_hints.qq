@@ -333,6 +333,18 @@ recover_braced_arm(p *Parser) bool uses alloc mem io:
  p.pos+=end
  true
 
+// Let the ordinary fallback parser consume the return statement or block.
+catch_return(p *Parser) bool uses alloc mem io:
+ if !(p.at(TK_LBRACE)||p.at(TK_COLON)): return false
+ head=1
+ if p.peek_kind(1)==TK_NL:
+  if p.at(TK_LBRACE): head=2
+  elif p.peek_kind(2)==TK_INDENT: head=3
+ if p.peek_kind(head)!=TK_RETURN: return false
+ p.perr("write 'catch return' without braces or a colon, as in 'catch return 0'","E010")
+ if head==1: _=p.eat(TK_COLON)
+ true
+
 recover_braced_catch_arm(p *Parser) bool uses alloc mem io:
  if !p.at(TK_COLON): return false
  hard_nl=p.peek_kind(1)==TK_NL
