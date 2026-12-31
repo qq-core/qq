@@ -24,34 +24,31 @@ _cfg_opt(ws *word,tgt *uint,is_tgt *byte,is_fix const *byte,n uint) bool uses me
  chg=false
  for i..n:
   w=ws[i] as uint;op=w & 0x7f
-  // 1. Kill self-moves (including NOP) and shifts by zero to self.
+  // Kill self-moves (including NOP) and shifts by zero to self.
   if op==0x13:
    if ((w>>7) & 31)!=((w>>15) & 31)||is_fix[i]!=0: continue
    f3=(w>>12) & 7
    if (f3==0&&(w>>20)==0)||((f3 in 1,5)&&((w>>20) & 63)==0):
     ws[i]=PDEAD;chg=true
    continue
-  // 2. Unconditional jump: dead fallthrough, jump-to-ret, jump-threading
-  if is_j(w)&&is_fix[i]==0:
-   t=mirv2_rv_target.follow(ws,tgt,is_fix,n,i)
-   if t!=tgt[i] {tgt[i]=t;chg=true}
-   nl=next_live(ws,n,i)
-   if t==nl {ws[i]=PDEAD;chg=true;continue}
-   if t < n&&is_fix[t]==0&&ws[t]==RET_W {ws[i]=RET_W;chg=true;continue}
-   continue
-  // 3. Conditional branch: fallthrough kill, branch-over-jump shortening, threading
-  if op==0x63&&is_fix[i]==0:
-   t=tgt[i];nl=next_live(ws,n,i)
-   if t==nl {ws[i]=PDEAD;chg=true;continue}
-   if nl<n&&is_j(ws[nl] as uint)&&next_local(ws,is_tgt,is_fix,n,i)==nl&&t==next_live(ws,n,nl):
+  short=op==0x63
+  if (!short&&!is_j(w))||is_fix[i]!=0: continue
+  nl=next_live(ws,n,i)
+  if short:
+   if tgt[i]==nl {ws[i]=PDEAD;chg=true;continue}
+   if nl<n&&is_j(ws[nl] as uint)&&next_local(ws,is_tgt,is_fix,n,i)==nl&&tgt[i]==next_live(ws,n,nl):
     tj=mirv2_rv_target.live(ws,n,tgt[nl])
     if mirv2_rv_target.fits(i,tj,true):
      ws[i]=rv_disp.branch(w^0x1000,0) as word;tgt[i]=tj;ws[nl]=PDEAD;chg=true;continue
-   if t < n&&is_fix[t]==0&&is_j(ws[t] as uint):
-    t2=mirv2_rv_target.live(ws,n,tgt[t])
-    if t2!=t&&mirv2_rv_target.fits(i,t2,true) {tgt[i]=t2;chg=true}
+  t=mirv2_rv_target.follow(ws,tgt,is_fix,n,i,short)
+  if t!=tgt[i]:
+   // The compactor skips functions whose length did not change.
+   ws[i]=mirv2_rv_target.encode(w,i,t);tgt[i]=t;chg=true
+  if short: continue
+  if t==nl {ws[i]=PDEAD;chg=true}
+  elif t<n&&is_fix[t]==0&&ws[t]==RET_W {ws[i]=RET_W;chg=true}
  if chg: _retarget(ws,tgt,is_tgt,is_fix,n)
- // 4. Kill unreachable code after unconditional jump / ret / ebreak (stopping at targets or fixups)
+ // Kill unreachable code after unconditional jump / ret / ebreak (stopping at targets or fixups)
  for i..n:
   w=ws[i] as uint
   if (is_j(w)||w==(RET_W as uint)||w==(EBREAK_W as uint))&&is_fix[i]==0:

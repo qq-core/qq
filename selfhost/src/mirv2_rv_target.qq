@@ -24,12 +24,13 @@ pkg live(ws const *word,n,t uint) uint uses mem:
 
 // Two individually encodable jumps need not fit as one. Keep the last
 // reachable target and leave any unresolved fixup to its owner.
-pkg follow(ws const *word,tgt const *uint,fix const *byte,n,at uint) uint uses mem:
+pkg follow(ws const *word,tgt const *uint,fix const *byte,n,at uint,short bool) uint uses mem:
  t=tgt[at]
- for _..8:
+ hops=if short: 1 else: 8
+ for _..hops:
   if t>=n||fix[t]!=0||!is_j(ws[t] as uint): break
   next=live(ws,n,tgt[t])
-  if next==t||!fits(at,next,false): break
+  if next==t||!fits(at,next,short): break
   t=next
  t
 

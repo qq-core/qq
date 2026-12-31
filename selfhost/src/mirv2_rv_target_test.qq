@@ -1,0 +1,32 @@
+import rv_common: Asm,A0,A1,ZERO
+import rv64_asm: imm_b,imm_j
+
+// A second branch keeps the fallthrough of the jump reachable. Threading
+// must change the encoded offset even when no instruction disappears.
+test "RV conditional threading respects the last aligned forward target":
+ for wide in [false,true]:
+  for dest in [5,1023,1024]:
+   a=Asm{rv64=wide}
+   a.bcc(0,A0,ZERO,3)
+   a.bcc(1,A1,ZERO,3)
+   a.addi(A0,A0,8)
+   a.jal(ZERO,(dest as int-3)*4)
+   for _ in 4..dest: a.add(A0,A0,A1)
+   a.addi(A0,A0,1)
+   a.ret()
+   rv_peep.opt_fn(&a,0,0)
+   want=if dest<1024: dest else: 3
+   assert(a.words.len==dest+2&&imm_b(a.words[0] as uint)==(want as int)*4)
+
+test "RV jump threading updates a live jump chain without compaction":
+ for wide in [false,true]:
+  a=Asm{rv64=wide}
+  for i..2:
+   a.bcc(0,A0,ZERO,3)
+   a.addi(A0,A0,8)
+   a.jal(ZERO,if i==0: 12 else: 8)
+  a.addi(A0,A0,4)
+  a.addi(A0,A0,1)
+  a.ret()
+  rv_peep.opt_fn(&a,0,0)
+  assert(a.words.len==9&&imm_j(a.words[2] as uint)==20)
