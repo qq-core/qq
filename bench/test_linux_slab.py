@@ -3,6 +3,7 @@
 
 import argparse
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -18,6 +19,18 @@ def limit_heap():
     resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
 
 
+def exercise(command, target, folder):
+    args = ["--check-reuse"] if target in ("x86_64-linux", "aarch64-linux") else []
+    # The host address limit applies to a native process. QEMU also maps its
+    # executable, translation cache and guest address space into that limit.
+    native = len(command) == 1 and sys.platform == "linux"
+    result = subprocess.run(
+        [*command, *args], cwd=folder, capture_output=True, timeout=30,
+        preexec_fn=limit_heap if native else None,
+    )
+    require_output(target, result.returncode, result.stdout, result.stderr, b"ok\n")
+
+
 def check(qq, target, out, references):
     built = subprocess.run(
         [qq, "build", "--release", "--verify-output", "--receipt", "-", "-t", target, "-o", out, CASE],
@@ -28,14 +41,7 @@ def check(qq, target, out, references):
     if runner is None:
         print(f"{target} compiled, no runner")
         return
-    args = ["--check-reuse"] if target in ("x86_64-linux", "aarch64-linux") else []
-    # The host address limit applies to a native process. QEMU also maps its
-    # executable, translation cache and guest address space into that limit.
-    result = subprocess.run(
-        [*runner, out, *args], cwd=ROOT, capture_output=True, timeout=30,
-        preexec_fn=limit_heap if not runner else None,
-    )
-    require_output(target, result.returncode, result.stdout, result.stderr, b"ok\n")
+    exercise([*runner, out], target, ROOT)
     print(f"{target} passed")
 
 

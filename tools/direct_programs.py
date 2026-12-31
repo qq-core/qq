@@ -4,7 +4,6 @@ from __future__ import annotations
 from pathlib import Path
 import struct
 import subprocess
-import sys
 
 import test_fs_range_lock as ranges
 import test_fs_file_lock as locks
@@ -97,20 +96,17 @@ def exercise(source, target, command, folder):
         import test_reactor
         if tracer := test_reactor.reactor_tracer():
             return test_reactor.check_clock_retry(command, target, tracer, cwd=folder)
-    options = {}
-    # QEMU, Wine and non-Linux hosts have different address space requirements.
-    if name == "linux_slab" and len(command) == 1 and sys.platform == "linux":
-        from test_linux_slab import limit_heap
-        options["preexec_fn"] = limit_heap
+    if name == "linux_slab":
+        from test_linux_slab import exercise as exercise_slab
+        return exercise_slab(command, target, folder)
     if name == "poll_file_fds" and target == "x86_64-windows":
         command = [*command, "windows"]
     if name == "net_udp_packet_limits_linux" and canonical_target(target) == "aarch64":
         command = [*command, "darwin"]
     timeout = 5 if name.startswith("reactor_") else 30
-    p = subprocess.run(command, cwd=folder, capture_output=True, timeout=timeout, **options)
+    p = subprocess.run(command, cwd=folder, capture_output=True, timeout=timeout)
     expected = {
         "backend_interactions": b"backend-interactions:ok\n",
-        "linux_slab": b"ok\n",
         "reactor_clock_retry_linux": b"timeout\n",
     }.get(name, b"")
     require_output("program", p.returncode, p.stdout, p.stderr, expected)

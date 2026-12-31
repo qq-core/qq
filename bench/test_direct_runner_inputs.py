@@ -20,6 +20,27 @@ def native_target():
     return next((t for t in tracker.TARGETS if tracker.direct_runner(t, tracker.ROOT) == ()), "x86_64-linux")
 
 
+def slab_inputs():
+    from test_linux_slab import limit_heap
+
+    slab = Path("tests/qq/linux_slab.qq")
+    nested = slab.parent / "nested" / slab.name
+    for source, target, runner, args, limit in (
+        (slab, "x86_64-linux", [], ["--check-reuse"], limit_heap),
+        (slab, "aarch64-linux", ["qemu-aarch64"], ["--check-reuse"], None),
+        (slab, "riscv64-linux", ["qemu-riscv64"], [], None),
+        (nested, "x86_64-linux", [], [], None),
+    ):
+        command = [*runner, "program"]
+        result = CompletedProcess(command, 0, b"ok\n" if source == slab else b"", b"")
+        with patch.object(sys, "platform", "linux"), patch("subprocess.run", return_value=result) as invoke:
+            tracker.direct_programs.exercise(source, target, command, tracker.ROOT)
+        expected = [*runner, "program", *args]
+        call = invoke.call_args
+        if invoke.call_count != 1 or call.args[0] != expected or call.kwargs.get("preexec_fn") is not limit:
+            raise AssertionError((source, target, invoke.call_args_list))
+
+
 def platform_inputs(qq):
     fixture = Path("tests/qq/net_udp_darwin_abi.qq")
     nested = fixture.parent / "nested" / fixture.name
@@ -413,6 +434,7 @@ def main():
         if sys.platform == "linux":
             failed_children(Path(tmp))
             reactor_inputs(Path(tmp))
+        slab_inputs()
         platform_inputs(args.qq)
         compiler_inputs(Path(tmp))
         ambiguous_titles(Path(tmp) / "same names", args.qq)
