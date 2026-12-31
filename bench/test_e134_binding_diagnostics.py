@@ -30,7 +30,16 @@ CELL_ERROR = sync_error("Cell<uint>")
 INNER_ERROR = sync_error("Cell<uint>", "inner")
 BOX = "struct Box: inner par.Shared<cell.Cell<uint>>\n"
 SHARE_BOX = " use b=par.shared(Box{inner=s})\n _=b.strong_count()\n"
+FUTURE_ERROR = "'Future<Note>' requires a Send result type. Field 'title' has type 'str'."
 CASES = {
+    "handled_calls": ("""struct Note: title str
+make() Note: Note{"hello"}
+!submit() uses alloc sync:
+ use a=par.spawn(make) !thread: par.spawn(make)?
+ use b=par.spawn(make)?
+ _=&a
+ _=&b
+""", [(8, 8, FUTURE_ERROR), (8, 33, FUTURE_ERROR), (9, 8, FUTURE_ERROR)]),
     "bindings": (MAIN + f" a={SHARED}\n use b={SHARED}\n _=a.as_ref().idx.get()+b.as_ref().idx.get()\n 0\n",
                  [(6, 4, MAP_ERROR + LOCK_HINT), (7, 8, MAP_ERROR + LOCK_HINT)]),
     "stateful_closure": ("mut observed uint=0\nsend(n uint) uses alloc sync:\n f=move || { observed+n }\n"

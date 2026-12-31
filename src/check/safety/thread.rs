@@ -75,10 +75,13 @@ pub(in super::super) fn stateful_fnptr_target<'a>(
 
 impl Checker<'_> {
     pub(in super::super) fn check_binding_send(&mut self, arena: &Arena, value: Option<ExprId>, ty: TyId, span: Span, sc: &mut SCtx) {
-        // Calls and record literals check their own types. Optionals check the same payload.
-        if let Some(id) = value && matches!(arena.get_expr(id).0, Expr::Call { .. } | Expr::StructLit { .. }) {
-            let from = self.expr_ty[id.0 as usize];
-            if from == ty || from != NO_TY && ty != NO_TY && self.types.unwrap_opts(from) == self.types.unwrap_opts(ty) { return; }
+        // Try and catch bind the successful value. Calls and record literals already checked that payload.
+        if let Some(mut id) = value {
+            while let Expr::Try(inner) | Expr::Catch { inner, .. } = arena.get_expr(id).0 { id = *inner; }
+            if matches!(arena.get_expr(id).0, Expr::Call { .. } | Expr::StructLit { .. }) {
+                let from = self.expr_ty[id.0 as usize];
+                if from == ty || from != NO_TY && ty != NO_TY && self.types.unwrap_opts(from) == self.types.unwrap_opts(ty) { return; }
+            }
         }
         self.check_chan_send(ty, span, sc);
     }

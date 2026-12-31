@@ -413,7 +413,8 @@ extract_var_path(sc *SCtx,id uint,read bool=false,captured uint=NO) VarPath uses
  VarPath{ok=false vid=NO path=""}
 
 check_binding_send(sc *SCtx,id,ty,fi,ln,col uint) uses alloc mem io:
- // Calls and record literals check their own types. Optionals check the same payload.
+ // Try and catch bind the successful value. Calls and record literals already checked that payload.
+ while id!=NO&&(sc.sm.ctx.exprs[id].kind in EK_TRY,EK_CATCH): id=sc.sm.ctx.exprs[id].a
  if id!=NO&&(sc.sm.ctx.exprs[id].kind in EK_CALL,EK_STRUCT):
   from=sc.sm.einfo[id].ty
   if from==ty||(from!=NO&&ty!=NO&&sc.sm.unwrap_opts(from)==sc.sm.unwrap_opts(ty)): return
