@@ -23,12 +23,13 @@ slow(ms uint) bool: ms>=20
 
 test "at the limit":
  assert(slow(20))
+ assert(!slow(19))
 
 main() uses io:
  if slow(25): puts("slow")
 ```
 
-`slow` returns a Boolean. The test checks the exact limit. In `main`, `uses io` tells you the function can print output.
+The test checks both sides of the limit. `slow(20)` must return `true` and `slow(19)` must return `false`. The `!` means “not”. In `main`, `uses io` tells you the function can print output.
 
 ## Quick Start
 
@@ -40,7 +41,7 @@ qq run -t interp limit.qq
 qq test -t interp limit.qq
 ```
 
-The program prints `slow` and the test passes. Change `>=` to `>` and run the commands again. The program still prints `slow` for 25 ms, but the test fails because `slow(20)` now returns `false`. Put the equals sign back to make the test pass.
+The program prints `slow` and the test passes. Change `ms>=20` to `ms>20` and run the commands again. The program still prints `slow` for 25 ms, but the first assertion fails. Try `ms>=19` and the second fails. Put `ms>=20` back and run the test again.
 
 `-t interp` uses the built-in interpreter. To build a native executable, run `qq build --release limit.qq`. The default build uses Clang on Linux and Windows.
 
@@ -75,9 +76,11 @@ We counted source tokens across all three programs with `o200k_base`, excluding 
 
 ### Coding agent effort
 
-We asked coding agents to [build 15 applications](bench/agent_cost/friction.md#building-15-applications). The qq solutions used fewer source tokens than the Rust solutions on 11 tasks and fewer than the Go solutions on 11. Rust and Go each took fewer build turns than qq on all 15.
+We asked coding agents to [build 15 applications](bench/agent_cost/friction.md#building-15-applications). qq used fewer production source tokens than Rust on 11 tasks and fewer than Go on 11. Rust and Go each took fewer build turns than qq on all 15.
 
-The agents generated 19.8% more output tokens on average in qq than in Rust. We ran each setup once per task. These figures use the qq 0.8.20 sessions that started with the project documentation.
+On 9 of 15 tasks, qq sessions produced more model output tokens than Rust sessions. The mean per task was 19.8% higher for qq (47,637 tokens against 39,769).
+
+We ran each setup once per task. These figures use the qq 0.8.20 sessions that started with the project documentation. The [records](bench/agent_cost/paired-application-records.csv) omit the model, effort setting, input tokens and elapsed time, so we can’t compare total cost or time to a working program.
 
 ## Tooling & Editors
 
