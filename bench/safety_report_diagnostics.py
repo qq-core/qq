@@ -149,6 +149,21 @@ choose(flag bool) str uses alloc:
         compact, _ = run("check", "--compact", exe=exe, code=1)
         if not (compact.count(b"(origin at ") == 1 and b"(origin at 2:2)" in compact):
             raise AssertionError(compact)
+    # The vector retains strings from a second parameter. Only the vector itself is resized.
+    main.write_text("""import std/vec
+struct List: items vec.Vec<str>
+merge(dst *List, other *vec.Vec<str>) uses alloc:
+ dst.items.push(other.get(0))
+run(dst *List, other *vec.Vec<str>) uses alloc:
+ merge(dst,other)
+ for _ in dst.items.as_const_slice(): dst.items.reserve(2)
+""")
+    for exe in filter(None, (qq, seed)):
+        err, = run("check", "--json", exe=exe, code=1)["errors"]
+        if (err["code"], err["msg"], err["origin"]["line"]) != (
+            "E130", "cannot mutate 'dst' while iterating over it", 7
+        ):
+            raise AssertionError(err)
     # Follow a stored alias to its local, but do not pick a branch at a join.
     d = report("""store(out **uint,flag bool):
  x=1

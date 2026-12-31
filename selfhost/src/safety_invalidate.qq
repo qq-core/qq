@@ -50,6 +50,11 @@ invalidate_vid_deep(sc *SCtx,st *State,v uint,expand bool,key,fi,ln,col uint,via
  if expand&&st.borrows.len > 0&&v < st.flags.len&&(st.flags[v] & FL_EDGED)!=0:
   m=sc.tmp_u.len
   for e in st.borrows {if e.src==v&&!(view_slot&&e.inherited): sc.tmp_u.push(e.own)}
+  // Attribute a conflicting write to its own loop before following stored views.
+  if sc.iter_own.len>0&&sc.tmp_u.len>m:
+   payload=false
+   for p in sc.match_own: if p.vid==v: payload=true
+   if !payload: safety_index.check_iter_write(sc,v,index ??safety_index.WriteIndex{},NO,key,fi,ln,col)
   for i in m..sc.tmp_u.len:
    o=sc.tmp_u[i]
    if st.intra_e.len > 0&&o!=v: safety_intra.invalidate_off(st,o,NO,0,NO,false,SourceLoc{fi ln col})

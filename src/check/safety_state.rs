@@ -427,6 +427,10 @@ impl Checker<'_> {
         let field_at = |owner| field.filter(|&(root, _)| root == owner).map(|(_, slot)| slot);
         if expand_borrows && let Some(mut bs) = st.borrows.get(&v).cloned() {
             if views { bs.retain(|&o| !st.inherited.contains(&(v, o))); }
+            // Attribute a conflicting write to its own loop before following stored views.
+            if !sc.iter_owners.is_empty() && !bs.is_empty() && !sc.match_owners.iter().any(|&(m, _)| m == v) {
+                self.check_iter_write(sc, (v, index), None, key, span);
+            }
             for o in bs {
                 if !st.intra.is_empty() && o != v { self.intra_invalidate_off(st, o, usize::MAX, 0, usize::MAX, false, Some(span)); }
                 self.invalidate_field(sc, st, (o, None), Some(Writer::Local(v, guard)), key, span, field_at(o).filter(|&f| shared_view::tagged(f)), false, via);
