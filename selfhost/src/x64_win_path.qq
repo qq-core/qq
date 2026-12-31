@@ -6,7 +6,7 @@ pkg file_codepage(a *Asm,imps *Vec<str>,reg uint) uses alloc:
  a.xor32(reg,reg);a.test32_i(RAX,0xffffffff);a.setcc(CC_E,reg)
 
 // Check the literal extended prefix inside the counted byte string.
-_extended(a *Asm,ptr,len,result uint):
+pkg extended(a *Asm,ptr,len,result uint):
  a.xor32(result,result)
  a.cmp_i(len,4);short=a.jcc_rel32(CC_B)
  a.test_(ptr,ptr);nil=a.jcc_rel32(CC_E)
@@ -52,7 +52,7 @@ _convert(a *Asm,imps *Vec<str>) uses alloc:
 
 // The selected encoding stays in a Win64 nonvolatile register across allocation.
 pkg select(a *Asm,narrow_pos,wide_pos,mode uint):
- _extended(a,RCX,RDX,mode)
+ extended(a,RCX,RDX,mode)
  _copy(a,narrow_pos,wide_pos,mode,false)
 
 _copy(a *Asm,narrow_pos,wide_pos,mode uint,reuse_codepage bool):
@@ -115,7 +115,7 @@ pkg emit_path_op(a *Asm,imps *Vec<str>,cstr_pos,wide_pos,free_pos,kind uint) uin
 pkg emit_rename(a *Asm,imps *Vec<str>,cstr_pos,wide_pos,free_pos uint) uint uses alloc:
  p=prolog(a,3,RBX,RSI,RDI,48)
  a.mov_rr(RBX,R8);a.mov_rr(RSI,R9)
- _extended(a,RCX,RDX,R10);_extended(a,RBX,RSI,RAX);a.or_(R10,RAX)
+ extended(a,RCX,RDX,R10);extended(a,RBX,RSI,RAX);a.or_(R10,RAX)
  a.store(RSP,32,R10,8);_copy(a,cstr_pos,wide_pos,R10,false)
  a.mov_rr(RDI,RAX);a.test_(RDI,RDI);bad_src=a.jcc_rel32(CC_E)
  a.store(RSP,40,RDX,8)

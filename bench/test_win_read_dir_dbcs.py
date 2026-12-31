@@ -60,7 +60,13 @@ suite(root, label str) int uses io alloc:
  if !kinds(first) || !kinds(second):
   io.println(f"{label} wrong path kind or listing result")
   return 1
- bare + separated + after_pair
+ failed = bare + separated + after_pair
+ for scope in ["replacement", "best-fit"]:
+  path = f"{root}\\{scope}"
+  if fs.path_kind(f"{path}\\leaf\x95\x5c") != fs.PK_FILE || !reject_listing(path):
+   io.println(f"{label} {scope} listing must fail")
+   failed += 1
+ failed
 
 mkdir_cases(root str, extended bool) int uses io alloc:
  for suffix in ["terminal\\\x83\x5c", "trailing\\\x95\x5c\\", "parent\\\x83\x5c\\child", "interior\\\x83\x5cword\\child", "pair\\\x83\x83\\child"]:
@@ -132,6 +138,12 @@ def prepare(case_dir, _base):
         (directory / "nested").mkdir(parents=True)
         (directory / "leaf表").write_bytes(b"child")
         (directory.parent / f"{name}.decoy").write_bytes(b"sibling")
+    # CP932 cannot encode these names exactly. A partial listing would hide a child.
+    for scope, name in (("replacement", "z-😀"), ("best-fit", "z-é")):
+        directory = case_dir / "tree" / scope
+        directory.mkdir()
+        (directory / "leaf表").touch()
+        (directory / name).touch()
     for name in ("mkdir-ordinary", "mkdir-extended"):
         (case_dir / name / "interior").mkdir(parents=True)
         (case_dir / name / "removed" / "ソ" / "child").mkdir(parents=True)
