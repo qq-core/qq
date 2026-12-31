@@ -449,11 +449,11 @@ pkg pair() (int,int) uses net:
  if r<0: return (r,-1)
  (r,buf[0] as int)
 
-// Eventfd needs a native 64-bit word. On supported little-endian targets its first byte also wakes a stream.
-const _WAKE_WORD uint[1]=[1]
+// Eventfd takes a little-endian 64-bit one on supported targets. A stream takes the first byte.
+const _WAKE_WORD byte[uint.size]=[1,0,0,0,0,0,0,0]
 pkg write_wake(fd int,shared bool) bool uses io:
  n=if shared: uint.size else: byte.size
- wrote=trust {write_fd(fd as uint,_WAKE_WORD.ptr as const *byte,n)}
+ wrote=trust {write_fd(fd as uint,_WAKE_WORD.ptr,n)}
  wrote==n as int||wrote==io.FD_WOULD_BLOCK
 
 // Bound stream draining so continuous writers cannot hold the waiting thread.
