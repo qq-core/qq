@@ -154,6 +154,23 @@ impl Checker<'_> {
         st.intra.remove(&u32::MAX).is_some_and(|ib| ib.locals.iter().any(|l| l.own == v))
     }
 
+    // Match the key assigned to a fresh tuple binding. Captures also use the high bit.
+    pub(in crate::check) const UNPACK_SLOT: u32 = 1 << 31;
+
+    pub(in crate::check) fn unpack_declaration(
+        &self, arena: &Arena, id: u32, slot: u32, name: &str,
+    ) -> Option<(TyId, Span)> {
+        let (Stmt::Unpack { names, value, .. }, site) = arena.stmts.get(id as usize)? else { return None };
+        let i = (slot ^ Self::UNPACK_SLOT) as usize;
+        if names.get(i)? != name || site.end <= site.start { return None; }
+        let ty = *self.expr_ty.get(value.0 as usize)?;
+        if ty == NO_TY { return None; }
+        let sid = self.tuple_sid(ty)?;
+        let fields = &self.types.structs[sid.0 as usize].fields;
+        if fields.len() != names.len() { return None; }
+        Some((fields[i].ty, *site))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(in crate::check) fn safety_unpack(
         &mut self,
@@ -214,7 +231,7 @@ impl Checker<'_> {
                 replaced.push((vid, ft));
                 (vid, true)
             } else {
-                let vid = sc.def_var(((1 << 31) | i as u32, sid.0), nm);
+                let vid = sc.def_var((Self::UNPACK_SLOT | i as u32, sid.0), nm);
                 self.track_local(sc, st, sum, key, vid, ft, span, true);
                 (vid, false)
             };

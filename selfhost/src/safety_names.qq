@@ -21,9 +21,11 @@ pkg Borrowed.report(sc *SCtx,cid,fi,ln,col uint) uses alloc mem io:
   msg=borrowed_cleanup_msg(&sc.sm.ctx.sp,name)
  emit_e123(sc,cid,fi,ln,col,msg)
 
-_bind(labels *Vec<LocalName>,id uint,name str,site ?SourceLoc=none):
+pkg struct LocalName: name str,binding SourceLoc,unpack_ty uint
+
+_bind(labels *Vec<LocalName>,id uint,name str,site ?SourceLoc=none,ty uint=NO):
  if id<labels.len&&labels[id].name.len==0:
-  labels[id]=LocalName{name,site ??SourceLoc{}}
+  labels[id]=LocalName{name,site ??SourceLoc{},ty}
 
 _if(sc *SCtx,id uint,site ?SourceLoc=none):
  sm=sc.sm;ctx=sm.ctx;d=ctx.ifs[id]
@@ -87,7 +89,11 @@ _block(sc *SCtx,start,n uint):
    _expr(sc,if k==SK_USE: st.a else: st.b)
   elif k==SK_UNPACK:
    if si.var_id!=NO:
-    for j..si.extra: _bind(&sc.lid_name,sm.tids[si.var_id+j],ctx.strs[st.a+j])
+    for j..si.extra:
+     fresh=sc.sm.unpack_new(si,j)
+     ty=if fresh: sc.sm.unpack_ty(si,j) else: NO
+     origin=if fresh: site else: SourceLoc{}
+     _bind(&sc.lid_name,sm.tids[si.var_id+j],ctx.strs[st.a+j],origin,ty)
    _expr(sc,st.c)
   elif k==SK_ASSIGN:
    t=ctx.exprs[st.a]
@@ -298,7 +304,8 @@ _escape_source(sc *SCtx,st *State,id,ret uint) (SourceLoc,str,uint) uses alloc m
    if v<sc.lid_name.len && sc.lid_name[v].binding.line!=0 && name!="?" && !str.contains(name,"$"):
     site=sc.lid_name[v].binding
     reason=pool.join3(&sm.ctx.sp,"local '",name,"' declared here")
-    if v<sc.var_ty.len && sc.var_ty[v]!=0: ty=sc.var_ty[v]-1
+    ty=sc.lid_name[v].unpack_ty
+    if ty==NO&&v<sc.var_ty.len&&sc.var_ty[v]!=0: ty=sc.var_ty[v]-1
  (site,reason,ty)
 
 pkg store_escape(sc *SCtx,st *State,val,target uint,kind str) uses alloc mem io:

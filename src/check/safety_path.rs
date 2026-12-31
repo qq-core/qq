@@ -40,8 +40,13 @@ impl Checker<'_> {
     // Recover the declaration only on a diagnostic. Reassignment may change
     // the borrow, but never the statement which introduced the local.
     pub(super) fn view_site(&self, arena: &Arena, sc: &SCtx, v: VarId) -> Option<Span> {
+        self.view_declaration(arena, sc, v).map(|(_, site)| site)
+    }
+    pub(super) fn view_declaration(&self, arena: &Arena, sc: &SCtx, v: VarId) -> Option<(TyId, Span)> {
         let (&(kind, id), _) = sc.decl_vids.iter().find(|(_, local)| **local == v)?;
         let site = match kind {
+            k if k & Self::UNPACK_SLOT != 0 && !sc.cap_vids.contains(&v) =>
+                return self.unpack_declaration(arena, id, k, sc.vid_name.get(v as usize)?),
             1..=3 | 6 | 7 => match arena.get_stmt(StmtId(id)) {
                 (Stmt::Assign { target, .. }, _) => arena.get_expr(*target).1,
                 (_, site) => site,
@@ -59,7 +64,7 @@ impl Checker<'_> {
             }
             _ => return None,
         };
-        (site.end > site.start).then_some(site)
+        (site.end > site.start).then_some((sc.var_ty(v), site))
     }
 
     pub(super) fn is_lock_guard(&self, ty: TyId) -> bool {

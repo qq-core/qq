@@ -130,9 +130,9 @@ impl Checker<'_> {
         roots.next().filter(|_| roots.next().is_none()).and_then(|&v| {
             let name = sc.name_of(v);
             if name.contains('$') || name == "?" { return None; }
-            Some((sc.var_ty(v), crate::span::EffectOrigin {
-                span: self.view_site(arena, sc, v)?, reason: format!("local '{name}' declared here"), chain: Vec::new(),
-            }))
+            let (ty, span) = self.view_declaration(arena, sc, v)?;
+            let reason = format!("local '{name}' declared here");
+            Some((ty, crate::span::EffectOrigin { span, reason, chain: Vec::new() }))
         })
     }
 

@@ -58,7 +58,6 @@ struct State:
 struct LoopEdges: cleanup_depth,split_depth uint,brk,cont State,has_brk,has_cont,in_index bool
 
 struct CleanupMark: flags,paths uint
-struct LocalName: name str,binding SourceLoc
 struct SCtx:
  indexed_read safety_path.ReadPath
  sm *Sema
@@ -72,7 +71,7 @@ struct SCtx:
  with_has Vec<byte>
  with_roots Vec<WithRoot>
  with_aliases Vec<WithAlias>
- lid_name Vec<LocalName>
+ lid_name Vec<safety_names.LocalName>
  seen_owned Vec<byte>
  cp_strs Vec<str>
  cp_map map.StrMap
@@ -355,7 +354,7 @@ new_sctx(fc *chk.FnCtx,sum *safety_sum.SafetySum,sp *pool.Pool,tmp_own *OwnPair)
 lname(sc *SCtx,vid uint) str uses alloc:
  if !sc.names_built&&sc.fid!=NO:
   sc.names_built=true
-  while sc.lid_name.len < sc.nloc: sc.lid_name.push(LocalName{})
+  while sc.lid_name.len < sc.nloc: sc.lid_name.push(safety_names.LocalName{})
   f=sc.sm.fns[sc.fid]
   for pi..f.par_n {if pi < sc.nloc {sc.lid_name[pi].name=sc.sm.fparams[f.par_s+pi].name}}
   for ci..f.cap_n {cv=safety_arena.cap_vid(sc,ci);if cv < sc.nloc: sc.lid_name[cv].name=sc.sm.caps[f.cap_s+ci].name}

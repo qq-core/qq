@@ -164,6 +164,52 @@ run() uses state:
                        ":5:2: note: local receiver declared here"),
          selfhost_strict=True),
 
+    Case("retaining_call_origin_unpack", "temporal", "check", "err:E122", """mut saved ?*uint
+struct Record: n uint
+Record.save() uses state: saved=&n
+run() uses state:
+ _,  r=(0,Record{1})
+ r,_=(Record{2},0)
+ r.save()
+""",
+         must_contain=(":7:2: error[E122]: method may store a reference to the local receiver in a global",
+                       ":5:2: note: local receiver declared here"),
+         selfhost_strict=True),
+
+    Case("retaining_call_origin_unpack_arity", "temporal", "check", "err:E116", """mut saved ?*uint
+struct Record: n uint
+Record.save() uses state: saved=&n
+run() uses state:
+ r,_,_=(Record{1},0)
+ r.save()
+""",
+         allow_extra=("E122",),
+         must_contain=(":5:2: error[E116]: tuple has 2 values but 3 bindings",
+                       ":6:2: error[E122]: method may store a reference to the local receiver in a global"),
+         must_not_contain_re="local receiver declared here",
+         selfhost_strict=True),
+
+    Case("retaining_call_origin_unpack_buffer", "temporal", "check", "err:E122", """import std/vec
+f() const []uint uses alloc:
+ _,v=(0,vec.new<uint>())
+ v.push(1)
+ v
+""",
+         must_contain=(":5:2: error[E122]", "return the buffer and take the view in the caller",
+                       ":3:2: note: local 'v' declared here"),
+         selfhost_strict=True),
+
+    Case("retaining_call_origin_unpack_array", "temporal", "check", "err:E122",
+         """pair() (byte,uint[2]): (0,[1 as uint,2 as uint])
+f() const []uint:
+ n uint=0
+ n,v=pair()
+ v[..]
+""",
+         must_contain=(":5:2: error[E122]", "return the array by value and slice it in the caller",
+                       ":4:2: note: local 'v' declared here"),
+         selfhost_strict=True),
+
     Case("retaining_call_origin_ambiguous", "temporal", "check", "err:E122", """remember(dst1,dst2 []str,x,y bytes) { dst1[0]=x as str; dst2[0]=y as str }
 run(first,second []str):
  a byte[4]
