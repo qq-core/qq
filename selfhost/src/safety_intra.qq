@@ -1,5 +1,6 @@
 /// Intra-aggregate field self-borrow tracking (`s.view = s.b.as_str()`, `s.bind()`, `s.b.reserve(...)`).
 import ast.*; import safety_state.*; import safety_util.*; import tys.*
+import view_coerce
 import safety_borrow; import safety_pointer; import safety_flags; import safety_sum; import safety_arena; import safety_names; import safety_intra_sum; import safety_intra_apply
 
 ANY_OFF = NO
@@ -100,7 +101,7 @@ join(dst, src *State, born ?const *Vec<uint>=none, level uint=0) bool uses alloc
 _is_indexable(sm *Sema, ty uint) bool:
  ty != NO && ((sm.tys[ty].kind in K_ARRAY, K_SLICE) || sm.vec_buf_elem(ty) != NO)
 
-pkg field_place(sc *SCtx, id_in uint) IntraPlace:
+pkg field_place(sc *SCtx,id_in uint,element bool=false) IntraPlace:
  sm = sc.sm; ctx = sm.ctx; id = id_in; off = 0; outer_off = 0; has = false; crossed = false
  leaf_ty = if id < sm.einfo.len: sm.einfo[id].ty else: NO
  for _d..32:
@@ -126,25 +127,19 @@ pkg field_place(sc *SCtx, id_in uint) IntraPlace:
    sf = sm.sfields[sm.structs[ei.r1].f_s + ei.r2]
    if !has: leaf_ty = sf.ty
    if crossed: outer_off += sf.off else: off += sf.off
-   has = true; bt = sm.einfo[ex.a].ty
-   if bt != NO && sm.is_ptr(bt):
-    if sm.einfo[ex.a].rk == RK_LOCAL: return IntraPlace{ok=true vid=sm.einfo[ex.a].r1 off=off sz=ty_size(sm, leaf_ty) elem=if crossed: 1 + outer_off else: 0}
-    if sm.einfo[ex.a].rk == RK_CAPTURE { v=safety_arena.cap_vid(sc,sm.einfo[ex.a].r1); return if v != NO: IntraPlace{ok=true vid=v off=off sz=ty_size(sm, leaf_ty) elem=if crossed: 1 + outer_off else: 0} else: IntraPlace{} }
-    return IntraPlace{}
-   id = ex.a
-  elif k == EK_INDEX:
-   bt = sm.einfo[ex.a].ty
-   if !has || crossed || !_is_indexable(sm, bt): return IntraPlace{}
-   crossed = true
-   if bt != NO && sm.is_ptr(bt):
-    if sm.einfo[ex.a].rk == RK_LOCAL: return IntraPlace{ok=true vid=sm.einfo[ex.a].r1 off=off sz=ty_size(sm, leaf_ty) elem=1}
-    if sm.einfo[ex.a].rk == RK_CAPTURE { v=safety_arena.cap_vid(sc,sm.einfo[ex.a].r1); return if v != NO: IntraPlace{ok=true vid=v off=off sz=ty_size(sm, leaf_ty) elem=1} else: IntraPlace{} }
-    return IntraPlace{}
-   id = ex.a
-  elif k == EK_DEREF && has: id = ex.a
-  elif k in EK_ADDROF, EK_TRY: id = ex.a
-  elif k == EK_CAST: id = ex.b
+   has=true
+  elif k==EK_INDEX:
+   if (!has&&!element)||crossed||!_is_indexable(sm,sm.einfo[ex.a].ty): return IntraPlace{}
+   crossed=true
+   if !has {has=true;id=ex.a;continue}
+  elif (k==EK_DEREF&&has)||k in EK_ADDROF,EK_TRY {id=ex.a;continue}
+  elif k==EK_CAST {id=ex.b;continue}
   else: return IntraPlace{}
+  id=ex.a;base=sm.einfo[id]
+  if base.ty!=NO&&sm.is_ptr(base.ty):
+   v=if base.rk==RK_LOCAL: base.r1 elif base.rk==RK_CAPTURE: safety_arena.cap_vid(sc,base.r1) else: NO
+   if v==NO: return IntraPlace{}
+   return IntraPlace{ok=true vid=v off=off sz=ty_size(sm,leaf_ty) elem=if crossed: 1+outer_off else: 0}
  IntraPlace{}
 
 pkg elem_place(sc *SCtx, id uint) IntraPlace:
@@ -242,10 +237,6 @@ _collect_any_srcs(sc *SCtx, id uint, st const *State, out *Vec<IntraLocal>, d ui
 
 _has_u(vs const *Vec<uint>, x uint) bool { for v in *vs { if v == x: return true }; false }
 
-_collect_for(sc *SCtx, id uint, bs const *Vec<uint>, elem uint, st const *State, out *Vec<IntraSrc>) uses alloc:
- use all = vec.new<IntraLocal>(); _collect_any_srcs(sc, id, st, &all, 0)
- for l in all: if l.elem == elem && _has_u(bs, l.own): push_src(out, l.src, l.src_sz, l.arena)
-
 _xfer_tail(sc *SCtx, s, n, shift, elem_ov uint, st const *State, es *Vec<IntraEdge>, ivs *Vec<IntraInv>, d uint) uses alloc:
  if n == 0: return
  ls = sc.sm.ctx.stmts[sc.sm.ctx.ids[s + n - 1]]
@@ -253,7 +244,8 @@ _xfer_tail(sc *SCtx, s, n, shift, elem_ov uint, st const *State, es *Vec<IntraEd
 
 pkg collect_transferred(sc *SCtx, id, shift, elem_ov uint, st const *State, es *Vec<IntraEdge>, ivs *Vec<IntraInv>, d uint) uses alloc:
  if d > 16 || id == NO || (st.intra_e.len == 0 && st.intra_i.len == 0): return
- sm = sc.sm; ctx = sm.ctx; pl = field_place(sc, id)
+ sm=sc.sm;ctx=sm.ctx
+ pl=field_place(sc,id,ctx.exprs[id].kind==EK_INDEX)
  if pl.ok:
   end = pl.off + pl.sz; use bs = vec.new<uint>(); bases(pl.vid, st, &bs); em = if elem_ov != NO: elem_ov else: 0
   for b in bs:
@@ -312,30 +304,30 @@ record_local(sc *SCtx, vid, val uint, st *State) uses alloc:
  use locs = vec.new<IntraLocal>(); _collect_any_srcs(sc, val, st, &locs, 0)
  for l in locs: if l.own != vid: _=_add_loc(st, IntraLocal{vid=vid own=l.own src=l.src src_sz=l.src_sz elem=l.elem arena=l.arena})
 
-_apply_write(bs const *Vec<uint>, pl IntraPlace, srcs const *Vec<IntraSrc>, es const *Vec<IntraEdge>, ivs const *Vec<IntraInv>, ao bool, st *State) uses alloc:
- if srcs.len == 0 && es.len == 0 && ivs.len == 0: return
- for b in *bs:
-  for e in *es: add_edge(st, IntraEdge{vid=b dst=e.dst dst_sz=e.dst_sz src=e.src src_sz=e.src_sz elem=e.elem arena=e.arena})
-  for iv in *ivs: _=add_inv(st, IntraInv{vid=b dst=iv.dst dst_sz=iv.dst_sz elem=iv.elem loc=iv.loc})
-  for s in *srcs: add_edge(st, IntraEdge{vid=b dst=pl.off dst_sz=pl.sz src=s.off src_sz=s.sz elem=pl.elem arena=s.ar || ao})
+struct IntraStore: arena_only,only_ar_srcs bool
 
-record_assign(sc *SCtx, target, value uint, st *State) uses alloc:
- pl = field_place(sc, target); if !pl.ok: return
- use bs = vec.new<uint>(); bases(pl.vid, st, &bs)
- use es = vec.new<IntraEdge>(); use ivs = vec.new<IntraInv>(); use srcs = vec.new<IntraSrc>()
- collect_transferred(sc, value, if pl.elem == 0: pl.off else: 0, if pl.elem > 0: pl.elem else: NO, st, &es, &ivs, 0)
- _collect_for(sc, value, &bs, pl.elem, st, &srcs)
- for b in bs: clear_dst_range(st, b, pl.off, pl.sz, pl.elem)
- _apply_write(&bs, pl, &srcs, &es, &ivs, false, st)
+_apply_write(sc *SCtx,pl IntraPlace,value uint,st *State,store ?IntraStore=none) uses alloc:
+ if !pl.ok: return
+ use bs=vec.new<uint>();bases(pl.vid,st,&bs)
+ use es=vec.new<IntraEdge>();use ivs=vec.new<IntraInv>();use srcs=vec.new<IntraLocal>()
+ collect_transferred(sc,value,pl.off,if pl.elem>0: pl.elem else: NO,st,&es,&ivs,0)
+ _collect_any_srcs(sc,value,st,&srcs,0)
+ mode=store??IntraStore{}
+ use unique=vec.new<IntraSrc>()
+ for l in srcs:
+  if l.elem==pl.elem&&(l.arena||!mode.only_ar_srcs)&&_has_u(&bs,l.own):
+   push_src(&unique,l.src,l.src_sz,l.arena||mode.arena_only)
+ for b in bs:
+  if store==none: clear_dst_range(st,b,pl.off,pl.sz,pl.elem)
+  for e in es: add_edge(st,IntraEdge{vid=b dst=e.dst dst_sz=e.dst_sz src=e.src src_sz=e.src_sz elem=e.elem arena=e.arena})
+  for iv in ivs: _=add_inv(st,IntraInv{vid=b dst=iv.dst dst_sz=iv.dst_sz elem=iv.elem loc=iv.loc})
+  for u in unique: add_edge(st,IntraEdge{vid=b dst=pl.off dst_sz=pl.sz src=u.off src_sz=u.sz elem=pl.elem arena=u.ar})
 
-record_store(sc *SCtx, dst_place, src_val uint, arena_only bool, only_ar_srcs bool, st *State) uses alloc:
- pl = field_place(sc, dst_place); if !pl.ok: return
- use bs = vec.new<uint>(); bases(pl.vid, st, &bs)
- use es = vec.new<IntraEdge>(); use ivs = vec.new<IntraInv>(); use srcs = vec.new<IntraSrc>()
- collect_transferred(sc, src_val, if pl.elem == 0: pl.off else: 0, if pl.elem > 0: pl.elem else: NO, st, &es, &ivs, 0)
- _collect_for(sc, src_val, &bs, pl.elem, st, &srcs)
- if only_ar_srcs { w = 0; for i..srcs.len { if srcs[i].ar { srcs[w] = srcs[i]; w++ } }; srcs.truncate(w) }
- _apply_write(&bs, pl, &srcs, &es, &ivs, arena_only, st)
+record_assign(sc *SCtx,target,value uint,st *State) uses alloc:
+ _apply_write(sc,field_place(sc,target,sc.sm.ctx.exprs[target].kind==EK_INDEX),value,st)
+
+record_store(sc *SCtx,dst_place,src_val uint,arena_only,only_ar_srcs bool,st *State) uses alloc:
+ _apply_write(sc,field_place(sc,dst_place),src_val,st,IntraStore{arena_only only_ar_srcs})
 
 pkg find_inv_overlap(st const *State, v, off, sz, elem uint) (bool, SourceLoc):
  for iv in st.intra_i:
@@ -421,7 +413,11 @@ check_read(sc *SCtx, id uint, st const *State) uses alloc mem io:
  use bs = vec.new<uint>(); bases(pl.vid, st, &bs)
  for b in bs:
   hit, loc = find_inv_overlap(st, b, pl.off, pl.sz, pl.elem)
-  if hit { ex = sc.sm.ctx.exprs[id]; emit_field_e130(sc, id, b, ex.file, ex.line, ex.col, loc); return }
+  if hit:
+   ex=sc.sm.ctx.exprs[id]
+   key=if pl.elem==0: id else: view_coerce.field_root(sc.sm,id)
+   emit_field_e130(sc,key,b,ex.file,ex.line,ex.col,loc)
+   return
 
 _esc_tail(sc *SCtx, s, n uint, st const *State, d uint) bool uses alloc:
  if n == 0: return false

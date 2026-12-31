@@ -75,7 +75,11 @@ impl Checker<'_> {
         ty != NO_TY && (matches!(self.types.get(ty), Ty::Array { .. } | Ty::Slice { .. }) || self.vec_buf_elem(ty).is_some())
     }
 
-    pub(super) fn intra_field_place(&self, arena: &Arena, mut id: ExprId, sc: &SCtx) -> Option<IntraPlace> {
+    pub(super) fn intra_field_place(&self, arena: &Arena, id: ExprId, sc: &SCtx) -> Option<IntraPlace> {
+        self.intra_place(arena, id, sc, false)
+    }
+
+    fn intra_place(&self, arena: &Arena, mut id: ExprId, sc: &SCtx, element: bool) -> Option<IntraPlace> {
         let (mut off, mut has, mut leaf_ty, mut outer_off, mut crossed_idx) = (0usize, false, self.expr_ty[id.0 as usize], 0usize, false);
         loop {
             match self.expr_res.get(&id) {
@@ -105,33 +109,21 @@ impl Checker<'_> {
                     if !has { leaf_ty = f.ty; }
                     if crossed_idx { outer_off += f.offset as usize; } else { off += f.offset as usize; }
                     has = true;
-                    if self.is_ty(base, |t| matches!(t, Ty::Ptr { .. })) {
-                        let v = match self.expr_res.get(&base) {
-                            Some(ExprRes::Local(n)) => sc.lookup(n),
-                            Some(&ExprRes::Capture(ci, _)) => sc.cap_vids.get(ci).copied(),
-                            _ => None,
-                        };
-                        return v.map(|vid| IntraPlace { vid, off, sz: self.intra_ty_size(leaf_ty), elem: if crossed_idx { 1 + outer_off } else { 0 } });
-                    }
                     id = base;
                 }
                 Expr::Index { base, .. } => {
-                    if !has || crossed_idx || !self.is_indexable_container(self.expr_ty[base.0 as usize]) { return None; }
+                    if (!has && !element) || crossed_idx || !self.is_indexable_container(self.expr_ty[base.0 as usize]) { return None; }
                     crossed_idx = true;
-                    if self.is_ty(base, |t| matches!(t, Ty::Ptr { .. })) {
-                        let v = match self.expr_res.get(&base) {
-                            Some(ExprRes::Local(n)) => sc.lookup(n),
-                            Some(&ExprRes::Capture(ci, _)) => sc.cap_vids.get(ci).copied(),
-                            _ => None,
-                        };
-                        return v.map(|vid| IntraPlace { vid, off, sz: self.intra_ty_size(leaf_ty), elem: 1 });
-                    }
                     id = base;
+                    if !has { has = true; continue; }
                 }
-                Expr::Deref(b) if has => id = b,
-                Expr::Cast { inner, .. } | Expr::AddrOf(inner) | Expr::Try(inner) => id = inner,
+                Expr::Deref(b) if has => { id = b; continue; }
+                Expr::Cast { inner, .. } | Expr::AddrOf(inner) | Expr::Try(inner) => { id = inner; continue; }
                 _ => return None,
             }
+            // Only local and captured pointer roots have a tracked base here.
+            if self.is_ty(id, |t| matches!(t, Ty::Ptr { .. }))
+                && !matches!(self.expr_res.get(&id), Some(ExprRes::Local(_) | ExprRes::Capture(..))) { return None; }
         }
     }
 
@@ -247,7 +239,7 @@ impl Checker<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn collect_transferred_intra(&self, arena: &Arena, id: ExprId, shift: usize, elem_ov: Option<usize>, sum: &SafetySummaries, sc: &SCtx, st: &State, out: &mut IntraBorrow, d: u32) {
         if d > 16 || st.intra.is_empty() { return; }
-        if let Some(pl) = self.intra_field_place(arena, id, sc) {
+        if let Some(pl) = self.intra_place(arena, id, sc, matches!(arena.get_expr(id).0, Expr::Index { .. })) {
             let end = pl.off.saturating_add(pl.sz);
             for b in self.intra_bases(pl.vid, st) {
                 let Some(ib) = st.intra.get(&b) else { continue };
@@ -331,10 +323,10 @@ impl Checker<'_> {
     }
 
     pub(in super::super) fn intra_record_assign(&self, arena: &Arena, target: ExprId, value: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &mut State) {
-        let Some(pl) = self.intra_field_place(arena, target, sc) else { return };
+        let Some(pl) = self.intra_place(arena, target, sc, matches!(arena.get_expr(target).0, Expr::Index { .. })) else { return };
         let bases = self.intra_bases(pl.vid, st);
         let mut xfer = IntraBorrow::default();
-        self.collect_transferred_intra(arena, value, if pl.elem == 0 { pl.off } else { 0 }, (pl.elem > 0).then_some(pl.elem), sum, sc, st, &mut xfer, 0);
+        self.collect_transferred_intra(arena, value, pl.off, (pl.elem > 0).then_some(pl.elem), sum, sc, st, &mut xfer, 0);
         let srcs = self.intra_collect_for(arena, value, &bases, pl.elem, sum, sc, st);
         for &b in &bases { if let Some(ib) = st.intra.get_mut(&b) { ib.clear_dst_range(pl.off, pl.sz, pl.elem); } }
         self.apply_intra_write(&bases, pl, &srcs, &xfer, false, st);
@@ -347,7 +339,7 @@ impl Checker<'_> {
             let mut srcs = self.intra_collect_for(arena, src_val, &bases, pl.elem, sum, sc, st);
             if only_arena_srcs { srcs.retain(|s| s.2); }
             let mut xfer = IntraBorrow::default();
-            self.collect_transferred_intra(arena, src_val, if pl.elem == 0 { pl.off } else { 0 }, (pl.elem > 0).then_some(pl.elem), sum, sc, st, &mut xfer, 0);
+            self.collect_transferred_intra(arena, src_val, pl.off, (pl.elem > 0).then_some(pl.elem), sum, sc, st, &mut xfer, 0);
             self.apply_intra_write(&bases, pl, &srcs, &xfer, arena_only, st);
         }
     }
@@ -442,6 +434,7 @@ impl Checker<'_> {
         for b in self.intra_bases(pl.vid, st) {
             if let Some(ib) = st.intra.get(&b) && let Some(mutation) = ib.find_inv_overlap(pl.off, pl.sz, pl.elem) {
                 let nm = sc.name_of(b).to_string();
+                let id = if pl.elem == 0 { id } else { self.field_root(arena, id) };
                 self.emit_e130(sc, id.0, span, Self::invalidation_msg(&nm, Some(format_args!("use of field in '{nm}'"))), mutation, None);
                 return;
             }

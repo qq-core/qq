@@ -227,9 +227,11 @@ impl Checker<'_> {
             }
             if !s.edges.is_empty() {
                 let ib = st.intra.entry(b).or_default();
+                for e in s.edges.iter().filter(|e| elem == 0 && !e.invalid) {
+                    ib.invalid.retain(|iv| iv.elem != 0 || !ranges_overlap(iv.dst, iv.dst_sz, prefix + e.dst, e.dst_sz));
+                }
                 for e in &s.edges {
                     let d = prefix + e.dst;
-                    if elem == 0 && !e.invalid { ib.invalid.retain(|iv| !(iv.elem == 0 && ranges_overlap(iv.dst, iv.dst_sz, d, e.dst_sz))); }
                     ib.add_edge(IntraEdge { dst: d, dst_sz: e.dst_sz, src: prefix + e.src, src_sz: e.src_sz, arena: e.arena, elem });
                     if e.invalid { ib.add_inv(IntraInv { dst: d, dst_sz: e.dst_sz, elem, span: Some(span) }); }
                 }

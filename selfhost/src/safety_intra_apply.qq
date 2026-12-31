@@ -213,9 +213,19 @@ _apply_span(sc *SCtx, id, target uint, sp IntraSumSpan, fi, ln, col uint, st *St
    // A callback can invalidate the field before the call summary reaches this read.
    same=conf&&(!hit||mloc.file==fi&&mloc.line==ln&&mloc.col==col)
    emit_field_e130(sc,id,b,fi,ln,col,(if hit: mloc else: loc),same_call=same)
+  // Clear older invalidations before adding any alternatives from this call.
+  if elem==0&&sp.en>0&&st.intra_i.len>0:
+   w=0
+   for j..st.intra_i.len:
+    iv=st.intra_i[j];fresh=false
+    if iv.vid==b&&iv.elem==0:
+     for i..sp.en:
+      e=sc.sum.intra.edges[sp.es+i]
+      if !e.invalid&&ranges_overlap(iv.dst,iv.dst_sz,prefix+e.dst,e.dst_sz) {fresh=true;break}
+    if !fresh {st.intra_i[w]=iv;w++}
+   st.intra_i.truncate(w)
   for i..sp.en:
    e = sc.sum.intra.edges[sp.es + i]; d = prefix + e.dst
-   if elem == 0 && !e.invalid { w = 0; for j..st.intra_i.len { iv = st.intra_i[j]; if !(iv.vid == b && iv.elem == 0 && ranges_overlap(iv.dst, iv.dst_sz, d, e.dst_sz)) { st.intra_i[w] = iv; w++ } }; st.intra_i.truncate(w) }
    add_edge(st, IntraEdge{vid=b dst=d dst_sz=e.dst_sz src=prefix + e.src src_sz=e.src_sz elem=elem arena=e.arena})
    if e.invalid: _=add_inv(st, IntraInv{vid=b dst=d dst_sz=e.dst_sz elem=elem loc=loc})
 
