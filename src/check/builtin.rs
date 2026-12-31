@@ -116,13 +116,16 @@ impl Checker<'_> {
             }
             self.check_cast_operand(arena, ctx, inner, (from, to));
         }
+        self.closure_store(arena, ctx, inner, to);
         to
     }
 
-    pub(super) fn normalize_view_casts(&mut self, arena: &mut Arena, ctx: &mut FnCtx) {
-        for (id, inner, to) in ctx.view_casts.drain(..) {
+    pub(super) fn normalize_call_casts(&mut self, arena: &mut Arena, ctx: &mut FnCtx) {
+        for (id, inner, to) in ctx.call_casts.drain(..) {
             if !matches!(self.expr_res.get(&id), Some(ExprRes::Builtin(Builtin::Cast(ty))) if *ty == to) { continue; }
-            let ty = TypeExpr::Named(if to == self.types.str_ { "str" } else { "bytes" }.into());
+            let Expr::Call { callee, .. } = *arena.get_expr(id).0 else { continue };
+            let Expr::Ident(name) = arena.get_expr(callee).0 else { continue };
+            let ty = TypeExpr::Named(name.clone());
             arena.exprs[id.0 as usize].0 = Expr::Cast { ty, inner };
             self.expr_res.remove(&id);
         }
@@ -155,9 +158,9 @@ impl Checker<'_> {
             self.check_arity(ctx, name, 1, call.args.len(), call.span);
             if !self.require_value_layout(t, call.span, ctx.report) { return self.check_args_untyped(ctx, call); }
             if let [arg] = call.args && call.type_args.is_empty()
-                && ((name == "str" && t == self.types.str_) || (name == "bytes" && t == self.types.bytes))
+                && (t == self.types.str_ || t == self.types.bytes || ctx.type_subst.contains_key(name))
             {
-                if ctx.report && !ctx.in_probe { ctx.view_casts.push((call.id, arg.value, t)); }
+                if ctx.report && !ctx.in_probe { ctx.call_casts.push((call.id, arg.value, t)); }
                 return self.check_cast(call.arena, ctx, arg.value, t, call.span);
             }
             for a in call.args {

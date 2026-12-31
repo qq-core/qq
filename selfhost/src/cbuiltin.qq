@@ -49,8 +49,9 @@ pkg check_cast(fc *chk.FnCtx,ex const *Expr,value,to uint) uses alloc mem io:
   if fc.report && sm.is_slice_like(sm.unwrap_opts(to)) && (sm.einfo[value].arr_flags&ARR_PACKED)!=0:
    err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"cannot slice unaligned packed struct field")
   _check_cast_operand(fc,value,from,to)
+ closure.store(fc,value,to)
 
-_view_cast(fc *chk.FnCtx,id uint,ex *Expr,to uint) uint uses alloc mem io:
+_call_cast(fc *chk.FnCtx,id uint,ex *Expr,to uint) uint uses alloc mem io:
  ctx=fc.sm.ctx
  value=ctx.cargs[ex.d].val
  if fc.report && !fc.in_probe:
@@ -219,9 +220,12 @@ check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
   return T_U64
  if bid==BI_CAST:
   _arity(fc,ex,1)
-  if ex.ival==1 && cty in T_STR,T_BYTES: return _view_cast(fc,id,ex,cty)
+  if ffi_ty.value_type(fc.sm,cty,ex.file,ex.line,ex.col,fc.report)==T_ERR: return ccall.check_args_err(fc,*ex)
+  if ex.ival==1&&ex.c==0&&((cty in T_STR,T_BYTES)||
+   (fc.sub_n!=0&&mono.subst_lookup(fc.sm,fc.sub_s,fc.sub_n,fc.sm.ctx.exprs[ex.a].s)!=NO)):
+   return _call_cast(fc,id,ex,cty)
   for i..ex.ival:
-   av=ctx.cargs[ex.d+i].val
+   av=fc.sm.ctx.cargs[ex.d+i].val
    t=check_expr(fc,av,NO)
    if ex.ival==1: _check_cast_operand(fc,av,t,cty)
   return cty

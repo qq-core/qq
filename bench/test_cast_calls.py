@@ -10,6 +10,10 @@ import tempfile
 SOURCE = """letters(first byte) byte[3]: [first, 'b', 'c']
 plus(n uint) uint: n+1
 through_binding(str fn(uint) uint) uint: str(4)
+convert<T>(x uint) T: T(x)
+wrap<T>() T: T(noop())
+size<T>(x byte[3]) uint: T(x).len
+shadow<T>(T fn(uint) uint) uint: T(4)
 noop() {}
 struct Item: value uint
 missing<T>() ?T: none as ?T
@@ -24,7 +28,11 @@ main() int:
  assert(text=="abc" && str(mutable)=="zxc")
  assert(str(letters('q'))=="qbc")
  assert(through_binding(plus)==5)
+ assert(convert<byte>(97)=='a' && shadow<str>(plus)==5)
+ assert((convert<?uint>(13) ?? 0)==13 && wrap<?void>()!=none)
+ assert(size<str>(data)==3 && size<bytes>(data)==3)
  _=noop() as void
+ _=void(noop())
  assert((noop() as ?void)!=none)
  assert((none as ?bool)==none && (none as ?void)==none)
  assert((none as ?Item)==none && missing<Item>()==none)
@@ -49,6 +57,7 @@ VOID_CASES = (
     ("conditional", "main() uint uses mem: uint(if true: noop() else: noop())\n", "uint", "if true"),
     ("forward_void", "main() uint: first() as uint\nfirst(): later()\nlater() {}\n", "uint", "first()"),
     ("generic", "convert<T>(v T) T uses mem: noop() as T\nmain() uint uses mem: convert(3)\n", "uint", "noop()"),
+    ("parameter", "convert<T>() T uses mem: T(noop())\nmain() uint uses mem: convert<uint>()\n", "uint", "noop()"),
     ("terminal", "id(x uint) uint: x\nmain() uint uses io mem: id(exit(31) as uint)\n", "uint", "exit(31)"),
 )
 
@@ -138,12 +147,29 @@ def main():
         bad.write_text('main(): _=str("a","b")\n', encoding="utf-8")
         bad_void = root / "void_arity.qq"
         bad_void.write_text("noop() {}\nmain(): _=uint(noop(), 1)\n", encoding="utf-8")
+        empty = root / "empty_cast.qq"
+        empty.write_text("main(): _=void()\n", encoding="utf-8")
+        bound = root / "callback_cast.qq"
+        bound.write_text("""struct Receipt: n uint
+Receipt.close() uses alloc: _=n
+probe<T>(n uint):
+ f=|| { r=Receipt{n}; n }
+ _=T(f)
+main(): probe<Fn() uint>(7)
+""", encoding="utf-8")
+        view = root / "return_view.qq"
+        view.write_text("""convert<T>(x byte[3]) T: T(x)
+f(x byte[3]) str: convert<str>(x)
+""", encoding="utf-8")
         for exe in (args.qqc, args.qq):
             for target in ("native", "interp"):
                 result = run(exe, source, "run", "--release", "-t", target)
                 expect_equal(result.returncode, 0, (exe, source, target, result.stdout, result.stderr))
             for mode in ((), ("--safety-cfg-cutover",)):
                 check_diagnostics(exe, source, mode, [])
+                check_diagnostics(exe, view, mode, ["E122"])
+                check_diagnostics(exe, bound, mode, ["E105"])
+                check_diagnostics(exe, empty, mode, ["E111"])
                 check_diagnostics(exe, bad, mode, ["E111"])
                 check_diagnostics(exe, bad_void, mode, ["E111"])
                 check_void_casts(exe, root, mode)

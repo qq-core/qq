@@ -452,7 +452,7 @@ impl Checker<'_> {
             self.report_body_range(arena, ctx, start, end);
             start = end;
         }
-        self.normalize_view_casts(arena, ctx);
+        self.normalize_call_casts(arena, ctx);
         true
     }
 

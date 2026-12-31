@@ -161,9 +161,7 @@ impl Checker<'_> {
             }
             Expr::Cast { ty, inner } => {
                 let tt = self.resolve_type_ctx(arena, ctx, ty, span);
-                let to = self.check_cast(arena, ctx, *inner, tt, span);
-                self.closure_store(arena, ctx, *inner, to);
-                to
+                self.check_cast(arena, ctx, *inner, tt, span)
             }
             Expr::StructLit { ty, fields } =>
                 self.check_struct_lit(arena, ctx, ty.as_ref(), fields, (expected, mode), id),

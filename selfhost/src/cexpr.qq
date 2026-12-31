@@ -61,7 +61,6 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
  elif k == EK_CAST:
   ty = mono.resolve_ty(fc.sm, fc.module, ex.a, fc.sub_s, fc.sub_n, ex.file, ex.line, ex.col, fc.report)
   cbuiltin.check_cast(fc,&ex,ex.b,ty)
-  closure.store(fc,ex.b,ty)
  elif k == EK_ADDROF:
   it = check_expr_m(fc, ex.a, NO, MODE_WRITE)
   forward.address_taken(fc,ex.a,it)
@@ -247,10 +246,17 @@ _check_ident(fc *FnCtx, id uint, ex Expr, ein, mode uint) uint:
   mv2 = check_mod_val(fc, id, itmi, ex.s, ein, mode, ex.file, ex.line, ex.col)
   if mv2 != NO: return mv2
  if as_cal:
-  bid = builtin_id(ex.s)
-  if bid != 0 { fc.sm.einfo[id].rk = RK_BUILTIN; fc.sm.einfo[id].r1 = bid; return T_U64 }
-  sc = scalar_by_name(ex.s)
-  if sc != NO && sc != T_VOID { fc.sm.einfo[id].rk = RK_BUILTIN; fc.sm.einfo[id].r1 = BI_CAST; fc.sm.einfo[id].r2 = sc; return sc }
+  ty=if fc.sub_n!=0: mono.subst_lookup(fc.sm,fc.sub_s,fc.sub_n,ex.s) else: NO
+  if ty==NO:
+   bid=builtin_id(ex.s)
+   if bid!=0 {fc.sm.einfo[id].rk=RK_BUILTIN;fc.sm.einfo[id].r1=bid;return T_U64}
+   ty=scalar_by_name(ex.s)
+  if ty!=NO:
+   info=&fc.sm.einfo[id]
+   info.rk=RK_BUILTIN
+   info.r1=BI_CAST
+   info.r2=ty
+   return ty
  suggest.unresolved_ident(fc,id,ex,ein,as_cal)
 
 _variant(fc *FnCtx,id,eid,vi uint,as_cal bool) uint:
