@@ -172,6 +172,22 @@ run() uses alloc sync panic:
           ("owned", "str.Buf", 'str.repeat("ab",n)', "pass"),
           ("view", "str", '"ab"', "err:E134"),
       )],
+    _check("go_try_view_arg", """size(s str) uint!err(uint): s.len
+run(s str) uses alloc sync:
+ _=par.go_try(size,s) !thread: return""", "err:E134"),
+    _check("go_try_view_error", """parse(x uint) uint!err(str): fail err("empty")
+run(x uint) uses alloc sync:
+ _=par.go_try(parse,x) !thread: return""", "err:E134"),
+    _check("go_try_state", """mut count uint
+inc(x uint) uint!err(uint) uses state {count+=x;count}
+run(x uint) uses alloc sync state:
+ submit=par.go_try<uint,uint,uint>
+ _=submit(inc,x) !thread: return""", "err:E134"),
+    _check("go_try_error_cleanup", """struct Handle: value uint
+Handle.close() uses io: print_u(value)
+parse(x uint) uint!err(Handle): fail err(Handle{x})
+run(x uint) uses alloc sync:
+ _=par.go_try(parse,x) !thread: return""", "err:E105"),
     _check("shared_at_worker", """import std/vec
 ends(s par.Shared<vec.Vec<uint>>) uint uses alloc sync panic:
  v=s.as_ref()

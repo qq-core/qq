@@ -10,6 +10,26 @@ Ticket.close() uses alloc sync:
  text.close()
  retired.close()
 
+_open(t Ticket) Ticket!err(Ticket):
+ if t.text.as_str()=="retry": fail err(t)
+ t
+
+_retry(f *par.TryFuture<Ticket,Ticket>) Ticket uses alloc sync:
+ _=f.join() catch {err(t): return t}
+ trap()
+
+test "a fallible worker transfers either owner through join or closes it when dropped":
+ for text in ["ready!","retry"]:
+  for take in [true,false]:
+   retired=par.oneshot<uint>()
+   if true:
+    f=par.go_try(_open,Ticket{str.buf_from(text),retired.clone()})?
+    assert(retired.try_recv()==none)
+    if take:
+     item=if text=="retry": _retry(&f) else: f.join()?
+     assert(item.text.as_str()==text&&retired.try_recv()==none)
+   assert(retired.try_recv()==text.len)
+
 enum Outcome:
  found(Ticket)
  missing(Ticket)

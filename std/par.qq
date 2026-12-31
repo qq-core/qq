@@ -1,7 +1,7 @@
 /// Structured & data-parallel concurrency (`Future`, `Scope`, `Locked`, `Shared`,
 /// `SharedLock`, `RwLock`, `OneShot`, `for_each`, `map`, `reduce`, `join`).
-
 import std/_core_unsafe as raw;import std/cell
+pub import std/_par_try: go_try,TryFuture
 import std/mem
 import std/sync
 import std/sync_pool

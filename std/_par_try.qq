@@ -1,0 +1,50 @@
+/// Fallible workers return either an owned result or an owned error.
+
+import std/par
+
+enum _Result<R,E>:
+ ok(R)
+ failed(E)
+
+/// A worker result or error. Claim it once with `join`.
+struct TryFuture<R,E>: _inner par.Future<_Result<R,E>>
+
+/// Wait for the worker. Return its value or raise its original `err` payload.
+TryFuture<R,E>.join() R!err(E) uses alloc sync:
+ match _inner.join():
+  .ok(v): v
+  .failed(e): fail err(e)
+
+/// Wait for the worker and drop any unclaimed result or error.
+TryFuture<R,E>.close() uses alloc sync: _inner.close()
+
+_run<A,R,E>(job (fn(A) R!err(E),A)) _Result<R,E>:
+ f,arg=job
+ v=f(arg) catch {err(e): return _Result<R,E>.failed(e)}
+ _Result<R,E>.ok(v)
+
+/// Start a worker that returns `R!err(E)`. The argument, result and error must be Send.
+/// A failed start raises `thread`. A worker error reaches the caller through `join`.
+go_try<A,R,E>(f fn(A) R!err(E),arg A) TryFuture<R,E>!thread uses alloc sync:
+ TryFuture<R,E>{_inner=par.go(_run<A,R,E>,(f,arg))?}
+
+// The small result and the wider owning error take different paths through the outcome.
+struct _Reply:
+ value uint
+ ack par.OneShot<uint>
+
+_check(n uint) uint!err(_Reply) uses alloc sync:
+ if n==0:
+  ack=par.oneshot<uint>()
+  assert(ack.send(31))
+  fail err(_Reply{17,ack})
+ n*2
+
+test "a worker can return a word or raise a larger error carrying a live handle":
+ for n in [uint(0),5]:
+  f=go_try(_check,n)?
+  value=f.join() catch:
+   err(reply):
+    assert(n==0&&reply.value==17&&reply.ack.try_recv()==31)
+    continue
+  assert(n==5&&value==10)
